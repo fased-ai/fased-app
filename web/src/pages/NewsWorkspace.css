@@ -1085,7 +1085,7 @@
 .nws-scorecard-head,
 .nws-scorecard-row {
   display: grid;
-  grid-template-columns: minmax(140px, 1.5fr) 64px 56px 56px 84px 68px;
+  grid-template-columns: minmax(140px, 1.5fr) 58px 50px 50px 76px 60px 72px;
   align-items: center;
   gap: 8px;
   padding: 6px 4px;
@@ -1207,6 +1207,348 @@
 
 .nws-diag-status.is-err {
   color: var(--wt-danger);
+}
+
+/* Phase 6D.1 — Global Situation Map & Searchable Feed Catalog */
+.nws-map-view {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+.nws-map-hud {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 12px;
+}
+
+.nws-map-hud-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.nws-map-hud-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--wt-text);
+  margin-right: 4px;
+}
+
+.nws-layer-pill {
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--wt-raised);
+  color: var(--wt-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.nws-layer-pill.is-on {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+}
+
+.nws-map-zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 4px;
+}
+
+.nws-map-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 10px;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+.nws-map-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 360px;
+  overflow: hidden;
+  padding: 0;
+  cursor: grab;
+  background: var(--wt-bg);
+}
+
+.nws-map-stage.is-dragging {
+  cursor: grabbing;
+}
+
+.nws-map-telemetry {
+  position: absolute;
+  top: 8px;
+  left: 10px;
+  right: 10px;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--wt-muted);
+  pointer-events: none;
+}
+
+.nws-stat-warn {
+  color: var(--wt-warn);
+  font-weight: 600;
+}
+
+.nws-map-hover-label {
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--wt-surface);
+  color: var(--wt-text);
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nws-map-svg {
+  width: 100%;
+  height: 100%;
+  min-height: 360px;
+  display: block;
+  user-select: none;
+}
+
+.nws-map-graticule line {
+  stroke: var(--wt-border);
+  stroke-width: 0.45;
+  stroke-dasharray: 2 3;
+  opacity: 0.65;
+}
+
+.nws-map-graticule line.is-equator {
+  stroke-dasharray: 4 3;
+  opacity: 0.9;
+}
+
+.nws-map-land path {
+  fill: var(--wt-raised);
+  stroke: var(--wt-border);
+  stroke-width: 0.85;
+  vector-effect: non-scaling-stroke;
+}
+
+.nws-map-corridors path {
+  fill: none;
+  stroke: var(--shell-accent);
+  stroke-width: 0.9;
+  stroke-dasharray: 3 3;
+  opacity: 0.45;
+  vector-effect: non-scaling-stroke;
+}
+
+.nws-map-pin {
+  cursor: pointer;
+  stroke: var(--wt-bg);
+  stroke-width: 0.7;
+  transition: opacity 0.12s ease;
+}
+
+.nws-map-pin.is-danger {
+  fill: var(--wt-danger);
+}
+
+.nws-map-pin.is-warn {
+  fill: var(--wt-warn);
+}
+
+.nws-map-pin.is-accent {
+  fill: var(--shell-accent);
+}
+
+.nws-map-pin.is-ok {
+  fill: var(--wt-ok);
+}
+
+.nws-map-pin.is-selected {
+  stroke: var(--wt-text);
+  stroke-width: 1.4;
+}
+
+.nws-map-cluster {
+  cursor: pointer;
+}
+
+.nws-map-cluster-core {
+  fill: color-mix(in srgb, var(--shell-accent) 28%, transparent);
+  stroke: var(--shell-accent);
+  stroke-width: 1;
+}
+
+.nws-map-cluster.is-high .nws-map-cluster-core {
+  fill: color-mix(in srgb, var(--wt-danger) 28%, transparent);
+  stroke: var(--wt-danger);
+}
+
+.nws-map-pulse-ring {
+  fill: none;
+  stroke: var(--wt-danger);
+  stroke-width: 0.9;
+  opacity: 0.55;
+  animation: nwsMapPulse 2.4s ease-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+@keyframes nwsMapPulse {
+  0% {
+    opacity: 0.75;
+    transform: scale(0.85);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.65);
+  }
+}
+
+.nws-map-choke {
+  cursor: pointer;
+}
+
+.nws-map-choke-diamond {
+  fill: var(--shell-accent);
+  stroke: var(--wt-bg);
+  stroke-width: 0.8;
+}
+
+.nws-map-choke.is-elevated .nws-map-choke-diamond {
+  fill: var(--wt-warn);
+}
+
+.nws-map-choke.is-critical .nws-map-choke-diamond {
+  fill: var(--wt-danger);
+}
+
+.nws-map-choke.is-selected .nws-map-choke-diamond {
+  stroke: var(--wt-text);
+  stroke-width: 1.5;
+}
+
+.nws-map-choke-label {
+  fill: var(--wt-text-2);
+  font-family: var(--font-mono);
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.nws-map-dossier {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px;
+}
+
+.nws-dossier-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nws-dossier-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nws-dossier-head h3,
+.nws-dossier-title {
+  margin: 2px 0 0;
+  font-size: 14px;
+  line-height: 1.3;
+  color: var(--wt-text);
+}
+
+.nws-dossier-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nws-dossier-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--wt-raised);
+  color: var(--wt-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.nws-dossier-item:hover {
+  background: var(--wt-raised-2);
+}
+
+.nws-dossier-item-title {
+  font-size: 12px;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  flex: 1 1 auto;
+}
+
+.nws-catalog-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 6px;
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+.nws-catalog-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--wt-raised);
+  min-width: 0;
+}
+
+.nws-catalog-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+@media (max-width: 980px) {
+  .nws-map-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 @media (max-width: 1120px) {

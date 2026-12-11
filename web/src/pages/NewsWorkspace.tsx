@@ -32,6 +32,7 @@ import {
   newsPriorityLabel,
   setTradeNewsHandoff,
   syncIntelSources,
+  toggleIntelPack,
   triageIntelStory,
   venueDisplayName,
   type IntelEvent,
@@ -54,6 +55,7 @@ import {
   type PredictionVenueFilter,
 } from "../components/news/NewsReaderPane";
 import { NewsPulseBoard } from "../components/news/NewsPulseBoard";
+import { NewsSituationMap } from "../components/news/NewsSituationMap";
 import { NewsEventStudyPanel } from "../components/news/NewsEventStudyPanel";
 import { PolymarketPositionsPanel } from "../components/news/PolymarketPositionsPanel";
 import { PolymarketTradeModal } from "../components/news/PolymarketTradeModal";
@@ -66,7 +68,8 @@ import { WorkspaceTelemetry } from "../components/WorkspaceTelemetry";
 import { StatusDotRail } from "../components/StatusDotRail";
 import "./NewsWorkspace.css";
 
-type WireTab = "wire" | "pulse" | "macro" | "intel" | "predictions" | "study";
+type WireTab =
+  "wire" | "map" | "pulse" | "macro" | "intel" | "predictions" | "study";
 
 function readPortfolioTickers(): Set<string> {
   const out = new Set<string>(["BTC", "ETH", "SOL", "HYPE", "NVDA", "SPY"]);
@@ -114,17 +117,19 @@ export function NewsWorkspace() {
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [wireTab, setWireTab] = useState<WireTab>(() =>
-    route === "news/intel"
-      ? "intel"
-      : route === "news/macro"
-        ? "macro"
-        : route === "news/pulse"
-          ? "pulse"
-          : route === "news/predictions"
-            ? "predictions"
-            : route === "news/study"
-              ? "study"
-              : "wire",
+    route === "news/map"
+      ? "map"
+      : route === "news/intel"
+        ? "intel"
+        : route === "news/macro"
+          ? "macro"
+          : route === "news/pulse"
+            ? "pulse"
+            : route === "news/predictions"
+              ? "predictions"
+              : route === "news/study"
+                ? "study"
+                : "wire",
   );
   const [activeCluster, setActiveCluster] = useState("");
   const [predVenue, setPredVenue] = useState<PredictionVenueFilter>("");
@@ -159,7 +164,9 @@ export function NewsWorkspace() {
   const singleCategoryParam = categories.length === 1 ? categories[0] : "";
 
   useEffect(() => {
-    if (route === "news/intel") {
+    if (route === "news/map") {
+      setWireTab("map");
+    } else if (route === "news/intel") {
       setWireTab("intel");
     } else if (route === "news/macro") {
       setWireTab("macro");
@@ -695,6 +702,32 @@ export function NewsWorkspace() {
     navigate("tasks");
   }
 
+  async function handleEnableStarterDesk() {
+    if (busy || reqCore.mode !== "ready") return;
+    setBusy(true);
+    setError("");
+    try {
+      for (const packId of [
+        "core-macro",
+        "crypto-fast-lane",
+        "prediction-odds",
+        "telegram-breaking",
+      ]) {
+        await toggleIntelPack(reqCore, packId, true);
+      }
+      await syncIntelSources(reqCore);
+      if (!mountedRef.current) return;
+      await loadAll();
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setError(
+        err instanceof Error ? err.message : t("Failed to enable starter desk"),
+      );
+    } finally {
+      if (mountedRef.current) setBusy(false);
+    }
+  }
+
   async function handleSync() {
     if (busy || reqCore.mode !== "ready") return;
     setBusy(true);
@@ -761,6 +794,7 @@ export function NewsWorkspace() {
   const isZeroState =
     wireTab !== "intel" &&
     wireTab !== "study" &&
+    wireTab !== "map" &&
     activeFeedCount === 0 &&
     filteredEvents.length === 0 &&
     (predictions?.markets?.length ?? 0) === 0;
@@ -771,14 +805,30 @@ export function NewsWorkspace() {
         <h1 className="sr-only">{t("News")}</h1>
         <div className="f-panel nws-zero-state">
           <p>{t("No news feeds are currently enabled.")}</p>
-          <button
-            type="button"
-            className="wt-btn-rose-sm"
-            onClick={() => navigate("data/macro")}
-          >
-            <Database size={14} aria-hidden="true" />
-            <span>{t("Enable feeds in Settings")}</span>
-          </button>
+          <div className="nws-empty-actions">
+            <button
+              type="button"
+              className="wt-btn-rose-sm"
+              data-testid="news-enable-starter-desk-btn"
+              disabled={busy}
+              onClick={() => void handleEnableStarterDesk()}
+            >
+              <Zap size={14} aria-hidden="true" />
+              <span>
+                {busy
+                  ? t("Loading…")
+                  : t("Enable Starter Desk (Macro + Crypto + Telegram)")}
+              </span>
+            </button>
+            <button
+              type="button"
+              className="wt-btn-soft"
+              onClick={() => navigate("data/macro")}
+            >
+              <Database size={14} aria-hidden="true" />
+              <span>{t("Enable feeds in Settings")}</span>
+            </button>
+          </div>
         </div>
       </section>
     );
@@ -814,6 +864,24 @@ export function NewsWorkspace() {
               {filteredEvents.length > 0 && (
                 <span className="f-tab-count f-mono">
                   {filteredEvents.length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="news-tab-map"
+              aria-selected={wireTab === "map"}
+              className={`wt-subbar-tab ${wireTab === "map" ? "is-active" : ""}`}
+              onClick={() => {
+                setWireTab("map");
+                if (route !== "news/map") navigate("news/map");
+              }}
+            >
+              <span>{t("Situation Map")}</span>
+              {(mapSummary?.clusters?.length ?? 0) > 0 && (
+                <span className="f-tab-count f-mono">
+                  {mapSummary!.clusters.length}
                 </span>
               )}
             </button>
@@ -954,6 +1022,22 @@ export function NewsWorkspace() {
           </div>
         ) : wireTab === "study" ? (
           <NewsEventStudyPanel core={reqCore} t={t} />
+        ) : wireTab === "map" ? (
+          <NewsSituationMap
+            t={t}
+            mapSummary={mapSummary}
+            events={filteredEvents}
+            predictions={predictions?.markets ?? []}
+            onOpenTickerChart={(sym, tone) => openTickerChart(sym, tone)}
+            onTradeMarket={(mkt) => setTradePolyMarket(mkt)}
+            onAskAgent={askAgent}
+            onCreateAlertFromEvent={createAlertFromEvent}
+            onSelectWireEvent={(evId) => {
+              setSelectedId(evId);
+              setWireTab("wire");
+              if (route !== "news") navigate("news");
+            }}
+          />
         ) : wireTab === "pulse" ? (
           <NewsPulseBoard
             t={t}

@@ -479,6 +479,32 @@ func (s *Service) DeleteSource(ctx context.Context, id string) (bool, error) {
 	return s.store.deleteSource(ctx, id)
 }
 
+// ToggleSourceEnabled flips Enabled on any existing built-in or custom intel source without
+// clobbering lane, pack, tier, or polling metadata.
+func (s *Service) ToggleSourceEnabled(ctx context.Context, id string, enabled bool) (SourceConfig, error) {
+	src, err := s.store.getSource(ctx, strings.TrimSpace(id))
+	if err != nil {
+		return SourceConfig{}, err
+	}
+	en := enabled
+	return s.store.saveSource(ctx, SourceInput{
+		ID:              src.ID,
+		Name:            src.Name,
+		Kind:            src.Kind,
+		Endpoint:        src.Endpoint,
+		Category:        src.Category,
+		Region:          src.Region,
+		Lane:            src.Lane,
+		PackID:          src.PackID,
+		Tier:            src.Tier,
+		SourceType:      src.SourceType,
+		PropagandaRisk:  src.PropagandaRisk,
+		PollIntervalSec: src.PollIntervalSec,
+		Enabled:         &en,
+		AllowLocalhost:  src.AllowLocalhost,
+	})
+}
+
 // ListEvents queries scored global events matching optional filters.
 func (s *Service) ListEvents(ctx context.Context, filter EventFilter) ([]IntelEvent, error) {
 	if err := s.ensureFixtureSeed(ctx); err != nil {

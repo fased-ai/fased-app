@@ -5,6 +5,7 @@ import { notifyDataPluginsChanged } from "../../data-plugins";
 import {
   auditXListMembership,
   deleteIntelSource,
+  fetchCuratedXCatalog,
   fetchIntelPacks,
   fetchIntelSources,
   fetchSourceScorecards,
@@ -15,6 +16,7 @@ import {
   saveXListConfig,
   testIntelConnector,
   toggleIntelPack,
+  toggleIntelSource,
   type IntelConnectorTarget,
   type IntelConnectorTestResult,
   type IntelSource,
@@ -52,7 +54,9 @@ export function NewsDataHubExtras({
 
   const [tgHandle, setTgHandle] = useState("");
   const [tgCategory, setTgCategory] = useState("crypto");
-  const [tgSources, setTgSources] = useState<IntelSource[]>([]);
+  const [allSources, setAllSources] = useState<IntelSource[]>([]);
+  const [catalogQuery, setCatalogQuery] = useState("");
+  const [catalogPackFilter, setCatalogPackFilter] = useState("");
   const [probeBusy, setProbeBusy] = useState<string>("");
   const [probeResults, setProbeResults] = useState<
     Record<string, IntelConnectorTestResult>
@@ -79,9 +83,7 @@ export function NewsDataHubExtras({
       setXStatus(xlRes);
       setXListId(xlRes.listId || "");
       setXDailyLimit(String(xlRes.dailyPostLimit || 650));
-      setTgSources(
-        (srcRes.sources ?? []).filter((s) => s.kind === "telegram_channel"),
-      );
+      setAllSources(srcRes.sources ?? []);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : t("Failed to load news settings"),
@@ -250,6 +252,68 @@ export function NewsDataHubExtras({
       setBusy(false);
     }
   }
+
+  async function onToggleSingleSource(id: string, nextEnabled: boolean) {
+    setBusy(true);
+    setError("");
+    try {
+      const updated = await toggleIntelSource(core, id, nextEnabled);
+      setAllSources((prev) =>
+        prev.map((s) => (s.id === updated.id ? updated : s)),
+      );
+      notifyDataPluginsChanged();
+      onPacksChanged?.();
+      const pkRes = await fetchIntelPacks(core);
+      setPacks(pkRes.packs ?? []);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Failed to update source"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onLoadCuratedXPins() {
+    setBusy(true);
+    setError("");
+    setStatusMsg("");
+    try {
+      const cat = await fetchCuratedXCatalog(core);
+      const pins = (cat.accounts ?? []).map((a) => ({
+        accountId: a.accountId,
+        handle: a.handle,
+        tier: a.tier,
+      }));
+      const saved = await saveXListConfig(core, {
+        listId: xListId.trim(),
+        dailyPostLimit: Number.parseInt(xDailyLimit, 10) || 650,
+        pinnedAccounts: pins,
+      });
+      setXStatus(saved);
+      setStatusMsg(`${t("Pinned WorldMonitor X accounts")}: ${pins.length}`);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Failed to load X catalog"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const tgSources = allSources.filter((s) => s.kind === "telegram_channel");
+  const sourceById = new Map(allSources.map((s) => [s.id, s]));
+  const filteredCatalog = allSources.filter((s) => {
+    if (catalogPackFilter && s.packId !== catalogPackFilter) return false;
+    const q = catalogQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      s.name.toLowerCase().includes(q) ||
+      s.id.toLowerCase().includes(q) ||
+      s.category.toLowerCase().includes(q) ||
+      s.kind.toLowerCase().includes(q)
+    );
+  });
 
   return (
     <div className="nws-hub-extras" data-testid="news-data-hub-extras">
@@ -623,6 +687,15 @@ export function NewsDataHubExtras({
           >
             {t("Audit ($0)")}
           </button>
+          <button
+            type="button"
+            className="secondary"
+            data-testid="load-worldmonitor-x-pins-btn"
+            disabled={busy}
+            onClick={() => void onLoadCuratedXPins()}
+          >
+            {t("Pin 65 X accounts")}
+          </button>
         </div>
         {xAudit && (
           <p className="subtle f-mono">
@@ -630,6 +703,64 @@ export function NewsDataHubExtras({
           </p>
         )}
       </form>
+
+      {/* 3b. Searchable Feed Catalog Browser */}
+      <section className="nws-hub-section" data-testid="news-feed-catalog">
+        <div className="settings-modal-row">
+          <strong className="nws-hub-title">
+            <Radio size={13} aria-hidden="true" />
+            <span>{t("Feed Catalog")}</span>
+          </strong>
+          <span className="f-mono nws-pill-count">
+            {`${allSources.filter((s) => s.enabled).length}/${allSources.length}`}
+          </span>
+        </div>
+        <div className="nws-hub-form-row">
+          <label className="nws-hub-field">
+            <span>{t("Filter sources")}</span>
+            <input
+              type="search"
+              data-testid="feed-catalog-search"
+              value={catalogQuery}
+              placeholder={t("Search feeds, tickers, Telegram…")}
+              onChange={(e) => setCatalogQuery(e.target.value)}
+            />
+          </label>
+          <label className="nws-hub-field nws-hub-field-sm">
+            <span>{t("Pack")}</span>
+            <select
+              value={catalogPackFilter}
+              onChange={(e) => setCatalogPackFilter(e.target.value)}
+            >
+              <option value="">{t("All")}</option>
+              {packs.map((pk) => (
+                <option key={pk.id} value={pk.id}>
+                  {pk.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <div className="nws-catalog-list">
+          {filteredCatalog.slice(0, 40).map((src) => (
+            <div key={src.id} className="nws-catalog-row">
+              <div className="nws-catalog-info">
+                <strong className="nws-scorecard-name">{src.name}</strong>
+                <span className="f-mono nws-pill-count">
+                  {`${src.kind} · ${src.category} · ${src.region.toUpperCase()}`}
+                </span>
+              </div>
+              <ToggleSwitch
+                checked={src.enabled}
+                label={src.name}
+                hideLabel
+                disabled={busy}
+                onChange={(next) => void onToggleSingleSource(src.id, next)}
+              />
+            </div>
+          ))}
+        </div>
+      </section>
 
       {/* 4. Source Alpha Scorecard */}
       <section className="nws-hub-section" data-testid="news-source-scorecard">
@@ -648,17 +779,35 @@ export function NewsDataHubExtras({
               <span>{t("First")}</span>
               <span>{t("Median Lag")}</span>
               <span>{t("Corrob")}</span>
+              <span>{t("Action")}</span>
             </div>
-            {scorecards.slice(0, 20).map((sc) => (
-              <div key={sc.sourceId} className="f-row nws-scorecard-row">
-                <span className="nws-scorecard-name">{sc.sourceName}</span>
-                <span className="f-mono">{sc.lane}</span>
-                <span className="f-mono">{sc.itemsIngested}</span>
-                <strong className="f-mono">{sc.firstToBreakCount}</strong>
-                <span className="f-mono">{`${sc.medianLagSec.toFixed(0)}s`}</span>
-                <span className="f-mono">{`${Math.round(sc.corroborationRate * 100)}%`}</span>
-              </div>
-            ))}
+            {scorecards.slice(0, 20).map((sc) => {
+              const liveSrc = sourceById.get(sc.sourceId);
+              return (
+                <div key={sc.sourceId} className="f-row nws-scorecard-row">
+                  <span className="nws-scorecard-name">{sc.sourceName}</span>
+                  <span className="f-mono">{sc.lane}</span>
+                  <span className="f-mono">{sc.itemsIngested}</span>
+                  <strong className="f-mono">{sc.firstToBreakCount}</strong>
+                  <span className="f-mono">{`${sc.medianLagSec.toFixed(0)}s`}</span>
+                  <span className="f-mono">{`${Math.round(sc.corroborationRate * 100)}%`}</span>
+                  {liveSrc ? (
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={busy}
+                      onClick={() =>
+                        void onToggleSingleSource(liveSrc.id, !liveSrc.enabled)
+                      }
+                    >
+                      {liveSrc.enabled ? t("Mute") : t("Enable")}
+                    </button>
+                  ) : (
+                    <span className="f-mono">—</span>
+                  )}
+                </div>
+              );
+            })}
           </div>
         ) : (
           <p className="subtle">

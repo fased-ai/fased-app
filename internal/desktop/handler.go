@@ -643,7 +643,11 @@ func allowed(method, route string) bool {
 		}
 	}
 	if strings.HasPrefix(route, "/api/v1/intel/sources/") {
-		return method == http.MethodDelete && validPathSegment(strings.TrimPrefix(route, "/api/v1/intel/sources/"))
+		rel := strings.TrimPrefix(route, "/api/v1/intel/sources/")
+		if strings.HasSuffix(rel, "/toggle") {
+			return method == http.MethodPost && validPathSegment(strings.TrimSuffix(rel, "/toggle"))
+		}
+		return method == http.MethodDelete && validPathSegment(rel)
 	}
 	if strings.HasPrefix(route, "/api/v1/intel/packs/") && strings.HasSuffix(route, "/toggle") {
 		seg := strings.TrimSuffix(strings.TrimPrefix(route, "/api/v1/intel/packs/"), "/toggle")
@@ -1070,7 +1074,7 @@ func allowed(method, route string) bool {
 		return method == http.MethodPost
 	case "/api/v1/mcp/clients":
 		return method == http.MethodGet || method == http.MethodPut
-	case "/api/v1/intel/events", "/api/v1/intel/stories", "/api/v1/intel/pulse", "/api/v1/intel/packs", "/api/v1/intel/scorecards", "/api/v1/intel/outcomes", "/api/v1/intel/map", "/api/v1/intel/predictions", "/api/v1/intel/match-markets", "/api/v1/intel/stream":
+	case "/api/v1/intel/events", "/api/v1/intel/stories", "/api/v1/intel/pulse", "/api/v1/intel/packs", "/api/v1/intel/scorecards", "/api/v1/intel/outcomes", "/api/v1/intel/map", "/api/v1/intel/predictions", "/api/v1/intel/match-markets", "/api/v1/intel/x-list/catalog", "/api/v1/intel/stream":
 		return method == http.MethodGet
 	case "/api/v1/intel/sources", "/api/v1/intel/triage-config", "/api/v1/intel/x-list":
 		return method == http.MethodGet || method == http.MethodPut

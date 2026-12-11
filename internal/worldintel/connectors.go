@@ -18,7 +18,7 @@ import (
 // DefaultSources returns Fased's built-in clean-room intelligence and prediction market feeds.
 // Every built-in source starts disabled (0-by-default) until explicitly enabled by the user.
 func DefaultSources() []SourceConfig {
-	return []SourceConfig{
+	base := []SourceConfig{
 		{
 			ID:             "gdelt-global",
 			Name:           "GDELT Global Macro & Geo",
@@ -537,6 +537,7 @@ func DefaultSources() []SourceConfig {
 			BuiltIn:         true,
 		},
 	}
+	return append(base, curatedCatalogSources()...)
 }
 
 func makeEventID(sourceID, urlOrKey, title string) string {
