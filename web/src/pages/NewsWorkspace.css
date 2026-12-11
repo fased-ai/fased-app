@@ -5320,3 +5320,88 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* PR 6H.3: EN/All Language Toggle & Clean 4-Subtab #data/macro Hub */
+.nws-lang-seg {
+  flex-shrink: 0;
+}
+
+.nws-macro-subtabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--wt-border);
+  margin-bottom: 4px;
+}
+
+.nws-macro-refresh-btn {
+  margin-left: auto;
+}
+
+.nws-macro-subtabs .f-tab-count.is-err {
+  color: var(--wt-danger);
+}
+
+.nws-active-search {
+  max-width: 240px;
+  min-width: 140px;
+  padding: 5px 8px;
+  font-size: 12px;
+}
+
+.nws-active-feeds-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 300px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.nws-active-feed-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.nws-health-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.nws-health-kpi {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--wt-raised);
+  font-size: 12px;
+  color: var(--wt-muted);
+}
+
+.nws-health-kpi strong {
+  font-size: 16px;
+  color: var(--wt-text);
+}
+
+.nws-health-kpi.is-ok strong {
+  color: var(--wt-ok);
+}
+
+.nws-health-kpi.is-err strong {
+  color: var(--wt-danger);
+}
+
+.nws-macro-plugin-grid {
+  max-height: 340px;
+}
+
+.nws-macro-plugin-grid .settings-providers-list {
+  max-height: 320px;
+  overflow-y: auto;
+}

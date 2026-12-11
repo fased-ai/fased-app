@@ -11990,4 +11990,32 @@ export const pageCopy = {
   Previous: ["Назад", "Anterior", "上一页", "이전"],
   "Macro & SEC": ["Макро и SEC", "Macro y SEC", "宏观与SEC", "매크로 및 SEC"],
   "FRED Macro": ["Макро FRED", "Macro FRED", "FRED 宏观", "FRED 매크로"],
+  "Active & Packs": [
+    "Активные и пакеты",
+    "Activos y paquetes",
+    "已启用与组合包",
+    "활성 및 팩",
+  ],
+  Directory: ["Каталог", "Directorio", "目录", "디렉터리"],
+  "AI & APIs": ["ИИ и API", "IA y APIs", "AI 与 API", "AI 및 API"],
+  "Health & Scorecard": [
+    "Статус и рейтинг",
+    "Estado y métricas",
+    "健康度与评分卡",
+    "상태 및 스코어카드",
+  ],
+  "English only": ["Только английский", "Solo inglés", "仅限英文", "영어만"],
+  "Active Feeds": [
+    "Активные ленты",
+    "Fuentes activas",
+    "已启用源",
+    "활성 피드",
+  ],
+  Errors: ["Ошибки", "Errores", "错误", "오류"],
+  "API Credentials": [
+    "Ключи API",
+    "Credenciales API",
+    "API 凭据",
+    "API 자격 증명",
+  ],
 } satisfies Record<string, [string, string, string, string]>;

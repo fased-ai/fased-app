@@ -915,6 +915,7 @@ export function fetchIntelStories(
     ticker?: string;
     lane?: string;
     q?: string;
+    lang?: string;
     minImportance?: number;
     minCredibility?: number;
     excludeNoise?: boolean;
@@ -929,6 +930,7 @@ export function fetchIntelStories(
   if (params.ticker) q.set("ticker", params.ticker);
   if (params.lane) q.set("lane", params.lane);
   if (params.q) q.set("q", params.q);
+  if (params.lang && params.lang !== "all") q.set("lang", params.lang);
   if (params.minImportance && params.minImportance > 0)
     q.set("minImportance", String(params.minImportance));
   if (params.minCredibility && params.minCredibility > 0)
@@ -941,6 +943,102 @@ export function fetchIntelStories(
     analyses?: Record<string, NewsAnalysis>;
     count: number;
   }>(`intel/stories?${q.toString()}`);
+}
+
+const NON_LATIN_SCRIPT_RE =
+  /[\u0400-\u04FF\u0600-\u06FF\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF\u0590-\u05FF\u0900-\u097F\u0E00-\u0E7F]/g;
+const LATIN_LETTER_RE = /[A-Za-z]/g;
+const EN_STOP_SET = new Set([
+  "the",
+  "and",
+  "for",
+  "with",
+  "from",
+  "that",
+  "this",
+  "have",
+  "will",
+  "says",
+  "said",
+  "after",
+  "amid",
+  "over",
+  "into",
+  "are",
+  "has",
+  "was",
+  "were",
+  "market",
+  "markets",
+  "fed",
+]);
+const NON_EN_STOP_SET = new Set([
+  "el",
+  "la",
+  "los",
+  "las",
+  "del",
+  "para",
+  "por",
+  "con",
+  "que",
+  "una",
+  "sobre",
+  "según",
+  "más",
+  "les",
+  "des",
+  "pour",
+  "dans",
+  "avec",
+  "sur",
+  "est",
+  "sont",
+  "après",
+  "der",
+  "die",
+  "das",
+  "und",
+  "für",
+  "mit",
+  "auf",
+  "ist",
+  "über",
+  "nach",
+  "não",
+  "dos",
+  "pelo",
+  "também",
+  "için",
+  "ile",
+  "bir",
+  "olarak",
+  "göre",
+  "della",
+  "delle",
+  "nella",
+]);
+
+/** Fast client-side English headline check mirroring backend DetectHeadlineLanguage. */
+export function isEnglishHeadline(title: string, summary?: string): boolean {
+  const text = (title || summary || "").trim();
+  if (!text) return true;
+  const nonLatin = (text.match(NON_LATIN_SCRIPT_RE) ?? []).length;
+  const latin = (text.match(LATIN_LETTER_RE) ?? []).length;
+  if (nonLatin >= 3 && nonLatin * 3 >= latin) return false;
+  const turkishMarks = (text.match(/[ğĞşŞıİ]/g) ?? []).length;
+  if (turkishMarks >= 2) return false;
+  const words = text
+    .toLowerCase()
+    .split(/[^a-zà-öø-ÿğşçı]+/)
+    .filter((w) => w.length >= 2);
+  let enHits = 0;
+  let nonEnHits = 0;
+  for (const w of words) {
+    if (EN_STOP_SET.has(w)) enHits++;
+    if (NON_EN_STOP_SET.has(w)) nonEnHits++;
+  }
+  return !(nonEnHits >= 2 && nonEnHits > enHits);
 }
 
 export function fetchIntelPulse(

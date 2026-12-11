@@ -114,7 +114,30 @@ func isASCIIWordChar(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
 }
 
-func newHTTPClient(override http.RoundTripper, _ string, allowLocalhost bool) *http.Client {
+func safeRedirectPolicy(kind string, allowLocalhost bool) func(req *http.Request, via []*http.Request) error {
+	// Never follow redirects for authenticated BYOK or local sidecar endpoints so API keys
+	// cannot leak across redirect hops.
+	switch kind {
+	case KindFinnhub, KindCryptoPanic, KindXList, KindFasedCloudNews, KindSidecar:
+		return netguard.RefuseRedirects
+	}
+	return func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 3 {
+			return errors.New("too many redirects")
+		}
+		if _, err := ValidateSourceEndpoint(req.URL.String(), kind, allowLocalhost); err != nil {
+			return fmt.Errorf("redirect target refused: %w", err)
+		}
+		if len(via) > 0 && !strings.EqualFold(via[0].URL.Hostname(), req.URL.Hostname()) {
+			req.Header.Del("Authorization")
+			req.Header.Del("X-Finnhub-Token")
+			req.Header.Del("Cookie")
+		}
+		return nil
+	}
+}
+
+func newHTTPClient(override http.RoundTripper, kind string, allowLocalhost bool) *http.Client {
 	transport := override
 	if transport == nil {
 		transport = netguard.NewSafeTransport(netguard.Options{
@@ -131,7 +154,7 @@ func newHTTPClient(override http.RoundTripper, _ string, allowLocalhost bool) *h
 	return &http.Client{
 		Transport:     transport,
 		Timeout:       defaultFetchTimeout,
-		CheckRedirect: netguard.RefuseRedirects,
+		CheckRedirect: safeRedirectPolicy(kind, allowLocalhost),
 	}
 }
 
@@ -203,9 +226,9 @@ func fetchSourceConditionalWithAuth(ctx context.Context, client *http.Client, ov
 	if err != nil {
 		return fetchOutcome{}, err
 	}
-	ua := "fased-worldintel/1.0"
+	ua := "Mozilla/5.0 (compatible; FasedApp/1.0; +https://fased.ai)"
 	if host == "www.sec.gov" || host == "data.sec.gov" {
-		ua = "FasedWorldIntel/1.0 (desktop@fased.local)"
+		ua = "FasedApp/1.0 (contact@fased.ai)"
 	}
 	req.Header.Set("User-Agent", ua)
 	if src.Kind == KindTelegramChannel {
@@ -225,6 +248,12 @@ func fetchSourceConditionalWithAuth(ctx context.Context, client *http.Client, ov
 
 	if client == nil {
 		client = newHTTPClient(override, src.Kind, src.Kind == KindSidecar && src.AllowLocalhost)
+	} else {
+		// Apply per-kind redirect policy (refuses redirects on authenticated BYOK/sidecar kinds;
+		// validates every hop via SSRF netguard + ValidateSourceEndpoint on public RSS/Atom feeds).
+		cp := *client
+		cp.CheckRedirect = safeRedirectPolicy(src.Kind, src.Kind == KindSidecar && src.AllowLocalhost)
+		client = &cp
 	}
 	resp, err := client.Do(req)
 	if err != nil {

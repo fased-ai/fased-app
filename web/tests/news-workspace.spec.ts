@@ -190,6 +190,9 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
 
   await page.getByTestId("news-tab-wire").click();
   await expect(page.getByTestId("intel-events-list")).toBeVisible();
+  await expect(page.getByTestId("news-lang-toggle")).toBeVisible();
+  await page.getByTestId("news-lang-all").click();
+  await page.getByTestId("news-lang-en").click();
   await page.getByTestId("news-analyze-story-btn").click();
   await expect(page.getByTestId("intel-story-analysis")).toBeVisible();
 
@@ -201,13 +204,24 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
     "aria-selected",
     "true",
   );
+  // Clean 4-subtab #data/macro hub: Active & Packs | Directory | AI & APIs | Health & Scorecard.
+  await expect(dataHub.getByTestId("macro-hub-tabs")).toBeVisible();
   await expect(dataHub.getByTestId("news-source-packs")).toBeVisible();
-  await expect(dataHub.getByTestId("news-stage2-triage-form")).toBeVisible();
-  await expect(dataHub.getByTestId("news-xlist-form")).toBeVisible();
-  await expect(dataHub.getByTestId("news-source-scorecard")).toBeVisible();
+  await expect(dataHub.getByTestId("news-active-feeds-list")).toBeVisible();
+  await dataHub.getByTestId("pack-toggle-core-macro").click();
+
+  await dataHub.getByTestId("macro-subtab-directory").click();
   await expect(dataHub.getByTestId("news-feed-catalog")).toBeVisible();
   await expect(dataHub.getByTestId("dir-filter-lang")).toBeVisible();
-  await dataHub.getByTestId("pack-toggle-core-macro").click();
+
+  await dataHub.getByTestId("macro-subtab-ai").click();
+  await expect(dataHub.getByTestId("news-stage2-triage-form")).toBeVisible();
+  await expect(dataHub.getByTestId("news-xlist-form")).toBeVisible();
+
+  await dataHub.getByTestId("macro-subtab-health").click();
+  await expect(dataHub.getByTestId("news-health-summary")).toBeVisible();
+  await expect(dataHub.getByTestId("news-source-scorecard")).toBeVisible();
+
   await page.goto(`${url}/#news`);
   await expect(page.getByTestId("news-command-terminal")).toBeVisible();
 

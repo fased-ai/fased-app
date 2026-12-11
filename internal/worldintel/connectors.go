@@ -1097,7 +1097,7 @@ func ParseRSSOrAtom(raw []byte, src SourceConfig, now int64) ([]IntelEvent, erro
 			} `xml:"item"`
 		} `xml:"channel"`
 	}
-	if xml.Unmarshal(raw, &rss) == nil && rss.XMLName.Local == "rss" && len(rss.Channels) > 0 {
+	if decodeXMLWithCharset(raw, &rss) == nil && rss.XMLName.Local == "rss" && len(rss.Channels) > 0 {
 		for _, it := range rss.Channels[0].Items {
 			items = append(items, rawFeedItem{title: it.Title, link: it.Link, pub: it.PubDate, desc: it.Description})
 		}
@@ -1115,7 +1115,7 @@ func ParseRSSOrAtom(raw []byte, src SourceConfig, now int64) ([]IntelEvent, erro
 				} `xml:"link"`
 			} `xml:"entry"`
 		}
-		if err := xml.Unmarshal(raw, &atom); err != nil || atom.XMLName.Local != "feed" {
+		if err := decodeXMLWithCharset(raw, &atom); err != nil || atom.XMLName.Local != "feed" {
 			return nil, errors.New("unsupported or invalid RSS/Atom feed")
 		}
 		for _, ent := range atom.Entries {
@@ -1174,8 +1174,56 @@ func ParseRSSOrAtom(raw []byte, src SourceConfig, now int64) ([]IntelEvent, erro
 	return events, nil
 }
 
+type latin1Reader struct {
+	src io.Reader
+	buf []byte
+}
+
+func (r *latin1Reader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if cap(r.buf) < len(p)/2+1 {
+		r.buf = make([]byte, len(p)/2+1)
+	}
+	maxIn := len(p) / 2
+	if maxIn < 1 {
+		maxIn = 1
+	}
+	n, err := r.src.Read(r.buf[:maxIn])
+	out := 0
+	for i := 0; i < n; i++ {
+		b := r.buf[i]
+		if b < 0x80 {
+			p[out] = b
+			out++
+		} else {
+			p[out] = 0xC0 | (b >> 6)
+			p[out+1] = 0x80 | (b & 0x3F)
+			out += 2
+		}
+	}
+	return out, err
+}
+
+func xmlCharsetReader(charset string, input io.Reader) (io.Reader, error) {
+	switch strings.ToLower(strings.TrimSpace(charset)) {
+	case "iso-8859-1", "latin1", "latin-1", "windows-1252", "cp1252", "us-ascii", "ascii":
+		return &latin1Reader{src: input}, nil
+	default:
+		return nil, fmt.Errorf("unsupported xml charset %q", charset)
+	}
+}
+
+func decodeXMLWithCharset(raw []byte, dst any) error {
+	dec := xml.NewDecoder(bytes.NewReader(raw))
+	dec.CharsetReader = xmlCharsetReader
+	return dec.Decode(dst)
+}
+
 func checkSafeXMLTokens(raw []byte) error {
 	dec := xml.NewDecoder(bytes.NewReader(raw))
+	dec.CharsetReader = xmlCharsetReader
 	depth, tokens, roots := 0, 0, 0
 	for {
 		tok, err := dec.Token()
@@ -1203,7 +1251,7 @@ func checkSafeXMLTokens(raw []byte) error {
 		case xml.Directive:
 			return errors.New("XML directives refused")
 		case xml.ProcInst:
-			if x.Target != "xml" {
+			if x.Target != "xml" && x.Target != "xml-stylesheet" {
 				return errors.New("XML processing instruction refused")
 			}
 		}
@@ -1538,7 +1586,7 @@ func ParseSECForm4Feed(raw []byte, src SourceConfig, now int64) ([]IntelEvent, e
 			} `xml:"nonDerivativeTransaction"`
 		} `xml:"nonDerivativeTable"`
 	}
-	if err := xml.Unmarshal(trimmed, &doc); err != nil {
+	if err := decodeXMLWithCharset(trimmed, &doc); err != nil {
 		return nil, err
 	}
 	ticker := strings.ToUpper(trimText(doc.Issuer.Ticker, 16))

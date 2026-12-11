@@ -111,6 +111,7 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 			Query:      q.Get("q"),
 			MinUrgency: minUrgency,
 			Since:      since,
+			Lang:       q.Get("lang"),
 			Limit:      limit,
 		})
 		if err != nil {
@@ -312,6 +313,7 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 			MinCredibility: minCred,
 			ExcludeNoise:   excludeNoise,
 			SinceMs:        sinceMs,
+			Lang:           q.Get("lang"),
 			Limit:          limit,
 		})
 		if err != nil {

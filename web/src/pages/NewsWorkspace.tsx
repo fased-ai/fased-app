@@ -37,6 +37,7 @@ import {
   formatProbPct,
   formatRelativeTime,
   formatSignedDeltaPct,
+  isEnglishHeadline,
   setTradeNewsHandoff,
   syncIntelSources,
   toggleIntelPack,
@@ -96,6 +97,16 @@ import "./NewsWorkspace.css";
 
 type WireTab = "terminal" | "wire" | "calendar" | "predictions";
 
+const NEWS_LANG_FILTER_KEY = "fased.news.langFilter.v1";
+
+function readNewsLangFilter(): "en" | "all" {
+  try {
+    return localStorage.getItem(NEWS_LANG_FILTER_KEY) === "all" ? "all" : "en";
+  } catch {
+    return "en";
+  }
+}
+
 function wireTabFromRoute(route: string): WireTab {
   if (route === "news/wire" || route === "news/macro") return "wire";
   if (route === "news/calendar" || route === "news/intel") return "calendar";
@@ -147,6 +158,9 @@ export function NewsWorkspace() {
   const [region, setRegion] = useState("");
   const [catalyst, setCatalyst] = useState("");
   const [excludeNoise, setExcludeNoise] = useState(false);
+  const [langFilter, setLangFilter] = useState<"en" | "all">(() =>
+    readNewsLangFilter(),
+  );
   const [hours, setHours] = useState<TimeWindowHours>(72);
   const [sortMode, setSortMode] = useState<SortMode>("latest");
   const [query, setQuery] = useState("");
@@ -266,6 +280,7 @@ export function NewsWorkspace() {
         fetchIntelStories(reqCore, {
           category: singleCategoryParam,
           hours,
+          lang: langFilter,
           limit: 200,
         }).catch(() => null),
       ]);
@@ -287,7 +302,7 @@ export function NewsWorkspace() {
         setBusy(false);
       }
     }
-  }, [reqCore, singleCategoryParam, hours, t]);
+  }, [reqCore, singleCategoryParam, hours, langFilter, t]);
 
   const loadPredictions = useCallback(async () => {
     if (reqCore.mode !== "ready") return;
@@ -530,6 +545,9 @@ export function NewsWorkspace() {
       }
       if (catalyst && ev.catalyst !== catalyst) return false;
       if (excludeNoise && (ev.isOpinion || ev.isHistorical)) return false;
+      if (langFilter === "en" && !isEnglishHeadline(ev.title, ev.summary)) {
+        return false;
+      }
       if (deskPreset === "portfolio") {
         const hasPortfolioTicker = (ev.tickers ?? []).some((tk) =>
           portfolioTickers.has(tk.toUpperCase()),
@@ -569,6 +587,7 @@ export function NewsWorkspace() {
     categories,
     catalyst,
     excludeNoise,
+    langFilter,
     deskPreset,
     portfolioTickers,
     region,
@@ -1075,6 +1094,43 @@ export function NewsWorkspace() {
           </div>
         </div>
         <div className="wt-subbar-actions nws-rail-actions">
+          <div
+            className="nws-reader-view-seg nws-lang-seg"
+            role="group"
+            data-testid="news-lang-toggle"
+            aria-label={t("Language")}
+          >
+            <button
+              type="button"
+              data-testid="news-lang-en"
+              aria-pressed={langFilter === "en"}
+              className={langFilter === "en" ? "is-active" : ""}
+              title={t("English only")}
+              onClick={() => {
+                setLangFilter("en");
+                try {
+                  localStorage.setItem(NEWS_LANG_FILTER_KEY, "en");
+                } catch {}
+              }}
+            >
+              EN
+            </button>
+            <button
+              type="button"
+              data-testid="news-lang-all"
+              aria-pressed={langFilter === "all"}
+              className={langFilter === "all" ? "is-active" : ""}
+              title={t("All languages")}
+              onClick={() => {
+                setLangFilter("all");
+                try {
+                  localStorage.setItem(NEWS_LANG_FILTER_KEY, "all");
+                } catch {}
+              }}
+            >
+              {t("All")}
+            </button>
+          </div>
           <button
             type="button"
             className="f-icon-btn"

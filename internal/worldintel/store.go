@@ -246,6 +246,21 @@ WHERE story_id IN (
 	// #news displays strictly tradable Polymarket markets.
 	_, _ = s.db.Exec(`DELETE FROM intel_sources WHERE id = 'kalshi-open' AND built_in = 1`)
 	_, _ = s.db.Exec(`DELETE FROM intel_predictions WHERE lower(venue) = 'kalshi'`)
+
+	// PR 6H.3: Heal stale built-in feed URLs and disable auth-walled / 403-blocked defaults on existing DBs.
+	urlMigrations := [][3]string{
+		{"ft-home", "https://www.ft.com/rss/home", "https://www.ft.com/rss/home/international"},
+		{"yahoo-finance", "https://finance.yahoo.com/rss/topstories", "https://feeds.finance.yahoo.com/rss/2.0/headline?s=^GSPC,BTC-USD&region=US&lang=en-US"},
+		{"thedefiant-rss", "https://thedefiant.io/feed", "https://thedefiant.io/api/feed"},
+		{"businessinsider-rss", "https://www.businessinsider.com/rss", "https://feeds.businessinsider.com/custom/all"},
+		{"eia-press", "https://www.eia.gov/rss/press_room.xml", "https://www.eia.gov/rss/press_rss.xml"},
+		{"goldseek-rss", "https://www.goldseek.com/rss.xml", "https://goldseek.com/rss.xml"},
+		{"silverseek-rss", "https://www.silverseek.com/rss.xml", "https://silverseek.com/rss.xml"},
+	}
+	for _, m := range urlMigrations {
+		_, _ = s.db.Exec(`UPDATE intel_sources SET endpoint = ?, last_error = '' WHERE id = ? AND built_in = 1 AND endpoint = ?`, m[2], m[0], m[1])
+	}
+	_, _ = s.db.Exec(`UPDATE intel_sources SET enabled = 0, pack_id = '', last_error = '' WHERE id IN ('ucdp-conflict', 'globenewswire-crypto') AND built_in = 1 AND last_error != ''`)
 	return nil
 }
 

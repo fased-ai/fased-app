@@ -28,6 +28,7 @@ import {
   formatRelativeTime,
   formatSignedDeltaPct,
   formatSignedPct,
+  isEnglishHeadline,
   matchEventsForSymbol,
   NEWS_CATEGORIES,
   NEWS_REGIONS,
@@ -906,5 +907,16 @@ describe("news helpers and API wrappers", () => {
       glyph: "NV",
       tone: "is-equity",
     });
+    expect(
+      isEnglishHeadline("Federal Reserve signals cautious Treasury liquidity"),
+    ).toBe(true);
+    expect(isEnglishHeadline("Центральный банк повысил ставку до 18%")).toBe(
+      false,
+    );
+    expect(
+      isEnglishHeadline(
+        "El banco central anuncia nuevas medidas para la inflación",
+      ),
+    ).toBe(false);
   });
 });

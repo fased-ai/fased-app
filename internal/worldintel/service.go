@@ -543,7 +543,18 @@ func (s *Service) ListEvents(ctx context.Context, filter EventFilter) ([]IntelEv
 	if err != nil {
 		return nil, err
 	}
-	return enrichEventsTopicsAndFilterNoise(events), nil
+	enriched := enrichEventsTopicsAndFilterNoise(events)
+	lang := strings.ToLower(strings.TrimSpace(filter.Lang))
+	if lang != "" && lang != "all" {
+		filtered := make([]IntelEvent, 0, len(enriched))
+		for _, ev := range enriched {
+			if MatchesLanguageFilter(lang, ev.Title, ev.Summary) {
+				filtered = append(filtered, ev)
+			}
+		}
+		return filtered, nil
+	}
+	return enriched, nil
 }
 
 // ListStories queries the 96h hot in-memory canonical story ring (<1ms zero-disk read).
@@ -1027,6 +1038,16 @@ func (s *Service) ListPredictions(ctx context.Context, filter PredictionFilter) 
 
 // Sync fetches, parses, enriches, scores, persists, and broadcasts updates for one or all enabled sources.
 func (s *Service) Sync(ctx context.Context, sourceID string) (SyncResult, error) {
+	return s.syncInternal(ctx, sourceID, true)
+}
+
+// SyncDue runs scheduled broad-lane synchronization, skipping any enabled source whose
+// per-source PollIntervalSec cooldown has not yet elapsed since LastSyncAt.
+func (s *Service) SyncDue(ctx context.Context) (SyncResult, error) {
+	return s.syncInternal(ctx, "", false)
+}
+
+func (s *Service) syncInternal(ctx context.Context, sourceID string, force bool) (SyncResult, error) {
 	nowTime := s.now().UTC()
 	nowSec := nowTime.Unix()
 	nowMs := nowTime.UnixMilli()
@@ -1054,6 +1075,10 @@ func (s *Service) Sync(ctx context.Context, sourceID string) (SyncResult, error)
 			// Bulk REST sync skips persistent WebSocket streams and X API v2 list pollers
 			// (owned by PushEngine and XListPoller respectively).
 			if !s.fixtureMode && (wsSourceKinds[src.Kind] || src.Kind == KindXList) {
+				continue
+			}
+			// Scheduled SyncDue respects per-source PollIntervalSec to avoid redundant HTTP traffic.
+			if !force && src.PollIntervalSec > 0 && src.LastSyncAt > 0 && nowSec-src.LastSyncAt < int64(src.PollIntervalSec) {
 				continue
 			}
 			targets = append(targets, src)
