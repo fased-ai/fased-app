@@ -241,8 +241,6 @@ export function NewsBentoGrid({
             data-pane-kind={pane.kind}
             data-col-span={activeCol}
             data-row-span={activeRow}
-            draggable={!isMaximized && !isSettingsOpen}
-            onDragStart={(e) => handleDragStart(e, pane.instanceId)}
             onDragOver={(e) => handleDragOver(e, pane.instanceId)}
             onDrop={(e) => handleDrop(e, pane.instanceId)}
             onDragEnd={handleDragEnd}
@@ -262,6 +260,8 @@ export function NewsBentoGrid({
               <div
                 className="nws-bento-bar-left"
                 data-testid={`bento-drag-${pane.instanceId}`}
+                draggable={!isMaximized && !isSettingsOpen}
+                onDragStart={(e) => handleDragStart(e, pane.instanceId)}
                 title={t("Drag to reorder")}
               >
                 <GripHorizontal

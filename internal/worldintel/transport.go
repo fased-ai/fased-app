@@ -157,6 +157,20 @@ func fetchSourceConditionalWithAuth(ctx context.Context, client *http.Client, ov
 	if parsed, pErr := url.Parse(reqURL); pErr == nil {
 		host = strings.ToLower(parsed.Hostname())
 		switch src.Kind {
+		case KindPolymarket:
+			if host == "gamma-api.polymarket.com" {
+				q := parsed.Query()
+				if q.Get("end_date_min") == "" {
+					q.Set("end_date_min", now.UTC().Format(time.RFC3339))
+				}
+				q.Set("active", "true")
+				q.Set("closed", "false")
+				if q.Get("limit") == "" || q.Get("limit") == "40" {
+					q.Set("limit", "80")
+				}
+				parsed.RawQuery = q.Encode()
+				reqURL = parsed.String()
+			}
 		case KindFinnhub:
 			if byokFn != nil {
 				apiKey, _, ok := byokFn("finnhub")

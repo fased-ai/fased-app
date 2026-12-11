@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 var (
@@ -352,6 +353,44 @@ func ClassifyPredictionCategory(question, slug, rawCategory string, tickers []st
 		return norm
 	}
 	return CategoryPrediction
+}
+
+// ParsePredictionEndTime parses RFC3339 or YYYY-MM-DD prediction market expiry dates.
+func ParsePredictionEndTime(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{
+		time.RFC3339,
+		time.RFC3339Nano,
+		"2006-01-02T15:04:05Z",
+		"2006-01-02 15:04:05",
+		"2006-01-02",
+	} {
+		if t, err := time.Parse(layout, s); err == nil {
+			// Date-only end dates represent the end of that UTC day.
+			if layout == "2006-01-02" {
+				t = t.Add(23*time.Hour + 59*time.Minute + 59*time.Second)
+			}
+			return t.UTC(), true
+		}
+	}
+	return time.Time{}, false
+}
+
+// IsExpiredOrResolvedPrediction returns true if a prediction market is past its
+// endDate or effectively already settled (>=99.5% or <=0.5% implied probability).
+func IsExpiredOrResolvedPrediction(m PredictionMarket, now time.Time) bool {
+	if endT, ok := ParsePredictionEndTime(m.EndDate); ok {
+		if endT.Before(now.UTC().Add(-5 * time.Minute)) {
+			return true
+		}
+	}
+	if m.YesProb >= 0.995 || m.YesProb <= 0.005 {
+		return true
+	}
+	return false
 }
 
 func isNoisyStoredOddsShiftEvent(ev IntelEvent) bool {

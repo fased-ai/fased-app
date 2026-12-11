@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/fased-ai/fased-app/internal/sqliteutil"
 	_ "modernc.org/sqlite"
@@ -923,7 +924,7 @@ func (s *store) listPolymarketTokenIDs(ctx context.Context, limit int) ([]string
 		fetchLimit = 80
 	}
 	rows, err := s.reader().QueryContext(ctx, `
-SELECT yes_token_id, question, slug, category FROM intel_predictions
+SELECT yes_token_id, question, slug, category, end_date, yes_prob FROM intel_predictions
 WHERE venue = ? AND yes_token_id != ''
 ORDER BY volume_24h DESC, updated_at DESC
 LIMIT ?`, VenuePolymarket, fetchLimit)
@@ -931,11 +932,13 @@ LIMIT ?`, VenuePolymarket, fetchLimit)
 		return nil, err
 	}
 	defer rows.Close()
+	now := time.Now().UTC()
 	out := make([]string, 0, limit)
 	seen := make(map[string]struct{}, limit)
 	for rows.Next() {
-		var tok, question, slug, category string
-		if err := rows.Scan(&tok, &question, &slug, &category); err != nil {
+		var tok, question, slug, category, endDate string
+		var yesProb float64
+		if err := rows.Scan(&tok, &question, &slug, &category, &endDate, &yesProb); err != nil {
 			continue
 		}
 		tok = strings.TrimSpace(tok)
@@ -946,6 +949,9 @@ LIMIT ?`, VenuePolymarket, fetchLimit)
 			continue
 		}
 		if isNoisyPolymarketMarket(question, slug, category) {
+			continue
+		}
+		if IsExpiredOrResolvedPrediction(PredictionMarket{EndDate: endDate, YesProb: yesProb}, now) {
 			continue
 		}
 		seen[tok] = struct{}{}

@@ -4445,6 +4445,74 @@
   text-transform: capitalize;
 }
 
+/* PR 6G.1 — Natural Earth 110m Country Borders + Live Heat Choropleth & Multi-Category Calendar */
+
+.nws-map-country {
+  fill: var(--wt-raised);
+  stroke: var(--wt-bg);
+  stroke-width: 0.6;
+  transition: fill 0.14s ease;
+  cursor: pointer;
+}
+
+.nws-map-country:hover {
+  fill: var(--wt-raised-2);
+  stroke: var(--shell-accent);
+  stroke-width: 0.85;
+}
+
+.nws-map-country.is-heat-low {
+  fill: color-mix(in srgb, var(--shell-accent) 18%, var(--wt-raised));
+}
+
+.nws-map-country.is-heat-med {
+  fill: color-mix(in srgb, var(--wt-warn) 26%, var(--wt-raised));
+}
+
+.nws-map-country.is-heat-high {
+  fill: color-mix(in srgb, var(--wt-danger) 32%, var(--wt-raised));
+}
+
+.nws-cal-toolbar {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.nws-cal-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.nws-cal-next {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+  color: var(--shell-accent-text);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.nws-cmd-cal-row {
+  border-left: 2px solid transparent;
+  padding-left: 6px;
+}
+
+.nws-cmd-cal-row.is-imp-high {
+  border-left-color: var(--wt-danger);
+}
+
+.nws-cmd-cal-row.is-imp-medium {
+  border-left-color: var(--wt-warn);
+}
+
+.nws-cmd-cal-row.is-imp-low {
+  border-left-color: var(--wt-border);
+}
+
 @media (max-width: 1120px) {
   .nws-bento-grid {
     grid-template-columns: repeat(6, minmax(0, 1fr));

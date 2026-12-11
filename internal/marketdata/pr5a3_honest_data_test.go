@@ -142,10 +142,10 @@ func TestPR5A3HonestCalendarHeatmapDeFiLlamaScreenerAndSeasonality(t *testing.T)
 	}
 	defer liveSvc.Close()
 
-	// Verify real ForexFactory parsing & blackout trigger within 30m window.
+	// Verify real ForexFactory parsing (full high/med/low calendar) & high-impact blackout trigger within 30m window.
 	calLive, err := liveSvc.GetEconomicCalendar(t.Context(), 5)
-	if err != nil || calLive.Fixture || calLive.Source != "forexfactory-public" || len(calLive.Events) != 1 || calLive.Events[0].ShortLabel != "CPI" {
-		t.Fatalf("expected 1 live ForexFactory CPI event, got %+v err=%v", calLive, err)
+	if err != nil || calLive.Fixture || calLive.Source != "forexfactory-public" || len(calLive.Events) != 2 || calLive.Events[0].ShortLabel != "CPI" || calLive.Events[1].Category != "Bonds" {
+		t.Fatalf("expected 2 live ForexFactory events (CPI + Low Bond Auction), got %+v err=%v", calLive, err)
 	}
 	if blocked, ev := liveSvc.ActiveMacroBlackout(t.Context(), 30); !blocked || ev.ShortLabel != "CPI" {
 		t.Fatalf("expected active blackout from live CPI event, got blocked=%v ev=%+v", blocked, ev)

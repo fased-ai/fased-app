@@ -53,7 +53,7 @@ func DefaultSources() []SourceConfig {
 			ID:             "polymarket-top",
 			Name:           "Polymarket Active Markets",
 			Kind:           KindPolymarket,
-			Endpoint:       "https://gamma-api.polymarket.com/markets?active=true&closed=false&order=volume24hr&ascending=false&limit=40",
+			Endpoint:       "https://gamma-api.polymarket.com/markets?active=true&closed=false&order=volume24hr&ascending=false&limit=80",
 			Category:       CategoryPrediction,
 			Region:         RegionGlobal,
 			Lane:           LaneFast,
@@ -717,6 +717,8 @@ func ParsePolymarketJSON(raw []byte, now int64) ([]PredictionMarket, error) {
 		Liquidity     any             `json:"liquidity"`
 		OneDayChange  any             `json:"oneDayPriceChange"`
 		EndDate       string          `json:"endDate"`
+		Closed        *bool           `json:"closed"`
+		Active        *bool           `json:"active"`
 	}
 	var items []rawPoly
 	if err := json.Unmarshal(raw, &items); err != nil {
@@ -729,16 +731,30 @@ func ParsePolymarketJSON(raw []byte, now int64) ([]PredictionMarket, error) {
 		items = env.Data
 	}
 
+	nowTime := time.Unix(now, 0).UTC()
 	out := make([]PredictionMarket, 0, len(items))
-	for i, it := range items {
-		if i >= 60 {
+	for _, it := range items {
+		if len(out) >= 80 {
 			break
+		}
+		if it.Closed != nil && *it.Closed {
+			continue
+		}
+		if it.Active != nil && !*it.Active {
+			continue
 		}
 		q := trimText(it.Question, 280)
 		if q == "" {
 			continue
 		}
 		yesProb := parsePolymarketYesProb(it.OutcomePrices)
+		if yesProb >= 0.995 || yesProb <= 0.005 {
+			continue
+		}
+		endDate := trimText(it.EndDate, 64)
+		if endT, ok := ParsePredictionEndTime(endDate); ok && endT.Before(nowTime.Add(-5*time.Minute)) {
+			continue
+		}
 		noProb := clamp01(1 - yesProb)
 		yesTok, noTok := parsePolymarketTokenIDs(it.ClobTokenIDs)
 		slug := trimText(it.Slug, 120)

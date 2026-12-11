@@ -977,8 +977,16 @@ func (s *Service) ListPredictions(ctx context.Context, filter PredictionFilter) 
 	if err != nil {
 		return PredictionList{}, err
 	}
+	nowTime := s.now().UTC()
+	staleCutoff := nowTime.Unix() - 24*3600
 	markets := make([]PredictionMarket, 0, len(rawMarkets))
 	for _, m := range rawMarkets {
+		if IsExpiredOrResolvedPrediction(m, nowTime) {
+			continue
+		}
+		if !s.fixtureMode && m.UpdatedAt > 0 && m.UpdatedAt < staleCutoff {
+			continue
+		}
 		if !filter.IncludeSports && IsNoisySportsOrMicroMarket(m.Question, m.Slug, m.Category) {
 			continue
 		}
@@ -993,6 +1001,12 @@ func (s *Service) ListPredictions(ctx context.Context, filter PredictionFilter) 
 		if all, aErr := s.store.listPredictions(ctx, PredictionFilter{Category: filter.Category, Query: filter.Query, Limit: 250}); aErr == nil {
 			filteredArb := make([]PredictionMarket, 0, len(all))
 			for _, m := range all {
+				if IsExpiredOrResolvedPrediction(m, nowTime) {
+					continue
+				}
+				if !s.fixtureMode && m.UpdatedAt > 0 && m.UpdatedAt < staleCutoff {
+					continue
+				}
 				if !filter.IncludeSports && IsNoisySportsOrMicroMarket(m.Question, m.Slug, m.Category) {
 					continue
 				}
@@ -1163,7 +1177,7 @@ func (s *Service) syncFixtureSource(ctx context.Context, src SourceConfig, nowSe
 			Summary:      fmt.Sprintf("Fixture sync snapshot for %s (%s)", src.ID, src.Kind),
 			URL:          ValidateEventURL(src.Endpoint),
 			LinkVerified: true,
-			PublishedAt:  nowSec,
+			PublishedAt:  nowSec - 7200,
 			IngestedAt:   nowSec,
 			ReceivedAtMs: nowMs,
 			Lane:         src.Lane,
