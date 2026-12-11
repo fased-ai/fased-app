@@ -3,6 +3,12 @@ import {
   formatRoundPhaseLabel,
   resolveRoundPhaseCountdown,
 } from "./MineMarketChart";
+import {
+  computeRemainingSec,
+  nextRoundStageDelayMs,
+  resolveEffectiveEndsAtSec,
+  resolveRoundPhaseStage,
+} from "./RoundCountdown";
 import { aggregatePastRounds } from "./MineRecordsPanel";
 
 describe("resolveRoundPhaseCountdown", () => {
@@ -58,6 +64,73 @@ describe("resolveRoundPhaseCountdown", () => {
       label: "Claim",
       phaseSec: 0,
     });
+  });
+});
+
+describe("RoundCountdown discrete stage scheduler", () => {
+  it("resolves discrete phase stages across 90s/60s/30s/0s boundaries", () => {
+    expect(resolveRoundPhaseStage("COMMIT", 300)).toMatchObject({
+      stage: "commit",
+      phase: "COMMIT",
+      pastCommitCutoff: false,
+      withinCommitLead30s: false,
+      withinClosing60s: false,
+      isRolling: false,
+    });
+    expect(resolveRoundPhaseStage("COMMIT", 75)).toMatchObject({
+      stage: "commit_lead",
+      phase: "COMMIT",
+      pastCommitCutoff: false,
+      withinCommitLead30s: true,
+      withinClosing60s: false,
+      isRolling: false,
+    });
+    expect(resolveRoundPhaseStage("COMMIT", 45)).toMatchObject({
+      stage: "reveal",
+      phase: "REVEAL",
+      pastCommitCutoff: true,
+      withinCommitLead30s: false,
+      withinClosing60s: true,
+      isRolling: false,
+    });
+    expect(resolveRoundPhaseStage("COMMIT", 12)).toMatchObject({
+      stage: "observe",
+      phase: "OBSERVE",
+      pastCommitCutoff: true,
+      withinClosing60s: true,
+      isRolling: false,
+    });
+    expect(resolveRoundPhaseStage("COMMIT", 0)).toMatchObject({
+      stage: "rolling",
+      pastCommitCutoff: true,
+      withinClosing60s: false,
+      isRolling: true,
+    });
+  });
+
+  it("jumps directly to the next discrete threshold crossing instead of ticking at 1 Hz", () => {
+    const endsAtSec = 1000;
+    // At t = 700s -> rem = 300s -> next crossing is rem <= 90s at t > 909s (delay ~209s)
+    const d1 = nextRoundStageDelayMs(endsAtSec, 700_000)!;
+    expect(d1).toBeGreaterThan(208_000);
+    expect(computeRemainingSec(endsAtSec, 700_000 + d1)).toBe(90);
+
+    // At t = 910s -> rem = 90s -> next crossing is rem <= 60s at t > 939s (delay ~29s)
+    const d2 = nextRoundStageDelayMs(endsAtSec, 910_000)!;
+    expect(d2).toBeGreaterThan(28_000);
+    expect(computeRemainingSec(endsAtSec, 910_000 + d2)).toBe(60);
+
+    // At t = 940s -> rem = 60s -> next crossing is rem <= 30s at t > 969s (delay ~29s)
+    const d3 = nextRoundStageDelayMs(endsAtSec, 940_000)!;
+    expect(computeRemainingSec(endsAtSec, 940_000 + d3)).toBe(30);
+
+    // At t = 970s -> rem = 30s -> next crossing is rem <= 0s at t > 999s (delay ~29s)
+    const d4 = nextRoundStageDelayMs(endsAtSec, 970_000)!;
+    expect(computeRemainingSec(endsAtSec, 970_000 + d4)).toBe(0);
+
+    // At rem === 0 -> no more stage transitions
+    expect(nextRoundStageDelayMs(endsAtSec, 1_000_000)).toBeNull();
+    expect(resolveEffectiveEndsAtSec(0, 120, 10_000)).toBeCloseTo(130, 5);
   });
 });
 

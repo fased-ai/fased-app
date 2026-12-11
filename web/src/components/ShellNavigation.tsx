@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import {
   Bell,
   BookOpen,
@@ -21,7 +21,7 @@ import {
 import logo from "../assets/fased-logo.svg";
 import logoLight from "../assets/fased-logo-light.svg";
 import { NotificationInboxPopover } from "./NotificationInboxPopover";
-import { useWorkspace } from "../workspace";
+import { useNotifications, useWorkspace } from "../workspace";
 import { useUI } from "../ui-preferences";
 
 export const shellPages = [
@@ -111,58 +111,197 @@ export function formatAutoLockCountdown(remSec: number): string {
   return `${m}:${String(rem).padStart(2, "0")}`;
 }
 
+export function nextAutoLockTickMs(remSec: number): number {
+  const rem = Math.max(0, Math.floor(remSec));
+  if (rem <= 0) return 10_000;
+  if (rem <= 300) return 1_000;
+  return Math.min(60_000, Math.max(1_000, (rem - 300) * 1000));
+}
+
+export const ShellAutoLockBadge = memo(function ShellAutoLockBadge() {
+  const { core, openSettingsModal } = useWorkspace();
+  const { t } = useUI();
+  const autoLockMinutes = core.sessionAutoLockMinutes;
+  const computeRemaining = () =>
+    core.mode === "ready" && autoLockMinutes > 0
+      ? Math.max(
+          0,
+          autoLockMinutes * 60 -
+            Math.floor((Date.now() - core.getSessionLastActivityMs()) / 1000),
+        )
+      : null;
+
+  const [autoLockRemainingSec, setAutoLockRemainingSec] = useState<
+    number | null
+  >(computeRemaining);
+  const autoLockCheckRef = useRef(0);
+
+  useEffect(() => {
+    if (core.mode !== "ready" || autoLockMinutes <= 0) {
+      setAutoLockRemainingSec(null);
+      return;
+    }
+    let cancelled = false;
+    let timerId: number | undefined;
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState === "hidden"
+      ) {
+        return;
+      }
+      const rem = Math.max(
+        0,
+        autoLockMinutes * 60 -
+          Math.floor((Date.now() - core.getSessionLastActivityMs()) / 1000),
+      );
+      setAutoLockRemainingSec((prev) => (prev === rem ? prev : rem));
+      if (rem === 0) {
+        const now = Date.now();
+        if (now - autoLockCheckRef.current >= 10_000) {
+          autoLockCheckRef.current = now;
+          void core.refreshSession().catch(() => {});
+        }
+      }
+      timerId = window.setTimeout(scheduleNext, nextAutoLockTickMs(rem));
+    };
+
+    const onVisibilityChange = () => {
+      if (cancelled) return;
+      if (timerId !== undefined) {
+        window.clearTimeout(timerId);
+        timerId = undefined;
+      }
+      if (
+        typeof document === "undefined" ||
+        document.visibilityState !== "hidden"
+      ) {
+        scheduleNext();
+      }
+    };
+
+    scheduleNext();
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    return () => {
+      cancelled = true;
+      if (timerId !== undefined) window.clearTimeout(timerId);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+    };
+  }, [core, core.mode, core.refreshSession, autoLockMinutes]);
+
+  if (core.mode !== "ready") return null;
+
+  const tooltip =
+    autoLockMinutes === 0
+      ? t("Session auto-lock: Never")
+      : `${t("Session Auto-Lock")}: ${formatAutoLockCountdown(autoLockRemainingSec ?? autoLockMinutes * 60)}`;
+
+  return (
+    <button
+      type="button"
+      className={`shell-autolock${
+        autoLockRemainingSec !== null && autoLockRemainingSec <= 300
+          ? " is-expiring"
+          : ""
+      }`}
+      aria-label={tooltip}
+      data-tooltip={tooltip}
+      onClick={() => openSettingsModal("security")}
+    >
+      <LockKeyhole size={12} aria-hidden="true" />
+      {autoLockRemainingSec !== null && (
+        <span className="shell-autolock-text">
+          {formatAutoLockCountdown(autoLockRemainingSec)}
+        </span>
+      )}
+    </button>
+  );
+});
+
+const ShellMoreUnreadBadge = memo(function ShellMoreUnreadBadge() {
+  const { unread } = useNotifications();
+  if (unread <= 0) return null;
+  return (
+    <span className="shell-more-badge">{unread > 99 ? "99+" : unread}</span>
+  );
+});
+
+const ShellMobileNotificationsButton = memo(
+  function ShellMobileNotificationsButton({
+    name,
+    Icon,
+    onCloseMenu,
+  }: {
+    name: string;
+    Icon: typeof Bell;
+    onCloseMenu: () => void;
+  }) {
+    const { unread, setNoticesOpen } = useNotifications();
+    const { t } = useUI();
+    return (
+      <button
+        type="button"
+        aria-label={`${t("Notifications")}, ${unread} ${t("unread")}`}
+        onClick={() => {
+          onCloseMenu();
+          setNoticesOpen(true);
+        }}
+      >
+        <Icon size={17} aria-hidden="true" />
+        <span>{t(name)}</span>
+        {unread > 0 && (
+          <span className="shell-more-badge" aria-hidden="true">
+            {unread > 99 ? "99+" : unread}
+          </span>
+        )}
+      </button>
+    );
+  },
+);
+
+const ShellNotificationsBell = memo(function ShellNotificationsBell() {
+  const { unread, setNoticesOpen } = useNotifications();
+  const { t } = useUI();
+  const label = `${t("Notifications")}, ${unread} ${t("unread")}`;
+  return (
+    <span className="shell-desktop-utility" data-notices-toggle="1">
+      <button
+        type="button"
+        className="shell-icon"
+        aria-label={label}
+        data-tooltip={label}
+        onClick={() => setNoticesOpen((prev) => !prev)}
+      >
+        <Bell size={17} aria-hidden="true" />
+      </button>
+      {unread > 0 && (
+        <span
+          className="shell-unread"
+          aria-label={`${unread} ${t("unread")}`}
+        />
+      )}
+    </span>
+  );
+});
+
 export function ShellNavigation(_props: { online?: boolean }) {
-  const {
-    core,
-    route,
-    navigate,
-    unread,
-    noticesOpen,
-    setNoticesOpen,
-    openSettingsModal,
-  } = useWorkspace();
+  const { core, route, navigate, setNoticesOpen, openSettingsModal } =
+    useWorkspace();
   const { t } = useUI();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  const autoLockCheckRef = useRef(0);
   const menuButton = useRef<HTMLButtonElement>(null);
   const menuBox = useRef<HTMLDivElement>(null);
   const moreButton = useRef<HTMLButtonElement>(null);
   const moreBox = useRef<HTMLDivElement>(null);
 
   const moreActive = shellMorePages.some((p) => isMorePageActive(route, p));
-
-  useEffect(() => {
-    if (core.mode !== "ready" || core.sessionAutoLockMinutes <= 0) return;
-    setNowMs(Date.now());
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, [core.mode, core.sessionAutoLockMinutes]);
-
-  const autoLockMinutes = core.sessionAutoLockMinutes;
-  const autoLockRemainingSec =
-    core.mode === "ready" && autoLockMinutes > 0
-      ? Math.max(
-          0,
-          autoLockMinutes * 60 -
-            Math.floor((nowMs - core.getSessionLastActivityMs()) / 1000),
-        )
-      : null;
-
-  useEffect(() => {
-    if (
-      core.mode !== "ready" ||
-      autoLockRemainingSec !== 0 ||
-      autoLockMinutes <= 0
-    ) {
-      return;
-    }
-    const now = Date.now();
-    if (now - autoLockCheckRef.current < 10_000) return;
-    autoLockCheckRef.current = now;
-    void core.refreshSession().catch(() => {});
-  }, [core.mode, core.refreshSession, autoLockRemainingSec, autoLockMinutes]);
 
   useEffect(() => {
     setMobileMenuOpen(false);
@@ -302,10 +441,8 @@ export function ShellNavigation(_props: { online?: boolean }) {
                   >
                     <p.icon size={16} aria-hidden="true" />
                     <span>{t(p.name)}</span>
-                    {p.matchPrefix === "notifications" && unread > 0 && (
-                      <span className="shell-more-badge">
-                        {unread > 99 ? "99+" : unread}
-                      </span>
+                    {p.matchPrefix === "notifications" && (
+                      <ShellMoreUnreadBadge />
                     )}
                   </a>
                 );
@@ -369,23 +506,12 @@ export function ShellNavigation(_props: { online?: boolean }) {
               {shellMorePages.map((p) => {
                 if (p.matchPrefix === "notifications") {
                   return (
-                    <button
+                    <ShellMobileNotificationsButton
                       key={p.path}
-                      type="button"
-                      aria-label={`${t("Notifications")}, ${unread} ${t("unread")}`}
-                      onClick={() => {
-                        closeMobileMenu();
-                        setNoticesOpen(true);
-                      }}
-                    >
-                      <p.icon size={17} aria-hidden="true" />
-                      <span>{t(p.name)}</span>
-                      {unread > 0 && (
-                        <span className="shell-more-badge" aria-hidden="true">
-                          {unread > 99 ? "99+" : unread}
-                        </span>
-                      )}
-                    </button>
+                      name={p.name}
+                      Icon={p.icon}
+                      onCloseMenu={closeMobileMenu}
+                    />
                   );
                 }
                 const active = isMorePageActive(route, p);
@@ -463,48 +589,9 @@ export function ShellNavigation(_props: { online?: boolean }) {
           </button>
         </span>
 
-        <span className="shell-desktop-utility" data-notices-toggle="1">
-          {utility(
-            `${t("Notifications")}, ${unread} ${t("unread")}`,
-            Bell,
-            () => setNoticesOpen(!noticesOpen),
-          )}
-          {unread > 0 && (
-            <span
-              className="shell-unread"
-              aria-label={`${unread} ${t("unread")}`}
-            />
-          )}
-        </span>
+        <ShellNotificationsBell />
 
-        {core.mode === "ready" && (
-          <button
-            type="button"
-            className={`shell-autolock${
-              autoLockRemainingSec !== null && autoLockRemainingSec <= 300
-                ? " is-expiring"
-                : ""
-            }`}
-            aria-label={
-              autoLockMinutes === 0
-                ? t("Session auto-lock: Never")
-                : `${t("Session Auto-Lock")}: ${formatAutoLockCountdown(autoLockRemainingSec ?? autoLockMinutes * 60)}`
-            }
-            data-tooltip={
-              autoLockMinutes === 0
-                ? t("Session auto-lock: Never")
-                : `${t("Session Auto-Lock")}: ${formatAutoLockCountdown(autoLockRemainingSec ?? autoLockMinutes * 60)}`
-            }
-            onClick={() => openSettingsModal("security")}
-          >
-            <LockKeyhole size={12} aria-hidden="true" />
-            {autoLockRemainingSec !== null && (
-              <span className="shell-autolock-text">
-                {formatAutoLockCountdown(autoLockRemainingSec)}
-              </span>
-            )}
-          </button>
-        )}
+        <ShellAutoLockBadge />
 
         {utility("Settings", Settings2, () => openSettingsModal("general"))}
 

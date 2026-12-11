@@ -40,7 +40,7 @@ import {
   Webhook,
 } from "../icons";
 import { useUI } from "../ui-preferences";
-import { useWorkspace } from "../workspace";
+import { useNotifications, useWorkspace } from "../workspace";
 
 export type NotificationsPanelSection =
   "all" | "rules" | "telegram" | "webhooks";
@@ -51,8 +51,9 @@ export function NotificationsPanel({
   section?: NotificationsPanelSection;
 } = {}) {
   const { t } = useUI();
-  const { core, notificationPrefs, updateNotificationPrefs, pushNotification } =
-    useWorkspace();
+  const { core } = useWorkspace();
+  const { notificationPrefs, updateNotificationPrefs, pushNotification } =
+    useNotifications();
 
   const [expandedEngine, setExpandedEngine] =
     useState<NotificationSource | null>(null);

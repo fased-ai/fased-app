@@ -34,13 +34,59 @@ const (
 	DevnetProfileRelease = "release"
 )
 
-func (e *Engine) readSettingBool(key string, fallback bool) bool {
+func (e *Engine) hydrateSettingsCache() {
 	if e == nil || e.db == nil {
-		return fallback
+		return
 	}
-	var raw string
-	err := e.db.QueryRow(`SELECT value FROM mining_settings WHERE key = ?`, key).Scan(&raw)
+	rows, err := e.db.Query(`SELECT key, value FROM mining_settings`)
 	if err != nil {
+		return
+	}
+	defer rows.Close()
+	loaded := make(map[string]string, 8)
+	for rows.Next() {
+		var k, v string
+		if rows.Scan(&k, &v) == nil {
+			loaded[k] = v
+		}
+	}
+	e.settingsMu.Lock()
+	e.settingsCache = loaded
+	e.settingsLoaded = true
+	e.settingsMu.Unlock()
+}
+
+func (e *Engine) readSettingCached(key string) (string, bool) {
+	if e == nil || e.db == nil {
+		return "", false
+	}
+	e.settingsMu.RLock()
+	if e.settingsLoaded {
+		v, ok := e.settingsCache[key]
+		e.settingsMu.RUnlock()
+		return v, ok
+	}
+	e.settingsMu.RUnlock()
+
+	e.hydrateSettingsCache()
+	e.settingsMu.RLock()
+	if e.settingsLoaded {
+		v, ok := e.settingsCache[key]
+		e.settingsMu.RUnlock()
+		return v, ok
+	}
+	e.settingsMu.RUnlock()
+
+	var raw string
+	if err := e.db.QueryRow(`SELECT value FROM mining_settings WHERE key = ?`, key).Scan(&raw); err != nil {
+		return "", false
+	}
+	return raw, true
+}
+
+func (e *Engine) readSettingBool(key string, fallback bool) bool {
+	raw, ok := e.readSettingCached(key)
+	if !ok {
 		return fallback
 	}
 	switch strings.ToLower(strings.TrimSpace(raw)) {
@@ -54,11 +100,8 @@ func (e *Engine) readSettingBool(key string, fallback bool) bool {
 }
 
 func (e *Engine) readSettingString(key, fallback string) string {
-	if e == nil || e.db == nil {
-		return fallback
-	}
-	var raw string
-	if err := e.db.QueryRow(`SELECT value FROM mining_settings WHERE key = ?`, key).Scan(&raw); err != nil {
+	raw, ok := e.readSettingCached(key)
+	if !ok {
 		return fallback
 	}
 	clean := strings.TrimSpace(raw)
@@ -79,6 +122,14 @@ func (e *Engine) writeSetting(ctx context.Context, key, value string) error {
 		 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
 		key, value, now,
 	)
+	if err == nil {
+		e.settingsMu.Lock()
+		if e.settingsCache == nil {
+			e.settingsCache = make(map[string]string, 8)
+		}
+		e.settingsCache[key] = value
+		e.settingsMu.Unlock()
+	}
 	return err
 }
 
@@ -87,11 +138,21 @@ func (e *Engine) seedSettingIfMissing(ctx context.Context, key, value string) er
 		return nil
 	}
 	now := e.now().UTC().Unix()
-	_, err := e.db.ExecContext(
+	res, err := e.db.ExecContext(
 		ctx,
 		`INSERT OR IGNORE INTO mining_settings(key, value, updated_at) VALUES (?, ?, ?)`,
 		key, value, now,
 	)
+	if err == nil {
+		if n, _ := res.RowsAffected(); n > 0 {
+			e.settingsMu.Lock()
+			if e.settingsCache == nil {
+				e.settingsCache = make(map[string]string, 8)
+			}
+			e.settingsCache[key] = value
+			e.settingsMu.Unlock()
+		}
+	}
 	return err
 }
 

@@ -657,318 +657,7 @@ func (h *HTTPHandler) streamWSAPI(w http.ResponseWriter, r *http.Request, token 
 		}
 	}()
 
-	var topicMu sync.Mutex
-	activeTopics := make(map[string]func())
-	var subWG sync.WaitGroup
-
-	stopAllTopics := func() {
-		topicMu.Lock()
-		cancels := make([]func(), 0, len(activeTopics))
-		for k, fn := range activeTopics {
-			cancels = append(cancels, fn)
-			delete(activeTopics, k)
-		}
-		topicMu.Unlock()
-		for _, fn := range cancels {
-			fn()
-		}
-	}
-
-	subscribeTopic := func(rawTopic string) error {
-		parsed, err := parseStreamTopic(rawTopic)
-		if err != nil {
-			return err
-		}
-		topicMu.Lock()
-		if _, exists := activeTopics[parsed.raw]; exists {
-			topicMu.Unlock()
-			return nil
-		}
-		if len(activeTopics) >= maxStreamTopicsPerConn {
-			topicMu.Unlock()
-			return errors.New("stream topic subscription limit exceeded")
-		}
-		subCtx, subCancel := context.WithCancel(ctx)
-		activeTopics[parsed.raw] = subCancel
-		topicMu.Unlock()
-
-		stopEntry := func() {
-			subCancel()
-			topicMu.Lock()
-			delete(activeTopics, parsed.raw)
-			topicMu.Unlock()
-		}
-
-		switch parsed.kind {
-		case "intel":
-			svc, sErr := h.store.worldIntelService()
-			if sErr != nil {
-				stopEntry()
-				return errors.New("world intelligence unavailable")
-			}
-			ch, unsub := svc.Subscribe(worldintel.StreamFilter{})
-			subWG.Add(1)
-			go func() {
-				defer subWG.Done()
-				defer unsub()
-				for {
-					select {
-					case <-subCtx.Done():
-						return
-					case evt, ok := <-ch:
-						if !ok {
-							return
-						}
-						enqueue(streamOutboundFrame{
-							Type:      "event",
-							Topic:     parsed.raw,
-							Event:     evt.Type,
-							Timestamp: evt.Timestamp,
-							Payload:   evt,
-						})
-					}
-				}
-			}()
-		case "automation":
-			svc, sErr := h.store.automationService()
-			if sErr != nil {
-				stopEntry()
-				return errors.New("automation unavailable")
-			}
-			ch, unsub := svc.Subscribe()
-			subWG.Add(1)
-			go func() {
-				defer subWG.Done()
-				defer unsub()
-				for {
-					select {
-					case <-subCtx.Done():
-						return
-					case evt, ok := <-ch:
-						if !ok {
-							return
-						}
-						enqueue(streamOutboundFrame{
-							Type:      "event",
-							Topic:     parsed.raw,
-							Event:     evt.Type,
-							Timestamp: evt.Timestamp,
-							Payload:   evt,
-						})
-					}
-				}
-			}()
-		case "tasks", "task":
-			eng, tErr := h.store.tasksEngine()
-			if tErr != nil {
-				stopEntry()
-				return errors.New("tasks engine unavailable")
-			}
-			ch, unsub := eng.Subscribe()
-			subWG.Add(1)
-			go func() {
-				defer subWG.Done()
-				defer unsub()
-				for {
-					select {
-					case <-subCtx.Done():
-						return
-					case evt, ok := <-ch:
-						if !ok {
-							return
-						}
-						if parsed.kind == "task" && evt.TaskID != parsed.symbol && evt.Event != "tasks.killed" {
-							continue
-						}
-						enqueue(streamOutboundFrame{
-							Type:      "event",
-							Topic:     parsed.raw,
-							Event:     evt.Event,
-							Timestamp: evt.Timestamp,
-							Payload:   evt,
-						})
-					}
-				}
-			}()
-		case "mining":
-			mEng, mErr := h.store.wenMiningEngine()
-			if mErr != nil {
-				stopEntry()
-				return errors.New("mining engine unavailable")
-			}
-			ch, unsub := mEng.Subscribe()
-			subWG.Add(1)
-			go func() {
-				defer subWG.Done()
-				defer unsub()
-				for {
-					select {
-					case <-subCtx.Done():
-						return
-					case evt, ok := <-ch:
-						if !ok {
-							return
-						}
-						enqueue(streamOutboundFrame{
-							Type:      "event",
-							Topic:     parsed.raw,
-							Event:     evt.Event,
-							Timestamp: evt.Timestamp,
-							Payload:   evt,
-						})
-					}
-				}
-			}()
-		case "mining:price":
-			rec, fErr := h.store.miningPriceRecorder()
-			if fErr != nil {
-				stopEntry()
-				return errors.New("mining USD feed unavailable")
-			}
-			ch, unsub := rec.Subscribe()
-			subWG.Add(1)
-			go func() {
-				defer subWG.Done()
-				defer unsub()
-				for {
-					select {
-					case <-subCtx.Done():
-						return
-					case tick, ok := <-ch:
-						if !ok {
-							return
-						}
-						enqueue(streamOutboundFrame{
-							Type:      "event",
-							Topic:     parsed.raw,
-							Event:     "tick",
-							Timestamp: tick.QuoteAtMs,
-							Payload:   tick,
-						})
-					}
-				}
-			}()
-		case "swarm":
-			svc, sErr := h.store.swarmService()
-			if sErr != nil {
-				stopEntry()
-				return errors.New("swarm unavailable")
-			}
-			ch, unsub := svc.Subscribe()
-			subWG.Add(1)
-			go func() {
-				defer subWG.Done()
-				defer unsub()
-				for {
-					select {
-					case <-subCtx.Done():
-						return
-					case evt, ok := <-ch:
-						if !ok {
-							return
-						}
-						enqueue(streamOutboundFrame{
-							Type:      "event",
-							Topic:     parsed.raw,
-							Event:     evt.Type,
-							Timestamp: evt.Timestamp,
-							Payload:   evt.Envelope,
-						})
-					}
-				}
-			}()
-		case "hl_user":
-			ch, unsub, uErr := h.store.subscribeHyperliquidUserStream(subCtx, parsed.hlUserAcct, parsed.hlUserVault)
-			if uErr != nil {
-				stopEntry()
-				return uErr
-			}
-			subWG.Add(1)
-			go func() {
-				defer subWG.Done()
-				defer unsub()
-				for {
-					select {
-					case <-subCtx.Done():
-						return
-					case evt, ok := <-ch:
-						if !ok {
-							return
-						}
-						enqueue(streamOutboundFrame{
-							Type:      "event",
-							Topic:     parsed.raw,
-							Event:     evt.Channel,
-							Timestamp: evt.Timestamp,
-							Payload:   evt,
-						})
-					}
-				}
-			}()
-		case "allmids", "composite", "liquidation", "candle", "orderbook", "heatmap", "trade", "footprint":
-			svc, sErr := h.store.marketDataService()
-			if sErr != nil {
-				stopEntry()
-				return errors.New("market data service unavailable")
-			}
-			if h.streamFanout == nil {
-				h.streamFanout = newStreamFanoutBroker()
-			}
-			unsubFanout := h.streamFanout.subscribeMarket(parsed, svc, enqueueRaw)
-			topicMu.Lock()
-			if _, stillActive := activeTopics[parsed.raw]; stillActive {
-				activeTopics[parsed.raw] = func() {
-					unsubFanout()
-					subCancel()
-				}
-				topicMu.Unlock()
-			} else {
-				topicMu.Unlock()
-				unsubFanout()
-				subCancel()
-				return nil
-			}
-			if parsed.kind == "composite" {
-				subWG.Add(1)
-				go func() {
-					defer subWG.Done()
-					initCtx, initCancel := context.WithTimeout(subCtx, 10*time.Second)
-					snap, snapErr := svc.GetCrossExchangeComposite(initCtx, parsed.symbol, 3600)
-					initCancel()
-					if snapErr == nil {
-						enqueue(streamOutboundFrame{
-							Type:      "event",
-							Topic:     parsed.raw,
-							Event:     "composite",
-							Timestamp: snap.UpdatedAt * 1000,
-							Payload:   snap,
-						})
-					}
-				}()
-			} else if parsed.kind == "allmids" {
-				subWG.Add(1)
-				go func() {
-					defer subWG.Done()
-					initCtx, initCancel := context.WithTimeout(subCtx, 10*time.Second)
-					snap, snapErr := svc.GetAllMids(initCtx, parsed.venue)
-					initCancel()
-					if snapErr == nil && len(snap.Mids) > 0 {
-						enqueue(streamOutboundFrame{
-							Type:      "event",
-							Topic:     parsed.raw,
-							Event:     "allmids",
-							Timestamp: snap.Timestamp,
-							Payload:   snap,
-						})
-					}
-				}()
-			}
-		default:
-			stopEntry()
-			return errors.New("unsupported stream topic")
-		}
-		return nil
-	}
+	mux := newStreamSessionMux(ctx, h, enqueueRaw, enqueue)
 
 	enqueue(streamOutboundFrame{
 		Type:      "ready",
@@ -1002,7 +691,7 @@ func (h *HTTPHandler) streamWSAPI(w http.ResponseWriter, r *http.Request, token 
 		case "sub":
 			var subscribed []string
 			for _, topic := range req.Topics {
-				if sErr := subscribeTopic(topic); sErr != nil {
+				if sErr := mux.subscribe(topic); sErr != nil {
 					enqueue(streamOutboundFrame{
 						Type:      "error",
 						Topic:     topic,
@@ -1022,17 +711,7 @@ func (h *HTTPHandler) streamWSAPI(w http.ResponseWriter, r *http.Request, token 
 				})
 			}
 		case "unsub":
-			var removed []string
-			topicMu.Lock()
-			for _, topic := range req.Topics {
-				k := strings.TrimSpace(topic)
-				if fn, ok := activeTopics[k]; ok {
-					fn()
-					delete(activeTopics, k)
-					removed = append(removed, k)
-				}
-			}
-			topicMu.Unlock()
+			removed := mux.unsubscribe(req.Topics)
 			if len(removed) > 0 {
 				enqueue(streamOutboundFrame{
 					Type:      "ack",
@@ -1051,9 +730,514 @@ func (h *HTTPHandler) streamWSAPI(w http.ResponseWriter, r *http.Request, token 
 	}
 
 	cancel()
-	stopAllTopics()
+	mux.stopAll()
 	_ = conn.Close(websocket.StatusGoingAway, "")
 	_ = conn.CloseNow()
 	writeWG.Wait()
-	subWG.Wait()
+	mux.wait()
+}
+
+type streamSessionMux struct {
+	ctx        context.Context
+	h          *HTTPHandler
+	enqueueRaw func([]byte)
+	enqueue    func(streamOutboundFrame)
+
+	topicMu      sync.Mutex
+	activeTopics map[string]func()
+	subWG        sync.WaitGroup
+}
+
+func newStreamSessionMux(ctx context.Context, h *HTTPHandler, enqueueRaw func([]byte), enqueue func(streamOutboundFrame)) *streamSessionMux {
+	return &streamSessionMux{
+		ctx:          ctx,
+		h:            h,
+		enqueueRaw:   enqueueRaw,
+		enqueue:      enqueue,
+		activeTopics: make(map[string]func()),
+	}
+}
+
+func (m *streamSessionMux) stopAll() {
+	m.topicMu.Lock()
+	cancels := make([]func(), 0, len(m.activeTopics))
+	for k, fn := range m.activeTopics {
+		cancels = append(cancels, fn)
+		delete(m.activeTopics, k)
+	}
+	m.topicMu.Unlock()
+	for _, fn := range cancels {
+		fn()
+	}
+}
+
+func (m *streamSessionMux) wait() {
+	m.subWG.Wait()
+}
+
+func (m *streamSessionMux) unsubscribe(topics []string) []string {
+	var removed []string
+	m.topicMu.Lock()
+	for _, topic := range topics {
+		k := strings.TrimSpace(topic)
+		if fn, ok := m.activeTopics[k]; ok {
+			fn()
+			delete(m.activeTopics, k)
+			removed = append(removed, k)
+		}
+	}
+	m.topicMu.Unlock()
+	return removed
+}
+
+func (m *streamSessionMux) subscribe(rawTopic string) error {
+	parsed, err := parseStreamTopic(rawTopic)
+	if err != nil {
+		return err
+	}
+	m.topicMu.Lock()
+	if _, exists := m.activeTopics[parsed.raw]; exists {
+		m.topicMu.Unlock()
+		return nil
+	}
+	if len(m.activeTopics) >= maxStreamTopicsPerConn {
+		m.topicMu.Unlock()
+		return errors.New("stream topic subscription limit exceeded")
+	}
+	subCtx, subCancel := context.WithCancel(m.ctx)
+	m.activeTopics[parsed.raw] = subCancel
+	m.topicMu.Unlock()
+
+	stopEntry := func() {
+		subCancel()
+		m.topicMu.Lock()
+		delete(m.activeTopics, parsed.raw)
+		m.topicMu.Unlock()
+	}
+
+	h := m.h
+	enqueue := m.enqueue
+	enqueueRaw := m.enqueueRaw
+
+	switch parsed.kind {
+	case "intel":
+		svc, sErr := h.store.worldIntelService()
+		if sErr != nil {
+			stopEntry()
+			return errors.New("world intelligence unavailable")
+		}
+		ch, unsub := svc.Subscribe(worldintel.StreamFilter{})
+		m.subWG.Add(1)
+		go func() {
+			defer m.subWG.Done()
+			defer unsub()
+			for {
+				select {
+				case <-subCtx.Done():
+					return
+				case evt, ok := <-ch:
+					if !ok {
+						return
+					}
+					enqueue(streamOutboundFrame{
+						Type:      "event",
+						Topic:     parsed.raw,
+						Event:     evt.Type,
+						Timestamp: evt.Timestamp,
+						Payload:   evt,
+					})
+				}
+			}
+		}()
+	case "automation":
+		svc, sErr := h.store.automationService()
+		if sErr != nil {
+			stopEntry()
+			return errors.New("automation unavailable")
+		}
+		ch, unsub := svc.Subscribe()
+		m.subWG.Add(1)
+		go func() {
+			defer m.subWG.Done()
+			defer unsub()
+			for {
+				select {
+				case <-subCtx.Done():
+					return
+				case evt, ok := <-ch:
+					if !ok {
+						return
+					}
+					enqueue(streamOutboundFrame{
+						Type:      "event",
+						Topic:     parsed.raw,
+						Event:     evt.Type,
+						Timestamp: evt.Timestamp,
+						Payload:   evt,
+					})
+				}
+			}
+		}()
+	case "tasks", "task":
+		eng, tErr := h.store.tasksEngine()
+		if tErr != nil {
+			stopEntry()
+			return errors.New("tasks engine unavailable")
+		}
+		ch, unsub := eng.Subscribe()
+		m.subWG.Add(1)
+		go func() {
+			defer m.subWG.Done()
+			defer unsub()
+			for {
+				select {
+				case <-subCtx.Done():
+					return
+				case evt, ok := <-ch:
+					if !ok {
+						return
+					}
+					if parsed.kind == "task" && evt.TaskID != parsed.symbol && evt.Event != "tasks.killed" {
+						continue
+					}
+					enqueue(streamOutboundFrame{
+						Type:      "event",
+						Topic:     parsed.raw,
+						Event:     evt.Event,
+						Timestamp: evt.Timestamp,
+						Payload:   evt,
+					})
+				}
+			}
+		}()
+	case "mining":
+		mEng, mErr := h.store.wenMiningEngine()
+		if mErr != nil {
+			stopEntry()
+			return errors.New("mining engine unavailable")
+		}
+		ch, unsub := mEng.Subscribe()
+		m.subWG.Add(1)
+		go func() {
+			defer m.subWG.Done()
+			defer unsub()
+			for {
+				select {
+				case <-subCtx.Done():
+					return
+				case evt, ok := <-ch:
+					if !ok {
+						return
+					}
+					enqueue(streamOutboundFrame{
+						Type:      "event",
+						Topic:     parsed.raw,
+						Event:     evt.Event,
+						Timestamp: evt.Timestamp,
+						Payload:   evt,
+					})
+				}
+			}
+		}()
+	case "mining:price":
+		rec, fErr := h.store.miningPriceRecorder()
+		if fErr != nil {
+			stopEntry()
+			return errors.New("mining USD feed unavailable")
+		}
+		ch, unsub := rec.Subscribe()
+		m.subWG.Add(1)
+		go func() {
+			defer m.subWG.Done()
+			defer unsub()
+			for {
+				select {
+				case <-subCtx.Done():
+					return
+				case tick, ok := <-ch:
+					if !ok {
+						return
+					}
+					enqueue(streamOutboundFrame{
+						Type:      "event",
+						Topic:     parsed.raw,
+						Event:     "tick",
+						Timestamp: tick.QuoteAtMs,
+						Payload:   tick,
+					})
+				}
+			}
+		}()
+	case "swarm":
+		svc, sErr := h.store.swarmService()
+		if sErr != nil {
+			stopEntry()
+			return errors.New("swarm unavailable")
+		}
+		ch, unsub := svc.Subscribe()
+		m.subWG.Add(1)
+		go func() {
+			defer m.subWG.Done()
+			defer unsub()
+			for {
+				select {
+				case <-subCtx.Done():
+					return
+				case evt, ok := <-ch:
+					if !ok {
+						return
+					}
+					enqueue(streamOutboundFrame{
+						Type:      "event",
+						Topic:     parsed.raw,
+						Event:     evt.Type,
+						Timestamp: evt.Timestamp,
+						Payload:   evt.Envelope,
+					})
+				}
+			}
+		}()
+	case "hl_user":
+		ch, unsub, uErr := h.store.subscribeHyperliquidUserStream(subCtx, parsed.hlUserAcct, parsed.hlUserVault)
+		if uErr != nil {
+			stopEntry()
+			return uErr
+		}
+		m.subWG.Add(1)
+		go func() {
+			defer m.subWG.Done()
+			defer unsub()
+			for {
+				select {
+				case <-subCtx.Done():
+					return
+				case evt, ok := <-ch:
+					if !ok {
+						return
+					}
+					enqueue(streamOutboundFrame{
+						Type:      "event",
+						Topic:     parsed.raw,
+						Event:     evt.Channel,
+						Timestamp: evt.Timestamp,
+						Payload:   evt,
+					})
+				}
+			}
+		}()
+	case "allmids", "composite", "liquidation", "candle", "orderbook", "heatmap", "trade", "footprint":
+		svc, sErr := h.store.marketDataService()
+		if sErr != nil {
+			stopEntry()
+			return errors.New("market data service unavailable")
+		}
+		if h.streamFanout == nil {
+			h.streamFanout = newStreamFanoutBroker()
+		}
+		unsubFanout := h.streamFanout.subscribeMarket(parsed, svc, enqueueRaw)
+		m.topicMu.Lock()
+		if _, stillActive := m.activeTopics[parsed.raw]; stillActive {
+			m.activeTopics[parsed.raw] = func() {
+				unsubFanout()
+				subCancel()
+			}
+			m.topicMu.Unlock()
+		} else {
+			m.topicMu.Unlock()
+			unsubFanout()
+			subCancel()
+			return nil
+		}
+		if parsed.kind == "composite" {
+			m.subWG.Add(1)
+			go func() {
+				defer m.subWG.Done()
+				initCtx, initCancel := context.WithTimeout(subCtx, 10*time.Second)
+				snap, snapErr := svc.GetCrossExchangeComposite(initCtx, parsed.symbol, 3600)
+				initCancel()
+				if snapErr == nil {
+					enqueue(streamOutboundFrame{
+						Type:      "event",
+						Topic:     parsed.raw,
+						Event:     "composite",
+						Timestamp: snap.UpdatedAt * 1000,
+						Payload:   snap,
+					})
+				}
+			}()
+		} else if parsed.kind == "allmids" {
+			m.subWG.Add(1)
+			go func() {
+				defer m.subWG.Done()
+				initCtx, initCancel := context.WithTimeout(subCtx, 10*time.Second)
+				snap, snapErr := svc.GetAllMids(initCtx, parsed.venue)
+				initCancel()
+				if snapErr == nil && len(snap.Mids) > 0 {
+					enqueue(streamOutboundFrame{
+						Type:      "event",
+						Topic:     parsed.raw,
+						Event:     "allmids",
+						Timestamp: snap.Timestamp,
+						Payload:   snap,
+					})
+				}
+			}()
+		}
+	default:
+		stopEntry()
+		return errors.New("unsupported stream topic")
+	}
+	return nil
+}
+
+// streamSSEAPI serves GET /api/v1/stream/sse?topics=<comma-separated> — a unified single-connection
+// multiplexed SSE endpoint supporting all WebSocket topics (including allmids:*, hl_user:*, heatmap:*,
+// task:<id>, swarm, HIP-3 symbols, mining, tasks, automation, and intel) for transports without
+// WebSocket upgrade (e.g. native Desktop WebViews).
+func (h *HTTPHandler) streamSSEAPI(w http.ResponseWriter, r *http.Request, token string) {
+	if r.Method != http.MethodGet {
+		writeError(w, 405, "method not allowed")
+		return
+	}
+	if !h.allowRate(r, "stream-sse", 60) {
+		writeError(w, 429, ErrRateLimited.Error())
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, 500, "streaming unsupported")
+		return
+	}
+	ctx, release, acquired := h.acquireSSEStream(w, r, token)
+	if !acquired {
+		return
+	}
+	defer release()
+
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Time{})
+
+	rawTopicsParam := strings.TrimSpace(r.URL.Query().Get("topics"))
+	rawTopics := make([]string, 0, 16)
+	seenTopic := make(map[string]struct{}, 16)
+	if rawTopicsParam != "" {
+		for _, part := range strings.Split(rawTopicsParam, ",") {
+			clean := strings.TrimSpace(part)
+			if clean == "" {
+				continue
+			}
+			if _, dup := seenTopic[clean]; dup {
+				continue
+			}
+			seenTopic[clean] = struct{}{}
+			rawTopics = append(rawTopics, clean)
+			if len(rawTopics) >= maxStreamTopicsPerConn {
+				break
+			}
+		}
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache, no-transform")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+
+	writeSSEFrame := func(eventName string, raw []byte) bool {
+		if _, err := w.Write([]byte("event: " + eventName + "\ndata: ")); err != nil {
+			return false
+		}
+		if _, err := w.Write(raw); err != nil {
+			return false
+		}
+		if _, err := w.Write([]byte("\n\n")); err != nil {
+			return false
+		}
+		flusher.Flush()
+		return true
+	}
+
+	sendCh := make(chan []byte, streamOutboundBufferSize)
+	enqueueRaw := func(raw []byte) {
+		if len(raw) == 0 {
+			return
+		}
+		select {
+		case sendCh <- raw:
+		case <-ctx.Done():
+		default:
+			select {
+			case <-sendCh:
+			default:
+			}
+			select {
+			case sendCh <- raw:
+			case <-ctx.Done():
+			default:
+			}
+		}
+	}
+	enqueue := func(frame streamOutboundFrame) {
+		raw, mErr := json.Marshal(frame)
+		if mErr != nil {
+			return
+		}
+		enqueueRaw(raw)
+	}
+
+	mux := newStreamSessionMux(ctx, h, enqueueRaw, enqueue)
+	defer func() {
+		mux.stopAll()
+		mux.wait()
+	}()
+
+	readyBytes, _ := json.Marshal(streamOutboundFrame{
+		Type:      "ready",
+		Protocol:  streamSubprotocol,
+		Timestamp: h.store.now().UTC().UnixMilli(),
+	})
+	if !writeSSEFrame("ready", readyBytes) {
+		return
+	}
+
+	var subscribed []string
+	for _, topic := range rawTopics {
+		if sErr := mux.subscribe(topic); sErr != nil {
+			enqueue(streamOutboundFrame{
+				Type:      "error",
+				Topic:     topic,
+				Error:     sErr.Error(),
+				Timestamp: h.store.now().UTC().UnixMilli(),
+			})
+		} else {
+			subscribed = append(subscribed, topic)
+		}
+	}
+	if len(subscribed) > 0 {
+		enqueue(streamOutboundFrame{
+			Type:      "ack",
+			Event:     "sub",
+			Topics:    subscribed,
+			Timestamp: h.store.now().UTC().UnixMilli(),
+		})
+	}
+
+	heartbeat := time.NewTicker(15 * time.Second)
+	defer heartbeat.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-heartbeat.C:
+			hb, _ := json.Marshal(map[string]any{"ts": h.store.now().UTC().UnixMilli()})
+			if !writeSSEFrame("heartbeat", hb) {
+				return
+			}
+		case raw := <-sendCh:
+			if !writeSSEFrame("frame", raw) {
+				return
+			}
+		}
+	}
 }

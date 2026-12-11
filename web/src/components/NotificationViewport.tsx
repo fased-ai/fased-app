@@ -1,18 +1,14 @@
 import { ActionGlyph, resolveAlertVisualMeta } from "../notifications-audio";
 import { notificationSourceLabel } from "../notifications";
 import { useUI } from "../ui-preferences";
-import { useWorkspace } from "../workspace";
+import { useOverlayToasts, useWorkspace } from "../workspace";
 import { solscanTxUrl } from "./wallets/wallet-helpers";
 
 export function NotificationViewport() {
   const { t } = useUI();
-  const {
-    overlayQueue,
-    dismissOverlay,
-    pauseOverlay,
-    resumeOverlay,
-    navigate,
-  } = useWorkspace();
+  const { navigate } = useWorkspace();
+  const { overlayQueue, dismissOverlay, pauseOverlay, resumeOverlay } =
+    useOverlayToasts();
 
   if (overlayQueue.length === 0) return null;
 

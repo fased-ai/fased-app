@@ -615,6 +615,7 @@ func TestReadSnapshotSingleflightAndClosedSlotTombstones(t *testing.T) {
 
 	// 2. Advance clock past streakSyncThrottleSec (30s) and re-run syncRecentRoundsOnChain for same slot:
 	// all nil closed slots (< currentSlot-2) were tombstoned on the 1st pass, so syncCalls must NOT increase!
+	eng.waitBackgroundSync()
 	beforeSync := syncCalls.Load()
 	nowVal += 45
 	eng.syncRecentRoundsOnChain(ctx, "devnet", "", prog, ledger, 20, 20, true)

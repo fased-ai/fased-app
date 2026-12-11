@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -19,26 +20,30 @@ import (
 )
 
 const (
-	defaultKrakenWSURL        = "wss://ws.kraken.com/v2"
-	defaultCoinbaseWSURL      = "wss://ws-feed.exchange.coinbase.com"
-	defaultKrakenRESTBase     = "https://api.kraken.com"
-	defaultCoinbaseRESTBase   = "https://api.exchange.coinbase.com"
-	defaultBitstampRESTBase   = "https://www.bitstamp.net"
-	defaultGeminiRESTBase     = "https://api.gemini.com"
-	defaultFailoverSilence    = 5 * time.Second
-	defaultKrakenStall        = 15 * time.Second
-	defaultRESTPollInterval   = 2 * time.Second
-	defaultBackfillInterval   = 15 * time.Minute
-	defaultConsensusInterval  = 30 * time.Second
-	defaultEmitMinInterval    = 200 * time.Millisecond
-	defaultFlushInterval      = 5 * time.Second
-	defaultWSFreshnessWindow  = 5 * time.Second
-	defaultRESTFreshnessWin   = 10 * time.Second
-	maxQuoteSpreadBps         = 100
-	defaultConsensusSpreadBps = 25
-	defaultConsensusMinExch   = 2
-	circuitBreakerFailures    = 2
-	circuitBreakerCooldown    = 60 * time.Second
+	defaultKrakenWSURL           = "wss://ws.kraken.com/v2"
+	defaultCoinbaseWSURL         = "wss://ws-feed.exchange.coinbase.com"
+	defaultKrakenRESTBase        = "https://api.kraken.com"
+	defaultCoinbaseRESTBase      = "https://api.exchange.coinbase.com"
+	defaultBitstampRESTBase      = "https://www.bitstamp.net"
+	defaultGeminiRESTBase        = "https://api.gemini.com"
+	defaultFailoverSilence       = 5 * time.Second
+	defaultKrakenStall           = 15 * time.Second
+	defaultRESTPollInterval      = 2 * time.Second
+	defaultBackfillInterval      = 15 * time.Minute
+	defaultConsensusInterval     = 30 * time.Second
+	defaultIdleConsensusInterval = 15 * time.Minute
+	defaultEmitMinInterval       = 200 * time.Millisecond
+	defaultFlushInterval         = 5 * time.Second
+	defaultPruneInterval         = 1 * time.Hour
+	defaultMemPruneInterval      = 5 * time.Minute
+	defaultRetention10sSec       = int64(48 * 3600)
+	defaultWSFreshnessWindow     = 5 * time.Second
+	defaultRESTFreshnessWin      = 10 * time.Second
+	maxQuoteSpreadBps            = 100
+	defaultConsensusSpreadBps    = 25
+	defaultConsensusMinExch      = 2
+	circuitBreakerFailures       = 2
+	circuitBreakerCooldown       = 60 * time.Second
 )
 
 // USDQuoteTick represents a live coalesced BTC/USD tick emitted over /api/v1/stream
@@ -117,17 +122,23 @@ type BTCUSDFeedConfig struct {
 	BitstampRESTBaseURL string
 	GeminiRESTBaseURL   string
 
-	FailoverSilence   time.Duration
-	KrakenStall       time.Duration
-	RESTPollInterval  time.Duration
-	BackfillInterval  time.Duration
-	ConsensusInterval time.Duration
-	EmitMinInterval   time.Duration
-	FlushInterval     time.Duration
-	WSFreshnessWindow time.Duration
-	RESTFreshnessWin  time.Duration
+	FailoverSilence       time.Duration
+	KrakenStall           time.Duration
+	RESTPollInterval      time.Duration
+	BackfillInterval      time.Duration
+	ConsensusInterval     time.Duration
+	IdleConsensusInterval time.Duration
+	EmitMinInterval       time.Duration
+	FlushInterval         time.Duration
+	PruneInterval         time.Duration
+	Retention10sSec       int64
+	WSFreshnessWindow     time.Duration
+	RESTFreshnessWin      time.Duration
 
-	// Optional persistence callbacks (wired by core/wenmining to mining/mining.sqlite).
+	// Optional consumer-activity probe (e.g. wired by MiningPriceRecorder to detect active UI/SSE readers).
+	HasActiveConsumers func() bool
+
+	// Optional persistence callbacks (wired by core/wenmining to mining/prices.sqlite).
 	LoadBars   func(ctx context.Context, interval string, limit int) ([]Candle, error)
 	UpsertBars func(ctx context.Context, interval string, bars []Candle, source string) error
 	PruneBars  func(ctx context.Context, interval string, cutoffTsSec int64) error
@@ -206,13 +217,19 @@ type BTCUSDFeed struct {
 	dirty1m  map[int64]Candle
 	dirty1h  map[int64]Candle
 
-	// Coalesced subscriber fan-out
-	subMu      sync.Mutex
-	nextSubID  int64
-	subs       map[int64]chan USDQuoteTick
-	emitDirty  bool
-	emitLastMs int64
-	emitPokeCh chan struct{}
+	// Coalesced subscriber fan-out & idle/prune bookkeeping
+	subMu              sync.Mutex
+	nextSubID          int64
+	subs               map[int64]chan USDQuoteTick
+	emitDirty          bool
+	emitLastMs         int64
+	emitPokeCh         chan struct{}
+	backfillMu         sync.Mutex
+	lastReadAtMs       atomic.Int64
+	last1mBackfillAtMs atomic.Int64
+	lastConsensusAtMs  atomic.Int64
+	lastMemPruneSec    int64
+	lastDBPruneSec     int64
 }
 
 // NewBTCUSDFeed constructs a BTC/USD feed supervisor (lazy-started via EnsureStarted).
@@ -236,11 +253,20 @@ func NewBTCUSDFeed(cfg BTCUSDFeedConfig) *BTCUSDFeed {
 	if cfg.ConsensusInterval <= 0 {
 		cfg.ConsensusInterval = defaultConsensusInterval
 	}
+	if cfg.IdleConsensusInterval <= 0 {
+		cfg.IdleConsensusInterval = defaultIdleConsensusInterval
+	}
 	if cfg.EmitMinInterval <= 0 {
 		cfg.EmitMinInterval = defaultEmitMinInterval
 	}
 	if cfg.FlushInterval <= 0 {
 		cfg.FlushInterval = defaultFlushInterval
+	}
+	if cfg.PruneInterval <= 0 {
+		cfg.PruneInterval = defaultPruneInterval
+	}
+	if cfg.Retention10sSec <= 0 {
+		cfg.Retention10sSec = defaultRetention10sSec
 	}
 	if cfg.WSFreshnessWindow <= 0 {
 		cfg.WSFreshnessWindow = defaultWSFreshnessWindow
@@ -423,11 +449,35 @@ func (f *BTCUSDFeed) CurrentTick() (USDQuoteTick, bool) {
 	return f.buildTickLocked(), true
 }
 
+func (f *BTCUSDFeed) touchRead() {
+	if f != nil {
+		f.lastReadAtMs.Store(f.now().UTC().UnixMilli())
+	}
+}
+
+func (f *BTCUSDFeed) hasActiveConsumers(nowMs int64) bool {
+	if f == nil {
+		return false
+	}
+	if f.cfg.HasActiveConsumers != nil {
+		return f.cfg.HasActiveConsumers()
+	}
+	f.subMu.Lock()
+	hasSubs := len(f.subs) > 0
+	f.subMu.Unlock()
+	if hasSubs {
+		return true
+	}
+	lastRead := f.lastReadAtMs.Load()
+	return lastRead > 0 && nowMs-lastRead <= int64(2*time.Minute/time.Millisecond)
+}
+
 // Snapshot returns current feed health & live quote metadata.
 func (f *BTCUSDFeed) Snapshot() BTCUSDFeedSnapshot {
 	if f == nil {
 		return BTCUSDFeedSnapshot{ActiveFeed: "unavailable", Source: "unavailable", Connection: "disconnected", Stale: true}
 	}
+	f.touchRead()
 	f.EnsureStarted()
 	f.mu.RLock()
 	defer f.mu.RUnlock()
@@ -440,6 +490,7 @@ func (f *BTCUSDFeed) GetBars(ctx context.Context, rawInterval string, limit int)
 	if f == nil {
 		return nil, BTCUSDFeedSnapshot{ActiveFeed: "unavailable", Source: "unavailable", Connection: "disconnected", Stale: true}
 	}
+	f.touchRead()
 	f.EnsureStarted()
 
 	iv := normalizeMiningInterval(rawInterval)
@@ -765,18 +816,20 @@ func (f *BTCUSDFeed) runKrakenSession(ctx context.Context) error {
 		f.mu.Unlock()
 	}()
 
-	// Trigger lightweight reconnect backfill asynchronously so gaps are healed immediately,
-	// tracked by f.wg so Close() never races with UpsertBars or bar maps.
-	f.wg.Add(1)
-	go func() {
-		defer f.wg.Done()
-		bfCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-		defer cancel()
-		if bfCtx.Err() != nil {
-			return
-		}
-		f.backfillInterval(bfCtx, "1m")
-	}()
+	// Trigger lightweight reconnect backfill asynchronously only when 1m was not recently backfilled
+	// (avoids duplicating startup backfill while still healing real reconnect gaps).
+	if lastBF := f.last1mBackfillAtMs.Load(); lastBF > 0 && nowMs-lastBF >= 30_000 {
+		f.wg.Add(1)
+		go func() {
+			defer f.wg.Done()
+			bfCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			defer cancel()
+			if bfCtx.Err() != nil {
+				return
+			}
+			f.backfillInterval(bfCtx, "1m")
+		}()
+	}
 
 	var wdWG sync.WaitGroup
 	defer wdWG.Wait()
@@ -1114,7 +1167,9 @@ func (f *BTCUSDFeed) runBackfillLoop(ctx context.Context) {
 	// Initial startup backfill + initial consensus check.
 	f.backfillInterval(ctx, "1m")
 	f.backfillInterval(ctx, "1h")
-	_, _ = f.FetchConsensus(ctx)
+	if _, err := f.FetchConsensus(ctx); err == nil {
+		f.lastConsensusAtMs.Store(f.now().UTC().UnixMilli())
+	}
 
 	bfTicker := time.NewTicker(f.cfg.BackfillInterval)
 	defer bfTicker.Stop()
@@ -1129,12 +1184,23 @@ func (f *BTCUSDFeed) runBackfillLoop(ctx context.Context) {
 			f.backfillInterval(ctx, "1m")
 			f.backfillInterval(ctx, "1h")
 		case <-consTicker.C:
-			_, _ = f.FetchConsensus(ctx)
+			nowMs := f.now().UTC().UnixMilli()
+			if !f.hasActiveConsumers(nowMs) {
+				if lastMs := f.lastConsensusAtMs.Load(); lastMs > 0 && nowMs-lastMs < f.cfg.IdleConsensusInterval.Milliseconds() {
+					continue
+				}
+			}
+			if _, err := f.FetchConsensus(ctx); err == nil {
+				f.lastConsensusAtMs.Store(nowMs)
+			}
 		}
 	}
 }
 
 func (f *BTCUSDFeed) backfillInterval(ctx context.Context, interval string) {
+	f.backfillMu.Lock()
+	defer f.backfillMu.Unlock()
+
 	// Strict fallback order: Kraken REST -> Coinbase REST -> Bitstamp REST.
 	var (
 		bars   []Candle
@@ -1151,6 +1217,9 @@ func (f *BTCUSDFeed) backfillInterval(ctx context.Context, interval string) {
 		return
 	}
 
+	nowSec := f.now().UTC().Unix()
+	toPersist := make([]Candle, 0, len(bars))
+
 	f.mu.Lock()
 	switch interval {
 	case "1m":
@@ -1159,42 +1228,68 @@ func (f *BTCUSDFeed) backfillInterval(ctx context.Context, interval string) {
 				continue
 			}
 			// Preserve existing bar volume/extremes if already merged live for the current tip minute.
-			if existing, ok := f.bars1m[b.Time]; ok && existing.Time >= f.now().UTC().Unix()-120 {
-				merged := b
-				if existing.High > merged.High {
-					merged.High = existing.High
+			existing, ok := f.bars1m[b.Time]
+			finalBar := b
+			if ok && existing.Time >= nowSec-120 {
+				if existing.High > finalBar.High {
+					finalBar.High = existing.High
 				}
-				if existing.Low > 0 && existing.Low < merged.Low {
-					merged.Low = existing.Low
+				if existing.Low > 0 && existing.Low < finalBar.Low {
+					finalBar.Low = existing.Low
 				}
-				merged.Close = existing.Close
-				if existing.Volume > merged.Volume {
-					merged.Volume = existing.Volume
+				finalBar.Close = existing.Close
+				if existing.Volume > finalBar.Volume {
+					finalBar.Volume = existing.Volume
 				}
-				f.bars1m[b.Time] = merged
-				f.dirty1m[b.Time] = merged
-			} else {
-				f.bars1m[b.Time] = b
-				f.dirty1m[b.Time] = b
+			}
+			if !ok || existing != finalBar {
+				f.bars1m[b.Time] = finalBar
+				// Remove any stale dirty entry; backfill persists finalBar directly in one batch below.
+				delete(f.dirty1m, b.Time)
+				toPersist = append(toPersist, finalBar)
 			}
 		}
 		f.pruneInMemoryLocked()
+		f.lastMemPruneSec = nowSec
 	case "1h":
 		for _, b := range bars {
 			if b.Close <= 0 {
 				continue
 			}
-			f.bars1h[b.Time] = b
-			f.dirty1h[b.Time] = b
+			if existing, ok := f.bars1h[b.Time]; !ok || existing != b {
+				f.bars1h[b.Time] = b
+				delete(f.dirty1h, b.Time)
+				toPersist = append(toPersist, b)
+			}
 		}
 		f.pruneInMemoryLocked()
+		f.lastMemPruneSec = nowSec
 	}
 	f.mu.Unlock()
 
-	if f.cfg.UpsertBars != nil {
+	if interval == "1m" {
+		f.last1mBackfillAtMs.Store(f.now().UTC().UnixMilli())
+	}
+
+	if f.cfg.UpsertBars != nil && len(toPersist) > 0 {
 		upCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		_ = f.cfg.UpsertBars(upCtx, interval, bars, source)
+		upErr := f.cfg.UpsertBars(upCtx, interval, toPersist, source)
 		cancel()
+		if upErr != nil {
+			// Re-queue failed bars into dirty maps so the periodic flush retries them.
+			f.mu.Lock()
+			switch interval {
+			case "1m":
+				for _, b := range toPersist {
+					f.dirty1m[b.Time] = b
+				}
+			case "1h":
+				for _, b := range toPersist {
+					f.dirty1h[b.Time] = b
+				}
+			}
+			f.mu.Unlock()
+		}
 	}
 }
 
@@ -1253,6 +1348,9 @@ func (f *BTCUSDFeed) flushDirtyBars(ctx context.Context) {
 	if f.cfg.UpsertBars == nil && f.cfg.PruneBars == nil {
 		return
 	}
+	nowSec := f.now().UTC().Unix()
+	shouldDBPrune := false
+
 	f.mu.Lock()
 	d10 := drainCandleMap(f.dirty10s)
 	d1m := drainCandleMap(f.dirty1m)
@@ -1260,6 +1358,18 @@ func (f *BTCUSDFeed) flushDirtyBars(ctx context.Context) {
 	src := f.activeFeed
 	if src == "" || src == "unavailable" {
 		src = VenueKraken
+	}
+	if f.lastMemPruneSec == 0 || nowSec-f.lastMemPruneSec >= int64(defaultMemPruneInterval/time.Second) {
+		f.pruneInMemoryLocked()
+		f.lastMemPruneSec = nowSec
+	}
+	pruneIntervalSec := int64(f.cfg.PruneInterval / time.Second)
+	if pruneIntervalSec <= 0 {
+		pruneIntervalSec = int64(defaultPruneInterval / time.Second)
+	}
+	if f.cfg.PruneBars != nil && (f.lastDBPruneSec == 0 || nowSec-f.lastDBPruneSec >= pruneIntervalSec) {
+		shouldDBPrune = true
+		f.lastDBPruneSec = nowSec
 	}
 	f.mu.Unlock()
 
@@ -1274,9 +1384,9 @@ func (f *BTCUSDFeed) flushDirtyBars(ctx context.Context) {
 			_ = f.cfg.UpsertBars(ctx, "1h", d1h, src)
 		}
 	}
-	if f.cfg.PruneBars != nil {
-		nowSec := f.now().UTC().Unix()
-		_ = f.cfg.PruneBars(ctx, "10s", nowSec-7200)
+	if shouldDBPrune {
+		// Preserve full 48h persisted 10s retention (matching priceRetention10sSec) and prune hourly.
+		_ = f.cfg.PruneBars(ctx, "10s", nowSec-f.cfg.Retention10sSec)
 		_ = f.cfg.PruneBars(ctx, "1m", nowSec-30*86400)
 		_ = f.cfg.PruneBars(ctx, "1h", nowSec-365*86400)
 	}
@@ -1350,7 +1460,6 @@ func (f *BTCUSDFeed) ingestTick(in usdTickInput) bool {
 	updateBarMap(f.bars10s, f.dirty10s, (tsSec/10)*10, mid, tickVol)
 	updateBarMap(f.bars1m, f.dirty1m, (tsSec/60)*60, mid, tickVol)
 	updateBarMap(f.bars1h, f.dirty1h, (tsSec/3600)*3600, mid, tickVol)
-	f.pruneInMemoryLocked()
 	f.emitDirty = true
 	f.mu.Unlock()
 

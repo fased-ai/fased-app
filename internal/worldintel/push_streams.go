@@ -1,6 +1,7 @@
 package worldintel
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -259,18 +260,19 @@ type PolymarketWSPriceUpdate struct {
 // ParsePolymarketCLOBWSFrame decodes official Polymarket CLOB WS market channel frames
 // (last_trade_price, price_change, book; single object or JSON array).
 func ParsePolymarketCLOBWSFrame(raw []byte) ([]PolymarketWSPriceUpdate, error) {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" || trimmed == "PONG" || trimmed == "PING" {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("PONG")) || bytes.Equal(trimmed, []byte("PING")) {
 		return nil, nil
 	}
 	var rawMessages []json.RawMessage
-	if strings.HasPrefix(trimmed, "[") {
-		if err := json.Unmarshal([]byte(trimmed), &rawMessages); err != nil {
+	switch trimmed[0] {
+	case '[':
+		if err := json.Unmarshal(trimmed, &rawMessages); err != nil {
 			return nil, err
 		}
-	} else if strings.HasPrefix(trimmed, "{") {
-		rawMessages = []json.RawMessage{[]byte(trimmed)}
-	} else {
+	case '{':
+		rawMessages = []json.RawMessage{trimmed}
+	default:
 		return nil, nil
 	}
 
@@ -303,6 +305,15 @@ func ParsePolymarketCLOBWSFrame(raw []byte) ([]PolymarketWSPriceUpdate, error) {
 	}
 
 	out := make([]PolymarketWSPriceUpdate, 0, len(rawMessages))
+	idxByAsset := make(map[string]int, len(rawMessages))
+	recordUpdate := func(aid string, px float64) {
+		if idx, exists := idxByAsset[aid]; exists {
+			out[idx].Price = px
+			return
+		}
+		idxByAsset[aid] = len(out)
+		out = append(out, PolymarketWSPriceUpdate{AssetID: aid, Price: px})
+	}
 	for _, rm := range rawMessages {
 		var f clobFrame
 		if err := json.Unmarshal(rm, &f); err != nil {
@@ -322,7 +333,7 @@ func ParsePolymarketCLOBWSFrame(raw []byte) ([]PolymarketWSPriceUpdate, error) {
 					px = parsePx(pc.Price)
 				}
 				if px > 0 {
-					out = append(out, PolymarketWSPriceUpdate{AssetID: aid, Price: px})
+					recordUpdate(aid, px)
 				}
 			}
 			continue
@@ -341,7 +352,7 @@ func ParsePolymarketCLOBWSFrame(raw []byte) ([]PolymarketWSPriceUpdate, error) {
 				px = parsePx(f.Price)
 			}
 			if px > 0 {
-				out = append(out, PolymarketWSPriceUpdate{AssetID: aid, Price: px})
+				recordUpdate(aid, px)
 			}
 		case "book":
 			var bestBid, bestAsk float64
@@ -364,7 +375,7 @@ func ParsePolymarketCLOBWSFrame(raw []byte) ([]PolymarketWSPriceUpdate, error) {
 				px = bestAsk
 			}
 			if px > 0 {
-				out = append(out, PolymarketWSPriceUpdate{AssetID: aid, Price: px})
+				recordUpdate(aid, px)
 			}
 		}
 	}
@@ -557,7 +568,8 @@ type PushFrameReader interface {
 type PushDialer func(ctx context.Context, src SourceConfig) (PushFrameReader, error)
 
 type wsConnReader struct {
-	conn *websocket.Conn
+	conn     *websocket.Conn
+	stopPing context.CancelFunc
 }
 
 func (r *wsConnReader) ReadFrame(ctx context.Context) ([]byte, error) {
@@ -566,6 +578,9 @@ func (r *wsConnReader) ReadFrame(ctx context.Context) ([]byte, error) {
 }
 
 func (r *wsConnReader) Close() error {
+	if r.stopPing != nil {
+		r.stopPing()
+	}
 	return r.conn.Close(websocket.StatusNormalClosure, "shutdown")
 }
 
@@ -622,7 +637,8 @@ func defaultWSPushDialer(svc *Service) PushDialer {
 		var polyTokenIDs []string
 		if src.Kind == KindPolymarketWS {
 			if svc != nil {
-				polyTokenIDs = svc.ActivePolymarketTokenIDs(ctx, 40)
+				// Subscribe to top 20 curated non-sports / non-HFT-noise Polymarket tokens.
+				polyTokenIDs = svc.ActivePolymarketTokenIDs(ctx, 20)
 			}
 			if len(polyTokenIDs) == 0 {
 				return nil, errNoPolymarketTokens
@@ -667,6 +683,25 @@ func defaultWSPushDialer(svc *Service) PushDialer {
 				_ = conn.Close(websocket.StatusInternalError, "polymarket subscribe write failed")
 				return nil, wErr
 			}
+			pingCtx, stopPing := context.WithCancel(context.Background())
+			go func() {
+				t := time.NewTicker(15 * time.Second)
+				defer t.Stop()
+				for {
+					select {
+					case <-pingCtx.Done():
+						return
+					case <-t.C:
+						wCtx, cancel := context.WithTimeout(pingCtx, 3*time.Second)
+						wErr := conn.Write(wCtx, websocket.MessageText, []byte("PING"))
+						cancel()
+						if wErr != nil {
+							return
+						}
+					}
+				}
+			}()
+			return &wsConnReader{conn: conn, stopPing: stopPing}, nil
 		}
 		return &wsConnReader{conn: conn}, nil
 	}
@@ -762,6 +797,9 @@ func (e *PushEngine) Stop() {
 		cancel()
 	}
 	e.wg.Wait()
+	if e.svc != nil {
+		_ = e.svc.FlushPendingPolymarketQuotes(context.Background())
+	}
 }
 
 func (e *PushEngine) runSourceLoop(ctx context.Context, src SourceConfig) {
@@ -793,14 +831,23 @@ func (e *PushEngine) runSourceLoop(ctx context.Context, src SourceConfig) {
 		}
 		backoff = 250 * time.Millisecond
 
+		connectedAtMs := e.svc.now().UTC().UnixMilli()
 		for {
 			frame, rErr := reader.ReadFrame(ctx)
 			if rErr != nil {
 				_ = reader.Close()
+				if src.Kind == KindPolymarketWS {
+					_ = e.svc.FlushPendingPolymarketQuotes(context.Background())
+				}
 				break
 			}
 			nowMs := e.svc.now().UTC().UnixMilli()
 			if src.Kind == KindPolymarketWS {
+				// After initial 2s snapshot warmup, skip heavy full-depth "book" dumps while continuing
+				// to process lightweight last_trade_price and price_change frames (which carry best_bid/best_ask).
+				if nowMs-connectedAtMs > 2000 && bytes.Contains(frame, []byte(`"event_type":"book"`)) && !bytes.Contains(frame, []byte(`"price_change"`)) && !bytes.Contains(frame, []byte(`"last_trade_price"`)) {
+					continue
+				}
 				if updates, pErr := ParsePolymarketCLOBWSFrame(frame); pErr == nil && len(updates) > 0 {
 					_, _ = e.svc.IngestPolymarketWSUpdates(ctx, updates, nowMs)
 				}

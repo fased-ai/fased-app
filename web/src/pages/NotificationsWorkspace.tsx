@@ -25,7 +25,7 @@ import {
   resolveAlertVisualMeta,
 } from "../notifications-audio";
 import { useUI } from "../ui-preferences";
-import { useWorkspace } from "../workspace";
+import { useNotifications, useWorkspace } from "../workspace";
 import { WorkspaceTelemetry } from "../components/WorkspaceTelemetry";
 import { NotificationsPanel } from "../components/NotificationsPanel";
 import { PriceAlertsManager } from "../components/PriceAlertsManager";
@@ -58,11 +58,8 @@ function resolveNotifTab(rawTab: string): NotificationsPageTab {
 
 export function NotificationsWorkspace() {
   const { t } = useUI();
+  const { core, tab, navigate, openSettingsModal } = useWorkspace();
   const {
-    core,
-    tab,
-    navigate,
-    openSettingsModal,
     liveNotices,
     unread,
     markAllLiveNoticesRead,
@@ -73,7 +70,7 @@ export function NotificationsWorkspace() {
     canLoadMoreNotices,
     notificationPrefs,
     updateNotificationPrefs,
-  } = useWorkspace();
+  } = useNotifications();
 
   const activeTab = resolveNotifTab(tab);
   const bodyRef = useRef<HTMLDivElement>(null);

@@ -475,8 +475,13 @@ func (e *Engine) ResolveDefaultMiningWalletID(ctx context.Context, cluster strin
 // fetchAccounts routes on-chain RPC reads through the custody daemon's encrypted wallet RPC
 // whenever a mining wallet is bound, ensuring Mainnet/Devnet API keys never leave fased-signer.
 func (e *Engine) fetchAccounts(ctx context.Context, cluster, walletID string, addrs []string) ([][]byte, []uint64, string, error) {
-	accts, _, lamps, src, err := e.fetchAccountsWithOwners(ctx, cluster, walletID, addrs)
+	accts, _, lamps, _, src, err := e.fetchAccountsSlicedWithOwnersAndSlot(ctx, cluster, walletID, addrs, -1, 0)
 	return accts, lamps, src, err
+}
+
+func (e *Engine) fetchAccountsWithSlot(ctx context.Context, cluster, walletID string, addrs []string) ([][]byte, []uint64, uint64, string, error) {
+	accts, _, lamps, ctxSlot, src, err := e.fetchAccountsSlicedWithOwnersAndSlot(ctx, cluster, walletID, addrs, -1, 0)
+	return accts, lamps, ctxSlot, src, err
 }
 
 // fetchAccountsChunked fetches arbitrary-length address lists in <=100-address batches
@@ -502,12 +507,18 @@ func (e *Engine) fetchAccountsChunked(ctx context.Context, cluster, walletID str
 }
 
 func (e *Engine) fetchAccountsWithOwners(ctx context.Context, cluster, walletID string, addrs []string) ([][]byte, []string, []uint64, string, error) {
-	return e.fetchAccountsSlicedWithOwners(ctx, cluster, walletID, addrs, -1, 0)
+	accts, owners, lamps, _, src, err := e.fetchAccountsSlicedWithOwnersAndSlot(ctx, cluster, walletID, addrs, -1, 0)
+	return accts, owners, lamps, src, err
 }
 
 func (e *Engine) fetchAccountsSlicedWithOwners(ctx context.Context, cluster, walletID string, addrs []string, offset, length int) ([][]byte, []string, []uint64, string, error) {
+	accts, owners, lamps, _, src, err := e.fetchAccountsSlicedWithOwnersAndSlot(ctx, cluster, walletID, addrs, offset, length)
+	return accts, owners, lamps, src, err
+}
+
+func (e *Engine) fetchAccountsSlicedWithOwnersAndSlot(ctx context.Context, cluster, walletID string, addrs []string, offset, length int) ([][]byte, []string, []uint64, uint64, string, error) {
 	if len(addrs) == 0 {
-		return nil, nil, nil, normalizeCluster(cluster), nil
+		return nil, nil, nil, 0, normalizeCluster(cluster), nil
 	}
 	c := normalizeCluster(cluster)
 	if !e.fixture && e.custody != nil {
@@ -530,7 +541,7 @@ func (e *Engine) fetchAccountsSlicedWithOwners(ctx context.Context, cluster, wal
 			if err == nil {
 				rawResCluster := strings.ToLower(strings.TrimSpace(res.Cluster))
 				if rawResCluster != "" && rawResCluster != "custom" && normalizeCluster(rawResCluster) != c {
-					return nil, nil, nil, c + "-rpc", fmt.Errorf("wallet RPC cluster %q does not match requested cluster %q", res.Cluster, c)
+					return nil, nil, nil, 0, c + "-rpc", fmt.Errorf("wallet RPC cluster %q does not match requested cluster %q", res.Cluster, c)
 				}
 				if floor := e.clusterSlotFloorValue(c); floor > 0 && res.ContextSlot > 0 && res.ContextSlot < floor {
 					for retryIdx, delay := range []time.Duration{150 * time.Millisecond, 300 * time.Millisecond} {
@@ -539,7 +550,7 @@ func (e *Engine) fetchAccountsSlicedWithOwners(ctx context.Context, cluster, wal
 						select {
 						case <-ctx.Done():
 							t.Stop()
-							return nil, nil, nil, c + "-rpc", ctx.Err()
+							return nil, nil, nil, 0, c + "-rpc", ctx.Err()
 						case <-t.C:
 						}
 						var retry custody.WalletAccountsRPCResult
@@ -557,7 +568,7 @@ func (e *Engine) fetchAccountsSlicedWithOwners(ctx context.Context, cluster, wal
 						}
 					}
 					if res.ContextSlot > 0 && res.ContextSlot < floor {
-						return nil, nil, nil, c + "-rpc", fmt.Errorf("RECOVERY_WINDOW_EXCEEDED: wallet RPC slot %d behind floor %d", res.ContextSlot, floor)
+						return nil, nil, nil, 0, c + "-rpc", fmt.Errorf("RECOVERY_WINDOW_EXCEEDED: wallet RPC slot %d behind floor %d", res.ContextSlot, floor)
 					}
 				}
 				if res.ContextSlot > 0 {
@@ -570,11 +581,11 @@ func (e *Engine) fetchAccountsSlicedWithOwners(ctx context.Context, cluster, wal
 				}
 				pubFB := strings.EqualFold(res.RPCHost, custody.OfficialDevnetRPC) || strings.EqualFold(res.RPCHost, custody.OfficialMainnetRPC)
 				e.recordRPCSource(res.RPCHost, pubFB)
-				return res.Accounts, res.Owners, res.Lamports, src, nil
+				return res.Accounts, res.Owners, res.Lamports, res.ContextSlot, src, nil
 			}
 			// Do not fall back from mainnet to public devnet RPC on mainnet cluster.
 			if c == "mainnet-beta" {
-				return nil, nil, nil, "mainnet-rpc", err
+				return nil, nil, nil, 0, "mainnet-rpc", err
 			}
 		} else if res, err := e.custody.ReadDefaultSolanaAccountsSlicedRPC(ctx, addrs, offset, length); err == nil {
 			rawResCluster := strings.ToLower(strings.TrimSpace(res.Cluster))
@@ -585,7 +596,7 @@ func (e *Engine) fetchAccountsSlicedWithOwners(ctx context.Context, cluster, wal
 						select {
 						case <-ctx.Done():
 							t.Stop()
-							return nil, nil, nil, c + "-rpc", ctx.Err()
+							return nil, nil, nil, 0, c + "-rpc", ctx.Err()
 						case <-t.C:
 						}
 						if retry, rErr := e.custody.ReadDefaultSolanaAccountsSlicedRPC(ctx, addrs, offset, length); rErr == nil {
@@ -596,7 +607,7 @@ func (e *Engine) fetchAccountsSlicedWithOwners(ctx context.Context, cluster, wal
 						}
 					}
 					if res.ContextSlot > 0 && res.ContextSlot < floor {
-						return nil, nil, nil, c + "-rpc", fmt.Errorf("RECOVERY_WINDOW_EXCEEDED: default RPC slot %d behind floor %d", res.ContextSlot, floor)
+						return nil, nil, nil, 0, c + "-rpc", fmt.Errorf("RECOVERY_WINDOW_EXCEEDED: default RPC slot %d behind floor %d", res.ContextSlot, floor)
 					}
 				}
 				if res.ContextSlot > 0 {
@@ -609,16 +620,16 @@ func (e *Engine) fetchAccountsSlicedWithOwners(ctx context.Context, cluster, wal
 				}
 				pubFB := strings.EqualFold(res.RPCHost, custody.OfficialDevnetRPC) || strings.EqualFold(res.RPCHost, custody.OfficialMainnetRPC)
 				e.recordRPCSource(res.RPCHost, pubFB)
-				return res.Accounts, res.Owners, res.Lamports, src, nil
+				return res.Accounts, res.Owners, res.Lamports, res.ContextSlot, src, nil
 			}
 		}
 	}
 	if e.fixture {
-		return nil, nil, nil, "simulation", errors.New("fixture mode")
+		return nil, nil, nil, 0, "simulation", errors.New("fixture mode")
 	}
 	if c == "mainnet-beta" {
 		if _, _, ok := e.resolveClusterDirectRPC(c); !ok {
-			return nil, nil, nil, "mainnet-rpc", errors.New("mainnet RPC requires bound mining wallet or workspace default RPC")
+			return nil, nil, nil, 0, "mainnet-rpc", errors.New("mainnet RPC requires bound mining wallet or workspace default RPC")
 		}
 	}
 	floor := e.clusterSlotFloorValue(c)
@@ -629,7 +640,7 @@ func (e *Engine) fetchAccountsSlicedWithOwners(ctx context.Context, cluster, wal
 			select {
 			case <-ctx.Done():
 				t.Stop()
-				return nil, nil, nil, c + "-rpc", ctx.Err()
+				return nil, nil, nil, 0, c + "-rpc", ctx.Err()
 			case <-t.C:
 			}
 			accts, owners, lamps, ctxSlot, err = e.getMultipleAccountsSlicedRawWithSlot(ctx, c, addrs, offset, length, floor)
@@ -641,7 +652,7 @@ func (e *Engine) fetchAccountsSlicedWithOwners(ctx context.Context, cluster, wal
 			}
 		}
 		if err == nil && ctxSlot > 0 && ctxSlot < floor {
-			return nil, nil, nil, c + "-rpc", fmt.Errorf("RECOVERY_WINDOW_EXCEEDED: rpc context slot %d behind floor %d", ctxSlot, floor)
+			return nil, nil, nil, 0, c + "-rpc", fmt.Errorf("RECOVERY_WINDOW_EXCEEDED: rpc context slot %d behind floor %d", ctxSlot, floor)
 		}
 	}
 	if err == nil {
@@ -656,9 +667,9 @@ func (e *Engine) fetchAccountsSlicedWithOwners(ctx context.Context, cluster, wal
 		e.recordRPCSource(rpcHost, pubFB)
 	}
 	if c == "mainnet-beta" {
-		return accts, owners, lamps, "mainnet-rpc", err
+		return accts, owners, lamps, ctxSlot, "mainnet-rpc", err
 	}
-	return accts, owners, lamps, "devnet-rpc", err
+	return accts, owners, lamps, ctxSlot, "devnet-rpc", err
 }
 
 func (e *Engine) readTxBalanceDeltas(ctx context.Context, cluster, walletID, txSig, ownerPubkey string) (custody.TxBalanceDeltas, error) {
@@ -1012,11 +1023,72 @@ func (e *Engine) loadSettledRoundPages(ctx context.Context, cluster, walletID, p
 	return rangeStake, shares, miners, uint32(len(byOwner))
 }
 
+func (e *Engine) stopBackgroundSync() {
+	if e == nil {
+		return
+	}
+	e.bgSyncMu.Lock()
+	cancel := e.bgSyncCancel
+	e.bgSyncCancel = nil
+	e.bgSyncMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	e.bgSyncWG.Wait()
+}
+
+func (e *Engine) waitBackgroundSync() {
+	if e == nil {
+		return
+	}
+	e.bgSyncWG.Wait()
+}
+
+func (e *Engine) launchAsyncRecentRoundsSync(cluster, walletID, prog, ledger string, currentSlot uint64, limit int, liveSlotSettled bool) {
+	if e == nil || e.fixture || currentSlot == 0 || limit <= 0 {
+		return
+	}
+	c := normalizeCluster(cluster)
+	nowSec := e.now().UTC().Unix()
+	key := "streak:" + c + ":" + prog + ":" + ledger
+	e.cacheMu.RLock()
+	lastSync := e.streakSyncAt[key]
+	lastSlot := e.streakSyncSlot[key]
+	e.cacheMu.RUnlock()
+	if lastSlot == currentSlot && nowSec >= lastSync && nowSec-lastSync < streakSyncThrottleSec {
+		return
+	}
+
+	e.bgSyncMu.Lock()
+	baseCtx := e.bgSyncCtx
+	if e.bgSyncCancel == nil || baseCtx == nil || baseCtx.Err() != nil {
+		e.bgSyncMu.Unlock()
+		return
+	}
+	e.bgSyncWG.Add(1)
+	e.bgSyncMu.Unlock()
+
+	go func() {
+		defer e.bgSyncWG.Done()
+		bgCtx, cancel := context.WithTimeout(baseCtx, 15*time.Second)
+		defer cancel()
+		e.syncRecentRoundsOnChain(bgCtx, c, walletID, prog, ledger, currentSlot, limit, liveSlotSettled)
+	}()
+}
+
 func (e *Engine) syncRecentRoundsOnChain(ctx context.Context, cluster, walletID, prog, ledger string, currentSlot uint64, limit int, liveSlotSettled bool) {
 	if e.fixture || currentSlot == 0 || limit <= 0 {
 		return
 	}
 	c := normalizeCluster(cluster)
+	key := "streak:" + c + ":" + prog + ":" + ledger
+	_, _ = e.streakSyncFlight.Do(key, func() (struct{}, error) {
+		e.syncRecentRoundsOnChainOnce(ctx, c, walletID, prog, ledger, currentSlot, limit, liveSlotSettled)
+		return struct{}{}, nil
+	})
+}
+
+func (e *Engine) syncRecentRoundsOnChainOnce(ctx context.Context, c, walletID, prog, ledger string, currentSlot uint64, limit int, liveSlotSettled bool) {
 	nowSec := e.now().UTC().Unix()
 	key := "streak:" + c + ":" + prog + ":" + ledger
 	e.cacheMu.RLock()
@@ -1088,14 +1160,35 @@ func (e *Engine) syncRecentRoundsOnChain(ctx context.Context, cluster, walletID,
 	syncCtx, syncCancel := context.WithTimeout(ctx, 5*time.Second)
 	defer syncCancel()
 
+	type pendingSettledWrite struct {
+		slot        uint64
+		stage       int
+		startSec    int64
+		settledAt   int64
+		win         uint8
+		moveBps     int
+		poolSOL     float64
+		exactWinSOL float64
+		minerSat    float64
+		minerBtc    float64
+		creditWt    string
+		innerBps    int
+		outerBps    int
+		payloadJSON string
+	}
+	pending := make([]pendingSettledWrite, 0, min(len(missingAddrs), 32))
+
 	const batchSize = 100
 	for off := 0; off < len(missingAddrs); off += batchSize {
+		if syncCtx.Err() != nil {
+			break
+		}
 		end := min(off+batchSize, len(missingAddrs))
 		batchSlots := missingSlots[off:end]
 		batchAddrs := missingAddrs[off:end]
 		raws, _, _, err := e.fetchAccounts(syncCtx, c, walletID, batchAddrs)
 		if err != nil {
-			return
+			break
 		}
 		for i := range batchSlots {
 			if i >= len(raws) || len(raws[i]) != onchain.WENMiningSpaceRound {
@@ -1149,8 +1242,8 @@ func (e *Engine) syncRecentRoundsOnChain(ctx context.Context, cluster, walletID,
 			var shares [5]float64
 			var miners []RoundMinerEntry
 			var uniqueMiners uint32
-			if rk.Count > 0 || poolLamports > 0 {
-				rangeStake, shares, miners, uniqueMiners = e.loadSettledRoundPages(ctx, c, walletID, prog, batchAddrs[i], rk)
+			if (rk.Count > 0 || poolLamports > 0) && syncCtx.Err() == nil {
+				rangeStake, shares, miners, uniqueMiners = e.loadSettledRoundPages(syncCtx, c, walletID, prog, batchAddrs[i], rk)
 			}
 			exactWinRateBps := 0
 			if poolLamports > 0 && rk.ExactWinningStake > 0 {
@@ -1165,6 +1258,9 @@ func (e *Engine) syncRecentRoundsOnChain(ctx context.Context, cluster, walletID,
 				creditWeightStr = rk.CreditWeight.String()
 			}
 			winCopy := win
+			exactWinSOL := float64(rk.ExactWinningStake) / 1e9
+			minerSat := float64(rk.MinerSat) / 1e9
+			minerBtc := float64(rk.MinerBtcTotal) / 1e8
 			rec := LeaderboardRound{
 				RoundSlot:         batchSlots[i],
 				Start:             rk.Start,
@@ -1177,14 +1273,14 @@ func (e *Engine) syncRecentRoundsOnChain(ctx context.Context, cluster, walletID,
 				OpenPriceUSD:      openUsd,
 				ClosePriceUSD:     closeUsd,
 				PoolSOL:           pool,
-				ExactWinStakeSOL:  float64(rk.ExactWinningStake) / 1e9,
+				ExactWinStakeSOL:  exactWinSOL,
 				ExactWinRateBps:   exactWinRateBps,
 				ForfeituresSOL:    float64(rk.Forfeitures) / 1e9,
 				WinnerFeesSOL:     float64(rk.WinnerFees) / 1e9,
 				EntryCount:        rk.Count,
 				MinerCount:        uniqueMiners,
-				MinerSat:          float64(rk.MinerSat) / 1e9,
-				MinerBtcTotal:     float64(rk.MinerBtcTotal) / 1e8,
+				MinerSat:          minerSat,
+				MinerBtcTotal:     minerBtc,
 				MinerBtcSolSOL:    float64(rk.MinerBtcSol) / 1e9,
 				StakingSolSOL:     float64(rk.StakingSol) / 1e9,
 				TotalCreditWeight: creditWeightStr,
@@ -1193,21 +1289,63 @@ func (e *Engine) syncRecentRoundsOnChain(ctx context.Context, cluster, walletID,
 				Miners:            miners,
 				SettledAt:         settledAt,
 			}
+			var payloadJSON string
 			if payloadBytes, mErr := json.Marshal(rec); mErr == nil {
-				_, _ = e.db.ExecContext(ctx, `
-INSERT INTO mining_settled_rounds(cluster, program_id, ledger_id, round_slot, stage, start_sec, settled_at, payload_json, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+				payloadJSON = string(payloadBytes)
+			}
+			pending = append(pending, pendingSettledWrite{
+				slot:        batchSlots[i],
+				stage:       int(rk.Stage),
+				startSec:    rk.Start,
+				settledAt:   settledAt,
+				win:         win,
+				moveBps:     moveBps,
+				poolSOL:     pool,
+				exactWinSOL: exactWinSOL,
+				minerSat:    minerSat,
+				minerBtc:    minerBtc,
+				creditWt:    creditWeightStr,
+				innerBps:    inner,
+				outerBps:    outer,
+				payloadJSON: payloadJSON,
+			})
+		}
+	}
+	if len(pending) == 0 || e.db == nil {
+		return
+	}
+	tx, txErr := e.db.BeginTx(ctx, nil)
+	if txErr != nil {
+		return
+	}
+	settledStmt, sErr := tx.PrepareContext(ctx, `
+INSERT INTO mining_settled_rounds(
+  cluster, program_id, ledger_id, round_slot, stage, start_sec, settled_at,
+  winning_range, move_bps, pool_sol, exact_win_stake_sol, miner_sat, miner_btc, total_credit_weight,
+  payload_json, updated_at
+)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(cluster, program_id, ledger_id, round_slot) DO UPDATE SET
   stage = excluded.stage,
   start_sec = excluded.start_sec,
   settled_at = excluded.settled_at,
+  winning_range = excluded.winning_range,
+  move_bps = excluded.move_bps,
+  pool_sol = excluded.pool_sol,
+  exact_win_stake_sol = excluded.exact_win_stake_sol,
+  miner_sat = excluded.miner_sat,
+  miner_btc = excluded.miner_btc,
+  total_credit_weight = excluded.total_credit_weight,
   payload_json = excluded.payload_json,
-  updated_at = excluded.updated_at`,
-					c, prog, ledger, int64(batchSlots[i]), int(rk.Stage), rk.Start, settledAt, string(payloadBytes), nowSec,
-				)
-			}
+  updated_at = excluded.updated_at
+WHERE mining_settled_rounds.stage < 3`)
+	if sErr != nil {
+		_ = tx.Rollback()
+		return
+	}
+	defer settledStmt.Close()
 
-			_, _ = e.db.ExecContext(ctx, `
+	streakStmt, kErr := tx.PrepareContext(ctx, `
 INSERT INTO mining_streak(round_slot, winning_range, code, move_bps, pool_sol, user_staked, user_won, sat_reward, settled_at, inner_bps, outer_bps)
 VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)
 ON CONFLICT(round_slot) DO UPDATE SET
@@ -1218,11 +1356,27 @@ ON CONFLICT(round_slot) DO UPDATE SET
   sat_reward = excluded.sat_reward,
   settled_at = excluded.settled_at,
   inner_bps = excluded.inner_bps,
-  outer_bps = excluded.outer_bps`,
-				int64(batchSlots[i]), int(win), BucketCodes[win], moveBps, pool, float64(rk.MinerSat)/1e9, settledAt, inner, outer,
+  outer_bps = excluded.outer_bps`)
+	if kErr != nil {
+		_ = tx.Rollback()
+		return
+	}
+	defer streakStmt.Close()
+
+	for _, item := range pending {
+		if item.payloadJSON != "" {
+			_, _ = settledStmt.ExecContext(ctx,
+				c, prog, ledger, int64(item.slot), item.stage, item.startSec, item.settledAt,
+				int(item.win), item.moveBps, item.poolSOL, item.exactWinSOL, item.minerSat, item.minerBtc, item.creditWt,
+				item.payloadJSON, nowSec,
 			)
 		}
+		_, _ = streakStmt.ExecContext(ctx,
+			int64(item.slot), int(item.win), BucketCodes[item.win], item.moveBps, item.poolSOL,
+			item.minerSat, item.settledAt, item.innerBps, item.outerBps,
+		)
 	}
+	_ = tx.Commit()
 }
 
 func (e *Engine) readProgramUpgradeAuthority(ctx context.Context, cluster, walletID, progDataAddr string) (string, bool) {
@@ -1357,7 +1511,7 @@ func (e *Engine) readGlobalSnapshot(ctx context.Context, c, walletID string, bin
 
 		rCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		raws, _, rpcSource, err := e.fetchAccounts(rCtx, c, walletID, addrs)
+		raws, _, ctxSlot, rpcSource, err := e.fetchAccountsWithSlot(rCtx, c, walletID, addrs)
 		if err != nil {
 			if hasCache {
 				out := cached.data
@@ -1549,11 +1703,24 @@ func (e *Engine) readGlobalSnapshot(ctx context.Context, c, walletID string, bin
 		}
 
 		liveSlotSettled := out.LiveRaceRound != nil && out.LiveRaceRound.Stage >= 3
-		e.syncRecentRoundsOnChain(ctx, c, walletID, prog, ledger, slot, 144, liveSlotSettled)
 
 		e.cacheMu.Lock()
-		e.globalCache[globalKey] = cachedGlobalSnapshot{fetchedAt: nowInner, cluster: c, data: out}
+		e.globalCache[globalKey] = cachedGlobalSnapshot{
+			fetchedAt:     nowInner,
+			fullFetchedAt: nowInner,
+			contextSlot:   ctxSlot,
+			runtimeSlot:   ctxSlot,
+			stakingSlot:   ctxSlot,
+			roundSlot:     ctxSlot,
+			shardSlot:     ctxSlot,
+			liveRaceSlot:  ctxSlot,
+			cluster:       c,
+			data:          out,
+		}
 		e.cacheMu.Unlock()
+
+		// Run the 144-slot settled-round backfill asynchronously so concurrent global reads never block on it.
+		e.launchAsyncRecentRoundsSync(c, walletID, prog, ledger, slot, 144, liveSlotSettled)
 		return out, nil
 	})
 	return snap

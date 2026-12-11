@@ -181,7 +181,11 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 
 	rel := strings.TrimPrefix(r.URL.Path, "/api/v1/market/")
 	q := r.URL.Query()
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	reqTimeout := 15 * time.Second
+	if rel == "backfill" {
+		reqTimeout = 110 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), reqTimeout)
 	defer cancel()
 
 	switch {

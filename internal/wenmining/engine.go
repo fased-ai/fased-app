@@ -92,6 +92,16 @@ type Engine struct {
 	lpMarketFlight      callFlight[*LPMarketStats]
 	revealedDepthFlight callFlight[cachedRevealedDepth]
 	oracleWarmFlight    callFlight[OracleClusterStatus]
+	streakSyncFlight    callFlight[struct{}]
+
+	settingsMu     sync.RWMutex
+	settingsCache  map[string]string
+	settingsLoaded bool
+
+	bgSyncMu     sync.Mutex
+	bgSyncCtx    context.Context
+	bgSyncCancel context.CancelFunc
+	bgSyncWG     sync.WaitGroup
 
 	keeperMu            sync.Mutex
 	keeperStarted       bool
@@ -224,12 +234,21 @@ CREATE TABLE IF NOT EXISTS mining_settled_rounds (
 	stage INTEGER NOT NULL DEFAULT 0,
 	start_sec INTEGER NOT NULL DEFAULT 0,
 	settled_at INTEGER NOT NULL DEFAULT 0,
+	winning_range INTEGER NOT NULL DEFAULT -1,
+	move_bps INTEGER NOT NULL DEFAULT 0,
+	pool_sol REAL NOT NULL DEFAULT 0,
+	exact_win_stake_sol REAL NOT NULL DEFAULT 0,
+	miner_sat REAL NOT NULL DEFAULT 0,
+	miner_btc REAL NOT NULL DEFAULT 0,
+	total_credit_weight TEXT NOT NULL DEFAULT '',
 	payload_json TEXT NOT NULL,
 	updated_at INTEGER NOT NULL,
 	PRIMARY KEY (cluster, program_id, ledger_id, round_slot)
 );
 CREATE INDEX IF NOT EXISTS idx_mining_settled_rounds_lookup
 	ON mining_settled_rounds (cluster, program_id, ledger_id, round_slot DESC);
+CREATE INDEX IF NOT EXISTS idx_mining_settled_rounds_settled_at
+	ON mining_settled_rounds (cluster, program_id, ledger_id, stage, settled_at DESC);
 CREATE TABLE IF NOT EXISTS mining_saved_strategies (
 	id TEXT PRIMARY KEY,
 	name TEXT NOT NULL,
@@ -267,20 +286,6 @@ CREATE TABLE IF NOT EXISTS mining_entries (
 	status TEXT NOT NULL,
 	created_at INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS mining_btc_bars (
-	interval TEXT NOT NULL,
-	ts_sec INTEGER NOT NULL,
-	open REAL NOT NULL,
-	high REAL NOT NULL,
-	low REAL NOT NULL,
-	close REAL NOT NULL,
-	volume REAL NOT NULL DEFAULT 0,
-	source TEXT NOT NULL DEFAULT '',
-	updated_at INTEGER NOT NULL,
-	PRIMARY KEY (interval, ts_sec)
-);
-CREATE INDEX IF NOT EXISTS idx_mining_btc_bars_lookup
-	ON mining_btc_bars (interval, ts_sec DESC);
 CREATE TABLE IF NOT EXISTS mining_pending_commits (
 	review_id TEXT PRIMARY KEY,
 	wallet_id TEXT NOT NULL,
@@ -382,6 +387,13 @@ CREATE TABLE IF NOT EXISTS mining_settings (
 		`ALTER TABLE mining_streak ADD COLUMN inner_bps INTEGER NOT NULL DEFAULT 5`,
 		`ALTER TABLE mining_streak ADD COLUMN outer_bps INTEGER NOT NULL DEFAULT 20`,
 		`ALTER TABLE mining_saved_strategies ADD COLUMN config_json TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE mining_settled_rounds ADD COLUMN winning_range INTEGER NOT NULL DEFAULT -1`,
+		`ALTER TABLE mining_settled_rounds ADD COLUMN move_bps INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE mining_settled_rounds ADD COLUMN pool_sol REAL NOT NULL DEFAULT 0`,
+		`ALTER TABLE mining_settled_rounds ADD COLUMN exact_win_stake_sol REAL NOT NULL DEFAULT 0`,
+		`ALTER TABLE mining_settled_rounds ADD COLUMN miner_sat REAL NOT NULL DEFAULT 0`,
+		`ALTER TABLE mining_settled_rounds ADD COLUMN miner_btc REAL NOT NULL DEFAULT 0`,
+		`ALTER TABLE mining_settled_rounds ADD COLUMN total_credit_weight TEXT NOT NULL DEFAULT ''`,
 	} {
 		if _, aErr := db.Exec(ddl); aErr != nil && !strings.Contains(strings.ToLower(aErr.Error()), "duplicate column") {
 			_ = db.Close()
@@ -502,8 +514,10 @@ CREATE TABLE IF NOT EXISTS mining_settings (
 		lastSweepCheckAt:     make(map[string]int64),
 		keeperFailBackoff:    make(map[string]keeperOpBackoff),
 		keeperVolState:       make(map[string]VolatilityRegimeState),
+		settingsCache:        make(map[string]string),
 		subs:                 make(map[chan MiningEvent]struct{}),
 	}
+	eng.bgSyncCtx, eng.bgSyncCancel = context.WithCancel(context.Background())
 	initEnabled := !cfg.RequireActivation
 	if cfg.RequireActivation && !cfg.FixtureMode {
 		// Preserve active live mining on upgrade if unrevealed commits or running sessions exist.
@@ -521,6 +535,7 @@ CREATE TABLE IF NOT EXISTS mining_settings (
 	_ = eng.seedSettingIfMissing(context.Background(), settingSelfKeeperEnabled, enabledStr)
 	_ = eng.seedSettingIfMissing(context.Background(), settingMiningStopping, "false")
 	_ = eng.seedSettingIfMissing(context.Background(), settingDevnetProfile, defaultProfile)
+	eng.hydrateSettingsCache()
 	if eng.fixture {
 		eng.seedInitialStreakIfEmpty(context.Background())
 		if eng.IsMiningEnabled() {
@@ -533,6 +548,7 @@ CREATE TABLE IF NOT EXISTS mining_settings (
 func (e *Engine) Close() error {
 	e.StopKeeper()
 	e.stopWSWatcher()
+	e.stopBackgroundSync()
 	if e.priceRecorder != nil {
 		_ = e.priceRecorder.Close()
 	}

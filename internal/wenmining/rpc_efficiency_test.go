@@ -242,6 +242,7 @@ func TestListRoundItemsForClusterSharesCacheAndSkipsEmptyDiscoverySlots(t *testi
 	if len(itemsClaimable) != 1 {
 		t.Fatalf("expected 1 claimable item, got %d", len(itemsClaimable))
 	}
+	eng.waitBackgroundSync()
 	callsAfterFirst := multiCalls.Load()
 	fetchesAfterFirst := emptyPageFetches.Load()
 	if fetchesAfterFirst < 1 {
@@ -263,6 +264,7 @@ func TestListRoundItemsForClusterSharesCacheAndSkipsEmptyDiscoverySlots(t *testi
 	if _, err := eng.ListClaimableItemsForCluster(ctx, "devnet", w.ID); err != nil {
 		t.Fatalf("second ListClaimableItemsForCluster: %v", err)
 	}
+	eng.waitBackgroundSync()
 	if emptyPageFetches.Load() != fetchesAfterFirst {
 		t.Fatalf("expected emptyDiscoverySlots to prevent re-scanning settled empty slot 19 (got %d vs initial %d)", emptyPageFetches.Load(), fetchesAfterFirst)
 	}

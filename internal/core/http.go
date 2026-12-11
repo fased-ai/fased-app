@@ -164,19 +164,46 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusForbidden, "cross-site request refused")
 			return
 		}
-		h.api(w, r)
+		httpapi.WrapGzip(w, r, h.api)
 		return
 	}
 	if r.URL.Path == "/llms.txt" {
-		h.llmsTxtAPI(w, r)
+		httpapi.WrapGzip(w, r, h.llmsTxtAPI)
 		return
 	}
 	h.static(w, r)
 }
+
+func needsExtendedWriteDeadline(path string) bool {
+	return strings.HasPrefix(path, "/api/v1/lab/") ||
+		strings.HasPrefix(path, "/api/v1/intel/") ||
+		strings.HasPrefix(path, "/api/v1/wallets/osint/") ||
+		strings.HasPrefix(path, "/api/v1/wallets/batch/") ||
+		strings.HasPrefix(path, "/api/v1/wallets/watch") ||
+		path == "/api/v1/wallets/balances/summary" ||
+		path == "/api/v1/wallets/panic-evacuate" ||
+		path == "/api/v1/wallets/export/tax-csv" ||
+		strings.HasPrefix(path, "/api/v1/system/") ||
+		strings.HasPrefix(path, "/api/v1/tasks/") ||
+		strings.HasPrefix(path, "/api/v1/predictions/") ||
+		strings.HasPrefix(path, "/api/v1/desk/") ||
+		path == "/api/v1/market/backfill" ||
+		path == "/api/v1/hub/sync" ||
+		path == "/api/v1/mcp" ||
+		path == "/api/v1/ai/connection" ||
+		path == "/api/v1/mining/pipeline/backtest" ||
+		path == "/api/v1/mining/claim-all" ||
+		path == "/api/v1/mining/wallet-ledger"
+}
+
 func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 	if expected := r.Header.Get("X-Fased-Instance"); expected != "" && expected != h.store.instanceID {
 		writeError(w, 409, "Remote instance changed")
 		return
+	}
+	if needsExtendedWriteDeadline(r.URL.Path) {
+		rc := http.NewResponseController(w)
+		_ = rc.SetWriteDeadline(time.Now().Add(2 * time.Minute))
 	}
 	switch r.URL.Path {
 	case "/api/v1/auth/devices":
@@ -560,6 +587,10 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 		}
 		if r.URL.Path == "/api/v1/stream/ticket" {
 			h.streamTicketAPI(w, r, token)
+			return
+		}
+		if r.URL.Path == "/api/v1/stream/sse" {
+			h.streamSSEAPI(w, r, token)
 			return
 		}
 		if r.URL.Path == "/api/v1/stream" {

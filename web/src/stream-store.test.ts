@@ -136,7 +136,7 @@ describe("FasedStreamClient and CrosshairBus", () => {
     client.dispose();
   });
 
-  it("falls back to multiplexed SSE on Wails desktop or repeated WS failures", async () => {
+  it("falls back to unified multiplexed SSE on Wails desktop or repeated WS failures", async () => {
     const request = vi.fn().mockRejectedValue(new Error("ws blocked"));
     let capturedRoute = "";
     const sink: { onEvent?: (f: SSEFrame) => void } = {};
@@ -168,16 +168,16 @@ describe("FasedStreamClient and CrosshairBus", () => {
     await Promise.resolve();
     expect(request).not.toHaveBeenCalled();
     expect(wailsClient.getStatus()).toBe("sse");
-    expect(capturedRoute).toContain("market/stream?noSnapshot=1");
+    expect(decodeURIComponent(capturedRoute)).toBe(
+      "stream/sse?topics=candle:hyperliquid:BTC:1h:standard",
+    );
 
     sink.onEvent?.({
-      event: "candle",
+      event: "frame",
       data: JSON.stringify({
-        type: "candle",
-        venue: "hyperliquid",
-        symbol: "BTC",
-        interval: "1h",
-        style: "standard",
+        type: "event",
+        topic: "candle:hyperliquid:BTC:1h:standard",
+        event: "candle",
         payload: { time: 1760000000, close: 94555 },
       }),
     });
@@ -208,25 +208,35 @@ describe("FasedStreamClient and CrosshairBus", () => {
     fbClient.dispose();
   });
 
-  it("delivers Wails SSE intel/desk non-market streams and matches heikin_ashi + aliased symbols", async () => {
-    const routes: string[] = [];
+  it("multiplexes all topics including allmids:, hl_user:, intel, tasks, and candles on 1 unified Desktop SSE connection", async () => {
+    const active = new Set<string>();
     const handlers = new Map<string, (f: SSEFrame) => void>();
+    let latestRoute = "";
     const streamGet = vi.fn().mockImplementation(
       (
         route: string,
         opts: { signal?: AbortSignal; onEvent: (f: SSEFrame) => void },
       ) =>
         new Promise<void>((resolve) => {
-          routes.push(route);
+          latestRoute = route;
+          active.add(route);
           handlers.set(route, opts.onEvent);
-          opts.signal?.addEventListener("abort", () => resolve(), {
-            once: true,
-          });
+          opts.signal?.addEventListener(
+            "abort",
+            () => {
+              active.delete(route);
+              resolve();
+            },
+            { once: true },
+          );
         }),
     );
 
     const wailsClient = new FasedStreamClient({
       isWails: () => true,
+      createWebSocket: () => {
+        throw new Error("should not dial WS on Wails");
+      },
     });
     wailsClient.setCore({
       mode: "ready",
@@ -237,40 +247,81 @@ describe("FasedStreamClient and CrosshairBus", () => {
     const intelSeen: unknown[] = [];
     const tasksSeen: unknown[] = [];
     const candleSeen: unknown[] = [];
+    const midsSeen: unknown[] = [];
+    const hlUserSeen: unknown[] = [];
     const u1 = wailsClient.subscribe("intel", (m) => intelSeen.push(m.payload));
     const u2 = wailsClient.subscribe("tasks", (m) => tasksSeen.push(m.payload));
     const u3 = wailsClient.subscribe(
       "candle:hyperliquid:BTC-PERP:15m:heikin_ashi",
       (m) => candleSeen.push(m.payload),
     );
+    const u4 = wailsClient.subscribe("allmids:hyperliquid", (m) =>
+      midsSeen.push(m.payload),
+    );
+    const u5 = wailsClient.subscribe("hl_user:acct-1", (m) =>
+      hlUserSeen.push(m.payload),
+    );
     await vi.advanceTimersByTimeAsync(50);
     await Promise.resolve();
     expect(wailsClient.getStatus()).toBe("sse");
-    expect(routes).toContain("intel/stream");
-    expect(routes).toContain("tasks/stream");
-    const marketRoute = routes.find((r) => r.startsWith("market/stream"));
-    expect(marketRoute).toBeTruthy();
+    // All 5 topics share a SINGLE unified SSE stream!
+    expect(active.size).toBe(1);
+    const decoded = decodeURIComponent(latestRoute);
+    expect(decoded).toContain("allmids:hyperliquid");
+    expect(decoded).toContain("hl_user:acct-1");
+    expect(decoded).toContain("intel");
+    expect(decoded).toContain("tasks");
+    expect(decoded).toContain("candle:hyperliquid:BTC-PERP:15m:heikin_ashi");
 
-    handlers.get("intel/stream")?.({
-      event: "sync_complete",
-      data: JSON.stringify({ type: "sync_complete", timestamp: 1760000100000 }),
-    });
-    handlers.get("tasks/stream")?.({
-      event: "cycle_complete",
+    const emit = handlers.get(latestRoute)!;
+    emit({
+      event: "frame",
       data: JSON.stringify({
-        type: "cycle_complete",
-        timestamp: 1760000200000,
+        type: "event",
+        topic: "intel",
+        event: "sync_complete",
+        ts: 1760000100000,
+        payload: { type: "sync_complete", timestamp: 1760000100000 },
       }),
     });
-    handlers.get(marketRoute!)?.({
-      event: "candle",
+    emit({
+      event: "frame",
       data: JSON.stringify({
-        type: "candle",
-        venue: "hyperliquid",
-        symbol: "BTC",
-        interval: "15m",
-        style: "heikin_ashi",
+        type: "event",
+        topic: "tasks",
+        event: "cycle_complete",
+        ts: 1760000200000,
+        payload: { type: "cycle_complete", timestamp: 1760000200000 },
+      }),
+    });
+    emit({
+      event: "frame",
+      data: JSON.stringify({
+        type: "event",
+        topic: "candle:hyperliquid:BTC-PERP:15m:heikin_ashi",
+        event: "candle",
+        ts: 1760000300000,
         payload: { time: 1760000300, close: 95123 },
+      }),
+    });
+    emit({
+      event: "frame",
+      data: JSON.stringify({
+        type: "event",
+        topic: "allmids:hyperliquid",
+        event: "allmids",
+        ts: 1760000310000,
+        payload: { venue: "hyperliquid", mids: { BTC: 95200 } },
+      }),
+    });
+    emit({
+      event: "frame",
+      data: JSON.stringify({
+        type: "event",
+        topic: "hl_user:acct-1",
+        event: "orderUpdates",
+        ts: 1760000320000,
+        payload: { channel: "orderUpdates", data: [{ oid: 77 }] },
       }),
     });
 
@@ -282,14 +333,21 @@ describe("FasedStreamClient and CrosshairBus", () => {
       { type: "cycle_complete", timestamp: 1760000200000 },
     ]);
     expect(candleSeen).toEqual([{ time: 1760000300, close: 95123 }]);
+    expect(midsSeen).toEqual([{ venue: "hyperliquid", mids: { BTC: 95200 } }]);
+    expect(hlUserSeen).toEqual([
+      { channel: "orderUpdates", data: [{ oid: 77 }] },
+    ]);
 
     u1();
     u2();
     u3();
+    u4();
+    u5();
     wailsClient.dispose();
   });
 
-  it("wires mining and mining:price over SSE on Wails desktop", async () => {
+  it("wires mining and mining:price over unified SSE on Wails desktop", async () => {
+    let latestRoute = "";
     const handlers = new Map<string, (frame: SSEFrame) => void>();
     const streamGet = vi
       .fn()
@@ -298,6 +356,7 @@ describe("FasedStreamClient and CrosshairBus", () => {
           route: string,
           opts: { signal: AbortSignal; onEvent: (frame: SSEFrame) => void },
         ) => {
+          latestRoute = route;
           handlers.set(route, opts.onEvent);
           return new Promise<void>((resolve) => {
             opts.signal.addEventListener("abort", () => resolve(), {
@@ -321,13 +380,20 @@ describe("FasedStreamClient and CrosshairBus", () => {
     await vi.runAllTicks();
     await Promise.resolve();
 
-    expect(handlers.has("mining/stream?mode=price")).toBe(true);
-    handlers.get("mining/stream?mode=price")?.({
-      event: "tick",
+    expect(decodeURIComponent(latestRoute)).toBe(
+      "stream/sse?topics=mining:price",
+    );
+    handlers.get(latestRoute)?.({
+      event: "frame",
       data: JSON.stringify({
-        quote: 95123.5,
-        activeFeed: "kraken",
-        stale: false,
+        type: "event",
+        topic: "mining:price",
+        event: "tick",
+        payload: {
+          quote: 95123.5,
+          activeFeed: "kraken",
+          stale: false,
+        },
       }),
     });
     await vi.advanceTimersByTimeAsync(20);
@@ -361,6 +427,7 @@ describe("FasedStreamClient and CrosshairBus", () => {
       removeEventListener: target.removeEventListener.bind(target),
       dispatchEvent: target.dispatchEvent.bind(target),
     });
+    let latestRoute = "";
     const handlers = new Map<string, (frame: SSEFrame) => void>();
     const streamGet = vi
       .fn()
@@ -369,6 +436,7 @@ describe("FasedStreamClient and CrosshairBus", () => {
           route: string,
           opts: { signal: AbortSignal; onEvent: (frame: SSEFrame) => void },
         ) => {
+          latestRoute = route;
           handlers.set(route, opts.onEvent);
           return new Promise<void>((resolve) => {
             opts.signal.addEventListener("abort", () => resolve(), {
@@ -390,10 +458,15 @@ describe("FasedStreamClient and CrosshairBus", () => {
       await vi.runAllTicks();
       await Promise.resolve();
 
-      expect(handlers.has("tasks/stream")).toBe(true);
-      handlers.get("tasks/stream")?.({
-        event: "task_updated",
-        data: JSON.stringify({ id: "t-1", status: "active" }),
+      expect(latestRoute).toBe("stream/sse?topics=tasks");
+      handlers.get(latestRoute)?.({
+        event: "frame",
+        data: JSON.stringify({
+          type: "event",
+          topic: "tasks",
+          event: "task_updated",
+          payload: { id: "t-1", status: "active" },
+        }),
       });
       await vi.advanceTimersByTimeAsync(200);
       expect(seen).toEqual([]);
@@ -410,7 +483,7 @@ describe("FasedStreamClient and CrosshairBus", () => {
     }
   });
 
-  it("delivers multiple automation frames losslessly and immediately while hidden (OS Push/audio)", async () => {
+  it("delivers multiple automation and hl_user frames losslessly and immediately while hidden (OS Push/audio)", async () => {
     const target = new EventTarget();
     vi.stubGlobal("document", {
       get visibilityState() {
@@ -420,6 +493,7 @@ describe("FasedStreamClient and CrosshairBus", () => {
       removeEventListener: target.removeEventListener.bind(target),
       dispatchEvent: target.dispatchEvent.bind(target),
     });
+    let latestRoute = "";
     const handlers = new Map<string, (frame: SSEFrame) => void>();
     const streamGet = vi
       .fn()
@@ -428,6 +502,7 @@ describe("FasedStreamClient and CrosshairBus", () => {
           route: string,
           opts: { signal: AbortSignal; onEvent: (frame: SSEFrame) => void },
         ) => {
+          latestRoute = route;
           handlers.set(route, opts.onEvent);
           return new Promise<void>((resolve) => {
             opts.signal.addEventListener("abort", () => resolve(), {
@@ -445,28 +520,53 @@ describe("FasedStreamClient and CrosshairBus", () => {
     try {
       client.setCore({ mode: "ready", request: vi.fn(), streamGet });
       const seen: unknown[] = [];
+      const hlSeen: unknown[] = [];
       const unsub = client.subscribe("automation", (m) => seen.push(m.payload));
-      await vi.runAllTicks();
+      const unsubHL = client.subscribe("hl_user:acct-9", (m) =>
+        hlSeen.push(m.payload),
+      );
+      await vi.advanceTimersByTimeAsync(50);
       await Promise.resolve();
 
-      expect(handlers.has("automation/stream")).toBe(true);
-      handlers.get("automation/stream")?.({
-        event: "notification",
+      expect(decodeURIComponent(latestRoute)).toBe(
+        "stream/sse?topics=automation,hl_user:acct-9",
+      );
+      const emit = handlers.get(latestRoute)!;
+      emit({
+        event: "frame",
         data: JSON.stringify({
-          type: "notification",
-          notification: { id: "n1" },
+          type: "event",
+          topic: "automation",
+          event: "notification",
+          payload: { type: "notification", notification: { id: "n1" } },
         }),
       });
-      handlers.get("automation/stream")?.({
-        event: "notification",
+      emit({
+        event: "frame",
         data: JSON.stringify({
-          type: "notification",
-          notification: { id: "n2" },
+          type: "event",
+          topic: "automation",
+          event: "notification",
+          payload: { type: "notification", notification: { id: "n2" } },
         }),
       });
-      handlers.get("automation/stream")?.({
-        event: "trigger_fired",
-        data: JSON.stringify({ type: "trigger_fired", trigger: { id: "a1" } }),
+      emit({
+        event: "frame",
+        data: JSON.stringify({
+          type: "event",
+          topic: "automation",
+          event: "trigger_fired",
+          payload: { type: "trigger_fired", trigger: { id: "a1" } },
+        }),
+      });
+      emit({
+        event: "frame",
+        data: JSON.stringify({
+          type: "event",
+          topic: "hl_user:acct-9",
+          event: "userEvents",
+          payload: { channel: "userEvents", fills: [{ oid: 9 }] },
+        }),
       });
       await vi.advanceTimersByTimeAsync(10);
       expect(seen).toEqual([
@@ -474,96 +574,20 @@ describe("FasedStreamClient and CrosshairBus", () => {
         { type: "notification", notification: { id: "n2" } },
         { type: "trigger_fired", trigger: { id: "a1" } },
       ]);
+      expect(hlSeen).toEqual([{ channel: "userEvents", fills: [{ oid: 9 }] }]);
       unsub();
+      unsubHL();
     } finally {
       client.dispose();
       vi.unstubAllGlobals();
     }
   });
 
-  it("wires tasks/stream and composite/liquidation SSE subs on Wails desktop", async () => {
-    const routes: string[] = [];
-    const handlers = new Map<string, (frame: SSEFrame) => void>();
-    const streamGet = vi
-      .fn()
-      .mockImplementation(
-        (
-          route: string,
-          opts: { signal: AbortSignal; onEvent: (frame: SSEFrame) => void },
-        ) => {
-          routes.push(route);
-          handlers.set(route, opts.onEvent);
-          return new Promise<void>((resolve) => {
-            opts.signal.addEventListener("abort", () => resolve(), {
-              once: true,
-            });
-          });
-        },
-      );
-    const wailsClient = new FasedStreamClient({
-      isWails: () => true,
-      createWebSocket: () => {
-        throw new Error("should not dial WS on Wails");
-      },
-    });
-    wailsClient.setCore({ mode: "ready", request: vi.fn(), streamGet });
-
-    const tasksSeen: unknown[] = [];
-    const liqSeen: unknown[] = [];
-    const compSeen: unknown[] = [];
-    const u1 = wailsClient.subscribe("tasks", (m) => tasksSeen.push(m.payload));
-    const u2 = wailsClient.subscribe("liquidation:BTC", (m) =>
-      liqSeen.push(m.payload),
-    );
-    const u3 = wailsClient.subscribe("composite:BTC", (m) =>
-      compSeen.push(m.payload),
-    );
-    await vi.advanceTimersByTimeAsync(50);
-    await Promise.resolve();
-
-    expect(routes).toContain("tasks/stream");
-    const marketRoute = routes.find((r) => r.startsWith("market/stream"));
-    expect(marketRoute).toBeTruthy();
-    expect(decodeURIComponent(marketRoute!)).toContain("liquidation:BTC");
-    expect(decodeURIComponent(marketRoute!)).toContain("composite:BTC");
-
-    handlers.get("tasks/stream")?.({
-      event: "task_created",
-      data: JSON.stringify({ id: "t-9" }),
-    });
-    handlers.get(marketRoute!)?.({
-      event: "liquidation",
-      data: JSON.stringify({
-        type: "liquidation",
-        symbol: "BTC-PERP",
-        payload: { sizeUsd: 250000 },
-      }),
-    });
-    handlers.get(marketRoute!)?.({
-      event: "composite",
-      data: JSON.stringify({
-        type: "composite",
-        symbol: "BTC",
-        payload: { markPrice: 95200 },
-      }),
-    });
-
-    await vi.advanceTimersByTimeAsync(20);
-    expect(tasksSeen).toEqual([{ id: "t-9" }]);
-    expect(liqSeen).toEqual([{ sizeUsd: 250000 }]);
-    expect(compSeen).toEqual([{ markPrice: 95200 }]);
-
-    u1();
-    u2();
-    u3();
-    wailsClient.dispose();
-  });
-
-  it("caps Wails SSE connections at 4 by priority, consolidates mining streams, and resets backoff", async () => {
+  it("wires tasks, composite, liquidation, mining, intel, and automation on 1 unified SSE stream and cleanly resubscribes on topic changes", async () => {
     const active = new Set<string>();
     const aborted: string[] = [];
-    const started: string[] = [];
     const handlers = new Map<string, (frame: SSEFrame) => void>();
+    let latestRoute = "";
     const streamGet = vi
       .fn()
       .mockImplementation(
@@ -571,7 +595,7 @@ describe("FasedStreamClient and CrosshairBus", () => {
           route: string,
           opts: { signal: AbortSignal; onEvent: (frame: SSEFrame) => void },
         ) => {
-          started.push(route);
+          latestRoute = route;
           active.add(route);
           handlers.set(route, opts.onEvent);
           return new Promise<void>((resolve) => {
@@ -597,6 +621,8 @@ describe("FasedStreamClient and CrosshairBus", () => {
 
     const miningEvents: unknown[] = [];
     const miningPrices: unknown[] = [];
+    const liqSeen: unknown[] = [];
+    const compSeen: unknown[] = [];
     const uMining = wailsClient.subscribe("mining", (m) =>
       miningEvents.push(m.payload),
     );
@@ -610,53 +636,95 @@ describe("FasedStreamClient and CrosshairBus", () => {
     const uTasks = wailsClient.subscribe("tasks", () => {});
     const uIntel = wailsClient.subscribe("intel", () => {});
     const uAuto = wailsClient.subscribe("automation", () => {});
+    const uLiq = wailsClient.subscribe("liquidation:BTC", (m) =>
+      liqSeen.push(m.payload),
+    );
+    const uComp = wailsClient.subscribe("composite:BTC", (m) =>
+      compSeen.push(m.payload),
+    );
     await vi.advanceTimersByTimeAsync(50);
 
-    // Mining events + mining:price share one mining/stream?mode=all slot,
-    // keeping total SSE slots at 4 (mining + market + tasks + automation) and deferring intel.
-    expect(active.size).toBe(4);
-    expect(started).toContain("mining/stream?mode=all");
-    expect(started.some((s) => s.startsWith("market/stream"))).toBe(true);
-    expect(started).toContain("tasks/stream");
-    expect(started).toContain("automation/stream");
-    expect(started).not.toContain("intel/stream");
+    // Every topic including intel + mining + market + tasks + automation shares 1 unified SSE slot.
+    expect(active.size).toBe(1);
+    const decoded = decodeURIComponent(latestRoute);
+    expect(decoded).toContain("automation");
+    expect(decoded).toContain("intel");
+    expect(decoded).toContain("tasks");
+    expect(decoded).toContain("mining");
+    expect(decoded).toContain("mining:price");
+    expect(decoded).toContain("liquidation:BTC");
+    expect(decoded).toContain("composite:BTC");
 
     // Simulate elevated backoff before ready frame and confirm ready resets retryAttempt to 0.
     (wailsClient as unknown as { retryAttempt: number }).retryAttempt = 5;
-    handlers.get("mining/stream?mode=all")?.({
+    handlers.get(latestRoute)?.({
       event: "ready",
-      data: JSON.stringify({ mode: "all" }),
+      data: JSON.stringify({ type: "ready" }),
     });
     expect(
       (wailsClient as unknown as { retryAttempt: number }).retryAttempt,
     ).toBe(0);
 
-    // Consolidated stream routes tick frames to mining:price and mining frames to mining.
-    handlers.get("mining/stream?mode=all")?.({
-      event: "tick",
-      data: JSON.stringify({ priceUsd: 98100 }),
+    const emit = handlers.get(latestRoute)!;
+    emit({
+      event: "frame",
+      data: JSON.stringify({
+        type: "event",
+        topic: "mining:price",
+        event: "tick",
+        payload: { priceUsd: 98100 },
+      }),
     });
-    handlers.get("mining/stream?mode=all")?.({
-      event: "mining",
-      data: JSON.stringify({ type: "round", roundId: 42 }),
+    emit({
+      event: "frame",
+      data: JSON.stringify({
+        type: "event",
+        topic: "mining",
+        event: "round",
+        payload: { type: "round", roundId: 42 },
+      }),
+    });
+    emit({
+      event: "frame",
+      data: JSON.stringify({
+        type: "event",
+        topic: "liquidation:BTC",
+        event: "liquidation",
+        payload: { sizeUsd: 250000 },
+      }),
+    });
+    emit({
+      event: "frame",
+      data: JSON.stringify({
+        type: "event",
+        topic: "composite:BTC",
+        event: "composite",
+        payload: { markPrice: 95200 },
+      }),
     });
     await vi.advanceTimersByTimeAsync(20);
     expect(miningPrices).toEqual([{ priceUsd: 98100 }]);
     expect(miningEvents).toEqual([{ type: "round", roundId: 42 }]);
+    expect(liqSeen).toEqual([{ sizeUsd: 250000 }]);
+    expect(compSeen).toEqual([{ markPrice: 95200 }]);
 
-    // Unsubscribing tasks aborts only tasks and promotes intel without disturbing automation.
-    const abortsBefore = aborted.length;
+    // Unsubscribing tasks debounces and reconnects the single unified stream without tasks.
+    const prevRoute = latestRoute;
     uTasks();
     await vi.advanceTimersByTimeAsync(50);
-    expect(aborted.slice(abortsBefore)).toEqual(["tasks/stream"]);
-    expect(active.has("automation/stream")).toBe(true);
-    expect(active.has("intel/stream")).toBe(true);
+    expect(aborted).toContain(prevRoute);
+    expect(active.size).toBe(1);
+    expect(decodeURIComponent(latestRoute)).not.toContain(",tasks");
+    expect(decodeURIComponent(latestRoute)).toContain("intel");
+    expect(decodeURIComponent(latestRoute)).toContain("automation");
 
     uMining();
     uPrice();
     uMarket();
     uIntel();
     uAuto();
+    uLiq();
+    uComp();
     wailsClient.dispose();
   });
 });

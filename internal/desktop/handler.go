@@ -23,6 +23,19 @@ import (
 	"github.com/fased-ai/fased-app/internal/httpapi"
 )
 
+type acquireResult struct {
+	client   *core.Client
+	enrolled bool
+	health   json.RawMessage
+	pooled   bool
+	err      error
+}
+
+type acquireFlightCall struct {
+	done chan struct{}
+	res  acquireResult
+}
+
 type Handler struct {
 	openBrowser    func(string, string) error
 	dir            string
@@ -35,9 +48,17 @@ type Handler struct {
 	pooledClient *core.Client
 	pooledAt     time.Time
 	poolEnabled  bool
+	flight       *acquireFlightCall
 }
 
-const unenrolledClientPoolTTL = 15 * time.Second
+const unenrolledClientPoolTTL = 5 * time.Minute
+
+var proxyCopyBufPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, 32*1024)
+		return &buf
+	},
+}
 
 func newPublicClient(ctx context.Context, dir string) (*core.Client, bool, json.RawMessage, error) {
 	c, err := core.NewClient(ctx, dir)
@@ -80,27 +101,53 @@ func (h *Handler) acquireClient(ctx context.Context) (client *core.Client, enrol
 			h.mu.Unlock()
 			return c, false, nil, true, nil
 		}
+		if h.flight != nil {
+			call := h.flight
+			h.mu.Unlock()
+			select {
+			case <-call.done:
+				return call.res.client, call.res.enrolled, call.res.health, call.res.pooled, call.res.err
+			case <-ctx.Done():
+				return nil, false, nil, false, ctx.Err()
+			}
+		}
 		stale := h.pooledClient
 		h.pooledClient = nil
 		h.pooledAt = time.Time{}
+		call := &acquireFlightCall{done: make(chan struct{})}
+		h.flight = call
 		h.mu.Unlock()
 		if stale != nil {
 			stale.Close()
 		}
+
+		// Use a detached bounded context for the shared singleflight dial so one canceled request
+		// never aborts other concurrent desktop callers awaiting the same pool refresh.
+		dialCtx, cancelDial := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		c, enr, hth, e := h.newClient(dialCtx, h.dir)
+		cancelDial()
+
+		res := acquireResult{client: c, enrolled: enr, health: hth, pooled: false, err: e}
+		h.mu.Lock()
+		if e == nil && h.poolEnabled && !enr && c != nil {
+			if h.pooledClient != nil {
+				h.pooledClient.Close()
+			}
+			h.pooledClient = c
+			h.pooledAt = time.Now()
+			res.pooled = true
+		}
+		if h.flight == call {
+			h.flight = nil
+		}
+		call.res = res
+		close(call.done)
+		h.mu.Unlock()
+		return res.client, res.enrolled, res.health, res.pooled, res.err
 	}
 	c, enr, hth, e := h.newClient(ctx, h.dir)
 	if e != nil {
 		return nil, false, nil, false, e
-	}
-	if h.poolEnabled && !enr && c != nil {
-		h.mu.Lock()
-		if h.pooledClient != nil {
-			h.pooledClient.Close()
-		}
-		h.pooledClient = c
-		h.pooledAt = time.Now()
-		h.mu.Unlock()
-		return c, false, hth, true, nil
 	}
 	return c, enr, hth, false, nil
 }
@@ -324,38 +371,32 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit := responseLimit(r.URL.Path)
-	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	ct := response.Header.Get("Content-Type")
-	if r.URL.Path == "/api/v1/solana/token-icon" && response.StatusCode == http.StatusOK &&
-		(strings.HasPrefix(ct, "image/png") || strings.HasPrefix(ct, "image/jpeg") || strings.HasPrefix(ct, "image/webp") || strings.HasPrefix(ct, "image/gif") || strings.HasPrefix(ct, "image/svg+xml")) {
-		if err != nil || int64(len(data)) > 256*1024 {
+	isTokenIcon := r.URL.Path == "/api/v1/solana/token-icon" && response.StatusCode == http.StatusOK &&
+		(strings.HasPrefix(ct, "image/png") || strings.HasPrefix(ct, "image/jpeg") || strings.HasPrefix(ct, "image/webp") || strings.HasPrefix(ct, "image/gif") || strings.HasPrefix(ct, "image/svg+xml"))
+	isPassthrough := allowedPassthroughContentType(r.URL.Path, ct)
+	isJSON := strings.HasPrefix(ct, "application/json")
+
+	if !isTokenIcon && !isPassthrough && !isJSON {
+		fail(w, 502, "invalid private core response")
+		return
+	}
+	effectiveLimit := limit
+	if isTokenIcon && effectiveLimit > 256*1024 {
+		effectiveLimit = 256 * 1024
+	}
+	if response.ContentLength > effectiveLimit {
+		fail(w, 502, "invalid private core response")
+		return
+	}
+
+	// Only buffer in RAM for enrolled /api/v1/auth/state (mutates localAccess=true).
+	if enrolled && r.URL.Path == "/api/v1/auth/state" && response.StatusCode == 200 {
+		data, readErr := io.ReadAll(io.LimitReader(response.Body, effectiveLimit+1))
+		if readErr != nil || int64(len(data)) > effectiveLimit {
 			fail(w, 502, "invalid private core response")
 			return
 		}
-		w.Header().Set("Content-Type", ct)
-		w.Header().Set("Cache-Control", "private, max-age=86400")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(data)
-		return
-	}
-	if err != nil || int64(len(data)) > limit {
-		fail(w, 502, "invalid private core response")
-		return
-	}
-	if allowedPassthroughContentType(r.URL.Path, ct) {
-		w.Header().Set("Content-Type", ct)
-		if disp := strings.TrimSpace(response.Header.Get("Content-Disposition")); disp != "" {
-			w.Header().Set("Content-Disposition", disp)
-		}
-		w.WriteHeader(response.StatusCode)
-		_, _ = w.Write(data)
-		return
-	}
-	if !strings.HasPrefix(ct, "application/json") {
-		fail(w, 502, "invalid private core response")
-		return
-	}
-	if enrolled && r.URL.Path == "/api/v1/auth/state" && response.StatusCode == 200 {
 		var state map[string]any
 		if json.Unmarshal(data, &state) != nil {
 			fail(w, 502, "invalid protected owner state")
@@ -363,8 +404,47 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		state["localAccess"] = true
 		data, _ = json.Marshal(state)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		w.WriteHeader(response.StatusCode)
+		_, _ = w.Write(data)
+		return
 	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+
+	// Stream all non-mutated proxy responses directly with a pooled 32 KiB buffer (zero full-body RAM copy).
+	if isTokenIcon {
+		w.Header().Set("Content-Type", ct)
+		w.Header().Set("Cache-Control", "private, max-age=86400")
+	} else if isPassthrough {
+		w.Header().Set("Content-Type", ct)
+		if disp := strings.TrimSpace(response.Header.Get("Content-Disposition")); disp != "" {
+			w.Header().Set("Content-Disposition", disp)
+		}
+	} else {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	}
+	if response.ContentLength >= 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(response.ContentLength, 10))
+		w.WriteHeader(response.StatusCode)
+		bufPtr := proxyCopyBufPool.Get().(*[]byte)
+		_, _ = io.CopyBuffer(w, io.LimitReader(response.Body, effectiveLimit), *bufPtr)
+		proxyCopyBufPool.Put(bufPtr)
+		return
+	}
+	// Unknown Content-Length (chunked): stream large routes directly, or validate small bounds cleanly.
+	if effectiveLimit > 64*1024 {
+		w.WriteHeader(response.StatusCode)
+		bufPtr := proxyCopyBufPool.Get().(*[]byte)
+		_, _ = io.CopyBuffer(w, io.LimitReader(response.Body, effectiveLimit), *bufPtr)
+		proxyCopyBufPool.Put(bufPtr)
+		return
+	}
+	data, readErr := io.ReadAll(io.LimitReader(response.Body, effectiveLimit+1))
+	if readErr != nil || int64(len(data)) > effectiveLimit {
+		fail(w, 502, "invalid private core response")
+		return
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.WriteHeader(response.StatusCode)
 	_, _ = w.Write(data)
 }
@@ -377,7 +457,7 @@ const (
 )
 
 func isLongLivedSSERoute(route string) bool {
-	return route == "/api/v1/market/stream" || route == "/api/v1/intel/stream" || route == "/api/v1/automation/stream" || route == "/api/v1/tasks/stream" || route == "/api/v1/mining/stream"
+	return route == "/api/v1/stream/sse" || route == "/api/v1/market/stream" || route == "/api/v1/intel/stream" || route == "/api/v1/automation/stream" || route == "/api/v1/tasks/stream" || route == "/api/v1/mining/stream"
 }
 
 func streamSSEResponse(ctx context.Context, w http.ResponseWriter, body io.Reader, limit int64) {
@@ -529,7 +609,7 @@ func validPathSegment(seg string) bool {
 // StreamingRoute reports whether route may return a long-lived text/event-stream
 // response from the core.
 func StreamingRoute(route string) bool {
-	if route == "/api/v1/market/stream" || route == "/api/v1/intel/stream" || route == "/api/v1/automation/stream" || route == "/api/v1/tasks/stream" || route == "/api/v1/mining/stream" {
+	if route == "/api/v1/stream/sse" || route == "/api/v1/market/stream" || route == "/api/v1/intel/stream" || route == "/api/v1/automation/stream" || route == "/api/v1/tasks/stream" || route == "/api/v1/mining/stream" {
 		return true
 	}
 	if !strings.HasPrefix(route, "/api/v1/agents/v2/") {
@@ -1042,7 +1122,7 @@ func allowed(method, route string) bool {
 		return method == "GET" || method == "POST"
 	case "/api/v1/auth/devices", "/api/v1/auth/pair/devices":
 		return method == "GET" || method == "POST"
-	case "/api/v1/stream":
+	case "/api/v1/stream", "/api/v1/stream/sse":
 		return method == http.MethodGet
 	case "/api/v1/stream/ticket":
 		return method == http.MethodPost
@@ -1185,8 +1265,14 @@ func needsExtendedTimeout(path string) bool {
 		strings.HasPrefix(path, "/api/v1/wallets/watch") ||
 		strings.HasPrefix(path, "/api/v1/wallets/osint/") ||
 		strings.HasPrefix(path, "/api/v1/wallets/batch/") ||
+		path == "/api/v1/wallets/balances/summary" ||
 		path == "/api/v1/wallets/panic-evacuate" ||
 		path == "/api/v1/wallets/export/tax-csv" ||
+		path == "/api/v1/market/backfill" ||
+		path == "/api/v1/hub/sync" ||
+		path == "/api/v1/mining/pipeline/backtest" ||
+		path == "/api/v1/mining/claim-all" ||
+		path == "/api/v1/mining/wallet-ledger" ||
 		strings.HasPrefix(path, "/api/v1/system/")
 }
 func fail(w http.ResponseWriter, status int, message string) {
@@ -1244,9 +1330,10 @@ func allowedQuery(r *http.Request) bool {
 		return false
 	}
 	allowLargeMints := r.Method == http.MethodGet && (r.URL.Path == "/api/v1/solana/prices" || r.URL.Path == "/api/v1/solana/tokens/meta")
+	allowLargeTopics := r.Method == http.MethodGet && r.URL.Path == "/api/v1/stream/sse"
 	for key, values := range q {
 		maxLen := 800
-		if allowLargeMints && key == "mints" {
+		if (allowLargeMints && key == "mints") || (allowLargeTopics && key == "topics") {
 			maxLen = 3072
 		}
 		if len(values) != 1 || len(values[0]) > maxLen {
@@ -1254,6 +1341,13 @@ func allowedQuery(r *http.Request) bool {
 		}
 	}
 	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/stream/sse":
+		for key := range q {
+			if key != "topics" {
+				return false
+			}
+		}
+		return true
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/system/audit-log":
 		for key := range q {
 			if key != "limit" {

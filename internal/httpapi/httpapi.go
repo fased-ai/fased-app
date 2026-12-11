@@ -16,6 +16,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // SetSecurityHeaders applies Fased's default strict browser CSP, isolation, and framing headers.
@@ -44,11 +45,243 @@ func ValidatePublicOrigin(publicOrigin string) (string, string, error) {
 	return strings.TrimSuffix(publicOrigin, "/"), parsed.Host, nil
 }
 
+var jsonBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 1024))
+	},
+}
+
 // WriteJSON encodes value as UTF-8 application/json with HTTP status code.
 func WriteJSON(w http.ResponseWriter, status int, value any) {
+	buf := jsonBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	encErr := json.NewEncoder(buf).Encode(value)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
+	if encErr == nil {
+		if w.Header().Get("Content-Encoding") == "" {
+			w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write(buf.Bytes())
+	} else {
+		w.WriteHeader(status)
+	}
+	if buf.Cap() <= 64*1024 {
+		buf.Reset()
+		jsonBufPool.Put(buf)
+	}
+}
+
+const gzipMinBytes = 1024
+
+var gzipWriterPool = sync.Pool{
+	New: func() any {
+		zw, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return zw
+	},
+}
+
+func isStreamingAPIPath(p string) bool {
+	switch p {
+	case "/api/v1/stream",
+		"/api/v1/stream/sse",
+		"/api/v1/market/stream",
+		"/api/v1/intel/stream",
+		"/api/v1/automation/stream",
+		"/api/v1/tasks/stream",
+		"/api/v1/mining/stream":
+		return true
+	default:
+		return false
+	}
+}
+
+func isCompressibleContentType(ct string) bool {
+	if ct == "" {
+		return true
+	}
+	lower := strings.ToLower(strings.TrimSpace(ct))
+	if idx := strings.IndexByte(lower, ';'); idx >= 0 {
+		lower = strings.TrimSpace(lower[:idx])
+	}
+	switch lower {
+	case "text/event-stream",
+		"application/gzip",
+		"application/x-gzip",
+		"application/zip",
+		"application/octet-stream",
+		"image/png",
+		"image/jpeg",
+		"image/webp",
+		"image/gif",
+		"font/woff2":
+		return false
+	default:
+		return true
+	}
+}
+
+func appendVaryAcceptEncoding(h http.Header) {
+	for _, existing := range h.Values("Vary") {
+		for _, part := range strings.Split(existing, ",") {
+			if strings.EqualFold(strings.TrimSpace(part), "Accept-Encoding") {
+				return
+			}
+		}
+	}
+	h.Add("Vary", "Accept-Encoding")
+}
+
+type gzipResponseWriter struct {
+	w           http.ResponseWriter
+	status      int
+	wroteHeader bool
+	decided     bool
+	useGzip     bool
+	buf         bytes.Buffer
+	gz          *gzip.Writer
+}
+
+func (g *gzipResponseWriter) Header() http.Header {
+	return g.w.Header()
+}
+
+func (g *gzipResponseWriter) Unwrap() http.ResponseWriter {
+	return g.w
+}
+
+func (g *gzipResponseWriter) WriteHeader(code int) {
+	if g.wroteHeader {
+		return
+	}
+	g.status = code
+	g.wroteHeader = true
+	if code < 200 || code == http.StatusAccepted || code == http.StatusNoContent || code == http.StatusNotModified {
+		g.commitRaw()
+	}
+}
+
+func (g *gzipResponseWriter) canCompressLocked() bool {
+	status := g.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	if status < 200 || status == http.StatusAccepted || status == http.StatusNoContent || status == http.StatusNotModified {
+		return false
+	}
+	hdr := g.w.Header()
+	if hdr.Get("Content-Encoding") != "" || hdr.Get("ETag") != "" {
+		return false
+	}
+	return isCompressibleContentType(hdr.Get("Content-Type"))
+}
+
+func (g *gzipResponseWriter) commitRaw() {
+	if g.decided {
+		return
+	}
+	g.decided = true
+	g.useGzip = false
+	status := g.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	g.w.WriteHeader(status)
+	if g.buf.Len() > 0 {
+		_, _ = g.w.Write(g.buf.Bytes())
+		g.buf.Reset()
+	}
+}
+
+func (g *gzipResponseWriter) commitGzip() {
+	if g.decided {
+		return
+	}
+	g.decided = true
+	g.useGzip = true
+	status := g.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	hdr := g.w.Header()
+	hdr.Del("Content-Length")
+	hdr.Set("Content-Encoding", "gzip")
+	appendVaryAcceptEncoding(hdr)
+	g.w.WriteHeader(status)
+	zw := gzipWriterPool.Get().(*gzip.Writer)
+	zw.Reset(g.w)
+	g.gz = zw
+	if g.buf.Len() > 0 {
+		_, _ = g.gz.Write(g.buf.Bytes())
+		g.buf.Reset()
+	}
+}
+
+func (g *gzipResponseWriter) Write(p []byte) (int, error) {
+	if !g.wroteHeader {
+		g.status = http.StatusOK
+		g.wroteHeader = true
+	}
+	if g.decided {
+		if g.useGzip {
+			return g.gz.Write(p)
+		}
+		return g.w.Write(p)
+	}
+	if !g.canCompressLocked() {
+		g.commitRaw()
+		return g.w.Write(p)
+	}
+	if g.buf.Len()+len(p) > gzipMinBytes {
+		g.commitGzip()
+		return g.gz.Write(p)
+	}
+	return g.buf.Write(p)
+}
+
+func (g *gzipResponseWriter) Flush() {
+	if !g.decided {
+		// Streaming responses (e.g. POST SSE turns) call Flush early; commit uncompressed immediately.
+		g.commitRaw()
+	} else if g.useGzip && g.gz != nil {
+		_ = g.gz.Flush()
+	}
+	if fl, ok := g.w.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
+func (g *gzipResponseWriter) Close() {
+	if !g.decided {
+		if g.wroteHeader || g.buf.Len() > 0 {
+			g.commitRaw()
+		}
+		return
+	}
+	if g.useGzip && g.gz != nil {
+		_ = g.gz.Close()
+		g.gz.Reset(io.Discard)
+		gzipWriterPool.Put(g.gz)
+		g.gz = nil
+	}
+}
+
+// WrapGzip executes fn with transparent gzip compression for compressible responses > 1 KiB
+// when the client advertises Accept-Encoding: gzip. Streaming, WebSocket, HEAD, and small/binary
+// responses bypass compression with zero overhead.
+func WrapGzip(w http.ResponseWriter, r *http.Request, fn func(http.ResponseWriter, *http.Request)) {
+	if r == nil ||
+		r.Method == http.MethodHead ||
+		!acceptsGzip(r) ||
+		r.Header.Get("Upgrade") != "" ||
+		strings.Contains(r.Header.Get("Accept"), "text/event-stream") ||
+		isStreamingAPIPath(r.URL.Path) {
+		fn(w, r)
+		return
+	}
+	gw := &gzipResponseWriter{w: w}
+	defer gw.Close()
+	fn(gw, r)
 }
 
 // WriteError writes a JSON {"error": message} response body.
@@ -130,6 +363,42 @@ func staticContentType(clean string) string {
 	}
 }
 
+type cachedPlainAsset struct {
+	plain []byte
+	etag  string
+}
+
+var (
+	decompressedAssetCacheMu sync.RWMutex
+	decompressedAssetCache   = make(map[[32]byte]cachedPlainAsset, 64)
+)
+
+const maxDecompressedAssetCacheEntries = 256
+
+func gunzipAssetCached(gzData []byte) ([]byte, string, error) {
+	key := sha256.Sum256(gzData)
+	decompressedAssetCacheMu.RLock()
+	if hit, ok := decompressedAssetCache[key]; ok {
+		decompressedAssetCacheMu.RUnlock()
+		return hit.plain, hit.etag, nil
+	}
+	decompressedAssetCacheMu.RUnlock()
+
+	plain, err := gunzipAsset(gzData)
+	if err != nil {
+		return nil, "", err
+	}
+	etag := staticAssetETag(plain, "")
+
+	decompressedAssetCacheMu.Lock()
+	if len(decompressedAssetCache) >= maxDecompressedAssetCacheEntries {
+		clear(decompressedAssetCache)
+	}
+	decompressedAssetCache[key] = cachedPlainAsset{plain: plain, etag: etag}
+	decompressedAssetCacheMu.Unlock()
+	return plain, etag, nil
+}
+
 func gunzipAsset(gzData []byte) ([]byte, error) {
 	gr, err := gzip.NewReader(bytes.NewReader(gzData))
 	if err != nil {
@@ -169,6 +438,10 @@ func ifNoneMatchMatches(headerVal, etag string) bool {
 }
 
 func setStaticCacheHeaders(w http.ResponseWriter, clean string, forceNoStore bool, rawForETag []byte, etagSuffix string) (etag string) {
+	return setStaticCacheHeadersWithETag(w, clean, forceNoStore, rawForETag, etagSuffix, "")
+}
+
+func setStaticCacheHeadersWithETag(w http.ResponseWriter, clean string, forceNoStore bool, rawForETag []byte, etagSuffix, precomputedETag string) (etag string) {
 	if forceNoStore || clean == "index.html" {
 		w.Header().Set("Cache-Control", "no-store")
 		return ""
@@ -178,7 +451,11 @@ func setStaticCacheHeaders(w http.ResponseWriter, clean string, forceNoStore boo
 	} else {
 		w.Header().Set("Cache-Control", "public, max-age=3600")
 	}
-	etag = staticAssetETag(rawForETag, etagSuffix)
+	if precomputedETag != "" {
+		etag = precomputedETag
+	} else {
+		etag = staticAssetETag(rawForETag, etagSuffix)
+	}
 	w.Header().Set("ETag", etag)
 	return etag
 }
@@ -220,12 +497,12 @@ func serveStaticAsset(w http.ResponseWriter, r *http.Request, assets fs.FS, allo
 			}
 			return
 		}
-		plain, gErr := gunzipAsset(gzData)
+		plain, cachedETag, gErr := gunzipAssetCached(gzData)
 		if gErr != nil {
 			WriteError(w, http.StatusInternalServerError, "UI asset corrupt")
 			return
 		}
-		etag := setStaticCacheHeaders(w, clean, forceNoStore, plain, "")
+		etag := setStaticCacheHeadersWithETag(w, clean, forceNoStore, plain, "", cachedETag)
 		if etag != "" && ifNoneMatchMatches(r.Header.Get("If-None-Match"), etag) {
 			w.WriteHeader(http.StatusNotModified)
 			return
@@ -260,7 +537,9 @@ func ServeStaticAsset(w http.ResponseWriter, r *http.Request, assets fs.FS) {
 	serveStaticAsset(w, r, assets, true, false)
 }
 
-// ServeDesktopStaticAsset serves embedded SPA assets for native desktop WebViews, always decompressing .gz assets and keeping no-store.
+// ServeDesktopStaticAsset serves embedded SPA assets for native desktop WebViews:
+// decompresses .gz assets via an in-memory cache (Content-Encoding stays empty for WebKit),
+// keeps index.html strictly no-store, and enables ETag/304 + immutable caching for hashed assets.
 func ServeDesktopStaticAsset(w http.ResponseWriter, r *http.Request, assets fs.FS) {
-	serveStaticAsset(w, r, assets, false, true)
+	serveStaticAsset(w, r, assets, false, false)
 }

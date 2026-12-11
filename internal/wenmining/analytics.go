@@ -317,9 +317,8 @@ func (e *Engine) protocolStatsFromSnapshot(ctx context.Context, c string, snap r
 	}
 
 	if !e.fixture {
-		if settled, err := e.ListSettledRounds(ctx, c, prog, ledger, 200); err == nil && len(settled) > 0 {
-			w24 := buildLeaderboardWindowFromRounds("24h", settled, nowSec)
-			out.Volume24hSOL = math.Round(w24.VolumeSOL*1000) / 1000
+		if vol24h, ok := e.sumSettledVolume24h(ctx, c, prog, ledger, nowSec-86_400); ok {
+			out.Volume24hSOL = math.Round(vol24h*1000) / 1000
 			return out, nil
 		}
 	}
@@ -474,14 +473,27 @@ func (e *Engine) Leaderboard(ctx context.Context, cluster, rawWindow string) (Le
 	}
 
 	// 2. Sovereign Solana RPC + SQLite settled ledger fallback (identical WEN math & schema).
-	settled, err := e.ListSettledRounds(ctx, c, bind.ProgramID, bind.LedgerID, 2000)
+	var minSettledAt int64
+	switch window {
+	case "24h":
+		minSettledAt = nowSec - 86_400
+	case "7d":
+		minSettledAt = nowSec - 7*86_400
+	case "30d":
+		minSettledAt = nowSec - 30*86_400
+	}
+	settled, err := e.listSettledRoundsSince(ctx, c, bind.ProgramID, bind.LedgerID, minSettledAt, 2000)
 	if err != nil {
 		return LeaderboardResponse{}, err
 	}
 	if len(settled) == 0 {
-		// Trigger one fresh on-chain snapshot + 144-round sync so first visit is immediately populated.
-		_ = e.readGlobalOnlySnapshot(ctx, c)
-		settled, _ = e.ListSettledRounds(ctx, c, bind.ProgramID, bind.LedgerID, 2000)
+		// Trigger one fresh on-chain snapshot + bounded sync so first visit is immediately populated.
+		snap := e.readGlobalOnlySnapshot(ctx, c)
+		if snap.RoundSlot > 0 {
+			liveSettled := snap.LiveRaceRound != nil && snap.LiveRaceRound.Stage >= 3
+			e.syncRecentRoundsOnChain(ctx, c, "", bind.ProgramID, bind.LedgerID, snap.RoundSlot, 144, liveSettled)
+		}
+		settled, _ = e.listSettledRoundsSince(ctx, c, bind.ProgramID, bind.LedgerID, minSettledAt, 2000)
 	}
 	return buildLeaderboardFromSettledRounds(c, window, settled, nowSec, "onchain+ledger"), nil
 }

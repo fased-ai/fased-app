@@ -201,10 +201,81 @@ type WorkspaceToastActions = {
   setToast: React.Dispatch<React.SetStateAction<string>>;
   notify: (title: string, detail?: string) => void;
 };
+type OverlayToastsValue = {
+  overlayQueue: OverlayNotificationItem[];
+  dismissOverlay: (id: string) => void;
+  pauseOverlay: (id: string) => void;
+  resumeOverlay: (id: string, durationMs: number) => void;
+};
+type NotificationActionsValue = {
+  pushNotification: (opts: PushNotificationInput) => void;
+  notify: (title: string, detail?: string) => void;
+  setNoticesOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  isNoticesOpen: () => boolean;
+  dismissOverlay: (id: string) => void;
+  pauseOverlay: (id: string) => void;
+  resumeOverlay: (id: string, durationMs: number) => void;
+  markAllLiveNoticesRead: () => Promise<void>;
+  markLiveNoticeRead: (id: string) => Promise<void>;
+  markSourceLiveNoticesRead: (source: NotificationSource) => Promise<void>;
+  clearLiveNotices: (source?: NotificationSource) => Promise<void>;
+  loadMoreLiveNotices: () => Promise<void>;
+  updateNotificationPrefs: (
+    nextInput: NotificationPreferences,
+  ) => Promise<NotificationPreferences>;
+};
+type NotificationsValue = {
+  noticesOpen: boolean;
+  setNoticesOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  unread: number;
+  liveNotices: NotificationItem[];
+  canLoadMoreNotices: boolean;
+  notificationPrefs: NotificationPreferences;
+  updateNotificationPrefs: (
+    nextInput: NotificationPreferences,
+  ) => Promise<NotificationPreferences>;
+  markAllLiveNoticesRead: () => Promise<void>;
+  markLiveNoticeRead: (id: string) => Promise<void>;
+  markSourceLiveNoticesRead: (source: NotificationSource) => Promise<void>;
+  clearLiveNotices: (source?: NotificationSource) => Promise<void>;
+  loadMoreLiveNotices: () => Promise<void>;
+  pushNotification: (opts: PushNotificationInput) => void;
+};
 const WorkspaceDraftsContext = createContext<WorkspaceDraftsValue | null>(null);
 const WorkspaceToastActionsContext =
   createContext<WorkspaceToastActions | null>(null);
 const WorkspaceToastValueContext = createContext<string | null>(null);
+const WorkspaceStreamContext = createContext<FasedStreamClient | null>(null);
+const NotificationActionsContext =
+  createContext<NotificationActionsValue | null>(null);
+const OverlayToastsContext = createContext<OverlayToastsValue | null>(null);
+const NotificationsContext = createContext<NotificationsValue | null>(null);
+
+function WorkspaceStreamProvider({ children }: { children: ReactNode }) {
+  const core = useCore();
+  const streamClientRef = useRef<FasedStreamClient | null>(null);
+  if (!streamClientRef.current) {
+    streamClientRef.current = new FasedStreamClient();
+  }
+  useEffect(() => {
+    return () => {
+      streamClientRef.current?.dispose();
+      streamClientRef.current = null;
+    };
+  }, []);
+  useEffect(() => {
+    streamClientRef.current?.setCore({
+      mode: core.mode,
+      request: core.request,
+      streamGet: core.streamGet,
+    });
+  }, [core.mode, core.request, core.streamGet]);
+  return (
+    <WorkspaceStreamContext.Provider value={streamClientRef.current}>
+      {children}
+    </WorkspaceStreamContext.Provider>
+  );
+}
 
 function WorkspaceDraftsProvider({ children }: { children: ReactNode }) {
   const [chatDrafts, setChatDrafts] = useState(new Map<string, string>());
@@ -266,28 +337,30 @@ export function useWorkspaceToast() {
   return useMemo(() => ({ toast, ...actions }), [toast, actions]);
 }
 
-function useWorkspaceState() {
+export function useOverlayToasts() {
+  const value = useContext(OverlayToastsContext);
+  if (!value) throw new Error("Workspace notifications provider is missing");
+  return value;
+}
+
+export function useNotifications() {
+  const value = useContext(NotificationsContext);
+  if (!value) throw new Error("Workspace notifications provider is missing");
+  return value;
+}
+
+export function useNotificationActions() {
+  const value = useContext(NotificationActionsContext);
+  if (!value) throw new Error("Workspace notifications provider is missing");
+  return value;
+}
+
+function WorkspaceNotificationsProvider({ children }: { children: ReactNode }) {
   const core = useCore();
-  const toastActions = useContext(WorkspaceToastActionsContext);
-  if (!toastActions) throw new Error("Workspace toast provider is missing");
-  const { setToast } = toastActions;
-  const streamClientRef = useRef<FasedStreamClient | null>(null);
-  if (!streamClientRef.current) {
-    streamClientRef.current = new FasedStreamClient();
-  }
-  useEffect(() => {
-    return () => {
-      streamClientRef.current?.dispose();
-      streamClientRef.current = null;
-    };
-  }, []);
-  useEffect(() => {
-    streamClientRef.current?.setCore({
-      mode: core.mode,
-      request: core.request,
-      streamGet: core.streamGet,
-    });
-  }, [core.mode, core.request, core.streamGet]);
+  const streamClient = useContext(WorkspaceStreamContext);
+  const coreRef = useRef(core);
+  coreRef.current = core;
+
   const [osNotifyEnabled, setOsNotifyEnabled] = useState<boolean>(() =>
     getOSNotificationsEnabled(),
   );
@@ -368,9 +441,17 @@ function useWorkspaceState() {
   const liveNoticesRef = useRef(liveNotices);
   liveNoticesRef.current = liveNotices;
   const [liveUnreadCount, setLiveUnreadCount] = useState(0);
+  const [noticesOpen, setNoticesOpen] = useState(false);
+  const noticesOpenRef = useRef(noticesOpen);
+  noticesOpenRef.current = noticesOpen;
+  const isNoticesOpen = useCallback(() => noticesOpenRef.current, []);
+  const [noticeLimit, setNoticeLimit] = useState(50);
+  const noticeLimitRef = useRef(noticeLimit);
+  noticeLimitRef.current = noticeLimit;
 
   const pushNotification = useCallback(
     (opts: PushNotificationInput) => {
+      const curCore = coreRef.current;
       const prefs = notificationPrefsRef.current;
       const enginePref = prefs.engines[opts.source] ?? prefs.engines.system;
       const tone = resolveNotificationTone(opts.tone, opts.severity);
@@ -528,8 +609,8 @@ function useWorkspaceState() {
           setLiveUnreadCount((c) => c + 1);
           return [localItem, ...prev].slice(0, 80);
         });
-        if (core.mode === "ready") {
-          void createNotification(core, {
+        if (curCore.mode === "ready") {
+          void createNotification(curCore, {
             source: opts.source,
             category: opts.category,
             kind: opts.kind || opts.source,
@@ -575,43 +656,45 @@ function useWorkspaceState() {
         }
       }
     },
-    [core.mode, core.request, scheduleOverlayDismiss],
+    [scheduleOverlayDismiss],
   );
 
-  const pushNotificationRef = useRef(pushNotification);
-  pushNotificationRef.current = pushNotification;
-
-  const notifyUnified = useCallback((title: string, detail?: string) => {
-    pushNotificationRef.current({
-      source: "system",
-      tone: "success",
-      title,
-      detail,
-      durationMs: 4500,
-      record: false,
-    });
-  }, []);
+  const notifyUnified = useCallback(
+    (title: string, detail?: string) => {
+      pushNotification({
+        source: "system",
+        tone: "success",
+        title,
+        detail,
+        durationMs: 4500,
+        record: false,
+      });
+    },
+    [pushNotification],
+  );
 
   const refreshNotificationPrefs = useCallback(async () => {
-    if (core.mode !== "ready") return;
+    const curCore = coreRef.current;
+    if (curCore.mode !== "ready") return;
     try {
-      const serverPrefs = await getNotificationPreferences(core);
+      const serverPrefs = await getNotificationPreferences(curCore);
       const norm = normalizeNotificationPreferences(serverPrefs);
       setNotificationPrefs(norm);
       saveCachedNotificationPreferences(norm);
     } catch {
       // Non-fatal: keep cached preferences.
     }
-  }, [core.mode, core.request]);
+  }, []);
 
   const updateNotificationPrefs = useCallback(
     async (nextInput: NotificationPreferences) => {
+      const curCore = coreRef.current;
       const norm = normalizeNotificationPreferences(nextInput);
       setNotificationPrefs(norm);
       saveCachedNotificationPreferences(norm);
-      if (core.mode !== "ready") return norm;
+      if (curCore.mode !== "ready") return norm;
       try {
-        const saved = await saveNotificationPreferences(core, norm);
+        const saved = await saveNotificationPreferences(curCore, norm);
         const finalNorm = normalizeNotificationPreferences(saved);
         setNotificationPrefs(finalNorm);
         saveCachedNotificationPreferences(finalNorm);
@@ -620,7 +703,7 @@ function useWorkspaceState() {
         return norm;
       }
     },
-    [core.mode, core.request],
+    [],
   );
 
   useEffect(() => {
@@ -629,8 +712,8 @@ function useWorkspaceState() {
   }, [core.mode, core.instanceId, refreshNotificationPrefs]);
 
   useEffect(() => {
-    if (core.mode !== "ready" || !streamClientRef.current) return;
-    return streamClientRef.current.subscribe("automation", (msg) => {
+    if (core.mode !== "ready" || !streamClient) return;
+    return streamClient.subscribe("automation", (msg) => {
       const payload = msg.payload as
         | {
             type?: string;
@@ -699,10 +782,219 @@ function useWorkspaceState() {
       });
 
       if (!alreadyRenderedLocally) {
-        pushNotificationRef.current(serverNotificationToPush(ntf));
+        pushNotification(serverNotificationToPush(ntf));
       }
     });
-  }, [core.mode, refreshNotificationPrefs]);
+  }, [core.mode, streamClient, refreshNotificationPrefs, pushNotification]);
+
+  const refreshLiveNotices = useCallback(async (limitOverride?: number) => {
+    const curCore = coreRef.current;
+    if (curCore.mode !== "ready") return;
+    if (typeof document !== "undefined" && document.hidden) return;
+    const limit = limitOverride ?? noticeLimitRef.current;
+    try {
+      const res = await listNotifications(curCore, { limit });
+      setLiveNotices(res.notifications ?? []);
+      setLiveUnreadCount(res.unreadCount ?? 0);
+    } catch {
+      // Non-fatal: keep last known notification state.
+    }
+  }, []);
+
+  const loadMoreLiveNotices = useCallback(async () => {
+    const nextLimit = Math.min(200, noticeLimitRef.current + 50);
+    noticeLimitRef.current = nextLimit;
+    setNoticeLimit(nextLimit);
+    await refreshLiveNotices(nextLimit);
+  }, [refreshLiveNotices]);
+
+  const canLoadMoreNotices =
+    liveNotices.length >= noticeLimit && noticeLimit < 200;
+
+  useEffect(() => {
+    if (core.mode !== "ready") {
+      setLiveNotices((prev) => (prev.length === 0 ? prev : []));
+      setLiveUnreadCount(0);
+      return;
+    }
+    void refreshLiveNotices();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void refreshLiveNotices();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [core.mode, refreshLiveNotices]);
+
+  useEffect(() => {
+    if (noticesOpen && core.mode === "ready") {
+      void refreshLiveNotices();
+    }
+  }, [noticesOpen, core.mode, refreshLiveNotices]);
+
+  const markAllLiveNoticesRead = useCallback(async () => {
+    const curCore = coreRef.current;
+    if (curCore.mode !== "ready") return;
+    try {
+      await markNotificationsRead(curCore, { all: true });
+      setLiveNotices((prev) => prev.map((n) => ({ ...n, read: true })));
+      setLiveUnreadCount(0);
+    } catch {
+      // Non-fatal.
+    }
+  }, []);
+
+  const markLiveNoticeRead = useCallback(async (id: string) => {
+    const curCore = coreRef.current;
+    if (curCore.mode !== "ready" || !id) return;
+    try {
+      await markNotificationsRead(curCore, { id });
+      const wasUnread = liveNoticesRef.current.some(
+        (n) => n.id === id && !n.read,
+      );
+      setLiveNotices((prev) =>
+        prev.map((n) => (n.id === id && !n.read ? { ...n, read: true } : n)),
+      );
+      if (wasUnread) {
+        setLiveUnreadCount((c) => Math.max(0, c - 1));
+      }
+    } catch {
+      // Non-fatal.
+    }
+  }, []);
+
+  const clearLiveNotices = useCallback(async (source?: NotificationSource) => {
+    const curCore = coreRef.current;
+    if (source) {
+      const next = liveNoticesRef.current.filter(
+        (n) => resolveNotificationSource(n.source, n.kind) !== source,
+      );
+      setLiveNotices(next);
+      setLiveUnreadCount(next.filter((n) => !n.read).length);
+    } else {
+      setLiveNotices([]);
+      setLiveUnreadCount(0);
+    }
+    if (curCore.mode !== "ready") return;
+    try {
+      await clearNotifications(curCore, source);
+    } catch {
+      // Non-fatal.
+    }
+  }, []);
+
+  const markSourceLiveNoticesRead = useCallback(
+    async (source: NotificationSource) => {
+      const curCore = coreRef.current;
+      if (curCore.mode !== "ready") return;
+      const targets = liveNoticesRef.current.filter(
+        (n) =>
+          !n.read && resolveNotificationSource(n.source, n.kind) === source,
+      );
+      if (targets.length === 0) return;
+      const targetIds = new Set(targets.map((t) => t.id));
+      setLiveNotices((prev) =>
+        prev.map((n) => (targetIds.has(n.id) ? { ...n, read: true } : n)),
+      );
+      setLiveUnreadCount((c) => Math.max(0, c - targets.length));
+      await Promise.allSettled(
+        targets.map((n) => markNotificationsRead(curCore, { id: n.id })),
+      );
+    },
+    [],
+  );
+
+  const actionsValue = useMemo<NotificationActionsValue>(
+    () => ({
+      pushNotification,
+      notify: notifyUnified,
+      setNoticesOpen,
+      isNoticesOpen,
+      dismissOverlay,
+      pauseOverlay,
+      resumeOverlay,
+      markAllLiveNoticesRead,
+      markLiveNoticeRead,
+      markSourceLiveNoticesRead,
+      clearLiveNotices,
+      loadMoreLiveNotices,
+      updateNotificationPrefs,
+    }),
+    [
+      pushNotification,
+      notifyUnified,
+      isNoticesOpen,
+      dismissOverlay,
+      pauseOverlay,
+      resumeOverlay,
+      markAllLiveNoticesRead,
+      markLiveNoticeRead,
+      markSourceLiveNoticesRead,
+      clearLiveNotices,
+      loadMoreLiveNotices,
+      updateNotificationPrefs,
+    ],
+  );
+
+  const overlayValue = useMemo<OverlayToastsValue>(
+    () => ({
+      overlayQueue,
+      dismissOverlay,
+      pauseOverlay,
+      resumeOverlay,
+    }),
+    [overlayQueue, dismissOverlay, pauseOverlay, resumeOverlay],
+  );
+
+  const notificationsValue = useMemo<NotificationsValue>(
+    () => ({
+      noticesOpen,
+      setNoticesOpen,
+      unread: liveUnreadCount,
+      liveNotices,
+      canLoadMoreNotices,
+      notificationPrefs,
+      updateNotificationPrefs,
+      markAllLiveNoticesRead,
+      markLiveNoticeRead,
+      markSourceLiveNoticesRead,
+      clearLiveNotices,
+      loadMoreLiveNotices,
+      pushNotification,
+    }),
+    [
+      noticesOpen,
+      liveUnreadCount,
+      liveNotices,
+      canLoadMoreNotices,
+      notificationPrefs,
+      updateNotificationPrefs,
+      markAllLiveNoticesRead,
+      markLiveNoticeRead,
+      markSourceLiveNoticesRead,
+      clearLiveNotices,
+      loadMoreLiveNotices,
+      pushNotification,
+    ],
+  );
+
+  return (
+    <NotificationActionsContext.Provider value={actionsValue}>
+      <OverlayToastsContext.Provider value={overlayValue}>
+        <NotificationsContext.Provider value={notificationsValue}>
+          {children}
+        </NotificationsContext.Provider>
+      </OverlayToastsContext.Provider>
+    </NotificationActionsContext.Provider>
+  );
+}
+
+function useWorkspaceState() {
+  const core = useCore();
+  const streamClient = useContext(WorkspaceStreamContext);
+  const toastActions = useContext(WorkspaceToastActionsContext);
+  const notificationActions = useNotificationActions();
+  if (!toastActions) throw new Error("Workspace toast provider is missing");
+  const { setToast } = toastActions;
   const agents = useAgentProfilesV2(core);
   const state = useMemo(() => {
     const profiles =
@@ -781,7 +1073,7 @@ function useWorkspaceState() {
             latestVersion: ver,
           });
           if (avail && ver) {
-            pushNotificationRef.current({
+            notificationActions.pushNotification({
               source: "system",
               category: "system",
               eventKey: "updates",
@@ -859,8 +1151,6 @@ function useWorkspaceState() {
   const clearProvidersPreset = useCallback(() => {
     setProvidersPreset(null);
   }, []);
-  const [noticesOpen, setNoticesOpen] = useState(false);
-  const [noticeLimit, setNoticeLimit] = useState(50);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -873,117 +1163,6 @@ function useWorkspaceState() {
     state.profiles.find((p) => p.id === state.selectedProfile) ??
     state.profiles[0];
   const [section, tab = "overview"] = route.split("/");
-  const refreshLiveNotices = useCallback(
-    async (limitOverride?: number) => {
-      if (core.mode !== "ready") return;
-      if (typeof document !== "undefined" && document.hidden) return;
-      const limit = limitOverride ?? noticeLimit;
-      try {
-        const res = await listNotifications(core, { limit });
-        setLiveNotices(res.notifications ?? []);
-        setLiveUnreadCount(res.unreadCount ?? 0);
-      } catch {
-        // Non-fatal: keep last known notification state.
-      }
-    },
-    [core.mode, core.request, noticeLimit],
-  );
-  const loadMoreLiveNotices = useCallback(async () => {
-    const nextLimit = Math.min(200, noticeLimit + 50);
-    setNoticeLimit(nextLimit);
-    await refreshLiveNotices(nextLimit);
-  }, [noticeLimit, refreshLiveNotices]);
-  const canLoadMoreNotices =
-    liveNotices.length >= noticeLimit && noticeLimit < 200;
-  useEffect(() => {
-    if (core.mode !== "ready") {
-      setLiveNotices((prev) => (prev.length === 0 ? prev : []));
-      setLiveUnreadCount(0);
-      return;
-    }
-    void refreshLiveNotices();
-    const onVisible = () => {
-      if (document.visibilityState === "visible") void refreshLiveNotices();
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => document.removeEventListener("visibilitychange", onVisible);
-  }, [core.mode, refreshLiveNotices]);
-  useEffect(() => {
-    if (noticesOpen && core.mode === "ready") {
-      void refreshLiveNotices();
-    }
-  }, [noticesOpen, core.mode, refreshLiveNotices]);
-  const markAllLiveNoticesRead = useCallback(async () => {
-    if (core.mode !== "ready") return;
-    try {
-      await markNotificationsRead(core, { all: true });
-      setLiveNotices((prev) => prev.map((n) => ({ ...n, read: true })));
-      setLiveUnreadCount(0);
-    } catch {
-      // Non-fatal.
-    }
-  }, [core.mode, core.request]);
-  const markLiveNoticeRead = useCallback(
-    async (id: string) => {
-      if (core.mode !== "ready" || !id) return;
-      try {
-        await markNotificationsRead(core, { id });
-        const wasUnread = liveNoticesRef.current.some(
-          (n) => n.id === id && !n.read,
-        );
-        setLiveNotices((prev) =>
-          prev.map((n) => (n.id === id && !n.read ? { ...n, read: true } : n)),
-        );
-        if (wasUnread) {
-          setLiveUnreadCount((c) => Math.max(0, c - 1));
-        }
-      } catch {
-        // Non-fatal.
-      }
-    },
-    [core.mode, core.request],
-  );
-  const clearLiveNotices = useCallback(
-    async (source?: NotificationSource) => {
-      if (source) {
-        const next = liveNoticesRef.current.filter(
-          (n) => resolveNotificationSource(n.source, n.kind) !== source,
-        );
-        setLiveNotices(next);
-        setLiveUnreadCount(next.filter((n) => !n.read).length);
-      } else {
-        setLiveNotices([]);
-        setLiveUnreadCount(0);
-      }
-      if (core.mode !== "ready") return;
-      try {
-        await clearNotifications(core, source);
-      } catch {
-        // Non-fatal.
-      }
-    },
-    [core.mode, core.request],
-  );
-  const markSourceLiveNoticesRead = useCallback(
-    async (source: NotificationSource) => {
-      if (core.mode !== "ready") return;
-      const targets = liveNoticesRef.current.filter(
-        (n) =>
-          !n.read && resolveNotificationSource(n.source, n.kind) === source,
-      );
-      if (targets.length === 0) return;
-      const targetIds = new Set(targets.map((t) => t.id));
-      setLiveNotices((prev) =>
-        prev.map((n) => (targetIds.has(n.id) ? { ...n, read: true } : n)),
-      );
-      setLiveUnreadCount((c) => Math.max(0, c - targets.length));
-      await Promise.allSettled(
-        targets.map((n) => markNotificationsRead(core, { id: n.id })),
-      );
-    },
-    [core.mode, core.request],
-  );
-  const unread = liveUnreadCount;
   useEffect(() => {
     const fn = () => {
       const modalTab = settingsTabFromHash(window.location.hash);
@@ -1045,7 +1224,7 @@ function useWorkspaceState() {
   return useMemo(
     () => ({
       core,
-      streamClient: streamClientRef.current ?? undefined,
+      streamClient: streamClient ?? undefined,
       agents,
       state,
       dispatch,
@@ -1058,8 +1237,8 @@ function useWorkspaceState() {
       providersPreset,
       openProvidersWith,
       clearProvidersPreset,
-      noticesOpen,
-      setNoticesOpen,
+      setNoticesOpen: notificationActions.setNoticesOpen,
+      isNoticesOpen: notificationActions.isNoticesOpen,
       shortcutsOpen,
       setShortcutsOpen,
       commandPaletteOpen,
@@ -1072,23 +1251,9 @@ function useWorkspaceState() {
       profile,
       section,
       tab,
-      unread,
-      liveNotices,
-      markAllLiveNoticesRead,
-      markLiveNoticeRead,
-      markSourceLiveNoticesRead,
-      clearLiveNotices,
-      loadMoreLiveNotices,
-      canLoadMoreNotices,
-      notificationPrefs,
-      updateNotificationPrefs,
-      overlayQueue,
-      pushNotification,
-      dismissOverlay,
-      pauseOverlay,
-      resumeOverlay,
+      pushNotification: notificationActions.pushNotification,
       navigate,
-      notify: notifyUnified,
+      notify: notificationActions.notify,
       pendingChatPrompt,
       launchChatPrompt,
       clearChatPrompt,
@@ -1100,6 +1265,7 @@ function useWorkspaceState() {
     }),
     [
       core,
+      streamClient,
       agents,
       appUpdate,
       state,
@@ -1113,7 +1279,7 @@ function useWorkspaceState() {
       providersPreset,
       openProvidersWith,
       clearProvidersPreset,
-      noticesOpen,
+      notificationActions,
       shortcutsOpen,
       commandPaletteOpen,
       profileOpen,
@@ -1122,23 +1288,7 @@ function useWorkspaceState() {
       profile,
       section,
       tab,
-      unread,
-      liveNotices,
-      markAllLiveNoticesRead,
-      markLiveNoticeRead,
-      markSourceLiveNoticesRead,
-      clearLiveNotices,
-      loadMoreLiveNotices,
-      canLoadMoreNotices,
-      notificationPrefs,
-      updateNotificationPrefs,
-      overlayQueue,
-      pushNotification,
-      dismissOverlay,
-      pauseOverlay,
-      resumeOverlay,
       navigate,
-      notifyUnified,
       pendingChatPrompt,
       launchChatPrompt,
       clearChatPrompt,
@@ -1162,11 +1312,15 @@ function WorkspaceCoreProvider({ children }: { children: ReactNode }) {
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   return (
     <AIConnectionProvider>
-      <WorkspaceToastProvider>
-        <WorkspaceDraftsProvider>
-          <WorkspaceCoreProvider>{children}</WorkspaceCoreProvider>
-        </WorkspaceDraftsProvider>
-      </WorkspaceToastProvider>
+      <WorkspaceStreamProvider>
+        <WorkspaceToastProvider>
+          <WorkspaceNotificationsProvider>
+            <WorkspaceDraftsProvider>
+              <WorkspaceCoreProvider>{children}</WorkspaceCoreProvider>
+            </WorkspaceDraftsProvider>
+          </WorkspaceNotificationsProvider>
+        </WorkspaceToastProvider>
+      </WorkspaceStreamProvider>
     </AIConnectionProvider>
   );
 }

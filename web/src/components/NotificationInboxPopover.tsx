@@ -19,12 +19,13 @@ import {
   Trash2,
 } from "../icons";
 import { useUI } from "../ui-preferences";
-import { useWorkspace } from "../workspace";
+import { useNotifications, useWorkspace } from "../workspace";
 import { solscanTxUrl } from "./wallets/wallet-helpers";
 import type { NotificationSource } from "../automation";
 
 export function NotificationInboxPopover() {
   const { t } = useUI();
+  const { navigate } = useWorkspace();
   const {
     noticesOpen,
     setNoticesOpen,
@@ -38,8 +39,7 @@ export function NotificationInboxPopover() {
     canLoadMoreNotices,
     notificationPrefs,
     updateNotificationPrefs,
-    navigate,
-  } = useWorkspace();
+  } = useNotifications();
   const [filter, setFilter] = useState<"all" | NotificationSource>("all");
   const [unreadOnly, setUnreadOnly] = useState(false);
   const popRef = useRef<HTMLDivElement>(null);

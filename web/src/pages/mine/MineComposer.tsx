@@ -32,9 +32,11 @@ import {
   solToLamportsBig,
 } from "./mine-format";
 import {
-  formatBarCountdown,
+  resolveEffectiveEndsAtSec,
   resolveRoundPhaseCountdown,
-} from "./MineMarketChart";
+  RoundCountdown,
+  type RoundPhaseStage,
+} from "./RoundCountdown";
 import { MineClaimsPanel } from "./MineRecordsPanel";
 
 export type ComposerTab = "mine" | "claim" | "swap";
@@ -166,7 +168,9 @@ export interface MineComposerProps {
   portfolio: PortfolioResponse | null;
   staking: StakingOverviewResponse | null;
   claimBadgeCount: number;
-  countdownSec: number;
+  countdownSec?: number;
+  roundEndsAtSec?: number;
+  roundPhaseStage?: RoundPhaseStage;
   cluster: string;
   mainnetLocked: boolean;
   mainnetGateNote?: string;
@@ -237,6 +241,8 @@ export function MineComposer({
   staking,
   claimBadgeCount,
   countdownSec,
+  roundEndsAtSec,
+  roundPhaseStage,
   cluster,
   mainnetLocked,
   mainnetGateNote,
@@ -349,16 +355,27 @@ export function MineComposer({
   // Cutoff-aware schedule timestamps (60s commit cutoff before round end)
   const roundPeriodMs = (stats?.roundIntervalSec ?? 600) * 1000;
   const nowMs = Date.now();
-  const {
-    phase: phaseUpper,
-    label: phaseLabel,
-    phaseSec: phaseCountdownSec,
-  } = resolveRoundPhaseCountdown(round?.phase, countdownSec);
-  const pastCommitCutoff = phaseUpper !== "COMMIT";
+  const fallbackPhase =
+    roundPhaseStage && typeof countdownSec !== "number"
+      ? null
+      : resolveRoundPhaseCountdown(round?.phase, countdownSec ?? 0);
+  const phaseUpper = fallbackPhase
+    ? fallbackPhase.phase
+    : roundPhaseStage!.phase;
+  const pastCommitCutoff = fallbackPhase
+    ? phaseUpper !== "COMMIT"
+    : roundPhaseStage!.pastCommitCutoff;
   const isSessionSchedule = effectiveRounds > 1 || isCustomSchedule;
   const rolledSessionCutoff =
-    isSessionSchedule && phaseUpper === "COMMIT" && phaseCountdownSec <= 30;
+    isSessionSchedule &&
+    (fallbackPhase
+      ? phaseUpper === "COMMIT" && fallbackPhase.phaseSec <= 30
+      : roundPhaseStage!.withinCommitLead30s);
   const effectivePastCutoff = pastCommitCutoff || rolledSessionCutoff;
+  const resolvedEndsAtSec =
+    typeof roundEndsAtSec === "number" && roundEndsAtSec > 0
+      ? roundEndsAtSec
+      : resolveEffectiveEndsAtSec(round?.endsAt, round?.remainingSec);
   const isOffline = round?.source === "stopped" || stats?.source === "stopped";
   const isLiveRound = Boolean(
     round &&
@@ -410,7 +427,6 @@ export function MineComposer({
     targetFirstSlot !== round.roundSlot,
   );
   const showFutureStart = startMode !== "now" || isRolledNext;
-  const rollingNow = isLiveRound && phaseCountdownSec <= 0;
 
   // Live 5 SOL issuance gate & WENSAT/round estimate
   const poolSol = round?.totalPoolSol ?? 0;
@@ -1104,21 +1120,16 @@ export function MineComposer({
                           ? `${effectiveRounds} rounds`
                           : t("Next round")}
                 </span>
-                <b
-                  title={
-                    !isOffline && !showFutureStart && phaseUpper === "COMMIT"
-                      ? "Entry cutoff closes 60s before the 10-minute BTC race opens. The chart header shows the live observing race countdown."
-                      : undefined
-                  }
-                >
-                  {isOffline
-                    ? t("Paused")
-                    : showFutureStart
-                      ? `${t("Start")} · ${formatHm(schedStartMs)}`
-                      : rollingNow
-                        ? t("Rolling…")
-                        : `${phaseUpper === "COMMIT" ? t("Cutoff") : phaseLabel} · ${formatBarCountdown(phaseCountdownSec)}`}
-                </b>
+                <RoundCountdown
+                  mode="composer"
+                  endsAtSec={resolvedEndsAtSec}
+                  rawPhase={round?.phase}
+                  isOffline={isOffline}
+                  isLiveRound={isLiveRound}
+                  showFutureStart={showFutureStart}
+                  futureStartHm={formatHm(schedStartMs)}
+                  countdownSecOverride={countdownSec}
+                />
               </div>
             </div>
             <button

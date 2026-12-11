@@ -410,23 +410,84 @@ func (e *Engine) persistIndexerRounds(ctx context.Context, cluster string, bind 
 			bySlot[conv.RoundSlot] = conv
 		}
 	}
+	if len(bySlot) == 0 {
+		return
+	}
+	existingLen := make(map[uint64]int, len(bySlot))
+	if rows, qErr := e.db.QueryContext(ctx,
+		`SELECT round_slot, length(payload_json) FROM mining_settled_rounds WHERE cluster = ? AND program_id = ? AND ledger_id = ? AND stage = 3`,
+		cluster, bind.ProgramID, bind.LedgerID,
+	); qErr == nil {
+		for rows.Next() {
+			var sl uint64
+			var pLen int
+			if rows.Scan(&sl, &pLen) == nil {
+				existingLen[sl] = pLen
+			}
+		}
+		_ = rows.Close()
+	}
+	type preparedRow struct {
+		rec LeaderboardRound
+		raw string
+		win int
+	}
+	toWrite := make([]preparedRow, 0, len(bySlot))
 	for _, rec := range bySlot {
 		raw, err := json.Marshal(rec)
 		if err != nil {
 			continue
 		}
-		_, _ = e.db.ExecContext(ctx, `
-INSERT INTO mining_settled_rounds(cluster, program_id, ledger_id, round_slot, stage, start_sec, settled_at, payload_json, updated_at)
-VALUES (?, ?, ?, ?, 3, ?, ?, ?, ?)
+		if prevLen, exists := existingLen[rec.RoundSlot]; exists && prevLen >= len(raw) {
+			continue
+		}
+		win := -1
+		if rec.WinningRange != nil {
+			win = int(*rec.WinningRange)
+		}
+		toWrite = append(toWrite, preparedRow{rec: rec, raw: string(raw), win: win})
+	}
+	if len(toWrite) == 0 {
+		return
+	}
+	tx, err := e.db.BeginTx(ctx, nil)
+	if err != nil {
+		return
+	}
+	stmt, err := tx.PrepareContext(ctx, `
+INSERT INTO mining_settled_rounds(
+  cluster, program_id, ledger_id, round_slot, stage, start_sec, settled_at,
+  winning_range, move_bps, pool_sol, exact_win_stake_sol, miner_sat, miner_btc, total_credit_weight,
+  payload_json, updated_at
+)
+VALUES (?, ?, ?, ?, 3, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(cluster, program_id, ledger_id, round_slot) DO UPDATE SET
   stage = 3,
   start_sec = excluded.start_sec,
   settled_at = excluded.settled_at,
+  winning_range = CASE WHEN excluded.winning_range >= 0 THEN excluded.winning_range ELSE mining_settled_rounds.winning_range END,
+  move_bps = CASE WHEN excluded.winning_range >= 0 THEN excluded.move_bps ELSE mining_settled_rounds.move_bps END,
+  pool_sol = CASE WHEN excluded.pool_sol > 0 THEN excluded.pool_sol ELSE mining_settled_rounds.pool_sol END,
+  exact_win_stake_sol = CASE WHEN excluded.exact_win_stake_sol > 0 THEN excluded.exact_win_stake_sol ELSE mining_settled_rounds.exact_win_stake_sol END,
+  miner_sat = CASE WHEN excluded.miner_sat > 0 THEN excluded.miner_sat ELSE mining_settled_rounds.miner_sat END,
+  miner_btc = CASE WHEN excluded.miner_btc > 0 THEN excluded.miner_btc ELSE mining_settled_rounds.miner_btc END,
+  total_credit_weight = CASE WHEN excluded.total_credit_weight != '' THEN excluded.total_credit_weight ELSE mining_settled_rounds.total_credit_weight END,
   payload_json = CASE WHEN length(excluded.payload_json) >= length(mining_settled_rounds.payload_json) THEN excluded.payload_json ELSE mining_settled_rounds.payload_json END,
-  updated_at = excluded.updated_at`,
-			cluster, bind.ProgramID, bind.LedgerID, int64(rec.RoundSlot), rec.Start, rec.SettledAt, string(raw), nowSec,
+  updated_at = excluded.updated_at`)
+	if err != nil {
+		_ = tx.Rollback()
+		return
+	}
+	defer stmt.Close()
+	for _, item := range toWrite {
+		rec := item.rec
+		_, _ = stmt.ExecContext(ctx,
+			cluster, bind.ProgramID, bind.LedgerID, int64(rec.RoundSlot), rec.Start, rec.SettledAt,
+			item.win, rec.MoveBps, rec.PoolSOL, rec.ExactWinStakeSOL, rec.MinerSat, rec.MinerBtcTotal, rec.TotalCreditWeight,
+			item.raw, nowSec,
 		)
 	}
+	_ = tx.Commit()
 }
 
 const dexWSOLMint58 = "So11111111111111111111111111111111111111112"
@@ -1367,41 +1428,51 @@ func (e *Engine) SyncWalletLedger(ctx context.Context, cluster, walletID string,
 		if payload.Schema != wenWalletLedgerSchema {
 			continue
 		}
-		for _, r := range payload.Rounds {
-			rec := ArchivedWalletRound{
-				RoundSlot:     uint64(r.RoundSlot),
-				Start:         r.Start,
-				Phase:         r.Phase,
-				WinningRange:  r.WinningRange,
-				WinningLetter: r.WinningLetter,
-				MoveBps:       r.MoveBps,
-				RangeInnerBps: r.RangeInnerBps,
-				RangeOuterBps: r.RangeOuterBps,
-				StakeSOL:      parseAtomsFloat(r.StakeLamports, 1e9),
-				ReturnedSOL:   parseAtomsFloat(r.ReturnedLamports, 1e9),
-				ExactStakeSOL: parseAtomsFloat(r.ExactStakeLamports, 1e9),
-				SatAwarded:    parseAtomsFloat(r.SatAtoms, 1e9),
-				BtcAwarded:    parseAtomsFloat(r.BtcAtoms, 1e8),
-				Entries:       r.Entries,
-				ExactHits:     r.ExactHits,
-				FavoriteRange: r.FavoriteRange,
-			}
-			for i := 0; i < 5 && i < len(r.RangeStakeLamports); i++ {
-				rec.RangeStakeSOL[i] = parseAtomsFloat(r.RangeStakeLamports[i], 1e9)
-			}
-			rawJSON, mErr := json.Marshal(rec)
-			if mErr != nil {
-				continue
-			}
-			_, _ = e.db.ExecContext(ctx, `
+		if len(payload.Rounds) > 0 && e.db != nil {
+			if tx, txErr := e.db.BeginTx(ctx, nil); txErr == nil {
+				if stmt, sErr := tx.PrepareContext(ctx, `
 INSERT INTO mining_wallet_ledger(cluster, program_id, ledger_id, wallet_pubkey, round_slot, start_sec, payload_json, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(cluster, program_id, ledger_id, wallet_pubkey, round_slot) DO UPDATE SET
   start_sec = excluded.start_sec,
   payload_json = excluded.payload_json,
-  updated_at = excluded.updated_at`,
-				c, bind.ProgramID, bind.LedgerID, pub, int64(rec.RoundSlot), rec.Start, string(rawJSON), nowSec,
-			)
+  updated_at = excluded.updated_at`); sErr == nil {
+					for _, r := range payload.Rounds {
+						rec := ArchivedWalletRound{
+							RoundSlot:     uint64(r.RoundSlot),
+							Start:         r.Start,
+							Phase:         r.Phase,
+							WinningRange:  r.WinningRange,
+							WinningLetter: r.WinningLetter,
+							MoveBps:       r.MoveBps,
+							RangeInnerBps: r.RangeInnerBps,
+							RangeOuterBps: r.RangeOuterBps,
+							StakeSOL:      parseAtomsFloat(r.StakeLamports, 1e9),
+							ReturnedSOL:   parseAtomsFloat(r.ReturnedLamports, 1e9),
+							ExactStakeSOL: parseAtomsFloat(r.ExactStakeLamports, 1e9),
+							SatAwarded:    parseAtomsFloat(r.SatAtoms, 1e9),
+							BtcAwarded:    parseAtomsFloat(r.BtcAtoms, 1e8),
+							Entries:       r.Entries,
+							ExactHits:     r.ExactHits,
+							FavoriteRange: r.FavoriteRange,
+						}
+						for i := 0; i < 5 && i < len(r.RangeStakeLamports); i++ {
+							rec.RangeStakeSOL[i] = parseAtomsFloat(r.RangeStakeLamports[i], 1e9)
+						}
+						rawJSON, mErr := json.Marshal(rec)
+						if mErr != nil {
+							continue
+						}
+						_, _ = stmt.ExecContext(ctx,
+							c, bind.ProgramID, bind.LedgerID, pub, int64(rec.RoundSlot), rec.Start, string(rawJSON), nowSec,
+						)
+					}
+					_ = stmt.Close()
+					_ = tx.Commit()
+				} else {
+					_ = tx.Rollback()
+				}
+			}
 		}
 		synced = true
 		break

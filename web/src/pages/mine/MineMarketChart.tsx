@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   AreaSeries,
   BarSeries,
@@ -37,6 +44,20 @@ import {
   saveChartDrawings,
   type ChartDrawingsState,
 } from "./mine-chart-pro-tools";
+
+import {
+  formatBarCountdown,
+  formatRoundPhaseLabel,
+  resolveEffectiveEndsAtSec,
+  resolveRoundPhaseCountdown,
+  useRoundCountdownSec,
+} from "./RoundCountdown";
+
+export {
+  formatBarCountdown,
+  formatRoundPhaseLabel,
+  resolveRoundPhaseCountdown,
+};
 
 export type ChartToolMode = "ruler" | "alert" | "trendline" | null;
 
@@ -160,6 +181,7 @@ export interface MineMarketChartProps {
   interval: ChartInterval;
   onIntervalChange: (next: ChartInterval) => void;
   round?: RoundTelemetry;
+  endsAtSec?: number;
   countdownSec?: number;
   roundHeader?: ReactNode;
   observedAtMs?: number | null;
@@ -327,74 +349,31 @@ function formatVol(v: number): string {
   return v.toFixed(4);
 }
 
-export function formatBarCountdown(sec: number): string {
-  const s = Math.max(0, Math.floor(sec));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const rem = s % 60;
-  if (h > 0) {
-    return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
-  }
-  return `${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
-}
-
-export function formatRoundPhaseLabel(phase?: string | null): string {
-  switch ((phase ?? "").toUpperCase()) {
-    case "COMMIT":
-      return "Entry";
-    case "REVEAL":
-      return "Reveal";
-    case "LOCKED":
-    case "OBSERVE":
-      return "Observe";
-    case "SETTLING":
-      return "Settling";
-    case "SETTLED":
-      return "Claim";
-    default:
-      return "Entry";
-  }
-}
-
-/**
- * Matches WEN Lean V1 round window cutoffs (start - 60s commit close, start - 30s reveal close):
- * - remainingSec > 60: Entry window counting down to commit close (remainingSec - 60)
- * - 30 < remainingSec <= 60: Reveal window counting down to reveal close (remainingSec - 30)
- * - remainingSec <= 30: Observe / settlement observation window counting down to round start
- */
-export function resolveRoundPhaseCountdown(
-  phase?: string | null,
-  remainingSec = 0,
-): { phase: string; label: string; phaseSec: number } {
-  const raw = (phase ?? "COMMIT").toUpperCase();
-  const rem = Math.max(0, Math.floor(remainingSec));
-  if (raw === "SETTLED" || raw === "SETTLING" || raw === "OBSERVE") {
-    return { phase: raw, label: formatRoundPhaseLabel(raw), phaseSec: rem };
-  }
-  if (rem > 60) {
-    return { phase: "COMMIT", label: "Entry", phaseSec: rem - 60 };
-  }
-  if (rem > 30) {
-    return { phase: "REVEAL", label: "Reveal", phaseSec: rem - 30 };
-  }
-  return { phase: "OBSERVE", label: "Observe", phaseSec: rem };
-}
-
-export function MineRoundHeaderPill({
+export const MineRoundHeaderPill = memo(function MineRoundHeaderPill({
   round,
-  countdownSec = 0,
+  endsAtSec,
+  countdownSec,
   compact = false,
   pinnedSlot = null,
   pinnedHasClaimables = false,
   onUnpin,
 }: {
   round?: RoundTelemetry | null;
+  endsAtSec?: number;
   countdownSec?: number;
   compact?: boolean;
   pinnedSlot?: number | null;
   pinnedHasClaimables?: boolean;
   onUnpin?: () => void;
 }) {
+  const resolvedEndsAtSec =
+    typeof endsAtSec === "number" && endsAtSec > 0
+      ? endsAtSec
+      : resolveEffectiveEndsAtSec(round?.endsAt, round?.remainingSec);
+  const liveCountdownSec = useRoundCountdownSec(
+    resolvedEndsAtSec,
+    countdownSec,
+  );
   const entrySlot = round?.roundSlot;
   const liveRaceSlot =
     typeof round?.liveRaceSlot === "number" && round.liveRaceSlot > 0
@@ -406,7 +385,7 @@ export function MineRoundHeaderPill({
     phase,
     label: phaseLabel,
     phaseSec,
-  } = resolveRoundPhaseCountdown(round?.phase, countdownSec);
+  } = resolveRoundPhaseCountdown(round?.phase, liveCountdownSec);
 
   const isOfflinePill =
     round?.source === "stopped" || round?.source === "gated";
@@ -426,7 +405,7 @@ export function MineRoundHeaderPill({
     round.source !== "gated" &&
     round.source !== "stopped",
   );
-  const rollingNow = isLiveFeed && countdownSec <= 0;
+  const rollingNow = isLiveFeed && liveCountdownSec <= 0;
   const isPinned = pinnedSlot !== null && pinnedSlot !== entrySlot;
 
   if (isPinned && onUnpin) {
@@ -455,7 +434,7 @@ export function MineRoundHeaderPill({
   const cd = rollingNow
     ? "Rolling…"
     : showLiveRace
-      ? formatBarCountdown(countdownSec)
+      ? formatBarCountdown(liveCountdownSec)
       : formatBarCountdown(phaseSec);
   const roundLabel = showReveal
     ? entrySlot != null
@@ -522,7 +501,7 @@ export function MineRoundHeaderPill({
       )}
     </span>
   );
-}
+});
 
 function ChartIcon({
   kind,
@@ -4852,7 +4831,8 @@ export function MineMarketChart({
   interval,
   onIntervalChange,
   round,
-  countdownSec = 0,
+  endsAtSec,
+  countdownSec,
   roundHeader = null,
   observedAtMs = null,
   isStale = false,
@@ -6416,6 +6396,7 @@ export function MineMarketChart({
               {roundHeader ?? (
                 <MineRoundHeaderPill
                   round={round}
+                  endsAtSec={endsAtSec}
                   countdownSec={countdownSec}
                   pinnedSlot={externalFocusRound?.roundSlot ?? null}
                   pinnedHasClaimables={Boolean(

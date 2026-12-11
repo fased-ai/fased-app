@@ -142,15 +142,20 @@ import { MineComposer, type ComposerTab } from "./mine/MineComposer";
 import { MineDepthRail } from "./mine/MineDepthRail";
 import { LivePriceTick, MineLeftRail } from "./mine/MineLeftRail";
 import {
-  formatBarCountdown,
   MineMarketChart,
   MineRoundHeaderPill,
   RANGE_SPECTRUM_COLORS,
-  resolveRoundPhaseCountdown,
   type ChartInterval,
   type FocusedMarketRound,
   type UserChartMarker,
 } from "./mine/MineMarketChart";
+import {
+  computeRemainingSec,
+  MineDocumentTitle,
+  resolveEffectiveEndsAtSec,
+  RoundCountdown,
+  useRoundPhaseStage,
+} from "./mine/RoundCountdown";
 import {
   MineActiveSessionsStrip,
   MineRecordsPanel,
@@ -418,7 +423,7 @@ export function MineWorkspace() {
   const [candlesObservedAtMs, setCandlesObservedAtMs] = useState<number | null>(
     null,
   );
-  const [feedClockMs, setFeedClockMs] = useState<number>(() => Date.now());
+  const [candlesTimedOut, setCandlesTimedOut] = useState(false);
   const [candleFeedMeta, setCandleFeedMeta] = useState<{
     activeFeed: string;
     source: string;
@@ -772,7 +777,22 @@ export function MineWorkspace() {
         : 1,
     rollingBudget: true,
   }));
-  const [countdownSec, setCountdownSec] = useState(0);
+  const [roundSyncedAtMs, setRoundSyncedAtMs] = useState<number>(() =>
+    Date.now(),
+  );
+  const effectiveRoundEndsAtSec = useMemo(
+    () =>
+      resolveEffectiveEndsAtSec(
+        status?.round?.endsAt,
+        status?.round?.remainingSec,
+        roundSyncedAtMs,
+      ),
+    [status?.round?.endsAt, status?.round?.remainingSec, roundSyncedAtMs],
+  );
+  const roundPhaseStage = useRoundPhaseStage(
+    status?.round?.phase,
+    effectiveRoundEndsAtSec,
+  );
 
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState(() =>
@@ -968,18 +988,14 @@ export function MineWorkspace() {
   const effectiveEntrySlot = useMemo(() => {
     const cur = status?.round?.roundSlot ?? 0;
     if (cur <= 0) return 0;
-    const { phase: livePhase, phaseSec } = resolveRoundPhaseCountdown(
-      status?.round?.phase,
-      countdownSec,
-    );
-    const pastCutoff = livePhase !== "COMMIT";
+    const pastCutoff = roundPhaseStage.pastCommitCutoff;
     const rolledLead =
-      isScheduledOrMulti && livePhase === "COMMIT" && phaseSec <= 30;
+      isScheduledOrMulti && roundPhaseStage.withinCommitLead30s;
     return pastCutoff || rolledLead ? cur + 1 : cur;
   }, [
     status?.round?.roundSlot,
-    status?.round?.phase,
-    countdownSec,
+    roundPhaseStage.pastCommitCutoff,
+    roundPhaseStage.withinCommitLead30s,
     isScheduledOrMulti,
   ]);
 
@@ -1099,7 +1115,7 @@ export function MineWorkspace() {
         }
         const hasPasskey = Boolean(walletsRes?.security?.passkeyEnabled);
         setStatus(st);
-        setCountdownSec(st.round.remainingSec);
+        setRoundSyncedAtMs(Date.now());
         setWallets(miningWallets);
         setPasskeyEnabled(hasPasskey);
         setMiningTasks(mTasks);
@@ -1254,7 +1270,7 @@ export function MineWorkspace() {
         selectedWalletIdRef.current,
       );
       setStatus(st);
-      setCountdownSec(st.round.remainingSec);
+      setRoundSyncedAtMs(Date.now());
     } catch {
       // ignore transient boundary poll errors
     }
@@ -1505,7 +1521,7 @@ export function MineWorkspace() {
       if (!tick || typeof tick.quote !== "number" || tick.quote <= 0) return;
       const obsMs = tick.quoteAtMs > 0 ? tick.quoteAtMs : Date.now();
       setCandlesObservedAtMs(obsMs);
-      setFeedClockMs(Date.now());
+      setCandlesTimedOut(false);
       setCandleFeedMeta((prev) => ({
         activeFeed: tick.activeFeed || prev.activeFeed,
         source: tick.activeFeed || prev.source,
@@ -1566,38 +1582,8 @@ export function MineWorkspace() {
     };
   }, [streamClient, core.mode]);
 
-  const roundEndsAtRef = useRef<number>(0);
-  useEffect(() => {
-    roundEndsAtRef.current = status?.round?.endsAt ?? 0;
-  }, [status?.round?.endsAt]);
-
-  useEffect(() => {
-    const syncClock = () => {
-      if (typeof document !== "undefined" && document.hidden) return;
-      const nowMs = Date.now();
-      const endsAt = roundEndsAtRef.current;
-      if (endsAt > 0) {
-        setCountdownSec(Math.max(0, Math.floor(endsAt - nowMs / 1000)));
-      } else {
-        setCountdownSec((prev) => (prev > 0 ? prev - 1 : 0));
-      }
-      setFeedClockMs(nowMs);
-    };
-    const id = window.setInterval(syncClock, 1000);
-    const onVis = () => {
-      if (typeof document !== "undefined" && !document.hidden) {
-        syncClock();
-      }
-    };
-    document.addEventListener("visibilitychange", onVis);
-    return () => {
-      window.clearInterval(id);
-      document.removeEventListener("visibilitychange", onVis);
-    };
-  }, []);
-
-  const countdownSecRef = useRef(countdownSec);
-  countdownSecRef.current = countdownSec;
+  const roundEndsAtRef = useRef<number>(effectiveRoundEndsAtSec);
+  roundEndsAtRef.current = effectiveRoundEndsAtSec;
 
   // Periodic protocol/round refresh (60s when WS/SSE live, 15s disconnected) + adaptive candle HTTP fallback ONLY when stream is disconnected
   useEffect(() => {
@@ -1745,8 +1731,7 @@ export function MineWorkspace() {
     };
   }, [core, streamClient]);
 
-  // Phase-boundary fast polling (lightweight status-only, capped at 5 zero-countdown ticks per slot)
-  // NOTE: Keep countdownSec OUT of the effect deps (use countdownSecRef) so the 3s timer isn't reset every 1s!
+  // Phase-boundary fast polling (self-scheduling with zero 1 Hz React state ticks; capped at 5 zero-countdown ticks per slot)
   const isLiveFeedRound = Boolean(
     status?.round &&
     status.round.source !== "simulation" &&
@@ -1755,28 +1740,37 @@ export function MineWorkspace() {
     status.round.source !== "stopped",
   );
   const currentRoundSlotNum = status?.round?.roundSlot ?? 0;
-  const nearPhaseBoundary =
-    isLiveFeedRound &&
-    ((countdownSec <= 63 && countdownSec >= 55) ||
-      (countdownSec <= 33 && countdownSec >= 25) ||
-      countdownSec <= 2);
   useEffect(() => {
     if (
       core.mode !== "ready" ||
-      !nearPhaseBoundary ||
+      !isLiveFeedRound ||
+      effectiveRoundEndsAtSec <= 0 ||
       (subRoute !== "mine" && subRoute !== "portfolio")
     )
       return;
     let cancelled = false;
     let errStreak = 0;
     let timerId: number | undefined;
+
+    const nextWaitMs = (rem: number): number => {
+      if (rem > 63) return Math.max(200, (rem - 63) * 1000 + 50);
+      if (rem >= 55) return Math.min(15_000, 3_000 * Math.pow(2, errStreak));
+      if (rem > 33) return Math.max(200, (rem - 33) * 1000 + 50);
+      if (rem >= 25) return Math.min(15_000, 3_000 * Math.pow(2, errStreak));
+      if (rem > 2) return Math.max(200, (rem - 2) * 1000 + 50);
+      return Math.min(15_000, 3_000 * Math.pow(2, errStreak));
+    };
+
+    const inBoundaryWindow = (rem: number): boolean =>
+      (rem <= 63 && rem >= 55) || (rem <= 33 && rem >= 25) || rem <= 2;
+
     const tickBoundary = async () => {
       if (cancelled) return;
       const hidden = typeof document !== "undefined" && document.hidden;
       const offline =
         typeof navigator !== "undefined" && navigator.onLine === false;
-      if (!hidden && !offline) {
-        const curCountdown = countdownSecRef.current;
+      const curCountdown = computeRemainingSec(roundEndsAtRef.current);
+      if (!hidden && !offline && inBoundaryWindow(curCountdown)) {
         let skip = false;
         if (curCountdown <= 2) {
           const tracker = boundaryZeroTicksRef.current;
@@ -1797,16 +1791,47 @@ export function MineWorkspace() {
         }
       }
       if (!cancelled) {
-        const nextMs = Math.min(15_000, 3_000 * Math.pow(2, errStreak));
-        timerId = window.setTimeout(() => void tickBoundary(), nextMs);
+        const latestRem = computeRemainingSec(roundEndsAtRef.current);
+        timerId = window.setTimeout(
+          () => void tickBoundary(),
+          nextWaitMs(latestRem),
+        );
       }
     };
-    timerId = window.setTimeout(() => void tickBoundary(), 3_000);
+
+    const initialRem = computeRemainingSec(effectiveRoundEndsAtSec);
+    timerId = window.setTimeout(
+      () => void tickBoundary(),
+      inBoundaryWindow(initialRem) ? 3_000 : nextWaitMs(initialRem),
+    );
+    const onVis = () => {
+      if (cancelled || (typeof document !== "undefined" && document.hidden)) {
+        return;
+      }
+      if (timerId !== undefined) window.clearTimeout(timerId);
+      const rem = computeRemainingSec(roundEndsAtRef.current);
+      timerId = window.setTimeout(
+        () => void tickBoundary(),
+        inBoundaryWindow(rem) ? 250 : nextWaitMs(rem),
+      );
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVis);
+    }
     return () => {
       cancelled = true;
       if (timerId !== undefined) window.clearTimeout(timerId);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVis);
+      }
     };
-  }, [core.mode, nearPhaseBoundary, currentRoundSlotNum, subRoute]);
+  }, [
+    core.mode,
+    isLiveFeedRound,
+    effectiveRoundEndsAtSec,
+    currentRoundSlotNum,
+    subRoute,
+  ]);
 
   // Detect newly settled rounds (1r and 2r+ sessions) and emit cascading win toast + sound + alert history.
   useEffect(() => {
@@ -2190,9 +2215,11 @@ export function MineWorkspace() {
         record: false,
       });
     }
+    const liveRemSec = computeRemainingSec(roundEndsAtRef.current);
     if (
-      countdownSec > 4 &&
-      countdownSec <= 60 &&
+      roundPhaseStage.withinClosing60s &&
+      liveRemSec > 4 &&
+      liveRemSec <= 60 &&
       warnedClosingSlotRef.current !== liveSlot
     ) {
       warnedClosingSlotRef.current = liveSlot;
@@ -2242,7 +2269,7 @@ export function MineWorkspace() {
     candleFeedMeta.livePrice,
     candleFeedMeta.open10m,
     candleFeedMeta.moveBps10m,
-    countdownSec,
+    roundPhaseStage.withinClosing60s,
     userChartMarkers,
     pushToast,
   ]);
@@ -4441,13 +4468,30 @@ export function MineWorkspace() {
   );
   const recorderHealthy =
     Boolean(lifecycle?.recorder?.running) && !lifecycle?.recorder?.stale;
+  useEffect(() => {
+    if (candleFeedMeta.fixture || candlesObservedAtMs === null) {
+      setCandlesTimedOut(false);
+      return;
+    }
+    const thresholdMs = recorderHealthy ? 35_000 : 12_000;
+    const elapsed = Date.now() - candlesObservedAtMs;
+    if (elapsed > thresholdMs) {
+      setCandlesTimedOut(true);
+      return;
+    }
+    setCandlesTimedOut(false);
+    const id = window.setTimeout(
+      () => setCandlesTimedOut(true),
+      thresholdMs - elapsed + 50,
+    );
+    return () => window.clearTimeout(id);
+  }, [candlesObservedAtMs, recorderHealthy, candleFeedMeta.fixture]);
+
   const candlesAreStale = candleFeedMeta.fixture
     ? false
     : Boolean(candleFeedMeta.stale) ||
       Boolean(lifecycle?.recorder?.stale) ||
-      (candlesObservedAtMs !== null &&
-        feedClockMs - candlesObservedAtMs >
-          (recorderHealthy ? 35_000 : 12_000));
+      candlesTimedOut;
 
   const round = useMemo(() => {
     const base = status?.round;
@@ -4507,44 +4551,6 @@ export function MineWorkspace() {
     }
   }, [core, cluster]);
 
-  // Live browser tab countdown timer aligned to live observing race ("04:12 · C · Fased" or "[00:24 REVEAL] Fased")
-  useEffect(() => {
-    if (typeof document === "undefined") return;
-    const baseTitle = "Fased";
-    const r = round;
-    if (!r || !r.roundSlot) {
-      if (document.title !== baseTitle) document.title = baseTitle;
-      return;
-    }
-    const { phase: livePhase, phaseSec } = resolveRoundPhaseCountdown(
-      r.phase,
-      countdownSec,
-    );
-    const isReveal = livePhase === "REVEAL";
-    const showSec = isReveal ? phaseSec : countdownSec;
-    const cd = formatBarCountdown(showSec);
-    const liveOpen =
-      typeof r.liveOracleOpenUsd === "number" && r.liveOracleOpenUsd > 0
-        ? r.liveOracleOpenUsd
-        : r.openPriceUsd;
-    const mv =
-      liveOpen > 0 && r.markPriceUsd > 0
-        ? ((r.markPriceUsd - liveOpen) / liveOpen) * 10_000
-        : (r.moveBps ?? 0);
-    const inBps = r.liveRaceInnerBps || r.innerBps || 5;
-    const outBps = r.liveRaceOuterBps || r.outerBps || 20;
-    const rIdx =
-      mv < -outBps ? 0 : mv < -inBps ? 1 : mv < inBps ? 2 : mv < outBps ? 3 : 4;
-    const rangeLetter = String.fromCharCode(65 + rIdx);
-    const next =
-      isReveal && hasUnrevealedDirect
-        ? `[${cd} REVEAL] Fased`
-        : `${cd} · ${rangeLetter} · Fased`;
-    if (document.title !== next) document.title = next;
-    return () => {
-      document.title = baseTitle;
-    };
-  }, [round, countdownSec, hasUnrevealedDirect]);
   const revealUntilStr = formatRevealTime(selfKeeper?.nextRevealAt);
 
   // Distinct claimable rounds + staking BTC (accurate badge count matching WEN)
@@ -4926,11 +4932,6 @@ export function MineWorkspace() {
         : scheduleDraft.startMode === "next"
           ? 1
           : 2;
-    const { phase: livePhase, phaseSec } = resolveRoundPhaseCountdown(
-      round?.phase,
-      countdownSec,
-    );
-    const isRevealNow = offset === 0 && livePhase === "REVEAL";
     const firstSlot = curSlot > 0 ? curSlot + offset : 0;
     const lastSlot =
       plannedSlots.length > 0
@@ -4944,7 +4945,6 @@ export function MineWorkspace() {
         : roundsCount > 1
           ? `${roundsCount} rounds`
           : "Next round";
-    const isRolling = isLiveFeedRound && countdownSec <= 0;
     const baseRaceStartMs =
       round?.endsAt && round.endsAt > 0
         ? round.endsAt * 1000
@@ -4954,24 +4954,13 @@ export function MineWorkspace() {
       minute: "2-digit",
       hourCycle: "h23",
     }).format(baseRaceStartMs + offset * 600_000);
-    const timer =
-      offset > 0
-        ? `Start · ${startHm}`
-        : isRolling
-          ? "Rolling…"
-          : isRevealNow
-            ? `Reveal · ${formatBarCountdown(phaseSec)}`
-            : `Cutoff · ${formatBarCountdown(phaseSec)}`;
-    return { heading, timer };
+    return { heading, offset, startHm };
   }, [
     round?.roundSlot,
-    round?.phase,
     round?.endsAt,
     scheduleDraft.startMode,
     plannedSlots,
     roundsCount,
-    countdownSec,
-    isLiveFeedRound,
   ]);
   const mobileBalanceLamports = solToLamportsBig(portfolio?.solBalanceSol ?? 0);
   const mobileDepositLamports = parseDecimalToLamports(amountStr);
@@ -5305,7 +5294,7 @@ export function MineWorkspace() {
             )}
             <MineRoundHeaderPill
               round={round}
-              countdownSec={countdownSec}
+              endsAtSec={effectiveRoundEndsAtSec}
               compact={true}
               pinnedSlot={inspectedMarketRound?.roundSlot ?? null}
               onUnpin={() => setInspectedMarketRound(null)}
@@ -5620,7 +5609,7 @@ export function MineWorkspace() {
                   interval={candleInterval}
                   onIntervalChange={setCandleInterval}
                   round={round}
-                  countdownSec={countdownSec}
+                  endsAtSec={effectiveRoundEndsAtSec}
                   observedAtMs={candlesObservedAtMs}
                   isStale={candlesAreStale}
                   source={
@@ -5860,7 +5849,8 @@ export function MineWorkspace() {
               portfolio={portfolio}
               staking={staking}
               claimBadgeCount={claimBadgeCount}
-              countdownSec={countdownSec}
+              roundEndsAtSec={effectiveRoundEndsAtSec}
+              roundPhaseStage={roundPhaseStage}
               cluster={cluster}
               mainnetLocked={mainnetLocked}
               mainnetGateNote={status?.mainnetGateNote}
@@ -5925,7 +5915,14 @@ export function MineWorkspace() {
             >
               <span>
                 <small>{mobileTargetInfo.heading}</small>
-                <b className="mono">{mobileTargetInfo.timer}</b>
+                <RoundCountdown
+                  mode="mobile"
+                  endsAtSec={effectiveRoundEndsAtSec}
+                  rawPhase={round?.phase}
+                  isLiveRound={isLiveFeedRound}
+                  offset={mobileTargetInfo.offset}
+                  startHm={mobileTargetInfo.startHm}
+                />
                 {(error || mobileInsufficient) && (
                   <em className="mine-mobile-action-err" role="alert">
                     {error || "Insufficient SOL balance"}
@@ -7580,6 +7577,11 @@ export function MineWorkspace() {
           </div>
         </Dialog>
       )}
+      <MineDocumentTitle
+        round={round}
+        endsAtSec={effectiveRoundEndsAtSec}
+        hasUnrevealedDirect={hasUnrevealedDirect}
+      />
     </section>
   );
 }

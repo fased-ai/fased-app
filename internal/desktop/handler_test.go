@@ -1189,11 +1189,32 @@ func TestDesktopHandlerDecompressesGzippedAssets(t *testing.T) {
 	if rec.Header().Get("Content-Encoding") != "" {
 		t.Fatalf("desktop handler must not emit Content-Encoding: %q", rec.Header().Get("Content-Encoding"))
 	}
-	if rec.Header().Get("Cache-Control") != "no-store" {
-		t.Fatalf("expected Cache-Control=no-store, got %q", rec.Header().Get("Cache-Control"))
+	if rec.Header().Get("Cache-Control") != "public, max-age=31536000, immutable" {
+		t.Fatalf("expected immutable cache header on hashed asset, got %q", rec.Header().Get("Cache-Control"))
+	}
+	etag := rec.Header().Get("ETag")
+	if etag == "" {
+		t.Fatalf("expected ETag on hashed desktop asset")
 	}
 	if !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/javascript") || rec.Body.String() != plainJS {
 		t.Fatalf("unexpected desktop asset response: ct=%q body=%q", rec.Header().Get("Content-Type"), rec.Body.String())
+	}
+
+	// Repeat request with matching If-None-Match must return 304 Not Modified cleanly.
+	req304 := httptest.NewRequest(http.MethodGet, "http://wails.localhost/assets/app-123.js", nil)
+	req304.Header.Set("If-None-Match", etag)
+	rec304 := httptest.NewRecorder()
+	h.ServeHTTP(rec304, req304)
+	if rec304.Code != http.StatusNotModified || rec304.Body.Len() != 0 {
+		t.Fatalf("expected 304 Not Modified on ETag hit, got %d len=%d", rec304.Code, rec304.Body.Len())
+	}
+
+	// index.html must remain strictly Cache-Control: no-store.
+	reqHTML := httptest.NewRequest(http.MethodGet, "http://wails.localhost/index.html", nil)
+	recHTML := httptest.NewRecorder()
+	h.ServeHTTP(recHTML, reqHTML)
+	if recHTML.Code != http.StatusOK || recHTML.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("expected index.html 200 no-store, got %d cc=%q", recHTML.Code, recHTML.Header().Get("Cache-Control"))
 	}
 }
 

@@ -3,6 +3,7 @@ package wenmining
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -371,14 +372,30 @@ func (e *Engine) ListStreakForWallet(ctx context.Context, limit int, walletID st
 // ListSettledRounds loads full persisted on-chain settled round records for one (cluster, program, ledger),
 // ordered newest-first by round_slot DESC.
 func (e *Engine) ListSettledRounds(ctx context.Context, cluster, programID, ledgerID string, limit int) ([]LeaderboardRound, error) {
+	return e.listSettledRoundsSince(ctx, cluster, programID, ledgerID, 0, limit)
+}
+
+func (e *Engine) listSettledRoundsSince(ctx context.Context, cluster, programID, ledgerID string, minSettledAt int64, limit int) ([]LeaderboardRound, error) {
 	if limit <= 0 || limit > 2000 {
 		limit = 200
 	}
-	rows, err := e.db.QueryContext(
-		ctx,
-		`SELECT payload_json FROM mining_settled_rounds WHERE cluster = ? AND program_id = ? AND ledger_id = ? AND stage = 3 ORDER BY round_slot DESC LIMIT ?`,
-		normalizeCluster(cluster), programID, ledgerID, limit,
+	var (
+		rows *sql.Rows
+		err  error
 	)
+	if minSettledAt > 0 {
+		rows, err = e.db.QueryContext(
+			ctx,
+			`SELECT payload_json FROM mining_settled_rounds WHERE cluster = ? AND program_id = ? AND ledger_id = ? AND stage = 3 AND settled_at >= ? ORDER BY round_slot DESC LIMIT ?`,
+			normalizeCluster(cluster), programID, ledgerID, minSettledAt, limit,
+		)
+	} else {
+		rows, err = e.db.QueryContext(
+			ctx,
+			`SELECT payload_json FROM mining_settled_rounds WHERE cluster = ? AND program_id = ? AND ledger_id = ? AND stage = 3 ORDER BY round_slot DESC LIMIT ?`,
+			normalizeCluster(cluster), programID, ledgerID, limit,
+		)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -395,6 +412,130 @@ func (e *Engine) ListSettledRounds(ctx context.Context, cluster, programID, ledg
 		}
 	}
 	return out, rows.Err()
+}
+
+// lookupSettledWinningRangesBySlots reads only the lightweight winning_range column for the
+// specified settled round slots without deserializing Miners[] JSON payloads.
+func (e *Engine) lookupSettledWinningRangesBySlots(ctx context.Context, cluster, programID, ledgerID string, slots []uint64) map[uint64]*uint8 {
+	out := make(map[uint64]*uint8, len(slots))
+	if e == nil || e.db == nil || len(slots) == 0 {
+		return out
+	}
+	c := normalizeCluster(cluster)
+	const chunkSize = 200
+	for start := 0; start < len(slots); start += chunkSize {
+		chunk := slots[start:min(len(slots), start+chunkSize)]
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		args := make([]any, 0, 3+len(chunk))
+		args = append(args, c, programID, ledgerID)
+		for _, sl := range chunk {
+			args = append(args, int64(sl))
+		}
+		rows, err := e.db.QueryContext(
+			ctx,
+			`SELECT round_slot, COALESCE(NULLIF(winning_range, -1), json_extract(payload_json, '$.winningRange'))
+			 FROM mining_settled_rounds
+			 WHERE cluster = ? AND program_id = ? AND ledger_id = ? AND stage = 3 AND round_slot IN (`+placeholders+`)`,
+			args...,
+		)
+		if err != nil {
+			continue
+		}
+		for rows.Next() {
+			var sl uint64
+			var wr sql.NullInt64
+			if rows.Scan(&sl, &wr) == nil && wr.Valid && wr.Int64 >= 0 && wr.Int64 <= 4 {
+				v := uint8(wr.Int64)
+				out[sl] = &v
+			}
+		}
+		_ = rows.Close()
+	}
+	return out
+}
+
+// lookupSettledRoundsBySlots loads full LeaderboardRound payloads strictly for the requested slots
+// (used only as a sparse fallback when local claim rows are missing).
+func (e *Engine) lookupSettledRoundsBySlots(ctx context.Context, cluster, programID, ledgerID string, slots []uint64) map[uint64]LeaderboardRound {
+	out := make(map[uint64]LeaderboardRound, len(slots))
+	if e == nil || e.db == nil || len(slots) == 0 {
+		return out
+	}
+	c := normalizeCluster(cluster)
+	const chunkSize = 100
+	for start := 0; start < len(slots); start += chunkSize {
+		chunk := slots[start:min(len(slots), start+chunkSize)]
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		args := make([]any, 0, 3+len(chunk))
+		args = append(args, c, programID, ledgerID)
+		for _, sl := range chunk {
+			args = append(args, int64(sl))
+		}
+		rows, err := e.db.QueryContext(
+			ctx,
+			`SELECT payload_json FROM mining_settled_rounds
+			 WHERE cluster = ? AND program_id = ? AND ledger_id = ? AND stage = 3 AND round_slot IN (`+placeholders+`)`,
+			args...,
+		)
+		if err != nil {
+			continue
+		}
+		for rows.Next() {
+			var raw string
+			if rows.Scan(&raw) == nil {
+				var r LeaderboardRound
+				if json.Unmarshal([]byte(raw), &r) == nil {
+					out[r.RoundSlot] = r
+				}
+			}
+		}
+		_ = rows.Close()
+	}
+	return out
+}
+
+func (e *Engine) sumSettledVolume24h(ctx context.Context, cluster, programID, ledgerID string, cutoffSec int64) (float64, bool) {
+	if e == nil || e.db == nil {
+		return 0, false
+	}
+	var cnt int64
+	var sum sql.NullFloat64
+	err := e.db.QueryRowContext(
+		ctx,
+		`SELECT COUNT(1), SUM(CASE WHEN pool_sol > 0 THEN pool_sol ELSE COALESCE(CAST(json_extract(payload_json, '$.poolSol') AS REAL), 0) END)
+		 FROM mining_settled_rounds
+		 WHERE cluster = ? AND program_id = ? AND ledger_id = ? AND stage = 3 AND settled_at >= ?`,
+		normalizeCluster(cluster), programID, ledgerID, cutoffSec,
+	).Scan(&cnt, &sum)
+	if err != nil || cnt == 0 {
+		return 0, false
+	}
+	return sum.Float64, true
+}
+
+func (e *Engine) latestSettledRoundSummary(ctx context.Context, cluster, programID, ledgerID string) (slot uint64, winRange uint8, moveBps int, ok bool) {
+	if e == nil || e.db == nil {
+		return 0, 2, 0, false
+	}
+	var (
+		sl uint64
+		wr sql.NullInt64
+		mv sql.NullInt64
+	)
+	err := e.db.QueryRowContext(
+		ctx,
+		`SELECT round_slot,
+		        COALESCE(NULLIF(winning_range, -1), json_extract(payload_json, '$.winningRange')),
+		        CASE WHEN winning_range >= 0 THEN move_bps ELSE COALESCE(json_extract(payload_json, '$.moveBps'), 0) END
+		 FROM mining_settled_rounds
+		 WHERE cluster = ? AND program_id = ? AND ledger_id = ? AND stage = 3
+		 ORDER BY round_slot DESC LIMIT 1`,
+		normalizeCluster(cluster), programID, ledgerID,
+	).Scan(&sl, &wr, &mv)
+	if err != nil || !wr.Valid || wr.Int64 < 0 || wr.Int64 > 4 {
+		return 0, 2, 0, false
+	}
+	return sl, uint8(wr.Int64), int(mv.Int64), true
 }
 
 type commitLeg struct {
