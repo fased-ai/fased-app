@@ -1328,6 +1328,7 @@ func (s *Store) ExecuteHyperliquidUsdClassTransfer(ctx context.Context, id strin
 		cs, _ := s.custodyBackend()
 		signed, sErr := cs.SignEVMTypedData(ctx, evmID, custody.EVMSignTypedDataRequest{
 			Domain:        domain,
+			PrimaryType:   "HyperliquidTransaction:UsdClassTransfer",
 			StructHashHex: "0x" + hex.EncodeToString(structHash[:]),
 		}, "user")
 		if sErr != nil {
@@ -1429,6 +1430,7 @@ func (s *Store) ExecuteHyperliquidApproveAgent(ctx context.Context, id string, r
 		cs, _ := s.custodyBackend()
 		signed, sErr := cs.SignEVMTypedData(ctx, evmID, custody.EVMSignTypedDataRequest{
 			Domain:        domain,
+			PrimaryType:   "HyperliquidTransaction:ApproveAgent",
 			StructHashHex: "0x" + hex.EncodeToString(structHash[:]),
 		}, "user")
 		if sErr != nil {
@@ -1925,11 +1927,40 @@ func (h *HTTPHandler) handleHyperliquidL1ExtendedRoute(w http.ResponseWriter, r 
 		}
 		callCtx := ctx
 		if req.UseLocalWallet && h.hasAnyOwnerAuth(ctx) {
-			stepAction, stepTarget := "hyperliquid-key", "*"
 			if evmID, ok := h.store.resolveVenueLocalEVMWalletID(ctx, id, req.EVMWalletID); ok {
-				stepAction, stepTarget = "evm-sign", evmID
+				res, stepOK := h.executeBoundEVMSign(w, r, ctx, token, rel, evmID, req, func(pCtx context.Context) (custody.EVMSignTypedDataRequest, func(context.Context) (any, error), error) {
+					rec, rErr := h.store.loadVenueAccountRecord(id)
+					if rErr != nil {
+						return custody.EVMSignTypedDataRequest{}, nil, rErr
+					}
+					amtNorm, aErr := venuecrypto.NormalizeHyperliquidDecimal(strings.TrimSpace(req.Amount))
+					if aErr != nil {
+						return custody.EVMSignTypedDataRequest{}, nil, aErr
+					}
+					fixedReq := req
+					if fixedReq.Nonce == 0 {
+						fixedReq.Nonce = uint64(h.store.now().UTC().UnixMilli())
+					}
+					domain, structHash, hErr := venuecrypto.HyperliquidUsdClassTransferStructHash(rec.Network, amtNorm, fixedReq.ToPerp, fixedReq.Nonce)
+					if hErr != nil {
+						return custody.EVMSignTypedDataRequest{}, nil, hErr
+					}
+					signReq := custody.EVMSignTypedDataRequest{
+						Domain:        domain,
+						PrimaryType:   "HyperliquidTransaction:UsdClassTransfer",
+						StructHashHex: "0x" + hex.EncodeToString(structHash[:]),
+					}
+					return signReq, func(execCtx context.Context) (any, error) {
+						return h.store.ExecuteHyperliquidUsdClassTransfer(execCtx, id, fixedReq)
+					}, nil
+				}, writeHyperliquidExecError)
+				if !stepOK {
+					return true
+				}
+				writeJSON(w, 200, res)
+				return true
 			}
-			authCtx, ok := h.requireStepUpCtx(w, r, token, stepAction, stepTarget)
+			authCtx, ok := h.requireStepUpCtx(w, r, token, "hyperliquid-key", "*")
 			if !ok {
 				return true
 			}
@@ -1958,11 +1989,42 @@ func (h *HTTPHandler) handleHyperliquidL1ExtendedRoute(w http.ResponseWriter, r 
 		}
 		callCtx := ctx
 		if req.UseLocalWallet && h.hasAnyOwnerAuth(ctx) {
-			stepAction, stepTarget := "hyperliquid-key", "*"
 			if evmID, ok := h.store.resolveVenueLocalEVMWalletID(ctx, id, req.EVMWalletID); ok {
-				stepAction, stepTarget = "evm-sign", evmID
+				res, stepOK := h.executeBoundEVMSign(w, r, ctx, token, rel, evmID, req, func(pCtx context.Context) (custody.EVMSignTypedDataRequest, func(context.Context) (any, error), error) {
+					rec, rErr := h.store.loadVenueAccountRecord(id)
+					if rErr != nil {
+						return custody.EVMSignTypedDataRequest{}, nil, rErr
+					}
+					agentAddr := nonEmpty(strings.TrimSpace(req.AgentAddress), strings.TrimSpace(rec.AgentAddress))
+					canonAgent, aErr := venuecrypto.ValidateEthereumAddress(agentAddr)
+					if aErr != nil {
+						return custody.EVMSignTypedDataRequest{}, nil, errors.New("valid agentAddress required for approveAgent")
+					}
+					agentName := nonEmpty(strings.TrimSpace(req.AgentName), "FasedAgent")
+					fixedReq := req
+					if fixedReq.Nonce == 0 {
+						fixedReq.Nonce = uint64(h.store.now().UTC().UnixMilli())
+					}
+					domain, structHash, hErr := venuecrypto.HyperliquidApproveAgentStructHash(rec.Network, canonAgent, agentName, fixedReq.Nonce)
+					if hErr != nil {
+						return custody.EVMSignTypedDataRequest{}, nil, hErr
+					}
+					signReq := custody.EVMSignTypedDataRequest{
+						Domain:        domain,
+						PrimaryType:   "HyperliquidTransaction:ApproveAgent",
+						StructHashHex: "0x" + hex.EncodeToString(structHash[:]),
+					}
+					return signReq, func(execCtx context.Context) (any, error) {
+						return h.store.ExecuteHyperliquidApproveAgent(execCtx, id, fixedReq)
+					}, nil
+				}, writeHyperliquidExecError)
+				if !stepOK {
+					return true
+				}
+				writeJSON(w, 200, res)
+				return true
 			}
-			authCtx, ok := h.requireStepUpCtx(w, r, token, stepAction, stepTarget)
+			authCtx, ok := h.requireStepUpCtx(w, r, token, "hyperliquid-key", "*")
 			if !ok {
 				return true
 			}
@@ -2016,11 +2078,45 @@ func (h *HTTPHandler) handleHyperliquidL1ExtendedRoute(w http.ResponseWriter, r 
 		}
 		callCtx := ctx
 		if req.UseLocalWallet && h.hasAnyOwnerAuth(ctx) {
-			stepAction, stepTarget := "hyperliquid-key", "*"
 			if evmID, ok := h.store.resolveVenueLocalEVMWalletID(ctx, id, req.EVMWalletID); ok {
-				stepAction, stepTarget = "evm-sign", evmID
+				res, stepOK := h.executeBoundEVMSign(w, r, ctx, token, rel, evmID, req, func(pCtx context.Context) (custody.EVMSignTypedDataRequest, func(context.Context) (any, error), error) {
+					rec, rErr := h.store.loadVenueAccountRecord(id)
+					if rErr != nil {
+						return custody.EVMSignTypedDataRequest{}, nil, rErr
+					}
+					dest := nonEmpty(strings.TrimSpace(req.Destination), strings.TrimSpace(rec.MainAddress))
+					canonDest, dErr := venuecrypto.ValidateEthereumAddress(dest)
+					if dErr != nil {
+						return custody.EVMSignTypedDataRequest{}, nil, errors.New("valid destination 0x address required for withdraw3")
+					}
+					amtNorm, aErr := venuecrypto.NormalizeHyperliquidDecimal(strings.TrimSpace(req.Amount))
+					if aErr != nil {
+						return custody.EVMSignTypedDataRequest{}, nil, aErr
+					}
+					fixedReq := req
+					if fixedReq.TimeMs == 0 {
+						fixedReq.TimeMs = uint64(h.store.now().UTC().UnixMilli())
+					}
+					domain, structHash, hErr := venuecrypto.HyperliquidWithdrawStructHash(rec.Network, canonDest, amtNorm, fixedReq.TimeMs)
+					if hErr != nil {
+						return custody.EVMSignTypedDataRequest{}, nil, hErr
+					}
+					signReq := custody.EVMSignTypedDataRequest{
+						Domain:        domain,
+						PrimaryType:   "HyperliquidTransaction:Withdraw",
+						StructHashHex: "0x" + hex.EncodeToString(structHash[:]),
+					}
+					return signReq, func(execCtx context.Context) (any, error) {
+						return h.store.ExecuteHyperliquidWithdraw(execCtx, id, fixedReq)
+					}, nil
+				}, writeHyperliquidExecError)
+				if !stepOK {
+					return true
+				}
+				writeJSON(w, 200, res)
+				return true
 			}
-			authCtx, ok := h.requireStepUpCtx(w, r, token, stepAction, stepTarget)
+			authCtx, ok := h.requireStepUpCtx(w, r, token, "hyperliquid-key", "*")
 			if !ok {
 				return true
 			}
@@ -2049,12 +2145,40 @@ func (h *HTTPHandler) handleHyperliquidL1ExtendedRoute(w http.ResponseWriter, r 
 		}
 		callCtx := ctx
 		if req.UseLocalWallet && !req.DryRun && h.hasAnyOwnerAuth(ctx) {
-			stepAction, stepTarget := "evm-send", "*"
-			if evmID, ok := h.store.resolveVenueLocalEVMWalletID(ctx, id, req.EVMWalletID); ok {
-				stepTarget = evmID
-			}
-			authCtx, ok := h.requireStepUpCtx(w, r, token, stepAction, stepTarget)
+			evmID, ok := h.store.resolveVenueLocalEVMWalletID(ctx, id, req.EVMWalletID)
 			if !ok {
+				writeError(w, 400, "no Custody V2 EVM wallet matches Hyperliquid main address for Arbitrum deposit")
+				return true
+			}
+			rec, rErr := h.store.loadVenueAccountRecord(id)
+			if rErr != nil {
+				writeHyperliquidExecError(w, rErr)
+				return true
+			}
+			amtNorm, aErr := venuecrypto.NormalizeHyperliquidDecimal(strings.TrimSpace(req.Amount))
+			if aErr != nil {
+				writeError(w, 400, aErr.Error())
+				return true
+			}
+			chainID := uint64(42161)
+			usdcContract := hyperliquidMainnetArbUSDCContract
+			bridgeContract := hyperliquidMainnetBridge2Contract
+			if strings.EqualFold(strings.TrimSpace(rec.Network), "testnet") {
+				chainID = 421614
+				usdcContract = hyperliquidTestnetArbUSDCContract
+				bridgeContract = hyperliquidTestnetBridge2Contract
+			}
+			sendDigest := custody.EVMSendProofDigest(evmID, custody.EVMSendRequest{
+				ChainID:       chainID,
+				To:            bridgeContract,
+				AmountEth:     amtNorm,
+				TokenContract: usdcContract,
+				TokenSymbol:   "USDC",
+				Decimals:      6,
+				DryRun:        false,
+			})
+			authCtx, stepOK := h.requireStepUpCtxBound(w, r, token, "evm-send", evmID, sendDigest)
+			if !stepOK {
 				return true
 			}
 			callCtx = authCtx
@@ -2223,6 +2347,7 @@ func (s *Store) ExecuteHyperliquidWithdraw(ctx context.Context, id string, req H
 		cs, _ := s.custodyBackend()
 		signed, sErr := cs.SignEVMTypedData(ctx, evmID, custody.EVMSignTypedDataRequest{
 			Domain:        domain,
+			PrimaryType:   "HyperliquidTransaction:Withdraw",
 			StructHashHex: "0x" + hex.EncodeToString(structHash[:]),
 		}, "user")
 		if sErr != nil {

@@ -71,6 +71,7 @@ func buildReviewSimPreview(
 	simOK bool,
 	simErr string,
 	outputFreezeAuthority bool,
+	allowBridgeDeposit bool,
 	jupQuote *onchain.Quote,
 ) *SimPreview {
 	if estFeeLamports == 0 {
@@ -245,6 +246,9 @@ func buildReviewSimPreview(
 	}
 	if outputFreezeAuthority {
 		warnings = append(warnings, "Output token has active freeze authority")
+	}
+	if allowBridgeDeposit {
+		warnings = append(warnings, "Destination bypasses wallet allowlist (ephemeral bridge or private-send deposit address)")
 	}
 
 	var cu uint64

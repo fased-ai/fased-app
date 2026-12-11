@@ -122,11 +122,11 @@ func SignEVMType2Tx(privKey32 []byte, tx EVMType2Tx) (rawTx []byte, txHash strin
 	if tx.GasLimit < 21000 {
 		return nil, "", errors.New("gasLimit must be at least 21000")
 	}
-	if tx.MaxPriorityFeePerGas == nil || tx.MaxPriorityFeePerGas.Sign() < 0 {
-		return nil, "", errors.New("maxPriorityFeePerGas must be non-negative")
+	if tx.MaxPriorityFeePerGas == nil || tx.MaxPriorityFeePerGas.Sign() < 0 || tx.MaxPriorityFeePerGas.BitLen() > 256 {
+		return nil, "", errors.New("maxPriorityFeePerGas must be a valid uint256")
 	}
-	if tx.MaxFeePerGas == nil || tx.MaxFeePerGas.Sign() < 0 {
-		return nil, "", errors.New("maxFeePerGas must be non-negative")
+	if tx.MaxFeePerGas == nil || tx.MaxFeePerGas.Sign() < 0 || tx.MaxFeePerGas.BitLen() > 256 {
+		return nil, "", errors.New("maxFeePerGas must be a valid uint256")
 	}
 	if tx.MaxFeePerGas.Cmp(tx.MaxPriorityFeePerGas) < 0 {
 		return nil, "", errors.New("maxFeePerGas cannot be less than maxPriorityFeePerGas")
@@ -135,8 +135,8 @@ func SignEVMType2Tx(privKey32 []byte, tx EVMType2Tx) (rawTx []byte, txHash strin
 	if val == nil {
 		val = big.NewInt(0)
 	}
-	if val.Sign() < 0 {
-		return nil, "", errors.New("value must be non-negative")
+	if val.Sign() < 0 || val.BitLen() > 256 {
+		return nil, "", errors.New("value must be a valid uint256")
 	}
 
 	commonFields := [][]byte{

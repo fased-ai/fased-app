@@ -70,6 +70,7 @@ func TestSprint1BBridgeQuoteVerificationAndMainnetCoreGuards(t *testing.T) {
 	pol.Programs = []string{custody.SolanaSystemProgram, custody.SolanaComputeBudget, custody.SolanaTokenProgram, custody.SolanaATAProgram}
 	pol.Operations = []string{"solana.nativeTransfer", "solana.splTransferChecked"}
 	pol.AllowAnySwapToken = true
+	pol.AllowBridgeDeposits = true
 	pol.MaxDailyUSD = 10_000
 	pol.SOLCap.MaxPerTxRaw = 5_000_000_000
 	pol.SOLCap.MaxDailyRaw = 10_000_000_000
@@ -277,9 +278,18 @@ func TestSprint1BHTTPStepUpAuthCtxPropagationOverOwnerAuthenticatedSigner(t *tes
 		return rec
 	}
 
-	getStepUp := func(action, walletID string) string {
+	getStepUpBound := func(action, walletID, bindingDigest string) string {
 		t.Helper()
-		rec := doReq(http.MethodPost, "/api/v1/auth/step-up", fmt.Sprintf(`{"password":%q,"action":%q,"walletId":%q}`, ownerPass, action, walletID), "")
+		bodyObj := map[string]string{
+			"password": ownerPass,
+			"action":   action,
+			"walletId": walletID,
+		}
+		if bindingDigest != "" {
+			bodyObj["bindingDigest"] = bindingDigest
+		}
+		rawBody, _ := json.Marshal(bodyObj)
+		rec := doReq(http.MethodPost, "/api/v1/auth/step-up", string(rawBody), "")
 		if rec.Code != 200 {
 			t.Fatalf("step-up(%s/%s) failed (%d): %s", action, walletID, rec.Code, rec.Body.String())
 		}
@@ -291,6 +301,9 @@ func TestSprint1BHTTPStepUpAuthCtxPropagationOverOwnerAuthenticatedSigner(t *tes
 		}
 		return out.StepUpToken
 	}
+	getStepUp := func(action, walletID string) string {
+		return getStepUpBound(action, walletID, "")
+	}
 
 	// 1. P0 #6: export-raw-key via HTTP step-up succeeds over owner.sock!
 	exportStepUp := getStepUp("export-raw-key", hot1.ID)
@@ -299,12 +312,26 @@ func TestSprint1BHTTPStepUpAuthCtxPropagationOverOwnerAuthenticatedSigner(t *tes
 		t.Fatalf("expected export-raw-key 200 with base58PrivateKey, got %d: %s", expRec.Code, expRec.Body.String())
 	}
 
-	// 2. P0 #4: batch/disperse via HTTP step-up ("execute-batch", "*") passes authCtx and executes!
-	dispStepUp := getStepUp("execute-batch", "*")
-	dispRec := doReq(http.MethodPost, "/api/v1/wallets/batch/disperse", fmt.Sprintf(
+	// 2. P0 #4 + PR S1a: batch/disperse via HTTP step-up requires manifest-bound "execute-batch" digest!
+	dispBody := fmt.Sprintf(
 		`{"sourceWalletId":%q,"targetWalletIds":[%q,%q],"mode":"equal","totalSol":"0.2","dryRun":false}`,
 		hot1.ID, hot2.ID, vault.ID,
-	), dispStepUp)
+	)
+	unboundDispStepUp := getStepUp("execute-batch", "*")
+	dispChallenge := doReq(http.MethodPost, "/api/v1/wallets/batch/disperse", dispBody, unboundDispStepUp)
+	if dispChallenge.Code != 403 {
+		t.Fatalf("expected unbound execute-batch to return 403 step_up_required challenge, got %d: %s", dispChallenge.Code, dispChallenge.Body.String())
+	}
+	var dispChal struct {
+		Action        string `json:"action"`
+		WalletID      string `json:"walletId"`
+		BindingDigest string `json:"bindingDigest"`
+	}
+	if err := json.Unmarshal(dispChallenge.Body.Bytes(), &dispChal); err != nil || dispChal.Action != "execute-batch" || dispChal.BindingDigest == "" {
+		t.Fatalf("expected execute-batch bindingDigest challenge, got %s", dispChallenge.Body.String())
+	}
+	dispStepUp := getStepUpBound(dispChal.Action, dispChal.WalletID, dispChal.BindingDigest)
+	dispRec := doReq(http.MethodPost, "/api/v1/wallets/batch/disperse", dispBody, dispStepUp)
 	if dispRec.Code != 200 {
 		t.Fatalf("batch/disperse failed (%d): %s", dispRec.Code, dispRec.Body.String())
 	}
@@ -314,12 +341,25 @@ func TestSprint1BHTTPStepUpAuthCtxPropagationOverOwnerAuthenticatedSigner(t *tes
 		t.Fatalf("expected batch/disperse ExecutedCount=2 under RequireOwnerAuth, got %+v", dispOut)
 	}
 
-	// 3. P0 #4: batch/consolidate via HTTP step-up ("execute-batch", "*") passes authCtx across hot1 + hot2!
-	consStepUp := getStepUp("execute-batch", "*")
-	consRec := doReq(http.MethodPost, "/api/v1/wallets/batch/consolidate", fmt.Sprintf(
+	// 3. P0 #4 + PR S1a: batch/consolidate via HTTP step-up uses manifest-bound "execute-batch" across hot1 + hot2!
+	consBody := fmt.Sprintf(
 		`{"sourceWalletIds":[%q,%q],"destinationVault":%q,"dryRun":false}`,
 		hot1.ID, hot2.ID, vault.Handle,
-	), consStepUp)
+	)
+	consChallenge := doReq(http.MethodPost, "/api/v1/wallets/batch/consolidate", consBody, "")
+	if consChallenge.Code != 403 {
+		t.Fatalf("expected batch/consolidate challenge 403, got %d: %s", consChallenge.Code, consChallenge.Body.String())
+	}
+	var consChal struct {
+		Action        string `json:"action"`
+		WalletID      string `json:"walletId"`
+		BindingDigest string `json:"bindingDigest"`
+	}
+	if err := json.Unmarshal(consChallenge.Body.Bytes(), &consChal); err != nil || consChal.Action != "execute-batch" || consChal.BindingDigest == "" {
+		t.Fatalf("expected consolidate execute-batch bindingDigest challenge, got %s", consChallenge.Body.String())
+	}
+	consStepUp := getStepUpBound(consChal.Action, consChal.WalletID, consChal.BindingDigest)
+	consRec := doReq(http.MethodPost, "/api/v1/wallets/batch/consolidate", consBody, consStepUp)
 	if consRec.Code != 200 {
 		t.Fatalf("batch/consolidate failed (%d): %s", consRec.Code, consRec.Body.String())
 	}

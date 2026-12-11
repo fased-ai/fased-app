@@ -219,101 +219,118 @@ func (s *Store) loadPolymarketL2Creds(walletID string, chainID uint64) (*predict
 // DerivePolymarketL2Credentials signs Polymarket's L1 ClobAuth EIP-712 message locally via Custody V2,
 // derives/creates CLOB L2 HMAC API credentials, seals them at rest (0o600), and returns non-secret status.
 func (s *Store) DerivePolymarketL2Credentials(ctx context.Context, walletID, network string) (PolymarketL2Status, error) {
+	_, execFn, err := s.prepareDerivePolymarketL2Credentials(ctx, walletID, network)
+	if err != nil {
+		return PolymarketL2Status{}, err
+	}
+	res, err := execFn(ctx)
+	if err != nil {
+		return PolymarketL2Status{}, err
+	}
+	return res.(PolymarketL2Status), nil
+}
+
+func (s *Store) prepareDerivePolymarketL2Credentials(ctx context.Context, walletID, network string) (custody.EVMSignTypedDataRequest, func(context.Context) (any, error), error) {
 	if s.isGlobalKillActive(ctx) {
-		return PolymarketL2Status{}, errors.New("global kill switch is active; Polymarket key derivation halted")
+		return custody.EVMSignTypedDataRequest{}, nil, errors.New("global kill switch is active; Polymarket key derivation halted")
 	}
 	walletID = strings.TrimSpace(walletID)
 	if walletID == "" {
-		return PolymarketL2Status{}, errors.New("walletId (Custody V2 EVM wallet) is required")
+		return custody.EVMSignTypedDataRequest{}, nil, errors.New("walletId (Custody V2 EVM wallet) is required")
 	}
 	normNet, chainID, err := polymarketNetworkChainID(network)
 	if err != nil {
-		return PolymarketL2Status{}, err
+		return custody.EVMSignTypedDataRequest{}, nil, err
 	}
 	rt, err := s.predictionsService()
 	if err != nil {
-		return PolymarketL2Status{}, err
+		return custody.EVMSignTypedDataRequest{}, nil, err
 	}
 	cs, err := s.custodyBackend()
 	if err != nil || cs == nil {
-		return PolymarketL2Status{}, errors.New("custody signer unavailable for Polymarket L2 derivation")
+		return custody.EVMSignTypedDataRequest{}, nil, errors.New("custody signer unavailable for Polymarket L2 derivation")
 	}
 	ew, err := cs.GetEVMWallet(ctx, walletID)
 	if err != nil {
-		return PolymarketL2Status{}, fmt.Errorf("EVM wallet lookup failed: %w", err)
+		return custody.EVMSignTypedDataRequest{}, nil, fmt.Errorf("EVM wallet lookup failed: %w", err)
 	}
 	if ew.Role == custody.EVMRoleWatch || ew.Role == custody.EVMRoleVault {
-		return PolymarketL2Status{}, custody.ErrRoleDenied
+		return custody.EVMSignTypedDataRequest{}, nil, custody.ErrRoleDenied
 	}
 	if ew.Policy.Archived || ew.Policy.Frozen {
-		return PolymarketL2Status{}, custody.ErrPolicyDenied
+		return custody.EVMSignTypedDataRequest{}, nil, custody.ErrPolicyDenied
 	}
 
 	ts := s.now().UTC().Unix()
 	domain, structHash, err := predictions.BuildClobAuthTypedData(ew.Address, ts, 0, chainID)
 	if err != nil {
-		return PolymarketL2Status{}, err
+		return custody.EVMSignTypedDataRequest{}, nil, err
 	}
-	signed, err := cs.SignEVMTypedData(ctx, ew.ID, custody.EVMSignTypedDataRequest{
+	signReq := custody.EVMSignTypedDataRequest{
 		Domain:        domain,
+		PrimaryType:   "ClobAuth",
 		StructHashHex: "0x" + hex.EncodeToString(structHash[:]),
-	}, "owner")
-	if err != nil {
-		return PolymarketL2Status{}, err
 	}
-	sigHex := formatEIP712SigHex(signed.R, signed.S, signed.V)
+	execFn := func(execCtx context.Context) (any, error) {
+		signed, sErr := cs.SignEVMTypedData(execCtx, ew.ID, signReq, "owner")
+		if sErr != nil {
+			return PolymarketL2Status{}, sErr
+		}
+		sigHex := formatEIP712SigHex(signed.R, signed.S, signed.V)
 
-	creds, err := rt.client.DeriveOrCreateL2Credentials(ctx, ew.Address, sigHex, ts, 0, chainID)
-	if err != nil {
-		return PolymarketL2Status{}, err
-	}
+		creds, dErr := rt.client.DeriveOrCreateL2Credentials(execCtx, ew.Address, sigHex, ts, 0, chainID)
+		if dErr != nil {
+			return PolymarketL2Status{}, dErr
+		}
 
-	key := polymarketL2Key(ew.ID, chainID)
-	pluginID := "polymarket-l2:" + key
-	sealedKey, err := s.sealPluginValue(pluginID, "apiKey", creds.APIKey)
-	if err != nil {
-		return PolymarketL2Status{}, fmt.Errorf("seal polymarket L2 apiKey: %w", err)
-	}
-	sealedSecret, err := s.sealPluginValue(pluginID, "secret", creds.Secret)
-	if err != nil {
-		return PolymarketL2Status{}, fmt.Errorf("seal polymarket L2 secret: %w", err)
-	}
-	sealedPass, err := s.sealPluginValue(pluginID, "passphrase", creds.Passphrase)
-	if err != nil {
-		return PolymarketL2Status{}, fmt.Errorf("seal polymarket L2 passphrase: %w", err)
-	}
+		key := polymarketL2Key(ew.ID, chainID)
+		pluginID := "polymarket-l2:" + key
+		sealedKey, e1 := s.sealPluginValue(pluginID, "apiKey", creds.APIKey)
+		if e1 != nil {
+			return PolymarketL2Status{}, fmt.Errorf("seal polymarket L2 apiKey: %w", e1)
+		}
+		sealedSecret, e2 := s.sealPluginValue(pluginID, "secret", creds.Secret)
+		if e2 != nil {
+			return PolymarketL2Status{}, fmt.Errorf("seal polymarket L2 secret: %w", e2)
+		}
+		sealedPass, e3 := s.sealPluginValue(pluginID, "passphrase", creds.Passphrase)
+		if e3 != nil {
+			return PolymarketL2Status{}, fmt.Errorf("seal polymarket L2 passphrase: %w", e3)
+		}
 
-	entry := sealedPolymarketL2Entry{
-		WalletID:         ew.ID,
-		Address:          ew.Address,
-		ChainID:          chainID,
-		DerivedAt:        ts,
-		APIKeyMasked:     sealedKey.Masked,
-		SealedAPIKey:     sealedKey,
-		SealedSecret:     sealedSecret,
-		SealedPassphrase: sealedPass,
-	}
+		entry := sealedPolymarketL2Entry{
+			WalletID:         ew.ID,
+			Address:          ew.Address,
+			ChainID:          chainID,
+			DerivedAt:        ts,
+			APIKeyMasked:     sealedKey.Masked,
+			SealedAPIKey:     sealedKey,
+			SealedSecret:     sealedSecret,
+			SealedPassphrase: sealedPass,
+		}
 
-	s.predictionsL2Mu.Lock()
-	doc, err := s.loadPolymarketL2DocLocked()
-	if err == nil {
-		doc.Entries[key] = entry
-		err = s.savePolymarketL2DocLocked(doc)
-	}
-	s.predictionsL2Mu.Unlock()
-	if err != nil {
-		return PolymarketL2Status{}, err
-	}
+		s.predictionsL2Mu.Lock()
+		doc, wErr := s.loadPolymarketL2DocLocked()
+		if wErr == nil {
+			doc.Entries[key] = entry
+			wErr = s.savePolymarketL2DocLocked(doc)
+		}
+		s.predictionsL2Mu.Unlock()
+		if wErr != nil {
+			return PolymarketL2Status{}, wErr
+		}
 
-	return PolymarketL2Status{
-		WalletID:     ew.ID,
-		Address:      ew.Address,
-		Network:      normNet,
-		ChainID:      chainID,
-		Derived:      true,
-		APIKeyMasked: entry.APIKeyMasked,
-		DerivedAt:    entry.DerivedAt,
-	}, nil
+		return PolymarketL2Status{
+			WalletID:     ew.ID,
+			Address:      ew.Address,
+			Network:      normNet,
+			ChainID:      chainID,
+			Derived:      true,
+			APIKeyMasked: entry.APIKeyMasked,
+			DerivedAt:    entry.DerivedAt,
+		}, nil
+	}
+	return signReq, execFn, nil
 }
 
 // CancelPolymarketOrder cancels a Paper order locally or cancels a Live CLOB order via DELETE /order (L2 HMAC).

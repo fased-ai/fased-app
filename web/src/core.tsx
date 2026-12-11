@@ -50,6 +50,8 @@ export class CoreError extends Error {
     readonly status: number,
     readonly code?: string,
     readonly bindingDigest?: string,
+    readonly stepUpAction?: string,
+    readonly stepUpWalletId?: string,
   ) {
     super(message);
   }
@@ -183,6 +185,8 @@ function useCoreState() {
           typeof result.bindingDigest === "string"
             ? result.bindingDigest
             : undefined,
+          typeof result.action === "string" ? result.action : undefined,
+          typeof result.walletId === "string" ? result.walletId : undefined,
         );
       if (
         route !== "health" &&

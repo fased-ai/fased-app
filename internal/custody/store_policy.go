@@ -44,14 +44,11 @@ func (s *Service) UpdatePolicy(ctx context.Context, walletID string, rawNext Wal
 	default:
 		return WalletPublic{}, fmt.Errorf("invalid approval mode %q", next.ApprovalMode)
 	}
-	if math.IsNaN(next.AutoApproveMaxUSD) || math.IsInf(next.AutoApproveMaxUSD, 0) || next.AutoApproveMaxUSD < 0 {
-		return WalletPublic{}, errors.New("autoApproveMaxUsd must be a finite non-negative number")
+	if err := ValidateWalletPolicyNumbers(rawNext); err != nil {
+		return WalletPublic{}, err
 	}
-	if math.IsNaN(next.DailyLossCapUSD) || math.IsInf(next.DailyLossCapUSD, 0) || next.DailyLossCapUSD < 0 {
-		return WalletPublic{}, errors.New("dailyLossCapUsd must be a finite non-negative number")
-	}
-	if next.MaxSlippageBps > 5000 {
-		return WalletPublic{}, errors.New("maxSlippageBps cannot exceed 5000 (50%)")
+	if err := ValidateWalletPolicyNumbers(next); err != nil {
+		return WalletPublic{}, err
 	}
 	next.Operations = normalizeMiningOps(next.Operations)
 	seenMints := map[string]bool{}
@@ -549,11 +546,17 @@ func (s *Service) isOwnedWalletAddressLocked(ctx context.Context, pubkey string)
 	return true, role == RoleVault
 }
 
+func isNonTestnetSolanaCluster(cluster string) bool {
+	cl := strings.ToLower(strings.TrimSpace(cluster))
+	return cl != "devnet" && cl != "testnet"
+}
+
 func (s *Service) mainnetCustodyBlocked(w WalletPublic, op string) bool {
 	if isMiningOperation(op) || w.Custody != CustodyNativeSigner {
 		return false
 	}
-	if !strings.EqualFold(strings.TrimSpace(w.RPC.Cluster), "mainnet-beta") {
+	// Fail closed on mainnet-beta AND unknown/"custom" genesis clusters unless mainnet custody is explicitly unlocked.
+	if !isNonTestnetSolanaCluster(w.RPC.Cluster) {
 		return false
 	}
 	return !s.cfg.FixtureMode && !s.isMainnetCustodyAllowedLocked()

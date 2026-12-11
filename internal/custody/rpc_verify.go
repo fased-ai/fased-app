@@ -559,6 +559,9 @@ func sendViaMEVRelay(ctx context.Context, transport http.RoundTripper, mode stri
 			lastErr = errors.New("MEV relay returned empty signature")
 		} else {
 			lastErr = err
+			if isDeterministicPreflightRejection(err) {
+				break
+			}
 		}
 	}
 	return "", fmt.Errorf("MEV relay (%s) rejected transaction; refusing public RPC fallback to prevent sandwich exposure: %w", mode, lastErr)
@@ -593,7 +596,8 @@ func pollMEVSignatureStatus(ctx context.Context, transport http.RoundTripper, pr
 			case LedgerConfirmed:
 				return LedgerConfirmed, nil
 			case LedgerFailed:
-				return LedgerFailed, errors.New(firstStr(batch[0].Err, "MEV transaction failed on-chain"))
+				// Hold reservation as LedgerUnknown until independent witness reconciliation corroborates failure.
+				return LedgerUnknown, errors.New(firstStr(batch[0].Err, "MEV transaction failed on-chain (awaiting witness reconciliation)"))
 			}
 		}
 	}
@@ -738,7 +742,12 @@ func sendSignedRPCTxWithRebroadcastOpts(
 	if cl == "mainnet-beta" && (mode == "jito_turbo" || mode == "helius_sender") {
 		mevSig, mevErr := sendViaMEVRelay(ctx, transport, mode, signedPacket, sleepFn, delay)
 		if mevErr != nil {
-			return "", LedgerFailed, mevErr
+			// Only deterministic preflight rejection is immediately failed; HTTP errors, timeouts,
+			// 5xx, or empty responses may still have delivered the bundle and MUST hold caps as LedgerUnknown.
+			if isDeterministicPreflightRejection(mevErr) {
+				return "", LedgerFailed, mevErr
+			}
+			return sigRef, LedgerUnknown, mevErr
 		}
 		state, stErr := pollMEVSignatureStatus(ctx, transport, primary, fallback, mevSig, sleepFn, delay)
 		if stErr != nil {
@@ -1115,6 +1124,155 @@ func verifyAddressLookupTablesRPC(ctx context.Context, transport http.RoundTripp
 		}
 	}
 	return nil
+}
+
+// verifyExternalALTRefsRPC fetches all referenced v0 Address Lookup Tables for an externally-supplied
+// Jupiter Trigger/Recurring or Solana DeFi transaction, confirms every ALT is active on-chain,
+// ensures every referenced writable/readonly index is in-bounds, and rejects any ALT reference
+// resolving to the wallet owner's pubkey (preventing ALT-obscured owner account smuggling).
+func verifyExternalALTRefsRPC(ctx context.Context, transport http.RoundTripper, rpcURL string, refs []onchain.AddressLookupTableRef, ownerPubkey string) error {
+	if len(refs) == 0 {
+		return nil
+	}
+	tables := make([]onchain.AddressLookupTable, 0, len(refs))
+	for _, ref := range refs {
+		tables = append(tables, onchain.AddressLookupTable{AccountKey: ref.AccountKey})
+	}
+	if err := verifyAddressLookupTablesRPC(ctx, transport, rpcURL, tables); err != nil {
+		return err
+	}
+	sc := rpcScopeFromContext(ctx)
+	var rt *rpcRuntime
+	if sc != nil {
+		rt = sc.rt
+	}
+	urlKey := rpcURLHashKey(rpcURL)
+	resolved := make(map[string][]string, len(refs))
+	missingKeys := make([]string, 0, len(refs))
+	missingSeen := make(map[string]bool, len(refs))
+	for _, ref := range refs {
+		if rt != nil {
+			if hit, ok := rt.getCachedALT(urlKey + "|" + ref.AccountKey); ok {
+				resolved[ref.AccountKey] = hit
+				continue
+			}
+		}
+		if !missingSeen[ref.AccountKey] {
+			missingSeen[ref.AccountKey] = true
+			missingKeys = append(missingKeys, ref.AccountKey)
+		}
+	}
+	if len(missingKeys) > 0 {
+		var out struct {
+			Value []*struct {
+				Owner      string   `json:"owner"`
+				Executable bool     `json:"executable"`
+				Data       []string `json:"data"`
+			} `json:"value"`
+		}
+		if len(missingKeys) == 1 {
+			var single struct {
+				Value *struct {
+					Owner      string   `json:"owner"`
+					Executable bool     `json:"executable"`
+					Data       []string `json:"data"`
+				} `json:"value"`
+			}
+			if _, err := rpcJSONCall(ctx, transport, rpcURL, "getAccountInfo", []any{
+				missingKeys[0],
+				map[string]any{"encoding": "base64", "commitment": "confirmed"},
+			}, &single); err != nil {
+				return fmt.Errorf("verify ALT %s failed: %w", missingKeys[0], err)
+			}
+			out.Value = append(out.Value, single.Value)
+		} else {
+			if _, err := rpcJSONCall(ctx, transport, rpcURL, "getMultipleAccounts", []any{
+				missingKeys,
+				map[string]any{"encoding": "base64", "commitment": "confirmed"},
+			}, &out); err != nil {
+				return fmt.Errorf("verify ALTs failed: %w", err)
+			}
+		}
+		for i, key := range missingKeys {
+			if i >= len(out.Value) || out.Value[i] == nil {
+				return fmt.Errorf("ALT %s missing on-chain", key)
+			}
+			v := out.Value[i]
+			if v.Owner != solanaALTProgramID || v.Executable || len(v.Data) < 1 {
+				return fmt.Errorf("ALT %s invalid owner or executable", key)
+			}
+			raw, err := base64.StdEncoding.DecodeString(v.Data[0])
+			if err != nil {
+				return fmt.Errorf("ALT %s invalid base64", key)
+			}
+			addrs, err := DecodeAddressLookupTableData(raw)
+			if err != nil {
+				return fmt.Errorf("ALT %s: %w", key, err)
+			}
+			resolved[key] = addrs
+			if rt != nil {
+				rt.putCachedALT(urlKey+"|"+key, addrs)
+			}
+		}
+	}
+	ownerClean := strings.TrimSpace(ownerPubkey)
+	for _, ref := range refs {
+		addrs := resolved[ref.AccountKey]
+		for _, idx := range ref.WritableIndexes {
+			if int(idx) >= len(addrs) {
+				return fmt.Errorf("ALT %s writable index %d out of bounds (%d)", ref.AccountKey, idx, len(addrs))
+			}
+			if ownerClean != "" && addrs[idx] == ownerClean {
+				return fmt.Errorf("ALT %s writable index %d illegally references wallet owner", ref.AccountKey, idx)
+			}
+		}
+		for _, idx := range ref.ReadonlyIndexes {
+			if int(idx) >= len(addrs) {
+				return fmt.Errorf("ALT %s readonly index %d out of bounds (%d)", ref.AccountKey, idx, len(addrs))
+			}
+			if ownerClean != "" && addrs[idx] == ownerClean {
+				return fmt.Errorf("ALT %s readonly index %d illegally references wallet owner", ref.AccountKey, idx)
+			}
+		}
+	}
+	return nil
+}
+
+// verifyMintNoFreezeAuthorityRPC inspects an SPL Token or Token-2022 mint account directly via the
+// signer's pinned execution RPC and reports whether an on-chain freeze authority is active.
+// Fails closed (returns error) if the mint account is missing, non-token-owned, uninitialized, or unreachable.
+func verifyMintNoFreezeAuthorityRPC(ctx context.Context, transport http.RoundTripper, rpcURL, mint string) (bool, error) {
+	m := strings.TrimSpace(mint)
+	if _, _, err := ValidateSolanaPublicAddress(m); err != nil {
+		return true, fmt.Errorf("invalid mint address %q", mint)
+	}
+	var out struct {
+		Value *struct {
+			Owner string   `json:"owner"`
+			Data  []string `json:"data"`
+		} `json:"value"`
+	}
+	if _, err := rpcJSONCall(ctx, transport, rpcURL, "getAccountInfo", []any{
+		m,
+		map[string]any{"encoding": "base64", "commitment": "confirmed"},
+	}, &out); err != nil {
+		return true, err
+	}
+	if out.Value == nil || len(out.Value.Data) < 1 {
+		return true, fmt.Errorf("mint account %s not found on-chain", m)
+	}
+	if out.Value.Owner != SolanaTokenProgram && out.Value.Owner != SolanaToken2022 {
+		return true, fmt.Errorf("mint account %s owner %s is not SPL Token or Token-2022", m, out.Value.Owner)
+	}
+	raw, err := base64.StdEncoding.DecodeString(out.Value.Data[0])
+	if err != nil || len(raw) < 82 {
+		return true, fmt.Errorf("mint account %s has invalid SPL mint layout", m)
+	}
+	if raw[45] != 1 {
+		return true, fmt.Errorf("mint account %s is not initialized", m)
+	}
+	freezeOptionTag := binary.LittleEndian.Uint32(raw[46:50])
+	return freezeOptionTag != 0, nil
 }
 
 func clampCongestedPriorityFee(raw uint64) uint64 {

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
 	"net/http"
 	"strconv"
@@ -45,19 +46,29 @@ func ValidEVMRole(role string) bool {
 	}
 }
 
+// EVMAssetCap configures per-transaction and daily raw-unit caps for an ERC-20 token contract.
+type EVMAssetCap struct {
+	Contract    string `json:"contract"`
+	Symbol      string `json:"symbol,omitempty"`
+	Decimals    int    `json:"decimals,omitempty"`
+	MaxPerTxRaw string `json:"maxPerTxRaw"`
+	MaxDailyRaw string `json:"maxDailyRaw"`
+}
+
 // EVMPolicy governs spend caps, agent permissions, and auto-sweep on an EVM wallet.
 type EVMPolicy struct {
-	ApprovalMode      string   `json:"approvalMode"`
-	MaxPerTxWei       string   `json:"maxPerTxWei"`
-	MaxDailyWei       string   `json:"maxDailyWei"`
-	MinReserveWei     string   `json:"minReserveWei"`
-	AllowAgents       bool     `json:"allowAgents"`
-	AllowedRecipients []string `json:"allowedRecipients,omitempty"`
-	Frozen            bool     `json:"frozen"`
-	Archived          bool     `json:"archived,omitempty"`
-	SweepDestination  string   `json:"sweepDestination,omitempty"`
-	SweepTriggerWei   string   `json:"sweepTriggerWei,omitempty"`
-	SweepKeepReserve  string   `json:"sweepKeepReserveWei,omitempty"`
+	ApprovalMode      string        `json:"approvalMode"`
+	MaxPerTxWei       string        `json:"maxPerTxWei"`
+	MaxDailyWei       string        `json:"maxDailyWei"`
+	MinReserveWei     string        `json:"minReserveWei"`
+	AllowAgents       bool          `json:"allowAgents"`
+	AllowedRecipients []string      `json:"allowedRecipients,omitempty"`
+	TokenCaps         []EVMAssetCap `json:"tokenCaps,omitempty"`
+	Frozen            bool          `json:"frozen"`
+	Archived          bool          `json:"archived,omitempty"`
+	SweepDestination  string        `json:"sweepDestination,omitempty"`
+	SweepTriggerWei   string        `json:"sweepTriggerWei,omitempty"`
+	SweepKeepReserve  string        `json:"sweepKeepReserveWei,omitempty"`
 }
 
 // EVMRPCStatus contains sanitized EVM JSON-RPC metadata (never secrets or query params).
@@ -179,10 +190,170 @@ type EVMRecoveryPackage struct {
 	Ciphertext []byte `json:"ciphertext"`
 }
 
-// EVMSignTypedDataRequest contains an EIP-712 domain + 32-byte struct hash to sign.
+// EVMSignTypedDataRequest contains an EIP-712 domain, explicit primaryType, and 32-byte struct hash to sign.
 type EVMSignTypedDataRequest struct {
 	Domain        venuecrypto.EIP712Domain `json:"domain"`
+	PrimaryType   string                   `json:"primaryType,omitempty"`
 	StructHashHex string                   `json:"structHashHex"`
+}
+
+const (
+	MaxEVMGasLimit     uint64 = 1_500_000
+	MinEVMGasLimit     uint64 = 21_000
+	MaxEVMFeePerGasWei int64  = 5_000_000_000_000 // 5,000 gwei hard safety ceiling
+)
+
+// ComputeEVMPolicyHash computes a canonical SHA-256 digest of a normalized EVMPolicy.
+func ComputeEVMPolicyHash(role string, p EVMPolicy) string {
+	norm, err := NormalizeEVMPolicy(role, p)
+	if err != nil {
+		norm = p
+	}
+	raw, _ := json.Marshal(norm)
+	sum := sha256.Sum256(append([]byte("fased-custody-evm-policy:v1\x00"), raw...))
+	return hex.EncodeToString(sum[:])
+}
+
+// EVMSendProofDigest binds an "evm-send" owner proof to exact transfer/gas parameters.
+func EVMSendProofDigest(walletID string, req EVMSendRequest) string {
+	payload := strings.Join([]string{
+		"fased-custody-evm-send:v1",
+		strings.TrimSpace(walletID),
+		strconv.FormatUint(req.ChainID, 10),
+		strings.ToLower(strings.TrimSpace(req.To)),
+		strings.ToLower(strings.TrimSpace(req.TokenContract)),
+		strings.TrimSpace(req.AmountEth),
+		strings.TrimSpace(req.AmountWei),
+		strconv.Itoa(req.Decimals),
+		strconv.FormatUint(req.GasLimit, 10),
+		strings.TrimSpace(req.MaxFeePerGasWei),
+		strings.TrimSpace(req.MaxPriorityWei),
+	}, "|")
+	sum := sha256.Sum256([]byte(payload))
+	return hex.EncodeToString(sum[:])
+}
+
+// EVMSignTypedDataProofDigest binds an "evm-sign" owner proof to exact EIP-712 domain, primaryType, and structHash.
+func EVMSignTypedDataProofDigest(walletID string, req EVMSignTypedDataRequest) string {
+	cid := "0"
+	if req.Domain.ChainID != nil {
+		cid = req.Domain.ChainID.String()
+	}
+	sh := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(req.StructHashHex), "0x"))
+	payload := strings.Join([]string{
+		"fased-custody-evm-sign:v1",
+		strings.TrimSpace(walletID),
+		strings.TrimSpace(req.Domain.Name),
+		strings.TrimSpace(req.Domain.Version),
+		cid,
+		strings.ToLower(strings.TrimSpace(req.Domain.VerifyingContract)),
+		strings.TrimSpace(req.PrimaryType),
+		sh,
+	}, "|")
+	sum := sha256.Sum256([]byte(payload))
+	return hex.EncodeToString(sum[:])
+}
+
+// PolymarketApproveProofDigest binds a "polymarket-approve" owner proof to exact network and approval bounds.
+func PolymarketApproveProofDigest(walletID string, req PolymarketApprovalRequest) string {
+	incNeg := true
+	if req.IncludeNegRisk != nil {
+		incNeg = *req.IncludeNegRisk
+	}
+	maxUSD := req.MaxApprovalUSD
+	if math.IsNaN(maxUSD) || math.IsInf(maxUSD, 0) || maxUSD < 0 {
+		maxUSD = 0
+	}
+	payload := strings.Join([]string{
+		"fased-custody-polymarket-approve:v1",
+		strings.TrimSpace(walletID),
+		strings.ToLower(strings.TrimSpace(req.Network)),
+		strconv.FormatBool(incNeg),
+		strconv.FormatFloat(maxUSD, 'f', 6, 64),
+	}, "|")
+	sum := sha256.Sum256([]byte(payload))
+	return hex.EncodeToString(sum[:])
+}
+
+// PolymarketRedeemProofDigest binds a "polymarket-redeem" owner proof to exact condition and outcome amounts.
+func PolymarketRedeemProofDigest(walletID string, req PolymarketRedeemRequest) string {
+	payload := strings.Join([]string{
+		"fased-custody-polymarket-redeem:v1",
+		strings.TrimSpace(walletID),
+		strings.ToLower(strings.TrimSpace(req.Network)),
+		strings.ToLower(strings.TrimSpace(req.ConditionID)),
+		strconv.FormatBool(req.NegRisk),
+		strings.TrimSpace(req.YesAmountAtoms),
+		strings.TrimSpace(req.NoAmountAtoms),
+	}, "|")
+	sum := sha256.Sum256([]byte(payload))
+	return hex.EncodeToString(sum[:])
+}
+
+// ValidateAllowedEVMTypedData enforces an explicit allowlist of EIP-712 domains, pinned contracts,
+// chain IDs, and primaryTypes so SignEVMTypedData can NEVER act as an arbitrary Permit/Permit2/Seaport signing oracle.
+func ValidateAllowedEVMTypedData(domain venuecrypto.EIP712Domain, primaryType string) error {
+	if domain.HasSalt {
+		return fmt.Errorf("%w: salted EIP-712 domains are not allowlisted", ErrPolicyDenied)
+	}
+	if domain.ChainID == nil || !domain.ChainID.IsUint64() || domain.ChainID.Uint64() == 0 {
+		return fmt.Errorf("%w: EIP-712 domain requires an explicit positive chainId", ErrPolicyDenied)
+	}
+	cid := domain.ChainID.Uint64()
+	name := strings.TrimSpace(domain.Name)
+	version := strings.TrimSpace(domain.Version)
+	vc := strings.TrimSpace(domain.VerifyingContract)
+	pt := strings.TrimSpace(primaryType)
+
+	switch {
+	case name == "HyperliquidSignTransaction" && version == "1":
+		if cid != 42161 && cid != 421614 {
+			return fmt.Errorf("%w: HyperliquidSignTransaction chainId %d is not allowlisted", ErrPolicyDenied, cid)
+		}
+		if !strings.EqualFold(vc, "0x0000000000000000000000000000000000000000") {
+			return fmt.Errorf("%w: HyperliquidSignTransaction verifyingContract %q is not allowlisted", ErrPolicyDenied, vc)
+		}
+		switch pt {
+		case "HyperliquidTransaction:ApproveBuilderFee",
+			"HyperliquidTransaction:UsdClassTransfer",
+			"HyperliquidTransaction:ApproveAgent",
+			"HyperliquidTransaction:Withdraw":
+			return nil
+		default:
+			return fmt.Errorf("%w: HyperliquidSignTransaction primaryType %q is not allowlisted", ErrPolicyDenied, pt)
+		}
+
+	case name == "ClobAuthDomain" && version == "1":
+		if cid != 137 && cid != 80002 {
+			return fmt.Errorf("%w: ClobAuthDomain chainId %d is not allowlisted", ErrPolicyDenied, cid)
+		}
+		if vc != "" {
+			return fmt.Errorf("%w: ClobAuthDomain must not carry a verifyingContract", ErrPolicyDenied)
+		}
+		if pt != "ClobAuth" {
+			return fmt.Errorf("%w: ClobAuthDomain primaryType %q is not allowlisted", ErrPolicyDenied, pt)
+		}
+		return nil
+
+	case name == "Polymarket CTF Exchange" && version == "1":
+		if pt != "Order" {
+			return fmt.Errorf("%w: Polymarket CTF Exchange primaryType %q is not allowlisted", ErrPolicyDenied, pt)
+		}
+		validContract := false
+		switch cid {
+		case 137:
+			validContract = strings.EqualFold(vc, polymarketPolygonCTFExchange) || strings.EqualFold(vc, polymarketPolygonNegRiskExch)
+		case 80002:
+			validContract = strings.EqualFold(vc, polymarketAmoyCTFExchange) || strings.EqualFold(vc, polymarketAmoyNegRiskExch)
+		}
+		if !validContract {
+			return fmt.Errorf("%w: Polymarket CTF Exchange (chainId=%d, contract=%q) is not allowlisted", ErrPolicyDenied, cid, vc)
+		}
+		return nil
+
+	default:
+		return fmt.Errorf("%w: EIP-712 domain (%q v%q chainId=%d) is not allowlisted", ErrPolicyDenied, name, version, cid)
+	}
 }
 
 // EVMSignedTypedData returns a canonical ECDSA signature over the EIP-712 digest.
@@ -272,24 +443,74 @@ func NormalizeEVMPolicy(role string, pol EVMPolicy) (EVMPolicy, error) {
 		out.ApprovalMode = ApprovalManualReview
 		out.AllowAgents = false
 	}
-	if _, err := parseBigUintOrZero(out.MaxPerTxWei); err != nil {
+	maxPerTxVal, err := parseBigUintOrZero(out.MaxPerTxWei)
+	if err != nil {
 		return EVMPolicy{}, fmt.Errorf("invalid maxPerTxWei: %w", err)
 	}
-	if _, err := parseBigUintOrZero(out.MaxDailyWei); err != nil {
+	maxDailyVal, err := parseBigUintOrZero(out.MaxDailyWei)
+	if err != nil {
 		return EVMPolicy{}, fmt.Errorf("invalid maxDailyWei: %w", err)
 	}
-	if _, err := parseBigUintOrZero(out.MinReserveWei); err != nil {
+	if maxDailyVal.Sign() > 0 && maxPerTxVal.Cmp(maxDailyVal) > 0 {
+		return EVMPolicy{}, errors.New("maxPerTxWei cannot exceed maxDailyWei")
+	}
+	minResVal, err := parseBigUintOrZero(out.MinReserveWei)
+	if err != nil {
 		return EVMPolicy{}, fmt.Errorf("invalid minReserveWei: %w", err)
 	}
-	if out.SweepTriggerWei != "" {
-		if _, err := parseBigUintOrZero(out.SweepTriggerWei); err != nil {
+	out.MaxPerTxWei = maxPerTxVal.String()
+	out.MaxDailyWei = maxDailyVal.String()
+	out.MinReserveWei = minResVal.String()
+	if strings.TrimSpace(out.SweepTriggerWei) != "" {
+		st, err := parseBigUintOrZero(out.SweepTriggerWei)
+		if err != nil {
 			return EVMPolicy{}, fmt.Errorf("invalid sweepTriggerWei: %w", err)
 		}
+		out.SweepTriggerWei = st.String()
 	}
-	if out.SweepKeepReserve != "" {
-		if _, err := parseBigUintOrZero(out.SweepKeepReserve); err != nil {
+	if strings.TrimSpace(out.SweepKeepReserve) != "" {
+		sk, err := parseBigUintOrZero(out.SweepKeepReserve)
+		if err != nil {
 			return EVMPolicy{}, fmt.Errorf("invalid sweepKeepReserveWei: %w", err)
 		}
+		out.SweepKeepReserve = sk.String()
+	}
+	if len(out.TokenCaps) > 0 {
+		cleanCaps := make([]EVMAssetCap, 0, len(out.TokenCaps))
+		seenCap := make(map[string]bool, len(out.TokenCaps))
+		for _, tc := range out.TokenCaps {
+			canonContract, cErr := venuecrypto.ValidateEthereumAddress(tc.Contract)
+			if cErr != nil {
+				return EVMPolicy{}, fmt.Errorf("invalid tokenCap contract %q: %w", tc.Contract, cErr)
+			}
+			cKey := strings.ToLower(canonContract)
+			if seenCap[cKey] {
+				return EVMPolicy{}, fmt.Errorf("duplicate tokenCap contract %s", canonContract)
+			}
+			seenCap[cKey] = true
+			if tc.Decimals < 0 || tc.Decimals > 18 {
+				return EVMPolicy{}, fmt.Errorf("invalid tokenCap decimals %d for %s", tc.Decimals, canonContract)
+			}
+			ptx, pErr := parseBigUintOrZero(tc.MaxPerTxRaw)
+			if pErr != nil {
+				return EVMPolicy{}, fmt.Errorf("invalid tokenCap maxPerTxRaw for %s: %w", canonContract, pErr)
+			}
+			pd, dErr := parseBigUintOrZero(tc.MaxDailyRaw)
+			if dErr != nil {
+				return EVMPolicy{}, fmt.Errorf("invalid tokenCap maxDailyRaw for %s: %w", canonContract, dErr)
+			}
+			if pd.Sign() > 0 && ptx.Cmp(pd) > 0 {
+				return EVMPolicy{}, fmt.Errorf("tokenCap maxPerTxRaw exceeds maxDailyRaw for %s", canonContract)
+			}
+			cleanCaps = append(cleanCaps, EVMAssetCap{
+				Contract:    canonContract,
+				Symbol:      strings.TrimSpace(tc.Symbol),
+				Decimals:    tc.Decimals,
+				MaxPerTxRaw: ptx.String(),
+				MaxDailyRaw: pd.String(),
+			})
+		}
+		out.TokenCaps = cleanCaps
 	}
 	cleanedRecips := make([]string, 0, len(out.AllowedRecipients))
 	seen := make(map[string]bool)
@@ -350,18 +571,33 @@ func IsEVMPolicyTighterOrEqual(prev, next EVMPolicy) bool {
 	if prev.Frozen && !next.Frozen {
 		return false
 	}
-	prevTx, _ := parseBigUintOrZero(prev.MaxPerTxWei)
-	nextTx, _ := parseBigUintOrZero(next.MaxPerTxWei)
+	if prev.Archived && !next.Archived {
+		return false
+	}
+	prevTx, err1 := parseBigUintOrZero(prev.MaxPerTxWei)
+	nextTx, err2 := parseBigUintOrZero(next.MaxPerTxWei)
+	if err1 != nil || err2 != nil {
+		return false
+	}
 	if (prevTx.Sign() > 0 && nextTx.Sign() == 0) || nextTx.Cmp(prevTx) > 0 {
 		return false
 	}
-	prevDaily, _ := parseBigUintOrZero(prev.MaxDailyWei)
-	nextDaily, _ := parseBigUintOrZero(next.MaxDailyWei)
+	prevDaily, err1 := parseBigUintOrZero(prev.MaxDailyWei)
+	nextDaily, err2 := parseBigUintOrZero(next.MaxDailyWei)
+	if err1 != nil || err2 != nil {
+		return false
+	}
 	if (prevDaily.Sign() > 0 && nextDaily.Sign() == 0) || nextDaily.Cmp(prevDaily) > 0 {
 		return false
 	}
-	prevRes, _ := parseBigUintOrZero(prev.MinReserveWei)
-	nextRes, _ := parseBigUintOrZero(next.MinReserveWei)
+	if nextDaily.Sign() > 0 && nextTx.Cmp(nextDaily) > 0 {
+		return false
+	}
+	prevRes, err1 := parseBigUintOrZero(prev.MinReserveWei)
+	nextRes, err2 := parseBigUintOrZero(next.MinReserveWei)
+	if err1 != nil || err2 != nil {
+		return false
+	}
 	if nextRes.Cmp(prevRes) < 0 {
 		return false
 	}
@@ -379,8 +615,51 @@ func IsEVMPolicyTighterOrEqual(prev, next EVMPolicy) bool {
 			}
 		}
 	}
+	if len(prev.TokenCaps) > 0 {
+		if len(next.TokenCaps) == 0 {
+			return false
+		}
+		prevCaps := make(map[string]EVMAssetCap, len(prev.TokenCaps))
+		for _, tc := range prev.TokenCaps {
+			prevCaps[strings.ToLower(strings.TrimSpace(tc.Contract))] = tc
+		}
+		for _, tc := range next.TokenCaps {
+			ptc, ok := prevCaps[strings.ToLower(strings.TrimSpace(tc.Contract))]
+			if !ok {
+				return false
+			}
+			if tc.Decimals != ptc.Decimals {
+				return false
+			}
+			nPtx, e1 := parseBigUintOrZero(tc.MaxPerTxRaw)
+			pPtx, e2 := parseBigUintOrZero(ptc.MaxPerTxRaw)
+			nDaily, e3 := parseBigUintOrZero(tc.MaxDailyRaw)
+			pDaily, e4 := parseBigUintOrZero(ptc.MaxDailyRaw)
+			if e1 != nil || e2 != nil || e3 != nil || e4 != nil {
+				return false
+			}
+			if nPtx.Cmp(pPtx) > 0 || nDaily.Cmp(pDaily) > 0 {
+				return false
+			}
+		}
+	}
 	if !strings.EqualFold(prev.SweepDestination, next.SweepDestination) && next.SweepDestination != "" {
 		return false
+	}
+	if strings.TrimSpace(next.SweepDestination) != "" {
+		prevTrig, e1 := parseBigUintOrZero(prev.SweepTriggerWei)
+		nextTrig, e2 := parseBigUintOrZero(next.SweepTriggerWei)
+		prevKeep, e3 := parseBigUintOrZero(prev.SweepKeepReserve)
+		nextKeep, e4 := parseBigUintOrZero(next.SweepKeepReserve)
+		if e1 != nil || e2 != nil || e3 != nil || e4 != nil {
+			return false
+		}
+		if prevTrig.Sign() > 0 && nextTrig.Cmp(prevTrig) < 0 {
+			return false
+		}
+		if prevKeep.Sign() > 0 && nextKeep.Cmp(prevKeep) < 0 {
+			return false
+		}
 	}
 	return true
 }
@@ -710,10 +989,180 @@ FROM evm_wallets WHERE id = ? OR handle = ?`, cleanID, clean).Scan(
 	}
 	day := s.dayUTC()
 	w.DayUTC = day
-	w.DailySpentWei = "0"
-	_ = s.db.QueryRowContext(ctx, `SELECT spent_wei, tx_count FROM evm_daily_usage WHERE wallet_id = ? AND chain_id = ? AND day_utc = ?`,
-		w.ID, w.RPC.ChainID, day).Scan(&w.DailySpentWei, &w.DailyTxCount)
+	spentSum, txCountSum := s.getEVMDailyUsageLocked(ctx, w.ID, w.RPC.ChainID, day)
+	w.DailySpentWei = spentSum.String()
+	w.DailyTxCount = txCountSum
 	return w, nil
+}
+
+func (s *Service) getEVMDailyUsageLocked(ctx context.Context, walletID string, chainID uint64, day string) (*big.Int, int) {
+	total := big.NewInt(0)
+	totalCount := 0
+	if s.db == nil {
+		return total, 0
+	}
+	if isEVMTestnetChainID(chainID) {
+		var spentStr string
+		var cnt int
+		if s.db.QueryRowContext(ctx, `SELECT spent_wei, tx_count FROM evm_daily_usage WHERE wallet_id = ? AND chain_id = ? AND day_utc = ?`,
+			walletID, chainID, day).Scan(&spentStr, &cnt) == nil {
+			if v, err := parseBigUintOrZero(spentStr); err == nil {
+				total.Add(total, v)
+			}
+			totalCount = cnt
+		}
+		return total, totalCount
+	}
+	// Aggregate daily native spend across ALL Mainnet EVM chains jointly so multi-chain sends
+	// cannot multiply the wallet's daily spend cap.
+	rows, err := s.db.QueryContext(ctx, `SELECT chain_id, spent_wei, tx_count FROM evm_daily_usage WHERE wallet_id = ? AND day_utc = ?`, walletID, day)
+	if err != nil {
+		return total, 0
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid uint64
+		var spentStr string
+		var cnt int
+		if rows.Scan(&cid, &spentStr, &cnt) == nil && !isEVMTestnetChainID(cid) {
+			if v, pErr := parseBigUintOrZero(spentStr); pErr == nil {
+				total.Add(total, v)
+			}
+			totalCount += cnt
+		}
+	}
+	return total, totalCount
+}
+
+func (s *Service) getEVMTokenDailyUsageLocked(ctx context.Context, walletID string, chainID uint64, tokenContract, day string) (*big.Int, int) {
+	total := big.NewInt(0)
+	totalCount := 0
+	if s.db == nil {
+		return total, 0
+	}
+	cLower := strings.ToLower(strings.TrimSpace(tokenContract))
+	if isEVMTestnetChainID(chainID) {
+		var spentStr string
+		var cnt int
+		if s.db.QueryRowContext(ctx, `SELECT spent_raw, tx_count FROM evm_token_daily_usage WHERE wallet_id = ? AND chain_id = ? AND token_contract = ? AND day_utc = ?`,
+			walletID, chainID, cLower, day).Scan(&spentStr, &cnt) == nil {
+			if v, err := parseBigUintOrZero(spentStr); err == nil {
+				total.Add(total, v)
+			}
+			totalCount = cnt
+		}
+		return total, totalCount
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT chain_id, spent_raw, tx_count FROM evm_token_daily_usage WHERE wallet_id = ? AND token_contract = ? AND day_utc = ?`,
+		walletID, cLower, day)
+	if err != nil {
+		return total, 0
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid uint64
+		var spentStr string
+		var cnt int
+		if rows.Scan(&cid, &spentStr, &cnt) == nil && !isEVMTestnetChainID(cid) {
+			if v, pErr := parseBigUintOrZero(spentStr); pErr == nil {
+				total.Add(total, v)
+			}
+			totalCount += cnt
+		}
+	}
+	return total, totalCount
+}
+
+func (s *Service) adjustEVMDailyUsageLocked(ctx context.Context, walletID string, chainID uint64, day string, deltaWei *big.Int, deltaTx int) error {
+	if s.db == nil {
+		return errors.New("custody store closed")
+	}
+	var curStr string
+	var curCnt int
+	_ = s.db.QueryRowContext(ctx, `SELECT spent_wei, tx_count FROM evm_daily_usage WHERE wallet_id = ? AND chain_id = ? AND day_utc = ?`,
+		walletID, chainID, day).Scan(&curStr, &curCnt)
+	curWei, _ := parseBigUintOrZero(curStr)
+	nextWei := new(big.Int).Add(curWei, deltaWei)
+	if nextWei.Sign() < 0 {
+		nextWei = big.NewInt(0)
+	}
+	nextCnt := curCnt + deltaTx
+	if nextCnt < 0 {
+		nextCnt = 0
+	}
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO evm_daily_usage (wallet_id, chain_id, day_utc, spent_wei, tx_count)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT(wallet_id, chain_id, day_utc) DO UPDATE SET
+	spent_wei = excluded.spent_wei,
+	tx_count = excluded.tx_count`,
+		walletID, chainID, day, nextWei.String(), nextCnt,
+	)
+	return err
+}
+
+func (s *Service) adjustEVMTokenDailyUsageLocked(ctx context.Context, walletID string, chainID uint64, tokenContract, day string, deltaRaw *big.Int, deltaTx int) error {
+	if s.db == nil {
+		return errors.New("custody store closed")
+	}
+	cLower := strings.ToLower(strings.TrimSpace(tokenContract))
+	var curStr string
+	var curCnt int
+	_ = s.db.QueryRowContext(ctx, `SELECT spent_raw, tx_count FROM evm_token_daily_usage WHERE wallet_id = ? AND chain_id = ? AND token_contract = ? AND day_utc = ?`,
+		walletID, chainID, cLower, day).Scan(&curStr, &curCnt)
+	curRaw, _ := parseBigUintOrZero(curStr)
+	nextRaw := new(big.Int).Add(curRaw, deltaRaw)
+	if nextRaw.Sign() < 0 {
+		nextRaw = big.NewInt(0)
+	}
+	nextCnt := curCnt + deltaTx
+	if nextCnt < 0 {
+		nextCnt = 0
+	}
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO evm_token_daily_usage (wallet_id, chain_id, token_contract, day_utc, spent_raw, tx_count)
+VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT(wallet_id, chain_id, token_contract, day_utc) DO UPDATE SET
+	spent_raw = excluded.spent_raw,
+	tx_count = excluded.tx_count`,
+		walletID, chainID, cLower, day, nextRaw.String(), nextCnt,
+	)
+	return err
+}
+
+func defaultEVMERC20CapUnits(weiCap *big.Int, decimals int) *big.Int {
+	if weiCap == nil || weiCap.Sign() <= 0 {
+		return big.NewInt(0)
+	}
+	// Derive a conservative token cap from native ETH cap at $5,000/ETH ceiling scaled to token decimals:
+	// e.g. 0.1 ETH -> 500 tokens, 1.0 ETH -> 5,000 tokens.
+	scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(decimals)), nil)
+	weiPerEth := new(big.Int).Exp(big.NewInt(10), big.NewInt(18), nil)
+	num := new(big.Int).Mul(weiCap, big.NewInt(5_000))
+	num.Mul(num, scale)
+	out := new(big.Int).Quo(num, weiPerEth)
+	if out.Sign() == 0 && weiCap.Sign() > 0 {
+		return big.NewInt(1)
+	}
+	return out
+}
+
+func isDeterministicEVMPreBroadcastError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "timeout") || strings.Contains(msg, "eof") || strings.Contains(msg, "connection reset") || strings.Contains(msg, "http 5") || strings.Contains(msg, "http 429") || strings.Contains(msg, "already known") {
+		return false
+	}
+	return strings.Contains(msg, "evm rpc error") ||
+		strings.Contains(msg, "insufficient funds") ||
+		strings.Contains(msg, "nonce too low") ||
+		strings.Contains(msg, "intrinsic gas too low") ||
+		strings.Contains(msg, "execution reverted")
 }
 
 // GetDefaultEVMRPC returns the sanitized Default EVM RPC status.
@@ -961,8 +1410,9 @@ FROM evm_wallets ORDER BY created_at ASC`)
 		return nil, err
 	}
 	for i := range out {
-		_ = s.db.QueryRowContext(ctx, `SELECT spent_wei, tx_count FROM evm_daily_usage WHERE wallet_id = ? AND chain_id = ? AND day_utc = ?`,
-			out[i].ID, out[i].RPC.ChainID, day).Scan(&out[i].DailySpentWei, &out[i].DailyTxCount)
+		spentSum, cntSum := s.getEVMDailyUsageLocked(ctx, out[i].ID, out[i].RPC.ChainID, day)
+		out[i].DailySpentWei = spentSum.String()
+		out[i].DailyTxCount = cntSum
 	}
 	return out, nil
 }
@@ -1188,6 +1638,7 @@ func (s *Service) DeleteEVMWallet(ctx context.Context, walletID string) (bool, e
 		return false, err
 	}
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM evm_daily_usage WHERE wallet_id = ?`, cur.ID)
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM evm_token_daily_usage WHERE wallet_id = ?`, cur.ID)
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM evm_ledger WHERE wallet_id = ?`, cur.ID)
 	affected, _ := res.RowsAffected()
 	if affected > 0 {
@@ -1454,11 +1905,9 @@ func (s *Service) SendEVMTransfer(ctx context.Context, walletID string, req EVMS
 		return EVMLedgerEntry{}, err
 	}
 
-	lockChain := req.ChainID
-	if lockChain == 0 {
-		lockChain = w.RPC.ChainID
-	}
-	unlockSend := s.lockEVMSend(w.ID, lockChain)
+	// Serialize per wallet across ALL chains so concurrent sends on different L1/L2 chains
+	// cannot race the shared Mainnet cross-chain daily spending limit.
+	unlockSend := s.lockEVMSend(w.ID, 0)
 	defer unlockSend()
 
 	client := s.evmHTTPClient()
@@ -1536,10 +1985,14 @@ func (s *Service) SendEVMTransfer(ctx context.Context, walletID string, req EVMS
 		}
 	}
 
+	maxFeeCeiling := big.NewInt(MaxEVMFeePerGasWei)
 	if strings.TrimSpace(req.MaxPriorityWei) != "" {
 		maxPrioFee, err = parseBigUintOrZero(req.MaxPriorityWei)
 		if err != nil {
 			return EVMLedgerEntry{}, err
+		}
+		if maxPrioFee.Cmp(maxFeeCeiling) > 0 {
+			return EVMLedgerEntry{}, fmt.Errorf("%w: maxPriorityWei exceeds safety ceiling (5000 gwei)", ErrPolicyDenied)
 		}
 	} else {
 		var prioHex string
@@ -1551,12 +2004,18 @@ func (s *Service) SendEVMTransfer(ctx context.Context, walletID string, req EVMS
 		if maxPrioFee == nil {
 			maxPrioFee = big.NewInt(1_500_000_000) // 1.5 gwei fallback
 		}
+		if maxPrioFee.Cmp(maxFeeCeiling) > 0 {
+			return EVMLedgerEntry{}, fmt.Errorf("%w: RPC maxPriorityFeePerGas exceeds safety ceiling (5000 gwei)", ErrPolicyDenied)
+		}
 	}
 
 	if strings.TrimSpace(req.MaxFeePerGasWei) != "" {
 		maxFeeGas, err = parseBigUintOrZero(req.MaxFeePerGasWei)
 		if err != nil {
 			return EVMLedgerEntry{}, err
+		}
+		if maxFeeGas.Cmp(maxFeeCeiling) > 0 {
+			return EVMLedgerEntry{}, fmt.Errorf("%w: maxFeePerGasWei exceeds safety ceiling (5000 gwei)", ErrPolicyDenied)
 		}
 	} else {
 		var block struct {
@@ -1578,12 +2037,20 @@ func (s *Service) SendEVMTransfer(ctx context.Context, walletID string, req EVMS
 		if maxFeeGas == nil {
 			maxFeeGas = new(big.Int).Mul(maxPrioFee, big.NewInt(2))
 		}
+		if maxFeeGas.Cmp(maxFeeCeiling) > 0 {
+			return EVMLedgerEntry{}, fmt.Errorf("%w: RPC maxFeePerGas exceeds safety ceiling (5000 gwei)", ErrPolicyDenied)
+		}
 	}
 	if maxFeeGas.Cmp(maxPrioFee) < 0 {
 		maxFeeGas = new(big.Int).Set(maxPrioFee)
 	}
 
 	gasLimit := req.GasLimit
+	if gasLimit > 0 {
+		if gasLimit < MinEVMGasLimit || gasLimit > MaxEVMGasLimit {
+			return EVMLedgerEntry{}, fmt.Errorf("%w: gasLimit %d out of allowed bounds (%d..%d)", ErrPolicyDenied, gasLimit, MinEVMGasLimit, MaxEVMGasLimit)
+		}
+	}
 	if gasLimit == 0 {
 		valHex := "0x0"
 		if !isERC20 && amountUnits.Sign() > 0 {
@@ -1696,28 +2163,67 @@ func (s *Service) SendEVMTransfer(ctx context.Context, walletID string, req EVMS
 	}
 
 	day := s.dayUTC()
-	var prevSpentStr string
-	var prevCount int
-	_ = s.db.QueryRowContext(ctx, `SELECT spent_wei, tx_count FROM evm_daily_usage WHERE wallet_id = ? AND chain_id = ? AND day_utc = ?`,
-		w.ID, chainID, day).Scan(&prevSpentStr, &prevCount)
-	prevSpent, _ := parseBigUintOrZero(prevSpentStr)
+	prevSpent, _ := s.getEVMDailyUsageLocked(ctx, w.ID, chainID, day)
 
 	maxPerTxWei, _ = parseBigUintOrZero(w.Policy.MaxPerTxWei)
 	maxDailyWei, _ = parseBigUintOrZero(w.Policy.MaxDailyWei)
-	if maxPerTxWei.Sign() <= 0 || maxDailyWei.Sign() <= 0 {
+	if !req.DryRun && (maxPerTxWei.Sign() <= 0 || maxDailyWei.Sign() <= 0) {
 		s.mu.Unlock()
 		return EVMLedgerEntry{}, fmt.Errorf("%w: EVM transfer limit is 0 (raise per-tx and daily limits to send)", ErrPolicyDenied)
 	}
-	if !isERC20 {
-		if txValueWei.Cmp(maxPerTxWei) > 0 {
-			s.mu.Unlock()
-			return EVMLedgerEntry{}, fmt.Errorf("%w: amount %s ETH exceeds maxPerTx (%s ETH)", ErrPolicyDenied,
-				FormatBaseUnitsToDecimal(txValueWei, 18), FormatBaseUnitsToDecimal(maxPerTxWei, 18))
-		}
-		newDaily := new(big.Int).Add(prevSpent, txValueWei)
+
+	// Include worst-case gas cost (gasLimit * maxFeePerGas) in native per-tx & cross-chain daily caps.
+	totalNativeSpend := new(big.Int).Add(txValueWei, maxGasCost)
+	if maxPerTxWei.Sign() > 0 && totalNativeSpend.Cmp(maxPerTxWei) > 0 {
+		s.mu.Unlock()
+		return EVMLedgerEntry{}, fmt.Errorf("%w: transfer+gas (%s ETH) exceeds maxPerTx (%s ETH)", ErrPolicyDenied,
+			FormatBaseUnitsToDecimal(totalNativeSpend, 18), FormatBaseUnitsToDecimal(maxPerTxWei, 18))
+	}
+	if maxDailyWei.Sign() > 0 {
+		newDaily := new(big.Int).Add(prevSpent, totalNativeSpend)
 		if newDaily.Cmp(maxDailyWei) > 0 {
 			s.mu.Unlock()
-			return EVMLedgerEntry{}, fmt.Errorf("%w: daily limit (%s ETH) exceeded", ErrPolicyDenied, FormatBaseUnitsToDecimal(maxDailyWei, 18))
+			return EVMLedgerEntry{}, fmt.Errorf("%w: daily limit (%s ETH) exceeded including gas across mainnet chains", ErrPolicyDenied, FormatBaseUnitsToDecimal(maxDailyWei, 18))
+		}
+	}
+
+	if isERC20 {
+		var matchedCap *EVMAssetCap
+		for i := range w.Policy.TokenCaps {
+			if strings.EqualFold(strings.TrimSpace(w.Policy.TokenCaps[i].Contract), tokenContract) {
+				c := w.Policy.TokenCaps[i]
+				matchedCap = &c
+				break
+			}
+		}
+		var maxTokPerTx, maxTokDaily *big.Int
+		if matchedCap != nil {
+			maxTokPerTx, _ = parseBigUintOrZero(matchedCap.MaxPerTxRaw)
+			maxTokDaily, _ = parseBigUintOrZero(matchedCap.MaxDailyRaw)
+			if maxTokPerTx.Sign() <= 0 || maxTokDaily.Sign() <= 0 {
+				s.mu.Unlock()
+				return EVMLedgerEntry{}, fmt.Errorf("%w: ERC-20 token %s has 0 spend cap", ErrPolicyDenied, tokenContract)
+			}
+		} else if len(w.Policy.TokenCaps) > 0 {
+			s.mu.Unlock()
+			return EVMLedgerEntry{}, fmt.Errorf("%w: ERC-20 token %s is not allowlisted in wallet tokenCaps", ErrPolicyDenied, tokenContract)
+		} else if w.Role == EVMRoleVault {
+			s.mu.Unlock()
+			return EVMLedgerEntry{}, fmt.Errorf("%w: vault EVM wallets require explicit tokenCaps for ERC-20 transfers", ErrPolicyDenied)
+		} else {
+			maxTokPerTx = defaultEVMERC20CapUnits(maxPerTxWei, decimals)
+			maxTokDaily = defaultEVMERC20CapUnits(maxDailyWei, decimals)
+		}
+		if maxTokPerTx.Sign() > 0 && amountUnits.Cmp(maxTokPerTx) > 0 {
+			s.mu.Unlock()
+			return EVMLedgerEntry{}, fmt.Errorf("%w: ERC-20 amount %s exceeds per-tx cap (%s)", ErrPolicyDenied,
+				FormatBaseUnitsToDecimal(amountUnits, decimals), FormatBaseUnitsToDecimal(maxTokPerTx, decimals))
+		}
+		prevTokSpent, _ := s.getEVMTokenDailyUsageLocked(ctx, w.ID, chainID, tokenContract, day)
+		if maxTokDaily.Sign() > 0 && new(big.Int).Add(prevTokSpent, amountUnits).Cmp(maxTokDaily) > 0 {
+			s.mu.Unlock()
+			return EVMLedgerEntry{}, fmt.Errorf("%w: ERC-20 daily cap (%s) exceeded", ErrPolicyDenied,
+				FormatBaseUnitsToDecimal(maxTokDaily, decimals))
 		}
 	}
 
@@ -1756,10 +2262,24 @@ func (s *Service) SendEVMTransfer(ctx context.Context, walletID string, req EVMS
 		Data:                 calldata,
 	})
 	clear(privKey)
-	s.mu.Unlock()
 	if signErr != nil {
+		s.mu.Unlock()
 		return EVMLedgerEntry{}, signErr
 	}
+	// Reserve native+gas (and ERC-20 token) daily spend atomically BEFORE broadcast so
+	// timeouts or crashes can never leak uncharged spend across chains.
+	if rErr := s.adjustEVMDailyUsageLocked(ctx, w.ID, chainID, day, totalNativeSpend, 1); rErr != nil {
+		s.mu.Unlock()
+		return EVMLedgerEntry{}, rErr
+	}
+	if isERC20 {
+		if rErr := s.adjustEVMTokenDailyUsageLocked(ctx, w.ID, chainID, tokenContract, day, amountUnits, 1); rErr != nil {
+			_ = s.adjustEVMDailyUsageLocked(ctx, w.ID, chainID, day, new(big.Int).Neg(totalNativeSpend), -1)
+			s.mu.Unlock()
+			return EVMLedgerEntry{}, rErr
+		}
+	}
+	s.mu.Unlock()
 
 	var rpcHash string
 	rawHex := "0x" + hex.EncodeToString(rawTx)
@@ -1819,25 +2339,13 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			entry.ID, entry.WalletID, entry.ChainID, entry.TxHash, entry.ToAddress, entry.AssetSymbol,
 			entry.AmountRaw, entry.Kind, entry.State, entry.ErrorMsg, entry.CreatedAt,
 		)
-		if bErr == nil {
-			// Re-read current daily spend inside the lock so sequential/serialized sends accumulate atomically.
-			var latestSpentStr string
-			var latestCount int
-			_ = s.db.QueryRowContext(ctx, `SELECT spent_wei, tx_count FROM evm_daily_usage WHERE wallet_id = ? AND chain_id = ? AND day_utc = ?`,
-				w.ID, chainID, day).Scan(&latestSpentStr, &latestCount)
-			latestSpent, _ := parseBigUintOrZero(latestSpentStr)
-			updatedSpent := latestSpent
-			if !isERC20 {
-				updatedSpent = new(big.Int).Add(latestSpent, txValueWei)
+		// Roll back pre-broadcast reservation ONLY on deterministic pre-broadcast RPC rejection
+		// (never on ambiguous transport timeouts/5xx where tx may have entered the mempool).
+		if bErr != nil && isDeterministicEVMPreBroadcastError(bErr) {
+			_ = s.adjustEVMDailyUsageLocked(ctx, w.ID, chainID, day, new(big.Int).Neg(totalNativeSpend), -1)
+			if isERC20 {
+				_ = s.adjustEVMTokenDailyUsageLocked(ctx, w.ID, chainID, tokenContract, day, new(big.Int).Neg(amountUnits), -1)
 			}
-			_, _ = s.db.ExecContext(ctx, `
-INSERT INTO evm_daily_usage (wallet_id, chain_id, day_utc, spent_wei, tx_count)
-VALUES (?, ?, ?, ?, ?)
-ON CONFLICT(wallet_id, chain_id, day_utc) DO UPDATE SET
-	spent_wei = excluded.spent_wei,
-	tx_count = excluded.tx_count`,
-				w.ID, chainID, day, updatedSpent.String(), latestCount+1,
-			)
 		}
 		_ = s.appendAuditLocked(ctx, w.ID, "evm_tx_"+state, firstStr(actor, "owner"),
 			fmt.Sprintf("%s %s %s to %s hash=%s", state, FormatBaseUnitsToDecimal(amountUnits, decimals), sym, destAddr, txHash), "")
@@ -1848,11 +2356,14 @@ ON CONFLICT(wallet_id, chain_id, day_utc) DO UPDATE SET
 	return entry, nil
 }
 
-// SignEVMTypedData signs an EIP-712 digest using an EVM native wallet under policy guardrails.
+// SignEVMTypedData signs an allowlisted EIP-712 digest using an EVM native wallet under policy guardrails.
 func (s *Service) SignEVMTypedData(ctx context.Context, walletID string, req EVMSignTypedDataRequest, actor string) (EVMSignedTypedData, error) {
 	shBytes, err := hex.DecodeString(strings.TrimPrefix(strings.TrimSpace(req.StructHashHex), "0x"))
 	if err != nil || len(shBytes) != 32 {
 		return EVMSignedTypedData{}, errors.New("structHashHex must be a 32-byte hex digest")
+	}
+	if err := ValidateAllowedEVMTypedData(req.Domain, req.PrimaryType); err != nil {
+		return EVMSignedTypedData{}, err
 	}
 	var structHash [32]byte
 	copy(structHash[:], shBytes)

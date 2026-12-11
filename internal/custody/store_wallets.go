@@ -208,6 +208,10 @@ func (s *Service) GetWallet(ctx context.Context, idOrHandle string) (WalletPubli
 func (s *Service) GetReview(ctx context.Context, walletID, reviewID string) (WalletReview, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.getReviewLocked(ctx, walletID, reviewID)
+}
+
+func (s *Service) getReviewLocked(ctx context.Context, walletID, reviewID string) (WalletReview, error) {
 	if s.closed || s.db == nil {
 		return WalletReview{}, errors.New("custody store closed")
 	}

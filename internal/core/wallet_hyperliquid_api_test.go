@@ -217,6 +217,8 @@ func TestP4HyperliquidBridgeRejectsLiFiAndBindsAmountProvider(t *testing.T) {
 	pol := devTrader.Policy
 	pol.Programs = []string{custody.SolanaSystemProgram, custody.SolanaComputeBudget, custody.SolanaTokenProgram, custody.SolanaATAProgram}
 	pol.Operations = []string{"solana.nativeTransfer", "solana.splTransferChecked"}
+	pol.AllowAnySwapToken = true
+	pol.AllowBridgeDeposits = true
 	pol.MaxDailyUSD = 10_000
 	pol.SOLCap.MaxPerTxRaw = 5_000_000_000
 	pol.SOLCap.MaxDailyRaw = 10_000_000_000

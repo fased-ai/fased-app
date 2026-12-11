@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
@@ -19,18 +20,36 @@ func buildTestRecurringV1Tx(t *testing.T, ownerPK [32]byte) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	usdcKey, err := onchain.Key(onchain.USDC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	solKey, err := onchain.Key(onchain.SOL)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var bh [32]byte
 	bh[0] = 0x22
 	bh[31] = 0x88
 
-	msg := make([]byte, 0, 160)
-	msg = append(msg, 1, 0, 1) // 1 required signer: owner, 1 readonly unsigned: JupiterRecurringV1
-	msg = append(msg, 2)       // 2 accounts
+	ixData := make([]byte, 40)
+	copy(ixData[:8], onchain.DiscJupiterRecurringOpenDCAV2[:])
+	binary.LittleEndian.PutUint64(ixData[8:16], 1)
+	binary.LittleEndian.PutUint64(ixData[16:24], 50_000_000) // 50 USDC total
+	binary.LittleEndian.PutUint64(ixData[24:32], 10_000_000) // 10 USDC/cycle
+	binary.LittleEndian.PutUint64(ixData[32:40], 3600)       // 1h interval
+
+	msg := make([]byte, 0, 220)
+	msg = append(msg, 1, 0, 3) // 1 required signer: owner, 3 readonly unsigned: [USDC, SOL, JupiterRecurringV1]
+	msg = append(msg, 4)       // 4 accounts
 	msg = append(msg, ownerPK[:]...)
+	msg = append(msg, usdcKey...)
+	msg = append(msg, solKey...)
 	msg = append(msg, recKey...)
 	msg = append(msg, bh[:]...)
 	msg = append(msg, 1) // 1 instruction
-	msg = append(msg, 1, 1, 0, 4, 0x01, 0x02, 0x03, 0x04)
+	msg = append(msg, 3, 3, 0, 1, 2, byte(len(ixData)))
+	msg = append(msg, ixData...)
 
 	pkt := make([]byte, 0, 1+64+len(msg))
 	pkt = append(pkt, 1)

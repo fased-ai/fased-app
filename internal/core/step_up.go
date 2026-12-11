@@ -239,8 +239,10 @@ func (h *HTTPHandler) requireStepUpCtxBound(w http.ResponseWriter, r *http.Reque
 	presented := strings.TrimSpace(r.Header.Get(stepUpHeaderName))
 	if presented == "" {
 		resp := map[string]string{
-			"error": "Owner confirmation required",
-			"code":  "step_up_required",
+			"error":    "Owner confirmation required",
+			"code":     "step_up_required",
+			"action":   act,
+			"walletId": wid,
 		}
 		if wantDigest != "" {
 			resp["bindingDigest"] = wantDigest
@@ -274,8 +276,10 @@ func (h *HTTPHandler) requireStepUpCtxBound(w http.ResponseWriter, r *http.Reque
 	h.stepUpMu.Unlock()
 	if !valid {
 		resp := map[string]string{
-			"error": "Step-up confirmation expired, already used, or invalid for this action; confirm again",
-			"code":  "step_up_required",
+			"error":    "Step-up confirmation expired, already used, or invalid for this action; confirm again",
+			"code":     "step_up_required",
+			"action":   act,
+			"walletId": wid,
 		}
 		if wantDigest != "" {
 			resp["bindingDigest"] = wantDigest
@@ -288,6 +292,18 @@ func (h *HTTPHandler) requireStepUpCtxBound(w http.ResponseWriter, r *http.Reque
 		ctx = custody.WithOwnerProof(ctx, entry.signerProof)
 	}
 	return ctx, true
+}
+
+// attachOwnerProofFromCtx copies any verified signer owner proof from authCtx onto baseCtx
+// without losing baseCtx's deadline or cancellation chain.
+func attachOwnerProofFromCtx(baseCtx, authCtx context.Context) context.Context {
+	if authCtx == nil {
+		return baseCtx
+	}
+	if proof := custody.OwnerProofFromContext(authCtx); proof != "" {
+		return custody.WithOwnerProof(baseCtx, proof)
+	}
+	return baseCtx
 }
 
 func (h *HTTPHandler) hasAnyOwnerAuth(ctx context.Context) bool {
@@ -310,7 +326,7 @@ func (h *HTTPHandler) hasAnyOwnerAuth(ctx context.Context) bool {
 
 func isWalletScopedStepUpAction(act string) bool {
 	switch act {
-	case "execute", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "bot", "export-raw-key", "trigger-order", "mining-claim-all", "hyperliquid-sign":
+	case "execute", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "bot", "export-raw-key", "trigger-order", "mining-claim-all", "hyperliquid-sign", "evm-send", "evm-sign", "polymarket-order", "polymarket-approve", "polymarket-redeem":
 		return true
 	default:
 		return false
@@ -319,7 +335,7 @@ func isWalletScopedStepUpAction(act string) bool {
 
 func signerActionRequiresOwnerProof(act string) bool {
 	switch act {
-	case "execute", "execute-batch", "panic-evacuate", "unfreeze-cluster", "wallet-create", "trigger-order", "mining-claim-all", "export-raw-key", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "restore", "passkey-register", "passkey-delete", "vault-unlock", "vault-policy", "hyperliquid-key", "hyperliquid-sign":
+	case "execute", "execute-batch", "panic-evacuate", "unfreeze-cluster", "wallet-create", "trigger-order", "mining-claim-all", "export-raw-key", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "restore", "passkey-register", "passkey-delete", "vault-unlock", "vault-policy", "hyperliquid-key", "hyperliquid-sign", "evm-send", "evm-sign", "default-rpc", "polymarket-approve", "polymarket-redeem", "custody-mainnet-toggle":
 		return true
 	default:
 		return false
@@ -818,10 +834,12 @@ func (h *HTTPHandler) stepUpAPI(w http.ResponseWriter, r *http.Request) {
 						writeAuthCodeError(w, 403, "incorrect signer owner password", "wrong_password")
 						return
 					}
-					if !errors.Is(aErr, custody.ErrOwnerAuthRequired) {
-						writeError(w, 500, "failed to obtain signer owner authorization")
+					if errors.Is(aErr, custody.ErrOwnerAuthRequired) {
+						writeAuthCodeError(w, 403, aErr.Error(), "step_up_required")
 						return
 					}
+					writeError(w, 500, "failed to obtain signer owner authorization")
+					return
 				} else {
 					signerProof = proof
 				}

@@ -374,6 +374,9 @@ func (s *Service) ApprovePolymarketContracts(ctx context.Context, walletID strin
 	if maxFeeGas == nil || maxFeeGas.Cmp(maxPrioFee) < 0 {
 		maxFeeGas = new(big.Int).Mul(maxPrioFee, big.NewInt(2))
 	}
+	if maxFeeGas.Cmp(big.NewInt(MaxEVMFeePerGasWei)) > 0 {
+		return out, fmt.Errorf("%w: RPC maxFeePerGas exceeds safety ceiling (5000 gwei)", ErrPolicyDenied)
+	}
 
 	// Pre-compute calldata and gas limits so we verify total POL balance BEFORE signing/broadcasting any tx.
 	type preparedApproval struct {
@@ -420,9 +423,11 @@ func (s *Service) ApprovePolymarketContracts(ctx context.Context, walletID strin
 		prepared = append(prepared, preparedApproval{spec: spec, toBytes: toBytes, calldata: cd, gasLimit: gasLimit})
 	}
 	neededGasWei := new(big.Int).Mul(maxFeeGas, new(big.Int).SetUint64(totalGas))
-	if balanceWei.Cmp(neededGasWei) < 0 {
-		return out, fmt.Errorf("%w: insufficient POL gas balance (%s POL available, need ~%s POL for %d approval txs)",
-			ErrPolicyDenied, FormatBaseUnitsToDecimal(balanceWei, 18), FormatBaseUnitsToDecimal(neededGasWei, 18), len(prepared))
+	minReserveWei, _ := parseBigUintOrZero(w.Policy.MinReserveWei)
+	requiredPOL := new(big.Int).Add(neededGasWei, minReserveWei)
+	if balanceWei.Cmp(requiredPOL) < 0 {
+		return out, fmt.Errorf("%w: insufficient POL gas balance (%s POL available, need ~%s POL + %s POL reserve for %d approval txs)",
+			ErrPolicyDenied, FormatBaseUnitsToDecimal(balanceWei, 18), FormatBaseUnitsToDecimal(neededGasWei, 18), FormatBaseUnitsToDecimal(minReserveWei, 18), len(prepared))
 	}
 
 	// Re-verify lock & policy atomically, sign all missing txs with sequential nonces, then zero private key immediately.
@@ -443,13 +448,24 @@ func (s *Service) ApprovePolymarketContracts(ctx context.Context, walletID strin
 		s.mu.Unlock()
 		return out, fmt.Errorf("%w: Mainnet EVM signing is disabled (enable Live Mainnet Trading in Settings -> Security or start signer with --allow-mainnet-custody)", ErrPolicyDenied)
 	}
-	if freshW, fErr := s.getEVMWalletLocked(ctx, w.ID); fErr != nil {
+	freshW, fErr := s.getEVMWalletLocked(ctx, w.ID)
+	if fErr != nil {
 		s.mu.Unlock()
 		return out, fErr
-	} else if freshW.Policy.Frozen || freshW.Policy.Archived {
+	}
+	if freshW.Policy.Frozen || freshW.Policy.Archived {
 		s.mu.Unlock()
 		return out, fmt.Errorf("%w: EVM wallet is frozen or archived", ErrPolicyDenied)
 	}
+	day := s.dayUTC()
+	if maxDailyWei, _ := parseBigUintOrZero(freshW.Policy.MaxDailyWei); maxDailyWei.Sign() > 0 {
+		prevSpent, _ := s.getEVMDailyUsageLocked(ctx, w.ID, liveChainID, day)
+		if new(big.Int).Add(prevSpent, neededGasWei).Cmp(maxDailyWei) > 0 {
+			s.mu.Unlock()
+			return out, fmt.Errorf("%w: approval gas (%s POL) exceeds remaining daily cap", ErrPolicyDenied, FormatBaseUnitsToDecimal(neededGasWei, 18))
+		}
+	}
+	_ = s.adjustEVMDailyUsageLocked(ctx, w.ID, liveChainID, day, neededGasWei, len(prepared))
 	var kn, kc []byte
 	if err := s.db.QueryRowContext(ctx, `SELECT key_nonce, key_ciphertext FROM evm_wallets WHERE id = ?`, w.ID).Scan(&kn, &kc); err != nil {
 		s.mu.Unlock()
@@ -848,8 +864,19 @@ func (s *Service) RedeemPolymarketPosition(ctx context.Context, walletID string,
 			maxFeeGas = new(big.Int).Add(new(big.Int).Mul(bf, big.NewInt(2)), maxPrioFee)
 		}
 	}
+	if maxFeeGas == nil {
+		var gpHex string
+		if evmJSONRPCCall(ctx, client, usedEndpt, "eth_gasPrice", []any{}, &gpHex) == nil {
+			if gp, gErr := parseHexBigInt(gpHex); gErr == nil && gp.Sign() > 0 {
+				maxFeeGas = new(big.Int).Add(gp, maxPrioFee)
+			}
+		}
+	}
 	if maxFeeGas == nil || maxFeeGas.Cmp(maxPrioFee) < 0 {
 		maxFeeGas = new(big.Int).Mul(maxPrioFee, big.NewInt(2))
+	}
+	if maxFeeGas.Cmp(big.NewInt(MaxEVMFeePerGasWei)) > 0 {
+		return out, fmt.Errorf("%w: RPC maxFeePerGas exceeds safety ceiling (5000 gwei)", ErrPolicyDenied)
 	}
 
 	gasLimit := uint64(180_000)
@@ -871,9 +898,11 @@ func (s *Service) RedeemPolymarketPosition(ctx context.Context, walletID string,
 		}
 	}
 	neededGasWei := new(big.Int).Mul(maxFeeGas, new(big.Int).SetUint64(gasLimit))
-	if balanceWei.Cmp(neededGasWei) < 0 {
-		return out, fmt.Errorf("%w: insufficient POL gas balance (%s POL available, need ~%s POL to redeem)",
-			ErrPolicyDenied, FormatBaseUnitsToDecimal(balanceWei, 18), FormatBaseUnitsToDecimal(neededGasWei, 18))
+	minReserveWei, _ := parseBigUintOrZero(w.Policy.MinReserveWei)
+	requiredPOL := new(big.Int).Add(neededGasWei, minReserveWei)
+	if balanceWei.Cmp(requiredPOL) < 0 {
+		return out, fmt.Errorf("%w: insufficient POL gas balance (%s POL available, need ~%s POL + %s POL reserve to redeem)",
+			ErrPolicyDenied, FormatBaseUnitsToDecimal(balanceWei, 18), FormatBaseUnitsToDecimal(neededGasWei, 18), FormatBaseUnitsToDecimal(minReserveWei, 18))
 	}
 
 	s.mu.Lock()
@@ -893,13 +922,24 @@ func (s *Service) RedeemPolymarketPosition(ctx context.Context, walletID string,
 		s.mu.Unlock()
 		return out, fmt.Errorf("%w: Mainnet EVM signing is disabled", ErrPolicyDenied)
 	}
-	if freshW, fErr := s.getEVMWalletLocked(ctx, w.ID); fErr != nil {
+	freshW, fErr := s.getEVMWalletLocked(ctx, w.ID)
+	if fErr != nil {
 		s.mu.Unlock()
 		return out, fErr
-	} else if freshW.Policy.Frozen || freshW.Policy.Archived {
+	}
+	if freshW.Policy.Frozen || freshW.Policy.Archived {
 		s.mu.Unlock()
 		return out, fmt.Errorf("%w: EVM wallet is frozen or archived", ErrPolicyDenied)
 	}
+	day := s.dayUTC()
+	if maxDailyWei, _ := parseBigUintOrZero(freshW.Policy.MaxDailyWei); maxDailyWei.Sign() > 0 {
+		prevSpent, _ := s.getEVMDailyUsageLocked(ctx, w.ID, liveChainID, day)
+		if new(big.Int).Add(prevSpent, neededGasWei).Cmp(maxDailyWei) > 0 {
+			s.mu.Unlock()
+			return out, fmt.Errorf("%w: redeem gas (%s POL) exceeds remaining daily cap", ErrPolicyDenied, FormatBaseUnitsToDecimal(neededGasWei, 18))
+		}
+	}
+	_ = s.adjustEVMDailyUsageLocked(ctx, w.ID, liveChainID, day, neededGasWei, 1)
 	var kn, kc []byte
 	if err := s.db.QueryRowContext(ctx, `SELECT key_nonce, key_ciphertext FROM evm_wallets WHERE id = ?`, w.ID).Scan(&kn, &kc); err != nil {
 		s.mu.Unlock()

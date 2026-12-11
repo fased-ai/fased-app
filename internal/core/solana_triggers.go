@@ -35,7 +35,29 @@ func isSolanaStableMint(mint string) bool {
 	return m == onchain.USDC || m == onchain.USDT
 }
 
-func (s *Store) createJupiterTriggerV1Order(
+type preparedJupiterOrderPlan struct {
+	orderPub string
+	walletID string
+	revID    string
+	txDigest string
+	actor    string
+}
+
+func (s *Store) executePreparedJupiterOrder(ctx context.Context, plan preparedJupiterOrderPlan) (string, error) {
+	if plan.revID == "" {
+		return plan.orderPub, nil
+	}
+	cs, csErr := s.custodyBackend()
+	if csErr != nil || cs == nil {
+		return "", errors.New("custody signer unavailable for Jupiter order execution")
+	}
+	if _, eErr := cs.ExecuteNativeReview(ctx, plan.walletID, plan.revID, plan.actor); eErr != nil {
+		return "", fmt.Errorf("broadcast jupiter order tx: %w", eErr)
+	}
+	return firstNonEmptyStr(plan.orderPub, plan.revID), nil
+}
+
+func (s *Store) prepareJupiterTriggerV1Order(
 	ctx context.Context,
 	w custody.WalletPublic,
 	inMint, outMint string,
@@ -44,26 +66,26 @@ func (s *Store) createJupiterTriggerV1Order(
 	targetPriceUSD float64,
 	inPriceUSD float64,
 	expiresAt int64,
-) (string, error) {
+) (preparedJupiterOrderPlan, error) {
 	if s.providerFixture && s.marketDataTransport == nil {
-		return "JupTrigV1FixtureOrder1111111111111111111111", nil
+		return preparedJupiterOrderPlan{orderPub: "JupTrigV1FixtureOrder1111111111111111111111"}, nil
 	}
 	if s.isGlobalKillActive(ctx) {
-		return "", errGlobalKillSwitchActive
+		return preparedJupiterOrderPlan{}, errGlobalKillSwitchActive
 	}
 	cs, csErr := s.custodyBackend()
 	if csErr != nil || cs == nil {
-		return "", errors.New("custody signer unavailable for Jupiter Trigger V1 order")
+		return preparedJupiterOrderPlan{}, errors.New("custody signer unavailable for Jupiter Trigger V1 order")
 	}
 	if err := s.checkMainnetCustodyAllowed(ctx, cs, w.ID); err != nil {
-		return "", err
+		return preparedJupiterOrderPlan{}, err
 	}
 	inRaw, err := custody.ParseHumanAmountToRaw(amountHuman, inDec)
 	if err != nil || inRaw == 0 {
-		return "", errors.New("invalid making amount for on-chain Trigger V1")
+		return preparedJupiterOrderPlan{}, errors.New("invalid making amount for on-chain Trigger V1")
 	}
 	if targetPriceUSD <= 0 {
-		return "", errors.New("targetPriceUsd required for on-chain Trigger V1")
+		return preparedJupiterOrderPlan{}, errors.New("targetPriceUsd required for on-chain Trigger V1")
 	}
 	// Derive takingAmount and conservative USD valuation from input notional / targetPriceUSD.
 	// Support both USDC and USDT as $1 quote/base stablecoins, and fail closed rather than hardcoding
@@ -92,16 +114,16 @@ func (s *Store) createJupiterTriggerV1Order(
 			}
 		}
 		if inPriceUSD <= 0 {
-			return "", errors.New("unable to price input mint for Jupiter Trigger V1 order")
+			return preparedJupiterOrderPlan{}, errors.New("unable to price input mint for Jupiter Trigger V1 order")
 		}
 		estUSD = (float64(inRaw) / math.Pow10(int(inDec))) * inPriceUSD
 		takingRaw = uint64(math.Round((estUSD / targetPriceUSD) * math.Pow10(int(outDec))))
 	}
 	if estUSD <= 0 {
-		return "", errors.New("unable to determine USD valuation for Jupiter Trigger V1 order")
+		return preparedJupiterOrderPlan{}, errors.New("unable to determine USD valuation for Jupiter Trigger V1 order")
 	}
 	if takingRaw == 0 {
-		return "", errors.New("computed takingAmount is zero; check target price, quantity, and token decimals")
+		return preparedJupiterOrderPlan{}, errors.New("computed takingAmount is zero; check target price, quantity, and token decimals")
 	}
 	params := map[string]any{
 		"makingAmount": strconv.FormatUint(inRaw, 10),
@@ -119,7 +141,7 @@ func (s *Store) createJupiterTriggerV1Order(
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, jupiterTriggerV1CreateURL, bytes.NewReader(bodyBytes))
 	if err != nil {
-		return "", err
+		return preparedJupiterOrderPlan{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
@@ -128,19 +150,24 @@ func (s *Store) createJupiterTriggerV1Order(
 	}
 	resp, err := s.jupiterHTTPClient().Do(req)
 	if err != nil {
-		return "", fmt.Errorf("jupiter trigger v1 unreachable: %w", err)
+		return preparedJupiterOrderPlan{}, fmt.Errorf("jupiter trigger v1 unreachable: %w", err)
 	}
 	raw, rErr := io.ReadAll(io.LimitReader(resp.Body, maxJupiterRespBytes+1))
 	_ = resp.Body.Close()
 	if rErr != nil || resp.StatusCode != http.StatusOK || len(raw) > maxJupiterRespBytes {
-		return "", fmt.Errorf("jupiter trigger v1 createOrder failed (HTTP %d)", resp.StatusCode)
+		return preparedJupiterOrderPlan{}, fmt.Errorf("jupiter trigger v1 createOrder failed (HTTP %d)", resp.StatusCode)
 	}
 	var parsed struct {
 		Order       string `json:"order"`
 		Transaction string `json:"transaction"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil || strings.TrimSpace(parsed.Order) == "" {
-		return "", errors.New("malformed jupiter trigger v1 response")
+		return preparedJupiterOrderPlan{}, errors.New("malformed jupiter trigger v1 response")
+	}
+	plan := preparedJupiterOrderPlan{
+		orderPub: strings.TrimSpace(parsed.Order),
+		walletID: w.ID,
+		actor:    "owner:jupiter-trigger-v1-create",
 	}
 	txB64 := strings.TrimSpace(parsed.Transaction)
 	if txB64 != "" {
@@ -152,40 +179,57 @@ func (s *Store) createJupiterTriggerV1Order(
 			Decimals:            inDec,
 			OutputDecimals:      outDec,
 			AmountRaw:           inRaw,
+			MinOutputRaw:        takingRaw,
 			AmountHuman:         amountHuman,
 			EstimatedUSD:        estUSD,
 			RawUnsignedTxBase64: txB64,
 		})
 		if pErr != nil {
-			return "", fmt.Errorf("prepare jupiter trigger v1 tx: %w", pErr)
+			return preparedJupiterOrderPlan{}, fmt.Errorf("prepare jupiter trigger v1 tx: %w", pErr)
 		}
 		if !rev.SimulationOK {
-			return "", fmt.Errorf("jupiter trigger v1 simulation failed: %s", firstNonEmptyStr(rev.SimulationError, "rejected"))
+			return preparedJupiterOrderPlan{}, fmt.Errorf("jupiter trigger v1 simulation failed: %s", firstNonEmptyStr(rev.SimulationError, "rejected"))
 		}
-		if _, eErr := cs.ExecuteNativeReview(ctx, w.ID, rev.ID, "owner:jupiter-trigger-v1-create"); eErr != nil {
-			return "", fmt.Errorf("broadcast jupiter trigger v1 tx: %w", eErr)
-		}
+		plan.revID = rev.ID
+		plan.txDigest = rev.TxDigest
 	}
-	return strings.TrimSpace(parsed.Order), nil
+	return plan, nil
 }
 
-func (s *Store) cancelJupiterTriggerV1Order(ctx context.Context, tr trade.SolanaTrigger) error {
+func (s *Store) createJupiterTriggerV1Order(
+	ctx context.Context,
+	w custody.WalletPublic,
+	inMint, outMint string,
+	inDec, outDec uint8,
+	amountHuman string,
+	targetPriceUSD float64,
+	inPriceUSD float64,
+	expiresAt int64,
+) (string, error) {
+	plan, err := s.prepareJupiterTriggerV1Order(ctx, w, inMint, outMint, inDec, outDec, amountHuman, targetPriceUSD, inPriceUSD, expiresAt)
+	if err != nil {
+		return "", err
+	}
+	return s.executePreparedJupiterOrder(ctx, plan)
+}
+
+func (s *Store) prepareCancelJupiterTriggerV1Order(ctx context.Context, tr trade.SolanaTrigger) (preparedJupiterOrderPlan, error) {
 	if s.providerFixture && s.marketDataTransport == nil {
-		return nil
+		return preparedJupiterOrderPlan{}, nil
 	}
 	if strings.TrimSpace(tr.OnchainOrderPubkey) == "" {
-		return nil
+		return preparedJupiterOrderPlan{}, nil
 	}
 	cs, err := s.custodyBackend()
 	if err != nil || cs == nil {
-		return errors.New("custody signer unavailable for Jupiter Trigger V1 cancel")
+		return preparedJupiterOrderPlan{}, errors.New("custody signer unavailable for Jupiter Trigger V1 cancel")
 	}
 	w, err := cs.GetWallet(ctx, tr.WalletID)
 	if err != nil {
-		return err
+		return preparedJupiterOrderPlan{}, err
 	}
 	if err := s.checkMainnetCustodyAllowed(ctx, cs, w.ID); err != nil {
-		return err
+		return preparedJupiterOrderPlan{}, err
 	}
 	bodyBytes, _ := json.Marshal(map[string]any{
 		"maker": w.PublicKey,
@@ -193,7 +237,7 @@ func (s *Store) cancelJupiterTriggerV1Order(ctx context.Context, tr trade.Solana
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, jupiterTriggerV1CancelURL, bytes.NewReader(bodyBytes))
 	if err != nil {
-		return err
+		return preparedJupiterOrderPlan{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
@@ -202,18 +246,18 @@ func (s *Store) cancelJupiterTriggerV1Order(ctx context.Context, tr trade.Solana
 	}
 	resp, err := s.jupiterHTTPClient().Do(req)
 	if err != nil {
-		return fmt.Errorf("jupiter trigger v1 cancel unreachable: %w", err)
+		return preparedJupiterOrderPlan{}, fmt.Errorf("jupiter trigger v1 cancel unreachable: %w", err)
 	}
 	raw, rErr := io.ReadAll(io.LimitReader(resp.Body, maxJupiterRespBytes+1))
 	_ = resp.Body.Close()
 	if rErr != nil || resp.StatusCode != http.StatusOK || len(raw) > maxJupiterRespBytes {
-		return fmt.Errorf("jupiter trigger v1 cancelOrder failed (HTTP %d)", resp.StatusCode)
+		return preparedJupiterOrderPlan{}, fmt.Errorf("jupiter trigger v1 cancelOrder failed (HTTP %d)", resp.StatusCode)
 	}
 	var parsed struct {
 		Transaction string `json:"transaction"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil || strings.TrimSpace(parsed.Transaction) == "" {
-		return errors.New("malformed jupiter trigger v1 cancel response")
+		return preparedJupiterOrderPlan{}, errors.New("malformed jupiter trigger v1 cancel response")
 	}
 	rev, pErr := cs.PrepareReview(ctx, custody.PrepareReviewRequest{
 		WalletID:            w.ID,
@@ -224,13 +268,27 @@ func (s *Store) cancelJupiterTriggerV1Order(ctx context.Context, tr trade.Solana
 		RawUnsignedTxBase64: strings.TrimSpace(parsed.Transaction),
 	})
 	if pErr != nil {
-		return fmt.Errorf("prepare jupiter trigger v1 cancel tx: %w", pErr)
+		return preparedJupiterOrderPlan{}, fmt.Errorf("prepare jupiter trigger v1 cancel tx: %w", pErr)
 	}
 	if !rev.SimulationOK {
-		return fmt.Errorf("jupiter trigger v1 cancel simulation failed: %s", firstNonEmptyStr(rev.SimulationError, "rejected"))
+		return preparedJupiterOrderPlan{}, fmt.Errorf("jupiter trigger v1 cancel simulation failed: %s", firstNonEmptyStr(rev.SimulationError, "rejected"))
 	}
-	_, eErr := cs.ExecuteNativeReview(ctx, w.ID, rev.ID, "owner:jupiter-trigger-v1-cancel")
-	return eErr
+	return preparedJupiterOrderPlan{
+		orderPub: strings.TrimSpace(tr.OnchainOrderPubkey),
+		walletID: w.ID,
+		revID:    rev.ID,
+		txDigest: rev.TxDigest,
+		actor:    "owner:jupiter-trigger-v1-cancel",
+	}, nil
+}
+
+func (s *Store) cancelJupiterTriggerV1Order(ctx context.Context, tr trade.SolanaTrigger) error {
+	plan, err := s.prepareCancelJupiterTriggerV1Order(ctx, tr)
+	if err != nil {
+		return err
+	}
+	_, err = s.executePreparedJupiterOrder(ctx, plan)
+	return err
 }
 
 func (s *Store) evaluateSolanaTriggers(ctx context.Context, ts *trade.Service) (trade.SolanaTriggerEvalSummary, error) {
@@ -628,43 +686,45 @@ func (h *HTTPHandler) handleSolanaTriggersAPI(w http.ResponseWriter, r *http.Req
 					req.PeakPriceUSD = p
 				}
 			}
-			// Optional On-Chain Jupiter Trigger V1 PDA escrow creation for laptop-offline simple limit orders.
+			// Optional On-Chain Jupiter Trigger V1 / Recurring V1 PDA escrow creation with txDigest-bound step-up.
 			if strings.EqualFold(strings.TrimSpace(req.Engine), trade.TriggerEngineOnchainJupV1) {
-				callCtx := ctx
-				if h.hasAnyOwnerAuth(ctx) {
-					authCtx, ok := h.requireStepUpCtx(w, r, token, "trigger-order", wallet.ID)
-					if !ok {
-						return
-					}
-					callCtx = authCtx
-				}
 				inPx := priceMap[inMint].USDPrice
-				orderPub, jErr := h.store.createJupiterTriggerV1Order(
-					callCtx, wallet, inMint, outMint, inDec, outDec, req.AmountHuman, req.TargetPriceUSD, inPx, req.ExpiresAt,
-				)
-				if jErr != nil {
-					writeError(w, 502, jErr.Error())
+				res, ok := h.executeBoundTriggerOrder(w, r, token, "trade/solana/triggers/create-v1", wallet.ID, req, func(pCtx context.Context) (string, func(context.Context) (any, error), error) {
+					plan, pErr := h.store.prepareJupiterTriggerV1Order(
+						pCtx, wallet, inMint, outMint, inDec, outDec, req.AmountHuman, req.TargetPriceUSD, inPx, req.ExpiresAt,
+					)
+					if pErr != nil {
+						return "", nil, pErr
+					}
+					return plan.txDigest, func(execCtx context.Context) (any, error) {
+						return h.store.executePreparedJupiterOrder(execCtx, plan)
+					}, nil
+				})
+				if !ok {
 					return
 				}
-				req.OnchainOrderPubkey = orderPub
+				if orderPub, okStr := res.(string); okStr {
+					req.OnchainOrderPubkey = orderPub
+				}
 			} else if strings.EqualFold(strings.TrimSpace(req.Engine), trade.TriggerEngineOnchainJupRecurring) {
-				callCtx := ctx
-				if h.hasAnyOwnerAuth(ctx) {
-					authCtx, ok := h.requireStepUpCtx(w, r, token, "trigger-order", wallet.ID)
-					if !ok {
-						return
-					}
-					callCtx = authCtx
-				}
 				inPx := priceMap[inMint].USDPrice
-				orderPub, jErr := h.store.createJupiterRecurringV1Order(
-					callCtx, wallet, inMint, outMint, inDec, req.AmountHuman, req.TotalSlices, req.IntervalSeconds, req.MinPriceUSD, req.MaxPriceUSD, inPx,
-				)
-				if jErr != nil {
-					writeError(w, 502, jErr.Error())
+				res, ok := h.executeBoundTriggerOrder(w, r, token, "trade/solana/triggers/create-recurring", wallet.ID, req, func(pCtx context.Context) (string, func(context.Context) (any, error), error) {
+					plan, pErr := h.store.prepareJupiterRecurringV1Order(
+						pCtx, wallet, inMint, outMint, inDec, req.AmountHuman, req.TotalSlices, req.IntervalSeconds, req.MinPriceUSD, req.MaxPriceUSD, inPx,
+					)
+					if pErr != nil {
+						return "", nil, pErr
+					}
+					return plan.txDigest, func(execCtx context.Context) (any, error) {
+						return h.store.executePreparedJupiterOrder(execCtx, plan)
+					}, nil
+				})
+				if !ok {
 					return
 				}
-				req.OnchainOrderPubkey = orderPub
+				if orderPub, okStr := res.(string); okStr {
+					req.OnchainOrderPubkey = orderPub
+				}
 			}
 			created, err := svc.CreateSolanaTrigger(ctx, req)
 			if err != nil {
@@ -708,21 +768,29 @@ func (h *HTTPHandler) handleSolanaTriggersAPI(w http.ResponseWriter, r *http.Req
 		if existing, lErr := svc.ListSolanaTriggers(ctx, "", ""); lErr == nil {
 			for _, candidate := range existing {
 				if candidate.ID == id && (candidate.Engine == trade.TriggerEngineOnchainJupV1 || candidate.Engine == trade.TriggerEngineOnchainJupRecurring) && candidate.OnchainOrderPubkey != "" {
-					callCtx := ctx
-					if h.hasAnyOwnerAuth(ctx) {
-						authCtx, ok := h.requireStepUpCtx(w, r, token, "trigger-order", candidate.WalletID)
-						if !ok {
-							return
-						}
-						callCtx = authCtx
+					cand := candidate
+					route := "trade/solana/triggers/cancel-v1:" + cand.ID
+					if cand.Engine == trade.TriggerEngineOnchainJupRecurring {
+						route = "trade/solana/triggers/cancel-recurring:" + cand.ID
 					}
-					if candidate.Engine == trade.TriggerEngineOnchainJupRecurring {
-						if cErr := h.store.cancelJupiterRecurringV1Order(callCtx, candidate); cErr != nil {
-							writeError(w, 502, cErr.Error())
-							return
+					_, ok := h.executeBoundTriggerOrder(w, r, token, route, cand.WalletID, map[string]string{"id": cand.ID, "order": cand.OnchainOrderPubkey}, func(pCtx context.Context) (string, func(context.Context) (any, error), error) {
+						var (
+							plan preparedJupiterOrderPlan
+							pErr error
+						)
+						if cand.Engine == trade.TriggerEngineOnchainJupRecurring {
+							plan, pErr = h.store.prepareCancelJupiterRecurringV1Order(pCtx, cand)
+						} else {
+							plan, pErr = h.store.prepareCancelJupiterTriggerV1Order(pCtx, cand)
 						}
-					} else if cErr := h.store.cancelJupiterTriggerV1Order(callCtx, candidate); cErr != nil {
-						writeError(w, 502, cErr.Error())
+						if pErr != nil {
+							return "", nil, pErr
+						}
+						return plan.txDigest, func(execCtx context.Context) (any, error) {
+							return h.store.executePreparedJupiterOrder(execCtx, plan)
+						}, nil
+					})
+					if !ok {
 						return
 					}
 					break

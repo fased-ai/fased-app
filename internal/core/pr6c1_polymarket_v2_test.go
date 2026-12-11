@@ -37,9 +37,9 @@ func TestPR6C1PolymarketPositionsRedeemSearchWalletConfigAndJournalSync(t *testi
 		t.Fatalf("expected 200 positions with redeemableCount=1 totalValueUsd=142, got %d %s", code, posBody)
 	}
 
-	// 2. POST redeem WITHOUT step-up -> 403.
+	// 2. POST redeem WITHOUT step-up -> 403 with bindingDigest challenge.
 	const winCond = "0x2222222222222222222222222222222222222222222222222222222222222222"
-	code, _ = doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/predictions/polymarket/redeem", ts.URL, token, csrf, "", map[string]any{
+	code, redChalBody := doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/predictions/polymarket/redeem", ts.URL, token, csrf, "", map[string]any{
 		"walletId":    ew.ID,
 		"network":     "polygon",
 		"conditionId": winCond,
@@ -47,9 +47,15 @@ func TestPR6C1PolymarketPositionsRedeemSearchWalletConfigAndJournalSync(t *testi
 	if code != 403 {
 		t.Fatalf("expected 403 on redeem without step-up, got %d", code)
 	}
+	var redChal struct {
+		BindingDigest string `json:"bindingDigest"`
+	}
+	if err := json.Unmarshal(redChalBody, &redChal); err != nil || redChal.BindingDigest == "" {
+		t.Fatalf("expected bindingDigest on redeem step-up challenge, got %s", redChalBody)
+	}
 
-	// 3. POST redeem WITH "polymarket-redeem" step-up -> 200 confirmed + drops redeemableCount to 0.
-	suTok := mintPR5G1StepUp(t, ts.URL, token, csrf, ownerPass, "polymarket-redeem", ew.ID, "")
+	// 3. POST redeem WITH digest-bound "polymarket-redeem" step-up -> 200 confirmed + drops redeemableCount to 0.
+	suTok := mintPR5G1StepUp(t, ts.URL, token, csrf, ownerPass, "polymarket-redeem", ew.ID, redChal.BindingDigest)
 	code, redBody := doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/predictions/polymarket/redeem", ts.URL, token, csrf, suTok, map[string]any{
 		"walletId":    ew.ID,
 		"network":     "polygon",

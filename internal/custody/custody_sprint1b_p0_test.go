@@ -28,19 +28,36 @@ func buildTestTriggerV1TxWithCoSigner(t *testing.T, ownerPK [32]byte, coSignerSi
 	if err != nil {
 		t.Fatal(err)
 	}
+	solKey, err := onchain.Key(onchain.SOL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	usdcKey, err := onchain.Key(onchain.USDC)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var bh [32]byte
 	bh[0] = 0x19
 	bh[31] = 0x77
 
-	msg := make([]byte, 0, 256)
-	msg = append(msg, 2, 0, 1) // 2 required signers: [owner, coSigner], 1 readonly unsigned: JupiterTriggerV1
-	msg = append(msg, 3)       // 3 accounts
+	ixData := make([]byte, 33)
+	copy(ixData[:8], onchain.DiscJupiterTriggerInitOrder[:])
+	binary.LittleEndian.PutUint64(ixData[8:16], 7)
+	binary.LittleEndian.PutUint64(ixData[16:24], 100_000_000) // 0.1 SOL makingAmount (<= 0.25 SOL cap)
+	binary.LittleEndian.PutUint64(ixData[24:32], 20_000_000)  // 20 USDC takingAmount
+
+	msg := make([]byte, 0, 280)
+	msg = append(msg, 2, 0, 3) // 2 required signers: [owner, coSigner], 3 readonly unsigned: [SOL, USDC, JupiterTriggerV1]
+	msg = append(msg, 5)       // 5 accounts
 	msg = append(msg, ownerPK[:]...)
 	msg = append(msg, coPub...)
+	msg = append(msg, solKey...)
+	msg = append(msg, usdcKey...)
 	msg = append(msg, trigKey...)
 	msg = append(msg, bh[:]...)
 	msg = append(msg, 1) // 1 instruction
-	msg = append(msg, 2, 2, 0, 1, 4, 0xaa, 0xbb, 0xcc, 0xdd)
+	msg = append(msg, 4, 4, 0, 1, 2, 3, byte(len(ixData)))
+	msg = append(msg, ixData...)
 
 	pkt := make([]byte, 0, 1+2*64+len(msg))
 	pkt = append(pkt, 2)
@@ -144,6 +161,7 @@ func TestSprint1BCoSignerPreservationAndSimPreviewOutputDecimals(t *testing.T) {
 		[]string{SolanaComputeBudget, SolanaJupiterV6Program},
 		true,
 		"",
+		false,
 		false,
 		nil,
 	)
@@ -481,14 +499,9 @@ func TestSprint1BSocketOwnerAuthBatchEvacuateExportTriggerAndSovereign(t *testin
 		t.Fatalf("expected export-raw-key over owner.sock to succeed, got %+v err=%v", rawExport, err)
 	}
 
-	// 2. P0 #4: execute-batch reusable proof authorizes batch-consolidate across w1 AND w2,
-	//    but MUST NOT authorize normal manual "owner" actor!
-	batchProof, _, err := svc.AuthorizeOwnerAction(ctx, ownerPass, "execute-batch", "*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	batchCtx := WithOwnerProof(ctx, batchProof)
-	r1, err := appClient.PrepareReview(batchCtx, PrepareReviewRequest{
+	// 2. P0 #4 + PR S1a: execute-batch MUST be manifest-bound (unbound wildcard rejected), authorizes
+	//    the exact registered [r1, r2] batch-consolidate reviews, and NEVER authorizes normal "owner" or extra reviews!
+	r1, err := appClient.PrepareReview(ctx, PrepareReviewRequest{
 		WalletID:    w1.ID,
 		Operation:   "solana.nativeTransfer",
 		Destination: vault.PublicKey,
@@ -497,14 +510,7 @@ func TestSprint1BSocketOwnerAuthBatchEvacuateExportTriggerAndSovereign(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Normal "owner" actor with execute-batch proof MUST BE REJECTED!
-	if _, err := appClient.ExecuteNativeReview(batchCtx, w1.ID, r1.ID, "owner"); !errors.Is(err, ErrOwnerAuthRequired) {
-		t.Fatalf("expected execute-batch proof rejected for normal manual actor, got %v", err)
-	}
-	if _, err := appClient.ExecuteNativeReview(batchCtx, w1.ID, r1.ID, "batch-consolidate"); err != nil {
-		t.Fatalf("expected batch-consolidate on w1 to succeed, got %v", err)
-	}
-	r2, err := appClient.PrepareReview(batchCtx, PrepareReviewRequest{
+	r2, err := appClient.PrepareReview(ctx, PrepareReviewRequest{
 		WalletID:    w2.ID,
 		Operation:   "solana.nativeTransfer",
 		Destination: vault.PublicKey,
@@ -513,8 +519,48 @@ func TestSprint1BSocketOwnerAuthBatchEvacuateExportTriggerAndSovereign(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Unbound execute-batch proof MUST be rejected!
+	unboundBatchProof, _, err := svc.AuthorizeOwnerAction(ctx, ownerPass, "execute-batch", "*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := appClient.ExecuteNativeReview(WithOwnerProof(ctx, unboundBatchProof), w1.ID, r1.ID, "batch-consolidate"); !errors.Is(err, ErrOwnerAuthRequired) {
+		t.Fatalf("expected unbound execute-batch proof rejected, got %v", err)
+	}
+	manifestDigest, err := appClient.RegisterBatchManifest(ctx, "batch-consolidate", []BatchManifestItem{
+		{WalletID: w1.ID, ReviewID: r1.ID, Operation: r1.Operation, TxDigest: r1.TxDigest},
+		{WalletID: w2.ID, ReviewID: r2.ID, Operation: r2.Operation, TxDigest: r2.TxDigest},
+	})
+	if err != nil {
+		t.Fatalf("RegisterBatchManifest: %v", err)
+	}
+	batchProof, _, err := svc.AuthorizeOwnerActionBound(ctx, ownerPass, "execute-batch", "*", manifestDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batchCtx := WithOwnerProof(ctx, batchProof)
+	// Normal "owner" actor with execute-batch proof MUST BE REJECTED!
+	if _, err := appClient.ExecuteNativeReview(batchCtx, w1.ID, r1.ID, "owner"); !errors.Is(err, ErrOwnerAuthRequired) {
+		t.Fatalf("expected execute-batch proof rejected for normal manual actor, got %v", err)
+	}
+	if _, err := appClient.ExecuteNativeReview(batchCtx, w1.ID, r1.ID, "batch-consolidate"); err != nil {
+		t.Fatalf("expected batch-consolidate on w1 to succeed, got %v", err)
+	}
 	if _, err := appClient.ExecuteNativeReview(batchCtx, w2.ID, r2.ID, "batch-consolidate"); err != nil {
-		t.Fatalf("expected batch-consolidate on w2 with same execute-batch proof to succeed, got %v", err)
+		t.Fatalf("expected batch-consolidate on w2 with manifest-bound execute-batch proof to succeed, got %v", err)
+	}
+	// Proof is exhausted once all manifest items are consumed: an extra un-manifested review MUST fail!
+	r3, err := appClient.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID:    w1.ID,
+		Operation:   "solana.nativeTransfer",
+		Destination: vault.PublicKey,
+		AmountHuman: "0.05",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := appClient.ExecuteNativeReview(batchCtx, w1.ID, r3.ID, "batch-consolidate"); !errors.Is(err, ErrOwnerAuthRequired) {
+		t.Fatalf("expected exhausted manifest-bound execute-batch proof rejected on extra review, got %v", err)
 	}
 
 	// 3. P0 #4: panic-evacuate reusable proof authorizes owner-panic-evacuate across w1 AND w2.
@@ -558,14 +604,10 @@ func TestSprint1BSocketOwnerAuthBatchEvacuateExportTriggerAndSovereign(t *testin
 		t.Fatalf("expected cluster unfreeze on w2 to succeed, got %v", err)
 	}
 
-	// 5. P0 #5: trigger-order single-use wallet-scoped proof authorizes jupiter.triggerV1.
+	// 5. P0 #5 + PR S1a: trigger-order proof MUST be digest-bound to trigRev.TxDigest!
 	_, w1PK, _ := ValidateSolanaPublicAddress(w1.PublicKey)
 	var dummyCoSig [64]byte
 	trigTx := buildTestTriggerV1TxWithCoSigner(t, w1PK, dummyCoSig)
-	trigProof, _, err := svc.AuthorizeOwnerAction(ctx, ownerPass, "trigger-order", w1.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
 	trigRev, err := appClient.PrepareReview(ctx, PrepareReviewRequest{
 		WalletID:            w1.ID,
 		Operation:           "jupiter.triggerV1",
@@ -579,8 +621,19 @@ func TestSprint1BSocketOwnerAuthBatchEvacuateExportTriggerAndSovereign(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
+	unboundTrigProof, _, err := svc.AuthorizeOwnerAction(ctx, ownerPass, "trigger-order", w1.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := appClient.ExecuteNativeReview(WithOwnerProof(ctx, unboundTrigProof), w1.ID, trigRev.ID, "owner:jupiter-trigger-v1-create"); !errors.Is(err, ErrOwnerAuthRequired) {
+		t.Fatalf("expected unbound trigger-order proof rejected, got %v", err)
+	}
+	trigProof, _, err := svc.AuthorizeOwnerActionBound(ctx, ownerPass, "trigger-order", w1.ID, trigRev.TxDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := appClient.ExecuteNativeReview(WithOwnerProof(ctx, trigProof), w1.ID, trigRev.ID, "owner:jupiter-trigger-v1-create"); err != nil {
-		t.Fatalf("expected jupiter.triggerV1 create with trigger-order proof to succeed, got %v", err)
+		t.Fatalf("expected jupiter.triggerV1 create with bound trigger-order proof to succeed, got %v", err)
 	}
 
 	// 6. P0 #5: sovereign-trigger:<id> executes bounded-auto jupiter.swap without owner proof!

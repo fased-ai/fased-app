@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"sort"
@@ -522,13 +523,47 @@ func Signed(q Quote, signature []byte) ([]byte, error) {
 	return append(append([]byte{1}, signature...), m...), nil
 }
 
+// AddressLookupTableRef captures an external v0 transaction's referenced ALT key plus the exact
+// writable and readonly table indices it pulls into the message's dynamic account list.
+type AddressLookupTableRef struct {
+	AccountKey      string
+	WritableIndexes []uint8
+	ReadonlyIndexes []uint8
+}
+
 // ValidatedSolanaPacket carries a wire-validated Solana message plus its invoked
-// program IDs and referenced v0 Address Lookup Table account keys.
+// program IDs and referenced v0 Address Lookup Table account keys and index refs.
 type ValidatedSolanaPacket struct {
-	Message             []byte
-	Programs            []string
-	AddressLookupTables []string
-	RequiredSignatures  int
+	Message                []byte
+	Programs               []string
+	AddressLookupTables    []string
+	AddressLookupTableRefs []AddressLookupTableRef
+	RequiredSignatures     int
+}
+
+// Canonical Anchor 8-byte discriminators (sha256("global:<name>")[:8]) for Jupiter Trigger V1
+// (Limit Order V2) and Jupiter Recurring/DCA V1 instructions.
+var (
+	DiscJupiterTriggerInitOrder     = [8]byte{0x85, 0x6e, 0x4a, 0xaf, 0x70, 0x9f, 0xf5, 0x9f}
+	DiscJupiterTriggerCancelOrder   = [8]byte{0x5f, 0x81, 0xed, 0xf0, 0x08, 0x31, 0xdf, 0x84}
+	DiscJupiterTriggerCancelOrders  = [8]byte{0xee, 0xe1, 0x5f, 0x9e, 0xe3, 0x67, 0x08, 0xc2}
+	DiscJupiterRecurringOpenDCA     = [8]byte{0x24, 0x41, 0xb9, 0x36, 0x01, 0xd2, 0x64, 0xa3}
+	DiscJupiterRecurringOpenDCAV2   = [8]byte{0x8e, 0x77, 0x2b, 0x6d, 0xa2, 0x34, 0x0b, 0xb1}
+	DiscJupiterRecurringCloseDCA    = [8]byte{0x16, 0x07, 0x21, 0x62, 0xa8, 0xb7, 0x22, 0xf3}
+	DiscJupiterRecurringEndAndClose = [8]byte{0x53, 0x7d, 0xa6, 0x45, 0xf7, 0xfc, 0x67, 0x85}
+	DiscJupiterRecurringWithdraw    = [8]byte{0xb7, 0x12, 0x46, 0x9c, 0x94, 0x6d, 0xa1, 0x22}
+)
+
+// JupiterAuxSpec binds a reviewed Jupiter Trigger V1 or Recurring/DCA V1 order's policy intent
+// (owner, mints, input cap, output floor, create vs cancel) to the raw Solana wire bytes.
+type JupiterAuxSpec struct {
+	ExpectedOwner [32]byte
+	InputMint     string
+	OutputMint    string
+	MaxInputRaw   uint64
+	MinOutputRaw  uint64
+	IsCancel      bool
+	EnforceCaps   bool
 }
 
 // validateAuxSolanaInstruction inspects System, Token, Token2022, and AssociatedToken instructions
@@ -537,7 +572,7 @@ type ValidatedSolanaPacket struct {
 // Burn instructions, SetAuthority takeovers, ATA rent griefing, or ALT-obscured account mutations.
 func validateAuxSolanaInstruction(progID string, ixAccounts []byte, ixData []byte, staticAccounts [][32]byte, expectedOwner [32]byte) error {
 	var totalCreate uint64
-	return validateAuxSolanaInstructionWithBudget(progID, ixAccounts, ixData, staticAccounts, expectedOwner, 0, &totalCreate)
+	return validateAuxSolanaInstructionWithBudget(progID, ixAccounts, ixData, staticAccounts, expectedOwner, true, 0, &totalCreate)
 }
 
 func validateAuxSolanaInstructionWithBudget(
@@ -546,6 +581,7 @@ func validateAuxSolanaInstructionWithBudget(
 	ixData []byte,
 	staticAccounts [][32]byte,
 	expectedOwner [32]byte,
+	allowWrap bool,
 	maxWrapLamports uint64,
 	totalCreateLamports *uint64,
 ) error {
@@ -643,6 +679,9 @@ func validateAuxSolanaInstructionWithBudget(
 				return errors.New("disallowed System::Transfer to non-WSOL-ATA destination in external transaction")
 			}
 			lamports := binary.LittleEndian.Uint64(ixData[4:12])
+			if !allowWrap {
+				return errors.New("System::Transfer WSOL wrap is not permitted for non-SOL or zero-amount external transaction")
+			}
 			if maxWrapLamports > 0 && lamports > maxWrapLamports {
 				return fmt.Errorf("System::Transfer WSOL wrap (%d lamports) exceeds reviewed cap (%d lamports)", lamports, maxWrapLamports)
 			}
@@ -686,11 +725,21 @@ func validateAuxSolanaInstructionWithBudget(
 		op := ixData[0]
 		switch op {
 		case 1, 16, 18, 17: // InitializeAccount, InitializeAccount2, InitializeAccount3, SyncNative
+			if _, ok := lookupAcct(0); !ok {
+				return errors.New("Token setup/sync target must be a static account")
+			}
 			return nil
-		case 9: // CloseAccount — rent destination (account[1]) MUST be expectedOwner
+		case 9: // CloseAccount — closed account, rent destination [1], and authority [2] MUST be static and match expectedOwner
+			if _, ok := lookupAcct(0); !ok {
+				return errors.New("Token::CloseAccount target must be a static account")
+			}
 			dst, ok := lookupAcct(1)
 			if !ok || dst != expectedOwner {
 				return errors.New("Token::CloseAccount rent destination must match wallet owner")
+			}
+			auth, okA := lookupAcct(2)
+			if !okA || auth != expectedOwner {
+				return errors.New("Token::CloseAccount authority must match wallet owner")
 			}
 			return nil
 		default:
@@ -728,9 +777,15 @@ func ExtractAndValidateJupiterTriggerMessage(txBase64 string, expectedOwner [32]
 }
 
 // ExtractAndValidateJupiterTriggerPacket validates a Jupiter Trigger V1 transaction and returns
-// its message bytes, invoked programs, referenced v0 ALT keys, and required signature count.
+// its message bytes, invoked programs, referenced v0 ALT keys/refs, and required signature count.
 func ExtractAndValidateJupiterTriggerPacket(txBase64 string, expectedOwner [32]byte) (ValidatedSolanaPacket, error) {
-	return extractAndValidateJupiterAuxPacket(txBase64, expectedOwner, JupiterTriggerV1, "Jupiter Trigger V1")
+	return ExtractAndValidateJupiterTriggerPacketStrict(txBase64, JupiterAuxSpec{ExpectedOwner: expectedOwner})
+}
+
+// ExtractAndValidateJupiterTriggerPacketStrict validates a Jupiter Trigger V1 transaction against
+// exact Anchor discriminators, owner account binding, input/output mints, and amount caps.
+func ExtractAndValidateJupiterTriggerPacketStrict(txBase64 string, spec JupiterAuxSpec) (ValidatedSolanaPacket, error) {
+	return extractAndValidateJupiterAuxPacket(txBase64, spec, JupiterTriggerV1, "Jupiter Trigger V1")
 }
 
 // ExtractAndValidateJupiterRecurringMessage validates a Jupiter Recurring/DCA V1 transaction
@@ -744,12 +799,130 @@ func ExtractAndValidateJupiterRecurringMessage(txBase64 string, expectedOwner [3
 }
 
 // ExtractAndValidateJupiterRecurringPacket validates a Jupiter Recurring/DCA V1 transaction and
-// returns its message bytes, invoked programs, referenced v0 ALT keys, and required signature count.
+// returns its message bytes, invoked programs, referenced v0 ALT keys/refs, and required signature count.
 func ExtractAndValidateJupiterRecurringPacket(txBase64 string, expectedOwner [32]byte) (ValidatedSolanaPacket, error) {
-	return extractAndValidateJupiterAuxPacket(txBase64, expectedOwner, JupiterRecurringV1, "Jupiter Recurring")
+	return ExtractAndValidateJupiterRecurringPacketStrict(txBase64, JupiterAuxSpec{ExpectedOwner: expectedOwner})
 }
 
-func extractAndValidateJupiterAuxPacket(txBase64 string, expectedOwner [32]byte, requiredProgram, label string) (ValidatedSolanaPacket, error) {
+// ExtractAndValidateJupiterRecurringPacketStrict validates a Jupiter Recurring/DCA V1 transaction
+// against exact Anchor discriminators, owner account binding, input/output mints, and amount caps.
+func ExtractAndValidateJupiterRecurringPacketStrict(txBase64 string, spec JupiterAuxSpec) (ValidatedSolanaPacket, error) {
+	return extractAndValidateJupiterAuxPacket(txBase64, spec, JupiterRecurringV1, "Jupiter Recurring")
+}
+
+func validateJupiterAuxProtocolInstruction(requiredProgram string, ixAccts, ixData []byte, accounts [][32]byte, spec JupiterAuxSpec) error {
+	if len(ixData) < 8 {
+		return fmt.Errorf("truncated %s instruction discriminator", requiredProgram)
+	}
+	hasStaticAcct := func(target [32]byte) bool {
+		for _, idx := range ixAccts {
+			if int(idx) < len(accounts) && accounts[idx] == target {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasStaticAcct(spec.ExpectedOwner) {
+		return fmt.Errorf("%s instruction missing wallet owner account", requiredProgram)
+	}
+	checkMintPresent := func(mintStr, field string) error {
+		m := strings.TrimSpace(mintStr)
+		if m == "" {
+			return nil
+		}
+		raw, err := Key(m)
+		if err != nil || len(raw) != 32 {
+			return fmt.Errorf("invalid %s mint %q", field, m)
+		}
+		var pk [32]byte
+		copy(pk[:], raw)
+		if !hasStaticAcct(pk) {
+			return fmt.Errorf("instruction missing reviewed %s (%s)", field, m)
+		}
+		return nil
+	}
+	var disc [8]byte
+	copy(disc[:], ixData[:8])
+	switch requiredProgram {
+	case JupiterTriggerV1:
+		switch disc {
+		case DiscJupiterTriggerInitOrder:
+			if spec.EnforceCaps && spec.IsCancel {
+				return errors.New("Jupiter Trigger V1 initialize_order not permitted for cancel operation")
+			}
+			if len(ixData) < 32 {
+				return errors.New("truncated Jupiter Trigger V1 initialize_order payload")
+			}
+			makingAmt := binary.LittleEndian.Uint64(ixData[16:24])
+			takingAmt := binary.LittleEndian.Uint64(ixData[24:32])
+			if makingAmt == 0 || takingAmt == 0 {
+				return errors.New("Jupiter Trigger V1 initialize_order making/taking amount must be positive")
+			}
+			if spec.EnforceCaps {
+				if spec.MaxInputRaw == 0 || makingAmt > spec.MaxInputRaw {
+					return fmt.Errorf("Jupiter Trigger V1 making_amount (%d) exceeds reviewed cap (%d)", makingAmt, spec.MaxInputRaw)
+				}
+				if spec.MinOutputRaw > 0 && takingAmt < spec.MinOutputRaw {
+					return fmt.Errorf("Jupiter Trigger V1 taking_amount (%d) below reviewed floor (%d)", takingAmt, spec.MinOutputRaw)
+				}
+				if err := checkMintPresent(spec.InputMint, "inputMint"); err != nil {
+					return fmt.Errorf("Jupiter Trigger V1: %w", err)
+				}
+				if err := checkMintPresent(spec.OutputMint, "outputMint"); err != nil {
+					return fmt.Errorf("Jupiter Trigger V1: %w", err)
+				}
+			}
+			return nil
+		case DiscJupiterTriggerCancelOrder, DiscJupiterTriggerCancelOrders:
+			if spec.EnforceCaps && !spec.IsCancel && spec.MaxInputRaw > 0 {
+				return errors.New("Jupiter Trigger V1 cancel instruction not permitted when creating order")
+			}
+			return nil
+		default:
+			return fmt.Errorf("disallowed Jupiter Trigger V1 instruction discriminator %s", hex.EncodeToString(disc[:]))
+		}
+	case JupiterRecurringV1:
+		switch disc {
+		case DiscJupiterRecurringOpenDCA, DiscJupiterRecurringOpenDCAV2:
+			if spec.EnforceCaps && spec.IsCancel {
+				return errors.New("Jupiter Recurring open_dca not permitted for cancel operation")
+			}
+			if len(ixData) < 40 {
+				return errors.New("truncated Jupiter Recurring open_dca payload")
+			}
+			inAmt := binary.LittleEndian.Uint64(ixData[16:24])
+			inPerCycle := binary.LittleEndian.Uint64(ixData[24:32])
+			cycleFreq := int64(binary.LittleEndian.Uint64(ixData[32:40]))
+			if inAmt == 0 || inPerCycle == 0 || inPerCycle > inAmt || cycleFreq <= 0 {
+				return errors.New("Jupiter Recurring open_dca parameters out of bounds")
+			}
+			if spec.EnforceCaps {
+				if spec.MaxInputRaw == 0 || inAmt > spec.MaxInputRaw {
+					return fmt.Errorf("Jupiter Recurring in_amount (%d) exceeds reviewed cap (%d)", inAmt, spec.MaxInputRaw)
+				}
+				if err := checkMintPresent(spec.InputMint, "inputMint"); err != nil {
+					return fmt.Errorf("Jupiter Recurring: %w", err)
+				}
+				if err := checkMintPresent(spec.OutputMint, "outputMint"); err != nil {
+					return fmt.Errorf("Jupiter Recurring: %w", err)
+				}
+			}
+			return nil
+		case DiscJupiterRecurringCloseDCA, DiscJupiterRecurringEndAndClose, DiscJupiterRecurringWithdraw:
+			if spec.EnforceCaps && !spec.IsCancel && spec.MaxInputRaw > 0 {
+				return errors.New("Jupiter Recurring close/withdraw instruction not permitted when creating order")
+			}
+			return nil
+		default:
+			return fmt.Errorf("disallowed Jupiter Recurring instruction discriminator %s", hex.EncodeToString(disc[:]))
+		}
+	default:
+		return fmt.Errorf("unsupported Jupiter aux program %s", requiredProgram)
+	}
+}
+
+func extractAndValidateJupiterAuxPacket(txBase64 string, spec JupiterAuxSpec, requiredProgram, label string) (ValidatedSolanaPacket, error) {
+	expectedOwner := spec.ExpectedOwner
 	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(txBase64))
 	if err != nil {
 		return ValidatedSolanaPacket{}, fmt.Errorf("invalid base64 %s transaction", label)
@@ -814,6 +987,12 @@ func extractAndValidateJupiterAuxPacket(txBase64 string, expectedOwner [32]byte,
 		AssociatedToken: true,
 		requiredProgram: true,
 	}
+	allowWrap := !spec.EnforceCaps
+	maxWrapLamports := uint64(0)
+	if spec.EnforceCaps && !spec.IsCancel && (strings.TrimSpace(spec.InputMint) == "" || strings.TrimSpace(spec.InputMint) == SOL) && spec.MaxInputRaw > 0 {
+		allowWrap = true
+		maxWrapLamports = spec.MaxInputRaw
+	}
 	seenProg := map[string]bool{}
 	programs := make([]string, 0, 6)
 	hasRequiredProg := false
@@ -850,15 +1029,24 @@ func extractAndValidateJupiterAuxPacket(txBase64 string, expectedOwner [32]byte,
 		}
 		ixData := msg[pos+m : pos+m+dLen]
 		pos += m + dLen
-		if err := validateAuxSolanaInstructionWithBudget(progID, ixAccts, ixData, accounts, expectedOwner, 0, &totalCreateLamports); err != nil {
+		if err := validateAuxSolanaInstructionWithBudget(progID, ixAccts, ixData, accounts, expectedOwner, allowWrap, maxWrapLamports, &totalCreateLamports); err != nil {
 			return ValidatedSolanaPacket{}, err
+		}
+		if progID == requiredProgram {
+			if err := validateJupiterAuxProtocolInstruction(requiredProgram, ixAccts, ixData, accounts, spec); err != nil {
+				return ValidatedSolanaPacket{}, err
+			}
 		}
 	}
 	if !hasRequiredProg {
 		return ValidatedSolanaPacket{}, fmt.Errorf("transaction does not invoke %s program", label)
 	}
 	var altKeys []string
-	if isV0 && pos < len(msg) {
+	var altRefs []AddressLookupTableRef
+	if isV0 {
+		if pos >= len(msg) {
+			return ValidatedSolanaPacket{}, errors.New("truncated v0 address lookup table section")
+		}
 		altCount, m, err := decodeShort(msg[pos:])
 		if err != nil || altCount > 12 {
 			return ValidatedSolanaPacket{}, errors.New("invalid v0 address lookup table section")
@@ -868,30 +1056,39 @@ func extractAndValidateJupiterAuxPacket(txBase64 string, expectedOwner [32]byte,
 			if pos+32 >= len(msg) {
 				return ValidatedSolanaPacket{}, errors.New("truncated v0 address lookup table key")
 			}
-			altKeys = append(altKeys, Base58(msg[pos:pos+32]))
+			altKey := Base58(msg[pos : pos+32])
+			altKeys = append(altKeys, altKey)
 			pos += 32
 			wLen, m, err := decodeShort(msg[pos:])
 			if err != nil || pos+m+wLen > len(msg) {
 				return ValidatedSolanaPacket{}, errors.New("truncated v0 address lookup writable indices")
 			}
+			wIdxs := append([]uint8(nil), msg[pos+m:pos+m+wLen]...)
 			pos += m + wLen
 			rLen, m, err := decodeShort(msg[pos:])
 			if err != nil || pos+m+rLen > len(msg) {
 				return ValidatedSolanaPacket{}, errors.New("truncated v0 address lookup readonly indices")
 			}
+			rIdxs := append([]uint8(nil), msg[pos+m:pos+m+rLen]...)
 			pos += m + rLen
+			altRefs = append(altRefs, AddressLookupTableRef{
+				AccountKey:      altKey,
+				WritableIndexes: wIdxs,
+				ReadonlyIndexes: rIdxs,
+			})
 		}
 	}
 	if pos != len(msg) {
-		return ValidatedSolanaPacket{}, errors.New("unexpected trailing bytes in Jupiter Trigger message")
+		return ValidatedSolanaPacket{}, fmt.Errorf("unexpected trailing bytes in %s message", label)
 	}
 	out := make([]byte, len(msg))
 	copy(out, msg)
 	return ValidatedSolanaPacket{
-		Message:             out,
-		Programs:            programs,
-		AddressLookupTables: altKeys,
-		RequiredSignatures:  numReq,
+		Message:                out,
+		Programs:               programs,
+		AddressLookupTables:    altKeys,
+		AddressLookupTableRefs: altRefs,
+		RequiredSignatures:     numReq,
 	}, nil
 }
 

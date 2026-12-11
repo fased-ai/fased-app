@@ -86,6 +86,8 @@ export function useWalletStepUp({
         (err.code === "owner_password_required" ||
           err.code === "step_up_required")
       ) {
+        const effectiveAction = err.stepUpAction || action;
+        const effectiveWalletId = err.stepUpWalletId || walletId;
         const effectiveDigest = err.bindingDigest || bindingDigest;
         const rows = [...(summary ?? [])];
         const techRows = [...(technical ?? [])];
@@ -113,8 +115,8 @@ export function useWalletStepUp({
           }
         }
         pendingStepUpRef.current = {
-          action,
-          walletId,
+          action: effectiveAction,
+          walletId: effectiveWalletId,
           bindingDigest: effectiveDigest,
           summary: rows,
           technical: techRows,

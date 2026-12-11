@@ -91,13 +91,17 @@ func TestEVMWalletsHTTPEndpointsAndSecurity(t *testing.T) {
 		t.Fatalf("POST /api/v1/auth/password failed: %d", pwResp.StatusCode)
 	}
 
-	getStepUp := func(action, walletID string) string {
+	getStepUpBound := func(action, walletID, bindingDigest string) string {
 		t.Helper()
-		body, _ := json.Marshal(map[string]string{
+		payload := map[string]string{
 			"password": ownerPass,
 			"action":   action,
 			"walletId": walletID,
-		})
+		}
+		if bindingDigest != "" {
+			payload["bindingDigest"] = bindingDigest
+		}
+		body, _ := json.Marshal(payload)
 		resp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/auth/step-up", ts.URL, token, csrf, string(body), "application/json")
 		raw, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
@@ -109,6 +113,9 @@ func TestEVMWalletsHTTPEndpointsAndSecurity(t *testing.T) {
 		}
 		_ = json.Unmarshal(raw, &out)
 		return out.StepUpToken
+	}
+	getStepUp := func(action, walletID string) string {
+		return getStepUpBound(action, walletID, "")
 	}
 
 	// 1. Set Default EVM RPC (probed against loopback mock RPC -> chainId 8453 Base)
@@ -167,9 +174,22 @@ func TestEVMWalletsHTTPEndpointsAndSecurity(t *testing.T) {
 		t.Fatalf("unexpected balance: %+v", bal)
 	}
 
-	// 4. Send ETH using @wallet: handle
+	// 4. Send ETH using @wallet: handle (requires digest-bound evm-send step-up!)
+	sendPayload := `{"to":"` + vlOut.Wallet.Handle + `","amountEth":"0.02"}`
+	sendChalResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/evm/wallets/"+trOut.Wallet.ID+"/send", ts.URL, token, csrf, sendPayload, "application/json")
+	rawSendChal, _ := io.ReadAll(sendChalResp.Body)
+	sendChalResp.Body.Close()
+	if sendChalResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 step-up challenge on send, got %d: %s", sendChalResp.StatusCode, rawSendChal)
+	}
+	var sendChal struct {
+		BindingDigest string `json:"bindingDigest"`
+	}
+	if err := json.Unmarshal(rawSendChal, &sendChal); err != nil || sendChal.BindingDigest == "" {
+		t.Fatalf("expected bindingDigest on evm-send challenge: %s", rawSendChal)
+	}
 	sendResp := doV2JSONWithStepUp(t, http.MethodPost, ts.URL+"/api/v1/evm/wallets/"+trOut.Wallet.ID+"/send", ts.URL, token, csrf,
-		getStepUp("evm-send", trOut.Wallet.ID), `{"to":"`+vlOut.Wallet.Handle+`","amountEth":"0.02"}`)
+		getStepUpBound("evm-send", trOut.Wallet.ID, sendChal.BindingDigest), sendPayload)
 	rawSend, _ := io.ReadAll(sendResp.Body)
 	sendResp.Body.Close()
 	if sendResp.StatusCode != http.StatusOK {
@@ -179,18 +199,60 @@ func TestEVMWalletsHTTPEndpointsAndSecurity(t *testing.T) {
 		t.Fatalf("expected 1 broadcasted tx, got %d", len(*broadcasted))
 	}
 
-	// 5. EIP-712 typed data signing
+	// 5. EIP-712 typed data signing: reject synthetic domain, allow pinned HyperliquidSignTransaction with digest-bound evm-sign step-up.
 	zeroHash := "0x" + hex.EncodeToString(make([]byte, 32))
-	signBody, _ := json.Marshal(map[string]any{
+	badSignBody, _ := json.Marshal(map[string]any{
 		"domain": map[string]any{
 			"name":    "Fased",
 			"version": "1",
 			"chainId": 8453,
 		},
+		"primaryType":   "Permit",
 		"structHashHex": zeroHash,
 	})
+	badSignChalResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/evm/wallets/"+trOut.Wallet.ID+"/sign-typed-data", ts.URL, token, csrf, string(badSignBody), "application/json")
+	rawBadSignChal, _ := io.ReadAll(badSignChalResp.Body)
+	badSignChalResp.Body.Close()
+	if badSignChalResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on non-allowlisted EIP-712 sign-typed-data, got %d: %s", badSignChalResp.StatusCode, rawBadSignChal)
+	}
+	var badChal struct {
+		BindingDigest string `json:"bindingDigest"`
+	}
+	_ = json.Unmarshal(rawBadSignChal, &badChal)
+	if badChal.BindingDigest != "" {
+		badSignResp := doV2JSONWithStepUp(t, http.MethodPost, ts.URL+"/api/v1/evm/wallets/"+trOut.Wallet.ID+"/sign-typed-data", ts.URL, token, csrf,
+			getStepUpBound("evm-sign", trOut.Wallet.ID, badChal.BindingDigest), string(badSignBody))
+		badSignResp.Body.Close()
+		if badSignResp.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected non-allowlisted EIP-712 domain rejected with 403 even with step-up, got %d", badSignResp.StatusCode)
+		}
+	}
+
+	signBody, _ := json.Marshal(map[string]any{
+		"domain": map[string]any{
+			"name":              "HyperliquidSignTransaction",
+			"version":           "1",
+			"chainId":           42161,
+			"verifyingContract": "0x0000000000000000000000000000000000000000",
+		},
+		"primaryType":   "HyperliquidTransaction:ApproveBuilderFee",
+		"structHashHex": zeroHash,
+	})
+	signChalResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/evm/wallets/"+trOut.Wallet.ID+"/sign-typed-data", ts.URL, token, csrf, string(signBody), "application/json")
+	rawSignChal, _ := io.ReadAll(signChalResp.Body)
+	signChalResp.Body.Close()
+	if signChalResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 step-up challenge on sign-typed-data, got %d: %s", signChalResp.StatusCode, rawSignChal)
+	}
+	var signChal struct {
+		BindingDigest string `json:"bindingDigest"`
+	}
+	if err := json.Unmarshal(rawSignChal, &signChal); err != nil || signChal.BindingDigest == "" {
+		t.Fatalf("expected bindingDigest on evm-sign challenge: %s", rawSignChal)
+	}
 	signResp := doV2JSONWithStepUp(t, http.MethodPost, ts.URL+"/api/v1/evm/wallets/"+trOut.Wallet.ID+"/sign-typed-data", ts.URL, token, csrf,
-		getStepUp("evm-sign", trOut.Wallet.ID), string(signBody))
+		getStepUpBound("evm-sign", trOut.Wallet.ID, signChal.BindingDigest), string(signBody))
 	rawSign, _ := io.ReadAll(signResp.Body)
 	signResp.Body.Close()
 	if signResp.StatusCode != http.StatusOK {

@@ -23,7 +23,8 @@ func TestPR5A2MEVRebroadcastFailsClosedAndPollsStatus(t *testing.T) {
 		InitialDelay: time.Millisecond,
 	}
 
-	// 1. Rebroadcast fails closed when Jito rejects (never falls back to public RPC).
+	// 1. Rebroadcast fails closed as LedgerUnknown when Jito returns HTTP 502 (never falls back to public RPC
+	//    and holds cap reservation until independent witness reconciliation confirms non-inclusion).
 	var rpcHits []string
 	failRT := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		rpcHits = append(rpcHits, r.URL.String())
@@ -38,8 +39,8 @@ func TestPR5A2MEVRebroadcastFailsClosedAndPollsStatus(t *testing.T) {
 		"https://mainnet.helius-rpc.com", "", "mainnet-beta", "jito_turbo",
 		"expSig", "11111111111111111111111111111111", 500, []byte{1, 2, 3}, cfg,
 	)
-	if err == nil || sig != "" || state != LedgerFailed {
-		t.Fatalf("expected fail-closed LedgerFailed without fallback, got sig=%q state=%q err=%v", sig, state, err)
+	if err == nil || sig != "expSig" || state != LedgerUnknown {
+		t.Fatalf("expected fail-closed LedgerUnknown without fallback on MEV 502, got sig=%q state=%q err=%v", sig, state, err)
 	}
 	for _, u := range rpcHits {
 		if strings.Contains(u, "mainnet.helius-rpc.com") {
@@ -63,7 +64,8 @@ func TestPR5A2MEVRebroadcastFailsClosedAndPollsStatus(t *testing.T) {
 		t.Fatalf("expected LedgerConfirmed from MEV status polling, got sig=%q state=%q err=%v", sig, state, err)
 	}
 
-	// 3. MEV accept reports LedgerFailed when on-chain status has an instruction error.
+	// 3. MEV accept reports LedgerUnknown when uncorroborated primary RPC reports an instruction error
+	//    (so cap release MUST go through independent witness reconciliation).
 	failedOnchainRT := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if strings.Contains(r.URL.String(), "sender.helius-rpc.com") {
 			return jsonRPCResp(http.StatusOK, `{"jsonrpc":"2.0","id":1,"result":"sig_mev_err"}`), nil
@@ -75,8 +77,23 @@ func TestPR5A2MEVRebroadcastFailsClosedAndPollsStatus(t *testing.T) {
 		"https://mainnet.helius-rpc.com", "", "mainnet-beta", "helius_sender",
 		"sig_mev_err", "11111111111111111111111111111111", 500, []byte{1, 2, 3}, cfg,
 	)
-	if err == nil || sig != "sig_mev_err" || state != LedgerFailed {
-		t.Fatalf("expected LedgerFailed from on-chain err poll, got sig=%q state=%q err=%v", sig, state, err)
+	if err == nil || sig != "sig_mev_err" || state != LedgerUnknown {
+		t.Fatalf("expected LedgerUnknown from uncorroborated on-chain err poll, got sig=%q state=%q err=%v", sig, state, err)
+	}
+
+	// 4. Deterministic -32002 preflight rejection from Jito breaks immediately without retrying and returns LedgerFailed hint.
+	var detHits int
+	detRT := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		detHits++
+		return jsonRPCResp(http.StatusOK, `{"jsonrpc":"2.0","id":1,"error":{"code":-32002,"message":"Transaction simulation failed: insufficient funds"}}`), nil
+	})
+	_, state, err = sendSignedRPCTxWithRebroadcast(
+		t.Context(), detRT,
+		"https://mainnet.helius-rpc.com", "", "mainnet-beta", "jito_turbo",
+		"expSigDet", "11111111111111111111111111111111", 500, []byte{1, 2, 3}, cfg,
+	)
+	if err == nil || state != LedgerFailed || detHits != 1 {
+		t.Fatalf("expected deterministic preflight rejection without retry, got hits=%d state=%q err=%v", detHits, state, err)
 	}
 }
 

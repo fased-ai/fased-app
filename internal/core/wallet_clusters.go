@@ -597,13 +597,28 @@ func waitCustodyLedgerTerminal(ctx context.Context, svc custody.Backend, walletI
 }
 
 func (s *Store) RunBatchDisperse(ctx context.Context, req BatchDisperseRequest) (BatchDisperseResponse, error) {
+	_, _, execFn, immediate, err := s.prepareBatchDisperse(ctx, req)
+	if err != nil {
+		return BatchDisperseResponse{}, err
+	}
+	if execFn == nil {
+		return immediate, nil
+	}
+	res, err := execFn(ctx)
+	if err != nil {
+		return BatchDisperseResponse{}, err
+	}
+	return res.(BatchDisperseResponse), nil
+}
+
+func (s *Store) prepareBatchDisperse(ctx context.Context, req BatchDisperseRequest) (string, []custody.BatchManifestItem, func(context.Context) (any, error), BatchDisperseResponse, error) {
 	svc, err := s.custodyBackend()
 	if err != nil || svc == nil {
-		return BatchDisperseResponse{}, errors.New("custody signer unavailable")
+		return "", nil, nil, BatchDisperseResponse{}, errors.New("custody signer unavailable")
 	}
 	allWallets, err := svc.ListWallets(ctx)
 	if err != nil {
-		return BatchDisperseResponse{}, err
+		return "", nil, nil, BatchDisperseResponse{}, err
 	}
 	var src *custody.WalletPublic
 	for i := range allWallets {
@@ -613,23 +628,23 @@ func (s *Store) RunBatchDisperse(ctx context.Context, req BatchDisperseRequest) 
 		}
 	}
 	if src == nil {
-		return BatchDisperseResponse{}, errors.New("sourceWalletId not found")
+		return "", nil, nil, BatchDisperseResponse{}, errors.New("sourceWalletId not found")
 	}
 	if src.Custody != custody.CustodyNativeSigner {
-		return BatchDisperseResponse{}, errors.New("batch disperse requires a native signer source wallet")
+		return "", nil, nil, BatchDisperseResponse{}, errors.New("batch disperse requires a native signer source wallet")
 	}
 	if !req.DryRun {
 		if s.isGlobalKillActive(ctx) {
-			return BatchDisperseResponse{}, errGlobalKillSwitchActive
+			return "", nil, nil, BatchDisperseResponse{}, errGlobalKillSwitchActive
 		}
 		if err := s.checkMainnetCustodyAllowed(ctx, svc, src.ID); err != nil {
-			return BatchDisperseResponse{}, err
+			return "", nil, nil, BatchDisperseResponse{}, err
 		}
 	}
 
 	targets, err := s.resolveTargetWallets(ctx, req.ClusterID, req.TargetWalletIDs, allWallets)
 	if err != nil {
-		return BatchDisperseResponse{}, err
+		return "", nil, nil, BatchDisperseResponse{}, err
 	}
 	filteredTargets := make([]custody.WalletPublic, 0, len(targets))
 	for _, w := range targets {
@@ -638,12 +653,12 @@ func (s *Store) RunBatchDisperse(ctx context.Context, req BatchDisperseRequest) 
 		}
 	}
 	if len(filteredTargets) == 0 {
-		return BatchDisperseResponse{}, errors.New("at least one target wallet distinct from source is required")
+		return "", nil, nil, BatchDisperseResponse{}, errors.New("at least one target wallet distinct from source is required")
 	}
 
 	srcBal, err := svc.FetchBalance(ctx, src.ID)
 	if err != nil {
-		return BatchDisperseResponse{}, fmt.Errorf("fetch source balance: %w", err)
+		return "", nil, nil, BatchDisperseResponse{}, fmt.Errorf("fetch source balance: %w", err)
 	}
 
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
@@ -657,11 +672,11 @@ func (s *Store) RunBatchDisperse(ctx context.Context, req BatchDisperseRequest) 
 	if mode == "equal" {
 		totalLam, pErr := custody.ParseHumanSOLToLamports(req.TotalSol)
 		if pErr != nil || totalLam == 0 {
-			return BatchDisperseResponse{}, errors.New("valid positive totalSol required for equal mode")
+			return "", nil, nil, BatchDisperseResponse{}, errors.New("valid positive totalSol required for equal mode")
 		}
 		equalEach = totalLam / uint64(len(filteredTargets))
 		if equalEach == 0 {
-			return BatchDisperseResponse{}, errors.New("totalSol is too small to split across targets")
+			return "", nil, nil, BatchDisperseResponse{}, errors.New("totalSol is too small to split across targets")
 		}
 	}
 
@@ -669,7 +684,7 @@ func (s *Store) RunBatchDisperse(ctx context.Context, req BatchDisperseRequest) 
 	if mode == "smart_top_up" {
 		tLam, pErr := custody.ParseHumanSOLToLamports(req.TargetBalanceSol)
 		if pErr != nil || tLam == 0 {
-			return BatchDisperseResponse{}, errors.New("valid positive targetBalanceSol required for smart_top_up mode")
+			return "", nil, nil, BatchDisperseResponse{}, errors.New("valid positive targetBalanceSol required for smart_top_up mode")
 		}
 		targetBalLam = tLam
 	}
@@ -727,7 +742,7 @@ func (s *Store) RunBatchDisperse(ctx context.Context, req BatchDisperseRequest) 
 			if rawAmt != "" {
 				v, pErr := custody.ParseHumanSOLToLamports(rawAmt)
 				if pErr != nil {
-					return BatchDisperseResponse{}, fmt.Errorf("invalid custom amount for %s: %w", tw.Name, pErr)
+					return "", nil, nil, BatchDisperseResponse{}, fmt.Errorf("invalid custom amount for %s: %w", tw.Name, pErr)
 				}
 				amt = v
 			}
@@ -781,91 +796,131 @@ func (s *Store) RunBatchDisperse(ctx context.Context, req BatchDisperseRequest) 
 		pending = append(pending, pendingLeg{itemIdx: idx, dest: tw.PublicKey, amount: amt})
 	}
 
-	if !req.DryRun && len(pending) > 0 {
-		// Pack up to 16 recipients per atomic Solana batch transaction so live RPC never stalls
-		// with ErrAmbiguousState and priority fees are amortized across the cluster.
-		const maxBatchLegs = 16
-		for start := 0; start < len(pending); start += maxBatchLegs {
-			end := start + maxBatchLegs
-			if end > len(pending) {
-				end = len(pending)
-			}
-			chunk := pending[start:end]
-			var (
-				rev  custody.WalletReview
-				rErr error
-			)
-			if len(chunk) == 1 {
-				rev, rErr = svc.PrepareReview(ctx, custody.PrepareReviewRequest{
-					WalletID:    src.ID,
-					Operation:   "solana.nativeTransfer",
-					Destination: chunk[0].dest,
-					AmountRaw:   chunk[0].amount,
+	const gasReserve uint64 = 2_000_000
+	out.TotalLamports = fmt.Sprintf("%d", totalNeeded)
+	out.TotalSol = custody.FormatLamportsToSOL(totalNeeded)
+	out.SufficientBalance = srcBal.Lamports >= totalNeeded+gasReserve
+
+	if req.DryRun || len(pending) == 0 {
+		return "batch-disperse", nil, nil, out, nil
+	}
+
+	type preparedDisperseChunk struct {
+		chunk []pendingLeg
+		rev   custody.WalletReview
+	}
+	preparedChunks := make([]preparedDisperseChunk, 0, (len(pending)+15)/16)
+	manifestItems := make([]custody.BatchManifestItem, 0, (len(pending)+15)/16)
+
+	// Pack up to 16 recipients per atomic Solana batch transaction so live RPC never stalls
+	// with ErrAmbiguousState and priority fees are amortized across the cluster.
+	const maxBatchLegs = 16
+	for start := 0; start < len(pending); start += maxBatchLegs {
+		end := start + maxBatchLegs
+		if end > len(pending) {
+			end = len(pending)
+		}
+		chunk := pending[start:end]
+		var (
+			rev  custody.WalletReview
+			rErr error
+		)
+		if len(chunk) == 1 {
+			rev, rErr = svc.PrepareReview(ctx, custody.PrepareReviewRequest{
+				WalletID:    src.ID,
+				Operation:   "solana.nativeTransfer",
+				Destination: chunk[0].dest,
+				AmountRaw:   chunk[0].amount,
+			})
+		} else {
+			legs := make([]custody.BatchTransferInput, 0, len(chunk))
+			for _, pl := range chunk {
+				legs = append(legs, custody.BatchTransferInput{
+					Destination: pl.dest,
+					AmountRaw:   pl.amount,
 				})
-			} else {
-				legs := make([]custody.BatchTransferInput, 0, len(chunk))
-				for _, pl := range chunk {
-					legs = append(legs, custody.BatchTransferInput{
-						Destination: pl.dest,
-						AmountRaw:   pl.amount,
-					})
-				}
-				rev, rErr = svc.PrepareReview(ctx, custody.PrepareReviewRequest{
-					WalletID:       src.ID,
-					Operation:      "solana.batchNativeTransfer",
-					BatchTransfers: legs,
-				})
 			}
-			if rErr != nil {
-				for _, pl := range chunk {
-					out.Items[pl.itemIdx].Status = "failed"
-					out.Items[pl.itemIdx].Message = rErr.Error()
-				}
-				continue
+			rev, rErr = svc.PrepareReview(ctx, custody.PrepareReviewRequest{
+				WalletID:       src.ID,
+				Operation:      "solana.batchNativeTransfer",
+				BatchTransfers: legs,
+			})
+		}
+		if rErr != nil {
+			for _, pl := range chunk {
+				out.Items[pl.itemIdx].Status = "failed"
+				out.Items[pl.itemIdx].Message = rErr.Error()
 			}
-			if !rev.SimulationOK {
-				msg := nonEmpty(rev.SimulationError, "simulation failed")
-				for _, pl := range chunk {
-					out.Items[pl.itemIdx].Status = "failed"
-					out.Items[pl.itemIdx].Message = msg
-				}
-				continue
+			continue
+		}
+		if !rev.SimulationOK {
+			msg := nonEmpty(rev.SimulationError, "simulation failed")
+			for _, pl := range chunk {
+				out.Items[pl.itemIdx].Status = "failed"
+				out.Items[pl.itemIdx].Message = msg
 			}
-			led, eErr := svc.ExecuteNativeReview(ctx, src.ID, rev.ID, "batch-disperse")
+			continue
+		}
+		preparedChunks = append(preparedChunks, preparedDisperseChunk{chunk: chunk, rev: rev})
+		manifestItems = append(manifestItems, custody.BatchManifestItem{
+			WalletID:  src.ID,
+			ReviewID:  rev.ID,
+			Operation: rev.Operation,
+			TxDigest:  rev.TxDigest,
+		})
+	}
+	if len(preparedChunks) == 0 {
+		return "batch-disperse", nil, nil, out, nil
+	}
+	srcID := src.ID
+	execFn := func(execCtx context.Context) (any, error) {
+		for idx, pc := range preparedChunks {
+			led, eErr := svc.ExecuteNativeReview(execCtx, srcID, pc.rev.ID, "batch-disperse")
 			if eErr != nil {
-				for _, pl := range chunk {
+				for _, pl := range pc.chunk {
 					out.Items[pl.itemIdx].Status = "failed"
 					out.Items[pl.itemIdx].Message = eErr.Error()
 				}
 				continue
 			}
-			sig := nonEmpty(led.TxSignature, rev.ID)
-			for _, pl := range chunk {
+			sig := nonEmpty(led.TxSignature, pc.rev.ID)
+			for _, pl := range pc.chunk {
 				out.Items[pl.itemIdx].Status = "executed"
 				out.Items[pl.itemIdx].TxSignature = sig
 				out.ExecutedCount++
 			}
-			if end < len(pending) {
-				waitCustodyLedgerTerminal(ctx, svc, src.ID, led, 20*time.Second)
+			if idx+1 < len(preparedChunks) {
+				waitCustodyLedgerTerminal(execCtx, svc, srcID, led, 20*time.Second)
 			}
 		}
+		return out, nil
 	}
-
-	const gasReserve uint64 = 2_000_000
-	out.TotalLamports = fmt.Sprintf("%d", totalNeeded)
-	out.TotalSol = custody.FormatLamportsToSOL(totalNeeded)
-	out.SufficientBalance = srcBal.Lamports >= totalNeeded+gasReserve
-	return out, nil
+	return "batch-disperse", manifestItems, execFn, out, nil
 }
 
 func (s *Store) RunBatchConsolidate(ctx context.Context, req BatchConsolidateRequest) (BatchConsolidateResponse, error) {
+	_, _, execFn, immediate, err := s.prepareBatchConsolidate(ctx, req)
+	if err != nil {
+		return BatchConsolidateResponse{}, err
+	}
+	if execFn == nil {
+		return immediate, nil
+	}
+	res, err := execFn(ctx)
+	if err != nil {
+		return BatchConsolidateResponse{}, err
+	}
+	return res.(BatchConsolidateResponse), nil
+}
+
+func (s *Store) prepareBatchConsolidate(ctx context.Context, req BatchConsolidateRequest) (string, []custody.BatchManifestItem, func(context.Context) (any, error), BatchConsolidateResponse, error) {
 	svc, err := s.custodyBackend()
 	if err != nil || svc == nil {
-		return BatchConsolidateResponse{}, errors.New("custody signer unavailable")
+		return "", nil, nil, BatchConsolidateResponse{}, errors.New("custody signer unavailable")
 	}
 	allWallets, err := svc.ListWallets(ctx)
 	if err != nil {
-		return BatchConsolidateResponse{}, err
+		return "", nil, nil, BatchConsolidateResponse{}, err
 	}
 	rawDest := strings.TrimSpace(req.DestinationVault)
 	destAddr := ""
@@ -880,12 +935,12 @@ func (s *Store) RunBatchConsolidate(ctx context.Context, req BatchConsolidateReq
 			}
 		}
 		if destAddr == "" {
-			return BatchConsolidateResponse{}, errors.New("destination vault wallet not found")
+			return "", nil, nil, BatchConsolidateResponse{}, errors.New("destination vault wallet not found")
 		}
 	} else {
 		clean, _, vErr := custody.ValidateSolanaPublicAddress(rawDest)
 		if vErr != nil {
-			return BatchConsolidateResponse{}, errors.New("destinationVault must be @wallet:<id> or Solana Base58 address")
+			return "", nil, nil, BatchConsolidateResponse{}, errors.New("destinationVault must be @wallet:<id> or Solana Base58 address")
 		}
 		destAddr = clean
 	}
@@ -894,25 +949,25 @@ func (s *Store) RunBatchConsolidate(ctx context.Context, req BatchConsolidateReq
 	if strings.TrimSpace(req.KeepReserveSol) != "" {
 		v, pErr := custody.ParseHumanSOLToLamports(req.KeepReserveSol)
 		if pErr != nil {
-			return BatchConsolidateResponse{}, fmt.Errorf("invalid keepReserveSol: %w", pErr)
+			return "", nil, nil, BatchConsolidateResponse{}, fmt.Errorf("invalid keepReserveSol: %w", pErr)
 		}
 		reserve = v
 	}
 
 	sources, err := s.resolveTargetWallets(ctx, req.ClusterID, req.SourceWalletIDs, allWallets)
 	if err != nil {
-		return BatchConsolidateResponse{}, err
+		return "", nil, nil, BatchConsolidateResponse{}, err
 	}
 	if !req.DryRun {
 		if s.isGlobalKillActive(ctx) {
-			return BatchConsolidateResponse{}, errGlobalKillSwitchActive
+			return "", nil, nil, BatchConsolidateResponse{}, errGlobalKillSwitchActive
 		}
 		for _, w := range sources {
 			if w.Custody != custody.CustodyNativeSigner || w.ID == destID || w.PublicKey == destAddr {
 				continue
 			}
 			if err := s.checkMainnetCustodyAllowed(ctx, svc, w.ID); err != nil {
-				return BatchConsolidateResponse{}, err
+				return "", nil, nil, BatchConsolidateResponse{}, err
 			}
 		}
 	}
@@ -922,6 +977,19 @@ func (s *Store) RunBatchConsolidate(ctx context.Context, req BatchConsolidateReq
 		DestinationAddress: destAddr,
 		Items:              make([]BatchTransferItem, 0, len(sources)),
 	}
+	type preparedTokenSweep struct {
+		label string
+		rev   custody.WalletReview
+	}
+	type preparedWalletConsolidate struct {
+		itemIdx     int
+		walletID    string
+		tokenSweeps []preparedTokenSweep
+		solRev      *custody.WalletReview
+		prepErrs    []string
+	}
+	preparedWallets := make([]preparedWalletConsolidate, 0, len(sources))
+	manifestItems := make([]custody.BatchManifestItem, 0, len(sources))
 	var totalLam uint64
 	for _, w := range sources {
 		if w.Custody != custody.CustodyNativeSigner || w.ID == destID || w.PublicKey == destAddr {
@@ -980,13 +1048,15 @@ func (s *Store) RunBatchConsolidate(ctx context.Context, req BatchConsolidateReq
 			out.Items = append(out.Items, item)
 			continue
 		}
-		var (
-			didAny  bool
-			lastSig string
-			errMsgs []string
-		)
-		// 1. Consolidate SPL/Token-2022 tokens FIRST while source wallet still has SOL for fees/ATA creation.
+		itemIdx := len(out.Items)
+		out.Items = append(out.Items, item)
+		pw := preparedWalletConsolidate{
+			itemIdx:  itemIdx,
+			walletID: w.ID,
+		}
+		// 1. Prepare SPL/Token-2022 consolidation reviews up front so the batch manifest covers every leg.
 		for _, tok := range tokensToSweep {
+			label := nonEmpty(tok.Symbol, tok.Mint[:min(6, len(tok.Mint))])
 			tRev, trErr := svc.PrepareReview(ctx, custody.PrepareReviewRequest{
 				WalletID:      w.ID,
 				Operation:     "solana.splTransferChecked",
@@ -998,100 +1068,157 @@ func (s *Store) RunBatchConsolidate(ctx context.Context, req BatchConsolidateReq
 				CreateDestATA: true,
 			})
 			if trErr != nil {
-				errMsgs = append(errMsgs, fmt.Sprintf("%s: %v", nonEmpty(tok.Symbol, tok.Mint[:min(6, len(tok.Mint))]), trErr))
+				pw.prepErrs = append(pw.prepErrs, fmt.Sprintf("%s: %v", label, trErr))
 				continue
 			}
 			if !tRev.SimulationOK {
-				errMsgs = append(errMsgs, fmt.Sprintf("%s: %s", nonEmpty(tok.Symbol, tok.Mint[:min(6, len(tok.Mint))]), nonEmpty(tRev.SimulationError, "simulation failed")))
+				pw.prepErrs = append(pw.prepErrs, fmt.Sprintf("%s: %s", label, nonEmpty(tRev.SimulationError, "simulation failed")))
 				continue
 			}
-			tLed, teErr := svc.ExecuteNativeReview(ctx, w.ID, tRev.ID, "batch-consolidate")
-			if teErr != nil {
-				errMsgs = append(errMsgs, fmt.Sprintf("%s: %v", nonEmpty(tok.Symbol, tok.Mint[:min(6, len(tok.Mint))]), teErr))
-				continue
-			}
-			didAny = true
-			out.TokensConsolidated++
-			lastSig = nonEmpty(tLed.TxSignature, tRev.ID)
-			waitCustodyLedgerTerminal(ctx, svc, w.ID, tLed, 20*time.Second)
+			pw.tokenSweeps = append(pw.tokenSweeps, preparedTokenSweep{label: label, rev: tRev})
+			manifestItems = append(manifestItems, custody.BatchManifestItem{
+				WalletID:  w.ID,
+				ReviewID:  tRev.ID,
+				Operation: tRev.Operation,
+				TxDigest:  tRev.TxDigest,
+			})
 		}
-		// 2. Consolidate SOL above keepReserveSol, re-fetching balance after any SPL sweeps paid ATA rent/fees.
-		if len(tokensToSweep) > 0 {
-			if fresh, fErr := svc.ReadWalletAccountsSlicedRPC(ctx, w.ID, []string{w.PublicKey}, 0, 1); fErr == nil && len(fresh.Lamports) == 1 && !s.providerFixture {
-				if fresh.Lamports[0] > reserve {
-					sweep = fresh.Lamports[0] - reserve
-				} else {
-					sweep = 0
-				}
-			} else if tb, bErr := svc.FetchBalance(ctx, w.ID); bErr == nil {
-				if tb.Lamports > reserve {
-					sweep = tb.Lamports - reserve
-				} else {
-					sweep = 0
-				}
+		// 2. Reserve conservative ATA rent+fee headroom for prepared token sweeps before preparing SOL consolidation.
+		solSweep := sweep
+		if len(pw.tokenSweeps) > 0 {
+			const perTokenFeeAndRent uint64 = 2_054_280
+			overhead := uint64(len(pw.tokenSweeps)) * perTokenFeeAndRent
+			if solSweep > overhead {
+				solSweep -= overhead
+			} else {
+				solSweep = 0
 			}
+			out.Items[itemIdx].AmountLamports = fmt.Sprintf("%d", solSweep)
+			out.Items[itemIdx].AmountSol = custody.FormatLamportsToSOL(solSweep)
 		}
-		if sweep > 0 {
+		if solSweep > 0 {
 			rev, rErr := svc.PrepareReview(ctx, custody.PrepareReviewRequest{
 				WalletID:    w.ID,
 				Operation:   "solana.nativeTransfer",
 				Destination: destAddr,
-				AmountRaw:   sweep,
+				AmountRaw:   solSweep,
 			})
 			if rErr != nil {
-				errMsgs = append(errMsgs, "SOL: "+rErr.Error())
+				pw.prepErrs = append(pw.prepErrs, "SOL: "+rErr.Error())
 			} else if !rev.SimulationOK {
-				errMsgs = append(errMsgs, "SOL: "+nonEmpty(rev.SimulationError, "simulation failed"))
-			} else if led, eErr := svc.ExecuteNativeReview(ctx, w.ID, rev.ID, "batch-consolidate"); eErr != nil {
-				errMsgs = append(errMsgs, "SOL: "+eErr.Error())
+				pw.prepErrs = append(pw.prepErrs, "SOL: "+nonEmpty(rev.SimulationError, "simulation failed"))
 			} else {
-				didAny = true
-				lastSig = nonEmpty(led.TxSignature, rev.ID)
+				revCopy := rev
+				pw.solRev = &revCopy
+				manifestItems = append(manifestItems, custody.BatchManifestItem{
+					WalletID:  w.ID,
+					ReviewID:  rev.ID,
+					Operation: rev.Operation,
+					TxDigest:  rev.TxDigest,
+				})
 			}
 		}
-		if didAny {
-			item.Status = "executed"
-			item.TxSignature = lastSig
-			if len(errMsgs) > 0 {
-				item.Message = "Partial consolidation (" + strings.Join(errMsgs, "; ") + ")"
-			}
-			out.ExecutedCount++
-		} else {
-			item.Status = "failed"
-			item.Message = nonEmpty(strings.Join(errMsgs, "; "), "consolidation failed")
+		if len(pw.tokenSweeps) == 0 && pw.solRev == nil {
+			out.Items[itemIdx].Status = "failed"
+			out.Items[itemIdx].Message = nonEmpty(strings.Join(pw.prepErrs, "; "), "consolidation failed")
+			continue
 		}
-		out.Items = append(out.Items, item)
+		preparedWallets = append(preparedWallets, pw)
 	}
 	out.TotalLamports = fmt.Sprintf("%d", totalLam)
 	out.TotalSol = custody.FormatLamportsToSOL(totalLam)
-	return out, nil
+
+	if req.DryRun || len(manifestItems) == 0 {
+		return "batch-consolidate", nil, nil, out, nil
+	}
+	execFn := func(execCtx context.Context) (any, error) {
+		for _, pw := range preparedWallets {
+			var (
+				didAny  bool
+				lastSig string
+				errMsgs = append([]string(nil), pw.prepErrs...)
+			)
+			for _, ts := range pw.tokenSweeps {
+				tLed, teErr := svc.ExecuteNativeReview(execCtx, pw.walletID, ts.rev.ID, "batch-consolidate")
+				if teErr != nil {
+					errMsgs = append(errMsgs, fmt.Sprintf("%s: %v", ts.label, teErr))
+					continue
+				}
+				didAny = true
+				out.TokensConsolidated++
+				lastSig = nonEmpty(tLed.TxSignature, ts.rev.ID)
+				waitCustodyLedgerTerminal(execCtx, svc, pw.walletID, tLed, 20*time.Second)
+			}
+			if pw.solRev != nil {
+				if led, eErr := svc.ExecuteNativeReview(execCtx, pw.walletID, pw.solRev.ID, "batch-consolidate"); eErr != nil {
+					errMsgs = append(errMsgs, "SOL: "+eErr.Error())
+				} else {
+					didAny = true
+					lastSig = nonEmpty(led.TxSignature, pw.solRev.ID)
+				}
+			}
+			if didAny {
+				out.Items[pw.itemIdx].Status = "executed"
+				out.Items[pw.itemIdx].TxSignature = lastSig
+				if len(errMsgs) > 0 {
+					out.Items[pw.itemIdx].Message = "Partial consolidation (" + strings.Join(errMsgs, "; ") + ")"
+				}
+				out.ExecutedCount++
+			} else {
+				out.Items[pw.itemIdx].Status = "failed"
+				out.Items[pw.itemIdx].Message = nonEmpty(strings.Join(errMsgs, "; "), "consolidation failed")
+			}
+		}
+		return out, nil
+	}
+	return "batch-consolidate", manifestItems, execFn, out, nil
 }
 
 // ScanReclaimRent scans wallets (or an entire Cluster) for 0-balance SPL/Token-2022 accounts and optional dust
 // to calculate exact reclaimable SOL rent (~0.00203928 SOL per closed token account).
 func (s *Store) ScanReclaimRent(ctx context.Context, req RentReclaimRequest) (RentReclaimResponse, error) {
+	_, _, execFn, immediate, err := s.prepareReclaimRent(ctx, req)
+	if err != nil {
+		return RentReclaimResponse{}, err
+	}
+	if execFn == nil {
+		return immediate, nil
+	}
+	res, err := execFn(ctx)
+	if err != nil {
+		return RentReclaimResponse{}, err
+	}
+	return res.(RentReclaimResponse), nil
+}
+
+var devnetWENSATProtectedCoreMint = func() string {
+	m, _ := onchain.WENMiningMintPDA(onchain.WENMiningDevnetProgramID, onchain.WENMiningDevnetLedgerID)
+	return m
+}()
+
+func (s *Store) prepareReclaimRent(ctx context.Context, req RentReclaimRequest) (string, []custody.BatchManifestItem, func(context.Context) (any, error), RentReclaimResponse, error) {
 	svc, err := s.custodyBackend()
 	if err != nil || svc == nil {
-		return RentReclaimResponse{}, errors.New("custody signer unavailable")
+		return "", nil, nil, RentReclaimResponse{}, errors.New("custody signer unavailable")
 	}
 	allWallets, err := svc.ListWallets(ctx)
 	if err != nil {
-		return RentReclaimResponse{}, err
+		return "", nil, nil, RentReclaimResponse{}, err
 	}
 	targets, err := s.resolveTargetWallets(ctx, req.ClusterID, req.WalletIDs, allWallets)
 	if err != nil {
-		return RentReclaimResponse{}, err
+		return "", nil, nil, RentReclaimResponse{}, err
 	}
 	if req.Execute {
 		if s.isGlobalKillActive(ctx) {
-			return RentReclaimResponse{}, errGlobalKillSwitchActive
+			return "", nil, nil, RentReclaimResponse{}, errGlobalKillSwitchActive
 		}
 		for _, w := range targets {
 			if w.Custody != custody.CustodyNativeSigner {
 				continue
 			}
 			if err := s.checkMainnetCustodyAllowed(ctx, svc, w.ID); err != nil {
-				return RentReclaimResponse{}, err
+				return "", nil, nil, RentReclaimResponse{}, err
 			}
 		}
 	}
@@ -1116,6 +1243,15 @@ func (s *Store) ScanReclaimRent(ctx context.Context, req RentReclaimRequest) (Re
 		DestinationAddress: destAddr,
 		Items:              make([]RentReclaimAccountItem, 0),
 	}
+	type preparedReclaimOp struct {
+		walletID string
+		rev      custody.WalletReview
+		itemIdxs []int
+		isDust   bool
+	}
+	preparedOps := make([]preparedReclaimOp, 0)
+	manifestItems := make([]custody.BatchManifestItem, 0)
+
 	var totalRent uint64
 	for _, w := range targets {
 		if w.Custody != custody.CustodyNativeSigner {
@@ -1149,6 +1285,7 @@ func (s *Store) ScanReclaimRent(ctx context.Context, req RentReclaimRequest) (Re
 			amountRaw    uint64
 			decimals     uint8
 			tokenProgram string
+			valueUSD     float64
 		}
 		emptyForWallet := make([]emptyCloseTarget, 0)
 		dustForWallet := make([]dustBurnTarget, 0)
@@ -1162,14 +1299,15 @@ func (s *Store) ScanReclaimRent(ctx context.Context, req RentReclaimRequest) (Re
 			isEmpty := tok.AmountRaw == 0
 			isProtectedMint := tok.Mint == onchain.SOL ||
 				tok.Mint == onchain.USDC ||
-				tok.Mint == "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB" ||
+				tok.Mint == onchain.USDT ||
 				tok.Mint == onchain.JitoSOLMainnetMint ||
 				tok.Mint == onchain.MarinadeMSOLMainnetMint ||
 				tok.Mint == onchain.FcodStakingDevnetMint ||
 				tok.Mint == onchain.WENMiningMainnetBTCMint ||
 				tok.Mint == onchain.WENMiningDevnetBTCMint ||
 				tok.Mint == onchain.WENMiningDevnetQABTCMint ||
-				tok.Mint == onchain.WENMiningDevnetQAMint
+				tok.Mint == onchain.WENMiningDevnetQAMint ||
+				(devnetWENSATProtectedCoreMint != "" && tok.Mint == devnetWENSATProtectedCoreMint)
 			isPricedDust := tok.ValueUSD > 0 && tok.ValueUSD < 0.01
 			isExplicitBurn := confirmBurnSet[tok.Mint]
 			// Fail-closed: never auto-burn an unpriced token (ValueUSD == 0) unless explicitly listed in ConfirmBurnMints.
@@ -1209,6 +1347,7 @@ func (s *Store) ScanReclaimRent(ctx context.Context, req RentReclaimRequest) (Re
 					amountRaw:    tok.AmountRaw,
 					decimals:     tok.Decimals,
 					tokenProgram: tok.TokenProgram,
+					valueUSD:     tok.ValueUSD,
 				})
 			}
 		}
@@ -1262,23 +1401,17 @@ func (s *Store) ScanReclaimRent(ctx context.Context, req RentReclaimRequest) (Re
 					}
 					continue
 				}
-				led, eErr := svc.ExecuteNativeReview(ctx, w.ID, rev.ID, "rent-reclaim")
-				if eErr != nil {
-					for _, ec := range chunk {
-						out.Items[ec.itemIdx].Status = "failed"
-						out.Items[ec.itemIdx].Message = eErr.Error()
-					}
-					continue
-				}
-				sig := nonEmpty(led.TxSignature, rev.ID)
+				idxs := make([]int, 0, len(chunk))
 				for _, ec := range chunk {
-					out.Items[ec.itemIdx].Status = "executed"
-					out.Items[ec.itemIdx].TxSignature = sig
-					out.ClosedCount++
+					idxs = append(idxs, ec.itemIdx)
 				}
-				if end < len(emptyForWallet) || len(dustForWallet) > 0 {
-					waitCustodyLedgerTerminal(ctx, svc, w.ID, led, 20*time.Second)
-				}
+				preparedOps = append(preparedOps, preparedReclaimOp{walletID: w.ID, rev: rev, itemIdxs: idxs, isDust: false})
+				manifestItems = append(manifestItems, custody.BatchManifestItem{
+					WalletID:  w.ID,
+					ReviewID:  rev.ID,
+					Operation: rev.Operation,
+					TxDigest:  rev.TxDigest,
+				})
 			}
 		}
 		if req.Execute && len(dustForWallet) > 0 {
@@ -1290,7 +1423,11 @@ func (s *Store) ScanReclaimRent(ctx context.Context, req RentReclaimRequest) (Re
 				}
 				chunk := dustForWallet[start:end]
 				burnLegs := make([]custody.BatchBurnCloseInput, 0, len(chunk))
+				var totalDustUSD float64
 				for _, dc := range chunk {
+					if dc.valueUSD > 0 {
+						totalDustUSD += dc.valueUSD
+					}
 					burnLegs = append(burnLegs, custody.BatchBurnCloseInput{
 						Mint:         dc.mint,
 						AmountRaw:    dc.amountRaw,
@@ -1302,6 +1439,7 @@ func (s *Store) ScanReclaimRent(ctx context.Context, req RentReclaimRequest) (Re
 					WalletID:               w.ID,
 					Operation:              "solana.burnAndCloseTokenAccount",
 					Destination:            destAddr,
+					EstimatedUSD:           totalDustUSD,
 					BatchBurnCloseAccounts: burnLegs,
 				})
 				if rErr != nil {
@@ -1319,31 +1457,52 @@ func (s *Store) ScanReclaimRent(ctx context.Context, req RentReclaimRequest) (Re
 					}
 					continue
 				}
-				led, eErr := svc.ExecuteNativeReview(ctx, w.ID, rev.ID, "token-incinerator")
-				if eErr != nil {
-					for _, dc := range chunk {
-						out.Items[dc.itemIdx].Status = "failed"
-						out.Items[dc.itemIdx].Message = eErr.Error()
-					}
-					continue
-				}
-				sig := nonEmpty(led.TxSignature, rev.ID)
+				idxs := make([]int, 0, len(chunk))
 				for _, dc := range chunk {
-					out.Items[dc.itemIdx].Status = "executed"
-					out.Items[dc.itemIdx].TxSignature = sig
-					out.Items[dc.itemIdx].Message = "Burned dust & reclaimed rent"
-					out.ClosedCount++
+					idxs = append(idxs, dc.itemIdx)
 				}
-				if end < len(dustForWallet) {
-					waitCustodyLedgerTerminal(ctx, svc, w.ID, led, 20*time.Second)
-				}
+				preparedOps = append(preparedOps, preparedReclaimOp{walletID: w.ID, rev: rev, itemIdxs: idxs, isDust: true})
+				manifestItems = append(manifestItems, custody.BatchManifestItem{
+					WalletID:  w.ID,
+					ReviewID:  rev.ID,
+					Operation: rev.Operation,
+					TxDigest:  rev.TxDigest,
+				})
 			}
 		}
 	}
 	out.ReclaimableAccounts = len(out.Items)
 	out.TotalRentLamports = fmt.Sprintf("%d", totalRent)
 	out.TotalRentSol = custody.FormatLamportsToSOL(totalRent)
-	return out, nil
+	if !req.Execute || len(manifestItems) == 0 {
+		return "rent-reclaim", nil, nil, out, nil
+	}
+	execFn := func(execCtx context.Context) (any, error) {
+		for i, op := range preparedOps {
+			led, eErr := svc.ExecuteNativeReview(execCtx, op.walletID, op.rev.ID, "rent-reclaim")
+			if eErr != nil {
+				for _, itemIdx := range op.itemIdxs {
+					out.Items[itemIdx].Status = "failed"
+					out.Items[itemIdx].Message = eErr.Error()
+				}
+				continue
+			}
+			sig := nonEmpty(led.TxSignature, op.rev.ID)
+			for _, itemIdx := range op.itemIdxs {
+				out.Items[itemIdx].Status = "executed"
+				out.Items[itemIdx].TxSignature = sig
+				if op.isDust {
+					out.Items[itemIdx].Message = "Burned dust & reclaimed rent"
+				}
+				out.ClosedCount++
+			}
+			if i+1 < len(preparedOps) && preparedOps[i+1].walletID == op.walletID {
+				waitCustodyLedgerTerminal(execCtx, svc, op.walletID, led, 20*time.Second)
+			}
+		}
+		return out, nil
+	}
+	return "rent-reclaim", manifestItems, execFn, out, nil
 }
 
 func (h *HTTPHandler) handleWalletClustersAndBatchAPI(w http.ResponseWriter, r *http.Request, token, rel string) {
@@ -1582,15 +1741,14 @@ func (h *HTTPHandler) handleWalletClustersAndBatchAPI(w http.ResponseWriter, r *
 		if !httpapi.DecodeStrictJSON(w, r, 32*1024, &req) {
 			return
 		}
-		callCtx := ctx
 		if !req.DryRun && h.hasAnyOwnerAuth(ctx) {
-			authCtx, ok := h.requireStepUpCtx(w, r, token, "execute-batch", "*")
-			if !ok {
-				return
-			}
-			callCtx = authCtx
+			h.executeManifestBoundBatch(w, r, token, rel, req, func(pCtx context.Context) (string, []custody.BatchManifestItem, func(context.Context) (any, error), any, error) {
+				actor, items, execFn, imm, err := h.store.prepareBatchDisperse(pCtx, req)
+				return actor, items, execFn, imm, err
+			})
+			return
 		}
-		res, err := h.store.RunBatchDisperse(callCtx, req)
+		res, err := h.store.RunBatchDisperse(ctx, req)
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
@@ -1609,15 +1767,14 @@ func (h *HTTPHandler) handleWalletClustersAndBatchAPI(w http.ResponseWriter, r *
 		if !httpapi.DecodeStrictJSON(w, r, 32*1024, &req) {
 			return
 		}
-		callCtx := ctx
 		if !req.DryRun && h.hasAnyOwnerAuth(ctx) {
-			authCtx, ok := h.requireStepUpCtx(w, r, token, "execute-batch", "*")
-			if !ok {
-				return
-			}
-			callCtx = authCtx
+			h.executeManifestBoundBatch(w, r, token, rel, req, func(pCtx context.Context) (string, []custody.BatchManifestItem, func(context.Context) (any, error), any, error) {
+				actor, items, execFn, imm, err := h.store.prepareBatchConsolidate(pCtx, req)
+				return actor, items, execFn, imm, err
+			})
+			return
 		}
-		res, err := h.store.RunBatchConsolidate(callCtx, req)
+		res, err := h.store.RunBatchConsolidate(ctx, req)
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
@@ -1636,15 +1793,14 @@ func (h *HTTPHandler) handleWalletClustersAndBatchAPI(w http.ResponseWriter, r *
 		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &req) {
 			return
 		}
-		callCtx := ctx
 		if req.Execute && h.hasAnyOwnerAuth(ctx) {
-			authCtx, ok := h.requireStepUpCtx(w, r, token, "execute-batch", "*")
-			if !ok {
-				return
-			}
-			callCtx = authCtx
+			h.executeManifestBoundBatch(w, r, token, rel, req, func(pCtx context.Context) (string, []custody.BatchManifestItem, func(context.Context) (any, error), any, error) {
+				actor, items, execFn, imm, err := h.store.prepareReclaimRent(pCtx, req)
+				return actor, items, execFn, imm, err
+			})
+			return
 		}
-		res, err := h.store.ScanReclaimRent(callCtx, req)
+		res, err := h.store.ScanReclaimRent(ctx, req)
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
@@ -1663,15 +1819,14 @@ func (h *HTTPHandler) handleWalletClustersAndBatchAPI(w http.ResponseWriter, r *
 		if !httpapi.DecodeStrictJSON(w, r, 32*1024, &req) {
 			return
 		}
-		callCtx := ctx
 		if !req.DryRun && h.hasAnyOwnerAuth(ctx) {
-			authCtx, ok := h.requireStepUpCtx(w, r, token, "execute-batch", "*")
-			if !ok {
-				return
-			}
-			callCtx = authCtx
+			h.executeManifestBoundBatch(w, r, token, rel, req, func(pCtx context.Context) (string, []custody.BatchManifestItem, func(context.Context) (any, error), any, error) {
+				actor, items, execFn, imm, err := h.store.prepareBatchSolanaSwap(pCtx, req)
+				return actor, items, execFn, imm, err
+			})
+			return
 		}
-		res, err := h.store.RunBatchSolanaSwap(callCtx, req)
+		res, err := h.store.RunBatchSolanaSwap(ctx, req)
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return

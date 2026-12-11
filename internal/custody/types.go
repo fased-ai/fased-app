@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
@@ -33,6 +34,7 @@ const (
 	ReviewStatusExpired   = "expired"
 
 	LedgerReserved  = "reserved"
+	MaxBurnDustUSD  = 1.00
 	LedgerBroadcast = "broadcast"
 	LedgerConfirmed = "confirmed"
 	LedgerFailed    = "failed"
@@ -187,6 +189,7 @@ type WalletPolicy struct {
 	BlockFreezeAuthority bool          `json:"blockFreezeAuthority,omitempty"`
 	MinOrganicScore      float64       `json:"minOrganicScore,omitempty"`
 	AllowAnySwapToken    bool          `json:"allowAnySwapToken,omitempty"`
+	AllowBridgeDeposits  bool          `json:"allowBridgeDeposits,omitempty"`
 	ExpiresAt            int64         `json:"expiresAt,omitempty"`
 	Mining               *MiningPolicy `json:"mining,omitempty"`
 	Sweep                *SweepPolicy  `json:"sweep,omitempty"`
@@ -779,10 +782,69 @@ func IsSweepPolicyTighterOrEqual(prev, next *SweepPolicy) bool {
 	return true
 }
 
+// BatchManifestItem identifies one prepared signer review bound into a single-batch owner proof.
+type BatchManifestItem struct {
+	WalletID  string `json:"walletId"`
+	ReviewID  string `json:"reviewId"`
+	Operation string `json:"operation,omitempty"`
+	TxDigest  string `json:"txDigest,omitempty"`
+}
+
+// ComputeBatchManifestDigest returns the canonical 64-hex SHA-256 digest binding a batch actor
+// to an exact sorted set of prepared (walletId, reviewId, operation, txDigest) items.
+func ComputeBatchManifestDigest(actor string, items []BatchManifestItem) string {
+	norm := make([]string, 0, len(items))
+	for _, it := range items {
+		norm = append(norm, strings.TrimSpace(it.WalletID)+"|"+
+			strings.TrimSpace(it.ReviewID)+"|"+
+			strings.TrimSpace(it.Operation)+"|"+
+			strings.ToLower(strings.TrimSpace(it.TxDigest)))
+	}
+	slices.Sort(norm)
+	payload := "fased-custody-batch:v1\x00" + strings.TrimSpace(actor) + "\x00" + strings.Join(norm, "\n")
+	sum := sha256.Sum256([]byte(payload))
+	return hex.EncodeToString(sum[:])
+}
+
+// ValidateWalletPolicyNumbers rejects negative, NaN, Inf, or out-of-range numeric/timestamp policy fields.
+func ValidateWalletPolicyNumbers(p WalletPolicy) error {
+	if math.IsNaN(p.AutoApproveMaxUSD) || math.IsInf(p.AutoApproveMaxUSD, 0) || p.AutoApproveMaxUSD < 0 {
+		return fmt.Errorf("%w: autoApproveMaxUsd must be a finite non-negative number", ErrPolicyDenied)
+	}
+	if math.IsNaN(p.DailyLossCapUSD) || math.IsInf(p.DailyLossCapUSD, 0) || p.DailyLossCapUSD < 0 {
+		return fmt.Errorf("%w: dailyLossCapUsd must be a finite non-negative number", ErrPolicyDenied)
+	}
+	if math.IsNaN(p.MaxDailyUSD) || math.IsInf(p.MaxDailyUSD, 0) || p.MaxDailyUSD < 0 {
+		return fmt.Errorf("%w: maxDailyUsd must be a finite non-negative number", ErrPolicyDenied)
+	}
+	if math.IsNaN(p.MaxWeeklyUSD) || math.IsInf(p.MaxWeeklyUSD, 0) || p.MaxWeeklyUSD < 0 {
+		return fmt.Errorf("%w: maxWeeklyUsd must be a finite non-negative number", ErrPolicyDenied)
+	}
+	if math.IsNaN(p.MinOrganicScore) || math.IsInf(p.MinOrganicScore, 0) || p.MinOrganicScore < 0 || p.MinOrganicScore > 100 {
+		return fmt.Errorf("%w: minOrganicScore must be a finite number between 0 and 100", ErrPolicyDenied)
+	}
+	if p.ExpiresAt < 0 {
+		return fmt.Errorf("%w: expiresAt must be non-negative", ErrPolicyDenied)
+	}
+	if p.MaxSlippageBps > 5000 {
+		return fmt.Errorf("%w: maxSlippageBps cannot exceed 5000 (50%%)", ErrPolicyDenied)
+	}
+	if p.SOLCap.Decimals > 18 {
+		return fmt.Errorf("%w: invalid SOL decimals %d", ErrPolicyDenied, p.SOLCap.Decimals)
+	}
+	return nil
+}
+
 // IsPolicyTighterOrEqual returns true when next never expands authority relative to prev.
 func IsPolicyTighterOrEqual(prevRaw, nextRaw WalletPolicy) bool {
+	if ValidateWalletPolicyNumbers(nextRaw) != nil {
+		return false
+	}
 	prev := NormalizePolicy(prevRaw)
 	next := NormalizePolicy(nextRaw)
+	if ValidateWalletPolicyNumbers(next) != nil {
+		return false
+	}
 	if prev.Role != next.Role {
 		return false
 	}
@@ -871,6 +933,9 @@ func IsPolicyTighterOrEqual(prevRaw, nextRaw WalletPolicy) bool {
 		return false
 	}
 	if !prev.AllowAnySwapToken && next.AllowAnySwapToken {
+		return false
+	}
+	if !prev.AllowBridgeDeposits && next.AllowBridgeDeposits {
 		return false
 	}
 	if next.MinOrganicScore < prev.MinOrganicScore {

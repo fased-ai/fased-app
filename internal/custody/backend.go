@@ -24,6 +24,7 @@ type Backend interface {
 	RotateOwnerPassword(ctx context.Context, currentPassword, newPassword string) error
 	AuthorizeOwnerAction(ctx context.Context, password, action, walletID string) (string, time.Time, error)
 	AuthorizeOwnerActionBound(ctx context.Context, password, action, walletID, bindingDigest string) (string, time.Time, error)
+	RegisterBatchManifest(ctx context.Context, actor string, items []BatchManifestItem) (string, error)
 	HasOwnerPasskeys(ctx context.Context) (bool, error)
 	ListOwnerPasskeys(ctx context.Context) ([]OwnerPasskey, error)
 	DeleteOwnerPasskey(ctx context.Context, credentialID string) (bool, error)

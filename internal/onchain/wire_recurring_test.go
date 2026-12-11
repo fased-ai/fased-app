@@ -23,10 +23,16 @@ func TestJupiterRecurringV1WireValidationAndDrainRejection(t *testing.T) {
 	attacker := key32(t, "11111111111111111111111111111112")
 	ataProg := key32(t, AssociatedToken)
 
-	// 1. Valid Recurring DCA transaction (ComputeBudget + JupiterRecurringV1) must succeed.
+	// 1. Valid Recurring DCA transaction (ComputeBudget + JupiterRecurringV1 open_dca_v2) must succeed.
+	openDCAData := make([]byte, 40)
+	copy(openDCAData[:8], DiscJupiterRecurringOpenDCAV2[:])
+	binary.LittleEndian.PutUint64(openDCAData[8:16], 1)
+	binary.LittleEndian.PutUint64(openDCAData[16:24], 1_000_000_000)
+	binary.LittleEndian.PutUint64(openDCAData[24:32], 250_000_000)
+	binary.LittleEndian.PutUint64(openDCAData[32:40], 3600)
 	validTx := buildCustomLegacyTx(t, 1, [][32]byte{owner, compProg, ataProg, recProg}, []testIxSpec{
 		{progIdx: 1, accts: nil, data: []byte{2, 0x20, 0xa1, 0x07, 0}},
-		{progIdx: 3, accts: []byte{0, 2}, data: []byte{1, 2, 3, 4}},
+		{progIdx: 3, accts: []byte{0, 2}, data: openDCAData},
 	}, nil)
 	pkt, err := ExtractAndValidateJupiterRecurringPacket(validTx, owner)
 	if err != nil {
@@ -50,7 +56,7 @@ func TestJupiterRecurringV1WireValidationAndDrainRejection(t *testing.T) {
 
 	// 3. Disallowed foreign program must fail closed.
 	badProgTx := buildCustomLegacyTx(t, 1, [][32]byte{owner, attacker, recProg}, []testIxSpec{
-		{progIdx: 2, accts: []byte{0}, data: []byte{1}},
+		{progIdx: 2, accts: []byte{0}, data: openDCAData},
 		{progIdx: 1, accts: []byte{0}, data: []byte{9}},
 	}, nil)
 	if _, _, err := ExtractAndValidateJupiterRecurringMessage(badProgTx, owner); err == nil || !strings.Contains(err.Error(), "disallowed program") {

@@ -301,6 +301,19 @@ func (c *SocketClient) AuthorizeOwnerActionBound(ctx context.Context, password, 
 	return resp.Proof, time.Unix(resp.ExpiresAt, 0).UTC(), nil
 }
 
+func (c *SocketClient) RegisterBatchManifest(ctx context.Context, actor string, items []BatchManifestItem) (string, error) {
+	var resp struct {
+		BindingDigest string `json:"bindingDigest"`
+	}
+	if err := c.do(ctx, http.MethodPost, "/v1/owner/batch-manifest", map[string]any{
+		"actor": actor,
+		"items": items,
+	}, &resp); err != nil {
+		return "", err
+	}
+	return resp.BindingDigest, nil
+}
+
 func (c *SocketClient) ListOwnerPasskeys(ctx context.Context) ([]OwnerPasskey, error) {
 	var resp struct {
 		Passkeys []OwnerPasskey `json:"passkeys"`

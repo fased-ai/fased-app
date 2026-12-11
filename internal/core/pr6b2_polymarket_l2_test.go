@@ -250,17 +250,23 @@ func TestPR6B2PolymarketL2HTTPRoutesAndStepUp(t *testing.T) {
 		t.Fatalf("expected 200 derived=false, got %d %s", code, body)
 	}
 
-	// 2. POST l2-derive WITHOUT step-up -> 403
-	code, _ = doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/predictions/polymarket/l2-derive", ts.URL, token, csrf, "", map[string]any{
+	// 2. POST l2-derive WITHOUT step-up -> 403 with bindingDigest challenge.
+	code, l2ChalBody := doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/predictions/polymarket/l2-derive", ts.URL, token, csrf, "", map[string]any{
 		"walletId": ew.ID,
 		"network":  "polygon",
 	})
 	if code != 403 {
 		t.Fatalf("expected 403 on l2-derive without step-up, got %d", code)
 	}
+	var l2Chal struct {
+		BindingDigest string `json:"bindingDigest"`
+	}
+	if err := json.Unmarshal(l2ChalBody, &l2Chal); err != nil || l2Chal.BindingDigest == "" {
+		t.Fatalf("expected bindingDigest on l2-derive challenge, got %s", l2ChalBody)
+	}
 
-	// 3. POST l2-derive WITH step-up ("evm-sign" matching fased-signer daemon_evm.go) -> 200 derived=true
-	suTok := mintPR5G1StepUp(t, ts.URL, token, csrf, ownerPass, "evm-sign", ew.ID, "")
+	// 3. POST l2-derive WITH digest-bound step-up ("evm-sign") -> 200 derived=true
+	suTok := mintPR5G1StepUp(t, ts.URL, token, csrf, ownerPass, "evm-sign", ew.ID, l2Chal.BindingDigest)
 	code, body = doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/predictions/polymarket/l2-derive", ts.URL, token, csrf, suTok, map[string]any{
 		"walletId": ew.ID,
 		"network":  "polygon",
@@ -307,13 +313,19 @@ func TestPR6B2PolymarketL2HTTPRoutesAndStepUp(t *testing.T) {
 		t.Fatalf("expected 200 ready=false missingApprovals=6, got %d %s", code, rBody)
 	}
 
-	// 7. POST approve WITHOUT step-up -> 403
-	code, _ = doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/predictions/polymarket/approve", ts.URL, token, csrf, "", map[string]any{
+	// 7. POST approve WITHOUT step-up -> 403 with bindingDigest challenge.
+	code, appChalBody := doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/predictions/polymarket/approve", ts.URL, token, csrf, "", map[string]any{
 		"walletId": ew.ID,
 		"network":  "polygon",
 	})
 	if code != 403 {
 		t.Fatalf("expected 403 on approve without step-up, got %d", code)
+	}
+	var appChal struct {
+		BindingDigest string `json:"bindingDigest"`
+	}
+	if err := json.Unmarshal(appChalBody, &appChal); err != nil || appChal.BindingDigest == "" {
+		t.Fatalf("expected bindingDigest on approve challenge, got %s", appChalBody)
 	}
 
 	// 8. POST approve dryRun WITHOUT step-up -> 200 simulated (does not flip ready)
@@ -326,8 +338,8 @@ func TestPR6B2PolymarketL2HTTPRoutesAndStepUp(t *testing.T) {
 		t.Fatalf("expected 200 dryRun simulated + ready=false, got %d %s", code, dryBody)
 	}
 
-	// 9. POST approve WITH "polymarket-approve" step-up -> 200 confirmed + ready=true
-	approveSu := mintPR5G1StepUp(t, ts.URL, token, csrf, ownerPass, "polymarket-approve", ew.ID, "")
+	// 9. POST approve WITH digest-bound "polymarket-approve" step-up -> 200 confirmed + ready=true
+	approveSu := mintPR5G1StepUp(t, ts.URL, token, csrf, ownerPass, "polymarket-approve", ew.ID, appChal.BindingDigest)
 	code, appBody := doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/predictions/polymarket/approve", ts.URL, token, csrf, approveSu, map[string]any{
 		"walletId": ew.ID,
 		"network":  "polygon",
