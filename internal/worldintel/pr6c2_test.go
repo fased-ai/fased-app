@@ -10,7 +10,6 @@ import (
 	"time"
 )
 
-
 const sampleTelegramHTML = `<!DOCTYPE html>
 <html><body>
 <div class="tgme_channel_info">WatcherGuru</div>

@@ -94,18 +94,18 @@ func (h *HTTPHandler) worldIntelMatchMarketsAPI(ctx context.Context, w http.Resp
 				}
 				seenID[sm.ID] = true
 				candidates = append(candidates, worldintel.PredictionMarket{
-					ID:         sm.ID,
-					Venue:      worldintel.VenuePolymarket,
-					Slug:       sm.Slug,
-					Question:   sm.Question,
-					Category:   sm.Category,
-					YesProb:    sm.YesProb,
-					NoProb:     sm.NoProb,
-					Volume24h:  sm.VolumeUSD,
-					Liquidity:  sm.LiquidityUSD,
-					URL:        sm.URL,
-					EndDate:    sm.EndDateISO,
-					Region:     worldintel.RegionGlobal,
+					ID:        sm.ID,
+					Venue:     worldintel.VenuePolymarket,
+					Slug:      sm.Slug,
+					Question:  sm.Question,
+					Category:  sm.Category,
+					YesProb:   sm.YesProb,
+					NoProb:    sm.NoProb,
+					Volume24h: sm.VolumeUSD,
+					Liquidity: sm.LiquidityUSD,
+					URL:       sm.URL,
+					EndDate:   sm.EndDateISO,
+					Region:    worldintel.RegionGlobal,
 				})
 			}
 			matches = worldintel.MatchMarketsForHeadline(title, summary, category, tickers, candidates, limit)
