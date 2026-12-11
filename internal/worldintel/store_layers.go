@@ -139,6 +139,19 @@ CREATE TABLE IF NOT EXISTS news_engine_settings (
 	value_json TEXT NOT NULL,
 	updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS news_translations (
+	item_id TEXT NOT NULL,
+	target_lang TEXT NOT NULL,
+	source_lang TEXT NOT NULL,
+	title TEXT NOT NULL,
+	summary TEXT NOT NULL,
+	provider TEXT NOT NULL,
+	model TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	PRIMARY KEY (item_id, target_lang)
+);
+CREATE INDEX IF NOT EXISTS idx_news_translations_created ON news_translations(created_at DESC);
 `
 	_, err := db.Exec(ddl)
 	if err != nil {
@@ -761,6 +774,97 @@ func computeMedianFloat64(vals []float64) float64 {
 		return cp[mid]
 	}
 	return math.Round(((cp[mid-1]+cp[mid])/2.0)*10) / 10
+}
+
+func (s *store) getTranslation(ctx context.Context, itemID, targetLang string) (HeadlineTranslation, bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.db == nil {
+		return HeadlineTranslation{}, false, errors.New("worldintel store closed")
+	}
+	var out HeadlineTranslation
+	err := s.reader().QueryRowContext(ctx, `
+SELECT item_id, target_lang, source_lang, title, summary, provider, model, created_at
+FROM news_translations
+WHERE item_id = ? AND target_lang = ?
+`, itemID, targetLang).Scan(
+		&out.ItemID, &out.TargetLang, &out.SourceLang, &out.Title, &out.Summary, &out.Provider, &out.Model, &out.CreatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return HeadlineTranslation{}, false, nil
+		}
+		return HeadlineTranslation{}, false, err
+	}
+	out.Cached = true
+	return out, true, nil
+}
+
+func (s *store) upsertTranslation(ctx context.Context, tr HeadlineTranslation) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.db == nil {
+		return errors.New("worldintel store closed")
+	}
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO news_translations
+	(item_id, target_lang, source_lang, title, summary, provider, model, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(item_id, target_lang) DO UPDATE SET
+	source_lang = excluded.source_lang,
+	title = excluded.title,
+	summary = excluded.summary,
+	provider = excluded.provider,
+	model = excluded.model,
+	created_at = excluded.created_at
+`, tr.ItemID, tr.TargetLang, tr.SourceLang, tr.Title, tr.Summary, tr.Provider, tr.Model, tr.CreatedAt)
+	return err
+}
+
+func (s *store) listTranslationsForIDs(ctx context.Context, itemIDs []string, targetLang string) (map[string]HeadlineTranslation, error) {
+	out := make(map[string]HeadlineTranslation)
+	if len(itemIDs) == 0 || targetLang == "" {
+		return out, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.db == nil {
+		return out, errors.New("worldintel store closed")
+	}
+	const chunkSize = 200
+	db := s.reader()
+	for start := 0; start < len(itemIDs); start += chunkSize {
+		end := minInt(start+chunkSize, len(itemIDs))
+		batch := itemIDs[start:end]
+		args := make([]any, 0, len(batch)+1)
+		args = append(args, targetLang)
+		placeholders := make([]string, len(batch))
+		for i, id := range batch {
+			args = append(args, id)
+			placeholders[i] = "?"
+		}
+		rows, err := db.QueryContext(ctx, `
+SELECT item_id, target_lang, source_lang, title, summary, provider, model, created_at
+FROM news_translations
+WHERE target_lang = ? AND item_id IN (`+strings.Join(placeholders, ",")+`)
+`, args...)
+		if err != nil {
+			return out, err
+		}
+		for rows.Next() {
+			var tr HeadlineTranslation
+			if err := rows.Scan(
+				&tr.ItemID, &tr.TargetLang, &tr.SourceLang, &tr.Title, &tr.Summary, &tr.Provider, &tr.Model, &tr.CreatedAt,
+			); err != nil {
+				rows.Close()
+				return out, err
+			}
+			tr.Cached = true
+			out[tr.ItemID] = tr
+		}
+		rows.Close()
+	}
+	return out, nil
 }
 
 // storyRing holds the 96-hour hot in-memory story index with pre-computed 512-dim vectors,

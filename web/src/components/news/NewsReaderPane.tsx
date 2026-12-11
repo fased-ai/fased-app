@@ -3,6 +3,7 @@ import { safeHttpsHref } from "../../agents-v2";
 import {
   CandlestickChart,
   ExternalLink,
+  Globe2,
   MessageSquare,
   ShieldCheck,
   Sparkles,
@@ -10,6 +11,8 @@ import {
 } from "../../icons";
 import type { MarketRequestClient } from "../../market-data";
 import {
+  displayEventSummary,
+  displayEventTitle,
   formatCatalystLabel,
   formatCompactUSD,
   formatMarketEndDate,
@@ -51,6 +54,8 @@ export interface NewsReaderPaneProps {
   selectedEvent: IntelEvent | null;
   selectedAnalysis?: NewsAnalysis | null;
   analyzingStory?: boolean;
+  translatingEvent?: boolean;
+  translateTargetLang?: string;
   matchedMarkets?: MatchedPredictionMarket[];
   matchingMarkets?: boolean;
   marketTape?: TapeTickerPulse[];
@@ -65,6 +70,7 @@ export interface NewsReaderPaneProps {
   onOpenTickerChart: (symbol: string, sentiment?: string) => void;
   onAskAgent: (ev: IntelEvent) => void;
   onAnalyzeEvent: (ev: IntelEvent) => void;
+  onTranslateEvent?: (ev: IntelEvent) => void;
   onCreateAlertFromEvent: (ev: IntelEvent) => void;
   onCreateTaskFromArbitrage: (arb: PredictionArbitrage) => void;
   onTradeMarket?: (
@@ -79,6 +85,8 @@ export function NewsReaderPane({
   selectedEvent,
   selectedAnalysis,
   analyzingStory,
+  translatingEvent,
+  translateTargetLang,
   matchedMarkets,
   matchingMarkets,
   marketTape,
@@ -93,11 +101,28 @@ export function NewsReaderPane({
   onOpenTickerChart,
   onAskAgent,
   onAnalyzeEvent,
+  onTranslateEvent,
   onCreateAlertFromEvent,
   onCreateTaskFromArbitrage: _onCreateTaskFromArbitrage,
   onTradeMarket,
 }: NewsReaderPaneProps) {
   const [readerView, setReaderView] = useState<"summary" | "graph">("summary");
+  const [showOriginalById, setShowOriginalById] = useState<
+    Record<string, boolean>
+  >({});
+  const showOriginal = selectedEvent
+    ? Boolean(showOriginalById[selectedEvent.id])
+    : false;
+  const hasTranslation = Boolean(
+    selectedEvent?.translatedTitle &&
+    selectedEvent.translatedTitle !== selectedEvent.title,
+  );
+  const shownTitle = selectedEvent
+    ? displayEventTitle(selectedEvent, showOriginal)
+    : "";
+  const shownSummary = selectedEvent
+    ? displayEventSummary(selectedEvent, showOriginal)
+    : "";
 
   return (
     <aside className="nws-right" aria-label={t("Reader and markets")}>
@@ -168,7 +193,32 @@ export function NewsReaderPane({
               </div>
             </div>
 
-            <h2 className="nws-reader-title">{selectedEvent.title}</h2>
+            <h2 className="nws-reader-title">{shownTitle}</h2>
+            {hasTranslation && (
+              <div
+                className="nws-translate-bar"
+                data-testid="news-translation-bar"
+              >
+                <span className="f-mono nws-pill-count">
+                  {showOriginal
+                    ? t("Original")
+                    : `${t("Translated")} (${(selectedEvent.translatedLang || translateTargetLang || "").toUpperCase()})`}
+                </span>
+                <button
+                  type="button"
+                  className="nws-translate-toggle"
+                  data-testid="news-translation-toggle"
+                  onClick={() =>
+                    setShowOriginalById((prev) => ({
+                      ...prev,
+                      [selectedEvent.id]: !showOriginal,
+                    }))
+                  }
+                >
+                  {showOriginal ? t("Show translated") : t("Show original")}
+                </button>
+              </div>
+            )}
 
             <div className="nws-reader-badges">
               {newsPriorityLabel(selectedEvent.urgency) && (
@@ -233,8 +283,8 @@ export function NewsReaderPane({
               />
             ) : (
               <>
-                {selectedEvent.summary && (
-                  <p className="nws-reader-summary">{selectedEvent.summary}</p>
+                {shownSummary && (
+                  <p className="nws-reader-summary">{shownSummary}</p>
                 )}
 
                 {selectedAnalysis && (
@@ -358,6 +408,19 @@ export function NewsReaderPane({
                 >
                   <Sparkles size={12} aria-hidden="true" />
                   <span>{analyzingStory ? "…" : t("AI")}</span>
+                </button>
+              )}
+              {onTranslateEvent && (
+                <button
+                  type="button"
+                  className="wt-btn-soft"
+                  data-testid="news-translate-btn"
+                  title={`${t("Translate")} (${(translateTargetLang || "en").toUpperCase()})`}
+                  disabled={translatingEvent}
+                  onClick={() => onTranslateEvent(selectedEvent)}
+                >
+                  <Globe2 size={12} aria-hidden="true" />
+                  <span>{translatingEvent ? "…" : t("Translate")}</span>
                 </button>
               )}
               {selectedEvent.tickers?.[0] && (

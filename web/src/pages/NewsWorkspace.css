@@ -1076,6 +1076,58 @@
   color: var(--wt-text-2);
 }
 
+.nws-ai-manage-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--shell-accent-text);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.nws-ai-manage-link:hover {
+  background: var(--wt-raised-2);
+}
+
+.nws-ai-empty-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-xs);
+  background: var(--wt-surface);
+  font-size: 12px;
+}
+
+.nws-translate-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: -2px;
+  margin-bottom: 4px;
+}
+
+.nws-translate-toggle {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--shell-accent-text);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.nws-translate-toggle:hover {
+  text-decoration: underline;
+}
+
 .nws-scorecard-table {
   display: flex;
   flex-direction: column;

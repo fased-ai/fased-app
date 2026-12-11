@@ -24,6 +24,7 @@ import {
   Check,
   ChevronDown,
   ExternalLink,
+  Globe2,
   LayoutDashboard,
   Maximize2,
   MessageSquare,
@@ -55,6 +56,8 @@ import {
 import {
   activateIntelPacks,
   baseTickerFromSymbol,
+  displayEventSummary,
+  displayEventTitle,
   eventMatchesTopic,
   formatCatalystLabel,
   formatCompactUSD,
@@ -173,6 +176,8 @@ export interface NewsCommandTerminalProps {
   selectedEvent: IntelEvent | null;
   selectedAnalysis: NewsAnalysis | null;
   analyzingStory: boolean;
+  translatingEvent?: boolean;
+  translateTargetLang?: string;
   matchedMarkets: MatchedPredictionMarket[];
   pulseSnapshot: PulseSnapshot | null;
   sentimentPulse: SentimentPulseSummary;
@@ -203,6 +208,7 @@ export interface NewsCommandTerminalProps {
   ) => void;
   onAskAgent: (ev: IntelEvent) => void;
   onAnalyzeEvent: (ev: IntelEvent) => void;
+  onTranslateEvent?: (ev: IntelEvent) => void;
   onCreateAlertFromEvent: (ev: IntelEvent) => void;
   onCreateTaskFromArbitrage: (arb: PredictionArbitrage) => void;
   onLaunchDeskBrief: (headlines: IntelEvent[]) => void;
@@ -241,6 +247,8 @@ export function NewsCommandTerminal({
   selectedEvent,
   selectedAnalysis,
   analyzingStory,
+  translatingEvent,
+  translateTargetLang,
   matchedMarkets,
   pulseSnapshot,
   sentimentPulse,
@@ -255,6 +263,7 @@ export function NewsCommandTerminal({
   onTradeMarket,
   onAskAgent,
   onAnalyzeEvent,
+  onTranslateEvent,
   onCreateAlertFromEvent,
   onCreateTaskFromArbitrage: _onCreateTaskFromArbitrage,
   onLaunchDeskBrief,
@@ -267,6 +276,9 @@ export function NewsCommandTerminal({
   const [deskStore, setDeskStore] = useState<NewsDeskStore>(() =>
     loadDeskStore(),
   );
+  const [showOriginalById, setShowOriginalById] = useState<
+    Record<string, boolean>
+  >({});
   const [autoEnableFeeds, setAutoEnableFeeds] = useState<boolean>(() =>
     readAutoPacksPref(),
   );
@@ -715,7 +727,9 @@ export function NewsCommandTerminal({
                     className="nws-cmd-wire-main"
                     onClick={() => onSelectEventId(ev.id)}
                   >
-                    <span className="nws-card-title">{ev.title}</span>
+                    <span className="nws-card-title">
+                      {displayEventTitle(ev)}
+                    </span>
                     <div className="nws-cmd-wire-meta f-mono">
                       <NewsCategoryIcon
                         category={ev.category}
@@ -879,7 +893,45 @@ export function NewsCommandTerminal({
             </div>
           </div>
 
-          <h2 className="nws-cmd-story-title">{activeEvent.title}</h2>
+          {(() => {
+            const showOrig = Boolean(showOriginalById[activeEvent.id]);
+            const hasTr = Boolean(
+              activeEvent.translatedTitle &&
+              activeEvent.translatedTitle !== activeEvent.title,
+            );
+            return (
+              <>
+                <h2 className="nws-cmd-story-title">
+                  {displayEventTitle(activeEvent, showOrig)}
+                </h2>
+                {hasTr && (
+                  <div
+                    className="nws-translate-bar"
+                    data-testid="news-translation-bar"
+                  >
+                    <span className="f-mono nws-pill-count">
+                      {showOrig
+                        ? t("Original")
+                        : `${t("Translated")} (${(activeEvent.translatedLang || translateTargetLang || "").toUpperCase()})`}
+                    </span>
+                    <button
+                      type="button"
+                      className="nws-translate-toggle"
+                      data-testid="news-translation-toggle"
+                      onClick={() =>
+                        setShowOriginalById((prev) => ({
+                          ...prev,
+                          [activeEvent.id]: !showOrig,
+                        }))
+                      }
+                    >
+                      {showOrig ? t("Show translated") : t("Show original")}
+                    </button>
+                  </div>
+                )}
+              </>
+            );
+          })()}
 
           {readerView === "graph" ? (
             <StoryImpactGraph
@@ -902,8 +954,16 @@ export function NewsCommandTerminal({
             />
           ) : (
             <>
-              {activeEvent.summary && (
-                <p className="nws-cmd-story-summary">{activeEvent.summary}</p>
+              {displayEventSummary(
+                activeEvent,
+                Boolean(showOriginalById[activeEvent.id]),
+              ) && (
+                <p className="nws-cmd-story-summary">
+                  {displayEventSummary(
+                    activeEvent,
+                    Boolean(showOriginalById[activeEvent.id]),
+                  )}
+                </p>
               )}
               {selectedAnalysis && (
                 <div
@@ -989,6 +1049,19 @@ export function NewsCommandTerminal({
               >
                 <Sparkles size={12} aria-hidden="true" />
                 <span>{analyzingStory ? "…" : t("AI")}</span>
+              </button>
+            )}
+            {onTranslateEvent && (
+              <button
+                type="button"
+                className="wt-btn-soft"
+                data-testid="news-translate-btn"
+                title={`${t("Translate")} (${(translateTargetLang || "en").toUpperCase()})`}
+                disabled={translatingEvent}
+                onClick={() => onTranslateEvent(activeEvent)}
+              >
+                <Globe2 size={12} aria-hidden="true" />
+                <span>{translatingEvent ? "…" : t("Translate")}</span>
               </button>
             )}
             {activeEvent.tickers?.[0] && (

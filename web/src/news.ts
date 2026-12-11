@@ -120,6 +120,10 @@ export type IntelEvent = {
   scoreProvider: string;
   verified: boolean;
   untrusted: boolean;
+  sourceLang?: string;
+  translatedLang?: string;
+  translatedTitle?: string;
+  translatedSummary?: string;
 };
 
 export type AssetImpact = {
@@ -176,6 +180,10 @@ export type CanonicalStory = {
   isOpinion?: boolean;
   isHistorical?: boolean;
   untrusted: boolean;
+  sourceLang?: string;
+  translatedLang?: string;
+  translatedTitle?: string;
+  translatedSummary?: string;
 };
 
 export type FourDSentiment = {
@@ -301,6 +309,11 @@ export type Stage2TriageConfig = {
   enabled: boolean;
   autoTriage?: boolean;
   maxAutoTriagePerHour?: number;
+  providerAccountRef?: string;
+  provider?: string;
+  model?: string;
+  autoTranslate?: boolean;
+  translateTargetLang?: string;
   localEnabled: boolean;
   localEndpoint?: string;
   localModel?: string;
@@ -309,6 +322,51 @@ export type Stage2TriageConfig = {
   stage1MinImportance: number;
   stage1MinCredibility: number;
 };
+
+export type HeadlineTranslation = {
+  itemId: string;
+  storyId?: string;
+  sourceLang: string;
+  targetLang: string;
+  title: string;
+  summary?: string;
+  provider: string;
+  model?: string;
+  cached: boolean;
+  createdAt: number;
+};
+
+export const NEWS_TRANSLATE_LANGUAGES: readonly {
+  code: string;
+  label: string;
+}[] = [
+  { code: "en", label: "English (EN)" },
+  { code: "ru", label: "Русский (RU)" },
+  { code: "es", label: "Español (ES)" },
+  { code: "zh", label: "中文 (ZH)" },
+  { code: "ko", label: "한국어 (KO)" },
+  { code: "tr", label: "Türkçe (TR)" },
+];
+
+export function displayEventTitle(
+  ev: Pick<IntelEvent, "title" | "translatedTitle">,
+  showOriginal = false,
+): string {
+  if (!showOriginal && ev.translatedTitle && ev.translatedTitle.trim()) {
+    return ev.translatedTitle;
+  }
+  return ev.title;
+}
+
+export function displayEventSummary(
+  ev: Pick<IntelEvent, "summary" | "translatedSummary">,
+  showOriginal = false,
+): string {
+  if (!showOriginal && ev.translatedSummary && ev.translatedSummary.trim()) {
+    return ev.translatedSummary;
+  }
+  return ev.summary ?? "";
+}
 
 export type NewsEventStudyRequest = {
   venue?: string;
@@ -835,6 +893,8 @@ export function fetchIntelEvents(
     ticker?: string;
     q?: string;
     minUrgency?: number;
+    lang?: string;
+    translateLang?: string;
     limit?: number;
   } = {},
 ) {
@@ -845,6 +905,8 @@ export function fetchIntelEvents(
   if (params.q) q.set("q", params.q);
   if (params.minUrgency && params.minUrgency > 0)
     q.set("minUrgency", String(params.minUrgency));
+  if (params.lang && params.lang !== "all") q.set("lang", params.lang);
+  if (params.translateLang) q.set("translateLang", params.translateLang);
   q.set("limit", String(params.limit ?? 80));
   return core.request<{ events: IntelEvent[]; count: number }>(
     `intel/events?${q.toString()}`,
@@ -853,13 +915,19 @@ export function fetchIntelEvents(
 
 export function fetchIntelMap(
   core: CoreRequestOnly,
-  params: { category?: string; minUrgency?: number; hours?: number } = {},
+  params: {
+    category?: string;
+    minUrgency?: number;
+    hours?: number;
+    translateLang?: string;
+  } = {},
 ) {
   const q = new URLSearchParams();
   if (params.category) q.set("category", params.category);
   if (params.minUrgency && params.minUrgency > 0)
     q.set("minUrgency", String(params.minUrgency));
   q.set("hours", String(params.hours ?? 72));
+  if (params.translateLang) q.set("translateLang", params.translateLang);
   return core.request<IntelMapSummary>(`intel/map?${q.toString()}`);
 }
 
@@ -920,6 +988,7 @@ export function fetchIntelStories(
     lane?: string;
     q?: string;
     lang?: string;
+    translateLang?: string;
     minImportance?: number;
     minCredibility?: number;
     excludeNoise?: boolean;
@@ -935,6 +1004,7 @@ export function fetchIntelStories(
   if (params.lane) q.set("lane", params.lane);
   if (params.q) q.set("q", params.q);
   if (params.lang && params.lang !== "all") q.set("lang", params.lang);
+  if (params.translateLang) q.set("translateLang", params.translateLang);
   if (params.minImportance && params.minImportance > 0)
     q.set("minImportance", String(params.minImportance));
   if (params.minCredibility && params.minCredibility > 0)
@@ -1180,7 +1250,20 @@ export type MatchedPredictionMarket = PredictionMarket & {
   matchReasons?: string[];
 };
 
+export function translateIntelItem(
+  core: CoreRequestOnly,
+  req: {
+    id?: string;
+    storyId?: string;
+    targetLang: string;
+    force?: boolean;
+  },
+) {
+  return core.request<HeadlineTranslation>("intel/translate", "POST", req);
+}
+
 export type IntelConnectorTarget =
+  | "ai_provider"
   | "local_llm"
   | "x_list"
   | "alpaca"
@@ -1239,6 +1322,8 @@ export function testIntelConnector(
     channel?: string;
     endpoint?: string;
     model?: string;
+    accountRef?: string;
+    provider?: string;
   },
 ) {
   return core.request<IntelConnectorTestResult>(

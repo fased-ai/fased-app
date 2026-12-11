@@ -216,6 +216,14 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
 
   await dataHub.getByTestId("macro-subtab-ai").click();
   await expect(dataHub.getByTestId("news-stage2-triage-form")).toBeVisible();
+  await expect(dataHub.getByTestId("news-ai-provider-select")).toBeVisible();
+  await expect(dataHub.getByTestId("manage-ai-providers-link")).toBeVisible();
+  await expect(dataHub.getByTestId("news-auto-translate-toggle")).toBeVisible();
+  await dataHub.getByTestId("news-translate-lang-select").selectOption("ru");
+  await dataHub
+    .getByTestId("news-stage2-triage-form")
+    .getByRole("button", { name: "Save", exact: true })
+    .click();
   await expect(dataHub.getByTestId("news-xlist-form")).toBeVisible();
 
   await dataHub.getByTestId("macro-subtab-health").click();
@@ -224,6 +232,27 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
 
   await page.goto(`${url}/#news`);
   await expect(page.getByTestId("news-command-terminal")).toBeVisible();
+
+  // 3a. Verify 1-click Translate + Original/Translated toggle on the active headline.
+  await page
+    .getByTestId("intel-inspector")
+    .getByTestId("news-translate-btn")
+    .click();
+  await expect(
+    page.getByTestId("intel-inspector").getByTestId("news-translation-bar"),
+  ).toBeVisible();
+  await expect(page.getByTestId("intel-inspector")).toContainText("[RU]");
+  await page
+    .getByTestId("intel-inspector")
+    .getByTestId("news-translation-toggle")
+    .click();
+  await expect(
+    page.getByTestId("intel-inspector").getByTestId("news-translation-bar"),
+  ).toContainText("Original");
+  await page
+    .getByTestId("intel-inspector")
+    .getByTestId("news-translation-toggle")
+    .click();
 
   // 3b. Verify Breaking Flash Ribbon + Audio Squawk toggle (muted by default), opt-in Live Streams modal (zero background iframes), and Story Impact Graph toggle.
   await expect(page.getByTestId("news-breaking-ribbon")).toBeVisible();

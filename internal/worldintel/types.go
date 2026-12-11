@@ -212,40 +212,44 @@ type SourcePack struct {
 // IntelEvent represents a normalized, geo-tagged, Jev/fallback-scored global event.
 // External event text is strictly flagged untrusted=true.
 type IntelEvent struct {
-	ID               string   `json:"id"`
-	SourceID         string   `json:"sourceId"`
-	SourceName       string   `json:"sourceName"`
-	Category         string   `json:"category"`
-	Topics           []string `json:"topics,omitempty"`
-	Title            string   `json:"title"`
-	Summary          string   `json:"summary,omitempty"`
-	URL              string   `json:"url"`
-	Region           string   `json:"region"`
-	CountryCode      string   `json:"countryCode,omitempty"`
-	Lat              float64  `json:"lat"`
-	Lon              float64  `json:"lon"`
-	Tickers          []string `json:"tickers,omitempty"`
-	PublishedAt      int64    `json:"publishedAt"`
-	IngestedAt       int64    `json:"ingestedAt"`
-	ReceivedAtMs     int64    `json:"receivedAtMs,omitempty"`
-	BodySHA256       string   `json:"bodySha256,omitempty"`
-	Lane             string   `json:"lane,omitempty"`
-	StoryID          string   `json:"storyId,omitempty"`
-	Catalyst         string   `json:"catalyst,omitempty"`
-	Importance       int      `json:"importance,omitempty"`
-	Credibility      int      `json:"credibility,omitempty"`
-	Phase            string   `json:"phase,omitempty"`
-	UniquePublishers int      `json:"uniquePublishers,omitempty"`
-	Velocity         float64  `json:"velocity,omitempty"`
-	LinkVerified     bool     `json:"linkVerified,omitempty"`
-	IsOpinion        bool     `json:"isOpinion,omitempty"`
-	IsHistorical     bool     `json:"isHistorical,omitempty"`
-	Urgency          float64  `json:"urgency"`
-	Sentiment        string   `json:"sentiment"`
-	Confidence       float64  `json:"confidence"`
-	ScoreProvider    string   `json:"scoreProvider"`
-	Verified         bool     `json:"verified"`
-	Untrusted        bool     `json:"untrusted"`
+	ID                string   `json:"id"`
+	SourceID          string   `json:"sourceId"`
+	SourceName        string   `json:"sourceName"`
+	Category          string   `json:"category"`
+	Topics            []string `json:"topics,omitempty"`
+	Title             string   `json:"title"`
+	Summary           string   `json:"summary,omitempty"`
+	URL               string   `json:"url"`
+	Region            string   `json:"region"`
+	CountryCode       string   `json:"countryCode,omitempty"`
+	Lat               float64  `json:"lat"`
+	Lon               float64  `json:"lon"`
+	Tickers           []string `json:"tickers,omitempty"`
+	PublishedAt       int64    `json:"publishedAt"`
+	IngestedAt        int64    `json:"ingestedAt"`
+	ReceivedAtMs      int64    `json:"receivedAtMs,omitempty"`
+	BodySHA256        string   `json:"bodySha256,omitempty"`
+	Lane              string   `json:"lane,omitempty"`
+	StoryID           string   `json:"storyId,omitempty"`
+	Catalyst          string   `json:"catalyst,omitempty"`
+	Importance        int      `json:"importance,omitempty"`
+	Credibility       int      `json:"credibility,omitempty"`
+	Phase             string   `json:"phase,omitempty"`
+	UniquePublishers  int      `json:"uniquePublishers,omitempty"`
+	Velocity          float64  `json:"velocity,omitempty"`
+	LinkVerified      bool     `json:"linkVerified,omitempty"`
+	IsOpinion         bool     `json:"isOpinion,omitempty"`
+	IsHistorical      bool     `json:"isHistorical,omitempty"`
+	Urgency           float64  `json:"urgency"`
+	Sentiment         string   `json:"sentiment"`
+	Confidence        float64  `json:"confidence"`
+	ScoreProvider     string   `json:"scoreProvider"`
+	Verified          bool     `json:"verified"`
+	Untrusted         bool     `json:"untrusted"`
+	SourceLang        string   `json:"sourceLang,omitempty"`
+	TranslatedLang    string   `json:"translatedLang,omitempty"`
+	TranslatedTitle   string   `json:"translatedTitle,omitempty"`
+	TranslatedSummary string   `json:"translatedSummary,omitempty"`
 }
 
 // RawNewsItem stores the layer-1 immutable raw receipt with local UTC received_at_ms
@@ -265,35 +269,39 @@ type RawNewsItem struct {
 
 // CanonicalStory represents a layer-2 deduplicated, corroborated story cluster.
 type CanonicalStory struct {
-	StoryID          string   `json:"storyId"`
-	Title            string   `json:"title"`
-	Summary          string   `json:"summary,omitempty"`
-	PrimaryURL       string   `json:"primaryUrl,omitempty"`
-	Category         string   `json:"category"`
-	Catalyst         string   `json:"catalyst"`
-	Region           string   `json:"region"`
-	CountryCode      string   `json:"countryCode,omitempty"`
-	Lat              float64  `json:"lat"`
-	Lon              float64  `json:"lon"`
-	Tickers          []string `json:"tickers,omitempty"`
-	Importance       int      `json:"importance"`
-	Credibility      int      `json:"credibility"`
-	Phase            string   `json:"phase"`
-	Velocity         float64  `json:"velocity"`
-	VelocityTrend    string   `json:"velocityTrend"`
-	UniquePublishers int      `json:"uniquePublishers"`
-	MentionCount     int      `json:"mentionCount"`
-	Publishers       []string `json:"publishers"`
-	EventIDs         []string `json:"eventIds"`
-	FirstSeenMs      int64    `json:"firstSeenMs"`
-	LastSeenMs       int64    `json:"lastSeenMs"`
-	PublishedAt      int64    `json:"publishedAt"`
-	ReceivedAtMs     int64    `json:"receivedAtMs"`
-	Lane             string   `json:"lane"`
-	Sentiment        string   `json:"sentiment"`
-	IsOpinion        bool     `json:"isOpinion,omitempty"`
-	IsHistorical     bool     `json:"isHistorical,omitempty"`
-	Untrusted        bool     `json:"untrusted"`
+	StoryID           string   `json:"storyId"`
+	Title             string   `json:"title"`
+	Summary           string   `json:"summary,omitempty"`
+	PrimaryURL        string   `json:"primaryUrl,omitempty"`
+	Category          string   `json:"category"`
+	Catalyst          string   `json:"catalyst"`
+	Region            string   `json:"region"`
+	CountryCode       string   `json:"countryCode,omitempty"`
+	Lat               float64  `json:"lat"`
+	Lon               float64  `json:"lon"`
+	Tickers           []string `json:"tickers,omitempty"`
+	Importance        int      `json:"importance"`
+	Credibility       int      `json:"credibility"`
+	Phase             string   `json:"phase"`
+	Velocity          float64  `json:"velocity"`
+	VelocityTrend     string   `json:"velocityTrend"`
+	UniquePublishers  int      `json:"uniquePublishers"`
+	MentionCount      int      `json:"mentionCount"`
+	Publishers        []string `json:"publishers"`
+	EventIDs          []string `json:"eventIds"`
+	FirstSeenMs       int64    `json:"firstSeenMs"`
+	LastSeenMs        int64    `json:"lastSeenMs"`
+	PublishedAt       int64    `json:"publishedAt"`
+	ReceivedAtMs      int64    `json:"receivedAtMs"`
+	Lane              string   `json:"lane"`
+	Sentiment         string   `json:"sentiment"`
+	IsOpinion         bool     `json:"isOpinion,omitempty"`
+	IsHistorical      bool     `json:"isHistorical,omitempty"`
+	Untrusted         bool     `json:"untrusted"`
+	SourceLang        string   `json:"sourceLang,omitempty"`
+	TranslatedLang    string   `json:"translatedLang,omitempty"`
+	TranslatedTitle   string   `json:"translatedTitle,omitempty"`
+	TranslatedSummary string   `json:"translatedSummary,omitempty"`
 }
 
 // AssetImpact encodes per-asset directional impact for a story (layer-3 analysis).
@@ -350,6 +358,7 @@ type StoryFilter struct {
 	SinceMs        int64
 	ExcludeNoise   bool
 	Lang           string
+	TranslateLang  string
 	Limit          int
 }
 
@@ -409,14 +418,15 @@ type PredictionArbitrage struct {
 
 // EventFilter narrows IntelEvent queries.
 type EventFilter struct {
-	Category   string
-	Region     string
-	Ticker     string
-	Query      string
-	MinUrgency float64
-	Since      int64
-	Lang       string
-	Limit      int
+	Category      string
+	Region        string
+	Ticker        string
+	Query         string
+	MinUrgency    float64
+	Since         int64
+	Lang          string
+	TranslateLang string
+	Limit         int
 }
 
 // PredictionFilter narrows PredictionMarket queries.

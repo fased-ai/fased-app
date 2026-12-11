@@ -3433,4 +3433,24 @@ export const trCopy: Record<string, string> = {
   "24h usage": "24s kullanım",
   "API Secret": "API Gizli Anahtarı",
   "Enter API secret": "API gizli anahtarını girin",
+  "News AI & Translation": "Haber Yapay Zeka ve Çeviri",
+  "Reuses your connected AI Providers (local Ollama/LM Studio at $0 or cloud) for optional breaking-news thesis analysis and cached headline translation.":
+    "İsteğe bağlı son dakika haber analizi ve önbellekli başlık çevirisi için bağlı AI sağlayıcılarınızı (yerel Ollama/LM Studio $0 veya bulut) kullanır.",
+  "Manage AI Providers": "AI Sağlayıcılarını Yönet",
+  "Enable AI News Triage": "AI Haber Analizini Etkinleştir",
+  "AI Provider": "AI Sağlayıcısı",
+  "Custom local URL (Ollama / LM Studio)":
+    "Özel yerel URL (Ollama / LM Studio)",
+  "Auto-translate headlines": "Başlıkları otomatik çevir",
+  "Translate to": "Çeviri dili",
+  "No AI provider connected yet. Connect local Ollama or a cloud provider in AI Providers.":
+    "Henüz bağlı AI sağlayıcısı yok. AI Sağlayıcıları bölümünden yerel Ollama veya bulut sağlayıcısı bağlayın.",
+  "Connect AI Provider": "AI Sağlayıcısı Bağla",
+  "News AI settings saved": "Haber AI ayarları kaydedildi",
+  Translate: "Çevir",
+  Translated: "Çevrildi",
+  Original: "Orijinal",
+  "Show original": "Orijinali göster",
+  "Show translated": "Çeviriyi göster",
+  "Translation failed": "Çeviri başarısız",
 };

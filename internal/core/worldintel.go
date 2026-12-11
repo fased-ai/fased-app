@@ -49,6 +49,8 @@ func (s *Store) worldIntelService() (*worldintel.Service, error) {
 		MarketSnapshot: func(ctx context.Context, symbols []string) map[string]worldintel.TickerMarketSnap {
 			return s.worldIntelMarketSnapshots(ctx, symbols)
 		},
+		AIComplete:      s.worldIntelAIComplete,
+		CloudTriage:     s.worldIntelCloudTriage,
 		BYOKCredentials: s.worldIntelBYOKCredentials,
 	})
 	if err != nil {
@@ -105,14 +107,15 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 			since = parsedSince
 		}
 		items, err := svc.ListEvents(ctx, worldintel.EventFilter{
-			Category:   q.Get("category"),
-			Region:     q.Get("region"),
-			Ticker:     q.Get("ticker"),
-			Query:      q.Get("q"),
-			MinUrgency: minUrgency,
-			Since:      since,
-			Lang:       q.Get("lang"),
-			Limit:      limit,
+			Category:      q.Get("category"),
+			Region:        q.Get("region"),
+			Ticker:        q.Get("ticker"),
+			Query:         q.Get("q"),
+			MinUrgency:    minUrgency,
+			Since:         since,
+			Lang:          q.Get("lang"),
+			TranslateLang: q.Get("translateLang"),
+			Limit:         limit,
 		})
 		if err != nil {
 			writeError(w, 400, err.Error())
@@ -135,7 +138,7 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 			writeError(w, 400, err.Error())
 			return
 		}
-		summary, err := svc.GetMapSummary(ctx, q.Get("category"), minUrgency, hours)
+		summary, err := svc.GetMapSummaryForLang(ctx, q.Get("category"), minUrgency, hours, q.Get("translateLang"))
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
@@ -341,6 +344,7 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 			ExcludeNoise:   excludeNoise,
 			SinceMs:        sinceMs,
 			Lang:           q.Get("lang"),
+			TranslateLang:  q.Get("translateLang"),
 			Limit:          limit,
 		})
 		if err != nil {
@@ -679,6 +683,29 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 
 	case rel == "connectors/test":
 		h.worldIntelConnectorTestAPI(ctx, w, r, token, svc)
+
+	case rel == "translate":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, false) {
+			return
+		}
+		var req worldintel.TranslateRequest
+		if !decodeJSON(w, r, &req) {
+			return
+		}
+		tr, err := svc.TranslateItem(ctx, req)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				writeError(w, 404, "headline not found")
+				return
+			}
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, tr)
 
 	case rel == "stream":
 		if r.Method != http.MethodGet {
