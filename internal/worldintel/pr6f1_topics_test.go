@@ -1,0 +1,122 @@
+package worldintel
+
+import (
+	"context"
+	"slices"
+	"testing"
+)
+
+func TestPR6F1ClassifyEventTopicsAndPredictions(t *testing.T) {
+	// General macro wire breaking Bitcoin ETF news must carry crypto + macro + policy tags.
+	btcTopics := ClassifyEventTopics(
+		"Reuters: SEC approves Bitcoin spot ETF options trading on Nasdaq",
+		"Federal Reserve policy backdrop supports crypto institutional inflows",
+		CategoryMacro,
+		CatalystPolicy,
+		[]string{"BTC"},
+	)
+	for _, want := range []string{CategoryCrypto, CategoryMacro, CategoryEquities, CategoryPolicy} {
+		if !slices.Contains(btcTopics, want) {
+			t.Fatalf("expected topic %q in %v", want, btcTopics)
+		}
+	}
+
+	// Maritime conflict & energy headline must carry conflict + geopolitics + commodities + energy.
+	geoTopics := ClassifyEventTopics(
+		"Drone strike targets crude oil tanker near Strait of Hormuz",
+		"Naval forces raise alert level as Brent prices jump",
+		CategoryGeopolitics,
+		CatalystGeopolitics,
+		[]string{"CL"},
+	)
+	for _, want := range []string{CategoryConflict, CategoryGeopolitics, CategoryEnergy, "commodities"} {
+		if !slices.Contains(geoTopics, want) {
+			t.Fatalf("expected topic %q in %v", want, geoTopics)
+		}
+	}
+
+	// Prediction category upgrade from generic "prediction" to domain-specific categories.
+	if got := ClassifyPredictionCategory("Will the Federal Reserve cut interest rates in June?", "fed-rate-cut", CategoryPrediction, nil); got != CategoryMacro {
+		t.Fatalf("expected macro prediction category, got %q", got)
+	}
+	if got := ClassifyPredictionCategory("Will Bitcoin exceed $120,000 by December?", "btc-120k", "", []string{"BTC"}); got != CategoryCrypto {
+		t.Fatalf("expected crypto prediction category, got %q", got)
+	}
+}
+
+func TestPR6F1NoisySportsAndMicroMarketFiltering(t *testing.T) {
+	noisyCases := []struct {
+		q    string
+		slug string
+		cat  string
+	}{
+		{"Vikings vs. Patriots", "nfl-vikings-patriots", "prediction"},
+		{"Pistons vs. 76ers", "nba-pistons-76ers", "prediction"},
+		{"Spread: Vikings (-4.5)", "nfl-spread-vikings", "prediction"},
+		{"Dota 2: Natus Vincere vs Team Liquid (BO3) - DreamLeague Playoffs", "dota2-navi-liquid", "prediction"},
+		{"Bitcoin Up or Down 15m", "btc-up-or-down-15m", "crypto"},
+	}
+	tracker := NewOddsVelocityTracker(0, 0.10)
+	for _, tc := range noisyCases {
+		if !IsNoisySportsOrMicroMarket(tc.q, tc.slug, tc.cat) {
+			t.Fatalf("expected noisy sports/micro market to be filtered: %q", tc.q)
+		}
+		m := PredictionMarket{ID: tc.slug, Venue: VenuePolymarket, Slug: tc.slug, Question: tc.q, Category: tc.cat, YesProb: 0.90}
+		tracker.Observe(m, 1_000_000)
+		m.YesProb = 0.05
+		if ev, ok := tracker.Observe(m, 1_060_000); ok || ev != nil {
+			t.Fatalf("expected OddsVelocityTracker to suppress noisy sports shift for %q", tc.q)
+		}
+	}
+
+	// Legitimate macro/crypto/geo markets must pass cleanly.
+	keepCases := []struct {
+		q    string
+		slug string
+		cat  string
+	}{
+		{"Will the Federal Reserve cut rates at the next FOMC meeting?", "fed-cut-fomc", "macro"},
+		{"Will Bitcoin reach $150,000 in 2026?", "btc-150k-2026", "crypto"},
+		{"Will Strait of Hormuz oil transit face a blockade?", "hormuz-blockade", "geopolitics"},
+	}
+	for _, tc := range keepCases {
+		if IsNoisySportsOrMicroMarket(tc.q, tc.slug, tc.cat) {
+			t.Fatalf("legitimate market falsely filtered as sports noise: %q", tc.q)
+		}
+	}
+}
+
+func TestPR6F1ActivateSourcePacksIdempotent(t *testing.T) {
+	svc, err := NewService(Config{
+		DataDir:     t.TempDir(),
+		FixtureMode: true,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close()
+
+	updated, activated, already, err := svc.ActivateSourcePacks(context.Background(), []string{"core-macro", "crypto-fast-lane"})
+	if err != nil {
+		t.Fatalf("ActivateSourcePacks: %v", err)
+	}
+	if len(activated) != 2 {
+		t.Fatalf("expected 2 activated packs, got %v", activated)
+	}
+	if len(updated) == 0 {
+		t.Fatalf("expected sources enabled on first activation (already=%d)", already)
+	}
+
+	// Second call must be idempotent (0 newly enabled, >0 already active).
+	updated2, _, already2, err := svc.ActivateSourcePacks(context.Background(), []string{"core-macro", "crypto-fast-lane"})
+	if err != nil {
+		t.Fatalf("second ActivateSourcePacks: %v", err)
+	}
+	if len(updated2) != 0 || already2 == 0 {
+		t.Fatalf("expected idempotent second call: updated=%d already=%d", len(updated2), already2)
+	}
+
+	if _, _, _, err := svc.ActivateSourcePacks(context.Background(), []string{"nonexistent-pack"}); err == nil {
+		t.Fatalf("expected error for unknown pack")
+	}
+}

@@ -213,6 +213,7 @@ type IntelEvent struct {
 	SourceID         string   `json:"sourceId"`
 	SourceName       string   `json:"sourceName"`
 	Category         string   `json:"category"`
+	Topics           []string `json:"topics,omitempty"`
 	Title            string   `json:"title"`
 	Summary          string   `json:"summary,omitempty"`
 	URL              string   `json:"url"`
@@ -415,10 +416,11 @@ type EventFilter struct {
 
 // PredictionFilter narrows PredictionMarket queries.
 type PredictionFilter struct {
-	Venue    string
-	Category string
-	Query    string
-	Limit    int
+	Venue         string
+	Category      string
+	Query         string
+	Limit         int
+	IncludeSports bool
 }
 
 // PredictionList bundles active prediction markets and detected cross-venue spreads.

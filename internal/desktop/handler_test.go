@@ -1359,6 +1359,8 @@ func TestPR6C2DesktopProxyIntelRoutes(t *testing.T) {
 		{http.MethodGet, "http://wails.localhost/api/v1/intel/directory?evil=1", false},
 		{http.MethodPost, "http://wails.localhost/api/v1/intel/directory/toggle", true},
 		{http.MethodPost, "http://wails.localhost/api/v1/intel/directory/bulk", true},
+		{http.MethodPost, "http://wails.localhost/api/v1/intel/packs/activate", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/intel/predictions?includeSports=1&limit=20", true},
 		{http.MethodGet, "http://wails.localhost/api/v1/intel/live-video/resolve?channel=UCNye-wNBqNL5ZzHSJj3l8Bg", true},
 		{http.MethodGet, "http://wails.localhost/api/v1/intel/live-video/resolve?evil=1", false},
 	}

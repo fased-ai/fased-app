@@ -419,6 +419,9 @@ func (t *OddsVelocityTracker) Observe(m PredictionMarket, nowMs int64) (*IntelEv
 	if m.ID == "" || m.YesProb < 0 || m.YesProb > 1 {
 		return nil, false
 	}
+	if IsNoisySportsOrMicroMarket(m.Question, m.Slug, m.Category) {
+		return nil, false
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 

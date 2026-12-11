@@ -41,7 +41,11 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
     page.getByRole("heading", { name: "News", exact: true, level: 1 }),
   ).toBeVisible();
   await expect(page.getByTestId("news-command-terminal")).toBeVisible();
-  await expect(page.getByTestId("news-situation-map")).toBeVisible();
+  await expect(page.getByTestId("terminal-panel-heatmap")).toBeVisible();
+  await expect(page.getByTestId("news-situation-map")).toHaveCount(0);
+  await expect(page.getByTestId("terminal-panel-matrix")).toBeVisible();
+  await expect(page.getByTestId("terminal-panel-scatter")).toBeVisible();
+  await expect(page.getByTestId("news-regime-gauge")).toBeVisible();
   await expect(page.getByTestId("terminal-wire-list")).toBeVisible();
   await expect(page.getByTestId("news-sentiment-pulse")).toBeVisible();
   await expect(page.getByTestId("terminal-panel-watchlist")).toBeVisible();
@@ -58,12 +62,23 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
     "Select a headline to inspect details.",
   );
 
-  // Desk Lens switching & Panels customizer popover.
+  // Toggle Heatmap Price 24h <-> Sentiment mode.
+  await page.getByTestId("heatmap-mode-sentiment").click();
+  await expect(page.getByTestId("heatmap-mode-sentiment")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await page.getByTestId("heatmap-mode-price").click();
+
+  // Desk Lens switching: Geo lens swaps hero to Global Situation Map; All returns to Heatmap.
+  await page.getByTestId("terminal-lens-geo").click();
+  await expect(page.getByTestId("news-situation-map")).toBeVisible();
   await page.getByTestId("terminal-lens-macro").click();
   await expect(page.getByTestId("terminal-lens-macro")).toHaveAttribute(
     "aria-pressed",
     "true",
   );
+  await expect(page.getByTestId("terminal-panel-heatmap")).toBeVisible();
   await page.getByTestId("terminal-lens-all").click();
   await page.getByTestId("terminal-panels-btn").click();
   await expect(page.getByTestId("terminal-panels-popover")).toBeVisible();

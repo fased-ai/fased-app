@@ -151,11 +151,13 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 			writeError(w, 400, err.Error())
 			return
 		}
+		includeSports := q.Get("includeSports") == "1" || strings.EqualFold(q.Get("includeSports"), "true")
 		list, err := svc.ListPredictions(ctx, worldintel.PredictionFilter{
-			Venue:    q.Get("venue"),
-			Category: q.Get("category"),
-			Query:    q.Get("q"),
-			Limit:    limit,
+			Venue:         q.Get("venue"),
+			Category:      q.Get("category"),
+			Query:         q.Get("q"),
+			Limit:         limit,
+			IncludeSports: includeSports,
 		})
 		if err != nil {
 			writeError(w, 400, err.Error())
@@ -387,6 +389,45 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 			return
 		}
 		writeJSON(w, 200, map[string]any{"packs": packs, "count": len(packs)})
+
+	case rel == "packs/activate":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var body struct {
+			PackIDs []string `json:"packIds"`
+			Sync    bool     `json:"sync"`
+		}
+		if !decodeJSON(w, r, &body) {
+			return
+		}
+		updated, activated, alreadyActive, err := svc.ActivateSourcePacks(ctx, body.PackIDs)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		for _, src := range updated {
+			h.store.syncWorldIntelSourceState(src.ID, src)
+		}
+		h.store.notifyWorldIntelConfigChanged()
+		var syncRes *worldintel.SyncResult
+		if body.Sync && len(updated) > 0 {
+			if sr, sErr := svc.Sync(ctx, ""); sErr == nil {
+				syncRes = &sr
+			}
+		}
+		packs, _ := svc.ListSourcePacksWithStatus(ctx)
+		writeJSON(w, 200, worldintel.ActivatePacksResult{
+			ActivatedPacks: activated,
+			EnabledSources: len(updated),
+			AlreadyActive:  alreadyActive,
+			Packs:          packs,
+			SyncResult:     syncRes,
+		})
 
 	case strings.HasPrefix(rel, "packs/") && strings.HasSuffix(rel, "/toggle"):
 		if r.Method != http.MethodPost {

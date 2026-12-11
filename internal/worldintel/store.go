@@ -898,44 +898,7 @@ LIMIT ?`
 }
 
 func isNoisyPolymarketMarket(question, slug, category string) bool {
-	combined := strings.TrimSpace(question + " " + slug)
-	toks, padded := tokenizeForMatch(combined)
-	if looksLikeSportsMarket(toks, category) {
-		return true
-	}
-	// Exclude ultra-high-frequency 5m/15m/hourly binary micro-markets and sports/esports fixtures
-	// that generate hundreds of CLOB orderbook frames/sec without news signal.
-	for _, phrase := range []string{
-		" up or down ",
-		" 5m ",
-		" 15m ",
-		" 5 min ",
-		" 15 min ",
-		" vs ",
-		" o/u ",
-		" spread ",
-		" moneyline ",
-		" map winner ",
-		" counter-strike ",
-		" league of legends ",
-		" valorant ",
-		" dota ",
-		" esports ",
-		" premier league ",
-		" champions league ",
-		" la liga ",
-		" serie a ",
-		" bundesliga ",
-		" formula 1 ",
-		" grand prix ",
-		" ufc ",
-		" boxing ",
-	} {
-		if strings.Contains(padded, phrase) {
-			return true
-		}
-	}
-	return false
+	return IsNoisySportsOrMicroMarket(question, slug, category)
 }
 
 type polyPricePatch struct {

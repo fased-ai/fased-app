@@ -1190,7 +1190,7 @@ func allowed(method, route string) bool {
 		return method == http.MethodGet
 	case "/api/v1/intel/sources", "/api/v1/intel/triage-config", "/api/v1/intel/x-list":
 		return method == http.MethodGet || method == http.MethodPut
-	case "/api/v1/intel/sync", "/api/v1/intel/x-list/audit", "/api/v1/intel/connectors/test", "/api/v1/intel/directory/toggle", "/api/v1/intel/directory/bulk":
+	case "/api/v1/intel/sync", "/api/v1/intel/packs/activate", "/api/v1/intel/x-list/audit", "/api/v1/intel/connectors/test", "/api/v1/intel/directory/toggle", "/api/v1/intel/directory/bulk":
 		return method == http.MethodPost
 	case "/api/v1/predictions/polymarket/book", "/api/v1/predictions/polymarket/orders", "/api/v1/predictions/polymarket/l2-status", "/api/v1/predictions/polymarket/readiness", "/api/v1/predictions/polymarket/positions", "/api/v1/predictions/polymarket/search":
 		return method == http.MethodGet
@@ -1672,7 +1672,7 @@ func allowedQuery(r *http.Request) bool {
 		return true
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/intel/predictions":
 		for key := range q {
-			if key != "venue" && key != "category" && key != "q" && key != "limit" {
+			if key != "venue" && key != "category" && key != "q" && key != "limit" && key != "includeSports" {
 				return false
 			}
 		}

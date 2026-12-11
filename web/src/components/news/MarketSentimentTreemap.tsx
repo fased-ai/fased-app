@@ -1,0 +1,335 @@
+import { useMemo, useState } from "react";
+import { LayoutGrid } from "../../icons";
+import type { Instrument } from "../../market-data";
+import {
+  baseTickerFromSymbol,
+  formatSignedPct,
+  type IntelEvent,
+  type TapeTickerPulse,
+} from "../../news";
+
+export interface TreemapAssetTile {
+  symbol: string;
+  label: string;
+  venue: string;
+  price?: number;
+  change24hPct: number;
+  volume24hUsd: number;
+  storyCount: number;
+  toneScore: number; // -1..+1
+  weight: number;
+}
+
+export interface MarketSentimentTreemapProps {
+  t: (key: string) => string;
+  instruments: Instrument[];
+  marketTape?: TapeTickerPulse[];
+  events: IntelEvent[];
+  filterSymbols?: Set<string>;
+  onQuickTrade: (opts: {
+    symbol: string;
+    venue?: string;
+    sentiment?: string;
+    label?: string;
+    markPrice?: number;
+    change24hPct?: number;
+  }) => void;
+  onSelectTicker?: (symbol: string, venue?: string) => void;
+}
+
+type ColorMode = "price" | "sentiment";
+
+interface LaidOutTile {
+  tile: TreemapAssetTile;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+// Binary partition treemap layout returning normalized 0..100 coordinates.
+export function layoutTreemapTiles(tiles: TreemapAssetTile[]): LaidOutTile[] {
+  if (tiles.length === 0) return [];
+  const sorted = [...tiles].sort((a, b) => b.weight - a.weight);
+  const out: LaidOutTile[] = [];
+
+  function partition(
+    items: TreemapAssetTile[],
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+  ) {
+    if (items.length === 0 || w <= 0 || h <= 0) return;
+    if (items.length === 1) {
+      out.push({ tile: items[0], x, y, w, h });
+      return;
+    }
+    const total = items.reduce((acc, it) => acc + Math.max(0.1, it.weight), 0);
+    let running = 0;
+    let split = 1;
+    for (let i = 0; i < items.length - 1; i++) {
+      running += Math.max(0.1, items[i].weight);
+      split = i + 1;
+      if (running >= total * 0.45) break;
+    }
+    const leftItems = items.slice(0, split);
+    const rightItems = items.slice(split);
+    const ratio = Math.max(
+      0.18,
+      Math.min(0.82, running / Math.max(0.1, total)),
+    );
+
+    if (w >= h * 1.15) {
+      const lw = w * ratio;
+      partition(leftItems, x, y, lw, h);
+      partition(rightItems, x + lw, y, w - lw, h);
+    } else {
+      const lh = h * ratio;
+      partition(leftItems, x, y, w, lh);
+      partition(rightItems, x, y + lh, w, h - lh);
+    }
+  }
+
+  partition(sorted, 0, 0, 100, 100);
+  return out;
+}
+
+function tileToneClass(tile: TreemapAssetTile, mode: ColorMode): string {
+  if (mode === "sentiment") {
+    if (tile.toneScore >= 0.35) return "is-bull-strong";
+    if (tile.toneScore > 0.08) return "is-bull";
+    if (tile.toneScore <= -0.35) return "is-bear-strong";
+    if (tile.toneScore < -0.08) return "is-bear";
+    return "is-neutral";
+  }
+  if (tile.change24hPct >= 3) return "is-bull-strong";
+  if (tile.change24hPct > 0.25) return "is-bull";
+  if (tile.change24hPct <= -3) return "is-bear-strong";
+  if (tile.change24hPct < -0.25) return "is-bear";
+  return "is-neutral";
+}
+
+function formatPriceShort(px?: number): string {
+  if (typeof px !== "number" || !Number.isFinite(px) || px <= 0) return "";
+  if (px >= 1000) {
+    return `$${px.toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
+  }
+  if (px >= 1) {
+    return `$${px.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
+  }
+  return `$${px.toPrecision(3)}`;
+}
+
+export function MarketSentimentTreemap({
+  t,
+  instruments,
+  marketTape,
+  events,
+  filterSymbols,
+  onQuickTrade,
+}: MarketSentimentTreemapProps) {
+  const [colorMode, setColorMode] = useState<ColorMode>("price");
+
+  const tiles = useMemo<TreemapAssetTile[]>(() => {
+    const storyStats = new Map<
+      string,
+      { count: number; bull: number; bear: number }
+    >();
+    for (const ev of events) {
+      for (const rawTk of ev.tickers ?? []) {
+        const sym = baseTickerFromSymbol(rawTk);
+        if (!sym) continue;
+        const cur = storyStats.get(sym) ?? { count: 0, bull: 0, bear: 0 };
+        cur.count += 1;
+        if (ev.sentiment === "bullish") cur.bull += 1;
+        else if (ev.sentiment === "bearish") cur.bear += 1;
+        storyStats.set(sym, cur);
+      }
+    }
+
+    const tapeBySym = new Map<string, TapeTickerPulse>();
+    for (const tp of marketTape ?? []) {
+      const sym = baseTickerFromSymbol(tp.symbol);
+      if (sym && !tapeBySym.has(sym)) tapeBySym.set(sym, tp);
+    }
+
+    const byBase = new Map<string, TreemapAssetTile>();
+    for (const inst of instruments) {
+      const base = baseTickerFromSymbol(inst.base || inst.symbol);
+      if (!base) continue;
+      if (filterSymbols && filterSymbols.size > 0 && !filterSymbols.has(base)) {
+        continue;
+      }
+      const existing = byBase.get(base);
+      const vol = Number.isFinite(inst.volume24hUsd) ? inst.volume24hUsd! : 0;
+      if (existing && existing.volume24hUsd >= vol) continue;
+      const st = storyStats.get(base);
+      const tp = tapeBySym.get(base);
+      const storyCount = Math.max(st?.count ?? 0, tp?.storyCount ?? 0);
+      const toneScore =
+        tp && tp.storyCount > 0
+          ? tp.toneScore
+          : st && st.count > 0
+            ? (st.bull - st.bear) / st.count
+            : 0;
+      const weight =
+        Math.log10(Math.max(10_000, vol)) * 1.4 + storyCount * 1.8 + 1;
+      byBase.set(base, {
+        symbol: inst.symbol,
+        label: base,
+        venue: inst.venue,
+        price: inst.markPrice,
+        change24hPct:
+          typeof inst.change24hPct === "number" &&
+          Number.isFinite(inst.change24hPct)
+            ? inst.change24hPct
+            : (tp?.change24hPct ?? 0),
+        volume24hUsd: vol,
+        storyCount,
+        toneScore,
+        weight,
+      });
+    }
+
+    // Backfill news-mentioned tickers even if not in live instruments yet.
+    for (const [sym, tp] of tapeBySym.entries()) {
+      if (byBase.has(sym)) continue;
+      if (filterSymbols && filterSymbols.size > 0 && !filterSymbols.has(sym)) {
+        continue;
+      }
+      byBase.set(sym, {
+        symbol: sym,
+        label: sym,
+        venue: "hyperliquid",
+        price: tp.lastPrice,
+        change24hPct: tp.change24hPct ?? 0,
+        volume24hUsd: 0,
+        storyCount: tp.storyCount,
+        toneScore: tp.toneScore,
+        weight: tp.storyCount * 2.5 + 1,
+      });
+    }
+
+    // Backfill headline-mentioned tickers if neither live instruments nor marketTape supplied them.
+    for (const [sym, st] of storyStats.entries()) {
+      if (byBase.has(sym)) continue;
+      if (filterSymbols && filterSymbols.size > 0 && !filterSymbols.has(sym)) {
+        continue;
+      }
+      byBase.set(sym, {
+        symbol: sym,
+        label: sym,
+        venue: "hyperliquid",
+        change24hPct: 0,
+        volume24hUsd: 0,
+        storyCount: st.count,
+        toneScore: st.count > 0 ? (st.bull - st.bear) / st.count : 0,
+        weight: st.count * 2 + 1,
+      });
+    }
+
+    return Array.from(byBase.values())
+      .sort((a, b) => b.weight - a.weight)
+      .slice(0, 14);
+  }, [instruments, marketTape, events, filterSymbols]);
+
+  const layout = useMemo(() => layoutTreemapTiles(tiles), [tiles]);
+
+  return (
+    <article
+      className="f-panel nws-cmd-card nws-vis-card"
+      data-testid="terminal-panel-heatmap"
+    >
+      <div className="nws-cmd-card-head">
+        <strong className="nws-cmd-card-title">
+          <LayoutGrid size={13} aria-hidden="true" />
+          <span>{t("Market & Sentiment Heatmap")}</span>
+        </strong>
+        <div
+          className="nws-reader-view-seg"
+          role="group"
+          aria-label={t("Market & Sentiment Heatmap")}
+        >
+          <button
+            type="button"
+            data-testid="heatmap-mode-price"
+            aria-pressed={colorMode === "price"}
+            className={colorMode === "price" ? "is-active" : ""}
+            onClick={() => setColorMode("price")}
+          >
+            {t("Price 24h")}
+          </button>
+          <button
+            type="button"
+            data-testid="heatmap-mode-sentiment"
+            aria-pressed={colorMode === "sentiment"}
+            className={colorMode === "sentiment" ? "is-active" : ""}
+            onClick={() => setColorMode("sentiment")}
+          >
+            {t("Sentiment")}
+          </button>
+        </div>
+      </div>
+
+      {layout.length === 0 ? (
+        <p className="nws-empty-inline">{t("No market data yet")}</p>
+      ) : (
+        <div className="nws-treemap-stage" data-testid="treemap-stage">
+          {layout.map(({ tile, x, y, w, h }) => {
+            const toneCls = tileToneClass(tile, colorMode);
+            const compact = w < 18 || h < 22;
+            const sentLabel =
+              tile.toneScore > 0.1
+                ? "bullish"
+                : tile.toneScore < -0.1
+                  ? "bearish"
+                  : "neutral";
+            return (
+              <button
+                key={`${tile.venue}-${tile.symbol}`}
+                type="button"
+                data-testid={`treemap-tile-${tile.label}`}
+                className={`nws-treemap-tile ${toneCls} ${compact ? "is-compact" : ""}`}
+                style={{
+                  left: `${x}%`,
+                  top: `${y}%`,
+                  width: `${w}%`,
+                  height: `${h}%`,
+                }}
+                title={`${tile.label} ${formatPriceShort(tile.price)} · ${formatSignedPct(tile.change24hPct)} · ${tile.storyCount} ${t("stories")}`}
+                onClick={() =>
+                  onQuickTrade({
+                    symbol: tile.symbol,
+                    venue: tile.venue,
+                    sentiment: sentLabel,
+                    label: tile.label,
+                    markPrice: tile.price,
+                    change24hPct: tile.change24hPct,
+                  })
+                }
+              >
+                <span className="nws-treemap-sym f-mono">{tile.label}</span>
+                <span className="nws-treemap-val f-mono">
+                  {colorMode === "sentiment"
+                    ? `${tile.toneScore >= 0 ? "+" : ""}${Math.round(tile.toneScore * 100)}`
+                    : formatSignedPct(tile.change24hPct)}
+                </span>
+                {!compact && (
+                  <span className="nws-treemap-sub f-mono">
+                    {[
+                      formatPriceShort(tile.price),
+                      tile.storyCount > 0 ? `${tile.storyCount}n` : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </article>
+  );
+}

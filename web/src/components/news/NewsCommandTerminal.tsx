@@ -41,12 +41,14 @@ import {
 } from "../../market-data";
 import {
   baseTickerFromSymbol,
+  eventMatchesTopic,
   formatCatalystLabel,
   formatCompactUSD,
   formatMarketEndDate,
   formatProbPct,
   formatRelativeTime,
   formatSignedDeltaPct,
+  formatSignedPct,
   newsPriorityLabel,
   venueDisplayName,
   type IntelEvent,
@@ -64,12 +66,16 @@ import {
   type UniversalTask,
 } from "../../tasks";
 import { buildStrategyWorkflowGraph } from "../trade/strategy-workflow-templates";
+import { AssetCatalystMatrix } from "./AssetCatalystMatrix";
+import { MarketSentimentTreemap } from "./MarketSentimentTreemap";
+import { NarrativeVelocityScatter } from "./NarrativeVelocityScatter";
 import {
   deduplicateHeadlines,
   type DeduplicatedHeadline,
 } from "./NewsHeadlineDedupe";
 import { NewsLiveTvPanel } from "./NewsLiveTvPanel";
 import { NewsReactionSparkline } from "./NewsReactionSparkline";
+import { NewsRegimeGauge } from "./NewsRegimeGauge";
 import { NewsSituationMap } from "./NewsSituationMap";
 import { StoryImpactGraph } from "./StoryImpactGraph";
 import type { NewsDockPaneId } from "./NewsFreeformDock";
@@ -95,6 +101,8 @@ export type TerminalLens =
   "all" | "markets" | "crypto" | "macro" | "equities" | "commodities" | "geo";
 
 export type TerminalPanelId =
+  | "matrix"
+  | "scatter"
   | "watchlist"
   | "predictions"
   | "livetv"
@@ -106,6 +114,8 @@ export type TerminalPanelId =
 const PANEL_PREFS_KEY = "fased.news.terminal.panels.v1";
 
 const DEFAULT_PANELS: Record<TerminalPanelId, boolean> = {
+  matrix: true,
+  scatter: true,
   watchlist: true,
   predictions: true,
   livetv: true,
@@ -209,6 +219,8 @@ const LENS_ITEMS: ReadonlyArray<{ id: TerminalLens; label: string }> = [
 ];
 
 const PANEL_LABELS: ReadonlyArray<{ id: TerminalPanelId; label: string }> = [
+  { id: "matrix", label: "Asset × Catalyst Matrix" },
+  { id: "scatter", label: "Narrative Velocity" },
   { id: "watchlist", label: "Tradable Watchlist" },
   { id: "predictions", label: "Live Predictions" },
   { id: "livetv", label: "Global Live TV" },
@@ -354,40 +366,51 @@ export function NewsCommandTerminal({
 
   const lensEvents = useMemo(() => {
     if (lens === "all") return events;
-    return events.filter((ev) => {
-      switch (lens) {
-        case "markets":
-          return (
-            ev.category === "macro" ||
-            ev.category === "crypto" ||
-            ev.category === "equities" ||
-            ev.category === "energy"
-          );
-        case "crypto":
-          return ev.category === "crypto";
-        case "macro":
-          return (
-            ev.category === "macro" ||
-            ev.category === "policy" ||
-            ev.catalyst === "central_bank" ||
-            ev.catalyst === "macro_print"
-          );
-        case "equities":
-          return ev.category === "equities" || ev.catalyst === "sec_8k";
-        case "commodities":
-          return ev.category === "energy";
-        case "geo":
-          return (
-            ev.category === "geopolitics" ||
-            ev.category === "conflict" ||
-            ev.category === "seismic" ||
-            ev.category === "energy"
-          );
-        default:
-          return true;
-      }
-    });
+    return events.filter((ev) => eventMatchesTopic(ev, lens));
   }, [events, lens]);
+
+  const lensFilterSymbols = useMemo<Set<string> | undefined>(() => {
+    if (lens === "all" || lens === "markets") return undefined;
+    const set = new Set<string>();
+    for (const item of watchlistItems) {
+      const sec = (item.section || "").toLowerCase();
+      const base = baseTickerFromSymbol(item.symbol);
+      if (!base) continue;
+      if (lens === "crypto" && sec === "crypto") set.add(base);
+      else if (lens === "equities" && (sec === "stocks" || sec === "indices"))
+        set.add(base);
+      else if (
+        lens === "commodities" &&
+        (sec === "commodities" || sec === "forex")
+      )
+        set.add(base);
+      else if (
+        lens === "macro" &&
+        (sec === "indices" ||
+          sec === "forex" ||
+          base === "GOLD" ||
+          base === "BTC")
+      ) {
+        set.add(base);
+      } else if (
+        lens === "geo" &&
+        (sec === "commodities" ||
+          sec === "forex" ||
+          base === "GOLD" ||
+          base === "USOIL" ||
+          base === "BTC")
+      ) {
+        set.add(base);
+      }
+    }
+    for (const ev of lensEvents) {
+      for (const tk of ev.tickers ?? []) {
+        const base = baseTickerFromSymbol(tk);
+        if (base) set.add(base);
+      }
+    }
+    return set.size > 0 ? set : undefined;
+  }, [lens, watchlistItems, lensEvents]);
 
   const dedupedHeadlines: DeduplicatedHeadline[] = useMemo(
     () => deduplicateHeadlines(lensEvents, 80),
@@ -521,6 +544,93 @@ export function NewsCommandTerminal({
   }, [calendar]);
 
   const sentiment4D = pulseSnapshot?.sentiment4D;
+
+  const regimeScore = useMemo(() => {
+    if (sentiment4D) {
+      const blended =
+        sentiment4D.toneScore * 0.5 +
+        (sentiment4D.hasMarketData ? sentiment4D.marketScore * 0.3 : 0) +
+        (sentiment4D.hasOddsData ? sentiment4D.crowdOddsScore * 0.2 : 0);
+      return Math.max(0, Math.min(100, Math.round(50 + blended * 50)));
+    }
+    return Math.max(
+      0,
+      Math.min(
+        100,
+        Math.round(
+          50 + (sentimentPulse.bullPct - sentimentPulse.bearPct) * 0.5,
+        ),
+      ),
+    );
+  }, [sentiment4D, sentimentPulse]);
+
+  const heatmapPane: ReactNode = (
+    <MarketSentimentTreemap
+      t={t}
+      instruments={instruments}
+      marketTape={pulseSnapshot?.marketTape}
+      events={lensEvents}
+      filterSymbols={lensFilterSymbols}
+      onQuickTrade={(opts) =>
+        handleTradeAsset(
+          opts.symbol,
+          opts.venue,
+          opts.sentiment,
+          opts.label,
+          undefined,
+          undefined,
+          opts.markPrice,
+          opts.change24hPct,
+        )
+      }
+    />
+  );
+
+  const matrixPane: ReactNode = (
+    <AssetCatalystMatrix
+      t={t}
+      instruments={instruments}
+      perpsMatrix={perpsMatrix}
+      marketTape={pulseSnapshot?.marketTape}
+      events={lensEvents}
+      filterSymbols={lensFilterSymbols}
+      onOpenTickerChart={onOpenTickerChart}
+      onQuickTrade={(opts) =>
+        handleTradeAsset(
+          opts.symbol,
+          opts.venue,
+          opts.sentiment,
+          opts.label,
+          undefined,
+          undefined,
+          opts.markPrice,
+          opts.change24hPct,
+        )
+      }
+    />
+  );
+
+  const scatterPane: ReactNode = (
+    <NarrativeVelocityScatter
+      t={t}
+      instruments={instruments}
+      marketTape={pulseSnapshot?.marketTape}
+      events={lensEvents}
+      filterSymbols={lensFilterSymbols}
+      onQuickTrade={(opts) =>
+        handleTradeAsset(
+          opts.symbol,
+          opts.venue,
+          opts.sentiment,
+          opts.label,
+          undefined,
+          undefined,
+          opts.markPrice,
+          opts.change24hPct,
+        )
+      }
+    />
+  );
 
   const mapPane: ReactNode = (
     <NewsSituationMap
@@ -904,7 +1014,7 @@ export function NewsCommandTerminal({
               </span>
               <span className={`f-mono nws-cmd-wl-chg ${tone}`}>
                 {typeof chg === "number" && Number.isFinite(chg)
-                  ? formatSignedDeltaPct(chg)
+                  ? formatSignedPct(chg)
                   : "—"}
               </span>
               <button
@@ -1060,6 +1170,7 @@ export function NewsCommandTerminal({
           </span>
         )}
       </div>
+      <NewsRegimeGauge score={regimeScore} t={t} />
       <div className="nws-cmd-pulse-bars">
         <div className="nws-pulse-bar" aria-hidden="true">
           <div
@@ -1228,7 +1339,7 @@ export function NewsCommandTerminal({
               <span
                 className={`f-mono nws-cmd-wl-chg ${row.chg >= 0 ? "is-bull" : "is-bear"}`}
               >
-                {formatSignedDeltaPct(row.chg)}
+                {formatSignedPct(row.chg)}
               </span>
               <button
                 type="button"
@@ -1325,6 +1436,9 @@ export function NewsCommandTerminal({
 
   const dockTitles: Record<NewsDockPaneId, string> = useMemo(
     () => ({
+      heatmap: t("Market & Sentiment Heatmap"),
+      matrix: t("Asset × Catalyst Matrix"),
+      scatter: t("Narrative Velocity"),
       map: t("Situation Map"),
       wire: t("News Wire"),
       story: t("Story Card"),
@@ -1340,6 +1454,9 @@ export function NewsCommandTerminal({
   );
 
   const dockPanes: Record<NewsDockPaneId, ReactNode> = {
+    heatmap: heatmapPane,
+    matrix: matrixPane,
+    scatter: scatterPane,
     map: mapPane,
     wire: wirePane,
     story: storyPane,
@@ -1351,6 +1468,8 @@ export function NewsCommandTerminal({
     screener: screenerPane,
     workflows: workflowsPane,
   };
+
+  const showMapAsHero = lens === "geo" || lens === "commodities";
 
   return (
     <div
@@ -1491,9 +1610,11 @@ export function NewsCommandTerminal({
         </Suspense>
       ) : (
         <>
-          {/* Row 1 — Hero Command Deck: Situation Map + Deduplicated Wire & Story Trade Card */}
+          {/* Row 1 — Hero Command Deck: Smart Visual (Heatmap on Markets, Situation Map on Geo/Commodities) + Deduplicated Wire & Story Trade Card */}
           <div className="nws-cmd-hero">
-            <div className="nws-cmd-hero-map">{mapPane}</div>
+            <div className="nws-cmd-hero-map">
+              {showMapAsHero ? mapPane : heatmapPane}
+            </div>
             <div className="nws-cmd-hero-right">
               {wirePane}
               {storyPane}
@@ -1502,6 +1623,8 @@ export function NewsCommandTerminal({
 
           {/* Row 2 — Modular Tradable Markets & Intelligence Grid */}
           <div className="nws-cmd-grid">
+            {panels.matrix && matrixPane}
+            {panels.scatter && scatterPane}
             {panels.watchlist && watchlistPane}
             {panels.predictions && predictionsPane}
             {panels.livetv && livetvPane}

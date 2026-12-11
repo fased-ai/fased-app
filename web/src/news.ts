@@ -96,6 +96,7 @@ export type IntelEvent = {
   lat: number;
   lon: number;
   tickers?: string[];
+  topics?: string[];
   publishedAt: number;
   ingestedAt: number;
   receivedAtMs?: number;
@@ -743,6 +744,69 @@ export function formatSignedDeltaPct(change24h?: number): string {
   return `${sign}${pct.toFixed(1)}%`;
 }
 
+export function formatSignedPct(pct?: number): string {
+  if (pct === undefined || !Number.isFinite(pct)) {
+    return "—";
+  }
+  if (Math.abs(pct) < 0.05) {
+    return "0.0%";
+  }
+  const sign = pct > 0 ? "+" : "";
+  return `${sign}${pct.toFixed(1)}%`;
+}
+
+const MACRO_CATALYSTS = new Set(["central_bank", "macro_print", "policy"]);
+const EQUITIES_CATALYSTS = new Set(["sec_8k", "earnings", "halt"]);
+const CRYPTO_CATALYSTS = new Set(["exploit", "listing"]);
+
+export function eventMatchesTopic(ev: IntelEvent, topic: string): boolean {
+  const clean = topic.trim().toLowerCase();
+  if (!clean || clean === "all") return true;
+
+  const set = new Set<string>();
+  if (ev.category) set.add(ev.category.toLowerCase());
+  for (const tp of ev.topics ?? []) {
+    if (tp) set.add(tp.toLowerCase());
+  }
+  const cat = (ev.catalyst || "").toLowerCase();
+  if (MACRO_CATALYSTS.has(cat)) set.add("macro");
+  if (EQUITIES_CATALYSTS.has(cat)) set.add("equities");
+  if (CRYPTO_CATALYSTS.has(cat)) set.add("crypto");
+  if (cat === "geopolitics") set.add("geopolitics");
+
+  switch (clean) {
+    case "markets":
+      return (
+        set.has("macro") ||
+        set.has("crypto") ||
+        set.has("equities") ||
+        set.has("energy") ||
+        set.has("commodities")
+      );
+    case "crypto":
+      return set.has("crypto");
+    case "macro":
+      return set.has("macro") || set.has("policy");
+    case "equities":
+      return set.has("equities");
+    case "commodities":
+      return set.has("commodities") || set.has("energy");
+    case "geo":
+    case "geopolitics":
+      return (
+        set.has("geopolitics") ||
+        set.has("conflict") ||
+        set.has("seismic") ||
+        set.has("energy")
+      );
+    case "predictions":
+    case "prediction":
+      return set.has("prediction");
+    default:
+      return set.has(clean);
+  }
+}
+
 export function formatMarketEndDate(endDate?: string): string {
   const clean = (endDate || "").trim();
   if (!clean) return "";
@@ -802,12 +866,14 @@ export function fetchPredictions(
     category?: string;
     q?: string;
     limit?: number;
+    includeSports?: boolean;
   } = {},
 ) {
   const q = new URLSearchParams();
   if (params.venue) q.set("venue", params.venue);
   if (params.category) q.set("category", params.category);
   if (params.q) q.set("q", params.q);
+  if (params.includeSports) q.set("includeSports", "1");
   q.set("limit", String(params.limit ?? 60));
   return core.request<PredictionList>(`intel/predictions?${q.toString()}`);
 }
@@ -1164,6 +1230,25 @@ export function bulkToggleDirectory(
     "POST",
     { ids, enabled },
   );
+}
+
+export type ActivatePacksResult = {
+  packIds: string[];
+  activated: number;
+  alreadyActive: number;
+  syncing: boolean;
+  sources: IntelSource[];
+};
+
+export function activateIntelPacks(
+  core: CoreRequestOnly,
+  packIds: string[],
+  sync = true,
+) {
+  return core.request<ActivatePacksResult>("intel/packs/activate", "POST", {
+    packIds,
+    sync,
+  });
 }
 
 export function resolveLiveVideo(core: CoreRequestOnly, channelId: string) {
