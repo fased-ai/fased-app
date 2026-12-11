@@ -65,10 +65,10 @@ func CuratedSourcePacks() []SourcePack {
 			ID:          "commodities-metals",
 			Name:        "Energy, Oil & Metals",
 			Category:    CategoryEnergy,
-			Description: "OilPrice.com, Rigzone, US EIA Press Room, FT Energy, Mining.com, Seeking Alpha Gold, GoldSeek, SilverSeek, and Northern Miner.",
+			Description: "OilPrice.com, Rigzone, US EIA Press Room, FT Energy, Seeking Alpha Gold, GoldSeek, SilverSeek, and Northern Miner.",
 			SourceIDs: []string{
 				"oilprice-main", "rigzone-energy", "eia-press", "ft-energy",
-				"mining-com", "seekingalpha-metals", "goldseek-rss", "silverseek-rss", "northernminer-rss",
+				"seekingalpha-metals", "goldseek-rss", "silverseek-rss", "northernminer-rss",
 			},
 		},
 		{

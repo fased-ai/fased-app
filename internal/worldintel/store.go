@@ -256,11 +256,12 @@ WHERE story_id IN (
 		{"eia-press", "https://www.eia.gov/rss/press_room.xml", "https://www.eia.gov/rss/press_rss.xml"},
 		{"goldseek-rss", "https://www.goldseek.com/rss.xml", "https://goldseek.com/rss.xml"},
 		{"silverseek-rss", "https://www.silverseek.com/rss.xml", "https://silverseek.com/rss.xml"},
+		{"sec-s3-13d", "https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=SC%2013D&count=25&output=atom", "https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=SC%2013D&count=20&output=atom"},
 	}
 	for _, m := range urlMigrations {
 		_, _ = s.db.Exec(`UPDATE intel_sources SET endpoint = ?, last_error = '' WHERE id = ? AND built_in = 1 AND endpoint = ?`, m[2], m[0], m[1])
 	}
-	_, _ = s.db.Exec(`UPDATE intel_sources SET enabled = 0, pack_id = '', last_error = '' WHERE id IN ('ucdp-conflict', 'globenewswire-crypto') AND built_in = 1 AND last_error != ''`)
+	_, _ = s.db.Exec(`UPDATE intel_sources SET enabled = 0, pack_id = '', last_error = '' WHERE id IN ('ucdp-conflict', 'globenewswire-crypto', 'mining-com') AND built_in = 1 AND last_error != ''`)
 	return nil
 }
 

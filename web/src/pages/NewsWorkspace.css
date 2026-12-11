@@ -5177,11 +5177,22 @@
   flex-direction: column;
   gap: 4px;
   overflow-y: auto;
-  max-height: 220px;
+  max-height: 280px;
+  padding-right: 2px;
+}
+
+.nws-cal-day-events::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.nws-cal-day-events::-webkit-scrollbar-thumb {
+  background: var(--wt-raised-2);
+  border-radius: 0;
 }
 
 .nws-cal-compact .nws-cal-day-events {
-  max-height: 140px;
+  max-height: 156px;
 }
 
 .nws-cal-day-none {
@@ -5194,9 +5205,11 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  flex-shrink: 0;
   gap: 2px;
   width: 100%;
-  padding: 4px 6px;
+  height: auto;
+  padding: 5px 7px;
   border: 0;
   border-left: 2px solid var(--wt-border);
   border-radius: 0;
