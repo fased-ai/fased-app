@@ -291,7 +291,7 @@ func (s *Store) checkMainnetCustodyAllowed(ctx context.Context, svc custody.Back
 	}
 	cl := strings.ToLower(strings.TrimSpace(w.RPC.Cluster))
 	if (w.Custody == custody.CustodyNativeSigner || w.Custody == custody.CustodyHardware) && cl != "devnet" && cl != "testnet" {
-		return fmt.Errorf("%w: mainnet/custom-cluster custody execution is locked (enable Live Mainnet Trading in Settings -> Security or start with --allow-live-custody)", custody.ErrPolicyDenied)
+		return fmt.Errorf("%w: mainnet/custom-cluster custody execution is locked (enable Live Trading on this wallet in Wallets or start with --allow-live-custody)", custody.ErrPolicyDenied)
 	}
 	return nil
 }

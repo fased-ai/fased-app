@@ -3453,4 +3453,18 @@ export const trCopy: Record<string, string> = {
   "Show original": "Orijinali göster",
   "Show translated": "Çeviriyi göster",
   "Translation failed": "Çeviri başarısız",
+  "Live Trading": "Canlı İşlem",
+  "Enable Live": "Canlıyı Etkinleştir",
+  "Pause Live": "Canlıyı Duraklat",
+  "Live trading enabled": "Canlı işlem etkinleştirildi",
+  "Live trading paused": "Canlı işlem duraklatıldı",
+  "Order History": "Emir Geçmişi",
+  "Filled / Size": "Gerçekleşen / Miktar",
+  "No order history yet": "Henüz emir geçmişi yok",
+  "Margin Cancel": "Marjin İptali",
+  Killed: "Durduruldu",
+  "Multi-wallet portfolio, positions & open orders":
+    "Çoklu cüzdan portföyü, pozisyonlar ve açık emirler",
+  Pos: "Poz",
+  Ord: "Emir",
 };

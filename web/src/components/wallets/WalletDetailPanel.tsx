@@ -20,6 +20,7 @@ import type {
   AuditEntry,
   JupiterSwapQuoteResponse,
   LedgerEntry,
+  MainnetLiveStatus,
   OnchainTxRecord,
   SolanaWallet,
   SweepPlan,
@@ -64,10 +65,12 @@ export function WalletDetailPanel({
   history,
   agents,
   rawKeyExportAllowed,
+  mainnetLive = null,
   vaultLocked = false,
   busy,
   copiedAddress,
   t,
+  onEnableMainnetLive,
   onCopyAddress,
   onRefreshBalance,
   onRefreshHistory,
@@ -114,10 +117,12 @@ export function WalletDetailPanel({
   history: OnchainTxRecord[];
   agents: { id: string; name: string }[];
   rawKeyExportAllowed: boolean;
+  mainnetLive?: MainnetLiveStatus | null;
   vaultLocked?: boolean;
   busy: boolean;
   copiedAddress: boolean;
   t: (key: string) => string;
+  onEnableMainnetLive?: () => Promise<void>;
   onCopyAddress: () => Promise<void>;
   onRefreshBalance: (w: SolanaWallet) => Promise<void>;
   onRefreshHistory: (walletId: string) => Promise<void>;
@@ -288,8 +293,10 @@ export function WalletDetailPanel({
       defaultRpc={defaultRpc}
       balance={selBalance}
       rawKeyExportAllowed={rawKeyExportAllowed}
+      mainnetLive={mainnetLive}
       busy={busy}
       t={t}
+      onEnableMainnetLive={onEnableMainnetLive}
       onSavePolicy={onSavePolicy}
       onSaveMining={onSaveMining}
       onSaveRpc={onSaveRpc}

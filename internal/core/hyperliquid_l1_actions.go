@@ -2444,7 +2444,7 @@ func (s *Store) ExecuteHyperliquidWithdraw(ctx context.Context, id string, req H
 	isTestnet := strings.EqualFold(strings.TrimSpace(rec.Network), "testnet")
 	if (rHex == "" || sHex == "") && req.UseLocalWallet {
 		if !isTestnet && !s.liveCustodyEnabled() {
-			return nil, errors.New("Mainnet live custody is locked; unlock Live Mainnet Trading in Settings -> Security to withdraw")
+			return nil, errors.New("Mainnet live custody is locked; enable Live Trading on this wallet in Wallets -> API Wallets to withdraw")
 		}
 		evmID, ok := s.findMatchingCustodyEVMWallet(ctx, req.EVMWalletID, mainAddr)
 		if !ok {
@@ -2595,7 +2595,7 @@ func (s *Store) ExecuteHyperliquidArbitrumDeposit(ctx context.Context, id string
 
 	if req.UseLocalWallet {
 		if !isTestnet && !req.DryRun && !s.liveCustodyEnabled() {
-			return nil, errors.New("Mainnet live custody is locked; unlock Live Mainnet Trading in Settings -> Security to deposit")
+			return nil, errors.New("Mainnet live custody is locked; enable Live Trading on this wallet in Wallets -> API Wallets to deposit")
 		}
 		evmID, ok := s.findMatchingCustodyEVMWallet(ctx, req.EVMWalletID, mainAddr)
 		if !ok {

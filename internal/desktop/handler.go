@@ -1022,8 +1022,10 @@ func allowed(method, route string) bool {
 				switch vParts[1] {
 				case "balance":
 					return method == http.MethodGet || method == http.MethodPost
-				case "positions", "orders", "fills", "funding", "portfolio", "spot-balances", "subaccounts":
+				case "positions", "orders", "order-history", "fills", "funding", "portfolio", "spot-balances", "subaccounts":
 					return method == http.MethodGet
+				case "live-trading":
+					return method == http.MethodPut
 				case "approve-builder-fee", "test", "leverage", "isolated-margin", "twap", "schedule-cancel", "usd-class-transfer", "approve-agent", "generate-agent", "withdraw", "deposit":
 					return method == http.MethodPost
 				default:
@@ -1963,7 +1965,7 @@ func allowedQuery(r *http.Request) bool {
 		}
 		return true
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/wallets/venues/") &&
-		(strings.HasSuffix(r.URL.Path, "/balance") || strings.HasSuffix(r.URL.Path, "/positions") || strings.HasSuffix(r.URL.Path, "/orders") || strings.HasSuffix(r.URL.Path, "/fills") || strings.HasSuffix(r.URL.Path, "/funding") || strings.HasSuffix(r.URL.Path, "/portfolio") || strings.HasSuffix(r.URL.Path, "/spot-balances") || strings.HasSuffix(r.URL.Path, "/twap/fills")):
+		(strings.HasSuffix(r.URL.Path, "/balance") || strings.HasSuffix(r.URL.Path, "/positions") || strings.HasSuffix(r.URL.Path, "/orders") || strings.HasSuffix(r.URL.Path, "/order-history") || strings.HasSuffix(r.URL.Path, "/fills") || strings.HasSuffix(r.URL.Path, "/funding") || strings.HasSuffix(r.URL.Path, "/portfolio") || strings.HasSuffix(r.URL.Path, "/spot-balances") || strings.HasSuffix(r.URL.Path, "/twap/fills")):
 		for key := range q {
 			if key != "limit" && key != "vaultAddress" {
 				return false

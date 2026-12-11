@@ -1063,6 +1063,7 @@ export interface VenueAccountPolicy {
   allowTasks: boolean;
   allowAgents: boolean;
   frozen: boolean;
+  liveTradingEnabled?: boolean;
 }
 
 export interface HyperliquidSpotBalance {
@@ -1550,6 +1551,26 @@ export interface VenueUserFill {
   crossed?: boolean;
 }
 
+export interface VenueHistoricalOrder {
+  oid: number;
+  cloid?: string;
+  coin: string;
+  side: string;
+  limitPx: string;
+  sz: string;
+  origSz: string;
+  timestamp: number;
+  statusTimestamp: number;
+  status: string;
+  orderType?: string;
+  tif?: string;
+  reduceOnly?: boolean;
+  isTrigger?: boolean;
+  triggerPx?: string;
+  triggerCondition?: string;
+  isPositionTpsl?: boolean;
+}
+
 export interface VenueUserFunding {
   time: number;
   hash?: string;
@@ -1595,6 +1616,20 @@ export async function fetchVenueAccountOpenOrders(
     : "";
   return core.request(
     `wallets/venues/${encodeURIComponent(id)}/orders${q}`,
+    "GET",
+  );
+}
+
+export async function fetchVenueAccountOrderHistory(
+  core: CoreRequestOnly,
+  id: string,
+  vaultAddress?: string,
+): Promise<{ orders: VenueHistoricalOrder[]; count: number }> {
+  const q = vaultAddress?.trim()
+    ? `?vaultAddress=${encodeURIComponent(vaultAddress.trim())}`
+    : "";
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/order-history${q}`,
     "GET",
   );
 }
@@ -2272,6 +2307,25 @@ export async function updateMainnetLiveStatus(
 ): Promise<MainnetLiveStatus> {
   return core.request(
     "security/mainnet-live",
+    "PUT",
+    { enabled },
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+}
+
+export async function setVenueAccountLiveTrading(
+  core: CoreRequestOnly,
+  id: string,
+  enabled: boolean,
+  stepUpToken?: string,
+): Promise<
+  MainnetLiveStatus & {
+    account: VenueAccountPublic;
+  }
+> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/live-trading`,
     "PUT",
     { enabled },
     undefined,

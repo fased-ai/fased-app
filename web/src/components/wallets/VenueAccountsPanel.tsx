@@ -38,6 +38,7 @@ import {
   deleteVenueAccount,
   executeHyperliquidApproveAgent,
   fetchLighterNonceStatus,
+  fetchMainnetLiveStatus,
   fetchVenueAccountBalance,
   fetchVenueAccountFills,
   fetchVenueAccountFunding,
@@ -48,12 +49,14 @@ import {
   generateVenueAccountAgentKey,
   lookupLighterAccountsByL1,
   registerLighterAccountKey,
+  setVenueAccountLiveTrading,
   testVenueAccountConnection,
   updateVenueAccountPolicy,
   type CoreRequestOnly,
   type HyperliquidSubAccountSummary,
   type LighterNonceStatus,
   type LighterSubAccountSummary,
+  type MainnetLiveStatus,
   type VenueAccountPublic,
   type VenueOpenOrder,
   type VenuePortfolioPeriod,
@@ -189,6 +192,9 @@ export function VenueAccountsPanel({
   const [allowTasks, setAllowTasks] = useState(true);
 
   const [busy, setBusy] = useState(false);
+  const [mainnetLive, setMainnetLive] = useState<MainnetLiveStatus | null>(
+    null,
+  );
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [copiedKey, setCopiedKey] = useState("");
@@ -278,6 +284,77 @@ export function VenueAccountsPanel({
   useEffect(() => {
     setLighterTab("overview");
   }, [selected?.id]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadMainnet = () => {
+      void fetchMainnetLiveStatus(core)
+        .then((res) => {
+          if (!cancelled) setMainnetLive(res);
+        })
+        .catch(() => {});
+    };
+    loadMainnet();
+    window.addEventListener("fased:mainnet-live-changed", loadMainnet);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("fased:mainnet-live-changed", loadMainnet);
+    };
+  }, [core]);
+
+  async function handleToggleAccountLiveTrading(
+    acct: VenueAccountPublic,
+    enable: boolean,
+  ) {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const exec = async (tok?: string) => {
+        const res = await setVenueAccountLiveTrading(
+          core,
+          acct.id,
+          enable,
+          tok,
+        );
+        setMainnetLive({
+          mainnetLiveEnabled: res.mainnetLiveEnabled,
+          mainnetLiveSource: res.mainnetLiveSource,
+          mainnetLiveForbidden: res.mainnetLiveForbidden,
+        });
+        onChanged(
+          accountsRef.current.map((a) =>
+            a.id === res.account.id ? res.account : a,
+          ),
+        );
+        window.dispatchEvent(new Event("fased:mainnet-live-changed"));
+        setNotice(
+          enable
+            ? `${acct.name}: ${t("Live trading enabled")}`
+            : `${acct.name}: ${t("Live trading paused")}`,
+        );
+      };
+      if (enable && runWithStepUp) {
+        await runWithStepUp(
+          "custody-mainnet-toggle",
+          "*",
+          exec,
+          undefined,
+          undefined,
+          [
+            { label: t("Wallet"), value: acct.name },
+            { label: t("Network"), value: t("Mainnet") },
+          ],
+        );
+      } else {
+        await exec();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("Update failed"));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   // Handle Desktop -> System Browser external signing deep links
   // (e.g. #wallets/api?hlAction=approve-agent&accountId=ven_...).
@@ -618,6 +695,7 @@ export function VenueAccountsPanel({
               allowTasks,
               allowAgents: false,
               frozen: false,
+              ...(network === "mainnet" ? { liveTradingEnabled: false } : {}),
             },
           }
         : {
@@ -645,6 +723,7 @@ export function VenueAccountsPanel({
               allowTasks,
               allowAgents: false,
               frozen: false,
+              ...(network === "mainnet" ? { liveTradingEnabled: false } : {}),
             },
           };
       const runCreate = async (tok?: string) => {
@@ -1445,8 +1524,56 @@ export function VenueAccountsPanel({
     };
   }, [activePeriod]);
 
+  const selectedMainnetLive = Boolean(
+    selected &&
+    selected.network === "mainnet" &&
+    !mainnetLive?.mainnetLiveForbidden &&
+    mainnetLive?.mainnetLiveEnabled &&
+    selected.policy.liveTradingEnabled !== false,
+  );
+
   const inspectorElement = selected ? (
     <div className="wt-wtab-stack">
+      {selected.network === "mainnet" && (
+        <section
+          className="wt-wcard"
+          aria-label={t("Live Trading")}
+          data-testid="venue-live-trading-card"
+        >
+          <div className="wt-wcard-head">
+            <div className="wt-wcard-title">
+              <Zap size={15} aria-hidden="true" />
+              <h3>{t("Live Trading")}</h3>
+            </div>
+            <span
+              className={`f-pill ${selectedMainnetLive ? "is-ok" : ""}`}
+              data-testid="venue-live-trading-pill"
+            >
+              {mainnetLive?.mainnetLiveForbidden
+                ? t("Locked by CLI")
+                : selectedMainnetLive
+                  ? t("Live")
+                  : t("Locked")}
+            </span>
+          </div>
+          {!mainnetLive?.mainnetLiveForbidden && (
+            <button
+              type="button"
+              className={selectedMainnetLive ? "wt-btn-soft" : "wt-btn-rose-sm"}
+              disabled={busy}
+              data-testid="venue-live-trading-toggle-btn"
+              onClick={() =>
+                void handleToggleAccountLiveTrading(
+                  selected,
+                  !selectedMainnetLive,
+                )
+              }
+            >
+              {selectedMainnetLive ? t("Pause Live") : t("Enable Live")}
+            </button>
+          )}
+        </section>
+      )}
       <section className="wt-wcard" aria-label={t("Spending limits")}>
         <div className="wt-wcard-head">
           <div className="wt-wcard-title">

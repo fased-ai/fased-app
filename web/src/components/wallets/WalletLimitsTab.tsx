@@ -11,6 +11,7 @@ import {
 } from "../../icons";
 import type {
   ApprovalMode,
+  MainnetLiveStatus,
   SolanaWallet,
   SweepPlan,
   WalletBalanceResult,
@@ -59,8 +60,10 @@ export function WalletLimitsTab({
   defaultRpc,
   balance,
   rawKeyExportAllowed = false,
+  mainnetLive = null,
   busy,
   t,
+  onEnableMainnetLive,
   onSavePolicy,
   onSaveMining,
   onSaveRpc,
@@ -83,8 +86,10 @@ export function WalletLimitsTab({
   defaultRpc?: WalletRPCStatus | null;
   balance?: WalletBalanceResult;
   rawKeyExportAllowed?: boolean;
+  mainnetLive?: MainnetLiveStatus | null;
   busy: boolean;
   t: (key: string) => string;
+  onEnableMainnetLive?: () => Promise<void>;
   onSavePolicy: (nextPolicy: WalletPolicy) => Promise<void>;
   onSaveMining?: (draft: MiningDraft) => Promise<void>;
   onSaveRpc: (primaryUrl: string, fallbackUrl: string) => Promise<boolean>;
@@ -313,8 +318,49 @@ export function WalletLimitsTab({
     }
   }
 
+  const isMainnetSolana =
+    normalizeClusterChoice(wallet.rpc.cluster) === "mainnet-beta";
+
   return (
     <div className="wt-wtab-stack">
+      {isMainnetSolana &&
+        wallet.custody === "native_signer" &&
+        wallet.role !== "watch" && (
+          <section
+            className="wt-wcard"
+            aria-label={t("Live Trading")}
+            data-testid="solana-live-trading-card"
+          >
+            <div className="wt-wcard-head">
+              <div className="wt-wcard-title">
+                <Zap size={15} aria-hidden="true" />
+                <h3>{t("Live Trading")}</h3>
+              </div>
+              <span
+                className={`f-pill ${!mainnetLive?.mainnetLiveForbidden && mainnetLive?.mainnetLiveEnabled ? "is-ok" : ""}`}
+              >
+                {mainnetLive?.mainnetLiveForbidden
+                  ? t("Locked by CLI")
+                  : mainnetLive?.mainnetLiveEnabled
+                    ? t("Live")
+                    : t("Locked")}
+              </span>
+            </div>
+            {!mainnetLive?.mainnetLiveForbidden &&
+              !mainnetLive?.mainnetLiveEnabled &&
+              onEnableMainnetLive && (
+                <button
+                  type="button"
+                  className="wt-btn-rose-sm"
+                  disabled={busy}
+                  data-testid="solana-live-trading-enable-btn"
+                  onClick={() => void onEnableMainnetLive()}
+                >
+                  {t("Enable Live")}
+                </button>
+              )}
+          </section>
+        )}
       {/* 1. Approval & Spending Quotas */}
       <section className="wt-wcard" aria-label={t("Spending limits")}>
         <div className="wt-wcard-head">

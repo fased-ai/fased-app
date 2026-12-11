@@ -778,6 +778,40 @@ func (c *Client) FetchActiveOrders(ctx context.Context, accountIndex int64, mark
 	return merged, nil
 }
 
+// FetchInactiveOrders queries GET /api/v1/accountInactiveOrders for historical filled/cancelled/expired orders.
+func (c *Client) FetchInactiveOrders(ctx context.Context, accountIndex int64, authToken string, limit int) ([]ActiveOrder, error) {
+	if accountIndex <= 0 {
+		return nil, errors.New("lighter accountIndex must be positive")
+	}
+	if strings.TrimSpace(authToken) == "" {
+		return nil, errors.New("lighter auth token required for accountInactiveOrders")
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	snap, _ := c.GetMarketsCached(ctx)
+	q := url.Values{}
+	q.Set("account_index", strconv.FormatInt(accountIndex, 10))
+	q.Set("limit", strconv.Itoa(limit))
+	var resp struct {
+		Orders []rawLighterOrder `json:"orders"`
+	}
+	if err := c.getJSON(ctx, "/api/v1/accountInactiveOrders", q, authToken, &resp); err != nil {
+		return nil, err
+	}
+	out := make([]ActiveOrder, 0, len(resp.Orders))
+	for _, ro := range resp.Orders {
+		out = append(out, decodeRawOrder(ro, snap))
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAtMs != out[j].CreatedAtMs {
+			return out[i].CreatedAtMs > out[j].CreatedAtMs
+		}
+		return out[i].OrderIndex > out[j].OrderIndex
+	})
+	return out, nil
+}
+
 // FetchAccountTrades queries paginated GET /api/v1/trades for accountIndex (up to maxTrades, max 100/page).
 func (c *Client) FetchAccountTrades(ctx context.Context, accountIndex int64, authToken string, maxTrades int) ([]AccountTrade, error) {
 	if accountIndex <= 0 {

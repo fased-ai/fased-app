@@ -1376,3 +1376,25 @@ func TestPR6C2DesktopProxyIntelRoutes(t *testing.T) {
 		}
 	}
 }
+
+func TestPR6ADesktopProxyVenueRoutes(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		method string
+		url    string
+		want   bool
+	}{
+		{http.MethodGet, "http://wails.localhost/api/v1/wallets/venues/ven_abc123/order-history", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/wallets/venues/ven_abc123/order-history?vaultAddress=0x1111111111111111111111111111111111111111", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/wallets/venues/ven_abc123/order-history?evil=1", false},
+		{http.MethodPost, "http://wails.localhost/api/v1/wallets/venues/ven_abc123/order-history", false},
+		{http.MethodPut, "http://wails.localhost/api/v1/wallets/venues/ven_abc123/live-trading", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/wallets/venues/ven_abc123/live-trading", false},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(tc.method, tc.url, nil)
+		if got := PublicRequestAllowed(req); got != tc.want {
+			t.Fatalf("PublicRequestAllowed(%s %s) = %v, want %v", tc.method, tc.url, got, tc.want)
+		}
+	}
+}

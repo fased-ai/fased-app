@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -1402,6 +1403,82 @@ func (c *Client) FetchUserFills(ctx context.Context, address string) ([]UserFill
 		fills = fills[:200]
 	}
 	return fills, nil
+}
+
+// FetchHistoricalOrders retrieves recent filled, cancelled, and rejected orders via
+// POST /info {"type":"historicalOrders"}.
+func (c *Client) FetchHistoricalOrders(ctx context.Context, address string) ([]HistoricalOrder, error) {
+	canon, err := venuecrypto.ValidateEthereumAddress(address)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := c.postJSON(ctx, "/info", map[string]any{
+		"type": "historicalOrders",
+		"user": canon,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var wire []struct {
+		Order struct {
+			Coin             string `json:"coin"`
+			Side             string `json:"side"`
+			LimitPx          string `json:"limitPx"`
+			Sz               string `json:"sz"`
+			OrigSz           string `json:"origSz"`
+			Oid              uint64 `json:"oid"`
+			Timestamp        int64  `json:"timestamp"`
+			TriggerCondition string `json:"triggerCondition"`
+			IsTrigger        bool   `json:"isTrigger"`
+			TriggerPx        string `json:"triggerPx"`
+			IsPositionTpsl   bool   `json:"isPositionTpsl"`
+			ReduceOnly       bool   `json:"reduceOnly"`
+			OrderType        string `json:"orderType"`
+			Tif              string `json:"tif"`
+			Cloid            string `json:"cloid"`
+		} `json:"order"`
+		Status          string `json:"status"`
+		StatusTimestamp int64  `json:"statusTimestamp"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return nil, errors.New("malformed historicalOrders response")
+	}
+	out := make([]HistoricalOrder, 0, len(wire))
+	for _, item := range wire {
+		ts := item.StatusTimestamp
+		if ts <= 0 {
+			ts = item.Order.Timestamp
+		}
+		out = append(out, HistoricalOrder{
+			OrderID:          item.Order.Oid,
+			ClientOrderID:    strings.TrimSpace(item.Order.Cloid),
+			Coin:             strings.TrimSpace(item.Order.Coin),
+			Side:             strings.TrimSpace(item.Order.Side),
+			LimitPx:          strings.TrimSpace(item.Order.LimitPx),
+			Sz:               strings.TrimSpace(item.Order.Sz),
+			OrigSz:           strings.TrimSpace(item.Order.OrigSz),
+			Timestamp:        item.Order.Timestamp,
+			StatusTimestamp:  ts,
+			Status:           strings.TrimSpace(item.Status),
+			OrderType:        strings.TrimSpace(item.Order.OrderType),
+			TimeInForce:      strings.TrimSpace(item.Order.Tif),
+			ReduceOnly:       item.Order.ReduceOnly,
+			IsTrigger:        item.Order.IsTrigger,
+			TriggerPx:        strings.TrimSpace(item.Order.TriggerPx),
+			TriggerCondition: strings.TrimSpace(item.Order.TriggerCondition),
+			IsPositionTpsl:   item.Order.IsPositionTpsl,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].StatusTimestamp != out[j].StatusTimestamp {
+			return out[i].StatusTimestamp > out[j].StatusTimestamp
+		}
+		return out[i].OrderID > out[j].OrderID
+	})
+	if len(out) > 500 {
+		out = out[:500]
+	}
+	return out, nil
 }
 
 // FetchUserFillsByTime retrieves paginated execution fills via POST /info {"type":"userFillsByTime"}

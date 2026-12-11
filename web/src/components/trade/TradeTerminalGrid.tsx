@@ -48,6 +48,7 @@ import type {
   JupiterSwapQuoteResponse,
   SolanaTokenMeta,
   VenueAccountPublic,
+  VenueHistoricalOrder,
   VenueOpenOrder,
   VenuePosition,
   VenueUserFill,
@@ -132,6 +133,7 @@ export function TradeTerminalGrid({
   venueAccounts = [],
   venuePositions,
   venueOrders,
+  venueOrderHistory = [],
   spotBalances = [],
   venueFills = [],
   venueFunding = [],
@@ -222,7 +224,8 @@ export function TradeTerminalGrid({
   onApplyTemplate,
   onOpenDataApis,
   mainnetLiveEnabled = null,
-  onOpenSecuritySettings,
+  mainnetLiveForbidden = false,
+  onEnableWalletLive,
   onRefreshTasks,
   onOpenTasksWorkspace,
   onOpenIndicators,
@@ -304,6 +307,7 @@ export function TradeTerminalGrid({
   venueAccounts?: VenueAccountPublic[];
   venuePositions: VenuePosition[];
   venueOrders: VenueOpenOrder[];
+  venueOrderHistory?: VenueHistoricalOrder[];
   spotBalances?: import("../../wallets").HyperliquidSpotBalance[];
   venueFills?: VenueUserFill[];
   venueFunding?: VenueUserFunding[];
@@ -476,7 +480,8 @@ export function TradeTerminalGrid({
   onApplyTemplate: (templateId: string) => void;
   onOpenDataApis: () => void;
   mainnetLiveEnabled?: boolean | null;
-  onOpenSecuritySettings?: () => void;
+  mainnetLiveForbidden?: boolean;
+  onEnableWalletLive?: () => Promise<void> | void;
   onRefreshTasks: () => void;
   onOpenTasksWorkspace: () => void;
   onOpenIndicators?: () => void;
@@ -799,6 +804,7 @@ export function TradeTerminalGrid({
         pendingCancelIds={pendingCancelIds}
         venuePositions={isHlAcct ? venuePositions : []}
         venueOrders={isHlAcct ? venueOrders : []}
+        venueOrderHistory={isHlAcct ? venueOrderHistory : []}
         spotBalances={isHlAcct ? spotBalances : []}
         activeMarkPrice={activeInstrument?.markPrice ?? 0}
         activeVenue={activeTile?.venue}
@@ -881,7 +887,8 @@ export function TradeTerminalGrid({
         onUpdateHyperliquidLeverage={onUpdateHyperliquidLeverage}
         onApproveBuilderFee={onApproveBuilderFee}
         mainnetLiveEnabled={mainnetLiveEnabled}
-        onOpenSecuritySettings={onOpenSecuritySettings}
+        mainnetLiveForbidden={mainnetLiveForbidden}
+        onEnableWalletLive={onEnableWalletLive}
         onOpenHlFunding={onOpenHlFunding}
         onSubmitHyperliquidBatch={onSubmitHyperliquidBatch}
         onSubmitHyperliquidTwap={onSubmitHyperliquidTwap}
