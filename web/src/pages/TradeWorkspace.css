@@ -2706,7 +2706,7 @@ select.trd-tif-inline {
   position: absolute;
   top: 8px;
   right: 8px;
-  z-index: 12;
+  z-index: 25;
   width: min(340px, calc(100% - 16px));
   padding: 12px;
   border-radius: var(--radius-sm);
