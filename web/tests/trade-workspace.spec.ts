@@ -1441,15 +1441,15 @@ test("PR 5C.2: Above-the-fold 7-tab Bottom Dock, Right Dock Strip, #trade/intel,
   await expect(page.getByTestId("lab-tab-journal")).toHaveCount(0);
   await expect(page.getByTestId("trade-tab-pools")).toHaveCount(0);
 
-  // 2. #trade/pools redirects to #wallets/solana; #trade/intel redirects to full-screen #news/intel Market Intel.
+  // 2. #trade/pools redirects to #wallets/solana; #trade/intel redirects to #news/calendar.
   await page.goto(`${url}/#trade/pools`);
   await expect(
     page.getByRole("heading", { name: "Wallets", exact: true, level: 1 }),
   ).toBeVisible();
   await expect(page.getByTestId("trade-market-strip")).toHaveCount(0);
   await page.goto(`${url}/#trade/intel`);
-  await expect(page.getByTestId("news-intel-full")).toBeVisible();
-  await expect(page.getByTestId("market-intel-hub")).toBeVisible();
+  await expect(page.getByTestId("news-calendar-full")).toBeVisible();
+  await expect(page.getByTestId("cal-grid-view")).toBeVisible();
 
   await page.goto(`${url}/#trade`);
   if (isMobile) {

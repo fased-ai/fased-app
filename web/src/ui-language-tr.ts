@@ -3404,4 +3404,8 @@ export const trCopy: Record<string, string> = {
     "Aşağıdaki Entegratörü Onayla düğmesine tıklayın",
   "Approve Builder Fee": "Builder Ücretini Onayla",
   "Main Wallet": "Ana Cüzdan",
+  List: "Liste",
+  Previous: "Önceki",
+  "Macro & SEC": "Makro ve SEC",
+  "FRED Macro": "FRED Makro",
 };

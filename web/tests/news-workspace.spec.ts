@@ -167,38 +167,28 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
   await sortGroup.getByRole("button", { name: "Latest", exact: true }).click();
   await regionGroup.getByRole("button", { name: /^All/ }).click();
 
-  // 3. Switch News Wire -> Pulse (4D Sentiment + 5 Visual Boards) -> Macro & Filings -> Full-screen Market Intel (#news/intel) -> Predictions -> Data & APIs.
-  await page.getByTestId("news-tab-pulse").click();
-  await expect(page.getByTestId("news-pulse-board")).toBeVisible();
-  await expect(page.getByTestId("news-4d-alignment")).toBeVisible();
-  await expect(page.getByTestId("pulse-market-tape")).toBeVisible();
-  await expect(page.getByTestId("pulse-catalyst-heatmap")).toBeVisible();
-  await expect(page.getByTestId("pulse-velocity-matrix")).toBeVisible();
-  await expect(page.getByTestId("pulse-prediction-deltas")).toBeVisible();
-  await expect(page.getByTestId("pulse-narrative-breadth")).toBeVisible();
+  // 3. Streamlined 4-tab #news bar (Terminal | Wire | Calendar | Predictions): verify Macro & SEC preset, Calendar Grid default + List toggle + FRED Macro strip, Predictions, and Data & APIs.
+  await expect(page.locator(".nws-subbar [role='tab']")).toHaveCount(4);
+  await page.getByTestId("news-preset-macro_sec").click();
+  await expect(page.getByTestId("intel-events-list")).toContainText(
+    "Federal Reserve",
+  );
+  await page.getByTestId("news-preset-all").click();
 
-  await page.getByRole("tab", { name: /Macro & Filings/ }).click();
-  await page.getByTestId("news-tab-intel").click();
-  const fullIntel = page.getByTestId("news-intel-full");
-  await expect(fullIntel).toBeVisible();
-  await expect(fullIntel.getByTestId("intel-view-perps")).toBeVisible();
-  await fullIntel.getByTestId("intel-subtab-calendar").click();
-  await expect(fullIntel.getByTestId("intel-view-calendar")).toBeVisible();
-  await fullIntel.getByTestId("intel-subtab-screener").click();
-  await expect(fullIntel.getByTestId("intel-view-screener")).toBeVisible();
-  await fullIntel.getByTestId("intel-subtab-seasonality").click();
-  await expect(fullIntel.getByTestId("intel-view-seasonality")).toBeVisible();
-  await fullIntel.getByTestId("intel-subtab-defi").click();
-  await expect(fullIntel.getByTestId("intel-view-defi")).toBeVisible();
-  await fullIntel.getByTestId("intel-subtab-hl").click();
-  await expect(fullIntel.getByTestId("intel-view-hl")).toBeVisible();
-  await fullIntel.getByTestId("intel-subtab-macro").click();
-  await expect(fullIntel).toContainText("CPIAUCSL");
+  await page.getByTestId("news-tab-calendar").click();
+  const fullCal = page.getByTestId("news-calendar-full");
+  await expect(fullCal).toBeVisible();
+  await expect(fullCal.getByTestId("cal-grid-view")).toBeVisible();
+  await expect(fullCal.getByTestId("cal-fred-strip")).toBeVisible();
+  await fullCal.getByTestId("cal-view-list").click();
+  await expect(fullCal.getByTestId("cal-list-view")).toBeVisible();
+  await fullCal.getByTestId("cal-view-grid").click();
+  await expect(fullCal.getByTestId("cal-grid-view")).toBeVisible();
 
   await page.getByTestId("news-tab-predictions").click();
   await expect(page.getByTestId("news-predictions-full")).toBeVisible();
 
-  await page.getByRole("tab", { name: /News Wire/ }).click();
+  await page.getByTestId("news-tab-wire").click();
   await expect(page.getByTestId("intel-events-list")).toBeVisible();
   await page.getByTestId("news-analyze-story-btn").click();
   await expect(page.getByTestId("intel-story-analysis")).toBeVisible();

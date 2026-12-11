@@ -23,6 +23,7 @@ export {
   Check,
   CheckCheck,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Circle,
   CircleHelp,
