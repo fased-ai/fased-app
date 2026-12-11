@@ -1,5 +1,4 @@
 import {
-  lazy,
   Suspense,
   useCallback,
   useEffect,
@@ -184,20 +183,21 @@ import {
   type StrategyPipelineSpec,
 } from "./mine/mine-strategy-pipeline";
 import "../vendor/wen-mining/wen-retail-scoped.css";
+import { lazyWithRetry } from "../lib/chunk-recovery";
 import "./MineWorkspace.css";
 
-const MineAssetsPage = lazy(() =>
+const MineAssetsPage = lazyWithRetry(() =>
   import("./mine/MineAssetsPage").then((m) => ({ default: m.MineAssetsPage })),
 );
-const MinePortfolioPage = lazy(() =>
+const MinePortfolioPage = lazyWithRetry(() =>
   import("./mine/MinePortfolioPage").then((m) => ({
     default: m.MinePortfolioPage,
   })),
 );
-const MineStakePage = lazy(() =>
+const MineStakePage = lazyWithRetry(() =>
   import("./mine/MineStakePage").then((m) => ({ default: m.MineStakePage })),
 );
-const MineStrategiesPage = lazy(() =>
+const MineStrategiesPage = lazyWithRetry(() =>
   import("./mine/MineStrategiesPage").then((m) => ({
     default: m.MineStrategiesPage,
   })),

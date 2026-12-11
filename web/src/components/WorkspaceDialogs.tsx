@@ -1,21 +1,22 @@
 import { useAIConnection } from "../ai-connection";
 import { AIModelPicker } from "../pages/AIConnectionPickers";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
+import { lazyWithRetry } from "../lib/chunk-recovery";
 import { useUI } from "../ui-preferences";
 import { Plus } from "../icons";
 import { isProvider } from "../state";
 import { Dialog } from "../components/shared";
 import { useWorkspace } from "../workspace";
 
-const SettingsModal = lazy(() =>
+const SettingsModal = lazyWithRetry(() =>
   import("./SettingsModal").then((m) => ({ default: m.SettingsModal })),
 );
-const KeyboardShortcutsModal = lazy(() =>
+const KeyboardShortcutsModal = lazyWithRetry(() =>
   import("./KeyboardShortcutsModal").then((m) => ({
     default: m.KeyboardShortcutsModal,
   })),
 );
-const CommandPaletteModal = lazy(() =>
+const CommandPaletteModal = lazyWithRetry(() =>
   import("./CommandPaletteModal").then((m) => ({
     default: m.CommandPaletteModal,
   })),

@@ -1,12 +1,5 @@
-import {
-  Suspense,
-  lazy,
-  memo,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { Suspense, memo, useEffect, useMemo, useRef, useState } from "react";
+import { lazyWithRetry } from "../../lib/chunk-recovery";
 import { useCore } from "../../core";
 import { livePriceStore, useLivePrice } from "../../live-price-store";
 import { useUI } from "../../ui-preferences";
@@ -44,10 +37,10 @@ import {
 } from "./reference-overlays";
 import { saveEventTrigger } from "../../automation";
 import { updateDataPlugin } from "../../data-plugins";
-const ChartCopilotPanel = lazy(() =>
+const ChartCopilotPanel = lazyWithRetry(() =>
   import("./ChartCopilotPanel").then((m) => ({ default: m.ChartCopilotPanel })),
 );
-const FootprintCanvas = lazy(() =>
+const FootprintCanvas = lazyWithRetry(() =>
   import("./FootprintCanvas").then((m) => ({ default: m.FootprintCanvas })),
 );
 import { ChartDrawingRail } from "./ChartDrawingRail";

@@ -1,4 +1,8 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import {
+  attemptChunkReloadOnce,
+  isChunkLoadError,
+} from "../lib/chunk-recovery";
 
 type Props = {
   children: ReactNode;
@@ -10,20 +14,25 @@ type Props = {
 type State = {
   hasError: boolean;
   message: string;
+  isChunkError: boolean;
 };
 
 export class ErrorBoundary extends Component<Props, State> {
-  state: State = { hasError: false, message: "" };
+  state: State = { hasError: false, message: "", isChunkError: false };
 
   static getDerivedStateFromError(error: Error): State {
     return {
       hasError: true,
       message: error?.message || "Unexpected interface error",
+      isChunkError: isChunkLoadError(error),
     };
   }
 
-  componentDidCatch(_error: Error, _info: ErrorInfo) {
-    // Keep error presentation bounded inside the UI without dumping sensitive state.
+  componentDidCatch(error: Error, _info: ErrorInfo) {
+    // Auto-recover once when a dynamic chunk hash went stale after a server restart or app update.
+    if (isChunkLoadError(error)) {
+      attemptChunkReloadOnce();
+    }
   }
 
   render() {
@@ -48,7 +57,17 @@ export class ErrorBoundary extends Component<Props, State> {
             <button
               type="button"
               className="secondary"
-              onClick={() => this.setState({ hasError: false, message: "" })}
+              onClick={() => {
+                if (this.state.isChunkError) {
+                  window.location.reload();
+                  return;
+                }
+                this.setState({
+                  hasError: false,
+                  message: "",
+                  isChunkError: false,
+                });
+              }}
             >
               {this.props.retryLabel || "Try again"}
             </button>

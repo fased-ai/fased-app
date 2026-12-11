@@ -1,5 +1,6 @@
 import "./settings-modal.css";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
+import { lazyWithRetry } from "../lib/chunk-recovery";
 import {
   clearModelManifestV2,
   getMCPDiscovery,
@@ -32,42 +33,42 @@ import { InstanceSummary, RemoteConnection } from "./InstanceConnection";
 import { KeyboardShortcutsContent } from "./KeyboardShortcutsModal";
 import { Dialog } from "./shared";
 
-const ApplicationUpdatesPanel = lazy(() =>
+const ApplicationUpdatesPanel = lazyWithRetry(() =>
   import("./ApplicationUpdatesPanel").then((m) => ({
     default: m.ApplicationUpdatesPanel,
   })),
 );
-const ConnectAgentModal = lazy(() =>
+const ConnectAgentModal = lazyWithRetry(() =>
   import("./ConnectAgentModal").then((m) => ({
     default: m.ConnectAgentModal,
   })),
 );
-const IntegrationsPanel = lazy(() =>
+const IntegrationsPanel = lazyWithRetry(() =>
   import("./IntegrationsPanel").then((m) => ({
     default: m.IntegrationsPanel,
   })),
 );
-const PasskeysSettingsSection = lazy(() =>
+const PasskeysSettingsSection = lazyWithRetry(() =>
   import("./PasskeysSettingsSection").then((m) => ({
     default: m.PasskeysSettingsSection,
   })),
 );
-const RemoteDevices = lazy(() =>
+const RemoteDevices = lazyWithRetry(() =>
   import("./RemoteDevices").then((m) => ({
     default: m.RemoteDevices,
   })),
 );
-const ActiveSessionsCard = lazy(() =>
+const ActiveSessionsCard = lazyWithRetry(() =>
   import("./RemoteDevices").then((m) => ({
     default: m.ActiveSessionsCard,
   })),
 );
-const UpdateStatusPanel = lazy(() =>
+const UpdateStatusPanel = lazyWithRetry(() =>
   import("./UpdateStatusPanel").then((m) => ({
     default: m.UpdateStatusPanel,
   })),
 );
-const SystemAdminPanel = lazy(() =>
+const SystemAdminPanel = lazyWithRetry(() =>
   import("./SystemAdminPanel").then((m) => ({
     default: m.SystemAdminPanel,
   })),
