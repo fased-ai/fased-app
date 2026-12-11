@@ -408,7 +408,7 @@ func (s *Service) ensureFixtureSeed(ctx context.Context) error {
 			NoProb:     0.38,
 			Volume24h:  1840000,
 			Liquidity:  420000,
-			Change24h:  0.04,
+			Change24h:  0.09,
 			URL:        "https://polymarket.com/event/fed-cut-25bps-q3",
 			EndDate:    "2027-09-30",
 			Tickers:    []string{"DXY", "TLT"},
