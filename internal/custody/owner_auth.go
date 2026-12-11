@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,9 +25,18 @@ const (
 	ownerMinPassChars      = 8
 	ownerMinLocalPassChars = 6
 	ownerMaxPassBytes      = 1024
-	maxOwnerProofs         = 64
-	ownerMaxFailsPerMn     = 5
+	maxOwnerProofs           = 64
+	ownerMaxFailsPerMn       = 5
+	batchManifestTTL         = 120 * time.Second
+	maxPendingBatchManifests = 64
 )
+
+type registeredBatchManifest struct {
+	actor     string
+	digest    string
+	remaining map[string]BatchManifestItem
+	expiresAt time.Time
+}
 
 type ownerProofCtxKey struct{}
 type ownerBootstrapTokenCtxKey struct{}
@@ -531,9 +541,199 @@ func (s *Service) ConsumeOwnerProofBound(action, walletID, expectedBindingDigest
 	return nil
 }
 
+// RegisterBatchManifest validates a concrete set of prepared reviews inside fased-signer,
+// binds them to a canonical manifest digest, and stores the single-batch consumption map
+// so an "execute-batch" owner proof can execute ONLY those exact reviews once.
+func (s *Service) RegisterBatchManifest(ctx context.Context, actor string, items []BatchManifestItem) (string, error) {
+	actorClean := strings.TrimSpace(actor)
+	switch actorClean {
+	case "batch-disperse", "batch-consolidate", "rent-reclaim", "batch-swap":
+	default:
+		return "", fmt.Errorf("%w: unsupported batch manifest actor %q", ErrPolicyDenied, actorClean)
+	}
+	if len(items) == 0 || len(items) > 64 {
+		return "", fmt.Errorf("%w: batch manifest requires 1..64 reviews", ErrPolicyDenied)
+	}
+
+	s.mu.Lock()
+	if s.closed || s.db == nil {
+		s.mu.Unlock()
+		return "", errors.New("custody store closed")
+	}
+	nowUnix := s.now().UTC().Unix()
+	resolved := make([]BatchManifestItem, 0, len(items))
+	remaining := make(map[string]BatchManifestItem, len(items))
+	for _, rawItem := range items {
+		wid := strings.TrimSpace(rawItem.WalletID)
+		rid := strings.TrimSpace(rawItem.ReviewID)
+		if wid == "" || rid == "" {
+			s.mu.Unlock()
+			return "", fmt.Errorf("%w: batch manifest item requires walletId and reviewId", ErrPolicyDenied)
+		}
+		if _, dup := remaining[rid]; dup {
+			s.mu.Unlock()
+			return "", fmt.Errorf("%w: duplicate reviewId %s in batch manifest", ErrPolicyDenied, rid)
+		}
+		rev, rErr := s.getReviewLocked(ctx, wid, rid)
+		if rErr != nil {
+			s.mu.Unlock()
+			return "", rErr
+		}
+		if rev.Status != ReviewStatusPrepared || rev.ExpiresAt <= nowUnix {
+			s.mu.Unlock()
+			return "", fmt.Errorf("%w: review %s is not active/prepared", ErrPolicyDenied, rid)
+		}
+		if rev.AllowBridgeDeposit || rev.PanicEvacuate {
+			s.mu.Unlock()
+			return "", fmt.Errorf("%w: review %s cannot be authorized via execute-batch", ErrPolicyDenied, rid)
+		}
+		if strings.TrimSpace(rev.TxDigest) == "" {
+			s.mu.Unlock()
+			return "", fmt.Errorf("%w: review %s missing txDigest", ErrPolicyDenied, rid)
+		}
+		w, wErr := s.getWalletLocked(ctx, wid)
+		if wErr != nil {
+			s.mu.Unlock()
+			return "", wErr
+		}
+		destSafe := func() bool {
+			dest := strings.TrimSpace(rev.Destination)
+			if dest == "" {
+				return false
+			}
+			ownDest, _ := s.isOwnedWalletAddressLocked(ctx, dest)
+			return ownDest || slices.Contains(w.Policy.Destinations, dest)
+		}
+		allowed := false
+		switch actorClean {
+		case "batch-disperse":
+			allowed = rev.Operation == "solana.batchNativeTransfer" || (rev.Operation == "solana.nativeTransfer" && destSafe())
+		case "batch-consolidate":
+			allowed = (rev.Operation == "solana.nativeTransfer" || rev.Operation == "solana.splTransferChecked") && destSafe()
+		case "rent-reclaim":
+			if rev.Operation == "solana.burnAndCloseTokenAccount" {
+				allowed = w.Role != RoleVault && destSafe()
+			} else {
+				allowed = (rev.Operation == "solana.closeTokenAccount" || rev.Operation == "solana.batchCloseTokenAccount") && destSafe()
+			}
+		case "batch-swap":
+			allowed = rev.Operation == "jupiter.swap"
+		}
+		if !allowed {
+			s.mu.Unlock()
+			return "", fmt.Errorf("%w: review %s (%s) not eligible for %s batch manifest", ErrPolicyDenied, rid, rev.Operation, actorClean)
+		}
+		item := BatchManifestItem{
+			WalletID:  rev.WalletID,
+			ReviewID:  rev.ID,
+			Operation: rev.Operation,
+			TxDigest:  strings.ToLower(strings.TrimSpace(rev.TxDigest)),
+		}
+		resolved = append(resolved, item)
+		remaining[rev.ID] = item
+	}
+	s.mu.Unlock()
+
+	digest := ComputeBatchManifestDigest(actorClean, resolved)
+	now := s.now().UTC()
+	s.proofMu.Lock()
+	defer s.proofMu.Unlock()
+	if s.batchManifests == nil {
+		s.batchManifests = make(map[string]registeredBatchManifest)
+	}
+	for k, v := range s.batchManifests {
+		if !now.Before(v.expiresAt) || len(v.remaining) == 0 {
+			delete(s.batchManifests, k)
+		}
+	}
+	if len(s.batchManifests) >= maxPendingBatchManifests {
+		var oldestKey string
+		var oldestExp time.Time
+		for k, v := range s.batchManifests {
+			if oldestKey == "" || v.expiresAt.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = v.expiresAt
+			}
+		}
+		if oldestKey != "" {
+			delete(s.batchManifests, oldestKey)
+		}
+	}
+	s.batchManifests[digest] = registeredBatchManifest{
+		actor:     actorClean,
+		digest:    digest,
+		remaining: remaining,
+		expiresAt: now.Add(batchManifestTTL),
+	}
+	return digest, nil
+}
+
+// ConsumeBatchManifestOwnerProof verifies a manifest-digest-bound "execute-batch" owner proof
+// against a signer-registered batch manifest, consumes this exact review leg once, and destroys
+// the proof and manifest as soon as the final review leg in the batch is consumed.
+func (s *Service) ConsumeBatchManifestOwnerProof(proof, actor, walletID, reviewID, operation, txDigest string) error {
+	clean := strings.TrimSpace(proof)
+	if clean == "" {
+		return fmt.Errorf("%w: missing signer owner proof for execute-batch", ErrOwnerAuthRequired)
+	}
+	actorClean := strings.TrimSpace(actor)
+	wid := strings.TrimSpace(walletID)
+	rid := strings.TrimSpace(reviewID)
+	op := strings.TrimSpace(operation)
+	dig := strings.ToLower(strings.TrimSpace(txDigest))
+	if actorClean == "" || wid == "" || rid == "" || op == "" || dig == "" {
+		return fmt.Errorf("%w: incomplete batch manifest verification context", ErrOwnerAuthRequired)
+	}
+
+	key := hashOwnerProof(clean)
+	now := s.now().UTC()
+
+	s.proofMu.Lock()
+	defer s.proofMu.Unlock()
+	for k, v := range s.ownerProofs {
+		if !now.Before(v.expiresAt) {
+			delete(s.ownerProofs, k)
+		}
+	}
+	for k, v := range s.batchManifests {
+		if !now.Before(v.expiresAt) || len(v.remaining) == 0 {
+			delete(s.batchManifests, k)
+		}
+	}
+	entry, ok := s.ownerProofs[key]
+	if !ok {
+		return fmt.Errorf("%w: signer owner proof expired, already used, or invalid", ErrOwnerAuthRequired)
+	}
+	if entry.action != "execute-batch" || entry.bindingDigest == "" {
+		return fmt.Errorf("%w: execute-batch proof must be bound to a registered batch manifest digest", ErrOwnerAuthRequired)
+	}
+	manifest, mOK := s.batchManifests[entry.bindingDigest]
+	if !mOK || !now.Before(manifest.expiresAt) {
+		return fmt.Errorf("%w: registered batch manifest expired or unknown", ErrOwnerAuthRequired)
+	}
+	if manifest.actor != actorClean {
+		return fmt.Errorf("%w: batch manifest actor mismatch (want %s)", ErrOwnerAuthRequired, manifest.actor)
+	}
+	item, iOK := manifest.remaining[rid]
+	if !iOK {
+		return fmt.Errorf("%w: review %s is not in authorized batch manifest or already executed", ErrOwnerAuthRequired, rid)
+	}
+	if item.WalletID != wid || item.Operation != op || subtle.ConstantTimeCompare([]byte(item.TxDigest), []byte(dig)) != 1 {
+		return fmt.Errorf("%w: review %s does not match authorized batch manifest item", ErrOwnerAuthRequired, rid)
+	}
+	delete(manifest.remaining, rid)
+	if len(manifest.remaining) == 0 {
+		delete(s.batchManifests, entry.bindingDigest)
+		delete(s.ownerProofs, key)
+	} else {
+		s.batchManifests[entry.bindingDigest] = manifest
+	}
+	return nil
+}
+
 // VerifyReusableOwnerProof validates (without consuming) an owner proof strictly for
-// short-lived (90s) multi-wallet orchestration ceremonies ("execute-batch", "panic-evacuate",
-// "unfreeze-cluster") that must authorize multiple wallet calls within one interactive step-up.
+// short-lived (90s) multi-wallet orchestration ceremonies ("panic-evacuate",
+// "unfreeze-cluster", "mining-claim-all") that must authorize multiple wallet calls within one interactive step-up.
 func (s *Service) VerifyReusableOwnerProof(action, walletID, proof string) error {
 	clean := strings.TrimSpace(proof)
 	if clean == "" {
@@ -541,7 +741,7 @@ func (s *Service) VerifyReusableOwnerProof(action, walletID, proof string) error
 	}
 	act, wid := normalizeOwnerScope(action, walletID)
 	switch act {
-	case "execute-batch", "panic-evacuate", "unfreeze-cluster", "mining-claim-all":
+	case "panic-evacuate", "unfreeze-cluster", "mining-claim-all":
 	default:
 		return fmt.Errorf("%w: action %q does not allow reusable owner proofs", ErrOwnerAuthRequired, act)
 	}
@@ -570,7 +770,7 @@ func (s *Service) VerifyReusableOwnerProof(action, walletID, proof string) error
 
 func isWildcardAllowedOwnerAction(act string) bool {
 	switch act {
-	case "restore", "auth-login", "passkey-register", "passkey-delete", "execute-batch", "panic-evacuate", "unfreeze-cluster", "wallet-create", "vault-unlock", "vault-policy", "hyperliquid-key":
+	case "restore", "auth-login", "passkey-register", "passkey-delete", "execute-batch", "panic-evacuate", "unfreeze-cluster", "wallet-create", "vault-unlock", "vault-policy", "hyperliquid-key", "default-rpc", "custody-mainnet-toggle":
 		return true
 	default:
 		return false
@@ -579,7 +779,7 @@ func isWildcardAllowedOwnerAction(act string) bool {
 
 func isWalletScopedOwnerAction(act string) bool {
 	switch act {
-	case "execute", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "bot", "export-raw-key", "trigger-order", "mining-claim-all", "hyperliquid-sign", "polymarket-approve", "polymarket-redeem":
+	case "execute", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "bot", "export-raw-key", "trigger-order", "mining-claim-all", "hyperliquid-sign", "evm-send", "evm-sign", "polymarket-approve", "polymarket-redeem":
 		return true
 	default:
 		return false

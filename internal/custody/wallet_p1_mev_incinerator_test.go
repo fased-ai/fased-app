@@ -2,7 +2,10 @@ package custody
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -130,12 +133,56 @@ func TestBurnAndCloseTokenAccountOwnerOnly(t *testing.T) {
 		t.Fatal("expected bot/auto burnAndCloseTokenAccount to be denied")
 	}
 
-	// Owner burn+close succeeds with 0 net SOL debit & populates LedgerEntry metadata.
-	rev, err := svc.PrepareReview(t.Context(), PrepareReviewRequest{
+	// Default policy without burnAndCloseTokenAccount / splTransferChecked MUST deny burnAndCloseTokenAccount.
+	if _, err := svc.PrepareReview(t.Context(), PrepareReviewRequest{
 		WalletID:  w.ID,
 		Operation: "solana.burnAndCloseTokenAccount",
 		BatchBurnCloseAccounts: []BatchBurnCloseInput{
+			{Mint: "XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp", AmountRaw: 5, Decimals: 8, TokenProgram: "token-2022"},
+		},
+	}); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("expected burnAndCloseTokenAccount denied when absent from policy, got %v", err)
+	}
+
+	// Enable burnAndCloseTokenAccount + Token/ComputeBudget on policy.
+	pol := w.Policy
+	pol.Operations = append(pol.Operations, "solana.burnAndCloseTokenAccount")
+	pol.Programs = []string{SolanaSystemProgram, SolanaComputeBudget, SolanaTokenProgram, SolanaToken2022, SolanaATAProgram}
+	w, err = svc.UpdatePolicy(t.Context(), w.ID, pol, true, w.Policy.PolicyHash, "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Protected high-value mints (e.g. USDC) and values above MaxBurnDustUSD MUST ALWAYS be denied.
+	if _, err := svc.PrepareReview(t.Context(), PrepareReviewRequest{
+		WalletID:     w.ID,
+		Operation:    "solana.burnAndCloseTokenAccount",
+		EstimatedUSD: 0.01,
+		BatchBurnCloseAccounts: []BatchBurnCloseInput{
 			{Mint: onchain.USDC, AmountRaw: 12, Decimals: 6, TokenProgram: "spl-token"},
+		},
+	}); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("expected protected mint USDC burn to fail with ErrPolicyDenied, got %v", err)
+	}
+	if _, err := svc.PrepareReview(t.Context(), PrepareReviewRequest{
+		WalletID:     w.ID,
+		Operation:    "solana.burnAndCloseTokenAccount",
+		EstimatedUSD: MaxBurnDustUSD + 0.50,
+		BatchBurnCloseAccounts: []BatchBurnCloseInput{
+			{Mint: "XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp", AmountRaw: 5, Decimals: 8, TokenProgram: "token-2022"},
+		},
+	}); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("expected burn exceeding MaxBurnDustUSD to fail with ErrPolicyDenied, got %v", err)
+	}
+
+	// Owner burn+close on unprotected spam dust mints within MaxBurnDustUSD succeeds with 0 net SOL debit & populates LedgerEntry metadata.
+	spamMint2Pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	rev, err := svc.PrepareReview(t.Context(), PrepareReviewRequest{
+		WalletID:     w.ID,
+		Operation:    "solana.burnAndCloseTokenAccount",
+		EstimatedUSD: 0.15,
+		BatchBurnCloseAccounts: []BatchBurnCloseInput{
+			{Mint: Base58Encode(spamMint2Pub), AmountRaw: 12, Decimals: 6, TokenProgram: "spl-token"},
 			{Mint: "XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp", AmountRaw: 5, Decimals: 8, TokenProgram: "token-2022"},
 		},
 	})

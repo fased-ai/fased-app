@@ -97,6 +97,7 @@ func startSocketServer(svc *Service, sockPath string, allowedPeerUID int, mode o
 	mux.HandleFunc("/v1/owner/configure", ss.handleOwnerConfigure)
 	mux.HandleFunc("/v1/owner/password/rotate", ss.handleOwnerRotatePassword)
 	mux.HandleFunc("/v1/owner/authorize", ss.handleOwnerAuthorize)
+	mux.HandleFunc("/v1/owner/batch-manifest", ss.handleOwnerBatchManifest)
 	mux.HandleFunc("/v1/owner/passkeys", ss.handleOwnerPasskeys)
 	mux.HandleFunc("/v1/owner/passkeys/", ss.handleOwnerPasskeySubroute)
 	if isOwnerSocket {
@@ -711,6 +712,29 @@ func (s *SocketServer) handleOwnerAuthorize(w http.ResponseWriter, r *http.Reque
 		"proof":         proof,
 		"bindingDigest": req.BindingDigest,
 		"expiresAt":     exp.UTC().Unix(),
+	})
+}
+
+func (s *SocketServer) handleOwnerBatchManifest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Actor string              `json:"actor"`
+		Items []BatchManifestItem `json:"items"`
+	}
+	if err := decodeSockBody(r, &req); err != nil {
+		writeSockErr(w, err)
+		return
+	}
+	digest, err := s.svc.RegisterBatchManifest(r.Context(), req.Actor, req.Items)
+	if err != nil {
+		writeSockErr(w, err)
+		return
+	}
+	writeSockJSON(w, http.StatusOK, map[string]string{
+		"bindingDigest": digest,
 	})
 }
 
@@ -1985,23 +2009,28 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 							altProofOK = s.svc.VerifyReusableOwnerProof("panic-evacuate", "*", proof) == nil
 						case actorClean == "batch-disperse" && loadedRev.Operation == "solana.batchNativeTransfer":
 							altProofOK = !loadedRev.AllowBridgeDeposit && !loadedRev.PanicEvacuate &&
-								s.svc.VerifyReusableOwnerProof("execute-batch", "*", proof) == nil
+								s.svc.ConsumeBatchManifestOwnerProof(proof, actorClean, walletID, revID, loadedRev.Operation, txDigest) == nil
 						case actorClean == "batch-disperse" && loadedRev.Operation == "solana.nativeTransfer":
 							altProofOK = batchDestSafe() &&
-								s.svc.VerifyReusableOwnerProof("execute-batch", "*", proof) == nil
+								s.svc.ConsumeBatchManifestOwnerProof(proof, actorClean, walletID, revID, loadedRev.Operation, txDigest) == nil
 						case actorClean == "batch-consolidate" && (loadedRev.Operation == "solana.nativeTransfer" || loadedRev.Operation == "solana.splTransferChecked"):
 							altProofOK = batchDestSafe() &&
-								s.svc.VerifyReusableOwnerProof("execute-batch", "*", proof) == nil
-						case actorClean == "rent-reclaim" && (loadedRev.Operation == "solana.closeTokenAccount" || loadedRev.Operation == "solana.batchCloseTokenAccount" || loadedRev.Operation == "solana.burnAndCloseTokenAccount"):
+								s.svc.ConsumeBatchManifestOwnerProof(proof, actorClean, walletID, revID, loadedRev.Operation, txDigest) == nil
+						case actorClean == "rent-reclaim" && (loadedRev.Operation == "solana.closeTokenAccount" || loadedRev.Operation == "solana.batchCloseTokenAccount"):
 							altProofOK = batchDestSafe() &&
-								s.svc.VerifyReusableOwnerProof("execute-batch", "*", proof) == nil
+								s.svc.ConsumeBatchManifestOwnerProof(proof, actorClean, walletID, revID, loadedRev.Operation, txDigest) == nil
+						case actorClean == "rent-reclaim" && loadedRev.Operation == "solana.burnAndCloseTokenAccount":
+							// Vault wallets NEVER allow burnAndCloseTokenAccount under execute-batch;
+							// they require a per-tx digest-bound "execute" owner proof.
+							altProofOK = loadedWallet != nil && loadedWallet.Role != RoleVault && batchDestSafe() &&
+								s.svc.ConsumeBatchManifestOwnerProof(proof, actorClean, walletID, revID, loadedRev.Operation, txDigest) == nil
 						case actorClean == "batch-swap" && loadedRev.Operation == "jupiter.swap":
 							altProofOK = !loadedRev.AllowBridgeDeposit && !loadedRev.PanicEvacuate &&
-								s.svc.VerifyReusableOwnerProof("execute-batch", "*", proof) == nil
+								s.svc.ConsumeBatchManifestOwnerProof(proof, actorClean, walletID, revID, loadedRev.Operation, txDigest) == nil
 						case loadedRev.Operation == "jupiter.triggerV1" && (actorClean == "owner:jupiter-trigger-v1-create" || actorClean == "owner:jupiter-trigger-v1-cancel"):
-							altProofOK = s.svc.ConsumeOwnerProof("trigger-order", walletID, proof) == nil
+							altProofOK = txDigest != "" && s.svc.ConsumeOwnerProofBound("trigger-order", walletID, txDigest, proof) == nil
 						case loadedRev.Operation == "jupiter.recurringV1" && (actorClean == "owner:jupiter-recurring-v1-create" || actorClean == "owner:jupiter-recurring-v1-cancel"):
-							altProofOK = s.svc.ConsumeOwnerProof("trigger-order", walletID, proof) == nil
+							altProofOK = txDigest != "" && s.svc.ConsumeOwnerProofBound("trigger-order", walletID, txDigest, proof) == nil
 						case actorClean == "owner" && (loadedRev.Operation == MiningOpClaim || loadedRev.Operation == MiningOpClaimSat || loadedRev.Operation == MiningOpClaimBtc || loadedRev.Operation == MiningOpClaimSatBatch || loadedRev.Operation == MiningOpClaimBtcBatch || loadedRev.Operation == MiningOpReclaimLp || loadedRev.Operation == MiningOpCloseNonce):
 							altProofOK = s.svc.VerifyReusableOwnerProof("mining-claim-all", walletID, proof) == nil
 						}

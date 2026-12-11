@@ -482,7 +482,7 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 	splMint, splDebitRaw := reviewSPLDebit(review)
 	if splMint != "" && splDebitRaw > 0 {
 		tc, ok := findTokenCap(w.Policy.TokenCaps, splMint)
-		openSwapOK := (review.Operation == "jupiter.swap" || review.Operation == "jupiter.triggerV1" || review.Operation == "jupiter.recurringV1" || isSolanaDeFiOutgoingOp(review.Operation) || (!review.IsBotOrAuto && review.Operation == "solana.splTransferChecked")) && (panicToVaultOK || w.Policy.AllowAnySwapToken || w.Policy.MaxDailyUSD > 0)
+		openSwapOK := (review.Operation == "jupiter.swap" || review.Operation == "jupiter.triggerV1" || review.Operation == "jupiter.recurringV1" || isSolanaDeFiOutgoingOp(review.Operation) || (!review.IsBotOrAuto && review.Operation == "solana.splTransferChecked")) && (panicToVaultOK || w.Policy.AllowAnySwapToken)
 		sweepTokenOK := false
 		if review.Operation == "solana.splTransferChecked" && w.Policy.Sweep != nil && w.Policy.Sweep.Enabled && w.Policy.Sweep.SweepTokens && strings.TrimSpace(w.Policy.Sweep.Destination) != "" {
 			if sd, _, _, sErr := s.resolveDestinationAddressLocked(ctx, w.Policy.Sweep.Destination); sErr == nil && sd == review.Destination {
@@ -631,7 +631,13 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 		if bErr != nil {
 			sendErr = bErr
 			if stateHint == LedgerFailed {
-				nextState = LedgerFailed
+				// On non-fixture Mainnet or high-value outgoing value transfers, never release caps solely
+				// on an uncorroborated primary-RPC preflight error; hold as LedgerUnknown until witness reconcile.
+				if !s.cfg.FixtureMode && isOutgoingValueOp(review.Operation) && (isNonTestnetSolanaCluster(entryCluster) || review.EstimatedUSD >= 100.0) {
+					nextState = LedgerUnknown
+				} else {
+					nextState = LedgerFailed
+				}
 			} else {
 				nextState = LedgerUnknown
 			}
@@ -900,9 +906,14 @@ func (s *Service) reconcileLedgerEntryWithHint(ctx context.Context, w WalletPubl
 		}
 		if nextState == LedgerFailed {
 			entryCluster := firstStr(firstStr(entry.Cluster, w.RPC.Cluster), "mainnet-beta")
+			primaryHost := sanitizedRPCHostOnly(rpcCreds.PrimaryURL)
 			witnessURL := strings.TrimSpace(rpcCreds.FallbackURL)
+			if witnessURL != "" && sanitizedRPCHostOnly(witnessURL) == primaryHost {
+				// Same-host fallback is not an independent witness; fall through to public witness.
+				witnessURL = ""
+			}
 			if witnessURL == "" {
-				if pubWitness := WitnessOriginForCluster(entryCluster); pubWitness != "" && pubWitness != w.RPC.Host {
+				if pubWitness := WitnessOriginForCluster(entryCluster); pubWitness != "" && pubWitness != w.RPC.Host && sanitizedRPCHostOnly(pubWitness) != primaryHost {
 					witnessURL = pubWitness
 				}
 			}

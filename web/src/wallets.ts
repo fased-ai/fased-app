@@ -132,6 +132,7 @@ export interface WalletPolicy {
   blockFreezeAuthority?: boolean;
   minOrganicScore?: number;
   allowAnySwapToken?: boolean;
+  allowBridgeDeposits?: boolean;
   expiresAt?: number;
   mining?: WalletMiningPolicy;
   sweep?: SweepPolicy;

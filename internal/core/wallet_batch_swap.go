@@ -57,25 +57,40 @@ type BatchSwapResponse struct {
 
 // RunBatchSolanaSwap fans out a Jupiter swap preview or execution ("batch-swap") across 1..20 selected Solana wallets.
 func (s *Store) RunBatchSolanaSwap(ctx context.Context, req BatchSwapRequest) (BatchSwapResponse, error) {
+	_, _, execFn, immediate, err := s.prepareBatchSolanaSwap(ctx, req)
+	if err != nil {
+		return BatchSwapResponse{}, err
+	}
+	if execFn == nil {
+		return immediate, nil
+	}
+	res, err := execFn(ctx)
+	if err != nil {
+		return BatchSwapResponse{}, err
+	}
+	return res.(BatchSwapResponse), nil
+}
+
+func (s *Store) prepareBatchSolanaSwap(ctx context.Context, req BatchSwapRequest) (string, []custody.BatchManifestItem, func(context.Context) (any, error), BatchSwapResponse, error) {
 	if s == nil {
-		return BatchSwapResponse{}, errors.New("store unavailable")
+		return "", nil, nil, BatchSwapResponse{}, errors.New("store unavailable")
 	}
 	inMint, _, err := custody.ValidateSolanaPublicAddress(strings.TrimSpace(req.InputMint))
 	if err != nil {
-		return BatchSwapResponse{}, errors.New("valid inputMint required")
+		return "", nil, nil, BatchSwapResponse{}, errors.New("valid inputMint required")
 	}
 	outMint, _, err := custody.ValidateSolanaPublicAddress(strings.TrimSpace(req.OutputMint))
 	if err != nil {
-		return BatchSwapResponse{}, errors.New("valid outputMint required")
+		return "", nil, nil, BatchSwapResponse{}, errors.New("valid outputMint required")
 	}
 	if inMint == outMint {
-		return BatchSwapResponse{}, errors.New("inputMint and outputMint must differ")
+		return "", nil, nil, BatchSwapResponse{}, errors.New("inputMint and outputMint must differ")
 	}
 	if !req.DryRun && s.isGlobalKillActive(ctx) {
-		return BatchSwapResponse{}, errGlobalKillSwitchActive
+		return "", nil, nil, BatchSwapResponse{}, errGlobalKillSwitchActive
 	}
 	if len(req.WalletIDs) == 0 {
-		return BatchSwapResponse{}, errors.New("at least one walletId is required")
+		return "", nil, nil, BatchSwapResponse{}, errors.New("at least one walletId is required")
 	}
 	seen := make(map[string]bool, len(req.WalletIDs))
 	uniqueIDs := make([]string, 0, len(req.WalletIDs))
@@ -88,34 +103,34 @@ func (s *Store) RunBatchSolanaSwap(ctx context.Context, req BatchSwapRequest) (B
 		uniqueIDs = append(uniqueIDs, id)
 	}
 	if len(uniqueIDs) == 0 {
-		return BatchSwapResponse{}, errors.New("at least one valid walletId is required")
+		return "", nil, nil, BatchSwapResponse{}, errors.New("at least one valid walletId is required")
 	}
 	if len(uniqueIDs) > 20 {
-		return BatchSwapResponse{}, errors.New("batch swap cannot exceed 20 wallets per call")
+		return "", nil, nil, BatchSwapResponse{}, errors.New("batch swap cannot exceed 20 wallets per call")
 	}
 	mode := strings.ToLower(strings.TrimSpace(req.AmountMode))
 	if mode == "" {
 		mode = "fixed"
 	}
 	if mode != "fixed" && mode != "percent" {
-		return BatchSwapResponse{}, fmt.Errorf("unsupported amountMode %q", req.AmountMode)
+		return "", nil, nil, BatchSwapResponse{}, fmt.Errorf("unsupported amountMode %q", req.AmountMode)
 	}
 	if mode == "fixed" {
 		v, pErr := strconv.ParseFloat(strings.TrimSpace(req.AmountHuman), 64)
 		if pErr != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
-			return BatchSwapResponse{}, errors.New("positive amountHuman is required for fixed batch swap")
+			return "", nil, nil, BatchSwapResponse{}, errors.New("positive amountHuman is required for fixed batch swap")
 		}
 	} else if math.IsNaN(req.Percent) || math.IsInf(req.Percent, 0) || req.Percent <= 0 || req.Percent > 100 {
-		return BatchSwapResponse{}, errors.New("percent must be between 0 and 100")
+		return "", nil, nil, BatchSwapResponse{}, errors.New("percent must be between 0 and 100")
 	}
 
 	svc, err := s.custodyBackend()
 	if err != nil || svc == nil {
-		return BatchSwapResponse{}, errors.New("custody service unavailable")
+		return "", nil, nil, BatchSwapResponse{}, errors.New("custody service unavailable")
 	}
 	allWallets, err := svc.ListWallets(ctx)
 	if err != nil {
-		return BatchSwapResponse{}, err
+		return "", nil, nil, BatchSwapResponse{}, err
 	}
 	byID := make(map[string]custody.WalletPublic, len(allWallets))
 	for _, w := range allWallets {
@@ -129,6 +144,7 @@ func (s *Store) RunBatchSolanaSwap(ctx context.Context, req BatchSwapRequest) (B
 		AmountMode: mode,
 		Results:    make([]BatchSwapWalletResult, len(uniqueIDs)),
 	}
+	preparedRevs := make([]*custody.WalletReview, len(uniqueIDs))
 
 	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
@@ -248,31 +264,73 @@ func (s *Store) RunBatchSolanaSwap(ctx context.Context, req BatchSwapRequest) (B
 				resp.Results[idx] = res
 				return
 			}
-			entry, eErr := svc.ExecuteNativeReview(ctx, wid, quoteRes.Review.ID, "batch-swap")
-			if eErr != nil {
-				res.Status = "failed"
-				res.Error = eErr.Error()
-				resp.Results[idx] = res
-				return
-			}
-			res.Status = "executed"
-			res.TxSignature = firstNonEmptyStr(entry.TxSignature, entry.ID)
+			revCopy := *quoteRes.Review
+			preparedRevs[idx] = &revCopy
 			resp.Results[idx] = res
 		}()
 	}
 	wg.Wait()
 
-	for _, r := range resp.Results {
-		switch r.Status {
-		case "quoted":
-			resp.Quoted++
-		case "executed":
-			resp.Executed++
-		case "skipped":
-			resp.Skipped++
-		default:
-			resp.Failed++
+	manifestItems := make([]custody.BatchManifestItem, 0, len(uniqueIDs))
+	for idx, rev := range preparedRevs {
+		if rev == nil {
+			continue
+		}
+		manifestItems = append(manifestItems, custody.BatchManifestItem{
+			WalletID:  uniqueIDs[idx],
+			ReviewID:  rev.ID,
+			Operation: rev.Operation,
+			TxDigest:  rev.TxDigest,
+		})
+	}
+	countResults := func() {
+		resp.Quoted, resp.Executed, resp.Skipped, resp.Failed = 0, 0, 0, 0
+		for _, r := range resp.Results {
+			switch r.Status {
+			case "quoted":
+				resp.Quoted++
+			case "executed":
+				resp.Executed++
+			case "skipped":
+				resp.Skipped++
+			default:
+				resp.Failed++
+			}
 		}
 	}
-	return resp, nil
+	if req.DryRun || len(manifestItems) == 0 {
+		countResults()
+		return "batch-swap", nil, nil, resp, nil
+	}
+
+	execFn := func(execCtx context.Context) (any, error) {
+		var execWG sync.WaitGroup
+		for idx, rev := range preparedRevs {
+			if rev == nil {
+				continue
+			}
+			idx, wid, revID := idx, uniqueIDs[idx], rev.ID
+			execWG.Add(1)
+			go func() {
+				defer execWG.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				res := resp.Results[idx]
+				entry, eErr := svc.ExecuteNativeReview(execCtx, wid, revID, "batch-swap")
+				if eErr != nil {
+					res.Status = "failed"
+					res.Error = eErr.Error()
+					resp.Results[idx] = res
+					return
+				}
+				res.Status = "executed"
+				res.TxSignature = firstNonEmptyStr(entry.TxSignature, entry.ID)
+				resp.Results[idx] = res
+			}()
+		}
+		execWG.Wait()
+		countResults()
+		return resp, nil
+	}
+	return "batch-swap", manifestItems, execFn, resp, nil
 }

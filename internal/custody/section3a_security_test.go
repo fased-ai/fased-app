@@ -163,7 +163,7 @@ func TestSection3AExecuteBatchDrainGuards(t *testing.T) {
 		t.Fatalf("expected AllowBridgeDeposit=true execute-batch to fail, got %v", err)
 	}
 
-	// 3. Owned-wallet consolidation without AllowBridgeDeposit succeeds cleanly with execute-batch proof.
+	// 3. Owned-wallet consolidation without AllowBridgeDeposit succeeds cleanly ONLY with a manifest-bound execute-batch proof.
 	ownRev, err := appCli.PrepareReview(ctx, PrepareReviewRequest{
 		WalletID:    src.ID,
 		Operation:   "solana.nativeTransfer",
@@ -173,8 +173,22 @@ func TestSection3AExecuteBatchDrainGuards(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareReview(own): %v", err)
 	}
-	if _, err := appCli.ExecuteNativeReview(WithOwnerProof(ctx, batchProof), src.ID, ownRev.ID, "batch-consolidate"); err != nil {
-		t.Fatalf("expected owned-wallet batch-consolidate with execute-batch proof to succeed, got %v", err)
+	// Unbound wildcard execute-batch proof MUST be rejected even for owned destination.
+	if _, err := appCli.ExecuteNativeReview(WithOwnerProof(ctx, batchProof), src.ID, ownRev.ID, "batch-consolidate"); !errors.Is(err, ErrOwnerAuthRequired) {
+		t.Fatalf("expected unbound execute-batch proof rejected even for owned destination, got %v", err)
+	}
+	manifestDigest, err := appCli.RegisterBatchManifest(ctx, "batch-consolidate", []BatchManifestItem{
+		{WalletID: src.ID, ReviewID: ownRev.ID, Operation: ownRev.Operation, TxDigest: ownRev.TxDigest},
+	})
+	if err != nil {
+		t.Fatalf("RegisterBatchManifest(own): %v", err)
+	}
+	boundBatchProof, _, err := appCli.AuthorizeOwnerActionBound(ctx, ownerPass, "execute-batch", "*", manifestDigest)
+	if err != nil {
+		t.Fatalf("AuthorizeOwnerActionBound(execute-batch): %v", err)
+	}
+	if _, err := appCli.ExecuteNativeReview(WithOwnerProof(ctx, boundBatchProof), src.ID, ownRev.ID, "batch-consolidate"); err != nil {
+		t.Fatalf("expected owned-wallet batch-consolidate with manifest-bound execute-batch proof to succeed, got %v", err)
 	}
 }
 

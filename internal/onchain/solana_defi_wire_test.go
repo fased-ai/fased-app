@@ -255,6 +255,7 @@ func TestExtractAndValidateSolanaDeFiStrictAndBuilders(t *testing.T) {
 	}
 	if pkt, err := ExtractAndValidateSolanaDeFiPacketStrict(rayB64, DeFiValidationSpec{
 		Owner: owner, Op: "solana.defi.deposit", ExpectedProgramID: RaydiumCLMMProgram,
+		InputMint: SOL, MaxInputRaw: 1_000_000_000,
 	}); err != nil || pkt.RequiredSignatures != 2 {
 		t.Fatalf("strict Raydium CLMM co-signed NFT validation failed: pkt=%+v err=%v", pkt, err)
 	}
@@ -335,8 +336,14 @@ func TestExtractAndValidateSolanaDeFiStrictAndBuilders(t *testing.T) {
 		t.Fatalf("expected cumulative CreateAccount >0.1 SOL rejection, got %v", err)
 	}
 
-	// 6e. Op mismatch (passing deposit instruction under claim op) MUST be rejected!
+	// 6e. Passing deposit tx (with WSOL wrap) under claim op MUST be rejected (no WSOL wrap on claim),
+	//     and passing withdraw instruction under claim op MUST be rejected for op mismatch!
 	if _, err := ExtractAndValidateSolanaDeFiPacketStrict(mDepB64, DeFiValidationSpec{
+		Owner: owner, Op: "solana.defi.claim", ExpectedProgramID: MeteoraDLMMProgram,
+	}); err == nil || !strings.Contains(err.Error(), "WSOL wrap") {
+		t.Fatalf("expected WSOL wrap rejection under claim op, got %v", err)
+	}
+	if _, err := ExtractAndValidateSolanaDeFiPacketStrict(mRmB64, DeFiValidationSpec{
 		Owner: owner, Op: "solana.defi.claim", ExpectedProgramID: MeteoraDLMMProgram,
 	}); err == nil || !strings.Contains(err.Error(), "does not match reviewed operation") {
 		t.Fatalf("expected op mismatch rejection, got %v", err)

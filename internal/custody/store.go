@@ -79,6 +79,7 @@ type Service struct {
 	evmSendLocks       map[string]*sync.Mutex
 	proofMu            sync.Mutex
 	ownerProofs        map[string]ownerProofEntry
+	batchManifests     map[string]registeredBatchManifest
 	passkeyChallenges  map[string]passkeyChallengeEntry
 	kdfSlots           chan struct{}
 	authFailMu         sync.Mutex
@@ -231,6 +232,7 @@ CREATE TABLE IF NOT EXISTS reviews (
 	created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_reviews_wallet ON reviews (wallet_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_reviews_expires_at ON reviews (expires_at);
 
 CREATE TABLE IF NOT EXISTS ledger (
 	id TEXT PRIMARY KEY,
@@ -341,6 +343,7 @@ CREATE INDEX IF NOT EXISTS idx_tx_cache_cached_at ON tx_cache(cached_at);
 		now:               nowFn,
 		rpcRT:             newRPCRuntime(cfg.OnRPCUsage, cfg.CheckRPCQuota),
 		ownerProofs:       make(map[string]ownerProofEntry),
+		batchManifests:    make(map[string]registeredBatchManifest),
 		passkeyChallenges: make(map[string]passkeyChallengeEntry),
 		bpfVerified:       make(map[string]bpfVerifiedRecord),
 		kdfSlots:          make(chan struct{}, 2),
@@ -363,7 +366,7 @@ CREATE INDEX IF NOT EXISTS idx_tx_cache_cached_at ON tx_cache(cached_at);
 	return svc, nil
 }
 
-const custodySchemaVersion = 4
+const custodySchemaVersion = 5
 
 func (s *Service) initSignerMetaLocked(ctx context.Context) error {
 	var userVersion int
@@ -513,7 +516,18 @@ func (s *Service) initSignerMetaLocked(ctx context.Context) error {
 			PRIMARY KEY (owner_pubkey, signature)
 		)`)
 		_, _ = s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_tx_cache_cached_at ON tx_cache(cached_at)`)
-		_, _ = s.db.ExecContext(ctx, `PRAGMA user_version = 4`)
+		_, _ = s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_reviews_expires_at ON reviews (expires_at)`)
+		_, _ = s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_evm_ledger_wallet ON evm_ledger (wallet_id, created_at DESC)`)
+		_, _ = s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS evm_token_daily_usage (
+			wallet_id TEXT NOT NULL,
+			chain_id INTEGER NOT NULL,
+			token_contract TEXT NOT NULL,
+			day_utc TEXT NOT NULL,
+			spent_raw TEXT NOT NULL DEFAULT '0',
+			tx_count INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (wallet_id, chain_id, token_contract, day_utc)
+		)`)
+		_, _ = s.db.ExecContext(ctx, `PRAGMA user_version = 5`)
 	}
 	if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO signer_meta (id) VALUES (1)`); err != nil {
 		return err

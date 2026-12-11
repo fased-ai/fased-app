@@ -1961,6 +1961,7 @@ func (s *Store) ApproveVenueBuilderFee(ctx context.Context, id string, req Venue
 		}
 		signed, sErr := cs.SignEVMTypedData(ctx, evmID, custody.EVMSignTypedDataRequest{
 			Domain:        domain,
+			PrimaryType:   "HyperliquidTransaction:ApproveBuilderFee",
 			StructHashHex: "0x" + hex.EncodeToString(structHash[:]),
 		}, "user")
 		if sErr != nil {
@@ -3150,11 +3151,48 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 		}
 		callCtx := ctx
 		if req.UseLocalWallet && h.hasAnyOwnerAuth(ctx) {
-			stepAction, stepTarget := "hyperliquid-key", "*"
 			if evmID, ok := h.store.resolveVenueLocalEVMWalletID(ctx, id, req.EVMWalletID); ok {
-				stepAction, stepTarget = "evm-sign", evmID
+				res, stepOK := h.executeBoundEVMSign(w, r, ctx, token, rel, evmID, req, func(pCtx context.Context) (custody.EVMSignTypedDataRequest, func(context.Context) (any, error), error) {
+					acct, aErr := h.store.loadVenueAccountRecord(id)
+					if aErr != nil {
+						return custody.EVMSignTypedDataRequest{}, nil, aErr
+					}
+					sched := onchain.EffectiveHyperliquidBuilderFee(acct.Network, h.store.ActiveFeeTier(pCtx))
+					builderAddr := strings.TrimSpace(acct.BuilderAddress)
+					ratePct := nonEmpty(strings.TrimSpace(acct.BuilderFeeRatePct), "0.03%")
+					if builderAddr == "" {
+						builderAddr = strings.TrimSpace(sched.BuilderAddress)
+						if sched.MaxFeeRatePct != "" {
+							ratePct = sched.MaxFeeRatePct
+						}
+					}
+					if builderAddr == "" {
+						return custody.EVMSignTypedDataRequest{}, nil, errors.New("Fased Hyperliquid builder address is not configured on this build")
+					}
+					fixedReq := req
+					if fixedReq.Nonce == 0 {
+						fixedReq.Nonce = uint64(h.store.now().UTC().UnixMilli())
+					}
+					domain, structHash, hErr := venuecrypto.HyperliquidApproveBuilderFeeStructHash(acct.Network, builderAddr, ratePct, fixedReq.Nonce)
+					if hErr != nil {
+						return custody.EVMSignTypedDataRequest{}, nil, hErr
+					}
+					signReq := custody.EVMSignTypedDataRequest{
+						Domain:        domain,
+						PrimaryType:   "HyperliquidTransaction:ApproveBuilderFee",
+						StructHashHex: "0x" + hex.EncodeToString(structHash[:]),
+					}
+					return signReq, func(execCtx context.Context) (any, error) {
+						return h.store.ApproveVenueBuilderFee(execCtx, id, fixedReq)
+					}, nil
+				}, writeHyperliquidExecError)
+				if !stepOK {
+					return
+				}
+				writeJSON(w, 200, res)
+				return
 			}
-			authCtx, ok := h.requireStepUpCtx(w, r, token, stepAction, stepTarget)
+			authCtx, ok := h.requireStepUpCtx(w, r, token, "hyperliquid-key", "*")
 			if !ok {
 				return
 			}

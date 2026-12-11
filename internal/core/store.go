@@ -145,6 +145,8 @@ type Store struct {
 	walletSummaryCache            map[string]walletBalanceCacheEntry
 	hlPreparedMu                  sync.Mutex
 	hlPrepared                    map[string]*hlPreparedAction
+	batchPreparedMu               sync.Mutex
+	batchPrepared                 map[string]*preparedCustodyPlan
 	hlUserStreamsMu               sync.Mutex
 	hlUserStreams                 map[string]*hlUserStreamRunner
 	hlAutoSyncMu                  sync.Mutex

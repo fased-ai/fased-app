@@ -464,8 +464,11 @@ func (s *Service) BeginPasskeyAssertion(ctx context.Context, rpID, origin, actio
 		return PasskeyAssertOptions{}, fmt.Errorf("%w: explicit walletId required for %s authorization", ErrOwnerAuthRequired, act)
 	}
 	cleanBinding := strings.ToLower(strings.TrimSpace(bindingDigest))
-	if act == "execute" && len(cleanBinding) != 64 {
-		return PasskeyAssertOptions{}, fmt.Errorf("%w: execute passkey assertion must bind to exact 64-hex txDigest", ErrOwnerAuthRequired)
+	switch act {
+	case "execute", "execute-batch", "evm-send", "evm-sign", "trigger-order", "polymarket-approve", "polymarket-redeem":
+		if len(cleanBinding) != 64 {
+			return PasskeyAssertOptions{}, fmt.Errorf("%w: %s passkey assertion must bind to exact 64-hex digest", ErrOwnerAuthRequired, act)
+		}
 	}
 	if cleanBinding != "" {
 		if _, decErr := hex.DecodeString(cleanBinding); decErr != nil || len(cleanBinding) != 64 {

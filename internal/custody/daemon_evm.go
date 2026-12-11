@@ -220,7 +220,7 @@ func (s *SocketServer) handleEVMWalletSubroute(w http.ResponseWriter, r *http.Re
 			return
 		}
 		if !isEVMPolicyTighterOrEqual(cur.Policy, norm) {
-			if !s.requireOwnerProof(w, r, "policy", cur.ID) {
+			if !s.requireOwnerProofBound(w, r, "policy", cur.ID, ComputeEVMPolicyHash(cur.Role, norm)) {
 				return
 			}
 			req.ConfirmLoosen = true
@@ -293,7 +293,7 @@ func (s *SocketServer) handleEVMWalletSubroute(w http.ResponseWriter, r *http.Re
 			return
 		}
 		if !req.Request.DryRun {
-			if !s.requireOwnerProof(w, r, "evm-send", walletID) {
+			if !s.requireOwnerProofBound(w, r, "evm-send", walletID, EVMSendProofDigest(walletID, req.Request)) {
 				return
 			}
 		}
@@ -316,7 +316,7 @@ func (s *SocketServer) handleEVMWalletSubroute(w http.ResponseWriter, r *http.Re
 			writeSockErr(w, err)
 			return
 		}
-		if !s.requireOwnerProof(w, r, "evm-sign", walletID) {
+		if !s.requireOwnerProofBound(w, r, "evm-sign", walletID, EVMSignTypedDataProofDigest(walletID, req.Request)) {
 			return
 		}
 		out, err := s.svc.SignEVMTypedData(r.Context(), walletID, req.Request, req.Actor)
@@ -339,7 +339,7 @@ func (s *SocketServer) handleEVMWalletSubroute(w http.ResponseWriter, r *http.Re
 			return
 		}
 		if !req.Request.DryRun {
-			if !s.requireOwnerProof(w, r, "polymarket-approve", walletID) {
+			if !s.requireOwnerProofBound(w, r, "polymarket-approve", walletID, PolymarketApproveProofDigest(walletID, req.Request)) {
 				return
 			}
 		}
@@ -363,7 +363,7 @@ func (s *SocketServer) handleEVMWalletSubroute(w http.ResponseWriter, r *http.Re
 			return
 		}
 		if !req.Request.DryRun {
-			if !s.requireOwnerProof(w, r, "polymarket-redeem", walletID) {
+			if !s.requireOwnerProofBound(w, r, "polymarket-redeem", walletID, PolymarketRedeemProofDigest(walletID, req.Request)) {
 				return
 			}
 		}

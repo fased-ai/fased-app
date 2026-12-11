@@ -235,9 +235,17 @@ func ExtractAndValidateSolanaDeFiPacketStrict(txBase64 string, spec DeFiValidati
 	if wantProg != "" && !IsAllowedSolanaDeFiProgram(wantProg) {
 		return ValidatedSolanaPacket{}, fmt.Errorf("expected DeFi program %s is not in Fased pinned allowlist", wantProg)
 	}
+	allowWrap := false
 	maxWrapLamports := uint64(0)
-	if strings.TrimSpace(spec.InputMint) == "" || strings.TrimSpace(spec.InputMint) == SOL {
-		maxWrapLamports = spec.MaxInputRaw
+	inMintClean := strings.TrimSpace(spec.InputMint)
+	opClean := strings.TrimSpace(spec.Op)
+	if opClean != "solana.defi.withdraw" && opClean != "solana.defi.claim" {
+		if inMintClean == "" && spec.MaxInputRaw == 0 {
+			allowWrap = true
+		} else if (inMintClean == "" || inMintClean == SOL) && spec.MaxInputRaw > 0 {
+			allowWrap = true
+			maxWrapLamports = spec.MaxInputRaw
+		}
 	}
 	var totalCreateLamports uint64
 	seenProg := map[string]bool{}
@@ -280,7 +288,7 @@ func ExtractAndValidateSolanaDeFiPacketStrict(txBase64 string, spec DeFiValidati
 		ixData := msg[pos+m : pos+m+dLen]
 		pos += m + dLen
 
-		if err := validateAuxSolanaInstructionWithBudget(progID, ixAccts, ixData, accounts, spec.Owner, maxWrapLamports, &totalCreateLamports); err != nil {
+		if err := validateAuxSolanaInstructionWithBudget(progID, ixAccts, ixData, accounts, spec.Owner, allowWrap, maxWrapLamports, &totalCreateLamports); err != nil {
 			return ValidatedSolanaPacket{}, err
 		}
 		if IsAllowedSolanaDeFiProgram(progID) {
@@ -296,7 +304,11 @@ func ExtractAndValidateSolanaDeFiPacketStrict(txBase64 string, spec DeFiValidati
 		return ValidatedSolanaPacket{}, errors.New("transaction does not invoke any pinned Solana DeFi program")
 	}
 	var altKeys []string
-	if isV0 && pos < len(msg) {
+	var altRefs []AddressLookupTableRef
+	if isV0 {
+		if pos >= len(msg) {
+			return ValidatedSolanaPacket{}, errors.New("truncated v0 address lookup table section")
+		}
 		altCount, m, err := decodeShort(msg[pos:])
 		if err != nil || altCount > 4 {
 			return ValidatedSolanaPacket{}, errors.New("invalid v0 address lookup table section")
@@ -306,18 +318,26 @@ func ExtractAndValidateSolanaDeFiPacketStrict(txBase64 string, spec DeFiValidati
 			if pos+32 >= len(msg) {
 				return ValidatedSolanaPacket{}, errors.New("truncated v0 address lookup table key")
 			}
-			altKeys = append(altKeys, Base58(msg[pos:pos+32]))
+			altKey := Base58(msg[pos : pos+32])
+			altKeys = append(altKeys, altKey)
 			pos += 32
 			wLen, m, err := decodeShort(msg[pos:])
 			if err != nil || pos+m+wLen > len(msg) {
 				return ValidatedSolanaPacket{}, errors.New("truncated v0 address lookup writable indices")
 			}
+			wIdxs := append([]uint8(nil), msg[pos+m:pos+m+wLen]...)
 			pos += m + wLen
 			rLen, m, err := decodeShort(msg[pos:])
 			if err != nil || pos+m+rLen > len(msg) {
 				return ValidatedSolanaPacket{}, errors.New("truncated v0 address lookup readonly indices")
 			}
+			rIdxs := append([]uint8(nil), msg[pos+m:pos+m+rLen]...)
 			pos += m + rLen
+			altRefs = append(altRefs, AddressLookupTableRef{
+				AccountKey:      altKey,
+				WritableIndexes: wIdxs,
+				ReadonlyIndexes: rIdxs,
+			})
 		}
 	}
 	if pos != len(msg) {
@@ -326,10 +346,11 @@ func ExtractAndValidateSolanaDeFiPacketStrict(txBase64 string, spec DeFiValidati
 	out := make([]byte, len(msg))
 	copy(out, msg)
 	return ValidatedSolanaPacket{
-		Message:             out,
-		Programs:            programs,
-		AddressLookupTables: altKeys,
-		RequiredSignatures:  numReq,
+		Message:                out,
+		Programs:               programs,
+		AddressLookupTables:    altKeys,
+		AddressLookupTableRefs: altRefs,
+		RequiredSignatures:     numReq,
 	}, nil
 }
 
@@ -624,7 +645,7 @@ func validateDeFiProtocolInstruction(progID string, ixAccts, ixData []byte, acco
 				return errors.New("Meteora DLMM add_liquidity missing wallet owner account")
 			}
 			if spec.MaxInputRaw > 0 {
-				if amtX > spec.MaxInputRaw && amtY > spec.MaxInputRaw {
+				if amtX > spec.MaxInputRaw || amtY > spec.MaxInputRaw {
 					return fmt.Errorf("Meteora DLMM add_liquidity amounts (%d, %d) exceed reviewed cap (%d)", amtX, amtY, spec.MaxInputRaw)
 				}
 				if strings.TrimSpace(spec.InputMint) != "" {
@@ -636,15 +657,16 @@ func validateDeFiProtocolInstruction(progID string, ixAccts, ixData []byte, acco
 					}
 				}
 			}
-			// When full standard Meteora account layout (>= 10 accounts) is present, bind user ATAs [3,4] to mints [7,8].
-			if len(ixAccts) >= 10 {
-				uX, okUX := lookup(3)
-				uY, okUY := lookup(4)
-				mX, okMX := lookup(7)
-				mY, okMY := lookup(8)
-				if !okUX || !okUY || !okMX || !okMY || !isOwnerATAForMint(uX, mX) || !isOwnerATAForMint(uY, mY) {
-					return errors.New("Meteora DLMM user token X/Y accounts must match wallet owner's ATAs")
-				}
+			// Require full standard Meteora account layout (>= 10 static accounts) and bind user ATAs [3,4] to mints [7,8].
+			if len(ixAccts) < 10 {
+				return errors.New("Meteora DLMM add_liquidity missing required static accounts for ATA verification")
+			}
+			uX, okUX := lookup(3)
+			uY, okUY := lookup(4)
+			mX, okMX := lookup(7)
+			mY, okMY := lookup(8)
+			if !okUX || !okUY || !okMX || !okMY || !isOwnerATAForMint(uX, mX) || !isOwnerATAForMint(uY, mY) {
+				return errors.New("Meteora DLMM user token X/Y accounts must match wallet owner's ATAs")
 			}
 			return nil
 		case discMeteoraRemoveLiqRange, discMeteoraRemoveLiqRange2:
@@ -711,7 +733,7 @@ func validateDeFiProtocolInstruction(progID string, ixAccts, ixData []byte, acco
 			}
 			threshA := binary.LittleEndian.Uint64(ixData[24:32])
 			threshB := binary.LittleEndian.Uint64(ixData[32:40])
-			if spec.MaxInputRaw > 0 && threshA > spec.MaxInputRaw && threshB > spec.MaxInputRaw {
+			if spec.MaxInputRaw > 0 && (threshA > spec.MaxInputRaw || threshB > spec.MaxInputRaw) {
 				return fmt.Errorf("Meteora DAMM add_liquidity thresholds (%d, %d) exceed reviewed cap (%d)", threshA, threshB, spec.MaxInputRaw)
 			}
 			return nil
@@ -749,6 +771,14 @@ func validateDeFiProtocolInstruction(progID string, ixAccts, ixData []byte, acco
 			if !hasOwnerAccount() {
 				return errors.New("Raydium CLMM open_position missing wallet owner account")
 			}
+			if len(ixData) < 56 {
+				return errors.New("truncated Raydium CLMM open_position instruction")
+			}
+			amt0Max := binary.LittleEndian.Uint64(ixData[40:48])
+			amt1Max := binary.LittleEndian.Uint64(ixData[48:56])
+			if spec.MaxInputRaw > 0 && (amt0Max > spec.MaxInputRaw || amt1Max > spec.MaxInputRaw) {
+				return fmt.Errorf("Raydium CLMM open_position max amounts (%d, %d) exceed reviewed cap (%d)", amt0Max, amt1Max, spec.MaxInputRaw)
+			}
 			return nil
 		case discCLMMIncreaseLiq, discCLMMIncreaseLiqV2:
 			if err := allowOp("solana.defi.deposit"); err != nil {
@@ -762,7 +792,7 @@ func validateDeFiProtocolInstruction(progID string, ixAccts, ixData []byte, acco
 			}
 			max0 := binary.LittleEndian.Uint64(ixData[24:32])
 			max1 := binary.LittleEndian.Uint64(ixData[32:40])
-			if spec.MaxInputRaw > 0 && max0 > spec.MaxInputRaw && max1 > spec.MaxInputRaw {
+			if spec.MaxInputRaw > 0 && (max0 > spec.MaxInputRaw || max1 > spec.MaxInputRaw) {
 				return fmt.Errorf("Raydium CLMM increase_liquidity max (%d, %d) exceeds reviewed cap (%d)", max0, max1, spec.MaxInputRaw)
 			}
 			return nil
@@ -806,7 +836,7 @@ func validateDeFiProtocolInstruction(progID string, ixAccts, ixData []byte, acco
 			}
 			maxA := binary.LittleEndian.Uint64(ixData[24:32])
 			maxB := binary.LittleEndian.Uint64(ixData[32:40])
-			if spec.MaxInputRaw > 0 && maxA > spec.MaxInputRaw && maxB > spec.MaxInputRaw {
+			if spec.MaxInputRaw > 0 && (maxA > spec.MaxInputRaw || maxB > spec.MaxInputRaw) {
 				return fmt.Errorf("Orca Whirlpool increase_liquidity max (%d, %d) exceeds reviewed cap (%d)", maxA, maxB, spec.MaxInputRaw)
 			}
 			return nil
@@ -839,14 +869,124 @@ func validateDeFiProtocolInstruction(progID string, ixAccts, ixData []byte, acco
 		if len(ixData) < 1 {
 			return errors.New("truncated Sanctum Infinity instruction")
 		}
-		// S-Controller 1-byte enum: 0=SwapExactIn, 1=SwapExactOut, 2=AddLiquidity, 3=RemoveLiquidity
-		if ixData[0] > 3 {
+		if len(ixAccts) < 4 {
+			return errors.New("Sanctum Infinity instruction missing required accounts")
+		}
+		signerAcct, okS := lookup(0)
+		if !okS || signerAcct != spec.Owner {
+			return errors.New("Sanctum Infinity signer account[0] must match wallet owner")
+		}
+		hasOwnerATA := func(mintStr string) bool {
+			m := strings.TrimSpace(mintStr)
+			if m == "" || m == SOL {
+				return true
+			}
+			raw, err := Key(m)
+			if err != nil || len(raw) != 32 {
+				return false
+			}
+			var m32 [32]byte
+			copy(m32[:], raw)
+			for pos := range ixAccts {
+				if acct, ok := lookup(pos); ok && isOwnerATAForMint(acct, m32) {
+					return true
+				}
+			}
+			return false
+		}
+		// S-Controller 1-byte enum: 0=SwapExactIn(27B), 1=SwapExactOut(27B), 2=AddLiquidity(22B), 3=RemoveLiquidity(22B).
+		switch ixData[0] {
+		case 0: // SwapExactIn: tag(1)|src_idx(4)|dst_idx(4)|src_calc(1)|dst_calc(1)|amount(8)|min_out(8)
+			if err := allowOp("solana.defi.stake", "solana.defi.deposit", "solana.defi.withdraw"); err != nil {
+				return err
+			}
+			if len(ixData) != 27 {
+				return errors.New("invalid Sanctum Infinity SwapExactIn payload length")
+			}
+			amtIn := binary.LittleEndian.Uint64(ixData[11:19])
+			minOut := binary.LittleEndian.Uint64(ixData[19:27])
+			if amtIn == 0 {
+				return errors.New("Sanctum Infinity SwapExactIn amount must be positive")
+			}
+			if spec.MaxInputRaw > 0 && amtIn > spec.MaxInputRaw {
+				return fmt.Errorf("Sanctum Infinity SwapExactIn amount (%d) exceeds reviewed cap (%d)", amtIn, spec.MaxInputRaw)
+			}
+			if spec.MinOutputRaw > 0 && minOut < spec.MinOutputRaw {
+				return fmt.Errorf("Sanctum Infinity SwapExactIn min_out (%d) below reviewed floor (%d)", minOut, spec.MinOutputRaw)
+			}
+			if !hasOwnerATA(spec.OutputMint) {
+				return errors.New("Sanctum Infinity SwapExactIn missing wallet owner destination ATA")
+			}
+			return nil
+		case 1: // SwapExactOut: tag(1)|src_idx(4)|dst_idx(4)|src_calc(1)|dst_calc(1)|out_amount(8)|max_in(8)
+			if err := allowOp("solana.defi.stake", "solana.defi.deposit", "solana.defi.withdraw"); err != nil {
+				return err
+			}
+			if len(ixData) != 27 {
+				return errors.New("invalid Sanctum Infinity SwapExactOut payload length")
+			}
+			outAmt := binary.LittleEndian.Uint64(ixData[11:19])
+			maxIn := binary.LittleEndian.Uint64(ixData[19:27])
+			if outAmt == 0 || maxIn == 0 {
+				return errors.New("Sanctum Infinity SwapExactOut amounts must be positive")
+			}
+			if spec.MaxInputRaw > 0 && maxIn > spec.MaxInputRaw {
+				return fmt.Errorf("Sanctum Infinity SwapExactOut max_in (%d) exceeds reviewed cap (%d)", maxIn, spec.MaxInputRaw)
+			}
+			if spec.MinOutputRaw > 0 && outAmt < spec.MinOutputRaw {
+				return fmt.Errorf("Sanctum Infinity SwapExactOut out_amount (%d) below reviewed floor (%d)", outAmt, spec.MinOutputRaw)
+			}
+			if !hasOwnerATA(spec.OutputMint) {
+				return errors.New("Sanctum Infinity SwapExactOut missing wallet owner destination ATA")
+			}
+			return nil
+		case 2: // AddLiquidity: tag(1)|calc(1)|lst_idx(4)|amount(8)|min_lp_out(8)
+			if err := allowOp("solana.defi.stake", "solana.defi.deposit"); err != nil {
+				return err
+			}
+			if len(ixData) != 22 {
+				return errors.New("invalid Sanctum Infinity AddLiquidity payload length")
+			}
+			amtIn := binary.LittleEndian.Uint64(ixData[6:14])
+			minLPOut := binary.LittleEndian.Uint64(ixData[14:22])
+			if amtIn == 0 {
+				return errors.New("Sanctum Infinity AddLiquidity amount must be positive")
+			}
+			if spec.MaxInputRaw > 0 && amtIn > spec.MaxInputRaw {
+				return fmt.Errorf("Sanctum Infinity AddLiquidity amount (%d) exceeds reviewed cap (%d)", amtIn, spec.MaxInputRaw)
+			}
+			if spec.MinOutputRaw > 0 && minLPOut < spec.MinOutputRaw {
+				return fmt.Errorf("Sanctum Infinity AddLiquidity min_lp_out (%d) below reviewed floor (%d)", minLPOut, spec.MinOutputRaw)
+			}
+			if !hasOwnerATA(spec.OutputMint) {
+				return errors.New("Sanctum Infinity AddLiquidity missing wallet owner LP ATA")
+			}
+			return nil
+		case 3: // RemoveLiquidity: tag(1)|calc(1)|lst_idx(4)|lp_amount(8)|min_lst_out(8)
+			if err := allowOp("solana.defi.withdraw"); err != nil {
+				return err
+			}
+			if len(ixData) != 22 {
+				return errors.New("invalid Sanctum Infinity RemoveLiquidity payload length")
+			}
+			lpAmt := binary.LittleEndian.Uint64(ixData[6:14])
+			minOut := binary.LittleEndian.Uint64(ixData[14:22])
+			if lpAmt == 0 {
+				return errors.New("Sanctum Infinity RemoveLiquidity amount must be positive")
+			}
+			if spec.MaxInputRaw > 0 && lpAmt > spec.MaxInputRaw {
+				return fmt.Errorf("Sanctum Infinity RemoveLiquidity lp_amount (%d) exceeds reviewed cap (%d)", lpAmt, spec.MaxInputRaw)
+			}
+			if spec.MinOutputRaw > 0 && minOut < spec.MinOutputRaw {
+				return fmt.Errorf("Sanctum Infinity RemoveLiquidity min_lst_out (%d) below reviewed floor (%d)", minOut, spec.MinOutputRaw)
+			}
+			if !hasOwnerATA(spec.OutputMint) {
+				return errors.New("Sanctum Infinity RemoveLiquidity missing wallet owner output ATA")
+			}
+			return nil
+		default:
 			return fmt.Errorf("disallowed Sanctum Infinity instruction tag %d", ixData[0])
 		}
-		if !hasOwnerAccount() {
-			return errors.New("Sanctum Infinity instruction missing wallet owner account")
-		}
-		return nil
 
 	default:
 		return fmt.Errorf("unrecognized DeFi program %s", progID)

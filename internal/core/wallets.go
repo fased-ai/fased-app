@@ -289,8 +289,9 @@ func (s *Store) checkMainnetCustodyAllowed(ctx context.Context, svc custody.Back
 	if err != nil {
 		return nil
 	}
-	if (w.Custody == custody.CustodyNativeSigner || w.Custody == custody.CustodyHardware) && w.RPC.Cluster == "mainnet-beta" {
-		return fmt.Errorf("%w: mainnet custody execution is locked (enable Live Mainnet Trading in Settings -> Security or start with --allow-live-custody)", custody.ErrPolicyDenied)
+	cl := strings.ToLower(strings.TrimSpace(w.RPC.Cluster))
+	if (w.Custody == custody.CustodyNativeSigner || w.Custody == custody.CustodyHardware) && cl != "devnet" && cl != "testnet" {
+		return fmt.Errorf("%w: mainnet/custom-cluster custody execution is locked (enable Live Mainnet Trading in Settings -> Security or start with --allow-live-custody)", custody.ErrPolicyDenied)
 	}
 	return nil
 }

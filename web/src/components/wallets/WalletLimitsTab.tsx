@@ -122,6 +122,7 @@ export function WalletLimitsTab({
   const [slippagePct, setSlippagePct] = useState("0.5");
   const [blockFreezeAuth, setBlockFreezeAuth] = useState(false);
   const [allowAnySwapToken, setAllowAnySwapToken] = useState(false);
+  const [allowBridgeDeposits, setAllowBridgeDeposits] = useState(false);
   const [minOrganicScore, setMinOrganicScore] = useState("");
 
   // Auto-Sweep state
@@ -168,6 +169,7 @@ export function WalletLimitsTab({
     setSlippagePct(p.maxSlippageBps ? String(p.maxSlippageBps / 100) : "0.5");
     setBlockFreezeAuth(Boolean(p.blockFreezeAuthority));
     setAllowAnySwapToken(Boolean(p.allowAnySwapToken));
+    setAllowBridgeDeposits(Boolean(p.allowBridgeDeposits));
     setMinOrganicScore(p.minOrganicScore ? String(p.minOrganicScore) : "");
 
     const sw = p.sweep;
@@ -248,6 +250,7 @@ export function WalletLimitsTab({
       maxSlippageBps: slipBps,
       blockFreezeAuthority: blockFreezeAuth,
       allowAnySwapToken,
+      allowBridgeDeposits,
       minOrganicScore: Math.min(100, parsePosNum(minOrganicScore)),
       mining: isMining
         ? {
@@ -633,6 +636,30 @@ export function WalletLimitsTab({
                         type="checkbox"
                         checked={blockFreezeAuth}
                         onChange={(e) => setBlockFreezeAuth(e.target.checked)}
+                      />
+                    </label>
+                    <label className="wt-toggle-row">
+                      <span className="wt-field-help-head">
+                        <span>{t("Bridge & private deposits")}</span>
+                        <span
+                          className="wt-help-icon"
+                          role="img"
+                          aria-label={t(
+                            "OFF: allowlisted addresses only · ON: permit ephemeral quoted bridge and private-send deposit addresses (owner step-up still required)",
+                          )}
+                          data-tooltip={t(
+                            "OFF: allowlisted addresses only · ON: permit ephemeral quoted bridge and private-send deposit addresses (owner step-up still required)",
+                          )}
+                        >
+                          <CircleHelp size={12} aria-hidden="true" />
+                        </span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={allowBridgeDeposits}
+                        onChange={(e) =>
+                          setAllowBridgeDeposits(e.target.checked)
+                        }
                       />
                     </label>
                   </div>

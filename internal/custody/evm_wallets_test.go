@@ -232,15 +232,28 @@ func TestEVMWalletsCustodyLifecycleCapsAndSocket(t *testing.T) {
 		t.Fatalf("unexpected broadcast entry: %+v broadcasted=%d", entry, len(*broadcasted))
 	}
 
-	// 5. EIP-712 signing
+	// 5. EIP-712 signing: reject non-allowlisted domain and allow pinned HyperliquidSignTransaction.
 	var zeroStruct [32]byte
-	sigRes, err := svc.SignEVMTypedData(ctx, trader.ID, EVMSignTypedDataRequest{
+	if _, badErr := svc.SignEVMTypedData(ctx, trader.ID, EVMSignTypedDataRequest{
 		Domain: venuecrypto.EIP712Domain{
 			Name:              "FasedTest",
 			Version:           "1",
 			ChainID:           big.NewInt(42161),
 			VerifyingContract: vaultW.Address,
 		},
+		PrimaryType:   "Permit",
+		StructHashHex: "0x" + hex.EncodeToString(zeroStruct[:]),
+	}, "owner"); !errors.Is(badErr, ErrPolicyDenied) {
+		t.Fatalf("expected non-allowlisted EIP-712 domain rejected with ErrPolicyDenied, got %v", badErr)
+	}
+	sigRes, err := svc.SignEVMTypedData(ctx, trader.ID, EVMSignTypedDataRequest{
+		Domain: venuecrypto.EIP712Domain{
+			Name:              "HyperliquidSignTransaction",
+			Version:           "1",
+			ChainID:           big.NewInt(42161),
+			VerifyingContract: "0x0000000000000000000000000000000000000000",
+		},
+		PrimaryType:   "HyperliquidTransaction:ApproveBuilderFee",
 		StructHashHex: "0x" + hex.EncodeToString(zeroStruct[:]),
 	}, "owner")
 	if err != nil {

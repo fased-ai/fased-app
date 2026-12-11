@@ -15,7 +15,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/trade"
 )
 
-func (s *Store) createJupiterRecurringV1Order(
+func (s *Store) prepareJupiterRecurringV1Order(
 	ctx context.Context,
 	w custody.WalletPublic,
 	inMint, outMint string,
@@ -26,29 +26,29 @@ func (s *Store) createJupiterRecurringV1Order(
 	minPriceUSD float64,
 	maxPriceUSD float64,
 	inPriceUSD float64,
-) (string, error) {
+) (preparedJupiterOrderPlan, error) {
 	if s.providerFixture && s.marketDataTransport == nil {
-		return "JupRecV1FixtureOrder11111111111111111111111", nil
+		return preparedJupiterOrderPlan{orderPub: "JupRecV1FixtureOrder11111111111111111111111"}, nil
 	}
 	if s.isGlobalKillActive(ctx) {
-		return "", errGlobalKillSwitchActive
+		return preparedJupiterOrderPlan{}, errGlobalKillSwitchActive
 	}
 	cs, csErr := s.custodyBackend()
 	if csErr != nil || cs == nil {
-		return "", errors.New("custody signer unavailable for Jupiter Recurring order")
+		return preparedJupiterOrderPlan{}, errors.New("custody signer unavailable for Jupiter Recurring order")
 	}
 	if err := s.checkMainnetCustodyAllowed(ctx, cs, w.ID); err != nil {
-		return "", err
+		return preparedJupiterOrderPlan{}, err
 	}
 	inRaw, err := custody.ParseHumanAmountToRaw(amountHuman, inDec)
 	if err != nil || inRaw == 0 {
-		return "", errors.New("invalid input amount for on-chain Jupiter Recurring DCA")
+		return preparedJupiterOrderPlan{}, errors.New("invalid input amount for on-chain Jupiter Recurring DCA")
 	}
 	if totalSlices < 2 || totalSlices > 100 {
-		return "", errors.New("numberOfOrders must be between 2 and 100")
+		return preparedJupiterOrderPlan{}, errors.New("numberOfOrders must be between 2 and 100")
 	}
 	if intervalSeconds < 60 {
-		return "", errors.New("interval must be >= 60 seconds")
+		return preparedJupiterOrderPlan{}, errors.New("interval must be >= 60 seconds")
 	}
 	if inPriceUSD <= 0 && isSolanaStableMint(inMint) {
 		inPriceUSD = 1.0
@@ -63,11 +63,11 @@ func (s *Store) createJupiterRecurringV1Order(
 		}
 	}
 	if inPriceUSD <= 0 {
-		return "", errors.New("unable to price input mint for on-chain Jupiter Recurring order")
+		return preparedJupiterOrderPlan{}, errors.New("unable to price input mint for on-chain Jupiter Recurring order")
 	}
 	estUSD := (float64(inRaw) / math.Pow10(int(inDec))) * inPriceUSD
 	if estUSD <= 0 {
-		return "", errors.New("unable to determine USD valuation for Jupiter Recurring order")
+		return preparedJupiterOrderPlan{}, errors.New("unable to determine USD valuation for Jupiter Recurring order")
 	}
 	var minPrice any
 	if minPriceUSD > 0 {
@@ -94,7 +94,7 @@ func (s *Store) createJupiterRecurringV1Order(
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, jupiterRecurringV1CreateURL, bytes.NewReader(bodyBytes))
 	if err != nil {
-		return "", err
+		return preparedJupiterOrderPlan{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
@@ -103,19 +103,19 @@ func (s *Store) createJupiterRecurringV1Order(
 	}
 	resp, err := s.jupiterHTTPClient().Do(req)
 	if err != nil {
-		return "", fmt.Errorf("jupiter recurring v1 unreachable: %w", err)
+		return preparedJupiterOrderPlan{}, fmt.Errorf("jupiter recurring v1 unreachable: %w", err)
 	}
 	raw, rErr := io.ReadAll(io.LimitReader(resp.Body, maxJupiterRespBytes+1))
 	_ = resp.Body.Close()
 	if rErr != nil || resp.StatusCode != http.StatusOK || len(raw) > maxJupiterRespBytes {
-		return "", fmt.Errorf("jupiter recurring v1 createOrder failed (HTTP %d)", resp.StatusCode)
+		return preparedJupiterOrderPlan{}, fmt.Errorf("jupiter recurring v1 createOrder failed (HTTP %d)", resp.StatusCode)
 	}
 	var parsed struct {
 		Order       string `json:"order"`
 		Transaction string `json:"transaction"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil || strings.TrimSpace(parsed.Transaction) == "" {
-		return "", errors.New("malformed jupiter recurring v1 response")
+		return preparedJupiterOrderPlan{}, errors.New("malformed jupiter recurring v1 response")
 	}
 	rev, pErr := cs.PrepareReview(ctx, custody.PrepareReviewRequest{
 		WalletID:            w.ID,
@@ -129,34 +129,56 @@ func (s *Store) createJupiterRecurringV1Order(
 		RawUnsignedTxBase64: strings.TrimSpace(parsed.Transaction),
 	})
 	if pErr != nil {
-		return "", fmt.Errorf("prepare jupiter recurring v1 tx: %w", pErr)
+		return preparedJupiterOrderPlan{}, fmt.Errorf("prepare jupiter recurring v1 tx: %w", pErr)
 	}
 	if !rev.SimulationOK {
-		return "", fmt.Errorf("jupiter recurring v1 simulation failed: %s", firstNonEmptyStr(rev.SimulationError, "rejected"))
+		return preparedJupiterOrderPlan{}, fmt.Errorf("jupiter recurring v1 simulation failed: %s", firstNonEmptyStr(rev.SimulationError, "rejected"))
 	}
-	if _, eErr := cs.ExecuteNativeReview(ctx, w.ID, rev.ID, "owner:jupiter-recurring-v1-create"); eErr != nil {
-		return "", eErr
-	}
-	return firstNonEmptyStr(strings.TrimSpace(parsed.Order), rev.ID), nil
+	return preparedJupiterOrderPlan{
+		orderPub: firstNonEmptyStr(strings.TrimSpace(parsed.Order), rev.ID),
+		walletID: w.ID,
+		revID:    rev.ID,
+		txDigest: rev.TxDigest,
+		actor:    "owner:jupiter-recurring-v1-create",
+	}, nil
 }
 
-func (s *Store) cancelJupiterRecurringV1Order(ctx context.Context, tr trade.SolanaTrigger) error {
+func (s *Store) createJupiterRecurringV1Order(
+	ctx context.Context,
+	w custody.WalletPublic,
+	inMint, outMint string,
+	inDec uint8,
+	amountHuman string,
+	totalSlices int,
+	intervalSeconds int64,
+	minPriceUSD float64,
+	maxPriceUSD float64,
+	inPriceUSD float64,
+) (string, error) {
+	plan, err := s.prepareJupiterRecurringV1Order(ctx, w, inMint, outMint, inDec, amountHuman, totalSlices, intervalSeconds, minPriceUSD, maxPriceUSD, inPriceUSD)
+	if err != nil {
+		return "", err
+	}
+	return s.executePreparedJupiterOrder(ctx, plan)
+}
+
+func (s *Store) prepareCancelJupiterRecurringV1Order(ctx context.Context, tr trade.SolanaTrigger) (preparedJupiterOrderPlan, error) {
 	if s.providerFixture && s.marketDataTransport == nil {
-		return nil
+		return preparedJupiterOrderPlan{}, nil
 	}
 	if strings.TrimSpace(tr.OnchainOrderPubkey) == "" {
-		return nil
+		return preparedJupiterOrderPlan{}, nil
 	}
 	cs, err := s.custodyBackend()
 	if err != nil || cs == nil {
-		return errors.New("custody signer unavailable for Jupiter Recurring cancel")
+		return preparedJupiterOrderPlan{}, errors.New("custody signer unavailable for Jupiter Recurring cancel")
 	}
 	w, err := cs.GetWallet(ctx, tr.WalletID)
 	if err != nil {
-		return err
+		return preparedJupiterOrderPlan{}, err
 	}
 	if err := s.checkMainnetCustodyAllowed(ctx, cs, w.ID); err != nil {
-		return err
+		return preparedJupiterOrderPlan{}, err
 	}
 	bodyBytes, _ := json.Marshal(map[string]any{
 		"user":          w.PublicKey,
@@ -165,7 +187,7 @@ func (s *Store) cancelJupiterRecurringV1Order(ctx context.Context, tr trade.Sola
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, jupiterRecurringV1CancelURL, bytes.NewReader(bodyBytes))
 	if err != nil {
-		return err
+		return preparedJupiterOrderPlan{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
@@ -174,18 +196,18 @@ func (s *Store) cancelJupiterRecurringV1Order(ctx context.Context, tr trade.Sola
 	}
 	resp, err := s.jupiterHTTPClient().Do(req)
 	if err != nil {
-		return fmt.Errorf("jupiter recurring v1 cancel unreachable: %w", err)
+		return preparedJupiterOrderPlan{}, fmt.Errorf("jupiter recurring v1 cancel unreachable: %w", err)
 	}
 	raw, rErr := io.ReadAll(io.LimitReader(resp.Body, maxJupiterRespBytes+1))
 	_ = resp.Body.Close()
 	if rErr != nil || resp.StatusCode != http.StatusOK || len(raw) > maxJupiterRespBytes {
-		return fmt.Errorf("jupiter recurring v1 cancelOrder failed (HTTP %d)", resp.StatusCode)
+		return preparedJupiterOrderPlan{}, fmt.Errorf("jupiter recurring v1 cancelOrder failed (HTTP %d)", resp.StatusCode)
 	}
 	var parsed struct {
 		Transaction string `json:"transaction"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil || strings.TrimSpace(parsed.Transaction) == "" {
-		return errors.New("malformed jupiter recurring v1 cancel response")
+		return preparedJupiterOrderPlan{}, errors.New("malformed jupiter recurring v1 cancel response")
 	}
 	rev, pErr := cs.PrepareReview(ctx, custody.PrepareReviewRequest{
 		WalletID:            w.ID,
@@ -196,13 +218,27 @@ func (s *Store) cancelJupiterRecurringV1Order(ctx context.Context, tr trade.Sola
 		RawUnsignedTxBase64: strings.TrimSpace(parsed.Transaction),
 	})
 	if pErr != nil {
-		return fmt.Errorf("prepare jupiter recurring v1 cancel tx: %w", pErr)
+		return preparedJupiterOrderPlan{}, fmt.Errorf("prepare jupiter recurring v1 cancel tx: %w", pErr)
 	}
 	if !rev.SimulationOK {
-		return fmt.Errorf("jupiter recurring v1 cancel simulation failed: %s", firstNonEmptyStr(rev.SimulationError, "rejected"))
+		return preparedJupiterOrderPlan{}, fmt.Errorf("jupiter recurring v1 cancel simulation failed: %s", firstNonEmptyStr(rev.SimulationError, "rejected"))
 	}
-	_, eErr := cs.ExecuteNativeReview(ctx, w.ID, rev.ID, "owner:jupiter-recurring-v1-cancel")
-	return eErr
+	return preparedJupiterOrderPlan{
+		orderPub: strings.TrimSpace(tr.OnchainOrderPubkey),
+		walletID: w.ID,
+		revID:    rev.ID,
+		txDigest: rev.TxDigest,
+		actor:    "owner:jupiter-recurring-v1-cancel",
+	}, nil
+}
+
+func (s *Store) cancelJupiterRecurringV1Order(ctx context.Context, tr trade.SolanaTrigger) error {
+	plan, err := s.prepareCancelJupiterRecurringV1Order(ctx, tr)
+	if err != nil {
+		return err
+	}
+	_, err = s.executePreparedJupiterOrder(ctx, plan)
+	return err
 }
 
 func (s *Store) fetchJupiterRecurringV1Orders(ctx context.Context, makerPubkey, orderStatus string) ([]jupTriggerOrderSnapshot, error) {

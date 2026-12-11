@@ -256,7 +256,7 @@ func (h *HTTPHandler) evmWalletsAPI(w http.ResponseWriter, r *http.Request, toke
 			loosen := in.ConfirmLoosen
 			if !custody.IsEVMPolicyTighterOrEqual(cur.Policy, norm) {
 				var ok bool
-				callCtx, ok = h.requireStepUpCtx(w, r, token, "policy", cur.ID)
+				callCtx, ok = h.requireStepUpCtxBound(w, r, token, "policy", cur.ID, custody.ComputeEVMPolicyHash(cur.Role, norm))
 				if !ok {
 					return
 				}
@@ -344,7 +344,7 @@ func (h *HTTPHandler) evmWalletsAPI(w http.ResponseWriter, r *http.Request, toke
 			callCtx := ctx
 			if !in.DryRun {
 				var ok bool
-				callCtx, ok = h.requireStepUpCtx(w, r, token, "evm-send", id)
+				callCtx, ok = h.requireStepUpCtxBound(w, r, token, "evm-send", id, custody.EVMSendProofDigest(id, in))
 				if !ok {
 					return
 				}
@@ -377,7 +377,7 @@ func (h *HTTPHandler) evmWalletsAPI(w http.ResponseWriter, r *http.Request, toke
 			if !httpapi.DecodeStrictJSON(w, r, 32*1024, &in) {
 				return
 			}
-			authCtx, ok := h.requireStepUpCtx(w, r, token, "evm-sign", id)
+			authCtx, ok := h.requireStepUpCtxBound(w, r, token, "evm-sign", id, custody.EVMSignTypedDataProofDigest(id, in))
 			if !ok {
 				return
 			}
