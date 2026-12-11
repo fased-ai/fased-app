@@ -3389,4 +3389,19 @@ export const trCopy: Record<string, string> = {
   "Buy YES": "YES Al",
   "Buy NO": "NO Al",
   "Open full wire": "Tam akışı aç",
+  "Sign in Browser Wallet": "Tarayıcı Cüzdanında İmzala",
+  "Open in Browser": "Tarayıcıda Aç",
+  "Open in Browser to sign with MetaMask / Rabby":
+    "MetaMask / Rabby ile imzalamak için tarayıcıda açın",
+  "Approved via browser wallet": "Tarayıcı cüzdanı ile onaylandı",
+  "Ready to sign in browser wallet": "Tarayıcı cüzdanında imzalamaya hazır",
+  "Click Approve Agent below": "Aşağıdaki Ajanı Onayla düğmesine tıklayın",
+  "Click Approve Builder Fee below":
+    "Aşağıdaki Builder Ücretini Onayla düğmesine tıklayın",
+  "Click Register API Key below":
+    "Aşağıdaki API Anahtarını Kaydet düğmesine tıklayın",
+  "Click Approve Integrator below":
+    "Aşağıdaki Entegratörü Onayla düğmesine tıklayın",
+  "Approve Builder Fee": "Builder Ücretini Onayla",
+  "Main Wallet": "Ana Cüzdan",
 };

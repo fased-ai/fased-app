@@ -1,6 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  isDesktopAppRuntime,
   isSafeExternalWebURL,
+  openExternalBrowserURL,
+  resolveDesktopBrowserOrigin,
   resolveMcpDisplayOrigin,
   shouldAllowNativeContextMenu,
 } from "./desktop-runtime";
@@ -72,5 +75,36 @@ describe("desktop-runtime helpers", () => {
     expect(
       resolveMcpDisplayOrigin("https://fased.tail7bbde2.ts.net/#overview"),
     ).toBe("https://fased.tail7bbde2.ts.net");
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    delete (globalThis as unknown as { window?: unknown }).window;
+  });
+
+  it("opens external browser URLs via Wails BrowserOpenURL and resolves desktop browser origin", async () => {
+    const openSpy = vi.fn();
+    (globalThis as unknown as { window?: unknown }).window = {
+      location: { href: "http://wails.localhost/#wallets/api" },
+      runtime: {
+        BrowserOpenURL: openSpy,
+      },
+    };
+    expect(isDesktopAppRuntime()).toBe(true);
+    expect(openExternalBrowserURL("http://127.0.0.1:7331/#wallets/api")).toBe(
+      true,
+    );
+    expect(openSpy).toHaveBeenCalledWith("http://127.0.0.1:7331/#wallets/api");
+    expect(openExternalBrowserURL("javascript:alert(1)")).toBe(false);
+
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ url: "http://127.0.0.1:7332/" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    await expect(resolveDesktopBrowserOrigin()).resolves.toBe(
+      "http://127.0.0.1:7332",
+    );
   });
 });

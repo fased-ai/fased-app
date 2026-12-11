@@ -16,7 +16,18 @@ import {
   Zap,
 } from "../../icons";
 import { listEVMWallets } from "../../evm-wallets";
+import {
+  openExternalBrowserURL,
+  resolveDesktopBrowserOrigin,
+} from "../../desktop-runtime";
 import { handoffTaskDraftToTasks } from "../../tasks";
+import {
+  discoverBrowserEvmProviders,
+  extractWalletErrorMessage,
+  NoBrowserWalletError,
+  signEip712WithBrowserWallet,
+  signPersonalMessageWithBrowserWallet,
+} from "./browser-evm-signer";
 import {
   approveLighterIntegrator,
   approveVenueBuilderFee,
@@ -63,6 +74,11 @@ import {
 
 type HLTab = "positions" | "orders" | "portfolio" | "journal" | "safety";
 type PortfolioWindow = "day" | "week" | "month" | "allTime";
+type DesktopSignAction =
+  | "approve-agent"
+  | "approve-builder"
+  | "lighter-register"
+  | "lighter-integrator";
 
 const ALL_HL_ID = "__all_hl__";
 
@@ -188,6 +204,14 @@ export function VenueAccountsPanel({
     useState<VenueAccountPublic | null>(null);
   const [fundingModalTab, setFundingModalTab] =
     useState<HyperliquidFundingTab>("transfer");
+  const [desktopSignModal, setDesktopSignModal] = useState<{
+    account: VenueAccountPublic;
+    action: DesktopSignAction;
+    url: string;
+    checking?: boolean;
+  } | null>(null);
+  const accountsRef = useRef(accounts);
+  accountsRef.current = accounts;
 
   // Per-account live HL analytics cache
   const [detailCache, setDetailCache] = useState<
@@ -260,6 +284,131 @@ export function VenueAccountsPanel({
   useEffect(() => {
     setLighterTab("overview");
   }, [selected?.id]);
+
+  // Handle Desktop -> System Browser external signing deep links
+  // (e.g. #wallets/api?hlAction=approve-agent&accountId=ven_...).
+  useEffect(() => {
+    if (typeof window === "undefined" || hlAccounts.length === 0) return;
+    const hash = window.location.hash || "";
+    const qIdx = hash.indexOf("?");
+    if (qIdx < 0) return;
+    const params = new URLSearchParams(hash.slice(qIdx + 1));
+    const hlAction = (params.get("hlAction") || "").trim();
+    const acctId = (params.get("accountId") || "").trim();
+    if (!hlAction || !acctId) return;
+    const target = hlAccounts.find((a) => a.id === acctId);
+    if (!target) return;
+
+    setSelectedId(target.id);
+    if (hlAction === "funding") {
+      const tabParam = (params.get("tab") || "").trim();
+      setFundingModalTab(
+        tabParam === "deposit" || tabParam === "withdraw"
+          ? tabParam
+          : "transfer",
+      );
+      setTransferModalAcct(target);
+    } else if (hlAction === "approve-agent") {
+      setNotice(
+        `${t("Ready to sign in browser wallet")} · ${t("Click Approve Agent below")}`,
+      );
+    } else if (hlAction === "approve-builder") {
+      setNotice(
+        `${t("Ready to sign in browser wallet")} · ${t("Click Approve Builder Fee below")}`,
+      );
+    } else if (hlAction === "lighter-register") {
+      setNotice(
+        `${t("Ready to sign in browser wallet")} · ${t("Click Register API Key below")}`,
+      );
+    } else if (hlAction === "lighter-integrator") {
+      setNotice(
+        `${t("Ready to sign in browser wallet")} · ${t("Click Approve Integrator below")}`,
+      );
+    }
+    const cleanHash = hash.slice(0, qIdx);
+    try {
+      window.history.replaceState(null, "", cleanHash || "#wallets/api");
+    } catch {
+      // ignore restricted history API
+    }
+  }, [hlAccounts, t]);
+
+  function isDesktopSignActionDone(
+    acct: VenueAccountPublic,
+    action: DesktopSignAction,
+  ): boolean {
+    if (action === "approve-agent") return Boolean(acct.agentApproved);
+    if (action === "approve-builder") return Boolean(acct.builderFeeApproved);
+    if (action === "lighter-register")
+      return Boolean(acct.lighterKeyRegistered);
+    if (action === "lighter-integrator")
+      return Boolean(acct.integratorFeeApproved);
+    return false;
+  }
+
+  async function openDesktopBrowserSignModal(
+    acct: VenueAccountPublic,
+    action: DesktopSignAction,
+  ) {
+    const origin = await resolveDesktopBrowserOrigin();
+    const url = `${origin}/#wallets/api?hlAction=${encodeURIComponent(action)}&accountId=${encodeURIComponent(acct.id)}`;
+    setDesktopSignModal({ account: acct, action, url });
+  }
+
+  async function checkDesktopSignCompletion(
+    acctId: string,
+    action: DesktopSignAction,
+    showBusy = false,
+  ) {
+    if (showBusy) {
+      setDesktopSignModal((prev) =>
+        prev ? { ...prev, checking: true } : prev,
+      );
+    }
+    try {
+      const ref = await fetchVenueAccountBalance(core, acctId);
+      const nextList = accountsRef.current.map((a) =>
+        a.id === acctId ? ref.account : a,
+      );
+      onChanged(nextList);
+      if (isDesktopSignActionDone(ref.account, action)) {
+        setDesktopSignModal(null);
+        setNotice(t("Approved via browser wallet"));
+      }
+    } catch {
+      // Keep polling quietly while user finishes signing in browser.
+    } finally {
+      if (showBusy) {
+        setDesktopSignModal((prev) =>
+          prev ? { ...prev, checking: false } : prev,
+        );
+      }
+    }
+  }
+
+  useEffect(() => {
+    if (!desktopSignModal) return;
+    const { account, action } = desktopSignModal;
+    const timer = window.setInterval(() => {
+      void checkDesktopSignCompletion(account.id, action, false);
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [desktopSignModal?.account.id, desktopSignModal?.action]);
+
+  async function hasMatchingLocalEvmWallet(
+    mainAddr?: string,
+  ): Promise<boolean> {
+    const want = (mainAddr || "").trim().toLowerCase();
+    if (!want) return false;
+    try {
+      const evmRes = await listEVMWallets(core);
+      return (evmRes.wallets ?? []).some(
+        (w) => w.address.trim().toLowerCase() === want,
+      );
+    } catch {
+      return false;
+    }
+  }
 
   async function loadLighterNonce(acct: VenueAccountPublic) {
     if (!isLighterAccount(acct) || !acct.lighterAccountIndex) return;
@@ -598,29 +747,17 @@ export function VenueAccountsPanel({
           await applyRegDone(prepFinal);
           return;
         }
-        const eth = (
-          window as unknown as {
-            ethereum?: {
-              request: (arg: {
-                method: string;
-                params?: unknown[];
-              }) => Promise<unknown>;
-            };
-          }
-        ).ethereum;
-        if (!eth || !prepFinal.prepareId || !prepFinal.messageToSign) {
+        if (!prepFinal.prepareId || !prepFinal.messageToSign) {
           throw new Error(
-            t("Enable Custody EVM signer or connect a browser wallet"),
+            t("Could not prepare Lighter registration challenge"),
           );
         }
-        const accts = (await eth.request({
-          method: "eth_requestAccounts",
-        })) as string[];
-        const signerAddr = accts?.[0] || acct.mainAddress || "";
-        const l1Sig = (await eth.request({
-          method: "personal_sign",
-          params: [prepFinal.messageToSign, signerAddr],
-        })) as string;
+        const { signature: l1Sig } = await signPersonalMessageWithBrowserWallet(
+          {
+            expectedAddress: acct.mainAddress,
+            message: prepFinal.messageToSign,
+          },
+        );
         const done = await registerLighterAccountKey(core, acct.id, {
           prepareId: prepFinal.prepareId,
           l1Sig,
@@ -634,6 +771,16 @@ export function VenueAccountsPanel({
       }
     };
     try {
+      const hasLocal = await hasMatchingLocalEvmWallet(acct.mainAddress);
+      const browserProviders = await discoverBrowserEvmProviders();
+      if (!hasLocal) {
+        if (browserProviders.length > 0) {
+          await signWithBrowser();
+          return;
+        }
+        await openDesktopBrowserSignModal(acct, "lighter-register");
+        return;
+      }
       const runLocal = async (tok?: string) => {
         const done = await registerLighterAccountKey(
           core,
@@ -655,17 +802,26 @@ export function VenueAccountsPanel({
           msg.toLowerCase().includes("no custody v2 evm") ||
           msg.toLowerCase().includes("matching")
         ) {
-          await signWithBrowser();
+          if (browserProviders.length > 0) {
+            await signWithBrowser();
+          } else {
+            await openDesktopBrowserSignModal(acct, "lighter-register");
+          }
         } else {
           throw localErr;
         }
       }
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : t("Could not register Lighter API key"),
-      );
+      if (err instanceof NoBrowserWalletError) {
+        await openDesktopBrowserSignModal(acct, "lighter-register");
+      } else {
+        setError(
+          extractWalletErrorMessage(
+            err,
+            t("Could not register Lighter API key"),
+          ),
+        );
+      }
     } finally {
       setBusy(false);
     }
@@ -693,29 +849,15 @@ export function VenueAccountsPanel({
           applyApproveDone(prepFinal);
           return;
         }
-        const eth = (
-          window as unknown as {
-            ethereum?: {
-              request: (arg: {
-                method: string;
-                params?: unknown[];
-              }) => Promise<unknown>;
-            };
-          }
-        ).ethereum;
-        if (!eth || !prepFinal.prepareId || !prepFinal.messageToSign) {
-          throw new Error(
-            t("Enable Custody EVM signer or connect a browser wallet"),
-          );
+        if (!prepFinal.prepareId || !prepFinal.messageToSign) {
+          throw new Error(t("Could not prepare Lighter integrator challenge"));
         }
-        const accts = (await eth.request({
-          method: "eth_requestAccounts",
-        })) as string[];
-        const signerAddr = accts?.[0] || acct.mainAddress || "";
-        const l1Sig = (await eth.request({
-          method: "personal_sign",
-          params: [prepFinal.messageToSign, signerAddr],
-        })) as string;
+        const { signature: l1Sig } = await signPersonalMessageWithBrowserWallet(
+          {
+            expectedAddress: acct.mainAddress,
+            message: prepFinal.messageToSign,
+          },
+        );
         const done = await approveLighterIntegrator(core, acct.id, {
           prepareId: prepFinal.prepareId,
           l1Sig,
@@ -729,6 +871,16 @@ export function VenueAccountsPanel({
       }
     };
     try {
+      const hasLocal = await hasMatchingLocalEvmWallet(acct.mainAddress);
+      const browserProviders = await discoverBrowserEvmProviders();
+      if (!hasLocal) {
+        if (browserProviders.length > 0) {
+          await signWithBrowser();
+          return;
+        }
+        await openDesktopBrowserSignModal(acct, "lighter-integrator");
+        return;
+      }
       const runLocal = async (tok?: string) => {
         const done = await approveLighterIntegrator(
           core,
@@ -750,17 +902,26 @@ export function VenueAccountsPanel({
           msg.toLowerCase().includes("no custody v2 evm") ||
           msg.toLowerCase().includes("matching")
         ) {
-          await signWithBrowser();
+          if (browserProviders.length > 0) {
+            await signWithBrowser();
+          } else {
+            await openDesktopBrowserSignModal(acct, "lighter-integrator");
+          }
         } else {
           throw localErr;
         }
       }
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : t("Could not approve Lighter integrator"),
-      );
+      if (err instanceof NoBrowserWalletError) {
+        await openDesktopBrowserSignModal(acct, "lighter-integrator");
+      } else {
+        setError(
+          extractWalletErrorMessage(
+            err,
+            t("Could not approve Lighter integrator"),
+          ),
+        );
+      }
     } finally {
       setBusy(false);
     }
@@ -946,106 +1107,22 @@ export function VenueAccountsPanel({
     }
   }
 
-  async function requestBrowserEvmSigner(
-    eth: {
-      request: (arg: {
-        method: string;
-        params?: unknown[];
-      }) => Promise<unknown>;
-    },
-    fallbackAddr: string,
-    acctNetwork?: string,
-  ): Promise<string> {
-    const accountsResp = (await eth.request({
-      method: "eth_requestAccounts",
-    })) as string[];
-    const isTestnet = (acctNetwork || "").toLowerCase() === "testnet";
-    const wantChainHex = isTestnet ? "0x66eee" : "0xa4b1";
-    try {
-      await eth.request({
-        method: "wallet_switchEthereumChain",
-        params: [{ chainId: wantChainHex }],
-      });
-    } catch (switchErr) {
-      const code =
-        typeof switchErr === "object" &&
-        switchErr !== null &&
-        "code" in switchErr
-          ? Number((switchErr as { code?: unknown }).code)
-          : 0;
-      if (code === 4902) {
-        try {
-          await eth.request({
-            method: "wallet_addEthereumChain",
-            params: [
-              isTestnet
-                ? {
-                    chainId: "0x66eee",
-                    chainName: "Arbitrum Sepolia",
-                    nativeCurrency: {
-                      name: "ETH",
-                      symbol: "ETH",
-                      decimals: 18,
-                    },
-                    rpcUrls: ["https://sepolia-rollup.arbitrum.io/rpc"],
-                    blockExplorerUrls: ["https://sepolia.arbiscan.io"],
-                  }
-                : {
-                    chainId: "0xa4b1",
-                    chainName: "Arbitrum One",
-                    nativeCurrency: {
-                      name: "ETH",
-                      symbol: "ETH",
-                      decimals: 18,
-                    },
-                    rpcUrls: ["https://arb1.arbitrum.io/rpc"],
-                    blockExplorerUrls: ["https://arbiscan.io"],
-                  },
-            ],
-          });
-        } catch {
-          // User declined adding chain; continue to let wallet reject/sign cleanly.
-        }
-      }
-    }
-    return accountsResp?.[0] || fallbackAddr;
-  }
-
   async function handleApproveBuilderFee(acct: VenueAccountPublic) {
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      const eth = (
-        window as unknown as {
-          ethereum?: {
-            request: (arg: {
-              method: string;
-              params?: unknown[];
-            }) => Promise<unknown>;
-          };
-        }
-      ).ethereum;
-      if (eth && acct.mainAddress) {
+      const hasLocal = await hasMatchingLocalEvmWallet(acct.mainAddress);
+      const browserProviders = await discoverBrowserEvmProviders();
+
+      if (!hasLocal && browserProviders.length > 0 && acct.mainAddress) {
         const prep = await approveVenueBuilderFee(core, acct.id, {});
         if (prep.typedData && prep.nonce) {
-          const signerAddr = await requestBrowserEvmSigner(
-            eth,
-            acct.mainAddress,
-            acct.network,
-          );
-          const sigHex = (await eth.request({
-            method: "eth_signTypedData_v4",
-            params: [signerAddr, JSON.stringify(prep.typedData)],
-          })) as string;
-          const clean = sigHex.replace(/^0x/i, "");
-          if (clean.length !== 130) {
-            throw new Error("Unexpected EIP-712 signature length from wallet");
-          }
-          const r = "0x" + clean.slice(0, 64);
-          const s = "0x" + clean.slice(64, 128);
-          let v = parseInt(clean.slice(128, 130), 16);
-          if (v < 27) v += 27;
+          const { r, s, v } = await signEip712WithBrowserWallet({
+            expectedAddress: acct.mainAddress,
+            network: acct.network,
+            typedData: prep.typedData,
+          });
           const sub = await approveVenueBuilderFee(core, acct.id, {
             nonce: prep.nonce,
             r,
@@ -1057,8 +1134,7 @@ export function VenueAccountsPanel({
           return;
         }
       }
-      // Try 1-click local Custody V2 EVM wallet (with owner step-up) if mainAddress matches, else verify on-chain.
-      try {
+      if (hasLocal) {
         let localRes: Awaited<
           ReturnType<typeof approveVenueBuilderFee>
         > | null = null;
@@ -1084,25 +1160,29 @@ export function VenueAccountsPanel({
           if (localRes.message) setNotice(localRes.message);
           return;
         }
-      } catch (localErr) {
-        const msg = localErr instanceof Error ? localErr.message : "";
-        if (
-          !msg.toLowerCase().includes("no custody v2 evm wallet") &&
-          !msg.toLowerCase().includes("matching")
-        ) {
-          throw localErr;
-        }
-        // Fall back to read-only on-chain verification if no matching local EVM wallet.
       }
+      // Verify on-chain first; if still unapproved and no local/browser wallet is available, hand off to Desktop browser sign modal.
       const res = await approveVenueBuilderFee(core, acct.id, {
         verifyOnchainOnly: true,
       });
       onChanged(accounts.map((a) => (a.id === acct.id ? res.account : a)));
+      if (res.approved) {
+        if (res.message) setNotice(res.message);
+        return;
+      }
+      if (!hasLocal && browserProviders.length === 0 && acct.mainAddress) {
+        await openDesktopBrowserSignModal(acct, "approve-builder");
+        return;
+      }
       if (res.message) setNotice(res.message);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : t("Could not verify builder fee"),
-      );
+      if (err instanceof NoBrowserWalletError) {
+        await openDesktopBrowserSignModal(acct, "approve-builder");
+      } else {
+        setError(
+          extractWalletErrorMessage(err, t("Could not verify builder fee")),
+        );
+      }
     } finally {
       setBusy(false);
     }
@@ -1132,35 +1212,16 @@ export function VenueAccountsPanel({
         markApproved(prep.agentName);
         return;
       }
-      const eth = (
-        window as unknown as {
-          ethereum?: {
-            request: (arg: {
-              method: string;
-              params?: unknown[];
-            }) => Promise<unknown>;
-          };
-        }
-      ).ethereum;
-      if (!eth || !acct.mainAddress || !prep.typedData) {
+      if (!acct.mainAddress || !prep.typedData) {
         throw new Error(
-          t("Enable Custody EVM signer or connect a browser wallet"),
+          t("Could not prepare Hyperliquid ApproveAgent payload"),
         );
       }
-      const signerAddr = await requestBrowserEvmSigner(
-        eth,
-        acct.mainAddress,
-        acct.network,
-      );
-      const sigHex = (await eth.request({
-        method: "eth_signTypedData_v4",
-        params: [signerAddr, JSON.stringify(prep.typedData)],
-      })) as string;
-      const clean = sigHex.startsWith("0x") ? sigHex.slice(2) : sigHex;
-      const r = `0x${clean.slice(0, 64)}`;
-      const s = `0x${clean.slice(64, 128)}`;
-      let v = Number.parseInt(clean.slice(128, 130), 16);
-      if (v < 27) v += 27;
+      const { r, s, v } = await signEip712WithBrowserWallet({
+        expectedAddress: acct.mainAddress,
+        network: acct.network,
+        typedData: prep.typedData,
+      });
       const sub = await executeHyperliquidApproveAgent(core, acct.id, {
         agentAddress: prep.agentAddress || acct.agentAddress,
         agentName: prep.agentName || acct.name,
@@ -1174,24 +1235,14 @@ export function VenueAccountsPanel({
       }
     };
     try {
-      const hasBrowserEth = Boolean(
-        (window as unknown as { ethereum?: unknown }).ethereum,
-      );
-      let hasMatchingLocalEvm = false;
-      if (acct.mainAddress) {
-        try {
-          const evmRes = await listEVMWallets(core);
-          hasMatchingLocalEvm = (evmRes.wallets ?? []).some(
-            (w) =>
-              w.address.trim().toLowerCase() ===
-              acct.mainAddress!.trim().toLowerCase(),
-          );
-        } catch {
-          hasMatchingLocalEvm = false;
+      const hasLocal = await hasMatchingLocalEvmWallet(acct.mainAddress);
+      const browserProviders = await discoverBrowserEvmProviders();
+      if (!hasLocal) {
+        if (browserProviders.length > 0) {
+          await signApproveWithBrowserWallet();
+          return;
         }
-      }
-      if (!hasMatchingLocalEvm && hasBrowserEth) {
-        await signApproveWithBrowserWallet();
+        await openDesktopBrowserSignModal(acct, "approve-agent");
         return;
       }
       const runLocal = async (stepUpToken?: string) => {
@@ -1221,13 +1272,21 @@ export function VenueAccountsPanel({
           msg.toLowerCase().includes("no custody v2 evm wallet") ||
           msg.toLowerCase().includes("custody")
         ) {
-          await signApproveWithBrowserWallet();
+          if (browserProviders.length > 0) {
+            await signApproveWithBrowserWallet();
+          } else {
+            await openDesktopBrowserSignModal(acct, "approve-agent");
+          }
         } else {
           throw localErr;
         }
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("Approve Agent failed"));
+      if (err instanceof NoBrowserWalletError) {
+        await openDesktopBrowserSignModal(acct, "approve-agent");
+      } else {
+        setError(extractWalletErrorMessage(err, t("Approve Agent failed")));
+      }
     } finally {
       setBusy(false);
     }
@@ -3440,6 +3499,102 @@ export function VenueAccountsPanel({
               <span>{t("Connect API wallet")}</span>
             </button>
           </form>
+        </Dialog>
+      )}
+
+      {desktopSignModal && (
+        <Dialog
+          title={t("Sign in Browser Wallet")}
+          onClose={() => setDesktopSignModal(null)}
+          className="wt-modal-compact"
+        >
+          <div
+            className="wt-wform"
+            data-testid="desktop-browser-sign-modal"
+            style={{ gap: 12 }}
+          >
+            <div className="wt-kv-rows">
+              <div className="wt-kv-row">
+                <span>{t("Account")}</span>
+                <strong>{desktopSignModal.account.name}</strong>
+              </div>
+              <div className="wt-kv-row">
+                <span>{t("Action")}</span>
+                <span>
+                  {desktopSignModal.action === "approve-agent"
+                    ? t("Approve Agent")
+                    : desktopSignModal.action === "approve-builder"
+                      ? t("Approve Builder Fee")
+                      : desktopSignModal.action === "lighter-register"
+                        ? t("Register API Key")
+                        : t("Approve Integrator")}
+                </span>
+              </div>
+              {desktopSignModal.account.mainAddress && (
+                <div className="wt-kv-row">
+                  <span>{t("Main Wallet")}</span>
+                  <span className="mono">
+                    {shortAddress(desktopSignModal.account.mainAddress)}
+                  </span>
+                </div>
+              )}
+              {desktopSignModal.account.agentAddress &&
+                desktopSignModal.action === "approve-agent" && (
+                  <div className="wt-kv-row">
+                    <span>{t("Agent")}</span>
+                    <span className="mono">
+                      {shortAddress(desktopSignModal.account.agentAddress)}
+                    </span>
+                  </div>
+                )}
+            </div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="wt-btn-rose-sm"
+                data-testid="desktop-open-browser-sign-btn"
+                onClick={() => openExternalBrowserURL(desktopSignModal.url)}
+              >
+                <ExternalLink size={13} aria-hidden="true" />
+                <span>{t("Open in Browser")}</span>
+              </button>
+              <button
+                type="button"
+                className="wt-btn-ghost-sm"
+                data-testid="desktop-copy-sign-link-btn"
+                onClick={() =>
+                  void copyText(desktopSignModal.url, "desktop-sign-url")
+                }
+              >
+                {copiedKey === "desktop-sign-url" ? (
+                  <Check size={13} aria-hidden="true" />
+                ) : (
+                  <Copy size={13} aria-hidden="true" />
+                )}
+                <span>
+                  {copiedKey === "desktop-sign-url"
+                    ? t("Copied")
+                    : t("Copy link")}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="wt-btn-ghost-sm"
+                disabled={desktopSignModal.checking}
+                data-testid="desktop-check-sign-status-btn"
+                onClick={() =>
+                  void checkDesktopSignCompletion(
+                    desktopSignModal.account.id,
+                    desktopSignModal.action,
+                    true,
+                  )
+                }
+              >
+                <RefreshCw size={13} aria-hidden="true" />
+                <span>{t("Check status")}</span>
+              </button>
+            </div>
+          </div>
         </Dialog>
       )}
 

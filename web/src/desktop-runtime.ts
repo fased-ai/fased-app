@@ -58,6 +58,59 @@ export function shouldAllowNativeContextMenu(
   return isEditableTarget(target) || selectionText.trim().length > 0;
 }
 
+export function isDesktopAppRuntime(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof (window as WailsRuntimeWindow).runtime?.BrowserOpenURL === "function"
+  );
+}
+
+export function openExternalBrowserURL(url: string): boolean {
+  if (typeof window === "undefined") return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return false;
+  }
+  const openExternal = (window as WailsRuntimeWindow).runtime?.BrowserOpenURL;
+  if (typeof openExternal === "function") {
+    openExternal(parsed.toString());
+    return true;
+  }
+  if (typeof window.open === "function") {
+    window.open(parsed.toString(), "_blank", "noopener,noreferrer");
+    return true;
+  }
+  return false;
+}
+
+export async function resolveDesktopBrowserOrigin(): Promise<string> {
+  if (typeof window === "undefined") return "http://127.0.0.1:7331";
+  if (isDesktopAppRuntime() && typeof fetch === "function") {
+    try {
+      const res = await fetch("/api/v1/installation/browser-url", {
+        cache: "no-store",
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { url?: string };
+        const raw = (data?.url || "").trim().replace(/\/+$/, "");
+        if (/^https?:\/\/[^/\s]+/i.test(raw)) {
+          return raw;
+        }
+      }
+    } catch {
+      // Fall through to resolveMcpDisplayOrigin fallback.
+    }
+  }
+  return resolveMcpDisplayOrigin(window.location.href);
+}
+
 export function resolveMcpDisplayOrigin(locationHref: string): string {
   try {
     const parsed = new URL(locationHref);

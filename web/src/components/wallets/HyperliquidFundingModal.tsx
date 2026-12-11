@@ -1,5 +1,9 @@
 import { useState, type FormEvent } from "react";
 import { Dialog } from "../shared";
+import {
+  openExternalBrowserURL,
+  resolveDesktopBrowserOrigin,
+} from "../../desktop-runtime";
 import { useUI } from "../../ui-preferences";
 import {
   executeHyperliquidArbitrumDeposit,
@@ -8,52 +12,14 @@ import {
   type CoreRequestOnly,
   type VenueAccountPublic,
 } from "../../wallets";
+import {
+  extractWalletErrorMessage,
+  NoBrowserWalletError,
+  sendArbitrumTxWithBrowserWallet,
+  signEip712WithBrowserWallet,
+} from "./browser-evm-signer";
 
 export type HyperliquidFundingTab = "transfer" | "deposit" | "withdraw";
-
-interface BrowserEthereumProvider {
-  request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
-}
-
-export async function requestBrowserEvmAccount(
-  network: string | undefined,
-): Promise<{ eth: BrowserEthereumProvider; signerAddr: string }> {
-  const eth = (window as unknown as { ethereum?: BrowserEthereumProvider })
-    .ethereum;
-  if (!eth || typeof eth.request !== "function") {
-    throw new Error("No browser EVM wallet detected");
-  }
-  const accounts = (await eth.request({
-    method: "eth_requestAccounts",
-  })) as string[];
-  const signerAddr = accounts?.[0];
-  if (!signerAddr) {
-    throw new Error("No account connected in browser wallet");
-  }
-  const targetChainHex =
-    (network || "").toLowerCase() === "testnet" ? "0x66eee" : "0xa4b1";
-  try {
-    await eth.request({
-      method: "wallet_switchEthereumChain",
-      params: [{ chainId: targetChainHex }],
-    });
-  } catch {
-    // Allow user-controlled wallet prompt if chain is not added yet.
-  }
-  return { eth, signerAddr };
-}
-
-function splitEip712Sig(sigHex: string): { r: string; s: string; v: number } {
-  const clean = sigHex.startsWith("0x") ? sigHex.slice(2) : sigHex;
-  if (clean.length < 130) {
-    throw new Error("Malformed EIP-712 signature from browser wallet");
-  }
-  const r = "0x" + clean.slice(0, 64);
-  const s = "0x" + clean.slice(64, 128);
-  let v = parseInt(clean.slice(128, 130), 16);
-  if (v < 27) v += 27;
-  return { r, s, v };
-}
 
 export function HyperliquidFundingModal({
   core,
@@ -85,6 +51,7 @@ export function HyperliquidFundingModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [statusMsg, setStatusMsg] = useState("");
+  const [browserHandoffUrl, setBrowserHandoffUrl] = useState("");
 
   const isTestnet = (account.network || "").toLowerCase() === "testnet";
   const chainLabel = isTestnet ? "Arbitrum Sepolia" : "Arbitrum One";
@@ -138,14 +105,11 @@ export function HyperliquidFundingModal({
         if (!prep.typedData || !prep.nonce) {
           throw new Error(t("Could not prepare EIP-712 transfer payload"));
         }
-        const { eth, signerAddr } = await requestBrowserEvmAccount(
-          account.network,
-        );
-        const sigHex = (await eth.request({
-          method: "eth_signTypedData_v4",
-          params: [signerAddr, JSON.stringify(prep.typedData)],
-        })) as string;
-        const { r, s, v } = splitEip712Sig(sigHex);
+        const { r, s, v } = await signEip712WithBrowserWallet({
+          expectedAddress: account.mainAddress,
+          network: account.network,
+          typedData: prep.typedData,
+        });
         await executeHyperliquidUsdClassTransfer(core, account.id, {
           amount: amt,
           toPerp,
@@ -199,20 +163,13 @@ export function HyperliquidFundingModal({
         if (!prep.calldata || !prep.usdcContract) {
           throw new Error(t("Could not prepare Arbitrum deposit transaction"));
         }
-        const { eth, signerAddr } = await requestBrowserEvmAccount(
-          account.network,
-        );
-        const txHash = (await eth.request({
-          method: "eth_sendTransaction",
-          params: [
-            {
-              from: signerAddr,
-              to: prep.usdcContract,
-              data: prep.calldata,
-              value: "0x0",
-            },
-          ],
-        })) as string;
+        const { txHash } = await sendArbitrumTxWithBrowserWallet({
+          expectedAddress: account.mainAddress,
+          network: account.network,
+          to: prep.usdcContract,
+          data: prep.calldata,
+          value: "0x0",
+        });
         const msg = `${t("Deposit submitted on")} ${chainLabel}${txHash ? ` (${txHash.slice(0, 10)}…)` : ""}`;
         setStatusMsg(msg);
         onCompleted?.(msg);
@@ -266,14 +223,11 @@ export function HyperliquidFundingModal({
       if (!prep.typedData || !prep.timeMs) {
         throw new Error(t("Could not prepare EIP-712 withdraw payload"));
       }
-      const { eth, signerAddr } = await requestBrowserEvmAccount(
-        account.network,
-      );
-      const sigHex = (await eth.request({
-        method: "eth_signTypedData_v4",
-        params: [signerAddr, JSON.stringify(prep.typedData)],
-      })) as string;
-      const { r, s, v } = splitEip712Sig(sigHex);
+      const { r, s, v } = await signEip712WithBrowserWallet({
+        expectedAddress: account.mainAddress,
+        network: account.network,
+        typedData: prep.typedData,
+      });
       await executeHyperliquidWithdraw(core, account.id, {
         amount: amt,
         destination: targetDest,
@@ -287,9 +241,17 @@ export function HyperliquidFundingModal({
       setStatusMsg(msg);
       onCompleted?.(msg);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : t("Hyperliquid action failed"),
-      );
+      if (err instanceof NoBrowserWalletError) {
+        const origin = await resolveDesktopBrowserOrigin();
+        const url = `${origin}/#wallets/api?hlAction=funding&accountId=${encodeURIComponent(account.id)}&tab=${encodeURIComponent(tab)}`;
+        setBrowserHandoffUrl(url);
+        setError(t("Open in Browser to sign with MetaMask / Rabby"));
+      } else {
+        setBrowserHandoffUrl("");
+        setError(
+          extractWalletErrorMessage(err, t("Hyperliquid action failed")),
+        );
+      }
     } finally {
       setBusy(false);
     }
@@ -462,6 +424,18 @@ export function HyperliquidFundingModal({
           >
             {error}
           </p>
+        )}
+        {browserHandoffUrl && (
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="wt-btn-rose-sm"
+              data-testid="hl-funding-open-browser-btn"
+              onClick={() => openExternalBrowserURL(browserHandoffUrl)}
+            >
+              {t("Open in Browser")}
+            </button>
+          </div>
         )}
         {statusMsg && (
           <p
