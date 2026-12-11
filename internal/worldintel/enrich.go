@@ -388,6 +388,7 @@ func ScoreEvent(ctx context.Context, scorer Scorer, evt IntelEvent) IntelEvent {
 	if evt.ScoreProvider == "" {
 		evt.ScoreProvider = "deterministic-fallback"
 	}
+	evt.Topics = ClassifyEventTopics(evt.Title, evt.Summary, evt.Category, evt.Catalyst, evt.Tickers)
 	return evt
 }
 

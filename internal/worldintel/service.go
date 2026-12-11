@@ -537,7 +537,11 @@ func (s *Service) ListEvents(ctx context.Context, filter EventFilter) ([]IntelEv
 	if err := s.ensureFixtureSeed(ctx); err != nil {
 		return nil, err
 	}
-	return s.store.listEvents(ctx, filter)
+	events, err := s.store.listEvents(ctx, filter)
+	if err != nil {
+		return nil, err
+	}
+	return enrichEventsTopicsAndFilterNoise(events), nil
 }
 
 // ListStories queries the 96h hot in-memory canonical story ring (<1ms zero-disk read).
@@ -657,6 +661,87 @@ func (s *Service) ToggleSourcePack(ctx context.Context, packID string, enabled b
 		updated = append(updated, saved)
 	}
 	return updated, nil
+}
+
+// ActivatePacksResult summarizes a batch template pack activation request.
+type ActivatePacksResult struct {
+	ActivatedPacks []string           `json:"activatedPacks"`
+	EnabledSources int                `json:"enabledSources"`
+	AlreadyActive  int                `json:"alreadyActive"`
+	Packs          []SourcePackStatus `json:"packs"`
+	SyncResult     *SyncResult        `json:"syncResult,omitempty"`
+}
+
+// ActivateSourcePacks idempotently enables all built-in curated sources belonging to packIDs
+// (ignoring unknown IDs only if none match, returning os.ErrNotExist when 0 valid packs provided).
+func (s *Service) ActivateSourcePacks(ctx context.Context, packIDs []string) ([]SourceConfig, []string, int, error) {
+	if len(packIDs) == 0 {
+		return nil, nil, 0, errors.New("at least one packId is required")
+	}
+	if len(packIDs) > 16 {
+		return nil, nil, 0, errors.New("maximum 16 packIds per activation")
+	}
+	packMap := make(map[string]SourcePack, 16)
+	for _, pk := range CuratedSourcePacks() {
+		packMap[pk.ID] = pk
+	}
+	seenPack := make(map[string]bool, len(packIDs))
+	seenSrc := make(map[string]bool, 64)
+	activated := make([]string, 0, len(packIDs))
+	updated := make([]SourceConfig, 0, 32)
+	alreadyActive := 0
+
+	for _, rawID := range packIDs {
+		id := strings.TrimSpace(rawID)
+		if id == "" || seenPack[id] {
+			continue
+		}
+		pk, ok := packMap[id]
+		if !ok {
+			return nil, nil, 0, fmt.Errorf("unknown source pack %q", id)
+		}
+		seenPack[id] = true
+		activated = append(activated, id)
+		for _, srcID := range pk.SourceIDs {
+			if seenSrc[srcID] {
+				continue
+			}
+			seenSrc[srcID] = true
+			src, err := s.store.getSource(ctx, srcID)
+			if err != nil {
+				continue
+			}
+			if src.Enabled {
+				alreadyActive++
+				continue
+			}
+			en := true
+			saved, err := s.store.saveSource(ctx, SourceInput{
+				ID:              src.ID,
+				Name:            src.Name,
+				Kind:            src.Kind,
+				Endpoint:        src.Endpoint,
+				Category:        src.Category,
+				Region:          src.Region,
+				Enabled:         &en,
+				AllowLocalhost:  src.AllowLocalhost,
+				Lane:            src.Lane,
+				PackID:          src.PackID,
+				Tier:            src.Tier,
+				SourceType:      src.SourceType,
+				PropagandaRisk:  src.PropagandaRisk,
+				PollIntervalSec: src.PollIntervalSec,
+			})
+			if err != nil {
+				return nil, nil, 0, err
+			}
+			updated = append(updated, saved)
+		}
+	}
+	if len(activated) == 0 {
+		return nil, nil, 0, errors.New("at least one valid packId is required")
+	}
+	return updated, activated, alreadyActive, nil
 }
 
 // GetStage2Config returns the active Stage-1/Stage-2 LLM triage configuration.
@@ -861,6 +946,7 @@ func (s *Service) GetMapSummary(ctx context.Context, category string, minUrgency
 	if err != nil {
 		return MapSummary{}, err
 	}
+	events = enrichEventsTopicsAndFilterNoise(events)
 	regionCounts := map[string]int{}
 	for _, ev := range events {
 		regionCounts[ev.Region]++
@@ -878,14 +964,42 @@ func (s *Service) ListPredictions(ctx context.Context, filter PredictionFilter) 
 	if err := s.ensureFixtureSeed(ctx); err != nil {
 		return PredictionList{}, err
 	}
-	markets, err := s.store.listPredictions(ctx, filter)
+	fetchLimit := filter.Limit
+	if fetchLimit <= 0 {
+		fetchLimit = 100
+	}
+	// Over-fetch slightly when sports filtering is active so caller receives full requested limit.
+	queryFilter := filter
+	if !filter.IncludeSports && fetchLimit < 250 {
+		queryFilter.Limit = min(250, fetchLimit*3)
+	}
+	rawMarkets, err := s.store.listPredictions(ctx, queryFilter)
 	if err != nil {
 		return PredictionList{}, err
+	}
+	markets := make([]PredictionMarket, 0, len(rawMarkets))
+	for _, m := range rawMarkets {
+		if !filter.IncludeSports && IsNoisySportsOrMicroMarket(m.Question, m.Slug, m.Category) {
+			continue
+		}
+		m.Category = ClassifyPredictionCategory(m.Question, m.Slug, m.Category, m.Tickers)
+		markets = append(markets, m)
+		if len(markets) >= fetchLimit {
+			break
+		}
 	}
 	allForArb := markets
 	if strings.TrimSpace(filter.Venue) != "" {
 		if all, aErr := s.store.listPredictions(ctx, PredictionFilter{Category: filter.Category, Query: filter.Query, Limit: 250}); aErr == nil {
-			allForArb = all
+			filteredArb := make([]PredictionMarket, 0, len(all))
+			for _, m := range all {
+				if !filter.IncludeSports && IsNoisySportsOrMicroMarket(m.Question, m.Slug, m.Category) {
+					continue
+				}
+				m.Category = ClassifyPredictionCategory(m.Question, m.Slug, m.Category, m.Tickers)
+				filteredArb = append(filteredArb, m)
+			}
+			allForArb = filteredArb
 		}
 	}
 	return PredictionList{

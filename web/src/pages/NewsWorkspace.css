@@ -3621,6 +3621,329 @@
   font-size: 11.5px;
 }
 
+/* PR 6F.1 — Market & Sentiment Treemap, Asset×Catalyst Matrix, Narrative Velocity Scatter, 4D Regime Gauge */
+
+.nws-vis-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.nws-cmd-hero-map > .nws-vis-card {
+  height: 100%;
+  min-height: 410px;
+}
+
+.nws-treemap-stage {
+  position: relative;
+  width: 100%;
+  min-height: 356px;
+  flex: 1 1 auto;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--wt-bg);
+}
+
+:root.wt button.nws-treemap-tile {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 2px solid var(--wt-bg);
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+  color: var(--wt-text);
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  transition: filter 0.12s ease;
+}
+
+:root.wt button.nws-treemap-tile:hover {
+  filter: brightness(1.12);
+}
+
+:root.wt button.nws-treemap-tile.is-bull {
+  background: color-mix(in srgb, var(--wt-ok) 18%, var(--wt-surface));
+}
+
+:root.wt button.nws-treemap-tile.is-bull-strong {
+  background: color-mix(in srgb, var(--wt-ok) 30%, var(--wt-surface));
+}
+
+:root.wt button.nws-treemap-tile.is-bear {
+  background: color-mix(in srgb, var(--wt-danger) 18%, var(--wt-surface));
+}
+
+:root.wt button.nws-treemap-tile.is-bear-strong {
+  background: color-mix(in srgb, var(--wt-danger) 30%, var(--wt-surface));
+}
+
+:root.wt button.nws-treemap-tile.is-neutral {
+  background: var(--wt-raised);
+}
+
+:root.wt button.nws-treemap-tile.is-compact {
+  padding: 3px 5px;
+}
+
+.nws-treemap-sym {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--wt-text);
+  line-height: 1.15;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root.wt button.nws-treemap-tile.is-compact .nws-treemap-sym {
+  font-size: 10.5px;
+}
+
+.nws-treemap-val {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--wt-text);
+  line-height: 1.15;
+}
+
+:root.wt button.nws-treemap-tile.is-bull .nws-treemap-val,
+:root.wt button.nws-treemap-tile.is-bull-strong .nws-treemap-val {
+  color: var(--wt-ok);
+}
+
+:root.wt button.nws-treemap-tile.is-bear .nws-treemap-val,
+:root.wt button.nws-treemap-tile.is-bear-strong .nws-treemap-val {
+  color: var(--wt-danger);
+}
+
+.nws-treemap-sub {
+  font-size: 10px;
+  color: var(--wt-text-2);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nws-matrix-scroll {
+  overflow-x: auto;
+  max-height: 270px;
+  overflow-y: auto;
+}
+
+.nws-matrix-scroll::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.nws-matrix-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+
+.nws-matrix-table th {
+  text-align: left;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--wt-text-2);
+  padding: 4px 5px 6px;
+  border-bottom: 1px solid var(--wt-border);
+  white-space: nowrap;
+}
+
+.nws-matrix-table td {
+  padding: 5px;
+  border-bottom: 1px solid var(--wt-border);
+  color: var(--wt-text);
+  white-space: nowrap;
+}
+
+.nws-matrix-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.nws-matrix-sig {
+  font-weight: 700;
+  font-size: 10.5px;
+}
+
+.nws-matrix-sig.is-bull {
+  color: var(--wt-ok);
+}
+
+.nws-matrix-sig.is-bear {
+  color: var(--wt-danger);
+}
+
+.nws-matrix-sig.is-warn {
+  color: var(--wt-warn);
+}
+
+.nws-matrix-sig.is-accent {
+  color: var(--shell-accent-text);
+}
+
+.nws-scatter-svg {
+  width: 100%;
+  height: auto;
+  min-height: 184px;
+  display: block;
+}
+
+.nws-scatter-axis {
+  stroke: var(--wt-border);
+  stroke-width: 1;
+}
+
+.nws-scatter-axis.is-dashed {
+  stroke-dasharray: 3 3;
+}
+
+.nws-scatter-q {
+  font-size: 9px;
+  font-weight: 600;
+  fill: var(--wt-text-2);
+  opacity: 0.85;
+}
+
+.nws-scatter-tick {
+  font-size: 8.5px;
+  fill: var(--wt-text-2);
+}
+
+.nws-scatter-pt {
+  cursor: pointer;
+}
+
+.nws-scatter-dot {
+  fill: var(--wt-raised-2);
+  stroke: var(--wt-text-2);
+  stroke-width: 1.2;
+  transition: opacity 0.12s ease;
+}
+
+.nws-scatter-pt.is-bull .nws-scatter-dot {
+  fill: color-mix(in srgb, var(--wt-ok) 32%, var(--wt-surface));
+  stroke: var(--wt-ok);
+}
+
+.nws-scatter-pt.is-bear .nws-scatter-dot {
+  fill: color-mix(in srgb, var(--wt-danger) 32%, var(--wt-surface));
+  stroke: var(--wt-danger);
+}
+
+.nws-scatter-pt:hover .nws-scatter-dot {
+  opacity: 0.85;
+  stroke-width: 2;
+}
+
+.nws-scatter-lbl {
+  font-size: 8.5px;
+  font-weight: 700;
+  fill: var(--wt-text);
+  pointer-events: none;
+}
+
+.nws-regime-gauge {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+}
+
+.nws-regime-svg {
+  width: 132px;
+  height: 66px;
+  flex-shrink: 0;
+}
+
+.nws-regime-track {
+  fill: none;
+  stroke: var(--wt-raised-2);
+  stroke-width: 8;
+  stroke-linecap: round;
+}
+
+.nws-regime-arc {
+  fill: none;
+  stroke-width: 7;
+  stroke-linecap: round;
+  opacity: 0.8;
+}
+
+.nws-regime-arc.is-bear {
+  stroke: var(--wt-danger);
+}
+
+.nws-regime-arc.is-neutral {
+  stroke: var(--wt-text-2);
+  opacity: 0.45;
+}
+
+.nws-regime-arc.is-bull {
+  stroke: var(--wt-ok);
+}
+
+.nws-regime-needle {
+  stroke: var(--wt-text);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.nws-regime-needle.is-bull {
+  stroke: var(--wt-ok);
+}
+
+.nws-regime-needle.is-bear {
+  stroke: var(--wt-danger);
+}
+
+.nws-regime-hub {
+  fill: var(--wt-text);
+}
+
+.nws-regime-readout {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+
+.nws-regime-readout strong {
+  font-size: 20px;
+  line-height: 1.1;
+  color: var(--wt-text);
+}
+
+.nws-regime-readout span {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--wt-text-2);
+}
+
+.nws-regime-readout .is-bull {
+  color: var(--wt-ok);
+}
+
+.nws-regime-readout .is-bear {
+  color: var(--wt-danger);
+}
+
 @media (max-width: 1220px) {
   .nws-cmd-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));

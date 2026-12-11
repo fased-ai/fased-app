@@ -1,0 +1,312 @@
+import { useMemo } from "react";
+import { Grid2x2 } from "../../icons";
+import type { Instrument, PerpsMatrixSnapshot } from "../../market-data";
+import {
+  baseTickerFromSymbol,
+  formatSignedPct,
+  type IntelEvent,
+  type TapeTickerPulse,
+} from "../../news";
+
+export interface MatrixRow {
+  symbol: string;
+  label: string;
+  venue: string;
+  price?: number;
+  change24hPct: number;
+  toneScore: number;
+  storyCount: number;
+  fundingAprPct?: number;
+  signal: "early_bull" | "early_bear" | "priced_in" | "aligned" | "quiet";
+}
+
+export function classifyDivergenceSignal(
+  change24hPct: number,
+  toneScore: number,
+  storyCount: number,
+): MatrixRow["signal"] {
+  if (storyCount === 0) return "quiet";
+  if (toneScore >= 0.2 && change24hPct < 1.2) return "early_bull";
+  if (toneScore <= -0.2 && change24hPct > -1.2) return "early_bear";
+  if (
+    (toneScore >= 0.2 && change24hPct >= 5) ||
+    (toneScore <= -0.2 && change24hPct <= -5)
+  ) {
+    return "priced_in";
+  }
+  if (
+    (toneScore >= 0.15 && change24hPct >= 1.2) ||
+    (toneScore <= -0.15 && change24hPct <= -1.2)
+  ) {
+    return "aligned";
+  }
+  return "quiet";
+}
+
+export interface AssetCatalystMatrixProps {
+  t: (key: string) => string;
+  instruments: Instrument[];
+  perpsMatrix: PerpsMatrixSnapshot | null;
+  marketTape?: TapeTickerPulse[];
+  events: IntelEvent[];
+  filterSymbols?: Set<string>;
+  onOpenTickerChart: (
+    symbol: string,
+    sentiment?: string,
+    venue?: string,
+  ) => void;
+  onQuickTrade: (opts: {
+    symbol: string;
+    venue?: string;
+    sentiment?: string;
+    label?: string;
+    markPrice?: number;
+    change24hPct?: number;
+  }) => void;
+}
+
+function formatPriceSmart(px?: number): string {
+  if (typeof px !== "number" || !Number.isFinite(px) || px <= 0) return "—";
+  if (px >= 1000) {
+    return `$${px.toLocaleString("en-US", { maximumFractionDigits: 1 })}`;
+  }
+  if (px >= 1) {
+    return `$${px.toLocaleString("en-US", { maximumFractionDigits: 3 })}`;
+  }
+  return `$${px.toPrecision(4)}`;
+}
+
+const DEFAULT_CORE_ASSETS = [
+  "BTC",
+  "ETH",
+  "SOL",
+  "HYPE",
+  "NVDA",
+  "SPY",
+  "GOLD",
+  "USOIL",
+];
+
+export function AssetCatalystMatrix({
+  t,
+  instruments,
+  perpsMatrix,
+  marketTape,
+  events,
+  filterSymbols,
+  onOpenTickerChart,
+  onQuickTrade,
+}: AssetCatalystMatrixProps) {
+  const rows = useMemo<MatrixRow[]>(() => {
+    const instByBase = new Map<string, Instrument>();
+    for (const inst of instruments) {
+      const base = baseTickerFromSymbol(inst.base || inst.symbol);
+      if (!base) continue;
+      const cur = instByBase.get(base);
+      if (!cur || (inst.volume24hUsd ?? 0) > (cur.volume24hUsd ?? 0)) {
+        instByBase.set(base, inst);
+      }
+    }
+
+    const fundingByBase = new Map<string, number>();
+    for (const r of perpsMatrix?.rows ?? []) {
+      const base = baseTickerFromSymbol(r.symbol);
+      if (base && !fundingByBase.has(base)) {
+        fundingByBase.set(base, r.fundingAprPct);
+      }
+    }
+
+    const storyByBase = new Map<
+      string,
+      { count: number; bull: number; bear: number }
+    >();
+    for (const ev of events) {
+      for (const raw of ev.tickers ?? []) {
+        const base = baseTickerFromSymbol(raw);
+        if (!base) continue;
+        const cur = storyByBase.get(base) ?? { count: 0, bull: 0, bear: 0 };
+        cur.count += 1;
+        if (ev.sentiment === "bullish") cur.bull += 1;
+        else if (ev.sentiment === "bearish") cur.bear += 1;
+        storyByBase.set(base, cur);
+      }
+    }
+
+    const tapeByBase = new Map<string, TapeTickerPulse>();
+    for (const tp of marketTape ?? []) {
+      const base = baseTickerFromSymbol(tp.symbol);
+      if (base && !tapeByBase.has(base)) tapeByBase.set(base, tp);
+    }
+
+    const candidateSet = new Set<string>();
+    if (filterSymbols && filterSymbols.size > 0) {
+      for (const s of filterSymbols) candidateSet.add(s);
+    } else {
+      for (const tp of marketTape ?? []) {
+        const b = baseTickerFromSymbol(tp.symbol);
+        if (b) candidateSet.add(b);
+      }
+      for (const b of storyByBase.keys()) candidateSet.add(b);
+      for (const b of DEFAULT_CORE_ASSETS) candidateSet.add(b);
+    }
+
+    const out: MatrixRow[] = [];
+    for (const base of candidateSet) {
+      const inst = instByBase.get(base);
+      const tp = tapeByBase.get(base);
+      const st = storyByBase.get(base);
+      if (!inst && !tp && !st) continue;
+      const storyCount = Math.max(st?.count ?? 0, tp?.storyCount ?? 0);
+      const toneScore =
+        tp && tp.storyCount > 0
+          ? tp.toneScore
+          : st && st.count > 0
+            ? (st.bull - st.bear) / st.count
+            : 0;
+      const chg =
+        typeof inst?.change24hPct === "number" &&
+        Number.isFinite(inst.change24hPct)
+          ? inst.change24hPct
+          : (tp?.change24hPct ?? 0);
+      out.push({
+        symbol: inst?.symbol || base,
+        label: base,
+        venue: inst?.venue || "hyperliquid",
+        price: inst?.markPrice ?? tp?.lastPrice,
+        change24hPct: chg,
+        toneScore,
+        storyCount,
+        fundingAprPct: fundingByBase.get(base),
+        signal: classifyDivergenceSignal(chg, toneScore, storyCount),
+      });
+    }
+
+    return out
+      .sort((a, b) => {
+        if (b.storyCount !== a.storyCount) return b.storyCount - a.storyCount;
+        return Math.abs(b.change24hPct) - Math.abs(a.change24hPct);
+      })
+      .slice(0, 10);
+  }, [instruments, perpsMatrix, marketTape, events, filterSymbols]);
+
+  function signalLabel(sig: MatrixRow["signal"]): {
+    text: string;
+    cls: string;
+  } {
+    switch (sig) {
+      case "early_bull":
+        return { text: t("Early Bull"), cls: "is-bull" };
+      case "early_bear":
+        return { text: t("Early Bear"), cls: "is-bear" };
+      case "priced_in":
+        return { text: t("Priced In"), cls: "is-warn" };
+      case "aligned":
+        return { text: t("Aligned"), cls: "is-accent" };
+      default:
+        return { text: "—", cls: "" };
+    }
+  }
+
+  return (
+    <article
+      className="f-panel nws-cmd-card nws-vis-card"
+      data-testid="terminal-panel-matrix"
+    >
+      <div className="nws-cmd-card-head">
+        <strong className="nws-cmd-card-title">
+          <Grid2x2 size={13} aria-hidden="true" />
+          <span>{t("Asset × Catalyst Matrix")}</span>
+        </strong>
+      </div>
+
+      {rows.length === 0 ? (
+        <p className="nws-empty-inline">{t("No market data yet")}</p>
+      ) : (
+        <div className="nws-matrix-scroll">
+          <table className="nws-matrix-table">
+            <thead>
+              <tr>
+                <th>{t("Symbol")}</th>
+                <th>{t("Price")}</th>
+                <th>{t("24h %")}</th>
+                <th>{t("Tone")}</th>
+                <th>{t("Velocity")}</th>
+                <th>{t("Funding")}</th>
+                <th>{t("Signal")}</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => {
+                const sig = signalLabel(row.signal);
+                const sent =
+                  row.toneScore > 0.1
+                    ? "bullish"
+                    : row.toneScore < -0.1
+                      ? "bearish"
+                      : "neutral";
+                return (
+                  <tr key={`${row.venue}-${row.label}`}>
+                    <td>
+                      <button
+                        type="button"
+                        className="nws-cmd-wl-sym"
+                        onClick={() =>
+                          onOpenTickerChart(row.symbol, sent, row.venue)
+                        }
+                      >
+                        <strong>{row.label}</strong>
+                      </button>
+                    </td>
+                    <td className="f-mono">{formatPriceSmart(row.price)}</td>
+                    <td
+                      className={`f-mono ${row.change24hPct > 0 ? "is-bull" : row.change24hPct < 0 ? "is-bear" : ""}`}
+                    >
+                      {formatSignedPct(row.change24hPct)}
+                    </td>
+                    <td
+                      className={`f-mono ${row.toneScore > 0.1 ? "is-bull" : row.toneScore < -0.1 ? "is-bear" : ""}`}
+                    >
+                      {row.storyCount > 0
+                        ? `${row.toneScore >= 0 ? "+" : ""}${row.toneScore.toFixed(2)}`
+                        : "—"}
+                    </td>
+                    <td className="f-mono">
+                      {row.storyCount > 0 ? `${row.storyCount}` : "—"}
+                    </td>
+                    <td className="f-mono">
+                      {typeof row.fundingAprPct === "number"
+                        ? `${row.fundingAprPct >= 0 ? "+" : ""}${row.fundingAprPct.toFixed(0)}%`
+                        : "—"}
+                    </td>
+                    <td className={`f-mono nws-matrix-sig ${sig.cls}`}>
+                      {sig.text}
+                    </td>
+                    <td>
+                      <button
+                        type="button"
+                        className="wt-btn-soft nws-cmd-mini-btn"
+                        onClick={() =>
+                          onQuickTrade({
+                            symbol: row.symbol,
+                            venue: row.venue,
+                            sentiment: sent,
+                            label: row.label,
+                            markPrice: row.price,
+                            change24hPct: row.change24hPct,
+                          })
+                        }
+                      >
+                        {t("Trade")}
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </article>
+  );
+}

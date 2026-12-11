@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  activateIntelPacks,
   auditXListMembership,
   baseTickerFromSymbol,
   buildChartEventPins,
   buildIntelChatPrompt,
   bulkToggleDirectory,
   deleteIntelSource,
+  eventMatchesTopic,
   fetchCuratedXCatalog,
   fetchIntelDirectory,
   fetchIntelEvents,
@@ -25,6 +27,7 @@ import {
   formatProbPct,
   formatRelativeTime,
   formatSignedDeltaPct,
+  formatSignedPct,
   matchEventsForSymbol,
   NEWS_CATEGORIES,
   NEWS_REGIONS,
@@ -47,6 +50,8 @@ import { computeChokepointStatuses } from "./components/news/world-map-geo";
 import { CURATED_LIVE_STREAMS } from "./components/news/NewsLiveStreamsModal";
 import { playSquawkChime } from "./components/news/NewsBreakingRibbon";
 import { deduplicateHeadlines } from "./components/news/NewsHeadlineDedupe";
+import { layoutTreemapTiles } from "./components/news/MarketSentimentTreemap";
+import { classifyDivergenceSignal } from "./components/news/AssetCatalystMatrix";
 import {
   buildNewsEventWorkflowGraph,
   buildPolymarketWorkflowGraph,
@@ -666,5 +671,95 @@ describe("news helpers and API wrappers", () => {
     expect(groups[0].corroborating.map((e) => e.id)).toEqual(["ev-b", "ev-c"]);
     expect(groups[1].primary.id).toBe("ev-unique");
     expect(groups[1].totalSources).toBe(1);
+  });
+
+  it("matches multi-topic events, formats pct deltas safely, and calls activateIntelPacks (PR 6F.1)", async () => {
+    const multiTopicEvent: IntelEvent = {
+      ...sampleEvents[0],
+      category: "macro",
+      topics: ["macro", "crypto", "policy"],
+    };
+    expect(eventMatchesTopic(multiTopicEvent, "all")).toBe(true);
+    expect(eventMatchesTopic(multiTopicEvent, "crypto")).toBe(true);
+    expect(eventMatchesTopic(multiTopicEvent, "macro")).toBe(true);
+    expect(eventMatchesTopic(multiTopicEvent, "markets")).toBe(true);
+    expect(eventMatchesTopic(multiTopicEvent, "geo")).toBe(false);
+
+    expect(formatSignedPct(0.45)).toBe("+0.5%");
+    expect(formatSignedPct(-2.34)).toBe("-2.3%");
+    expect(formatSignedPct(0.01)).toBe("0.0%");
+    expect(formatSignedPct(undefined)).toBe("—");
+
+    const calls: unknown[][] = [];
+    const client = {
+      request: vi.fn(async (...args: unknown[]) => {
+        calls.push(args);
+        return {
+          packIds: ["core-macro", "crypto-fast-lane"],
+          activated: 6,
+          alreadyActive: 2,
+          syncing: true,
+          sources: [],
+        } as never;
+      }),
+    };
+    await activateIntelPacks(client, ["core-macro", "crypto-fast-lane"], true);
+    expect(calls).toEqual([
+      [
+        "intel/packs/activate",
+        "POST",
+        { packIds: ["core-macro", "crypto-fast-lane"], sync: true },
+      ],
+    ]);
+  });
+
+  it("computes normalized treemap layout and divergence signals (PR 6F.1)", () => {
+    const laidOut = layoutTreemapTiles([
+      {
+        symbol: "BTC",
+        label: "BTC",
+        venue: "hyperliquid",
+        change24hPct: 4.2,
+        volume24hUsd: 2_000_000_000,
+        storyCount: 5,
+        toneScore: 0.6,
+        weight: 10,
+      },
+      {
+        symbol: "ETH",
+        label: "ETH",
+        venue: "hyperliquid",
+        change24hPct: -1.5,
+        volume24hUsd: 800_000_000,
+        storyCount: 3,
+        toneScore: -0.4,
+        weight: 6,
+      },
+      {
+        symbol: "SOL",
+        label: "SOL",
+        venue: "hyperliquid",
+        change24hPct: 0.4,
+        volume24hUsd: 500_000_000,
+        storyCount: 2,
+        toneScore: 0.5,
+        weight: 4,
+      },
+    ]);
+    expect(laidOut).toHaveLength(3);
+    const totalArea = laidOut.reduce((acc, item) => acc + item.w * item.h, 0);
+    expect(Math.round(totalArea)).toBe(10000);
+    for (const item of laidOut) {
+      expect(item.w).toBeGreaterThan(0);
+      expect(item.h).toBeGreaterThan(0);
+      expect(item.x).toBeGreaterThanOrEqual(0);
+      expect(item.y).toBeGreaterThanOrEqual(0);
+    }
+
+    expect(classifyDivergenceSignal(0.3, 0.45, 3)).toBe("early_bull");
+    expect(classifyDivergenceSignal(-0.2, -0.5, 4)).toBe("early_bear");
+    expect(classifyDivergenceSignal(6.5, 0.4, 3)).toBe("priced_in");
+    expect(classifyDivergenceSignal(2.4, 0.35, 3)).toBe("aligned");
+    expect(classifyDivergenceSignal(1.0, 0.0, 0)).toBe("quiet");
   });
 });

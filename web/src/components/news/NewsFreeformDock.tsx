@@ -18,6 +18,9 @@ import "dockview-react/dist/styles/dockview.css";
 import "../trade/TradeFreeformDock.css";
 
 export type NewsDockPaneId =
+  | "heatmap"
+  | "matrix"
+  | "scatter"
   | "map"
   | "wire"
   | "story"
@@ -29,7 +32,7 @@ export type NewsDockPaneId =
   | "screener"
   | "workflows";
 
-export const NEWS_FREEFORM_LAYOUT_KEY = "fased.news.freeform.layout.v1";
+export const NEWS_FREEFORM_LAYOUT_KEY = "fased.news.freeform.layout.v2";
 
 const FASED_DOCKVIEW_THEME: DockviewTheme = {
   name: "fased",
@@ -37,6 +40,9 @@ const FASED_DOCKVIEW_THEME: DockviewTheme = {
 };
 
 const EMPTY_PANES: Record<NewsDockPaneId, ReactNode> = {
+  heatmap: null,
+  matrix: null,
+  scatter: null,
   map: null,
   wire: null,
   story: null,
@@ -63,6 +69,9 @@ const NEWS_PANEL_COMPONENTS: Record<
   NewsDockPaneId,
   React.FunctionComponent<IDockviewPanelProps>
 > = {
+  heatmap: makeNewsDockPanel("heatmap"),
+  matrix: makeNewsDockPanel("matrix"),
+  scatter: makeNewsDockPanel("scatter"),
   map: makeNewsDockPanel("map"),
   wire: makeNewsDockPanel("wire"),
   story: makeNewsDockPanel("story"),
@@ -83,6 +92,9 @@ function buildDefaultNewsDockLayout(
   if (isCompact) {
     api.addPanel({ id: "wire", component: "wire", title: titles.wire });
     for (const id of [
+      "heatmap",
+      "matrix",
+      "scatter",
       "map",
       "story",
       "watchlist",
@@ -105,12 +117,30 @@ function buildDefaultNewsDockLayout(
   }
 
   // Build 3 balanced full-height columns first, then split each column vertically.
-  api.addPanel({ id: "map", component: "map", title: titles.map });
+  api.addPanel({ id: "heatmap", component: "heatmap", title: titles.heatmap });
+  api.addPanel({
+    id: "matrix",
+    component: "matrix",
+    title: titles.matrix,
+    position: { referencePanel: "heatmap", direction: "within" },
+  });
+  api.addPanel({
+    id: "scatter",
+    component: "scatter",
+    title: titles.scatter,
+    position: { referencePanel: "heatmap", direction: "within" },
+  });
+  api.addPanel({
+    id: "map",
+    component: "map",
+    title: titles.map,
+    position: { referencePanel: "heatmap", direction: "within" },
+  });
   api.addPanel({
     id: "wire",
     component: "wire",
     title: titles.wire,
-    position: { referencePanel: "map", direction: "right" },
+    position: { referencePanel: "heatmap", direction: "right" },
   });
   api.addPanel({
     id: "predictions",
@@ -124,7 +154,7 @@ function buildDefaultNewsDockLayout(
     id: "watchlist",
     component: "watchlist",
     title: titles.watchlist,
-    position: { referencePanel: "map", direction: "below" },
+    position: { referencePanel: "heatmap", direction: "below" },
   });
   api.addPanel({
     id: "screener",
@@ -167,7 +197,7 @@ function buildDefaultNewsDockLayout(
     position: { referencePanel: "predictions", direction: "below" },
   });
 
-  api.getPanel("map")?.api.setActive();
+  api.getPanel("heatmap")?.api.setActive();
   api.getPanel("wire")?.api.setActive();
   api.getPanel("story")?.api.setActive();
   api.getPanel("watchlist")?.api.setActive();
