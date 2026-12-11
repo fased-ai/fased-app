@@ -251,10 +251,12 @@ describe("market-data workspace config and helpers", () => {
       }),
     ).toBe("crypto");
 
-    expect(isReferenceOnlyVenue("lighter")).toBe(true);
+    expect(isReferenceOnlyVenue("lighter")).toBe(false);
     expect(isReferenceOnlyVenue("yahoo")).toBe(true);
-    expect(isActiveTradeVenue("lighter")).toBe(false);
+    expect(isActiveTradeVenue("lighter")).toBe(true);
+    expect(isActiveTradeVenue("lighter_testnet")).toBe(true);
     expect(venueDisplayName("lighter")).toBe("Lighter");
+    expect(venueDisplayName("lighter_testnet")).toBe("Lighter");
     expect(venueDisplayName("yahoo")).toBe("Indices");
   });
 });

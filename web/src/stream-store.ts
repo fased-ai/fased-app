@@ -556,12 +556,17 @@ export class FasedStreamClient {
     return (
       topic.startsWith("trade:") ||
       topic === "automation" ||
-      topic.startsWith("hl_user:")
+      topic.startsWith("hl_user:") ||
+      topic.startsWith("lighter_user:")
     );
   }
 
   private isBackgroundImmediateTopic(topic: string): boolean {
-    return topic === "automation" || topic.startsWith("hl_user:");
+    return (
+      topic === "automation" ||
+      topic.startsWith("hl_user:") ||
+      topic.startsWith("lighter_user:")
+    );
   }
 
   private enqueueFrame(topic: string, msg: StreamEnvelope): void {
@@ -726,11 +731,19 @@ export function buildHyperliquidUserTopic(
   return vault ? `hl_user:${id}:${vault}` : `hl_user:${id}`;
 }
 
+export function buildLighterUserTopic(accountId: string): string {
+  return `lighter_user:${accountId.trim()}`;
+}
+
 export function buildAllMidsTopic(
   network?: "mainnet" | "testnet",
   venue: "hyperliquid" | "lighter" = "hyperliquid",
 ): string {
-  if (venue === "lighter") return "allmids:lighter";
+  if (venue === "lighter") {
+    return network === "testnet"
+      ? "allmids:lighter_testnet"
+      : "allmids:lighter";
+  }
   return network === "testnet"
     ? "allmids:hyperliquid_testnet"
     : "allmids:hyperliquid";

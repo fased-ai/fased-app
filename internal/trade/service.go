@@ -573,8 +573,8 @@ func (s *Service) prepareSubmitOrder(ctx context.Context, pre submitOrderPreflig
 		plan.Simulated = false
 		switch req.Strategy {
 		case StrategyStopMarket, StrategyStopLimit:
-			if !strings.EqualFold(req.Venue, marketdata.VenueHyperliquid) {
-				return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("strategy %q is currently available in Paper mode and live Hyperliquid only", req.Strategy)
+			if !strings.EqualFold(req.Venue, marketdata.VenueHyperliquid) && !strings.EqualFold(req.Venue, marketdata.VenueLighter) {
+				return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("strategy %q is currently available in Paper mode and live Hyperliquid/Lighter only", req.Strategy)
 			}
 			execReq := req
 			if execReq.TriggerPrice <= 0 && execReq.StopPrice > 0 {
@@ -598,7 +598,7 @@ func (s *Service) prepareSubmitOrder(ctx context.Context, pre submitOrderPreflig
 				entryReq.Strategy = StrategyMarket
 				return plan, pol, entryReq, pre.refPrice, true, nil
 			}
-			if strings.EqualFold(req.Venue, marketdata.VenueHyperliquid) {
+			if strings.EqualFold(req.Venue, marketdata.VenueHyperliquid) || strings.EqualFold(req.Venue, marketdata.VenueLighter) {
 				entryReq := req
 				entryReq.Strategy = StrategyLimit
 				return plan, pol, entryReq, pre.refPrice, true, nil

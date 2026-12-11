@@ -63,8 +63,8 @@ type FeedHub struct {
 	solanaPriceFn     func(context.Context, string) (float64, bool)
 	hlCoinFn          func(context.Context, string, string) string
 	hlDexNamesFn      func(context.Context, string) []string
-	lighterMarketIDFn func(context.Context, string) (int, error)
-	onLighterStats    func(string, LighterMarketStats)
+	lighterMarketIDFn func(context.Context, string, string) (int, error)
+	onLighterStats    func(string, string, LighterMarketStats)
 	depthSnapshotFn   func(context.Context, string, string, bool) (OrderBookSnapshot, int64, error)
 	onReconnect       func(context.Context, string, []string, time.Time)
 	wsHTTP            *http.Client
@@ -94,8 +94,8 @@ type hubOptions struct {
 	solanaPriceFn     func(context.Context, string) (float64, bool)
 	hlCoinFn          func(context.Context, string, string) string
 	hlDexNamesFn      func(context.Context, string) []string
-	lighterMarketIDFn func(context.Context, string) (int, error)
-	onLighterStats    func(string, LighterMarketStats)
+	lighterMarketIDFn func(context.Context, string, string) (int, error)
+	onLighterStats    func(string, string, LighterMarketStats)
 	depthSnapshotFn   func(context.Context, string, string, bool) (OrderBookSnapshot, int64, error)
 	onReconnect       func(context.Context, string, []string, time.Time)
 }
@@ -164,7 +164,7 @@ func newFeedHub(opts hubOptions) *FeedHub {
 
 func supportsWSFeed(venue string) bool {
 	switch venue {
-	case VenueHyperliquid, VenueHyperliquidTestnet, VenueLighter, VenueBinance, VenueBybit, VenueOKX, VenueDeribit, VenueKraken, VenueCoinbase, VenueSolana:
+	case VenueHyperliquid, VenueHyperliquidTestnet, VenueLighter, VenueLighterTestnet, VenueBinance, VenueBybit, VenueOKX, VenueDeribit, VenueKraken, VenueCoinbase, VenueSolana:
 		return true
 	default:
 		return false
@@ -357,7 +357,7 @@ func (h *FeedHub) AcquireAllMids(venue string) func() {
 		return func() {}
 	}
 	v, err := NormalizeVenue(venue)
-	if err != nil || (v != VenueHyperliquid && v != VenueHyperliquidTestnet && v != VenueLighter) {
+	if err != nil || (v != VenueHyperliquid && v != VenueHyperliquidTestnet && v != VenueLighter && v != VenueLighterTestnet) {
 		return func() {}
 	}
 	h.mu.Lock()

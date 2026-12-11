@@ -30,6 +30,11 @@ function normalizeVenueKey(
       ? "hyperliquid_testnet"
       : "hyperliquid";
   }
+  if (v === "lighter" || v === "lighter_testnet") {
+    return network === "testnet" || v === "lighter_testnet"
+      ? "lighter_testnet"
+      : "lighter";
+  }
   return v;
 }
 
@@ -64,6 +69,14 @@ function normalizeSymbolCore(venueKey: string, rawSymbol: string): string {
       return `${prefix}k${body.slice(1).toUpperCase()}`;
     }
     return `${prefix}${body.toUpperCase()}`;
+  }
+  if (venueKey === "lighter" || venueKey === "lighter_testnet") {
+    if (trimmed.includes("/")) return trimmed.toUpperCase();
+    let up = trimmed.toUpperCase();
+    if (up.endsWith("-PERP")) up = up.slice(0, -5);
+    else if (up.endsWith("-USDC")) up = up.slice(0, -5);
+    else if (up.endsWith("-USD")) up = up.slice(0, -4);
+    return up;
   }
   const up = trimmed.toUpperCase();
   return up.endsWith("-PERP") ? up.slice(0, -5) : up;

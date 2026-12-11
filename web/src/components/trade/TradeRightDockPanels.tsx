@@ -117,10 +117,11 @@ export function RightDockWatchlistPanel({
   const normVenue = venue.trim().toLowerCase();
   const isHl =
     normVenue === "hyperliquid" || normVenue === "hyperliquid_testnet";
+  const isLighter = normVenue === "lighter" || normVenue === "lighter_testnet";
   const isSol = normVenue === "solana";
   const activeLiveQuote = useLivePrice(venue, symbol, {
     coinId: activeInstrument?.coinId,
-    network: isHl ? hlNetwork : undefined,
+    network: isHl || isLighter ? hlNetwork : undefined,
   });
   const displayPrice =
     activeLiveQuote?.price ??

@@ -261,14 +261,15 @@ func (h *HTTPHandler) streamTicketAPI(w http.ResponseWriter, r *http.Request, to
 }
 
 type parsedStreamTopic struct {
-	raw         string
-	kind        string // "candle", "orderbook", "trade", "footprint", "intel", "automation", "hl_user"
-	venue       string
-	symbol      string
-	interval    string
-	style       string
-	hlUserAcct  string
-	hlUserVault string
+	raw             string
+	kind            string // "candle", "orderbook", "trade", "footprint", "intel", "automation", "hl_user", "lighter_user"
+	venue           string
+	symbol          string
+	interval        string
+	style           string
+	hlUserAcct      string
+	hlUserVault     string
+	lighterUserAcct string
 }
 
 func joinHIP3TopicSymbol(parts []string) (string, error) {
@@ -315,14 +316,21 @@ func parseStreamTopic(raw string) (parsedStreamTopic, error) {
 		}
 		return parsedStreamTopic{raw: trimmed, kind: "hl_user", hlUserAcct: acctID, hlUserVault: vaultAddr}, nil
 	}
+	if strings.HasPrefix(trimmed, "lighter_user:") {
+		acctID := strings.TrimSpace(strings.TrimPrefix(trimmed, "lighter_user:"))
+		if acctID == "" || strings.ContainsAny(acctID, " \t\r\n/:") {
+			return parsedStreamTopic{}, errors.New("lighter_user topic expects lighter_user:<accountId>")
+		}
+		return parsedStreamTopic{raw: trimmed, kind: "lighter_user", lighterUserAcct: acctID}, nil
+	}
 	if strings.HasPrefix(trimmed, "allmids:") {
 		parts2 := strings.SplitN(trimmed, ":", 2)
 		if len(parts2) != 2 || strings.TrimSpace(parts2[1]) == "" {
 			return parsedStreamTopic{}, errors.New("allmids topic expects allmids:<venue>")
 		}
 		v, vErr := marketdata.NormalizeVenue(parts2[1])
-		if vErr != nil || (v != marketdata.VenueHyperliquid && v != marketdata.VenueHyperliquidTestnet && v != marketdata.VenueLighter) {
-			return parsedStreamTopic{}, errors.New("allmids topic supports hyperliquid, hyperliquid_testnet, or lighter")
+		if vErr != nil || (v != marketdata.VenueHyperliquid && v != marketdata.VenueHyperliquidTestnet && v != marketdata.VenueLighter && v != marketdata.VenueLighterTestnet) {
+			return parsedStreamTopic{}, errors.New("allmids topic supports hyperliquid, hyperliquid_testnet, lighter, or lighter_testnet")
 		}
 		return parsedStreamTopic{raw: trimmed, kind: "allmids", venue: v}, nil
 	}
@@ -999,6 +1007,34 @@ func (m *streamSessionMux) subscribe(rawTopic string) error {
 		}()
 	case "hl_user":
 		ch, unsub, uErr := h.store.subscribeHyperliquidUserStream(subCtx, parsed.hlUserAcct, parsed.hlUserVault)
+		if uErr != nil {
+			stopEntry()
+			return uErr
+		}
+		m.subWG.Add(1)
+		go func() {
+			defer m.subWG.Done()
+			defer unsub()
+			for {
+				select {
+				case <-subCtx.Done():
+					return
+				case evt, ok := <-ch:
+					if !ok {
+						return
+					}
+					enqueue(streamOutboundFrame{
+						Type:      "event",
+						Topic:     parsed.raw,
+						Event:     evt.Channel,
+						Timestamp: evt.Timestamp,
+						Payload:   evt,
+					})
+				}
+			}
+		}()
+	case "lighter_user":
+		ch, unsub, uErr := h.store.subscribeLighterUserStream(subCtx, parsed.lighterUserAcct)
 		if uErr != nil {
 			stopEntry()
 			return uErr

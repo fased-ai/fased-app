@@ -135,10 +135,11 @@ export function TradeHeaderBar({
 
   const normVenue = activeTile?.venue.trim().toLowerCase() || "";
   const isHl = normVenue === "hyperliquid";
+  const isLighter = normVenue === "lighter";
   const isSol = normVenue === "solana";
   const liveQuote = useLivePrice(activeTile?.venue, activeTile?.symbol, {
     coinId: activeInstrument?.coinId ?? activeTile?.coinId,
-    network: isHl ? hlNetwork : undefined,
+    network: isHl || isLighter ? hlNetwork : undefined,
   });
   const changePct =
     typeof liveQuote?.change24hPct === "number" &&
@@ -148,9 +149,8 @@ export function TradeHeaderBar({
         ? (activeSolanaMeta?.change24hPct ?? undefined)
         : activeInstrument?.change24hPct;
   const vol24h = liveQuote?.volume24hUsd ?? activeInstrument?.volume24hUsd;
-  const funding8hText = isHl
-    ? formatHyperliquidFunding8h(activeInstrument)
-    : "—";
+  const funding8hText =
+    isHl || isLighter ? formatHyperliquidFunding8h(activeInstrument) : "—";
   const oiUsd = liveQuote?.openInterestUsd ?? activeInstrument?.openInterestUsd;
   const displayPrice =
     liveQuote && liveQuote.price > 0
@@ -203,12 +203,16 @@ export function TradeHeaderBar({
                           : activeTile.symbol)
                       : activeTile.label || activeTile.symbol}
                 </strong>
-                {isHl && hlNetwork === "testnet" && (
+                {(isHl || isLighter) && hlNetwork === "testnet" && (
                   <span
                     className="wt-role-chip"
-                    data-testid="trade-hl-testnet-pill"
+                    data-testid={
+                      isLighter
+                        ? "trade-lighter-testnet-pill"
+                        : "trade-hl-testnet-pill"
+                    }
                   >
-                    {t("Testnet")}
+                    {isLighter ? t("Testnet (300)") : t("Testnet")}
                   </span>
                 )}
                 {isSol && activeSolanaMeta?.verified && (

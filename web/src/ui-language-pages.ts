@@ -11705,4 +11705,11 @@ export const pageCopy = {
     "볼트 일치",
   ],
   "On-chain": ["В сети", "En cadena", "链上", "온체인"],
+  "Lighter L2 key unregistered": [
+    "L2-ключ Lighter не зарегистрирован",
+    "Clave L2 de Lighter no registrada",
+    "Lighter L2 密钥未注册",
+    "Lighter L2 키가 등록되지 않았습니다",
+  ],
+  Register: ["Зарегистрировать", "Registrar", "注册", "등록"],
 } satisfies Record<string, [string, string, string, string]>;

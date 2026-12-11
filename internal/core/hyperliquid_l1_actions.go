@@ -224,6 +224,9 @@ func (s *Store) FetchVenueAccountSpotBalances(ctx context.Context, id, vaultAddr
 	if err != nil {
 		return nil, err
 	}
+	if rec.AccountType == "lighter_api" {
+		return s.FetchLighterAccountSpotBalances(ctx, rec)
+	}
 	if rec.AccountType != "hyperliquid_api" {
 		return []hyperliquid.SpotBalance{}, nil
 	}
@@ -1555,6 +1558,15 @@ func (h *HTTPHandler) handleHyperliquidL1ExtendedRoute(w http.ResponseWriter, r 
 			return true
 		}
 		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/twap/states")
+		if vRec, lErr := h.store.loadVenueAccountRecord(id); lErr == nil && vRec.AccountType == "lighter_api" {
+			twaps, err := h.store.FetchLighterAccountTwapStates(ctx, vRec)
+			if err != nil {
+				writeError(w, 400, err.Error())
+				return true
+			}
+			writeJSON(w, 200, map[string]any{"twaps": twaps, "count": len(twaps)})
+			return true
+		}
 		twaps, err := h.store.GetCachedHyperliquidTwapStates(ctx, id, vaultAddr)
 		if err != nil {
 			writeError(w, 400, err.Error())
@@ -1578,6 +1590,10 @@ func (h *HTTPHandler) handleHyperliquidL1ExtendedRoute(w http.ResponseWriter, r 
 		}
 		if req.VaultAddress == "" {
 			req.VaultAddress = vaultAddr
+		}
+		if vRec, lErr := h.store.loadVenueAccountRecord(id); lErr == nil && vRec.AccountType == "lighter_api" {
+			h.handleLighterVenueBatchOrders(w, r, ctx, token, id, req)
+			return true
 		}
 		hasOwner := h.hasAnyOwnerAuth(ctx)
 		sessHash := tokenHash(token)
@@ -1719,6 +1735,15 @@ func (h *HTTPHandler) handleHyperliquidL1ExtendedRoute(w http.ResponseWriter, r 
 		if req.VaultAddress == "" {
 			req.VaultAddress = vaultAddr
 		}
+		if vRec, lErr := h.store.loadVenueAccountRecord(id); lErr == nil && vRec.AccountType == "lighter_api" {
+			res, err := h.store.CancelLighterOrdersBatch(ctx, id, req)
+			if err != nil {
+				writeHyperliquidExecError(w, err)
+				return true
+			}
+			writeJSON(w, 200, map[string]any{"cancelled": true, "result": res})
+			return true
+		}
 		res, err := h.store.CancelHyperliquidOrdersBatch(ctx, id, req)
 		if err != nil {
 			writeHyperliquidExecError(w, err)
@@ -1742,6 +1767,10 @@ func (h *HTTPHandler) handleHyperliquidL1ExtendedRoute(w http.ResponseWriter, r 
 		}
 		if req.VaultAddress == "" {
 			req.VaultAddress = vaultAddr
+		}
+		if vRec, lErr := h.store.loadVenueAccountRecord(id); lErr == nil && vRec.AccountType == "lighter_api" {
+			h.handleLighterVenueIsolatedMargin(w, r, ctx, token, id, req)
+			return true
 		}
 		hasOwner := h.hasAnyOwnerAuth(ctx)
 		sessHash := tokenHash(token)
@@ -1812,6 +1841,10 @@ func (h *HTTPHandler) handleHyperliquidL1ExtendedRoute(w http.ResponseWriter, r 
 		}
 		if req.VaultAddress == "" {
 			req.VaultAddress = vaultAddr
+		}
+		if vRec, lErr := h.store.loadVenueAccountRecord(id); lErr == nil && vRec.AccountType == "lighter_api" {
+			h.handleLighterVenueTwapOrder(w, r, ctx, token, id, req)
+			return true
 		}
 		hasOwner := h.hasAnyOwnerAuth(ctx)
 		sessHash := tokenHash(token)
@@ -1898,6 +1931,14 @@ func (h *HTTPHandler) handleHyperliquidL1ExtendedRoute(w http.ResponseWriter, r 
 		if in.VaultAddress == "" {
 			in.VaultAddress = vaultAddr
 		}
+		if vRec, lErr := h.store.loadVenueAccountRecord(parts[0]); lErr == nil && vRec.AccountType == "lighter_api" {
+			if err := h.store.CancelVenueAccountOrderForVault(ctx, parts[0], in.Symbol, parts[1], ""); err != nil {
+				writeHyperliquidExecError(w, err)
+				return true
+			}
+			writeJSON(w, 200, map[string]any{"cancelled": true, "twapId": twapID})
+			return true
+		}
 		res, err := h.store.CancelHyperliquidTwapOrder(ctx, parts[0], in.Symbol, in.VaultAddress, twapID)
 		if err != nil {
 			writeHyperliquidExecError(w, err)
@@ -1924,6 +1965,15 @@ func (h *HTTPHandler) handleHyperliquidL1ExtendedRoute(w http.ResponseWriter, r 
 		}
 		if in.VaultAddress == "" {
 			in.VaultAddress = vaultAddr
+		}
+		if vRec, lErr := h.store.loadVenueAccountRecord(id); lErr == nil && vRec.AccountType == "lighter_api" {
+			res, err := h.store.ScheduleLighterCancel(ctx, id, in.TimeMs)
+			if err != nil {
+				writeHyperliquidExecError(w, err)
+				return true
+			}
+			writeJSON(w, 200, map[string]any{"scheduled": true, "timeMs": in.TimeMs, "result": res})
+			return true
 		}
 		res, err := h.store.ScheduleHyperliquidCancel(ctx, id, in.TimeMs, in.VaultAddress)
 		if err != nil {

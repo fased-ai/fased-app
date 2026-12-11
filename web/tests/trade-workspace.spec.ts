@@ -192,7 +192,7 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(marketPicker.getByTestId("hl-tab-commodities")).toBeVisible();
   await expect(marketPicker.getByTestId("hl-tab-outcome")).toHaveCount(0);
   await expect(marketPicker.getByTestId("hl-tab-hip4")).toHaveCount(0);
-  // PR 5F.2: Solana Jupiter V2 category discovery pills + Lighter/Indices reference feeds.
+  // PR 5F.2 + PR 5H.3: Solana Jupiter V2 category pills, Lighter as primary active venue, and Yahoo Indices under reference feeds.
   await marketPicker.getByTestId("market-picker-venue-solana").click();
   await expect(marketPicker.getByTestId("sol-cat-all")).toBeVisible();
   await marketPicker.getByTestId("sol-cat-stocks").click();
@@ -202,9 +202,9 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(marketPicker).toContainText("$0.0₄314");
   await marketPicker.getByTestId("sol-cat-bridged").click();
   await expect(marketPicker).toContainText("cbBTC");
-  await marketPicker.getByTestId("market-picker-ref-toggle").click();
   await marketPicker.getByTestId("market-picker-venue-lighter").click();
   await expect(marketPicker).toContainText("GBPUSD");
+  await marketPicker.getByTestId("market-picker-ref-toggle").click();
   await marketPicker.getByTestId("market-picker-venue-yahoo").click();
   await expect(marketPicker).toContainText("DJI");
   await marketPicker.getByTestId("market-picker-ref-toggle").click();
@@ -818,16 +818,12 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     watchlist.getByRole("button", { name: "Hyperliquid", exact: true }),
   ).toBeVisible();
   await expect(
+    watchlist.getByRole("button", { name: "Lighter", exact: true }),
+  ).toBeVisible();
+  await expect(
     watchlist.getByRole("button", { name: "Solana", exact: true }),
   ).toBeVisible();
-  for (const hiddenVenue of [
-    "Binance",
-    "Bybit",
-    "OKX",
-    "Coinbase",
-    "Kraken",
-    "Lighter",
-  ]) {
+  for (const hiddenVenue of ["Binance", "Bybit", "OKX", "Coinbase", "Kraken"]) {
     await expect(
       watchlist.getByRole("button", { name: hiddenVenue, exact: true }),
     ).toHaveCount(0);
@@ -847,16 +843,12 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     venueGroup.getByRole("button", { name: "Hyperliquid", exact: true }),
   ).toBeVisible();
   await expect(
+    venueGroup.getByRole("button", { name: "Lighter", exact: true }),
+  ).toBeVisible();
+  await expect(
     venueGroup.getByRole("button", { name: "Solana", exact: true }),
   ).toBeVisible();
-  for (const hiddenVenue of [
-    "Binance",
-    "Bybit",
-    "OKX",
-    "Coinbase",
-    "Kraken",
-    "Lighter",
-  ]) {
+  for (const hiddenVenue of ["Binance", "Bybit", "OKX", "Coinbase", "Kraken"]) {
     await expect(
       venueGroup.getByRole("button", { name: hiddenVenue, exact: true }),
     ).toHaveCount(0);
@@ -1706,6 +1698,310 @@ test("PR 5C.3: Smooth Drawing Engine, Live Indicators & Settings, Scales, DOM Ve
     await expect(page.getByTestId("trade-popout-orderflow")).toBeVisible();
     await expect(page.locator(".shell-footer")).toHaveCount(0);
   }
+
+  expect(errors).toEqual([]);
+});
+
+test("PR 5H.3 Lighter live trade parity: primary venue, Testnet (300) badge, live dock & journal source", async ({
+  page,
+  isMobile,
+}) => {
+  test.setTimeout(90_000);
+  page.setDefaultTimeout(12_000);
+  await stop();
+  await start(true, "127.0.0.1:0", "local", false);
+
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => {
+    if (m.type() === "error") errors.push(m.text());
+  });
+
+  const lighterAcct = {
+    id: "ltr-e2e-testnet",
+    name: "Lighter Testnet Alpha",
+    venue: "lighter",
+    accountType: "lighter_api",
+    network: "testnet",
+    mainAddress: "0x1111111111111111111111111111111111111111",
+    lighterAccountIndex: 141,
+    lighterApiKeyIndex: 3,
+    lighterPublicKeyHex: "0x" + "ab".repeat(40),
+    lighterKeyRegistered: true,
+    lighterNextNonce: 42,
+    custodyV2Managed: true,
+    accountValueUsd: 12500.5,
+    withdrawableUsd: 9800.25,
+    marginUsedUsd: 2700.25,
+    totalNtlPosUsd: 13500,
+    policy: {
+      approvalMode: "manual_review",
+      maxOrderUsd: 1000,
+      maxDailyVolumeUsd: 10000,
+      maxDailyLossUsd: 2000,
+      maxLeverage: 20,
+      allowTasks: true,
+      allowAgents: false,
+      frozen: false,
+    },
+    createdAt: "2026-12-11T00:00:00Z",
+    updatedAt: "2026-12-11T00:00:00Z",
+  };
+
+  await page.route("**/api/v1/wallets/venues", async (route) => {
+    if (route.request().method() === "GET") {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ accounts: [lighterAcct] }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+
+  await page.route("**/api/v1/trade/accounts", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        accounts: [
+          {
+            id: "paper",
+            label: "Paper",
+            kind: "paper",
+            executionMode: "paper",
+          },
+          {
+            id: "venue:ltr-e2e-testnet",
+            label: "Lighter Testnet Alpha",
+            kind: "exchange",
+            cluster: "testnet",
+            executionMode: "live",
+            address: lighterAcct.mainAddress,
+            venue: "lighter",
+          },
+        ],
+      }),
+    });
+  });
+
+  await page.route(
+    "**/api/v1/wallets/venues/ltr-e2e-testnet/positions*",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          positions: [
+            {
+              venue: "lighter",
+              symbol: "BTC",
+              side: "long",
+              quantity: 0.25,
+              entryPrice: 90000,
+              markPrice: 91200,
+              unrealizedPnl: 300,
+              leverage: 10,
+              marginMode: "cross",
+              liquidationPrice: 78500,
+              marginUsed: 2250,
+            },
+          ],
+          accountValueUsd: 12500.5,
+          withdrawableUsd: 9800.25,
+          marginUsedUsd: 2700.25,
+        }),
+      });
+    },
+  );
+
+  await page.route(
+    "**/api/v1/wallets/venues/ltr-e2e-testnet/orders*",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          orders: [
+            {
+              orderId: "lt-ord-77",
+              venue: "lighter",
+              symbol: "BTC",
+              side: "buy",
+              orderType: "limit",
+              price: 88000,
+              quantity: 0.1,
+              timeInForce: "Gtc",
+              reduceOnly: false,
+            },
+          ],
+        }),
+      });
+    },
+  );
+
+  await page.route(
+    "**/api/v1/wallets/venues/ltr-e2e-testnet/spot-balances*",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          balances: [{ coin: "ETH", total: "1.5", hold: "0" }],
+        }),
+      });
+    },
+  );
+
+  await page.route(
+    "**/api/v1/wallets/venues/ltr-e2e-testnet/fills*",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          fills: [
+            {
+              coin: "BTC",
+              side: "B",
+              dir: "Open Long",
+              px: "90000",
+              sz: "0.25",
+              fee: "0.00",
+              closedPnl: "0",
+              time: Date.now() - 60_000,
+              crossed: true,
+            },
+          ],
+        }),
+      });
+    },
+  );
+
+  await page.route(
+    "**/api/v1/wallets/venues/ltr-e2e-testnet/funding*",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ funding: [] }),
+      });
+    },
+  );
+
+  await page.route(
+    "**/api/v1/wallets/venues/ltr-e2e-testnet/twap/states*",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ states: [] }),
+      });
+    },
+  );
+
+  await page.route(
+    "**/api/v1/market/instruments?venue=lighter*",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          venue: "lighter_testnet",
+          instruments: [
+            {
+              venue: "lighter",
+              symbol: "BTC",
+              base: "BTC",
+              quote: "USDC",
+              marketType: "perp",
+              category: "crypto",
+              markPrice: 91200,
+              change24hPct: 2.45,
+              volume24hUsd: 420_000_000,
+              openInterestUsd: 180_000_000,
+              fundingRate8h: 0.0001,
+              maxLeverage: 50,
+              szDecimals: 4,
+              isSpot: false,
+            },
+            {
+              venue: "lighter",
+              symbol: "ETH/USDC",
+              base: "ETH",
+              quote: "USDC",
+              marketType: "spot",
+              category: "spot",
+              markPrice: 3200,
+              change24hPct: 1.15,
+              volume24hUsd: 18_500_000,
+              maxLeverage: 1,
+              szDecimals: 4,
+              isSpot: true,
+            },
+          ],
+        }),
+      });
+    },
+  );
+
+  await page.goto(`${url}/#trade`);
+  await expect(page.getByTestId("trade-market-picker-btn")).toBeVisible();
+
+  // 1. Open Market Picker -> Lighter is a primary trading venue with zero Read-only badge.
+  await page.getByTestId("trade-market-picker-btn").click();
+  const picker = page.getByTestId("market-picker-popover");
+  await expect(picker).toBeVisible();
+  await expect(picker.getByTestId("market-picker-venue-lighter")).toBeVisible();
+  await picker.getByTestId("market-picker-venue-lighter").click();
+  await expect(picker).not.toContainText("Read-only");
+  await expect(picker).toContainText("BTC");
+  await picker.locator('[data-symbol="BTC"]').first().click();
+  await expect(page.getByTestId("trade-market-picker-btn")).toHaveAttribute(
+    "data-symbol",
+    "BTC",
+  );
+
+  // 2. Select mocked Lighter Testnet API account -> Testnet (300) badge + live ticket & dock populate.
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-trade").click();
+  }
+  const acctTrigger = page.getByLabel("Account", { exact: true }).first();
+  await expect(acctTrigger).toBeVisible();
+  await acctTrigger.click();
+  await page
+    .locator(".wt-account-popover button", { hasText: "Lighter Testnet Alpha" })
+    .click();
+
+  await expect(page.getByTestId("trade-lighter-testnet-pill")).toContainText(
+    "Testnet (300)",
+  );
+  await expect(page.getByTestId("trade-lighter-register-bar")).toHaveCount(0);
+
+  if (!isMobile) {
+    const dock = page.getByTestId("trade-bottom-dock");
+    await expect(dock).toContainText("BTC");
+    await expect(dock).toContainText("0.25");
+    await dock.getByTestId("dock-tab-orders").click();
+    await expect(dock).toContainText("88000.00");
+    await dock.getByTestId("dock-tab-balances").click();
+    await expect(dock.getByTestId("hl-perp-usdc-balance")).toContainText(
+      "Lighter Perp (Testnet)",
+    );
+    await expect(dock.getByTestId("hl-spot-balance-ETH")).toContainText(
+      "Lighter Spot",
+    );
+    await dock.getByTestId("dock-tab-fills").click();
+    await expect(dock).toContainText("Lighter");
+  }
+
+  // 3. Journal Source filter includes Lighter.
+  await page.goto(`${url}/#journal`);
+  const sourceFilter = page.getByTestId("journal-source-filter");
+  await expect(sourceFilter).toBeVisible();
+  await sourceFilter.selectOption("lighter");
+  await expect(sourceFilter).toHaveValue("lighter");
 
   expect(errors).toEqual([]);
 });

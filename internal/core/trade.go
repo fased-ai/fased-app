@@ -65,7 +65,7 @@ func (s *Store) tradeService() (*trade.Service, error) {
 				return nil, mErr
 			}
 			effVenue := venue
-			if strings.EqualFold(venue, marketdata.VenueHyperliquid) {
+			if strings.EqualFold(venue, marketdata.VenueHyperliquid) || strings.EqualFold(venue, marketdata.VenueLighter) {
 				effVenue = tradeMarketVenueFromCtx(ctx, venue)
 			}
 			series, cErr := md.GetCandles(ctx, effVenue, symbol, interval, marketdata.TransformOptions{Style: marketdata.StyleStandard}, limit)
@@ -80,7 +80,7 @@ func (s *Store) tradeService() (*trade.Service, error) {
 				return 0, false
 			}
 			effVenue := venue
-			if strings.EqualFold(venue, marketdata.VenueHyperliquid) {
+			if strings.EqualFold(venue, marketdata.VenueHyperliquid) || strings.EqualFold(venue, marketdata.VenueLighter) {
 				effVenue = tradeMarketVenueFromCtx(ctx, venue)
 			}
 			instruments, iErr := md.ListInstruments(ctx, effVenue)
@@ -534,7 +534,189 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 				return
 			}
 			req.Mode = trade.ModeManual
-			if strings.EqualFold(norm.Venue, marketdata.VenueHyperliquid) && strings.HasPrefix(strings.ToLower(strings.TrimPrefix(strings.TrimSpace(norm.AccountID), "@")), "venue:") {
+			if strings.EqualFold(norm.Venue, marketdata.VenueLighter) && strings.HasPrefix(strings.ToLower(strings.TrimPrefix(strings.TrimSpace(norm.AccountID), "@")), "venue:") {
+				if vRec, _, ok := h.store.resolveLighterCustodyV2Account(ctx, norm.AccountID); ok && vRec != nil {
+					if _, gErr := h.store.checkLighterAccountTradingGuard(ctx, vRec.ID); gErr != nil {
+						writeHyperliquidExecError(w, gErr)
+						return
+					}
+					if strings.EqualFold(vRec.Network, "testnet") {
+						orderCtx = withTradeMarketVenue(orderCtx, marketdata.VenueLighterTestnet)
+						req.MarketVenue = marketdata.VenueLighterTestnet
+					}
+					needsImmediateLive := norm.Strategy == trade.StrategyMarket ||
+						norm.Strategy == trade.StrategyLimit ||
+						norm.Strategy == trade.StrategyStopMarket ||
+						norm.Strategy == trade.StrategyStopLimit ||
+						norm.Strategy == trade.StrategyTrailingATR ||
+						norm.Strategy == trade.StrategyDCA ||
+						norm.Strategy == trade.StrategyTWAP ||
+						norm.Strategy == trade.StrategyBracket
+					if needsImmediateLive {
+						hasOwner := h.hasAnyOwnerAuth(ctx)
+						sessHash := tokenHash(token)
+						presented := h.presentedStepUpDigest(r, token, "lighter-sign", vRec.ID)
+						prepQty := norm.Quantity
+						prepStrategy := norm.Strategy
+						prepTriggerPrice := norm.TriggerPrice
+						prepTriggerIsMarket := norm.TriggerIsMarket
+						prepTPSL := norm.TPSL
+						if norm.Strategy == trade.StrategyDCA || norm.Strategy == trade.StrategyTWAP {
+							slices := norm.Slices
+							if slices <= 0 {
+								slices = 1
+							}
+							prepQty = norm.Quantity / float64(slices)
+							prepStrategy = trade.StrategyMarket
+						} else if norm.Strategy == trade.StrategyTrailingATR || (norm.Strategy == trade.StrategyBracket && norm.EntryPrice == 0) {
+							prepStrategy = trade.StrategyMarket
+						} else if norm.Strategy == trade.StrategyBracket && norm.EntryPrice > 0 {
+							prepStrategy = trade.StrategyLimit
+						} else if norm.Strategy == trade.StrategyStopMarket || norm.Strategy == trade.StrategyStopLimit {
+							prepStrategy = "trigger"
+							if prepTriggerPrice <= 0 && norm.StopPrice > 0 {
+								prepTriggerPrice = norm.StopPrice
+							}
+							prepTriggerIsMarket = norm.Strategy == trade.StrategyStopMarket
+							if strings.TrimSpace(prepTPSL) == "" {
+								prepTPSL = "sl"
+							}
+						}
+						prepPrice := norm.EntryPrice
+						if prepStrategy == trade.StrategyMarket && norm.Strategy != trade.StrategyMarket {
+							prepPrice = 0
+						}
+						if prepStrategy == "trigger" && prepTriggerIsMarket {
+							prepPrice = 0
+						}
+						if (norm.TargetPrice > 0 || norm.StopPrice > 0) && prepTPSL == "" && norm.Strategy != trade.StrategyStopMarket && norm.Strategy != trade.StrategyStopLimit {
+							oppSide := trade.SideSell
+							if norm.Side == trade.SideSell {
+								oppSide = trade.SideBuy
+							}
+							batchReq := HyperliquidBatchOrderRequest{
+								Grouping: "normalTpsl",
+								Orders: []HyperliquidOrderPrepareRequest{{
+									Symbol: norm.Symbol, Side: norm.Side, Quantity: prepQty, Price: prepPrice,
+									OrderType: prepStrategy, Strategy: prepStrategy, Leverage: norm.Leverage,
+									MarginMode: norm.MarginMode, ReduceOnly: norm.ReduceOnly, TimeInForce: norm.TimeInForce,
+								}},
+							}
+							if norm.TargetPrice > 0 {
+								batchReq.Orders = append(batchReq.Orders, HyperliquidOrderPrepareRequest{
+									Symbol: norm.Symbol, Side: oppSide, Quantity: prepQty, Price: 0,
+									OrderType: "trigger", Leverage: norm.Leverage, ReduceOnly: true, TimeInForce: "Gtc",
+									TriggerPrice: norm.TargetPrice, TriggerIsMarket: true, TPSL: "tp",
+								})
+							}
+							if norm.StopPrice > 0 {
+								batchReq.Orders = append(batchReq.Orders, HyperliquidOrderPrepareRequest{
+									Symbol: norm.Symbol, Side: oppSide, Quantity: prepQty, Price: 0,
+									OrderType: "trigger", Leverage: norm.Leverage, ReduceOnly: true, TimeInForce: "Gtc",
+									TriggerPrice: norm.StopPrice, TriggerIsMarket: true, TPSL: "sl",
+								})
+							}
+							var (
+								prep *lighterPreparedAction
+								pOK  bool
+							)
+							if strings.TrimSpace(norm.PrepareID) != "" || presented != "" {
+								prep, pOK = h.store.lookupLighterPrepared(sessHash, vRec.ID, ltPrepKindGrouped, norm.PrepareID, presented, "")
+							}
+							if !pOK {
+								if strings.TrimSpace(norm.PrepareID) != "" {
+									writeError(w, 400, "prepared action missing or expired; prepare again")
+									return
+								}
+								var bErr error
+								prep, bErr = h.store.prepareLighterBatchOrderAction(ctx, sessHash, vRec.ID, batchReq, hasOwner)
+								if bErr != nil {
+									writeHyperliquidExecError(w, bErr)
+									return
+								}
+								h.store.storeLighterPrepared(prep)
+							}
+							if prep.RequiresStepUp || (hasOwner && presented != "") {
+								if presented == "" {
+									writeLighterStepUpRequired(w, vRec.ID, prep.BindingDigest, prep.ID, prep.ExpiresAt.Unix())
+									return
+								}
+								var stepOK bool
+								orderCtx, stepOK = h.requireStepUpCtxBound(w, r, token, "lighter-sign", vRec.ID, prep.BindingDigest)
+								if !stepOK {
+									return
+								}
+							}
+							h.store.consumeLighterPrepared(prep.ID)
+							orderCtx = withPreparedLighterOrder(orderCtx, prep)
+						} else {
+							prepReq := HyperliquidOrderPrepareRequest{
+								Symbol:          norm.Symbol,
+								Side:            norm.Side,
+								Quantity:        prepQty,
+								Price:           prepPrice,
+								OrderType:       prepStrategy,
+								Strategy:        prepStrategy,
+								Leverage:        norm.Leverage,
+								MarginMode:      norm.MarginMode,
+								ReduceOnly:      norm.ReduceOnly,
+								TimeInForce:     norm.TimeInForce,
+								TriggerPrice:    prepTriggerPrice,
+								TriggerIsMarket: prepTriggerIsMarket,
+								TPSL:            prepTPSL,
+							}
+							prep, pOK := h.store.lookupLighterPrepared(sessHash, vRec.ID, ltPrepKindOrder, norm.PrepareID, presented, "")
+							if !pOK {
+								if strings.TrimSpace(norm.PrepareID) != "" {
+									writeError(w, 400, "prepared action missing or expired; prepare again")
+									return
+								}
+								var pErr error
+								prep, pErr = h.store.prepareLighterOrderAction(ctx, sessHash, vRec.ID, prepReq, ltPrepKindOrder, hasOwner, 0, nil)
+								if pErr != nil {
+									writeHyperliquidExecError(w, pErr)
+									return
+								}
+								h.store.storeLighterPrepared(prep)
+							}
+							if prep.RequiresStepUp || (hasOwner && presented != "") {
+								if presented == "" {
+									writeLighterStepUpRequired(w, vRec.ID, prep.BindingDigest, prep.ID, prep.ExpiresAt.Unix())
+									return
+								}
+								var stepOK bool
+								orderCtx, stepOK = h.requireStepUpCtxBound(w, r, token, "lighter-sign", vRec.ID, prep.BindingDigest)
+								if !stepOK {
+									return
+								}
+							}
+							h.store.consumeLighterPrepared(prep.ID)
+							orderCtx = withPreparedLighterOrder(orderCtx, prep)
+						}
+					} else {
+						estPx := norm.EntryPrice
+						if estPx <= 0 && norm.GridUpper > 0 && norm.GridLower > 0 {
+							estPx = (norm.GridLower + norm.GridUpper) / 2
+						}
+						if pErr := h.store.validateVenueAccountOrderPolicy(ctx, *vRec, norm, norm.Quantity*estPx); pErr != nil {
+							writeHyperliquidExecError(w, fmt.Errorf("%w: %v", trade.ErrRiskRejected, pErr))
+							return
+						}
+						var stepOK bool
+						orderCtx, stepOK = h.requireStepUpCtx(w, r, token, "lighter-sign", vRec.ID)
+						if !stepOK {
+							return
+						}
+					}
+				} else {
+					stepTarget := "trade:" + norm.Venue
+					var ok bool
+					orderCtx, ok = h.requireStepUpCtx(w, r, token, "execute", stepTarget)
+					if !ok {
+						return
+					}
+				}
+			} else if strings.EqualFold(norm.Venue, marketdata.VenueHyperliquid) && strings.HasPrefix(strings.ToLower(strings.TrimPrefix(strings.TrimSpace(norm.AccountID), "@")), "venue:") {
 				if vRec, _, ok := h.store.resolveHyperliquidCustodyV2Account(ctx, norm.AccountID); ok && vRec != nil {
 					if _, gErr := h.store.checkHyperliquidAccountTradingGuard(ctx, vRec.ID); gErr != nil {
 						writeHyperliquidExecError(w, gErr)

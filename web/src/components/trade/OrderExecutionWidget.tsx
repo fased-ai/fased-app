@@ -417,8 +417,13 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
     (selectedAccount?.id.startsWith("@wallet:") ||
       selectedAccount?.kind === "solana" ||
       selectedAccount?.kind === "hardware");
-  const isHlVenue = effectiveVenue === "hyperliquid";
-  const isHlSpot = isHlVenue && Boolean(effectiveInstrument?.isSpot);
+  const isHlVenue =
+    effectiveVenue === "hyperliquid" || effectiveVenue === "lighter";
+  const isLighterVenue = effectiveVenue === "lighter";
+  const isHlSpot =
+    isHlVenue &&
+    (Boolean(effectiveInstrument?.isSpot) ||
+      (isLighterVenue && effectiveSymbol.includes("/")));
   const onlyIsolated = Boolean(effectiveInstrument?.onlyIsolated);
   const effectiveMaxLeverage = (() => {
     const acctMax = selectedVenueAccount?.policy.maxLeverage || 0;
@@ -499,7 +504,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
 
   const liveQuote = useLivePrice(effectiveVenue, effectiveSymbol, {
     coinId: effectiveInstrument?.coinId,
-    network: isHlVenue ? hlNetwork : undefined,
+    network: isHlVenue || isLighterVenue ? hlNetwork : undefined,
   });
   const liveMarkPrice =
     liveQuote?.price ??
@@ -1246,6 +1251,30 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                     onClick={onOpenSecuritySettings}
                   >
                     {t("Unlock")}
+                  </button>
+                </div>
+              )}
+
+            {isLighterVenue &&
+              execMode === "live" &&
+              selectedVenueAccount?.accountType === "lighter_api" &&
+              !selectedVenueAccount.lighterKeyRegistered &&
+              onManageWallets && (
+                <div
+                  className="trd-builder-fee-bar"
+                  data-testid="trade-lighter-register-bar"
+                >
+                  <span className="trd-builder-fee-label">
+                    <ShieldCheck size={13} aria-hidden="true" />
+                    <span>{t("Lighter L2 key unregistered")}</span>
+                  </span>
+                  <button
+                    type="button"
+                    className="trade-mini-btn is-selected"
+                    data-testid="trade-lighter-register-btn"
+                    onClick={onManageWallets}
+                  >
+                    {t("Register")}
                   </button>
                 </div>
               )}

@@ -25,6 +25,9 @@ func effectiveMarketVenue(venue, network string) string {
 	if v == marketdata.VenueHyperliquid && strings.EqualFold(strings.TrimSpace(network), "testnet") {
 		return marketdata.VenueHyperliquidTestnet
 	}
+	if v == marketdata.VenueLighter && strings.EqualFold(strings.TrimSpace(network), "testnet") {
+		return marketdata.VenueLighterTestnet
+	}
 	return venue
 }
 

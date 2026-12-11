@@ -126,9 +126,12 @@ const LivePositionMarkCell = memo(function LivePositionMarkCell({
   fallbackMark: number;
   hlNetwork: "mainnet" | "testnet";
 }) {
+  const venueLow = venue.trim().toLowerCase();
   const quote = useLivePrice(venue, symbol, {
     network:
-      venue.trim().toLowerCase() === "hyperliquid" ? hlNetwork : undefined,
+      venueLow === "hyperliquid" || venueLow === "lighter"
+        ? hlNetwork
+        : undefined,
   });
   const mark = quote?.price ?? fallbackMark;
   return <td className="is-num mono">{mark > 0 ? formatPrice(mark) : "—"}</td>;
@@ -151,9 +154,12 @@ const LivePositionPnlCell = memo(function LivePositionPnlCell({
   fallbackPnl: number;
   hlNetwork: "mainnet" | "testnet";
 }) {
+  const venueLow = venue.trim().toLowerCase();
   const quote = useLivePrice(venue, symbol, {
     network:
-      venue.trim().toLowerCase() === "hyperliquid" ? hlNetwork : undefined,
+      venueLow === "hyperliquid" || venueLow === "lighter"
+        ? hlNetwork
+        : undefined,
   });
   const uPnl =
     quote?.price && entry > 0 && size > 0
@@ -187,9 +193,12 @@ const LivePositionRoeCell = memo(function LivePositionRoeCell({
   fallbackRoePct?: number;
   hlNetwork: "mainnet" | "testnet";
 }) {
+  const venueLow = venue.trim().toLowerCase();
   const quote = useLivePrice(venue, symbol, {
     network:
-      venue.trim().toLowerCase() === "hyperliquid" ? hlNetwork : undefined,
+      venueLow === "hyperliquid" || venueLow === "lighter"
+        ? hlNetwork
+        : undefined,
   });
   const uPnl =
     quote?.price && entry > 0 && size > 0
@@ -461,10 +470,17 @@ export function PositionsWidget({
     hlTriggerOrders.length + activeSolTriggers.length + triggerPlans.length;
   const twapCount =
     venueTwapStates.length + activeTwapPlans.length + venueTwapFills.length;
+  const isSelectedVenueApi =
+    selectedVenueAccount?.accountType === "hyperliquid_api" ||
+    selectedVenueAccount?.accountType === "lighter_api";
+  const selectedVenueId =
+    selectedVenueAccount?.venue?.trim().toLowerCase() || "hyperliquid";
+  const selectedVenueName = venueDisplayName(selectedVenueId);
+  const selectedVenueShort = selectedVenueId === "lighter" ? "Lighter" : "HL";
   const balancesCount =
     (paperAccount ? 1 : 0) +
     paperSpotBalances.length +
-    (selectedVenueAccount?.accountType === "hyperliquid_api" ? 1 : 0) +
+    (isSelectedVenueApi ? 1 : 0) +
     spotBalances.length +
     (solanaBalance ? 1 + (solanaBalance.tokens?.length ?? 0) : 0);
   const fillsCount = venueFills.length + paperFills.length + solanaFills.length;
@@ -714,6 +730,8 @@ export function PositionsWidget({
     solanaFills,
     sortCol,
     sortDir,
+    selectedVenueId,
+    selectedVenueName,
   );
   const unifiedFunding = [
     ...venueFunding.map((fn, idx) => ({
@@ -723,7 +741,7 @@ export function PositionsWidget({
       szi: fn.szi,
       ratePct: (Number(fn.fundingRate) || 0) * 100,
       payment: Number(fn.usdc) || 0,
-      source: "Hyperliquid",
+      source: selectedVenueName,
     })),
     ...paperFunding.map((pf) => ({
       key: `pfund-${pf.id}`,
@@ -773,7 +791,7 @@ export function PositionsWidget({
   const accountStats = useMemo(() => {
     const totalPosNotional = posRows.reduce((acc, r) => acc + r.notional, 0);
     const totalPosUpnl = posRows.reduce((acc, r) => acc + r.uPnl, 0);
-    if (selectedVenueAccount?.accountType === "hyperliquid_api") {
+    if (isSelectedVenueApi && selectedVenueAccount) {
       const equity = selectedVenueAccount.accountValueUsd ?? 0;
       const marginUsed = selectedVenueAccount.marginUsedUsd ?? 0;
       const avail = selectedVenueAccount.withdrawableUsd ?? 0;
@@ -910,7 +928,7 @@ export function PositionsWidget({
         ["Venue", "Symbol", "Side", "Kind", "Trigger", "Size", "Status"],
         [
           ...hlTriggerOrders.map((vo) => [
-            "Hyperliquid",
+            venueDisplayName(vo.venue || selectedVenueId),
             vo.symbol,
             vo.side,
             vo.isPositionTpsl ? "Pos TP/SL" : vo.orderType,
@@ -996,19 +1014,25 @@ export function PositionsWidget({
           psb.unrealizedPnlUsd,
         ]);
       }
-      if (selectedVenueAccount?.accountType === "hyperliquid_api") {
+      if (isSelectedVenueApi && selectedVenueAccount) {
         balRows.push([
           "USDC",
           selectedVenueAccount.network === "testnet"
-            ? "HL Perp (Testnet)"
-            : "HL Perp",
+            ? `${selectedVenueShort} Perp (Testnet)`
+            : `${selectedVenueShort} Perp`,
           selectedVenueAccount.accountValueUsd ?? 0,
           selectedVenueAccount.withdrawableUsd ?? 0,
           0,
         ]);
       }
       for (const sb of spotBalances) {
-        balRows.push([sb.coin, "HL Spot", sb.total, sb.hold || "0", ""]);
+        balRows.push([
+          sb.coin,
+          `${selectedVenueShort} Spot`,
+          sb.total,
+          sb.hold || "0",
+          "",
+        ]);
       }
       if (solanaBalance) {
         balRows.push([
@@ -1116,29 +1140,26 @@ export function PositionsWidget({
         </div>
 
         <div className="trade-desk-actions">
-          {selectedVenueAccount?.accountType === "hyperliquid_api" &&
-            onScheduleHyperliquidCancel && (
-              <button
-                type="button"
-                className={`trade-mini-btn ${dmsActive ? "is-selected" : ""}`}
-                data-testid="trade-hl-dms-btn"
-                disabled={tradeBusy}
-                title={
-                  dmsActive
-                    ? t(
-                        "Auto-renewing dead-man's switch active; click to clear",
-                      )
-                    : t("Arm 5m auto-renewing dead-man's switch")
-                }
-                onClick={() => {
-                  void onScheduleHyperliquidCancel(dmsActive ? 0 : 300);
-                }}
-              >
-                {dmsActive
-                  ? `${t("DMS")} ${String(Math.floor(dmsRemainingSec / 60)).padStart(2, "0")}:${String(dmsRemainingSec % 60).padStart(2, "0")}`
-                  : t("DMS 5m")}
-              </button>
-            )}
+          {isSelectedVenueApi && onScheduleHyperliquidCancel && (
+            <button
+              type="button"
+              className={`trade-mini-btn ${dmsActive ? "is-selected" : ""}`}
+              data-testid="trade-hl-dms-btn"
+              disabled={tradeBusy}
+              title={
+                dmsActive
+                  ? t("Auto-renewing dead-man's switch active; click to clear")
+                  : t("Arm 5m auto-renewing dead-man's switch")
+              }
+              onClick={() => {
+                void onScheduleHyperliquidCancel(dmsActive ? 0 : 300);
+              }}
+            >
+              {dmsActive
+                ? `${t("DMS")} ${String(Math.floor(dmsRemainingSec / 60)).padStart(2, "0")}:${String(dmsRemainingSec % 60).padStart(2, "0")}`
+                : t("DMS 5m")}
+            </button>
+          )}
           {tab === "orders" &&
             openOrderCount > 0 &&
             onCancelAllOrders &&
@@ -1800,7 +1821,9 @@ export function PositionsWidget({
                   row.symbol,
                   {
                     network:
-                      rowVenueLow === "hyperliquid" ? hlNetwork : undefined,
+                      rowVenueLow === "hyperliquid" || rowVenueLow === "lighter"
+                        ? hlNetwork
+                        : undefined,
                   },
                 );
                 // Strictly resolve price for row.symbol — NEVER fall back to activeMarkPrice of another symbol!
@@ -1869,7 +1892,8 @@ export function PositionsWidget({
                                       row.symbol,
                                       {
                                         network:
-                                          rowVenueLow === "hyperliquid"
+                                          rowVenueLow === "hyperliquid" ||
+                                          rowVenueLow === "lighter"
                                             ? hlNetwork
                                             : undefined,
                                       },
@@ -2017,13 +2041,17 @@ export function PositionsWidget({
             <tbody>
               {hlTriggerOrders.map((vo) => (
                 <tr key={`hlt-${vo.orderId}`}>
-                  <td className="mono">Hyperliquid</td>
+                  <td className="mono">
+                    {venueDisplayName(vo.venue || selectedVenueId)}
+                  </td>
                   <td className="mono">
                     {onSelectSymbol ? (
                       <button
                         type="button"
                         className="trd-link-btn mono"
-                        onClick={() => onSelectSymbol("hyperliquid", vo.symbol)}
+                        onClick={() =>
+                          onSelectSymbol(vo.venue || selectedVenueId, vo.symbol)
+                        }
                       >
                         <strong>{vo.symbol}</strong>
                       </button>
@@ -2457,7 +2485,7 @@ export function PositionsWidget({
                   </tr>
                 ))}
 
-                {selectedVenueAccount?.accountType === "hyperliquid_api" && (
+                {isSelectedVenueApi && selectedVenueAccount && (
                   <tr
                     key="hl-perp-usdc-balance"
                     data-testid="hl-perp-usdc-balance"
@@ -2467,8 +2495,8 @@ export function PositionsWidget({
                     </td>
                     <td className="mono">
                       {selectedVenueAccount.network === "testnet"
-                        ? "HL Perp (Testnet)"
-                        : "HL Perp"}
+                        ? `${selectedVenueShort} Perp (Testnet)`
+                        : `${selectedVenueShort} Perp`}
                     </td>
                     <td className="is-num mono">
                       {formatCurrencyUSD(
@@ -2514,7 +2542,7 @@ export function PositionsWidget({
                     <td className="mono">
                       <strong>{sb.coin}</strong>
                     </td>
-                    <td className="mono">HL Spot</td>
+                    <td className="mono">{`${selectedVenueShort} Spot`}</td>
                     <td className="is-num mono">{sb.total}</td>
                     <td className="is-num mono subtle">
                       {Number(sb.hold || "0") > 0
@@ -2862,6 +2890,8 @@ function useMemoFillRows(
   }>,
   sortCol: string,
   sortDir: SortDir,
+  venueId = "hyperliquid",
+  venueLabel = "Hyperliquid",
 ) {
   const rows: Array<{
     key: string;
@@ -2881,8 +2911,8 @@ function useMemoFillRows(
     ...venueFills.map((f, idx) => ({
       key: `hf-${f.time}-${f.coin}-${idx}`,
       time: f.time,
-      venueId: "hyperliquid",
-      venueLabel: "Hyperliquid",
+      venueId,
+      venueLabel,
       symbol: f.coin,
       dir: f.dir || f.side,
       role:

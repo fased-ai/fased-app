@@ -15,12 +15,28 @@ import (
 )
 
 const (
+	lighterMainnetBaseURL      = "https://mainnet.zklighter.elliot.ai"
+	lighterTestnetBaseURL      = "https://api.testnet.lighter.xyz"
 	lighterOrderBookDetailsURL = "https://mainnet.zklighter.elliot.ai/api/v1/orderBookDetails"
 	lighterOrderBookOrdersURL  = "https://mainnet.zklighter.elliot.ai/api/v1/orderBookOrders"
 	lighterRecentTradesURL     = "https://mainnet.zklighter.elliot.ai/api/v1/recentTrades"
 	lighterCandlesBaseURL      = "https://mainnet.zklighter.elliot.ai/api/v1/candles"
 	yahooChartBaseURL          = "https://query1.finance.yahoo.com/v8/finance/chart/"
 )
+
+func lighterBaseURLForVenue(venue string) string {
+	if strings.EqualFold(strings.TrimSpace(venue), VenueLighterTestnet) {
+		return lighterTestnetBaseURL
+	}
+	return lighterMainnetBaseURL
+}
+
+func lighterCanonicalVenue(venue string) string {
+	if strings.EqualFold(strings.TrimSpace(venue), VenueLighterTestnet) {
+		return VenueLighterTestnet
+	}
+	return VenueLighter
+}
 
 // LighterMarketStats holds real-time funding, open interest, and price telemetry
 // streamed from Lighter market_stats/{market_id} or market_stats/all channels.
@@ -106,7 +122,11 @@ func normalizeLighterSymbol(raw string) string {
 	if mapped, ok := lighterSymbolAliases[up]; ok {
 		return mapped
 	}
-	for _, suf := range []string{"-USDC", "/USDC", "-USDT", "/USDT", "-PERP", "/PERP", ".P"} {
+	// Preserve explicit Lighter Spot pairs (e.g. ETH/USDC, LIT/USDC).
+	if strings.HasSuffix(up, "/USDC") && len(up) > len("/USDC") {
+		return up
+	}
+	for _, suf := range []string{"-USDC", "-USDT", "/USDT", "-PERP", "/PERP", ".P"} {
 		if len(up) > len(suf) && strings.HasSuffix(up, suf) {
 			up = up[:len(up)-len(suf)]
 			break
@@ -292,77 +312,121 @@ func yahooIntervalAndRange(interval string, limit int) (string, string) {
 }
 
 type lighterOrderBookDetail struct {
-	Symbol                string  `json:"symbol"`
-	MarketID              int     `json:"market_id"`
-	MarketType            string  `json:"market_type"`
-	Status                string  `json:"status"`
-	MarkPrice             string  `json:"mark_price"`
-	IndexPrice            string  `json:"index_price"`
-	LastTradePrice        float64 `json:"last_trade_price"`
-	DailyPriceChange      float64 `json:"daily_price_change"`
-	DailyQuoteTokenVolume float64 `json:"daily_quote_token_volume"`
-	OpenInterest          float64 `json:"open_interest"`
-	OpenInterestUSD       string  `json:"open_interest_usd"`
-	FundingRate           string  `json:"funding_rate"`
-	CurrentFundingRate    string  `json:"current_funding_rate"`
-	SizeDecimals          int     `json:"size_decimals"`
-	PriceDecimals         int     `json:"price_decimals"`
-	DefaultInitialMargin  int     `json:"default_initial_margin_fraction"`
+	Symbol                 string `json:"symbol"`
+	MarketID               int    `json:"market_id"`
+	MarketType             string `json:"market_type"`
+	Status                 string `json:"status"`
+	MarkPrice              any    `json:"mark_price"`
+	IndexPrice             any    `json:"index_price"`
+	LastTradePrice         any    `json:"last_trade_price"`
+	DailyPriceChange       any    `json:"daily_price_change"`
+	DailyQuoteTokenVolume  any    `json:"daily_quote_token_volume"`
+	OpenInterest           any    `json:"open_interest"`
+	OpenInterestUSD        any    `json:"open_interest_usd"`
+	FundingRate            any    `json:"funding_rate"`
+	CurrentFundingRate     any    `json:"current_funding_rate"`
+	SizeDecimals           int    `json:"size_decimals"`
+	PriceDecimals          int    `json:"price_decimals"`
+	SupportedSizeDecimals  int    `json:"supported_size_decimals"`
+	SupportedPriceDecimals int    `json:"supported_price_decimals"`
+	DefaultInitialMargin   int    `json:"default_initial_margin_fraction"`
 }
 
 // ParseLighterOrderBookDetails parses Lighter /api/v1/orderBookDetails into curated major Instruments
-// and a complete upper-cased symbol -> market_id lookup map.
+// and a complete upper-cased symbol -> market_id lookup map for mainnet.
 func ParseLighterOrderBookDetails(raw []byte, nowSec int64) ([]Instrument, map[string]int, error) {
+	return ParseLighterOrderBookDetailsForVenue(raw, VenueLighter, nowSec)
+}
+
+// ParseLighterOrderBookDetailsForVenue decodes Lighter /api/v1/orderBookDetails (perps + spot)
+// for either VenueLighter (curated liquid majors + active spot pairs) or VenueLighterTestnet
+// (all active testnet perps + spot pairs).
+func ParseLighterOrderBookDetailsForVenue(raw []byte, venue string, nowSec int64) ([]Instrument, map[string]int, error) {
+	canonVenue := lighterCanonicalVenue(venue)
+	isTestnet := canonVenue == VenueLighterTestnet
 	var doc struct {
-		Code             int                      `json:"code"`
-		OrderBookDetails []lighterOrderBookDetail `json:"order_book_details"`
+		Code                 int                      `json:"code"`
+		OrderBookDetails     []lighterOrderBookDetail `json:"order_book_details"`
+		SpotOrderBookDetails []lighterOrderBookDetail `json:"spot_order_book_details"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return nil, nil, fmt.Errorf("decode lighter orderBookDetails: %w", err)
 	}
-	idMap := make(map[string]int, len(doc.OrderBookDetails))
+	idMap := make(map[string]int, len(doc.OrderBookDetails)+len(doc.SpotOrderBookDetails))
 	instruments := make([]Instrument, 0, 64)
-	for _, row := range doc.OrderBookDetails {
+	appendRow := func(row lighterOrderBookDetail, forcedSpot bool) {
 		sym := strings.ToUpper(strings.TrimSpace(row.Symbol))
 		if sym == "" || (row.Status != "" && !strings.EqualFold(row.Status, "active")) {
-			continue
+			return
+		}
+		isSpot := forcedSpot || strings.EqualFold(strings.TrimSpace(row.MarketType), "spot") || strings.Contains(sym, "/")
+		if isSpot && !strings.Contains(sym, "/") {
+			sym = sym + "/USDC"
 		}
 		idMap[sym] = row.MarketID
-		meta, curated := curatedLighterMajors[sym]
-		if !curated {
-			continue
+		var meta curatedAssetMeta
+		if isSpot {
+			base := strings.SplitN(sym, "/", 2)[0]
+			if !isTestnet {
+				// Keep spot pairs whose base is curated or LIT (Lighter native).
+				if _, ok := curatedLighterMajors[base]; !ok && base != "LIT" {
+					return
+				}
+			}
+			meta = curatedAssetMeta{AssetClass: "crypto_spot", Category: "spot"}
+		} else {
+			curatedMeta, curated := curatedLighterMajors[sym]
+			if !curated {
+				if !isTestnet {
+					return
+				}
+				curatedMeta = curatedAssetMeta{AssetClass: "crypto_perp", Category: "crypto"}
+			}
+			meta = curatedMeta
 		}
-		px := row.LastTradePrice
+		px, _ := parseFloatStrict(row.LastTradePrice)
 		if mp, ok := parseFloatStrict(row.MarkPrice); ok && mp > 0 {
 			if px <= 0 {
 				px = mp
 			}
 		}
-		chg := row.DailyPriceChange
+		chg, _ := parseFloatStrict(row.DailyPriceChange)
+		volQuote, _ := parseFloatStrict(row.DailyQuoteTokenVolume)
+		oiBase, _ := parseFloatStrict(row.OpenInterest)
 		prev := 0.0
 		if px > 0 && chg > -99.9 {
 			prev = px / (1.0 + chg/100.0)
 		}
 		maxLev := 20.0
-		if row.DefaultInitialMargin > 0 {
+		if isSpot {
+			maxLev = 1.0
+		} else if row.DefaultInitialMargin > 0 {
 			maxLev = math.Round(10000.0 / float64(row.DefaultInitialMargin))
 			if maxLev < 1 {
 				maxLev = 1
 			}
 		}
+		priceDec := row.PriceDecimals
+		if priceDec == 0 && row.SupportedPriceDecimals > 0 {
+			priceDec = row.SupportedPriceDecimals
+		}
+		sizeDec := row.SizeDecimals
+		if sizeDec == 0 && row.SupportedSizeDecimals > 0 {
+			sizeDec = row.SupportedSizeDecimals
+		}
 		tick := 0.01
-		if row.PriceDecimals > 0 && row.PriceDecimals <= 8 {
-			tick = math.Pow10(-row.PriceDecimals)
+		if priceDec > 0 && priceDec <= 8 {
+			tick = math.Pow10(-priceDec)
 		}
 		lot := 0.001
-		if row.SizeDecimals >= 0 && row.SizeDecimals <= 8 {
-			lot = math.Pow10(-row.SizeDecimals)
+		if sizeDec >= 0 && sizeDec <= 8 {
+			lot = math.Pow10(-sizeDec)
 		}
 		oiUSD := 0.0
 		if parsedOI, ok := parseFloatStrict(row.OpenInterestUSD); ok && parsedOI > 0 {
 			oiUSD = parsedOI
-		} else if row.OpenInterest > 0 && px > 0 {
-			oiUSD = row.OpenInterest * px
+		} else if oiBase > 0 && px > 0 {
+			oiUSD = oiBase * px
 		}
 		funding := 0.0
 		if fr, ok := parseFloatStrict(row.FundingRate); ok {
@@ -370,11 +434,17 @@ func ParseLighterOrderBookDetails(raw []byte, nowSec int64) ([]Instrument, map[s
 		} else if fr, ok := parseFloatStrict(row.CurrentFundingRate); ok {
 			funding = fr
 		}
+		baseSym := sym
+		quoteSym := "USDC"
+		if parts := strings.SplitN(sym, "/", 2); len(parts) == 2 {
+			baseSym = parts[0]
+			quoteSym = parts[1]
+		}
 		instruments = append(instruments, Instrument{
-			Venue:           VenueLighter,
+			Venue:           canonVenue,
 			Symbol:          sym,
-			Base:            sym,
-			Quote:           "USDC",
+			Base:            baseSym,
+			Quote:           quoteSym,
 			AssetClass:      meta.AssetClass,
 			Category:        meta.Category,
 			TickSize:        tick,
@@ -383,13 +453,19 @@ func ParseLighterOrderBookDetails(raw []byte, nowSec int64) ([]Instrument, map[s
 			MarkPrice:       px,
 			PrevDayPrice:    prev,
 			Change24hPct:    chg,
-			Volume24hUSD:    row.DailyQuoteTokenVolume,
+			Volume24hUSD:    volQuote,
 			OpenInterestUSD: oiUSD,
 			FundingRate:     funding,
-			SzDecimals:      row.SizeDecimals,
+			SzDecimals:      sizeDec,
 			AssetIndex:      row.MarketID,
 			UpdatedAt:       nowSec,
 		})
+	}
+	for _, row := range doc.OrderBookDetails {
+		appendRow(row, false)
+	}
+	for _, row := range doc.SpotOrderBookDetails {
+		appendRow(row, true)
 	}
 	sort.Slice(instruments, func(i, j int) bool {
 		if instruments[i].Volume24hUSD != instruments[j].Volume24hUSD {
@@ -524,23 +600,32 @@ func ParseYahooChart(raw []byte) (bars []Candle, lastPx float64, prevClose float
 	return bars, lastPx, prevClose, nil
 }
 
-func (c *upstreamClient) fetchLighterCatalog(ctx context.Context, nowSec int64) ([]Instrument, map[string]int, error) {
-	raw, err := c.get(ctx, lighterOrderBookDetailsURL)
+func (c *upstreamClient) fetchLighterCatalogForVenue(ctx context.Context, venue string, nowSec int64) ([]Instrument, map[string]int, error) {
+	canonVenue := lighterCanonicalVenue(venue)
+	u := lighterBaseURLForVenue(canonVenue) + "/api/v1/orderBookDetails"
+	raw, err := c.get(ctx, u)
 	if err != nil {
 		return nil, nil, err
 	}
-	items, idMap, err := ParseLighterOrderBookDetails(raw, nowSec)
+	items, idMap, err := ParseLighterOrderBookDetailsForVenue(raw, canonVenue, nowSec)
 	if err != nil {
 		return nil, nil, err
 	}
 	c.lighterMu.Lock()
-	c.lighterIDs = idMap
-	c.lighterAt = c.nowTime()
+	if c.lighterIDs == nil {
+		c.lighterIDs = make(map[string]map[string]int)
+	}
+	if c.lighterAt == nil {
+		c.lighterAt = make(map[string]time.Time)
+	}
+	c.lighterIDs[canonVenue] = idMap
+	c.lighterAt[canonVenue] = c.nowTime()
 	c.lighterMu.Unlock()
 	return items, idMap, nil
 }
 
-func (c *upstreamClient) resolveLighterMarketID(ctx context.Context, sym string) (int, error) {
+func (c *upstreamClient) resolveLighterMarketIDForVenue(ctx context.Context, venue, sym string) (int, error) {
+	canonVenue := lighterCanonicalVenue(venue)
 	rawUp := strings.ToUpper(strings.TrimSpace(sym))
 	norm := normalizeLighterSymbol(sym)
 	lookup := func(idMap map[string]int) (int, bool) {
@@ -552,17 +637,24 @@ func (c *upstreamClient) resolveLighterMarketID(ctx context.Context, sym string)
 				return id, true
 			}
 		}
+		if strings.HasSuffix(rawUp, "/USDC") {
+			base := strings.TrimSuffix(rawUp, "/USDC")
+			if id, ok := idMap[base]; ok {
+				return id, true
+			}
+		}
 		return 0, false
 	}
 
 	c.lighterMu.RLock()
-	id, ok := lookup(c.lighterIDs)
-	fresh := !c.lighterAt.IsZero() && c.nowTime().Sub(c.lighterAt) < 10*time.Minute
+	id, ok := lookup(c.lighterIDs[canonVenue])
+	at := c.lighterAt[canonVenue]
+	fresh := !at.IsZero() && c.nowTime().Sub(at) < 10*time.Minute
 	c.lighterMu.RUnlock()
 	if ok && fresh {
 		return id, nil
 	}
-	_, idMap, err := c.fetchLighterCatalog(ctx, c.nowTime().UTC().Unix())
+	_, idMap, err := c.fetchLighterCatalogForVenue(ctx, canonVenue, c.nowTime().UTC().Unix())
 	if err != nil {
 		if ok {
 			return id, nil
@@ -572,12 +664,17 @@ func (c *upstreamClient) resolveLighterMarketID(ctx context.Context, sym string)
 	if found, exists := lookup(idMap); exists {
 		return found, nil
 	}
-	return 0, fmt.Errorf("lighter market %q not found", sym)
+	return 0, fmt.Errorf("lighter market %q not found on %s", sym, canonVenue)
 }
 
 // ParseLighterOrderBook aggregates Lighter /api/v1/orderBookOrders individual orders into
 // sorted top-of-book L2 depth levels.
 func ParseLighterOrderBook(raw []byte, symbol string, limit int, nowMs int64) (OrderBookSnapshot, error) {
+	return ParseLighterOrderBookForVenue(raw, VenueLighter, symbol, limit, nowMs)
+}
+
+func ParseLighterOrderBookForVenue(raw []byte, venue, symbol string, limit int, nowMs int64) (OrderBookSnapshot, error) {
+	canonVenue := lighterCanonicalVenue(venue)
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
@@ -640,7 +737,7 @@ func ParseLighterOrderBook(raw []byte, symbol string, limit int, nowMs int64) (O
 	if len(bids) == 0 && len(asks) == 0 {
 		return OrderBookSnapshot{}, errors.New("lighter orderBookOrders returned empty book")
 	}
-	return buildOrderBookSnapshot(VenueLighter, symbol, nowMs, bids, asks, VenueLighter), nil
+	return buildOrderBookSnapshot(canonVenue, symbol, nowMs, bids, asks, canonVenue), nil
 }
 
 // ParseLighterTrades decodes Lighter /api/v1/recentTrades responses into ascending TradeTicks.
@@ -695,8 +792,9 @@ func ParseLighterTrades(raw []byte) ([]TradeTick, error) {
 	return out, nil
 }
 
-func (c *upstreamClient) fetchLighterOrderBook(ctx context.Context, symbol string, limit int, nowMs int64) (OrderBookSnapshot, error) {
-	marketID, err := c.resolveLighterMarketID(ctx, symbol)
+func (c *upstreamClient) fetchLighterOrderBookForVenue(ctx context.Context, venue, symbol string, limit int, nowMs int64) (OrderBookSnapshot, error) {
+	canonVenue := lighterCanonicalVenue(venue)
+	marketID, err := c.resolveLighterMarketIDForVenue(ctx, canonVenue, symbol)
 	if err != nil {
 		return OrderBookSnapshot{}, err
 	}
@@ -707,23 +805,24 @@ func (c *upstreamClient) fetchLighterOrderBook(ctx context.Context, symbol strin
 	if orderLimit > 250 {
 		orderLimit = 250
 	}
-	u := fmt.Sprintf("%s?market_id=%d&limit=%d", lighterOrderBookOrdersURL, marketID, orderLimit)
+	u := fmt.Sprintf("%s/api/v1/orderBookOrders?market_id=%d&limit=%d", lighterBaseURLForVenue(canonVenue), marketID, orderLimit)
 	raw, err := c.get(ctx, u)
 	if err != nil {
 		return OrderBookSnapshot{}, err
 	}
-	return ParseLighterOrderBook(raw, normalizeLighterSymbol(symbol), limit, nowMs)
+	return ParseLighterOrderBookForVenue(raw, canonVenue, normalizeLighterSymbol(symbol), limit, nowMs)
 }
 
-func (c *upstreamClient) fetchLighterTrades(ctx context.Context, symbol string, limit int) ([]TradeTick, error) {
-	marketID, err := c.resolveLighterMarketID(ctx, symbol)
+func (c *upstreamClient) fetchLighterTradesForVenue(ctx context.Context, venue, symbol string, limit int) ([]TradeTick, error) {
+	canonVenue := lighterCanonicalVenue(venue)
+	marketID, err := c.resolveLighterMarketIDForVenue(ctx, canonVenue, symbol)
 	if err != nil {
 		return nil, err
 	}
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
-	u := fmt.Sprintf("%s?market_id=%d&limit=%d", lighterRecentTradesURL, marketID, limit)
+	u := fmt.Sprintf("%s/api/v1/recentTrades?market_id=%d&limit=%d", lighterBaseURLForVenue(canonVenue), marketID, limit)
 	raw, err := c.get(ctx, u)
 	if err != nil {
 		return nil, err
@@ -731,8 +830,9 @@ func (c *upstreamClient) fetchLighterTrades(ctx context.Context, symbol string, 
 	return ParseLighterTrades(raw)
 }
 
-func (c *upstreamClient) fetchLighterCandles(ctx context.Context, symbol, interval string, startSec, endSec int64, limit int) ([]Candle, error) {
-	marketID, err := c.resolveLighterMarketID(ctx, symbol)
+func (c *upstreamClient) fetchLighterCandlesForVenue(ctx context.Context, venue, symbol, interval string, startSec, endSec int64, limit int) ([]Candle, error) {
+	canonVenue := lighterCanonicalVenue(venue)
+	marketID, err := c.resolveLighterMarketIDForVenue(ctx, canonVenue, symbol)
 	if err != nil {
 		return nil, err
 	}
@@ -773,6 +873,7 @@ func (c *upstreamClient) fetchLighterCandles(ctx context.Context, symbol, interv
 		needRaw = lighterPageCap * maxPages
 	}
 
+	baseURL := lighterBaseURLForVenue(canonVenue)
 	collected := make([]Candle, 0, minInt(needRaw, lighterPageCap))
 	cursorEnd := endSec
 	for page := 0; page < maxPages; page++ {
@@ -791,8 +892,8 @@ func (c *upstreamClient) fetchLighterCandles(ctx context.Context, symbol, interv
 		if pageStart >= cursorEnd {
 			pageStart = cursorEnd - int64(pageCount)*stepSec
 		}
-		u := fmt.Sprintf("%s?market_id=%d&resolution=%s&start_timestamp=%d&end_timestamp=%d&count_back=%d",
-			lighterCandlesBaseURL, marketID, url.QueryEscape(res), pageStart*1000, cursorEnd*1000, pageCount)
+		u := fmt.Sprintf("%s/api/v1/candles?market_id=%d&resolution=%s&start_timestamp=%d&end_timestamp=%d&count_back=%d",
+			baseURL, marketID, url.QueryEscape(res), pageStart*1000, cursorEnd*1000, pageCount)
 		raw, gErr := c.get(ctx, u)
 		if gErr != nil {
 			if page == 0 {
@@ -858,23 +959,31 @@ func (c *upstreamClient) fetchYahooCandles(ctx context.Context, symbol, interval
 	return bars, nil
 }
 
-func fixtureLighterInstruments(nowSec int64) []Instrument {
-	return []Instrument{
-		{Venue: VenueLighter, Symbol: "GBPUSD", Base: "GBPUSD", Quote: "USDC", AssetClass: "forex", Category: "forex", TickSize: 0.0001, LotSize: 1, MaxLeverage: 25, MarkPrice: 1.3013, PrevDayPrice: 1.3051, Change24hPct: -0.29, Volume24hUSD: 14200000, OpenInterestUSD: 4800000, UpdatedAt: nowSec},
-		{Venue: VenueLighter, Symbol: "EURUSD", Base: "EURUSD", Quote: "USDC", AssetClass: "forex", Category: "forex", TickSize: 0.0001, LotSize: 1, MaxLeverage: 25, MarkPrice: 1.0856, PrevDayPrice: 1.0891, Change24hPct: -0.32, Volume24hUSD: 28400000, OpenInterestUSD: 9100000, UpdatedAt: nowSec},
-		{Venue: VenueLighter, Symbol: "USDJPY", Base: "USDJPY", Quote: "USDC", AssetClass: "forex", Category: "forex", TickSize: 0.001, LotSize: 1, MaxLeverage: 25, MarkPrice: 161.195, PrevDayPrice: 161.012, Change24hPct: 0.11, Volume24hUSD: 19300000, OpenInterestUSD: 6200000, UpdatedAt: nowSec},
-		{Venue: VenueLighter, Symbol: "AUDUSD", Base: "AUDUSD", Quote: "USDC", AssetClass: "forex", Category: "forex", TickSize: 0.0001, LotSize: 1, MaxLeverage: 25, MarkPrice: 0.6542, PrevDayPrice: 0.6561, Change24hPct: -0.29, Volume24hUSD: 8400000, OpenInterestUSD: 2700000, UpdatedAt: nowSec},
-		{Venue: VenueLighter, Symbol: "XAU", Base: "XAU", Quote: "USDC", AssetClass: "commodity", Category: "commodities", TickSize: 0.1, LotSize: 0.01, MaxLeverage: 20, MarkPrice: 3782.62, PrevDayPrice: 3832.97, Change24hPct: -1.31, Volume24hUSD: 64100000, OpenInterestUSD: 21500000, UpdatedAt: nowSec},
-		{Venue: VenueLighter, Symbol: "XAG", Base: "XAG", Quote: "USDC", AssetClass: "commodity", Category: "commodities", TickSize: 0.01, LotSize: 0.1, MaxLeverage: 20, MarkPrice: 45.735, PrevDayPrice: 46.975, Change24hPct: -2.64, Volume24hUSD: 18900000, OpenInterestUSD: 7100000, UpdatedAt: nowSec},
-		{Venue: VenueLighter, Symbol: "WTI", Base: "WTI", Quote: "USDC", AssetClass: "commodity", Category: "commodities", TickSize: 0.01, LotSize: 0.1, MaxLeverage: 20, MarkPrice: 82.64, PrevDayPrice: 82.34, Change24hPct: 0.36, Volume24hUSD: 12400000, OpenInterestUSD: 4100000, UpdatedAt: nowSec},
-		{Venue: VenueLighter, Symbol: "SPX", Base: "SPX", Quote: "USDC", AssetClass: "index", Category: "indices", TickSize: 0.1, LotSize: 0.01, MaxLeverage: 20, MarkPrice: 7258.07, PrevDayPrice: 7257.08, Change24hPct: 0.01, Volume24hUSD: 45600000, OpenInterestUSD: 18200000, UpdatedAt: nowSec},
-		{Venue: VenueLighter, Symbol: "NDX", Base: "NDX", Quote: "USDC", AssetClass: "index", Category: "indices", TickSize: 0.1, LotSize: 0.01, MaxLeverage: 20, MarkPrice: 26852.44, PrevDayPrice: 26691.38, Change24hPct: 0.60, Volume24hUSD: 52300000, OpenInterestUSD: 19900000, UpdatedAt: nowSec},
-		{Venue: VenueLighter, Symbol: "NVDA", Base: "NVDA", Quote: "USDC", AssetClass: "equity", Category: "stocks", TickSize: 0.01, LotSize: 0.1, MaxLeverage: 10, MarkPrice: 130.75, PrevDayPrice: 130.50, Change24hPct: 0.19, Volume24hUSD: 33400000, OpenInterestUSD: 11200000, UpdatedAt: nowSec},
-		{Venue: VenueLighter, Symbol: "AAPL", Base: "AAPL", Quote: "USDC", AssetClass: "equity", Category: "stocks", TickSize: 0.01, LotSize: 0.1, MaxLeverage: 10, MarkPrice: 352.27, PrevDayPrice: 354.05, Change24hPct: -0.50, Volume24hUSD: 21500000, OpenInterestUSD: 8400000, UpdatedAt: nowSec},
-		{Venue: VenueLighter, Symbol: "TSLA", Base: "TSLA", Quote: "USDC", AssetClass: "equity", Category: "stocks", TickSize: 0.01, LotSize: 0.1, MaxLeverage: 10, MarkPrice: 349.02, PrevDayPrice: 364.70, Change24hPct: -4.30, Volume24hUSD: 27800000, OpenInterestUSD: 9300000, UpdatedAt: nowSec},
-		{Venue: VenueLighter, Symbol: "BTC", Base: "BTC", Quote: "USDC", AssetClass: "crypto_perp", Category: "crypto", TickSize: 0.5, LotSize: 0.001, MaxLeverage: 50, MarkPrice: 94500.0, PrevDayPrice: 93800.0, Change24hPct: 0.75, Volume24hUSD: 410000000, OpenInterestUSD: 145000000, UpdatedAt: nowSec},
-		{Venue: VenueLighter, Symbol: "ETH", Base: "ETH", Quote: "USDC", AssetClass: "crypto_perp", Category: "crypto", TickSize: 0.1, LotSize: 0.01, MaxLeverage: 50, MarkPrice: 3350.0, PrevDayPrice: 3310.0, Change24hPct: 1.21, Volume24hUSD: 215000000, OpenInterestUSD: 82000000, UpdatedAt: nowSec},
+func fixtureLighterInstrumentsForVenue(venue string, nowSec int64) []Instrument {
+	canonVenue := lighterCanonicalVenue(venue)
+	items := []Instrument{
+		{Venue: canonVenue, Symbol: "GBPUSD", Base: "GBPUSD", Quote: "USDC", AssetClass: "forex", Category: "forex", TickSize: 0.0001, LotSize: 1, MaxLeverage: 25, MarkPrice: 1.3013, PrevDayPrice: 1.3051, Change24hPct: -0.29, Volume24hUSD: 14200000, OpenInterestUSD: 4800000, UpdatedAt: nowSec},
+		{Venue: canonVenue, Symbol: "EURUSD", Base: "EURUSD", Quote: "USDC", AssetClass: "forex", Category: "forex", TickSize: 0.0001, LotSize: 1, MaxLeverage: 25, MarkPrice: 1.0856, PrevDayPrice: 1.0891, Change24hPct: -0.32, Volume24hUSD: 28400000, OpenInterestUSD: 9100000, UpdatedAt: nowSec},
+		{Venue: canonVenue, Symbol: "USDJPY", Base: "USDJPY", Quote: "USDC", AssetClass: "forex", Category: "forex", TickSize: 0.001, LotSize: 1, MaxLeverage: 25, MarkPrice: 161.195, PrevDayPrice: 161.012, Change24hPct: 0.11, Volume24hUSD: 19300000, OpenInterestUSD: 6200000, UpdatedAt: nowSec},
+		{Venue: canonVenue, Symbol: "AUDUSD", Base: "AUDUSD", Quote: "USDC", AssetClass: "forex", Category: "forex", TickSize: 0.0001, LotSize: 1, MaxLeverage: 25, MarkPrice: 0.6542, PrevDayPrice: 0.6561, Change24hPct: -0.29, Volume24hUSD: 8400000, OpenInterestUSD: 2700000, UpdatedAt: nowSec},
+		{Venue: canonVenue, Symbol: "XAU", Base: "XAU", Quote: "USDC", AssetClass: "commodity", Category: "commodities", TickSize: 0.1, LotSize: 0.01, MaxLeverage: 20, MarkPrice: 3782.62, PrevDayPrice: 3832.97, Change24hPct: -1.31, Volume24hUSD: 64100000, OpenInterestUSD: 21500000, UpdatedAt: nowSec},
+		{Venue: canonVenue, Symbol: "XAG", Base: "XAG", Quote: "USDC", AssetClass: "commodity", Category: "commodities", TickSize: 0.01, LotSize: 0.1, MaxLeverage: 20, MarkPrice: 45.735, PrevDayPrice: 46.975, Change24hPct: -2.64, Volume24hUSD: 18900000, OpenInterestUSD: 7100000, UpdatedAt: nowSec},
+		{Venue: canonVenue, Symbol: "WTI", Base: "WTI", Quote: "USDC", AssetClass: "commodity", Category: "commodities", TickSize: 0.01, LotSize: 0.1, MaxLeverage: 20, MarkPrice: 82.64, PrevDayPrice: 82.34, Change24hPct: 0.36, Volume24hUSD: 12400000, OpenInterestUSD: 4100000, UpdatedAt: nowSec},
+		{Venue: canonVenue, Symbol: "SPX", Base: "SPX", Quote: "USDC", AssetClass: "index", Category: "indices", TickSize: 0.1, LotSize: 0.01, MaxLeverage: 20, MarkPrice: 7258.07, PrevDayPrice: 7257.08, Change24hPct: 0.01, Volume24hUSD: 45600000, OpenInterestUSD: 18200000, UpdatedAt: nowSec},
+		{Venue: canonVenue, Symbol: "NDX", Base: "NDX", Quote: "USDC", AssetClass: "index", Category: "indices", TickSize: 0.1, LotSize: 0.01, MaxLeverage: 20, MarkPrice: 26852.44, PrevDayPrice: 26691.38, Change24hPct: 0.60, Volume24hUSD: 52300000, OpenInterestUSD: 19900000, UpdatedAt: nowSec},
+		{Venue: canonVenue, Symbol: "NVDA", Base: "NVDA", Quote: "USDC", AssetClass: "equity", Category: "stocks", TickSize: 0.01, LotSize: 0.1, MaxLeverage: 10, MarkPrice: 130.75, PrevDayPrice: 130.50, Change24hPct: 0.19, Volume24hUSD: 33400000, OpenInterestUSD: 11200000, UpdatedAt: nowSec},
+		{Venue: canonVenue, Symbol: "AAPL", Base: "AAPL", Quote: "USDC", AssetClass: "equity", Category: "stocks", TickSize: 0.01, LotSize: 0.1, MaxLeverage: 10, MarkPrice: 352.27, PrevDayPrice: 354.05, Change24hPct: -0.50, Volume24hUSD: 21500000, OpenInterestUSD: 8400000, UpdatedAt: nowSec},
+		{Venue: canonVenue, Symbol: "TSLA", Base: "TSLA", Quote: "USDC", AssetClass: "equity", Category: "stocks", TickSize: 0.01, LotSize: 0.1, MaxLeverage: 10, MarkPrice: 349.02, PrevDayPrice: 364.70, Change24hPct: -4.30, Volume24hUSD: 27800000, OpenInterestUSD: 9300000, UpdatedAt: nowSec},
+		{Venue: canonVenue, Symbol: "BTC", Base: "BTC", Quote: "USDC", AssetClass: "crypto_perp", Category: "crypto", TickSize: 0.5, LotSize: 0.001, MaxLeverage: 50, MarkPrice: 94500.0, PrevDayPrice: 93800.0, Change24hPct: 0.75, Volume24hUSD: 410000000, OpenInterestUSD: 145000000, SzDecimals: 5, AssetIndex: 1, UpdatedAt: nowSec},
+		{Venue: canonVenue, Symbol: "ETH", Base: "ETH", Quote: "USDC", AssetClass: "crypto_perp", Category: "crypto", TickSize: 0.1, LotSize: 0.01, MaxLeverage: 50, MarkPrice: 3350.0, PrevDayPrice: 3310.0, Change24hPct: 1.21, Volume24hUSD: 215000000, OpenInterestUSD: 82000000, SzDecimals: 4, AssetIndex: 0, UpdatedAt: nowSec},
+		{Venue: canonVenue, Symbol: "SOL", Base: "SOL", Quote: "USDC", AssetClass: "crypto_perp", Category: "crypto", TickSize: 0.01, LotSize: 0.01, MaxLeverage: 25, MarkPrice: 185.0, PrevDayPrice: 182.5, Change24hPct: 1.37, Volume24hUSD: 120000000, OpenInterestUSD: 42000000, SzDecimals: 3, AssetIndex: 2, UpdatedAt: nowSec},
+		{Venue: canonVenue, Symbol: "ETH/USDC", Base: "ETH", Quote: "USDC", AssetClass: "crypto_spot", Category: "spot", TickSize: 0.01, LotSize: 0.0001, MaxLeverage: 1, MarkPrice: 3350.0, PrevDayPrice: 3310.0, Change24hPct: 1.21, Volume24hUSD: 18000000, OpenInterestUSD: 0, SzDecimals: 4, AssetIndex: 2048, UpdatedAt: nowSec},
 	}
+	return items
+}
+
+func fixtureLighterInstruments(nowSec int64) []Instrument {
+	return fixtureLighterInstrumentsForVenue(VenueLighter, nowSec)
 }
 
 func fixtureYahooInstruments(nowSec int64) []Instrument {
@@ -902,19 +1011,21 @@ func fixtureYahooInstruments(nowSec int64) []Instrument {
 	return out
 }
 
-func (s *Service) applyLighterLiveStatsOverlay(items []Instrument) []Instrument {
+func (s *Service) applyLighterLiveStatsOverlay(venue string, items []Instrument) []Instrument {
 	if s == nil || len(items) == 0 {
 		return items
 	}
+	canonVenue := lighterCanonicalVenue(venue)
 	s.lighterStatsMu.RLock()
-	if len(s.lighterLiveStats) == 0 {
+	bySym := s.lighterLiveStats[canonVenue]
+	if len(bySym) == 0 {
 		s.lighterStatsMu.RUnlock()
 		return items
 	}
 	out := make([]Instrument, len(items))
 	copy(out, items)
 	for i := range out {
-		if st, ok := s.lighterLiveStats[out[i].Symbol]; ok {
+		if st, ok := bySym[out[i].Symbol]; ok {
 			if st.MarkPrice > 0 {
 				out[i].MarkPrice = st.MarkPrice
 			} else if st.LastTradePrice > 0 {
@@ -941,27 +1052,31 @@ func (s *Service) applyLighterLiveStatsOverlay(items []Instrument) []Instrument 
 	return out
 }
 
-func (s *Service) listLighterInstruments(ctx context.Context) ([]Instrument, error) {
+func (s *Service) listLighterInstrumentsForVenue(ctx context.Context, venue string) ([]Instrument, error) {
+	canonVenue := lighterCanonicalVenue(venue)
 	nowSec := s.now().UTC().Unix()
 	if s.fixtureMode {
-		return fixtureLighterInstruments(nowSec), nil
+		return fixtureLighterInstrumentsForVenue(canonVenue, nowSec), nil
 	}
-	if cached, ok := s.lighterCatalogCache.get("lighter"); ok && len(cached) > 0 {
-		return s.applyLighterLiveStatsOverlay(cached), nil
+	if cached, ok := s.lighterCatalogCache.get(canonVenue); ok && len(cached) > 0 {
+		return s.applyLighterLiveStatsOverlay(canonVenue, cached), nil
 	}
-	val, err := s.flight.Do("catalog:lighter", func() (any, error) {
-		if cached, ok := s.lighterCatalogCache.get("lighter"); ok && len(cached) > 0 {
+	val, err := s.flight.Do("catalog:"+canonVenue, func() (any, error) {
+		if cached, ok := s.lighterCatalogCache.get(canonVenue); ok && len(cached) > 0 {
 			return cached, nil
 		}
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
 		defer cancel()
-		items, _, err := s.client.fetchLighterCatalog(fetchCtx, s.now().UTC().Unix())
+		items, _, err := s.client.fetchLighterCatalogForVenue(fetchCtx, canonVenue, s.now().UTC().Unix())
 		if err != nil {
 			return nil, err
 		}
-		s.lighterCatalogCache.set("lighter", items, 60*time.Second)
+		s.lighterCatalogCache.set(canonVenue, items, 60*time.Second)
 		s.lighterStatsMu.Lock()
-		s.lighterLastGood = append([]Instrument(nil), items...)
+		if s.lighterLastGood == nil {
+			s.lighterLastGood = make(map[string][]Instrument)
+		}
+		s.lighterLastGood[canonVenue] = append([]Instrument(nil), items...)
 		s.lighterStatsMu.Unlock()
 		return items, nil
 	})
@@ -969,14 +1084,18 @@ func (s *Service) listLighterInstruments(ctx context.Context) ([]Instrument, err
 		// Never fabricate fake fixture prices on upstream errors in live mode;
 		// serve real last-known live catalog if previously fetched, else return the honest error.
 		s.lighterStatsMu.RLock()
-		lastGood := append([]Instrument(nil), s.lighterLastGood...)
+		lastGood := append([]Instrument(nil), s.lighterLastGood[canonVenue]...)
 		s.lighterStatsMu.RUnlock()
 		if len(lastGood) > 0 {
-			return s.applyLighterLiveStatsOverlay(lastGood), nil
+			return s.applyLighterLiveStatsOverlay(canonVenue, lastGood), nil
 		}
 		return nil, err
 	}
-	return s.applyLighterLiveStatsOverlay(val.([]Instrument)), nil
+	return s.applyLighterLiveStatsOverlay(canonVenue, val.([]Instrument)), nil
+}
+
+func (s *Service) listLighterInstruments(ctx context.Context) ([]Instrument, error) {
+	return s.listLighterInstrumentsForVenue(ctx, VenueLighter)
 }
 
 func (s *Service) listYahooInstruments(ctx context.Context) ([]Instrument, error) {

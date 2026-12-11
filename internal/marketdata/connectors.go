@@ -127,7 +127,7 @@ func venueQuerySymbol(venue, symbol string) string {
 		return base + "-PERPETUAL"
 	case VenueAlpaca:
 		return strings.ToUpper(s)
-	case VenueLighter:
+	case VenueLighter, VenueLighterTestnet:
 		return normalizeLighterSymbol(s)
 	case VenueYahoo:
 		return strings.ToUpper(s)
@@ -959,8 +959,8 @@ func (c *upstreamClient) fetchCandles(ctx context.Context, venue, symbol, interv
 		}
 		return ParseAlpacaBars(raw)
 
-	case VenueLighter:
-		return c.fetchLighterCandles(ctx, qSym, interval, startSec, endSec, limit)
+	case VenueLighter, VenueLighterTestnet:
+		return c.fetchLighterCandlesForVenue(ctx, venue, qSym, interval, startSec, endSec, limit)
 
 	case VenueYahoo:
 		return c.fetchYahooCandles(ctx, qSym, interval, startSec, endSec, limit)
@@ -1123,8 +1123,8 @@ func (c *upstreamClient) fetchOrderBook(ctx context.Context, venue, symbol strin
 			return OrderBookSnapshot{}, err
 		}
 		return ParseKrakenOrderBook(raw, venue, symbol, nowMs)
-	case VenueLighter:
-		return c.fetchLighterOrderBook(ctx, qSym, limit, nowMs)
+	case VenueLighter, VenueLighterTestnet:
+		return c.fetchLighterOrderBookForVenue(ctx, venue, qSym, limit, nowMs)
 	default:
 		return OrderBookSnapshot{}, fmt.Errorf("orderbook not supported on venue %q", venue)
 	}
@@ -1328,8 +1328,8 @@ func (c *upstreamClient) fetchTrades(ctx context.Context, venue, symbol string, 
 			return nil, err
 		}
 		return ParseDeribitTrades(raw)
-	case VenueLighter:
-		return c.fetchLighterTrades(ctx, qSym, limit)
+	case VenueLighter, VenueLighterTestnet:
+		return c.fetchLighterTradesForVenue(ctx, venue, qSym, limit)
 	case VenueSolana:
 		poolAddr, err := c.resolveSolanaPool(ctx, symbol)
 		if err != nil {

@@ -107,6 +107,10 @@ func paperVenueMatches(planVenue, marketVenue, tickVenue string) bool {
 		(tv == marketdata.VenueHyperliquid || tv == marketdata.VenueHyperliquidTestnet) {
 		return true
 	}
+	if (pv == marketdata.VenueLighter || pv == marketdata.VenueLighterTestnet) &&
+		(tv == marketdata.VenueLighter || tv == marketdata.VenueLighterTestnet) {
+		return true
+	}
 	return false
 }
 

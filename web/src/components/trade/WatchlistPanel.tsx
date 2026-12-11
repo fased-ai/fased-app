@@ -53,6 +53,7 @@ import { shortAddress } from "../wallets/wallet-helpers";
 const FILTER_VENUES: readonly { id: "all" | Venue; label: string }[] = [
   { id: "all", label: "All" },
   { id: "hyperliquid", label: "Hyperliquid" },
+  { id: "lighter", label: "Lighter" },
   { id: "solana", label: "Solana" },
 ];
 
@@ -110,10 +111,11 @@ const WatchlistRowMetrics = memo(function WatchlistRowMetrics({
   colMode: "chg" | "vol";
   hlNetwork: "mainnet" | "testnet";
 }) {
+  const vLow = venue.trim().toLowerCase();
   const quote = useLivePrice(venue, symbol, {
     coinId,
     network:
-      venue.trim().toLowerCase() === "hyperliquid" ? hlNetwork : undefined,
+      vLow === "hyperliquid" || vLow === "lighter" ? hlNetwork : undefined,
   });
   const price = quote?.price ?? fallbackPrice ?? 0;
   const chgPct =
@@ -416,7 +418,7 @@ export function WatchlistPanel({
     const solMeta = v === "solana" ? solMetaMap[item.symbol] : undefined;
     const live = livePriceStore.getEntry(item.venue, item.symbol, {
       coinId: hlMatch?.coinId,
-      network: v === "hyperliquid" ? hlNetwork : undefined,
+      network: v === "hyperliquid" || v === "lighter" ? hlNetwork : undefined,
     });
     const price =
       live?.price ??
