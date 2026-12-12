@@ -152,7 +152,7 @@
 }
 
 .wt .dockview-theme-fased .dv-tab {
-  padding: 0 6px;
+  padding: 0 5px;
   min-width: 0;
   color: var(--wt-muted);
   transition: color 0.12s ease;
@@ -224,8 +224,8 @@
 .wt .trd-ff-group-actions {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  padding: 0 4px;
+  gap: 1px;
+  padding: 0 2px;
   height: 100%;
   opacity: 0;
   pointer-events: auto;
@@ -307,8 +307,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   padding: 0;
   border: 0;
   border-radius: 3px;
