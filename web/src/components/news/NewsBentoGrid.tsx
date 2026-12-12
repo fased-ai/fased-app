@@ -38,6 +38,7 @@ export interface NewsBentoGridProps {
   panes: NewsPaneInstance[];
   watchlistSections: string[];
   renderPaneBody: (pane: NewsPaneInstance) => ReactNode;
+  renderPaneControls?: (pane: NewsPaneInstance) => ReactNode;
   onReorder: (fromId: string, toId: string) => void;
   onResize: (
     instanceId: string,
@@ -54,6 +55,7 @@ export function NewsBentoGrid({
   panes,
   watchlistSections,
   renderPaneBody,
+  renderPaneControls,
   onReorder,
   onResize,
   onUpdatePane,
@@ -240,6 +242,9 @@ export function NewsBentoGrid({
           meta.supportsLanePin ||
           meta.supportsWatchlistPin ||
           meta.supportsVenuePin;
+        const paneControls = renderPaneControls
+          ? renderPaneControls(pane)
+          : null;
 
         return (
           <div
@@ -269,13 +274,14 @@ export function NewsBentoGrid({
                 data-testid={`bento-drag-${pane.instanceId}`}
                 draggable={!isMaximized && !isSettingsOpen}
                 onDragStart={(e) => handleDragStart(e, pane.instanceId)}
-                title={`${fullTitle} · ${t("Drag to reorder")}`}
               >
-                <GripHorizontal
-                  size={11}
+                <span
                   className="nws-bento-grip"
+                  title={t("Drag to reorder")}
                   aria-hidden="true"
-                />
+                >
+                  <GripHorizontal size={11} />
+                </span>
                 <span className="nws-bento-ico" title={fullTitle}>
                   <PaneKindIcon kind={displayKind} size={12} />
                 </span>
@@ -308,6 +314,9 @@ export function NewsBentoGrid({
               </div>
 
               <div className="nws-bento-bar-actions">
+                {paneControls && (
+                  <div className="nws-bento-bar-controls">{paneControls}</div>
+                )}
                 <button
                   type="button"
                   className={`nws-bento-act-btn ${isSettingsOpen ? "is-active" : ""}`}

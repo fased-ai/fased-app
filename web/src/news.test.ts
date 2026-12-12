@@ -60,6 +60,7 @@ import { CURATED_LIVE_STREAMS } from "./components/news/NewsLiveStreamsModal";
 import { playSquawkChime } from "./components/news/NewsBreakingRibbon";
 import { deduplicateHeadlines } from "./components/news/NewsHeadlineDedupe";
 import { layoutTreemapTiles } from "./components/news/MarketSentimentTreemap";
+import { layoutVelocityScatterPoints } from "./components/news/NarrativeVelocityScatter";
 import { classifyDivergenceSignal } from "./components/news/AssetCatalystMatrix";
 import {
   addPaneInstance,
@@ -953,5 +954,80 @@ describe("news helpers and API wrappers", () => {
     expect(displayEventTitle(ev, true)).toBe("Fed holds rates");
     expect(displayEventSummary(ev, false)).toBe("Стабильная политика.");
     expect(displayEventSummary(ev, true)).toBe("Steady policy.");
+  });
+
+  it("lays out Narrative Velocity scatter bubbles on log scale without overlapping circles (PR 6J.2)", () => {
+    const sample = [
+      {
+        symbol: "BTC",
+        label: "BTC",
+        venue: "hyperliquid",
+        velocity: 42,
+        reactionPct: 0.5,
+        toneScore: -0.2,
+      },
+      {
+        symbol: "ETH",
+        label: "ETH",
+        venue: "hyperliquid",
+        velocity: 4,
+        reactionPct: 0.1,
+        toneScore: 0.2,
+      },
+      {
+        symbol: "SOL",
+        label: "SOL",
+        venue: "hyperliquid",
+        velocity: 4,
+        reactionPct: 0.2,
+        toneScore: 0.3,
+      },
+      {
+        symbol: "NVDA",
+        label: "NVDA",
+        venue: "hyperliquid",
+        velocity: 4,
+        reactionPct: 0.0,
+        toneScore: 0.1,
+      },
+      {
+        symbol: "MSFT",
+        label: "MSFT",
+        venue: "hyperliquid",
+        velocity: 3,
+        reactionPct: 0.3,
+        toneScore: 0.0,
+      },
+      {
+        symbol: "GOOGL",
+        label: "GOOGL",
+        venue: "hyperliquid",
+        velocity: 3,
+        reactionPct: 0.1,
+        toneScore: 0.0,
+      },
+      {
+        symbol: "META",
+        label: "META",
+        venue: "hyperliquid",
+        velocity: 5,
+        reactionPct: 7.4,
+        toneScore: 0.4,
+      },
+    ];
+    const { items } = layoutVelocityScatterPoints(sample);
+    expect(items).toHaveLength(sample.length);
+    for (let i = 0; i < items.length; i++) {
+      for (let j = i + 1; j < items.length; j++) {
+        const dist = Math.hypot(
+          items[i].x - items[j].x,
+          items[i].y - items[j].y,
+        );
+        expect(dist).toBeGreaterThanOrEqual(items[i].r + items[j].r - 0.5);
+      }
+    }
+    const btc = items.find((i) => i.point.label === "BTC")!;
+    const eth = items.find((i) => i.point.label === "ETH")!;
+    expect(btc.x).toBeGreaterThan(eth.x);
   });
 });

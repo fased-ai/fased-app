@@ -12450,4 +12450,24 @@ export const pageCopy = {
       "实时 Benzinga 突发新闻 WebSocket 与美股行情数据，支持免费模拟盘 API 密钥。",
       "실시간 Benzinga 속보 WebSocket 및 미국 주식 시장 데이터. 무료 모의투자 API 키 지원.",
     ],
+  Agenda: ["Повестка", "Agenda", "日程", "일정"],
+  Tomorrow: ["Завтра", "Mañana", "明天", "내일"],
+  "Expand story": [
+    "Развернуть новость",
+    "Expandir noticia",
+    "展开快讯详情",
+    "기사 펼치기",
+  ],
+  "Collapse story": [
+    "Свернуть новость",
+    "Contraer noticia",
+    "收起快讯详情",
+    "기사 접기",
+  ],
+  "Mentions (log) · 24h Move · Click bubble to trade": [
+    "Упоминания (лог.) · Изм. 24ч · Нажмите для сделки",
+    "Menciones (log) · Cambio 24h · Clic para operar",
+    "提及热度（对数）· 24h 涨跌 · 点击气泡交易",
+    "언급량(로그) · 24시간 등락 · 버블 클릭해 거래",
+  ],
 } satisfies Record<string, [string, string, string, string]>;

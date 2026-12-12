@@ -7,8 +7,9 @@ import {
   type IntelEvent,
   type TapeTickerPulse,
 } from "../../news";
+import { cleanDisplayTicker } from "../../unified-markets";
 
-interface ScatterPoint {
+export interface ScatterPoint {
   symbol: string;
   label: string;
   venue: string;
@@ -18,12 +19,219 @@ interface ScatterPoint {
   price?: number;
 }
 
+export interface LaidOutScatterPoint {
+  point: ScatterPoint;
+  x: number;
+  y: number;
+  r: number;
+  labelX: number;
+  labelY: number;
+  labelAnchor: "start" | "middle" | "end";
+}
+
+interface Box2D {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+function boxesOverlap(a: Box2D, b: Box2D): boolean {
+  return a.x1 < b.x2 && a.x2 > b.x1 && a.y1 < b.y2 && a.y2 > b.y1;
+}
+
+function circleOverlapsBox(
+  cx: number,
+  cy: number,
+  r: number,
+  b: Box2D,
+): boolean {
+  const nearestX = Math.max(b.x1, Math.min(cx, b.x2));
+  const nearestY = Math.max(b.y1, Math.min(cy, b.y2));
+  const dx = cx - nearestX;
+  const dy = cy - nearestY;
+  return dx * dx + dy * dy < (r + 1.5) * (r + 1.5);
+}
+
+/**
+ * Deterministic log-scaled X & symlog Y scatter layout with 2D bubble separation
+ * and collision-free label placement so high-velocity leaders (e.g. BTC) never crush
+ * smaller assets into an unreadable left-side clump.
+ */
+export function layoutVelocityScatterPoints(
+  points: readonly ScatterPoint[],
+  dims = { W: 440, H: 196, padL: 38, padR: 26, padT: 18, padB: 22 },
+): { items: LaidOutScatterPoint[]; maxVel: number; maxAbsY: number } {
+  const { W, H, padL, padR, padT, padB } = dims;
+  const innerW = W - padL - padR;
+  const innerH = H - padT - padB;
+  const midY = padT + innerH / 2;
+
+  const maxVel = Math.max(4, ...points.map((p) => p.velocity));
+  const maxAbsY = Math.max(4, ...points.map((p) => Math.abs(p.reactionPct)));
+  const logMaxVel = Math.log1p(maxVel);
+  const logMaxY = Math.log1p(maxAbsY);
+
+  const nodes = points.map((pt, idx) => {
+    const r = Math.min(11, Math.max(5.5, 4.5 + Math.log1p(pt.velocity) * 2.1));
+    const normX =
+      logMaxVel > 0 ? Math.log1p(Math.max(0, pt.velocity)) / logMaxVel : 0.5;
+    const normY =
+      logMaxY > 0
+        ? (Math.sign(pt.reactionPct) * Math.log1p(Math.abs(pt.reactionPct))) /
+          logMaxY
+        : 0;
+    const targetX = padL + 16 + normX * (innerW - 32);
+    const targetY = midY - normY * (innerH / 2 - 14);
+    // Tiny deterministic seed jitter prevents exact zero-vector ties.
+    const seedAngle = (idx * 2.39996) % (Math.PI * 2);
+    return {
+      point: pt,
+      r,
+      targetX,
+      targetY,
+      x: targetX + Math.cos(seedAngle) * 0.5,
+      y: targetY + Math.sin(seedAngle) * 0.5,
+    };
+  });
+
+  // 28 deterministic repulsion + gentle tether passes keep quadrants faithful without stacking.
+  for (let iter = 0; iter < 28; iter++) {
+    for (let i = 0; i < nodes.length; i++) {
+      for (let j = i + 1; j < nodes.length; j++) {
+        const a = nodes[i];
+        const b = nodes[j];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dist = Math.hypot(dx, dy) || 0.01;
+        const minDist = a.r + b.r + 7;
+        if (dist < minDist) {
+          const push = (minDist - dist) * 0.52;
+          const ux = dx / dist;
+          const uy = dy / dist;
+          a.x -= ux * push;
+          a.y -= uy * push;
+          b.x += ux * push;
+          b.y += uy * push;
+        }
+      }
+    }
+    for (const n of nodes) {
+      n.x += (n.targetX - n.x) * 0.08;
+      n.y += (n.targetY - n.y) * 0.1;
+      n.x = Math.max(padL + n.r + 6, Math.min(W - padR - n.r - 6, n.x));
+      n.y = Math.max(padT + n.r + 12, Math.min(H - padB - n.r - 6, n.y));
+    }
+  }
+
+  // Assign each label the highest-clarity non-overlapping side (top, bottom, right, left).
+  const placedBoxes: Box2D[] = [];
+  const items: LaidOutScatterPoint[] = nodes.map((n) => {
+    const lblW = Math.max(20, n.point.label.length * 5.6 + 4);
+    const lblH = 10;
+    const candidates: Array<{
+      x: number;
+      y: number;
+      anchor: "start" | "middle" | "end";
+      box: Box2D;
+    }> = [
+      {
+        x: n.x,
+        y: n.y - n.r - 4,
+        anchor: "middle",
+        box: {
+          x1: n.x - lblW / 2,
+          y1: n.y - n.r - 4 - lblH,
+          x2: n.x + lblW / 2,
+          y2: n.y - n.r - 3,
+        },
+      },
+      {
+        x: n.x,
+        y: n.y + n.r + 10,
+        anchor: "middle",
+        box: {
+          x1: n.x - lblW / 2,
+          y1: n.y + n.r + 1,
+          x2: n.x + lblW / 2,
+          y2: n.y + n.r + 11,
+        },
+      },
+      {
+        x: n.x + n.r + 4,
+        y: n.y + 3,
+        anchor: "start",
+        box: {
+          x1: n.x + n.r + 3,
+          y1: n.y - 6,
+          x2: n.x + n.r + 3 + lblW,
+          y2: n.y + 4,
+        },
+      },
+      {
+        x: n.x - n.r - 4,
+        y: n.y + 3,
+        anchor: "end",
+        box: {
+          x1: n.x - n.r - 3 - lblW,
+          y1: n.y - 6,
+          x2: n.x - n.r - 3,
+          y2: n.y + 4,
+        },
+      },
+    ];
+
+    let best = candidates[0];
+    let bestPenalty = Number.POSITIVE_INFINITY;
+    for (let ci = 0; ci < candidates.length; ci++) {
+      const c = candidates[ci];
+      let penalty = ci * 0.25;
+      if (
+        c.box.x1 < padL + 2 ||
+        c.box.x2 > W - padR - 2 ||
+        c.box.y1 < padT + 1 ||
+        c.box.y2 > H - padB - 1
+      ) {
+        penalty += 40;
+      }
+      for (const other of nodes) {
+        if (other === n) continue;
+        if (circleOverlapsBox(other.x, other.y, other.r, c.box)) {
+          penalty += 18;
+        }
+      }
+      for (const prev of placedBoxes) {
+        if (boxesOverlap(prev, c.box)) {
+          penalty += 25;
+        }
+      }
+      if (penalty < bestPenalty) {
+        bestPenalty = penalty;
+        best = c;
+      }
+    }
+    placedBoxes.push(best.box);
+    return {
+      point: n.point,
+      x: Number(n.x.toFixed(1)),
+      y: Number(n.y.toFixed(1)),
+      r: Number(n.r.toFixed(1)),
+      labelX: Number(best.x.toFixed(1)),
+      labelY: Number(best.y.toFixed(1)),
+      labelAnchor: best.anchor,
+    };
+  });
+
+  return { items, maxVel, maxAbsY };
+}
+
 export interface NarrativeVelocityScatterProps {
   t: (key: string) => string;
   instruments: Instrument[];
   marketTape?: TapeTickerPulse[];
   events: IntelEvent[];
   filterSymbols?: Set<string>;
+  hideHeader?: boolean;
   onQuickTrade: (opts: {
     symbol: string;
     venue?: string;
@@ -40,6 +248,7 @@ export function NarrativeVelocityScatter({
   marketTape,
   events,
   filterSymbols,
+  hideHeader = false,
   onQuickTrade,
 }: NarrativeVelocityScatterProps) {
   const [hovered, setHovered] = useState<ScatterPoint | null>(null);
@@ -47,13 +256,13 @@ export function NarrativeVelocityScatter({
   const points = useMemo<ScatterPoint[]>(() => {
     const instByBase = new Map<string, Instrument>();
     for (const inst of instruments) {
-      const base = baseTickerFromSymbol(inst.base || inst.symbol);
+      const base = cleanDisplayTicker(inst.symbol, inst.base);
       if (base && !instByBase.has(base)) instByBase.set(base, inst);
     }
 
     const byBase = new Map<string, ScatterPoint>();
     for (const tp of marketTape ?? []) {
-      const base = baseTickerFromSymbol(tp.symbol);
+      const base = cleanDisplayTicker(tp.symbol);
       if (!base) continue;
       if (filterSymbols && filterSymbols.size > 0 && !filterSymbols.has(base)) {
         continue;
@@ -116,174 +325,210 @@ export function NarrativeVelocityScatter({
       .slice(0, 14);
   }, [instruments, marketTape, events, filterSymbols]);
 
-  const maxVel = Math.max(4, ...points.map((p) => p.velocity));
-  const maxAbsY = Math.max(4, ...points.map((p) => Math.abs(p.reactionPct)));
-
-  const W = 420;
-  const H = 190;
-  const padL = 36;
-  const padR = 30;
-  const padT = 20;
-  const padB = 26;
+  const W = 440;
+  const H = 196;
+  const padL = 38;
+  const padR = 26;
+  const padT = 18;
+  const padB = 22;
   const innerW = W - padL - padR;
   const innerH = H - padT - padB;
   const midY = padT + innerH / 2;
   const midX = padL + innerW / 2;
 
+  const { items: laidOut, maxAbsY } = useMemo(
+    () => layoutVelocityScatterPoints(points, { W, H, padL, padR, padT, padB }),
+    [points],
+  );
+
   return (
     <article
-      className="f-panel nws-cmd-card nws-vis-card"
+      className="f-panel nws-cmd-card nws-vis-card nws-scatter-card"
       data-testid="terminal-panel-scatter"
     >
-      <div className="nws-cmd-card-head">
-        <strong className="nws-cmd-card-title">
-          <Activity size={13} aria-hidden="true" />
-          <span>{t("Narrative Velocity")}</span>
-        </strong>
-        {hovered && (
-          <span className="f-mono nws-pill-count">
-            {`${hovered.label} · ${formatSignedPct(hovered.reactionPct)} · ${hovered.velocity}x`}
-          </span>
-        )}
-      </div>
+      {!hideHeader && (
+        <div className="nws-cmd-card-head">
+          <strong className="nws-cmd-card-title">
+            <Activity size={13} aria-hidden="true" />
+            <span>{t("Narrative Velocity")}</span>
+          </strong>
+        </div>
+      )}
 
-      {points.length === 0 ? (
+      {laidOut.length === 0 ? (
         <p className="nws-empty-inline">{t("No market data yet")}</p>
       ) : (
-        <svg
-          className="nws-scatter-svg"
-          viewBox={`0 0 ${W} ${H}`}
-          role="img"
-          aria-label={t("Narrative Velocity")}
-        >
-          {/* Axes & quadrant dividers */}
-          <line
-            x1={padL}
-            y1={midY}
-            x2={W - padR}
-            y2={midY}
-            className="nws-scatter-axis"
-          />
-          <line
-            x1={midX}
-            y1={padT}
-            x2={midX}
-            y2={H - padB}
-            className="nws-scatter-axis is-dashed"
-          />
+        <>
+          <svg
+            className="nws-scatter-svg"
+            viewBox={`0 0 ${W} ${H}`}
+            role="img"
+            aria-label={t("Narrative Velocity")}
+          >
+            {/* Axes & quadrant dividers */}
+            <line
+              x1={padL}
+              y1={midY}
+              x2={W - padR}
+              y2={midY}
+              className="nws-scatter-axis"
+            />
+            <line
+              x1={midX}
+              y1={padT}
+              x2={midX}
+              y2={H - padB}
+              className="nws-scatter-axis is-dashed"
+            />
 
-          {/* Quadrant labels */}
-          <text
-            x={W - padR - 4}
-            y={padT + 10}
-            textAnchor="end"
-            className="nws-scatter-q"
-          >
-            {t("Breakout")}
-          </text>
-          <text
-            x={W - padR - 4}
-            y={H - padB - 4}
-            textAnchor="end"
-            className="nws-scatter-q"
-          >
-            {t("Under-Reacted")}
-          </text>
-          <text x={padL + 4} y={H - padB - 4} className="nws-scatter-q">
-            {t("Reversal")}
-          </text>
+            {/* Quadrant labels */}
+            <text
+              x={W - padR - 2}
+              y={padT + 9}
+              textAnchor="end"
+              className="nws-scatter-q"
+            >
+              {t("Breakout")}
+            </text>
+            <text
+              x={W - padR - 2}
+              y={H - padB - 4}
+              textAnchor="end"
+              className="nws-scatter-q"
+            >
+              {t("Under-Reacted")}
+            </text>
+            <text x={padL + 4} y={H - padB - 4} className="nws-scatter-q">
+              {t("Reversal")}
+            </text>
 
-          {/* Y ticks */}
-          <text
-            x={padL - 4}
-            y={padT + 4}
-            textAnchor="end"
-            className="nws-scatter-tick"
-          >
-            {`+${maxAbsY.toFixed(0)}%`}
-          </text>
-          <text
-            x={padL - 4}
-            y={midY + 3}
-            textAnchor="end"
-            className="nws-scatter-tick"
-          >
-            0%
-          </text>
-          <text
-            x={padL - 4}
-            y={H - padB}
-            textAnchor="end"
-            className="nws-scatter-tick"
-          >
-            {`-${maxAbsY.toFixed(0)}%`}
-          </text>
+            {/* Y ticks */}
+            <text
+              x={padL - 5}
+              y={padT + 5}
+              textAnchor="end"
+              className="nws-scatter-tick"
+            >
+              {`+${maxAbsY.toFixed(0)}%`}
+            </text>
+            <text
+              x={padL - 5}
+              y={midY + 3}
+              textAnchor="end"
+              className="nws-scatter-tick"
+            >
+              0%
+            </text>
+            <text
+              x={padL - 5}
+              y={H - padB}
+              textAnchor="end"
+              className="nws-scatter-tick"
+            >
+              {`-${maxAbsY.toFixed(0)}%`}
+            </text>
 
-          {/* Bubbles */}
-          {points.map((pt) => {
-            const r = Math.min(12, 5 + Math.sqrt(pt.velocity) * 2.0);
-            const rawX = padL + (pt.velocity / maxVel) * innerW;
-            const rawY = midY - (pt.reactionPct / maxAbsY) * (innerH / 2);
-            const x = Math.max(padL + r + 2, Math.min(W - padR - r - 2, rawX));
-            const y = Math.max(padT + r + 12, Math.min(H - padB - r - 2, rawY));
-            const cls =
-              pt.toneScore > 0.1
-                ? "is-bull"
-                : pt.toneScore < -0.1
-                  ? "is-bear"
-                  : "is-neutral";
-            const sent =
-              pt.toneScore > 0.1
-                ? "bullish"
-                : pt.toneScore < -0.1
-                  ? "bearish"
-                  : "neutral";
-            return (
-              <g
-                key={pt.label}
-                role="button"
-                tabIndex={0}
-                aria-label={`${pt.label} ${formatSignedPct(pt.reactionPct)}`}
-                className={`nws-scatter-pt ${cls}`}
-                onMouseEnter={() => setHovered(pt)}
-                onMouseLeave={() => setHovered(null)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    onQuickTrade({
-                      symbol: pt.symbol,
-                      venue: pt.venue,
-                      sentiment: sent,
-                      label: pt.label,
-                      markPrice: pt.price,
-                      change24hPct: pt.reactionPct,
-                    });
+            {/* Bubbles with collision-free layout */}
+            {laidOut.map(
+              ({ point: pt, x, y, r, labelX, labelY, labelAnchor }) => {
+                const cls =
+                  pt.toneScore > 0.1
+                    ? "is-bull"
+                    : pt.toneScore < -0.1
+                      ? "is-bear"
+                      : "is-neutral";
+                const sent =
+                  pt.toneScore > 0.1
+                    ? "bullish"
+                    : pt.toneScore < -0.1
+                      ? "bearish"
+                      : "neutral";
+                const isActive = hovered?.label === pt.label;
+                return (
+                  <g
+                    key={pt.label}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`${pt.label} ${formatSignedPct(pt.reactionPct)}`}
+                    className={`nws-scatter-pt ${cls} ${isActive ? "is-hovered" : ""}`}
+                    onMouseEnter={() => setHovered(pt)}
+                    onMouseLeave={() =>
+                      setHovered((cur) =>
+                        cur?.label === pt.label ? null : cur,
+                      )
+                    }
+                    onFocus={() => setHovered(pt)}
+                    onBlur={() =>
+                      setHovered((cur) =>
+                        cur?.label === pt.label ? null : cur,
+                      )
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onQuickTrade({
+                          symbol: pt.symbol,
+                          venue: pt.venue,
+                          sentiment: sent,
+                          label: pt.label,
+                          markPrice: pt.price,
+                          change24hPct: pt.reactionPct,
+                        });
+                      }
+                    }}
+                    onClick={() =>
+                      onQuickTrade({
+                        symbol: pt.symbol,
+                        venue: pt.venue,
+                        sentiment: sent,
+                        label: pt.label,
+                        markPrice: pt.price,
+                        change24hPct: pt.reactionPct,
+                      })
+                    }
+                  >
+                    <circle cx={x} cy={y} r={r} className="nws-scatter-dot" />
+                    <text
+                      x={labelX}
+                      y={labelY}
+                      textAnchor={labelAnchor}
+                      className="nws-scatter-lbl"
+                    >
+                      {pt.label}
+                    </text>
+                  </g>
+                );
+              },
+            )}
+          </svg>
+          {/* Fixed-height status readout prevents vertical layout jerk on hover */}
+          <div
+            className="nws-scatter-footer f-mono"
+            data-testid="scatter-status-bar"
+          >
+            {hovered ? (
+              <span className="nws-scatter-readout">
+                <strong>{hovered.label}</strong>
+                <span
+                  className={
+                    hovered.reactionPct > 0
+                      ? "is-bull"
+                      : hovered.reactionPct < 0
+                        ? "is-bear"
+                        : ""
                   }
-                }}
-                onClick={() =>
-                  onQuickTrade({
-                    symbol: pt.symbol,
-                    venue: pt.venue,
-                    sentiment: sent,
-                    label: pt.label,
-                    markPrice: pt.price,
-                    change24hPct: pt.reactionPct,
-                  })
-                }
-              >
-                <circle cx={x} cy={y} r={r} className="nws-scatter-dot" />
-                <text
-                  x={x}
-                  y={y - r - 3}
-                  textAnchor="middle"
-                  className="nws-scatter-lbl"
                 >
-                  {pt.label}
-                </text>
-              </g>
-            );
-          })}
-        </svg>
+                  {formatSignedPct(hovered.reactionPct)}
+                </span>
+                <span>{`${hovered.velocity}x`}</span>
+              </span>
+            ) : (
+              <span className="nws-scatter-hint">
+                {t("Mentions (log) · 24h Move · Click bubble to trade")}
+              </span>
+            )}
+          </div>
+        </>
       )}
     </article>
   );

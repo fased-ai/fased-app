@@ -22,20 +22,28 @@ export type CalendarViewMode = "grid" | "list";
 export type CalendarImpactFilter = "all" | "high" | "medium" | "low";
 
 const CAL_VIEW_STORAGE_KEY = "fased.news.calendar.view.v1";
+const CAL_COMPACT_VIEW_STORAGE_KEY = "fased.news.calendar.compact.view.v1";
 
-function readCalViewMode(): CalendarViewMode {
+function readCalViewMode(compact: boolean): CalendarViewMode {
   try {
-    return localStorage.getItem(CAL_VIEW_STORAGE_KEY) === "list"
-      ? "list"
-      : "grid";
+    const raw = localStorage.getItem(
+      compact ? CAL_COMPACT_VIEW_STORAGE_KEY : CAL_VIEW_STORAGE_KEY,
+    );
+    if (compact) {
+      return raw === "grid" ? "grid" : "list";
+    }
+    return raw === "list" ? "list" : "grid";
   } catch {
-    return "grid";
+    return compact ? "list" : "grid";
   }
 }
 
-function writeCalViewMode(mode: CalendarViewMode): void {
+function writeCalViewMode(mode: CalendarViewMode, compact: boolean): void {
   try {
-    localStorage.setItem(CAL_VIEW_STORAGE_KEY, mode);
+    localStorage.setItem(
+      compact ? CAL_COMPACT_VIEW_STORAGE_KEY : CAL_VIEW_STORAGE_KEY,
+      mode,
+    );
   } catch {
     // ignore storage errors
   }
@@ -198,6 +206,11 @@ export interface NewsCalendarViewProps {
   core: MarketRequestClient;
   t: (key: string) => string;
   compact?: boolean;
+  hideCompactToolbar?: boolean;
+  viewModeOverride?: CalendarViewMode;
+  onViewModeChange?: (mode: CalendarViewMode) => void;
+  impactOverride?: CalendarImpactFilter;
+  onImpactChange?: (impact: CalendarImpactFilter) => void;
   calendarOverride?: EconomicCalendarSnapshot | null;
   onCreateMacroBlackout: (ev?: EconomicCalendarEvent) => void;
   onOpenFullCalendar?: () => void;
@@ -207,14 +220,25 @@ export function NewsCalendarView({
   core,
   t,
   compact = false,
+  hideCompactToolbar = false,
+  viewModeOverride,
+  onViewModeChange,
+  impactOverride,
+  onImpactChange,
   calendarOverride,
   onCreateMacroBlackout,
   onOpenFullCalendar,
 }: NewsCalendarViewProps) {
-  const [viewMode, setViewMode] = useState<CalendarViewMode>(() =>
-    readCalViewMode(),
+  const [localViewMode, setLocalViewMode] = useState<CalendarViewMode>(() =>
+    readCalViewMode(compact),
   );
-  const [impact, setImpact] = useState<CalendarImpactFilter>("all");
+  const viewMode = viewModeOverride ?? localViewMode;
+  const [localImpact, setLocalImpact] = useState<CalendarImpactFilter>("all");
+  const impact = impactOverride ?? localImpact;
+  const setImpact = (next: CalendarImpactFilter) => {
+    setLocalImpact(next);
+    onImpactChange?.(next);
+  };
   const [category, setCategory] = useState("all");
   const [region, setRegion] = useState("all");
   const [weekOffset, setWeekOffset] = useState(0);
@@ -258,8 +282,9 @@ export function NewsCalendarView({
   }, [compact, core]);
 
   function selectView(next: CalendarViewMode) {
-    setViewMode(next);
-    writeCalViewMode(next);
+    setLocalViewMode(next);
+    writeCalViewMode(next, compact);
+    onViewModeChange?.(next);
   }
 
   const allEvents = useMemo(() => calendar?.events ?? [], [calendar]);
@@ -441,150 +466,152 @@ export function NewsCalendarView({
         </div>
       )}
 
-      <div className="nws-cmd-card-head nws-cal-toolbar">
-        <div className="nws-cal-head-left">
-          <div
-            className="nws-reader-view-seg"
-            role="group"
-            aria-label={t("Calendar")}
-          >
-            <button
-              type="button"
-              data-testid={compact ? "cal-compact-grid" : "cal-view-grid"}
-              aria-pressed={viewMode === "grid"}
-              className={viewMode === "grid" ? "is-active" : ""}
-              title={t("Grid")}
-              onClick={() => selectView("grid")}
+      {!(compact && hideCompactToolbar) && (
+        <div className="nws-cmd-card-head nws-cal-toolbar">
+          <div className="nws-cal-head-left">
+            <div
+              className="nws-reader-view-seg"
+              role="group"
+              aria-label={t("Calendar")}
             >
-              <LayoutGrid size={11} aria-hidden="true" />
-              <span>{t("Grid")}</span>
-            </button>
-            <button
-              type="button"
-              data-testid={compact ? "cal-compact-list" : "cal-view-list"}
-              aria-pressed={viewMode === "list"}
-              className={viewMode === "list" ? "is-active" : ""}
-              title={t("List")}
-              onClick={() => selectView("list")}
-            >
-              <List size={11} aria-hidden="true" />
-              <span>{t("List")}</span>
-            </button>
-          </div>
-
-          <div className="nws-cmd-pills-inline">
-            {(
-              [
-                ["all", "All"],
-                ["high", "High"],
-                ["medium", "Med"],
-                ["low", "Low"],
-              ] as const
-            ).map(([imp, lbl]) => (
-              <button
-                key={imp}
-                type="button"
-                data-testid={
-                  compact ? `cal-impact-${imp}` : `cal-full-impact-${imp}`
-                }
-                className={`nws-cat-pill ${impact === imp ? "is-active" : ""}`}
-                onClick={() => setImpact(imp)}
-              >
-                {t(lbl)}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="nws-cal-controls">
-          {viewMode === "grid" && (
-            <div className="nws-cal-nav-group f-mono">
               <button
                 type="button"
-                className="f-icon-btn"
-                title={t("Previous")}
-                aria-label={t("Previous")}
-                onClick={() => setWeekOffset((w) => w - 1)}
+                data-testid={compact ? "cal-compact-grid" : "cal-view-grid"}
+                aria-pressed={viewMode === "grid"}
+                className={viewMode === "grid" ? "is-active" : ""}
+                title={t("Grid")}
+                onClick={() => selectView("grid")}
               >
-                <ChevronLeft size={12} aria-hidden="true" />
+                <LayoutGrid size={11} aria-hidden="true" />
+                <span>{t("Grid")}</span>
               </button>
               <button
                 type="button"
-                className="nws-cat-pill"
-                onClick={() => setWeekOffset(0)}
+                data-testid={compact ? "cal-compact-list" : "cal-view-list"}
+                aria-pressed={viewMode === "list"}
+                className={viewMode === "list" ? "is-active" : ""}
+                title={t("Agenda")}
+                onClick={() => selectView("list")}
               >
-                {weekRangeLabel || t("Today")}
-              </button>
-              <button
-                type="button"
-                className="f-icon-btn"
-                title={t("Next")}
-                aria-label={t("Next")}
-                onClick={() => setWeekOffset((w) => w + 1)}
-              >
-                <ChevronRight size={12} aria-hidden="true" />
+                <List size={11} aria-hidden="true" />
+                <span>{t("List")}</span>
               </button>
             </div>
-          )}
 
-          {categories.length > 1 && (
-            <select
-              className="nws-cmd-mini-select"
-              data-testid={
-                compact ? "cal-category-select" : "cal-full-category-select"
-              }
-              aria-label={t("Category")}
-              value={category}
-              onChange={(e) => setCategory(e.target.value)}
-            >
-              <option value="all">{t("All")}</option>
-              {categories.map((cat) => (
-                <option key={cat} value={cat}>
-                  {cat}
-                </option>
+            <div className="nws-cmd-pills-inline">
+              {(
+                [
+                  ["all", "All"],
+                  ["high", "High"],
+                  ["medium", "Med"],
+                  ["low", "Low"],
+                ] as const
+              ).map(([imp, lbl]) => (
+                <button
+                  key={imp}
+                  type="button"
+                  data-testid={
+                    compact ? `cal-impact-${imp}` : `cal-full-impact-${imp}`
+                  }
+                  className={`nws-cat-pill ${impact === imp ? "is-active" : ""}`}
+                  onClick={() => setImpact(imp)}
+                >
+                  {t(lbl)}
+                </button>
               ))}
-            </select>
-          )}
-          {regions.length > 1 && (
-            <select
-              className="nws-cmd-mini-select"
-              data-testid={
-                compact ? "cal-region-select" : "cal-full-region-select"
-              }
-              aria-label={t("Region")}
-              value={region}
-              onChange={(e) => setRegion(e.target.value)}
-            >
-              <option value="all">{t("All")}</option>
-              {regions.map((reg) => (
-                <option key={reg} value={reg}>
-                  {reg}
-                </option>
-              ))}
-            </select>
-          )}
-          <button
-            type="button"
-            className="f-icon-btn"
-            title={t("Macro Blackout")}
-            aria-label={t("Macro Blackout")}
-            onClick={() => onCreateMacroBlackout(selectedEvent ?? undefined)}
-          >
-            <Zap size={12} aria-hidden="true" />
-          </button>
-          {compact && onOpenFullCalendar && (
+            </div>
+          </div>
+
+          <div className="nws-cal-controls">
+            {viewMode === "grid" && (
+              <div className="nws-cal-nav-group f-mono">
+                <button
+                  type="button"
+                  className="f-icon-btn"
+                  title={t("Previous")}
+                  aria-label={t("Previous")}
+                  onClick={() => setWeekOffset((w) => w - 1)}
+                >
+                  <ChevronLeft size={12} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className="nws-cat-pill"
+                  onClick={() => setWeekOffset(0)}
+                >
+                  {weekRangeLabel || t("Today")}
+                </button>
+                <button
+                  type="button"
+                  className="f-icon-btn"
+                  title={t("Next")}
+                  aria-label={t("Next")}
+                  onClick={() => setWeekOffset((w) => w + 1)}
+                >
+                  <ChevronRight size={12} aria-hidden="true" />
+                </button>
+              </div>
+            )}
+
+            {categories.length > 1 && (
+              <select
+                className="nws-cmd-mini-select"
+                data-testid={
+                  compact ? "cal-category-select" : "cal-full-category-select"
+                }
+                aria-label={t("Category")}
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+              >
+                <option value="all">{t("All")}</option>
+                {categories.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            )}
+            {regions.length > 1 && (
+              <select
+                className="nws-cmd-mini-select"
+                data-testid={
+                  compact ? "cal-region-select" : "cal-full-region-select"
+                }
+                aria-label={t("Region")}
+                value={region}
+                onChange={(e) => setRegion(e.target.value)}
+              >
+                <option value="all">{t("All")}</option>
+                {regions.map((reg) => (
+                  <option key={reg} value={reg}>
+                    {reg}
+                  </option>
+                ))}
+              </select>
+            )}
             <button
               type="button"
               className="f-icon-btn"
-              title={t("Calendar")}
-              aria-label={t("Calendar")}
-              onClick={onOpenFullCalendar}
+              title={t("Macro Blackout")}
+              aria-label={t("Macro Blackout")}
+              onClick={() => onCreateMacroBlackout(selectedEvent ?? undefined)}
             >
-              <Maximize2 size={11} aria-hidden="true" />
+              <Zap size={12} aria-hidden="true" />
             </button>
-          )}
+            {compact && onOpenFullCalendar && (
+              <button
+                type="button"
+                className="f-icon-btn"
+                title={t("Calendar")}
+                aria-label={t("Calendar")}
+                onClick={onOpenFullCalendar}
+              >
+                <Maximize2 size={11} aria-hidden="true" />
+              </button>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {nextHighImpact && (
         <div
@@ -716,56 +743,67 @@ export function NewsCalendarView({
           className="nws-cmd-cal-list"
           data-testid={compact ? "cal-compact-list-view" : "cal-list-view"}
         >
-          {listDays.map((day) => {
-            const { weekday, dateNum } = formatDayHeading(day.date);
-            return (
-              <div key={day.dayKey} className="nws-cal-list-group">
-                <div className="nws-cal-list-day-hdr f-mono">
-                  <strong>{`${weekday} · ${dateNum}`}</strong>
-                  {day.isToday && (
-                    <span className="nws-cal-today-dot">{t("Today")}</span>
-                  )}
-                </div>
-                {day.events.map((ev) => {
-                  const isPast = ev.time > 0 && ev.time < nowSec;
-                  const isSelected = selectedEventId === ev.id;
-                  return (
-                    <button
-                      key={ev.id}
-                      type="button"
-                      className={`nws-cmd-cal-row is-imp-${ev.impact || "low"} ${isPast ? "is-past" : ""} ${isSelected ? "is-selected" : ""}`}
-                      onClick={() =>
-                        setSelectedEventId((prev) =>
-                          prev === ev.id ? "" : ev.id,
-                        )
-                      }
-                    >
-                      <span className="f-mono nws-cal-list-time">
-                        {formatEventTimeShort(ev.time)}
-                      </span>
-                      <span
-                        className={`f-pill f-mono ${ev.impact === "high" ? "is-danger" : ""}`}
+          {(() => {
+            const tmr = new Date();
+            tmr.setUTCDate(tmr.getUTCDate() + 1);
+            const tomorrowKey = utcDayKey(tmr);
+            return listDays.map((day) => {
+              const { weekday, dateNum } = formatDayHeading(day.date);
+              const isTomorrow = day.dayKey === tomorrowKey;
+              return (
+                <div key={day.dayKey} className="nws-cal-list-group">
+                  <div className="nws-cal-list-day-hdr f-mono">
+                    <strong>{`${weekday} · ${dateNum}`}</strong>
+                    {day.isToday && (
+                      <span className="nws-cal-today-dot">{t("Today")}</span>
+                    )}
+                    {!day.isToday && isTomorrow && (
+                      <span className="nws-pill-count">{t("Tomorrow")}</span>
+                    )}
+                  </div>
+                  {day.events.map((ev) => {
+                    const isPast = ev.time > 0 && ev.time < nowSec;
+                    const isSelected = selectedEventId === ev.id;
+                    return (
+                      <button
+                        key={ev.id}
+                        type="button"
+                        className={`nws-cmd-cal-row is-imp-${ev.impact || "low"} ${isPast ? "is-past" : ""} ${isSelected ? "is-selected" : ""}`}
+                        onClick={() =>
+                          setSelectedEventId((prev) =>
+                            prev === ev.id ? "" : ev.id,
+                          )
+                        }
                       >
-                        {ev.country || ev.impact.toUpperCase()}
-                      </span>
-                      <div className="nws-cmd-cal-info">
-                        <strong>{ev.title}</strong>
-                        <span className="f-mono nws-pill-count">
-                          {[
-                            ev.category,
-                            ev.forecast ? `Est ${ev.forecast}` : "",
-                            ev.previous ? `Prev ${ev.previous}` : "",
-                          ]
-                            .filter(Boolean)
-                            .join(" · ")}
+                        <span className="f-mono nws-cal-list-time">
+                          {formatEventTimeShort(ev.time)}
                         </span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            );
-          })}
+                        <span
+                          className={`f-pill f-mono ${ev.impact === "high" ? "is-danger" : ""}`}
+                        >
+                          {ev.country || ev.impact.toUpperCase()}
+                        </span>
+                        <div className="nws-cmd-cal-info">
+                          <strong>{ev.shortLabel || ev.title}</strong>
+                          {(ev.forecast || ev.previous || !compact) && (
+                            <span className="f-mono nws-pill-count">
+                              {[
+                                !compact ? ev.category : "",
+                                ev.forecast ? `Est ${ev.forecast}` : "",
+                                ev.previous ? `Prev ${ev.previous}` : "",
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            });
+          })()}
         </div>
       )}
     </article>
