@@ -408,6 +408,16 @@ it("enforces straight flat bottom underlines (border-radius: 0) on every underli
           `${rel} :: ${sel} (border-radius: ${radiusMatch ? radiusMatch[1].trim() : "missing"})`,
         );
       }
+      // Single-class selectors like `.foo-tab` lose specificity to `.wt button { border-radius: 8px }`;
+      // every underline tab rule must include `button` or `.wt`/parent scoping with >= (0,1,1) specificity.
+      for (const part of sel.split(",")) {
+        const s = part.trim();
+        if (/^\.[a-z0-9_-]+$/i.test(s)) {
+          violations.push(
+            `${rel} :: ${s} (bare class selector loses border-radius: 0 to .wt button; prefix with .wt button${s})`,
+          );
+        }
+      }
     }
   }
 
