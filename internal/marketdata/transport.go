@@ -168,6 +168,7 @@ type upstreamClient struct {
 	lighterMu     sync.RWMutex
 	lighterIDs    map[string]map[string]int
 	lighterAt     map[string]time.Time
+	telemetry     *venueTelemetryStore
 	now           func() time.Time
 }
 
@@ -192,8 +193,30 @@ func newUpstreamClient(override http.RoundTripper) *upstreamClient {
 		cooldownUntil: make(map[string]time.Time),
 		lighterIDs:    make(map[string]map[string]int),
 		lighterAt:     make(map[string]time.Time),
+		telemetry:     newVenueTelemetryStore(time.Now),
 		now:           time.Now,
 	}
+}
+
+func (c *upstreamClient) activeCooldownsByPlugin() map[string]int {
+	out := map[string]int{}
+	if c == nil {
+		return out
+	}
+	now := c.nowTime()
+	c.cooldownMu.Lock()
+	defer c.cooldownMu.Unlock()
+	for host, until := range c.cooldownUntil {
+		rem := int(until.Sub(now).Seconds())
+		if rem <= 0 {
+			continue
+		}
+		id := hostToPluginID(host)
+		if rem > out[id] {
+			out[id] = rem
+		}
+	}
+	return out
 }
 
 func (c *upstreamClient) nowTime() time.Time {
@@ -336,18 +359,30 @@ func (c *upstreamClient) openRequest(ctx context.Context, method, rawURL string,
 		}
 	}
 
+	start := c.nowTime()
 	resp, err := c.http.Do(req)
+	lat := c.nowTime().Sub(start)
 	if err != nil {
+		c.telemetry.record(host, 0, lat, err, false)
 		return nil, "", err
 	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		resp.Body.Close()
-		return nil, "", errors.New("upstream redirect blocked by security policy")
+		redirErr := errors.New("upstream redirect blocked by security policy")
+		c.telemetry.record(host, resp.StatusCode, lat, redirErr, false)
+		return nil, "", redirErr
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
 		ra := resp.Header.Get("Retry-After")
 		resp.Body.Close()
-		return nil, "", c.recordRateLimit(host, ra)
+		rlErr := c.recordRateLimit(host, ra)
+		c.telemetry.record(host, resp.StatusCode, lat, rlErr, true)
+		return nil, "", rlErr
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		c.telemetry.record(host, resp.StatusCode, lat, fmt.Errorf("upstream %s returned HTTP %d", host, resp.StatusCode), false)
+	} else {
+		c.telemetry.record(host, resp.StatusCode, lat, nil, false)
 	}
 	return resp, host, nil
 }

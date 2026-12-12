@@ -730,23 +730,27 @@ func EvaluateDrawingPrice(d ChartDrawing, atTime int64) (float64, bool) {
 
 // CustomFeedSummary describes a user-ingested OHLCV venue+symbol+interval feed.
 type CustomFeedSummary struct {
-	Venue     string `json:"venue,omitempty"`
-	Symbol    string `json:"symbol"`
-	Interval  string `json:"interval"`
-	BarCount  int    `json:"barCount"`
-	LastTime  int64  `json:"lastTime"`
-	UpdatedAt int64  `json:"updatedAt"`
+	Venue         string `json:"venue,omitempty"`
+	Symbol        string `json:"symbol"`
+	Interval      string `json:"interval"`
+	BarCount      int    `json:"barCount"`
+	InsertedCount int    `json:"insertedCount,omitempty"`
+	SkippedCount  int    `json:"skippedCount,omitempty"`
+	MergeMode     string `json:"mergeMode,omitempty"`
+	LastTime      int64  `json:"lastTime"`
+	UpdatedAt     int64  `json:"updatedAt"`
 }
 
 // IngestCandlesRequest imports CSV, JSON, or NDJSON OHLCV bars into SQLite for any venue (defaults to "custom").
 type IngestCandlesRequest struct {
-	Venue    string   `json:"venue,omitempty"`
-	Symbol   string   `json:"symbol"`
-	Interval string   `json:"interval,omitempty"`
-	Format   string   `json:"format,omitempty"`
-	CSV      string   `json:"csv,omitempty"`
-	NDJSON   string   `json:"ndjson,omitempty"`
-	Candles  []Candle `json:"candles,omitempty"`
+	Venue     string   `json:"venue,omitempty"`
+	Symbol    string   `json:"symbol"`
+	Interval  string   `json:"interval,omitempty"`
+	Format    string   `json:"format,omitempty"`
+	MergeMode string   `json:"mergeMode,omitempty"` // fill_missing (default) | overwrite
+	CSV       string   `json:"csv,omitempty"`
+	NDJSON    string   `json:"ndjson,omitempty"`
+	Candles   []Candle `json:"candles,omitempty"`
 }
 
 // BackfillTarget identifies a venue+symbol pair to warm into SQLite.

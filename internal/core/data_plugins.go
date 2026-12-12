@@ -49,6 +49,7 @@ type dataPluginRecord struct {
 	Enabled         bool                `json:"enabled"`
 	DataFeedEnabled bool                `json:"dataFeedEnabled"`
 	TradingEnabled  bool                `json:"tradingEnabled"`
+	UserDisabled    bool                `json:"userDisabled,omitempty"`
 	SupportsFeed    bool                `json:"supportsFeed"`
 	SupportsTrading bool                `json:"supportsTrading"`
 	DefaultChart    bool                `json:"defaultChart,omitempty"`
@@ -71,29 +72,31 @@ type dataPluginsDoc struct {
 // DataPluginView is the safe HTTP-facing representation of a pluggable data/feed/RPC source.
 // Raw API keys and secrets are never serialized into JSON responses.
 type DataPluginView struct {
-	ID              string `json:"id"`
-	Name            string `json:"name"`
-	Category        string `json:"category"`
-	Kind            string `json:"kind,omitempty"`
-	Region          string `json:"region,omitempty"`
-	Cluster         string `json:"cluster,omitempty"`
-	Endpoint        string `json:"endpoint,omitempty"`
-	Enabled         bool   `json:"enabled"`
-	DataFeedEnabled bool   `json:"dataFeedEnabled"`
-	TradingEnabled  bool   `json:"tradingEnabled"`
-	SupportsFeed    bool   `json:"supportsFeed"`
-	SupportsTrading bool   `json:"supportsTrading"`
-	DefaultChart    bool   `json:"defaultChart,omitempty"`
-	BuiltIn         bool   `json:"builtIn"`
-	Custom          bool   `json:"custom,omitempty"`
-	AllowLocalhost  bool   `json:"allowLocalhost,omitempty"`
-	HasAPIKey       bool   `json:"hasApiKey"`
-	HasAPISecret    bool   `json:"hasApiSecret"`
-	MaskedAPIKey    string `json:"maskedApiKey,omitempty"`
-	LastCheckedAt   int64  `json:"lastCheckedAt,omitempty"`
-	LastStatus      string `json:"lastStatus,omitempty"`
-	LastLatencyMs   int64  `json:"lastLatencyMs,omitempty"`
-	LastError       string `json:"lastError,omitempty"`
+	ID              string                     `json:"id"`
+	Name            string                     `json:"name"`
+	Category        string                     `json:"category"`
+	Kind            string                     `json:"kind,omitempty"`
+	Region          string                     `json:"region,omitempty"`
+	Cluster         string                     `json:"cluster,omitempty"`
+	Endpoint        string                     `json:"endpoint,omitempty"`
+	Enabled         bool                       `json:"enabled"`
+	DataFeedEnabled bool                       `json:"dataFeedEnabled"`
+	TradingEnabled  bool                       `json:"tradingEnabled"`
+	UserDisabled    bool                       `json:"userDisabled,omitempty"`
+	SupportsFeed    bool                       `json:"supportsFeed"`
+	SupportsTrading bool                       `json:"supportsTrading"`
+	DefaultChart    bool                       `json:"defaultChart,omitempty"`
+	BuiltIn         bool                       `json:"builtIn"`
+	Custom          bool                       `json:"custom,omitempty"`
+	AllowLocalhost  bool                       `json:"allowLocalhost,omitempty"`
+	HasAPIKey       bool                       `json:"hasApiKey"`
+	HasAPISecret    bool                       `json:"hasApiSecret"`
+	MaskedAPIKey    string                     `json:"maskedApiKey,omitempty"`
+	LastCheckedAt   int64                      `json:"lastCheckedAt,omitempty"`
+	LastStatus      string                     `json:"lastStatus,omitempty"`
+	LastLatencyMs   int64                      `json:"lastLatencyMs,omitempty"`
+	LastError       string                     `json:"lastError,omitempty"`
+	Telemetry       *marketdata.VenueTelemetry `json:"telemetry,omitempty"`
 }
 
 type DataPluginsSummary struct {
@@ -445,6 +448,7 @@ func toDataPluginView(rec dataPluginRecord) DataPluginView {
 		Enabled:         rec.Enabled,
 		DataFeedEnabled: rec.DataFeedEnabled,
 		TradingEnabled:  rec.TradingEnabled,
+		UserDisabled:    rec.UserDisabled,
 		SupportsFeed:    rec.SupportsFeed,
 		SupportsTrading: rec.SupportsTrading,
 		DefaultChart:    rec.DefaultChart,
@@ -670,12 +674,27 @@ func (s *Store) ListDataPlugins() (DataPluginsResponse, error) {
 		return DataPluginsResponse{}, errors.New("workspace store unavailable")
 	}
 	s.pluginsMu.Lock()
-	defer s.pluginsMu.Unlock()
 	doc, err := s.loadDataPluginsLocked()
 	if err != nil {
+		s.pluginsMu.Unlock()
 		return DataPluginsResponse{}, err
 	}
-	return buildPluginsResponse(doc), nil
+	res := buildPluginsResponse(doc)
+	s.pluginsMu.Unlock()
+
+	s.marketDataMu.Lock()
+	md := s.marketData
+	s.marketDataMu.Unlock()
+	if md != nil {
+		telem := md.GetVenueTelemetry()
+		for i := range res.Plugins {
+			if t, ok := telem[res.Plugins[i].ID]; ok {
+				tCopy := t
+				res.Plugins[i].Telemetry = &tCopy
+			}
+		}
+	}
+	return res, nil
 }
 
 func (s *Store) UpdateDataPlugin(ctx context.Context, id string, patch DataPluginPatch) (DataPluginView, error) {
@@ -733,6 +752,7 @@ func (s *Store) UpdateDataPlugin(ctx context.Context, id string, patch DataPlugi
 	}
 	if patch.Enabled != nil {
 		rec.Enabled = *patch.Enabled
+		rec.UserDisabled = !*patch.Enabled
 		if *patch.Enabled && rec.SupportsFeed && patch.DataFeedEnabled == nil {
 			rec.DataFeedEnabled = true
 		}
@@ -749,6 +769,9 @@ func (s *Store) UpdateDataPlugin(ctx context.Context, id string, patch DataPlugi
 		rec.DataFeedEnabled = *patch.DataFeedEnabled
 		if *patch.DataFeedEnabled {
 			rec.Enabled = true
+			rec.UserDisabled = false
+		} else if !rec.Enabled {
+			rec.UserDisabled = true
 		}
 	}
 	if patch.TradingEnabled != nil {
@@ -1093,31 +1116,93 @@ func (s *Store) isMarketVenueEnabled(venue string) bool {
 	return false
 }
 
-// CoreMarketFeedPluginIDs lists the 5 canonical core ticker/chart feeds started together
-// when activating either #trade or #news so both workspaces always share live prices.
-var CoreMarketFeedPluginIDs = []string{"hyperliquid", "lighter", "solana", "binance", "yahoo"}
+// CoreNewsFeedPluginIDs lists the free zero-key ticker/chart feeds activated when
+// enabling #news (or #trade), ensuring live prices, heatmaps, and Solana audits work immediately.
+var CoreNewsFeedPluginIDs = []string{
+	"hyperliquid", "lighter", "solana", "rugcheck", "binance", "okx", "coinbase", "yahoo",
+}
 
-// EnableCoreMarketFeeds atomically activates data feeds for the canonical core market plugins
-// while leaving TradingEnabled strictly untouched.
-func (s *Store) EnableCoreMarketFeeds() ([]string, error) {
+// ProTradingIndicatorPluginIDs lists the additional free zero-key feeds required for
+// full #trade indicators & orderflow (aggregated liquidations, global OI/funding, Options GEX, FRED macro).
+var ProTradingIndicatorPluginIDs = []string{
+	"bybit", "kraken", "deribit", "fred",
+}
+
+// CoreMarketFeedPluginIDs lists the full zero-key Trading + Indicators default feed bundle.
+var CoreMarketFeedPluginIDs = []string{
+	"hyperliquid", "lighter", "solana", "rugcheck", "binance", "okx", "coinbase", "yahoo",
+	"bybit", "kraken", "deribit", "fred",
+}
+
+// BootstrapFeedsResult describes the outcome of an idempotent market feed bootstrap call.
+type BootstrapFeedsResult struct {
+	Scope               string   `json:"scope"`
+	Enabled             []string `json:"enabled"`
+	SkippedUserDisabled []string `json:"skippedUserDisabled,omitempty"`
+	Count               int      `json:"count"`
+}
+
+// BootstrapMarketFeeds atomically activates data feeds for the requested scope ("news" or "trading")
+// while leaving TradingEnabled untouched and respecting manual user opt-outs unless forceReset=true.
+func (s *Store) BootstrapMarketFeeds(scope string, forceReset bool) (BootstrapFeedsResult, error) {
 	if s == nil {
-		return nil, errors.New("workspace store unavailable")
+		return BootstrapFeedsResult{}, errors.New("workspace store unavailable")
 	}
-	s.pluginsMu.Lock()
-	defer s.pluginsMu.Unlock()
-	doc, err := s.loadDataPluginsLocked()
-	if err != nil {
-		return nil, err
+	normScope := strings.ToLower(strings.TrimSpace(scope))
+	if normScope != "news" {
+		normScope = "trading"
 	}
-	want := make(map[string]bool, len(CoreMarketFeedPluginIDs))
-	for _, id := range CoreMarketFeedPluginIDs {
+	targetList := CoreMarketFeedPluginIDs
+	if normScope == "news" {
+		targetList = CoreNewsFeedPluginIDs
+	}
+	want := make(map[string]bool, len(targetList))
+	for _, id := range targetList {
 		want[id] = true
 	}
+
+	s.pluginsMu.Lock()
+	doc, err := s.loadDataPluginsLocked()
+	if err != nil {
+		s.pluginsMu.Unlock()
+		return BootstrapFeedsResult{}, err
+	}
 	var enabledIDs []string
+	var skippedIDs []string
 	changed := false
+	// If all primary trading venues (hyperliquid, lighter, solana) were explicitly stopped
+	// (e.g. via "Stop Feeds" -> zero-feeds state) and zero target exchanges are currently active,
+	// clicking "Start Feeds" / bootstrap must recover the scope rather than staying stuck at 0 feeds.
+	anyTargetEnabled := false
+	allPrimaryUserDisabled := true
+	primaryCount := 0
+	for i := range doc.Plugins {
+		p := doc.Plugins[i]
+		if !want[p.ID] || p.Kind == "solana_security" {
+			continue
+		}
+		if p.Enabled && p.DataFeedEnabled {
+			anyTargetEnabled = true
+		}
+		if p.ID == "hyperliquid" || p.ID == "lighter" || p.ID == "solana" {
+			primaryCount++
+			if !p.UserDisabled {
+				allPrimaryUserDisabled = false
+			}
+		}
+	}
+	effectiveReset := forceReset || (!anyTargetEnabled && primaryCount > 0 && allPrimaryUserDisabled)
 	for i := range doc.Plugins {
 		if !want[doc.Plugins[i].ID] {
 			continue
+		}
+		if doc.Plugins[i].UserDisabled && !effectiveReset {
+			skippedIDs = append(skippedIDs, doc.Plugins[i].ID)
+			continue
+		}
+		if effectiveReset && doc.Plugins[i].UserDisabled {
+			doc.Plugins[i].UserDisabled = false
+			changed = true
 		}
 		if !doc.Plugins[i].Enabled || !doc.Plugins[i].DataFeedEnabled {
 			doc.Plugins[i].Enabled = true
@@ -1131,10 +1216,43 @@ func (s *Store) EnableCoreMarketFeeds() ([]string, error) {
 	}
 	if changed {
 		if err := s.saveDataPluginsLocked(doc); err != nil {
-			return nil, err
+			s.pluginsMu.Unlock()
+			return BootstrapFeedsResult{}, err
 		}
 	}
-	return enabledIDs, nil
+	s.pluginsMu.Unlock()
+
+	if changed {
+		s.marketDataMu.Lock()
+		md := s.marketData
+		s.marketDataMu.Unlock()
+		if md != nil {
+			md.Publish(marketdata.Event{
+				Type:      "data_plugins.changed",
+				Timestamp: s.now().UTC().UnixMilli(),
+				Payload: map[string]any{
+					"scope":   normScope,
+					"enabled": enabledIDs,
+				},
+			})
+		}
+	}
+	return BootstrapFeedsResult{
+		Scope:               normScope,
+		Enabled:             enabledIDs,
+		SkippedUserDisabled: skippedIDs,
+		Count:               len(enabledIDs),
+	}, nil
+}
+
+// EnableCoreMarketFeeds atomically activates data feeds for the canonical Trading default bundle
+// while leaving TradingEnabled strictly untouched.
+func (s *Store) EnableCoreMarketFeeds() ([]string, error) {
+	res, err := s.BootstrapMarketFeeds("trading", false)
+	if err != nil {
+		return nil, err
+	}
+	return res.Enabled, nil
 }
 
 func (s *Store) enabledMarketPluginIDs() map[string]bool {

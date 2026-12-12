@@ -1178,8 +1178,11 @@ func allowed(method, route string) bool {
 		"/api/v1/market/solana/pools", "/api/v1/market/solana/markers", "/api/v1/market/dex/pools",
 		"/api/v1/market/intel/hyperliquid", "/api/v1/market/intel/defillama", "/api/v1/market/intel/calendar",
 		"/api/v1/market/intel/perps-matrix", "/api/v1/market/intel/screener", "/api/v1/market/intel/liqmap", "/api/v1/market/intel/seasonality",
-		"/api/v1/market/intel/cot", "/api/v1/market/intel/treasury-yields", "/api/v1/market/intel/etf-flows", "/api/v1/market/intel/btc-onchain":
+		"/api/v1/market/intel/cot", "/api/v1/market/intel/treasury-yields", "/api/v1/market/intel/etf-flows", "/api/v1/market/intel/btc-onchain",
+		"/api/v1/market/telemetry", "/api/v1/market/storage/inventory", "/api/v1/market/storage/export", "/api/v1/market/sync/status":
 		return method == http.MethodGet
+	case "/api/v1/market/storage/series":
+		return method == http.MethodDelete
 	case "/api/v1/market/custom-feeds":
 		return method == http.MethodGet || method == http.MethodDelete
 	}
@@ -1190,7 +1193,8 @@ func allowed(method, route string) bool {
 	switch route {
 	case "/api/v1/market/recorder/config":
 		return method == http.MethodPut
-	case "/api/v1/market/ingest", "/api/v1/market/backfill", "/api/v1/market/recorder/prune", "/api/v1/market/core-feeds/start":
+	case "/api/v1/market/ingest", "/api/v1/market/backfill", "/api/v1/market/recorder/prune", "/api/v1/market/core-feeds/start",
+		"/api/v1/market/feeds/bootstrap", "/api/v1/market/storage/scan-gaps", "/api/v1/market/storage/repair-gaps", "/api/v1/market/sync/trigger":
 		return method == http.MethodPost
 	case "/api/v1/market/watchlists", "/api/v1/market/drawings":
 		return method == http.MethodGet || method == http.MethodPut
@@ -1351,6 +1355,10 @@ func needsExtendedTimeout(path string) bool {
 		path == "/api/v1/wallets/panic-evacuate" ||
 		path == "/api/v1/wallets/export/tax-csv" ||
 		path == "/api/v1/market/backfill" ||
+		path == "/api/v1/market/storage/scan-gaps" ||
+		path == "/api/v1/market/storage/repair-gaps" ||
+		path == "/api/v1/market/storage/export" ||
+		path == "/api/v1/market/sync/trigger" ||
 		path == "/api/v1/hub/sync" ||
 		path == "/api/v1/mining/pipeline/backtest" ||
 		path == "/api/v1/mining/claim-all" ||
@@ -1371,6 +1379,11 @@ func allowedPassthroughContentType(route, ct string) bool {
 		return strings.HasPrefix(ct, "text/csv")
 	case "/api/v1/system/backup":
 		return strings.HasPrefix(ct, "application/gzip") || strings.HasPrefix(ct, "application/octet-stream")
+	case "/api/v1/market/storage/export":
+		return strings.HasPrefix(ct, "text/csv") ||
+			strings.HasPrefix(ct, "application/json") ||
+			strings.HasPrefix(ct, "application/zip") ||
+			strings.HasPrefix(ct, "application/octet-stream")
 	case "/api/v1/market/points":
 		return strings.HasPrefix(ct, "application/json") ||
 			strings.HasPrefix(ct, "application/x-ndjson") ||
@@ -1385,6 +1398,9 @@ func responseLimit(route string) int64 {
 	// progress and view fields. Other routes keep their original small bound.
 	if route == "/api/v1/system/backup" {
 		return 2 * 1024 * 1024 * 1024
+	}
+	if route == "/api/v1/market/storage/export" {
+		return 64 * 1024 * 1024
 	}
 	if route == "/api/v1/agents" || strings.HasPrefix(route, "/api/v1/agents/v2/") || route == "/api/v1/market/instruments" || route == "/api/v1/solana/token-icons" {
 		return 4 * 1024 * 1024
@@ -1440,6 +1456,27 @@ func allowedQuery(r *http.Request) bool {
 	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/system/backup":
 		for key := range q {
 			if key != "envelope" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/market/storage/inventory":
+		for key := range q {
+			if key != "venue" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/market/storage/export":
+		for key := range q {
+			if key != "venue" && key != "symbol" && key != "interval" && key != "format" && key != "from" && key != "to" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/market/storage/series":
+		for key := range q {
+			if key != "venue" && key != "symbol" && key != "interval" {
 				return false
 			}
 		}

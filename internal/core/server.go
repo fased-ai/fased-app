@@ -658,6 +658,12 @@ func (s *Server) startAgentTasks() {
 			defer recoverBackgroundPanic("worldintel-live-lanes")
 			s.Store.runWorldIntelLiveLanes(ctx)
 		}()
+
+		if len(s.Store.enabledMarketPluginIDs()) > 0 {
+			if md, mErr := s.Store.marketDataService(); mErr == nil && md != nil {
+				md.StartBackgroundSync(ctx, s.Store.isMarketVenueEnabled)
+			}
+		}
 	}
 
 	wg.Add(1)
