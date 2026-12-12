@@ -12573,4 +12573,12 @@ export const pageCopy = {
   ],
   Docs: ["Документация", "Docs", "文档", "문서"],
   Chain: ["Сеть", "Cadena", "链", "체인"],
+  Pane: ["Панель", "Panel", "面板", "패널"],
+  "Empty desk": [
+    "Пустая панель",
+    "Escritorio vacío",
+    "空白工作台",
+    "빈 데스크",
+  ],
+  Mood: ["Фон", "Ánimo", "情绪", "심리"],
 } satisfies Record<string, [string, string, string, string]>;

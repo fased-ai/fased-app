@@ -35,35 +35,21 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
     if (m.type() === "error") errors.push(m.text());
   });
 
-  // 1. Navigate to #intel legacy alias and verify unified News Command Terminal renders by default.
+  // 1. Navigate to #intel legacy alias and verify unified 100dvh Dockview News Cockpit renders by default.
   await page.goto(`${url}/#intel`);
   await expect(
     page.getByRole("heading", { name: "News", exact: true, level: 1 }),
   ).toBeVisible();
   await expect(page.getByTestId("news-command-terminal")).toBeVisible();
-  await expect(page.getByTestId("terminal-panel-heatmap")).toBeVisible();
-  await expect(page.getByTestId("news-situation-map")).toHaveCount(0);
-  await expect(page.getByTestId("terminal-panel-matrix")).toBeVisible();
-  await expect(page.getByTestId("terminal-panel-scatter")).toBeVisible();
-  await expect(page.getByTestId("news-regime-gauge")).toBeVisible();
+  await expect(page.getByTestId("news-cockpit-dock")).toBeVisible();
+  await expect(page.getByTestId("news-market-tape")).toBeVisible();
   await expect(page.getByTestId("terminal-wire-list")).toBeVisible();
-  await expect(page.getByTestId("news-sentiment-pulse")).toBeVisible();
-  await expect(page.getByTestId("terminal-panel-watchlist")).toBeVisible();
-  await expect(page.getByTestId("terminal-panel-predictions")).toBeVisible();
-  const liveTvPanel = page.getByTestId("terminal-panel-livetv");
-  await expect(liveTvPanel).toBeVisible();
-  await expect(liveTvPanel.locator("iframe")).toHaveCount(0);
-  await expect(page.getByTestId("terminal-panel-calendar")).toBeVisible();
-  await expect(page.getByTestId("terminal-panel-screener")).toBeVisible();
-  await expect(page.getByTestId("terminal-panel-workflows")).toBeVisible();
 
   // Auto-selected inline Story Trade Card is populated immediately inside Wire without requiring a click.
   await expect(page.getByTestId("intel-inspector")).not.toContainText(
     "Select a headline to inspect details.",
   );
-  // PR 6J.2: Compact Calendar defaults to Agenda Timeline, Velocity renders fixed status bar, and Wire Signal toggle lives in pane top bar.
-  await expect(page.getByTestId("cal-compact-list-view")).toBeVisible();
-  await expect(page.getByTestId("scatter-status-bar")).toBeVisible();
+  // Wire Signal toggle lives in the Dockview group header.
   await page.getByTestId("wire-mode-signal").click();
   await expect(page.getByTestId("wire-mode-signal")).toHaveAttribute(
     "aria-pressed",
@@ -71,82 +57,114 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
   );
   await page.getByTestId("wire-mode-all").click();
 
-  // Toggle Heatmap Price 24h <-> Sentiment mode (inside Bento pane top bar).
-  await page.getByTestId("heatmap-mode-sentiment").click();
-  await expect(page.getByTestId("heatmap-mode-sentiment")).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
-  await page.getByTestId("heatmap-mode-price").click();
+  if (!isMobile) {
+    // All 6 hero slots of Markets Command fit on one desktop viewport simultaneously.
+    await expect(page.getByTestId("terminal-panel-heatmap")).toBeVisible();
+    await expect(page.getByTestId("news-situation-map")).toHaveCount(0);
+    await expect(page.getByTestId("terminal-panel-watchlist")).toBeVisible();
+    await expect(page.getByTestId("terminal-panel-predictions")).toBeVisible();
+    await expect(page.getByTestId("terminal-panel-calendar")).toBeVisible();
+    await expect(page.getByTestId("cal-compact-list-view")).toBeVisible();
+    await expect(page.getByTestId("news-regime-gauge")).toBeVisible();
+    await expect(page.getByTestId("news-sentiment-pulse")).toBeVisible();
 
-  // Desk Lens switching: Geo lens swaps hero to Global Situation Map; All returns to Heatmap.
-  await page.getByTestId("terminal-lens-geo").click();
-  await expect(page.getByTestId("news-situation-map")).toBeVisible();
-  await page.getByTestId("terminal-lens-macro").click();
-  await expect(page.getByTestId("terminal-lens-macro")).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
-  await expect(page.getByTestId("terminal-panel-heatmap")).toBeVisible();
-  await page.getByTestId("terminal-lens-all").click();
+    // Verify tabbed stacks inside Dockview groups (Velocity, Matrix, Live TV, Screener, Workflows).
+    await page.locator('.nws-dock-tab[data-pane-kind="scatter"]').click();
+    await expect(page.getByTestId("terminal-panel-scatter")).toBeVisible();
+    await expect(page.getByTestId("scatter-status-bar")).toBeVisible();
+    await page.locator('.nws-dock-tab[data-pane-kind="matrix"]').click();
+    await expect(page.getByTestId("terminal-panel-matrix")).toBeVisible();
+    await page.locator('.nws-dock-tab[data-pane-kind="heatmap"]').click();
+    await expect(page.getByTestId("terminal-panel-heatmap")).toBeVisible();
 
-  // 1a. PR 6F.2: Switchable Desk Templates, + Add Pane multi-instance, Per-Card Pin Filter & Resize persistence.
-  await expect(page.getByTestId("news-bento-grid")).toBeVisible();
-  await page.getByTestId("terminal-templates-btn").click();
-  await expect(page.getByTestId("terminal-templates-modal")).toBeVisible();
-  await page.getByTestId("template-card-geo-war-room").click();
-  await expect(page.getByTestId("news-situation-map")).toBeVisible();
-  await page.getByTestId("terminal-templates-btn").click();
-  await page.getByTestId("template-card-markets-command").click();
-  await expect(page.getByTestId("terminal-panel-heatmap")).toBeVisible();
+    await page.locator('.nws-dock-tab[data-pane-kind="livetv"]').click();
+    const liveTvPanel = page.getByTestId("terminal-panel-livetv");
+    await expect(liveTvPanel).toBeVisible();
+    await expect(liveTvPanel.locator("iframe")).toHaveCount(0);
+    await page.locator('.nws-dock-tab[data-pane-kind="workflows"]').click();
+    await expect(page.getByTestId("terminal-panel-workflows")).toBeVisible();
+    await page.locator('.nws-dock-tab[data-pane-kind="pulse"]').click();
 
-  // Add a second News Wire pane and pin its scope to Crypto.
-  const initialCardCount = await page.locator(".nws-bento-card").count();
-  await page.getByTestId("terminal-add-pane-btn").click();
-  await expect(page.getByTestId("terminal-add-pane-drawer")).toBeVisible();
-  await page.getByTestId("add-pane-kind-wire").click();
-  await expect(page.locator(".nws-bento-card")).toHaveCount(
-    initialCardCount + 1,
-  );
-  const addedCard = page.locator(".nws-bento-card").last();
-  const addedId = ((await addedCard.getAttribute("data-testid")) || "").replace(
-    "bento-card-",
-    "",
-  );
-  await page.getByTestId(`bento-settings-btn-${addedId}`).click();
-  await expect(page.getByTestId(`bento-settings-pop-${addedId}`)).toBeVisible();
-  await page.getByTestId("bento-scope-pinned").click();
-  await page.getByTestId("bento-pin-topic-crypto").click();
-  await page.getByTestId("bento-width-8").click();
-  await expect(addedCard).toHaveAttribute("data-col-span", "8");
-  await expect(page.getByTestId(`bento-scope-chip-${addedId}`)).toContainText(
-    "Crypto",
-  );
-  await page.keyboard.press("Escape");
-  await page.getByTestId(`bento-remove-${addedId}`).click();
-  await expect(page.locator(".nws-bento-card")).toHaveCount(initialCardCount);
+    // Toggle Heatmap Price 24h <-> Sentiment mode (inside Dockview pane top bar).
+    await page.getByTestId("heatmap-mode-sentiment").click();
+    await expect(page.getByTestId("heatmap-mode-sentiment")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await page.getByTestId("heatmap-mode-price").click();
 
-  // 1b. PR 6E.3: Inline Quick-Trade Slide-Over Drawer (real Paper order execution inside #news) + Opt-In Dockview Freeform Layout.
-  await page.getByTestId("wl-quick-trade-BTC").click();
-  const qtDrawer = page.getByTestId("news-quick-trade-drawer");
-  await expect(qtDrawer).toBeVisible();
-  await qtDrawer.getByTestId("quick-trade-submit-btn").click();
-  await expect(qtDrawer.getByTestId("quick-trade-success")).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(qtDrawer).toHaveCount(0);
+    // Desk Lens switching: Geo lens auto-focuses Map tab; Macro/All returns to Heatmap.
+    await page.getByTestId("terminal-lens-geo").click();
+    await expect(page.getByTestId("news-situation-map")).toBeVisible();
+    await page.getByTestId("terminal-lens-macro").click();
+    await expect(page.getByTestId("terminal-lens-macro")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId("terminal-panel-heatmap")).toBeVisible();
+    await page.getByTestId("terminal-lens-all").click();
 
-  await page.getByTestId("terminal-layout-freeform").click();
-  await expect(page.getByTestId("news-freeform-dock")).toBeVisible();
-  await expect(page.getByTestId("terminal-freeform-reset-btn")).toBeVisible();
-  await page.getByTestId("terminal-layout-command").click();
-  await expect(page.getByTestId("news-freeform-dock")).toHaveCount(0);
+    // 1a. Switchable 1-screen Dockview Desk Templates, + Add Pane multi-instance, Ghost Pin Scope, Maximize & Close.
+    await page.getByTestId("terminal-templates-btn").click();
+    await expect(page.getByTestId("terminal-templates-modal")).toBeVisible();
+    await page.getByTestId("template-card-geo-war-room").click();
+    await expect(page.getByTestId("news-situation-map")).toBeVisible();
+    await page.getByTestId("terminal-templates-btn").click();
+    await page.getByTestId("template-card-markets-command").click();
+    await expect(page.getByTestId("terminal-panel-heatmap")).toBeVisible();
 
-  // 2. Verify Live Polymarket Predictions inside Command Terminal (Kalshi retired cleanly).
-  const predList = page.getByTestId("intel-predictions-list");
-  await expect(predList).toContainText("Will Fed cut interest rates");
-  await expect(predList).toContainText("YES 62¢");
-  await expect(predList).not.toContainText("Kalshi");
-  await expect(page.getByTestId("wl-venue-scope-select")).toBeVisible();
+    // Add a second News Wire pane and pin its scope to Crypto via the ghost header settings popover.
+    const initialTabCount = await page.locator(".nws-dock-tab").count();
+    await page.getByTestId("terminal-add-pane-btn").click();
+    await expect(page.getByTestId("terminal-add-pane-drawer")).toBeVisible();
+    await page.getByTestId("add-pane-kind-wire").click();
+    await expect(page.locator(".nws-dock-tab")).toHaveCount(
+      initialTabCount + 1,
+    );
+    const addedTab = page
+      .locator('[data-testid^="dock-tab-pane-wire-"]')
+      .last();
+    const addedId = (
+      (await addedTab.getAttribute("data-testid")) || ""
+    ).replace("dock-tab-", "");
+    await page
+      .getByTestId(`dock-settings-btn-${addedId}`)
+      .click({ force: true });
+    await expect(
+      page.getByTestId(`dock-settings-pop-${addedId}`),
+    ).toBeVisible();
+    await page.getByTestId("dock-scope-pinned").click();
+    await page.getByTestId("dock-pin-topic-crypto").click();
+    await expect(page.getByTestId(`dock-scope-chip-${addedId}`)).toContainText(
+      "Crypto",
+    );
+    await page.keyboard.press("Escape");
+    await page
+      .getByTestId(`dock-maximize-btn-${addedId}`)
+      .click({ force: true });
+    await page.keyboard.press("Escape");
+    await page.getByTestId(`dock-close-${addedId}`).click({ force: true });
+    await expect(page.locator(".nws-dock-tab")).toHaveCount(initialTabCount);
+
+    // 1b. Inline Quick-Trade Slide-Over Drawer (real Paper order execution inside #news) + Reset Layout.
+    await page.getByTestId("wl-quick-trade-BTC").click();
+    const qtDrawer = page.getByTestId("news-quick-trade-drawer");
+    await expect(qtDrawer).toBeVisible();
+    await qtDrawer.getByTestId("quick-trade-submit-btn").click();
+    await expect(qtDrawer.getByTestId("quick-trade-success")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(qtDrawer).toHaveCount(0);
+
+    await page.getByTestId("terminal-reset-layout-btn").click();
+    await expect(page.getByTestId("news-cockpit-dock")).toBeVisible();
+
+    // 2. Verify Live Polymarket Predictions inside Command Terminal (Kalshi retired cleanly).
+    const predList = page.getByTestId("intel-predictions-list");
+    await expect(predList).toContainText("Will Fed cut interest rates");
+    await expect(predList).toContainText("YES 62¢");
+    await expect(predList).not.toContainText("Kalshi");
+    await expect(page.getByTestId("wl-venue-scope-select")).toBeVisible();
+  }
 
   // 2b. Switch to News Wire tab (#news/wire) and verify 3-pane filter rail (Category, Regions, Sort).
   await page.getByTestId("news-tab-wire").click();
@@ -270,8 +288,8 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
     .getByTestId("news-translation-toggle")
     .click();
 
-  // 3b. Verify Breaking Flash Ribbon + Audio Squawk toggle (muted by default), opt-in Live Streams modal (zero background iframes), and Story Impact Graph toggle.
-  await expect(page.getByTestId("news-breaking-ribbon")).toBeVisible();
+  // 3b. Verify Theme-Aware Live Market Tape + Audio Squawk toggle (muted by default), opt-in Live Streams modal (zero background iframes), and Story Impact Graph toggle.
+  await expect(page.getByTestId("news-market-tape")).toBeVisible();
   const squawkBtn = page.getByTestId("news-squawk-toggle");
   await expect(squawkBtn).toHaveAttribute("aria-pressed", "false");
   await squawkBtn.click();

@@ -57,7 +57,7 @@ import {
 } from "./components/news/NewsVisualAtoms";
 import { computeChokepointStatuses } from "./components/news/world-map-geo";
 import { CURATED_LIVE_STREAMS } from "./components/news/NewsLiveStreamsModal";
-import { playSquawkChime } from "./components/news/NewsBreakingRibbon";
+import { playSquawkChime } from "./components/news/NewsMarketTape";
 import { deduplicateHeadlines } from "./components/news/NewsHeadlineDedupe";
 import { layoutTreemapTiles } from "./components/news/MarketSentimentTreemap";
 import { layoutVelocityScatterPoints } from "./components/news/NarrativeVelocityScatter";
@@ -67,6 +67,7 @@ import {
   createDefaultDeskStore,
   createWorkspaceFromTemplate,
   filterWatchlistForTopic,
+  getMarketTapeSymbolsForTopic,
   NEWS_DESK_TEMPLATES,
   NEWS_PANE_CATALOG,
   removePaneInstance,
@@ -74,6 +75,7 @@ import {
   resizePane,
   resolveEffectiveTopic,
   snapColSpan,
+  topicUsesPredictionTape,
   updatePaneConfig,
 } from "./components/news/news-desk-templates";
 import {
@@ -794,9 +796,12 @@ describe("news helpers and API wrappers", () => {
     const store = createDefaultDeskStore();
     expect(store.activeDeskId).toBe("markets-command");
     const marketsDesk = store.desks["markets-command"];
-    // Default Markets Command uses Heatmap hero, NOT permanent Situation Map.
+    // Default Markets Command opens with Heatmap hero active (Situation Map tucked as secondary tab).
     expect(marketsDesk.panes[0].kind).toBe("heatmap");
-    expect(marketsDesk.panes.some((p) => p.kind === "map")).toBe(false);
+    expect(
+      NEWS_DESK_TEMPLATES.find((t) => t.id === "markets-command")?.dockLayout[0]
+        .stacks[0].panes[0],
+    ).toBe("heatmap");
 
     // Geopolitics & War Room uses Situation Map hero and specifies auto-packs.
     const geoDesk = createWorkspaceFromTemplate("geo-war-room");
@@ -1029,5 +1034,27 @@ describe("news helpers and API wrappers", () => {
     const btc = items.find((i) => i.point.label === "BTC")!;
     const eth = items.find((i) => i.point.label === "ETH")!;
     expect(btc.x).toBeGreaterThan(eth.x);
+  });
+
+  it("provides valid 1-screen Dockview blueprints for every desk template and theme-matched tape symbols", () => {
+    for (const tpl of NEWS_DESK_TEMPLATES) {
+      expect(tpl.dockLayout.length).toBeGreaterThanOrEqual(2);
+      const widthSum = tpl.dockLayout.reduce((s, c) => s + c.widthRatio, 0);
+      expect(widthSum).toBeCloseTo(1, 2);
+      const layoutPanes = tpl.dockLayout.flatMap((c) =>
+        c.stacks.flatMap((st) => st.panes),
+      );
+      expect(layoutPanes).toEqual(tpl.panes.map((p) => p.kind));
+      for (const col of tpl.dockLayout) {
+        const heightSum = col.stacks.reduce((s, st) => s + st.heightRatio, 0);
+        expect(heightSum).toBeCloseTo(1, 2);
+      }
+    }
+    expect(getMarketTapeSymbolsForTopic("crypto")).toContain("SOL");
+    expect(getMarketTapeSymbolsForTopic("equities")).toContain("NVDA");
+    expect(getMarketTapeSymbolsForTopic("commodities")).toContain("XAU");
+    expect(topicUsesPredictionTape("predictions")).toBe(true);
+    expect(topicUsesPredictionTape("geo")).toBe(true);
+    expect(topicUsesPredictionTape("crypto")).toBe(false);
   });
 });

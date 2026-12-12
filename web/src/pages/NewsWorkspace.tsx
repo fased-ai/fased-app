@@ -69,10 +69,11 @@ import {
 import { NewsCalendarView } from "../components/news/NewsCalendarView";
 import {
   NEWS_SQUAWK_STORAGE_KEY,
-  NewsBreakingRibbon,
+  NewsMarketTape,
   playSquawkChime,
   readSquawkEnabled,
-} from "../components/news/NewsBreakingRibbon";
+} from "../components/news/NewsMarketTape";
+import type { NewsTopicKey } from "../components/news/news-desk-templates";
 import { NewsLiveStreamsModal } from "../components/news/NewsLiveStreamsModal";
 import { NewsCommandTerminal } from "../components/news/NewsCommandTerminal";
 import {
@@ -95,7 +96,7 @@ import {
   searchPolymarketMarkets,
   type PolymarketSearchMarket,
 } from "../predictions";
-import type { EconomicCalendarEvent } from "../market-data";
+import type { EconomicCalendarEvent, Instrument } from "../market-data";
 import { WorkspaceTelemetry } from "../components/WorkspaceTelemetry";
 import { StatusDotRail } from "../components/StatusDotRail";
 import "./NewsWorkspace.css";
@@ -172,6 +173,16 @@ export function NewsWorkspace() {
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [wireTab, setWireTab] = useState<WireTab>(() =>
     wireTabFromRoute(route),
+  );
+  const [terminalTopic, setTerminalTopic] = useState<NewsTopicKey>("all");
+  const [terminalInstruments, setTerminalInstruments] = useState<Instrument[]>(
+    [],
+  );
+  const [subbarCenterEl, setSubbarCenterEl] = useState<HTMLDivElement | null>(
+    null,
+  );
+  const [subbarActionsEl, setSubbarActionsEl] = useState<HTMLDivElement | null>(
+    null,
   );
   const [activeCluster, setActiveCluster] = useState("");
   const [predVenue, setPredVenue] = useState<PredictionVenueFilter>("");
@@ -1184,7 +1195,16 @@ export function NewsWorkspace() {
             </button>
           </div>
         </div>
+        {wireTab === "terminal" && (
+          <div ref={setSubbarCenterEl} className="nws-subbar-center" />
+        )}
         <div className="wt-subbar-actions nws-rail-actions">
+          {wireTab === "terminal" && (
+            <div
+              ref={setSubbarActionsEl}
+              className="nws-subbar-terminal-acts"
+            />
+          )}
           <div
             className="nws-reader-view-seg nws-lang-seg"
             role="group"
@@ -1259,9 +1279,13 @@ export function NewsWorkspace() {
         </div>
       </header>
 
-      <NewsBreakingRibbon
+      <NewsMarketTape
         t={t}
+        topic={terminalTopic}
+        instruments={terminalInstruments}
         events={rawEvents}
+        predictions={predictions}
+        sentimentPulse={sentimentPulse}
         squawkEnabled={squawkEnabled}
         onToggleSquawk={toggleSquawk}
         onSelectEvent={(ev) => {
@@ -1271,9 +1295,13 @@ export function NewsWorkspace() {
             if (route !== "news") navigate("news");
           }
         }}
+        onQuickTrade={(opts) => setQuickTradeTarget(opts)}
+        onTradeMarket={openPolyTrade}
       />
 
-      <div className="nws-body">
+      <div
+        className={`nws-body ${wireTab === "terminal" ? "is-terminal" : ""}`}
+      >
         {error && (
           <div className="nws-error" role="alert">
             {error}
@@ -1324,6 +1352,10 @@ export function NewsWorkspace() {
             onFeedsActivated={() => {
               void loadAll();
             }}
+            subbarCenterHost={subbarCenterEl}
+            subbarActionsHost={subbarActionsEl}
+            onTopicChange={setTerminalTopic}
+            onInstrumentsLoaded={setTerminalInstruments}
           />
         ) : wireTab === "calendar" ? (
           <NewsCalendarView
