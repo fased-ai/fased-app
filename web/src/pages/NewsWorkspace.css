@@ -5989,12 +5989,12 @@
 }
 
 /* Crisp 2-line Wire rows with straight 2px sentiment rail, 3-dot signal strength & inline tickers */
-.nws-cockpit-pane-body .nws-cmd-wire-card {
+.nws-grid-tile-body .nws-cmd-wire-card {
   gap: 0;
   padding: 0;
 }
 
-.nws-cockpit-pane-body .nws-cmd-wire-row {
+.nws-grid-tile-body .nws-cmd-wire-row {
   padding: 6px 8px 6px 10px;
   gap: 4px;
   border-radius: 0;
@@ -6003,15 +6003,15 @@
   border-left-style: solid;
 }
 
-.nws-cockpit-pane-body .nws-cmd-wire-row.is-high-impact.is-sent-bull {
+.nws-grid-tile-body .nws-cmd-wire-row.is-high-impact.is-sent-bull {
   border-left-color: var(--wt-ok);
 }
 
-.nws-cockpit-pane-body .nws-cmd-wire-row.is-high-impact.is-sent-bear {
+.nws-grid-tile-body .nws-cmd-wire-row.is-high-impact.is-sent-bear {
   border-left-color: var(--wt-danger);
 }
 
-.nws-cockpit-pane-body .nws-cmd-wire-row .nws-card-title {
+.nws-grid-tile-body .nws-cmd-wire-row .nws-card-title {
   font-size: 12.5px;
   line-height: 1.32;
   font-weight: 500;
@@ -6251,12 +6251,12 @@
 }
 
 /* Heatmap crisp corner sentiment dots + tight seams */
-.nws-cockpit-pane-body .nws-vis-card {
+.nws-grid-tile-body .nws-vis-card {
   gap: 0;
   padding: 0;
 }
 
-.nws-cockpit-pane-body .nws-treemap-stage {
+.nws-grid-tile-body .nws-treemap-stage {
   border-radius: 0;
 }
 
@@ -6319,30 +6319,30 @@
   white-space: nowrap;
 }
 
-.nws-cockpit-pane-body .nws-cmd-wl-row {
+.nws-grid-tile-body .nws-cmd-wl-row {
   padding: 3px 4px;
   min-height: 26px;
   font-size: 11.5px;
 }
 
 /* Tight institutional Predictions rows */
-.nws-cockpit-pane-body .nws-cmd-pred-row {
+.nws-grid-tile-body .nws-cmd-pred-row {
   padding: 5px 4px;
   gap: 4px;
 }
 
-.nws-cockpit-pane-body .nws-cmd-pred-q {
+.nws-grid-tile-body .nws-cmd-pred-q {
   font-size: 11.5px;
   line-height: 1.3;
 }
 
-.nws-cockpit-pane-body .nws-odds-btn {
+.nws-grid-tile-body .nws-odds-btn {
   height: 20px;
   padding: 0 6px;
   font-size: 10.5px;
 }
 
-.nws-cockpit-pane-body .nws-prob-split-bar {
+.nws-grid-tile-body .nws-prob-split-bar {
   height: 3px;
 }
 
@@ -6371,7 +6371,7 @@
   flex-shrink: 0;
 }
 
-.nws-cockpit-pane-body .nws-cmd-cal-row {
+.nws-grid-tile-body .nws-cmd-cal-row {
   padding: 4px 4px;
   gap: 6px;
   font-size: 11.5px;

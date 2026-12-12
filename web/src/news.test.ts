@@ -69,11 +69,16 @@ import {
   createWorkspaceFromTemplate,
   filterWatchlistForTopic,
   getMarketTapeSymbolsForTopic,
+  GRID_COLS,
+  GRID_VIEWPORT_ROWS,
+  movePaneOnGrid,
   NEWS_DESK_TEMPLATES,
   NEWS_PANE_CATALOG,
+  panesOverlap,
   removePaneInstance,
   reorderPanes,
   resizePane,
+  resizePaneOnGrid,
   resolveEffectiveTopic,
   snapColSpan,
   topicUsesPredictionTape,
@@ -797,12 +802,9 @@ describe("news helpers and API wrappers", () => {
     const store = createDefaultDeskStore();
     expect(store.activeDeskId).toBe("markets-command");
     const marketsDesk = store.desks["markets-command"];
-    // Default Markets Command opens with Heatmap hero active (Situation Map tucked as secondary tab).
+    // Default Markets Command opens with Heatmap hero active and ZERO hidden tabs.
     expect(marketsDesk.panes[0].kind).toBe("heatmap");
-    expect(
-      NEWS_DESK_TEMPLATES.find((t) => t.id === "markets-command")?.dockLayout[0]
-        .stacks[0].panes[0],
-    ).toBe("heatmap");
+    expect(marketsDesk.panes.some((p) => p.kind === "map")).toBe(false);
 
     // Geopolitics & War Room uses Situation Map hero and specifies auto-packs.
     const geoDesk = createWorkspaceFromTemplate("geo-war-room");
@@ -1037,20 +1039,50 @@ describe("news helpers and API wrappers", () => {
     expect(btc.x).toBeGreaterThan(eth.x);
   });
 
-  it("provides valid 1-screen Dockview blueprints for every desk template and theme-matched tape symbols", () => {
+  it("provides zero-overlap 24x24 1-screen independent pane layouts, swap/push move, resize, and theme-matched tape symbols (PR 6K.3)", () => {
     for (const tpl of NEWS_DESK_TEMPLATES) {
-      expect(tpl.dockLayout.length).toBeGreaterThanOrEqual(2);
-      const widthSum = tpl.dockLayout.reduce((s, c) => s + c.widthRatio, 0);
-      expect(widthSum).toBeCloseTo(1, 2);
-      const layoutPanes = tpl.dockLayout.flatMap((c) =>
-        c.stacks.flatMap((st) => st.panes),
-      );
-      expect(layoutPanes).toEqual(tpl.panes.map((p) => p.kind));
-      for (const col of tpl.dockLayout) {
-        const heightSum = col.stacks.reduce((s, st) => s + st.heightRatio, 0);
-        expect(heightSum).toBeCloseTo(1, 2);
+      expect(tpl.panes.length).toBeGreaterThanOrEqual(3);
+      let totalArea = 0;
+      for (let i = 0; i < tpl.panes.length; i++) {
+        const a = tpl.panes[i];
+        expect(a.x).toBeGreaterThanOrEqual(0);
+        expect(a.y).toBeGreaterThanOrEqual(0);
+        expect(a.x + a.w).toBeLessThanOrEqual(GRID_COLS);
+        expect(a.y + a.h).toBeLessThanOrEqual(GRID_VIEWPORT_ROWS);
+        totalArea += a.w * a.h;
+        for (let j = i + 1; j < tpl.panes.length; j++) {
+          expect(panesOverlap(a, tpl.panes[j])).toBe(false);
+        }
+      }
+      // Every template fills the entire 24x24 viewport seamlessly with zero empty gaps.
+      expect(totalArea).toBe(GRID_COLS * GRID_VIEWPORT_ROWS);
+    }
+
+    const desk = createWorkspaceFromTemplate("markets-command");
+    const swapped = movePaneOnGrid(
+      desk.panes,
+      desk.panes[0].instanceId,
+      desk.panes[4].x,
+      desk.panes[4].y,
+      desk.panes[4].instanceId,
+    );
+    expect(swapped[0].x).toBe(desk.panes[4].x);
+    expect(swapped[4].x).toBe(desk.panes[0].x);
+
+    const resized = resizePaneOnGrid(
+      desk.panes,
+      desk.panes[0].instanceId,
+      10,
+      15,
+    );
+    expect(resized[0].w).toBe(10);
+    expect(resized[0].h).toBe(15);
+    for (let i = 0; i < resized.length; i++) {
+      for (let j = i + 1; j < resized.length; j++) {
+        expect(panesOverlap(resized[i], resized[j])).toBe(false);
       }
     }
+
     expect(getMarketTapeSymbolsForTopic("crypto")).toContain("SOL");
     expect(getMarketTapeSymbolsForTopic("equities")).toContain("NVDA");
     expect(getMarketTapeSymbolsForTopic("commodities")).toContain("XAU");
