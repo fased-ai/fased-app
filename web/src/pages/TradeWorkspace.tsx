@@ -3033,7 +3033,10 @@ export function TradeWorkspace() {
           .filter((c) => c.orderId > 0),
       });
       setTradeNotice(t("Orders cancelled"));
-      await refreshVenueAccountState(selectedVenueAccount.id, activeHlVault);
+      await Promise.all([
+        refreshVenueAccountState(selectedVenueAccount.id, activeHlVault),
+        refreshTrade(),
+      ]);
     } catch (err) {
       setTradeError(err instanceof Error ? err.message : t("Cancel failed"));
     } finally {
@@ -3503,7 +3506,7 @@ export function TradeWorkspace() {
         sym,
         activeHlVault || undefined,
       );
-      await refreshVenueAccountState(acctId);
+      await Promise.all([refreshVenueAccountState(acctId), refreshTrade()]);
       broadcastBusRef.current?.post({
         type: "refresh_orders",
         reason: "order",
@@ -3563,7 +3566,7 @@ export function TradeWorkspace() {
             stepUpToken,
           );
           setTradeNotice(`${t("Modified")} ${order.symbol}`);
-          await refreshVenueAccountState(acctId);
+          await Promise.all([refreshVenueAccountState(acctId), refreshTrade()]);
           broadcastBusRef.current?.post({
             type: "refresh_orders",
             reason: "order",
@@ -4514,9 +4517,29 @@ export function TradeWorkspace() {
   const openPositionsTotal = selectedVenueAccount
     ? venuePositions.length
     : openPaperPositions.length;
-  const openOrdersTotal = selectedVenueAccount
-    ? venueOrders.length + activeOrdersCount
-    : activeOrdersCount;
+  const openOrdersTotal = useMemo(() => {
+    if (!selectedVenueAccount) return activeOrdersCount;
+    const venueOrderIdSet = new Set(
+      venueOrders.map((o) => String(o.orderId || "").trim()).filter(Boolean),
+    );
+    const unlinkedPlans = (trade?.plans ?? []).filter((p) => {
+      if (
+        p.status !== "active" &&
+        p.status !== "pending" &&
+        p.status !== "queued"
+      ) {
+        return false;
+      }
+      if (
+        !p.simulated &&
+        venueOrderIdSet.has(String(p.venueOrderId || "").trim())
+      ) {
+        return false;
+      }
+      return true;
+    }).length;
+    return venueOrders.length + unlinkedPlans;
+  }, [selectedVenueAccount, venueOrders, trade?.plans, activeOrdersCount]);
   const activeBotsCount = bots.filter((b) => b.status === "running").length;
   const equityDisplay = selectedVenueAccount
     ? formatCurrencyUSD(selectedVenueAccount.accountValueUsd || 0)

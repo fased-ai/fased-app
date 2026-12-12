@@ -56,10 +56,13 @@ export function SegmentedSlider({
     ? Math.min(safeMax, Math.max(min, value))
     : min;
   const [draft, setDraft] = useState<string | null>(null);
+  const [focused, setFocused] = useState(false);
 
   useEffect(() => {
-    setDraft(null);
-  }, [min, safeMax]);
+    if (!focused) {
+      setDraft(null);
+    }
+  }, [clamped, min, safeMax, focused]);
 
   const milestones = useMemo(
     () =>
@@ -160,6 +163,7 @@ export function SegmentedSlider({
           value={
             draft !== null ? draft : String(Math.round(clamped * 100) / 100)
           }
+          onFocus={() => setFocused(true)}
           onChange={(e) => {
             const next = e.target.value;
             setDraft(next);
@@ -168,7 +172,10 @@ export function SegmentedSlider({
               commitNumber(parsed);
             }
           }}
-          onBlur={() => setDraft(null)}
+          onBlur={() => {
+            setFocused(false);
+            setDraft(null);
+          }}
         />
         <span className="trd-seg-slider-suffix mono">{suffix}</span>
       </label>

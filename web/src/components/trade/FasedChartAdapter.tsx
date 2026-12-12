@@ -3237,6 +3237,20 @@ export function FasedChartAdapter({
       }
     }
 
+    const liveVenueOrderIds = new Set(
+      (venueOrders ?? [])
+        .map((vOrd) => String(vOrd.orderId || "").trim())
+        .filter(Boolean),
+    );
+    const linkedPlanByVenueId = new Map<string, TradeOrderPlan>();
+    for (const pl of tradePlans ?? []) {
+      if (pl.status !== "active" || pl.simulated) continue;
+      const vid = String(pl.venueOrderId || "").trim();
+      if (vid && liveVenueOrderIds.has(vid)) {
+        linkedPlanByVenueId.set(vid, pl);
+      }
+    }
+
     for (const vOrd of venueOrders ?? []) {
       const otLow = (vOrd.orderType || "").toLowerCase();
       const isTrigger = Boolean(
@@ -3256,7 +3270,20 @@ export function FasedChartAdapter({
       const isBuy = vOrd.side.toLowerCase() === "buy";
       const isTp = otLow.includes("take profit") || otLow.includes("tp");
       const isSl = otLow.includes("stop") || otLow.includes("sl");
-      const tag = isTrigger ? (isTp ? "TP" : isSl ? "SL" : "STOP") : "LMT";
+      const linkedPl = linkedPlanByVenueId.get(
+        String(vOrd.orderId || "").trim(),
+      );
+      const tag = isTrigger
+        ? isTp
+          ? "TP"
+          : isSl
+            ? "SL"
+            : "STOP"
+        : linkedPl?.strategy === "chase_limit"
+          ? "CHASE"
+          : linkedPl?.strategy === "iceberg"
+            ? "ICEBERG"
+            : "LMT";
       const title = `${hlPrefix}${isBuy ? "BUY" : "SELL"} ${tag} ${vOrd.quantity}`;
       const line = cSeries.createPriceLine({
         price: plotPrice,
@@ -3296,6 +3323,12 @@ export function FasedChartAdapter({
         : 0;
     for (const pl of tradePlans ?? []) {
       if (pl.status !== "active" || !symMatch(pl.symbol, pl.venue)) {
+        continue;
+      }
+      if (
+        !pl.simulated &&
+        liveVenueOrderIds.has(String(pl.venueOrderId || "").trim())
+      ) {
         continue;
       }
       const isBuy = pl.side === "buy";

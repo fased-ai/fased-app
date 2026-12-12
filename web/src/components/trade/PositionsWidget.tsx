@@ -461,10 +461,27 @@ export function PositionsWidget({
     selectedVenueAccount?.venue?.trim().toLowerCase() || "hyperliquid";
   const selectedVenueName = venueDisplayName(selectedVenueId);
   const selectedVenueShort = selectedVenueId === "lighter" ? "Lighter" : "HL";
+  const venueOrderIds = new Set(
+    venueOrders.map((o) => String(o.orderId || "").trim()).filter(Boolean),
+  );
+  const linkedPlanByVenueOrderId = new Map<string, TradeOrderPlan>();
+  for (const p of activePlans) {
+    if (p.simulated) continue;
+    const vid = String(p.venueOrderId || "").trim();
+    if (vid && venueOrderIds.has(vid)) {
+      linkedPlanByVenueOrderId.set(vid, p);
+    }
+  }
   const isAuthoritativeVenueSinglePlan = (p: TradeOrderPlan) => {
     if (!isSelectedVenueApi || p.simulated) return false;
     const pv = p.venue.trim().toLowerCase();
     if (pv !== "hyperliquid" && pv !== "lighter") return false;
+    if (
+      (p.strategy === "chase_limit" || p.strategy === "iceberg") &&
+      venueOrderIds.has(String(p.venueOrderId || "").trim())
+    ) {
+      return true;
+    }
     return (
       p.strategy === "market" ||
       p.strategy === "limit" ||
@@ -705,18 +722,33 @@ export function PositionsWidget({
       };
 
   const orderRows: UnifiedOrderRow[] = [
-    ...restingVenueOrders.map((vo) => ({
-      kind: "venue" as const,
-      key: `vo-${vo.orderId}`,
-      venue: vo.venue,
-      symbol: vo.symbol,
-      side: vo.side,
-      orderType: vo.orderType.toUpperCase(),
-      price: vo.price,
-      size: vo.quantity,
-      flags: `${vo.timeInForce || "Gtc"}${vo.reduceOnly ? " · RO" : ""}`,
-      raw: vo,
-    })),
+    ...restingVenueOrders.map((vo) => {
+      const linked = linkedPlanByVenueOrderId.get(
+        String(vo.orderId || "").trim(),
+      );
+      const linkedTag =
+        linked?.strategy === "chase_limit"
+          ? "CHASE"
+          : linked?.strategy === "iceberg"
+            ? linked.slices && linked.slices > 1
+              ? `ICEBERG ${Math.min((linked.slicesFilled ?? 0) + 1, linked.slices)}/${linked.slices}`
+              : "ICEBERG"
+            : "";
+      return {
+        kind: "venue" as const,
+        key: `vo-${vo.orderId}`,
+        venue: vo.venue,
+        symbol: vo.symbol,
+        side: vo.side,
+        orderType: linkedTag
+          ? `${linkedTag} · ${vo.orderType.toUpperCase()}`
+          : vo.orderType.toUpperCase(),
+        price: vo.price,
+        size: vo.quantity,
+        flags: `${vo.timeInForce || "Gtc"}${vo.reduceOnly ? " · RO" : ""}`,
+        raw: vo,
+      };
+    }),
     ...standardOpenPlans.map((pl) => ({
       kind: "paper" as const,
       key: `pl-${pl.id}`,
