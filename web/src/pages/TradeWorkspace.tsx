@@ -170,6 +170,7 @@ import {
   deleteSolanaTrigger,
   deleteTradeBot,
   evaluateSolanaTriggers,
+  reconcileSolanaTriggers,
   evaluateTradeOrders,
   getTradeAccounts,
   getTradeState,
@@ -308,6 +309,7 @@ export function TradeWorkspace() {
       id: string;
       time: number;
       symbol: string;
+      mint?: string;
       side: string;
       amountHuman: string;
       priceUsd?: number;
@@ -1193,6 +1195,9 @@ export function TradeWorkspace() {
               id: e.id,
               time: e.createdAt,
               symbol: rev?.symbol || e.asset || "SOL",
+              mint:
+                rev?.mint ||
+                (BASE58_MINT_RE.test(e.asset) ? e.asset : undefined),
               side: "SWAP",
               amountHuman: rev?.amountHuman || e.amountRaw,
               feeUsd,
@@ -1353,15 +1358,15 @@ export function TradeWorkspace() {
       );
       setSelectedAccountId(firstSol ? firstSol.id : "paper");
     } else if (
-      curVenue === "hyperliquid" &&
+      (curVenue === "hyperliquid" || curVenue === "lighter") &&
       selectedAccountId.startsWith("@wallet:")
     ) {
-      const firstHl = accounts.find(
+      const firstVenueAcct = accounts.find(
         (a) =>
           a.id.startsWith("venue:") &&
-          a.venue?.trim().toLowerCase() === "hyperliquid",
+          a.venue?.trim().toLowerCase() === curVenue,
       );
-      setSelectedAccountId(firstHl ? firstHl.id : "paper");
+      setSelectedAccountId(firstVenueAcct ? firstVenueAcct.id : "paper");
     } else if (
       isReferenceOnlyVenue(curVenue) &&
       selectedAccountId !== "paper"
@@ -4005,13 +4010,19 @@ export function TradeWorkspace() {
       setTradeError(t("Sell amount is too small"));
       return;
     }
+    const targetWallet = solanaWallets.find((w) => w.id === walletId);
+    const maxPolicySlip = targetWallet?.policy?.maxSlippageBps;
+    const instantSlip =
+      typeof maxPolicySlip === "number" && maxPolicySlip > 0
+        ? Math.min(maxPolicySlip, 100)
+        : 100;
     await handleExecuteJupiterSwap({
       walletId,
       inputMint: mint,
       outputMint: SOL_NATIVE_MINT,
       amountRaw: rawAmt.toString(),
       inputDecimals: tok.decimals,
-      slippageBps: 100,
+      slippageBps: instantSlip,
     });
   }
 
@@ -4113,6 +4124,27 @@ export function TradeWorkspace() {
     } catch (err) {
       setTradeError(
         err instanceof Error ? err.message : t("Failed to update trigger"),
+      );
+    } finally {
+      setTradeBusy(false);
+    }
+  }
+
+  async function handleReconcileSolanaTriggers() {
+    if (core.mode !== "ready" || tradeBusy) return;
+    setTradeBusy(true);
+    setTradeError("");
+    try {
+      const res = await reconcileSolanaTriggers(core);
+      setTradeNotice(
+        res.updated > 0
+          ? `${t("Synced")} ${res.updated}`
+          : t("On-chain orders up to date"),
+      );
+      await refreshTrade();
+    } catch (err) {
+      setTradeError(
+        err instanceof Error ? err.message : t("Failed to sync triggers"),
       );
     } finally {
       setTradeBusy(false);
@@ -5655,6 +5687,7 @@ export function TradeWorkspace() {
           }
           onCancelSolanaTrigger={(id) => void handleCancelSolanaTrigger(id)}
           onDeleteSolanaTrigger={(id) => void handleDeleteSolanaTrigger(id)}
+          onReconcileSolanaTriggers={() => void handleReconcileSolanaTriggers()}
           onClosePaperPosition={(posId, qty) =>
             void handleClosePaperPosition(posId, qty)
           }

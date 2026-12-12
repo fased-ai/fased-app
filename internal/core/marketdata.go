@@ -463,7 +463,7 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 			writeError(w, 400, err.Error())
 			return
 		}
-		trades, err := svc.GetTrades(ctx, venueParam, q.Get("symbol"), limit)
+		trades, err := svc.GetTradesWithPool(ctx, venueParam, q.Get("symbol"), q.Get("pool"), limit)
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
@@ -927,7 +927,8 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 			writeError(w, 400, "mint query parameter required")
 			return
 		}
-		pools, pErr := svc.ListSolanaPools(ctx, mintQuery)
+		fresh := strings.EqualFold(strings.TrimSpace(q.Get("fresh")), "true") || strings.TrimSpace(q.Get("fresh")) == "1"
+		pools, pErr := svc.ListSolanaPoolsWithOptions(ctx, mintQuery, fresh)
 		if pErr != nil {
 			writeError(w, 400, pErr.Error())
 			return

@@ -16,19 +16,27 @@ const solanaPoolListTTL = 15 * time.Minute
 
 // SolanaPoolInfo describes one DEX liquidity pool resolved for a Solana token mint.
 type SolanaPoolInfo struct {
-	Address       string  `json:"address"`
-	DEX           string  `json:"dex"`
-	BaseMint      string  `json:"baseMint,omitempty"`
-	BaseSymbol    string  `json:"baseSymbol,omitempty"`
-	QuoteMint     string  `json:"quoteMint,omitempty"`
-	QuoteSymbol   string  `json:"quoteSymbol,omitempty"`
-	PriceUSD      float64 `json:"priceUsd,omitempty"`
-	LiquidityUSD  float64 `json:"liquidityUsd,omitempty"`
-	Volume24hUSD  float64 `json:"volume24hUsd,omitempty"`
-	FDVUSD        float64 `json:"fdvUsd,omitempty"`
-	MarketCapUSD  float64 `json:"marketCapUsd,omitempty"`
-	PairCreatedAt int64   `json:"pairCreatedAt,omitempty"`
-	TokenSide     string  `json:"tokenSide,omitempty"` // base | quote
+	Address           string   `json:"address"`
+	DEX               string   `json:"dex"`
+	Labels            []string `json:"labels,omitempty"`
+	BaseMint          string   `json:"baseMint,omitempty"`
+	BaseSymbol        string   `json:"baseSymbol,omitempty"`
+	QuoteMint         string   `json:"quoteMint,omitempty"`
+	QuoteSymbol       string   `json:"quoteSymbol,omitempty"`
+	PriceUSD          float64  `json:"priceUsd,omitempty"`
+	LiquidityUSD      float64  `json:"liquidityUsd,omitempty"`
+	Volume1hUSD       float64  `json:"volume1hUsd,omitempty"`
+	Volume24hUSD      float64  `json:"volume24hUsd,omitempty"`
+	PriceChange1hPct  float64  `json:"priceChange1hPct,omitempty"`
+	PriceChange24hPct float64  `json:"priceChange24hPct,omitempty"`
+	Txns1hBuys        int      `json:"txns1hBuys,omitempty"`
+	Txns1hSells       int      `json:"txns1hSells,omitempty"`
+	Txns24hBuys       int      `json:"txns24hBuys,omitempty"`
+	Txns24hSells      int      `json:"txns24hSells,omitempty"`
+	FDVUSD            float64  `json:"fdvUsd,omitempty"`
+	MarketCapUSD      float64  `json:"marketCapUsd,omitempty"`
+	PairCreatedAt     int64    `json:"pairCreatedAt,omitempty"`
+	TokenSide         string   `json:"tokenSide,omitempty"` // base | quote
 }
 
 // SolanaOHLCVRequest parameterizes a single provider OHLCV fetch.
@@ -484,6 +492,10 @@ func isCanonicalSolanaQuote(sym string) bool {
 }
 
 func (s *Service) ListSolanaPools(ctx context.Context, mintOrQuery string) ([]SolanaPoolInfo, error) {
+	return s.ListSolanaPoolsWithOptions(ctx, mintOrQuery, false)
+}
+
+func (s *Service) ListSolanaPoolsWithOptions(ctx context.Context, mintOrQuery string, fresh bool) ([]SolanaPoolInfo, error) {
 	cleaned := strings.TrimSpace(mintOrQuery)
 	if cleaned == "" {
 		return nil, errors.New("mint or query required")
@@ -500,43 +512,63 @@ func (s *Service) ListSolanaPools(ctx context.Context, mintOrQuery string) ([]So
 	if s.fixtureMode {
 		return []SolanaPoolInfo{
 			{
-				Address:      "58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2",
-				DEX:          "raydium",
-				BaseMint:     cleaned,
-				BaseSymbol:   "TOKEN",
-				QuoteMint:    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-				QuoteSymbol:  "USDC",
-				PriceUSD:     1.25,
-				LiquidityUSD: 4_850_000,
-				Volume24hUSD: 12_400_000,
-				MarketCapUSD: 125_000_000,
-				FDVUSD:       150_000_000,
-				TokenSide:    "base",
+				Address:           "58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2",
+				DEX:               "raydium",
+				Labels:            []string{"CLMM"},
+				BaseMint:          cleaned,
+				BaseSymbol:        "TOKEN",
+				QuoteMint:         "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+				QuoteSymbol:       "USDC",
+				PriceUSD:          1.25,
+				LiquidityUSD:      4_850_000,
+				Volume1hUSD:       780_000,
+				Volume24hUSD:      12_400_000,
+				PriceChange1hPct:  1.4,
+				PriceChange24hPct: 6.8,
+				Txns1hBuys:        210,
+				Txns1hSells:       145,
+				Txns24hBuys:       4820,
+				Txns24hSells:      3910,
+				MarketCapUSD:      125_000_000,
+				FDVUSD:            150_000_000,
+				TokenSide:         "base",
 			},
 			{
-				Address:      "7qbRF6YsyGuLUVs6Y1q64bdVrfe4ZcUUz1JRdoVNUJnm",
-				DEX:          "orca",
-				BaseMint:     cleaned,
-				BaseSymbol:   "TOKEN",
-				QuoteMint:    "So11111111111111111111111111111111111111112",
-				QuoteSymbol:  "SOL",
-				PriceUSD:     1.248,
-				LiquidityUSD: 1_920_000,
-				Volume24hUSD: 3_150_000,
-				MarketCapUSD: 124_800_000,
-				FDVUSD:       149_760_000,
-				TokenSide:    "base",
+				Address:           "7qbRF6YsyGuLUVs6Y1q64bdVrfe4ZcUUz1JRdoVNUJnm",
+				DEX:               "orca",
+				Labels:            []string{"Whirlpool"},
+				BaseMint:          cleaned,
+				BaseSymbol:        "TOKEN",
+				QuoteMint:         "So11111111111111111111111111111111111111112",
+				QuoteSymbol:       "SOL",
+				PriceUSD:          1.248,
+				LiquidityUSD:      1_920_000,
+				Volume1hUSD:       245_000,
+				Volume24hUSD:      3_150_000,
+				PriceChange1hPct:  1.2,
+				PriceChange24hPct: 6.4,
+				Txns1hBuys:        98,
+				Txns1hSells:       82,
+				Txns24hBuys:       1890,
+				Txns24hSells:      1640,
+				MarketCapUSD:      124_800_000,
+				FDVUSD:            149_760_000,
+				TokenSide:         "base",
 			},
 		}, nil
 	}
 	cacheKey := "solpools:" + cleaned
-	if s.poolListCache != nil {
+	if !fresh && s.poolListCache != nil {
 		if hit, ok := s.poolListCache.get(cacheKey); ok && len(hit) > 0 {
 			return hit, nil
 		}
 	}
-	res, err := s.flight.Do(cacheKey, func() (any, error) {
-		if s.poolListCache != nil {
+	flightKey := cacheKey
+	if fresh {
+		flightKey = cacheKey + ":fresh"
+	}
+	res, err := s.flight.Do(flightKey, func() (any, error) {
+		if !fresh && s.poolListCache != nil {
 			if hit, ok := s.poolListCache.get(cacheKey); ok && len(hit) > 0 {
 				return hit, nil
 			}
@@ -562,9 +594,10 @@ func (s *Service) ListSolanaPools(ctx context.Context, mintOrQuery string) ([]So
 		if err == nil {
 			var ds struct {
 				Pairs []struct {
-					ChainID     string `json:"chainId"`
-					DexID       string `json:"dexId"`
-					PairAddress string `json:"pairAddress"`
+					ChainID     string   `json:"chainId"`
+					DexID       string   `json:"dexId"`
+					Labels      []string `json:"labels"`
+					PairAddress string   `json:"pairAddress"`
 					BaseToken   struct {
 						Address string `json:"address"`
 						Symbol  string `json:"symbol"`
@@ -575,8 +608,23 @@ func (s *Service) ListSolanaPools(ctx context.Context, mintOrQuery string) ([]So
 					} `json:"quoteToken"`
 					PriceUSD string `json:"priceUsd"`
 					Volume   struct {
+						H1  float64 `json:"h1"`
 						H24 float64 `json:"h24"`
 					} `json:"volume"`
+					PriceChange struct {
+						H1  float64 `json:"h1"`
+						H24 float64 `json:"h24"`
+					} `json:"priceChange"`
+					Txns struct {
+						H1 struct {
+							Buys  int `json:"buys"`
+							Sells int `json:"sells"`
+						} `json:"h1"`
+						H24 struct {
+							Buys  int `json:"buys"`
+							Sells int `json:"sells"`
+						} `json:"h24"`
+					} `json:"txns"`
 					Liquidity struct {
 						USD float64 `json:"usd"`
 					} `json:"liquidity"`
@@ -601,19 +649,27 @@ func (s *Service) ListSolanaPools(ctx context.Context, mintOrQuery string) ([]So
 						side = "quote"
 					}
 					pools = append(pools, SolanaPoolInfo{
-						Address:       addr,
-						DEX:           strings.TrimSpace(p.DexID),
-						BaseMint:      strings.TrimSpace(p.BaseToken.Address),
-						BaseSymbol:    strings.TrimSpace(p.BaseToken.Symbol),
-						QuoteMint:     strings.TrimSpace(p.QuoteToken.Address),
-						QuoteSymbol:   strings.TrimSpace(p.QuoteToken.Symbol),
-						PriceUSD:      px,
-						LiquidityUSD:  p.Liquidity.USD,
-						Volume24hUSD:  p.Volume.H24,
-						FDVUSD:        p.FDV,
-						MarketCapUSD:  p.MarketCap,
-						PairCreatedAt: p.PairCreatedAt,
-						TokenSide:     side,
+						Address:           addr,
+						DEX:               strings.TrimSpace(p.DexID),
+						Labels:            append([]string(nil), p.Labels...),
+						BaseMint:          strings.TrimSpace(p.BaseToken.Address),
+						BaseSymbol:        strings.TrimSpace(p.BaseToken.Symbol),
+						QuoteMint:         strings.TrimSpace(p.QuoteToken.Address),
+						QuoteSymbol:       strings.TrimSpace(p.QuoteToken.Symbol),
+						PriceUSD:          px,
+						LiquidityUSD:      p.Liquidity.USD,
+						Volume1hUSD:       p.Volume.H1,
+						Volume24hUSD:      p.Volume.H24,
+						PriceChange1hPct:  p.PriceChange.H1,
+						PriceChange24hPct: p.PriceChange.H24,
+						Txns1hBuys:        p.Txns.H1.Buys,
+						Txns1hSells:       p.Txns.H1.Sells,
+						Txns24hBuys:       p.Txns.H24.Buys,
+						Txns24hSells:      p.Txns.H24.Sells,
+						FDVUSD:            p.FDV,
+						MarketCapUSD:      p.MarketCap,
+						PairCreatedAt:     p.PairCreatedAt,
+						TokenSide:         side,
 					})
 				}
 			}

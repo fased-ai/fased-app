@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
@@ -20,7 +21,16 @@ const (
 	defaultGoPlusBaseURL   = "https://api.gopluslabs.io/api/v1/solana/token_security"
 	defaultAuditTTL        = 45 * time.Second
 	maxAuditRespBytes      = 128 * 1024
+	maxRugCheckFullBytes   = 512 * 1024
 )
+
+var issuerRegulatedFreezeMints = map[string]string{
+	onchain.USDC: "Circle USDC",
+	onchain.USDT: "Tether USDT",
+	"2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo": "PayPal PYUSD",
+	"cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij":  "Coinbase cbBTC",
+	"3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh": "Portal WBTC",
+}
 
 // TokenSecurityRisk describes a single risk finding returned by on-chain or third-party token auditors.
 type TokenSecurityRisk struct {
@@ -125,12 +135,23 @@ func (e *Engine) AuditToken(ctx context.Context, mint string, reader AccountRead
 	if ttl <= 0 {
 		ttl = defaultAuditTTL
 	}
+	cacheKey := cleanMint + "|nochain"
+	if reader != nil {
+		cacheKey = cleanMint + "|onchain"
+	}
 	if !opts.Fresh && cleanMint != "" {
 		e.auditMu.Lock()
 		if e.auditCache != nil {
-			if hit, ok := e.auditCache[cleanMint]; ok && now.Before(hit.expiresAt) {
+			if hit, ok := e.auditCache[cacheKey]; ok && now.Before(hit.expiresAt) {
 				e.auditMu.Unlock()
 				return cloneTokenSecurityAudit(hit.audit)
+			}
+			// A full on-chain audit satisfies a wallet-less query too.
+			if reader == nil {
+				if hit, ok := e.auditCache[cleanMint+"|onchain"]; ok && now.Before(hit.expiresAt) {
+					e.auditMu.Unlock()
+					return cloneTokenSecurityAudit(hit.audit)
+				}
 			}
 		}
 		e.auditMu.Unlock()
@@ -158,7 +179,7 @@ func (e *Engine) AuditToken(ctx context.Context, mint string, reader AccountRead
 		audit.FreezeAuthorityDisabled = &tTrue
 		audit.LPLockedPct = &lp100
 		audit.Sources = []string{"native"}
-		e.storeCachedAudit(cleanMint, audit, now.Add(ttl))
+		e.storeCachedAudit(cacheKey, audit, now.Add(ttl))
 		return audit
 	}
 
@@ -184,7 +205,7 @@ func (e *Engine) AuditToken(ctx context.Context, mint string, reader AccountRead
 				audit.IsToken2022 = strings.EqualFold(m.TokenProgram, "token-2022")
 			}
 		}
-		e.storeCachedAudit(cleanMint, audit, now.Add(ttl))
+		e.storeCachedAudit(cacheKey, audit, now.Add(ttl))
 		return cloneTokenSecurityAudit(audit)
 	}
 
@@ -206,39 +227,103 @@ func (e *Engine) AuditToken(ctx context.Context, mint string, reader AccountRead
 		}
 	}
 
-	// 2. Direct SPL / Token-2022 on-chain mint decode when AccountReader is available.
+	// 2–4. Run direct SPL/Token-2022 decode, RugCheck report, and optional GoPlus concurrently.
+	var (
+		wg         sync.WaitGroup
+		onchainSec *SPLMintSecurity
+		rcAudit    TokenSecurityAudit
+		gpAudit    TokenSecurityAudit
+	)
 	if reader != nil {
-		if res, err := reader(ctx, []string{cleanMint}); err == nil && len(res.Accounts) > 0 && len(res.Accounts[0]) > 0 {
-			ownerProg := ""
-			if len(res.Owners) > 0 {
-				ownerProg = res.Owners[0]
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if res, err := reader(ctx, []string{cleanMint}); err == nil && len(res.Accounts) > 0 && len(res.Accounts[0]) > 0 {
+				ownerProg := ""
+				if len(res.Owners) > 0 {
+					ownerProg = res.Owners[0]
+				}
+				if sec, sErr := DecodeSPLMintSecurity(res.Accounts[0], ownerProg); sErr == nil {
+					secCopy := sec
+					onchainSec = &secCopy
+				}
 			}
-			if sec, sErr := DecodeSPLMintSecurity(res.Accounts[0], ownerProg); sErr == nil {
-				audit.Sources = addUniqueSource(audit.Sources, "onchain")
-				audit.MintAuthorityDisabled = boolPtr(sec.MintAuthorityDisabled)
-				audit.FreezeAuthorityDisabled = boolPtr(sec.FreezeAuthorityDisabled)
-				audit.IsToken2022 = sec.IsToken2022
-				audit.TransferFeeBps = sec.TransferFeeBps
-				audit.PermanentDelegate = sec.PermanentDelegate
-				audit.NonTransferable = sec.NonTransferable
-				audit.DefaultAccountFrozen = sec.DefaultAccountFrozen
-				audit.TransferHook = sec.TransferHook
-				audit.Extensions = append([]string(nil), sec.Extensions...)
-			}
-		}
+		}()
 	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		e.mergeRugCheckSummary(ctx, cleanMint, &rcAudit)
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		e.mergeGoPlusSecurity(ctx, cleanMint, &gpAudit)
+	}()
+	wg.Wait()
 
-	// 3. Free public RugCheck summary check (4s timeout).
-	e.mergeRugCheckSummary(ctx, cleanMint, &audit)
-
-	// 4. Optional BYOK GoPlus token security check when API key is configured.
-	e.mergeGoPlusSecurity(ctx, cleanMint, &audit)
+	if onchainSec != nil {
+		audit.Sources = addUniqueSource(audit.Sources, "onchain")
+		audit.MintAuthorityDisabled = boolPtr(onchainSec.MintAuthorityDisabled)
+		audit.FreezeAuthorityDisabled = boolPtr(onchainSec.FreezeAuthorityDisabled)
+		audit.IsToken2022 = onchainSec.IsToken2022
+		audit.TransferFeeBps = onchainSec.TransferFeeBps
+		audit.PermanentDelegate = onchainSec.PermanentDelegate
+		audit.NonTransferable = onchainSec.NonTransferable
+		audit.DefaultAccountFrozen = onchainSec.DefaultAccountFrozen
+		audit.TransferHook = onchainSec.TransferHook
+		audit.Extensions = append([]string(nil), onchainSec.Extensions...)
+	}
+	mergeExternalAuditOverlay(&audit, rcAudit, onchainSec != nil)
+	mergeExternalAuditOverlay(&audit, gpAudit, onchainSec != nil)
 
 	// Derive standardized risk flags & aggregate RiskLevel / RiskScore.
 	finalizeAuditRisks(&audit)
 
-	e.storeCachedAudit(cleanMint, audit, now.Add(ttl))
+	e.storeCachedAudit(cacheKey, audit, now.Add(ttl))
 	return cloneTokenSecurityAudit(audit)
+}
+
+func mergeExternalAuditOverlay(dst *TokenSecurityAudit, ext TokenSecurityAudit, hasOnchain bool) {
+	for _, s := range ext.Sources {
+		dst.Sources = addUniqueSource(dst.Sources, s)
+	}
+	if ext.RiskScore > dst.RiskScore {
+		dst.RiskScore = ext.RiskScore
+	}
+	if ext.LPLockedPct != nil && dst.LPLockedPct == nil {
+		v := *ext.LPLockedPct
+		dst.LPLockedPct = &v
+	}
+	if ext.Top10HoldersPct != nil && dst.Top10HoldersPct == nil {
+		v := *ext.Top10HoldersPct
+		dst.Top10HoldersPct = &v
+	}
+	if ext.DevHoldingsPct != nil && dst.DevHoldingsPct == nil {
+		v := *ext.DevHoldingsPct
+		dst.DevHoldingsPct = &v
+	}
+	if ext.BundledDetected {
+		dst.BundledDetected = true
+	}
+	if ext.IsToken2022 {
+		dst.IsToken2022 = true
+	}
+	if ext.NonTransferable {
+		dst.NonTransferable = true
+	}
+	if ext.PermanentDelegate {
+		dst.PermanentDelegate = true
+	}
+	if ext.MintAuthorityDisabled != nil && (dst.MintAuthorityDisabled == nil || (!*ext.MintAuthorityDisabled && !hasOnchain)) {
+		dst.MintAuthorityDisabled = boolPtr(*ext.MintAuthorityDisabled)
+	}
+	if ext.FreezeAuthorityDisabled != nil && (dst.FreezeAuthorityDisabled == nil || (!*ext.FreezeAuthorityDisabled && !hasOnchain)) {
+		dst.FreezeAuthorityDisabled = boolPtr(*ext.FreezeAuthorityDisabled)
+	}
+	for _, r := range ext.Risks {
+		dst.Risks = appendUniqueRisk(dst.Risks, r)
+	}
 }
 
 func (e *Engine) storeCachedAudit(mint string, audit TokenSecurityAudit, expiresAt time.Time) {
@@ -269,28 +354,58 @@ func (e *Engine) mergeRugCheckSummary(ctx context.Context, mint string, audit *T
 	if base == "" {
 		base = defaultRugCheckBaseURL
 	}
-	reqURL := fmt.Sprintf("%s/%s/report/summary", base, url.PathEscape(mint))
-	callCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(callCtx, http.MethodGet, reqURL, nil)
-	if err != nil {
-		return
+	fetchRC := func(reqURL string, maxBytes int64) ([]byte, bool) {
+		callCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(callCtx, http.MethodGet, reqURL, nil)
+		if err != nil {
+			return nil, false
+		}
+		req.Header.Set("Accept", "application/json")
+		resp, err := e.httpClient.Do(req)
+		if err != nil {
+			return nil, false
+		}
+		body, rErr := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+		_ = resp.Body.Close()
+		if rErr != nil || resp.StatusCode != http.StatusOK || int64(len(body)) > maxBytes {
+			return nil, false
+		}
+		return body, true
 	}
-	req.Header.Set("Accept", "application/json")
-	resp, err := e.httpClient.Do(req)
-	if err != nil {
-		return
-	}
-	body, rErr := io.ReadAll(io.LimitReader(resp.Body, maxAuditRespBytes+1))
-	_ = resp.Body.Close()
-	if rErr != nil || resp.StatusCode != http.StatusOK || len(body) > maxAuditRespBytes {
-		return
+	// Prefer full /report (exposes topHolders, creatorBalance, markets LP lock, rugged, insiders)
+	// and gracefully fall back to /report/summary when unavailable or too large.
+	body, ok := fetchRC(fmt.Sprintf("%s/%s/report", base, url.PathEscape(mint)), maxRugCheckFullBytes)
+	if !ok {
+		body, ok = fetchRC(fmt.Sprintf("%s/%s/report/summary", base, url.PathEscape(mint)), maxAuditRespBytes)
+		if !ok {
+			return
+		}
 	}
 	var rc struct {
 		Score           float64  `json:"score"`
+		ScoreNormalised *float64 `json:"score_normalised"`
 		NormalizedScore *float64 `json:"normalizedScore"`
 		LPLockedPct     *float64 `json:"lpLockedPct"`
 		TokenProgram    string   `json:"tokenProgram"`
+		Rugged          bool     `json:"rugged"`
+		Creator         string   `json:"creator"`
+		CreatorBalance  float64  `json:"creatorBalance"`
+		Token           *struct {
+			Supply   float64 `json:"supply"`
+			Decimals uint8   `json:"decimals"`
+		} `json:"token"`
+		TopHolders []struct {
+			Address string  `json:"address"`
+			Pct     float64 `json:"pct"`
+			Insider bool    `json:"insider"`
+		} `json:"topHolders"`
+		Markets []struct {
+			LP *struct {
+				LPLockedPct float64 `json:"lpLockedPct"`
+			} `json:"lp"`
+		} `json:"markets"`
+		InsiderNetworks []json.RawMessage `json:"insiderNetworks"`
 		Risks           []struct {
 			Name        string  `json:"name"`
 			Value       string  `json:"value"`
@@ -303,14 +418,76 @@ func (e *Engine) mergeRugCheckSummary(ctx context.Context, mint string, audit *T
 		return
 	}
 	audit.Sources = addUniqueSource(audit.Sources, "rugcheck")
-	if rc.NormalizedScore != nil && *rc.NormalizedScore > audit.RiskScore {
-		audit.RiskScore = *rc.NormalizedScore
-	} else if rc.Score > audit.RiskScore {
-		audit.RiskScore = rc.Score
+	switch {
+	case rc.ScoreNormalised != nil:
+		if *rc.ScoreNormalised > audit.RiskScore {
+			audit.RiskScore = *rc.ScoreNormalised
+		}
+	case rc.NormalizedScore != nil:
+		if *rc.NormalizedScore > audit.RiskScore {
+			audit.RiskScore = *rc.NormalizedScore
+		}
+	case rc.Score > 0:
+		// RugCheck raw scores can exceed 100; clamp to 0..100 when normalized score is absent.
+		clamped := rc.Score
+		if clamped > 100 {
+			clamped = 100
+		}
+		if clamped > audit.RiskScore {
+			audit.RiskScore = clamped
+		}
 	}
 	if rc.LPLockedPct != nil {
 		v := *rc.LPLockedPct
 		audit.LPLockedPct = &v
+	} else if len(rc.Markets) > 0 {
+		maxLP := -1.0
+		for _, m := range rc.Markets {
+			if m.LP != nil && m.LP.LPLockedPct > maxLP {
+				maxLP = m.LP.LPLockedPct
+			}
+		}
+		if maxLP >= 0 {
+			v := maxLP
+			audit.LPLockedPct = &v
+		}
+	}
+	if len(rc.TopHolders) > 0 {
+		var top10 float64
+		for i, h := range rc.TopHolders {
+			if i >= 10 {
+				break
+			}
+			if h.Pct > 0 {
+				top10 += h.Pct
+			}
+			if h.Insider {
+				audit.BundledDetected = true
+			}
+		}
+		if top10 > 0 {
+			if top10 > 100 {
+				top10 = 100
+			}
+			audit.Top10HoldersPct = floatPtr(top10)
+		}
+	}
+	if rc.Token != nil && rc.Token.Supply > 0 && rc.CreatorBalance >= 0 && strings.TrimSpace(rc.Creator) != "" {
+		devPct := (rc.CreatorBalance / rc.Token.Supply) * 100.0
+		if devPct >= 0 && devPct <= 100 {
+			audit.DevHoldingsPct = floatPtr(devPct)
+		}
+	}
+	if len(rc.InsiderNetworks) > 0 {
+		audit.BundledDetected = true
+	}
+	if rc.Rugged {
+		audit.Risks = appendUniqueRisk(audit.Risks, TokenSecurityRisk{
+			Name:        "RuggedToken",
+			Level:       "danger",
+			Description: "Token flagged as rugged by RugCheck",
+			Source:      "rugcheck",
+		})
 	}
 	if strings.TrimSpace(rc.TokenProgram) == onchain.Token2022 {
 		audit.IsToken2022 = true
@@ -321,7 +498,7 @@ func (e *Engine) mergeRugCheckSummary(ctx context.Context, mint string, audit *T
 			lvl = "info"
 		}
 		nameLower := strings.ToLower(r.Name)
-		if strings.Contains(nameLower, "bundle") {
+		if strings.Contains(nameLower, "bundle") || strings.Contains(nameLower, "insider") {
 			audit.BundledDetected = true
 		}
 		audit.Risks = appendUniqueRisk(audit.Risks, TokenSecurityRisk{
@@ -473,10 +650,28 @@ func finalizeAuditRisks(audit *TokenSecurityAudit) {
 		})
 	}
 	if audit.FreezeAuthorityDisabled != nil && !*audit.FreezeAuthorityDisabled {
+		if issuerName, isCanonical := issuerRegulatedFreezeMints[strings.TrimSpace(audit.Mint)]; isCanonical {
+			audit.Risks = appendUniqueRisk(audit.Risks, TokenSecurityRisk{
+				Name:        "IssuerFreezeAuthority",
+				Level:       "info",
+				Value:       issuerName,
+				Description: "Issuer-regulated canonical asset maintains a compliance freeze authority",
+				Source:      "onchain",
+			})
+		} else {
+			audit.Risks = appendUniqueRisk(audit.Risks, TokenSecurityRisk{
+				Name:        "ActiveFreezeAuthority",
+				Level:       "danger",
+				Description: "Freeze authority can freeze holder token accounts",
+				Source:      "onchain",
+			})
+		}
+	}
+	if slices.Contains(audit.Extensions, "Pausable") {
 		audit.Risks = appendUniqueRisk(audit.Risks, TokenSecurityRisk{
-			Name:        "ActiveFreezeAuthority",
+			Name:        "PausableMint",
 			Level:       "danger",
-			Description: "Freeze authority can freeze holder token accounts",
+			Description: "Token-2022 Pausable extension can halt all transfers",
 			Source:      "onchain",
 		})
 	}

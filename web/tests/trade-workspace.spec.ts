@@ -1329,7 +1329,8 @@ test("Solana DEX parity, Confirmed Cost Basis, Fan-out & Unified Data & APIs Hub
     swapComposer.getByLabel("Pay amount", { exact: true }),
   ).toHaveValue("0.5");
 
-  // Custom slippage, Dynamic toggle, Jito tip, and Priority fee (within default 0.5% / 50bps policy cap).
+  // Custom slippage, Dynamic toggle, Jito tip, and Priority fee live inside the compact execution settings drawer.
+  await page.getByTestId("sol-exec-settings-toggle").click();
   await page.getByTestId("sol-custom-slippage-input").fill("0.4");
   await expect(page.getByTestId("sol-custom-slippage-input")).toHaveValue(
     "0.4",
@@ -1344,6 +1345,8 @@ test("Solana DEX parity, Confirmed Cost Basis, Fan-out & Unified Data & APIs Hub
   await expect(
     ticket.getByRole("tab", { name: "Whale", exact: true }),
   ).toHaveCount(0);
+  // Compact #trade Swap ticket removes the duplicate inline audit card (header popover & Audit pane own it).
+  await expect(page.getByTestId("sol-token-audit-card")).toHaveCount(0);
   await expect(page.getByTestId("trade-sol-audit-badge")).toContainText("SAFE");
   await page.getByTestId("trade-sol-audit-badge").click();
   const auditPop = page.getByTestId("trade-sol-audit-popover");
@@ -1357,7 +1360,27 @@ test("Solana DEX parity, Confirmed Cost Basis, Fan-out & Unified Data & APIs Hub
   await page.keyboard.press("Escape");
   await expect(auditPop).toBeHidden();
 
-  await expect(page.getByTestId("sol-token-audit-card")).toBeVisible();
+  // Limits popover displays Solana Custody Policy limits (Max per tx / Max slippage / Min SOL reserve).
+  await ticket.getByTestId("trade-limits-btn").click();
+  const limitsPop = page.getByTestId("trade-limits-popover");
+  await expect(limitsPop).toBeVisible();
+  await expect(limitsPop).toContainText("Max slippage");
+  await page.keyboard.press("Escape");
+  await expect(limitsPop).toBeHidden();
+
+  // Solana 4-slot mode row (Swap | Limit | DCA | More ▾) exposes advanced modes cleanly without clipped tabs.
+  await ticket.getByTestId("sol-mode-more-btn").click();
+  const solModeMenu = ticket.getByTestId("sol-mode-more-menu");
+  await expect(solModeMenu).toBeVisible();
+  await ticket.getByTestId("sol-mode-opt-trailing_stop").click();
+  await expect(page.getByTestId("solana-triggers-composer")).toBeVisible();
+  await ticket.getByRole("tab", { name: "Limit", exact: true }).click();
+  await ticket
+    .getByRole("button", { name: "On-Chain Escrow", exact: true })
+    .click();
+  await expect(page.getByTestId("sol-trigger-expiry-select")).toBeVisible();
+  await ticket.getByRole("tab", { name: "Swap", exact: true }).click();
+  await expect(swapComposer).toBeVisible();
 
   // Multi-wallet fan-out panel expands and supports % of balance mode.
   await page.getByTestId("sol-multi-wallet-toggle").click();

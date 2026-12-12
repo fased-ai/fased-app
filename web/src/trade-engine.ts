@@ -775,7 +775,9 @@ export interface CreateSolanaTriggerRequest {
   kind: SolanaTriggerKind;
   engine?: SolanaTriggerEngine;
   inputMint: string;
+  inputDecimals?: number;
   outputMint: string;
+  outputDecimals?: number;
   trackMint?: string;
   amountHuman: string;
   slippageBps?: number;
@@ -901,6 +903,13 @@ export async function evaluateSolanaTriggers(core: CoreRequestOnly): Promise<{
   halted?: boolean;
 }> {
   return core.request("trade/solana/triggers/evaluate", "POST", {});
+}
+
+export async function reconcileSolanaTriggers(core: CoreRequestOnly): Promise<{
+  updated: number;
+  triggers?: SolanaTrigger[];
+}> {
+  return core.request("trade/solana/triggers/reconcile", "POST", {});
 }
 
 export const TRADE_SOLANA_HANDOFF_KEY = "fased.trade.solana-handoff.v1";

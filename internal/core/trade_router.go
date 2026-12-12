@@ -278,8 +278,13 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 			if canon, _, vErr := custody.ValidateSolanaPublicAddress(symClean); vErr == nil {
 				targetMint = canon
 			} else {
-				base := strings.ToUpper(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(symClean, "-PERP"), "-USD"), "USDC"))
-				base = strings.TrimSuffix(base, "/USD")
+				base := strings.ToUpper(symClean)
+				for _, suf := range []string{"-PERP", "/USDC", "-USDC", "/USD", "-USD", "USDC"} {
+					if strings.HasSuffix(base, suf) && len(base) > len(suf) {
+						base = strings.TrimSuffix(base, suf)
+						break
+					}
+				}
 				for _, kt := range solanaKnownTokens {
 					if strings.EqualFold(kt.Symbol, base) {
 						targetMint = kt.Mint
@@ -311,6 +316,19 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 					return trade.LiveExecReceipt{}, errors.New("positive reference price required to size Solana buy swap")
 				}
 				quoteAmt := req.Quantity * effPrice
+				if quoteMint == onchain.SOL {
+					// Buying USDC with SOL: convert USD notional into SOL quantity using live SOL USD price.
+					var solPriceUSD float64
+					if eng, tErr := s.solTokens(); tErr == nil && eng != nil {
+						if pMap := eng.FetchPrices(ctx, []string{onchain.SOL}); pMap[onchain.SOL].USDPrice > 0 {
+							solPriceUSD = pMap[onchain.SOL].USDPrice
+						}
+					}
+					if solPriceUSD <= 0 {
+						return trade.LiveExecReceipt{}, errors.New("unable to resolve live SOL USD price for USDC buy swap")
+					}
+					quoteAmt = quoteAmt / solPriceUSD
+				}
 				if quoteAmt <= 0 || math.IsNaN(quoteAmt) || math.IsInf(quoteAmt, 0) {
 					return trade.LiveExecReceipt{}, errors.New("computed Solana buy swap amount must be positive")
 				}

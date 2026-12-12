@@ -1425,25 +1425,36 @@ func (c *upstreamClient) fetchTrades(ctx context.Context, venue, symbol string, 
 		if err != nil {
 			return nil, err
 		}
-		u := fmt.Sprintf("https://api.geckoterminal.com/api/v2/networks/solana/pools/%s/trades?trade_volume_in_usd_greater_than=0", url.PathEscape(poolAddr))
-		raw, err := c.get(ctx, u)
-		if err != nil {
-			return nil, err
-		}
-		return ParseGeckoTerminalTrades(raw, limit)
+		return c.fetchSolanaPoolTrades(ctx, poolAddr, "base", limit)
 	default:
 		return []TradeTick{}, nil
 	}
 }
 
+func (c *upstreamClient) fetchSolanaPoolTrades(ctx context.Context, poolAddr, tokenSide string, limit int) ([]TradeTick, error) {
+	u := fmt.Sprintf("https://api.geckoterminal.com/api/v2/networks/solana/pools/%s/trades?trade_volume_in_usd_greater_than=0", url.PathEscape(strings.TrimSpace(poolAddr)))
+	raw, err := c.get(ctx, u)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGeckoTerminalTradesForSide(raw, poolAddr, tokenSide, limit)
+}
+
 // ParseGeckoTerminalTrades parses GeckoTerminal v2 DEX swap trades into canonical TradeTick values.
 func ParseGeckoTerminalTrades(raw []byte, limit int) ([]TradeTick, error) {
+	return ParseGeckoTerminalTradesForSide(raw, "", "base", limit)
+}
+
+// ParseGeckoTerminalTradesForSide parses GeckoTerminal v2 DEX swap trades, flipping side/price/size
+// accurately when the viewed token sits on the pool's quote side (tokenSide == "quote").
+func ParseGeckoTerminalTradesForSide(raw []byte, poolAddr, tokenSide string, limit int) ([]TradeTick, error) {
 	var resp struct {
 		Data []struct {
 			ID         string `json:"id"`
 			Attributes struct {
 				BlockTimestamp  string `json:"block_timestamp"`
 				TxHash          string `json:"tx_hash"`
+				TxFromAddress   string `json:"tx_from_address"`
 				Kind            string `json:"kind"`
 				VolumeInUSD     string `json:"volume_in_usd"`
 				FromTokenAmount string `json:"from_token_amount"`
@@ -1456,49 +1467,80 @@ func ParseGeckoTerminalTrades(raw []byte, limit int) ([]TradeTick, error) {
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return nil, fmt.Errorf("decode geckoterminal trades: %w", err)
 	}
+	isQuoteSide := strings.EqualFold(strings.TrimSpace(tokenSide), "quote")
 	out := make([]TradeTick, 0, len(resp.Data))
+	seenIDs := make(map[string]int, len(resp.Data))
 	for i, row := range resp.Data {
 		a := row.Attributes
 		kind := strings.ToLower(strings.TrimSpace(a.Kind))
+		// GeckoTerminal `kind` is always relative to the pool's base token:
+		//   base buy  => trader sold quote (`from`) and bought base (`to`).
+		//   base sell => trader sold base (`from`) and bought quote (`to`).
+		// When viewing the quote token, invert side and read the opposite leg's price/size.
+		isBuyBase := kind == "buy"
+		isBuyViewed := isBuyBase
+		if isQuoteSide {
+			isBuyViewed = !isBuyBase
+		}
 		side := "sell"
-		px := parseF64(a.PriceFromInUSD)
-		sz := parseF64(a.FromTokenAmount)
-		if kind == "buy" {
+		if isBuyViewed {
 			side = "buy"
-			if pTo := parseF64(a.PriceToInUSD); pTo > 0 {
-				px = pTo
+		}
+		var px, sz float64
+		if isBuyBase != isQuoteSide {
+			// Viewed token is the `to` leg when buying base (base view) OR selling base (quote view).
+			px = parseF64(a.PriceToInUSD)
+			sz = parseF64(a.ToTokenAmount)
+			if px <= 0 {
+				px = parseF64(a.PriceFromInUSD)
 			}
-			if sTo := parseF64(a.ToTokenAmount); sTo > 0 {
-				sz = sTo
+			if sz <= 0 {
+				sz = parseF64(a.FromTokenAmount)
 			}
+		} else {
+			px = parseF64(a.PriceFromInUSD)
+			sz = parseF64(a.FromTokenAmount)
 		}
 		if px <= 0 {
 			continue
 		}
+		usdVol := parseF64(a.VolumeInUSD)
 		if sz <= 0 {
-			usdVol := parseF64(a.VolumeInUSD)
 			if usdVol <= 0 {
 				continue
 			}
 			sz = usdVol / px
 		}
+		if usdVol <= 0 {
+			usdVol = px * sz
+		}
 		tsMs := time.Now().UTC().UnixMilli() - int64(i)*1000
 		if tParsed, pErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(a.BlockTimestamp)); pErr == nil {
 			tsMs = tParsed.UTC().UnixMilli()
 		}
-		id := strings.TrimSpace(a.TxHash)
-		if id == "" {
-			id = strings.TrimSpace(row.ID)
+		txHash := strings.TrimSpace(a.TxHash)
+		baseID := txHash
+		if baseID == "" {
+			baseID = strings.TrimSpace(row.ID)
 		}
-		if id == "" {
-			id = fmt.Sprintf("sol-%d-%d", tsMs, i)
+		if baseID == "" {
+			baseID = fmt.Sprintf("sol-%d-%d", tsMs, i)
 		}
+		id := baseID
+		if n := seenIDs[baseID]; n > 0 {
+			id = fmt.Sprintf("%s:%d", baseID, n)
+		}
+		seenIDs[baseID]++
 		out = append(out, TradeTick{
-			ID:    id,
-			Time:  tsMs,
-			Price: px,
-			Size:  sz,
-			Side:  side,
+			ID:          id,
+			Time:        tsMs,
+			Price:       px,
+			Size:        sz,
+			Side:        side,
+			TxHash:      txHash,
+			Maker:       strings.TrimSpace(a.TxFromAddress),
+			ValueUSD:    usdVol,
+			PoolAddress: strings.TrimSpace(poolAddr),
 		})
 	}
 	sort.SliceStable(out, func(i, j int) bool {

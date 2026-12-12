@@ -1477,6 +1477,11 @@ func (s *Service) GetOrderBook(ctx context.Context, venue, symbol string, limit 
 
 // GetTrades returns recent trades for a venue and symbol.
 func (s *Service) GetTrades(ctx context.Context, venue, symbol string, limit int) ([]TradeTick, error) {
+	return s.GetTradesWithPool(ctx, venue, symbol, "", limit)
+}
+
+// GetTradesWithPool returns recent trades for a venue/symbol, honoring an explicit Solana DEX pool address when provided.
+func (s *Service) GetTradesWithPool(ctx context.Context, venue, symbol, pool string, limit int) ([]TradeTick, error) {
 	v, err := NormalizeVenue(venue)
 	if err != nil {
 		return nil, err
@@ -1485,6 +1490,7 @@ func (s *Service) GetTrades(ctx context.Context, venue, symbol string, limit int
 	if err != nil {
 		return nil, err
 	}
+	cleanPool := strings.TrimSpace(pool)
 	if limit <= 0 || limit > 200 {
 		limit = 60
 	}
@@ -1492,12 +1498,12 @@ func (s *Service) GetTrades(ctx context.Context, venue, symbol string, limit int
 	if s.fixtureMode {
 		return generateSyntheticTicks(v, sym, nowMs, limit), nil
 	}
-	if s.cache != nil && s.ActiveFeedConnections() > 0 {
+	if cleanPool == "" && s.cache != nil && s.ActiveFeedConnections() > 0 {
 		if liveTicks, updatedMs, ok := s.cache.RecentTrades(v, sym, limit); ok && len(liveTicks) > 0 && (nowMs-updatedMs) < 5000 {
 			return liveTicks, nil
 		}
 	}
-	cacheKey := fmt.Sprintf("trades:%s:%s:%d", v, venueQuerySymbol(v, sym), limit)
+	cacheKey := fmt.Sprintf("trades:%s:%s:%s:%d", v, venueQuerySymbol(v, sym), cleanPool, limit)
 	if hit, ok := s.tradeCache.get(cacheKey); ok {
 		return hit, nil
 	}
@@ -1507,18 +1513,57 @@ func (s *Service) GetTrades(ctx context.Context, venue, symbol string, limit int
 		}
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		fetchSym := sym
-		if v == VenueHyperliquid || v == VenueHyperliquidTestnet {
-			fetchSym = s.resolveHyperliquidCoinForVenue(fetchCtx, v, sym)
+		var (
+			trades   []TradeTick
+			fetchErr error
+		)
+		if v == VenueSolana {
+			poolAddr := cleanPool
+			tokenSide := "base"
+			if pools, pErr := s.ListSolanaPools(fetchCtx, sym); pErr == nil && len(pools) > 0 {
+				if poolAddr == "" {
+					poolAddr = pools[0].Address
+					tokenSide = pools[0].TokenSide
+				} else {
+					for _, p := range pools {
+						if strings.EqualFold(p.Address, poolAddr) {
+							tokenSide = p.TokenSide
+							break
+						}
+					}
+				}
+			}
+			if poolAddr != "" {
+				if s.cfg.QuotaCheckFunc != nil {
+					if qErr := s.cfg.QuotaCheckFunc("geckoterminal", "trades"); qErr != nil {
+						return nil, qErr
+					}
+				}
+				trades, fetchErr = s.client.fetchSolanaPoolTrades(fetchCtx, poolAddr, tokenSide, limit)
+				if fetchErr == nil && s.cfg.QuotaRecordFunc != nil {
+					s.cfg.QuotaRecordFunc("geckoterminal", "trades", "api.geckoterminal.com", 1)
+				}
+			} else {
+				trades, fetchErr = s.client.fetchTrades(fetchCtx, v, sym, limit)
+			}
+		} else {
+			fetchSym := sym
+			if v == VenueHyperliquid || v == VenueHyperliquidTestnet {
+				fetchSym = s.resolveHyperliquidCoinForVenue(fetchCtx, v, sym)
+			}
+			trades, fetchErr = s.client.fetchTrades(fetchCtx, v, fetchSym, limit)
 		}
-		trades, fetchErr := s.client.fetchTrades(fetchCtx, v, fetchSym, limit)
 		if fetchErr != nil {
 			return nil, fetchErr
 		}
-		if s.cache != nil && len(trades) > 0 {
+		if s.cache != nil && len(trades) > 0 && cleanPool == "" {
 			s.cache.AppendTrades(v, sym, trades)
 		}
-		s.tradeCache.set(cacheKey, trades, 1500*time.Millisecond)
+		ttl := 1500 * time.Millisecond
+		if v == VenueSolana {
+			ttl = 8 * time.Second
+		}
+		s.tradeCache.set(cacheKey, trades, ttl)
 		return trades, nil
 	})
 	if err != nil {

@@ -191,10 +191,12 @@ func (s *Store) prepareBatchSolanaSwap(ctx context.Context, req BatchSwapRequest
 					return
 				}
 				var availHuman float64
+				inDec := uint8(6)
 				if inMint == onchain.SOL {
+					inDec = 9
 					feeReserveLamports := w.Policy.MinReserveLamports
-					if feeReserveLamports < 50_000 {
-						feeReserveLamports = 50_000
+					if feeReserveLamports < 5_000_000 {
+						feeReserveLamports = 5_000_000
 					}
 					if bal.Lamports > feeReserveLamports {
 						availHuman = float64(bal.Lamports-feeReserveLamports) / 1e9
@@ -202,6 +204,7 @@ func (s *Store) prepareBatchSolanaSwap(ctx context.Context, req BatchSwapRequest
 				} else {
 					for _, tok := range bal.Tokens {
 						if strings.EqualFold(strings.TrimSpace(tok.Mint), inMint) {
+							inDec = tok.Decimals
 							if f, fErr := strconv.ParseFloat(strings.TrimSpace(tok.AmountHuman), 64); fErr == nil && f > 0 {
 								availHuman = f
 							}
@@ -216,8 +219,14 @@ func (s *Store) prepareBatchSolanaSwap(ctx context.Context, req BatchSwapRequest
 					resp.Results[idx] = res
 					return
 				}
-				amtHuman = strconv.FormatFloat(swapFloat, 'f', 6, 64)
-				amtHuman = strings.TrimRight(strings.TrimRight(amtHuman, "0"), ".")
+				prec := 6
+				if int(inDec) < prec {
+					prec = int(inDec)
+				}
+				amtHuman = strconv.FormatFloat(swapFloat, 'f', prec, 64)
+				if prec > 0 {
+					amtHuman = strings.TrimRight(strings.TrimRight(amtHuman, "0"), ".")
+				}
 				if amtHuman == "" || amtHuman == "0" {
 					res.Status = "skipped"
 					res.Error = "swap amount rounds to zero"

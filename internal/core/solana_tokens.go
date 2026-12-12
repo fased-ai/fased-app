@@ -141,8 +141,22 @@ func (h *HTTPHandler) solanaTokensAPI(w http.ResponseWriter, r *http.Request, to
 			return
 		}
 		var reader soltokens.AccountReader
-		if wid := strings.TrimSpace(r.URL.Query().Get("walletId")); wid != "" {
-			if svc, sErr := h.store.custodyBackend(); sErr == nil && svc != nil {
+		if svc, sErr := h.store.custodyBackend(); sErr == nil && svc != nil {
+			wid := strings.TrimSpace(r.URL.Query().Get("walletId"))
+			if wid == "" {
+				if wallets, wErr := svc.ListWallets(ctx); wErr == nil {
+					for _, wItem := range wallets {
+						if !wItem.Policy.Archived && strings.EqualFold(wItem.RPC.Cluster, "mainnet-beta") {
+							wid = wItem.ID
+							break
+						}
+					}
+					if wid == "" && len(wallets) > 0 {
+						wid = wallets[0].ID
+					}
+				}
+			}
+			if wid != "" {
 				reader = h.store.walletAccountReader(svc, wid)
 			}
 		}

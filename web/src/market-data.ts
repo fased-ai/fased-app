@@ -116,13 +116,21 @@ export type CandleSeries = {
 export type SolanaPoolInfo = {
   address: string;
   dex: string;
+  labels?: string[];
   baseMint?: string;
   baseSymbol?: string;
   quoteMint?: string;
   quoteSymbol?: string;
   priceUsd?: number;
   liquidityUsd?: number;
+  volume1hUsd?: number;
   volume24hUsd?: number;
+  priceChange1hPct?: number;
+  priceChange24hPct?: number;
+  txns1hBuys?: number;
+  txns1hSells?: number;
+  txns24hBuys?: number;
+  txns24hSells?: number;
   fdvUsd?: number;
   marketCapUsd?: number;
   pairCreatedAt?: number;
@@ -192,6 +200,10 @@ export type TradeTick = {
   price: number;
   size: number;
   side: "buy" | "sell";
+  txHash?: string;
+  maker?: string;
+  valueUsd?: number;
+  poolAddress?: string;
 };
 
 export type OrderBookLevel = {
@@ -2342,8 +2354,10 @@ export async function fetchSolanaPools(
       return cached.pools;
     }
   }
+  const q = new URLSearchParams({ mint: clean });
+  if (opts?.force) q.set("fresh", "1");
   const res = await client.request<{ pools?: SolanaPoolInfo[] }>(
-    `market/solana/pools?mint=${encodeURIComponent(clean)}`,
+    `market/solana/pools?${q.toString()}`,
     "GET",
     undefined,
     signal,
@@ -2590,11 +2604,12 @@ export async function fetchTrades(
   symbol: string,
   limit = 40,
   signal?: AbortSignal,
-  opts?: { network?: "mainnet" | "testnet"; force?: boolean },
+  opts?: { network?: "mainnet" | "testnet"; pool?: string; force?: boolean },
 ): Promise<TradeTick[]> {
   if (client.mode !== "ready") return [];
   const q = new URLSearchParams({ venue, symbol, limit: String(limit) });
   if (opts?.network === "testnet") q.set("network", "testnet");
+  if (opts?.pool?.trim()) q.set("pool", opts.pool.trim());
   const route = `market/trades?${q.toString()}`;
   return cachedShortTTL(
     route,
