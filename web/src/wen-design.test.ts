@@ -381,3 +381,35 @@ it("enforces Wave 0-5 Mine-Pages Style Standard guardrails across all workspaces
   );
   expect(settingsCss).toContain(".settings-modal-pane p.empty");
 });
+
+it("enforces straight flat bottom underlines (border-radius: 0) on every underline tab across web/src", () => {
+  const srcRoot = fileURLToPath(new URL("./", import.meta.url));
+  const cssFiles = collectCssFiles(srcRoot);
+  const violations: string[] = [];
+
+  for (const file of cssFiles) {
+    const rel = file.replace(srcRoot, "");
+    const raw = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    const ruleRe = /([^{}]+)\{([^{}]+)\}/g;
+    let m: RegExpExecArray | null;
+    while ((m = ruleRe.exec(raw)) !== null) {
+      const sel = m[1].trim().replace(/\s+/g, " ");
+      const body = m[2];
+      // Base underline tab rules declare border-bottom: <1.5-3px> solid transparent
+      const isUnderlineTabDecl =
+        /border-bottom\s*:\s*(?:1\.5|2|3)px\s+solid\s+transparent\b/i.test(
+          body,
+        );
+      if (!isUnderlineTabDecl) continue;
+      if (!/(?:tab|button)/i.test(sel)) continue;
+      const radiusMatch = /border-radius\s*:\s*([^;]+)/i.exec(body);
+      if (!radiusMatch || radiusMatch[1].trim() !== "0") {
+        violations.push(
+          `${rel} :: ${sel} (border-radius: ${radiusMatch ? radiusMatch[1].trim() : "missing"})`,
+        );
+      }
+    }
+  }
+
+  expect(violations).toEqual([]);
+});

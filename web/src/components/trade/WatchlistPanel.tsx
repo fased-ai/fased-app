@@ -19,7 +19,7 @@ import {
 import { Dialog } from "../shared";
 import { livePriceStore, useLivePrice } from "../../live-price-store";
 import {
-  ACTIVE_CHART_VENUES,
+  ALL_CHART_VENUES,
   CHART_INTERVALS,
   DEFAULT_WATCHLIST_ITEMS,
   DEFAULT_WATCHLIST_SECTIONS,
@@ -31,7 +31,6 @@ import {
   formatSubscriptUsdPrice,
   inferWatchlistSection,
   ingestCustomCandles,
-  isActiveTradeVenue,
   matchInstrumentSymbol,
   saveWatchlist,
   venueDisplayName,
@@ -55,11 +54,18 @@ import {
 } from "../../unified-markets";
 import { shortAddress } from "../wallets/wallet-helpers";
 
-const FILTER_VENUES: readonly { id: "all" | Venue; label: string }[] = [
-  { id: "all", label: "All" },
-  { id: "hyperliquid", label: "Hyperliquid" },
-  { id: "lighter", label: "Lighter" },
-  { id: "solana", label: "Solana" },
+const PREFERRED_VENUE_ORDER: readonly Venue[] = [
+  "hyperliquid",
+  "lighter",
+  "solana",
+  "binance",
+  "bybit",
+  "okx",
+  "coinbase",
+  "kraken",
+  "deribit",
+  "yahoo",
+  "custom",
 ];
 
 function slugifySection(name: string): string {
@@ -207,11 +213,6 @@ export function WatchlistPanel({
   onSelectItem: (item: WatchlistItem) => void;
   onCollapse?: () => void;
 }) {
-  const filteredEnabled = (enabledVenues ?? []).filter(
-    (v) => isActiveTradeVenue(v) || v.toLowerCase() === "custom",
-  );
-  const venueOptions =
-    filteredEnabled.length > 0 ? filteredEnabled : [...ACTIVE_CHART_VENUES];
   const { t } = useUI();
   const core = useCore();
   const [lists, setLists] = useState<Watchlist[]>([]);
@@ -219,6 +220,15 @@ export function WatchlistPanel({
   const [sectionModalOpen, setSectionModalOpen] = useState(false);
   const [csvModalOpen, setCsvModalOpen] = useState(false);
   const [venue, setVenue] = useState<Venue>("hyperliquid");
+  const [modalVenueFilter, setModalVenueFilter] = useState<"all" | Venue>(
+    "all",
+  );
+  const [modalCatalog, setModalCatalog] = useState<
+    Record<string, Instrument[]>
+  >({});
+  const [modalSolPreview, setModalSolPreview] =
+    useState<SolanaTokenMeta | null>(null);
+  const [modalSolBusy, setModalSolBusy] = useState(false);
   const [symbol, setSymbol] = useState("");
   const [itemLabel, setItemLabel] = useState("");
   const [itemSection, setItemSection] = useState("Crypto");
@@ -283,6 +293,247 @@ export function WatchlistPanel({
     sections: [...DEFAULT_WATCHLIST_SECTIONS],
     items: DEFAULT_WATCHLIST_ITEMS.map((x) => ({ ...x })),
   };
+
+  // Dynamic venue list for filter dropdown & Add modal — adapts cleanly to ALL exchanges.
+  const allVenueOptions = useMemo<Venue[]>(() => {
+    const out: Venue[] = [];
+    const seen = new Set<string>();
+    const add = (raw?: string) => {
+      const v = (raw ?? "").trim().toLowerCase() as Venue;
+      if (!v || seen.has(v)) return;
+      seen.add(v);
+      out.push(v);
+    };
+    for (const v of PREFERRED_VENUE_ORDER) add(v);
+    for (const v of enabledVenues ?? []) add(v);
+    for (const it of current.items) add(it.venue);
+    for (const v of ALL_CHART_VENUES) add(v);
+    add("custom");
+    return out;
+  }, [current.items, enabledVenues]);
+
+  const venueItemCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const it of current.items) {
+      const v = it.venue.trim().toLowerCase();
+      counts.set(v, (counts.get(v) ?? 0) + 1);
+    }
+    return counts;
+  }, [current.items]);
+
+  const filterVenueOptions = useMemo(() => {
+    const out: Venue[] = [];
+    const seen = new Set<string>();
+    const add = (raw?: string) => {
+      const v = (raw ?? "").trim().toLowerCase() as Venue;
+      if (!v || seen.has(v)) return;
+      seen.add(v);
+      out.push(v);
+    };
+    for (const it of current.items) add(it.venue);
+    for (const v of enabledVenues ?? []) add(v);
+    for (const v of PREFERRED_VENUE_ORDER) {
+      if (
+        v === "hyperliquid" ||
+        v === "lighter" ||
+        v === "solana" ||
+        v === "binance"
+      ) {
+        add(v);
+      }
+    }
+    return out;
+  }, [current.items, enabledVenues]);
+
+  // Load instruments on-demand when Add modal opens or user picks another exchange.
+  useEffect(() => {
+    if (!addModalOpen || core.mode !== "ready") return;
+    const targets: Venue[] =
+      modalVenueFilter === "all"
+        ? ["lighter", "binance", "yahoo"]
+        : modalVenueFilter !== "hyperliquid" &&
+            modalVenueFilter !== "solana" &&
+            modalVenueFilter !== "custom"
+          ? [modalVenueFilter]
+          : [];
+    let alive = true;
+    for (const tv of targets) {
+      if (modalCatalog[tv]) continue;
+      void fetchInstruments(coreRef.current, tv)
+        .then((items) => {
+          if (!alive || !items) return;
+          livePriceStore.seedInstruments(items);
+          setModalCatalog((prev) => ({ ...prev, [tv]: items }));
+        })
+        .catch(() => {});
+    }
+    return () => {
+      alive = false;
+    };
+  }, [addModalOpen, core.mode, modalCatalog, modalVenueFilter]);
+
+  // Live Solana Base58 mint preview when user pastes a Solana mint in Add modal.
+  useEffect(() => {
+    if (!addModalOpen || core.mode !== "ready") {
+      setModalSolPreview(null);
+      return;
+    }
+    const trimmed = symbol.trim();
+    if (!BASE58_MINT_RE.test(trimmed)) {
+      setModalSolPreview(null);
+      setModalSolBusy(false);
+      return;
+    }
+    let alive = true;
+    setModalSolBusy(true);
+    void lookupSolanaTokenMeta(coreRef.current, [trimmed])
+      .then((res) => {
+        if (!alive) return;
+        const meta = res?.tokens?.[trimmed] ?? null;
+        setModalSolPreview(meta);
+        if (meta?.symbol) {
+          setVenue("solana");
+        }
+      })
+      .catch(() => {
+        if (alive) setModalSolPreview(null);
+      })
+      .finally(() => {
+        if (alive) setModalSolBusy(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [addModalOpen, core.mode, symbol]);
+
+  const modalSuggestions = useMemo(() => {
+    if (!addModalOpen) return [];
+    const q = symbol.trim().toLowerCase();
+    type MatchItem = {
+      venue: Venue;
+      symbol: string;
+      display: string;
+      price?: number;
+      change24hPct?: number;
+      volume24hUsd?: number;
+      logoUri?: string;
+    };
+    const pool: MatchItem[] = [];
+    const byKey = new Map<string, MatchItem>();
+    const push = (m: MatchItem) => {
+      const k = `${m.venue}:${m.display.toLowerCase()}`;
+      const existing = byKey.get(k);
+      if (existing) {
+        if ((m.volume24hUsd ?? 0) > (existing.volume24hUsd ?? 0)) {
+          byKey.set(k, m);
+        }
+        return;
+      }
+      byKey.set(k, m);
+    };
+
+    if (modalSolPreview && BASE58_MINT_RE.test(symbol.trim())) {
+      push({
+        venue: "solana",
+        symbol: symbol.trim(),
+        display: modalSolPreview.symbol || shortAddress(symbol.trim()),
+        price: modalSolPreview.priceUsd,
+        change24hPct: modalSolPreview.change24hPct ?? undefined,
+        logoUri: modalSolPreview.logoUri,
+      });
+    }
+
+    const allow = (v: Venue) =>
+      modalVenueFilter === "all" || modalVenueFilter === v;
+
+    if (allow("hyperliquid")) {
+      for (const inst of hlInstruments) {
+        push({
+          venue: "hyperliquid",
+          symbol: inst.symbol,
+          display: cleanDisplayTicker(inst.symbol),
+          price: inst.markPrice,
+          change24hPct: inst.change24hPct,
+          volume24hUsd: inst.volume24hUsd,
+        });
+      }
+    }
+
+    for (const [vKey, insts] of Object.entries(modalCatalog)) {
+      const v = vKey as Venue;
+      if (!allow(v)) continue;
+      for (const inst of insts) {
+        push({
+          venue: v,
+          symbol: inst.symbol,
+          display: cleanDisplayTicker(inst.symbol),
+          price: inst.markPrice,
+          change24hPct: inst.change24hPct,
+          volume24hUsd: inst.volume24hUsd,
+        });
+      }
+    }
+
+    for (const inst of Object.values(refInstMap)) {
+      const v = (inst.venue || "").trim().toLowerCase() as Venue;
+      if (!v || !allow(v)) continue;
+      push({
+        venue: v,
+        symbol: inst.symbol,
+        display: cleanDisplayTicker(inst.symbol),
+        price: inst.markPrice,
+        change24hPct: inst.change24hPct,
+        volume24hUsd: inst.volume24hUsd,
+      });
+    }
+
+    if (allow("custom")) {
+      for (const cf of customFeeds) {
+        push({
+          venue: "custom",
+          symbol: cf.symbol,
+          display: cf.symbol,
+        });
+      }
+    }
+
+    for (const item of byKey.values()) {
+      pool.push(item);
+    }
+
+    const filtered = q
+      ? pool.filter(
+          (m) =>
+            m.display.toLowerCase().includes(q) ||
+            m.symbol.toLowerCase().includes(q) ||
+            venueDisplayName(m.venue).toLowerCase().includes(q),
+        )
+      : pool;
+
+    filtered.sort((a, b) => {
+      if (q) {
+        const aExact =
+          a.display.toLowerCase() === q || a.symbol.toLowerCase() === q ? 1 : 0;
+        const bExact =
+          b.display.toLowerCase() === q || b.symbol.toLowerCase() === q ? 1 : 0;
+        if (aExact !== bExact) return bExact - aExact;
+        const aStarts = a.display.toLowerCase().startsWith(q) ? 1 : 0;
+        const bStarts = b.display.toLowerCase().startsWith(q) ? 1 : 0;
+        if (aStarts !== bStarts) return bStarts - aStarts;
+      }
+      return (b.volume24hUsd ?? 0) - (a.volume24hUsd ?? 0);
+    });
+    return filtered.slice(0, 12);
+  }, [
+    addModalOpen,
+    customFeeds,
+    hlInstruments,
+    modalCatalog,
+    modalSolPreview,
+    modalVenueFilter,
+    refInstMap,
+    symbol,
+  ]);
 
   // Hydrate Solana Base58 mint metadata (logo, symbol, live price, 24h%) for watchlist rows.
   const solanaMintsKey = useMemo(() => {
@@ -549,32 +800,34 @@ export function WatchlistPanel({
     }
   }
 
-  async function addItem(e: React.FormEvent) {
-    e.preventDefault();
-    const rawSym = symbol.trim();
-    if (!rawSym || saving) return;
-    let sym = rawSym;
-    if (venue === "solana") {
-      sym = rawSym;
-    } else if (venue === "hyperliquid") {
+  async function saveQuickItem(
+    targetVenue: Venue,
+    rawSym: string,
+    label?: string,
+  ) {
+    if (!rawSym.trim() || saving) return;
+    let sym = rawSym.trim();
+    if (targetVenue === "solana") {
+      sym = rawSym.trim();
+    } else if (targetVenue === "hyperliquid") {
       const matched = hlInstruments.find(
         (it) =>
-          it.symbol.toLowerCase() === rawSym.toLowerCase() ||
-          (it.coinId && it.coinId.toLowerCase() === rawSym.toLowerCase()) ||
-          it.symbol.toLowerCase() === `xyz:${rawSym.toLowerCase()}`,
+          it.symbol.toLowerCase() === sym.toLowerCase() ||
+          (it.coinId && it.coinId.toLowerCase() === sym.toLowerCase()) ||
+          it.symbol.toLowerCase() === `xyz:${sym.toLowerCase()}`,
       );
       sym = matched
         ? matched.symbol
-        : rawSym.includes(":")
-          ? rawSym
-          : /^k[A-Za-z0-9]+$/.test(rawSym)
-            ? `k${rawSym.slice(1).toUpperCase()}`
-            : rawSym.toUpperCase();
-    } else {
-      sym = rawSym.toUpperCase();
+        : sym.includes(":")
+          ? sym
+          : /^k[A-Za-z0-9]+$/.test(sym)
+            ? `k${sym.slice(1).toUpperCase()}`
+            : sym.toUpperCase();
+    } else if (targetVenue !== "yahoo") {
+      sym = sym.toUpperCase();
     }
     const targetSection =
-      itemSection.trim() || inferWatchlistSection(venue, sym);
+      itemSection.trim() || inferWatchlistSection(targetVenue, sym);
     const nextSections = orderedSections.some(
       (s) => s.toLowerCase() === targetSection.toLowerCase(),
     )
@@ -587,16 +840,16 @@ export function WatchlistPanel({
         ...current.items.filter(
           (x) =>
             !(
-              x.venue === venue &&
-              (venue === "solana"
+              x.venue === targetVenue &&
+              (targetVenue === "solana"
                 ? x.symbol === sym
                 : x.symbol.toLowerCase() === sym.toLowerCase())
             ),
         ),
         {
-          venue,
+          venue: targetVenue,
           symbol: sym,
-          label: itemLabel.trim() || undefined,
+          label: (label ?? itemLabel).trim() || undefined,
           interval,
           style: "standard",
           section: targetSection,
@@ -608,6 +861,19 @@ export function WatchlistPanel({
       setItemLabel("");
       setAddModalOpen(false);
     }
+  }
+
+  async function addItem(e: React.FormEvent) {
+    e.preventDefault();
+    const rawSym = symbol.trim();
+    if (!rawSym || saving) return;
+    const effectiveVenue: Venue =
+      modalVenueFilter !== "all"
+        ? modalVenueFilter
+        : BASE58_MINT_RE.test(rawSym)
+          ? "solana"
+          : venue;
+    await saveQuickItem(effectiveVenue, rawSym);
   }
 
   async function removeItem(item: WatchlistItem) {
@@ -832,23 +1098,26 @@ export function WatchlistPanel({
           onChange={(e) => setFilterQuery(e.target.value)}
         />
         <div className="trd-wl-filter-row">
-          <div
-            className="trd-chip-row"
-            role="group"
-            aria-label={t("Filter markets")}
+          <select
+            className="trd-wl-venue-select"
+            data-testid="watchlist-venue-filter"
+            aria-label={t("Filter by exchange")}
+            value={venueFilter}
+            onChange={(e) => setVenueFilter(e.target.value as "all" | Venue)}
           >
-            {FILTER_VENUES.map((chip) => (
-              <button
-                key={chip.id}
-                type="button"
-                className={`trd-chip ${venueFilter === chip.id ? "is-selected" : ""}`}
-                aria-pressed={venueFilter === chip.id}
-                onClick={() => setVenueFilter(chip.id)}
-              >
-                {chip.id === "all" ? t("All") : chip.label}
-              </button>
-            ))}
-          </div>
+            <option value="all">
+              {t("All exchanges")} ({current.items.length})
+            </option>
+            {filterVenueOptions.map((v) => {
+              const cnt = venueItemCounts.get(v) ?? 0;
+              return (
+                <option key={v} value={v}>
+                  {venueDisplayName(v)}
+                  {cnt > 0 ? ` (${cnt})` : ""}
+                </option>
+              );
+            })}
+          </select>
           <button
             type="button"
             className="trd-chip mono"
@@ -1206,56 +1475,125 @@ export function WatchlistPanel({
           onClose={() => setAddModalOpen(false)}
           title={t("Add to watchlist")}
         >
-          <form className="trd-modal-form" onSubmit={(e) => void addItem(e)}>
-            <div className="trd-modal-field">
-              <span className="wt-field-label">{t("Venue")}</span>
-              <div
-                className="trd-chip-row"
-                role="group"
-                aria-label={t("Watchlist venue")}
-              >
-                {venueOptions.map((v) => (
-                  <button
-                    key={v}
-                    type="button"
-                    className={`trd-chip ${venue === v ? "is-selected" : ""}`}
-                    aria-pressed={venue === v}
-                    onClick={() => setVenue(v as Venue)}
-                  >
-                    {venueDisplayName(v)}
-                  </button>
-                ))}
-              </div>
+          <form
+            className="trd-modal-form trd-wl-add-modal"
+            data-testid="watchlist-add-dialog"
+            onSubmit={(e) => void addItem(e)}
+          >
+            <div className="trd-modal-field-row">
+              <label className="trd-modal-field">
+                <span className="wt-field-label">{t("Exchange")}</span>
+                <select
+                  aria-label={t("Watchlist venue")}
+                  data-testid="watchlist-add-venue"
+                  value={modalVenueFilter}
+                  onChange={(e) => {
+                    const next = e.target.value as "all" | Venue;
+                    setModalVenueFilter(next);
+                    if (next !== "all") setVenue(next);
+                  }}
+                >
+                  <option value="all">{t("All exchanges")}</option>
+                  {allVenueOptions.map((v) => (
+                    <option key={v} value={v}>
+                      {venueDisplayName(v)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="trd-modal-field">
+                <span className="wt-field-label">{t("Category")}</span>
+                <select
+                  aria-label={t("Category")}
+                  value={itemSection}
+                  onChange={(e) => setItemSection(e.target.value)}
+                >
+                  {orderedSections.map((sec) => (
+                    <option key={sec} value={sec}>
+                      {sec}
+                    </option>
+                  ))}
+                </select>
+              </label>
             </div>
+
             <label className="trd-modal-field">
-              <span className="wt-field-label">{t("Category")}</span>
-              <select
-                aria-label={t("Category")}
-                value={itemSection}
-                onChange={(e) => setItemSection(e.target.value)}
-              >
-                {orderedSections.map((sec) => (
-                  <option key={sec} value={sec}>
-                    {sec}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="trd-modal-field">
-              <span className="wt-field-label">{t("Symbol")}</span>
+              <span className="wt-field-label">{t("Ticker or mint")}</span>
               <input
                 type="text"
+                data-testid="watchlist-add-symbol-input"
                 aria-label={t("Add ticker")}
                 placeholder={
-                  venue === "solana"
-                    ? t("Solana token mint address")
-                    : "BTC, xyz:NVDA, xyz:GOLD"
+                  modalVenueFilter === "solana"
+                    ? t("Paste Solana mint address")
+                    : t("Search BTC, NVDA, SOLUSDT, EURUSD, or paste mint")
                 }
                 value={symbol}
                 onChange={(e) => setSymbol(e.target.value)}
                 autoFocus
               />
             </label>
+
+            {(modalSuggestions.length > 0 || modalSolBusy) && (
+              <div
+                className="trd-wl-add-results"
+                data-testid="watchlist-add-results"
+                role="listbox"
+                aria-label={t("Matching tickers")}
+              >
+                {modalSolBusy && (
+                  <div className="trd-wl-add-hint subtle">
+                    {t("Resolving Solana token...")}
+                  </div>
+                )}
+                {modalSuggestions.map((m) => (
+                  <button
+                    key={`${m.venue}:${m.symbol}`}
+                    type="button"
+                    className="trd-wl-add-result-row"
+                    disabled={saving}
+                    onClick={() =>
+                      void saveQuickItem(
+                        m.venue,
+                        m.symbol,
+                        m.venue === "solana" ? m.display : undefined,
+                      )
+                    }
+                  >
+                    <span className="trd-wl-add-res-id">
+                      {m.venue === "solana" && BASE58_MINT_RE.test(m.symbol) ? (
+                        <TokenAvatar
+                          mint={m.symbol}
+                          symbol={m.display}
+                          logoUri={m.logoUri}
+                          size={20}
+                        />
+                      ) : (
+                        <MarketAssetIcon
+                          symbol={m.symbol}
+                          venue={m.venue}
+                          label={m.display}
+                          size={18}
+                        />
+                      )}
+                      <strong>{m.display}</strong>
+                      <span className="trd-wl-venue-mini">
+                        {venueDisplayName(m.venue)}
+                      </span>
+                    </span>
+                    <span className="trd-wl-add-res-meta mono">
+                      {m.price && m.price > 0
+                        ? m.venue === "solana"
+                          ? formatSubscriptUsdPrice(m.price)
+                          : formatMarketPrice(m.price)
+                        : ""}
+                      <Plus size={12} aria-hidden="true" />
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+
             <div className="trd-modal-field-row">
               <label className="trd-modal-field">
                 <span className="wt-field-label">{t("Label")}</span>
@@ -1282,6 +1620,7 @@ export function WatchlistPanel({
                 </select>
               </label>
             </div>
+
             <div className="trd-modal-actions">
               <button
                 type="button"
@@ -1293,6 +1632,7 @@ export function WatchlistPanel({
               <button
                 type="submit"
                 className="primary"
+                data-testid="watchlist-add-submit"
                 disabled={saving || !symbol.trim()}
               >
                 {t("Add")}

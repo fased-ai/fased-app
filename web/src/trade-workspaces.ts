@@ -410,6 +410,23 @@ export function updateActiveWorkspaceConfig(
   };
 }
 
+export function resetActiveWorkspace(
+  store: TradeWorkspaceStore,
+): TradeWorkspaceStore {
+  return {
+    ...store,
+    workspaces: store.workspaces.map((w) =>
+      w.id === store.activeWorkspaceId
+        ? {
+            ...w,
+            updatedAt: new Date().toISOString(),
+            config: defaultTradeWorkspaceConfig(),
+          }
+        : w,
+    ),
+  };
+}
+
 export function toggleCompactTabs(
   store: TradeWorkspaceStore,
   next?: boolean,

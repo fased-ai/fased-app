@@ -197,4 +197,17 @@ func TestWave11AVenueAccountHTTPRoutes(t *testing.T) {
 	if w := call(http.MethodPost, "/api/v1/wallets/venues/"+acct.ID+"/orders/ord-fixture-1/cancel", `{"symbol":"BTC-USD"}`); w.Code != http.StatusOK {
 		t.Fatalf("POST /orders/cancel: %d %s", w.Code, w.Body.String())
 	}
+
+	// PR 6D.5: Label-only PATCH renames API wallet without requiring policy or custody step-up.
+	if w := call(http.MethodPatch, "/api/v1/wallets/venues/"+acct.ID, `{"name":"Main Perps Desk"}`); w.Code != http.StatusOK {
+		t.Fatalf("PATCH rename: %d %s", w.Code, w.Body.String())
+	} else if !strings.Contains(w.Body.String(), `"Main Perps Desk"`) {
+		t.Fatalf("expected renamed account in response, got %s", w.Body.String())
+	}
+	if w := call(http.MethodPatch, "/api/v1/wallets/venues/"+acct.ID, `{"name":"   "}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty rename, got %d %s", w.Code, w.Body.String())
+	}
+	if w := call(http.MethodPatch, "/api/v1/wallets/venues/nonexistent-id", `{"name":"Ghost"}`); w.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown wallet rename, got %d %s", w.Code, w.Body.String())
+	}
 }

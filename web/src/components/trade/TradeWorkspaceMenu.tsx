@@ -9,6 +9,7 @@ import {
   ExternalLink,
   Pencil,
   Plus,
+  RotateCcw,
   SlidersHorizontal,
   Trash2,
   Upload,
@@ -61,6 +62,7 @@ export function TradeWorkspaceMenu({
   onDuplicate,
   onRename,
   onDelete,
+  onResetWorkspace,
   onToggleCompactTabs,
   onImportBackup,
 }: {
@@ -83,6 +85,7 @@ export function TradeWorkspaceMenu({
   onDuplicate: () => void;
   onRename: (id: string, nextName: string) => void;
   onDelete: (id: string) => void;
+  onResetWorkspace?: () => void;
   onToggleCompactTabs: () => void;
   onImportBackup: (raw: string) => { ok: true } | { ok: false; error: string };
 }) {
@@ -327,6 +330,9 @@ export function TradeWorkspaceMenu({
                 type="button"
                 className={`trade-mini-btn ${syncCrosshair ? "is-selected" : ""}`}
                 aria-label={t("Sync crosshairs")}
+                title={t(
+                  "Mirror crosshair time across all charts in a multi-chart grid",
+                )}
                 aria-pressed={syncCrosshair}
                 onClick={onToggleCrosshair}
               >
@@ -336,6 +342,9 @@ export function TradeWorkspaceMenu({
                 type="button"
                 className={`trade-mini-btn ${syncSymbol ? "is-selected" : ""}`}
                 aria-label={t("Sync symbol")}
+                title={t(
+                  "Keep all charts in a multi-chart grid on the same ticker",
+                )}
                 aria-pressed={syncSymbol}
                 onClick={onToggleSyncSymbol}
               >
@@ -345,6 +354,9 @@ export function TradeWorkspaceMenu({
                 type="button"
                 className={`trade-mini-btn ${syncInterval ? "is-selected" : ""}`}
                 aria-label={t("Sync interval")}
+                title={t(
+                  "Keep all charts in a multi-chart grid on the same timeframe",
+                )}
                 aria-pressed={syncInterval}
                 onClick={onToggleSyncInterval}
               >
@@ -352,7 +364,14 @@ export function TradeWorkspaceMenu({
               </button>
             </div>
 
-            <div className="trd-ws-subrow-label">{t("Link group")}</div>
+            <div
+              className="trd-ws-subrow-label"
+              title={t(
+                "Sync symbol and timeframe across browser tabs in the same color group (via Open in new tab)",
+              )}
+            >
+              {t("Link group")}
+            </div>
             <div
               className="trd-link-group-row"
               role="group"
@@ -365,6 +384,13 @@ export function TradeWorkspaceMenu({
                   type="button"
                   className={`trade-mini-btn ${linkGroup === lg.id ? "is-selected" : ""}`}
                   data-testid={`trade-link-group-${lg.id}`}
+                  title={
+                    lg.id === "none"
+                      ? t("Keep this tab independent from other browser tabs")
+                      : t(
+                          "Sync symbol and timeframe across browser tabs in the same color group (via Open in new tab)",
+                        )
+                  }
                   aria-pressed={linkGroup === lg.id}
                   onClick={() => onSetLinkGroup(lg.id)}
                 >
@@ -455,6 +481,24 @@ export function TradeWorkspaceMenu({
                   <Check size={12} aria-hidden="true" />
                 </button>
               </form>
+            )}
+
+            {onResetWorkspace && (
+              <button
+                type="button"
+                className="trd-ws-item"
+                data-testid="trade-ws-reset"
+                title={t(
+                  "Restore this workspace to its default layout, panes, and settings",
+                )}
+                onClick={() => {
+                  onResetWorkspace();
+                  setOpen(false);
+                }}
+              >
+                <RotateCcw size={14} aria-hidden="true" />
+                <span>{t("Reset workspace")}</span>
+              </button>
             )}
 
             <button

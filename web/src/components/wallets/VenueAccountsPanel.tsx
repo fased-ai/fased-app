@@ -9,10 +9,12 @@ import {
   ExternalLink,
   Layers,
   LockKeyhole,
+  Pencil,
   Plus,
   RefreshCw,
   ShieldCheck,
   Trash2,
+  X,
   Zap,
 } from "../../icons";
 import { listEVMWallets } from "../../evm-wallets";
@@ -49,6 +51,7 @@ import {
   generateVenueAccountAgentKey,
   lookupLighterAccountsByL1,
   registerLighterAccountKey,
+  renameVenueAccount,
   setVenueAccountLiveTrading,
   testVenueAccountConnection,
   updateVenueAccountPolicy,
@@ -197,6 +200,9 @@ export function VenueAccountsPanel({
   );
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [editingName, setEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState("");
+  const [renaming, setRenaming] = useState(false);
   const [copiedKey, setCopiedKey] = useState("");
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [subAccounts, setSubAccounts] = useState<
@@ -279,7 +285,38 @@ export function VenueAccountsPanel({
     setDraftAllowTasks(Boolean(selected.policy.allowTasks));
     setDraftAllowAgents(Boolean(selected.policy.allowAgents));
     setConfirmRemove(false);
+    setEditingName(false);
+    setNameDraft(selected.name);
   }, [selected?.id, selected?.updatedAt]);
+
+  async function handleSaveRename() {
+    if (!selected) return;
+    const clean = nameDraft.trim();
+    if (!clean) return;
+    if (clean === selected.name) {
+      setEditingName(false);
+      return;
+    }
+    setRenaming(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await renameVenueAccount(core, selected.id, clean);
+      onChanged(
+        accountsRef.current.map((a) =>
+          a.id === selected.id ? res.account : a,
+        ),
+      );
+      setEditingName(false);
+      setNotice(t("Wallet renamed."));
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Failed to rename wallet"),
+      );
+    } finally {
+      setRenaming(false);
+    }
+  }
 
   useEffect(() => {
     setLighterTab("overview");
@@ -2079,7 +2116,71 @@ export function VenueAccountsPanel({
                     <div className="wt-wpanel wt-whero">
                       <div className="wt-whero-top">
                         <div className="wt-whero-id">
-                          <h2>{selected.name}</h2>
+                          {editingName ? (
+                            <div className="wt-rename-inline">
+                              <input
+                                className="wt-rename-input"
+                                data-testid="api-wallet-rename-input"
+                                aria-label={t("Wallet name")}
+                                value={nameDraft}
+                                disabled={renaming}
+                                autoFocus
+                                maxLength={64}
+                                onChange={(e) => setNameDraft(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    void handleSaveRename();
+                                  } else if (e.key === "Escape") {
+                                    setNameDraft(selected.name);
+                                    setEditingName(false);
+                                  }
+                                }}
+                              />
+                              <button
+                                type="button"
+                                className="f-icon-btn"
+                                data-testid="api-wallet-rename-save"
+                                aria-label={t("Save name")}
+                                data-tooltip={t("Save")}
+                                disabled={renaming || !nameDraft.trim()}
+                                onClick={() => void handleSaveRename()}
+                              >
+                                <Check size={13} aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                className="f-icon-btn"
+                                aria-label={t("Cancel")}
+                                data-tooltip={t("Cancel")}
+                                disabled={renaming}
+                                onClick={() => {
+                                  setNameDraft(selected.name);
+                                  setEditingName(false);
+                                }}
+                              >
+                                <X size={13} aria-hidden="true" />
+                              </button>
+                            </div>
+                          ) : (
+                            <>
+                              <h2>{selected.name}</h2>
+                              <button
+                                type="button"
+                                className="f-icon-btn"
+                                data-testid="api-wallet-rename-btn"
+                                aria-label={t("Rename wallet")}
+                                data-tooltip={t("Rename wallet")}
+                                disabled={busy}
+                                onClick={() => {
+                                  setNameDraft(selected.name);
+                                  setEditingName(true);
+                                }}
+                              >
+                                <Pencil size={12} aria-hidden="true" />
+                              </button>
+                            </>
+                          )}
                           <span className="f-pill">Lighter</span>
                           <span className="f-pill f-mono">
                             {selected.network === "testnet"
@@ -2583,7 +2684,71 @@ export function VenueAccountsPanel({
               <div className="wt-wpanel wt-whero">
                 <div className="wt-whero-top">
                   <div className="wt-whero-id">
-                    <h2>{selected.name}</h2>
+                    {editingName ? (
+                      <div className="wt-rename-inline">
+                        <input
+                          className="wt-rename-input"
+                          data-testid="api-wallet-rename-input"
+                          aria-label={t("Wallet name")}
+                          value={nameDraft}
+                          disabled={renaming}
+                          autoFocus
+                          maxLength={64}
+                          onChange={(e) => setNameDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              void handleSaveRename();
+                            } else if (e.key === "Escape") {
+                              setNameDraft(selected.name);
+                              setEditingName(false);
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="f-icon-btn"
+                          data-testid="api-wallet-rename-save"
+                          aria-label={t("Save name")}
+                          data-tooltip={t("Save")}
+                          disabled={renaming || !nameDraft.trim()}
+                          onClick={() => void handleSaveRename()}
+                        >
+                          <Check size={13} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          className="f-icon-btn"
+                          aria-label={t("Cancel")}
+                          data-tooltip={t("Cancel")}
+                          disabled={renaming}
+                          onClick={() => {
+                            setNameDraft(selected.name);
+                            setEditingName(false);
+                          }}
+                        >
+                          <X size={13} aria-hidden="true" />
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <h2>{selected.name}</h2>
+                        <button
+                          type="button"
+                          className="f-icon-btn"
+                          data-testid="api-wallet-rename-btn"
+                          aria-label={t("Rename wallet")}
+                          data-tooltip={t("Rename wallet")}
+                          disabled={busy}
+                          onClick={() => {
+                            setNameDraft(selected.name);
+                            setEditingName(true);
+                          }}
+                        >
+                          <Pencil size={12} aria-hidden="true" />
+                        </button>
+                      </>
+                    )}
                     <span className="f-pill">Hyperliquid</span>
                     <span className="f-pill f-mono">
                       {selected.network === "testnet"

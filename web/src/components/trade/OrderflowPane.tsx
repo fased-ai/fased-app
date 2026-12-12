@@ -237,8 +237,8 @@ export const OrderflowPane = memo(function OrderflowPane({
     if (!el || typeof ResizeObserver === "undefined") return;
     const updateRows = (height: number) => {
       if (!(height > 0)) return;
-      // Reserve slim toolbar (~28px) + borderless center mid-band (~42px); each ask+bid pair is ~42px (21px/row).
-      const next = Math.max(5, Math.min(20, Math.floor((height - 70) / 42)));
+      // Reserve slim toolbar (~28px) + borderless center mid-band (~46px) + bottom breathing room; each ask+bid pair is ~42px (21px/row).
+      const next = Math.max(5, Math.min(20, Math.floor((height - 78) / 42)));
       setDomRowsPerSide((prev) => (prev === next ? prev : next));
     };
     updateRows(el.clientHeight);

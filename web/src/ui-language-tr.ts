@@ -3657,4 +3657,26 @@ export const trCopy: Record<string, string> = {
   "24h Volume": "24s Hacim",
   "Market stats, funding countdown & cross-venue OI/CVD/liqs":
     "Piyasa istatistikleri, fonlama geri sayımı ve çoklu borsa OI/CVD/tasfiye",
+  "Mirror crosshair time across all charts in a multi-chart grid":
+    "Çoklu grafik ızgarasındaki tüm grafiklerde artı imleci zamanını senkronize et",
+  "Keep all charts in a multi-chart grid on the same ticker":
+    "Çoklu grafik ızgarasındaki tüm grafikleri aynı sembolde tut",
+  "Keep all charts in a multi-chart grid on the same timeframe":
+    "Çoklu grafik ızgarasındaki tüm grafikleri aynı zaman diliminde tut",
+  "Sync symbol and timeframe across browser tabs in the same color group (via Open in new tab)":
+    "Aynı renk grubundaki tarayıcı sekmeleri arasında sembol ve zaman dilimini senkronize et (Yeni sekmede aç)",
+  "Keep this tab independent from other browser tabs":
+    "Bu sekmeyi diğer tarayıcı sekmelerinden bağımsız tut",
+  "Restore this workspace to its default layout, panes, and settings":
+    "Bu çalışma alanını varsayılan düzene, panellere ve ayarlara sıfırla",
+  "Reset workspace": "Çalışma alanını sıfırla",
+  "Filter by exchange": "Borsaya göre filtrele",
+  "All exchanges": "Tüm borsalar",
+  Exchange: "Borsa",
+  "Ticker or mint": "Sembol veya mint",
+  "Paste Solana mint address": "Solana mint adresini yapıştırın",
+  "Search BTC, NVDA, SOLUSDT, EURUSD, or paste mint":
+    "BTC, NVDA, SOLUSDT, EURUSD arayın veya mint yapıştırın",
+  "Matching tickers": "Eşleşen semboller",
+  "Resolving Solana token...": "Solana token çözümleniyor...",
 };
