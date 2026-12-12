@@ -799,7 +799,7 @@ export function WalletsWorkspace() {
                   },
                   {
                     id: "usage",
-                    label: t("Usage & APIs"),
+                    label: t("RPC & Usage"),
                     count: undefined,
                   },
                 ] as const
@@ -976,6 +976,7 @@ export function WalletsWorkspace() {
             <WalletUsageApisPanel
               core={core}
               runWithStepUp={stepUp.runWithStepUp}
+              onOpenDataHub={() => navigate("data/solana")}
               t={t}
             />
           ) : walletSection === "watch" ? (

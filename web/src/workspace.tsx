@@ -121,6 +121,8 @@ function getRoute() {
     providers: "data/ai",
     "settings/providers": "data/ai",
     data: "data/ai",
+    "data/custom": "data/storage",
+    "data/quotas": "data/exchanges",
     "settings/data": "data/exchanges",
     notifications: "notifications/inbox",
     "settings/notifications": "notifications/rules",
@@ -179,7 +181,7 @@ function getRoute() {
   )
     return "mine";
   if (route === "wallets") return "wallets/overview";
-  return /^(overview|mine(\/(assets|strategies|portfolio|stake))?|trade|strategies(\/indicators)?|journal|tasks|news(\/(wire|calendar|predictions|map|intel|macro|pulse|study))?|chat(\/agents)?|data(\/(ai|exchanges|macro|solana|custom|quotas))?|notifications(\/(inbox|rules|telegram|webhooks))?|wallets\/(overview|accounts|permissions|security|activity|solana|evm|api|watch|usage))$/.test(
+  return /^(overview|mine(\/(assets|strategies|portfolio|stake))?|trade|strategies(\/indicators)?|journal|tasks|news(\/(wire|calendar|predictions|map|intel|macro|pulse|study))?|chat(\/agents)?|data(\/(ai|exchanges|macro|solana|storage|custom|quotas))?|notifications(\/(inbox|rules|telegram|webhooks))?|wallets\/(overview|accounts|permissions|security|activity|solana|evm|api|watch|usage))$/.test(
     route,
   )
     ? route

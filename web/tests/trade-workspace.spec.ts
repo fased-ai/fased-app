@@ -1600,23 +1600,17 @@ test("Solana DEX parity, Confirmed Cost Basis, Fan-out & Unified Data & APIs Hub
 
   expect(bogusSolanaPerpCalls).toEqual([]);
 
-  // 1-click Data & APIs button in #trade header opens full-screen #data hub with all 6 tabs cleanly.
+  // 1-click Data & APIs button in #trade header opens full-screen #data hub with all 5 clean sector tabs.
   await page.getByTestId("trade-data-apis-btn").click();
   await expect(page).toHaveURL(/#data\/exchanges$/);
   const dataHub = page.getByTestId("data-apis-hub");
   await expect(dataHub).toBeVisible();
-  for (const tabId of [
-    "ai",
-    "exchanges",
-    "macro",
-    "solana",
-    "custom",
-    "quotas",
-  ]) {
+  for (const tabId of ["ai", "exchanges", "solana", "macro", "storage"]) {
     const tabBtn = dataHub.getByTestId(`data-hub-tab-${tabId}`);
     await tabBtn.click();
     await expect(tabBtn).toHaveAttribute("aria-selected", "true");
   }
+  await expect(dataHub.getByTestId("data-storage-panel")).toBeVisible();
 
   expect(errors).toEqual([]);
 });

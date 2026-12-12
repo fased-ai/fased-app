@@ -4687,7 +4687,7 @@ export function TradeWorkspace() {
     setTradeError("");
     try {
       if (enable) {
-        await startCoreMarketFeeds(core);
+        await startCoreMarketFeeds(core, { scope: "trading" });
       } else {
         await Promise.all(
           ALL_FEED_TOGGLE_VENUES.map((venueId) =>

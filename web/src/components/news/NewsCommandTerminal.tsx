@@ -427,7 +427,7 @@ export function NewsCommandTerminal({
     if (!packIds.length || core.mode !== "ready" || activatingPacks) return;
     setActivatingPacks(true);
     try {
-      await startCoreMarketFeeds(core).catch(() => {});
+      await startCoreMarketFeeds(core, { scope: "news" }).catch(() => {});
       const res = await activateIntelPacks(core, packIds, true);
       if (res.activated > 0) {
         setPackBanner({

@@ -2,6 +2,24 @@ import { stepUpHeaders, type CoreRequestOnly } from "./auth-passkeys";
 
 export type PluginCategory = "exchanges" | "news" | "predictions" | "rpcs";
 
+export interface VenueTelemetry {
+  venue: string;
+  requestsToday: number;
+  errorsToday: number;
+  rateLimitsToday: number;
+  geoBlocked?: boolean;
+  lastHttpStatus?: number;
+  avgLatencyMs?: number;
+  lastLatencyMs?: number;
+  lastSuccessAt?: number;
+  lastErrorAt?: number;
+  lastError?: string;
+  wsState?: string;
+  wsSymbols?: number;
+  cooldownSec?: number;
+  dayUtc?: string;
+}
+
 export interface DataPluginView {
   id: string;
   name: string;
@@ -13,6 +31,7 @@ export interface DataPluginView {
   enabled: boolean;
   dataFeedEnabled: boolean;
   tradingEnabled: boolean;
+  userDisabled?: boolean;
   supportsFeed: boolean;
   supportsTrading: boolean;
   defaultChart?: boolean;
@@ -26,6 +45,7 @@ export interface DataPluginView {
   lastStatus?: string;
   lastLatencyMs?: number;
   lastError?: string;
+  telemetry?: VenueTelemetry;
 }
 
 export interface DataPluginsSummary {
