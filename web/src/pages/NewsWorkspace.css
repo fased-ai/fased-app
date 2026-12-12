@@ -2409,6 +2409,7 @@
 .nws-reaction-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
   height: 22px;
   padding: 0 7px;
@@ -2417,7 +2418,19 @@
   background: var(--wt-surface);
   color: var(--wt-text);
   font-size: 11px;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
+}
+
+.nws-reaction-btn.is-icon-only {
+  width: 24px;
+  padding: 0;
+  color: var(--wt-text-2);
+}
+
+.nws-reaction-btn.is-icon-only:hover {
+  color: var(--wt-text);
 }
 
 .nws-reaction-btn:hover {
@@ -3870,11 +3883,49 @@
   color: var(--shell-accent-text);
 }
 
+.nws-scatter-card {
+  gap: 4px;
+}
+
 .nws-scatter-svg {
   width: 100%;
   height: auto;
-  min-height: 184px;
+  min-height: 176px;
   display: block;
+}
+
+.nws-scatter-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: 20px;
+  min-height: 20px;
+  padding: 0 4px;
+  font-size: 10.5px;
+  color: var(--wt-muted);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.nws-scatter-readout {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--wt-text);
+}
+
+.nws-scatter-readout .is-bull {
+  color: var(--wt-ok);
+}
+
+.nws-scatter-readout .is-bear {
+  color: var(--wt-danger);
+}
+
+.nws-scatter-hint {
+  color: var(--wt-muted);
+  text-overflow: ellipsis;
+  overflow: hidden;
 }
 
 .nws-scatter-axis {
@@ -4351,7 +4402,106 @@
 .nws-bento-bar-actions {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.nws-bento-bar-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 4px;
+}
+
+.nws-reader-view-seg.is-bento-seg {
+  height: 22px;
+  padding: 1px;
+}
+
+.nws-reader-view-seg.is-bento-seg button {
+  height: 20px;
+  padding: 0 6px;
+  font-size: 10.5px;
+  line-height: 1;
+}
+
+.nws-reader-view-seg.is-icon-seg button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  padding: 0 5px;
+}
+
+.nws-wire-title-line {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+}
+
+.nws-wire-expand-chev {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--wt-muted);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.nws-cmd-wire-row.is-expanded {
+  background: var(--wt-raised);
+}
+
+.nws-wire-inline-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--wt-border);
+}
+
+.nws-wire-inline-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.nws-wire-inline-src {
+  font-size: 10.5px;
+  color: var(--wt-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nws-translate-bar.is-inline {
+  margin: 0;
+}
+
+.nws-reader-actions.is-compact-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 4px;
+  overflow-x: auto;
+}
+
+.nws-reader-actions.is-compact-row .f-icon-btn {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+}
+
+.nws-reader-actions.is-compact-row .wt-btn-rose-sm,
+.nws-reader-actions.is-compact-row .wt-btn-soft {
+  height: 26px;
+  padding: 0 8px;
+  white-space: nowrap;
   flex-shrink: 0;
 }
 

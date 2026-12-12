@@ -222,11 +222,12 @@ export function NewsReactionSparkline({
         </div>
         <button
           type="button"
-          className="nws-reaction-btn"
+          className="nws-reaction-btn is-icon-only"
+          title={t("Open Chart")}
+          aria-label={`${t("Open Chart")} ${cleanSym}`}
           onClick={() => onOpenTickerChart(cleanSym, sentiment)}
         >
-          <CandlestickChart size={11} aria-hidden="true" />
-          <span>{t("Open Chart")}</span>
+          <CandlestickChart size={12} aria-hidden="true" />
         </button>
       </div>
       <svg

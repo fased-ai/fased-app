@@ -57,12 +57,21 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
   await expect(page.getByTestId("terminal-panel-screener")).toBeVisible();
   await expect(page.getByTestId("terminal-panel-workflows")).toBeVisible();
 
-  // Auto-selected inline Story Trade Card is populated immediately without requiring a click.
+  // Auto-selected inline Story Trade Card is populated immediately inside Wire without requiring a click.
   await expect(page.getByTestId("intel-inspector")).not.toContainText(
     "Select a headline to inspect details.",
   );
+  // PR 6J.2: Compact Calendar defaults to Agenda Timeline, Velocity renders fixed status bar, and Wire Signal toggle lives in pane top bar.
+  await expect(page.getByTestId("cal-compact-list-view")).toBeVisible();
+  await expect(page.getByTestId("scatter-status-bar")).toBeVisible();
+  await page.getByTestId("wire-mode-signal").click();
+  await expect(page.getByTestId("wire-mode-signal")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await page.getByTestId("wire-mode-all").click();
 
-  // Toggle Heatmap Price 24h <-> Sentiment mode.
+  // Toggle Heatmap Price 24h <-> Sentiment mode (inside Bento pane top bar).
   await page.getByTestId("heatmap-mode-sentiment").click();
   await expect(page.getByTestId("heatmap-mode-sentiment")).toHaveAttribute(
     "aria-pressed",

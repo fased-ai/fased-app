@@ -20,12 +20,17 @@ import {
   type NewsVenueScope,
 } from "../../unified-markets";
 import {
+  AlignJustify,
   CandlestickChart,
   Check,
   ChevronDown,
+  ChevronRight,
   ExternalLink,
+  GitFork,
   Globe2,
   LayoutDashboard,
+  LayoutGrid,
+  List,
   Maximize2,
   MessageSquare,
   Play,
@@ -82,10 +87,17 @@ import {
 } from "../../tasks";
 import { buildStrategyWorkflowGraph } from "../trade/strategy-workflow-templates";
 import { AssetCatalystMatrix } from "./AssetCatalystMatrix";
-import { MarketSentimentTreemap } from "./MarketSentimentTreemap";
+import {
+  MarketSentimentTreemap,
+  type TreemapColorMode,
+} from "./MarketSentimentTreemap";
 import { NarrativeVelocityScatter } from "./NarrativeVelocityScatter";
 import { NewsBentoGrid } from "./NewsBentoGrid";
-import { NewsCalendarView } from "./NewsCalendarView";
+import {
+  NewsCalendarView,
+  type CalendarImpactFilter,
+  type CalendarViewMode,
+} from "./NewsCalendarView";
 import {
   addPaneInstance,
   createWorkspaceFromTemplate,
@@ -229,6 +241,25 @@ const LENS_ITEMS: ReadonlyArray<{ id: TerminalLens; label: string }> = [
   { id: "geo", label: "Geo" },
 ];
 
+const CLICKBAIT_TITLE_RE =
+  /\b(price\s+prediction|could\s+(?:rise|surge|soar|rally|jump|crash|plunge|hit\s+\$?\d)|might\s+(?:rise|hit|reach|soar)|here'?s\s+why|what\s+you\s+need\s+to\s+know|should\s+you\s+buy|is\s+it\s+too\s+late\s+to\s+buy|analyst\s+predicts)\b/i;
+
+function isSignalHeadline(ev: IntelEvent): boolean {
+  if (ev.isOpinion || ev.isHistorical) return false;
+  if (CLICKBAIT_TITLE_RE.test(ev.title)) return false;
+  if (
+    (ev.importance ?? 0) >= 45 ||
+    ev.urgency >= 0.45 ||
+    (ev.uniquePublishers ?? 1) >= 2 ||
+    ev.lane === "fast"
+  ) {
+    return true;
+  }
+  return Boolean(
+    ev.catalyst && ev.catalyst !== "general" && ev.catalyst !== "rumor",
+  );
+}
+
 const ADD_PANE_GROUPS: ReadonlyArray<{
   id: "visuals" | "streams" | "markets" | "automation";
   label: string;
@@ -298,6 +329,16 @@ export function NewsCommandTerminal({
   );
   const [freeformResetNonce, setFreeformResetNonce] = useState(0);
   const [readerView, setReaderView] = useState<"summary" | "graph">("summary");
+  const [heatmapMode, setHeatmapMode] = useState<TreemapColorMode>("price");
+  const [wireQualityMode, setWireQualityMode] = useState<"all" | "signal">(
+    "all",
+  );
+  const [collapsedInlineId, setCollapsedInlineId] = useState("");
+  const [userPickedWireId, setUserPickedWireId] = useState("");
+  const [calCompactView, setCalCompactView] =
+    useState<CalendarViewMode>("list");
+  const [calCompactImpact, setCalCompactImpact] =
+    useState<CalendarImpactFilter>("all");
   const [expandedClusterId, setExpandedClusterId] = useState("");
   const [wlManualOverrides, setWlManualOverrides] = useState<
     Record<string, string>
@@ -672,28 +713,280 @@ export function NewsCommandTerminal({
     return out;
   }
 
+  const hasStoryPane = useMemo(
+    () =>
+      layoutMode === "freeform" ||
+      activeDesk.panes.some((p) => p.kind === "story"),
+    [layoutMode, activeDesk.panes],
+  );
+
+  function renderStoryBodyControls(
+    ev: IntelEvent,
+    ownsTestIds: boolean,
+  ): ReactNode {
+    const showOrig = Boolean(showOriginalById[ev.id]);
+    const hasTr = Boolean(
+      ev.translatedTitle && ev.translatedTitle !== ev.title,
+    );
+    const summaryText = displayEventSummary(ev, showOrig);
+    const evAnalysis = activeEvent?.id === ev.id ? selectedAnalysis : undefined;
+    const evMarkets = activeEvent?.id === ev.id ? matchedMarkets : [];
+
+    return (
+      <div className="nws-wire-inline-drawer">
+        <div className="nws-wire-inline-head">
+          <span className="nws-wire-inline-src f-mono" title={ev.sourceName}>
+            {ev.sourceName}
+          </span>
+          <div className="nws-reader-meta-right">
+            {hasTr && (
+              <div
+                className="nws-translate-bar is-inline"
+                data-testid={ownsTestIds ? "news-translation-bar" : undefined}
+              >
+                <span className="f-mono nws-pill-count">
+                  {showOrig
+                    ? t("Original")
+                    : `${t("Translated")} (${(ev.translatedLang || translateTargetLang || "").toUpperCase()})`}
+                </span>
+                <button
+                  type="button"
+                  className="nws-translate-toggle"
+                  data-testid={
+                    ownsTestIds ? "news-translation-toggle" : undefined
+                  }
+                  onClick={() =>
+                    setShowOriginalById((prev) => ({
+                      ...prev,
+                      [ev.id]: !showOrig,
+                    }))
+                  }
+                >
+                  {showOrig ? t("Show translated") : t("Show original")}
+                </button>
+              </div>
+            )}
+            <div
+              className="nws-reader-view-seg is-icon-seg"
+              role="group"
+              data-testid={ownsTestIds ? "reader-view-toggle" : undefined}
+              aria-label={t("Impact Graph")}
+            >
+              <button
+                type="button"
+                data-testid={ownsTestIds ? "reader-view-summary" : undefined}
+                title={t("Summary")}
+                aria-label={t("Summary")}
+                aria-pressed={readerView === "summary"}
+                className={readerView === "summary" ? "is-active" : ""}
+                onClick={() => setReaderView("summary")}
+              >
+                <AlignJustify size={11} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                data-testid={ownsTestIds ? "reader-view-graph" : undefined}
+                title={t("Graph")}
+                aria-label={t("Graph")}
+                aria-pressed={readerView === "graph"}
+                className={readerView === "graph" ? "is-active" : ""}
+                onClick={() => setReaderView("graph")}
+              >
+                <GitFork size={11} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {readerView === "graph" ? (
+          <StoryImpactGraph
+            t={t}
+            event={ev}
+            matchedMarkets={evMarkets}
+            marketTape={pulseSnapshot?.marketTape}
+            onOpenTickerChart={(sym, sent) =>
+              handleTradeAsset(
+                sym,
+                undefined,
+                sent,
+                sym,
+                ev.title,
+                ev.publishedAt,
+              )
+            }
+            onTradeMarket={onTradeMarket}
+            onCreateAlertFromEvent={onCreateAlertFromEvent}
+          />
+        ) : (
+          <>
+            {summaryText && (
+              <p className="nws-cmd-story-summary">{summaryText}</p>
+            )}
+            {evAnalysis && (
+              <div
+                className="nws-analysis-box"
+                data-testid={ownsTestIds ? "intel-story-analysis" : undefined}
+              >
+                <div className="nws-analysis-head f-mono">
+                  <span>{`${t("Thesis")} · ${evAnalysis.action.toUpperCase()}`}</span>
+                  <span>{`Mat ${evAnalysis.materiality} · Surp ${evAnalysis.surprise}`}</span>
+                </div>
+                <p className="nws-analysis-body">{evAnalysis.thesis}</p>
+              </div>
+            )}
+            {ev.tickers?.[0] && (
+              <NewsReactionSparkline
+                core={core}
+                symbol={ev.tickers[0]}
+                publishedAt={ev.publishedAt}
+                sentiment={ev.sentiment}
+                t={t}
+                onOpenTickerChart={(sym, sent) => onOpenTickerChart(sym, sent)}
+              />
+            )}
+          </>
+        )}
+
+        {evMarkets.length > 0 && (
+          <div className="nws-cmd-story-poly">
+            {evMarkets.slice(0, 1).map((mkt) => {
+              const yesCents = Math.max(
+                1,
+                Math.min(99, Math.round(mkt.yesProb * 100)),
+              );
+              const noCents = 100 - yesCents;
+              return (
+                <div className="nws-related-row" key={mkt.id}>
+                  <span className="nws-related-q">{mkt.question}</span>
+                  <div className="nws-odds-pair">
+                    <button
+                      type="button"
+                      className="nws-odds-btn is-yes f-mono"
+                      title={t("Buy YES")}
+                      onClick={() => onTradeMarket(mkt, "YES")}
+                    >
+                      {`YES ${yesCents}¢`}
+                    </button>
+                    <button
+                      type="button"
+                      className="nws-odds-btn is-no f-mono"
+                      title={t("Buy NO")}
+                      onClick={() => onTradeMarket(mkt, "NO")}
+                    >
+                      {`NO ${noCents}¢`}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        <div className="nws-reader-actions is-compact-row">
+          <button
+            type="button"
+            className="wt-btn-rose-sm"
+            data-testid={ownsTestIds ? "story-ask-chat-btn" : undefined}
+            title={t("Ask in Chat")}
+            onClick={() => onAskAgent(ev)}
+          >
+            <MessageSquare size={12} aria-hidden="true" />
+            <span>{t("Chat")}</span>
+          </button>
+          {ev.tickers?.[0] && (
+            <button
+              type="button"
+              className="wt-btn-soft"
+              data-testid={ownsTestIds ? "story-quick-trade-btn" : undefined}
+              title={`${t("Trade")} ${ev.tickers[0]}`}
+              onClick={() =>
+                handleTradeAsset(
+                  ev.tickers![0],
+                  undefined,
+                  ev.sentiment,
+                  ev.tickers![0],
+                  ev.title,
+                  ev.publishedAt,
+                )
+              }
+            >
+              <CandlestickChart size={12} aria-hidden="true" />
+              <span>{cleanDisplayTicker(ev.tickers[0])}</span>
+            </button>
+          )}
+          {ev.storyId && (
+            <button
+              type="button"
+              className="f-icon-btn"
+              data-testid={ownsTestIds ? "news-analyze-story-btn" : undefined}
+              title={t("Analyze")}
+              aria-label={t("Analyze")}
+              disabled={analyzingStory}
+              onClick={() => onAnalyzeEvent(ev)}
+            >
+              <Sparkles size={12} aria-hidden="true" />
+            </button>
+          )}
+          {onTranslateEvent && (
+            <button
+              type="button"
+              className="f-icon-btn"
+              data-testid={ownsTestIds ? "news-translate-btn" : undefined}
+              title={`${t("Translate")} (${(translateTargetLang || "en").toUpperCase()})`}
+              aria-label={t("Translate")}
+              disabled={translatingEvent}
+              onClick={() => onTranslateEvent(ev)}
+            >
+              <Globe2 size={12} aria-hidden="true" />
+            </button>
+          )}
+          <button
+            type="button"
+            className="f-icon-btn"
+            data-testid={ownsTestIds ? "story-create-task-btn" : undefined}
+            title={t("Create Task")}
+            aria-label={t("Create Task")}
+            onClick={() => onCreateAlertFromEvent(ev)}
+          >
+            <Zap size={12} aria-hidden="true" />
+          </button>
+          {safeHttpsHref(ev.url) && (
+            <a
+              href={safeHttpsHref(ev.url)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="f-icon-btn"
+              title={t("Open source")}
+              aria-label={t("Open source")}
+            >
+              <ExternalLink size={12} aria-hidden="true" />
+            </a>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   function renderWirePane(
     pane: NewsPaneInstance,
     isPrimary: boolean,
   ): ReactNode {
-    const paneEvents = computeEventsForPane(pane);
+    const rawPaneEvents = computeEventsForPane(pane);
+    const paneEvents =
+      wireQualityMode === "signal"
+        ? rawPaneEvents.filter(isSignalHeadline)
+        : rawPaneEvents;
     const deduped = deduplicateHeadlines(paneEvents, 160);
+    const fallbackActiveId =
+      activeEvent && deduped.some((d) => d.primary.id === activeEvent.id)
+        ? activeEvent.id
+        : (deduped[0]?.primary.id ?? "");
+
     return (
       <section
         className="f-panel nws-cmd-wire-card"
         aria-label={t("News Wire")}
       >
-        <div className="nws-cmd-card-head is-compact-end">
-          <button
-            type="button"
-            className="f-icon-btn nws-wire-expand-ico"
-            title={t("Open full wire")}
-            aria-label={t("Open full wire")}
-            onClick={onOpenFullWire}
-          >
-            <Maximize2 size={11} aria-hidden="true" />
-          </button>
-        </div>
         <div
           className="nws-cmd-wire-list"
           data-testid={
@@ -709,8 +1002,11 @@ export function NewsCommandTerminal({
           ) : (
             deduped.map((item) => {
               const ev = item.primary;
-              const isSelected = activeEvent?.id === ev.id;
-              const isExpanded = expandedClusterId === ev.id;
+              const isSelected = fallbackActiveId === ev.id;
+              const isStoryOpen =
+                !hasStoryPane && isSelected && collapsedInlineId !== ev.id;
+              const isClusterExpanded = expandedClusterId === ev.id;
+              const showOrig = Boolean(showOriginalById[ev.id]);
               const sentCls =
                 ev.sentiment === "bullish"
                   ? "is-sent-bull"
@@ -720,16 +1016,53 @@ export function NewsCommandTerminal({
               return (
                 <div
                   key={ev.id}
-                  className={`nws-cmd-wire-row ${sentCls} ${isSelected ? "is-selected" : ""}`}
+                  data-testid={
+                    isStoryOpen && isPrimary ? "intel-inspector" : undefined
+                  }
+                  className={`nws-cmd-wire-row ${sentCls} ${isSelected ? "is-selected" : ""} ${isStoryOpen ? "is-expanded" : ""}`}
                 >
                   <button
                     type="button"
                     className="nws-cmd-wire-main"
-                    onClick={() => onSelectEventId(ev.id)}
+                    aria-expanded={!hasStoryPane ? isStoryOpen : undefined}
+                    onClick={() => {
+                      if (
+                        !hasStoryPane &&
+                        isSelected &&
+                        userPickedWireId === ev.id
+                      ) {
+                        setCollapsedInlineId((prev) =>
+                          prev === ev.id ? "" : ev.id,
+                        );
+                      } else {
+                        setCollapsedInlineId("");
+                        setUserPickedWireId(ev.id);
+                        onSelectEventId(ev.id);
+                      }
+                    }}
                   >
-                    <span className="nws-card-title">
-                      {displayEventTitle(ev)}
-                    </span>
+                    <div className="nws-wire-title-line">
+                      <span className="nws-card-title">
+                        {displayEventTitle(ev, showOrig)}
+                      </span>
+                      {!hasStoryPane && (
+                        <span
+                          className="nws-wire-expand-chev"
+                          title={
+                            isStoryOpen
+                              ? t("Collapse story")
+                              : t("Expand story")
+                          }
+                          aria-hidden="true"
+                        >
+                          {isStoryOpen ? (
+                            <ChevronDown size={12} />
+                          ) : (
+                            <ChevronRight size={12} />
+                          )}
+                        </span>
+                      )}
+                    </div>
                     <div className="nws-cmd-wire-meta f-mono">
                       <NewsCategoryIcon
                         category={ev.category}
@@ -801,14 +1134,18 @@ export function NewsCommandTerminal({
                       )}
                     </div>
                   )}
-                  {isExpanded && item.corroborating.length > 0 && (
+                  {isStoryOpen && renderStoryBodyControls(ev, isPrimary)}
+                  {isClusterExpanded && item.corroborating.length > 0 && (
                     <div className="nws-cmd-corrob-list">
                       {item.corroborating.slice(0, 4).map((c) => (
                         <button
                           key={c.id}
                           type="button"
                           className="nws-cmd-corrob-row"
-                          onClick={() => onSelectEventId(c.id)}
+                          onClick={() => {
+                            setCollapsedInlineId("");
+                            onSelectEventId(c.id);
+                          }}
                         >
                           <SourceMonogramBadge
                             sourceName={c.sourceName}
@@ -861,7 +1198,7 @@ export function NewsCommandTerminal({
             </span>
             <div className="nws-reader-meta-right">
               <div
-                className="nws-reader-view-seg"
+                className="nws-reader-view-seg is-icon-seg"
                 role="group"
                 data-testid="reader-view-toggle"
                 aria-label={t("Impact Graph")}
@@ -869,20 +1206,24 @@ export function NewsCommandTerminal({
                 <button
                   type="button"
                   data-testid="reader-view-summary"
+                  title={t("Summary")}
+                  aria-label={t("Summary")}
                   aria-pressed={readerView === "summary"}
                   className={readerView === "summary" ? "is-active" : ""}
                   onClick={() => setReaderView("summary")}
                 >
-                  {t("Summary")}
+                  <AlignJustify size={11} aria-hidden="true" />
                 </button>
                 <button
                   type="button"
                   data-testid="reader-view-graph"
+                  title={t("Graph")}
+                  aria-label={t("Graph")}
                   aria-pressed={readerView === "graph"}
                   className={readerView === "graph" ? "is-active" : ""}
                   onClick={() => setReaderView("graph")}
                 >
-                  {t("Graph")}
+                  <GitFork size={11} aria-hidden="true" />
                 </button>
               </div>
               {activeEvent.publishedAt > 0 && (
@@ -1027,7 +1368,7 @@ export function NewsCommandTerminal({
             </div>
           )}
 
-          <div className="nws-reader-actions">
+          <div className="nws-reader-actions is-compact-row">
             <button
               type="button"
               className="wt-btn-rose-sm"
@@ -1038,32 +1379,6 @@ export function NewsCommandTerminal({
               <MessageSquare size={12} aria-hidden="true" />
               <span>{t("Chat")}</span>
             </button>
-            {activeEvent.storyId && (
-              <button
-                type="button"
-                className="wt-btn-soft"
-                data-testid="news-analyze-story-btn"
-                title={t("Analyze")}
-                disabled={analyzingStory}
-                onClick={() => onAnalyzeEvent(activeEvent)}
-              >
-                <Sparkles size={12} aria-hidden="true" />
-                <span>{analyzingStory ? "…" : t("AI")}</span>
-              </button>
-            )}
-            {onTranslateEvent && (
-              <button
-                type="button"
-                className="wt-btn-soft"
-                data-testid="news-translate-btn"
-                title={`${t("Translate")} (${(translateTargetLang || "en").toUpperCase()})`}
-                disabled={translatingEvent}
-                onClick={() => onTranslateEvent(activeEvent)}
-              >
-                <Globe2 size={12} aria-hidden="true" />
-                <span>{translatingEvent ? "…" : t("Translate")}</span>
-              </button>
-            )}
             {activeEvent.tickers?.[0] && (
               <button
                 type="button"
@@ -1085,15 +1400,41 @@ export function NewsCommandTerminal({
                 <span>{cleanDisplayTicker(activeEvent.tickers[0])}</span>
               </button>
             )}
+            {activeEvent.storyId && (
+              <button
+                type="button"
+                className="f-icon-btn"
+                data-testid="news-analyze-story-btn"
+                title={t("Analyze")}
+                aria-label={t("Analyze")}
+                disabled={analyzingStory}
+                onClick={() => onAnalyzeEvent(activeEvent)}
+              >
+                <Sparkles size={12} aria-hidden="true" />
+              </button>
+            )}
+            {onTranslateEvent && (
+              <button
+                type="button"
+                className="f-icon-btn"
+                data-testid="news-translate-btn"
+                title={`${t("Translate")} (${(translateTargetLang || "en").toUpperCase()})`}
+                aria-label={t("Translate")}
+                disabled={translatingEvent}
+                onClick={() => onTranslateEvent(activeEvent)}
+              >
+                <Globe2 size={12} aria-hidden="true" />
+              </button>
+            )}
             <button
               type="button"
-              className="wt-btn-soft"
+              className="f-icon-btn"
               data-testid="story-create-task-btn"
               title={t("Create Task")}
+              aria-label={t("Create Task")}
               onClick={() => onCreateAlertFromEvent(activeEvent)}
             >
               <Zap size={12} aria-hidden="true" />
-              <span>{t("Task")}</span>
             </button>
             {safeHttpsHref(activeEvent.url) && (
               <a
@@ -1512,6 +1853,11 @@ export function NewsCommandTerminal({
       core={core}
       t={t}
       compact
+      hideCompactToolbar
+      viewModeOverride={calCompactView}
+      onViewModeChange={setCalCompactView}
+      impactOverride={calCompactImpact}
+      onImpactChange={setCalCompactImpact}
       calendarOverride={calendar}
       onCreateMacroBlackout={() => createMacroBlackoutTask()}
       onOpenFullCalendar={onOpenFullCalendar}
@@ -1523,24 +1869,6 @@ export function NewsCommandTerminal({
       className="f-panel nws-cmd-card"
       data-testid="terminal-panel-screener"
     >
-      <div className="nws-cmd-card-head is-compact-end">
-        <div className="nws-cmd-pills-inline">
-          <button
-            type="button"
-            className={`nws-cat-pill ${screenerTab === "screener" ? "is-active" : ""}`}
-            onClick={() => setScreenerTab("screener")}
-          >
-            {t("Screener")}
-          </button>
-          <button
-            type="button"
-            className={`nws-cat-pill ${screenerTab === "seasonality" ? "is-active" : ""}`}
-            onClick={() => setScreenerTab("seasonality")}
-          >
-            {t("Seasonality")}
-          </button>
-        </div>
-      </div>
       {screenerTab === "screener" ? (
         <div className="nws-cmd-wl-list">
           {(perpsMatrix?.rows?.length
@@ -1823,6 +2151,9 @@ export function NewsCommandTerminal({
             marketTape={pulseSnapshot?.marketTape}
             events={paneEvents}
             filterSymbols={filterSymbols}
+            colorMode={heatmapMode}
+            onColorModeChange={setHeatmapMode}
+            hideHeader={layoutMode === "command"}
             onQuickTrade={(opts) =>
               handleTradeAsset(
                 opts.symbol,
@@ -1869,6 +2200,7 @@ export function NewsCommandTerminal({
             marketTape={pulseSnapshot?.marketTape}
             events={paneEvents}
             filterSymbols={filterSymbols}
+            hideHeader={layoutMode === "command"}
             onQuickTrade={(opts) =>
               handleTradeAsset(
                 opts.symbol,
@@ -1931,6 +2263,178 @@ export function NewsCommandTerminal({
       default:
         return null;
     }
+  }
+
+  function renderBentoPaneControls(pane: NewsPaneInstance): ReactNode {
+    const isPrimary = firstInstanceByKind.get(pane.kind) === pane.instanceId;
+    const effTopic = resolveEffectiveTopic(activeDesk.topic, pane);
+    const swappedToMap =
+      pane.kind === "heatmap" &&
+      pane.scopeMode === "desk" &&
+      (effTopic === "geo" || effTopic === "commodities");
+    if (pane.kind === "heatmap" && !swappedToMap) {
+      return (
+        <div
+          className="nws-reader-view-seg is-bento-seg"
+          role="group"
+          aria-label={t("Market & Sentiment Heatmap")}
+        >
+          <button
+            type="button"
+            data-testid={isPrimary ? "heatmap-mode-price" : undefined}
+            aria-pressed={heatmapMode === "price"}
+            className={heatmapMode === "price" ? "is-active" : ""}
+            onClick={() => setHeatmapMode("price")}
+          >
+            {t("Price 24h")}
+          </button>
+          <button
+            type="button"
+            data-testid={isPrimary ? "heatmap-mode-sentiment" : undefined}
+            aria-pressed={heatmapMode === "sentiment"}
+            className={heatmapMode === "sentiment" ? "is-active" : ""}
+            onClick={() => setHeatmapMode("sentiment")}
+          >
+            {t("Sentiment")}
+          </button>
+        </div>
+      );
+    }
+    if (pane.kind === "wire") {
+      return (
+        <>
+          <div
+            className="nws-reader-view-seg is-bento-seg"
+            role="group"
+            aria-label={t("News Wire")}
+          >
+            <button
+              type="button"
+              data-testid={isPrimary ? "wire-mode-all" : undefined}
+              aria-pressed={wireQualityMode === "all"}
+              className={wireQualityMode === "all" ? "is-active" : ""}
+              onClick={() => setWireQualityMode("all")}
+            >
+              {t("All")}
+            </button>
+            <button
+              type="button"
+              data-testid={isPrimary ? "wire-mode-signal" : undefined}
+              aria-pressed={wireQualityMode === "signal"}
+              className={wireQualityMode === "signal" ? "is-active" : ""}
+              onClick={() => setWireQualityMode("signal")}
+            >
+              {t("Signal")}
+            </button>
+          </div>
+          <button
+            type="button"
+            className="nws-bento-act-btn"
+            title={t("Open full wire")}
+            aria-label={t("Open full wire")}
+            onClick={onOpenFullWire}
+          >
+            <Maximize2 size={11} aria-hidden="true" />
+          </button>
+        </>
+      );
+    }
+    if (pane.kind === "calendar") {
+      return (
+        <>
+          <div
+            className="nws-reader-view-seg is-bento-seg"
+            role="group"
+            aria-label={t("Calendar")}
+          >
+            <button
+              type="button"
+              data-testid={isPrimary ? "cal-impact-all" : undefined}
+              aria-pressed={calCompactImpact === "all"}
+              className={calCompactImpact === "all" ? "is-active" : ""}
+              onClick={() => setCalCompactImpact("all")}
+            >
+              {t("All")}
+            </button>
+            <button
+              type="button"
+              data-testid={isPrimary ? "cal-impact-high" : undefined}
+              aria-pressed={calCompactImpact === "high"}
+              className={calCompactImpact === "high" ? "is-active" : ""}
+              onClick={() => setCalCompactImpact("high")}
+            >
+              {t("High")}
+            </button>
+          </div>
+          <div
+            className="nws-reader-view-seg is-bento-seg is-icon-seg"
+            role="group"
+            aria-label={t("Calendar")}
+          >
+            <button
+              type="button"
+              data-testid={isPrimary ? "cal-compact-list" : undefined}
+              title={t("Agenda")}
+              aria-label={t("Agenda")}
+              aria-pressed={calCompactView === "list"}
+              className={calCompactView === "list" ? "is-active" : ""}
+              onClick={() => setCalCompactView("list")}
+            >
+              <List size={11} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              data-testid={isPrimary ? "cal-compact-grid" : undefined}
+              title={t("Grid")}
+              aria-label={t("Grid")}
+              aria-pressed={calCompactView === "grid"}
+              className={calCompactView === "grid" ? "is-active" : ""}
+              onClick={() => setCalCompactView("grid")}
+            >
+              <LayoutGrid size={11} aria-hidden="true" />
+            </button>
+          </div>
+          {onOpenFullCalendar && (
+            <button
+              type="button"
+              className="nws-bento-act-btn"
+              title={t("Calendar")}
+              aria-label={t("Calendar")}
+              onClick={onOpenFullCalendar}
+            >
+              <Maximize2 size={11} aria-hidden="true" />
+            </button>
+          )}
+        </>
+      );
+    }
+    if (pane.kind === "screener") {
+      return (
+        <div
+          className="nws-reader-view-seg is-bento-seg"
+          role="group"
+          aria-label={t("Screener")}
+        >
+          <button
+            type="button"
+            aria-pressed={screenerTab === "screener"}
+            className={screenerTab === "screener" ? "is-active" : ""}
+            onClick={() => setScreenerTab("screener")}
+          >
+            {t("Screener")}
+          </button>
+          <button
+            type="button"
+            aria-pressed={screenerTab === "seasonality"}
+            className={screenerTab === "seasonality" ? "is-active" : ""}
+            onClick={() => setScreenerTab("seasonality")}
+          >
+            {t("Seasonality")}
+          </button>
+        </div>
+      );
+    }
+    return null;
   }
 
   // Freeform Dockview panes (preserved alongside Bento Command mode).
@@ -2259,6 +2763,7 @@ export function NewsCommandTerminal({
           panes={activeDesk.panes}
           watchlistSections={wlSections}
           renderPaneBody={renderBentoPane}
+          renderPaneControls={renderBentoPaneControls}
           onReorder={(fromId, toId) =>
             updateActiveDesk((d) => ({
               ...d,

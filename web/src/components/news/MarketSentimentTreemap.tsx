@@ -23,12 +23,17 @@ export interface TreemapAssetTile {
   weight: number;
 }
 
+export type TreemapColorMode = "price" | "sentiment";
+
 export interface MarketSentimentTreemapProps {
   t: (key: string) => string;
   instruments: Instrument[];
   marketTape?: TapeTickerPulse[];
   events: IntelEvent[];
   filterSymbols?: Set<string>;
+  colorMode?: TreemapColorMode;
+  onColorModeChange?: (mode: TreemapColorMode) => void;
+  hideHeader?: boolean;
   onQuickTrade: (opts: {
     symbol: string;
     venue?: string;
@@ -40,7 +45,7 @@ export interface MarketSentimentTreemapProps {
   onSelectTicker?: (symbol: string, venue?: string) => void;
 }
 
-type ColorMode = "price" | "sentiment";
+type ColorMode = TreemapColorMode;
 
 interface LaidOutTile {
   tile: TreemapAssetTile;
@@ -130,9 +135,17 @@ export function MarketSentimentTreemap({
   marketTape,
   events,
   filterSymbols,
+  colorMode: controlledMode,
+  onColorModeChange,
+  hideHeader = false,
   onQuickTrade,
 }: MarketSentimentTreemapProps) {
-  const [colorMode, setColorMode] = useState<ColorMode>("price");
+  const [localColorMode, setLocalColorMode] = useState<ColorMode>("price");
+  const colorMode = controlledMode ?? localColorMode;
+  const setColorMode = (next: ColorMode) => {
+    setLocalColorMode(next);
+    onColorModeChange?.(next);
+  };
 
   const tiles = useMemo<TreemapAssetTile[]>(() => {
     const noisyStop = new Set([
@@ -262,36 +275,38 @@ export function MarketSentimentTreemap({
       className="f-panel nws-cmd-card nws-vis-card"
       data-testid="terminal-panel-heatmap"
     >
-      <div className="nws-cmd-card-head">
-        <strong className="nws-cmd-card-title">
-          <LayoutGrid size={13} aria-hidden="true" />
-          <span>{t("Market & Sentiment Heatmap")}</span>
-        </strong>
-        <div
-          className="nws-reader-view-seg"
-          role="group"
-          aria-label={t("Market & Sentiment Heatmap")}
-        >
-          <button
-            type="button"
-            data-testid="heatmap-mode-price"
-            aria-pressed={colorMode === "price"}
-            className={colorMode === "price" ? "is-active" : ""}
-            onClick={() => setColorMode("price")}
+      {!hideHeader && (
+        <div className="nws-cmd-card-head">
+          <strong className="nws-cmd-card-title">
+            <LayoutGrid size={13} aria-hidden="true" />
+            <span>{t("Market & Sentiment Heatmap")}</span>
+          </strong>
+          <div
+            className="nws-reader-view-seg"
+            role="group"
+            aria-label={t("Market & Sentiment Heatmap")}
           >
-            {t("Price 24h")}
-          </button>
-          <button
-            type="button"
-            data-testid="heatmap-mode-sentiment"
-            aria-pressed={colorMode === "sentiment"}
-            className={colorMode === "sentiment" ? "is-active" : ""}
-            onClick={() => setColorMode("sentiment")}
-          >
-            {t("Sentiment")}
-          </button>
+            <button
+              type="button"
+              data-testid="heatmap-mode-price"
+              aria-pressed={colorMode === "price"}
+              className={colorMode === "price" ? "is-active" : ""}
+              onClick={() => setColorMode("price")}
+            >
+              {t("Price 24h")}
+            </button>
+            <button
+              type="button"
+              data-testid="heatmap-mode-sentiment"
+              aria-pressed={colorMode === "sentiment"}
+              className={colorMode === "sentiment" ? "is-active" : ""}
+              onClick={() => setColorMode("sentiment")}
+            >
+              {t("Sentiment")}
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {layout.length === 0 ? (
         <p className="nws-empty-inline">{t("No market data yet")}</p>

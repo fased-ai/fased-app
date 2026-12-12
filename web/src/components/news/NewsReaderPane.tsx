@@ -1,8 +1,10 @@
 import { useState } from "react";
 import { safeHttpsHref } from "../../agents-v2";
 import {
+  AlignJustify,
   CandlestickChart,
   ExternalLink,
+  GitFork,
   Globe2,
   MessageSquare,
   ShieldCheck,
@@ -161,7 +163,7 @@ export function NewsReaderPane({
               </span>
               <div className="nws-reader-meta-right">
                 <div
-                  className="nws-reader-view-seg"
+                  className="nws-reader-view-seg is-icon-seg"
                   role="group"
                   data-testid="reader-view-toggle"
                   aria-label={t("Impact Graph")}
@@ -169,20 +171,24 @@ export function NewsReaderPane({
                   <button
                     type="button"
                     data-testid="reader-view-summary"
+                    title={t("Summary")}
+                    aria-label={t("Summary")}
                     aria-pressed={readerView === "summary"}
                     className={readerView === "summary" ? "is-active" : ""}
                     onClick={() => setReaderView("summary")}
                   >
-                    {t("Summary")}
+                    <AlignJustify size={11} aria-hidden="true" />
                   </button>
                   <button
                     type="button"
                     data-testid="reader-view-graph"
+                    title={t("Graph")}
+                    aria-label={t("Graph")}
                     aria-pressed={readerView === "graph"}
                     className={readerView === "graph" ? "is-active" : ""}
                     onClick={() => setReaderView("graph")}
                   >
-                    {t("Graph")}
+                    <GitFork size={11} aria-hidden="true" />
                   </button>
                 </div>
                 {selectedEvent.publishedAt > 0 && (
@@ -386,7 +392,7 @@ export function NewsReaderPane({
               </div>
             )}
 
-            <div className="nws-reader-actions">
+            <div className="nws-reader-actions is-compact-row">
               <button
                 type="button"
                 className="wt-btn-rose-sm"
@@ -397,32 +403,6 @@ export function NewsReaderPane({
                 <MessageSquare size={12} aria-hidden="true" />
                 <span>{t("Chat")}</span>
               </button>
-              {selectedEvent.storyId && (
-                <button
-                  type="button"
-                  className="wt-btn-soft"
-                  data-testid="news-analyze-story-btn"
-                  title={t("Analyze")}
-                  disabled={analyzingStory}
-                  onClick={() => onAnalyzeEvent(selectedEvent)}
-                >
-                  <Sparkles size={12} aria-hidden="true" />
-                  <span>{analyzingStory ? "…" : t("AI")}</span>
-                </button>
-              )}
-              {onTranslateEvent && (
-                <button
-                  type="button"
-                  className="wt-btn-soft"
-                  data-testid="news-translate-btn"
-                  title={`${t("Translate")} (${(translateTargetLang || "en").toUpperCase()})`}
-                  disabled={translatingEvent}
-                  onClick={() => onTranslateEvent(selectedEvent)}
-                >
-                  <Globe2 size={12} aria-hidden="true" />
-                  <span>{translatingEvent ? "…" : t("Translate")}</span>
-                </button>
-              )}
               {selectedEvent.tickers?.[0] && (
                 <button
                   type="button"
@@ -439,15 +419,41 @@ export function NewsReaderPane({
                   <span>{selectedEvent.tickers[0]}</span>
                 </button>
               )}
+              {selectedEvent.storyId && (
+                <button
+                  type="button"
+                  className="f-icon-btn"
+                  data-testid="news-analyze-story-btn"
+                  title={t("Analyze")}
+                  aria-label={t("Analyze")}
+                  disabled={analyzingStory}
+                  onClick={() => onAnalyzeEvent(selectedEvent)}
+                >
+                  <Sparkles size={12} aria-hidden="true" />
+                </button>
+              )}
+              {onTranslateEvent && (
+                <button
+                  type="button"
+                  className="f-icon-btn"
+                  data-testid="news-translate-btn"
+                  title={`${t("Translate")} (${(translateTargetLang || "en").toUpperCase()})`}
+                  aria-label={t("Translate")}
+                  disabled={translatingEvent}
+                  onClick={() => onTranslateEvent(selectedEvent)}
+                >
+                  <Globe2 size={12} aria-hidden="true" />
+                </button>
+              )}
               <button
                 type="button"
-                className="wt-btn-soft"
+                className="f-icon-btn"
                 data-testid="story-create-task-btn"
                 title={t("Create Task")}
+                aria-label={t("Create Task")}
                 onClick={() => onCreateAlertFromEvent(selectedEvent)}
               >
                 <Zap size={12} aria-hidden="true" />
-                <span>{t("Task")}</span>
               </button>
               {safeHttpsHref(selectedEvent.url) && (
                 <a
@@ -458,7 +464,7 @@ export function NewsReaderPane({
                   title={t("Open source")}
                   aria-label={t("Open source")}
                 >
-                  <ExternalLink size={13} aria-hidden="true" />
+                  <ExternalLink size={12} aria-hidden="true" />
                 </a>
               )}
             </div>

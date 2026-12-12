@@ -3524,4 +3524,10 @@ export const trCopy: Record<string, string> = {
     "Kurumsal ABD hisse, opsiyon, endeks ve Benzinga/yayıncı referans haber API'si (eski Polygon.io).",
   "Real-time Benzinga breaking news WebSocket and US stock market data. Free paper API keys supported.":
     "Gerçek zamanlı Benzinga son dakika haber WebSocket'i ve ABD hisse piyasası verileri. Ücretsiz deneme API anahtarları desteklenir.",
+  Agenda: "Gündem",
+  Tomorrow: "Yarın",
+  "Expand story": "Haberi genişlet",
+  "Collapse story": "Haberi daralt",
+  "Mentions (log) · 24h Move · Click bubble to trade":
+    "Bahsedilme (log) · 24s Değişim · İşlem için baloncuğa tıkla",
 };
