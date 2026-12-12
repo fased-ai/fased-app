@@ -50,6 +50,11 @@ describe("PR 6D modular trade terminal templates & overlays", () => {
     ).toBe(true);
     const padded = ensureTilesForLayout([], "6x3");
     expect(padded).toHaveLength(18);
+    // All 18 default chart tiles must be unique and available on both Hyperliquid Mainnet and Testnet.
+    const syms = padded.map((tile) => tile.symbol);
+    expect(new Set(syms).size).toBe(18);
+    expect(syms).not.toContain("LINK");
+    expect(syms).not.toContain("XRP");
   });
 
   it("round-trips terminalTemplate, 6x3 layout, and new chart overlay flags", () => {

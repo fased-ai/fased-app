@@ -251,35 +251,47 @@ export function NewsCalendarView({
 
   const calendar = calendarOverride ?? fetchedCal;
 
-  // Load 30-day calendar + FRED macro strip when rendered as full #news/calendar tab.
+  // Load calendar when no calendarOverride is supplied (both full #news/calendar
+  // and standalone compact panes such as #trade Macro Calendar), plus FRED strip in full mode.
   useEffect(() => {
-    if (compact || core.mode !== "ready") return;
+    if (core.mode !== "ready") return;
+    if (compact && calendarOverride !== undefined) return;
     const ctrl = new AbortController();
     let active = true;
     setLoadingCal(true);
-    void Promise.all([
-      fetchEconomicCalendar(core, 30, ctrl.signal).catch(() => null),
-      ...FRED_KEY_SERIES.map((s) =>
-        fetchMacroSeries(core, s.id, 12, ctrl.signal)
-          .then((pts) => [s.id, pts] as const)
-          .catch(() => [s.id, [] as MacroPoint[]] as const),
-      ),
-    ]).then(([calRes, ...seriesRes]) => {
-      if (!active) return;
-      if (calRes) setFetchedCal(calRes);
-      const nextFred: Record<string, MacroPoint[]> = {};
-      for (const pair of seriesRes) {
-        const [id, pts] = pair as readonly [string, MacroPoint[]];
-        if (pts.length > 0) nextFred[id] = pts;
-      }
-      setFredMap(nextFred);
-      setLoadingCal(false);
-    });
+    const calPromise =
+      calendarOverride !== undefined
+        ? Promise.resolve(null)
+        : fetchEconomicCalendar(core, compact ? 14 : 30, ctrl.signal).catch(
+            () => null,
+          );
+    const fredPromises = compact
+      ? []
+      : FRED_KEY_SERIES.map((s) =>
+          fetchMacroSeries(core, s.id, 12, ctrl.signal)
+            .then((pts) => [s.id, pts] as const)
+            .catch(() => [s.id, [] as MacroPoint[]] as const),
+        );
+    void Promise.all([calPromise, ...fredPromises]).then(
+      ([calRes, ...seriesRes]) => {
+        if (!active) return;
+        if (calRes) setFetchedCal(calRes);
+        if (!compact) {
+          const nextFred: Record<string, MacroPoint[]> = {};
+          for (const pair of seriesRes) {
+            const [id, pts] = pair as readonly [string, MacroPoint[]];
+            if (pts.length > 0) nextFred[id] = pts;
+          }
+          setFredMap(nextFred);
+        }
+        setLoadingCal(false);
+      },
+    );
     return () => {
       active = false;
       ctrl.abort();
     };
-  }, [compact, core]);
+  }, [calendarOverride, compact, core]);
 
   function selectView(next: CalendarViewMode) {
     setLocalViewMode(next);
