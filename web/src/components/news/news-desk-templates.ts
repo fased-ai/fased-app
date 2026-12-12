@@ -58,12 +58,23 @@ export interface NewsDeskWorkspace {
   panes: NewsPaneInstance[];
 }
 
+export interface CockpitStackSpec {
+  heightRatio: number;
+  panes: NewsPaneKind[];
+}
+
+export interface CockpitColumnSpec {
+  widthRatio: number;
+  stacks: CockpitStackSpec[];
+}
+
 export interface NewsDeskTemplate {
   id: string;
   name: string;
   topic: NewsTopicKey;
   autoPacks: string[];
   panes: Omit<NewsPaneInstance, "instanceId">[];
+  dockLayout: CockpitColumnSpec[];
 }
 
 export interface NewsPaneCatalogEntry {
@@ -80,8 +91,40 @@ export interface NewsPaneCatalogEntry {
   supportsVenuePin?: boolean;
 }
 
-export const BENTO_STORAGE_KEY = "fased.news.bento.workspaces.v2";
+export const BENTO_STORAGE_KEY = "fased.news.cockpit.desks.v3";
+export const COCKPIT_DOCK_LAYOUT_PREFIX = "fased.news.cockpit.dock.v1.";
 export const AUTO_PACKS_STORAGE_KEY = "fased.news.bento.autopacks.v1";
+
+export function clearSavedCockpitLayout(deskId: string): void {
+  try {
+    localStorage.removeItem(`${COCKPIT_DOCK_LAYOUT_PREFIX}${deskId}`);
+  } catch {}
+}
+
+export const MARKET_TAPE_SYMBOLS_BY_TOPIC: Readonly<
+  Record<NewsTopicKey, readonly string[]>
+> = {
+  all: ["SP500", "NDQ100", "DXY", "TLT", "XAU", "OIL", "BTC", "ETH"],
+  markets: ["SP500", "NDQ100", "DXY", "TLT", "XAU", "OIL", "BTC", "ETH"],
+  macro: ["DXY", "TLT", "SP500", "NDQ100", "XAU", "OIL", "BTC", "EUR"],
+  crypto: ["BTC", "ETH", "SOL", "HYPE", "LINK", "ARB", "SUI", "DOGE"],
+  equities: ["NVDA", "MSFT", "AAPL", "META", "GOOGL", "AMZN", "TSLA", "COIN"],
+  commodities: ["XAU", "XAG", "OIL", "NATGAS", "COPPER", "DXY", "BTC"],
+  geo: ["XAU", "OIL", "DXY", "BTC"],
+  predictions: ["BTC", "SP500", "XAU"],
+};
+
+export function getMarketTapeSymbolsForTopic(
+  topic: NewsTopicKey,
+): readonly string[] {
+  return (
+    MARKET_TAPE_SYMBOLS_BY_TOPIC[topic] ?? MARKET_TAPE_SYMBOLS_BY_TOPIC.all
+  );
+}
+
+export function topicUsesPredictionTape(topic: NewsTopicKey): boolean {
+  return topic === "predictions" || topic === "geo";
+}
 
 export const VALID_COL_SPANS: readonly PaneColSpan[] = [3, 4, 6, 8, 12];
 export const VALID_ROW_SPANS: readonly PaneRowSpan[] = [1, 2, 3];
@@ -268,25 +311,55 @@ export function getPaneCatalogEntry(kind: NewsPaneKind): NewsPaneCatalogEntry {
   return CATALOG_BY_KIND.get(kind) ?? NEWS_PANE_CATALOG[0];
 }
 
-export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] = [
+function panesFromDockLayout(
+  dockLayout: CockpitColumnSpec[],
+): Omit<NewsPaneInstance, "instanceId">[] {
+  const out: Omit<NewsPaneInstance, "instanceId">[] = [];
+  for (const col of dockLayout) {
+    for (const stack of col.stacks) {
+      for (const kind of stack.panes) {
+        const meta = getPaneCatalogEntry(kind);
+        out.push({
+          kind,
+          colSpan: meta.defaultColSpan,
+          rowSpan: meta.defaultRowSpan,
+          scopeMode: "desk",
+        });
+      }
+    }
+  }
+  return out;
+}
+
+const RAW_DESK_TEMPLATES: readonly Omit<NewsDeskTemplate, "panes">[] = [
   {
     id: "markets-command",
     name: "Markets Command",
     topic: "all",
     autoPacks: ["core-macro", "crypto-fast-lane", "prediction-odds"],
-    panes: [
-      { kind: "heatmap", colSpan: 6, rowSpan: 2, scopeMode: "desk" },
-      { kind: "wire", colSpan: 6, rowSpan: 2, scopeMode: "desk" },
-      { kind: "watchlist", colSpan: 4, rowSpan: 1, scopeMode: "desk" },
-      { kind: "predictions", colSpan: 4, rowSpan: 1, scopeMode: "desk" },
-      { kind: "pulse", colSpan: 4, rowSpan: 1, scopeMode: "desk" },
-      { kind: "matrix", colSpan: 6, rowSpan: 1, scopeMode: "desk" },
-      { kind: "scatter", colSpan: 6, rowSpan: 1, scopeMode: "desk" },
-      { kind: "calendar", colSpan: 4, rowSpan: 1, scopeMode: "desk" },
-      { kind: "screener", colSpan: 4, rowSpan: 1, scopeMode: "desk" },
-      { kind: "livetv", colSpan: 4, rowSpan: 1, scopeMode: "desk" },
-      { kind: "workflows", colSpan: 6, rowSpan: 1, scopeMode: "desk" },
-      { kind: "breadth", colSpan: 6, rowSpan: 1, scopeMode: "desk" },
+    dockLayout: [
+      {
+        widthRatio: 0.3,
+        stacks: [
+          { heightRatio: 0.56, panes: ["heatmap", "scatter", "matrix", "map"] },
+          { heightRatio: 0.44, panes: ["watchlist", "screener", "defi"] },
+        ],
+      },
+      {
+        widthRatio: 0.4,
+        stacks: [{ heightRatio: 1, panes: ["wire"] }],
+      },
+      {
+        widthRatio: 0.3,
+        stacks: [
+          { heightRatio: 0.4, panes: ["predictions"] },
+          { heightRatio: 0.34, panes: ["calendar"] },
+          {
+            heightRatio: 0.26,
+            panes: ["pulse", "livetv", "workflows", "breadth"],
+          },
+        ],
+      },
     ],
   },
   {
@@ -294,14 +367,25 @@ export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] = [
     name: "Crypto Alpha",
     topic: "crypto",
     autoPacks: ["crypto-fast-lane", "telegram-breaking", "prediction-odds"],
-    panes: [
-      { kind: "heatmap", colSpan: 6, rowSpan: 2, scopeMode: "desk" },
-      { kind: "wire", colSpan: 6, rowSpan: 2, scopeMode: "desk" },
-      { kind: "matrix", colSpan: 6, rowSpan: 1, scopeMode: "desk" },
-      { kind: "watchlist", colSpan: 6, rowSpan: 1, scopeMode: "desk" },
-      { kind: "defi", colSpan: 4, rowSpan: 1, scopeMode: "desk" },
-      { kind: "screener", colSpan: 4, rowSpan: 1, scopeMode: "desk" },
-      { kind: "workflows", colSpan: 4, rowSpan: 1, scopeMode: "desk" },
+    dockLayout: [
+      {
+        widthRatio: 0.3,
+        stacks: [
+          { heightRatio: 0.56, panes: ["heatmap", "matrix", "scatter"] },
+          { heightRatio: 0.44, panes: ["watchlist", "defi", "screener"] },
+        ],
+      },
+      {
+        widthRatio: 0.42,
+        stacks: [{ heightRatio: 1, panes: ["wire"] }],
+      },
+      {
+        widthRatio: 0.28,
+        stacks: [
+          { heightRatio: 0.52, panes: ["predictions", "calendar"] },
+          { heightRatio: 0.48, panes: ["pulse", "workflows", "livetv"] },
+        ],
+      },
     ],
   },
   {
@@ -309,15 +393,25 @@ export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] = [
     name: "Macro & Rates",
     topic: "macro",
     autoPacks: ["core-macro", "sec-filings", "prediction-odds"],
-    panes: [
-      { kind: "pulse", colSpan: 4, rowSpan: 2, scopeMode: "desk" },
-      { kind: "calendar", colSpan: 4, rowSpan: 2, scopeMode: "desk" },
-      { kind: "wire", colSpan: 4, rowSpan: 2, scopeMode: "desk" },
-      { kind: "watchlist", colSpan: 4, rowSpan: 1, scopeMode: "desk" },
-      { kind: "predictions", colSpan: 4, rowSpan: 1, scopeMode: "desk" },
-      { kind: "seasonality", colSpan: 4, rowSpan: 1, scopeMode: "desk" },
-      { kind: "livetv", colSpan: 6, rowSpan: 1, scopeMode: "desk" },
-      { kind: "breadth", colSpan: 6, rowSpan: 1, scopeMode: "desk" },
+    dockLayout: [
+      {
+        widthRatio: 0.3,
+        stacks: [
+          { heightRatio: 0.54, panes: ["calendar", "seasonality"] },
+          { heightRatio: 0.46, panes: ["watchlist", "breadth"] },
+        ],
+      },
+      {
+        widthRatio: 0.4,
+        stacks: [{ heightRatio: 1, panes: ["wire"] }],
+      },
+      {
+        widthRatio: 0.3,
+        stacks: [
+          { heightRatio: 0.48, panes: ["pulse", "heatmap"] },
+          { heightRatio: 0.52, panes: ["predictions", "livetv"] },
+        ],
+      },
     ],
   },
   {
@@ -325,13 +419,25 @@ export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] = [
     name: "Equities & AI",
     topic: "equities",
     autoPacks: ["equities-wires", "ai-semis-tech", "sec-filings", "core-macro"],
-    panes: [
-      { kind: "heatmap", colSpan: 6, rowSpan: 2, scopeMode: "desk" },
-      { kind: "wire", colSpan: 6, rowSpan: 2, scopeMode: "desk" },
-      { kind: "scatter", colSpan: 6, rowSpan: 1, scopeMode: "desk" },
-      { kind: "watchlist", colSpan: 6, rowSpan: 1, scopeMode: "desk" },
-      { kind: "calendar", colSpan: 4, rowSpan: 1, scopeMode: "desk" },
-      { kind: "study", colSpan: 8, rowSpan: 2, scopeMode: "desk" },
+    dockLayout: [
+      {
+        widthRatio: 0.3,
+        stacks: [
+          { heightRatio: 0.56, panes: ["heatmap", "scatter", "matrix"] },
+          { heightRatio: 0.44, panes: ["watchlist", "study"] },
+        ],
+      },
+      {
+        widthRatio: 0.42,
+        stacks: [{ heightRatio: 1, panes: ["wire"] }],
+      },
+      {
+        widthRatio: 0.28,
+        stacks: [
+          { heightRatio: 0.52, panes: ["calendar", "predictions"] },
+          { heightRatio: 0.48, panes: ["pulse", "livetv"] },
+        ],
+      },
     ],
   },
   {
@@ -339,14 +445,25 @@ export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] = [
     name: "Commodities & Energy",
     topic: "commodities",
     autoPacks: ["commodities-metals", "geo-energy", "core-macro"],
-    panes: [
-      { kind: "map", colSpan: 6, rowSpan: 2, scopeMode: "desk" },
-      { kind: "wire", colSpan: 6, rowSpan: 2, scopeMode: "desk" },
-      { kind: "watchlist", colSpan: 4, rowSpan: 1, scopeMode: "desk" },
-      { kind: "predictions", colSpan: 4, rowSpan: 1, scopeMode: "desk" },
-      { kind: "calendar", colSpan: 4, rowSpan: 1, scopeMode: "desk" },
-      { kind: "matrix", colSpan: 6, rowSpan: 1, scopeMode: "desk" },
-      { kind: "livetv", colSpan: 6, rowSpan: 1, scopeMode: "desk" },
+    dockLayout: [
+      {
+        widthRatio: 0.32,
+        stacks: [
+          { heightRatio: 0.58, panes: ["map", "heatmap", "matrix"] },
+          { heightRatio: 0.42, panes: ["watchlist", "calendar"] },
+        ],
+      },
+      {
+        widthRatio: 0.4,
+        stacks: [{ heightRatio: 1, panes: ["wire"] }],
+      },
+      {
+        widthRatio: 0.28,
+        stacks: [
+          { heightRatio: 0.52, panes: ["predictions"] },
+          { heightRatio: 0.48, panes: ["livetv", "pulse"] },
+        ],
+      },
     ],
   },
   {
@@ -359,14 +476,25 @@ export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] = [
       "telegram-breaking",
       "prediction-odds",
     ],
-    panes: [
-      { kind: "map", colSpan: 6, rowSpan: 2, scopeMode: "desk" },
-      { kind: "wire", colSpan: 6, rowSpan: 2, scopeMode: "desk" },
-      { kind: "predictions", colSpan: 4, rowSpan: 1, scopeMode: "desk" },
-      { kind: "pulse", colSpan: 4, rowSpan: 1, scopeMode: "desk" },
-      { kind: "livetv", colSpan: 4, rowSpan: 1, scopeMode: "desk" },
-      { kind: "watchlist", colSpan: 6, rowSpan: 1, scopeMode: "desk" },
-      { kind: "breadth", colSpan: 6, rowSpan: 1, scopeMode: "desk" },
+    dockLayout: [
+      {
+        widthRatio: 0.34,
+        stacks: [
+          { heightRatio: 0.6, panes: ["map", "heatmap"] },
+          { heightRatio: 0.4, panes: ["livetv", "watchlist"] },
+        ],
+      },
+      {
+        widthRatio: 0.38,
+        stacks: [{ heightRatio: 1, panes: ["wire"] }],
+      },
+      {
+        widthRatio: 0.28,
+        stacks: [
+          { heightRatio: 0.54, panes: ["predictions"] },
+          { heightRatio: 0.46, panes: ["pulse", "breadth"] },
+        ],
+      },
     ],
   },
   {
@@ -374,13 +502,25 @@ export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] = [
     name: "Prediction Markets",
     topic: "predictions",
     autoPacks: ["prediction-odds", "core-macro", "crypto-fast-lane"],
-    panes: [
-      { kind: "predictions", colSpan: 6, rowSpan: 2, scopeMode: "desk" },
-      { kind: "wire", colSpan: 6, rowSpan: 2, scopeMode: "desk" },
-      { kind: "pulse", colSpan: 4, rowSpan: 1, scopeMode: "desk" },
-      { kind: "heatmap", colSpan: 8, rowSpan: 1, scopeMode: "desk" },
-      { kind: "workflows", colSpan: 6, rowSpan: 1, scopeMode: "desk" },
-      { kind: "watchlist", colSpan: 6, rowSpan: 1, scopeMode: "desk" },
+    dockLayout: [
+      {
+        widthRatio: 0.32,
+        stacks: [
+          { heightRatio: 0.58, panes: ["predictions", "heatmap"] },
+          { heightRatio: 0.42, panes: ["watchlist", "workflows"] },
+        ],
+      },
+      {
+        widthRatio: 0.4,
+        stacks: [{ heightRatio: 1, panes: ["wire"] }],
+      },
+      {
+        widthRatio: 0.28,
+        stacks: [
+          { heightRatio: 0.52, panes: ["pulse", "calendar"] },
+          { heightRatio: 0.48, panes: ["matrix", "livetv"] },
+        ],
+      },
     ],
   },
   {
@@ -388,12 +528,24 @@ export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] = [
     name: "Custom Desk",
     topic: "all",
     autoPacks: [],
-    panes: [
-      { kind: "wire", colSpan: 6, rowSpan: 2, scopeMode: "desk" },
-      { kind: "story", colSpan: 6, rowSpan: 2, scopeMode: "desk" },
+    dockLayout: [
+      {
+        widthRatio: 0.5,
+        stacks: [{ heightRatio: 1, panes: ["wire"] }],
+      },
+      {
+        widthRatio: 0.5,
+        stacks: [{ heightRatio: 1, panes: ["heatmap"] }],
+      },
     ],
   },
 ];
+
+export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] =
+  RAW_DESK_TEMPLATES.map((tpl) => ({
+    ...tpl,
+    panes: panesFromDockLayout(tpl.dockLayout),
+  }));
 
 export function createWorkspaceFromTemplate(
   templateId: string,

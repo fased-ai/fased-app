@@ -1,12 +1,12 @@
 import {
   memo,
-  Suspense,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
-import { lazyWithRetry } from "../../lib/chunk-recovery";
+import { createPortal } from "react-dom";
 import { safeHttpsHref, type AgentV2CoreClient } from "../../agents-v2";
 import { DATA_PLUGINS_CHANGED_EVENT } from "../../data-plugins";
 import { useLivePrice } from "../../live-price-store";
@@ -94,7 +94,11 @@ import {
   type TreemapColorMode,
 } from "./MarketSentimentTreemap";
 import { NarrativeVelocityScatter } from "./NarrativeVelocityScatter";
-import { NewsBentoGrid } from "./NewsBentoGrid";
+import {
+  NewsCockpitDock,
+  type NewsCockpitHandle,
+  type PaneDotTone,
+} from "./NewsCockpitDock";
 import {
   NewsCalendarView,
   type CalendarImpactFilter,
@@ -102,6 +106,7 @@ import {
 } from "./NewsCalendarView";
 import {
   addPaneInstance,
+  clearSavedCockpitLayout,
   createWorkspaceFromTemplate,
   filterSymbolsForTopic,
   filterWatchlistForTopic,
@@ -111,8 +116,6 @@ import {
   NEWS_TOPIC_OPTIONS,
   readAutoPacksPref,
   removePaneInstance,
-  reorderPanes,
-  resizePane,
   resolveEffectiveTopic,
   saveDeskStore,
   topicLabelKey,
@@ -123,11 +126,8 @@ import {
   type NewsPaneInstance,
   type NewsPaneKind,
   type NewsTopicKey,
-  type PaneColSpan,
-  type PaneRowSpan,
 } from "./news-desk-templates";
 import { NewsEventStudyPanel } from "./NewsEventStudyPanel";
-import type { NewsDockPaneId } from "./NewsFreeformDock";
 import {
   deduplicateHeadlines,
   type DeduplicatedHeadline,
@@ -147,19 +147,6 @@ import {
   SourceMonogramBadge,
 } from "./NewsVisualAtoms";
 import { StoryImpactGraph } from "./StoryImpactGraph";
-
-const LazyNewsFreeformDock = lazyWithRetry(() => import("./NewsFreeformDock"));
-const LAYOUT_MODE_KEY = "fased.news.layout.mode.v1";
-
-function readLayoutMode(): "command" | "freeform" {
-  try {
-    return localStorage.getItem(LAYOUT_MODE_KEY) === "freeform"
-      ? "freeform"
-      : "command";
-  } catch {
-    return "command";
-  }
-}
 
 export type TerminalLens =
   "all" | "markets" | "crypto" | "macro" | "equities" | "commodities" | "geo";
@@ -231,6 +218,10 @@ export interface NewsCommandTerminalProps {
   onOpenFullWire: () => void;
   onOpenFullCalendar?: () => void;
   onFeedsActivated?: () => void;
+  subbarCenterHost?: HTMLElement | null;
+  subbarActionsHost?: HTMLElement | null;
+  onTopicChange?: (topic: NewsTopicKey) => void;
+  onInstrumentsLoaded?: (instruments: Instrument[]) => void;
 }
 
 const LENS_ITEMS: ReadonlyArray<{ id: TerminalLens; label: string }> = [
@@ -305,6 +296,10 @@ export function NewsCommandTerminal({
   onOpenFullWire,
   onOpenFullCalendar,
   onFeedsActivated,
+  subbarCenterHost,
+  subbarActionsHost,
+  onTopicChange,
+  onInstrumentsLoaded,
 }: NewsCommandTerminalProps) {
   const [deskStore, setDeskStore] = useState<NewsDeskStore>(() =>
     loadDeskStore(),
@@ -326,10 +321,8 @@ export function NewsCommandTerminal({
   const [addPaneScope, setAddPaneScope] = useState<"desk" | "pinned">("desk");
   const [addPaneTopic, setAddPaneTopic] = useState<NewsTopicKey>("crypto");
 
-  const [layoutMode, setLayoutMode] = useState<"command" | "freeform">(() =>
-    readLayoutMode(),
-  );
-  const [freeformResetNonce, setFreeformResetNonce] = useState(0);
+  const cockpitRef = useRef<NewsCockpitHandle | null>(null);
+  const [dockResetNonce, setDockResetNonce] = useState(0);
   const [readerView, setReaderView] = useState<"summary" | "graph">("summary");
   const [heatmapMode, setHeatmapMode] = useState<TreemapColorMode>("price");
   const [wireQualityMode, setWireQualityMode] = useState<"all" | "signal">(
@@ -388,6 +381,16 @@ export function NewsCommandTerminal({
 
   const lens: NewsTopicKey = activeDesk.topic;
 
+  useEffect(() => {
+    onTopicChange?.(activeDesk.topic);
+  }, [activeDesk.topic, onTopicChange]);
+
+  useEffect(() => {
+    if (instruments.length > 0) {
+      onInstrumentsLoaded?.(instruments);
+    }
+  }, [instruments, onInstrumentsLoaded]);
+
   function updateStore(updater: (prev: NewsDeskStore) => NewsDeskStore) {
     setDeskStore((prev) => {
       const next = updater(prev);
@@ -415,6 +418,17 @@ export function NewsCommandTerminal({
   function setDeskTopic(topic: NewsTopicKey) {
     setWlManualOverrides({});
     updateActiveDesk((d) => ({ ...d, topic }));
+    if (topic === "geo" || topic === "commodities") {
+      cockpitRef.current?.focusKind("map");
+    } else if (
+      topic === "all" ||
+      topic === "markets" ||
+      topic === "crypto" ||
+      topic === "equities" ||
+      topic === "macro"
+    ) {
+      cockpitRef.current?.focusKind("heatmap");
+    }
   }
 
   async function triggerPackActivation(packIds: string[]) {
@@ -466,6 +480,7 @@ export function NewsCommandTerminal({
   }
 
   function resetActiveDesk() {
+    clearSavedCockpitLayout(activeDesk.id);
     const fresh = createWorkspaceFromTemplate(activeDesk.templateId);
     updateStore((prev) => ({
       ...prev,
@@ -474,6 +489,7 @@ export function NewsCommandTerminal({
         [activeDesk.id]: { ...fresh, id: activeDesk.id },
       },
     }));
+    setDockResetNonce((n) => n + 1);
     setTemplatesOpen(false);
   }
 
@@ -485,24 +501,22 @@ export function NewsCommandTerminal({
     });
   }
 
-  function selectLayoutMode(mode: "command" | "freeform") {
-    setLayoutMode(mode);
-    setTemplatesOpen(false);
-    setAddPaneOpen(false);
-    try {
-      localStorage.setItem(LAYOUT_MODE_KEY, mode);
-    } catch {}
-  }
-
   function handleAddPane(kind: NewsPaneKind) {
     const overrides: Partial<Omit<NewsPaneInstance, "instanceId" | "kind">> =
       addPaneScope === "pinned"
         ? { scopeMode: "pinned", pinnedTopic: addPaneTopic }
         : { scopeMode: "desk" };
+    const nextPanes = addPaneInstance(activeDesk.panes, kind, overrides);
+    const createdPane = nextPanes[nextPanes.length - 1] ?? null;
     updateActiveDesk((d) => ({
       ...d,
-      panes: addPaneInstance(d.panes, kind, overrides),
+      panes: nextPanes,
     }));
+    if (createdPane) {
+      window.requestAnimationFrame(() => {
+        cockpitRef.current?.addPane(createdPane);
+      });
+    }
     setAddPaneOpen(false);
   }
 
@@ -766,10 +780,8 @@ export function NewsCommandTerminal({
   }
 
   const hasStoryPane = useMemo(
-    () =>
-      layoutMode === "freeform" ||
-      activeDesk.panes.some((p) => p.kind === "story"),
-    [layoutMode, activeDesk.panes],
+    () => activeDesk.panes.some((p) => p.kind === "story"),
+    [activeDesk.panes],
   );
 
   function renderStoryBodyControls(
@@ -2172,10 +2184,13 @@ export function NewsCommandTerminal({
       effTopic,
     );
 
+    const hasDedicatedMapPane = activeDesk.panes.some((p) => p.kind === "map");
+
     switch (pane.kind) {
       case "heatmap":
-        // Smart desk lens swap: when following Desk and user picks Geo/Commodities, surface Situation Map automatically.
+        // Smart desk lens swap when a desk doesn't already have its own Map tab.
         if (
+          !hasDedicatedMapPane &&
           pane.scopeMode === "desk" &&
           (effTopic === "geo" || effTopic === "commodities")
         ) {
@@ -2205,7 +2220,7 @@ export function NewsCommandTerminal({
             filterSymbols={filterSymbols}
             colorMode={heatmapMode}
             onColorModeChange={setHeatmapMode}
-            hideHeader={layoutMode === "command"}
+            hideHeader
             onQuickTrade={(opts) =>
               handleTradeAsset(
                 opts.symbol,
@@ -2252,7 +2267,7 @@ export function NewsCommandTerminal({
             marketTape={pulseSnapshot?.marketTape}
             events={paneEvents}
             filterSymbols={filterSymbols}
-            hideHeader={layoutMode === "command"}
+            hideHeader
             onQuickTrade={(opts) =>
               handleTradeAsset(
                 opts.symbol,
@@ -2320,7 +2335,9 @@ export function NewsCommandTerminal({
   function renderBentoPaneControls(pane: NewsPaneInstance): ReactNode {
     const isPrimary = firstInstanceByKind.get(pane.kind) === pane.instanceId;
     const effTopic = resolveEffectiveTopic(activeDesk.topic, pane);
+    const hasDedicatedMapPane = activeDesk.panes.some((p) => p.kind === "map");
     const swappedToMap =
+      !hasDedicatedMapPane &&
       pane.kind === "heatmap" &&
       pane.scopeMode === "desk" &&
       (effTopic === "geo" || effTopic === "commodities");
@@ -2334,20 +2351,22 @@ export function NewsCommandTerminal({
           <button
             type="button"
             data-testid={isPrimary ? "heatmap-mode-price" : undefined}
+            title={t("Price 24h")}
             aria-pressed={heatmapMode === "price"}
             className={heatmapMode === "price" ? "is-active" : ""}
             onClick={() => setHeatmapMode("price")}
           >
-            {t("Price 24h")}
+            24h
           </button>
           <button
             type="button"
             data-testid={isPrimary ? "heatmap-mode-sentiment" : undefined}
+            title={t("Sentiment")}
             aria-pressed={heatmapMode === "sentiment"}
             className={heatmapMode === "sentiment" ? "is-active" : ""}
             onClick={() => setHeatmapMode("sentiment")}
           >
-            {t("Sentiment")}
+            {t("Mood")}
           </button>
         </div>
       );
@@ -2489,363 +2508,315 @@ export function NewsCommandTerminal({
     return null;
   }
 
-  // Freeform Dockview panes (preserved alongside Bento Command mode).
-  const dockTitles: Record<NewsDockPaneId, string> = useMemo(
-    () => ({
-      heatmap: t("Market & Sentiment Heatmap"),
-      matrix: t("Asset × Catalyst Matrix"),
-      scatter: t("Narrative Velocity"),
-      map: t("Situation Map"),
-      wire: t("News Wire"),
-      story: t("Story Card"),
-      watchlist: t("Tradable Watchlist"),
-      predictions: t("Live Predictions"),
-      livetv: t("Global Live TV"),
-      pulse: t("4D Pulse & Risk"),
-      calendar: t("Macro Calendar"),
-      screener: t("Screener & Seasonality"),
-      workflows: t("News Workflows"),
-    }),
-    [t],
+  function getPaneDotTone(pane: NewsPaneInstance): PaneDotTone {
+    switch (pane.kind) {
+      case "wire":
+      case "pulse":
+      case "breadth":
+        if (sentimentPulse.bullPct > sentimentPulse.bearPct + 10) return "bull";
+        if (sentimentPulse.bearPct > sentimentPulse.bullPct + 10) return "bear";
+        return "accent";
+      case "heatmap":
+      case "watchlist":
+      case "screener":
+      case "matrix":
+      case "scatter": {
+        const sample = scopedInstruments.slice(0, 10);
+        const up = sample.filter((i) => (i.change24hPct ?? 0) > 0).length;
+        const down = sample.filter((i) => (i.change24hPct ?? 0) < 0).length;
+        if (up > down + 1) return "bull";
+        if (down > up + 1) return "bear";
+        return pane.scopeMode === "pinned" ? "accent" : "muted";
+      }
+      case "livetv":
+        return "bear";
+      case "calendar":
+        return calendar?.events?.some((e) => e.impact === "high")
+          ? "warn"
+          : "muted";
+      case "predictions":
+      case "arbitrage":
+      case "workflows":
+        return "accent";
+      case "map":
+        return mapSummary && (mapSummary.clusters?.length ?? 0) > 0
+          ? "warn"
+          : "accent";
+      default:
+        return pane.scopeMode === "pinned" ? "accent" : "muted";
+    }
+  }
+
+  const centerToolbarContent = (
+    <div className="nws-subbar-desk-controls">
+      <div className="nws-cmd-panel-menu-wrap">
+        <button
+          type="button"
+          className={`wt-btn-soft nws-cmd-mini-btn nws-desk-picker-btn ${templatesOpen ? "is-active" : ""}`}
+          data-testid="terminal-templates-btn"
+          aria-expanded={templatesOpen}
+          onClick={() => {
+            setTemplatesOpen((v) => !v);
+            setAddPaneOpen(false);
+          }}
+        >
+          <LayoutDashboard size={12} aria-hidden="true" />
+          <span>{t(activeDesk.name)}</span>
+          <ChevronDown size={11} aria-hidden="true" />
+        </button>
+        {templatesOpen && (
+          <div
+            className="nws-tpl-popover"
+            data-testid="terminal-templates-modal"
+          >
+            <div className="nws-cmd-pop-head">
+              <strong>{t("Desk Templates")}</strong>
+              <button
+                type="button"
+                className="nws-cmd-reset-link"
+                data-testid="terminal-reset-desk-btn"
+                onClick={resetActiveDesk}
+              >
+                <RotateCcw size={10} aria-hidden="true" />
+                <span>{t("Reset desk")}</span>
+              </button>
+            </div>
+            <div className="nws-tpl-grid">
+              {NEWS_DESK_TEMPLATES.map((tpl) => {
+                const active = activeDesk.templateId === tpl.id;
+                return (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    data-testid={`template-card-${tpl.id}`}
+                    className={`nws-tpl-item ${active ? "is-active" : ""}`}
+                    onClick={() => selectDeskTemplate(tpl.id)}
+                  >
+                    <div className="nws-tpl-item-top">
+                      <strong>{t(tpl.name)}</strong>
+                      {active && <Check size={12} aria-hidden="true" />}
+                    </div>
+                    <span className="f-mono nws-pill-count">
+                      {`${t(topicLabelKey(tpl.topic))} · ${tpl.panes.length} ${t("panes")}${tpl.autoPacks.length > 0 ? ` · ${tpl.autoPacks.length} ${t("packs")}` : ""}`}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <label className="nws-tpl-auto-row">
+              <input
+                type="checkbox"
+                data-testid="terminal-auto-packs-toggle"
+                checked={autoEnableFeeds}
+                onChange={toggleAutoEnableFeeds}
+              />
+              <span>{t("Auto-enable matching feeds")}</span>
+            </label>
+          </div>
+        )}
+      </div>
+
+      <div
+        className="nws-cmd-lens-group"
+        role="group"
+        aria-label={t("Desk Lens")}
+      >
+        {LENS_ITEMS.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            data-testid={`terminal-lens-${item.id}`}
+            aria-pressed={lens === item.id}
+            className={`nws-cat-pill ${lens === item.id ? "is-active" : ""}`}
+            onClick={() => setDeskTopic(item.id)}
+          >
+            {t(item.label)}
+          </button>
+        ))}
+      </div>
+    </div>
   );
 
-  const syntheticDeskPane = (kind: NewsPaneKind): NewsPaneInstance => ({
-    instanceId: `dock-${kind}`,
-    kind,
-    colSpan: 6,
-    rowSpan: 1,
-    scopeMode: "desk",
-  });
+  const rightToolbarContent = (
+    <>
+      {packBanner && (
+        <div className="nws-pack-banner f-mono" data-testid="desk-pack-banner">
+          <span>{packBanner.message}</span>
+          {packBanner.pendingPacks && (
+            <button
+              type="button"
+              className="nws-cmd-reset-link"
+              disabled={activatingPacks}
+              onClick={() =>
+                void triggerPackActivation(packBanner.pendingPacks!)
+              }
+            >
+              {t("Enable")}
+            </button>
+          )}
+          <button
+            type="button"
+            className="nws-bento-act-btn"
+            aria-label={t("Close")}
+            onClick={() => setPackBanner(null)}
+          >
+            <X size={10} aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
-  const dockPanes: Record<NewsDockPaneId, ReactNode> = {
-    heatmap: renderBentoPane(syntheticDeskPane("heatmap")),
-    matrix: renderBentoPane(syntheticDeskPane("matrix")),
-    scatter: renderBentoPane(syntheticDeskPane("scatter")),
-    map: renderBentoPane(syntheticDeskPane("map")),
-    wire: renderWirePane(syntheticDeskPane("wire"), true),
-    story: storyPane,
-    watchlist: renderWatchlistPane(syntheticDeskPane("watchlist"), true),
-    predictions: renderPredictionsPane(syntheticDeskPane("predictions"), true),
-    livetv: livetvPane,
-    pulse: renderPulsePane(syntheticDeskPane("pulse"), true),
-    calendar: calendarPane,
-    screener: screenerPane,
-    workflows: workflowsPane,
-  };
+      <div className="nws-cmd-panel-menu-wrap">
+        <button
+          type="button"
+          className={`wt-btn-soft nws-cmd-mini-btn ${addPaneOpen ? "is-active" : ""}`}
+          data-testid="terminal-add-pane-btn"
+          aria-expanded={addPaneOpen}
+          onClick={() => {
+            setAddPaneOpen((v) => !v);
+            setTemplatesOpen(false);
+          }}
+        >
+          <Plus size={12} aria-hidden="true" />
+          <span>{t("Pane")}</span>
+        </button>
+        {addPaneOpen && (
+          <div
+            className="nws-add-pane-drawer"
+            data-testid="terminal-add-pane-drawer"
+          >
+            <div className="nws-cmd-pop-head">
+              <strong>{t("Add Pane")}</strong>
+              <div className="nws-reader-view-seg" role="group">
+                <button
+                  type="button"
+                  aria-pressed={addPaneScope === "desk"}
+                  className={addPaneScope === "desk" ? "is-active" : ""}
+                  onClick={() => setAddPaneScope("desk")}
+                >
+                  {t("Follow Desk")}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={addPaneScope === "pinned"}
+                  className={addPaneScope === "pinned" ? "is-active" : ""}
+                  onClick={() => setAddPaneScope("pinned")}
+                >
+                  {t("Pin Filter")}
+                </button>
+              </div>
+            </div>
+            {addPaneScope === "pinned" && (
+              <div className="nws-bento-pop-pills">
+                {NEWS_TOPIC_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`nws-cat-pill ${addPaneTopic === opt.id ? "is-active" : ""}`}
+                    onClick={() => setAddPaneTopic(opt.id)}
+                  >
+                    {t(opt.label)}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="nws-add-pane-groups">
+              {ADD_PANE_GROUPS.map((grp) => (
+                <div key={grp.id} className="nws-add-pane-grp">
+                  <span className="nws-bento-pop-lbl">{t(grp.label)}</span>
+                  <div className="nws-add-pane-grid">
+                    {NEWS_PANE_CATALOG.filter((e) => e.group === grp.id).map(
+                      (entry) => (
+                        <button
+                          key={entry.kind}
+                          type="button"
+                          data-testid={`add-pane-kind-${entry.kind}`}
+                          className="nws-add-pane-item"
+                          onClick={() => handleAddPane(entry.kind)}
+                        >
+                          <PaneKindIcon kind={entry.kind} size={12} />
+                          <span>{t(entry.label)}</span>
+                        </button>
+                      ),
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      <button
+        type="button"
+        className="f-icon-btn"
+        data-testid="terminal-reset-layout-btn"
+        title={t("Reset layout")}
+        aria-label={t("Reset layout")}
+        onClick={resetActiveDesk}
+      >
+        <RotateCcw size={13} aria-hidden="true" />
+      </button>
+
+      <button
+        type="button"
+        className="f-icon-btn"
+        data-testid="terminal-ai-brief-btn"
+        title={t("AI Desk Brief")}
+        aria-label={t("AI Desk Brief")}
+        disabled={lensEvents.length === 0}
+        onClick={() =>
+          onLaunchDeskBrief(dedupedHeadlines.slice(0, 8).map((d) => d.primary))
+        }
+      >
+        <Sparkles size={13} aria-hidden="true" />
+      </button>
+    </>
+  );
 
   return (
     <div
-      className={`nws-cmd-root ${layoutMode === "freeform" ? "is-freeform" : ""}`}
+      className="nws-cmd-root is-cockpit"
       data-testid="news-command-terminal"
     >
-      {/* Unified Desk Template + Topic Lens + Add Pane + Layout Bar */}
-      <div className="nws-cmd-lensbar">
-        <div className="nws-cmd-desk-left">
-          <div className="nws-cmd-panel-menu-wrap">
-            <button
-              type="button"
-              className={`wt-btn-soft nws-cmd-mini-btn nws-desk-picker-btn ${templatesOpen ? "is-active" : ""}`}
-              data-testid="terminal-templates-btn"
-              aria-expanded={templatesOpen}
-              onClick={() => {
-                setTemplatesOpen((v) => !v);
-                setAddPaneOpen(false);
-              }}
-            >
-              <LayoutDashboard size={12} aria-hidden="true" />
-              <span>{t(activeDesk.name)}</span>
-              <ChevronDown size={11} aria-hidden="true" />
-            </button>
-            {templatesOpen && (
-              <div
-                className="nws-tpl-popover"
-                data-testid="terminal-templates-modal"
-              >
-                <div className="nws-cmd-pop-head">
-                  <strong>{t("Desk Templates")}</strong>
-                  <button
-                    type="button"
-                    className="nws-cmd-reset-link"
-                    data-testid="terminal-reset-desk-btn"
-                    onClick={resetActiveDesk}
-                  >
-                    <RotateCcw size={10} aria-hidden="true" />
-                    <span>{t("Reset desk")}</span>
-                  </button>
-                </div>
-                <div className="nws-tpl-grid">
-                  {NEWS_DESK_TEMPLATES.map((tpl) => {
-                    const active = activeDesk.templateId === tpl.id;
-                    return (
-                      <button
-                        key={tpl.id}
-                        type="button"
-                        data-testid={`template-card-${tpl.id}`}
-                        className={`nws-tpl-item ${active ? "is-active" : ""}`}
-                        onClick={() => selectDeskTemplate(tpl.id)}
-                      >
-                        <div className="nws-tpl-item-top">
-                          <strong>{t(tpl.name)}</strong>
-                          {active && <Check size={12} aria-hidden="true" />}
-                        </div>
-                        <span className="f-mono nws-pill-count">
-                          {`${t(topicLabelKey(tpl.topic))} · ${tpl.panes.length} ${t("panes")}${tpl.autoPacks.length > 0 ? ` · ${tpl.autoPacks.length} ${t("packs")}` : ""}`}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-                <label className="nws-tpl-auto-row">
-                  <input
-                    type="checkbox"
-                    data-testid="terminal-auto-packs-toggle"
-                    checked={autoEnableFeeds}
-                    onChange={toggleAutoEnableFeeds}
-                  />
-                  <span>{t("Auto-enable matching feeds")}</span>
-                </label>
-              </div>
-            )}
-          </div>
-
-          <div
-            className="nws-cmd-lens-group"
-            role="group"
-            aria-label={t("Desk Lens")}
-          >
-            {LENS_ITEMS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                data-testid={`terminal-lens-${item.id}`}
-                aria-pressed={lens === item.id}
-                className={`nws-cat-pill ${lens === item.id ? "is-active" : ""}`}
-                onClick={() => setDeskTopic(item.id)}
-              >
-                {t(item.label)}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="nws-cmd-lens-actions">
-          {packBanner && (
-            <div
-              className="nws-pack-banner f-mono"
-              data-testid="desk-pack-banner"
-            >
-              <span>{packBanner.message}</span>
-              {packBanner.pendingPacks && (
-                <button
-                  type="button"
-                  className="nws-cmd-reset-link"
-                  disabled={activatingPacks}
-                  onClick={() =>
-                    void triggerPackActivation(packBanner.pendingPacks!)
-                  }
-                >
-                  {t("Enable")}
-                </button>
-              )}
-              <button
-                type="button"
-                className="nws-bento-act-btn"
-                aria-label={t("Close")}
-                onClick={() => setPackBanner(null)}
-              >
-                <X size={10} aria-hidden="true" />
-              </button>
-            </div>
-          )}
-
-          {layoutMode === "command" && (
-            <div className="nws-cmd-panel-menu-wrap">
-              <button
-                type="button"
-                className={`wt-btn-soft nws-cmd-mini-btn ${addPaneOpen ? "is-active" : ""}`}
-                data-testid="terminal-add-pane-btn"
-                aria-expanded={addPaneOpen}
-                onClick={() => {
-                  setAddPaneOpen((v) => !v);
-                  setTemplatesOpen(false);
-                }}
-              >
-                <Plus size={12} aria-hidden="true" />
-                <span>{t("Add Pane")}</span>
-              </button>
-              {addPaneOpen && (
-                <div
-                  className="nws-add-pane-drawer"
-                  data-testid="terminal-add-pane-drawer"
-                >
-                  <div className="nws-cmd-pop-head">
-                    <strong>{t("Add Pane")}</strong>
-                    <div className="nws-reader-view-seg" role="group">
-                      <button
-                        type="button"
-                        aria-pressed={addPaneScope === "desk"}
-                        className={addPaneScope === "desk" ? "is-active" : ""}
-                        onClick={() => setAddPaneScope("desk")}
-                      >
-                        {t("Follow Desk")}
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={addPaneScope === "pinned"}
-                        className={addPaneScope === "pinned" ? "is-active" : ""}
-                        onClick={() => setAddPaneScope("pinned")}
-                      >
-                        {t("Pin Filter")}
-                      </button>
-                    </div>
-                  </div>
-                  {addPaneScope === "pinned" && (
-                    <div className="nws-bento-pop-pills">
-                      {NEWS_TOPIC_OPTIONS.map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          className={`nws-cat-pill ${addPaneTopic === opt.id ? "is-active" : ""}`}
-                          onClick={() => setAddPaneTopic(opt.id)}
-                        >
-                          {t(opt.label)}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  <div className="nws-add-pane-groups">
-                    {ADD_PANE_GROUPS.map((grp) => (
-                      <div key={grp.id} className="nws-add-pane-grp">
-                        <span className="nws-bento-pop-lbl">
-                          {t(grp.label)}
-                        </span>
-                        <div className="nws-add-pane-grid">
-                          {NEWS_PANE_CATALOG.filter(
-                            (e) => e.group === grp.id,
-                          ).map((entry) => (
-                            <button
-                              key={entry.kind}
-                              type="button"
-                              data-testid={`add-pane-kind-${entry.kind}`}
-                              className="nws-add-pane-item"
-                              onClick={() => handleAddPane(entry.kind)}
-                            >
-                              <PaneKindIcon kind={entry.kind} size={12} />
-                              <span>{t(entry.label)}</span>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          <div
-            className="nws-reader-view-seg nws-cmd-layout-seg"
-            role="group"
-            aria-label={t("Layout")}
-          >
-            <button
-              type="button"
-              data-testid="terminal-layout-command"
-              aria-pressed={layoutMode === "command"}
-              className={layoutMode === "command" ? "is-active" : ""}
-              onClick={() => selectLayoutMode("command")}
-            >
-              {t("Command")}
-            </button>
-            <button
-              type="button"
-              data-testid="terminal-layout-freeform"
-              aria-pressed={layoutMode === "freeform"}
-              className={layoutMode === "freeform" ? "is-active" : ""}
-              onClick={() => selectLayoutMode("freeform")}
-            >
-              {t("Freeform")}
-            </button>
-          </div>
-
-          {layoutMode === "freeform" && (
-            <button
-              type="button"
-              className="wt-btn-soft nws-cmd-mini-btn"
-              data-testid="terminal-freeform-reset-btn"
-              onClick={() => setFreeformResetNonce((n) => n + 1)}
-            >
-              {t("Reset layout")}
-            </button>
-          )}
-
-          <button
-            type="button"
-            className="wt-btn-soft nws-cmd-mini-btn"
-            data-testid="terminal-ai-brief-btn"
-            disabled={lensEvents.length === 0}
-            onClick={() =>
-              onLaunchDeskBrief(
-                dedupedHeadlines.slice(0, 8).map((d) => d.primary),
-              )
-            }
-          >
-            <Sparkles size={12} aria-hidden="true" />
-            <span>{t("AI Desk Brief")}</span>
-          </button>
-        </div>
-      </div>
-
-      {layoutMode === "freeform" ? (
-        <Suspense
-          fallback={
-            <div className="f-panel nws-pulse-loading">{t("Loading…")}</div>
-          }
-        >
-          <LazyNewsFreeformDock
-            panes={dockPanes}
-            titles={dockTitles}
-            resetNonce={freeformResetNonce}
-          />
-        </Suspense>
+      {subbarCenterHost && subbarActionsHost ? (
+        <>
+          {createPortal(centerToolbarContent, subbarCenterHost)}
+          {createPortal(rightToolbarContent, subbarActionsHost)}
+        </>
       ) : (
-        <NewsBentoGrid
-          t={t}
-          deskTopic={activeDesk.topic}
-          panes={activeDesk.panes}
-          watchlistSections={wlSections}
-          renderPaneBody={renderBentoPane}
-          renderPaneControls={renderBentoPaneControls}
-          onReorder={(fromId, toId) =>
-            updateActiveDesk((d) => ({
-              ...d,
-              panes: reorderPanes(d.panes, fromId, toId),
-            }))
-          }
-          onResize={(
-            instanceId: string,
-            colSpan: PaneColSpan,
-            rowSpan: PaneRowSpan,
-          ) =>
-            updateActiveDesk((d) => ({
-              ...d,
-              panes: resizePane(d.panes, instanceId, colSpan, rowSpan),
-            }))
-          }
-          onUpdatePane={(instanceId, patch) =>
-            updateActiveDesk((d) => ({
-              ...d,
-              panes: updatePaneConfig(d.panes, instanceId, patch),
-            }))
-          }
-          onRemovePane={(instanceId) =>
-            updateActiveDesk((d) => ({
-              ...d,
-              panes: removePaneInstance(d.panes, instanceId),
-            }))
-          }
-        />
+        <div className="nws-cmd-lensbar">
+          {centerToolbarContent}
+          <div className="nws-cmd-lens-actions">{rightToolbarContent}</div>
+        </div>
       )}
+
+      <NewsCockpitDock
+        t={t}
+        desk={activeDesk}
+        watchlistSections={wlSections}
+        resetNonce={dockResetNonce}
+        handleRef={cockpitRef}
+        renderPaneBody={renderBentoPane}
+        renderPaneControls={renderBentoPaneControls}
+        getPaneDotTone={getPaneDotTone}
+        onUpdatePane={(instanceId, patch) =>
+          updateActiveDesk((d) => ({
+            ...d,
+            panes: updatePaneConfig(d.panes, instanceId, patch),
+          }))
+        }
+        onRemovePane={(instanceId) =>
+          updateActiveDesk((d) => ({
+            ...d,
+            panes: removePaneInstance(d.panes, instanceId),
+          }))
+        }
+        onOpenAddPane={() => {
+          setAddPaneOpen(true);
+          setTemplatesOpen(false);
+        }}
+        onResetDesk={resetActiveDesk}
+      />
     </div>
   );
 }

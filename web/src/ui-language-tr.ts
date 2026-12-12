@@ -3555,4 +3555,7 @@ export const trCopy: Record<string, string> = {
   "Probe failed": "Bağlantı testi başarısız",
   Docs: "Belgeler",
   Chain: "Zincir",
+  Pane: "Panel",
+  "Empty desk": "Boş masa",
+  Mood: "Duygu",
 };
