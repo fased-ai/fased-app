@@ -185,23 +185,34 @@ type ScreenerHeatmapSnapshot struct {
 	UpdatedAt int64                   `json:"updatedAt"`
 }
 
-// LiqMapBucket holds estimated long vs short liquidation cluster volume at a discrete price level.
+// LiqMapBucket holds estimated + realized long vs short liquidation cluster volume at a discrete price level.
 type LiqMapBucket struct {
-	Price       float64 `json:"price"`
-	LongLiqUSD  float64 `json:"longLiqUsd"`
-	ShortLiqUSD float64 `json:"shortLiqUsd"`
-	TierLabel   string  `json:"tierLabel,omitempty"` // 5x | 10x | 25x | 50x | 100x
+	Price               float64 `json:"price"`
+	LongLiqUSD          float64 `json:"longLiqUsd"`
+	ShortLiqUSD         float64 `json:"shortLiqUsd"`
+	RealizedLongLiqUSD  float64 `json:"realizedLongLiqUsd,omitempty"`
+	RealizedShortLiqUSD float64 `json:"realizedShortLiqUsd,omitempty"`
+	RealizedCount       int     `json:"realizedCount,omitempty"`
+	TierLabel           string  `json:"tierLabel,omitempty"` // 5x | 10x | 25x | 50x | 100x
+	Swept               bool    `json:"swept,omitempty"`
+	Intensity           float64 `json:"intensity,omitempty"` // 0..1 normalized magnet heat
 }
 
-// EstimatedLiqMapSnapshot models price-bucketed liquidation clusters around mark price.
+// EstimatedLiqMapSnapshot models aggregated cross-exchange liquidation heatmap clusters + realized force orders.
 type EstimatedLiqMapSnapshot struct {
 	Venue            string         `json:"venue"`
 	Symbol           string         `json:"symbol"`
 	MarkPrice        float64        `json:"markPrice"`
 	OpenInterestUSD  float64        `json:"openInterestUsd"`
+	ActiveVenues     int            `json:"activeVenues,omitempty"`
+	FundingWeighted  float64        `json:"fundingWeighted,omitempty"`
+	LongBiasPct      float64        `json:"longBiasPct,omitempty"`
 	TotalLongLiqUSD  float64        `json:"totalLongLiqUsd"`
 	TotalShortLiqUSD float64        `json:"totalShortLiqUsd"`
+	RealizedLiqUSD   float64        `json:"realizedLiqUsd,omitempty"`
+	RealizedCount    int            `json:"realizedCount,omitempty"`
 	MaxBucketUSD     float64        `json:"maxBucketUsd"`
+	BucketStep       float64        `json:"bucketStep,omitempty"`
 	Buckets          []LiqMapBucket `json:"buckets"`
 	Source           string         `json:"source"`
 	Fixture          bool           `json:"fixture,omitempty"`
@@ -1267,7 +1278,9 @@ func (s *Service) GetScreenerHeatmap(ctx context.Context) (ScreenerHeatmapSnapsh
 	return snap, nil
 }
 
-// GetEstimatedLiqMap models estimated long/short liquidation clusters around mark price from recent candles + OI.
+// GetEstimatedLiqMap models aggregated cross-exchange liquidation clusters around mark price
+// using composite multi-venue OI, funding-weighted L/S skew, causal forward-bar sweep decay,
+// and realized multi-exchange forced liquidations.
 func (s *Service) GetEstimatedLiqMap(ctx context.Context, venue, symbol string) (EstimatedLiqMapSnapshot, error) {
 	v := strings.ToLower(strings.TrimSpace(venue))
 	if v == "" {
@@ -1292,15 +1305,29 @@ func (s *Service) GetEstimatedLiqMap(ctx context.Context, venue, symbol string) 
 		return EstimatedLiqMapSnapshot{}, fmt.Errorf("no candles available for liquidation map")
 	}
 	markPrice := series.Candles[len(series.Candles)-1].Close
+	base := NormalizeBaseAsset(sym)
 
 	oiUSD := 0.0
-	if list, lErr := s.ListInstruments(ctx, VenueHyperliquid); lErr == nil {
-		base := strings.ToUpper(strings.TrimSuffix(strings.TrimSuffix(strings.ToUpper(sym), "USDT"), "-PERP"))
-		for _, inst := range list {
-			if strings.EqualFold(inst.Symbol, sym) || strings.EqualFold(inst.Base, base) {
-				if inst.OpenInterestUSD > 0 {
-					oiUSD = inst.OpenInterestUSD
-					break
+	activeVenues := 0
+	fundingWeighted := 0.0
+	compCtx, compCancel := context.WithTimeout(ctx, 4*time.Second)
+	comp, cErr := s.GetCrossExchangeComposite(compCtx, base, 3600)
+	compCancel()
+	if cErr == nil && comp.TotalOIUSD > 0 {
+		oiUSD = comp.TotalOIUSD
+		activeVenues = comp.ActiveVenues
+		fundingWeighted = comp.FundingWeighted
+	}
+	if oiUSD <= 0 {
+		if list, lErr := s.ListInstruments(ctx, VenueHyperliquid); lErr == nil {
+			for _, inst := range list {
+				if strings.EqualFold(inst.Symbol, sym) || strings.EqualFold(inst.Base, base) {
+					if inst.OpenInterestUSD > 0 {
+						oiUSD = inst.OpenInterestUSD
+						activeVenues = 1
+						fundingWeighted = inst.Funding8hRate
+						break
+					}
 				}
 			}
 		}
@@ -1313,12 +1340,26 @@ func (s *Service) GetEstimatedLiqMap(ctx context.Context, venue, symbol string) 
 		oiUSD = math.Max(volSum*0.35, markPrice*1000.0)
 	}
 
-	// Build 24 symmetrical buckets covering [-12%, +12%] around markPrice anchored across leverage tiers.
-	const numBuckets = 24
-	minPx := markPrice * 0.88
-	maxPx := markPrice * 1.12
+	// Funding-informed positioning skew: positive funding implies crowded longs (higher long-liq weight below price),
+	// clamped cleanly within [38%, 62%].
+	longFrac := 0.50 + fundingWeighted*200.0
+	if longFrac < 0.38 {
+		longFrac = 0.38
+	}
+	if longFrac > 0.62 {
+		longFrac = 0.62
+	}
+	shortFrac := 1.0 - longFrac
+
+	// Build 40 finer symmetrical buckets covering [-10%, +10%] around markPrice anchored across leverage tiers.
+	const numBuckets = 40
+	minPx := markPrice * 0.90
+	maxPx := markPrice * 1.10
 	step := (maxPx - minPx) / float64(numBuckets)
 	buckets := make([]LiqMapBucket, numBuckets)
+	sweptWeight := make([]float64, numBuckets)
+	freshWeight := make([]float64, numBuckets)
+	tierWeight := make([]float64, numBuckets)
 	for i := 0; i < numBuckets; i++ {
 		buckets[i] = LiqMapBucket{
 			Price: minPx + (float64(i)+0.5)*step,
@@ -1337,21 +1378,41 @@ func (s *Service) GetEstimatedLiqMap(ctx context.Context, venue, symbol string) 
 		{5, "5x", 0.12},
 	}
 
-	// Accumulate notional weights from recent bar closes/volumes projected to liquidation distances (1/lev * 0.92 maintenance factor).
 	lookback := series.Candles
 	if len(lookback) > 72 {
 		lookback = lookback[len(lookback)-72:]
 	}
+	// Precompute subsequent causal extreme low/high after each candle i to decay already-swept liquidation clusters.
+	nLB := len(lookback)
+	minLowAfter := make([]float64, nLB)
+	maxHighAfter := make([]float64, nLB)
+	if nLB > 0 {
+		minLowAfter[nLB-1] = math.Inf(1)
+		maxHighAfter[nLB-1] = math.Inf(-1)
+		for i := nLB - 2; i >= 0; i-- {
+			nextLow := lookback[i+1].Low
+			if minLowAfter[i+1] < nextLow {
+				nextLow = minLowAfter[i+1]
+			}
+			minLowAfter[i] = nextLow
+			nextHigh := lookback[i+1].High
+			if maxHighAfter[i+1] > nextHigh {
+				nextHigh = maxHighAfter[i+1]
+			}
+			maxHighAfter[i] = nextHigh
+		}
+	}
+
 	var totalWeight float64
 	for _, c := range lookback {
 		w := math.Max(1.0, c.Volume)
 		totalWeight += w
 	}
 	if totalWeight <= 0 {
-		totalWeight = float64(len(lookback))
+		totalWeight = float64(nLB)
 	}
 
-	for _, c := range lookback {
+	for i, c := range lookback {
 		barFrac := math.Max(1.0, c.Volume) / totalWeight
 		barOI := oiUSD * barFrac
 		for _, tier := range tiers {
@@ -1361,8 +1422,16 @@ func (s *Service) GetEstimatedLiqMap(ctx context.Context, venue, symbol string) 
 			if longLiqPx < markPrice && longLiqPx >= minPx {
 				idx := int((longLiqPx - minPx) / step)
 				if idx >= 0 && idx < numBuckets {
-					buckets[idx].LongLiqUSD += barOI * 0.52 * tier.weight
-					if buckets[idx].TierLabel == "" {
+					rawAmt := barOI * longFrac * tier.weight
+					if minLowAfter[i] <= longLiqPx {
+						buckets[idx].LongLiqUSD += rawAmt * 0.15
+						sweptWeight[idx] += rawAmt
+					} else {
+						buckets[idx].LongLiqUSD += rawAmt
+						freshWeight[idx] += rawAmt
+					}
+					if rawAmt > tierWeight[idx] {
+						tierWeight[idx] = rawAmt
 						buckets[idx].TierLabel = tier.label
 					}
 				}
@@ -1370,8 +1439,16 @@ func (s *Service) GetEstimatedLiqMap(ctx context.Context, venue, symbol string) 
 			if shortLiqPx > markPrice && shortLiqPx <= maxPx {
 				idx := int((shortLiqPx - minPx) / step)
 				if idx >= 0 && idx < numBuckets {
-					buckets[idx].ShortLiqUSD += barOI * 0.48 * tier.weight
-					if buckets[idx].TierLabel == "" {
+					rawAmt := barOI * shortFrac * tier.weight
+					if maxHighAfter[i] >= shortLiqPx {
+						buckets[idx].ShortLiqUSD += rawAmt * 0.15
+						sweptWeight[idx] += rawAmt
+					} else {
+						buckets[idx].ShortLiqUSD += rawAmt
+						freshWeight[idx] += rawAmt
+					}
+					if rawAmt > tierWeight[idx] {
+						tierWeight[idx] = rawAmt
 						buckets[idx].TierLabel = tier.label
 					}
 				}
@@ -1379,34 +1456,83 @@ func (s *Service) GetEstimatedLiqMap(ctx context.Context, venue, symbol string) 
 		}
 	}
 
+	// Fuse real multi-venue forced liquidations (Binance, Bybit, OKX, Lighter) from the last 24h into matching buckets.
+	nowSec := s.now().UTC().Unix()
+	var realizedTotal float64
+	realizedCount := 0
+	liqCtx, liqCancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	realLiqs, lErr := s.GetLiquidations(liqCtx, base, "", (nowSec-86400)*1000, nowSec*1000, 200)
+	liqCancel()
+	if lErr == nil {
+		for _, ev := range realLiqs {
+			if ev.Price < minPx || ev.Price > maxPx || ev.NotionalUSD <= 0 {
+				continue
+			}
+			idx := int((ev.Price - minPx) / step)
+			if idx < 0 || idx >= numBuckets {
+				continue
+			}
+			if strings.EqualFold(ev.Side, "long") {
+				buckets[idx].RealizedLongLiqUSD += ev.NotionalUSD
+			} else {
+				buckets[idx].RealizedShortLiqUSD += ev.NotionalUSD
+			}
+			buckets[idx].RealizedCount++
+			realizedTotal += ev.NotionalUSD
+			realizedCount++
+		}
+	}
+
 	var totalLong, totalShort, maxBucket float64
-	for _, b := range buckets {
-		totalLong += b.LongLiqUSD
-		totalShort += b.ShortLiqUSD
-		tot := b.LongLiqUSD + b.ShortLiqUSD
+	for i := range buckets {
+		buckets[i].LongLiqUSD = round2(buckets[i].LongLiqUSD)
+		buckets[i].ShortLiqUSD = round2(buckets[i].ShortLiqUSD)
+		buckets[i].RealizedLongLiqUSD = round2(buckets[i].RealizedLongLiqUSD)
+		buckets[i].RealizedShortLiqUSD = round2(buckets[i].RealizedShortLiqUSD)
+		if sweptWeight[i] > freshWeight[i]*2.0 && sweptWeight[i] > 0 {
+			buckets[i].Swept = true
+		}
+		totalLong += buckets[i].LongLiqUSD
+		totalShort += buckets[i].ShortLiqUSD
+		tot := buckets[i].LongLiqUSD + buckets[i].ShortLiqUSD
 		if tot > maxBucket {
 			maxBucket = tot
 		}
 	}
-	source := "estimated-oi-model"
+	if maxBucket > 0 {
+		for i := range buckets {
+			tot := buckets[i].LongLiqUSD + buckets[i].ShortLiqUSD
+			buckets[i].Intensity = math.Round((tot/maxBucket)*1000.0) / 1000.0
+		}
+	}
+
+	source := "aggregated-oi-and-force-orders"
 	if s.fixtureMode {
 		source = "fixture"
+	} else if activeVenues <= 1 {
+		source = "estimated-oi-model"
 	}
 	snap := EstimatedLiqMapSnapshot{
 		Venue:            v,
 		Symbol:           sym,
 		MarkPrice:        markPrice,
-		OpenInterestUSD:  oiUSD,
-		TotalLongLiqUSD:  totalLong,
-		TotalShortLiqUSD: totalShort,
-		MaxBucketUSD:     maxBucket,
+		OpenInterestUSD:  round2(oiUSD),
+		ActiveVenues:     activeVenues,
+		FundingWeighted:  fundingWeighted,
+		LongBiasPct:      round2(longFrac * 100.0),
+		TotalLongLiqUSD:  round2(totalLong),
+		TotalShortLiqUSD: round2(totalShort),
+		RealizedLiqUSD:   round2(realizedTotal),
+		RealizedCount:    realizedCount,
+		MaxBucketUSD:     round2(maxBucket),
+		BucketStep:       step,
 		Buckets:          buckets,
 		Source:           source,
 		Fixture:          s.fixtureMode,
-		UpdatedAt:        s.now().UTC().Unix(),
+		UpdatedAt:        nowSec,
 	}
 	if !s.fixtureMode {
-		s.liqMapCache.set(cacheKey, snap, 45*time.Second)
+		s.liqMapCache.set(cacheKey, snap, 30*time.Second)
 	}
 	return snap, nil
 }

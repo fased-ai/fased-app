@@ -596,6 +596,9 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await layersMenu.getByTestId("chart-layers-tasks-tile-1").click();
   await layersMenu.getByTestId("chart-layers-tasks-tile-1").click();
   await layersMenu.getByTestId("chart-layers-liqmap-tile-1").click();
+  await layersMenu.getByTestId("chart-layers-footprint-tile-1").click();
+  await layersMenu.getByTestId("chart-layers-fvg-tile-1").click();
+  await layersMenu.getByTestId("chart-layers-sessions-tile-1").click();
   await expect(tile1.getByTestId("chart-layers-events-tile-1")).toHaveAttribute(
     "aria-checked",
     "true",
@@ -604,6 +607,9 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(tile1.locator(".trade-ohlc-strip")).toContainText(
     "OI & Funding",
   );
+  if (!isMobile) {
+    await expect(tile1.getByTestId("draw-tool-frvp-tile-1")).toBeVisible();
+  }
 
   // Cross-market reference overlay + Read-only FRED macro feed check.
   await tile1.getByTestId("chart-layers-btn-tile-1").click();

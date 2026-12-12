@@ -537,12 +537,15 @@ export const ChartTile = memo(function ChartTile({
   const calendarImpact: ChartTileCalendarImpact =
     tile.overlays?.calendarImpact === "high" ? "high" : "all";
   const showEstimatedLiqMap = Boolean(tile.overlays?.estimatedLiqMap);
+  const showOnCandleFootprint = Boolean(tile.overlays?.onCandleFootprint);
   const showTaskOverlays = tile.overlays?.taskOverlays !== false;
   const showPositions = tile.overlays?.positions !== false;
   const showOrders = tile.overlays?.openOrders !== false;
   const showTpSl = tile.overlays?.tpSl !== false;
   const showClosedTrades = Boolean(tile.overlays?.closedTrades);
   const showSmcStructure = Boolean(tile.overlays?.smcStructure);
+  const showFvgZones = Boolean(tile.overlays?.fvgZones);
+  const showSessionSweeps = Boolean(tile.overlays?.sessionSweeps);
   const newsMode: ChartTileNewsMode = !showEvents
     ? "off"
     : (tile.overlays?.newsMode ?? "symbol");
@@ -562,8 +565,11 @@ export const ChartTile = memo(function ChartTile({
     (showOptionsGex ? 1 : 0) +
     (showEconomicCalendar ? 1 : 0) +
     (showEstimatedLiqMap ? 1 : 0) +
+    (showOnCandleFootprint ? 1 : 0) +
     (showClosedTrades ? 1 : 0) +
     (showSmcStructure ? 1 : 0) +
+    (showFvgZones ? 1 : 0) +
+    (showSessionSweeps ? 1 : 0) +
     (newsMode !== "off" ? 1 : 0);
   const baseAsset = useMemo(
     () => baseAssetFromSymbol(tile.symbol),
@@ -1996,6 +2002,89 @@ export const ChartTile = memo(function ChartTile({
     effectiveActive,
   ]);
 
+  // Fetch & stream On-Candle Delta Footprint bars when overlay is enabled on the main candlestick chart.
+  useEffect(() => {
+    if (
+      isFootprint ||
+      !showOnCandleFootprint ||
+      core.mode !== "ready" ||
+      !effectiveActive
+    ) {
+      if (!isFootprint) setFootprint(null);
+      return;
+    }
+    const controller = new AbortController();
+    let mounted = true;
+    const vLow = tile.venue.trim().toLowerCase();
+    const isHlOrLt = vLow === "hyperliquid" || vLow === "lighter";
+    fetchFootprint(
+      core,
+      tile.venue,
+      safeCoinId || tile.symbol,
+      tile.interval,
+      36,
+      controller.signal,
+      { network: isHlOrLt ? hlNetwork : undefined },
+    )
+      .then((res) => {
+        if (mounted) setFootprint(res);
+      })
+      .catch(() => {
+        if (mounted) setFootprint(null);
+      });
+    let unsub: (() => void) | undefined;
+    if (streamClient && core.mode === "ready") {
+      const streamVenue = effectiveHyperliquidStreamVenue(
+        tile.venue,
+        hlNetwork,
+      );
+      const streamSymbol = safeCoinId || tile.symbol;
+      unsub = streamClient.subscribe(
+        `footprint:${streamVenue}:${streamSymbol}:${tile.interval}`,
+        (msg) => {
+          const bar = msg.payload as FootprintBar | undefined;
+          if (!bar || typeof bar.time !== "number") return;
+          setFootprint((prev) => {
+            if (!prev) {
+              return {
+                venue: tile.venue,
+                symbol: tile.symbol,
+                interval: tile.interval,
+                stepSize: 0,
+                source: "stream",
+                updatedAt: Math.floor(Date.now() / 1000),
+                bars: [bar],
+              };
+            }
+            const bars = [...prev.bars];
+            const idx = bars.findIndex((b) => b.time === bar.time);
+            if (idx >= 0) bars[idx] = bar;
+            else bars.push(bar);
+            return { ...prev, bars: bars.slice(-48) };
+          });
+        },
+      );
+    }
+    return () => {
+      mounted = false;
+      controller.abort();
+      unsub?.();
+    };
+  }, [
+    core,
+    core.mode,
+    core.request,
+    streamClient,
+    isFootprint,
+    showOnCandleFootprint,
+    effectiveActive,
+    tile.venue,
+    tile.symbol,
+    tile.interval,
+    safeCoinId,
+    hlNetwork,
+  ]);
+
   useEffect(() => {
     if (
       core.mode !== "ready" ||
@@ -2008,15 +2097,22 @@ export const ChartTile = memo(function ChartTile({
     }
     const controller = new AbortController();
     let mounted = true;
-    fetchEstimatedLiqMap(core, tile.venue, tile.symbol, controller.signal)
-      .then((snap) => {
-        if (mounted) setEstimatedLiqMap(snap);
-      })
-      .catch(() => {
-        if (mounted) setEstimatedLiqMap(null);
-      });
+    const loadLiqMap = () => {
+      fetchEstimatedLiqMap(core, tile.venue, tile.symbol, controller.signal)
+        .then((snap) => {
+          if (mounted) setEstimatedLiqMap(snap);
+        })
+        .catch(() => {
+          if (mounted) setEstimatedLiqMap(null);
+        });
+    };
+    loadLiqMap();
+    const timer = window.setInterval(() => {
+      if (!document.hidden) loadLiqMap();
+    }, 45_000);
     return () => {
       mounted = false;
+      window.clearInterval(timer);
       controller.abort();
     };
   }, [
@@ -2116,7 +2212,22 @@ export const ChartTile = memo(function ChartTile({
     }
     const controller = new AbortController();
     let mounted = true;
-    fetchCrossExchangeComposite(core, baseAsset, 3600, controller.signal)
+    const compositeWindowSec =
+      tile.interval === "1m" || tile.interval === "3m" || tile.interval === "5m"
+        ? 7200
+        : tile.interval === "15m"
+          ? 21600
+          : tile.interval === "30m" || tile.interval === "1h"
+            ? 86400
+            : tile.interval === "2h" || tile.interval === "4h"
+              ? 259200
+              : 604800;
+    fetchCrossExchangeComposite(
+      core,
+      baseAsset,
+      compositeWindowSec,
+      controller.signal,
+    )
       .then((snap) => {
         if (mounted) setCompositeHistory(snap.history ?? []);
       })
@@ -2146,6 +2257,7 @@ export const ChartTile = memo(function ChartTile({
     isFootprint,
     effectiveActive,
     baseAsset,
+    tile.interval,
   ]);
 
   useEffect(() => {
@@ -2281,8 +2393,11 @@ export const ChartTile = memo(function ChartTile({
       | "optionsGex"
       | "economicCalendar"
       | "estimatedLiqMap"
+      | "onCandleFootprint"
       | "closedTrades"
-      | "smcStructure",
+      | "smcStructure"
+      | "fvgZones"
+      | "sessionSweeps",
   ) {
     const cur = tile.overlays ?? {};
     onChangeTile({
@@ -3596,9 +3711,15 @@ export const ChartTile = memo(function ChartTile({
                         },
                         {
                           key: "estimatedLiqMap",
-                          label: "Liq Levels",
+                          label: "Liq Heatmap",
                           active: showEstimatedLiqMap,
                           tid: `chart-layers-liqmap-${tile.id}`,
+                        },
+                        {
+                          key: "onCandleFootprint",
+                          label: "On-Candle Footprint",
+                          active: showOnCandleFootprint,
+                          tid: `chart-layers-footprint-${tile.id}`,
                         },
                         {
                           key: "tpo",
@@ -3629,6 +3750,18 @@ export const ChartTile = memo(function ChartTile({
                           label: "Structure (SMC)",
                           active: showSmcStructure,
                           tid: `chart-layers-smc-${tile.id}`,
+                        },
+                        {
+                          key: "fvgZones",
+                          label: "Fair Value Gaps (FVG)",
+                          active: showFvgZones,
+                          tid: `chart-layers-fvg-${tile.id}`,
+                        },
+                        {
+                          key: "sessionSweeps",
+                          label: "Session Sweeps",
+                          active: showSessionSweeps,
+                          tid: `chart-layers-sessions-${tile.id}`,
                         },
                       ] as const
                     ).map((item) => (
@@ -5493,6 +5626,10 @@ export const ChartTile = memo(function ChartTile({
               showTpSl={showTpSl}
               showClosedTrades={showClosedTrades}
               showSmcStructure={showSmcStructure}
+              showFvgZones={showFvgZones}
+              showSessionSweeps={showSessionSweeps}
+              showOnCandleFootprint={showOnCandleFootprint}
+              footprintBars={footprint?.bars ?? []}
               drawings={effectiveDrawingsHidden ? [] : activeDrawings}
               paperOrders={displayOrders}
               scriptTimes={displayScript.times}

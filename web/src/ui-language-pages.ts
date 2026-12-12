@@ -13061,4 +13061,34 @@ export const pageCopy = {
     "背景、催化剂、确认信号与风控计划",
     "맥락, 촉매, 확인 트리거 및 리스크 계획",
   ],
+  "Fixed-Range VP": [
+    "Фикс. профиль объёма",
+    "Perfil de vol. fijo",
+    "固定区间成交量分布",
+    "고정 구간 거래량 프로필",
+  ],
+  "Liq Heatmap": [
+    "Карта ликвидаций",
+    "Mapa de liquidaciones",
+    "清算热力图",
+    "청산 히트맵",
+  ],
+  "On-Candle Footprint": [
+    "Футпринт на свечах",
+    "Footprint en velas",
+    "K线足迹图",
+    "캔들 풋프린트",
+  ],
+  "Fair Value Gaps (FVG)": [
+    "Разрывы FVG",
+    "Brechas FVG",
+    "公允价值缺口 (FVG)",
+    "공정가치 갭 (FVG)",
+  ],
+  "Session Sweeps": [
+    "Свипы сессий",
+    "Barridos de sesión",
+    "时段流动性扫单",
+    "세션 유동성 스윕",
+  ],
 } satisfies Record<string, [string, string, string, string]>;

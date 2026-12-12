@@ -25,18 +25,17 @@ import type {
   TradePaperFill,
   TradePaperPosition,
 } from "../../trade-engine";
-import type {
-  VenueOpenOrder,
-  VenuePosition,
-  VenueUserFill,
-} from "../../wallets";
-import { computeSimpleSMCMarkers } from "./trade-terminal-templates";
 import type { CrosshairBus } from "../../stream-store";
 import type {
   ScriptPlotSeries,
   ScriptSignalMarker,
   TradeFill,
 } from "../../quantlab-desk";
+import type {
+  VenueOpenOrder,
+  VenuePosition,
+  VenueUserFill,
+} from "../../wallets";
 import {
   computeFibLevels,
   formatCompactMarketCap,
@@ -54,6 +53,7 @@ import {
   type DrawingToolMode,
   type EconomicCalendarEvent,
   type EstimatedLiqMapSnapshot,
+  type FootprintBar,
   type LiquidationEvent,
   type OptionsGEXSnapshot,
   type OrderbookHeatmap,
@@ -62,12 +62,15 @@ import {
   type TPOSessionProfile,
 } from "../../market-data";
 import {
+  FootprintOverlayPrimitive,
   HeatmapPrimitive,
   LiquidationOverlayPrimitive,
+  MarketStructurePrimitive,
   OptionsGexPrimitive,
   TPOProfilePrimitive,
   VolumeProfilePrimitive,
 } from "./orderflow-primitives";
+import { computeMarketStructure } from "./market-structure";
 import {
   ChartDrawingsOverlayPrimitive,
   projectTimeToX,
@@ -348,6 +351,10 @@ export function FasedChartAdapter({
   showTpSl = true,
   showClosedTrades = false,
   showSmcStructure = false,
+  showFvgZones = false,
+  showSessionSweeps = false,
+  showOnCandleFootprint = false,
+  footprintBars = [],
   drawings,
   paperOrders,
   scriptTimes,
@@ -424,6 +431,10 @@ export function FasedChartAdapter({
   showTpSl?: boolean;
   showClosedTrades?: boolean;
   showSmcStructure?: boolean;
+  showFvgZones?: boolean;
+  showSessionSweeps?: boolean;
+  showOnCandleFootprint?: boolean;
+  footprintBars?: FootprintBar[];
   drawings: ChartDrawing[];
   paperOrders: PaperOrderPreview[];
   scriptTimes?: number[];
@@ -619,12 +630,16 @@ export function FasedChartAdapter({
   const liqPrimitiveRef = useRef<LiquidationOverlayPrimitive | null>(null);
   const gexPrimitiveRef = useRef<OptionsGexPrimitive | null>(null);
   const volumeProfilePrimitiveRef = useRef<VolumeProfilePrimitive | null>(null);
+  const smcPrimitiveRef = useRef<MarketStructurePrimitive | null>(null);
+  const footprintPrimitiveRef = useRef<FootprintOverlayPrimitive | null>(null);
   const drawingsOverlayRef = useRef<ChartDrawingsOverlayPrimitive | null>(null);
   const compositeCvdSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const compositeSpotCvdSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const compositeDeltaSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const oiSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const oiDeltaSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const fundingSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
+  const basisSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const paletteRef = useRef<ChartPalette>(resolveThemePalette());
   const pendingAnchorRef = useRef<{ time: number; price: number } | null>(null);
   const measureAnchorRef = useRef<DrawingTimePoint | null>(null);
@@ -1119,7 +1134,7 @@ export function FasedChartAdapter({
             }
           }
         }
-        if (d.kind === "rect" && d.p2) {
+        if ((d.kind === "rect" || d.kind === "frvp") && d.p2) {
           const x1 = projectTimeToX(ts, candlesRef.current, d.p1.time);
           const y1 = ser.priceToCoordinate(d.p1.price);
           const x2 = projectTimeToX(ts, candlesRef.current, d.p2.time);
@@ -1274,6 +1289,7 @@ export function FasedChartAdapter({
       k === "channel" ||
       k === "fib" ||
       k === "rect" ||
+      k === "frvp" ||
       k === "long_rr" ||
       k === "short_rr";
 
@@ -1306,8 +1322,19 @@ export function FasedChartAdapter({
           p2,
           ...(p3 ? { p3 } : {}),
         });
-      } else if (kind === "trendline" || kind === "fib" || kind === "rect") {
-        callbacksRef.current.onAddDrawing({ id, kind, p1, p2 });
+      } else if (
+        kind === "trendline" ||
+        kind === "fib" ||
+        kind === "rect" ||
+        kind === "frvp"
+      ) {
+        callbacksRef.current.onAddDrawing({
+          id,
+          kind,
+          p1,
+          p2,
+          ...(kind === "frvp" ? { label: "FRVP" } : {}),
+        });
       }
       callbacksRef.current.onDrawingStageChange?.(0);
       callbacksRef.current.onSelectDrawing?.(id);
@@ -2268,6 +2295,22 @@ export function FasedChartAdapter({
         }
         volumeProfilePrimitiveRef.current = null;
       }
+      if (smcPrimitiveRef.current) {
+        try {
+          liveDetachTarget.detachPrimitive(smcPrimitiveRef.current);
+        } catch {
+          /* ignore */
+        }
+        smcPrimitiveRef.current = null;
+      }
+      if (footprintPrimitiveRef.current) {
+        try {
+          liveDetachTarget.detachPrimitive(footprintPrimitiveRef.current);
+        } catch {
+          /* ignore */
+        }
+        footprintPrimitiveRef.current = null;
+      }
       if (compareSeriesRef.current) {
         try {
           chart.removeSeries(compareSeriesRef.current);
@@ -2280,7 +2323,9 @@ export function FasedChartAdapter({
       compositeSpotCvdSeriesRef.current = null;
       compositeDeltaSeriesRef.current = null;
       oiSeriesRef.current = null;
+      oiDeltaSeriesRef.current = null;
       fundingSeriesRef.current = null;
+      basisSeriesRef.current = null;
       paneMapRef.current.clear();
       scriptPaneKeysRef.current = [];
       avwapSeriesRef.current = [];
@@ -2321,6 +2366,8 @@ export function FasedChartAdapter({
       liqPrimitiveRef.current,
       gexPrimitiveRef.current,
       volumeProfilePrimitiveRef.current,
+      smcPrimitiveRef.current,
+      footprintPrimitiveRef.current,
     ];
     for (const pr of activePrims) {
       if (pr) {
@@ -2756,20 +2803,6 @@ export function FasedChartAdapter({
         fillMarkerCount += 1;
       }
     }
-    if (showSmcStructure && sortedBars.length > 0) {
-      const smcEvents = computeSimpleSMCMarkers(sortedBars).slice(-40);
-      for (const ev of smcEvents) {
-        const isBull = ev.direction === "bull";
-        markers.push({
-          time: ev.time as UTCTimestamp,
-          position: isBull ? "aboveBar" : "belowBar",
-          shape:
-            ev.kind === "CHoCH" ? "circle" : isBull ? "arrowUp" : "arrowDown",
-          color: isBull ? p.ok : p.danger,
-          text: ev.kind,
-        });
-      }
-    }
     markers.sort((a, b) => Number(a.time) - Number(b.time));
     markersPlugin.setMarkers(markers);
   }, [
@@ -2782,7 +2815,6 @@ export function FasedChartAdapter({
     backtestTrades,
     journalReplayTrade,
     showClosedTrades,
-    showSmcStructure,
     showSwapMarkers,
     solanaMarkers,
     symbol,
@@ -3858,7 +3890,7 @@ export function FasedChartAdapter({
         cSeries.attachPrimitive(prim);
         liqPrimitiveRef.current = prim;
       }
-      liqPrimitiveRef.current.setEvents(liquidations);
+      liqPrimitiveRef.current.setEvents(liquidations, candles);
     } else if (liqPrimitiveRef.current) {
       try {
         cSeries.detachPrimitive(liqPrimitiveRef.current);
@@ -3867,7 +3899,59 @@ export function FasedChartAdapter({
       }
       liqPrimitiveRef.current = null;
     }
-  }, [showLiquidations, liquidations]);
+  }, [showLiquidations, liquidations, candles]);
+
+  useEffect(() => {
+    const cSeries = candleSeriesRef.current;
+    if (!cSeries) return;
+    const active = showSmcStructure || showFvgZones || showSessionSweeps;
+    if (active && candles.length >= 4) {
+      if (!smcPrimitiveRef.current) {
+        const prim = new MarketStructurePrimitive();
+        cSeries.attachPrimitive(prim);
+        smcPrimitiveRef.current = prim;
+      }
+      const snap = computeMarketStructure(candles);
+      smcPrimitiveRef.current.setState(snap, candles, {
+        showBreaks: showSmcStructure,
+        showFvgs: showFvgZones,
+        showSessions: showSessionSweeps,
+      });
+    } else if (smcPrimitiveRef.current) {
+      try {
+        cSeries.detachPrimitive(smcPrimitiveRef.current);
+      } catch {
+        /* ignore */
+      }
+      smcPrimitiveRef.current = null;
+    }
+  }, [
+    showSmcStructure,
+    showFvgZones,
+    showSessionSweeps,
+    candles,
+    seriesSwapNonce,
+  ]);
+
+  useEffect(() => {
+    const cSeries = candleSeriesRef.current;
+    if (!cSeries) return;
+    if (showOnCandleFootprint && footprintBars.length > 0) {
+      if (!footprintPrimitiveRef.current) {
+        const prim = new FootprintOverlayPrimitive();
+        cSeries.attachPrimitive(prim);
+        footprintPrimitiveRef.current = prim;
+      }
+      footprintPrimitiveRef.current.setBars(footprintBars);
+    } else if (footprintPrimitiveRef.current) {
+      try {
+        cSeries.detachPrimitive(footprintPrimitiveRef.current);
+      } catch {
+        /* ignore */
+      }
+      footprintPrimitiveRef.current = null;
+    }
+  }, [showOnCandleFootprint, footprintBars, seriesSwapNonce]);
 
   useEffect(() => {
     const cSeries = candleSeriesRef.current;
@@ -4018,6 +4102,7 @@ export function FasedChartAdapter({
           priceFormat: { type: "volume" },
           priceLineVisible: false,
           lastValueVisible: false,
+          title: "Spot−Perp Div",
         });
         compositeCvdSeriesRef.current = flowPane.addSeries(LineSeries, {
           color: p.violet,
@@ -4040,7 +4125,12 @@ export function FasedChartAdapter({
     }
 
     if (!hasOi) {
-      removePaneByKey("sys:oifunding", [oiSeriesRef, fundingSeriesRef]);
+      removePaneByKey("sys:oifunding", [
+        oiSeriesRef,
+        oiDeltaSeriesRef,
+        fundingSeriesRef,
+        basisSeriesRef,
+      ]);
     } else {
       const existingOi = paneMapRef.current.get("sys:oifunding");
       if (
@@ -4048,9 +4138,14 @@ export function FasedChartAdapter({
         !chart.panes().includes(existingOi) ||
         !oiSeriesRef.current
       ) {
-        removePaneByKey("sys:oifunding", [oiSeriesRef, fundingSeriesRef]);
+        removePaneByKey("sys:oifunding", [
+          oiSeriesRef,
+          oiDeltaSeriesRef,
+          fundingSeriesRef,
+          basisSeriesRef,
+        ]);
         const oiPane = chart.addPane();
-        oiPane.setStretchFactor(0.22);
+        oiPane.setStretchFactor(0.24);
         paneMapRef.current.set("sys:oifunding", oiPane);
         oiSeriesRef.current = oiPane.addSeries(LineSeries, {
           color: p.cyan,
@@ -4060,6 +4155,13 @@ export function FasedChartAdapter({
           lastValueVisible: true,
           title: "OI",
         });
+        oiDeltaSeriesRef.current = oiPane.addSeries(HistogramSeries, {
+          priceScaleId: "oi-delta",
+          priceFormat: { type: "volume" },
+          priceLineVisible: false,
+          lastValueVisible: true,
+          title: "ΔOI",
+        });
         fundingSeriesRef.current = oiPane.addSeries(HistogramSeries, {
           priceScaleId: "funding",
           priceFormat: { type: "price", precision: 4, minMove: 0.0001 },
@@ -4067,9 +4169,25 @@ export function FasedChartAdapter({
           lastValueVisible: true,
           title: "Funding %",
         });
+        basisSeriesRef.current = oiPane.addSeries(LineSeries, {
+          priceScaleId: "basis",
+          color: p.warn,
+          lineWidth: 1.5 as unknown as 1 | 2 | 3 | 4,
+          lineStyle: LineStyle.Dashed,
+          priceFormat: { type: "price", precision: 1, minMove: 0.1 },
+          priceLineVisible: false,
+          lastValueVisible: true,
+          title: "Basis bps",
+        });
         try {
+          oiPane.priceScale("oi-delta").applyOptions({
+            scaleMargins: { top: 0.45, bottom: 0 },
+          });
           oiPane.priceScale("funding").applyOptions({
-            scaleMargins: { top: 0.2, bottom: 0 },
+            scaleMargins: { top: 0.15, bottom: 0.5 },
+          });
+          oiPane.priceScale("basis").applyOptions({
+            scaleMargins: { top: 0.1, bottom: 0.3 },
           });
         } catch {
           /* ignore */
@@ -4089,12 +4207,23 @@ export function FasedChartAdapter({
       }
     }
     if (hasFlow) {
+      const hasDiv = deduped.some(
+        (pt) =>
+          typeof pt.spotPerpDivergenceUsd === "number" &&
+          Math.abs(pt.spotPerpDivergenceUsd) > 0,
+      );
       compositeDeltaSeriesRef.current?.setData(
-        deduped.map((pt) => ({
-          time: pt.time as UTCTimestamp,
-          value: pt.deltaUsd,
-          color: pt.deltaUsd >= 0 ? p.cyan : p.coral,
-        })),
+        deduped.map((pt) => {
+          const val = hasDiv
+            ? (pt.spotPerpDivergenceUsd ??
+              (pt.spotCvdUsd ?? 0) - (pt.perpCvdUsd ?? pt.cvdUsd))
+            : pt.deltaUsd;
+          return {
+            time: pt.time as UTCTimestamp,
+            value: val,
+            color: val >= 0 ? p.ok : p.danger,
+          };
+        }),
       );
       compositeCvdSeriesRef.current?.setData(
         deduped.map((pt) => ({
@@ -4116,6 +4245,16 @@ export function FasedChartAdapter({
           value: pt.openInterestUsd,
         })),
       );
+      oiDeltaSeriesRef.current?.setData(
+        deduped.map((pt) => {
+          const d = typeof pt.oiDeltaUsd === "number" ? pt.oiDeltaUsd : 0;
+          return {
+            time: pt.time as UTCTimestamp,
+            value: d,
+            color: d >= 0 ? p.ok : p.danger,
+          };
+        }),
+      );
       fundingSeriesRef.current?.setData(
         deduped.map((pt) => {
           const pct = pt.fundingRate * 100;
@@ -4125,6 +4264,17 @@ export function FasedChartAdapter({
             color: pct >= 0 ? p.cyan : p.coral,
           };
         }),
+      );
+      const basisPts = deduped.filter(
+        (pt) => typeof pt.basisBps === "number" && Number.isFinite(pt.basisBps),
+      );
+      basisSeriesRef.current?.setData(
+        basisPts.length > 0
+          ? basisPts.map((pt) => ({
+              time: pt.time as UTCTimestamp,
+              value: pt.basisBps ?? 0,
+            }))
+          : [],
       );
     }
   }, [showCompositePane, showOiFundingPane, compositeHistory]);

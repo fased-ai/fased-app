@@ -341,13 +341,20 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 						if leg.Status != "ok" {
 							continue
 						}
+						idxPx := leg.IndexPrice
+						if idxPx <= 0 {
+							idxPx = comp.SpotReferencePrice
+						}
+						if idxPx <= 0 {
+							idxPx = leg.MarkPrice
+						}
 						derivBatch = append(derivBatch, DerivativeSnapshot{
 							Venue:           leg.Venue,
 							Symbol:          leg.Symbol,
 							Base:            comp.Base,
 							Time:            comp.UpdatedAt,
 							MarkPrice:       leg.MarkPrice,
-							IndexPrice:      leg.MarkPrice,
+							IndexPrice:      idxPx,
 							FundingRate:     leg.FundingRate,
 							OpenInterestUSD: leg.OpenInterestUSD,
 							Volume24hUSD:    leg.Volume24hUSD,

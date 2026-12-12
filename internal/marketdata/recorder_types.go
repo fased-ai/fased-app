@@ -201,6 +201,8 @@ type VenueCompositeLeg struct {
 	MarketType      string  `json:"marketType,omitempty"` // "perp" | "spot"
 	Status          string  `json:"status"`               // ok | geoblocked | unavailable
 	MarkPrice       float64 `json:"markPrice"`
+	IndexPrice      float64 `json:"indexPrice,omitempty"`
+	BasisBps        float64 `json:"basisBps,omitempty"`
 	FundingRate     float64 `json:"fundingRate"`
 	OpenInterestUSD float64 `json:"openInterestUsd"`
 	Volume24hUSD    float64 `json:"volume24hUsd"`
@@ -214,18 +216,23 @@ type VenueCompositeLeg struct {
 
 // CompositePoint is one historical bar in the synchronized Composite Flow chart sub-pane.
 type CompositePoint struct {
-	Time            int64   `json:"time"` // Unix seconds
-	CVDUSD          float64 `json:"cvdUsd"`
-	SpotCVDUSD      float64 `json:"spotCvdUsd,omitempty"`
-	PerpCVDUSD      float64 `json:"perpCvdUsd,omitempty"`
-	DeltaUSD        float64 `json:"deltaUsd"`
-	OpenInterestUSD float64 `json:"openInterestUsd"`
-	FundingRate     float64 `json:"fundingRate"`
-	LongLiqUSD      float64 `json:"longLiqUsd"`
-	ShortLiqUSD     float64 `json:"shortLiqUsd"`
+	Time                  int64   `json:"time"` // Unix seconds
+	CVDUSD                float64 `json:"cvdUsd"`
+	SpotCVDUSD            float64 `json:"spotCvdUsd,omitempty"`
+	PerpCVDUSD            float64 `json:"perpCvdUsd,omitempty"`
+	SpotPerpDivergenceUSD float64 `json:"spotPerpDivergenceUsd,omitempty"`
+	DeltaUSD              float64 `json:"deltaUsd"`
+	OpenInterestUSD       float64 `json:"openInterestUsd"`
+	OIDeltaUSD            float64 `json:"oiDeltaUsd,omitempty"`
+	OIDeltaPct            float64 `json:"oiDeltaPct,omitempty"`
+	FundingRate           float64 `json:"fundingRate"`
+	BasisBps              float64 `json:"basisBps,omitempty"`
+	AnnualizedBasisPct    float64 `json:"annualizedBasisPct,omitempty"`
+	LongLiqUSD            float64 `json:"longLiqUsd"`
+	ShortLiqUSD           float64 `json:"shortLiqUsd"`
 }
 
-// CompositeSnapshot sums USD-normalized CVD, Spot vs Perp CVD, OI-weighted funding, OI, and liquidations across venues.
+// CompositeSnapshot sums USD-normalized CVD, Spot vs Perp CVD, OI-weighted funding, OI, basis, and liquidations across venues.
 type CompositeSnapshot struct {
 	Base                  string              `json:"base"`
 	WindowSec             int64               `json:"windowSec"`
@@ -239,7 +246,13 @@ type CompositeSnapshot struct {
 	PerpCVDUSD            float64             `json:"perpCvdUsd"`
 	SpotPerpDivergenceUSD float64             `json:"spotPerpDivergenceUsd"`
 	FundingWeighted       float64             `json:"fundingWeighted"`
+	SpotReferencePrice    float64             `json:"spotReferencePrice,omitempty"`
+	PerpReferencePrice    float64             `json:"perpReferencePrice,omitempty"`
+	BasisBps              float64             `json:"basisBps,omitempty"`
+	AnnualizedBasisPct    float64             `json:"annualizedBasisPct,omitempty"`
 	TotalOIUSD            float64             `json:"totalOiUsd"`
+	OIDeltaUSD            float64             `json:"oiDeltaUsd,omitempty"`
+	OIDeltaPct            float64             `json:"oiDeltaPct,omitempty"`
 	LongLiqUSD            float64             `json:"longLiqUsd"`
 	ShortLiqUSD           float64             `json:"shortLiqUsd"`
 	TotalLiqUSD           float64             `json:"totalLiqUsd"`

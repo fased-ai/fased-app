@@ -3703,4 +3703,9 @@ export const trCopy: Record<string, string> = {
     "İşlem kurulumlarını, tez notlarını ve giriş/hedef/geçersiz kılma seviyelerini buraya kaydedip doğrudan İşlem Biletine gönderin.",
   "Context, catalyst, confirmation trigger, and risk plan":
     "Bağlam, katalizör, onay tetikleyicisi ve risk planı",
+  "Fixed-Range VP": "Sabit Aralık Hacim Profili",
+  "Liq Heatmap": "Likidasyon Isı Haritası",
+  "On-Candle Footprint": "Mum Üstü Ayak İzi",
+  "Fair Value Gaps (FVG)": "Adil Değer Boşlukları (FVG)",
+  "Session Sweeps": "Seans Süpürmeleri",
 };
