@@ -1478,14 +1478,23 @@ select.trd-tif-inline {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
 }
 
 .wt-kv-rows span {
   color: var(--wt-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .wt-kv-rows strong {
   color: var(--wt-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  text-align: right;
 }
 
 .trd-defi-dummy-removed {
@@ -7114,6 +7123,34 @@ select.trd-tif-inline {
   color: var(--wt-text);
 }
 
+.trd-wl-mid-head {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+}
+
+.trd-wl-col-switch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--wt-muted);
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.trd-wl-col-switch:hover {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+}
+
 .trd-wl-row-tools {
   display: inline-flex;
   align-items: center;
@@ -9522,9 +9559,66 @@ select.trd-tif-inline {
 }
 
 .trd-layers-popover {
-  min-width: 236px;
+  min-width: 248px;
   max-height: 70dvh;
   overflow-y: auto;
+  left: 0;
+  right: auto;
+}
+
+.trd-layer-style-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 2px 4px 6px;
+  padding: 6px 8px;
+  background: var(--wt-surface);
+  border-radius: var(--radius-xs);
+}
+
+.trd-layer-style-swatches {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.trd-layer-swatch {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 1px solid var(--wt-border-strong);
+  border-radius: 999px;
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.trd-layer-swatch.is-selected {
+  outline: 2px solid var(--shell-accent);
+  outline-offset: 1px;
+}
+
+.trd-layer-style-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10.5px;
+}
+
+.trd-layer-style-row input[type="range"] {
+  flex: 1;
+  min-width: 72px;
+  accent-color: var(--shell-accent);
+}
+
+.trd-layers-compare-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
 }
 
 .trd-layers-inline-group {

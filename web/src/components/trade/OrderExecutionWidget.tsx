@@ -1100,7 +1100,11 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
       onSubmit={handleSubmit}
     >
       <div className="trd-ticket-head">
-        <div className="trd-ticket-head-left">
+        <div
+          className="trd-ticket-head-left"
+          data-testid="trade-market-kind-chip"
+          data-market-kind={marketKind}
+        >
           <div className="trade-tile-menu-anchor" ref={accountMenuRef}>
             <button
               type="button"
@@ -1112,31 +1116,18 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
               <span className="trd-acct-trigger-name">
                 {selectedAccount.id === "paper"
                   ? t("Paper")
-                  : selectedAccount.label}
+                  : selectedAccount.label
+                      .replace(
+                        /\s*[·(]\s*(testnet|mainnet|hyperliquid|lighter|perp|spot)\)?/gi,
+                        "",
+                      )
+                      .replace(/\s+(testnet|mainnet)$/i, "")
+                      .trim() || selectedAccount.label}
               </span>
-              {selectedVenueAccount?.network === "testnet" &&
-                !selectedAccount.label.toLowerCase().includes("testnet") && (
-                  <span className="wt-role-chip trd-acct-mini-tag">
-                    {t("Testnet")}
-                  </span>
-                )}
-              {selectedVaultAddress && (
-                <span
-                  className="wt-role-chip trd-acct-mini-tag"
-                  title={selectedVaultAddress}
-                >
-                  {subAccounts.find(
-                    (sa) => sa.subAccountUser === selectedVaultAddress,
-                  )?.name || t("Vault")}
-                </span>
-              )}
               {selectedVenueAccount?.policy.frozen && (
                 <span className="wt-role-chip is-danger trd-acct-mini-tag">
                   {t("Frozen")}
                 </span>
-              )}
-              {!selectedVenueAccount && selectedAccount.role && (
-                <span className="wt-role-chip">{selectedAccount.role}</span>
               )}
               <ChevronDown size={12} aria-hidden="true" />
             </button>
@@ -1266,13 +1257,6 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
               </div>
             )}
           </div>
-          <span
-            className="wt-role-chip trd-mkt-kind-chip"
-            data-testid="trade-market-kind-chip"
-            data-market-kind={marketKind}
-          >
-            {t(showPerpControls ? "Perp" : "Spot")}
-          </span>
         </div>
 
         <div className="trd-ticket-head-actions">

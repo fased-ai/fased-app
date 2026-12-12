@@ -22,6 +22,7 @@ import {
   type DrawingTimePoint,
 } from "./drawing-tools";
 import { getDrawingStyle, resolveDrawingSwatchColor } from "./drawing-styles";
+import { getLayerStyle } from "./layer-styles";
 import { computeRangeVolumeProfile } from "./volume-profile";
 
 export interface PlanGridLadderOverlay {
@@ -945,6 +946,7 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
             st.estimatedLiqMap.buckets.length > 0 &&
             st.estimatedLiqMap.maxBucketUsd > 0
           ) {
+            const liqMapStyle = getLayerStyle("estimatedLiqMap");
             const snap = st.estimatedLiqMap;
             const maxUsd = snap.maxBucketUsd;
             const stepPx = snap.bucketStep ?? snap.markPrice * 0.005;
@@ -1005,22 +1007,26 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
               const isLong = b.longLiqUsd >= b.shortLiqUsd;
               // Full-width horizontal magnet wash (hotter amber/gold for intense clusters, faint if already swept)
               const baseCol =
-                intensity >= 0.65 && !b.swept
+                liqMapStyle.color ||
+                (intensity >= 0.65 && !b.swept
                   ? colors.warn
                   : isLong
                     ? colors.ok
-                    : colors.danger;
-              const washAlpha = b.swept
-                ? 0.03 + intensity * 0.04
-                : 0.04 + intensity * 0.16;
+                    : colors.danger);
+              const washAlpha =
+                (b.swept ? 0.03 + intensity * 0.04 : 0.04 + intensity * 0.16) *
+                liqMapStyle.opacity;
               context.fillStyle = baseCol;
               context.globalAlpha = washAlpha;
               context.fillRect(0, Number(yCoord) - bandH * 0.5, w, bandH);
 
               // Left-edge intensity bar
               const barW = Math.max(4, intensity * leftBarMaxW);
-              context.fillStyle = isLong ? colors.ok : colors.danger;
-              context.globalAlpha = b.swept ? 0.18 : 0.25 + intensity * 0.45;
+              context.fillStyle =
+                liqMapStyle.color || (isLong ? colors.ok : colors.danger);
+              context.globalAlpha =
+                (b.swept ? 0.18 : 0.25 + intensity * 0.45) *
+                liqMapStyle.opacity;
               context.fillRect(
                 4,
                 Number(yCoord) - bandH * 0.4,
@@ -1033,12 +1039,13 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
                 (b.realizedLongLiqUsd ?? 0) + (b.realizedShortLiqUsd ?? 0);
               if (realUsd > 0) {
                 context.fillStyle = colors.warn;
-                context.globalAlpha = 0.92;
+                context.globalAlpha = 0.92 * liqMapStyle.opacity;
                 context.fillRect(2, Number(yCoord) - 2, 3, 4);
               }
 
               // Top-3 magnet callout badges
               if (
+                liqMapStyle.showLabels &&
                 topMagnetPrices.has(b.price) &&
                 Number(yCoord) > 16 &&
                 Number(yCoord) < h - 16
@@ -1047,10 +1054,10 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
                 const tw = context.measureText(tag).width;
                 const tx = 8 + barW;
                 context.fillStyle = colors.surface;
-                context.globalAlpha = 0.84;
+                context.globalAlpha = 0.84 * liqMapStyle.opacity;
                 context.fillRect(tx - 2, Number(yCoord) - 6, tw + 6, 12);
                 context.fillStyle = baseCol;
-                context.globalAlpha = 0.95;
+                context.globalAlpha = 0.95 * liqMapStyle.opacity;
                 context.fillText(tag, tx + 1, Number(yCoord) + 3);
               }
             }
@@ -1130,7 +1137,7 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
                 context.lineWidth = 1;
                 context.setLineDash([2, 3]);
                 context.beginPath();
-                context.moveTo(vx, 24);
+                context.moveTo(vx, 42);
                 context.lineTo(vx, h);
                 context.stroke();
                 context.setLineDash([]);
@@ -1138,7 +1145,7 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
               } else {
                 stackXOffset = Math.min(w * 0.55, stackXOffset + pillW + 6);
               }
-              const pillY = 24;
+              const pillY = 42;
               drawRoundedRect(context, pillX, pillY, pillW, pillH, 4);
               context.fillStyle = colors.surface;
               context.globalAlpha = 0.92;
@@ -1310,6 +1317,10 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
 
   setState(next: ChartDrawingsOverlayState) {
     this.state = next;
+    this._attached?.requestUpdate();
+  }
+
+  repaint() {
     this._attached?.requestUpdate();
   }
 

@@ -78,6 +78,7 @@ import {
   type PlanTwapOverlay,
 } from "./chart-drawings-primitive";
 import { getDrawingStyle, resolveDrawingSwatchColor } from "./drawing-styles";
+import { LAYER_STYLES_CHANGED_EVENT } from "./layer-styles";
 import { computeVolumeProfile, type VolumeProfileMode } from "./volume-profile";
 import {
   computeAnchoredVWAP,
@@ -4044,6 +4045,20 @@ export function FasedChartAdapter({
   }, [volumeProfileMode, candles]);
 
   useEffect(() => {
+    const onLayerStyles = () => {
+      liqPrimitiveRef.current?.repaint();
+      volumeProfilePrimitiveRef.current?.repaint();
+      smcPrimitiveRef.current?.repaint();
+      footprintPrimitiveRef.current?.repaint();
+      drawingsOverlayRef.current?.repaint();
+    };
+    window.addEventListener(LAYER_STYLES_CHANGED_EVENT, onLayerStyles);
+    return () => {
+      window.removeEventListener(LAYER_STYLES_CHANGED_EVENT, onLayerStyles);
+    };
+  }, []);
+
+  useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
     const p = paletteRef.current;
@@ -4096,7 +4111,7 @@ export function FasedChartAdapter({
           compositeSpotCvdSeriesRef,
         ]);
         const flowPane = chart.addPane();
-        flowPane.setStretchFactor(0.24);
+        flowPane.setStretchFactor(0.28);
         paneMapRef.current.set("sys:composite", flowPane);
         compositeDeltaSeriesRef.current = flowPane.addSeries(HistogramSeries, {
           priceFormat: { type: "volume" },
@@ -4145,7 +4160,7 @@ export function FasedChartAdapter({
           basisSeriesRef,
         ]);
         const oiPane = chart.addPane();
-        oiPane.setStretchFactor(0.24);
+        oiPane.setStretchFactor(0.28);
         paneMapRef.current.set("sys:oifunding", oiPane);
         oiSeriesRef.current = oiPane.addSeries(LineSeries, {
           color: p.cyan,
@@ -4159,7 +4174,7 @@ export function FasedChartAdapter({
           priceScaleId: "oi-delta",
           priceFormat: { type: "volume" },
           priceLineVisible: false,
-          lastValueVisible: true,
+          lastValueVisible: false,
           title: "ΔOI",
         });
         fundingSeriesRef.current = oiPane.addSeries(HistogramSeries, {
@@ -4176,18 +4191,18 @@ export function FasedChartAdapter({
           lineStyle: LineStyle.Dashed,
           priceFormat: { type: "price", precision: 1, minMove: 0.1 },
           priceLineVisible: false,
-          lastValueVisible: true,
+          lastValueVisible: false,
           title: "Basis bps",
         });
         try {
           oiPane.priceScale("oi-delta").applyOptions({
-            scaleMargins: { top: 0.45, bottom: 0 },
+            scaleMargins: { top: 0.52, bottom: 0.04 },
           });
           oiPane.priceScale("funding").applyOptions({
-            scaleMargins: { top: 0.15, bottom: 0.5 },
+            scaleMargins: { top: 0.16, bottom: 0.56 },
           });
           oiPane.priceScale("basis").applyOptions({
-            scaleMargins: { top: 0.1, bottom: 0.3 },
+            scaleMargins: { top: 0.12, bottom: 0.34 },
           });
         } catch {
           /* ignore */
@@ -4197,14 +4212,42 @@ export function FasedChartAdapter({
 
     if (!hasFlow && !hasOi) return;
 
+    // Snap & clamp compositeHistory timestamps onto visible candle bars so sub-panes
+    // align 1-to-1 with candles and never stretch the time axis past the latest bar.
     const sorted = [...compositeHistory].sort((a, b) => a.time - b.time);
+    const barTimes = candles.map((c) => c.time);
+    const firstBar = barTimes.length > 0 ? barTimes[0] : 0;
+    const lastBar = barTimes.length > 0 ? barTimes[barTimes.length - 1] : 0;
+    const snapToBar = (rawSec: number): number | null => {
+      if (barTimes.length === 0) return rawSec;
+      if (rawSec < firstBar) return null;
+      if (rawSec >= lastBar) return lastBar;
+      let lo = 0;
+      let hi = barTimes.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (barTimes[mid] <= rawSec) lo = mid;
+        else hi = mid - 1;
+      }
+      return barTimes[lo];
+    };
     const deduped: CompositePoint[] = [];
     for (const pt of sorted) {
-      if (deduped.length > 0 && deduped[deduped.length - 1].time === pt.time) {
-        deduped[deduped.length - 1] = pt;
+      const snappedTime = snapToBar(pt.time);
+      if (snappedTime === null) continue;
+      const aligned: CompositePoint =
+        snappedTime === pt.time ? pt : { ...pt, time: snappedTime };
+      if (
+        deduped.length > 0 &&
+        deduped[deduped.length - 1].time === aligned.time
+      ) {
+        deduped[deduped.length - 1] = aligned;
       } else {
-        deduped.push(pt);
+        deduped.push(aligned);
       }
+    }
+    if (deduped.length === 0 && sorted.length > 0 && lastBar > 0) {
+      deduped.push({ ...sorted[sorted.length - 1], time: lastBar });
     }
     if (hasFlow) {
       const hasDiv = deduped.some(
@@ -4268,8 +4311,14 @@ export function FasedChartAdapter({
       const basisPts = deduped.filter(
         (pt) => typeof pt.basisBps === "number" && Number.isFinite(pt.basisBps),
       );
+      const hasMeaningfulBasis =
+        basisPts.length >= 2 &&
+        basisPts.some((pt) => Math.abs(pt.basisBps ?? 0) > 0.05);
+      basisSeriesRef.current?.applyOptions({
+        lastValueVisible: hasMeaningfulBasis,
+      });
       basisSeriesRef.current?.setData(
-        basisPts.length > 0
+        hasMeaningfulBasis
           ? basisPts.map((pt) => ({
               time: pt.time as UTCTimestamp,
               value: pt.basisBps ?? 0,
@@ -4277,7 +4326,7 @@ export function FasedChartAdapter({
           : [],
       );
     }
-  }, [showCompositePane, showOiFundingPane, compositeHistory]);
+  }, [showCompositePane, showOiFundingPane, compositeHistory, candles]);
 
   return <div ref={hostRef} className="trade-chart-host" />;
 }

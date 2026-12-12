@@ -718,13 +718,92 @@ export function TradeFreeformDock({
   onSaveLayout: (layout: Record<string, unknown>) => void;
 }) {
   const apiRef = useRef<DockviewApi | null>(null);
+  const hostRef = useRef<HTMLDivElement | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const restoreTimerRef = useRef<number | null>(null);
+  const rebalanceRafRef = useRef<number | null>(null);
+  const resizeTimerRef = useRef<number | null>(null);
   const disposablesRef = useRef<Array<{ dispose: () => void }>>([]);
   const isRestoringRef = useRef(false);
   const isCompactRef = useRef(
     typeof window !== "undefined" && window.innerWidth <= 920,
   );
+
+  // Keep Chart expanded into freed horizontal space and prevent Order Ticket from
+  // blowing up to 50% width when middle panes close or clipping below 292px when
+  // utility panes are added / viewport resizes.
+  const rebalanceResponsiveColumns = (api: DockviewApi) => {
+    if (isCompactRef.current || api.hasMaximizedGroup()) return;
+    const totalW = api.width;
+    if (!Number.isFinite(totalW) || totalW < 920) return;
+
+    const ticketPanel = api.getPanel("ticket");
+    const chartPanel = api.getPanel("chart");
+    const ticketGroup = ticketPanel?.group;
+    const chartGroup = chartPanel?.group;
+    if (!ticketGroup || !chartGroup || ticketGroup.id === chartGroup.id) return;
+
+    const ticketW = ticketGroup.api.width;
+    const minTicketW = Math.min(296, Math.round(totalW * 0.28));
+    const maxTicketW = Math.min(
+      360,
+      Math.max(minTicketW, Math.round(totalW * 0.28)),
+    );
+    if (ticketW > maxTicketW + 6) {
+      const targetTicketW = Math.min(336, maxTicketW);
+      try {
+        ticketGroup.api.setSize({ width: targetTicketW });
+      } catch {
+        /* ignore transient dockview layout state */
+      }
+    } else if (ticketW > 0 && ticketW < minTicketW - 4) {
+      try {
+        ticketGroup.api.setSize({ width: minTicketW });
+      } catch {
+        /* ignore */
+      }
+    }
+
+    // Ensure Chart fills remaining width if another non-ticket middle column was removed
+    // and Dockview split freed pixels unevenly.
+    const distinctColGroups = new Map<string, typeof ticketGroup>();
+    for (const grp of api.groups) {
+      const hasReal = grp.panels.some((p) => p.api.component !== "__swap_pin");
+      if (!hasReal) continue;
+      // Group columns by approximate left coordinate so stacked vertical panes share one column.
+      const leftKey = String(
+        Math.round((grp.element?.getBoundingClientRect().left ?? 0) / 16),
+      );
+      if (!distinctColGroups.has(leftKey)) {
+        distinctColGroups.set(leftKey, grp);
+      }
+    }
+    if (distinctColGroups.size === 2) {
+      const targetTicketW = Math.min(
+        340,
+        Math.max(296, Math.round(totalW * 0.25)),
+      );
+      if (Math.abs(ticketGroup.api.width - targetTicketW) > 18) {
+        try {
+          ticketGroup.api.setSize({ width: targetTicketW });
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  };
+
+  const scheduleRebalance = (api: DockviewApi) => {
+    if (typeof window === "undefined") return;
+    if (rebalanceRafRef.current !== null) {
+      window.cancelAnimationFrame(rebalanceRafRef.current);
+    }
+    rebalanceRafRef.current = window.requestAnimationFrame(() => {
+      rebalanceRafRef.current = null;
+      if (apiRef.current !== api) return;
+      rebalanceResponsiveColumns(api);
+    });
+  };
   const onSaveRef = useRef(onSaveLayout);
   onSaveRef.current = onSaveLayout;
   const onRemoveChartTileRef = useRef(onRemoveChartTile);
@@ -779,12 +858,47 @@ export function TradeFreeformDock({
   }, []);
 
   useEffect(() => {
+    const el = hostRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      if (resizeTimerRef.current !== null) {
+        window.clearTimeout(resizeTimerRef.current);
+      }
+      resizeTimerRef.current = window.setTimeout(() => {
+        resizeTimerRef.current = null;
+        const api = apiRef.current;
+        if (!api) return;
+        const compactNow =
+          typeof window !== "undefined" && window.innerWidth <= 920;
+        isCompactRef.current = compactNow;
+        if (!compactNow) {
+          rebalanceResponsiveColumns(api);
+        }
+      }, 90);
+    });
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      if (resizeTimerRef.current !== null) {
+        window.clearTimeout(resizeTimerRef.current);
+        resizeTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     return () => {
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
       }
       if (restoreTimerRef.current !== null) {
         window.clearTimeout(restoreTimerRef.current);
+      }
+      if (rebalanceRafRef.current !== null) {
+        window.cancelAnimationFrame(rebalanceRafRef.current);
+      }
+      if (resizeTimerRef.current !== null) {
+        window.clearTimeout(resizeTimerRef.current);
       }
       for (const d of disposablesRef.current) {
         try {
@@ -839,6 +953,7 @@ export function TradeFreeformDock({
     window.setTimeout(() => {
       if (apiRef.current === api) {
         isRestoringRef.current = false;
+        scheduleRebalance(api);
       }
     }, 0);
     if (!isCompact && !restoredCustom) {
@@ -871,11 +986,21 @@ export function TradeFreeformDock({
           (p) =>
             p.api.component !== "chart" &&
             p.api.component !== "chart_tile" &&
-            p.id !== "positions",
+            p.id !== "positions" &&
+            p.id !== "ticket",
         );
-        if (api.groups.length >= 3 && nonChartPanels.length > 0) {
+        const ticketPanel = api.getPanel("ticket");
+        if (
+          nonChartPanels.length > 0 &&
+          (api.groups.length >= 3 || api.width < 1200)
+        ) {
           position = {
             referencePanel: nonChartPanels[nonChartPanels.length - 1].id,
+            direction: "within",
+          };
+        } else if (ticketPanel && api.width < 1080) {
+          position = {
+            referencePanel: ticketPanel.id,
             direction: "within",
           };
         } else {
@@ -950,6 +1075,7 @@ export function TradeFreeformDock({
       restoreTimerRef.current = null;
       if (apiRef.current === api) {
         isRestoringRef.current = false;
+        scheduleRebalance(api);
       }
     }, 0);
 
@@ -1081,7 +1207,12 @@ export function TradeFreeformDock({
         syncSingleTabClasses();
         scheduleSave();
       }),
-      api.onDidAddPanel(syncSingleTabClasses),
+      api.onDidAddPanel(() => {
+        syncSingleTabClasses();
+        if (!isRestoringRef.current) {
+          scheduleRebalance(api);
+        }
+      }),
       api.onDidActivePanelChange(syncSingleTabClasses),
       api.onWillShowOverlay((overlayEvent) => {
         const res = evaluateDragEvent(overlayEvent);
@@ -1121,6 +1252,7 @@ export function TradeFreeformDock({
       api.onDidRemovePanel((panel) => {
         syncSingleTabClasses();
         if (isRestoringRef.current) return;
+        scheduleRebalance(api);
         if (panel.api.component === "chart_tile") {
           const tid = String(
             (panel.params as { tileId?: string } | undefined)?.tileId ?? "",
@@ -1136,6 +1268,7 @@ export function TradeFreeformDock({
   return (
     <FreeformPaneContext.Provider value={ctxValue}>
       <div
+        ref={hostRef}
         className="trd-freeform-host"
         data-testid="trade-freeform-dock"
         data-workspace-id={workspaceId}

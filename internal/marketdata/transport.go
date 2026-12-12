@@ -65,6 +65,7 @@ var allowedUpstreamHosts = map[string]bool{
 	"farside.co.uk":               true,
 	"mempool.space":               true,
 	"api.blockchain.info":         true,
+	"api.gateio.ws":               true,
 }
 
 var allowedUpstreamWSHosts = map[string]bool{

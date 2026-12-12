@@ -21,6 +21,7 @@ import type {
 import { enrichBarLevels } from "./footprint-analytics";
 import type { MarketStructureSnapshot } from "./market-structure";
 import type { VolumeProfileResult } from "./volume-profile";
+import { getLayerStyle } from "./layer-styles";
 
 type ThemeColors = {
   ok: string;
@@ -405,6 +406,7 @@ export class LiquidationOverlayPrimitive implements ISeriesPrimitive<Time> {
         if (!param || self.events.length === 0) return;
 
         const colors = readPrimitiveTheme();
+        const liqStyle = getLayerStyle("liquidations");
         const ts = param.chart.timeScale();
         const series = param.series;
         const barTimes = self.barTimes;
@@ -444,21 +446,22 @@ export class LiquidationOverlayPrimitive implements ISeriesPrimitive<Time> {
               ),
             );
             const isShort = ev.side === "short";
-            const col = isShort ? colors.ok : colors.danger;
+            const col = liqStyle.color || (isShort ? colors.ok : colors.danger);
             context.fillStyle = col;
-            context.globalAlpha = ev.notionalUsd >= 100_000 ? 0.36 : 0.24;
+            context.globalAlpha =
+              (ev.notionalUsd >= 100_000 ? 0.36 : 0.24) * liqStyle.opacity;
             context.beginPath();
             context.arc(x, y, radius, 0, Math.PI * 2);
             context.fill();
 
             context.strokeStyle = col;
-            context.globalAlpha = 0.92;
+            context.globalAlpha = 0.92 * liqStyle.opacity;
             context.lineWidth = ev.notionalUsd >= 250_000 ? 1.6 : 1.2;
             context.beginPath();
             context.arc(x, y, radius, 0, Math.PI * 2);
             context.stroke();
 
-            if (ev.notionalUsd >= 100_000) {
+            if (liqStyle.showLabels && ev.notionalUsd >= 100_000) {
               const overlaps = placedLabels.some(
                 (p) => Math.abs(p.x - x) < 42 && Math.abs(p.y - y) < 13,
               );
@@ -469,10 +472,10 @@ export class LiquidationOverlayPrimitive implements ISeriesPrimitive<Time> {
                 const lx = Math.min(w - tw - 6, x + radius + 3);
                 const ly = Math.max(12, Math.min(h - 6, y + 3));
                 context.fillStyle = colors.surface;
-                context.globalAlpha = 0.82;
+                context.globalAlpha = 0.82 * liqStyle.opacity;
                 context.fillRect(lx - 2, ly - 9, tw + 4, 11);
                 context.fillStyle = col;
-                context.globalAlpha = 0.96;
+                context.globalAlpha = 0.96 * liqStyle.opacity;
                 context.fillText(lbl, lx, ly);
               }
             }
@@ -505,6 +508,10 @@ export class LiquidationOverlayPrimitive implements ISeriesPrimitive<Time> {
     if (candles) {
       this.barTimes = candles.map((c) => c.time);
     }
+    this._attached?.requestUpdate();
+  }
+
+  repaint() {
     this._attached?.requestUpdate();
   }
 
@@ -687,6 +694,9 @@ export class VolumeProfilePrimitive implements ISeriesPrimitive<Time> {
         if (!param || !prof || prof.rows.length === 0 || prof.poc <= 0) return;
 
         const colors = readPrimitiveTheme();
+        const vpStyle = getLayerStyle("volumeProfile");
+        const vpAccent = vpStyle.color || colors.accent;
+        const vpPocColor = vpStyle.color || colors.warn;
         const series = param.series;
 
         target.useMediaCoordinateSpace(({ context, mediaSize }) => {
@@ -706,8 +716,8 @@ export class VolumeProfilePrimitive implements ISeriesPrimitive<Time> {
           if (yVah !== null && yVal !== null) {
             const top = Math.min(yVah, yVal);
             const bandH = Math.max(2, Math.abs(yVal - yVah));
-            context.fillStyle = colors.accent;
-            context.globalAlpha = 0.045;
+            context.fillStyle = vpAccent;
+            context.globalAlpha = 0.045 * vpStyle.opacity;
             context.fillRect(0, top, w, bandH);
 
             context.font = "600 9.5px ui-monospace, SFMono-Regular, monospace";
@@ -716,8 +726,8 @@ export class VolumeProfilePrimitive implements ISeriesPrimitive<Time> {
               [prof.mode === "session" ? "SES VAL" : "VAL", yVal],
             ] as const) {
               if (yLine < 8 || yLine > h - 8) continue;
-              context.strokeStyle = colors.accent;
-              context.globalAlpha = 0.48;
+              context.strokeStyle = vpAccent;
+              context.globalAlpha = 0.48 * vpStyle.opacity;
               context.lineWidth = 1;
               context.setLineDash([3, 4]);
               context.beginPath();
@@ -725,9 +735,11 @@ export class VolumeProfilePrimitive implements ISeriesPrimitive<Time> {
               context.lineTo(w - rightPad, yLine);
               context.stroke();
               context.setLineDash([]);
-              context.fillStyle = colors.muted;
-              context.globalAlpha = 0.85;
-              context.fillText(label, 8, Math.max(11, yLine - 3));
+              if (vpStyle.showLabels) {
+                context.fillStyle = colors.muted;
+                context.globalAlpha = 0.85 * vpStyle.opacity;
+                context.fillText(label, 8, Math.max(11, yLine - 3));
+              }
             }
           }
 
@@ -749,10 +761,12 @@ export class VolumeProfilePrimitive implements ISeriesPrimitive<Time> {
             const buyW =
               row.totalVol > 0 ? totalW * (row.buyVol / row.totalVol) : 0;
             const sellW = Math.max(0, totalW - buyW);
-            const alpha = row.isPoc ? 0.85 : row.inValueArea ? 0.52 : 0.24;
+            const alpha =
+              (row.isPoc ? 0.85 : row.inValueArea ? 0.52 : 0.24) *
+              vpStyle.opacity;
 
             if (sellW > 0) {
-              context.fillStyle = colors.danger;
+              context.fillStyle = vpStyle.color || colors.danger;
               context.globalAlpha = alpha;
               context.fillRect(
                 w - rightPad - sellW,
@@ -762,8 +776,8 @@ export class VolumeProfilePrimitive implements ISeriesPrimitive<Time> {
               );
             }
             if (buyW > 0) {
-              context.fillStyle = colors.ok;
-              context.globalAlpha = alpha;
+              context.fillStyle = vpStyle.color || colors.ok;
+              context.globalAlpha = vpStyle.color ? alpha * 0.65 : alpha;
               context.fillRect(
                 w - rightPad - sellW - buyW,
                 y - rowH * 0.5,
@@ -773,7 +787,7 @@ export class VolumeProfilePrimitive implements ISeriesPrimitive<Time> {
             }
             if (row.isHvn || row.isLvn) {
               context.fillStyle = row.isHvn ? colors.text : colors.muted;
-              context.globalAlpha = 0.9;
+              context.globalAlpha = 0.9 * vpStyle.opacity;
               context.fillRect(
                 w - rightPad + 1,
                 y - Math.max(1, rowH * 0.3),
@@ -789,8 +803,8 @@ export class VolumeProfilePrimitive implements ISeriesPrimitive<Time> {
             for (const np of prof.nakedPocs) {
               const yNp = series.priceToCoordinate(np.price);
               if (yNp === null || yNp < 8 || yNp > h - 8) continue;
-              context.strokeStyle = colors.warn;
-              context.globalAlpha = 0.62;
+              context.strokeStyle = vpPocColor;
+              context.globalAlpha = 0.62 * vpStyle.opacity;
               context.lineWidth = 1;
               context.setLineDash([2, 3]);
               context.beginPath();
@@ -798,17 +812,19 @@ export class VolumeProfilePrimitive implements ISeriesPrimitive<Time> {
               context.lineTo(w - rightPad, yNp);
               context.stroke();
               context.setLineDash([]);
-              context.fillStyle = colors.warn;
-              context.globalAlpha = 0.9;
-              context.fillText("nPOC", 8, Math.max(11, yNp - 3));
+              if (vpStyle.showLabels) {
+                context.fillStyle = vpPocColor;
+                context.globalAlpha = 0.9 * vpStyle.opacity;
+                context.fillText("nPOC", 8, Math.max(11, yNp - 3));
+              }
             }
           }
 
           // POC dashed reference line + tag
           const yPoc = series.priceToCoordinate(prof.poc);
           if (yPoc !== null && yPoc >= 0 && yPoc <= h) {
-            context.strokeStyle = colors.warn;
-            context.globalAlpha = 0.88;
+            context.strokeStyle = vpPocColor;
+            context.globalAlpha = 0.88 * vpStyle.opacity;
             context.lineWidth = 1.2;
             context.setLineDash([4, 3]);
             context.beginPath();
@@ -817,11 +833,13 @@ export class VolumeProfilePrimitive implements ISeriesPrimitive<Time> {
             context.stroke();
             context.setLineDash([]);
 
-            const lbl = prof.mode === "session" ? "SES POC" : "VP POC";
-            context.fillStyle = colors.warn;
-            context.globalAlpha = 0.94;
-            context.font = "600 10px ui-monospace, SFMono-Regular, monospace";
-            context.fillText(lbl, 8, Math.max(12, yPoc - 4));
+            if (vpStyle.showLabels) {
+              const lbl = prof.mode === "session" ? "SES POC" : "VP POC";
+              context.fillStyle = vpPocColor;
+              context.globalAlpha = 0.94 * vpStyle.opacity;
+              context.font = "600 10px ui-monospace, SFMono-Regular, monospace";
+              context.fillText(lbl, 8, Math.max(12, yPoc - 4));
+            }
           }
 
           context.restore();
@@ -849,6 +867,10 @@ export class VolumeProfilePrimitive implements ISeriesPrimitive<Time> {
 
   setProfile(profile: VolumeProfileResult | null) {
     this.profile = profile;
+    this._attached?.requestUpdate();
+  }
+
+  repaint() {
     this._attached?.requestUpdate();
   }
 
@@ -918,6 +940,7 @@ export class MarketStructurePrimitive implements ISeriesPrimitive<Time> {
 
           // 1. Fair Value Gaps (FVG) — shaded imbalance rectangles + 50% CE equilibrium midline
           if (self.cfg.showFvgs && snap.fvgs.length > 0) {
+            const fvgStyle = getLayerStyle("fvgZones");
             context.font = "600 9px ui-monospace, SFMono-Regular, monospace";
             for (const g of snap.fvgs) {
               const x1 = timeToX(g.startTime);
@@ -936,9 +959,11 @@ export class MarketStructurePrimitive implements ISeriesPrimitive<Time> {
               const boxH = Math.max(3, Math.abs(Number(yBot) - Number(yTop)));
               if (top > h + 10 || top + boxH < -10) continue;
 
-              const col = g.direction === "bull" ? colors.ok : colors.danger;
-              const fillAlpha = g.mitigated ? 0.05 : 0.14;
-              const borderAlpha = g.mitigated ? 0.2 : 0.52;
+              const col =
+                fvgStyle.color ||
+                (g.direction === "bull" ? colors.ok : colors.danger);
+              const fillAlpha = (g.mitigated ? 0.05 : 0.14) * fvgStyle.opacity;
+              const borderAlpha = (g.mitigated ? 0.2 : 0.52) * fvgStyle.opacity;
 
               context.fillStyle = col;
               context.globalAlpha = fillAlpha;
@@ -954,7 +979,7 @@ export class MarketStructurePrimitive implements ISeriesPrimitive<Time> {
                 const yMid = series.priceToCoordinate(g.mid);
                 if (yMid !== null) {
                   context.setLineDash([2, 3]);
-                  context.globalAlpha = 0.45;
+                  context.globalAlpha = 0.45 * fvgStyle.opacity;
                   context.beginPath();
                   context.moveTo(left, Number(yMid));
                   context.lineTo(right, Number(yMid));
@@ -962,9 +987,14 @@ export class MarketStructurePrimitive implements ISeriesPrimitive<Time> {
                   context.setLineDash([]);
                 }
               }
-              if (!g.mitigated && right - left >= 36 && boxH >= 11) {
+              if (
+                fvgStyle.showLabels &&
+                !g.mitigated &&
+                right - left >= 36 &&
+                boxH >= 11
+              ) {
                 context.fillStyle = col;
-                context.globalAlpha = 0.85;
+                context.globalAlpha = 0.85 * fvgStyle.opacity;
                 context.fillText("FVG", left + 4, top + 9);
               }
             }
@@ -972,6 +1002,8 @@ export class MarketStructurePrimitive implements ISeriesPrimitive<Time> {
 
           // 2. Session High / Low ranges & Liquidity Sweeps (Asia / London / NY)
           if (self.cfg.showSessions && snap.sessionLevels.length > 0) {
+            const sesStyle = getLayerStyle("sessionSweeps");
+            const usedRightLabelYs: number[] = [];
             context.font = "600 9.5px ui-monospace, SFMono-Regular, monospace";
             for (const lvl of snap.sessionLevels) {
               const xEndHi = lvl.sweptHighTime
@@ -998,7 +1030,7 @@ export class MarketStructurePrimitive implements ISeriesPrimitive<Time> {
                 const ex = xEnd !== null ? Math.min(w - 6, xEnd) : w - 6;
                 if (ex <= sx + 4 || sx > w || ex < 0) return;
                 context.strokeStyle = col;
-                context.globalAlpha = swept ? 0.35 : 0.68;
+                context.globalAlpha = (swept ? 0.35 : 0.68) * sesStyle.opacity;
                 context.lineWidth = 1;
                 context.setLineDash(swept ? [2, 3] : [5, 3]);
                 context.beginPath();
@@ -1006,10 +1038,25 @@ export class MarketStructurePrimitive implements ISeriesPrimitive<Time> {
                 context.lineTo(ex, y);
                 context.stroke();
                 context.setLineDash([]);
-                if (!swept && ex - sx > 44) {
+                if (sesStyle.showLabels && !swept && ex - sx > 44) {
+                  let ly = Math.max(12, Math.min(h - 6, y - 3));
+                  let guard = 0;
+                  while (
+                    usedRightLabelYs.some((uy) => Math.abs(uy - ly) < 12) &&
+                    guard < 6
+                  ) {
+                    ly = ly + 12 <= h - 6 ? ly + 12 : Math.max(12, ly - 12);
+                    guard += 1;
+                  }
+                  usedRightLabelYs.push(ly);
+                  const tw = context.measureText(tag).width;
+                  const lx = Math.max(6, ex - tw - 4);
+                  context.fillStyle = colors.surface;
+                  context.globalAlpha = 0.72 * sesStyle.opacity;
+                  context.fillRect(lx - 2, ly - 9, tw + 4, 11);
                   context.fillStyle = col;
-                  context.globalAlpha = 0.86;
-                  context.fillText(tag, Math.max(6, ex - 38), y - 3);
+                  context.globalAlpha = 0.9 * sesStyle.opacity;
+                  context.fillText(tag, lx, ly);
                 }
               };
 
@@ -1019,7 +1066,7 @@ export class MarketStructurePrimitive implements ISeriesPrimitive<Time> {
                 yHi !== null ? Number(yHi) : null,
                 `${lvl.label} H`,
                 Boolean(lvl.sweptHighTime),
-                colors.warn,
+                sesStyle.color || colors.warn,
               );
               drawSessionRay(
                 xLoOrigin,
@@ -1027,7 +1074,7 @@ export class MarketStructurePrimitive implements ISeriesPrimitive<Time> {
                 yLo !== null ? Number(yLo) : null,
                 `${lvl.label} L`,
                 Boolean(lvl.sweptLowTime),
-                colors.accent,
+                sesStyle.color || colors.accent,
               );
             }
 
@@ -1037,35 +1084,43 @@ export class MarketStructurePrimitive implements ISeriesPrimitive<Time> {
               const yLv = series.priceToCoordinate(sw.levelPrice);
               if (xSw === null || yLv === null) continue;
               if (xSw < -20 || xSw > w + 20 || yLv < 8 || yLv > h - 8) continue;
-              const col = sw.side === "low" ? colors.ok : colors.danger;
+              const col =
+                sesStyle.color ||
+                (sw.side === "low" ? colors.ok : colors.danger);
               context.fillStyle = col;
-              context.globalAlpha = 0.92;
+              context.globalAlpha = 0.92 * sesStyle.opacity;
               context.beginPath();
               context.arc(xSw, Number(yLv), 3.5, 0, Math.PI * 2);
               context.fill();
 
-              const lbl = `⚡ ${sw.label}`;
-              const tw = context.measureText(lbl).width;
-              const bx = Math.max(4, Math.min(w - tw - 10, xSw - tw * 0.5 - 3));
-              const by =
-                sw.side === "high"
-                  ? Math.max(12, Number(yLv) - 16)
-                  : Math.min(h - 14, Number(yLv) + 6);
-              context.fillStyle = colors.surface;
-              context.globalAlpha = 0.88;
-              context.fillRect(bx, by, tw + 6, 13);
-              context.strokeStyle = col;
-              context.globalAlpha = 0.72;
-              context.lineWidth = 1;
-              context.strokeRect(bx, by, tw + 6, 13);
-              context.fillStyle = col;
-              context.globalAlpha = 0.96;
-              context.fillText(lbl, bx + 3, by + 10);
+              if (sesStyle.showLabels) {
+                const lbl = `⚡ ${sw.label}`;
+                const tw = context.measureText(lbl).width;
+                const bx = Math.max(
+                  4,
+                  Math.min(w - tw - 10, xSw - tw * 0.5 - 3),
+                );
+                const by =
+                  sw.side === "high"
+                    ? Math.max(12, Number(yLv) - 16)
+                    : Math.min(h - 14, Number(yLv) + 6);
+                context.fillStyle = colors.surface;
+                context.globalAlpha = 0.88 * sesStyle.opacity;
+                context.fillRect(bx, by, tw + 6, 13);
+                context.strokeStyle = col;
+                context.globalAlpha = 0.72 * sesStyle.opacity;
+                context.lineWidth = 1;
+                context.strokeRect(bx, by, tw + 6, 13);
+                context.fillStyle = col;
+                context.globalAlpha = 0.96 * sesStyle.opacity;
+                context.fillText(lbl, bx + 3, by + 10);
+              }
             }
           }
 
           // 3. BOS / CHoCH structural breaks — pivot-to-break rays + inline labels
           if (self.cfg.showBreaks && snap.breaks.length > 0) {
+            const smcStyle = getLayerStyle("smcStructure");
             context.font = "600 9.5px ui-monospace, SFMono-Regular, monospace";
             for (const br of snap.breaks) {
               const x1 = timeToX(br.pivotTime);
@@ -1076,10 +1131,12 @@ export class MarketStructurePrimitive implements ISeriesPrimitive<Time> {
               const ex = Math.min(w - 4, x2);
               if (ex < 0 || sx > w || y < 8 || y > h - 8) continue;
 
-              const col = br.direction === "bull" ? colors.ok : colors.danger;
+              const col =
+                smcStyle.color ||
+                (br.direction === "bull" ? colors.ok : colors.danger);
               const isChoch = br.kind === "CHoCH";
               context.strokeStyle = col;
-              context.globalAlpha = isChoch ? 0.92 : 0.72;
+              context.globalAlpha = (isChoch ? 0.92 : 0.72) * smcStyle.opacity;
               context.lineWidth = isChoch ? 1.5 : 1;
               context.setLineDash(isChoch ? [] : [4, 3]);
               context.beginPath();
@@ -1088,22 +1145,24 @@ export class MarketStructurePrimitive implements ISeriesPrimitive<Time> {
               context.stroke();
               context.setLineDash([]);
 
-              const text = `${br.kind} · ${br.swingTag}`;
-              const tw = context.measureText(text).width;
-              const midX = Math.max(
-                4,
-                Math.min(w - tw - 6, (sx + ex) * 0.5 - tw * 0.5),
-              );
-              const ty =
-                br.direction === "bull"
-                  ? Math.max(11, Number(y) - 4)
-                  : Math.min(h - 4, Number(y) + 11);
-              context.fillStyle = colors.surface;
-              context.globalAlpha = 0.78;
-              context.fillRect(midX - 2, ty - 9, tw + 4, 11);
-              context.fillStyle = col;
-              context.globalAlpha = 0.96;
-              context.fillText(text, midX, ty);
+              if (smcStyle.showLabels) {
+                const text = `${br.kind} · ${br.swingTag}`;
+                const tw = context.measureText(text).width;
+                const midX = Math.max(
+                  4,
+                  Math.min(w - tw - 6, (sx + ex) * 0.5 - tw * 0.5),
+                );
+                const ty =
+                  br.direction === "bull"
+                    ? Math.max(11, Number(y) - 4)
+                    : Math.min(h - 4, Number(y) + 11);
+                context.fillStyle = colors.surface;
+                context.globalAlpha = 0.78 * smcStyle.opacity;
+                context.fillRect(midX - 2, ty - 9, tw + 4, 11);
+                context.fillStyle = col;
+                context.globalAlpha = 0.96 * smcStyle.opacity;
+                context.fillText(text, midX, ty);
+              }
             }
           }
 
@@ -1141,6 +1200,10 @@ export class MarketStructurePrimitive implements ISeriesPrimitive<Time> {
     this._attached?.requestUpdate();
   }
 
+  repaint() {
+    this._attached?.requestUpdate();
+  }
+
   updateAllViews() {}
 
   paneViews(): readonly IPrimitivePaneView[] {
@@ -1166,6 +1229,8 @@ export class FootprintOverlayPrimitive implements ISeriesPrimitive<Time> {
         if (!param || self.bars.length === 0) return;
 
         const colors = readPrimitiveTheme();
+        const fpStyle = getLayerStyle("onCandleFootprint");
+        const fpVpocColor = fpStyle.color || colors.warn;
         const ts = param.chart.timeScale();
         const series = param.series;
 
@@ -1212,9 +1277,11 @@ export class FootprintOverlayPrimitive implements ISeriesPrimitive<Time> {
                 if (y1 === null || y2 === null) continue;
                 const zTop = Math.min(Number(y1), Number(y2));
                 const zH = Math.max(3, Math.abs(Number(y2) - Number(y1)));
-                const zCol = zone.side === "buy" ? colors.ok : colors.danger;
+                const zCol =
+                  fpStyle.color ||
+                  (zone.side === "buy" ? colors.ok : colors.danger);
                 context.fillStyle = zCol;
-                context.globalAlpha = 0.12;
+                context.globalAlpha = 0.12 * fpStyle.opacity;
                 context.fillRect(
                   x,
                   zTop,
@@ -1222,7 +1289,7 @@ export class FootprintOverlayPrimitive implements ISeriesPrimitive<Time> {
                   zH,
                 );
                 context.strokeStyle = zCol;
-                context.globalAlpha = 0.55;
+                context.globalAlpha = 0.55 * fpStyle.opacity;
                 context.lineWidth = 1;
                 context.beginPath();
                 context.moveTo(x, zTop + zH * 0.5);
@@ -1239,18 +1306,21 @@ export class FootprintOverlayPrimitive implements ISeriesPrimitive<Time> {
               bar.vpoc > 0 ? series.priceToCoordinate(bar.vpoc) : null;
             if (yPoc !== null && yPoc >= 4 && yPoc <= h - 4) {
               const halfW = Math.max(4, Math.min(26, pxPerBar * 0.42));
-              context.strokeStyle = colors.warn;
-              context.globalAlpha = 0.9;
+              context.strokeStyle = fpVpocColor;
+              context.globalAlpha = 0.9 * fpStyle.opacity;
               context.lineWidth = 1.4;
               context.strokeRect(x - halfW, Number(yPoc) - 4, halfW * 2, 8);
             }
 
             // Unfinished Auction (UA) high/low tags
-            if (bar.unfinishedHigh || bar.unfinishedLow) {
+            if (
+              fpStyle.showLabels &&
+              (bar.unfinishedHigh || bar.unfinishedLow)
+            ) {
               context.font =
                 "700 8.5px ui-monospace, SFMono-Regular, monospace";
-              context.fillStyle = colors.warn;
-              context.globalAlpha = 0.92;
+              context.fillStyle = fpVpocColor;
+              context.globalAlpha = 0.92 * fpStyle.opacity;
               if (bar.unfinishedHigh && Number(yHigh) > 12) {
                 context.fillText("UA", x - 6, Number(yHigh) - 4);
               }
@@ -1289,42 +1359,48 @@ export class FootprintOverlayPrimitive implements ISeriesPrimitive<Time> {
                       : colors.muted;
                 context.fillStyle = cellCol;
                 context.globalAlpha =
-                  lv.buyImbalance || lv.sellImbalance
+                  (lv.buyImbalance || lv.sellImbalance
                     ? 0.38
-                    : 0.12 + frac * 0.16;
+                    : 0.12 + frac * 0.16) * fpStyle.opacity;
                 context.fillRect(x - halfCellW, yNum - 4.5, cellW, 9);
 
                 if (lv.price === bar.vpoc) {
-                  context.strokeStyle = colors.warn;
-                  context.globalAlpha = 0.9;
+                  context.strokeStyle = fpVpocColor;
+                  context.globalAlpha = 0.9 * fpStyle.opacity;
                   context.lineWidth = 1;
                   context.strokeRect(x - halfCellW, yNum - 4.5, cellW, 9);
                 }
 
-                const txt = `${formatCompactNotional(lv.bidVol)}×${formatCompactNotional(lv.askVol)}`;
-                context.fillStyle =
-                  lv.buyImbalance || lv.sellImbalance
-                    ? colors.text
-                    : colors.muted;
-                context.globalAlpha = 0.95;
-                context.fillText(txt, x, yNum, cellW - 2);
+                if (fpStyle.showLabels) {
+                  const txt = `${formatCompactNotional(lv.bidVol)}×${formatCompactNotional(lv.askVol)}`;
+                  context.fillStyle =
+                    lv.buyImbalance || lv.sellImbalance
+                      ? colors.text
+                      : colors.muted;
+                  context.globalAlpha = 0.95 * fpStyle.opacity;
+                  context.fillText(txt, x, yNum, cellW - 2);
+                }
               }
               context.textAlign = "left";
               context.textBaseline = "alphabetic";
             }
 
             // Per-bar Delta pill below candle low (when spacing permits)
-            if (pxPerBar >= 22 && Number.isFinite(bar.delta)) {
+            if (
+              fpStyle.showLabels &&
+              pxPerBar >= 22 &&
+              Number.isFinite(bar.delta)
+            ) {
               const deltaSign = bar.delta >= 0 ? "+" : "-";
               const deltaTxt = `${deltaSign}${formatCompactNotional(Math.abs(bar.delta))}`;
               context.font = "600 9px ui-monospace, SFMono-Regular, monospace";
               const tw = context.measureText(deltaTxt).width;
               const pillY = Math.min(h - 14, Math.max(12, Number(yLow) + 6));
               context.fillStyle = colors.surface;
-              context.globalAlpha = 0.82;
+              context.globalAlpha = 0.82 * fpStyle.opacity;
               context.fillRect(x - tw * 0.5 - 2, pillY, tw + 4, 11);
               context.fillStyle = bar.delta >= 0 ? colors.ok : colors.danger;
-              context.globalAlpha = 0.94;
+              context.globalAlpha = 0.94 * fpStyle.opacity;
               context.fillText(deltaTxt, x - tw * 0.5, pillY + 9);
             }
           }
@@ -1354,6 +1430,10 @@ export class FootprintOverlayPrimitive implements ISeriesPrimitive<Time> {
 
   setBars(bars: FootprintBar[]) {
     this.bars = bars;
+    this._attached?.requestUpdate();
+  }
+
+  repaint() {
     this._attached?.requestUpdate();
   }
 

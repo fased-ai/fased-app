@@ -13091,4 +13091,8 @@ export const pageCopy = {
     "时段流动性扫单",
     "세션 유동성 스윕",
   ],
+  Layers: ["Слои", "Capas", "图层", "레이어"],
+  Opacity: ["Прозрачность", "Opacidad", "不透明度", "불투명도"],
+  Labels: ["Метки", "Etiquetas", "标签", "라벨"],
+  On: ["Вкл", "Sí", "开", "켜짐"],
 } satisfies Record<string, [string, string, string, string]>;

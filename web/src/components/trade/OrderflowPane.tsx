@@ -49,6 +49,7 @@ function formatAgeSec(unixSec: number, nowSec: number): string {
 function shortVenueTag(venue?: string): string {
   const v = (venue ?? "").trim().toLowerCase();
   if (v === "okx") return "OKX";
+  if (v === "gate") return "GATE";
   if (v === "lighter" || v === "lighter_testnet") return "LTR";
   if (v === "binance") return "BIN";
   if (v === "bybit") return "BYB";
