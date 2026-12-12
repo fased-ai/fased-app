@@ -303,6 +303,30 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
     .click();
   await expect(lessonsList).not.toContainText("Stay flat during FOMC window");
 
+  // Verify PR 6E: All | Live | Paper scope filter, Open Positions section, Ideas & Playbook + Send to Trade Ticket.
+  await expect(page.getByTestId("journal-open-positions")).toBeVisible();
+  await page.getByTestId("journal-scope-paper").click();
+  await page.getByTestId("journal-scope-live").click();
+  await page.getByTestId("journal-scope-all").click();
+  await page.getByTestId("journal-tab-ideas").click();
+  await expect(page.getByTestId("journal-ideas-section")).toBeVisible();
+  await page.getByTestId("journal-new-idea-btn").click();
+  const ideaModal = page.getByTestId("journal-idea-modal");
+  await expect(ideaModal).toBeVisible();
+  await ideaModal.getByLabel("Symbol", { exact: true }).fill("ETH");
+  await ideaModal
+    .getByLabel("Idea title", { exact: true })
+    .fill("ETH VWAP reclaim");
+  await ideaModal.getByLabel("Entry price", { exact: true }).fill("3000");
+  await ideaModal.getByLabel("Target", { exact: true }).fill("3300");
+  await ideaModal.getByLabel("Invalidation", { exact: true }).fill("2900");
+  await page.getByTestId("journal-idea-save").click();
+  await expect(page.getByTestId("journal-ideas-section")).toContainText(
+    "ETH VWAP reclaim",
+  );
+  await expect(page.getByTestId("journal-ideas-section")).toContainText("3.0R");
+  await page.getByTestId("journal-tab-overview").click();
+
   await page
     .getByTestId("desk-journal-list")
     .getByRole("button", { name: "Chart SOL", exact: true })

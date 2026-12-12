@@ -24,6 +24,7 @@ const (
 	deskDBName         = "desk.sqlite"
 	maxJournalRetained = 2500
 	maxLessonsRetained = 100
+	maxIdeasRetained   = 500
 )
 
 type store struct {
@@ -96,6 +97,25 @@ CREATE TABLE IF NOT EXISTS desk_lessons(
 	created_at INTEGER NOT NULL,
 	updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS desk_ideas(
+	id TEXT PRIMARY KEY,
+	venue TEXT NOT NULL DEFAULT 'hyperliquid',
+	symbol TEXT NOT NULL,
+	bias TEXT NOT NULL DEFAULT 'long',
+	status TEXT NOT NULL DEFAULT 'watching',
+	title TEXT NOT NULL DEFAULT '',
+	thesis TEXT NOT NULL DEFAULT '',
+	entry_price REAL NOT NULL DEFAULT 0,
+	target_price REAL NOT NULL DEFAULT 0,
+	invalidation_price REAL NOT NULL DEFAULT 0,
+	timeframe TEXT NOT NULL DEFAULT '1h',
+	setup_tag TEXT NOT NULL DEFAULT '',
+	tags_json TEXT NOT NULL DEFAULT '[]',
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_desk_ideas_updated ON desk_ideas(updated_at DESC);
 `
 	if _, err := db.ExecContext(ctx, schemaSQL); err != nil {
 		_ = db.Close()
@@ -500,6 +520,111 @@ func (s *store) deleteLesson(ctx context.Context, id string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	res, err := s.db.ExecContext(ctx, `DELETE FROM desk_lessons WHERE id=?`, id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+func (s *store) listIdeas(ctx context.Context, status, symbol string, limit int) ([]IdeaRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if limit <= 0 || limit > maxIdeasRetained {
+		limit = maxIdeasRetained
+	}
+	query := `SELECT id, venue, symbol, bias, status, title, thesis, entry_price, target_price, invalidation_price, timeframe, setup_tag, tags_json, created_at, updated_at FROM desk_ideas`
+	var conds []string
+	var args []any
+	if st := strings.ToLower(strings.TrimSpace(status)); st != "" && st != "all" {
+		conds = append(conds, `LOWER(status) = ?`)
+		args = append(args, st)
+	}
+	if sym := strings.TrimSpace(symbol); sym != "" {
+		conds = append(conds, `UPPER(symbol) LIKE ?`)
+		args = append(args, "%"+strings.ToUpper(sym)+"%")
+	}
+	if len(conds) > 0 {
+		query += ` WHERE ` + strings.Join(conds, ` AND `)
+	}
+	query += ` ORDER BY updated_at DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]IdeaRecord, 0, 16)
+	for rows.Next() {
+		var rec IdeaRecord
+		var tagsJSON string
+		if err := rows.Scan(
+			&rec.ID, &rec.Venue, &rec.Symbol, &rec.Bias, &rec.Status, &rec.Title, &rec.Thesis,
+			&rec.EntryPrice, &rec.TargetPrice, &rec.InvalidationPrice, &rec.Timeframe, &rec.SetupTag,
+			&tagsJSON, &rec.CreatedAt, &rec.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(tagsJSON), &rec.Tags)
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+func (s *store) saveIdea(ctx context.Context, in IdeaInput, now int64) (IdeaRecord, error) {
+	if err := in.Validate(); err != nil {
+		return IdeaRecord{}, err
+	}
+	id := in.ID
+	if id == "" {
+		id = newID("idea")
+	}
+	tagsBytes, err := json.Marshal(in.Tags)
+	if err != nil {
+		tagsBytes = []byte("[]")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	createdAt := now
+	_ = s.db.QueryRowContext(ctx, `SELECT created_at FROM desk_ideas WHERE id=?`, id).Scan(&createdAt)
+	if _, err := s.db.ExecContext(ctx,
+		`INSERT OR REPLACE INTO desk_ideas(id, venue, symbol, bias, status, title, thesis, entry_price, target_price, invalidation_price, timeframe, setup_tag, tags_json, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, in.Venue, in.Symbol, in.Bias, in.Status, in.Title, in.Thesis,
+		in.EntryPrice, in.TargetPrice, in.InvalidationPrice, in.Timeframe, in.SetupTag,
+		string(tagsBytes), createdAt, now,
+	); err != nil {
+		return IdeaRecord{}, err
+	}
+	_, _ = s.db.ExecContext(ctx,
+		`DELETE FROM desk_ideas WHERE id IN (SELECT id FROM desk_ideas ORDER BY updated_at DESC LIMIT -1 OFFSET ?)`,
+		maxIdeasRetained,
+	)
+	return IdeaRecord{
+		ID:                id,
+		Venue:             in.Venue,
+		Symbol:            in.Symbol,
+		Bias:              in.Bias,
+		Status:            in.Status,
+		Title:             in.Title,
+		Thesis:            in.Thesis,
+		EntryPrice:        in.EntryPrice,
+		TargetPrice:       in.TargetPrice,
+		InvalidationPrice: in.InvalidationPrice,
+		Timeframe:         in.Timeframe,
+		SetupTag:          in.SetupTag,
+		Tags:              in.Tags,
+		CreatedAt:         createdAt,
+		UpdatedAt:         now,
+	}, nil
+}
+
+func (s *store) deleteIdea(ctx context.Context, id string) (bool, error) {
+	if !safeSlugPattern.MatchString(strings.TrimSpace(id)) {
+		return false, fmt.Errorf("invalid idea id %q", id)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.ExecContext(ctx, `DELETE FROM desk_ideas WHERE id=?`, id)
 	if err != nil {
 		return false, err
 	}

@@ -878,6 +878,93 @@ export function TradeWorkspace() {
           }));
           return;
         }
+        if (chartHandoff.kind === "open_position") {
+          const rawSym = chartHandoff.symbol.trim() || "BTC";
+          const rawVenue =
+            chartHandoff.venue.trim().toLowerCase() || "hyperliquid";
+          if (chartHandoff.accountId) {
+            setSelectedAccountId(chartHandoff.accountId);
+          }
+          setConfig((prev) => ({
+            ...prev,
+            tiles: prev.tiles.map((tile) =>
+              tile.id === prev.activeTileId
+                ? {
+                    ...tile,
+                    venue: rawVenue,
+                    symbol: rawSym,
+                    label:
+                      tile.venue === rawVenue && tile.symbol === rawSym
+                        ? tile.label
+                        : undefined,
+                    pool:
+                      tile.venue === rawVenue && tile.symbol === rawSym
+                        ? tile.pool
+                        : undefined,
+                    coinId:
+                      tile.venue === rawVenue && tile.symbol === rawSym
+                        ? tile.coinId
+                        : undefined,
+                  }
+                : tile,
+            ),
+          }));
+          return;
+        }
+        if (chartHandoff.kind === "prefill_idea") {
+          const rawSym = chartHandoff.symbol.trim() || "BTC";
+          const rawVenue =
+            chartHandoff.venue.trim().toLowerCase() || "hyperliquid";
+          const tf = chartHandoff.timeframe as Interval | undefined;
+          setConfig((prev) => ({
+            ...prev,
+            tiles: prev.tiles.map((tile) =>
+              tile.id === prev.activeTileId
+                ? {
+                    ...tile,
+                    venue: rawVenue,
+                    symbol: rawSym,
+                    ...(tf ? { interval: tf } : {}),
+                    label:
+                      tile.venue === rawVenue && tile.symbol === rawSym
+                        ? tile.label
+                        : undefined,
+                    pool:
+                      tile.venue === rawVenue && tile.symbol === rawSym
+                        ? tile.pool
+                        : undefined,
+                    coinId:
+                      tile.venue === rawVenue && tile.symbol === rawSym
+                        ? tile.coinId
+                        : undefined,
+                  }
+                : tile,
+            ),
+          }));
+          const nonce = Date.now();
+          if (
+            (chartHandoff.stopPrice && chartHandoff.stopPrice > 0) ||
+            (chartHandoff.targetPrice && chartHandoff.targetPrice > 0)
+          ) {
+            setPrefillBracket({
+              side: chartHandoff.side,
+              entry: chartHandoff.entryPrice ?? 0,
+              stop: chartHandoff.stopPrice ?? 0,
+              target: chartHandoff.targetPrice ?? 0,
+              quantity: 0,
+              nonce,
+            });
+          } else if (chartHandoff.entryPrice && chartHandoff.entryPrice > 0) {
+            setPrefillPrice({
+              price: chartHandoff.entryPrice,
+              side: chartHandoff.side,
+              nonce,
+            });
+          } else {
+            setPrefillSide({ side: chartHandoff.side, nonce });
+          }
+          return;
+        }
       }
       try {
         const focusRaw = sessionStorage.getItem("fased.trade.focus.v1");

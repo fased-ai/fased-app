@@ -143,6 +143,48 @@ describe("quantlab-desk helpers", () => {
       entry: undefined,
     });
 
+    stageTradeChartHandoff(
+      {
+        kind: "open_position",
+        accountId: "venue:hl-1",
+        venue: "hyperliquid",
+        symbol: "BTC",
+      },
+      memStorage,
+    );
+    expect(consumeTradeChartHandoff(memStorage)).toEqual({
+      kind: "open_position",
+      accountId: "venue:hl-1",
+      venue: "hyperliquid",
+      symbol: "BTC",
+    });
+
+    stageTradeChartHandoff(
+      {
+        kind: "prefill_idea",
+        venue: "lighter",
+        symbol: "ETH",
+        side: "sell",
+        entryPrice: 3200,
+        stopPrice: 3320,
+        targetPrice: 2850,
+        timeframe: "4h",
+        title: "ETH rejection",
+      },
+      memStorage,
+    );
+    expect(consumeTradeChartHandoff(memStorage)).toEqual({
+      kind: "prefill_idea",
+      venue: "lighter",
+      symbol: "ETH",
+      side: "sell",
+      entryPrice: 3200,
+      stopPrice: 3320,
+      targetPrice: 2850,
+      timeframe: "4h",
+      title: "ETH rejection",
+    });
+
     memStorage.setItem(TRADE_CHART_HANDOFF_KEY, "{bad-json");
     expect(consumeTradeChartHandoff(memStorage)).toBeNull();
   });

@@ -69,6 +69,40 @@ func TestDeskHTTPMCPEndpointsAndKillSwitchSync(t *testing.T) {
 	if delLesson.StatusCode != http.StatusOK {
 		t.Fatalf("DELETE /api/v1/desk/lessons/test-lesson expected 200, got %d", delLesson.StatusCode)
 	}
+
+	// PR 6E: Trade Ideas CRUD (SQLite desk_ideas) + validation.
+	unauthIdeas := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/desk/ideas", "", "", "", "", "application/json")
+	unauthIdeas.Body.Close()
+	if unauthIdeas.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on unauthenticated /api/v1/desk/ideas, got %d", unauthIdeas.StatusCode)
+	}
+	putIdea := doV2JSONRequest(t, http.MethodPut, ts.URL+"/api/v1/desk/ideas", ts.URL, token, csrf, `{"id":"btc-breakout-1","venue":"hyperliquid","symbol":"BTC","bias":"long","status":"watching","title":"BTC range reclaim","thesis":"Reclaim 48k VWAP with funding reset","entryPrice":48100,"targetPrice":51500,"invalidationPrice":46900,"timeframe":"4h","setupTag":"reclaim","tags":["btc","swing"]}`, "application/json")
+	putIdeaRaw, _ := io.ReadAll(putIdea.Body)
+	putIdea.Body.Close()
+	if putIdea.StatusCode != http.StatusOK || !strings.Contains(string(putIdeaRaw), `"btc-breakout-1"`) {
+		t.Fatalf("PUT /api/v1/desk/ideas expected 200, got %d: %s", putIdea.StatusCode, putIdeaRaw)
+	}
+	badIdea := doV2JSONRequest(t, http.MethodPut, ts.URL+"/api/v1/desk/ideas", ts.URL, token, csrf, `{"symbol":"BTC","bias":"moon","title":"bad"}`, "application/json")
+	badIdea.Body.Close()
+	if badIdea.StatusCode != http.StatusBadRequest {
+		t.Fatalf("PUT invalid idea bias expected 400, got %d", badIdea.StatusCode)
+	}
+	listIdeas := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/desk/ideas?status=watching&symbol=BTC", "", token, "", "", "application/json")
+	listIdeasRaw, _ := io.ReadAll(listIdeas.Body)
+	listIdeas.Body.Close()
+	if listIdeas.StatusCode != http.StatusOK || !strings.Contains(string(listIdeasRaw), `"BTC range reclaim"`) {
+		t.Fatalf("GET /api/v1/desk/ideas failed (%d): %s", listIdeas.StatusCode, listIdeasRaw)
+	}
+	delIdea := doV2JSONRequest(t, http.MethodDelete, ts.URL+"/api/v1/desk/ideas/btc-breakout-1", ts.URL, token, csrf, "", "")
+	delIdea.Body.Close()
+	if delIdea.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE /api/v1/desk/ideas/btc-breakout-1 expected 200, got %d", delIdea.StatusCode)
+	}
+	delMissing := doV2JSONRequest(t, http.MethodDelete, ts.URL+"/api/v1/desk/ideas/btc-breakout-1", ts.URL, token, csrf, "", "")
+	delMissing.Body.Close()
+	if delMissing.StatusCode != http.StatusNotFound {
+		t.Fatalf("DELETE missing idea expected 404, got %d", delMissing.StatusCode)
+	}
 }
 
 func TestDeskJournalImportAnnotateAndSync(t *testing.T) {

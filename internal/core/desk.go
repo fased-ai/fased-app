@@ -228,6 +228,58 @@ func (h *HTTPHandler) deskAPI(w http.ResponseWriter, r *http.Request, token stri
 		}
 		writeJSON(w, 200, map[string]any{"deleted": true, "id": id})
 
+	case rel == "ideas":
+		switch r.Method {
+		case http.MethodGet:
+			limit, err := queryPositiveInt(q.Get("limit"), 100, 500)
+			if err != nil {
+				writeError(w, 400, err.Error())
+				return
+			}
+			items, err := svc.ListIdeas(ctx, q.Get("status"), q.Get("symbol"), limit)
+			if err != nil {
+				writeError(w, 500, "trade ideas unavailable")
+				return
+			}
+			writeJSON(w, 200, map[string]any{"ideas": items, "count": len(items)})
+		case http.MethodPut:
+			if !h.v2Mutation(w, r, token, true) {
+				return
+			}
+			var in desk.IdeaInput
+			if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
+				return
+			}
+			saved, err := svc.SaveIdea(ctx, in)
+			if err != nil {
+				writeError(w, 400, err.Error())
+				return
+			}
+			writeJSON(w, 200, saved)
+		default:
+			writeError(w, 405, "method not allowed")
+		}
+
+	case strings.HasPrefix(rel, "ideas/") && !strings.Contains(strings.TrimPrefix(rel, "ideas/"), "/"):
+		if r.Method != http.MethodDelete {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, false) {
+			return
+		}
+		id := strings.TrimPrefix(rel, "ideas/")
+		deleted, err := svc.DeleteIdea(ctx, id)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		if !deleted {
+			writeError(w, 404, "idea not found")
+			return
+		}
+		writeJSON(w, 200, map[string]any{"deleted": true, "id": id})
+
 	default:
 		writeError(w, 404, "unknown journal operation")
 	}
