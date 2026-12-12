@@ -40,6 +40,18 @@ export const GRID_VIEWPORT_ROWS = 24;
 export const MIN_PANE_W = 4;
 export const MIN_PANE_H = 4;
 
+export interface NewsPaneTab {
+  tabId: string;
+  kind: NewsPaneKind;
+  title?: string;
+  scopeMode: PaneScopeMode;
+  pinnedTopic?: NewsTopicKey;
+  pinnedRegion?: string;
+  pinnedLane?: "" | "fast" | "broad";
+  pinnedWatchlistSection?: string;
+  pinnedPredVenue?: "" | "polymarket";
+}
+
 export interface NewsPaneInstance {
   instanceId: string;
   kind: NewsPaneKind;
@@ -56,6 +68,9 @@ export interface NewsPaneInstance {
   pinnedLane?: "" | "fast" | "broad";
   pinnedWatchlistSection?: string;
   pinnedPredVenue?: "" | "polymarket";
+  /** Optional manual tab stack inside this tile (only created when user clicks + inside a pane). */
+  tabs?: NewsPaneTab[];
+  activeTabId?: string;
 }
 
 export interface NewsDeskWorkspace {
@@ -364,7 +379,7 @@ function tplPane(
 export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] = [
   {
     id: "markets-command",
-    name: "Markets Command",
+    name: "Markets",
     topic: "all",
     autoPacks: ["core-macro", "crypto-fast-lane", "prediction-odds"],
     panes: [
@@ -379,7 +394,7 @@ export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] = [
   },
   {
     id: "crypto-alpha",
-    name: "Crypto Alpha",
+    name: "Crypto",
     topic: "crypto",
     autoPacks: ["crypto-fast-lane", "telegram-breaking", "prediction-odds"],
     panes: [
@@ -394,7 +409,7 @@ export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] = [
   },
   {
     id: "macro-rates",
-    name: "Macro & Rates",
+    name: "Macro",
     topic: "macro",
     autoPacks: ["core-macro", "sec-filings", "prediction-odds"],
     panes: [
@@ -408,7 +423,7 @@ export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] = [
   },
   {
     id: "equities-ai",
-    name: "Equities & AI",
+    name: "Equities",
     topic: "equities",
     autoPacks: ["equities-wires", "ai-semis-tech", "sec-filings", "core-macro"],
     panes: [
@@ -422,7 +437,7 @@ export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] = [
   },
   {
     id: "commodities-energy",
-    name: "Commodities & Energy",
+    name: "Commodities",
     topic: "commodities",
     autoPacks: ["commodities-metals", "geo-energy", "core-macro"],
     panes: [
@@ -436,7 +451,7 @@ export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] = [
   },
   {
     id: "geo-war-room",
-    name: "Geopolitics & War Room",
+    name: "Geo",
     topic: "geo",
     autoPacks: [
       "geo-energy",
@@ -454,7 +469,7 @@ export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] = [
   },
   {
     id: "prediction-markets",
-    name: "Prediction Markets",
+    name: "Predictions",
     topic: "predictions",
     autoPacks: ["prediction-odds", "core-macro", "crypto-fast-lane"],
     panes: [
@@ -468,7 +483,7 @@ export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] = [
   },
   {
     id: "custom-blank",
-    name: "Custom Desk",
+    name: "Custom",
     topic: "all",
     autoPacks: [],
     panes: [
@@ -715,20 +730,52 @@ export function loadDeskStore(): NewsDeskStore {
               typeof p.w === "number" &&
               typeof p.h === "number",
           )
-          .map((p) => ({
-            ...p,
-            x: clampInt(p.x, 0, GRID_COLS - MIN_PANE_W),
-            y: Math.max(0, Math.round(p.y)),
-            w: clampInt(p.w, MIN_PANE_W, GRID_COLS),
-            h: clampInt(p.h, MIN_PANE_H, 48),
-            colSpan: snapColSpan(p.colSpan),
-            rowSpan: snapRowSpan(p.rowSpan),
-            scopeMode: p.scopeMode === "pinned" ? "pinned" : "desk",
-          }));
+          .map((p) => {
+            const rawTabs = Array.isArray(p.tabs)
+              ? p.tabs.filter(
+                  (tb): tb is NewsPaneTab =>
+                    Boolean(tb) &&
+                    typeof tb.tabId === "string" &&
+                    CATALOG_BY_KIND.has(tb.kind),
+                )
+              : [];
+            const cleanTabs =
+              rawTabs.length > 1
+                ? rawTabs.map((tb) => ({
+                    ...tb,
+                    scopeMode: (tb.scopeMode === "pinned"
+                      ? "pinned"
+                      : "desk") as PaneScopeMode,
+                  }))
+                : undefined;
+            const activeTabId =
+              cleanTabs &&
+              typeof p.activeTabId === "string" &&
+              cleanTabs.some((tb) => tb.tabId === p.activeTabId)
+                ? p.activeTabId
+                : cleanTabs?.[0]?.tabId;
+            return {
+              ...p,
+              x: clampInt(p.x, 0, GRID_COLS - MIN_PANE_W),
+              y: Math.max(0, Math.round(p.y)),
+              w: clampInt(p.w, MIN_PANE_W, GRID_COLS),
+              h: clampInt(p.h, MIN_PANE_H, 48),
+              colSpan: snapColSpan(p.colSpan),
+              rowSpan: snapRowSpan(p.rowSpan),
+              scopeMode: (p.scopeMode === "pinned"
+                ? "pinned"
+                : "desk") as PaneScopeMode,
+              tabs: cleanTabs,
+              activeTabId,
+            };
+          });
         if (cleanPanes.length > 0) {
+          const tplMatch = NEWS_DESK_TEMPLATES.find(
+            (t) => t.id === (ws.templateId || id),
+          );
           merged[id] = {
             id,
-            name: ws.name,
+            name: tplMatch ? tplMatch.name : ws.name,
             templateId: ws.templateId || id,
             topic: ws.topic || "all",
             autoPacks: Array.isArray(ws.autoPacks) ? ws.autoPacks : [],
@@ -794,14 +841,164 @@ export function resizePane(
   );
 }
 
+export function panePrimaryTab(pane: NewsPaneInstance): NewsPaneTab {
+  return {
+    tabId: `${pane.instanceId}-t1`,
+    kind: pane.kind,
+    title: pane.title,
+    scopeMode: pane.scopeMode,
+    pinnedTopic: pane.pinnedTopic,
+    pinnedRegion: pane.pinnedRegion,
+    pinnedLane: pane.pinnedLane,
+    pinnedWatchlistSection: pane.pinnedWatchlistSection,
+    pinnedPredVenue: pane.pinnedPredVenue,
+  };
+}
+
+export function getPaneTabs(pane: NewsPaneInstance): NewsPaneTab[] {
+  if (pane.tabs && pane.tabs.length > 0) {
+    return pane.tabs;
+  }
+  return [panePrimaryTab(pane)];
+}
+
+export function resolveActivePaneTab(pane: NewsPaneInstance): NewsPaneInstance {
+  if (!pane.tabs || pane.tabs.length <= 1) return pane;
+  const active =
+    pane.tabs.find((tb) => tb.tabId === pane.activeTabId) ?? pane.tabs[0];
+  if (!active) return pane;
+  return {
+    ...pane,
+    kind: active.kind,
+    title: active.title,
+    scopeMode: active.scopeMode,
+    pinnedTopic: active.pinnedTopic,
+    pinnedRegion: active.pinnedRegion,
+    pinnedLane: active.pinnedLane,
+    pinnedWatchlistSection: active.pinnedWatchlistSection,
+    pinnedPredVenue: active.pinnedPredVenue,
+  };
+}
+
+export function addTabToPane(
+  panes: NewsPaneInstance[],
+  instanceId: string,
+  kind: NewsPaneKind,
+  overrides: Partial<Omit<NewsPaneTab, "tabId" | "kind">> = {},
+): NewsPaneInstance[] {
+  return panes.map((p) => {
+    if (p.instanceId !== instanceId) return p;
+    const existing = getPaneTabs(p);
+    let seq = existing.length + 1;
+    let tabId = `${instanceId}-t${seq}`;
+    while (existing.some((tb) => tb.tabId === tabId)) {
+      seq += 1;
+      tabId = `${instanceId}-t${seq}`;
+    }
+    const created: NewsPaneTab = {
+      tabId,
+      kind,
+      scopeMode: overrides.scopeMode ?? "desk",
+      ...overrides,
+    };
+    return {
+      ...p,
+      tabs: [...existing, created],
+      activeTabId: created.tabId,
+    };
+  });
+}
+
+export function selectPaneTab(
+  panes: NewsPaneInstance[],
+  instanceId: string,
+  tabId: string,
+): NewsPaneInstance[] {
+  return panes.map((p) => {
+    if (p.instanceId !== instanceId || !p.tabs || p.tabs.length <= 1) return p;
+    if (!p.tabs.some((tb) => tb.tabId === tabId)) return p;
+    return { ...p, activeTabId: tabId };
+  });
+}
+
+export function removePaneTab(
+  panes: NewsPaneInstance[],
+  instanceId: string,
+  tabId: string,
+): NewsPaneInstance[] {
+  const target = panes.find((p) => p.instanceId === instanceId);
+  if (!target) return panes;
+  const existing = getPaneTabs(target);
+  const remaining = existing.filter((tb) => tb.tabId !== tabId);
+  if (remaining.length === 0) {
+    return removePaneInstance(panes, instanceId);
+  }
+  return panes.map((p) => {
+    if (p.instanceId !== instanceId) return p;
+    if (remaining.length === 1) {
+      const only = remaining[0];
+      return {
+        ...p,
+        kind: only.kind,
+        title: only.title,
+        scopeMode: only.scopeMode,
+        pinnedTopic: only.pinnedTopic,
+        pinnedRegion: only.pinnedRegion,
+        pinnedLane: only.pinnedLane,
+        pinnedWatchlistSection: only.pinnedWatchlistSection,
+        pinnedPredVenue: only.pinnedPredVenue,
+        tabs: undefined,
+        activeTabId: undefined,
+      };
+    }
+    const nextActive =
+      p.activeTabId === tabId ? remaining[0].tabId : p.activeTabId;
+    return {
+      ...p,
+      tabs: remaining,
+      activeTabId: nextActive,
+    };
+  });
+}
+
 export function updatePaneConfig(
   panes: NewsPaneInstance[],
   instanceId: string,
   patch: Partial<NewsPaneInstance>,
 ): NewsPaneInstance[] {
-  return panes.map((p) =>
-    p.instanceId === instanceId ? { ...p, ...patch } : p,
-  );
+  return panes.map((p) => {
+    if (p.instanceId !== instanceId) return p;
+    if (p.tabs && p.tabs.length > 1) {
+      const activeId = p.activeTabId ?? p.tabs[0].tabId;
+      const nextTabs = p.tabs.map((tb) =>
+        tb.tabId === activeId
+          ? {
+              ...tb,
+              ...(patch.scopeMode !== undefined
+                ? { scopeMode: patch.scopeMode }
+                : {}),
+              ...(patch.pinnedTopic !== undefined
+                ? { pinnedTopic: patch.pinnedTopic }
+                : {}),
+              ...(patch.pinnedRegion !== undefined
+                ? { pinnedRegion: patch.pinnedRegion }
+                : {}),
+              ...(patch.pinnedLane !== undefined
+                ? { pinnedLane: patch.pinnedLane }
+                : {}),
+              ...(patch.pinnedWatchlistSection !== undefined
+                ? { pinnedWatchlistSection: patch.pinnedWatchlistSection }
+                : {}),
+              ...(patch.pinnedPredVenue !== undefined
+                ? { pinnedPredVenue: patch.pinnedPredVenue }
+                : {}),
+            }
+          : tb,
+      );
+      return { ...p, ...patch, tabs: nextTabs };
+    }
+    return { ...p, ...patch };
+  });
 }
 
 export function removePaneInstance(

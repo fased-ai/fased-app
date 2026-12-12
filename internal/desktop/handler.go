@@ -1696,7 +1696,7 @@ func allowedQuery(r *http.Request) bool {
 		return true
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/intel/map":
 		for key := range q {
-			if key != "category" && key != "minUrgency" && key != "hours" && key != "translateLang" {
+			if key != "category" && key != "minUrgency" && key != "hours" && key != "lang" && key != "translateLang" {
 				return false
 			}
 		}

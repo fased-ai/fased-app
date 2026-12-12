@@ -1,4 +1,11 @@
-import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
 import { safeHttpsHref, type AgentV2CoreClient } from "../../agents-v2";
 import { DATA_PLUGINS_CHANGED_EVENT } from "../../data-plugins";
@@ -13,7 +20,9 @@ import {
   type NewsVenueScope,
 } from "../../unified-markets";
 import {
+  Activity,
   AlignJustify,
+  BarChart3,
   CandlestickChart,
   Check,
   ChevronDown,
@@ -30,6 +39,7 @@ import {
   Plus,
   RotateCcw,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   X,
   Zap,
@@ -95,6 +105,7 @@ import {
 } from "./NewsCalendarView";
 import {
   addPaneInstance,
+  addTabToPane,
   createWorkspaceFromTemplate,
   filterSymbolsForTopic,
   filterWatchlistForTopic,
@@ -104,9 +115,10 @@ import {
   NEWS_TOPIC_OPTIONS,
   readAutoPacksPref,
   removePaneInstance,
+  removePaneTab,
   resolveEffectiveTopic,
   saveDeskStore,
-  topicLabelKey,
+  selectPaneTab,
   updatePaneConfig,
   writeAutoPacksPref,
   type NewsDeskStore,
@@ -217,7 +229,7 @@ const LENS_ITEMS: ReadonlyArray<{ id: TerminalLens; label: string }> = [
   { id: "markets", label: "Markets" },
   { id: "crypto", label: "Crypto" },
   { id: "macro", label: "Macro" },
-  { id: "equities", label: "Equities & AI" },
+  { id: "equities", label: "Equities" },
   { id: "commodities", label: "Commodities" },
   { id: "geo", label: "Geo" },
 ];
@@ -305,12 +317,17 @@ export function NewsCommandTerminal({
   const [activatingPacks, setActivatingPacks] = useState(false);
 
   const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [topicMenuOpen, setTopicMenuOpen] = useState(false);
   const [addPaneOpen, setAddPaneOpen] = useState(false);
   const [addPaneScope, setAddPaneScope] = useState<"desk" | "pinned">("desk");
   const [addPaneTopic, setAddPaneTopic] = useState<NewsTopicKey>("crypto");
+  const templatesMenuRef = useRef<HTMLDivElement | null>(null);
+  const topicMenuRef = useRef<HTMLDivElement | null>(null);
+  const addPaneMenuRef = useRef<HTMLDivElement | null>(null);
 
   const [readerView, setReaderView] = useState<"summary" | "graph">("summary");
   const [heatmapMode, setHeatmapMode] = useState<TreemapColorMode>("price");
+  const [velocityView, setVelocityView] = useState<"bars" | "plot">("bars");
   const [wireQualityMode, setWireQualityMode] = useState<"all" | "signal">(
     "all",
   );
@@ -2344,6 +2361,7 @@ export function NewsCommandTerminal({
             marketTape={pulseSnapshot?.marketTape}
             events={paneEvents}
             filterSymbols={filterSymbols}
+            viewMode={velocityView}
             hideHeader
             onQuickTrade={(opts) =>
               handleTradeAsset(
@@ -2444,6 +2462,38 @@ export function NewsCommandTerminal({
             onClick={() => setHeatmapMode("sentiment")}
           >
             {t("Mood")}
+          </button>
+        </div>
+      );
+    }
+    if (pane.kind === "scatter") {
+      return (
+        <div
+          className="nws-reader-view-seg is-bento-seg is-icon-seg"
+          role="group"
+          aria-label={t("Velocity")}
+        >
+          <button
+            type="button"
+            data-testid={isPrimary ? "velocity-view-bars" : undefined}
+            title={t("Bars")}
+            aria-label={t("Bars")}
+            aria-pressed={velocityView === "bars"}
+            className={velocityView === "bars" ? "is-active" : ""}
+            onClick={() => setVelocityView("bars")}
+          >
+            <BarChart3 size={11} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            data-testid={isPrimary ? "velocity-view-plot" : undefined}
+            title={t("Scatter")}
+            aria-label={t("Scatter")}
+            aria-pressed={velocityView === "plot"}
+            className={velocityView === "plot" ? "is-active" : ""}
+            onClick={() => setVelocityView("plot")}
+          >
+            <Activity size={11} aria-hidden="true" />
           </button>
         </div>
       );
@@ -2624,22 +2674,56 @@ export function NewsCommandTerminal({
     }
   }
 
+  useEffect(() => {
+    if (!templatesOpen && !topicMenuOpen && !addPaneOpen) return;
+    function onDocDown(e: MouseEvent) {
+      const target = e.target as Node | null;
+      if (templatesOpen && !templatesMenuRef.current?.contains(target)) {
+        setTemplatesOpen(false);
+      }
+      if (topicMenuOpen && !topicMenuRef.current?.contains(target)) {
+        setTopicMenuOpen(false);
+      }
+      if (addPaneOpen && !addPaneMenuRef.current?.contains(target)) {
+        setAddPaneOpen(false);
+      }
+    }
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setTemplatesOpen(false);
+        setTopicMenuOpen(false);
+        setAddPaneOpen(false);
+      }
+    }
+    window.addEventListener("mousedown", onDocDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDocDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [templatesOpen, topicMenuOpen, addPaneOpen]);
+
+  const activeLensLabel =
+    LENS_ITEMS.find((it) => it.id === lens)?.label ?? "All";
+
   const centerToolbarContent = (
     <div className="nws-subbar-desk-controls">
-      <div className="nws-cmd-panel-menu-wrap">
+      <div ref={templatesMenuRef} className="nws-cmd-panel-menu-wrap">
         <button
           type="button"
-          className={`wt-btn-soft nws-cmd-mini-btn nws-desk-picker-btn ${templatesOpen ? "is-active" : ""}`}
+          className={`wt-btn-soft nws-subbar-dd-btn is-icon-only-dd ${templatesOpen ? "is-active" : ""}`}
           data-testid="terminal-templates-btn"
+          title={`${t("Desk")}: ${t(activeDesk.name)}`}
+          aria-label={`${t("Desk")}: ${t(activeDesk.name)}`}
           aria-expanded={templatesOpen}
           onClick={() => {
             setTemplatesOpen((v) => !v);
+            setTopicMenuOpen(false);
             setAddPaneOpen(false);
           }}
         >
-          <LayoutDashboard size={12} aria-hidden="true" />
-          <span>{t(activeDesk.name)}</span>
-          <ChevronDown size={11} aria-hidden="true" />
+          <LayoutDashboard size={13} aria-hidden="true" />
+          <ChevronDown size={10} aria-hidden="true" />
         </button>
         {templatesOpen && (
           <div
@@ -2674,7 +2758,7 @@ export function NewsCommandTerminal({
                       {active && <Check size={12} aria-hidden="true" />}
                     </div>
                     <span className="f-mono nws-pill-count">
-                      {`${t(topicLabelKey(tpl.topic))} · ${tpl.panes.length} ${t("panes")}${tpl.autoPacks.length > 0 ? ` · ${tpl.autoPacks.length} ${t("packs")}` : ""}`}
+                      {`${tpl.panes.length} ${t("panes")}${tpl.autoPacks.length > 0 ? ` · ${tpl.autoPacks.length} ${t("packs")}` : ""}`}
                     </span>
                   </button>
                 );
@@ -2693,23 +2777,52 @@ export function NewsCommandTerminal({
         )}
       </div>
 
-      <div
-        className="nws-cmd-lens-group"
-        role="group"
-        aria-label={t("Desk Lens")}
-      >
-        {LENS_ITEMS.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            data-testid={`terminal-lens-${item.id}`}
-            aria-pressed={lens === item.id}
-            className={`nws-cat-pill ${lens === item.id ? "is-active" : ""}`}
-            onClick={() => setDeskTopic(item.id)}
+      <div ref={topicMenuRef} className="nws-subbar-dd-wrap">
+        <button
+          type="button"
+          className={`wt-btn-soft nws-subbar-dd-btn ${topicMenuOpen ? "is-active" : ""}`}
+          data-testid="terminal-topic-btn"
+          aria-haspopup="menu"
+          aria-expanded={topicMenuOpen}
+          title={`${t("Desk Lens")}: ${t(activeLensLabel)}`}
+          onClick={() => {
+            setTopicMenuOpen((v) => !v);
+            setTemplatesOpen(false);
+            setAddPaneOpen(false);
+          }}
+        >
+          <SlidersHorizontal size={11} aria-hidden="true" />
+          <span>{t(activeLensLabel)}</span>
+          <ChevronDown size={10} aria-hidden="true" />
+        </button>
+        {topicMenuOpen && (
+          <div
+            className="nws-subbar-dd-pop"
+            data-testid="terminal-topic-menu"
+            role="menu"
           >
-            {t(item.label)}
-          </button>
-        ))}
+            {LENS_ITEMS.map((item) => {
+              const active = lens === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={active}
+                  data-testid={`terminal-lens-${item.id}`}
+                  className={`nws-subbar-dd-item ${active ? "is-active" : ""}`}
+                  onClick={() => {
+                    setDeskTopic(item.id);
+                    setTopicMenuOpen(false);
+                  }}
+                >
+                  <span>{t(item.label)}</span>
+                  {active && <Check size={11} aria-hidden="true" />}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -2742,19 +2855,21 @@ export function NewsCommandTerminal({
         </div>
       )}
 
-      <div className="nws-cmd-panel-menu-wrap">
+      <div ref={addPaneMenuRef} className="nws-cmd-panel-menu-wrap">
         <button
           type="button"
-          className={`wt-btn-soft nws-cmd-mini-btn ${addPaneOpen ? "is-active" : ""}`}
+          className={`f-icon-btn ${addPaneOpen ? "is-active" : ""}`}
           data-testid="terminal-add-pane-btn"
+          title={t("Add Pane")}
+          aria-label={t("Add Pane")}
           aria-expanded={addPaneOpen}
           onClick={() => {
             setAddPaneOpen((v) => !v);
             setTemplatesOpen(false);
+            setTopicMenuOpen(false);
           }}
         >
-          <Plus size={12} aria-hidden="true" />
-          <span>{t("Pane")}</span>
+          <Plus size={14} aria-hidden="true" />
         </button>
         {addPaneOpen && (
           <div
@@ -2890,6 +3005,24 @@ export function NewsCommandTerminal({
           updateActiveDesk((d) => ({
             ...d,
             panes: removePaneInstance(d.panes, instanceId),
+          }))
+        }
+        onAddPaneTab={(instanceId, kind) =>
+          updateActiveDesk((d) => ({
+            ...d,
+            panes: addTabToPane(d.panes, instanceId, kind),
+          }))
+        }
+        onSelectPaneTab={(instanceId, tabId) =>
+          updateActiveDesk((d) => ({
+            ...d,
+            panes: selectPaneTab(d.panes, instanceId, tabId),
+          }))
+        }
+        onRemovePaneTab={(instanceId, tabId) =>
+          updateActiveDesk((d) => ({
+            ...d,
+            panes: removePaneTab(d.panes, instanceId, tabId),
           }))
         }
       />

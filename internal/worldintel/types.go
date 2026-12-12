@@ -454,6 +454,7 @@ type MapSummary struct {
 	Events       []IntelEvent        `json:"events"`
 	Clusters     []CorrelatedCluster `json:"clusters"`
 	RegionCounts map[string]int      `json:"regionCounts"`
+	LangCounts   map[string]int      `json:"langCounts,omitempty"`
 	UpdatedAt    int64               `json:"updatedAt"`
 }
 

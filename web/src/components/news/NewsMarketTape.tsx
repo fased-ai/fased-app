@@ -1,15 +1,14 @@
 import { memo, useMemo } from "react";
-import { Volume2, VolumeX, Zap } from "../../icons";
+import { ShieldAlert, Volume2, VolumeX, Zap } from "../../icons";
 import { useLivePrice } from "../../live-price-store";
 import type { Instrument } from "../../market-data";
 import {
   baseTickerFromSymbol,
-  displayEventTitle,
-  formatRelativeTime,
   formatSignedPct,
   type IntelEvent,
   type PredictionList,
   type PredictionMarket,
+  type PulseSnapshot,
 } from "../../news";
 import { cleanDisplayTicker } from "../../unified-markets";
 import {
@@ -103,15 +102,6 @@ function formatTapePrice(px?: number): string {
   return `$${px.toPrecision(3)}`;
 }
 
-function cleanFlashHeadline(raw: string): string {
-  return raw
-    .replace(
-      /^(?:JUST\s+IN|BREAKING(?:\s+NEWS)?|ALERT|FLASH|URGENT|UPDATE\s*\d*)\s*[:\-–—|]+\s*/i,
-      "",
-    )
-    .trim();
-}
-
 function shortPredictionLabel(q: string): string {
   const cleaned = q
     .replace(/^Will\s+(the\s+)?/i, "")
@@ -184,10 +174,12 @@ export interface NewsMarketTapeProps {
   instruments: Instrument[];
   events: IntelEvent[];
   predictions: PredictionList | null;
+  pulseSnapshot?: PulseSnapshot | null;
   sentimentPulse: SentimentPulseSummary;
   squawkEnabled: boolean;
   onToggleSquawk: () => void;
-  onSelectEvent: (ev: IntelEvent) => void;
+  onSelectEvent?: (ev: IntelEvent) => void;
+  onSelectWarning?: () => void;
   onQuickTrade?: (opts: {
     symbol: string;
     venue?: string;
@@ -207,10 +199,11 @@ export function NewsMarketTape({
   instruments,
   events,
   predictions,
+  pulseSnapshot,
   sentimentPulse,
   squawkEnabled,
   onToggleSquawk,
-  onSelectEvent,
+  onSelectWarning,
   onQuickTrade,
   onTradeMarket,
 }: NewsMarketTapeProps) {
@@ -226,25 +219,9 @@ export function NewsMarketTape({
       .slice(0, 5);
   }, [showPredChips, predictions]);
 
-  const breakingFlash = useMemo(() => {
-    if (!events.length) return null;
-    const newestPub = events.reduce(
-      (max, ev) => (ev.publishedAt > max ? ev.publishedAt : max),
-      0,
-    );
-    const recentCutoff = newestPub > 0 ? newestPub - 3600 : 0;
-    const pool = events.filter(
-      (ev) => ev.publishedAt === 0 || ev.publishedAt >= recentCutoff,
-    );
-    const fast = pool.find(
-      (ev) =>
-        ev.lane === "fast" || ev.urgency >= 0.72 || (ev.importance ?? 0) >= 70,
-    );
-    return fast ?? null;
-  }, [events]);
-
   const bullPct = Math.round(sentimentPulse.bullPct);
   const bearPct = Math.round(sentimentPulse.bearPct);
+  const neutralPct = Math.max(0, 100 - bullPct - bearPct);
   const moodScore = Math.max(
     0,
     Math.min(100, Math.round(50 + (bullPct - bearPct) / 2)),
@@ -257,6 +234,54 @@ export function NewsMarketTape({
       : moodScore <= 42
         ? t("Bearish")
         : t("Neutral");
+
+  const warningState = useMemo(() => {
+    const newestPub = events.reduce(
+      (max, ev) => (ev.publishedAt > max ? ev.publishedAt : max),
+      0,
+    );
+    const cutoff = newestPub > 0 ? newestPub - 1800 : 0;
+    let urgentCount = 0;
+    for (const ev of events) {
+      if (ev.publishedAt > 0 && ev.publishedAt < cutoff) continue;
+      if (
+        ev.lane === "fast" ||
+        ev.urgency >= 0.72 ||
+        (ev.importance ?? 0) >= 75
+      ) {
+        urgentCount += 1;
+      }
+    }
+    const velocityZ = pulseSnapshot?.sentiment4D?.velocityZScore ?? 0;
+    const diverging = pulseSnapshot?.sentiment4D?.alignment === "diverging";
+
+    let level: 1 | 2 | 3 | 4 = 1;
+    let label = t("Calm");
+    let tone: "is-calm" | "is-watch" | "is-warn" | "is-alert" = "is-calm";
+    if (urgentCount >= 5 || velocityZ >= 6 || bearPct >= 45) {
+      level = 4;
+      label = t("Alert");
+      tone = "is-alert";
+    } else if (
+      urgentCount >= 2 ||
+      velocityZ >= 3 ||
+      bearPct >= 30 ||
+      diverging
+    ) {
+      level = 3;
+      label = t("Elevated");
+      tone = "is-warn";
+    } else if (
+      urgentCount >= 1 ||
+      velocityZ >= 1.5 ||
+      bullPct + bearPct >= 25
+    ) {
+      level = 2;
+      label = t("Watch");
+      tone = "is-watch";
+    }
+    return { level, label, tone, urgentCount, velocityZ, diverging };
+  }, [events, pulseSnapshot, bullPct, bearPct, t]);
 
   return (
     <div
@@ -303,30 +328,10 @@ export function NewsMarketTape({
       </div>
 
       <div className="nws-tape-right">
-        {breakingFlash && (
-          <button
-            type="button"
-            className="nws-tape-flash"
-            data-testid="news-tape-flash"
-            title={`${breakingFlash.sourceName}: ${displayEventTitle(breakingFlash)}`}
-            onClick={() => onSelectEvent(breakingFlash)}
-          >
-            <Zap size={10} className="nws-fast-ico" aria-hidden="true" />
-            <span className="nws-tape-flash-txt">
-              {cleanFlashHeadline(displayEventTitle(breakingFlash))}
-            </span>
-            {breakingFlash.publishedAt > 0 && (
-              <span className="nws-tape-flash-age f-mono">
-                {formatRelativeTime(breakingFlash.publishedAt)}
-              </span>
-            )}
-          </button>
-        )}
-
         <div
-          className="nws-tape-mood"
+          className="nws-tape-mood is-expanded"
           data-testid="news-tape-mood"
-          title={`${moodLabel} · ${bullPct}% ${t("Bullish")} / ${bearPct}% ${t("Bearish")}`}
+          title={`${moodLabel} (${moodScore}/100) · ${bullPct}% ${t("Bullish")} · ${neutralPct}% ${t("Neutral")} · ${bearPct}% ${t("Bearish")}`}
         >
           <span className={`nws-status-dot ${moodTone}`} aria-hidden="true" />
           <span className="f-mono nws-tape-mood-val">{moodScore}</span>
@@ -336,11 +341,45 @@ export function NewsMarketTape({
               style={{ width: `${bullPct}%` }}
             />
             <span
+              className="nws-tape-mood-neu"
+              style={{ width: `${neutralPct}%` }}
+            />
+            <span
               className="nws-tape-mood-bear"
               style={{ width: `${bearPct}%` }}
             />
           </span>
+          <span className="f-mono nws-tape-mood-pcts">
+            <span className="is-bull">{bullPct}%</span>
+            <span className="nws-tape-mood-sep">/</span>
+            <span className="is-bear">{bearPct}%</span>
+          </span>
         </div>
+
+        <button
+          type="button"
+          className={`nws-tape-warn ${warningState.tone}`}
+          data-testid="news-tape-warning"
+          title={`${t("Risk")}: ${warningState.label} · ${warningState.urgentCount} ${t("Fast")} · ${warningState.velocityZ.toFixed(1)}σ${warningState.diverging ? ` · ${t("Diverging")}` : ""}`}
+          onClick={() => onSelectWarning?.()}
+        >
+          <ShieldAlert size={11} aria-hidden="true" />
+          <span className="nws-tape-warn-pips" aria-hidden="true">
+            {[1, 2, 3, 4].map((pip) => (
+              <span
+                key={pip}
+                className={`nws-tape-warn-pip ${pip <= warningState.level ? "is-on" : ""}`}
+              />
+            ))}
+          </span>
+          <span className="nws-tape-warn-lbl">{warningState.label}</span>
+          {warningState.urgentCount > 0 && (
+            <span className="nws-tape-warn-cnt f-mono">
+              <Zap size={9} aria-hidden="true" />
+              {warningState.urgentCount}
+            </span>
+          )}
+        </button>
 
         <button
           type="button"

@@ -136,7 +136,7 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 			writeError(w, 400, err.Error())
 			return
 		}
-		summary, err := svc.GetMapSummaryForLang(ctx, q.Get("category"), minUrgency, hours, q.Get("translateLang"))
+		summary, err := svc.GetMapSummaryFiltered(ctx, q.Get("category"), minUrgency, hours, q.Get("lang"), q.Get("translateLang"))
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return

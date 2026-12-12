@@ -1126,12 +1126,19 @@ func (s *Service) IngestFastLaneEvents(ctx context.Context, src SourceConfig, ev
 
 // GetMapSummary returns geo-pinned events, multi-source clusters, and regional counts.
 func (s *Service) GetMapSummary(ctx context.Context, category string, minUrgency float64, hours int) (MapSummary, error) {
-	return s.GetMapSummaryForLang(ctx, category, minUrgency, hours, "")
+	return s.GetMapSummaryFiltered(ctx, category, minUrgency, hours, "", "")
 }
 
 // GetMapSummaryForLang returns geo-pinned events, clusters, and regional counts hydrated with
 // cached SQLite translations for translateLang (or Stage2Config.TranslateTargetLang when AutoTranslate is on).
 func (s *Service) GetMapSummaryForLang(ctx context.Context, category string, minUrgency float64, hours int, translateLang string) (MapSummary, error) {
+	return s.GetMapSummaryFiltered(ctx, category, minUrgency, hours, "", translateLang)
+}
+
+// GetMapSummaryFiltered returns geo-pinned events, clusters, regional counts, and detected
+// language distribution filtered by langFilter ("", "all", "en", or ISO code) and hydrated
+// with cached SQLite translations for translateLang.
+func (s *Service) GetMapSummaryFiltered(ctx context.Context, category string, minUrgency float64, hours int, langFilter, translateLang string) (MapSummary, error) {
 	if err := s.ensureFixtureSeed(ctx); err != nil {
 		return MapSummary{}, err
 	}
@@ -1142,16 +1149,34 @@ func (s *Service) GetMapSummaryForLang(ctx context.Context, category string, min
 		}
 		since = s.now().UTC().Unix() - int64(hours)*3600
 	}
+	normLang := strings.ToLower(strings.TrimSpace(langFilter))
+	fetchLimit := 250
+	if normLang != "" && normLang != "all" {
+		fetchLimit = 500
+	}
 	events, err := s.store.listEvents(ctx, EventFilter{
 		Category:   category,
 		MinUrgency: minUrgency,
 		Since:      since,
-		Limit:      250,
+		Limit:      fetchLimit,
 	})
 	if err != nil {
 		return MapSummary{}, err
 	}
 	events = enrichEventsTopicsAndFilterNoise(events)
+	langCounts := map[string]int{}
+	filtered := make([]IntelEvent, 0, min(len(events), 250))
+	for _, ev := range events {
+		code := DetectHeadlineLanguage(ev.Title, ev.Summary)
+		langCounts[code]++
+		if normLang != "" && normLang != "all" && code != normLang {
+			continue
+		}
+		if len(filtered) < 250 {
+			filtered = append(filtered, ev)
+		}
+	}
+	events = filtered
 	trLang := NormalizeTranslateLang(translateLang)
 	if trLang == "" {
 		cfg := s.GetStage2Config()
@@ -1168,6 +1193,7 @@ func (s *Service) GetMapSummaryForLang(ctx context.Context, category string, min
 		Events:       events,
 		Clusters:     BuildClusters(events),
 		RegionCounts: regionCounts,
+		LangCounts:   langCounts,
 		UpdatedAt:    s.now().UTC().Unix(),
 	}, nil
 }
