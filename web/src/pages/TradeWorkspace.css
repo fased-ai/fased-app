@@ -4376,11 +4376,12 @@ select.trd-tif-inline {
   position: relative;
 }
 
-.trd-mp-venue-tab {
+.wt button.trd-mp-venue-tab {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   height: 30px;
+  min-height: 30px;
   padding: 0 9px;
   border: 0;
   border-radius: 0;
@@ -4397,11 +4398,11 @@ select.trd-tif-inline {
     border-color 0.12s ease;
 }
 
-.trd-mp-venue-tab:hover {
+.wt button.trd-mp-venue-tab:hover {
   color: var(--wt-text);
 }
 
-.trd-mp-venue-tab.is-active {
+.wt button.trd-mp-venue-tab.is-active {
   color: var(--wt-text);
   border-bottom-color: var(--shell-accent);
 }
@@ -4510,12 +4511,13 @@ select.trd-tif-inline {
   border-bottom: 1px solid var(--wt-border);
 }
 
-.trd-hl-tab {
+.wt button.trd-hl-tab {
   background: transparent;
   border: 0;
   border-radius: 0;
   border-bottom: 2px solid transparent;
   margin-bottom: -1px;
+  min-height: 28px;
   padding: 5px 8px;
   font-size: 11.5px;
   font-weight: 600;
@@ -4524,11 +4526,11 @@ select.trd-tif-inline {
   white-space: nowrap;
 }
 
-.trd-hl-tab:hover {
+.wt button.trd-hl-tab:hover {
   color: var(--wt-text);
 }
 
-.trd-hl-tab.is-active {
+.wt button.trd-hl-tab.is-active {
   color: var(--wt-text);
   border-bottom-color: var(--shell-accent);
 }
