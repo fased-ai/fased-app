@@ -3,6 +3,8 @@ import type { JournalEntry } from "../../quantlab-desk";
 import {
   buildEquityDrawdownSvg,
   buildMonthCalendar,
+  classifyJournalEntryMode,
+  computeIdeaRiskReward,
   computeTradeJournalAnalytics,
   exportJournalCsv,
   formatJournalPrice,
@@ -285,5 +287,41 @@ describe("trade-journal-analytics", () => {
       0,
     );
     expect(totalRBinCount).toBe(2);
+  });
+
+  it("classifies live vs paper journal entries and computes idea R:R ratios cleanly", () => {
+    expect(
+      classifyJournalEntryMode({
+        source: "paper",
+        mode: "paper",
+        venue: "hyperliquid",
+      }),
+    ).toBe("paper");
+    expect(
+      classifyJournalEntryMode({
+        source: "replay",
+        mode: "manual",
+        venue: "hyperliquid",
+      }),
+    ).toBe("paper");
+    expect(
+      classifyJournalEntryMode({
+        source: "hyperliquid",
+        mode: "live",
+        venue: "hyperliquid",
+      }),
+    ).toBe("live");
+    expect(
+      classifyJournalEntryMode({
+        source: "lighter",
+        mode: "live",
+        venue: "lighter",
+      }),
+    ).toBe("live");
+
+    expect(computeIdeaRiskReward(100, 130, 90, "long")).toBeCloseTo(3.0, 4);
+    expect(computeIdeaRiskReward(100, 75, 110, "short")).toBeCloseTo(2.5, 4);
+    expect(computeIdeaRiskReward(100, 90, 95, "long")).toBeNull();
+    expect(computeIdeaRiskReward(100, 0, 90, "long")).toBeNull();
   });
 });

@@ -1,9 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useCore } from "../../core";
 import { useUI } from "../../ui-preferences";
 import {
+  Activity,
   ArrowLeft,
   ArrowRight,
+  ArrowUpRight,
   BarChart3,
   Calendar,
   Camera,
@@ -24,19 +33,23 @@ import {
   annotateDeskJournal,
   createDeskJournalEntry,
   deleteDeskJournalEntry,
-  deleteDeskLesson,
   importDeskJournalCSV,
+  listDeskIdeas,
   listDeskJournal,
   listDeskLessons,
   syncDeskJournal,
-  saveDeskLesson,
+  type IdeaRecord,
   type JournalEntry,
   type LessonRecord,
 } from "../../quantlab-desk";
+import { venueDisplayName } from "../../market-data";
 import { Dialog } from "../shared";
+import { MarketAssetIcon } from "../shared/MarketAssetIcon";
+import { JournalIdeasSection } from "./JournalIdeasSection";
 import {
   buildEquityDrawdownSvg,
   buildMonthCalendar,
+  classifyJournalEntryMode,
   computeTradeJournalAnalytics,
   downloadJournalCsv,
   downloadJournalCsvTemplate,
@@ -44,6 +57,8 @@ import {
   formatJournalR,
   normalizeJournalEntryOutcome,
   type JournalAttributionDimension,
+  type JournalScopeMode,
+  type UnifiedOpenPosition,
 } from "./trade-journal-analytics";
 
 const MAX_SCREENSHOT_BYTES = 256 * 1024;
@@ -93,6 +108,12 @@ function fmtCompactCellUsd(value: number): string {
   return "$0";
 }
 
+function fmtShortDate(tsMs: number): string {
+  if (!tsMs) return "—";
+  const d = new Date(tsMs);
+  return `${String(d.getUTCMonth() + 1).padStart(2, "0")}/${String(d.getUTCDate()).padStart(2, "0")} ${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`;
+}
+
 async function resizeImageFileToDataUrl(file: Blob): Promise<string> {
   const url = URL.createObjectURL(file);
   try {
@@ -131,10 +152,24 @@ async function resizeImageFileToDataUrl(file: Blob): Promise<string> {
 export function TradeJournalTab({
   defaultSymbol = "BTC",
   startingEquityUsd,
+  activeView = "overview",
+  livePositions = [],
+  loadingPositions = false,
+  onRefreshPositions,
+  onOpenPositionInTrade,
+  onSendIdeaToTicket,
+  onIdeasCountChange,
   onReplayOnChart,
 }: {
   defaultSymbol?: string;
   startingEquityUsd?: number;
+  activeView?: "overview" | "ideas";
+  livePositions?: UnifiedOpenPosition[];
+  loadingPositions?: boolean;
+  onRefreshPositions?: () => void;
+  onOpenPositionInTrade?: (pos: UnifiedOpenPosition) => void;
+  onSendIdeaToTicket?: (idea: IdeaRecord) => void;
+  onIdeasCountChange?: (count: number) => void;
   onReplayOnChart?: (
     venue: string,
     symbol: string,
@@ -145,6 +180,8 @@ export function TradeJournalTab({
   const { t } = useUI();
   const [entries, setEntries] = useState<JournalEntry[]>([]);
   const [lessons, setLessons] = useState<LessonRecord[]>([]);
+  const [ideas, setIdeas] = useState<IdeaRecord[]>([]);
+  const [scopeMode, setScopeMode] = useState<JournalScopeMode>("all");
   const [symbolFilter, setSymbolFilter] = useState("");
   const [outcomeFilter, setOutcomeFilter] = useState("ALL");
   const [sourceFilter, setSourceFilter] = useState("ALL");
@@ -152,10 +189,6 @@ export function TradeJournalTab({
   const [attrDim, setAttrDim] = useState<JournalAttributionDimension>("setup");
   const [selectedDay, setSelectedDay] = useState<string>("");
   const [calMonthOffset, setCalMonthOffset] = useState(0);
-
-  const [newCategory, setNewCategory] = useState("risk");
-  const [newSymbol, setNewSymbol] = useState(defaultSymbol);
-  const [newRule, setNewRule] = useState("");
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editSetupTag, setEditSetupTag] = useState("");
@@ -217,7 +250,7 @@ export function TradeJournalTab({
     if (core.mode !== "ready") return;
     setError("");
     try {
-      const [jRes, lRes] = await Promise.all([
+      const [jRes, lRes, iRes] = await Promise.all([
         listDeskJournal(core, {
           symbol: symbolFilter.trim() || undefined,
           outcome: outcomeFilter === "ALL" ? undefined : outcomeFilter,
@@ -226,26 +259,73 @@ export function TradeJournalTab({
           limit: 2500,
         }),
         listDeskLessons(core, 100),
+        listDeskIdeas(core, { limit: 200 }),
       ]);
       setEntries(jRes.journal ?? []);
       setLessons(lRes.lessons ?? []);
+      const nextIdeas = iRes.ideas ?? [];
+      setIdeas(nextIdeas);
+      onIdeasCountChange?.(nextIdeas.length);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
-  }, [core, outcomeFilter, sourceFilter, symbolFilter, tagFilter]);
+  }, [
+    core,
+    onIdeasCountChange,
+    outcomeFilter,
+    sourceFilter,
+    symbolFilter,
+    tagFilter,
+  ]);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
+  useEffect(() => {
+    if (!detailId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDetailId(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [detailId]);
+
+  const scopedPositions = useMemo(() => {
+    const q = symbolFilter.trim().toLowerCase();
+    return livePositions.filter((pos) => {
+      if (scopeMode === "paper" && pos.mode !== "paper") return false;
+      if (scopeMode === "live" && pos.mode === "paper") return false;
+      if (q && !pos.symbol.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [livePositions, scopeMode, symbolFilter]);
+
+  const totalUnrealizedUsd = useMemo(
+    () =>
+      scopedPositions.reduce(
+        (acc, p) =>
+          acc + (Number.isFinite(p.unrealizedPnlUsd) ? p.unrealizedPnlUsd : 0),
+        0,
+      ),
+    [scopedPositions],
+  );
+
+  const scopedEntries = useMemo(() => {
+    if (scopeMode === "all") return entries;
+    return entries.filter(
+      (entry) => classifyJournalEntryMode(entry) === scopeMode,
+    );
+  }, [entries, scopeMode]);
+
   const analytics = useMemo(
     () =>
       computeTradeJournalAnalytics(
-        entries,
+        scopedEntries,
         Date.now(),
         startingEquityUsd && startingEquityUsd > 0 ? startingEquityUsd : 10000,
       ),
-    [entries, startingEquityUsd],
+    [scopedEntries, startingEquityUsd],
   );
   const equitySvg = useMemo(
     () => buildEquityDrawdownSvg(analytics.equityCurve, 560, 176),
@@ -254,11 +334,11 @@ export function TradeJournalTab({
   const calGrid = useMemo(() => {
     const base = new Date();
     return buildMonthCalendar(
-      entries,
+      scopedEntries,
       base.getUTCFullYear(),
       base.getUTCMonth() + calMonthOffset,
     );
-  }, [calMonthOffset, entries]);
+  }, [calMonthOffset, scopedEntries]);
 
   const activeHoursUtc = useMemo(
     () => analytics.byHourUtc.filter((h) => h.trades > 0),
@@ -278,13 +358,13 @@ export function TradeJournalTab({
   );
 
   const visibleEntries = useMemo(() => {
-    if (!selectedDay) return entries;
-    return entries.filter((entry) => {
+    if (!selectedDay) return scopedEntries;
+    return scopedEntries.filter((entry) => {
       const ts = entry.closedAt || entry.createdAt || entry.updatedAt || 0;
       if (!ts) return false;
       return new Date(ts).toISOString().slice(0, 10) === selectedDay;
     });
-  }, [entries, selectedDay]);
+  }, [scopedEntries, selectedDay]);
 
   const attrRows = useMemo(() => {
     switch (attrDim) {
@@ -310,6 +390,7 @@ export function TradeJournalTab({
         `${t("Synced fills")}: ${res.synced} ${t("new")} · ${res.total} ${t("total")}`,
       );
       await refresh();
+      onRefreshPositions?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -544,9 +625,9 @@ export function TradeJournalTab({
         : rawSym.toUpperCase();
       const now = Date.now();
       await createDeskJournalEntry(core, {
-        source: "manual",
+        source: logVenue === "paper" ? "paper" : "manual",
         venue: logVenue,
-        mode: "manual",
+        mode: logVenue === "paper" ? "paper" : "manual",
         symbol: normalizedSym,
         side: logSide,
         entryPrice: entryP,
@@ -643,7 +724,7 @@ export function TradeJournalTab({
     if (!ctx2d) return;
     const cs = getComputedStyle(rootRef.current || document.documentElement);
     const bg = cs.getPropertyValue("--wt-bg").trim() || "Canvas";
-    const panel = cs.getPropertyValue("--wt-panel").trim() || "Canvas";
+    const panel = cs.getPropertyValue("--wt-surface").trim() || "Canvas";
     const text = cs.getPropertyValue("--wt-text").trim() || "CanvasText";
     const muted = cs.getPropertyValue("--wt-muted").trim() || "GrayText";
     const pos = cs.getPropertyValue("--wt-ok").trim() || "Green";
@@ -701,59 +782,6 @@ export function TradeJournalTab({
     setShareDataUrl(canvas.toDataURL("image/png"));
   }
 
-  async function handleAddLesson(e: React.FormEvent) {
-    e.preventDefault();
-    if (!newRule.trim()) return;
-    setBusy(true);
-    setError("");
-    try {
-      await saveDeskLesson(core, {
-        category: newCategory,
-        symbol: newSymbol.trim().toUpperCase(),
-        rule: newRule.trim(),
-      });
-      setNewRule("");
-      await refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleToggleLesson(lesson: LessonRecord) {
-    setBusy(true);
-    setError("");
-    try {
-      await saveDeskLesson(core, {
-        id: lesson.id,
-        category: lesson.category,
-        symbol: lesson.symbol,
-        rule: lesson.rule,
-        sourceTradeId: lesson.sourceTradeId,
-        active: !lesson.active,
-      });
-      await refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleDeleteLesson(id: string) {
-    setBusy(true);
-    setError("");
-    try {
-      await deleteDeskLesson(core, id);
-      await refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
   function handleSelectAttributionRow(key: string) {
     if (key === "untagged" || key === "UNKNOWN") return;
     if (attrDim === "source") {
@@ -767,21 +795,59 @@ export function TradeJournalTab({
 
   const netPositive = analytics.summary.netPnlUsd >= 0;
 
+  if (activeView === "ideas") {
+    return (
+      <div className="jrn-container" ref={rootRef}>
+        <JournalIdeasSection
+          ideas={ideas}
+          lessons={lessons}
+          defaultSymbol={defaultSymbol}
+          onChanged={refresh}
+          onSendIdeaToTicket={onSendIdeaToTicket}
+        />
+      </div>
+    );
+  }
+
   return (
-    <div className="trd-subview" ref={rootRef}>
-      <div className="trd-subbar trd-journal-toolbar">
-        <div className="trd-field-grid trd-journal-filters">
-          <label className="trd-field">
-            <span>{t("Symbol")}</span>
+    <div className="jrn-container" ref={rootRef}>
+      {/* Top Bar: All | Live | Paper Scope + Inline Filters + Actions */}
+      <div className="jrn-topbar">
+        <div className="jrn-topbar-left">
+          <div
+            className="jrn-scope-seg"
+            role="group"
+            aria-label={t("Ledger scope")}
+          >
+            {(
+              [
+                ["all", t("All")],
+                ["live", t("Live")],
+                ["paper", t("Paper")],
+              ] as const
+            ).map(([modeId, label]) => (
+              <button
+                key={modeId}
+                type="button"
+                className={`jrn-scope-btn ${scopeMode === modeId ? "is-active" : ""}`}
+                data-testid={`journal-scope-${modeId}`}
+                aria-pressed={scopeMode === modeId}
+                onClick={() => setScopeMode(modeId)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="jrn-filter-inline">
             <input
+              aria-label={t("Symbol")}
               value={symbolFilter}
               onChange={(e) => setSymbolFilter(e.target.value)}
-              placeholder={t("All")}
+              placeholder={t("Symbol")}
             />
-          </label>
-          <label className="trd-field">
-            <span>{t("Outcome")}</span>
             <select
+              aria-label={t("Outcome")}
               value={outcomeFilter}
               onChange={(e) => setOutcomeFilter(e.target.value)}
             >
@@ -793,10 +859,8 @@ export function TradeJournalTab({
               <option value="STOPPED_OUT">STOPPED_OUT</option>
               <option value="REJECTED">{t("Rejected")}</option>
             </select>
-          </label>
-          <label className="trd-field">
-            <span>{t("Source")}</span>
             <select
+              aria-label={t("Source")}
               value={sourceFilter}
               onChange={(e) => setSourceFilter(e.target.value)}
               data-testid="journal-source-filter"
@@ -809,19 +873,17 @@ export function TradeJournalTab({
               <option value="solana">Solana</option>
               <option value="csv">CSV</option>
             </select>
-          </label>
-          <label className="trd-field">
-            <span>{t("Tags")}</span>
             <input
+              aria-label={t("Tags")}
               value={tagFilter}
               onChange={(e) => setTagFilter(e.target.value)}
               placeholder={t("Filter tag")}
               data-testid="journal-tag-filter"
             />
-          </label>
+          </div>
         </div>
 
-        <div className="trd-toolbar-actions">
+        <div className="jrn-topbar-actions">
           <button
             type="button"
             className="trade-mini-btn"
@@ -857,8 +919,8 @@ export function TradeJournalTab({
             type="button"
             className="trade-mini-btn"
             data-testid="journal-export-btn"
-            disabled={entries.length === 0}
-            onClick={() => downloadJournalCsv(entries)}
+            disabled={scopedEntries.length === 0}
+            onClick={() => downloadJournalCsv(scopedEntries)}
           >
             <Download size={13} />
             {t("Export CSV")}
@@ -886,57 +948,69 @@ export function TradeJournalTab({
         </div>
       )}
 
-      {/* Journal KPI Summary Strip */}
-      <div className="trd-kpi-grid" data-testid="journal-kpi-strip">
-        <div className="trd-kpi-tile">
-          <span>{t("Net PnL")}</span>
-          <strong className={`mono ${netPositive ? "wt-pos" : "wt-neg"}`}>
+      {/* Flat 6-KPI Performance Band (#mine/portfolio style) */}
+      <div className="jrn-kpi-band" data-testid="journal-kpi-strip">
+        <div className="jrn-kpi-cell">
+          <span className="jrn-kpi-label">{t("Net PnL")}</span>
+          <strong
+            className={`jrn-kpi-value mono ${netPositive ? "wt-pos" : "wt-neg"}`}
+          >
             {fmtUsdSigned(analytics.summary.netPnlUsd)}
           </strong>
+          <span className="jrn-kpi-sub mono">
+            {scopedPositions.length > 0
+              ? `${t("Open")}: ${fmtUsdSigned(totalUnrealizedUsd)}`
+              : `${analytics.summary.closedCount} ${t("closed")}`}
+          </span>
         </div>
-        <div className="trd-kpi-tile">
-          <span>{t("Win rate")}</span>
-          <strong className="mono">
-            {analytics.summary.winRatePct.toFixed(1)}% ({analytics.summary.wins}
-            W/
-            {analytics.summary.losses}L)
+        <div className="jrn-kpi-cell">
+          <span className="jrn-kpi-label">{t("Win rate")}</span>
+          <strong className="jrn-kpi-value mono">
+            {analytics.summary.winRatePct.toFixed(1)}%
           </strong>
+          <span className="jrn-kpi-sub mono">
+            {analytics.summary.wins}W / {analytics.summary.losses}L
+          </span>
         </div>
-        <div className="trd-kpi-tile">
-          <span>{t("Profit factor")}</span>
-          <strong className="mono">
+        <div className="jrn-kpi-cell">
+          <span className="jrn-kpi-label">{t("Profit factor")}</span>
+          <strong className="jrn-kpi-value mono">
             {analytics.summary.profitFactor === null
               ? "∞"
               : analytics.summary.profitFactor.toFixed(2)}
           </strong>
+          <span className="jrn-kpi-sub mono">
+            {t("Best")} {fmtCompactCellUsd(analytics.summary.bestTradeUsd)}
+          </span>
         </div>
-        <div className="trd-kpi-tile">
-          <span>{t("Expectancy")}</span>
+        <div className="jrn-kpi-cell">
+          <span className="jrn-kpi-label">{t("Expectancy")}</span>
           <strong
-            className={`mono ${analytics.summary.expectancyUsd >= 0 ? "wt-pos" : "wt-neg"}`}
+            className={`jrn-kpi-value mono ${analytics.summary.expectancyUsd >= 0 ? "wt-pos" : "wt-neg"}`}
           >
-            {fmtUsdSigned(analytics.summary.expectancyUsd)} (
+            {fmtUsdSigned(analytics.summary.expectancyUsd)}
+          </strong>
+          <span className="jrn-kpi-sub mono">
             {analytics.summary.rTradeCount > 0
               ? `${analytics.summary.avgR >= 0 ? "+" : ""}${analytics.summary.avgR.toFixed(2)}R`
               : t("No SL")}
-            )
-          </strong>
+          </span>
         </div>
-        <div className="trd-kpi-tile">
-          <span>{t("Max drawdown")}</span>
-          <strong className="mono wt-neg">
+        <div className="jrn-kpi-cell">
+          <span className="jrn-kpi-label">{t("Max drawdown")}</span>
+          <strong className="jrn-kpi-value mono wt-neg">
             -{fmtUsdAbs(analytics.summary.maxDrawdownUsd)}
           </strong>
+          <span className="jrn-kpi-sub mono">
+            {analytics.summary.maxDrawdownPct.toFixed(1)}%
+          </span>
         </div>
-        <div className="trd-kpi-tile">
-          <span>{t("Fees")}</span>
-          <strong className="mono">
+        <div className="jrn-kpi-cell">
+          <span className="jrn-kpi-label">{t("Fees")}</span>
+          <strong className="jrn-kpi-value mono">
             {fmtUsdAbs(analytics.summary.totalFeesUsd)}
           </strong>
-        </div>
-        <div className="trd-kpi-tile">
-          <span>{t("Avg MAE / MFE")}</span>
-          <strong className="mono">
+          <span className="jrn-kpi-sub mono">
             <span className="wt-neg">
               -{fmtUsdAbs(analytics.summary.avgMaeUsd)}
             </span>{" "}
@@ -944,26 +1018,160 @@ export function TradeJournalTab({
             <span className="wt-pos">
               +{fmtUsdAbs(analytics.summary.avgMfeUsd)}
             </span>
-          </strong>
+          </span>
         </div>
       </div>
 
-      {/* Equity & Drawdown + Calendar Heatmap */}
-      <div className="trd-two-col">
-        <section className="trd-card" data-testid="journal-equity-card">
-          <header className="trd-card-head">
+      {/* Live Open Positions Strip (Paper + Hyperliquid + Lighter) */}
+      <section className="jrn-section" data-testid="journal-open-positions">
+        <header className="jrn-section-head">
+          <div className="jrn-section-title">
             <h2>
-              <TrendingUp size={15} />
-              {t("Equity & drawdown")}
+              <Activity size={15} aria-hidden="true" />
+              {t("Open Positions")}
             </h2>
-            <span className="subtle mono">
-              {analytics.summary.closedCount} {t("closed")}
+            <span className="jrn-count-pill mono">
+              {scopedPositions.length}
             </span>
+            {scopedPositions.length > 0 && (
+              <span
+                className={`mono ${totalUnrealizedUsd >= 0 ? "wt-pos" : "wt-neg"}`}
+              >
+                {fmtUsdSigned(totalUnrealizedUsd)}
+              </span>
+            )}
+          </div>
+          {onRefreshPositions && (
+            <button
+              type="button"
+              className="f-icon-btn"
+              aria-label={t("Refresh")}
+              title={t("Refresh")}
+              disabled={loadingPositions}
+              onClick={onRefreshPositions}
+            >
+              <RefreshCw
+                size={13}
+                className={loadingPositions ? "spin" : undefined}
+                aria-hidden="true"
+              />
+            </button>
+          )}
+        </header>
+
+        {scopedPositions.length === 0 ? (
+          <div className="jrn-empty-strip">
+            <span>{t("No open positions in this scope.")}</span>
+          </div>
+        ) : (
+          <div className="jrn-table-wrap">
+            <table className="jrn-table">
+              <thead>
+                <tr>
+                  <th>{t("Account")}</th>
+                  <th>{t("Market")}</th>
+                  <th>{t("Side")}</th>
+                  <th className="is-num">{t("Size")}</th>
+                  <th className="is-num">
+                    {t("Entry")} → {t("Mark")}
+                  </th>
+                  <th className="is-num">{t("Unrealized PnL")}</th>
+                  <th className="is-num">{t("Action")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {scopedPositions.map((pos) => (
+                  <tr key={pos.key}>
+                    <td>
+                      <span className="jrn-acct-cell">
+                        <span className={`jrn-mode-badge is-${pos.mode}`}>
+                          {pos.mode === "paper"
+                            ? t("Paper")
+                            : pos.mode === "testnet"
+                              ? t("Testnet")
+                              : t("Live")}
+                        </span>
+                        <span>{pos.accountLabel}</span>
+                      </span>
+                    </td>
+                    <td>
+                      <div className="jrn-mkt-cell">
+                        <MarketAssetIcon
+                          symbol={pos.symbol}
+                          venue={pos.venue}
+                          size={20}
+                        />
+                        <div className="jrn-mkt-cell-meta">
+                          <strong>{pos.symbol}</strong>
+                          <span>{venueDisplayName(pos.venue)}</span>
+                        </div>
+                      </div>
+                    </td>
+                    <td>
+                      <span
+                        className={`jrn-side-pill ${pos.side === "short" ? "is-short" : "is-long"}`}
+                      >
+                        {pos.side === "short" ? t("Short") : t("Long")}
+                        {pos.leverage ? ` ${pos.leverage}x` : ""}
+                      </span>
+                    </td>
+                    <td className="is-num mono">
+                      {pos.size >= 100
+                        ? pos.size.toFixed(2)
+                        : pos.size.toFixed(4)}
+                    </td>
+                    <td className="is-num mono">
+                      {formatJournalPrice(pos.entryPrice)} →{" "}
+                      {formatJournalPrice(pos.markPrice || pos.entryPrice)}
+                    </td>
+                    <td
+                      className={`is-num mono ${pos.unrealizedPnlUsd >= 0 ? "wt-pos" : "wt-neg"}`}
+                    >
+                      {fmtUsdSigned(pos.unrealizedPnlUsd)}
+                      {typeof pos.roePct === "number" &&
+                      Number.isFinite(pos.roePct)
+                        ? ` (${pos.roePct >= 0 ? "+" : ""}${pos.roePct.toFixed(1)}%)`
+                        : ""}
+                    </td>
+                    <td className="is-num">
+                      {onOpenPositionInTrade && (
+                        <button
+                          type="button"
+                          className="trade-mini-btn"
+                          data-testid={`journal-open-pos-${pos.symbol}`}
+                          onClick={() => onOpenPositionInTrade(pos)}
+                        >
+                          {t("Open in Trade")}
+                          <ArrowUpRight size={12} aria-hidden="true" />
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* Equity & Drawdown + Calendar Heatmap */}
+      <div className="jrn-grid-analytics">
+        <section className="jrn-section" data-testid="journal-equity-card">
+          <header className="jrn-section-head">
+            <div className="jrn-section-title">
+              <h2>
+                <TrendingUp size={15} aria-hidden="true" />
+                {t("Equity & drawdown")}
+              </h2>
+              <span className="jrn-count-pill mono">
+                {analytics.summary.closedCount} {t("closed")}
+              </span>
+            </div>
           </header>
           {analytics.equityCurve.length === 0 ? (
-            <p className="subtle trd-empty-hint">
-              {t("No closed trades in filter yet.")}
-            </p>
+            <div className="jrn-empty-strip">
+              <span>{t("No closed trades in filter yet.")}</span>
+            </div>
           ) : (
             <div className="trd-chart-frame">
               <svg
@@ -982,19 +1190,19 @@ export function TradeJournalTab({
                 />
                 <path
                   d={equitySvg.areaPath}
-                  fill={netPositive ? "var(--wt-pos)" : "var(--wt-neg)"}
+                  fill={netPositive ? "var(--wt-ok)" : "var(--wt-danger)"}
                   fillOpacity={0.14}
                 />
                 <path
                   d={equitySvg.equityPath}
                   fill="none"
-                  stroke={netPositive ? "var(--wt-pos)" : "var(--wt-neg)"}
+                  stroke={netPositive ? "var(--wt-ok)" : "var(--wt-danger)"}
                   strokeWidth={2}
                 />
                 <path
                   d={equitySvg.drawdownPath}
                   fill="none"
-                  stroke="var(--wt-neg)"
+                  stroke="var(--wt-danger)"
                   strokeOpacity={0.65}
                   strokeDasharray="4 3"
                   strokeWidth={1.3}
@@ -1016,12 +1224,14 @@ export function TradeJournalTab({
           )}
         </section>
 
-        <section className="trd-card" data-testid="journal-calendar-card">
-          <header className="trd-card-head">
-            <h2>
-              <Calendar size={14} />
-              {t("Calendar heatmap")}
-            </h2>
+        <section className="jrn-section" data-testid="journal-calendar-card">
+          <header className="jrn-section-head">
+            <div className="jrn-section-title">
+              <h2>
+                <Calendar size={14} aria-hidden="true" />
+                {t("Calendar heatmap")}
+              </h2>
+            </div>
             <div className="trd-cal-nav">
               {selectedDay && (
                 <button
@@ -1034,7 +1244,7 @@ export function TradeJournalTab({
               )}
               <button
                 type="button"
-                className="trade-icon-btn"
+                className="f-icon-btn"
                 aria-label={t("Previous month")}
                 data-testid="journal-cal-prev"
                 onClick={() => setCalMonthOffset((v) => v - 1)}
@@ -1049,7 +1259,7 @@ export function TradeJournalTab({
               </span>
               <button
                 type="button"
-                className="trade-icon-btn"
+                className="f-icon-btn"
                 aria-label={t("Next month")}
                 data-testid="journal-cal-next"
                 onClick={() => setCalMonthOffset((v) => v + 1)}
@@ -1106,14 +1316,342 @@ export function TradeJournalTab({
         </section>
       </div>
 
-      {/* R-Multiple Distribution & Time-of-Day Attribution */}
-      <div className="trd-two-col">
-        <section className="trd-card" data-testid="journal-rdist-card">
-          <header className="trd-card-head">
+      {/* Closed Trades Flat Hairline Table (ZERO nested scroll box) */}
+      <section className="jrn-section" data-testid="desk-journal-list">
+        <header className="jrn-section-head">
+          <div className="jrn-section-title">
+            <h2>{t("Closed Trades")}</h2>
+            <span className="jrn-count-pill mono">{visibleEntries.length}</span>
+            {selectedDay && (
+              <span className="jrn-count-pill mono">{selectedDay}</span>
+            )}
+          </div>
+        </header>
+
+        {visibleEntries.length === 0 ? (
+          <div className="jrn-empty-strip">
+            <span>{t("No journal entries yet.")}</span>
+          </div>
+        ) : (
+          <div className="jrn-table-wrap">
+            <table className="jrn-table">
+              <thead>
+                <tr>
+                  <th>{t("Date")}</th>
+                  <th>{t("Mode")}</th>
+                  <th>{t("Market")}</th>
+                  <th>{t("Side")}</th>
+                  <th className="is-num">
+                    {t("Entry")} → {t("Exit")}
+                  </th>
+                  <th className="is-num">{t("Qty")}</th>
+                  <th className="is-num">{t("Net PnL")}</th>
+                  <th>{t("Setup & Tags")}</th>
+                  <th className="is-num">{t("Actions")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visibleEntries.map((entry) => {
+                  const outcomeKind = normalizeJournalEntryOutcome(entry);
+                  const modeKind = classifyJournalEntryMode(entry);
+                  const isEditing = editingId === entry.id;
+                  const sideLow = (entry.side || "").toLowerCase();
+                  const isShort = sideLow === "sell" || sideLow === "short";
+                  return (
+                    <Fragment key={entry.id}>
+                      <tr>
+                        <td className="mono subtle">
+                          {fmtShortDate(
+                            entry.closedAt ||
+                              entry.createdAt ||
+                              entry.updatedAt,
+                          )}
+                        </td>
+                        <td>
+                          <span className={`jrn-mode-badge is-${modeKind}`}>
+                            {modeKind === "paper" ? t("Paper") : t("Live")}
+                          </span>
+                        </td>
+                        <td>
+                          <div className="jrn-mkt-cell">
+                            <MarketAssetIcon
+                              symbol={entry.symbol}
+                              venue={entry.venue}
+                              size={20}
+                            />
+                            <div className="jrn-mkt-cell-meta">
+                              <strong>{entry.symbol}</strong>
+                              <span>
+                                {venueDisplayName(entry.venue || "hyperliquid")}
+                                {entry.source ? ` · ${entry.source}` : ""}
+                              </span>
+                            </div>
+                          </div>
+                        </td>
+                        <td>
+                          <span
+                            className={`jrn-side-pill ${isShort ? "is-short" : "is-long"}`}
+                          >
+                            {entry.side}
+                          </span>
+                        </td>
+                        <td className="is-num mono">
+                          {formatJournalPrice(entry.entryPrice)} →{" "}
+                          {formatJournalPrice(
+                            entry.exitPrice ?? entry.entryPrice,
+                          )}
+                        </td>
+                        <td className="is-num mono">
+                          {entry.quantity.toFixed(4)}
+                        </td>
+                        <td
+                          className={`is-num mono ${outcomeKind === "WIN" ? "wt-pos" : outcomeKind === "LOSS" ? "wt-neg" : "subtle"}`}
+                        >
+                          <div>{fmtUsdSigned(entry.pnlUsd)}</div>
+                          <div className="subtle">
+                            {formatJournalR(entry, t("No SL"))}
+                          </div>
+                        </td>
+                        <td>
+                          <div className="trd-tag-row">
+                            {entry.setupTag && (
+                              <span className="trd-badge trd-badge-setup">
+                                {entry.setupTag}
+                              </span>
+                            )}
+                            {(entry.tags ?? []).map((tag) => (
+                              <button
+                                key={tag}
+                                type="button"
+                                className="trd-tag-chip"
+                                onClick={() =>
+                                  setTagFilter((prev) =>
+                                    prev === tag ? "" : tag,
+                                  )
+                                }
+                              >
+                                #{tag}
+                              </button>
+                            ))}
+                          </div>
+                          {(entry.notes || entry.lesson || entry.reason) && (
+                            <div className="subtle">
+                              {entry.notes || entry.lesson || entry.reason}
+                            </div>
+                          )}
+                        </td>
+                        <td className="is-num">
+                          <div className="jrn-row-actions">
+                            <button
+                              type="button"
+                              className="trade-mini-btn"
+                              aria-label={`${t("Details")} ${entry.symbol} ${entry.id}`}
+                              data-testid={`journal-detail-btn-${entry.id}`}
+                              onClick={() => openDetailDrawer(entry)}
+                            >
+                              {t("Details")}
+                            </button>
+                            <button
+                              type="button"
+                              className="trade-mini-btn"
+                              aria-label={`${t("Edit")} ${entry.symbol} ${entry.id}`}
+                              onClick={() =>
+                                isEditing
+                                  ? setEditingId(null)
+                                  : startEditEntry(entry)
+                              }
+                            >
+                              <Pencil size={12} />
+                              {t("Edit")}
+                            </button>
+                            {onReplayOnChart && (
+                              <button
+                                type="button"
+                                className="trade-mini-btn"
+                                aria-label={`${t("Chart")} ${entry.symbol}`}
+                                data-testid={`journal-replay-btn-${entry.id}`}
+                                onClick={() =>
+                                  onReplayOnChart(
+                                    normalizeReplayVenue(
+                                      entry.venue || "",
+                                      entry.symbol,
+                                    ),
+                                    entry.symbol,
+                                    entry,
+                                  )
+                                }
+                              >
+                                <CandlestickChart size={12} />
+                                {t("Chart")}
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+
+                      {isEditing && (
+                        <tr className="jrn-inline-edit-row">
+                          <td colSpan={9}>
+                            <div className="jrn-inline-edit-grid">
+                              <label>
+                                <span>{t("Setup tag")}</span>
+                                <input
+                                  value={editSetupTag}
+                                  onChange={(e) =>
+                                    setEditSetupTag(e.target.value)
+                                  }
+                                  placeholder="vwap-breakout"
+                                  data-testid="journal-edit-setup"
+                                />
+                              </label>
+                              <label>
+                                <span>{t("Tags")}</span>
+                                <input
+                                  value={editTags}
+                                  onChange={(e) => setEditTags(e.target.value)}
+                                  placeholder="trend, a-plus"
+                                  data-testid="journal-edit-tags"
+                                />
+                              </label>
+                              <label>
+                                <span>{t("Notes")}</span>
+                                <input
+                                  value={editNotes}
+                                  onChange={(e) => setEditNotes(e.target.value)}
+                                  placeholder={t("Execution review note")}
+                                  data-testid="journal-edit-notes"
+                                />
+                              </label>
+                              <div className="jrn-row-actions">
+                                <button
+                                  type="button"
+                                  className="trade-mini-btn"
+                                  onClick={() => setEditingId(null)}
+                                >
+                                  {t("Cancel")}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="trade-mini-btn is-primary"
+                                  disabled={busy}
+                                  data-testid="journal-edit-save"
+                                  onClick={() =>
+                                    void handleSaveAnnotation(entry.id)
+                                  }
+                                >
+                                  <Check size={12} />
+                                  {t("Save")}
+                                </button>
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* Attribution Breakdown */}
+      <section className="jrn-section" data-testid="journal-attribution-card">
+        <header className="jrn-section-head">
+          <div className="jrn-section-title">
             <h2>
-              <BarChart3 size={15} />
-              {t("R-multiple distribution")}
+              <Tag size={15} aria-hidden="true" />
+              {t("Attribution")}
             </h2>
+          </div>
+          <div
+            className="jrn-attr-tabs"
+            role="tablist"
+            aria-label={t("Attribution")}
+          >
+            {(
+              [
+                ["setup", t("Setups")],
+                ["tag", t("Tags")],
+                ["symbol", t("Symbols")],
+                ["source", t("Sources")],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={attrDim === key}
+                className={`jrn-attr-tab ${attrDim === key ? "is-selected" : ""}`}
+                onClick={() => setAttrDim(key)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </header>
+        {attrRows.length === 0 ? (
+          <div className="jrn-empty-strip">
+            <span>{t("No attribution buckets yet.")}</span>
+          </div>
+        ) : (
+          <div className="jrn-table-wrap">
+            <table className="jrn-table">
+              <thead>
+                <tr>
+                  <th>{t("Bucket")}</th>
+                  <th className="is-num">{t("Trades")}</th>
+                  <th className="is-num">{t("Win rate")}</th>
+                  <th className="is-num">{t("Avg R")}</th>
+                  <th className="is-num">{t("Profit factor")}</th>
+                  <th className="is-num">{t("Net PnL")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {attrRows.slice(0, 12).map((row) => (
+                  <tr
+                    key={row.key}
+                    onClick={() => handleSelectAttributionRow(row.key)}
+                  >
+                    <td className="mono">{row.key}</td>
+                    <td className="is-num mono">{row.trades}</td>
+                    <td className="is-num mono">
+                      {row.winRatePct.toFixed(0)}%
+                    </td>
+                    <td className="is-num mono">
+                      {row.rTradeCount > 0
+                        ? `${row.avgR >= 0 ? "+" : ""}${row.avgR.toFixed(2)}R`
+                        : t("No SL")}
+                    </td>
+                    <td className="is-num mono">
+                      {row.profitFactor === null
+                        ? "∞"
+                        : row.profitFactor.toFixed(2)}
+                    </td>
+                    <td
+                      className={`is-num mono ${row.netPnlUsd >= 0 ? "wt-pos" : "wt-neg"}`}
+                    >
+                      {fmtUsdSigned(row.netPnlUsd)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* R-Multiple Distribution & Time-of-Day Attribution */}
+      <div className="jrn-grid-2">
+        <section className="jrn-section" data-testid="journal-rdist-card">
+          <header className="jrn-section-head">
+            <div className="jrn-section-title">
+              <h2>
+                <BarChart3 size={15} aria-hidden="true" />
+                {t("R-multiple distribution")}
+              </h2>
+            </div>
             <span className="subtle mono">
               {t("Streaks")}: {analytics.summary.longestWinStreak}W /{" "}
               {analytics.summary.longestLossStreak}L
@@ -1139,18 +1677,22 @@ export function TradeJournalTab({
           </div>
         </section>
 
-        <section className="trd-card" data-testid="journal-hour-card">
-          <header className="trd-card-head">
-            <h2>
-              <Clock3 size={15} />
-              {t("Time of day (UTC)")}
-            </h2>
+        <section className="jrn-section" data-testid="journal-hour-card">
+          <header className="jrn-section-head">
+            <div className="jrn-section-title">
+              <h2>
+                <Clock3 size={15} aria-hidden="true" />
+                {t("Time of day (UTC)")}
+              </h2>
+            </div>
             <span className="subtle mono">
               {activeHoursUtc.length} {t("active hours")}
             </span>
           </header>
           {activeHoursUtc.length === 0 ? (
-            <p className="subtle trd-empty-hint">{t("No hourly data yet.")}</p>
+            <div className="jrn-empty-strip">
+              <span>{t("No hourly data yet.")}</span>
+            </div>
           ) : (
             <div className="trd-rhist-list">
               {activeHoursUtc.map((h) => (
@@ -1174,365 +1716,17 @@ export function TradeJournalTab({
         </section>
       </div>
 
-      {/* Attribution Breakdown */}
-      <section className="trd-card" data-testid="journal-attribution-card">
-        <header className="trd-card-head">
-          <h2>
-            <Tag size={15} />
-            {t("Attribution")}
-          </h2>
-          <div
-            className="trd-attr-tabs"
-            role="tablist"
-            aria-label={t("Attribution")}
-          >
-            {(
-              [
-                ["setup", t("Setups")],
-                ["tag", t("Tags")],
-                ["symbol", t("Symbols")],
-                ["source", t("Sources")],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                role="tab"
-                aria-selected={attrDim === key}
-                className={attrDim === key ? "is-selected" : ""}
-                onClick={() => setAttrDim(key)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </header>
-        {attrRows.length === 0 ? (
-          <p className="subtle trd-empty-hint">
-            {t("No attribution buckets yet.")}
-          </p>
-        ) : (
-          <div className="trd-attr-table-wrap">
-            <table className="trd-attr-table">
-              <thead>
-                <tr>
-                  <th>{t("Bucket")}</th>
-                  <th>{t("Trades")}</th>
-                  <th>{t("Win rate")}</th>
-                  <th>{t("Avg R")}</th>
-                  <th>{t("Profit factor")}</th>
-                  <th>{t("Net PnL")}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {attrRows.slice(0, 12).map((row) => (
-                  <tr
-                    key={row.key}
-                    onClick={() => handleSelectAttributionRow(row.key)}
-                  >
-                    <td className="mono">{row.key}</td>
-                    <td className="mono">{row.trades}</td>
-                    <td className="mono">{row.winRatePct.toFixed(0)}%</td>
-                    <td className="mono">
-                      {row.rTradeCount > 0
-                        ? `${row.avgR >= 0 ? "+" : ""}${row.avgR.toFixed(2)}R`
-                        : t("No SL")}
-                    </td>
-                    <td className="mono">
-                      {row.profitFactor === null
-                        ? "∞"
-                        : row.profitFactor.toFixed(2)}
-                    </td>
-                    <td
-                      className={`mono ${row.netPnlUsd >= 0 ? "wt-pos" : "wt-neg"}`}
-                    >
-                      {fmtUsdSigned(row.netPnlUsd)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
+      {/* Ideas & Playbook + Lessons on the same clean scroll */}
+      <JournalIdeasSection
+        ideas={ideas}
+        lessons={lessons}
+        defaultSymbol={defaultSymbol}
+        compact
+        onChanged={refresh}
+        onSendIdeaToTicket={onSendIdeaToTicket}
+      />
 
-      {/* Trade Ledger & Lessons */}
-      <div className="trd-two-col">
-        <section className="trd-card" data-testid="desk-journal-list">
-          <header className="trd-card-head">
-            <h2>{t("Trade Journal")}</h2>
-            <span className="subtle mono">{visibleEntries.length}</span>
-          </header>
-          <div className="trd-list">
-            {visibleEntries.length === 0 ? (
-              <p className="subtle trd-empty-hint">
-                {t("No journal entries yet.")}
-              </p>
-            ) : (
-              visibleEntries.map((entry) => {
-                const outcomeKind = normalizeJournalEntryOutcome(entry);
-                const isEditing = editingId === entry.id;
-                return (
-                  <div key={entry.id} className="trd-list-row trd-journal-row">
-                    <div className="trd-journal-main">
-                      <div className="trd-journal-top">
-                        <div className="trd-journal-badges">
-                          <strong>
-                            {entry.symbol} · {entry.side}
-                          </strong>
-                          <span className="trd-badge">{entry.outcome}</span>
-                          {entry.source && (
-                            <span className="trd-badge">{entry.source}</span>
-                          )}
-                          {entry.setupTag && (
-                            <span className="trd-badge trd-badge-setup">
-                              {entry.setupTag}
-                            </span>
-                          )}
-                        </div>
-                        <div className="trd-journal-actions">
-                          <span
-                            className={`mono ${outcomeKind === "WIN" ? "wt-pos" : outcomeKind === "LOSS" ? "wt-neg" : "subtle"}`}
-                          >
-                            {fmtUsdSigned(entry.pnlUsd)} (
-                            {formatJournalR(entry, t("No SL"))})
-                          </span>
-                          <button
-                            type="button"
-                            className="trade-mini-btn"
-                            aria-label={`${t("Details")} ${entry.symbol} ${entry.id}`}
-                            data-testid={`journal-detail-btn-${entry.id}`}
-                            onClick={() => openDetailDrawer(entry)}
-                          >
-                            {t("Details")}
-                          </button>
-                          <button
-                            type="button"
-                            className="trade-mini-btn"
-                            aria-label={`${t("Edit")} ${entry.symbol} ${entry.id}`}
-                            onClick={() =>
-                              isEditing
-                                ? setEditingId(null)
-                                : startEditEntry(entry)
-                            }
-                          >
-                            <Pencil size={12} />
-                            {t("Edit")}
-                          </button>
-                          {onReplayOnChart && (
-                            <button
-                              type="button"
-                              className="trade-mini-btn"
-                              aria-label={`${t("Chart")} ${entry.symbol}`}
-                              data-testid={`journal-replay-btn-${entry.id}`}
-                              onClick={() =>
-                                onReplayOnChart(
-                                  normalizeReplayVenue(
-                                    entry.venue || "",
-                                    entry.symbol,
-                                  ),
-                                  entry.symbol,
-                                  entry,
-                                )
-                              }
-                            >
-                              <CandlestickChart size={12} />
-                              {t("Chart")}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                      <span className="subtle mono">
-                        {entry.venue} · {entry.scriptId} · {entry.mode} ·{" "}
-                        {formatJournalPrice(entry.entryPrice)} →{" "}
-                        {formatJournalPrice(
-                          entry.exitPrice ?? entry.entryPrice,
-                        )}{" "}
-                        × {entry.quantity.toFixed(4)}
-                        {(entry.feeUsd ?? 0) !== 0
-                          ? ` · ${t("Fee")} ${fmtUsdSigned(-(entry.feeUsd ?? 0))}`
-                          : ""}
-                        {(entry.maeUsd ?? 0) > 0 || (entry.mfeUsd ?? 0) > 0
-                          ? ` · MAE -${fmtUsdAbs(entry.maeUsd ?? 0)} / MFE +${fmtUsdAbs(entry.mfeUsd ?? 0)}`
-                          : ""}
-                        {entry.screenshots && entry.screenshots.length > 0
-                          ? ` · ${entry.screenshots.length} img`
-                          : ""}
-                      </span>
-                      {(entry.tags ?? []).length > 0 && (
-                        <div className="trd-tag-row">
-                          {(entry.tags ?? []).map((tag) => (
-                            <button
-                              key={tag}
-                              type="button"
-                              className="trd-tag-chip"
-                              onClick={() =>
-                                setTagFilter((prev) =>
-                                  prev === tag ? "" : tag,
-                                )
-                              }
-                            >
-                              #{tag}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                      {(entry.notes || entry.lesson || entry.reason) && (
-                        <span className="subtle">
-                          {entry.notes || entry.lesson || entry.reason}
-                        </span>
-                      )}
-
-                      {isEditing && (
-                        <div className="trd-journal-edit-box">
-                          <div className="trd-field-grid">
-                            <label className="trd-field">
-                              <span>{t("Setup tag")}</span>
-                              <input
-                                value={editSetupTag}
-                                onChange={(e) =>
-                                  setEditSetupTag(e.target.value)
-                                }
-                                placeholder="vwap-breakout"
-                                data-testid="journal-edit-setup"
-                              />
-                            </label>
-                            <label className="trd-field">
-                              <span>{t("Tags")}</span>
-                              <input
-                                value={editTags}
-                                onChange={(e) => setEditTags(e.target.value)}
-                                placeholder="trend, a-plus"
-                                data-testid="journal-edit-tags"
-                              />
-                            </label>
-                          </div>
-                          <label className="trd-field">
-                            <span>{t("Notes")}</span>
-                            <input
-                              value={editNotes}
-                              onChange={(e) => setEditNotes(e.target.value)}
-                              placeholder={t("Execution review note")}
-                              data-testid="journal-edit-notes"
-                            />
-                          </label>
-                          <div className="trd-journal-edit-foot">
-                            <button
-                              type="button"
-                              className="trade-mini-btn"
-                              onClick={() => setEditingId(null)}
-                            >
-                              {t("Cancel")}
-                            </button>
-                            <button
-                              type="button"
-                              className="trade-mini-btn is-primary"
-                              disabled={busy}
-                              data-testid="journal-edit-save"
-                              onClick={() =>
-                                void handleSaveAnnotation(entry.id)
-                              }
-                            >
-                              <Check size={12} />
-                              {t("Save")}
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </section>
-
-        <section className="trd-card" data-testid="desk-lessons-list">
-          <header className="trd-card-head">
-            <h2>{t("Lessons & Rules")}</h2>
-            <span className="subtle mono">{lessons.length}</span>
-          </header>
-
-          <form
-            className="trd-lesson-form"
-            onSubmit={(e) => void handleAddLesson(e)}
-          >
-            <div className="trd-field-grid">
-              <label className="trd-field">
-                <span>{t("Category")}</span>
-                <select
-                  value={newCategory}
-                  onChange={(e) => setNewCategory(e.target.value)}
-                >
-                  <option value="risk">risk</option>
-                  <option value="entry">entry</option>
-                  <option value="exit">exit</option>
-                  <option value="skeptic">skeptic</option>
-                  <option value="quant">quant</option>
-                  <option value="macro">macro</option>
-                </select>
-              </label>
-              <label className="trd-field">
-                <span>{t("Symbol")}</span>
-                <input
-                  value={newSymbol}
-                  onChange={(e) => setNewSymbol(e.target.value)}
-                  placeholder="ALL"
-                />
-              </label>
-            </div>
-            <label className="trd-field">
-              <span>{t("Rule")}</span>
-              <input
-                value={newRule}
-                onChange={(e) => setNewRule(e.target.value)}
-                placeholder={t("Do not chase extended breakouts")}
-              />
-            </label>
-            <button
-              type="submit"
-              className="trade-mini-btn is-primary"
-              disabled={busy || !newRule.trim()}
-            >
-              <Plus size={13} />
-              {t("Add lesson")}
-            </button>
-          </form>
-
-          <div className="trd-list">
-            {lessons.map((lesson) => (
-              <div key={lesson.id} className="trd-list-row">
-                <div className="trd-journal-main">
-                  <strong>
-                    [{lesson.category}] {lesson.symbol || "ALL"}
-                  </strong>
-                  <span>{lesson.rule}</span>
-                </div>
-                <div className="trd-row-actions">
-                  <button
-                    type="button"
-                    className="trade-mini-btn"
-                    disabled={busy}
-                    onClick={() => void handleToggleLesson(lesson)}
-                  >
-                    {lesson.active ? t("Active") : t("Paused")}
-                  </button>
-                  <button
-                    type="button"
-                    className="trade-icon-btn"
-                    aria-label={`${t("Delete")} ${lesson.rule}`}
-                    disabled={busy}
-                    onClick={() => void handleDeleteLesson(lesson.id)}
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-      </div>
-
+      {/* Log Trade Modal */}
       {logOpen && (
         <Dialog title={t("Log trade")} onClose={() => setLogOpen(false)} wide>
           <form
@@ -1673,7 +1867,7 @@ export function TradeJournalTab({
                 />
               </label>
             </div>
-            <label className="trd-field">
+            <label className="jrn-field">
               <span>{t("Notes")}</span>
               <input
                 value={logNotes}
@@ -1681,7 +1875,7 @@ export function TradeJournalTab({
                 placeholder={t("Execution review note")}
               />
             </label>
-            <label className="trd-field">
+            <label className="jrn-field">
               <span>{t("Lesson")}</span>
               <input
                 value={logLesson}
@@ -1710,14 +1904,19 @@ export function TradeJournalTab({
         </Dialog>
       )}
 
+      {/* Right Slide-Over Closed Trade Review Drawer */}
       {detailEntry && (
-        <Dialog
-          title={`${detailEntry.symbol} · ${detailEntry.side}`}
-          onClose={() => setDetailId(null)}
-          wide
+        <div
+          className="jrn-drawer-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`${detailEntry.symbol} · ${detailEntry.side}`}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDetailId(null);
+          }}
         >
           <form
-            className="trd-upload-modal"
+            className="jrn-drawer-panel"
             data-testid="journal-detail-drawer"
             onPaste={(e) => {
               const imgFiles: File[] = [];
@@ -1735,176 +1934,208 @@ export function TradeJournalTab({
             }}
             onSubmit={(e) => void handleSaveDetail(e)}
           >
-            <div className="trd-upload-grid">
-              <label className="trd-upload-field">
-                <span>{t("Outcome")}</span>
-                <select
-                  value={dOutcome}
-                  onChange={(e) => setDOutcome(e.target.value)}
+            <header className="jrn-drawer-head">
+              <div className="jrn-drawer-title">
+                <MarketAssetIcon
+                  symbol={detailEntry.symbol}
+                  venue={detailEntry.venue}
+                  size={24}
+                />
+                <h3>
+                  {detailEntry.symbol} · {detailEntry.side}
+                </h3>
+                <span
+                  className={`jrn-mode-badge is-${classifyJournalEntryMode(detailEntry)}`}
                 >
-                  <option value="CLOSED_WIN">CLOSED_WIN</option>
-                  <option value="CLOSED_LOSS">CLOSED_LOSS</option>
-                  <option value="CLOSED_FLAT">CLOSED_FLAT</option>
-                </select>
-              </label>
-              <label className="trd-upload-field">
-                <span>{t("Entry price")}</span>
-                <input
-                  type="number"
-                  step="any"
-                  value={dEntryPx}
-                  onChange={(e) => setDEntryPx(e.target.value)}
-                />
-              </label>
-              <label className="trd-upload-field">
-                <span>{t("Exit price")}</span>
-                <input
-                  type="number"
-                  step="any"
-                  value={dExitPx}
-                  onChange={(e) => setDExitPx(e.target.value)}
-                />
-              </label>
-              <label className="trd-upload-field">
-                <span>{t("Stop loss")}</span>
-                <input
-                  type="number"
-                  step="any"
-                  value={dStopPx}
-                  onChange={(e) => setDStopPx(e.target.value)}
-                />
-              </label>
-              <label className="trd-upload-field">
-                <span>{t("Take profit")}</span>
-                <input
-                  type="number"
-                  step="any"
-                  value={dTargetPx}
-                  onChange={(e) => setDTargetPx(e.target.value)}
-                />
-              </label>
-              <label className="trd-upload-field">
-                <span>{t("Quantity")}</span>
-                <input
-                  type="number"
-                  step="any"
-                  value={dQty}
-                  onChange={(e) => setDQty(e.target.value)}
-                />
-              </label>
-              <label className="trd-upload-field">
-                <span>{t("Net PnL (USD)")}</span>
-                <input
-                  type="number"
-                  step="any"
-                  value={dPnlUsd}
-                  onChange={(e) => setDPnlUsd(e.target.value)}
-                />
-              </label>
-              <label className="trd-upload-field">
-                <span>{t("Fee (USD)")}</span>
-                <input
-                  type="number"
-                  step="any"
-                  value={dFeeUsd}
-                  onChange={(e) => setDFeeUsd(e.target.value)}
-                />
-              </label>
-              <label className="trd-upload-field">
-                <span>MAE (USD)</span>
-                <input
-                  type="number"
-                  step="any"
-                  value={dMaeUsd}
-                  onChange={(e) => setDMaeUsd(e.target.value)}
-                />
-              </label>
-              <label className="trd-upload-field">
-                <span>MFE (USD)</span>
-                <input
-                  type="number"
-                  step="any"
-                  value={dMfeUsd}
-                  onChange={(e) => setDMfeUsd(e.target.value)}
-                />
-              </label>
-              <label className="trd-upload-field">
-                <span>{t("Setup tag")}</span>
-                <input
-                  value={dSetupTag}
-                  onChange={(e) => setDSetupTag(e.target.value)}
-                />
-              </label>
-              <label className="trd-upload-field">
-                <span>{t("Tags")}</span>
-                <input
-                  value={dTags}
-                  onChange={(e) => setDTags(e.target.value)}
-                />
-              </label>
-            </div>
-
-            <label className="trd-field">
-              <span>{t("Notes")}</span>
-              <input
-                value={dNotes}
-                onChange={(e) => setDNotes(e.target.value)}
-              />
-            </label>
-            <label className="trd-field">
-              <span>{t("Lesson")}</span>
-              <input
-                value={dLesson}
-                onChange={(e) => setDLesson(e.target.value)}
-              />
-            </label>
-
-            <div className="trd-journal-shots">
-              <div className="trd-journal-shots-head">
-                <span className="subtle">
-                  {t("Screenshots")} ({dScreenshots.length}/4)
+                  {classifyJournalEntryMode(detailEntry) === "paper"
+                    ? t("Paper")
+                    : t("Live")}
                 </span>
-                <label className="trade-mini-btn">
-                  <Camera size={12} />
-                  {t("Attach image")}
+              </div>
+              <button
+                type="button"
+                className="f-icon-btn"
+                aria-label={t("Close")}
+                onClick={() => setDetailId(null)}
+              >
+                <X size={15} aria-hidden="true" />
+              </button>
+            </header>
+
+            <div className="jrn-drawer-body">
+              <div className="jrn-drawer-grid">
+                <label className="jrn-field">
+                  <span>{t("Outcome")}</span>
+                  <select
+                    value={dOutcome}
+                    onChange={(e) => setDOutcome(e.target.value)}
+                  >
+                    <option value="CLOSED_WIN">CLOSED_WIN</option>
+                    <option value="CLOSED_LOSS">CLOSED_LOSS</option>
+                    <option value="CLOSED_FLAT">CLOSED_FLAT</option>
+                  </select>
+                </label>
+                <label className="jrn-field">
+                  <span>{t("Quantity")}</span>
                   <input
-                    type="file"
-                    accept="image/*"
-                    multiple
-                    hidden
-                    onChange={(e) => {
-                      const files = e.target.files;
-                      void handleAttachScreenshotFiles(files);
-                      e.currentTarget.value = "";
-                    }}
+                    type="number"
+                    step="any"
+                    value={dQty}
+                    onChange={(e) => setDQty(e.target.value)}
+                  />
+                </label>
+                <label className="jrn-field">
+                  <span>{t("Entry price")}</span>
+                  <input
+                    type="number"
+                    step="any"
+                    value={dEntryPx}
+                    onChange={(e) => setDEntryPx(e.target.value)}
+                  />
+                </label>
+                <label className="jrn-field">
+                  <span>{t("Exit price")}</span>
+                  <input
+                    type="number"
+                    step="any"
+                    value={dExitPx}
+                    onChange={(e) => setDExitPx(e.target.value)}
+                  />
+                </label>
+                <label className="jrn-field">
+                  <span>{t("Stop loss")}</span>
+                  <input
+                    type="number"
+                    step="any"
+                    value={dStopPx}
+                    onChange={(e) => setDStopPx(e.target.value)}
+                  />
+                </label>
+                <label className="jrn-field">
+                  <span>{t("Take profit")}</span>
+                  <input
+                    type="number"
+                    step="any"
+                    value={dTargetPx}
+                    onChange={(e) => setDTargetPx(e.target.value)}
+                  />
+                </label>
+                <label className="jrn-field">
+                  <span>{t("Net PnL (USD)")}</span>
+                  <input
+                    type="number"
+                    step="any"
+                    value={dPnlUsd}
+                    onChange={(e) => setDPnlUsd(e.target.value)}
+                  />
+                </label>
+                <label className="jrn-field">
+                  <span>{t("Fee (USD)")}</span>
+                  <input
+                    type="number"
+                    step="any"
+                    value={dFeeUsd}
+                    onChange={(e) => setDFeeUsd(e.target.value)}
+                  />
+                </label>
+                <label className="jrn-field">
+                  <span>MAE (USD)</span>
+                  <input
+                    type="number"
+                    step="any"
+                    value={dMaeUsd}
+                    onChange={(e) => setDMaeUsd(e.target.value)}
+                  />
+                </label>
+                <label className="jrn-field">
+                  <span>MFE (USD)</span>
+                  <input
+                    type="number"
+                    step="any"
+                    value={dMfeUsd}
+                    onChange={(e) => setDMfeUsd(e.target.value)}
+                  />
+                </label>
+                <label className="jrn-field">
+                  <span>{t("Setup tag")}</span>
+                  <input
+                    value={dSetupTag}
+                    onChange={(e) => setDSetupTag(e.target.value)}
+                  />
+                </label>
+                <label className="jrn-field">
+                  <span>{t("Tags")}</span>
+                  <input
+                    value={dTags}
+                    onChange={(e) => setDTags(e.target.value)}
                   />
                 </label>
               </div>
-              {dScreenshots.length > 0 && (
-                <div className="trd-journal-shots-grid">
-                  {dScreenshots.map((src, idx) => (
-                    <div key={idx} className="trd-journal-shot-item">
-                      <img src={src} alt={`Trade chart ${idx + 1}`} />
-                      <button
-                        type="button"
-                        className="trade-icon-btn"
-                        aria-label={t("Remove")}
-                        onClick={() =>
-                          setDScreenshots((prev) =>
-                            prev.filter((_, i) => i !== idx),
-                          )
-                        }
-                      >
-                        <X size={11} />
-                      </button>
-                    </div>
-                  ))}
+
+              <label className="jrn-field">
+                <span>{t("Notes")}</span>
+                <textarea
+                  rows={3}
+                  value={dNotes}
+                  onChange={(e) => setDNotes(e.target.value)}
+                />
+              </label>
+              <label className="jrn-field">
+                <span>{t("Lesson")}</span>
+                <textarea
+                  rows={2}
+                  value={dLesson}
+                  onChange={(e) => setDLesson(e.target.value)}
+                />
+              </label>
+
+              <div className="trd-journal-shots">
+                <div className="trd-journal-shots-head">
+                  <span className="subtle">
+                    {t("Screenshots")} ({dScreenshots.length}/4)
+                  </span>
+                  <label className="trade-mini-btn">
+                    <Camera size={12} />
+                    {t("Attach image")}
+                    <input
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      hidden
+                      onChange={(e) => {
+                        const files = e.target.files;
+                        void handleAttachScreenshotFiles(files);
+                        e.currentTarget.value = "";
+                      }}
+                    />
+                  </label>
                 </div>
-              )}
+                {dScreenshots.length > 0 && (
+                  <div className="trd-journal-shots-grid">
+                    {dScreenshots.map((src, idx) => (
+                      <div key={idx} className="trd-journal-shot-item">
+                        <img src={src} alt={`Trade chart ${idx + 1}`} />
+                        <button
+                          type="button"
+                          className="f-icon-btn"
+                          aria-label={t("Remove")}
+                          onClick={() =>
+                            setDScreenshots((prev) =>
+                              prev.filter((_, i) => i !== idx),
+                            )
+                          }
+                        >
+                          <X size={11} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
 
-            <div className="trd-upload-foot trd-journal-detail-foot">
-              <div className="trd-toolbar-actions">
+            <footer className="jrn-drawer-foot">
+              <div className="jrn-row-actions">
                 {onReplayOnChart && (
                   <button
                     type="button"
@@ -1954,7 +2185,7 @@ export function TradeJournalTab({
                   </button>
                 )}
               </div>
-              <div className="trd-toolbar-actions">
+              <div className="jrn-row-actions">
                 <button
                   type="button"
                   className="trade-mini-btn"
@@ -1971,11 +2202,12 @@ export function TradeJournalTab({
                   {t("Save")}
                 </button>
               </div>
-            </div>
+            </footer>
           </form>
-        </Dialog>
+        </div>
       )}
 
+      {/* Share Card PNG Modal */}
       {shareEntry && shareDataUrl && (
         <Dialog
           title={`${t("Share card")} · ${shareEntry.symbol}`}
@@ -2009,6 +2241,7 @@ export function TradeJournalTab({
         </Dialog>
       )}
 
+      {/* CSV Import Modal */}
       {importOpen && (
         <Dialog
           title={t("Import CSV")}

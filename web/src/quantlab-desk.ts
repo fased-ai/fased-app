@@ -327,6 +327,43 @@ export type LessonRecord = {
   updatedAt: number;
 };
 
+export type IdeaBias = "long" | "short" | "neutral";
+export type IdeaStatus = "watching" | "active" | "played_out" | "invalidated";
+
+export type IdeaRecord = {
+  id: string;
+  venue: string;
+  symbol: string;
+  bias: IdeaBias;
+  status: IdeaStatus;
+  title: string;
+  thesis?: string;
+  entryPrice?: number;
+  targetPrice?: number;
+  invalidationPrice?: number;
+  timeframe?: string;
+  setupTag?: string;
+  tags?: string[];
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type IdeaInput = {
+  id?: string;
+  venue?: string;
+  symbol: string;
+  bias?: IdeaBias;
+  status?: IdeaStatus;
+  title: string;
+  thesis?: string;
+  entryPrice?: number;
+  targetPrice?: number;
+  invalidationPrice?: number;
+  timeframe?: string;
+  setupTag?: string;
+  tags?: string[];
+};
+
 export type LessonInput = {
   id?: string;
   category?: string;
@@ -683,6 +720,30 @@ export function deleteDeskLesson(core: CoreRequestOnly, id: string) {
   );
 }
 
+export function listDeskIdeas(
+  core: CoreRequestOnly,
+  opts?: { status?: string; symbol?: string; limit?: number },
+) {
+  const q = new URLSearchParams();
+  if (opts?.status && opts.status !== "all") q.set("status", opts.status);
+  if (opts?.symbol?.trim()) q.set("symbol", opts.symbol.trim());
+  q.set("limit", String(opts?.limit ?? 100));
+  return core.request<{ ideas: IdeaRecord[]; count: number }>(
+    `desk/ideas?${q.toString()}`,
+  );
+}
+
+export function saveDeskIdea(core: CoreRequestOnly, input: IdeaInput) {
+  return core.request<IdeaRecord>("desk/ideas", "PUT", input);
+}
+
+export function deleteDeskIdea(core: CoreRequestOnly, id: string) {
+  return core.request<{ deleted: boolean; id: string }>(
+    `desk/ideas/${encodeURIComponent(id)}`,
+    "DELETE",
+  );
+}
+
 export const TRADE_CHART_HANDOFF_KEY = "fased.trade.chart.handoff.v1";
 
 export type TradeChartHandoff =
@@ -707,6 +768,23 @@ export type TradeChartHandoff =
       venue: string;
       symbol: string;
       entry?: JournalEntry;
+    }
+  | {
+      kind: "open_position";
+      accountId?: string;
+      venue: string;
+      symbol: string;
+    }
+  | {
+      kind: "prefill_idea";
+      venue: string;
+      symbol: string;
+      side: "buy" | "sell";
+      entryPrice?: number;
+      stopPrice?: number;
+      targetPrice?: number;
+      timeframe?: string;
+      title?: string;
     };
 
 export function stageTradeChartHandoff(
@@ -780,6 +858,59 @@ export function consumeTradeChartHandoff(
         venue: parsed.venue,
         symbol: parsed.symbol,
         entry: parsed.entry,
+      };
+    }
+    if (
+      parsed.kind === "open_position" &&
+      typeof parsed.venue === "string" &&
+      typeof parsed.symbol === "string"
+    ) {
+      return {
+        kind: "open_position",
+        accountId:
+          typeof parsed.accountId === "string" && parsed.accountId.trim()
+            ? parsed.accountId.trim()
+            : undefined,
+        venue: parsed.venue,
+        symbol: parsed.symbol,
+      };
+    }
+    if (
+      parsed.kind === "prefill_idea" &&
+      typeof parsed.venue === "string" &&
+      typeof parsed.symbol === "string"
+    ) {
+      return {
+        kind: "prefill_idea",
+        venue: parsed.venue,
+        symbol: parsed.symbol,
+        side: parsed.side === "sell" ? "sell" : "buy",
+        entryPrice:
+          typeof parsed.entryPrice === "number" &&
+          Number.isFinite(parsed.entryPrice) &&
+          parsed.entryPrice > 0
+            ? parsed.entryPrice
+            : undefined,
+        stopPrice:
+          typeof parsed.stopPrice === "number" &&
+          Number.isFinite(parsed.stopPrice) &&
+          parsed.stopPrice > 0
+            ? parsed.stopPrice
+            : undefined,
+        targetPrice:
+          typeof parsed.targetPrice === "number" &&
+          Number.isFinite(parsed.targetPrice) &&
+          parsed.targetPrice > 0
+            ? parsed.targetPrice
+            : undefined,
+        timeframe:
+          typeof parsed.timeframe === "string" && parsed.timeframe.trim()
+            ? parsed.timeframe.trim()
+            : undefined,
+        title:
+          typeof parsed.title === "string" && parsed.title.trim()
+            ? parsed.title.trim()
+            : undefined,
       };
     }
     return null;

@@ -733,6 +733,69 @@ export function buildEquityDrawdownSvg(
   };
 }
 
+export type JournalScopeMode = "all" | "live" | "paper";
+
+export type UnifiedOpenPosition = {
+  key: string;
+  mode: "live" | "testnet" | "paper";
+  accountId: string;
+  accountLabel: string;
+  venue: string;
+  symbol: string;
+  side: "long" | "short";
+  size: number;
+  entryPrice: number;
+  markPrice: number;
+  unrealizedPnlUsd: number;
+  roePct?: number;
+  leverage?: number;
+  marginMode?: string;
+};
+
+export function classifyJournalEntryMode(
+  entry: Pick<JournalEntry, "source" | "mode" | "venue">,
+): "paper" | "live" {
+  const src = (entry.source || "").trim().toLowerCase();
+  const mode = (entry.mode || "").trim().toLowerCase();
+  const venue = (entry.venue || "").trim().toLowerCase();
+  if (
+    src === "paper" ||
+    src === "replay" ||
+    mode === "paper" ||
+    mode === "simulated" ||
+    venue === "paper"
+  ) {
+    return "paper";
+  }
+  return "live";
+}
+
+export function computeIdeaRiskReward(
+  entryPrice?: number,
+  targetPrice?: number,
+  invalidationPrice?: number,
+  bias?: string,
+): number | null {
+  const e = Number(entryPrice);
+  const t = Number(targetPrice);
+  const inv = Number(invalidationPrice);
+  if (
+    !Number.isFinite(e) ||
+    !Number.isFinite(t) ||
+    !Number.isFinite(inv) ||
+    e <= 0 ||
+    t <= 0 ||
+    inv <= 0
+  ) {
+    return null;
+  }
+  const isShort = (bias || "").toLowerCase() === "short";
+  const reward = isShort ? e - t : t - e;
+  const risk = isShort ? inv - e : e - inv;
+  if (!(reward > 0) || !(risk > 0)) return null;
+  return reward / risk;
+}
+
 export function downloadJournalCsvTemplate() {
   if (typeof document === "undefined" || typeof URL === "undefined") return;
   const blob = new Blob([JOURNAL_CSV_TEMPLATE], {

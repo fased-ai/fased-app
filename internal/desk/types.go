@@ -202,6 +202,137 @@ func (in *LessonInput) Validate() error {
 	return nil
 }
 
+// IdeaRecord persists a structured pre-trade thesis / playbook note in the Trade Journal.
+type IdeaRecord struct {
+	ID                string   `json:"id"`
+	Venue             string   `json:"venue"`
+	Symbol            string   `json:"symbol"`
+	Bias              string   `json:"bias"`   // long | short | neutral
+	Status            string   `json:"status"` // watching | active | played_out | invalidated
+	Title             string   `json:"title"`
+	Thesis            string   `json:"thesis,omitempty"`
+	EntryPrice        float64  `json:"entryPrice,omitempty"`
+	TargetPrice       float64  `json:"targetPrice,omitempty"`
+	InvalidationPrice float64  `json:"invalidationPrice,omitempty"`
+	Timeframe         string   `json:"timeframe,omitempty"`
+	SetupTag          string   `json:"setupTag,omitempty"`
+	Tags              []string `json:"tags,omitempty"`
+	CreatedAt         int64    `json:"createdAt"`
+	UpdatedAt         int64    `json:"updatedAt"`
+}
+
+// IdeaInput creates or updates an IdeaRecord cleanly.
+type IdeaInput struct {
+	ID                string   `json:"id,omitempty"`
+	Venue             string   `json:"venue,omitempty"`
+	Symbol            string   `json:"symbol"`
+	Bias              string   `json:"bias,omitempty"`
+	Status            string   `json:"status,omitempty"`
+	Title             string   `json:"title"`
+	Thesis            string   `json:"thesis,omitempty"`
+	EntryPrice        float64  `json:"entryPrice,omitempty"`
+	TargetPrice       float64  `json:"targetPrice,omitempty"`
+	InvalidationPrice float64  `json:"invalidationPrice,omitempty"`
+	Timeframe         string   `json:"timeframe,omitempty"`
+	SetupTag          string   `json:"setupTag,omitempty"`
+	Tags              []string `json:"tags,omitempty"`
+}
+
+// Validate normalizes and validates an IdeaInput cleanly.
+func (in *IdeaInput) Validate() error {
+	if in == nil {
+		return errors.New("idea input required")
+	}
+	in.ID = strings.TrimSpace(in.ID)
+	if in.ID != "" && !safeSlugPattern.MatchString(in.ID) {
+		return fmt.Errorf("invalid idea id %q", in.ID)
+	}
+	in.Venue = strings.ToLower(strings.TrimSpace(in.Venue))
+	if in.Venue == "" {
+		in.Venue = "hyperliquid"
+	}
+	if len(in.Venue) > 32 {
+		return errors.New("idea venue exceeds 32 characters")
+	}
+	in.Symbol = strings.TrimSpace(in.Symbol)
+	if in.Symbol == "" || len(in.Symbol) > 64 {
+		return errors.New("idea symbol must be 1-64 characters")
+	}
+	if in.Venue != "solana" && !strings.Contains(in.Symbol, ":") {
+		in.Symbol = strings.ToUpper(in.Symbol)
+	}
+	in.Bias = strings.ToLower(strings.TrimSpace(in.Bias))
+	if in.Bias == "" {
+		in.Bias = "long"
+	}
+	switch in.Bias {
+	case "long", "short", "neutral":
+	default:
+		return fmt.Errorf("invalid idea bias %q", in.Bias)
+	}
+	in.Status = strings.ToLower(strings.TrimSpace(in.Status))
+	if in.Status == "" {
+		in.Status = "watching"
+	}
+	switch in.Status {
+	case "watching", "active", "played_out", "invalidated":
+	default:
+		return fmt.Errorf("invalid idea status %q", in.Status)
+	}
+	in.Title = strings.TrimSpace(in.Title)
+	if in.Title == "" {
+		in.Title = fmt.Sprintf("%s %s setup", in.Symbol, strings.ToUpper(in.Bias))
+	}
+	if len(in.Title) > 120 {
+		return errors.New("idea title must be 120 characters or fewer")
+	}
+	in.Thesis = strings.TrimSpace(in.Thesis)
+	if len(in.Thesis) > 4000 {
+		return errors.New("idea thesis must be 4000 characters or fewer")
+	}
+	for name, val := range map[string]float64{
+		"entryPrice":        in.EntryPrice,
+		"targetPrice":       in.TargetPrice,
+		"invalidationPrice": in.InvalidationPrice,
+	} {
+		if math.IsNaN(val) || math.IsInf(val, 0) || val < 0 {
+			return fmt.Errorf("invalid %s", name)
+		}
+	}
+	in.EntryPrice = roundPrice(in.EntryPrice)
+	in.TargetPrice = roundPrice(in.TargetPrice)
+	in.InvalidationPrice = roundPrice(in.InvalidationPrice)
+	in.Timeframe = strings.TrimSpace(in.Timeframe)
+	if in.Timeframe == "" {
+		in.Timeframe = "1h"
+	}
+	if len(in.Timeframe) > 12 {
+		return errors.New("idea timeframe exceeds 12 characters")
+	}
+	in.SetupTag = strings.TrimSpace(in.SetupTag)
+	if len(in.SetupTag) > 64 {
+		return errors.New("idea setupTag exceeds 64 characters")
+	}
+	if len(in.Tags) > 12 {
+		in.Tags = in.Tags[:12]
+	}
+	cleanTags := make([]string, 0, len(in.Tags))
+	seen := make(map[string]struct{}, len(in.Tags))
+	for _, raw := range in.Tags {
+		tag := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(raw, "#")))
+		if tag == "" || len(tag) > 32 {
+			continue
+		}
+		if _, dup := seen[tag]; dup {
+			continue
+		}
+		seen[tag] = struct{}{}
+		cleanTags = append(cleanTags, tag)
+	}
+	in.Tags = cleanTags
+	return nil
+}
+
 func finiteFloat(v float64) float64 {
 	if math.IsNaN(v) || math.IsInf(v, 0) {
 		return 0

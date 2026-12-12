@@ -72,3 +72,18 @@ func (s *Service) SaveLesson(ctx context.Context, in LessonInput) (LessonRecord,
 func (s *Service) DeleteLesson(ctx context.Context, id string) (bool, error) {
 	return s.store.deleteLesson(ctx, id)
 }
+
+// ListIdeas returns persisted trade ideas / playbook notes filtered by optional status and symbol.
+func (s *Service) ListIdeas(ctx context.Context, status, symbol string, limit int) ([]IdeaRecord, error) {
+	return s.store.listIdeas(ctx, status, symbol, limit)
+}
+
+// SaveIdea creates or updates a structured trade idea note.
+func (s *Service) SaveIdea(ctx context.Context, in IdeaInput) (IdeaRecord, error) {
+	return s.store.saveIdea(ctx, in, s.now().UnixMilli())
+}
+
+// DeleteIdea removes a trade idea by ID.
+func (s *Service) DeleteIdea(ctx context.Context, id string) (bool, error) {
+	return s.store.deleteIdea(ctx, id)
+}
