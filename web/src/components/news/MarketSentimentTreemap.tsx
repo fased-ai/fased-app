@@ -270,6 +270,27 @@ export function MarketSentimentTreemap({
 
   const layout = useMemo(() => layoutTreemapTiles(tiles), [tiles]);
 
+  const breadthStats = useMemo(() => {
+    if (tiles.length === 0) return { bullPct: 0, neutPct: 100, bearPct: 0 };
+    let bull = 0;
+    let bear = 0;
+    let neut = 0;
+    for (const tile of tiles) {
+      const val =
+        colorMode === "sentiment" ? tile.toneScore : tile.change24hPct;
+      const thr = colorMode === "sentiment" ? 0.1 : 0.15;
+      if (val > thr) bull += 1;
+      else if (val < -thr) bear += 1;
+      else neut += 1;
+    }
+    const tot = tiles.length;
+    return {
+      bullPct: Math.round((bull / tot) * 100),
+      neutPct: Math.round((neut / tot) * 100),
+      bearPct: Math.round((bear / tot) * 100),
+    };
+  }, [tiles, colorMode]);
+
   return (
     <article
       className="f-panel nws-cmd-card nws-vis-card"
@@ -305,6 +326,27 @@ export function MarketSentimentTreemap({
               {t("Sentiment")}
             </button>
           </div>
+        </div>
+      )}
+
+      {layout.length > 0 && (
+        <div
+          className="nws-sent-strip"
+          data-testid="heatmap-breadth-strip"
+          title={`${breadthStats.bullPct}% ${t("Bullish")} · ${breadthStats.neutPct}% ${t("Neutral")} · ${breadthStats.bearPct}% ${t("Bearish")}`}
+        >
+          <span
+            className="nws-sent-strip-seg is-bull"
+            style={{ width: `${breadthStats.bullPct}%` }}
+          />
+          <span
+            className="nws-sent-strip-seg is-neutral"
+            style={{ width: `${breadthStats.neutPct}%` }}
+          />
+          <span
+            className="nws-sent-strip-seg is-bear"
+            style={{ width: `${breadthStats.bearPct}%` }}
+          />
         </div>
       )}
 
@@ -385,16 +427,24 @@ const LiveTreemapTile = memo(function LiveTreemapTile({
         })
       }
     >
-      <span className="nws-treemap-sym f-mono">
-        {!compact && (
-          <AssetBadge
-            symbol={tile.symbol}
-            venue={tile.venue}
-            label={tile.label}
-            size="xs"
+      <span className="nws-treemap-top">
+        <span className="nws-treemap-sym f-mono">
+          {!compact && (
+            <AssetBadge
+              symbol={tile.symbol}
+              venue={tile.venue}
+              label={tile.label}
+              size="xs"
+            />
+          )}
+          <span>{tile.label}</span>
+        </span>
+        {tile.storyCount > 0 && (
+          <span
+            className={`nws-treemap-dot is-${sentLabel === "bullish" ? "bull" : sentLabel === "bearish" ? "bear" : "neutral"}`}
+            aria-hidden="true"
           />
         )}
-        <span>{tile.label}</span>
       </span>
       <span className="nws-treemap-val f-mono">
         {colorMode === "sentiment"

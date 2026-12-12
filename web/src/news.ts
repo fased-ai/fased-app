@@ -349,14 +349,30 @@ export const NEWS_TRANSLATE_LANGUAGES: readonly {
   { code: "tr", label: "Türkçe (TR)" },
 ];
 
+const WIRE_NOISE_PREFIX_RE =
+  /^(?:JUST\s+IN|BREAKING(?:\s+NEWS)?|ALERT|FLASH|WATCH|EXCLUSIVE|UPDATE\s*\d*|CORRECTION|RPT|CORRECTED)\s*[:\-–—|]+\s*/i;
+const WIRE_ANNOUNCEMENT_RE = /^Announcement\s+on\s+/i;
+
+export function cleanWireHeadline(raw: string): string {
+  let out = raw.replace(/\s+/g, " ").trim();
+  for (let i = 0; i < 2; i++) {
+    const next = out.replace(WIRE_NOISE_PREFIX_RE, "").trim();
+    if (next === out || next.length < 12) break;
+    out = next;
+  }
+  const strippedAnn = out.replace(WIRE_ANNOUNCEMENT_RE, "").trim();
+  if (strippedAnn.length >= 16) out = strippedAnn;
+  return out;
+}
+
 export function displayEventTitle(
   ev: Pick<IntelEvent, "title" | "translatedTitle">,
   showOriginal = false,
 ): string {
   if (!showOriginal && ev.translatedTitle && ev.translatedTitle.trim()) {
-    return ev.translatedTitle;
+    return cleanWireHeadline(ev.translatedTitle);
   }
-  return ev.title;
+  return cleanWireHeadline(ev.title);
 }
 
 export function displayEventSummary(

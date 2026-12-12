@@ -279,7 +279,7 @@ export function NewsCommandTerminal({
   predictions,
   predVenue: _predVenue,
   sentimentText,
-  sentimentTone,
+  sentimentTone: _sentimentTone,
   onSelectPredVenue: _onSelectPredVenue,
   onSelectEventId,
   onOpenTickerChart,
@@ -1046,11 +1046,44 @@ export function NewsCommandTerminal({
         ? activeEvent.id
         : (deduped[0]?.primary.id ?? "");
 
+    let wBull = 0;
+    let wBear = 0;
+    let wNeut = 0;
+    for (const ev of paneEvents) {
+      if (ev.sentiment === "bullish") wBull += 1;
+      else if (ev.sentiment === "bearish") wBear += 1;
+      else wNeut += 1;
+    }
+    const wTot = Math.max(1, paneEvents.length);
+    const wBullPct = Math.round((wBull / wTot) * 100);
+    const wNeutPct = Math.round((wNeut / wTot) * 100);
+    const wBearPct = Math.round((wBear / wTot) * 100);
+
     return (
       <section
         className="f-panel nws-cmd-wire-card"
         aria-label={t("News Wire")}
       >
+        {paneEvents.length > 0 && (
+          <div
+            className="nws-sent-strip"
+            data-testid={isPrimary ? "wire-sentiment-strip" : undefined}
+            title={`${wBullPct}% ${t("Bullish")} · ${wNeutPct}% ${t("Neutral")} · ${wBearPct}% ${t("Bearish")}`}
+          >
+            <span
+              className="nws-sent-strip-seg is-bull"
+              style={{ width: `${wBullPct}%` }}
+            />
+            <span
+              className="nws-sent-strip-seg is-neutral"
+              style={{ width: `${wNeutPct}%` }}
+            />
+            <span
+              className="nws-sent-strip-seg is-bear"
+              style={{ width: `${wBearPct}%` }}
+            />
+          </div>
+        )}
         <div
           className="nws-cmd-wire-list"
           data-testid={
@@ -1077,13 +1110,20 @@ export function NewsCommandTerminal({
                   : ev.sentiment === "bearish"
                     ? "is-sent-bear"
                     : "is-sent-neutral";
+              const impVal = ev.importance ?? Math.round(ev.urgency * 100);
+              const sigDots =
+                ev.lane === "fast" || impVal >= 70
+                  ? 3
+                  : impVal >= 45 || item.totalSources >= 2
+                    ? 2
+                    : 1;
               return (
                 <div
                   key={ev.id}
                   data-testid={
                     isStoryOpen && isPrimary ? "intel-inspector" : undefined
                   }
-                  className={`nws-cmd-wire-row ${sentCls} ${isSelected ? "is-selected" : ""} ${isStoryOpen ? "is-expanded" : ""}`}
+                  className={`nws-cmd-wire-row ${sentCls} ${sigDots === 3 ? "is-high-impact" : ""} ${isSelected ? "is-selected" : ""} ${isStoryOpen ? "is-expanded" : ""}`}
                 >
                   <button
                     type="button"
@@ -1120,23 +1160,34 @@ export function NewsCommandTerminal({
                           aria-hidden="true"
                         >
                           {isStoryOpen ? (
-                            <ChevronDown size={12} />
+                            <ChevronDown size={11} />
                           ) : (
-                            <ChevronRight size={12} />
+                            <ChevronRight size={11} />
                           )}
                         </span>
                       )}
                     </div>
+                  </button>
+                  <div className="nws-wire-subline">
                     <div className="nws-cmd-wire-meta f-mono">
+                      {ev.publishedAt > 0 && (
+                        <span className="nws-wire-age">
+                          {formatRelativeTime(ev.publishedAt)}
+                        </span>
+                      )}
+                      <span
+                        className={`nws-sig-dots ${sentCls}`}
+                        title={`${sentimentText(ev.sentiment)} · ${impVal}`}
+                        aria-hidden="true"
+                      >
+                        <i className="is-on" />
+                        <i className={sigDots >= 2 ? "is-on" : ""} />
+                        <i className={sigDots >= 3 ? "is-on" : ""} />
+                      </span>
                       <NewsCategoryIcon
                         category={ev.category}
-                        size={11}
+                        size={10}
                         t={t}
-                      />
-                      <span
-                        className={`nws-sent-dot ${sentimentTone(ev.sentiment)}`}
-                        title={sentimentText(ev.sentiment)}
-                        aria-hidden="true"
                       />
                       {ev.lane === "fast" && (
                         <span
@@ -1144,60 +1195,62 @@ export function NewsCommandTerminal({
                           title={t("Fast lane")}
                           aria-hidden="true"
                         >
-                          <Zap size={10} />
+                          <Zap size={9} />
                         </span>
                       )}
                       <SourceMonogramBadge
                         sourceName={ev.sourceName}
                         verified={ev.verified}
                       />
-                      {ev.publishedAt > 0 && (
-                        <span>{formatRelativeTime(ev.publishedAt)}</span>
-                      )}
                     </div>
-                  </button>
-                  {((ev.tickers?.length ?? 0) > 0 || item.totalSources > 1) && (
-                    <div className="nws-cmd-wire-chips">
-                      {(ev.tickers ?? []).slice(0, 2).map((tk) => {
-                        const cleanTk = cleanDisplayTicker(tk);
-                        return (
+                    {((ev.tickers?.length ?? 0) > 0 ||
+                      item.totalSources > 1) && (
+                      <div className="nws-cmd-wire-chips">
+                        {(ev.tickers ?? []).slice(0, 2).map((tk) => {
+                          const cleanTk = cleanDisplayTicker(tk);
+                          return (
+                            <button
+                              key={tk}
+                              type="button"
+                              className="nws-ticker-chip f-mono"
+                              title={`${t("Trade")} ${cleanTk}`}
+                              onClick={() =>
+                                handleTradeAsset(
+                                  tk,
+                                  undefined,
+                                  ev.sentiment,
+                                  cleanTk,
+                                  ev.title,
+                                  ev.publishedAt,
+                                )
+                              }
+                            >
+                              <AssetBadge
+                                symbol={tk}
+                                label={cleanTk}
+                                size="xs"
+                              />
+                              <span>{cleanTk}</span>
+                            </button>
+                          );
+                        })}
+                        {item.totalSources > 1 && (
                           <button
-                            key={tk}
                             type="button"
-                            className="nws-ticker-chip f-mono"
-                            title={`${t("Trade")} ${cleanTk}`}
+                            className="nws-cmd-cluster-pill f-mono"
+                            title={`${item.totalSources} ${t("sources")}`}
                             onClick={() =>
-                              handleTradeAsset(
-                                tk,
-                                undefined,
-                                ev.sentiment,
-                                cleanTk,
-                                ev.title,
-                                ev.publishedAt,
+                              setExpandedClusterId((prev) =>
+                                prev === ev.id ? "" : ev.id,
                               )
                             }
                           >
-                            <AssetBadge symbol={tk} label={cleanTk} size="xs" />
-                            <span>{cleanTk}</span>
+                            {`+${item.totalSources - 1}`}
                           </button>
-                        );
-                      })}
-                      {item.totalSources > 1 && (
-                        <button
-                          type="button"
-                          className="nws-cmd-cluster-pill f-mono"
-                          title={`${item.totalSources} ${t("sources")}`}
-                          onClick={() =>
-                            setExpandedClusterId((prev) =>
-                              prev === ev.id ? "" : ev.id,
-                            )
-                          }
-                        >
-                          {`+${item.totalSources - 1}`}
-                        </button>
-                      )}
-                    </div>
-                  )}
+                        )}
+                      </div>
+                    )}
+                  </div>
                   {isStoryOpen && renderStoryBodyControls(ev, isPrimary)}
                   {isClusterExpanded && item.corroborating.length > 0 && (
                     <div className="nws-cmd-corrob-list">
@@ -1554,8 +1607,8 @@ export function NewsCommandTerminal({
             : `terminal-wl-${pane.instanceId}`
         }
       >
-        <div className="nws-cmd-card-head">
-          <div className="nws-cmd-pills-inline">
+        <div className="nws-cmd-card-head nws-wl-head-strip">
+          <div className="nws-cmd-pills-inline nws-wl-pills-row">
             {wlSections.slice(0, 5).map((sec) => (
               <button
                 key={sec}
@@ -1780,29 +1833,95 @@ export function NewsCommandTerminal({
             ),
           );
 
+    const alignLabel = sentiment4D
+      ? t(
+          sentiment4D.alignment === "aligned"
+            ? "Aligned"
+            : sentiment4D.alignment === "diverging"
+              ? "Diverging"
+              : "Neutral",
+        )
+      : undefined;
+
+    const fourDRows = sentiment4D
+      ? [
+          {
+            label: t("Tone"),
+            val: `${sentiment4D.toneScore >= 0 ? "+" : ""}${sentiment4D.toneScore.toFixed(2)}`,
+            pct: Math.min(
+              100,
+              Math.round(Math.abs(sentiment4D.toneScore) * 100),
+            ),
+            tone:
+              sentiment4D.toneScore > 0.08
+                ? "is-bull"
+                : sentiment4D.toneScore < -0.08
+                  ? "is-bear"
+                  : "is-neutral",
+          },
+          {
+            label: t("Market Reaction"),
+            val: sentiment4D.hasMarketData
+              ? formatSignedDeltaPct(sentiment4D.marketScore * 100)
+              : "—",
+            pct: sentiment4D.hasMarketData
+              ? Math.min(
+                  100,
+                  Math.round(Math.abs(sentiment4D.marketScore) * 100),
+                )
+              : 0,
+            tone: !sentiment4D.hasMarketData
+              ? "is-neutral"
+              : sentiment4D.marketScore > 0.05
+                ? "is-bull"
+                : sentiment4D.marketScore < -0.05
+                  ? "is-bear"
+                  : "is-neutral",
+          },
+          {
+            label: t("Crowd Odds"),
+            val: sentiment4D.hasOddsData
+              ? formatSignedDeltaPct(sentiment4D.crowdOddsScore * 100)
+              : "—",
+            pct: sentiment4D.hasOddsData
+              ? Math.min(
+                  100,
+                  Math.round(Math.abs(sentiment4D.crowdOddsScore) * 100),
+                )
+              : 0,
+            tone: !sentiment4D.hasOddsData
+              ? "is-neutral"
+              : sentiment4D.crowdOddsScore > 0.05
+                ? "is-bull"
+                : sentiment4D.crowdOddsScore < -0.05
+                  ? "is-bear"
+                  : "is-neutral",
+          },
+          {
+            label: t("Velocity Z"),
+            val: `${sentiment4D.velocityZScore.toFixed(1)}σ`,
+            pct: Math.min(
+              100,
+              Math.round((Math.abs(sentiment4D.velocityZScore) / 3) * 100),
+            ),
+            tone:
+              Math.abs(sentiment4D.velocityZScore) >= 1.5
+                ? "is-accent"
+                : "is-neutral",
+          },
+        ]
+      : [];
+
     return (
       <article
-        className="f-panel nws-cmd-card"
+        className="f-panel nws-cmd-card nws-pulse-compact"
         data-testid={
           isPrimary
             ? "news-sentiment-pulse"
             : `terminal-pulse-${pane.instanceId}`
         }
       >
-        {sentiment4D && (
-          <div className="nws-cmd-card-head is-compact-end">
-            <span className="f-pill f-mono">
-              {t(
-                sentiment4D.alignment === "aligned"
-                  ? "Aligned"
-                  : sentiment4D.alignment === "diverging"
-                    ? "Diverging"
-                    : "Neutral",
-              )}
-            </span>
-          </div>
-        )}
-        <NewsRegimeGauge score={score} t={t} />
+        <NewsRegimeGauge score={score} t={t} alignmentLabel={alignLabel} />
         <div className="nws-cmd-pulse-bars">
           <div className="nws-pulse-bar" aria-hidden="true">
             <div
@@ -1824,37 +1943,29 @@ export function NewsCommandTerminal({
             <span className="is-bear">{`${t("Bearish")} ${localPulse.bearPct}%`}</span>
           </div>
         </div>
-        {sentiment4D && (
-          <div className="nws-cmd-4d-grid f-mono">
-            <div className="nws-cmd-4d-cell">
-              <span>{t("Tone")}</span>
-              <strong>{sentiment4D.toneScore.toFixed(2)}</strong>
-            </div>
-            <div className="nws-cmd-4d-cell">
-              <span>{t("Market Reaction")}</span>
-              <strong>
-                {sentiment4D.hasMarketData
-                  ? formatSignedDeltaPct(sentiment4D.marketScore * 100)
-                  : "—"}
-              </strong>
-            </div>
-            <div className="nws-cmd-4d-cell">
-              <span>{t("Crowd Odds")}</span>
-              <strong>
-                {sentiment4D.hasOddsData
-                  ? formatSignedDeltaPct(sentiment4D.crowdOddsScore * 100)
-                  : "—"}
-              </strong>
-            </div>
-            <div className="nws-cmd-4d-cell">
-              <span>{t("Velocity Z")}</span>
-              <strong>{`${sentiment4D.velocityZScore.toFixed(1)}σ`}</strong>
-            </div>
+        {fourDRows.length > 0 && (
+          <div className="nws-4d-micro-list f-mono">
+            {fourDRows.map((row) => (
+              <div key={row.label} className="nws-4d-micro-row">
+                <span className="nws-4d-micro-lbl">{row.label}</span>
+                <span className="nws-4d-micro-track" aria-hidden="true">
+                  <span
+                    className={`nws-4d-micro-fill ${row.tone}`}
+                    style={{
+                      width: `${Math.max(row.pct > 0 ? 8 : 0, row.pct)}%`,
+                    }}
+                  />
+                </span>
+                <strong className={`nws-4d-micro-val ${row.tone}`}>
+                  {row.val}
+                </strong>
+              </div>
+            ))}
           </div>
         )}
         {(pulseSnapshot?.catalystHeatmap?.length ?? 0) > 0 && (
           <div className="nws-cmd-catalyst-pills">
-            {pulseSnapshot!.catalystHeatmap.slice(0, 6).map((c) => (
+            {pulseSnapshot!.catalystHeatmap.slice(0, 5).map((c) => (
               <span key={c.catalyst} className="f-pill f-mono">
                 {`${formatCatalystLabel(c.catalyst)} · ${c.count}`}
               </span>

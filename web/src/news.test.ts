@@ -8,6 +8,7 @@ import {
   bulkToggleDirectory,
   deleteIntelSource,
   displayEventSummary,
+  cleanWireHeadline,
   displayEventTitle,
   eventMatchesTopic,
   fetchCuratedXCatalog,
@@ -1056,5 +1057,24 @@ describe("news helpers and API wrappers", () => {
     expect(topicUsesPredictionTape("predictions")).toBe(true);
     expect(topicUsesPredictionTape("geo")).toBe(true);
     expect(topicUsesPredictionTape("crypto")).toBe(false);
+  });
+
+  it("strips noisy breaking/update prefixes from wire headlines cleanly (PR 6K.2)", () => {
+    expect(
+      cleanWireHeadline(
+        "JUST IN: Federal Reserve holds benchmark rates steady",
+      ),
+    ).toBe("Federal Reserve holds benchmark rates steady");
+    expect(
+      cleanWireHeadline("BREAKING NEWS — UPDATE 2-ECB signals June pause"),
+    ).toBe("ECB signals June pause");
+    expect(
+      cleanWireHeadline(
+        "Announcement on Meta xStock (METAX) Tokenized Balance Adjustment",
+      ),
+    ).toBe("Meta xStock (METAX) Tokenized Balance Adjustment");
+    expect(
+      cleanWireHeadline("Urgent Strait of Hormuz tanker advisory pushes oil"),
+    ).toBe("Urgent Strait of Hormuz tanker advisory pushes oil");
   });
 });
