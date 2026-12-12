@@ -334,6 +334,7 @@ export function NewsCommandTerminal({
     "all",
   );
   const [collapsedInlineId, setCollapsedInlineId] = useState("");
+  const [userPickedWireId, setUserPickedWireId] = useState("");
   const [calCompactView, setCalCompactView] =
     useState<CalendarViewMode>("list");
   const [calCompactImpact, setCalCompactImpact] =
@@ -1025,12 +1026,17 @@ export function NewsCommandTerminal({
                     className="nws-cmd-wire-main"
                     aria-expanded={!hasStoryPane ? isStoryOpen : undefined}
                     onClick={() => {
-                      if (!hasStoryPane && isSelected) {
+                      if (
+                        !hasStoryPane &&
+                        isSelected &&
+                        userPickedWireId === ev.id
+                      ) {
                         setCollapsedInlineId((prev) =>
                           prev === ev.id ? "" : ev.id,
                         );
                       } else {
                         setCollapsedInlineId("");
+                        setUserPickedWireId(ev.id);
                         onSelectEventId(ev.id);
                       }
                     }}
