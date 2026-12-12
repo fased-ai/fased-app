@@ -75,6 +75,24 @@ func TestPR6H1FeedBootstrapScopesUserDisabledAndStorageEndpoints(t *testing.T) {
 		t.Fatalf("expected binance re-enabled after forceReset=true")
 	}
 
+	// 4b. Stopping ALL feeds ("Stop Feeds" flow) followed by core-feeds/start must recover instead of staying stuck at 0 feeds.
+	for _, id := range CoreMarketFeedPluginIDs {
+		if _, err := st.UpdateDataPlugin(t.Context(), id, DataPluginPatch{Enabled: &off}); err != nil {
+			t.Fatalf("disable %s: %v", id, err)
+		}
+	}
+	if st.isMarketVenueEnabled("hyperliquid") {
+		t.Fatalf("expected all feeds stopped")
+	}
+	respRecover := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/market/core-feeds/start", ts.URL, token, csrf, "", "application/json")
+	if respRecover.StatusCode != 200 {
+		t.Fatalf("POST core-feeds/start recovery = %d", respRecover.StatusCode)
+	}
+	_ = respRecover.Body.Close()
+	if !st.isMarketVenueEnabled("hyperliquid") || !st.isMarketVenueEnabled("okx") {
+		t.Fatalf("expected core-feeds/start after Stop All Feeds to recover feeds cleanly")
+	}
+
 	// 5. Ingest into hyperliquid, check storage inventory, scan/repair gaps, export CSV & ZIP, check telemetry & sync status.
 	ing := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/market/ingest", ts.URL, token, csrf,
 		`{"venue":"hyperliquid","symbol":"BTC","interval":"1h","format":"csv","mergeMode":"fill_missing","csv":"timestamp,open,high,low,close,volume\n1760000400,60000,60100,59900,60050,10\n1760011200,60200,60300,60100,60250,12\n"}`,

@@ -1170,15 +1170,25 @@ func (s *Store) BootstrapMarketFeeds(scope string, forceReset bool) (BootstrapFe
 	var enabledIDs []string
 	var skippedIDs []string
 	changed := false
+	// If every target feed was previously stopped (e.g. via "Stop Feeds" -> zero-feeds state),
+	// clicking "Start Feeds" / bootstrap must recover the scope rather than staying stuck at 0 feeds.
+	allTargetDisabled := true
+	for i := range doc.Plugins {
+		if want[doc.Plugins[i].ID] && !doc.Plugins[i].UserDisabled {
+			allTargetDisabled = false
+			break
+		}
+	}
+	effectiveReset := forceReset || allTargetDisabled
 	for i := range doc.Plugins {
 		if !want[doc.Plugins[i].ID] {
 			continue
 		}
-		if doc.Plugins[i].UserDisabled && !forceReset {
+		if doc.Plugins[i].UserDisabled && !effectiveReset {
 			skippedIDs = append(skippedIDs, doc.Plugins[i].ID)
 			continue
 		}
-		if forceReset && doc.Plugins[i].UserDisabled {
+		if effectiveReset && doc.Plugins[i].UserDisabled {
 			doc.Plugins[i].UserDisabled = false
 			changed = true
 		}
