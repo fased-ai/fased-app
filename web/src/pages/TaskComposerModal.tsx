@@ -942,7 +942,7 @@ export function TaskComposerModal({
                     />
                   </label>
                   <div
-                    className="tsk-macro-guard-box"
+                    className="tsk-macro-guard-box tsk-span-2"
                     data-testid="task-macro-guard-section"
                   >
                     <label className="tsk-check">

@@ -10094,6 +10094,13 @@ select.trd-tif-inline {
   font-size: 11.5px;
 }
 
+.trade-tile-popover.trd-limits-popover {
+  left: auto;
+  right: 0;
+  width: 292px;
+  max-width: calc(100vw - 24px);
+}
+
 .trd-dd-breaker-head {
   display: flex;
   align-items: center;

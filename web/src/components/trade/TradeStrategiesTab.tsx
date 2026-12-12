@@ -172,7 +172,7 @@ function buildMonteCarloFanGeometry(
   const padX = 6;
   const padY = 8;
   const ruinEq = initialCapital * Math.max(0, 1 - ruinThresholdPct / 100);
-  let minEq = Math.min(initialCapital, ruinEq > 0 ? ruinEq : initialCapital);
+  let minEq = initialCapital;
   let maxEq = initialCapital;
   for (const pt of bands) {
     for (const v of [pt.p5, pt.p25, pt.p50, pt.p75, pt.p95, pt.actual]) {
@@ -182,6 +182,9 @@ function buildMonteCarloFanGeometry(
       }
     }
   }
+  const padVal = Math.max(initialCapital * 0.005, (maxEq - minEq) * 0.08);
+  minEq -= padVal;
+  maxEq += padVal;
   const span = Math.max(1e-6, maxEq - minEq);
   const toX = (idx: number) =>
     padX + (idx / Math.max(1, bands.length - 1)) * (width - padX * 2);
@@ -213,7 +216,7 @@ function buildMonteCarloFanGeometry(
       .map((pt, i) => `${toX(i).toFixed(1)},${toY(pt.actual).toFixed(1)}`)
       .join(" "),
     capitalY: toY(initialCapital),
-    ruinY: toY(ruinEq),
+    ruinY: ruinEq >= minEq ? toY(ruinEq) : -1,
     minEq,
     maxEq,
   };
@@ -3020,6 +3023,7 @@ export function TradeStrategiesTab({
                         <svg
                           className="trd-mc-fan-svg"
                           viewBox="0 0 360 124"
+                          preserveAspectRatio="none"
                           role="img"
                           aria-label={t("Monte Carlo equity fan")}
                           data-testid="lab-mc-fan-svg"
@@ -3031,13 +3035,15 @@ export function TradeStrategiesTab({
                             y2={mcFan.capitalY}
                             className="trd-mc-ref-line"
                           />
-                          <line
-                            x1="6"
-                            x2="354"
-                            y1={mcFan.ruinY}
-                            y2={mcFan.ruinY}
-                            className="trd-mc-ruin-line"
-                          />
+                          {mcFan.ruinY >= 0 && (
+                            <line
+                              x1="6"
+                              x2="354"
+                              y1={mcFan.ruinY}
+                              y2={mcFan.ruinY}
+                              className="trd-mc-ruin-line"
+                            />
+                          )}
                           <polygon
                             points={mcFan.outerBand}
                             className="trd-mc-band-outer"
