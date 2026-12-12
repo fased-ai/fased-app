@@ -289,7 +289,13 @@ export function NewsDataHubExtras({
     setError("");
     setStatusMsg("");
     try {
-      const saved = await saveTriageConfig(core, triageCfg);
+      const payload: Stage2TriageConfig = {
+        ...triageCfg,
+        localEnabled: false,
+        localEndpoint: "",
+        localModel: "",
+      };
+      const saved = await saveTriageConfig(core, payload);
       setTriageCfg(saved);
       notifyDataPluginsChanged();
       setStatusMsg(t("News AI settings saved"));
@@ -782,32 +788,30 @@ export function NewsDataHubExtras({
         <>
           {triageCfg &&
             (() => {
-              const selectedRef = triageCfg.providerAccountRef || "";
-              const usingCustomLocal = !selectedRef && triageCfg.localEnabled;
-              const selectValue = selectedRef
-                ? selectedRef
-                : usingCustomLocal
-                  ? "__custom_local__"
-                  : connectedAIAccounts[0]?.ref || "__custom_local__";
-              const activeAccount = connectedAIAccounts.find(
-                (a) => a.ref === selectedRef,
+              const defaultAccount = connectedAIAccounts[0];
+              const selectedRef =
+                triageCfg.providerAccountRef &&
+                connectedAIAccounts.some(
+                  (a) => a.ref === triageCfg.providerAccountRef,
+                )
+                  ? triageCfg.providerAccountRef
+                  : "";
+              const activeAccount = selectedRef
+                ? connectedAIAccounts.find((a) => a.ref === selectedRef)
+                : defaultAccount;
+              const hasAIProvider = connectedAIAccounts.length > 0;
+              const isLocalSelected = Boolean(
+                activeAccount &&
+                (activeAccount.provider === "local" ||
+                  activeAccount.authMethod === "local"),
               );
-              const isLocalSelected =
-                selectValue === "__custom_local__" ||
-                activeAccount?.provider === "local" ||
-                activeAccount?.authMethod === "local";
               const modelOptions = (aiConn.view?.catalog?.models ?? []).filter(
                 (m) =>
                   !activeAccount ||
                   m.connectionRef === activeAccount.ref ||
                   m.provider === activeAccount.provider,
               );
-              const activeProbeKey: IntelConnectorTarget =
-                selectValue === "__custom_local__"
-                  ? "local_llm"
-                  : "ai_provider";
-              const activeProbe =
-                probeResults[activeProbeKey] ?? probeResults.local_llm;
+              const activeProbe = probeResults.ai_provider;
               return (
                 <form
                   className="nws-hub-section"
@@ -821,10 +825,10 @@ export function NewsDataHubExtras({
                       <span
                         className="wt-help-ico"
                         data-tooltip={t(
-                          "Reuses your connected AI Providers (local Ollama/LM Studio at $0 or cloud) for optional breaking-news thesis analysis and cached headline translation.",
+                          "Uses any provider you connect in AI Providers (cloud or local) for optional breaking-news thesis analysis and cached headline translation.",
                         )}
                         title={t(
-                          "Reuses your connected AI Providers (local Ollama/LM Studio at $0 or cloud) for optional breaking-news thesis analysis and cached headline translation.",
+                          "Uses any provider you connect in AI Providers (cloud or local) for optional breaking-news thesis analysis and cached headline translation.",
                         )}
                       >
                         <CircleHelp size={12} aria-hidden="true" />
@@ -857,128 +861,102 @@ export function NewsDataHubExtras({
                       <span>{t("AI Provider")}</span>
                       <select
                         data-testid="news-ai-provider-select"
-                        value={selectValue}
+                        value={selectedRef}
+                        disabled={!hasAIProvider}
                         onChange={(e) => {
                           const val = e.target.value;
-                          if (val === "__custom_local__") {
-                            setTriageCfg({
-                              ...triageCfg,
-                              providerAccountRef: "",
-                              provider: "",
-                              localEnabled: true,
-                              localEndpoint:
-                                triageCfg.localEndpoint ||
-                                "http://127.0.0.1:11434/v1",
-                            });
-                          } else {
-                            const acct = connectedAIAccounts.find(
-                              (a) => a.ref === val,
-                            );
-                            setTriageCfg({
-                              ...triageCfg,
-                              providerAccountRef: val,
-                              provider: acct?.provider || "",
-                              model: acct?.model || triageCfg.model || "",
-                              localEnabled: false,
-                            });
-                          }
+                          const acct = connectedAIAccounts.find(
+                            (a) => a.ref === val,
+                          );
+                          setTriageCfg({
+                            ...triageCfg,
+                            providerAccountRef: val,
+                            provider: acct?.provider || "",
+                            model: acct?.model || "",
+                            localEnabled: false,
+                            localEndpoint: "",
+                            localModel: "",
+                          });
                         }}
                       >
-                        {connectedAIAccounts.map((acct) => {
-                          const isLocal =
-                            acct.provider === "local" ||
-                            acct.authMethod === "local";
-                          const costTag = isLocal
-                            ? "$0 Local"
-                            : acct.provider || "AI";
-                          const lockTag = acct.locked
-                            ? ` · ${t("Locked")}`
-                            : "";
-                          return (
-                            <option key={acct.ref} value={acct.ref}>
-                              {`${acct.name || acct.provider || "AI"} (${costTag}${lockTag})`}
+                        {!hasAIProvider ? (
+                          <option value="">
+                            {t("None connected (built-in $0 scorer)")}
+                          </option>
+                        ) : (
+                          <>
+                            <option value="">
+                              {`${t("Default AI Provider")} (${defaultAccount.name || defaultAccount.provider || "AI"})`}
                             </option>
-                          );
-                        })}
-                        <option value="__custom_local__">
-                          {t("Custom local URL (Ollama / LM Studio)")}
-                        </option>
+                            {connectedAIAccounts.map((acct) => {
+                              const isLocal =
+                                acct.provider === "local" ||
+                                acct.authMethod === "local";
+                              const costTag = isLocal
+                                ? "$0 Local"
+                                : acct.provider || "AI";
+                              const lockTag = acct.locked
+                                ? ` · ${t("Locked")}`
+                                : "";
+                              return (
+                                <option key={acct.ref} value={acct.ref}>
+                                  {`${acct.name || acct.provider || "AI"} (${costTag}${lockTag})`}
+                                </option>
+                              );
+                            })}
+                          </>
+                        )}
                       </select>
                     </label>
-                    {selectValue === "__custom_local__" && (
+                    {hasAIProvider && (
                       <label className="nws-hub-field">
-                        <span>{t("Loopback Endpoint")}</span>
+                        <span>{t("Model")}</span>
                         <input
                           type="text"
-                          value={triageCfg.localEndpoint ?? ""}
-                          placeholder="http://127.0.0.1:11434/v1"
+                          list="news-ai-model-options"
+                          value={triageCfg.model ?? ""}
+                          placeholder={
+                            activeAccount?.model || t("Provider default")
+                          }
                           onChange={(e) =>
                             setTriageCfg({
                               ...triageCfg,
-                              providerAccountRef: "",
-                              provider: "",
-                              localEnabled: true,
-                              localEndpoint: e.target.value,
+                              model: e.target.value,
                             })
                           }
                         />
+                        {modelOptions.length > 0 && (
+                          <datalist id="news-ai-model-options">
+                            {modelOptions.slice(0, 24).map((m) => (
+                              <option key={m.id} value={m.id} />
+                            ))}
+                          </datalist>
+                        )}
                       </label>
                     )}
-                    <label className="nws-hub-field">
-                      <span>{t("Model")}</span>
-                      <input
-                        type="text"
-                        list="news-ai-model-options"
-                        value={
-                          selectValue === "__custom_local__"
-                            ? (triageCfg.localModel ?? "")
-                            : (triageCfg.model ?? activeAccount?.model ?? "")
-                        }
-                        placeholder={activeAccount?.model || "qwen2.5:14b"}
-                        onChange={(e) =>
-                          selectValue === "__custom_local__"
-                            ? setTriageCfg({
-                                ...triageCfg,
-                                localModel: e.target.value,
-                              })
-                            : setTriageCfg({
-                                ...triageCfg,
-                                model: e.target.value,
-                              })
-                        }
-                      />
-                      {modelOptions.length > 0 && (
-                        <datalist id="news-ai-model-options">
-                          {modelOptions.slice(0, 24).map((m) => (
-                            <option key={m.id} value={m.id} />
-                          ))}
-                        </datalist>
-                      )}
-                    </label>
                     <button type="submit" className="primary" disabled={busy}>
                       {t("Save")}
                     </button>
-                    <button
-                      type="button"
-                      className="secondary"
-                      data-testid="test-local-llm-btn"
-                      disabled={busy || probeBusy === activeProbeKey}
-                      onClick={() =>
-                        selectValue === "__custom_local__"
-                          ? void onTestConnector("local_llm", {
-                              endpoint: triageCfg.localEndpoint,
-                              model: triageCfg.localModel,
-                            })
-                          : void onTestConnector("ai_provider", {
-                              accountRef: selectValue,
-                              provider: activeAccount?.provider,
-                              model:
-                                triageCfg.model || activeAccount?.model || "",
-                            })
-                      }
-                    >
-                      {probeBusy === activeProbeKey ? t("Testing…") : t("Test")}
-                    </button>
+                    {hasAIProvider && (
+                      <button
+                        type="button"
+                        className="secondary"
+                        data-testid="test-news-ai-provider-btn"
+                        disabled={busy || probeBusy === "ai_provider"}
+                        onClick={() =>
+                          void onTestConnector("ai_provider", {
+                            accountRef: selectedRef || activeAccount?.ref || "",
+                            provider: activeAccount?.provider,
+                            model:
+                              triageCfg.model || activeAccount?.model || "",
+                          })
+                        }
+                      >
+                        {probeBusy === "ai_provider"
+                          ? t("Testing…")
+                          : t("Test")}
+                      </button>
+                    )}
                   </div>
                   <div className="nws-hub-form-row">
                     <label className="nws-hub-check">
@@ -1069,11 +1047,11 @@ export function NewsDataHubExtras({
                       </>
                     )}
                   </div>
-                  {connectedAIAccounts.length === 0 && onManageAIProviders && (
+                  {!hasAIProvider && onManageAIProviders && (
                     <div className="nws-ai-empty-hint">
                       <span className="subtle">
                         {t(
-                          "No AI provider connected yet. Connect local Ollama or a cloud provider in AI Providers.",
+                          "No AI provider connected yet. Using built-in $0 scorer. Connect any provider in AI Providers for news analysis and translation.",
                         )}
                       </span>
                       <button
@@ -1088,7 +1066,7 @@ export function NewsDataHubExtras({
                   {activeProbe && (
                     <p
                       className={`nws-diag-status f-mono ${activeProbe.ok ? "is-ok" : "is-err"}`}
-                      data-testid="probe-result-local_llm"
+                      data-testid="probe-result-ai_provider"
                     >
                       {activeProbe.ok
                         ? `${activeProbe.detail || t("OK")} · ${activeProbe.latencyMs}ms`

@@ -209,7 +209,7 @@ type SourcePack struct {
 	SourceIDs   []string `json:"sourceIds"`
 }
 
-// IntelEvent represents a normalized, geo-tagged, Jev/fallback-scored global event.
+// IntelEvent represents a normalized, geo-tagged, structured-scored global event.
 // External event text is strictly flagged untrusted=true.
 type IntelEvent struct {
 	ID                string   `json:"id"`

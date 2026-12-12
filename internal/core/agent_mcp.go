@@ -48,7 +48,6 @@ var mcpReadTools = map[string]bool{
 	"get_tpo_profile":              true,
 	"get_options_gex":              true,
 	"get_recorder_status":          true,
-	"jev_evaluate":                 true,
 	"call_external_mcp_tool":       true,
 	"get_world_intel":              true,
 	"get_prediction_markets":       true,

@@ -1,53 +1,5 @@
 import type { AgentV2CoreClient } from "./agents-v2";
 
-export type DecisionStatus = {
-  configured: boolean;
-  model: string;
-  endpoint: string;
-  fallbackMode: string;
-};
-
-export type DecisionConfigUpdate = {
-  apiKey?: string;
-  clearKey?: boolean;
-  model?: string;
-};
-
-export type DecisionQuestionSpec = {
-  type: "noul" | "choice" | "score";
-  instructions?: string;
-  choices?: string[];
-  rubric?: string[];
-};
-
-export type DecisionEvaluateRequest = {
-  state: string;
-  model?: string;
-  questions: Record<string, DecisionQuestionSpec>;
-};
-
-export type DecisionAnswer = {
-  type: "noul" | "choice" | "score";
-  noul?: number;
-  choice?: string;
-  score?: number;
-  probabilities?: Record<string, number>;
-  legend?: string;
-  confidence: number;
-};
-
-export type DecisionEvaluateResponse = {
-  provider: string;
-  model: string;
-  answers: Record<string, DecisionAnswer>;
-  usage: {
-    input_tokens: number;
-    output_tokens: number;
-  };
-  latencyMs: number;
-  fallback: boolean;
-};
-
 export type ExternalMCPRemoteTool = {
   name: string;
   description?: string;
@@ -111,45 +63,6 @@ export function parseAllowedToolsInput(raw: string): string[] {
     if (out.length >= 64) break;
   }
   return out;
-}
-
-export function formatDecisionAnswerSummary(ans: DecisionAnswer): string {
-  const confPct = Math.round(
-    Math.max(0, Math.min(1, Number(ans.confidence || 0))) * 100,
-  );
-  if (ans.type === "noul" && typeof ans.noul === "number") {
-    return `${ans.noul.toFixed(2)} (${confPct}%)`;
-  }
-  if (ans.type === "choice" && ans.choice) {
-    return `${ans.choice} (${confPct}%)`;
-  }
-  if (ans.type === "score" && typeof ans.score === "number") {
-    const label = ans.legend ? ` ${ans.legend}` : "";
-    return `${ans.score}${label} (${confPct}%)`;
-  }
-  return `${ans.type} (${confPct}%)`;
-}
-
-export function getDecisionConfig(core: CoreRequestOnly) {
-  return core.request<DecisionStatus>("decision/config");
-}
-
-export function saveDecisionConfig(
-  core: CoreRequestOnly,
-  update: DecisionConfigUpdate,
-) {
-  return core.request<DecisionStatus>("decision/config", "PUT", update);
-}
-
-export function evaluateDecision(
-  core: CoreRequestOnly,
-  req: DecisionEvaluateRequest,
-) {
-  return core.request<DecisionEvaluateResponse>(
-    "decision/evaluate",
-    "POST",
-    req,
-  );
 }
 
 export function listExternalMCPClients(core: CoreRequestOnly) {

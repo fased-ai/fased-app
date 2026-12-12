@@ -13,7 +13,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/news"
 )
 
-// Scorer evaluates structured urgency/sentiment questions (backed by TypeSafe Jev or fallback).
+// Scorer evaluates structured urgency/sentiment questions (backed by #data/ai or $0 heuristic fallback).
 type Scorer func(ctx context.Context, req decision.EvaluateRequest) (decision.EvaluateResponse, error)
 
 type geoHub struct {

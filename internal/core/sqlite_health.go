@@ -124,7 +124,6 @@ func OptionalStateSQLitePaths() []string {
 	return []string{
 		"solana-tokens.sqlite",
 		"marketdata/meta.sqlite",
-		"integrations/decision.sqlite",
 		"integrations/mcpclient.sqlite",
 		"worldintel/intel.sqlite",
 		"automation/automation.sqlite",

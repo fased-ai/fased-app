@@ -1,9 +1,7 @@
 package core
 
 import (
-	"bytes"
 	"encoding/json"
-	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -15,38 +13,23 @@ func (f coreRTFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
 }
 
-func TestDecisionAndMCPClientIntegration(t *testing.T) {
+func TestExternalMCPClientIntegrationAndRetiredJevRoutes(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
 	s.providerFixture = true
 
 	ts, token, csrf := startV2HTTPTestServer(t, s)
 
-	// Unauthenticated request rejected cleanly.
-	unauth := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/decision/config", "", "", "", "", "application/json")
-	unauth.Body.Close()
-	if unauth.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("expected 401 unauthenticated /api/v1/decision/config, got %d", unauth.StatusCode)
+	// Legacy TypeSafe Jev routes must be retired (404).
+	decCfg := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/decision/config", ts.URL, token, csrf, "", "application/json")
+	decCfg.Body.Close()
+	if decCfg.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for retired /api/v1/decision/config, got %d", decCfg.StatusCode)
 	}
-
-	// Missing CSRF on PUT decision config rejected.
-	noCSRF := doV2JSONRequest(t, http.MethodPut, ts.URL+"/api/v1/decision/config", ts.URL, token, "", `{"model":"jev-latest"}`, "application/json")
-	noCSRF.Body.Close()
-	if noCSRF.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected 403 without CSRF on PUT /api/v1/decision/config, got %d", noCSRF.StatusCode)
-	}
-
-	// Default offline fallback evaluate works with zero external key configured.
-	fallbackResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/decision/evaluate", ts.URL, token, csrf, `{"state":"Breaking spike on SOL","questions":{"urgency":{"type":"noul","instructions":"Urgent?"}}}`, "application/json")
-	if fallbackResp.StatusCode != http.StatusOK {
-		fallbackResp.Body.Close()
-		t.Fatalf("expected 200 fallback evaluate, got %d", fallbackResp.StatusCode)
-	}
-	var fallbackBody map[string]any
-	_ = json.NewDecoder(fallbackResp.Body).Decode(&fallbackBody)
-	fallbackResp.Body.Close()
-	if fallbackBody["provider"] != "deterministic-fallback" || fallbackBody["fallback"] != true {
-		t.Fatalf("expected deterministic-fallback provider, got %+v", fallbackBody)
+	decEval := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/decision/evaluate", ts.URL, token, csrf, `{"state":"SOL","questions":{"u":{"type":"noul","instructions":"u?"}}}`, "application/json")
+	decEval.Body.Close()
+	if decEval.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for retired /api/v1/decision/evaluate, got %d", decEval.StatusCode)
 	}
 
 	// Unknown external MCP server returns 404 on /sync and /call.
@@ -88,13 +71,14 @@ func TestDecisionAndMCPClientIntegration(t *testing.T) {
 		t.Fatalf("expected untrusted=true on external MCP call result, got %+v", callBody)
 	}
 
-	// Fased's own MCP server exposes jev_evaluate, call_external_mcp_tool, and fased://mcp/clients.
+	// Retired jev_evaluate MCP tool must be rejected with -32602.
 	mcpJevResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/mcp", ts.URL, token, csrf, `{"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"jev_evaluate","arguments":{"state":"SOL breakout","questions":{"bias":{"type":"choice","choices":["bullish","bearish"]}}}}}`, "application/json")
-	if mcpJevResp.StatusCode != http.StatusOK {
-		mcpJevResp.Body.Close()
-		t.Fatalf("MCP jev_evaluate failed: %d", mcpJevResp.StatusCode)
-	}
+	var mcpJevBody map[string]any
+	_ = json.NewDecoder(mcpJevResp.Body).Decode(&mcpJevBody)
 	mcpJevResp.Body.Close()
+	if mcpJevBody["error"] == nil {
+		t.Fatalf("expected MCP error for retired jev_evaluate tool, got %+v", mcpJevBody)
+	}
 
 	mcpToolsResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/mcp", ts.URL, token, csrf, `{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"call_external_mcp_tool","arguments":{"serverId":"ext-py","tool":"fixture_quote_lookup","arguments":{"symbol":"SOL"}}}}`, "application/json")
 	if mcpToolsResp.StatusCode != http.StatusOK {
@@ -123,59 +107,4 @@ func TestDecisionAndMCPClientIntegration(t *testing.T) {
 		t.Fatalf("DELETE /api/v1/mcp/clients/ext-py expected 200, got %d", delResp.StatusCode)
 	}
 	delResp.Body.Close()
-}
-
-func TestDecisionLiveTransportAndClearKey(t *testing.T) {
-	t.Parallel()
-	s := fixtureStore(t)
-	s.providerFixture = false
-
-	var sawAuth string
-	s.decisionTransport = coreRTFunc(func(req *http.Request) (*http.Response, error) {
-		sawAuth = req.Header.Get("Authorization")
-		body := `{"model":"jev-latest","answers":{"urgency":{"type":"noul","noul":0.91}}}`
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     http.Header{"Content-Type": []string{"application/json"}},
-			Body:       io.NopCloser(bytes.NewBufferString(body)),
-		}, nil
-	})
-
-	ts, token, csrf := startV2HTTPTestServer(t, s)
-
-	cfgResp := doV2JSONRequest(t, http.MethodPut, ts.URL+"/api/v1/decision/config", ts.URL, token, csrf, `{"apiKey":"jev-secret-999","model":"jev-latest"}`, "application/json")
-	if cfgResp.StatusCode != http.StatusOK {
-		cfgResp.Body.Close()
-		t.Fatalf("PUT /api/v1/decision/config expected 200, got %d", cfgResp.StatusCode)
-	}
-	var cfgBody map[string]any
-	_ = json.NewDecoder(cfgResp.Body).Decode(&cfgBody)
-	cfgResp.Body.Close()
-	if cfgBody["configured"] != true || strings.Contains(cfgBody["endpoint"].(string), "jev-secret-999") {
-		t.Fatalf("unexpected decision status payload: %+v", cfgBody)
-	}
-
-	liveResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/decision/evaluate", ts.URL, token, csrf, `{"state":"Fed holds rates","questions":{"urgency":{"type":"noul","instructions":"Urgent?"}}}`, "application/json")
-	if liveResp.StatusCode != http.StatusOK {
-		liveResp.Body.Close()
-		t.Fatalf("POST /api/v1/decision/evaluate expected 200, got %d", liveResp.StatusCode)
-	}
-	var liveBody map[string]any
-	_ = json.NewDecoder(liveResp.Body).Decode(&liveBody)
-	liveResp.Body.Close()
-	if liveBody["provider"] != "typesafe-jev" || liveBody["fallback"] != false || sawAuth != "Bearer jev-secret-999" {
-		t.Fatalf("expected typesafe-jev live response with bearer token, got body=%+v auth=%q", liveBody, sawAuth)
-	}
-
-	clearResp := doV2JSONRequest(t, http.MethodPut, ts.URL+"/api/v1/decision/config", ts.URL, token, csrf, `{"clearKey":true}`, "application/json")
-	if clearResp.StatusCode != http.StatusOK {
-		clearResp.Body.Close()
-		t.Fatalf("clearKey expected 200, got %d", clearResp.StatusCode)
-	}
-	var clearBody map[string]any
-	_ = json.NewDecoder(clearResp.Body).Decode(&clearBody)
-	clearResp.Body.Close()
-	if clearBody["configured"] != false {
-		t.Fatalf("expected configured=false after clearKey, got %+v", clearBody)
-	}
 }

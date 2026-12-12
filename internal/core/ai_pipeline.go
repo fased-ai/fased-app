@@ -1,0 +1,142 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/fased-ai/fased-app/internal/decision"
+)
+
+// AITaskKind identifies the engine job routed through Fased's unified #data/ai pipeline.
+type AITaskKind string
+
+const (
+	AITaskClassify   AITaskKind = "classify"
+	AITaskNewsThesis AITaskKind = "news_thesis"
+	AITaskTranslate  AITaskKind = "translate"
+	AITaskPrompt     AITaskKind = "prompt"
+)
+
+// AITaskRequest describes a provider-agnostic inference request routed to any connected #data/ai provider.
+type AITaskRequest struct {
+	Kind         AITaskKind
+	AccountRef   string
+	Provider     string
+	Model        string
+	SystemPrompt string
+	UserPrompt   string
+	MaxTokens    int
+	Untrusted    bool
+}
+
+// AITaskResult captures normalized completion text and token/cost provenance from any #data/ai provider.
+type AITaskResult struct {
+	Text         string
+	Provider     string
+	Model        string
+	InputTokens  int
+	OutputTokens int
+	CostMicroUSD int64
+}
+
+// RunAITask routes any structured engine job (news triage, headline translation, signal classification,
+// trigger triage, bot scoring) through the user's connected #data/ai providers with zero vendor lock-in.
+func (s *Store) RunAITask(ctx context.Context, req AITaskRequest) (AITaskResult, error) {
+	if s == nil {
+		return AITaskResult{}, errors.New("workspace store unavailable")
+	}
+	explicitRef := strings.TrimSpace(req.AccountRef)
+	if explicitRef == "" {
+		explicitRef = strings.TrimSpace(req.Provider)
+	}
+	target, err := resolveAgentV2Provider(ctx, s, explicitRef, "", strings.TrimSpace(req.Model), "", "")
+	if err != nil {
+		return AITaskResult{}, err
+	}
+	if target.Fixture && s.agentV2TransportOverride == nil {
+		return AITaskResult{}, errors.New("fixture mode uses offline deterministic fallback")
+	}
+	turn, err := streamProviderV2(ctx, s, target, providerV2Prompt{
+		Instructions: req.SystemPrompt,
+		Messages: []AgentV2Message{
+			{Role: "user", Content: req.UserPrompt},
+		},
+		TurnTainted: req.Untrusted,
+	}, providerStreamCallbacks{})
+	if err != nil {
+		return AITaskResult{}, err
+	}
+	var costMicroUSD int64
+	if target.Provider != "local" && target.AuthMethod != "local" {
+		estUSD := (float64(turn.InputTokens)*3.0 + float64(turn.OutputTokens)*15.0) / 1_000_000.0
+		costMicroUSD = int64(estUSD * 1_000_000.0)
+	}
+	return AITaskResult{
+		Text:         turn.Text,
+		Provider:     target.Provider,
+		Model:        target.Model,
+		InputTokens:  int(turn.InputTokens),
+		OutputTokens: int(turn.OutputTokens),
+		CostMicroUSD: costMicroUSD,
+	}, nil
+}
+
+// ClassifyWithAI evaluates a structured classification request (noul/choice/score) through any
+// connected #data/ai provider, automatically falling back to the $0 pure-Go heuristic if no
+// provider is configured, unlocked, or reachable.
+func (s *Store) ClassifyWithAI(ctx context.Context, req decision.EvaluateRequest) (decision.EvaluateResponse, error) {
+	if err := decision.ValidateRequest(&req); err != nil {
+		return decision.EvaluateResponse{}, err
+	}
+	start := s.now()
+	if s == nil {
+		return decision.EvaluateFallback(req, start)
+	}
+	sysPrompt, userPrompt := decision.BuildClassifyPrompt(req)
+	runCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+
+	res, err := s.RunAITask(runCtx, AITaskRequest{
+		Kind:         AITaskClassify,
+		AccountRef:   req.ProviderAccountRef,
+		Provider:     req.Provider,
+		Model:        req.Model,
+		SystemPrompt: sysPrompt,
+		UserPrompt:   userPrompt,
+		MaxTokens:    280,
+		Untrusted:    true,
+	})
+	if err == nil && strings.TrimSpace(res.Text) != "" {
+		if parsed, pErr := decision.ParseClassifyJSON(res.Text, req, res.Provider, res.Model, start); pErr == nil {
+			parsed.Usage = decision.Usage{
+				InputTokens:  res.InputTokens,
+				OutputTokens: res.OutputTokens,
+			}
+			return parsed, nil
+		}
+	}
+	return decision.EvaluateFallback(req, start)
+}
+
+// firstUnlockedCloudAIProviderRef returns the first unlocked non-local #data/ai connection ref
+// for optional local-to-cloud escalation on high-materiality breaking news.
+func (s *Store) firstUnlockedCloudAIProviderRef() string {
+	if s == nil {
+		return ""
+	}
+	view, err := s.AIConnection()
+	if err != nil {
+		return ""
+	}
+	for _, c := range view.Connections {
+		if c.Ref != "" && !c.Locked && !c.Disabled && !c.PlanPaused && c.Provider != "local" && c.AuthMethod != "local" {
+			return c.Ref
+		}
+	}
+	if view.Ref != "" && !view.Locked && !view.Disabled && !view.PlanPaused && view.Provider != "local" && view.AuthMethod != "local" {
+		return view.Ref
+	}
+	return ""
+}

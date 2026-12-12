@@ -589,17 +589,16 @@ func TestNativeMarketDataRoutesAndSSE(t *testing.T) {
 	}
 }
 
-func TestNativeDecisionAndExternalMCPRoutes(t *testing.T) {
+func TestNativeExternalMCPRoutesAndRetiredDecisionRoutes(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		method string
 		url    string
 		want   bool
 	}{
-		{http.MethodGet, "http://wails.localhost/api/v1/decision/config", true},
-		{http.MethodPut, "http://wails.localhost/api/v1/decision/config", true},
-		{http.MethodPost, "http://wails.localhost/api/v1/decision/evaluate", true},
-		{http.MethodGet, "http://wails.localhost/api/v1/decision/config?bad=1", false},
+		{http.MethodGet, "http://wails.localhost/api/v1/decision/config", false},
+		{http.MethodPut, "http://wails.localhost/api/v1/decision/config", false},
+		{http.MethodPost, "http://wails.localhost/api/v1/decision/evaluate", false},
 		{http.MethodGet, "http://wails.localhost/api/v1/mcp/clients", true},
 		{http.MethodPut, "http://wails.localhost/api/v1/mcp/clients", true},
 		{http.MethodPost, "http://wails.localhost/api/v1/mcp/clients/alpha/sync", true},
@@ -615,11 +614,11 @@ func TestNativeDecisionAndExternalMCPRoutes(t *testing.T) {
 			t.Fatalf("PublicRequestAllowed(%s %s) = %v, want %v", tc.method, tc.url, got, tc.want)
 		}
 	}
-	if RequestBodyLimit("/api/v1/decision/evaluate") != 64*1024 || RequestBodyLimit("/api/v1/mcp/clients/alpha/call") != 64*1024 {
-		t.Fatal("expected 64 KiB request limit on decision and external MCP client routes")
+	if RequestBodyLimit("/api/v1/mcp/clients/alpha/call") != 64*1024 {
+		t.Fatal("expected 64 KiB request limit on external MCP client routes")
 	}
-	if responseLimit("/api/v1/decision/evaluate") != 1*1024*1024 || responseLimit("/api/v1/mcp/clients/alpha/call") != 1*1024*1024 {
-		t.Fatal("expected 1 MiB response limit on decision and external MCP client routes")
+	if responseLimit("/api/v1/mcp/clients/alpha/call") != 1*1024*1024 {
+		t.Fatal("expected 1 MiB response limit on external MCP client routes")
 	}
 }
 

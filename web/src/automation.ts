@@ -16,7 +16,12 @@ export type TriggerIndicator =
   "rsi_14" | "ema_cross" | "vwap_cross" | "volume_spike" | "cvd_delta";
 
 export type TriggerActionType =
-  "notify" | "jev_triage" | "agent_prompt" | "paper_alert" | "desk_cycle";
+  | "notify"
+  | "ai_triage"
+  | "jev_triage"
+  | "agent_prompt"
+  | "paper_alert"
+  | "desk_cycle";
 
 export type NotificationSeverity = "info" | "warn" | "critical";
 

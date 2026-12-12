@@ -186,53 +186,31 @@ func TestPRS3AOddsVelocityTrackerStaleEviction(t *testing.T) {
 	}
 }
 
-func TestPRS3ADecisionJevConfigRAMCache(t *testing.T) {
-	ctx := context.Background()
-	svc, err := decision.NewService(decision.Config{
-		DataDir:     t.TempDir(),
-		FixtureMode: true,
-	})
-	if err != nil {
-		t.Fatalf("decision.NewService: %v", err)
-	}
-	defer svc.Close()
-
-	st, err := svc.SaveConfig(ctx, decision.ConfigUpdate{
-		Model:  decision.DefaultModel,
-		APIKey: "sk-test-cached-jev-key-123456",
-	})
-	if err != nil || !st.Configured {
-		t.Fatalf("SaveConfig: %+v err=%v", st, err)
+func TestPRS3AConcurrentDecisionFallbackAndParser(t *testing.T) {
+	req := decision.EvaluateRequest{
+		State: "Fed cuts 25bps on cooling inflation",
+		Questions: map[string]decision.QuestionSpec{
+			"urgency": {Type: decision.TypeNoul, Instructions: "Rate market urgency."},
+			"bias":    {Type: decision.TypeChoice, Choices: []string{"bullish", "bearish", "neutral"}},
+		},
 	}
 
-	// Repeated concurrent Status + Evaluate calls must succeed cleanly off the cached RAM config without races.
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for j := 0; j < 20; j++ {
-				if s, err := svc.Status(ctx); err != nil || !s.Configured {
-					t.Errorf("Status failed: %+v err=%v", s, err)
+				if _, err := decision.EvaluateFallback(req, time.Now()); err != nil {
+					t.Errorf("EvaluateFallback failed: %v", err)
 					return
 				}
-				if _, err := svc.Evaluate(ctx, decision.EvaluateRequest{
-					State: "Fed cuts 25bps",
-					Questions: map[string]decision.QuestionSpec{
-						"urgency": {Type: decision.TypeNoul, Instructions: "Rate market urgency."},
-					},
-				}); err != nil {
-					t.Errorf("Evaluate failed: %v", err)
+				if _, err := decision.ParseClassifyJSON(`{"answers":{"urgency":{"noul":0.82},"bias":{"choice":"bullish"}}}`, req, "openai", "gpt-4o-mini", time.Now()); err != nil {
+					t.Errorf("ParseClassifyJSON failed: %v", err)
 					return
 				}
 			}
 		}()
 	}
 	wg.Wait()
-
-	// Clearing key invalidates cached config immediately.
-	stCleared, err := svc.SaveConfig(ctx, decision.ConfigUpdate{ClearKey: true})
-	if err != nil || stCleared.Configured {
-		t.Fatalf("expected cleared config, got %+v err=%v", stCleared, err)
-	}
 }

@@ -213,7 +213,7 @@ LIMIT ?`, limit)
 
 func (s *Service) maybeScheduleStoryFollowups(ctx context.Context, src SourceConfig, stories []CanonicalStory, nowSec int64) {
 	cfg := s.GetStage2Config()
-	hasConnectedAI := s.aiComplete != nil && (cfg.ProviderAccountRef != "" || cfg.Provider != "")
+	hasConnectedAI := s.aiComplete != nil && (!cfg.LocalEnabled || cfg.ProviderAccountRef != "" || cfg.Provider != "")
 	autoOn := cfg.Enabled && cfg.AutoTriage && (hasConnectedAI || cfg.LocalEnabled || (cfg.EscalateToCloud && s.cloudTriage != nil))
 	translateLang := NormalizeTranslateLang(cfg.TranslateTargetLang)
 	autoTransOn := cfg.AutoTranslate && translateLang != "" && (hasConnectedAI || cfg.LocalEnabled || s.fixtureMode)

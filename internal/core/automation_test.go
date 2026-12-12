@@ -76,7 +76,7 @@ func TestAutomationTelegramAndMCPIntegration(t *testing.T) {
 
 	// Create World Intel + Price + Prediction triggers.
 	triggers := []string{
-		`{"id":"intel-oil","name":"Oil Advisory","kind":"news","cooldownSeconds":60,"condition":{"category":"energy","minUrgency":0.5},"action":{"type":"jev_triage","sendTelegram":true,"sendWebhook":true,"severity":"warn"}}`,
+		`{"id":"intel-oil","name":"Oil Advisory","kind":"news","cooldownSeconds":60,"condition":{"category":"energy","minUrgency":0.5},"action":{"type":"ai_triage","sendTelegram":true,"sendWebhook":true,"severity":"warn"}}`,
 		`{"id":"btc-price","name":"BTC Above 10","kind":"price","cooldownSeconds":60,"condition":{"venue":"hyperliquid","symbol":"BTC","interval":"1h","comparator":"above","threshold":10},"action":{"type":"agent_prompt","promptTemplate":"Summarize BTC structure.","sendTelegram":false,"sendWebhook":false,"severity":"info"}}`,
 		`{"id":"fed-arb","name":"Fed Spread","kind":"prediction","cooldownSeconds":60,"condition":{"minSpreadPct":8.0},"action":{"type":"paper_alert","severity":"warn"}}`,
 	}

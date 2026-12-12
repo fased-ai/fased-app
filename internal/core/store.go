@@ -19,7 +19,6 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/automation"
 	"github.com/fased-ai/fased-app/internal/custody"
-	"github.com/fased-ai/fased-app/internal/decision"
 	"github.com/fased-ai/fased-app/internal/desk"
 	"github.com/fased-ai/fased-app/internal/lighter"
 	"github.com/fased-ai/fased-app/internal/marketdata"
@@ -76,9 +75,7 @@ type Store struct {
 	marketData                    *marketdata.Service
 	marketDataTransport           http.RoundTripper // Tests only; never configuration, CLI or IPC.
 	integrationsMu                sync.Mutex
-	decisionSvc                   *decision.Service
 	mcpClientSvc                  *mcpclient.Service
-	decisionTransport             http.RoundTripper // Tests only; never configuration, CLI or IPC.
 	mcpClientTransport            http.RoundTripper // Tests only; never configuration, CLI or IPC.
 	worldIntelMu                  sync.Mutex
 	worldIntelSvc                 *worldintel.Service
@@ -383,15 +380,10 @@ func (s *Store) Close() error {
 		mdErr = md.Close()
 	}
 	s.integrationsMu.Lock()
-	dec := s.decisionSvc
 	mcpC := s.mcpClientSvc
-	s.decisionSvc = nil
 	s.mcpClientSvc = nil
 	s.integrationsMu.Unlock()
-	var decErr, mcpCErr error
-	if dec != nil {
-		decErr = dec.Close()
-	}
+	var mcpCErr error
 	if mcpC != nil {
 		mcpCErr = mcpC.Close()
 	}
@@ -492,7 +484,7 @@ func (s *Store) Close() error {
 		rdbErr = s.readDB.Close()
 		s.readDB = nil
 	}
-	return errors.Join(v2Err, mdErr, decErr, mcpCErr, wiErr, autoErr, qlErr, dkErr, trErr, stErr, cErr, rdbErr, s.db.Close())
+	return errors.Join(v2Err, mdErr, mcpCErr, wiErr, autoErr, qlErr, dkErr, trErr, stErr, cErr, rdbErr, s.db.Close())
 }
 
 var (

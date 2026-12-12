@@ -14,7 +14,6 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/fased-ai/fased-app/internal/automation"
-	"github.com/fased-ai/fased-app/internal/decision"
 	"github.com/fased-ai/fased-app/internal/mcpclient"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
 )
@@ -87,7 +86,7 @@ func TestWaveS4HKDFSealsAutomationAndIntegrationsKeys(t *testing.T) {
 	}
 	defer autoSvc2.Close()
 
-	// 2. Transparent migration: write legacy 32-byte plaintext integrations.key, open mcpclient + decision with src -> migrated to sealed!
+	// 2. Transparent migration: write legacy 32-byte plaintext integrations.key, open mcpclient with src -> migrated to sealed!
 	intDir := filepath.Join(dir, "integrations")
 	if err := os.MkdirAll(intDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -114,17 +113,6 @@ func TestWaveS4HKDFSealsAutomationAndIntegrationsKeys(t *testing.T) {
 	if !bytes.HasPrefix(intKeyBytes, []byte("FASED-SEALED-KEY:v1\n")) {
 		t.Fatalf("expected legacy integrations.key to migrate to HKDF-sealed envelope, got %d bytes", len(intKeyBytes))
 	}
-
-	// Decision service sharing integrations.key opens cleanly with the same HKDF purpose!
-	decSvc, err := decision.NewService(decision.Config{
-		DataDir:      dir,
-		FixtureMode:  true,
-		SecretSource: src,
-	})
-	if err != nil {
-		t.Fatalf("decision.NewService failed with shared sealed integrations.key: %v", err)
-	}
-	defer decSvc.Close()
 }
 
 func TestWaveS4LogoutAndPasswordChangeCloseActiveWSAndSSE(t *testing.T) {

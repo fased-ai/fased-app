@@ -808,8 +808,8 @@ func (s *Service) finalizeTriggerMatch(ctx context.Context, tr Trigger, ev condi
 	title := ev.title
 	body := ev.body
 	urgency := ev.urgency
-	if tr.Action.Type == ActionJevTriage && s.cfg.Scorer != nil {
-		if scoredSummary, scoredUrgency := s.scoreWithJev(ctx, title+" — "+body); scoredSummary != "" {
+	if (tr.Action.Type == ActionAITriage || tr.Action.Type == ActionJevTriage) && s.cfg.Scorer != nil {
+		if scoredSummary, scoredUrgency := s.scoreWithAI(ctx, title+" — "+body); scoredSummary != "" {
 			body = body + "\n" + scoredSummary
 			if scoredUrgency > urgency {
 				urgency = scoredUrgency
@@ -959,7 +959,7 @@ func (s *Service) dispatchOutbound(ctx context.Context, ntf Notification, wantTe
 	return strings.Join(parts, ",")
 }
 
-func (s *Service) scoreWithJev(ctx context.Context, stateText string) (string, float64) {
+func (s *Service) scoreWithAI(ctx context.Context, stateText string) (string, float64) {
 	req := decision.EvaluateRequest{
 		State: strings.TrimSpace(stateText),
 		Questions: map[string]decision.QuestionSpec{
@@ -988,7 +988,7 @@ func (s *Service) scoreWithJev(ctx context.Context, stateText string) (string, f
 	if a, ok := resp.Answers["bias"]; ok && a.Choice != "" {
 		bias = a.Choice
 	}
-	return fmt.Sprintf("Jev (%s): urgency %.2f · bias %s", resp.Provider, urgency, bias), urgency
+	return fmt.Sprintf("AI Triage (%s): urgency %.2f · bias %s", resp.Provider, urgency, bias), urgency
 }
 
 func (s *Service) buildAgentPrompt(tr Trigger, ntf Notification) string {

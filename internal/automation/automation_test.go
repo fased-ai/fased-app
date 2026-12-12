@@ -205,7 +205,7 @@ func TestServiceTriggersControlsCooldownDedupAndWebhook(t *testing.T) {
 			Kind:            KindIndicator,
 			CooldownSeconds: 300,
 			Condition:       TriggerCondition{Venue: "hyperliquid", Symbol: "BTC", Interval: "1h", Indicator: IndRSI14, Comparator: CompAbove, Threshold: 70},
-			Action:          TriggerAction{Type: ActionJevTriage, Severity: SeverityWarn},
+			Action:          TriggerAction{Type: ActionAITriage, Severity: SeverityWarn},
 		},
 		{
 			ID:              "mena-energy",
