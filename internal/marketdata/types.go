@@ -55,16 +55,16 @@ const (
 	maxCustomFeeds       = 64
 	maxCSVBytes          = 512 * 1024
 
-	DrawingKindHLine     = "hline"
-	DrawingKindTrendline = "trendline"
-	DrawingKindFib       = "fib"
-	DrawingKindAVWAP     = "avwap"
-	DrawingKindChannel   = "channel"
-	DrawingKindLongRR    = "long_rr"
-	DrawingKindShortRR   = "short_rr"
-	DrawingKindAlertLine = "alert_line"
-	DrawingKindText        = "text"
-	DrawingKindRect        = "rect"
+	DrawingKindHLine        = "hline"
+	DrawingKindTrendline    = "trendline"
+	DrawingKindFib          = "fib"
+	DrawingKindAVWAP        = "avwap"
+	DrawingKindChannel      = "channel"
+	DrawingKindLongRR       = "long_rr"
+	DrawingKindShortRR      = "short_rr"
+	DrawingKindAlertLine    = "alert_line"
+	DrawingKindText         = "text"
+	DrawingKindRect         = "rect"
 	DrawingKindFixedRangeVP = "frvp"
 )
 

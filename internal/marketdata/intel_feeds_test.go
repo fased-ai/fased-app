@@ -55,7 +55,7 @@ func TestMarketIntelFeedsFixtureMode(t *testing.T) {
 	}
 
 	liq, err := svc.GetEstimatedLiqMap(ctx, VenueHyperliquid, "BTC")
-	if err != nil || len(liq.Buckets) != 24 || liq.MarkPrice <= 0 {
+	if err != nil || len(liq.Buckets) != 40 || liq.MarkPrice <= 0 {
 		t.Fatalf("GetEstimatedLiqMap failed: %+v err=%v", liq, err)
 	}
 
