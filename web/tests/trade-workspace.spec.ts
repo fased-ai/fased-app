@@ -1132,7 +1132,10 @@ test("Hyperliquid Testnet, Subaccount/Spot & L1 Controls parity (PR 5B.2)", asyn
     .poll(() => marketRequests.some((u) => u.includes("network=testnet")))
     .toBe(true);
 
+  // Subaccount / Vault selector is cleanly folded inside the 1-line Account dropdown popover.
+  await ticket.getByRole("button", { name: "Account", exact: true }).click();
   await expect(page.getByTestId("trade-hl-subaccount-select")).toBeVisible();
+  await ticket.getByRole("button", { name: "Account", exact: true }).click();
   if (isMobile) {
     await page.getByTestId("trade-mobile-tab-positions").click();
   }
@@ -2329,5 +2332,116 @@ test("PR 6A: top-bar Portfolio pill, Order History dock tab, and per-wallet Main
   await page.goto(`${url}/#settings/security`);
   await expect(page.getByTestId("mainnet-live-settings-card")).toHaveCount(0);
 
+  expect(errors).toEqual([]);
+});
+
+test("Order Ticket v2 + Execution Edge: segmented sliders, Risk Position Sizer, Chase Limit, Iceberg & Multi-TP Auto-Breakeven (PR 6B)", async ({
+  page,
+  isMobile,
+}) => {
+  test.setTimeout(90000);
+  page.setDefaultTimeout(12000);
+  await stop();
+  await start(true, "127.0.0.1:0", "local", false);
+
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (msg) => {
+    if (msg.type() === "error") errors.push(msg.text());
+  });
+
+  await page.goto(`${url}/#trade`);
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-trade").click();
+  }
+  const ticket = page.getByTestId("trade-ticket-pane");
+  await expect(ticket).toBeVisible();
+
+  // 1. Segmented dot sliders + editable % and x boxes for Size and Leverage.
+  await expect(ticket.getByTestId("trade-size-slider")).toBeVisible();
+  const sizePctInput = ticket.getByTestId("trade-size-pct-input");
+  await expect(sizePctInput).toBeVisible();
+  await sizePctInput.fill("25");
+  await sizePctInput.blur();
+  await expect(ticket.getByTestId("trade-qty-base-input")).not.toHaveValue("0");
+
+  await expect(ticket.getByTestId("trade-leverage-slider")).toBeVisible();
+  const levInput = ticket.getByTestId("trade-leverage-input");
+  await expect(levInput).toBeVisible();
+  await levInput.fill("10");
+  await levInput.blur();
+  await expect(levInput).toHaveValue("10");
+
+  // 2. Risk-% Position Sizer modal computes exact size & applies to ticket cleanly.
+  await ticket.getByTestId("trade-risk-calc-btn").click();
+  const sizerModal = page.getByTestId("risk-position-sizer-modal");
+  await expect(sizerModal).toBeVisible();
+  await sizerModal.getByTestId("sizer-equity-input").fill("10000");
+  await sizerModal.getByTestId("sizer-risk-pct-input").fill("2");
+  await sizerModal.getByTestId("sizer-entry-input").fill("100");
+  await sizerModal.getByTestId("sizer-sl-input").fill("95");
+  await sizerModal.getByTestId("sizer-tp-input").fill("115");
+  await expect(sizerModal.getByTestId("sizer-result-qty")).toContainText("40");
+  await sizerModal.getByTestId("sizer-apply-btn").click();
+  await expect(sizerModal).toHaveCount(0);
+  await expect(ticket.getByTestId("trade-qty-base-input")).toHaveValue("40");
+  await expect(ticket.getByTestId("trade-sl-input")).toHaveValue("95");
+
+  // 3. Multi-TP + Auto-Breakeven on TP1 + Trail % composer & Paper submission.
+  await ticket.getByTestId("trade-add-multi-tp-btn").click();
+  await expect(ticket.getByTestId("trade-multitp-list")).toBeVisible();
+  await ticket.getByTestId("trade-tp-leg-price-1").fill("105000");
+  await ticket.getByTestId("trade-tp-leg-pct-1").fill("50");
+  await ticket.getByTestId("trade-tp-leg-price-2").fill("110000");
+  await ticket.getByTestId("trade-tp-leg-pct-2").fill("50");
+  await ticket.getByTestId("trade-breakeven-tp1-toggle").check();
+  await ticket.getByTestId("trade-sl-input").fill("80000");
+  await ticket.getByTestId("trade-qty-base-input").fill("0.05");
+  const multiTpRes = page.waitForResponse(
+    (r) =>
+      r.url().includes("/api/v1/trade/orders") &&
+      r.request().method() === "POST",
+  );
+  await ticket.getByTestId("trade-submit-buy-btn").click();
+  expect((await multiTpRes).status()).toBe(200);
+
+  // 4. Chase Limit & Iceberg pro order types in More menu submit cleanly on Paper.
+  await ticket.getByTestId("order-type-more-btn").click();
+  await ticket
+    .getByTestId("order-type-more-menu")
+    .getByRole("menuitem", { name: /^Chase Limit$/ })
+    .click();
+  await expect(ticket.getByTestId("trade-chase-fields")).toBeVisible();
+  await ticket.getByTestId("trade-chase-offset-input").fill("2");
+  await ticket.getByTestId("trade-qty-base-input").fill("0.02");
+  const chaseRes = page.waitForResponse(
+    (r) =>
+      r.url().includes("/api/v1/trade/orders") &&
+      r.request().method() === "POST",
+  );
+  await ticket.getByTestId("trade-submit-buy-btn").click();
+  expect((await chaseRes).status()).toBe(200);
+
+  await ticket.getByTestId("order-type-more-btn").click();
+  await ticket
+    .getByTestId("order-type-more-menu")
+    .getByRole("menuitem", { name: /^Iceberg$/ })
+    .click();
+  await expect(ticket.getByTestId("trade-iceberg-fields")).toBeVisible();
+  await ticket.getByTestId("trade-iceberg-slices-input").fill("4");
+  await ticket.getByTestId("trade-qty-base-input").fill("0.04");
+  const iceRes = page.waitForResponse(
+    (r) =>
+      r.url().includes("/api/v1/trade/orders") &&
+      r.request().method() === "POST",
+  );
+  await ticket.getByTestId("trade-submit-buy-btn").click();
+  expect((await iceRes).status()).toBe(200);
+
+  // Verify zero horizontal overflow on desktop & mobile viewports.
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth,
+  );
+  expect(overflow).toBeLessThanOrEqual(1);
   expect(errors).toEqual([]);
 });

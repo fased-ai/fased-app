@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/marketdata"
@@ -44,6 +45,8 @@ const (
 	StrategyOCO         = "oco"
 	StrategyScaled      = "scaled"
 	StrategyTrailingPct = "trailing_pct"
+	StrategyChaseLimit  = "chase_limit"
+	StrategyIceberg     = "iceberg"
 
 	SideBuy  = "buy"
 	SideSell = "sell"
@@ -81,112 +84,149 @@ var (
 		StrategyOCO:         true,
 		StrategyScaled:      true,
 		StrategyTrailingPct: true,
+		StrategyChaseLimit:  true,
+		StrategyIceberg:     true,
 	}
 )
 
+// TakeProfitLeg represents a single partial take-profit target in a Multi-TP plan or position.
+type TakeProfitLeg struct {
+	Price        float64 `json:"price"`
+	SizePct      float64 `json:"sizePct"`
+	Triggered    bool    `json:"triggered,omitempty"`
+	VenueOrderID string  `json:"venueOrderId,omitempty"`
+}
+
+// FastLaneTelemetry exposes live Hyperliquid WebSocket post fast-lane status and latency.
+type FastLaneTelemetry struct {
+	Enabled       bool   `json:"enabled"`
+	Connected     bool   `json:"connected"`
+	LastTransport string `json:"lastTransport,omitempty"`
+	LastLatencyMs int64  `json:"lastLatencyMs,omitempty"`
+	WSRequests    int64  `json:"wsRequests,omitempty"`
+	RESTFallbacks int64  `json:"restFallbacks,omitempty"`
+}
+
 // OrderRequest defines a unified multi-strategy order request across paper and gated live accounts.
 type OrderRequest struct {
-	Venue           string  `json:"venue"`
-	MarketVenue     string  `json:"marketVenue,omitempty"`
-	Symbol          string  `json:"symbol"`
-	Interval        string  `json:"interval,omitempty"`
-	Mode            string  `json:"mode,omitempty"`
-	Strategy        string  `json:"strategy,omitempty"`
-	Side            string  `json:"side"`
-	Quantity        float64 `json:"quantity"`
-	AccountID       string  `json:"accountId,omitempty"`
-	ExecutionMode   string  `json:"executionMode,omitempty"`
-	Source          string  `json:"source,omitempty"`
-	BotID           string  `json:"botId,omitempty"`
-	AgentID         string  `json:"agentId,omitempty"`
-	EntryPrice      float64 `json:"entryPrice,omitempty"`
-	StopPrice       float64 `json:"stopPrice,omitempty"`
-	TargetPrice     float64 `json:"targetPrice,omitempty"`
-	ATRMultiplier   float64 `json:"atrMultiplier,omitempty"`
-	TrailPercent    float64 `json:"trailPercent,omitempty"`
-	GridLower       float64 `json:"gridLower,omitempty"`
-	GridUpper       float64 `json:"gridUpper,omitempty"`
-	GridLevels      int     `json:"gridLevels,omitempty"`
-	Slices          int     `json:"slices,omitempty"`
-	IntervalSeconds int     `json:"intervalSeconds,omitempty"`
-	Leverage        uint32  `json:"leverage,omitempty"`
-	TimeInForce     string  `json:"timeInForce,omitempty"`
-	ReduceOnly      bool    `json:"reduceOnly,omitempty"`
-	MarginMode      string  `json:"marginMode,omitempty"`
-	TriggerPrice    float64 `json:"triggerPrice,omitempty"`
-	TriggerIsMarket bool    `json:"triggerIsMarket,omitempty"`
-	TPSL            string  `json:"tpsl,omitempty"`
-	Grouping        string  `json:"grouping,omitempty"`
-	VaultAddress    string  `json:"vaultAddress,omitempty"`
-	PrepareID       string  `json:"prepareId,omitempty"`
-	FastSwap        bool    `json:"fastSwap,omitempty"`
-	StoryID         string  `json:"storyId,omitempty"`
-	ClusterKey      string  `json:"clusterKey,omitempty"`
-	AgentNote       string  `json:"agentNote,omitempty"`
+	Venue           string          `json:"venue"`
+	MarketVenue     string          `json:"marketVenue,omitempty"`
+	Symbol          string          `json:"symbol"`
+	Interval        string          `json:"interval,omitempty"`
+	Mode            string          `json:"mode,omitempty"`
+	Strategy        string          `json:"strategy,omitempty"`
+	Side            string          `json:"side"`
+	Quantity        float64         `json:"quantity"`
+	AccountID       string          `json:"accountId,omitempty"`
+	ExecutionMode   string          `json:"executionMode,omitempty"`
+	Source          string          `json:"source,omitempty"`
+	BotID           string          `json:"botId,omitempty"`
+	AgentID         string          `json:"agentId,omitempty"`
+	EntryPrice      float64         `json:"entryPrice,omitempty"`
+	StopPrice       float64         `json:"stopPrice,omitempty"`
+	TargetPrice     float64         `json:"targetPrice,omitempty"`
+	TakeProfitLegs  []TakeProfitLeg `json:"takeProfitLegs,omitempty"`
+	BreakevenOnTP1  bool            `json:"breakevenOnTp1,omitempty"`
+	ChaseOffsetBps  float64         `json:"chaseOffsetBps,omitempty"`
+	ChaseMaxPrice   float64         `json:"chaseMaxPrice,omitempty"`
+	ClipSize        float64         `json:"clipSize,omitempty"`
+	ATRMultiplier   float64         `json:"atrMultiplier,omitempty"`
+	TrailPercent    float64         `json:"trailPercent,omitempty"`
+	GridLower       float64         `json:"gridLower,omitempty"`
+	GridUpper       float64         `json:"gridUpper,omitempty"`
+	GridLevels      int             `json:"gridLevels,omitempty"`
+	Slices          int             `json:"slices,omitempty"`
+	IntervalSeconds int             `json:"intervalSeconds,omitempty"`
+	Leverage        uint32          `json:"leverage,omitempty"`
+	TimeInForce     string          `json:"timeInForce,omitempty"`
+	ReduceOnly      bool            `json:"reduceOnly,omitempty"`
+	MarginMode      string          `json:"marginMode,omitempty"`
+	TriggerPrice    float64         `json:"triggerPrice,omitempty"`
+	TriggerIsMarket bool            `json:"triggerIsMarket,omitempty"`
+	TPSL            string          `json:"tpsl,omitempty"`
+	Grouping        string          `json:"grouping,omitempty"`
+	VaultAddress    string          `json:"vaultAddress,omitempty"`
+	PrepareID       string          `json:"prepareId,omitempty"`
+	FastSwap        bool            `json:"fastSwap,omitempty"`
+	StoryID         string          `json:"storyId,omitempty"`
+	ClusterKey      string          `json:"clusterKey,omitempty"`
+	AgentNote       string          `json:"agentNote,omitempty"`
 }
 
 // OrderPlan persists a unified trade plan managed deterministically in SQLite.
 type OrderPlan struct {
-	ID                string    `json:"id"`
-	Venue             string    `json:"venue"`
-	MarketVenue       string    `json:"marketVenue,omitempty"`
-	ExchangeManaged   bool      `json:"exchangeManaged,omitempty"`
-	Symbol            string    `json:"symbol"`
-	Interval          string    `json:"interval"`
-	Mode              string    `json:"mode"`
-	Strategy          string    `json:"strategy"`
-	Side              string    `json:"side"`
-	Status            string    `json:"status"`
-	Simulated         bool      `json:"simulated"`
-	AccountID         string    `json:"accountId,omitempty"`
-	ExecutionMode     string    `json:"executionMode,omitempty"`
-	Source            string    `json:"source,omitempty"`
-	BotID             string    `json:"botId,omitempty"`
-	AgentID           string    `json:"agentId,omitempty"`
-	VenueOrderID      string    `json:"venueOrderId,omitempty"`
-	VenueOrderIDs     []string  `json:"venueOrderIds,omitempty"`
-	TxSignature       string    `json:"txSignature,omitempty"`
-	Leverage          uint32    `json:"leverage,omitempty"`
-	MarginMode        string    `json:"marginMode,omitempty"`
-	TimeInForce       string    `json:"timeInForce,omitempty"`
-	ReduceOnly        bool      `json:"reduceOnly,omitempty"`
-	TriggerPrice      float64   `json:"triggerPrice,omitempty"`
-	TriggerIsMarket   bool      `json:"triggerIsMarket,omitempty"`
-	TPSL              string    `json:"tpsl,omitempty"`
-	Grouping          string    `json:"grouping,omitempty"`
-	VaultAddress      string    `json:"vaultAddress,omitempty"`
-	Quantity          float64   `json:"quantity"`
-	FilledQty         float64   `json:"filledQty"`
-	AvgFillPrice      float64   `json:"avgFillPrice,omitempty"`
-	EntryPrice        float64   `json:"entryPrice,omitempty"`
-	StopPrice         float64   `json:"stopPrice,omitempty"`
-	TargetPrice       float64   `json:"targetPrice,omitempty"`
-	TrailingStopPrice float64   `json:"trailingStopPrice,omitempty"`
-	TrailPercent      float64   `json:"trailPercent,omitempty"`
-	TrailPeakPrice    float64   `json:"trailPeakPrice,omitempty"`
-	StopTriggered     bool      `json:"stopTriggered,omitempty"`
-	ATRMultiplier     float64   `json:"atrMultiplier,omitempty"`
-	GridLower         float64   `json:"gridLower,omitempty"`
-	GridUpper         float64   `json:"gridUpper,omitempty"`
-	GridLevels        int       `json:"gridLevels,omitempty"`
-	GridFills         int       `json:"gridFills,omitempty"`
-	GridLevelPrices   []float64 `json:"gridLevelPrices,omitempty"`
-	GridLevelSides    []string  `json:"gridLevelSides,omitempty"`
-	GridLevelFilled   []bool    `json:"gridLevelFilled,omitempty"`
-	Slices            int       `json:"slices,omitempty"`
-	SlicesFilled      int       `json:"slicesFilled,omitempty"`
-	IntervalSeconds   int       `json:"intervalSeconds,omitempty"`
-	MarkPrice         float64   `json:"markPrice,omitempty"`
-	FeeUSD            float64   `json:"feeUsd,omitempty"`
-	UnrealizedPnLUSD  float64   `json:"unrealizedPnlUsd"`
-	RealizedPnLUSD    float64   `json:"realizedPnlUsd"`
-	StoryID           string    `json:"storyId,omitempty"`
-	ClusterKey        string    `json:"clusterKey,omitempty"`
-	AgentNote         string    `json:"agentNote,omitempty"`
-	LastError         string    `json:"lastError,omitempty"`
-	CreatedAt         int64     `json:"createdAt"`
-	UpdatedAt         int64     `json:"updatedAt"`
-	LastEvaluatedAt   int64     `json:"lastEvaluatedAt,omitempty"`
+	ID                string          `json:"id"`
+	Venue             string          `json:"venue"`
+	MarketVenue       string          `json:"marketVenue,omitempty"`
+	ExchangeManaged   bool            `json:"exchangeManaged,omitempty"`
+	Symbol            string          `json:"symbol"`
+	Interval          string          `json:"interval"`
+	Mode              string          `json:"mode"`
+	Strategy          string          `json:"strategy"`
+	Side              string          `json:"side"`
+	Status            string          `json:"status"`
+	Simulated         bool            `json:"simulated"`
+	AccountID         string          `json:"accountId,omitempty"`
+	ExecutionMode     string          `json:"executionMode,omitempty"`
+	Source            string          `json:"source,omitempty"`
+	BotID             string          `json:"botId,omitempty"`
+	AgentID           string          `json:"agentId,omitempty"`
+	VenueOrderID      string          `json:"venueOrderId,omitempty"`
+	VenueOrderIDs     []string        `json:"venueOrderIds,omitempty"`
+	TxSignature       string          `json:"txSignature,omitempty"`
+	Leverage          uint32          `json:"leverage,omitempty"`
+	MarginMode        string          `json:"marginMode,omitempty"`
+	TimeInForce       string          `json:"timeInForce,omitempty"`
+	ReduceOnly        bool            `json:"reduceOnly,omitempty"`
+	TriggerPrice      float64         `json:"triggerPrice,omitempty"`
+	TriggerIsMarket   bool            `json:"triggerIsMarket,omitempty"`
+	TPSL              string          `json:"tpsl,omitempty"`
+	Grouping          string          `json:"grouping,omitempty"`
+	VaultAddress      string          `json:"vaultAddress,omitempty"`
+	Quantity          float64         `json:"quantity"`
+	FilledQty         float64         `json:"filledQty"`
+	AvgFillPrice      float64         `json:"avgFillPrice,omitempty"`
+	EntryPrice        float64         `json:"entryPrice,omitempty"`
+	StopPrice         float64         `json:"stopPrice,omitempty"`
+	TargetPrice       float64         `json:"targetPrice,omitempty"`
+	TakeProfitLegs    []TakeProfitLeg `json:"takeProfitLegs,omitempty"`
+	BreakevenOnTP1    bool            `json:"breakevenOnTp1,omitempty"`
+	BreakevenMoved    bool            `json:"breakevenMoved,omitempty"`
+	StopOrderID       string          `json:"stopOrderId,omitempty"`
+	ChaseOffsetBps    float64         `json:"chaseOffsetBps,omitempty"`
+	ChaseMaxPrice     float64         `json:"chaseMaxPrice,omitempty"`
+	ChaseReprices     int             `json:"chaseReprices,omitempty"`
+	ClipSize          float64         `json:"clipSize,omitempty"`
+	ClipsFilled       int             `json:"clipsFilled,omitempty"`
+	ActiveClipQty     float64         `json:"activeClipQty,omitempty"`
+	ExecTransport     string          `json:"execTransport,omitempty"`
+	ExecLatencyMs     int64           `json:"execLatencyMs,omitempty"`
+	TrailingStopPrice float64         `json:"trailingStopPrice,omitempty"`
+	TrailPercent      float64         `json:"trailPercent,omitempty"`
+	TrailPeakPrice    float64         `json:"trailPeakPrice,omitempty"`
+	StopTriggered     bool            `json:"stopTriggered,omitempty"`
+	ATRMultiplier     float64         `json:"atrMultiplier,omitempty"`
+	GridLower         float64         `json:"gridLower,omitempty"`
+	GridUpper         float64         `json:"gridUpper,omitempty"`
+	GridLevels        int             `json:"gridLevels,omitempty"`
+	GridFills         int             `json:"gridFills,omitempty"`
+	GridLevelPrices   []float64       `json:"gridLevelPrices,omitempty"`
+	GridLevelSides    []string        `json:"gridLevelSides,omitempty"`
+	GridLevelFilled   []bool          `json:"gridLevelFilled,omitempty"`
+	Slices            int             `json:"slices,omitempty"`
+	SlicesFilled      int             `json:"slicesFilled,omitempty"`
+	IntervalSeconds   int             `json:"intervalSeconds,omitempty"`
+	MarkPrice         float64         `json:"markPrice,omitempty"`
+	FeeUSD            float64         `json:"feeUsd,omitempty"`
+	UnrealizedPnLUSD  float64         `json:"unrealizedPnlUsd"`
+	RealizedPnLUSD    float64         `json:"realizedPnlUsd"`
+	StoryID           string          `json:"storyId,omitempty"`
+	ClusterKey        string          `json:"clusterKey,omitempty"`
+	AgentNote         string          `json:"agentNote,omitempty"`
+	LastError         string          `json:"lastError,omitempty"`
+	CreatedAt         int64           `json:"createdAt"`
+	UpdatedAt         int64           `json:"updatedAt"`
+	LastEvaluatedAt   int64           `json:"lastEvaluatedAt,omitempty"`
 }
 
 // RiskPolicy enforces hard Go pre-trade bounds and daily loss/notional ceilings.
@@ -247,35 +287,40 @@ type PaperAccountUpdate struct {
 
 // PaperPosition tracks a single netted open/closed/liquidated paper position in trade.sqlite.
 type PaperPosition struct {
-	ID                   string  `json:"id"`
-	TaskID               string  `json:"taskId,omitempty"`
-	Venue                string  `json:"venue"`
-	Symbol               string  `json:"symbol"`
-	Side                 string  `json:"side"`
-	Status               string  `json:"status"`
-	MarginMode           string  `json:"marginMode"`
-	Leverage             uint32  `json:"leverage"`
-	Quantity             float64 `json:"quantity"`
-	EntryPrice           float64 `json:"entryPrice"`
-	MarkPrice            float64 `json:"markPrice"`
-	IsolatedMarginUSD    float64 `json:"isolatedMarginUsd"`
-	MaintenanceMarginUSD float64 `json:"maintenanceMarginUsd"`
-	LiquidationPrice     float64 `json:"liquidationPrice"`
-	UnrealizedPnLUSD     float64 `json:"unrealizedPnlUsd"`
-	RealizedPnLUSD       float64 `json:"realizedPnlUsd"`
-	FeesUSD              float64 `json:"feesUsd"`
-	FundingUSD           float64 `json:"fundingUsd"`
-	LastFundingAt        int64   `json:"lastFundingAt,omitempty"`
-	StopPrice            float64 `json:"stopPrice,omitempty"`
-	TargetPrice          float64 `json:"targetPrice,omitempty"`
-	InitialStopPrice     float64 `json:"initialStopPrice,omitempty"`
-	InitialRiskUSD       float64 `json:"initialRiskUsd,omitempty"`
-	InitialQuantity      float64 `json:"initialQuantity,omitempty"`
-	MaxFavorablePrice    float64 `json:"maxFavorablePrice,omitempty"`
-	MaxAdversePrice      float64 `json:"maxAdversePrice,omitempty"`
-	OpenedAt             int64   `json:"openedAt"`
-	ClosedAt             int64   `json:"closedAt,omitempty"`
-	UpdatedAt            int64   `json:"updatedAt"`
+	ID                   string          `json:"id"`
+	TaskID               string          `json:"taskId,omitempty"`
+	Venue                string          `json:"venue"`
+	Symbol               string          `json:"symbol"`
+	Side                 string          `json:"side"`
+	Status               string          `json:"status"`
+	MarginMode           string          `json:"marginMode"`
+	Leverage             uint32          `json:"leverage"`
+	Quantity             float64         `json:"quantity"`
+	EntryPrice           float64         `json:"entryPrice"`
+	MarkPrice            float64         `json:"markPrice"`
+	IsolatedMarginUSD    float64         `json:"isolatedMarginUsd"`
+	MaintenanceMarginUSD float64         `json:"maintenanceMarginUsd"`
+	LiquidationPrice     float64         `json:"liquidationPrice"`
+	UnrealizedPnLUSD     float64         `json:"unrealizedPnlUsd"`
+	RealizedPnLUSD       float64         `json:"realizedPnlUsd"`
+	FeesUSD              float64         `json:"feesUsd"`
+	FundingUSD           float64         `json:"fundingUsd"`
+	LastFundingAt        int64           `json:"lastFundingAt,omitempty"`
+	StopPrice            float64         `json:"stopPrice,omitempty"`
+	TargetPrice          float64         `json:"targetPrice,omitempty"`
+	TakeProfitLegs       []TakeProfitLeg `json:"takeProfitLegs,omitempty"`
+	BreakevenOnTP1       bool            `json:"breakevenOnTp1,omitempty"`
+	BreakevenMoved       bool            `json:"breakevenMoved,omitempty"`
+	TrailPercent         float64         `json:"trailPercent,omitempty"`
+	TrailPeakPrice       float64         `json:"trailPeakPrice,omitempty"`
+	InitialStopPrice     float64         `json:"initialStopPrice,omitempty"`
+	InitialRiskUSD       float64         `json:"initialRiskUsd,omitempty"`
+	InitialQuantity      float64         `json:"initialQuantity,omitempty"`
+	MaxFavorablePrice    float64         `json:"maxFavorablePrice,omitempty"`
+	MaxAdversePrice      float64         `json:"maxAdversePrice,omitempty"`
+	OpenedAt             int64           `json:"openedAt"`
+	ClosedAt             int64           `json:"closedAt,omitempty"`
+	UpdatedAt            int64           `json:"updatedAt"`
 }
 
 // UpdatePaperPositionExcursion records intratrade best favorable and worst adverse prices.
@@ -331,10 +376,13 @@ func PaperPositionExcursionUSD(pos PaperPosition, qty float64) (maeUSD, mfeUSD f
 	return math.Round(maeUSD*100) / 100, math.Round(mfeUSD*100) / 100
 }
 
-// PaperPositionTPSLUpdate updates OCO-linked stop-loss / take-profit levels on an open paper position.
+// PaperPositionTPSLUpdate updates OCO-linked stop-loss / take-profit / multi-TP / trailing levels on an open paper position.
 type PaperPositionTPSLUpdate struct {
-	StopPrice   *float64 `json:"stopPrice,omitempty"`
-	TargetPrice *float64 `json:"targetPrice,omitempty"`
+	StopPrice      *float64        `json:"stopPrice,omitempty"`
+	TargetPrice    *float64        `json:"targetPrice,omitempty"`
+	TakeProfitLegs []TakeProfitLeg `json:"takeProfitLegs,omitempty"`
+	BreakevenOnTP1 *bool           `json:"breakevenOnTp1,omitempty"`
+	TrailPercent   *float64        `json:"trailPercent,omitempty"`
 }
 
 // PaperSpotBalance tracks a spot holding inside the unified paper account.
@@ -401,6 +449,7 @@ type Snapshot struct {
 	PaperFills        []PaperFill           `json:"paperFills,omitempty"`
 	PaperSpotBalances []PaperSpotBalance    `json:"paperSpotBalances,omitempty"`
 	PaperFunding      []PaperFundingPayment `json:"paperFunding,omitempty"`
+	FastLane          *FastLaneTelemetry    `json:"fastLane,omitempty"`
 }
 
 // EvaluateSummary reports outcomes of an EvaluateActive sweep.
@@ -497,6 +546,39 @@ func NormalizeOrderRequest(req OrderRequest) (OrderRequest, error) {
 	if req.TargetPrice != 0 && !isFinitePositive(req.TargetPrice) {
 		return OrderRequest{}, errors.New("targetPrice must be positive and finite")
 	}
+	if req.TrailPercent != 0 && (math.IsNaN(req.TrailPercent) || math.IsInf(req.TrailPercent, 0) || req.TrailPercent < 0.1 || req.TrailPercent > 50.0) {
+		return OrderRequest{}, errors.New("trailPercent must be between 0.1 and 50.0")
+	}
+	var normTPLegs []TakeProfitLeg
+	if len(req.TakeProfitLegs) > 0 {
+		if len(req.TakeProfitLegs) > 4 {
+			return OrderRequest{}, errors.New("takeProfitLegs supports at most 4 targets")
+		}
+		var sumPct float64
+		normTPLegs = make([]TakeProfitLeg, 0, len(req.TakeProfitLegs))
+		for i, leg := range req.TakeProfitLegs {
+			if !isFinitePositive(leg.Price) {
+				return OrderRequest{}, fmt.Errorf("takeProfitLegs[%d].price must be positive and finite", i)
+			}
+			if !isFinitePositive(leg.SizePct) || leg.SizePct > 100.0 {
+				return OrderRequest{}, fmt.Errorf("takeProfitLegs[%d].sizePct must be between 0 and 100", i)
+			}
+			sumPct += leg.SizePct
+			normTPLegs = append(normTPLegs, TakeProfitLeg{
+				Price:   leg.Price,
+				SizePct: math.Round(leg.SizePct*100) / 100,
+			})
+		}
+		if sumPct > 100.05 {
+			return OrderRequest{}, fmt.Errorf("takeProfitLegs total sizePct (%.2f%%) cannot exceed 100%%", sumPct)
+		}
+		sort.SliceStable(normTPLegs, func(i, j int) bool {
+			if side == SideSell {
+				return normTPLegs[i].Price > normTPLegs[j].Price
+			}
+			return normTPLegs[i].Price < normTPLegs[j].Price
+		})
+	}
 
 	accountID := strings.TrimSpace(req.AccountID)
 	if accountID == "" {
@@ -569,6 +651,11 @@ func NormalizeOrderRequest(req OrderRequest) (OrderRequest, error) {
 		EntryPrice:      req.EntryPrice,
 		StopPrice:       req.StopPrice,
 		TargetPrice:     req.TargetPrice,
+		TakeProfitLegs:  normTPLegs,
+		BreakevenOnTP1:  req.BreakevenOnTP1,
+		ChaseOffsetBps:  req.ChaseOffsetBps,
+		ChaseMaxPrice:   req.ChaseMaxPrice,
+		ClipSize:        req.ClipSize,
 		TrailPercent:    req.TrailPercent,
 		Leverage:        req.Leverage,
 		TimeInForce:     tif,
@@ -600,12 +687,22 @@ func NormalizeOrderRequest(req OrderRequest) (OrderRequest, error) {
 			return OrderRequest{}, errors.New("limit strategy requires positive entryPrice")
 		}
 	case StrategyBracket:
-		if !isFinitePositive(out.StopPrice) || !isFinitePositive(out.TargetPrice) {
-			return OrderRequest{}, errors.New("bracket strategy requires positive stopPrice and targetPrice")
+		hasTarget := isFinitePositive(out.TargetPrice) || len(out.TakeProfitLegs) > 0
+		if !isFinitePositive(out.StopPrice) || !hasTarget {
+			return OrderRequest{}, errors.New("bracket strategy requires positive stopPrice and targetPrice (or takeProfitLegs)")
+		}
+		effTarget := out.TargetPrice
+		if effTarget <= 0 && len(out.TakeProfitLegs) > 0 {
+			effTarget = out.TakeProfitLegs[0].Price
 		}
 		if out.EntryPrice > 0 {
-			if err := validateBracketPrices(out.Side, out.EntryPrice, out.StopPrice, out.TargetPrice); err != nil {
+			if err := validateBracketPrices(out.Side, out.EntryPrice, out.StopPrice, effTarget); err != nil {
 				return OrderRequest{}, err
+			}
+			for _, leg := range out.TakeProfitLegs {
+				if err := validateBracketPrices(out.Side, out.EntryPrice, out.StopPrice, leg.Price); err != nil {
+					return OrderRequest{}, err
+				}
 			}
 		}
 	case StrategyTrailingATR:
@@ -683,6 +780,56 @@ func NormalizeOrderRequest(req OrderRequest) (OrderRequest, error) {
 			return OrderRequest{}, errors.New("trailPercent must be between 0.1 and 50.0")
 		}
 		out.TrailPercent = tp
+	case StrategyChaseLimit:
+		offBps := req.ChaseOffsetBps
+		if math.IsNaN(offBps) || math.IsInf(offBps, 0) || offBps < 0 || offBps > 200 {
+			return OrderRequest{}, errors.New("chaseOffsetBps must be between 0 and 200")
+		}
+		if offBps == 0 {
+			offBps = 1.0
+		}
+		if req.ChaseMaxPrice != 0 && !isFinitePositive(req.ChaseMaxPrice) {
+			return OrderRequest{}, errors.New("chaseMaxPrice must be positive and finite")
+		}
+		out.ChaseOffsetBps = offBps
+		out.ChaseMaxPrice = req.ChaseMaxPrice
+		if out.TimeInForce == "" {
+			out.TimeInForce = "alo"
+		}
+	case StrategyIceberg:
+		if !isFinitePositive(out.EntryPrice) {
+			return OrderRequest{}, errors.New("iceberg strategy requires positive entryPrice")
+		}
+		clipSz := req.ClipSize
+		slices := req.Slices
+		if clipSz != 0 {
+			if !isFinitePositive(clipSz) {
+				return OrderRequest{}, errors.New("clipSize must be positive and finite")
+			}
+			if clipSz >= out.Quantity {
+				return OrderRequest{}, errors.New("clipSize must be smaller than total quantity")
+			}
+			slices = int(math.Ceil(out.Quantity / clipSz))
+			if slices < 2 {
+				slices = 2
+			}
+			if slices > 50 {
+				return OrderRequest{}, errors.New("iceberg clips exceed maximum 50 slices; increase clipSize")
+			}
+		} else {
+			if slices == 0 {
+				slices = 5
+			}
+			if slices < 2 || slices > 50 {
+				return OrderRequest{}, errors.New("iceberg slices must be between 2 and 50")
+			}
+			clipSz = out.Quantity / float64(slices)
+		}
+		out.ClipSize = clipSz
+		out.Slices = slices
+		if out.TimeInForce == "" {
+			out.TimeInForce = "gtc"
+		}
 	}
 	return out, nil
 }

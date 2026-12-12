@@ -74,6 +74,8 @@ func (s *Store) tradeService() (*trade.Service, error) {
 			}
 			return series.Candles, nil
 		},
+		BookReader:     s.readTopOfBookForTrade,
+		FastLaneReader: s.hyperliquidFastLaneTelemetry,
 		FundingRateReader: func(ctx context.Context, venue, symbol string) (float64, bool) {
 			md := s.loadedMarketDataService()
 			if md == nil {
@@ -112,6 +114,7 @@ func (s *Store) tradeService() (*trade.Service, error) {
 			return "off"
 		},
 		LiveExecutor:    s.executeLiveTradeRoute,
+		LiveModifier:    s.modifyLiveTradeRoute,
 		LiveCanceler:    s.cancelLiveTradeRoute,
 		ScriptEvaluator: s.evaluateFasedScriptBot,
 		AgentEvaluator:  s.evaluateAIAgentBot,
@@ -551,16 +554,20 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 						norm.Strategy == trade.StrategyTrailingATR ||
 						norm.Strategy == trade.StrategyDCA ||
 						norm.Strategy == trade.StrategyTWAP ||
-						norm.Strategy == trade.StrategyBracket
+						norm.Strategy == trade.StrategyBracket ||
+						norm.Strategy == trade.StrategyChaseLimit ||
+						norm.Strategy == trade.StrategyIceberg
 					if needsImmediateLive {
 						hasOwner := h.hasAnyOwnerAuth(ctx)
 						sessHash := tokenHash(token)
 						presented := h.presentedStepUpDigest(r, token, "lighter-sign", vRec.ID)
 						prepQty := norm.Quantity
 						prepStrategy := norm.Strategy
+						prepTIF := norm.TimeInForce
 						prepTriggerPrice := norm.TriggerPrice
 						prepTriggerIsMarket := norm.TriggerIsMarket
 						prepTPSL := norm.TPSL
+						prepPrice := norm.EntryPrice
 						if norm.Strategy == trade.StrategyDCA || norm.Strategy == trade.StrategyTWAP {
 							slices := norm.Slices
 							if slices <= 0 {
@@ -568,6 +575,28 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 							}
 							prepQty = norm.Quantity / float64(slices)
 							prepStrategy = trade.StrategyMarket
+						} else if norm.Strategy == trade.StrategyIceberg {
+							prepQty = math.Min(norm.ClipSize, norm.Quantity)
+							prepStrategy = trade.StrategyLimit
+							if prepTIF == "" {
+								prepTIF = "gtc"
+							}
+						} else if norm.Strategy == trade.StrategyChaseLimit {
+							prepStrategy = trade.StrategyLimit
+							prepTIF = "alo"
+							bid, ask, _ := h.store.readTopOfBookForTrade(orderCtx, marketdata.VenueLighter, norm.Symbol)
+							markFallback := prepPrice
+							if bid <= 0 && ask <= 0 && markFallback <= 0 {
+								if md, mErr := h.store.marketDataService(); mErr == nil && md != nil {
+									readV := tradeMarketVenueFromCtx(orderCtx, marketdata.VenueLighter)
+									if ser, cErr := md.GetCandles(orderCtx, readV, norm.Symbol, norm.Interval, marketdata.TransformOptions{Style: marketdata.StyleStandard}, 4); cErr == nil && len(ser.Candles) > 0 {
+										markFallback = ser.Candles[len(ser.Candles)-1].Close
+									}
+								}
+							}
+							if chasePx := trade.ComputeChaseLimitPrice(norm.Side, bid, ask, markFallback, norm.ChaseOffsetBps, norm.ChaseMaxPrice); chasePx > 0 {
+								prepPrice = chasePx
+							}
 						} else if norm.Strategy == trade.StrategyTrailingATR || (norm.Strategy == trade.StrategyBracket && norm.EntryPrice == 0) {
 							prepStrategy = trade.StrategyMarket
 						} else if norm.Strategy == trade.StrategyBracket && norm.EntryPrice > 0 {
@@ -582,46 +611,25 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 								prepTPSL = "sl"
 							}
 						}
-						prepPrice := norm.EntryPrice
 						if prepStrategy == trade.StrategyMarket && norm.Strategy != trade.StrategyMarket {
 							prepPrice = 0
 						}
 						if prepStrategy == "trigger" && prepTriggerIsMarket {
 							prepPrice = 0
 						}
-						if (norm.TargetPrice > 0 || norm.StopPrice > 0) && prepTPSL == "" && norm.Strategy != trade.StrategyStopMarket && norm.Strategy != trade.StrategyStopLimit {
-							oppSide := trade.SideSell
-							if norm.Side == trade.SideSell {
-								oppSide = trade.SideBuy
-							}
-							batchReq := HyperliquidBatchOrderRequest{
-								Grouping: "normalTpsl",
-								Orders: []HyperliquidOrderPrepareRequest{{
-									Symbol: norm.Symbol, Side: norm.Side, Quantity: prepQty, Price: prepPrice,
-									OrderType: prepStrategy, Strategy: prepStrategy, Leverage: norm.Leverage,
-									MarginMode: norm.MarginMode, ReduceOnly: norm.ReduceOnly, TimeInForce: norm.TimeInForce,
-								}},
-							}
-							if norm.TargetPrice > 0 {
-								batchReq.Orders = append(batchReq.Orders, HyperliquidOrderPrepareRequest{
-									Symbol: norm.Symbol, Side: oppSide, Quantity: prepQty, Price: 0,
-									OrderType: "trigger", Leverage: norm.Leverage, ReduceOnly: true, TimeInForce: "Gtc",
-									TriggerPrice: norm.TargetPrice, TriggerIsMarket: true, TPSL: "tp",
-								})
-							}
-							if norm.StopPrice > 0 {
-								batchReq.Orders = append(batchReq.Orders, HyperliquidOrderPrepareRequest{
-									Symbol: norm.Symbol, Side: oppSide, Quantity: prepQty, Price: 0,
-									OrderType: "trigger", Leverage: norm.Leverage, ReduceOnly: true, TimeInForce: "Gtc",
-									TriggerPrice: norm.StopPrice, TriggerIsMarket: true, TPSL: "sl",
-								})
+						hasAttachedTPSL := (norm.TargetPrice > 0 || norm.StopPrice > 0 || len(norm.TakeProfitLegs) > 0) && prepTPSL == "" && norm.Strategy != trade.StrategyStopMarket && norm.Strategy != trade.StrategyStopLimit
+						if hasAttachedTPSL {
+							batchReq := buildTPSLBatchRequest(norm, prepQty, prepPrice, prepStrategy, prepTIF, "")
+							batchKind := ltPrepKindGrouped
+							if strings.EqualFold(batchReq.Grouping, "na") {
+								batchKind = ltPrepKindBatchOrder
 							}
 							var (
 								prep *lighterPreparedAction
 								pOK  bool
 							)
 							if strings.TrimSpace(norm.PrepareID) != "" || presented != "" {
-								prep, pOK = h.store.lookupLighterPrepared(sessHash, vRec.ID, ltPrepKindGrouped, norm.PrepareID, presented, "")
+								prep, pOK = h.store.lookupLighterPrepared(sessHash, vRec.ID, batchKind, norm.PrepareID, presented, "")
 							}
 							if !pOK {
 								if strings.TrimSpace(norm.PrepareID) != "" {
@@ -660,7 +668,7 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 								Leverage:        norm.Leverage,
 								MarginMode:      norm.MarginMode,
 								ReduceOnly:      norm.ReduceOnly,
-								TimeInForce:     norm.TimeInForce,
+								TimeInForce:     prepTIF,
 								TriggerPrice:    prepTriggerPrice,
 								TriggerIsMarket: prepTriggerIsMarket,
 								TPSL:            prepTPSL,
@@ -733,16 +741,20 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 						norm.Strategy == trade.StrategyTrailingATR ||
 						norm.Strategy == trade.StrategyDCA ||
 						norm.Strategy == trade.StrategyTWAP ||
-						norm.Strategy == trade.StrategyBracket
+						norm.Strategy == trade.StrategyBracket ||
+						norm.Strategy == trade.StrategyChaseLimit ||
+						norm.Strategy == trade.StrategyIceberg
 					if needsImmediateLive {
 						hasOwner := h.hasAnyOwnerAuth(ctx)
 						sessHash := tokenHash(token)
 						presented := h.presentedStepUpDigest(r, token, "hyperliquid-sign", vRec.ID)
 						prepQty := norm.Quantity
 						prepStrategy := norm.Strategy
+						prepTIF := norm.TimeInForce
 						prepTriggerPrice := norm.TriggerPrice
 						prepTriggerIsMarket := norm.TriggerIsMarket
 						prepTPSL := norm.TPSL
+						prepPrice := norm.EntryPrice
 						if norm.Strategy == trade.StrategyDCA || norm.Strategy == trade.StrategyTWAP {
 							slices := norm.Slices
 							if slices <= 0 {
@@ -750,6 +762,28 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 							}
 							prepQty = norm.Quantity / float64(slices)
 							prepStrategy = trade.StrategyMarket
+						} else if norm.Strategy == trade.StrategyIceberg {
+							prepQty = math.Min(norm.ClipSize, norm.Quantity)
+							prepStrategy = trade.StrategyLimit
+							if prepTIF == "" {
+								prepTIF = "gtc"
+							}
+						} else if norm.Strategy == trade.StrategyChaseLimit {
+							prepStrategy = trade.StrategyLimit
+							prepTIF = "alo"
+							bid, ask, _ := h.store.readTopOfBookForTrade(orderCtx, marketdata.VenueHyperliquid, norm.Symbol)
+							markFallback := prepPrice
+							if bid <= 0 && ask <= 0 && markFallback <= 0 {
+								if md, mErr := h.store.marketDataService(); mErr == nil && md != nil {
+									readV := tradeMarketVenueFromCtx(orderCtx, marketdata.VenueHyperliquid)
+									if ser, cErr := md.GetCandles(orderCtx, readV, norm.Symbol, norm.Interval, marketdata.TransformOptions{Style: marketdata.StyleStandard}, 4); cErr == nil && len(ser.Candles) > 0 {
+										markFallback = ser.Candles[len(ser.Candles)-1].Close
+									}
+								}
+							}
+							if chasePx := trade.ComputeChaseLimitPrice(norm.Side, bid, ask, markFallback, norm.ChaseOffsetBps, norm.ChaseMaxPrice); chasePx > 0 {
+								prepPrice = chasePx
+							}
 						} else if norm.Strategy == trade.StrategyTrailingATR || (norm.Strategy == trade.StrategyBracket && norm.EntryPrice == 0) {
 							prepStrategy = trade.StrategyMarket
 						} else if norm.Strategy == trade.StrategyBracket && norm.EntryPrice > 0 {
@@ -764,7 +798,6 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 								prepTPSL = "sl"
 							}
 						}
-						prepPrice := norm.EntryPrice
 						if prepStrategy == trade.StrategyMarket && norm.Strategy != trade.StrategyMarket {
 							prepPrice = 0
 						}
@@ -773,35 +806,9 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 							// around prepTriggerPrice so fast-moving market triggers cross the book reliably.
 							prepPrice = 0
 						}
-						if (norm.TargetPrice > 0 || norm.StopPrice > 0) && prepTPSL == "" && norm.Strategy != trade.StrategyStopMarket && norm.Strategy != trade.StrategyStopLimit {
-							oppSide := trade.SideSell
-							if norm.Side == trade.SideSell {
-								oppSide = trade.SideBuy
-							}
-							batchReq := HyperliquidBatchOrderRequest{
-								Grouping:     "normalTpsl",
-								VaultAddress: norm.VaultAddress,
-								Orders: []HyperliquidOrderPrepareRequest{{
-									Symbol: norm.Symbol, Side: norm.Side, Quantity: prepQty, Price: prepPrice,
-									OrderType: prepStrategy, Strategy: prepStrategy, Leverage: norm.Leverage,
-									MarginMode: norm.MarginMode, ReduceOnly: norm.ReduceOnly, TimeInForce: norm.TimeInForce,
-									VaultAddress: norm.VaultAddress,
-								}},
-							}
-							if norm.TargetPrice > 0 {
-								batchReq.Orders = append(batchReq.Orders, HyperliquidOrderPrepareRequest{
-									Symbol: norm.Symbol, Side: oppSide, Quantity: prepQty, Price: 0,
-									OrderType: "trigger", Leverage: norm.Leverage, ReduceOnly: true, TimeInForce: "Gtc",
-									TriggerPrice: norm.TargetPrice, TriggerIsMarket: true, TPSL: "tp",
-								})
-							}
-							if norm.StopPrice > 0 {
-								batchReq.Orders = append(batchReq.Orders, HyperliquidOrderPrepareRequest{
-									Symbol: norm.Symbol, Side: oppSide, Quantity: prepQty, Price: 0,
-									OrderType: "trigger", Leverage: norm.Leverage, ReduceOnly: true, TimeInForce: "Gtc",
-									TriggerPrice: norm.StopPrice, TriggerIsMarket: true, TPSL: "sl",
-								})
-							}
+						hasAttachedTPSL := (norm.TargetPrice > 0 || norm.StopPrice > 0 || len(norm.TakeProfitLegs) > 0) && prepTPSL == "" && norm.Strategy != trade.StrategyStopMarket && norm.Strategy != trade.StrategyStopLimit
+						if hasAttachedTPSL {
+							batchReq := buildTPSLBatchRequest(norm, prepQty, prepPrice, prepStrategy, prepTIF, norm.VaultAddress)
 							var (
 								prep *hlPreparedAction
 								pOK  bool
@@ -846,7 +853,7 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 								Leverage:        norm.Leverage,
 								MarginMode:      norm.MarginMode,
 								ReduceOnly:      norm.ReduceOnly,
-								TimeInForce:     norm.TimeInForce,
+								TimeInForce:     prepTIF,
 								TriggerPrice:    prepTriggerPrice,
 								TriggerIsMarket: prepTriggerIsMarket,
 								TPSL:            prepTPSL,

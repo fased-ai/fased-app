@@ -33,10 +33,13 @@ type Config struct {
 	FixtureMode           bool
 	Now                   func() time.Time
 	MarketReader          func(ctx context.Context, venue, symbol, interval string, limit int) ([]marketdata.Candle, error)
+	BookReader            func(ctx context.Context, venue, symbol string) (bestBid, bestAsk float64, ok bool)
 	FundingRateReader     func(ctx context.Context, venue, symbol string) (rate8hBps float64, ok bool)
+	FastLaneReader        func() *FastLaneTelemetry
 	ExternalKillActive    func(ctx context.Context) bool
 	ExecutionProfile      func() string
 	LiveExecutor          func(ctx context.Context, req OrderRequest, refPrice float64) (LiveExecReceipt, error)
+	LiveModifier          func(ctx context.Context, plan OrderPlan, newPrice, newQty float64) (LiveExecReceipt, error)
 	LiveCanceler          func(ctx context.Context, plan OrderPlan) error
 	ScriptEvaluator       func(ctx context.Context, bot TradeBot, candles []marketdata.Candle) (signal string, side string, note string, err error)
 	AgentEvaluator        func(ctx context.Context, bot TradeBot, candles []marketdata.Candle) (signal string, side string, note string, err error)
@@ -550,6 +553,11 @@ func (s *Service) prepareSubmitOrder(ctx context.Context, pre submitOrderPreflig
 		EntryPrice:      req.EntryPrice,
 		StopPrice:       req.StopPrice,
 		TargetPrice:     req.TargetPrice,
+		TakeProfitLegs:  append([]TakeProfitLeg(nil), req.TakeProfitLegs...),
+		BreakevenOnTP1:  req.BreakevenOnTP1,
+		ChaseOffsetBps:  req.ChaseOffsetBps,
+		ChaseMaxPrice:   req.ChaseMaxPrice,
+		ClipSize:        req.ClipSize,
 		TrailPercent:    req.TrailPercent,
 		ATRMultiplier:   req.ATRMultiplier,
 		GridLower:       req.GridLower,
@@ -623,6 +631,44 @@ func (s *Service) prepareSubmitOrder(ctx context.Context, pre submitOrderPreflig
 			sliceReq.Quantity = req.Quantity / float64(req.Slices)
 			sliceReq.Strategy = StrategyMarket
 			return plan, pol, sliceReq, pre.refPrice, true, nil
+		case StrategyChaseLimit:
+			if !strings.EqualFold(req.Venue, marketdata.VenueHyperliquid) && !strings.EqualFold(req.Venue, marketdata.VenueLighter) {
+				return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("strategy %q is currently available in Paper mode and live Hyperliquid/Lighter only", req.Strategy)
+			}
+			var bid, ask float64
+			if s.cfg.BookReader != nil {
+				readVenue := strings.TrimSpace(req.MarketVenue)
+				if readVenue == "" {
+					readVenue = req.Venue
+				}
+				if b, a, ok := s.cfg.BookReader(ctx, readVenue, req.Symbol); ok {
+					bid, ask = b, a
+				}
+			}
+			chasePx := computeChaseLimitPrice(req.Side, bid, ask, pre.markPrice, req.ChaseOffsetBps, req.ChaseMaxPrice)
+			if !isFinitePositive(chasePx) {
+				chasePx = pre.refPrice
+			}
+			plan.EntryPrice = chasePx
+			plan.TimeInForce = "alo"
+			execReq := req
+			execReq.Strategy = StrategyLimit
+			execReq.EntryPrice = chasePx
+			execReq.TimeInForce = "alo"
+			return plan, pol, execReq, chasePx, true, nil
+		case StrategyIceberg:
+			if !strings.EqualFold(req.Venue, marketdata.VenueHyperliquid) && !strings.EqualFold(req.Venue, marketdata.VenueLighter) {
+				return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("strategy %q is currently available in Paper mode and live Hyperliquid/Lighter only", req.Strategy)
+			}
+			clipQty := math.Min(req.ClipSize, req.Quantity)
+			plan.ActiveClipQty = clipQty
+			execReq := req
+			execReq.Strategy = StrategyLimit
+			execReq.Quantity = clipQty
+			if execReq.TimeInForce == "" {
+				execReq.TimeInForce = "gtc"
+			}
+			return plan, pol, execReq, pre.refPrice, true, nil
 		}
 	}
 
@@ -633,26 +679,87 @@ func applyLiveSubmitReceipt(plan *OrderPlan, pre submitOrderPreflight, receipt L
 	req := pre.req
 	refPrice := pre.refPrice
 	recordVenueOrderID(plan, receipt.VenueOrderID)
+	for _, extraID := range receipt.ExtraOrderIDs {
+		recordVenueOrderID(plan, extraID)
+	}
+	if strings.TrimSpace(receipt.StopOrderID) != "" {
+		plan.StopOrderID = strings.TrimSpace(receipt.StopOrderID)
+		recordVenueOrderID(plan, receipt.StopOrderID)
+	}
+	for i, tpOID := range receipt.TPOrderIDs {
+		if i < len(plan.TakeProfitLegs) && strings.TrimSpace(tpOID) != "" {
+			plan.TakeProfitLegs[i].VenueOrderID = strings.TrimSpace(tpOID)
+			recordVenueOrderID(plan, tpOID)
+		}
+	}
+	if strings.TrimSpace(receipt.ExecTransport) != "" {
+		plan.ExecTransport = strings.TrimSpace(receipt.ExecTransport)
+		plan.ExecLatencyMs = receipt.ExecLatencyMs
+	}
 	plan.TxSignature = receipt.TxSignature
 	if receipt.FilledPrice > 0 {
 		refPrice = receipt.FilledPrice
 	}
 	nowSec := plan.UpdatedAt
+	hasLiveBreakevenWatch := plan.BreakevenOnTP1 && plan.StopOrderID != "" && len(plan.TakeProfitLegs) > 0 && plan.TakeProfitLegs[0].VenueOrderID != ""
 	switch req.Strategy {
 	case StrategyMarket:
 		plan.EntryPrice = refPrice
-		plan.Status = StatusFilled
 		plan.FilledQty = req.Quantity
 		plan.AvgFillPrice = refPrice
 		plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, req.Quantity, refPrice, pre.markPrice)
+		if hasLiveBreakevenWatch {
+			plan.ExchangeManaged = true
+			plan.Status = StatusActive
+		} else {
+			plan.Status = StatusFilled
+		}
 	case StrategyLimit:
 		plan.EntryPrice = refPrice
+		if receipt.Immediate {
+			plan.FilledQty = req.Quantity
+			plan.AvgFillPrice = refPrice
+			plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, req.Quantity, refPrice, pre.markPrice)
+			if hasLiveBreakevenWatch {
+				plan.ExchangeManaged = true
+				plan.Status = StatusActive
+			} else {
+				plan.Status = StatusFilled
+			}
+		} else {
+			plan.Status = StatusActive
+		}
+	case StrategyChaseLimit:
 		if receipt.Immediate {
 			plan.Status = StatusFilled
 			plan.FilledQty = req.Quantity
 			plan.AvgFillPrice = refPrice
+			plan.EntryPrice = refPrice
 			plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, req.Quantity, refPrice, pre.markPrice)
 		} else {
+			plan.Status = StatusActive
+			plan.LastEvaluatedAt = nowSec
+		}
+	case StrategyIceberg:
+		clipQty := plan.ActiveClipQty
+		if clipQty <= 0 {
+			clipQty = math.Min(req.ClipSize, req.Quantity)
+		}
+		if receipt.Immediate {
+			plan.ClipsFilled = 1
+			plan.FilledQty = clipQty
+			plan.AvgFillPrice = refPrice
+			plan.VenueOrderID = ""
+			rem := math.Max(0, req.Quantity-plan.FilledQty)
+			plan.ActiveClipQty = math.Min(req.ClipSize, rem)
+			plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, clipQty, refPrice, pre.markPrice)
+			if rem <= 1e-9 {
+				plan.Status = StatusCompleted
+			} else {
+				plan.Status = StatusActive
+			}
+		} else {
+			plan.ActiveClipQty = clipQty
 			plan.Status = StatusActive
 		}
 	case StrategyBracket:
@@ -665,7 +772,11 @@ func applyLiveSubmitReceipt(plan *OrderPlan, pre submitOrderPreflight, receipt L
 				plan.FilledQty = req.Quantity
 				plan.AvgFillPrice = refPrice
 				plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, req.Quantity, refPrice, pre.markPrice)
-				plan.Status = StatusFilled
+				if hasLiveBreakevenWatch {
+					plan.Status = StatusActive
+				} else {
+					plan.Status = StatusFilled
+				}
 			} else {
 				plan.Status = StatusActive
 			}
@@ -1085,6 +1196,137 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 			completed = true
 			changed = true
 		}
+
+	case StrategyChaseLimit:
+		if p.Simulated || s.cfg.LiveModifier == nil || strings.TrimSpace(p.VenueOrderID) == "" {
+			break
+		}
+		if nowSec-p.LastEvaluatedAt < 3 {
+			break
+		}
+		var bid, ask float64
+		if s.cfg.BookReader != nil {
+			readVenue := strings.TrimSpace(p.MarketVenue)
+			if readVenue == "" {
+				readVenue = p.Venue
+			}
+			if b, a, ok := s.cfg.BookReader(ctx, readVenue, p.Symbol); ok {
+				bid, ask = b, a
+			}
+		}
+		targetPx := computeChaseLimitPrice(p.Side, bid, ask, latest.Close, p.ChaseOffsetBps, p.ChaseMaxPrice)
+		if !isFinitePositive(targetPx) {
+			break
+		}
+		if p.EntryPrice > 0 && math.Abs(targetPx-p.EntryPrice)/p.EntryPrice < 0.0005 {
+			break
+		}
+		remQty := math.Max(0, p.Quantity-p.FilledQty)
+		if remQty <= 1e-12 {
+			break
+		}
+		receipt, mErr := s.cfg.LiveModifier(ctx, p, targetPx, remQty)
+		if mErr != nil {
+			p.LastError = fmt.Sprintf("chase reprice failed: %v", mErr)
+			p.LastEvaluatedAt = nowSec
+			changed = true
+			break
+		}
+		if receipt.VenueOrderID != "" {
+			recordVenueOrderID(&p, receipt.VenueOrderID)
+		}
+		if receipt.ExecTransport != "" {
+			p.ExecTransport = receipt.ExecTransport
+			p.ExecLatencyMs = receipt.ExecLatencyMs
+		}
+		p.EntryPrice = targetPx
+		p.ChaseReprices++
+		p.LastError = ""
+		p.LastEvaluatedAt = nowSec
+		if receipt.Immediate {
+			p.Status = StatusFilled
+			p.FilledQty = p.Quantity
+			p.AvgFillPrice = receipt.FilledPrice
+			if p.AvgFillPrice <= 0 {
+				p.AvgFillPrice = targetPx
+			}
+			completed = true
+		}
+		changed = true
+
+	case StrategyIceberg:
+		if p.Simulated || s.cfg.LiveExecutor == nil {
+			break
+		}
+		// Only submit next clip once the previous clip is filled (VenueOrderID cleared by MarkVenueOrderTerminal / OnVenueOrderFilled).
+		if strings.TrimSpace(p.VenueOrderID) != "" {
+			break
+		}
+		remQty := math.Max(0, p.Quantity-p.FilledQty)
+		if remQty <= 1e-9 {
+			p.Status = StatusCompleted
+			completed = true
+			changed = true
+			break
+		}
+		clipQty := math.Min(p.ClipSize, remQty)
+		if clipQty <= 0 {
+			clipQty = remQty
+		}
+		clipReq := OrderRequest{
+			Venue:         p.Venue,
+			MarketVenue:   p.MarketVenue,
+			Symbol:        p.Symbol,
+			Interval:      p.Interval,
+			Mode:          p.Mode,
+			Strategy:      StrategyLimit,
+			Side:          p.Side,
+			Quantity:      clipQty,
+			AccountID:     p.AccountID,
+			ExecutionMode: ExecutionModeLive,
+			Source:        p.Source,
+			BotID:         p.BotID,
+			AgentID:       p.AgentID,
+			EntryPrice:    p.EntryPrice,
+			Leverage:      p.Leverage,
+			MarginMode:    p.MarginMode,
+			TimeInForce:   p.TimeInForce,
+			ReduceOnly:    p.ReduceOnly,
+			VaultAddress:  p.VaultAddress,
+		}
+		receipt, lErr := s.cfg.LiveExecutor(ctx, clipReq, p.EntryPrice)
+		if lErr != nil {
+			p.LastError = fmt.Sprintf("iceberg next clip failed: %v", lErr)
+			changed = true
+			break
+		}
+		p.LastError = ""
+		p.ActiveClipQty = clipQty
+		if receipt.ExecTransport != "" {
+			p.ExecTransport = receipt.ExecTransport
+			p.ExecLatencyMs = receipt.ExecLatencyMs
+		}
+		if receipt.Immediate {
+			fillPx := receipt.FilledPrice
+			if fillPx <= 0 {
+				fillPx = p.EntryPrice
+			}
+			prevNotional := p.FilledQty * p.AvgFillPrice
+			p.ClipsFilled++
+			p.FilledQty += clipQty
+			if p.FilledQty > 0 {
+				p.AvgFillPrice = (prevNotional + clipQty*fillPx) / p.FilledQty
+			}
+			p.VenueOrderID = ""
+			if p.Quantity-p.FilledQty <= 1e-9 {
+				p.Status = StatusCompleted
+				completed = true
+			}
+		} else if receipt.VenueOrderID != "" {
+			recordVenueOrderID(&p, receipt.VenueOrderID)
+		}
+		p.LastEvaluatedAt = nowSec
+		changed = true
 
 	case StrategyBracket:
 		if p.FilledQty == 0 {
@@ -1552,7 +1794,7 @@ func (s *Service) CancelPlan(ctx context.Context, id string) (OrderPlan, error) 
 
 func isSingleLegVenueStrategy(strategy string) bool {
 	switch strings.ToLower(strings.TrimSpace(strategy)) {
-	case StrategyMarket, StrategyLimit, StrategyStopMarket, StrategyStopLimit, StrategyBracket, StrategyOCO:
+	case StrategyMarket, StrategyLimit, StrategyStopMarket, StrategyStopLimit, StrategyBracket, StrategyOCO, StrategyChaseLimit:
 		return true
 	default:
 		return false
@@ -1571,8 +1813,9 @@ func planMatchesVenueOrderID(p OrderPlan, oid string) bool {
 	return false
 }
 
-// MarkVenueOrderTerminal reconciles an active live single-order plan in trade.sqlite
+// MarkVenueOrderTerminal reconciles an active live order plan in trade.sqlite
 // when its authoritative exchange order is cancelled, rejected, or filled on-venue.
+// Handles Iceberg clip advancement and Multi-TP Auto-Breakeven SL migration cleanly.
 func (s *Service) MarkVenueOrderTerminal(ctx context.Context, venueOrderID, status string) int {
 	cleanOID := strings.TrimSpace(venueOrderID)
 	if s == nil || cleanOID == "" {
@@ -1582,25 +1825,154 @@ func (s *Service) MarkVenueOrderTerminal(ctx context.Context, venueOrderID, stat
 	if targetStatus == "" {
 		targetStatus = StatusCancelled
 	}
+
+	type breakevenTask struct {
+		plan OrderPlan
+	}
+	var beTasks []breakevenTask
+
 	s.opMu.Lock()
-	defer s.opMu.Unlock()
 	activePlans, err := s.store.listPlans(ctx, StatusActive, 200)
 	if err != nil {
+		s.opMu.Unlock()
 		return 0
 	}
 	nowSec := s.now().UTC().Unix()
 	updated := 0
 	for _, p := range activePlans {
-		if p.Simulated || !isSingleLegVenueStrategy(p.Strategy) {
+		if p.Simulated || !planMatchesVenueOrderID(p, cleanOID) {
 			continue
 		}
-		if !planMatchesVenueOrderID(p, cleanOID) {
+		// Live Iceberg: when active clip fills, advance clip counters & clear VenueOrderID so next clip submits.
+		if p.Strategy == StrategyIceberg {
+			if targetStatus == StatusFilled && strings.TrimSpace(p.VenueOrderID) == cleanOID {
+				clipQty := p.ActiveClipQty
+				if clipQty <= 0 {
+					clipQty = math.Min(p.ClipSize, math.Max(0, p.Quantity-p.FilledQty))
+				}
+				prevNotional := p.FilledQty * p.AvgFillPrice
+				p.ClipsFilled++
+				p.FilledQty = math.Min(p.Quantity, p.FilledQty+clipQty)
+				if p.FilledQty > 0 && p.EntryPrice > 0 {
+					p.AvgFillPrice = (prevNotional + clipQty*p.EntryPrice) / p.FilledQty
+				}
+				p.VenueOrderID = ""
+				rem := math.Max(0, p.Quantity-p.FilledQty)
+				p.ActiveClipQty = math.Min(p.ClipSize, rem)
+				if rem <= 1e-9 {
+					p.Status = StatusCompleted
+				}
+				p.UpdatedAt = nowSec
+				if s.store.savePlan(ctx, p) == nil {
+					updated++
+				}
+			} else if targetStatus == StatusCancelled {
+				p.Status = StatusCancelled
+				p.UpdatedAt = nowSec
+				if s.store.savePlan(ctx, p) == nil {
+					updated++
+				}
+			}
+			continue
+		}
+
+		// Live Multi-TP + Auto-Breakeven watch: check if a TP leg or SL leg just became terminal.
+		if len(p.TakeProfitLegs) > 0 {
+			matchedTPLeg := -1
+			for idx, leg := range p.TakeProfitLegs {
+				if strings.TrimSpace(leg.VenueOrderID) == cleanOID {
+					matchedTPLeg = idx
+					break
+				}
+			}
+			if matchedTPLeg >= 0 {
+				if targetStatus == StatusFilled {
+					p.TakeProfitLegs[matchedTPLeg].Triggered = true
+					allDone := true
+					for _, leg := range p.TakeProfitLegs {
+						if !leg.Triggered {
+							allDone = false
+							break
+						}
+					}
+					if allDone {
+						p.Status = StatusTriggered
+					} else if p.BreakevenOnTP1 && !p.BreakevenMoved && p.StopOrderID != "" && p.EntryPrice > 0 {
+						beTasks = append(beTasks, breakevenTask{plan: p})
+					}
+					p.UpdatedAt = nowSec
+					if s.store.savePlan(ctx, p) == nil {
+						updated++
+					}
+				}
+				continue
+			}
+			if strings.TrimSpace(p.StopOrderID) == cleanOID {
+				p.Status = targetStatus
+				p.UpdatedAt = nowSec
+				if s.store.savePlan(ctx, p) == nil {
+					updated++
+				}
+				continue
+			}
+		}
+
+		if !isSingleLegVenueStrategy(p.Strategy) {
 			continue
 		}
 		p.Status = targetStatus
 		p.UpdatedAt = nowSec
 		if s.store.savePlan(ctx, p) == nil {
 			updated++
+		}
+	}
+	s.opMu.Unlock()
+
+	// Execute live Auto-Breakeven SL modification outside opMu so network I/O never stalls lock holders.
+	if s.cfg.LiveModifier != nil {
+		for _, task := range beTasks {
+			slPlan := task.plan
+			slPlan.VenueOrderID = task.plan.StopOrderID
+			slPlan.Side = oppositeSide(task.plan.Side)
+			slPlan.ReduceOnly = true
+			slPlan.TriggerPrice = task.plan.EntryPrice
+			slPlan.TriggerIsMarket = true
+			slPlan.TPSL = "sl"
+			remPct := 100.0
+			for _, leg := range task.plan.TakeProfitLegs {
+				if leg.Triggered {
+					remPct -= leg.SizePct
+				}
+			}
+			if remPct <= 0 {
+				continue
+			}
+			remQty := task.plan.Quantity * (remPct / 100.0)
+			if receipt, mErr := s.cfg.LiveModifier(ctx, slPlan, task.plan.EntryPrice, remQty); mErr == nil {
+				s.opMu.Lock()
+				if cur, gErr := s.store.getPlan(ctx, task.plan.ID); gErr == nil {
+					cur.BreakevenMoved = true
+					cur.StopPrice = cur.EntryPrice
+					if strings.TrimSpace(receipt.VenueOrderID) != "" {
+						cur.StopOrderID = strings.TrimSpace(receipt.VenueOrderID)
+						recordVenueOrderID(&cur, receipt.VenueOrderID)
+					}
+					cur.UpdatedAt = s.now().UTC().Unix()
+					_ = s.store.savePlan(ctx, cur)
+				}
+				s.opMu.Unlock()
+				s.emitTradeAlert(ctx, tradeAlert{
+					severity: "info",
+					tone:     "info",
+					category: "stop",
+					eventKey: "stops",
+					sound:    "fill",
+					venue:    task.plan.Venue,
+					symbol:   task.plan.Symbol,
+					title:    fmt.Sprintf("Auto-breakeven moved: %s", task.plan.Symbol),
+					body:     fmt.Sprintf("TP1 filled · SL moved to entry %.4f", task.plan.EntryPrice),
+				})
+			}
 		}
 	}
 	return updated
@@ -1810,6 +2182,10 @@ func (s *Service) GetSnapshot(ctx context.Context) (Snapshot, error) {
 		paperSpotBalances, _ = s.store.listPaperSpotBalances(ctx, 100)
 		paperFunding, _ = s.store.listPaperFunding(ctx, 100)
 	}
+	var fastLane *FastLaneTelemetry
+	if s.cfg.FastLaneReader != nil {
+		fastLane = s.cfg.FastLaneReader()
+	}
 	return Snapshot{
 		ExecutionProfile:  profile,
 		Simulated:         profile == "off",
@@ -1823,6 +2199,7 @@ func (s *Service) GetSnapshot(ctx context.Context) (Snapshot, error) {
 		PaperFills:        paperFills,
 		PaperSpotBalances: paperSpotBalances,
 		PaperFunding:      paperFunding,
+		FastLane:          fastLane,
 	}, nil
 }
 

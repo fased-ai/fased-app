@@ -106,6 +106,10 @@ func TestWSPostActionPrimaryAndTransparentRESTFallback(t *testing.T) {
 	if wsCalls.Load() != 1 || rt.restCalls.Load() != 0 {
 		t.Fatalf("expected wsCalls=1 restCalls=0, got ws=%d rest=%d", wsCalls.Load(), rt.restCalls.Load())
 	}
+	st := cli.TransportStats()
+	if !st.Enabled || !st.Connected || st.LastTransport != "ws" || st.WSRequests != 1 || st.RESTFallbacks != 0 {
+		t.Fatalf("unexpected WS TransportStats: %+v", st)
+	}
 
 	// 2. Shut down WS server -> transparent fallback to REST /exchange.
 	wsSrv.Close()
@@ -116,5 +120,9 @@ func TestWSPostActionPrimaryAndTransparentRESTFallback(t *testing.T) {
 	}
 	if rt.restCalls.Load() != 1 {
 		t.Fatalf("expected restCalls=1 on WS outage fallback, got %d", rt.restCalls.Load())
+	}
+	st2 := cli.TransportStats()
+	if st2.LastTransport != "rest" || st2.RESTFallbacks != 1 {
+		t.Fatalf("unexpected fallback TransportStats: %+v", st2)
 	}
 }

@@ -1,10 +1,14 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowLeftRight,
+  Calculator,
   ChevronDown,
+  Plus,
   RotateCcw,
   Settings,
   Shield,
   ShieldCheck,
+  Trash2,
   Zap,
 } from "../../icons";
 import { useUI } from "../../ui-preferences";
@@ -41,11 +45,14 @@ import type {
   TradeSide,
   TradeSnapshot,
   TradeStrategy,
+  TradeTakeProfitLeg,
 } from "../../trade-engine";
 import { SolanaSwapComposer } from "../wallets/SolanaSwapComposer";
 import { TokenAvatar } from "../wallets/TokenAvatar";
 import { shortAddress } from "../wallets/wallet-helpers";
 import { SolanaTriggersComposer } from "./SolanaTriggersComposer";
+import { SegmentedSlider } from "./SegmentedSlider";
+import { PositionSizerModal } from "./PositionSizerModal";
 import { useLivePrice } from "../../live-price-store";
 
 const PRIMARY_STRATEGIES: readonly {
@@ -61,6 +68,8 @@ const ADVANCED_STRATEGIES: readonly {
   id: TradeStrategy;
   label: string;
 }[] = [
+  { id: "chase_limit", label: "Chase Limit" },
+  { id: "iceberg", label: "Iceberg" },
   { id: "stop_market", label: "Stop Market" },
   { id: "stop_limit", label: "Stop Limit" },
   { id: "oco", label: "OCO" },
@@ -71,8 +80,6 @@ const ADVANCED_STRATEGIES: readonly {
   { id: "dca", label: "DCA" },
   { id: "twap", label: "TWAP" },
 ];
-
-const LEVERAGE_PRESETS = [1, 2, 5, 10, 20, 40, 50] as const;
 
 function formatFundingCountdown(): string {
   const nowSec = Math.floor(Date.now() / 1000);
@@ -274,6 +281,16 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
   const [usdcDraft, setUsdcDraft] = useState<string | null>(null);
   const [tpPrice, setTpPrice] = useState("");
   const [slPrice, setSlPrice] = useState("");
+  const [tpLegs, setTpLegs] = useState<
+    Array<{ price: string; sizePct: string }>
+  >([]);
+  const [breakevenOnTp1, setBreakevenOnTp1] = useState(false);
+  const [inlineTrailPct, setInlineTrailPct] = useState("");
+  const [chaseOffsetBps, setChaseOffsetBps] = useState("1");
+  const [chaseMaxPrice, setChaseMaxPrice] = useState("");
+  const [icebergSlices, setIcebergSlices] = useState("5");
+  const [icebergClipSize, setIcebergClipSize] = useState("");
+  const [sizerOpen, setSizerOpen] = useState(false);
   const [fundingCountdown, setFundingCountdown] = useState(
     formatFundingCountdown,
   );
@@ -562,12 +579,13 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
     selectedVenueAccount,
   ]);
 
-  // Pre-fill blank Limit/Bracket/Stop-Limit entry price with live mark price when switching strategy.
+  // Pre-fill blank Limit/Bracket/Stop-Limit/Iceberg entry price with live mark price when switching strategy.
   useEffect(() => {
     if (
       (strategy === "limit" ||
         strategy === "bracket" ||
-        strategy === "stop_limit") &&
+        strategy === "stop_limit" ||
+        strategy === "iceberg") &&
       !entryPrice.trim() &&
       Number.isFinite(liveMarkPrice) &&
       liveMarkPrice > 0
@@ -750,16 +768,76 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
     side,
   ]);
 
-  const leveragePresets = useMemo(() => {
-    const list = LEVERAGE_PRESETS.filter((lv) => lv <= effectiveMaxLeverage);
-    if (
-      !list.includes(effectiveMaxLeverage as never) &&
-      effectiveMaxLeverage > 1
-    ) {
-      return [...list.slice(-3), effectiveMaxLeverage];
+  const szDecClamped = Math.min(
+    Math.max(effectiveInstrument?.szDecimals ?? 4, 0),
+    6,
+  );
+
+  const maxSizeBase = useMemo(() => {
+    if (useSpotBaseSizing) {
+      return Math.max(0, effectiveSpotBaseAvail ?? 0);
     }
-    return list;
-  }, [effectiveMaxLeverage]);
+    if (refMarkPrice <= 0 || availableUsdc <= 0) return 0;
+    const feeSlipBuf = 1 + (estFeeBps + estSlippageBps + 5) / 10000;
+    const maxNotional =
+      (availableUsdc * (showPerpControls ? clampedLev : 1)) / feeSlipBuf;
+    return maxNotional > 0 ? maxNotional / refMarkPrice : 0;
+  }, [
+    availableUsdc,
+    clampedLev,
+    effectiveSpotBaseAvail,
+    estFeeBps,
+    estSlippageBps,
+    refMarkPrice,
+    showPerpControls,
+    useSpotBaseSizing,
+  ]);
+
+  const currentSizePct = useMemo(() => {
+    if (maxSizeBase <= 0 || computedBaseQty <= 0) return 0;
+    return Math.min(
+      100,
+      Math.max(0, Math.round((computedBaseQty / maxSizeBase) * 100)),
+    );
+  }, [computedBaseQty, maxSizeBase]);
+
+  const applySizePercent = (pctInt: number) => {
+    const pct = Math.min(100, Math.max(0, pctInt)) / 100;
+    const factor = Math.pow(10, szDecClamped);
+    const floorDec = (val: number) =>
+      Number(
+        (Math.floor(Math.max(0, val) * factor) / factor).toFixed(szDecClamped),
+      ).toString();
+    setUsdcDraft(null);
+    userEditedQtyRef.current = true;
+    if (pct <= 0) {
+      setQty("0");
+      return;
+    }
+    if (useSpotBaseSizing) {
+      setQty(floorDec((effectiveSpotBaseAvail ?? 0) * pct));
+      return;
+    }
+    if (refMarkPrice <= 0 || availableUsdc <= 0) return;
+    const feeSlipBuf =
+      pct >= 1 ? 1 + (estFeeBps + estSlippageBps + 5) / 10000 : 1;
+    const targetNotional =
+      (availableUsdc * pct * (showPerpControls ? clampedLev : 1)) / feeSlipBuf;
+    setQty(floorDec(targetNotional / refMarkPrice));
+  };
+
+  const sizerEquityUsd = useMemo(() => {
+    if (
+      selectedVenueAccount &&
+      (selectedVenueAccount.accountValueUsd ?? 0) > 0
+    ) {
+      return selectedVenueAccount.accountValueUsd ?? 0;
+    }
+    if (execMode === "paper" && paperAccount && paperAccount.equityUsd > 0) {
+      return paperAccount.equityUsd;
+    }
+    return availableUsdc > 0 ? availableUsdc : 1000;
+  }, [availableUsdc, execMode, paperAccount, selectedVenueAccount]);
 
   useEffect(() => {
     if (onlyIsolated && marginMode !== "isolated") {
@@ -885,19 +963,72 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
       executionMode: execMode,
     };
     const ep = Number(entryPrice);
-    if (strategy !== "market" && Number.isFinite(ep) && ep > 0) {
+    if (
+      strategy !== "market" &&
+      strategy !== "chase_limit" &&
+      Number.isFinite(ep) &&
+      ep > 0
+    ) {
       req.entryPrice = ep;
     }
+    const parsedTpLegs: TradeTakeProfitLeg[] = tpLegs
+      .map((l) => ({
+        price: Number(l.price),
+        sizePct: Number(l.sizePct),
+      }))
+      .filter(
+        (l) =>
+          Number.isFinite(l.price) &&
+          l.price > 0 &&
+          Number.isFinite(l.sizePct) &&
+          l.sizePct > 0,
+      );
     if (strategy === "bracket" || strategy === "oco") {
       const sp = Number(stopPrice);
       const tp = Number(targetPrice);
       if (Number.isFinite(sp) && sp > 0) req.stopPrice = sp;
-      if (Number.isFinite(tp) && tp > 0) req.targetPrice = tp;
-    } else if (showPerpControls && (tpPrice.trim() || slPrice.trim())) {
+      if (parsedTpLegs.length > 0 && strategy === "bracket") {
+        req.takeProfitLegs = parsedTpLegs;
+        if (breakevenOnTp1) req.breakevenOnTp1 = true;
+      } else if (Number.isFinite(tp) && tp > 0) {
+        req.targetPrice = tp;
+      }
+    } else if (
+      showPerpControls &&
+      (tpPrice.trim() ||
+        slPrice.trim() ||
+        parsedTpLegs.length > 0 ||
+        inlineTrailPct.trim())
+    ) {
       const sp = Number(slPrice);
       const tp = Number(tpPrice);
       if (Number.isFinite(sp) && sp > 0) req.stopPrice = sp;
-      if (Number.isFinite(tp) && tp > 0) req.targetPrice = tp;
+      if (parsedTpLegs.length > 0) {
+        req.takeProfitLegs = parsedTpLegs;
+        if (breakevenOnTp1) req.breakevenOnTp1 = true;
+      } else if (Number.isFinite(tp) && tp > 0) {
+        req.targetPrice = tp;
+      }
+      const trPct = Number(inlineTrailPct);
+      if (Number.isFinite(trPct) && trPct >= 0.1 && trPct <= 50) {
+        req.trailPercent = trPct;
+      }
+    }
+    if (strategy === "chase_limit") {
+      const off = Number(chaseOffsetBps);
+      if (Number.isFinite(off) && off >= 0) req.chaseOffsetBps = off;
+      const cap = Number(chaseMaxPrice);
+      if (Number.isFinite(cap) && cap > 0) req.chaseMaxPrice = cap;
+      req.timeInForce = "Alo";
+    }
+    if (strategy === "iceberg") {
+      const clip = Number(icebergClipSize);
+      const sl = Number.parseInt(icebergSlices, 10);
+      if (Number.isFinite(clip) && clip > 0 && clip < normQty) {
+        req.clipSize = clip;
+      } else if (Number.isFinite(sl) && sl >= 2 && sl <= 50) {
+        req.slices = sl;
+      }
     }
     if (
       strategy === "stop_market" ||
@@ -927,15 +1058,17 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
       if (Number.isFinite(sl) && sl > 0) req.slices = sl;
       if (Number.isFinite(cad) && cad > 0) req.intervalSeconds = cad;
     }
-    if (isLiveVenue) {
-      req.timeInForce =
-        strategy === "market"
-          ? "Ioc"
-          : timeInForce === "Fok"
+    if (strategy !== "chase_limit") {
+      if (isLiveVenue) {
+        req.timeInForce =
+          strategy === "market"
             ? "Ioc"
-            : timeInForce;
-    } else if (execMode === "paper") {
-      req.timeInForce = strategy === "market" ? "Ioc" : timeInForce;
+            : timeInForce === "Fok"
+              ? "Ioc"
+              : timeInForce;
+      } else if (execMode === "paper") {
+        req.timeInForce = strategy === "market" ? "Ioc" : timeInForce;
+      }
     }
     if (isHlSpot && isLiveVenue) {
       req.leverage = 1;
@@ -976,12 +1109,32 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
               aria-expanded={accountMenuOpen}
               onClick={() => setAccountMenuOpen((o) => !o)}
             >
-              <span>
+              <span className="trd-acct-trigger-name">
                 {selectedAccount.id === "paper"
                   ? t("Paper")
                   : selectedAccount.label}
               </span>
-              {selectedAccount.role && (
+              {selectedVenueAccount?.network === "testnet" && (
+                <span className="wt-role-chip trd-acct-mini-tag">
+                  {t("Testnet")}
+                </span>
+              )}
+              {selectedVaultAddress && (
+                <span
+                  className="wt-role-chip trd-acct-mini-tag"
+                  title={selectedVaultAddress}
+                >
+                  {subAccounts.find(
+                    (sa) => sa.subAccountUser === selectedVaultAddress,
+                  )?.name || t("Vault")}
+                </span>
+              )}
+              {selectedVenueAccount?.policy.frozen && (
+                <span className="wt-role-chip is-danger trd-acct-mini-tag">
+                  {t("Frozen")}
+                </span>
+              )}
+              {!selectedVenueAccount && selectedAccount.role && (
                 <span className="wt-role-chip">{selectedAccount.role}</span>
               )}
               <ChevronDown size={12} aria-hidden="true" />
@@ -1022,6 +1175,80 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                     </button>
                   );
                 })}
+                {selectedVenueAccount && onChangeVaultAddress && (
+                  <div className="trd-acct-subacct-block">
+                    <span className="wt-field-label">
+                      {t("Subaccount / Vault")}
+                    </span>
+                    <select
+                      aria-label={t("Subaccount / Vault")}
+                      data-testid="trade-hl-subaccount-select"
+                      value={
+                        subAccounts.some(
+                          (sa) => sa.subAccountUser === selectedVaultAddress,
+                        ) || selectedVaultAddress === ""
+                          ? selectedVaultAddress
+                          : "__custom__"
+                      }
+                      onChange={(e) => {
+                        if (e.target.value === "__custom__") {
+                          setCustomVaultDraft(selectedVaultAddress);
+                          setCustomVaultOpen(true);
+                        } else {
+                          setCustomVaultOpen(false);
+                          onChangeVaultAddress(e.target.value);
+                        }
+                      }}
+                    >
+                      <option value="">{t("Master account")}</option>
+                      {subAccounts.map((sa) => (
+                        <option
+                          key={sa.subAccountUser}
+                          value={sa.subAccountUser}
+                        >
+                          {`${sa.name} (${shortAddress(sa.subAccountUser)})`}
+                        </option>
+                      ))}
+                      <option value="__custom__">
+                        {selectedVaultAddress &&
+                        !subAccounts.some(
+                          (sa) => sa.subAccountUser === selectedVaultAddress,
+                        )
+                          ? `${t("Vault")}: ${shortAddress(selectedVaultAddress)}`
+                          : t("External Vault 0x…")}
+                      </option>
+                    </select>
+                    {customVaultOpen && (
+                      <div className="trd-dock-row-actions">
+                        <input
+                          type="text"
+                          value={customVaultDraft}
+                          placeholder="0x..."
+                          data-testid="trade-hl-custom-vault-input"
+                          onChange={(e) => setCustomVaultDraft(e.target.value)}
+                          style={{ flex: 1, minWidth: 0 }}
+                        />
+                        <button
+                          type="button"
+                          className="trade-mini-btn"
+                          data-testid="trade-hl-custom-vault-apply"
+                          onClick={() => {
+                            const trimmed = customVaultDraft.trim();
+                            if (/^0x[0-9a-fA-F]{40}$/.test(trimmed)) {
+                              onChangeVaultAddress(trimmed);
+                              setCustomVaultOpen(false);
+                            } else if (trimmed === "") {
+                              onChangeVaultAddress("");
+                              setCustomVaultOpen(false);
+                            }
+                          }}
+                        >
+                          {t("Apply")}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
                 {onManageWallets && (
                   <button
                     type="button"
@@ -1048,6 +1275,30 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
         </div>
 
         <div className="trd-ticket-head-actions">
+          {!isSolanaWallet && (
+            <button
+              type="button"
+              className="icon-button"
+              data-testid="trade-risk-calc-btn"
+              aria-label={t("Position Sizer")}
+              title={t("Position Sizer")}
+              onClick={() => setSizerOpen(true)}
+            >
+              <Calculator size={13} aria-hidden="true" />
+            </button>
+          )}
+          {selectedVenueAccount && onOpenHlFunding && (
+            <button
+              type="button"
+              className="icon-button"
+              data-testid="ticket-hl-fund-btn"
+              aria-label={t("Deposit / Withdraw")}
+              title={`${t("Perp ↔ Spot")} · ${t("Deposit / Withdraw")}`}
+              onClick={() => onOpenHlFunding("transfer")}
+            >
+              <ArrowLeftRight size={13} aria-hidden="true" />
+            </button>
+          )}
           {execMode === "paper" && !isSolanaWallet && paperAccount && (
             <button
               type="button"
@@ -1078,6 +1329,24 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                 data-testid="trade-limits-popover"
               >
                 <div className="wt-kv-rows">
+                  {selectedVenueAccount && (
+                    <>
+                      <div>
+                        <span>{t("Equity")}</span>
+                        <strong className="mono">
+                          {formatCurrencyUSD(
+                            selectedVenueAccount.accountValueUsd || 0,
+                          )}
+                        </strong>
+                      </div>
+                      <div>
+                        <span>{t("Max lev")}</span>
+                        <strong className="mono">
+                          {`${selectedVenueAccount.policy.maxLeverage || effectiveMaxLeverage}x · ${t("Trade only")}`}
+                        </strong>
+                      </div>
+                    </>
+                  )}
                   <div>
                     <span>{t("Max order")}</span>
                     <strong className="mono">
@@ -1104,6 +1373,26 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                       </strong>
                     </div>
                   )}
+                  {isHlVenue &&
+                    !isLighterVenue &&
+                    execMode === "live" &&
+                    trade?.fastLane?.enabled && (
+                      <div>
+                        <span>{t("Fast-Lane")}</span>
+                        <strong
+                          className={`mono ${trade.fastLane.lastTransport === "rest" ? "" : "wt-pos"}`}
+                        >
+                          {trade.fastLane.lastTransport === "ws" &&
+                          (trade.fastLane.lastLatencyMs ?? 0) > 0
+                            ? `WS · ${trade.fastLane.lastLatencyMs}ms`
+                            : trade.fastLane.lastTransport === "rest"
+                              ? `REST · ${trade.fastLane.lastLatencyMs ?? 0}ms`
+                              : trade.fastLane.connected
+                                ? "WS live"
+                                : "WS ready"}
+                        </strong>
+                      </div>
+                    )}
                   {isHlVenue &&
                     execMode === "live" &&
                     selectedVenueAccount?.network === "mainnet" &&
@@ -1535,128 +1824,6 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
               </div>
             )}
 
-            {selectedVenueAccount && (
-              <div className="trd-acct-strip" data-testid="trade-acct-summary">
-                <div className="trd-acct-chips">
-                  <span className="wt-role-chip">{t("Trade only")}</span>
-                  {selectedVenueAccount.network === "testnet" && (
-                    <span className="wt-role-chip">{t("Testnet")}</span>
-                  )}
-                  {selectedVenueAccount.brokerTagEnabled && (
-                    <span className="wt-role-chip">{t("Partner")}</span>
-                  )}
-                  {selectedVenueAccount.policy.frozen && (
-                    <span className="wt-role-chip is-danger">
-                      {t("Frozen")}
-                    </span>
-                  )}
-                </div>
-                <div className="trd-acct-metrics mono">
-                  <span>{`${t("Equity")} ${formatCurrencyUSD(selectedVenueAccount.accountValueUsd || 0)}`}</span>
-                  <span>{`${t("Max lev")} ${selectedVenueAccount.policy.maxLeverage || 1}x`}</span>
-                  {onOpenHlFunding && (
-                    <span className="trd-acct-inline-actions">
-                      <button
-                        type="button"
-                        className="trade-mini-btn"
-                        data-testid="ticket-hl-transfer-btn"
-                        onClick={() => onOpenHlFunding("transfer")}
-                      >
-                        {t("Perp ↔ Spot")}
-                      </button>
-                      <button
-                        type="button"
-                        className="trade-mini-btn"
-                        data-testid="ticket-hl-fund-btn"
-                        onClick={() => onOpenHlFunding("deposit")}
-                      >
-                        {t("Deposit / Withdraw")}
-                      </button>
-                    </span>
-                  )}
-                </div>
-                {onChangeVaultAddress && (
-                  <div className="trd-subacct-select">
-                    <span className="wt-field-label">
-                      {t("Subaccount / Vault")}
-                    </span>
-                    <div className="trd-dock-row-actions">
-                      <select
-                        aria-label={t("Subaccount / Vault")}
-                        data-testid="trade-hl-subaccount-select"
-                        value={
-                          subAccounts.some(
-                            (sa) => sa.subAccountUser === selectedVaultAddress,
-                          ) || selectedVaultAddress === ""
-                            ? selectedVaultAddress
-                            : "__custom__"
-                        }
-                        onChange={(e) => {
-                          if (e.target.value === "__custom__") {
-                            setCustomVaultDraft(selectedVaultAddress);
-                            setCustomVaultOpen(true);
-                          } else {
-                            setCustomVaultOpen(false);
-                            onChangeVaultAddress(e.target.value);
-                          }
-                        }}
-                      >
-                        <option value="">{t("Master account")}</option>
-                        {subAccounts.map((sa) => (
-                          <option
-                            key={sa.subAccountUser}
-                            value={sa.subAccountUser}
-                          >
-                            {`${sa.name} (${shortAddress(sa.subAccountUser)})`}
-                          </option>
-                        ))}
-                        <option value="__custom__">
-                          {selectedVaultAddress &&
-                          !subAccounts.some(
-                            (sa) => sa.subAccountUser === selectedVaultAddress,
-                          )
-                            ? `${t("Vault")}: ${shortAddress(selectedVaultAddress)}`
-                            : t("External Vault 0x…")}
-                        </option>
-                      </select>
-                    </div>
-                    {customVaultOpen && (
-                      <div
-                        className="trd-dock-row-actions"
-                        style={{ marginTop: 4 }}
-                      >
-                        <input
-                          type="text"
-                          value={customVaultDraft}
-                          placeholder="0x..."
-                          data-testid="trade-hl-custom-vault-input"
-                          onChange={(e) => setCustomVaultDraft(e.target.value)}
-                          style={{ flex: 1, minWidth: 0 }}
-                        />
-                        <button
-                          type="button"
-                          className="trade-mini-btn"
-                          data-testid="trade-hl-custom-vault-apply"
-                          onClick={() => {
-                            const trimmed = customVaultDraft.trim();
-                            if (/^0x[0-9a-fA-F]{40}$/.test(trimmed)) {
-                              onChangeVaultAddress(trimmed);
-                              setCustomVaultOpen(false);
-                            } else if (trimmed === "") {
-                              onChangeVaultAddress("");
-                              setCustomVaultOpen(false);
-                            }
-                          }}
-                        >
-                          {t("Apply")}
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-
             {isSolanaWallet && (
               <div className="trd-acct-strip" data-testid="trade-acct-summary">
                 <div className="trd-acct-chips">
@@ -1857,69 +2024,24 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                           </span>
                         )}
                     </div>
-                    <div className="wt-chip-group">
-                      {refMarkPrice > 0 &&
-                      (useSpotBaseSizing
-                        ? (effectiveSpotBaseAvail ?? 0) > 0
-                        : availableUsdc > 0)
-                        ? [0.25, 0.5, 0.75, 1].map((pct) => (
-                            <button
-                              key={pct}
-                              type="button"
-                              className="trade-mini-btn"
-                              onClick={() => {
-                                const dec = Math.min(
-                                  Math.max(
-                                    effectiveInstrument?.szDecimals ?? 4,
-                                    0,
-                                  ),
-                                  6,
-                                );
-                                const factor = Math.pow(10, dec);
-                                const floorDec = (val: number) =>
-                                  (
-                                    Math.floor(Math.max(0, val) * factor) /
-                                    factor
-                                  ).toFixed(dec);
-                                setUsdcDraft(null);
-                                userEditedQtyRef.current = true;
-                                if (useSpotBaseSizing) {
-                                  const b = (effectiveSpotBaseAvail ?? 0) * pct;
-                                  setQty(floorDec(b));
-                                  return;
-                                }
-                                const feeSlipBuf =
-                                  pct >= 1
-                                    ? 1 +
-                                      (estFeeBps + estSlippageBps + 5) / 10000
-                                    : 1;
-                                const maxNotional =
-                                  (availableUsdc *
-                                    pct *
-                                    (showPerpControls ? clampedLev : 1)) /
-                                  feeSlipBuf;
-                                const b = maxNotional / refMarkPrice;
-                                setQty(floorDec(b));
-                              }}
-                            >
-                              {`${Math.round(pct * 100)}%`}
-                            </button>
-                          ))
-                        : ["0.25", "0.5", "1", "5"].map((preset) => (
-                            <button
-                              key={preset}
-                              type="button"
-                              className={`trade-mini-btn ${qty === preset ? "is-selected" : ""}`}
-                              onClick={() => {
-                                setUsdcDraft(null);
-                                userEditedQtyRef.current = true;
-                                setQty(preset);
-                              }}
-                            >
-                              {preset}
-                            </button>
-                          ))}
-                    </div>
+                    {maxSizeBase <= 0 && (
+                      <div className="wt-chip-group">
+                        {["0.25", "0.5", "1", "5"].map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            className={`trade-mini-btn ${qty === preset ? "is-selected" : ""}`}
+                            onClick={() => {
+                              setUsdcDraft(null);
+                              userEditedQtyRef.current = true;
+                              setQty(preset);
+                            }}
+                          >
+                            {preset}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                   <div className="trd-dual-size">
                     <div className="trd-dual-size-field">
@@ -1963,17 +2085,12 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                               Number.isFinite(n) &&
                               n >= 0
                             ) {
-                              const dec = Math.min(
-                                Math.max(
-                                  effectiveInstrument?.szDecimals ?? 4,
-                                  0,
-                                ),
-                                6,
-                              );
                               const baseVal = n / refMarkPrice;
                               setQty(
                                 baseVal > 0
-                                  ? Number(baseVal.toFixed(dec)).toString()
+                                  ? Number(
+                                      baseVal.toFixed(szDecClamped),
+                                    ).toString()
                                   : "0",
                               );
                             }
@@ -1984,11 +2101,27 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                       </div>
                     )}
                   </div>
+                  {maxSizeBase > 0 && (
+                    <SegmentedSlider
+                      value={currentSizePct}
+                      min={0}
+                      max={100}
+                      step={1}
+                      stops={[0, 25, 50, 75, 100]}
+                      suffix="%"
+                      ariaLabel={t("Size slider")}
+                      inputAriaLabel={t("Size %")}
+                      testId="trade-size-slider"
+                      inputTestId="trade-size-pct-input"
+                      onChange={applySizePercent}
+                    />
+                  )}
                 </div>
 
                 {(strategy === "limit" ||
                   strategy === "bracket" ||
                   strategy === "stop_limit" ||
+                  strategy === "iceberg" ||
                   strategy === "trailing_atr" ||
                   strategy === "grid" ||
                   strategy === "dca" ||
@@ -2228,6 +2361,86 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                     </div>
                   ))}
 
+                {strategy === "chase_limit" && (
+                  <div
+                    className="trade-ticket-pair"
+                    data-testid="trade-chase-fields"
+                  >
+                    <label>
+                      <span>{t("BBO Offset (bps)")}</span>
+                      <input
+                        aria-label={t("BBO Offset (bps)")}
+                        data-testid="trade-chase-offset-input"
+                        type="number"
+                        step="0.5"
+                        min="0"
+                        max="200"
+                        value={chaseOffsetBps}
+                        onChange={(e) => setChaseOffsetBps(e.target.value)}
+                      />
+                    </label>
+                    <label>
+                      <span>{t("Price Cap")}</span>
+                      <input
+                        aria-label={t("Price Cap")}
+                        data-testid="trade-chase-cap-input"
+                        type="number"
+                        step="any"
+                        min="0"
+                        placeholder={t("Optional")}
+                        value={chaseMaxPrice}
+                        onChange={(e) => setChaseMaxPrice(e.target.value)}
+                      />
+                    </label>
+                  </div>
+                )}
+
+                {strategy === "iceberg" && (
+                  <div
+                    className="trade-ticket-pair"
+                    data-testid="trade-iceberg-fields"
+                  >
+                    <label>
+                      <span>{t("Clips")}</span>
+                      <input
+                        aria-label={t("Clips")}
+                        data-testid="trade-iceberg-slices-input"
+                        type="number"
+                        min="2"
+                        max="50"
+                        value={icebergSlices}
+                        onChange={(e) => {
+                          setIcebergSlices(e.target.value);
+                          setIcebergClipSize("");
+                        }}
+                      />
+                    </label>
+                    <label>
+                      <span>{`${t("Visible Clip")} (${hlBaseUnit || symbol})`}</span>
+                      <input
+                        aria-label={t("Visible Clip")}
+                        data-testid="trade-iceberg-clip-input"
+                        type="number"
+                        step="any"
+                        min="0"
+                        placeholder={
+                          computedBaseQty > 0 &&
+                          Number.parseInt(icebergSlices, 10) >= 2
+                            ? Number(
+                                (
+                                  computedBaseQty /
+                                  Number.parseInt(icebergSlices, 10)
+                                ).toFixed(szDecClamped),
+                              ).toString()
+                            : "0.00"
+                        }
+                        value={icebergClipSize}
+                        onChange={(e) => setIcebergClipSize(e.target.value)}
+                      />
+                    </label>
+                  </div>
+                )}
+
                 {showPerpControls && (
                   <div
                     className="trd-perp-box"
@@ -2258,7 +2471,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                         </button>
                       </div>
                       <div className="wt-chip-group">
-                        <strong className="mono trd-lev-badge">{`${clampedLev}x / ${effectiveMaxLeverage}x`}</strong>
+                        <span className="mono trd-lev-max-hint">{`${t("Max")} ${effectiveMaxLeverage}x`}</span>
                         {isPerpVenue && onUpdateHyperliquidLeverage && (
                           <button
                             type="button"
@@ -2282,29 +2495,20 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                         )}
                       </div>
                     </div>
-                    <input
-                      type="range"
+                    <SegmentedSlider
+                      value={clampedLev}
                       min={1}
                       max={effectiveMaxLeverage}
                       step={1}
-                      value={clampedLev}
-                      className="trd-lev-slider"
-                      data-testid="trade-leverage-slider"
-                      aria-label={t("Leverage slider")}
-                      onChange={(e) => setLeverage(e.target.value)}
+                      suffix="x"
+                      ariaLabel={t("Leverage slider")}
+                      inputAriaLabel={t("Leverage")}
+                      testId="trade-leverage-slider"
+                      inputTestId="trade-leverage-input"
+                      onChange={(nextLev) =>
+                        setLeverage(String(Math.max(1, Math.round(nextLev))))
+                      }
                     />
-                    <div className="wt-chip-group">
-                      {leveragePresets.map((lv) => (
-                        <button
-                          key={lv}
-                          type="button"
-                          className={`trade-mini-btn ${clampedLev === lv ? "is-selected" : ""}`}
-                          onClick={() => setLeverage(String(lv))}
-                        >
-                          {`${lv}x`}
-                        </button>
-                      ))}
-                    </div>
                   </div>
                 )}
 
@@ -2312,12 +2516,15 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                   <div className="trd-opt-row">
                     <button
                       type="button"
-                      className={`trd-opt-chip ${strategy !== "market" && timeInForce === "Alo" ? "is-active" : ""}`}
+                      className={`trd-opt-chip ${strategy === "chase_limit" || (strategy !== "market" && timeInForce === "Alo") ? "is-active" : ""}`}
                       data-testid="trade-opt-post"
                       aria-pressed={
-                        strategy !== "market" && timeInForce === "Alo"
+                        strategy === "chase_limit" ||
+                        (strategy !== "market" && timeInForce === "Alo")
                       }
-                      disabled={strategy === "market"}
+                      disabled={
+                        strategy === "market" || strategy === "chase_limit"
+                      }
                       onClick={() =>
                         setTimeInForce((cur) => (cur === "Alo" ? "Gtc" : "Alo"))
                       }
@@ -2336,14 +2543,22 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                       </button>
                     )}
                     {showPerpControls &&
-                      (strategy === "market" || strategy === "limit") && (
+                      (strategy === "market" ||
+                        strategy === "limit" ||
+                        strategy === "chase_limit" ||
+                        strategy === "iceberg") && (
                         <button
                           type="button"
-                          className={`trd-opt-chip ${showTpSl || tpPrice.trim() || slPrice.trim() ? "is-active" : ""}`}
+                          className={`trd-opt-chip ${showTpSl || tpPrice.trim() || slPrice.trim() || tpLegs.length > 0 || inlineTrailPct.trim() ? "is-active" : ""}`}
                           data-testid="trade-opt-tpsl"
                           aria-pressed={
                             showTpSl ||
-                            Boolean(tpPrice.trim() || slPrice.trim())
+                            Boolean(
+                              tpPrice.trim() ||
+                              slPrice.trim() ||
+                              tpLegs.length > 0 ||
+                              inlineTrailPct.trim(),
+                            )
                           }
                           onClick={() => setShowTpSl((v) => !v)}
                         >
@@ -2353,8 +2568,16 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                     <select
                       className="trd-tif-inline"
                       aria-label={t("Time in force")}
-                      value={strategy === "market" ? "Ioc" : timeInForce}
-                      disabled={strategy === "market"}
+                      value={
+                        strategy === "market"
+                          ? "Ioc"
+                          : strategy === "chase_limit"
+                            ? "Alo"
+                            : timeInForce
+                      }
+                      disabled={
+                        strategy === "market" || strategy === "chase_limit"
+                      }
                       onChange={(e) =>
                         setTimeInForce(
                           e.target.value as "Gtc" | "Ioc" | "Fok" | "Alo",
@@ -2370,33 +2593,236 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                 )}
 
                 {showPerpControls &&
-                  (strategy === "market" || strategy === "limit") &&
-                  (showTpSl || tpPrice.trim() || slPrice.trim()) && (
-                    <div className="trade-ticket-pair trd-tpsl-inline">
-                      <label>
-                        <span>{t("TP (USDC)")}</span>
-                        <input
-                          aria-label={t("Take profit")}
-                          type="number"
-                          step="any"
-                          min="0"
-                          placeholder="—"
-                          value={tpPrice}
-                          onChange={(e) => setTpPrice(e.target.value)}
-                        />
-                      </label>
-                      <label>
-                        <span>{t("SL (USDC)")}</span>
-                        <input
-                          aria-label={t("Stop loss")}
-                          type="number"
-                          step="any"
-                          min="0"
-                          placeholder="—"
-                          value={slPrice}
-                          onChange={(e) => setSlPrice(e.target.value)}
-                        />
-                      </label>
+                  (strategy === "market" ||
+                    strategy === "limit" ||
+                    strategy === "chase_limit" ||
+                    strategy === "iceberg") &&
+                  (showTpSl ||
+                    tpPrice.trim() ||
+                    slPrice.trim() ||
+                    tpLegs.length > 0 ||
+                    inlineTrailPct.trim()) && (
+                    <div
+                      className="trd-tpsl-box"
+                      data-testid="trade-tpsl-drawer"
+                    >
+                      {tpLegs.length === 0 ? (
+                        <div className="trade-ticket-pair trd-tpsl-inline">
+                          <label>
+                            <span className="trd-sizer-label-row">
+                              <span>{t("TP (USDC)")}</span>
+                              <button
+                                type="button"
+                                className="trade-mini-btn"
+                                data-testid="trade-add-multi-tp-btn"
+                                onClick={() => {
+                                  const baseTp = tpPrice.trim();
+                                  setTpPrice("");
+                                  setTpLegs([
+                                    { price: baseTp, sizePct: "50" },
+                                    { price: "", sizePct: "50" },
+                                  ]);
+                                }}
+                              >
+                                <Plus size={10} aria-hidden="true" />
+                                <span>{t("Multi-TP")}</span>
+                              </button>
+                            </span>
+                            <input
+                              aria-label={t("Take profit")}
+                              data-testid="trade-tp-input"
+                              type="number"
+                              step="any"
+                              min="0"
+                              placeholder="—"
+                              value={tpPrice}
+                              onChange={(e) => setTpPrice(e.target.value)}
+                            />
+                          </label>
+                          <label>
+                            <span>{t("SL (USDC)")}</span>
+                            <input
+                              aria-label={t("Stop loss")}
+                              data-testid="trade-sl-input"
+                              type="number"
+                              step="any"
+                              min="0"
+                              placeholder="—"
+                              value={slPrice}
+                              onChange={(e) => setSlPrice(e.target.value)}
+                            />
+                          </label>
+                        </div>
+                      ) : (
+                        <div
+                          className="trd-multitp-stack"
+                          data-testid="trade-multitp-list"
+                        >
+                          <div className="wt-amount-top">
+                            <span className="wt-field-label">
+                              {t("Take Profit Targets")}
+                            </span>
+                            {tpLegs.length < 4 && (
+                              <button
+                                type="button"
+                                className="trade-mini-btn"
+                                data-testid="trade-add-tp-leg-btn"
+                                onClick={() => {
+                                  const nextLen = tpLegs.length + 1;
+                                  const eqPct = Math.floor(100 / nextLen);
+                                  const rem = 100 - eqPct * (nextLen - 1);
+                                  setTpLegs([
+                                    ...tpLegs.map((l) => ({
+                                      ...l,
+                                      sizePct: String(eqPct),
+                                    })),
+                                    { price: "", sizePct: String(rem) },
+                                  ]);
+                                }}
+                              >
+                                <Plus size={10} aria-hidden="true" />
+                                <span>{`TP${tpLegs.length + 1}`}</span>
+                              </button>
+                            )}
+                          </div>
+                          {tpLegs.map((leg, idx) => (
+                            <div
+                              key={idx}
+                              className="trd-multitp-row"
+                              data-testid={`trade-tp-leg-${idx + 1}`}
+                            >
+                              <span className="mono trd-multitp-tag">{`TP${idx + 1}`}</span>
+                              <input
+                                type="number"
+                                step="any"
+                                min="0"
+                                placeholder={t("Price")}
+                                aria-label={`TP${idx + 1} ${t("Price")}`}
+                                data-testid={`trade-tp-leg-price-${idx + 1}`}
+                                className="mono"
+                                value={leg.price}
+                                onChange={(e) => {
+                                  const v = e.target.value;
+                                  setTpLegs((cur) =>
+                                    cur.map((item, i) =>
+                                      i === idx ? { ...item, price: v } : item,
+                                    ),
+                                  );
+                                }}
+                              />
+                              <div className="trd-multitp-pct">
+                                <input
+                                  type="number"
+                                  step="1"
+                                  min="1"
+                                  max="100"
+                                  aria-label={`TP${idx + 1} %`}
+                                  data-testid={`trade-tp-leg-pct-${idx + 1}`}
+                                  className="mono"
+                                  value={leg.sizePct}
+                                  onChange={(e) => {
+                                    const v = e.target.value;
+                                    setTpLegs((cur) =>
+                                      cur.map((item, i) =>
+                                        i === idx
+                                          ? { ...item, sizePct: v }
+                                          : item,
+                                      ),
+                                    );
+                                  }}
+                                />
+                                <span className="mono">%</span>
+                              </div>
+                              <button
+                                type="button"
+                                className="icon-button trd-multitp-del"
+                                aria-label={t("Remove")}
+                                onClick={() => {
+                                  setTpLegs((cur) => {
+                                    const next = cur.filter(
+                                      (_, i) => i !== idx,
+                                    );
+                                    if (next.length <= 1) {
+                                      if (next[0]?.price) {
+                                        setTpPrice(next[0].price);
+                                      }
+                                      setBreakevenOnTp1(false);
+                                      return [];
+                                    }
+                                    return next;
+                                  });
+                                }}
+                              >
+                                <Trash2 size={11} aria-hidden="true" />
+                              </button>
+                            </div>
+                          ))}
+                          <div className="trade-ticket-pair">
+                            <label>
+                              <span>{t("SL (USDC)")}</span>
+                              <input
+                                aria-label={t("Stop loss")}
+                                data-testid="trade-sl-input"
+                                type="number"
+                                step="any"
+                                min="0"
+                                placeholder="—"
+                                value={slPrice}
+                                onChange={(e) => setSlPrice(e.target.value)}
+                              />
+                            </label>
+                            {execMode === "paper" && (
+                              <label>
+                                <span>{t("Trail %")}</span>
+                                <input
+                                  aria-label={t("Trail %")}
+                                  data-testid="trade-inline-trail-pct"
+                                  type="number"
+                                  step="0.1"
+                                  min="0.1"
+                                  max="50"
+                                  placeholder="—"
+                                  value={inlineTrailPct}
+                                  onChange={(e) =>
+                                    setInlineTrailPct(e.target.value)
+                                  }
+                                />
+                              </label>
+                            )}
+                          </div>
+                          <label className="trd-check-row trd-be-toggle">
+                            <input
+                              type="checkbox"
+                              data-testid="trade-breakeven-tp1-toggle"
+                              checked={breakevenOnTp1}
+                              onChange={(e) =>
+                                setBreakevenOnTp1(e.target.checked)
+                              }
+                            />
+                            <span>{t("Move SL to breakeven on TP1")}</span>
+                          </label>
+                        </div>
+                      )}
+                      {tpLegs.length === 0 && execMode === "paper" && (
+                        <div className="trd-inline-trail-row">
+                          <label>
+                            <span>{`${t("Trail %")} (${t("Optional")})`}</span>
+                            <input
+                              aria-label={t("Trail %")}
+                              data-testid="trade-inline-trail-pct"
+                              type="number"
+                              step="0.1"
+                              min="0.1"
+                              max="50"
+                              placeholder="—"
+                              value={inlineTrailPct}
+                              onChange={(e) =>
+                                setInlineTrailPct(e.target.value)
+                              }
+                            />
+                          </label>
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -2515,6 +2941,27 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                       </strong>
                     </div>
                   )}
+                  {isHlVenue &&
+                    !isLighterVenue &&
+                    execMode === "live" &&
+                    trade?.fastLane?.enabled && (
+                      <div>
+                        <span>{t("Fast-Lane")}</span>
+                        <strong
+                          className={`mono ${trade.fastLane.lastTransport === "rest" ? "" : "wt-pos"}`}
+                          data-testid="ticket-fast-lane"
+                        >
+                          {trade.fastLane.lastTransport === "ws" &&
+                          (trade.fastLane.lastLatencyMs ?? 0) > 0
+                            ? `WS · ${trade.fastLane.lastLatencyMs}ms`
+                            : trade.fastLane.lastTransport === "rest"
+                              ? `REST · ${trade.fastLane.lastLatencyMs ?? 0}ms`
+                              : trade.fastLane.connected
+                                ? "WS live"
+                                : "WS ready"}
+                        </strong>
+                      </div>
+                    )}
                 </div>
               </>
             )}
@@ -2594,6 +3041,47 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
             </>
           ))}
       </div>
+      <PositionSizerModal
+        open={sizerOpen}
+        symbol={effectiveSymbol}
+        baseUnit={hlBaseUnit || effectiveSymbol}
+        initialEquityUsd={sizerEquityUsd}
+        initialSide={side}
+        initialEntryPrice={refMarkPrice}
+        initialStopLoss={Number(slPrice) || Number(stopPrice) || undefined}
+        initialTakeProfit={Number(tpPrice) || Number(targetPrice) || undefined}
+        leverage={clampedLev}
+        marginMode={marginMode}
+        szDecimals={szDecClamped}
+        maxOrderUsd={
+          selectedVenueAccount?.policy.maxOrderUsd ??
+          trade?.policy.maxOrderNotionalUsd
+        }
+        isSpot={marketKind === "spot"}
+        onClose={() => setSizerOpen(false)}
+        onApply={(payload) => {
+          setSide(payload.side);
+          setUsdcDraft(null);
+          userEditedQtyRef.current = true;
+          setQty(String(payload.quantity));
+          if (payload.entryPrice && strategy !== "market") {
+            setEntryPrice(String(payload.entryPrice));
+          }
+          if (strategy === "bracket" || strategy === "oco") {
+            setStopPrice(String(payload.stopLossPrice));
+            if (payload.takeProfitPrice) {
+              setTargetPrice(String(payload.takeProfitPrice));
+            }
+          } else {
+            setShowTpSl(true);
+            setSlPrice(String(payload.stopLossPrice));
+            if (payload.takeProfitPrice) {
+              setTpLegs([]);
+              setTpPrice(String(payload.takeProfitPrice));
+            }
+          }
+        }}
+      />
     </form>
   );
 });

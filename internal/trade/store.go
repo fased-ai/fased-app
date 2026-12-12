@@ -223,6 +223,11 @@ CREATE INDEX IF NOT EXISTS idx_paper_fills_created ON paper_fills (created_at DE
 	_, _ = db.ExecContext(ctx, `ALTER TABLE paper_positions ADD COLUMN initial_quantity REAL NOT NULL DEFAULT 0`)
 	_, _ = db.ExecContext(ctx, `ALTER TABLE paper_positions ADD COLUMN max_favorable_price REAL NOT NULL DEFAULT 0`)
 	_, _ = db.ExecContext(ctx, `ALTER TABLE paper_positions ADD COLUMN max_adverse_price REAL NOT NULL DEFAULT 0`)
+	_, _ = db.ExecContext(ctx, `ALTER TABLE paper_positions ADD COLUMN take_profit_legs_json TEXT NOT NULL DEFAULT ''`)
+	_, _ = db.ExecContext(ctx, `ALTER TABLE paper_positions ADD COLUMN breakeven_on_tp1 INTEGER NOT NULL DEFAULT 0`)
+	_, _ = db.ExecContext(ctx, `ALTER TABLE paper_positions ADD COLUMN breakeven_moved INTEGER NOT NULL DEFAULT 0`)
+	_, _ = db.ExecContext(ctx, `ALTER TABLE paper_positions ADD COLUMN trail_percent REAL NOT NULL DEFAULT 0`)
+	_, _ = db.ExecContext(ctx, `ALTER TABLE paper_positions ADD COLUMN trail_peak_price REAL NOT NULL DEFAULT 0`)
 	if err := os.Chmod(dbPath, 0o600); err != nil && !os.IsNotExist(err) {
 		_ = db.Close()
 		return nil, err
@@ -551,6 +556,20 @@ func (s *store) savePaperPosition(ctx context.Context, pos PaperPosition) error 
 		s.mu.RUnlock()
 		return errors.New("trade store closed")
 	}
+	tpLegsJSON := ""
+	if len(pos.TakeProfitLegs) > 0 {
+		if b, mErr := json.Marshal(pos.TakeProfitLegs); mErr == nil {
+			tpLegsJSON = string(b)
+		}
+	}
+	beOn := 0
+	if pos.BreakevenOnTP1 {
+		beOn = 1
+	}
+	beMoved := 0
+	if pos.BreakevenMoved {
+		beMoved = 1
+	}
 	s.writeMu.Lock()
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO paper_positions (
@@ -558,8 +577,9 @@ func (s *store) savePaperPosition(ctx context.Context, pos PaperPosition) error 
 			isolated_margin_usd, maintenance_margin_usd, liquidation_price, unrealized_pnl_usd,
 			realized_pnl_usd, fees_usd, funding_usd, last_funding_at, stop_price, target_price,
 			initial_stop_price, initial_risk_usd, initial_quantity, max_favorable_price, max_adverse_price,
+			take_profit_legs_json, breakeven_on_tp1, breakeven_moved, trail_percent, trail_peak_price,
 			opened_at, closed_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			task_id = CASE WHEN excluded.task_id <> '' THEN excluded.task_id ELSE paper_positions.task_id END,
 			side = excluded.side,
@@ -584,13 +604,20 @@ func (s *store) savePaperPosition(ctx context.Context, pos PaperPosition) error 
 			initial_quantity = excluded.initial_quantity,
 			max_favorable_price = excluded.max_favorable_price,
 			max_adverse_price = excluded.max_adverse_price,
+			take_profit_legs_json = excluded.take_profit_legs_json,
+			breakeven_on_tp1 = excluded.breakeven_on_tp1,
+			breakeven_moved = excluded.breakeven_moved,
+			trail_percent = excluded.trail_percent,
+			trail_peak_price = excluded.trail_peak_price,
 			closed_at = excluded.closed_at,
 			updated_at = excluded.updated_at`,
 		pos.ID, pos.TaskID, pos.Venue, pos.Symbol, pos.Side, pos.Status, pos.MarginMode, int64(pos.Leverage),
 		pos.Quantity, pos.EntryPrice, pos.MarkPrice, pos.IsolatedMarginUSD, pos.MaintenanceMarginUSD,
 		pos.LiquidationPrice, pos.UnrealizedPnLUSD, pos.RealizedPnLUSD, pos.FeesUSD, pos.FundingUSD, pos.LastFundingAt,
 		pos.StopPrice, pos.TargetPrice, pos.InitialStopPrice, pos.InitialRiskUSD, pos.InitialQuantity,
-		pos.MaxFavorablePrice, pos.MaxAdversePrice, pos.OpenedAt, pos.ClosedAt, pos.UpdatedAt,
+		pos.MaxFavorablePrice, pos.MaxAdversePrice,
+		tpLegsJSON, beOn, beMoved, pos.TrailPercent, pos.TrailPeakPrice,
+		pos.OpenedAt, pos.ClosedAt, pos.UpdatedAt,
 	)
 	s.writeMu.Unlock()
 	s.mu.RUnlock()
@@ -680,12 +707,16 @@ func (s *store) savePaperMarksBatchTx(ctx context.Context, positions []PaperPosi
 func scanPaperPosition(scanner interface{ Scan(...any) error }) (PaperPosition, error) {
 	var pos PaperPosition
 	var levInt int64
+	var tpLegsJSON string
+	var beOn, beMoved int64
 	err := scanner.Scan(
 		&pos.ID, &pos.TaskID, &pos.Venue, &pos.Symbol, &pos.Side, &pos.Status, &pos.MarginMode, &levInt,
 		&pos.Quantity, &pos.EntryPrice, &pos.MarkPrice, &pos.IsolatedMarginUSD, &pos.MaintenanceMarginUSD,
 		&pos.LiquidationPrice, &pos.UnrealizedPnLUSD, &pos.RealizedPnLUSD, &pos.FeesUSD, &pos.FundingUSD, &pos.LastFundingAt,
 		&pos.StopPrice, &pos.TargetPrice, &pos.InitialStopPrice, &pos.InitialRiskUSD, &pos.InitialQuantity,
-		&pos.MaxFavorablePrice, &pos.MaxAdversePrice, &pos.OpenedAt, &pos.ClosedAt, &pos.UpdatedAt,
+		&pos.MaxFavorablePrice, &pos.MaxAdversePrice,
+		&tpLegsJSON, &beOn, &beMoved, &pos.TrailPercent, &pos.TrailPeakPrice,
+		&pos.OpenedAt, &pos.ClosedAt, &pos.UpdatedAt,
 	)
 	if err != nil {
 		return PaperPosition{}, err
@@ -694,8 +725,20 @@ func scanPaperPosition(scanner interface{ Scan(...any) error }) (PaperPosition, 
 		levInt = 1
 	}
 	pos.Leverage = uint32(levInt)
+	pos.BreakevenOnTP1 = beOn != 0
+	pos.BreakevenMoved = beMoved != 0
+	if strings.TrimSpace(tpLegsJSON) != "" {
+		_ = json.Unmarshal([]byte(tpLegsJSON), &pos.TakeProfitLegs)
+	}
 	return pos, nil
 }
+
+const paperPositionSelectCols = `id, task_id, venue, symbol, side, status, margin_mode, leverage, quantity, entry_price, mark_price,
+		       isolated_margin_usd, maintenance_margin_usd, liquidation_price, unrealized_pnl_usd,
+		       realized_pnl_usd, fees_usd, funding_usd, last_funding_at, stop_price, target_price,
+		       initial_stop_price, initial_risk_usd, initial_quantity, max_favorable_price, max_adverse_price,
+		       take_profit_legs_json, breakeven_on_tp1, breakeven_moved, trail_percent, trail_peak_price,
+		       opened_at, closed_at, updated_at`
 
 func (s *store) getPaperPosition(ctx context.Context, id string) (PaperPosition, bool, error) {
 	s.mu.RLock()
@@ -703,14 +746,7 @@ func (s *store) getPaperPosition(ctx context.Context, id string) (PaperPosition,
 	if s.closed || s.readerDB() == nil {
 		return PaperPosition{}, false, errors.New("trade store closed")
 	}
-	row := s.readerDB().QueryRowContext(ctx, `
-		SELECT id, task_id, venue, symbol, side, status, margin_mode, leverage, quantity, entry_price, mark_price,
-		       isolated_margin_usd, maintenance_margin_usd, liquidation_price, unrealized_pnl_usd,
-		       realized_pnl_usd, fees_usd, funding_usd, last_funding_at, stop_price, target_price,
-		       initial_stop_price, initial_risk_usd, initial_quantity, max_favorable_price, max_adverse_price,
-		       opened_at, closed_at, updated_at
-		FROM paper_positions WHERE id = ?`, strings.TrimSpace(id),
-	)
+	row := s.readerDB().QueryRowContext(ctx, `SELECT `+paperPositionSelectCols+` FROM paper_positions WHERE id = ?`, strings.TrimSpace(id))
 	pos, err := scanPaperPosition(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PaperPosition{}, false, nil
@@ -728,11 +764,7 @@ func (s *store) getOpenPaperPositionByKey(ctx context.Context, venue, symbol str
 		return PaperPosition{}, false, errors.New("trade store closed")
 	}
 	row := s.readerDB().QueryRowContext(ctx, `
-		SELECT id, task_id, venue, symbol, side, status, margin_mode, leverage, quantity, entry_price, mark_price,
-		       isolated_margin_usd, maintenance_margin_usd, liquidation_price, unrealized_pnl_usd,
-		       realized_pnl_usd, fees_usd, funding_usd, last_funding_at, stop_price, target_price,
-		       initial_stop_price, initial_risk_usd, initial_quantity, max_favorable_price, max_adverse_price,
-		       opened_at, closed_at, updated_at
+		SELECT `+paperPositionSelectCols+`
 		FROM paper_positions
 		WHERE status = 'open' AND LOWER(venue) = LOWER(?) AND UPPER(symbol) = UPPER(?)
 		ORDER BY updated_at DESC LIMIT 1`,
@@ -767,21 +799,13 @@ func (s *store) listPaperPositions(ctx context.Context, status string, limit int
 	cleanStatus := strings.TrimSpace(status)
 	if cleanStatus != "" {
 		rows, err = s.readerDB().QueryContext(ctx, `
-			SELECT id, task_id, venue, symbol, side, status, margin_mode, leverage, quantity, entry_price, mark_price,
-			       isolated_margin_usd, maintenance_margin_usd, liquidation_price, unrealized_pnl_usd,
-			       realized_pnl_usd, fees_usd, funding_usd, last_funding_at, stop_price, target_price,
-			       initial_stop_price, initial_risk_usd, initial_quantity, max_favorable_price, max_adverse_price,
-			       opened_at, closed_at, updated_at
+			SELECT `+paperPositionSelectCols+`
 			FROM paper_positions WHERE status = ? ORDER BY updated_at DESC, id ASC LIMIT ?`,
 			cleanStatus, limit,
 		)
 	} else {
 		rows, err = s.readerDB().QueryContext(ctx, `
-			SELECT id, task_id, venue, symbol, side, status, margin_mode, leverage, quantity, entry_price, mark_price,
-			       isolated_margin_usd, maintenance_margin_usd, liquidation_price, unrealized_pnl_usd,
-			       realized_pnl_usd, fees_usd, funding_usd, last_funding_at, stop_price, target_price,
-			       initial_stop_price, initial_risk_usd, initial_quantity, max_favorable_price, max_adverse_price,
-			       opened_at, closed_at, updated_at
+			SELECT `+paperPositionSelectCols+`
 			FROM paper_positions ORDER BY (CASE WHEN status = 'open' THEN 0 ELSE 1 END), updated_at DESC, id ASC LIMIT ?`,
 			limit,
 		)

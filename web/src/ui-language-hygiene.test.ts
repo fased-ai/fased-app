@@ -149,6 +149,7 @@ describe("UI translation catalog hygiene", () => {
       "components/trade/HistoricalUploadModal.tsx",
       "components/trade/MarketPickerPopover.tsx",
       "components/trade/OrderExecutionWidget.tsx",
+      "components/trade/PositionSizerModal.tsx",
       "components/trade/OrderflowPane.tsx",
       "components/trade/FootprintCanvas.tsx",
       "components/trade/OrderflowAnalyticsTabs.tsx",

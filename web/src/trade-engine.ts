@@ -16,9 +16,27 @@ export type TradeStrategy =
   | "stop_limit"
   | "oco"
   | "scaled"
-  | "trailing_pct";
+  | "trailing_pct"
+  | "chase_limit"
+  | "iceberg";
 
 export type TradeSide = "buy" | "sell";
+
+export interface TradeTakeProfitLeg {
+  price: number;
+  sizePct: number;
+  triggered?: boolean;
+  venueOrderId?: string;
+}
+
+export interface TradeFastLaneTelemetry {
+  enabled: boolean;
+  connected: boolean;
+  lastTransport?: string;
+  lastLatencyMs?: number;
+  wsRequests?: number;
+  restFallbacks?: number;
+}
 
 export interface TradeOrderRequest {
   venue: string;
@@ -33,6 +51,11 @@ export interface TradeOrderRequest {
   entryPrice?: number;
   stopPrice?: number;
   targetPrice?: number;
+  takeProfitLegs?: TradeTakeProfitLeg[];
+  breakevenOnTp1?: boolean;
+  chaseOffsetBps?: number;
+  chaseMaxPrice?: number;
+  clipSize?: number;
   atrMultiplier?: number;
   trailPercent?: number;
   gridLower?: number;
@@ -92,6 +115,10 @@ export function strategyDisplayName(strategy: string): string {
       return "Scaled";
     case "trailing_pct":
       return "Trailing %";
+    case "chase_limit":
+      return "Chase Limit";
+    case "iceberg":
+      return "Iceberg";
     default:
       return strategy;
   }
@@ -171,6 +198,18 @@ export interface TradeOrderPlan {
   entryPrice?: number;
   stopPrice?: number;
   targetPrice?: number;
+  takeProfitLegs?: TradeTakeProfitLeg[];
+  breakevenOnTp1?: boolean;
+  breakevenMoved?: boolean;
+  stopOrderId?: string;
+  chaseOffsetBps?: number;
+  chaseMaxPrice?: number;
+  chaseReprices?: number;
+  clipSize?: number;
+  clipsFilled?: number;
+  activeClipQty?: number;
+  execTransport?: string;
+  execLatencyMs?: number;
   trailingStopPrice?: number;
   trailPercent?: number;
   trailPeakPrice?: number;
@@ -263,6 +302,11 @@ export interface TradePaperPosition {
   lastFundingAt?: number;
   stopPrice?: number;
   targetPrice?: number;
+  takeProfitLegs?: TradeTakeProfitLeg[];
+  breakevenOnTp1?: boolean;
+  breakevenMoved?: boolean;
+  trailPercent?: number;
+  trailPeakPrice?: number;
   openedAt: number;
   closedAt?: number;
   updatedAt: number;
@@ -328,6 +372,7 @@ export interface TradeSnapshot {
   paperFills?: TradePaperFill[];
   paperSpotBalances?: TradePaperSpotBalance[];
   paperFunding?: TradePaperFundingPayment[];
+  fastLane?: TradeFastLaneTelemetry | null;
 }
 
 export function updatePaperAccount(
