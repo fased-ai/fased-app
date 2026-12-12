@@ -2,6 +2,12 @@ import type { Candle } from "../../market-data";
 
 export type VolumeProfileMode = "off" | "visible" | "session";
 
+export interface NakedPocLevel {
+  price: number;
+  sessionStart: number;
+  originEndTime: number;
+}
+
 export type VolumeProfileRow = {
   price: number;
   buyVol: number;
@@ -14,7 +20,7 @@ export type VolumeProfileRow = {
 };
 
 export type VolumeProfileResult = {
-  mode: "visible" | "session";
+  mode: "visible" | "session" | "fixed_range";
   startTime: number;
   endTime: number;
   stepSize: number;
@@ -25,6 +31,7 @@ export type VolumeProfileResult = {
   maxRowVolume: number;
   hvnPrices: number[];
   lvnPrices: number[];
+  nakedPocs?: NakedPocLevel[];
   rows: VolumeProfileRow[];
 };
 
@@ -46,6 +53,83 @@ export function computeVolumeProfile(
   bins = 40,
 ): VolumeProfileResult | null {
   const scoped = selectProfileCandles(candles, mode);
+  const res = computeVolumeProfileForSlice(scoped, mode, bins);
+  if (!res) return null;
+  if (mode === "session") {
+    res.nakedPocs = computeNakedSessionPocs(candles, 3, Math.min(28, bins));
+  }
+  return res;
+}
+
+/**
+ * Computes a Fixed-Range Volume Profile (FRVP) strictly over candles inside [startTime, endTime].
+ */
+export function computeRangeVolumeProfile(
+  candles: readonly Candle[],
+  startTime: number,
+  endTime: number,
+  bins = 32,
+): VolumeProfileResult | null {
+  const lo = Math.min(startTime, endTime);
+  const hi = Math.max(startTime, endTime);
+  const scoped = candles.filter((c) => c.time >= lo && c.time <= hi);
+  if (scoped.length === 0) return null;
+  return computeVolumeProfileForSlice(scoped, "fixed_range", bins);
+}
+
+/**
+ * Finds prior UTC-day session POCs that have not yet been touched by any subsequent candle's [low, high].
+ */
+export function computeNakedSessionPocs(
+  candles: readonly Candle[],
+  maxPriorDays = 3,
+  bins = 28,
+): NakedPocLevel[] {
+  if (candles.length < 6) return [];
+  const lastTime = candles[candles.length - 1].time;
+  const currentDay = Math.floor(lastTime / 86400) * 86400;
+  const byDay = new Map<number, Candle[]>();
+  for (const c of candles) {
+    const day = Math.floor(c.time / 86400) * 86400;
+    if (day >= currentDay) continue;
+    const arr = byDay.get(day);
+    if (arr) arr.push(c);
+    else byDay.set(day, [c]);
+  }
+  const priorDays = [...byDay.keys()]
+    .sort((a, b) => a - b)
+    .slice(-maxPriorDays);
+  const out: NakedPocLevel[] = [];
+  for (const day of priorDays) {
+    const dayBars = byDay.get(day);
+    if (!dayBars || dayBars.length < 3) continue;
+    const prof = computeVolumeProfileForSlice(dayBars, "session", bins);
+    if (!prof || prof.poc <= 0) continue;
+    const originEnd = dayBars[dayBars.length - 1].time;
+    let touched = false;
+    for (const c of candles) {
+      if (c.time <= originEnd) continue;
+      if (c.low <= prof.poc && c.high >= prof.poc) {
+        touched = true;
+        break;
+      }
+    }
+    if (!touched) {
+      out.push({
+        price: prof.poc,
+        sessionStart: day,
+        originEndTime: originEnd,
+      });
+    }
+  }
+  return out;
+}
+
+function computeVolumeProfileForSlice(
+  scoped: readonly Candle[],
+  mode: "visible" | "session" | "fixed_range",
+  bins = 40,
+): VolumeProfileResult | null {
   if (scoped.length === 0) return null;
 
   let minP = Infinity;

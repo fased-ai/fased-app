@@ -63,8 +63,9 @@ const (
 	DrawingKindLongRR    = "long_rr"
 	DrawingKindShortRR   = "short_rr"
 	DrawingKindAlertLine = "alert_line"
-	DrawingKindText      = "text"
-	DrawingKindRect      = "rect"
+	DrawingKindText        = "text"
+	DrawingKindRect        = "rect"
+	DrawingKindFixedRangeVP = "frvp"
 )
 
 var (
@@ -618,7 +619,7 @@ func ValidateChartDrawing(d ChartDrawing) (ChartDrawing, error) {
 	}
 	kind := strings.ToLower(strings.TrimSpace(d.Kind))
 	switch kind {
-	case DrawingKindHLine, DrawingKindTrendline, DrawingKindFib, DrawingKindAVWAP, DrawingKindChannel, DrawingKindLongRR, DrawingKindShortRR, DrawingKindAlertLine, DrawingKindText, DrawingKindRect:
+	case DrawingKindHLine, DrawingKindTrendline, DrawingKindFib, DrawingKindAVWAP, DrawingKindChannel, DrawingKindLongRR, DrawingKindShortRR, DrawingKindAlertLine, DrawingKindText, DrawingKindRect, DrawingKindFixedRangeVP:
 	default:
 		return ChartDrawing{}, fmt.Errorf("unsupported drawing kind %q", d.Kind)
 	}
@@ -626,7 +627,7 @@ func ValidateChartDrawing(d ChartDrawing) (ChartDrawing, error) {
 		return ChartDrawing{}, errors.New("drawing p1 must have non-negative time and positive finite price")
 	}
 	var p2Copy *DrawingPoint
-	if kind == DrawingKindTrendline || kind == DrawingKindFib || kind == DrawingKindChannel || kind == DrawingKindLongRR || kind == DrawingKindShortRR || kind == DrawingKindRect {
+	if kind == DrawingKindTrendline || kind == DrawingKindFib || kind == DrawingKindChannel || kind == DrawingKindLongRR || kind == DrawingKindShortRR || kind == DrawingKindRect || kind == DrawingKindFixedRangeVP {
 		if d.P2 == nil || d.P2.Time < 0 || !isFinitePositive(d.P2.Price) {
 			return ChartDrawing{}, fmt.Errorf("drawing kind %q requires p2 with non-negative time and positive finite price", kind)
 		}
@@ -706,7 +707,7 @@ func EvaluateDrawingPrice(d ChartDrawing, atTime int64) (float64, bool) {
 			return 0, false
 		}
 		return level, true
-	case DrawingKindRect:
+	case DrawingKindRect, DrawingKindFixedRangeVP:
 		if !isFinitePositive(d.P1.Price) {
 			return 0, false
 		}

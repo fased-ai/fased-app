@@ -1781,15 +1781,22 @@ func (a *okxWSAdapter) handleFrame(
 				if strings.EqualFold(det.PosSide, "short") || (det.PosSide == "" && strings.EqualFold(det.Side, "buy")) {
 					liqSide = "short"
 				}
+				base := NormalizeBaseAsset(inst)
+				ctVal := defaultOKXSwapCtVal(base)
+				baseSz := sz * ctVal
+				notional := round2(px * baseSz)
+				if notional <= 0 {
+					continue
+				}
 				emitLiq(LiquidationEvent{
 					Venue:       VenueOKX,
 					Symbol:      inst,
-					Base:        NormalizeBaseAsset(inst),
+					Base:        base,
 					Time:        ts,
 					Side:        liqSide,
 					Price:       px,
-					Size:        sz,
-					NotionalUSD: px * sz,
+					Size:        baseSz,
+					NotionalUSD: notional,
 				})
 			}
 		}

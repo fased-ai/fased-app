@@ -890,8 +890,13 @@ export function RightDockObjectsPanel({
     },
     {
       key: "estimatedLiqMap",
-      label: "Liq Levels",
+      label: "Liq Heatmap",
       active: Boolean(overlays?.estimatedLiqMap),
+    },
+    {
+      key: "onCandleFootprint",
+      label: "On-Candle Footprint",
+      active: Boolean(overlays?.onCandleFootprint),
     },
     {
       key: "tpo",
@@ -902,6 +907,16 @@ export function RightDockObjectsPanel({
       key: "smcStructure",
       label: "Structure (SMC)",
       active: Boolean(overlays?.smcStructure),
+    },
+    {
+      key: "fvgZones",
+      label: "Fair Value Gaps (FVG)",
+      active: Boolean(overlays?.fvgZones),
+    },
+    {
+      key: "sessionSweeps",
+      label: "Session Sweeps",
+      active: Boolean(overlays?.sessionSweeps),
     },
     {
       key: "economicCalendar",

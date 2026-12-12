@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { Candle } from "../../market-data";
-import { computeVolumeProfile, selectProfileCandles } from "./volume-profile";
+import {
+  computeNakedSessionPocs,
+  computeRangeVolumeProfile,
+  computeVolumeProfile,
+  selectProfileCandles,
+} from "./volume-profile";
 
 function makeBar(
   time: number,
@@ -63,6 +68,37 @@ describe("volume-profile", () => {
     const sessionProf = computeVolumeProfile(candles, "session", 16);
     expect(sessionProf).not.toBeNull();
     expect(sessionProf!.poc).toBeGreaterThan(95);
+  });
+
+  it("computes Fixed-Range Volume Profile strictly inside [startTime, endTime] and detects naked session POCs", () => {
+    const day1 = 1795132800;
+    const day2 = day1 + 86400;
+    const candles: Candle[] = [
+      makeBar(day1 + 3600, 80, 82, 81, 4000),
+      makeBar(day1 + 7200, 80.5, 81.5, 81, 6000),
+      makeBar(day1 + 10800, 81, 83, 82, 1000),
+      makeBar(day2 + 3600, 100, 102, 101, 500),
+      makeBar(day2 + 7200, 101, 103, 102, 700),
+      makeBar(day2 + 10800, 102, 104, 103, 600),
+    ];
+
+    const frvp = computeRangeVolumeProfile(
+      candles,
+      day2 + 3600,
+      day2 + 10800,
+      16,
+    );
+    expect(frvp).not.toBeNull();
+    expect(frvp?.mode).toBe("fixed_range");
+    expect(frvp!.poc).toBeGreaterThan(99);
+    expect(frvp!.vah).toBeGreaterThanOrEqual(frvp!.poc);
+    expect(frvp!.val).toBeLessThanOrEqual(frvp!.poc);
+
+    // Day 1 POC (~81) was never revisited by Day 2 candles (100..104) => naked POC!
+    const naked = computeNakedSessionPocs(candles, 3, 16);
+    expect(naked.length).toBe(1);
+    expect(naked[0].price).toBeGreaterThanOrEqual(80);
+    expect(naked[0].price).toBeLessThanOrEqual(82);
   });
 
   it("returns null on empty or zero-volume candles", () => {

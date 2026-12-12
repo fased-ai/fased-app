@@ -125,7 +125,7 @@ func (h *HTTPHandler) marketRecorderAPI(
 			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		windowSec, err := queryPositiveInt(q.Get("windowSec"), 3600, 86400)
+		windowSec, err := queryPositiveInt(q.Get("windowSec"), 3600, 86400*7)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return

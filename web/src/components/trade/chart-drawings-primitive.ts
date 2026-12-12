@@ -22,6 +22,7 @@ import {
   type DrawingTimePoint,
 } from "./drawing-tools";
 import { getDrawingStyle, resolveDrawingSwatchColor } from "./drawing-styles";
+import { computeRangeVolumeProfile } from "./volume-profile";
 
 export interface PlanGridLadderOverlay {
   id: string;
@@ -248,6 +249,166 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
             context.restore();
           }
 
+          // 0a. Render Fixed-Range Volume Profile ("frvp") drawings anchored strictly to [p1.time, p2.time].
+          for (const d of st.drawings) {
+            if (d.kind !== "frvp" || !d.p2) continue;
+            const x1 = projectTimeToX(ts, st.candles, d.p1.time);
+            const x2 = projectTimeToX(ts, st.candles, d.p2.time);
+            if (x1 === null || x2 === null) continue;
+            const leftX = Math.min(Number(x1), Number(x2));
+            const rightX = Math.max(Number(x1), Number(x2));
+            const spanW = Math.max(24, rightX - leftX);
+            if (leftX > w + 20 || rightX < -20) continue;
+
+            const prof = computeRangeVolumeProfile(
+              st.candles,
+              d.p1.time,
+              d.p2.time,
+              32,
+            );
+            if (!prof || prof.rows.length === 0) continue;
+
+            const yMax = series.priceToCoordinate(
+              prof.rows[prof.rows.length - 1].price + prof.stepSize * 0.5,
+            );
+            const yMin = series.priceToCoordinate(
+              prof.rows[0].price - prof.stepSize * 0.5,
+            );
+            const boxTop =
+              yMax !== null && yMin !== null
+                ? Math.min(Number(yMax), Number(yMin))
+                : 12;
+            const boxBot =
+              yMax !== null && yMin !== null
+                ? Math.max(Number(yMax), Number(yMin))
+                : h - 12;
+            const isSel = d.id === st.selectedId;
+            const maxBarW = Math.min(spanW * 0.72, 160);
+            const maxVol = Math.max(1e-9, prof.maxRowVolume);
+
+            context.save();
+            // Subtle range boundary bracket
+            context.strokeStyle = isSel ? colors.coral : colors.cyan;
+            context.globalAlpha = isSel ? 0.85 : 0.4;
+            context.lineWidth = isSel ? 1.5 : 1;
+            context.setLineDash([3, 3]);
+            context.strokeRect(
+              leftX,
+              boxTop,
+              spanW,
+              Math.max(8, boxBot - boxTop),
+            );
+            context.setLineDash([]);
+
+            // 70% Value Area band inside range
+            const yVah = series.priceToCoordinate(prof.vah);
+            const yVal = series.priceToCoordinate(prof.val);
+            if (yVah !== null && yVal !== null) {
+              const vaTop = Math.min(Number(yVah), Number(yVal));
+              const vaH = Math.max(2, Math.abs(Number(yVal) - Number(yVah)));
+              context.fillStyle = colors.cyan;
+              context.globalAlpha = 0.07;
+              context.fillRect(leftX, vaTop, spanW, vaH);
+            }
+
+            // Left-anchored buy/sell horizontal histogram inside the fixed range
+            for (const row of prof.rows) {
+              const ry = series.priceToCoordinate(row.price);
+              if (ry === null || Number(ry) < 0 || Number(ry) > h) continue;
+              const yStep = series.priceToCoordinate(
+                row.price + Math.max(prof.stepSize, row.price * 0.0005),
+              );
+              const rowH = Math.max(
+                2,
+                Math.min(
+                  9,
+                  yStep !== null ? Math.abs(Number(ry) - Number(yStep)) - 1 : 4,
+                ),
+              );
+              const totW = Math.max(2, (row.totalVol / maxVol) * maxBarW);
+              const buyW =
+                row.totalVol > 0 ? totW * (row.buyVol / row.totalVol) : 0;
+              const sellW = Math.max(0, totW - buyW);
+              const alpha = row.isPoc ? 0.88 : row.inValueArea ? 0.56 : 0.25;
+              if (buyW > 0) {
+                context.fillStyle = colors.ok;
+                context.globalAlpha = alpha;
+                context.fillRect(
+                  leftX + 1,
+                  Number(ry) - rowH * 0.5,
+                  buyW,
+                  rowH,
+                );
+              }
+              if (sellW > 0) {
+                context.fillStyle = colors.danger;
+                context.globalAlpha = alpha;
+                context.fillRect(
+                  leftX + 1 + buyW,
+                  Number(ry) - rowH * 0.5,
+                  sellW,
+                  rowH,
+                );
+              }
+            }
+
+            // POC / VAH / VAL horizontal levels across the range
+            context.font = "600 9.5px ui-monospace, SFMono-Regular, monospace";
+            const yPoc = series.priceToCoordinate(prof.poc);
+            if (yPoc !== null && Number(yPoc) >= 6 && Number(yPoc) <= h - 6) {
+              context.strokeStyle = colors.warn;
+              context.globalAlpha = 0.92;
+              context.lineWidth = 1.4;
+              context.beginPath();
+              context.moveTo(leftX, Number(yPoc));
+              context.lineTo(rightX, Number(yPoc));
+              context.stroke();
+              context.fillStyle = colors.warn;
+              context.fillText(
+                `POC ${st.formatPrice(prof.poc)}`,
+                leftX + 4,
+                Math.max(12, Number(yPoc) - 3),
+              );
+            }
+            if (yVah !== null && Number(yVah) >= 6 && Number(yVah) <= h - 6) {
+              context.strokeStyle = colors.cyan;
+              context.globalAlpha = 0.65;
+              context.lineWidth = 1;
+              context.setLineDash([3, 3]);
+              context.beginPath();
+              context.moveTo(leftX, Number(yVah));
+              context.lineTo(rightX, Number(yVah));
+              context.stroke();
+              context.setLineDash([]);
+              context.fillStyle = colors.text;
+              context.globalAlpha = 0.78;
+              context.fillText(
+                "VAH",
+                Math.max(leftX + 4, rightX - 28),
+                Number(yVah) - 3,
+              );
+            }
+            if (yVal !== null && Number(yVal) >= 6 && Number(yVal) <= h - 6) {
+              context.strokeStyle = colors.cyan;
+              context.globalAlpha = 0.65;
+              context.lineWidth = 1;
+              context.setLineDash([3, 3]);
+              context.beginPath();
+              context.moveTo(leftX, Number(yVal));
+              context.lineTo(rightX, Number(yVal));
+              context.stroke();
+              context.setLineDash([]);
+              context.fillStyle = colors.text;
+              context.globalAlpha = 0.78;
+              context.fillText(
+                "VAL",
+                Math.max(leftX + 4, rightX - 28),
+                Number(yVal) - 3,
+              );
+            }
+            context.restore();
+          }
+
           // 0b. Render shaded Long/Short Risk-Reward profit & loss boxes + R:R badge.
           for (const d of st.drawings) {
             if ((d.kind !== "long_rr" && d.kind !== "short_rr") || !d.p2) {
@@ -468,16 +629,17 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
                 context.fillStyle = colors.cyan;
                 context.globalAlpha = 1;
                 context.fill();
-              } else if (kind === "rect") {
+              } else if (kind === "rect" || kind === "frvp") {
                 const rx = Math.min(nx1, nx2);
                 const ry = Math.min(ny1, ny2);
                 const rw = Math.max(2, Math.abs(nx2 - nx1));
                 const rh = Math.max(2, Math.abs(ny2 - ny1));
-                context.fillStyle = colors.cyan;
+                context.fillStyle = kind === "frvp" ? colors.warn : colors.cyan;
                 context.globalAlpha = 0.14;
                 context.fillRect(rx, ry, rw, rh);
                 context.globalAlpha = 0.9;
-                context.strokeStyle = colors.cyan;
+                context.strokeStyle =
+                  kind === "frvp" ? colors.warn : colors.cyan;
                 context.strokeRect(rx, ry, rw, rh);
               } else if (kind === "long_rr" || kind === "short_rr") {
                 const rr = normalizeRiskRewardPoints(
@@ -776,27 +938,123 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
             }
           }
 
-          // 5. Render Estimated Liquidation Map horizontal cluster bars on right edge.
+          // 5. Render Aggregated Liquidation Heatmap full-width magnet bands + left-edge intensity badges
+          // (anchored on the left so it never collides with right-edge Volume Profile / TPO).
           if (
             st.estimatedLiqMap &&
             st.estimatedLiqMap.buckets.length > 0 &&
             st.estimatedLiqMap.maxBucketUsd > 0
           ) {
-            const maxBarW = Math.min(72, w * 0.16);
-            const maxUsd = st.estimatedLiqMap.maxBucketUsd;
-            for (const b of st.estimatedLiqMap.buckets) {
+            const snap = st.estimatedLiqMap;
+            const maxUsd = snap.maxBucketUsd;
+            const stepPx = snap.bucketStep ?? snap.markPrice * 0.005;
+            const leftBarMaxW = Math.min(86, w * 0.18);
+
+            // Identify top 3 un-swept magnet buckets for concise left-edge callout badges.
+            const topMagnetPrices = new Set(
+              [...snap.buckets]
+                .filter((b) => !b.swept && b.longLiqUsd + b.shortLiqUsd > 0)
+                .sort(
+                  (a, b) =>
+                    b.longLiqUsd +
+                    b.shortLiqUsd -
+                    (a.longLiqUsd + a.shortLiqUsd),
+                )
+                .slice(0, 3)
+                .map((b) => b.price),
+            );
+
+            const fmtLiq = (v: number) =>
+              v >= 1e9
+                ? `$${(v / 1e9).toFixed(1)}B`
+                : v >= 1e6
+                  ? `$${(v / 1e6).toFixed(1)}M`
+                  : `$${(v / 1e3).toFixed(0)}K`;
+
+            context.save();
+            context.font = "600 9.5px ui-monospace, SFMono-Regular, monospace";
+            for (const b of snap.buckets) {
               const total = b.longLiqUsd + b.shortLiqUsd;
               if (total <= 0) continue;
               const yCoord = series.priceToCoordinate(b.price);
-              if (yCoord === null || yCoord < 0 || yCoord > h) continue;
-              const barW = Math.max(3, (total / maxUsd) * maxBarW);
+              if (
+                yCoord === null ||
+                Number(yCoord) < -8 ||
+                Number(yCoord) > h + 8
+              ) {
+                continue;
+              }
+              const yNext = series.priceToCoordinate(b.price + stepPx);
+              const bandH = Math.max(
+                3,
+                Math.min(
+                  14,
+                  yNext !== null ? Math.abs(Number(yCoord) - Number(yNext)) : 6,
+                ),
+              );
+              const intensity =
+                typeof b.intensity === "number" && b.intensity > 0
+                  ? b.intensity
+                  : total / maxUsd;
+              if (
+                intensity < 0.08 &&
+                !(b.realizedCount && b.realizedCount > 0)
+              ) {
+                continue;
+              }
               const isLong = b.longLiqUsd >= b.shortLiqUsd;
-              context.save();
+              // Full-width horizontal magnet wash (hotter amber/gold for intense clusters, faint if already swept)
+              const baseCol =
+                intensity >= 0.65 && !b.swept
+                  ? colors.warn
+                  : isLong
+                    ? colors.ok
+                    : colors.danger;
+              const washAlpha = b.swept
+                ? 0.03 + intensity * 0.04
+                : 0.04 + intensity * 0.16;
+              context.fillStyle = baseCol;
+              context.globalAlpha = washAlpha;
+              context.fillRect(0, Number(yCoord) - bandH * 0.5, w, bandH);
+
+              // Left-edge intensity bar
+              const barW = Math.max(4, intensity * leftBarMaxW);
               context.fillStyle = isLong ? colors.ok : colors.danger;
-              context.globalAlpha = 0.28;
-              context.fillRect(w - barW - 2, Number(yCoord) - 2.5, barW, 5);
-              context.restore();
+              context.globalAlpha = b.swept ? 0.18 : 0.25 + intensity * 0.45;
+              context.fillRect(
+                4,
+                Number(yCoord) - bandH * 0.4,
+                barW,
+                Math.max(2, bandH * 0.8),
+              );
+
+              // Realized multi-venue forced liquidations tick on the left meter
+              const realUsd =
+                (b.realizedLongLiqUsd ?? 0) + (b.realizedShortLiqUsd ?? 0);
+              if (realUsd > 0) {
+                context.fillStyle = colors.warn;
+                context.globalAlpha = 0.92;
+                context.fillRect(2, Number(yCoord) - 2, 3, 4);
+              }
+
+              // Top-3 magnet callout badges
+              if (
+                topMagnetPrices.has(b.price) &&
+                Number(yCoord) > 16 &&
+                Number(yCoord) < h - 16
+              ) {
+                const tag = `${b.tierLabel ? `${b.tierLabel} ` : ""}${fmtLiq(total)}${realUsd > 0 ? ` · ⚡${fmtLiq(realUsd)}` : ""}`;
+                const tw = context.measureText(tag).width;
+                const tx = 8 + barW;
+                context.fillStyle = colors.surface;
+                context.globalAlpha = 0.84;
+                context.fillRect(tx - 2, Number(yCoord) - 6, tw + 6, 12);
+                context.fillStyle = baseCol;
+                context.globalAlpha = 0.95;
+                context.fillText(tag, tx + 1, Number(yCoord) + 3);
+              }
             }
+            context.restore();
           }
 
           // 6. Render Active Trading Task decision pins & grid ladders.

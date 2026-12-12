@@ -602,6 +602,7 @@ export type DrawingToolMode =
   | "channel"
   | "fib"
   | "rect"
+  | "frvp"
   | "avwap"
   | "long_rr"
   | "short_rr"
@@ -619,6 +620,7 @@ export type ChartDrawing = {
     | "channel"
     | "fib"
     | "rect"
+    | "frvp"
     | "avwap"
     | "long_rr"
     | "short_rr"
@@ -700,8 +702,11 @@ export type ChartTileOverlays = {
   economicCalendar?: boolean;
   calendarImpact?: ChartTileCalendarImpact;
   estimatedLiqMap?: boolean;
+  onCandleFootprint?: boolean;
   taskOverlays?: boolean;
   smcStructure?: boolean;
+  fvgZones?: boolean;
+  sessionSweeps?: boolean;
 };
 
 export type HyperliquidVaultEntry = {
@@ -977,7 +982,12 @@ export type LiqMapBucket = {
   price: number;
   longLiqUsd: number;
   shortLiqUsd: number;
+  realizedLongLiqUsd?: number;
+  realizedShortLiqUsd?: number;
+  realizedCount?: number;
   tierLabel?: string;
+  swept?: boolean;
+  intensity?: number;
 };
 
 export type EstimatedLiqMapSnapshot = {
@@ -985,9 +995,15 @@ export type EstimatedLiqMapSnapshot = {
   symbol: string;
   markPrice: number;
   openInterestUsd: number;
+  activeVenues?: number;
+  fundingWeighted?: number;
+  longBiasPct?: number;
   totalLongLiqUsd: number;
   totalShortLiqUsd: number;
+  realizedLiqUsd?: number;
+  realizedCount?: number;
   maxBucketUsd: number;
+  bucketStep?: number;
   buckets: LiqMapBucket[];
   source: string;
   fixture?: boolean;
@@ -1935,10 +1951,13 @@ export function parseTradeWorkspaceConfig(
                   ? { calendarImpact: item.overlays.calendarImpact }
                   : {}),
                 estimatedLiqMap: Boolean(item.overlays.estimatedLiqMap),
+                onCandleFootprint: Boolean(item.overlays.onCandleFootprint),
                 ...(typeof item.overlays.taskOverlays === "boolean"
                   ? { taskOverlays: item.overlays.taskOverlays }
                   : {}),
                 smcStructure: Boolean(item.overlays.smcStructure),
+                fvgZones: Boolean(item.overlays.fvgZones),
+                sessionSweeps: Boolean(item.overlays.sessionSweeps),
               },
             }
           : {}),
@@ -2863,6 +2882,8 @@ export type VenueCompositeLeg = {
   marketType?: "perp" | "spot" | string;
   status: "ok" | "geoblocked" | "unavailable" | string;
   markPrice: number;
+  indexPrice?: number;
+  basisBps?: number;
   fundingRate: number;
   openInterestUsd: number;
   volume24hUsd: number;
@@ -2879,9 +2900,14 @@ export type CompositePoint = {
   cvdUsd: number;
   spotCvdUsd?: number;
   perpCvdUsd?: number;
+  spotPerpDivergenceUsd?: number;
   deltaUsd: number;
   openInterestUsd: number;
+  oiDeltaUsd?: number;
+  oiDeltaPct?: number;
   fundingRate: number;
+  basisBps?: number;
+  annualizedBasisPct?: number;
   longLiqUsd: number;
   shortLiqUsd: number;
 };
@@ -2899,7 +2925,13 @@ export type CompositeSnapshot = {
   perpCvdUsd: number;
   spotPerpDivergenceUsd: number;
   fundingWeighted: number;
+  spotReferencePrice?: number;
+  perpReferencePrice?: number;
+  basisBps?: number;
+  annualizedBasisPct?: number;
   totalOiUsd: number;
+  oiDeltaUsd?: number;
+  oiDeltaPct?: number;
   longLiqUsd: number;
   shortLiqUsd: number;
   totalLiqUsd: number;
