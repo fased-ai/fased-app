@@ -72,13 +72,13 @@ type dataPluginsDoc struct {
 // DataPluginView is the safe HTTP-facing representation of a pluggable data/feed/RPC source.
 // Raw API keys and secrets are never serialized into JSON responses.
 type DataPluginView struct {
-	ID              string `json:"id"`
-	Name            string `json:"name"`
-	Category        string `json:"category"`
-	Kind            string `json:"kind,omitempty"`
-	Region          string `json:"region,omitempty"`
-	Cluster         string `json:"cluster,omitempty"`
-	Endpoint        string `json:"endpoint,omitempty"`
+	ID              string                     `json:"id"`
+	Name            string                     `json:"name"`
+	Category        string                     `json:"category"`
+	Kind            string                     `json:"kind,omitempty"`
+	Region          string                     `json:"region,omitempty"`
+	Cluster         string                     `json:"cluster,omitempty"`
+	Endpoint        string                     `json:"endpoint,omitempty"`
 	Enabled         bool                       `json:"enabled"`
 	DataFeedEnabled bool                       `json:"dataFeedEnabled"`
 	TradingEnabled  bool                       `json:"tradingEnabled"`
