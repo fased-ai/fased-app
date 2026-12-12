@@ -17,17 +17,17 @@ import (
 
 // Config parameterizes a marketdata Service.
 type Config struct {
-	DataDir            string
-	FixtureMode        bool
-	Now                func() time.Time
-	HTTPTransport      http.RoundTripper // Tests only.
-	WSEndpoints        map[string]string // Tests only.
-	FeedIdleGrace      time.Duration     // Tests only.
-	FeedEmitInterval   time.Duration     // Tests only.
-	SolanaPollInterval time.Duration     // Tests only.
-	ProviderKeyFunc    func(providerID string) (string, bool)
-	QuotaCheckFunc     func(serviceID, source string) error
-	QuotaRecordFunc    func(serviceID, source, host string, count int)
+	DataDir                string
+	FixtureMode            bool
+	Now                    func() time.Time
+	HTTPTransport          http.RoundTripper // Tests only.
+	WSEndpoints            map[string]string // Tests only.
+	FeedIdleGrace          time.Duration     // Tests only.
+	FeedEmitInterval       time.Duration     // Tests only.
+	SolanaPollInterval     time.Duration     // Tests only.
+	ProviderKeyFunc        func(providerID string) (string, bool)
+	QuotaCheckFunc         func(serviceID, source string) error
+	QuotaRecordFunc        func(serviceID, source, host string, count int)
 	SolanaSupplyFunc       func(ctx context.Context, mint string) (supply, mcapUSD float64, ok bool)
 	SolanaPriceFunc        func(ctx context.Context, mint string) (priceUSD float64, ok bool)
 	SolanaMintResolverFunc func(ctx context.Context, symbol string) (mint string, ok bool)

@@ -583,10 +583,10 @@ func (c *upstreamClient) fetchDeFiLlamaIntel(ctx context.Context, nowSec int64) 
 			Total24h  float64 `json:"total24h"`
 			Total7d   float64 `json:"total7d"`
 			Protocols []struct {
-				Name      string   `json:"name"`
-				Total24h  *float64 `json:"total24h"`
-				Total7d   *float64 `json:"total7d"`
-				Change1d  *float64 `json:"change_1d"`
+				Name     string   `json:"name"`
+				Total24h *float64 `json:"total24h"`
+				Total7d  *float64 `json:"total7d"`
+				Change1d *float64 `json:"change_1d"`
 			} `json:"protocols"`
 		}
 		if json.Unmarshal(dRaw, &dResp) == nil {

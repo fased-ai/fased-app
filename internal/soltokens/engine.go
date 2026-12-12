@@ -104,16 +104,16 @@ type Config struct {
 
 // Engine manages 3-layer Solana token metadata, search, pricing, CSP-safe icon proxying, and security auditing.
 type Engine struct {
-	cfg           Config
-	db            *sql.DB
-	iconDir       string
-	httpClient    *http.Client
-	iconClient    *http.Client
-	mu            sync.RWMutex
-	iconMu        sync.Mutex
-	iconInflight  map[string]*iconCall
-	auditMu       sync.Mutex
-	auditCache    map[string]cachedAudit
+	cfg                Config
+	db                 *sql.DB
+	iconDir            string
+	httpClient         *http.Client
+	iconClient         *http.Client
+	mu                 sync.RWMutex
+	iconMu             sync.Mutex
+	iconInflight       map[string]*iconCall
+	auditMu            sync.Mutex
+	auditCache         map[string]cachedAudit
 	discoverMu         sync.Mutex
 	discoverCache      map[string]cachedDiscover
 	verifiedCatalog    []TokenMeta

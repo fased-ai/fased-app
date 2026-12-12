@@ -146,12 +146,12 @@ func ParseGeckoTerminalPoolList(raw []byte, defaultChain string) ([]MultiChainDE
 		Data []struct {
 			ID         string `json:"id"`
 			Attributes struct {
-				Address             string `json:"address"`
-				Name                string `json:"name"`
-				BaseTokenPriceUSD   string `json:"base_token_price_usd"`
-				FDVUSD              string `json:"fdv_usd"`
-				ReserveInUSD        string `json:"reserve_in_usd"`
-				PriceChangePct      struct {
+				Address           string `json:"address"`
+				Name              string `json:"name"`
+				BaseTokenPriceUSD string `json:"base_token_price_usd"`
+				FDVUSD            string `json:"fdv_usd"`
+				ReserveInUSD      string `json:"reserve_in_usd"`
+				PriceChangePct    struct {
 					H24 string `json:"h24"`
 				} `json:"price_change_percentage"`
 				VolumeUSD struct {
@@ -261,15 +261,15 @@ var cftcTrackedContracts = []cotSpec{
 // ParseCFTCSocrataRows decodes CFTC Socrata TFF (gpe5-46if) or Legacy (6dca-aqww) JSON rows into contract positioning.
 func ParseCFTCSocrataRows(tffRaw, legacyRaw []byte) []CFTCCOTContract {
 	type socrataRow struct {
-		Code              string `json:"cftc_contract_market_code"`
-		Date              string `json:"report_date_as_yyyy_mm_dd"`
-		OpenInterest      string `json:"open_interest_all"`
-		LevMoneyLong      string `json:"lev_money_positions_long"`
-		LevMoneyShort     string `json:"lev_money_positions_short"`
-		AssetMgrLong      string `json:"asset_mgr_positions_long"`
-		AssetMgrShort     string `json:"asset_mgr_positions_short"`
-		NonCommLong       string `json:"noncomm_positions_long_all"`
-		NonCommShort      string `json:"noncomm_positions_short_all"`
+		Code          string `json:"cftc_contract_market_code"`
+		Date          string `json:"report_date_as_yyyy_mm_dd"`
+		OpenInterest  string `json:"open_interest_all"`
+		LevMoneyLong  string `json:"lev_money_positions_long"`
+		LevMoneyShort string `json:"lev_money_positions_short"`
+		AssetMgrLong  string `json:"asset_mgr_positions_long"`
+		AssetMgrShort string `json:"asset_mgr_positions_short"`
+		NonCommLong   string `json:"noncomm_positions_long_all"`
+		NonCommShort  string `json:"noncomm_positions_short_all"`
 	}
 	var tffRows, legRows []socrataRow
 	if len(tffRaw) > 0 {
@@ -613,9 +613,9 @@ func (s *Service) GetTreasuryYieldCurve(ctx context.Context, days int) (Treasury
 
 // ETFFlowDay represents one trading day's spot ETF net flow breakdown (USD millions).
 type ETFFlowDay struct {
-	Date         string             `json:"date"`
-	TotalFlowM   float64            `json:"totalFlowM"`
-	ByIssuerM    map[string]float64 `json:"byIssuerM,omitempty"`
+	Date       string             `json:"date"`
+	TotalFlowM float64            `json:"totalFlowM"`
+	ByIssuerM  map[string]float64 `json:"byIssuerM,omitempty"`
 }
 
 // SpotETFFlowSeries summarizes recent & cumulative flows for BTC or ETH spot ETFs.
@@ -877,23 +877,23 @@ func (s *Service) GetSpotETFFlows(ctx context.Context) (SpotETFFlowsSnapshot, er
 
 // BTCOnchainStatsSnapshot aggregates public Bitcoin mempool fee pressure, hashrate, difficulty, and network throughput.
 type BTCOnchainStatsSnapshot struct {
-	FastestFeeSatVb        int     `json:"fastestFeeSatVb"`
-	HalfHourFeeSatVb       int     `json:"halfHourFeeSatVb"`
-	HourFeeSatVb           int     `json:"hourFeeSatVb"`
-	EconomyFeeSatVb        int     `json:"economyFeeSatVb"`
-	MempoolTxCount         int64   `json:"mempoolTxCount"`
-	MempoolVSizeMB         float64 `json:"mempoolVsizeMb"`
-	HashrateEH             float64 `json:"hashrateEh"`
-	DifficultyProgressPct  float64 `json:"difficultyProgressPct"`
-	DifficultyChangePct    float64 `json:"difficultyChangePct"`
-	RemainingBlocks        int64   `json:"remainingBlocks"`
-	NextRetargetDate       string  `json:"nextRetargetDate,omitempty"`
-	TxCount24h             int64   `json:"txCount24h,omitempty"`
-	MarketPriceUSD         float64 `json:"marketPriceUsd,omitempty"`
-	MinersRevenueUSD       float64 `json:"minersRevenueUsd,omitempty"`
-	Source                 string  `json:"source"`
-	Fixture                bool    `json:"fixture,omitempty"`
-	UpdatedAt              int64   `json:"updatedAt"`
+	FastestFeeSatVb       int     `json:"fastestFeeSatVb"`
+	HalfHourFeeSatVb      int     `json:"halfHourFeeSatVb"`
+	HourFeeSatVb          int     `json:"hourFeeSatVb"`
+	EconomyFeeSatVb       int     `json:"economyFeeSatVb"`
+	MempoolTxCount        int64   `json:"mempoolTxCount"`
+	MempoolVSizeMB        float64 `json:"mempoolVsizeMb"`
+	HashrateEH            float64 `json:"hashrateEh"`
+	DifficultyProgressPct float64 `json:"difficultyProgressPct"`
+	DifficultyChangePct   float64 `json:"difficultyChangePct"`
+	RemainingBlocks       int64   `json:"remainingBlocks"`
+	NextRetargetDate      string  `json:"nextRetargetDate,omitempty"`
+	TxCount24h            int64   `json:"txCount24h,omitempty"`
+	MarketPriceUSD        float64 `json:"marketPriceUsd,omitempty"`
+	MinersRevenueUSD      float64 `json:"minersRevenueUsd,omitempty"`
+	Source                string  `json:"source"`
+	Fixture               bool    `json:"fixture,omitempty"`
+	UpdatedAt             int64   `json:"updatedAt"`
 }
 
 // GetBTCOnchainStats fetches public Bitcoin network metrics from mempool.space + api.blockchain.info (5m TTL).
@@ -926,10 +926,19 @@ func (s *Service) GetBTCOnchainStats(ctx context.Context) (BTCOnchainStatsSnapsh
 			wg                                       sync.WaitGroup
 		)
 		wg.Add(5)
-		go func() { defer wg.Done(); feesRaw, _ = s.client.get(fCtx, "https://mempool.space/api/v1/fees/recommended") }()
-		go func() { defer wg.Done(); diffRaw, _ = s.client.get(fCtx, "https://mempool.space/api/v1/difficulty-adjustment") }()
+		go func() {
+			defer wg.Done()
+			feesRaw, _ = s.client.get(fCtx, "https://mempool.space/api/v1/fees/recommended")
+		}()
+		go func() {
+			defer wg.Done()
+			diffRaw, _ = s.client.get(fCtx, "https://mempool.space/api/v1/difficulty-adjustment")
+		}()
 		go func() { defer wg.Done(); memRaw, _ = s.client.get(fCtx, "https://mempool.space/api/mempool") }()
-		go func() { defer wg.Done(); hashRaw, _ = s.client.get(fCtx, "https://mempool.space/api/v1/mining/hashrate/1m") }()
+		go func() {
+			defer wg.Done()
+			hashRaw, _ = s.client.get(fCtx, "https://mempool.space/api/v1/mining/hashrate/1m")
+		}()
 		go func() { defer wg.Done(); bcRaw, _ = s.client.get(fCtx, "https://api.blockchain.info/stats") }()
 		wg.Wait()
 
