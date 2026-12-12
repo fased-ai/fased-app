@@ -39,6 +39,9 @@ export function HistoricalUploadModal({
   );
   const [symbol, setSymbol] = useState(initialSymbol.trim() || "BTC");
   const [interval, setInterval] = useState(initialInterval.trim() || "1h");
+  const [mergeMode, setMergeMode] = useState<"fill_missing" | "overwrite">(
+    "fill_missing",
+  );
   const [rawText, setRawText] = useState("");
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<{
@@ -91,6 +94,7 @@ export function HistoricalUploadModal({
         venue,
         symbol: symbol.trim(),
         interval,
+        mergeMode,
         candles: parsed.candles,
         onProgress: (done, total) => setProgress({ done, total }),
       });
@@ -154,14 +158,31 @@ export function HistoricalUploadModal({
               ))}
             </select>
           </label>
+          <label className="wt-field">
+            <span>{t("Merge mode")}</span>
+            <select
+              value={mergeMode}
+              onChange={(e) =>
+                setMergeMode(
+                  e.target.value === "overwrite" ? "overwrite" : "fill_missing",
+                )
+              }
+              data-testid="upload-merge-mode-select"
+            >
+              <option value="fill_missing">
+                {t("Fill missing only (keep existing)")}
+              </option>
+              <option value="overwrite">
+                {t("Overwrite overlapping bars")}
+              </option>
+            </select>
+          </label>
         </div>
 
         <div className="trd-upload-dropzone">
           <div className="trd-upload-drop-head">
             <span className="subtle">
-              {t(
-                "Formats: CSV (TradingView / Binance / Yahoo), JSON, or NDJSON",
-              )}
+              {t("Formats: CSV (Standard / Exchange / Yahoo), JSON, or NDJSON")}
             </span>
             <button
               type="button"

@@ -873,60 +873,64 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       "Trade-only Exchange API Keys",
     );
 
-    // Dedicated 5th tab Usage & APIs focuses strictly on Helius billing, Chart Data Providers, & Quotas (no RocketX/Jupiter user API key forms).
-    await walletsSubbar.getByRole("tab", { name: "Usage & APIs" }).click();
-    await expect(page.getByLabel("Usage & APIs")).toContainText("Helius RPC");
-    await expect(page.getByLabel("Usage & APIs")).toContainText(
+    // Dedicated 5th tab RPC & Usage focuses strictly on Helius billing, Per-Engine Solana RPC Quotas, & RPC Quotas (zero DEX/Chart API duplication).
+    await walletsSubbar.getByRole("tab", { name: "RPC & Usage" }).click();
+    await expect(page.getByLabel("RPC & Usage")).toContainText("Helius RPC");
+    await expect(page.getByLabel("RPC & Usage")).toContainText(
       "Per-Engine Solana RPC Quotas",
     );
-    await expect(page.getByLabel("Usage & APIs")).toContainText("Investigate");
-    await expect(page.getByLabel("Usage & APIs")).toContainText(
+    await expect(page.getByLabel("RPC & Usage")).toContainText("Investigate");
+    await expect(page.getByLabel("RPC & Usage")).toContainText("RPC Quotas");
+    await expect(page.getByLabel("RPC & Usage")).not.toContainText(
       "Chart Data Providers",
     );
-    await expect(page.getByLabel("Usage & APIs")).toContainText("Birdeye");
-    await expect(page.getByLabel("Usage & APIs")).toContainText(
+    await expect(page.getByLabel("RPC & Usage")).not.toContainText("Birdeye");
+    await expect(page.getByLabel("RPC & Usage")).not.toContainText(
       "CoinGecko Pro",
     );
-    await expect(page.getByLabel("Usage & APIs")).toContainText("Mobula");
-    await expect(page.getByLabel("Usage & APIs")).toContainText("RPC Quotas");
-    await expect(page.getByLabel("Usage & APIs")).not.toContainText(
+    await expect(page.getByLabel("RPC & Usage")).not.toContainText("Mobula");
+    await expect(page.getByLabel("RPC & Usage")).not.toContainText(
       "RocketX API key",
     );
-    await expect(page.getByLabel("Usage & APIs")).not.toContainText(
+    await expect(page.getByLabel("RPC & Usage")).not.toContainText(
       "Jupiter Swap API",
     );
+    await expect(page.getByTestId("usage-open-data-hub-btn")).toBeVisible();
 
     // Bottom Signer status indicator reflects live ready Custody V2 signer (never Read-only).
     const signerDot = page.locator('[data-status-id="signer"]');
     await expect(signerDot).toHaveAttribute("data-status-tone", "ok");
     await expect(signerDot).toHaveAttribute("aria-label", /Ready/);
 
-    // Full-screen #data hub renders all 6 Unified Data & APIs tabs and excludes moved Chain RPCs and Perp Data Archiver.
+    // Full-screen #data hub renders all 5 clean sector tabs (AI, Exchanges, Solana, Macro, Storage) with live telemetry & storage tools, excluding moved Chain RPCs and redundant Quotas tab.
     await page.goto(`${url}/#data/exchanges`);
     const dataHub = page.getByTestId("data-apis-hub");
     await expect(dataHub).toBeVisible();
-    for (const subTabId of [
-      "ai",
-      "exchanges",
-      "macro",
-      "solana",
-      "custom",
-      "quotas",
-    ]) {
+    for (const subTabId of ["ai", "exchanges", "solana", "macro", "storage"]) {
       await expect(
         dataHub.getByTestId(`data-hub-tab-${subTabId}`),
       ).toBeVisible();
     }
+    await expect(dataHub.getByTestId("data-hub-tab-quotas")).toHaveCount(0);
     await expect(dataHub.getByRole("tab", { name: /Chain RPCs/ })).toHaveCount(
       0,
     );
     await expect(dataHub.getByTestId("market-recorder-card")).toHaveCount(0);
     await expect(dataHub).not.toContainText("API Quotas & Spend Limits");
+    await expect(
+      dataHub.getByTestId("data-hub-restore-defaults-btn"),
+    ).toBeVisible();
+    await expect(dataHub.getByTestId("plugin-telemetry-card")).toBeVisible();
+
+    await dataHub.getByTestId("data-hub-tab-storage").click();
+    await expect(dataHub.getByTestId("data-storage-panel")).toBeVisible();
+    await expect(dataHub.getByTestId("storage-scan-gaps-btn")).toBeVisible();
+    await expect(dataHub.getByTestId("data-hub-upload-csv-btn")).toBeVisible();
 
     await page.goto(`${url}/#wallets/solana`);
     await expect(walletsSubbar).toBeVisible();
 
-    // 1-click Data & APIs trigger in #wallets opens full-screen #data/solana directly.
+    // 1-click Data & APIs trigger in #wallets opens full-screen #data/solana directly with moved Solana DEX providers & scoped quotas.
     await page.getByTestId("wallets-data-apis-btn").click();
     await expect(page).toHaveURL(/#data\/solana$/);
     await expect(dataHub).toBeVisible();
@@ -934,6 +938,8 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       "aria-selected",
       "true",
     );
+    await expect(dataHub).toContainText("Birdeye");
+    await expect(dataHub.getByTestId("data-solana-quotas-card")).toBeVisible();
     await page.goto(`${url}/#wallets/solana`);
     await expect(walletsSubbar).toBeVisible();
 

@@ -21,10 +21,9 @@ export type DataApisTab = "ai" | DataHubSubTab;
 const DATA_TABS: readonly { id: DataApisTab; label: string }[] = [
   { id: "ai", label: "AI Providers" },
   { id: "exchanges", label: "Exchanges & Feeds" },
-  { id: "macro", label: "Macro & News" },
   { id: "solana", label: "Solana & On-Chain" },
-  { id: "custom", label: "Custom CSV" },
-  { id: "quotas", label: "Quotas" },
+  { id: "macro", label: "Macro & News" },
+  { id: "storage", label: "Storage & History" },
 ];
 
 function resolveDataTab(rawTab: string): DataApisTab {
@@ -33,11 +32,15 @@ function resolveDataTab(rawTab: string): DataApisTab {
     case "providers":
       return "ai";
     case "exchanges":
-    case "macro":
-    case "solana":
-    case "custom":
     case "quotas":
-      return rawTab;
+      return "exchanges";
+    case "solana":
+      return "solana";
+    case "macro":
+      return "macro";
+    case "storage":
+    case "custom":
+      return "storage";
     default:
       return "ai";
   }
@@ -115,7 +118,7 @@ export function DataApisWorkspace() {
             onClick={() => navigate("wallets/usage")}
           >
             <Wallet size={13} aria-hidden="true" />
-            <span>{t("Usage & APIs")}</span>
+            <span>{t("Wallet RPCs")}</span>
           </button>
         </div>
       </header>
@@ -128,21 +131,12 @@ export function DataApisWorkspace() {
               <ServiceQuotasSection core={core} category="ai_provider" t={t} />
             </Suspense>
           ) : (
-            <>
-              <DataPluginsPanel
-                controlledSubTab={activeTab}
-                hideSubTabs
-                onOpenWalletsUsage={() => navigate("wallets/usage")}
-                onOpenAIProviders={() => navigate("data/ai")}
-              />
-              {activeTab === "quotas" && (
-                <ServiceQuotasSection
-                  core={core}
-                  category="ai_provider"
-                  t={t}
-                />
-              )}
-            </>
+            <DataPluginsPanel
+              controlledSubTab={activeTab}
+              hideSubTabs
+              onOpenWalletsUsage={() => navigate("wallets/usage")}
+              onOpenAIProviders={() => navigate("data/ai")}
+            />
           )}
         </div>
       </div>
@@ -163,7 +157,7 @@ export function DataApisWorkspace() {
             className="wt-tbar-btn"
             onClick={() => navigate("wallets/usage")}
           >
-            {t("Wallets")} · {t("Usage & APIs")}
+            {t("Wallets")} · {t("RPC & Usage")}
           </button>
         }
       />

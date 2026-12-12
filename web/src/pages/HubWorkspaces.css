@@ -116,6 +116,269 @@
   gap: 14px;
 }
 
+.wt .hub-shell .cli-status-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: 0 0 7px;
+  background: var(--wt-muted);
+}
+.wt .hub-shell .cli-status-dot[data-state="ready"] {
+  background: var(--wt-ok-fill);
+}
+.wt .hub-shell .cli-status-dot[data-state="warn"] {
+  background: var(--wt-warn-fill);
+}
+.wt .hub-shell .cli-status-dot[data-state="error"] {
+  background: var(--wt-danger-fill);
+}
+.wt .hub-shell .cli-status-dot[data-state="disabled"] {
+  background: var(--wt-muted);
+  opacity: 0.45;
+}
+
+/* Per-exchange / provider live telemetry & storage strip */
+.wt .data-telemetry-card {
+  display: grid;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--wt-raised);
+}
+.wt .data-telemetry-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+}
+.wt .data-telemetry-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.wt .data-telemetry-cell {
+  display: grid;
+  gap: 2px;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--wt-surface);
+}
+.wt .data-telemetry-cell span {
+  font-size: 11px;
+}
+.wt .data-telemetry-cell strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.wt .data-telemetry-alert {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--wt-warn-bg);
+  color: var(--wt-warn);
+  font-size: 12px;
+}
+.wt .data-telemetry-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* Storage & History (#data/storage) */
+.wt .data-storage-panel {
+  display: grid;
+  gap: 12px;
+}
+.wt .data-storage-kpis {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+.wt .data-storage-kpi {
+  display: grid;
+  gap: 3px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--wt-surface);
+  min-width: 0;
+}
+.wt .data-storage-kpi span {
+  font-size: 11.5px;
+}
+.wt .data-storage-kpi strong {
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wt .data-storage-toolbar {
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  border-bottom: 1px solid var(--wt-border);
+  padding-bottom: 8px;
+}
+.wt .data-storage-venue-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  flex: 1 1 280px;
+}
+.wt .data-storage-venue-tabs::-webkit-scrollbar {
+  height: 7px;
+}
+.wt .data-storage-venue-tabs::-webkit-scrollbar-track {
+  background: var(--wt-sb-track);
+}
+.wt .data-storage-venue-tabs::-webkit-scrollbar-thumb {
+  background: var(--wt-sb-thumb);
+  border-radius: 999px;
+}
+@supports not selector(::-webkit-scrollbar) {
+  .wt .data-storage-venue-tabs {
+    scrollbar-width: thin;
+    scrollbar-color: var(--wt-sb-thumb) transparent;
+  }
+}
+.wt button.data-storage-vtab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--wt-muted);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.wt button.data-storage-vtab:hover {
+  color: var(--wt-text);
+  background: var(--shell-hover);
+}
+.wt button.data-storage-vtab.is-active,
+.wt button.data-storage-vtab[aria-selected="true"] {
+  color: var(--wt-text);
+  border-bottom-color: var(--shell-accent);
+  background: transparent;
+}
+.wt .data-storage-vcount {
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--wt-raised);
+  color: var(--wt-muted);
+}
+.wt .data-storage-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--wt-muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.wt .data-storage-table-card {
+  padding: 0;
+  overflow: hidden;
+}
+.wt .data-storage-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+.wt .data-storage-table-wrap::-webkit-scrollbar {
+  height: 7px;
+  width: 7px;
+}
+.wt .data-storage-table-wrap::-webkit-scrollbar-track {
+  background: var(--wt-sb-track);
+}
+.wt .data-storage-table-wrap::-webkit-scrollbar-thumb {
+  background: var(--wt-sb-thumb);
+  border-radius: 999px;
+}
+@supports not selector(::-webkit-scrollbar) {
+  .wt .data-storage-table-wrap {
+    scrollbar-width: thin;
+    scrollbar-color: var(--wt-sb-thumb) transparent;
+  }
+}
+.wt .data-storage-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.wt .data-storage-table th,
+.wt .data-storage-table td {
+  padding: 9px 12px;
+  text-align: left;
+  border-bottom: 1px solid var(--wt-border);
+  white-space: nowrap;
+}
+.wt .data-storage-table th {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--wt-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  background: var(--wt-raised);
+}
+.wt .data-storage-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.wt .data-storage-table tbody tr:hover td {
+  background: var(--shell-hover);
+}
+.wt .data-storage-table th.num,
+.wt .data-storage-table td.num {
+  text-align: right;
+}
+.wt .data-storage-venue-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: var(--radius-sm);
+  background: var(--wt-raised);
+  color: var(--wt-text);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.wt .data-storage-gap-warn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--wt-warn);
+  font-size: 11.5px;
+}
+.wt .data-storage-gap-ok {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--wt-ok);
+  font-size: 11.5px;
+}
+.wt .data-storage-row-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+}
+
 /* Full-screen Agents master-detail proportions inside #chat/agents */
 .wt .cht-agents-body {
   flex: 1 1 auto;
@@ -308,11 +571,20 @@
   .wt .cht-agents-body .agent-settings-workspace.is-embedded {
     grid-template-columns: minmax(0, 1fr);
   }
+  .wt .data-storage-kpis {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .wt .data-telemetry-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 @media (max-width: 768px) {
   .wt .hub-body,
   .wt .cht-agents-body {
     padding: 12px 12px 24px;
+  }
+  .wt .data-storage-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .wt .ntf-inbox-row {
     grid-template-columns: 24px minmax(0, 1fr);

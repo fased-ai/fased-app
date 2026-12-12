@@ -1,5 +1,6 @@
 export {
   Activity,
+  AlertTriangle,
   AlignJustify,
   Anchor,
   ArrowDown,
@@ -23,6 +24,7 @@ export {
   ChartCandlestick,
   Check,
   CheckCheck,
+  CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -110,6 +112,7 @@ export {
   VolumeX,
   Wallet,
   Webhook,
+  Wrench,
   X,
   Zap,
 } from "lucide-react";

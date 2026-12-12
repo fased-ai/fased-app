@@ -1246,6 +1246,7 @@ export const REFERENCE_FEED_VENUES: readonly Venue[] = [
   "coinbase",
   "bybit",
   "okx",
+  "kraken",
   "deribit",
   "fred",
 ];
@@ -2082,6 +2083,7 @@ export type MarketRequestClient = {
     body?: unknown,
     signal?: AbortSignal,
   ) => Promise<T>;
+  rawFetch?: (route: string, init?: RequestInit) => Promise<Response>;
   streamGet: (
     route: string,
     options: {
@@ -2238,17 +2240,35 @@ if (typeof window !== "undefined") {
   });
 }
 
+export interface BootstrapMarketFeedsResult {
+  scope?: string;
+  enabled: string[];
+  skippedUserDisabled?: string[];
+  count: number;
+}
+
 export async function startCoreMarketFeeds(
   client: MarketRequestClient,
-): Promise<{ enabled: string[]; count: number }> {
+  opts?: { scope?: "trading" | "news"; forceReset?: boolean },
+): Promise<BootstrapMarketFeedsResult> {
   if (client.mode !== "ready") return { enabled: [], count: 0 };
-  const res = await client.request<{ enabled?: string[]; count?: number }>(
-    "market/core-feeds/start",
+  const body =
+    opts && (opts.scope || opts.forceReset)
+      ? { scope: opts.scope, forceReset: Boolean(opts.forceReset) }
+      : undefined;
+  const res = await client.request<BootstrapMarketFeedsResult>(
+    body ? "market/feeds/bootstrap" : "market/core-feeds/start",
     "POST",
+    body,
   );
   clearInstrumentsCache();
   notifyDataPluginsChanged();
-  return { enabled: res?.enabled ?? [], count: res?.count ?? 0 };
+  return {
+    scope: res?.scope,
+    enabled: res?.enabled ?? [],
+    skippedUserDisabled: res?.skippedUserDisabled ?? [],
+    count: res?.count ?? 0,
+  };
 }
 
 export interface AllMidsSnapshot {
@@ -2783,6 +2803,7 @@ export async function ingestCustomCandles(
     symbol: string;
     interval?: string;
     format?: "csv" | "json" | "ndjson";
+    mergeMode?: "fill_missing" | "overwrite";
     csv?: string;
     ndjson?: string;
     candles?: Candle[];
@@ -2792,6 +2813,217 @@ export async function ingestCustomCandles(
     throw new Error("Connect Core before importing historical data.");
   }
   return client.request<CustomFeedSummary>("market/ingest", "POST", req);
+}
+
+export interface StoredSeriesSummary {
+  venue: string;
+  symbol: string;
+  interval: string;
+  barCount: number;
+  firstTime: number;
+  lastTime: number;
+  isCustom?: boolean;
+}
+
+export interface VenueStorageSummary {
+  venue: string;
+  symbolCount: number;
+  seriesCount: number;
+  totalBars: number;
+  firstTime?: number;
+  lastTime?: number;
+  diskBytesEstimate: number;
+}
+
+export interface StorageInventory {
+  totalDiskBytes: number;
+  partitionCount: number;
+  totalBars: number;
+  totalSeries: number;
+  byVenue: VenueStorageSummary[];
+  series: StoredSeriesSummary[];
+  updatedAt: number;
+}
+
+export interface GapWindow {
+  startSec: number;
+  endSec: number;
+  missingBars: number;
+  kind: "interior" | "tail";
+}
+
+export interface SeriesGapReport {
+  venue: string;
+  symbol: string;
+  interval: string;
+  barCount: number;
+  firstTime: number;
+  lastTime: number;
+  missingBars: number;
+  gaps: GapWindow[];
+}
+
+export interface GapScanResult {
+  scannedSeries: number;
+  seriesWithGap: number;
+  totalGaps: number;
+  totalMissingBars: number;
+  reports: SeriesGapReport[];
+  scannedAt: number;
+}
+
+export interface GapRepairResult {
+  scannedSeries: number;
+  repairedSeries: number;
+  gapsFound: number;
+  gapsFilled: number;
+  barsInserted: number;
+  errors?: string[];
+}
+
+export interface MarketSyncStatus {
+  running: boolean;
+  queuedCount: number;
+  activeVenue?: string;
+  activeSymbol?: string;
+  activeInterval?: string;
+  completedJobs: number;
+  barsSynced: number;
+  gapsRepaired: number;
+  lastSyncAt?: number;
+  lastError?: string;
+  include1m: boolean;
+  recentCompleted?: string[];
+}
+
+export async function fetchStorageInventory(
+  client: MarketRequestClient,
+  venue?: string,
+): Promise<StorageInventory> {
+  if (client.mode !== "ready") {
+    return {
+      totalDiskBytes: 0,
+      partitionCount: 0,
+      totalBars: 0,
+      totalSeries: 0,
+      byVenue: [],
+      series: [],
+      updatedAt: 0,
+    };
+  }
+  const q = venue?.trim() ? `?venue=${encodeURIComponent(venue.trim())}` : "";
+  return client.request<StorageInventory>(
+    `market/storage/inventory${q}`,
+    "GET",
+  );
+}
+
+export async function scanStorageGaps(
+  client: MarketRequestClient,
+  req: { venue?: string; symbol?: string; interval?: string } = {},
+): Promise<GapScanResult> {
+  return client.request<GapScanResult>("market/storage/scan-gaps", "POST", req);
+}
+
+export async function repairStorageGaps(
+  client: MarketRequestClient,
+  req: {
+    venue?: string;
+    symbol?: string;
+    interval?: string;
+    overwrite?: boolean;
+  } = {},
+): Promise<GapRepairResult> {
+  return client.request<GapRepairResult>(
+    "market/storage/repair-gaps",
+    "POST",
+    req,
+  );
+}
+
+export async function deleteStoredSeries(
+  client: MarketRequestClient,
+  venue: string,
+  symbol: string,
+  interval: string,
+): Promise<{ deleted: boolean; barsDeleted: number }> {
+  const q = new URLSearchParams({ venue, symbol, interval });
+  return client.request<{ deleted: boolean; barsDeleted: number }>(
+    `market/storage/series?${q.toString()}`,
+    "DELETE",
+  );
+}
+
+export async function downloadStorageExport(
+  client: MarketRequestClient,
+  params: {
+    venue: string;
+    symbol?: string;
+    interval?: string;
+    format?: "csv" | "json" | "zip";
+  },
+): Promise<{ filename: string; bytes: number }> {
+  const q = new URLSearchParams({ venue: params.venue });
+  if (params.symbol) q.set("symbol", params.symbol);
+  if (params.interval) q.set("interval", params.interval);
+  if (params.format) q.set("format", params.format);
+  const route = `market/storage/export?${q.toString()}`;
+  const fetcher =
+    client.rawFetch ??
+    ((r: string, init?: RequestInit) => fetch(`/api/v1/${r}`, init));
+  const resp = await fetcher(route, { method: "GET" });
+  if (!resp.ok) {
+    const txt = await resp.text().catch(() => "");
+    throw new Error(txt || `Export failed (HTTP ${resp.status})`);
+  }
+  const blob = await resp.blob();
+  const disp = resp.headers.get("Content-Disposition") ?? "";
+  const match = disp.match(/filename="?([^";]+)"?/i);
+  const ext = params.format ?? (params.symbol ? "csv" : "zip");
+  const filename =
+    match?.[1] ||
+    `fased-${params.venue}${params.symbol ? `-${params.symbol}` : ""}${params.interval ? `-${params.interval}` : ""}.${ext}`;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+  return { filename, bytes: blob.size };
+}
+
+export async function fetchMarketSyncStatus(
+  client: MarketRequestClient,
+): Promise<MarketSyncStatus> {
+  if (client.mode !== "ready") {
+    return {
+      running: false,
+      queuedCount: 0,
+      completedJobs: 0,
+      barsSynced: 0,
+      gapsRepaired: 0,
+      include1m: false,
+    };
+  }
+  return client.request<MarketSyncStatus>("market/sync/status", "GET");
+}
+
+export async function triggerMarketSync(
+  client: MarketRequestClient,
+  req: {
+    mode?: "watchlist" | "deep" | "repair";
+    venue?: string;
+    symbol?: string;
+    intervals?: string[];
+    deepDays?: number;
+    include1m?: boolean;
+  } = {},
+): Promise<{ status: MarketSyncStatus; queued: number }> {
+  return client.request<{ status: MarketSyncStatus; queued: number }>(
+    "market/sync/trigger",
+    "POST",
+    req,
+  );
 }
 
 export const ingestMarketCandles = ingestCustomCandles;

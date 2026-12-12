@@ -2,12 +2,18 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useCore } from "../core";
 import { useUI } from "../ui-preferences";
 import {
+  Activity,
+  AlertTriangle,
   CircleHelp,
+  Download,
   ExternalLink,
   Plus,
   RefreshCw,
+  RotateCcw,
+  Shield,
   Trash2,
   Upload,
+  Wrench,
 } from "../icons";
 import { getApiProviderGuide } from "./shared/api-provider-guides";
 import {
@@ -22,38 +28,104 @@ import {
   type PluginCategory,
 } from "../data-plugins";
 import {
-  deleteCustomMarketFeed,
-  fetchCustomFeeds,
-  type CustomFeedSummary,
+  downloadStorageExport,
+  fetchStorageInventory,
+  repairStorageGaps,
+  startCoreMarketFeeds,
+  type StorageInventory,
+  type VenueStorageSummary,
 } from "../market-data";
 import { ServiceQuotasSection } from "./ServiceQuotasSection";
+import { DataStoragePanel } from "./DataStoragePanel";
 import { HistoricalUploadModal } from "./trade/HistoricalUploadModal";
 import { ToggleSwitch } from "./shared";
 import { StepUpModal } from "./wallets/StepUpModal";
 import { useWalletStepUp } from "./wallets/useWalletStepUp";
 import { NewsDataHubExtras } from "./news/NewsDataHubExtras";
 
-export type DataHubSubTab =
-  "exchanges" | "macro" | "solana" | "custom" | "quotas";
+export type DataHubSubTab = "exchanges" | "solana" | "macro" | "storage";
 
 const SUB_TABS: { id: DataHubSubTab; label: string }[] = [
   { id: "exchanges", label: "Exchanges & Feeds" },
-  { id: "macro", label: "Macro & News" },
   { id: "solana", label: "Solana & On-Chain" },
-  { id: "custom", label: "Custom CSV" },
-  { id: "quotas", label: "Quotas" },
+  { id: "macro", label: "Macro & News" },
+  { id: "storage", label: "Storage & History" },
+];
+
+const MARKET_STORAGE_VENUES = new Set([
+  "hyperliquid",
+  "lighter",
+  "solana",
+  "binance",
+  "okx",
+  "coinbase",
+  "bybit",
+  "kraken",
+  "deribit",
+  "yahoo",
+  "custom",
+]);
+
+const SOLANA_QUOTA_IDS = [
+  "geckoterminal",
+  "dexscreener",
+  "jupiter",
+  "rugcheck",
+  "birdeye",
+  "coingecko_pro",
+  "mobula",
+  "goplus",
+  "defillama",
+  "btc_onchain",
+];
+
+const MACRO_QUOTA_IDS = [
+  "cftc_cot",
+  "us_treasury",
+  "etf_flows",
+  "finnhub",
+  "tradingeconomics",
+  "cryptopanic",
+  "marketaux",
+  "fmp",
+  "twelvedata",
+  "massive",
 ];
 
 function normalizeSubTab(raw?: string): DataHubSubTab {
   switch (raw) {
     case "exchanges":
-    case "macro":
-    case "solana":
-    case "custom":
     case "quotas":
-      return raw;
+      return "exchanges";
+    case "solana":
+      return "solana";
+    case "macro":
+      return "macro";
+    case "storage":
+    case "custom":
+      return "storage";
     default:
       return "exchanges";
+  }
+}
+
+function formatWsStateLabel(
+  wsState: string | undefined,
+  enabled: boolean,
+  t: (k: string) => string,
+): string {
+  if (!enabled) return t("Off");
+  switch (wsState) {
+    case "live":
+      return "Live WS";
+    case "connecting":
+      return t("Connecting");
+    case "reconnecting":
+      return t("Reconnecting");
+    case "error":
+      return t("Error");
+    default:
+      return "REST";
   }
 }
 
@@ -79,7 +151,8 @@ export function DataPluginsPanel({
   const subTab: DataHubSubTab = controlledSubTab ?? internalSubTab;
   const setSubTab = setInternalSubTab;
   const [plugins, setPlugins] = useState<DataPluginView[]>([]);
-  const [customFeeds, setCustomFeeds] = useState<CustomFeedSummary[]>([]);
+  const [storageInventory, setStorageInventory] =
+    useState<StorageInventory | null>(null);
   const [summary, setSummary] = useState<DataPluginsSummary>({
     activeTotal: 0,
     activeExchanges: 0,
@@ -98,7 +171,7 @@ export function DataPluginsPanel({
   const [addingCustom, setAddingCustom] = useState(false);
   const [customName, setCustomName] = useState("");
   const [customEndpoint, setCustomEndpoint] = useState("");
-  const [uploadOpen, setUploadOpen] = useState(false);
+  const [uploadVenue, setUploadVenue] = useState<string | null>(null);
 
   const stepUp = useWalletStepUp({
     core,
@@ -121,12 +194,12 @@ export function DataPluginsPanel({
     if (core.mode !== "ready") return;
     setError("");
     try {
-      const [res, feeds] = await Promise.all([
+      const [res, inv] = await Promise.all([
         fetchDataPlugins(core),
-        fetchCustomFeeds(core).catch(() => [] as CustomFeedSummary[]),
+        fetchStorageInventory(core).catch(() => null),
       ]);
       setPlugins(res.plugins ?? []);
-      setCustomFeeds(feeds ?? []);
+      setStorageInventory(inv);
       if (res.summary) setSummary(res.summary);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load plugins");
@@ -176,6 +249,19 @@ export function DataPluginsPanel({
     setEditApiKey("");
   }, [activePlugin?.id, activePlugin?.endpoint]);
 
+  const storageByVenue = useMemo(() => {
+    const m = new Map<string, VenueStorageSummary>();
+    for (const v of storageInventory?.byVenue ?? []) {
+      m.set(v.venue, v);
+    }
+    return m;
+  }, [storageInventory]);
+
+  const configuredKeySet = useMemo(
+    () => new Set(plugins.filter((p) => p.hasApiKey).map((p) => p.id)),
+    [plugins],
+  );
+
   const tabCounts = useMemo(() => {
     const isSol = (p: DataPluginView) =>
       p.id === "solana" ||
@@ -196,12 +282,11 @@ export function DataPluginsPanel({
       p.id !== "custom";
     return {
       exchanges: plugins.filter((p) => p.enabled && isExchange(p)).length,
-      macro: plugins.filter((p) => p.enabled && isMacro(p)).length,
       solana: plugins.filter((p) => p.enabled && isSol(p)).length,
-      custom: customFeeds.length,
-      quotas: 0,
+      macro: plugins.filter((p) => p.enabled && isMacro(p)).length,
+      storage: storageInventory?.totalSeries ?? 0,
     };
-  }, [plugins, customFeeds.length, summary]);
+  }, [plugins, storageInventory?.totalSeries, summary]);
 
   async function onToggle(p: DataPluginView, nextEnabled: boolean) {
     setBusy(true);
@@ -317,22 +402,59 @@ export function DataPluginsPanel({
     }
   }
 
-  async function onDeleteCustomFeed(feed: CustomFeedSummary) {
+  async function onRestoreDefaultFeeds() {
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      await deleteCustomMarketFeed(
-        core,
-        feed.venue || "custom",
-        feed.symbol,
-        feed.interval,
-      );
-      setNotice(`${t("Removed")} ${feed.symbol} (${feed.interval})`);
+      const res = await startCoreMarketFeeds(core, {
+        scope: "trading",
+        forceReset: true,
+      });
       notifyDataPluginsChanged();
       await load();
+      setNotice(
+        `${t("Default feeds restored")} (${res.enabled.length} ${t("active")})`,
+      );
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Remove failed");
+      setError(
+        err instanceof Error ? err.message : t("Could not restore defaults"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onRepairVenueGaps(venue: string) {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await repairStorageGaps(core, { venue });
+      setNotice(
+        res.gapsFilled > 0
+          ? `${t("Repaired")} ${res.gapsFilled} ${t("gaps")} (+${res.barsInserted.toLocaleString()} ${t("bars")})`
+          : res.errors && res.errors.length > 0
+            ? res.errors[0]
+            : t("No missing bars to fill"),
+      );
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("Gap repair failed"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onExportVenueZip(venue: string) {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await downloadStorageExport(core, { venue, format: "zip" });
+      setNotice(`${t("Downloaded")} ${res.filename}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("Export failed"));
     } finally {
       setBusy(false);
     }
@@ -343,73 +465,74 @@ export function DataPluginsPanel({
       className="data-plugins-panel"
       data-testid={hideSubTabs ? undefined : "data-apis-hub"}
     >
-      <div className="settings-modal-row">
-        {!hideSubTabs ? (
-          <div className="appearance-segmented" role="tablist">
-            {SUB_TABS.map((item) => {
-              const count = tabCounts[item.id];
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="tab"
-                  data-testid={`data-hub-tab-${item.id}`}
-                  aria-selected={subTab === item.id}
-                  className={subTab === item.id ? "active" : undefined}
-                  onClick={() => {
-                    setSubTab(item.id);
-                    setSelectedId("");
-                    setAddingCustom(false);
-                  }}
-                >
-                  {t(item.label)} {count > 0 ? `(${count})` : ""}
-                </button>
-              );
-            })}
-          </div>
-        ) : (
-          <strong>
-            {t(
-              SUB_TABS.find((item) => item.id === subTab)?.label ??
-                "Data & APIs",
+      {(!hideSubTabs || subTab !== "storage") && (
+        <div className="settings-modal-row">
+          {!hideSubTabs ? (
+            <div className="appearance-segmented" role="tablist">
+              {SUB_TABS.map((item) => {
+                const count = tabCounts[item.id];
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="tab"
+                    data-testid={`data-hub-tab-${item.id}`}
+                    aria-selected={subTab === item.id}
+                    className={subTab === item.id ? "active" : undefined}
+                    onClick={() => {
+                      setSubTab(item.id);
+                      setSelectedId("");
+                      setAddingCustom(false);
+                    }}
+                  >
+                    {t(item.label)} {count > 0 ? `(${count})` : ""}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <strong>
+              {t(
+                SUB_TABS.find((item) => item.id === subTab)?.label ??
+                  "Data & APIs",
+              )}
+            </strong>
+          )}
+          <div className="agent-actions">
+            <button
+              type="button"
+              className="icon-button"
+              aria-label={t("Refresh")}
+              onClick={() => void load()}
+              disabled={busy}
+            >
+              <RefreshCw size={14} className={busy ? "spin" : ""} />
+            </button>
+            {subTab === "exchanges" && (
+              <button
+                type="button"
+                className="secondary"
+                data-testid="data-hub-restore-defaults-btn"
+                disabled={busy}
+                onClick={() => void onRestoreDefaultFeeds()}
+              >
+                <RotateCcw size={13} aria-hidden="true" />
+                <span>{t("Restore Defaults")}</span>
+              </button>
             )}
-          </strong>
-        )}
-        <div className="agent-actions">
-          <button
-            type="button"
-            className="icon-button"
-            aria-label={t("Refresh")}
-            onClick={() => void load()}
-            disabled={busy}
-          >
-            <RefreshCw size={14} className={busy ? "spin" : ""} />
-          </button>
-          {(subTab === "exchanges" ||
-            subTab === "macro" ||
-            subTab === "solana") && (
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => setAddingCustom((v) => !v)}
-            >
-              <Plus size={14} aria-hidden="true" />
-              <span>{t("Add source")}</span>
-            </button>
-          )}
-          {subTab === "custom" && (
-            <button
-              type="button"
-              className="primary"
-              data-testid="data-hub-upload-csv-btn"
-              onClick={() => setUploadOpen(true)}
-            >
-              <Upload size={14} aria-hidden="true" />
-              <span>{t("Upload CSV / JSON")}</span>
-            </button>
-          )}
-          {(subTab === "solana" || subTab === "quotas") &&
-            onOpenWalletsUsage && (
+            {(subTab === "exchanges" ||
+              subTab === "macro" ||
+              subTab === "solana") && (
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => setAddingCustom((v) => !v)}
+              >
+                <Plus size={14} aria-hidden="true" />
+                <span>{t("Add source")}</span>
+              </button>
+            )}
+            {subTab === "solana" && onOpenWalletsUsage && (
               <button
                 type="button"
                 className="secondary"
@@ -417,11 +540,12 @@ export function DataPluginsPanel({
                 onClick={onOpenWalletsUsage}
               >
                 <ExternalLink size={13} aria-hidden="true" />
-                <span>{t("Wallet RPCs & Quotas")}</span>
+                <span>{t("Wallet RPCs")}</span>
               </button>
             )}
+          </div>
         </div>
-      </div>
+      )}
 
       {error && <p role="alert">{error}</p>}
       {notice && (
@@ -473,337 +597,460 @@ export function DataPluginsPanel({
         </form>
       )}
 
-      {subTab === "custom" ? (
-        <div
-          className="settings-modal-card data-hub-custom-list"
-          data-testid="data-hub-custom-feeds"
-        >
-          {customFeeds.length === 0 ? (
+      {subTab === "storage" ? (
+        <DataStoragePanel />
+      ) : subTab === "macro" ? (
+        <>
+          <NewsDataHubExtras
+            core={core}
+            t={t}
+            onPacksChanged={() => void load()}
+            onManageAIProviders={onOpenAIProviders}
+            newsApiPlugins={plugins.filter((p) =>
+              [
+                "finnhub",
+                "marketaux",
+                "fmp",
+                "twelvedata",
+                "massive",
+                "cryptopanic",
+                "tradingeconomics",
+                "alpaca",
+                "fred",
+                "sec_edgar",
+                "cftc_cot",
+                "us_treasury",
+                "etf_flows",
+              ].includes(p.id),
+            )}
+            onTestPlugin={async (pluginId) => {
+              const updated = await testDataPlugin(core, pluginId);
+              setPlugins((cur) =>
+                cur.map((x) => (x.id === pluginId ? updated : x)),
+              );
+              return updated;
+            }}
+            onSavePluginKey={async (pluginId, patch) => {
+              if (patch.apiKey !== undefined || patch.apiSecret !== undefined) {
+                await stepUp.runWithStepUp(
+                  "data-plugin",
+                  "*",
+                  async (stepUpToken) => {
+                    await updateDataPlugin(core, pluginId, patch, stepUpToken);
+                  },
+                );
+              } else {
+                await updateDataPlugin(core, pluginId, patch);
+              }
+              notifyDataPluginsChanged();
+              await load();
+            }}
+          />
+          <div
+            className="settings-modal-card"
+            data-testid="data-macro-quotas-card"
+          >
             <div className="settings-modal-row">
-              <span className="subtle">
-                {t(
-                  "No custom CSV or JSON series imported yet. Upload historical bars for local backtesting and paper execution.",
-                )}
+              <span className="nws-api-name-row">
+                <Shield size={14} aria-hidden="true" />
+                <strong>{t("Macro & News Quotas")}</strong>
               </span>
             </div>
-          ) : (
-            customFeeds.map((feed) => (
-              <div
-                key={`${feed.venue || "custom"}:${feed.symbol}:${feed.interval}`}
-                className="settings-modal-row data-hub-custom-row"
-              >
-                <span>
-                  <strong className="mono">{feed.symbol}</strong>{" "}
-                  <small className="subtle mono">
-                    {feed.venue || "custom"} · {feed.interval} ·{" "}
-                    {feed.barCount ?? 0} {t("bars")}
-                  </small>
-                </span>
-                <button
-                  type="button"
-                  className="secondary"
-                  disabled={busy}
-                  data-testid={`data-hub-delete-feed-${feed.symbol}`}
-                  onClick={() => void onDeleteCustomFeed(feed)}
-                >
-                  <Trash2 size={13} aria-hidden="true" />
-                  <span>{t("Remove")}</span>
-                </button>
-              </div>
-            ))
-          )}
-        </div>
-      ) : subTab === "quotas" ? (
-        <div data-testid="data-hub-quotas-view">
-          <ServiceQuotasSection
-            core={core}
-            category="data_api"
-            configuredPluginIds={
-              new Set(plugins.filter((p) => p.hasApiKey).map((p) => p.id))
-            }
-            compact
-            t={t}
-          />
-        </div>
-      ) : subTab === "macro" ? (
-        <NewsDataHubExtras
-          core={core}
-          t={t}
-          onPacksChanged={() => void load()}
-          onManageAIProviders={onOpenAIProviders}
-          newsApiPlugins={plugins.filter((p) =>
-            [
-              "finnhub",
-              "marketaux",
-              "fmp",
-              "twelvedata",
-              "massive",
-              "cryptopanic",
-              "tradingeconomics",
-              "alpaca",
-              "fred",
-              "sec_edgar",
-              "cftc_cot",
-              "us_treasury",
-              "etf_flows",
-            ].includes(p.id),
-          )}
-          onTestPlugin={async (pluginId) => {
-            const updated = await testDataPlugin(core, pluginId);
-            setPlugins((cur) =>
-              cur.map((x) => (x.id === pluginId ? updated : x)),
-            );
-            return updated;
-          }}
-          onSavePluginKey={async (pluginId, patch) => {
-            if (patch.apiKey !== undefined || patch.apiSecret !== undefined) {
-              await stepUp.runWithStepUp(
-                "data-plugin",
-                "*",
-                async (stepUpToken) => {
-                  await updateDataPlugin(core, pluginId, patch, stepUpToken);
-                },
-              );
-            } else {
-              await updateDataPlugin(core, pluginId, patch);
-            }
-            notifyDataPluginsChanged();
-            await load();
-          }}
-        />
-      ) : (
-        <div className="settings-providers-grid">
-          <div className="settings-providers-list">
-            {tabPlugins.map((p) => (
-              <div
-                key={p.id}
-                className="settings-provider-row"
-                data-active={activePlugin?.id === p.id}
-                data-disabled={!p.enabled ? "true" : undefined}
-              >
-                <button
-                  type="button"
-                  className="settings-provider-select"
-                  onClick={() => setSelectedId(p.id)}
-                >
-                  <span
-                    className="cli-status-dot"
-                    data-state={
-                      !p.enabled
-                        ? "disabled"
-                        : p.lastStatus === "error"
-                          ? "error"
-                          : "ready"
-                    }
-                    aria-hidden="true"
-                  />
-                  <span className="settings-provider-meta">
-                    <strong>{p.name}</strong>
-                    <small>
-                      {p.enabled ? t("Active") : t("Disabled")}
-                      {subTab === "exchanges"
-                        ? p.id === "hyperliquid" ||
-                          p.id === "lighter" ||
-                          p.id === "solana"
-                          ? ` · ${t("Live + Paper")}`
-                          : ` · ${t("Feed + Paper")}`
-                        : getApiProviderGuide(p.id)?.tier === "Free"
-                          ? ` · ${t("Free · Public")}`
-                          : ""}
-                      {p.hasApiKey ? ` · ${t("Key")}` : ""}
-                    </small>
-                  </span>
-                </button>
-                <ToggleSwitch
-                  checked={p.enabled}
-                  disabled={busy}
-                  hideLabel
-                  label={`${t("Enable")} ${p.name}`}
-                  onChange={(checked) => void onToggle(p, checked)}
-                />
-              </div>
-            ))}
+            <ServiceQuotasSection
+              core={core}
+              category="data_api"
+              serviceIds={MACRO_QUOTA_IDS}
+              configuredPluginIds={configuredKeySet}
+              compact
+              t={t}
+            />
           </div>
-
-          <div className="settings-providers-detail">
-            {activePlugin ? (
-              <form
-                onSubmit={(e) => void onSaveDetail(e)}
-                className="data-plugin-detail-form"
-              >
-                <div className="settings-modal-row">
-                  <span className="nws-api-name-row">
-                    <strong>{activePlugin.name}</strong>
-                    {(() => {
-                      const guide = getApiProviderGuide(activePlugin.id);
-                      if (!guide) return null;
-                      return (
-                        <>
-                          <span
-                            className="wt-help-ico"
-                            data-tooltip={t(guide.help)}
-                            title={t(guide.help)}
-                            aria-label={t(guide.help)}
-                          >
-                            <CircleHelp size={12} aria-hidden="true" />
-                          </span>
-                          <a
-                            className="nws-api-key-link"
-                            href={guide.docsUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                          >
-                            <span>
-                              {guide.tier === "Free"
-                                ? t("Docs")
-                                : t("Get API key")}
-                            </span>
-                            <ExternalLink size={10} aria-hidden="true" />
-                          </a>
-                        </>
-                      );
-                    })()}
-                  </span>
-                  <span
-                    className="provider-model-pill"
-                    data-state={activePlugin.enabled ? "ready" : "stale"}
+        </>
+      ) : (
+        <>
+          <div className="settings-providers-grid">
+            <div className="settings-providers-list">
+              {tabPlugins.map((p) => {
+                const tel = p.telemetry;
+                const dotState = !p.enabled
+                  ? "disabled"
+                  : tel?.geoBlocked || p.lastStatus === "error"
+                    ? "error"
+                    : (tel?.rateLimitsToday ?? 0) > 0 ||
+                        (tel?.errorsToday ?? 0) > 0
+                      ? "warn"
+                      : "ready";
+                const vStore = storageByVenue.get(p.id);
+                return (
+                  <div
+                    key={p.id}
+                    className="settings-provider-row"
+                    data-active={activePlugin?.id === p.id}
+                    data-disabled={!p.enabled ? "true" : undefined}
                   >
-                    {activePlugin.enabled ? t("Active") : t("Disabled")}
-                  </span>
-                </div>
-
-                {activePlugin.supportsFeed && (
-                  <div className="settings-modal-row">
-                    <span>{t("Data Feed")}</span>
+                    <button
+                      type="button"
+                      className="settings-provider-select"
+                      onClick={() => setSelectedId(p.id)}
+                    >
+                      <span
+                        className="cli-status-dot"
+                        data-state={dotState}
+                        aria-hidden="true"
+                      />
+                      <span className="settings-provider-meta">
+                        <strong>{p.name}</strong>
+                        <small>
+                          {p.enabled ? t("Active") : t("Disabled")}
+                          {subTab === "exchanges"
+                            ? p.id === "hyperliquid" ||
+                              p.id === "lighter" ||
+                              p.id === "solana"
+                              ? ` · ${t("Live + Paper")}`
+                              : ` · ${t("Feed + Paper")}`
+                            : getApiProviderGuide(p.id)?.tier === "Free"
+                              ? ` · ${t("Free · Public")}`
+                              : ""}
+                          {tel?.geoBlocked
+                            ? ` · ${t("Geo-blocked")}`
+                            : (tel?.rateLimitsToday ?? 0) > 0
+                              ? " · 429"
+                              : (tel?.requestsToday ?? 0) > 0
+                                ? ` · ${tel?.requestsToday} req`
+                                : vStore && vStore.totalBars > 0
+                                  ? ` · ${vStore.totalBars.toLocaleString()} ${t("bars")}`
+                                  : ""}
+                          {p.hasApiKey ? ` · ${t("Key")}` : ""}
+                        </small>
+                      </span>
+                    </button>
                     <ToggleSwitch
-                      checked={activePlugin.dataFeedEnabled}
+                      checked={p.enabled}
                       disabled={busy}
                       hideLabel
-                      label={`${t("Data Feed")} ${activePlugin.name}`}
-                      onChange={(v) =>
-                        void updateDataPlugin(core, activePlugin.id, {
-                          dataFeedEnabled: v,
-                        }).then(() => {
-                          notifyDataPluginsChanged();
-                          return load();
-                        })
-                      }
+                      label={`${t("Enable")} ${p.name}`}
+                      onChange={(checked) => void onToggle(p, checked)}
                     />
                   </div>
-                )}
+                );
+              })}
+            </div>
 
-                {activePlugin.supportsTrading && (
+            <div className="settings-providers-detail">
+              {activePlugin ? (
+                <form
+                  onSubmit={(e) => void onSaveDetail(e)}
+                  className="data-plugin-detail-form"
+                >
                   <div className="settings-modal-row">
-                    <span>{t("Trading API")}</span>
-                    <ToggleSwitch
-                      checked={activePlugin.tradingEnabled}
-                      disabled={busy}
-                      hideLabel
-                      label={`${t("Trading API")} ${activePlugin.name}`}
-                      onChange={(v) => {
-                        setBusy(true);
-                        setError("");
-                        void stepUp
-                          .runWithStepUp(
-                            "data-plugin",
-                            "*",
-                            async (stepUpToken) => {
-                              await updateDataPlugin(
-                                core,
-                                activePlugin.id,
-                                { tradingEnabled: v },
-                                stepUpToken,
-                              );
-                              notifyDataPluginsChanged();
-                              await load();
-                            },
-                          )
-                          .catch((err) =>
-                            setError(
-                              err instanceof Error
-                                ? err.message
-                                : "Update failed",
-                            ),
-                          )
-                          .finally(() => setBusy(false));
-                      }}
-                    />
-                  </div>
-                )}
-
-                <label>
-                  {t("Endpoint")}
-                  <input
-                    value={editEndpoint}
-                    onChange={(e) => setEditEndpoint(e.target.value)}
-                    placeholder="https://..."
-                  />
-                </label>
-
-                {getApiProviderGuide(activePlugin.id)?.tier === "Free" ? (
-                  <div className="settings-modal-row">
-                    <span>{t("Authentication")}</span>
-                    <span className="provider-model-pill" data-state="ready">
-                      {t("Free · Public")}
+                    <span className="nws-api-name-row">
+                      <strong>{activePlugin.name}</strong>
+                      {(() => {
+                        const guide = getApiProviderGuide(activePlugin.id);
+                        if (!guide) return null;
+                        return (
+                          <>
+                            <span
+                              className="wt-help-ico"
+                              data-tooltip={t(guide.help)}
+                              title={t(guide.help)}
+                              aria-label={t(guide.help)}
+                            >
+                              <CircleHelp size={12} aria-hidden="true" />
+                            </span>
+                            <a
+                              className="nws-api-key-link"
+                              href={guide.docsUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              <span>
+                                {guide.tier === "Free"
+                                  ? t("Docs")
+                                  : t("Get API key")}
+                              </span>
+                              <ExternalLink size={10} aria-hidden="true" />
+                            </a>
+                          </>
+                        );
+                      })()}
+                    </span>
+                    <span
+                      className="provider-model-pill"
+                      data-state={activePlugin.enabled ? "ready" : "stale"}
+                    >
+                      {activePlugin.enabled ? t("Active") : t("Disabled")}
                     </span>
                   </div>
-                ) : (
+
+                  {(() => {
+                    const tel = activePlugin.telemetry;
+                    const vStore = storageByVenue.get(activePlugin.id);
+                    const isStorageVenue = MARKET_STORAGE_VENUES.has(
+                      activePlugin.id,
+                    );
+                    if (!tel && !vStore && !isStorageVenue) return null;
+                    const errText = tel?.geoBlocked
+                      ? t("Geo-blocked from this region (HTTP 451)")
+                      : (tel?.rateLimitsToday ?? 0) > 0 &&
+                          (tel?.cooldownSec ?? 0) > 0
+                        ? t("Rate-limited (HTTP 429) — backing off")
+                        : tel?.lastError || activePlugin.lastError || "";
+                    const avgMs =
+                      (tel?.avgLatencyMs ?? 0) > 0
+                        ? tel?.avgLatencyMs
+                        : (activePlugin.lastLatencyMs ?? 0);
+                    return (
+                      <div
+                        className="data-telemetry-card"
+                        data-testid="plugin-telemetry-card"
+                      >
+                        <div className="data-telemetry-head">
+                          <span className="nws-api-name-row">
+                            <Activity size={13} aria-hidden="true" />
+                            <strong>{t("Live Fetch & Storage Metrics")}</strong>
+                          </span>
+                          <span className="mono subtle">
+                            {formatWsStateLabel(
+                              tel?.wsState,
+                              activePlugin.enabled,
+                              t,
+                            )}
+                          </span>
+                        </div>
+                        <div className="data-telemetry-grid">
+                          <div className="data-telemetry-cell">
+                            <span className="subtle">{t("Requests")}</span>
+                            <strong className="mono">
+                              {(tel?.requestsToday ?? 0).toLocaleString()}
+                            </strong>
+                          </div>
+                          <div className="data-telemetry-cell">
+                            <span className="subtle">{t("Errors / 429")}</span>
+                            <strong className="mono">
+                              {`${tel?.errorsToday ?? 0} / ${tel?.rateLimitsToday ?? 0}`}
+                            </strong>
+                          </div>
+                          <div className="data-telemetry-cell">
+                            <span className="subtle">{t("Avg Latency")}</span>
+                            <strong className="mono">
+                              {avgMs && avgMs > 0 ? `${avgMs}ms` : "—"}
+                            </strong>
+                          </div>
+                          <div className="data-telemetry-cell">
+                            <span className="subtle">{t("Stored Bars")}</span>
+                            <strong className="mono">
+                              {vStore
+                                ? `${vStore.totalBars.toLocaleString()} (${vStore.seriesCount})`
+                                : "0"}
+                            </strong>
+                          </div>
+                        </div>
+                        {errText && (
+                          <div className="data-telemetry-alert" role="status">
+                            <AlertTriangle size={12} aria-hidden="true" />
+                            <span>{errText}</span>
+                          </div>
+                        )}
+                        {isStorageVenue && (
+                          <div className="agent-actions data-telemetry-actions">
+                            <button
+                              type="button"
+                              className="secondary"
+                              disabled={busy}
+                              data-testid="plugin-repair-gaps-btn"
+                              onClick={() =>
+                                void onRepairVenueGaps(activePlugin.id)
+                              }
+                            >
+                              <Wrench size={12} aria-hidden="true" />
+                              <span>{t("Repair Gaps")}</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="secondary"
+                              disabled={
+                                busy || !vStore || vStore.totalBars === 0
+                              }
+                              data-testid="plugin-export-zip-btn"
+                              onClick={() =>
+                                void onExportVenueZip(activePlugin.id)
+                              }
+                            >
+                              <Download size={12} aria-hidden="true" />
+                              <span>{t("Download ZIP")}</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="secondary"
+                              disabled={busy}
+                              data-testid="plugin-upload-history-btn"
+                              onClick={() => setUploadVenue(activePlugin.id)}
+                            >
+                              <Upload size={12} aria-hidden="true" />
+                              <span>{t("Upload History")}</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
+                  {activePlugin.supportsFeed && (
+                    <div className="settings-modal-row">
+                      <span>{t("Data Feed")}</span>
+                      <ToggleSwitch
+                        checked={activePlugin.dataFeedEnabled}
+                        disabled={busy}
+                        hideLabel
+                        label={`${t("Data Feed")} ${activePlugin.name}`}
+                        onChange={(v) =>
+                          void updateDataPlugin(core, activePlugin.id, {
+                            dataFeedEnabled: v,
+                          }).then(() => {
+                            notifyDataPluginsChanged();
+                            return load();
+                          })
+                        }
+                      />
+                    </div>
+                  )}
+
+                  {activePlugin.supportsTrading && (
+                    <div className="settings-modal-row">
+                      <span>{t("Trading API")}</span>
+                      <ToggleSwitch
+                        checked={activePlugin.tradingEnabled}
+                        disabled={busy}
+                        hideLabel
+                        label={`${t("Trading API")} ${activePlugin.name}`}
+                        onChange={(v) => {
+                          setBusy(true);
+                          setError("");
+                          void stepUp
+                            .runWithStepUp(
+                              "data-plugin",
+                              "*",
+                              async (stepUpToken) => {
+                                await updateDataPlugin(
+                                  core,
+                                  activePlugin.id,
+                                  { tradingEnabled: v },
+                                  stepUpToken,
+                                );
+                                notifyDataPluginsChanged();
+                                await load();
+                              },
+                            )
+                            .catch((err) =>
+                              setError(
+                                err instanceof Error
+                                  ? err.message
+                                  : "Update failed",
+                              ),
+                            )
+                            .finally(() => setBusy(false));
+                        }}
+                      />
+                    </div>
+                  )}
+
                   <label>
-                    {t("API Key")}
+                    {t("Endpoint")}
                     <input
-                      type="password"
-                      autoComplete="off"
-                      value={editApiKey}
-                      onChange={(e) => setEditApiKey(e.target.value)}
-                      placeholder={
-                        activePlugin.hasApiKey
-                          ? activePlugin.maskedApiKey || "Configured"
-                          : t("Optional")
-                      }
+                      value={editEndpoint}
+                      onChange={(e) => setEditEndpoint(e.target.value)}
+                      placeholder="https://..."
                     />
                   </label>
-                )}
 
-                <div className="agent-actions">
-                  <button type="submit" className="primary" disabled={busy}>
-                    {t("Save")}
-                  </button>
-                  <button
-                    type="button"
-                    className="secondary"
-                    disabled={busy || !activePlugin.endpoint}
-                    onClick={() => void onTest(activePlugin.id)}
-                  >
-                    {t("Test")}
-                  </button>
-                  {activePlugin.custom && (
+                  {getApiProviderGuide(activePlugin.id)?.tier === "Free" ? (
+                    <div className="settings-modal-row">
+                      <span>{t("Authentication")}</span>
+                      <span className="provider-model-pill" data-state="ready">
+                        {t("Free · Public")}
+                      </span>
+                    </div>
+                  ) : (
+                    <label>
+                      {t("API Key")}
+                      <input
+                        type="password"
+                        autoComplete="off"
+                        value={editApiKey}
+                        onChange={(e) => setEditApiKey(e.target.value)}
+                        placeholder={
+                          activePlugin.hasApiKey
+                            ? activePlugin.maskedApiKey || "Configured"
+                            : t("Optional")
+                        }
+                      />
+                    </label>
+                  )}
+
+                  <div className="agent-actions">
+                    <button type="submit" className="primary" disabled={busy}>
+                      {t("Save")}
+                    </button>
                     <button
                       type="button"
                       className="secondary"
-                      disabled={busy}
-                      onClick={() => void onDeleteCustom(activePlugin.id)}
+                      disabled={busy || !activePlugin.endpoint}
+                      onClick={() => void onTest(activePlugin.id)}
                     >
-                      <Trash2 size={14} aria-hidden="true" />
-                      <span>{t("Remove")}</span>
+                      {t("Test")}
                     </button>
-                  )}
-                </div>
-              </form>
-            ) : (
-              <p className="subtle">{t("Select a plugin")}</p>
-            )}
+                    {activePlugin.custom && (
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={busy}
+                        onClick={() => void onDeleteCustom(activePlugin.id)}
+                      >
+                        <Trash2 size={14} aria-hidden="true" />
+                        <span>{t("Remove")}</span>
+                      </button>
+                    )}
+                  </div>
+                </form>
+              ) : (
+                <p className="subtle">{t("Select a plugin")}</p>
+              )}
+            </div>
           </div>
-        </div>
+
+          {subTab === "solana" && (
+            <div
+              className="settings-modal-card"
+              data-testid="data-solana-quotas-card"
+            >
+              <div className="settings-modal-row">
+                <span className="nws-api-name-row">
+                  <Shield size={14} aria-hidden="true" />
+                  <strong>{t("Solana & On-Chain Quotas")}</strong>
+                </span>
+              </div>
+              <ServiceQuotasSection
+                core={core}
+                category="data_api"
+                serviceIds={SOLANA_QUOTA_IDS}
+                configuredPluginIds={configuredKeySet}
+                compact
+                t={t}
+              />
+            </div>
+          )}
+        </>
       )}
 
-      {uploadOpen && (
+      {uploadVenue && (
         <HistoricalUploadModal
-          initialVenue="custom"
+          initialVenue={uploadVenue}
           initialSymbol="BTC"
           initialInterval="1h"
-          onClose={() => setUploadOpen(false)}
+          onClose={() => setUploadVenue(null)}
           onUploaded={() => {
-            setUploadOpen(false);
+            setUploadVenue(null);
             notifyDataPluginsChanged();
             void load();
           }}

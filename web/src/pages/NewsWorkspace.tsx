@@ -1073,7 +1073,7 @@ export function NewsWorkspace() {
     setBusy(true);
     setError("");
     try {
-      await startCoreMarketFeeds(reqCore).catch(() => {});
+      await startCoreMarketFeeds(reqCore, { scope: "news" }).catch(() => {});
       for (const packId of [
         "core-macro",
         "crypto-fast-lane",

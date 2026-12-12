@@ -328,6 +328,7 @@ export async function uploadCandlesChunked(
     symbol: string;
     interval: string;
     candles: Candle[];
+    mergeMode?: "fill_missing" | "overwrite";
     chunkSize?: number;
     onProgress?: (uploadedBars: number, totalBars: number) => void;
   },
@@ -342,6 +343,7 @@ export async function uploadCandlesChunked(
       symbol: params.symbol,
       interval: params.interval,
       format: "json",
+      mergeMode: params.mergeMode ?? "fill_missing",
       candles: slice,
     });
     uploaded += slice.length;
