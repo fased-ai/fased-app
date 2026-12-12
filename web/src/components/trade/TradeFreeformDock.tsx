@@ -7,11 +7,13 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   DockviewReact,
   type DockviewApi,
   type DockviewReadyEvent,
   type DockviewTheme,
+  type IDockviewGroupPanel,
   type IDockviewHeaderActionsProps,
   type IDockviewPanelHeaderProps,
   type IDockviewPanelProps,
@@ -35,6 +37,8 @@ import { buildPopoutHash } from "../../trade-workspaces";
 import {
   getTradePaneCatalogEntry,
   getTradeTerminalTemplate,
+  resolveDockDropAction,
+  TRADE_PANE_CATALOG,
 } from "./trade-terminal-templates";
 import "./TradeFreeformDock.css";
 
@@ -46,6 +50,7 @@ const FASED_DOCKVIEW_THEME: DockviewTheme = {
 type FreeformContextValue = {
   workspaceId: string;
   t: (key: string) => string;
+  titles: Record<FreeformPaneId, string>;
   panes: Record<FreeformPaneId, ReactNode>;
   renderChartTile?: (tileId: string) => ReactNode;
   onAddChartTile?: () => string | null;
@@ -79,9 +84,36 @@ const EMPTY_PANES: Record<FreeformPaneId, ReactNode> = {
   studio: null,
 };
 
+const EMPTY_TITLES: Record<FreeformPaneId, string> = {
+  chart: "Chart",
+  ticket: "Ticket",
+  positions: "Positions",
+  orderbook: "Orderbook",
+  tape: "Tape",
+  orderflow: "Flow",
+  options: "Options",
+  watchlist: "Watchlist",
+  alerts: "Alerts",
+  copilot: "Copilot",
+  objects: "Objects",
+  journal: "Journal",
+  tasks: "Tasks",
+  news_wire: "Wire",
+  calendar: "Calendar",
+  news_heatmap: "Heatmap",
+  news_matrix: "Matrix",
+  news_pulse: "Pulse",
+  live_tv: "TV",
+  news_map: "Map",
+  predictions: "Predictions",
+  intel: "Intel",
+  studio: "Studio",
+};
+
 const FreeformPaneContext = createContext<FreeformContextValue>({
   workspaceId: "default",
   t: (k) => k,
+  titles: EMPTY_TITLES,
   panes: EMPTY_PANES,
 });
 
@@ -116,6 +148,10 @@ function ChartTileDockPanel(props: IDockviewPanelProps<{ tileId?: string }>) {
   );
 }
 
+function SwapPinPanel() {
+  return null;
+}
+
 const PANEL_COMPONENTS: Record<
   string,
   React.FunctionComponent<IDockviewPanelProps<any>>
@@ -144,6 +180,7 @@ const PANEL_COMPONENTS: Record<
   intel: makeStaticPanel("intel"),
   studio: makeStaticPanel("studio"),
   chart_tile: ChartTileDockPanel,
+  __swap_pin: SwapPinPanel,
 };
 
 function TradeDockTabHeader(
@@ -185,32 +222,108 @@ function FreeformGroupHeaderActions(props: IDockviewHeaderActionsProps) {
   const [isMaximized, setIsMaximized] = useState<boolean>(() =>
     props.group.api.isMaximized(),
   );
+  const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(
+    null,
+  );
+  const addBtnRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const active = props.activePanel;
   const activeComp = active?.api.component as string | undefined;
   const isChartGroup = activeComp === "chart" || activeComp === "chart_tile";
 
   useEffect(() => {
-    setIsMaximized(props.group.api.isMaximized());
-    const d = props.containerApi.onDidMaximizedGroupChange(() => {
-      setIsMaximized(props.group.api.isMaximized());
-    });
-    return () => d.dispose();
+    const syncMax = () => {
+      const next = props.group.api.isMaximized();
+      setIsMaximized(next);
+      props.group.element?.classList.toggle("is-maximized", next);
+    };
+    syncMax();
+    const d = props.containerApi.onDidMaximizedGroupChange(syncMax);
+    return () => {
+      d.dispose();
+      props.group.element?.classList.remove("is-maximized");
+    };
   }, [props.group, props.containerApi]);
+
+  useEffect(() => {
+    props.group.element?.classList.toggle("is-menu-open", addMenuOpen);
+    if (!addMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (
+        (target && addBtnRef.current?.contains(target)) ||
+        (target && menuRef.current?.contains(target))
+      ) {
+        return;
+      }
+      setAddMenuOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setAddMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      props.group.element?.classList.remove("is-menu-open");
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [addMenuOpen, props.group]);
+
+  const handleToggleAddMenu = () => {
+    setAddMenuOpen((prev) => {
+      const next = !prev;
+      if (next && addBtnRef.current && typeof window !== "undefined") {
+        const rect = addBtnRef.current.getBoundingClientRect();
+        const menuW = 280;
+        const menuH = 340;
+        const left = Math.max(
+          8,
+          Math.min(window.innerWidth - menuW - 8, rect.right - menuW),
+        );
+        const top =
+          rect.bottom + 4 + menuH > window.innerHeight
+            ? Math.max(8, rect.top - menuH - 4)
+            : rect.bottom + 4;
+        setMenuPos({ top, left });
+      }
+      return next;
+    });
+  };
 
   const handleAddChart = () => {
     const newId = ctx.onAddChartTile?.();
     if (!newId) return;
-    const refId = active?.id;
     const created = props.containerApi.addPanel({
       id: `chart-tile-${newId}`,
       component: "chart_tile",
       title: `${ctx.t("Chart")} ${newId.replace(/^tile-/, "")}`,
       params: { tileId: newId },
-      ...(refId
-        ? { position: { referencePanel: refId, direction: "within" } }
-        : {}),
+      position: { referenceGroup: props.group.id, direction: "within" },
     });
     created.api.setActive();
+    setAddMenuOpen(false);
+  };
+
+  const handleAddPaneAsTab = (paneId: FreeformPaneId) => {
+    const existing = props.containerApi.getPanel(paneId);
+    if (existing) {
+      if (existing.group.id !== props.group.id) {
+        existing.api.moveTo({ group: props.group, position: "center" });
+      }
+      existing.api.setActive();
+      setAddMenuOpen(false);
+      return;
+    }
+    const created = props.containerApi.addPanel({
+      id: paneId,
+      component: paneId,
+      title: ctx.titles[paneId] ?? paneId,
+      position: { referenceGroup: props.group.id, direction: "within" },
+    });
+    created.api.setActive();
+    setAddMenuOpen(false);
   };
 
   const handleToggleMaximize = () => {
@@ -239,20 +352,85 @@ function FreeformGroupHeaderActions(props: IDockviewHeaderActionsProps) {
     window.open(url, "_blank", "noopener");
   };
 
+  const openIds = new Set(props.group.panels.map((p) => p.id));
+
   return (
-    <div className={`trd-ff-group-actions ${isMaximized ? "is-visible" : ""}`}>
-      {isChartGroup && ctx.onAddChartTile && (
-        <button
-          type="button"
-          className="trd-ff-ico-btn"
-          data-testid="trade-freeform-add-chart"
-          aria-label={ctx.t("Add Chart")}
-          title={ctx.t("Add Chart")}
-          onClick={handleAddChart}
-        >
-          <Plus size={11} aria-hidden="true" />
-        </button>
-      )}
+    <div
+      className={`trd-ff-group-actions ${isMaximized || addMenuOpen ? "is-visible" : ""}`}
+    >
+      <button
+        ref={addBtnRef}
+        type="button"
+        className={`trd-ff-ico-btn ${addMenuOpen ? "is-active" : ""}`}
+        data-testid="trade-freeform-add-tab"
+        aria-label={ctx.t("Add pane")}
+        aria-haspopup="menu"
+        aria-expanded={addMenuOpen}
+        title={ctx.t("Add pane")}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          handleToggleAddMenu();
+        }}
+      >
+        <Plus size={11} aria-hidden="true" />
+      </button>
+      {addMenuOpen &&
+        menuPos &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={menuRef}
+            className="trd-ff-add-tab-popover"
+            role="menu"
+            data-testid="trade-freeform-add-tab-menu"
+            aria-label={ctx.t("Add pane")}
+            style={{ top: `${menuPos.top}px`, left: `${menuPos.left}px` }}
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            {isChartGroup && ctx.onAddChartTile && (
+              <button
+                type="button"
+                role="menuitem"
+                className="trd-pane-cat-btn trd-ff-add-chart-item"
+                data-testid="trade-freeform-add-chart"
+                onClick={handleAddChart}
+              >
+                <Plus size={11} aria-hidden="true" />
+                <span>{ctx.t("Add Chart")}</span>
+              </button>
+            )}
+            {(
+              [
+                { id: "trading", label: "Trading" },
+                { id: "workflow", label: "Workflow" },
+                { id: "news", label: "News" },
+              ] as const
+            ).map((grp) => (
+              <div className="trd-pane-cat-group" key={grp.id}>
+                <span className="trd-ws-section-label">{ctx.t(grp.label)}</span>
+                <div className="trd-pane-cat-grid">
+                  {TRADE_PANE_CATALOG.filter((p) => p.group === grp.id).map(
+                    (pane) => (
+                      <button
+                        key={pane.id}
+                        type="button"
+                        role="menuitem"
+                        data-testid={`trade-group-add-pane-${pane.id}`}
+                        className={`trd-pane-cat-btn ${openIds.has(pane.id) ? "is-selected" : ""}`}
+                        title={ctx.t(pane.descriptionKey)}
+                        onClick={() => handleAddPaneAsTab(pane.id)}
+                      >
+                        {ctx.t(pane.labelKey)}
+                      </button>
+                    ),
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>,
+          document.body,
+        )}
       {active && (
         <button
           type="button"
@@ -260,6 +438,7 @@ function FreeformGroupHeaderActions(props: IDockviewHeaderActionsProps) {
           data-testid="trade-freeform-maximize"
           aria-label={isMaximized ? ctx.t("Restore") : ctx.t("Maximize")}
           title={isMaximized ? ctx.t("Restore") : ctx.t("Maximize")}
+          onPointerDown={(e) => e.stopPropagation()}
           onClick={handleToggleMaximize}
         >
           {isMaximized ? (
@@ -276,6 +455,7 @@ function FreeformGroupHeaderActions(props: IDockviewHeaderActionsProps) {
           data-testid="trade-freeform-popout"
           aria-label={ctx.t("Pop out")}
           title={ctx.t("Pop out")}
+          onPointerDown={(e) => e.stopPropagation()}
           onClick={handlePopout}
         >
           <ExternalLink size={11} aria-hidden="true" />
@@ -566,6 +746,7 @@ export function TradeFreeformDock({
     () => ({
       workspaceId,
       t,
+      titles,
       panes,
       renderChartTile,
       onAddChartTile,
@@ -575,6 +756,7 @@ export function TradeFreeformDock({
     [
       workspaceId,
       t,
+      titles,
       panes,
       renderChartTile,
       onAddChartTile,
@@ -769,6 +951,100 @@ export function TradeFreeformDock({
       }, 200);
     };
 
+    const syncSingleTabClasses = () => {
+      for (const grp of api.groups) {
+        const realCount = grp.panels.filter(
+          (p) => p.api.component !== "__swap_pin",
+        ).length;
+        grp.element?.classList.toggle("is-single-tab", realCount <= 1);
+      }
+    };
+
+    const swapGroupSlots = (
+      sourceGroup: IDockviewGroupPanel,
+      targetGroup: IDockviewGroupPanel,
+    ) => {
+      const srcPanels = [...sourceGroup.panels].filter(
+        (p) => p.api.component !== "__swap_pin",
+      );
+      const dstPanels = [...targetGroup.panels].filter(
+        (p) => p.api.component !== "__swap_pin",
+      );
+      const srcActive = sourceGroup.activePanel;
+      const dstActive = targetGroup.activePanel;
+      if (srcPanels.length === 0 || dstPanels.length === 0) return;
+
+      const nonce = Date.now().toString(36);
+      const pinSrc = api.addPanel({
+        id: `__swap_src_${nonce}`,
+        component: "__swap_pin",
+        title: "",
+        position: { referenceGroup: sourceGroup.id, direction: "within" },
+        inactive: true,
+      });
+      const pinDst = api.addPanel({
+        id: `__swap_dst_${nonce}`,
+        component: "__swap_pin",
+        title: "",
+        position: { referenceGroup: targetGroup.id, direction: "within" },
+        inactive: true,
+      });
+      const srcGroupTarget = sourceGroup as (typeof api.groups)[number];
+      const dstGroupTarget = targetGroup as (typeof api.groups)[number];
+      try {
+        for (const p of srcPanels) {
+          p.api.moveTo({ group: dstGroupTarget, position: "center" });
+        }
+        for (const p of dstPanels) {
+          p.api.moveTo({ group: srcGroupTarget, position: "center" });
+        }
+      } finally {
+        try {
+          api.removePanel(pinSrc);
+        } catch {
+          /* ignore */
+        }
+        try {
+          api.removePanel(pinDst);
+        } catch {
+          /* ignore */
+        }
+      }
+      dstActive?.api.setActive();
+      srcActive?.api.setActive();
+      syncSingleTabClasses();
+    };
+
+    const evaluateDragEvent = (event: {
+      kind: "tab" | "header_space" | "content" | "edge";
+      position: string;
+      group?: (typeof api.groups)[number];
+      getData: () => { groupId: string; panelId: string | null } | undefined;
+    }) => {
+      const data = event.getData();
+      if (!data) return { action: "allow" as const };
+      const targetGroup = event.group;
+      if (!targetGroup || event.kind === "edge") {
+        return { action: "allow" as const };
+      }
+      const sourceGroup =
+        api.getGroup(data.groupId) ??
+        (data.panelId ? api.getPanel(data.panelId)?.group : undefined);
+      if (!sourceGroup) return { action: "allow" as const };
+      const sourcePanelCount = sourceGroup.panels.filter(
+        (p) => p.api.component !== "__swap_pin",
+      ).length;
+      const action = resolveDockDropAction({
+        kind: event.kind,
+        position: event.position,
+        sameGroup: sourceGroup.id === targetGroup.id,
+        sourcePanelCount,
+      });
+      return { action, sourceGroup, targetGroup, data };
+    };
+
+    syncSingleTabClasses();
+
     for (const d of disposablesRef.current) {
       try {
         d.dispose();
@@ -777,8 +1053,49 @@ export function TradeFreeformDock({
       }
     }
     disposablesRef.current = [
-      api.onDidLayoutChange(scheduleSave),
+      api.onDidLayoutChange(() => {
+        syncSingleTabClasses();
+        scheduleSave();
+      }),
+      api.onDidAddPanel(syncSingleTabClasses),
+      api.onDidActivePanelChange(syncSingleTabClasses),
+      api.onWillShowOverlay((overlayEvent) => {
+        const res = evaluateDragEvent(overlayEvent);
+        if (res.action === "block") {
+          overlayEvent.preventDefault();
+        }
+      }),
+      api.onWillDrop((dropEvent) => {
+        const res = evaluateDragEvent(dropEvent);
+        if (res.action === "block") {
+          dropEvent.preventDefault();
+          return;
+        }
+        if (
+          res.action === "swap_groups" &&
+          res.sourceGroup &&
+          res.targetGroup
+        ) {
+          dropEvent.preventDefault();
+          swapGroupSlots(res.sourceGroup, res.targetGroup);
+          scheduleSave();
+          return;
+        }
+        if (res.action === "split_right" && res.targetGroup && res.data) {
+          const dragged = res.data.panelId
+            ? api.getPanel(res.data.panelId)
+            : res.sourceGroup?.activePanel;
+          if (dragged) {
+            dropEvent.preventDefault();
+            dragged.api.moveTo({ group: res.targetGroup, position: "right" });
+            dragged.api.setActive();
+            syncSingleTabClasses();
+            scheduleSave();
+          }
+        }
+      }),
       api.onDidRemovePanel((panel) => {
+        syncSingleTabClasses();
         if (isRestoringRef.current) return;
         if (panel.api.component === "chart_tile") {
           const tid = String(

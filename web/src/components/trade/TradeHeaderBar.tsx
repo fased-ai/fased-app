@@ -604,25 +604,22 @@ export function TradeHeaderBar({
           <div className="trd-ws-anchor" ref={templateMenuRef}>
             <button
               type="button"
-              className={`trd-tpl-trigger ${templateMenuOpen || freeform ? "is-active" : ""}`}
+              className={`f-icon-btn ${templateMenuOpen || freeform ? "is-active" : ""}`}
               data-testid="trade-template-trigger"
               aria-haspopup="menu"
               aria-expanded={templateMenuOpen}
-              title={t("Templates")}
+              aria-label={t("Templates")}
+              title={`${t("Templates")}: ${t(
+                getTradeTerminalTemplate(
+                  freeform ? terminalTemplate : "compact",
+                ).labelKey,
+              )}`}
               onClick={() => {
                 setTemplateMenuOpen((v) => !v);
                 setAddPaneOpen(false);
               }}
             >
-              <LayoutGrid size={12} aria-hidden="true" />
-              <span className="trd-tpl-trigger-lbl">
-                {t(
-                  getTradeTerminalTemplate(
-                    freeform ? terminalTemplate : "compact",
-                  ).labelKey,
-                )}
-              </span>
-              <ChevronDown size={11} aria-hidden="true" />
+              <LayoutGrid size={14} aria-hidden="true" />
             </button>
             {templateMenuOpen && (
               <div
@@ -664,7 +661,7 @@ export function TradeHeaderBar({
           <div className="trd-ws-anchor" ref={addPaneMenuRef}>
             <button
               type="button"
-              className={`trd-tpl-trigger ${addPaneOpen ? "is-active" : ""}`}
+              className={`f-icon-btn ${addPaneOpen ? "is-active" : ""}`}
               data-testid="trade-add-pane-trigger"
               aria-haspopup="menu"
               aria-expanded={addPaneOpen}
@@ -675,8 +672,7 @@ export function TradeHeaderBar({
                 setTemplateMenuOpen(false);
               }}
             >
-              <Plus size={12} aria-hidden="true" />
-              <span className="trd-tpl-trigger-lbl">{t("Pane")}</span>
+              <Plus size={14} aria-hidden="true" />
             </button>
             {addPaneOpen && (
               <div

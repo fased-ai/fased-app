@@ -701,6 +701,13 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
                 ? Number(xLast) - Number(xPrev)
                 : 8;
 
+            // Anchor macro calendar pills along the bottom edge (just above the time axis)
+            // so they never collide with the top-left OHLC legend, pin counter, or bar countdown,
+            // and stagger horizontally overlapping pills upward cleanly.
+            const placedRows: Array<Array<{ left: number; right: number }>> = [
+              [],
+              [],
+            ];
             for (const ev of st.calendarEvents) {
               let xCoord: number | null = ts.timeToCoordinate(
                 ev.time as UTCTimestamp,
@@ -716,18 +723,8 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
               if (xCoord === null || xCoord < -40 || xCoord > w + 40) continue;
 
               const color = ev.impact === "high" ? colors.danger : colors.warn;
-              context.save();
-              context.strokeStyle = color;
-              context.globalAlpha = 0.55;
-              context.lineWidth = 1;
-              context.setLineDash([3, 3]);
-              context.beginPath();
-              context.moveTo(xCoord, 20);
-              context.lineTo(xCoord, h);
-              context.stroke();
-              context.setLineDash([]);
-
               const pillText = ev.shortLabel || "MACRO";
+              context.save();
               context.font = "600 10px ui-monospace, SFMono-Regular, monospace";
               const tw = context.measureText(pillText).width;
               const pillW = tw + 10;
@@ -736,16 +733,45 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
                 4,
                 Math.min(w - pillW - 4, xCoord - pillW / 2),
               );
-              drawRoundedRect(context, pillX, 4, pillW, pillH, 4);
-              context.fillStyle = colors.surface;
-              context.globalAlpha = 0.92;
-              context.fill();
+              const pillRight = pillX + pillW;
+
+              let rowIdx = -1;
+              for (let r = 0; r < placedRows.length; r += 1) {
+                const collides = placedRows[r].some(
+                  (slot) => pillX < slot.right + 4 && pillRight + 4 > slot.left,
+                );
+                if (!collides) {
+                  rowIdx = r;
+                  placedRows[r].push({ left: pillX, right: pillRight });
+                  break;
+                }
+              }
+
+              const pillY =
+                rowIdx >= 0 ? h - pillH - 6 - rowIdx * (pillH + 4) : h - 6;
+
               context.strokeStyle = color;
+              context.globalAlpha = 0.5;
               context.lineWidth = 1;
+              context.setLineDash([3, 3]);
+              context.beginPath();
+              context.moveTo(xCoord, 22);
+              context.lineTo(xCoord, Math.max(22, pillY));
               context.stroke();
-              context.fillStyle = color;
-              context.textBaseline = "middle";
-              context.fillText(pillText, pillX + 5, 4 + pillH / 2);
+              context.setLineDash([]);
+
+              if (rowIdx >= 0 && pillY >= 24) {
+                drawRoundedRect(context, pillX, pillY, pillW, pillH, 4);
+                context.fillStyle = colors.surface;
+                context.globalAlpha = 0.92;
+                context.fill();
+                context.strokeStyle = color;
+                context.lineWidth = 1;
+                context.stroke();
+                context.fillStyle = color;
+                context.textBaseline = "middle";
+                context.fillText(pillText, pillX + 5, pillY + pillH / 2);
+              }
               context.restore();
             }
           }

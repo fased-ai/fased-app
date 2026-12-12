@@ -28,7 +28,8 @@
   min-width: 0;
   min-height: 0;
   padding: 8px 14px 10px;
-  overflow: hidden;
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 
 .trd-pane-title-row,
@@ -227,8 +228,8 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
-  flex: 1 1 auto;
-  min-height: 0;
+  flex: 1 0 auto;
+  min-height: max(100%, 740px);
   overflow: hidden;
 }
 
@@ -608,6 +609,7 @@ select.trd-tif-inline {
 }
 
 /* Visible Chromium 7px Scrollbars */
+.trd-body::-webkit-scrollbar,
 .trd-pro-rail-body::-webkit-scrollbar,
 .trd-ws-popover::-webkit-scrollbar,
 .trd-center::-webkit-scrollbar,
@@ -626,6 +628,7 @@ select.trd-tif-inline {
   height: 7px;
 }
 
+.trd-body::-webkit-scrollbar-track,
 .trd-pro-rail-body::-webkit-scrollbar-track,
 .trd-ws-popover::-webkit-scrollbar-track,
 .trd-center::-webkit-scrollbar-track,
@@ -643,6 +646,7 @@ select.trd-tif-inline {
   background: var(--wt-sb-track);
 }
 
+.trd-body::-webkit-scrollbar-thumb,
 .trd-pro-rail-body::-webkit-scrollbar-thumb,
 .trd-ws-popover::-webkit-scrollbar-thumb,
 .trd-center::-webkit-scrollbar-thumb,
@@ -661,6 +665,7 @@ select.trd-tif-inline {
   border-radius: 999px;
 }
 
+.trd-body::-webkit-scrollbar-thumb:hover,
 .trd-pro-rail-body::-webkit-scrollbar-thumb:hover,
 .trd-ws-popover::-webkit-scrollbar-thumb:hover,
 .trd-center::-webkit-scrollbar-thumb:hover,
@@ -679,6 +684,7 @@ select.trd-tif-inline {
 }
 
 @supports not selector(::-webkit-scrollbar) {
+  .trd-body,
   .trd-pro-rail-body,
   .trd-ws-popover,
   .trd-center,
@@ -1052,12 +1058,12 @@ select.trd-tif-inline {
   position: relative;
   z-index: 15;
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   flex-shrink: 0;
   align-items: center;
-  gap: 4px;
-  min-height: 32px;
-  padding: 2px 8px;
+  gap: 2px;
+  min-height: 30px;
+  padding: 2px 6px;
   background: var(--wt-surface);
   border-bottom: 1px solid var(--wt-border);
 }
@@ -1813,28 +1819,30 @@ select.trd-tif-inline {
 .trade-symbol-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 9px;
-  font-size: 12.5px;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px;
+  font-size: 12px;
   color: var(--wt-text);
   background: var(--wt-raised);
   border: 0;
   border-radius: var(--radius-xs);
+  white-space: nowrap;
   cursor: pointer;
 }
 
 .trade-symbol-pill span {
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--wt-muted);
 }
 
 .trade-interval-pills,
 .trade-tile-icon-group {
   display: inline-flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
 }
 
 .trade-tile-icon-group {
@@ -5200,7 +5208,7 @@ select.trd-tif-inline {
 /* PR 5C.2: TradingView Right Dock, 7-Tab Bottom Dock, #mine Popovers & Mobile Switcher */
 .trd-dock-card {
   flex: 1 1 0;
-  min-height: 158px;
+  min-height: 196px;
   padding: 8px 10px;
   gap: 6px;
   overflow: hidden;
@@ -6707,16 +6715,18 @@ select.trd-tif-inline {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  height: 26px;
-  min-height: 26px;
-  padding: 0 7px;
+  gap: 3px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0 5px;
   border: 0;
   border-radius: var(--radius-xs);
   background: transparent;
   color: var(--wt-text-2);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition:
     background 110ms ease,
@@ -6731,8 +6741,8 @@ select.trd-tif-inline {
 }
 
 :root.wt .trd-bar-trigger.trd-bar-icon {
-  width: 26px;
-  min-width: 26px;
+  width: 24px;
+  min-width: 24px;
   padding: 0;
 }
 
@@ -6745,11 +6755,12 @@ select.trd-tif-inline {
   display: inline-flex;
   align-items: center;
   gap: 1px;
+  flex-shrink: 0;
 }
 
 :root.wt .trd-bar-trigger.trd-scale-btn {
-  padding: 0 6px;
-  font-size: 11px;
+  padding: 0 4px;
+  font-size: 10.5px;
 }
 
 .trd-ohlc-vals {
@@ -9062,6 +9073,15 @@ select.trd-tif-inline {
 }
 
 @media (max-width: 768px) {
+  .trd-grid {
+    min-height: 0;
+  }
+
+  .trade-tile-bar,
+  .trade-tile-icon-group {
+    flex-wrap: wrap;
+  }
+
   .trade-tile-icon-group .trade-tile-popover.trd-layers-popover,
   .trd-layers-popover,
   .trd-tpl-popover,

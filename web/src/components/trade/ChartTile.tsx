@@ -2792,6 +2792,7 @@ export const ChartTile = memo(function ChartTile({
               type="button"
               className="trade-symbol-pill"
               data-symbol={tile.symbol}
+              title={`${symbolDisplay} · ${venueDisplayName(tile.venue)}`}
               aria-expanded={openMenu === "symbol"}
               onClick={() =>
                 setOpenMenu((m) => (m === "symbol" ? null : "symbol"))
@@ -2801,8 +2802,7 @@ export const ChartTile = memo(function ChartTile({
               {matchedHlInstrument?.isSpot && (
                 <span className="trd-market-badge">{t("Spot")}</span>
               )}
-              <span>{venueDisplayName(tile.venue)}</span>
-              <ChevronDown size={12} aria-hidden="true" />
+              <ChevronDown size={11} aria-hidden="true" />
             </button>
             {openMenu === "symbol" && (
               <MarketPickerPopover
