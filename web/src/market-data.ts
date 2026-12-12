@@ -824,6 +824,8 @@ export type TreasuryYieldPoint = {
   y30y?: number;
   spread2s10s?: number;
   spread3m10s?: number;
+  spread2s10sBps?: number;
+  spread3m10sBps?: number;
 };
 
 export type TreasuryYieldCurveSnapshot = {
@@ -850,9 +852,19 @@ export type SpotETFFlowSeries = {
   days: ETFFlowDay[];
 };
 
+export type SpotETFTickerQuote = {
+  symbol: string;
+  asset: string;
+  price: number;
+  changePct: number;
+  volumeUsd: number;
+  date?: string;
+};
+
 export type SpotETFFlowsSnapshot = {
   btc?: SpotETFFlowSeries;
   eth?: SpotETFFlowSeries;
+  tickers?: SpotETFTickerQuote[];
   source: string;
   fixture?: boolean;
   updatedAt: number;

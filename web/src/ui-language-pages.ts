@@ -12593,4 +12593,10 @@ export const pageCopy = {
     "此地区无法访问 Binance 合约，现货行情已启用。",
     "이 지역에서는 Binance 선물을 사용할 수 없습니다. 현물 피드가 활성화되어 있습니다.",
   ],
+  "Spot ETF Activity": [
+    "Активность спотовых ETF",
+    "Actividad de ETF spot",
+    "现货 ETF 交易动态",
+    "현물 ETF 거래 동향",
+  ],
 } satisfies Record<string, [string, string, string, string]>;

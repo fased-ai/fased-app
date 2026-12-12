@@ -578,85 +578,85 @@ func (c *upstreamClient) fetchDeFiLlamaIntel(ctx context.Context, nowSec int64) 
 		topFees                      []DeFiFeeProtocolEntry
 		stableHist                   []DeFiStablecoinPoint
 	)
-	if dRaw, dErr := c.get(ctx, "https://api.llama.fi/overview/dexs?excludeTotalDataChart=true&excludeTotalDataChartBreakdown=true"); dErr == nil {
-		var dResp struct {
-			Total24h  float64 `json:"total24h"`
-			Total7d   float64 `json:"total7d"`
-			Protocols []struct {
-				Name     string   `json:"name"`
-				Total24h *float64 `json:"total24h"`
-				Total7d  *float64 `json:"total7d"`
-				Change1d *float64 `json:"change_1d"`
-			} `json:"protocols"`
-		}
-		if json.Unmarshal(dRaw, &dResp) == nil {
-			dexVol24h = dResp.Total24h
-			dexVol7d = dResp.Total7d
-			list := make([]DeFiDexVolumeEntry, 0, len(dResp.Protocols))
-			for _, pr := range dResp.Protocols {
-				if pr.Total24h == nil || *pr.Total24h <= 0 {
-					continue
-				}
-				v7, c1 := 0.0, 0.0
-				if pr.Total7d != nil {
-					v7 = *pr.Total7d
-				}
-				if pr.Change1d != nil {
-					c1 = *pr.Change1d
-				}
-				list = append(list, DeFiDexVolumeEntry{
-					Name:        pr.Name,
-					Volume24h:   *pr.Total24h,
-					Volume7d:    v7,
-					Change1dPct: c1,
-				})
-			}
-			sort.Slice(list, func(i, j int) bool { return list[i].Volume24h > list[j].Volume24h })
-			if len(list) > 8 {
-				list = list[:8]
-			}
-			topDexes = list
-		}
+	var dResp struct {
+		Total24h  float64 `json:"total24h"`
+		Total7d   float64 `json:"total7d"`
+		Protocols []struct {
+			Name     string   `json:"name"`
+			Total24h *float64 `json:"total24h"`
+			Total7d  *float64 `json:"total7d"`
+			Change1d *float64 `json:"change_1d"`
+		} `json:"protocols"`
 	}
-	if fRaw, fErr := c.get(ctx, "https://api.llama.fi/overview/fees?excludeTotalDataChart=true&excludeTotalDataChartBreakdown=true"); fErr == nil {
-		var fResp struct {
-			Total24h  float64 `json:"total24h"`
-			Protocols []struct {
-				Name     string   `json:"name"`
-				Category string   `json:"category"`
-				Total24h *float64 `json:"total24h"`
-				Total7d  *float64 `json:"total7d"`
-				Change1d *float64 `json:"change_1d"`
-			} `json:"protocols"`
-		}
-		if json.Unmarshal(fRaw, &fResp) == nil {
-			fees24h = fResp.Total24h
-			list := make([]DeFiFeeProtocolEntry, 0, len(fResp.Protocols))
-			for _, pr := range fResp.Protocols {
-				if pr.Total24h == nil || *pr.Total24h <= 0 {
-					continue
-				}
-				v7, c1 := 0.0, 0.0
-				if pr.Total7d != nil {
-					v7 = *pr.Total7d
-				}
-				if pr.Change1d != nil {
-					c1 = *pr.Change1d
-				}
-				list = append(list, DeFiFeeProtocolEntry{
-					Name:        pr.Name,
-					Category:    pr.Category,
-					Fees24hUSD:  *pr.Total24h,
-					Fees7dUSD:   v7,
-					Change1dPct: c1,
-				})
+	if c.streamGetLimit(ctx, "https://api.llama.fi/overview/dexs?excludeTotalDataChart=true&excludeTotalDataChartBreakdown=true", 24<<20, func(r io.Reader) error {
+		return json.NewDecoder(r).Decode(&dResp)
+	}) == nil {
+		dexVol24h = dResp.Total24h
+		dexVol7d = dResp.Total7d
+		list := make([]DeFiDexVolumeEntry, 0, len(dResp.Protocols))
+		for _, pr := range dResp.Protocols {
+			if pr.Total24h == nil || *pr.Total24h <= 0 {
+				continue
 			}
-			sort.Slice(list, func(i, j int) bool { return list[i].Fees24hUSD > list[j].Fees24hUSD })
-			if len(list) > 8 {
-				list = list[:8]
+			v7, c1 := 0.0, 0.0
+			if pr.Total7d != nil {
+				v7 = *pr.Total7d
 			}
-			topFees = list
+			if pr.Change1d != nil {
+				c1 = *pr.Change1d
+			}
+			list = append(list, DeFiDexVolumeEntry{
+				Name:        pr.Name,
+				Volume24h:   *pr.Total24h,
+				Volume7d:    v7,
+				Change1dPct: c1,
+			})
 		}
+		sort.Slice(list, func(i, j int) bool { return list[i].Volume24h > list[j].Volume24h })
+		if len(list) > 8 {
+			list = list[:8]
+		}
+		topDexes = list
+	}
+	var fResp struct {
+		Total24h  float64 `json:"total24h"`
+		Protocols []struct {
+			Name     string   `json:"name"`
+			Category string   `json:"category"`
+			Total24h *float64 `json:"total24h"`
+			Total7d  *float64 `json:"total7d"`
+			Change1d *float64 `json:"change_1d"`
+		} `json:"protocols"`
+	}
+	if c.streamGetLimit(ctx, "https://api.llama.fi/overview/fees?excludeTotalDataChart=true&excludeTotalDataChartBreakdown=true", 24<<20, func(r io.Reader) error {
+		return json.NewDecoder(r).Decode(&fResp)
+	}) == nil {
+		fees24h = fResp.Total24h
+		list := make([]DeFiFeeProtocolEntry, 0, len(fResp.Protocols))
+		for _, pr := range fResp.Protocols {
+			if pr.Total24h == nil || *pr.Total24h <= 0 {
+				continue
+			}
+			v7, c1 := 0.0, 0.0
+			if pr.Total7d != nil {
+				v7 = *pr.Total7d
+			}
+			if pr.Change1d != nil {
+				c1 = *pr.Change1d
+			}
+			list = append(list, DeFiFeeProtocolEntry{
+				Name:        pr.Name,
+				Category:    pr.Category,
+				Fees24hUSD:  *pr.Total24h,
+				Fees7dUSD:   v7,
+				Change1dPct: c1,
+			})
+		}
+		sort.Slice(list, func(i, j int) bool { return list[i].Fees24hUSD > list[j].Fees24hUSD })
+		if len(list) > 8 {
+			list = list[:8]
+		}
+		topFees = list
 	}
 	if hRaw, hErr := c.get(ctx, "https://stablecoins.llama.fi/stablecoincharts/all"); hErr == nil {
 		var hRows []struct {
