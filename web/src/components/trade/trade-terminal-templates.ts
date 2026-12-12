@@ -472,3 +472,39 @@ export function computeSimpleSMCMarkers(
   }
   return out.slice(-16);
 }
+
+export type DockDropAction = "allow" | "block" | "swap_groups" | "split_right";
+
+/**
+ * Decides how a dragged pane interacts with a target pane group:
+ * - Never nest a dragged pane into another group's tab bar (users add tabs explicitly via the pane `+` button).
+ * - Allow reordering tabs within the same group.
+ * - Allow edge/side splits (`left`/`right`/`top`/`bottom`/`edge`) to occupy an adjacent slot.
+ * - On center drop over another group, swap slots 1:1 (if solo) or split beside it (if extracted from a tabbed group).
+ */
+export function resolveDockDropAction(params: {
+  kind: "tab" | "header_space" | "content" | "edge";
+  position: string;
+  sameGroup: boolean;
+  sourcePanelCount: number;
+}): DockDropAction {
+  if (params.kind === "edge") return "allow";
+  if (params.sameGroup) {
+    return params.kind === "tab" ? "allow" : "block";
+  }
+  if (params.kind === "tab" || params.kind === "header_space") {
+    return "block";
+  }
+  if (
+    params.position === "left" ||
+    params.position === "right" ||
+    params.position === "top" ||
+    params.position === "bottom"
+  ) {
+    return "allow";
+  }
+  if (params.position === "center") {
+    return params.sourcePanelCount <= 1 ? "swap_groups" : "split_right";
+  }
+  return "block";
+}

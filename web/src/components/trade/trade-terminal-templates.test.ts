@@ -16,6 +16,7 @@ import {
   getTradeTerminalTemplate,
   isNewsBridgePaneId,
   MAX_TRADE_CHART_TILES,
+  resolveDockDropAction,
   TRADE_GRID_LAYOUTS,
   TRADE_PANE_CATALOG,
   TRADE_TERMINAL_TEMPLATES,
@@ -40,6 +41,72 @@ describe("PR 6D modular trade terminal templates & overlays", () => {
     expect(isNewsBridgePaneId("news_wire")).toBe(true);
     expect(isNewsBridgePaneId("live_tv")).toBe(true);
     expect(isNewsBridgePaneId("orderbook")).toBe(false);
+  });
+
+  it("blocks cross-group tab nesting on drag while allowing swaps, splits, and same-group reorder", () => {
+    // Reorder tabs within the same group is allowed.
+    expect(
+      resolveDockDropAction({
+        kind: "tab",
+        position: "center",
+        sameGroup: true,
+        sourcePanelCount: 2,
+      }),
+    ).toBe("allow");
+    // Dropping onto another group's tab bar or header space is blocked (use pane `+` icon to add tabs).
+    expect(
+      resolveDockDropAction({
+        kind: "tab",
+        position: "center",
+        sameGroup: false,
+        sourcePanelCount: 1,
+      }),
+    ).toBe("block");
+    expect(
+      resolveDockDropAction({
+        kind: "header_space",
+        position: "center",
+        sameGroup: false,
+        sourcePanelCount: 1,
+      }),
+    ).toBe("block");
+    // Dropping onto left/right/top/bottom splits into an independent slot.
+    for (const pos of ["left", "right", "top", "bottom"]) {
+      expect(
+        resolveDockDropAction({
+          kind: "content",
+          position: pos,
+          sameGroup: false,
+          sourcePanelCount: 1,
+        }),
+      ).toBe("allow");
+    }
+    // Center drop on another pane swaps 1:1 when solo, or splits beside when pulled from a tabbed group.
+    expect(
+      resolveDockDropAction({
+        kind: "content",
+        position: "center",
+        sameGroup: false,
+        sourcePanelCount: 1,
+      }),
+    ).toBe("swap_groups");
+    expect(
+      resolveDockDropAction({
+        kind: "content",
+        position: "center",
+        sameGroup: false,
+        sourcePanelCount: 2,
+      }),
+    ).toBe("split_right");
+    // Outer layout edge splits are always allowed.
+    expect(
+      resolveDockDropAction({
+        kind: "edge",
+        position: "right",
+        sameGroup: false,
+        sourcePanelCount: 1,
+      }),
+    ).toBe("allow");
   });
 
   it("expands chart grid capacity to 18 tiles (6x3)", () => {

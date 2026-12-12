@@ -1688,12 +1688,17 @@ test("PR 5C.3: Smooth Drawing Engine, Live Indicators & Settings, Scales, DOM Ve
       await replayBar.getByTestId("chart-replay-exit-tile-1").click();
     }
 
-    // 6. Freeform v2 + Add Chart & Chromeless Popout Shell
+    // 6. Freeform v2 + Per-Pane Add Tab / Add Chart & Chromeless Popout Shell
     await page.getByTestId("trade-ws-trigger").click();
     await page.getByTestId("trade-preset-freeform").click();
     const dock = page.getByTestId("trade-freeform-dock");
     await expect(dock).toBeVisible();
-    const addChartBtn = dock.getByTestId("trade-freeform-add-chart").first();
+    const chartGroup = dock.locator(".dv-groupview").first();
+    await chartGroup.hover();
+    const addTabBtn = chartGroup.getByTestId("trade-freeform-add-tab");
+    await expect(addTabBtn).toBeVisible();
+    await addTabBtn.click();
+    const addChartBtn = page.getByTestId("trade-freeform-add-chart");
     await expect(addChartBtn).toBeVisible();
     await addChartBtn.click();
 
@@ -2513,6 +2518,16 @@ test("PR 6D: modular 18-column terminal templates, split Orderbook/Tape/Options,
     await expect(dock).toBeVisible({ timeout: 12000 });
     await expect(dock.getByTestId("orderflow-pane-dom")).toBeVisible();
     await expect(dock.getByTestId("orderflow-pane-tape")).toBeVisible();
+
+    // Add a tab inside a specific pane group via its hover-revealed `+` icon.
+    const bookGroup = dock
+      .locator(".dv-groupview")
+      .filter({ has: page.getByTestId("orderflow-pane-dom") })
+      .first();
+    await bookGroup.hover();
+    await bookGroup.getByTestId("trade-freeform-add-tab").click();
+    await page.getByTestId("trade-group-add-pane-alerts").click();
+    await expect(dock.getByTestId("trade-dock-pane-alerts")).toBeVisible();
 
     // Add TV pane (confirm 0 iframes on standby) + Options pane (zero 412 errors).
     await page.getByTestId("trade-add-pane-trigger").click();
