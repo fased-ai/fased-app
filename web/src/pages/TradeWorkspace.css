@@ -227,8 +227,10 @@
 .trd-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr);
   gap: 8px;
   flex: 1 0 auto;
+  height: max(100%, 740px);
   min-height: max(100%, 740px);
   overflow: hidden;
 }
@@ -2704,7 +2706,14 @@ select.trd-tif-inline {
 
   .trd-grid {
     grid-template-columns: minmax(0, 1fr);
+    height: auto;
+    min-height: 0;
     overflow: visible;
+  }
+
+  .trd-tape-scroll {
+    flex: 1 1 auto;
+    max-height: 55dvh;
   }
 
   .trd-workspace-frame {
@@ -7951,7 +7960,7 @@ select.trd-tif-inline {
 .trd-tape-scroll {
   display: flex;
   flex-direction: column;
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
