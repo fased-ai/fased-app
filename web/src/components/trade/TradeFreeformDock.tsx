@@ -805,19 +805,43 @@ export function TradeFreeformDock({
     isCompactRef.current = isCompact;
     isRestoringRef.current = true;
     api.clear();
-    buildTemplateFreeformLayout(
-      api,
-      templateIdRef.current,
-      titlesRef.current,
-      isCompact,
-      tRef.current("Chart"),
-    );
+    let restoredCustom = false;
+    if (
+      !isCompact &&
+      savedLayoutRef.current &&
+      typeof savedLayoutRef.current === "object" &&
+      !Array.isArray(savedLayoutRef.current)
+    ) {
+      try {
+        api.fromJSON(savedLayoutRef.current as unknown as SerializedDockview);
+        if (api.totalPanels > 0) {
+          restoredCustom = true;
+        }
+      } catch {
+        api.clear();
+      }
+    }
+    if (!restoredCustom) {
+      buildTemplateFreeformLayout(
+        api,
+        templateIdRef.current,
+        titlesRef.current,
+        isCompact,
+        tRef.current("Chart"),
+      );
+    }
+    for (const grp of api.groups) {
+      const realCount = grp.panels.filter(
+        (p) => p.api.component !== "__swap_pin",
+      ).length;
+      grp.element?.classList.toggle("is-single-tab", realCount <= 1);
+    }
     window.setTimeout(() => {
       if (apiRef.current === api) {
         isRestoringRef.current = false;
       }
     }, 0);
-    if (!isCompact) {
+    if (!isCompact && !restoredCustom) {
       try {
         onSaveRef.current(api.toJSON() as unknown as Record<string, unknown>);
       } catch {

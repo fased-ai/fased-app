@@ -7,25 +7,15 @@ import {
   Copy,
   Download,
   ExternalLink,
-  Layers,
-  LayoutGrid,
   Pencil,
   Plus,
+  SlidersHorizontal,
   Trash2,
   Upload,
   X,
 } from "../../icons";
-import type {
-  FreeformPaneId,
-  TradeLayoutMode,
-  TradeLinkGroup,
-  TradeTerminalTemplateId,
-} from "../../market-data";
-import {
-  TRADE_GRID_LAYOUTS,
-  TRADE_PANE_CATALOG,
-  TRADE_TERMINAL_TEMPLATES,
-} from "./trade-terminal-templates";
+import type { TradeLayoutMode, TradeLinkGroup } from "../../market-data";
+import { TRADE_GRID_LAYOUTS } from "./trade-terminal-templates";
 import {
   buildWorkspaceHash,
   exportWorkspaceStoreJson,
@@ -34,7 +24,7 @@ import {
   type TradeWorkspaceStore,
 } from "../../trade-workspaces";
 
-type InlinePanel = "none" | "rename" | "saveTemplate" | "manageTemplates";
+type InlinePanel = "none" | "rename";
 
 const GRID_LAYOUTS = TRADE_GRID_LAYOUTS;
 
@@ -56,17 +46,12 @@ export function TradeWorkspaceMenu({
   layout,
   layoutPreset,
   freeform = false,
-  terminalTemplate = "compact",
   syncCrosshair,
   syncSymbol,
   syncInterval,
   linkGroup,
   onSetLayout,
   onSetLayoutPreset,
-  onSetFreeform,
-  onSelectTerminalTemplate,
-  onResetFreeform,
-  onFocusFreeformPane,
   onToggleCrosshair,
   onToggleSyncSymbol,
   onToggleSyncInterval,
@@ -77,26 +62,18 @@ export function TradeWorkspaceMenu({
   onRename,
   onDelete,
   onToggleCompactTabs,
-  onSaveTemplate,
-  onApplyTemplate,
-  onDeleteTemplate,
   onImportBackup,
 }: {
   store: TradeWorkspaceStore;
   layout: TradeLayoutMode;
   layoutPreset: "default" | "flipped" | "pro";
   freeform?: boolean;
-  terminalTemplate?: TradeTerminalTemplateId;
   syncCrosshair: boolean;
   syncSymbol: boolean;
   syncInterval: boolean;
   linkGroup: TradeLinkGroup;
   onSetLayout: (layout: TradeLayoutMode) => void;
   onSetLayoutPreset: (preset: "default" | "flipped" | "pro") => void;
-  onSetFreeform?: (enabled: boolean) => void;
-  onSelectTerminalTemplate?: (tpl: TradeTerminalTemplateId) => void;
-  onResetFreeform?: () => void;
-  onFocusFreeformPane?: (paneId: FreeformPaneId) => void;
   onToggleCrosshair: () => void;
   onToggleSyncSymbol: () => void;
   onToggleSyncInterval: () => void;
@@ -107,9 +84,6 @@ export function TradeWorkspaceMenu({
   onRename: (id: string, nextName: string) => void;
   onDelete: (id: string) => void;
   onToggleCompactTabs: () => void;
-  onSaveTemplate: (name: string) => void;
-  onApplyTemplate: (templateId: string) => void;
-  onDeleteTemplate: (templateId: string) => void;
   onImportBackup: (raw: string) => { ok: true } | { ok: false; error: string };
 }) {
   const { t } = useUI();
@@ -207,7 +181,7 @@ export function TradeWorkspaceMenu({
           setImportError("");
         }}
       >
-        <LayoutGrid size={14} aria-hidden="true" />
+        <SlidersHorizontal size={14} aria-hidden="true" />
         {linkGroup !== "none" && (
           <span className={`trd-link-dot is-${linkGroup}`} aria-hidden="true" />
         )}
@@ -318,43 +292,6 @@ export function TradeWorkspaceMenu({
               ))}
             </div>
 
-            <div className="trd-ws-subrow-label">{t("Templates")}</div>
-            <div
-              className="trd-ws-freeform-pills"
-              role="group"
-              aria-label={t("Templates")}
-            >
-              {TRADE_TERMINAL_TEMPLATES.map((tpl) => {
-                const isActiveTpl =
-                  (tpl.modular && freeform && terminalTemplate === tpl.id) ||
-                  (!tpl.modular && !freeform);
-                return (
-                  <button
-                    key={tpl.id}
-                    type="button"
-                    data-testid={
-                      tpl.id === "scalper"
-                        ? "trade-preset-freeform"
-                        : `trade-ws-template-${tpl.id}`
-                    }
-                    className={`trade-mini-btn ${isActiveTpl ? "is-selected" : ""}`}
-                    aria-pressed={isActiveTpl}
-                    onClick={() => {
-                      if (onSelectTerminalTemplate) {
-                        onSelectTerminalTemplate(tpl.id);
-                      } else if (tpl.modular) {
-                        onSetFreeform?.(true);
-                      } else {
-                        onSetFreeform?.(false);
-                      }
-                    }}
-                  >
-                    {t(tpl.labelKey)}
-                  </button>
-                );
-              })}
-            </div>
-
             {!freeform && (
               <>
                 <div className="trd-ws-subrow-label">{t("Dock")}</div>
@@ -379,45 +316,6 @@ export function TradeWorkspaceMenu({
                   })}
                 </div>
               </>
-            )}
-
-            {freeform && (
-              <div
-                className="trd-ws-freeform-bar"
-                data-testid="trade-freeform-controls"
-              >
-                <div className="trd-ws-freeform-head">
-                  <span className="trd-ws-subrow-label">{t("Panes")}</span>
-                  {onResetFreeform && (
-                    <button
-                      type="button"
-                      className="trade-mini-btn"
-                      data-testid="trade-freeform-reset"
-                      onClick={() => {
-                        onResetFreeform();
-                        setOpen(false);
-                      }}
-                    >
-                      {t("Reset layout")}
-                    </button>
-                  )}
-                </div>
-                {onFocusFreeformPane && (
-                  <div className="trd-ws-freeform-pills">
-                    {TRADE_PANE_CATALOG.map((pane) => (
-                      <button
-                        key={pane.id}
-                        type="button"
-                        className="trade-mini-btn"
-                        data-testid={`trade-freeform-pane-${pane.id}`}
-                        onClick={() => onFocusFreeformPane(pane.id)}
-                      >
-                        {t(pane.labelKey)}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
             )}
 
             <div
@@ -557,99 +455,6 @@ export function TradeWorkspaceMenu({
                   <Check size={12} aria-hidden="true" />
                 </button>
               </form>
-            )}
-
-            <button
-              type="button"
-              className="trd-ws-item"
-              data-testid="trade-ws-save-template"
-              onClick={() => {
-                setDraftName(`${active.name} Template`);
-                setInlinePanel((p) =>
-                  p === "saveTemplate" ? "none" : "saveTemplate",
-                );
-              }}
-            >
-              <Layers size={14} aria-hidden="true" />
-              <span>{t("Save as template...")}</span>
-            </button>
-
-            {inlinePanel === "saveTemplate" && (
-              <form
-                className="trd-ws-inline-form"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (draftName.trim()) {
-                    onSaveTemplate(draftName);
-                  }
-                  setInlinePanel("none");
-                }}
-              >
-                <input
-                  value={draftName}
-                  onChange={(e) => setDraftName(e.target.value)}
-                  maxLength={48}
-                  autoFocus
-                  aria-label={t("Save as template...")}
-                />
-                <button type="submit" className="wt-btn-ghost">
-                  <Check size={12} aria-hidden="true" />
-                </button>
-              </form>
-            )}
-
-            <button
-              type="button"
-              className="trd-ws-item"
-              data-testid="trade-ws-manage-templates"
-              onClick={() =>
-                setInlinePanel((p) =>
-                  p === "manageTemplates" ? "none" : "manageTemplates",
-                )
-              }
-            >
-              <Layers size={14} aria-hidden="true" />
-              <span>{t("Manage templates...")}</span>
-              {store.templates.length > 0 && (
-                <span className="trd-ws-sym-hint">
-                  {store.templates.length}
-                </span>
-              )}
-            </button>
-
-            {inlinePanel === "manageTemplates" && (
-              <div className="trd-ws-saved-list">
-                {store.templates.length === 0 ? (
-                  <div className="trd-ws-empty">{t("No saved templates")}</div>
-                ) : (
-                  store.templates.map((tpl) => (
-                    <div key={tpl.id} className="trd-ws-saved-row">
-                      <button
-                        type="button"
-                        className="trd-ws-saved-pick"
-                        onClick={() => {
-                          onApplyTemplate(tpl.id);
-                          setInlinePanel("none");
-                          setOpen(false);
-                        }}
-                      >
-                        <span>{tpl.name}</span>
-                        <span className="trd-ws-sym-hint">
-                          {workspaceLabelSummary(tpl.config)}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        className="trd-ws-mini-icon"
-                        aria-label={`${t("Delete")} ${tpl.name}`}
-                        onClick={() => onDeleteTemplate(tpl.id)}
-                      >
-                        <Trash2 size={12} aria-hidden="true" />
-                      </button>
-                    </div>
-                  ))
-                )}
-              </div>
             )}
 
             <button

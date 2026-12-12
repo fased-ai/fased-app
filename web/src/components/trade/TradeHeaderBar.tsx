@@ -5,16 +5,22 @@ import {
   ChevronDown,
   Copy,
   Database,
-  LayoutGrid,
+  LayoutDashboard,
   Plus,
   Radio,
   RefreshCw,
+  RotateCcw,
   Shield,
   ShieldAlert,
   ShieldCheck,
   Star,
+  Trash2,
   Zap,
 } from "../../icons";
+import {
+  workspaceLabelSummary,
+  type TradeWorkspaceTemplate,
+} from "../../trade-workspaces";
 import {
   formatCompactMarketCap,
   formatCompactVolume,
@@ -67,7 +73,12 @@ export function TradeHeaderBar({
   feedsBusy,
   terminalTemplate = "compact",
   freeform = false,
+  customTemplates = [],
   onSelectTerminalTemplate,
+  onResetLayout,
+  onSaveCustomTemplate,
+  onApplyCustomTemplate,
+  onDeleteCustomTemplate,
   onAddPane,
   addPaneMenuNonce = 0,
   portfolioPill,
@@ -103,7 +114,12 @@ export function TradeHeaderBar({
   feedsBusy: boolean;
   terminalTemplate?: TradeTerminalTemplateId;
   freeform?: boolean;
+  customTemplates?: TradeWorkspaceTemplate[];
   onSelectTerminalTemplate?: (tpl: TradeTerminalTemplateId) => void;
+  onResetLayout?: () => void;
+  onSaveCustomTemplate?: (name: string) => void;
+  onApplyCustomTemplate?: (templateId: string) => void;
+  onDeleteCustomTemplate?: (templateId: string) => void;
   onAddPane?: (paneId: FreeformPaneId) => void;
   addPaneMenuNonce?: number;
   portfolioPill?: ReactNode;
@@ -126,6 +142,8 @@ export function TradeHeaderBar({
   const [marketPickerOpen, setMarketPickerOpen] = useState(false);
   const [auditOpen, setAuditOpen] = useState(false);
   const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
+  const [saveTplOpen, setSaveTplOpen] = useState(false);
+  const [saveTplDraft, setSaveTplDraft] = useState("");
   const [addPaneOpen, setAddPaneOpen] = useState(false);
   const [mintCopied, setMintCopied] = useState(false);
   const marketPickerRef = useRef<HTMLDivElement | null>(null);
@@ -616,10 +634,11 @@ export function TradeHeaderBar({
               )}`}
               onClick={() => {
                 setTemplateMenuOpen((v) => !v);
+                setSaveTplOpen(false);
                 setAddPaneOpen(false);
               }}
             >
-              <LayoutGrid size={14} aria-hidden="true" />
+              <LayoutDashboard size={14} aria-hidden="true" />
             </button>
             {templateMenuOpen && (
               <div
@@ -628,6 +647,23 @@ export function TradeHeaderBar({
                 data-testid="trade-template-menu"
                 aria-label={t("Templates")}
               >
+                <div className="trd-tpl-section-head">
+                  <span className="trd-ws-section-label">{t("Built-in")}</span>
+                  {freeform && onResetLayout && (
+                    <button
+                      type="button"
+                      className="trd-tpl-reset-btn"
+                      data-testid="trade-freeform-reset"
+                      onClick={() => {
+                        onResetLayout();
+                        setTemplateMenuOpen(false);
+                      }}
+                    >
+                      <RotateCcw size={11} aria-hidden="true" />
+                      <span>{t("Reset layout")}</span>
+                    </button>
+                  )}
+                </div>
                 {TRADE_TERMINAL_TEMPLATES.map((tpl) => {
                   const isCurrent =
                     (tpl.modular && freeform && terminalTemplate === tpl.id) ||
@@ -653,6 +689,115 @@ export function TradeHeaderBar({
                     </button>
                   );
                 })}
+                {(onSaveCustomTemplate ||
+                  onApplyCustomTemplate ||
+                  customTemplates.length > 0) && (
+                  <>
+                    <div className="trd-ws-divider" />
+                    <div className="trd-tpl-section-head">
+                      <span className="trd-ws-section-label">
+                        {t("Custom")}
+                      </span>
+                      {customTemplates.length > 0 && (
+                        <span className="trd-ws-sym-hint mono">
+                          {customTemplates.length}
+                        </span>
+                      )}
+                    </div>
+                    {customTemplates.length === 0 ? (
+                      <div className="trd-ws-empty">
+                        {t("No saved templates")}
+                      </div>
+                    ) : (
+                      <div
+                        className="trd-tpl-custom-list"
+                        data-testid="trade-custom-templates-list"
+                      >
+                        {customTemplates.map((tpl) => (
+                          <div key={tpl.id} className="trd-ws-saved-row">
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="trd-ws-saved-pick"
+                              data-testid={`trade-custom-template-${tpl.id}`}
+                              onClick={() => {
+                                onApplyCustomTemplate?.(tpl.id);
+                                setTemplateMenuOpen(false);
+                              }}
+                            >
+                              <span>{tpl.name}</span>
+                              <span className="trd-ws-sym-hint">
+                                {workspaceLabelSummary(tpl.config)}
+                              </span>
+                            </button>
+                            {onDeleteCustomTemplate && (
+                              <button
+                                type="button"
+                                className="trd-ws-mini-icon"
+                                data-testid={`trade-delete-template-${tpl.id}`}
+                                aria-label={`${t("Delete")} ${tpl.name}`}
+                                title={t("Delete")}
+                                onClick={() => onDeleteCustomTemplate(tpl.id)}
+                              >
+                                <Trash2 size={12} aria-hidden="true" />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {onSaveCustomTemplate &&
+                      (!saveTplOpen ? (
+                        <button
+                          type="button"
+                          className="trd-ws-item trd-tpl-save-trigger"
+                          data-testid="trade-save-template-btn"
+                          onClick={() => {
+                            setSaveTplDraft(
+                              `${t(
+                                getTradeTerminalTemplate(
+                                  freeform ? terminalTemplate : "compact",
+                                ).labelKey,
+                              )} Custom`,
+                            );
+                            setSaveTplOpen(true);
+                          }}
+                        >
+                          <Plus size={12} aria-hidden="true" />
+                          <span>{t("Save as template...")}</span>
+                        </button>
+                      ) : (
+                        <form
+                          className="trd-ws-inline-form"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            if (saveTplDraft.trim()) {
+                              onSaveCustomTemplate(saveTplDraft.trim());
+                            }
+                            setSaveTplDraft("");
+                            setSaveTplOpen(false);
+                          }}
+                        >
+                          <input
+                            value={saveTplDraft}
+                            onChange={(e) => setSaveTplDraft(e.target.value)}
+                            maxLength={48}
+                            autoFocus
+                            data-testid="trade-save-template-input"
+                            aria-label={t("Save as template...")}
+                          />
+                          <button
+                            type="submit"
+                            className="wt-btn-ghost"
+                            data-testid="trade-save-template-submit"
+                            aria-label={t("Save")}
+                          >
+                            <Check size={12} aria-hidden="true" />
+                          </button>
+                        </form>
+                      ))}
+                  </>
+                )}
               </div>
             )}
           </div>

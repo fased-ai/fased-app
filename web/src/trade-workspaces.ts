@@ -472,6 +472,26 @@ export function applyTemplateAsWorkspace(
   };
 }
 
+export function applyTemplateToActiveWorkspace(
+  store: TradeWorkspaceStore,
+  templateId: string,
+): TradeWorkspaceStore {
+  const tpl = store.templates.find((t) => t.id === templateId);
+  if (!tpl) return store;
+  return {
+    ...store,
+    workspaces: store.workspaces.map((w) =>
+      w.id === store.activeWorkspaceId
+        ? {
+            ...w,
+            updatedAt: new Date().toISOString(),
+            config: cloneTradeWorkspaceConfig(tpl.config),
+          }
+        : w,
+    ),
+  };
+}
+
 export function deleteTemplate(
   store: TradeWorkspaceStore,
   templateId: string,

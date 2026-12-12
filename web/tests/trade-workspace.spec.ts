@@ -906,25 +906,24 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     await expect(page.getByTestId("trade-pro-rail")).toBeVisible();
   }
 
-  // Opt-in Modular Dockview layout (dockview-react lazy chunk) + reset + restore Compact.
-  await page.getByTestId("trade-ws-trigger").click();
-  await page.getByTestId("trade-preset-freeform").click();
+  // Opt-in Modular Dockview layout (dockview-react lazy chunk) via Templates popover + reset + restore Compact.
+  await page.getByTestId("trade-template-trigger").click();
+  await page.getByTestId("trade-template-btn-scalper").click();
   await expect(page.getByTestId("trade-freeform-dock")).toBeVisible({
     timeout: 12000,
   });
-  await expect(page.getByTestId("trade-freeform-controls")).toBeVisible();
   const freeformOverflow = await page.evaluate(
     () =>
       document.documentElement.scrollWidth -
       document.documentElement.clientWidth,
   );
   expect(freeformOverflow).toBeLessThanOrEqual(0);
+  await page.getByTestId("trade-template-trigger").click();
   await page.getByTestId("trade-freeform-reset").click();
   await expect(page.getByTestId("trade-freeform-dock")).toBeVisible();
 
-  await page.getByTestId("trade-ws-trigger").click();
-  await page.getByTestId("trade-ws-template-compact").click();
-  await page.getByTestId("trade-ws-trigger").click();
+  await page.getByTestId("trade-template-trigger").click();
+  await page.getByTestId("trade-template-btn-compact").click();
   await expect(page.getByTestId("trade-freeform-dock")).toBeHidden();
   await expect(page.getByTestId("trade-chart-grid")).toBeVisible();
   if (!isMobile) {
@@ -1689,8 +1688,8 @@ test("PR 5C.3: Smooth Drawing Engine, Live Indicators & Settings, Scales, DOM Ve
     }
 
     // 6. Freeform v2 + Per-Pane Add Tab / Add Chart & Chromeless Popout Shell
-    await page.getByTestId("trade-ws-trigger").click();
-    await page.getByTestId("trade-preset-freeform").click();
+    await page.getByTestId("trade-template-trigger").click();
+    await page.getByTestId("trade-template-btn-scalper").click();
     const dock = page.getByTestId("trade-freeform-dock");
     await expect(dock).toBeVisible();
     const chartGroup = dock.locator(".dv-groupview").first();
@@ -2562,8 +2561,31 @@ test("PR 6D: modular 18-column terminal templates, split Orderbook/Tape/Options,
     await expect(dock.getByTestId("trade-dock-pane-copilot")).toBeVisible();
     await expect(dock.getByTestId("trade-dock-pane-alerts")).toBeVisible();
 
-    // Return cleanly to Compact template.
+    // Save custom template from Templates popover, return to Compact, then re-apply custom template live.
     await page.getByTestId("trade-template-trigger").click();
+    await page.getByTestId("trade-save-template-btn").click();
+    await page.getByTestId("trade-save-template-input").fill("My Desk");
+    await page.getByTestId("trade-save-template-submit").click();
+    await expect(page.getByTestId("trade-custom-templates-list")).toContainText(
+      "My Desk",
+    );
+    await page.getByTestId("trade-template-btn-compact").click();
+    await expect(page.getByTestId("trade-freeform-dock")).toBeHidden();
+    await expect(page.getByTestId("trade-chart-grid")).toBeVisible();
+
+    await page.getByTestId("trade-template-trigger").click();
+    await page
+      .locator('[data-testid^="trade-custom-template-"]')
+      .first()
+      .click();
+    await expect(page.getByTestId("trade-freeform-dock")).toBeVisible();
+
+    // Clean up custom template and return cleanly to Compact template.
+    await page.getByTestId("trade-template-trigger").click();
+    await page
+      .locator('[data-testid^="trade-delete-template-"]')
+      .first()
+      .click();
     await page.getByTestId("trade-template-btn-compact").click();
     await expect(page.getByTestId("trade-freeform-dock")).toBeHidden();
     await expect(page.getByTestId("trade-chart-grid")).toBeVisible();
