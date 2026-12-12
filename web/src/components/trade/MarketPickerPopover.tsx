@@ -467,6 +467,7 @@ export function MarketPickerPopover({
   const [dexChain, setDexChain] = useState<string>("base");
   const [dexPools, setDexPools] = useState<MultiChainDEXPool[]>([]);
   const [loadingDexPools, setLoadingDexPools] = useState(false);
+  const dexAutoEnabledRef = useRef(false);
 
   const [favorites, setFavorites] = useState<FavoriteMarketItem[]>(() =>
     loadFavoriteMarkets(),
@@ -728,13 +729,11 @@ export function MarketPickerPopover({
     }
     let alive = true;
     setLoadingDexPools(true);
-    const enabledSet = new Set(venues.map((v) => v.trim().toLowerCase()));
-    const dexEnabled =
-      enabledSet.has("geckoterminal_dex") || enabledSet.has("dex");
     const timer = window.setTimeout(
       () => {
         void (async () => {
-          if (!dexEnabled) {
+          if (!dexAutoEnabledRef.current) {
+            dexAutoEnabledRef.current = true;
             await updateDataPlugin(core, "geckoterminal_dex", {
               enabled: true,
               dataFeedEnabled: true,
@@ -772,7 +771,7 @@ export function MarketPickerPopover({
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [core, dexChain, draftVenue, query, venues]);
+  }, [core, dexChain, draftVenue, query]);
 
   // Search Solana tokens across 3,800+ verified tokens, 2,100+ tokenized stocks/ETFs/RWAs, or exact Base58 mint.
   useEffect(() => {

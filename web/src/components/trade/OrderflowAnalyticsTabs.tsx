@@ -374,6 +374,10 @@ export function MacroIntelTabView({
   cot?: CFTCCOTSnapshot | null;
   btcOnchain?: BTCOnchainStatsSnapshot | null;
 }) {
+  const spread2s10sBps =
+    treasury?.latest?.spread2s10sBps ?? treasury?.latest?.spread2s10s ?? 0;
+  const spread3m10sBps =
+    treasury?.latest?.spread3m10sBps ?? treasury?.latest?.spread3m10s ?? 0;
   return (
     <div className="trade-pane-body trade-intel-stack">
       {treasury?.latest?.date && (
@@ -393,35 +397,33 @@ export function MacroIntelTabView({
             </li>
             <li>
               <span>2s10s Spread</span>
-              <span
-                className={
-                  (treasury.latest.spread2s10s ?? 0) < 0 ? "wt-neg" : "wt-pos"
-                }
-              >
-                {(treasury.latest.spread2s10s ?? 0) >= 0 ? "+" : ""}
-                {(treasury.latest.spread2s10s ?? 0).toFixed(0)} bps
+              <span className={spread2s10sBps < 0 ? "wt-neg" : "wt-pos"}>
+                {spread2s10sBps >= 0 ? "+" : ""}
+                {spread2s10sBps.toFixed(0)} bps
               </span>
             </li>
             <li>
               <span>3m10s Spread</span>
-              <span
-                className={
-                  (treasury.latest.spread3m10s ?? 0) < 0 ? "wt-neg" : "wt-pos"
-                }
-              >
-                {(treasury.latest.spread3m10s ?? 0) >= 0 ? "+" : ""}
-                {(treasury.latest.spread3m10s ?? 0).toFixed(0)} bps
+              <span className={spread3m10sBps < 0 ? "wt-neg" : "wt-pos"}>
+                {spread3m10sBps >= 0 ? "+" : ""}
+                {spread3m10sBps.toFixed(0)} bps
               </span>
             </li>
           </ul>
         </section>
       )}
 
-      {(etfFlows?.btc || etfFlows?.eth) && (
+      {(etfFlows?.btc ||
+        etfFlows?.eth ||
+        (etfFlows?.tickers?.length ?? 0) > 0) && (
         <section data-testid="intel-etf-section">
-          <h3>{t("Spot ETF Net Flows")}</h3>
+          <h3>
+            {etfFlows?.btc || etfFlows?.eth
+              ? t("Spot ETF Net Flows")
+              : t("Spot ETF Activity")}
+          </h3>
           <ul className="trade-intel-list mono">
-            {etfFlows.btc && (
+            {etfFlows?.btc && (
               <li>
                 <span>BTC ({etfFlows.btc.latestDate})</span>
                 <span
@@ -436,7 +438,7 @@ export function MacroIntelTabView({
                 </span>
               </li>
             )}
-            {etfFlows.eth && (
+            {etfFlows?.eth && (
               <li>
                 <span>ETH ({etfFlows.eth.latestDate})</span>
                 <span
@@ -451,6 +453,22 @@ export function MacroIntelTabView({
                 </span>
               </li>
             )}
+            {!etfFlows?.btc &&
+              !etfFlows?.eth &&
+              (etfFlows?.tickers ?? []).slice(0, 6).map((tk) => (
+                <li key={tk.symbol}>
+                  <span>
+                    {tk.symbol} <small className="subtle">{tk.asset}</small>
+                  </span>
+                  <span className={tk.changePct >= 0 ? "wt-pos" : "wt-neg"}>
+                    ${tk.price.toFixed(2)} ({tk.changePct >= 0 ? "+" : ""}
+                    {tk.changePct.toFixed(2)}%)
+                    {tk.volumeUsd > 0
+                      ? ` · $${formatCompactVolume(tk.volumeUsd)}`
+                      : ""}
+                  </span>
+                </li>
+              ))}
           </ul>
         </section>
       )}

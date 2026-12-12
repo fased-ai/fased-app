@@ -629,13 +629,25 @@ type SpotETFFlowSeries struct {
 	Days            []ETFFlowDay `json:"days"`
 }
 
-// SpotETFFlowsSnapshot bundles daily BTC & ETH Spot ETF institutional flows.
+// SpotETFTickerQuote summarizes live public market activity for a U.S. Spot Crypto ETF
+// (used as an honest zero-key fallback when Farside HTML tables are behind bot-protection).
+type SpotETFTickerQuote struct {
+	Symbol    string  `json:"symbol"`
+	Asset     string  `json:"asset"` // BTC | ETH
+	Price     float64 `json:"price"`
+	ChangePct float64 `json:"changePct"`
+	VolumeUSD float64 `json:"volumeUsd"`
+	Date      string  `json:"date,omitempty"`
+}
+
+// SpotETFFlowsSnapshot bundles daily BTC & ETH Spot ETF institutional flows or live ETF activity.
 type SpotETFFlowsSnapshot struct {
-	BTC       *SpotETFFlowSeries `json:"btc,omitempty"`
-	ETH       *SpotETFFlowSeries `json:"eth,omitempty"`
-	Source    string             `json:"source"`
-	Fixture   bool               `json:"fixture,omitempty"`
-	UpdatedAt int64              `json:"updatedAt"`
+	BTC       *SpotETFFlowSeries   `json:"btc,omitempty"`
+	ETH       *SpotETFFlowSeries   `json:"eth,omitempty"`
+	Tickers   []SpotETFTickerQuote `json:"tickers,omitempty"`
+	Source    string               `json:"source"`
+	Fixture   bool                 `json:"fixture,omitempty"`
+	UpdatedAt int64                `json:"updatedAt"`
 }
 
 var (
@@ -845,6 +857,24 @@ func (s *Service) GetSpotETFFlows(ctx context.Context) (SpotETFFlowsSnapshot, er
 		}()
 		wg.Wait()
 		if btcSeries == nil && ethSeries == nil {
+			// Honest zero-key fallback: when Farside HTML tables are unavailable or challenge-gated,
+			// query live public U.S. Spot Crypto ETF market turnover & price action via Yahoo Finance
+			// without fabricating creation/redemption flow numbers.
+			tickers := s.fetchYahooSpotETFQuotes(fCtx)
+			if len(tickers) > 0 {
+				if s.cfg.QuotaRecordFunc != nil {
+					s.cfg.QuotaRecordFunc("etf_flows", "intel", "query1.finance.yahoo.com", len(tickers))
+				}
+				snap := SpotETFFlowsSnapshot{
+					Tickers:   tickers,
+					Source:    "yahoo_etf_activity",
+					UpdatedAt: nowSec,
+				}
+				if s.etfFlowCache != nil {
+					s.etfFlowCache.set("etf:flows", snap, spotETFFlowCacheTTL)
+				}
+				return snap, nil
+			}
 			if btcErr != nil {
 				return nil, btcErr
 			}
@@ -869,6 +899,108 @@ func (s *Service) GetSpotETFFlows(ctx context.Context) (SpotETFFlowsSnapshot, er
 	}
 	snap, _ := val.(SpotETFFlowsSnapshot)
 	return snap, nil
+}
+
+func (s *Service) fetchYahooSpotETFQuotes(ctx context.Context) []SpotETFTickerQuote {
+	type target struct {
+		sym   string
+		asset string
+	}
+	targets := []target{
+		{sym: "IBIT", asset: "BTC"},
+		{sym: "FBTC", asset: "BTC"},
+		{sym: "BITB", asset: "BTC"},
+		{sym: "ARKB", asset: "BTC"},
+		{sym: "ETHA", asset: "ETH"},
+		{sym: "FETH", asset: "ETH"},
+	}
+	results := make([]SpotETFTickerQuote, len(targets))
+	var wg sync.WaitGroup
+	for i, tgt := range targets {
+		wg.Add(1)
+		go func(idx int, t target) {
+			defer wg.Done()
+			u := fmt.Sprintf("https://query1.finance.yahoo.com/v8/finance/chart/%s?range=5d&interval=1d", url.PathEscape(t.sym))
+			raw, err := s.client.get(ctx, u)
+			if err != nil {
+				return
+			}
+			var doc struct {
+				Chart struct {
+					Result []struct {
+						Meta struct {
+							RegularMarketPrice float64 `json:"regularMarketPrice"`
+							ChartPreviousClose float64 `json:"chartPreviousClose"`
+							PreviousClose      float64 `json:"previousClose"`
+							RegularMarketVol   float64 `json:"regularMarketVolume"`
+							RegularMarketTime  int64   `json:"regularMarketTime"`
+						} `json:"meta"`
+						Indicators struct {
+							Quote []struct {
+								Close  []*float64 `json:"close"`
+								Volume []*float64 `json:"volume"`
+							} `json:"quote"`
+						} `json:"indicators"`
+					} `json:"result"`
+				} `json:"chart"`
+			}
+			if json.Unmarshal(raw, &doc) != nil || len(doc.Chart.Result) == 0 {
+				return
+			}
+			res := doc.Chart.Result[0]
+			price := res.Meta.RegularMarketPrice
+			if price <= 0 {
+				return
+			}
+			prev := res.Meta.PreviousClose
+			if len(res.Indicators.Quote) > 0 {
+				closes := res.Indicators.Quote[0].Close
+				for j := len(closes) - 2; j >= 0; j-- {
+					if closes[j] != nil && *closes[j] > 0 {
+						prev = *closes[j]
+						break
+					}
+				}
+			}
+			if prev <= 0 {
+				prev = res.Meta.ChartPreviousClose
+			}
+			chg := 0.0
+			if prev > 0 {
+				chg = ((price - prev) / prev) * 100
+			}
+			volShares := res.Meta.RegularMarketVol
+			if volShares <= 0 && len(res.Indicators.Quote) > 0 {
+				vols := res.Indicators.Quote[0].Volume
+				for j := len(vols) - 1; j >= 0; j-- {
+					if vols[j] != nil && *vols[j] > 0 {
+						volShares = *vols[j]
+						break
+					}
+				}
+			}
+			dateStr := ""
+			if res.Meta.RegularMarketTime > 0 {
+				dateStr = time.Unix(res.Meta.RegularMarketTime, 0).UTC().Format("2006-01-02")
+			}
+			results[idx] = SpotETFTickerQuote{
+				Symbol:    t.sym,
+				Asset:     t.asset,
+				Price:     math.Round(price*100) / 100,
+				ChangePct: math.Round(chg*100) / 100,
+				VolumeUSD: math.Round(volShares * price),
+				Date:      dateStr,
+			}
+		}(i, tgt)
+	}
+	wg.Wait()
+	out := make([]SpotETFTickerQuote, 0, len(results))
+	for _, r := range results {
+		if r.Symbol != "" && r.Price > 0 {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // ---------------------------------------------------------------------------
