@@ -8423,7 +8423,7 @@ select.trd-tif-inline {
   border: 0;
   border-radius: var(--radius-xs);
   background: var(--shell-primary);
-  color: var(--shell-primary-ink);
+  color: var(--shell-primary-text);
   font-size: 12px;
   font-weight: 700;
   cursor: pointer;

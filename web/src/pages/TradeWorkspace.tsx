@@ -4142,7 +4142,12 @@ export function TradeWorkspace() {
     setTradeError("");
     try {
       await cancelTradeOrder(core, id);
-      await refreshTrade();
+      await Promise.all([
+        refreshTrade(),
+        selectedVenueAccount
+          ? refreshVenueAccountState(selectedVenueAccount.id, activeHlVault)
+          : Promise.resolve(),
+      ]);
       broadcastBusRef.current?.post({
         type: "refresh_orders",
         reason: "order",
