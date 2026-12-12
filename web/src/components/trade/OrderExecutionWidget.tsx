@@ -1114,11 +1114,12 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                   ? t("Paper")
                   : selectedAccount.label}
               </span>
-              {selectedVenueAccount?.network === "testnet" && (
-                <span className="wt-role-chip trd-acct-mini-tag">
-                  {t("Testnet")}
-                </span>
-              )}
+              {selectedVenueAccount?.network === "testnet" &&
+                !selectedAccount.label.toLowerCase().includes("testnet") && (
+                  <span className="wt-role-chip trd-acct-mini-tag">
+                    {t("Testnet")}
+                  </span>
+                )}
               {selectedVaultAddress && (
                 <span
                   className="wt-role-chip trd-acct-mini-tag"

@@ -323,27 +323,48 @@
   justify-content: space-between;
   gap: 5px;
   flex-shrink: 0;
-  padding: 5px 10px;
+  padding: 5px 8px;
   border-bottom: 1px solid var(--wt-border);
   background: var(--wt-surface);
 }
 
-.trd-ticket-head-left,
+.trd-ticket-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.trd-ticket-head-left .trade-tile-menu-anchor {
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
 .trd-ticket-head-actions {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  min-width: 0;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.trd-ticket-head-actions .icon-button {
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
 }
 
 .trd-acct-trigger {
   height: 26px;
-  padding: 0 8px;
+  padding: 0 7px;
   font-size: 12px;
   font-weight: 600;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .trd-mkt-kind-chip {
+  flex-shrink: 0;
   font-size: 10.5px;
   letter-spacing: 0.02em;
 }
@@ -1262,7 +1283,7 @@ select.trd-tif-inline {
 .wt-strat-more-menu {
   left: auto;
   right: 0;
-  min-width: 148px;
+  min-width: 158px;
   z-index: 45;
 }
 
@@ -4489,6 +4510,7 @@ select.trd-tif-inline {
 
 .trd-tpsl-inline {
   margin-top: 2px;
+  align-items: end;
 }
 
 .trd-tpsl-preview {
@@ -8020,11 +8042,8 @@ select.trd-tif-inline {
 }
 
 /* PR 6B: Order Ticket v2 — 1-line header, segmented dot sliders, Multi-TP, Risk Position Sizer */
-.trd-acct-trigger {
-  max-width: 158px;
-}
-
 .trd-acct-trigger-name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -8039,8 +8058,13 @@ select.trd-tif-inline {
 .trd-ticket-head-left .wt-account-popover {
   left: 0;
   right: auto;
-  min-width: 236px;
-  max-width: 280px;
+  min-width: 248px;
+  max-width: 292px;
+}
+
+.trd-ticket-head-left .wt-account-popover .wt-muted-mini {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .trd-acct-subacct-block {
@@ -8310,42 +8334,21 @@ select.trd-tif-inline {
   font-size: 11.5px;
 }
 
-/* Risk-% Position Sizer Modal */
-.trd-sizer-modal {
+/* Risk-% Position Sizer Modal (rendered inside shared top-layer <Dialog>) */
+.trd-sizer-dialog {
+  width: min(440px, calc(100vw - 24px));
+}
+
+.trd-sizer-content {
   display: flex;
   flex-direction: column;
-  width: min(440px, calc(100vw - 24px));
-  max-height: calc(100dvh - 32px);
-  border-radius: var(--radius);
-  background: var(--wt-surface);
-  box-shadow: var(--wt-shadow);
-  overflow: hidden;
-}
-
-.trd-sizer-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 12px 14px;
-  border-bottom: 1px solid var(--wt-border);
-}
-
-.trd-sizer-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 13.5px;
-  font-weight: 700;
-  color: var(--wt-text);
+  gap: 10px;
 }
 
 .trd-sizer-body {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 14px;
-  overflow-y: auto;
 }
 
 .trd-sizer-side-row {
@@ -8410,9 +8413,8 @@ select.trd-tif-inline {
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  padding: 10px 14px;
+  padding-top: 10px;
   border-top: 1px solid var(--wt-border);
-  background: var(--wt-surface);
 }
 
 .trd-sizer-apply-btn {

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Calculator, X } from "../../icons";
+import { Dialog } from "../shared";
 import { useUI } from "../../ui-preferences";
 import { formatMarketPrice } from "../../market-data";
 import { formatCurrencyUSD } from "../../quantlab-desk";
@@ -100,15 +100,6 @@ export function PositionSizerModal({
     initialTakeProfit,
   ]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
-
   const calc = useMemo(
     () =>
       computeRiskPositionSize({
@@ -153,35 +144,15 @@ export function PositionSizerModal({
   };
 
   return (
-    <div
-      className="modal-backdrop"
-      role="presentation"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+    <Dialog
+      title={`${t("Position Sizer")} · ${symbol}`}
+      onClose={onClose}
+      className="wt-modal-compact trd-sizer-dialog"
     >
       <div
-        className="trd-sizer-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label={t("Risk Position Sizer")}
+        className="trd-sizer-content"
         data-testid="risk-position-sizer-modal"
       >
-        <div className="trd-sizer-head">
-          <div className="trd-sizer-title">
-            <Calculator size={15} aria-hidden="true" />
-            <span>{`${t("Position Sizer")} · ${symbol}`}</span>
-          </div>
-          <button
-            type="button"
-            className="icon-button"
-            aria-label={t("Close")}
-            onClick={onClose}
-          >
-            <X size={14} aria-hidden="true" />
-          </button>
-        </div>
-
         <div className="trd-sizer-body">
           <div className="trd-sizer-side-row">
             <button
@@ -443,6 +414,6 @@ export function PositionSizerModal({
           </button>
         </div>
       </div>
-    </div>
+    </Dialog>
   );
 }
