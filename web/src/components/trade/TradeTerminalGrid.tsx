@@ -52,6 +52,7 @@ import type {
   JupiterSwapQuoteRequest,
   JupiterSwapQuoteResponse,
   SolanaTokenMeta,
+  SolanaTokenSecurityAudit,
   VenueAccountPublic,
   VenueHistoricalOrder,
   VenueOpenOrder,
@@ -118,6 +119,9 @@ export function TradeTerminalGrid({
   hlInstruments = [],
   activeInstrument = null,
   activeSolanaMeta = null,
+  activeSolanaAudit = null,
+  solanaAuditBusy = false,
+  onRefreshSolanaAudit,
   customFeeds = [],
   activeByokProviders = [],
   activeSolanaWalletId = "all",
@@ -290,6 +294,9 @@ export function TradeTerminalGrid({
   hlInstruments?: Instrument[];
   activeInstrument?: Instrument | null;
   activeSolanaMeta?: SolanaTokenMeta | null;
+  activeSolanaAudit?: SolanaTokenSecurityAudit | null;
+  solanaAuditBusy?: boolean;
+  onRefreshSolanaAudit?: () => Promise<void> | void;
   customFeeds?: CustomFeedSummary[];
   activeByokProviders?: ("birdeye" | "coingecko_pro" | "mobula")[];
   activeSolanaWalletId?: string;
@@ -929,6 +936,16 @@ export function TradeTerminalGrid({
     </div>
   ) : null;
 
+  const isSolanaActive =
+    (activeTile?.venue || "").trim().toLowerCase() === "solana";
+  const handleSelectSolanaPool = useCallback(
+    (poolAddress: string) => {
+      if (!activeTile) return;
+      onUpdateTile({ ...activeTile, pool: poolAddress });
+    },
+    [activeTile, onUpdateTile],
+  );
+
   const orderflowNode = activeTile ? (
     <OrderflowPane
       venue={activeTile.venue}
@@ -938,6 +955,12 @@ export function TradeTerminalGrid({
       tab={config.orderflowTab}
       activeInstrument={activeInstrument}
       activeSolanaMeta={activeSolanaMeta}
+      activeSolanaAudit={activeSolanaAudit}
+      solanaAuditBusy={solanaAuditBusy}
+      onRefreshSolanaAudit={onRefreshSolanaAudit}
+      activePool={activeTile.pool}
+      solanaCluster={solanaBalance?.cluster}
+      onSelectPool={handleSelectSolanaPool}
       deribitEnabled={deribitEnabled}
       onEnableDeribit={onEnableDeribit}
       streamClient={streamClient}
@@ -969,6 +992,12 @@ export function TradeTerminalGrid({
         lockedView={lockedView}
         activeInstrument={activeInstrument}
         activeSolanaMeta={activeSolanaMeta}
+        activeSolanaAudit={activeSolanaAudit}
+        solanaAuditBusy={solanaAuditBusy}
+        onRefreshSolanaAudit={onRefreshSolanaAudit}
+        activePool={activeTile.pool}
+        solanaCluster={solanaBalance?.cluster}
+        onSelectPool={handleSelectSolanaPool}
         deribitEnabled={deribitEnabled}
         onEnableDeribit={onEnableDeribit}
         streamClient={streamClient}
@@ -1032,9 +1061,9 @@ export function TradeTerminalGrid({
       chart: t("Chart"),
       ticket: t("Ticket"),
       positions: t("Positions"),
-      orderbook: t("Orderbook"),
-      tape: t("Tape"),
-      orderflow: t("Market"),
+      orderbook: isSolanaActive ? t("Audit") : t("Orderbook"),
+      tape: isSolanaActive ? t("Swaps") : t("Tape"),
+      orderflow: isSolanaActive ? t("Pools") : t("Market"),
       options: t("Options"),
       watchlist: t("Watchlist"),
       alerts: t("Alerts"),
@@ -1053,7 +1082,7 @@ export function TradeTerminalGrid({
       intel: t("News"),
       studio: t("Studio"),
     }),
-    [t],
+    [t, isSolanaActive],
   );
 
   const activeOverlayKey = activeTile
@@ -1194,6 +1223,8 @@ export function TradeTerminalGrid({
 
   const objectsNode = (
     <RightDockObjectsPanel
+      venue={activeTile?.venue}
+      symbol={activeTile?.symbol}
       indicators={activeIndicators}
       drawings={activeDrawings}
       labScripts={labScripts}
@@ -1358,7 +1389,7 @@ export function TradeTerminalGrid({
             { id: "chart", label: "Chart" },
             { id: "ticket", label: "Ticket" },
             { id: "positions", label: "Positions" },
-            { id: "flow", label: "Book" },
+            { id: "flow", label: isSolanaActive ? "Token" : "Book" },
             { id: "more", label: "More" },
           ] as const
         ).map((item) => (
@@ -1464,7 +1495,7 @@ export function TradeTerminalGrid({
                   className={proRailTab === "orderflow" ? "is-selected" : ""}
                   onClick={() => setProRailTab("orderflow")}
                 >
-                  {t("Book")}
+                  {isSolanaActive ? t("Token") : t("Book")}
                 </button>
                 <button
                   type="button"

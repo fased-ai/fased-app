@@ -8,7 +8,6 @@ import {
   LayoutDashboard,
   Plus,
   Radio,
-  RefreshCw,
   RotateCcw,
   Shield,
   ShieldAlert,
@@ -50,6 +49,7 @@ import { TokenAvatar } from "../wallets/TokenAvatar";
 import { shortAddress } from "../wallets/wallet-helpers";
 import { useLivePrice } from "../../live-price-store";
 import { MarketPickerPopover } from "./MarketPickerPopover";
+import { SolanaTokenAuditPanel } from "./SolanaTokenAuditPanel";
 
 export function TradeHeaderBar({
   t,
@@ -394,6 +394,15 @@ export function TradeHeaderBar({
                       </b>
                     </span>
                   )}
+                {typeof activeSolanaMeta?.volume24hUsd === "number" &&
+                  activeSolanaMeta.volume24hUsd > 0 && (
+                    <span className="trd-ms-stat mono">
+                      <span className="trd-ms-stat-lbl">{t("Vol")}</span>{" "}
+                      <b>
+                        ${formatCompactVolume(activeSolanaMeta.volume24hUsd)}
+                      </b>
+                    </span>
+                  )}
                 {BASE58_MINT_RE.test(activeTile.symbol) && (
                   <button
                     type="button"
@@ -445,167 +454,14 @@ export function TradeHeaderBar({
                         aria-label={t("Token Security Audit")}
                         data-testid="trade-sol-audit-popover"
                       >
-                        <div className="trd-sol-audit-head">
-                          <span className="trd-sol-audit-title">
-                            {t("Token Security Audit")}
-                          </span>
-                          <div className="trd-sol-audit-head-right">
-                            <span
-                              className={`mono ${activeSolanaAudit.riskLevel === "danger" ? "wt-neg" : activeSolanaAudit.riskLevel === "safe" ? "wt-pos" : ""}`}
-                            >
-                              {`${activeSolanaAudit.riskScore}/100`}
-                            </span>
-                            {onRefreshSolanaAudit && (
-                              <button
-                                type="button"
-                                className="f-icon-btn"
-                                data-testid="trade-sol-audit-refresh"
-                                aria-label={t("Refresh audit")}
-                                title={t("Refresh audit")}
-                                disabled={solanaAuditBusy}
-                                onClick={() => void onRefreshSolanaAudit()}
-                              >
-                                <RefreshCw size={12} aria-hidden="true" />
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                        <div className="trd-sol-audit-grid mono">
-                          <div>
-                            <span className="f-muted">{t("Verified")}</span>
-                            <span
-                              className={
-                                activeSolanaAudit.verified
-                                  ? "wt-pos"
-                                  : "f-muted"
-                              }
-                            >
-                              {activeSolanaAudit.verified ? t("Yes") : t("No")}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="f-muted">{t("Mint Auth")}</span>
-                            <span
-                              className={
-                                activeSolanaAudit.mintAuthorityDisabled
-                                  ? "wt-pos"
-                                  : "wt-neg"
-                              }
-                            >
-                              {activeSolanaAudit.mintAuthorityDisabled
-                                ? t("Revoked")
-                                : t("Active")}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="f-muted">{t("Freeze Auth")}</span>
-                            <span
-                              className={
-                                activeSolanaAudit.freezeAuthorityDisabled
-                                  ? "wt-pos"
-                                  : "wt-neg"
-                              }
-                            >
-                              {activeSolanaAudit.freezeAuthorityDisabled
-                                ? t("Revoked")
-                                : t("Active")}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="f-muted">{t("LP Locked")}</span>
-                            <span>
-                              {typeof activeSolanaAudit.lpLockedPct === "number"
-                                ? `${activeSolanaAudit.lpLockedPct.toFixed(1)}%`
-                                : "—"}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="f-muted">{t("Top 10")}</span>
-                            <span>
-                              {typeof activeSolanaAudit.top10HoldersPct ===
-                              "number"
-                                ? `${activeSolanaAudit.top10HoldersPct.toFixed(1)}%`
-                                : "—"}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="f-muted">{t("Dev %")}</span>
-                            <span>
-                              {typeof activeSolanaAudit.devHoldingsPct ===
-                              "number"
-                                ? `${activeSolanaAudit.devHoldingsPct.toFixed(1)}%`
-                                : "—"}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="f-muted">{t("Bundled")}</span>
-                            <span
-                              className={
-                                activeSolanaAudit.bundledDetected
-                                  ? "wt-neg"
-                                  : "wt-pos"
-                              }
-                            >
-                              {activeSolanaAudit.bundledDetected
-                                ? t("Detected")
-                                : t("None")}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="f-muted">{t("Token-2022")}</span>
-                            <span>
-                              {activeSolanaAudit.isToken2022
-                                ? `${activeSolanaAudit.transferFeeBps ? `${(activeSolanaAudit.transferFeeBps / 100).toFixed(2)}% fee` : t("Yes")}`
-                                : t("SPL")}
-                            </span>
-                          </div>
-                        </div>
-                        {(activeSolanaAudit.permanentDelegate ||
-                          activeSolanaAudit.nonTransferable ||
-                          activeSolanaAudit.defaultAccountFrozen ||
-                          activeSolanaAudit.transferHook ||
-                          (activeSolanaAudit.extensions ?? []).length > 0) && (
-                          <div className="trd-sol-audit-ext mono f-muted">
-                            {`${t("Extensions")}: ${[
-                              ...(activeSolanaAudit.extensions ?? []),
-                              ...(activeSolanaAudit.permanentDelegate
-                                ? ["PermanentDelegate"]
-                                : []),
-                              ...(activeSolanaAudit.nonTransferable
-                                ? ["NonTransferable"]
-                                : []),
-                              ...(activeSolanaAudit.defaultAccountFrozen
-                                ? ["DefaultFrozen"]
-                                : []),
-                              ...(activeSolanaAudit.transferHook
-                                ? ["TransferHook"]
-                                : []),
-                            ]
-                              .filter((v, i, arr) => arr.indexOf(v) === i)
-                              .join(", ")}`}
-                          </div>
-                        )}
-                        {(activeSolanaAudit.risks ?? []).length > 0 && (
-                          <ul className="trd-sol-audit-risks">
-                            {(activeSolanaAudit.risks ?? []).map((r, idx) => (
-                              <li
-                                key={`${r.name}-${idx}`}
-                                className={
-                                  r.level === "danger" ? "wt-neg" : "f-muted"
-                                }
-                              >
-                                <strong>{r.name}</strong>
-                                {r.value ? ` · ${r.value}` : ""}
-                                {r.description ? ` — ${r.description}` : ""}
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                        {(activeSolanaAudit.sources ?? []).length > 0 && (
-                          <div className="trd-sol-audit-src mono f-muted">
-                            {`${t("Sources")}: ${(activeSolanaAudit.sources ?? []).join(" · ")}`}
-                          </div>
-                        )}
+                        <SolanaTokenAuditPanel
+                          mint={activeTile.symbol}
+                          meta={activeSolanaMeta}
+                          audit={activeSolanaAudit}
+                          busy={solanaAuditBusy}
+                          refreshTestId="trade-sol-audit-refresh"
+                          onRefresh={onRefreshSolanaAudit}
+                        />
                       </div>
                     )}
                   </div>

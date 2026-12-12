@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ChevronDown, CircleHelp } from "../../icons";
+import { ChevronDown, CircleHelp, RefreshCw } from "../../icons";
 import { safeHttpsHref } from "../../agents-v2";
 import {
   formatCompactVolume,
@@ -13,10 +13,23 @@ import {
   type MacroPoint,
   type OptionsGEXSnapshot,
   type SECFiling,
+  type SolanaPoolInfo,
   type SpotETFFlowsSnapshot,
   type TreasuryYieldCurveSnapshot,
 } from "../../market-data";
-import type { SolanaTokenMeta } from "../../wallets";
+import { BASE58_MINT_RE, type SolanaTokenMeta } from "../../wallets";
+import { shortAddress } from "../wallets/wallet-helpers";
+
+function formatPoolAge(pairCreatedAt?: number): string {
+  if (!pairCreatedAt || pairCreatedAt <= 0) return "";
+  const createdMs =
+    pairCreatedAt > 1_000_000_000_000 ? pairCreatedAt : pairCreatedAt * 1000;
+  const ageSec = Math.max(0, Math.floor((Date.now() - createdMs) / 1000));
+  if (ageSec < 3600) return `${Math.max(1, Math.floor(ageSec / 60))}m`;
+  if (ageSec < 86400) return `${Math.floor(ageSec / 3600)}h`;
+  if (ageSec < 86400 * 30) return `${Math.floor(ageSec / 86400)}d`;
+  return `${Math.floor(ageSec / (86400 * 30))}mo`;
+}
 
 function formatWholeUsd(val: number): string {
   if (!Number.isFinite(val) || val <= 0) return "—";
@@ -58,6 +71,11 @@ export function CompositeTabView({
   livePrice = 0,
   activeInstrument = null,
   activeSolanaMeta = null,
+  solanaPools = [],
+  activePool = "",
+  poolsLoading = false,
+  onSelectPool,
+  onRefreshPools,
   liveLiqsDelta,
   composite,
   loading = false,
@@ -70,6 +88,11 @@ export function CompositeTabView({
   livePrice?: number;
   activeInstrument?: Instrument | null;
   activeSolanaMeta?: SolanaTokenMeta | null;
+  solanaPools?: SolanaPoolInfo[];
+  activePool?: string;
+  poolsLoading?: boolean;
+  onSelectPool?: (poolAddress: string) => void;
+  onRefreshPools?: () => void;
   liveLiqsDelta?: { longUsd: number; shortUsd: number };
   composite: CompositeSnapshot | null;
   loading?: boolean;
@@ -100,12 +123,17 @@ export function CompositeTabView({
     activeLegs.find((l) => l.marketType !== "spot") ??
     activeLegs[0];
 
-  const displaySymbol =
-    symbol.trim() ||
-    activeInstrument?.symbol ||
-    activeSolanaMeta?.symbol ||
-    composite?.base ||
-    "—";
+  const displaySymbol = isSolana
+    ? activeSolanaMeta?.symbol ||
+      (BASE58_MINT_RE.test(symbol.trim())
+        ? shortAddress(symbol.trim())
+        : symbol.trim()) ||
+      "—"
+    : symbol.trim() ||
+      activeInstrument?.symbol ||
+      activeSolanaMeta?.symbol ||
+      composite?.base ||
+      "—";
   const heroPrice =
     livePrice > 0
       ? livePrice
@@ -171,6 +199,7 @@ export function CompositeTabView({
     heroPrice > 0 ||
     openInterestUsd > 0 ||
     volume24hUsd > 0 ||
+    (isSolana && (Boolean(activeSolanaMeta) || solanaPools.length > 0)) ||
     Boolean(composite);
 
   return (
@@ -193,7 +222,9 @@ export function CompositeTabView({
             <strong
               className={`trd-mkt-hero-px mono ${isUp ? "is-ok" : "is-danger"}`}
             >
-              {heroPrice > 0 ? formatMarketPrice(heroPrice) : "—"}
+              {heroPrice > 0
+                ? `${isSolana ? "$" : ""}${formatMarketPrice(heroPrice)}`
+                : "—"}
             </strong>
           </div>
 
@@ -304,7 +335,123 @@ export function CompositeTabView({
             )}
           </div>
 
-          {composite && (
+          {isSolana && (
+            <div
+              className="trd-sol-pools-section"
+              data-testid="solana-pools-list"
+            >
+              <div className="trd-mkt-xvenue-head">
+                <strong>{t("DEX Liquidity Pools")}</strong>
+                <div className="trd-sol-audit-head-right">
+                  <span className="subtle mono">{`${solanaPools.length}`}</span>
+                  {onRefreshPools && (
+                    <button
+                      type="button"
+                      className="f-icon-btn"
+                      data-testid="solana-pools-refresh-btn"
+                      aria-label={t("Refresh")}
+                      title={t("Refresh")}
+                      disabled={poolsLoading}
+                      onClick={onRefreshPools}
+                    >
+                      <RefreshCw
+                        size={11}
+                        className={poolsLoading ? "is-spinning" : ""}
+                        aria-hidden="true"
+                      />
+                    </button>
+                  )}
+                </div>
+              </div>
+              {solanaPools.length === 0 ? (
+                <div className="trade-pane-empty">
+                  {poolsLoading ? t("Loading…") : t("No DEX pools found")}
+                </div>
+              ) : (
+                <div className="trd-sol-pools-rows">
+                  {solanaPools.slice(0, 14).map((pool, idx) => {
+                    const isSelected = activePool
+                      ? pool.address === activePool
+                      : idx === 0;
+                    const pairLabel =
+                      pool.baseSymbol && pool.quoteSymbol
+                        ? `${pool.baseSymbol}/${pool.quoteSymbol}`
+                        : shortAddress(pool.address);
+                    const buys = pool.txns24hBuys ?? 0;
+                    const sells = pool.txns24hSells ?? 0;
+                    const totTx = buys + sells;
+                    const buyPct =
+                      totTx > 0 ? Math.round((buys / totTx) * 100) : 50;
+                    const age = formatPoolAge(pool.pairCreatedAt);
+                    const labelTag = (pool.labels ?? [])[0];
+                    return (
+                      <button
+                        key={pool.address}
+                        type="button"
+                        data-testid={`solana-pool-row-${pool.address}`}
+                        className={`trd-sol-pool-row mono${isSelected ? " is-selected" : ""}`}
+                        onClick={() => onSelectPool?.(pool.address)}
+                      >
+                        <div className="trd-sol-pool-top">
+                          <span className="trd-sol-pool-id">
+                            <strong>{pairLabel}</strong>
+                            <em className="trd-mkt-venue-kind">
+                              {pool.dex.toUpperCase()}
+                            </em>
+                            {labelTag && (
+                              <span className="subtle">{labelTag}</span>
+                            )}
+                          </span>
+                          <span className="subtle">
+                            {age || shortAddress(pool.address, 4, 4)}
+                          </span>
+                        </div>
+                        <div className="trd-sol-pool-nums">
+                          <span>
+                            <em className="subtle">{t("Liq")} </em>
+                            <b>
+                              {pool.liquidityUsd && pool.liquidityUsd > 0
+                                ? `$${formatCompactVolume(pool.liquidityUsd)}`
+                                : "—"}
+                            </b>
+                          </span>
+                          <span>
+                            <em className="subtle">{t("Vol")} </em>
+                            <b>
+                              {pool.volume24hUsd && pool.volume24hUsd > 0
+                                ? `$${formatCompactVolume(pool.volume24hUsd)}`
+                                : "—"}
+                            </b>
+                          </span>
+                          {totTx > 0 && (
+                            <span className="trd-sol-pool-txns">
+                              <em className="wt-pos">{buys}B</em>
+                              <em className="subtle">/</em>
+                              <em className="wt-neg">{sells}S</em>
+                            </span>
+                          )}
+                        </div>
+                        {totTx > 0 && (
+                          <div className="trd-mkt-liq-bar" aria-hidden="true">
+                            <span
+                              className="is-long"
+                              style={{ width: `${buyPct}%` }}
+                            />
+                            <span
+                              className="is-short"
+                              style={{ width: `${100 - buyPct}%` }}
+                            />
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {!isSolana && composite && (
             <div className="trd-mkt-xvenue" data-testid="market-xvenue-section">
               <div className="trd-mkt-xvenue-head">
                 <strong>{t("Cross-Venue")}</strong>

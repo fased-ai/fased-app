@@ -5426,6 +5426,9 @@ export function TradeWorkspace() {
           hlInstruments={hlInstruments}
           activeInstrument={activeInstrument}
           activeSolanaMeta={activeSolanaMeta}
+          activeSolanaAudit={activeSolanaAudit}
+          solanaAuditBusy={solanaAuditBusy}
+          onRefreshSolanaAudit={handleRefreshSolanaAudit}
           customFeeds={customFeeds}
           activeByokProviders={activeByokProviders}
           activeSolanaWalletId={activeSolanaWalletId}
