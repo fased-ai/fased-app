@@ -407,3 +407,26 @@ func (c *upstreamClient) getWithHeaders(ctx context.Context, rawURL string, head
 func (c *upstreamClient) postJSON(ctx context.Context, rawURL string, body []byte) ([]byte, error) {
 	return c.doRequest(ctx, http.MethodPost, rawURL, body, "application/json", nil)
 }
+
+func (c *upstreamClient) postJSONAllowStatus(ctx context.Context, rawURL string, body []byte, allowStatus int) ([]byte, int, error) {
+	resp, host, err := c.openRequest(ctx, http.MethodPost, rawURL, body, "application/json", nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer resp.Body.Close()
+
+	payload, readErr := io.ReadAll(io.LimitReader(resp.Body, maxUpstreamBodyBytes+1))
+	if readErr != nil {
+		return nil, resp.StatusCode, readErr
+	}
+	if len(payload) > maxUpstreamBodyBytes {
+		return nil, resp.StatusCode, fmt.Errorf("upstream response exceeded %d bytes", maxUpstreamBodyBytes)
+	}
+	if resp.StatusCode == allowStatus {
+		return payload, resp.StatusCode, nil
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, resp.StatusCode, fmt.Errorf("upstream %s returned HTTP %d", host, resp.StatusCode)
+	}
+	return payload, resp.StatusCode, nil
+}

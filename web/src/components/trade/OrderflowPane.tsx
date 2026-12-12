@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useCore } from "../../core";
 import { useUI } from "../../ui-preferences";
 import { RefreshCw } from "../../icons";
@@ -137,6 +137,10 @@ export const OrderflowPane = memo(function OrderflowPane({
   const [domDepthMode, setDomDepthMode] = useState<"size" | "cum">("cum");
   const [domUnitMode, setDomUnitMode] = useState<"base" | "usd">("base");
   const [domGroupMult, setDomGroupMult] = useState<number>(1);
+  const domWrapRef = useRef<HTMLDivElement | null>(null);
+  const [domRowsPerSide, setDomRowsPerSide] = useState<number>(
+    lockedView ? 6 : 12,
+  );
   const [tapeFilter, setTapeFilter] = useState<"all" | "trades" | "liqs">(
     "all",
   );
@@ -168,6 +172,25 @@ export const OrderflowPane = memo(function OrderflowPane({
         tab === "options"
       ? tab
       : "dom";
+
+  useEffect(() => {
+    if (effectiveTab !== "dom") return;
+    const el = domWrapRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const updateRows = (height: number) => {
+      if (!(height > 0)) return;
+      // Reserve toolbar + column header + centered mid-band (~116px); each ask+bid pair is ~46px.
+      const next = Math.max(4, Math.min(12, Math.floor((height - 116) / 46)));
+      setDomRowsPerSide((prev) => (prev === next ? prev : next));
+    };
+    updateRows(el.clientHeight);
+    const ro = new ResizeObserver((entries) => {
+      const h = entries[0]?.contentRect?.height ?? el.clientHeight;
+      updateRows(h);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [effectiveTab, domSupported]);
 
   useEffect(() => {
     if (core.mode !== "ready") return;
@@ -542,14 +565,14 @@ export const OrderflowPane = memo(function OrderflowPane({
             "ask",
             baseStep,
             domGroupMult,
-            12,
+            domRowsPerSide,
           ).reverse();
           const bidsGrouped = groupOrderBookLevels(
             rawBids,
             "bid",
             baseStep,
             domGroupMult,
-            12,
+            domRowsPerSide,
           );
           const halfBand = Math.max(baseStep * domGroupMult * 0.5, 1e-9);
           const symMatch = (targetSym: string) =>
@@ -637,7 +660,11 @@ export const OrderflowPane = memo(function OrderflowPane({
                   {t("DOM unavailable for this venue")}
                 </div>
               ) : (
-                <div className="trd-dom-pro" data-testid="dom-vertical-ladder">
+                <div
+                  ref={domWrapRef}
+                  className="trd-dom-pro"
+                  data-testid="dom-vertical-ladder"
+                >
                   <div className="trd-dom-toolbar">
                     <div
                       className="trd-fp-seg"

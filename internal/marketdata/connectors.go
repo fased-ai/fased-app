@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/http"
 	"net/url"
 	"sort"
 	"strconv"
@@ -844,9 +845,25 @@ func (c *upstreamClient) fetchCandles(ctx context.Context, venue, symbol, interv
 		if err != nil {
 			return nil, err
 		}
-		raw, err := c.postJSON(ctx, hlInfoURLForVenue(venue), body)
-		if err != nil {
-			return nil, err
+		var raw []byte
+		if venue == VenueHyperliquidTestnet {
+			var status int
+			raw, status, err = c.postJSONAllowStatus(ctx, hlInfoURLForVenue(venue), body, http.StatusInternalServerError)
+			if err != nil {
+				return nil, err
+			}
+			// Hyperliquid Testnet returns HTTP 500 with body "null" for symbols only listed on Mainnet.
+			if status == http.StatusInternalServerError {
+				if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+					return []Candle{}, nil
+				}
+				return nil, fmt.Errorf("upstream api.hyperliquid-testnet.xyz returned HTTP %d", status)
+			}
+		} else {
+			raw, err = c.postJSON(ctx, hlInfoURLForVenue(venue), body)
+			if err != nil {
+				return nil, err
+			}
 		}
 		bars, err := ParseHyperliquidCandles(raw)
 		if err != nil {
@@ -1095,9 +1112,31 @@ func (c *upstreamClient) fetchOrderBook(ctx context.Context, venue, symbol strin
 		if err != nil {
 			return OrderBookSnapshot{}, err
 		}
-		raw, err := c.postJSON(ctx, hlInfoURLForVenue(venue), body)
-		if err != nil {
-			return OrderBookSnapshot{}, err
+		var raw []byte
+		if venue == VenueHyperliquidTestnet {
+			var status int
+			raw, status, err = c.postJSONAllowStatus(ctx, hlInfoURLForVenue(venue), body, http.StatusInternalServerError)
+			if err != nil {
+				return OrderBookSnapshot{}, err
+			}
+			if status == http.StatusInternalServerError {
+				if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+					return OrderBookSnapshot{
+						Venue:  venue,
+						Symbol: symbol,
+						Time:   nowMs,
+						Bids:   []OrderBookLevel{},
+						Asks:   []OrderBookLevel{},
+						Source: venue,
+					}, nil
+				}
+				return OrderBookSnapshot{}, fmt.Errorf("upstream api.hyperliquid-testnet.xyz returned HTTP %d", status)
+			}
+		} else {
+			raw, err = c.postJSON(ctx, hlInfoURLForVenue(venue), body)
+			if err != nil {
+				return OrderBookSnapshot{}, err
+			}
 		}
 		return ParseHyperliquidBook(raw, venue, symbol)
 	case VenueBinance:
@@ -1168,9 +1207,25 @@ func (c *upstreamClient) fetchTrades(ctx context.Context, venue, symbol string, 
 		if err != nil {
 			return nil, err
 		}
-		raw, err := c.postJSON(ctx, hlInfoURLForVenue(venue), body)
-		if err != nil {
-			return nil, err
+		var raw []byte
+		if venue == VenueHyperliquidTestnet {
+			var status int
+			raw, status, err = c.postJSONAllowStatus(ctx, hlInfoURLForVenue(venue), body, http.StatusInternalServerError)
+			if err != nil {
+				return nil, err
+			}
+			// Hyperliquid Testnet returns HTTP 500 with body "null" for symbols only listed on Mainnet.
+			if status == http.StatusInternalServerError {
+				if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+					return []TradeTick{}, nil
+				}
+				return nil, fmt.Errorf("upstream api.hyperliquid-testnet.xyz returned HTTP %d", status)
+			}
+		} else {
+			raw, err = c.postJSON(ctx, hlInfoURLForVenue(venue), body)
+			if err != nil {
+				return nil, err
+			}
 		}
 		var rows []struct {
 			Px   string `json:"px"`

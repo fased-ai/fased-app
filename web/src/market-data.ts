@@ -1380,13 +1380,15 @@ const DEFAULT_SEEDS: {
   { venue: "hyperliquid", symbol: "SUI", interval: "15m", style: "renko" },
   { venue: "hyperliquid", symbol: "ARB", interval: "5m", style: "standard" },
   { venue: "hyperliquid", symbol: "AVAX", interval: "1h", style: "standard" },
-  { venue: "hyperliquid", symbol: "LINK", interval: "1h", style: "standard" },
-  { venue: "hyperliquid", symbol: "XRP", interval: "1h", style: "standard" },
+  { venue: "hyperliquid", symbol: "BNB", interval: "1h", style: "standard" },
+  { venue: "hyperliquid", symbol: "APT", interval: "1h", style: "standard" },
   { venue: "hyperliquid", symbol: "ADA", interval: "1h", style: "standard" },
   { venue: "hyperliquid", symbol: "OP", interval: "15m", style: "standard" },
   { venue: "hyperliquid", symbol: "TIA", interval: "15m", style: "standard" },
   { venue: "hyperliquid", symbol: "WIF", interval: "15m", style: "standard" },
   { venue: "hyperliquid", symbol: "AAVE", interval: "1h", style: "standard" },
+  { venue: "hyperliquid", symbol: "ATOM", interval: "1h", style: "standard" },
+  { venue: "hyperliquid", symbol: "NEAR", interval: "1h", style: "standard" },
 ];
 
 export function createTile(index: number): ChartTileConfig {

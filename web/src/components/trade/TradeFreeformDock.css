@@ -223,6 +223,53 @@
   min-height: 0;
 }
 
+.wt .trd-ff-pane-body.is-flush > .trade-orderflow {
+  padding: 6px 8px;
+  overflow: hidden;
+}
+
+.wt .trd-ff-pane-body.is-flush > .trade-orderflow > .trade-pane-body,
+.wt .trd-ff-pane-body.is-flush > .trade-orderflow > .trd-flow-stack {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.wt
+  .trd-ff-pane-body.is-flush
+  > .trade-orderflow
+  > .trade-pane-body::-webkit-scrollbar,
+.wt
+  .trd-ff-pane-body.is-flush
+  > .trade-orderflow
+  > .trd-flow-stack::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.wt
+  .trd-ff-pane-body.is-flush
+  > .trade-orderflow
+  > .trade-pane-body::-webkit-scrollbar-track,
+.wt
+  .trd-ff-pane-body.is-flush
+  > .trade-orderflow
+  > .trd-flow-stack::-webkit-scrollbar-track {
+  background: var(--wt-sb-track);
+}
+
+.wt
+  .trd-ff-pane-body.is-flush
+  > .trade-orderflow
+  > .trade-pane-body::-webkit-scrollbar-thumb,
+.wt
+  .trd-ff-pane-body.is-flush
+  > .trade-orderflow
+  > .trd-flow-stack::-webkit-scrollbar-thumb {
+  background: var(--wt-sb-thumb);
+  border-radius: 999px;
+}
+
 .wt .trd-ff-pane-body > .trd-dock-card,
 .wt .trd-ff-pane-body > .trd-composer-shell,
 .wt .trd-ff-pane-body > .trade-orderflow,
