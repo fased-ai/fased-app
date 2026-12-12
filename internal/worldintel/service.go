@@ -655,11 +655,32 @@ func (s *Service) ListEvents(ctx context.Context, filter EventFilter) ([]IntelEv
 	if err := s.ensureFixtureSeed(ctx); err != nil {
 		return nil, err
 	}
-	events, err := s.store.listEvents(ctx, filter)
+	wantLimit := filter.Limit
+	if wantLimit <= 0 || wantLimit > 500 {
+		wantLimit = 100
+	}
+	queryFilter := filter
+	if filter.SignalOnly || (strings.TrimSpace(filter.Lang) != "" && strings.ToLower(strings.TrimSpace(filter.Lang)) != "all") {
+		wider := wantLimit * 3
+		if wider > 500 {
+			wider = 500
+		}
+		queryFilter.Limit = wider
+	}
+	events, err := s.store.listEvents(ctx, queryFilter)
 	if err != nil {
 		return nil, err
 	}
 	enriched := enrichEventsTopicsAndFilterNoise(events)
+	if filter.SignalOnly {
+		sig := make([]IntelEvent, 0, len(enriched))
+		for _, ev := range enriched {
+			if IsSignalEvent(ev) {
+				sig = append(sig, ev)
+			}
+		}
+		enriched = sig
+	}
 	lang := strings.ToLower(strings.TrimSpace(filter.Lang))
 	if lang != "" && lang != "all" {
 		filtered := make([]IntelEvent, 0, len(enriched))
@@ -669,6 +690,9 @@ func (s *Service) ListEvents(ctx context.Context, filter EventFilter) ([]IntelEv
 			}
 		}
 		enriched = filtered
+	}
+	if len(enriched) > wantLimit {
+		enriched = enriched[:wantLimit]
 	}
 	trLang := NormalizeTranslateLang(filter.TranslateLang)
 	if trLang == "" {
@@ -1773,6 +1797,13 @@ func (s *Service) ingestPayloadAt(ctx context.Context, src SourceConfig, raw []b
 		}
 		return s.scoreAndStoreEventsWithSource(ctx, src, events, src.BuiltIn, bodySHA, nowMs)
 
+	case KindMarketaux:
+		events, err := ParseMarketauxNewsJSON(raw, src, nowSec)
+		if err != nil {
+			return 0, 0, err
+		}
+		return s.scoreAndStoreEventsWithSource(ctx, src, events, src.BuiltIn, bodySHA, nowMs)
+
 	case KindTelegramChannel:
 		events, err := ParseTelegramPublicHTML(raw, src, nowSec)
 		if err != nil {
@@ -1832,7 +1863,7 @@ func (s *Service) scoreAndStoreEventsWithSource(ctx context.Context, src SourceC
 			ev.ReceivedAtMs = nowMs
 		}
 		flags := ClassifyNoise(ev.Title, ev.Summary, ev.URL, time.Unix(nowSec, 0).UTC())
-		if flags.IsDealSpam && !s.fixtureMode {
+		if flags.IsJunk() && !s.fixtureMode {
 			continue
 		}
 		ev.Verified = verified
@@ -1953,7 +1984,7 @@ func (s *Service) scoreAndStoreEventsWithSource(ctx context.Context, src SourceC
 			firstToBreak: firstToBreak,
 			lagSec:       lagSec,
 			corroborated: story.UniquePublishers >= 2,
-			falseAlarm:   flags.IsFeelGood || flags.IsEphemeralLive,
+			falseAlarm:   flags.IsJunk() || flags.IsClickbait || flags.IsFeelGood || flags.IsEphemeralLive,
 		})
 	}
 	if len(scored) == 0 {

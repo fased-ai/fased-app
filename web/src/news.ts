@@ -302,6 +302,7 @@ export type SourceScorecard = {
   corroborationRate: number;
   falseAlarmRate: number;
   avgPost15mMoveBps: number;
+  grade?: "A" | "B" | "C" | "Noise" | string;
   updatedAt: number;
 };
 
@@ -895,6 +896,7 @@ export function fetchIntelEvents(
     minUrgency?: number;
     lang?: string;
     translateLang?: string;
+    signalOnly?: boolean;
     limit?: number;
   } = {},
 ) {
@@ -907,6 +909,7 @@ export function fetchIntelEvents(
     q.set("minUrgency", String(params.minUrgency));
   if (params.lang && params.lang !== "all") q.set("lang", params.lang);
   if (params.translateLang) q.set("translateLang", params.translateLang);
+  if (params.signalOnly) q.set("signalOnly", "1");
   q.set("limit", String(params.limit ?? 80));
   return core.request<{ events: IntelEvent[]; count: number }>(
     `intel/events?${q.toString()}`,
@@ -1269,6 +1272,10 @@ export type IntelConnectorTarget =
   | "alpaca"
   | "finnhub"
   | "cryptopanic"
+  | "marketaux"
+  | "fmp"
+  | "twelvedata"
+  | "massive"
   | "telegram_channel";
 
 export type IntelConnectorTestResult = {
@@ -1365,6 +1372,7 @@ export type DirectoryResponse = {
   topics: DirectoryFacet[];
   regions: DirectoryFacet[];
   methods: DirectoryFacet[];
+  tiers?: DirectoryFacet[];
 };
 
 export type LiveVideoResolution = {
@@ -1383,6 +1391,7 @@ export function fetchIntelDirectory(
     category?: string;
     region?: string;
     method?: string;
+    tier?: number;
     q?: string;
     enabledOnly?: boolean;
     offset?: number;
@@ -1395,6 +1404,8 @@ export function fetchIntelDirectory(
   if (params.category) q.set("category", params.category);
   if (params.region) q.set("region", params.region);
   if (params.method) q.set("method", params.method);
+  if (params.tier && params.tier >= 1 && params.tier <= 4)
+    q.set("tier", String(params.tier));
   if (params.q) q.set("q", params.q);
   if (params.enabledOnly) q.set("enabledOnly", "1");
   if (params.offset && params.offset > 0)

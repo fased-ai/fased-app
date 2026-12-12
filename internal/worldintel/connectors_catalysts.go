@@ -383,3 +383,90 @@ func ParseCryptoPanicJSON(raw []byte, src SourceConfig, now int64) ([]IntelEvent
 	}
 	return out, nil
 }
+
+// ParseMarketauxNewsJSON parses Marketaux /v1/news/all JSON payloads with entity-tagged tickers.
+func ParseMarketauxNewsJSON(raw []byte, src SourceConfig, now int64) ([]IntelEvent, error) {
+	var env struct {
+		Data []struct {
+			UUID        string `json:"uuid"`
+			Title       string `json:"title"`
+			Description string `json:"description"`
+			Snippet     string `json:"snippet"`
+			URL         string `json:"url"`
+			PublishedAt string `json:"published_at"`
+			Source      string `json:"source"`
+			Entities    []struct {
+				Symbol string `json:"symbol"`
+				Type   string `json:"type"`
+			} `json:"entities"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, fmt.Errorf("decode Marketaux JSON: %w", err)
+	}
+	out := make([]IntelEvent, 0, len(env.Data))
+	for i, it := range env.Data {
+		if i >= 40 {
+			break
+		}
+		title := StripUntrustedMarkup(it.Title, 280)
+		if title == "" {
+			continue
+		}
+		rawSummary := strings.TrimSpace(it.Description)
+		if rawSummary == "" {
+			rawSummary = strings.TrimSpace(it.Snippet)
+		}
+		summary := StripUntrustedMarkup(rawSummary, 360)
+		safeURL := ValidateEventURL(it.URL)
+		pubAt := parseFlexibleTimestamp(it.PublishedAt, now)
+		tickers := ExtractTickers(title + " " + summary)
+		hasCrypto := false
+		for _, ent := range it.Entities {
+			if tk := NormalizeTicker(ent.Symbol); tk != "" {
+				tickers = append(tickers, tk)
+			}
+			if strings.EqualFold(ent.Type, "cryptocurrency") {
+				hasCrypto = true
+			}
+		}
+		tickers = uniqueSortedStrings(tickers)
+		cat := src.Category
+		if cat == "" {
+			cat = CategoryEquities
+		}
+		if hasCrypto {
+			cat = CategoryCrypto
+		}
+		reg, cc, lat, lon := InferLocation(title+" "+summary, src.Region)
+		srcName := StripUntrustedMarkup(it.Source, 60)
+		if srcName == "" {
+			srcName = src.Name
+		}
+		key := strings.TrimSpace(it.UUID)
+		if key == "" {
+			key = safeURL
+		}
+		out = append(out, IntelEvent{
+			ID:           makeEventID(src.ID, "mx:"+key, title),
+			SourceID:     src.ID,
+			SourceName:   srcName,
+			Category:     cat,
+			Title:        title,
+			Summary:      summary,
+			URL:          safeURL,
+			LinkVerified: safeURL != "",
+			Region:       reg,
+			CountryCode:  cc,
+			Lat:          lat,
+			Lon:          lon,
+			Tickers:      tickers,
+			PublishedAt:  pubAt,
+			IngestedAt:   now,
+			Lane:         LaneBroad,
+			Catalyst:     DetectCatalyst(title, summary, src.Kind),
+			Untrusted:    true,
+		})
+	}
+	return out, nil
+}

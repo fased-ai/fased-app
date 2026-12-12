@@ -3499,4 +3499,29 @@ export const trCopy: Record<string, string> = {
   "Risk amount must be positive": "Risk tutarı pozitif olmalıdır",
   "Computed size rounds below minimum lot precision":
     "Hesaplanan boyut minimum lot hassasiyetinin altında",
+  Tier: "Seviye",
+  "All tiers": "Tüm seviyeler",
+  "Tier 1 Wires": "Seviye 1 · Ajanslar",
+  "Tier 2 Established": "Seviye 2 · Ana Akım",
+  "Tier 3 Specialty": "Seviye 3 · Uzman",
+  Noise: "Gürültü",
+  "Mute noisy": "Gürültülüleri sustur",
+  "Muted noisy sources": "Gürültülü kaynaklar susturuldu",
+  "Ranks each feed by speed (first to break), cross-publisher corroboration, and noise rate so you can mute noisy wires in one click.":
+    "Her kaynağı hız (ilk duyuran), çapraz doğrulama ve gürültü oranına göre sıralar; gürültülü kaynakları tek tıkla susturabilirsiniz.",
+  Earnings: "Bilanço",
+  "FX & Metals": "Döviz ve Metaller",
+  "Solana OHLCV": "Solana OHLCV",
+  "Real-time market headlines, US stock & company news, earnings catalysts, and macro events. Free tier includes 60 req/min.":
+    "Gerçek zamanlı piyasa başlıkları, ABD hisse ve şirket haberleri, bilanço katalizörleri ve makro olaylar. Ücretsiz katman 60 istek/dk içerir.",
+  "Global multi-language financial news API with pre-tagged stock, ETF, forex, and crypto entities plus built-in sentiment.":
+    "Hisse, ETF, döviz ve kripto varlık etiketleri ile yerleşik duygu analizi sunan çok dilli küresel finans haber API'si.",
+  "Global equities news, earnings calendar, analyst upgrades/downgrades, and stock fundamentals across US & international markets.":
+    "ABD ve uluslararası piyasalarda küresel hisse haberleri, bilanço takvimi, analist notları ve temel veriler.",
+  "Global stock, ETF, FX, and commodities quotes and candles covering international exchanges alongside US tickers.":
+    "ABD hisseleriyle birlikte uluslararası borsalardaki küresel hisse, ETF, döviz ve emtia fiyat ve mum verileri.",
+  "Institutional US stocks, options, indices, and Benzinga/publisher reference news API (formerly Polygon.io).":
+    "Kurumsal ABD hisse, opsiyon, endeks ve Benzinga/yayıncı referans haber API'si (eski Polygon.io).",
+  "Real-time Benzinga breaking news WebSocket and US stock market data. Free paper API keys supported.":
+    "Gerçek zamanlı Benzinga son dakika haber WebSocket'i ve ABD hisse piyasası verileri. Ücretsiz deneme API anahtarları desteklenir.",
 };

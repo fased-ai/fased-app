@@ -758,9 +758,25 @@ ORDER BY first_to_break_count DESC, median_lag_sec ASC, items_ingested DESC
 			sc.CorroborationRate = math.Round((float64(corr)/float64(sc.ItemsIngested))*1000) / 1000
 			sc.FalseAlarmRate = math.Round((float64(fa)/float64(sc.ItemsIngested))*1000) / 1000
 		}
+		sc.Grade = ComputeSourceGrade(sc)
 		out = append(out, sc)
 	}
 	return out, rows.Err()
+}
+
+// ComputeSourceGrade maps a source's empirical corroboration, lag, tier, and false-alarm rate
+// into an intuitive A | B | C | Noise quality grade.
+func ComputeSourceGrade(sc SourceScorecard) string {
+	if (sc.ItemsIngested >= 5 && sc.FalseAlarmRate >= 0.25) || (sc.ItemsIngested >= 3 && sc.FalseAlarmRate >= 0.40) {
+		return "Noise"
+	}
+	if sc.FalseAlarmRate < 0.08 && (sc.Tier == TierWire || sc.CorroborationRate >= 0.30 || sc.FirstToBreakCount >= 3 || (sc.MedianLagSec > 0 && sc.MedianLagSec <= 90)) {
+		return "A"
+	}
+	if sc.FalseAlarmRate < 0.18 && (sc.Tier <= TierEstablished || sc.CorroborationRate >= 0.12 || sc.FirstToBreakCount >= 1) {
+		return "B"
+	}
+	return "C"
 }
 
 func computeMedianFloat64(vals []float64) float64 {
@@ -870,13 +886,14 @@ WHERE target_lang = ? AND item_id IN (`+strings.Join(placeholders, ",")+`)
 // storyRing holds the 96-hour hot in-memory story index with pre-computed 512-dim vectors,
 // a lexical token inverted index for O(candidates) clustering, and O(1) recent-item dedupe sets.
 type storyRingEntry struct {
-	story      CanonicalStory
-	vec        [lexicalVectorDims]float32
-	tokens     []string
-	pubSet     map[string]bool
-	eventIDSet map[string]bool
-	bestTier   int
-	bestRisk   string
+	story         CanonicalStory
+	vec           [lexicalVectorDims]float32
+	tokens        []string
+	pubSet        map[string]bool
+	eventIDSet    map[string]bool
+	bestTier      int
+	bestRisk      string
+	bestClickbait bool
 }
 
 type storyRing struct {
@@ -1126,13 +1143,14 @@ func (r *storyRing) clusterEvent(ev IntelEvent, src SourceConfig, flags NoiseFla
 			r.unindexEntryLocked(storyID, prev.tokens)
 		}
 		r.entries[storyID] = &storyRingEntry{
-			story:      st,
-			vec:        vec,
-			tokens:     incomingTokens,
-			pubSet:     map[string]bool{pubFamily: true},
-			eventIDSet: map[string]bool{ev.ID: true},
-			bestTier:   tier,
-			bestRisk:   risk,
+			story:         st,
+			vec:           vec,
+			tokens:        incomingTokens,
+			pubSet:        map[string]bool{pubFamily: true},
+			eventIDSet:    map[string]bool{ev.ID: true},
+			bestTier:      tier,
+			bestRisk:      risk,
+			bestClickbait: flags.IsClickbait,
 		}
 		r.indexEntryLocked(storyID, incomingTokens)
 		if ev.ID != "" {
@@ -1166,9 +1184,17 @@ func (r *storyRing) clusterEvent(ev IntelEvent, src SourceConfig, flags NoiseFla
 		st.Publishers = uniqueSortedStrings(append(st.Publishers, pubFamily))
 		st.UniquePublishers = len(st.Publishers)
 	}
-	if tier < bestEntry.bestTier {
-		bestEntry.bestTier = tier
+	cleanSummary := StripUntrustedMarkup(ev.Summary, maxLLMSnippetChars)
+	promoteTitle := tier < bestEntry.bestTier || (bestEntry.bestClickbait && !flags.IsClickbait && tier <= bestEntry.bestTier)
+	if promoteTitle {
+		if tier < bestEntry.bestTier {
+			bestEntry.bestTier = tier
+		}
+		bestEntry.bestClickbait = flags.IsClickbait
 		st.Title = StripUntrustedMarkup(ev.Title, maxLLMTitleChars)
+		if cleanSummary != "" && (st.Summary == "" || len(cleanSummary) >= len(st.Summary)) {
+			st.Summary = cleanSummary
+		}
 		if ev.URL != "" {
 			st.PrimaryURL = ev.URL
 		}
@@ -1176,6 +1202,8 @@ func (r *storyRing) clusterEvent(ev IntelEvent, src SourceConfig, flags NoiseFla
 		bestEntry.vec = vec
 		bestEntry.tokens = incomingTokens
 		r.indexEntryLocked(st.StoryID, incomingTokens)
+	} else if !flags.IsClickbait && len(cleanSummary) > len(st.Summary)+40 {
+		st.Summary = cleanSummary
 	}
 	if propagandaRiskWeight(risk) > propagandaRiskWeight(bestEntry.bestRisk) {
 		bestEntry.bestRisk = risk

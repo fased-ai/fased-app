@@ -102,6 +102,7 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 			}
 			since = parsedSince
 		}
+		signalOnly := strings.EqualFold(strings.TrimSpace(q.Get("signalOnly")), "true") || strings.TrimSpace(q.Get("signalOnly")) == "1"
 		items, err := svc.ListEvents(ctx, worldintel.EventFilter{
 			Category:      q.Get("category"),
 			Region:        q.Get("region"),
@@ -111,6 +112,7 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 			Since:         since,
 			Lang:          q.Get("lang"),
 			TranslateLang: q.Get("translateLang"),
+			SignalOnly:    signalOnly,
 			Limit:         limit,
 		})
 		if err != nil {
@@ -589,6 +591,15 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 			writeError(w, 400, err.Error())
 			return
 		}
+		tier := 0
+		if rawTier := strings.TrimSpace(q.Get("tier")); rawTier != "" {
+			parsedTier, pErr := strconv.Atoi(rawTier)
+			if pErr != nil || parsedTier < 0 || parsedTier > 4 {
+				writeError(w, 400, "tier must be 0..4")
+				return
+			}
+			tier = parsedTier
+		}
 		enabledOnly := strings.EqualFold(strings.TrimSpace(q.Get("enabledOnly")), "true") || strings.TrimSpace(q.Get("enabledOnly")) == "1"
 		res, err := svc.ListDirectory(ctx, worldintel.DirectoryFilter{
 			Lang:        q.Get("lang"),
@@ -596,6 +607,7 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 			Category:    q.Get("category"),
 			Region:      q.Get("region"),
 			Method:      q.Get("method"),
+			Tier:        tier,
 			Query:       q.Get("q"),
 			EnabledOnly: enabledOnly,
 			Offset:      offset,

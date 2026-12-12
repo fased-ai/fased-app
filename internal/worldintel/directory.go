@@ -40,6 +40,7 @@ type DirectoryFilter struct {
 	Category    string
 	Region      string
 	Method      string
+	Tier        int
 	Query       string
 	EnabledOnly bool
 	Offset      int
@@ -64,6 +65,7 @@ type DirectoryResponse struct {
 	Topics       []DirectoryFacet `json:"topics"`
 	Regions      []DirectoryFacet `json:"regions"`
 	Methods      []DirectoryFacet `json:"methods"`
+	Tiers        []DirectoryFacet `json:"tiers,omitempty"`
 }
 
 type parsedDirectory struct {
@@ -74,6 +76,7 @@ type parsedDirectory struct {
 	topics   []DirectoryFacet
 	regions  []DirectoryFacet
 	methods  []DirectoryFacet
+	tiers    []DirectoryFacet
 	parseErr error
 }
 
@@ -135,6 +138,7 @@ func loadDirectory() parsedDirectory {
 		topics := make(map[string]int)
 		regions := make(map[string]int)
 		methods := make(map[string]int)
+		tiers := make(map[string]int)
 		for _, item := range list {
 			byID[item.ID] = item
 			if c := canonicalDirectoryURL(item.URL); c != "" {
@@ -144,6 +148,9 @@ func loadDirectory() parsedDirectory {
 			topics[item.Topic]++
 			regions[item.Region]++
 			methods[item.Method]++
+			if item.Tier >= TierWire && item.Tier <= TierCommunity {
+				tiers[fmt.Sprintf("%d", item.Tier)]++
+			}
 		}
 		dirLoaded = parsedDirectory{
 			entries: list,
@@ -153,6 +160,7 @@ func loadDirectory() parsedDirectory {
 			topics:  sortFacets(topics),
 			regions: sortFacets(regions),
 			methods: sortFacets(methods),
+			tiers:   sortFacets(tiers),
 		}
 	})
 	return dirLoaded
@@ -235,6 +243,9 @@ func (s *Service) ListDirectory(ctx context.Context, filter DirectoryFilter) (Di
 		if methodQ != "" && strings.ToLower(item.Method) != methodQ {
 			continue
 		}
+		if filter.Tier >= TierWire && filter.Tier <= TierCommunity && item.Tier != filter.Tier {
+			continue
+		}
 		if qLower != "" {
 			if !strings.Contains(strings.ToLower(item.Name), qLower) &&
 				!strings.Contains(strings.ToLower(item.Topic), qLower) &&
@@ -268,6 +279,7 @@ func (s *Service) ListDirectory(ctx context.Context, filter DirectoryFilter) (Di
 		Topics:       dir.topics,
 		Regions:      dir.regions,
 		Methods:      dir.methods,
+		Tiers:        dir.tiers,
 	}, nil
 }
 

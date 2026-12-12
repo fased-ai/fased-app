@@ -70,7 +70,8 @@ func curatedCatalogSources() []SourceConfig {
 		rss("businessinsider-rss", "Business Insider", "https://feeds.businessinsider.com/custom/all", CategoryEquities, RegionNA, "equities-wires", TierEstablished, "market", RiskLow, 240),
 
 		// AI, Semis & Tech Pack
-		rss("venturebeat-ai", "VentureBeat AI", "https://venturebeat.com/category/ai/feed/", CategoryEquities, RegionNA, "ai-semis-tech", TierSpecialty, "tech", RiskLow, 600),
+		rss("venturebeat-ai", "VentureBeat AI", "https://venturebeat.com/category/ai/feed/", CategoryEquities, RegionNA, "", TierSpecialty, "tech", RiskLow, 600),
+		rss("techcrunch-ai", "TechCrunch AI", "https://techcrunch.com/category/artificial-intelligence/feed/", CategoryEquities, RegionNA, "ai-semis-tech", TierEstablished, "tech", RiskLow, 300),
 		rss("theverge-ai", "The Verge AI", "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml", CategoryEquities, RegionNA, "ai-semis-tech", TierSpecialty, "tech", RiskLow, 300),
 		rss("mit-techreview-ai", "MIT Tech Review AI", "https://www.technologyreview.com/topic/artificial-intelligence/feed", CategoryEquities, RegionNA, "ai-semis-tech", TierEstablished, "tech", RiskLow, 300),
 		rss("politico-tech", "Politico Tech Policy", "https://rss.politico.com/technology.xml", CategoryPolicy, RegionNA, "ai-semis-tech", TierEstablished, "tech", RiskLow, 300),
@@ -129,5 +130,23 @@ func curatedCatalogSources() []SourceConfig {
 		tg("tg-wfwitness", "Telegram · Witness Breaking", "wfwitness", CategoryConflict, RegionGlobal, "telegram-osint-geo", TierSpecialty, "intel", RiskMedium, 90),
 		tg("tg-middleeastspectator", "Telegram · Middle East Spectator", "Middle_East_Spectator", CategoryGeopolitics, RegionMENA, "telegram-osint-geo", TierSpecialty, "intel", RiskMedium, 90),
 		tg("tg-rnintel", "Telegram · RN Intel", "rnintel", CategoryConflict, RegionGlobal, "telegram-osint-geo", TierSpecialty, "intel", RiskMedium, 90),
+
+		// Global entity-tagged market news API (optional key via Data & APIs)
+		{
+			ID:              "marketaux-news",
+			Name:            "Marketaux Global Market News",
+			Kind:            KindMarketaux,
+			Endpoint:        "https://api.marketaux.com/v1/news/all?language=en&filter_entities=true&limit=20",
+			Category:        CategoryEquities,
+			Region:          RegionGlobal,
+			Lane:            LaneBroad,
+			PackID:          "equities-wires",
+			Tier:            TierEstablished,
+			SourceType:      "market",
+			PropagandaRisk:  RiskLow,
+			PollIntervalSec: 300,
+			Enabled:         false,
+			BuiltIn:         true,
+		},
 	}
 }

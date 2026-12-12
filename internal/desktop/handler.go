@@ -1657,7 +1657,7 @@ func allowedQuery(r *http.Request) bool {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/intel/events":
 		for key := range q {
 			switch key {
-			case "category", "region", "ticker", "q", "minUrgency", "since", "lang", "translateLang", "limit":
+			case "category", "region", "ticker", "q", "minUrgency", "since", "lang", "translateLang", "signalOnly", "limit":
 			default:
 				return false
 			}
@@ -1712,7 +1712,7 @@ func allowedQuery(r *http.Request) bool {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/intel/directory":
 		for key := range q {
 			switch key {
-			case "lang", "topic", "category", "region", "method", "q", "enabledOnly", "offset", "limit":
+			case "lang", "topic", "category", "region", "method", "tier", "q", "enabledOnly", "offset", "limit":
 			default:
 				return false
 			}

@@ -36,8 +36,13 @@ var (
 	reTrailingPublisher = regexp.MustCompile(`\s+[-|—–]\s+[A-Z0-9][A-Za-z0-9&.'\s]{1,42}$`)
 
 	// Noise & editorial classifiers.
-	reConsumerOffer = regexp.MustCompile(`(?i)\b(best deals?|%\s*off|promo\s+codes?|coupon\s+codes?|black\s+friday|cyber\s+monday|prime\s+day\s+deals?|save\s+\$\d+|gift\s+guide|shopping\s+deals?)\b`)
-	reOpinionURL    = regexp.MustCompile(`(?i)/(opinion|opinions|views|commentary|editorial|op-ed|columnists)(?:/|$|\?)`)
+	reConsumerOffer       = regexp.MustCompile(`(?i)\b(best deals?|%\s*off|promo\s+codes?|coupon\s+codes?|black\s+friday|cyber\s+monday|prime\s+day\s+deals?|save\s+\$\d+|gift\s+guide|shopping\s+deals?)\b`)
+	reLawsuitSpam         = regexp.MustCompile(`(?i)\b(securities\s+fraud\s+lawsuit|have\s+opportunity\s+to\s+lead|investors?\s+have\s+opportunity\s+to\s+lead|lead\s+plaintiff\s+deadline|reminds?\s+investors?\s+of\s+(?:the\s+)?(?:upcoming\s+)?deadline|encourages?\s+investors?\s+with\s+losses|investors?\s+who\s+suffered\s+losses|shareholder\s+(?:alert|class\s+action)|rosen\s+law\s+firm|pomerantz\s+law|glancy\s+prongay|schall\s+law\s+firm|bronstein,?\s+gewirtz|kessler\s+topaz|levi\s*&\s*korsinsky|hagens\s+berman|portnoy\s+law\s+firm|kahn\s+swick|faruqi\s*&\s*faruqi)\b`)
+	reExchangeMaintenance = regexp.MustCompile(`(?i)\b(tokenized\s+balance\s+adjustment|scheduled\s+(?:system\s+)?maintenance|wallet\s+maintenance|deposit\s+and\s+withdrawal\s+suspension|system\s+upgrade\s+notice|tick\s+size\s+adjustment|leverage\s+and\s+margin\s+tiers?\s+update|funding\s+rate\s+settlement\s+frequency|notice\s+on\s+adjusting\s+the\s+tick\s+size)\b`)
+	reSocialSelfPromo     = regexp.MustCompile(`(?i)\b(contacted\s+on\s+instagram|via\s+direct\s+message,?\s+for\s+tips|for\s+tips,?\s+dm\s+us|follow\s+us\s+on\s+(?:instagram|tiktok|telegram|x)|join\s+our\s+(?:free\s+)?telegram|subscribe\s+to\s+our\s+(?:vip|channel)|use\s+referral\s+code|sponsored\s+post|paid\s+promotion)\b`)
+	reRawForm4Stub        = regexp.MustCompile(`(?i)^4(?:/A)?\s*-\s+.+\(\d{6,12}\)\s*\((?:Reporting|Issuer)\)\s*$`)
+	reClickbaitSpec       = regexp.MustCompile(`(?i)\b(price\s+prediction|could\s+(?:rise|surge|soar|rally|jump|crash|plunge|hit\s+\$?\d)|might\s+(?:rise|hit|reach|soar)|here'?s\s+why|what\s+you\s+need\s+to\s+know|should\s+you\s+buy|is\s+it\s+too\s+late\s+to\s+buy|top\s+\d+\s+(?:stocks|coins|tokens|cryptos?)\s+to\s+buy|analyst\s+predicts)\b`)
+	reOpinionURL          = regexp.MustCompile(`(?i)/(opinion|opinions|views|commentary|editorial|op-ed|columnists)(?:/|$|\?)`)
 	reOpinionTitle  = regexp.MustCompile(`(?i)^(opinion|editorial|commentary|op-ed|column|letter|guest\s+view)\s*[:|\-—]`)
 	reOpinionPhrase = regexp.MustCompile(`(?i)\b(my\s+view|why\s+i\s+think|we\s+must\s+rethink|in\s+my\s+opinion)\b`)
 
@@ -68,13 +73,24 @@ var (
 
 // NoiseFlags summarizes editorial, spam, and historical signals on a raw news item.
 type NoiseFlags struct {
-	IsDealSpam      bool `json:"isDealSpam,omitempty"`
-	IsOpinion       bool `json:"isOpinion,omitempty"`
-	IsFeelGood      bool `json:"isFeelGood,omitempty"`
-	IsEphemeralLive bool `json:"isEphemeralLive,omitempty"`
-	IsLiveBlog      bool `json:"isLiveBlog,omitempty"`
-	IsRunningTally  bool `json:"isRunningTally,omitempty"`
-	IsHistorical    bool `json:"isHistorical,omitempty"`
+	IsDealSpam        bool `json:"isDealSpam,omitempty"`
+	IsLawsuitSpam     bool `json:"isLawsuitSpam,omitempty"`
+	IsMaintenanceSpam bool `json:"isMaintenanceSpam,omitempty"`
+	IsSelfPromo       bool `json:"isSelfPromo,omitempty"`
+	IsRawFilingStub   bool `json:"isRawFilingStub,omitempty"`
+	IsClickbait       bool `json:"isClickbait,omitempty"`
+	IsOpinion         bool `json:"isOpinion,omitempty"`
+	IsFeelGood        bool `json:"isFeelGood,omitempty"`
+	IsEphemeralLive   bool `json:"isEphemeralLive,omitempty"`
+	IsLiveBlog        bool `json:"isLiveBlog,omitempty"`
+	IsRunningTally    bool `json:"isRunningTally,omitempty"`
+	IsHistorical      bool `json:"isHistorical,omitempty"`
+}
+
+// IsJunk returns true for non-market spam or raw filing stubs that should be dropped
+// from ingestion and read views.
+func (f NoiseFlags) IsJunk() bool {
+	return f.IsDealSpam || f.IsLawsuitSpam || f.IsMaintenanceSpam || f.IsSelfPromo || f.IsRawFilingStub
 }
 
 // StripUntrustedMarkup implements Fased's prompt-injection & markup hygiene sanitizer
@@ -210,7 +226,7 @@ func canonicalDomainFamily(host string) string {
 
 func isAggregatorKindOrHost(kind, endpoint string) bool {
 	switch kind {
-	case KindGDELT, KindSidecar, KindFasedCloudNews, KindTreeOfAlphaWS, KindAlpacaNewsWS, KindBlueskyJetstream, KindPolymarketWS, KindKalshiWS, KindXList, KindFinnhub, KindCryptoPanic:
+	case KindGDELT, KindSidecar, KindFasedCloudNews, KindTreeOfAlphaWS, KindAlpacaNewsWS, KindBlueskyJetstream, KindPolymarketWS, KindKalshiWS, KindXList, KindFinnhub, KindCryptoPanic, KindMarketaux:
 		return true
 	}
 	u, err := url.Parse(strings.TrimSpace(endpoint))
@@ -247,12 +263,18 @@ func CheckPublisherLinkGate(src SourceConfig, itemURL string) (string, bool) {
 
 // ClassifyNoise evaluates editorial, deal-spam, historical, and live-blog gates.
 func ClassifyNoise(title, summary, itemURL string, now time.Time) NoiseFlags {
+	trimmedTitle := strings.TrimSpace(title)
 	combined := strings.TrimSpace(title + " " + summary)
 	flags := NoiseFlags{
-		IsDealSpam:      reConsumerOffer.MatchString(combined),
-		IsEphemeralLive: reEphemeralLive.MatchString(title),
-		IsLiveBlog:      reLiveBlog.MatchString(title),
-		IsRunningTally:  reRunningTally.MatchString(combined),
+		IsDealSpam:        reConsumerOffer.MatchString(combined),
+		IsLawsuitSpam:     reLawsuitSpam.MatchString(combined),
+		IsMaintenanceSpam: reExchangeMaintenance.MatchString(combined),
+		IsSelfPromo:       reSocialSelfPromo.MatchString(combined),
+		IsRawFilingStub:   reRawForm4Stub.MatchString(trimmedTitle),
+		IsClickbait:       reClickbaitSpec.MatchString(trimmedTitle),
+		IsEphemeralLive:   reEphemeralLive.MatchString(title),
+		IsLiveBlog:        reLiveBlog.MatchString(title),
+		IsRunningTally:    reRunningTally.MatchString(combined),
 	}
 
 	// Opinion detection: explicit URL path segment OR prefix OR >=2 corroborating signals.
@@ -616,7 +638,7 @@ func propagandaRiskWeight(risk string) float64 {
 // 0.55*severity + 0.20*tier + 0.15*corroboration + 0.10*recency24h + diplomacy boost,
 // with historical/opinion/deal-spam downgrades.
 func ComputeImportanceScore(urgency01 float64, tier, uniquePublishers int, ageHours float64, title string, flags NoiseFlags) int {
-	if flags.IsDealSpam || flags.IsFeelGood {
+	if flags.IsJunk() || flags.IsFeelGood {
 		return 5
 	}
 	severity := clamp01(urgency01) * 100.0
@@ -624,6 +646,9 @@ func ComputeImportanceScore(urgency01 float64, tier, uniquePublishers int, ageHo
 		severity = math.Min(severity, 20.0)
 	}
 	if flags.IsOpinion {
+		severity = math.Min(severity, 35.0)
+	}
+	if flags.IsClickbait {
 		severity = math.Min(severity, 35.0)
 	}
 	if flags.IsRunningTally || flags.IsLiveBlog || flags.IsEphemeralLive {
@@ -635,7 +660,10 @@ func ComputeImportanceScore(urgency01 float64, tier, uniquePublishers int, ageHo
 		recency = math.Max(0, 100.0*(1.0-ageHours/24.0))
 	}
 	score := 0.55*severity + 0.20*sourceTierWeight(tier) + 0.15*corrob + 0.10*recency
-	if !flags.IsHistorical && !flags.IsOpinion && reDiplomacyFlash.MatchString(title) {
+	if flags.IsClickbait {
+		score -= 18.0
+	}
+	if !flags.IsHistorical && !flags.IsOpinion && !flags.IsClickbait && reDiplomacyFlash.MatchString(title) {
 		score += diplomacyFlashpointBoost
 	}
 	rounded := int(math.Round(score))

@@ -530,9 +530,16 @@ export function DataPluginsPanel({
           onPacksChanged={() => void load()}
           onManageAIProviders={onOpenAIProviders}
           newsApiPlugins={plugins.filter((p) =>
-            ["finnhub", "cryptopanic", "tradingeconomics", "alpaca"].includes(
-              p.id,
-            ),
+            [
+              "finnhub",
+              "marketaux",
+              "fmp",
+              "twelvedata",
+              "massive",
+              "cryptopanic",
+              "tradingeconomics",
+              "alpaca",
+            ].includes(p.id),
           )}
           onSavePluginKey={async (pluginId, patch) => {
             if (patch.apiKey !== undefined || patch.apiSecret !== undefined) {

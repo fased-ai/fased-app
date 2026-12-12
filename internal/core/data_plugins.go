@@ -152,6 +152,10 @@ func defaultDataPluginsCatalog() []dataPluginRecord {
 		{ID: "finnhub", Name: "Finnhub Macro & News", Category: PluginCatNews, Kind: "macro_news", Endpoint: "https://finnhub.io", SupportsFeed: true, BuiltIn: true},
 		{ID: "tradingeconomics", Name: "TradingEconomics Calendar", Category: PluginCatNews, Kind: "macro_calendar", Endpoint: "https://api.tradingeconomics.com", SupportsFeed: true, BuiltIn: true},
 		{ID: "cryptopanic", Name: "CryptoPanic Feed", Category: PluginCatNews, Kind: "macro_news", Endpoint: "https://cryptopanic.com", SupportsFeed: true, BuiltIn: true},
+		{ID: "marketaux", Name: "Marketaux Global News", Category: PluginCatNews, Kind: "macro_news", Endpoint: "https://api.marketaux.com", SupportsFeed: true, BuiltIn: true},
+		{ID: "fmp", Name: "Financial Modeling Prep", Category: PluginCatNews, Kind: "macro_news", Endpoint: "https://financialmodelingprep.com", SupportsFeed: true, BuiltIn: true},
+		{ID: "twelvedata", Name: "Twelve Data Markets", Category: PluginCatNews, Kind: "macro_news", Endpoint: "https://api.twelvedata.com", SupportsFeed: true, BuiltIn: true},
+		{ID: "massive", Name: "Massive (Polygon.io)", Category: PluginCatNews, Kind: "macro_news", Endpoint: "https://api.massive.com", SupportsFeed: true, BuiltIn: true},
 		{ID: "alpaca", Name: "Alpaca Markets", Category: PluginCatExchanges, Endpoint: "https://data.alpaca.markets", SupportsFeed: true, SupportsTrading: true, BuiltIn: true},
 		{ID: "ibkr", Name: "Interactive Brokers", Category: PluginCatExchanges, Endpoint: "https://127.0.0.1:5000", SupportsFeed: true, SupportsTrading: true, AllowLocalhost: true, BuiltIn: true},
 		{ID: "fred", Name: "FRED Macro Series", Category: PluginCatExchanges, Endpoint: "https://fred.stlouisfed.org", SupportsFeed: true, BuiltIn: true},
@@ -1365,6 +1369,41 @@ func (s *Store) TestDataPlugin(ctx context.Context, id string) (DataPluginView, 
 								parsed.Path = "/api/v1/posts/"
 								parsed.RawQuery = "auth_token=" + url.QueryEscape(apiKey) + "&public=true"
 								ep = parsed.String()
+							}
+						}
+					case "marketaux":
+						if host == "api.marketaux.com" {
+							if pathEmpty {
+								parsed.Path = "/v1/news/all"
+								parsed.RawQuery = "language=en&limit=1&api_token=" + url.QueryEscape(apiKey)
+								ep = parsed.String()
+							}
+						}
+					case "fmp":
+						if host == "financialmodelingprep.com" {
+							if pathEmpty {
+								parsed.Path = "/stable/news/general-latest"
+								parsed.RawQuery = "limit=1&apikey=" + url.QueryEscape(apiKey)
+								ep = parsed.String()
+							}
+						}
+					case "twelvedata":
+						if host == "api.twelvedata.com" {
+							if pathEmpty {
+								parsed.Path = "/quote"
+								parsed.RawQuery = "symbol=AAPL&apikey=" + url.QueryEscape(apiKey)
+								ep = parsed.String()
+							}
+						}
+					case "massive":
+						if host == "api.massive.com" {
+							if pathEmpty {
+								parsed.Path = "/v2/reference/news"
+								parsed.RawQuery = "limit=1"
+								ep = parsed.String()
+							}
+							extraHeaders = map[string]string{
+								"Authorization": "Bearer " + apiKey,
 							}
 						}
 					}

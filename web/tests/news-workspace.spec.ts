@@ -213,6 +213,9 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
   await dataHub.getByTestId("macro-subtab-directory").click();
   await expect(dataHub.getByTestId("news-feed-catalog")).toBeVisible();
   await expect(dataHub.getByTestId("dir-filter-lang")).toBeVisible();
+  await expect(dataHub.getByTestId("dir-filter-tier")).toBeVisible();
+  await dataHub.getByTestId("dir-filter-tier").selectOption("1");
+  await expect(dataHub.getByTestId("dir-results-list")).toContainText("T1");
 
   await dataHub.getByTestId("macro-subtab-ai").click();
   await expect(dataHub.getByTestId("news-stage2-triage-form")).toBeVisible();
@@ -225,6 +228,10 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
     .getByRole("button", { name: "Save", exact: true })
     .click();
   await expect(dataHub.getByTestId("news-xlist-form")).toBeVisible();
+  await expect(dataHub.getByTestId("news-api-row-marketaux")).toBeVisible();
+  await expect(dataHub.getByTestId("news-api-row-fmp")).toBeVisible();
+  await expect(dataHub.getByTestId("news-api-row-twelvedata")).toBeVisible();
+  await expect(dataHub.getByTestId("news-api-row-massive")).toBeVisible();
 
   await dataHub.getByTestId("macro-subtab-health").click();
   await expect(dataHub.getByTestId("news-health-summary")).toBeVisible();

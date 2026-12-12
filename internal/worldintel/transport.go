@@ -122,7 +122,7 @@ func safeRedirectPolicy(kind string, allowLocalhost bool) func(req *http.Request
 	// Never follow redirects for authenticated BYOK or local sidecar endpoints so API keys
 	// cannot leak across redirect hops.
 	switch kind {
-	case KindFinnhub, KindCryptoPanic, KindXList, KindFasedCloudNews, KindSidecar:
+	case KindFinnhub, KindCryptoPanic, KindMarketaux, KindXList, KindFasedCloudNews, KindSidecar:
 		return netguard.RefuseRedirects
 	}
 	return func(req *http.Request, via []*http.Request) error {
@@ -221,6 +221,19 @@ func fetchSourceConditionalWithAuth(ctx context.Context, client *http.Client, ov
 					reqURL = parsed.String()
 				}
 			}
+		case KindMarketaux:
+			if byokFn != nil {
+				apiKey, _, ok := byokFn("marketaux")
+				if !ok || strings.TrimSpace(apiKey) == "" {
+					return fetchOutcome{}, fmt.Errorf("%w: marketaux", ErrBYOKNotConfigured)
+				}
+				if host == "api.marketaux.com" || strings.HasSuffix(host, ".marketaux.com") {
+					q := parsed.Query()
+					q.Set("api_token", strings.TrimSpace(apiKey))
+					parsed.RawQuery = q.Encode()
+					reqURL = parsed.String()
+				}
+			}
 		}
 	}
 	if err := breakers.check(host, now); err != nil {
@@ -230,7 +243,7 @@ func fetchSourceConditionalWithAuth(ctx context.Context, client *http.Client, ov
 	if err != nil {
 		return fetchOutcome{}, err
 	}
-	ua := "Mozilla/5.0 (compatible; FasedApp/1.0; +https://fased.ai)"
+	ua := "FasedApp/1.0 (+https://fased.ai)"
 	if host == "www.sec.gov" || host == "data.sec.gov" {
 		ua = "FasedApp/1.0 (contact@fased.ai)"
 	}
@@ -262,7 +275,7 @@ func fetchSourceConditionalWithAuth(ctx context.Context, client *http.Client, ov
 	resp, err := client.Do(req)
 	if err != nil {
 		breakers.recordFailure(host, now, 0)
-		return fetchOutcome{}, err
+		return fetchOutcome{}, sanitizeTransportErr(err, reqURL)
 	}
 	defer resp.Body.Close()
 
@@ -297,6 +310,31 @@ func fetchSourceConditionalWithAuth(ctx context.Context, client *http.Client, ov
 		ETag:         resp.Header.Get("ETag"),
 		LastModified: resp.Header.Get("Last-Modified"),
 	}, nil
+}
+
+func sanitizeTransportErr(err error, reqURL string) error {
+	if err == nil {
+		return nil
+	}
+	u, pErr := url.Parse(reqURL)
+	if pErr != nil || u.RawQuery == "" {
+		return err
+	}
+	q := u.Query()
+	var secrets []string
+	for _, key := range []string{"api_token", "auth_token", "apikey", "token"} {
+		if v := strings.TrimSpace(q.Get(key)); len(v) >= 4 {
+			secrets = append(secrets, v)
+		}
+	}
+	if len(secrets) == 0 {
+		return err
+	}
+	msg := err.Error()
+	for _, sec := range secrets {
+		msg = strings.ReplaceAll(msg, sec, "[redacted]")
+	}
+	return errors.New(msg)
 }
 
 func isFixtureEndpoint(rawURL string) bool {

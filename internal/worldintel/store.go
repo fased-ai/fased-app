@@ -266,6 +266,11 @@ WHERE story_id IN (
 	_, _ = s.db.Exec(`UPDATE intel_sources SET poll_interval_sec = 900 WHERE id = 'gdelt-global' AND built_in = 1 AND poll_interval_sec < 900`)
 	_, _ = s.db.Exec(`UPDATE intel_sources SET name = trim(replace(name, ' (BYOK)', '')) WHERE built_in = 1 AND instr(name, '(BYOK)') > 0`)
 	_, _ = s.db.Exec(`UPDATE intel_sources SET enabled = 0, pack_id = '', last_error = '', consecutive_failures = 0, next_retry_at = 0 WHERE id IN ('ucdp-conflict', 'globenewswire-crypto', 'mining-com') AND built_in = 1 AND last_error != ''`)
+	// PR 6J.1: Reset CoinDesk backoff after honest User-Agent fix; retire noisy/chronic-429 feeds from default packs.
+	_, _ = s.db.Exec(`UPDATE intel_sources SET last_error = '', consecutive_failures = 0, next_retry_at = 0 WHERE id = 'coindesk-rss' AND built_in = 1 AND last_error != ''`)
+	_, _ = s.db.Exec(`UPDATE intel_sources SET enabled = 0, pack_id = '', last_error = '', consecutive_failures = 0, next_retry_at = 0 WHERE id IN ('venturebeat-ai', 'gdelt-global') AND built_in = 1 AND last_error != ''`)
+	_, _ = s.db.Exec(`UPDATE intel_sources SET enabled = 0, pack_id = '' WHERE id = 'sec-form4-insiders' AND built_in = 1 AND pack_id = 'sec-filings'`)
+	_, _ = s.db.Exec(`UPDATE intel_sources SET pack_id = '' WHERE id IN ('venturebeat-ai', 'gdelt-global', 'sec-form4-insiders') AND built_in = 1`)
 	return nil
 }
 
@@ -890,6 +895,9 @@ func (s *store) listEvents(ctx context.Context, filter EventFilter) ([]IntelEven
 	if filter.Since > 0 {
 		clauses = append(clauses, "published_at >= ?")
 		args = append(args, filter.Since)
+	}
+	if filter.SignalOnly {
+		clauses = append(clauses, "is_opinion = 0 AND is_historical = 0")
 	}
 	if tk := NormalizeTicker(filter.Ticker); tk != "" {
 		clauses = append(clauses, "tickers_json LIKE ?")
