@@ -218,6 +218,28 @@ export function TradeNewsBridgePane({
             if (onCreateMacroBlackout) {
               onCreateMacroBlackout(ev);
             } else {
+              try {
+                window.sessionStorage.setItem(
+                  "fased.task.draft.v1",
+                  JSON.stringify({
+                    name: `${ev?.shortLabel || "Macro"} Auto-Guard`,
+                    goalDomain: "trading",
+                    goalObjective: `Protect open risk around ${ev?.title || "high-impact macro event"} (${ev?.impact || "high"} impact macro catalyst)`,
+                    scheduleKind: "interval",
+                    intervalSec: 300,
+                    macroBlackoutMin: 15,
+                    macroGuard: {
+                      enabled: true,
+                      preEventMin: 15,
+                      postEventMin: 15,
+                      impacts: [ev?.impact === "medium" ? "medium" : "high"],
+                      action: "pause",
+                    },
+                  }),
+                );
+              } catch {
+                /* ignore storage quota */
+              }
               navigate("tasks");
             }
           }}

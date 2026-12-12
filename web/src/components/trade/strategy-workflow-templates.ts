@@ -997,7 +997,7 @@ export function buildStrategyWorkflowGraph(
             x: 40,
             y: 90,
             config: {
-              categories: ["macro", "policy"],
+              category: "macro",
               catalyst: "central_bank",
               minImportance: 70,
             },
@@ -1025,7 +1025,7 @@ export function buildStrategyWorkflowGraph(
             label: "Tighten Stops",
             x: 760,
             y: 90,
-            config: { action: "tighten_stops", blackoutMin: 30 },
+            config: { riskMode: "tighten_stops", blackoutMin: 30 },
           },
           {
             id: "note",

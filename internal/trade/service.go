@@ -150,11 +150,22 @@ func (s *Service) refreshPolicyDay(ctx context.Context) (RiskPolicy, error) {
 	if err != nil {
 		return RiskPolicy{}, err
 	}
+	if strings.TrimSpace(pol.DrawdownAction) == "" {
+		pol.DrawdownAction = DrawdownActionPauseAll
+	}
+	if pol.DrawdownSizingScale <= 0 {
+		pol.DrawdownSizingScale = 1.0
+	}
 	today := s.now().UTC().Format("2006-01-02")
 	if pol.DailyLossDay != today {
 		pol.DailyLossDay = today
 		pol.DailyLossUSD = 0
 		pol.DailyNotionalUSD = 0
+		pol.DailyPeakEquityUSD = 0
+		pol.DrawdownTripped = false
+		pol.DrawdownTrippedAt = 0
+		pol.DrawdownTrippedReason = ""
+		pol.DrawdownSizingScale = 1.0
 		_ = s.store.savePolicy(ctx, pol)
 	}
 	return pol, nil
@@ -494,21 +505,39 @@ func (s *Service) prepareSubmitOrder(ctx context.Context, pre submitOrderPreflig
 	if err != nil {
 		return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, err
 	}
-	if pol.DailyLossUSD >= pol.MaxDailyLossUSD {
-		return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("%w: daily loss limit ($%.2f / $%.2f) reached", ErrRiskRejected, pol.DailyLossUSD, pol.MaxDailyLossUSD)
-	}
-	activePlans, err := s.store.listPlans(ctx, StatusActive, 200)
-	if err != nil {
-		return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, err
-	}
-	if len(activePlans) >= pol.MaxOpenPlans {
-		return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("%w: max open plans (%d) reached", ErrRiskRejected, pol.MaxOpenPlans)
-	}
-	if pre.notional > pol.MaxOrderNotionalUSD {
-		return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("%w: order notional $%.2f exceeds max $%.2f", ErrRiskRejected, pre.notional, pol.MaxOrderNotionalUSD)
-	}
-	if pol.MaxDailyNotionalUSD > 0 && pol.DailyNotionalUSD+pre.notional > pol.MaxDailyNotionalUSD {
-		return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("%w: cumulative daily notional $%.2f + $%.2f exceeds max $%.2f", ErrRiskRejected, pol.DailyNotionalUSD, pre.notional, pol.MaxDailyNotionalUSD)
+	if !req.ReduceOnly {
+		if pol.DrawdownBreakerEnabled && pol.DrawdownTripped {
+			if strings.EqualFold(pol.DrawdownAction, DrawdownActionHalveSizing) {
+				scale := pol.DrawdownSizingScale
+				if scale <= 0 || scale >= 1 {
+					scale = 0.5
+				}
+				req.Quantity = math.Round(req.Quantity*scale*1e8) / 1e8
+				pre.notional = roundUSD(pre.notional * scale)
+			} else {
+				reason := strings.TrimSpace(pol.DrawdownTrippedReason)
+				if reason == "" {
+					reason = "portfolio daily drawdown circuit breaker tripped"
+				}
+				return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("%w: %s (reduceOnly closes still allowed)", ErrRiskRejected, reason)
+			}
+		}
+		if pol.DailyLossUSD >= pol.MaxDailyLossUSD {
+			return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("%w: daily loss limit ($%.2f / $%.2f) reached", ErrRiskRejected, pol.DailyLossUSD, pol.MaxDailyLossUSD)
+		}
+		activePlans, err := s.store.listPlans(ctx, StatusActive, 200)
+		if err != nil {
+			return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, err
+		}
+		if len(activePlans) >= pol.MaxOpenPlans {
+			return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("%w: max open plans (%d) reached", ErrRiskRejected, pol.MaxOpenPlans)
+		}
+		if pre.notional > pol.MaxOrderNotionalUSD {
+			return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("%w: order notional $%.2f exceeds max $%.2f", ErrRiskRejected, pre.notional, pol.MaxOrderNotionalUSD)
+		}
+		if pol.MaxDailyNotionalUSD > 0 && pol.DailyNotionalUSD+pre.notional > pol.MaxDailyNotionalUSD {
+			return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("%w: cumulative daily notional $%.2f + $%.2f exceeds max $%.2f", ErrRiskRejected, pol.DailyNotionalUSD, pre.notional, pol.MaxDailyNotionalUSD)
+		}
 	}
 	if err := s.checkStoryRiskLocked(ctx, pol, req.StoryID, req.ClusterKey, req.ReduceOnly, pre.notional); err != nil {
 		return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, err
@@ -831,22 +860,32 @@ func (s *Service) commitPreparedOrder(ctx context.Context, plan OrderPlan, pol R
 		s.opMu.Unlock()
 		return OrderPlan{}, err
 	}
-	if freshPol.DailyLossUSD >= freshPol.MaxDailyLossUSD {
-		s.opMu.Unlock()
-		return OrderPlan{}, fmt.Errorf("%w: daily loss limit ($%.2f / $%.2f) reached", ErrRiskRejected, freshPol.DailyLossUSD, freshPol.MaxDailyLossUSD)
-	}
-	if plan.Status == StatusActive {
-		if activePlans, lErr := s.store.listPlans(ctx, StatusActive, 200); lErr != nil {
+	if !plan.ReduceOnly {
+		if freshPol.DrawdownBreakerEnabled && freshPol.DrawdownTripped && !strings.EqualFold(freshPol.DrawdownAction, DrawdownActionHalveSizing) {
 			s.opMu.Unlock()
-			return OrderPlan{}, lErr
-		} else if len(activePlans) >= freshPol.MaxOpenPlans {
-			s.opMu.Unlock()
-			return OrderPlan{}, fmt.Errorf("%w: max open plans (%d) reached", ErrRiskRejected, freshPol.MaxOpenPlans)
+			reason := strings.TrimSpace(freshPol.DrawdownTrippedReason)
+			if reason == "" {
+				reason = "portfolio daily drawdown circuit breaker tripped"
+			}
+			return OrderPlan{}, fmt.Errorf("%w: %s (reduceOnly closes still allowed)", ErrRiskRejected, reason)
 		}
-	}
-	if freshPol.MaxDailyNotionalUSD > 0 && freshPol.DailyNotionalUSD+notional > freshPol.MaxDailyNotionalUSD {
-		s.opMu.Unlock()
-		return OrderPlan{}, fmt.Errorf("%w: cumulative daily notional $%.2f + $%.2f exceeds max $%.2f", ErrRiskRejected, freshPol.DailyNotionalUSD, notional, freshPol.MaxDailyNotionalUSD)
+		if freshPol.DailyLossUSD >= freshPol.MaxDailyLossUSD {
+			s.opMu.Unlock()
+			return OrderPlan{}, fmt.Errorf("%w: daily loss limit ($%.2f / $%.2f) reached", ErrRiskRejected, freshPol.DailyLossUSD, freshPol.MaxDailyLossUSD)
+		}
+		if plan.Status == StatusActive {
+			if activePlans, lErr := s.store.listPlans(ctx, StatusActive, 200); lErr != nil {
+				s.opMu.Unlock()
+				return OrderPlan{}, lErr
+			} else if len(activePlans) >= freshPol.MaxOpenPlans {
+				s.opMu.Unlock()
+				return OrderPlan{}, fmt.Errorf("%w: max open plans (%d) reached", ErrRiskRejected, freshPol.MaxOpenPlans)
+			}
+		}
+		if freshPol.MaxDailyNotionalUSD > 0 && freshPol.DailyNotionalUSD+notional > freshPol.MaxDailyNotionalUSD {
+			s.opMu.Unlock()
+			return OrderPlan{}, fmt.Errorf("%w: cumulative daily notional $%.2f + $%.2f exceeds max $%.2f", ErrRiskRejected, freshPol.DailyNotionalUSD, notional, freshPol.MaxDailyNotionalUSD)
+		}
 	}
 	if err := s.checkStoryRiskLocked(ctx, freshPol, plan.StoryID, plan.ClusterKey, plan.ReduceOnly, notional); err != nil {
 		s.opMu.Unlock()
@@ -2102,7 +2141,7 @@ func (s *Service) SyncExternalKill(ctx context.Context, reason, actor string) er
 	return err
 }
 
-// UpdatePolicy updates hard Go risk caps cleanly.
+// UpdatePolicy updates hard Go risk caps and Portfolio Drawdown Circuit Breaker configuration cleanly.
 func (s *Service) UpdatePolicy(ctx context.Context, in RiskPolicy) (RiskPolicy, error) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
@@ -2114,6 +2153,29 @@ func (s *Service) UpdatePolicy(ctx context.Context, in RiskPolicy) (RiskPolicy, 
 	in.DailyLossUSD = cur.DailyLossUSD
 	in.DailyNotionalUSD = cur.DailyNotionalUSD
 	in.DailyLossDay = cur.DailyLossDay
+	in.DailyPeakEquityUSD = cur.DailyPeakEquityUSD
+	if strings.TrimSpace(in.DrawdownAction) == "" {
+		in.DrawdownAction = cur.DrawdownAction
+		if strings.TrimSpace(in.DrawdownAction) == "" {
+			in.DrawdownAction = DrawdownActionPauseAll
+		}
+	} else {
+		in.DrawdownAction = strings.ToLower(strings.TrimSpace(in.DrawdownAction))
+	}
+	if !in.DrawdownBreakerEnabled {
+		in.DrawdownTripped = false
+		in.DrawdownTrippedAt = 0
+		in.DrawdownTrippedReason = ""
+		in.DrawdownSizingScale = 1.0
+	} else {
+		in.DrawdownTripped = cur.DrawdownTripped
+		in.DrawdownTrippedAt = cur.DrawdownTrippedAt
+		in.DrawdownTrippedReason = cur.DrawdownTrippedReason
+		in.DrawdownSizingScale = cur.DrawdownSizingScale
+		if in.DrawdownSizingScale <= 0 {
+			in.DrawdownSizingScale = 1.0
+		}
+	}
 	if err := ValidateRiskPolicy(in); err != nil {
 		return RiskPolicy{}, err
 	}
@@ -2121,6 +2183,187 @@ func (s *Service) UpdatePolicy(ctx context.Context, in RiskPolicy) (RiskPolicy, 
 		return RiskPolicy{}, err
 	}
 	return in, nil
+}
+
+// EvaluateDrawdown updates the daily equity high-water mark, computes portfolio drawdown,
+// and trips the Portfolio Drawdown Circuit Breaker when enabled thresholds are breached.
+// Returns (status, newlyTripped, error).
+func (s *Service) EvaluateDrawdown(ctx context.Context, totalEquityUSD, unrealizedPnLUSD float64, venues []DrawdownVenueBreakdown) (PortfolioDrawdownStatus, bool, error) {
+	s.opMu.Lock()
+	pol, err := s.refreshPolicyDay(ctx)
+	if err != nil {
+		s.opMu.Unlock()
+		return PortfolioDrawdownStatus{}, false, err
+	}
+
+	if math.IsNaN(totalEquityUSD) || math.IsInf(totalEquityUSD, 0) || totalEquityUSD < 0 {
+		totalEquityUSD = 0
+	}
+	if math.IsNaN(unrealizedPnLUSD) || math.IsInf(unrealizedPnLUSD, 0) {
+		unrealizedPnLUSD = 0
+	}
+
+	effectiveEquity := totalEquityUSD
+	if !pol.DrawdownIncludeUnrealized && unrealizedPnLUSD < 0 {
+		effectiveEquity = totalEquityUSD - unrealizedPnLUSD
+	}
+
+	dirty := false
+	if effectiveEquity > pol.DailyPeakEquityUSD {
+		pol.DailyPeakEquityUSD = roundUSD(effectiveEquity)
+		dirty = true
+	}
+
+	ddUSD := 0.0
+	if pol.DailyPeakEquityUSD > effectiveEquity {
+		ddUSD = roundUSD(pol.DailyPeakEquityUSD - effectiveEquity)
+	}
+	if pol.DailyLossUSD > ddUSD {
+		ddUSD = roundUSD(pol.DailyLossUSD)
+	}
+	ddPct := 0.0
+	if pol.DailyPeakEquityUSD > 1e-6 {
+		ddPct = math.Round((ddUSD/pol.DailyPeakEquityUSD)*10000) / 100
+	}
+
+	newlyTripped := false
+	if pol.DrawdownBreakerEnabled && !pol.DrawdownTripped {
+		var reason string
+		if pol.MaxDailyDrawdownPct > 0 && ddPct >= pol.MaxDailyDrawdownPct {
+			reason = fmt.Sprintf("Portfolio daily drawdown %.2f%% breached %.2f%% cap ($%.2f off $%.2f peak)", ddPct, pol.MaxDailyDrawdownPct, ddUSD, pol.DailyPeakEquityUSD)
+		} else if pol.MaxDailyDrawdownUSD > 0 && ddUSD >= pol.MaxDailyDrawdownUSD {
+			reason = fmt.Sprintf("Portfolio daily drawdown $%.2f breached $%.2f cap", ddUSD, pol.MaxDailyDrawdownUSD)
+		}
+		if reason != "" {
+			pol.DrawdownTripped = true
+			pol.DrawdownTrippedAt = s.now().UTC().Unix()
+			pol.DrawdownTrippedReason = reason
+			if strings.EqualFold(pol.DrawdownAction, DrawdownActionHalveSizing) {
+				pol.DrawdownSizingScale = 0.5
+			} else {
+				pol.DrawdownSizingScale = 0
+			}
+			newlyTripped = true
+			dirty = true
+		}
+	}
+
+	if dirty {
+		_ = s.store.savePolicy(ctx, pol)
+	}
+	nowSec := s.now().UTC().Unix()
+	status := PortfolioDrawdownStatus{
+		Enabled:             pol.DrawdownBreakerEnabled,
+		Tripped:             pol.DrawdownTripped,
+		TrippedAt:           pol.DrawdownTrippedAt,
+		TrippedReason:       pol.DrawdownTrippedReason,
+		Action:              pol.DrawdownAction,
+		IncludeUnrealized:   pol.DrawdownIncludeUnrealized,
+		MaxDailyDrawdownPct: pol.MaxDailyDrawdownPct,
+		MaxDailyDrawdownUSD: pol.MaxDailyDrawdownUSD,
+		TotalEquityUSD:      roundUSD(totalEquityUSD),
+		DailyPeakEquityUSD:  roundUSD(pol.DailyPeakEquityUSD),
+		DrawdownUSD:         ddUSD,
+		DrawdownPct:         ddPct,
+		DailyRealizedLoss:   roundUSD(pol.DailyLossUSD),
+		UnrealizedPnLUSD:    roundUSD(unrealizedPnLUSD),
+		SizingScale:         pol.DrawdownSizingScale,
+		Day:                 pol.DailyLossDay,
+		UpdatedAt:           nowSec,
+		Venues:              venues,
+	}
+	s.opMu.Unlock()
+
+	if newlyTripped {
+		s.emitTradeAlert(ctx, tradeAlert{
+			severity:  "critical",
+			tone:      "error",
+			category:  "drawdown",
+			eventKey:  "drawdown",
+			sound:     "error",
+			title:     "Portfolio Drawdown Circuit Breaker Tripped",
+			body:      fmt.Sprintf("%s · Action: %s", status.TrippedReason, status.Action),
+			dedupeKey: fmt.Sprintf("drawdown-breaker:%s", status.Day),
+		})
+	}
+	return status, newlyTripped, nil
+}
+
+// ResetDrawdownBreaker clears a tripped Portfolio Drawdown Circuit Breaker and re-anchors
+// the daily peak watermark to currentEquityUSD.
+func (s *Service) ResetDrawdownBreaker(ctx context.Context, currentEquityUSD float64) (PortfolioDrawdownStatus, error) {
+	s.opMu.Lock()
+	pol, err := s.refreshPolicyDay(ctx)
+	if err != nil {
+		s.opMu.Unlock()
+		return PortfolioDrawdownStatus{}, err
+	}
+	if math.IsNaN(currentEquityUSD) || math.IsInf(currentEquityUSD, 0) || currentEquityUSD < 0 {
+		currentEquityUSD = 0
+	}
+	pol.DrawdownTripped = false
+	pol.DrawdownTrippedAt = 0
+	pol.DrawdownTrippedReason = ""
+	pol.DrawdownSizingScale = 1.0
+	pol.DailyPeakEquityUSD = roundUSD(currentEquityUSD)
+	if err := s.store.savePolicy(ctx, pol); err != nil {
+		s.opMu.Unlock()
+		return PortfolioDrawdownStatus{}, err
+	}
+	nowSec := s.now().UTC().Unix()
+	status := PortfolioDrawdownStatus{
+		Enabled:             pol.DrawdownBreakerEnabled,
+		Tripped:             false,
+		Action:              pol.DrawdownAction,
+		IncludeUnrealized:   pol.DrawdownIncludeUnrealized,
+		MaxDailyDrawdownPct: pol.MaxDailyDrawdownPct,
+		MaxDailyDrawdownUSD: pol.MaxDailyDrawdownUSD,
+		TotalEquityUSD:      roundUSD(currentEquityUSD),
+		DailyPeakEquityUSD:  roundUSD(currentEquityUSD),
+		DrawdownUSD:         0,
+		DrawdownPct:         0,
+		DailyRealizedLoss:   roundUSD(pol.DailyLossUSD),
+		SizingScale:         1.0,
+		Day:                 pol.DailyLossDay,
+		UpdatedAt:           nowSec,
+	}
+	s.opMu.Unlock()
+	return status, nil
+}
+
+// FlattenAllPaperPositions closes every open paper position at its current mark price (used by drawdown breaker).
+func (s *Service) FlattenAllPaperPositions(ctx context.Context, reason string) (int, error) {
+	positions, err := s.ListPaperPositions(ctx, "open", 200)
+	if err != nil {
+		return 0, err
+	}
+	closed := 0
+	for _, pos := range positions {
+		if pos.Quantity <= 0 {
+			continue
+		}
+		closeSide := "sell"
+		if strings.EqualFold(pos.Side, "sell") || strings.EqualFold(pos.Side, "short") {
+			closeSide = "buy"
+		}
+		_, sErr := s.SubmitOrder(ctx, OrderRequest{
+			Venue:         pos.Venue,
+			Symbol:        pos.Symbol,
+			Interval:      "1m",
+			ExecutionMode: ExecutionModePaper,
+			Strategy:      StrategyMarket,
+			Side:          closeSide,
+			Quantity:      pos.Quantity,
+			ReduceOnly:    true,
+			Mode:          ModeBot,
+			Source:        SourceBot,
+			AgentNote:     reason,
+		})
+		if sErr == nil {
+			closed++
+		}
+	}
+	return closed, nil
 }
 
 // ListPaperPositions returns paper positions up to limit (max 2500) without snapshot truncation.

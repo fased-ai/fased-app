@@ -72,7 +72,7 @@ func (h *HTTPHandler) quantLabAPI(w http.ResponseWriter, r *http.Request, token 
 	rel := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/lab/"), "/")
 	q := r.URL.Query()
 	opTimeout := 30 * time.Second
-	if rel == "validate" {
+	if rel == "validate" || rel == "walk-forward" || rel == "monte-carlo" {
 		opTimeout = 110 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), opTimeout)
@@ -245,6 +245,52 @@ func (h *HTTPHandler) quantLabAPI(w http.ResponseWriter, r *http.Request, token 
 			return
 		}
 		writeJSON(w, 200, rec)
+
+	case rel == "walk-forward":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var req quantlab.WalkForwardRequest
+		if !httpapi.DecodeStrictJSON(w, r, 64*1024, &req) {
+			return
+		}
+		res, err := svc.RunWalkForward(ctx, req)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				writeError(w, 404, "script not found")
+				return
+			}
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, res)
+
+	case rel == "monte-carlo":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var req quantlab.MonteCarloRequest
+		if !httpapi.DecodeStrictJSON(w, r, 64*1024, &req) {
+			return
+		}
+		res, err := svc.RunMonteCarlo(ctx, req)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				writeError(w, 404, "script not found")
+				return
+			}
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, res)
 
 	case rel == "news-event-study":
 		if r.Method != http.MethodPost {
@@ -453,4 +499,82 @@ func toolRunFourGateValidation(ctx context.Context, s *Store, _ string, rawArgs 
 		},
 		"recentTrades": recentTrades,
 	}, nil
+}
+
+func toolRunWalkForward(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
+	var args struct {
+		ScriptID   string             `json:"scriptId"`
+		Source     string             `json:"source"`
+		Venue      string             `json:"venue"`
+		Symbol     string             `json:"symbol"`
+		Interval   string             `json:"interval"`
+		Limit      int                `json:"limit"`
+		Folds      int                `json:"folds"`
+		TrainRatio float64            `json:"trainRatio"`
+		Mode       string             `json:"mode"`
+		Objective  string             `json:"objective"`
+		Params     map[string]float64 `json:"params"`
+	}
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return nil, err
+	}
+	svc, err := s.quantLabService()
+	if err != nil {
+		return nil, err
+	}
+	return svc.RunWalkForward(ctx, quantlab.WalkForwardRequest{
+		ScriptID:   args.ScriptID,
+		Source:     args.Source,
+		Folds:      args.Folds,
+		TrainRatio: args.TrainRatio,
+		Mode:       args.Mode,
+		Objective:  args.Objective,
+		Config: quantlab.BacktestConfig{
+			Venue:    args.Venue,
+			Symbol:   args.Symbol,
+			Interval: args.Interval,
+			Limit:    args.Limit,
+			Params:   args.Params,
+		},
+	})
+}
+
+func toolRunMonteCarlo(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
+	var args struct {
+		ScriptID         string             `json:"scriptId"`
+		Source           string             `json:"source"`
+		Venue            string             `json:"venue"`
+		Symbol           string             `json:"symbol"`
+		Interval         string             `json:"interval"`
+		Limit            int                `json:"limit"`
+		Iterations       int                `json:"iterations"`
+		Method           string             `json:"method"`
+		BlockSize        int                `json:"blockSize"`
+		RuinThresholdPct float64            `json:"ruinThresholdPct"`
+		Seed             uint64             `json:"seed"`
+		Params           map[string]float64 `json:"params"`
+	}
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return nil, err
+	}
+	svc, err := s.quantLabService()
+	if err != nil {
+		return nil, err
+	}
+	return svc.RunMonteCarlo(ctx, quantlab.MonteCarloRequest{
+		ScriptID:         args.ScriptID,
+		Source:           args.Source,
+		Iterations:       args.Iterations,
+		Method:           args.Method,
+		BlockSize:        args.BlockSize,
+		RuinThresholdPct: args.RuinThresholdPct,
+		Seed:             args.Seed,
+		Config: quantlab.BacktestConfig{
+			Venue:    args.Venue,
+			Symbol:   args.Symbol,
+			Interval: args.Interval,
+			Limit:    args.Limit,
+			Params:   args.Params,
+		},
+	})
 }

@@ -390,6 +390,14 @@ func (s *Store) handleLighterUserStreamNotifications(accountID string, evt light
 				})
 			}
 		}
+
+	case "account", "positions":
+		for _, pos := range evt.Positions {
+			if pos.RealizedPnL < -0.01 {
+				key := fmt.Sprintf("lt-ws:rpnl:%d:%d:%d", evt.AccountIndex, pos.MarketID, evt.Timestamp)
+				s.recordExternalFillLossOnce(ctx, key, -pos.RealizedPnL)
+			}
+		}
 	}
 
 	if shouldAutoSync && strings.TrimSpace(accountID) != "" {

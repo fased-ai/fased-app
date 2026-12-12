@@ -34,6 +34,11 @@ import { mapWithConcurrency } from "../lib/rpc-pace";
 import { StepUpModal } from "../components/wallets/StepUpModal";
 import { Layers, Plus, Settings, Shield } from "../icons";
 import {
+  fetchPortfolioDrawdown,
+  resetPortfolioDrawdown,
+  type PortfolioDrawdownStatus,
+} from "../trade-engine";
+import {
   activateUniversalTask,
   addTaskEdge,
   approveTaskRevision,
@@ -166,6 +171,9 @@ export function TasksWorkspace() {
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [triggerCreateOpen, setTriggerCreateOpen] = useState(false);
   const [killConfirmOpen, setKillConfirmOpen] = useState(false);
+  const [drawdownStatus, setDrawdownStatus] =
+    useState<PortfolioDrawdownStatus | null>(null);
+  const [resettingDd, setResettingDd] = useState(false);
 
   const [busyId, setBusyId] = useState("");
   const [reflectBusyId, setReflectBusyId] = useState("");
@@ -913,6 +921,38 @@ export function TasksWorkspace() {
     }
   }
 
+  useEffect(() => {
+    if (reqCore.mode !== "ready") return;
+    let alive = true;
+    const pull = () => {
+      fetchPortfolioDrawdown(reqCore)
+        .then((st) => {
+          if (alive) setDrawdownStatus(st);
+        })
+        .catch(() => {});
+    };
+    pull();
+    const timer = window.setInterval(pull, 15000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [reqCore]);
+
+  async function handleResetTasksDrawdown() {
+    if (reqCore.mode !== "ready") return;
+    setResettingDd(true);
+    try {
+      const fresh = await resetPortfolioDrawdown(reqCore);
+      setDrawdownStatus(fresh);
+      setNotice(t("Breaker reset"));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("Reset failed"));
+    } finally {
+      setResettingDd(false);
+    }
+  }
+
   async function handleEmergencyStopConfirm() {
     setBusyId("__kill_all__");
     setError("");
@@ -1034,6 +1074,34 @@ export function TasksWorkspace() {
         </div>
 
         <div className="wt-subbar-actions tsk-subbar-actions">
+          {drawdownStatus &&
+            (drawdownStatus.enabled || drawdownStatus.tripped) && (
+              <div
+                className={`tsk-dd-pill ${drawdownStatus.tripped ? "is-tripped" : ""}`}
+                data-testid="tasks-drawdown-badge"
+                title={
+                  drawdownStatus.trippedReason ||
+                  `${t("Portfolio drawdown")}: -${drawdownStatus.drawdownPct.toFixed(2)}%`
+                }
+              >
+                <span className="mono">
+                  {drawdownStatus.tripped
+                    ? `${t("Breaker tripped")} (-${drawdownStatus.drawdownPct.toFixed(1)}%)`
+                    : `${t("DD")} -${drawdownStatus.drawdownPct.toFixed(1)}% / ${drawdownStatus.maxDailyDrawdownPct.toFixed(0)}%`}
+                </span>
+                {drawdownStatus.tripped && (
+                  <button
+                    type="button"
+                    className="trade-mini-btn"
+                    data-testid="tasks-drawdown-reset-btn"
+                    disabled={resettingDd}
+                    onClick={() => void handleResetTasksDrawdown()}
+                  >
+                    {t("Reset")}
+                  </button>
+                )}
+              </div>
+            )}
           <button
             type="button"
             className="f-icon-btn"

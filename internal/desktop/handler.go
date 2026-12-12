@@ -1222,7 +1222,7 @@ func allowed(method, route string) bool {
 		return method == http.MethodGet
 	case "/api/v1/lab/scripts":
 		return method == http.MethodGet || method == http.MethodPut
-	case "/api/v1/lab/evaluate", "/api/v1/lab/backtest", "/api/v1/lab/validate", "/api/v1/lab/news-event-study":
+	case "/api/v1/lab/evaluate", "/api/v1/lab/backtest", "/api/v1/lab/validate", "/api/v1/lab/walk-forward", "/api/v1/lab/monte-carlo", "/api/v1/lab/news-event-study":
 		return method == http.MethodPost
 	case "/api/v1/lab/runs":
 		return method == http.MethodGet
@@ -1254,11 +1254,11 @@ func allowed(method, route string) bool {
 		return method == http.MethodGet
 	case "/api/v1/solana/defi/action/preview", "/api/v1/solana/defi/action/prepare":
 		return method == http.MethodPost
-	case "/api/v1/trade/state", "/api/v1/trade/accounts", "/api/v1/trade/paper/funding":
+	case "/api/v1/trade/state", "/api/v1/trade/accounts", "/api/v1/trade/paper/funding", "/api/v1/trade/drawdown":
 		return method == http.MethodGet
 	case "/api/v1/trade/bots", "/api/v1/trade/solana/triggers":
 		return method == http.MethodGet || method == http.MethodPost
-	case "/api/v1/trade/orders", "/api/v1/trade/evaluate", "/api/v1/trade/kill", "/api/v1/trade/jupiter/quote", "/api/v1/trade/paper/reset", "/api/v1/trade/paper/mark":
+	case "/api/v1/trade/orders", "/api/v1/trade/evaluate", "/api/v1/trade/kill", "/api/v1/trade/jupiter/quote", "/api/v1/trade/paper/reset", "/api/v1/trade/paper/mark", "/api/v1/trade/drawdown/reset":
 		return method == http.MethodPost
 	case "/api/v1/trade/policy", "/api/v1/trade/paper/account":
 		return method == http.MethodPut

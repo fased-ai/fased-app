@@ -432,15 +432,18 @@ func (s *Store) handleHyperliquidUserStreamNotifications(evt hyperliquid.UserStr
 				sideWord = "BUY"
 			}
 			body := fmt.Sprintf("%s %s @ %s", sideWord, f.Sz, f.Px)
-			if pnl, err := strconv.ParseFloat(strings.TrimSpace(f.ClosedPnl), 64); err == nil && pnl != 0 {
-				body = fmt.Sprintf("%s (PnL $%.2f)", body, pnl)
-			}
-			if f.Dir != "" {
-				body = fmt.Sprintf("%s · %s", body, f.Dir)
-			}
 			fillDedupe := fmt.Sprintf("hl-ws:fill:%d:%d", f.Tid, f.Oid)
 			if f.Oid > 0 {
 				fillDedupe = fmt.Sprintf("hl-fill:%d", f.Oid)
+			}
+			if pnl, err := strconv.ParseFloat(strings.TrimSpace(f.ClosedPnl), 64); err == nil && pnl != 0 {
+				body = fmt.Sprintf("%s (PnL $%.2f)", body, pnl)
+				if pnl < 0 && !payload.IsSnapshot {
+					s.recordExternalFillLossOnce(ctx, fillDedupe, -pnl)
+				}
+			}
+			if f.Dir != "" {
+				body = fmt.Sprintf("%s · %s", body, f.Dir)
 			}
 			s.recordTradeNotification(ctx, trade.TradeNotification{
 				Severity:  "info",

@@ -112,16 +112,86 @@ type TaskAttachments struct {
 	PromptTemplate   string   `json:"promptTemplate,omitempty"`
 }
 
+// MacroGuardConfig governs automated macro-calendar risk protection for a task.
+type MacroGuardConfig struct {
+	Enabled        bool     `json:"enabled,omitempty"`
+	PreEventMin    int      `json:"preEventMin,omitempty"`    // minutes before catalyst (default 15)
+	PostEventMin   int      `json:"postEventMin,omitempty"`   // minutes after catalyst (default 15)
+	Impacts        []string `json:"impacts,omitempty"`        // e.g. ["high"] or ["high","medium"]
+	Action         string   `json:"action,omitempty"`         // "pause" | "reduce_size" | "switch_regime"
+	SizeMultiplier float64  `json:"sizeMultiplier,omitempty"` // 0.1..0.9 when action == "reduce_size" (default 0.5)
+	RegimeTarget   string   `json:"regimeTarget,omitempty"`   // e.g. "trend" | "defensive" when action == "switch_regime"
+}
+
 // TaskConstraints bounds budget, run counts, lifetimes, and reversal safeguards.
 type TaskConstraints struct {
-	MaxRuns          int64   `json:"maxRuns,omitempty"`
-	ExpiresAt        int64   `json:"expiresAt,omitempty"`
-	MaxSpendUSD      float64 `json:"maxSpendUsd,omitempty"`
-	MaxSpendLamports uint64  `json:"maxSpendLamports,omitempty"`
-	DailyLossCapUSD  float64 `json:"dailyLossCapUsd,omitempty"`
-	StopOnReversal   bool    `json:"stopOnReversal,omitempty"`
-	CooldownSec      int64   `json:"cooldownSec,omitempty"`
-	MacroBlackoutMin int     `json:"macroBlackoutMin,omitempty"`
+	MaxRuns          int64             `json:"maxRuns,omitempty"`
+	ExpiresAt        int64             `json:"expiresAt,omitempty"`
+	MaxSpendUSD      float64           `json:"maxSpendUsd,omitempty"`
+	MaxSpendLamports uint64            `json:"maxSpendLamports,omitempty"`
+	DailyLossCapUSD  float64           `json:"dailyLossCapUsd,omitempty"`
+	StopOnReversal   bool              `json:"stopOnReversal,omitempty"`
+	CooldownSec      int64             `json:"cooldownSec,omitempty"`
+	MacroBlackoutMin int               `json:"macroBlackoutMin,omitempty"`
+	MacroGuard       *MacroGuardConfig `json:"macroGuard,omitempty"`
+}
+
+// EffectiveMacroGuard returns a normalized MacroGuardConfig honoring both structured MacroGuard
+// and legacy MacroBlackoutMin seamlessly.
+func (c TaskConstraints) EffectiveMacroGuard() MacroGuardConfig {
+	var out MacroGuardConfig
+	if c.MacroGuard != nil {
+		out = *c.MacroGuard
+		out.Impacts = append([]string(nil), c.MacroGuard.Impacts...)
+	} else if c.MacroBlackoutMin > 0 {
+		out = MacroGuardConfig{
+			Enabled:      true,
+			PreEventMin:  c.MacroBlackoutMin,
+			PostEventMin: c.MacroBlackoutMin,
+			Impacts:      []string{"high"},
+			Action:       "pause",
+		}
+	}
+	if !out.Enabled {
+		return MacroGuardConfig{}
+	}
+	if out.PreEventMin <= 0 {
+		if c.MacroBlackoutMin > 0 {
+			out.PreEventMin = c.MacroBlackoutMin
+		} else {
+			out.PreEventMin = 15
+		}
+	}
+	if out.PreEventMin > 240 {
+		out.PreEventMin = 240
+	}
+	if out.PostEventMin < 0 {
+		out.PostEventMin = 0
+	}
+	if out.PostEventMin > 240 {
+		out.PostEventMin = 240
+	}
+	if len(out.Impacts) == 0 {
+		out.Impacts = []string{"high"}
+	}
+	act := strings.ToLower(strings.TrimSpace(out.Action))
+	switch act {
+	case "", "pause":
+		out.Action = "pause"
+	case "reduce_size", "switch_regime":
+		out.Action = act
+	default:
+		out.Action = "pause"
+	}
+	if out.Action == "reduce_size" {
+		if out.SizeMultiplier <= 0 || out.SizeMultiplier >= 1 {
+			out.SizeMultiplier = 0.5
+		}
+	}
+	if out.Action == "switch_regime" && strings.TrimSpace(out.RegimeTarget) == "" {
+		out.RegimeTarget = "trend"
+	}
+	return out
 }
 
 // Task is the authoritative universal task unit across Mining, Trading, News, and Ops.
@@ -496,8 +566,22 @@ func NormalizeAndValidate(t *Task) error {
 	if t.CreatedVia == "" {
 		t.CreatedVia = "ui"
 	}
-	if t.Constraints.MaxSpendUSD < 0 || t.Constraints.DailyLossCapUSD < 0 || t.Constraints.MaxRuns < 0 || t.Constraints.CooldownSec < 0 {
+	if t.Constraints.MaxSpendUSD < 0 || t.Constraints.DailyLossCapUSD < 0 || t.Constraints.MaxRuns < 0 || t.Constraints.CooldownSec < 0 || t.Constraints.MacroBlackoutMin < 0 {
 		return errors.New("task constraints cannot be negative")
+	}
+	if t.Constraints.MacroGuard != nil {
+		mg := t.Constraints.EffectiveMacroGuard()
+		if mg.Enabled {
+			t.Constraints.MacroGuard = &mg
+			if t.Constraints.MacroBlackoutMin <= 0 {
+				t.Constraints.MacroBlackoutMin = mg.PreEventMin
+			}
+		} else {
+			t.Constraints.MacroGuard = nil
+		}
+	} else if t.Constraints.MacroBlackoutMin > 0 {
+		mg := t.Constraints.EffectiveMacroGuard()
+		t.Constraints.MacroGuard = &mg
 	}
 	if t.ID != "" && !safeIDRe.MatchString(t.ID) {
 		return errors.New("invalid task id format")

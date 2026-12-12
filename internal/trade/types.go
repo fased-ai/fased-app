@@ -229,7 +229,14 @@ type OrderPlan struct {
 	LastEvaluatedAt   int64           `json:"lastEvaluatedAt,omitempty"`
 }
 
-// RiskPolicy enforces hard Go pre-trade bounds and daily loss/notional ceilings.
+const (
+	DrawdownActionPauseAll             = "pause_all"
+	DrawdownActionHalveSizing          = "halve_sizing"
+	DrawdownActionFlattenPaperAndPause = "flatten_paper_and_pause"
+	DrawdownActionFlattenAllReduceOnly = "flatten_all_reduce_only"
+)
+
+// RiskPolicy enforces hard Go pre-trade bounds, daily loss/notional ceilings, and Portfolio Drawdown Circuit Breaker.
 type RiskPolicy struct {
 	MaxOrderNotionalUSD             float64 `json:"maxOrderNotionalUsd"`
 	MaxDailyNotionalUSD             float64 `json:"maxDailyNotionalUsd,omitempty"`
@@ -240,6 +247,47 @@ type RiskPolicy struct {
 	DailyNotionalUSD                float64 `json:"dailyNotionalUsd,omitempty"`
 	DailyLossUSD                    float64 `json:"dailyLossUsd"`
 	DailyLossDay                    string  `json:"dailyLossDay,omitempty"`
+	DrawdownBreakerEnabled          bool    `json:"drawdownBreakerEnabled,omitempty"`
+	MaxDailyDrawdownPct             float64 `json:"maxDailyDrawdownPct,omitempty"`
+	MaxDailyDrawdownUSD             float64 `json:"maxDailyDrawdownUsd,omitempty"`
+	DrawdownAction                  string  `json:"drawdownAction,omitempty"`
+	DrawdownIncludeUnrealized       bool    `json:"drawdownIncludeUnrealized,omitempty"`
+	DailyPeakEquityUSD              float64 `json:"dailyPeakEquityUsd,omitempty"`
+	DrawdownTripped                 bool    `json:"drawdownTripped,omitempty"`
+	DrawdownTrippedAt               int64   `json:"drawdownTrippedAt,omitempty"`
+	DrawdownTrippedReason           string  `json:"drawdownTrippedReason,omitempty"`
+	DrawdownSizingScale             float64 `json:"drawdownSizingScale,omitempty"`
+}
+
+// DrawdownVenueBreakdown reports per-venue equity & unrealized PnL contributing to the portfolio breaker.
+type DrawdownVenueBreakdown struct {
+	Venue         string  `json:"venue"`
+	Label         string  `json:"label"`
+	EquityUSD     float64 `json:"equityUsd"`
+	UnrealizedUSD float64 `json:"unrealizedUsd"`
+	Mode          string  `json:"mode"` // paper | live | testnet
+}
+
+// PortfolioDrawdownStatus summarizes real-time cross-wallet equity, daily peak, drawdown, and circuit-breaker state.
+type PortfolioDrawdownStatus struct {
+	Enabled             bool                     `json:"enabled"`
+	Tripped             bool                     `json:"tripped"`
+	TrippedAt           int64                    `json:"trippedAt,omitempty"`
+	TrippedReason       string                   `json:"trippedReason,omitempty"`
+	Action              string                   `json:"action"`
+	IncludeUnrealized   bool                     `json:"includeUnrealized"`
+	MaxDailyDrawdownPct float64                  `json:"maxDailyDrawdownPct"`
+	MaxDailyDrawdownUSD float64                  `json:"maxDailyDrawdownUsd"`
+	TotalEquityUSD      float64                  `json:"totalEquityUsd"`
+	DailyPeakEquityUSD  float64                  `json:"dailyPeakEquityUsd"`
+	DrawdownUSD         float64                  `json:"drawdownUsd"`
+	DrawdownPct         float64                  `json:"drawdownPct"`
+	DailyRealizedLoss   float64                  `json:"dailyRealizedLossUsd"`
+	UnrealizedPnLUSD    float64                  `json:"unrealizedPnlUsd"`
+	SizingScale         float64                  `json:"sizingScale"`
+	Day                 string                   `json:"day"`
+	UpdatedAt           int64                    `json:"updatedAt"`
+	Venues              []DrawdownVenueBreakdown `json:"venues,omitempty"`
 }
 
 // KillState tracks the persistent trade engine halt state.
@@ -465,10 +513,16 @@ type EvaluateSummary struct {
 // DefaultRiskPolicy returns conservative paper trade risk bounds.
 func DefaultRiskPolicy() RiskPolicy {
 	return RiskPolicy{
-		MaxOrderNotionalUSD: 25000,
-		MaxDailyNotionalUSD: 100000,
-		MaxDailyLossUSD:     2000,
-		MaxOpenPlans:        25,
+		MaxOrderNotionalUSD:       25000,
+		MaxDailyNotionalUSD:       100000,
+		MaxDailyLossUSD:           2000,
+		MaxOpenPlans:              25,
+		DrawdownBreakerEnabled:    false,
+		MaxDailyDrawdownPct:       5.0,
+		MaxDailyDrawdownUSD:       0,
+		DrawdownAction:            DrawdownActionPauseAll,
+		DrawdownIncludeUnrealized: true,
+		DrawdownSizingScale:       1.0,
 	}
 }
 
@@ -494,6 +548,20 @@ func ValidateRiskPolicy(p RiskPolicy) error {
 	}
 	if !isFiniteNonNeg(p.MaxCorrelatedClusterExposureUSD) || p.MaxCorrelatedClusterExposureUSD > 25_000_000 {
 		return fmt.Errorf("%w: maxCorrelatedClusterExposureUsd must be between 0 and 25,000,000", ErrRiskRejected)
+	}
+	if !isFiniteNonNeg(p.MaxDailyDrawdownPct) || p.MaxDailyDrawdownPct > 95 {
+		return fmt.Errorf("%w: maxDailyDrawdownPct must be between 0 and 95", ErrRiskRejected)
+	}
+	if !isFiniteNonNeg(p.MaxDailyDrawdownUSD) || p.MaxDailyDrawdownUSD > 10_000_000 {
+		return fmt.Errorf("%w: maxDailyDrawdownUsd must be between 0 and 10,000,000", ErrRiskRejected)
+	}
+	if p.DrawdownBreakerEnabled && p.MaxDailyDrawdownPct <= 0 && p.MaxDailyDrawdownUSD <= 0 {
+		return fmt.Errorf("%w: drawdown breaker requires maxDailyDrawdownPct or maxDailyDrawdownUsd > 0", ErrRiskRejected)
+	}
+	switch strings.ToLower(strings.TrimSpace(p.DrawdownAction)) {
+	case "", DrawdownActionPauseAll, DrawdownActionHalveSizing, DrawdownActionFlattenPaperAndPause, DrawdownActionFlattenAllReduceOnly:
+	default:
+		return fmt.Errorf("%w: unsupported drawdownAction %q", ErrRiskRejected, p.DrawdownAction)
 	}
 	return nil
 }

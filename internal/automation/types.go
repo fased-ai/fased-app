@@ -348,7 +348,7 @@ func InferNotificationSound(sound, severity, tone, kind, category string) string
 	k := strings.ToLower(strings.TrimSpace(kind))
 	cat := strings.ToLower(strings.TrimSpace(category))
 	switch {
-	case sev == SeverityCritical || tn == "error" || k == "kill_switch" || cat == "liquidation" || cat == "reject":
+	case sev == SeverityCritical || tn == "error" || k == "kill_switch" || cat == "liquidation" || cat == "reject" || cat == "drawdown" || cat == "risk":
 		return "error"
 	case k == KindPrice || k == KindDrawingBreach || k == KindIndicator || k == KindFasedScript || cat == "trigger":
 		return "reveal"
@@ -389,7 +389,7 @@ func DefaultNotificationPreferences() NotificationPreferences {
 					InApp: true, Sound: true, OSPush: true, Telegram: true, Webhook: true,
 				},
 				Events: map[string]bool{
-					"fills": true, "stops": true, "approvals": true, "triggers": true, "cancels": true, "rejections": true, "liquidations": true,
+					"fills": true, "stops": true, "approvals": true, "triggers": true, "cancels": true, "rejections": true, "liquidations": true, "risk": true, "drawdown": true,
 				},
 			},
 			SourceNews: {
@@ -410,7 +410,7 @@ func DefaultNotificationPreferences() NotificationPreferences {
 					InApp: true, Sound: false, OSPush: true, Telegram: true, Webhook: true,
 				},
 				Events: map[string]bool{
-					"runs": false, "failures": true, "approvals": true, "kill_switch": true,
+					"runs": false, "failures": true, "approvals": true, "kill_switch": true, "macro_guard": true, "risk": true,
 				},
 			},
 			SourceChat: {

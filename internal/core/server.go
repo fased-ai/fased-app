@@ -150,6 +150,7 @@ func startModesWithTaskSecrets(ctx context.Context, dir, listen, publicOrigin st
 	server.agentFixture = fixture
 	server.startAgentTasks()
 	server.Store.startTasksEngine(serverCtx)
+	server.Store.startPortfolioDrawdownMonitor(serverCtx)
 	if !fixture {
 		server.Store.startWENMiningSelfKeeper(serverCtx)
 		server.Store.resumeMarketRecorderIfEnabled()

@@ -56,6 +56,8 @@ var mcpReadTools = map[string]bool{
 	"list_lab_scripts":             true,
 	"run_fasedscript_backtest":     true,
 	"run_four_gate_validation":     true,
+	"run_walk_forward":             true,
+	"run_monte_carlo":              true,
 	"optimize_strategy":            true,
 	"list_desk_journal":            true,
 	"analyze_journal":              true,
