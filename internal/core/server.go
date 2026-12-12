@@ -659,8 +659,10 @@ func (s *Server) startAgentTasks() {
 			s.Store.runWorldIntelLiveLanes(ctx)
 		}()
 
-		if md, mErr := s.Store.marketDataService(); mErr == nil && md != nil {
-			md.StartBackgroundSync(ctx, s.Store.isMarketVenueEnabled)
+		if len(s.Store.enabledMarketPluginIDs()) > 0 {
+			if md, mErr := s.Store.marketDataService(); mErr == nil && md != nil {
+				md.StartBackgroundSync(ctx, s.Store.isMarketVenueEnabled)
+			}
 		}
 	}
 
