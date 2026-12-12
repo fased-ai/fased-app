@@ -471,6 +471,43 @@ func (h *FeedHub) ActiveConnections() int {
 	return n
 }
 
+// VenueWSStates returns live per-venue WebSocket stream connection state and subscribed symbol count.
+func (h *FeedHub) VenueWSStates() map[string]VenueWSState {
+	out := make(map[string]VenueWSState)
+	if h == nil {
+		return out
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for venue, vr := range h.venues {
+		if vr == nil {
+			continue
+		}
+		pluginID := strings.ToLower(strings.TrimSpace(venue))
+		switch pluginID {
+		case VenueHyperliquidTestnet:
+			pluginID = VenueHyperliquid
+		case VenueLighterTestnet:
+			pluginID = VenueLighter
+		}
+		symCount := len(vr.refs)
+		state := "idle"
+		if vr.running {
+			state = "connected"
+		} else if symCount > 0 || vr.allMidsRefs > 0 {
+			state = "disconnected"
+		}
+		cur := out[pluginID]
+		if state == "connected" || cur.State == "" {
+			cur.State = state
+		}
+		cur.SymbolCount += symCount
+		cur.AllMids = cur.AllMids || vr.allMidsRefs > 0
+		out[pluginID] = cur
+	}
+	return out
+}
+
 // Close shuts down all active venue WebSocket connections cleanly and waits for exit.
 func (h *FeedHub) Close() {
 	if h == nil {

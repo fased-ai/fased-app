@@ -81,6 +81,7 @@ type Service struct {
 	binanceLastGood     []Instrument
 	yahooLastGood       []Instrument
 	rec                 recorderRuntime
+	syncer              *syncWorker
 	icons               *IconStore
 	fixtureMode         bool
 	now                 func() time.Time
@@ -101,6 +102,7 @@ func NewService(cfg Config) (*Service, error) {
 	cache := newFeedCache(nowFn)
 	client := newUpstreamClient(cfg.HTTPTransport)
 	client.now = nowFn
+	client.telemetry = newVenueTelemetryStore(nowFn)
 	client.poolCache = newTTLCache[string](256, nowFn)
 	svc := &Service{
 		cfg:                 cfg,
@@ -194,6 +196,7 @@ func NewService(cfg Config) (*Service, error) {
 			svc.healReconnectGap(rCtx, venue, syms, discAt)
 		},
 	})
+	svc.syncer = newSyncWorker(svc)
 	// Zero-by-default: only auto-resume recorder if the owner previously enabled it in meta.sqlite.
 	if rCfg, err := store.GetRecorderConfig(context.Background()); err == nil && rCfg.Enabled && len(rCfg.Symbols) > 0 {
 		svc.startRecorderLoop(rCfg)
@@ -242,8 +245,11 @@ func (s *Service) SeedDefaultWatchlists(ctx context.Context) error {
 	return err
 }
 
-// Close stops the recorder, upstream feeds, releases the pub/sub bus, and closes all SQLite partitions cleanly.
+// Close stops the sync worker, recorder, upstream feeds, releases the pub/sub bus, and closes all SQLite partitions cleanly.
 func (s *Service) Close() error {
+	if s.syncer != nil {
+		s.syncer.stop()
+	}
 	s.StopRecorder()
 	if s.hub != nil {
 		s.hub.Close()
@@ -1954,10 +1960,28 @@ func (s *Service) IngestCustomCandles(ctx context.Context, req IngestCandlesRequ
 	if err != nil {
 		return CustomFeedSummary{}, err
 	}
-	if err := s.store.UpsertCandles(ctx, targetVenue, sym, iv, candles); err != nil {
-		return CustomFeedSummary{}, err
+	mergeMode := strings.ToLower(strings.TrimSpace(req.MergeMode))
+	if mergeMode != "overwrite" {
+		mergeMode = "fill_missing"
 	}
-	if s.cache != nil {
+	insertedCount := len(candles)
+	skippedCount := 0
+	if mergeMode == "fill_missing" {
+		n, iErr := s.store.InsertMissingCandles(ctx, targetVenue, sym, iv, candles)
+		if iErr != nil {
+			return CustomFeedSummary{}, iErr
+		}
+		insertedCount = n
+		skippedCount = len(candles) - n
+		if skippedCount < 0 {
+			skippedCount = 0
+		}
+	} else {
+		if err := s.store.UpsertCandles(ctx, targetVenue, sym, iv, candles); err != nil {
+			return CustomFeedSummary{}, err
+		}
+	}
+	if s.cache != nil && mergeMode == "overwrite" {
 		s.cache.UpsertCandles(targetVenue, sym, iv, candles)
 	}
 	if s.candleCache != nil {
@@ -1965,12 +1989,15 @@ func (s *Service) IngestCustomCandles(ctx context.Context, req IngestCandlesRequ
 	}
 	latest := candles[len(candles)-1]
 	summary := CustomFeedSummary{
-		Venue:     targetVenue,
-		Symbol:    sym,
-		Interval:  iv,
-		BarCount:  len(candles),
-		LastTime:  latest.Time,
-		UpdatedAt: s.now().UTC().Unix(),
+		Venue:         targetVenue,
+		Symbol:        sym,
+		Interval:      iv,
+		BarCount:      len(candles),
+		InsertedCount: insertedCount,
+		SkippedCount:  skippedCount,
+		MergeMode:     mergeMode,
+		LastTime:      latest.Time,
+		UpdatedAt:     s.now().UTC().Unix(),
 	}
 	if err := s.store.UpsertCustomFeedMeta(ctx, summary); err != nil {
 		return CustomFeedSummary{}, err

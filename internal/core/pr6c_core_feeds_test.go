@@ -33,10 +33,10 @@ func TestPR6CCoreFeedsStartInstitutionalRoutesAndBatchIcons(t *testing.T) {
 		t.Fatalf("decode core-feeds/start: %v", err)
 	}
 	resp.Body.Close()
-	if startDoc.Count != 5 {
-		t.Fatalf("expected 5 core feeds enabled, got %d (%v)", startDoc.Count, startDoc.Enabled)
+	if startDoc.Count != len(CoreMarketFeedPluginIDs) {
+		t.Fatalf("expected %d core+indicator feeds enabled, got %d (%v)", len(CoreMarketFeedPluginIDs), startDoc.Count, startDoc.Enabled)
 	}
-	for _, v := range []string{"hyperliquid", "lighter", "solana", "binance", "yahoo"} {
+	for _, v := range []string{"hyperliquid", "lighter", "solana", "binance", "okx", "coinbase", "bybit", "kraken", "deribit", "yahoo", "fred"} {
 		if !store.isMarketVenueEnabled(v) {
 			t.Fatalf("expected core venue %q enabled after core-feeds/start", v)
 		}
