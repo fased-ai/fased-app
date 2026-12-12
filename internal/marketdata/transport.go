@@ -58,6 +58,12 @@ var allowedUpstreamHosts = map[string]bool{
 	"mainnet.zklighter.elliot.ai": true,
 	"api.testnet.lighter.xyz":     true,
 	"query1.finance.yahoo.com":    true,
+	"datapi.jup.ag":               true,
+	"publicreporting.cftc.gov":    true,
+	"home.treasury.gov":           true,
+	"farside.co.uk":               true,
+	"mempool.space":               true,
+	"api.blockchain.info":         true,
 }
 
 var allowedUpstreamWSHosts = map[string]bool{

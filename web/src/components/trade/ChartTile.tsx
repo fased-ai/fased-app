@@ -113,6 +113,7 @@ import {
   matchCrossVenueHyperliquidInstrument,
   matchInstrumentSymbol,
   mergeCandlesAscending,
+  pluginIdForMarketVenue,
   RECORDER_STATUS_CHANGED_EVENT,
   scaleCandleByFactor,
   updateRecorderConfig,
@@ -189,6 +190,7 @@ type TileMenu =
 
 const BYOK_PROVIDER_LABELS: Record<SolanaOHLCVProviderId, string> = {
   auto: "Auto",
+  jupiter: "Jupiter",
   geckoterminal: "GeckoTerminal",
   birdeye: "Birdeye",
   coingecko_pro: "CoinGecko Pro",
@@ -2262,11 +2264,14 @@ export const ChartTile = memo(function ChartTile({
   }
 
   async function selectCompareOverlay(next: ChartCompareOverlay | null) {
-    if (next && core.mode === "ready" && isReferenceOnlyVenue(next.venue)) {
-      await updateDataPlugin(core, next.venue, {
-        enabled: true,
-        dataFeedEnabled: true,
-      }).catch(() => {});
+    if (next && core.mode === "ready") {
+      const vLow = next.venue.trim().toLowerCase();
+      if (vLow && vLow !== "custom") {
+        await updateDataPlugin(core, pluginIdForMarketVenue(vLow), {
+          enabled: true,
+          dataFeedEnabled: true,
+        }).catch(() => {});
+      }
     }
     onChangeTile({
       ...tile,
@@ -2728,11 +2733,9 @@ export const ChartTile = memo(function ChartTile({
                 solanaBalance={solanaBalance}
                 customFeeds={customFeeds}
                 onSelect={async (sel) => {
-                  if (
-                    core.mode === "ready" &&
-                    isReferenceOnlyVenue(sel.venue)
-                  ) {
-                    await updateDataPlugin(core, sel.venue, {
+                  const vLow = sel.venue.trim().toLowerCase();
+                  if (core.mode === "ready" && vLow && vLow !== "custom") {
+                    await updateDataPlugin(core, pluginIdForMarketVenue(vLow), {
                       enabled: true,
                       dataFeedEnabled: true,
                     }).catch(() => {});
@@ -3218,6 +3221,7 @@ export const ChartTile = memo(function ChartTile({
                     {(
                       [
                         "auto",
+                        "jupiter",
                         "geckoterminal",
                         ...activeByokProviders,
                       ] as SolanaOHLCVProviderId[]

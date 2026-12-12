@@ -3,11 +3,15 @@ import {
   formatCompactVolume,
   formatMarketPrice,
   venueDisplayName,
+  type BTCOnchainStatsSnapshot,
+  type CFTCCOTSnapshot,
   type CohortSnapshot,
   type CompositeSnapshot,
   type MacroPoint,
   type OptionsGEXSnapshot,
   type SECFiling,
+  type SpotETFFlowsSnapshot,
+  type TreasuryYieldCurveSnapshot,
 } from "../../market-data";
 
 export function CompositeTabView({
@@ -351,6 +355,10 @@ export function MacroIntelTabView({
   onCikDraftChange,
   onCommitCIK,
   secFilings,
+  treasury,
+  etfFlows,
+  cot,
+  btcOnchain,
 }: {
   t: (key: string) => string;
   cohorts: CohortSnapshot | null;
@@ -361,9 +369,143 @@ export function MacroIntelTabView({
   onCikDraftChange: (next: string) => void;
   onCommitCIK: () => void;
   secFilings: SECFiling[];
+  treasury?: TreasuryYieldCurveSnapshot | null;
+  etfFlows?: SpotETFFlowsSnapshot | null;
+  cot?: CFTCCOTSnapshot | null;
+  btcOnchain?: BTCOnchainStatsSnapshot | null;
 }) {
   return (
     <div className="trade-pane-body trade-intel-stack">
+      {treasury?.latest?.date && (
+        <section data-testid="intel-treasury-section">
+          <div className="trade-intel-rowhead">
+            <h3>{t("U.S. Treasury Yield Curve")}</h3>
+            <span className="subtle mono">{treasury.latest.date}</span>
+          </div>
+          <ul className="trade-intel-list mono">
+            <li>
+              <span>2Y / 10Y / 30Y</span>
+              <span>
+                {(treasury.latest.y2y ?? 0).toFixed(2)}% /{" "}
+                {(treasury.latest.y10y ?? 0).toFixed(2)}% /{" "}
+                {(treasury.latest.y30y ?? 0).toFixed(2)}%
+              </span>
+            </li>
+            <li>
+              <span>2s10s Spread</span>
+              <span
+                className={
+                  (treasury.latest.spread2s10s ?? 0) < 0 ? "wt-neg" : "wt-pos"
+                }
+              >
+                {(treasury.latest.spread2s10s ?? 0) >= 0 ? "+" : ""}
+                {(treasury.latest.spread2s10s ?? 0).toFixed(0)} bps
+              </span>
+            </li>
+            <li>
+              <span>3m10s Spread</span>
+              <span
+                className={
+                  (treasury.latest.spread3m10s ?? 0) < 0 ? "wt-neg" : "wt-pos"
+                }
+              >
+                {(treasury.latest.spread3m10s ?? 0) >= 0 ? "+" : ""}
+                {(treasury.latest.spread3m10s ?? 0).toFixed(0)} bps
+              </span>
+            </li>
+          </ul>
+        </section>
+      )}
+
+      {(etfFlows?.btc || etfFlows?.eth) && (
+        <section data-testid="intel-etf-section">
+          <h3>{t("Spot ETF Net Flows")}</h3>
+          <ul className="trade-intel-list mono">
+            {etfFlows.btc && (
+              <li>
+                <span>BTC ({etfFlows.btc.latestDate})</span>
+                <span
+                  className={
+                    etfFlows.btc.latestTotalM >= 0 ? "wt-pos" : "wt-neg"
+                  }
+                >
+                  {etfFlows.btc.latestTotalM >= 0 ? "+" : ""}$
+                  {etfFlows.btc.latestTotalM.toFixed(1)}M · 5D{" "}
+                  {etfFlows.btc.flow5dM >= 0 ? "+" : ""}$
+                  {etfFlows.btc.flow5dM.toFixed(1)}M
+                </span>
+              </li>
+            )}
+            {etfFlows.eth && (
+              <li>
+                <span>ETH ({etfFlows.eth.latestDate})</span>
+                <span
+                  className={
+                    etfFlows.eth.latestTotalM >= 0 ? "wt-pos" : "wt-neg"
+                  }
+                >
+                  {etfFlows.eth.latestTotalM >= 0 ? "+" : ""}$
+                  {etfFlows.eth.latestTotalM.toFixed(1)}M · 5D{" "}
+                  {etfFlows.eth.flow5dM >= 0 ? "+" : ""}$
+                  {etfFlows.eth.flow5dM.toFixed(1)}M
+                </span>
+              </li>
+            )}
+          </ul>
+        </section>
+      )}
+
+      {(cot?.contracts?.length ?? 0) > 0 && (
+        <section data-testid="intel-cot-section">
+          <h3>{t("CFTC COT Positioning")}</h3>
+          <ul className="trade-intel-list mono">
+            {cot!.contracts.slice(0, 6).map((c) => (
+              <li key={c.code}>
+                <span>
+                  {c.symbol} <small className="subtle">{c.reportDate}</small>
+                </span>
+                <span className={c.netContracts >= 0 ? "wt-pos" : "wt-neg"}>
+                  {c.netContracts >= 0 ? "+" : ""}
+                  {Math.round(c.netContracts).toLocaleString()} (
+                  {c.netPctOi >= 0 ? "+" : ""}
+                  {c.netPctOi.toFixed(1)}% OI)
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {btcOnchain && btcOnchain.hashrateEh > 0 && (
+        <section data-testid="intel-btc-onchain-section">
+          <h3>{t("Bitcoin On-Chain")}</h3>
+          <ul className="trade-intel-list mono">
+            <li>
+              <span>{t("Mempool Fees")}</span>
+              <span>
+                {btcOnchain.fastestFeeSatVb} / {btcOnchain.hourFeeSatVb} sat/vB
+              </span>
+            </li>
+            <li>
+              <span>{t("Hashrate")}</span>
+              <span>{btcOnchain.hashrateEh.toFixed(1)} EH/s</span>
+            </li>
+            <li>
+              <span>{t("Difficulty Retarget")}</span>
+              <span
+                className={
+                  btcOnchain.difficultyChangePct >= 0 ? "wt-pos" : "wt-neg"
+                }
+              >
+                {btcOnchain.difficultyChangePct >= 0 ? "+" : ""}
+                {btcOnchain.difficultyChangePct.toFixed(2)}% (
+                {btcOnchain.difficultyProgressPct.toFixed(0)}%)
+              </span>
+            </li>
+          </ul>
+        </section>
+      )}
+
       <section>
         <h3>{t("Cohorts")}</h3>
         <ul className="trade-intel-list">

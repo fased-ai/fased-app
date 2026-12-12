@@ -59,6 +59,7 @@ export interface NewsDataHubExtrasProps {
   onPacksChanged?: () => void;
   onManageAIProviders?: () => void;
   newsApiPlugins?: DataPluginView[];
+  onTestPlugin?: (pluginId: string) => Promise<DataPluginView | null>;
   onSavePluginKey?: (
     pluginId: string,
     patch: {
@@ -91,6 +92,7 @@ export function NewsDataHubExtras({
   onPacksChanged,
   onManageAIProviders,
   newsApiPlugins = [],
+  onTestPlugin,
   onSavePluginKey,
 }: NewsDataHubExtrasProps) {
   const { language: uiLanguage } = useUI();
@@ -1296,9 +1298,10 @@ export function NewsDataHubExtras({
                 );
               })()}
 
-              {/* Rows 2-9: Finnhub, Marketaux, FMP, Twelve Data, Massive, CryptoPanic, TradingEconomics, Alpaca */}
+              {/* Institutional Free & Optional BYOK Macro/News APIs */}
               {newsApiPlugins.map((pl) => {
                 const guide = getApiProviderGuide(pl.id);
+                const isFreePublic = guide?.tier === "Free";
                 const isOpen = expandedApiId === pl.id;
                 const probeTarget = (
                   pl.id === "finnhub" ||
@@ -1329,11 +1332,17 @@ export function NewsDataHubExtras({
                           <span
                             className="cli-status-dot"
                             data-state={
-                              pl.enabled && pl.hasApiKey
-                                ? "ready"
-                                : pl.hasApiKey
-                                  ? "warn"
+                              isFreePublic
+                                ? pl.enabled
+                                  ? pl.lastStatus === "error"
+                                    ? "error"
+                                    : "ready"
                                   : "disabled"
+                                : pl.enabled && pl.hasApiKey
+                                  ? "ready"
+                                  : pl.hasApiKey
+                                    ? "warn"
+                                    : "disabled"
                             }
                             aria-hidden="true"
                           />
@@ -1355,7 +1364,9 @@ export function NewsDataHubExtras({
                               target="_blank"
                               rel="noopener noreferrer"
                             >
-                              <span>{t("Get API key")}</span>
+                              <span>
+                                {isFreePublic ? t("Docs") : t("Get API key")}
+                              </span>
                               <ExternalLink size={10} aria-hidden="true" />
                             </a>
                           )}
@@ -1375,14 +1386,16 @@ export function NewsDataHubExtras({
                               </span>
                             )}
                           <span className="f-mono nws-pill-count">
-                            {pl.hasApiKey
-                              ? `${t("Saved")} (${pl.maskedApiKey || "••••"})${pl.enabled ? ` · ${t("Active")}` : ""}`
-                              : `${t("Optional key")}${guide ? ` · ${t(guide.tier)}` : ""}`}
+                            {isFreePublic
+                              ? `${t("Free · Public")}${pl.enabled ? ` · ${t("Active")}` : ` · ${t("Disabled")}`}${pl.lastLatencyMs ? ` · ${pl.lastLatencyMs}ms` : ""}`
+                              : pl.hasApiKey
+                                ? `${t("Saved")} (${pl.maskedApiKey || "••••"})${pl.enabled ? ` · ${t("Active")}` : ""}`
+                                : `${t("Optional key")}${guide ? ` · ${t(guide.tier)}` : ""}`}
                           </span>
                         </span>
                       </div>
                       <div className="nws-unified-api-actions">
-                        {probeTarget && (
+                        {probeTarget ? (
                           <button
                             type="button"
                             className="secondary"
@@ -1394,15 +1407,63 @@ export function NewsDataHubExtras({
                               ? t("Testing…")
                               : t("Test")}
                           </button>
+                        ) : isFreePublic && onTestPlugin ? (
+                          <button
+                            type="button"
+                            className="secondary"
+                            data-testid={`test-plugin-${pl.id}`}
+                            disabled={busy || probeBusy === pl.id}
+                            onClick={() => {
+                              setProbeBusy(pl.id);
+                              setError("");
+                              void onTestPlugin(pl.id)
+                                .then((res) => {
+                                  if (res) {
+                                    setStatusMsg(
+                                      res.lastStatus === "ready"
+                                        ? `${pl.name}: ${t("OK")} (${res.lastLatencyMs ?? 0}ms)`
+                                        : `${pl.name}: ${res.lastError || t("Error")}`,
+                                    );
+                                  }
+                                })
+                                .catch((err) =>
+                                  setError(
+                                    err instanceof Error
+                                      ? err.message
+                                      : t("Probe failed"),
+                                  ),
+                                )
+                                .finally(() => setProbeBusy(""));
+                            }}
+                          >
+                            {probeBusy === pl.id ? t("Testing…") : t("Test")}
+                          </button>
+                        ) : null}
+                        {isFreePublic && onSavePluginKey ? (
+                          <ToggleSwitch
+                            checked={pl.enabled}
+                            disabled={busy}
+                            hideLabel
+                            label={`${t("Enable")} ${pl.name}`}
+                            onChange={(checked) => {
+                              void onSavePluginKey(pl.id, {
+                                enabled: checked,
+                                dataFeedEnabled: checked,
+                              });
+                            }}
+                          />
+                        ) : (
+                          <button
+                            type="button"
+                            className="secondary"
+                            data-testid={`configure-api-${pl.id}`}
+                            onClick={() =>
+                              setExpandedApiId(isOpen ? "" : pl.id)
+                            }
+                          >
+                            {isOpen ? t("Close") : t("Configure")}
+                          </button>
                         )}
-                        <button
-                          type="button"
-                          className="secondary"
-                          data-testid={`configure-api-${pl.id}`}
-                          onClick={() => setExpandedApiId(isOpen ? "" : pl.id)}
-                        >
-                          {isOpen ? t("Close") : t("Configure")}
-                        </button>
                       </div>
                     </div>
                     {probe && (

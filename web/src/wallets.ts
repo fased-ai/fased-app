@@ -935,11 +935,14 @@ export async function fetchWalletHistory(
 
 export type SolanaDiscoverCategory =
   | "all"
+  | "stocks"
+  | "etfs"
+  | "commodities"
+  | "defi"
+  | "bridged"
+  | "rwa"
   | "toptraded"
   | "trending"
-  | "defi"
-  | "stocks"
-  | "bridged"
   | "memes"
   | "verified";
 
@@ -975,6 +978,20 @@ export async function lookupSolanaTokenMeta(
   if (walletId) params.set("walletId", walletId);
   return core.request<{ tokens: Record<string, SolanaTokenMeta> }>(
     `solana/tokens/meta?${params.toString()}`,
+    "GET",
+  );
+}
+
+export async function fetchSolanaTokenIconsBatch(
+  core: CoreRequestOnly,
+  mints: string[],
+): Promise<{ icons: Record<string, string> }> {
+  const cleaned = Array.from(
+    new Set(mints.map((m) => m.trim()).filter(Boolean)),
+  ).slice(0, 36);
+  if (cleaned.length === 0) return { icons: {} };
+  return core.request<{ icons: Record<string, string> }>(
+    `solana/token-icons?mints=${encodeURIComponent(cleaned.join(","))}`,
     "GET",
   );
 }

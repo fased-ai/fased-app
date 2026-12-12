@@ -138,33 +138,32 @@ export function DataPluginsPanel({
   }, [load]);
 
   const tabPlugins = useMemo(() => {
+    const isOnChain = (p: DataPluginView) =>
+      p.id === "solana" ||
+      p.kind === "solana_ohlcv" ||
+      p.kind === "solana_security" ||
+      p.kind === "multichain_dex" ||
+      p.kind === "onchain_data";
+    const isMacroInstitutional = (p: DataPluginView) =>
+      p.category === "news" ||
+      p.category === "predictions" ||
+      p.kind === "macro_institutional" ||
+      p.id === "fred" ||
+      p.id === "sec_edgar";
     if (subTab === "exchanges") {
       return plugins.filter(
         (p) =>
           p.category === "exchanges" &&
-          p.kind !== "solana_ohlcv" &&
-          p.kind !== "solana_security" &&
-          p.id !== "fred" &&
-          p.id !== "sec_edgar" &&
+          !isOnChain(p) &&
+          !isMacroInstitutional(p) &&
           p.id !== "custom",
       );
     }
     if (subTab === "macro") {
-      return plugins.filter(
-        (p) =>
-          p.category === "news" ||
-          p.category === "predictions" ||
-          p.id === "fred" ||
-          p.id === "sec_edgar",
-      );
+      return plugins.filter(isMacroInstitutional);
     }
     if (subTab === "solana") {
-      return plugins.filter(
-        (p) =>
-          p.id === "solana" ||
-          p.kind === "solana_ohlcv" ||
-          p.kind === "solana_security",
-      );
+      return plugins.filter(isOnChain);
     }
     return [];
   }, [plugins, subTab]);
@@ -181,18 +180,19 @@ export function DataPluginsPanel({
     const isSol = (p: DataPluginView) =>
       p.id === "solana" ||
       p.kind === "solana_ohlcv" ||
-      p.kind === "solana_security";
+      p.kind === "solana_security" ||
+      p.kind === "multichain_dex" ||
+      p.kind === "onchain_data";
     const isMacro = (p: DataPluginView) =>
       p.category === "news" ||
       p.category === "predictions" ||
+      p.kind === "macro_institutional" ||
       p.id === "fred" ||
       p.id === "sec_edgar";
     const isExchange = (p: DataPluginView) =>
       p.category === "exchanges" &&
-      p.kind !== "solana_ohlcv" &&
-      p.kind !== "solana_security" &&
-      p.id !== "fred" &&
-      p.id !== "sec_edgar" &&
+      !isSol(p) &&
+      !isMacro(p) &&
       p.id !== "custom";
     return {
       exchanges: plugins.filter((p) => p.enabled && isExchange(p)).length,
@@ -539,8 +539,20 @@ export function DataPluginsPanel({
               "cryptopanic",
               "tradingeconomics",
               "alpaca",
+              "fred",
+              "sec_edgar",
+              "cftc_cot",
+              "us_treasury",
+              "etf_flows",
             ].includes(p.id),
           )}
+          onTestPlugin={async (pluginId) => {
+            const updated = await testDataPlugin(core, pluginId);
+            setPlugins((cur) =>
+              cur.map((x) => (x.id === pluginId ? updated : x)),
+            );
+            return updated;
+          }}
           onSavePluginKey={async (pluginId, patch) => {
             if (patch.apiKey !== undefined || patch.apiSecret !== undefined) {
               await stepUp.runWithStepUp(
@@ -588,10 +600,14 @@ export function DataPluginsPanel({
                     <small>
                       {p.enabled ? t("Active") : t("Disabled")}
                       {subTab === "exchanges"
-                        ? p.id === "hyperliquid" || p.id === "solana"
+                        ? p.id === "hyperliquid" ||
+                          p.id === "lighter" ||
+                          p.id === "solana"
                           ? ` · ${t("Live + Paper")}`
                           : ` · ${t("Feed + Paper")}`
-                        : ""}
+                        : getApiProviderGuide(p.id)?.tier === "Free"
+                          ? ` · ${t("Free · Public")}`
+                          : ""}
                       {p.hasApiKey ? ` · ${t("Key")}` : ""}
                     </small>
                   </span>
@@ -635,7 +651,11 @@ export function DataPluginsPanel({
                             target="_blank"
                             rel="noopener noreferrer"
                           >
-                            <span>{t("Get API key")}</span>
+                            <span>
+                              {guide.tier === "Free"
+                                ? t("Docs")
+                                : t("Get API key")}
+                            </span>
                             <ExternalLink size={10} aria-hidden="true" />
                           </a>
                         </>
@@ -718,20 +738,29 @@ export function DataPluginsPanel({
                   />
                 </label>
 
-                <label>
-                  {t("API Key")}
-                  <input
-                    type="password"
-                    autoComplete="off"
-                    value={editApiKey}
-                    onChange={(e) => setEditApiKey(e.target.value)}
-                    placeholder={
-                      activePlugin.hasApiKey
-                        ? activePlugin.maskedApiKey || "Configured"
-                        : t("Optional")
-                    }
-                  />
-                </label>
+                {getApiProviderGuide(activePlugin.id)?.tier === "Free" ? (
+                  <div className="settings-modal-row">
+                    <span>{t("Authentication")}</span>
+                    <span className="provider-model-pill" data-state="ready">
+                      {t("Free · Public")}
+                    </span>
+                  </div>
+                ) : (
+                  <label>
+                    {t("API Key")}
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      value={editApiKey}
+                      onChange={(e) => setEditApiKey(e.target.value)}
+                      placeholder={
+                        activePlugin.hasApiKey
+                          ? activePlugin.maskedApiKey || "Configured"
+                          : t("Optional")
+                      }
+                    />
+                  </label>
+                )}
 
                 <div className="agent-actions">
                   <button type="submit" className="primary" disabled={busy}>

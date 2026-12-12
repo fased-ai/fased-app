@@ -737,8 +737,11 @@ export function buildLighterUserTopic(accountId: string): string {
 
 export function buildAllMidsTopic(
   network?: "mainnet" | "testnet",
-  venue: "hyperliquid" | "lighter" = "hyperliquid",
+  venue: "hyperliquid" | "lighter" | "binance" = "hyperliquid",
 ): string {
+  if (venue === "binance") {
+    return "allmids:binance";
+  }
   if (venue === "lighter") {
     return network === "testnet"
       ? "allmids:lighter_testnet"

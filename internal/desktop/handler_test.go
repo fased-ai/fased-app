@@ -283,6 +283,18 @@ func TestNativeAgentV2MCPAndAuthRoutesAllowlist(t *testing.T) {
 		{http.MethodGet, "/api/v1/market/intel/screener"},
 		{http.MethodGet, "/api/v1/market/intel/liqmap?venue=hyperliquid&symbol=BTC"},
 		{http.MethodGet, "/api/v1/market/intel/seasonality?venue=hyperliquid&symbol=BTC"},
+		{http.MethodPost, "/api/v1/market/core-feeds/start"},
+		{http.MethodGet, "/api/v1/market/dex/pools?chain=base&q=WETH"},
+		{http.MethodGet, "/api/v1/market/intel/cot"},
+		{http.MethodGet, "/api/v1/market/intel/treasury-yields?days=30"},
+		{http.MethodGet, "/api/v1/market/intel/etf-flows"},
+		{http.MethodGet, "/api/v1/market/intel/btc-onchain"},
+		{http.MethodGet, "/api/v1/solana/token-icons?mints=So11111111111111111111111111111111111111112"},
+		{http.MethodGet, "/api/v1/market/footprint?venue=hyperliquid&symbol=BTC&interval=1h&tickMult=5&limit=10"},
+		{http.MethodGet, "/api/v1/market/points?dataset=candles&venue=hyperliquid&network=testnet&symbol=BTC&interval=1h&limit=10"},
+		{http.MethodGet, "/api/v1/market/heatmap?venue=hyperliquid&network=testnet&symbol=BTC&limit=10"},
+		{http.MethodGet, "/api/v1/market/tpo?venue=hyperliquid&network=testnet&symbol=BTC&interval=1h&limit=10"},
+		{http.MethodGet, "/api/v1/market/liquidations?venue=hyperliquid&network=testnet&base=BTC&limit=10"},
 	}
 	for _, tc := range allowedCases {
 		req := httptest.NewRequest(tc[0], "http://wails.localhost"+tc[1], nil)
@@ -319,6 +331,11 @@ func TestNativeAgentV2MCPAndAuthRoutesAllowlist(t *testing.T) {
 		{http.MethodGet, "/api/v1/market/intel/screener?extra=1"},
 		{http.MethodGet, "/api/v1/market/intel/calendar?bad=1"},
 		{http.MethodPost, "/api/v1/market/intel/calendar"},
+		{http.MethodGet, "/api/v1/market/core-feeds/start"},
+		{http.MethodGet, "/api/v1/market/intel/cot?foo=1"},
+		{http.MethodGet, "/api/v1/market/intel/treasury-yields?bad=1"},
+		{http.MethodGet, "/api/v1/market/dex/pools?bad=1"},
+		{http.MethodGet, "/api/v1/solana/token-icons?bad=1"},
 	}
 	for _, tc := range deniedCases {
 		req := httptest.NewRequest(tc[0], "http://wails.localhost"+tc[1], nil)

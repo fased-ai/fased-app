@@ -1,8 +1,111 @@
 import { useEffect, useState } from "react";
 import { useCore } from "../../core";
 
-const dataUriCache = new Map<string, string>();
+const MAX_SOLANA_ICON_BATCH = 36;
+const SVG_MONOGRAM_TTL_MS = 5 * 60_000;
+
+interface CachedIconEntry {
+  uri: string;
+  expiresAt?: number;
+}
+
+const dataUriCache = new Map<string, CachedIconEntry>();
 const inflightMap = new Map<string, Promise<string | null>>();
+
+type BatchWaiter = {
+  mint: string;
+  resolve: (uri: string | null) => void;
+};
+
+let batchQueue: BatchWaiter[] = [];
+let batchTimer: ReturnType<typeof setTimeout> | null = null;
+let batchRequester: (<T>(path: string, method?: string) => Promise<T>) | null =
+  null;
+
+function readCachedIcon(mint: string): string | null {
+  const hit = dataUriCache.get(mint);
+  if (!hit) return null;
+  if (hit.expiresAt && Date.now() > hit.expiresAt) {
+    dataUriCache.delete(mint);
+    return null;
+  }
+  return hit.uri;
+}
+
+function storeCachedIcon(mint: string, uri: string): void {
+  const isSvg = uri.startsWith("data:image/svg+xml");
+  dataUriCache.set(mint, {
+    uri,
+    expiresAt: isSvg ? Date.now() + SVG_MONOGRAM_TTL_MS : undefined,
+  });
+}
+
+function flushIconBatch() {
+  batchTimer = null;
+  const req = batchRequester;
+  if (!req || batchQueue.length === 0) {
+    batchQueue = [];
+    return;
+  }
+  const waiters = batchQueue;
+  batchQueue = [];
+
+  const uniqueMints = Array.from(new Set(waiters.map((w) => w.mint)));
+  const chunks: string[][] = [];
+  for (let i = 0; i < uniqueMints.length; i += MAX_SOLANA_ICON_BATCH) {
+    chunks.push(uniqueMints.slice(i, i + MAX_SOLANA_ICON_BATCH));
+  }
+
+  for (const chunk of chunks) {
+    const chunkSet = new Set(chunk);
+    const chunkWaiters = waiters.filter((w) => chunkSet.has(w.mint));
+    void req<{ icons?: Record<string, string> }>(
+      `solana/token-icons?mints=${encodeURIComponent(chunk.join(","))}`,
+      "GET",
+    )
+      .then((res) => {
+        const icons = res?.icons ?? {};
+        for (const w of chunkWaiters) {
+          const uri = icons[w.mint] || null;
+          if (uri) storeCachedIcon(w.mint, uri);
+          w.resolve(uri);
+        }
+      })
+      .catch(() => {
+        for (const w of chunkWaiters) {
+          w.resolve(null);
+        }
+      });
+  }
+}
+
+function requestBatchedSolanaIcon(
+  mint: string,
+  coreRequest: <T>(path: string, method?: string) => Promise<T>,
+): Promise<string | null> {
+  const cached = readCachedIcon(mint);
+  if (cached) return Promise.resolve(cached);
+  const existing = inflightMap.get(mint);
+  if (existing) return existing;
+
+  batchRequester = coreRequest;
+  const p = new Promise<string | null>((resolve) => {
+    batchQueue.push({ mint, resolve });
+    if (batchQueue.length >= MAX_SOLANA_ICON_BATCH) {
+      if (batchTimer) {
+        clearTimeout(batchTimer);
+        batchTimer = null;
+      }
+      flushIconBatch();
+    } else if (!batchTimer) {
+      batchTimer = setTimeout(flushIconBatch, 35);
+    }
+  }).finally(() => {
+    inflightMap.delete(mint);
+  });
+  inflightMap.set(mint, p);
+  return p;
+}
 
 const MONOGRAM_CLASSES = [
   "is-c0",
@@ -45,7 +148,7 @@ export function TokenAvatar({
   const [resolvedSrc, setResolvedSrc] = useState<string>(() => {
     if (isStaticLocal && logoUri) return logoUri;
     if (!mint) return "";
-    return dataUriCache.get(mint) ?? "";
+    return readCachedIcon(mint) ?? "";
   });
   const [failed, setFailed] = useState(false);
 
@@ -62,7 +165,7 @@ export function TokenAvatar({
       setResolvedSrc("");
       return;
     }
-    const cached = dataUriCache.get(mint);
+    const cached = readCachedIcon(mint);
     if (cached) {
       setResolvedSrc(cached);
       return;
@@ -70,26 +173,7 @@ export function TokenAvatar({
     setResolvedSrc("");
     if (coreMode !== "ready") return;
     let active = true;
-    let pending = inflightMap.get(mint);
-    if (!pending) {
-      pending = coreRequest<{ dataUri?: string }>(
-        `solana/token-icon?mint=${encodeURIComponent(mint)}&format=datauri`,
-        "GET",
-      )
-        .then((res) => {
-          const uri = res?.dataUri || null;
-          if (uri && !uri.startsWith("data:image/svg+xml")) {
-            dataUriCache.set(mint, uri);
-          }
-          return uri;
-        })
-        .catch(() => null)
-        .finally(() => {
-          inflightMap.delete(mint);
-        });
-      inflightMap.set(mint, pending);
-    }
-    void pending.then((uri) => {
+    void requestBatchedSolanaIcon(mint, coreRequest).then((uri) => {
       if (!active) return;
       if (uri) {
         setResolvedSrc(uri);

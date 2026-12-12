@@ -3,6 +3,8 @@ import { useCore } from "../../core";
 import { useUI } from "../../ui-preferences";
 import { Shield } from "../../icons";
 import {
+  fetchBTCOnchainStats,
+  fetchCFTCCOT,
   fetchCohorts,
   fetchDeFiLlamaIntel,
   fetchEconomicCalendar,
@@ -13,8 +15,12 @@ import {
   fetchScreenerHeatmap,
   fetchSeasonality,
   fetchSECFilings,
+  fetchSpotETFFlows,
+  fetchTreasuryYieldCurve,
   formatCompactVolume,
   formatMarketPrice,
+  type BTCOnchainStatsSnapshot,
+  type CFTCCOTSnapshot,
   type CohortSnapshot,
   type DeFiLlamaIntelSnapshot,
   type EconomicCalendarEvent,
@@ -27,6 +33,8 @@ import {
   type ScreenerHeatmapSnapshot,
   type SECFiling,
   type SeasonalitySnapshot,
+  type SpotETFFlowsSnapshot,
+  type TreasuryYieldCurveSnapshot,
 } from "../../market-data";
 import { MacroIntelTabView } from "./OrderflowAnalyticsTabs";
 import "./MarketIntelPanel.css";
@@ -104,6 +112,13 @@ export function MarketIntelPanel({
   const [localCikDraft, setLocalCikDraft] = useState("0000320193");
   const [localCik, setLocalCik] = useState("");
   const [localSecFilings, setLocalSecFilings] = useState<SECFiling[]>([]);
+  const [cotSnap, setCotSnap] = useState<CFTCCOTSnapshot | null>(null);
+  const [treasurySnap, setTreasurySnap] =
+    useState<TreasuryYieldCurveSnapshot | null>(null);
+  const [etfSnap, setEtfSnap] = useState<SpotETFFlowsSnapshot | null>(null);
+  const [btcOnchain, setBtcOnchain] = useState<BTCOnchainStatsSnapshot | null>(
+    null,
+  );
 
   const cohorts = cohortsProp !== undefined ? cohortsProp : localCohorts;
   const macro = macroProp !== undefined ? macroProp : localMacro;
@@ -131,26 +146,51 @@ export function MarketIntelPanel({
   }, [allowedTabs, subTab]);
 
   useEffect(() => {
-    if (
-      core.mode !== "ready" ||
-      subTab !== "macro" ||
-      macroProp !== undefined
-    ) {
+    if (core.mode !== "ready" || subTab !== "macro") {
       return;
     }
     const controller = new AbortController();
     let mounted = true;
-    void Promise.allSettled([
-      fetchCohorts(core, "week", controller.signal),
-      fetchMacroSeries(core, seriesId, 12, controller.signal),
-      localCik
-        ? fetchSECFilings(core, localCik, 10, controller.signal)
-        : Promise.resolve([]),
-    ]).then(([cRes, mRes, sRes]) => {
+    const tasks: Promise<unknown>[] = [
+      fetchTreasuryYieldCurve(core, 30, controller.signal),
+      fetchSpotETFFlows(core, controller.signal),
+      fetchCFTCCOT(core, controller.signal),
+      fetchBTCOnchainStats(core, controller.signal),
+    ];
+    if (macroProp === undefined) {
+      tasks.push(
+        fetchCohorts(core, "week", controller.signal),
+        fetchMacroSeries(core, seriesId, 12, controller.signal),
+        localCik
+          ? fetchSECFilings(core, localCik, 10, controller.signal)
+          : Promise.resolve([]),
+      );
+    }
+    void Promise.allSettled(tasks).then((results) => {
       if (!mounted) return;
-      if (cRes.status === "fulfilled") setLocalCohorts(cRes.value);
-      if (mRes.status === "fulfilled") setLocalMacro(mRes.value);
-      if (sRes.status === "fulfilled") setLocalSecFilings(sRes.value);
+      if (results[0]?.status === "fulfilled") {
+        setTreasurySnap(results[0].value as TreasuryYieldCurveSnapshot);
+      }
+      if (results[1]?.status === "fulfilled") {
+        setEtfSnap(results[1].value as SpotETFFlowsSnapshot);
+      }
+      if (results[2]?.status === "fulfilled") {
+        setCotSnap(results[2].value as CFTCCOTSnapshot);
+      }
+      if (results[3]?.status === "fulfilled") {
+        setBtcOnchain(results[3].value as BTCOnchainStatsSnapshot);
+      }
+      if (macroProp === undefined) {
+        if (results[4]?.status === "fulfilled") {
+          setLocalCohorts(results[4].value as CohortSnapshot);
+        }
+        if (results[5]?.status === "fulfilled") {
+          setLocalMacro(results[5].value as MacroPoint[]);
+        }
+        if (results[6]?.status === "fulfilled") {
+          setLocalSecFilings(results[6].value as SECFiling[]);
+        }
+      }
     });
     return () => {
       mounted = false;
@@ -446,6 +486,16 @@ export function MarketIntelPanel({
             <span>
               {t("Stables")}: ${formatCompactVolume(defi?.totalStableUsd ?? 0)}
             </span>
+            {(defi?.dexVolume24hUsd ?? 0) > 0 && (
+              <span>
+                {t("DEX 24h")}: ${formatCompactVolume(defi!.dexVolume24hUsd!)}
+              </span>
+            )}
+            {(defi?.fees24hUsd ?? 0) > 0 && (
+              <span>
+                {t("Fees 24h")}: ${formatCompactVolume(defi!.fees24hUsd!)}
+              </span>
+            )}
           </div>
           <h4 className="trd-intel-subhead">{t("Chains")}</h4>
           <ul className="trade-intel-list">
@@ -478,6 +528,49 @@ export function MarketIntelPanel({
               </li>
             ))}
           </ul>
+          {(defi?.topDexes?.length ?? 0) > 0 && (
+            <>
+              <h4 className="trd-intel-subhead">{t("Top DEX Volume (24h)")}</h4>
+              <ul className="trade-intel-list">
+                {defi!.topDexes!.slice(0, 5).map((dx) => (
+                  <li key={dx.name}>
+                    <span>{dx.name}</span>
+                    <span className="mono">
+                      ${formatCompactVolume(dx.volume24hUsd)} ·{" "}
+                      <span
+                        className={dx.change1dPct >= 0 ? "wt-pos" : "wt-neg"}
+                      >
+                        {dx.change1dPct >= 0 ? "+" : ""}
+                        {dx.change1dPct.toFixed(1)}%
+                      </span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          {(defi?.topFeeProtocols?.length ?? 0) > 0 && (
+            <>
+              <h4 className="trd-intel-subhead">
+                {t("Top Protocol Fees (24h)")}
+              </h4>
+              <ul className="trade-intel-list">
+                {defi!.topFeeProtocols!.slice(0, 5).map((fp) => (
+                  <li key={fp.name}>
+                    <span>
+                      {fp.name}
+                      {fp.category ? (
+                        <small className="subtle"> · {fp.category}</small>
+                      ) : null}
+                    </span>
+                    <span className="mono">
+                      ${formatCompactVolume(fp.fees24hUsd)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
           <h4 className="trd-intel-subhead">{t("Stablecoins")}</h4>
           <ul className="trade-intel-list">
             {(defi?.stablecoins ?? []).slice(0, 4).map((st) => (
@@ -698,6 +791,10 @@ export function MarketIntelPanel({
           onCikDraftChange={onCikDraftChange}
           onCommitCIK={onCommitCIK}
           secFilings={secFilings}
+          treasury={treasurySnap}
+          etfFlows={etfSnap}
+          cot={cotSnap}
+          btcOnchain={btcOnchain}
         />
       )}
     </div>

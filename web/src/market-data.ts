@@ -1,3 +1,7 @@
+import {
+  DATA_PLUGINS_CHANGED_EVENT,
+  notifyDataPluginsChanged,
+} from "./data-plugins";
 import type { SSEFrame } from "./lib/sse";
 import { BASE58_MINT_RE } from "./wallets";
 
@@ -10,6 +14,7 @@ export type Venue =
   | "kraken"
   | "deribit"
   | "solana"
+  | "dex"
   | "bitstamp"
   | "gemini"
   | "alpaca"
@@ -156,7 +161,7 @@ export type SolanaSwapMarkersResponse = {
 };
 
 export type SolanaOHLCVProviderId =
-  "auto" | "geckoterminal" | "birdeye" | "coingecko_pro" | "mobula";
+  "auto" | "jupiter" | "geckoterminal" | "birdeye" | "coingecko_pro" | "mobula";
 
 export type CandleFetchOptions = {
   from?: number;
@@ -733,12 +738,141 @@ export type DeFiStablecoinEntry = {
   change7dPct: number;
 };
 
+export type DeFiDexVolumeEntry = {
+  name: string;
+  volume24hUsd: number;
+  volume7dUsd: number;
+  change1dPct: number;
+};
+
+export type DeFiFeeProtocolEntry = {
+  name: string;
+  category?: string;
+  fees24hUsd: number;
+  fees7dUsd: number;
+  change1dPct: number;
+};
+
+export type DeFiStablecoinPoint = {
+  time: number;
+  supplyUsd: number;
+};
+
 export type DeFiLlamaIntelSnapshot = {
   totalTvlUsd: number;
   totalStableUsd: number;
+  dexVolume24hUsd?: number;
+  dexVolume7dUsd?: number;
+  fees24hUsd?: number;
   chains: DeFiChainEntry[];
   protocols: DeFiProtocolEntry[];
   stablecoins: DeFiStablecoinEntry[];
+  topDexes?: DeFiDexVolumeEntry[];
+  topFeeProtocols?: DeFiFeeProtocolEntry[];
+  stablecoinHistory?: DeFiStablecoinPoint[];
+  source: string;
+  fixture?: boolean;
+  updatedAt: number;
+};
+
+export type MultiChainDEXPool = {
+  chain: string;
+  poolAddress: string;
+  symbol: string;
+  name: string;
+  dex?: string;
+  priceUsd?: number;
+  change24hPct?: number;
+  volume24hUsd?: number;
+  liquidityUsd?: number;
+  fdvUsd?: number;
+};
+
+export type CFTCCOTContract = {
+  code: string;
+  symbol: string;
+  name: string;
+  category: string;
+  reportDate: string;
+  openInterest: number;
+  longContracts: number;
+  shortContracts: number;
+  netContracts: number;
+  weeklyNetChange: number;
+  netPctOi: number;
+};
+
+export type CFTCCOTSnapshot = {
+  contracts: CFTCCOTContract[];
+  source: string;
+  fixture?: boolean;
+  updatedAt: number;
+};
+
+export type TreasuryYieldPoint = {
+  date: string;
+  y1m?: number;
+  y3m?: number;
+  y6m?: number;
+  y1y?: number;
+  y2y?: number;
+  y3y?: number;
+  y5y?: number;
+  y7y?: number;
+  y10y?: number;
+  y20y?: number;
+  y30y?: number;
+  spread2s10s?: number;
+  spread3m10s?: number;
+};
+
+export type TreasuryYieldCurveSnapshot = {
+  latest: TreasuryYieldPoint;
+  history: TreasuryYieldPoint[];
+  source: string;
+  fixture?: boolean;
+  updatedAt: number;
+};
+
+export type ETFFlowDay = {
+  date: string;
+  totalFlowM: number;
+  byIssuerM?: Record<string, number>;
+};
+
+export type SpotETFFlowSeries = {
+  asset: string;
+  issuers: string[];
+  latestDate: string;
+  latestTotalM: number;
+  flow5dM: number;
+  cumulativeFlowM: number;
+  days: ETFFlowDay[];
+};
+
+export type SpotETFFlowsSnapshot = {
+  btc?: SpotETFFlowSeries;
+  eth?: SpotETFFlowSeries;
+  source: string;
+  fixture?: boolean;
+  updatedAt: number;
+};
+
+export type BTCOnchainStatsSnapshot = {
+  fastestFeeSatVb: number;
+  halfHourFeeSatVb: number;
+  hourFeeSatVb: number;
+  economyFeeSatVb: number;
+  mempoolTxCount: number;
+  mempoolVsizeMb: number;
+  hashrateEh: number;
+  difficultyProgressPct: number;
+  difficultyChangePct: number;
+  remainingBlocks: number;
+  nextRetargetDate?: string;
+  txCount24h?: number;
+  marketPriceUsd?: number;
+  minersRevenueUsd?: number;
   source: string;
   fixture?: boolean;
   updatedAt: number;
@@ -1055,12 +1189,22 @@ const REFERENCE_ONLY_VENUE_SET = new Set<string>([
   "okx",
   "kraken",
   "deribit",
+  "dex",
   "fred",
   "bitstamp",
   "gemini",
   "alpaca",
   "sec",
 ]);
+
+export function pluginIdForMarketVenue(venue: string): string {
+  const v = venue.trim().toLowerCase();
+  if (v === "hyperliquid_testnet") return "hyperliquid";
+  if (v === "lighter_testnet") return "lighter";
+  if (v === "dex") return "geckoterminal_dex";
+  if (v === "sec") return "sec_edgar";
+  return v;
+}
 
 export function isReferenceOnlyVenue(venue: string): boolean {
   return REFERENCE_ONLY_VENUE_SET.has(venue.trim().toLowerCase());
@@ -1254,6 +1398,8 @@ export function venueDisplayName(venue: string): string {
       return "Alpaca";
     case "solana":
       return "Solana";
+    case "dex":
+      return "Multi-Chain DEX";
     case "fred":
       return "FRED";
     case "lighter":
@@ -1403,6 +1549,8 @@ const HL_COMMODITY_BASES = new Set([
   "WTI",
   "USOIL",
   "BRENT",
+  "BRENTOIL",
+  "ALUMINIUM",
   "NG",
   "NATGAS",
   "NGAS",
@@ -1972,6 +2120,25 @@ export function clearInstrumentsCache() {
   clearShortTTLCaches();
 }
 
+if (typeof window !== "undefined") {
+  window.addEventListener(DATA_PLUGINS_CHANGED_EVENT, () => {
+    clearInstrumentsCache();
+  });
+}
+
+export async function startCoreMarketFeeds(
+  client: MarketRequestClient,
+): Promise<{ enabled: string[]; count: number }> {
+  if (client.mode !== "ready") return { enabled: [], count: 0 };
+  const res = await client.request<{ enabled?: string[]; count?: number }>(
+    "market/core-feeds/start",
+    "POST",
+  );
+  clearInstrumentsCache();
+  notifyDataPluginsChanged();
+  return { enabled: res?.enabled ?? [], count: res?.count ?? 0 };
+}
+
 export interface AllMidsSnapshot {
   venue: string;
   full?: boolean;
@@ -2041,11 +2208,18 @@ export async function fetchInstruments(
     ? `market/instruments?${q.toString()}`
     : "market/instruments";
   const p = client
-    .request<{ instruments?: Instrument[] }>(route, "GET", undefined, signal)
+    .request<{ instruments?: Instrument[]; disabled?: boolean }>(
+      route,
+      "GET",
+      undefined,
+      signal,
+    )
     .then((res) => {
       const items = res.instruments ?? [];
-      instrumentsCache.set(key, { items, fetchedAt: Date.now() });
-      livePriceStore.seedInstruments(items, opts?.network);
+      if (!res.disabled && items.length > 0) {
+        instrumentsCache.set(key, { items, fetchedAt: Date.now() });
+        livePriceStore.seedInstruments(items, opts?.network);
+      }
       return items;
     })
     .finally(() => {
@@ -3324,5 +3498,113 @@ export async function deleteCustomMarketFeed(
   return client.request<{ deleted: boolean }>(
     `market/custom-feeds?${qs.toString()}`,
     "DELETE",
+  );
+}
+
+export async function fetchMultiChainDEXPools(
+  client: MarketRequestClient,
+  chain = "base",
+  q = "",
+  signal?: AbortSignal,
+): Promise<MultiChainDEXPool[]> {
+  if (client.mode !== "ready") return [];
+  const qs = new URLSearchParams({ chain: chain.trim() || "base" });
+  if (q.trim()) qs.set("q", q.trim());
+  const route = `market/dex/pools?${qs.toString()}`;
+  return cachedShortTTL(
+    route,
+    60_000,
+    async () => {
+      const res = await client.request<{ pools?: MultiChainDEXPool[] }>(
+        route,
+        "GET",
+      );
+      return res?.pools ?? [];
+    },
+    signal,
+  );
+}
+
+export async function fetchCFTCCOT(
+  client: MarketRequestClient,
+  signal?: AbortSignal,
+): Promise<CFTCCOTSnapshot> {
+  if (client.mode !== "ready") {
+    return { contracts: [], source: "offline", updatedAt: 0 };
+  }
+  return cachedShortTTL(
+    "market/intel/cot",
+    180_000,
+    () => client.request<CFTCCOTSnapshot>("market/intel/cot", "GET"),
+    signal,
+  );
+}
+
+export async function fetchTreasuryYieldCurve(
+  client: MarketRequestClient,
+  days = 30,
+  signal?: AbortSignal,
+): Promise<TreasuryYieldCurveSnapshot> {
+  if (client.mode !== "ready") {
+    return {
+      latest: { date: "" },
+      history: [],
+      source: "offline",
+      updatedAt: 0,
+    };
+  }
+  const route = `market/intel/treasury-yields?days=${encodeURIComponent(String(days))}`;
+  return cachedShortTTL(
+    route,
+    180_000,
+    () => client.request<TreasuryYieldCurveSnapshot>(route, "GET"),
+    signal,
+  );
+}
+
+export async function fetchSpotETFFlows(
+  client: MarketRequestClient,
+  signal?: AbortSignal,
+): Promise<SpotETFFlowsSnapshot> {
+  if (client.mode !== "ready") {
+    return { source: "offline", updatedAt: 0 };
+  }
+  return cachedShortTTL(
+    "market/intel/etf-flows",
+    120_000,
+    () => client.request<SpotETFFlowsSnapshot>("market/intel/etf-flows", "GET"),
+    signal,
+  );
+}
+
+export async function fetchBTCOnchainStats(
+  client: MarketRequestClient,
+  signal?: AbortSignal,
+): Promise<BTCOnchainStatsSnapshot> {
+  if (client.mode !== "ready") {
+    return {
+      fastestFeeSatVb: 0,
+      halfHourFeeSatVb: 0,
+      hourFeeSatVb: 0,
+      economyFeeSatVb: 0,
+      mempoolTxCount: 0,
+      mempoolVsizeMb: 0,
+      hashrateEh: 0,
+      difficultyProgressPct: 0,
+      difficultyChangePct: 0,
+      remainingBlocks: 0,
+      source: "offline",
+      updatedAt: 0,
+    };
+  }
+  return cachedShortTTL(
+    "market/intel/btc-onchain",
+    60_000,
+    () =>
+      client.request<BTCOnchainStatsSnapshot>(
+        "market/intel/btc-onchain",
+        "GET",
+      ),
+    signal,
   );
 }

@@ -133,10 +133,12 @@ import {
   layoutTileCount,
   matchInstrumentSymbol,
   mergePlotStrategyIndicators,
+  pluginIdForMarketVenue,
   PRIMARY_CHART_INTERVALS,
   saveDrawing,
   saveWatchlist,
   SOL_NATIVE_MINT,
+  startCoreMarketFeeds,
   symbolOverlayKey,
   venueDisplayName,
   type ChartDrawing,
@@ -1487,6 +1489,53 @@ export function TradeWorkspace() {
     lighterNetwork,
     streamClient,
   ]);
+
+  // Seed Binance mids via REST + subscribe to live !miniTicker@arr WS stream
+  // whenever Binance is enabled or active so Binance Market Picker, Watchlist & Chart stay live.
+  const binanceAllMidsWanted =
+    Boolean(enabledExchanges?.includes("binance")) ||
+    config.tiles.some((t) => t.venue.trim().toLowerCase() === "binance");
+  useEffect(() => {
+    if (core.mode !== "ready" || !binanceAllMidsWanted) return;
+    let alive = true;
+    const ctrl = new AbortController();
+    void fetchAllMids(
+      core,
+      { venue: "binance", network: "mainnet" },
+      ctrl.signal,
+    )
+      .then((res) => {
+        if (!alive || !res?.mids) return;
+        livePriceStore.applyAllMids("binance", res.mids, res.timestamp);
+      })
+      .catch(() => {});
+
+    if (!streamClient) {
+      return () => {
+        alive = false;
+        ctrl.abort();
+      };
+    }
+    const unsub = streamClient.subscribe(
+      buildAllMidsTopic("mainnet", "binance"),
+      (frame) => {
+        const payload = frame.payload as
+          { mids?: Record<string, number>; timestamp?: number } | undefined;
+        if (payload?.mids) {
+          livePriceStore.applyAllMids(
+            "binance",
+            payload.mids,
+            payload.timestamp,
+          );
+        }
+      },
+    );
+    return () => {
+      alive = false;
+      ctrl.abort();
+      unsub();
+    };
+  }, [core.mode, core.request, binanceAllMidsWanted, streamClient]);
 
   useEffect(() => {
     if (optimisticOrders.length === 0) return;
@@ -3301,14 +3350,17 @@ export function TradeWorkspace() {
     const tileSnapshot = activeTile;
     const vLow = item.venue.trim().toLowerCase();
     const isHl = vLow === "hyperliquid";
+    const pluginId = pluginIdForMarketVenue(vLow);
     if (
       core.mode === "ready" &&
       vLow &&
       vLow !== "custom" &&
-      (!enabledExchanges || !enabledExchanges.includes(vLow))
+      (!enabledExchanges ||
+        (!enabledExchanges.includes(vLow) &&
+          !enabledExchanges.includes(pluginId)))
     ) {
       try {
-        await updateDataPlugin(core, vLow, {
+        await updateDataPlugin(core, pluginId, {
           enabled: true,
           dataFeedEnabled: true,
         });
@@ -3316,9 +3368,12 @@ export function TradeWorkspace() {
         // Proceed even if backend plugin toggle fails; tile displays honest upstream error.
       }
       if (watchlistLoadSeqRef.current !== reqSeq) return;
-      setEnabledExchanges((prev) =>
-        prev ? (prev.includes(vLow) ? prev : [...prev, vLow]) : [vLow],
-      );
+      setEnabledExchanges((prev) => {
+        const base = prev ? [...prev] : [];
+        if (!base.includes(vLow)) base.push(vLow);
+        if (!base.includes(pluginId)) base.push(pluginId);
+        return base;
+      });
     }
     if (watchlistLoadSeqRef.current !== reqSeq) return;
     const matchedHl = isHl
@@ -4446,16 +4501,20 @@ export function TradeWorkspace() {
     setFeedsBusy(true);
     setTradeError("");
     try {
-      await Promise.all(
-        ALL_FEED_TOGGLE_VENUES.map((venueId) =>
-          updateDataPlugin(core, venueId, {
-            enabled: enable,
-            dataFeedEnabled: enable,
-          }),
-        ),
-      );
+      if (enable) {
+        await startCoreMarketFeeds(core);
+      } else {
+        await Promise.all(
+          ALL_FEED_TOGGLE_VENUES.map((venueId) =>
+            updateDataPlugin(core, pluginIdForMarketVenue(venueId), {
+              enabled: false,
+              dataFeedEnabled: false,
+            }),
+          ),
+        );
+        window.dispatchEvent(new Event(DATA_PLUGINS_CHANGED_EVENT));
+      }
       setUserToggledFeeds(true);
-      window.dispatchEvent(new Event(DATA_PLUGINS_CHANGED_EVENT));
       await refreshPlugins();
       setTradeNotice(enable ? t("Feeds started") : t("Feeds stopped"));
       if (enable) {
@@ -5056,14 +5115,25 @@ export function TradeWorkspace() {
           onSelectMarket={async (sel) => {
             if (!activeTile) return;
             const vLow = sel.venue.trim().toLowerCase();
-            if (core.mode === "ready" && isReferenceOnlyVenue(sel.venue)) {
-              await updateDataPlugin(core, vLow, {
+            const pluginId = pluginIdForMarketVenue(vLow);
+            if (
+              core.mode === "ready" &&
+              vLow &&
+              vLow !== "custom" &&
+              (!enabledExchanges ||
+                (!enabledExchanges.includes(vLow) &&
+                  !enabledExchanges.includes(pluginId)))
+            ) {
+              await updateDataPlugin(core, pluginId, {
                 enabled: true,
                 dataFeedEnabled: true,
               }).catch(() => {});
-              setEnabledExchanges((prev) =>
-                prev ? (prev.includes(vLow) ? prev : [...prev, vLow]) : [vLow],
-              );
+              setEnabledExchanges((prev) => {
+                const base = prev ? [...prev] : [];
+                if (!base.includes(vLow)) base.push(vLow);
+                if (!base.includes(pluginId)) base.push(pluginId);
+                return base;
+              });
             }
             updateTile({
               ...activeTile,

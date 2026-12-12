@@ -65,16 +65,45 @@ type DeFiStablecoinEntry struct {
 	Change7dPct float64 `json:"change7dPct"`
 }
 
-// DeFiLlamaIntelSnapshot bundles chain TVL, top protocols, and stablecoin circulating supply.
+// DeFiDexVolumeEntry summarizes 24h & 7d DEX volume from DeFiLlama /overview/dexs.
+type DeFiDexVolumeEntry struct {
+	Name        string  `json:"name"`
+	Volume24h   float64 `json:"volume24hUsd"`
+	Volume7d    float64 `json:"volume7dUsd"`
+	Change1dPct float64 `json:"change1dPct"`
+}
+
+// DeFiFeeProtocolEntry summarizes 24h protocol fee/revenue generation from DeFiLlama /overview/fees.
+type DeFiFeeProtocolEntry struct {
+	Name        string  `json:"name"`
+	Category    string  `json:"category,omitempty"`
+	Fees24hUSD  float64 `json:"fees24hUsd"`
+	Fees7dUSD   float64 `json:"fees7dUsd"`
+	Change1dPct float64 `json:"change1dPct"`
+}
+
+// DeFiStablecoinPoint tracks historical global stablecoin supply from stablecoins.llama.fi/stablecoincharts/all.
+type DeFiStablecoinPoint struct {
+	Time      int64   `json:"time"`
+	SupplyUSD float64 `json:"supplyUsd"`
+}
+
+// DeFiLlamaIntelSnapshot bundles chain TVL, top protocols, stablecoin supply/history, DEX volumes, and protocol fees.
 type DeFiLlamaIntelSnapshot struct {
-	TotalTVLUSD    float64               `json:"totalTvlUsd"`
-	TotalStableUSD float64               `json:"totalStableUsd"`
-	Chains         []DeFiChainEntry      `json:"chains"`
-	Protocols      []DeFiProtocolEntry   `json:"protocols"`
-	Stablecoins    []DeFiStablecoinEntry `json:"stablecoins"`
-	Source         string                `json:"source"`
-	Fixture        bool                  `json:"fixture,omitempty"`
-	UpdatedAt      int64                 `json:"updatedAt"`
+	TotalTVLUSD       float64                `json:"totalTvlUsd"`
+	TotalStableUSD    float64                `json:"totalStableUsd"`
+	DexVolume24hUSD   float64                `json:"dexVolume24hUsd,omitempty"`
+	DexVolume7dUSD    float64                `json:"dexVolume7dUsd,omitempty"`
+	Fees24hUSD        float64                `json:"fees24hUsd,omitempty"`
+	Chains            []DeFiChainEntry       `json:"chains"`
+	Protocols         []DeFiProtocolEntry    `json:"protocols"`
+	Stablecoins       []DeFiStablecoinEntry  `json:"stablecoins"`
+	TopDexes          []DeFiDexVolumeEntry   `json:"topDexes,omitempty"`
+	TopFeeProtocols   []DeFiFeeProtocolEntry `json:"topFeeProtocols,omitempty"`
+	StablecoinHistory []DeFiStablecoinPoint  `json:"stablecoinHistory,omitempty"`
+	Source            string                 `json:"source"`
+	Fixture           bool                   `json:"fixture,omitempty"`
+	UpdatedAt         int64                  `json:"updatedAt"`
 }
 
 // EconomicCalendarEvent represents a scheduled macro catalyst rendered on charts and Task risk gates.
@@ -543,14 +572,124 @@ func (c *upstreamClient) fetchDeFiLlamaIntel(ctx context.Context, nowSec int64) 
 		}
 	}
 
+	var (
+		dexVol24h, dexVol7d, fees24h float64
+		topDexes                     []DeFiDexVolumeEntry
+		topFees                      []DeFiFeeProtocolEntry
+		stableHist                   []DeFiStablecoinPoint
+	)
+	if dRaw, dErr := c.get(ctx, "https://api.llama.fi/overview/dexs?excludeTotalDataChart=true&excludeTotalDataChartBreakdown=true"); dErr == nil {
+		var dResp struct {
+			Total24h  float64 `json:"total24h"`
+			Total7d   float64 `json:"total7d"`
+			Protocols []struct {
+				Name     string   `json:"name"`
+				Total24h *float64 `json:"total24h"`
+				Total7d  *float64 `json:"total7d"`
+				Change1d *float64 `json:"change_1d"`
+			} `json:"protocols"`
+		}
+		if json.Unmarshal(dRaw, &dResp) == nil {
+			dexVol24h = dResp.Total24h
+			dexVol7d = dResp.Total7d
+			list := make([]DeFiDexVolumeEntry, 0, len(dResp.Protocols))
+			for _, pr := range dResp.Protocols {
+				if pr.Total24h == nil || *pr.Total24h <= 0 {
+					continue
+				}
+				v7, c1 := 0.0, 0.0
+				if pr.Total7d != nil {
+					v7 = *pr.Total7d
+				}
+				if pr.Change1d != nil {
+					c1 = *pr.Change1d
+				}
+				list = append(list, DeFiDexVolumeEntry{
+					Name:        pr.Name,
+					Volume24h:   *pr.Total24h,
+					Volume7d:    v7,
+					Change1dPct: c1,
+				})
+			}
+			sort.Slice(list, func(i, j int) bool { return list[i].Volume24h > list[j].Volume24h })
+			if len(list) > 8 {
+				list = list[:8]
+			}
+			topDexes = list
+		}
+	}
+	if fRaw, fErr := c.get(ctx, "https://api.llama.fi/overview/fees?excludeTotalDataChart=true&excludeTotalDataChartBreakdown=true"); fErr == nil {
+		var fResp struct {
+			Total24h  float64 `json:"total24h"`
+			Protocols []struct {
+				Name     string   `json:"name"`
+				Category string   `json:"category"`
+				Total24h *float64 `json:"total24h"`
+				Total7d  *float64 `json:"total7d"`
+				Change1d *float64 `json:"change_1d"`
+			} `json:"protocols"`
+		}
+		if json.Unmarshal(fRaw, &fResp) == nil {
+			fees24h = fResp.Total24h
+			list := make([]DeFiFeeProtocolEntry, 0, len(fResp.Protocols))
+			for _, pr := range fResp.Protocols {
+				if pr.Total24h == nil || *pr.Total24h <= 0 {
+					continue
+				}
+				v7, c1 := 0.0, 0.0
+				if pr.Total7d != nil {
+					v7 = *pr.Total7d
+				}
+				if pr.Change1d != nil {
+					c1 = *pr.Change1d
+				}
+				list = append(list, DeFiFeeProtocolEntry{
+					Name:        pr.Name,
+					Category:    pr.Category,
+					Fees24hUSD:  *pr.Total24h,
+					Fees7dUSD:   v7,
+					Change1dPct: c1,
+				})
+			}
+			sort.Slice(list, func(i, j int) bool { return list[i].Fees24hUSD > list[j].Fees24hUSD })
+			if len(list) > 8 {
+				list = list[:8]
+			}
+			topFees = list
+		}
+	}
+	if hRaw, hErr := c.get(ctx, "https://stablecoins.llama.fi/stablecoincharts/all"); hErr == nil {
+		var hRows []struct {
+			Date                string             `json:"date"`
+			TotalCirculatingUSD map[string]float64 `json:"totalCirculatingUSD"`
+		}
+		if json.Unmarshal(hRaw, &hRows) == nil && len(hRows) > 0 {
+			start := max(0, len(hRows)-30)
+			stableHist = make([]DeFiStablecoinPoint, 0, len(hRows)-start)
+			for _, r := range hRows[start:] {
+				ts, _ := strconv.ParseInt(strings.TrimSpace(r.Date), 10, 64)
+				val := r.TotalCirculatingUSD["peggedUSD"]
+				if ts > 0 && val > 0 {
+					stableHist = append(stableHist, DeFiStablecoinPoint{Time: ts, SupplyUSD: val})
+				}
+			}
+		}
+	}
+
 	return DeFiLlamaIntelSnapshot{
-		TotalTVLUSD:    totalTVL,
-		TotalStableUSD: totalStable,
-		Chains:         chains,
-		Protocols:      protocols,
-		Stablecoins:    stablecoins,
-		Source:         "defillama",
-		UpdatedAt:      nowSec,
+		TotalTVLUSD:       totalTVL,
+		TotalStableUSD:    totalStable,
+		DexVolume24hUSD:   dexVol24h,
+		DexVolume7dUSD:    dexVol7d,
+		Fees24hUSD:        fees24h,
+		Chains:            chains,
+		Protocols:         protocols,
+		Stablecoins:       stablecoins,
+		TopDexes:          topDexes,
+		TopFeeProtocols:   topFees,
+		StablecoinHistory: stableHist,
+		Source:            "defillama",
+		UpdatedAt:         nowSec,
 	}, nil
 }
 

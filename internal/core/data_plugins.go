@@ -162,6 +162,12 @@ func defaultDataPluginsCatalog() []dataPluginRecord {
 		{ID: "sec_edgar", Name: "SEC EDGAR Filings", Category: PluginCatExchanges, Endpoint: "https://data.sec.gov", SupportsFeed: true, BuiltIn: true},
 		{ID: "lighter", Name: "Lighter", Category: PluginCatExchanges, Endpoint: "https://mainnet.zklighter.elliot.ai", SupportsFeed: true, SupportsTrading: true, BuiltIn: true},
 		{ID: "yahoo", Name: "Global Cash Indices (SPX / NDQ / DJI / VIX / DXY)", Category: PluginCatExchanges, Endpoint: "https://query1.finance.yahoo.com", SupportsFeed: true, BuiltIn: true},
+		{ID: "geckoterminal_dex", Name: "GeckoTerminal Multi-Chain DEX", Category: PluginCatExchanges, Kind: "multichain_dex", Endpoint: "https://api.geckoterminal.com", SupportsFeed: true, BuiltIn: true},
+		{ID: "defillama", Name: "DeFiLlama Liquidity & DEX Flows", Category: PluginCatExchanges, Kind: "onchain_data", Endpoint: "https://api.llama.fi", SupportsFeed: true, BuiltIn: true},
+		{ID: "btc_onchain", Name: "Bitcoin On-Chain (Mempool / Blockchain)", Category: PluginCatExchanges, Kind: "onchain_data", Endpoint: "https://mempool.space", SupportsFeed: true, BuiltIn: true},
+		{ID: "cftc_cot", Name: "CFTC COT Positioning", Category: PluginCatNews, Kind: "macro_institutional", Endpoint: "https://publicreporting.cftc.gov", SupportsFeed: true, BuiltIn: true},
+		{ID: "us_treasury", Name: "U.S. Treasury Yield Curve", Category: PluginCatNews, Kind: "macro_institutional", Endpoint: "https://home.treasury.gov", SupportsFeed: true, BuiltIn: true},
+		{ID: "etf_flows", Name: "BTC & ETH Spot ETF Flows", Category: PluginCatNews, Kind: "macro_institutional", Endpoint: "https://farside.co.uk", SupportsFeed: true, BuiltIn: true},
 		{ID: "custom", Name: "Custom CSV / Webhook Feeds", Category: PluginCatExchanges, SupportsFeed: true, BuiltIn: true},
 		// Chain RPC Providers (all disabled until explicitly configured/activated by user)
 		{ID: "solana-mainnet", Name: "Solana Mainnet RPC", Category: PluginCatRPCs, Kind: "solana", Cluster: "mainnet-beta", Endpoint: "https://api.mainnet-beta.solana.com", SupportsFeed: true, SupportsTrading: true, BuiltIn: true},
@@ -803,7 +809,8 @@ func (s *Store) UpdateDataPlugin(ctx context.Context, id string, patch DataPlugi
 	}
 	s.pluginsMu.Unlock()
 
-	if rec.Category == PluginCatNews || rec.Category == PluginCatPredictions {
+	if (rec.Category == PluginCatNews || rec.Category == PluginCatPredictions) &&
+		rec.Kind != "macro_institutional" && rec.Kind != "macro_news" && rec.Kind != "macro_calendar" {
 		s.syncPluginToWorldIntel(ctx, rec)
 	}
 	return toDataPluginView(rec), nil
@@ -904,7 +911,8 @@ func (s *Store) AddCustomDataPlugin(ctx context.Context, in CustomDataPluginInpu
 	}
 	s.pluginsMu.Unlock()
 
-	if rec.Category == PluginCatNews || rec.Category == PluginCatPredictions {
+	if (rec.Category == PluginCatNews || rec.Category == PluginCatPredictions) &&
+		rec.Kind != "macro_institutional" && rec.Kind != "macro_news" && rec.Kind != "macro_calendar" {
 		s.syncPluginToWorldIntel(ctx, rec)
 	}
 	return toDataPluginView(rec), nil
@@ -1045,6 +1053,8 @@ func pluginIDsForMarketVenue(venue string) []string {
 		return []string{"lighter"}
 	case marketdata.VenueYahoo:
 		return []string{"yahoo"}
+	case marketdata.VenueDEX:
+		return []string{"geckoterminal_dex"}
 	case marketdata.VenueCustom:
 		return []string{"custom"}
 	default:
@@ -1081,6 +1091,50 @@ func (s *Store) isMarketVenueEnabled(venue string) bool {
 		}
 	}
 	return false
+}
+
+// CoreMarketFeedPluginIDs lists the 5 canonical core ticker/chart feeds started together
+// when activating either #trade or #news so both workspaces always share live prices.
+var CoreMarketFeedPluginIDs = []string{"hyperliquid", "lighter", "solana", "binance", "yahoo"}
+
+// EnableCoreMarketFeeds atomically activates data feeds for the canonical core market plugins
+// while leaving TradingEnabled strictly untouched.
+func (s *Store) EnableCoreMarketFeeds() ([]string, error) {
+	if s == nil {
+		return nil, errors.New("workspace store unavailable")
+	}
+	s.pluginsMu.Lock()
+	defer s.pluginsMu.Unlock()
+	doc, err := s.loadDataPluginsLocked()
+	if err != nil {
+		return nil, err
+	}
+	want := make(map[string]bool, len(CoreMarketFeedPluginIDs))
+	for _, id := range CoreMarketFeedPluginIDs {
+		want[id] = true
+	}
+	var enabledIDs []string
+	changed := false
+	for i := range doc.Plugins {
+		if !want[doc.Plugins[i].ID] {
+			continue
+		}
+		if !doc.Plugins[i].Enabled || !doc.Plugins[i].DataFeedEnabled {
+			doc.Plugins[i].Enabled = true
+			doc.Plugins[i].DataFeedEnabled = true
+			if doc.Plugins[i].LastStatus == "" || doc.Plugins[i].LastStatus == "disabled" {
+				doc.Plugins[i].LastStatus = "ready"
+			}
+			changed = true
+		}
+		enabledIDs = append(enabledIDs, doc.Plugins[i].ID)
+	}
+	if changed {
+		if err := s.saveDataPluginsLocked(doc); err != nil {
+			return nil, err
+		}
+	}
+	return enabledIDs, nil
 }
 
 func (s *Store) enabledMarketPluginIDs() map[string]bool {
@@ -1409,14 +1463,73 @@ func (s *Store) TestDataPlugin(ctx context.Context, id string) (DataPluginView, 
 					}
 				}
 			}
-			if rec.ID == "rugcheck" {
-				if parsed, pErr := url.Parse(ep); pErr == nil && strings.EqualFold(parsed.Hostname(), "api.rugcheck.xyz") && (parsed.Path == "" || parsed.Path == "/") {
-					parsed.Path = "/v1/tokens/So11111111111111111111111111111111111111112/report/summary"
-					ep = parsed.String()
+			if parsed, pErr := url.Parse(ep); pErr == nil && (parsed.Path == "" || parsed.Path == "/") {
+				host := strings.ToLower(parsed.Hostname())
+				switch rec.ID {
+				case "rugcheck":
+					if host == "api.rugcheck.xyz" {
+						parsed.Path = "/v1/tokens/So11111111111111111111111111111111111111112/report/summary"
+						ep = parsed.String()
+					}
+				case "solana":
+					if host == "api.geckoterminal.com" {
+						parsed.Path = "/api/v2/networks/solana/trending_pools"
+						ep = parsed.String()
+					}
+				case "geckoterminal_dex":
+					if host == "api.geckoterminal.com" {
+						parsed.Path = "/api/v2/networks/base/trending_pools"
+						ep = parsed.String()
+					}
+				case "cftc_cot":
+					if host == "publicreporting.cftc.gov" {
+						parsed.Path = "/resource/gpe5-46if.json"
+						parsed.RawQuery = "$limit=1"
+						ep = parsed.String()
+					}
+				case "us_treasury":
+					if host == "home.treasury.gov" {
+						yr := s.now().UTC().Format("2006")
+						parsed.Path = "/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/" + yr + "/all"
+						parsed.RawQuery = "type=daily_treasury_yield_curve&field_tdr_date_value=" + yr + "&page&_format=csv"
+						ep = parsed.String()
+					}
+				case "defillama":
+					if host == "api.llama.fi" {
+						parsed.Path = "/overview/dexs"
+						parsed.RawQuery = "excludeTotalDataChart=true&excludeTotalDataChartBreakdown=true"
+						ep = parsed.String()
+					}
+				case "etf_flows":
+					if host == "farside.co.uk" {
+						parsed.Path = "/btc/"
+						ep = parsed.String()
+					}
+				case "btc_onchain":
+					if host == "mempool.space" {
+						parsed.Path = "/api/v1/fees/recommended"
+						ep = parsed.String()
+					}
+				case "fred":
+					if host == "fred.stlouisfed.org" {
+						parsed.Path = "/graph/fredgraph.csv"
+						parsed.RawQuery = "id=DGS10"
+						ep = parsed.String()
+					}
+				case "sec_edgar":
+					if host == "data.sec.gov" {
+						parsed.Path = "/submissions/CIK0000320193.json"
+						ep = parsed.String()
+						if extraHeaders == nil {
+							extraHeaders = map[string]string{}
+						}
+						extraHeaders["User-Agent"] = "FasedApp/1.0 (contact@fased.ai)"
+					}
 				}
 			}
 			req, reqErr = http.NewRequestWithContext(probeCtx, http.MethodGet, ep, nil)
 			if reqErr == nil {
+				req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; FasedApp/1.0)")
 				for hk, hv := range extraHeaders {
 					req.Header.Set(hk, hv)
 				}

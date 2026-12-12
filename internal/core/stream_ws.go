@@ -329,8 +329,8 @@ func parseStreamTopic(raw string) (parsedStreamTopic, error) {
 			return parsedStreamTopic{}, errors.New("allmids topic expects allmids:<venue>")
 		}
 		v, vErr := marketdata.NormalizeVenue(parts2[1])
-		if vErr != nil || (v != marketdata.VenueHyperliquid && v != marketdata.VenueHyperliquidTestnet && v != marketdata.VenueLighter && v != marketdata.VenueLighterTestnet) {
-			return parsedStreamTopic{}, errors.New("allmids topic supports hyperliquid, hyperliquid_testnet, lighter, or lighter_testnet")
+		if vErr != nil || (v != marketdata.VenueHyperliquid && v != marketdata.VenueHyperliquidTestnet && v != marketdata.VenueLighter && v != marketdata.VenueLighterTestnet && v != marketdata.VenueBinance) {
+			return parsedStreamTopic{}, errors.New("allmids topic supports hyperliquid, hyperliquid_testnet, lighter, lighter_testnet, or binance")
 		}
 		return parsedStreamTopic{raw: trimmed, kind: "allmids", venue: v}, nil
 	}
@@ -1062,6 +1062,10 @@ func (m *streamSessionMux) subscribe(rawTopic string) error {
 			}
 		}()
 	case "allmids", "composite", "liquidation", "candle", "orderbook", "heatmap", "trade", "footprint":
+		if parsed.venue != "" && !h.store.isMarketVenueEnabled(parsed.venue) {
+			stopEntry()
+			return errors.New("data source disabled; enable in Data & APIs")
+		}
 		svc, sErr := h.store.marketDataService()
 		if sErr != nil {
 			stopEntry()

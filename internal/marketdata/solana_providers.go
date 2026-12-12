@@ -33,13 +33,15 @@ type SolanaPoolInfo struct {
 
 // SolanaOHLCVRequest parameterizes a single provider OHLCV fetch.
 type SolanaOHLCVRequest struct {
-	Mint      string
-	Pool      string
-	TokenSide string // base | quote
-	Interval  string
-	StartSec  int64
-	EndSec    int64
-	Limit     int
+	Mint           string
+	Pool           string
+	ExplicitPool   bool
+	HistoricalPage bool
+	TokenSide      string // base | quote
+	Interval       string
+	StartSec       int64
+	EndSec         int64
+	Limit          int
 }
 
 // SolanaOHLCVProvider abstracts historical OHLCV fetching for Solana tokens/pools.
@@ -47,6 +49,116 @@ type SolanaOHLCVProvider interface {
 	ID() string
 	RequiresKey() bool
 	FetchOHLCV(ctx context.Context, client *upstreamClient, req SolanaOHLCVRequest, apiKey string) ([]Candle, error)
+}
+
+type jupiterSolanaProvider struct{}
+
+func (jupiterSolanaProvider) ID() string        { return "jupiter" }
+func (jupiterSolanaProvider) RequiresKey() bool { return false }
+
+func jupiterChartIntervalParam(iv string) string {
+	switch iv {
+	case "10s":
+		return "15_SECOND"
+	case "1m":
+		return "1_MINUTE"
+	case "3m":
+		return "3_MINUTE"
+	case "5m", "10m":
+		return "5_MINUTE"
+	case "15m":
+		return "15_MINUTE"
+	case "30m":
+		return "30_MINUTE"
+	case "1h":
+		return "1_HOUR"
+	case "2h":
+		return "2_HOUR"
+	case "4h":
+		return "4_HOUR"
+	case "8h":
+		return "8_HOUR"
+	case "12h":
+		return "12_HOUR"
+	case "1d":
+		return "1_DAY"
+	case "1w":
+		return "1_WEEK"
+	default:
+		return "1_HOUR"
+	}
+}
+
+// ParseJupiterChartOHLCV parses Jupiter datapi.jup.ag/v2/charts/{mint} JSON candles.
+func ParseJupiterChartOHLCV(raw []byte) ([]Candle, error) {
+	var resp struct {
+		Candles []struct {
+			Time   int64   `json:"time"`
+			Open   float64 `json:"open"`
+			High   float64 `json:"high"`
+			Low    float64 `json:"low"`
+			Close  float64 `json:"close"`
+			Volume float64 `json:"volume"`
+		} `json:"candles"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, fmt.Errorf("decode jupiter chart ohlcv: %w", err)
+	}
+	out := make([]Candle, 0, len(resp.Candles))
+	for _, c := range resp.Candles {
+		if c.Open <= 0 || c.High <= 0 || c.Low <= 0 || c.Close <= 0 || c.Time <= 0 {
+			continue
+		}
+		ts := c.Time
+		if ts > 1e12 {
+			ts /= 1000
+		}
+		out = append(out, Candle{
+			Time:   ts,
+			Open:   c.Open,
+			High:   c.High,
+			Low:    c.Low,
+			Close:  c.Close,
+			Volume: max(0, c.Volume),
+		})
+	}
+	return sanitizeCandles(out)
+}
+
+func (jupiterSolanaProvider) FetchOHLCV(ctx context.Context, client *upstreamClient, req SolanaOHLCVRequest, _ string) ([]Candle, error) {
+	mint := strings.TrimSpace(req.Mint)
+	if len(mint) < 32 || len(mint) > 44 || strings.ContainsAny(mint, "/-:") {
+		return nil, errors.New("canonical solana mint address required for jupiter charts")
+	}
+	lim := req.Limit
+	if lim <= 0 {
+		lim = 200
+	}
+	if req.Interval == "10m" {
+		lim *= 2
+	}
+	lim = minInt(max(lim, 20), 1000)
+	toMs := req.EndSec * 1000
+	if toMs <= 0 {
+		toMs = client.nowTime().UTC().UnixMilli()
+	}
+	u := fmt.Sprintf("https://datapi.jup.ag/v2/charts/%s?interval=%s&to=%d&candles=%d&type=price",
+		url.PathEscape(mint), url.QueryEscape(jupiterChartIntervalParam(req.Interval)), toMs, lim)
+	raw, err := client.get(ctx, u)
+	if err != nil {
+		return nil, err
+	}
+	bars, err := ParseJupiterChartOHLCV(raw)
+	if err != nil {
+		return nil, err
+	}
+	if req.Interval == "10m" {
+		bars = resampleCandles(bars, 600)
+	}
+	if req.Limit > 0 && len(bars) > req.Limit {
+		bars = bars[len(bars)-req.Limit:]
+	}
+	return bars, nil
 }
 
 type geckoTerminalSolanaProvider struct{}
@@ -75,7 +187,7 @@ func geckoFetchLimit(req SolanaOHLCVRequest) int {
 	switch req.Interval {
 	case "3m":
 		lim *= 3
-	case "30m", "2h", "8h":
+	case "10m", "30m", "2h", "8h":
 		lim *= 2
 	case "1w":
 		lim *= 7
@@ -85,7 +197,7 @@ func geckoFetchLimit(req SolanaOHLCVRequest) int {
 
 func needsResampleFromGecko(iv string) bool {
 	switch iv {
-	case "3m", "30m", "2h", "8h", "1w":
+	case "3m", "10m", "30m", "2h", "8h", "1w":
 		return true
 	default:
 		return false
@@ -103,7 +215,7 @@ func fetchGeckoStyleOHLCV(ctx context.Context, client *upstreamClient, basePrefi
 	}
 	u := fmt.Sprintf("%s/pools/%s/ohlcv/%s?aggregate=%d&limit=%d&currency=usd&token=%s",
 		basePrefix, url.PathEscape(req.Pool), url.PathEscape(tf), agg, geckoFetchLimit(req), url.QueryEscape(tokenSide))
-	if req.EndSec > 0 {
+	if req.HistoricalPage && req.EndSec > 0 {
 		u += fmt.Sprintf("&before_timestamp=%d", req.EndSec)
 	}
 	var raw []byte
@@ -155,7 +267,7 @@ func (birdeyeSolanaProvider) FetchOHLCV(ctx context.Context, client *upstreamCli
 	}
 	addr := strings.TrimSpace(req.Mint)
 	path := "https://public-api.birdeye.so/defi/ohlcv"
-	if strings.TrimSpace(req.Pool) != "" && (addr == "" || req.Pool != addr) {
+	if req.ExplicitPool && strings.TrimSpace(req.Pool) != "" && (addr == "" || req.Pool != addr) {
 		addr = strings.TrimSpace(req.Pool)
 		path = "https://public-api.birdeye.so/defi/ohlcv/pair"
 	}
@@ -268,10 +380,12 @@ func (mobulaSolanaProvider) FetchOHLCV(ctx context.Context, client *upstreamClie
 	}
 	q := url.Values{}
 	q.Set("blockchain", "solana")
-	if strings.TrimSpace(req.Pool) != "" {
+	if req.ExplicitPool && strings.TrimSpace(req.Pool) != "" {
 		q.Set("address", strings.TrimSpace(req.Pool))
 	} else if strings.TrimSpace(req.Mint) != "" {
 		q.Set("asset", strings.TrimSpace(req.Mint))
+	} else if strings.TrimSpace(req.Pool) != "" {
+		q.Set("address", strings.TrimSpace(req.Pool))
 	} else {
 		return nil, errors.New("solana pool or asset required")
 	}
@@ -353,16 +467,35 @@ func ParseMobulaOHLCV(raw []byte) ([]Candle, error) {
 }
 
 var solanaOHLCVProviders = map[string]SolanaOHLCVProvider{
+	"jupiter":       jupiterSolanaProvider{},
 	"geckoterminal": geckoTerminalSolanaProvider{},
 	"birdeye":       birdeyeSolanaProvider{},
 	"coingecko_pro": coinGeckoProSolanaProvider{},
 	"mobula":        mobulaSolanaProvider{},
 }
 
+func isCanonicalSolanaQuote(sym string) bool {
+	switch strings.ToUpper(strings.TrimSpace(sym)) {
+	case "USDC", "USDT", "SOL", "WSOL", "USD1", "PYUSD", "USDG", "USDE":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Service) ListSolanaPools(ctx context.Context, mintOrQuery string) ([]SolanaPoolInfo, error) {
 	cleaned := strings.TrimSpace(mintOrQuery)
 	if cleaned == "" {
 		return nil, errors.New("mint or query required")
+	}
+	// Resolve ticker symbols (e.g. "SOL", "NVDAx", "JUP") to canonical Base58 mints so DexScreener
+	// text search cannot hijack them with fake-$2B-liquidity scam pools.
+	isAddr := len(cleaned) >= 32 && len(cleaned) <= 44 && !strings.ContainsAny(cleaned, "/-:")
+	if !isAddr && s.cfg.SolanaMintResolverFunc != nil {
+		if resolved, ok := s.cfg.SolanaMintResolverFunc(ctx, cleaned); ok && len(resolved) >= 32 && len(resolved) <= 44 {
+			cleaned = resolved
+			isAddr = true
+		}
 	}
 	if s.fixtureMode {
 		return []SolanaPoolInfo{
@@ -421,81 +554,124 @@ func (s *Service) ListSolanaPools(ctx context.Context, mintOrQuery string) ([]So
 			}
 		}
 		raw, err := s.client.get(fCtx, u)
-		if err != nil {
-			return nil, err
-		}
-		if s.cfg.QuotaRecordFunc != nil {
+		if err == nil && s.cfg.QuotaRecordFunc != nil {
 			s.cfg.QuotaRecordFunc("dexscreener", "pools", "api.dexscreener.com", 1)
 		}
-		var ds struct {
-			Pairs []struct {
-				ChainID     string `json:"chainId"`
-				DexID       string `json:"dexId"`
-				PairAddress string `json:"pairAddress"`
-				BaseToken   struct {
-					Address string `json:"address"`
-					Symbol  string `json:"symbol"`
-				} `json:"baseToken"`
-				QuoteToken struct {
-					Address string `json:"address"`
-					Symbol  string `json:"symbol"`
-				} `json:"quoteToken"`
-				PriceUSD string `json:"priceUsd"`
-				Volume   struct {
-					H24 float64 `json:"h24"`
-				} `json:"volume"`
-				Liquidity struct {
-					USD float64 `json:"usd"`
-				} `json:"liquidity"`
-				FDV           float64 `json:"fdv"`
-				MarketCap     float64 `json:"marketCap"`
-				PairCreatedAt int64   `json:"pairCreatedAt"`
-			} `json:"pairs"`
-		}
-		if jErr := json.Unmarshal(raw, &ds); jErr != nil {
-			return nil, jErr
-		}
-		pools := make([]SolanaPoolInfo, 0, len(ds.Pairs))
-		seen := make(map[string]bool, len(ds.Pairs))
-		for _, p := range ds.Pairs {
-			if !strings.EqualFold(p.ChainID, "solana") || strings.TrimSpace(p.PairAddress) == "" {
-				continue
+		pools := make([]SolanaPoolInfo, 0, 12)
+		seen := make(map[string]bool, 12)
+		if err == nil {
+			var ds struct {
+				Pairs []struct {
+					ChainID     string `json:"chainId"`
+					DexID       string `json:"dexId"`
+					PairAddress string `json:"pairAddress"`
+					BaseToken   struct {
+						Address string `json:"address"`
+						Symbol  string `json:"symbol"`
+					} `json:"baseToken"`
+					QuoteToken struct {
+						Address string `json:"address"`
+						Symbol  string `json:"symbol"`
+					} `json:"quoteToken"`
+					PriceUSD string `json:"priceUsd"`
+					Volume   struct {
+						H24 float64 `json:"h24"`
+					} `json:"volume"`
+					Liquidity struct {
+						USD float64 `json:"usd"`
+					} `json:"liquidity"`
+					FDV           float64 `json:"fdv"`
+					MarketCap     float64 `json:"marketCap"`
+					PairCreatedAt int64   `json:"pairCreatedAt"`
+				} `json:"pairs"`
 			}
-			addr := strings.TrimSpace(p.PairAddress)
-			if seen[addr] {
-				continue
+			if json.Unmarshal(raw, &ds) == nil {
+				for _, p := range ds.Pairs {
+					if !strings.EqualFold(p.ChainID, "solana") || strings.TrimSpace(p.PairAddress) == "" {
+						continue
+					}
+					addr := strings.TrimSpace(p.PairAddress)
+					if seen[addr] {
+						continue
+					}
+					seen[addr] = true
+					px, _ := parseFloatStrict(p.PriceUSD)
+					side := "base"
+					if isAddr && strings.EqualFold(strings.TrimSpace(p.QuoteToken.Address), cleaned) {
+						side = "quote"
+					}
+					pools = append(pools, SolanaPoolInfo{
+						Address:       addr,
+						DEX:           strings.TrimSpace(p.DexID),
+						BaseMint:      strings.TrimSpace(p.BaseToken.Address),
+						BaseSymbol:    strings.TrimSpace(p.BaseToken.Symbol),
+						QuoteMint:     strings.TrimSpace(p.QuoteToken.Address),
+						QuoteSymbol:   strings.TrimSpace(p.QuoteToken.Symbol),
+						PriceUSD:      px,
+						LiquidityUSD:  p.Liquidity.USD,
+						Volume24hUSD:  p.Volume.H24,
+						FDVUSD:        p.FDV,
+						MarketCapUSD:  p.MarketCap,
+						PairCreatedAt: p.PairCreatedAt,
+						TokenSide:     side,
+					})
+				}
 			}
-			seen[addr] = true
-			px, _ := parseFloatStrict(p.PriceUSD)
-			side := "base"
-			if isAddr && strings.EqualFold(strings.TrimSpace(p.QuoteToken.Address), cleaned) {
-				side = "quote"
-			}
-			pools = append(pools, SolanaPoolInfo{
-				Address:       addr,
-				DEX:           strings.TrimSpace(p.DexID),
-				BaseMint:      strings.TrimSpace(p.BaseToken.Address),
-				BaseSymbol:    strings.TrimSpace(p.BaseToken.Symbol),
-				QuoteMint:     strings.TrimSpace(p.QuoteToken.Address),
-				QuoteSymbol:   strings.TrimSpace(p.QuoteToken.Symbol),
-				PriceUSD:      px,
-				LiquidityUSD:  p.Liquidity.USD,
-				Volume24hUSD:  p.Volume.H24,
-				FDVUSD:        p.FDV,
-				MarketCapUSD:  p.MarketCap,
-				PairCreatedAt: p.PairCreatedAt,
-				TokenSide:     side,
-			})
 		}
-		// Fallback if cleaned itself was a pool address returned 0 token pairs.
+		// Fallback to GeckoTerminal's own Solana token-pools index when DexScreener returns 0 pairs
+		// (common for Ondo/xStocks RWA pools & low-liquidity venues). Never fabricate mint-as-pool.
 		if len(pools) == 0 && isAddr {
-			pools = append(pools, SolanaPoolInfo{
-				Address:   cleaned,
-				DEX:       "solana-pool",
-				TokenSide: "base",
-			})
+			gtURL := fmt.Sprintf("https://api.geckoterminal.com/api/v2/networks/solana/tokens/%s/pools?page=1", url.PathEscape(cleaned))
+			if gtRaw, gtErr := s.client.get(fCtx, gtURL); gtErr == nil {
+				if gtPools, pErr := ParseGeckoTerminalPoolList(gtRaw, "solana"); pErr == nil {
+					for _, gp := range gtPools {
+						if seen[gp.PoolAddress] {
+							continue
+						}
+						seen[gp.PoolAddress] = true
+						baseSym, quoteSym := "", ""
+						if parts := strings.SplitN(gp.Name, "/", 2); len(parts) == 2 {
+							baseSym = strings.TrimSpace(parts[0])
+							quoteSym = strings.TrimSpace(strings.Fields(parts[1])[0])
+						}
+						pools = append(pools, SolanaPoolInfo{
+							Address:      gp.PoolAddress,
+							DEX:          gp.DEX,
+							BaseMint:     cleaned,
+							BaseSymbol:   baseSym,
+							QuoteSymbol:  quoteSym,
+							PriceUSD:     gp.PriceUSD,
+							LiquidityUSD: gp.LiquidityUSD,
+							Volume24hUSD: gp.Volume24hUSD,
+							FDVUSD:       gp.FDVUSD,
+							TokenSide:    "base",
+						})
+					}
+				}
+			}
+		}
+		if len(pools) == 0 && err != nil {
+			return nil, err
+		}
+		poolRankScore := func(p SolanaPoolInfo) int {
+			score := 0
+			if p.Volume24hUSD > 0 {
+				score += 4
+			}
+			counterpart := p.QuoteSymbol
+			if p.TokenSide == "quote" {
+				counterpart = p.BaseSymbol
+			}
+			if isCanonicalSolanaQuote(counterpart) {
+				score += 2
+			}
+			return score
 		}
 		sort.SliceStable(pools, func(i, j int) bool {
+			si, sj := poolRankScore(pools[i]), poolRankScore(pools[j])
+			if si != sj {
+				return si > sj
+			}
 			if pools[i].LiquidityUSD != pools[j].LiquidityUSD {
 				return pools[i].LiquidityUSD > pools[j].LiquidityUSD
 			}

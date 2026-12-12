@@ -99,13 +99,26 @@ func (s *Store) marketDataService() (*marketdata.Service, error) {
 		QuotaRecordFunc: func(serviceID, source, host string, count int) {
 			s.RecordServiceUsageWithSourceAndHost(context.Background(), serviceID, source, host, 0, int64(count))
 		},
+		SolanaMintResolverFunc: func(ctx context.Context, rawSymbol string) (string, bool) {
+			eng, tErr := s.solTokens()
+			if tErr != nil || eng == nil {
+				return "", false
+			}
+			return eng.ResolveMintBySymbol(ctx, rawSymbol)
+		},
 		SolanaSupplyFunc: func(ctx context.Context, mint string) (float64, float64, bool) {
 			eng, tErr := s.solTokens()
 			if tErr != nil || eng == nil {
 				return 0, 0, false
 			}
-			metas := eng.LookupMints(ctx, []string{mint}, nil)
-			meta, ok := metas[mint]
+			resolved := strings.TrimSpace(mint)
+			if len(resolved) < 32 {
+				if m, ok := eng.ResolveMintBySymbol(ctx, resolved); ok {
+					resolved = m
+				}
+			}
+			metas := eng.LookupMints(ctx, []string{resolved}, nil)
+			meta, ok := metas[resolved]
 			if !ok {
 				return 0, 0, false
 			}
@@ -120,8 +133,14 @@ func (s *Store) marketDataService() (*marketdata.Service, error) {
 			if tErr != nil || eng == nil {
 				return 0, false
 			}
-			pm := eng.FetchPrices(ctx, []string{mint})
-			p, ok := pm[mint]
+			resolved := strings.TrimSpace(mint)
+			if len(resolved) < 32 {
+				if m, ok := eng.ResolveMintBySymbol(ctx, resolved); ok {
+					resolved = m
+				}
+			}
+			pm := eng.FetchPrices(ctx, []string{resolved})
+			p, ok := pm[resolved]
 			return p.USDPrice, ok && p.USDPrice > 0
 		},
 	})
@@ -192,6 +211,21 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 	defer cancel()
 
 	switch {
+	case rel == "core-feeds/start":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, false) {
+			return
+		}
+		enabledIDs, eErr := h.store.EnableCoreMarketFeeds()
+		if eErr != nil {
+			writeError(w, 500, eErr.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"enabled": enabledIDs, "count": len(enabledIDs)})
+
 	case rel == "instruments":
 		if r.Method != http.MethodGet {
 			writeError(w, 405, "method not allowed")
@@ -202,19 +236,43 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 			writeJSON(w, 200, map[string]any{"instruments": []marketdata.Instrument{}, "count": 0, "disabled": true})
 			return
 		}
+		if venueFilter == "" && (!h.store.providerFixture || h.store.enforceDataPlugins) {
+			enabledIDs := h.store.enabledMarketPluginIDs()
+			order := []struct {
+				pluginID string
+				venue    string
+			}{
+				{"hyperliquid", marketdata.VenueHyperliquid},
+				{"lighter", marketdata.VenueLighter},
+				{"binance", marketdata.VenueBinance},
+				{"yahoo", marketdata.VenueYahoo},
+				{"bybit", marketdata.VenueBybit},
+				{"okx", marketdata.VenueOKX},
+				{"kraken", marketdata.VenueKraken},
+				{"coinbase", marketdata.VenueCoinbase},
+				{"deribit", marketdata.VenueDeribit},
+				{"solana", marketdata.VenueSolana},
+				{"alpaca", marketdata.VenueAlpaca},
+				{"fred", marketdata.VenueFRED},
+				{"sec_edgar", marketdata.VenueSEC},
+				{"custom", marketdata.VenueCustom},
+			}
+			var combined []marketdata.Instrument
+			for _, entry := range order {
+				if !enabledIDs[entry.pluginID] {
+					continue
+				}
+				if sub, sErr := svc.ListInstruments(ctx, entry.venue); sErr == nil {
+					combined = append(combined, sub...)
+				}
+			}
+			writeJSON(w, 200, map[string]any{"instruments": combined, "count": len(combined)})
+			return
+		}
 		items, err := svc.ListInstruments(ctx, venueFilter)
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
-		}
-		if venueFilter == "" && (!h.store.providerFixture || h.store.enforceDataPlugins) {
-			filtered := make([]marketdata.Instrument, 0, len(items))
-			for _, inst := range items {
-				if h.store.isMarketVenueEnabled(inst.Venue) {
-					filtered = append(filtered, inst)
-				}
-			}
-			items = filtered
 		}
 		writeJSON(w, 200, map[string]any{"instruments": items, "count": len(items)})
 
@@ -600,6 +658,75 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 			return
 		}
 		writeJSON(w, 200, snap)
+
+	case rel == "intel/cot":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		snap, err := svc.GetCFTCCOT(ctx)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, snap)
+
+	case rel == "intel/treasury-yields":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		days, dErr := queryPositiveInt(q.Get("days"), 30, 90)
+		if dErr != nil {
+			writeError(w, 400, dErr.Error())
+			return
+		}
+		snap, err := svc.GetTreasuryYieldCurve(ctx, days)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, snap)
+
+	case rel == "intel/etf-flows":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		snap, err := svc.GetSpotETFFlows(ctx)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, snap)
+
+	case rel == "intel/btc-onchain":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		snap, err := svc.GetBTCOnchainStats(ctx)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, snap)
+
+	case rel == "dex/pools":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.store.isMarketVenueEnabled(marketdata.VenueDEX) {
+			writeError(w, http.StatusPreconditionFailed, "data source disabled; enable GeckoTerminal Multi-Chain DEX in Data & APIs")
+			return
+		}
+		pools, pErr := svc.ListMultiChainDEXPools(ctx, q.Get("chain"), q.Get("q"))
+		if pErr != nil {
+			writeError(w, 400, pErr.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"pools": pools, "count": len(pools)})
 
 	case rel == "watchlists":
 		if r.Method == http.MethodGet {

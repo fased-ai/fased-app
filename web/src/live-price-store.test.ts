@@ -86,6 +86,16 @@ describe("LivePriceStore", () => {
     ).toBe(42000);
   });
 
+  it("keeps Binance Perp (-PERP) and Spot keys isolated in LivePriceStore", () => {
+    livePriceStore.applyAllMids(
+      "binance",
+      { "BTCUSDT-PERP": 84120.5, BTCUSDT: 84100.0 },
+      Date.now(),
+    );
+    expect(livePriceStore.getPrice("binance", "BTCUSDT-PERP")).toBe(84120.5);
+    expect(livePriceStore.getPrice("binance", "BTCUSDT")).toBe(84100.0);
+  });
+
   it("recomputes 24h change percentage live from prevDayPrice and protects newer WS ticks from older REST seeds", () => {
     const t0 = Date.now();
     livePriceStore.updatePrice("hyperliquid", "BTC", 105, {

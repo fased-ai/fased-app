@@ -30,6 +30,7 @@ const (
 	VenueLighter            = "lighter"
 	VenueLighterTestnet     = "lighter_testnet"
 	VenueYahoo              = "yahoo"
+	VenueDEX                = "dex"
 	VenueCustom             = "custom"
 )
 
@@ -114,6 +115,7 @@ var (
 		VenueLighter:            true,
 		VenueLighterTestnet:     true,
 		VenueYahoo:              true,
+		VenueDEX:                true,
 		VenueCustom:             true,
 	}
 

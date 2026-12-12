@@ -15,6 +15,7 @@ import { DATA_PLUGINS_CHANGED_EVENT, fetchDataPlugins } from "../data-plugins";
 import {
   fetchAllMids,
   parseTradeWorkspaceConfig,
+  startCoreMarketFeeds,
   TRADE_STORAGE_KEY,
 } from "../market-data";
 import { buildAllMidsTopic } from "../stream-store";
@@ -710,14 +711,29 @@ export function NewsWorkspace() {
     };
   }, [filteredEvents]);
 
-  // Seed & stream live Hyperliquid + Lighter mids into shared livePriceStore so
-  // #news Watchlist, Heatmap, Matrix & Screener tick in real time in sync with #trade.
+  // Seed & stream live Hyperliquid + Lighter + Binance mids into shared livePriceStore so
+  // #news Watchlist, Heatmap, Matrix & Screener tick in real time in sync with #trade,
+  // re-subscribing immediately when core market feeds are activated in #news, #trade, or #data.
+  const [midsSyncNonce, setMidsSyncNonce] = useState(0);
+  useEffect(() => {
+    const onPluginsChanged = () => setMidsSyncNonce((n) => n + 1);
+    window.addEventListener(DATA_PLUGINS_CHANGED_EVENT, onPluginsChanged);
+    return () => {
+      window.removeEventListener(DATA_PLUGINS_CHANGED_EVENT, onPluginsChanged);
+    };
+  }, []);
+
   useEffect(() => {
     if (reqCore.mode !== "ready") return;
     let alive = true;
     const ctrl = new AbortController();
-    for (const venue of ["hyperliquid", "lighter"] as const) {
-      void fetchAllMids(reqCore, { venue, network: "mainnet" }, ctrl.signal)
+    const venues = ["hyperliquid", "lighter", "binance"] as const;
+    for (const venue of venues) {
+      void fetchAllMids(
+        reqCore,
+        { venue, network: "mainnet", force: midsSyncNonce > 0 },
+        ctrl.signal,
+      )
         .then((res) => {
           if (!alive || !res?.mids) return;
           livePriceStore.applyAllMids(
@@ -735,7 +751,7 @@ export function NewsWorkspace() {
         ctrl.abort();
       };
     }
-    const unsubs = (["hyperliquid", "lighter"] as const).map((venue) =>
+    const unsubs = venues.map((venue) =>
       streamClient.subscribe(buildAllMidsTopic("mainnet", venue), (frame) => {
         const payload = frame.payload as
           { mids?: Record<string, number>; timestamp?: number } | undefined;
@@ -754,7 +770,7 @@ export function NewsWorkspace() {
       ctrl.abort();
       for (const unsub of unsubs) unsub();
     };
-  }, [reqCore, streamClient]);
+  }, [reqCore, streamClient, midsSyncNonce]);
 
   const visibleMarkets = useMemo(() => {
     return (predictions?.markets ?? []).filter(
@@ -962,6 +978,7 @@ export function NewsWorkspace() {
     setBusy(true);
     setError("");
     try {
+      await startCoreMarketFeeds(reqCore).catch(() => {});
       for (const packId of [
         "core-macro",
         "crypto-fast-lane",

@@ -30,7 +30,7 @@ func newRandomHexID(prefix string) (string, error) {
 func isSpotPaperMarket(venue, symbol string) bool {
 	v := strings.ToLower(strings.TrimSpace(venue))
 	switch v {
-	case marketdata.VenueSolana, "yahoo", "alpaca", "sec", "fred", "onchain",
+	case marketdata.VenueSolana, marketdata.VenueDEX, "yahoo", "alpaca", "sec", "fred", "onchain",
 		"coinbase", "kraken", "bitstamp", "gemini", "custom":
 		return true
 	}
