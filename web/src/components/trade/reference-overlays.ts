@@ -1,8 +1,11 @@
 import {
   baseAssetFromSymbol,
+  SOL_NATIVE_MINT,
   type Candle,
   type ChartCompareOverlay,
 } from "../../market-data";
+
+const BASE58_MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 export type ReferencePreset = {
   symbol: string;
@@ -85,12 +88,22 @@ export function referenceOverlayPresetsFor(
   primarySymbol: string,
 ): ChartCompareOverlay[] {
   const normVenue = primaryVenue.trim().toLowerCase();
-  const base = baseAssetFromSymbol(primarySymbol) || "BTC";
+  const cleanSymbol = primarySymbol.trim();
+  const isNativeSolMint =
+    normVenue === "solana" && cleanSymbol === SOL_NATIVE_MINT;
+  const isArbitrarySolanaMint =
+    normVenue === "solana" &&
+    !isNativeSolMint &&
+    BASE58_MINT_RE.test(cleanSymbol);
+  const base = isNativeSolMint
+    ? "SOL"
+    : baseAssetFromSymbol(primarySymbol) || "BTC";
   const spotBase = base === "XBT" ? "BTC" : base;
   const presets: ChartCompareOverlay[] = [];
 
   // Cross-venue spot benchmark for the active crypto asset
   if (
+    !isArbitrarySolanaMint &&
     normVenue !== "coinbase" &&
     ["BTC", "ETH", "SOL", "XRP", "DOGE", "AVAX", "LINK"].includes(spotBase)
   ) {
@@ -100,7 +113,7 @@ export function referenceOverlayPresetsFor(
       label: `Coinbase ${spotBase}`,
     });
   }
-  if (normVenue !== "binance") {
+  if (!isArbitrarySolanaMint && normVenue !== "binance") {
     presets.push({
       venue: "binance",
       symbol: `${spotBase}USDT`,

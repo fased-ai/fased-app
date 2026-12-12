@@ -21,7 +21,7 @@ const (
 	defaultGoPlusBaseURL   = "https://api.gopluslabs.io/api/v1/solana/token_security"
 	defaultAuditTTL        = 45 * time.Second
 	maxAuditRespBytes      = 128 * 1024
-	maxRugCheckFullBytes   = 512 * 1024
+	maxRugCheckFullBytes   = 4 * 1024 * 1024
 )
 
 var issuerRegulatedFreezeMints = map[string]string{
@@ -721,12 +721,16 @@ func finalizeAuditRisks(audit *TokenSecurityAudit) {
 		})
 	}
 	if audit.Top10HoldersPct != nil && *audit.Top10HoldersPct >= 50 {
+		top10Source := "rugcheck"
+		if slices.Contains(audit.Sources, "goplus") {
+			top10Source = "goplus"
+		}
 		audit.Risks = appendUniqueRisk(audit.Risks, TokenSecurityRisk{
 			Name:        "HighTop10Concentration",
 			Level:       "warn",
 			Value:       fmt.Sprintf("%.1f%%", *audit.Top10HoldersPct),
 			Description: "Top 10 wallets control a high share of token supply",
-			Source:      "goplus",
+			Source:      top10Source,
 		})
 	}
 

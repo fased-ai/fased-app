@@ -1554,6 +1554,13 @@ func (s *Service) GetTradesWithPool(ctx context.Context, venue, symbol, pool str
 			trades, fetchErr = s.client.fetchTrades(fetchCtx, v, fetchSym, limit)
 		}
 		if fetchErr != nil {
+			if v == VenueSolana && strings.Contains(strings.ToLower(fetchErr.Error()), "rate-limited") {
+				if cleanPool == "" && s.cache != nil {
+					if liveTicks, _, ok := s.cache.RecentTrades(v, sym, limit); ok && len(liveTicks) > 0 {
+						return liveTicks, nil
+					}
+				}
+			}
 			return nil, fetchErr
 		}
 		if s.cache != nil && len(trades) > 0 && cleanPool == "" {
@@ -1561,7 +1568,7 @@ func (s *Service) GetTradesWithPool(ctx context.Context, venue, symbol, pool str
 		}
 		ttl := 1500 * time.Millisecond
 		if v == VenueSolana {
-			ttl = 8 * time.Second
+			ttl = 15 * time.Second
 		}
 		s.tradeCache.set(cacheKey, trades, ttl)
 		return trades, nil

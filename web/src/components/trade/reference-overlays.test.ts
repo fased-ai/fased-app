@@ -60,5 +60,26 @@ describe("reference-overlays", () => {
     const fredPresets = referenceOverlayPresetsFor("fred", "DGS10");
     expect(fredPresets.some((p) => p.venue === "fred")).toBe(false);
     expect(alignReferenceSeries([], [], "binance")).toBeNull();
+
+    // Arbitrary Solana SPL mints must never fabricate a bogus Binance <MINT> preset.
+    const jupPresets = referenceOverlayPresetsFor(
+      "solana",
+      "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
+    );
+    expect(jupPresets.some((p) => p.venue === "binance")).toBe(false);
+    expect(jupPresets.some((p) => p.label.includes("JUPYIWR"))).toBe(false);
+    expect(jupPresets.some((p) => p.symbol === "SOL")).toBe(true);
+
+    // Native SOL mint resolves to SOL benchmarks cleanly without duplicating SOL.
+    const solPresets = referenceOverlayPresetsFor(
+      "solana",
+      "So11111111111111111111111111111111111111112",
+    );
+    expect(
+      solPresets.some((p) => p.venue === "binance" && p.symbol === "SOLUSDT"),
+    ).toBe(true);
+    expect(
+      solPresets.some((p) => p.venue === "hyperliquid" && p.symbol === "SOL"),
+    ).toBe(false);
   });
 });

@@ -465,6 +465,17 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 		}
 		trades, err := svc.GetTradesWithPool(ctx, venueParam, q.Get("symbol"), q.Get("pool"), limit)
 		if err != nil {
+			if strings.EqualFold(venueParam, marketdata.VenueSolana) &&
+				strings.Contains(strings.ToLower(err.Error()), "rate-limited") {
+				writeJSON(w, 200, map[string]any{
+					"venue":       marketdata.VenueSolana,
+					"symbol":      strings.TrimSpace(q.Get("symbol")),
+					"trades":      []marketdata.TradeTick{},
+					"count":       0,
+					"rateLimited": true,
+				})
+				return
+			}
 			writeError(w, 400, err.Error())
 			return
 		}

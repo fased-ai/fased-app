@@ -154,3 +154,83 @@ func TestAuditTokenMergeAndFreshCacheBypass(t *testing.T) {
 		t.Fatalf("expected fresh audit bypass, got rc=%d gp=%d lp=%v", rcCalls.Load(), gpCalls.Load(), a3.LPLockedPct)
 	}
 }
+
+func TestAuditTokenLargeRugCheckFullReport(t *testing.T) {
+	t.Parallel()
+
+	mint := "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN"
+	// Simulate a large (> 600 KiB) live RugCheck /report payload (blue-chip SPL tokens often exceed 2 MiB).
+	padding := make([]map[string]any, 4500)
+	for i := range padding {
+		padding[i] = map[string]any{
+			"pubkey": "PoolAddressPadding1111111111111111111111111111111",
+			"lp":     map[string]any{"lpLockedPct": 1.25},
+			"meta":   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+		}
+	}
+	payload, err := json.Marshal(map[string]any{
+		"score":            101,
+		"score_normalised": 7,
+		"creator":          "Creator111111111111111111111111111111111111",
+		"creatorBalance":   200_000,
+		"token":            map[string]any{"supply": 10_000_000, "decimals": 6},
+		"topHolders": []map[string]any{
+			{"address": "H1", "pct": 32.5, "insider": false},
+			{"address": "H2", "pct": 21.0, "insider": false},
+		},
+		"markets": padding,
+		"risks": []map[string]any{
+			{"name": "Mutable metadata", "level": "warn", "description": "Token metadata can be changed", "score": 100},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(payload) <= 512*1024 {
+		t.Fatalf("expected payload > 512 KiB, got %d bytes", len(payload))
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/tokens/"+mint+"/report" {
+			_, _ = w.Write(payload)
+			return
+		}
+		w.WriteHeader(404)
+	}))
+	defer srv.Close()
+
+	eng, err := NewEngine(Config{
+		DataDir:         t.TempDir(),
+		HTTPTransport:   http.DefaultTransport,
+		RugCheckBaseURL: srv.URL + "/v1/tokens",
+		Now:             func() time.Time { return time.Unix(1_735_000_000, 0).UTC() },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	got := eng.AuditToken(t.Context(), mint, nil, AuditOptions{})
+	if got.Top10HoldersPct == nil || *got.Top10HoldersPct < 53.4 || *got.Top10HoldersPct > 53.6 {
+		t.Fatalf("expected Top10HoldersPct ~53.5 from full report, got %+v", got.Top10HoldersPct)
+	}
+	if got.DevHoldingsPct == nil || *got.DevHoldingsPct < 1.9 || *got.DevHoldingsPct > 2.1 {
+		t.Fatalf("expected DevHoldingsPct ~2.0 from full report, got %+v", got.DevHoldingsPct)
+	}
+	if got.LPLockedPct == nil || *got.LPLockedPct != 1.25 {
+		t.Fatalf("expected LPLockedPct 1.25 from full report markets, got %+v", got.LPLockedPct)
+	}
+	foundTop10 := false
+	for _, r := range got.Risks {
+		if r.Name == "HighTop10Concentration" {
+			foundTop10 = true
+			if r.Source != "rugcheck" {
+				t.Fatalf("expected HighTop10Concentration source=rugcheck, got %q", r.Source)
+			}
+		}
+	}
+	if !foundTop10 {
+		t.Fatalf("expected HighTop10Concentration risk flag, got %+v", got.Risks)
+	}
+}
