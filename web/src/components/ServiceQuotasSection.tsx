@@ -15,6 +15,10 @@ const OPTIONAL_KEYED_QUOTA_IDS = new Set([
   "finnhub",
   "tradingeconomics",
   "cryptopanic",
+  "marketaux",
+  "fmp",
+  "twelvedata",
+  "massive",
 ]);
 
 function quotaUnitMeta(

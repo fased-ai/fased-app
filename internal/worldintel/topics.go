@@ -400,6 +400,25 @@ func isNoisyStoredOddsShiftEvent(ev IntelEvent) bool {
 	return IsNoisySportsOrMicroMarket(ev.Title, ev.URL, ev.Category)
 }
 
+// IsSignalEvent returns true when a headline represents actionable market signal rather
+// than opinion, clickbait speculation, historical retrospectives, or low-signal chatter.
+func IsSignalEvent(ev IntelEvent) bool {
+	if ev.IsOpinion || ev.IsHistorical {
+		return false
+	}
+	flags := ClassifyNoise(ev.Title, ev.Summary, ev.URL, time.Time{})
+	if flags.IsJunk() || flags.IsClickbait || flags.IsFeelGood || flags.IsEphemeralLive || flags.IsOpinion || flags.IsHistorical {
+		return false
+	}
+	if ev.Importance >= 45 || ev.Urgency >= 0.45 || ev.UniquePublishers >= 2 || ev.Lane == LaneFast {
+		return true
+	}
+	if ev.Catalyst != "" && ev.Catalyst != CatalystGeneral && ev.Catalyst != CatalystRumor {
+		return true
+	}
+	return false
+}
+
 func enrichEventsTopicsAndFilterNoise(events []IntelEvent) []IntelEvent {
 	if len(events) == 0 {
 		return events
@@ -407,6 +426,9 @@ func enrichEventsTopicsAndFilterNoise(events []IntelEvent) []IntelEvent {
 	out := make([]IntelEvent, 0, len(events))
 	for _, ev := range events {
 		if isNoisyStoredOddsShiftEvent(ev) {
+			continue
+		}
+		if ClassifyNoise(ev.Title, ev.Summary, ev.URL, time.Time{}).IsJunk() {
 			continue
 		}
 		ev.Tickers = filterNoisyTickers(ev.Tickers)

@@ -280,6 +280,10 @@ func defaultServiceQuotas(now time.Time) []ServiceQuotaRule {
 		{ServiceID: "finnhub", Category: "data_api", Label: "Finnhub Macro & News", Unit: "requests", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
 		{ServiceID: "tradingeconomics", Category: "data_api", Label: "TradingEconomics Calendar", Unit: "requests", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
 		{ServiceID: "cryptopanic", Category: "data_api", Label: "CryptoPanic Feed", Unit: "requests", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "marketaux", Category: "data_api", Label: "Marketaux Global News", Unit: "requests", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "fmp", Category: "data_api", Label: "Financial Modeling Prep", Unit: "requests", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "twelvedata", Category: "data_api", Label: "Twelve Data Markets", Unit: "requests", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "massive", Category: "data_api", Label: "Massive (Polygon.io)", Unit: "requests", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
 	}
 }
 

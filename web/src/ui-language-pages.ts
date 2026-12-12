@@ -12355,4 +12355,99 @@ export const pageCopy = {
     "计算数量低于最小下单精度",
     "계산된 수량이 최소 주문 단위보다 작습니다",
   ],
+  Tier: ["Уровень", "Nivel", "级别", "등급"],
+  "All tiers": ["Все уровни", "Todos los niveles", "全部级别", "모든 등급"],
+  "Tier 1 Wires": [
+    "Уровень 1 · Агентства",
+    "Nivel 1 · Agencias",
+    "一级 · 权威通讯社",
+    "1등급 · 주요 통신사",
+  ],
+  "Tier 2 Established": [
+    "Уровень 2 · Ведущие СМИ",
+    "Nivel 2 · Consolidados",
+    "二级 · 主流财经媒体",
+    "2등급 · 주요 언론",
+  ],
+  "Tier 3 Specialty": [
+    "Уровень 3 · Профильные",
+    "Nivel 3 · Especializados",
+    "三级 · 垂直行业媒体",
+    "3등급 · 전문 매체",
+  ],
+  Noise: ["Шум", "Ruido", "噪音", "노이즈"],
+  "Mute noisy": [
+    "Отключить шумные",
+    "Silenciar ruidosos",
+    "静音噪音源",
+    "노이즈 소스 음소거",
+  ],
+  "Muted noisy sources": [
+    "Отключено шумных источников",
+    "Fuentes ruidosas silenciadas",
+    "已静音噪音源",
+    "노이즈 소스 음소거됨",
+  ],
+  "Ranks each feed by speed (first to break), cross-publisher corroboration, and noise rate so you can mute noisy wires in one click.":
+    [
+      "Оценивает каждый источник по скорости (первым сообщил), подтверждению другими СМИ и доле шума, чтобы отключать шумные ленты в один клик.",
+      "Clasifica cada fuente por velocidad (primero en informar), corroboración cruzada y tasa de ruido para silenciar fuentes ruidosas en un clic.",
+      "按首发速度、跨媒体印证率和噪音率对每个信源评级，方便一键静音噪音源。",
+      "속보 속도, 교차 검증률, 노이즈 비율로 각 피드를 평가해 클릭 한 번으로 노이즈 소스를 음소거할 수 있습니다.",
+    ],
+  Earnings: ["Отчётность", "Resultados", "财报", "실적"],
+  "FX & Metals": [
+    "Валюты и металлы",
+    "Divisas y metales",
+    "外汇与贵金属",
+    "외환 및 귀금속",
+  ],
+  "Solana OHLCV": [
+    "Свечи Solana OHLCV",
+    "Velas Solana OHLCV",
+    "Solana OHLCV 行情",
+    "Solana OHLCV 캔들",
+  ],
+  "Real-time market headlines, US stock & company news, earnings catalysts, and macro events. Free tier includes 60 req/min.":
+    [
+      "Рыночные заголовки в реальном времени, новости акций США, отчётности и макрособытия. Бесплатный тариф: 60 запр./мин.",
+      "Titulares en tiempo real, noticias de acciones de EE. UU., resultados y eventos macro. Plan gratuito: 60 req/min.",
+      "实时市场头条、美股及公司新闻、财报催化和宏观事件。免费版含每分钟 60 次请求。",
+      "실시간 시장 헤드라인, 미국 주식·기업 뉴스, 실적 촉매 및 거시 이벤트. 무료 플랜 분당 60회 제공.",
+    ],
+  "Global multi-language financial news API with pre-tagged stock, ETF, forex, and crypto entities plus built-in sentiment.":
+    [
+      "Глобальный мультиязычный API финансовых новостей с разметкой акций, ETF, валют, крипто и встроенным сентиментом.",
+      "API global multilingüe de noticias financieras con etiquetas de acciones, ETF, forex y cripto más sentimiento integrado.",
+      "支持多语言的全球财经新闻 API，自带股票、ETF、外汇、加密实体标签及情绪评分。",
+      "주식·ETF·외환·크립토 엔티티 태그와 감성 점수가 포함된 글로벌 다국어 금융 뉴스 API.",
+    ],
+  "Global equities news, earnings calendar, analyst upgrades/downgrades, and stock fundamentals across US & international markets.":
+    [
+      "Новости мировых акций, календарь отчётности, рейтинги аналитиков и фундаментальные данные по США и миру.",
+      "Noticias globales de acciones, calendario de resultados, calificaciones de analistas y fundamentales en EE. UU. y el mundo.",
+      "覆盖美股与国际市场的全球股票新闻、财报日历、分析师评级及基本面数据。",
+      "미국 및 글로벌 주식 뉴스, 실적 캘린더, 애널리스트 투자의견 및 기업 펀더멘털 데이터.",
+    ],
+  "Global stock, ETF, FX, and commodities quotes and candles covering international exchanges alongside US tickers.":
+    [
+      "Котировки и свечи акций, ETF, валют и сырья с международных и американских бирж.",
+      "Cotizaciones y velas de acciones, ETF, divisas y materias primas en bolsas internacionales y de EE. UU.",
+      "覆盖美国及国际交易所的全球股票、ETF、外汇与大宗商品报价和 K 线数据。",
+      "미국 및 해외 거래소의 글로벌 주식·ETF·외환·원자재 시세 및 캔들 데이터.",
+    ],
+  "Institutional US stocks, options, indices, and Benzinga/publisher reference news API (formerly Polygon.io).":
+    [
+      "Институциональный API по акциям США, опционам, индексам и новостям Benzinga (ранее Polygon.io).",
+      "API institucional de acciones de EE. UU., opciones, índices y noticias de Benzinga (antes Polygon.io).",
+      "机构级美股、期权、指数与 Benzinga 参考新闻 API（原 Polygon.io）。",
+      "기관급 미국 주식·옵션·지수 및 Benzinga 뉴스 레퍼런스 API (구 Polygon.io).",
+    ],
+  "Real-time Benzinga breaking news WebSocket and US stock market data. Free paper API keys supported.":
+    [
+      "WebSocket срочных новостей Benzinga и рыночные данные акций США. Поддерживаются бесплатные paper-ключи.",
+      "WebSocket de noticias de última hora de Benzinga y datos bursátiles de EE. UU. Compatible con claves paper gratuitas.",
+      "实时 Benzinga 突发新闻 WebSocket 与美股行情数据，支持免费模拟盘 API 密钥。",
+      "실시간 Benzinga 속보 WebSocket 및 미국 주식 시장 데이터. 무료 모의투자 API 키 지원.",
+    ],
 } satisfies Record<string, [string, string, string, string]>;

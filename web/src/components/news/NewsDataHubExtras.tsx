@@ -135,6 +135,7 @@ export function NewsDataHubExtras({
   const [dirTopic, setDirTopic] = useState("");
   const [dirRegion, setDirRegion] = useState("");
   const [dirMethod, setDirMethod] = useState("");
+  const [dirTier, setDirTier] = useState("");
   const [dirEnabledOnly, setDirEnabledOnly] = useState(false);
   const [dirLimit, setDirLimit] = useState(40);
   const [directory, setDirectory] = useState<DirectoryResponse | null>(null);
@@ -187,6 +188,7 @@ export function NewsDataHubExtras({
         topic: dirTopic || undefined,
         region: dirRegion || undefined,
         method: dirMethod || undefined,
+        tier: dirTier ? Number.parseInt(dirTier, 10) : undefined,
         q: dirQuery.trim() || undefined,
         enabledOnly: dirEnabledOnly,
         offset: 0,
@@ -206,6 +208,7 @@ export function NewsDataHubExtras({
     dirTopic,
     dirRegion,
     dirMethod,
+    dirTier,
     dirQuery,
     dirEnabledOnly,
     dirLimit,
@@ -499,6 +502,32 @@ export function NewsDataHubExtras({
       setError(err instanceof Error ? err.message : t("Retry failed"));
     } finally {
       setRetryingId("");
+    }
+  }
+
+  async function onMuteNoisySources() {
+    const noisyEnabled = scorecards
+      .filter((sc) => sc.grade === "Noise")
+      .map((sc) => sourceById.get(sc.sourceId))
+      .filter((s): s is IntelSource => Boolean(s && s.enabled));
+    if (noisyEnabled.length === 0) return;
+    setBusy(true);
+    setError("");
+    setStatusMsg("");
+    try {
+      for (const src of noisyEnabled) {
+        await toggleIntelSource(core, src.id, false);
+      }
+      notifyDataPluginsChanged();
+      onPacksChanged?.();
+      await loadAll();
+      setStatusMsg(`${t("Muted noisy sources")}: ${noisyEnabled.length}`);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Failed to update source"),
+      );
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -1137,10 +1166,25 @@ export function NewsDataHubExtras({
                             </a>
                           )}
                         </span>
-                        <span className="f-mono nws-pill-count">
-                          {configured && xStatus
-                            ? `${xStatus.budget.dailySettled}/${xStatus.budget.dailyLimit}d · ${xStatus.budget.monthlySettled}/${xStatus.budget.monthlyLimit}m · $${(xStatus.budget.monthlyCostMicroUsd / 1_000_000).toFixed(2)}`
-                            : t("Optional key")}
+                        <span className="nws-api-meta-line">
+                          {guide?.capabilities &&
+                            guide.capabilities.length > 0 && (
+                              <span className="nws-api-cap-chips">
+                                {guide.capabilities.map((cap) => (
+                                  <span
+                                    key={cap}
+                                    className="nws-api-cap-chip f-mono"
+                                  >
+                                    {t(cap)}
+                                  </span>
+                                ))}
+                              </span>
+                            )}
+                          <span className="f-mono nws-pill-count">
+                            {configured && xStatus
+                              ? `${xStatus.budget.dailySettled}/${xStatus.budget.dailyLimit}d · ${xStatus.budget.monthlySettled}/${xStatus.budget.monthlyLimit}m · $${(xStatus.budget.monthlyCostMicroUsd / 1_000_000).toFixed(2)}`
+                              : t("Optional key")}
+                          </span>
                         </span>
                       </div>
                       <div className="nws-unified-api-actions">
@@ -1252,14 +1296,18 @@ export function NewsDataHubExtras({
                 );
               })()}
 
-              {/* Rows 2-5: Finnhub, CryptoPanic, TradingEconomics, Alpaca */}
+              {/* Rows 2-9: Finnhub, Marketaux, FMP, Twelve Data, Massive, CryptoPanic, TradingEconomics, Alpaca */}
               {newsApiPlugins.map((pl) => {
                 const guide = getApiProviderGuide(pl.id);
                 const isOpen = expandedApiId === pl.id;
                 const probeTarget = (
                   pl.id === "finnhub" ||
                   pl.id === "cryptopanic" ||
-                  pl.id === "alpaca"
+                  pl.id === "alpaca" ||
+                  pl.id === "marketaux" ||
+                  pl.id === "fmp" ||
+                  pl.id === "twelvedata" ||
+                  pl.id === "massive"
                     ? pl.id
                     : null
                 ) as IntelConnectorTarget | null;
@@ -1312,10 +1360,25 @@ export function NewsDataHubExtras({
                             </a>
                           )}
                         </span>
-                        <span className="f-mono nws-pill-count">
-                          {pl.hasApiKey
-                            ? `${t("Saved")} (${pl.maskedApiKey || "••••"})${pl.enabled ? ` · ${t("Active")}` : ""}`
-                            : `${t("Optional key")}${guide ? ` · ${t(guide.tier)}` : ""}`}
+                        <span className="nws-api-meta-line">
+                          {guide?.capabilities &&
+                            guide.capabilities.length > 0 && (
+                              <span className="nws-api-cap-chips">
+                                {guide.capabilities.map((cap) => (
+                                  <span
+                                    key={cap}
+                                    className="nws-api-cap-chip f-mono"
+                                  >
+                                    {t(cap)}
+                                  </span>
+                                ))}
+                              </span>
+                            )}
+                          <span className="f-mono nws-pill-count">
+                            {pl.hasApiKey
+                              ? `${t("Saved")} (${pl.maskedApiKey || "••••"})${pl.enabled ? ` · ${t("Active")}` : ""}`
+                              : `${t("Optional key")}${guide ? ` · ${t(guide.tier)}` : ""}`}
+                          </span>
                         </span>
                       </div>
                       <div className="nws-unified-api-actions">
@@ -1593,6 +1656,22 @@ export function NewsDataHubExtras({
                 <option value="telegram">{t("Telegram")}</option>
               </select>
             </label>
+            <label className="nws-hub-field nws-hub-field-sm">
+              <span>{t("Tier")}</span>
+              <select
+                data-testid="dir-filter-tier"
+                value={dirTier}
+                onChange={(e) => {
+                  setDirTier(e.target.value);
+                  setDirLimit(40);
+                }}
+              >
+                <option value="">{t("All tiers")}</option>
+                <option value="1">{t("Tier 1 Wires")}</option>
+                <option value="2">{t("Tier 2 Established")}</option>
+                <option value="3">{t("Tier 3 Specialty")}</option>
+              </select>
+            </label>
             <label className="nws-dir-enabled-toggle">
               <input
                 type="checkbox"
@@ -1619,7 +1698,7 @@ export function NewsDataHubExtras({
                   <div className="nws-catalog-info">
                     <strong className="nws-scorecard-name">{item.name}</strong>
                     <span className="f-mono nws-pill-count">
-                      {`${item.lang.toUpperCase()} · ${item.topic} · ${item.region.toUpperCase()} · ${item.method === "telegram" ? "TG" : item.method === "google_news" ? "GN" : "RSS"}`}
+                      {`${item.lang.toUpperCase()} · ${item.topic} · ${item.region.toUpperCase()} · T${item.tier || 2} · ${item.method === "telegram" ? "TG" : item.method === "google_news" ? "GN" : "RSS"}`}
                     </span>
                   </div>
                   <ToggleSwitch
@@ -1776,13 +1855,43 @@ export function NewsDataHubExtras({
             <div className="settings-modal-row">
               <strong className="nws-hub-title">
                 <span>{t("Source Alpha Scorecard")}</span>
+                <span
+                  className="wt-help-ico"
+                  data-tooltip={t(
+                    "Ranks each feed by speed (first to break), cross-publisher corroboration, and noise rate so you can mute noisy wires in one click.",
+                  )}
+                  title={t(
+                    "Ranks each feed by speed (first to break), cross-publisher corroboration, and noise rate so you can mute noisy wires in one click.",
+                  )}
+                >
+                  <CircleHelp size={12} aria-hidden="true" />
+                </span>
               </strong>
-              <span className="f-mono nws-pill-count">{scorecards.length}</span>
+              <div className="nws-unified-api-actions">
+                {scorecards.some((sc) => {
+                  const s = sourceById.get(sc.sourceId);
+                  return sc.grade === "Noise" && Boolean(s?.enabled);
+                }) && (
+                  <button
+                    type="button"
+                    className="secondary"
+                    data-testid="mute-noisy-sources-btn"
+                    disabled={busy}
+                    onClick={() => void onMuteNoisySources()}
+                  >
+                    {t("Mute noisy")}
+                  </button>
+                )}
+                <span className="f-mono nws-pill-count">
+                  {scorecards.length}
+                </span>
+              </div>
             </div>
             {scorecards.length > 0 ? (
               <div className="nws-scorecard-table f-table">
                 <div className="f-row nws-scorecard-head f-mono">
                   <span>{t("Source")}</span>
+                  <span>{t("Grade")}</span>
                   <span>{t("Lane")}</span>
                   <span>{t("Items")}</span>
                   <span>{t("First")}</span>
@@ -1792,10 +1901,17 @@ export function NewsDataHubExtras({
                 </div>
                 {scorecards.slice(0, 20).map((sc) => {
                   const liveSrc = sourceById.get(sc.sourceId);
+                  const grade = sc.grade || "C";
                   return (
                     <div key={sc.sourceId} className="f-row nws-scorecard-row">
                       <span className="nws-scorecard-name">
                         {sc.sourceName}
+                      </span>
+                      <span
+                        className="f-mono nws-grade-badge"
+                        data-grade={grade}
+                      >
+                        {grade === "Noise" ? t("Noise") : grade}
                       </span>
                       <span className="f-mono">{sc.lane}</span>
                       <span className="f-mono">{sc.itemsIngested}</span>

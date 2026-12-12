@@ -83,7 +83,7 @@ func (s *Service) ProbeConnector(ctx context.Context, req ConnectorProbeRequest)
 				SampleCount: 5,
 				Detail:      fmt.Sprintf("@%s reachable (fixture)", handle),
 			})
-		case "finnhub", "cryptopanic", "alpaca":
+		case "finnhub", "cryptopanic", "alpaca", "marketaux", "fmp", "twelvedata", "massive":
 			return done(ConnectorProbeResult{
 				OK:          true,
 				StatusCode:  200,
@@ -273,6 +273,165 @@ func (s *Service) ProbeConnector(ctx context.Context, req ConnectorProbeRequest)
 			StatusCode:  resp.StatusCode,
 			SampleCount: len(doc.News),
 			Detail:      fmt.Sprintf("Alpaca Benzinga credentials verified (%d items)", len(doc.News)),
+		})
+
+	case "marketaux":
+		if s.byokCreds == nil {
+			return done(ConnectorProbeResult{OK: false, Error: "Marketaux API key not configured"})
+		}
+		apiKey, _, ok := s.byokCreds("marketaux")
+		if !ok || strings.TrimSpace(apiKey) == "" {
+			return done(ConnectorProbeResult{OK: false, Error: "Marketaux API key not configured in Data & APIs"})
+		}
+		src := SourceConfig{
+			ID:       "marketaux-probe",
+			Name:     "Marketaux",
+			Kind:     KindMarketaux,
+			Endpoint: "https://api.marketaux.com/v1/news/all?language=en&limit=3",
+			Category: CategoryEquities,
+			Region:   RegionGlobal,
+		}
+		outcome, err := fetchSourceConditionalWithAuth(probeCtx, s.publicClient, s.httpTransport, src, nil, s.now().UTC(), s.byokCreds)
+		if err != nil {
+			return done(ConnectorProbeResult{OK: false, Error: sanitizeProbeErr(err, apiKey)})
+		}
+		events, err := ParseMarketauxNewsJSON(outcome.Body, src, s.now().UTC().Unix())
+		if err != nil {
+			return done(ConnectorProbeResult{OK: false, StatusCode: 200, Error: sanitizeProbeErr(err, apiKey)})
+		}
+		return done(ConnectorProbeResult{
+			OK:          true,
+			StatusCode:  200,
+			SampleCount: len(events),
+			Detail:      fmt.Sprintf("Marketaux active (%d items)", len(events)),
+		})
+
+	case "fmp":
+		if s.byokCreds == nil {
+			return done(ConnectorProbeResult{OK: false, Error: "FMP API key not configured"})
+		}
+		apiKey, _, ok := s.byokCreds("fmp")
+		if !ok || strings.TrimSpace(apiKey) == "" {
+			return done(ConnectorProbeResult{OK: false, Error: "FMP API key not configured in Data & APIs"})
+		}
+		u := "https://financialmodelingprep.com/stable/news/general-latest?limit=3&apikey=" + url.QueryEscape(strings.TrimSpace(apiKey))
+		httpReq, err := http.NewRequestWithContext(probeCtx, http.MethodGet, u, nil)
+		if err != nil {
+			return done(ConnectorProbeResult{OK: false, Error: sanitizeProbeErr(err, apiKey)})
+		}
+		httpReq.Header.Set("Accept", "application/json")
+		httpReq.Header.Set("User-Agent", "FasedApp/1.0 (+https://fased.ai)")
+		client := newHTTPClient(s.httpTransport, KindFinnhub, false)
+		resp, err := client.Do(httpReq)
+		if err != nil {
+			return done(ConnectorProbeResult{OK: false, Error: sanitizeProbeErr(err, apiKey)})
+		}
+		defer resp.Body.Close()
+		raw, rErr := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+		if rErr != nil {
+			return done(ConnectorProbeResult{OK: false, StatusCode: resp.StatusCode, Error: sanitizeProbeErr(rErr, apiKey)})
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return done(ConnectorProbeResult{OK: false, StatusCode: resp.StatusCode, Error: fmt.Sprintf("FMP returned HTTP %d", resp.StatusCode)})
+		}
+		var arr []json.RawMessage
+		if err := json.Unmarshal(raw, &arr); err != nil {
+			return done(ConnectorProbeResult{OK: false, StatusCode: resp.StatusCode, Error: "unexpected FMP response"})
+		}
+		return done(ConnectorProbeResult{
+			OK:          true,
+			StatusCode:  resp.StatusCode,
+			SampleCount: len(arr),
+			Detail:      fmt.Sprintf("FMP verified (%d items)", len(arr)),
+		})
+
+	case "twelvedata":
+		if s.byokCreds == nil {
+			return done(ConnectorProbeResult{OK: false, Error: "Twelve Data API key not configured"})
+		}
+		apiKey, _, ok := s.byokCreds("twelvedata")
+		if !ok || strings.TrimSpace(apiKey) == "" {
+			return done(ConnectorProbeResult{OK: false, Error: "Twelve Data API key not configured in Data & APIs"})
+		}
+		u := "https://api.twelvedata.com/quote?symbol=AAPL&apikey=" + url.QueryEscape(strings.TrimSpace(apiKey))
+		httpReq, err := http.NewRequestWithContext(probeCtx, http.MethodGet, u, nil)
+		if err != nil {
+			return done(ConnectorProbeResult{OK: false, Error: sanitizeProbeErr(err, apiKey)})
+		}
+		httpReq.Header.Set("Accept", "application/json")
+		httpReq.Header.Set("User-Agent", "FasedApp/1.0 (+https://fased.ai)")
+		client := newHTTPClient(s.httpTransport, KindFinnhub, false)
+		resp, err := client.Do(httpReq)
+		if err != nil {
+			return done(ConnectorProbeResult{OK: false, Error: sanitizeProbeErr(err, apiKey)})
+		}
+		defer resp.Body.Close()
+		raw, rErr := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+		if rErr != nil {
+			return done(ConnectorProbeResult{OK: false, StatusCode: resp.StatusCode, Error: sanitizeProbeErr(rErr, apiKey)})
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return done(ConnectorProbeResult{OK: false, StatusCode: resp.StatusCode, Error: fmt.Sprintf("Twelve Data returned HTTP %d", resp.StatusCode)})
+		}
+		var doc struct {
+			Symbol  string `json:"symbol"`
+			Close   string `json:"close"`
+			Status  string `json:"status"`
+			Message string `json:"message"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return done(ConnectorProbeResult{OK: false, StatusCode: resp.StatusCode, Error: "unexpected Twelve Data response"})
+		}
+		if strings.EqualFold(doc.Status, "error") {
+			return done(ConnectorProbeResult{OK: false, StatusCode: resp.StatusCode, Error: sanitizeProbeErr(errors.New(doc.Message), apiKey)})
+		}
+		return done(ConnectorProbeResult{
+			OK:          true,
+			StatusCode:  resp.StatusCode,
+			SampleCount: 1,
+			Detail:      fmt.Sprintf("Twelve Data verified (%s)", firstNonEmpty(doc.Symbol, "AAPL")),
+		})
+
+	case "massive":
+		if s.byokCreds == nil {
+			return done(ConnectorProbeResult{OK: false, Error: "Massive API key not configured"})
+		}
+		apiKey, _, ok := s.byokCreds("massive")
+		if !ok || strings.TrimSpace(apiKey) == "" {
+			return done(ConnectorProbeResult{OK: false, Error: "Massive API key not configured in Data & APIs"})
+		}
+		u := "https://api.massive.com/v2/reference/news?limit=3"
+		httpReq, err := http.NewRequestWithContext(probeCtx, http.MethodGet, u, nil)
+		if err != nil {
+			return done(ConnectorProbeResult{OK: false, Error: sanitizeProbeErr(err, apiKey)})
+		}
+		httpReq.Header.Set("Authorization", "Bearer "+strings.TrimSpace(apiKey))
+		httpReq.Header.Set("Accept", "application/json")
+		httpReq.Header.Set("User-Agent", "FasedApp/1.0 (+https://fased.ai)")
+		client := newHTTPClient(s.httpTransport, KindFinnhub, false)
+		resp, err := client.Do(httpReq)
+		if err != nil {
+			return done(ConnectorProbeResult{OK: false, Error: sanitizeProbeErr(err, apiKey)})
+		}
+		defer resp.Body.Close()
+		raw, rErr := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+		if rErr != nil {
+			return done(ConnectorProbeResult{OK: false, StatusCode: resp.StatusCode, Error: sanitizeProbeErr(rErr, apiKey)})
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return done(ConnectorProbeResult{OK: false, StatusCode: resp.StatusCode, Error: fmt.Sprintf("Massive returned HTTP %d", resp.StatusCode)})
+		}
+		var doc struct {
+			Results []json.RawMessage `json:"results"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return done(ConnectorProbeResult{OK: false, StatusCode: resp.StatusCode, Error: "unexpected Massive response"})
+		}
+		return done(ConnectorProbeResult{
+			OK:          true,
+			StatusCode:  resp.StatusCode,
+			SampleCount: len(doc.Results),
+			Detail:      fmt.Sprintf("Massive verified (%d items)", len(doc.Results)),
 		})
 
 	default:

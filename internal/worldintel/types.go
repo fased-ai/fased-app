@@ -82,6 +82,7 @@ const (
 	KindXList            = "x_list"
 	KindFinnhub          = "finnhub"
 	KindCryptoPanic      = "cryptopanic"
+	KindMarketaux        = "marketaux"
 	KindTelegramChannel  = "telegram_channel"
 
 	VenuePolymarket = "polymarket"
@@ -142,6 +143,7 @@ var (
 		KindXList:            true,
 		KindFinnhub:          true,
 		KindCryptoPanic:      true,
+		KindMarketaux:        true,
 		KindTelegramChannel:  true,
 	}
 
@@ -342,6 +344,7 @@ type SourceScorecard struct {
 	CorroborationRate float64 `json:"corroborationRate"`
 	FalseAlarmRate    float64 `json:"falseAlarmRate"`
 	AvgPost15mMoveBps float64 `json:"avgPost15mMoveBps"`
+	Grade             string  `json:"grade,omitempty"`
 	UpdatedAt         int64   `json:"updatedAt"`
 }
 
@@ -426,6 +429,7 @@ type EventFilter struct {
 	Since         int64
 	Lang          string
 	TranslateLang string
+	SignalOnly    bool
 	Limit         int
 }
 

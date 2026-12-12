@@ -1137,11 +1137,29 @@
 .nws-scorecard-head,
 .nws-scorecard-row {
   display: grid;
-  grid-template-columns: minmax(140px, 1.5fr) 58px 50px 50px 76px 60px 72px;
+  grid-template-columns: minmax(140px, 1.4fr) 54px 52px 48px 46px 72px 56px 72px;
   align-items: center;
   gap: 8px;
   padding: 6px 4px;
   font-size: 12px;
+}
+
+.nws-grade-badge {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--wt-muted);
+}
+
+.nws-grade-badge[data-grade="A"] {
+  color: var(--wt-ok);
+}
+
+.nws-grade-badge[data-grade="B"] {
+  color: var(--shell-accent-text);
+}
+
+.nws-grade-badge[data-grade="Noise"] {
+  color: var(--wt-danger);
 }
 
 .nws-scorecard-head {
@@ -5504,6 +5522,29 @@
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+}
+
+.nws-api-meta-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.nws-api-cap-chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.nws-api-cap-chip {
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  background: var(--wt-surface);
+  color: var(--wt-text-2);
+  font-size: 10px;
+  line-height: 1.4;
 }
 
 .nws-unified-api-body {
