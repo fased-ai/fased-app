@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { useCore } from "../../core";
 import { useUI } from "../../ui-preferences";
 import { RefreshCw } from "../../icons";
@@ -8,355 +8,83 @@ import {
   DOM_SUPPORTED_VENUES,
   effectiveHyperliquidStreamVenue,
   fetchCrossExchangeComposite,
-  fetchEstimatedLiqMap,
   fetchLiquidations,
   fetchOptionsGEX,
   fetchOrderBook,
-  fetchOrderbookHeatmap,
   fetchTrades,
   formatCompactVolume,
   formatMarketPrice,
-  isActiveTradeVenue,
   matchInstrumentSymbol,
   TAPE_SUPPORTED_VENUES,
   venueDisplayName,
   type CompositeSnapshot,
-  type EstimatedLiqMapSnapshot,
   type Interval,
   type LiquidationEvent,
   type OptionsGEXSnapshot,
+  type OrderBookLevel,
   type OrderBookSnapshot,
-  type OrderbookHeatmap,
   type OrderflowTab,
   type TradeTick,
 } from "../../market-data";
 import type { TradeOrderPlan, TradePaperPosition } from "../../trade-engine";
 import type { VenueOpenOrder, VenuePosition } from "../../wallets";
 import { livePriceStore, useLivePrice } from "../../live-price-store";
-import { mergeBookSnapshotIntoHeatmap } from "./orderflow-primitives";
 import { CompositeTabView, OptionsGexTabView } from "./OrderflowAnalyticsTabs";
+
+export type LockedOrderflowView = "dom" | "tape" | "composite" | "options";
 
 function formatAgeSec(unixSec: number, nowSec: number): string {
   const sec = Math.max(0, Math.floor(nowSec - unixSec));
+  if (sec < 1) return "<1s";
   if (sec < 60) return `${sec}s`;
   const min = Math.floor(sec / 60);
   if (min < 60) return `${min}m`;
   return `${Math.floor(min / 60)}h`;
 }
 
-function HeatmapCanvasView({
-  heatmap,
-  onPickPrice,
-}: {
-  heatmap: OrderbookHeatmap;
-  onPickPrice?: (price: number, side: "buy" | "sell") => void;
-}) {
-  const { t } = useUI();
-  const wrapRef = useRef<HTMLDivElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const paletteCacheRef = useRef<{
-    themeKey: string;
-    bgColor: string;
-    greenColor: string;
-    redColor: string;
-    accentColor: string;
-    textColor: string;
-    borderColor: string;
-  } | null>(null);
-  const [size, setSize] = useState({ width: 300, height: 320 });
-  const [hoverInfo, setHoverInfo] = useState<{
-    price: number;
-    side: "bid" | "ask";
-    notionalUsd: number;
-    time: number;
-    x: number;
-    y: number;
-  } | null>(null);
-
-  const bounds = useMemo(() => {
-    const slices = heatmap.slices ?? [];
-    let minP = Number.POSITIVE_INFINITY;
-    let maxP = Number.NEGATIVE_INFINITY;
-    let maxNotional = Math.max(heatmap.maxNotionalUsd || 0, 1);
-    for (const sl of slices) {
-      if (sl.mid > 0) {
-        if (sl.mid < minP) minP = sl.mid;
-        if (sl.mid > maxP) maxP = sl.mid;
-      }
-      for (const lv of sl.levels ?? []) {
-        if (lv.price <= 0) continue;
-        if (lv.price < minP) minP = lv.price;
-        if (lv.price > maxP) maxP = lv.price;
-        if (lv.notionalUsd > maxNotional) maxNotional = lv.notionalUsd;
-      }
-    }
-    if (!Number.isFinite(minP) || !Number.isFinite(maxP) || maxP <= minP) {
-      return null;
-    }
-    const pad = (maxP - minP) * 0.04;
-    return {
-      slices,
-      minPrice: minP - pad,
-      maxPrice: maxP + pad,
-      maxNotional,
-      latestMid: slices[slices.length - 1]?.mid ?? (minP + maxP) / 2,
-    };
-  }, [heatmap]);
-
-  useEffect(() => {
-    const el = wrapRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver((entries) => {
-      const rect = entries[0]?.contentRect;
-      if (!rect || rect.width < 40 || rect.height < 40) return;
-      const nextW = Math.floor(rect.width);
-      const nextH = Math.max(220, Math.min(900, Math.floor(rect.height)));
-      setSize((prev) =>
-        prev.width === nextW && prev.height === nextH
-          ? prev
-          : { width: nextW, height: nextH },
-      );
+function groupOrderBookLevels(
+  levels: readonly OrderBookLevel[],
+  side: "bid" | "ask",
+  step: number,
+  groupMult: number,
+  maxRows: number,
+): OrderBookLevel[] {
+  if (levels.length === 0) return [];
+  if (groupMult <= 1 || !Number.isFinite(step) || step <= 0) {
+    let cum = 0;
+    return levels.slice(0, maxRows).map((lv) => {
+      cum += lv.size;
+      return { price: lv.price, size: lv.size, total: cum };
     });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas || !bounds) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = Math.max(160, size.width);
-    const h = Math.max(200, size.height);
-    const targetW = Math.floor(w * dpr);
-    const targetH = Math.floor(h * dpr);
-    if (canvas.width !== targetW) canvas.width = targetW;
-    if (canvas.height !== targetH) canvas.height = targetH;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-    const root = document.documentElement;
-    const themeKey = `${root.dataset.theme ?? ""}|${root.className}`;
-    let pal = paletteCacheRef.current;
-    if (!pal || pal.themeKey !== themeKey) {
-      const cs = getComputedStyle(canvas);
-      pal = {
-        themeKey,
-        bgColor: cs.getPropertyValue("--wt-surface").trim() || "transparent",
-        greenColor:
-          cs.getPropertyValue("--wt-ok-fill").trim() ||
-          cs.getPropertyValue("--wt-ok").trim() ||
-          "#2fb88c",
-        redColor:
-          cs.getPropertyValue("--wt-danger-fill").trim() ||
-          cs.getPropertyValue("--wt-danger").trim() ||
-          "#e0566f",
-        accentColor: cs.getPropertyValue("--shell-accent").trim() || "#38bdf8",
-        textColor: cs.getPropertyValue("--wt-muted").trim() || "#94a3b8",
-        borderColor:
-          cs.getPropertyValue("--wt-border").trim() || "rgba(148,163,184,0.2)",
-      };
-      paletteCacheRef.current = pal;
-    }
-    const {
-      bgColor,
-      greenColor,
-      redColor,
-      accentColor,
-      textColor,
-      borderColor,
-    } = pal;
-
-    ctx.clearRect(0, 0, w, h);
-    if (bgColor && bgColor !== "transparent") {
-      ctx.fillStyle = bgColor;
-      ctx.fillRect(0, 0, w, h);
-    }
-
-    const axisW = 64;
-    const plotW = Math.max(80, w - axisW);
-    const plotH = Math.max(120, h - 18);
-    const { slices, minPrice, maxPrice, maxNotional } = bounds;
-    const priceSpan = maxPrice - minPrice;
-    const sliceCount = Math.max(1, slices.length);
-    const colW = plotW / sliceCount;
-    const rowStepPx =
-      heatmap.stepSize > 0
-        ? Math.max(3, Math.min(18, (heatmap.stepSize / priceSpan) * plotH))
-        : Math.max(3, plotH / 40);
-
-    // Draw horizontal grid & right-side price axis labels
-    ctx.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
-    ctx.textBaseline = "middle";
-    const ticks = 6;
-    for (let i = 0; i <= ticks; i++) {
-      const y = (i / ticks) * plotH;
-      const px = maxPrice - (i / ticks) * priceSpan;
-      ctx.strokeStyle = borderColor;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(0, Math.round(y) + 0.5);
-      ctx.lineTo(plotW, Math.round(y) + 0.5);
-      ctx.stroke();
-      ctx.fillStyle = textColor;
-      ctx.fillText(formatMarketPrice(px), plotW + 4, y + 4);
-    }
-
-    // Draw Time × Price liquidity heat cells across all slices
-    for (let sIdx = 0; sIdx < slices.length; sIdx++) {
-      const sl = slices[sIdx];
-      const x = sIdx * colW;
-      for (const lv of sl.levels ?? []) {
-        if (lv.price < minPrice || lv.price > maxPrice) continue;
-        const norm = Math.sqrt(Math.min(1, lv.notionalUsd / maxNotional));
-        if (norm < 0.04) continue;
-        const y = ((maxPrice - lv.price) / priceSpan) * plotH;
-        ctx.save();
-        ctx.globalAlpha = 0.14 + norm * 0.78;
-        ctx.fillStyle = lv.side === "bid" ? greenColor : redColor;
-        ctx.fillRect(
-          x,
-          y - rowStepPx / 2,
-          Math.max(2, colW + 0.6),
-          Math.max(2.5, rowStepPx),
-        );
-        ctx.restore();
-      }
-    }
-
-    // Draw mid-price trajectory across slices
-    ctx.save();
-    ctx.strokeStyle = accentColor;
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    let started = false;
-    for (let sIdx = 0; sIdx < slices.length; sIdx++) {
-      const mid = slices[sIdx].mid;
-      if (!mid || mid <= 0) continue;
-      const x = (sIdx + 0.5) * colW;
-      const y = ((maxPrice - mid) / priceSpan) * plotH;
-      if (!started) {
-        ctx.moveTo(x, y);
-        started = true;
-      } else {
-        ctx.lineTo(x, y);
-      }
-    }
-    ctx.stroke();
-    ctx.restore();
-
-    // Hover crosshair
-    if (hoverInfo) {
-      ctx.save();
-      ctx.strokeStyle = textColor;
-      ctx.setLineDash([3, 3]);
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(0, hoverInfo.y);
-      ctx.lineTo(plotW, hoverInfo.y);
-      ctx.moveTo(hoverInfo.x, 0);
-      ctx.lineTo(hoverInfo.x, plotH);
-      ctx.stroke();
-      ctx.restore();
-    }
-  }, [bounds, heatmap.stepSize, hoverInfo, size]);
-
-  if (!bounds) {
-    return <div className="trade-pane-empty">{t("Unavailable")}</div>;
   }
-
-  const axisW = 64;
-  const plotW = Math.max(80, size.width - axisW);
-  const plotH = Math.max(120, size.height - 18);
-
-  function resolvePointer(e: React.MouseEvent<HTMLCanvasElement>) {
-    if (!bounds) return null;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x = Math.max(0, Math.min(plotW, e.clientX - rect.left));
-    const y = Math.max(0, Math.min(plotH, e.clientY - rect.top));
-    const sliceIdx = Math.min(
-      bounds.slices.length - 1,
-      Math.max(0, Math.floor((x / plotW) * bounds.slices.length)),
-    );
-    const slice = bounds.slices[sliceIdx];
-    const price =
-      bounds.maxPrice - (y / plotH) * (bounds.maxPrice - bounds.minPrice);
-    let nearest = slice?.levels?.[0];
-    let bestDist = Number.POSITIVE_INFINITY;
-    for (const lv of slice?.levels ?? []) {
-      const d = Math.abs(lv.price - price);
-      if (d < bestDist) {
-        bestDist = d;
-        nearest = lv;
-      }
-    }
-    const side: "bid" | "ask" =
-      nearest && bestDist < (bounds.maxPrice - bounds.minPrice) * 0.08
-        ? nearest.side === "bid"
-          ? "bid"
-          : "ask"
-        : price <= (slice?.mid || bounds.latestMid)
-          ? "bid"
-          : "ask";
-    return {
-      price:
-        nearest && bestDist < (bounds.maxPrice - bounds.minPrice) * 0.05
-          ? nearest.price
-          : price,
-      side,
-      notionalUsd:
-        nearest && bestDist < (bounds.maxPrice - bounds.minPrice) * 0.08
-          ? nearest.notionalUsd
-          : 0,
-      time: slice?.time ?? 0,
-      x,
-      y,
-    };
+  const bucketSize = step * groupMult;
+  const buckets = new Map<number, number>();
+  for (const lv of levels) {
+    if (!(lv.price > 0) || !(lv.size > 0)) continue;
+    const rawIdx = lv.price / bucketSize;
+    const bucketPx =
+      (side === "bid" ? Math.floor(rawIdx) : Math.ceil(rawIdx)) * bucketSize;
+    const key = Number(bucketPx.toPrecision(10));
+    buckets.set(key, (buckets.get(key) ?? 0) + lv.size);
   }
-
-  return (
-    <div className="trd-hm-canvas-wrap">
-      <div className="trd-hm-readout mono">
-        {hoverInfo ? (
-          <>
-            <span className={hoverInfo.side === "bid" ? "wt-pos" : "wt-neg"}>
-              {hoverInfo.side === "bid" ? "BID" : "ASK"}
-            </span>
-            <span>{formatMarketPrice(hoverInfo.price)}</span>
-            {hoverInfo.notionalUsd > 0 && (
-              <span>${formatCompactVolume(hoverInfo.notionalUsd)}</span>
-            )}
-          </>
-        ) : (
-          <>
-            <span className="subtle">
-              {bounds.slices.length} {t("slices")}
-            </span>
-            <span className="subtle">
-              {t("Max")} ${formatCompactVolume(bounds.maxNotional)}
-            </span>
-            <span className="subtle">{t("Click price to load ticket")}</span>
-          </>
-        )}
-      </div>
-      <div className="trd-hm-stage" ref={wrapRef}>
-        <canvas
-          ref={canvasRef}
-          className="trd-hm-canvas"
-          data-testid="heatmap-canvas"
-          onMouseMove={(e) => setHoverInfo(resolvePointer(e))}
-          onMouseLeave={() => setHoverInfo(null)}
-          onClick={(e) => {
-            const hit = resolvePointer(e);
-            if (hit && hit.price > 0) {
-              onPickPrice?.(hit.price, hit.side === "bid" ? "buy" : "sell");
-            }
-          }}
-        />
-      </div>
-    </div>
-  );
+  const sorted = Array.from(buckets.entries())
+    .sort((a, b) => (side === "bid" ? b[0] - a[0] : a[0] - b[0]))
+    .slice(0, maxRows);
+  let cum = 0;
+  return sorted.map(([price, size]) => {
+    cum += size;
+    return { price, size, total: cum };
+  });
 }
+
+const TAPE_MIN_USD_PRESETS = [
+  { value: 0, label: "$0" },
+  { value: 1000, label: "$1k" },
+  { value: 10000, label: "$10k" },
+  { value: 50000, label: "$50k" },
+] as const;
+
+const DOM_GROUP_PRESETS = [1, 2, 5, 10] as const;
 
 export const OrderflowPane = memo(function OrderflowPane({
   venue,
@@ -364,6 +92,9 @@ export const OrderflowPane = memo(function OrderflowPane({
   symbol,
   interval,
   tab,
+  lockedView,
+  deribitEnabled = true,
+  onEnableDeribit,
   streamClient,
   paperPositions = [],
   venuePositions = [],
@@ -378,6 +109,9 @@ export const OrderflowPane = memo(function OrderflowPane({
   symbol: string;
   interval: Interval;
   tab: OrderflowTab;
+  lockedView?: LockedOrderflowView;
+  deribitEnabled?: boolean;
+  onEnableDeribit?: () => void;
   syncedTime?: number | null;
   streamClient?: FasedStreamClient;
   crosshairBus?: CrosshairBus;
@@ -400,16 +134,16 @@ export const OrderflowPane = memo(function OrderflowPane({
     network: isNetworkedVenue ? hlNetwork : undefined,
   });
   const [book, setBook] = useState<OrderBookSnapshot | null>(null);
-  const [heatmap, setHeatmap] = useState<OrderbookHeatmap | null>(null);
   const [domDepthMode, setDomDepthMode] = useState<"size" | "cum">("cum");
   const [domUnitMode, setDomUnitMode] = useState<"base" | "usd">("base");
+  const [domGroupMult, setDomGroupMult] = useState<number>(1);
   const [tapeFilter, setTapeFilter] = useState<"all" | "trades" | "liqs">(
     "all",
   );
+  const [tapeMinUsd, setTapeMinUsd] = useState<number>(0);
   const [trades, setTrades] = useState<TradeTick[]>([]);
   const [liquidations, setLiquidations] = useState<LiquidationEvent[]>([]);
   const [composite, setComposite] = useState<CompositeSnapshot | null>(null);
-  const [liqMap, setLiqMap] = useState<EstimatedLiqMapSnapshot | null>(null);
   const [optionsGex, setOptionsGex] = useState<OptionsGEXSnapshot | null>(null);
   const [optionsExpiry, setOptionsExpiry] = useState("all");
   const [paneError, setPaneError] = useState("");
@@ -418,20 +152,22 @@ export const OrderflowPane = memo(function OrderflowPane({
 
   const domSupported = DOM_SUPPORTED_VENUES.has(venue);
   const tapeSupported = TAPE_SUPPORTED_VENUES.has(venue);
-  const candleVenue = isActiveTradeVenue(venue) ? venue : "hyperliquid";
   const baseAsset = useMemo(() => baseAssetFromSymbol(symbol), [symbol]);
 
-  const tabs: { id: OrderflowTab; label: string }[] = [
-    { id: "dom", label: "Book" },
-    { id: "tape", label: `${t("Tape")} & Liqs` },
-    { id: "heatmap", label: t("Heatmap") },
-    { id: "composite", label: `${t("Liq Map")} & ${t("Flow")}` },
+  const tabs: { id: LockedOrderflowView; label: string }[] = [
+    { id: "dom", label: t("Book") },
+    { id: "tape", label: t("Tape") },
+    { id: "composite", label: t("Flow") },
     { id: "options", label: t("Options") },
   ];
-  const effectiveTab: OrderflowTab =
-    tab === "ticket" || tab === "desk" || tab === "footprint" || tab === "intel"
-      ? "dom"
-      : tab;
+  const effectiveTab: LockedOrderflowView = lockedView
+    ? lockedView
+    : tab === "dom" ||
+        tab === "tape" ||
+        tab === "composite" ||
+        tab === "options"
+      ? tab
+      : "dom";
 
   useEffect(() => {
     if (core.mode !== "ready") return;
@@ -448,7 +184,7 @@ export const OrderflowPane = memo(function OrderflowPane({
         setBook(null);
         setPaneLoading(false);
       } else {
-        fetchOrderBook(core, venue, symbol, 14, controller.signal, {
+        fetchOrderBook(core, venue, symbol, 24, controller.signal, {
           network: isHlVenue ? hlNetwork : undefined,
           force: reloadNonce > 0,
         })
@@ -473,7 +209,7 @@ export const OrderflowPane = memo(function OrderflowPane({
     } else if (effectiveTab === "tape") {
       void Promise.allSettled([
         tapeSupported
-          ? fetchTrades(core, venue, symbol, 40, controller.signal, {
+          ? fetchTrades(core, venue, symbol, 50, controller.signal, {
               network: isHlVenue ? hlNetwork : undefined,
               force: reloadNonce > 0,
             })
@@ -498,17 +234,28 @@ export const OrderflowPane = memo(function OrderflowPane({
         .catch(() => {
           if (mounted) setPaneLoading(false);
         });
-    } else if (effectiveTab === "heatmap") {
-      if (!domSupported) {
-        setHeatmap(null);
+    } else if (effectiveTab === "composite") {
+      fetchCrossExchangeComposite(core, baseAsset, 3600, controller.signal)
+        .then((snap) => {
+          if (mounted) {
+            setComposite(snap);
+            setPaneLoading(false);
+          }
+        })
+        .catch((err) => {
+          if (!mounted || controller.signal.aborted) return;
+          setPaneError(err instanceof Error ? err.message : t("Error"));
+          setPaneLoading(false);
+        });
+    } else if (effectiveTab === "options") {
+      if (!deribitEnabled) {
+        setOptionsGex(null);
         setPaneLoading(false);
       } else {
-        fetchOrderbookHeatmap(core, venue, symbol, 48, controller.signal, {
-          network: isHlVenue ? hlNetwork : undefined,
-        })
-          .then((res) => {
+        fetchOptionsGEX(core, baseAsset, optionsExpiry, controller.signal)
+          .then((snap) => {
             if (mounted) {
-              setHeatmap(res);
+              setOptionsGex(snap);
               setPaneLoading(false);
             }
           })
@@ -518,33 +265,6 @@ export const OrderflowPane = memo(function OrderflowPane({
             setPaneLoading(false);
           });
       }
-    } else if (effectiveTab === "composite") {
-      void Promise.allSettled([
-        fetchCrossExchangeComposite(core, baseAsset, 3600, controller.signal),
-        fetchEstimatedLiqMap(core, candleVenue, symbol, controller.signal),
-      ])
-        .then(([compRes, lmRes]) => {
-          if (!mounted) return;
-          if (compRes.status === "fulfilled") setComposite(compRes.value);
-          if (lmRes.status === "fulfilled") setLiqMap(lmRes.value);
-          setPaneLoading(false);
-        })
-        .catch(() => {
-          if (mounted) setPaneLoading(false);
-        });
-    } else if (effectiveTab === "options") {
-      fetchOptionsGEX(core, baseAsset, optionsExpiry, controller.signal)
-        .then((snap) => {
-          if (mounted) {
-            setOptionsGex(snap);
-            setPaneLoading(false);
-          }
-        })
-        .catch((err) => {
-          if (!mounted || controller.signal.aborted) return;
-          setPaneError(err instanceof Error ? err.message : t("Error"));
-          setPaneLoading(false);
-        });
     } else {
       setPaneLoading(false);
     }
@@ -557,7 +277,6 @@ export const OrderflowPane = memo(function OrderflowPane({
     core.mode,
     core.request,
     effectiveTab,
-    candleVenue,
     venue,
     hlNetwork,
     symbol,
@@ -565,6 +284,7 @@ export const OrderflowPane = memo(function OrderflowPane({
     optionsExpiry,
     domSupported,
     tapeSupported,
+    deribitEnabled,
     reloadNonce,
     t,
   ]);
@@ -591,8 +311,6 @@ export const OrderflowPane = memo(function OrderflowPane({
       );
     }
     if (effectiveTab === "tape") {
-      // Batch live trade & liquidation prints per animation frame so high-frequency tapes
-      // coalesce into at most 1 React state update per frame instead of 50+/sec.
       let pendingTrades: TradeTick[] = [];
       let pendingLiqs: LiquidationEvent[] = [];
       let rafId: number | null = null;
@@ -615,7 +333,7 @@ export const OrderflowPane = memo(function OrderflowPane({
               }
               next = next === prev ? [...prev, tick] : [...next, tick];
             }
-            return next.length > 60 ? next.slice(-60) : next;
+            return next.length > 80 ? next.slice(-80) : next;
           });
         }
         if (pendingLiqs.length > 0) {
@@ -675,24 +393,6 @@ export const OrderflowPane = memo(function OrderflowPane({
         unsubLiq();
       };
     }
-    if (effectiveTab === "heatmap" && domSupported) {
-      let lastHmAt = 0;
-      return streamClient.subscribe(
-        `heatmap:${streamVenue}:${symbol}`,
-        (msg) => {
-          const snap = msg.payload as OrderBookSnapshot | undefined;
-          if (!snap || !Array.isArray(snap.bids) || !Array.isArray(snap.asks)) {
-            return;
-          }
-          const now = Date.now();
-          if (now - lastHmAt < 1000) return;
-          lastHmAt = now;
-          setHeatmap((prev) =>
-            mergeBookSnapshotIntoHeatmap(prev, snap, venue, symbol),
-          );
-        },
-      );
-    }
     if (effectiveTab === "composite") {
       return streamClient.subscribe(`composite:${baseAsset}`, (msg) => {
         const snap = msg.payload as CompositeSnapshot | undefined;
@@ -706,6 +406,7 @@ export const OrderflowPane = memo(function OrderflowPane({
     effectiveTab,
     venue,
     hlNetwork,
+    isNetworkedVenue,
     symbol,
     baseAsset,
     domSupported,
@@ -727,6 +428,8 @@ export const OrderflowPane = memo(function OrderflowPane({
     if (tapeFilter !== "liqs") {
       for (let i = 0; i < trades.length; i += 1) {
         const tr = trades[i];
+        const usd = tr.price * tr.size;
+        if (tapeMinUsd > 0 && usd < tapeMinUsd) continue;
         const tsSec =
           tr.time > 1_000_000_000_000 ? Math.floor(tr.time / 1000) : tr.time;
         rows.push({
@@ -735,7 +438,7 @@ export const OrderflowPane = memo(function OrderflowPane({
           side: tr.side === "buy" ? "buy" : "sell",
           price: tr.price,
           size: tr.size,
-          usd: tr.price * tr.size,
+          usd,
           timeSec: tsSec,
         });
       }
@@ -743,6 +446,8 @@ export const OrderflowPane = memo(function OrderflowPane({
     if (tapeFilter !== "trades") {
       for (let i = 0; i < liquidations.length; i += 1) {
         const lq = liquidations[i];
+        const usd = lq.notionalUsd > 0 ? lq.notionalUsd : lq.price * lq.size;
+        if (tapeMinUsd > 0 && usd < tapeMinUsd) continue;
         const tsSec =
           lq.time > 1_000_000_000_000 ? Math.floor(lq.time / 1000) : lq.time;
         const isLongLiq = lq.side.toLowerCase() === "long";
@@ -752,15 +457,15 @@ export const OrderflowPane = memo(function OrderflowPane({
           side: isLongLiq ? "sell" : "buy",
           price: lq.price,
           size: lq.size,
-          usd: lq.notionalUsd > 0 ? lq.notionalUsd : lq.price * lq.size,
+          usd,
           timeSec: tsSec,
           venueTag: lq.venue,
         });
       }
     }
     rows.sort((a, b) => b.timeSec - a.timeSec);
-    return rows.slice(0, 40);
-  }, [trades, liquidations, tapeFilter]);
+    return rows.slice(0, 50);
+  }, [trades, liquidations, tapeFilter, tapeMinUsd]);
 
   const tapeVolumeSummary = useMemo(() => {
     let buyUsd = 0;
@@ -773,7 +478,13 @@ export const OrderflowPane = memo(function OrderflowPane({
   }, [tapeFeed]);
 
   return (
-    <aside className="trade-orderflow" aria-label={t("Orderflow")}>
+    <aside
+      className="trade-orderflow"
+      data-testid={
+        lockedView ? `orderflow-pane-${lockedView}` : "orderflow-pane"
+      }
+      aria-label={t("Flow")}
+    >
       <div className="trade-pane-head">
         <small className="subtle mono">
           {venueDisplayName(venue)} · {symbol} · {interval}
@@ -788,25 +499,27 @@ export const OrderflowPane = memo(function OrderflowPane({
         </button>
       </div>
 
-      <div
-        className="trade-tabs trd-of-tabs"
-        role="tablist"
-        aria-label={t("Orderflow views")}
-      >
-        {tabs.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            role="tab"
-            data-testid={`orderflow-tab-${item.id}`}
-            aria-selected={effectiveTab === item.id}
-            className={effectiveTab === item.id ? "is-selected" : ""}
-            onClick={() => onChangeTab(item.id)}
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
+      {!lockedView && (
+        <div
+          className="trade-tabs trd-of-tabs"
+          role="tablist"
+          aria-label={t("Flow")}
+        >
+          {tabs.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              data-testid={`orderflow-tab-${item.id}`}
+              aria-selected={effectiveTab === item.id}
+              className={effectiveTab === item.id ? "is-selected" : ""}
+              onClick={() => onChangeTab(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {paneError && (
         <p className="trade-pane-error" role="status">
@@ -816,18 +529,29 @@ export const OrderflowPane = memo(function OrderflowPane({
 
       {effectiveTab === "dom" &&
         (() => {
-          const asksTop = [...(book?.asks ?? [])].slice(0, 12).reverse();
-          const bidsTop = (book?.bids ?? []).slice(0, 12);
-          const stepApprox =
-            asksTop.length >= 2
-              ? Math.abs(
-                  asksTop[asksTop.length - 2].price -
-                    asksTop[asksTop.length - 1].price,
-                )
-              : bidsTop.length >= 2
-                ? Math.abs(bidsTop[0].price - bidsTop[1].price)
+          const rawAsks = book?.asks ?? [];
+          const rawBids = book?.bids ?? [];
+          const baseStep =
+            rawAsks.length >= 2
+              ? Math.abs(rawAsks[1].price - rawAsks[0].price)
+              : rawBids.length >= 2
+                ? Math.abs(rawBids[0].price - rawBids[1].price)
                 : Math.max((book?.midPrice ?? 1) * 0.0005, 1e-8);
-          const halfBand = Math.max(stepApprox * 0.5, 1e-9);
+          const asksGrouped = groupOrderBookLevels(
+            rawAsks,
+            "ask",
+            baseStep,
+            domGroupMult,
+            12,
+          ).reverse();
+          const bidsGrouped = groupOrderBookLevels(
+            rawBids,
+            "bid",
+            baseStep,
+            domGroupMult,
+            12,
+          );
+          const halfBand = Math.max(baseStep * domGroupMult * 0.5, 1e-9);
           const symMatch = (targetSym: string) =>
             matchInstrumentSymbol(venue, symbol, targetSym);
           const activeMarkers: {
@@ -888,16 +612,12 @@ export const OrderflowPane = memo(function OrderflowPane({
           }
           const badgeAt = (px: number) =>
             activeMarkers.find((m) => Math.abs(m.price - px) <= halfBand);
-          const levelVal = (lv: {
-            price: number;
-            size: number;
-            total: number;
-          }) => {
+          const levelVal = (lv: OrderBookLevel) => {
             const raw = domDepthMode === "cum" ? lv.total : lv.size;
             return domUnitMode === "usd" ? raw * lv.price : raw;
           };
           const maxVal = Math.max(
-            ...[...asksTop, ...bidsTop].map(levelVal),
+            ...[...asksGrouped, ...bidsGrouped].map(levelVal),
             1e-9,
           );
           const spreadBps =
@@ -939,6 +659,23 @@ export const OrderflowPane = memo(function OrderflowPane({
                         {t("Cum")}
                       </button>
                     </div>
+                    <div
+                      className="trd-fp-seg"
+                      role="group"
+                      aria-label={t("Grouping")}
+                    >
+                      {DOM_GROUP_PRESETS.map((mult) => (
+                        <button
+                          key={mult}
+                          type="button"
+                          data-testid={`dom-group-${mult}x`}
+                          className={domGroupMult === mult ? "is-selected" : ""}
+                          onClick={() => setDomGroupMult(mult)}
+                        >
+                          {`${mult}x`}
+                        </button>
+                      ))}
+                    </div>
                     <div className="trd-fp-seg" role="group">
                       <button
                         type="button"
@@ -963,7 +700,7 @@ export const OrderflowPane = memo(function OrderflowPane({
                     <span>{t("Price")}</span>
                   </div>
                   <div className="trd-dom-pro-side">
-                    {asksTop.map((lv) => {
+                    {asksGrouped.map((lv) => {
                       const val = levelVal(lv);
                       const widthPct = Math.min(100, (val / maxVal) * 100);
                       const marker = badgeAt(lv.price);
@@ -1009,7 +746,7 @@ export const OrderflowPane = memo(function OrderflowPane({
                     </div>
                   )}
                   <div className="trd-dom-pro-side">
-                    {bidsTop.map((lv) => {
+                    {bidsGrouped.map((lv) => {
                       const val = levelVal(lv);
                       const widthPct = Math.min(100, (val / maxVal) * 100);
                       const marker = badgeAt(lv.price);
@@ -1050,23 +787,46 @@ export const OrderflowPane = memo(function OrderflowPane({
         (() => {
           const nowSec = Math.floor(Date.now() / 1000);
           return (
-            <div className="trade-pane-body trd-tape-pro">
+            <div
+              className="trade-pane-body trd-tape-pro"
+              data-testid="tape-trades-liqs"
+            >
               <div className="trd-dom-toolbar">
                 <div className="trd-fp-seg" role="group">
                   {(
                     [
                       { id: "all", label: t("All") },
                       { id: "trades", label: t("Trades") },
-                      { id: "liqs", label: t("Liquidations") },
+                      { id: "liqs", label: t("Liqs") },
                     ] as const
                   ).map((f) => (
                     <button
                       key={f.id}
                       type="button"
+                      data-testid={`tape-filter-${f.id}`}
                       className={tapeFilter === f.id ? "is-selected" : ""}
                       onClick={() => setTapeFilter(f.id)}
                     >
                       {f.label}
+                    </button>
+                  ))}
+                </div>
+                <div
+                  className="trd-fp-seg"
+                  role="group"
+                  aria-label={t("Min size")}
+                >
+                  {TAPE_MIN_USD_PRESETS.map((preset) => (
+                    <button
+                      key={preset.value}
+                      type="button"
+                      data-testid={`tape-min-${preset.value}`}
+                      className={
+                        tapeMinUsd === preset.value ? "is-selected" : ""
+                      }
+                      onClick={() => setTapeMinUsd(preset.value)}
+                    >
+                      {preset.label}
                     </button>
                   ))}
                 </div>
@@ -1087,10 +847,13 @@ export const OrderflowPane = memo(function OrderflowPane({
                       <div
                         key={row.key}
                         className={`trade-tape-row trd-tape-pro-row mono ${row.side === "buy" ? "is-buy" : "is-sell"} ${row.kind === "liq" ? "is-liq" : ""}`}
+                        onClick={() => onPickPrice?.(row.price, row.side)}
                       >
                         <span className="trd-tape-px">
                           {row.kind === "liq" && (
-                            <em className="trd-liq-tag">LIQ</em>
+                            <em className="trd-liq-tag">
+                              {row.side === "sell" ? "▼" : "▲"} LIQ
+                            </em>
                           )}
                           <span>{formatMarketPrice(row.price)}</span>
                         </span>
@@ -1121,78 +884,8 @@ export const OrderflowPane = memo(function OrderflowPane({
           );
         })()}
 
-      {effectiveTab === "heatmap" && (
-        <div className="trade-pane-body" data-testid="heatmap-tab-view">
-          {!domSupported ? (
-            <div className="trade-pane-empty">
-              {t("Heatmap unavailable for this venue")}
-            </div>
-          ) : !heatmap || (heatmap.slices?.length ?? 0) === 0 ? (
-            <div className="trade-pane-empty">
-              {paneLoading ? t("Loading") : t("Unavailable")}
-            </div>
-          ) : (
-            <HeatmapCanvasView heatmap={heatmap} onPickPrice={onPickPrice} />
-          )}
-        </div>
-      )}
-
       {effectiveTab === "composite" && (
-        <div className="trd-flow-stack">
-          <div className="trd-flow-liqmap" data-testid="orderflow-liqmap">
-            <div className="trd-intel-kpis mono">
-              <span>{t("Liq Map")}</span>
-              <span>
-                {t("Mark")}:{" "}
-                {formatMarketPrice(
-                  liveQuote && liveQuote.price > 0
-                    ? liveQuote.price
-                    : (liqMap?.markPrice ?? 0),
-                )}
-              </span>
-              <span>
-                {t("OI")}: ${formatCompactVolume(liqMap?.openInterestUsd ?? 0)}
-              </span>
-            </div>
-            <div className="trd-liqmap-bars">
-              {(liqMap?.buckets ?? []).slice(0, 14).map((b) => {
-                const maxUsd = Math.max(
-                  ...(liqMap?.buckets ?? []).map(
-                    (x) => x.longLiqUsd + x.shortLiqUsd,
-                  ),
-                  1,
-                );
-                const wLong = Math.min(100, (b.longLiqUsd / maxUsd) * 100);
-                const wShort = Math.min(100, (b.shortLiqUsd / maxUsd) * 100);
-                return (
-                  <div key={b.price} className="trd-liqmap-row mono">
-                    <span className="trd-liqmap-px">
-                      {formatMarketPrice(b.price)}
-                    </span>
-                    <div className="trd-liqmap-track">
-                      {b.longLiqUsd > 0 && (
-                        <span
-                          className="trd-liqmap-bar is-long"
-                          style={{ width: `${wLong}%` }}
-                          title={`Long liq $${formatCompactVolume(b.longLiqUsd)}`}
-                        />
-                      )}
-                      {b.shortLiqUsd > 0 && (
-                        <span
-                          className="trd-liqmap-bar is-short"
-                          style={{ width: `${wShort}%` }}
-                          title={`Short liq $${formatCompactVolume(b.shortLiqUsd)}`}
-                        />
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-              {(liqMap?.buckets ?? []).length === 0 && !paneLoading && (
-                <div className="trade-pane-empty">{t("Unavailable")}</div>
-              )}
-            </div>
-          </div>
+        <div className="trd-flow-stack" data-testid="orderflow-flow-pane">
           <CompositeTabView
             t={t}
             composite={composite}
@@ -1203,18 +896,40 @@ export const OrderflowPane = memo(function OrderflowPane({
         </div>
       )}
 
-      {effectiveTab === "options" && (
-        <OptionsGexTabView
-          t={t}
-          optionsGex={optionsGex}
-          loading={paneLoading}
-          error={paneError}
-          offline={core.mode !== "ready"}
-          optionsExpiry={optionsExpiry}
-          onSelectExpiry={setOptionsExpiry}
-          onPickPrice={onPickPrice}
-        />
-      )}
+      {effectiveTab === "options" &&
+        (!deribitEnabled ? (
+          <div
+            className="trade-pane-body trd-options-disabled"
+            data-testid="options-enable-prompt"
+          >
+            <p className="subtle">
+              {t(
+                "Enable Deribit Options in Data & APIs to view live gamma exposure, call/put walls & IV term structure.",
+              )}
+            </p>
+            {onEnableDeribit && (
+              <button
+                type="button"
+                className="trd-primary-btn"
+                data-testid="options-enable-deribit-btn"
+                onClick={onEnableDeribit}
+              >
+                {t("Enable Deribit")}
+              </button>
+            )}
+          </div>
+        ) : (
+          <OptionsGexTabView
+            t={t}
+            optionsGex={optionsGex}
+            loading={paneLoading}
+            error={paneError}
+            offline={core.mode !== "ready"}
+            optionsExpiry={optionsExpiry}
+            onSelectExpiry={setOptionsExpiry}
+            onPickPrice={onPickPrice}
+          />
+        ))}
     </aside>
   );
 });

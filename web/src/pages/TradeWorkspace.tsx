@@ -152,10 +152,15 @@ import {
   type PaperOrderPreview,
   type TradeLayoutMode,
   type TradeLinkGroup,
+  type TradeTerminalTemplateId,
   type TradeWorkspaceConfig,
   type Watchlist,
   type WatchlistItem,
 } from "../market-data";
+import {
+  getTradeTerminalTemplate,
+  MAX_TRADE_CHART_TILES,
+} from "../components/trade/trade-terminal-templates";
 import {
   cancelSolanaTrigger,
   cancelTradeOrder,
@@ -329,6 +334,7 @@ export function TradeWorkspace() {
   const [tasksPulseNonce, setTasksPulseNonce] = useState(0);
   const [pendingApprovalCount, setPendingApprovalCount] = useState(0);
   const [freeformResetNonce, setFreeformResetNonce] = useState(0);
+  const [addPaneMenuNonce, setAddPaneMenuNonce] = useState(0);
   const [freeformFocusPane, setFreeformFocusPane] = useState<{
     id: FreeformPaneId;
     nonce: number;
@@ -3271,12 +3277,12 @@ export function TradeWorkspace() {
 
   function addFreeformChartTile(): string | null {
     const curTiles = configRef.current.tiles;
-    if (curTiles.length >= 16) return null;
+    if (curTiles.length >= MAX_TRADE_CHART_TILES) return null;
     const base = activeTile ?? curTiles[0];
     if (!base) return null;
     const nextId = `t${curTiles.length + 1}-${Date.now().toString(36).slice(-3)}`;
     setConfig((prev) => {
-      if (prev.tiles.length >= 16) return prev;
+      if (prev.tiles.length >= MAX_TRADE_CHART_TILES) return prev;
       return {
         ...prev,
         activeTileId: nextId,
@@ -3292,6 +3298,64 @@ export function TradeWorkspace() {
       };
     });
     return nextId;
+  }
+
+  function handleSelectTerminalTemplate(tplId: TradeTerminalTemplateId) {
+    const spec = getTradeTerminalTemplate(tplId);
+    if (!spec.modular) {
+      setConfig((prev) => ({
+        ...prev,
+        freeform: false,
+        terminalTemplate: "compact",
+      }));
+      return;
+    }
+    setConfig((prev) => ({
+      ...prev,
+      freeform: true,
+      terminalTemplate: tplId,
+      freeformLayout: undefined,
+      tiles:
+        tplId === "multi_chart" && prev.tiles.length < 4
+          ? ensureTilesForLayout(prev.tiles, "2x2")
+          : prev.tiles,
+    }));
+    setFreeformResetNonce((n) => n + 1);
+  }
+
+  function handleAddOrFocusPane(paneId: FreeformPaneId) {
+    if (!configRef.current.freeform) {
+      setConfig((prev) => ({
+        ...prev,
+        freeform: true,
+        terminalTemplate:
+          prev.terminalTemplate && prev.terminalTemplate !== "compact"
+            ? prev.terminalTemplate
+            : "scalper",
+      }));
+    }
+    setFreeformFocusPane({ id: paneId, nonce: Date.now() });
+  }
+
+  const deribitEnabled = Boolean(
+    enabledExchanges?.some((v) => v.trim().toLowerCase() === "deribit"),
+  );
+
+  async function handleEnableDeribit() {
+    if (core.mode !== "ready") return;
+    try {
+      await updateDataPlugin(core, "deribit", {
+        enabled: true,
+        dataFeedEnabled: true,
+      });
+      setEnabledExchanges((prev) => {
+        const base = prev ? [...prev] : [];
+        if (!base.includes("deribit")) base.push("deribit");
+        return base;
+      });
+    } catch {
+      /* ignore transient enable failure */
+    }
   }
 
   function removeFreeformChartTile(tileId: string) {
@@ -4976,6 +5040,11 @@ export function TradeWorkspace() {
           onToggleWatchlist={() => void handleToggleWatchlist()}
           feedsActive={feedsActive}
           feedsBusy={feedsBusy}
+          terminalTemplate={config.terminalTemplate ?? "compact"}
+          freeform={Boolean(config.freeform)}
+          onSelectTerminalTemplate={handleSelectTerminalTemplate}
+          onAddPane={handleAddOrFocusPane}
+          addPaneMenuNonce={addPaneMenuNonce}
           portfolioPill={
             <TradePortfolioPill
               core={core}
@@ -5021,6 +5090,7 @@ export function TradeWorkspace() {
               layout={config.layout}
               layoutPreset={preferences.layoutPreset}
               freeform={Boolean(config.freeform)}
+              terminalTemplate={config.terminalTemplate ?? "compact"}
               syncCrosshair={config.syncCrosshair}
               syncSymbol={Boolean(config.syncSymbol)}
               syncInterval={Boolean(config.syncInterval)}
@@ -5036,9 +5106,18 @@ export function TradeWorkspace() {
                 setConfig((prev) =>
                   Boolean(prev.freeform) === enabled
                     ? prev
-                    : { ...prev, freeform: enabled },
+                    : {
+                        ...prev,
+                        freeform: enabled,
+                        ...(enabled &&
+                        (!prev.terminalTemplate ||
+                          prev.terminalTemplate === "compact")
+                          ? { terminalTemplate: "scalper" }
+                          : {}),
+                      },
                 )
               }
+              onSelectTerminalTemplate={handleSelectTerminalTemplate}
               onResetFreeform={() => {
                 setConfig((prev) => ({
                   ...prev,
@@ -5047,9 +5126,7 @@ export function TradeWorkspace() {
                 }));
                 setFreeformResetNonce((n) => n + 1);
               }}
-              onFocusFreeformPane={(paneId) =>
-                setFreeformFocusPane({ id: paneId, nonce: Date.now() })
-              }
+              onFocusFreeformPane={handleAddOrFocusPane}
               onToggleCrosshair={() =>
                 setConfig((prev) => ({
                   ...prev,
@@ -5171,6 +5248,7 @@ export function TradeWorkspace() {
           layoutPreset={preferences.layoutPreset}
           workspaceId={activeWorkspace.id}
           freeform={Boolean(config.freeform)}
+          terminalTemplate={config.terminalTemplate ?? "compact"}
           freeformResetNonce={freeformResetNonce}
           freeformFocusPane={freeformFocusPane}
           onSaveFreeformLayout={(nextLayout) =>
@@ -5181,6 +5259,48 @@ export function TradeWorkspace() {
           }
           onAddFreeformChartTile={addFreeformChartTile}
           onRemoveFreeformChartTile={removeFreeformChartTile}
+          onOpenAddPane={() => setAddPaneMenuNonce((n) => n + 1)}
+          onResetFreeform={() => {
+            setConfig((prev) => ({
+              ...prev,
+              freeform: true,
+              freeformLayout: undefined,
+            }));
+            setFreeformResetNonce((n) => n + 1);
+          }}
+          onSelectTerminalTemplate={handleSelectTerminalTemplate}
+          deribitEnabled={deribitEnabled}
+          onEnableDeribit={() => void handleEnableDeribit()}
+          onReplayJournalEntry={(entry) => {
+            const v =
+              entry.venue && entry.venue !== "paper"
+                ? entry.venue
+                : activeTile?.venue || "hyperliquid";
+            if (activeTile) {
+              updateTile({
+                ...activeTile,
+                venue: v,
+                symbol: entry.symbol,
+                coinId: undefined,
+                label: entry.symbol,
+                pool: undefined,
+              });
+            }
+            setJournalReplayOverlay({
+              id: entry.id,
+              venue: v,
+              symbol: entry.symbol,
+              side: entry.side,
+              entryPrice: entry.entryPrice,
+              exitPrice: entry.exitPrice,
+              stopPrice: entry.stopPrice,
+              targetPrice: entry.targetPrice,
+              pnlUsd: entry.pnlUsd,
+              pnlR: entry.pnlR ?? 0,
+              createdAt: entry.createdAt,
+              closedAt: entry.closedAt,
+            });
+          }}
           popoutPane={popoutPane}
           popoutTileId={popoutTileId}
           activeTile={activeTile}

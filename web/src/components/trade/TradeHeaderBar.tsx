@@ -5,6 +5,8 @@ import {
   ChevronDown,
   Copy,
   Database,
+  LayoutGrid,
+  Plus,
   Radio,
   RefreshCw,
   Shield,
@@ -23,8 +25,15 @@ import {
   venueDisplayName,
   type ChartTileConfig,
   type CustomFeedSummary,
+  type FreeformPaneId,
   type Instrument,
+  type TradeTerminalTemplateId,
 } from "../../market-data";
+import {
+  getTradeTerminalTemplate,
+  TRADE_PANE_CATALOG,
+  TRADE_TERMINAL_TEMPLATES,
+} from "./trade-terminal-templates";
 import {
   BASE58_MINT_RE,
   type SolanaTokenMeta,
@@ -56,6 +65,11 @@ export function TradeHeaderBar({
   onToggleWatchlist,
   feedsActive,
   feedsBusy,
+  terminalTemplate = "compact",
+  freeform = false,
+  onSelectTerminalTemplate,
+  onAddPane,
+  addPaneMenuNonce = 0,
   portfolioPill,
   workspaceMenu,
   killSwitchActive,
@@ -87,6 +101,11 @@ export function TradeHeaderBar({
   onToggleWatchlist?: () => void;
   feedsActive: boolean;
   feedsBusy: boolean;
+  terminalTemplate?: TradeTerminalTemplateId;
+  freeform?: boolean;
+  onSelectTerminalTemplate?: (tpl: TradeTerminalTemplateId) => void;
+  onAddPane?: (paneId: FreeformPaneId) => void;
+  addPaneMenuNonce?: number;
   portfolioPill?: ReactNode;
   workspaceMenu?: ReactNode;
   killSwitchActive: boolean;
@@ -106,12 +125,25 @@ export function TradeHeaderBar({
 }) {
   const [marketPickerOpen, setMarketPickerOpen] = useState(false);
   const [auditOpen, setAuditOpen] = useState(false);
+  const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
+  const [addPaneOpen, setAddPaneOpen] = useState(false);
   const [mintCopied, setMintCopied] = useState(false);
   const marketPickerRef = useRef<HTMLDivElement | null>(null);
   const auditPopoverRef = useRef<HTMLDivElement | null>(null);
+  const templateMenuRef = useRef<HTMLDivElement | null>(null);
+  const addPaneMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!marketPickerOpen && !auditOpen) return;
+    if (addPaneMenuNonce > 0) {
+      setAddPaneOpen(true);
+      setTemplateMenuOpen(false);
+    }
+  }, [addPaneMenuNonce]);
+
+  useEffect(() => {
+    if (!marketPickerOpen && !auditOpen && !templateMenuOpen && !addPaneOpen) {
+      return;
+    }
     const onDown = (e: Event) => {
       if (
         marketPickerOpen &&
@@ -122,11 +154,22 @@ export function TradeHeaderBar({
       if (auditOpen && !auditPopoverRef.current?.contains(e.target as Node)) {
         setAuditOpen(false);
       }
+      if (
+        templateMenuOpen &&
+        !templateMenuRef.current?.contains(e.target as Node)
+      ) {
+        setTemplateMenuOpen(false);
+      }
+      if (addPaneOpen && !addPaneMenuRef.current?.contains(e.target as Node)) {
+        setAddPaneOpen(false);
+      }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setMarketPickerOpen(false);
         setAuditOpen(false);
+        setTemplateMenuOpen(false);
+        setAddPaneOpen(false);
       }
     };
     document.addEventListener("pointerdown", onDown);
@@ -135,7 +178,7 @@ export function TradeHeaderBar({
       document.removeEventListener("pointerdown", onDown);
       document.removeEventListener("keydown", onKey);
     };
-  }, [marketPickerOpen, auditOpen]);
+  }, [marketPickerOpen, auditOpen, templateMenuOpen, addPaneOpen]);
 
   const normVenue = activeTile?.venue.trim().toLowerCase() || "";
   const isHl = normVenue === "hyperliquid";
@@ -557,6 +600,126 @@ export function TradeHeaderBar({
 
       <div className="wt-subbar-actions trd-subbar-right">
         {portfolioPill}
+        {onSelectTerminalTemplate && (
+          <div className="trd-ws-anchor" ref={templateMenuRef}>
+            <button
+              type="button"
+              className={`trd-tpl-trigger ${templateMenuOpen || freeform ? "is-active" : ""}`}
+              data-testid="trade-template-trigger"
+              aria-haspopup="menu"
+              aria-expanded={templateMenuOpen}
+              title={t("Templates")}
+              onClick={() => {
+                setTemplateMenuOpen((v) => !v);
+                setAddPaneOpen(false);
+              }}
+            >
+              <LayoutGrid size={12} aria-hidden="true" />
+              <span className="trd-tpl-trigger-lbl">
+                {t(
+                  getTradeTerminalTemplate(
+                    freeform ? terminalTemplate : "compact",
+                  ).labelKey,
+                )}
+              </span>
+              <ChevronDown size={11} aria-hidden="true" />
+            </button>
+            {templateMenuOpen && (
+              <div
+                className="trd-tpl-popover"
+                role="menu"
+                data-testid="trade-template-menu"
+                aria-label={t("Templates")}
+              >
+                {TRADE_TERMINAL_TEMPLATES.map((tpl) => {
+                  const isCurrent =
+                    (tpl.modular && freeform && terminalTemplate === tpl.id) ||
+                    (!tpl.modular && !freeform);
+                  return (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={isCurrent}
+                      data-testid={`trade-template-btn-${tpl.id}`}
+                      className={`trd-tpl-row ${isCurrent ? "is-selected" : ""}`}
+                      onClick={() => {
+                        onSelectTerminalTemplate(tpl.id);
+                        setTemplateMenuOpen(false);
+                      }}
+                    >
+                      <span className="trd-tpl-row-head">
+                        <strong>{t(tpl.labelKey)}</strong>
+                        {isCurrent && <Check size={12} aria-hidden="true" />}
+                      </span>
+                      <small className="subtle">{t(tpl.descriptionKey)}</small>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+        {onAddPane && (
+          <div className="trd-ws-anchor" ref={addPaneMenuRef}>
+            <button
+              type="button"
+              className={`trd-tpl-trigger ${addPaneOpen ? "is-active" : ""}`}
+              data-testid="trade-add-pane-trigger"
+              aria-haspopup="menu"
+              aria-expanded={addPaneOpen}
+              aria-label={t("Add pane")}
+              title={t("Add pane")}
+              onClick={() => {
+                setAddPaneOpen((v) => !v);
+                setTemplateMenuOpen(false);
+              }}
+            >
+              <Plus size={12} aria-hidden="true" />
+              <span className="trd-tpl-trigger-lbl">{t("Pane")}</span>
+            </button>
+            {addPaneOpen && (
+              <div
+                className="trd-pane-catalog-popover"
+                role="menu"
+                data-testid="trade-add-pane-menu"
+                aria-label={t("Add pane")}
+              >
+                {(
+                  [
+                    { id: "trading", label: "Trading" },
+                    { id: "workflow", label: "Workflow" },
+                    { id: "news", label: "News" },
+                  ] as const
+                ).map((grp) => (
+                  <div className="trd-pane-cat-group" key={grp.id}>
+                    <span className="trd-ws-section-label">{t(grp.label)}</span>
+                    <div className="trd-pane-cat-grid">
+                      {TRADE_PANE_CATALOG.filter((p) => p.group === grp.id).map(
+                        (pane) => (
+                          <button
+                            key={pane.id}
+                            type="button"
+                            role="menuitem"
+                            data-testid={`trade-add-pane-${pane.id}`}
+                            className="trd-pane-cat-btn"
+                            title={t(pane.descriptionKey)}
+                            onClick={() => {
+                              onAddPane(pane.id);
+                              setAddPaneOpen(false);
+                            }}
+                          >
+                            {t(pane.labelKey)}
+                          </button>
+                        ),
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         {workspaceMenu}
 
         {(onOpenStrategies || onOpenJournal || onOpenDataApis) && (

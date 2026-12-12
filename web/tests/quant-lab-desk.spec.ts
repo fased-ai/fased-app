@@ -160,7 +160,7 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
   await page.getByTestId("strategies-open-trade-btn").click();
   await expect(page).toHaveURL(/#trade$/);
   if (isMobile) {
-    await page.getByTestId("trade-mobile-tab-trade").click();
+    await page.getByTestId("trade-mobile-tab-ticket").click();
   }
   const paperSummary = page.getByTestId("trade-paper-summary");
   await expect(paperSummary).toBeVisible();
@@ -188,7 +188,7 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
 
   await page.getByLabel("Quantity", { exact: true }).fill("0.1");
   if (isMobile) {
-    await page.getByTestId("trade-mobile-tab-trade").click();
+    await page.getByTestId("trade-mobile-tab-ticket").click();
   }
   await page.getByTestId("trade-submit-buy-btn").click();
 
@@ -316,7 +316,7 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
     page.getByRole("heading", { name: "Trade", exact: true, level: 1 }),
   ).toBeVisible();
   if (isMobile) {
-    await page.getByTestId("trade-mobile-tab-trade").click();
+    await page.getByTestId("trade-mobile-tab-ticket").click();
   }
   await expect(page.getByTestId("trade-paper-summary")).toBeVisible();
   await expect(page.getByTestId("lab-tab-desk")).toHaveCount(0);
