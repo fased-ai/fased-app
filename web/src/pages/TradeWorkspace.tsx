@@ -225,6 +225,7 @@ import {
   importWorkspaceStoreJson,
   loadTradeWorkspaceStore,
   renameTradeWorkspace,
+  resetActiveWorkspace,
   resolvePopoutFromHash,
   resolveWorkspaceFromHash,
   saveTradeWorkspaceStore,
@@ -5160,6 +5161,11 @@ export function TradeWorkspace() {
               onDelete={(id) =>
                 setWsStore((prev) => deleteTradeWorkspace(prev, id))
               }
+              onResetWorkspace={() => {
+                setWsStore((prev) => resetActiveWorkspace(prev));
+                update({ layoutPreset: "default" });
+                setFreeformResetNonce((n) => n + 1);
+              }}
               onToggleCompactTabs={() =>
                 setWsStore((prev) => toggleCompactTabs(prev))
               }

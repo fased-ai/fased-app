@@ -806,25 +806,21 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await catDialog.getByLabel("Category name", { exact: true }).fill("DeFi");
   await catDialog.getByRole("button", { name: "Add", exact: true }).click();
   await expect(catDialog).toHaveCount(0);
-  await expect(watchlist.getByTestId("watchlist-section-defi")).toBeVisible();
+  const defiSec = watchlist.getByTestId("watchlist-section-defi");
+  await defiSec.scrollIntoViewIfNeeded();
+  await expect(defiSec).toBeVisible();
+  await defiSec.hover();
   await watchlist.getByTestId("watchlist-del-section-defi").click({
     force: true,
   });
   await expect(watchlist.getByTestId("watchlist-section-defi")).toHaveCount(0);
-  await expect(
-    watchlist.getByRole("button", { name: "Hyperliquid", exact: true }),
-  ).toBeVisible();
-  await expect(
-    watchlist.getByRole("button", { name: "Lighter", exact: true }),
-  ).toBeVisible();
-  await expect(
-    watchlist.getByRole("button", { name: "Solana", exact: true }),
-  ).toBeVisible();
-  for (const hiddenVenue of ["Binance", "Bybit", "OKX", "Coinbase", "Kraken"]) {
-    await expect(
-      watchlist.getByRole("button", { name: hiddenVenue, exact: true }),
-    ).toHaveCount(0);
-  }
+  const venueFilterSelect = watchlist.getByTestId("watchlist-venue-filter");
+  await expect(venueFilterSelect).toBeVisible();
+  await expect(venueFilterSelect).toContainText("All exchanges");
+  await expect(venueFilterSelect).toContainText("Hyperliquid");
+  await expect(venueFilterSelect).toContainText("Lighter");
+  await expect(venueFilterSelect).toContainText("Solana");
+  await expect(venueFilterSelect).toContainText("Binance");
   await watchlist
     .getByRole("button", { name: "Add to watchlist", exact: true })
     .click();
@@ -832,23 +828,21 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     name: "Add to watchlist",
     exact: true,
   });
-  const venueGroup = addDialog.getByRole("group", {
-    name: "Watchlist venue",
-    exact: true,
-  });
-  await expect(
-    venueGroup.getByRole("button", { name: "Hyperliquid", exact: true }),
-  ).toBeVisible();
-  await expect(
-    venueGroup.getByRole("button", { name: "Lighter", exact: true }),
-  ).toBeVisible();
-  await expect(
-    venueGroup.getByRole("button", { name: "Solana", exact: true }),
-  ).toBeVisible();
-  for (const hiddenVenue of ["Binance", "Bybit", "OKX", "Coinbase", "Kraken"]) {
-    await expect(
-      venueGroup.getByRole("button", { name: hiddenVenue, exact: true }),
-    ).toHaveCount(0);
+  const venueSelect = addDialog.getByTestId("watchlist-add-venue");
+  await expect(venueSelect).toBeVisible();
+  for (const supportedVenue of [
+    "All exchanges",
+    "Hyperliquid",
+    "Lighter",
+    "Solana",
+    "Binance",
+    "Bybit",
+    "OKX",
+    "Coinbase",
+    "Kraken",
+    "Indices",
+  ]) {
+    await expect(venueSelect).toContainText(supportedVenue);
   }
   await addDialog.getByLabel("Add ticker", { exact: true }).fill("DOGE");
   await addDialog.getByRole("button", { name: "Add", exact: true }).click();

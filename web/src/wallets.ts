@@ -1514,6 +1514,16 @@ export async function updateVenueAccountPolicy(
   );
 }
 
+export async function renameVenueAccount(
+  core: CoreRequestOnly,
+  id: string,
+  name: string,
+): Promise<{ account: VenueAccountPublic }> {
+  return core.request(`wallets/venues/${encodeURIComponent(id)}`, "PATCH", {
+    name: name.trim(),
+  });
+}
+
 export async function deleteVenueAccount(
   core: CoreRequestOnly,
   id: string,

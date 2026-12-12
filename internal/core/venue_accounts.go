@@ -834,6 +834,43 @@ func (s *Store) UpdateVenueAccountPolicy(ctx context.Context, id string, pol Ven
 	return VenueAccountPublic{}, errors.New("venue account not found")
 }
 
+// RenameVenueAccount updates the display name of an API wallet account without
+// touching credentials or execution policy (parity with Solana/EVM wallet rename).
+func (s *Store) RenameVenueAccount(_ context.Context, id, name string) (VenueAccountPublic, error) {
+	cleanID := strings.TrimSpace(id)
+	cleanName := strings.TrimSpace(name)
+	if cleanName == "" {
+		return VenueAccountPublic{}, errors.New("wallet name is required")
+	}
+	if len(cleanName) > 64 {
+		return VenueAccountPublic{}, errors.New("wallet name must be 64 characters or fewer")
+	}
+	for _, r := range cleanName {
+		if r < 0x20 || r == 0x7f {
+			return VenueAccountPublic{}, errors.New("wallet name contains invalid control characters")
+		}
+	}
+	venueAccountsMu.Lock()
+	defer venueAccountsMu.Unlock()
+	list, err := s.loadVenueAccountsLocked()
+	if err != nil {
+		return VenueAccountPublic{}, err
+	}
+	for i := range list {
+		if list[i].ID == cleanID {
+			list[i].Name = cleanName
+			list[i].UpdatedAt = time.Now().UTC().Unix()
+			if err := s.saveVenueAccountsLocked(list); err != nil {
+				return VenueAccountPublic{}, err
+			}
+			pub := list[i].VenueAccountPublic
+			enrichVenueBrokerPublic(&pub)
+			return pub, nil
+		}
+	}
+	return VenueAccountPublic{}, errors.New("venue account not found")
+}
+
 // SetVenueAccountLiveTrading activates or pauses live Mainnet trading for a single API wallet.
 // When enabling a Mainnet wallet, any other Mainnet API wallets without an explicit setting are
 // pinned to false so enabling one wallet never silently activates sibling Mainnet wallets.
@@ -3727,10 +3764,36 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 				return
 			}
 			var in struct {
-				Policy             VenueAccountPolicy `json:"policy"`
-				BuilderFeeApproved *bool              `json:"builderFeeApproved,omitempty"`
+				Name               *string             `json:"name,omitempty"`
+				Label              *string             `json:"label,omitempty"`
+				Policy             *VenueAccountPolicy `json:"policy,omitempty"`
+				BuilderFeeApproved *bool               `json:"builderFeeApproved,omitempty"`
 			}
 			if !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
+				return
+			}
+			var nextName *string
+			if in.Name != nil {
+				nextName = in.Name
+			} else if in.Label != nil {
+				nextName = in.Label
+			}
+			// Label-only rename: no custody step-up required (exact parity with Solana & EVM wallet rename).
+			if nextName != nil && in.Policy == nil && in.BuilderFeeApproved == nil {
+				updated, err := h.store.RenameVenueAccount(ctx, id, *nextName)
+				if err != nil {
+					status := 400
+					if strings.Contains(strings.ToLower(err.Error()), "not found") {
+						status = 404
+					}
+					writeError(w, status, err.Error())
+					return
+				}
+				writeJSON(w, 200, map[string]any{"account": updated})
+				return
+			}
+			if in.Policy == nil && in.BuilderFeeApproved == nil {
+				writeError(w, 400, "policy or name update required")
 				return
 			}
 			callCtx := ctx
@@ -3745,7 +3808,13 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 				}
 				callCtx = authCtx
 			}
-			updated, err := h.store.UpdateVenueAccountPolicy(callCtx, id, in.Policy, in.BuilderFeeApproved)
+			var pol VenueAccountPolicy
+			if in.Policy != nil {
+				pol = *in.Policy
+			} else if existing, lErr := h.store.loadVenueAccountRecord(id); lErr == nil {
+				pol = existing.Policy
+			}
+			updated, err := h.store.UpdateVenueAccountPolicy(callCtx, id, pol, in.BuilderFeeApproved)
 			if err != nil {
 				if errors.Is(err, custody.ErrOwnerAuthRequired) || errors.Is(err, custody.ErrVaultLocked) || errors.Is(err, custody.ErrProtectedKEKUnavailable) {
 					writeCustodyError(w, err)
@@ -3753,6 +3822,14 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 				}
 				writeError(w, 400, err.Error())
 				return
+			}
+			if nextName != nil {
+				if renamed, rErr := h.store.RenameVenueAccount(ctx, id, *nextName); rErr == nil {
+					updated = renamed
+				} else {
+					writeError(w, 400, rErr.Error())
+					return
+				}
 			}
 			writeJSON(w, 200, map[string]any{"account": updated})
 		case http.MethodDelete:

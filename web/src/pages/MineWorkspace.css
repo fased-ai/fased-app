@@ -4812,6 +4812,7 @@ dialog.mine-dialog .wrx-dialog-done-sm {
 
 .wrx.fased-mine-root .mine-composer-tabs.wrx-composer-tabs button {
   height: 40px;
+  border-radius: 0;
   border-bottom: 2px solid transparent;
 }
 
@@ -9655,6 +9656,7 @@ dialog.mine-dialog .wrx-portfolio-all-badge {
   button {
   height: 40px;
   border: 0;
+  border-radius: 0;
   border-bottom: 2px solid transparent;
   background: transparent;
   color: var(--wt-muted);

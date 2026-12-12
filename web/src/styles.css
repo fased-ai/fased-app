@@ -410,6 +410,7 @@ button {
   font-size: 11px;
   color: var(--wt-muted);
   padding: 0 0 13px;
+  border-radius: 0;
   border-bottom: 2px solid transparent;
   white-space: nowrap;
 }

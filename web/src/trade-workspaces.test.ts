@@ -15,6 +15,7 @@ import {
   loadTradeWorkspaceStore,
   pruneDeletedTradeWorkspaceScripts,
   renameTradeWorkspace,
+  resetActiveWorkspace,
   resolveWorkspaceFromHash,
   saveTradeWorkspaceStore,
   saveWorkspaceAsTemplate,
@@ -266,5 +267,26 @@ describe("trade-workspaces", () => {
     // Verify returned config is deep-cloned (mutating doesn't alter stored template)
     activeCfg.tiles[0].symbol = "ETH-USDC";
     expect(applied.templates[0].config.tiles[0].symbol).toBe("SOL-USDC");
+  });
+
+  it("resets the active workspace back to default config while preserving its id and name", () => {
+    let store = defaultTradeWorkspaceStore();
+    store = renameTradeWorkspace(store, store.activeWorkspaceId, "Scalp Desk");
+    const dirty = getActiveWorkspace(store).config;
+    dirty.freeform = true;
+    dirty.layout = "2x2";
+    dirty.linkGroup = "blue";
+    dirty.tiles[0].symbol = "SOL";
+    store = updateActiveWorkspaceConfig(store, dirty);
+
+    const reset = resetActiveWorkspace(store);
+    const active = getActiveWorkspace(reset);
+    expect(active.id).toBe(store.activeWorkspaceId);
+    expect(active.name).toBe("Scalp Desk");
+    const def = defaultTradeWorkspaceConfig();
+    expect(active.config.layout).toBe(def.layout);
+    expect(active.config.freeform).toBe(def.freeform);
+    expect(active.config.linkGroup).toBe(def.linkGroup);
+    expect(active.config.tiles[0].symbol).toBe(def.tiles[0].symbol);
   });
 });
