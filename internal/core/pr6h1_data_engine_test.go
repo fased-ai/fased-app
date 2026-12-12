@@ -75,12 +75,30 @@ func TestPR6H1FeedBootstrapScopesUserDisabledAndStorageEndpoints(t *testing.T) {
 		t.Fatalf("expected binance re-enabled after forceReset=true")
 	}
 
-	// 4b. Stopping ALL feeds ("Stop Feeds" flow) followed by core-feeds/start must recover instead of staying stuck at 0 feeds.
+	// 4b. Stopping ALL UI toggle feeds ("Stop Feeds" flow, leaving rugcheck & kraken untouched) followed by core-feeds/start must recover.
 	for _, id := range CoreMarketFeedPluginIDs {
+		if id == "rugcheck" || id == "kraken" {
+			continue
+		}
 		if _, err := st.UpdateDataPlugin(t.Context(), id, DataPluginPatch{Enabled: &off}); err != nil {
 			t.Fatalf("disable %s: %v", id, err)
 		}
 	}
+	// Also simulate kraken never having been enabled before Stop Feeds.
+	if _, err := st.UpdateDataPlugin(t.Context(), "kraken", DataPluginPatch{Enabled: &off}); err != nil {
+		t.Fatalf("disable kraken: %v", err)
+	}
+	// Clear kraken UserDisabled directly to mirror a feed that was never enabled prior to Stop Feeds.
+	st.pluginsMu.Lock()
+	if doc, err := st.loadDataPluginsLocked(); err == nil {
+		for i := range doc.Plugins {
+			if doc.Plugins[i].ID == "kraken" {
+				doc.Plugins[i].UserDisabled = false
+			}
+		}
+		_ = st.saveDataPluginsLocked(doc)
+	}
+	st.pluginsMu.Unlock()
 	if st.isMarketVenueEnabled("hyperliquid") {
 		t.Fatalf("expected all feeds stopped")
 	}

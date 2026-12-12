@@ -1170,16 +1170,28 @@ func (s *Store) BootstrapMarketFeeds(scope string, forceReset bool) (BootstrapFe
 	var enabledIDs []string
 	var skippedIDs []string
 	changed := false
-	// If every target feed was previously stopped (e.g. via "Stop Feeds" -> zero-feeds state),
+	// If all primary trading venues (hyperliquid, lighter, solana) were explicitly stopped
+	// (e.g. via "Stop Feeds" -> zero-feeds state) and zero target exchanges are currently active,
 	// clicking "Start Feeds" / bootstrap must recover the scope rather than staying stuck at 0 feeds.
-	allTargetDisabled := true
+	anyTargetEnabled := false
+	allPrimaryUserDisabled := true
+	primaryCount := 0
 	for i := range doc.Plugins {
-		if want[doc.Plugins[i].ID] && !doc.Plugins[i].UserDisabled {
-			allTargetDisabled = false
-			break
+		p := doc.Plugins[i]
+		if !want[p.ID] || p.Kind == "solana_security" {
+			continue
+		}
+		if p.Enabled && p.DataFeedEnabled {
+			anyTargetEnabled = true
+		}
+		if p.ID == "hyperliquid" || p.ID == "lighter" || p.ID == "solana" {
+			primaryCount++
+			if !p.UserDisabled {
+				allPrimaryUserDisabled = false
+			}
 		}
 	}
-	effectiveReset := forceReset || allTargetDisabled
+	effectiveReset := forceReset || (!anyTargetEnabled && primaryCount > 0 && allPrimaryUserDisabled)
 	for i := range doc.Plugins {
 		if !want[doc.Plugins[i].ID] {
 			continue
