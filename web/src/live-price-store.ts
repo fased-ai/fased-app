@@ -78,6 +78,10 @@ function normalizeSymbolCore(venueKey: string, rawSymbol: string): string {
     else if (up.endsWith("-USD")) up = up.slice(0, -4);
     return up;
   }
+  if (venueKey === "binance") {
+    // Keep Binance Futures (e.g. BTCUSDT-PERP) distinct from Spot (BTCUSDT).
+    return trimmed.toUpperCase();
+  }
   const up = trimmed.toUpperCase();
   return up.endsWith("-PERP") ? up.slice(0, -5) : up;
 }
@@ -293,6 +297,7 @@ class LivePriceStore {
       ask?: number;
       change24hPct?: number;
       prevDayPrice?: number;
+      volume24hUsd?: number;
       updatedAt?: number;
     },
   ): void {
@@ -304,6 +309,7 @@ class LivePriceStore {
       ask: opts?.ask,
       change24hPct: opts?.change24hPct,
       prevDayPrice: opts?.prevDayPrice,
+      volume24hUsd: opts?.volume24hUsd,
       source: opts?.source ?? "trade",
       updatedAt: opts?.updatedAt,
     });

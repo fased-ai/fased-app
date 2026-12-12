@@ -456,8 +456,10 @@ func ParseLighterOrderBookDetailsForVenue(raw []byte, venue string, nowSec int64
 			Volume24hUSD:    volQuote,
 			OpenInterestUSD: oiUSD,
 			FundingRate:     funding,
+			Funding8hRate:   funding * 8,
 			SzDecimals:      sizeDec,
 			AssetIndex:      row.MarketID,
+			IsSpot:          isSpot,
 			UpdatedAt:       nowSec,
 		})
 	}

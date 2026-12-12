@@ -49,6 +49,7 @@ import {
   fetchScreenerHeatmap,
   fetchSeasonality,
   inferWatchlistSection,
+  startCoreMarketFeeds,
   type DeFiLlamaIntelSnapshot,
   type EconomicCalendarSnapshot,
   type Instrument,
@@ -58,6 +59,7 @@ import {
   type SeasonalitySnapshot,
   type WatchlistItem,
 } from "../../market-data";
+import { BASE58_MINT_RE, lookupSolanaTokenMeta } from "../../wallets";
 import {
   activateIntelPacks,
   baseTickerFromSymbol,
@@ -419,6 +421,7 @@ export function NewsCommandTerminal({
     if (!packIds.length || core.mode !== "ready" || activatingPacks) return;
     setActivatingPacks(true);
     try {
+      await startCoreMarketFeeds(core).catch(() => {});
       const res = await activateIntelPacks(core, packIds, true);
       if (res.activated > 0) {
         setPackBanner({
@@ -555,6 +558,55 @@ export function NewsCommandTerminal({
       if (marketSnap) setInstruments(marketSnap.instruments);
       if (wlSnap && wlSnap.items.length > 0) {
         setWatchlistItems(wlSnap.items);
+        const solMints = Array.from(
+          new Set(
+            wlSnap.items
+              .filter(
+                (it) =>
+                  it.venue.toLowerCase() === "solana" &&
+                  BASE58_MINT_RE.test(it.symbol.trim()),
+              )
+              .map((it) => it.symbol.trim()),
+          ),
+        ).slice(0, 30);
+        if (solMints.length > 0) {
+          void lookupSolanaTokenMeta(core, solMints)
+            .then((metaRes) => {
+              if (!active || !metaRes?.tokens) return;
+              const solInstruments: Instrument[] = [];
+              for (const [mint, meta] of Object.entries(metaRes.tokens)) {
+                if (!meta) continue;
+                solInstruments.push({
+                  venue: "solana",
+                  symbol: mint,
+                  base: meta.symbol || mint.slice(0, 6),
+                  quote: "USD",
+                  assetClass: "solana_spl",
+                  markPrice: meta.priceUsd ?? 0,
+                  change24hPct: meta.change24hPct ?? undefined,
+                  volume24hUsd: meta.volume24hUsd,
+                  updatedAt: Math.floor(Date.now() / 1000),
+                });
+              }
+              if (solInstruments.length > 0) {
+                setInstruments((prev) => {
+                  const existing = new Set(
+                    prev.map(
+                      (i) =>
+                        `${i.venue.toLowerCase()}:${i.symbol.toUpperCase()}`,
+                    ),
+                  );
+                  const merged = [...prev];
+                  for (const si of solInstruments) {
+                    const k = `solana:${si.symbol.toUpperCase()}`;
+                    if (!existing.has(k)) merged.push(si);
+                  }
+                  return merged;
+                });
+              }
+            })
+            .catch(() => {});
+        }
       }
       if (cal) setCalendar(cal);
       if (scr) setScreener(scr);

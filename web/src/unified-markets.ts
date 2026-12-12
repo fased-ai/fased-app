@@ -267,7 +267,9 @@ export async function loadUnifiedMarketSnapshot(
       paperVenues: enabledVenues.filter((v) => isPaperReferenceVenue(v)),
       fetchedAt: Date.now(),
     };
-    cachedSnapshot = snap;
+    if (instruments.length > 0) {
+      cachedSnapshot = snap;
+    }
     return snap;
   })().finally(() => {
     inflightSnapshot = null;

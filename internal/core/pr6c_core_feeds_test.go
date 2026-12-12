@@ -1,0 +1,114 @@
+package core
+
+import (
+	"encoding/json"
+	"net/http"
+	"testing"
+)
+
+func TestPR6CCoreFeedsStartInstitutionalRoutesAndBatchIcons(t *testing.T) {
+	t.Parallel()
+	store := fixtureStore(t)
+	store.providerFixture = true
+	store.enforceDataPlugins = true
+
+	ts, token, csrf := startV2HTTPTestServer(t, store)
+
+	// Before core-feeds/start, hyperliquid / binance / solana are disabled by default.
+	if store.isMarketVenueEnabled("hyperliquid") || store.isMarketVenueEnabled("binance") || store.isMarketVenueEnabled("solana") {
+		t.Fatalf("expected venues disabled by default when enforceDataPlugins=true")
+	}
+
+	// POST /api/v1/market/core-feeds/start atomically activates the 5 canonical core data feeds
+	// without enabling live TradingEnabled.
+	resp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/market/core-feeds/start", ts.URL, token, csrf, "", "application/json")
+	if resp.StatusCode != 200 {
+		t.Fatalf("POST /api/v1/market/core-feeds/start status=%d", resp.StatusCode)
+	}
+	var startDoc struct {
+		Enabled []string `json:"enabled"`
+		Count   int      `json:"count"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&startDoc); err != nil {
+		t.Fatalf("decode core-feeds/start: %v", err)
+	}
+	resp.Body.Close()
+	if startDoc.Count != 5 {
+		t.Fatalf("expected 5 core feeds enabled, got %d (%v)", startDoc.Count, startDoc.Enabled)
+	}
+	for _, v := range []string{"hyperliquid", "lighter", "solana", "binance", "yahoo"} {
+		if !store.isMarketVenueEnabled(v) {
+			t.Fatalf("expected core venue %q enabled after core-feeds/start", v)
+		}
+	}
+	pluginsResp, err := store.ListDataPlugins()
+	if err != nil {
+		t.Fatalf("ListDataPlugins: %v", err)
+	}
+	seenNew := map[string]bool{}
+	for _, p := range pluginsResp.Plugins {
+		if p.ID == "hyperliquid" && p.TradingEnabled {
+			t.Fatalf("core-feeds/start must NOT flip TradingEnabled on hyperliquid")
+		}
+		switch p.ID {
+		case "geckoterminal_dex", "cftc_cot", "us_treasury", "defillama", "etf_flows", "btc_onchain":
+			seenNew[p.ID] = true
+		}
+	}
+	if len(seenNew) != 6 {
+		t.Fatalf("expected all 6 new institutional/on-chain built-in plugins in catalog, got %v", seenNew)
+	}
+
+	// GET /api/v1/solana/token-icons returns batch data URIs.
+	iconResp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/solana/token-icons?mints=So11111111111111111111111111111111111111112,EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "", token, "", "", "application/json")
+	if iconResp.StatusCode != 200 {
+		t.Fatalf("GET /api/v1/solana/token-icons status=%d", iconResp.StatusCode)
+	}
+	var iconDoc struct {
+		Icons map[string]string `json:"icons"`
+	}
+	if err := json.NewDecoder(iconResp.Body).Decode(&iconDoc); err != nil {
+		t.Fatalf("decode token-icons: %v", err)
+	}
+	iconResp.Body.Close()
+	if len(iconDoc.Icons) != 2 {
+		t.Fatalf("expected 2 batch solana icons, got %d", len(iconDoc.Icons))
+	}
+
+	// Verify all 4 new institutional intel routes return 200 OK.
+	for _, path := range []string{
+		"/api/v1/market/intel/cot",
+		"/api/v1/market/intel/treasury-yields?days=30",
+		"/api/v1/market/intel/etf-flows",
+		"/api/v1/market/intel/btc-onchain",
+	} {
+		r := doV2JSONRequest(t, http.MethodGet, ts.URL+path, "", token, "", "", "application/json")
+		if r.StatusCode != 200 {
+			t.Fatalf("GET %s status=%d", path, r.StatusCode)
+		}
+		r.Body.Close()
+	}
+
+	// Verify /api/v1/market/dex/pools fails with 412 when geckoterminal_dex is disabled, and 200 once enabled.
+	dexDisabled := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/market/dex/pools?chain=base", "", token, "", "", "application/json")
+	if dexDisabled.StatusCode != http.StatusPreconditionFailed {
+		t.Fatalf("expected 412 on disabled geckoterminal_dex, got %d", dexDisabled.StatusCode)
+	}
+	dexDisabled.Body.Close()
+
+	en := true
+	if _, err := store.UpdateDataPlugin(t.Context(), "geckoterminal_dex", DataPluginPatch{Enabled: &en, DataFeedEnabled: &en}); err != nil {
+		t.Fatalf("enable geckoterminal_dex: %v", err)
+	}
+	dexEnabled := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/market/dex/pools?chain=base", "", token, "", "", "application/json")
+	if dexEnabled.StatusCode != 200 {
+		t.Fatalf("expected 200 on enabled geckoterminal_dex, got %d", dexEnabled.StatusCode)
+	}
+	dexEnabled.Body.Close()
+
+	// Verify allmids:binance parses cleanly in stream topic parser.
+	parsed, err := parseStreamTopic("allmids:binance")
+	if err != nil || parsed.kind != "allmids" || parsed.venue != "binance" {
+		t.Fatalf("parseStreamTopic(allmids:binance) = (%+v, %v)", parsed, err)
+	}
+}

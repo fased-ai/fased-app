@@ -95,9 +95,9 @@ func (h *HTTPHandler) solanaTokensAPI(w http.ResponseWriter, r *http.Request, to
 
 	case "/api/v1/solana/tokens/discover":
 		category := strings.TrimSpace(r.URL.Query().Get("category"))
-		limit := 25
+		limit := 30
 		if rawLim := strings.TrimSpace(r.URL.Query().Get("limit")); rawLim != "" {
-			if n, pErr := strconv.Atoi(rawLim); pErr == nil && n > 0 && n <= 40 {
+			if n, pErr := strconv.Atoi(rawLim); pErr == nil && n > 0 && n <= 60 {
 				limit = n
 			}
 		}
@@ -172,6 +172,29 @@ func (h *HTTPHandler) solanaTokensAPI(w http.ResponseWriter, r *http.Request, to
 		}
 		prices := eng.FetchPrices(ctx, mints)
 		writeJSON(w, 200, map[string]any{"prices": prices})
+
+	case "/api/v1/solana/token-icons":
+		rawMints := strings.TrimSpace(r.URL.Query().Get("mints"))
+		if rawMints == "" {
+			writeJSON(w, 200, map[string]any{"icons": map[string]string{}})
+			return
+		}
+		parts := strings.Split(rawMints, ",")
+		mints := make([]string, 0, len(parts))
+		for _, p := range parts {
+			clean := strings.TrimSpace(p)
+			if clean == "" {
+				continue
+			}
+			if canon, _, vErr := custody.ValidateSolanaPublicAddress(clean); vErr == nil {
+				mints = append(mints, canon)
+				if len(mints) >= 36 {
+					break
+				}
+			}
+		}
+		w.Header().Set("Cache-Control", "private, max-age=3600")
+		writeJSON(w, 200, map[string]any{"icons": eng.GetTokenIconsBatch(ctx, mints)})
 
 	case "/api/v1/solana/token-icon":
 		rawMint := strings.TrimSpace(r.URL.Query().Get("mint"))

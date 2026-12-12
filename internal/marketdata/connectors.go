@@ -102,8 +102,8 @@ func venueQuerySymbol(venue, symbol string) string {
 	case VenueBinance, VenueBybit:
 		up := strings.ToUpper(s)
 		up = strings.ReplaceAll(up, "/", "")
-		up = strings.ReplaceAll(up, "-PERP", "USDT")
-		if !strings.HasSuffix(up, "USDT") && !strings.HasSuffix(up, "USDC") && !strings.HasSuffix(up, "USD") {
+		up = strings.TrimSuffix(up, "-PERP")
+		if !strings.HasSuffix(up, "USDT") && !strings.HasSuffix(up, "USDC") && !strings.HasSuffix(up, "USD") && !strings.HasSuffix(up, "FDUSD") {
 			up += "USDT"
 		}
 		return up
@@ -782,7 +782,7 @@ func geckoTimeframeParams(iv string) (tf string, agg int) {
 	switch iv {
 	case "1m", "3m":
 		return "minute", 1
-	case "5m":
+	case "5m", "10m":
 		return "minute", 5
 	case "15m", "30m":
 		return "minute", 15
@@ -861,6 +861,15 @@ func (c *upstreamClient) fetchCandles(ctx context.Context, venue, symbol, interv
 		return bars, nil
 
 	case VenueBinance:
+		if isBinancePerpSymbol(symbol) {
+			fu := fmt.Sprintf("https://fapi.binance.com/fapi/v1/klines?symbol=%s&interval=%s&limit=%d",
+				url.QueryEscape(qSym), url.QueryEscape(interval), minInt(limit, 1000))
+			if fRaw, fErr := c.get(ctx, fu); fErr == nil {
+				if bars, pErr := ParseBinanceKlines(fRaw); pErr == nil && len(bars) > 0 {
+					return bars, nil
+				}
+			}
+		}
 		u := fmt.Sprintf("/api/v3/klines?symbol=%s&interval=%s&limit=%d",
 			url.QueryEscape(qSym), url.QueryEscape(interval), minInt(limit, 1000))
 		raw, err := c.getBinance(ctx, u)
@@ -888,18 +897,28 @@ func (c *upstreamClient) fetchCandles(ctx context.Context, venue, symbol, interv
 		return ParseKrakenOHLC(raw)
 
 	case VenueSolana:
+		jBars, jErr := (jupiterSolanaProvider{}).FetchOHLCV(ctx, c, SolanaOHLCVRequest{
+			Mint:     symbol,
+			Interval: interval,
+			StartSec: startSec,
+			EndSec:   endSec,
+			Limit:    limit,
+		}, "")
+		if jErr == nil && len(jBars) > 0 {
+			return jBars, nil
+		}
 		poolAddr, err := c.resolveSolanaPool(ctx, symbol)
 		if err != nil {
 			return nil, err
 		}
-		tf, agg := geckoTimeframeParams(interval)
-		u := fmt.Sprintf("https://api.geckoterminal.com/api/v2/networks/solana/pools/%s/ohlcv/%s?aggregate=%d&limit=%d",
-			url.PathEscape(poolAddr), url.PathEscape(tf), agg, minInt(limit, 1000))
-		raw, err := c.get(ctx, u)
-		if err != nil {
-			return nil, err
-		}
-		return ParseGeckoTerminalOHLCV(raw)
+		return fetchGeckoStyleOHLCV(ctx, c, "https://api.geckoterminal.com/api/v2/networks/solana", SolanaOHLCVRequest{
+			Mint:      symbol,
+			Pool:      poolAddr,
+			TokenSide: "base",
+			Interval:  interval,
+			StartSec:  startSec,
+			Limit:     limit,
+		}, nil)
 
 	case VenueOKX:
 		u := fmt.Sprintf("https://www.okx.com/api/v5/market/candles?instId=%s&bar=%s&limit=%d",
@@ -1016,7 +1035,7 @@ func (c *upstreamClient) resolveSolanaPool(ctx context.Context, symbolOrPool str
 				}
 			}
 			if bestAddr == "" {
-				bestAddr = cleaned
+				return "", fmt.Errorf("no solana pool resolved for %q", symbolOrPool)
 			}
 			if c.poolCache != nil {
 				c.poolCache.set(cacheKey, bestAddr, 15*time.Minute)
@@ -1082,6 +1101,14 @@ func (c *upstreamClient) fetchOrderBook(ctx context.Context, venue, symbol strin
 		}
 		return ParseHyperliquidBook(raw, venue, symbol)
 	case VenueBinance:
+		if isBinancePerpSymbol(symbol) {
+			fu := fmt.Sprintf("https://fapi.binance.com/fapi/v1/depth?symbol=%s&limit=%d", url.QueryEscape(qSym), minInt(limit, 100))
+			if fRaw, fErr := c.get(ctx, fu); fErr == nil {
+				if snap, pErr := ParseBinanceDepth(fRaw, venue, symbol, nowMs); pErr == nil {
+					return snap, nil
+				}
+			}
+		}
 		u := fmt.Sprintf("/api/v3/depth?symbol=%s&limit=%d", url.QueryEscape(qSym), minInt(limit, 100))
 		raw, err := c.getBinance(ctx, u)
 		if err != nil {
@@ -1176,8 +1203,16 @@ func (c *upstreamClient) fetchTrades(ctx context.Context, venue, symbol string, 
 		}
 		return out, nil
 	case VenueBinance:
-		u := fmt.Sprintf("/api/v3/trades?symbol=%s&limit=%d", url.QueryEscape(qSym), minInt(limit, 100))
-		raw, err := c.getBinance(ctx, u)
+		var raw []byte
+		var err error
+		if isBinancePerpSymbol(symbol) {
+			fu := fmt.Sprintf("https://fapi.binance.com/fapi/v1/trades?symbol=%s&limit=%d", url.QueryEscape(qSym), minInt(limit, 100))
+			raw, err = c.get(ctx, fu)
+		}
+		if len(raw) == 0 || err != nil {
+			u := fmt.Sprintf("/api/v3/trades?symbol=%s&limit=%d", url.QueryEscape(qSym), minInt(limit, 100))
+			raw, err = c.getBinance(ctx, u)
+		}
 		if err != nil {
 			return nil, err
 		}

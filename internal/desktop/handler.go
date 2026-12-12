@@ -1175,9 +1175,10 @@ func allowed(method, route string) bool {
 		return method == http.MethodGet || method == http.MethodHead
 	case "/api/v1/market/instruments", "/api/v1/market/mids", "/api/v1/market/icon", "/api/v1/market/icons", "/api/v1/market/candles", "/api/v1/market/orderbook", "/api/v1/market/trades", "/api/v1/market/footprint", "/api/v1/market/macro", "/api/v1/market/sec", "/api/v1/market/cohorts", "/api/v1/market/stream",
 		"/api/v1/market/points", "/api/v1/market/composite", "/api/v1/market/heatmap", "/api/v1/market/tpo", "/api/v1/market/liquidations", "/api/v1/market/options/gex", "/api/v1/market/recorder/status",
-		"/api/v1/market/solana/pools", "/api/v1/market/solana/markers",
+		"/api/v1/market/solana/pools", "/api/v1/market/solana/markers", "/api/v1/market/dex/pools",
 		"/api/v1/market/intel/hyperliquid", "/api/v1/market/intel/defillama", "/api/v1/market/intel/calendar",
-		"/api/v1/market/intel/perps-matrix", "/api/v1/market/intel/screener", "/api/v1/market/intel/liqmap", "/api/v1/market/intel/seasonality":
+		"/api/v1/market/intel/perps-matrix", "/api/v1/market/intel/screener", "/api/v1/market/intel/liqmap", "/api/v1/market/intel/seasonality",
+		"/api/v1/market/intel/cot", "/api/v1/market/intel/treasury-yields", "/api/v1/market/intel/etf-flows", "/api/v1/market/intel/btc-onchain":
 		return method == http.MethodGet
 	case "/api/v1/market/custom-feeds":
 		return method == http.MethodGet || method == http.MethodDelete
@@ -1189,7 +1190,7 @@ func allowed(method, route string) bool {
 	switch route {
 	case "/api/v1/market/recorder/config":
 		return method == http.MethodPut
-	case "/api/v1/market/ingest", "/api/v1/market/backfill", "/api/v1/market/recorder/prune":
+	case "/api/v1/market/ingest", "/api/v1/market/backfill", "/api/v1/market/recorder/prune", "/api/v1/market/core-feeds/start":
 		return method == http.MethodPost
 	case "/api/v1/market/watchlists", "/api/v1/market/drawings":
 		return method == http.MethodGet || method == http.MethodPut
@@ -1249,7 +1250,7 @@ func allowed(method, route string) bool {
 		return method == http.MethodPut
 	case "/api/v1/swarm/peers", "/api/v1/swarm/signals":
 		return method == http.MethodGet || method == http.MethodPost
-	case "/api/v1/solana/tokens/search", "/api/v1/solana/tokens/discover", "/api/v1/solana/tokens/meta", "/api/v1/solana/tokens/audit", "/api/v1/solana/prices", "/api/v1/solana/token-icon", "/api/v1/solana/defi/pools":
+	case "/api/v1/solana/tokens/search", "/api/v1/solana/tokens/discover", "/api/v1/solana/tokens/meta", "/api/v1/solana/tokens/audit", "/api/v1/solana/prices", "/api/v1/solana/token-icon", "/api/v1/solana/token-icons", "/api/v1/solana/defi/pools":
 		return method == http.MethodGet
 	case "/api/v1/solana/defi/action/preview", "/api/v1/solana/defi/action/prepare":
 		return method == http.MethodPost
@@ -1385,7 +1386,7 @@ func responseLimit(route string) int64 {
 	if route == "/api/v1/system/backup" {
 		return 2 * 1024 * 1024 * 1024
 	}
-	if route == "/api/v1/agents" || strings.HasPrefix(route, "/api/v1/agents/v2/") {
+	if route == "/api/v1/agents" || strings.HasPrefix(route, "/api/v1/agents/v2/") || route == "/api/v1/market/instruments" || route == "/api/v1/solana/token-icons" {
 		return 4 * 1024 * 1024
 	}
 	if strings.HasPrefix(route, "/api/v1/lab/") || route == "/api/v1/system/support-bundle" {
@@ -1410,7 +1411,7 @@ func allowedQuery(r *http.Request) bool {
 	if err != nil {
 		return false
 	}
-	allowLargeMints := r.Method == http.MethodGet && (r.URL.Path == "/api/v1/solana/prices" || r.URL.Path == "/api/v1/solana/tokens/meta")
+	allowLargeMints := r.Method == http.MethodGet && (r.URL.Path == "/api/v1/solana/prices" || r.URL.Path == "/api/v1/solana/tokens/meta" || r.URL.Path == "/api/v1/solana/token-icons")
 	allowLargeTopics := r.Method == http.MethodGet && r.URL.Path == "/api/v1/stream/sse"
 	for key, values := range q {
 		maxLen := 800
@@ -1531,6 +1532,13 @@ func allowedQuery(r *http.Request) bool {
 			}
 		}
 		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/market/dex/pools":
+		for key := range q {
+			if key != "chain" && key != "q" {
+				return false
+			}
+		}
+		return true
 	case r.Method == http.MethodGet && (r.URL.Path == "/api/v1/market/orderbook" || r.URL.Path == "/api/v1/market/trades"):
 		for key := range q {
 			if key != "venue" && key != "network" && key != "symbol" && key != "limit" {
@@ -1540,7 +1548,7 @@ func allowedQuery(r *http.Request) bool {
 		return true
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/market/footprint":
 		for key := range q {
-			if key != "venue" && key != "network" && key != "symbol" && key != "interval" && key != "stepSize" && key != "limit" {
+			if key != "venue" && key != "network" && key != "symbol" && key != "interval" && key != "stepSize" && key != "tickMult" && key != "limit" {
 				return false
 			}
 		}
@@ -1583,7 +1591,7 @@ func allowedQuery(r *http.Request) bool {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/market/points":
 		for key := range q {
 			switch key {
-			case "dataset", "venue", "symbol", "base", "interval", "from", "to", "limit", "format":
+			case "dataset", "venue", "network", "symbol", "base", "interval", "from", "to", "limit", "format":
 			default:
 				return false
 			}
@@ -1605,21 +1613,21 @@ func allowedQuery(r *http.Request) bool {
 		return true
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/market/heatmap":
 		for key := range q {
-			if key != "venue" && key != "symbol" && key != "from" && key != "to" && key != "limit" {
+			if key != "venue" && key != "network" && key != "symbol" && key != "from" && key != "to" && key != "limit" {
 				return false
 			}
 		}
 		return true
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/market/tpo":
 		for key := range q {
-			if key != "venue" && key != "symbol" && key != "interval" && key != "limit" {
+			if key != "venue" && key != "network" && key != "symbol" && key != "interval" && key != "limit" {
 				return false
 			}
 		}
 		return true
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/market/liquidations":
 		for key := range q {
-			if key != "base" && key != "venue" && key != "from" && key != "to" && key != "limit" {
+			if key != "base" && key != "venue" && key != "network" && key != "from" && key != "to" && key != "limit" {
 				return false
 			}
 		}
@@ -1631,7 +1639,7 @@ func allowedQuery(r *http.Request) bool {
 			}
 		}
 		return true
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/market/intel/calendar":
+	case r.Method == http.MethodGet && (r.URL.Path == "/api/v1/market/intel/calendar" || r.URL.Path == "/api/v1/market/intel/treasury-yields"):
 		for key := range q {
 			if key != "days" {
 				return false
@@ -1652,7 +1660,7 @@ func allowedQuery(r *http.Request) bool {
 			}
 		}
 		return true
-	case r.Method == http.MethodGet && (r.URL.Path == "/api/v1/market/intel/defillama" || r.URL.Path == "/api/v1/market/intel/screener"):
+	case r.Method == http.MethodGet && (r.URL.Path == "/api/v1/market/intel/defillama" || r.URL.Path == "/api/v1/market/intel/screener" || r.URL.Path == "/api/v1/market/intel/cot" || r.URL.Path == "/api/v1/market/intel/etf-flows" || r.URL.Path == "/api/v1/market/intel/btc-onchain"):
 		return len(q) == 0
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/intel/events":
 		for key := range q {
@@ -2025,6 +2033,13 @@ func allowedQuery(r *http.Request) bool {
 		}
 		return true
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/solana/prices":
+		for key := range q {
+			if key != "mints" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/solana/token-icons":
 		for key := range q {
 			if key != "mints" {
 				return false

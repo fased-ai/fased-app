@@ -357,7 +357,7 @@ func (h *FeedHub) AcquireAllMids(venue string) func() {
 		return func() {}
 	}
 	v, err := NormalizeVenue(venue)
-	if err != nil || (v != VenueHyperliquid && v != VenueHyperliquidTestnet && v != VenueLighter && v != VenueLighterTestnet) {
+	if err != nil || (v != VenueHyperliquid && v != VenueHyperliquidTestnet && v != VenueLighter && v != VenueLighterTestnet && v != VenueBinance) {
 		return func() {}
 	}
 	h.mu.Lock()

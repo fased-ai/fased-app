@@ -55,12 +55,16 @@ import {
 
 const INDICATOR_VENUES = [
   "hyperliquid",
+  "lighter",
   "solana",
   "binance",
+  "dex",
+  "yahoo",
   "bybit",
   "okx",
   "coinbase",
   "deribit",
+  "fred",
   "custom",
 ] as const;
 

@@ -451,6 +451,30 @@ func (h *FeedHub) runVenueSession(ctx context.Context, vr *venueRunner, isReconn
 					allMidsActive = false
 				}
 			}
+			if bnAdapter, isBN := adapter.(*binanceWSAdapter); isBN {
+				wantMids := h.wantsAllMids(vr)
+				if wantMids && !allMidsActive {
+					for _, payload := range bnAdapter.allMidsPayloads("SUBSCRIBE") {
+						wCtx, cancel := context.WithTimeout(sessCtx, wsWriteTimeout)
+						err := conn.Write(wCtx, websocket.MessageText, payload)
+						cancel()
+						if err != nil {
+							return err
+						}
+					}
+					allMidsActive = true
+				} else if !wantMids && allMidsActive {
+					for _, payload := range bnAdapter.allMidsPayloads("UNSUBSCRIBE") {
+						wCtx, cancel := context.WithTimeout(sessCtx, wsWriteTimeout)
+						err := conn.Write(wCtx, websocket.MessageText, payload)
+						cancel()
+						if err != nil {
+							return err
+						}
+					}
+					allMidsActive = false
+				}
+			}
 			return nil
 		}
 
@@ -538,6 +562,12 @@ func (h *FeedHub) runVenueSession(ctx context.Context, vr *venueRunner, isReconn
 			if h.onLighterStats != nil {
 				h.onLighterStats(vr.venue, canonSym, stats)
 			}
+		}
+	}
+
+	if bnAdapter, isBN := adapter.(*binanceWSAdapter); isBN {
+		bnAdapter.onAllMids = func(mids map[string]float64) {
+			h.ingestAllMids(vr.venue, mids)
 		}
 	}
 
@@ -953,6 +983,7 @@ type binanceWSAdapter struct {
 	reqID      int64
 	mu         sync.Mutex
 	books      map[string]*binanceDiffBookState
+	onAllMids  func(mids map[string]float64)
 	wg         sync.WaitGroup
 }
 
@@ -978,13 +1009,26 @@ func (a *binanceWSAdapter) unsubscribePayloads(canonSyms []string) [][]byte {
 	return a.opPayloads("UNSUBSCRIBE", canonSyms)
 }
 
+func (a *binanceWSAdapter) allMidsPayloads(method string) [][]byte {
+	a.reqID++
+	raw, err := json.Marshal(map[string]any{
+		"method": method,
+		"params": []string{"!miniTicker@arr"},
+		"id":     a.reqID,
+	})
+	if err != nil {
+		return nil
+	}
+	return [][]byte{raw}
+}
+
 func (a *binanceWSAdapter) opPayloads(method string, canonSyms []string) [][]byte {
 	if len(canonSyms) == 0 {
 		return nil
 	}
 	params := make([]string, 0, len(canonSyms)*4)
 	for _, sym := range canonSyms {
-		lower := strings.ToLower(sym)
+		lower := strings.ToLower(strings.TrimSuffix(strings.ToUpper(strings.TrimSpace(sym)), "-PERP"))
 		switch {
 		case a.isOverride:
 			params = append(params, lower+"@trade", lower+"@depth@100ms", lower+"@forceOrder")
@@ -1110,6 +1154,33 @@ func (a *binanceWSAdapter) handleFrame(
 		}
 	}
 	payloadStr := string(payload)
+
+	// 0. !miniTicker@arr allMids broadcast
+	if (env.Stream == "!miniTicker@arr" || strings.HasPrefix(strings.TrimSpace(payloadStr), "[")) && a.onAllMids != nil {
+		var rows []struct {
+			Symbol string `json:"s"`
+			Close  string `json:"c"`
+		}
+		if json.Unmarshal(payload, &rows) == nil && len(rows) > 0 {
+			mids := make(map[string]float64, len(rows))
+			for _, r := range rows {
+				sym := strings.ToUpper(strings.TrimSpace(r.Symbol))
+				px, okP := parseFloatStrict(r.Close)
+				if sym == "" || !okP || px <= 0 {
+					continue
+				}
+				if a.isFutures {
+					mids[sym+"-PERP"] = px
+				} else {
+					mids[sym] = px
+				}
+			}
+			if len(mids) > 0 {
+				a.onAllMids(mids)
+			}
+			return
+		}
+	}
 
 	// 1. Live forceOrder liquidations (Futures)
 	if strings.Contains(env.Stream, "@forceOrder") || strings.Contains(payloadStr, `"e":"forceOrder"`) {

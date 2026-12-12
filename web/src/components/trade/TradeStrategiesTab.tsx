@@ -111,12 +111,16 @@ const SCRIPT_CATEGORIES = [
 
 const STRATEGY_VENUES = [
   "hyperliquid",
+  "lighter",
   "solana",
   "binance",
+  "dex",
+  "yahoo",
   "bybit",
   "okx",
   "coinbase",
   "deribit",
+  "fred",
   "custom",
 ] as const;
 

@@ -183,8 +183,6 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(marketPicker).toContainText("HYPE/USDC");
   await marketPicker.getByTestId("hl-tab-hip3").click();
   await expect(marketPicker).toContainText("XYZ100-USDC");
-  await marketPicker.getByTestId("hl-tab-tradfi").click();
-  await expect(marketPicker).toContainText("XYZ100-USDC");
   await marketPicker.getByTestId("hl-tab-indices").click();
   await expect(marketPicker).toContainText("XYZ100-USDC");
   await expect(marketPicker.getByTestId("hl-tab-stocks")).toBeVisible();
@@ -192,22 +190,24 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(marketPicker.getByTestId("hl-tab-commodities")).toBeVisible();
   await expect(marketPicker.getByTestId("hl-tab-outcome")).toHaveCount(0);
   await expect(marketPicker.getByTestId("hl-tab-hip4")).toHaveCount(0);
-  // PR 5F.2 + PR 5H.3: Solana Jupiter V2 category pills, Lighter as primary active venue, and Yahoo Indices under reference feeds.
+  // PR 6C: Clean 5-venue Market Picker (Hyperliquid | Lighter | Solana | Binance | Custom) + Solana RWA/Stocks/ETFs/Commodities.
   await marketPicker.getByTestId("market-picker-venue-solana").click();
   await expect(marketPicker.getByTestId("sol-cat-all")).toBeVisible();
   await marketPicker.getByTestId("sol-cat-stocks").click();
   await expect(marketPicker).toContainText("NVDAx");
-  await marketPicker.getByTestId("sol-cat-memes").click();
-  await expect(marketPicker).toContainText("BONK");
-  await expect(marketPicker).toContainText("$0.0₄314");
+  await expect(marketPicker.getByTestId("sol-cat-etfs")).toBeVisible();
+  await expect(marketPicker.getByTestId("sol-cat-commodities")).toBeVisible();
+  await expect(marketPicker.getByTestId("sol-cat-rwa")).toBeVisible();
+  await expect(marketPicker.getByTestId("sol-cat-memes")).toHaveCount(0);
   await marketPicker.getByTestId("sol-cat-bridged").click();
   await expect(marketPicker).toContainText("cbBTC");
   await marketPicker.getByTestId("market-picker-venue-lighter").click();
   await expect(marketPicker).toContainText("GBPUSD");
-  await marketPicker.getByTestId("market-picker-ref-toggle").click();
+  await marketPicker.getByTestId("market-picker-venue-binance").click();
+  await expect(marketPicker).toContainText("BTC");
+  await marketPicker.getByTestId("market-picker-more-venues-btn").click();
   await marketPicker.getByTestId("market-picker-venue-yahoo").click();
   await expect(marketPicker).toContainText("DJI");
-  await marketPicker.getByTestId("market-picker-ref-toggle").click();
   await marketPicker.getByTestId("market-picker-venue-hyperliquid").click();
   await marketPicker.getByTestId("hl-strict-toggle").click();
   await marketPicker.getByTestId("hl-strict-toggle").click();
@@ -276,7 +276,7 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   // Solana chart mode: switch to Solana via picker, toggle Price <-> MCap, verify pool picker lists Raydium/Orca.
   await page.getByTestId("trade-market-picker-btn").click();
   const solPicker = page.getByTestId("market-picker-popover");
-  await solPicker.getByRole("button", { name: "Solana", exact: true }).click();
+  await solPicker.getByTestId("market-picker-venue-solana").click();
   await solPicker
     .locator('[data-symbol="So11111111111111111111111111111111111111112"]')
     .click();
@@ -322,9 +322,7 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await tile1.getByRole("button", { name: "Price", exact: true }).click();
   await page.getByTestId("trade-market-picker-btn").click();
   const backHl = page.getByTestId("market-picker-popover");
-  await backHl
-    .getByRole("button", { name: "Hyperliquid", exact: true })
-    .click();
+  await backHl.getByTestId("market-picker-venue-hyperliquid").click();
   await backHl.locator('[data-symbol="BTC"]').click();
   await tile1.getByTestId("chart-interval-btn-tile-1").click();
   await tile1
@@ -621,10 +619,7 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   // Cross-venue Exec via HL toggle (Binance BTCUSDT -> HL BTC) + Fail-closed FRED macro feed check.
   await page.getByTestId("trade-market-picker-btn").click();
   const binancePicker = page.getByTestId("market-picker-popover");
-  await binancePicker.getByTestId("market-picker-ref-toggle").click();
-  await binancePicker
-    .getByRole("button", { name: "Binance", exact: true })
-    .click();
+  await binancePicker.getByTestId("market-picker-venue-binance").click();
   await binancePicker.locator('[data-symbol="BTCUSDT"]').click();
   await expect(tile1.getByTestId("chart-readonly-pill-tile-1")).toBeVisible();
   if (isMobile) {
@@ -639,7 +634,8 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
 
   await page.getByTestId("trade-market-picker-btn").click();
   const refPicker = page.getByTestId("market-picker-popover");
-  await refPicker.getByRole("button", { name: "FRED", exact: true }).click();
+  await refPicker.getByTestId("market-picker-more-venues-btn").click();
+  await refPicker.getByTestId("market-picker-venue-fred").click();
   await refPicker.locator('[data-symbol="DGS10"]').click();
   if (isMobile) {
     await page.getByTestId("trade-mobile-tab-chart").click();
@@ -653,9 +649,7 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(page.getByTestId("trade-readonly-badge")).toBeVisible();
   await page.getByTestId("trade-market-picker-btn").click();
   const restoreHl = page.getByTestId("market-picker-popover");
-  await restoreHl
-    .getByRole("button", { name: "Hyperliquid", exact: true })
-    .click();
+  await restoreHl.getByTestId("market-picker-venue-hyperliquid").click();
   await restoreHl.locator('[data-symbol="BTC"]').click();
   if (isMobile) {
     await page.getByTestId("trade-mobile-tab-chart").click();
@@ -1552,7 +1546,8 @@ test("PR 5C.2: Above-the-fold 7-tab Bottom Dock, Right Dock Strip, #trade/intel,
     await expect(picker).toBeVisible();
     const firstFavBtn = picker.locator("[data-testid^='market-fav-']").first();
     await firstFavBtn.click();
-    await picker.getByTestId("hl-tab-favorites").click();
+    await expect(firstFavBtn).toHaveAttribute("aria-pressed", "true");
+    await picker.getByTestId("market-picker-favorites-tab").click();
     await expect(
       picker.locator(".trd-hl-row, .trd-market-row").first(),
     ).toBeVisible();

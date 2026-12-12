@@ -119,8 +119,10 @@ export function NewsReactionSparkline({
     void resolveHyperliquidSymbols(core, controller.signal)
       .then((hlSymbols) => {
         if (!active) return null;
-        if (hlSymbols.size > 0 && !hlSymbols.has(cleanSym)) {
-          reactionCache.set(cleanSym, { fetchedAt: Date.now(), candles: [] });
+        if (hlSymbols.size === 0 || !hlSymbols.has(cleanSym)) {
+          if (hlSymbols.size > 0) {
+            reactionCache.set(cleanSym, { fetchedAt: Date.now(), candles: [] });
+          }
           setCandles([]);
           return null;
         }
