@@ -775,12 +775,15 @@ export function NewsCalendarView({
                           )
                         }
                       >
+                        <span
+                          className={`nws-cal-imp-dot is-imp-${ev.impact || "low"}`}
+                          title={ev.impact || "low"}
+                          aria-hidden="true"
+                        />
                         <span className="f-mono nws-cal-list-time">
                           {formatEventTimeShort(ev.time)}
                         </span>
-                        <span
-                          className={`f-pill f-mono ${ev.impact === "high" ? "is-danger" : ""}`}
-                        >
+                        <span className="f-mono nws-cal-ccy">
                           {ev.country || ev.impact.toUpperCase()}
                         </span>
                         <div className="nws-cmd-cal-info">

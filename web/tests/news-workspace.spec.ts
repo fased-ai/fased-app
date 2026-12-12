@@ -43,6 +43,7 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
   await expect(page.getByTestId("news-command-terminal")).toBeVisible();
   await expect(page.getByTestId("news-cockpit-dock")).toBeVisible();
   await expect(page.getByTestId("news-market-tape")).toBeVisible();
+  await expect(page.getByTestId("wire-sentiment-strip")).toBeVisible();
   await expect(page.getByTestId("terminal-wire-list")).toBeVisible();
 
   // Auto-selected inline Story Trade Card is populated immediately inside Wire without requiring a click.
@@ -60,6 +61,7 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
   if (!isMobile) {
     // All 6 hero slots of Markets Command fit on one desktop viewport simultaneously.
     await expect(page.getByTestId("terminal-panel-heatmap")).toBeVisible();
+    await expect(page.getByTestId("heatmap-breadth-strip")).toBeVisible();
     await expect(page.getByTestId("news-situation-map")).toHaveCount(0);
     await expect(page.getByTestId("terminal-panel-watchlist")).toBeVisible();
     await expect(page.getByTestId("terminal-panel-predictions")).toBeVisible();
@@ -76,6 +78,7 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
     await expect(page.getByTestId("terminal-panel-matrix")).toBeVisible();
     await page.locator('.nws-dock-tab[data-pane-kind="heatmap"]').click();
     await expect(page.getByTestId("terminal-panel-heatmap")).toBeVisible();
+    await expect(page.getByTestId("heatmap-breadth-strip")).toBeVisible();
 
     await page.locator('.nws-dock-tab[data-pane-kind="livetv"]').click();
     const liveTvPanel = page.getByTestId("terminal-panel-livetv");
@@ -102,6 +105,7 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
       "true",
     );
     await expect(page.getByTestId("terminal-panel-heatmap")).toBeVisible();
+    await expect(page.getByTestId("heatmap-breadth-strip")).toBeVisible();
     await page.getByTestId("terminal-lens-all").click();
 
     // 1a. Switchable 1-screen Dockview Desk Templates, + Add Pane multi-instance, Ghost Pin Scope, Maximize & Close.
@@ -112,6 +116,7 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
     await page.getByTestId("terminal-templates-btn").click();
     await page.getByTestId("template-card-markets-command").click();
     await expect(page.getByTestId("terminal-panel-heatmap")).toBeVisible();
+    await expect(page.getByTestId("heatmap-breadth-strip")).toBeVisible();
 
     // Add a second News Wire pane and pin its scope to Crypto via the ghost header settings popover.
     const initialTabCount = await page.locator(".nws-dock-tab").count();
