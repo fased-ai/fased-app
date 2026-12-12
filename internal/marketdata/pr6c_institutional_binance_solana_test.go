@@ -276,3 +276,25 @@ func TestPR6CInstitutionalFeedsParsersAndDEXOHLCV(t *testing.T) {
 		t.Fatalf("unexpected DEX OHLCV series: %+v", dexSeries)
 	}
 }
+
+func TestResolveHyperliquidIconCandidatesBinanceAndStocks(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{"BNBUSDT", "BNB"},
+		{"ZECUSDT", "ZEC"},
+		{"BTCFDUSD", "BTC"},
+		{"ETHBUSD", "ETH"},
+		{"EURUSDC", "xyz:EUR"},
+		{"NVDABUSDT", "xyz:NVDA"},
+		{"TSLABUSDT", "xyz:TSLA"},
+		{"QQQBUSDT", "xyz:XYZ100"},
+	}
+	for _, tc := range cases {
+		cands := ResolveHyperliquidIconCandidates(tc.raw)
+		if len(cands) == 0 || cands[0] != tc.want {
+			t.Fatalf("ResolveHyperliquidIconCandidates(%q) = %v, want first %q", tc.raw, cands, tc.want)
+		}
+	}
+}

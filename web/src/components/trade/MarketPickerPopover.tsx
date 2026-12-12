@@ -287,15 +287,33 @@ const LiveVenueMarketPriceCells = memo(function LiveVenueMarketPriceCells({
 const LiveFavoritePriceCells = memo(function LiveFavoritePriceCells({
   fav,
   hlNetwork,
+  lighterNetwork = "mainnet",
 }: {
   fav: FavoriteMarketItem;
   hlNetwork: "mainnet" | "testnet";
+  lighterNetwork?: "mainnet" | "testnet";
 }) {
   const v = fav.venue.trim().toLowerCase();
-  const quote = useLivePrice(v, fav.symbol, {
+  const preferredNet =
+    v === "hyperliquid"
+      ? hlNetwork
+      : v === "lighter"
+        ? lighterNetwork
+        : undefined;
+  const primaryQuote = useLivePrice(v, fav.symbol, {
     coinId: fav.coinId,
-    network: v === "hyperliquid" || v === "lighter" ? hlNetwork : undefined,
+    network: preferredNet,
   });
+  const mainnetFallback = useLivePrice(
+    preferredNet === "testnet" ? v : undefined,
+    preferredNet === "testnet" ? fav.symbol : undefined,
+    {
+      coinId: fav.coinId,
+      network: "mainnet",
+    },
+  );
+  const quote =
+    primaryQuote && primaryQuote.price > 0 ? primaryQuote : mainnetFallback;
   const price = quote?.price ?? 0;
   const chg = quote?.change24hPct;
   const vol = quote?.volume24hUsd ?? 0;
@@ -386,6 +404,7 @@ export function MarketPickerPopover({
   activeVenue,
   activeSymbol,
   hlNetwork = "mainnet",
+  lighterNetwork = "mainnet",
   hlInstruments = [],
   solanaBalance,
   customFeeds = [],
@@ -398,6 +417,7 @@ export function MarketPickerPopover({
   activeVenue: string;
   activeSymbol: string;
   hlNetwork?: "mainnet" | "testnet";
+  lighterNetwork?: "mainnet" | "testnet";
   hlInstruments?: Instrument[];
   solanaBalance?: WalletBalanceResult | null;
   customFeeds?: CustomFeedSummary[];
@@ -610,11 +630,12 @@ export function MarketPickerPopover({
     }
     let alive = true;
     setLoadingRefInst(true);
+    const reqNetwork = draftVenue === "lighter" ? lighterNetwork : undefined;
     void fetchInstruments(
       core,
       draftVenue,
       undefined,
-      draftVenue === "lighter" ? { network: hlNetwork } : undefined,
+      reqNetwork ? { network: reqNetwork } : undefined,
     )
       .then(async (items) => {
         if (!alive) return;
@@ -625,16 +646,13 @@ export function MarketPickerPopover({
           }).catch(() => {});
           const retried = await fetchInstruments(core, draftVenue, undefined, {
             force: true,
-            ...(draftVenue === "lighter" ? { network: hlNetwork } : {}),
+            ...(reqNetwork ? { network: reqNetwork } : {}),
           }).catch(() => []);
           if (!alive) return;
           items = retried;
         }
         if (items.length > 0) {
-          livePriceStore.seedInstruments(
-            items,
-            draftVenue === "lighter" ? hlNetwork : undefined,
-          );
+          livePriceStore.seedInstruments(items, reqNetwork);
         }
         setRefInstruments(items);
         setLoadingRefInst(false);
@@ -647,7 +665,59 @@ export function MarketPickerPopover({
     return () => {
       alive = false;
     };
-  }, [core, draftVenue, hlNetwork]);
+  }, [core, draftVenue, lighterNetwork]);
+
+  // Seed missing live quotes for non-HL venues shown in Favorites (e.g. Yahoo indices, Lighter, Binance).
+  useEffect(() => {
+    if (draftVenue !== "favorites" || core.mode !== "ready") return;
+    let alive = true;
+    const needed = new Set<string>();
+    for (const fav of favorites) {
+      const v = fav.venue.trim().toLowerCase();
+      if (v === "yahoo" || v === "lighter" || v === "binance") {
+        const cur = livePriceStore.getEntry(v, fav.symbol, {
+          coinId: fav.coinId,
+          network: v === "lighter" ? lighterNetwork : undefined,
+        });
+        if (!cur || cur.price <= 0) needed.add(v);
+      } else if (v === "hyperliquid" && hlNetwork === "testnet") {
+        const cur = livePriceStore.getEntry(v, fav.symbol, {
+          coinId: fav.coinId,
+          network: "testnet",
+        });
+        const curMain = livePriceStore.getEntry(v, fav.symbol, {
+          coinId: fav.coinId,
+          network: "mainnet",
+        });
+        if ((!cur || cur.price <= 0) && (!curMain || curMain.price <= 0)) {
+          needed.add("hyperliquid");
+        }
+      }
+    }
+    for (const v of needed) {
+      const net =
+        v === "lighter"
+          ? lighterNetwork
+          : v === "hyperliquid"
+            ? "mainnet"
+            : undefined;
+      void fetchInstruments(
+        core,
+        v,
+        undefined,
+        net ? { network: net } : undefined,
+      )
+        .then((items) => {
+          if (alive && items.length > 0) {
+            livePriceStore.seedInstruments(items, net);
+          }
+        })
+        .catch(() => {});
+    }
+    return () => {
+      alive = false;
+    };
+  }, [core, draftVenue, favorites, hlNetwork, lighterNetwork]);
 
   // Load Multi-Chain DEX pools via GeckoTerminal when viewing "dex".
   useEffect(() => {
@@ -658,15 +728,28 @@ export function MarketPickerPopover({
     }
     let alive = true;
     setLoadingDexPools(true);
+    const enabledSet = new Set(venues.map((v) => v.trim().toLowerCase()));
+    const dexEnabled =
+      enabledSet.has("geckoterminal_dex") || enabledSet.has("dex");
     const timer = window.setTimeout(
       () => {
-        void fetchMultiChainDEXPools(core, dexChain, query.trim())
-          .then(async (pools) => {
+        void (async () => {
+          if (!dexEnabled) {
+            await updateDataPlugin(core, "geckoterminal_dex", {
+              enabled: true,
+              dataFeedEnabled: true,
+            }).catch(() => {});
+          }
+          try {
+            const pools = await fetchMultiChainDEXPools(
+              core,
+              dexChain,
+              query.trim(),
+            );
             if (!alive) return;
             setDexPools(pools);
             setLoadingDexPools(false);
-          })
-          .catch(async () => {
+          } catch {
             if (!alive) return;
             await updateDataPlugin(core, "geckoterminal_dex", {
               enabled: true,
@@ -680,7 +763,8 @@ export function MarketPickerPopover({
             if (!alive) return;
             setDexPools(retry);
             setLoadingDexPools(false);
-          });
+          }
+        })();
       },
       query.trim() ? 220 : 0,
     );
@@ -688,7 +772,7 @@ export function MarketPickerPopover({
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [core, dexChain, draftVenue, query]);
+  }, [core, dexChain, draftVenue, query, venues]);
 
   // Search Solana tokens across 3,800+ verified tokens, 2,100+ tokenized stocks/ETFs/RWAs, or exact Base58 mint.
   useEffect(() => {
@@ -1471,7 +1555,11 @@ export function MarketPickerPopover({
                           {venueDisplayName(fav.venue)}
                         </span>
                       </td>
-                      <LiveFavoritePriceCells fav={fav} hlNetwork={hlNetwork} />
+                      <LiveFavoritePriceCells
+                        fav={fav}
+                        hlNetwork={hlNetwork}
+                        lighterNetwork={lighterNetwork}
+                      />
                     </tr>
                   );
                 })}
@@ -2242,7 +2330,9 @@ export function MarketPickerPopover({
                     <LiveVenueMarketPriceCells
                       venue={draftVenue}
                       inst={inst}
-                      network={draftVenue === "lighter" ? hlNetwork : undefined}
+                      network={
+                        draftVenue === "lighter" ? lighterNetwork : undefined
+                      }
                     />
                     {draftVenue === "lighter" && (
                       <td className="mono subtle">{fund8h}</td>
@@ -2264,6 +2354,19 @@ export function MarketPickerPopover({
               })}
             </tbody>
           </table>
+          {filteredRefInstruments.length === 0 && (
+            <div className="trd-market-picker-empty">
+              <span className="subtle">
+                {draftVenue === "binance" &&
+                binanceTab === "perp" &&
+                refInstruments.length > 0
+                  ? t(
+                      "Binance Futures unavailable in this region. Spot feed active.",
+                    )
+                  : t("None")}
+              </span>
+            </div>
+          )}
         </div>
       )}
 

@@ -46,6 +46,7 @@ export function TradeHeaderBar({
   onRefreshSolanaAudit,
   enabledExchanges = [],
   hlNetwork = "mainnet",
+  lighterNetwork = "mainnet",
   hlInstruments = [],
   solanaBalance = null,
   customFeeds = [],
@@ -76,6 +77,7 @@ export function TradeHeaderBar({
   onRefreshSolanaAudit?: () => Promise<void> | void;
   enabledExchanges?: string[];
   hlNetwork?: "mainnet" | "testnet";
+  lighterNetwork?: "mainnet" | "testnet";
   hlInstruments?: Instrument[];
   solanaBalance?: WalletBalanceResult | null;
   customFeeds?: CustomFeedSummary[];
@@ -141,7 +143,7 @@ export function TradeHeaderBar({
   const isSol = normVenue === "solana";
   const liveQuote = useLivePrice(activeTile?.venue, activeTile?.symbol, {
     coinId: activeInstrument?.coinId ?? activeTile?.coinId,
-    network: isHl || isLighter ? hlNetwork : undefined,
+    network: isHl ? hlNetwork : isLighter ? lighterNetwork : undefined,
   });
   const changePct =
     typeof liveQuote?.change24hPct === "number" &&
@@ -205,7 +207,8 @@ export function TradeHeaderBar({
                           : activeTile.symbol)
                       : activeTile.label || activeTile.symbol}
                 </strong>
-                {(isHl || isLighter) && hlNetwork === "testnet" && (
+                {((isHl && hlNetwork === "testnet") ||
+                  (isLighter && lighterNetwork === "testnet")) && (
                   <span
                     className="wt-role-chip"
                     data-testid={
@@ -237,6 +240,7 @@ export function TradeHeaderBar({
                   activeVenue={activeTile.venue}
                   activeSymbol={activeTile.symbol}
                   hlNetwork={hlNetwork}
+                  lighterNetwork={lighterNetwork}
                   hlInstruments={hlInstruments}
                   solanaBalance={solanaBalance}
                   customFeeds={customFeeds}

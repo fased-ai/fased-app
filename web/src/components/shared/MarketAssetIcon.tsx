@@ -21,7 +21,39 @@ const batchQueues = new WeakMap<CoreReqFn, BatchQueue>();
 function normalizeLookupSymbol(raw: string): string {
   const s = (raw || "").trim();
   if (!s || s.length > 64) return "";
-  return s;
+  if (BASE58_MINT_RE.test(s)) return s;
+  // Normalize pair/quote suffixes (e.g. BNBUSDT -> BNB, EURUSDC -> EUR, ETH-PERP -> ETH)
+  // so Binance/Bybit/OKX pairs immediately hit the client-side icon cache shared with Hyperliquid.
+  let base = s;
+  const slash = base.indexOf("/");
+  if (slash > 0) base = base.slice(0, slash);
+  const up = base.toUpperCase();
+  for (const suf of [
+    "-PERP",
+    "_PERP",
+    "-USDC",
+    "-USDT",
+    "-USD",
+    "_USDC",
+    "_USDT",
+    "_USD",
+  ]) {
+    if (up.endsWith(suf) && base.length > suf.length) {
+      base = base.slice(0, -suf.length);
+      break;
+    }
+  }
+  const up2 = base.toUpperCase();
+  if (up2.length > 5 && up2.endsWith("FDUSD") && up2 !== "FDUSD") {
+    base = base.slice(0, -5);
+  } else if (up2.length > 4 && up2.endsWith("USDT") && up2 !== "USDT") {
+    base = base.slice(0, -4);
+  } else if (up2.length > 4 && up2.endsWith("USDC") && up2 !== "USDC") {
+    base = base.slice(0, -4);
+  } else if (up2.length > 4 && up2.endsWith("BUSD") && up2 !== "BUSD") {
+    base = base.slice(0, -4);
+  }
+  return base.trim() || s;
 }
 
 function flushBatch(queue: BatchQueue): void {

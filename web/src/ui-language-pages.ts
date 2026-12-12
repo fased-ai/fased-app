@@ -12581,4 +12581,16 @@ export const pageCopy = {
     "빈 데스크",
   ],
   Mood: ["Фон", "Ánimo", "情绪", "심리"],
+  "Calendar & Macro": [
+    "Календарь и макро",
+    "Calendario y macro",
+    "日历与宏观",
+    "캘린더 및 매크로",
+  ],
+  "Binance Futures unavailable in this region. Spot feed active.": [
+    "Фьючерсы Binance недоступны в этом регионе. Спот-лента активна.",
+    "Binance Futures no está disponible en esta región. Feed Spot activo.",
+    "此地区无法访问 Binance 合约，现货行情已启用。",
+    "이 지역에서는 Binance 선물을 사용할 수 없습니다. 현물 피드가 활성화되어 있습니다.",
+  ],
 } satisfies Record<string, [string, string, string, string]>;
