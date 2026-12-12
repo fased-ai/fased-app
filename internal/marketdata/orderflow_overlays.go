@@ -558,8 +558,12 @@ func (s *Service) fetchOKXRecentLiquidations(ctx context.Context, base string, f
 	}
 	if !hasCached {
 		raw, err := s.flight.Do("okx-liqs:"+base, func() (any, error) {
-			tCtx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
+			tCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
+			ctValCh := make(chan float64, 1)
+			go func() {
+				ctValCh <- s.resolveOKXSwapCtVal(tCtx, base)
+			}()
 			uly := base + "-USDT"
 			reqURL := "https://www.okx.com/api/v5/public/liquidation-orders?instType=SWAP&uly=" + url.QueryEscape(uly) + "&state=filled&limit=40"
 			code, body, err := s.getRawUpstream(tCtx, reqURL)
@@ -581,7 +585,7 @@ func (s *Service) fetchOKXRecentLiquidations(ctx context.Context, base string, f
 			if json.Unmarshal(body, &resp) != nil {
 				return []LiquidationEvent{}, nil
 			}
-			ctVal := s.resolveOKXSwapCtVal(tCtx, base)
+			ctVal := <-ctValCh
 			out := make([]LiquidationEvent, 0, 40)
 			for _, grp := range resp.Data {
 				inst := strings.TrimSpace(grp.InstID)
