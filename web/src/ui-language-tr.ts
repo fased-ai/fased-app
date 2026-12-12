@@ -3562,4 +3562,83 @@ export const trCopy: Record<string, string> = {
   "Binance Futures unavailable in this region. Spot feed active.":
     "Binance Vadeli İşlemler bu bölgede kullanılamıyor. Spot akışı aktif.",
   "Spot ETF Activity": "Spot ETF Aktivitesi",
+  "Closed Trades": "Kapalı İşlemler",
+  "News filter": "Haber filtresi",
+  "Calendar impact": "Takvim etkisi",
+  "Orderflow & Structure": "Emir Akışı ve Yapı",
+  Book: "Defter",
+  Grouping: "Gruplama",
+  Liqs: "Likid.",
+  "Min size": "Min boyut",
+  "Enable Deribit Options in Data & APIs to view live gamma exposure, call/put walls & IV term structure.":
+    "Canlı gamma maruziyeti, alım/satım duvarları ve IV vade yapısını görmek için Veri ve API'ler bölümünden Deribit Opsiyonlarını etkinleştirin.",
+  "Enable Deribit": "Deribit'i Etkinleştir",
+  "Add pane": "Panel ekle",
+  Dock: "Yerleşim",
+  Orderbook: "Emir Defteri",
+  Copilot: "Kopilot",
+  Objects: "Nesneler",
+  TV: "TV",
+  Studio: "Stüdyo",
+  Panes: "Paneller",
+  Scalper: "Scalper",
+  "Multi-Chart": "Çoklu Grafik",
+  "No panes open in this terminal": "Bu terminalde açık panel yok",
+  "Pop out": "Ayrı pencerede aç",
+  "Add Chart": "Grafik Ekle",
+  "Liq Levels": "Likidasyon Seviyeleri",
+  "Structure (SMC)": "Yapı (SMC)",
+  "TP / SL": "TP / SL",
+  "Clean chart, bottom positions dock & right execution rail":
+    "Sade grafik, alt pozisyon paneli ve sağ işlem çubuğu",
+  "Chart, split Orderbook & Tape + fast execution ticket":
+    "Grafik, ayrık Emir Defteri ve İşlem Akışı + hızlı emir bileti",
+  "Chart with Calendar, Wire, Heatmap, Pulse & Ticket":
+    "Takvim, Haber Akışı, Isı Haritası, Nabız ve Emir Biletli Grafik",
+  "4 synced charts with Positions & Ticket (add up to 18)":
+    "Pozisyonlar ve Emir Bileti ile 4 senkron grafik (18'e kadar ekle)",
+  "Chart with AI Copilot, Alerts, Tasks & Journal":
+    "AI Kopilot, Uyarılar, Görevler ve Günlük ile Grafik",
+  "Interactive price chart with indicators, drawings & overlays":
+    "Göstergeler, çizimler ve katmanlarla etkileşimli fiyat grafiği",
+  "Order ticket with leverage, brackets & fast-lane routing":
+    "Kaldıraç, TP/SL ve hızlı yönlendirmeli emir bileti",
+  "Open positions, resting orders, triggers, TWAP & fills":
+    "Açık pozisyonlar, bekleyen emirler, tetikleyiciler, TWAP ve gerçekleşmeler",
+  "Click-to-trade live bid/ask depth ladder with spread":
+    "Spread göstergeli tek tıkla işlem yapılan canlı derinlik merdiveni",
+  "Live trades & liquidations feed with USD size filter":
+    "USD boyut filtreli canlı işlemler ve likidasyon akışı",
+  "Cross-venue OI, funding & Spot vs Perp CVD flow":
+    "Borsalar arası OI, fonlama ve Spot/Vadeli CVD akışı",
+  "Gamma exposure, call/put walls, max pain & IV term curve":
+    "Gamma maruziyeti, call/put duvarları, max pain ve IV vade eğrisi",
+  "Categorized multi-venue watchlist with live quotes":
+    "Canlı fiyatlı kategorize çoklu borsa izleme listesi",
+  "Price alerts & live autonomous task pulses":
+    "Fiyat uyarıları ve canlı otonom görev akışları",
+  "Chart-aware AI analyst with trade & task drafts":
+    "Grafiği okuyan, işlem ve görev taslağı oluşturan AI analist",
+  "Active chart layers, indicators & drawings tree":
+    "Aktif grafik katmanları, göstergeler ve çizimler ağacı",
+  "Recent live & paper trades with 1-click chart replay":
+    "Tek tıkla grafik tekrarlı son gerçek ve kağıt işlemler",
+  "Running trading bots & scheduled task controls":
+    "Çalışan işlem botları ve zamanlanmış görev kontrolleri",
+  "Real-time breaking headlines with clickable tickers":
+    "Tıklanabilir sembollü gerçek zamanlı son dakika başlıkları",
+  "Economic calendar with Macro Blackout task gates":
+    "Makro kesinti görev geçitli ekonomik takvim",
+  "Market & sentiment treemap across major assets":
+    "Ana varlıklar genelinde piyasa ve duyarlılık ısı haritası",
+  "Asset catalyst divergence matrix across headlines":
+    "Başlıklar arası varlık katalizör ayrışma matrisi",
+  "Market regime gauge & 4D sentiment micro-bars":
+    "Piyasa rejimi göstergesi ve 4D duyarlılık mikro çubukları",
+  "Global financial news streams (zero iframes on standby)":
+    "Küresel finans haber yayınları (beklemede sıfır iframe)",
+  "Global situation map & strategic chokepoints":
+    "Küresel durum haritası ve stratejik geçiş noktaları",
+  "Live Polymarket YES/NO odds & quick trade":
+    "Canlı Polymarket EVET/HAYIR oranları ve hızlı işlem",
 };

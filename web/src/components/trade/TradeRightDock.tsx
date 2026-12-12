@@ -21,6 +21,7 @@ import type {
   Instrument,
   TradeLayoutMode,
   TradeLinkGroup,
+  TradeTerminalTemplateId,
   WatchlistItem,
 } from "../../market-data";
 import type { SolanaTokenMeta } from "../../wallets";
@@ -40,18 +41,17 @@ import {
 const RIGHT_STRIP_ITEMS: readonly {
   id: RightDockTab;
   label: string;
-  secondaryLabel?: string;
   Icon: typeof CandlestickChart;
 }[] = [
   { id: "trade", label: "Trade", Icon: CandlestickChart },
   { id: "watchlist", label: "Watchlist", Icon: List },
-  { id: "orderflow", label: "Book & Flow", Icon: BarChart3 },
-  { id: "alerts", label: "Alerts & Tasks", Icon: Bell },
-  { id: "copilot", label: "AI Copilot", Icon: Sparkles },
-  { id: "objects", label: "Object Tree", Icon: Layers },
-  { id: "intel", label: "News", secondaryLabel: "Calendar", Icon: Globe2 },
-  { id: "studio", label: "Strategies & Journal", Icon: Zap },
-  { id: "settings", label: "Templates & Settings", Icon: Settings2 },
+  { id: "orderflow", label: "Flow", Icon: BarChart3 },
+  { id: "alerts", label: "Alerts", Icon: Bell },
+  { id: "copilot", label: "Copilot", Icon: Sparkles },
+  { id: "objects", label: "Objects", Icon: Layers },
+  { id: "intel", label: "News", Icon: Globe2 },
+  { id: "studio", label: "Studio", Icon: Zap },
+  { id: "settings", label: "Settings", Icon: Settings2 },
 ];
 
 export function TradeRightDock({
@@ -75,6 +75,7 @@ export function TradeRightDock({
   layout,
   layoutPreset,
   freeform,
+  terminalTemplate = "compact",
   syncCrosshair,
   syncSymbol,
   syncInterval,
@@ -104,6 +105,7 @@ export function TradeRightDock({
   onSetLayout,
   onSetLayoutPreset,
   onSetFreeform,
+  onSelectTerminalTemplate,
   onToggleCrosshair,
   onToggleSyncSymbol,
   onToggleSyncInterval,
@@ -131,6 +133,7 @@ export function TradeRightDock({
   layout: TradeLayoutMode;
   layoutPreset: "default" | "flipped" | "pro";
   freeform: boolean;
+  terminalTemplate?: TradeTerminalTemplateId;
   syncCrosshair: boolean;
   syncSymbol: boolean;
   syncInterval: boolean;
@@ -163,6 +166,7 @@ export function TradeRightDock({
   onSetLayout: (layout: TradeLayoutMode) => void;
   onSetLayoutPreset: (preset: "default" | "flipped" | "pro") => void;
   onSetFreeform?: (enabled: boolean) => void;
+  onSelectTerminalTemplate?: (tpl: TradeTerminalTemplateId) => void;
   onToggleCrosshair: () => void;
   onToggleSyncSymbol: () => void;
   onToggleSyncInterval: () => void;
@@ -192,11 +196,7 @@ export function TradeRightDock({
             activeTab !== "watchlist" && (
               <div className="trd-right-panel-head">
                 <strong>
-                  {activeMeta
-                    ? activeMeta.secondaryLabel
-                      ? `${t(activeMeta.label)} & ${t(activeMeta.secondaryLabel)}`
-                      : t(activeMeta.label)
-                    : t("Right panel")}
+                  {activeMeta ? t(activeMeta.label) : t("Right panel")}
                 </strong>
                 <button
                   type="button"
@@ -301,6 +301,7 @@ export function TradeRightDock({
                 layout={layout}
                 layoutPreset={layoutPreset}
                 freeform={freeform}
+                terminalTemplate={terminalTemplate}
                 syncCrosshair={syncCrosshair}
                 syncSymbol={syncSymbol}
                 syncInterval={syncInterval}
@@ -308,6 +309,7 @@ export function TradeRightDock({
                 onSetLayout={onSetLayout}
                 onSetLayoutPreset={onSetLayoutPreset}
                 onSetFreeform={onSetFreeform}
+                onSelectTerminalTemplate={onSelectTerminalTemplate}
                 onToggleCrosshair={onToggleCrosshair}
                 onToggleSyncSymbol={onToggleSyncSymbol}
                 onToggleSyncInterval={onToggleSyncInterval}
@@ -343,11 +345,9 @@ export function TradeRightDock({
           )}
         </button>
         <span className="trd-right-strip-sep" aria-hidden="true" />
-        {RIGHT_STRIP_ITEMS.map(({ id, label, secondaryLabel, Icon }) => {
+        {RIGHT_STRIP_ITEMS.map(({ id, label, Icon }) => {
           const isSelected = open && activeTab === id;
-          const displayLabel = secondaryLabel
-            ? `${t(label)} & ${t(secondaryLabel)}`
-            : t(label);
+          const displayLabel = t(label);
           return (
             <button
               key={id}

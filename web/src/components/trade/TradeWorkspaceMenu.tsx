@@ -19,7 +19,13 @@ import type {
   FreeformPaneId,
   TradeLayoutMode,
   TradeLinkGroup,
+  TradeTerminalTemplateId,
 } from "../../market-data";
+import {
+  TRADE_GRID_LAYOUTS,
+  TRADE_PANE_CATALOG,
+  TRADE_TERMINAL_TEMPLATES,
+} from "./trade-terminal-templates";
 import {
   buildWorkspaceHash,
   exportWorkspaceStoreJson,
@@ -30,14 +36,7 @@ import {
 
 type InlinePanel = "none" | "rename" | "saveTemplate" | "manageTemplates";
 
-const GRID_LAYOUTS: { id: TradeLayoutMode; label: string }[] = [
-  { id: "1x1", label: "1×1" },
-  { id: "1x2", label: "1×2" },
-  { id: "2x1", label: "2×1" },
-  { id: "2x2", label: "2×2" },
-  { id: "3x3", label: "3×3" },
-  { id: "4x4", label: "4×4" },
-];
+const GRID_LAYOUTS = TRADE_GRID_LAYOUTS;
 
 const LINK_GROUPS: { id: TradeLinkGroup; label: string }[] = [
   { id: "none", label: "None" },
@@ -52,24 +51,12 @@ const PANE_PRESETS: { id: "default" | "flipped" | "pro"; label: string }[] = [
   { id: "pro", label: "Pro" },
 ];
 
-const FREEFORM_PANES: { id: FreeformPaneId; label: string }[] = [
-  { id: "chart", label: "Chart" },
-  { id: "ticket", label: "Order Ticket" },
-  { id: "positions", label: "Positions" },
-  { id: "orderflow", label: "Book & Tape" },
-  { id: "watchlist", label: "Watchlist" },
-  { id: "alerts", label: "Alerts" },
-  { id: "copilot", label: "AI Copilot" },
-  { id: "intel", label: "Intel" },
-  { id: "objects", label: "Object Tree" },
-  { id: "studio", label: "Strategies & Journal" },
-];
-
 export function TradeWorkspaceMenu({
   store,
   layout,
   layoutPreset,
   freeform = false,
+  terminalTemplate = "compact",
   syncCrosshair,
   syncSymbol,
   syncInterval,
@@ -77,6 +64,7 @@ export function TradeWorkspaceMenu({
   onSetLayout,
   onSetLayoutPreset,
   onSetFreeform,
+  onSelectTerminalTemplate,
   onResetFreeform,
   onFocusFreeformPane,
   onToggleCrosshair,
@@ -98,6 +86,7 @@ export function TradeWorkspaceMenu({
   layout: TradeLayoutMode;
   layoutPreset: "default" | "flipped" | "pro";
   freeform?: boolean;
+  terminalTemplate?: TradeTerminalTemplateId;
   syncCrosshair: boolean;
   syncSymbol: boolean;
   syncInterval: boolean;
@@ -105,6 +94,7 @@ export function TradeWorkspaceMenu({
   onSetLayout: (layout: TradeLayoutMode) => void;
   onSetLayoutPreset: (preset: "default" | "flipped" | "pro") => void;
   onSetFreeform?: (enabled: boolean) => void;
+  onSelectTerminalTemplate?: (tpl: TradeTerminalTemplateId) => void;
   onResetFreeform?: () => void;
   onFocusFreeformPane?: (paneId: FreeformPaneId) => void;
   onToggleCrosshair: () => void;
@@ -310,7 +300,7 @@ export function TradeWorkspaceMenu({
           <div className="trd-ws-section-label">{t("Grid layout")}</div>
           <div className="trd-ws-controls-block">
             <div
-              className="trd-layout-seg trd-ws-seg-full trd-ws-grid-6"
+              className="trd-layout-seg trd-ws-seg-full trd-ws-grid-7"
               role="group"
               aria-label={t("Grid layout")}
             >
@@ -318,6 +308,7 @@ export function TradeWorkspaceMenu({
                 <button
                   key={item.id}
                   type="button"
+                  data-testid={`trade-grid-layout-${item.id}`}
                   className={layout === item.id ? "is-selected" : ""}
                   aria-pressed={layout === item.id}
                   onClick={() => onSetLayout(item.id)}
@@ -327,38 +318,68 @@ export function TradeWorkspaceMenu({
               ))}
             </div>
 
-            <div className="trd-ws-subrow-label">{t("Layout")}</div>
+            <div className="trd-ws-subrow-label">{t("Templates")}</div>
             <div
-              className="trd-layout-seg trd-ws-seg-full"
+              className="trd-ws-freeform-pills"
               role="group"
-              aria-label={t("Layout")}
+              aria-label={t("Templates")}
             >
-              {PANE_PRESETS.map((preset) => {
-                const activePreset = !freeform && layoutPreset === preset.id;
+              {TRADE_TERMINAL_TEMPLATES.map((tpl) => {
+                const isActiveTpl =
+                  (tpl.modular && freeform && terminalTemplate === tpl.id) ||
+                  (!tpl.modular && !freeform);
                 return (
                   <button
-                    key={preset.id}
+                    key={tpl.id}
                     type="button"
-                    className={activePreset ? "is-selected" : ""}
-                    aria-pressed={activePreset}
-                    onClick={() => onSetLayoutPreset(preset.id)}
+                    data-testid={
+                      tpl.id === "scalper"
+                        ? "trade-preset-freeform"
+                        : `trade-ws-template-${tpl.id}`
+                    }
+                    className={`trade-mini-btn ${isActiveTpl ? "is-selected" : ""}`}
+                    aria-pressed={isActiveTpl}
+                    onClick={() => {
+                      if (onSelectTerminalTemplate) {
+                        onSelectTerminalTemplate(tpl.id);
+                      } else if (tpl.modular) {
+                        onSetFreeform?.(true);
+                      } else {
+                        onSetFreeform?.(false);
+                      }
+                    }}
                   >
-                    {t(preset.label)}
+                    {t(tpl.labelKey)}
                   </button>
                 );
               })}
-              {onSetFreeform && (
-                <button
-                  type="button"
-                  className={freeform ? "is-selected" : ""}
-                  data-testid="trade-preset-freeform"
-                  aria-pressed={freeform}
-                  onClick={() => onSetFreeform(true)}
-                >
-                  {t("Freeform")}
-                </button>
-              )}
             </div>
+
+            {!freeform && (
+              <>
+                <div className="trd-ws-subrow-label">{t("Dock")}</div>
+                <div
+                  className="trd-layout-seg trd-ws-seg-full"
+                  role="group"
+                  aria-label={t("Dock")}
+                >
+                  {PANE_PRESETS.map((preset) => {
+                    const activePreset = layoutPreset === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        className={activePreset ? "is-selected" : ""}
+                        aria-pressed={activePreset}
+                        onClick={() => onSetLayoutPreset(preset.id)}
+                      >
+                        {t(preset.label)}
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            )}
 
             {freeform && (
               <div
@@ -366,9 +387,7 @@ export function TradeWorkspaceMenu({
                 data-testid="trade-freeform-controls"
               >
                 <div className="trd-ws-freeform-head">
-                  <span className="trd-ws-subrow-label">
-                    {t("Freeform panes")}
-                  </span>
+                  <span className="trd-ws-subrow-label">{t("Panes")}</span>
                   {onResetFreeform && (
                     <button
                       type="button"
@@ -385,7 +404,7 @@ export function TradeWorkspaceMenu({
                 </div>
                 {onFocusFreeformPane && (
                   <div className="trd-ws-freeform-pills">
-                    {FREEFORM_PANES.map((pane) => (
+                    {TRADE_PANE_CATALOG.map((pane) => (
                       <button
                         key={pane.id}
                         type="button"
@@ -393,7 +412,7 @@ export function TradeWorkspaceMenu({
                         data-testid={`trade-freeform-pane-${pane.id}`}
                         onClick={() => onFocusFreeformPane(pane.id)}
                       >
-                        {t(pane.label)}
+                        {t(pane.labelKey)}
                       </button>
                     ))}
                   </div>

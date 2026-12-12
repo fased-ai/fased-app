@@ -39,8 +39,13 @@ import {
   type Instrument,
   type TradeLayoutMode,
   type TradeLinkGroup,
+  type TradeTerminalTemplateId,
   type WatchlistItem,
 } from "../../market-data";
+import {
+  TRADE_GRID_LAYOUTS,
+  TRADE_TERMINAL_TEMPLATES,
+} from "./trade-terminal-templates";
 import { BASE58_MINT_RE, type SolanaTokenMeta } from "../../wallets";
 import type { TradeWorkspaceStore } from "../../trade-workspaces";
 import {
@@ -837,6 +842,31 @@ export function RightDockObjectsPanel({
     active: boolean;
   }> = [
     {
+      key: "positions",
+      label: "Positions",
+      active: overlays?.positions !== false,
+    },
+    {
+      key: "openOrders",
+      label: "Orders",
+      active: overlays?.openOrders !== false,
+    },
+    {
+      key: "tpSl",
+      label: "TP / SL",
+      active: overlays?.tpSl !== false,
+    },
+    {
+      key: "closedTrades",
+      label: "Closed Trades",
+      active: Boolean(overlays?.closedTrades),
+    },
+    {
+      key: "taskOverlays",
+      label: "Task Signals",
+      active: overlays?.taskOverlays !== false,
+    },
+    {
       key: "volumeProfile",
       label: "Volume Profile",
       active: Boolean(
@@ -860,7 +890,7 @@ export function RightDockObjectsPanel({
     },
     {
       key: "estimatedLiqMap",
-      label: "Liq Map",
+      label: "Liq Levels",
       active: Boolean(overlays?.estimatedLiqMap),
     },
     {
@@ -869,14 +899,14 @@ export function RightDockObjectsPanel({
       active: Boolean(overlays?.tpo),
     },
     {
-      key: "economicCalendar",
-      label: "Macro Calendar",
-      active: Boolean(overlays?.economicCalendar),
+      key: "smcStructure",
+      label: "Structure (SMC)",
+      active: Boolean(overlays?.smcStructure),
     },
     {
-      key: "taskOverlays",
-      label: "Task Signals",
-      active: Boolean(overlays?.taskOverlays),
+      key: "economicCalendar",
+      label: "Calendar",
+      active: Boolean(overlays?.economicCalendar),
     },
   ];
 
@@ -1334,6 +1364,7 @@ export function RightDockSettingsPanel({
   layout,
   layoutPreset,
   freeform,
+  terminalTemplate = "compact",
   syncCrosshair,
   syncSymbol,
   syncInterval,
@@ -1341,6 +1372,7 @@ export function RightDockSettingsPanel({
   onSetLayout,
   onSetLayoutPreset,
   onSetFreeform,
+  onSelectTerminalTemplate,
   onToggleCrosshair,
   onToggleSyncSymbol,
   onToggleSyncInterval,
@@ -1352,6 +1384,7 @@ export function RightDockSettingsPanel({
   layout: TradeLayoutMode;
   layoutPreset: "default" | "flipped" | "pro";
   freeform: boolean;
+  terminalTemplate?: TradeTerminalTemplateId;
   syncCrosshair: boolean;
   syncSymbol: boolean;
   syncInterval: boolean;
@@ -1359,6 +1392,7 @@ export function RightDockSettingsPanel({
   onSetLayout: (layout: TradeLayoutMode) => void;
   onSetLayoutPreset: (preset: "default" | "flipped" | "pro") => void;
   onSetFreeform?: (enabled: boolean) => void;
+  onSelectTerminalTemplate?: (tpl: TradeTerminalTemplateId) => void;
   onToggleCrosshair: () => void;
   onToggleSyncSymbol: () => void;
   onToggleSyncInterval: () => void;
@@ -1377,47 +1411,73 @@ export function RightDockSettingsPanel({
         <span>{t("Chart Grid")}</span>
       </div>
       <div className="wt-chip-group">
-        {(["1x1", "1x2", "2x1", "2x2", "3x3", "4x4"] as const).map((g) => (
+        {TRADE_GRID_LAYOUTS.map((g) => (
           <button
-            key={g}
+            key={g.id}
             type="button"
-            className={`trade-mini-btn ${layout === g ? "is-selected" : ""}`}
-            onClick={() => onSetLayout(g)}
+            className={`trade-mini-btn ${layout === g.id ? "is-selected" : ""}`}
+            onClick={() => onSetLayout(g.id)}
           >
-            {g}
+            {g.label}
           </button>
         ))}
       </div>
 
       <div className="trd-rpanel-section-head">
-        <span>{t("Terminal Layout")}</span>
+        <span>{t("Templates")}</span>
       </div>
       <div className="wt-chip-group">
-        {(["default", "flipped", "pro"] as const).map((p) => (
-          <button
-            key={p}
-            type="button"
-            className={`trade-mini-btn ${!freeform && layoutPreset === p ? "is-selected" : ""}`}
-            onClick={() => {
-              onSetFreeform?.(false);
-              onSetLayoutPreset(p);
-            }}
-          >
-            {t(
-              p === "default" ? "Default" : p === "flipped" ? "Flipped" : "Pro",
-            )}
-          </button>
-        ))}
-        {onSetFreeform && (
-          <button
-            type="button"
-            className={`trade-mini-btn ${freeform ? "is-selected" : ""}`}
-            onClick={() => onSetFreeform(!freeform)}
-          >
-            {t("Freeform")}
-          </button>
-        )}
+        {TRADE_TERMINAL_TEMPLATES.map((tpl) => {
+          const isCurrent =
+            (tpl.modular && freeform && terminalTemplate === tpl.id) ||
+            (!tpl.modular && !freeform);
+          return (
+            <button
+              key={tpl.id}
+              type="button"
+              className={`trade-mini-btn ${isCurrent ? "is-selected" : ""}`}
+              onClick={() => {
+                if (onSelectTerminalTemplate) {
+                  onSelectTerminalTemplate(tpl.id);
+                } else {
+                  onSetFreeform?.(tpl.modular);
+                }
+              }}
+            >
+              {t(tpl.labelKey)}
+            </button>
+          );
+        })}
       </div>
+
+      {!freeform && (
+        <>
+          <div className="trd-rpanel-section-head">
+            <span>{t("Dock")}</span>
+          </div>
+          <div className="wt-chip-group">
+            {(["default", "flipped", "pro"] as const).map((p) => (
+              <button
+                key={p}
+                type="button"
+                className={`trade-mini-btn ${layoutPreset === p ? "is-selected" : ""}`}
+                onClick={() => {
+                  onSetFreeform?.(false);
+                  onSetLayoutPreset(p);
+                }}
+              >
+                {t(
+                  p === "default"
+                    ? "Default"
+                    : p === "flipped"
+                      ? "Flipped"
+                      : "Pro",
+                )}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
 
       <div className="trd-rpanel-section-head">
         <span>{t("Multi-Chart Sync")}</span>

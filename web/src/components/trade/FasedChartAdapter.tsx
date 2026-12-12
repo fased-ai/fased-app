@@ -19,7 +19,18 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import type { ChartEventPin } from "../../news";
-import type { TradeOrderPlan, TradePaperPosition } from "../../trade-engine";
+import type {
+  SolanaTrigger,
+  TradeOrderPlan,
+  TradePaperFill,
+  TradePaperPosition,
+} from "../../trade-engine";
+import type {
+  VenueOpenOrder,
+  VenuePosition,
+  VenueUserFill,
+} from "../../wallets";
+import { computeSimpleSMCMarkers } from "./trade-terminal-templates";
 import type { CrosshairBus } from "../../stream-store";
 import type {
   ScriptPlotSeries,
@@ -50,8 +61,6 @@ import {
   type SolanaSwapMarkersResponse,
   type TPOSessionProfile,
 } from "../../market-data";
-import type { SolanaTrigger } from "../../trade-engine";
-import type { VenueOpenOrder, VenuePosition } from "../../wallets";
 import {
   HeatmapPrimitive,
   LiquidationOverlayPrimitive,
@@ -334,6 +343,11 @@ export function FasedChartAdapter({
   stayInDrawingMode = false,
   selectedDrawingId = null,
   showCrossVenueOrders = false,
+  showPositions = true,
+  showOrders = true,
+  showTpSl = true,
+  showClosedTrades = false,
+  showSmcStructure = false,
   drawings,
   paperOrders,
   scriptTimes,
@@ -344,9 +358,11 @@ export function FasedChartAdapter({
   comparePoints,
   compareLabel,
   paperPositions,
+  paperFills = [],
   tradePlans,
   venuePositions,
   venueOrders,
+  venueFills = [],
   solanaTriggers,
   solanaMarkers = null,
   showSwapMarkers = true,
@@ -403,6 +419,11 @@ export function FasedChartAdapter({
   stayInDrawingMode?: boolean;
   selectedDrawingId?: string | null;
   showCrossVenueOrders?: boolean;
+  showPositions?: boolean;
+  showOrders?: boolean;
+  showTpSl?: boolean;
+  showClosedTrades?: boolean;
+  showSmcStructure?: boolean;
   drawings: ChartDrawing[];
   paperOrders: PaperOrderPreview[];
   scriptTimes?: number[];
@@ -413,9 +434,11 @@ export function FasedChartAdapter({
   comparePoints?: { time: number; value: number }[];
   compareLabel?: string;
   paperPositions?: TradePaperPosition[];
+  paperFills?: TradePaperFill[];
   tradePlans?: TradeOrderPlan[];
   venuePositions?: VenuePosition[];
   venueOrders?: VenueOpenOrder[];
+  venueFills?: VenueUserFill[];
   solanaTriggers?: SolanaTrigger[];
   solanaMarkers?: SolanaSwapMarkersResponse | null;
   showSwapMarkers?: boolean;
@@ -2672,17 +2695,99 @@ export function FasedChartAdapter({
         }
       }
     }
+    if (showClosedTrades && sortedBars.length > 0) {
+      const normSec = (v: number) =>
+        v > 1_000_000_000_000 ? Math.floor(v / 1000) : Math.floor(v);
+      const minBarTime = sortedBars[0].time;
+      const maxBarTime = sortedBars[sortedBars.length - 1].time;
+      const vLow = venue.trim().toLowerCase();
+      let fillMarkerCount = 0;
+      for (const f of paperFills) {
+        if (fillMarkerCount >= 60) break;
+        const fv = (f.venue || "").trim().toLowerCase();
+        if (fv && fv !== "paper" && fv !== vLow) continue;
+        if (!matchInstrumentSymbol(venue, symbol, f.symbol, coinId)) continue;
+        const sec = normSec(f.createdAt || 0);
+        if (sec < minBarTime - 86400 || sec > maxBarTime + 86400) continue;
+        const nearest = findNearestBarForTime(sortedBars, sec);
+        if (!nearest) continue;
+        const isBuy =
+          f.side.toLowerCase() === "buy" || f.side.toLowerCase() === "long";
+        const pnl = f.realizedPnlUsd;
+        const text =
+          Math.abs(pnl) >= 0.01
+            ? `${isBuy ? "B" : "S"} ${pnl >= 0 ? "+" : "-"}$${Math.abs(pnl).toFixed(0)}`
+            : isBuy
+              ? "B"
+              : "S";
+        markers.push({
+          time: nearest.time as UTCTimestamp,
+          position: isBuy ? "belowBar" : "aboveBar",
+          shape: isBuy ? "arrowUp" : "arrowDown",
+          color: isBuy ? p.ok : p.danger,
+          text,
+        });
+        fillMarkerCount += 1;
+      }
+      for (const f of venueFills) {
+        if (fillMarkerCount >= 60) break;
+        if (!matchInstrumentSymbol(venue, symbol, f.coin, coinId)) continue;
+        const sec = normSec(f.time || 0);
+        if (sec < minBarTime - 86400 || sec > maxBarTime + 86400) continue;
+        const nearest = findNearestBarForTime(sortedBars, sec);
+        if (!nearest) continue;
+        const sideLow = (f.side || "").toLowerCase();
+        const isBuy =
+          sideLow === "b" || sideLow === "buy" || sideLow === "long";
+        const pnl = Number(f.closedPnl);
+        const hasPnl = Number.isFinite(pnl) && Math.abs(pnl) >= 0.01;
+        const text = hasPnl
+          ? `${isBuy ? "B" : "S"} ${pnl >= 0 ? "+" : "-"}$${Math.abs(pnl).toFixed(0)}`
+          : isBuy
+            ? "B"
+            : "S";
+        markers.push({
+          time: nearest.time as UTCTimestamp,
+          position: isBuy ? "belowBar" : "aboveBar",
+          shape: isBuy ? "arrowUp" : "arrowDown",
+          color: isBuy ? p.ok : p.danger,
+          text,
+        });
+        fillMarkerCount += 1;
+      }
+    }
+    if (showSmcStructure && sortedBars.length > 0) {
+      const smcEvents = computeSimpleSMCMarkers(sortedBars).slice(-40);
+      for (const ev of smcEvents) {
+        const isBull = ev.direction === "bull";
+        markers.push({
+          time: ev.time as UTCTimestamp,
+          position: isBull ? "aboveBar" : "belowBar",
+          shape:
+            ev.kind === "CHoCH" ? "circle" : isBull ? "arrowUp" : "arrowDown",
+          color: isBull ? p.ok : p.danger,
+          text: ev.kind,
+        });
+      }
+    }
     markers.sort((a, b) => Number(a.time) - Number(b.time));
     markersPlugin.setMarkers(markers);
   }, [
     candles,
+    coinId,
     eventPins,
+    paperFills,
     scriptSignals,
     scriptTimes,
     backtestTrades,
     journalReplayTrade,
+    showClosedTrades,
+    showSmcStructure,
     showSwapMarkers,
     solanaMarkers,
+    symbol,
+    venue,
+    venueFills,
     seriesSwapNonce,
   ]);
 
@@ -3119,17 +3224,19 @@ export function FasedChartAdapter({
       }
     }
 
-    for (const ord of paperOrders) {
-      priceLinesRef.current.push(
-        cSeries.createPriceLine({
-          price: ord.price,
-          color: ord.side === "buy" ? p.cyan : p.coral,
-          lineWidth: 1,
-          lineStyle: LineStyle.Dashed,
-          axisLabelVisible: true,
-          title: `${ord.label} (${ord.size})`,
-        }),
-      );
+    if (showOrders) {
+      for (const ord of paperOrders) {
+        priceLinesRef.current.push(
+          cSeries.createPriceLine({
+            price: ord.price,
+            color: ord.side === "buy" ? p.cyan : p.coral,
+            lineWidth: 1,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: `${ord.label} (${ord.size})`,
+          }),
+        );
+      }
     }
 
     for (const pos of paperPositions ?? []) {
@@ -3140,37 +3247,39 @@ export function FasedChartAdapter({
       )
         continue;
       const isBuy = pos.side === "buy";
-      const paperLine = cSeries.createPriceLine({
-        price: pos.entryPrice,
-        color: isBuy ? p.cyan : p.coral,
-        lineWidth: 2,
-        lineStyle: LineStyle.Solid,
-        axisLabelVisible: true,
-        title: "",
-      });
-      priceLinesRef.current.push(paperLine);
-      hlPosLineRefs.current.push({
-        line: paperLine,
-        side: isBuy ? "long" : "short",
-        quantity: pos.quantity,
-        entryPrice: pos.entryPrice,
-        prefix: "PAPER ",
-        lastTitle: "",
-        inlinePillActive: true,
-      });
-      if (pos.liquidationPrice > 0) {
-        priceLinesRef.current.push(
-          cSeries.createPriceLine({
-            price: pos.liquidationPrice,
-            color: p.danger,
-            lineWidth: 1,
-            lineStyle: LineStyle.Dotted,
-            axisLabelVisible: true,
-            title: `LIQ ${pos.symbol}`,
-          }),
-        );
+      if (showPositions) {
+        const paperLine = cSeries.createPriceLine({
+          price: pos.entryPrice,
+          color: isBuy ? p.cyan : p.coral,
+          lineWidth: 2,
+          lineStyle: LineStyle.Solid,
+          axisLabelVisible: true,
+          title: "",
+        });
+        priceLinesRef.current.push(paperLine);
+        hlPosLineRefs.current.push({
+          line: paperLine,
+          side: isBuy ? "long" : "short",
+          quantity: pos.quantity,
+          entryPrice: pos.entryPrice,
+          prefix: "PAPER ",
+          lastTitle: "",
+          inlinePillActive: true,
+        });
+        if (pos.liquidationPrice > 0) {
+          priceLinesRef.current.push(
+            cSeries.createPriceLine({
+              price: pos.liquidationPrice,
+              color: p.danger,
+              lineWidth: 1,
+              lineStyle: LineStyle.Dotted,
+              axisLabelVisible: true,
+              title: `LIQ ${pos.symbol}`,
+            }),
+          );
+        }
       }
-      if ((pos.stopPrice ?? 0) > 0) {
+      if (showTpSl && (pos.stopPrice ?? 0) > 0) {
         priceLinesRef.current.push(
           cSeries.createPriceLine({
             price: pos.stopPrice!,
@@ -3182,7 +3291,7 @@ export function FasedChartAdapter({
           }),
         );
       }
-      if ((pos.targetPrice ?? 0) > 0) {
+      if (showTpSl && (pos.targetPrice ?? 0) > 0) {
         priceLinesRef.current.push(
           cSeries.createPriceLine({
             price: pos.targetPrice!,
@@ -3196,44 +3305,46 @@ export function FasedChartAdapter({
       }
     }
 
-    for (const vPos of venuePositions ?? []) {
-      const posVenue = (vPos.venue || "hyperliquid").trim().toLowerCase();
-      if (vPos.quantity <= 0 || !symMatch(vPos.symbol, posVenue)) continue;
-      const isLong = vPos.side.toLowerCase() === "long";
-      const upnl = vPos.unrealizedPnl ?? 0;
-      const sign = upnl >= 0 ? "+" : "-";
-      const entryTitle = `${hlPrefix}${vPos.side.toUpperCase()} ${vPos.quantity} · ${sign}$${Math.abs(upnl).toFixed(2)}`;
-      const vCur = venue.trim().toLowerCase();
-      const hasInlinePill = vCur === "hyperliquid" || vCur === "lighter";
-      const entryLine = cSeries.createPriceLine({
-        price: vPos.entryPrice,
-        color: isLong ? p.ok : p.danger,
-        lineWidth: 2,
-        lineStyle: LineStyle.Solid,
-        axisLabelVisible: true,
-        title: hasInlinePill ? "" : entryTitle,
-      });
-      priceLinesRef.current.push(entryLine);
-      hlPosLineRefs.current.push({
-        line: entryLine,
-        side: isLong ? "long" : "short",
-        quantity: vPos.quantity,
-        entryPrice: vPos.entryPrice,
-        prefix: hlPrefix,
-        lastTitle: hasInlinePill ? "" : entryTitle,
-        inlinePillActive: hasInlinePill,
-      });
-      if ((vPos.liquidationPrice ?? 0) > 0) {
-        priceLinesRef.current.push(
-          cSeries.createPriceLine({
-            price: vPos.liquidationPrice!,
-            color: p.violet,
-            lineWidth: 1,
-            lineStyle: LineStyle.Dotted,
-            axisLabelVisible: true,
-            title: `${hlPrefix}LIQ ${formatMarketPrice(vPos.liquidationPrice!)}`,
-          }),
-        );
+    if (showPositions) {
+      for (const vPos of venuePositions ?? []) {
+        const posVenue = (vPos.venue || "hyperliquid").trim().toLowerCase();
+        if (vPos.quantity <= 0 || !symMatch(vPos.symbol, posVenue)) continue;
+        const isLong = vPos.side.toLowerCase() === "long";
+        const upnl = vPos.unrealizedPnl ?? 0;
+        const sign = upnl >= 0 ? "+" : "-";
+        const entryTitle = `${hlPrefix}${vPos.side.toUpperCase()} ${vPos.quantity} · ${sign}$${Math.abs(upnl).toFixed(2)}`;
+        const vCur = venue.trim().toLowerCase();
+        const hasInlinePill = vCur === "hyperliquid" || vCur === "lighter";
+        const entryLine = cSeries.createPriceLine({
+          price: vPos.entryPrice,
+          color: isLong ? p.ok : p.danger,
+          lineWidth: 2,
+          lineStyle: LineStyle.Solid,
+          axisLabelVisible: true,
+          title: hasInlinePill ? "" : entryTitle,
+        });
+        priceLinesRef.current.push(entryLine);
+        hlPosLineRefs.current.push({
+          line: entryLine,
+          side: isLong ? "long" : "short",
+          quantity: vPos.quantity,
+          entryPrice: vPos.entryPrice,
+          prefix: hlPrefix,
+          lastTitle: hasInlinePill ? "" : entryTitle,
+          inlinePillActive: hasInlinePill,
+        });
+        if ((vPos.liquidationPrice ?? 0) > 0) {
+          priceLinesRef.current.push(
+            cSeries.createPriceLine({
+              price: vPos.liquidationPrice!,
+              color: p.violet,
+              lineWidth: 1,
+              lineStyle: LineStyle.Dotted,
+              axisLabelVisible: true,
+              title: `${hlPrefix}LIQ ${formatMarketPrice(vPos.liquidationPrice!)}`,
+            }),
+          );
+        }
       }
     }
 
@@ -3261,6 +3372,8 @@ export function FasedChartAdapter({
         otLow.includes("trigger") ||
         otLow.includes("tpsl"),
       );
+      if (isTrigger && !showTpSl) continue;
+      if (!isTrigger && !showOrders) continue;
       const plotPrice =
         isTrigger && vOrd.triggerPrice && vOrd.triggerPrice > 0
           ? vOrd.triggerPrice
@@ -3332,7 +3445,7 @@ export function FasedChartAdapter({
         continue;
       }
       const isBuy = pl.side === "buy";
-      if ((pl.entryPrice ?? 0) > 0) {
+      if (showOrders && (pl.entryPrice ?? 0) > 0) {
         const title = `ENTRY ${pl.strategy.toUpperCase()} (${pl.quantity})`;
         const line = cSeries.createPriceLine({
           price: pl.entryPrice!,
@@ -3359,7 +3472,7 @@ export function FasedChartAdapter({
           });
         }
       }
-      if ((pl.stopPrice ?? 0) > 0) {
+      if (showTpSl && (pl.stopPrice ?? 0) > 0) {
         const title = `SL ${pl.symbol}`;
         const line = cSeries.createPriceLine({
           price: pl.stopPrice!,
@@ -3386,7 +3499,7 @@ export function FasedChartAdapter({
           });
         }
       }
-      if ((pl.targetPrice ?? 0) > 0) {
+      if (showTpSl && (pl.targetPrice ?? 0) > 0) {
         const title = `TP ${pl.symbol}`;
         const line = cSeries.createPriceLine({
           price: pl.targetPrice!,
@@ -3413,7 +3526,7 @@ export function FasedChartAdapter({
           });
         }
       }
-      if ((pl.trailingStopPrice ?? 0) > 0) {
+      if (showTpSl && (pl.trailingStopPrice ?? 0) > 0) {
         priceLinesRef.current.push(
           cSeries.createPriceLine({
             price: pl.trailingStopPrice!,
@@ -3425,7 +3538,7 @@ export function FasedChartAdapter({
           }),
         );
       }
-      if ((pl.gridLower ?? 0) > 0 && (pl.gridUpper ?? 0) > 0) {
+      if (showOrders && (pl.gridLower ?? 0) > 0 && (pl.gridUpper ?? 0) > 0) {
         const lo = Math.min(pl.gridLower!, pl.gridUpper!);
         const hi = Math.max(pl.gridLower!, pl.gridUpper!);
         const count = Math.max(2, Math.min(20, Math.round(pl.gridLevels || 6)));
@@ -3441,7 +3554,7 @@ export function FasedChartAdapter({
           levels,
         });
       }
-      if (pl.strategy === "twap" && (pl.slices ?? 0) > 0) {
+      if (showOrders && pl.strategy === "twap" && (pl.slices ?? 0) > 0) {
         let createdSec = Math.floor(Date.now() / 1000);
         const rawCreated: unknown = pl.createdAt;
         if (typeof rawCreated === "number" && Number.isFinite(rawCreated)) {
@@ -3497,7 +3610,7 @@ export function FasedChartAdapter({
             : (trig.targetPriceUsd ?? 0) > 0
               ? trig.targetPriceUsd! * mcapMult
               : 0;
-        if (primaryTarget > 0) {
+        if (showOrders && primaryTarget > 0) {
           priceLinesRef.current.push(
             cSeries.createPriceLine({
               price: primaryTarget,
@@ -3509,7 +3622,7 @@ export function FasedChartAdapter({
             }),
           );
         }
-        if ((trig.takeProfitPriceUsd ?? 0) > 0) {
+        if (showTpSl && (trig.takeProfitPriceUsd ?? 0) > 0) {
           priceLinesRef.current.push(
             cSeries.createPriceLine({
               price: trig.takeProfitPriceUsd! * mcapMult,
@@ -3521,7 +3634,7 @@ export function FasedChartAdapter({
             }),
           );
         }
-        if ((trig.stopLossPriceUsd ?? 0) > 0) {
+        if (showTpSl && (trig.stopLossPriceUsd ?? 0) > 0) {
           priceLinesRef.current.push(
             cSeries.createPriceLine({
               price: trig.stopLossPriceUsd! * mcapMult,
@@ -3536,6 +3649,7 @@ export function FasedChartAdapter({
       }
 
       if (
+        showPositions &&
         solanaMarkers &&
         solanaMarkers.netPosition > 0 &&
         solanaMarkers.costBasisUsd > 0
@@ -3638,6 +3752,9 @@ export function FasedChartAdapter({
     selectedDrawingId,
     seriesSwapNonce,
     showCrossVenueOrders,
+    showOrders,
+    showPositions,
+    showTpSl,
     solanaMarkers,
     solanaTriggers,
     journalReplayTrade,

@@ -578,7 +578,12 @@ export function inferWatchlistSection(
   return "Crypto";
 }
 
-export type TradeLayoutMode = "1x1" | "1x2" | "2x1" | "2x2" | "3x3" | "4x4";
+export type TradeLayoutMode =
+  "1x1" | "1x2" | "2x1" | "2x2" | "3x3" | "4x4" | "6x3";
+export type TradeTerminalTemplateId =
+  "compact" | "scalper" | "macro" | "multi_chart" | "ai_bots";
+export type ChartTileNewsMode = "off" | "symbol" | "breaking" | "all";
+export type ChartTileCalendarImpact = "all" | "high";
 export type OrderflowTab =
   | "ticket"
   | "footprint"
@@ -679,6 +684,10 @@ export type ChartTaskOverlay = {
 };
 
 export type ChartTileOverlays = {
+  positions?: boolean;
+  openOrders?: boolean;
+  tpSl?: boolean;
+  closedTrades?: boolean;
   heatmap?: boolean;
   tpo?: boolean;
   liquidations?: boolean;
@@ -687,9 +696,12 @@ export type ChartTileOverlays = {
   volumeProfile?: "off" | "visible" | "session";
   oiFundingPane?: boolean;
   crossVenueOrders?: boolean;
+  newsMode?: ChartTileNewsMode;
   economicCalendar?: boolean;
+  calendarImpact?: ChartTileCalendarImpact;
   estimatedLiqMap?: boolean;
   taskOverlays?: boolean;
+  smcStructure?: boolean;
 };
 
 export type HyperliquidVaultEntry = {
@@ -1111,17 +1123,31 @@ export type FreeformPaneId =
   | "chart"
   | "ticket"
   | "positions"
+  | "orderbook"
+  | "tape"
   | "orderflow"
+  | "options"
   | "watchlist"
   | "alerts"
   | "copilot"
-  | "intel"
   | "objects"
+  | "journal"
+  | "tasks"
+  | "news_wire"
+  | "calendar"
+  | "news_heatmap"
+  | "news_matrix"
+  | "news_pulse"
+  | "live_tv"
+  | "news_map"
+  | "predictions"
+  | "intel"
   | "studio";
 
 export type TradeWorkspaceConfig = {
   version: 1;
   layout: TradeLayoutMode;
+  terminalTemplate?: TradeTerminalTemplateId;
   syncCrosshair: boolean;
   syncSymbol?: boolean;
   syncInterval?: boolean;
@@ -1329,6 +1355,8 @@ export function layoutTileCount(layout: TradeLayoutMode): number {
       return 9;
     case "4x4":
       return 16;
+    case "6x3":
+      return 18;
   }
 }
 
@@ -1379,7 +1407,7 @@ export function ensureTilesForLayout(
   layout: TradeLayoutMode,
 ): ChartTileConfig[] {
   const target = layoutTileCount(layout);
-  const next = tiles.slice(0, 16);
+  const next = tiles.slice(0, 18);
   while (next.length < Math.max(target, 4)) {
     next.push(createTile(next.length));
   }
@@ -1671,10 +1699,15 @@ export function parseTradeWorkspaceConfig(
     const v = JSON.parse(raw) as Partial<TradeWorkspaceConfig>;
     if (!v || v.version !== 1) return def;
     const layout: TradeLayoutMode = (
-      ["1x1", "1x2", "2x1", "2x2", "3x3", "4x4"] as const
+      ["1x1", "1x2", "2x1", "2x2", "3x3", "4x4", "6x3"] as const
     ).includes(v.layout as TradeLayoutMode)
       ? (v.layout as TradeLayoutMode)
       : def.layout;
+    const terminalTemplate: TradeTerminalTemplateId | undefined = (
+      ["compact", "scalper", "macro", "multi_chart", "ai_bots"] as const
+    ).includes(v.terminalTemplate as TradeTerminalTemplateId)
+      ? (v.terminalTemplate as TradeTerminalTemplateId)
+      : undefined;
     const orderflowTab: OrderflowTab = (
       [
         "ticket",
@@ -1710,7 +1743,7 @@ export function parseTradeWorkspaceConfig(
       }
     }
     const rawTiles = Array.isArray(v.tiles) ? v.tiles : [];
-    const tiles: ChartTileConfig[] = rawTiles.slice(0, 16).map((item, idx) => {
+    const tiles: ChartTileConfig[] = rawTiles.slice(0, 18).map((item, idx) => {
       const rawVenue =
         typeof item?.venue === "string" && item.venue.trim()
           ? item.venue.trim().toLowerCase()
@@ -1864,6 +1897,16 @@ export function parseTradeWorkspaceConfig(
         ...(item?.overlays && typeof item.overlays === "object"
           ? {
               overlays: {
+                ...(typeof item.overlays.positions === "boolean"
+                  ? { positions: item.overlays.positions }
+                  : {}),
+                ...(typeof item.overlays.openOrders === "boolean"
+                  ? { openOrders: item.overlays.openOrders }
+                  : {}),
+                ...(typeof item.overlays.tpSl === "boolean"
+                  ? { tpSl: item.overlays.tpSl }
+                  : {}),
+                closedTrades: Boolean(item.overlays.closedTrades),
                 heatmap: Boolean(item.overlays.heatmap),
                 tpo: Boolean(item.overlays.tpo),
                 liquidations: Boolean(item.overlays.liquidations),
@@ -1878,11 +1921,22 @@ export function parseTradeWorkspaceConfig(
                 ...(typeof item.overlays.crossVenueOrders === "boolean"
                   ? { crossVenueOrders: item.overlays.crossVenueOrders }
                   : {}),
+                ...(item.overlays.newsMode === "off" ||
+                item.overlays.newsMode === "symbol" ||
+                item.overlays.newsMode === "breaking" ||
+                item.overlays.newsMode === "all"
+                  ? { newsMode: item.overlays.newsMode }
+                  : {}),
                 economicCalendar: Boolean(item.overlays.economicCalendar),
+                ...(item.overlays.calendarImpact === "all" ||
+                item.overlays.calendarImpact === "high"
+                  ? { calendarImpact: item.overlays.calendarImpact }
+                  : {}),
                 estimatedLiqMap: Boolean(item.overlays.estimatedLiqMap),
                 ...(typeof item.overlays.taskOverlays === "boolean"
                   ? { taskOverlays: item.overlays.taskOverlays }
                   : {}),
+                smcStructure: Boolean(item.overlays.smcStructure),
               },
             }
           : {}),
@@ -1918,6 +1972,7 @@ export function parseTradeWorkspaceConfig(
     return {
       version: 1,
       layout,
+      ...(terminalTemplate ? { terminalTemplate } : {}),
       syncCrosshair: v.syncCrosshair !== false,
       syncSymbol: Boolean(v.syncSymbol),
       syncInterval: Boolean(v.syncInterval),

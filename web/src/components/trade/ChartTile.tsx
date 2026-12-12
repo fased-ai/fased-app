@@ -125,7 +125,9 @@ import {
   type ChartDrawing,
   type ChartIndicatorEntry,
   type ChartSeriesStyle,
+  type ChartTileCalendarImpact,
   type ChartTileConfig,
+  type ChartTileNewsMode,
   type CompositePoint,
   type CrosshairSyncPoint,
   type CustomFeedSummary,
@@ -155,17 +157,25 @@ import { mergeBookSnapshotIntoHeatmap } from "./orderflow-primitives";
 import {
   buildChartEventPins,
   formatRelativeTime,
-  matchEventsForSymbol,
   type ChartEventPin,
   type IntelEvent,
 } from "../../news";
-import type { SolanaTrigger, TradeOrderPlan } from "../../trade-engine";
+import type {
+  SolanaTrigger,
+  TradeOrderPlan,
+  TradePaperFill,
+} from "../../trade-engine";
 import {
   BASE58_MINT_RE,
   type VenueOpenOrder,
   type VenuePosition,
+  type VenueUserFill,
   type WalletBalanceResult,
 } from "../../wallets";
+import {
+  filterChartIntelEvents,
+  filterEconomicCalendarEvents,
+} from "./trade-terminal-templates";
 import { shortAddress } from "../wallets/wallet-helpers";
 import {
   FasedChartAdapter,
@@ -230,9 +240,12 @@ export const ChartTile = memo(function ChartTile({
   syncCrosshair = true,
   labScripts = [],
   paperPositions = [],
+  paperFills = [],
   tradePlans = [],
   venuePositions = [],
   venueOrders = [],
+  venueFills = [],
+  deribitEnabled = true,
   solanaTriggers = [],
   tradingTasks = [],
   intelEvents = [],
@@ -304,9 +317,12 @@ export const ChartTile = memo(function ChartTile({
   syncCrosshair?: boolean;
   labScripts?: LabScript[];
   paperPositions?: TradePaperPosition[];
+  paperFills?: TradePaperFill[];
   tradePlans?: TradeOrderPlan[];
   venuePositions?: VenuePosition[];
   venueOrders?: VenueOpenOrder[];
+  venueFills?: VenueUserFill[];
+  deribitEnabled?: boolean;
   solanaTriggers?: SolanaTrigger[];
   tradingTasks?: UniversalTask[];
   intelEvents?: IntelEvent[];
@@ -518,8 +534,18 @@ export const ChartTile = memo(function ChartTile({
   const showOiFundingPane = Boolean(tile.overlays?.oiFundingPane);
   const showCrossVenueOrders = tile.overlays?.crossVenueOrders !== false;
   const showEconomicCalendar = Boolean(tile.overlays?.economicCalendar);
+  const calendarImpact: ChartTileCalendarImpact =
+    tile.overlays?.calendarImpact === "high" ? "high" : "all";
   const showEstimatedLiqMap = Boolean(tile.overlays?.estimatedLiqMap);
   const showTaskOverlays = tile.overlays?.taskOverlays !== false;
+  const showPositions = tile.overlays?.positions !== false;
+  const showOrders = tile.overlays?.openOrders !== false;
+  const showTpSl = tile.overlays?.tpSl !== false;
+  const showClosedTrades = Boolean(tile.overlays?.closedTrades);
+  const showSmcStructure = Boolean(tile.overlays?.smcStructure);
+  const newsMode: ChartTileNewsMode = !showEvents
+    ? "off"
+    : (tile.overlays?.newsMode ?? "symbol");
   const volumeProfileMode: VolumeProfileMode =
     tile.overlays?.volumeProfile === "visible" ||
     tile.overlays?.volumeProfile === "session"
@@ -536,7 +562,9 @@ export const ChartTile = memo(function ChartTile({
     (showOptionsGex ? 1 : 0) +
     (showEconomicCalendar ? 1 : 0) +
     (showEstimatedLiqMap ? 1 : 0) +
-    (showEvents ? 1 : 0);
+    (showClosedTrades ? 1 : 0) +
+    (showSmcStructure ? 1 : 0) +
+    (newsMode !== "off" ? 1 : 0);
   const baseAsset = useMemo(
     () => baseAssetFromSymbol(tile.symbol),
     [tile.symbol],
@@ -2121,7 +2149,12 @@ export const ChartTile = memo(function ChartTile({
   ]);
 
   useEffect(() => {
-    if (core.mode !== "ready" || !showOptionsGex || isFootprint) {
+    if (
+      core.mode !== "ready" ||
+      !showOptionsGex ||
+      !deribitEnabled ||
+      isFootprint
+    ) {
       setOptionsGex(null);
       return;
     }
@@ -2138,7 +2171,14 @@ export const ChartTile = memo(function ChartTile({
       mounted = false;
       controller.abort();
     };
-  }, [core.mode, core.request, showOptionsGex, isFootprint, baseAsset]);
+  }, [
+    core.mode,
+    core.request,
+    deribitEnabled,
+    showOptionsGex,
+    isFootprint,
+    baseAsset,
+  ]);
 
   useEffect(() => {
     const overlay = tile.compareOverlay;
@@ -2240,7 +2280,9 @@ export const ChartTile = memo(function ChartTile({
       | "oiFundingPane"
       | "optionsGex"
       | "economicCalendar"
-      | "estimatedLiqMap",
+      | "estimatedLiqMap"
+      | "closedTrades"
+      | "smcStructure",
   ) {
     const cur = tile.overlays ?? {};
     onChangeTile({
@@ -2250,6 +2292,37 @@ export const ChartTile = memo(function ChartTile({
         [key]: !cur[key],
       },
     });
+  }
+
+  function toggleDefaultTrueOverlay(
+    key: "positions" | "openOrders" | "tpSl" | "taskOverlays",
+  ) {
+    const cur = tile.overlays ?? {};
+    onChangeTile({
+      ...tile,
+      overlays: {
+        ...cur,
+        [key]: cur[key] === false,
+      },
+    });
+  }
+
+  function setNewsOverlayMode(nextMode: ChartTileNewsMode) {
+    const cur = tile.overlays ?? {};
+    onChangeTile({
+      ...tile,
+      overlays: {
+        ...cur,
+        newsMode: nextMode,
+      },
+    });
+    if (onToggleEvents) {
+      if (nextMode === "off" && showEvents) {
+        onToggleEvents();
+      } else if (nextMode !== "off" && !showEvents) {
+        onToggleEvents();
+      }
+    }
   }
 
   function setVolumeProfileMode(mode: VolumeProfileMode) {
@@ -2459,13 +2532,20 @@ export const ChartTile = memo(function ChartTile({
 
   const matchedPins = useMemo(
     () =>
-      showEvents && intelEvents.length > 0
+      newsMode !== "off" && intelEvents.length > 0
         ? buildChartEventPins(
             displayCandles,
-            matchEventsForSymbol(intelEvents, tile.symbol),
+            filterChartIntelEvents(intelEvents, tile.symbol, newsMode),
           )
         : [],
-    [displayCandles, intelEvents, showEvents, tile.symbol],
+    [displayCandles, intelEvents, newsMode, tile.symbol],
+  );
+  const filteredCalendarEvents = useMemo(
+    () =>
+      showEconomicCalendar
+        ? filterEconomicCalendarEvents(calendarEvents, calendarImpact)
+        : [],
+    [calendarEvents, calendarImpact, showEconomicCalendar],
   );
 
   function handleLoadMoreHistory(earliestTimeSec: number) {
@@ -3278,64 +3358,37 @@ export const ChartTile = memo(function ChartTile({
                 </button>
                 {openMenu === "layers" && (
                   <div
-                    className="trade-tile-popover is-list"
+                    className="trade-tile-popover is-list trd-layers-popover"
                     data-testid={`chart-layers-menu-${tile.id}`}
                   >
-                    <button
-                      type="button"
-                      className={
-                        volumeProfileMode === "visible" ? "is-selected" : ""
-                      }
-                      onClick={() => setVolumeProfileMode("visible")}
-                    >
-                      {t("Visible Volume Profile")}
-                    </button>
-                    <button
-                      type="button"
-                      className={
-                        volumeProfileMode === "session" ? "is-selected" : ""
-                      }
-                      onClick={() => setVolumeProfileMode("session")}
-                    >
-                      {t("Session Volume Profile")}
-                    </button>
+                    <span className="trade-menu-section-label">
+                      {t("Execution")}
+                    </span>
                     {(
                       [
                         {
-                          key: "heatmap",
-                          label: "Heatmap",
-                          active: showHeatmap,
-                        },
-                        { key: "tpo", label: "TPO Profile", active: showTPO },
-                        {
-                          key: "liquidations",
-                          label: "Liquidations",
-                          active: showLiquidations,
+                          key: "positions",
+                          label: "Positions",
+                          active: showPositions,
+                          tid: `chart-layers-positions-${tile.id}`,
                         },
                         {
-                          key: "compositePane",
-                          label: "Composite Flow",
-                          active: showCompositePane,
+                          key: "openOrders",
+                          label: "Orders",
+                          active: showOrders,
+                          tid: `chart-layers-orders-${tile.id}`,
                         },
                         {
-                          key: "oiFundingPane",
-                          label: "OI & Funding",
-                          active: showOiFundingPane,
+                          key: "tpSl",
+                          label: "TP / SL",
+                          active: showTpSl,
+                          tid: `chart-layers-tpsl-${tile.id}`,
                         },
                         {
-                          key: "optionsGex",
-                          label: "Options GEX",
-                          active: showOptionsGex,
-                        },
-                        {
-                          key: "economicCalendar",
-                          label: "Economic calendar",
-                          active: showEconomicCalendar,
-                        },
-                        {
-                          key: "estimatedLiqMap",
-                          label: "Est. Liq Map",
-                          active: showEstimatedLiqMap,
+                          key: "taskOverlays",
+                          label: "Task pins & grids",
+                          active: showTaskOverlays,
+                          tid: `chart-layers-tasks-${tile.id}`,
                         },
                       ] as const
                     ).map((item) => (
@@ -3344,8 +3397,10 @@ export const ChartTile = memo(function ChartTile({
                         type="button"
                         role="menuitemcheckbox"
                         aria-checked={item.active}
+                        aria-pressed={item.active}
+                        data-testid={item.tid}
                         className={`trd-dd-item ${item.active ? "is-selected" : ""}`}
-                        onClick={() => toggleOverlay(item.key)}
+                        onClick={() => toggleDefaultTrueOverlay(item.key)}
                       >
                         <span className="trd-dd-check">
                           {item.active ? "✓" : ""}
@@ -3353,51 +3408,27 @@ export const ChartTile = memo(function ChartTile({
                         <span className="trd-dd-label">{t(item.label)}</span>
                       </button>
                     ))}
-                    {onToggleEvents && (
-                      <button
-                        type="button"
-                        role="menuitemcheckbox"
-                        aria-checked={showEvents}
-                        className={`trd-dd-item ${showEvents ? "is-selected" : ""}`}
-                        aria-pressed={showEvents}
-                        data-testid={`chart-layers-events-${tile.id}`}
-                        onClick={() => onToggleEvents()}
-                      >
-                        <span className="trd-dd-check">
-                          {showEvents ? "✓" : ""}
-                        </span>
-                        <span className="trd-dd-label">{t("Events")}</span>
-                      </button>
-                    )}
                     <button
                       type="button"
                       role="menuitemcheckbox"
-                      aria-checked={showTaskOverlays}
-                      className={`trd-dd-item ${showTaskOverlays ? "is-selected" : ""}`}
-                      aria-pressed={showTaskOverlays}
-                      data-testid={`chart-layers-tasks-${tile.id}`}
-                      onClick={() =>
-                        onChangeTile({
-                          ...tile,
-                          overlays: {
-                            ...(tile.overlays ?? {}),
-                            taskOverlays: !showTaskOverlays,
-                          },
-                        })
-                      }
+                      aria-checked={showClosedTrades}
+                      aria-pressed={showClosedTrades}
+                      data-testid={`chart-layers-closed-${tile.id}`}
+                      className={`trd-dd-item ${showClosedTrades ? "is-selected" : ""}`}
+                      onClick={() => toggleOverlay("closedTrades")}
                     >
                       <span className="trd-dd-check">
-                        {showTaskOverlays ? "✓" : ""}
+                        {showClosedTrades ? "✓" : ""}
                       </span>
-                      <span className="trd-dd-label">
-                        {t("Task pins & grids")}
-                      </span>
+                      <span className="trd-dd-label">{t("Closed Trades")}</span>
                     </button>
                     {isReadOnlyVenue && crossVenueHlMatch && (
                       <button
                         type="button"
-                        className={showCrossVenueOrders ? "is-selected" : ""}
+                        role="menuitemcheckbox"
+                        aria-checked={showCrossVenueOrders}
                         aria-pressed={showCrossVenueOrders}
+                        className={`trd-dd-item ${showCrossVenueOrders ? "is-selected" : ""}`}
                         data-testid={`chart-layers-cross-orders-${tile.id}`}
                         onClick={() =>
                           onChangeTile({
@@ -3409,9 +3440,214 @@ export const ChartTile = memo(function ChartTile({
                           })
                         }
                       >
-                        {t("Cross-venue HL orders")}
+                        <span className="trd-dd-check">
+                          {showCrossVenueOrders ? "✓" : ""}
+                        </span>
+                        <span className="trd-dd-label">
+                          {t("Cross-venue HL orders")}
+                        </span>
                       </button>
                     )}
+
+                    <span className="trade-menu-section-label">
+                      {t("Events")}
+                    </span>
+                    {onToggleEvents && (
+                      <div className="trd-layers-inline-group">
+                        <button
+                          type="button"
+                          role="menuitemcheckbox"
+                          aria-checked={newsMode !== "off"}
+                          className={`trd-dd-item ${newsMode !== "off" ? "is-selected" : ""}`}
+                          aria-pressed={newsMode !== "off"}
+                          data-testid={`chart-layers-events-${tile.id}`}
+                          onClick={() =>
+                            setNewsOverlayMode(
+                              newsMode === "off" ? "symbol" : "off",
+                            )
+                          }
+                        >
+                          <span className="trd-dd-check">
+                            {newsMode !== "off" ? "✓" : ""}
+                          </span>
+                          <span className="trd-dd-label">{t("Events")}</span>
+                        </button>
+                        <div
+                          className="trd-layers-seg"
+                          role="group"
+                          aria-label={t("News filter")}
+                        >
+                          {(
+                            [
+                              { id: "off", label: "Off" },
+                              { id: "symbol", label: "Symbol" },
+                              { id: "breaking", label: "Breaking" },
+                              { id: "all", label: "All" },
+                            ] as const
+                          ).map((m) => (
+                            <button
+                              key={m.id}
+                              type="button"
+                              data-testid={`chart-layers-news-${m.id}-${tile.id}`}
+                              className={newsMode === m.id ? "is-selected" : ""}
+                              onClick={() => setNewsOverlayMode(m.id)}
+                            >
+                              {t(m.label)}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    <div className="trd-layers-inline-group">
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={showEconomicCalendar}
+                        aria-pressed={showEconomicCalendar}
+                        data-testid={`chart-layers-calendar-${tile.id}`}
+                        className={`trd-dd-item ${showEconomicCalendar ? "is-selected" : ""}`}
+                        onClick={() => toggleOverlay("economicCalendar")}
+                      >
+                        <span className="trd-dd-check">
+                          {showEconomicCalendar ? "✓" : ""}
+                        </span>
+                        <span className="trd-dd-label">{t("Calendar")}</span>
+                      </button>
+                      {showEconomicCalendar && (
+                        <div
+                          className="trd-layers-seg"
+                          role="group"
+                          aria-label={t("Calendar impact")}
+                        >
+                          {(
+                            [
+                              { id: "all", label: "All" },
+                              { id: "high", label: "High" },
+                            ] as const
+                          ).map((imp) => (
+                            <button
+                              key={imp.id}
+                              type="button"
+                              data-testid={`chart-layers-cal-${imp.id}-${tile.id}`}
+                              className={
+                                calendarImpact === imp.id ? "is-selected" : ""
+                              }
+                              onClick={() =>
+                                onChangeTile({
+                                  ...tile,
+                                  overlays: {
+                                    ...(tile.overlays ?? {}),
+                                    calendarImpact: imp.id,
+                                  },
+                                })
+                              }
+                            >
+                              {t(imp.label)}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <span className="trade-menu-section-label">
+                      {t("Orderflow & Structure")}
+                    </span>
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={volumeProfileMode === "visible"}
+                      className={`trd-dd-item ${volumeProfileMode === "visible" ? "is-selected" : ""}`}
+                      onClick={() => setVolumeProfileMode("visible")}
+                    >
+                      <span className="trd-dd-check">
+                        {volumeProfileMode === "visible" ? "✓" : ""}
+                      </span>
+                      <span className="trd-dd-label">
+                        {t("Visible Volume Profile")}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={volumeProfileMode === "session"}
+                      className={`trd-dd-item ${volumeProfileMode === "session" ? "is-selected" : ""}`}
+                      onClick={() => setVolumeProfileMode("session")}
+                    >
+                      <span className="trd-dd-check">
+                        {volumeProfileMode === "session" ? "✓" : ""}
+                      </span>
+                      <span className="trd-dd-label">
+                        {t("Session Volume Profile")}
+                      </span>
+                    </button>
+                    {(
+                      [
+                        {
+                          key: "heatmap",
+                          label: "Heatmap",
+                          active: showHeatmap,
+                          tid: `chart-layers-heatmap-${tile.id}`,
+                        },
+                        {
+                          key: "liquidations",
+                          label: "Liquidations",
+                          active: showLiquidations,
+                          tid: `chart-layers-liquidations-${tile.id}`,
+                        },
+                        {
+                          key: "estimatedLiqMap",
+                          label: "Liq Levels",
+                          active: showEstimatedLiqMap,
+                          tid: `chart-layers-liqmap-${tile.id}`,
+                        },
+                        {
+                          key: "tpo",
+                          label: "TPO Profile",
+                          active: showTPO,
+                          tid: `chart-layers-tpo-${tile.id}`,
+                        },
+                        {
+                          key: "oiFundingPane",
+                          label: "OI & Funding",
+                          active: showOiFundingPane,
+                          tid: `chart-layers-oifunding-${tile.id}`,
+                        },
+                        {
+                          key: "compositePane",
+                          label: "Composite Flow",
+                          active: showCompositePane,
+                          tid: `chart-layers-composite-${tile.id}`,
+                        },
+                        {
+                          key: "optionsGex",
+                          label: "Options GEX",
+                          active: showOptionsGex,
+                          tid: `chart-layers-gex-${tile.id}`,
+                        },
+                        {
+                          key: "smcStructure",
+                          label: "Structure (SMC)",
+                          active: showSmcStructure,
+                          tid: `chart-layers-smc-${tile.id}`,
+                        },
+                      ] as const
+                    ).map((item) => (
+                      <button
+                        key={item.key}
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={item.active}
+                        aria-pressed={item.active}
+                        data-testid={item.tid}
+                        className={`trd-dd-item ${item.active ? "is-selected" : ""}`}
+                        onClick={() => toggleOverlay(item.key)}
+                      >
+                        <span className="trd-dd-check">
+                          {item.active ? "✓" : ""}
+                        </span>
+                        <span className="trd-dd-label">{t(item.label)}</span>
+                      </button>
+                    ))}
                     <span className="trade-menu-section-label">
                       {t("Reference overlay")}
                     </span>
@@ -4272,6 +4508,7 @@ export const ChartTile = memo(function ChartTile({
 
           {!isFootprint &&
             !showTechnicals &&
+            showPositions &&
             (tileLivePos || tilePaperPos) &&
             (() => {
               void inlinePosTick;
@@ -5251,6 +5488,11 @@ export const ChartTile = memo(function ChartTile({
               showCrossVenueOrders={
                 showCrossVenueOrders && Boolean(crossVenueHlMatch)
               }
+              showPositions={showPositions}
+              showOrders={showOrders}
+              showTpSl={showTpSl}
+              showClosedTrades={showClosedTrades}
+              showSmcStructure={showSmcStructure}
               drawings={effectiveDrawingsHidden ? [] : activeDrawings}
               paperOrders={displayOrders}
               scriptTimes={displayScript.times}
@@ -5267,9 +5509,11 @@ export const ChartTile = memo(function ChartTile({
               comparePoints={alignedCompare?.points}
               compareLabel={tile.compareOverlay?.label}
               paperPositions={paperPositions}
+              paperFills={paperFills}
               tradePlans={tradePlans}
               venuePositions={venuePositions}
               venueOrders={venueOrders}
+              venueFills={venueFills}
               solanaTriggers={solanaTriggers}
               solanaMarkers={solanaMarkers}
               showSwapMarkers={showSwapMarkers}
@@ -5285,8 +5529,8 @@ export const ChartTile = memo(function ChartTile({
               showCompositePane={showCompositePane}
               showOiFundingPane={showOiFundingPane}
               volumeProfileMode={volumeProfileMode}
-              showOptionsGex={showOptionsGex}
-              calendarEvents={showEconomicCalendar ? calendarEvents : []}
+              showOptionsGex={showOptionsGex && deribitEnabled}
+              calendarEvents={filteredCalendarEvents}
               estimatedLiqMap={showEstimatedLiqMap ? estimatedLiqMap : null}
               taskOverlays={taskOverlays}
               crosshairBus={crosshairBus}

@@ -21,11 +21,16 @@ import {
   type PaperOrderPreview,
   type TradeLayoutMode,
   type TradeLinkGroup,
+  type TradeTerminalTemplateId,
   type TradeWorkspaceConfig,
   type WatchlistItem,
 } from "../../market-data";
 import type { IntelEvent } from "../../news";
-import type { LabScript, ScriptSignalMarker } from "../../quantlab-desk";
+import type {
+  JournalEntry,
+  LabScript,
+  ScriptSignalMarker,
+} from "../../quantlab-desk";
 import type { CrosshairBus, FasedStreamClient } from "../../stream-store";
 import type { UniversalTask } from "../../tasks";
 import type { TradeWorkspaceStore } from "../../trade-workspaces";
@@ -77,6 +82,11 @@ import {
 import { WatchlistPanel } from "./WatchlistPanel";
 
 const TradeFreeformDock = lazyWithRetry(() => import("./TradeFreeformDock"));
+const TradeNewsBridgePane = lazyWithRetry(() =>
+  import("./TradeNewsBridgePane").then((m) => ({
+    default: m.TradeNewsBridgePane,
+  })),
+);
 const ChartCopilotPanel = lazyWithRetry(() =>
   import("./ChartCopilotPanel").then((m) => ({ default: m.ChartCopilotPanel })),
 );
@@ -87,11 +97,18 @@ export function TradeTerminalGrid({
   layoutPreset,
   workspaceId = "default",
   freeform = false,
+  terminalTemplate = "compact",
   freeformResetNonce = 0,
   freeformFocusPane = null,
   onSaveFreeformLayout,
   onAddFreeformChartTile,
   onRemoveFreeformChartTile,
+  onOpenAddPane,
+  onResetFreeform,
+  onSelectTerminalTemplate,
+  deribitEnabled = true,
+  onEnableDeribit,
+  onReplayJournalEntry,
   popoutPane = null,
   popoutTileId = null,
   activeTile,
@@ -251,11 +268,18 @@ export function TradeTerminalGrid({
   layoutPreset: "default" | "flipped" | "pro";
   workspaceId?: string;
   freeform?: boolean;
+  terminalTemplate?: TradeTerminalTemplateId;
   freeformResetNonce?: number;
   freeformFocusPane?: { id: FreeformPaneId; nonce: number } | null;
   onSaveFreeformLayout?: (layout: Record<string, unknown>) => void;
   onAddFreeformChartTile?: () => string | null;
   onRemoveFreeformChartTile?: (tileId: string) => void;
+  onOpenAddPane?: () => void;
+  onResetFreeform?: () => void;
+  onSelectTerminalTemplate?: (tpl: TradeTerminalTemplateId) => void;
+  deribitEnabled?: boolean;
+  onEnableDeribit?: () => void;
+  onReplayJournalEntry?: (entry: JournalEntry) => void;
   popoutPane?: FreeformPaneId | null;
   popoutTileId?: string | null;
   activeTile: ChartTileConfig | undefined;
@@ -539,7 +563,7 @@ export function TradeTerminalGrid({
   const [drawingsHidden, setDrawingsHidden] = useState(false);
   const [replayCutoffTime, setReplayCutoffTime] = useState<number | null>(null);
   const [mobileView, setMobileView] = useState<
-    "chart" | "trade" | "positions" | "panels"
+    "chart" | "ticket" | "positions" | "flow" | "more"
   >("chart");
   const [activeChartData, setActiveChartData] = useState<{
     tileId: string;
@@ -690,9 +714,12 @@ export function TradeTerminalGrid({
         syncCrosshair={config.syncCrosshair}
         labScripts={labScripts}
         paperPositions={openPaperPositions}
+        paperFills={trade?.paperFills ?? []}
         tradePlans={trade?.plans ?? []}
         venuePositions={venuePositions}
         venueOrders={venueOrders}
+        venueFills={venueFills}
+        deribitEnabled={deribitEnabled}
         solanaTriggers={solanaTriggers}
         tradingTasks={tradingTasks}
         intelEvents={intelEvents}
@@ -905,6 +932,8 @@ export function TradeTerminalGrid({
       symbol={activeTile.symbol}
       interval={activeTile.interval}
       tab={config.orderflowTab}
+      deribitEnabled={deribitEnabled}
+      onEnableDeribit={onEnableDeribit}
       streamClient={streamClient}
       crosshairBus={crosshairBus}
       syncCrosshair={config.syncCrosshair}
@@ -921,6 +950,64 @@ export function TradeTerminalGrid({
     />
   ) : null;
 
+  const makeSplitOrderflow = (
+    lockedView: "dom" | "tape" | "composite" | "options",
+  ) =>
+    activeTile ? (
+      <OrderflowPane
+        venue={activeTile.venue}
+        hlNetwork={hlNetwork}
+        symbol={activeTile.symbol}
+        interval={activeTile.interval}
+        tab={lockedView}
+        lockedView={lockedView}
+        deribitEnabled={deribitEnabled}
+        onEnableDeribit={onEnableDeribit}
+        streamClient={streamClient}
+        crosshairBus={crosshairBus}
+        syncCrosshair={config.syncCrosshair}
+        paperPositions={openPaperPositions}
+        venuePositions={venuePositions}
+        venueOrders={venueOrders}
+        tradePlans={trade?.plans ?? []}
+        pendingCancelIds={pendingCancelIds}
+        onChangeTab={onChangeOrderflowTab}
+        onPickPrice={onPickPrice}
+        onSelectSymbol={(v, sym) =>
+          onLoadWatchlistItem({ venue: v, symbol: sym })
+        }
+      />
+    ) : null;
+
+  const makeNewsBridgePane = (
+    kind:
+      | "news_wire"
+      | "calendar"
+      | "news_heatmap"
+      | "news_matrix"
+      | "news_pulse"
+      | "live_tv"
+      | "news_map"
+      | "predictions"
+      | "journal"
+      | "tasks",
+  ) => (
+    <Suspense
+      fallback={<div className="subtle trd-rpanel-msg">{t("Loading")}</div>}
+    >
+      <TradeNewsBridgePane
+        kind={kind}
+        hlInstruments={hlInstruments}
+        intelEvents={intelEvents}
+        activeSymbol={activeTile?.symbol ?? "BTC"}
+        onSelectSymbol={(v, sym) =>
+          onLoadWatchlistItem({ venue: v, symbol: sym })
+        }
+        onReplayJournalEntry={onReplayJournalEntry}
+      />
+    </Suspense>
+  );
+
   const watchlistNode = activeTile ? (
     <WatchlistPanel
       activeVenue={activeTile.venue}
@@ -934,18 +1021,31 @@ export function TradeTerminalGrid({
 
   const freeformTitles = useMemo<Record<FreeformPaneId, string>>(
     () => ({
-      chart: activeTile ? `${t("Chart")} · ${activeTile.symbol}` : t("Chart"),
-      ticket: t("Order Ticket"),
+      chart: t("Chart"),
+      ticket: t("Ticket"),
       positions: t("Positions"),
-      orderflow: t("Book & Tape"),
+      orderbook: t("Orderbook"),
+      tape: t("Tape"),
+      orderflow: t("Flow"),
+      options: t("Options"),
       watchlist: t("Watchlist"),
       alerts: t("Alerts"),
-      copilot: t("AI Copilot"),
-      intel: t("Intel"),
-      objects: t("Object Tree"),
-      studio: t("Strategies & Journal"),
+      copilot: t("Copilot"),
+      objects: t("Objects"),
+      journal: t("Journal"),
+      tasks: t("Tasks"),
+      news_wire: t("Wire"),
+      calendar: t("Calendar"),
+      news_heatmap: t("Heatmap"),
+      news_matrix: t("Matrix"),
+      news_pulse: t("Pulse"),
+      live_tv: t("TV"),
+      news_map: t("Map"),
+      predictions: t("Predictions"),
+      intel: t("News"),
+      studio: t("Studio"),
     }),
-    [activeTile, t],
+    [t],
   );
 
   const activeOverlayKey = activeTile
@@ -1052,9 +1152,18 @@ export function TradeTerminalGrid({
         });
         return;
       }
+      const isDefaultTrue =
+        key === "positions" ||
+        key === "openOrders" ||
+        key === "tpSl" ||
+        key === "taskOverlays" ||
+        key === "crossVenueOrders";
       onUpdateTile({
         ...activeTile,
-        overlays: { ...cur, [key]: !cur[key] },
+        overlays: {
+          ...cur,
+          [key]: isDefaultTrue ? cur[key] === false : !cur[key],
+        },
       });
     },
     [activeTile, onUpdateTile],
@@ -1153,12 +1262,25 @@ export function TradeTerminalGrid({
     chart: chartTilesNode,
     ticket: composerNode,
     positions: positionsNode,
-    orderflow: orderflowNode,
+    orderbook: makeSplitOrderflow("dom"),
+    tape: makeSplitOrderflow("tape"),
+    orderflow: makeSplitOrderflow("composite"),
+    options: makeSplitOrderflow("options"),
     watchlist: watchlistNode,
     alerts: alertsNode,
     copilot: copilotNode,
-    intel: intelNode,
     objects: objectsNode,
+    journal: makeNewsBridgePane("journal"),
+    tasks: makeNewsBridgePane("tasks"),
+    news_wire: makeNewsBridgePane("news_wire"),
+    calendar: makeNewsBridgePane("calendar"),
+    news_heatmap: makeNewsBridgePane("news_heatmap"),
+    news_matrix: makeNewsBridgePane("news_matrix"),
+    news_pulse: makeNewsBridgePane("news_pulse"),
+    live_tv: makeNewsBridgePane("live_tv"),
+    news_map: makeNewsBridgePane("news_map"),
+    predictions: makeNewsBridgePane("predictions"),
+    intel: intelNode,
     studio: studioNode,
   };
 
@@ -1193,6 +1315,8 @@ export function TradeTerminalGrid({
           <TradeFreeformDock
             key={workspaceId}
             workspaceId={workspaceId}
+            templateId={terminalTemplate}
+            t={t}
             titles={freeformTitles}
             savedLayout={config.freeformLayout}
             resetNonce={freeformResetNonce}
@@ -1200,6 +1324,8 @@ export function TradeTerminalGrid({
             onSaveLayout={(layout) => onSaveFreeformLayout?.(layout)}
             onAddChartTile={onAddFreeformChartTile}
             onRemoveChartTile={onRemoveFreeformChartTile}
+            onOpenAddPane={onOpenAddPane}
+            onResetLayout={onResetFreeform}
             renderChartTile={(tid) => {
               const target = config.tiles.find((item) => item.id === tid);
               return target ? renderSingleChartTile(target) : chartTilesNode;
@@ -1222,9 +1348,10 @@ export function TradeTerminalGrid({
         {(
           [
             { id: "chart", label: "Chart" },
-            { id: "trade", label: "Trade" },
+            { id: "ticket", label: "Ticket" },
             { id: "positions", label: "Positions" },
-            { id: "panels", label: "Panels" },
+            { id: "flow", label: "Flow" },
+            { id: "more", label: "More" },
           ] as const
         ).map((item) => (
           <button
@@ -1236,12 +1363,16 @@ export function TradeTerminalGrid({
             className={mobileView === item.id ? "is-selected" : ""}
             onClick={() => {
               setMobileView(item.id);
-              if (item.id === "trade") {
+              if (item.id === "ticket") {
                 if (rightDockTab !== "trade" || !rightDockOpen) {
                   onSelectRightDockTab("trade");
                 }
-              } else if (item.id === "panels") {
-                if (rightDockTab === "trade") {
+              } else if (item.id === "flow") {
+                if (rightDockTab !== "orderflow" || !rightDockOpen) {
+                  onSelectRightDockTab("orderflow");
+                }
+              } else if (item.id === "more") {
+                if (rightDockTab === "trade" || rightDockTab === "orderflow") {
                   onSelectRightDockTab("watchlist");
                 } else if (!rightDockOpen) {
                   onToggleRightDockOpen();
@@ -1325,7 +1456,7 @@ export function TradeTerminalGrid({
                   className={proRailTab === "orderflow" ? "is-selected" : ""}
                   onClick={() => setProRailTab("orderflow")}
                 >
-                  {t("Book & Tape")}
+                  {t("Flow")}
                 </button>
                 <button
                   type="button"
@@ -1365,6 +1496,7 @@ export function TradeTerminalGrid({
           layout={config.layout}
           layoutPreset={layoutPreset}
           freeform={freeform}
+          terminalTemplate={terminalTemplate}
           syncCrosshair={Boolean(config.syncCrosshair)}
           syncSymbol={Boolean(config.syncSymbol)}
           syncInterval={Boolean(config.syncInterval)}
@@ -1435,6 +1567,7 @@ export function TradeTerminalGrid({
           onSetLayout={onSetLayout}
           onSetLayoutPreset={onSetLayoutPreset}
           onSetFreeform={onSetFreeform}
+          onSelectTerminalTemplate={onSelectTerminalTemplate}
           onToggleCrosshair={onToggleCrosshair}
           onToggleSyncSymbol={onToggleSyncSymbol}
           onToggleSyncInterval={onToggleSyncInterval}
