@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/netguard"
@@ -109,6 +110,43 @@ type Client struct {
 	acctCache    map[string]accountStateCacheEntry
 
 	wsPost *wsPostTransport
+
+	wsPostCount       atomic.Int64
+	restFallbackCount atomic.Int64
+	lastTransportCode atomic.Int32 // 0=none, 1=ws, 2=rest
+	lastLatencyMs     atomic.Int64
+}
+
+// TransportStats reports live Hyperliquid exchange fast-lane (WS post vs REST fallback) telemetry.
+type TransportStats struct {
+	Enabled       bool   `json:"enabled"`
+	Connected     bool   `json:"connected"`
+	LastTransport string `json:"lastTransport,omitempty"` // "ws" | "rest"
+	LastLatencyMs int64  `json:"lastLatencyMs,omitempty"`
+	WSRequests    int64  `json:"wsRequests,omitempty"`
+	RESTFallbacks int64  `json:"restFallbacks,omitempty"`
+}
+
+// TransportStats returns a lock-free snapshot of WS post fast-lane vs REST fallback telemetry.
+func (c *Client) TransportStats() TransportStats {
+	if c == nil {
+		return TransportStats{}
+	}
+	lastTx := ""
+	switch c.lastTransportCode.Load() {
+	case 1:
+		lastTx = "ws"
+	case 2:
+		lastTx = "rest"
+	}
+	return TransportStats{
+		Enabled:       c.wsPost != nil,
+		Connected:     c.wsPost != nil && c.wsPost.Connected(),
+		LastTransport: lastTx,
+		LastLatencyMs: c.lastLatencyMs.Load(),
+		WSRequests:    c.wsPostCount.Load(),
+		RESTFallbacks: c.restFallbackCount.Load(),
+	}
 }
 
 // ValidateOrigin requires an exact match to the pinned Hyperliquid mainnet or testnet origin.
@@ -267,16 +305,30 @@ func (c *Client) MainnetCapped() bool {
 // postExchange sends a signed /exchange action via persistent WebSocket post when available,
 // falling back transparently to REST POST /exchange on transport or dial failure.
 func (c *Client) postExchange(ctx context.Context, reqBody any) ([]byte, error) {
+	start := time.Now()
 	if c != nil && c.wsPost != nil {
 		raw, responded, err := c.wsPost.PostAction(ctx, reqBody)
 		if err == nil {
+			c.wsPostCount.Add(1)
+			c.lastTransportCode.Store(1)
+			c.lastLatencyMs.Store(time.Since(start).Milliseconds())
 			return raw, nil
 		}
 		if responded || ctx.Err() != nil {
+			c.wsPostCount.Add(1)
+			c.lastTransportCode.Store(1)
+			c.lastLatencyMs.Store(time.Since(start).Milliseconds())
 			return nil, err
 		}
+		c.restFallbackCount.Add(1)
 	}
-	return c.postJSON(ctx, "/exchange", reqBody)
+	restStart := time.Now()
+	raw, err := c.postJSON(ctx, "/exchange", reqBody)
+	if c != nil {
+		c.lastTransportCode.Store(2)
+		c.lastLatencyMs.Store(time.Since(restStart).Milliseconds())
+	}
+	return raw, err
 }
 
 func (c *Client) postJSON(ctx context.Context, path string, reqBody any) ([]byte, error) {

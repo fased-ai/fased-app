@@ -2,6 +2,7 @@ package trade
 
 import (
 	"context"
+	"math"
 	"strings"
 	"time"
 )
@@ -98,6 +99,17 @@ func paperPlanNeedsTickEval(p OrderPlan, price float64) bool {
 	switch p.Strategy {
 	case StrategyLimit:
 		return (p.Side == SideBuy && price <= p.EntryPrice) || (p.Side == SideSell && price >= p.EntryPrice)
+	case StrategyChaseLimit:
+		if (p.Side == SideBuy && price <= p.EntryPrice) || (p.Side == SideSell && price >= p.EntryPrice) {
+			return true
+		}
+		target := computeChaseLimitPrice(p.Side, 0, 0, price, p.ChaseOffsetBps, p.ChaseMaxPrice)
+		if p.EntryPrice <= 0 {
+			return true
+		}
+		return math.Abs(target-p.EntryPrice)/p.EntryPrice >= 0.0001
+	case StrategyIceberg:
+		return (p.Side == SideBuy && price <= p.EntryPrice) || (p.Side == SideSell && price >= p.EntryPrice)
 	case StrategyStopMarket:
 		if p.TPSL == "tp" {
 			return (p.Side == SideBuy && price <= p.TriggerPrice) || (p.Side == SideSell && price >= p.TriggerPrice)
@@ -142,9 +154,25 @@ func paperPlanNeedsTickEval(p OrderPlan, price float64) bool {
 			return (p.Side == SideBuy && price <= p.EntryPrice) || (p.Side == SideSell && price >= p.EntryPrice)
 		}
 		if p.Side == SideBuy {
-			return (p.StopPrice > 0 && price <= p.StopPrice) || (p.TargetPrice > 0 && price >= p.TargetPrice)
+			if p.StopPrice > 0 && price <= p.StopPrice {
+				return true
+			}
+			for _, leg := range p.TakeProfitLegs {
+				if !leg.Triggered && leg.Price > 0 && price >= leg.Price {
+					return true
+				}
+			}
+			return p.TargetPrice > 0 && price >= p.TargetPrice
 		}
-		return (p.StopPrice > 0 && price >= p.StopPrice) || (p.TargetPrice > 0 && price <= p.TargetPrice)
+		if p.StopPrice > 0 && price >= p.StopPrice {
+			return true
+		}
+		for _, leg := range p.TakeProfitLegs {
+			if !leg.Triggered && leg.Price > 0 && price <= leg.Price {
+				return true
+			}
+		}
+		return p.TargetPrice > 0 && price <= p.TargetPrice
 	case StrategyGrid:
 		if len(p.GridLevelPrices) != p.GridLevels || len(p.GridLevelSides) != p.GridLevels || len(p.GridLevelFilled) != p.GridLevels {
 			return true
@@ -173,9 +201,25 @@ func paperPosThresholdCrossed(p PaperPosition, price float64) bool {
 	if p.Status != "open" || p.Quantity <= 0 || !isFinitePositive(price) {
 		return false
 	}
+	if p.TrailPercent > 0 {
+		if p.TrailPeakPrice <= 0 {
+			return true
+		}
+		if p.Side == SideBuy && price > p.TrailPeakPrice {
+			return true
+		}
+		if p.Side == SideSell && price < p.TrailPeakPrice {
+			return true
+		}
+	}
 	if p.Side == SideBuy {
 		if p.StopPrice > 0 && price <= p.StopPrice {
 			return true
+		}
+		for _, leg := range p.TakeProfitLegs {
+			if !leg.Triggered && leg.Price > 0 && price >= leg.Price {
+				return true
+			}
 		}
 		if p.TargetPrice > 0 && price >= p.TargetPrice {
 			return true
@@ -183,6 +227,11 @@ func paperPosThresholdCrossed(p PaperPosition, price float64) bool {
 	} else {
 		if p.StopPrice > 0 && price >= p.StopPrice {
 			return true
+		}
+		for _, leg := range p.TakeProfitLegs {
+			if !leg.Triggered && leg.Price > 0 && price <= leg.Price {
+				return true
+			}
 		}
 		if p.TargetPrice > 0 && price <= p.TargetPrice {
 			return true

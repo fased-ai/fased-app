@@ -234,6 +234,17 @@ func (t *wsPostTransport) dropConn(target *websocket.Conn) {
 	}
 }
 
+// Connected reports whether the persistent WS post socket currently has an active connection.
+func (t *wsPostTransport) Connected() bool {
+	if t == nil {
+		return false
+	}
+	t.mu.Lock()
+	ok := t.conn != nil
+	t.mu.Unlock()
+	return ok
+}
+
 // Close deterministically closes the persistent WS post connection and waits for background loops.
 func (t *wsPostTransport) Close() {
 	if t == nil {

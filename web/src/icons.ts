@@ -16,6 +16,7 @@ export {
   BellOff,
   BookOpen,
   Bot,
+  Calculator,
   Calendar,
   Camera,
   CandlestickChart,

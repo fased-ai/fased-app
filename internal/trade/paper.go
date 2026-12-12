@@ -252,6 +252,9 @@ type paperFillSpec struct {
 	MarginMode        string
 	StopPrice         float64
 	TargetPrice       float64
+	TakeProfitLegs    []TakeProfitLeg
+	BreakevenOnTP1    bool
+	TrailPercent      float64
 	InitialStopPrice  float64
 	Note              string
 	LiquidityOverride string
@@ -467,9 +470,25 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 		if initStop <= 0 {
 			initStop = spec.StopPrice
 		}
+		effStop := spec.StopPrice
+		trailPeak := 0.0
+		if spec.TrailPercent > 0 {
+			trailPeak = execPrice
+			if effStop <= 0 {
+				effStop = computeTrailPctStop(oppositeSide(spec.Side), execPrice, spec.TrailPercent)
+				if initStop <= 0 {
+					initStop = effStop
+				}
+			}
+		}
 		initRisk := 0.0
 		if initStop > 0 && execPrice > 0 {
 			initRisk = roundUSD(math.Abs(execPrice-initStop) * execQty)
+		}
+		var tpLegsCopy []TakeProfitLeg
+		if len(spec.TakeProfitLegs) > 0 {
+			tpLegsCopy = make([]TakeProfitLeg, len(spec.TakeProfitLegs))
+			copy(tpLegsCopy, spec.TakeProfitLegs)
 		}
 		newPos := PaperPosition{
 			ID:                   posID,
@@ -488,8 +507,12 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 			UnrealizedPnLUSD:     uPnL,
 			FeesUSD:              fee,
 			LastFundingAt:        nowSec,
-			StopPrice:            spec.StopPrice,
+			StopPrice:            effStop,
 			TargetPrice:          spec.TargetPrice,
+			TakeProfitLegs:       tpLegsCopy,
+			BreakevenOnTP1:       spec.BreakevenOnTP1,
+			TrailPercent:         spec.TrailPercent,
+			TrailPeakPrice:       trailPeak,
 			InitialStopPrice:     initStop,
 			InitialRiskUSD:       initRisk,
 			InitialQuantity:      execQty,
@@ -556,6 +579,24 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 			}
 			if spec.TargetPrice > 0 {
 				existing.TargetPrice = spec.TargetPrice
+			}
+			if len(spec.TakeProfitLegs) > 0 {
+				tpLegsCopy := make([]TakeProfitLeg, len(spec.TakeProfitLegs))
+				copy(tpLegsCopy, spec.TakeProfitLegs)
+				existing.TakeProfitLegs = tpLegsCopy
+				existing.BreakevenMoved = false
+			}
+			if spec.BreakevenOnTP1 {
+				existing.BreakevenOnTP1 = true
+			}
+			if spec.TrailPercent > 0 {
+				existing.TrailPercent = spec.TrailPercent
+				if existing.TrailPeakPrice <= 0 {
+					existing.TrailPeakPrice = execPrice
+				}
+				if existing.StopPrice <= 0 {
+					existing.StopPrice = computeTrailPctStop(oppositeSide(existing.Side), existing.TrailPeakPrice, existing.TrailPercent)
+				}
 			}
 			existing.UpdatedAt = nowSec
 			acc.CashUSD = roundUSD6(acc.CashUSD - fee)
@@ -892,7 +933,8 @@ func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, no
 		return nil, nil, nil, 0
 	}
 
-	// 1. Mark matching open positions (normalized across aliases & venue variants).
+	// 1. Mark matching open positions (normalized across aliases & venue variants)
+	// and ratchet attached percentage trailing stops favorably.
 	for i := range openPos {
 		p := &openPos[i]
 		for _, tk := range ticks {
@@ -905,6 +947,31 @@ func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, no
 			p.MarkPrice = tk.price
 			p.UnrealizedPnLUSD = calcUnrealizedPnL(p.Side, p.Quantity, p.EntryPrice, tk.price)
 			UpdatePaperPositionExcursion(p, tk.price)
+			if p.TrailPercent > 0 {
+				if p.TrailPeakPrice <= 0 {
+					p.TrailPeakPrice = p.EntryPrice
+					if p.TrailPeakPrice <= 0 {
+						p.TrailPeakPrice = tk.price
+					}
+				}
+				if p.Side == SideBuy {
+					if tk.price > p.TrailPeakPrice {
+						p.TrailPeakPrice = tk.price
+						cand := computeTrailPctStop(SideSell, p.TrailPeakPrice, p.TrailPercent)
+						if cand > p.StopPrice {
+							p.StopPrice = cand
+						}
+					}
+				} else {
+					if tk.price < p.TrailPeakPrice {
+						p.TrailPeakPrice = tk.price
+						cand := computeTrailPctStop(SideBuy, p.TrailPeakPrice, p.TrailPercent)
+						if p.StopPrice == 0 || cand < p.StopPrice {
+							p.StopPrice = cand
+						}
+					}
+				}
+			}
 			p.UpdatedAt = nowSec
 			_ = s.store.savePaperPosition(ctx, *p)
 			_ = s.syncSpotBalanceLocked(ctx, *p)
@@ -912,32 +979,152 @@ func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, no
 		}
 	}
 
-	// 2. Check attached stop/target triggers on positions.
+	// 2. Check attached stop, multi-TP (+ auto-breakeven), and single-TP triggers on positions.
 	for _, p := range openPos {
 		mark := p.MarkPrice
 		if mark <= 0 {
 			continue
 		}
-		hitReason := ""
-		hitPx := mark
+		stopHit := false
 		if p.Side == SideBuy {
-			if p.StopPrice > 0 && mark <= p.StopPrice {
-				hitReason = "Stop loss"
-				hitPx = p.StopPrice
-			} else if p.TargetPrice > 0 && mark >= p.TargetPrice {
-				hitReason = "Take profit"
-				hitPx = p.TargetPrice
-			}
+			stopHit = p.StopPrice > 0 && mark <= p.StopPrice
 		} else {
-			if p.StopPrice > 0 && mark >= p.StopPrice {
-				hitReason = "Stop loss"
-				hitPx = p.StopPrice
-			} else if p.TargetPrice > 0 && mark <= p.TargetPrice {
-				hitReason = "Take profit"
-				hitPx = p.TargetPrice
-			}
+			stopHit = p.StopPrice > 0 && mark >= p.StopPrice
 		}
-		if hitReason == "" {
+		if stopHit {
+			hitReason := "Stop loss"
+			if p.TrailPercent > 0 {
+				hitReason = "Trailing stop"
+			} else if p.BreakevenMoved && math.Abs(p.StopPrice-p.EntryPrice) <= math.Max(1e-9, p.EntryPrice*0.0001) {
+				hitReason = "Breakeven stop"
+			}
+			res, fErr := s.applyPaperFillLocked(ctx, paperFillSpec{
+				Venue:      p.Venue,
+				Symbol:     p.Symbol,
+				Side:       oppositeSide(p.Side),
+				Strategy:   StrategyBracket,
+				Quantity:   p.Quantity,
+				RefPrice:   p.StopPrice,
+				IsMaker:    false,
+				ReduceOnly: true,
+				Note:       hitReason,
+				NowSec:     nowSec,
+			})
+			if fErr != nil {
+				continue
+			}
+			lossDelta += res.LossDelta
+			closes = append(closes, res.ClosedPositions...)
+			fills = append(fills, res.Fills...)
+			alerts = append(alerts, tradeAlert{
+				severity: "warn",
+				tone:     "warn",
+				category: "stop",
+				eventKey: "stops",
+				sound:    "fill",
+				venue:    p.Venue,
+				symbol:   p.Symbol,
+				title:    fmt.Sprintf("Paper %s %s", hitReason, p.Symbol),
+				body:     fmt.Sprintf("%s closed @ %.4f (PnL $%.2f)", p.Venue, res.FillPrice, res.RealizedPnLUSD),
+			})
+			continue
+		}
+
+		if len(p.TakeProfitLegs) > 0 {
+			baseQty := p.InitialQuantity
+			if baseQty <= 0 {
+				baseQty = p.Quantity
+			}
+			var totalLegPct float64
+			for _, leg := range p.TakeProfitLegs {
+				totalLegPct += leg.SizePct
+			}
+			for legIdx := range p.TakeProfitLegs {
+				curPos, ok, gErr := s.store.getPaperPosition(ctx, p.ID)
+				if gErr != nil || !ok || curPos.Status != "open" || curPos.Quantity <= 1e-12 || legIdx >= len(curPos.TakeProfitLegs) {
+					break
+				}
+				leg := curPos.TakeProfitLegs[legIdx]
+				if leg.Triggered || leg.Price <= 0 || leg.SizePct <= 0 {
+					continue
+				}
+				crossed := (curPos.Side == SideBuy && mark >= leg.Price) || (curPos.Side == SideSell && mark <= leg.Price)
+				if !crossed {
+					continue
+				}
+				untriggeredAfter := 0
+				for k := legIdx + 1; k < len(curPos.TakeProfitLegs); k++ {
+					if !curPos.TakeProfitLegs[k].Triggered {
+						untriggeredAfter++
+					}
+				}
+				closeQty := math.Min(curPos.Quantity, baseQty*(leg.SizePct/100.0))
+				if untriggeredAfter == 0 && totalLegPct >= 99.9 {
+					closeQty = curPos.Quantity
+				}
+				if closeQty <= 1e-12 {
+					continue
+				}
+				curPos.TakeProfitLegs[legIdx].Triggered = true
+				curPos.UpdatedAt = nowSec
+				_ = s.store.savePaperPosition(ctx, curPos)
+
+				tpNote := fmt.Sprintf("Take profit TP%d", legIdx+1)
+				res, fErr := s.applyPaperFillLocked(ctx, paperFillSpec{
+					Venue:      curPos.Venue,
+					Symbol:     curPos.Symbol,
+					Side:       oppositeSide(curPos.Side),
+					Strategy:   StrategyBracket,
+					Quantity:   closeQty,
+					RefPrice:   leg.Price,
+					IsMaker:    true,
+					ReduceOnly: true,
+					Note:       tpNote,
+					NowSec:     nowSec,
+				})
+				if fErr != nil {
+					continue
+				}
+				lossDelta += res.LossDelta
+				closes = append(closes, res.ClosedPositions...)
+				fills = append(fills, res.Fills...)
+				alerts = append(alerts, tradeAlert{
+					severity: "info",
+					tone:     "success",
+					category: "stop",
+					eventKey: "stops",
+					sound:    "win",
+					venue:    curPos.Venue,
+					symbol:   curPos.Symbol,
+					title:    fmt.Sprintf("Paper %s %s", tpNote, curPos.Symbol),
+					body:     fmt.Sprintf("%s filled %.6g @ %.4f (PnL $%.2f)", curPos.Venue, res.FilledQty, res.FillPrice, res.RealizedPnLUSD),
+				})
+				if curPos.BreakevenOnTP1 && !curPos.BreakevenMoved {
+					if afterPos, aOK, aErr := s.store.getPaperPosition(ctx, p.ID); aErr == nil && aOK && afterPos.Status == "open" && afterPos.Quantity > 1e-12 {
+						afterPos.StopPrice = afterPos.EntryPrice
+						afterPos.BreakevenMoved = true
+						afterPos.UpdatedAt = nowSec
+						_ = s.store.savePaperPosition(ctx, afterPos)
+						alerts = append(alerts, tradeAlert{
+							severity: "info",
+							tone:     "info",
+							category: "stop",
+							eventKey: "stops",
+							sound:    "fill",
+							venue:    afterPos.Venue,
+							symbol:   afterPos.Symbol,
+							title:    fmt.Sprintf("Auto-breakeven moved: %s", afterPos.Symbol),
+							body:     fmt.Sprintf("TP1 filled @ %.4f · SL moved to entry %.4f", leg.Price, afterPos.EntryPrice),
+						})
+					}
+				}
+			}
+			continue
+		}
+
+		tpHit := (p.Side == SideBuy && p.TargetPrice > 0 && mark >= p.TargetPrice) ||
+			(p.Side == SideSell && p.TargetPrice > 0 && mark <= p.TargetPrice)
+		if !tpHit {
 			continue
 		}
 		res, fErr := s.applyPaperFillLocked(ctx, paperFillSpec{
@@ -946,10 +1133,10 @@ func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, no
 			Side:       oppositeSide(p.Side),
 			Strategy:   StrategyBracket,
 			Quantity:   p.Quantity,
-			RefPrice:   hitPx,
-			IsMaker:    hitReason == "Take profit",
+			RefPrice:   p.TargetPrice,
+			IsMaker:    true,
 			ReduceOnly: true,
-			Note:       hitReason,
+			Note:       "Take profit",
 			NowSec:     nowSec,
 		})
 		if fErr != nil {
@@ -958,23 +1145,15 @@ func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, no
 		lossDelta += res.LossDelta
 		closes = append(closes, res.ClosedPositions...)
 		fills = append(fills, res.Fills...)
-		stopSev := "warn"
-		stopTone := "warn"
-		stopSound := "fill"
-		if hitReason == "Take profit" {
-			stopSev = "info"
-			stopTone = "success"
-			stopSound = "win"
-		}
 		alerts = append(alerts, tradeAlert{
-			severity: stopSev,
-			tone:     stopTone,
+			severity: "info",
+			tone:     "success",
 			category: "stop",
 			eventKey: "stops",
-			sound:    stopSound,
+			sound:    "win",
 			venue:    p.Venue,
 			symbol:   p.Symbol,
-			title:    fmt.Sprintf("Paper %s %s", hitReason, p.Symbol),
+			title:    fmt.Sprintf("Paper Take profit %s", p.Symbol),
 			body:     fmt.Sprintf("%s closed @ %.4f (PnL $%.2f)", p.Venue, res.FillPrice, res.RealizedPnLUSD),
 		})
 	}
@@ -1601,8 +1780,8 @@ func (s *Service) UpdatePaperPositionTPSL(ctx context.Context, idOrSymbol string
 	if s == nil || s.store == nil {
 		return PaperPosition{}, errors.New("trade service unavailable")
 	}
-	if upd.StopPrice == nil && upd.TargetPrice == nil {
-		return PaperPosition{}, errors.New("stopPrice or targetPrice is required")
+	if upd.StopPrice == nil && upd.TargetPrice == nil && len(upd.TakeProfitLegs) == 0 && upd.BreakevenOnTP1 == nil && upd.TrailPercent == nil {
+		return PaperPosition{}, errors.New("stopPrice, targetPrice, takeProfitLegs, breakevenOnTp1, or trailPercent is required")
 	}
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
@@ -1654,6 +1833,49 @@ func (s *Service) UpdatePaperPositionTPSL(ctx context.Context, idOrSymbol string
 	}
 	pos.StopPrice = nextStop
 	pos.TargetPrice = nextTarget
+	if len(upd.TakeProfitLegs) > 0 {
+		if len(upd.TakeProfitLegs) > 4 {
+			return PaperPosition{}, errors.New("takeProfitLegs supports at most 4 targets")
+		}
+		var sumPct float64
+		legs := make([]TakeProfitLeg, 0, len(upd.TakeProfitLegs))
+		for i, leg := range upd.TakeProfitLegs {
+			if !isFinitePositive(leg.Price) || !isFinitePositive(leg.SizePct) || leg.SizePct > 100 {
+				return PaperPosition{}, fmt.Errorf("takeProfitLegs[%d] must have positive price and sizePct in (0,100]", i)
+			}
+			if ref > 0 {
+				if pos.Side == SideBuy && leg.Price <= ref {
+					return PaperPosition{}, fmt.Errorf("%w: long TP%d (%.4f) must be above current mark (%.4f)", ErrRiskRejected, i+1, leg.Price, ref)
+				}
+				if pos.Side == SideSell && leg.Price >= ref {
+					return PaperPosition{}, fmt.Errorf("%w: short TP%d (%.4f) must be below current mark (%.4f)", ErrRiskRejected, i+1, leg.Price, ref)
+				}
+			}
+			sumPct += leg.SizePct
+			legs = append(legs, TakeProfitLeg{Price: leg.Price, SizePct: math.Round(leg.SizePct*100) / 100})
+		}
+		if sumPct > 100.05 {
+			return PaperPosition{}, fmt.Errorf("takeProfitLegs total sizePct (%.2f%%) cannot exceed 100%%", sumPct)
+		}
+		pos.TakeProfitLegs = legs
+		pos.BreakevenMoved = false
+	}
+	if upd.BreakevenOnTP1 != nil {
+		pos.BreakevenOnTP1 = *upd.BreakevenOnTP1
+	}
+	if upd.TrailPercent != nil {
+		tp := *upd.TrailPercent
+		if tp != 0 && (!isFinitePositive(tp) || tp < 0.1 || tp > 50.0) {
+			return PaperPosition{}, errors.New("trailPercent must be 0 or between 0.1 and 50.0")
+		}
+		pos.TrailPercent = tp
+		if tp > 0 && ref > 0 {
+			pos.TrailPeakPrice = ref
+			if pos.StopPrice <= 0 {
+				pos.StopPrice = computeTrailPctStop(oppositeSide(pos.Side), ref, tp)
+			}
+		}
+	}
 	if pos.InitialStopPrice <= 0 && nextStop > 0 && pos.EntryPrice > 0 {
 		pos.InitialStopPrice = nextStop
 		pos.InitialRiskUSD = roundUSD(math.Abs(pos.EntryPrice-nextStop) * pos.Quantity)
@@ -1827,12 +2049,52 @@ func computeTrailPctStop(side string, watermarkPx, pct float64) float64 {
 	return watermarkPx * (1 + frac)
 }
 
+// ComputeChaseLimitPrice computes the resting post-only maker price offset from BBO (or mark)
+// bounded by optional maxPrice (ceiling for buys, floor for sells).
+func ComputeChaseLimitPrice(side string, bestBid, bestAsk, fallbackMark, offsetBps, maxPrice float64) float64 {
+	return computeChaseLimitPrice(side, bestBid, bestAsk, fallbackMark, offsetBps, maxPrice)
+}
+
+func computeChaseLimitPrice(side string, bestBid, bestAsk, fallbackMark, offsetBps, maxPrice float64) float64 {
+	if offsetBps < 0 || math.IsNaN(offsetBps) || math.IsInf(offsetBps, 0) {
+		offsetBps = 0
+	}
+	frac := offsetBps / 10_000.0
+	var px float64
+	if strings.EqualFold(strings.TrimSpace(side), SideSell) {
+		base := bestAsk
+		if base <= 0 {
+			base = fallbackMark
+		}
+		if base <= 0 {
+			return 0
+		}
+		px = base * (1.0 + frac)
+		if maxPrice > 0 && px < maxPrice {
+			px = maxPrice
+		}
+	} else {
+		base := bestBid
+		if base <= 0 {
+			base = fallbackMark
+		}
+		if base <= 0 {
+			return 0
+		}
+		px = math.Max(1e-12, base*(1.0-frac))
+		if maxPrice > 0 && px > maxPrice {
+			px = maxPrice
+		}
+	}
+	return px
+}
+
 func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *OrderPlan, candles []marketdata.Candle, markPrice, refPrice float64, atr float64, nowSec int64) (paperFillResult, error) {
 	var totalRes paperFillResult
 	if plan == nil {
 		return totalRes, errors.New("nil plan")
 	}
-	applyAndTrack := func(side string, qty, px float64, isMaker, reduceOnly bool, attachStop, attachTarget float64, note string) (paperFillResult, error) {
+	applyAndTrack := func(side string, qty, px float64, isMaker, reduceOnly bool, attachStop, attachTarget float64, attachLegs []TakeProfitLeg, attachBE bool, attachTrail float64, note string) (paperFillResult, error) {
 		res, err := s.applyPaperFillLocked(ctx, paperFillSpec{
 			PlanID:           plan.ID,
 			TaskID:           plan.BotID,
@@ -1848,6 +2110,9 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 			MarginMode:       plan.MarginMode,
 			StopPrice:        attachStop,
 			TargetPrice:      attachTarget,
+			TakeProfitLegs:   attachLegs,
+			BreakevenOnTP1:   attachBE,
+			TrailPercent:     attachTrail,
 			InitialStopPrice: plan.StopPrice,
 			Note:             note,
 			NowSec:           nowSec,
@@ -1881,7 +2146,7 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 
 	switch plan.Strategy {
 	case StrategyMarket:
-		res, err := applyAndTrack(plan.Side, plan.Quantity, markPrice, false, plan.ReduceOnly, plan.StopPrice, plan.TargetPrice, "market")
+		res, err := applyAndTrack(plan.Side, plan.Quantity, markPrice, false, plan.ReduceOnly, plan.StopPrice, plan.TargetPrice, plan.TakeProfitLegs, plan.BreakevenOnTP1, plan.TrailPercent, "market")
 		if err != nil {
 			return totalRes, err
 		}
@@ -1903,7 +2168,7 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 			return totalRes, fmt.Errorf("%w: post-only (Alo) limit order would cross market price %.4f", ErrRiskRejected, markPrice)
 		}
 		if crossing {
-			res, err := applyAndTrack(plan.Side, plan.Quantity, markPrice, false, plan.ReduceOnly, plan.StopPrice, plan.TargetPrice, "limit_"+tif)
+			res, err := applyAndTrack(plan.Side, plan.Quantity, markPrice, false, plan.ReduceOnly, plan.StopPrice, plan.TargetPrice, plan.TakeProfitLegs, plan.BreakevenOnTP1, plan.TrailPercent, "limit_"+tif)
 			if err != nil {
 				return totalRes, err
 			}
@@ -1931,9 +2196,60 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 			plan.Status = StatusActive
 		}
 
+	case StrategyChaseLimit:
+		var bid, ask float64
+		if s.cfg.BookReader != nil {
+			readVenue := strings.TrimSpace(plan.MarketVenue)
+			if readVenue == "" {
+				readVenue = plan.Venue
+			}
+			if b, a, ok := s.cfg.BookReader(ctx, readVenue, plan.Symbol); ok {
+				bid, ask = b, a
+			}
+		}
+		plan.EntryPrice = computeChaseLimitPrice(plan.Side, bid, ask, markPrice, plan.ChaseOffsetBps, plan.ChaseMaxPrice)
+		plan.TimeInForce = "alo"
+		plan.Status = StatusActive
+
+	case StrategyIceberg:
+		if plan.ClipSize <= 0 {
+			sl := plan.Slices
+			if sl < 2 {
+				sl = 5
+			}
+			plan.ClipSize = plan.Quantity / float64(sl)
+		}
+		plan.ActiveClipQty = math.Min(plan.ClipSize, plan.Quantity)
+		tif := strings.ToLower(strings.TrimSpace(plan.TimeInForce))
+		crossing := (plan.Side == SideBuy && markPrice <= plan.EntryPrice) || (plan.Side == SideSell && markPrice >= plan.EntryPrice)
+		if tif == "alo" && crossing {
+			return totalRes, fmt.Errorf("%w: post-only (Alo) iceberg order would cross market price %.4f", ErrRiskRejected, markPrice)
+		}
+		if crossing {
+			res, err := applyAndTrack(plan.Side, plan.ActiveClipQty, plan.EntryPrice, false, plan.ReduceOnly, plan.StopPrice, plan.TargetPrice, plan.TakeProfitLegs, plan.BreakevenOnTP1, plan.TrailPercent, "iceberg_clip_1")
+			if err != nil {
+				return totalRes, err
+			}
+			plan.ClipsFilled = 1
+			plan.FilledQty = res.FilledQty
+			plan.AvgFillPrice = res.FillPrice
+			plan.FeeUSD = res.FeeUSD
+			plan.RealizedPnLUSD = res.RealizedPnLUSD
+			rem := math.Max(0, plan.Quantity-plan.FilledQty)
+			plan.ActiveClipQty = math.Min(plan.ClipSize, rem)
+			plan.UnrealizedPnLUSD = calcUnrealizedPnL(plan.Side, res.FilledQty, res.FillPrice, markPrice)
+			if rem <= 1e-9 {
+				plan.Status = StatusCompleted
+			} else {
+				plan.Status = StatusActive
+			}
+		} else {
+			plan.Status = StatusActive
+		}
+
 	case StrategyBracket:
 		if plan.EntryPrice == 0 {
-			res, err := applyAndTrack(plan.Side, plan.Quantity, markPrice, false, plan.ReduceOnly, 0, 0, "bracket_entry")
+			res, err := applyAndTrack(plan.Side, plan.Quantity, markPrice, false, plan.ReduceOnly, 0, 0, nil, false, 0, "bracket_entry")
 			if err != nil {
 				return totalRes, err
 			}
@@ -1947,7 +2263,7 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 		plan.Status = StatusActive
 
 	case StrategyTrailingATR:
-		res, err := applyAndTrack(plan.Side, plan.Quantity, markPrice, false, plan.ReduceOnly, 0, 0, "trailing_atr_entry")
+		res, err := applyAndTrack(plan.Side, plan.Quantity, markPrice, false, plan.ReduceOnly, 0, 0, nil, false, 0, "trailing_atr_entry")
 		if err != nil {
 			return totalRes, err
 		}
@@ -1974,7 +2290,7 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 
 	case StrategyDCA, StrategyTWAP:
 		sliceQty := plan.Quantity / float64(plan.Slices)
-		res, err := applyAndTrack(plan.Side, sliceQty, markPrice, false, plan.ReduceOnly, 0, 0, plan.Strategy+"_slice_1")
+		res, err := applyAndTrack(plan.Side, sliceQty, markPrice, false, plan.ReduceOnly, 0, 0, nil, false, 0, plan.Strategy+"_slice_1")
 		if err != nil {
 			return totalRes, err
 		}
@@ -2000,7 +2316,7 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 			triggeredNow = (plan.Side == SideBuy && markPrice >= plan.TriggerPrice) || (plan.Side == SideSell && markPrice <= plan.TriggerPrice)
 		}
 		if triggeredNow {
-			res, err := applyAndTrack(plan.Side, plan.Quantity, markPrice, false, plan.ReduceOnly, 0, 0, "stop_market")
+			res, err := applyAndTrack(plan.Side, plan.Quantity, markPrice, false, plan.ReduceOnly, 0, 0, nil, false, 0, "stop_market")
 			if err != nil {
 				return totalRes, err
 			}
@@ -2026,7 +2342,7 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 			if !crossed {
 				continue
 			}
-			res, err := applyAndTrack(plan.Side, sliceQty, lvl, true, plan.ReduceOnly, 0, 0, "scaled_init")
+			res, err := applyAndTrack(plan.Side, sliceQty, lvl, true, plan.ReduceOnly, 0, 0, nil, false, 0, "scaled_init")
 			if err != nil {
 				plan.LastError = err.Error()
 				break
@@ -2068,7 +2384,7 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 	var closes []paperCloseEvent
 	var fills []PaperFill
 
-	fillPaper := func(side string, qty, px float64, isMaker, reduceOnly bool, stopPx, targetPx float64, note string) (paperFillResult, bool) {
+	fillPaperWithExtras := func(side string, qty, px float64, isMaker, reduceOnly bool, stopPx, targetPx float64, tpLegs []TakeProfitLeg, beOnTP1 bool, trailPct float64, note string) (paperFillResult, bool) {
 		res, err := s.applyPaperFillLocked(ctx, paperFillSpec{
 			PlanID:           p.ID,
 			TaskID:           p.BotID,
@@ -2084,6 +2400,9 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 			MarginMode:       p.MarginMode,
 			StopPrice:        stopPx,
 			TargetPrice:      targetPx,
+			TakeProfitLegs:   tpLegs,
+			BreakevenOnTP1:   beOnTP1,
+			TrailPercent:     trailPct,
 			InitialStopPrice: p.StopPrice,
 			Note:             note,
 			NowSec:           nowSec,
@@ -2100,11 +2419,14 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 		fills = append(fills, res.Fills...)
 		return res, true
 	}
+	fillPaper := func(side string, qty, px float64, isMaker, reduceOnly bool, stopPx, targetPx float64, note string) (paperFillResult, bool) {
+		return fillPaperWithExtras(side, qty, px, isMaker, reduceOnly, stopPx, targetPx, nil, false, 0, note)
+	}
 
 	switch p.Strategy {
 	case StrategyLimit:
 		if (p.Side == SideBuy && latest.Low <= p.EntryPrice) || (p.Side == SideSell && latest.High >= p.EntryPrice) {
-			res, ok := fillPaper(p.Side, p.Quantity, p.EntryPrice, true, p.ReduceOnly, p.StopPrice, p.TargetPrice, "limit")
+			res, ok := fillPaperWithExtras(p.Side, p.Quantity, p.EntryPrice, true, p.ReduceOnly, p.StopPrice, p.TargetPrice, p.TakeProfitLegs, p.BreakevenOnTP1, p.TrailPercent, "limit")
 			if !ok {
 				p.Status = StatusCancelled
 				alert = &tradeAlert{
@@ -2137,6 +2459,112 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 				symbol:   p.Symbol,
 				title:    fmt.Sprintf("Paper limit %s filled: %s", strings.ToUpper(p.Side), p.Symbol),
 				body:     fmt.Sprintf("%s %.6g @ %.4f", p.Venue, res.FilledQty, res.FillPrice),
+			}
+		}
+
+	case StrategyChaseLimit:
+		if (p.Side == SideBuy && latest.Low <= p.EntryPrice) || (p.Side == SideSell && latest.High >= p.EntryPrice) {
+			res, ok := fillPaperWithExtras(p.Side, p.Quantity, p.EntryPrice, true, p.ReduceOnly, p.StopPrice, p.TargetPrice, p.TakeProfitLegs, p.BreakevenOnTP1, p.TrailPercent, "chase_limit")
+			if !ok {
+				p.Status = StatusCancelled
+				alert = &tradeAlert{
+					severity: "warn",
+					tone:     "error",
+					category: "reject",
+					eventKey: "rejections",
+					sound:    "error",
+					venue:    p.Venue,
+					symbol:   p.Symbol,
+					title:    fmt.Sprintf("Paper chase limit rejected: %s", p.Symbol),
+					body:     p.LastError,
+				}
+				break
+			}
+			p.FilledQty = res.FilledQty
+			p.AvgFillPrice = res.FillPrice
+			p.RealizedPnLUSD = roundUSD(p.RealizedPnLUSD + res.RealizedPnLUSD)
+			p.Status = StatusFilled
+			p.UnrealizedPnLUSD = calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
+			completed = true
+			changed = true
+			alert = &tradeAlert{
+				severity: "info",
+				tone:     "success",
+				category: "fill",
+				eventKey: "fills",
+				sound:    "fill",
+				venue:    p.Venue,
+				symbol:   p.Symbol,
+				title:    fmt.Sprintf("Paper chase limit %s filled: %s", strings.ToUpper(p.Side), p.Symbol),
+				body:     fmt.Sprintf("%s %.6g @ %.4f (maker, %d reprices)", p.Venue, res.FilledQty, res.FillPrice, p.ChaseReprices),
+			}
+		} else {
+			nextPx := computeChaseLimitPrice(p.Side, 0, 0, latest.Close, p.ChaseOffsetBps, p.ChaseMaxPrice)
+			if nextPx > 0 && (p.EntryPrice <= 0 || math.Abs(nextPx-p.EntryPrice)/p.EntryPrice >= 0.0001) {
+				p.EntryPrice = nextPx
+				p.ChaseReprices++
+				changed = true
+			}
+		}
+
+	case StrategyIceberg:
+		if p.ClipSize <= 0 {
+			sl := p.Slices
+			if sl < 2 {
+				sl = 5
+			}
+			p.ClipSize = p.Quantity / float64(sl)
+		}
+		if (p.Side == SideBuy && latest.Low <= p.EntryPrice) || (p.Side == SideSell && latest.High >= p.EntryPrice) {
+			rem := math.Max(0, p.Quantity-p.FilledQty)
+			if rem <= 1e-9 {
+				p.Status = StatusCompleted
+				completed = true
+				changed = true
+				break
+			}
+			clipQty := math.Min(p.ClipSize, rem)
+			var attachStop, attachTarget, attachTrail float64
+			var attachLegs []TakeProfitLeg
+			var attachBE bool
+			if p.ClipsFilled == 0 {
+				attachStop = p.StopPrice
+				attachTarget = p.TargetPrice
+				attachLegs = p.TakeProfitLegs
+				attachBE = p.BreakevenOnTP1
+				attachTrail = p.TrailPercent
+			}
+			res, ok := fillPaperWithExtras(p.Side, clipQty, p.EntryPrice, true, p.ReduceOnly, attachStop, attachTarget, attachLegs, attachBE, attachTrail, fmt.Sprintf("iceberg_clip_%d", p.ClipsFilled+1))
+			if !ok {
+				p.Status = StatusCancelled
+				break
+			}
+			prevNotional := p.FilledQty * p.AvgFillPrice
+			p.ClipsFilled++
+			p.FilledQty += res.FilledQty
+			if p.FilledQty > 0 {
+				p.AvgFillPrice = (prevNotional + res.FilledQty*res.FillPrice) / p.FilledQty
+			}
+			p.RealizedPnLUSD = roundUSD(p.RealizedPnLUSD + res.RealizedPnLUSD)
+			remAfter := math.Max(0, p.Quantity-p.FilledQty)
+			p.ActiveClipQty = math.Min(p.ClipSize, remAfter)
+			p.UnrealizedPnLUSD = calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
+			if remAfter <= 1e-9 {
+				p.FilledQty = p.Quantity
+				p.Status = StatusCompleted
+				completed = true
+			}
+			changed = true
+			alert = &tradeAlert{
+				severity: "info",
+				tone:     "success",
+				category: "fill",
+				eventKey: "fills",
+				sound:    "fill",
+				venue:    p.Venue,
+				symbol:   p.Symbol,
+				title:    fmt.Sprintf("Paper iceberg clip %d/%d filled: %s", p.ClipsFilled, p.Slices, p.Symbol),
+				body:     fmt.Sprintf("%s %s %.6g @ %.4f", p.Venue, strings.ToUpper(p.Side), res.FilledQty, res.FillPrice),
 			}
 		}
 
@@ -2410,20 +2838,81 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 			var exitPrice float64
 			hitReason := ""
 			if p.Side == SideBuy {
-				if latest.Low <= p.StopPrice {
+				if p.StopPrice > 0 && latest.Low <= p.StopPrice {
 					exitPrice = p.StopPrice
 					hitReason = "Stop loss"
-				} else if latest.High >= p.TargetPrice {
+				} else if len(p.TakeProfitLegs) == 0 && p.TargetPrice > 0 && latest.High >= p.TargetPrice {
 					exitPrice = p.TargetPrice
 					hitReason = "Take profit"
 				}
 			} else {
-				if latest.High >= p.StopPrice {
+				if p.StopPrice > 0 && latest.High >= p.StopPrice {
 					exitPrice = p.StopPrice
 					hitReason = "Stop loss"
-				} else if latest.Low <= p.TargetPrice {
+				} else if len(p.TakeProfitLegs) == 0 && p.TargetPrice > 0 && latest.Low <= p.TargetPrice {
 					exitPrice = p.TargetPrice
 					hitReason = "Take profit"
+				}
+			}
+			if hitReason == "" && len(p.TakeProfitLegs) > 0 {
+				var totalPct float64
+				for _, leg := range p.TakeProfitLegs {
+					totalPct += leg.SizePct
+				}
+				for i := range p.TakeProfitLegs {
+					leg := &p.TakeProfitLegs[i]
+					if leg.Triggered || leg.Price <= 0 {
+						continue
+					}
+					crossed := (p.Side == SideBuy && latest.High >= leg.Price) || (p.Side == SideSell && latest.Low <= leg.Price)
+					if !crossed {
+						continue
+					}
+					remAfterLegs := 0
+					for k := i + 1; k < len(p.TakeProfitLegs); k++ {
+						if !p.TakeProfitLegs[k].Triggered {
+							remAfterLegs++
+						}
+					}
+					closeQty := math.Min(p.FilledQty, p.Quantity*(leg.SizePct/100.0))
+					if remAfterLegs == 0 && totalPct >= 99.9 {
+						closeQty = p.FilledQty
+					}
+					if closeQty <= 1e-12 {
+						continue
+					}
+					res, ok := fillPaper(oppositeSide(p.Side), closeQty, leg.Price, true, true, 0, 0, fmt.Sprintf("Take profit TP%d", i+1))
+					if !ok {
+						break
+					}
+					leg.Triggered = true
+					p.FilledQty = math.Max(0, p.FilledQty-res.FilledQty)
+					p.RealizedPnLUSD = roundUSD(p.RealizedPnLUSD + res.RealizedPnLUSD)
+					changed = true
+					beSuffix := ""
+					if p.BreakevenOnTP1 && !p.BreakevenMoved && p.FilledQty > 1e-9 && p.AvgFillPrice > 0 {
+						p.StopPrice = p.AvgFillPrice
+						p.BreakevenMoved = true
+						beSuffix = fmt.Sprintf(" · SL → breakeven %.4f", p.AvgFillPrice)
+					}
+					if p.FilledQty <= 1e-9 {
+						p.UnrealizedPnLUSD = 0
+						p.Status = StatusTriggered
+						triggered = true
+					} else {
+						p.UnrealizedPnLUSD = calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
+					}
+					alert = &tradeAlert{
+						severity: "info",
+						tone:     "success",
+						category: "stop",
+						eventKey: "stops",
+						sound:    "win",
+						venue:    p.Venue,
+						symbol:   p.Symbol,
+						title:    fmt.Sprintf("Take profit TP%d %s", i+1, p.Symbol),
+						body:     fmt.Sprintf("%s filled %.6g @ %.4f (PnL $%.2f)%s", p.Venue, res.FilledQty, res.FillPrice, res.RealizedPnLUSD, beSuffix),
+					}
 				}
 			}
 			if hitReason != "" {

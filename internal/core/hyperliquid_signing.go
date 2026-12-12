@@ -937,10 +937,13 @@ func (s *Store) executePreparedHLOrder(ctx context.Context, prep *hlPreparedActi
 		Body:      fmt.Sprintf("%s @ %.4f (oid #%d)", prep.OrderIntent.Size, filledPx, res.OrderID),
 		DedupeKey: dedupeKey,
 	})
+	st := client.TransportStats()
 	return trade.LiveExecReceipt{
-		VenueOrderID: strconv.FormatUint(res.OrderID, 10),
-		FilledPrice:  filledPx,
-		Immediate:    res.State == "filled",
+		VenueOrderID:  strconv.FormatUint(res.OrderID, 10),
+		FilledPrice:   filledPx,
+		Immediate:     res.State == "filled",
+		ExecTransport: st.LastTransport,
+		ExecLatencyMs: st.LastLatencyMs,
 	}, nil
 }
 

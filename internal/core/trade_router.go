@@ -563,6 +563,212 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 	return rec, nil
 }
 
+func (s *Store) readTopOfBookForTrade(ctx context.Context, venue, symbol string) (float64, float64, bool) {
+	if s == nil {
+		return 0, 0, false
+	}
+	md := s.loadedMarketDataService()
+	if md == nil {
+		return 0, 0, false
+	}
+	effVenue := venue
+	if strings.EqualFold(venue, marketdata.VenueHyperliquid) || strings.EqualFold(venue, marketdata.VenueLighter) {
+		effVenue = tradeMarketVenueFromCtx(ctx, venue)
+	}
+	ob, err := md.GetOrderBook(ctx, effVenue, symbol, 1)
+	if err != nil || len(ob.Bids) == 0 || len(ob.Asks) == 0 {
+		return 0, 0, false
+	}
+	bid, ask := ob.Bids[0].Price, ob.Asks[0].Price
+	if bid <= 0 || ask <= 0 || math.IsNaN(bid) || math.IsNaN(ask) {
+		return 0, 0, false
+	}
+	return bid, ask, true
+}
+
+func (s *Store) hyperliquidFastLaneTelemetry() *trade.FastLaneTelemetry {
+	var best *hyperliquid.Client
+	candidates := []*hyperliquid.Client{
+		s.stage4HyperliquidClient("mainnet"),
+		s.stage4HyperliquidClient("testnet"),
+		pooledHLExecCustodyMainnet,
+		pooledHLExecMainnet,
+		pooledHLExecTestnet,
+	}
+	for _, c := range candidates {
+		if c == nil {
+			continue
+		}
+		st := c.TransportStats()
+		if st.Enabled && (best == nil || st.Connected || st.WSRequests > 0) {
+			best = c
+			if st.Connected && st.WSRequests > 0 {
+				break
+			}
+		}
+	}
+	if best == nil {
+		return &trade.FastLaneTelemetry{Enabled: true, Connected: false}
+	}
+	st := best.TransportStats()
+	return &trade.FastLaneTelemetry{
+		Enabled:       st.Enabled,
+		Connected:     st.Connected,
+		LastTransport: st.LastTransport,
+		LastLatencyMs: st.LastLatencyMs,
+		WSRequests:    st.WSRequests,
+		RESTFallbacks: st.RESTFallbacks,
+	}
+}
+
+func buildTPSLBatchRequest(norm trade.OrderRequest, prepQty, prepPrice float64, prepStrategy, prepTIF, vaultAddr string) HyperliquidBatchOrderRequest {
+	oppSide := trade.SideSell
+	if strings.EqualFold(norm.Side, trade.SideSell) {
+		oppSide = trade.SideBuy
+	}
+	grouping := "normalTpsl"
+	if len(norm.TakeProfitLegs) > 1 {
+		grouping = "na"
+	}
+	batchReq := HyperliquidBatchOrderRequest{
+		Grouping:     grouping,
+		VaultAddress: vaultAddr,
+		Orders: []HyperliquidOrderPrepareRequest{{
+			Symbol:       norm.Symbol,
+			Side:         norm.Side,
+			Quantity:     prepQty,
+			Price:        prepPrice,
+			OrderType:    nonEmpty(prepStrategy, "market"),
+			Strategy:     nonEmpty(prepStrategy, "market"),
+			Leverage:     norm.Leverage,
+			MarginMode:   norm.MarginMode,
+			ReduceOnly:   norm.ReduceOnly,
+			TimeInForce:  prepTIF,
+			VaultAddress: vaultAddr,
+		}},
+	}
+	if len(norm.TakeProfitLegs) > 0 {
+		for _, leg := range norm.TakeProfitLegs {
+			legQty := prepQty * (leg.SizePct / 100.0)
+			if legQty <= 0 {
+				continue
+			}
+			batchReq.Orders = append(batchReq.Orders, HyperliquidOrderPrepareRequest{
+				Symbol:          norm.Symbol,
+				Side:            oppSide,
+				Quantity:        legQty,
+				Price:           0,
+				OrderType:       "trigger",
+				Leverage:        norm.Leverage,
+				ReduceOnly:      true,
+				TimeInForce:     "Gtc",
+				TriggerPrice:    leg.Price,
+				TriggerIsMarket: true,
+				TPSL:            "tp",
+			})
+		}
+	} else if norm.TargetPrice > 0 {
+		batchReq.Orders = append(batchReq.Orders, HyperliquidOrderPrepareRequest{
+			Symbol:          norm.Symbol,
+			Side:            oppSide,
+			Quantity:        prepQty,
+			Price:           0,
+			OrderType:       "trigger",
+			Leverage:        norm.Leverage,
+			ReduceOnly:      true,
+			TimeInForce:     "Gtc",
+			TriggerPrice:    norm.TargetPrice,
+			TriggerIsMarket: true,
+			TPSL:            "tp",
+		})
+	}
+	if norm.StopPrice > 0 {
+		batchReq.Orders = append(batchReq.Orders, HyperliquidOrderPrepareRequest{
+			Symbol:          norm.Symbol,
+			Side:            oppSide,
+			Quantity:        prepQty,
+			Price:           0,
+			OrderType:       "trigger",
+			Leverage:        norm.Leverage,
+			ReduceOnly:      true,
+			TimeInForce:     "Gtc",
+			TriggerPrice:    norm.StopPrice,
+			TriggerIsMarket: true,
+			TPSL:            "sl",
+		})
+	}
+	return batchReq
+}
+
+func (s *Store) modifyLiveTradeRoute(ctx context.Context, plan trade.OrderPlan, newPrice, newQty float64) (trade.LiveExecReceipt, error) {
+	if s == nil || plan.Simulated || strings.TrimSpace(plan.VenueOrderID) == "" {
+		return trade.LiveExecReceipt{}, errors.New("live modify requires an active venue order id")
+	}
+	v := strings.ToLower(strings.TrimSpace(plan.Venue))
+	switch v {
+	case marketdata.VenueHyperliquid:
+		return s.modifyLiveHyperliquidOrder(ctx, plan, newPrice, newQty)
+	case marketdata.VenueLighter:
+		return s.modifyLiveLighterOrder(ctx, plan, newPrice, newQty)
+	default:
+		return trade.LiveExecReceipt{}, fmt.Errorf("live modify is not supported for venue %q", plan.Venue)
+	}
+}
+
+func (s *Store) modifyLiveHyperliquidOrder(ctx context.Context, plan trade.OrderPlan, newPrice, newQty float64) (trade.LiveExecReceipt, error) {
+	oid, err := strconv.ParseUint(strings.TrimSpace(plan.VenueOrderID), 10, 64)
+	if err != nil || oid == 0 {
+		return trade.LiveExecReceipt{}, errors.New("valid positive numeric Hyperliquid order id required")
+	}
+	vRec, _, ok := s.resolveHyperliquidCustodyV2Account(ctx, plan.AccountID)
+	if !ok || vRec == nil {
+		return trade.LiveExecReceipt{}, errors.New("live Hyperliquid modify requires a Custody V2 venue:<id> account")
+	}
+	ordType := "limit"
+	tif := nonEmpty(strings.TrimSpace(plan.TimeInForce), "Alo")
+	if plan.TriggerPrice > 0 && plan.TPSL != "" {
+		ordType = "trigger"
+		tif = "Gtc"
+	}
+	modReq := HyperliquidOrderPrepareRequest{
+		Symbol:          plan.Symbol,
+		Side:            plan.Side,
+		Quantity:        newQty,
+		Price:           newPrice,
+		OrderType:       ordType,
+		Leverage:        plan.Leverage,
+		MarginMode:      plan.MarginMode,
+		ReduceOnly:      plan.ReduceOnly,
+		TimeInForce:     tif,
+		TriggerPrice:    plan.TriggerPrice,
+		TriggerIsMarket: plan.TriggerIsMarket,
+		TPSL:            plan.TPSL,
+		VaultAddress:    plan.VaultAddress,
+	}
+	if ordType == "trigger" && plan.TriggerIsMarket {
+		modReq.Price = 0
+	}
+	prep, _, err := s.prepareHLOrderAction(ctx, "", vRec.ID, modReq, hlPrepKindModify, oid, false, nil)
+	if err != nil {
+		return trade.LiveExecReceipt{}, err
+	}
+	res, err := s.executePreparedHLModify(ctx, prep)
+	if err != nil {
+		return trade.LiveExecReceipt{}, err
+	}
+	rec := trade.LiveExecReceipt{
+		VenueOrderID: strconv.FormatUint(res.OrderID, 10),
+		FilledPrice:  newPrice,
+		Immediate:    res.State == "filled",
+	}
+	if cli, cErr := s.resolveHyperliquidExecClient(vRec.Network); cErr == nil && cli != nil {
+		st := cli.TransportStats()
+		rec.ExecTransport = st.LastTransport
+		rec.ExecLatencyMs = st.LastLatencyMs
+	}
+	return rec, nil
+}
+
 func (s *Store) cancelLiveTradeRoute(ctx context.Context, plan trade.OrderPlan) error {
 	if s == nil || plan.Simulated || strings.TrimSpace(plan.VenueOrderID) == "" {
 		return nil
@@ -786,6 +992,56 @@ func (s *Store) cancelLiveHyperliquidOrder(ctx context.Context, plan trade.Order
 	return errors.New("live Hyperliquid cancel requires a Custody V2 venue:<id> account")
 }
 
+func hlBatchOrderReceipt(prep *hlPreparedAction, res hyperliquid.BatchOrderSubmissionResult, fallbackPx float64, client *hyperliquid.Client) trade.LiveExecReceipt {
+	var oid uint64
+	filledPx := fallbackPx
+	var state string
+	var extras, tpOIDs []string
+	var stopOID string
+	if len(res.Statuses) > 0 {
+		oid = res.Statuses[0].OrderID
+		state = res.Statuses[0].State
+		if res.Statuses[0].AvgPrice != "" {
+			if parsed, pErr := strconv.ParseFloat(res.Statuses[0].AvgPrice, 64); pErr == nil && parsed > 0 {
+				filledPx = parsed
+			}
+		}
+		for i := 1; i < len(res.Statuses); i++ {
+			subID := res.Statuses[i].OrderID
+			if subID == 0 {
+				continue
+			}
+			idStr := strconv.FormatUint(subID, 10)
+			extras = append(extras, idStr)
+			if prep != nil && i < len(prep.BatchOrderIntent.Orders) {
+				leg := prep.BatchOrderIntent.Orders[i]
+				if leg.Trigger != nil {
+					if strings.EqualFold(leg.Trigger.TPSL, "tp") {
+						tpOIDs = append(tpOIDs, idStr)
+					} else if strings.EqualFold(leg.Trigger.TPSL, "sl") && stopOID == "" {
+						stopOID = idStr
+					}
+				}
+			}
+		}
+	}
+	rec := trade.LiveExecReceipt{
+		VenueOrderID:    strconv.FormatUint(oid, 10),
+		ExtraOrderIDs:   extras,
+		TPOrderIDs:      tpOIDs,
+		StopOrderID:     stopOID,
+		FilledPrice:     filledPx,
+		Immediate:       state == "filled",
+		ExchangeManaged: true,
+	}
+	if client != nil {
+		st := client.TransportStats()
+		rec.ExecTransport = st.LastTransport
+		rec.ExecLatencyMs = st.LastLatencyMs
+	}
+	return rec
+}
+
 func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.OrderRequest, effPrice float64) (trade.LiveExecReceipt, error) {
 	if prep, ok := preparedHLOrderFromCtx(ctx); ok {
 		if prep.Kind == hlPrepKindBatchOrder {
@@ -793,25 +1049,8 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 			if bErr != nil {
 				return trade.LiveExecReceipt{}, bErr
 			}
-			var oid uint64
-			var filledPx float64
-			var state string
-			if len(res.Statuses) > 0 {
-				oid = res.Statuses[0].OrderID
-				state = res.Statuses[0].State
-				if res.Statuses[0].AvgPrice != "" {
-					filledPx, _ = strconv.ParseFloat(res.Statuses[0].AvgPrice, 64)
-				}
-			}
-			if filledPx <= 0 {
-				filledPx = effPrice
-			}
-			return trade.LiveExecReceipt{
-				VenueOrderID:    strconv.FormatUint(oid, 10),
-				FilledPrice:     filledPx,
-				Immediate:       state == "filled",
-				ExchangeManaged: true,
-			}, nil
+			cli, _ := s.resolveHyperliquidExecClient(prep.Policy.Network)
+			return hlBatchOrderReceipt(prep, res, effPrice, cli), nil
 		}
 		prepSz, pErr := strconv.ParseFloat(strings.TrimSpace(prep.OrderIntent.Size), 64)
 		if pErr != nil || prepSz <= 0 || math.Abs(prepSz-req.Quantity) > math.Max(1e-4, math.Max(prepSz, req.Quantity)*0.05) {
@@ -925,33 +1164,14 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 		if szErr != nil {
 			return trade.LiveExecReceipt{}, szErr
 		}
-		if !isSpot && (req.TargetPrice > 0 || req.StopPrice > 0) && effTPSL == "" && req.Strategy != trade.StrategyStopMarket && req.Strategy != trade.StrategyStopLimit {
-			oppSide := trade.SideSell
-			if req.Side == trade.SideSell {
-				oppSide = trade.SideBuy
-			}
-			batchReq := HyperliquidBatchOrderRequest{
-				Grouping:     "normalTpsl",
-				VaultAddress: vaultAddr,
-				Orders: []HyperliquidOrderPrepareRequest{{
-					Symbol: canonAsset, Side: req.Side, Quantity: req.Quantity, Price: limitPxVal,
-					OrderType: nonEmpty(req.Strategy, "market"), Leverage: lev, MarginMode: req.MarginMode,
-					ReduceOnly: reduceOnly, TimeInForce: tif, ClientOrderID: "0x" + hex.EncodeToString(cloid[:]),
-				}},
-			}
-			if req.TargetPrice > 0 {
-				batchReq.Orders = append(batchReq.Orders, HyperliquidOrderPrepareRequest{
-					Symbol: canonAsset, Side: oppSide, Quantity: req.Quantity, Price: 0,
-					OrderType: "trigger", Leverage: lev, ReduceOnly: true, TimeInForce: "Gtc",
-					TriggerPrice: req.TargetPrice, TriggerIsMarket: true, TPSL: "tp",
-				})
-			}
-			if req.StopPrice > 0 {
-				batchReq.Orders = append(batchReq.Orders, HyperliquidOrderPrepareRequest{
-					Symbol: canonAsset, Side: oppSide, Quantity: req.Quantity, Price: 0,
-					OrderType: "trigger", Leverage: lev, ReduceOnly: true, TimeInForce: "Gtc",
-					TriggerPrice: req.StopPrice, TriggerIsMarket: true, TPSL: "sl",
-				})
+		if !isSpot && (req.TargetPrice > 0 || req.StopPrice > 0 || len(req.TakeProfitLegs) > 0) && effTPSL == "" && req.Strategy != trade.StrategyStopMarket && req.Strategy != trade.StrategyStopLimit {
+			normCopy := req
+			normCopy.Symbol = canonAsset
+			normCopy.Leverage = lev
+			normCopy.ReduceOnly = reduceOnly
+			batchReq := buildTPSLBatchRequest(normCopy, req.Quantity, limitPxVal, nonEmpty(req.Strategy, "market"), tif, vaultAddr)
+			if len(batchReq.Orders) > 0 {
+				batchReq.Orders[0].ClientOrderID = "0x" + hex.EncodeToString(cloid[:])
 			}
 			prep, _, bErr := s.prepareHLBatchOrderAction(ctx, "", vRec.ID, batchReq, false)
 			if bErr != nil {
@@ -961,24 +1181,7 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 			if exErr != nil {
 				return trade.LiveExecReceipt{}, exErr
 			}
-			var oid uint64
-			filledPx := effPrice
-			var state string
-			if len(bRes.Statuses) > 0 {
-				oid = bRes.Statuses[0].OrderID
-				state = bRes.Statuses[0].State
-				if bRes.Statuses[0].AvgPrice != "" {
-					if parsed, pErr := strconv.ParseFloat(bRes.Statuses[0].AvgPrice, 64); pErr == nil && parsed > 0 {
-						filledPx = parsed
-					}
-				}
-			}
-			return trade.LiveExecReceipt{
-				VenueOrderID:    strconv.FormatUint(oid, 10),
-				FilledPrice:     filledPx,
-				Immediate:       state == "filled",
-				ExchangeManaged: true,
-			}, nil
+			return hlBatchOrderReceipt(prep, bRes, effPrice, client), nil
 		}
 		draft := hyperliquid.OrderDraft{
 			Asset:         canonAsset,
@@ -1098,10 +1301,13 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 				filledPx = parsed
 			}
 		}
+		st := client.TransportStats()
 		return trade.LiveExecReceipt{
-			VenueOrderID: strconv.FormatUint(res.OrderID, 10),
-			FilledPrice:  filledPx,
-			Immediate:    res.State == "filled",
+			VenueOrderID:  strconv.FormatUint(res.OrderID, 10),
+			FilledPrice:   filledPx,
+			Immediate:     res.State == "filled",
+			ExecTransport: st.LastTransport,
+			ExecLatencyMs: st.LastLatencyMs,
 		}, nil
 	}
 

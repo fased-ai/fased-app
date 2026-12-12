@@ -1364,6 +1364,41 @@ func (s *Store) executePreparedLighterOrder(ctx context.Context, prep *lighterPr
 	if prep.GroupedIntent != nil {
 		return s.executePreparedLighterGrouped(ctx, prep)
 	}
+	if len(prep.BatchIntents) > 0 {
+		resMap, err := s.executePreparedLighterBatch(ctx, prep)
+		if err != nil {
+			return trade.LiveExecReceipt{}, err
+		}
+		firstCID := strconv.FormatInt(prep.BatchIntents[0].ClientOrderIndex, 10)
+		px, _ := strconv.ParseFloat(prep.BatchIntents[0].LimitPriceDecimal, 64)
+		isImm := prep.BatchIntents[0].OrderType == venuecrypto.LighterOrderTypeMarket
+		var extras, tpOIDs []string
+		var stopOID string
+		for i := 1; i < len(prep.BatchIntents); i++ {
+			idStr := strconv.FormatInt(prep.BatchIntents[i].ClientOrderIndex, 10)
+			extras = append(extras, idStr)
+			ot := prep.BatchIntents[i].OrderType
+			if ot == venuecrypto.LighterOrderTypeTakeProfit || ot == venuecrypto.LighterOrderTypeTakeProfitLimit {
+				tpOIDs = append(tpOIDs, idStr)
+			} else if (ot == venuecrypto.LighterOrderTypeStopLoss || ot == venuecrypto.LighterOrderTypeStopLossLimit) && stopOID == "" {
+				stopOID = idStr
+			}
+		}
+		txHash := ""
+		if hashes, ok := resMap["txHashes"].([]string); ok && len(hashes) > 0 {
+			txHash = hashes[0]
+		}
+		return trade.LiveExecReceipt{
+			VenueOrderID:    firstCID,
+			ExtraOrderIDs:   extras,
+			TPOrderIDs:      tpOIDs,
+			StopOrderID:     stopOID,
+			TxSignature:     txHash,
+			FilledPrice:     px,
+			Immediate:       isImm,
+			ExchangeManaged: true,
+		}, nil
+	}
 	if prep.OrderIntent == nil {
 		return trade.LiveExecReceipt{}, errors.New("prepared Lighter order intent is missing")
 	}
@@ -1640,55 +1675,13 @@ func (s *Store) executeLiveLighterOrder(ctx context.Context, req trade.OrderRequ
 	if !ok || rec == nil {
 		return trade.LiveExecReceipt{}, errors.New("live Lighter execution requires a Custody V2 Lighter API account")
 	}
-	if req.TargetPrice > 0 || req.StopPrice > 0 {
-		oppSide := trade.SideSell
-		if strings.EqualFold(req.Side, trade.SideSell) {
-			oppSide = trade.SideBuy
-		}
-		batchReq := HyperliquidBatchOrderRequest{
-			Grouping: "normalTpsl",
-			Orders: []HyperliquidOrderPrepareRequest{{
-				Symbol:      req.Symbol,
-				Side:        req.Side,
-				Quantity:    req.Quantity,
-				Price:       req.EntryPrice,
-				OrderType:   req.Strategy,
-				Strategy:    req.Strategy,
-				Leverage:    req.Leverage,
-				MarginMode:  req.MarginMode,
-				ReduceOnly:  req.ReduceOnly,
-				TimeInForce: req.TimeInForce,
-			}},
-		}
-		if req.TargetPrice > 0 {
-			batchReq.Orders = append(batchReq.Orders, HyperliquidOrderPrepareRequest{
-				Symbol:          req.Symbol,
-				Side:            oppSide,
-				Quantity:        req.Quantity,
-				OrderType:       "trigger",
-				ReduceOnly:      true,
-				TriggerPrice:    req.TargetPrice,
-				TriggerIsMarket: true,
-				TPSL:            "tp",
-			})
-		}
-		if req.StopPrice > 0 {
-			batchReq.Orders = append(batchReq.Orders, HyperliquidOrderPrepareRequest{
-				Symbol:          req.Symbol,
-				Side:            oppSide,
-				Quantity:        req.Quantity,
-				OrderType:       "trigger",
-				ReduceOnly:      true,
-				TriggerPrice:    req.StopPrice,
-				TriggerIsMarket: true,
-				TPSL:            "sl",
-			})
-		}
+	if req.TargetPrice > 0 || req.StopPrice > 0 || len(req.TakeProfitLegs) > 0 {
+		batchReq := buildTPSLBatchRequest(req, req.Quantity, req.EntryPrice, req.Strategy, req.TimeInForce, "")
 		prep, err := s.prepareLighterBatchOrderAction(ctx, "", rec.ID, batchReq, false)
 		if err != nil {
 			return trade.LiveExecReceipt{}, err
 		}
-		return s.executePreparedLighterGrouped(ctx, prep)
+		return s.executePreparedLighterOrder(ctx, prep)
 	}
 
 	prepReq := HyperliquidOrderPrepareRequest{
@@ -1714,6 +1707,48 @@ func (s *Store) executeLiveLighterOrder(ctx context.Context, req trade.OrderRequ
 		return trade.LiveExecReceipt{}, err
 	}
 	return s.executePreparedLighterOrder(ctx, prep)
+}
+
+// modifyLiveLighterOrder modifies a resting Lighter L2 order price/size/trigger via Custody V2 fased-signer.
+func (s *Store) modifyLiveLighterOrder(ctx context.Context, plan trade.OrderPlan, newPrice, newQty float64) (trade.LiveExecReceipt, error) {
+	oid, pErr := strconv.ParseInt(strings.TrimSpace(plan.VenueOrderID), 10, 64)
+	if pErr != nil || oid <= 0 {
+		return trade.LiveExecReceipt{}, errors.New("valid positive numeric Lighter orderIndex required")
+	}
+	rec, _, ok := s.resolveLighterCustodyV2Account(ctx, plan.AccountID)
+	if !ok || rec == nil {
+		return trade.LiveExecReceipt{}, errors.New("live Lighter modify requires a Custody V2 Lighter API account")
+	}
+	tif := nonEmpty(strings.TrimSpace(plan.TimeInForce), "Alo")
+	if plan.TriggerPrice > 0 && plan.TPSL != "" {
+		tif = "Gtc"
+	}
+	modReq := HyperliquidModifyOrderRequest{
+		Symbol:          plan.Symbol,
+		Side:            plan.Side,
+		Size:            newQty,
+		Price:           newPrice,
+		Leverage:        plan.Leverage,
+		ReduceOnly:      plan.ReduceOnly,
+		TimeInForce:     tif,
+		TriggerPrice:    plan.TriggerPrice,
+		TriggerIsMarket: plan.TriggerIsMarket,
+		TPSL:            plan.TPSL,
+	}
+	prep, err := s.prepareLighterModifyAction(ctx, "", rec.ID, oid, modReq, false)
+	if err != nil {
+		return trade.LiveExecReceipt{}, err
+	}
+	resMap, err := s.executePreparedLighterModify(ctx, prep)
+	if err != nil {
+		return trade.LiveExecReceipt{}, err
+	}
+	txHash, _ := resMap["txHash"].(string)
+	return trade.LiveExecReceipt{
+		VenueOrderID: strconv.FormatInt(oid, 10),
+		TxSignature:  txHash,
+		FilledPrice:  newPrice,
+	}, nil
 }
 
 // cancelLiveLighterOrder cancels a single resting Lighter order via risk-reducing L2CancelOrder (Tx 15).
