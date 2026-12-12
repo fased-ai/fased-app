@@ -187,7 +187,12 @@ function TradeDockTabHeader(
   props: IDockviewPanelHeaderProps<{ tileId?: string }>,
 ) {
   const ctx = useContext(FreeformPaneContext);
-  const title = props.api.title || props.api.id;
+  const comp = props.api.component as string | undefined;
+  const liveTitle =
+    comp && comp !== "chart_tile" && comp in ctx.titles
+      ? ctx.titles[comp as FreeformPaneId]
+      : undefined;
+  const title = liveTitle || props.api.title || props.api.id;
   const canClose = props.containerApi.totalPanels > 1;
   return (
     <div

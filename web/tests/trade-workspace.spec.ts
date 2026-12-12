@@ -1171,7 +1171,95 @@ test("Solana DEX parity, Confirmed Cost Basis, Fan-out & Unified Data & APIs Hub
   });
 
   const bonkMint = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263";
+  const poolPrimary = "58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2";
+  const poolSecondary = "7qbRF6YsyGuLUVs6Y1q64bdVrfe4ZcUUz1JRdoVNUJnm";
   const auditCalls: string[] = [];
+  const bogusSolanaPerpCalls: string[] = [];
+
+  page.on("request", (req) => {
+    const u = req.url();
+    if (
+      u.includes(bonkMint) &&
+      (u.includes("/market/orderbook") ||
+        u.includes("/market/liquidations") ||
+        u.includes("/market/composite") ||
+        u.includes("/market/options"))
+    ) {
+      bogusSolanaPerpCalls.push(u);
+    }
+  });
+
+  await page.route("**/api/v1/market/solana/pools*", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        pools: [
+          {
+            address: poolPrimary,
+            dex: "raydium",
+            labels: ["CLMM"],
+            baseMint: bonkMint,
+            baseSymbol: "BONK",
+            quoteMint: "So11111111111111111111111111111111111111112",
+            quoteSymbol: "SOL",
+            priceUsd: 0.025,
+            liquidityUsd: 4200000,
+            volume24hUsd: 8900000,
+            txns24hBuys: 4120,
+            txns24hSells: 3680,
+            pairCreatedAt: Math.floor(Date.now() / 1000) - 86400 * 45,
+          },
+          {
+            address: poolSecondary,
+            dex: "meteora",
+            labels: ["DLMM"],
+            baseMint: bonkMint,
+            baseSymbol: "BONK",
+            quoteMint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            quoteSymbol: "USDC",
+            priceUsd: 0.0251,
+            liquidityUsd: 1850000,
+            volume24hUsd: 3100000,
+            txns24hBuys: 1920,
+            txns24hSells: 1710,
+            pairCreatedAt: Math.floor(Date.now() / 1000) - 86400 * 12,
+          },
+        ],
+      }),
+    });
+  });
+
+  await page.route("**/api/v1/market/trades*venue=solana*", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        trades: [
+          {
+            id: "swap-tx-1",
+            time: Math.floor(Date.now() / 1000) - 8,
+            price: 0.0251,
+            size: 100000,
+            side: "buy",
+            valueUsd: 2510,
+            txHash: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+            poolAddress: poolPrimary,
+          },
+          {
+            id: "swap-tx-2",
+            time: Math.floor(Date.now() / 1000) - 22,
+            price: 0.0249,
+            size: 40000,
+            side: "sell",
+            valueUsd: 996,
+            txHash: "2xNweLHLqrxN9nA1X4fP9vV7L6zR5kP4c8bQ9wD7tY1e",
+            poolAddress: poolPrimary,
+          },
+        ],
+      }),
+    });
+  });
 
   await page.route("**/api/v1/wallets/*/balance*", async (route) => {
     const reqUrl = route.request().url();
@@ -1412,6 +1500,105 @@ test("Solana DEX parity, Confirmed Cost Basis, Fan-out & Unified Data & APIs Hub
   await expect(page.getByTestId("sol-dca-min-price")).toBeVisible();
   await expect(page.getByTestId("sol-dca-max-price")).toBeVisible();
   await expect(page.getByTestId("sol-trigger-custom-slippage")).toHaveCount(0);
+
+  // Switch active chart to BONK (non-SOL SPL token) from Balances so PR 6G.2 tests SPL venue-adaptive layout.
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-positions").click();
+  }
+  await page
+    .getByTestId(`sol-holding-row-${bonkMint}`)
+    .getByRole("button", { name: "BONK", exact: true })
+    .click();
+
+  // PR 6G.2: Venue-adaptive Solana Token panes (Audit | Swaps | Pools) & zero bogus perp API calls.
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-flow").click();
+  } else {
+    await expect(page.getByTestId("right-dock-tab-orderflow")).toHaveAttribute(
+      "aria-label",
+      "Token",
+    );
+    await page.getByTestId("right-dock-tab-orderflow").click();
+  }
+  await expect(page.getByTestId("orderflow-tab-dom")).toHaveText("Audit");
+  await expect(page.getByTestId("orderflow-tab-tape")).toHaveText("Swaps");
+  await expect(page.getByTestId("orderflow-tab-composite")).toHaveText("Pools");
+  await expect(page.getByTestId("orderflow-tab-options")).toHaveCount(0);
+  await expect(page.getByTestId("solana-audit-pane")).toBeVisible();
+  await expect(page.getByTestId("solana-audit-pane")).toContainText("99.5%");
+
+  await page.getByTestId("orderflow-tab-tape").click();
+  await expect(page.getByTestId("solana-swaps-tape")).toBeVisible();
+  await expect(page.getByTestId("solana-swap-filter-buy")).toBeVisible();
+  await page.getByTestId("solana-swap-filter-buy").click();
+
+  await page.getByTestId("orderflow-tab-composite").click();
+  const poolsList = page.getByTestId("solana-pools-list");
+  await expect(poolsList).toBeVisible();
+  await expect(poolsList).toContainText("RAYDIUM");
+  await expect(poolsList).toContainText("METEORA");
+  await page.getByTestId(`solana-pool-row-${poolSecondary}`).click();
+  await expect(
+    page.getByTestId(`solana-pool-row-${poolSecondary}`),
+  ).toHaveClass(/is-selected/);
+
+  // PR 6G.2: Desktop Scalper Dockview tabs adapt non-destructively (Audit/Swaps/Pools on Solana -> Orderbook/Tape/Market on HL).
+  if (!isMobile) {
+    await page.getByTestId("trade-template-trigger").click();
+    await page.getByTestId("trade-template-btn-scalper").click();
+    await expect(page.getByTestId("trade-dock-tab-orderbook")).toContainText(
+      "Audit",
+    );
+    await expect(page.getByTestId("trade-dock-tab-tape")).toContainText(
+      "Swaps",
+    );
+    await expect(page.getByTestId("trade-dock-tab-orderflow")).toContainText(
+      "Pools",
+    );
+    const layoutBefore = await page.evaluate(() => {
+      const raw = window.localStorage.getItem("fased.trade.workspaces.v2");
+      if (!raw) return null;
+      const store = JSON.parse(raw) as {
+        activeId?: string;
+        workspaces?: Array<{
+          id: string;
+          config?: { freeformLayout?: unknown };
+        }>;
+      };
+      const ws = store.workspaces?.find((w) => w.id === store.activeId);
+      return JSON.stringify(ws?.config?.freeformLayout ?? null);
+    });
+
+    // Switch back to Hyperliquid BTC -> perp tabs restore immediately without wiping saved layout.
+    await page.getByTestId("trade-market-picker-btn").click();
+    const mp = page.getByTestId("market-picker-popover");
+    await mp.getByTestId("market-picker-venue-hyperliquid").click();
+    await mp.locator('[data-symbol="BTC"]').first().click();
+    await expect(page.getByTestId("trade-dock-tab-orderbook")).toContainText(
+      "Orderbook",
+    );
+    await expect(page.getByTestId("trade-dock-tab-tape")).toContainText("Tape");
+    await expect(page.getByTestId("trade-dock-tab-orderflow")).toContainText(
+      "Market",
+    );
+    const layoutAfter = await page.evaluate(() => {
+      const raw = window.localStorage.getItem("fased.trade.workspaces.v2");
+      if (!raw) return null;
+      const store = JSON.parse(raw) as {
+        activeId?: string;
+        workspaces?: Array<{
+          id: string;
+          config?: { freeformLayout?: unknown };
+        }>;
+      };
+      const ws = store.workspaces?.find((w) => w.id === store.activeId);
+      return JSON.stringify(ws?.config?.freeformLayout ?? null);
+    });
+    expect(layoutBefore).toBeTruthy();
+    expect(layoutAfter).toBe(layoutBefore);
+  }
+
+  expect(bogusSolanaPerpCalls).toEqual([]);
 
   // 1-click Data & APIs button in #trade header opens full-screen #data hub with all 6 tabs cleanly.
   await page.getByTestId("trade-data-apis-btn").click();

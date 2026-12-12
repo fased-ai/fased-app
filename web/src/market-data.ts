@@ -721,6 +721,18 @@ export type ChartTileOverlays = {
   sessionSweeps?: boolean;
 };
 
+/** Perp/orderbook-only chart overlays suppressed non-destructively when viewing Solana spot tokens. */
+export const PERP_ONLY_CHART_OVERLAYS: ReadonlySet<keyof ChartTileOverlays> =
+  new Set<keyof ChartTileOverlays>([
+    "heatmap",
+    "tpo",
+    "liquidations",
+    "compositePane",
+    "oiFundingPane",
+    "estimatedLiqMap",
+    "onCandleFootprint",
+  ]);
+
 export type HyperliquidVaultEntry = {
   name: string;
   vaultAddress: string;

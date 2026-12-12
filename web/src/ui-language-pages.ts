@@ -13425,4 +13425,30 @@ export const pageCopy = {
   "7 days": ["7 дней", "7 días", "7 天", "7일"],
   "30 days": ["30 дней", "30 días", "30 天", "30일"],
   Program: ["Программа", "Programa", "程序", "프로그램"],
+  Buys: ["Покупки", "Compras", "买入", "매수"],
+  Sells: ["Продажи", "Ventas", "卖出", "매도"],
+  "No recent DEX swaps": [
+    "Нет недавних DEX-свопов",
+    "Sin swaps DEX recientes",
+    "暂无近期 DEX 兑换",
+    "최근 DEX 스왑 없음",
+  ],
+  "DEX Liquidity Pools": [
+    "Пулы ликвидности DEX",
+    "Pools de liquidez DEX",
+    "DEX 流动性池",
+    "DEX 유동성 풀",
+  ],
+  "No DEX pools found": [
+    "Пулы DEX не найдены",
+    "No se encontraron pools DEX",
+    "未找到 DEX 流动性池",
+    "DEX 풀을 찾을 수 없습니다",
+  ],
+  "Security audit unavailable": [
+    "Аудит безопасности недоступен",
+    "Auditoría de seguridad no disponible",
+    "安全审计暂不可用",
+    "보안 감사를 사용할 수 없습니다",
+  ],
 } satisfies Record<string, [string, string, string, string]>;

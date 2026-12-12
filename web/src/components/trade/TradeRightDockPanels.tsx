@@ -30,7 +30,9 @@ import {
   formatHyperliquidFunding8h,
   formatMarketPrice,
   isReferenceOnlyVenue,
+  PERP_ONLY_CHART_OVERLAYS,
   saveDrawing,
+  SOL_NATIVE_MINT,
   venueDisplayName,
   type ChartDrawing,
   type ChartIndicatorEntry,
@@ -142,7 +144,8 @@ export function RightDockWatchlistPanel({
       ? displayPrice - prevDay
       : null;
   const volUsd =
-    activeLiveQuote?.volume24hUsd ?? activeInstrument?.volume24hUsd;
+    activeLiveQuote?.volume24hUsd ??
+    (isSol ? activeSolanaMeta?.volume24hUsd : activeInstrument?.volume24hUsd);
   const displayTitle = isHl
     ? formatHyperliquidDisplayPair(activeInstrument || symbol)
     : isSol
@@ -796,6 +799,8 @@ export function RightDockAlertsPanel({
 }
 
 export function RightDockObjectsPanel({
+  venue = "",
+  symbol = "",
   indicators,
   drawings,
   labScripts,
@@ -813,6 +818,8 @@ export function RightDockObjectsPanel({
   onClearDrawings,
   onOpenStudio,
 }: {
+  venue?: string;
+  symbol?: string;
   indicators: readonly ChartIndicatorEntry[];
   drawings: readonly ChartDrawing[];
   labScripts: readonly LabScript[];
@@ -925,6 +932,15 @@ export function RightDockObjectsPanel({
     },
   ];
 
+  const isSolanaVenue = venue.trim().toLowerCase() === "solana";
+  const visibleOverlayLayers = isSolanaVenue
+    ? overlayLayers.filter(
+        (layer) =>
+          !PERP_ONLY_CHART_OVERLAYS.has(layer.key) &&
+          (layer.key !== "optionsGex" || symbol.trim() === SOL_NATIVE_MINT),
+      )
+    : overlayLayers;
+
   return (
     <div className="trd-rpanel-scroll" data-testid="right-panel-objects">
       {onToggleOverlay && (
@@ -936,7 +952,7 @@ export function RightDockObjectsPanel({
             className="wt-hairline-table trd-rpanel-list"
             data-testid="objects-layers-list"
           >
-            {overlayLayers.map((layer) => (
+            {visibleOverlayLayers.map((layer) => (
               <div
                 className="wt-hairline-row trd-rpanel-row"
                 key={`layer-${layer.key}`}

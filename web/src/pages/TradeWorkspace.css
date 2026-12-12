@@ -627,6 +627,7 @@ select.trd-tif-inline {
 .trd-dd-menu::-webkit-scrollbar,
 .trade-tile-popover.is-list::-webkit-scrollbar,
 .trade-tape-list::-webkit-scrollbar,
+.trd-sol-audit-scroll::-webkit-scrollbar,
 .trd-wl-sections::-webkit-scrollbar,
 .trd-wl-add-results::-webkit-scrollbar {
   width: 7px;
@@ -648,6 +649,7 @@ select.trd-tif-inline {
 .trd-dd-menu::-webkit-scrollbar-track,
 .trade-tile-popover.is-list::-webkit-scrollbar-track,
 .trade-tape-list::-webkit-scrollbar-track,
+.trd-sol-audit-scroll::-webkit-scrollbar-track,
 .trd-wl-sections::-webkit-scrollbar-track,
 .trd-wl-add-results::-webkit-scrollbar-track {
   background: var(--wt-sb-track);
@@ -668,6 +670,7 @@ select.trd-tif-inline {
 .trd-dd-menu::-webkit-scrollbar-thumb,
 .trade-tile-popover.is-list::-webkit-scrollbar-thumb,
 .trade-tape-list::-webkit-scrollbar-thumb,
+.trd-sol-audit-scroll::-webkit-scrollbar-thumb,
 .trd-wl-sections::-webkit-scrollbar-thumb,
 .trd-wl-add-results::-webkit-scrollbar-thumb {
   background: var(--wt-sb-thumb);
@@ -689,6 +692,7 @@ select.trd-tif-inline {
 .trd-dd-menu::-webkit-scrollbar-thumb:hover,
 .trade-tile-popover.is-list::-webkit-scrollbar-thumb:hover,
 .trade-tape-list::-webkit-scrollbar-thumb:hover,
+.trd-sol-audit-scroll::-webkit-scrollbar-thumb:hover,
 .trd-wl-sections::-webkit-scrollbar-thumb:hover,
 .trd-wl-add-results::-webkit-scrollbar-thumb:hover {
   background: var(--wt-sb-thumb-hover);
@@ -710,6 +714,7 @@ select.trd-tif-inline {
   .trd-dd-menu,
   .trade-tile-popover.is-list,
   .trade-tape-list,
+  .trd-sol-audit-scroll,
   .trd-wl-sections,
   .trd-wl-add-results {
     scrollbar-width: thin;
@@ -8646,6 +8651,188 @@ select.trd-tif-inline {
 .trd-swap-review-card {
   max-width: 440px;
   width: min(440px, calc(100vw - 32px));
+}
+
+/* PR 6G.2: Solana Audit & DEX Pools Venue-Adaptive Panes */
+.trd-sol-audit-scroll {
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 8px 10px;
+}
+
+.trd-sol-audit-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.trd-sol-audit-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--wt-raised);
+}
+
+.trd-sol-audit-hero-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.trd-sol-audit-hero-id {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.trd-sol-audit-hero-names {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.2;
+}
+
+.trd-sol-audit-hero-names strong {
+  font-size: 13px;
+}
+
+.trd-sol-audit-hero-names span {
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trd-sol-audit-hero-px {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  line-height: 1.2;
+  font-size: 12px;
+}
+
+.trd-sol-audit-hero-px span {
+  font-size: 10.5px;
+}
+
+.trd-sol-audit-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.trd-sol-audit-kpis > div {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--wt-bg);
+  font-size: 10.5px;
+}
+
+.trd-sol-audit-kpis strong {
+  font-size: 11px;
+  color: var(--wt-text);
+}
+
+.trd-sol-audit-mintbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 2px;
+  font-size: 11px;
+}
+
+.trd-sol-audit-mintbar .wt-tok-ext-link {
+  gap: 3px;
+  font-size: 10.5px;
+}
+
+.trd-sol-tx-link {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 4px;
+  color: var(--wt-muted);
+  vertical-align: middle;
+}
+
+.trd-sol-tx-link:hover {
+  color: var(--wt-text);
+}
+
+.trd-sol-pools-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.trd-sol-pools-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.trd-sol-pool-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+  color: var(--wt-text);
+  text-align: left;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.trd-sol-pool-row:hover {
+  background: var(--wt-raised-2);
+}
+
+.trd-sol-pool-row.is-selected {
+  background: var(--wt-raised-2);
+  box-shadow: inset 2px 0 0 var(--shell-accent);
+}
+
+.trd-sol-pool-top,
+.trd-sol-pool-nums {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.trd-sol-pool-id {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trd-sol-pool-nums {
+  font-size: 10.5px;
+}
+
+.trd-sol-pool-nums em {
+  font-style: normal;
+}
+
+.trd-sol-pool-txns {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
 }
 
 /* PR 6A: Top-Bar Multi-Wallet Portfolio Pill & Popover */

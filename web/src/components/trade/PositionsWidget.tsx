@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpDown, Download, RefreshCw, Zap } from "../../icons";
 import { useUI } from "../../ui-preferences";
 import { formatCurrencyUSD, formatPrice } from "../../quantlab-desk";
@@ -377,6 +377,8 @@ export function PositionsWidget({
 }) {
   const { t } = useUI();
   const [tab, setTab] = useState<BottomDockTab>("positions");
+  const savedPerpTabRef = useRef<BottomDockTab>("positions");
+  const prevPureSolanaRef = useRef(false);
   const [sortCol, setSortCol] = useState<string>("default");
   const [sortDir, setSortDir] = useState<SortDir>("desc");
 
@@ -521,6 +523,28 @@ export function PositionsWidget({
       tr.engine === "onchain_jupiter_v1" ||
       tr.engine === "onchain_jupiter_recurring",
   );
+
+  const isPureSolanaSpot =
+    Boolean(solanaBalance) &&
+    !paperAccount &&
+    !isSelectedVenueApi &&
+    openPositions.length === 0 &&
+    venuePositions.length === 0;
+
+  useEffect(() => {
+    const wasPureSol = prevPureSolanaRef.current;
+    prevPureSolanaRef.current = isPureSolanaSpot;
+    if (isPureSolanaSpot && !wasPureSol) {
+      savedPerpTabRef.current = tab;
+      if (tab === "positions" || tab === "orders" || tab === "funding") {
+        setTab("balances");
+      }
+    } else if (!isPureSolanaSpot && wasPureSol) {
+      if (tab === "balances" && savedPerpTabRef.current !== "balances") {
+        setTab(savedPerpTabRef.current);
+      }
+    }
+  }, [isPureSolanaSpot, tab]);
 
   const openOrderCount = restingVenueOrders.length + standardOpenPlans.length;
   const triggerCount =
@@ -1259,7 +1283,11 @@ export function PositionsWidget({
                 count: orderHistoryCount,
               },
               { id: "fills", label: "Fills", count: fillsCount },
-              { id: "funding", label: "Funding", count: fundingCount },
+              ...(!isPureSolanaSpot || fundingCount > 0
+                ? ([
+                    { id: "funding", label: "Funding", count: fundingCount },
+                  ] as const)
+                : []),
             ] as const
           ).map((item) => (
             <button

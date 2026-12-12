@@ -120,9 +120,11 @@ import {
   matchCrossVenueHyperliquidInstrument,
   matchInstrumentSymbol,
   mergeCandlesAscending,
+  PERP_ONLY_CHART_OVERLAYS,
   pluginIdForMarketVenue,
   RECORDER_STATUS_CHANGED_EVENT,
   scaleCandleByFactor,
+  SOL_NATIVE_MINT,
   updateRecorderConfig,
   venueDisplayName,
   type Candle,
@@ -537,17 +539,26 @@ export const ChartTile = memo(function ChartTile({
   const [estimatedLiqMap, setEstimatedLiqMap] =
     useState<EstimatedLiqMapSnapshot | null>(null);
 
-  const showHeatmap = Boolean(tile.overlays?.heatmap);
-  const showTPO = Boolean(tile.overlays?.tpo);
-  const showLiquidations = Boolean(tile.overlays?.liquidations);
-  const showCompositePane = Boolean(tile.overlays?.compositePane);
-  const showOiFundingPane = Boolean(tile.overlays?.oiFundingPane);
+  const isSolanaVenue = tile.venue.trim().toLowerCase() === "solana";
+  const isNativeSolMint =
+    isSolanaVenue && tile.symbol.trim() === SOL_NATIVE_MINT;
+
+  const showHeatmap = !isSolanaVenue && Boolean(tile.overlays?.heatmap);
+  const showTPO = !isSolanaVenue && Boolean(tile.overlays?.tpo);
+  const showLiquidations =
+    !isSolanaVenue && Boolean(tile.overlays?.liquidations);
+  const showCompositePane =
+    !isSolanaVenue && Boolean(tile.overlays?.compositePane);
+  const showOiFundingPane =
+    !isSolanaVenue && Boolean(tile.overlays?.oiFundingPane);
   const showCrossVenueOrders = tile.overlays?.crossVenueOrders !== false;
   const showEconomicCalendar = Boolean(tile.overlays?.economicCalendar);
   const calendarImpact: ChartTileCalendarImpact =
     tile.overlays?.calendarImpact === "high" ? "high" : "all";
-  const showEstimatedLiqMap = Boolean(tile.overlays?.estimatedLiqMap);
-  const showOnCandleFootprint = Boolean(tile.overlays?.onCandleFootprint);
+  const showEstimatedLiqMap =
+    !isSolanaVenue && Boolean(tile.overlays?.estimatedLiqMap);
+  const showOnCandleFootprint =
+    !isSolanaVenue && Boolean(tile.overlays?.onCandleFootprint);
   const showTaskOverlays = tile.overlays?.taskOverlays !== false;
   const showPositions = tile.overlays?.positions !== false;
   const showOrders = tile.overlays?.openOrders !== false;
@@ -564,7 +575,8 @@ export const ChartTile = memo(function ChartTile({
     tile.overlays?.volumeProfile === "session"
       ? tile.overlays.volumeProfile
       : "off";
-  const showOptionsGex = Boolean(tile.overlays?.optionsGex);
+  const showOptionsGex =
+    (!isSolanaVenue || isNativeSolMint) && Boolean(tile.overlays?.optionsGex);
   const activeLayerCount =
     (showHeatmap ? 1 : 0) +
     (showTPO ? 1 : 0) +
@@ -582,10 +594,9 @@ export const ChartTile = memo(function ChartTile({
     (showSessionSweeps ? 1 : 0) +
     (newsMode !== "off" ? 1 : 0);
   const baseAsset = useMemo(
-    () => baseAssetFromSymbol(tile.symbol),
-    [tile.symbol],
+    () => (isNativeSolMint ? "SOL" : baseAssetFromSymbol(tile.symbol)),
+    [isNativeSolMint, tile.symbol],
   );
-  const isSolanaVenue = tile.venue.trim().toLowerCase() === "solana";
   const priceMode: "price" | "mcap" = isSolanaVenue
     ? (tile.priceMode ?? "price")
     : "price";
@@ -633,7 +644,7 @@ export const ChartTile = memo(function ChartTile({
     ? baseVenues
     : [tile.venue, ...baseVenues];
   const isReadOnlyVenue = isReferenceOnlyVenue(tile.venue);
-  const isFootprint = tile.style === "footprint";
+  const isFootprint = !isSolanaVenue && tile.style === "footprint";
   const activeDrawings = drawings ?? tile.drawings;
   const activeOrders = paperOrders ?? tile.paperOrders;
   const displayCandles = useMemo(() => {
@@ -3137,19 +3148,23 @@ export const ChartTile = memo(function ChartTile({
                   <span>{t(ss.label)}</span>
                 </button>
               ))}
-              <button
-                type="button"
-                data-testid={`chart-series-style-footprint-${tile.id}`}
-                className={isFootprint && !showTechnicals ? "is-selected" : ""}
-                onClick={() => {
-                  setShowTechnicals(false);
-                  onChangeTile({ ...tile, style: "footprint" });
-                  setOpenMenu(null);
-                }}
-              >
-                <TradeChartIcon kind="footprint" size={14} />
-                <span>{t("Footprint")}</span>
-              </button>
+              {!isSolanaVenue && (
+                <button
+                  type="button"
+                  data-testid={`chart-series-style-footprint-${tile.id}`}
+                  className={
+                    isFootprint && !showTechnicals ? "is-selected" : ""
+                  }
+                  onClick={() => {
+                    setShowTechnicals(false);
+                    onChangeTile({ ...tile, style: "footprint" });
+                    setOpenMenu(null);
+                  }}
+                >
+                  <TradeChartIcon kind="footprint" size={14} />
+                  <span>{t("Footprint")}</span>
+                </button>
+              )}
               <button
                 type="button"
                 data-testid={`chart-series-style-technicals-${tile.id}`}
@@ -3746,43 +3761,52 @@ export const ChartTile = memo(function ChartTile({
                       styleId: "sessionSweeps" as ChartLayerStyleId | null,
                     },
                   ] as const
-                ).map((item) => (
-                  <div key={item.key}>
-                    <div className="trd-dd-row">
-                      <button
-                        type="button"
-                        role="menuitemcheckbox"
-                        aria-checked={item.active}
-                        aria-pressed={item.active}
-                        data-testid={item.tid}
-                        className={`trd-dd-item ${item.active ? "is-selected" : ""}`}
-                        onClick={() => toggleOverlay(item.key)}
-                      >
-                        <span className="trd-dd-check">
-                          {item.active ? "✓" : ""}
-                        </span>
-                        <span className="trd-dd-label">{t(item.label)}</span>
-                      </button>
-                      {item.styleId && (
+                )
+                  .filter(
+                    (item) =>
+                      !isSolanaVenue ||
+                      (!PERP_ONLY_CHART_OVERLAYS.has(item.key) &&
+                        (item.key !== "optionsGex" || isNativeSolMint)),
+                  )
+                  .map((item) => (
+                    <div key={item.key}>
+                      <div className="trd-dd-row">
                         <button
                           type="button"
-                          className={`icon-button trd-dd-gear ${editingLayerStyleId === item.styleId ? "is-selected" : ""}`}
-                          data-testid={`layer-style-btn-${item.styleId}`}
-                          aria-label={t("Style")}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setEditingLayerStyleId((prev) =>
-                              prev === item.styleId ? null : item.styleId,
-                            );
-                          }}
+                          role="menuitemcheckbox"
+                          aria-checked={item.active}
+                          aria-pressed={item.active}
+                          data-testid={item.tid}
+                          className={`trd-dd-item ${item.active ? "is-selected" : ""}`}
+                          onClick={() => toggleOverlay(item.key)}
                         >
-                          <Settings size={11} aria-hidden="true" />
+                          <span className="trd-dd-check">
+                            {item.active ? "✓" : ""}
+                          </span>
+                          <span className="trd-dd-label">{t(item.label)}</span>
                         </button>
-                      )}
+                        {item.styleId && (
+                          <button
+                            type="button"
+                            className={`icon-button trd-dd-gear ${editingLayerStyleId === item.styleId ? "is-selected" : ""}`}
+                            data-testid={`layer-style-btn-${item.styleId}`}
+                            aria-label={t("Style")}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setEditingLayerStyleId((prev) =>
+                                prev === item.styleId ? null : item.styleId,
+                              );
+                            }}
+                          >
+                            <Settings size={11} aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+                      {item.styleId
+                        ? renderLayerStyleEditor(item.styleId)
+                        : null}
                     </div>
-                    {item.styleId ? renderLayerStyleEditor(item.styleId) : null}
-                  </div>
-                ))}
+                  ))}
                 <span className="trade-menu-section-label">{t("Compare")}</span>
                 <div
                   className="trd-layers-compare-list"

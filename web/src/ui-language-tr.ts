@@ -3803,4 +3803,10 @@ export const trCopy: Record<string, string> = {
   "7 days": "7 gün",
   "30 days": "30 gün",
   Program: "Program",
+  Buys: "Alımlar",
+  Sells: "Satışlar",
+  "No recent DEX swaps": "Son DEX takası yok",
+  "DEX Liquidity Pools": "DEX Likidite Havuzları",
+  "No DEX pools found": "DEX havuzu bulunamadı",
+  "Security audit unavailable": "Güvenlik denetimi kullanılamıyor",
 };

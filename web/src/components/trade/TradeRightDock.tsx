@@ -175,6 +175,10 @@ export function TradeRightDock({
   onOpenDataApis?: () => void;
 }) {
   const { t } = useUI();
+  const isSolanaActive =
+    (activeTile?.venue || "").trim().toLowerCase() === "solana";
+  const labelForStrip = (id: RightDockTab, fallback: string) =>
+    id === "orderflow" && isSolanaActive ? "Token" : fallback;
   const activeTaskCount = tradingTasks.filter(
     (tk) => tk.status === "active",
   ).length;
@@ -196,7 +200,9 @@ export function TradeRightDock({
             activeTab !== "watchlist" && (
               <div className="trd-right-panel-head">
                 <strong>
-                  {activeMeta ? t(activeMeta.label) : t("Right panel")}
+                  {activeMeta
+                    ? t(labelForStrip(activeMeta.id, activeMeta.label))
+                    : t("Right panel")}
                 </strong>
                 <button
                   type="button"
@@ -256,6 +262,8 @@ export function TradeRightDock({
 
             {activeTab === "objects" && (
               <RightDockObjectsPanel
+                venue={activeTile?.venue}
+                symbol={activeTile?.symbol}
                 indicators={activeIndicators}
                 drawings={activeDrawings}
                 labScripts={labScripts}
@@ -347,7 +355,7 @@ export function TradeRightDock({
         <span className="trd-right-strip-sep" aria-hidden="true" />
         {RIGHT_STRIP_ITEMS.map(({ id, label, Icon }) => {
           const isSelected = open && activeTab === id;
-          const displayLabel = t(label);
+          const displayLabel = t(labelForStrip(id, label));
           return (
             <button
               key={id}

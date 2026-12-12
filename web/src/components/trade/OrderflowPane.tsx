@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useCore } from "../../core";
 import { useUI } from "../../ui-preferences";
-import { RefreshCw } from "../../icons";
+import { ExternalLink, RefreshCw } from "../../icons";
 import type { CrosshairBus, FasedStreamClient } from "../../stream-store";
 import {
   baseAssetFromSymbol,
@@ -11,10 +11,12 @@ import {
   fetchLiquidations,
   fetchOptionsGEX,
   fetchOrderBook,
+  fetchSolanaPools,
   fetchTrades,
   formatCompactVolume,
   formatMarketPrice,
   matchInstrumentSymbol,
+  SOL_NATIVE_MINT,
   TAPE_SUPPORTED_VENUES,
   type CompositeSnapshot,
   type Instrument,
@@ -24,16 +26,19 @@ import {
   type OrderBookLevel,
   type OrderBookSnapshot,
   type OrderflowTab,
+  type SolanaPoolInfo,
   type TradeTick,
 } from "../../market-data";
 import type { TradeOrderPlan, TradePaperPosition } from "../../trade-engine";
 import type {
   SolanaTokenMeta,
+  SolanaTokenSecurityAudit,
   VenueOpenOrder,
   VenuePosition,
 } from "../../wallets";
 import { livePriceStore, useLivePrice } from "../../live-price-store";
 import { CompositeTabView, OptionsGexTabView } from "./OrderflowAnalyticsTabs";
+import { SolanaTokenAuditPanel } from "./SolanaTokenAuditPanel";
 
 export type LockedOrderflowView = "dom" | "tape" | "composite" | "options";
 
@@ -112,6 +117,13 @@ const TAPE_MIN_USD_PRESETS = [
   { value: 50000, label: "$50k" },
 ] as const;
 
+const SOLANA_SWAP_MIN_USD_PRESETS = [
+  { value: 0, label: "$0" },
+  { value: 100, label: "$100" },
+  { value: 1000, label: "$1k" },
+  { value: 10000, label: "$10k" },
+] as const;
+
 const DOM_GROUP_PRESETS = [1, 2, 5, 10] as const;
 
 export const OrderflowPane = memo(function OrderflowPane({
@@ -122,6 +134,12 @@ export const OrderflowPane = memo(function OrderflowPane({
   lockedView,
   activeInstrument = null,
   activeSolanaMeta = null,
+  activeSolanaAudit = null,
+  solanaAuditBusy = false,
+  onRefreshSolanaAudit,
+  activePool = "",
+  solanaCluster,
+  onSelectPool,
   deribitEnabled = true,
   onEnableDeribit,
   streamClient,
@@ -141,6 +159,12 @@ export const OrderflowPane = memo(function OrderflowPane({
   lockedView?: LockedOrderflowView;
   activeInstrument?: Instrument | null;
   activeSolanaMeta?: SolanaTokenMeta | null;
+  activeSolanaAudit?: SolanaTokenSecurityAudit | null;
+  solanaAuditBusy?: boolean;
+  onRefreshSolanaAudit?: () => Promise<void> | void;
+  activePool?: string;
+  solanaCluster?: string;
+  onSelectPool?: (poolAddress: string) => void;
   deribitEnabled?: boolean;
   onEnableDeribit?: () => void;
   syncedTime?: number | null;
@@ -159,6 +183,8 @@ export const OrderflowPane = memo(function OrderflowPane({
   const { t } = useUI();
   const core = useCore();
   const venueNorm = venue.trim().toLowerCase();
+  const isSolana = venueNorm === "solana";
+  const isNativeSol = isSolana && symbol.trim() === SOL_NATIVE_MINT;
   const isNetworkedVenue =
     venueNorm === "hyperliquid" || venueNorm === "lighter";
   const liveQuote = useLivePrice(venue, symbol, {
@@ -177,12 +203,16 @@ export const OrderflowPane = memo(function OrderflowPane({
   const [tapeFilter, setTapeFilter] = useState<"all" | "trades" | "liqs">(
     "all",
   );
+  const [swapSideFilter, setSwapSideFilter] = useState<"all" | "buy" | "sell">(
+    "all",
+  );
   const [tapeMinUsd, setTapeMinUsd] = useState<number>(0);
   const [tapeNowSec, setTapeNowSec] = useState<number>(() =>
     Math.floor(Date.now() / 1000),
   );
   const [trades, setTrades] = useState<TradeTick[]>([]);
   const [liquidations, setLiquidations] = useState<LiquidationEvent[]>([]);
+  const [solanaPools, setSolanaPools] = useState<SolanaPoolInfo[]>([]);
   const [composite, setComposite] = useState<CompositeSnapshot | null>(null);
   const [liveLiqsDelta, setLiveLiqsDelta] = useState<{
     longUsd: number;
@@ -194,17 +224,29 @@ export const OrderflowPane = memo(function OrderflowPane({
   const [paneLoading, setPaneLoading] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
 
-  const domSupported = DOM_SUPPORTED_VENUES.has(venue);
-  const tapeSupported = TAPE_SUPPORTED_VENUES.has(venue);
-  const baseAsset = useMemo(() => baseAssetFromSymbol(symbol), [symbol]);
+  const domSupported = !isSolana && DOM_SUPPORTED_VENUES.has(venue);
+  const tapeSupported = isSolana || TAPE_SUPPORTED_VENUES.has(venue);
+  const baseAsset = useMemo(
+    () => (isNativeSol ? "SOL" : baseAssetFromSymbol(symbol)),
+    [isNativeSol, symbol],
+  );
 
-  const tabs: { id: LockedOrderflowView; label: string }[] = [
-    { id: "dom", label: t("Book") },
-    { id: "tape", label: t("Tape") },
-    { id: "composite", label: t("Market") },
-    { id: "options", label: t("Options") },
-  ];
-  const effectiveTab: LockedOrderflowView = lockedView
+  const tabs: { id: LockedOrderflowView; label: string }[] = isSolana
+    ? [
+        { id: "dom", label: t("Audit") },
+        { id: "tape", label: t("Swaps") },
+        { id: "composite", label: t("Pools") },
+        ...(isNativeSol
+          ? [{ id: "options" as const, label: t("Options") }]
+          : []),
+      ]
+    : [
+        { id: "dom", label: t("Book") },
+        { id: "tape", label: t("Tape") },
+        { id: "composite", label: t("Market") },
+        { id: "options", label: t("Options") },
+      ];
+  const rawTab: LockedOrderflowView = lockedView
     ? lockedView
     : tab === "dom" ||
         tab === "tape" ||
@@ -212,6 +254,10 @@ export const OrderflowPane = memo(function OrderflowPane({
         tab === "options"
       ? tab
       : "dom";
+  const effectiveTab: LockedOrderflowView =
+    !lockedView && isSolana && !isNativeSol && rawTab === "options"
+      ? "dom"
+      : rawTab;
 
   useEffect(() => {
     const px =
@@ -262,7 +308,7 @@ export const OrderflowPane = memo(function OrderflowPane({
     setPaneLoading(true);
 
     if (effectiveTab === "dom") {
-      if (!domSupported) {
+      if (isSolana || !domSupported) {
         setBook(null);
         setPaneLoading(false);
       } else {
@@ -289,6 +335,40 @@ export const OrderflowPane = memo(function OrderflowPane({
           });
       }
     } else if (effectiveTab === "tape") {
+      if (isSolana) {
+        setLiquidations([]);
+        const fetchSwaps = (force: boolean) =>
+          fetchTrades(core, "solana", symbol, 80, controller.signal, {
+            pool: activePool || undefined,
+            force,
+          })
+            .then((rows) => {
+              if (!mounted) return;
+              setTrades(rows);
+              const lastTr = rows[0];
+              if (lastTr && lastTr.price > 0) {
+                livePriceStore.updatePrice("solana", symbol, lastTr.price, {
+                  source: "trade",
+                });
+              }
+              setPaneLoading(false);
+            })
+            .catch((err) => {
+              if (!mounted || controller.signal.aborted) return;
+              setPaneError(err instanceof Error ? err.message : t("Error"));
+              setPaneLoading(false);
+            });
+        void fetchSwaps(reloadNonce > 0);
+        const pollId = window.setInterval(() => {
+          if (typeof document !== "undefined" && document.hidden) return;
+          void fetchSwaps(true);
+        }, 12_000);
+        return () => {
+          mounted = false;
+          window.clearInterval(pollId);
+          controller.abort();
+        };
+      }
       void Promise.allSettled([
         tapeSupported
           ? fetchTrades(core, venue, symbol, 80, controller.signal, {
@@ -317,26 +397,49 @@ export const OrderflowPane = memo(function OrderflowPane({
           if (mounted) setPaneLoading(false);
         });
     } else if (effectiveTab === "composite") {
-      setLiveLiqsDelta({ longUsd: 0, shortUsd: 0 });
-      fetchCrossExchangeComposite(core, baseAsset, 3600, controller.signal)
-        .then((snap) => {
-          if (mounted) {
-            setComposite(snap);
-            setLiveLiqsDelta({ longUsd: 0, shortUsd: 0 });
-            setPaneLoading(false);
-          }
+      if (isSolana) {
+        setComposite(null);
+        setLiveLiqsDelta({ longUsd: 0, shortUsd: 0 });
+        fetchSolanaPools(core, symbol, controller.signal, {
+          force: reloadNonce > 0,
         })
-        .catch((err) => {
-          if (!mounted || controller.signal.aborted) return;
-          setPaneError(err instanceof Error ? err.message : t("Error"));
-          setPaneLoading(false);
-        });
+          .then((pools) => {
+            if (!mounted) return;
+            setSolanaPools(pools);
+            setPaneLoading(false);
+          })
+          .catch((err) => {
+            if (!mounted || controller.signal.aborted) return;
+            setPaneError(err instanceof Error ? err.message : t("Error"));
+            setPaneLoading(false);
+          });
+      } else {
+        setLiveLiqsDelta({ longUsd: 0, shortUsd: 0 });
+        fetchCrossExchangeComposite(core, baseAsset, 3600, controller.signal)
+          .then((snap) => {
+            if (mounted) {
+              setComposite(snap);
+              setLiveLiqsDelta({ longUsd: 0, shortUsd: 0 });
+              setPaneLoading(false);
+            }
+          })
+          .catch((err) => {
+            if (!mounted || controller.signal.aborted) return;
+            setPaneError(err instanceof Error ? err.message : t("Error"));
+            setPaneLoading(false);
+          });
+      }
     } else if (effectiveTab === "options") {
-      if (!deribitEnabled) {
+      if (!deribitEnabled || (isSolana && !isNativeSol)) {
         setOptionsGex(null);
         setPaneLoading(false);
       } else {
-        fetchOptionsGEX(core, baseAsset, optionsExpiry, controller.signal)
+        fetchOptionsGEX(
+          core,
+          isNativeSol ? "SOL" : baseAsset,
+          optionsExpiry,
+          controller.signal,
+        )
           .then((snap) => {
             if (mounted) {
               setOptionsGex(snap);
@@ -362,6 +465,9 @@ export const OrderflowPane = memo(function OrderflowPane({
     core.request,
     effectiveTab,
     venue,
+    isSolana,
+    isNativeSol,
+    activePool,
     hlNetwork,
     symbol,
     baseAsset,
@@ -374,7 +480,7 @@ export const OrderflowPane = memo(function OrderflowPane({
   ]);
 
   useEffect(() => {
-    if (!streamClient || core.mode !== "ready") return;
+    if (!streamClient || core.mode !== "ready" || isSolana) return;
     const streamVenue = effectiveHyperliquidStreamVenue(venue, hlNetwork);
     if (effectiveTab === "dom" && domSupported) {
       return streamClient.subscribe(
@@ -511,6 +617,7 @@ export const OrderflowPane = memo(function OrderflowPane({
     core.mode,
     effectiveTab,
     venue,
+    isSolana,
     hlNetwork,
     isNetworkedVenue,
     symbol,
@@ -530,27 +637,34 @@ export const OrderflowPane = memo(function OrderflowPane({
       timeMs: number;
       timeSec: number;
       venueTag?: string;
+      txHash?: string;
     };
     const rows: Row[] = [];
-    if (tapeFilter !== "liqs") {
+    if (isSolana || tapeFilter !== "liqs") {
       for (let i = 0; i < trades.length; i += 1) {
         const tr = trades[i];
-        const usd = tr.price * tr.size;
+        const side: "buy" | "sell" = tr.side === "buy" ? "buy" : "sell";
+        if (isSolana && swapSideFilter !== "all" && side !== swapSideFilter) {
+          continue;
+        }
+        const usd =
+          tr.valueUsd && tr.valueUsd > 0 ? tr.valueUsd : tr.price * tr.size;
         if (tapeMinUsd > 0 && usd < tapeMinUsd) continue;
         const tsMs = tr.time > 1_000_000_000_000 ? tr.time : tr.time * 1000;
         rows.push({
           key: `t-${tr.id || i}-${tr.time}`,
           kind: "trade",
-          side: tr.side === "buy" ? "buy" : "sell",
+          side,
           price: tr.price,
           size: tr.size,
           usd,
           timeMs: tsMs,
           timeSec: Math.floor(tsMs / 1000),
+          txHash: tr.txHash,
         });
       }
     }
-    if (tapeFilter !== "trades") {
+    if (!isSolana && tapeFilter !== "trades") {
       for (let i = 0; i < liquidations.length; i += 1) {
         const lq = liquidations[i];
         const usd = lq.notionalUsd > 0 ? lq.notionalUsd : lq.price * lq.size;
@@ -572,7 +686,7 @@ export const OrderflowPane = memo(function OrderflowPane({
     }
     rows.sort((a, b) => b.timeMs - a.timeMs);
     return rows.slice(0, 100);
-  }, [trades, liquidations, tapeFilter, tapeMinUsd]);
+  }, [trades, liquidations, isSolana, swapSideFilter, tapeFilter, tapeMinUsd]);
 
   const tapeVolumeSummary = useMemo(() => {
     let buyUsd = 0;
@@ -647,7 +761,25 @@ export const OrderflowPane = memo(function OrderflowPane({
         </p>
       )}
 
+      {effectiveTab === "dom" && isSolana && (
+        <div className="trade-pane-body trd-of-fill-body trd-sol-audit-scroll">
+          <SolanaTokenAuditPanel
+            mint={symbol}
+            meta={activeSolanaMeta}
+            livePrice={liveQuote?.price ?? 0}
+            audit={activeSolanaAudit}
+            busy={solanaAuditBusy}
+            cluster={solanaCluster}
+            showHeaderSummary
+            testId="solana-audit-pane"
+            refreshTestId="solana-audit-pane-refresh"
+            onRefresh={onRefreshSolanaAudit}
+          />
+        </div>
+      )}
+
       {effectiveTab === "dom" &&
+        !isSolana &&
         (() => {
           const rawAsks = book?.asks ?? [];
           const rawBids = book?.bids ?? [];
@@ -930,30 +1062,55 @@ export const OrderflowPane = memo(function OrderflowPane({
       {effectiveTab === "tape" && (
         <div
           className="trade-pane-body trd-of-fill-body trd-tape-pro"
-          data-testid="tape-trades-liqs"
+          data-testid={isSolana ? "solana-swaps-tape" : "tape-trades-liqs"}
         >
           <div className="trd-dom-toolbar trd-dom-toolbar-slim">
-            <div className="trd-fp-seg" role="group">
-              {(
-                [
-                  { id: "all", label: t("All") },
-                  { id: "trades", label: t("Trades") },
-                  { id: "liqs", label: t("Liqs") },
-                ] as const
-              ).map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  data-testid={`tape-filter-${f.id}`}
-                  className={tapeFilter === f.id ? "is-selected" : ""}
-                  onClick={() => setTapeFilter(f.id)}
-                >
-                  {f.label}
-                </button>
-              ))}
-            </div>
+            {isSolana ? (
+              <div className="trd-fp-seg" role="group">
+                {(
+                  [
+                    { id: "all", label: t("All") },
+                    { id: "buy", label: t("Buys") },
+                    { id: "sell", label: t("Sells") },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    data-testid={`solana-swap-filter-${f.id}`}
+                    className={swapSideFilter === f.id ? "is-selected" : ""}
+                    onClick={() => setSwapSideFilter(f.id)}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="trd-fp-seg" role="group">
+                {(
+                  [
+                    { id: "all", label: t("All") },
+                    { id: "trades", label: t("Trades") },
+                    { id: "liqs", label: t("Liqs") },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    data-testid={`tape-filter-${f.id}`}
+                    className={tapeFilter === f.id ? "is-selected" : ""}
+                    onClick={() => setTapeFilter(f.id)}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="trd-fp-seg" role="group" aria-label={t("Min size")}>
-              {TAPE_MIN_USD_PRESETS.map((preset) => (
+              {(isSolana
+                ? SOLANA_SWAP_MIN_USD_PRESETS
+                : TAPE_MIN_USD_PRESETS
+              ).map((preset) => (
                 <button
                   key={preset.value}
                   type="button"
@@ -975,6 +1132,8 @@ export const OrderflowPane = memo(function OrderflowPane({
               <div className="trd-tape-scroll">
                 {tapeFeed.map((row) => {
                   const tier = tapeSizeTier(row.usd, row.kind);
+                  const txClusterQ =
+                    solanaCluster === "devnet" ? "?cluster=devnet" : "";
                   return (
                     <div
                       key={row.key}
@@ -990,7 +1149,11 @@ export const OrderflowPane = memo(function OrderflowPane({
                             : "▼"}
                       </span>
                       <span className="trd-tape-px">
-                        <span>{formatMarketPrice(row.price)}</span>
+                        <span>
+                          {isSolana
+                            ? `$${formatMarketPrice(row.price)}`
+                            : formatMarketPrice(row.price)}
+                        </span>
                         {row.kind === "liq" && row.venueTag && (
                           <em className="trd-liq-tag">{row.venueTag}</em>
                         )}
@@ -1002,12 +1165,27 @@ export const OrderflowPane = memo(function OrderflowPane({
                       </span>
                       <span className="trd-tape-age subtle">
                         {formatAgeSec(row.timeSec, tapeNowSec)}
+                        {isSolana && row.txHash && (
+                          <a
+                            href={`https://solscan.io/tx/${encodeURIComponent(row.txHash)}${txClusterQ}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="trd-sol-tx-link"
+                            aria-label={t("View on Solscan")}
+                            title={t("View on Solscan")}
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <ExternalLink size={9} aria-hidden="true" />
+                          </a>
+                        )}
                       </span>
                     </div>
                   );
                 })}
                 {tapeFeed.length === 0 && !paneLoading && (
-                  <div className="trade-pane-empty">{t("Unavailable")}</div>
+                  <div className="trade-pane-empty">
+                    {isSolana ? t("No recent DEX swaps") : t("Unavailable")}
+                  </div>
                 )}
               </div>
               <div
@@ -1026,7 +1204,7 @@ export const OrderflowPane = memo(function OrderflowPane({
                   <em className="subtle">Δ</em>
                   {` ${tapeVolumeSummary.deltaUsd >= 0 ? "+" : "-"}$${formatCompactVolume(Math.abs(tapeVolumeSummary.deltaUsd))}`}
                 </span>
-                {tapeVolumeSummary.liqUsd > 0 && (
+                {!isSolana && tapeVolumeSummary.liqUsd > 0 && (
                   <span className="trd-tape-foot-liq">
                     {`⚡ $${formatCompactVolume(tapeVolumeSummary.liqUsd)}`}
                   </span>
@@ -1046,6 +1224,11 @@ export const OrderflowPane = memo(function OrderflowPane({
             livePrice={liveQuote?.price ?? 0}
             activeInstrument={activeInstrument}
             activeSolanaMeta={activeSolanaMeta}
+            solanaPools={solanaPools}
+            activePool={activePool}
+            poolsLoading={paneLoading}
+            onSelectPool={onSelectPool}
+            onRefreshPools={() => setReloadNonce((n) => n + 1)}
             liveLiqsDelta={liveLiqsDelta}
             composite={composite}
             loading={paneLoading}
@@ -1056,7 +1239,13 @@ export const OrderflowPane = memo(function OrderflowPane({
       )}
 
       {effectiveTab === "options" &&
-        (!deribitEnabled ? (
+        (isSolana && !isNativeSol ? (
+          <div className="trade-pane-body trd-options-disabled">
+            <p className="subtle">
+              {t("Deribit options GEX supports BTC, ETH, and SOL.")}
+            </p>
+          </div>
+        ) : !deribitEnabled ? (
           <div
             className="trade-pane-body trd-options-disabled"
             data-testid="options-enable-prompt"
