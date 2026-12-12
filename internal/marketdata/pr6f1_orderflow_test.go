@@ -169,3 +169,79 @@ func TestPR6F1_EstimatedLiqMapAggregatedSweepDecayAndRealizedFusion(t *testing.T
 		t.Fatalf("expected realized multi-venue force orders fused into liqmap, got count=%d usd=%v", snap.RealizedCount, snap.RealizedLiqUSD)
 	}
 }
+
+func TestPR6F1b_GlobalOKXHistoricalOIAndMultiVenueLiqs(t *testing.T) {
+	now := time.Unix(1760003600, 0).UTC()
+	nowSec := now.Unix()
+	nowMs := now.UnixMilli()
+
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		u := req.URL.String()
+		switch {
+		case strings.Contains(u, "fapi.binance.com"), strings.Contains(u, "api.bybit.com"):
+			return jsonResponse(http.StatusUnavailableForLegalReasons, `{"msg":"geoblocked"}`), nil
+		case strings.Contains(u, "www.okx.com/api/v5/market/ticker"):
+			return pr6f1JSONResp(req, `{"code":"0","data":[{"last":"50000","volCcy24h":"12000"}]}`), nil
+		case strings.Contains(u, "www.okx.com/api/v5/public/open-interest"):
+			return pr6f1JSONResp(req, `{"code":"0","data":[{"oiUsd":"2100000000"}]}`), nil
+		case strings.Contains(u, "www.okx.com/api/v5/public/funding-rate?"):
+			return pr6f1JSONResp(req, `{"code":"0","data":[{"fundingRate":"0.00005"}]}`), nil
+		case strings.Contains(u, "www.okx.com/api/v5/rubik/stat/contracts/open-interest-volume"):
+			return pr6f1JSONResp(req, `{"code":"0","data":[["`+int64Str((nowSec-7200)*1000)+`","2000000000","100000000"],["`+int64Str((nowSec-3600)*1000)+`","2050000000","120000000"],["`+int64Str((nowSec-600)*1000)+`","2090000000","110000000"]]}`), nil
+		case strings.Contains(u, "www.okx.com/api/v5/public/instruments"):
+			return pr6f1JSONResp(req, `{"code":"0","data":[{"instId":"BTC-USDT-SWAP","ctVal":"0.01"}]}`), nil
+		case strings.Contains(u, "www.okx.com/api/v5/public/liquidation-orders"):
+			return pr6f1JSONResp(req, `{"code":"0","data":[{"instId":"BTC-USDT-SWAP","details":[{"side":"sell","posSide":"long","bkPx":"50000","sz":"10","ts":"`+int64Str(nowMs-5000)+`"}]}]}`), nil
+		case strings.Contains(u, "api.gateio.ws/api/v4/futures/usdt/contracts/BTC_USDT"):
+			return pr6f1JSONResp(req, `{"name":"BTC_USDT","quanto_multiplier":"0.0001"}`), nil
+		case strings.Contains(u, "api.gateio.ws/api/v4/futures/usdt/liq_orders"):
+			return pr6f1JSONResp(req, `[{"contract":"BTC_USDT","size":"2000","order_size":"-2000","fill_price":"50000","time":`+int64Str(nowSec-4)+`}]`), nil
+		case strings.Contains(u, "www.deribit.com/api/v2/public/get_last_trades_by_currency"):
+			return pr6f1JSONResp(req, `{"jsonrpc":"2.0","result":{"trades":[{"trade_id":"db-liq-1","instrument_name":"BTC-PERPETUAL","price":50000,"amount":25000,"direction":"buy","liquidation":"T","timestamp":`+int64Str(nowMs-3000)+`}]}}`), nil
+		default:
+			return jsonResponse(http.StatusNotFound, `{}`), nil
+		}
+	})
+
+	svc, err := NewService(Config{
+		DataDir:       t.TempDir(),
+		FixtureMode:   false,
+		HTTPTransport: rt,
+		Now:           func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close()
+
+	// 1. Multi-venue liquidations should merge OKX + Gate.io + Deribit concurrently!
+	liqs, err := svc.GetLiquidations(context.Background(), "BTC", "", nowMs-60_000, nowMs, 50)
+	if err != nil {
+		t.Fatalf("GetLiquidations: %v", err)
+	}
+	venues := map[string]float64{}
+	for _, ev := range liqs {
+		venues[ev.Venue] += ev.NotionalUSD
+	}
+	if venues[VenueOKX] != 5000 || venues["gate"] != 10000 || venues[VenueDeribit] != 25000 {
+		t.Fatalf("expected OKX=$5000, Gate=$10000, Deribit=$25000, got %+v (all=%+v)", venues, liqs)
+	}
+
+	// 2. OKX rubik historical OI should populate composite history even when Binance & Bybit are 451 geoblocked!
+	comp, err := svc.GetCrossExchangeComposite(context.Background(), "BTC", 14400)
+	if err != nil {
+		t.Fatalf("GetCrossExchangeComposite: %v", err)
+	}
+	if len(comp.History) < 3 {
+		t.Fatalf("expected >= 3 historical OI buckets from OKX rubik, got %d", len(comp.History))
+	}
+	nonZeroOI := 0
+	for _, pt := range comp.History {
+		if pt.OpenInterestUSD > 0 {
+			nonZeroOI++
+		}
+	}
+	if nonZeroOI < 3 {
+		t.Fatalf("expected >= 3 non-zero historical OI points, got %d (%+v)", nonZeroOI, comp.History)
+	}
+}

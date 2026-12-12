@@ -70,6 +70,9 @@ type Service struct {
 	btcOnchainCache     *ttlCache[BTCOnchainStatsSnapshot]
 	okxLiqCache         *ttlCache[[]LiquidationEvent]
 	okxCtValCache       *ttlCache[float64]
+	gateLiqCache        *ttlCache[[]LiquidationEvent]
+	gateMultCache       *ttlCache[float64]
+	deribitLiqCache     *ttlCache[[]LiquidationEvent]
 	krakenTickersCache  *ttlCache[[]krakenFuturesTicker]
 	lighterFundingCache *ttlCache[map[string]float64]
 	lighterStatsMu      sync.RWMutex
@@ -133,6 +136,9 @@ func NewService(cfg Config) (*Service, error) {
 		btcOnchainCache:     newTTLCache[BTCOnchainStatsSnapshot](4, nowFn),
 		okxLiqCache:         newTTLCache[[]LiquidationEvent](32, nowFn),
 		okxCtValCache:       newTTLCache[float64](64, nowFn),
+		gateLiqCache:        newTTLCache[[]LiquidationEvent](32, nowFn),
+		gateMultCache:       newTTLCache[float64](64, nowFn),
+		deribitLiqCache:     newTTLCache[[]LiquidationEvent](32, nowFn),
 		krakenTickersCache:  newTTLCache[[]krakenFuturesTicker](4, nowFn),
 		lighterFundingCache: newTTLCache[map[string]float64](4, nowFn),
 		lighterLiveStats:    make(map[string]map[string]LighterMarketStats),

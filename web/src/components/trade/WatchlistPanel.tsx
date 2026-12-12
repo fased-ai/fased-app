@@ -1118,16 +1118,6 @@ export function WatchlistPanel({
               );
             })}
           </select>
-          <button
-            type="button"
-            className="trd-chip mono"
-            data-testid="watchlist-col-toggle"
-            aria-label={t("Toggle Chg or Volume column")}
-            title={t("Toggle Chg or Volume column")}
-            onClick={() => setColMode((m) => (m === "chg" ? "vol" : "chg"))}
-          >
-            {colMode === "chg" ? t("Chg") : t("Vol")}
-          </button>
         </div>
       </div>
 
@@ -1156,15 +1146,27 @@ export function WatchlistPanel({
           <span>{t("Last")}</span>
           <ArrowUpDown size={9} aria-hidden="true" />
         </button>
-        <button
-          type="button"
-          className={`trd-wl-sort-btn trd-wl-col-mid ${sortCol === "mid" ? "is-sorted" : ""}`}
-          data-testid="watchlist-sort-mid"
-          onClick={() => toggleWlSort("mid")}
-        >
-          <span>{colMode === "vol" ? t("Vol") : t("Chg")}</span>
-          <ArrowUpDown size={9} aria-hidden="true" />
-        </button>
+        <span className="trd-wl-col-mid trd-wl-mid-head">
+          <button
+            type="button"
+            className={`trd-wl-sort-btn ${sortCol === "mid" ? "is-sorted" : ""}`}
+            data-testid="watchlist-sort-mid"
+            onClick={() => toggleWlSort("mid")}
+          >
+            <span>{colMode === "vol" ? t("Vol") : t("Chg")}</span>
+            <ArrowUpDown size={9} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="trd-wl-col-switch"
+            data-testid="watchlist-col-toggle"
+            aria-label={t("Toggle Chg or Volume column")}
+            title={t("Toggle Chg or Volume column")}
+            onClick={() => setColMode((m) => (m === "chg" ? "vol" : "chg"))}
+          >
+            ⇄
+          </button>
+        </span>
         <button
           type="button"
           className={`trd-wl-sort-btn trd-wl-col-pct ${sortCol === "pct" ? "is-sorted" : ""}`}

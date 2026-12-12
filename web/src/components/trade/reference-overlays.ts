@@ -89,6 +89,17 @@ export function referenceOverlayPresetsFor(
   const spotBase = base === "XBT" ? "BTC" : base;
   const presets: ChartCompareOverlay[] = [];
 
+  // Cross-venue spot benchmark for the active crypto asset
+  if (
+    normVenue !== "coinbase" &&
+    ["BTC", "ETH", "SOL", "XRP", "DOGE", "AVAX", "LINK"].includes(spotBase)
+  ) {
+    presets.push({
+      venue: "coinbase",
+      symbol: `${spotBase}-USD`,
+      label: `Coinbase ${spotBase}`,
+    });
+  }
   if (normVenue !== "binance") {
     presets.push({
       venue: "binance",
@@ -96,30 +107,29 @@ export function referenceOverlayPresetsFor(
       label: `Binance ${spotBase}`,
     });
   }
-  if (normVenue !== "coinbase") {
-    presets.push({
-      venue: "coinbase",
-      symbol: `${spotBase}-USD`,
-      label: `Coinbase ${spotBase}`,
-    });
+  // Major cross-asset crypto benchmarks (always excluding active asset itself)
+  if (spotBase !== "BTC") {
+    presets.push({ venue: "hyperliquid", symbol: "BTC", label: "BTC" });
   }
-  if (normVenue !== "deribit" && (spotBase === "BTC" || spotBase === "ETH")) {
-    presets.push({
-      venue: "deribit",
-      symbol: `${spotBase}-PERPETUAL`,
-      label: `Deribit ${spotBase}`,
-    });
+  if (spotBase !== "ETH") {
+    presets.push({ venue: "hyperliquid", symbol: "ETH", label: "ETH" });
+  }
+  if (spotBase !== "SOL") {
+    presets.push({ venue: "hyperliquid", symbol: "SOL", label: "SOL" });
+  }
+  // Global macro & TradFi benchmarks (Indices, USD, Gold, Treasury Yield)
+  if (normVenue !== "yahoo") {
+    presets.push({ venue: "yahoo", symbol: "SPX", label: "S&P 500" });
+    presets.push({ venue: "yahoo", symbol: "DXY", label: "DXY" });
+  }
+  if (spotBase !== "GOLD" && spotBase !== "XAU") {
+    presets.push({ venue: "lighter", symbol: "XAU", label: "Gold" });
   }
   if (normVenue !== "fred") {
     presets.push({
       venue: "fred",
       symbol: "DGS10",
       label: "FRED US 10Y",
-    });
-    presets.push({
-      venue: "fred",
-      symbol: "DTWEXBGS",
-      label: "FRED USD Index",
     });
   }
   return presets;

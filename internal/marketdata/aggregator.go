@@ -166,9 +166,24 @@ func (s *Service) GetCrossExchangeComposite(ctx context.Context, rawBase string,
 		if s.cache != nil {
 			liveLiqs = s.cache.GetLiquidations(base, "", fromMs, toMs, 500)
 		}
-		okxRestLiqs := s.fetchOKXRecentLiquidations(ctx, base, fromMs, toMs, 200)
-		allLiqs := make([]LiquidationEvent, 0, len(recLiqs)+len(liveLiqs)+len(okxRestLiqs))
-		seenLiq := make(map[string]bool, len(recLiqs)+len(liveLiqs)+len(okxRestLiqs))
+		var okxRestLiqs, gateRestLiqs, deribitRestLiqs []LiquidationEvent
+		var liqWG sync.WaitGroup
+		liqWG.Add(3)
+		go func() {
+			defer liqWG.Done()
+			okxRestLiqs = s.fetchOKXRecentLiquidations(ctx, base, fromMs, toMs, 200)
+		}()
+		go func() {
+			defer liqWG.Done()
+			gateRestLiqs = s.fetchGateRecentLiquidations(ctx, base, fromMs, toMs, 200)
+		}()
+		go func() {
+			defer liqWG.Done()
+			deribitRestLiqs = s.fetchDeribitRecentLiquidations(ctx, base, fromMs, toMs, 200)
+		}()
+		liqWG.Wait()
+		allLiqs := make([]LiquidationEvent, 0, len(recLiqs)+len(liveLiqs)+len(okxRestLiqs)+len(gateRestLiqs)+len(deribitRestLiqs))
+		seenLiq := make(map[string]bool, len(recLiqs)+len(liveLiqs)+len(okxRestLiqs)+len(gateRestLiqs)+len(deribitRestLiqs))
 		longLiqByVenue := make(map[string]float64)
 		shortLiqByVenue := make(map[string]float64)
 		addLiqs := func(list []LiquidationEvent) {
@@ -196,6 +211,8 @@ func (s *Service) GetCrossExchangeComposite(ctx context.Context, rawBase string,
 		}
 		addLiqs(recLiqs)
 		addLiqs(okxRestLiqs)
+		addLiqs(gateRestLiqs)
+		addLiqs(deribitRestLiqs)
 		addLiqs(liveLiqs)
 
 		var totalBuy, totalSell, spotCVD, perpCVD, totalOI, weightedFundingNum, totalLongLiq, totalShortLiq float64
@@ -1011,12 +1028,12 @@ func (s *Service) fetchHistoricalExchangeSeries(
 		}
 	}()
 
-	// 4. OKX Swap historical funding & OI
+	// 4. OKX Swap historical funding & historical USD Open Interest (globally reachable, zero API key)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		var out []DerivativeSnapshot
-		if code, raw, err := s.getRawUpstream(ctx, fmt.Sprintf("https://www.okx.com/api/v5/public/funding-rate-history?instId=%s&limit=16", url.QueryEscape(okxSym))); err == nil && code == http.StatusOK {
+		if code, raw, err := s.getRawUpstream(ctx, fmt.Sprintf("https://www.okx.com/api/v5/public/funding-rate-history?instId=%s&limit=24", url.QueryEscape(okxSym))); err == nil && code == http.StatusOK {
 			var resp struct {
 				Data []struct {
 					FundingRate string `json:"fundingRate"`
@@ -1028,6 +1045,29 @@ func (s *Service) fetchHistoricalExchangeSeries(
 					tsMs, _ := strconv.ParseInt(strings.TrimSpace(r.FundingTime), 10, 64)
 					if tsMs/1000 >= fromSec {
 						out = append(out, DerivativeSnapshot{Venue: VenueOKX, Symbol: okxSym, Base: base, Time: tsMs / 1000, FundingRate: parseF64(r.FundingRate), Status: "ok"})
+					}
+				}
+			}
+		}
+		okxPeriod := "1H"
+		if bucketSec <= 300 {
+			okxPeriod = "5m"
+		} else if bucketSec >= 86400 {
+			okxPeriod = "1D"
+		}
+		if code, raw, err := s.getRawUpstream(ctx, fmt.Sprintf("https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-volume?ccy=%s&period=%s", url.QueryEscape(base), okxPeriod)); err == nil && code == http.StatusOK {
+			var resp struct {
+				Data [][]string `json:"data"`
+			}
+			if json.Unmarshal(raw, &resp) == nil {
+				for _, r := range resp.Data {
+					if len(r) < 2 {
+						continue
+					}
+					tsMs, _ := strconv.ParseInt(strings.TrimSpace(r[0]), 10, 64)
+					oiUSD := parseF64(r[1])
+					if tsMs/1000 >= fromSec && tsMs/1000 <= toSec+bucketSec && oiUSD > 0 {
+						out = append(out, DerivativeSnapshot{Venue: VenueOKX, Symbol: okxSym, Base: base, Time: tsMs / 1000, OpenInterestUSD: oiUSD, Status: "ok"})
 					}
 				}
 			}

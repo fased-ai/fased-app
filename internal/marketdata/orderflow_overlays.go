@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -454,13 +455,35 @@ func (s *Service) GetLiquidations(ctx context.Context, rawBase, venue string, fr
 	if s.cache != nil {
 		live = s.cache.GetLiquidations(base, v, fromMs, toMs, limit)
 	}
-	var okxBackfill []LiquidationEvent
-	if !s.fixtureMode && (v == "" || v == VenueOKX) && base != "" {
-		okxBackfill = s.fetchOKXRecentLiquidations(ctx, base, fromMs, toMs, limit)
+	var okxBackfill, gateBackfill, deribitBackfill []LiquidationEvent
+	if !s.fixtureMode && base != "" {
+		var wg sync.WaitGroup
+		if v == "" || v == VenueOKX {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				okxBackfill = s.fetchOKXRecentLiquidations(ctx, base, fromMs, toMs, limit)
+			}()
+		}
+		if v == "" {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				gateBackfill = s.fetchGateRecentLiquidations(ctx, base, fromMs, toMs, limit)
+			}()
+		}
+		if v == "" || v == VenueDeribit {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				deribitBackfill = s.fetchDeribitRecentLiquidations(ctx, base, fromMs, toMs, limit)
+			}()
+		}
+		wg.Wait()
 	}
-	if len(recorded) > 0 || len(live) > 0 || len(okxBackfill) > 0 {
-		seen := make(map[string]bool, len(recorded)+len(live)+len(okxBackfill))
-		merged := make([]LiquidationEvent, 0, len(recorded)+len(live)+len(okxBackfill))
+	if len(recorded) > 0 || len(live) > 0 || len(okxBackfill) > 0 || len(gateBackfill) > 0 || len(deribitBackfill) > 0 {
+		seen := make(map[string]bool, len(recorded)+len(live)+len(okxBackfill)+len(gateBackfill)+len(deribitBackfill))
+		merged := make([]LiquidationEvent, 0, len(recorded)+len(live)+len(okxBackfill)+len(gateBackfill)+len(deribitBackfill))
 		add := func(list []LiquidationEvent) {
 			for _, ev := range list {
 				key := ev.ID
@@ -476,6 +499,8 @@ func (s *Service) GetLiquidations(ctx context.Context, rawBase, venue string, fr
 		}
 		add(recorded)
 		add(okxBackfill)
+		add(gateBackfill)
+		add(deribitBackfill)
 		add(live)
 		sort.Slice(merged, func(i, j int) bool { return merged[i].Time < merged[j].Time })
 		if len(merged) > limit {
@@ -634,6 +659,246 @@ func (s *Service) fetchOKXRecentLiquidations(ctx context.Context, base string, f
 			return nil
 		}
 		cached, _ = raw.([]LiquidationEvent)
+	}
+	if len(cached) == 0 {
+		return nil
+	}
+	filtered := make([]LiquidationEvent, 0, len(cached))
+	for _, ev := range cached {
+		if fromMs > 0 && ev.Time < fromMs {
+			continue
+		}
+		if toMs > 0 && ev.Time > toMs {
+			continue
+		}
+		filtered = append(filtered, ev)
+	}
+	if limit > 0 && len(filtered) > limit {
+		filtered = filtered[len(filtered)-limit:]
+	}
+	return filtered
+}
+
+func defaultGateQuantoMultiplier(base string) float64 {
+	switch strings.ToUpper(strings.TrimSpace(base)) {
+	case "BTC":
+		return 0.0001
+	case "ETH":
+		return 0.01
+	case "SOL":
+		return 1
+	case "BNB", "BCH", "AAVE":
+		return 0.01
+	case "DOGE", "XRP", "ADA":
+		return 10
+	default:
+		return 1
+	}
+}
+
+func (s *Service) resolveGateQuantoMultiplier(ctx context.Context, contract string, base string) float64 {
+	if s.gateMultCache != nil {
+		if hit, ok := s.gateMultCache.get(contract); ok && hit > 0 {
+			return hit
+		}
+	}
+	tCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	defer cancel()
+	code, body, err := s.getRawUpstream(tCtx, "https://api.gateio.ws/api/v4/futures/usdt/contracts/"+url.PathEscape(contract))
+	if err == nil && code == http.StatusOK {
+		var meta struct {
+			QuantoMultiplier string `json:"quanto_multiplier"`
+		}
+		if json.Unmarshal(body, &meta) == nil {
+			if m := parseF64(meta.QuantoMultiplier); m > 0 {
+				if s.gateMultCache != nil {
+					s.gateMultCache.set(contract, m, 10*time.Minute)
+				}
+				return m
+			}
+		}
+	}
+	fb := defaultGateQuantoMultiplier(base)
+	if s.gateMultCache != nil {
+		s.gateMultCache.set(contract, fb, 2*time.Minute)
+	}
+	return fb
+}
+
+// fetchGateRecentLiquidations backfills recent filled forced liquidations from Gate.io public futures REST
+// (globally reachable, zero API key) so Tape and Liquidations display true multi-exchange cascades.
+func (s *Service) fetchGateRecentLiquidations(ctx context.Context, base string, fromMs, toMs int64, limit int) []LiquidationEvent {
+	base = NormalizeBaseAsset(base)
+	if base == "" || s.fixtureMode || s.client == nil {
+		return nil
+	}
+	var cached []LiquidationEvent
+	hasCached := false
+	if s.gateLiqCache != nil {
+		cached, hasCached = s.gateLiqCache.get(base)
+	}
+	if !hasCached {
+		raw, err := s.flight.Do("gate-liqs:"+base, func() (any, error) {
+			tCtx, cancel := context.WithTimeout(ctx, 4500*time.Millisecond)
+			defer cancel()
+			contract := base + "_USDT"
+			multCh := make(chan float64, 1)
+			go func() {
+				multCh <- s.resolveGateQuantoMultiplier(tCtx, contract, base)
+			}()
+			reqURL := "https://api.gateio.ws/api/v4/futures/usdt/liq_orders?contract=" + url.QueryEscape(contract) + "&limit=40"
+			code, body, err := s.getRawUpstream(tCtx, reqURL)
+			if err != nil || code != http.StatusOK {
+				return []LiquidationEvent{}, nil
+			}
+			var rows []struct {
+				Contract  string `json:"contract"`
+				Size      any    `json:"size"`
+				OrderSize any    `json:"order_size"`
+				FillPrice string `json:"fill_price"`
+				Time      int64  `json:"time"`
+			}
+			if json.Unmarshal(body, &rows) != nil {
+				return []LiquidationEvent{}, nil
+			}
+			mult := <-multCh
+			out := make([]LiquidationEvent, 0, len(rows))
+			for _, r := range rows {
+				px := parseF64(r.FillPrice)
+				ordSz, okOrd := parseFloatStrict(r.OrderSize)
+				absSz, okAbs := parseFloatStrict(r.Size)
+				if !okAbs || absSz <= 0 {
+					absSz = math.Abs(ordSz)
+				}
+				if px <= 0 || absSz <= 0 || r.Time <= 0 {
+					continue
+				}
+				tsMs := r.Time
+				if tsMs < 1_000_000_000_000 {
+					tsMs *= 1000
+				}
+				// Negative order_size on Gate.io = forced sell (long liquidated); positive = forced buy (short liquidated).
+				liqSide := "long"
+				if okOrd && ordSz > 0 {
+					liqSide = "short"
+				}
+				baseSz := absSz * mult
+				notional := round2(baseSz * px)
+				if notional <= 0 {
+					continue
+				}
+				sym := strings.TrimSpace(r.Contract)
+				if sym == "" {
+					sym = contract
+				}
+				out = append(out, LiquidationEvent{
+					ID:          fmt.Sprintf("gate-rest:%s:%d:%s:%.4f:%.4f", sym, tsMs, liqSide, px, baseSz),
+					Venue:       "gate",
+					Symbol:      sym,
+					Base:        base,
+					Time:        tsMs,
+					Side:        liqSide,
+					Price:       px,
+					Size:        baseSz,
+					NotionalUSD: notional,
+				})
+			}
+			sort.Slice(out, func(i, j int) bool { return out[i].Time < out[j].Time })
+			if s.gateLiqCache != nil {
+				s.gateLiqCache.set(base, out, 15*time.Second)
+			}
+			return out, nil
+		})
+		if err == nil {
+			cached, _ = raw.([]LiquidationEvent)
+		}
+	}
+	if len(cached) == 0 {
+		return nil
+	}
+	filtered := make([]LiquidationEvent, 0, len(cached))
+	for _, ev := range cached {
+		if fromMs > 0 && ev.Time < fromMs {
+			continue
+		}
+		if toMs > 0 && ev.Time > toMs {
+			continue
+		}
+		filtered = append(filtered, ev)
+	}
+	if limit > 0 && len(filtered) > limit {
+		filtered = filtered[len(filtered)-limit:]
+	}
+	return filtered
+}
+
+// fetchDeribitRecentLiquidations extracts recent forced-liquidation prints from Deribit public trades
+// (globally reachable, zero API key; BTC/ETH/SOL).
+func (s *Service) fetchDeribitRecentLiquidations(ctx context.Context, base string, fromMs, toMs int64, limit int) []LiquidationEvent {
+	base = NormalizeBaseAsset(base)
+	if (base != "BTC" && base != "ETH" && base != "SOL") || s.fixtureMode || s.client == nil {
+		return nil
+	}
+	var cached []LiquidationEvent
+	hasCached := false
+	if s.deribitLiqCache != nil {
+		cached, hasCached = s.deribitLiqCache.get(base)
+	}
+	if !hasCached {
+		raw, err := s.flight.Do("deribit-liqs:"+base, func() (any, error) {
+			tCtx, cancel := context.WithTimeout(ctx, 4000*time.Millisecond)
+			defer cancel()
+			reqURL := "https://www.deribit.com/api/v2/public/get_last_trades_by_currency?currency=" + url.QueryEscape(base) + "&kind=future&count=100"
+			code, body, err := s.getRawUpstream(tCtx, reqURL)
+			if err != nil || code != http.StatusOK {
+				return []LiquidationEvent{}, nil
+			}
+			var resp struct {
+				Result struct {
+					Trades []struct {
+						TradeID        string  `json:"trade_id"`
+						InstrumentName string  `json:"instrument_name"`
+						Price          float64 `json:"price"`
+						Amount         float64 `json:"amount"`
+						Direction      string  `json:"direction"`
+						Liquidation    string  `json:"liquidation"`
+						Timestamp      int64   `json:"timestamp"`
+					} `json:"trades"`
+				} `json:"result"`
+			}
+			if json.Unmarshal(body, &resp) != nil {
+				return []LiquidationEvent{}, nil
+			}
+			out := make([]LiquidationEvent, 0, 16)
+			for _, tr := range resp.Result.Trades {
+				if strings.TrimSpace(tr.Liquidation) == "" || tr.Price <= 0 || tr.Amount <= 0 || tr.Timestamp <= 0 {
+					continue
+				}
+				liqSide := "long"
+				if strings.EqualFold(tr.Direction, "buy") {
+					liqSide = "short"
+				}
+				out = append(out, LiquidationEvent{
+					ID:          "deribit-rest:" + tr.TradeID,
+					Venue:       VenueDeribit,
+					Symbol:      tr.InstrumentName,
+					Base:        base,
+					Time:        tr.Timestamp,
+					Side:        liqSide,
+					Price:       tr.Price,
+					Size:        tr.Amount / tr.Price,
+					NotionalUSD: round2(tr.Amount),
+				})
+			}
+			sort.Slice(out, func(i, j int) bool { return out[i].Time < out[j].Time })
+			if s.deribitLiqCache != nil {
+				s.deribitLiqCache.set(base, out, 15*time.Second)
+			}
+			return out, nil
+		})
+		if err == nil {
+			cached, _ = raw.([]LiquidationEvent)
+		}
 	}
 	if len(cached) == 0 {
 		return nil

@@ -1898,7 +1898,7 @@ func (a *deribitWSAdapter) handleFrame(
 	raw []byte,
 	emitTrade func(string, TradeTick),
 	emitBook func(string, OrderBookSnapshot),
-	_ func(LiquidationEvent),
+	emitLiq func(LiquidationEvent),
 ) {
 	var env struct {
 		Method string `json:"method"`
@@ -1922,6 +1922,7 @@ func (a *deribitWSAdapter) handleFrame(
 			Price          float64 `json:"price"`
 			Amount         float64 `json:"amount"`
 			Direction      string  `json:"direction"`
+			Liquidation    string  `json:"liquidation"`
 			Timestamp      int64   `json:"timestamp"`
 		}
 		if json.Unmarshal(env.Params.Data, &rows) != nil {
@@ -1946,6 +1947,25 @@ func (a *deribitWSAdapter) handleFrame(
 				Size:  r.Amount,
 				Side:  side,
 			})
+			if emitLiq != nil && strings.TrimSpace(r.Liquidation) != "" {
+				liqSide := "long"
+				if side == "buy" {
+					liqSide = "short"
+				}
+				notional := round2(r.Amount)
+				baseSz := r.Amount / r.Price
+				emitLiq(LiquidationEvent{
+					ID:          "deribit-ws:" + r.TradeID,
+					Venue:       VenueDeribit,
+					Symbol:      r.InstrumentName,
+					Base:        NormalizeBaseAsset(r.InstrumentName),
+					Time:        ts,
+					Side:        liqSide,
+					Price:       r.Price,
+					Size:        baseSz,
+					NotionalUSD: notional,
+				})
+			}
 		}
 		return
 	}

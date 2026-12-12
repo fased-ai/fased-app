@@ -3708,4 +3708,8 @@ export const trCopy: Record<string, string> = {
   "On-Candle Footprint": "Mum Üstü Ayak İzi",
   "Fair Value Gaps (FVG)": "Adil Değer Boşlukları (FVG)",
   "Session Sweeps": "Seans Süpürmeleri",
+  Layers: "Katmanlar",
+  Opacity: "Opaklık",
+  Labels: "Etiketler",
+  On: "Açık",
 };
