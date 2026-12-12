@@ -8648,8 +8648,10 @@ select.trd-tif-inline {
   top: calc(100% + 6px);
   right: 0;
   z-index: 80;
-  width: 264px;
-  padding: 6px;
+  width: 276px;
+  max-height: 76dvh;
+  overflow-y: auto;
+  padding: 8px;
   border-radius: var(--radius-md);
   background: var(--wt-raised);
   border: 1px solid var(--wt-border);
@@ -8657,6 +8659,65 @@ select.trd-tif-inline {
   display: flex;
   flex-direction: column;
   gap: 3px;
+}
+
+.trd-tpl-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 4px 3px;
+}
+
+.trd-tpl-reset-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--wt-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.trd-tpl-reset-btn:hover {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+}
+
+.trd-tpl-custom-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.trd-tpl-save-trigger {
+  margin-top: 2px;
+  color: var(--shell-accent-text, var(--shell-accent));
+  font-weight: 600;
+}
+
+.trd-tpl-popover::-webkit-scrollbar,
+.trd-tpl-custom-list::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.trd-tpl-popover::-webkit-scrollbar-track,
+.trd-tpl-custom-list::-webkit-scrollbar-track {
+  background: var(--wt-sb-track);
+}
+
+.trd-tpl-popover::-webkit-scrollbar-thumb,
+.trd-tpl-custom-list::-webkit-scrollbar-thumb {
+  background: var(--wt-sb-thumb);
+  border-radius: 999px;
 }
 
 .trd-tpl-row {

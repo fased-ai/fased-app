@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { defaultTradeWorkspaceConfig, TRADE_STORAGE_KEY } from "./market-data";
 import {
   applyTemplateAsWorkspace,
+  applyTemplateToActiveWorkspace,
   buildWorkspaceHash,
   createTradeWorkspace,
   defaultTradeWorkspaceStore,
@@ -221,5 +222,49 @@ describe("trade-workspaces", () => {
     const tile = getActiveWorkspace(reloaded).config.tiles[0];
     expect(tile.scriptId).toBeUndefined();
     expect(tile.indicators?.map((i) => i.scriptId)).toEqual(["ema-rsi-trend"]);
+  });
+
+  it("applies a saved custom template onto the active workspace without spawning a duplicate workspace", () => {
+    let store = defaultTradeWorkspaceStore();
+    const initialActiveId = store.activeWorkspaceId;
+    const savedDockLayout = {
+      grid: {
+        root: { type: "branch", data: [{ id: "g1" }] },
+        width: 1400,
+        height: 800,
+      },
+      panels: { chart: { id: "chart" }, orderbook: { id: "orderbook" } },
+      activeGroup: "g1",
+    };
+    const cfg = getActiveWorkspace(store).config;
+    cfg.freeform = true;
+    cfg.terminalTemplate = "scalper";
+    cfg.freeformLayout = savedDockLayout;
+    cfg.tiles[0].symbol = "SOL-USDC";
+    store = updateActiveWorkspaceConfig(store, cfg);
+    store = saveWorkspaceAsTemplate(store, "My Scalp");
+    const tplId = store.templates[0].id;
+
+    // Switch active workspace back to Compact + BTC-USDC
+    const compactCfg = getActiveWorkspace(store).config;
+    compactCfg.freeform = false;
+    compactCfg.terminalTemplate = "compact";
+    compactCfg.freeformLayout = undefined;
+    compactCfg.tiles[0].symbol = "BTC-USDC";
+    store = updateActiveWorkspaceConfig(store, compactCfg);
+
+    // Apply saved custom template directly onto active workspace
+    const applied = applyTemplateToActiveWorkspace(store, tplId);
+    expect(applied.workspaces).toHaveLength(1);
+    expect(applied.activeWorkspaceId).toBe(initialActiveId);
+    const activeCfg = getActiveWorkspace(applied).config;
+    expect(activeCfg.freeform).toBe(true);
+    expect(activeCfg.terminalTemplate).toBe("scalper");
+    expect(activeCfg.freeformLayout).toEqual(savedDockLayout);
+    expect(activeCfg.tiles[0].symbol).toBe("SOL-USDC");
+
+    // Verify returned config is deep-cloned (mutating doesn't alter stored template)
+    activeCfg.tiles[0].symbol = "ETH-USDC";
+    expect(applied.templates[0].config.tiles[0].symbol).toBe("SOL-USDC");
   });
 });

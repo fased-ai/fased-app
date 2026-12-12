@@ -216,7 +216,7 @@ import {
 } from "../components/trade/TradeWorkspaceMenu";
 import { HistoricalUploadModal } from "../components/trade/HistoricalUploadModal";
 import {
-  applyTemplateAsWorkspace,
+  applyTemplateToActiveWorkspace,
   createTradeWorkspace,
   deleteTemplate,
   deleteTradeWorkspace,
@@ -5042,7 +5042,29 @@ export function TradeWorkspace() {
           feedsBusy={feedsBusy}
           terminalTemplate={config.terminalTemplate ?? "compact"}
           freeform={Boolean(config.freeform)}
+          customTemplates={wsStore.templates}
           onSelectTerminalTemplate={handleSelectTerminalTemplate}
+          onResetLayout={() => {
+            setConfig((prev) => ({
+              ...prev,
+              freeform: true,
+              freeformLayout: undefined,
+            }));
+            setFreeformResetNonce((n) => n + 1);
+          }}
+          onSaveCustomTemplate={(name) =>
+            setWsStore((prev) => saveWorkspaceAsTemplate(prev, name))
+          }
+          onApplyCustomTemplate={(tplId) => {
+            const target = wsStore.templates.find((item) => item.id === tplId);
+            setWsStore((prev) => applyTemplateToActiveWorkspace(prev, tplId));
+            if (target?.config.freeform) {
+              setFreeformResetNonce((n) => n + 1);
+            }
+          }}
+          onDeleteCustomTemplate={(tplId) =>
+            setWsStore((prev) => deleteTemplate(prev, tplId))
+          }
           onAddPane={handleAddOrFocusPane}
           addPaneMenuNonce={addPaneMenuNonce}
           portfolioPill={
@@ -5090,7 +5112,6 @@ export function TradeWorkspace() {
               layout={config.layout}
               layoutPreset={preferences.layoutPreset}
               freeform={Boolean(config.freeform)}
-              terminalTemplate={config.terminalTemplate ?? "compact"}
               syncCrosshair={config.syncCrosshair}
               syncSymbol={Boolean(config.syncSymbol)}
               syncInterval={Boolean(config.syncInterval)}
@@ -5102,31 +5123,6 @@ export function TradeWorkspace() {
                   prev.freeform ? { ...prev, freeform: false } : prev,
                 );
               }}
-              onSetFreeform={(enabled) =>
-                setConfig((prev) =>
-                  Boolean(prev.freeform) === enabled
-                    ? prev
-                    : {
-                        ...prev,
-                        freeform: enabled,
-                        ...(enabled &&
-                        (!prev.terminalTemplate ||
-                          prev.terminalTemplate === "compact")
-                          ? { terminalTemplate: "scalper" }
-                          : {}),
-                      },
-                )
-              }
-              onSelectTerminalTemplate={handleSelectTerminalTemplate}
-              onResetFreeform={() => {
-                setConfig((prev) => ({
-                  ...prev,
-                  freeform: true,
-                  freeformLayout: undefined,
-                }));
-                setFreeformResetNonce((n) => n + 1);
-              }}
-              onFocusFreeformPane={handleAddOrFocusPane}
               onToggleCrosshair={() =>
                 setConfig((prev) => ({
                   ...prev,
@@ -5166,15 +5162,6 @@ export function TradeWorkspace() {
               }
               onToggleCompactTabs={() =>
                 setWsStore((prev) => toggleCompactTabs(prev))
-              }
-              onSaveTemplate={(name) =>
-                setWsStore((prev) => saveWorkspaceAsTemplate(prev, name))
-              }
-              onApplyTemplate={(tplId) =>
-                setWsStore((prev) => applyTemplateAsWorkspace(prev, tplId))
-              }
-              onDeleteTemplate={(tplId) =>
-                setWsStore((prev) => deleteTemplate(prev, tplId))
               }
               onImportBackup={(raw) => {
                 const res = importWorkspaceStoreJson(raw, wsStore);
@@ -5503,9 +5490,13 @@ export function TradeWorkspace() {
               linkGroup: group,
             }))
           }
-          onApplyTemplate={(tplId) =>
-            setWsStore((prev) => applyTemplateAsWorkspace(prev, tplId))
-          }
+          onApplyTemplate={(tplId) => {
+            const target = wsStore.templates.find((item) => item.id === tplId);
+            setWsStore((prev) => applyTemplateToActiveWorkspace(prev, tplId));
+            if (target?.config.freeform) {
+              setFreeformResetNonce((n) => n + 1);
+            }
+          }}
           onOpenDataApis={() => navigate("data/exchanges")}
           mainnetLiveEnabled={mainnetLiveEnabled}
           mainnetLiveForbidden={mainnetLiveForbidden}
