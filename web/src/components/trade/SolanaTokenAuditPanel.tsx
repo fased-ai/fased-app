@@ -179,7 +179,7 @@ export function SolanaTokenAuditPanel({
             <span
               className={`mono ${audit.riskLevel === "danger" ? "wt-neg" : audit.riskLevel === "safe" ? "wt-pos" : ""}`}
             >
-              {`${Math.round(audit.riskScore)}/100`}
+              {`${t("Risk")} ${Math.round(audit.riskScore)}/100`}
             </span>
           )}
           {onRefresh && (
@@ -281,21 +281,29 @@ export function SolanaTokenAuditPanel({
             </div>
             <div>
               <span className="f-muted">{t("Bundled")}</span>
-              <span
-                className={
-                  audit.bundledDetected === true
-                    ? "wt-neg"
-                    : audit.bundledDetected === false
-                      ? "wt-pos"
-                      : "f-muted"
-                }
-              >
-                {audit.bundledDetected === true
-                  ? t("Detected")
-                  : audit.bundledDetected === false
-                    ? t("None")
-                    : "—"}
-              </span>
+              {(() => {
+                const bundledChecked =
+                  audit.bundledDetected === true ||
+                  audit.bundledDetected === false ||
+                  (audit.sources ?? []).includes("rugcheck");
+                return (
+                  <span
+                    className={
+                      audit.bundledDetected === true
+                        ? "wt-neg"
+                        : bundledChecked
+                          ? "wt-pos"
+                          : "f-muted"
+                    }
+                  >
+                    {audit.bundledDetected === true
+                      ? t("Detected")
+                      : bundledChecked
+                        ? t("None")
+                        : "—"}
+                  </span>
+                );
+              })()}
             </div>
             <div>
               <span className="f-muted">{t("Token-2022")}</span>

@@ -337,14 +337,16 @@ export const OrderflowPane = memo(function OrderflowPane({
     } else if (effectiveTab === "tape") {
       if (isSolana) {
         setLiquidations([]);
-        const fetchSwaps = (force: boolean) =>
+        const fetchSwaps = (force: boolean, preserveOnEmpty: boolean) =>
           fetchTrades(core, "solana", symbol, 80, controller.signal, {
             pool: activePool || undefined,
             force,
           })
             .then((rows) => {
               if (!mounted) return;
-              setTrades(rows);
+              if (rows.length > 0 || !preserveOnEmpty) {
+                setTrades(rows);
+              }
               const lastTr = rows[0];
               if (lastTr && lastTr.price > 0) {
                 livePriceStore.updatePrice("solana", symbol, lastTr.price, {
@@ -358,11 +360,11 @@ export const OrderflowPane = memo(function OrderflowPane({
               setPaneError(err instanceof Error ? err.message : t("Error"));
               setPaneLoading(false);
             });
-        void fetchSwaps(reloadNonce > 0);
+        void fetchSwaps(reloadNonce > 0, false);
         const pollId = window.setInterval(() => {
           if (typeof document !== "undefined" && document.hidden) return;
-          void fetchSwaps(true);
-        }, 12_000);
+          void fetchSwaps(true, true);
+        }, 18_000);
         return () => {
           mounted = false;
           window.clearInterval(pollId);
