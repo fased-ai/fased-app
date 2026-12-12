@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Calculator, X } from "../../icons";
 import { useUI } from "../../ui-preferences";
 import { formatMarketPrice } from "../../market-data";
@@ -55,9 +55,15 @@ export function PositionSizerModal({
   const [entryInput, setEntryInput] = useState("");
   const [stopInput, setStopInput] = useState("");
   const [tpInput, setTpInput] = useState("");
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
     setSide(initialSide);
     const eq =
       Number.isFinite(initialEquityUsd) && initialEquityUsd > 0
