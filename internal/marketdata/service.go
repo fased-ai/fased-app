@@ -68,6 +68,10 @@ type Service struct {
 	treasuryCache       *ttlCache[TreasuryYieldCurveSnapshot]
 	etfFlowCache        *ttlCache[SpotETFFlowsSnapshot]
 	btcOnchainCache     *ttlCache[BTCOnchainStatsSnapshot]
+	okxLiqCache         *ttlCache[[]LiquidationEvent]
+	okxCtValCache       *ttlCache[float64]
+	krakenTickersCache  *ttlCache[[]krakenFuturesTicker]
+	lighterFundingCache *ttlCache[map[string]float64]
 	lighterStatsMu      sync.RWMutex
 	lighterLiveStats    map[string]map[string]LighterMarketStats
 	lighterLastGood     map[string][]Instrument
@@ -127,6 +131,10 @@ func NewService(cfg Config) (*Service, error) {
 		treasuryCache:       newTTLCache[TreasuryYieldCurveSnapshot](8, nowFn),
 		etfFlowCache:        newTTLCache[SpotETFFlowsSnapshot](4, nowFn),
 		btcOnchainCache:     newTTLCache[BTCOnchainStatsSnapshot](4, nowFn),
+		okxLiqCache:         newTTLCache[[]LiquidationEvent](32, nowFn),
+		okxCtValCache:       newTTLCache[float64](64, nowFn),
+		krakenTickersCache:  newTTLCache[[]krakenFuturesTicker](4, nowFn),
+		lighterFundingCache: newTTLCache[map[string]float64](4, nowFn),
 		lighterLiveStats:    make(map[string]map[string]LighterMarketStats),
 		lighterLastGood:     make(map[string][]Instrument),
 		icons:               newIconStore(cfg.DataDir, client.http, cfg.FixtureMode, nowFn),

@@ -12850,4 +12850,26 @@ export const pageCopy = {
     "点击气泡进行交易",
     "버블을 클릭해 거래",
   ],
+  Index: ["Индекс", "Índice", "指数价", "인덱스"],
+  "Max Leverage": [
+    "Макс. плечо",
+    "Apalancamiento máx.",
+    "最大杠杆",
+    "최대 레버리지",
+  ],
+  "Cross-Venue": ["Межбиржевой", "Multi-mercado", "跨所聚合", "교차 거래소"],
+  "Region-restricted": [
+    "Ограничено по региону",
+    "Restringido por región",
+    "地区受限",
+    "지역 제한됨",
+  ],
+  Annualized: ["Годовых", "Anualizado", "年化", "연환산"],
+  "24h Volume": ["Объём 24ч", "Volumen 24h", "24h 成交量", "24시간 거래량"],
+  "Market stats, funding countdown & cross-venue OI/CVD/liqs": [
+    "Статистика рынка, таймер фандинга и межбиржевой OI/CVD/ликв.",
+    "Estadísticas de mercado, cuenta regresiva de funding y OI/CVD/liqs",
+    "市场统计、资金费率倒计时与跨所 OI/CVD/强平",
+    "시장 통계, 펀딩 카운트다운 및 교차 거래소 OI/CVD/청산",
+  ],
 } satisfies Record<string, [string, string, string, string]>;

@@ -1,0 +1,124 @@
+package marketdata
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestPR6D4_OKXLiquidationsBackfillAndCrossVenueComposite(t *testing.T) {
+	now := time.Date(2026, 12, 12, 13, 0, 0, 0, time.UTC)
+	nowMs := now.UnixMilli()
+
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		u := req.URL.String()
+		switch {
+		case strings.Contains(u, "fapi.binance.com"):
+			return jsonResponse(http.StatusUnavailableForLegalReasons, `{"code":0,"msg":"restricted"}`), nil
+		case strings.Contains(u, "api.bybit.com"):
+			return jsonResponse(http.StatusForbidden, `{"retCode":10001,"retMsg":"geoblocked"}`), nil
+		case strings.Contains(u, "futures.kraken.com/derivatives/api/v3/tickers"):
+			return jsonResponse(http.StatusOK, `{"tickers":[{"symbol":"PF_XBTUSD","tag":"perpetual","markPrice":48000,"indexPrice":48005,"openInterest":2500,"volumeQuote":240000000,"relativeFundingRate":0.000002,"suspended":false}]}`), nil
+		case strings.Contains(u, "mainnet.zklighter.elliot.ai/api/v1/orderBookDetails"):
+			return jsonResponse(http.StatusOK, `{"code":200,"order_book_details":[{"symbol":"BTC","market_id":1,"market_type":"perp","status":"active","last_trade_price":48010,"open_interest":2000,"daily_quote_token_volume":700000000,"daily_price_change":2.5,"supported_size_decimals":5,"supported_price_decimals":1}]}`), nil
+		case strings.Contains(u, "mainnet.zklighter.elliot.ai/api/v1/funding-rates"):
+			return jsonResponse(http.StatusOK, `{"code":200,"funding_rates":[{"market_id":1,"exchange":"lighter","symbol":"BTC","rate":0.000096}]}`), nil
+		case strings.Contains(u, "api.hyperliquid.xyz/info"):
+			return jsonResponse(http.StatusOK, `[{"universe":[{"name":"BTC"}]},[{"markPx":"48000","funding":"0.0000125","openInterest":"45000","dayNtlVlm":"2800000000"}]]`), nil
+		case strings.Contains(u, "www.okx.com/api/v5/market/ticker"):
+			return jsonResponse(http.StatusOK, `{"code":"0","data":[{"last":"48002","volCcy24h":"10000"}]}`), nil
+		case strings.Contains(u, "www.okx.com/api/v5/public/funding-rate"):
+			return jsonResponse(http.StatusOK, `{"code":"0","data":[{"fundingRate":"0.00004"}]}`), nil
+		case strings.Contains(u, "www.okx.com/api/v5/public/open-interest"):
+			return jsonResponse(http.StatusOK, `{"code":"0","data":[{"oiUsd":"1500000000"}]}`), nil
+		case strings.Contains(u, "www.okx.com/api/v5/public/instruments"):
+			return jsonResponse(http.StatusOK, `{"code":"0","data":[{"instId":"BTC-USDT-SWAP","ctVal":"0.01"}]}`), nil
+		case strings.Contains(u, "www.okx.com/api/v5/public/liquidation-orders"):
+			return jsonResponse(http.StatusOK, `{"code":"0","data":[{"instId":"BTC-USDT-SWAP","details":[{"side":"buy","posSide":"short","bkPx":"48000","sz":"50","ts":"`+int64Str(nowMs-5000)+`"},{"side":"sell","posSide":"long","bkPx":"47900","sz":"25","ts":"`+int64Str(nowMs-2000)+`"}]}]}`), nil
+		default:
+			return jsonResponse(http.StatusNotFound, `{}`), nil
+		}
+	})
+
+	svc, err := NewService(Config{
+		DataDir:       t.TempDir(),
+		FixtureMode:   false,
+		HTTPTransport: rt,
+		Now:           func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close()
+
+	// 1. GetLiquidations should backfill OKX filled liquidations scaled by ctVal (0.01 BTC/contract).
+	liqs, err := svc.GetLiquidations(context.Background(), "BTC", "", nowMs-60_000, nowMs, 20)
+	if err != nil {
+		t.Fatalf("GetLiquidations: %v", err)
+	}
+	if len(liqs) != 2 {
+		t.Fatalf("expected 2 OKX liquidations, got %d (%+v)", len(liqs), liqs)
+	}
+	// First chronologically: short liq 50 contracts * 0.01 BTC = 0.5 BTC * $48,000 = $24,000.
+	if liqs[0].Side != "short" || liqs[0].Size != 0.5 || liqs[0].NotionalUSD != 24000 {
+		t.Fatalf("unexpected short liquidation scaling: %+v", liqs[0])
+	}
+	// Second chronologically: long liq 25 contracts * 0.01 BTC = 0.25 BTC * $47,900 = $11,975.
+	if liqs[1].Side != "long" || liqs[1].Size != 0.25 || liqs[1].NotionalUSD != 11975 {
+		t.Fatalf("unexpected long liquidation scaling: %+v", liqs[1])
+	}
+
+	// 2. GetCrossExchangeComposite includes Hyperliquid, Lighter, OKX, Kraken Futures + OKX liqs + geoblocked tags.
+	snap, err := svc.GetCrossExchangeComposite(context.Background(), "BTC", 3600)
+	if err != nil {
+		t.Fatalf("GetCrossExchangeComposite: %v", err)
+	}
+	if snap.ActiveVenues < 4 {
+		t.Fatalf("expected >=4 active venues (HL, Lighter, OKX, Kraken), got %d: %+v", snap.ActiveVenues, snap.Venues)
+	}
+	if snap.ShortLiqUSD != 24000 || snap.LongLiqUSD != 11975 || snap.TotalLiqUSD != 35975 {
+		t.Fatalf("expected real OKX liq totals (S=24000 L=11975 T=35975), got S=%.2f L=%.2f T=%.2f", snap.ShortLiqUSD, snap.LongLiqUSD, snap.TotalLiqUSD)
+	}
+	statusByVenue := map[string]string{}
+	oiByVenue := map[string]float64{}
+	fundingByVenue := map[string]float64{}
+	for _, leg := range snap.Venues {
+		key := leg.Venue + ":" + leg.MarketType
+		statusByVenue[key] = leg.Status
+		oiByVenue[key] = leg.OpenInterestUSD
+		fundingByVenue[key] = leg.FundingRate
+	}
+	if statusByVenue["lighter:perp"] != "ok" || oiByVenue["lighter:perp"] != 96020000 || fundingByVenue["lighter:perp"] != 0.000096 {
+		t.Fatalf("unexpected lighter leg: status=%s oi=%.2f funding=%g", statusByVenue["lighter:perp"], oiByVenue["lighter:perp"], fundingByVenue["lighter:perp"])
+	}
+	if statusByVenue["kraken:perp"] != "ok" || oiByVenue["kraken:perp"] != 120000000 {
+		t.Fatalf("unexpected kraken futures leg: status=%s oi=%.2f", statusByVenue["kraken:perp"], oiByVenue["kraken:perp"])
+	}
+	if statusByVenue["binance:perp"] != "geoblocked" || statusByVenue["bybit:perp"] != "geoblocked" {
+		t.Fatalf("expected binance/bybit marked geoblocked, got binance=%s bybit=%s", statusByVenue["binance:perp"], statusByVenue["bybit:perp"])
+	}
+}
+
+func int64Str(v int64) string {
+	if v == 0 {
+		return "0"
+	}
+	var buf [24]byte
+	i := len(buf)
+	neg := v < 0
+	if neg {
+		v = -v
+	}
+	for v > 0 {
+		i--
+		buf[i] = byte('0' + v%10)
+		v /= 10
+	}
+	if neg {
+		i--
+		buf[i] = '-'
+	}
+	return string(buf[i:])
+}

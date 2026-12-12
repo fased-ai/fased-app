@@ -33,6 +33,7 @@ var allowedUpstreamHosts = map[string]bool{
 	"data-api.binance.vision":     true,
 	"api.bybit.com":               true,
 	"api.kraken.com":              true,
+	"futures.kraken.com":          true,
 	"www.okx.com":                 true,
 	"api.exchange.coinbase.com":   true,
 	"www.bitstamp.net":            true,

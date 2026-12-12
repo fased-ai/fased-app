@@ -90,7 +90,7 @@ const EMPTY_TITLES: Record<FreeformPaneId, string> = {
   positions: "Positions",
   orderbook: "Orderbook",
   tape: "Tape",
-  orderflow: "Flow",
+  orderflow: "Market",
   options: "Options",
   watchlist: "Watchlist",
   alerts: "Alerts",

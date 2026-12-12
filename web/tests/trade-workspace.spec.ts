@@ -546,16 +546,20 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(orderflow.getByTestId("orderflow-tab-heatmap")).toHaveCount(0);
   await orderflow.getByTestId("orderflow-tab-dom").click();
   await expect(orderflow.getByTestId("dom-vertical-ladder")).toBeVisible();
-  await expect(orderflow).toContainText("Spread:");
+  await expect(orderflow.locator(".trd-dom-pro-bar-cum").first()).toBeVisible();
+  await expect(orderflow.locator(".trd-dom-pro-bar-lvl").first()).toBeVisible();
+  await expect(orderflow.locator(".trd-dom-mid-px")).toBeVisible();
   await orderflow.getByTestId("dom-group-5x").click();
   await orderflow.getByTestId("orderflow-tab-tape").click();
   await expect(orderflow.getByTestId("tape-trades-liqs")).toBeVisible();
-  await expect(orderflow.locator(".trade-tape-row").first()).toBeVisible();
+  await expect(orderflow.locator(".trd-tape-pro-row").first()).toBeVisible();
   await expect(orderflow.getByTestId("tape-volume-footer")).toBeVisible();
   await orderflow.getByTestId("orderflow-tab-composite").click();
   await expect(orderflow.getByTestId("orderflow-flow-pane")).toBeVisible();
-  await expect(orderflow).toContainText("Spot CVD");
-  await expect(orderflow).toContainText("Perp CVD");
+  await expect(orderflow.getByTestId("market-stats-hero")).toBeVisible();
+  await expect(orderflow.getByTestId("market-stats-ledger")).toBeVisible();
+  await expect(orderflow.getByTestId("market-xvenue-section")).toBeVisible();
+  await expect(orderflow).toContainText("Spot / Perp CVD");
   await orderflow.getByTestId("orderflow-tab-dom").click();
   await page.getByTestId("right-dock-tab-intel").click();
   const rightIntel = page.getByTestId("right-panel-intel");
@@ -2517,6 +2521,11 @@ test("PR 6D: modular 18-column terminal templates, split Orderbook/Tape/Options,
     await expect(dock).toBeVisible({ timeout: 12000 });
     await expect(dock.getByTestId("orderflow-pane-dom")).toBeVisible();
     await expect(dock.getByTestId("orderflow-pane-tape")).toBeVisible();
+    // Scalper puts Market + Watchlist tabbed in the Ticket/Utility column.
+    await dock.getByTestId("trade-dock-tab-orderflow").click();
+    await expect(dock.getByTestId("orderflow-pane-composite")).toBeVisible();
+    await expect(dock.getByTestId("market-stats-hero")).toBeVisible();
+    await dock.getByTestId("trade-dock-tab-ticket").click();
 
     // Add a tab inside a specific pane group via its hover-revealed `+` icon.
     const bookGroup = dock

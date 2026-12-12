@@ -3649,4 +3649,12 @@ export const trCopy: Record<string, string> = {
   Under: "Tepkisiz",
   Quiet: "Sessiz",
   "Click bubble to trade": "İşlem yapmak için balona tıklayın",
+  Index: "Endeks",
+  "Max Leverage": "Maks. Kaldıraç",
+  "Cross-Venue": "Çoklu Borsa",
+  "Region-restricted": "Bölge kısıtlı",
+  Annualized: "Yıllıklandırılmış",
+  "24h Volume": "24s Hacim",
+  "Market stats, funding countdown & cross-venue OI/CVD/liqs":
+    "Piyasa istatistikleri, fonlama geri sayımı ve çoklu borsa OI/CVD/tasfiye",
 };

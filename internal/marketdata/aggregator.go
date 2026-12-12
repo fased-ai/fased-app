@@ -61,13 +61,16 @@ func (s *Service) GetCrossExchangeComposite(ctx context.Context, rawBase string,
 			return snap, nil
 		}
 
-		// Fan out live public REST reads across the 5 derivatives + 2 Spot venues concurrently.
+		// Fan out live public REST reads across 7 derivatives + 2 Spot venues concurrently,
+		// ordering globally accessible primary venues first.
 		fetchers := []func(context.Context, string) VenueCompositeLeg{
+			s.fetchHyperliquidPerpLeg,
+			s.fetchLighterPerpLeg,
+			s.fetchOKXSwapLeg,
+			s.fetchKrakenFuturesLeg,
+			s.fetchDeribitPerpLeg,
 			s.fetchBinanceFuturesLeg,
 			s.fetchBybitLinearLeg,
-			s.fetchOKXSwapLeg,
-			s.fetchHyperliquidPerpLeg,
-			s.fetchDeribitPerpLeg,
 			s.fetchBinanceSpotLeg,
 			s.fetchCoinbaseSpotLeg,
 		}
@@ -163,8 +166,9 @@ func (s *Service) GetCrossExchangeComposite(ctx context.Context, rawBase string,
 		if s.cache != nil {
 			liveLiqs = s.cache.GetLiquidations(base, "", fromMs, toMs, 500)
 		}
-		allLiqs := make([]LiquidationEvent, 0, len(recLiqs)+len(liveLiqs))
-		seenLiq := make(map[string]bool, len(recLiqs)+len(liveLiqs))
+		okxRestLiqs := s.fetchOKXRecentLiquidations(ctx, base, fromMs, toMs, 200)
+		allLiqs := make([]LiquidationEvent, 0, len(recLiqs)+len(liveLiqs)+len(okxRestLiqs))
+		seenLiq := make(map[string]bool, len(recLiqs)+len(liveLiqs)+len(okxRestLiqs))
 		longLiqByVenue := make(map[string]float64)
 		shortLiqByVenue := make(map[string]float64)
 		addLiqs := func(list []LiquidationEvent) {
@@ -191,6 +195,7 @@ func (s *Service) GetCrossExchangeComposite(ctx context.Context, rawBase string,
 			}
 		}
 		addLiqs(recLiqs)
+		addLiqs(okxRestLiqs)
 		addLiqs(liveLiqs)
 
 		var totalBuy, totalSell, spotCVD, perpCVD, totalOI, weightedFundingNum, totalLongLiq, totalShortLiq float64
@@ -414,6 +419,10 @@ func (s *Service) fetchBybitLinearLeg(ctx context.Context, base string) VenueCom
 	sym := base + "USDT"
 	leg := VenueCompositeLeg{Venue: VenueBybit, Symbol: sym, Status: "unavailable"}
 	code, body, err := s.getRawUpstream(ctx, "https://api.bybit.com/v5/market/tickers?category=linear&symbol="+sym)
+	if code == http.StatusForbidden || code == http.StatusUnavailableForLegalReasons {
+		leg.Status = "geoblocked"
+		return leg
+	}
 	if err != nil || code != http.StatusOK {
 		return leg
 	}
@@ -567,6 +576,151 @@ func (s *Service) fetchDeribitPerpLeg(ctx context.Context, base string) VenueCom
 	leg.OpenInterestUSD = resp.Result.OpenInterest
 	leg.Volume24hUSD = resp.Result.Stats.VolumeUSD
 	leg.Status = "ok"
+	return leg
+}
+
+type krakenFuturesTicker struct {
+	Symbol              string  `json:"symbol"`
+	Tag                 string  `json:"tag"`
+	MarkPrice           float64 `json:"markPrice"`
+	IndexPrice          float64 `json:"indexPrice"`
+	OpenInterest        float64 `json:"openInterest"`
+	VolumeQuote         float64 `json:"volumeQuote"`
+	RelativeFundingRate float64 `json:"relativeFundingRate"`
+	Suspended           bool    `json:"suspended"`
+}
+
+func (s *Service) fetchKrakenFuturesLeg(ctx context.Context, base string) VenueCompositeLeg {
+	kBase := strings.ToUpper(strings.TrimSpace(base))
+	switch kBase {
+	case "BTC":
+		kBase = "XBT"
+	case "DOGE":
+		kBase = "XDG"
+	}
+	sym := "PF_" + kBase + "USD"
+	leg := VenueCompositeLeg{Venue: VenueKraken, Symbol: sym, MarketType: "perp", Status: "unavailable"}
+	var tickers []krakenFuturesTicker
+	hasCached := false
+	if s.krakenTickersCache != nil {
+		tickers, hasCached = s.krakenTickersCache.get("all")
+	}
+	if !hasCached {
+		raw, err := s.flight.Do("kraken-futures-tickers", func() (any, error) {
+			tCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+			defer cancel()
+			code, body, err := s.getRawUpstream(tCtx, "https://futures.kraken.com/derivatives/api/v3/tickers")
+			if err != nil || code != http.StatusOK {
+				return []krakenFuturesTicker{}, nil
+			}
+			var resp struct {
+				Tickers []krakenFuturesTicker `json:"tickers"`
+			}
+			if json.Unmarshal(body, &resp) != nil {
+				return []krakenFuturesTicker{}, nil
+			}
+			if s.krakenTickersCache != nil {
+				s.krakenTickersCache.set("all", resp.Tickers, 15*time.Second)
+			}
+			return resp.Tickers, nil
+		})
+		if err == nil {
+			tickers, _ = raw.([]krakenFuturesTicker)
+		}
+	}
+	for _, tk := range tickers {
+		if !strings.EqualFold(tk.Symbol, sym) || tk.Suspended {
+			continue
+		}
+		if tk.MarkPrice > 0 {
+			leg.MarkPrice = tk.MarkPrice
+			leg.OpenInterestUSD = round2(tk.OpenInterest * tk.MarkPrice)
+			leg.Volume24hUSD = round2(tk.VolumeQuote)
+			// Kraken Futures relativeFundingRate is 1h relative rate; multiply by 8 for 8h cross-exchange parity.
+			leg.FundingRate = tk.RelativeFundingRate * 8
+			leg.Status = "ok"
+		}
+		break
+	}
+	return leg
+}
+
+func (s *Service) fetchLighterFundingRates(ctx context.Context) map[string]float64 {
+	if s.lighterFundingCache != nil {
+		if hit, ok := s.lighterFundingCache.get("lighter"); ok {
+			return hit
+		}
+	}
+	raw, err := s.flight.Do("lighter-funding-rates", func() (any, error) {
+		tCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		code, body, err := s.getRawUpstream(tCtx, "https://mainnet.zklighter.elliot.ai/api/v1/funding-rates")
+		if err != nil || code != http.StatusOK {
+			return map[string]float64{}, nil
+		}
+		var resp struct {
+			FundingRates []struct {
+				Exchange string  `json:"exchange"`
+				Symbol   string  `json:"symbol"`
+				Rate     float64 `json:"rate"`
+			} `json:"funding_rates"`
+		}
+		if json.Unmarshal(body, &resp) != nil {
+			return map[string]float64{}, nil
+		}
+		rates := make(map[string]float64, 64)
+		for _, r := range resp.FundingRates {
+			if !strings.EqualFold(strings.TrimSpace(r.Exchange), "lighter") {
+				continue
+			}
+			sym := strings.ToUpper(strings.TrimSpace(r.Symbol))
+			if sym != "" && isFiniteFloat(r.Rate) {
+				rates[sym] = r.Rate
+			}
+		}
+		if s.lighterFundingCache != nil {
+			s.lighterFundingCache.set("lighter", rates, 30*time.Second)
+		}
+		return rates, nil
+	})
+	if err != nil {
+		return nil
+	}
+	out, _ := raw.(map[string]float64)
+	return out
+}
+
+func (s *Service) fetchLighterPerpLeg(ctx context.Context, base string) VenueCompositeLeg {
+	sym := strings.ToUpper(strings.TrimSpace(base))
+	leg := VenueCompositeLeg{Venue: VenueLighter, Symbol: sym, MarketType: "perp", Status: "unavailable"}
+	instruments, err := s.listLighterInstrumentsForVenue(ctx, VenueLighter)
+	if err != nil || len(instruments) == 0 {
+		return leg
+	}
+	for _, inst := range instruments {
+		if inst.IsSpot {
+			continue
+		}
+		if !strings.EqualFold(inst.Base, sym) && !strings.EqualFold(inst.Symbol, sym) {
+			continue
+		}
+		if inst.MarkPrice > 0 {
+			leg.Symbol = inst.Symbol
+			leg.MarkPrice = inst.MarkPrice
+			leg.OpenInterestUSD = round2(inst.OpenInterestUSD)
+			leg.Volume24hUSD = round2(inst.Volume24hUSD)
+			leg.FundingRate = inst.Funding8hRate
+			if leg.FundingRate == 0 {
+				if rates := s.fetchLighterFundingRates(ctx); rates != nil {
+					if r, ok := rates[sym]; ok {
+						leg.FundingRate = r
+					}
+				}
+			}
+			leg.Status = "ok"
+		}
+		break
+	}
 	return leg
 }
 

@@ -2,10 +2,15 @@ package marketdata
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
+	"net/http"
+	"net/url"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 )
 
 func nicePriceStep(span float64, targetBins int) float64 {
@@ -449,9 +454,13 @@ func (s *Service) GetLiquidations(ctx context.Context, rawBase, venue string, fr
 	if s.cache != nil {
 		live = s.cache.GetLiquidations(base, v, fromMs, toMs, limit)
 	}
-	if len(recorded) > 0 || len(live) > 0 {
-		seen := make(map[string]bool, len(recorded)+len(live))
-		merged := make([]LiquidationEvent, 0, len(recorded)+len(live))
+	var okxBackfill []LiquidationEvent
+	if !s.fixtureMode && (v == "" || v == VenueOKX) && base != "" {
+		okxBackfill = s.fetchOKXRecentLiquidations(ctx, base, fromMs, toMs, limit)
+	}
+	if len(recorded) > 0 || len(live) > 0 || len(okxBackfill) > 0 {
+		seen := make(map[string]bool, len(recorded)+len(live)+len(okxBackfill))
+		merged := make([]LiquidationEvent, 0, len(recorded)+len(live)+len(okxBackfill))
 		add := func(list []LiquidationEvent) {
 			for _, ev := range list {
 				key := ev.ID
@@ -466,6 +475,7 @@ func (s *Service) GetLiquidations(ctx context.Context, rawBase, venue string, fr
 			}
 		}
 		add(recorded)
+		add(okxBackfill)
 		add(live)
 		sort.Slice(merged, func(i, j int) bool { return merged[i].Time < merged[j].Time })
 		if len(merged) > limit {
@@ -477,6 +487,167 @@ func (s *Service) GetLiquidations(ctx context.Context, rawBase, venue string, fr
 		return buildFixtureLiquidations(base, v, s.now().UTC().Unix(), limit), nil
 	}
 	return []LiquidationEvent{}, nil
+}
+
+func defaultOKXSwapCtVal(base string) float64 {
+	switch strings.ToUpper(strings.TrimSpace(base)) {
+	case "BTC":
+		return 0.01
+	case "ETH":
+		return 0.1
+	case "SOL", "AVAX", "LINK", "LTC", "DOT", "UNI", "NEAR", "TON", "SUI", "OP":
+		return 1
+	case "BNB":
+		return 0.01
+	case "AAVE", "HYPE", "BCH":
+		return 0.1
+	case "ARB", "WIF":
+		return 10
+	case "XRP", "ADA":
+		return 100
+	case "DOGE":
+		return 1000
+	default:
+		return 1
+	}
+}
+
+func (s *Service) resolveOKXSwapCtVal(ctx context.Context, base string) float64 {
+	instID := base + "-USDT-SWAP"
+	if s.okxCtValCache != nil {
+		if hit, ok := s.okxCtValCache.get(instID); ok && hit > 0 {
+			return hit
+		}
+	}
+	tCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	defer cancel()
+	code, body, err := s.getRawUpstream(tCtx, "https://www.okx.com/api/v5/public/instruments?instType=SWAP&instId="+url.QueryEscape(instID))
+	if err == nil && code == http.StatusOK {
+		var resp struct {
+			Data []struct {
+				CtVal string `json:"ctVal"`
+			} `json:"data"`
+		}
+		if json.Unmarshal(body, &resp) == nil && len(resp.Data) > 0 {
+			if v := parseF64(resp.Data[0].CtVal); v > 0 {
+				if s.okxCtValCache != nil {
+					s.okxCtValCache.set(instID, v, 10*time.Minute)
+				}
+				return v
+			}
+		}
+	}
+	fallback := defaultOKXSwapCtVal(base)
+	if s.okxCtValCache != nil {
+		s.okxCtValCache.set(instID, fallback, 2*time.Minute)
+	}
+	return fallback
+}
+
+// fetchOKXRecentLiquidations backfills recent filled forced liquidations from OKX public REST
+// (globally reachable, zero API key) so the Tape and Market panes show real liquidations immediately.
+func (s *Service) fetchOKXRecentLiquidations(ctx context.Context, base string, fromMs, toMs int64, limit int) []LiquidationEvent {
+	base = NormalizeBaseAsset(base)
+	if base == "" || s.fixtureMode || s.client == nil {
+		return nil
+	}
+	var cached []LiquidationEvent
+	hasCached := false
+	if s.okxLiqCache != nil {
+		cached, hasCached = s.okxLiqCache.get(base)
+	}
+	if !hasCached {
+		raw, err := s.flight.Do("okx-liqs:"+base, func() (any, error) {
+			tCtx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
+			defer cancel()
+			uly := base + "-USDT"
+			reqURL := "https://www.okx.com/api/v5/public/liquidation-orders?instType=SWAP&uly=" + url.QueryEscape(uly) + "&state=filled&limit=40"
+			code, body, err := s.getRawUpstream(tCtx, reqURL)
+			if err != nil || code != http.StatusOK {
+				return []LiquidationEvent{}, nil
+			}
+			var resp struct {
+				Data []struct {
+					InstID  string `json:"instId"`
+					Details []struct {
+						Side    string `json:"side"`
+						PosSide string `json:"posSide"`
+						BkPx    string `json:"bkPx"`
+						Sz      string `json:"sz"`
+						Ts      string `json:"ts"`
+					} `json:"details"`
+				} `json:"data"`
+			}
+			if json.Unmarshal(body, &resp) != nil {
+				return []LiquidationEvent{}, nil
+			}
+			ctVal := s.resolveOKXSwapCtVal(tCtx, base)
+			out := make([]LiquidationEvent, 0, 40)
+			for _, grp := range resp.Data {
+				inst := strings.TrimSpace(grp.InstID)
+				if inst == "" {
+					inst = base + "-USDT-SWAP"
+				}
+				for _, det := range grp.Details {
+					px := parseF64(det.BkPx)
+					contracts := parseF64(det.Sz)
+					if px <= 0 || contracts <= 0 {
+						continue
+					}
+					ts, _ := strconv.ParseInt(strings.TrimSpace(det.Ts), 10, 64)
+					if ts <= 0 {
+						continue
+					}
+					baseSz := contracts * ctVal
+					notional := round2(baseSz * px)
+					if notional <= 0 {
+						continue
+					}
+					liqSide := "long"
+					if strings.EqualFold(det.PosSide, "short") || (det.PosSide == "" && strings.EqualFold(det.Side, "buy")) {
+						liqSide = "short"
+					}
+					out = append(out, LiquidationEvent{
+						ID:          fmt.Sprintf("okx-rest:%s:%d:%s:%.4f:%.4f", inst, ts, liqSide, px, baseSz),
+						Venue:       VenueOKX,
+						Symbol:      inst,
+						Base:        base,
+						Time:        ts,
+						Side:        liqSide,
+						Price:       px,
+						Size:        baseSz,
+						NotionalUSD: notional,
+					})
+				}
+			}
+			sort.Slice(out, func(i, j int) bool { return out[i].Time < out[j].Time })
+			if s.okxLiqCache != nil {
+				s.okxLiqCache.set(base, out, 15*time.Second)
+			}
+			return out, nil
+		})
+		if err != nil {
+			return nil
+		}
+		cached, _ = raw.([]LiquidationEvent)
+	}
+	if len(cached) == 0 {
+		return nil
+	}
+	filtered := make([]LiquidationEvent, 0, len(cached))
+	for _, ev := range cached {
+		if fromMs > 0 && ev.Time < fromMs {
+			continue
+		}
+		if toMs > 0 && ev.Time > toMs {
+			continue
+		}
+		filtered = append(filtered, ev)
+	}
+	if limit > 0 && len(filtered) > limit {
+		filtered = filtered[len(filtered)-limit:]
+	}
+	return filtered
 }
 
 func buildFixtureLiquidations(base, venueFilter string, nowSec int64, limit int) []LiquidationEvent {
