@@ -1,0 +1,507 @@
+/* 24x24 Zero-Tab Institutional Terminal Grid — Effortless Drag, Smooth Multi-Edge Resize & Guaranteed Inner Scroll */
+
+.wt .nws-tgrid-viewport {
+  position: relative;
+  z-index: 1;
+  isolation: isolate;
+  flex: 1 1 0;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  background: var(--wt-bg);
+}
+
+.wt .nws-tgrid-viewport.is-single-screen {
+  overflow: hidden;
+}
+
+.wt .nws-tgrid-viewport::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.wt .nws-tgrid-viewport::-webkit-scrollbar-track {
+  background: var(--wt-sb-track);
+}
+
+.wt .nws-tgrid-viewport::-webkit-scrollbar-thumb {
+  background: var(--wt-sb-thumb);
+  border-radius: 999px;
+}
+
+.wt .nws-tgrid-viewport::-webkit-scrollbar-thumb:hover {
+  background: var(--wt-sb-thumb-hover);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .wt .nws-tgrid-viewport {
+    scrollbar-width: thin;
+    scrollbar-color: var(--wt-sb-thumb) transparent;
+  }
+}
+
+.wt .nws-tgrid-canvas {
+  position: relative;
+  width: 100%;
+  min-height: 100%;
+  background: var(--wt-bg);
+}
+
+/* Individual independent pane tile — separated by crisp 2px obsidian seams */
+.wt .nws-grid-tile {
+  position: absolute;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--wt-surface);
+  overflow: hidden;
+  transition:
+    left 140ms ease,
+    top 140ms ease,
+    width 140ms ease,
+    height 140ms ease;
+}
+
+.wt .nws-grid-tile.is-dragging {
+  z-index: 45;
+  transition: none;
+  opacity: 0.94;
+  box-shadow:
+    0 12px 32px color-mix(in srgb, var(--wt-bg) 78%, transparent),
+    0 0 0 1px var(--shell-accent);
+  pointer-events: none;
+}
+
+.wt .nws-grid-tile.is-resizing {
+  z-index: 40;
+  transition: none;
+  box-shadow: 0 0 0 1px var(--shell-accent);
+}
+
+.wt .nws-grid-tile.is-swap-target {
+  box-shadow: inset 0 0 0 1.5px var(--shell-accent);
+  background: color-mix(in srgb, var(--shell-accent) 6%, var(--wt-surface));
+}
+
+.wt .nws-grid-tile.is-maximized {
+  position: absolute !important;
+  inset: 0 !important;
+  left: 0 !important;
+  top: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  z-index: 50;
+  transition: none;
+}
+
+/* Live drop-zone ghost preview while dragging or resizing */
+.wt .nws-grid-ghost {
+  position: absolute;
+  box-sizing: border-box;
+  z-index: 30;
+  pointer-events: none;
+  border: 1.5px dashed var(--shell-accent);
+  background: color-mix(in srgb, var(--shell-accent) 10%, transparent);
+  transition:
+    left 90ms ease,
+    top 90ms ease,
+    width 90ms ease,
+    height 90ms ease;
+}
+
+/* Crisp 26px draggable pane header bar (grab anywhere to move!) */
+.wt .nws-grid-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 6px 0 8px;
+  background: var(--wt-surface);
+  border-bottom: 1px solid var(--wt-border);
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+
+.wt .nws-grid-head:active {
+  cursor: grabbing;
+}
+
+.wt .nws-grid-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.wt .nws-grid-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--wt-muted);
+  opacity: 0.75;
+}
+
+.wt .nws-grid-dot.is-bull {
+  background: var(--wt-ok);
+  opacity: 1;
+}
+
+.wt .nws-grid-dot.is-bear {
+  background: var(--wt-danger);
+  opacity: 1;
+}
+
+.wt .nws-grid-dot.is-accent {
+  background: var(--shell-accent);
+  opacity: 1;
+}
+
+.wt .nws-grid-dot.is-warn {
+  background: var(--wt-warn);
+  opacity: 1;
+}
+
+.wt .nws-grid-title {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--wt-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wt .nws-grid-pin-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 2px;
+  background: var(--wt-raised-2);
+  color: var(--shell-accent-text, var(--shell-accent));
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.wt .nws-grid-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  cursor: default;
+}
+
+.wt .nws-grid-pane-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.wt .nws-grid-ghost-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.wt .nws-grid-tile:hover .nws-grid-ghost-acts,
+.wt .nws-grid-tile:focus-within .nws-grid-ghost-acts,
+.wt .nws-grid-ghost-acts.is-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  .wt .nws-grid-ghost-acts {
+    opacity: 0.9;
+    pointer-events: auto;
+  }
+}
+
+.wt .nws-grid-ico-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--wt-muted);
+  cursor: pointer;
+  transition:
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.wt .nws-grid-ico-btn:hover,
+.wt .nws-grid-ico-btn.is-active {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+}
+
+/* GUARANTEED INDEPENDENT SCROLLING INSIDE EVERY SINGLE PANE */
+.wt .nws-grid-tile-body {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 4px 6px;
+  background: var(--wt-surface);
+}
+
+.wt .nws-grid-tile-body.is-flush {
+  padding: 0;
+}
+
+.wt .nws-grid-tile-body.is-self-scroll {
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+}
+
+.wt .nws-grid-tile-body.is-self-scroll::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.wt .nws-grid-tile-body.is-self-scroll::-webkit-scrollbar-track {
+  background: var(--wt-sb-track);
+}
+
+.wt .nws-grid-tile-body.is-self-scroll::-webkit-scrollbar-thumb {
+  background: var(--wt-sb-thumb);
+  border-radius: 999px;
+}
+
+.wt .nws-grid-tile-body.is-self-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--wt-sb-thumb-hover);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .wt .nws-grid-tile-body.is-self-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: var(--wt-sb-thumb) transparent;
+  }
+}
+
+.wt .nws-grid-tile-body > .nws-cmd-card,
+.wt .nws-grid-tile-body > .nws-cmd-wire-card,
+.wt .nws-grid-tile-body > .nws-cmd-story-card,
+.wt .nws-grid-tile-body > .nws-cal-card {
+  flex: 1 1 0;
+  min-height: 0;
+  height: 100%;
+  padding: 2px 0;
+  background: transparent;
+  border-radius: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.wt .nws-grid-tile-body.is-self-scroll > .nws-cmd-card,
+.wt .nws-grid-tile-body.is-self-scroll > .nws-cmd-story-card {
+  height: auto;
+  flex: 1 0 auto;
+  overflow: visible;
+}
+
+.wt .nws-grid-tile-body.is-flush > .nws-cmd-card,
+.wt .nws-grid-tile-body.is-flush > .nws-cmd-wire-card {
+  padding: 0;
+  gap: 0;
+}
+
+/* Inner scrollable lists — ALWAYS flex:1 1 0 + min-height:0 + overflow-y:auto! */
+.wt .nws-grid-tile-body .nws-cmd-wire-list,
+.wt .nws-grid-tile-body .nws-cmd-wl-list,
+.wt .nws-grid-tile-body .nws-cmd-pred-list,
+.wt .nws-grid-tile-body .nws-cmd-cal-list,
+.wt .nws-grid-tile-body .nws-cmd-wf-list,
+.wt .nws-grid-tile-body .nws-matrix-scroll,
+.wt .nws-grid-tile-body .nws-cal-grid-wrap {
+  flex: 1 1 0;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* Fluid chart/map stages scale smoothly to ANY tile height without clipping */
+.wt .nws-grid-tile-body .nws-treemap-stage {
+  flex: 1 1 0;
+  min-height: 0;
+  height: 100%;
+  border-radius: 0;
+}
+
+.wt .nws-grid-tile-body .nws-scatter-svg {
+  flex: 1 1 0;
+  min-height: 0;
+  height: 100%;
+  width: 100%;
+}
+
+.wt .nws-grid-tile-body .nws-sitmap-card,
+.wt .nws-grid-tile-body .nws-sitmap-stage {
+  flex: 1 1 0;
+  min-height: 0;
+  height: 100%;
+}
+
+/* Multi-edge smooth resize handles (Right edge, Bottom edge, Bottom-Right corner) */
+.wt .nws-resize-edge-e {
+  position: absolute;
+  top: 26px;
+  right: 0;
+  bottom: 12px;
+  width: 5px;
+  cursor: ew-resize;
+  z-index: 10;
+  touch-action: none;
+}
+
+.wt .nws-resize-edge-s {
+  position: absolute;
+  left: 0;
+  right: 12px;
+  bottom: 0;
+  height: 5px;
+  cursor: ns-resize;
+  z-index: 10;
+  touch-action: none;
+}
+
+.wt .nws-resize-corner-se {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 13px;
+  height: 13px;
+  cursor: nwse-resize;
+  z-index: 12;
+  touch-action: none;
+  background: transparent;
+}
+
+.wt .nws-resize-edge-e:hover,
+.wt .nws-resize-edge-s:hover {
+  background: color-mix(in srgb, var(--shell-accent) 45%, transparent);
+}
+
+.wt .nws-grid-tile:hover .nws-resize-corner-se::after {
+  content: "";
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 7px;
+  height: 7px;
+  border-right: 1.5px solid var(--wt-muted);
+  border-bottom: 1.5px solid var(--wt-muted);
+  opacity: 0.7;
+}
+
+.wt .nws-resize-corner-se:hover::after {
+  border-right-color: var(--shell-accent) !important;
+  border-bottom-color: var(--shell-accent) !important;
+  opacity: 1 !important;
+}
+
+/* Fixed-position pane scope popover */
+.wt .nws-grid-scope-pop {
+  position: fixed;
+  z-index: 95;
+  width: 248px;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  background: var(--wt-raised);
+  border: 1px solid var(--wt-border);
+  box-shadow: var(--shell-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wt .nws-grid-scope-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--wt-text);
+}
+
+/* Compact Mobile (< 920px): clean single-column stacked flow, Wire first, zero overflow */
+@media (max-width: 919px) {
+  .wt .nws-body.is-terminal {
+    overflow-y: auto;
+  }
+
+  .wt .nws-cmd-root.is-cockpit {
+    overflow: visible;
+    height: auto;
+  }
+
+  .wt .nws-tgrid-viewport,
+  .wt .nws-tgrid-viewport.is-single-screen {
+    flex: 1 1 auto;
+    overflow-y: visible;
+    height: auto;
+    min-height: 520px;
+  }
+
+  .wt .nws-tgrid-canvas {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    height: auto !important;
+    min-height: 0;
+    padding-bottom: 12px;
+  }
+
+  .wt .nws-grid-tile {
+    position: relative !important;
+    left: auto !important;
+    top: auto !important;
+    width: 100% !important;
+    height: 320px !important;
+    transition: none;
+  }
+
+  .wt .nws-grid-tile[data-pane-kind="wire"] {
+    order: -1;
+    height: 460px !important;
+  }
+
+  .wt .nws-grid-tile[data-pane-kind="pulse"] {
+    height: 220px !important;
+  }
+
+  .wt .nws-resize-edge-e,
+  .wt .nws-resize-edge-s,
+  .wt .nws-resize-corner-se {
+    display: none;
+  }
+}

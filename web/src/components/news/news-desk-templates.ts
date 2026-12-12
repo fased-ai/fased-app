@@ -35,10 +35,19 @@ export type PaneColSpan = 3 | 4 | 6 | 8 | 12;
 export type PaneRowSpan = 1 | 2 | 3;
 export type PaneScopeMode = "desk" | "pinned";
 
+export const GRID_COLS = 24;
+export const GRID_VIEWPORT_ROWS = 24;
+export const MIN_PANE_W = 4;
+export const MIN_PANE_H = 4;
+
 export interface NewsPaneInstance {
   instanceId: string;
   kind: NewsPaneKind;
   title?: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
   colSpan: PaneColSpan;
   rowSpan: PaneRowSpan;
   scopeMode: PaneScopeMode;
@@ -58,23 +67,12 @@ export interface NewsDeskWorkspace {
   panes: NewsPaneInstance[];
 }
 
-export interface CockpitStackSpec {
-  heightRatio: number;
-  panes: NewsPaneKind[];
-}
-
-export interface CockpitColumnSpec {
-  widthRatio: number;
-  stacks: CockpitStackSpec[];
-}
-
 export interface NewsDeskTemplate {
   id: string;
   name: string;
   topic: NewsTopicKey;
   autoPacks: string[];
   panes: Omit<NewsPaneInstance, "instanceId">[];
-  dockLayout: CockpitColumnSpec[];
 }
 
 export interface NewsPaneCatalogEntry {
@@ -82,6 +80,8 @@ export interface NewsPaneCatalogEntry {
   label: string;
   shortLabel: string;
   group: "visuals" | "streams" | "markets" | "automation";
+  defaultW: number;
+  defaultH: number;
   defaultColSpan: PaneColSpan;
   defaultRowSpan: PaneRowSpan;
   supportsTopicPin: boolean;
@@ -91,15 +91,8 @@ export interface NewsPaneCatalogEntry {
   supportsVenuePin?: boolean;
 }
 
-export const BENTO_STORAGE_KEY = "fased.news.cockpit.desks.v3";
-export const COCKPIT_DOCK_LAYOUT_PREFIX = "fased.news.cockpit.dock.v1.";
+export const BENTO_STORAGE_KEY = "fased.news.terminal.grid.v4";
 export const AUTO_PACKS_STORAGE_KEY = "fased.news.bento.autopacks.v1";
-
-export function clearSavedCockpitLayout(deskId: string): void {
-  try {
-    localStorage.removeItem(`${COCKPIT_DOCK_LAYOUT_PREFIX}${deskId}`);
-  } catch {}
-}
 
 export const MARKET_TAPE_SYMBOLS_BY_TOPIC: Readonly<
   Record<NewsTopicKey, readonly string[]>
@@ -149,6 +142,8 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
     label: "Market & Sentiment Heatmap",
     shortLabel: "Heatmap",
     group: "visuals",
+    defaultW: 7,
+    defaultH: 12,
     defaultColSpan: 6,
     defaultRowSpan: 2,
     supportsTopicPin: true,
@@ -158,6 +153,8 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
     label: "Asset × Catalyst Matrix",
     shortLabel: "Matrix",
     group: "visuals",
+    defaultW: 9,
+    defaultH: 8,
     defaultColSpan: 6,
     defaultRowSpan: 1,
     supportsTopicPin: true,
@@ -167,6 +164,8 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
     label: "Narrative Velocity",
     shortLabel: "Velocity",
     group: "visuals",
+    defaultW: 10,
+    defaultH: 8,
     defaultColSpan: 6,
     defaultRowSpan: 1,
     supportsTopicPin: true,
@@ -176,6 +175,8 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
     label: "Situation Map",
     shortLabel: "Map",
     group: "visuals",
+    defaultW: 8,
+    defaultH: 13,
     defaultColSpan: 6,
     defaultRowSpan: 2,
     supportsTopicPin: true,
@@ -186,6 +187,8 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
     label: "4D Pulse & Risk",
     shortLabel: "Pulse",
     group: "visuals",
+    defaultW: 7,
+    defaultH: 7,
     defaultColSpan: 4,
     defaultRowSpan: 1,
     supportsTopicPin: true,
@@ -195,6 +198,8 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
     label: "Narrative Breadth",
     shortLabel: "Breadth",
     group: "visuals",
+    defaultW: 8,
+    defaultH: 8,
     defaultColSpan: 6,
     defaultRowSpan: 1,
     supportsTopicPin: false,
@@ -204,6 +209,8 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
     label: "News Wire",
     shortLabel: "Wire",
     group: "streams",
+    defaultW: 10,
+    defaultH: 16,
     defaultColSpan: 4,
     defaultRowSpan: 2,
     supportsTopicPin: true,
@@ -215,6 +222,8 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
     label: "Story Card",
     shortLabel: "Story",
     group: "streams",
+    defaultW: 8,
+    defaultH: 12,
     defaultColSpan: 4,
     defaultRowSpan: 2,
     supportsTopicPin: false,
@@ -224,6 +233,8 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
     label: "Global Live TV",
     shortLabel: "Live TV",
     group: "streams",
+    defaultW: 8,
+    defaultH: 10,
     defaultColSpan: 4,
     defaultRowSpan: 1,
     supportsTopicPin: false,
@@ -233,6 +244,8 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
     label: "Event Study",
     shortLabel: "Study",
     group: "streams",
+    defaultW: 12,
+    defaultH: 12,
     defaultColSpan: 8,
     defaultRowSpan: 2,
     supportsTopicPin: false,
@@ -242,6 +255,8 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
     label: "Tradable Watchlist",
     shortLabel: "Watchlist",
     group: "markets",
+    defaultW: 7,
+    defaultH: 11,
     defaultColSpan: 4,
     defaultRowSpan: 1,
     supportsTopicPin: true,
@@ -252,6 +267,8 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
     label: "Live Predictions",
     shortLabel: "Predictions",
     group: "markets",
+    defaultW: 7,
+    defaultH: 9,
     defaultColSpan: 4,
     defaultRowSpan: 1,
     supportsTopicPin: true,
@@ -261,6 +278,8 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
     label: "Macro Calendar",
     shortLabel: "Calendar",
     group: "markets",
+    defaultW: 7,
+    defaultH: 8,
     defaultColSpan: 4,
     defaultRowSpan: 1,
     supportsTopicPin: false,
@@ -270,6 +289,8 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
     label: "Perps & Screener",
     shortLabel: "Screener",
     group: "markets",
+    defaultW: 10,
+    defaultH: 8,
     defaultColSpan: 4,
     defaultRowSpan: 1,
     supportsTopicPin: false,
@@ -279,6 +300,8 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
     label: "Seasonality",
     shortLabel: "Season",
     group: "markets",
+    defaultW: 8,
+    defaultH: 9,
     defaultColSpan: 6,
     defaultRowSpan: 1,
     supportsTopicPin: false,
@@ -288,6 +311,8 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
     label: "DeFi TVL & Flows",
     shortLabel: "DeFi",
     group: "markets",
+    defaultW: 7,
+    defaultH: 8,
     defaultColSpan: 4,
     defaultRowSpan: 1,
     supportsTopicPin: false,
@@ -297,6 +322,8 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
     label: "News Workflows",
     shortLabel: "Tasks",
     group: "automation",
+    defaultW: 7,
+    defaultH: 10,
     defaultColSpan: 6,
     defaultRowSpan: 1,
     supportsTopicPin: false,
@@ -311,55 +338,43 @@ export function getPaneCatalogEntry(kind: NewsPaneKind): NewsPaneCatalogEntry {
   return CATALOG_BY_KIND.get(kind) ?? NEWS_PANE_CATALOG[0];
 }
 
-function panesFromDockLayout(
-  dockLayout: CockpitColumnSpec[],
-): Omit<NewsPaneInstance, "instanceId">[] {
-  const out: Omit<NewsPaneInstance, "instanceId">[] = [];
-  for (const col of dockLayout) {
-    for (const stack of col.stacks) {
-      for (const kind of stack.panes) {
-        const meta = getPaneCatalogEntry(kind);
-        out.push({
-          kind,
-          colSpan: meta.defaultColSpan,
-          rowSpan: meta.defaultRowSpan,
-          scopeMode: "desk",
-        });
-      }
-    }
-  }
-  return out;
+function tplPane(
+  kind: NewsPaneKind,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): Omit<NewsPaneInstance, "instanceId"> {
+  const meta = getPaneCatalogEntry(kind);
+  return {
+    kind,
+    x,
+    y,
+    w,
+    h,
+    colSpan: snapColSpan(Math.round(w / 2)),
+    rowSpan: snapRowSpan(h / 8),
+    scopeMode: "desk",
+    ...(meta.defaultColSpan ? {} : {}),
+  };
 }
 
-const RAW_DESK_TEMPLATES: readonly Omit<NewsDeskTemplate, "panes">[] = [
+// Every Desk Template uses 100% INDIVIDUAL visible panes (ZERO hidden tabs!)
+// packed tightly onto a 24x24 viewport grid so all panes fit on one screen at once.
+export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] = [
   {
     id: "markets-command",
     name: "Markets Command",
     topic: "all",
     autoPacks: ["core-macro", "crypto-fast-lane", "prediction-odds"],
-    dockLayout: [
-      {
-        widthRatio: 0.3,
-        stacks: [
-          { heightRatio: 0.56, panes: ["heatmap", "scatter", "matrix", "map"] },
-          { heightRatio: 0.44, panes: ["watchlist", "screener", "defi"] },
-        ],
-      },
-      {
-        widthRatio: 0.4,
-        stacks: [{ heightRatio: 1, panes: ["wire"] }],
-      },
-      {
-        widthRatio: 0.3,
-        stacks: [
-          { heightRatio: 0.4, panes: ["predictions"] },
-          { heightRatio: 0.34, panes: ["calendar"] },
-          {
-            heightRatio: 0.26,
-            panes: ["pulse", "livetv", "workflows", "breadth"],
-          },
-        ],
-      },
+    panes: [
+      tplPane("heatmap", 0, 0, 7, 13),
+      tplPane("watchlist", 0, 13, 7, 11),
+      tplPane("wire", 7, 0, 10, 17),
+      tplPane("scatter", 7, 17, 10, 7),
+      tplPane("predictions", 17, 0, 7, 9),
+      tplPane("calendar", 17, 9, 7, 8),
+      tplPane("pulse", 17, 17, 7, 7),
     ],
   },
   {
@@ -367,25 +382,14 @@ const RAW_DESK_TEMPLATES: readonly Omit<NewsDeskTemplate, "panes">[] = [
     name: "Crypto Alpha",
     topic: "crypto",
     autoPacks: ["crypto-fast-lane", "telegram-breaking", "prediction-odds"],
-    dockLayout: [
-      {
-        widthRatio: 0.3,
-        stacks: [
-          { heightRatio: 0.56, panes: ["heatmap", "matrix", "scatter"] },
-          { heightRatio: 0.44, panes: ["watchlist", "defi", "screener"] },
-        ],
-      },
-      {
-        widthRatio: 0.42,
-        stacks: [{ heightRatio: 1, panes: ["wire"] }],
-      },
-      {
-        widthRatio: 0.28,
-        stacks: [
-          { heightRatio: 0.52, panes: ["predictions", "calendar"] },
-          { heightRatio: 0.48, panes: ["pulse", "workflows", "livetv"] },
-        ],
-      },
+    panes: [
+      tplPane("heatmap", 0, 0, 7, 13),
+      tplPane("watchlist", 0, 13, 7, 11),
+      tplPane("wire", 7, 0, 10, 16),
+      tplPane("screener", 7, 16, 10, 8),
+      tplPane("predictions", 17, 0, 7, 9),
+      tplPane("defi", 17, 9, 7, 8),
+      tplPane("pulse", 17, 17, 7, 7),
     ],
   },
   {
@@ -393,25 +397,13 @@ const RAW_DESK_TEMPLATES: readonly Omit<NewsDeskTemplate, "panes">[] = [
     name: "Macro & Rates",
     topic: "macro",
     autoPacks: ["core-macro", "sec-filings", "prediction-odds"],
-    dockLayout: [
-      {
-        widthRatio: 0.3,
-        stacks: [
-          { heightRatio: 0.54, panes: ["calendar", "seasonality"] },
-          { heightRatio: 0.46, panes: ["watchlist", "breadth"] },
-        ],
-      },
-      {
-        widthRatio: 0.4,
-        stacks: [{ heightRatio: 1, panes: ["wire"] }],
-      },
-      {
-        widthRatio: 0.3,
-        stacks: [
-          { heightRatio: 0.48, panes: ["pulse", "heatmap"] },
-          { heightRatio: 0.52, panes: ["predictions", "livetv"] },
-        ],
-      },
+    panes: [
+      tplPane("calendar", 0, 0, 7, 14),
+      tplPane("watchlist", 0, 14, 7, 10),
+      tplPane("wire", 7, 0, 10, 17),
+      tplPane("pulse", 7, 17, 10, 7),
+      tplPane("predictions", 17, 0, 7, 12),
+      tplPane("heatmap", 17, 12, 7, 12),
     ],
   },
   {
@@ -419,25 +411,13 @@ const RAW_DESK_TEMPLATES: readonly Omit<NewsDeskTemplate, "panes">[] = [
     name: "Equities & AI",
     topic: "equities",
     autoPacks: ["equities-wires", "ai-semis-tech", "sec-filings", "core-macro"],
-    dockLayout: [
-      {
-        widthRatio: 0.3,
-        stacks: [
-          { heightRatio: 0.56, panes: ["heatmap", "scatter", "matrix"] },
-          { heightRatio: 0.44, panes: ["watchlist", "study"] },
-        ],
-      },
-      {
-        widthRatio: 0.42,
-        stacks: [{ heightRatio: 1, panes: ["wire"] }],
-      },
-      {
-        widthRatio: 0.28,
-        stacks: [
-          { heightRatio: 0.52, panes: ["calendar", "predictions"] },
-          { heightRatio: 0.48, panes: ["pulse", "livetv"] },
-        ],
-      },
+    panes: [
+      tplPane("heatmap", 0, 0, 7, 13),
+      tplPane("watchlist", 0, 13, 7, 11),
+      tplPane("wire", 7, 0, 10, 16),
+      tplPane("scatter", 7, 16, 10, 8),
+      tplPane("calendar", 17, 0, 7, 12),
+      tplPane("predictions", 17, 12, 7, 12),
     ],
   },
   {
@@ -445,25 +425,13 @@ const RAW_DESK_TEMPLATES: readonly Omit<NewsDeskTemplate, "panes">[] = [
     name: "Commodities & Energy",
     topic: "commodities",
     autoPacks: ["commodities-metals", "geo-energy", "core-macro"],
-    dockLayout: [
-      {
-        widthRatio: 0.32,
-        stacks: [
-          { heightRatio: 0.58, panes: ["map", "heatmap", "matrix"] },
-          { heightRatio: 0.42, panes: ["watchlist", "calendar"] },
-        ],
-      },
-      {
-        widthRatio: 0.4,
-        stacks: [{ heightRatio: 1, panes: ["wire"] }],
-      },
-      {
-        widthRatio: 0.28,
-        stacks: [
-          { heightRatio: 0.52, panes: ["predictions"] },
-          { heightRatio: 0.48, panes: ["livetv", "pulse"] },
-        ],
-      },
+    panes: [
+      tplPane("map", 0, 0, 8, 14),
+      tplPane("watchlist", 0, 14, 8, 10),
+      tplPane("wire", 8, 0, 9, 16),
+      tplPane("matrix", 8, 16, 9, 8),
+      tplPane("calendar", 17, 0, 7, 12),
+      tplPane("predictions", 17, 12, 7, 12),
     ],
   },
   {
@@ -476,25 +444,12 @@ const RAW_DESK_TEMPLATES: readonly Omit<NewsDeskTemplate, "panes">[] = [
       "telegram-breaking",
       "prediction-odds",
     ],
-    dockLayout: [
-      {
-        widthRatio: 0.34,
-        stacks: [
-          { heightRatio: 0.6, panes: ["map", "heatmap"] },
-          { heightRatio: 0.4, panes: ["livetv", "watchlist"] },
-        ],
-      },
-      {
-        widthRatio: 0.38,
-        stacks: [{ heightRatio: 1, panes: ["wire"] }],
-      },
-      {
-        widthRatio: 0.28,
-        stacks: [
-          { heightRatio: 0.54, panes: ["predictions"] },
-          { heightRatio: 0.46, panes: ["pulse", "breadth"] },
-        ],
-      },
+    panes: [
+      tplPane("map", 0, 0, 8, 14),
+      tplPane("livetv", 0, 14, 8, 10),
+      tplPane("wire", 8, 0, 9, 24),
+      tplPane("predictions", 17, 0, 7, 14),
+      tplPane("pulse", 17, 14, 7, 10),
     ],
   },
   {
@@ -502,25 +457,13 @@ const RAW_DESK_TEMPLATES: readonly Omit<NewsDeskTemplate, "panes">[] = [
     name: "Prediction Markets",
     topic: "predictions",
     autoPacks: ["prediction-odds", "core-macro", "crypto-fast-lane"],
-    dockLayout: [
-      {
-        widthRatio: 0.32,
-        stacks: [
-          { heightRatio: 0.58, panes: ["predictions", "heatmap"] },
-          { heightRatio: 0.42, panes: ["watchlist", "workflows"] },
-        ],
-      },
-      {
-        widthRatio: 0.4,
-        stacks: [{ heightRatio: 1, panes: ["wire"] }],
-      },
-      {
-        widthRatio: 0.28,
-        stacks: [
-          { heightRatio: 0.52, panes: ["pulse", "calendar"] },
-          { heightRatio: 0.48, panes: ["matrix", "livetv"] },
-        ],
-      },
+    panes: [
+      tplPane("predictions", 0, 0, 8, 15),
+      tplPane("watchlist", 0, 15, 8, 9),
+      tplPane("wire", 8, 0, 9, 17),
+      tplPane("pulse", 8, 17, 9, 7),
+      tplPane("heatmap", 17, 0, 7, 14),
+      tplPane("workflows", 17, 14, 7, 10),
     ],
   },
   {
@@ -528,24 +471,13 @@ const RAW_DESK_TEMPLATES: readonly Omit<NewsDeskTemplate, "panes">[] = [
     name: "Custom Desk",
     topic: "all",
     autoPacks: [],
-    dockLayout: [
-      {
-        widthRatio: 0.5,
-        stacks: [{ heightRatio: 1, panes: ["wire"] }],
-      },
-      {
-        widthRatio: 0.5,
-        stacks: [{ heightRatio: 1, panes: ["heatmap"] }],
-      },
+    panes: [
+      tplPane("wire", 0, 0, 14, 24),
+      tplPane("heatmap", 14, 0, 10, 12),
+      tplPane("watchlist", 14, 12, 10, 12),
     ],
   },
 ];
-
-export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] =
-  RAW_DESK_TEMPLATES.map((tpl) => ({
-    ...tpl,
-    panes: panesFromDockLayout(tpl.dockLayout),
-  }));
 
 export function createWorkspaceFromTemplate(
   templateId: string,
@@ -601,6 +533,159 @@ export function snapRowSpan(rawRows: number): PaneRowSpan {
   return 3;
 }
 
+export function panesOverlap(
+  a: Pick<NewsPaneInstance, "x" | "y" | "w" | "h">,
+  b: Pick<NewsPaneInstance, "x" | "y" | "w" | "h">,
+): boolean {
+  return (
+    a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
+  );
+}
+
+function clampInt(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, Math.round(v)));
+}
+
+export function compactGridVertically(
+  panes: NewsPaneInstance[],
+  pinnedId?: string,
+): NewsPaneInstance[] {
+  const placed: NewsPaneInstance[] = [];
+  // Keep pinned tile anchored first if provided so it doesn't jump away while dragging.
+  const ordered = [...panes].sort((a, b) => {
+    if (a.instanceId === pinnedId) return -1;
+    if (b.instanceId === pinnedId) return 1;
+    return a.y - b.y || a.x - b.x;
+  });
+
+  for (const item of ordered) {
+    const w = clampInt(item.w, MIN_PANE_W, GRID_COLS);
+    const h = clampInt(item.h, MIN_PANE_H, 48);
+    const x = clampInt(item.x, 0, GRID_COLS - w);
+    let y = Math.max(0, Math.round(item.y));
+
+    if (item.instanceId === pinnedId) {
+      placed.push({ ...item, x, y, w, h });
+      continue;
+    }
+
+    // Push down past any overlap with already-placed panes first.
+    let guard = 0;
+    while (guard < 60) {
+      const hit = placed.find((p) => panesOverlap({ x, y, w, h }, p));
+      if (!hit) break;
+      y = hit.y + hit.h;
+      guard += 1;
+    }
+
+    // Pull upward cleanly into the highest non-overlapping slot.
+    while (y > 0) {
+      const candidate = { x, y: y - 1, w, h };
+      if (placed.some((p) => panesOverlap(candidate, p))) break;
+      y -= 1;
+    }
+
+    placed.push({ ...item, x, y, w, h });
+  }
+
+  // Preserve original array ordering so React keys & DOM order stay stable.
+  const byId = new Map(placed.map((p) => [p.instanceId, p]));
+  return panes.map((p) => byId.get(p.instanceId) ?? p);
+}
+
+export function findFreeGridSlot(
+  panes: NewsPaneInstance[],
+  w: number,
+  h: number,
+): { x: number; y: number } {
+  const cw = clampInt(w, MIN_PANE_W, GRID_COLS);
+  const ch = clampInt(h, MIN_PANE_H, 48);
+  const maxY = panes.reduce((m, p) => Math.max(m, p.y + p.h), 0);
+  for (let y = 0; y <= maxY + 1; y++) {
+    for (let x = 0; x <= GRID_COLS - cw; x++) {
+      if (!panes.some((p) => panesOverlap({ x, y, w: cw, h: ch }, p))) {
+        return { x, y };
+      }
+    }
+  }
+  return { x: 0, y: maxY };
+}
+
+export function movePaneOnGrid(
+  panes: NewsPaneInstance[],
+  instanceId: string,
+  rawX: number,
+  rawY: number,
+  swapTargetId?: string,
+): NewsPaneInstance[] {
+  const active = panes.find((p) => p.instanceId === instanceId);
+  if (!active) return panes;
+
+  // Effortless swap when user tosses one tile squarely onto another tile!
+  if (swapTargetId && swapTargetId !== instanceId) {
+    const target = panes.find((p) => p.instanceId === swapTargetId);
+    if (target) {
+      const swapped = panes.map((p) => {
+        if (p.instanceId === active.instanceId) {
+          return {
+            ...p,
+            x: target.x,
+            y: target.y,
+            w: target.w,
+            h: target.h,
+            colSpan: target.colSpan,
+            rowSpan: target.rowSpan,
+          };
+        }
+        if (p.instanceId === target.instanceId) {
+          return {
+            ...p,
+            x: active.x,
+            y: active.y,
+            w: active.w,
+            h: active.h,
+            colSpan: active.colSpan,
+            rowSpan: active.rowSpan,
+          };
+        }
+        return p;
+      });
+      return compactGridVertically(swapped);
+    }
+  }
+
+  const x = clampInt(rawX, 0, GRID_COLS - active.w);
+  const y = Math.max(0, Math.round(rawY));
+  const moved = panes.map((p) =>
+    p.instanceId === instanceId ? { ...p, x, y } : p,
+  );
+  return compactGridVertically(moved, instanceId);
+}
+
+export function resizePaneOnGrid(
+  panes: NewsPaneInstance[],
+  instanceId: string,
+  rawW: number,
+  rawH: number,
+): NewsPaneInstance[] {
+  const active = panes.find((p) => p.instanceId === instanceId);
+  if (!active) return panes;
+  const w = clampInt(rawW, MIN_PANE_W, GRID_COLS - active.x);
+  const h = clampInt(rawH, MIN_PANE_H, 48);
+  const resized = panes.map((p) =>
+    p.instanceId === instanceId
+      ? {
+          ...p,
+          w,
+          h,
+          colSpan: snapColSpan(Math.round(w / 2)),
+          rowSpan: snapRowSpan(h / 8),
+        }
+      : p,
+  );
+  return compactGridVertically(resized, instanceId);
+}
+
 export function loadDeskStore(): NewsDeskStore {
   const fallback = createDefaultDeskStore();
   try {
@@ -624,10 +709,18 @@ export function loadDeskStore(): NewsDeskStore {
             (p) =>
               p &&
               typeof p.instanceId === "string" &&
-              CATALOG_BY_KIND.has(p.kind),
+              CATALOG_BY_KIND.has(p.kind) &&
+              typeof p.x === "number" &&
+              typeof p.y === "number" &&
+              typeof p.w === "number" &&
+              typeof p.h === "number",
           )
           .map((p) => ({
             ...p,
+            x: clampInt(p.x, 0, GRID_COLS - MIN_PANE_W),
+            y: Math.max(0, Math.round(p.y)),
+            w: clampInt(p.w, MIN_PANE_W, GRID_COLS),
+            h: clampInt(p.h, MIN_PANE_H, 48),
             colSpan: snapColSpan(p.colSpan),
             rowSpan: snapRowSpan(p.rowSpan),
             scopeMode: p.scopeMode === "pinned" ? "pinned" : "desk",
@@ -639,7 +732,7 @@ export function loadDeskStore(): NewsDeskStore {
             templateId: ws.templateId || id,
             topic: ws.topic || "all",
             autoPacks: Array.isArray(ws.autoPacks) ? ws.autoPacks : [],
-            panes: cleanPanes,
+            panes: compactGridVertically(cleanPanes),
           };
         }
       }
@@ -716,7 +809,9 @@ export function removePaneInstance(
   instanceId: string,
 ): NewsPaneInstance[] {
   if (panes.length <= 1) return panes;
-  return panes.filter((p) => p.instanceId !== instanceId);
+  return compactGridVertically(
+    panes.filter((p) => p.instanceId !== instanceId),
+  );
 }
 
 export function addPaneInstance(
@@ -731,15 +826,28 @@ export function addPaneInstance(
     seq += 1;
     instanceId = `pane-${kind}-${seq}`;
   }
+  const w = clampInt(overrides.w ?? meta.defaultW, MIN_PANE_W, GRID_COLS);
+  const h = clampInt(overrides.h ?? meta.defaultH, MIN_PANE_H, 48);
+  const slot =
+    typeof overrides.x === "number" && typeof overrides.y === "number"
+      ? {
+          x: clampInt(overrides.x, 0, GRID_COLS - w),
+          y: Math.max(0, overrides.y),
+        }
+      : findFreeGridSlot(panes, w, h);
   const created: NewsPaneInstance = {
     instanceId,
     kind,
+    x: slot.x,
+    y: slot.y,
+    w,
+    h,
     colSpan: overrides.colSpan ?? meta.defaultColSpan,
     rowSpan: overrides.rowSpan ?? meta.defaultRowSpan,
     scopeMode: overrides.scopeMode ?? "desk",
     ...overrides,
   };
-  return [...panes, created];
+  return compactGridVertically([...panes, created]);
 }
 
 export function resolveEffectiveTopic(

@@ -1,11 +1,4 @@
-import {
-  memo,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { safeHttpsHref, type AgentV2CoreClient } from "../../agents-v2";
 import { DATA_PLUGINS_CHANGED_EVENT } from "../../data-plugins";
@@ -94,11 +87,7 @@ import {
   type TreemapColorMode,
 } from "./MarketSentimentTreemap";
 import { NarrativeVelocityScatter } from "./NarrativeVelocityScatter";
-import {
-  NewsCockpitDock,
-  type NewsCockpitHandle,
-  type PaneDotTone,
-} from "./NewsCockpitDock";
+import { NewsTerminalGrid, type PaneDotTone } from "./NewsTerminalGrid";
 import {
   NewsCalendarView,
   type CalendarImpactFilter,
@@ -106,7 +95,6 @@ import {
 } from "./NewsCalendarView";
 import {
   addPaneInstance,
-  clearSavedCockpitLayout,
   createWorkspaceFromTemplate,
   filterSymbolsForTopic,
   filterWatchlistForTopic,
@@ -321,8 +309,6 @@ export function NewsCommandTerminal({
   const [addPaneScope, setAddPaneScope] = useState<"desk" | "pinned">("desk");
   const [addPaneTopic, setAddPaneTopic] = useState<NewsTopicKey>("crypto");
 
-  const cockpitRef = useRef<NewsCockpitHandle | null>(null);
-  const [dockResetNonce, setDockResetNonce] = useState(0);
   const [readerView, setReaderView] = useState<"summary" | "graph">("summary");
   const [heatmapMode, setHeatmapMode] = useState<TreemapColorMode>("price");
   const [wireQualityMode, setWireQualityMode] = useState<"all" | "signal">(
@@ -418,17 +404,6 @@ export function NewsCommandTerminal({
   function setDeskTopic(topic: NewsTopicKey) {
     setWlManualOverrides({});
     updateActiveDesk((d) => ({ ...d, topic }));
-    if (topic === "geo" || topic === "commodities") {
-      cockpitRef.current?.focusKind("map");
-    } else if (
-      topic === "all" ||
-      topic === "markets" ||
-      topic === "crypto" ||
-      topic === "equities" ||
-      topic === "macro"
-    ) {
-      cockpitRef.current?.focusKind("heatmap");
-    }
   }
 
   async function triggerPackActivation(packIds: string[]) {
@@ -480,7 +455,6 @@ export function NewsCommandTerminal({
   }
 
   function resetActiveDesk() {
-    clearSavedCockpitLayout(activeDesk.id);
     const fresh = createWorkspaceFromTemplate(activeDesk.templateId);
     updateStore((prev) => ({
       ...prev,
@@ -489,7 +463,6 @@ export function NewsCommandTerminal({
         [activeDesk.id]: { ...fresh, id: activeDesk.id },
       },
     }));
-    setDockResetNonce((n) => n + 1);
     setTemplatesOpen(false);
   }
 
@@ -506,17 +479,10 @@ export function NewsCommandTerminal({
       addPaneScope === "pinned"
         ? { scopeMode: "pinned", pinnedTopic: addPaneTopic }
         : { scopeMode: "desk" };
-    const nextPanes = addPaneInstance(activeDesk.panes, kind, overrides);
-    const createdPane = nextPanes[nextPanes.length - 1] ?? null;
     updateActiveDesk((d) => ({
       ...d,
-      panes: nextPanes,
+      panes: addPaneInstance(d.panes, kind, overrides),
     }));
-    if (createdPane) {
-      window.requestAnimationFrame(() => {
-        cockpitRef.current?.addPane(createdPane);
-      });
-    }
     setAddPaneOpen(false);
   }
 
@@ -2901,15 +2867,19 @@ export function NewsCommandTerminal({
         </div>
       )}
 
-      <NewsCockpitDock
+      <NewsTerminalGrid
         t={t}
         desk={activeDesk}
         watchlistSections={wlSections}
-        resetNonce={dockResetNonce}
-        handleRef={cockpitRef}
         renderPaneBody={renderBentoPane}
         renderPaneControls={renderBentoPaneControls}
         getPaneDotTone={getPaneDotTone}
+        onUpdatePanes={(nextPanes) =>
+          updateActiveDesk((d) => ({
+            ...d,
+            panes: nextPanes,
+          }))
+        }
         onUpdatePane={(instanceId, patch) =>
           updateActiveDesk((d) => ({
             ...d,
@@ -2922,11 +2892,6 @@ export function NewsCommandTerminal({
             panes: removePaneInstance(d.panes, instanceId),
           }))
         }
-        onOpenAddPane={() => {
-          setAddPaneOpen(true);
-          setTemplatesOpen(false);
-        }}
-        onResetDesk={resetActiveDesk}
       />
     </div>
   );
