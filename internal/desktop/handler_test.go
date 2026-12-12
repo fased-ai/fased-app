@@ -1411,6 +1411,11 @@ func TestPR6ADesktopProxyVenueRoutes(t *testing.T) {
 		{http.MethodPost, "http://wails.localhost/api/v1/wallets/venues/ven_abc123/order-history", false},
 		{http.MethodPut, "http://wails.localhost/api/v1/wallets/venues/ven_abc123/live-trading", true},
 		{http.MethodGet, "http://wails.localhost/api/v1/wallets/venues/ven_abc123/live-trading", false},
+		{http.MethodPost, "http://wails.localhost/api/v1/trade/solana/triggers/reconcile", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/trade/solana/triggers/reconcile", false},
+		{http.MethodGet, "http://wails.localhost/api/v1/market/solana/pools?mint=So11111111111111111111111111111111111111112&fresh=1", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/market/trades?venue=solana&symbol=So11111111111111111111111111111111111111112&limit=50&pool=58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/market/trades?venue=solana&symbol=So11111111111111111111111111111111111111112&evil=1", false},
 	}
 	for _, tc := range cases {
 		req := httptest.NewRequest(tc.method, tc.url, nil)

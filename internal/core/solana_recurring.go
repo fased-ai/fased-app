@@ -92,7 +92,8 @@ func (s *Store) prepareJupiterRecurringV1Order(
 			},
 		},
 	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, jupiterRecurringV1CreateURL, bytes.NewReader(bodyBytes))
+	createURL := s.jupiterOrderEndpoint(jupiterRecurringV1CreateURL, jupiterRecurringV1LiteCreateURL)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, createURL, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return preparedJupiterOrderPlan{}, err
 	}
@@ -108,6 +109,9 @@ func (s *Store) prepareJupiterRecurringV1Order(
 	raw, rErr := io.ReadAll(io.LimitReader(resp.Body, maxJupiterRespBytes+1))
 	_ = resp.Body.Close()
 	if rErr != nil || resp.StatusCode != http.StatusOK || len(raw) > maxJupiterRespBytes {
+		if detail := extractJupiterErrMsg(raw); detail != "" {
+			return preparedJupiterOrderPlan{}, fmt.Errorf("jupiter recurring v1 createOrder failed (HTTP %d): %s", resp.StatusCode, detail)
+		}
 		return preparedJupiterOrderPlan{}, fmt.Errorf("jupiter recurring v1 createOrder failed (HTTP %d)", resp.StatusCode)
 	}
 	var parsed struct {
@@ -185,7 +189,8 @@ func (s *Store) prepareCancelJupiterRecurringV1Order(ctx context.Context, tr tra
 		"order":         strings.TrimSpace(tr.OnchainOrderPubkey),
 		"recurringType": "time",
 	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, jupiterRecurringV1CancelURL, bytes.NewReader(bodyBytes))
+	cancelURL := s.jupiterOrderEndpoint(jupiterRecurringV1CancelURL, jupiterRecurringV1LiteCancelURL)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cancelURL, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return preparedJupiterOrderPlan{}, err
 	}
@@ -201,6 +206,9 @@ func (s *Store) prepareCancelJupiterRecurringV1Order(ctx context.Context, tr tra
 	raw, rErr := io.ReadAll(io.LimitReader(resp.Body, maxJupiterRespBytes+1))
 	_ = resp.Body.Close()
 	if rErr != nil || resp.StatusCode != http.StatusOK || len(raw) > maxJupiterRespBytes {
+		if detail := extractJupiterErrMsg(raw); detail != "" {
+			return preparedJupiterOrderPlan{}, fmt.Errorf("jupiter recurring v1 cancelOrder failed (HTTP %d): %s", resp.StatusCode, detail)
+		}
 		return preparedJupiterOrderPlan{}, fmt.Errorf("jupiter recurring v1 cancelOrder failed (HTTP %d)", resp.StatusCode)
 	}
 	var parsed struct {
@@ -242,7 +250,8 @@ func (s *Store) cancelJupiterRecurringV1Order(ctx context.Context, tr trade.Sola
 }
 
 func (s *Store) fetchJupiterRecurringV1Orders(ctx context.Context, makerPubkey, orderStatus string) ([]jupTriggerOrderSnapshot, error) {
-	reqURL := fmt.Sprintf("%s?user=%s&orderStatus=%s&recurringType=time", jupiterRecurringV1OrdersURL, makerPubkey, orderStatus)
+	ordersURL := s.jupiterOrderEndpoint(jupiterRecurringV1OrdersURL, jupiterRecurringV1LiteOrdersURL)
+	reqURL := fmt.Sprintf("%s?user=%s&orderStatus=%s&recurringType=time", ordersURL, makerPubkey, orderStatus)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
 		return nil, err

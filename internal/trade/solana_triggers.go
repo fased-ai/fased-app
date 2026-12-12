@@ -382,11 +382,31 @@ func (s *store) deleteSolanaTrigger(ctx context.Context, id string) error {
 	return nil
 }
 
+// ValidateSolanaTriggerRequest checks kill-switch and all schema/bounds invariants before any
+// external on-chain escrow transaction is broadcast.
+func (s *Service) ValidateSolanaTriggerRequest(ctx context.Context, req CreateSolanaTriggerRequest) error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	_, err := s.buildValidatedSolanaTriggerLocked(ctx, req)
+	return err
+}
+
 // CreateSolanaTrigger validates and persists a Sovereign Local Trigger or optional On-Chain Jupiter Trigger V1 order.
 func (s *Service) CreateSolanaTrigger(ctx context.Context, req CreateSolanaTriggerRequest) (SolanaTrigger, error) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 
+	tr, err := s.buildValidatedSolanaTriggerLocked(ctx, req)
+	if err != nil {
+		return SolanaTrigger{}, err
+	}
+	if err := s.store.saveSolanaTrigger(ctx, tr); err != nil {
+		return SolanaTrigger{}, err
+	}
+	return tr, nil
+}
+
+func (s *Service) buildValidatedSolanaTriggerLocked(ctx context.Context, req CreateSolanaTriggerRequest) (SolanaTrigger, error) {
 	if halted, ks, err := s.isKillHalted(ctx); err != nil {
 		return SolanaTrigger{}, err
 	} else if halted {
@@ -645,9 +665,6 @@ func (s *Service) CreateSolanaTrigger(ctx context.Context, req CreateSolanaTrigg
 	if kind == TriggerKindDCA || kind == TriggerKindTWAP {
 		tr.NextRunAt = nowSec + tr.IntervalSeconds
 	}
-	if err := s.store.saveSolanaTrigger(ctx, tr); err != nil {
-		return SolanaTrigger{}, err
-	}
 	return tr, nil
 }
 
@@ -692,7 +709,7 @@ func (s *Service) UpdateSolanaTrigger(ctx context.Context, id string, patch Upda
 	if patch.AmountHuman != nil && strings.TrimSpace(*patch.AmountHuman) != "" {
 		tr.AmountHuman = strings.TrimSpace(*patch.AmountHuman)
 	}
-	if patch.SlippageBps != nil && *patch.SlippageBps > 0 && *patch.SlippageBps <= 500 {
+	if patch.SlippageBps != nil && *patch.SlippageBps > 0 && *patch.SlippageBps <= 2500 {
 		tr.SlippageBps = *patch.SlippageBps
 	}
 	if patch.TargetPriceUSD != nil && *patch.TargetPriceUSD > 0 {
@@ -741,10 +758,18 @@ func (s *Service) CancelSolanaTrigger(ctx context.Context, id string) (SolanaTri
 	return tr, nil
 }
 
-// DeleteSolanaTrigger removes a trigger record.
+// DeleteSolanaTrigger removes a trigger record, refusing to orphan active on-chain escrows.
 func (s *Service) DeleteSolanaTrigger(ctx context.Context, id string) error {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
+	tr, err := s.store.getSolanaTrigger(ctx, id)
+	if err != nil {
+		return err
+	}
+	if (tr.Engine == TriggerEngineOnchainJupV1 || tr.Engine == TriggerEngineOnchainJupRecurring) &&
+		tr.Status == TriggerStatusActive && strings.TrimSpace(tr.OnchainOrderPubkey) != "" {
+		return errors.New("cancel active on-chain escrow order before deleting")
+	}
 	return s.store.deleteSolanaTrigger(ctx, id)
 }
 
@@ -984,7 +1009,7 @@ func (s *Service) EvaluateSolanaTriggers(
 					if remPct > 0 {
 						shouldFire = true
 						leg = "ladder_stop_loss"
-						execAmt = scaleHumanAmount(tr.AmountHuman, remPct/100.0)
+						execAmt = scaleHumanAmountForDecimals(tr.AmountHuman, remPct/100.0, tr.InputDecimals)
 					}
 				} else {
 					for i, rg := range tr.LadderRungs {
@@ -1003,7 +1028,7 @@ func (s *Service) EvaluateSolanaTriggers(
 							shouldFire = true
 							hitRungIdx = i
 							leg = fmt.Sprintf("ladder_rung_%d_of_%d", i+1, len(tr.LadderRungs))
-							execAmt = scaleHumanAmount(tr.AmountHuman, rg.AllocationPct/100.0)
+							execAmt = scaleHumanAmountForDecimals(tr.AmountHuman, rg.AllocationPct/100.0, tr.InputDecimals)
 							break
 						}
 					}
@@ -1022,7 +1047,7 @@ func (s *Service) EvaluateSolanaTriggers(
 					}
 					sliceFrac = sliceFrac * (1.0 + sign*(float64(tr.JitterPct)/200.0))
 				}
-				execAmt = scaleHumanAmount(tr.AmountHuman, sliceFrac)
+				execAmt = scaleHumanAmountForDecimals(tr.AmountHuman, sliceFrac, tr.InputDecimals)
 				leg = fmt.Sprintf("twap_%d_of_%d", tr.ExecutedSlices+1, tr.TotalSlices)
 			}
 
@@ -1205,18 +1230,15 @@ func (s *Service) EvaluateSolanaTriggers(
 }
 
 func scaleHumanAmount(raw string, factor float64) string {
+	return scaleHumanAmountForDecimals(raw, factor, 6)
+}
+
+func scaleHumanAmountForDecimals(raw string, factor float64, decimals uint8) string {
 	v, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
 	if err != nil || v <= 0 || factor <= 0 {
 		return strings.TrimSpace(raw)
 	}
-	scaled := v * factor
-	s := strconv.FormatFloat(scaled, 'f', 6, 64)
-	s = strings.TrimRight(s, "0")
-	s = strings.TrimRight(s, ".")
-	if s == "" || s == "0" {
-		return "0.000001"
-	}
-	return s
+	return formatTrimmedTriggerAmountForDecimals(v*factor, decimals)
 }
 
 func splitSwapExecResult(raw string) (sig string, filledOut string) {
@@ -1245,7 +1267,7 @@ func estimateOutputAmountHuman(tr SolanaTrigger, prices map[string]SolanaPricePo
 	if inPx <= 0 || outPx <= 0 {
 		return ""
 	}
-	return formatTrimmedTriggerAmount((amtIn * inPx) / outPx)
+	return formatTrimmedTriggerAmountForDecimals((amtIn*inPx)/outPx, tr.OutputDecimals)
 }
 
 func resolveReverseLegAmount(tr SolanaTrigger, prices map[string]SolanaPricePoint) string {
@@ -1259,14 +1281,27 @@ func resolveReverseLegAmount(tr SolanaTrigger, prices map[string]SolanaPricePoin
 }
 
 func formatTrimmedTriggerAmount(v float64) string {
+	return formatTrimmedTriggerAmountForDecimals(v, 6)
+}
+
+func formatTrimmedTriggerAmountForDecimals(v float64, decimals uint8) string {
 	if v <= 0 || math.IsNaN(v) || math.IsInf(v, 0) {
 		return ""
 	}
-	s := strconv.FormatFloat(v, 'f', 6, 64)
-	s = strings.TrimRight(s, "0")
-	s = strings.TrimRight(s, ".")
+	prec := 6
+	if decimals < 6 {
+		prec = int(decimals)
+	}
+	s := strconv.FormatFloat(v, 'f', prec, 64)
+	if prec > 0 {
+		s = strings.TrimRight(s, "0")
+		s = strings.TrimRight(s, ".")
+	}
 	if s == "" || s == "0" {
-		return "0.000001"
+		if prec == 0 {
+			return "1"
+		}
+		return "0." + strings.Repeat("0", prec-1) + "1"
 	}
 	return s
 }

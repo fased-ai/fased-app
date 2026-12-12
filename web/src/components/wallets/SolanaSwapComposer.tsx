@@ -11,6 +11,8 @@ import {
   Shield,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
+  X,
 } from "../../icons";
 import { useUI } from "../../ui-preferences";
 import {
@@ -384,6 +386,7 @@ export function SolanaSwapComposer({
   cluster,
   balance,
   minReserveLamports,
+  maxSlippageBps,
   initialInputMint,
   initialOutputMint,
   quickSellPreset,
@@ -400,6 +403,7 @@ export function SolanaSwapComposer({
   cluster?: string;
   balance?: WalletBalanceResult | null;
   minReserveLamports?: string;
+  maxSlippageBps?: number;
   initialInputMint?: string;
   initialOutputMint?: string;
   quickSellPreset?: { mint: string; pct: number; nonce: number } | null;
@@ -551,6 +555,7 @@ export function SolanaSwapComposer({
   const [jitoTipSol, setJitoTipSol] = useState("0.0001");
   const [priorityFeeSol, setPriorityFeeSol] = useState("0.00005");
   const [fastSwap, setFastSwap] = useState(false);
+  const [execSettingsOpen, setExecSettingsOpen] = useState(false);
   const [tokenAudit, setTokenAudit] = useState<SolanaTokenSecurityAudit | null>(
     null,
   );
@@ -558,6 +563,7 @@ export function SolanaSwapComposer({
   const [auditExpanded, setAuditExpanded] = useState(false);
   const [fanoutOpen, setFanoutOpen] = useState(false);
   const [fanoutWalletIds, setFanoutWalletIds] = useState<string[]>([]);
+  const fanoutInitializedRef = useRef(false);
   const [fanoutAmountMode, setFanoutAmountMode] = useState<"fixed" | "percent">(
     "fixed",
   );
@@ -569,11 +575,12 @@ export function SolanaSwapComposer({
   const [quoteError, setQuoteError] = useState("");
   const quoteSeqRef = useRef(0);
 
-  const mevTipLamports = useMemo(() => {
+  const effectiveMevTipLamports = useMemo(() => {
+    if (mevProtectMode === "standard") return undefined;
     const v = Number(jitoTipSol);
     if (!Number.isFinite(v) || v <= 0) return undefined;
     return Math.min(5_000_000, Math.round(v * 1e9));
-  }, [jitoTipSol]);
+  }, [jitoTipSol, mevProtectMode]);
 
   const maxPriorityFeeLamportsStr = useMemo(() => {
     const v = Number(priorityFeeSol);
@@ -603,9 +610,9 @@ export function SolanaSwapComposer({
   );
 
   useEffect(() => {
-    if (!receiveToken.mint) return;
+    if (compact || !receiveToken.mint) return;
     void loadTokenAudit(receiveToken.mint, false);
-  }, [receiveToken.mint, loadTokenAudit]);
+  }, [compact, receiveToken.mint, loadTokenAudit]);
 
   const eligibleFanoutWallets = useMemo(
     () =>
@@ -621,10 +628,11 @@ export function SolanaSwapComposer({
   );
 
   useEffect(() => {
-    if (eligibleFanoutWallets.length > 0 && fanoutWalletIds.length === 0) {
+    if (eligibleFanoutWallets.length > 0 && !fanoutInitializedRef.current) {
+      fanoutInitializedRef.current = true;
       setFanoutWalletIds(eligibleFanoutWallets.map((w) => w.id));
     }
-  }, [eligibleFanoutWallets, fanoutWalletIds.length]);
+  }, [eligibleFanoutWallets]);
 
   // Keep held balances & prices fresh on selected tokens.
   useEffect(() => {
@@ -654,9 +662,10 @@ export function SolanaSwapComposer({
     setReceiveToken(resolveInitial(destMint, USDC_MINT));
     const bal = tok.balanceNumeric ?? 0;
     if (bal > 0) {
+      const policyFloorSol = Number(minReserveLamports || "0") / 1e9;
       const reserveSol =
-        typeof minReserveLamports === "number" && minReserveLamports >= 0
-          ? minReserveLamports / 1e9
+        Number.isFinite(policyFloorSol) && policyFloorSol > 0
+          ? Math.max(0.002, policyFloorSol)
           : 0.002;
       const avail = tok.mint === SOL_MINT ? Math.max(0, bal - reserveSol) : bal;
       const target =
@@ -665,7 +674,7 @@ export function SolanaSwapComposer({
           : (avail * quickSellPreset.pct) / 100;
       setAmount(trimDecimalString(target, tok.decimals));
     }
-  }, [quickSellPreset?.nonce, minReserveLamports]);
+  }, [quickSellPreset?.nonce, minReserveLamports, resolveInitial]);
 
   const onFetchQuoteRef = useRef(onFetchQuote);
   onFetchQuoteRef.current = onFetchQuote;
@@ -701,7 +710,7 @@ export function SolanaSwapComposer({
           slippageBps,
           dynamicSlippage,
           mevProtectMode,
-          mevTipLamports,
+          mevTipLamports: effectiveMevTipLamports,
           maxPriorityFeeLamports: maxPriorityFeeLamportsStr,
           prepareReview: false,
         });
@@ -746,7 +755,7 @@ export function SolanaSwapComposer({
       slippageBps,
       dynamicSlippage,
       mevProtectMode,
-      mevTipLamports,
+      effectiveMevTipLamports,
       maxPriorityFeeLamportsStr,
     ],
   );
@@ -875,29 +884,35 @@ export function SolanaSwapComposer({
           />
         </div>
         <div className="wt-swap-box-foot">
-          <div className="wt-preset-chips">
-            {payToken.mint === SOL_MINT &&
-              ["0.1", "0.5", "1", "5"].map((solAmt) => (
+          <div className="wt-preset-stack">
+            {payToken.mint === SOL_MINT && (
+              <div className="wt-preset-chips">
+                {["0.1", "0.5", "1", "5"].map((solAmt) => (
+                  <button
+                    key={solAmt}
+                    type="button"
+                    data-testid={`sol-quick-buy-${solAmt}`}
+                    aria-pressed={amount === solAmt}
+                    className={amount === solAmt ? "is-selected" : undefined}
+                    onClick={() => setAmount(solAmt)}
+                  >
+                    {`${solAmt} SOL`}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="wt-preset-chips">
+              {[25, 50, 75, 100].map((pct) => (
                 <button
-                  key={solAmt}
+                  key={pct}
                   type="button"
-                  data-testid={`sol-quick-buy-${solAmt}`}
-                  className={amount === solAmt ? "is-selected" : undefined}
-                  onClick={() => setAmount(solAmt)}
+                  disabled={!payToken.balanceNumeric}
+                  onClick={() => applyPercent(pct)}
                 >
-                  {`${solAmt} SOL`}
+                  {pct === 100 ? t("Max") : `${pct}%`}
                 </button>
               ))}
-            {[25, 50, 75, 100].map((pct) => (
-              <button
-                key={pct}
-                type="button"
-                disabled={!payToken.balanceNumeric}
-                onClick={() => applyPercent(pct)}
-              >
-                {pct === 100 ? t("Max") : `${pct}%`}
-              </button>
-            ))}
+            </div>
           </div>
           {payUsd > 0 && (
             <span className="wt-wmeta-note f-mono">
@@ -950,47 +965,52 @@ export function SolanaSwapComposer({
             </a>
           </div>
           <div className="wt-swap-slip-group">
-            {[10, 50, 100].map((bps) => (
-              <button
-                key={bps}
-                type="button"
-                className={`trade-mini-btn${slippageBps === bps && !dynamicSlippage ? " is-selected" : ""}`}
-                aria-pressed={slippageBps === bps && !dynamicSlippage}
-                onClick={() => {
-                  setSlippageBps(bps);
-                  setCustomSlippagePct(String(bps / 100));
-                  setDynamicSlippage(false);
-                }}
-              >
-                {`${bps / 100}%`}
-              </button>
-            ))}
-            <input
-              aria-label={t("Custom slippage (%)")}
-              data-testid="sol-custom-slippage-input"
-              type="number"
-              min="0.05"
-              max="25"
-              step="0.1"
-              className="trd-mini-num-input mono"
-              value={customSlippagePct}
-              onChange={(e) => {
-                setCustomSlippagePct(e.target.value);
-                const pct = Number(e.target.value);
-                if (Number.isFinite(pct) && pct >= 0.05 && pct <= 25) {
-                  setSlippageBps(Math.round(pct * 100));
-                }
-              }}
-            />
-            <button
-              type="button"
-              data-testid="sol-dynamic-slippage-toggle"
-              className={`trade-mini-btn${dynamicSlippage ? " is-selected" : ""}`}
-              aria-pressed={dynamicSlippage}
-              onClick={() => setDynamicSlippage((v) => !v)}
-            >
-              {t("Dyn")}
-            </button>
+            {!compact && (
+              <>
+                {[10, 50, 100].map((bps) => (
+                  <button
+                    key={bps}
+                    type="button"
+                    className={`trade-mini-btn${slippageBps === bps && !dynamicSlippage ? " is-selected" : ""}`}
+                    aria-pressed={slippageBps === bps && !dynamicSlippage}
+                    onClick={() => {
+                      setSlippageBps(bps);
+                      setCustomSlippagePct(String(bps / 100));
+                      setDynamicSlippage(false);
+                    }}
+                  >
+                    {`${bps / 100}%`}
+                  </button>
+                ))}
+                <input
+                  aria-label={t("Custom slippage (%)")}
+                  data-testid="sol-custom-slippage-input"
+                  type="number"
+                  min="0.05"
+                  max="25"
+                  step="0.1"
+                  className="trd-mini-num-input mono"
+                  value={customSlippagePct}
+                  onChange={(e) => {
+                    setCustomSlippagePct(e.target.value);
+                    const pct = Number(e.target.value);
+                    if (Number.isFinite(pct) && pct >= 0.05 && pct <= 25) {
+                      setSlippageBps(Math.round(pct * 100));
+                      setDynamicSlippage(false);
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  data-testid="sol-dynamic-slippage-toggle"
+                  className={`trade-mini-btn${dynamicSlippage ? " is-selected" : ""}`}
+                  aria-pressed={dynamicSlippage}
+                  onClick={() => setDynamicSlippage((v) => !v)}
+                >
+                  {t("Dyn")}
+                </button>
+              </>
+            )}
             <button
               type="button"
               className="icon-button"
@@ -1046,174 +1066,332 @@ export function SolanaSwapComposer({
         </div>
       )}
 
+      {maxSlippageBps && maxSlippageBps > 0 && slippageBps > maxSlippageBps && (
+        <div className="wt-swap-warn" role="status">
+          <Shield size={13} aria-hidden="true" />
+          <span>
+            {`${t("Slippage exceeds wallet cap")} (${(maxSlippageBps / 100).toFixed(2)}%)`}
+          </span>
+        </div>
+      )}
+
       {quoteError && (
         <div className="wt-notice-err" role="alert">
           {quoteError}
         </div>
       )}
 
-      {/* Quote details & selected token mint line above MEV protection */}
-      <div className="wt-kv-rows">
-        {quote && (
-          <>
-            <div>
-              <span>{t("Minimum received")}</span>
-              <strong className="f-mono">
-                {`${quote.minOutAmountHuman} ${quote.outputSymbol}`}
-              </strong>
-            </div>
-            {highImpact && (
+      {/* Quote details (in compact #trade view, omit duplicate Token status / Token mint rows) */}
+      {(quote || !compact) && (
+        <div className="wt-kv-rows">
+          {quote && (
+            <>
               <div>
-                <span>{t("Price impact")}</span>
-                <strong className="f-mono wt-neg">
-                  {`${quote.priceImpactPct}%`}
-                </strong>
-              </div>
-            )}
-            {quote.platformFeeBps && quote.platformFeeBps > 0 ? (
-              <div>
-                <span>{t("Fased fee")}</span>
+                <span>{t("Minimum received")}</span>
                 <strong className="f-mono">
-                  {`${(quote.platformFeeBps / 100).toFixed(2)}%${quote.platformFeeHuman && quote.platformFeeSymbol ? ` (${quote.platformFeeHuman} ${quote.platformFeeSymbol})` : ""}`}
+                  {`${quote.minOutAmountHuman} ${quote.outputSymbol}`}
                 </strong>
               </div>
-            ) : null}
-            {quote.routeHops.length > 0 && (
-              <div>
-                <span>{t("Route")}</span>
-                <strong className="f-mono">
-                  {quote.routeHops.join(" → ")}
-                </strong>
-              </div>
-            )}
-          </>
-        )}
-        <div>
-          <span>{t("Token status")}</span>
-          <span className="wt-addr-actions-inline f-mono">
-            {receiveToken.verified ? (
-              <span className="wt-tok-status-ok">
-                <ShieldCheck size={11} aria-hidden="true" />
-                <span>{t("Verified")}</span>
-              </span>
-            ) : (
-              <span className="wt-wmeta-note">{t("Unverified")}</span>
-            )}
-            {receiveToken.organicLabel && (
-              <span className="f-pill">{`Org: ${receiveToken.organicLabel}`}</span>
-            )}
-            {receiveToken.liquidityUsd && receiveToken.liquidityUsd > 0 ? (
-              <span>{`Liq ${formatCompactUsd(receiveToken.liquidityUsd)}`}</span>
-            ) : null}
-            {receiveToken.marketCapUsd && receiveToken.marketCapUsd > 0 ? (
-              <span>{`MCap ${formatCompactUsd(receiveToken.marketCapUsd)}`}</span>
-            ) : null}
-            {receiveToken.freezeAuthorityDisabled === false && (
-              <span className="wt-neg">{t("Freezable")}</span>
-            )}
-          </span>
-        </div>
-        <div>
-          <span>{t("Token mint")}</span>
-          <span className="wt-addr-actions-inline">
-            <button
-              type="button"
-              className="wt-tok-mint-btn"
-              data-tooltip={receiveToken.mint}
-              onClick={() => copyMintAddr(receiveToken.mint)}
-            >
-              <strong className="f-mono">
-                {shortAddress(receiveToken.mint, 6, 6)}
-              </strong>
-              {copiedMint === receiveToken.mint ? (
-                <Check size={10} aria-hidden="true" />
-              ) : (
-                <Copy size={10} aria-hidden="true" />
+              {highImpact && (
+                <div>
+                  <span>{t("Price impact")}</span>
+                  <strong className="f-mono wt-neg">
+                    {`${quote.priceImpactPct}%`}
+                  </strong>
+                </div>
               )}
-            </button>
-            <a
-              className="wt-tok-ext-link"
-              href={solscanTokenUrl(receiveToken.mint, cluster)}
-              target="_blank"
-              rel="noopener noreferrer"
-              data-tooltip={t("View on Solscan")}
-              aria-label={t("View on Solscan")}
-            >
-              <ExternalLink size={10} aria-hidden="true" />
-            </a>
-          </span>
+              {quote.platformFeeBps && quote.platformFeeBps > 0 ? (
+                <div>
+                  <span>{t("Fased fee")}</span>
+                  <strong className="f-mono">
+                    {`${(quote.platformFeeBps / 100).toFixed(2)}%${quote.platformFeeHuman && quote.platformFeeSymbol ? ` (${quote.platformFeeHuman} ${quote.platformFeeSymbol})` : ""}`}
+                  </strong>
+                </div>
+              ) : null}
+              {quote.routeHops.length > 0 && (
+                <div>
+                  <span>{t("Route")}</span>
+                  <strong className="f-mono">
+                    {quote.routeHops.join(" → ")}
+                  </strong>
+                </div>
+              )}
+            </>
+          )}
+          {!compact && (
+            <>
+              <div>
+                <span>{t("Token status")}</span>
+                <span className="wt-addr-actions-inline f-mono">
+                  {receiveToken.verified ? (
+                    <span className="wt-tok-status-ok">
+                      <ShieldCheck size={11} aria-hidden="true" />
+                      <span>{t("Verified")}</span>
+                    </span>
+                  ) : (
+                    <span className="wt-wmeta-note">{t("Unverified")}</span>
+                  )}
+                  {receiveToken.organicLabel && (
+                    <span className="f-pill">{`Org: ${receiveToken.organicLabel}`}</span>
+                  )}
+                  {receiveToken.liquidityUsd &&
+                  receiveToken.liquidityUsd > 0 ? (
+                    <span>{`Liq ${formatCompactUsd(receiveToken.liquidityUsd)}`}</span>
+                  ) : null}
+                  {receiveToken.marketCapUsd &&
+                  receiveToken.marketCapUsd > 0 ? (
+                    <span>{`MCap ${formatCompactUsd(receiveToken.marketCapUsd)}`}</span>
+                  ) : null}
+                  {receiveToken.freezeAuthorityDisabled === false && (
+                    <span className="wt-neg">{t("Freezable")}</span>
+                  )}
+                </span>
+              </div>
+              <div>
+                <span>{t("Token mint")}</span>
+                <span className="wt-addr-actions-inline">
+                  <button
+                    type="button"
+                    className="wt-tok-mint-btn"
+                    data-tooltip={receiveToken.mint}
+                    onClick={() => copyMintAddr(receiveToken.mint)}
+                  >
+                    <strong className="f-mono">
+                      {shortAddress(receiveToken.mint, 6, 6)}
+                    </strong>
+                    {copiedMint === receiveToken.mint ? (
+                      <Check size={10} aria-hidden="true" />
+                    ) : (
+                      <Copy size={10} aria-hidden="true" />
+                    )}
+                  </button>
+                  <a
+                    className="wt-tok-ext-link"
+                    href={solscanTokenUrl(receiveToken.mint, cluster)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-tooltip={t("View on Solscan")}
+                    aria-label={t("View on Solscan")}
+                  >
+                    <ExternalLink size={10} aria-hidden="true" />
+                  </a>
+                </span>
+              </div>
+            </>
+          )}
         </div>
-      </div>
+      )}
 
-      <div className="wt-swap-mev-row">
-        <span className="wt-field-label">{t("MEV protection")}</span>
-        <div className="wt-swap-slip-group">
-          {(
-            [
-              { id: "standard", label: "Standard" },
-              { id: "jito_turbo", label: "Jito" },
-              { id: "helius_sender", label: "Helius" },
-            ] as const
-          ).map((m) => (
-            <button
-              key={m.id}
-              type="button"
-              data-testid={`sol-mev-${m.id}`}
-              className={`trade-mini-btn${mevProtectMode === m.id ? " is-selected" : ""}`}
-              aria-pressed={mevProtectMode === m.id}
-              onClick={() => setMevProtectMode(m.id)}
+      {compact ? (
+        <>
+          <button
+            type="button"
+            className={`trd-sol-exec-bar${execSettingsOpen ? " is-open" : ""}`}
+            data-testid="sol-exec-settings-toggle"
+            aria-expanded={execSettingsOpen}
+            onClick={() => setExecSettingsOpen((v) => !v)}
+          >
+            <span className="trd-sol-exec-bar-left f-mono">
+              <SlidersHorizontal size={12} aria-hidden="true" />
+              <span>
+                {`${t("Slip")} ${dynamicSlippage ? t("Dyn") : `${(slippageBps / 100).toFixed(slippageBps % 100 === 0 ? 1 : 2).replace(/\.0$/, "")}%`} · ${mevProtectMode === "jito_turbo" ? "Jito" : mevProtectMode === "helius_sender" ? "Helius" : t("Standard")}${fastSwap ? ` · ${t("Fast")}` : ""}`}
+              </span>
+            </span>
+            <ChevronDown size={12} aria-hidden="true" />
+          </button>
+          {execSettingsOpen && (
+            <div
+              className="trd-sol-exec-drawer"
+              data-testid="sol-exec-settings-drawer"
             >
-              {m.label}
-            </button>
-          ))}
-        </div>
-      </div>
+              <div className="trd-sol-exec-row">
+                <span className="wt-field-label">{t("Slippage")}</span>
+                <div className="wt-swap-slip-group">
+                  {[10, 50, 100].map((bps) => (
+                    <button
+                      key={bps}
+                      type="button"
+                      className={`trade-mini-btn${slippageBps === bps && !dynamicSlippage ? " is-selected" : ""}`}
+                      aria-pressed={slippageBps === bps && !dynamicSlippage}
+                      onClick={() => {
+                        setSlippageBps(bps);
+                        setCustomSlippagePct(String(bps / 100));
+                        setDynamicSlippage(false);
+                      }}
+                    >
+                      {`${bps / 100}%`}
+                    </button>
+                  ))}
+                  <input
+                    aria-label={t("Custom slippage (%)")}
+                    data-testid="sol-custom-slippage-input"
+                    type="number"
+                    min="0.05"
+                    max="25"
+                    step="0.1"
+                    className="trd-mini-num-input mono"
+                    value={customSlippagePct}
+                    onChange={(e) => {
+                      setCustomSlippagePct(e.target.value);
+                      const pct = Number(e.target.value);
+                      if (Number.isFinite(pct) && pct >= 0.05 && pct <= 25) {
+                        setSlippageBps(Math.round(pct * 100));
+                        setDynamicSlippage(false);
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    data-testid="sol-dynamic-slippage-toggle"
+                    className={`trade-mini-btn${dynamicSlippage ? " is-selected" : ""}`}
+                    aria-pressed={dynamicSlippage}
+                    onClick={() => setDynamicSlippage((v) => !v)}
+                  >
+                    {t("Dyn")}
+                  </button>
+                </div>
+              </div>
+              <div className="wt-swap-mev-row">
+                <span className="wt-field-label">{t("MEV protection")}</span>
+                <div className="wt-swap-slip-group">
+                  {(
+                    [
+                      { id: "standard", label: "Standard" },
+                      { id: "jito_turbo", label: "Jito" },
+                      { id: "helius_sender", label: "Helius" },
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      data-testid={`sol-mev-${m.id}`}
+                      className={`trade-mini-btn${mevProtectMode === m.id ? " is-selected" : ""}`}
+                      aria-pressed={mevProtectMode === m.id}
+                      onClick={() => setMevProtectMode(m.id)}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="trade-ticket-pair">
+                <label>
+                  <span>{t("Jito / MEV tip (SOL)")}</span>
+                  <input
+                    aria-label={t("Jito / MEV tip (SOL)")}
+                    data-testid="sol-jito-tip-input"
+                    type="number"
+                    min="0"
+                    max="0.005"
+                    step="0.0001"
+                    value={jitoTipSol}
+                    onChange={(e) => setJitoTipSol(e.target.value)}
+                  />
+                </label>
+                <label>
+                  <span>{t("Priority fee (SOL)")}</span>
+                  <input
+                    aria-label={t("Priority fee (SOL)")}
+                    data-testid="sol-priority-fee-input"
+                    type="number"
+                    min="0"
+                    max="0.00495"
+                    step="0.00005"
+                    value={priorityFeeSol}
+                    onChange={(e) => setPriorityFeeSol(e.target.value)}
+                  />
+                </label>
+              </div>
+              <label
+                className="wt-checkbox-row"
+                title={t(
+                  "Skip redundant preflight simulation when quote is less than 3 seconds old (policy and balance checks still apply)",
+                )}
+              >
+                <input
+                  type="checkbox"
+                  data-testid="solana-fast-swap-toggle"
+                  checked={fastSwap}
+                  onChange={(e) => setFastSwap(e.target.checked)}
+                />
+                <span>{t("Fast Swap")}</span>
+              </label>
+            </div>
+          )}
+        </>
+      ) : (
+        <>
+          <div className="wt-swap-mev-row">
+            <span className="wt-field-label">{t("MEV protection")}</span>
+            <div className="wt-swap-slip-group">
+              {(
+                [
+                  { id: "standard", label: "Standard" },
+                  { id: "jito_turbo", label: "Jito" },
+                  { id: "helius_sender", label: "Helius" },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  data-testid={`sol-mev-${m.id}`}
+                  className={`trade-mini-btn${mevProtectMode === m.id ? " is-selected" : ""}`}
+                  aria-pressed={mevProtectMode === m.id}
+                  onClick={() => setMevProtectMode(m.id)}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          </div>
 
-      <div className="trade-ticket-pair">
-        <label>
-          <span>{t("Jito / MEV tip (SOL)")}</span>
-          <input
-            aria-label={t("Jito / MEV tip (SOL)")}
-            data-testid="sol-jito-tip-input"
-            type="number"
-            min="0"
-            max="0.005"
-            step="0.0001"
-            value={jitoTipSol}
-            onChange={(e) => setJitoTipSol(e.target.value)}
-          />
-        </label>
-        <label>
-          <span>{t("Priority fee (SOL)")}</span>
-          <input
-            aria-label={t("Priority fee (SOL)")}
-            data-testid="sol-priority-fee-input"
-            type="number"
-            min="0"
-            max="0.00495"
-            step="0.00005"
-            value={priorityFeeSol}
-            onChange={(e) => setPriorityFeeSol(e.target.value)}
-          />
-        </label>
-      </div>
+          <div className="trade-ticket-pair">
+            <label>
+              <span>{t("Jito / MEV tip (SOL)")}</span>
+              <input
+                aria-label={t("Jito / MEV tip (SOL)")}
+                data-testid="sol-jito-tip-input"
+                type="number"
+                min="0"
+                max="0.005"
+                step="0.0001"
+                value={jitoTipSol}
+                onChange={(e) => setJitoTipSol(e.target.value)}
+              />
+            </label>
+            <label>
+              <span>{t("Priority fee (SOL)")}</span>
+              <input
+                aria-label={t("Priority fee (SOL)")}
+                data-testid="sol-priority-fee-input"
+                type="number"
+                min="0"
+                max="0.00495"
+                step="0.00005"
+                value={priorityFeeSol}
+                onChange={(e) => setPriorityFeeSol(e.target.value)}
+              />
+            </label>
+          </div>
 
-      <label
-        className="wt-checkbox-row"
-        title={t(
-          "Skip redundant preflight simulation when quote is less than 3 seconds old (policy and balance checks still apply)",
-        )}
-      >
-        <input
-          type="checkbox"
-          data-testid="solana-fast-swap-toggle"
-          checked={fastSwap}
-          onChange={(e) => setFastSwap(e.target.checked)}
-        />
-        <span>{t("Fast Swap")}</span>
-      </label>
+          <label
+            className="wt-checkbox-row"
+            title={t(
+              "Skip redundant preflight simulation when quote is less than 3 seconds old (policy and balance checks still apply)",
+            )}
+          >
+            <input
+              type="checkbox"
+              data-testid="solana-fast-swap-toggle"
+              checked={fastSwap}
+              onChange={(e) => setFastSwap(e.target.checked)}
+            />
+            <span>{t("Fast Swap")}</span>
+          </label>
+        </>
+      )}
 
-      {tokenAudit && (
+      {!compact && tokenAudit && (
         <div className="trd-sol-audit-card" data-testid="sol-token-audit-card">
           <div className="trd-sol-audit-head">
             <span className="trd-sol-audit-title">
@@ -1245,21 +1423,51 @@ export function SolanaSwapComposer({
             </button>
           </div>
           <div className="trd-sol-audit-grid mono">
-            <span>
-              {`Mint: ${tokenAudit.mintAuthorityDisabled === true ? "Off" : tokenAudit.mintAuthorityDisabled === false ? "Active" : "—"}`}
-            </span>
-            <span>
-              {`Freeze: ${tokenAudit.freezeAuthorityDisabled === true ? "Off" : tokenAudit.freezeAuthorityDisabled === false ? "Active" : "—"}`}
-            </span>
+            <div>
+              <span className="subtle">{t("Mint Auth")}</span>
+              <strong>
+                {tokenAudit.mintAuthorityDisabled === true
+                  ? t("Revoked")
+                  : tokenAudit.mintAuthorityDisabled === false
+                    ? t("Active")
+                    : "—"}
+              </strong>
+            </div>
+            <div>
+              <span className="subtle">{t("Freeze Auth")}</span>
+              <strong>
+                {tokenAudit.freezeAuthorityDisabled === true
+                  ? t("Revoked")
+                  : tokenAudit.freezeAuthorityDisabled === false
+                    ? t("Active")
+                    : "—"}
+              </strong>
+            </div>
             {typeof tokenAudit.lpLockedPct === "number" && (
-              <span>{`LP: ${tokenAudit.lpLockedPct.toFixed(1)}%`}</span>
+              <div>
+                <span className="subtle">{t("LP Locked")}</span>
+                <strong>{`${tokenAudit.lpLockedPct.toFixed(1)}%`}</strong>
+              </div>
             )}
             {typeof tokenAudit.top10HoldersPct === "number" && (
-              <span>{`Top10: ${tokenAudit.top10HoldersPct.toFixed(1)}%`}</span>
+              <div>
+                <span className="subtle">{t("Top 10")}</span>
+                <strong>{`${tokenAudit.top10HoldersPct.toFixed(1)}%`}</strong>
+              </div>
             )}
-            {tokenAudit.isToken2022 && <span>T-2022</span>}
+            {tokenAudit.isToken2022 && (
+              <div>
+                <span className="subtle">{t("Program")}</span>
+                <strong>T-2022</strong>
+              </div>
+            )}
             {tokenAudit.transferFeeBps ? (
-              <span className="wt-neg">{`Tax: ${(tokenAudit.transferFeeBps / 100).toFixed(2)}%`}</span>
+              <div>
+                <span className="subtle">{t("Transfer Tax")}</span>
+                <strong className="wt-neg">
+                  {`${(tokenAudit.transferFeeBps / 100).toFixed(2)}%`}
+                </strong>
+              </div>
             ) : null}
           </div>
           {tokenAudit.risks.length > 0 && (
@@ -1384,7 +1592,7 @@ export function SolanaSwapComposer({
                         slippageBps,
                         dynamicSlippage,
                         mevProtectMode,
-                        mevTipLamports,
+                        mevTipLamports: effectiveMevTipLamports,
                         maxPriorityFeeLamports: maxPriorityFeeLamportsStr
                           ? Number(maxPriorityFeeLamportsStr)
                           : undefined,
@@ -1421,7 +1629,7 @@ export function SolanaSwapComposer({
                         slippageBps,
                         dynamicSlippage,
                         mevProtectMode,
-                        mevTipLamports,
+                        mevTipLamports: effectiveMevTipLamports,
                         maxPriorityFeeLamports: maxPriorityFeeLamportsStr
                           ? Number(maxPriorityFeeLamportsStr)
                           : undefined,
@@ -1441,10 +1649,20 @@ export function SolanaSwapComposer({
                   className="trd-sol-fanout-results"
                   data-testid="sol-fanout-result"
                 >
-                  <div className="mono f-muted">
-                    {fanoutRes.dryRun
-                      ? `${t("Quoted")}: ${fanoutRes.quoted} · ${t("Skipped")}: ${fanoutRes.skipped} · ${t("Failed")}: ${fanoutRes.failed}`
-                      : `${t("Executed")}: ${fanoutRes.executed} · ${t("Skipped")}: ${fanoutRes.skipped} · ${t("Failed")}: ${fanoutRes.failed}`}
+                  <div className="trd-sol-fanout-head mono f-muted">
+                    <span>
+                      {fanoutRes.dryRun
+                        ? `${t("Quoted")}: ${fanoutRes.quoted} · ${t("Skipped")}: ${fanoutRes.skipped} · ${t("Failed")}: ${fanoutRes.failed}`
+                        : `${t("Executed")}: ${fanoutRes.executed} · ${t("Skipped")}: ${fanoutRes.skipped} · ${t("Failed")}: ${fanoutRes.failed}`}
+                    </span>
+                    <button
+                      type="button"
+                      className="icon-button"
+                      aria-label={t("Dismiss")}
+                      onClick={() => setFanoutRes(null)}
+                    >
+                      <X size={11} aria-hidden="true" />
+                    </button>
                   </div>
                   {(fanoutRes.results ?? []).length > 0 && (
                     <ul className="trd-sol-fanout-list">
@@ -1470,6 +1688,19 @@ export function SolanaSwapComposer({
                               : item.outAmountHuman
                                 ? `${item.status} → ${item.outAmountHuman}`
                                 : item.status}
+                            {item.txSignature && (
+                              <>
+                                {" · "}
+                                <a
+                                  href={`https://solscan.io/tx/${encodeURIComponent(item.txSignature)}${cluster === "devnet" ? "?cluster=devnet" : ""}`}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="trd-link-btn mono"
+                                >
+                                  Solscan
+                                </a>
+                              </>
+                            )}
                           </span>
                         </li>
                       ))}
@@ -1482,37 +1713,39 @@ export function SolanaSwapComposer({
         </div>
       )}
 
-      <button
-        type="button"
-        className="wt-btn-rose"
-        disabled={
-          busy ||
-          quoting ||
-          !amount.trim() ||
-          Number(amount) <= 0 ||
-          payToken.mint === receiveToken.mint
-        }
-        onClick={() =>
-          void onSubmitSwap({
-            walletId,
-            inputMint: payToken.mint,
-            outputMint: receiveToken.mint,
-            amountHuman: amount.trim(),
-            inputDecimals: payToken.decimals,
-            outputDecimals: receiveToken.decimals,
-            slippageBps,
-            dynamicSlippage,
-            mevProtectMode,
-            mevTipLamports,
-            maxPriorityFeeLamports: maxPriorityFeeLamportsStr,
-            prepareReview: true,
-            ...(fastSwap ? { fastSwap: true } : {}),
-          })
-        }
-      >
-        {submitLabel ||
-          `${t("Swap")} ${payToken.symbol} → ${receiveToken.symbol}`}
-      </button>
+      <div className="wt-swap-cta-sticky">
+        <button
+          type="button"
+          className="wt-btn-rose"
+          disabled={
+            busy ||
+            quoting ||
+            !amount.trim() ||
+            Number(amount) <= 0 ||
+            payToken.mint === receiveToken.mint
+          }
+          onClick={() =>
+            void onSubmitSwap({
+              walletId,
+              inputMint: payToken.mint,
+              outputMint: receiveToken.mint,
+              amountHuman: amount.trim(),
+              inputDecimals: payToken.decimals,
+              outputDecimals: receiveToken.decimals,
+              slippageBps,
+              dynamicSlippage,
+              mevProtectMode,
+              mevTipLamports: effectiveMevTipLamports,
+              maxPriorityFeeLamports: maxPriorityFeeLamportsStr,
+              prepareReview: true,
+              ...(fastSwap ? { fastSwap: true } : {}),
+            })
+          }
+        >
+          {submitLabel ||
+            `${t("Swap")} ${payToken.symbol} → ${receiveToken.symbol}`}
+        </button>
+      </div>
     </div>
   );
 }

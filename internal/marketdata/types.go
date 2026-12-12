@@ -219,11 +219,15 @@ type CandleSeries struct {
 
 // TradeTick represents an individual public market trade.
 type TradeTick struct {
-	ID    string  `json:"id"`
-	Time  int64   `json:"time"` // Unix milliseconds.
-	Price float64 `json:"price"`
-	Size  float64 `json:"size"`
-	Side  string  `json:"side"` // "buy" or "sell"
+	ID          string  `json:"id"`
+	Time        int64   `json:"time"` // Unix milliseconds.
+	Price       float64 `json:"price"`
+	Size        float64 `json:"size"`
+	Side        string  `json:"side"` // "buy" or "sell"
+	TxHash      string  `json:"txHash,omitempty"`
+	Maker       string  `json:"maker,omitempty"`
+	ValueUSD    float64 `json:"valueUsd,omitempty"`
+	PoolAddress string  `json:"poolAddress,omitempty"`
 }
 
 // OrderBookLevel represents an aggregated price level on one side of the book.

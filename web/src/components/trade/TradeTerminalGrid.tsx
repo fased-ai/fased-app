@@ -223,6 +223,7 @@ export function TradeTerminalGrid({
   onToggleSolanaTrigger,
   onCancelSolanaTrigger,
   onDeleteSolanaTrigger,
+  onReconcileSolanaTriggers,
   onClosePaperPosition,
   onReversePaperPosition,
   onUpdatePaperAccount,
@@ -315,6 +316,7 @@ export function TradeTerminalGrid({
     id: string;
     time: number;
     symbol: string;
+    mint?: string;
     side: string;
     amountHuman: string;
     priceUsd?: number;
@@ -486,6 +488,7 @@ export function TradeTerminalGrid({
   onToggleSolanaTrigger: (id: string, status: "active" | "paused") => void;
   onCancelSolanaTrigger: (id: string) => void;
   onDeleteSolanaTrigger: (id: string) => void;
+  onReconcileSolanaTriggers?: () => Promise<void> | void;
   onClosePaperPosition: (posId: string, quantity?: number) => void;
   onReversePaperPosition: (posId: string) => void;
   onUpdatePaperAccount?: (upd: TradePaperAccountUpdate) => Promise<void>;
@@ -856,6 +859,7 @@ export function TradeTerminalGrid({
         onToggleSolanaTrigger={onToggleSolanaTrigger}
         onCancelSolanaTrigger={onCancelSolanaTrigger}
         onDeleteSolanaTrigger={onDeleteSolanaTrigger}
+        onReconcileSolanaTriggers={onReconcileSolanaTriggers}
         onQuickSellSolanaToken={onQuickSellSolanaToken}
         onInstantSellSolanaToken={onInstantSellSolanaToken}
         onSelectSolanaChartToken={onSelectSolanaChartToken}

@@ -262,6 +262,7 @@ export function PositionsWidget({
   onToggleSolanaTrigger,
   onCancelSolanaTrigger,
   onDeleteSolanaTrigger,
+  onReconcileSolanaTriggers,
   onQuickSellSolanaToken,
   onInstantSellSolanaToken,
   onSelectSolanaChartToken,
@@ -285,6 +286,7 @@ export function PositionsWidget({
     id: string;
     time: number;
     symbol: string;
+    mint?: string;
     side: string;
     amountHuman: string;
     priceUsd?: number;
@@ -346,6 +348,7 @@ export function PositionsWidget({
   onToggleSolanaTrigger?: (id: string, nextStatus: "active" | "paused") => void;
   onCancelSolanaTrigger?: (id: string) => void;
   onDeleteSolanaTrigger?: (id: string) => void;
+  onReconcileSolanaTriggers?: () => Promise<void> | void;
   onQuickSellSolanaToken?: (mint: string, pct: number) => void;
   onInstantSellSolanaToken?: (
     mint: string,
@@ -405,6 +408,8 @@ export function PositionsWidget({
     return () => window.clearInterval(id);
   }, [dmsExpiresAtMs]);
   const [confirmCancelAll, setConfirmCancelAll] = useState(false);
+  const [confirmCancelAllTriggers, setConfirmCancelAllTriggers] =
+    useState(false);
 
   function selectTab(next: BottomDockTab) {
     setTab(next);
@@ -510,12 +515,21 @@ export function PositionsWidget({
       tr.status === "armed_exit" ||
       tr.status === "paused",
   );
+  const activeSolTwaps = activeSolTriggers.filter((tr) => tr.kind === "twap");
+  const hasOnchainSolTriggers = activeSolTriggers.some(
+    (tr) =>
+      tr.engine === "onchain_jupiter_v1" ||
+      tr.engine === "onchain_jupiter_recurring",
+  );
 
   const openOrderCount = restingVenueOrders.length + standardOpenPlans.length;
   const triggerCount =
     hlTriggerOrders.length + activeSolTriggers.length + triggerPlans.length;
   const twapCount =
-    venueTwapStates.length + activeTwapPlans.length + venueTwapFills.length;
+    venueTwapStates.length +
+    activeTwapPlans.length +
+    activeSolTwaps.length +
+    venueTwapFills.length;
   const balancesCount =
     (paperAccount ? 1 : 0) +
     paperSpotBalances.length +
@@ -810,6 +824,7 @@ export function PositionsWidget({
     sortDir,
     selectedVenueId,
     selectedVenueName,
+    solanaBalance?.cluster,
   );
   const unifiedFunding = [
     ...venueFunding.map((fn, idx) => ({
@@ -1028,7 +1043,7 @@ export function PositionsWidget({
             pl.quantity,
             pl.status,
           ]),
-          ...solanaTriggers.map((tr) => [
+          ...activeSolTriggers.map((tr) => [
             "Solana",
             `${tr.inputSymbol}->${tr.outputSymbol}`,
             tr.kind,
@@ -1063,6 +1078,15 @@ export function PositionsWidget({
             "",
             pl.id,
             pl.status,
+          ]),
+          ...activeSolTwaps.map((tr) => [
+            `${tr.inputSymbol}->${tr.outputSymbol}`,
+            "SWAP",
+            `${tr.executedSlices || 0}/${tr.totalSlices || 0} (${tr.amountHuman})`,
+            `${tr.intervalSeconds || 0}s`,
+            "",
+            tr.id,
+            tr.status,
           ]),
           ...venueTwapFills.map((tf) => [
             tf.fill.coin,
@@ -1308,6 +1332,57 @@ export function PositionsWidget({
                 data-testid="trade-cancel-all-orders-btn"
                 disabled={tradeBusy}
                 onClick={() => setConfirmCancelAll(true)}
+              >
+                {t("Cancel All")}
+              </button>
+            ))}
+          {tab === "triggers" &&
+            hasOnchainSolTriggers &&
+            onReconcileSolanaTriggers && (
+              <button
+                type="button"
+                className="trade-mini-btn"
+                data-testid="dock-sol-reconcile-btn"
+                disabled={tradeBusy}
+                onClick={() => void onReconcileSolanaTriggers()}
+              >
+                {t("Sync")}
+              </button>
+            )}
+          {tab === "triggers" &&
+            activeSolTriggers.length > 0 &&
+            onCancelSolanaTrigger &&
+            (confirmCancelAllTriggers ? (
+              <div className="trd-dock-row-actions">
+                <button
+                  type="button"
+                  className="trade-danger-btn"
+                  data-testid="trade-cancel-all-triggers-confirm-btn"
+                  disabled={tradeBusy}
+                  onClick={() => {
+                    setConfirmCancelAllTriggers(false);
+                    for (const tr of activeSolTriggers) {
+                      onCancelSolanaTrigger(tr.id);
+                    }
+                  }}
+                >
+                  {t("Confirm")}
+                </button>
+                <button
+                  type="button"
+                  className="trade-mini-btn"
+                  onClick={() => setConfirmCancelAllTriggers(false)}
+                >
+                  {t("Cancel")}
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="trade-danger-btn"
+                data-testid="trade-cancel-all-triggers-btn"
+                disabled={tradeBusy}
+                onClick={() => setConfirmCancelAllTriggers(true)}
               >
                 {t("Cancel All")}
               </button>
@@ -2261,12 +2336,8 @@ export function PositionsWidget({
                   </td>
                 </tr>
               ))}
-              {solanaTriggers.map((tr) => {
-                const isOpen =
-                  tr.status === "active" ||
-                  tr.status === "waiting_entry" ||
-                  tr.status === "armed_exit" ||
-                  tr.status === "paused";
+              {activeSolTriggers.map((tr) => {
+                const isOpen = true;
                 const isOnChain =
                   tr.engine === "onchain_jupiter_v1" ||
                   tr.engine === "onchain_jupiter_recurring";
@@ -2276,23 +2347,39 @@ export function PositionsWidget({
                   tr.intervalSeconds > 0
                     ? ` · ${tr.intervalSeconds >= 3600 ? `${(tr.intervalSeconds / 3600).toFixed(1).replace(/\.0$/, "")}h` : tr.intervalSeconds >= 60 ? `${Math.round(tr.intervalSeconds / 60)}m` : `${tr.intervalSeconds}s`}${tr.nextRunAt && tr.nextRunAt > 0 ? ` (${t("Next")} ${formatShortTime(tr.nextRunAt)})` : ""}`
                     : "";
+                const ladderFilled = (tr.ladderRungs ?? []).filter(
+                  (r) => r.filled,
+                ).length;
                 const triggerSummary =
                   tr.kind === "limit"
                     ? tr.targetMode === "market_cap_usd"
                       ? `MCap ${formatCurrencyUSD(tr.targetMarketCapUsd || 0)}`
                       : formatPrice(tr.targetPriceUsd || 0)
                     : tr.kind === "trailing_stop"
-                      ? `${((tr.trailBps || 0) / 100).toFixed(1)}%`
+                      ? `${((tr.trailBps || 0) / 100).toFixed(1)}%${tr.peakPriceUsd && tr.peakPriceUsd > 0 ? ` (pk ${formatPrice(tr.peakPriceUsd)})` : ""}`
                       : tr.kind === "oco" || tr.kind === "otoco"
                         ? `${formatPrice(tr.takeProfitPriceUsd || 0)} / ${formatPrice(tr.stopLossPriceUsd || 0)}`
-                        : `${tr.executedSlices || 0}/${tr.totalSlices || 0}${cadenceText}`;
+                        : tr.kind === "ladder"
+                          ? `${ladderFilled}/${tr.ladderRungs?.length ?? 0} ${t("rungs")}`
+                          : tr.kind === "grid"
+                            ? `${tr.gridLevels || 0} lvls (${formatPrice(tr.gridLowerUsd || 0)}–${formatPrice(tr.gridUpperUsd || 0)})`
+                            : tr.kind === "ratio_gate"
+                              ? `${formatPrice(tr.targetPriceUsd || 0)} · ${tr.gateSymbol || "BTC"} ${tr.gateDirection === "below" ? "≤" : "≥"} ${formatPrice(tr.gatePriceUsd || 0)}`
+                              : tr.kind === "ejector"
+                                ? `LP -${tr.liquidityDropPct || 0}% · Dump -${((tr.flashDropBps || 0) / 100).toFixed(0)}%`
+                                : `${tr.executedSlices || 0}/${tr.totalSlices || 0}${cadenceText}`;
                 const clusterQ =
-                  solanaBalance?.cluster === "devnet" ? "?cluster=devnet" : "";
+                  (tr.cluster || solanaBalance?.cluster) === "devnet"
+                    ? "?cluster=devnet"
+                    : "";
                 const solscanHref = tr.lastTxSignature
                   ? `https://solscan.io/tx/${encodeURIComponent(tr.lastTxSignature)}${clusterQ}`
                   : tr.onchainOrderPubkey
                     ? `https://solscan.io/account/${encodeURIComponent(tr.onchainOrderPubkey)}${clusterQ}`
                     : "";
+                const chartMint = tr.trackMint || tr.outputMint || tr.inputMint;
+                const chartSym =
+                  tr.trackSymbol || tr.outputSymbol || tr.inputSymbol;
                 return (
                   <tr
                     key={`solt-${tr.id}`}
@@ -2308,9 +2395,23 @@ export function PositionsWidget({
                       </span>
                     </td>
                     <td className="mono">
-                      <strong>
-                        {tr.inputSymbol} → {tr.outputSymbol}
-                      </strong>
+                      {onSelectSolanaChartToken && chartMint ? (
+                        <button
+                          type="button"
+                          className="trd-link-btn mono"
+                          onClick={() =>
+                            onSelectSolanaChartToken(chartMint, chartSym)
+                          }
+                        >
+                          <strong>
+                            {tr.inputSymbol} → {tr.outputSymbol}
+                          </strong>
+                        </button>
+                      ) : (
+                        <strong>
+                          {tr.inputSymbol} → {tr.outputSymbol}
+                        </strong>
+                      )}
                     </td>
                     <td className="mono subtle">{t("Swap")}</td>
                     <td className="mono">{tr.kind.toUpperCase()}</td>
@@ -2385,7 +2486,7 @@ export function PositionsWidget({
         {tab === "triggers" &&
           hlTriggerOrders.length === 0 &&
           triggerPlans.length === 0 &&
-          solanaTriggers.length === 0 && (
+          activeSolTriggers.length === 0 && (
             <p className="subtle trd-dock-empty">{t("No active triggers")}</p>
           )}
 
@@ -2480,6 +2581,63 @@ export function PositionsWidget({
                   </td>
                 </tr>
               ))}
+              {activeSolTwaps.map((tr) => (
+                <tr key={`sol-twap-${tr.id}`}>
+                  <td className="mono">
+                    {onSelectSolanaChartToken ? (
+                      <button
+                        type="button"
+                        className="trd-link-btn mono"
+                        onClick={() =>
+                          onSelectSolanaChartToken(
+                            tr.trackMint || tr.outputMint || tr.inputMint,
+                            tr.trackSymbol || tr.outputSymbol || tr.inputSymbol,
+                          )
+                        }
+                      >
+                        <strong>
+                          {tr.inputSymbol} → {tr.outputSymbol}
+                        </strong>
+                      </button>
+                    ) : (
+                      <strong>
+                        {tr.inputSymbol} → {tr.outputSymbol}
+                      </strong>
+                    )}{" "}
+                    <span className="trade-source-pill">Solana</span>
+                  </td>
+                  <td className="mono subtle">{t("Swap")}</td>
+                  <td className="is-num mono">
+                    {`${tr.executedSlices || 0}/${tr.totalSlices || 0} (${tr.amountHuman})`}
+                  </td>
+                  <td className="is-num mono subtle">
+                    {tr.intervalSeconds
+                      ? tr.intervalSeconds >= 3600
+                        ? `${(tr.intervalSeconds / 3600).toFixed(1).replace(/\.0$/, "")}h`
+                        : tr.intervalSeconds >= 60
+                          ? `${Math.round(tr.intervalSeconds / 60)}m`
+                          : `${tr.intervalSeconds}s`
+                      : "—"}
+                  </td>
+                  <td className="is-num mono subtle">
+                    {tr.jitterPct ? `±${tr.jitterPct}%` : "—"}
+                  </td>
+                  <td className="mono subtle">{tr.id.slice(0, 10)}</td>
+                  <td className="mono subtle">{tr.status}</td>
+                  <td className="is-num">
+                    {onCancelSolanaTrigger && (
+                      <button
+                        type="button"
+                        className="trade-mini-btn"
+                        disabled={tradeBusy}
+                        onClick={() => onCancelSolanaTrigger(tr.id)}
+                      >
+                        {t("Cancel")}
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
               {venueTwapFills.map((tf, idx) => (
                 <tr key={`htwap-${tf.twapId}-${tf.fill.time}-${idx}`}>
                   <td className="mono">
@@ -2525,6 +2683,7 @@ export function PositionsWidget({
         {tab === "twap" &&
           venueTwapStates.length === 0 &&
           activeTwapPlans.length === 0 &&
+          activeSolTwaps.length === 0 &&
           venueTwapFills.length === 0 && (
             <p className="subtle trd-dock-empty">{t("No TWAP activity")}</p>
           )}
@@ -2697,9 +2856,11 @@ export function PositionsWidget({
                         </td>
                         <td
                           className={`is-num mono ${
-                            solPnl && solPnl.unrealizedPnlUsd >= 0
-                              ? "wt-pos"
-                              : "wt-neg"
+                            solPnl && solPnl.avgEntryUsd > 0
+                              ? solPnl.unrealizedPnlUsd >= 0
+                                ? "wt-pos"
+                                : "wt-neg"
+                              : "subtle"
                           }`}
                         >
                           {solPnl && solPnl.avgEntryUsd > 0 ? (
@@ -2810,8 +2971,8 @@ export function PositionsWidget({
                                   className="trade-danger-btn"
                                   data-testid={`sol-holding-instant-sell-${tok.mint}`}
                                   disabled={tradeBusy}
-                                  aria-label={t("Sell 100%")}
-                                  title={t("Sell 100%")}
+                                  aria-label={t("Instant sell 100%")}
+                                  title={t("Instant sell 100%")}
                                   onClick={() =>
                                     void onInstantSellSolanaToken(tok.mint, 100)
                                   }
@@ -2882,7 +3043,21 @@ export function PositionsWidget({
                     <td className="mono subtle">{formatShortTime(row.time)}</td>
                     <td className="mono">{row.venueLabel}</td>
                     <td className="mono">
-                      {onSelectSymbol && row.venueId ? (
+                      {row.venueId === "solana" &&
+                      row.solMint &&
+                      onSelectSolanaChartToken ? (
+                        <button
+                          type="button"
+                          className="trd-link-btn mono"
+                          onClick={() =>
+                            onSelectSolanaChartToken(row.solMint!, row.symbol)
+                          }
+                        >
+                          <strong>{row.symbol}</strong>
+                        </button>
+                      ) : onSelectSymbol &&
+                        row.venueId &&
+                        row.venueId !== "solana" ? (
                         <button
                           type="button"
                           className="trd-link-btn mono"
@@ -2986,7 +3161,21 @@ export function PositionsWidget({
                       )}
                     </td>
                     <td className="mono">
-                      {onSelectSymbol && f.venueId ? (
+                      {f.venueId === "solana" &&
+                      f.solMint &&
+                      onSelectSolanaChartToken ? (
+                        <button
+                          type="button"
+                          className="trd-link-btn mono"
+                          onClick={() =>
+                            onSelectSolanaChartToken(f.solMint!, f.symbol)
+                          }
+                        >
+                          <strong>{f.symbol}</strong>
+                        </button>
+                      ) : onSelectSymbol &&
+                        f.venueId &&
+                        f.venueId !== "solana" ? (
                         <button
                           type="button"
                           className="trd-link-btn mono"
@@ -3090,6 +3279,7 @@ function useMemoFillRows(
     id: string;
     time: number;
     symbol: string;
+    mint?: string;
     side: string;
     amountHuman: string;
     priceUsd?: number;
@@ -3101,13 +3291,16 @@ function useMemoFillRows(
   sortDir: SortDir,
   venueId = "hyperliquid",
   venueLabel = "Hyperliquid",
+  solanaCluster?: string,
 ) {
+  const solClusterQ = solanaCluster === "devnet" ? "?cluster=devnet" : "";
   const rows: Array<{
     key: string;
     time: number;
     venueId?: string;
     venueLabel: string;
     symbol: string;
+    solMint?: string;
     dir: string;
     role?: "Maker" | "Taker";
     price: number;
@@ -3152,6 +3345,7 @@ function useMemoFillRows(
       venueId: "solana",
       venueLabel: `Solana (${sf.status})`,
       symbol: sf.symbol,
+      solMint: sf.mint,
       dir: sf.side,
       role: "Taker" as const,
       price: sf.priceUsd ?? 0,
@@ -3160,7 +3354,7 @@ function useMemoFillRows(
       feeUsd: sf.feeUsd ?? 0,
       pnlUsd: 0,
       txHref: sf.txSignature
-        ? `https://solscan.io/tx/${encodeURIComponent(sf.txSignature)}`
+        ? `https://solscan.io/tx/${encodeURIComponent(sf.txSignature)}${solClusterQ}`
         : undefined,
     })),
   ];
@@ -3244,6 +3438,7 @@ function useMemoOrderHistoryRows(
       venueId?: string;
       venueLabel: string;
       symbol: string;
+      solMint?: string;
       side: "buy" | "sell";
       orderTypeLabel: string;
       reduceOnly?: boolean;
@@ -3363,6 +3558,7 @@ function useMemoOrderHistoryRows(
           tr.outputSymbol && tr.inputSymbol
             ? `${tr.inputSymbol}→${tr.outputSymbol}`
             : tr.outputSymbol || tr.inputSymbol || "SOL",
+        solMint: tr.trackMint || tr.outputMint || tr.inputMint,
         side:
           tr.inputSymbol === "SOL" ||
           tr.inputSymbol === "USDC" ||

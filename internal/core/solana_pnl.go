@@ -76,7 +76,7 @@ func computeConfirmedSolanaMarkers(
 			continue
 		}
 		opLower := strings.ToLower(strings.TrimSpace(e.Operation))
-		if !strings.Contains(opLower, "swap") && e.Operation != "jupiter.triggerV1" && e.Operation != "jupiter.recurringV1" {
+		if !strings.Contains(opLower, "swap") {
 			continue
 		}
 		sig := strings.TrimSpace(e.TxSignature)
@@ -400,7 +400,7 @@ func (s *Store) BuildWalletSolanaPnL(ctx context.Context, walletID string) (Wall
 			continue
 		}
 		opLower := strings.ToLower(strings.TrimSpace(e.Operation))
-		if !strings.Contains(opLower, "swap") && e.Operation != "jupiter.triggerV1" && e.Operation != "jupiter.recurringV1" {
+		if !strings.Contains(opLower, "swap") {
 			continue
 		}
 		if m := strings.TrimSpace(e.Mint); m != "" {

@@ -15,7 +15,6 @@ import { useCore } from "../../core";
 import { useUI } from "../../ui-preferences";
 import { formatCurrencyUSD } from "../../quantlab-desk";
 import {
-  formatCompactMarketCap,
   formatHyperliquidFunding8h,
   formatMarketPrice,
   isReferenceOnlyVenue,
@@ -54,7 +53,6 @@ import {
   type TradeTakeProfitLeg,
 } from "../../trade-engine";
 import { SolanaSwapComposer } from "../wallets/SolanaSwapComposer";
-import { TokenAvatar } from "../wallets/TokenAvatar";
 import { shortAddress } from "../wallets/wallet-helpers";
 import { SolanaTriggersComposer } from "./SolanaTriggersComposer";
 import { SegmentedSlider } from "./SegmentedSlider";
@@ -86,6 +84,36 @@ const ADVANCED_STRATEGIES: readonly {
   { id: "dca", label: "DCA" },
   { id: "twap", label: "TWAP" },
 ];
+
+type SolanaOrderMode =
+  | "swap"
+  | "limit"
+  | "ladder"
+  | "trailing_stop"
+  | "oco"
+  | "dca"
+  | "twap"
+  | "grid"
+  | "ratio_gate"
+  | "ejector";
+
+const SOLANA_PRIMARY_MODES: readonly { id: SolanaOrderMode; label: string }[] =
+  [
+    { id: "swap", label: "Swap" },
+    { id: "limit", label: "Limit" },
+    { id: "dca", label: "DCA" },
+  ];
+
+const SOLANA_ADVANCED_MODES: readonly { id: SolanaOrderMode; label: string }[] =
+  [
+    { id: "trailing_stop", label: "Trailing" },
+    { id: "oco", label: "OCO" },
+    { id: "ladder", label: "Ladder" },
+    { id: "twap", label: "TWAP" },
+    { id: "grid", label: "Grid" },
+    { id: "ratio_gate", label: "BTC-Gate" },
+    { id: "ejector", label: "Ejector" },
+  ];
 
 function formatFundingCountdown(): string {
   const nowSec = Math.floor(Date.now() / 1000);
@@ -239,18 +267,8 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [customVaultOpen, setCustomVaultOpen] = useState(false);
   const [customVaultDraft, setCustomVaultDraft] = useState("");
-  const [solanaTab, setSolanaTab] = useState<
-    | "swap"
-    | "limit"
-    | "ladder"
-    | "trailing_stop"
-    | "oco"
-    | "dca"
-    | "twap"
-    | "grid"
-    | "ratio_gate"
-    | "ejector"
-  >("swap");
+  const [solanaTab, setSolanaTab] = useState<SolanaOrderMode>("swap");
+  const [solModeMenuOpen, setSolModeMenuOpen] = useState(false);
   const [strategy, setStrategy] = useState<TradeStrategy>("market");
   const [side, setSide] = useState<TradeSide>("buy");
   const [qty, setQty] = useState("1");
@@ -315,6 +333,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
 
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const stratMenuRef = useRef<HTMLDivElement | null>(null);
+  const solModeMenuRef = useRef<HTMLDivElement | null>(null);
   const limitsMenuRef = useRef<HTMLDivElement | null>(null);
   const userEditedQtyRef = useRef(false);
   const autoSizedKeyRef = useRef("");
@@ -436,7 +455,8 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
   }
 
   useEffect(() => {
-    if (!accountMenuOpen && !stratMenuOpen && !limitsOpen) return;
+    if (!accountMenuOpen && !stratMenuOpen && !solModeMenuOpen && !limitsOpen)
+      return;
     const onDown = (e: Event) => {
       if (
         accountMenuOpen &&
@@ -447,6 +467,12 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
       if (stratMenuOpen && !stratMenuRef.current?.contains(e.target as Node)) {
         setStratMenuOpen(false);
       }
+      if (
+        solModeMenuOpen &&
+        !solModeMenuRef.current?.contains(e.target as Node)
+      ) {
+        setSolModeMenuOpen(false);
+      }
       if (limitsOpen && !limitsMenuRef.current?.contains(e.target as Node)) {
         setLimitsOpen(false);
       }
@@ -455,6 +481,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
       if (e.key === "Escape") {
         setAccountMenuOpen(false);
         setStratMenuOpen(false);
+        setSolModeMenuOpen(false);
         setLimitsOpen(false);
       }
     };
@@ -464,7 +491,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
       document.removeEventListener("pointerdown", onDown);
       document.removeEventListener("keydown", onKey);
     };
-  }, [accountMenuOpen, stratMenuOpen, limitsOpen]);
+  }, [accountMenuOpen, stratMenuOpen, solModeMenuOpen, limitsOpen]);
 
   const accountOptions: TradeAccountOption[] =
     accounts.length > 0
@@ -607,14 +634,28 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
     autoSizedKeyRef.current = "";
   }, [effectiveVenue, effectiveSymbol, accountId]);
 
+  const matchedSolWallet = useMemo(() => {
+    if (!isSolanaWallet || !selectedAccount?.id) return undefined;
+    const rawId = selectedAccount.id.replace(/^@wallet:/, "");
+    return allSolanaWallets.find((w) => w.id === rawId);
+  }, [isSolanaWallet, selectedAccount?.id, allSolanaWallets]);
+
   const hlBaseUnit = useMemo(() => {
+    if (effectiveVenue === "solana" && activeSolanaMeta?.symbol) {
+      return activeSolanaMeta.symbol;
+    }
     if (effectiveInstrument?.base) {
       return effectiveInstrument.base;
     }
     const raw = effectiveSymbol.trim();
     if (raw.includes(":")) return raw.split(":", 2)[1];
     return raw.replace(/-USDC$/i, "").replace(/-PERP$/i, "") || raw;
-  }, [effectiveInstrument?.base, effectiveSymbol]);
+  }, [
+    effectiveVenue,
+    activeSolanaMeta?.symbol,
+    effectiveInstrument?.base,
+    effectiveSymbol,
+  ]);
 
   const liveQuote = useLivePrice(effectiveVenue, effectiveSymbol, {
     coinId: effectiveInstrument?.coinId,
@@ -623,7 +664,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
   const liveMarkPrice =
     liveQuote?.price ??
     effectiveInstrument?.markPrice ??
-    (isSolanaWallet ? (activeSolanaMeta?.priceUsd ?? 0) : 0);
+    (effectiveVenue === "solana" ? (activeSolanaMeta?.priceUsd ?? 0) : 0);
 
   // Auto-size untouched default quantity to a safe order notional (~$25 on live venue accounts,
   // ~$100 on paper) so high-priced assets like BTC never default to "1 BTC" ($46,000+).
@@ -1410,6 +1451,56 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                 data-testid="trade-limits-popover"
               >
                 <div className="wt-kv-rows">
+                  {isSolanaWallet && matchedSolWallet && (
+                    <>
+                      {solanaBalance && (
+                        <div>
+                          <span>{t("Balance")}</span>
+                          <strong className="mono">
+                            {`${Number(solanaBalance.sol || 0).toFixed(3)} SOL${typeof solanaBalance.totalUsd === "number" && solanaBalance.totalUsd > 0 ? ` · ${formatCurrencyUSD(solanaBalance.totalUsd)}` : ""}`}
+                          </strong>
+                        </div>
+                      )}
+                      {matchedSolWallet.policy?.solCap?.maxPerTxRaw && (
+                        <div>
+                          <span>{t("Max per tx")}</span>
+                          <strong className="mono">
+                            {`${(Number(matchedSolWallet.policy.solCap.maxPerTxRaw) / 1e9).toFixed(3).replace(/\.?0+$/, "")} SOL`}
+                          </strong>
+                        </div>
+                      )}
+                      {typeof matchedSolWallet.policy?.maxDailyUsd ===
+                        "number" &&
+                        matchedSolWallet.policy.maxDailyUsd > 0 && (
+                          <div>
+                            <span>{t("Daily cap")}</span>
+                            <strong className="mono">
+                              {formatCurrencyUSD(
+                                matchedSolWallet.policy.maxDailyUsd,
+                              )}
+                            </strong>
+                          </div>
+                        )}
+                      {typeof matchedSolWallet.policy?.maxSlippageBps ===
+                        "number" &&
+                        matchedSolWallet.policy.maxSlippageBps > 0 && (
+                          <div>
+                            <span>{t("Max slippage")}</span>
+                            <strong className="mono">
+                              {`${(matchedSolWallet.policy.maxSlippageBps / 100).toFixed(2)}%`}
+                            </strong>
+                          </div>
+                        )}
+                      {matchedSolWallet.policy?.minReserveLamports && (
+                        <div>
+                          <span>{t("Min SOL reserve")}</span>
+                          <strong className="mono">
+                            {`${(Number(matchedSolWallet.policy.minReserveLamports) / 1e9).toFixed(4).replace(/\.?0+$/, "")} SOL`}
+                          </strong>
+                        </div>
+                      )}
+                    </>
+                  )}
                   {selectedVenueAccount && (
                     <>
                       <div>
@@ -1756,56 +1847,6 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
           </div>
         ) : (
           <>
-            {normVenue === "solana" && activeSolanaMeta && (
-              <div
-                className="trd-sol-meta-strip"
-                data-testid="trade-solana-meta-strip"
-              >
-                <div className="trd-sol-meta-id">
-                  <TokenAvatar
-                    mint={activeSolanaMeta.mint}
-                    symbol={activeSolanaMeta.symbol || symbol}
-                    logoUri={activeSolanaMeta.logoUri}
-                    size={20}
-                  />
-                  <strong>
-                    {activeSolanaMeta.symbol ||
-                      shortAddress(activeSolanaMeta.mint)}
-                  </strong>
-                  {activeSolanaMeta.verified && (
-                    <ShieldCheck
-                      size={12}
-                      className="wt-pos"
-                      aria-label={t("Verified")}
-                    />
-                  )}
-                  {activeSolanaMeta.freezeAuthorityDisabled === false && (
-                    <span className="trd-sol-warn-badge">{t("Freezable")}</span>
-                  )}
-                </div>
-                <div className="trd-sol-meta-nums mono">
-                  {(liveQuote?.price ?? activeSolanaMeta.priceUsd ?? 0) > 0 && (
-                    <span>
-                      $
-                      {formatMarketPrice(
-                        liveQuote?.price ?? activeSolanaMeta.priceUsd!,
-                      )}
-                    </span>
-                  )}
-                  {(activeSolanaMeta.marketCapUsd ?? 0) > 0 && (
-                    <span className="subtle">
-                      {`${t("MCap")} ${formatCompactMarketCap(activeSolanaMeta.marketCapUsd!)}`}
-                    </span>
-                  )}
-                  {(activeSolanaMeta.liquidityUsd ?? 0) > 0 && (
-                    <span className="subtle">
-                      {`${t("Liq")} ${formatCompactMarketCap(activeSolanaMeta.liquidityUsd!)}`}
-                    </span>
-                  )}
-                </div>
-              </div>
-            )}
-
             {execMode === "live" &&
               (((isHlVenue || isLighterVenue) &&
                 selectedVenueAccount?.network === "mainnet" &&
@@ -1813,14 +1854,11 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                   mainnetLiveEnabled === false ||
                   selectedVenueAccount.policy.liveTradingEnabled === false)) ||
                 (isSolanaWallet &&
-                  selectedAccountId &&
-                  selectedAccountId.startsWith("@wallet:") &&
+                  matchedSolWallet &&
                   (() => {
-                    const solW = allSolanaWallets.find(
-                      (w) =>
-                        w.id === selectedAccountId.slice("@wallet:".length),
-                    );
-                    const cl = (solW?.rpc?.cluster || "").toLowerCase();
+                    const cl = (
+                      matchedSolWallet.rpc?.cluster || ""
+                    ).toLowerCase();
                     return (
                       cl !== "devnet" &&
                       cl !== "testnet" &&
@@ -2035,78 +2073,90 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
               </div>
             )}
 
-            {isSolanaWallet && (
-              <div className="trd-acct-strip" data-testid="trade-acct-summary">
-                <div className="trd-acct-chips">
-                  <span className="wt-role-chip">Solana</span>
-                  {selectedAccount.role && (
-                    <span className="wt-role-chip">{selectedAccount.role}</span>
-                  )}
-                </div>
-                <div className="trd-acct-metrics mono">
-                  <span>
-                    {solanaBalance
-                      ? `${Number(solanaBalance.sol || 0).toFixed(3)} SOL${typeof solanaBalance.totalUsd === "number" && solanaBalance.totalUsd > 0 ? ` · ${formatCurrencyUSD(solanaBalance.totalUsd)}` : ""}`
-                      : "—"}
-                  </span>
-                </div>
-              </div>
-            )}
-
             {isSolanaWallet ? (
               <div className="trd-swap-stack" data-testid="trade-jupiter-swap">
                 <div
-                  className="wt-chip-group trd-sol-modes"
+                  className="wt-strat-row"
                   role="tablist"
                   aria-label={t("Solana order mode")}
+                  ref={solModeMenuRef}
                 >
-                  {(
-                    [
-                      { id: "swap", label: "Swap" },
-                      { id: "limit", label: "Limit" },
-                      { id: "ladder", label: "Ladder" },
-                      { id: "trailing_stop", label: "Trailing" },
-                      { id: "oco", label: "OCO" },
-                      { id: "dca", label: "DCA" },
-                      { id: "twap", label: "TWAP" },
-                      { id: "grid", label: "Grid" },
-                      { id: "ratio_gate", label: "BTC-Gate" },
-                      { id: "ejector", label: "Ejector" },
-                    ] as const
-                  ).map((m) => (
+                  {SOLANA_PRIMARY_MODES.map((m) => (
                     <button
                       key={m.id}
                       type="button"
                       role="tab"
                       aria-selected={solanaTab === m.id}
-                      className={`trade-mini-btn${solanaTab === m.id ? " is-selected" : ""}`}
-                      onClick={() => setSolanaTab(m.id)}
+                      className={`wt-strat-btn${solanaTab === m.id ? " is-selected" : ""}`}
+                      onClick={() => {
+                        setSolanaTab(m.id);
+                        setSolModeMenuOpen(false);
+                      }}
                     >
                       {t(m.label)}
                     </button>
                   ))}
+                  <div className="trade-tile-menu-anchor wt-strat-more-anchor">
+                    {(() => {
+                      const activeAdvanced = SOLANA_ADVANCED_MODES.find(
+                        (m) => m.id === solanaTab,
+                      );
+                      return (
+                        <button
+                          type="button"
+                          className={`wt-strat-btn wt-strat-more-btn${activeAdvanced ? " is-selected" : ""}`}
+                          aria-haspopup="menu"
+                          aria-expanded={solModeMenuOpen}
+                          data-testid="sol-mode-more-btn"
+                          onClick={() => setSolModeMenuOpen((v) => !v)}
+                        >
+                          <span>{t(activeAdvanced?.label ?? "More")}</span>
+                          <ChevronDown size={11} aria-hidden="true" />
+                        </button>
+                      );
+                    })()}
+                    {solModeMenuOpen && (
+                      <div
+                        className="trade-tile-popover is-list wt-strat-more-menu"
+                        role="menu"
+                        data-testid="sol-mode-more-menu"
+                      >
+                        {SOLANA_ADVANCED_MODES.map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            role="menuitem"
+                            data-testid={`sol-mode-opt-${m.id}`}
+                            className={solanaTab === m.id ? "is-selected" : ""}
+                            onClick={() => {
+                              setSolanaTab(m.id);
+                              setSolModeMenuOpen(false);
+                            }}
+                          >
+                            {t(m.label)}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 {solanaTab === "swap" ? (
                   (() => {
-                    const rawSolWalletId = selectedAccount.id.replace(
-                      /^@wallet:/,
-                      "",
-                    );
-                    const matchedSolWallet = allSolanaWallets.find(
-                      (w) => w.id === rawSolWalletId,
-                    );
                     const effectiveCluster =
                       solanaBalance?.cluster ||
                       matchedSolWallet?.rpc?.cluster ||
                       undefined;
                     const effectiveMinReserve =
                       matchedSolWallet?.policy?.minReserveLamports;
+                    const effectiveMaxSlippage =
+                      matchedSolWallet?.policy?.maxSlippageBps;
                     return (
                       <SolanaSwapComposer
                         walletId={selectedAccount.id}
                         cluster={effectiveCluster}
                         minReserveLamports={effectiveMinReserve}
+                        maxSlippageBps={effectiveMaxSlippage}
                         balance={solanaBalance}
                         initialInputMint={swapInMint}
                         initialOutputMint={swapOutMint}
@@ -2130,6 +2180,10 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                     walletId={selectedAccount.id}
                     mode={solanaTab}
                     balance={solanaBalance}
+                    minReserveLamports={
+                      matchedSolWallet?.policy?.minReserveLamports
+                    }
+                    maxSlippageBps={matchedSolWallet?.policy?.maxSlippageBps}
                     initialInputMint={swapInMint}
                     initialOutputMint={swapOutMint}
                     busy={busy || Boolean(trade?.killSwitchActive)}
@@ -3180,10 +3234,9 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
         )}
       </div>
 
-      <div className="trd-composer-foot">
-        {!isSolanaWallet &&
-          !(isRefOnly && !refExpanded) &&
-          (trade?.killSwitchActive ? (
+      {!isSolanaWallet && !(isRefOnly && !refExpanded) && (
+        <div className="trd-composer-foot">
+          {trade?.killSwitchActive ? (
             <button
               type="button"
               data-testid="trade-submit-btn"
@@ -3250,8 +3303,9 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                 </button>
               </div>
             </>
-          ))}
-      </div>
+          )}
+        </div>
+      )}
       <PositionSizerModal
         open={sizerOpen}
         symbol={effectiveSymbol}

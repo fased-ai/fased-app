@@ -848,7 +848,7 @@ func allowed(method, route string) bool {
 	}
 	if strings.HasPrefix(route, "/api/v1/trade/solana/triggers/") {
 		rel := strings.TrimPrefix(route, "/api/v1/trade/solana/triggers/")
-		if rel == "evaluate" {
+		if rel == "evaluate" || rel == "reconcile" {
 			return method == http.MethodPost
 		}
 		if strings.HasSuffix(rel, "/cancel") {
@@ -1520,7 +1520,7 @@ func allowedQuery(r *http.Request) bool {
 		return true
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/market/solana/pools":
 		for key := range q {
-			if key != "mint" {
+			if key != "mint" && key != "fresh" {
 				return false
 			}
 		}
@@ -1541,7 +1541,7 @@ func allowedQuery(r *http.Request) bool {
 		return true
 	case r.Method == http.MethodGet && (r.URL.Path == "/api/v1/market/orderbook" || r.URL.Path == "/api/v1/market/trades"):
 		for key := range q {
-			if key != "venue" && key != "network" && key != "symbol" && key != "limit" {
+			if key != "venue" && key != "network" && key != "symbol" && key != "limit" && key != "pool" {
 				return false
 			}
 		}
