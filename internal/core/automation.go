@@ -70,11 +70,7 @@ func (s *Store) automationService() (*automation.Service, error) {
 			return wi.ListPredictions(ctx, filter)
 		},
 		Scorer: func(ctx context.Context, req decision.EvaluateRequest) (decision.EvaluateResponse, error) {
-			decSvc, dErr := s.decisionService()
-			if dErr != nil {
-				return decision.EvaluateFallback(req, s.now())
-			}
-			return decSvc.Evaluate(ctx, req)
+			return s.ClassifyWithAI(ctx, req)
 		},
 		ScriptReader: func(ctx context.Context, scriptID string) (string, error) {
 			ql, qErr := s.quantLabService()

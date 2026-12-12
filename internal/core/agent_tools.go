@@ -474,24 +474,6 @@ func agentV2ToolRegistry() []agentToolEntry {
 		},
 		{
 			spec: AgentToolSpec{
-				Name:        "jev_evaluate",
-				Tier:        toolTierRead,
-				Description: "Evaluate structured state and market text with TypeSafe Jev (System-1 probabilistic noul, choice, or score triage with automatic offline fallback).",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"state":     map[string]any{"type": "string", "description": "Headline, event, or market state summary to classify."},
-						"questions": map[string]any{"type": "object", "description": "Map of question IDs to question specs ({type: 'noul'|'choice'|'score', instructions, choices, rubric})."},
-						"context":   map[string]any{"type": "string", "description": "Optional evaluation context."},
-						"model":     map[string]any{"type": "string", "description": "Optional model identifier (defaults to configured jev-latest)."},
-					},
-					"required": []string{"state", "questions"},
-				},
-			},
-			execute: toolJevEvaluate,
-		},
-		{
-			spec: AgentToolSpec{
 				Name:        "call_external_mcp_tool",
 				Tier:        toolTierRead,
 				Description: "Call a configured external MCP server tool (subject to enabled state, read-only guard, and tool allowlist; responses are tagged untrusted=true).",
@@ -840,7 +822,7 @@ func agentV2ToolRegistry() []agentToolEntry {
 						"enabled":         map[string]any{"type": "boolean", "description": "Enable trigger immediately."},
 						"cooldownSeconds": map[string]any{"type": "integer", "description": "Minimum cooldown seconds (10-86400)."},
 						"condition":       map[string]any{"type": "object", "description": "Kind-specific trigger condition fields."},
-						"action":          map[string]any{"type": "object", "description": "Trigger action (notify, jev_triage, agent_prompt, paper_alert, desk_cycle)."},
+						"action":          map[string]any{"type": "object", "description": "Trigger action (notify, ai_triage, agent_prompt, paper_alert, desk_cycle)."},
 					},
 					"required": []string{"id", "name", "kind", "condition", "action"},
 				},

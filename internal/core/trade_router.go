@@ -1163,13 +1163,17 @@ func (s *Store) evaluateAIAgentBot(ctx context.Context, bot trade.TradeBot, cand
 			},
 		},
 	}
-	var resp decision.EvaluateResponse
-	if decSvc, dErr := s.decisionService(); dErr == nil && decSvc != nil {
-		resp, dErr = decSvc.Evaluate(ctx, req)
-		if dErr != nil {
-			resp, _ = decision.EvaluateFallback(req, s.now())
+	if strings.TrimSpace(bot.AgentID) != "" {
+		if prof, pErr := s.GetAgentProfile(ctx, bot.AgentID); pErr == nil {
+			req.ProviderAccountRef = strings.TrimSpace(prof.ConnectionRef)
+			if req.ProviderAccountRef == "" && prof.Provider != "" && prof.Provider != "none" {
+				req.Provider = prof.Provider
+			}
+			req.Model = strings.TrimSpace(prof.Model)
 		}
-	} else {
+	}
+	resp, err := s.ClassifyWithAI(ctx, req)
+	if err != nil {
 		resp, _ = decision.EvaluateFallback(req, s.now())
 	}
 	ans, ok := resp.Answers["bullish"]

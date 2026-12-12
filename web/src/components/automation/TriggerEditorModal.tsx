@@ -173,13 +173,13 @@ export function TriggerEditorModal({
             <select
               id="auto-trig-action"
               aria-label={t("Action")}
-              value={actionType}
+              value={actionType === "jev_triage" ? "ai_triage" : actionType}
               onChange={(e) =>
                 setActionType(e.target.value as TriggerActionType)
               }
             >
               <option value="notify">{t("Notify")}</option>
-              <option value="jev_triage">{t("AI Triage")}</option>
+              <option value="ai_triage">{t("AI Triage")}</option>
               <option value="agent_prompt">{t("Agent prompt")}</option>
               <option value="paper_alert">{t("Paper alert")}</option>
             </select>

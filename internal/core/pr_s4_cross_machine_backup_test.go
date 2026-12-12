@@ -23,7 +23,6 @@ import (
 	"github.com/fased-ai/fased-app/internal/backup"
 	"github.com/fased-ai/fased-app/internal/cex"
 	"github.com/fased-ai/fased-app/internal/custody"
-	"github.com/fased-ai/fased-app/internal/decision"
 	"github.com/fased-ai/fased-app/internal/mcpclient"
 	"github.com/fased-ai/fased-app/internal/predictions"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
@@ -209,7 +208,7 @@ func TestPRS4CrossMachineDisasterRecoveryEndToEnd(t *testing.T) {
 	}
 	_ = polyDB.Close()
 
-	// 4. Seed Automation KV secret (Telegram), Decision Jev secret, MCP server token, CEX credential.
+	// 4. Seed Automation KV secret (Telegram), MCP server token, CEX credential.
 	autoSvcA, err := automation.NewService(automation.Config{DataDir: dirA, FixtureMode: true, SecretSource: keyringA})
 	if err != nil {
 		t.Fatalf("automation.NewService A: %v", err)
@@ -219,16 +218,6 @@ func TestPRS4CrossMachineDisasterRecoveryEndToEnd(t *testing.T) {
 		t.Fatalf("automation SetJSONValue: %v", err)
 	}
 	_ = autoSvcA.Close()
-
-	decSvcA, err := decision.NewService(decision.Config{DataDir: dirA, FixtureMode: true, SecretSource: keyringA})
-	if err != nil {
-		t.Fatalf("decision.NewService A: %v", err)
-	}
-	jevAPIKey := "jev-prs4-secret-llm-key-8899"
-	if _, err := decSvcA.SaveConfig(ctx, decision.ConfigUpdate{Model: "gpt-4o-mini", APIKey: jevAPIKey}); err != nil {
-		t.Fatalf("decision SaveConfig: %v", err)
-	}
-	_ = decSvcA.Close()
 
 	mcpSvcA, err := mcpclient.NewService(mcpclient.Config{DataDir: dirA, FixtureMode: true, SecretSource: keyringA})
 	if err != nil {
@@ -463,7 +452,7 @@ func TestPRS4CrossMachineDisasterRecoveryEndToEnd(t *testing.T) {
 	}
 	_ = polyDBB.Close()
 
-	// F. Automation Telegram KV, Decision Jev, MCP Client, and CEX credentials decrypt cleanly on Machine B!
+	// F. Automation Telegram KV, MCP Client, and CEX credentials decrypt cleanly on Machine B!
 	autoSvcB, err := automation.NewService(automation.Config{DataDir: dirB, FixtureMode: true, SecretSource: keyringB})
 	if err != nil {
 		t.Fatalf("automation.NewService B: %v", err)
@@ -473,15 +462,6 @@ func TestPRS4CrossMachineDisasterRecoveryEndToEnd(t *testing.T) {
 		t.Fatalf("Machine B Telegram secret mismatch: ok=%t got=%+v err=%v", ok, gotTG, gErr)
 	}
 	_ = autoSvcB.Close()
-
-	decSvcB, err := decision.NewService(decision.Config{DataDir: dirB, FixtureMode: true, SecretSource: keyringB})
-	if err != nil {
-		t.Fatalf("decision.NewService B: %v", err)
-	}
-	if stB, sErr := decSvcB.Status(ctx); sErr != nil || !stB.Configured {
-		t.Fatalf("Machine B decision status mismatch: %+v err=%v", stB, sErr)
-	}
-	_ = decSvcB.Close()
 
 	mcpSvcB, err := mcpclient.NewService(mcpclient.Config{DataDir: dirB, FixtureMode: true, SecretSource: keyringB})
 	if err != nil {

@@ -9,32 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fased-ai/fased-app/internal/decision"
 	"github.com/fased-ai/fased-app/internal/mcpclient"
 )
-
-func (s *Store) decisionService() (*decision.Service, error) {
-	if s == nil {
-		return nil, errors.New("workspace store unavailable")
-	}
-	s.integrationsMu.Lock()
-	defer s.integrationsMu.Unlock()
-	if s.decisionSvc != nil {
-		return s.decisionSvc, nil
-	}
-	svc, err := decision.NewService(decision.Config{
-		DataDir:       s.dir,
-		FixtureMode:   s.providerFixture,
-		Now:           s.now,
-		SecretSource:  s.taskSecrets,
-		HTTPTransport: s.decisionTransport,
-	})
-	if err != nil {
-		return nil, err
-	}
-	s.decisionSvc = svc
-	return svc, nil
-}
 
 func (s *Store) mcpClientService() (*mcpclient.Service, error) {
 	if s == nil {
@@ -57,73 +33,6 @@ func (s *Store) mcpClientService() (*mcpclient.Service, error) {
 	}
 	s.mcpClientSvc = svc
 	return svc, nil
-}
-
-func (h *HTTPHandler) decisionAPI(w http.ResponseWriter, r *http.Request, token string) {
-	if !h.allowRate(r, "decision", 120) {
-		writeError(w, 429, ErrRateLimited.Error())
-		return
-	}
-	svc, err := h.store.decisionService()
-	if err != nil {
-		writeError(w, 500, "decision service unavailable")
-		return
-	}
-
-	rel := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/decision/"), "/")
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-	defer cancel()
-
-	switch rel {
-	case "config":
-		switch r.Method {
-		case http.MethodGet:
-			st, err := svc.Status(ctx)
-			if err != nil {
-				writeError(w, 500, "decision status unavailable")
-				return
-			}
-			writeJSON(w, 200, st)
-		case http.MethodPut:
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
-			var upd decision.ConfigUpdate
-			if !decodeJSON(w, r, &upd) {
-				return
-			}
-			st, err := svc.SaveConfig(ctx, upd)
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 200, st)
-		default:
-			writeError(w, 405, "method not allowed")
-		}
-
-	case "evaluate":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		var req decision.EvaluateRequest
-		if !decodeJSON(w, r, &req) {
-			return
-		}
-		res, err := svc.Evaluate(ctx, req)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, res)
-
-	default:
-		writeError(w, 404, "unknown decision route")
-	}
 }
 
 func (h *HTTPHandler) mcpClientsAPI(w http.ResponseWriter, r *http.Request, token string) {
@@ -264,18 +173,6 @@ func (h *HTTPHandler) mcpClientsAPI(w http.ResponseWriter, r *http.Request, toke
 	default:
 		writeError(w, 404, "unknown external MCP client route")
 	}
-}
-
-func toolJevEvaluate(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var args decision.EvaluateRequest
-	if err := decodeToolArgs(rawArgs, &args); err != nil {
-		return nil, err
-	}
-	svc, err := s.decisionService()
-	if err != nil {
-		return nil, err
-	}
-	return svc.Evaluate(ctx, args)
 }
 
 func toolCallExternalMCP(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {

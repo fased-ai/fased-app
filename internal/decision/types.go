@@ -12,9 +12,6 @@ const (
 	TypeChoice = "choice"
 	TypeScore  = "score"
 
-	DefaultEndpoint = "https://api.typesafe.ai/v1/systemone"
-	DefaultModel    = "jev-latest"
-
 	maxStateBytes    = 32768
 	maxQuestionCount = 16
 	maxChoicesCount  = 255
@@ -23,7 +20,7 @@ const (
 
 var safeSlugPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
-// QuestionSpec defines a typed System-1 classification question.
+// QuestionSpec defines a typed classification question (probability, enum choice, or rubric score).
 type QuestionSpec struct {
 	Type         string   `json:"type"`
 	Instructions string   `json:"instructions,omitempty"`
@@ -31,14 +28,17 @@ type QuestionSpec struct {
 	Rubric       []string `json:"rubric,omitempty"`
 }
 
-// EvaluateRequest inputs a dense serialized state plus 1..16 typed questions.
+// EvaluateRequest inputs serialized state plus 1..16 typed classification questions
+// routed through any connected #data/ai provider (or the built-in $0 heuristic fallback).
 type EvaluateRequest struct {
-	State     string                  `json:"state"`
-	Model     string                  `json:"model,omitempty"`
-	Questions map[string]QuestionSpec `json:"questions"`
+	State              string                  `json:"state"`
+	ProviderAccountRef string                  `json:"providerAccountRef,omitempty"`
+	Provider           string                  `json:"provider,omitempty"`
+	Model              string                  `json:"model,omitempty"`
+	Questions          map[string]QuestionSpec `json:"questions"`
 }
 
-// Answer captures a typed System-1 evaluation output with confidence/probabilities.
+// Answer captures a typed classification output with confidence/probabilities.
 type Answer struct {
 	Type          string             `json:"type"`
 	Noul          *float64           `json:"noul,omitempty"`
@@ -49,13 +49,13 @@ type Answer struct {
 	Confidence    float64            `json:"confidence"`
 }
 
-// Usage mirrors token usage accounting from TypeSafe Jev.
+// Usage tracks token usage for AI-backed structured evaluations.
 type Usage struct {
 	InputTokens  int `json:"input_tokens"`
 	OutputTokens int `json:"output_tokens"`
 }
 
-// EvaluateResponse returns typed System-1 decisions and provenance metadata.
+// EvaluateResponse returns typed classification answers and provenance metadata.
 type EvaluateResponse struct {
 	Provider  string            `json:"provider"`
 	Model     string            `json:"model"`
@@ -65,34 +65,7 @@ type EvaluateResponse struct {
 	Fallback  bool              `json:"fallback"`
 }
 
-// Status exposes non-secret configuration state for UI & diagnostics.
-type Status struct {
-	Configured   bool   `json:"configured"`
-	Model        string `json:"model"`
-	Endpoint     string `json:"endpoint"`
-	FallbackMode string `json:"fallbackMode"`
-}
-
-// ConfigUpdate mutates encrypted Jev settings without returning secrets.
-type ConfigUpdate struct {
-	APIKey   string `json:"apiKey,omitempty"`
-	ClearKey bool   `json:"clearKey,omitempty"`
-	Model    string `json:"model,omitempty"`
-}
-
-// ValidateModel normalizes a Jev model identifier.
-func ValidateModel(raw string) (string, error) {
-	m := strings.TrimSpace(raw)
-	if m == "" {
-		return DefaultModel, nil
-	}
-	if !safeSlugPattern.MatchString(m) {
-		return "", fmt.Errorf("invalid Jev model identifier %q", raw)
-	}
-	return m, nil
-}
-
-// ValidateRequest enforces strict Jev API bounds on state size, model slug,
+// ValidateRequest enforces strict bounds on state size, optional routing fields,
 // and question specifications.
 func ValidateRequest(req *EvaluateRequest) error {
 	if req == nil {
@@ -102,11 +75,18 @@ func ValidateRequest(req *EvaluateRequest) error {
 	if req.State == "" || len(req.State) > maxStateBytes {
 		return fmt.Errorf("state must be 1-%d bytes", maxStateBytes)
 	}
-	model, err := ValidateModel(req.Model)
-	if err != nil {
-		return err
+	req.ProviderAccountRef = strings.TrimSpace(req.ProviderAccountRef)
+	if len(req.ProviderAccountRef) > 64 || strings.ContainsAny(req.ProviderAccountRef, " \t\r\n/\\") {
+		return errors.New("invalid providerAccountRef")
 	}
-	req.Model = model
+	req.Provider = strings.ToLower(strings.TrimSpace(req.Provider))
+	if len(req.Provider) > 32 || strings.ContainsAny(req.Provider, " \t\r\n/\\") {
+		return errors.New("invalid provider")
+	}
+	req.Model = strings.TrimSpace(req.Model)
+	if len(req.Model) > 128 || strings.ContainsAny(req.Model, "\r\n") {
+		return errors.New("invalid model identifier")
+	}
 
 	if len(req.Questions) == 0 || len(req.Questions) > maxQuestionCount {
 		return fmt.Errorf("questions must contain 1-%d entries", maxQuestionCount)

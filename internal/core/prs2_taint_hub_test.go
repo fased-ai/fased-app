@@ -119,8 +119,8 @@ func TestPRS2UntrustedReadToolsEgressBlockAndNoGlobalHubSkillAutoRecall(t *testi
 			t.Fatalf("expected %q to be classified as untrusted external tool", tool)
 		}
 	}
-	if !isEgressToolBlockedWhenTainted("jev_evaluate") {
-		t.Fatal("expected jev_evaluate blocked when turn is tainted")
+	if !isEgressToolBlockedWhenTainted("call_external_mcp_tool") {
+		t.Fatal("expected call_external_mcp_tool blocked when turn is tainted")
 	}
 	for _, tool := range []string{"draft_task_control", "draft_kill_switch"} {
 		if allowTelegramButtonsForApproval(tool, `{}`, false) {

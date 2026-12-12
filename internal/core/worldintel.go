@@ -39,12 +39,8 @@ func (s *Store) worldIntelService() (*worldintel.Service, error) {
 		FixtureMode:   s.providerFixture,
 		Now:           s.now,
 		HTTPTransport: s.worldIntelTransport,
-		Scorer: func(ctx context.Context, req decision.EvaluateRequest) (decision.EvaluateResponse, error) {
-			decSvc, dErr := s.decisionService()
-			if dErr != nil {
-				return decision.EvaluateFallback(req, s.now())
-			}
-			return decSvc.Evaluate(ctx, req)
+		Scorer: func(_ context.Context, req decision.EvaluateRequest) (decision.EvaluateResponse, error) {
+			return decision.EvaluateFallback(req, s.now())
 		},
 		MarketSnapshot: func(ctx context.Context, symbols []string) map[string]worldintel.TickerMarketSnap {
 			return s.worldIntelMarketSnapshots(ctx, symbols)

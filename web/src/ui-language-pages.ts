@@ -1270,12 +1270,6 @@ export const pageCopy = {
   ],
   "Server ID": ["ID сервера", "ID del servidor", "服务器 ID", "서버 ID"],
   "Test triage": ["Тест оценки", "Probar triaje", "测试评估", "분류 테스트"],
-  "TypeSafe Jev": [
-    "TypeSafe Jev",
-    "TypeSafe Jev",
-    "TypeSafe Jev 引擎",
-    "TypeSafe Jev",
-  ],
   "24h Vol": ["Объём 24ч", "Vol. 24h", "24小时成交量", "24시간 거래량"],
   APAC: ["АТР", "APAC", "亚太", "아태"],
   Africa: ["Африка", "África", "非洲", "아프리카"],
@@ -12101,12 +12095,12 @@ export const pageCopy = {
     "新闻 AI 与翻译",
     "뉴스 AI 및 번역",
   ],
-  "Reuses your connected AI Providers (local Ollama/LM Studio at $0 or cloud) for optional breaking-news thesis analysis and cached headline translation.":
+  "Uses any provider you connect in AI Providers (cloud or local) for optional breaking-news thesis analysis and cached headline translation.":
     [
-      "Использует подключённых ИИ-провайдеров (локальный Ollama/LM Studio за $0 или облако) для анализа срочных новостей и кэшированного перевода заголовков.",
-      "Reutiliza tus proveedores de IA conectados (Ollama/LM Studio local a $0 o nube) para análisis de noticias y traducción en caché.",
-      "复用您已连接的 AI 提供商（本地 Ollama/LM Studio $0 或云端）进行突发新闻分析与缓存标题翻译。",
-      "연결된 AI 공급자(로컬 Ollama/LM Studio $0 또는 클라우드)를 재사용해 속보 분석과 캐시된 헤드라인 번역을 수행합니다.",
+      "Использует любого провайдера, подключённого в разделе ИИ-провайдеры (облако или локально), для анализа срочных новостей и кэшированного перевода заголовков.",
+      "Usa cualquier proveedor conectado en Proveedores de IA (nube o local) para análisis de noticias y traducción de titulares en caché.",
+      "使用您在「AI 提供商」中连接的任意模型（云端或本地），进行突发新闻分析与缓存标题翻译。",
+      "AI 공급자에서 연결한 모든 모델(클라우드 또는 로컬)을 사용해 속보 분석과 캐시된 헤드라인 번역을 수행합니다.",
     ],
   "Manage AI Providers": [
     "ИИ-провайдеры",
@@ -12120,11 +12114,23 @@ export const pageCopy = {
     "启用 AI 新闻筛选",
     "AI 뉴스 분석 사용",
   ],
-  "Custom local URL (Ollama / LM Studio)": [
-    "Свой локальный URL (Ollama / LM Studio)",
-    "URL local personalizada (Ollama / LM Studio)",
-    "自定义本地 URL（Ollama / LM Studio）",
-    "사용자 지정 로컬 URL (Ollama / LM Studio)",
+  "None connected (built-in $0 scorer)": [
+    "Не подключён (встроенный алгоритм $0)",
+    "Sin conectar (evaluador integrado $0)",
+    "未连接（内置 $0 规则评分）",
+    "연결되지 않음 (내장 $0 스코어러)",
+  ],
+  "Default AI Provider": [
+    "ИИ-провайдер по умолчанию",
+    "Proveedor de IA predeterminado",
+    "默认 AI 提供商",
+    "기본 AI 공급자",
+  ],
+  "Provider default": [
+    "Модель провайдера",
+    "Predeterminado del proveedor",
+    "提供商默认模型",
+    "공급자 기본값",
   ],
   "Auto-translate headlines": [
     "Автоперевод заголовков",
@@ -12133,12 +12139,12 @@ export const pageCopy = {
     "헤드라인 자동 번역",
   ],
   "Translate to": ["Переводить на", "Traducir a", "翻译为", "번역 언어"],
-  "No AI provider connected yet. Connect local Ollama or a cloud provider in AI Providers.":
+  "No AI provider connected yet. Using built-in $0 scorer. Connect any provider in AI Providers for news analysis and translation.":
     [
-      "ИИ-провайдер пока не подключён. Подключите локальный Ollama или облако в разделе ИИ-провайдеры.",
-      "Aún no hay un proveedor de IA conectado. Conecta Ollama local o un proveedor en la nube en Proveedores de IA.",
-      "尚未连接 AI 提供商。请在「AI 提供商」中连接本地 Ollama 或云端模型。",
-      "아직 연결된 AI 공급자가 없습니다. AI 공급자에서 로컬 Ollama 또는 클라우드 공급자를 연결하세요.",
+      "ИИ-провайдер не подключён — используется встроенный алгоритм ($0). Подключите любого провайдера в ИИ-провайдерах для анализа и перевода новостей.",
+      "Aún no hay un proveedor de IA conectado. Usando evaluador integrado ($0). Conecta cualquier proveedor en Proveedores de IA para análisis y traducción.",
+      "尚未连接 AI 提供商，当前使用内置 $0 规则评分。在「AI 提供商」中连接任意模型即可启用新闻分析与翻译。",
+      "연결된 AI 공급자가 없어 내장 $0 스코어러를 사용 중입니다. 뉴스 분석과 번역을 위해 AI 공급자에서 모델을 연결하세요.",
     ],
   "Connect AI Provider": [
     "Подключить ИИ-провайдер",

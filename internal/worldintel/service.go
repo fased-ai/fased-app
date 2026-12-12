@@ -120,6 +120,16 @@ func NewService(cfg Config) (*Service, error) {
 	stage2 := DefaultStage2Config()
 	var persisted Stage2Config
 	if ok, lErr := st.loadSetting(context.Background(), "stage2_config", &persisted); lErr == nil && ok {
+		// Auto-migrate stale unused default Ollama loopback settings from older builds.
+		if !persisted.Enabled && !persisted.AutoTriage && !persisted.AutoTranslate &&
+			strings.TrimSpace(persisted.ProviderAccountRef) == "" &&
+			strings.TrimSpace(persisted.Provider) == "" &&
+			persisted.LocalEnabled &&
+			strings.TrimSpace(persisted.LocalEndpoint) == defaultLocalTriageEndpoint {
+			persisted.LocalEnabled = false
+			persisted.LocalEndpoint = ""
+			persisted.LocalModel = ""
+		}
 		if valid, vErr := ValidateStage2Config(persisted); vErr == nil {
 			stage2 = valid
 		}
@@ -939,8 +949,8 @@ func (s *Service) TriageStory(ctx context.Context, storyID string, force bool) (
 	pass, _ := Stage1PassesFilter(story, cfg)
 
 	if cfg.Enabled && (pass || force) {
-		// 1. Prefer user's selected #data/ai provider (local Ollama/LM Studio or cloud).
-		if s.aiComplete != nil && (cfg.ProviderAccountRef != "" || cfg.Provider != "") && (!s.fixtureMode || s.localTriageWire == nil) {
+		// 1. Prefer user's selected #data/ai provider (or workspace default when ProviderAccountRef is empty).
+		if s.aiComplete != nil && (!cfg.LocalEnabled || cfg.ProviderAccountRef != "" || cfg.Provider != "") && (!s.fixtureMode || s.localTriageWire == nil) {
 			if aiRes, aErr := s.aiComplete(ctx, AICompleteRequest{
 				AccountRef:   cfg.ProviderAccountRef,
 				Provider:     cfg.Provider,

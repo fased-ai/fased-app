@@ -10,7 +10,7 @@ import (
 
 func FuzzAutomationInputs(f *testing.F) {
 	f.Add(`{"id":"tr-1","name":"BTC Alert","kind":"price","condition":{"venue":"hyperliquid","symbol":"BTC","interval":"1h","comparator":"above","threshold":90000},"action":{"type":"notify","severity":"warn"}}`, "cross_above", 100.0, 99.0, 100.0)
-	f.Add(`{"id":"tr-2","name":"Cron","kind":"cron","condition":{"cronExpr":"*/5 * * * *"},"action":{"type":"jev_triage"}}`, "pct_change_gte", 110.0, 100.0, 5.0)
+	f.Add(`{"id":"tr-2","name":"Cron","kind":"cron","condition":{"cronExpr":"*/5 * * * *"},"action":{"type":"ai_triage"}}`, "pct_change_gte", 110.0, 100.0, 5.0)
 	f.Add(`bad-json`, "invalid", math.NaN(), math.Inf(1), 0.0)
 
 	f.Fuzz(func(t *testing.T, triggerJSON, comparator string, curr, prev, thresh float64) {

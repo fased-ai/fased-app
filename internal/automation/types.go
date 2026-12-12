@@ -36,7 +36,8 @@ const (
 	IndCVDDelta    = "cvd_delta"
 
 	ActionNotify      = "notify"
-	ActionJevTriage   = "jev_triage"
+	ActionAITriage    = "ai_triage"
+	ActionJevTriage   = "jev_triage" // Legacy alias normalized to ActionAITriage on save.
 	ActionAgentPrompt = "agent_prompt"
 	ActionPaperAlert  = "paper_alert"
 	ActionDeskCycle   = "desk_cycle"
@@ -113,6 +114,7 @@ var (
 
 	validActions = map[string]bool{
 		ActionNotify:      true,
+		ActionAITriage:    true,
 		ActionJevTriage:   true,
 		ActionAgentPrompt: true,
 		ActionPaperAlert:  true,
@@ -772,6 +774,9 @@ func NormalizeTriggerInput(in TriggerInput) (Trigger, error) {
 	actType := strings.ToLower(strings.TrimSpace(act.Type))
 	if actType == "" {
 		actType = ActionNotify
+	}
+	if actType == ActionJevTriage {
+		actType = ActionAITriage
 	}
 	if !validActions[actType] {
 		return Trigger{}, fmt.Errorf("unsupported action type %q", act.Type)

@@ -474,10 +474,6 @@ func ScrubZeroSecretsSnapshot(ctx context.Context, stageDir string) error {
 			stmts:   []string{`DELETE FROM kv_secrets`},
 		},
 		{
-			relPath: "integrations/decision.sqlite",
-			stmts:   []string{`UPDATE jev_config SET key_ciphertext = X''`},
-		},
-		{
 			relPath: "integrations/mcpclient.sqlite",
 			stmts:   []string{`UPDATE mcp_servers SET token_ciphertext = X''`},
 		},
@@ -1089,14 +1085,9 @@ func (s *Store) closeNonCustodyEnginesLocked() {
 	}
 
 	s.integrationsMu.Lock()
-	dec := s.decisionSvc
 	mcpC := s.mcpClientSvc
-	s.decisionSvc = nil
 	s.mcpClientSvc = nil
 	s.integrationsMu.Unlock()
-	if dec != nil {
-		_ = dec.Close()
-	}
 	if mcpC != nil {
 		_ = mcpC.Close()
 	}

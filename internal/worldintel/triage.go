@@ -44,7 +44,8 @@ type Stage2Config struct {
 	Stage1MinCredibility int    `json:"stage1MinCredibility"`
 }
 
-// DefaultStage2Config returns safe opt-in defaults ($0/token local loopback when enabled).
+// DefaultStage2Config returns safe opt-in defaults powered by connected #data/ai providers
+// (zero LLM calls and zero bogus loopback Ollama defaults until explicitly configured).
 func DefaultStage2Config() Stage2Config {
 	return Stage2Config{
 		Enabled:              false,
@@ -52,9 +53,9 @@ func DefaultStage2Config() Stage2Config {
 		MaxAutoTriagePerHour: 30,
 		AutoTranslate:        false,
 		TranslateTargetLang:  "en",
-		LocalEnabled:         true,
-		LocalEndpoint:        defaultLocalTriageEndpoint,
-		LocalModel:           defaultLocalTriageModel,
+		LocalEnabled:         false,
+		LocalEndpoint:        "",
+		LocalModel:           "",
 		EscalateToCloud:      false,
 		EscalateThreshold:    defaultEscalateThreshold,
 		Stage1MinImportance:  defaultStage1MinImportance,
@@ -129,15 +130,15 @@ func ValidateStage2Config(in Stage2Config) (Stage2Config, error) {
 	}
 	out.LocalEndpoint = strings.TrimSpace(out.LocalEndpoint)
 	out.LocalModel = strings.TrimSpace(out.LocalModel)
-	if out.LocalModel == "" {
-		out.LocalModel = defaultLocalTriageModel
-	}
 	if len(out.LocalModel) > 128 {
 		return Stage2Config{}, errors.New("local model name exceeds 128 chars")
 	}
 	if out.LocalEnabled && out.ProviderAccountRef == "" {
 		if out.LocalEndpoint == "" {
 			out.LocalEndpoint = defaultLocalTriageEndpoint
+		}
+		if out.LocalModel == "" {
+			out.LocalModel = defaultLocalTriageModel
 		}
 		if _, err := localprovider.NewCredential(out.LocalEndpoint, ""); err != nil {
 			return Stage2Config{}, errors.New("localEndpoint must be a valid loopback /v1 URL (e.g. http://127.0.0.1:11434/v1)")

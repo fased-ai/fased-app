@@ -666,7 +666,6 @@ export const trCopy: Record<string, string> = {
   "Save client": "İstemciyi kaydet",
   "Server ID": "Sunucu Kimliği",
   "Test triage": "Test triyajı",
-  "TypeSafe Jev": "TypeSafe Jev",
   APAC: "APAC",
   Africa: "Afrika",
   Arbitrage: "Arbitraj",
@@ -3434,17 +3433,18 @@ export const trCopy: Record<string, string> = {
   "API Secret": "API Gizli Anahtarı",
   "Enter API secret": "API gizli anahtarını girin",
   "News AI & Translation": "Haber Yapay Zeka ve Çeviri",
-  "Reuses your connected AI Providers (local Ollama/LM Studio at $0 or cloud) for optional breaking-news thesis analysis and cached headline translation.":
-    "İsteğe bağlı son dakika haber analizi ve önbellekli başlık çevirisi için bağlı AI sağlayıcılarınızı (yerel Ollama/LM Studio $0 veya bulut) kullanır.",
+  "Uses any provider you connect in AI Providers (cloud or local) for optional breaking-news thesis analysis and cached headline translation.":
+    "İsteğe bağlı son dakika haber analizi ve önbellekli başlık çevirisi için AI Sağlayıcıları bölümünde bağladığınız herhangi bir modeli (bulut veya yerel) kullanır.",
   "Manage AI Providers": "AI Sağlayıcılarını Yönet",
   "Enable AI News Triage": "AI Haber Analizini Etkinleştir",
   "AI Provider": "AI Sağlayıcısı",
-  "Custom local URL (Ollama / LM Studio)":
-    "Özel yerel URL (Ollama / LM Studio)",
+  "None connected (built-in $0 scorer)": "Bağlı değil (yerleşik $0 puanlayıcı)",
+  "Default AI Provider": "Varsayılan AI Sağlayıcısı",
+  "Provider default": "Sağlayıcı varsayılanı",
   "Auto-translate headlines": "Başlıkları otomatik çevir",
   "Translate to": "Çeviri dili",
-  "No AI provider connected yet. Connect local Ollama or a cloud provider in AI Providers.":
-    "Henüz bağlı AI sağlayıcısı yok. AI Sağlayıcıları bölümünden yerel Ollama veya bulut sağlayıcısı bağlayın.",
+  "No AI provider connected yet. Using built-in $0 scorer. Connect any provider in AI Providers for news analysis and translation.":
+    "Henüz bağlı AI sağlayıcısı yok (yerleşik $0 puanlayıcı aktif). Haber analizi ve çeviri için AI Sağlayıcıları bölümünden bir model bağlayın.",
   "Connect AI Provider": "AI Sağlayıcısı Bağla",
   "News AI settings saved": "Haber AI ayarları kaydedildi",
   Translate: "Çevir",
