@@ -9067,11 +9067,12 @@ select.trd-tif-inline {
     position: fixed;
     left: 12px;
     right: 12px;
-    top: 108px;
+    top: auto;
+    bottom: 16px;
     width: auto;
     min-width: 0;
     max-width: none;
-    max-height: 68dvh;
-    z-index: 95;
+    max-height: 60dvh;
+    z-index: 120;
   }
 }
