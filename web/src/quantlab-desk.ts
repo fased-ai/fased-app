@@ -263,6 +263,128 @@ export type ValidationRunSummary = {
   createdAt: number;
 };
 
+export type WalkForwardMode = "expanding" | "rolling";
+export type WalkForwardObjective =
+  "sharpe" | "return" | "profit_factor" | "calmar";
+
+export type WalkForwardRequest = {
+  scriptId?: string;
+  source?: string;
+  config: BacktestConfig;
+  folds?: number;
+  trainRatio?: number;
+  mode?: WalkForwardMode;
+  objective?: WalkForwardObjective;
+};
+
+export type WalkForwardStudyFold = {
+  fold: number;
+  trainStartSec: number;
+  trainEndSec: number;
+  testStartSec: number;
+  testEndSec: number;
+  trainBars: number;
+  testBars: number;
+  bestParams: Record<string, number>;
+  trainMetrics: BacktestMetrics;
+  testMetrics: BacktestMetrics;
+  oosReturnPct: number;
+  oosSharpe: number;
+  oosMaxDrawdownPct: number;
+  oosTrades: number;
+};
+
+export type WalkForwardResult = {
+  scriptId?: string;
+  scriptName?: string;
+  venue: string;
+  symbol: string;
+  interval: string;
+  mode: WalkForwardMode;
+  objective: WalkForwardObjective;
+  foldsCount: number;
+  trainRatio: number;
+  folds: WalkForwardStudyFold[];
+  stitchedEquity: EquityPoint[];
+  stitchedMetrics: BacktestMetrics;
+  avgIsSharpe: number;
+  avgOosSharpe: number;
+  oosEfficiencyRatio: number;
+  positiveFoldsPct: number;
+  stabilityScore: number;
+  recommendedParams: Record<string, number>;
+  verdict: "ROBUST" | "MODERATE" | "OVERFIT" | string;
+  warnings?: string[];
+  barCount: number;
+  durationMs: number;
+  generatedAt: number;
+};
+
+export type MonteCarloMethod = "iid_bootstrap" | "block_bootstrap" | "shuffle";
+
+export type MonteCarloRequest = {
+  scriptId?: string;
+  source?: string;
+  config: BacktestConfig;
+  iterations?: number;
+  method?: MonteCarloMethod;
+  blockSize?: number;
+  ruinThresholdPct?: number;
+  seed?: number;
+};
+
+export type PercentileBand = {
+  p5: number;
+  p25: number;
+  p50: number;
+  p75: number;
+  p95: number;
+  mean: number;
+  actual: number;
+};
+
+export type MonteCarloFanPoint = {
+  tradeStep: number;
+  p5: number;
+  p25: number;
+  p50: number;
+  p75: number;
+  p95: number;
+  actual: number;
+};
+
+export type DrawdownBreachStat = {
+  thresholdPct: number;
+  probabilityPct: number;
+};
+
+export type MonteCarloResult = {
+  scriptId?: string;
+  scriptName?: string;
+  venue: string;
+  symbol: string;
+  interval: string;
+  method: MonteCarloMethod;
+  iterations: number;
+  blockSize?: number;
+  tradeCount: number;
+  initialCapital: number;
+  seed: number;
+  ruinThresholdPct: number;
+  finalEquity: PercentileBand;
+  totalReturnPct: PercentileBand;
+  maxDrawdownPct: PercentileBand;
+  profitablePathsPct: number;
+  probabilityOfRuinPct: number;
+  drawdownBreaches: DrawdownBreachStat[];
+  equityBands: MonteCarloFanPoint[];
+  returnHistogram: HistogramBucket[];
+  verdict: "RESILIENT" | "MODERATE" | "FRAGILE" | string;
+  warnings?: string[];
+  durationMs: number;
+  generatedAt: number;
+};
+
 export type JournalEntry = {
   id: string;
   cycleId: string;
@@ -573,6 +695,20 @@ export function runLabValidation(
   payload: { scriptId?: string; source?: string; config: BacktestConfig },
 ) {
   return core.request<ValidationRunRecord>("lab/validate", "POST", payload);
+}
+
+export function runLabWalkForward(
+  core: CoreRequestOnly,
+  payload: WalkForwardRequest,
+) {
+  return core.request<WalkForwardResult>("lab/walk-forward", "POST", payload);
+}
+
+export function runLabMonteCarlo(
+  core: CoreRequestOnly,
+  payload: MonteCarloRequest,
+) {
+  return core.request<MonteCarloResult>("lab/monte-carlo", "POST", payload);
 }
 
 export function listLabRuns(core: CoreRequestOnly, limit = 15) {

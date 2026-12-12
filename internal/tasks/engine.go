@@ -13,13 +13,18 @@ import (
 
 // RunInput provides execution context to DomainRunner and AIGovernor.
 type RunInput struct {
-	RunID            string `json:"runId,omitempty"`
-	TriggerSource    string `json:"triggerSource"`
-	ParentRunID      string `json:"parentRunId,omitempty"`
-	ParentOutputJSON string `json:"parentOutputJson,omitempty"`
-	EventTopic       string `json:"eventTopic,omitempty"`
-	EventPayloadJSON string `json:"eventPayloadJson,omitempty"`
-	Depth            int    `json:"depth,omitempty"`
+	RunID               string  `json:"runId,omitempty"`
+	TriggerSource       string  `json:"triggerSource"`
+	ParentRunID         string  `json:"parentRunId,omitempty"`
+	ParentOutputJSON    string  `json:"parentOutputJson,omitempty"`
+	EventTopic          string  `json:"eventTopic,omitempty"`
+	EventPayloadJSON    string  `json:"eventPayloadJson,omitempty"`
+	Depth               int     `json:"depth,omitempty"`
+	MacroGuardActive    bool    `json:"macroGuardActive,omitempty"`
+	MacroGuardAction    string  `json:"macroGuardAction,omitempty"`
+	MacroSizeMultiplier float64 `json:"macroSizeMultiplier,omitempty"`
+	MacroRegimeOverride string  `json:"macroRegimeOverride,omitempty"`
+	MacroEventDetail    string  `json:"macroEventDetail,omitempty"`
 }
 
 // RunOutput holds the structured result emitted by a task's DomainRunner or AIGovernor.
@@ -64,6 +69,7 @@ type Config struct {
 	ReflectHook     ReflectHook
 	IsKillActive    func(ctx context.Context) bool
 	IsMacroBlackout func(ctx context.Context, windowMin int) (bool, string)
+	IsMacroWindow   func(ctx context.Context, preMin, postMin int, impacts []string) (bool, string)
 	RiskChecker     func(ctx context.Context, task Task) (bool, string)
 }
 
@@ -77,6 +83,7 @@ type Engine struct {
 	reflectHook     ReflectHook
 	isKillActive    func(ctx context.Context) bool
 	isMacroBlackout func(ctx context.Context, windowMin int) (bool, string)
+	isMacroWindow   func(ctx context.Context, preMin, postMin int, impacts []string) (bool, string)
 	riskChecker     func(ctx context.Context, task Task) (bool, string)
 
 	killed atomic.Bool
@@ -153,6 +160,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 		reflectHook:     cfg.ReflectHook,
 		isKillActive:    cfg.IsKillActive,
 		isMacroBlackout: cfg.IsMacroBlackout,
+		isMacroWindow:   cfg.IsMacroWindow,
 		riskChecker:     cfg.RiskChecker,
 		subs:            make(map[uint64]chan TaskEvent),
 		inFlight:        make(map[string]context.CancelFunc),
@@ -738,44 +746,71 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 		input.TriggerSource = "manual"
 	}
 
-	if t.GoalDomain == GoalTrading && t.Constraints.MacroBlackoutMin > 0 && e.isMacroBlackout != nil {
-		if blocked, detail := e.isMacroBlackout(ctx, t.Constraints.MacroBlackoutMin); blocked {
-			runID := randomHexID("run_")
-			nowSec := nowTime.Unix()
-			summary := "Macro risk gate skipped execution"
-			if strings.TrimSpace(detail) != "" {
-				summary = "Macro blackout active: " + strings.TrimSpace(detail)
+	if (t.GoalDomain == GoalTrading || t.GoalDomain == GoalNews) && (e.isMacroWindow != nil || e.isMacroBlackout != nil) {
+		mg := t.Constraints.EffectiveMacroGuard()
+		if mg.Enabled {
+			var blocked bool
+			var detail string
+			if e.isMacroWindow != nil {
+				blocked, detail = e.isMacroWindow(ctx, mg.PreEventMin, mg.PostEventMin, mg.Impacts)
+			} else if e.isMacroBlackout != nil {
+				blocked, detail = e.isMacroBlackout(ctx, mg.PreEventMin)
 			}
-			run := TaskRun{
-				ID:              runID,
-				TaskID:          t.ID,
-				ParentRunID:     input.ParentRunID,
-				TriggerSource:   input.TriggerSource,
-				ExecMode:        t.ExecMode,
-				Status:          "skipped",
-				Tainted:         t.Tainted,
-				StartedAt:       nowSec,
-				FinishedAt:      nowSec,
-				DurationMs:      0,
-				OutcomeKind:     "neutral",
-				RevisionVersion: t.ActiveRevision,
-				ActionTaken:     "macro_risk_gate",
-				DecisionSummary: summary,
+			if blocked {
+				cleanDetail := strings.TrimSpace(detail)
+				switch mg.Action {
+				case "reduce_size":
+					input.MacroGuardActive = true
+					input.MacroGuardAction = "reduce_size"
+					input.MacroSizeMultiplier = mg.SizeMultiplier
+					input.MacroEventDetail = cleanDetail
+				case "switch_regime":
+					input.MacroGuardActive = true
+					input.MacroGuardAction = "switch_regime"
+					input.MacroRegimeOverride = mg.RegimeTarget
+					input.MacroEventDetail = cleanDetail
+				default: // "pause"
+					runID := randomHexID("run_")
+					nowSec := nowTime.Unix()
+					summary := "Macro Auto-Guard paused execution"
+					if cleanDetail != "" {
+						summary = "Macro Auto-Guard paused execution: " + cleanDetail
+					}
+					run := TaskRun{
+						ID:              runID,
+						TaskID:          t.ID,
+						ParentRunID:     input.ParentRunID,
+						TriggerSource:   input.TriggerSource,
+						ExecMode:        t.ExecMode,
+						Status:          "skipped",
+						Tainted:         t.Tainted,
+						StartedAt:       nowSec,
+						FinishedAt:      nowSec,
+						DurationMs:      0,
+						OutcomeKind:     "neutral",
+						RevisionVersion: t.ActiveRevision,
+						ActionTaken:     "macro_risk_gate",
+						DecisionSummary: summary,
+					}
+					updatedTask, recErr := e.store.RecordRun(context.Background(), run, 0)
+					if recErr == nil {
+						e.publish(TaskEvent{Event: "task.run.completed", TaskID: t.ID, Task: &updatedTask, Run: &run})
+					}
+					logEntry, _ := e.store.AppendLog(context.Background(), TaskLog{
+						TaskID:  t.ID,
+						RunID:   runID,
+						Seq:     1,
+						Level:   "warn",
+						Stage:   "risk_gate",
+						Message: summary,
+					})
+					e.publish(TaskEvent{Event: "task.log", TaskID: t.ID, Log: &logEntry})
+					if e.notifyHook != nil {
+						e.notifyHook(context.Background(), t, run)
+					}
+					return run, nil
+				}
 			}
-			updatedTask, recErr := e.store.RecordRun(context.Background(), run, 0)
-			if recErr == nil {
-				e.publish(TaskEvent{Event: "task.run.completed", TaskID: t.ID, Task: &updatedTask, Run: &run})
-			}
-			logEntry, _ := e.store.AppendLog(context.Background(), TaskLog{
-				TaskID:  t.ID,
-				RunID:   runID,
-				Seq:     1,
-				Level:   "warn",
-				Stage:   "risk_gate",
-				Message: summary,
-			})
-			e.publish(TaskEvent{Event: "task.log", TaskID: t.ID, Log: &logEntry})
-			return run, nil
 		}
 	}
 

@@ -9944,6 +9944,224 @@ select.trd-tif-inline {
   color: var(--wt-danger);
 }
 
+/* PR 6F.2: Strategies Validation Tabs, Walk-Forward & Monte Carlo Fan Chart */
+.trd-val-tabs {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 14px;
+  min-height: 32px;
+  border-bottom: 1px solid var(--wt-border);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.wt button.trd-val-tab {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--wt-muted);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.wt button.trd-val-tab:hover {
+  color: var(--wt-text);
+  background: transparent;
+}
+
+.wt button.trd-val-tab.is-selected,
+.wt button.trd-val-tab[aria-selected="true"] {
+  color: var(--wt-text);
+  border-bottom-color: var(--shell-accent);
+  background: transparent;
+}
+
+.trd-mc-fan-svg {
+  display: block;
+  width: 100%;
+  height: 124px;
+}
+
+.trd-mc-ref-line {
+  stroke: var(--wt-border-strong);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.trd-mc-ruin-line {
+  stroke: var(--wt-danger);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+  opacity: 0.7;
+}
+
+.trd-mc-band-outer {
+  fill: color-mix(in srgb, var(--shell-accent) 16%, transparent);
+}
+
+.trd-mc-band-inner {
+  fill: color-mix(in srgb, var(--shell-accent) 30%, transparent);
+}
+
+.trd-mc-median-line {
+  fill: none;
+  stroke: var(--shell-accent);
+  stroke-width: 1.75;
+}
+
+.trd-mc-actual-line {
+  fill: none;
+  stroke: var(--wt-ok);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 2;
+}
+
+.trd-dd-breach-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.trd-dd-breach-row {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr) 44px;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.trd-dd-breach-row > :last-child {
+  text-align: right;
+}
+
+.trd-dd-breach-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--wt-raised-2);
+  overflow: hidden;
+}
+
+.trd-dd-breach-bar {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--wt-danger);
+}
+
+.trd-stress-warnings {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+  font-size: 11px;
+}
+
+/* PR 6F.2: Portfolio Drawdown Circuit Breaker Popover */
+.icon-button.is-danger-dot {
+  position: relative;
+  color: var(--wt-danger);
+}
+
+.icon-button.is-danger-dot::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--wt-danger);
+}
+
+.trd-dd-breaker-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--wt-border);
+  font-size: 11.5px;
+}
+
+.trd-dd-breaker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.trd-dd-meter-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+}
+
+.trd-dd-tripped-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--wt-danger-bg);
+  font-size: 11px;
+}
+
+.trd-dd-breaker-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.trd-dd-breaker-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.trd-dd-breaker-grid label,
+.trd-dd-breaker-select {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 10.5px;
+}
+
+.trd-dd-breaker-grid input,
+.trd-dd-breaker-select select {
+  width: 100%;
+  box-sizing: border-box;
+  height: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+  color: var(--wt-text);
+  font-size: 11.5px;
+}
+
+.trd-dd-breaker-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 @media (max-width: 768px) {
   .trd-grid {
     min-height: 0;

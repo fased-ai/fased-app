@@ -985,6 +985,33 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 		}
 		writeJSON(w, 200, saved)
 
+	case rel == "drawdown":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		status, err := h.store.EvaluatePortfolioDrawdown(ctx)
+		if err != nil {
+			writeError(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, status)
+
+	case rel == "drawdown/reset":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, false) {
+			return
+		}
+		status, err := h.store.ResetPortfolioDrawdownBreaker(ctx)
+		if err != nil {
+			writeError(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, status)
+
 	case rel == "kill":
 		if r.Method != http.MethodPost {
 			writeError(w, 405, "method not allowed")

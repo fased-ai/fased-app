@@ -39,9 +39,20 @@ func normalizeSimTimestampSec(t int64) int64 {
 // Signals triggered at bar i enter or exit at bar i+1 Open with adverse slippage, maker/taker fees,
 // leverage, pyramiding, partial TPs, funding carry, and conservative liquidation/StopLoss before TakeProfit.
 func Simulate(candles []marketdata.Candle, strat fasedscript.StrategySpec, cfg BacktestConfig) (BacktestMetrics, []TradeFill, []EquityPoint) {
+	metrics, trades, equityCurve, _ := simulateRaw(candles, strat, cfg)
+	if len(trades) > maxSerializedTrades {
+		trades = trades[len(trades)-maxSerializedTrades:]
+	}
+	equityCurve = downsampleEquity(equityCurve, maxSerializedPoints)
+	return metrics, trades, equityCurve
+}
+
+// simulateRaw runs the identical causal simulation without serial truncation, also returning
+// exact per-trade equity return fractions (netPnL / equityBefore) for Monte Carlo resampling.
+func simulateRaw(candles []marketdata.Candle, strat fasedscript.StrategySpec, cfg BacktestConfig) (BacktestMetrics, []TradeFill, []EquityPoint, []float64) {
 	n := len(candles)
 	if n < 2 {
-		return BacktestMetrics{FinalEquity: cfg.InitialCapital}, nil, nil
+		return BacktestMetrics{FinalEquity: cfg.InitialCapital}, nil, nil, nil
 	}
 
 	slipRate := cfg.SlippageBps / 10000.0
@@ -95,6 +106,7 @@ func Simulate(candles []marketdata.Candle, strat fasedscript.StrategySpec, cfg B
 
 	var pos *simPosition
 	var trades []TradeFill
+	var tradeEqReturns []float64
 	equityCurve := make([]EquityPoint, 0, n)
 	barReturns := make([]float64, 0, n)
 	prevEq := equity
@@ -178,6 +190,14 @@ func Simulate(candles []marketdata.Candle, strat fasedscript.StrategySpec, cfg B
 		allocEntryFee := pos.entryFee * frac
 		allocFunding := pos.fundingPaid * frac
 		netPnL := grossPnL - allocEntryFee - exitFee - allocFunding
+		equityBeforeTrade := equity + allocEntryFee + allocFunding
+		if equityBeforeTrade > 1e-6 {
+			eqRet := netPnL / equityBeforeTrade
+			if eqRet < -0.9999 {
+				eqRet = -0.9999
+			}
+			tradeEqReturns = append(tradeEqReturns, eqRet)
+		}
 		equity += grossPnL - exitFee
 		if equity < 0 {
 			equity = 0
@@ -478,11 +498,7 @@ func Simulate(candles []marketdata.Candle, strat fasedscript.StrategySpec, cfg B
 	}
 
 	metrics := computeMetrics(cfg, equity, totalFees, totalFunding, maxDD, trades, barReturns)
-	if len(trades) > maxSerializedTrades {
-		trades = trades[len(trades)-maxSerializedTrades:]
-	}
-	equityCurve = downsampleEquity(equityCurve, maxSerializedPoints)
-	return metrics, trades, equityCurve
+	return metrics, trades, equityCurve, tradeEqReturns
 }
 
 func computeMetrics(cfg BacktestConfig, finalEq, totalFees, totalFunding, maxDD float64, trades []TradeFill, barReturns []float64) BacktestMetrics {

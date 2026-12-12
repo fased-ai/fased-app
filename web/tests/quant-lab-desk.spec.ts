@@ -149,6 +149,24 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
     "Applied:",
   );
 
+  // PR 6F.2: Run Walk-Forward & Monte Carlo stress tests directly inside #strategies.
+  await page.getByTestId("strat-val-tab-walk_forward").click();
+  await page.getByTestId("wf-folds-input").fill("3");
+  await page.getByTestId("wf-run-btn").click();
+  await expect(page.getByTestId("lab-walk-forward-results")).toBeVisible({
+    timeout: 20000,
+  });
+  await expect(page.getByTestId("lab-wf-folds-table")).toBeVisible();
+
+  await page.getByTestId("strat-val-tab-monte_carlo").click();
+  await page.getByTestId("mc-iters-select").selectOption("250");
+  await page.getByTestId("mc-run-btn").click();
+  await expect(page.getByTestId("lab-monte-carlo-results")).toBeVisible({
+    timeout: 20000,
+  });
+  await expect(page.getByTestId("lab-mc-fan-svg")).toBeVisible();
+  await expect(page.getByTestId("lab-mc-dd-breaches")).toBeVisible();
+
   await page
     .getByRole("button", { name: "Delete UI EMA Cross", exact: true })
     .click();

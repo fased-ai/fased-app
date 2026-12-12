@@ -72,6 +72,8 @@ const toolLabels: Record<string, string> = {
   draft_position_close: "Close position",
   draft_hl_leverage: "Set HL leverage",
   edit_workflow_graph: "Edit workflow DAG",
+  run_walk_forward: "Walk-Forward study",
+  run_monte_carlo: "Monte Carlo stress test",
 };
 
 export function formatToolLabel(toolName: string): string {

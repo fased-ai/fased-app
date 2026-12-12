@@ -54,6 +54,18 @@ export type TaskAttachments = {
   promptTemplate?: string;
 };
 
+export type MacroGuardAction = "pause" | "reduce_size" | "switch_regime";
+
+export type MacroGuardConfig = {
+  enabled?: boolean;
+  preEventMin?: number;
+  postEventMin?: number;
+  impacts?: string[];
+  action?: MacroGuardAction | string;
+  sizeMultiplier?: number;
+  regimeTarget?: string;
+};
+
 export type TaskConstraints = {
   maxRuns?: number;
   expiresAt?: number;
@@ -63,6 +75,7 @@ export type TaskConstraints = {
   stopOnReversal?: boolean;
   cooldownSec?: number;
   macroBlackoutMin?: number;
+  macroGuard?: MacroGuardConfig;
 };
 
 export type WorkflowNodeKind =

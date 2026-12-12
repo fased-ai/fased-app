@@ -609,6 +609,53 @@ func agentV2ToolRegistry() []agentToolEntry {
 		},
 		{
 			spec: AgentToolSpec{
+				Name:        "run_walk_forward",
+				Tier:        toolTierRead,
+				Description: "Run standalone expanding or rolling Walk-Forward Analysis (WFA) across 2-12 chronological folds with stitched OOS equity and stability scoring.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"scriptId":   map[string]any{"type": "string", "description": "Stored FasedScript ID (e.g. ema-rsi-trend)."},
+						"source":     map[string]any{"type": "string", "description": "Optional inline FasedScript source."},
+						"venue":      map[string]any{"type": "string", "description": "Venue slug (default hyperliquid)."},
+						"symbol":     map[string]any{"type": "string", "description": "Symbol (default BTC)."},
+						"interval":   map[string]any{"type": "string", "description": "Candle interval (15m, 1h, 4h, 1d)."},
+						"limit":      map[string]any{"type": "integer", "description": "Candle count (120-2000)."},
+						"folds":      map[string]any{"type": "integer", "description": "Chronological folds (2-12, default 5)."},
+						"trainRatio": map[string]any{"type": "number", "description": "Initial train fraction (0.40-0.85, default 0.70)."},
+						"mode":       map[string]any{"type": "string", "description": "Window mode: expanding or rolling."},
+						"objective":  map[string]any{"type": "string", "description": "Optimization objective: sharpe, return, profit_factor, or calmar."},
+					},
+				},
+			},
+			execute: toolRunWalkForward,
+		},
+		{
+			spec: AgentToolSpec{
+				Name:        "run_monte_carlo",
+				Tier:        toolTierRead,
+				Description: "Run trade-level Monte Carlo stress testing (IID bootstrap, block bootstrap, or sequence shuffle) returning equity fan bands, drawdown breach probabilities, and probability of ruin.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"scriptId":         map[string]any{"type": "string", "description": "Stored FasedScript ID."},
+						"source":           map[string]any{"type": "string", "description": "Optional inline FasedScript source."},
+						"venue":            map[string]any{"type": "string", "description": "Venue slug (default hyperliquid)."},
+						"symbol":           map[string]any{"type": "string", "description": "Symbol (default BTC)."},
+						"interval":         map[string]any{"type": "string", "description": "Candle interval."},
+						"limit":            map[string]any{"type": "integer", "description": "Candle count (60-2000)."},
+						"iterations":       map[string]any{"type": "integer", "description": "Simulation paths (100-5000, default 1000)."},
+						"method":           map[string]any{"type": "string", "description": "Resampling method: iid_bootstrap, block_bootstrap, or shuffle."},
+						"blockSize":        map[string]any{"type": "integer", "description": "Block length for block_bootstrap (2-20, default 4)."},
+						"ruinThresholdPct": map[string]any{"type": "number", "description": "Drawdown ruin threshold % (10-95, default 50)."},
+						"seed":             map[string]any{"type": "integer", "description": "Deterministic PRNG seed."},
+					},
+				},
+			},
+			execute: toolRunMonteCarlo,
+		},
+		{
+			spec: AgentToolSpec{
 				Name:        "list_desk_journal",
 				Tier:        toolTierRead,
 				Description: "Read Multi-Seat Trading Desk Trade Journal entries with optional symbol, outcome, and limit filters.",

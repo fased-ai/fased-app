@@ -93,6 +93,23 @@ func (s *Store) tasksEngine() (*tasks.Engine, error) {
 			}
 			return true, fmt.Sprintf("%s (%s) at %s", ev.Title, ev.ShortLabel, time.Unix(ev.Time, 0).UTC().Format("15:04 UTC"))
 		},
+		IsMacroWindow: func(bCtx context.Context, preMin, postMin int, impacts []string) (bool, string) {
+			md, err := s.marketDataService()
+			if err != nil || md == nil {
+				return false, ""
+			}
+			blocked, ev, minTo := md.ActiveMacroWindow(bCtx, preMin, postMin, impacts)
+			if !blocked {
+				return false, ""
+			}
+			timing := fmt.Sprintf("T-%dm", minTo)
+			if minTo < 0 {
+				timing = fmt.Sprintf("T+%dm", -minTo)
+			} else if minTo == 0 {
+				timing = "LIVE"
+			}
+			return true, fmt.Sprintf("%s (%s, %s) at %s", ev.Title, ev.ShortLabel, timing, time.Unix(ev.Time, 0).UTC().Format("15:04 UTC"))
+		},
 		DomainRunner: s.runTaskDomain,
 		AIGovernor:   s.runTaskAIGovernor,
 		NotifyHook:   s.dispatchTaskNotifications,
@@ -823,6 +840,66 @@ func (s *Store) runTaskDomainCore(ctx context.Context, task tasks.Task, input ta
 		walletID := strings.TrimPrefix(strings.TrimSpace(task.ExecutionBinding.WalletHandle), "@wallet:")
 		if task.GoalDomain == tasks.GoalPortfolio && walletID != "" && strings.EqualFold(strings.TrimSpace(task.Attachments.StrategyID), "auto-sweep") {
 			return s.runWalletAutoSweepTask(ctx, walletID, task)
+		}
+		if task.TemplateID == "tpl-macro-risk-guard" {
+			mg := task.Constraints.EffectiveMacroGuard()
+			preMin := mg.PreEventMin
+			postMin := mg.PostEventMin
+			impacts := mg.Impacts
+			if !mg.Enabled {
+				preMin = 15
+				postMin = 15
+				impacts = []string{"high"}
+			}
+			if md, mErr := s.marketDataService(); mErr == nil && md != nil {
+				if active, ev, minTo := md.ActiveMacroWindow(ctx, preMin, postMin, impacts); active {
+					pausedCount := 0
+					if eng := s.loadedTasksEngine(); eng != nil {
+						if list, lErr := eng.Store().ListTasks(ctx, tasks.TaskFilter{GoalDomain: tasks.GoalTrading, Status: tasks.StatusActive, Limit: 50}); lErr == nil {
+							for _, tk := range list {
+								if tk.ID == task.ID {
+									continue
+								}
+								_, _ = eng.Pause(ctx, tk.ID, fmt.Sprintf("Macro Risk Guard: %s (%s)", ev.Title, ev.ShortLabel))
+								pausedCount++
+							}
+						}
+					}
+					b, _ := json.Marshal(map[string]any{"event": ev.Title, "shortLabel": ev.ShortLabel, "minutesToEvent": minTo, "pausedTasks": pausedCount})
+					return tasks.RunOutput{
+						Status:          "completed",
+						ActionTaken:     "macro_risk_guard_triggered",
+						DecisionSummary: fmt.Sprintf("Macro catalyst %s (%s) in window (%dm); paused %d active trading task(s)", ev.Title, ev.ShortLabel, minTo, pausedCount),
+						SignalEmitted:   true,
+						ThresholdHit:    true,
+						ResultJSON:      string(b),
+					}, nil
+				}
+			}
+			return tasks.RunOutput{
+				Status:          "completed",
+				ActionTaken:     "macro_risk_guard_clear",
+				DecisionSummary: fmt.Sprintf("Macro Risk Guard clear (no %s catalysts within -%dm/+%dm)", strings.Join(impacts, "/"), preMin, postMin),
+			}, nil
+		}
+		if task.TemplateID == "tpl-drawdown-breaker" {
+			st, dErr := s.EvaluatePortfolioDrawdown(ctx)
+			if dErr != nil {
+				return tasks.RunOutput{Status: "completed", ActionTaken: "drawdown_check_unavailable", DecisionSummary: dErr.Error()}, nil
+			}
+			b, _ := json.Marshal(st)
+			summary := fmt.Sprintf("Portfolio equity $%.2f (peak $%.2f, DD %.2f%% / $%.2f)", st.TotalEquityUSD, st.DailyPeakEquityUSD, st.DrawdownPct, st.DrawdownUSD)
+			if st.Tripped {
+				summary = "TRIPPED: " + nonEmpty(st.TrippedReason, summary)
+			}
+			return tasks.RunOutput{
+				Status:          "completed",
+				ActionTaken:     "drawdown_breaker_audit",
+				DecisionSummary: summary,
+				SignalEmitted:   st.Tripped,
+				ThresholdHit:    st.Tripped,
+				ResultJSON:      string(b),
+			}, nil
 		}
 		killed := s.isGlobalKillActive(ctx)
 		return tasks.RunOutput{

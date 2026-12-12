@@ -9,6 +9,8 @@ import {
   type EdgeCondition,
   type ExecMode,
   type GoalDomain,
+  type MacroGuardAction,
+  type MacroGuardConfig,
   type ScheduleKind,
   type SwarmChildSpec,
   type SwarmRequest,
@@ -43,6 +45,8 @@ export type TaskComposerDraftSeed = {
   execMode?: ExecMode;
   approvalPolicy?: ApprovalPolicy;
   macroBlackoutMin?: number;
+  macroGuard?: MacroGuardConfig;
+  dailyLossCapUsd?: number;
   workflowGraph?: WorkflowGraph;
 };
 
@@ -208,6 +212,42 @@ export function TaskComposerModal({
         ? String(initialDraft.macroBlackoutMin)
         : "",
   );
+  const initMg =
+    initialTask?.constraints?.macroGuard ?? initialDraft?.macroGuard;
+  const [macroGuardEnabled, setMacroGuardEnabled] = useState(
+    Boolean(
+      initMg?.enabled ||
+      (initialTask?.constraints?.macroBlackoutMin ?? 0) > 0 ||
+      (initialDraft?.macroBlackoutMin ?? 0) > 0,
+    ),
+  );
+  const [macroPreMin, setMacroPreMin] = useState(
+    String(
+      initMg?.preEventMin ??
+        initialTask?.constraints?.macroBlackoutMin ??
+        initialDraft?.macroBlackoutMin ??
+        15,
+    ),
+  );
+  const [macroPostMin, setMacroPostMin] = useState(
+    String(initMg?.postEventMin ?? 15),
+  );
+  const [macroImpacts, setMacroImpacts] = useState<"high" | "high_medium">(
+    initMg?.impacts?.includes("medium") ? "high_medium" : "high",
+  );
+  const [macroAction, setMacroAction] = useState<MacroGuardAction>(
+    (initMg?.action as MacroGuardAction) || "pause",
+  );
+  const [macroRegimeTarget, setMacroRegimeTarget] = useState(
+    initMg?.regimeTarget || "trend",
+  );
+  const [dailyLossCapUsd, setDailyLossCapUsd] = useState(
+    initialTask?.constraints?.dailyLossCapUsd
+      ? String(initialTask.constraints.dailyLossCapUsd)
+      : initialDraft?.dailyLossCapUsd
+        ? String(initialDraft.dailyLossCapUsd)
+        : "",
+  );
   const [activateNow, setActivateNow] = useState(false);
 
   const [children, setChildren] = useState<SwarmChildSpec[]>([
@@ -359,19 +399,51 @@ export function TaskComposerModal({
         ...(venue.trim() ? { venue: venue.trim() } : {}),
         ...(normSym ? { symbol: normSym } : {}),
       };
+      const mgPre = Math.min(
+        240,
+        Math.max(0, Math.round(Number(macroPreMin) || 0)),
+      );
+      const mgPost = Math.min(
+        240,
+        Math.max(0, Math.round(Number(macroPostMin) || 0)),
+      );
+      const legacyBlackout = Math.min(
+        240,
+        Math.max(0, Math.round(Number(macroBlackoutMin) || 0)),
+      );
+      const supportsMacroGuard =
+        goalDomain === "trading" || goalDomain === "news";
       const constraints = {
         ...(Number(maxRuns) > 0 ? { maxRuns: Number(maxRuns) } : {}),
         ...(Number(maxSpendUsd) > 0
           ? { maxSpendUsd: Number(maxSpendUsd) }
           : {}),
-        ...(goalDomain === "trading" && Number(macroBlackoutMin) > 0
-          ? {
-              macroBlackoutMin: Math.min(
-                180,
-                Math.round(Number(macroBlackoutMin)),
-              ),
-            }
+        ...(Number(dailyLossCapUsd) > 0
+          ? { dailyLossCapUsd: Number(dailyLossCapUsd) }
           : {}),
+        ...(supportsMacroGuard && macroGuardEnabled
+          ? {
+              macroBlackoutMin: mgPre > 0 ? mgPre : legacyBlackout || 15,
+              macroGuard: {
+                enabled: true,
+                preEventMin: mgPre > 0 ? mgPre : 15,
+                postEventMin: mgPost,
+                impacts:
+                  macroImpacts === "high_medium"
+                    ? ["high", "medium"]
+                    : ["high"],
+                action: macroAction,
+                ...(macroAction === "reduce_size"
+                  ? { sizeMultiplier: 0.5 }
+                  : {}),
+                ...(macroAction === "switch_regime"
+                  ? { regimeTarget: macroRegimeTarget }
+                  : {}),
+              },
+            }
+          : supportsMacroGuard && legacyBlackout > 0
+            ? { macroBlackoutMin: legacyBlackout }
+            : {}),
         stopOnReversal,
       };
       const attachments = {
@@ -855,19 +927,120 @@ export function TaskComposerModal({
                 </div>
               </label>
 
-              {goalDomain === "trading" && (
-                <label className="tsk-field">
-                  <span>{t("Macro blackout (min)")}</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={180}
-                    aria-label={t("Macro blackout (min)")}
-                    value={macroBlackoutMin}
-                    onChange={(e) => setMacroBlackoutMin(e.target.value)}
-                    placeholder="30"
-                  />
-                </label>
+              {(goalDomain === "trading" || goalDomain === "news") && (
+                <>
+                  <label className="tsk-field">
+                    <span>{t("Daily loss cap ($)")}</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={25}
+                      aria-label={t("Daily loss cap ($)")}
+                      value={dailyLossCapUsd}
+                      onChange={(e) => setDailyLossCapUsd(e.target.value)}
+                      placeholder="0"
+                    />
+                  </label>
+                  <div
+                    className="tsk-macro-guard-box"
+                    data-testid="task-macro-guard-section"
+                  >
+                    <label className="tsk-check">
+                      <input
+                        type="checkbox"
+                        data-testid="task-macro-guard-toggle"
+                        checked={macroGuardEnabled}
+                        onChange={(e) => {
+                          setMacroGuardEnabled(e.target.checked);
+                          if (e.target.checked && !macroBlackoutMin) {
+                            setMacroBlackoutMin(macroPreMin || "15");
+                          }
+                        }}
+                      />
+                      <span>{t("Macro Calendar Auto-Guard")}</span>
+                    </label>
+                    {macroGuardEnabled && (
+                      <div className="tsk-macro-guard-grid">
+                        <label className="tsk-field">
+                          <span>{t("Pre-event (min)")}</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={240}
+                            data-testid="task-macro-pre-input"
+                            value={macroPreMin}
+                            onChange={(e) => {
+                              setMacroPreMin(e.target.value);
+                              setMacroBlackoutMin(e.target.value);
+                            }}
+                          />
+                        </label>
+                        <label className="tsk-field">
+                          <span>{t("Post-event (min)")}</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={240}
+                            data-testid="task-macro-post-input"
+                            value={macroPostMin}
+                            onChange={(e) => setMacroPostMin(e.target.value)}
+                          />
+                        </label>
+                        <label className="tsk-field">
+                          <span>{t("Impact")}</span>
+                          <select
+                            data-testid="task-macro-impact-select"
+                            value={macroImpacts}
+                            onChange={(e) =>
+                              setMacroImpacts(
+                                e.target.value as "high" | "high_medium",
+                              )
+                            }
+                          >
+                            <option value="high">{t("High only")}</option>
+                            <option value="high_medium">
+                              {t("High + Medium")}
+                            </option>
+                          </select>
+                        </label>
+                        <label className="tsk-field">
+                          <span>{t("Action")}</span>
+                          <select
+                            data-testid="task-macro-action-select"
+                            value={macroAction}
+                            onChange={(e) =>
+                              setMacroAction(e.target.value as MacroGuardAction)
+                            }
+                          >
+                            <option value="pause">{t("Pause")}</option>
+                            <option value="reduce_size">
+                              {t("Halve size (0.5x)")}
+                            </option>
+                            <option value="switch_regime">
+                              {t("Switch regime")}
+                            </option>
+                          </select>
+                        </label>
+                        {macroAction === "switch_regime" && (
+                          <label className="tsk-field">
+                            <span>{t("Target regime")}</span>
+                            <select
+                              value={macroRegimeTarget}
+                              onChange={(e) =>
+                                setMacroRegimeTarget(e.target.value)
+                              }
+                            >
+                              <option value="trend">{t("Trend")}</option>
+                              <option value="defensive">
+                                {t("Defensive")}
+                              </option>
+                            </select>
+                          </label>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </>
               )}
             </div>
 

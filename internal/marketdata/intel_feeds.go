@@ -1011,38 +1011,92 @@ func classifyMacroEvent(title string) (shortLabel, category string) {
 	}
 }
 
-// ActiveMacroBlackoutFromEvents returns true and the matching high-impact event if now lies within +/- windowMin minutes.
-func ActiveMacroBlackoutFromEvents(now time.Time, events []EconomicCalendarEvent, windowMin int) (bool, EconomicCalendarEvent) {
-	if windowMin <= 0 {
-		return false, EconomicCalendarEvent{}
+// ActiveMacroWindowFromEvents returns true, the matching catalyst event, and signed minutes
+// until the event (>0 pre-event, <=0 post-event) when now lies within [-preMin, +postMin]
+// of any economic calendar event matching impacts (default: ["high"]).
+func ActiveMacroWindowFromEvents(now time.Time, events []EconomicCalendarEvent, preMin, postMin int, impacts []string) (bool, EconomicCalendarEvent, int) {
+	if preMin <= 0 && postMin <= 0 {
+		return false, EconomicCalendarEvent{}, 0
 	}
-	winSec := int64(windowMin) * 60
+	if preMin < 0 {
+		preMin = 0
+	}
+	if postMin < 0 {
+		postMin = 0
+	}
+	allowAll := false
+	allowSet := make(map[string]bool, len(impacts))
+	for _, imp := range impacts {
+		low := strings.ToLower(strings.TrimSpace(imp))
+		if low == "all" || low == "*" {
+			allowAll = true
+			break
+		}
+		if low != "" {
+			allowSet[low] = true
+		}
+	}
+	if !allowAll && len(allowSet) == 0 {
+		allowSet["high"] = true
+	}
+
+	preSec := int64(preMin) * 60
+	postSec := int64(postMin) * 60
 	nowSec := now.UTC().Unix()
+	var (
+		matched     bool
+		bestEv      EconomicCalendarEvent
+		bestAbsDiff int64
+		bestMinTo   int
+	)
 	for _, ev := range events {
-		if !strings.EqualFold(ev.Impact, "high") {
+		if !allowAll && !allowSet[strings.ToLower(strings.TrimSpace(ev.Impact))] {
 			continue
 		}
+		// diff > 0 means event is in the future (pre-event window); diff < 0 means event already fired (post-event window).
 		diff := ev.Time - nowSec
-		if diff < 0 {
-			diff = -diff
-		}
-		if diff <= winSec {
-			return true, ev
+		if diff >= 0 && diff <= preSec {
+			if !matched || diff < bestAbsDiff {
+				matched = true
+				bestEv = ev
+				bestAbsDiff = diff
+				bestMinTo = int((diff + 59) / 60)
+			}
+		} else if diff < 0 && -diff <= postSec {
+			absD := -diff
+			if !matched || absD < bestAbsDiff {
+				matched = true
+				bestEv = ev
+				bestAbsDiff = absD
+				bestMinTo = -int((absD + 59) / 60)
+			}
 		}
 	}
-	return false, EconomicCalendarEvent{}
+	return matched, bestEv, bestMinTo
+}
+
+// ActiveMacroBlackoutFromEvents returns true and the matching high-impact event if now lies within +/- windowMin minutes.
+func ActiveMacroBlackoutFromEvents(now time.Time, events []EconomicCalendarEvent, windowMin int) (bool, EconomicCalendarEvent) {
+	ok, ev, _ := ActiveMacroWindowFromEvents(now, events, windowMin, windowMin, []string{"high"})
+	return ok, ev
+}
+
+// ActiveMacroWindow checks real cached/live calendar catalysts for asymmetric pre/post windows & impact filters.
+func (s *Service) ActiveMacroWindow(ctx context.Context, preMin, postMin int, impacts []string) (bool, EconomicCalendarEvent, int) {
+	if s == nil || (preMin <= 0 && postMin <= 0) {
+		return false, EconomicCalendarEvent{}, 0
+	}
+	snap, err := s.GetEconomicCalendar(ctx, 7)
+	if err != nil || len(snap.Events) == 0 {
+		return false, EconomicCalendarEvent{}, 0
+	}
+	return ActiveMacroWindowFromEvents(s.now().UTC(), snap.Events, preMin, postMin, impacts)
 }
 
 // ActiveMacroBlackout checks real cached/live calendar catalysts for high-impact macro windows.
 func (s *Service) ActiveMacroBlackout(ctx context.Context, windowMin int) (bool, EconomicCalendarEvent) {
-	if s == nil || windowMin <= 0 {
-		return false, EconomicCalendarEvent{}
-	}
-	snap, err := s.GetEconomicCalendar(ctx, 7)
-	if err != nil || len(snap.Events) == 0 {
-		return false, EconomicCalendarEvent{}
-	}
-	return ActiveMacroBlackoutFromEvents(s.now().UTC(), snap.Events, windowMin)
+	ok, ev, _ := s.ActiveMacroWindow(ctx, windowMin, windowMin, []string{"high"})
+	return ok, ev
 }
 
 // ActiveMacroBlackout (static package helper) fails closed without static fake CPI events.

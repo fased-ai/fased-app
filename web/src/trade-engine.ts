@@ -233,12 +233,59 @@ export interface TradeOrderPlan {
   lastEvaluatedAt?: number;
 }
 
+export type DrawdownAction =
+  | "pause_all"
+  | "halve_sizing"
+  | "flatten_paper_and_pause"
+  | "flatten_all_reduce_only";
+
 export interface TradeRiskPolicy {
   maxOrderNotionalUsd: number;
+  maxDailyNotionalUsd?: number;
   maxDailyLossUsd: number;
   maxOpenPlans: number;
+  dailyNotionalUsd?: number;
   dailyLossUsd: number;
   dailyLossDay?: string;
+  drawdownBreakerEnabled?: boolean;
+  maxDailyDrawdownPct?: number;
+  maxDailyDrawdownUsd?: number;
+  drawdownAction?: DrawdownAction | string;
+  drawdownIncludeUnrealized?: boolean;
+  dailyPeakEquityUsd?: number;
+  drawdownTripped?: boolean;
+  drawdownTrippedAt?: number;
+  drawdownTrippedReason?: string;
+  drawdownSizingScale?: number;
+}
+
+export interface DrawdownVenueBreakdown {
+  venue: string;
+  label: string;
+  equityUsd: number;
+  unrealizedUsd: number;
+  mode: "paper" | "live" | "testnet" | string;
+}
+
+export interface PortfolioDrawdownStatus {
+  enabled: boolean;
+  tripped: boolean;
+  trippedAt?: number;
+  trippedReason?: string;
+  action: DrawdownAction | string;
+  includeUnrealized: boolean;
+  maxDailyDrawdownPct: number;
+  maxDailyDrawdownUsd: number;
+  totalEquityUsd: number;
+  dailyPeakEquityUsd: number;
+  drawdownUsd: number;
+  drawdownPct: number;
+  dailyRealizedLossUsd: number;
+  unrealizedPnlUsd: number;
+  sizingScale: number;
+  day: string;
+  updatedAt: number;
+  venues?: DrawdownVenueBreakdown[];
 }
 
 export interface TradeKillState {
@@ -487,6 +534,22 @@ export async function updateTradePolicy(
   policy: Partial<TradeRiskPolicy>,
 ): Promise<TradeRiskPolicy> {
   return core.request<TradeRiskPolicy>("trade/policy", "PUT", policy);
+}
+
+export async function fetchPortfolioDrawdown(
+  core: CoreRequestOnly,
+): Promise<PortfolioDrawdownStatus> {
+  return core.request<PortfolioDrawdownStatus>("trade/drawdown");
+}
+
+export async function resetPortfolioDrawdown(
+  core: CoreRequestOnly,
+): Promise<PortfolioDrawdownStatus> {
+  return core.request<PortfolioDrawdownStatus>(
+    "trade/drawdown/reset",
+    "POST",
+    {},
+  );
 }
 
 export async function setGlobalKillSwitch(

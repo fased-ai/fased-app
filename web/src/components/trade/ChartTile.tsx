@@ -2228,10 +2228,10 @@ export const ChartTile = memo(function ChartTile({
         : tile.interval === "15m"
           ? 21600
           : tile.interval === "30m" || tile.interval === "1h"
-            ? 86400
+            ? 345600
             : tile.interval === "2h" || tile.interval === "4h"
-              ? 259200
-              : 604800;
+              ? 604800
+              : 2592000;
     fetchCrossExchangeComposite(
       core,
       baseAsset,

@@ -152,10 +152,32 @@ func mergeWebhookEventIntoContext(graphContext map[string]any, rawEventJSON stri
 	}
 }
 
+type macroSizeScaleCtxKey struct{}
+
+func withMacroSizeScale(ctx context.Context, scale float64) context.Context {
+	if scale <= 0 || scale >= 1 {
+		return ctx
+	}
+	return context.WithValue(ctx, macroSizeScaleCtxKey{}, scale)
+}
+
+func macroSizeScaleFromCtx(ctx context.Context) float64 {
+	if ctx == nil {
+		return 1.0
+	}
+	if v, ok := ctx.Value(macroSizeScaleCtxKey{}).(float64); ok && v > 0 && v < 1 {
+		return v
+	}
+	return 1.0
+}
+
 // executeTaskWorkflowGraph runs a task's visual n8n-style WorkflowGraph in deterministic topological order
 // with real per-edge condition/branch routing, PayloadMap projection, fail-closed AI governor gating,
 // bar-close FasedScript dedupe, and live node pulses.
 func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, input tasks.RunInput) (tasks.RunOutput, error) {
+	if input.MacroGuardActive && input.MacroGuardAction == "reduce_size" && input.MacroSizeMultiplier > 0 && input.MacroSizeMultiplier < 1 {
+		ctx = withMacroSizeScale(ctx, input.MacroSizeMultiplier)
+	}
 	ordered, err := tasks.TopologicalOrder(task.WorkflowGraph)
 	if err != nil {
 		return tasks.RunOutput{Status: "failed", DecisionSummary: err.Error()}, err
@@ -182,6 +204,18 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 	graphContext := map[string]any{
 		"trigger": input.TriggerSource,
 		"topic":   input.EventTopic,
+	}
+	if input.MacroGuardActive {
+		graphContext["macro"] = map[string]any{
+			"active":         true,
+			"action":         input.MacroGuardAction,
+			"sizeMultiplier": input.MacroSizeMultiplier,
+			"regimeOverride": input.MacroRegimeOverride,
+			"event":          input.MacroEventDetail,
+		}
+		if input.MacroRegimeOverride != "" {
+			graphContext["regime"] = input.MacroRegimeOverride
+		}
 	}
 	mergeWebhookEventIntoContext(graphContext, input.EventPayloadJSON)
 
@@ -1484,14 +1518,40 @@ func (s *Store) executeWorkflowOrderApproval(ctx context.Context, approvalID str
 		return nil, err
 	}
 	eng, _ := s.tasksEngine()
+	sizeScale := 1.0
 	if eng != nil && p.TaskID != "" {
-		if t, tErr := eng.Store().GetTask(ctx, p.TaskID); tErr == nil && t.Constraints.DailyLossCapUSD > 0 {
-			nowUTC := s.now().UTC()
-			dayStart := time.Date(nowUTC.Year(), nowUTC.Month(), nowUTC.Day(), 0, 0, 0, 0, time.UTC).Unix()
-			if lossMicro, lErr := eng.Store().DailyLossMicroUSD(ctx, t.ID, dayStart); lErr == nil && lossMicro >= int64(t.Constraints.DailyLossCapUSD*1_000_000) {
-				return nil, fmt.Errorf("task daily loss cap reached ($%.2f / $%.2f)", float64(lossMicro)/1e6, t.Constraints.DailyLossCapUSD)
+		if t, tErr := eng.Store().GetTask(ctx, p.TaskID); tErr == nil {
+			if t.Constraints.DailyLossCapUSD > 0 {
+				nowUTC := s.now().UTC()
+				dayStart := time.Date(nowUTC.Year(), nowUTC.Month(), nowUTC.Day(), 0, 0, 0, 0, time.UTC).Unix()
+				if lossMicro, lErr := eng.Store().DailyLossMicroUSD(ctx, t.ID, dayStart); lErr == nil && lossMicro >= int64(t.Constraints.DailyLossCapUSD*1_000_000) {
+					return nil, fmt.Errorf("task daily loss cap reached ($%.2f / $%.2f)", float64(lossMicro)/1e6, t.Constraints.DailyLossCapUSD)
+				}
+			}
+			if !p.ReduceOnly {
+				mg := t.Constraints.EffectiveMacroGuard()
+				if mg.Enabled {
+					if md, mErr := s.marketDataService(); mErr == nil && md != nil {
+						if blocked, ev, _ := md.ActiveMacroWindow(ctx, mg.PreEventMin, mg.PostEventMin, mg.Impacts); blocked {
+							switch mg.Action {
+							case "reduce_size":
+								if mg.SizeMultiplier > 0 && mg.SizeMultiplier < 1 {
+									sizeScale = mg.SizeMultiplier
+								}
+							case "switch_regime":
+								// Regime switch permits approval execution cleanly.
+							default:
+								return nil, fmt.Errorf("macro auto-guard blackout active (%s %s); cannot execute order", ev.Title, ev.ShortLabel)
+							}
+						}
+					}
+				}
 			}
 		}
+	}
+	effQty := p.Quantity
+	if sizeScale > 0 && sizeScale < 1 && !p.ReduceOnly {
+		effQty = math.Round(p.Quantity*sizeScale*1e8) / 1e8
 	}
 	req := trade.OrderRequest{
 		Venue:           p.Venue,
@@ -1501,7 +1561,7 @@ func (s *Store) executeWorkflowOrderApproval(ctx context.Context, approvalID str
 		AccountID:       nonEmpty(p.AccountID, p.WalletHandle),
 		Strategy:        p.Strategy,
 		Side:            p.Side,
-		Quantity:        p.Quantity,
+		Quantity:        effQty,
 		EntryPrice:      p.EntryPrice,
 		GridLower:       p.GridLower,
 		GridUpper:       p.GridUpper,
@@ -1574,6 +1634,9 @@ func (s *Store) routeWorkflowOrderWithApproval(ctx context.Context, task tasks.T
 	ts, err := s.tradeService()
 	if err != nil {
 		return nil, "", false, err
+	}
+	if scale := macroSizeScaleFromCtx(ctx); scale > 0 && scale < 1 && !req.ReduceOnly && req.Quantity > 0 {
+		req.Quantity = math.Round(req.Quantity*scale*1e8) / 1e8
 	}
 	acctID := strings.TrimSpace(task.ExecutionBinding.AccountID)
 	walletHandle := strings.TrimSpace(task.ExecutionBinding.WalletHandle)
