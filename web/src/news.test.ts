@@ -65,10 +65,12 @@ import { layoutVelocityScatterPoints } from "./components/news/NarrativeVelocity
 import { classifyDivergenceSignal } from "./components/news/AssetCatalystMatrix";
 import {
   addPaneInstance,
+  addTabToPane,
   createDefaultDeskStore,
   createWorkspaceFromTemplate,
   filterWatchlistForTopic,
   getMarketTapeSymbolsForTopic,
+  getPaneTabs,
   GRID_COLS,
   GRID_VIEWPORT_ROWS,
   movePaneOnGrid,
@@ -76,10 +78,13 @@ import {
   NEWS_PANE_CATALOG,
   panesOverlap,
   removePaneInstance,
+  removePaneTab,
   reorderPanes,
   resizePane,
   resizePaneOnGrid,
+  resolveActivePaneTab,
   resolveEffectiveTopic,
+  selectPaneTab,
   snapColSpan,
   topicUsesPredictionTape,
   updatePaneConfig,
@@ -1108,5 +1113,39 @@ describe("news helpers and API wrappers", () => {
     expect(
       cleanWireHeadline("Urgent Strait of Hormuz tanker advisory pushes oil"),
     ).toBe("Urgent Strait of Hormuz tanker advisory pushes oil");
+  });
+
+  it("supports manual per-pane tab stacking, 1-word templates, and map lang query forwarding (PR 6K.4)", async () => {
+    for (const tpl of NEWS_DESK_TEMPLATES) {
+      expect(tpl.name.trim().split(/\s+/)).toHaveLength(1);
+    }
+
+    const desk = createWorkspaceFromTemplate("markets-command");
+    const wireId = desk.panes[2].instanceId;
+    expect(getPaneTabs(desk.panes[2])).toHaveLength(1);
+
+    // Manually add Story tab inside Wire tile; active tab switches to Story while tile count stays 7.
+    const withTab = addTabToPane(desk.panes, wireId, "story");
+    expect(withTab).toHaveLength(7);
+    const wireTile = withTab.find((p) => p.instanceId === wireId)!;
+    const tabs = getPaneTabs(wireTile);
+    expect(tabs).toHaveLength(2);
+    expect(resolveActivePaneTab(wireTile).kind).toBe("story");
+
+    // Switching back to tab 0 restores Wire cleanly.
+    const switched = selectPaneTab(withTab, wireId, tabs[0].tabId);
+    expect(
+      resolveActivePaneTab(switched.find((p) => p.instanceId === wireId)!).kind,
+    ).toBe("wire");
+
+    // Closing the added tab flattens back to a clean untabbed single pane.
+    const flattened = removePaneTab(switched, wireId, tabs[1].tabId);
+    const afterClose = flattened.find((p) => p.instanceId === wireId)!;
+    expect(afterClose.tabs).toBeUndefined();
+    expect(afterClose.kind).toBe("wire");
+
+    const request = vi.fn(async () => ({}) as never);
+    await fetchIntelMap({ request }, { hours: 24, lang: "es" });
+    expect(request).toHaveBeenCalledWith("intel/map?hours=24&lang=es");
   });
 });

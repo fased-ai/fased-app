@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CandlestickChart,
+  Check,
+  ChevronDown,
   Database,
   ExternalLink,
+  Globe2,
   MessageSquare,
   Monitor,
   RefreshCw,
@@ -105,9 +108,30 @@ type WireTab = "terminal" | "wire" | "calendar" | "predictions";
 
 const NEWS_LANG_FILTER_KEY = "fased.news.langFilter.v1";
 
-function readNewsLangFilter(): "en" | "all" {
+const NEWS_LANG_DISPLAY: Readonly<Record<string, string>> = {
+  all: "All languages",
+  en: "English",
+  es: "Español",
+  ru: "Русский",
+  zh: "中文",
+  tr: "Türkçe",
+  ko: "한국어",
+  de: "Deutsch",
+  fr: "Français",
+  pt: "Português",
+  it: "Italiano",
+  ar: "العربية",
+  ja: "日本語",
+  he: "עברית",
+};
+
+function readNewsLangFilter(): string {
   try {
-    return localStorage.getItem(NEWS_LANG_FILTER_KEY) === "all" ? "all" : "en";
+    const raw = (localStorage.getItem(NEWS_LANG_FILTER_KEY) || "")
+      .trim()
+      .toLowerCase();
+    if (raw === "all" || /^[a-z]{2}$/.test(raw)) return raw;
+    return "en";
   } catch {
     return "en";
   }
@@ -164,9 +188,11 @@ export function NewsWorkspace() {
   const [region, setRegion] = useState("");
   const [catalyst, setCatalyst] = useState("");
   const [excludeNoise, setExcludeNoise] = useState(false);
-  const [langFilter, setLangFilter] = useState<"en" | "all">(() =>
+  const [langFilter, setLangFilter] = useState<string>(() =>
     readNewsLangFilter(),
   );
+  const [langMenuOpen, setLangMenuOpen] = useState(false);
+  const langMenuRef = useRef<HTMLDivElement | null>(null);
   const [hours, setHours] = useState<TimeWindowHours>(72);
   const [sortMode, setSortMode] = useState<SortMode>("latest");
   const [query, setQuery] = useState("");
@@ -284,6 +310,63 @@ export function NewsWorkspace() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!langMenuOpen) return;
+    function onDocDown(e: MouseEvent) {
+      if (!langMenuRef.current?.contains(e.target as Node)) {
+        setLangMenuOpen(false);
+      }
+    }
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") setLangMenuOpen(false);
+    }
+    window.addEventListener("mousedown", onDocDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDocDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [langMenuOpen]);
+
+  const langOptions = useMemo(() => {
+    const counts = mapSummary?.langCounts ?? {};
+    const totalCount = Object.values(counts).reduce((a, b) => a + b, 0);
+    const extras = Object.entries(counts)
+      .filter(([code, n]) => code !== "en" && code !== "all" && n > 0)
+      .sort((a, b) => b[1] - a[1]);
+    const list: Array<{ code: string; label: string; count: number }> = [
+      { code: "en", label: t("English"), count: counts.en ?? 0 },
+      { code: "all", label: t("All languages"), count: totalCount },
+    ];
+    for (const [code, count] of extras) {
+      list.push({
+        code,
+        label: NEWS_LANG_DISPLAY[code] ?? code.toUpperCase(),
+        count,
+      });
+    }
+    if (
+      langFilter !== "en" &&
+      langFilter !== "all" &&
+      !list.some((item) => item.code === langFilter)
+    ) {
+      list.push({
+        code: langFilter,
+        label: NEWS_LANG_DISPLAY[langFilter] ?? langFilter.toUpperCase(),
+        count: counts[langFilter] ?? 0,
+      });
+    }
+    return list;
+  }, [mapSummary?.langCounts, langFilter, t]);
+
+  const selectLangFilter = useCallback((next: string) => {
+    setLangFilter(next);
+    setLangMenuOpen(false);
+    try {
+      localStorage.setItem(NEWS_LANG_FILTER_KEY, next);
+    } catch {}
+  }, []);
+
   const loadMapAndPlugins = useCallback(async () => {
     if (reqCore.mode !== "ready") return;
     const epoch = ++mapReqRef.current;
@@ -294,6 +377,7 @@ export function NewsWorkspace() {
         fetchIntelMap(reqCore, {
           category: singleCategoryParam,
           hours,
+          lang: langFilter,
           translateLang: effectiveTranslateLang,
         }),
         fetchDataPlugins(reqCore),
@@ -1205,42 +1289,73 @@ export function NewsWorkspace() {
               className="nws-subbar-terminal-acts"
             />
           )}
-          <div
-            className="nws-reader-view-seg nws-lang-seg"
-            role="group"
-            data-testid="news-lang-toggle"
-            aria-label={t("Language")}
-          >
+          <div ref={langMenuRef} className="nws-subbar-dd-wrap">
             <button
               type="button"
-              data-testid="news-lang-en"
-              aria-pressed={langFilter === "en"}
-              className={langFilter === "en" ? "is-active" : ""}
-              title={t("English only")}
-              onClick={() => {
-                setLangFilter("en");
-                try {
-                  localStorage.setItem(NEWS_LANG_FILTER_KEY, "en");
-                } catch {}
-              }}
+              className={`wt-btn-soft nws-subbar-dd-btn ${langMenuOpen ? "is-active" : ""}`}
+              data-testid="news-lang-toggle"
+              aria-haspopup="menu"
+              aria-expanded={langMenuOpen}
+              title={
+                langFilter === "all"
+                  ? t("All languages")
+                  : `${t("Language")}: ${NEWS_LANG_DISPLAY[langFilter] ?? langFilter.toUpperCase()}`
+              }
+              onClick={() => setLangMenuOpen((v) => !v)}
             >
-              EN
+              <Globe2 size={12} aria-hidden="true" />
+              <span className="f-mono">
+                {langFilter === "all" ? t("All") : langFilter.toUpperCase()}
+              </span>
+              <ChevronDown size={10} aria-hidden="true" />
             </button>
-            <button
-              type="button"
-              data-testid="news-lang-all"
-              aria-pressed={langFilter === "all"}
-              className={langFilter === "all" ? "is-active" : ""}
-              title={t("All languages")}
-              onClick={() => {
-                setLangFilter("all");
-                try {
-                  localStorage.setItem(NEWS_LANG_FILTER_KEY, "all");
-                } catch {}
-              }}
-            >
-              {t("All")}
-            </button>
+            {langMenuOpen && (
+              <div
+                className="nws-subbar-dd-pop is-align-right"
+                data-testid="news-lang-menu"
+                role="menu"
+              >
+                {langOptions.map((opt) => {
+                  const active = langFilter === opt.code;
+                  return (
+                    <button
+                      key={opt.code}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={active}
+                      data-testid={`news-lang-${opt.code}`}
+                      className={`nws-subbar-dd-item ${active ? "is-active" : ""}`}
+                      onClick={() => selectLangFilter(opt.code)}
+                    >
+                      <span className="nws-subbar-dd-item-l">
+                        <span className="f-mono nws-subbar-dd-code">
+                          {opt.code === "all" ? "ALL" : opt.code.toUpperCase()}
+                        </span>
+                        <span>{opt.label}</span>
+                      </span>
+                      <span className="nws-subbar-dd-item-r">
+                        {opt.count > 0 && (
+                          <span className="f-mono nws-pill-count">
+                            {opt.count}
+                          </span>
+                        )}
+                        {active && <Check size={11} aria-hidden="true" />}
+                      </span>
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  className="nws-subbar-dd-foot"
+                  onClick={() => {
+                    setLangMenuOpen(false);
+                    navigate("data/macro");
+                  }}
+                >
+                  <span>{t("Manage feeds & languages")}</span>
+                </button>
+              </div>
+            )}
           </div>
           <button
             type="button"
@@ -1285,9 +1400,14 @@ export function NewsWorkspace() {
         instruments={terminalInstruments}
         events={rawEvents}
         predictions={predictions}
+        pulseSnapshot={pulseSnapshot}
         sentimentPulse={sentimentPulse}
         squawkEnabled={squawkEnabled}
         onToggleSquawk={toggleSquawk}
+        onSelectWarning={() => {
+          setWireTab("wire");
+          if (route !== "news/wire") navigate("news/wire");
+        }}
         onSelectEvent={(ev) => {
           setSelectedId(ev.id);
           if (wireTab !== "terminal" && wireTab !== "wire") {

@@ -179,3 +179,83 @@ func TestStage2TriageRoutesThroughUnifiedAIProvider(t *testing.T) {
 		t.Fatalf("unexpected analysis: %+v", analysis)
 	}
 }
+
+func TestGetMapSummaryFilteredLangAndCounts(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+
+	svc, err := NewService(Config{
+		DataDir:     t.TempDir(),
+		FixtureMode: false,
+		Now:         func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	if err := svc.store.upsertEvents(ctx, []IntelEvent{
+		{
+			ID:          "ev-en-1",
+			SourceID:    "test-src",
+			SourceName:  "Test Wire",
+			Title:       "Federal Reserve signals steady interest rates for markets",
+			Category:    CategoryMacro,
+			Region:      RegionNA,
+			PublishedAt: now.Unix() - 60,
+			IngestedAt:  now.Unix(),
+		},
+		{
+			ID:          "ev-es-1",
+			SourceID:    "test-src-es",
+			SourceName:  "El Financiero",
+			Title:       "El banco central mantiene las tasas para frenar la inflación sobre los mercados",
+			Category:    CategoryMacro,
+			Region:      RegionGlobal,
+			PublishedAt: now.Unix() - 30,
+			IngestedAt:  now.Unix(),
+		},
+		{
+			ID:          "ev-ru-1",
+			SourceID:    "test-src-ru",
+			SourceName:  "Interfax",
+			Title:       "Центробанк сохранил ключевую ставку на фоне инфляции",
+			Category:    CategoryMacro,
+			Region:      RegionEU,
+			PublishedAt: now.Unix() - 15,
+			IngestedAt:  now.Unix(),
+		},
+	}); err != nil {
+		t.Fatalf("upsertEvents: %v", err)
+	}
+
+	allSum, err := svc.GetMapSummaryFiltered(ctx, "", 0, 24, "all", "")
+	if err != nil {
+		t.Fatalf("GetMapSummaryFiltered(all): %v", err)
+	}
+	if len(allSum.Events) != 3 {
+		t.Fatalf("expected 3 events for all, got %d", len(allSum.Events))
+	}
+	if allSum.LangCounts["en"] != 1 || allSum.LangCounts["es"] != 1 || allSum.LangCounts["ru"] != 1 {
+		t.Fatalf("unexpected langCounts: %+v", allSum.LangCounts)
+	}
+
+	enSum, err := svc.GetMapSummaryFiltered(ctx, "", 0, 24, "en", "")
+	if err != nil {
+		t.Fatalf("GetMapSummaryFiltered(en): %v", err)
+	}
+	if len(enSum.Events) != 1 || enSum.Events[0].ID != "ev-en-1" {
+		t.Fatalf("expected only ev-en-1 for lang=en, got %+v", enSum.Events)
+	}
+	if enSum.LangCounts["es"] != 1 || enSum.LangCounts["ru"] != 1 {
+		t.Fatalf("expected full langCounts preserved while filtered to en, got %+v", enSum.LangCounts)
+	}
+
+	esSum, err := svc.GetMapSummaryFiltered(ctx, "", 0, 24, "es", "")
+	if err != nil {
+		t.Fatalf("GetMapSummaryFiltered(es): %v", err)
+	}
+	if len(esSum.Events) != 1 || esSum.Events[0].ID != "ev-es-1" {
+		t.Fatalf("expected only ev-es-1 for lang=es, got %+v", esSum.Events)
+	}
+}

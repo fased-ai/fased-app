@@ -59,19 +59,29 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
   await page.getByTestId("wire-mode-all").click();
 
   if (!isMobile) {
-    // All 7 independent panes of Markets Command are visible simultaneously on one screen (ZERO hidden tabs!).
+    // All 7 independent panes of Markets are visible simultaneously on one screen (ZERO hidden tabs by default!).
     await expect(page.locator(".nws-grid-tile")).toHaveCount(7);
     await expect(page.getByTestId("terminal-panel-heatmap")).toBeVisible();
     await expect(page.getByTestId("heatmap-breadth-strip")).toBeVisible();
     await expect(page.getByTestId("news-situation-map")).toHaveCount(0);
     await expect(page.getByTestId("terminal-panel-watchlist")).toBeVisible();
     await expect(page.getByTestId("terminal-panel-scatter")).toBeVisible();
+    // Velocity defaults to zero-overlap Bars ladder and can switch cleanly to responsive Scatter plot.
+    await expect(page.getByTestId("velocity-bars-list")).toBeVisible();
+    await page.getByTestId("velocity-view-plot").click();
     await expect(page.getByTestId("scatter-status-bar")).toBeVisible();
+    await page.getByTestId("velocity-view-bars").click();
+    await expect(page.getByTestId("velocity-bars-list")).toBeVisible();
     await expect(page.getByTestId("terminal-panel-predictions")).toBeVisible();
     await expect(page.getByTestId("terminal-panel-calendar")).toBeVisible();
     await expect(page.getByTestId("cal-compact-list-view")).toBeVisible();
     await expect(page.getByTestId("news-regime-gauge")).toBeVisible();
     await expect(page.getByTestId("news-sentiment-pulse")).toBeVisible();
+
+    // Tape has no single breaking headline pill, and displays expanded Sentiment + Live Warning bars.
+    await expect(page.getByTestId("news-tape-flash")).toHaveCount(0);
+    await expect(page.getByTestId("news-tape-mood")).toBeVisible();
+    await expect(page.getByTestId("news-tape-warning")).toBeVisible();
 
     // Verify guaranteed independent inner scrolling inside Wire (never clipped/stuck at bottom!).
     const wireScrollCheck = await page
@@ -91,6 +101,26 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
       expect(wireScrollCheck.scrollTop).toBeGreaterThan(0);
     }
 
+    // Manual per-pane tabs: clicking + inside a tile header stacks a tab manually without changing tile count.
+    const wireTileId = "markets-command-wire-3";
+    await page.getByTestId(`grid-add-tab-btn-${wireTileId}`).click();
+    await expect(
+      page.getByTestId(`grid-add-tab-pop-${wireTileId}`),
+    ).toBeVisible();
+    await page.getByTestId("grid-add-tab-kind-story").click();
+    await expect(page.locator(".nws-grid-tile")).toHaveCount(7);
+    await expect(
+      page.locator(`[data-testid^="grid-tab-${wireTileId}-"]`),
+    ).toHaveCount(2);
+    // Close the manually added tab to restore single-pane Wire cleanly.
+    await page
+      .locator(`[data-testid^="grid-tab-close-${wireTileId}-"]`)
+      .last()
+      .click();
+    await expect(
+      page.locator(`[data-testid^="grid-tab-${wireTileId}-"]`),
+    ).toHaveCount(0);
+
     // Toggle Heatmap 24h <-> Mood mode (inside tile top bar).
     await page.getByTestId("heatmap-mode-sentiment").click();
     await expect(page.getByTestId("heatmap-mode-sentiment")).toHaveAttribute(
@@ -99,16 +129,17 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
     );
     await page.getByTestId("heatmap-mode-price").click();
 
-    // Desk Lens switching: Geo lens swaps Heatmap to Map; Macro/All returns to Heatmap.
+    // Desk Topic dropdown: Geo swaps Heatmap to Map; Macro/All returns to Heatmap.
+    await page.getByTestId("terminal-topic-btn").click();
+    await expect(page.getByTestId("terminal-topic-menu")).toBeVisible();
     await page.getByTestId("terminal-lens-geo").click();
     await expect(page.getByTestId("news-situation-map")).toBeVisible();
+    await page.getByTestId("terminal-topic-btn").click();
     await page.getByTestId("terminal-lens-macro").click();
-    await expect(page.getByTestId("terminal-lens-macro")).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+    await expect(page.getByTestId("terminal-topic-btn")).toContainText("Macro");
     await expect(page.getByTestId("terminal-panel-heatmap")).toBeVisible();
     await expect(page.getByTestId("heatmap-breadth-strip")).toBeVisible();
+    await page.getByTestId("terminal-topic-btn").click();
     await page.getByTestId("terminal-lens-all").click();
 
     // 1a. Switchable zero-tab Desk Templates (Geo War Room shows Map + Live TV with zero iframes).
@@ -231,7 +262,10 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
   await page.getByTestId("news-tab-wire").click();
   await expect(page.getByTestId("intel-events-list")).toBeVisible();
   await expect(page.getByTestId("news-lang-toggle")).toBeVisible();
+  await page.getByTestId("news-lang-toggle").click();
+  await expect(page.getByTestId("news-lang-menu")).toBeVisible();
   await page.getByTestId("news-lang-all").click();
+  await page.getByTestId("news-lang-toggle").click();
   await page.getByTestId("news-lang-en").click();
   await page.getByTestId("news-analyze-story-btn").click();
   await expect(page.getByTestId("intel-story-analysis")).toBeVisible();

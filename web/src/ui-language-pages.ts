@@ -12822,4 +12822,32 @@ export const pageCopy = {
     "Polymarket 实时 YES/NO 赔率与快捷下单",
     "실시간 Polymarket YES/NO 확률 및 빠른 거래",
   ],
+  English: ["Английский", "Inglés", "英语", "영어"],
+  "Manage feeds & languages": [
+    "Управление лентами и языками",
+    "Gestionar fuentes e idiomas",
+    "管理信息源与语言",
+    "피드 및 언어 관리",
+  ],
+  "Add tab to pane": [
+    "Добавить вкладку в панель",
+    "Añadir pestaña al panel",
+    "向面板添加标签页",
+    "패널에 탭 추가",
+  ],
+  "Close tab": ["Закрыть вкладку", "Cerrar pestaña", "关闭标签页", "탭 닫기"],
+  "Pane tabs": [
+    "Вкладки панели",
+    "Pestañas del panel",
+    "面板标签页",
+    "패널 탭",
+  ],
+  Under: ["Недооцен.", "Rezagado", "滞后", "저반응"],
+  Quiet: ["Тихо", "Tranquilo", "平静", "조용"],
+  "Click bubble to trade": [
+    "Нажмите на пузырёк для торговли",
+    "Haz clic en la burbuja para operar",
+    "点击气泡进行交易",
+    "버블을 클릭해 거래",
+  ],
 } satisfies Record<string, [string, string, string, string]>;

@@ -1384,6 +1384,7 @@ func TestPR6C2DesktopProxyIntelRoutes(t *testing.T) {
 		{http.MethodGet, "http://wails.localhost/api/v1/intel/events?translateLang=ru&limit=25", true},
 		{http.MethodGet, "http://wails.localhost/api/v1/intel/stories?translateLang=es&hours=24", true},
 		{http.MethodGet, "http://wails.localhost/api/v1/intel/map?hours=24&translateLang=zh", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/intel/map?hours=72&lang=en&translateLang=en", true},
 	}
 	for _, tc := range cases {
 		req := httptest.NewRequest(tc.method, tc.url, nil)

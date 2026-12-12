@@ -138,9 +138,124 @@
 .wt .nws-grid-head-left {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
   flex: 1 1 auto;
+  overflow: hidden;
+}
+
+/* Manual per-pane inline tabs (only rendered when user clicks + inside a pane) */
+.wt .nws-grid-tabstrip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.wt .nws-grid-tabstrip::-webkit-scrollbar {
+  display: none;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .wt .nws-grid-tabstrip {
+    scrollbar-width: none;
+  }
+}
+
+.wt .nws-grid-tab {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 2px 0 6px;
+  border-radius: 3px 3px 0 0;
+  background: transparent;
+  color: var(--wt-muted);
+  border-bottom: 1.5px solid transparent;
+  flex-shrink: 0;
+  transition:
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.wt .nws-grid-tab:hover {
+  background: var(--wt-raised);
+  color: var(--wt-text);
+}
+
+.wt .nws-grid-tab.is-active {
+  background: var(--wt-raised);
+  color: var(--wt-text);
+  border-bottom-color: var(--shell-accent);
+}
+
+.wt .nws-grid-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 2px 0 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.wt .nws-grid-tab-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--wt-muted);
+  opacity: 0.55;
+  cursor: pointer;
+}
+
+.wt .nws-grid-tab-x:hover {
+  opacity: 1;
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+}
+
+.wt .nws-grid-add-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--wt-muted);
+  opacity: 0.6;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    opacity 120ms ease,
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.wt .nws-grid-tile:hover .nws-grid-add-tab-btn,
+.wt .nws-grid-add-tab-btn:hover,
+.wt .nws-grid-add-tab-btn.is-active {
+  opacity: 1;
+}
+
+.wt .nws-grid-add-tab-btn:hover,
+.wt .nws-grid-add-tab-btn.is-active {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
 }
 
 .wt .nws-grid-dot {
@@ -278,7 +393,7 @@
 .wt .nws-grid-tile-body.is-self-scroll {
   overflow-y: auto;
   overflow-x: hidden;
-  overscroll-behavior: contain;
+  overscroll-behavior: auto;
 }
 
 .wt .nws-grid-tile-body.is-self-scroll::-webkit-scrollbar {
@@ -341,12 +456,13 @@
 .wt .nws-grid-tile-body .nws-cmd-cal-list,
 .wt .nws-grid-tile-body .nws-cmd-wf-list,
 .wt .nws-grid-tile-body .nws-matrix-scroll,
-.wt .nws-grid-tile-body .nws-cal-grid-wrap {
+.wt .nws-grid-tile-body .nws-cal-grid-wrap,
+.wt .nws-grid-tile-body .nws-vel-list {
   flex: 1 1 0;
   min-height: 0;
   max-height: none;
   overflow-y: auto;
-  overscroll-behavior: contain;
+  overscroll-behavior: auto;
 }
 
 /* Fluid chart/map stages scale smoothly to ANY tile height without clipping */
@@ -451,6 +567,65 @@
   gap: 6px;
   font-size: 11.5px;
   color: var(--wt-text);
+}
+
+/* Fixed-position manual Add Tab popover per pane */
+.wt .nws-grid-addtab-pop {
+  position: fixed;
+  z-index: 95;
+  width: 292px;
+  max-height: 310px;
+  overflow-y: auto;
+  padding: 9px 10px;
+  border-radius: var(--radius-md);
+  background: var(--wt-raised);
+  border: 1px solid var(--wt-border);
+  box-shadow: var(--shell-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wt .nws-grid-addtab-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.wt .nws-grid-addtab-grp {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wt .nws-grid-addtab-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px;
+}
+
+.wt .nws-grid-addtab-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 3px;
+  background: var(--wt-surface);
+  color: var(--wt-text);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wt .nws-grid-addtab-item:hover {
+  background: var(--wt-raised-2);
+  color: var(--shell-accent-text, var(--shell-accent));
 }
 
 /* Compact Mobile (< 920px): clean single-column stacked flow, Wire first, zero overflow */

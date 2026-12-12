@@ -546,6 +546,7 @@ export type IntelMapSummary = {
   events: IntelEvent[];
   clusters: CorrelatedCluster[];
   regionCounts: Record<string, number>;
+  langCounts?: Record<string, number>;
   updatedAt: number;
 };
 
@@ -938,6 +939,7 @@ export function fetchIntelMap(
     category?: string;
     minUrgency?: number;
     hours?: number;
+    lang?: string;
     translateLang?: string;
   } = {},
 ) {
@@ -946,6 +948,7 @@ export function fetchIntelMap(
   if (params.minUrgency && params.minUrgency > 0)
     q.set("minUrgency", String(params.minUrgency));
   q.set("hours", String(params.hours ?? 72));
+  if (params.lang && params.lang !== "all") q.set("lang", params.lang);
   if (params.translateLang) q.set("translateLang", params.translateLang);
   return core.request<IntelMapSummary>(`intel/map?${q.toString()}`);
 }

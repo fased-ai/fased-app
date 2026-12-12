@@ -3641,4 +3641,12 @@ export const trCopy: Record<string, string> = {
     "Küresel durum haritası ve stratejik geçiş noktaları",
   "Live Polymarket YES/NO odds & quick trade":
     "Canlı Polymarket EVET/HAYIR oranları ve hızlı işlem",
+  English: "İngilizce",
+  "Manage feeds & languages": "Akışları ve dilleri yönet",
+  "Add tab to pane": "Panele sekme ekle",
+  "Close tab": "Sekmeyi kapat",
+  "Pane tabs": "Panel sekmeleri",
+  Under: "Tepkisiz",
+  Quiet: "Sessiz",
+  "Click bubble to trade": "İşlem yapmak için balona tıklayın",
 };

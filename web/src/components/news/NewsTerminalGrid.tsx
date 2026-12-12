@@ -7,22 +7,26 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { Maximize2, Minimize2, Pin, Settings2, X } from "../../icons";
+import { Maximize2, Minimize2, Pin, Plus, Settings2, X } from "../../icons";
 import { NEWS_REGIONS } from "../../news";
 import {
   getPaneCatalogEntry,
+  getPaneTabs,
   GRID_COLS,
   GRID_VIEWPORT_ROWS,
   MIN_PANE_H,
   MIN_PANE_W,
   movePaneOnGrid,
+  NEWS_PANE_CATALOG,
   NEWS_TOPIC_OPTIONS,
   resizePaneOnGrid,
+  resolveActivePaneTab,
   topicLabelKey,
   type NewsDeskWorkspace,
   type NewsPaneInstance,
   type NewsPaneKind,
 } from "./news-desk-templates";
+import { PaneKindIcon } from "./NewsVisualAtoms";
 import "./NewsTerminalGrid.css";
 
 export type PaneDotTone = "bull" | "bear" | "accent" | "warn" | "muted";
@@ -45,6 +49,18 @@ const SELF_SCROLL_PANE_KINDS = new Set<NewsPaneKind>([
 ]);
 
 const SEAM_PX = 2;
+/** Comfortable minimum grid row height (~744px for 24 rows) so smaller laptops scroll cleanly instead of crushing bottom panes. */
+const MIN_ROW_PX = 31;
+
+const TAB_ADD_GROUPS: ReadonlyArray<{
+  id: "visuals" | "streams" | "markets" | "automation";
+  label: string;
+}> = [
+  { id: "visuals", label: "Visuals" },
+  { id: "streams", label: "News" },
+  { id: "markets", label: "Markets" },
+  { id: "automation", label: "Tasks" },
+];
 
 export interface NewsTerminalGridProps {
   t: (key: string) => string;
@@ -56,6 +72,9 @@ export interface NewsTerminalGridProps {
   onUpdatePanes: (panes: NewsPaneInstance[]) => void;
   onUpdatePane: (instanceId: string, patch: Partial<NewsPaneInstance>) => void;
   onRemovePane: (instanceId: string) => void;
+  onAddPaneTab?: (instanceId: string, kind: NewsPaneKind) => void;
+  onSelectPaneTab?: (instanceId: string, tabId: string) => void;
+  onRemovePaneTab?: (instanceId: string, tabId: string) => void;
 }
 
 interface DragInteraction {
@@ -87,6 +106,9 @@ export function NewsTerminalGrid({
   onUpdatePanes,
   onUpdatePane,
   onRemovePane,
+  onAddPaneTab,
+  onSelectPaneTab,
+  onRemovePaneTab,
 }: NewsTerminalGridProps) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [viewportSize, setViewportSize] = useState({ w: 1280, h: 720 });
@@ -96,8 +118,14 @@ export function NewsTerminalGrid({
     top: number;
     left: number;
   } | null>(null);
+  const [addTabState, setAddTabState] = useState<{
+    id: string;
+    top: number;
+    left: number;
+  } | null>(null);
   const [interaction, setInteraction] = useState<DragInteraction | null>(null);
   const scopePopRef = useRef<HTMLDivElement | null>(null);
+  const addTabPopRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const el = viewportRef.current;
@@ -128,31 +156,51 @@ export function NewsTerminalGrid({
     if (scopeState && !desk.panes.some((p) => p.instanceId === scopeState.id)) {
       setScopeState(null);
     }
-  }, [desk.panes, maximizedId, scopeState]);
+    if (
+      addTabState &&
+      !desk.panes.some((p) => p.instanceId === addTabState.id)
+    ) {
+      setAddTabState(null);
+    }
+  }, [desk.panes, maximizedId, scopeState, addTabState]);
 
   useEffect(() => {
-    if (!maximizedId && !scopeState) return;
+    if (!maximizedId && !scopeState && !addTabState) return;
     function onKey(e: KeyboardEvent) {
       if (e.key === "Escape") {
-        if (scopeState) setScopeState(null);
+        if (addTabState) setAddTabState(null);
+        else if (scopeState) setScopeState(null);
         else if (maximizedId) setMaximizedId("");
       }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [maximizedId, scopeState]);
+  }, [maximizedId, scopeState, addTabState]);
 
   useEffect(() => {
-    if (!scopeState) return;
+    if (!scopeState && !addTabState) return;
     function onDocDown(e: MouseEvent) {
       const target = e.target as HTMLElement | null;
-      if (scopePopRef.current?.contains(target)) return;
-      if (target?.closest('[data-testid^="grid-settings-btn-"]')) return;
-      setScopeState(null);
+      if (scopeState) {
+        if (
+          !scopePopRef.current?.contains(target) &&
+          !target?.closest('[data-testid^="grid-settings-btn-"]')
+        ) {
+          setScopeState(null);
+        }
+      }
+      if (addTabState) {
+        if (
+          !addTabPopRef.current?.contains(target) &&
+          !target?.closest('[data-testid^="grid-add-tab-btn-"]')
+        ) {
+          setAddTabState(null);
+        }
+      }
     }
     window.addEventListener("mousedown", onDocDown);
     return () => window.removeEventListener("mousedown", onDocDown);
-  }, [scopeState]);
+  }, [scopeState, addTabState]);
 
   const activePanes = interaction ? interaction.previewPanes : desk.panes;
   const totalRows = useMemo(
@@ -163,13 +211,13 @@ export function NewsTerminalGrid({
       ),
     [activePanes],
   );
-  const isSingleScreen = totalRows <= GRID_VIEWPORT_ROWS && !interaction;
   const colUnitPx = Math.max(20, viewportSize.w / GRID_COLS);
-  const rowUnitPx = Math.max(22, viewportSize.h / GRID_VIEWPORT_ROWS);
+  const rowUnitPx = Math.max(MIN_ROW_PX, viewportSize.h / GRID_VIEWPORT_ROWS);
   const canvasHeightPx = Math.max(
     viewportSize.h,
     Math.round(totalRows * rowUnitPx),
   );
+  const isSingleScreen = canvasHeightPx <= viewportSize.h + 1 && !interaction;
 
   function startInteraction(
     e: ReactPointerEvent<HTMLElement>,
@@ -195,7 +243,7 @@ export function NewsTerminalGrid({
     const scrollTop0 = viewportRef.current?.scrollTop ?? 0;
     const colPx = Math.max(20, (hostRect?.width ?? viewportSize.w) / GRID_COLS);
     const rowPx = Math.max(
-      22,
+      MIN_ROW_PX,
       (hostRect?.height ?? viewportSize.h) / GRID_VIEWPORT_ROWS,
     );
 
@@ -355,6 +403,7 @@ export function NewsTerminalGrid({
     paneId: string,
   ) {
     e.stopPropagation();
+    setAddTabState(null);
     if (scopeState?.id === paneId) {
       setScopeState(null);
       return;
@@ -365,15 +414,46 @@ export function NewsTerminalGrid({
       8,
       Math.min(window.innerWidth - popW - 8, rect.right - popW),
     );
-    const top = Math.min(window.innerHeight - 250, rect.bottom + 4);
+    const top = Math.max(
+      8,
+      Math.min(window.innerHeight - 250, rect.bottom + 4),
+    );
     setScopeState({ id: paneId, top, left });
   }
 
-  const scopePane = scopeState
+  function openAddTabPopover(
+    e: React.MouseEvent<HTMLButtonElement>,
+    paneId: string,
+  ) {
+    e.stopPropagation();
+    setScopeState(null);
+    if (addTabState?.id === paneId) {
+      setAddTabState(null);
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const popW = 292;
+    const left = Math.max(8, Math.min(window.innerWidth - popW - 8, rect.left));
+    const top = Math.max(
+      8,
+      Math.min(window.innerHeight - 310, rect.bottom + 4),
+    );
+    setAddTabState({ id: paneId, top, left });
+  }
+
+  const rawScopePane = scopeState
     ? desk.panes.find((p) => p.instanceId === scopeState.id)
     : undefined;
+  const scopePane = rawScopePane
+    ? resolveActivePaneTab(rawScopePane)
+    : undefined;
   const scopeMeta = scopePane ? getPaneCatalogEntry(scopePane.kind) : null;
-  const hasDedicatedMap = desk.panes.some((p) => p.kind === "map");
+  const addTabPane = addTabState
+    ? desk.panes.find((p) => p.instanceId === addTabState.id)
+    : undefined;
+  const hasDedicatedMap = desk.panes.some(
+    (p) => resolveActivePaneTab(p).kind === "map",
+  );
 
   return (
     <div
@@ -402,35 +482,45 @@ export function NewsTerminalGrid({
           const isMaximized = maximizedId === pane.instanceId;
           if (maximizedId && !isMaximized) return null;
 
+          const activeView = resolveActivePaneTab(pane);
+          const tabs = getPaneTabs(pane);
+          const hasMultipleTabs = tabs.length > 1;
+          const activeTabId = pane.activeTabId ?? tabs[0]?.tabId ?? "";
+
           const swappedToMap =
             !hasDedicatedMap &&
-            pane.kind === "heatmap" &&
-            pane.scopeMode === "desk" &&
+            activeView.kind === "heatmap" &&
+            activeView.scopeMode === "desk" &&
             (desk.topic === "geo" || desk.topic === "commodities");
-          const displayKind: NewsPaneKind = swappedToMap ? "map" : pane.kind;
-          const meta = getPaneCatalogEntry(pane.kind);
+          const displayKind: NewsPaneKind = swappedToMap
+            ? "map"
+            : activeView.kind;
+          const meta = getPaneCatalogEntry(activeView.kind);
           const displayMeta = swappedToMap ? getPaneCatalogEntry("map") : meta;
-          const title = pane.title || t(displayMeta.shortLabel);
-          const fullTitle = pane.title || t(displayMeta.label);
-          const isPinned = pane.scopeMode === "pinned";
+          const title = activeView.title || t(displayMeta.shortLabel);
+          const fullTitle = activeView.title || t(displayMeta.label);
+          const isPinned = activeView.scopeMode === "pinned";
 
           const pinParts: string[] = [];
           if (isPinned) {
-            if (meta.supportsWatchlistPin && pane.pinnedWatchlistSection) {
-              pinParts.push(t(pane.pinnedWatchlistSection));
-            } else if (pane.pinnedTopic) {
-              pinParts.push(t(topicLabelKey(pane.pinnedTopic)));
+            if (
+              meta.supportsWatchlistPin &&
+              activeView.pinnedWatchlistSection
+            ) {
+              pinParts.push(t(activeView.pinnedWatchlistSection));
+            } else if (activeView.pinnedTopic) {
+              pinParts.push(t(topicLabelKey(activeView.pinnedTopic)));
             }
-            if (pane.pinnedRegion) {
-              pinParts.push(pane.pinnedRegion.toUpperCase());
+            if (activeView.pinnedRegion) {
+              pinParts.push(activeView.pinnedRegion.toUpperCase());
             }
-            if (pane.pinnedLane === "fast") {
+            if (activeView.pinnedLane === "fast") {
               pinParts.push(t("Fast"));
             }
           }
           const pinLabel = pinParts.join(" · ");
           const dotTone: PaneDotTone =
-            getPaneDotTone?.(pane) ?? (isPinned ? "accent" : "muted");
+            getPaneDotTone?.(activeView) ?? (isPinned ? "accent" : "muted");
 
           const isDraggingThis =
             interaction?.mode === "move" && interaction.id === pane.instanceId;
@@ -458,10 +548,13 @@ export function NewsTerminalGrid({
             meta.supportsRegionPin ||
             meta.supportsLanePin ||
             meta.supportsWatchlistPin;
-          const controls = renderPaneControls ? renderPaneControls(pane) : null;
+          const controls = renderPaneControls
+            ? renderPaneControls(activeView)
+            : null;
           const isFlush = FLUSH_PANE_KINDS.has(displayKind);
           const isSelfScroll = SELF_SCROLL_PANE_KINDS.has(displayKind);
           const isScopeOpen = scopeState?.id === pane.instanceId;
+          const isAddTabOpen = addTabState?.id === pane.instanceId;
           const canClose = desk.panes.length > 1;
 
           return (
@@ -495,11 +588,67 @@ export function NewsTerminalGrid({
                 onPointerDown={(e) => startInteraction(e, pane, "move")}
               >
                 <div className="nws-grid-head-left">
-                  <span
-                    className={`nws-grid-dot is-${dotTone}`}
-                    aria-hidden="true"
-                  />
-                  <span className="nws-grid-title">{title}</span>
+                  {hasMultipleTabs ? (
+                    <div
+                      className="nws-grid-tabstrip"
+                      role="tablist"
+                      aria-label={t("Pane tabs")}
+                    >
+                      {tabs.map((tb) => {
+                        const isTabActive = tb.tabId === activeTabId;
+                        const tbMeta = getPaneCatalogEntry(tb.kind);
+                        const tbLabel = tb.title || t(tbMeta.shortLabel);
+                        return (
+                          <div
+                            key={tb.tabId}
+                            className={`nws-grid-tab ${isTabActive ? "is-active" : ""}`}
+                          >
+                            <button
+                              type="button"
+                              role="tab"
+                              aria-selected={isTabActive}
+                              className="nws-grid-tab-btn"
+                              data-testid={`grid-tab-${pane.instanceId}-${tb.tabId}`}
+                              title={tb.title || t(tbMeta.label)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectPaneTab?.(pane.instanceId, tb.tabId);
+                              }}
+                            >
+                              {isTabActive && (
+                                <span
+                                  className={`nws-grid-dot is-${dotTone}`}
+                                  aria-hidden="true"
+                                />
+                              )}
+                              <span>{tbLabel}</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="nws-grid-tab-x"
+                              data-testid={`grid-tab-close-${pane.instanceId}-${tb.tabId}`}
+                              title={t("Close tab")}
+                              aria-label={`${t("Close")} ${tbLabel}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onRemovePaneTab?.(pane.instanceId, tb.tabId);
+                              }}
+                            >
+                              <X size={9} aria-hidden="true" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <>
+                      <span
+                        className={`nws-grid-dot is-${dotTone}`}
+                        aria-hidden="true"
+                      />
+                      <span className="nws-grid-title">{title}</span>
+                    </>
+                  )}
                   {isPinned && (
                     <span
                       className="nws-grid-pin-chip"
@@ -508,6 +657,19 @@ export function NewsTerminalGrid({
                       <Pin size={8} aria-hidden="true" />
                       {pinLabel || t("Pinned")}
                     </span>
+                  )}
+                  {onAddPaneTab && (
+                    <button
+                      type="button"
+                      className={`nws-grid-add-tab-btn ${isAddTabOpen ? "is-active" : ""}`}
+                      data-testid={`grid-add-tab-btn-${pane.instanceId}`}
+                      title={t("Add tab to pane")}
+                      aria-label={t("Add tab to pane")}
+                      aria-expanded={isAddTabOpen}
+                      onClick={(e) => openAddTabPopover(e, pane.instanceId)}
+                    >
+                      <Plus size={11} aria-hidden="true" />
+                    </button>
                   )}
                 </div>
 
@@ -573,7 +735,7 @@ export function NewsTerminalGrid({
                 className={`nws-grid-tile-body ${isFlush ? "is-flush" : ""} ${isSelfScroll ? "is-self-scroll" : ""}`}
                 data-testid={`grid-body-${pane.instanceId}`}
               >
-                {renderPaneBody(pane)}
+                {renderPaneBody(activeView)}
               </div>
 
               {!isMaximized && (
@@ -770,6 +932,58 @@ export function NewsTerminalGrid({
                   </div>
                 </div>
               )}
+          </div>,
+          document.body,
+        )}
+
+      {addTabState &&
+        addTabPane &&
+        onAddPaneTab &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={addTabPopRef}
+            className="nws-grid-addtab-pop"
+            data-testid={`grid-add-tab-pop-${addTabPane.instanceId}`}
+            style={{ top: addTabState.top, left: addTabState.left }}
+          >
+            <div className="nws-grid-scope-head">
+              <strong>{t("Add tab to pane")}</strong>
+              <button
+                type="button"
+                className="nws-grid-ico-btn"
+                aria-label={t("Close")}
+                onClick={() => setAddTabState(null)}
+              >
+                <X size={11} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="nws-grid-addtab-groups">
+              {TAB_ADD_GROUPS.map((grp) => (
+                <div key={grp.id} className="nws-grid-addtab-grp">
+                  <span className="nws-bento-pop-lbl">{t(grp.label)}</span>
+                  <div className="nws-grid-addtab-grid">
+                    {NEWS_PANE_CATALOG.filter((e) => e.group === grp.id).map(
+                      (entry) => (
+                        <button
+                          key={entry.kind}
+                          type="button"
+                          className="nws-grid-addtab-item"
+                          data-testid={`grid-add-tab-kind-${entry.kind}`}
+                          onClick={() => {
+                            onAddPaneTab(addTabPane.instanceId, entry.kind);
+                            setAddTabState(null);
+                          }}
+                        >
+                          <PaneKindIcon kind={entry.kind} size={11} />
+                          <span>{t(entry.shortLabel)}</span>
+                        </button>
+                      ),
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>,
           document.body,
         )}
