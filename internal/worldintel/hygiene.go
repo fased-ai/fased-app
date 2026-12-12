@@ -43,8 +43,8 @@ var (
 	reRawForm4Stub        = regexp.MustCompile(`(?i)^4(?:/A)?\s*-\s+.+\(\d{6,12}\)\s*\((?:Reporting|Issuer)\)\s*$`)
 	reClickbaitSpec       = regexp.MustCompile(`(?i)\b(price\s+prediction|could\s+(?:rise|surge|soar|rally|jump|crash|plunge|hit\s+\$?\d)|might\s+(?:rise|hit|reach|soar)|here'?s\s+why|what\s+you\s+need\s+to\s+know|should\s+you\s+buy|is\s+it\s+too\s+late\s+to\s+buy|top\s+\d+\s+(?:stocks|coins|tokens|cryptos?)\s+to\s+buy|analyst\s+predicts)\b`)
 	reOpinionURL          = regexp.MustCompile(`(?i)/(opinion|opinions|views|commentary|editorial|op-ed|columnists)(?:/|$|\?)`)
-	reOpinionTitle  = regexp.MustCompile(`(?i)^(opinion|editorial|commentary|op-ed|column|letter|guest\s+view)\s*[:|\-—]`)
-	reOpinionPhrase = regexp.MustCompile(`(?i)\b(my\s+view|why\s+i\s+think|we\s+must\s+rethink|in\s+my\s+opinion)\b`)
+	reOpinionTitle        = regexp.MustCompile(`(?i)^(opinion|editorial|commentary|op-ed|column|letter|guest\s+view)\s*[:|\-—]`)
+	reOpinionPhrase       = regexp.MustCompile(`(?i)\b(my\s+view|why\s+i\s+think|we\s+must\s+rethink|in\s+my\s+opinion)\b`)
 
 	reHardNewsVeto = regexp.MustCompile(`(?i)\b(ceasefire|hostages?|airstrikes?|missile|sanctions?|rate\s+cut|rate\s+hike|fomc|cpi|inflation|bankruptcy|exploit|hacked?|drained|depeg|halt|delist|sec\s+charges?|indict|tariff|default|insolvency|strike|casualties|killed)\b`)
 	reFeelGoodURL  = regexp.MustCompile(`(?i)/(lifestyle|entertainment|travel|food|recipes|celebrity|horoscope|pets|wellness)(?:/|$|\?)`)
