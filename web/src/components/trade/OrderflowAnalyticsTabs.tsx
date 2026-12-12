@@ -1,3 +1,5 @@
+import { useEffect, useState } from "react";
+import { ChevronDown, CircleHelp } from "../../icons";
 import { safeHttpsHref } from "../../agents-v2";
 import {
   formatCompactVolume,
@@ -7,127 +9,458 @@ import {
   type CFTCCOTSnapshot,
   type CohortSnapshot,
   type CompositeSnapshot,
+  type Instrument,
   type MacroPoint,
   type OptionsGEXSnapshot,
   type SECFiling,
   type SpotETFFlowsSnapshot,
   type TreasuryYieldCurveSnapshot,
 } from "../../market-data";
+import type { SolanaTokenMeta } from "../../wallets";
+
+function formatWholeUsd(val: number): string {
+  if (!Number.isFinite(val) || val <= 0) return "—";
+  if (val >= 10_000_000_000) return `$${formatCompactVolume(val)}`;
+  return Math.round(val).toLocaleString("en-US");
+}
+
+function formatFundingCountdown(
+  nowMs: number,
+  venue: string,
+): {
+  periodLabel: string;
+  countdown: string;
+} {
+  const v = venue.trim().toLowerCase();
+  const isHourly =
+    v === "hyperliquid" ||
+    v === "hyperliquid_testnet" ||
+    v === "lighter" ||
+    v === "lighter_testnet" ||
+    v === "kraken";
+  const periodMs = (isHourly ? 1 : 8) * 3600 * 1000;
+  const remMs = Math.max(0, periodMs - (nowMs % periodMs));
+  const totalSec = Math.floor(remMs / 1000);
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return {
+    periodLabel: isHourly ? "1h" : "8h",
+    countdown: `${h}h ${pad(m)}m ${pad(s)}s`,
+  };
+}
 
 export function CompositeTabView({
   t,
+  venue = "",
+  symbol = "",
+  livePrice = 0,
+  activeInstrument = null,
+  activeSolanaMeta = null,
+  liveLiqsDelta,
   composite,
   loading = false,
   error = "",
   offline = false,
 }: {
   t: (key: string) => string;
+  venue?: string;
+  symbol?: string;
+  livePrice?: number;
+  activeInstrument?: Instrument | null;
+  activeSolanaMeta?: SolanaTokenMeta | null;
+  liveLiqsDelta?: { longUsd: number; shortUsd: number };
   composite: CompositeSnapshot | null;
   loading?: boolean;
   error?: string;
   offline?: boolean;
 }) {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [showRestricted, setShowRestricted] = useState(false);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const venueNorm = venue.trim().toLowerCase();
+  const isSolana = venueNorm === "solana";
+  const activeLegs = (composite?.venues ?? []).filter((v) => v.status === "ok");
+  const restrictedLegs = (composite?.venues ?? []).filter(
+    (v) => v.status !== "ok",
+  );
+
+  const matchingLeg =
+    activeLegs.find(
+      (l) =>
+        l.venue.toLowerCase() === venueNorm.replace(/_testnet$/, "") &&
+        l.marketType !== "spot",
+    ) ??
+    activeLegs.find((l) => l.marketType !== "spot") ??
+    activeLegs[0];
+
+  const displaySymbol =
+    symbol.trim() ||
+    activeInstrument?.symbol ||
+    activeSolanaMeta?.symbol ||
+    composite?.base ||
+    "—";
+  const heroPrice =
+    livePrice > 0
+      ? livePrice
+      : (activeInstrument?.markPrice ?? 0) > 0
+        ? activeInstrument!.markPrice!
+        : (activeSolanaMeta?.priceUsd ?? 0) > 0
+          ? activeSolanaMeta!.priceUsd!
+          : (matchingLeg?.markPrice ?? 0);
+
+  const change24hPct =
+    typeof activeInstrument?.change24hPct === "number" &&
+    Number.isFinite(activeInstrument.change24hPct)
+      ? activeInstrument.change24hPct
+      : typeof activeSolanaMeta?.change24hPct === "number" &&
+          Number.isFinite(activeSolanaMeta.change24hPct)
+        ? activeSolanaMeta.change24hPct
+        : null;
+
+  const isUp = (change24hPct ?? 0) >= 0;
+  const openInterestUsd =
+    (activeInstrument?.openInterestUsd ?? 0) > 0
+      ? activeInstrument!.openInterestUsd!
+      : (matchingLeg?.openInterestUsd ?? 0);
+  const volume24hUsd =
+    (activeInstrument?.volume24hUsd ?? 0) > 0
+      ? activeInstrument!.volume24hUsd!
+      : (activeSolanaMeta?.volume24hUsd ?? 0) > 0
+        ? activeSolanaMeta!.volume24hUsd!
+        : (matchingLeg?.volume24hUsd ?? 0);
+  const indexPrice = activeInstrument?.oraclePrice ?? 0;
+  const markPrice =
+    (activeInstrument?.markPrice ?? 0) > 0
+      ? activeInstrument!.markPrice!
+      : (matchingLeg?.markPrice ?? 0);
+  const maxLeverage = activeInstrument?.maxLeverage ?? 0;
+
+  const fundingInfo = formatFundingCountdown(nowMs, venueNorm);
+  const rawFundingRate =
+    fundingInfo.periodLabel === "1h" &&
+    typeof activeInstrument?.fundingRate === "number" &&
+    activeInstrument.fundingRate !== 0
+      ? activeInstrument.fundingRate
+      : typeof activeInstrument?.funding8hRate === "number" &&
+          activeInstrument.funding8hRate !== 0
+        ? activeInstrument.funding8hRate
+        : (matchingLeg?.fundingRate ?? composite?.fundingWeighted ?? 0);
+  const fundingAprPct =
+    fundingInfo.periodLabel === "1h" &&
+    typeof activeInstrument?.fundingRate === "number" &&
+    activeInstrument.fundingRate !== 0
+      ? rawFundingRate * 24 * 365 * 100
+      : rawFundingRate * 3 * 365 * 100;
+
+  const longLiqUsd =
+    (composite?.longLiqUsd ?? 0) + (liveLiqsDelta?.longUsd ?? 0);
+  const shortLiqUsd =
+    (composite?.shortLiqUsd ?? 0) + (liveLiqsDelta?.shortUsd ?? 0);
+  const totalLiqUsd = longLiqUsd + shortLiqUsd;
+  const longLiqPct =
+    totalLiqUsd > 0 ? Math.round((longLiqUsd / totalLiqUsd) * 100) : 50;
+
+  const hasHeroOrStats =
+    heroPrice > 0 ||
+    openInterestUsd > 0 ||
+    volume24hUsd > 0 ||
+    Boolean(composite);
+
   return (
     <div
-      className="trade-pane-body trade-composite-stack"
+      className="trade-pane-body trd-mkt-pane"
       data-testid="orderflow-composite-pane"
     >
-      {composite ? (
+      {hasHeroOrStats ? (
         <>
-          <div className="trade-composite-kpis">
-            <div className="trade-composite-kpi">
-              <small>{t("Total OI")}</small>
-              <strong className="mono">
-                ${formatCompactVolume(composite.totalOiUsd)}
-              </strong>
+          <div
+            className={`trd-mkt-hero ${isUp ? "is-up" : "is-down"}`}
+            data-testid="market-stats-hero"
+          >
+            <div className="trd-mkt-hero-sym">
+              <strong className="mono">{displaySymbol}</strong>
+              {venue && (
+                <span className="subtle">{venueDisplayName(venue)}</span>
+              )}
             </div>
-            <div className="trade-composite-kpi">
-              <small>{t("Funding")}</small>
-              <strong
-                className={`mono ${composite.fundingWeighted >= 0 ? "is-ok" : "is-danger"}`}
-              >
-                {(composite.fundingWeighted * 100).toFixed(4)}%
-              </strong>
-            </div>
-            <div className="trade-composite-kpi">
-              <small>{t("Spot CVD")}</small>
-              <strong
-                className={`mono ${composite.spotCvdUsd >= 0 ? "is-ok" : "is-danger"}`}
-              >
-                {composite.spotCvdUsd >= 0 ? "+" : "-"}$
-                {formatCompactVolume(Math.abs(composite.spotCvdUsd))}
-              </strong>
-            </div>
-            <div className="trade-composite-kpi">
-              <small>{t("Perp CVD")}</small>
-              <strong
-                className={`mono ${composite.perpCvdUsd >= 0 ? "is-ok" : "is-danger"}`}
-              >
-                {composite.perpCvdUsd >= 0 ? "+" : "-"}$
-                {formatCompactVolume(Math.abs(composite.perpCvdUsd))}
-              </strong>
-            </div>
-            <div className="trade-composite-kpi">
-              <small>{t("Liquidations")}</small>
-              <strong className="mono">
-                ${formatCompactVolume(composite.totalLiqUsd)}
-              </strong>
-            </div>
+            <strong
+              className={`trd-mkt-hero-px mono ${isUp ? "is-ok" : "is-danger"}`}
+            >
+              {heroPrice > 0 ? formatMarketPrice(heroPrice) : "—"}
+            </strong>
           </div>
-          <div className="trade-composite-head">
-            <span className="subtle">
-              {composite.base} · {t("Active venues")}: {composite.activeVenues}/
-              {composite.venues.length}
-            </span>
-            <span className="subtle mono">
-              L ${formatCompactVolume(composite.longLiqUsd)} · S $
-              {formatCompactVolume(composite.shortLiqUsd)}
-            </span>
+
+          <div className="trd-mkt-ledger" data-testid="market-stats-ledger">
+            {isSolana ? (
+              <>
+                <div className="trd-mkt-row">
+                  <span className="subtle">{t("Market Cap")}</span>
+                  <span className="mono">
+                    {activeSolanaMeta?.marketCapUsd
+                      ? `$${formatCompactVolume(activeSolanaMeta.marketCapUsd)}`
+                      : "—"}
+                  </span>
+                </div>
+                <div className="trd-mkt-row">
+                  <span className="subtle">{`${t("Volume")} · 24h`}</span>
+                  <span className="mono">
+                    {volume24hUsd > 0
+                      ? `$${formatCompactVolume(volume24hUsd)}`
+                      : "—"}
+                  </span>
+                </div>
+                <div className="trd-mkt-row">
+                  <span className="subtle">{t("Liquidity")}</span>
+                  <span className="mono">
+                    {activeSolanaMeta?.liquidityUsd
+                      ? `$${formatCompactVolume(activeSolanaMeta.liquidityUsd)}`
+                      : "—"}
+                  </span>
+                </div>
+                <div className="trd-mkt-row">
+                  <span className="subtle">{`${t("Price")} · 24h`}</span>
+                  <span
+                    className={`mono ${change24hPct === null ? "" : change24hPct >= 0 ? "is-ok" : "is-danger"}`}
+                  >
+                    {change24hPct === null
+                      ? "—"
+                      : `${change24hPct >= 0 ? "+" : ""}${change24hPct.toFixed(2)}%`}
+                  </span>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="trd-mkt-row">
+                  <span className="subtle">{t("Open Interest")}</span>
+                  <span className="mono">
+                    {openInterestUsd > 0
+                      ? formatWholeUsd(openInterestUsd)
+                      : "—"}
+                  </span>
+                </div>
+                <div className="trd-mkt-row">
+                  <span className="subtle">{`${t("Volume")} · 24h`}</span>
+                  <span className="mono">
+                    {volume24hUsd > 0 ? formatWholeUsd(volume24hUsd) : "—"}
+                  </span>
+                </div>
+                <div className="trd-mkt-row">
+                  <span className="subtle">{`${t("Price")} · 24h`}</span>
+                  <span
+                    className={`mono ${change24hPct === null ? "" : change24hPct >= 0 ? "is-ok" : "is-danger"}`}
+                  >
+                    {change24hPct === null
+                      ? "—"
+                      : `${change24hPct >= 0 ? "+" : ""}${change24hPct.toFixed(3)}%`}
+                  </span>
+                </div>
+                {!activeInstrument?.isSpot && (
+                  <div className="trd-mkt-row">
+                    <span className="subtle trd-mkt-funding-lbl">
+                      {`${t("Funding")} (${fundingInfo.periodLabel}) · `}
+                      <em className="mono">{fundingInfo.countdown}</em>
+                      <span
+                        className="trd-mkt-info-tip"
+                        title={`${t("Annualized")}: ${fundingAprPct >= 0 ? "+" : ""}${fundingAprPct.toFixed(2)}%`}
+                      >
+                        <CircleHelp size={11} aria-hidden="true" />
+                      </span>
+                    </span>
+                    <span
+                      className={`mono ${rawFundingRate >= 0 ? "is-ok" : "is-danger"}`}
+                    >
+                      {`${(rawFundingRate * 100).toFixed(5)}%`}
+                    </span>
+                  </div>
+                )}
+                {indexPrice > 0 && (
+                  <div className="trd-mkt-row">
+                    <span className="subtle">{t("Index")}</span>
+                    <span className="mono">
+                      {formatMarketPrice(indexPrice)}
+                    </span>
+                  </div>
+                )}
+                {markPrice > 0 && (
+                  <div className="trd-mkt-row">
+                    <span className="subtle">{t("Mark")}</span>
+                    <span className="mono">{formatMarketPrice(markPrice)}</span>
+                  </div>
+                )}
+                {maxLeverage > 1 && (
+                  <div className="trd-mkt-row">
+                    <span className="subtle">{t("Max Leverage")}</span>
+                    <span className="mono">{`${Math.round(maxLeverage)}x`}</span>
+                  </div>
+                )}
+              </>
+            )}
           </div>
-          <div className="trade-composite-table">
-            {composite.venues.map((leg) => (
-              <div
-                key={`${leg.venue}:${leg.symbol}:${leg.marketType ?? "perp"}`}
-                className={`trade-composite-row ${leg.status !== "ok" ? "is-muted" : ""}`}
-              >
-                <div className="trade-composite-venue">
-                  <strong>
-                    {venueDisplayName(leg.venue)}
-                    <span className="trade-composite-type-tag">
-                      {leg.marketType === "spot" ? t("Spot") : t("Perp")}
+
+          {composite && (
+            <div className="trd-mkt-xvenue" data-testid="market-xvenue-section">
+              <div className="trd-mkt-xvenue-head">
+                <strong>{t("Cross-Venue")}</strong>
+                <span className="subtle mono">
+                  {`${activeLegs.length} ${t("Live")}`}
+                </span>
+              </div>
+
+              <div className="trd-mkt-summary-grid">
+                <div className="trd-mkt-summary-cell">
+                  <small>{t("Total OI")}</small>
+                  <strong className="mono">
+                    ${formatCompactVolume(composite.totalOiUsd)}
+                  </strong>
+                </div>
+                <div className="trd-mkt-summary-cell">
+                  <small>{`${t("Funding")} (8h)`}</small>
+                  <strong
+                    className={`mono ${composite.fundingWeighted >= 0 ? "is-ok" : "is-danger"}`}
+                  >
+                    {(composite.fundingWeighted * 100).toFixed(4)}%
+                  </strong>
+                </div>
+                <div className="trd-mkt-summary-cell">
+                  <small>{`${t("Spot")} / ${t("Perp")} CVD`}</small>
+                  <strong className="mono trd-mkt-cvd-pair">
+                    <span
+                      className={
+                        composite.spotCvdUsd >= 0 ? "is-ok" : "is-danger"
+                      }
+                    >
+                      {composite.spotCvdUsd >= 0 ? "+" : "-"}$
+                      {formatCompactVolume(Math.abs(composite.spotCvdUsd))}
+                    </span>
+                    <span className="subtle">/</span>
+                    <span
+                      className={
+                        composite.perpCvdUsd >= 0 ? "is-ok" : "is-danger"
+                      }
+                    >
+                      {composite.perpCvdUsd >= 0 ? "+" : "-"}$
+                      {formatCompactVolume(Math.abs(composite.perpCvdUsd))}
                     </span>
                   </strong>
-                  {leg.status === "geoblocked" ? (
-                    <span className="trade-source-pill">
-                      {t("Geo-blocked")}
-                    </span>
-                  ) : leg.status !== "ok" ? (
-                    <span className="trade-source-pill">{leg.status}</span>
-                  ) : (
-                    <small className="subtle mono">{leg.symbol}</small>
+                </div>
+                <div className="trd-mkt-summary-cell">
+                  <small>{`${t("Liquidations")} (1h)`}</small>
+                  <strong className="mono">
+                    ${formatCompactVolume(totalLiqUsd)}
+                  </strong>
+                  {totalLiqUsd > 0 && (
+                    <div
+                      className="trd-mkt-liq-bar"
+                      title={`L $${formatCompactVolume(longLiqUsd)} · S $${formatCompactVolume(shortLiqUsd)}`}
+                    >
+                      <span
+                        className="is-long"
+                        style={{ width: `${longLiqPct}%` }}
+                      />
+                      <span
+                        className="is-short"
+                        style={{ width: `${100 - longLiqPct}%` }}
+                      />
+                    </div>
                   )}
                 </div>
-                <div className="trade-composite-metrics mono">
-                  <span>
-                    {leg.marketType === "spot"
-                      ? "—"
-                      : `$${formatCompactVolume(leg.openInterestUsd)}`}
-                  </span>
-                  <span
-                    className={leg.fundingRate >= 0 ? "is-ok" : "is-danger"}
-                  >
-                    {leg.marketType === "spot"
-                      ? "—"
-                      : `${(leg.fundingRate * 100).toFixed(3)}%`}
-                  </span>
-                  <span className={leg.cvdUsd >= 0 ? "is-ok" : "is-danger"}>
-                    {leg.cvdUsd >= 0 ? "+" : "-"}$
-                    {formatCompactVolume(Math.abs(leg.cvdUsd))}
-                  </span>
-                </div>
               </div>
-            ))}
-          </div>
+
+              {activeLegs.length > 0 && (
+                <div className="trd-mkt-venues-table">
+                  <div className="trd-mkt-venues-head mono subtle">
+                    <span>{t("Venue")}</span>
+                    <span>OI</span>
+                    <span>8h</span>
+                    <span>CVD</span>
+                  </div>
+                  {activeLegs.map((leg) => (
+                    <div
+                      key={`${leg.venue}:${leg.symbol}:${leg.marketType ?? "perp"}`}
+                      className="trd-mkt-venue-row mono"
+                    >
+                      <span className="trd-mkt-venue-name">
+                        <strong>{venueDisplayName(leg.venue)}</strong>
+                        <em className="trd-mkt-venue-kind">
+                          {leg.marketType === "spot" ? "S" : "P"}
+                        </em>
+                      </span>
+                      <span>
+                        {leg.marketType === "spot"
+                          ? "—"
+                          : `$${formatCompactVolume(leg.openInterestUsd)}`}
+                      </span>
+                      <span
+                        className={
+                          leg.marketType === "spot"
+                            ? "subtle"
+                            : leg.fundingRate >= 0
+                              ? "is-ok"
+                              : "is-danger"
+                        }
+                      >
+                        {leg.marketType === "spot"
+                          ? "—"
+                          : `${(leg.fundingRate * 100).toFixed(3)}%`}
+                      </span>
+                      <span className={leg.cvdUsd >= 0 ? "is-ok" : "is-danger"}>
+                        {leg.cvdUsd === 0
+                          ? "—"
+                          : `${leg.cvdUsd > 0 ? "+" : "-"}$${formatCompactVolume(Math.abs(leg.cvdUsd))}`}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {restrictedLegs.length > 0 && (
+                <div className="trd-mkt-restricted">
+                  <button
+                    type="button"
+                    className="trd-mkt-restricted-btn subtle"
+                    data-testid="market-restricted-toggle"
+                    aria-expanded={showRestricted}
+                    onClick={() => setShowRestricted((v) => !v)}
+                  >
+                    <span>
+                      {`${restrictedLegs.length} ${t("Region-restricted")} (${Array.from(new Set(restrictedLegs.map((r) => venueDisplayName(r.venue)))).join(", ")})`}
+                    </span>
+                    <ChevronDown
+                      size={11}
+                      className={showRestricted ? "is-open" : ""}
+                      aria-hidden="true"
+                    />
+                  </button>
+                  {showRestricted && (
+                    <div className="trd-mkt-restricted-list">
+                      {restrictedLegs.map((leg) => (
+                        <div
+                          key={`r:${leg.venue}:${leg.marketType ?? "perp"}`}
+                          className="trd-mkt-restricted-item subtle mono"
+                        >
+                          <span>
+                            {`${venueDisplayName(leg.venue)} ${leg.marketType === "spot" ? t("Spot") : t("Perp")}`}
+                          </span>
+                          <span>
+                            {leg.status === "geoblocked"
+                              ? t("Region-restricted")
+                              : t("Unavailable")}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </>
       ) : (
         <div className="trade-pane-empty">

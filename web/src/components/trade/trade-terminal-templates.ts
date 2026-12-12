@@ -74,9 +74,10 @@ export const TRADE_PANE_CATALOG: readonly TradePaneCatalogEntry[] = [
   },
   {
     id: "orderflow",
-    labelKey: "Flow",
-    descriptionKey: "Cross-venue OI, funding & Spot vs Perp CVD flow",
+    labelKey: "Market",
+    descriptionKey: "Market stats, funding countdown & cross-venue OI/CVD/liqs",
     group: "trading",
+    flush: true,
   },
   {
     id: "options",
@@ -257,13 +258,18 @@ export const TRADE_TERMINAL_TEMPLATES: readonly TradeTerminalTemplateSpec[] = [
       {
         widthPct: 23,
         stacks: [
-          { panes: ["orderbook", "orderflow"], heightPct: 54 },
-          { panes: ["tape", "options"], heightPct: 46 },
+          { panes: ["orderbook"], heightPct: 54 },
+          { panes: ["tape"], heightPct: 46 },
         ],
       },
       {
         widthPct: 25,
-        stacks: [{ panes: ["ticket", "watchlist"], heightPct: 100 }],
+        stacks: [
+          {
+            panes: ["ticket", "orderflow", "watchlist", "options"],
+            heightPct: 100,
+          },
+        ],
       },
     ],
   },

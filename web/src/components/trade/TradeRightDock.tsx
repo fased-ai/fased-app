@@ -45,7 +45,7 @@ const RIGHT_STRIP_ITEMS: readonly {
 }[] = [
   { id: "trade", label: "Trade", Icon: CandlestickChart },
   { id: "watchlist", label: "Watchlist", Icon: List },
-  { id: "orderflow", label: "Flow", Icon: BarChart3 },
+  { id: "orderflow", label: "Book", Icon: BarChart3 },
   { id: "alerts", label: "Alerts", Icon: Bell },
   { id: "copilot", label: "Copilot", Icon: Sparkles },
   { id: "objects", label: "Objects", Icon: Layers },

@@ -932,6 +932,8 @@ export function TradeTerminalGrid({
       symbol={activeTile.symbol}
       interval={activeTile.interval}
       tab={config.orderflowTab}
+      activeInstrument={activeInstrument}
+      activeSolanaMeta={activeSolanaMeta}
       deribitEnabled={deribitEnabled}
       onEnableDeribit={onEnableDeribit}
       streamClient={streamClient}
@@ -961,6 +963,8 @@ export function TradeTerminalGrid({
         interval={activeTile.interval}
         tab={lockedView}
         lockedView={lockedView}
+        activeInstrument={activeInstrument}
+        activeSolanaMeta={activeSolanaMeta}
         deribitEnabled={deribitEnabled}
         onEnableDeribit={onEnableDeribit}
         streamClient={streamClient}
@@ -1026,7 +1030,7 @@ export function TradeTerminalGrid({
       positions: t("Positions"),
       orderbook: t("Orderbook"),
       tape: t("Tape"),
-      orderflow: t("Flow"),
+      orderflow: t("Market"),
       options: t("Options"),
       watchlist: t("Watchlist"),
       alerts: t("Alerts"),
@@ -1350,7 +1354,7 @@ export function TradeTerminalGrid({
             { id: "chart", label: "Chart" },
             { id: "ticket", label: "Ticket" },
             { id: "positions", label: "Positions" },
-            { id: "flow", label: "Flow" },
+            { id: "flow", label: "Book" },
             { id: "more", label: "More" },
           ] as const
         ).map((item) => (
@@ -1456,7 +1460,7 @@ export function TradeTerminalGrid({
                   className={proRailTab === "orderflow" ? "is-selected" : ""}
                   onClick={() => setProRailTab("orderflow")}
                 >
-                  {t("Flow")}
+                  {t("Book")}
                 </button>
                 <button
                   type="button"

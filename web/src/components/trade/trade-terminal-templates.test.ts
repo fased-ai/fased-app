@@ -33,6 +33,14 @@ describe("PR 6D modular trade terminal templates & overlays", () => {
     ]);
     expect(getTradeTerminalTemplate("scalper").modular).toBe(true);
     expect(getTradeTerminalTemplate("compact").modular).toBe(false);
+    expect(getTradePaneCatalogEntry("orderflow")?.labelKey).toBe("Market");
+    const scalper = getTradeTerminalTemplate("scalper");
+    expect(scalper.columns[1].stacks.map((s) => s.panes)).toEqual([
+      ["orderbook"],
+      ["tape"],
+    ]);
+    expect(scalper.columns[2].stacks[0].panes).toContain("orderflow");
+    expect(scalper.columns[2].stacks[0].panes).toContain("watchlist");
     expect(TRADE_PANE_CATALOG.length).toBeGreaterThanOrEqual(20);
     for (const entry of TRADE_PANE_CATALOG) {
       expect(entry.labelKey.includes(" ")).toBe(false);

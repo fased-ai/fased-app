@@ -354,11 +354,17 @@
 }
 
 .wt .trd-ff-pane-body.is-flush > .trade-orderflow {
-  padding: 6px 8px;
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 0;
+  padding: 4px 6px;
   overflow: hidden;
 }
 
-.wt .trd-ff-pane-body.is-flush > .trade-orderflow > .trade-pane-body,
+.wt
+  .trd-ff-pane-body.is-flush
+  > .trade-orderflow
+  > .trade-pane-body:not(.trd-of-fill-body),
 .wt .trd-ff-pane-body.is-flush > .trade-orderflow > .trd-flow-stack {
   flex: 1 1 auto;
   min-height: 0;
