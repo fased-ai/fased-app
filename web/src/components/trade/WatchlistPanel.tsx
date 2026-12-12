@@ -115,11 +115,21 @@ const WatchlistRowMetrics = memo(function WatchlistRowMetrics({
   hlNetwork: "mainnet" | "testnet";
 }) {
   const vLow = venue.trim().toLowerCase();
-  const quote = useLivePrice(venue, symbol, {
+  const preferredNet = vLow === "hyperliquid" ? hlNetwork : undefined;
+  const primaryQuote = useLivePrice(venue, symbol, {
     coinId,
-    network:
-      vLow === "hyperliquid" || vLow === "lighter" ? hlNetwork : undefined,
+    network: preferredNet,
   });
+  const mainnetQuote = useLivePrice(
+    preferredNet === "testnet" ? venue : undefined,
+    preferredNet === "testnet" ? symbol : undefined,
+    {
+      coinId,
+      network: "mainnet",
+    },
+  );
+  const quote =
+    primaryQuote && primaryQuote.price > 0 ? primaryQuote : mainnetQuote;
   const price = quote?.price ?? fallbackPrice ?? 0;
   const chgPct =
     quote?.change24hPct !== undefined
@@ -419,10 +429,17 @@ export function WatchlistPanel({
         ? refInstMap[`${v}:${item.symbol.toUpperCase()}`]
         : undefined;
     const solMeta = v === "solana" ? solMetaMap[item.symbol] : undefined;
-    const live = livePriceStore.getEntry(item.venue, item.symbol, {
-      coinId: hlMatch?.coinId,
-      network: v === "hyperliquid" || v === "lighter" ? hlNetwork : undefined,
-    });
+    const live =
+      livePriceStore.getEntry(item.venue, item.symbol, {
+        coinId: hlMatch?.coinId,
+        network: v === "hyperliquid" ? hlNetwork : undefined,
+      }) ??
+      (v === "hyperliquid" && hlNetwork === "testnet"
+        ? livePriceStore.getEntry(item.venue, item.symbol, {
+            coinId: hlMatch?.coinId,
+            network: "mainnet",
+          })
+        : undefined);
     const price =
       live?.price ??
       (v === "solana"

@@ -265,7 +265,9 @@ export function DataPluginsPanel({
       setNotice(
         updated.lastStatus === "ready"
           ? `${t("Ready")} (${updated.lastLatencyMs ?? 0}ms)`
-          : updated.lastError || t("Error"),
+          : updated.lastStatus === "disabled" && !updated.lastError
+            ? `${t("Ready")} (${updated.lastLatencyMs ?? 0}ms) · ${t("Disabled")}`
+            : updated.lastError || t("Error"),
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Probe failed");

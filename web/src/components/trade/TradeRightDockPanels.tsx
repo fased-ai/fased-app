@@ -1192,7 +1192,7 @@ export function RightDockIntelPanel({
       </div>
 
       <div className="trd-rpanel-section-head">
-        <span>{t("Calendar")}</span>
+        <span>{t("Calendar & Macro")}</span>
         <button type="button" className="trade-mini-btn" onClick={onOpenNews}>
           {t("Open in News")}
         </button>
@@ -1203,7 +1203,7 @@ export function RightDockIntelPanel({
         <MarketIntelPanel
           venue={venue}
           symbol={symbol}
-          allowedTabs={["calendar"]}
+          allowedTabs={["calendar", "macro", "defi"]}
           defaultSubTab="calendar"
           layout="dock"
           onSelectSymbol={onSelectSymbol}

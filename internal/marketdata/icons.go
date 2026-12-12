@@ -177,10 +177,16 @@ func ResolveHyperliquidIconCandidates(raw string) []string {
 			break
 		}
 	}
-	if len(upper) > 4 && strings.HasSuffix(upper, "USDT") && upper != "USDT" {
+	if len(upper) > 5 && strings.HasSuffix(upper, "FDUSD") && upper != "FDUSD" {
+		body = body[:len(body)-5]
+		upper = strings.ToUpper(body)
+	} else if len(upper) > 4 && strings.HasSuffix(upper, "USDT") && upper != "USDT" {
 		body = body[:len(body)-4]
 		upper = strings.ToUpper(body)
 	} else if len(upper) > 4 && strings.HasSuffix(upper, "USDC") && upper != "USDC" {
+		body = body[:len(body)-4]
+		upper = strings.ToUpper(body)
+	} else if len(upper) > 4 && strings.HasSuffix(upper, "BUSD") && upper != "BUSD" {
 		body = body[:len(body)-4]
 		upper = strings.ToUpper(body)
 	}
@@ -188,6 +194,18 @@ func ResolveHyperliquidIconCandidates(raw string) []string {
 	upper = strings.ToUpper(body)
 	if upper == "" {
 		return nil
+	}
+	// Strip Binance tokenized stock trailing "B" suffix (e.g. NVDAB -> NVDA, TSLAB -> TSLA, QQQB -> QQQ)
+	// when the stripped ticker is a known equity or index alias.
+	if len(upper) > 3 && strings.HasSuffix(upper, "B") {
+		candidate := upper[:len(upper)-1]
+		if _, ok := knownHIP3Equities[candidate]; ok {
+			body = candidate
+			upper = candidate
+		} else if _, ok := knownIconAliases[candidate]; ok {
+			body = candidate
+			upper = candidate
+		}
 	}
 
 	var out []string

@@ -3558,4 +3558,7 @@ export const trCopy: Record<string, string> = {
   Pane: "Panel",
   "Empty desk": "Boş masa",
   Mood: "Duygu",
+  "Calendar & Macro": "Takvim ve Makro",
+  "Binance Futures unavailable in this region. Spot feed active.":
+    "Binance Vadeli İşlemler bu bölgede kullanılamıyor. Spot akışı aktif.",
 };

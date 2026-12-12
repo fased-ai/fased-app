@@ -1043,8 +1043,9 @@ func TestSelfKeeperRPCBudgetIdleSweepDataSliceAndCache(t *testing.T) {
 	progDataHeader[12] = 1
 	copy(progDataHeader[13:45], authPub)
 
-	nowVal := int64(1796068800)
-	rtFrame := buildTestRuntimeFrame(ledger, mint, onchain.WENMiningDevnetBTCMint, nowVal-6000, 1)
+	var nowVal atomic.Int64
+	nowVal.Store(1796068800)
+	rtFrame := buildTestRuntimeFrame(ledger, mint, onchain.WENMiningDevnetBTCMint, nowVal.Load()-6000, 1)
 
 	mockRT := testRT(func(r *http.Request) (*http.Response, error) {
 		raw, _ := io.ReadAll(r.Body)
@@ -1129,7 +1130,7 @@ func TestSelfKeeperRPCBudgetIdleSweepDataSliceAndCache(t *testing.T) {
 		Custody:     custSvc,
 		FixtureMode: false,
 		HTTPClient:  &http.Client{Transport: mockRT},
-		Now:         func() time.Time { return time.Unix(nowVal, 0).UTC() },
+		Now:         func() time.Time { return time.Unix(nowVal.Load(), 0).UTC() },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1190,7 +1191,7 @@ func TestSelfKeeperRPCBudgetIdleSweepDataSliceAndCache(t *testing.T) {
 	}
 
 	// 3. 2nd sweep 5s later (within 15s TTL) must hit caches with 0 extra getMultipleAccounts & 0 DAS calls!
-	nowVal += 5
+	nowVal.Add(5)
 	if _, err := eng.TriggerSelfKeeperSweep(ctx); err != nil {
 		t.Fatalf("1-wallet idle sweep 2 failed: %v", err)
 	}

@@ -87,6 +87,7 @@ import {
   CrosshairBus,
 } from "../stream-store";
 import { livePriceStore } from "../live-price-store";
+import { cleanDisplayTicker } from "../unified-markets";
 import {
   consumeTradeNewsHandoff,
   fetchIntelEvents,
@@ -4956,11 +4957,8 @@ export function TradeWorkspace() {
           activeInstrument={activeInstrument}
           activeSolanaMeta={activeSolanaMeta}
           enabledExchanges={chartVenueChoices}
-          hlNetwork={
-            activeTile?.venue.trim().toLowerCase() === "lighter"
-              ? lighterNetwork
-              : hlNetwork
-          }
+          hlNetwork={hlNetwork}
+          lighterNetwork={lighterNetwork}
           hlInstruments={hlInstruments}
           customFeeds={customFeeds}
           solanaBalance={solanaBalance}
@@ -5530,7 +5528,12 @@ export function TradeWorkspace() {
             />
             {activeTile && (
               <span className="wt-tbar-item f-mono">
-                <b>{activeTile.symbol}</b>
+                <b>
+                  {activeTile.venue.trim().toLowerCase() === "solana" &&
+                  activeSolanaMeta?.symbol
+                    ? activeSolanaMeta.symbol
+                    : cleanDisplayTicker(activeTile.symbol, activeTile.label)}
+                </b>
                 <span>{venueDisplayName(activeTile.venue)}</span>
               </span>
             )}
