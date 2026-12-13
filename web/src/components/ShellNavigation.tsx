@@ -21,6 +21,7 @@ import {
 import logo from "../assets/fased-logo.svg";
 import logoLight from "../assets/fased-logo-light.svg";
 import { NotificationInboxPopover } from "./NotificationInboxPopover";
+import { ShellWalletSummary } from "./ShellWalletSummary";
 import { useNotifications, useWorkspace } from "../workspace";
 import { useUI } from "../ui-preferences";
 
@@ -291,8 +292,7 @@ const ShellNotificationsBell = memo(function ShellNotificationsBell() {
 });
 
 export function ShellNavigation(_props: { online?: boolean }) {
-  const { core, route, navigate, setNoticesOpen, openSettingsModal } =
-    useWorkspace();
+  const { core, route, setNoticesOpen, openSettingsModal } = useWorkspace();
   const { t } = useUI();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
@@ -385,7 +385,7 @@ export function ShellNavigation(_props: { online?: boolean }) {
           height="24"
           className="brand-mark-light"
         />
-        Fased
+        <span className="shell-brand-name">Fased</span>
       </a>
 
       <nav className="shell-top-nav" aria-label={t("Main navigation")}>
@@ -575,19 +575,7 @@ export function ShellNavigation(_props: { online?: boolean }) {
           <span className="shell-demo">{t("Demo")}</span>
         )}
 
-        <span className="shell-desktop-utility">
-          <button
-            type="button"
-            className="shell-icon shell-wallets-pill"
-            data-active={route.startsWith("wallets/")}
-            aria-current={route.startsWith("wallets/") ? "page" : undefined}
-            aria-label={t("Wallets")}
-            data-tooltip={t("Wallets")}
-            onClick={() => navigate("wallets/overview")}
-          >
-            <Wallet size={17} aria-hidden="true" />
-          </button>
-        </span>
+        <ShellWalletSummary />
 
         <ShellNotificationsBell />
 

@@ -70,9 +70,11 @@
   padding: 9px 16px;
   font-size: 14px;
 }
-.wt .remote-connect form button.primary:hover,
-.wt .core-auth button.primary:hover {
+.wt .remote-connect form button.primary:hover:not(:disabled),
+.instance-facts ~ button.primary:hover:not(:disabled),
+.wt .core-auth button.primary:hover:not(:disabled) {
   background: var(--shell-primary-hover);
+  color: var(--shell-primary-text);
 }
 .remote-connect [role="alert"] {
   color: var(--wt-coral);

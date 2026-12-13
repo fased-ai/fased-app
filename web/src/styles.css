@@ -246,6 +246,7 @@ button {
 .primary:hover:not(:disabled) {
   background: var(--shell-primary-hover);
   border-color: var(--shell-primary-hover);
+  color: var(--shell-primary-text);
 }
 .secondary {
   background: var(--wt-raised);

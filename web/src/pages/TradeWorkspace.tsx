@@ -42,7 +42,6 @@ import {
   fetchVenueAccountTwapSliceFills,
   fetchVenueAccountTwapStates,
   fetchWalletBalance,
-  fetchWalletBalancesSummary,
   fetchWalletSolanaPnL,
   listVenueAccounts,
   listWalletActivity,
@@ -103,6 +102,8 @@ import {
   consumeTradeChartHandoff,
   formatCurrencyUSD,
   listLabScripts,
+  notifyPortfolioSummaryChanged,
+  TRADE_CHART_HANDOFF_EVENT,
   type LabScript,
 } from "../quantlab-desk";
 import {
@@ -197,7 +198,6 @@ import { listAgentApprovals } from "../agents-v2";
 import { listUniversalTasks, type UniversalTask } from "../tasks";
 import { StatusDotRail } from "../components/StatusDotRail";
 import { TradeHeaderBar } from "../components/trade/TradeHeaderBar";
-import { TradePortfolioPill } from "../components/trade/TradePortfolioPill";
 import { TradeTerminalGrid } from "../components/trade/TradeTerminalGrid";
 import type { ChartLineModifyRequest } from "../components/trade/FasedChartAdapter";
 import type { BottomDockTab } from "../components/trade/PositionsWidget";
@@ -401,9 +401,6 @@ export function TradeWorkspace() {
   );
   const [mainnetLiveForbidden, setMainnetLiveForbidden] = useState(false);
   const [solanaWallets, setSolanaWallets] = useState<SolanaWallet[]>([]);
-  const [solanaBalancesSummary, setSolanaBalancesSummary] = useState<
-    Record<string, WalletBalanceResult>
-  >({});
   const [venueAccounts, setVenueAccounts] = useState<VenueAccountPublic[]>([]);
   const [venuePositions, setVenuePositions] = useState<VenuePosition[]>([]);
   const [venueOrders, setVenueOrders] = useState<VenueOpenOrder[]>([]);
@@ -748,6 +745,9 @@ export function TradeWorkspace() {
       setAccountsLoaded(true);
       setBots(bts);
       setSolanaTriggers(trigs);
+      if (epoch > 1) {
+        notifyPortfolioSummaryChanged();
+      }
     } catch {}
   }, [core.mode, core.request]);
 
@@ -878,6 +878,10 @@ export function TradeWorkspace() {
                 : tile,
             ),
           }));
+          return;
+        }
+        if (chartHandoff.kind === "select_account") {
+          setSelectedAccountId(chartHandoff.accountId);
           return;
         }
         if (chartHandoff.kind === "open_position") {
@@ -1144,7 +1148,11 @@ export function TradeWorkspace() {
     };
     consumeHandoffs();
     window.addEventListener("hashchange", consumeHandoffs);
-    return () => window.removeEventListener("hashchange", consumeHandoffs);
+    window.addEventListener(TRADE_CHART_HANDOFF_EVENT, consumeHandoffs);
+    return () => {
+      window.removeEventListener("hashchange", consumeHandoffs);
+      window.removeEventListener(TRADE_CHART_HANDOFF_EVENT, consumeHandoffs);
+    };
   }, [route]);
 
   // Load live balance, confirmed cost basis PnL, and swap activity ledger when a Solana wallet is selected in #trade.
@@ -2146,15 +2154,7 @@ export function TradeWorkspace() {
       .then((res) => {
         if (!cancelled) {
           setPasskeyEnabled(Boolean(res.security?.passkeyEnabled));
-          const list = res.wallets ?? [];
-          setSolanaWallets(list);
-          if (list.length > 0) {
-            void fetchWalletBalancesSummary(core)
-              .then((bals) => {
-                if (!cancelled) setSolanaBalancesSummary(bals);
-              })
-              .catch(() => {});
-          }
+          setSolanaWallets(res.wallets ?? []);
         }
       })
       .catch(() => {});
@@ -5234,45 +5234,6 @@ export function TradeWorkspace() {
           workspaceBarOpen={wsStore.compactTabs}
           onToggleWorkspaceBar={() =>
             setWsStore((prev) => toggleCompactTabs(prev))
-          }
-          portfolioPill={
-            <TradePortfolioPill
-              core={core}
-              coreReady={core.mode === "ready"}
-              t={t}
-              selectedAccountId={selectedAccountId}
-              paperAccount={paperAccount}
-              paperPositions={openPaperPositions}
-              paperActivePlans={(trade?.plans ?? []).filter(
-                (p) =>
-                  p.simulated &&
-                  (p.status === "active" ||
-                    p.status === "pending" ||
-                    p.status === "queued"),
-              )}
-              venueAccounts={venueAccounts}
-              selectedVenuePositions={venuePositions}
-              selectedVenueOrders={venueOrders}
-              solanaWallets={solanaWallets}
-              solanaBalancesById={solanaBalancesSummary}
-              onSelectAccount={(nextId) => setSelectedAccountId(nextId)}
-              onJumpToPosition={({ accountId, venue, symbol }) => {
-                setSelectedAccountId(accountId);
-                if (activeTile && venue && symbol) {
-                  updateTile({
-                    ...activeTile,
-                    venue: venue.trim().toLowerCase(),
-                    symbol: symbol.trim(),
-                    coinId: undefined,
-                    label: symbol.trim(),
-                    pool: undefined,
-                  });
-                }
-              }}
-              onVenueAccountsRefreshed={(nextAccounts) =>
-                setVenueAccounts(nextAccounts)
-              }
-            />
           }
           workspaceMenu={
             <TradeWorkspaceMenu

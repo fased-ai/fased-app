@@ -81,7 +81,6 @@ export function TradeHeaderBar({
   addPaneMenuNonce = 0,
   workspaceBarOpen = false,
   onToggleWorkspaceBar,
-  portfolioPill,
   workspaceMenu,
   killSwitchActive,
   tradeBusy,
@@ -121,7 +120,6 @@ export function TradeHeaderBar({
   addPaneMenuNonce?: number;
   workspaceBarOpen?: boolean;
   onToggleWorkspaceBar?: () => void;
-  portfolioPill?: ReactNode;
   workspaceMenu?: ReactNode;
   killSwitchActive: boolean;
   tradeBusy: boolean;
@@ -467,7 +465,6 @@ export function TradeHeaderBar({
       </div>
 
       <div className="wt-subbar-actions trd-subbar-right">
-        {portfolioPill}
         {onSelectTerminalTemplate && (
           <div className="trd-ws-anchor" ref={templateMenuRef}>
             <button

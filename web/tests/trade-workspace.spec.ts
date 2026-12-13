@@ -2696,15 +2696,21 @@ test("PR 6A: top-bar Portfolio pill, Order History dock tab, and per-wallet Main
   await page.goto(`${url}/#trade`);
   await expect(page.getByTestId("trade-market-picker-btn")).toBeVisible();
 
-  // 1. Top-Bar Multi-Wallet Portfolio pill aggregates live equity & positions across wallets.
-  const pill = page.getByTestId("trade-portfolio-pill");
-  await expect(pill).toBeVisible();
-  await expect(pill).toContainText("$1,250.50");
-  await pill.click();
+  // 1. Global Top-Bar Multi-Wallet Summary Pill aggregates live equity & positions across wallets.
+  const walletSummary = page.getByTestId("shell-wallet-summary");
+  await expect(walletSummary).toBeVisible();
+  await expect(walletSummary).toContainText("$1,250.50");
+  await expect(page.getByTestId("shell-wallet-pos-badge")).toContainText(
+    "1 Pos",
+  );
+  const pillToggle = page.getByTestId("trade-portfolio-pill");
+  await expect(pillToggle).toBeVisible();
+  await pillToggle.click();
   const popover = page.getByTestId("trade-portfolio-popover");
   await expect(popover).toBeVisible();
   await expect(popover).toContainText("HL Mainnet Desk");
   await expect(popover).toContainText("Paper");
+  await expect(popover.getByTestId("shell-wallet-open-wallets")).toBeVisible();
   // Clicking the HL Mainnet position jumps straight to that wallet + ETH symbol!
   await popover.getByTestId("portfolio-pos-row-0").click();
   await expect(popover).toHaveCount(0);

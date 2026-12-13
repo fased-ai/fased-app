@@ -65,6 +65,7 @@
 }
 .wt button.primary:hover:not(:disabled) {
   background: var(--shell-primary-hover);
+  color: var(--shell-primary-text);
 }
 .wt .secondary {
   border: 0;

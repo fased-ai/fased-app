@@ -516,6 +516,11 @@ dialog.dialog.chart-settings-modal > .dialog-heading {
   cursor: pointer;
 }
 
+.csm-preset-save-go:hover:not(:disabled) {
+  background: var(--shell-primary-hover);
+  color: var(--shell-primary-text);
+}
+
 .csm-footer-actions {
   display: inline-flex;
   align-items: center;
@@ -550,8 +555,9 @@ dialog.dialog.chart-settings-modal > .dialog-heading {
   cursor: pointer;
 }
 
-.csm-btn-primary:hover {
+.csm-btn-primary:hover:not(:disabled) {
   background: var(--shell-primary-hover);
+  color: var(--shell-primary-text);
 }
 
 @media (max-width: 680px) {

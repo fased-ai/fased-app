@@ -1107,6 +1107,11 @@
   color: var(--shell-primary-text);
 }
 
+.wt .cht-voice-btn.is-listening:hover:not(:disabled) {
+  background: var(--shell-primary-hover);
+  color: var(--shell-primary-text);
+}
+
 .wt .cht-composer .cht-send-btn {
   display: inline-flex;
   align-items: center;
@@ -1121,6 +1126,11 @@
   color: var(--shell-primary-text);
   border: 0;
   cursor: pointer;
+}
+
+.wt .cht-composer .cht-send-btn:hover:not(:disabled) {
+  background: var(--shell-primary-hover);
+  color: var(--shell-primary-text);
 }
 
 .wt .cht-composer .cht-send-btn:disabled {

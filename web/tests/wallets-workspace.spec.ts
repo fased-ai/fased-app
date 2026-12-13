@@ -320,13 +320,13 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       page.getByRole("heading", { name: "Wallets", level: 1, exact: true }),
     ).toBeVisible();
 
-    // Top nav highlights icon-only Wallets button and exposes decoupled hubs under More.
+    // Top nav highlights the global Wallets summary pill and exposes decoupled hubs under More.
     const walletsPill = page.locator(".shell-wallets-pill");
-    if (await walletsPill.isVisible()) {
-      await expect(walletsPill).toHaveAttribute("data-active", "true");
-      await expect(walletsPill).toHaveText("");
-      const moreToggle = page.locator(".shell-more-toggle");
-      await expect(moreToggle).toBeVisible();
+    await expect(walletsPill).toBeVisible();
+    await expect(walletsPill).toHaveAttribute("data-active", "true");
+    await expect(walletsPill).toContainText("$");
+    const moreToggle = page.locator(".shell-more-toggle");
+    if (await moreToggle.isVisible()) {
       await moreToggle.click();
       const moreMenu = page.locator("#shell-more-menu");
       await expect(moreMenu).toBeVisible();

@@ -914,6 +914,10 @@ export type TradeChartHandoff =
       symbol: string;
     }
   | {
+      kind: "select_account";
+      accountId: string;
+    }
+  | {
       kind: "prefill_idea";
       venue: string;
       symbol: string;
@@ -925,6 +929,18 @@ export type TradeChartHandoff =
       title?: string;
     };
 
+export const TRADE_CHART_HANDOFF_EVENT = "fased:trade-chart-handoff";
+export const PORTFOLIO_SUMMARY_CHANGED_EVENT = "fased:portfolio-changed";
+
+export function notifyPortfolioSummaryChanged(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.dispatchEvent(new Event(PORTFOLIO_SUMMARY_CHANGED_EVENT));
+  } catch {
+    // Ignore non-browser environments.
+  }
+}
+
 export function stageTradeChartHandoff(
   handoff: TradeChartHandoff,
   storage?: Pick<Storage, "setItem"> | null,
@@ -934,6 +950,12 @@ export function stageTradeChartHandoff(
   if (!target) return;
   try {
     target.setItem(TRADE_CHART_HANDOFF_KEY, JSON.stringify(handoff));
+    if (
+      typeof window !== "undefined" &&
+      (!storage || storage === window.sessionStorage)
+    ) {
+      window.dispatchEvent(new Event(TRADE_CHART_HANDOFF_EVENT));
+    }
   } catch {
     // Ignore storage quota or privacy-mode errors.
   }
@@ -1011,6 +1033,16 @@ export function consumeTradeChartHandoff(
             : undefined,
         venue: parsed.venue,
         symbol: parsed.symbol,
+      };
+    }
+    if (
+      parsed.kind === "select_account" &&
+      typeof parsed.accountId === "string" &&
+      parsed.accountId.trim() !== ""
+    ) {
+      return {
+        kind: "select_account",
+        accountId: parsed.accountId.trim(),
       };
     }
     if (
