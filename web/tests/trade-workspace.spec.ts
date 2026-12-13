@@ -2696,16 +2696,14 @@ test("PR 6A: top-bar Portfolio pill, Order History dock tab, and per-wallet Main
   await page.goto(`${url}/#trade`);
   await expect(page.getByTestId("trade-market-picker-btn")).toBeVisible();
 
-  // 1. Global Top-Bar Multi-Wallet Summary Pill aggregates live equity & positions across wallets.
-  const walletSummary = page.getByTestId("shell-wallet-summary");
-  await expect(walletSummary).toBeVisible();
-  await expect(walletSummary).toContainText("$1,250.50");
+  // 1. Global Top-Bar Portfolio Pill aggregates live equity & positions across wallets.
+  const pill = page.getByTestId("trade-portfolio-pill");
+  await expect(pill).toBeVisible();
+  await expect(pill).toContainText("$1,250.50");
   await expect(page.getByTestId("shell-wallet-pos-badge")).toContainText(
     "1 Pos",
   );
-  const pillToggle = page.getByTestId("trade-portfolio-pill");
-  await expect(pillToggle).toBeVisible();
-  await pillToggle.click();
+  await pill.click();
   const popover = page.getByTestId("trade-portfolio-popover");
   await expect(popover).toBeVisible();
   await expect(popover).toContainText("HL Mainnet Desk");

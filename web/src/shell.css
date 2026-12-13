@@ -393,18 +393,6 @@
   align-items: center;
   flex-shrink: 0;
 }
-.wt .shell-wallet-pill-group {
-  display: inline-flex;
-  align-items: center;
-  min-height: 32px;
-  border-radius: var(--radius-sm);
-  background: var(--wt-raised);
-  transition: background 120ms ease;
-}
-.wt .shell-wallet-pill-group[data-active="true"],
-.wt .shell-wallet-pill-group[data-open="true"] {
-  background: var(--wt-raised-2);
-}
 .wt button.shell-wallets-pill {
   display: inline-flex;
   align-items: center;
@@ -412,31 +400,20 @@
   gap: 6px;
   height: 32px;
   min-height: 32px;
-  padding: 0 8px 0 9px;
+  padding: 0 9px;
   border: 0;
-  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
-  background: transparent;
+  border-radius: var(--radius-sm);
+  background: var(--wt-raised);
   color: var(--wt-text-2);
   font-size: 12px;
   white-space: nowrap;
   cursor: pointer;
+  transition:
+    background 120ms ease,
+    color 120ms ease;
 }
-.wt button.shell-wallets-pill.shell-icon {
-  width: 34px;
-  height: 34px;
-  min-height: 34px;
-  padding: 0;
-  border-radius: var(--radius-sm);
-  color: var(--wt-muted);
-}
-.wt button.shell-wallets-pill:hover {
-  background: var(--shell-hover);
-  color: var(--wt-text);
-}
-.wt button.shell-wallets-pill[data-active="true"] {
-  color: var(--wt-text);
-}
-.wt button.shell-wallets-pill.shell-icon[data-active="true"] {
+.wt button.shell-wallets-pill:hover,
+.wt button.shell-wallets-pill[data-open="true"] {
   background: var(--wt-raised-2);
   color: var(--wt-text);
 }
@@ -469,30 +446,11 @@
   font-weight: 600;
   line-height: 1;
 }
-.wt button.shell-wallets-caret {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 32px;
-  min-height: 32px;
-  padding: 0;
-  border: 0;
-  border-left: 1px solid var(--wt-border);
-  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
-  background: transparent;
-  color: var(--wt-muted);
-  cursor: pointer;
-}
-.wt button.shell-wallets-caret:hover,
-.wt button.shell-wallets-caret[aria-expanded="true"] {
-  background: var(--shell-hover);
-  color: var(--wt-text);
-}
 .wt .shell-wallet-caret-ico {
+  color: var(--wt-muted);
   transition: transform 140ms ease;
 }
-.wt button.shell-wallets-caret[aria-expanded="true"] .shell-wallet-caret-ico {
+.wt button.shell-wallets-pill[aria-expanded="true"] .shell-wallet-caret-ico {
   transform: rotate(180deg);
 }
 .wt .shell-wallet-popover-wrap {
@@ -1048,7 +1006,7 @@
     position: static;
   }
   .wt button.shell-wallets-pill {
-    padding: 0 5px;
+    padding: 0 7px;
     gap: 4px;
     font-size: 11px;
   }
@@ -1058,9 +1016,6 @@
   .wt .shell-wallet-pos-badge {
     padding: 0 4px;
     font-size: 9.5px;
-  }
-  .wt button.shell-wallets-caret {
-    width: 22px;
   }
   .wt .shell-wallet-popover-wrap {
     position: fixed;

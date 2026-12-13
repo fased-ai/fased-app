@@ -505,8 +505,6 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
     [evmWallets],
   );
 
-  const walletsActive = route.startsWith("wallets/");
-
   const handleSelectTradeAccount = (accountId: string) => {
     setSelectedAccountId(accountId);
     try {
@@ -581,21 +579,7 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
   };
 
   if (!coreReady) {
-    return (
-      <span className="shell-desktop-utility">
-        <button
-          type="button"
-          className="shell-icon shell-wallets-pill"
-          data-active={walletsActive}
-          aria-current={walletsActive ? "page" : undefined}
-          aria-label={t("Wallets")}
-          data-tooltip={t("Wallets")}
-          onClick={() => navigate("wallets/overview")}
-        >
-          <Wallet size={17} aria-hidden="true" />
-        </button>
-      </span>
-    );
+    return null;
   }
 
   const primaryEquityText =
@@ -612,69 +596,49 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
     >
-      <div
-        className="shell-wallet-pill-group"
-        data-testid="shell-wallet-summary"
-        data-active={walletsActive}
+      <button
+        type="button"
+        ref={toggleBtnRef}
+        className="shell-wallets-pill"
+        data-testid="trade-portfolio-pill"
         data-open={open}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        aria-label={t("Portfolio")}
+        title={t("Portfolio")}
+        onClick={() => {
+          setNoticesOpen(false);
+          clearHoverTimers();
+          if (pinned) {
+            setPinned(false);
+            setHoverOpen(false);
+          } else {
+            setPinned(true);
+            setHoverOpen(true);
+          }
+        }}
       >
-        <button
-          type="button"
-          className="shell-wallets-pill"
-          data-testid="shell-wallets-link"
-          data-active={walletsActive}
-          aria-current={walletsActive ? "page" : undefined}
-          aria-label={t("Wallets")}
-          title={t("Wallets")}
-          onClick={() => {
-            closePopover();
-            navigate("wallets/overview");
-          }}
-        >
-          <Wallet size={15} aria-hidden="true" />
-          <strong className="shell-wallet-eq mono">{primaryEquityText}</strong>
-          {summary.totalPositions > 0 && (
-            <span
-              className="shell-wallet-pos-badge mono"
-              data-testid="shell-wallet-pos-badge"
-            >
-              {`${summary.totalPositions} ${t("Pos")}`}
-            </span>
-          )}
-          {summary.totalOrders > 0 && (
-            <span className="shell-wallet-ord-badge mono">
-              {`${summary.totalOrders} ${t("Ord")}`}
-            </span>
-          )}
-        </button>
-        <button
-          type="button"
-          ref={toggleBtnRef}
-          className="shell-wallets-caret"
-          data-testid="trade-portfolio-pill"
-          aria-expanded={open}
-          aria-haspopup="dialog"
-          aria-label={t("Portfolio")}
-          title={t("Portfolio")}
-          onClick={() => {
-            setNoticesOpen(false);
-            clearHoverTimers();
-            if (pinned) {
-              setPinned(false);
-              setHoverOpen(false);
-            } else {
-              setPinned(true);
-              setHoverOpen(true);
-            }
-          }}
-        >
-          <ChevronDown
-            size={12}
-            className="shell-wallet-caret-ico"
-            aria-hidden="true"
-          />
-        </button>
-      </div>
+        <Wallet size={15} aria-hidden="true" />
+        <strong className="shell-wallet-eq mono">{primaryEquityText}</strong>
+        {summary.totalPositions > 0 && (
+          <span
+            className="shell-wallet-pos-badge mono"
+            data-testid="shell-wallet-pos-badge"
+          >
+            {`${summary.totalPositions} ${t("Pos")}`}
+          </span>
+        )}
+        {summary.totalOrders > 0 && (
+          <span className="shell-wallet-ord-badge mono">
+            {`${summary.totalOrders} ${t("Ord")}`}
+          </span>
+        )}
+        <ChevronDown
+          size={12}
+          className="shell-wallet-caret-ico"
+          aria-hidden="true"
+        />
+      </button>
 
       {open && (
         <div className="shell-wallet-popover-wrap">
