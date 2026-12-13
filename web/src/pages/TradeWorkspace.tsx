@@ -282,6 +282,7 @@ export function TradeWorkspace() {
   const [enabledExchanges, setEnabledExchanges] = useState<string[] | null>(
     null,
   );
+  const [deribitEnabled, setDeribitEnabled] = useState(false);
   const [intelEvents, setIntelEvents] = useState<IntelEvent[]>([]);
   const [labScripts, setLabScripts] = useState<LabScript[]>([]);
   const [trade, setTrade] = useState<TradeSnapshot | null>(null);
@@ -609,6 +610,7 @@ export function TradeWorkspace() {
     const epoch = ++pluginsReqRef.current;
     if (core.mode !== "ready") {
       setEnabledExchanges(null);
+      setDeribitEnabled(false);
       setActiveByokProviders([]);
       setHlInstruments([]);
       return;
@@ -617,6 +619,12 @@ export function TradeWorkspace() {
       const res = await fetchDataPlugins(core);
       if (!mountedRef.current || epoch !== pluginsReqRef.current) return;
       const plugins = res.plugins ?? [];
+      const isDeribitOn = plugins.some(
+        (p) =>
+          p.id.trim().toLowerCase() === "deribit" &&
+          p.enabled &&
+          p.dataFeedEnabled,
+      );
       const active = plugins
         .filter(
           (p) =>
@@ -636,6 +644,7 @@ export function TradeWorkspace() {
             p.hasApiKey,
         )
         .map((p) => p.id as "birdeye" | "coingecko_pro" | "mobula");
+      setDeribitEnabled(isDeribitOn);
       setEnabledExchanges(active);
       setActiveByokProviders(byok);
       if (active.includes("hyperliquid") || Boolean(core.aiFixture)) {
@@ -3343,7 +3352,14 @@ export function TradeWorkspace() {
           quantity: orig.quantity,
           accountId: orig.accountId,
           executionMode: orig.executionMode === "live" ? "live" : "paper",
-          entryPrice: req.field === "entry" ? req.newPrice : orig.entryPrice,
+          entryPrice:
+            req.field === "entry" && !req.isTrigger
+              ? req.newPrice
+              : orig.entryPrice,
+          triggerPrice:
+            req.field === "entry" && req.isTrigger
+              ? req.newPrice
+              : orig.triggerPrice,
           stopPrice: req.field === "stop" ? req.newPrice : orig.stopPrice,
           targetPrice: req.field === "target" ? req.newPrice : orig.targetPrice,
           atrMultiplier: orig.atrMultiplier,
@@ -3494,10 +3510,6 @@ export function TradeWorkspace() {
     setFreeformFocusPane({ id: paneId, nonce: Date.now() });
   }
 
-  const deribitEnabled = Boolean(
-    enabledExchanges?.some((v) => v.trim().toLowerCase() === "deribit"),
-  );
-
   async function handleEnableDeribit() {
     if (core.mode !== "ready") return;
     try {
@@ -3505,11 +3517,7 @@ export function TradeWorkspace() {
         enabled: true,
         dataFeedEnabled: true,
       });
-      setEnabledExchanges((prev) => {
-        const base = prev ? [...prev] : [];
-        if (!base.includes("deribit")) base.push("deribit");
-        return base;
-      });
+      setDeribitEnabled(true);
     } catch {
       /* ignore transient enable failure */
     }

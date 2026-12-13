@@ -384,21 +384,44 @@ async function resolveSignerAddress(
   provider: BrowserEthereumProvider,
   expectedAddress?: string,
 ): Promise<string> {
-  const raw = (await provider.request({
-    method: "eth_requestAccounts",
-  })) as string[];
-  const accounts = Array.isArray(raw)
-    ? raw.filter(
-        (x): x is string => typeof x === "string" && x.trim().length > 0,
-      )
-    : [];
+  const readRequested = async (): Promise<string[]> => {
+    const raw = (await provider.request({
+      method: "eth_requestAccounts",
+    })) as string[];
+    return Array.isArray(raw)
+      ? raw.filter(
+          (x): x is string => typeof x === "string" && x.trim().length > 0,
+        )
+      : [];
+  };
+  let accounts = await readRequested();
   const want = (expectedAddress || "").trim().toLowerCase();
   if (want) {
     const matched = accounts.find((a) => a.trim().toLowerCase() === want);
     if (matched) return matched;
+    // When the site was previously connected to a different account (e.g. Account 1
+    // for Hyperliquid while Lighter uses Account 2), eth_requestAccounts silently
+    // returns only the previously-permitted account. Trigger wallet_requestPermissions
+    // so MetaMask/Rabby/Phantom opens its account-selection popup directly.
+    try {
+      await provider.request({
+        method: "wallet_requestPermissions",
+        params: [{ eth_accounts: {} }],
+      });
+      accounts = await readRequested();
+      const matchedAfterPerm = accounts.find(
+        (a) => a.trim().toLowerCase() === want,
+      );
+      if (matchedAfterPerm) return matchedAfterPerm;
+    } catch (permErr) {
+      if (extractWalletErrorCode(permErr) === 4001) {
+        throw permErr;
+      }
+      // Some wallets do not implement wallet_requestPermissions; fall through to clear mismatch error.
+    }
     if (accounts.length > 0) {
       throw new Error(
-        `Connected wallet (${shortAddr(accounts[0])}) does not match Main address (${shortAddr(expectedAddress || "")}). Switch account in your wallet and retry.`,
+        `Connected wallet (${shortAddr(accounts[0])}) does not match Main address (${shortAddr(expectedAddress || "")}). Connect/select ${shortAddr(expectedAddress || "")} in your wallet extension and retry.`,
       );
     }
     throw new Error("No account connected in browser wallet");

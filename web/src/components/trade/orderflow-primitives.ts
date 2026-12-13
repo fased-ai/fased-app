@@ -627,9 +627,19 @@ export class OptionsGexPrimitive implements ISeriesPrimitive<Time> {
 
           context.font = "600 10px ui-monospace, SFMono-Regular, monospace";
           const usedYs: number[] = [];
+          const offscreenTop: typeof levels = [];
+          const offscreenBottom: typeof levels = [];
           for (const lv of levels) {
             const y = series.priceToCoordinate(lv.price);
-            if (y === null || y < 8 || y > h - 8) continue;
+            if (y === null) continue;
+            if (y < 8) {
+              offscreenTop.push(lv);
+              continue;
+            }
+            if (y > h - 8) {
+              offscreenBottom.push(lv);
+              continue;
+            }
             context.strokeStyle = lv.color;
             context.globalAlpha = 0.85 * opacity;
             context.lineWidth = 1.2;
@@ -657,6 +667,43 @@ export class OptionsGexPrimitive implements ISeriesPrimitive<Time> {
             context.fillStyle = lv.color;
             context.globalAlpha = Math.min(1, 0.96 * opacity + 0.04);
             context.fillText(lv.label, pillX + 5, labelY);
+          }
+
+          // When zoomed into lower timeframes (e.g. 5m), show compact directional
+          // edge markers for options levels currently above/below the visible range.
+          if (layerStyle.showLabels) {
+            offscreenTop.sort((a, b) => b.price - a.price);
+            let topY = 16;
+            for (const lv of offscreenTop) {
+              if (topY > h * 0.35) break;
+              const text = `↑ ${lv.label}`;
+              const tw = context.measureText(text).width;
+              const pillW = tw + 10;
+              const pillX = Math.max(leftPad + 4, w - rightPad - pillW);
+              context.fillStyle = colors.surface;
+              context.globalAlpha = Math.min(0.86, 0.74 * opacity + 0.08);
+              context.fillRect(pillX, topY - 10, pillW, 13);
+              context.fillStyle = lv.color;
+              context.globalAlpha = Math.min(0.92, 0.82 * opacity + 0.06);
+              context.fillText(text, pillX + 5, topY);
+              topY += 15;
+            }
+            offscreenBottom.sort((a, b) => a.price - b.price);
+            let botY = h - 10;
+            for (const lv of offscreenBottom) {
+              if (botY < h * 0.65) break;
+              const text = `↓ ${lv.label}`;
+              const tw = context.measureText(text).width;
+              const pillW = tw + 10;
+              const pillX = Math.max(leftPad + 4, w - rightPad - pillW);
+              context.fillStyle = colors.surface;
+              context.globalAlpha = Math.min(0.86, 0.74 * opacity + 0.08);
+              context.fillRect(pillX, botY - 10, pillW, 13);
+              context.fillStyle = lv.color;
+              context.globalAlpha = Math.min(0.92, 0.82 * opacity + 0.06);
+              context.fillText(text, pillX + 5, botY);
+              botY -= 15;
+            }
           }
 
           context.restore();

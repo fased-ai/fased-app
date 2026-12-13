@@ -201,6 +201,35 @@ describe("browser-evm-signer", () => {
     ).rejects.toThrow(/does not match Main address/);
   });
 
+  it("prompts wallet_requestPermissions on account mismatch so user can pick expectedAddress in one step", async () => {
+    let selected = "0xe963c638959e8d15269ed65ac101da08b536fafa";
+    const calls: string[] = [];
+    const metamask: BrowserEthereumProvider = {
+      isMetaMask: true,
+      request: vi.fn(async ({ method }) => {
+        calls.push(method);
+        if (method === "eth_requestAccounts") return [selected];
+        if (method === "wallet_requestPermissions") {
+          selected = "0x226bce46f56aa7ad74399555e987ec9b03057bf1";
+          return [{ parentCapability: "eth_accounts" }];
+        }
+        if (method === "personal_sign") return "0xbeef01";
+        return null;
+      }),
+    };
+    installMockWindow(metamask);
+
+    const res = await signPersonalMessageWithBrowserWallet({
+      expectedAddress: "0x226Bce46f56aA7Ad74399555e987EC9b03057bF1",
+      message: "register lighter api key",
+    });
+    expect(calls).toContain("wallet_requestPermissions");
+    expect(res.signerAddr.toLowerCase()).toBe(
+      "0x226bce46f56aa7ad74399555e987ec9b03057bf1",
+    );
+    expect(res.signature).toBe("0xbeef01");
+  });
+
   it("supports personal_sign and Arbitrum tx signing with 4100 recovery", async () => {
     let personalAttempts = 0;
     let txAttempts = 0;

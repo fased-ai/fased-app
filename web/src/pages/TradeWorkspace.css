@@ -8513,6 +8513,107 @@ select.trd-tif-inline {
   padding: 8px;
 }
 
+/* Inline On-Chart Order Pills (Limit / Stop / Bracket / TP / SL matching Position pill grammar) */
+.trd-chart-order-pill {
+  position: absolute;
+  right: 74px;
+  z-index: 13;
+  display: inline-flex;
+  align-items: stretch;
+  height: 20px;
+  padding: 0;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--wt-surface) 95%, transparent);
+  box-shadow:
+    var(--wt-shadow),
+    0 0 0 1px var(--wt-border-strong);
+  font-size: 10px;
+  pointer-events: auto;
+}
+
+.trd-chart-order-pill.is-long {
+  box-shadow:
+    var(--wt-shadow),
+    0 0 0 1px color-mix(in srgb, var(--wt-ok) 58%, var(--wt-border));
+}
+
+.trd-chart-order-pill.is-short {
+  box-shadow:
+    var(--wt-shadow),
+    0 0 0 1px color-mix(in srgb, var(--wt-danger) 58%, var(--wt-border));
+}
+
+.trd-chart-order-pill.is-tp {
+  box-shadow:
+    var(--wt-shadow),
+    0 0 0 1px color-mix(in srgb, var(--shell-accent) 62%, var(--wt-border));
+}
+
+.trd-chart-order-pill.is-sl {
+  box-shadow:
+    var(--wt-shadow),
+    0 0 0 1px color-mix(in srgb, var(--wt-warn) 62%, var(--wt-border));
+}
+
+.trd-chart-order-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  background: var(--wt-raised);
+  border-right: 1px solid var(--wt-border);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: var(--wt-text-2);
+}
+
+.trd-chart-order-pill.is-long .trd-chart-order-tag {
+  color: var(--wt-ok);
+}
+
+.trd-chart-order-pill.is-short .trd-chart-order-tag {
+  color: var(--wt-danger);
+}
+
+.trd-chart-order-pill.is-tp .trd-chart-order-tag {
+  color: var(--shell-accent);
+}
+
+.trd-chart-order-pill.is-sl .trd-chart-order-tag {
+  color: var(--wt-warn);
+}
+
+.trd-chart-order-qty {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  font-weight: 700;
+  color: var(--wt-text);
+}
+
+.trd-chart-order-actions {
+  display: inline-flex;
+  align-items: center;
+  max-width: 0;
+  opacity: 0;
+  overflow: hidden;
+  padding: 0;
+  pointer-events: none;
+  transition:
+    max-width 130ms ease,
+    opacity 110ms ease,
+    padding 110ms ease;
+}
+
+.trd-chart-order-pill:hover .trd-chart-order-actions,
+.trd-chart-order-pill:focus-within .trd-chart-order-actions {
+  max-width: 26px;
+  opacity: 1;
+  padding: 0 2px;
+  border-left: 1px solid var(--wt-border);
+  pointer-events: auto;
+}
+
 .trd-chart-tpsl-actions {
   display: flex;
   align-items: center;

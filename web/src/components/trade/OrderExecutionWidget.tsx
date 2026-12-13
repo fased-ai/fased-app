@@ -888,9 +888,14 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
     const crossCollat = Math.max(notional / clampedLev, availableUsdc);
     const buffer = Math.max(0, crossCollat - notional * mmr);
     const deltaPx = qtyEff > 0 ? buffer / qtyEff : 0;
-    return side === "buy"
-      ? Math.max(0, refMarkPrice - deltaPx)
-      : refMarkPrice + deltaPx;
+    const raw =
+      side === "buy"
+        ? Math.max(0, refMarkPrice - deltaPx)
+        : refMarkPrice + deltaPx;
+    if (!(raw > 0) || !Number.isFinite(raw) || raw > refMarkPrice * 5) {
+      return null;
+    }
+    return raw;
   }, [
     availableUsdc,
     clampedLev,
@@ -900,6 +905,22 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
     showPerpControls,
     side,
   ]);
+
+  useEffect(() => {
+    if (
+      (strategy !== "grid" && strategy !== "scaled") ||
+      !(liveMarkPrice > 0) ||
+      !Number.isFinite(liveMarkPrice)
+    ) {
+      return;
+    }
+    if (!gridLower.trim()) {
+      setGridLower(Number((liveMarkPrice * 0.98).toPrecision(5)).toString());
+    }
+    if (!gridUpper.trim()) {
+      setGridUpper(Number((liveMarkPrice * 1.02).toPrecision(5)).toString());
+    }
+  }, [strategy, liveMarkPrice, gridLower, gridUpper]);
 
   const szDecClamped = Math.min(
     Math.max(effectiveInstrument?.szDecimals ?? 4, 0),

@@ -411,3 +411,244 @@ export function formatDragTpSlTitle(params: {
 
   return `${tag} ${pnlStr}${rrSuffix}`;
 }
+
+export interface ChartOrderPillItem {
+  key: string;
+  kind: "venue_order" | "trade_plan" | "paper_tpsl";
+  price: number;
+  label: string;
+  qtyText: string;
+  tone: "long" | "short" | "tp" | "sl" | "neutral";
+  cancellable: boolean;
+  cancelId?: string;
+  symbol: string;
+}
+
+function formatPlanPillLabel(
+  strategy: string,
+  isBuy: boolean,
+  isSpot: boolean,
+): string {
+  const dir = isSpot ? (isBuy ? "BUY" : "SELL") : isBuy ? "LONG" : "SHORT";
+  const dirShort = isSpot ? (isBuy ? "B" : "S") : isBuy ? "L" : "S";
+  switch (strategy.trim().toLowerCase()) {
+    case "limit":
+      return `LIMIT ${dir}`;
+    case "bracket":
+      return `BRACKET ${dirShort}`;
+    case "stop_market":
+      return `STOP ${dir}`;
+    case "stop_limit":
+      return `STOP LMT ${dirShort}`;
+    case "chase_limit":
+      return `CHASE ${dirShort}`;
+    case "iceberg":
+      return `ICEBERG ${dirShort}`;
+    case "trailing_pct":
+    case "trailing_atr":
+      return `TRAIL ${dirShort}`;
+    case "oco":
+      return `OCO ${dirShort}`;
+    case "dca":
+      return `DCA ${dirShort}`;
+    case "twap":
+      return `TWAP ${dirShort}`;
+    case "scaled":
+      return `SCALE ${dirShort}`;
+    case "grid":
+      return `GRID ${dirShort}`;
+    default:
+      return `ORDER ${dir}`;
+  }
+}
+
+export function buildChartOrderPillItems(params: {
+  venue: string;
+  symbol: string;
+  coinId?: string;
+  isSpot: boolean;
+  showOrders: boolean;
+  showTpSl: boolean;
+  refPrice: number;
+  paperPositions: readonly TradePaperPosition[];
+  venueOrders: readonly VenueOpenOrder[];
+  tradePlans: readonly TradeOrderPlan[];
+  maxPills?: number;
+}): ChartOrderPillItem[] {
+  const {
+    venue,
+    symbol,
+    coinId,
+    isSpot,
+    showOrders,
+    showTpSl,
+    refPrice,
+    paperPositions,
+    venueOrders,
+    tradePlans,
+    maxPills = 6,
+  } = params;
+  const symMatch = (targetSym?: string, targetVenue?: string) => {
+    if (!targetSym || !symbol) return false;
+    const tv = (targetVenue ?? "").trim().toLowerCase();
+    const vv = venue.trim().toLowerCase();
+    if (tv && tv !== vv) return false;
+    return matchInstrumentSymbol(venue, symbol, targetSym, coinId);
+  };
+
+  const out: ChartOrderPillItem[] = [];
+  const liveVenueOrderIds = new Set<string>();
+  const linkedPlanByVenueId = new Map<string, TradeOrderPlan>();
+
+  for (const vo of venueOrders) {
+    const oid = String(vo.orderId || "").trim();
+    if (oid) liveVenueOrderIds.add(oid);
+  }
+  for (const pl of tradePlans) {
+    if (pl.status !== "active" || pl.simulated) continue;
+    const vid = String(pl.venueOrderId || "").trim();
+    if (vid && liveVenueOrderIds.has(vid)) {
+      linkedPlanByVenueId.set(vid, pl);
+    }
+  }
+
+  for (const vo of venueOrders) {
+    const tag = classifyVenueOrderTag(vo);
+    const isTrigger = tag !== "LMT";
+    if (isTrigger && !showTpSl) continue;
+    if (!isTrigger && !showOrders) continue;
+    const px =
+      isTrigger && vo.triggerPrice && vo.triggerPrice > 0
+        ? vo.triggerPrice
+        : vo.price;
+    const ordVenue = (vo.venue || "hyperliquid").trim().toLowerCase();
+    if (!(px > 0) || !symMatch(vo.symbol, ordVenue)) continue;
+    const isBuy = vo.side.toLowerCase() === "buy";
+    const linked = linkedPlanByVenueId.get(String(vo.orderId || "").trim());
+    const label = isTrigger
+      ? tag === "TP"
+        ? "TP"
+        : tag === "SL"
+          ? "SL"
+          : `STOP ${isSpot ? (isBuy ? "BUY" : "SELL") : isBuy ? "LONG" : "SHORT"}`
+      : formatPlanPillLabel(linked?.strategy || "limit", isBuy, isSpot);
+    const tone: ChartOrderPillItem["tone"] = isTrigger
+      ? tag === "TP"
+        ? "tp"
+        : "sl"
+      : isBuy
+        ? "long"
+        : "short";
+    out.push({
+      key: `vo:${vo.orderId}`,
+      kind: "venue_order",
+      price: px,
+      label,
+      qtyText: formatCompactOwnQty(vo.quantity),
+      tone,
+      cancellable: Boolean(String(vo.orderId || "").trim()),
+      cancelId: String(vo.orderId || "").trim() || undefined,
+      symbol: vo.symbol,
+    });
+  }
+
+  for (const pl of tradePlans) {
+    if (pl.status !== "active" || !symMatch(pl.symbol, pl.venue)) continue;
+    if (
+      !pl.simulated &&
+      liveVenueOrderIds.has(String(pl.venueOrderId || "").trim())
+    ) {
+      continue;
+    }
+    const isBuy = pl.side === "buy";
+    const primaryPx =
+      (pl.entryPrice ?? 0) > 0
+        ? pl.entryPrice!
+        : (pl.triggerPrice ?? 0) > 0
+          ? pl.triggerPrice!
+          : 0;
+    const strat = (pl.strategy || "limit").trim().toLowerCase();
+    const isTriggerPrimary =
+      (strat === "stop_market" || strat === "trailing_pct") &&
+      !(pl.entryPrice && pl.entryPrice > 0);
+    if (
+      primaryPx > 0 &&
+      (isTriggerPrimary ? showOrders || showTpSl : showOrders)
+    ) {
+      out.push({
+        key: `pl:${pl.id}:entry`,
+        kind: "trade_plan",
+        price: primaryPx,
+        label: formatPlanPillLabel(pl.strategy, isBuy, isSpot),
+        qtyText: formatCompactOwnQty(pl.quantity),
+        tone: isBuy ? "long" : "short",
+        cancellable: true,
+        cancelId: pl.id,
+        symbol: pl.symbol,
+      });
+    }
+    if (showTpSl && (pl.targetPrice ?? 0) > 0) {
+      out.push({
+        key: `pl:${pl.id}:tp`,
+        kind: "trade_plan",
+        price: pl.targetPrice!,
+        label: "TP",
+        qtyText: formatCompactOwnQty(pl.quantity),
+        tone: "tp",
+        cancellable: true,
+        cancelId: pl.id,
+        symbol: pl.symbol,
+      });
+    }
+    if (showTpSl && (pl.stopPrice ?? 0) > 0) {
+      out.push({
+        key: `pl:${pl.id}:sl`,
+        kind: "trade_plan",
+        price: pl.stopPrice!,
+        label: "SL",
+        qtyText: formatCompactOwnQty(pl.quantity),
+        tone: "sl",
+        cancellable: true,
+        cancelId: pl.id,
+        symbol: pl.symbol,
+      });
+    }
+  }
+
+  if (showTpSl) {
+    for (const pos of paperPositions) {
+      if (pos.status !== "open" || !(pos.quantity > 0)) continue;
+      if (!symMatch(pos.symbol, pos.venue)) continue;
+      if ((pos.targetPrice ?? 0) > 0) {
+        out.push({
+          key: `pp:${pos.id}:tp`,
+          kind: "paper_tpsl",
+          price: pos.targetPrice!,
+          label: "TP",
+          qtyText: formatCompactOwnQty(pos.quantity),
+          tone: "tp",
+          cancellable: false,
+          symbol: pos.symbol,
+        });
+      }
+      if ((pos.stopPrice ?? 0) > 0) {
+        out.push({
+          key: `pp:${pos.id}:sl`,
+          kind: "paper_tpsl",
+          price: pos.stopPrice!,
+          label: "SL",
+          qtyText: formatCompactOwnQty(pos.quantity),
+          tone: "sl",
+          cancellable: false,
+          symbol: pos.symbol,
+        });
+      }
+    }
+  }
+
+  if (out.length <= maxPills) return out;
+  const anchor = refPrice > 0 ? refPrice : out[0].price;
+  return [...out]
+    .sort((a, b) => Math.abs(a.price - anchor) - Math.abs(b.price - anchor))
+    .slice(0, maxPills);
+}
