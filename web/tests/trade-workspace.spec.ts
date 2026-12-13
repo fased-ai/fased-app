@@ -434,7 +434,11 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await tile1.getByTestId("chart-replay-exit-tile-1").click();
   await expect(replayBar).toBeHidden();
 
-  await tile1.getByTestId("chart-copilot-btn-tile-1").click();
+  await tile1.getByTestId("chart-settings-btn-tile-1").click();
+  const copilotSettingsModal = page.getByTestId("chart-settings-modal-tile-1");
+  await expect(copilotSettingsModal).toBeVisible();
+  await copilotSettingsModal.getByTestId("chart-settings-tab-events").click();
+  await copilotSettingsModal.getByTestId("chart-copilot-btn-tile-1").click();
   if (isMobile) {
     await page.getByTestId("trade-mobile-tab-more").click();
   }
@@ -524,7 +528,11 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await ctxMenu.getByTestId("ctx-reset-view-tile-1").click();
   await expect(ctxMenu).toBeHidden();
 
-  await tile1.getByTestId("chart-upload-data-tile-1").click();
+  await tile1.getByTestId("chart-settings-btn-tile-1").click();
+  const uploadSettingsModal = page.getByTestId("chart-settings-modal-tile-1");
+  await expect(uploadSettingsModal).toBeVisible();
+  await uploadSettingsModal.getByTestId("chart-settings-tab-events").click();
+  await uploadSettingsModal.getByTestId("chart-upload-data-tile-1").click();
   const uploadModal = page.getByTestId("historical-upload-modal");
   await expect(uploadModal).toBeVisible();
   await uploadModal
@@ -678,16 +686,20 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     await page.getByTestId("trade-mobile-tab-chart").click();
   }
   await expect(tile1.getByTestId("chart-readonly-pill-tile-1")).toBeHidden();
-  await tile1.getByTestId("chart-record-toggle-tile-1").click();
-  await expect(tile1.getByTestId("chart-record-toggle-tile-1")).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
-  await tile1.getByTestId("chart-record-toggle-tile-1").click();
-  await expect(tile1.getByTestId("chart-record-toggle-tile-1")).toHaveAttribute(
-    "aria-pressed",
-    "false",
-  );
+  await tile1.getByTestId("chart-settings-btn-tile-1").click();
+  const recSettingsModal = page.getByTestId("chart-settings-modal-tile-1");
+  await expect(recSettingsModal).toBeVisible();
+  await recSettingsModal.getByTestId("chart-settings-tab-events").click();
+  await recSettingsModal.getByTestId("chart-record-toggle-tile-1").click();
+  await expect(
+    recSettingsModal.getByTestId("chart-record-toggle-tile-1"),
+  ).toHaveAttribute("aria-pressed", "true");
+  await recSettingsModal.getByTestId("chart-record-toggle-tile-1").click();
+  await expect(
+    recSettingsModal.getByTestId("chart-record-toggle-tile-1"),
+  ).toHaveAttribute("aria-pressed", "false");
+  await recSettingsModal.getByTestId("csm-cancel-btn").click();
+  await expect(recSettingsModal).toHaveCount(0);
 
   // Unified Execution Ticket (right panel): submit paper Bracket order and verify Open Orders tab.
   if (isMobile) {
@@ -1825,7 +1837,11 @@ test("PR 5C.3: Smooth Drawing Engine, Live Indicators & Settings, Scales, DOM Ve
   await tile1.getByTestId("draw-tool-none-tile-1").click();
 
   if (!isMobile) {
-    // 1. Scale toggles (Log / % / Inv)
+    // 1. Bottom price-axis scale micro-bar (Log / % / Inv) + subtle monochrome live watermark
+    await expect(
+      tile1.getByTestId("chart-watermark-brand-tile-1"),
+    ).toBeVisible();
+    await tile1.locator(".trade-tile-canvas").hover();
     for (const scaleKey of ["log", "pct", "inv"] as const) {
       const btn = tile1.getByTestId(`chart-scale-${scaleKey}-tile-1`);
       await expect(btn).toBeVisible();
@@ -1834,6 +1850,48 @@ test("PR 5C.3: Smooth Drawing Engine, Live Indicators & Settings, Scales, DOM Ve
     }
     await tile1.getByTestId("chart-scale-inv-tile-1").click();
     await tile1.getByTestId("chart-scale-pct-tile-1").click();
+
+    // 1b. 6-Tab ChartSettingsModal: Symbol, Status, Scales, Canvas Watermark, Trading Buy/Sell & Style Presets
+    await tile1.getByTestId("chart-settings-btn-tile-1").click();
+    const csm = page.getByTestId("chart-settings-modal-tile-1");
+    await expect(csm).toBeVisible();
+    for (const tabId of [
+      "symbol",
+      "status",
+      "scales",
+      "canvas",
+      "trading",
+      "events",
+    ] as const) {
+      await csm.getByTestId(`chart-settings-tab-${tabId}`).click();
+    }
+    await csm.getByTestId("chart-settings-tab-canvas").click();
+    await csm.getByTestId("csm-watermark-mode").selectOption("off");
+    await expect(tile1.getByTestId("chart-watermark-brand-tile-1")).toHaveCount(
+      0,
+    );
+    await csm.getByTestId("csm-watermark-mode").selectOption("both");
+    await expect(
+      tile1.getByTestId("chart-watermark-brand-tile-1"),
+    ).toBeVisible();
+    await expect(
+      tile1.getByTestId("chart-watermark-symbol-tile-1"),
+    ).toBeVisible();
+
+    await csm.getByTestId("chart-settings-tab-trading").click();
+    await csm.getByTestId("csm-buy-sell-btns").check();
+    await expect(tile1.getByTestId("chart-quick-buy-tile-1")).toBeVisible();
+    await expect(tile1.getByTestId("chart-quick-sell-tile-1")).toBeVisible();
+
+    await csm.getByTestId("csm-preset-trigger").click();
+    await csm.getByTestId("csm-preset-monochrome-pro").click();
+    await csm.getByTestId("csm-preset-trigger").click();
+    await csm.getByTestId("csm-preset-reset").click();
+    await csm.getByTestId("csm-apply-btn").click();
+    await expect(csm).toHaveCount(0);
+    await expect(
+      tile1.getByTestId("chart-watermark-brand-tile-1"),
+    ).toBeVisible();
 
     // 2. Series style swap (Line -> Candles)
     await tile1.getByRole("button", { name: "Style", exact: true }).click();

@@ -56,6 +56,12 @@ export interface ChartDrawingsOverlayState {
   candles: Candle[];
   formatPrice: (price: number) => string;
   calendarEvents?: EconomicCalendarEvent[];
+  showEventBreaks?: boolean;
+  sessionBreaks?: {
+    enabled: boolean;
+    color: string;
+    style: "dashed" | "dotted" | "solid";
+  };
   estimatedLiqMap?: EstimatedLiqMapSnapshot | null;
   taskOverlays?: ChartTaskOverlay[];
   planGridLadders?: PlanGridLadderOverlay[];
@@ -848,6 +854,45 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
             }
           }
 
+          // 3b. Render Session Breaks (UTC midnight day dividers on intraday timeframes).
+          if (st.sessionBreaks?.enabled && st.candles.length >= 2) {
+            const stepSec = Math.max(
+              1,
+              st.candles[st.candles.length - 1].time -
+                st.candles[st.candles.length - 2].time,
+            );
+            if (stepSec < 86400) {
+              context.save();
+              context.strokeStyle = st.sessionBreaks.color || colors.cyan;
+              context.globalAlpha = 0.28;
+              context.lineWidth = 1;
+              if (st.sessionBreaks.style === "dotted") {
+                context.setLineDash([2, 3]);
+              } else if (st.sessionBreaks.style === "dashed") {
+                context.setLineDash([4, 4]);
+              } else {
+                context.setLineDash([]);
+              }
+              let prevDay = Math.floor(st.candles[0].time / 86400);
+              for (let i = 1; i < st.candles.length; i += 1) {
+                const curDay = Math.floor(st.candles[i].time / 86400);
+                if (curDay !== prevDay) {
+                  prevDay = curDay;
+                  const sx = ts.timeToCoordinate(
+                    st.candles[i].time as UTCTimestamp,
+                  );
+                  if (sx !== null && Number(sx) >= 0 && Number(sx) <= w) {
+                    context.beginPath();
+                    context.moveTo(Number(sx), 0);
+                    context.lineTo(Number(sx), h);
+                    context.stroke();
+                  }
+                }
+              }
+              context.restore();
+            }
+          }
+
           // 4. Render Economic Calendar vertical catalyst lines (including future events projected past last candle).
           if (
             st.calendarEvents &&
@@ -913,15 +958,17 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
               const pillY =
                 rowIdx >= 0 ? h - pillH - 6 - rowIdx * (pillH + 4) : h - 6;
 
-              context.strokeStyle = color;
-              context.globalAlpha = 0.5;
-              context.lineWidth = 1;
-              context.setLineDash([3, 3]);
-              context.beginPath();
-              context.moveTo(xCoord, 22);
-              context.lineTo(xCoord, Math.max(22, pillY));
-              context.stroke();
-              context.setLineDash([]);
+              if (st.showEventBreaks !== false) {
+                context.strokeStyle = color;
+                context.globalAlpha = 0.5;
+                context.lineWidth = 1;
+                context.setLineDash([3, 3]);
+                context.beginPath();
+                context.moveTo(xCoord, 22);
+                context.lineTo(xCoord, Math.max(22, pillY));
+                context.stroke();
+                context.setLineDash([]);
+              }
 
               if (rowIdx >= 0 && pillY >= 24) {
                 drawRoundedRect(context, pillX, pillY, pillW, pillH, 4);
