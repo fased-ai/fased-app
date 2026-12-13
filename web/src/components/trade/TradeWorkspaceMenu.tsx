@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useUI } from "../../ui-preferences";
 import {
-  Check,
   ChevronUp,
   Copy,
   Download,
@@ -47,14 +46,12 @@ export function TradeWorkspaceMenu({
   syncSymbol,
   syncInterval,
   linkGroup,
-  showEvents = true,
   onSetLayout,
   onSetLayoutPreset,
   onToggleCrosshair,
   onToggleSyncSymbol,
   onToggleSyncInterval,
   onSetLinkGroup,
-  onToggleEvents,
   onResetAllWorkspaces,
   onImportBackup,
 }: {
@@ -66,14 +63,12 @@ export function TradeWorkspaceMenu({
   syncSymbol: boolean;
   syncInterval: boolean;
   linkGroup: TradeLinkGroup;
-  showEvents?: boolean;
   onSetLayout: (layout: TradeLayoutMode) => void;
   onSetLayoutPreset: (preset: "default" | "flipped" | "pro") => void;
   onToggleCrosshair: () => void;
   onToggleSyncSymbol: () => void;
   onToggleSyncInterval: () => void;
   onSetLinkGroup: (group: TradeLinkGroup) => void;
-  onToggleEvents?: () => void;
   onResetAllWorkspaces?: () => void;
   onImportBackup: (raw: string) => { ok: true } | { ok: false; error: string };
 }) {
@@ -311,24 +306,6 @@ export function TradeWorkspaceMenu({
               ))}
             </div>
           </div>
-
-          {onToggleEvents && (
-            <>
-              <div className="trd-ws-divider" />
-              <div className="trd-ws-actions">
-                <button
-                  type="button"
-                  className="trd-ws-item is-toggle"
-                  data-testid="trade-settings-news-markers"
-                  aria-pressed={showEvents}
-                  onClick={onToggleEvents}
-                >
-                  <span>{t("News & macro markers")}</span>
-                  {showEvents ? <Check size={13} aria-hidden="true" /> : null}
-                </button>
-              </div>
-            </>
-          )}
 
           <div className="trd-ws-divider" />
 

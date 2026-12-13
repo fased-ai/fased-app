@@ -2,11 +2,12 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Check,
   ChevronDown,
+  CirclePlay,
+  CircleStop,
   Copy,
   LayoutDashboard,
   PanelTop,
   Plus,
-  Radio,
   RotateCcw,
   Shield,
   ShieldAlert,
@@ -756,14 +757,17 @@ export function TradeHeaderBar({
           type="button"
           className={`f-icon-btn trd-feeds-icon-btn ${feedsActive ? "is-live" : "is-off"}`}
           data-testid="trade-feeds-toggle-btn"
-          aria-label={t(feedsActive ? "Stop Feeds" : "Start Feeds")}
+          aria-label={t(feedsActive ? "Stop Data" : "Start Data")}
           aria-pressed={feedsActive}
-          title={t(feedsActive ? "Stop Feeds" : "Start Feeds")}
+          title={t(feedsActive ? "Stop Data" : "Start Data")}
           disabled={feedsBusy || !coreReady}
           onClick={() => onToggleFeeds(!feedsActive)}
         >
-          <Radio size={14} aria-hidden="true" />
-          <span className="trd-feeds-dot" aria-hidden="true" />
+          {feedsActive ? (
+            <CircleStop size={14} aria-hidden="true" />
+          ) : (
+            <CirclePlay size={14} aria-hidden="true" />
+          )}
         </button>
 
         {killSwitchActive ? (

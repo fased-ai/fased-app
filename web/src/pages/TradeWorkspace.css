@@ -88,22 +88,12 @@
   position: relative;
 }
 
-.trd-feeds-dot {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  width: 5px;
-  height: 5px;
-  border-radius: 999px;
-  background: var(--wt-muted);
-}
-
 .trd-feeds-icon-btn.is-live {
   color: var(--wt-text);
 }
 
-.trd-feeds-icon-btn.is-live .trd-feeds-dot {
-  background: var(--wt-ok);
+.trd-feeds-icon-btn.is-off {
+  color: var(--wt-muted);
 }
 
 .trd-kill-icon-btn:hover:not(:disabled) {
@@ -10070,17 +10060,21 @@ select.trd-tif-inline {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 7px 10px;
-  border-bottom: 1px solid var(--wt-border);
-  border-left: 2px solid transparent;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  transition: background 110ms ease;
 }
 
-.trd-bridge-wire-item.is-bull {
-  border-left-color: var(--wt-ok);
+.trd-bridge-wire-item:hover {
+  background: var(--wt-raised);
 }
 
-.trd-bridge-wire-item.is-bear {
-  border-left-color: var(--wt-danger);
+.trd-bridge-wire-meta-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 
 .trd-bridge-ticker-btn {

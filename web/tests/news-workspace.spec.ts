@@ -20,8 +20,15 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
   await start(true, "127.0.0.1:0", "local", false);
 
   const external: string[] = [];
+  let allowStubbedLiveTvFrame = false;
   page.on("request", (r) => {
     const parsed = new URL(r.url());
+    if (
+      allowStubbedLiveTvFrame &&
+      parsed.origin === "https://www.youtube-nocookie.com"
+    ) {
+      return;
+    }
     if (
       (parsed.protocol === "http:" || parsed.protocol === "https:") &&
       !ownedFixtureOrigins.has(parsed.origin)
@@ -355,12 +362,40 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
   await squawkBtn.click();
   await expect(squawkBtn).toHaveAttribute("aria-pressed", "false");
 
+  await expect(page.getByTestId("terminal-ai-brief-btn")).toHaveCount(0);
+  expect(external).toEqual([]);
+  await page.route("https://www.youtube-nocookie.com/**", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "text/html",
+      body: "<!doctype html><html><body>Fixture Live Stream</body></html>",
+    }),
+  );
+  allowStubbedLiveTvFrame = true;
   await page.getByTestId("livetv-channels-btn").click();
   const streamsModal = page.getByTestId("news-live-streams-modal");
   await expect(streamsModal).toBeVisible();
   await expect(streamsModal.locator("iframe")).toHaveCount(0);
+  await streamsModal.getByTestId("stream-embed-bloomberg").click();
+  await expect(streamsModal).toHaveCount(0);
+  await expect(page.getByTestId("inline-tv-stage")).toBeVisible();
+  await expect(
+    page.getByTestId("inline-tv-stage").locator("iframe"),
+  ).toHaveCount(1);
+  await page.getByTestId("livetv-expand-modal-btn").click();
+  await expect(streamsModal).toBeVisible();
+  await expect(
+    streamsModal.getByTestId("news-live-stream-player"),
+  ).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(streamsModal).toHaveCount(0);
+  await page
+    .getByTestId("inline-tv-stage")
+    .getByRole("button", { name: "Hide embedded player" })
+    .click();
+  await expect(page.getByTestId("inline-tv-standby")).toBeVisible();
+  allowStubbedLiveTvFrame = false;
+  await page.unroute("https://www.youtube-nocookie.com/**");
 
   await page.getByTestId("reader-view-graph").click();
   await expect(page.getByTestId("story-impact-graph")).toBeVisible();

@@ -349,12 +349,7 @@ export function TradeNewsBridgePane({
   if (kind === "live_tv") {
     return (
       <div className="trd-bridge-pane" data-testid="trade-bridge-pane-live_tv">
-        <NewsLiveTvPanel
-          core={core}
-          t={t}
-          compact
-          onOpenFullModal={() => navigate("news")}
-        />
+        <NewsLiveTvPanel core={core} t={t} compact />
       </div>
     );
   }
@@ -701,22 +696,28 @@ export function TradeNewsBridgePane({
           const sent = (ev.sentiment ?? "").toLowerCase();
           const barCls =
             sent === "bullish"
-              ? "is-bull"
+              ? "is-sent-bull"
               : sent === "bearish"
-                ? "is-bear"
-                : "is-neutral";
+                ? "is-sent-bear"
+                : "is-sent-neutral";
           const tickers = (ev.tickers ?? []).slice(0, 3);
           return (
-            <div key={ev.id} className={`trd-bridge-wire-item ${barCls}`}>
+            <div key={ev.id} className="trd-bridge-wire-item">
               <div className="trd-bridge-wire-title">
                 {cleanWireHeadline(ev.title)}
               </div>
               <div className="trd-bridge-wire-meta">
-                <span className="subtle">
-                  {ev.sourceName} · {formatRelativeTime(ev.publishedAt)}
-                  {corroborating.length > 0
-                    ? ` · +${corroborating.length}`
-                    : ""}
+                <span className="trd-bridge-wire-meta-left subtle">
+                  <span
+                    className={`nws-wire-sent-bar ${barCls}`}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {ev.sourceName} · {formatRelativeTime(ev.publishedAt)}
+                    {corroborating.length > 0
+                      ? ` · +${corroborating.length}`
+                      : ""}
+                  </span>
                 </span>
                 <span className="trd-bridge-wire-tickers">
                   {tickers.map((sym) => (

@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import { ExternalLink, Monitor, Play, Square } from "../../icons";
+import { ExternalLink, Maximize2, Monitor, Play, Square } from "../../icons";
 import { safeHttpsHref } from "../../agents-v2";
 import { resolveLiveVideo } from "../../news";
 import {
   CURATED_LIVE_STREAMS,
   type LiveNewsStream,
 } from "./live-streams-catalog";
+import { NewsLiveStreamsModal } from "./NewsLiveStreamsModal";
 
 type LiveVideoCore = {
   mode: string;
@@ -23,7 +24,8 @@ export interface NewsLiveTvPanelProps {
   compact?: boolean;
   selectedChannelId?: string;
   onSelectChannel?: (channelId: string) => void;
-  onOpenFullModal?: () => void;
+  /** Increment to programmatically open the built-in channel picker modal from an external pane header icon. */
+  openChannelsNonce?: number;
 }
 
 export function NewsLiveTvPanel({
@@ -32,7 +34,7 @@ export function NewsLiveTvPanel({
   compact = false,
   selectedChannelId,
   onSelectChannel,
-  onOpenFullModal,
+  openChannelsNonce = 0,
 }: NewsLiveTvPanelProps) {
   const [localActiveId, setLocalActiveId] = useState("");
   const activeId =
@@ -41,9 +43,18 @@ export function NewsLiveTvPanel({
     setLocalActiveId(next);
     onSelectChannel?.(next);
   };
+  const [modalOpen, setModalOpen] = useState(false);
+  const [modalExpandId, setModalExpandId] = useState("");
   const [resolvedUrl, setResolvedUrl] = useState("");
   const [resolving, setResolving] = useState(false);
   const [statusNote, setStatusNote] = useState("");
+
+  useEffect(() => {
+    if (openChannelsNonce > 0) {
+      setModalExpandId("");
+      setModalOpen(true);
+    }
+  }, [openChannelsNonce]);
 
   const activeStream: LiveNewsStream | null =
     CURATED_LIVE_STREAMS.find((s) => s.id === activeId) ?? null;
@@ -95,6 +106,16 @@ export function NewsLiveTvPanel({
     };
   }, [activeStream, core, t]);
 
+  function openChannelPicker() {
+    setModalExpandId("");
+    setModalOpen(true);
+  }
+
+  function openExpandedInModal(streamId: string) {
+    setModalExpandId(streamId);
+    setModalOpen(true);
+  }
+
   return (
     <article
       className="f-panel nws-cmd-card nws-tv-clean-card"
@@ -118,18 +139,16 @@ export function NewsLiveTvPanel({
                 <Square size={11} aria-hidden="true" />
               </button>
             )}
-            {onOpenFullModal && (
-              <button
-                type="button"
-                className="f-icon-btn"
-                data-testid="livetv-channels-btn"
-                title={t("Live Streams")}
-                aria-label={t("Live Streams")}
-                onClick={onOpenFullModal}
-              >
-                <Monitor size={13} aria-hidden="true" />
-              </button>
-            )}
+            <button
+              type="button"
+              className="f-icon-btn"
+              data-testid="livetv-channels-btn"
+              title={t("Channels")}
+              aria-label={t("Channels")}
+              onClick={openChannelPicker}
+            >
+              <Monitor size={13} aria-hidden="true" />
+            </button>
           </div>
         </div>
       )}
@@ -162,6 +181,26 @@ export function NewsLiveTvPanel({
               <button
                 type="button"
                 className="nws-bento-act-btn"
+                data-testid="livetv-switch-btn"
+                title={t("Channels")}
+                aria-label={t("Channels")}
+                onClick={openChannelPicker}
+              >
+                <Monitor size={10} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="nws-bento-act-btn"
+                data-testid="livetv-expand-modal-btn"
+                title={t("Expand")}
+                aria-label={t("Expand")}
+                onClick={() => openExpandedInModal(activeStream.id)}
+              >
+                <Maximize2 size={10} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="nws-bento-act-btn"
                 title={t("Hide embedded player")}
                 aria-label={t("Hide embedded player")}
                 onClick={() => setActiveId("")}
@@ -189,13 +228,7 @@ export function NewsLiveTvPanel({
             type="button"
             className="wt-btn-soft"
             data-testid="livetv-choose-btn"
-            onClick={() => {
-              if (onOpenFullModal) {
-                onOpenFullModal();
-              } else {
-                setActiveId(CURATED_LIVE_STREAMS[0]?.id || "bloomberg");
-              }
-            }}
+            onClick={openChannelPicker}
           >
             <Play size={12} aria-hidden="true" />
             <span>{t("Channels")}</span>
@@ -205,6 +238,19 @@ export function NewsLiveTvPanel({
           </span>
         </div>
       )}
+
+      <NewsLiveStreamsModal
+        open={modalOpen}
+        core={core}
+        t={t}
+        selectedChannelId={activeId}
+        initialExpandStreamId={modalExpandId}
+        onPlayInPane={(nextId) => setActiveId(nextId)}
+        onClose={() => {
+          setModalOpen(false);
+          setModalExpandId("");
+        }}
+      />
     </article>
   );
 }

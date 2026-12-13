@@ -217,15 +217,12 @@ export interface NewsCommandTerminalProps {
   onTranslateEvent?: (ev: IntelEvent) => void;
   onCreateAlertFromEvent: (ev: IntelEvent) => void;
   onCreateTaskFromArbitrage: (arb: PredictionArbitrage) => void;
-  onLaunchDeskBrief: (headlines: IntelEvent[]) => void;
   liveTvChannelId?: string;
   onSelectLiveTvChannel?: (channelId: string) => void;
-  onOpenStreamsModal: () => void;
   onNavigateTasks: () => void;
   onOpenFullWire: () => void;
   onOpenFullCalendar?: () => void;
   onFeedsActivated?: () => void;
-  subbarCenterHost?: HTMLElement | null;
   subbarActionsHost?: HTMLElement | null;
   onTopicChange?: (topic: NewsTopicKey) => void;
   onInstrumentsLoaded?: (instruments: Instrument[]) => void;
@@ -297,15 +294,12 @@ export function NewsCommandTerminal({
   onTranslateEvent,
   onCreateAlertFromEvent,
   onCreateTaskFromArbitrage: _onCreateTaskFromArbitrage,
-  onLaunchDeskBrief,
   liveTvChannelId,
   onSelectLiveTvChannel,
-  onOpenStreamsModal,
   onNavigateTasks,
   onOpenFullWire,
   onOpenFullCalendar,
   onFeedsActivated,
-  subbarCenterHost,
   subbarActionsHost,
   onTopicChange,
   onInstrumentsLoaded,
@@ -326,6 +320,7 @@ export function NewsCommandTerminal({
   const [activatingPacks, setActivatingPacks] = useState(false);
 
   const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [liveTvModalNonce, setLiveTvModalNonce] = useState(0);
   const [customTemplates, setCustomTemplates] = useState<NewsDeskTemplate[]>(
     () => loadCustomNewsTemplates(),
   );
@@ -1114,20 +1109,13 @@ export function NewsCommandTerminal({
                   : ev.sentiment === "bearish"
                     ? "is-sent-bear"
                     : "is-sent-neutral";
-              const impVal = ev.importance ?? Math.round(ev.urgency * 100);
-              const sigDots =
-                ev.lane === "fast" || impVal >= 70
-                  ? 3
-                  : impVal >= 45 || item.totalSources >= 2
-                    ? 2
-                    : 1;
               return (
                 <div
                   key={ev.id}
                   data-testid={
                     isStoryOpen && isPrimary ? "intel-inspector" : undefined
                   }
-                  className={`nws-cmd-wire-row ${sentCls} ${sigDots === 3 ? "is-high-impact" : ""} ${isSelected ? "is-selected" : ""} ${isStoryOpen ? "is-expanded" : ""}`}
+                  className={`nws-cmd-wire-row ${sentCls} ${isSelected ? "is-selected" : ""} ${isStoryOpen ? "is-expanded" : ""}`}
                 >
                   <button
                     type="button"
@@ -1174,20 +1162,16 @@ export function NewsCommandTerminal({
                   </button>
                   <div className="nws-wire-subline">
                     <div className="nws-cmd-wire-meta f-mono">
+                      <span
+                        className={`nws-wire-sent-bar ${sentCls}`}
+                        title={sentimentText(ev.sentiment)}
+                        aria-hidden="true"
+                      />
                       {ev.publishedAt > 0 && (
                         <span className="nws-wire-age">
                           {formatRelativeTime(ev.publishedAt)}
                         </span>
                       )}
-                      <span
-                        className={`nws-sig-dots ${sentCls}`}
-                        title={`${sentimentText(ev.sentiment)} · ${impVal}`}
-                        aria-hidden="true"
-                      >
-                        <i className="is-on" />
-                        <i className={sigDots >= 2 ? "is-on" : ""} />
-                        <i className={sigDots >= 3 ? "is-on" : ""} />
-                      </span>
                       <NewsCategoryIcon
                         category={ev.category}
                         size={10}
@@ -2278,7 +2262,7 @@ export function NewsCommandTerminal({
       compact
       selectedChannelId={liveTvChannelId}
       onSelectChannel={onSelectLiveTvChannel}
-      onOpenFullModal={onOpenStreamsModal}
+      openChannelsNonce={liveTvModalNonce}
     />
   );
 
@@ -2635,9 +2619,9 @@ export function NewsCommandTerminal({
           type="button"
           className="nws-bento-act-btn"
           data-testid={isPrimary ? "livetv-channels-btn" : undefined}
-          title={t("Live Streams")}
-          aria-label={t("Live Streams")}
-          onClick={onOpenStreamsModal}
+          title={t("Channels")}
+          aria-label={t("Channels")}
+          onClick={() => setLiveTvModalNonce((n) => n + 1)}
         >
           <Monitor size={11} aria-hidden="true" />
         </button>
@@ -2704,8 +2688,34 @@ export function NewsCommandTerminal({
   const activeLensLabel =
     LENS_ITEMS.find((it) => it.id === lens)?.label ?? "All";
 
-  const centerToolbarContent = (
-    <div className="nws-subbar-desk-controls">
+  const rightToolbarContent = (
+    <>
+      {packBanner && (
+        <div className="nws-pack-banner f-mono" data-testid="desk-pack-banner">
+          <span>{packBanner.message}</span>
+          {packBanner.pendingPacks && (
+            <button
+              type="button"
+              className="nws-cmd-reset-link"
+              disabled={activatingPacks}
+              onClick={() =>
+                void triggerPackActivation(packBanner.pendingPacks!)
+              }
+            >
+              {t("Enable")}
+            </button>
+          )}
+          <button
+            type="button"
+            className="nws-bento-act-btn"
+            aria-label={t("Close")}
+            onClick={() => setPackBanner(null)}
+          >
+            <X size={10} aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
       <div ref={templatesMenuRef} className="nws-cmd-panel-menu-wrap">
         <button
           type="button"
@@ -2862,84 +2872,6 @@ export function NewsCommandTerminal({
         )}
       </div>
 
-      <div ref={topicMenuRef} className="nws-subbar-dd-wrap">
-        <button
-          type="button"
-          className={`wt-btn-soft nws-subbar-dd-btn ${topicMenuOpen ? "is-active" : ""}`}
-          data-testid="terminal-topic-btn"
-          aria-haspopup="menu"
-          aria-expanded={topicMenuOpen}
-          title={`${t("Desk Lens")}: ${t(activeLensLabel)}`}
-          onClick={() => {
-            setTopicMenuOpen((v) => !v);
-            setTemplatesOpen(false);
-            setAddPaneOpen(false);
-          }}
-        >
-          <SlidersHorizontal size={11} aria-hidden="true" />
-          <span>{t(activeLensLabel)}</span>
-          <ChevronDown size={10} aria-hidden="true" />
-        </button>
-        {topicMenuOpen && (
-          <div
-            className="nws-subbar-dd-pop"
-            data-testid="terminal-topic-menu"
-            role="menu"
-          >
-            {LENS_ITEMS.map((item) => {
-              const active = lens === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={active}
-                  data-testid={`terminal-lens-${item.id}`}
-                  className={`nws-subbar-dd-item ${active ? "is-active" : ""}`}
-                  onClick={() => {
-                    setDeskTopic(item.id);
-                    setTopicMenuOpen(false);
-                  }}
-                >
-                  <span>{t(item.label)}</span>
-                  {active && <Check size={11} aria-hidden="true" />}
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-
-  const rightToolbarContent = (
-    <>
-      {packBanner && (
-        <div className="nws-pack-banner f-mono" data-testid="desk-pack-banner">
-          <span>{packBanner.message}</span>
-          {packBanner.pendingPacks && (
-            <button
-              type="button"
-              className="nws-cmd-reset-link"
-              disabled={activatingPacks}
-              onClick={() =>
-                void triggerPackActivation(packBanner.pendingPacks!)
-              }
-            >
-              {t("Enable")}
-            </button>
-          )}
-          <button
-            type="button"
-            className="nws-bento-act-btn"
-            aria-label={t("Close")}
-            onClick={() => setPackBanner(null)}
-          >
-            <X size={10} aria-hidden="true" />
-          </button>
-        </div>
-      )}
-
       <div ref={addPaneMenuRef} className="nws-cmd-panel-menu-wrap">
         <button
           type="button"
@@ -3023,6 +2955,54 @@ export function NewsCommandTerminal({
         )}
       </div>
 
+      <div ref={topicMenuRef} className="nws-subbar-dd-wrap">
+        <button
+          type="button"
+          className={`wt-btn-soft nws-subbar-dd-btn ${topicMenuOpen ? "is-active" : ""}`}
+          data-testid="terminal-topic-btn"
+          aria-haspopup="menu"
+          aria-expanded={topicMenuOpen}
+          title={`${t("Filter")}: ${t(activeLensLabel)}`}
+          onClick={() => {
+            setTopicMenuOpen((v) => !v);
+            setTemplatesOpen(false);
+            setAddPaneOpen(false);
+          }}
+        >
+          <SlidersHorizontal size={11} aria-hidden="true" />
+          <span>{t(activeLensLabel)}</span>
+          <ChevronDown size={10} aria-hidden="true" />
+        </button>
+        {topicMenuOpen && (
+          <div
+            className="nws-subbar-dd-pop is-align-right"
+            data-testid="terminal-topic-menu"
+            role="menu"
+          >
+            {LENS_ITEMS.map((item) => {
+              const active = lens === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={active}
+                  data-testid={`terminal-lens-${item.id}`}
+                  className={`nws-subbar-dd-item ${active ? "is-active" : ""}`}
+                  onClick={() => {
+                    setDeskTopic(item.id);
+                    setTopicMenuOpen(false);
+                  }}
+                >
+                  <span>{t(item.label)}</span>
+                  {active && <Check size={11} aria-hidden="true" />}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
       <button
         type="button"
         className="f-icon-btn"
@@ -3033,20 +3013,6 @@ export function NewsCommandTerminal({
       >
         <RotateCcw size={13} aria-hidden="true" />
       </button>
-
-      <button
-        type="button"
-        className="f-icon-btn"
-        data-testid="terminal-ai-brief-btn"
-        title={t("AI Desk Brief")}
-        aria-label={t("AI Desk Brief")}
-        disabled={lensEvents.length === 0}
-        onClick={() =>
-          onLaunchDeskBrief(dedupedHeadlines.slice(0, 8).map((d) => d.primary))
-        }
-      >
-        <Sparkles size={13} aria-hidden="true" />
-      </button>
     </>
   );
 
@@ -3055,14 +3021,10 @@ export function NewsCommandTerminal({
       className="nws-cmd-root is-cockpit"
       data-testid="news-command-terminal"
     >
-      {subbarCenterHost && subbarActionsHost ? (
-        <>
-          {createPortal(centerToolbarContent, subbarCenterHost)}
-          {createPortal(rightToolbarContent, subbarActionsHost)}
-        </>
+      {subbarActionsHost ? (
+        createPortal(rightToolbarContent, subbarActionsHost)
       ) : (
         <div className="nws-cmd-lensbar">
-          {centerToolbarContent}
           <div className="nws-cmd-lens-actions">{rightToolbarContent}</div>
         </div>
       )}
