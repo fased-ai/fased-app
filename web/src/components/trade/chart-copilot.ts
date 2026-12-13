@@ -2,9 +2,16 @@ import {
   formatMarketPrice,
   type Candle,
   type ChartDrawing,
+  type ChartTaskOverlay,
+  type CompositePoint,
+  type EconomicCalendarEvent,
+  type EstimatedLiqMapSnapshot,
 } from "../../market-data";
-import type { ScriptSignalMarker } from "../../quantlab-desk";
-import { computeVolumeProfile } from "./volume-profile";
+import type { ChartEventPin } from "../../news";
+import type { ScriptPlotSeries, ScriptSignalMarker } from "../../quantlab-desk";
+import type { ChartAiRangeSelection } from "./chart-drawings-primitive";
+import { computeMarketStructure } from "./market-structure";
+import { computeVolumeProfile, type VolumeProfileMode } from "./volume-profile";
 
 export type CopilotBias = "bullish" | "bearish" | "neutral";
 
@@ -308,4 +315,492 @@ export function buildChartCopilotPrompt(
     );
   }
   return lines.join("\n");
+}
+
+export interface ChartCopilotTelemetryPacket {
+  badgeLabel: string;
+  hiddenContext: string;
+  hasRange: boolean;
+  startTime?: number;
+  endTime?: number;
+  barCount: number;
+  pctChange: number;
+  indicatorCount: number;
+  layerCount: number;
+  eventCount: number;
+}
+
+export interface ChartCopilotPendingQuery {
+  id: string;
+  question: string;
+  telemetry: ChartCopilotTelemetryPacket;
+  attachChart?: boolean;
+}
+
+export interface ChartRangeContextInput {
+  venue: string;
+  symbol: string;
+  interval: string;
+  candles: readonly Candle[];
+  aiRange?: ChartAiRangeSelection | null;
+  replayActive?: boolean;
+  markPrice?: number;
+  scriptName?: string;
+  activeIndicatorNames?: readonly string[];
+  scriptTimes?: readonly number[];
+  scriptPlots?: readonly ScriptPlotSeries[];
+  scriptSignals?: readonly ScriptSignalMarker[];
+  drawings?: readonly ChartDrawing[];
+  eventPins?: readonly ChartEventPin[];
+  calendarEvents?: readonly EconomicCalendarEvent[];
+  volumeProfileMode?: VolumeProfileMode;
+  showSmcStructure?: boolean;
+  showFvgZones?: boolean;
+  showSessionSweeps?: boolean;
+  showHeatmap?: boolean;
+  showTPO?: boolean;
+  showOnCandleFootprint?: boolean;
+  showOiFundingPane?: boolean;
+  showCompositePane?: boolean;
+  compositeHistory?: readonly CompositePoint[];
+  estimatedLiqMap?: EstimatedLiqMapSnapshot | null;
+  livePositionSummary?: string;
+  openOrdersSummary?: string;
+  taskOverlays?: readonly ChartTaskOverlay[];
+}
+
+function fmtShortRangeTime(unixSec: number): string {
+  const d = new Date(unixSec * 1000);
+  const mon = [
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+  ][d.getMonth()];
+  const dd = String(d.getDate()).padStart(2, "0");
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${mon} ${dd} ${hh}:${mm}`;
+}
+
+function fmtIsoMinute(unixSec: number): string {
+  try {
+    return new Date(unixSec * 1000).toISOString().slice(0, 16) + "Z";
+  } catch {
+    return String(unixSec);
+  }
+}
+
+function normSec(ts: number): number {
+  return ts > 1_000_000_000_000 ? Math.floor(ts / 1000) : Math.floor(ts);
+}
+
+export function buildRangeChartContext(
+  input: ChartRangeContextInput,
+): ChartCopilotTelemetryPacket {
+  const { venue, symbol, interval, candles, aiRange } = input;
+  const hasRange = Boolean(
+    aiRange &&
+    Number.isFinite(aiRange.startTime) &&
+    Number.isFinite(aiRange.endTime),
+  );
+  const startSec = hasRange
+    ? Math.min(aiRange!.startTime, aiRange!.endTime)
+    : candles.length > 0
+      ? candles[0].time
+      : 0;
+  const endSec = hasRange
+    ? Math.max(aiRange!.startTime, aiRange!.endTime)
+    : candles.length > 0
+      ? candles[candles.length - 1].time
+      : 0;
+
+  let sliceStartIdx = 0;
+  let sliceEndIdx = candles.length - 1;
+  let rangeBars: readonly Candle[] = candles;
+  if (hasRange && candles.length > 0) {
+    const filtered: Candle[] = [];
+    let firstIdx = -1;
+    let lastIdx = -1;
+    for (let i = 0; i < candles.length; i++) {
+      const t = candles[i].time;
+      if (t >= startSec && t <= endSec) {
+        if (firstIdx < 0) firstIdx = i;
+        lastIdx = i;
+        filtered.push(candles[i]);
+      }
+    }
+    if (filtered.length > 0) {
+      rangeBars = filtered;
+      sliceStartIdx = firstIdx;
+      sliceEndIdx = lastIdx;
+    } else {
+      // Fallback to nearest bars bracketing the selected timestamps
+      let lo = 0;
+      for (let i = 0; i < candles.length; i++) {
+        if (candles[i].time <= startSec) lo = i;
+      }
+      let hi = Math.min(candles.length - 1, lo + 1);
+      for (let i = lo; i < candles.length; i++) {
+        hi = i;
+        if (candles[i].time >= endSec) break;
+      }
+      sliceStartIdx = lo;
+      sliceEndIdx = hi;
+      rangeBars = candles.slice(lo, hi + 1);
+    }
+  }
+
+  const barCount = rangeBars.length;
+  let openPx = 0;
+  let closePx = input.markPrice && input.markPrice > 0 ? input.markPrice : 0;
+  let highPx = -Infinity;
+  let lowPx = Infinity;
+  let highTime = 0;
+  let lowTime = 0;
+  let totalVol = 0;
+  for (const b of rangeBars) {
+    if (openPx === 0) openPx = b.open;
+    closePx = b.close;
+    if (b.high > highPx) {
+      highPx = b.high;
+      highTime = b.time;
+    }
+    if (b.low < lowPx) {
+      lowPx = b.low;
+      lowTime = b.time;
+    }
+    totalVol += Math.max(0, b.volume || 0);
+  }
+  if (!Number.isFinite(highPx)) highPx = closePx;
+  if (!Number.isFinite(lowPx)) lowPx = closePx;
+  const pctChange = openPx > 0 ? ((closePx - openPx) / openPx) * 100 : 0;
+
+  // Compare range average bar volume vs prior window average
+  let volRatioStr = "";
+  if (barCount > 0 && sliceStartIdx > 0) {
+    const priorStart = Math.max(0, sliceStartIdx - Math.max(barCount, 20));
+    const priorBars = candles.slice(priorStart, sliceStartIdx);
+    if (priorBars.length > 0) {
+      const priorAvg =
+        priorBars.reduce((acc, b) => acc + Math.max(0, b.volume || 0), 0) /
+        priorBars.length;
+      const curAvg = totalVol / barCount;
+      if (priorAvg > 0) {
+        volRatioStr = ` (${(curAvg / priorAvg).toFixed(2)}x prior avg/bar)`;
+      }
+    }
+  }
+
+  const lines: string[] = [
+    `Active Chart Telemetry — ${symbol} (${venue}) · Timeframe ${interval}${input.replayActive ? " [REPLAY]" : ""}`,
+  ];
+  if (input.markPrice && input.markPrice > 0) {
+    lines.push(`Current Live Mark: ${formatMarketPrice(input.markPrice)}`);
+  }
+
+  if (barCount > 0) {
+    const scopeLabel = hasRange
+      ? `Selected Range: ${fmtIsoMinute(startSec)} -> ${fmtIsoMinute(endSec)} (${barCount} bars)`
+      : `Visible Chart Window: ${fmtIsoMinute(rangeBars[0].time)} -> ${fmtIsoMinute(rangeBars[barCount - 1].time)} (${barCount} bars)`;
+    lines.push(scopeLabel);
+    lines.push(
+      `Price Action: Open ${formatMarketPrice(openPx)} -> Close ${formatMarketPrice(closePx)} (${pctChange >= 0 ? "+" : ""}${pctChange.toFixed(2)}%) | High ${formatMarketPrice(highPx)} (${fmtIsoMinute(highTime)}) | Low ${formatMarketPrice(lowPx)} (${fmtIsoMinute(lowTime)}) | Total Vol ${totalVol.toFixed(2)}${volRatioStr}`,
+    );
+
+    // Compact sampled OHLCV sequence inside the selected range (max 10 points)
+    const sampleStep = Math.max(1, Math.ceil(barCount / 10));
+    const samples: string[] = [];
+    for (let i = 0; i < barCount; i += sampleStep) {
+      const b = rangeBars[i];
+      samples.push(
+        `${fmtIsoMinute(b.time)} O:${formatMarketPrice(b.open)} H:${formatMarketPrice(b.high)} L:${formatMarketPrice(b.low)} C:${formatMarketPrice(b.close)} V:${b.volume.toFixed(1)}`,
+      );
+    }
+    const lastBar = rangeBars[barCount - 1];
+    if (barCount > 1 && (barCount - 1) % sampleStep !== 0) {
+      samples.push(
+        `${fmtIsoMinute(lastBar.time)} O:${formatMarketPrice(lastBar.open)} H:${formatMarketPrice(lastBar.high)} L:${formatMarketPrice(lastBar.low)} C:${formatMarketPrice(lastBar.close)} V:${lastBar.volume.toFixed(1)}`,
+      );
+    }
+    lines.push(`Sampled Bars (${samples.length}):\n  ${samples.join("\n  ")}`);
+  }
+
+  // Active Indicators & Plotted Strategy Series
+  const indicatorNames = new Set<string>();
+  for (const name of input.activeIndicatorNames ?? []) {
+    const clean = name.trim();
+    if (clean) indicatorNames.add(clean);
+  }
+  if (input.scriptName?.trim()) {
+    indicatorNames.add(input.scriptName.trim());
+  }
+
+  const plotSummaries: string[] = [];
+  const plotTimes = input.scriptTimes ?? [];
+  for (const plot of (input.scriptPlots ?? []).slice(0, 16)) {
+    const label = (plot.name || "Plot").trim();
+    indicatorNames.add(label);
+    const vals = plot.values ?? [];
+    if (vals.length === 0) continue;
+    let pStart: number | null = null;
+    let pEnd: number | null = null;
+    let pMin = Infinity;
+    let pMax = -Infinity;
+    const len =
+      plotTimes.length > 0
+        ? Math.min(plotTimes.length, vals.length)
+        : vals.length;
+    for (let i = 0; i < len; i++) {
+      const v = vals[i];
+      if (v === null || v === undefined || !Number.isFinite(v)) continue;
+      if (hasRange && plotTimes.length === len) {
+        const t = plotTimes[i];
+        if (t < startSec || t > endSec) continue;
+      } else if (!hasRange && i < Math.max(0, len - 24)) {
+        continue;
+      }
+      if (pStart === null) pStart = v;
+      pEnd = v;
+      if (v < pMin) pMin = v;
+      if (v > pMax) pMax = v;
+    }
+    if (pStart !== null && pEnd !== null) {
+      plotSummaries.push(
+        `${label}: start=${formatMarketPrice(pStart)}, end=${formatMarketPrice(pEnd)}, min=${formatMarketPrice(pMin)}, max=${formatMarketPrice(pMax)}`,
+      );
+    }
+  }
+  if (indicatorNames.size > 0 || plotSummaries.length > 0) {
+    lines.push(
+      `Active Indicators & Strategies (${indicatorNames.size}): ${Array.from(indicatorNames).slice(0, 16).join(", ")}`,
+    );
+    if (plotSummaries.length > 0) {
+      lines.push(`Indicator Values in Scope:\n  ${plotSummaries.join("\n  ")}`);
+    }
+  }
+
+  // Strategy Signals in scope
+  const signalHits: string[] = [];
+  for (const sig of input.scriptSignals ?? []) {
+    const bars = sig.bars ?? [];
+    const len = Math.min(bars.length, candles.length);
+    for (let i = sliceStartIdx; i <= Math.min(sliceEndIdx, len - 1); i++) {
+      if (bars[i]) {
+        const c = candles[i];
+        signalHits.push(
+          `${sig.kind.toUpperCase()} @ ${fmtIsoMinute(c.time)} (${formatMarketPrice(c.close)})`,
+        );
+      }
+    }
+  }
+  if (signalHits.length > 0) {
+    lines.push(
+      `Strategy Signals in Scope: ${signalHits.slice(-10).join(" | ")}`,
+    );
+  }
+
+  // Active Chart Layers
+  const activeLayers: string[] = [];
+  if (input.volumeProfileMode && input.volumeProfileMode !== "off") {
+    activeLayers.push(`Volume Profile (${input.volumeProfileMode})`);
+    const vp = computeVolumeProfile(
+      rangeBars.length >= 2 ? rangeBars : candles,
+      "visible",
+      24,
+    );
+    if (vp) {
+      lines.push(
+        `Layer [Volume Profile]: POC ${formatMarketPrice(vp.poc)} | VAH ${formatMarketPrice(vp.vah)} | VAL ${formatMarketPrice(vp.val)}`,
+      );
+    }
+  }
+  if (input.showSmcStructure || input.showFvgZones || input.showSessionSweeps) {
+    const smcFlags: string[] = [];
+    if (input.showSmcStructure) smcFlags.push("BOS/CHoCH");
+    if (input.showFvgZones) smcFlags.push("FVG");
+    if (input.showSessionSweeps) smcFlags.push("Session Sweeps");
+    activeLayers.push(`Market Structure (${smcFlags.join("+")})`);
+    const smc = computeMarketStructure(candles);
+    const parts: string[] = [];
+    const breaks = smc.breaks
+      .filter(
+        (b) => !hasRange || (b.breakTime >= startSec && b.breakTime <= endSec),
+      )
+      .slice(-4);
+    if (breaks.length > 0) {
+      parts.push(
+        `Breaks: ${breaks.map((b) => `${b.kind} ${b.direction} @ ${formatMarketPrice(b.price)}`).join(", ")}`,
+      );
+    }
+    const fvgs = smc.fvgs
+      .filter(
+        (f) =>
+          !f.mitigated &&
+          (!hasRange || (f.startTime >= startSec && f.startTime <= endSec)),
+      )
+      .slice(-4);
+    if (fvgs.length > 0) {
+      parts.push(
+        `Unfilled FVGs: ${fvgs.map((f) => `${f.direction} ${formatMarketPrice(f.bottom)}-${formatMarketPrice(f.top)}`).join(", ")}`,
+      );
+    }
+    const sweeps = smc.sweeps
+      .filter(
+        (s) => !hasRange || (s.sweepTime >= startSec && s.sweepTime <= endSec),
+      )
+      .slice(-4);
+    if (sweeps.length > 0) {
+      parts.push(
+        `Sweeps: ${sweeps.map((s) => `${s.label} ${s.side} @ ${formatMarketPrice(s.levelPrice)}`).join(", ")}`,
+      );
+    }
+    if (parts.length > 0) {
+      lines.push(`Layer [Market Structure]: ${parts.join(" | ")}`);
+    }
+  }
+  if (input.showOiFundingPane || input.showCompositePane) {
+    if (input.showOiFundingPane) activeLayers.push("OI & Funding");
+    if (input.showCompositePane) activeLayers.push("CVD Flow");
+    const hist = input.compositeHistory ?? [];
+    const scoped = hasRange
+      ? hist.filter((pt) => {
+          const ts = normSec(pt.time);
+          return ts >= startSec && ts <= endSec;
+        })
+      : hist.slice(-16);
+    const tail =
+      scoped.length > 0 ? scoped[scoped.length - 1] : hist[hist.length - 1];
+    const head = scoped.length > 0 ? scoped[0] : tail;
+    if (tail) {
+      const oiDelta =
+        head && tail ? tail.openInterestUsd - head.openInterestUsd : 0;
+      const tailCvd = tail.perpCvdUsd ?? tail.cvdUsd ?? 0;
+      const headCvd = head ? (head.perpCvdUsd ?? head.cvdUsd ?? 0) : tailCvd;
+      const cvdDelta = tailCvd - headCvd;
+      const basisVal = tail.basisBps ?? 0;
+      lines.push(
+        `Layer [Derivatives/Flow]: OI $${(tail.openInterestUsd / 1e6).toFixed(2)}M (Δ ${oiDelta >= 0 ? "+" : ""}$${(oiDelta / 1e6).toFixed(2)}M) | Funding ${(tail.fundingRate * 100).toFixed(4)}% | Basis ${basisVal.toFixed(1)} bps | Perp CVD Δ ${cvdDelta >= 0 ? "+" : ""}${(cvdDelta / 1e6).toFixed(2)}M`,
+      );
+    }
+  }
+  if (input.estimatedLiqMap && input.estimatedLiqMap.buckets?.length > 0) {
+    activeLayers.push("Liq Map");
+    const topClusters = [...input.estimatedLiqMap.buckets]
+      .sort(
+        (a, b) => b.longLiqUsd + b.shortLiqUsd - (a.longLiqUsd + a.shortLiqUsd),
+      )
+      .slice(0, 4)
+      .map(
+        (lv) =>
+          `${formatMarketPrice(lv.price)} (L:$${(lv.longLiqUsd / 1e6).toFixed(1)}M / S:$${(lv.shortLiqUsd / 1e6).toFixed(1)}M)`,
+      );
+    lines.push(`Layer [Liquidation Clusters]: ${topClusters.join(" | ")}`);
+  }
+  if (input.showHeatmap) activeLayers.push("Orderbook Heatmap");
+  if (input.showTPO) activeLayers.push("TPO Profile");
+  if (input.showOnCandleFootprint) activeLayers.push("Candle Footprint");
+  if (activeLayers.length > 0) {
+    lines.push(
+      `Enabled Layers (${activeLayers.length}): ${activeLayers.join(", ")}`,
+    );
+  }
+
+  // Drawings in or near scope
+  const drawingNotes: string[] = [];
+  for (const d of (input.drawings ?? []).slice(-12)) {
+    const p1 = d.p1?.price ? formatMarketPrice(d.p1.price) : "";
+    const p2 = d.p2?.price ? ` -> ${formatMarketPrice(d.p2.price)}` : "";
+    const txt = d.label?.trim() ? ` "${d.label.trim().slice(0, 40)}"` : "";
+    drawingNotes.push(`${d.kind}(${p1}${p2}${txt})`);
+  }
+  if (drawingNotes.length > 0) {
+    lines.push(
+      `Chart Drawings (${drawingNotes.length}): ${drawingNotes.join(", ")}`,
+    );
+  }
+
+  // News & Macro Calendar Events around the range (±12h buffer when range selected)
+  const eventBuf = hasRange ? 12 * 3600 : 72 * 3600;
+  const evMin = startSec - eventBuf;
+  const evMax = endSec + eventBuf;
+  const matchedNews: string[] = [];
+  for (const pin of input.eventPins ?? []) {
+    const t = normSec(pin.time || 0);
+    if (t >= evMin && t <= evMax) {
+      matchedNews.push(
+        `[${fmtIsoMinute(t)}] (${pin.sentiment || "neutral"} · ${pin.sourceName || "news"}) ${pin.title.slice(0, 110)}`,
+      );
+    }
+    if (matchedNews.length >= 8) break;
+  }
+  const matchedMacro: string[] = [];
+  for (const ev of input.calendarEvents ?? []) {
+    const t = normSec(ev.time || 0);
+    if (t >= evMin && t <= evMax) {
+      const vals = [
+        ev.forecast ? `fcst=${ev.forecast}` : "",
+        ev.previous ? `prev=${ev.previous}` : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      matchedMacro.push(
+        `[${fmtIsoMinute(t)}] (${ev.impact}/${ev.country}) ${ev.title}${vals ? ` [${vals}]` : ""}`,
+      );
+    }
+    if (matchedMacro.length >= 8) break;
+  }
+  if (matchedNews.length > 0) {
+    lines.push(`News Events Near Range:\n  ${matchedNews.join("\n  ")}`);
+  }
+  if (matchedMacro.length > 0) {
+    lines.push(`Economic Calendar Near Range:\n  ${matchedMacro.join("\n  ")}`);
+  }
+
+  // Open positions, orders & running tasks on this chart
+  if (input.livePositionSummary?.trim()) {
+    lines.push(`Open Position: ${input.livePositionSummary.trim()}`);
+  }
+  if (input.openOrdersSummary?.trim()) {
+    lines.push(`Open Orders: ${input.openOrdersSummary.trim()}`);
+  }
+  if (input.taskOverlays && input.taskOverlays.length > 0) {
+    const tStr = input.taskOverlays
+      .slice(0, 6)
+      .map((tk) => `${tk.name} (${tk.status})`)
+      .join(", ");
+    lines.push(`Active Automated Tasks on Chart: ${tStr}`);
+  }
+
+  let hiddenContext = lines.join("\n");
+  if (hiddenContext.length > 10_000) {
+    hiddenContext =
+      hiddenContext.slice(0, 9_960) + "\n...[telemetry truncated]";
+  }
+
+  const pctTag = `${pctChange >= 0 ? "+" : ""}${pctChange.toFixed(2)}%`;
+  const badgeLabel = hasRange
+    ? `${symbol} ${interval} · ${fmtShortRangeTime(startSec)} → ${fmtShortRangeTime(endSec)} (${pctTag})`
+    : `${symbol} ${interval} · ${barCount} bars (${pctTag})`;
+
+  return {
+    badgeLabel,
+    hiddenContext,
+    hasRange,
+    startTime: hasRange ? startSec : undefined,
+    endTime: hasRange ? endSec : undefined,
+    barCount,
+    pctChange,
+    indicatorCount: indicatorNames.size,
+    layerCount: activeLayers.length,
+    eventCount: matchedNews.length + matchedMacro.length,
+  };
 }

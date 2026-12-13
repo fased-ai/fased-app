@@ -1676,8 +1676,34 @@ export function PositionsWidget({
                     fallbackMark={row.mark}
                     hlNetwork={hlNetwork}
                   />
-                  <td className="is-num mono subtle">
-                    {row.liq > 0 ? formatPrice(row.liq) : "—"}
+                  <td
+                    className="is-num mono subtle"
+                    title={(() => {
+                      const refPx = row.mark > 0 ? row.mark : row.entry;
+                      if (row.liq > 0 && refPx > 0 && row.liq > refPx * 10) {
+                        const compact =
+                          row.liq >= 1e9
+                            ? `$${(row.liq / 1e9).toFixed(2)}B`
+                            : row.liq >= 1e6
+                              ? `$${(row.liq / 1e6).toFixed(2)}M`
+                              : `$${Math.round(row.liq).toLocaleString("en-US")}`;
+                        return `Cross-margin buffer > 10× mark (${compact})`;
+                      }
+                      return undefined;
+                    })()}
+                  >
+                    {(() => {
+                      if (!(row.liq > 0)) return "—";
+                      const refPx = row.mark > 0 ? row.mark : row.entry;
+                      if (refPx > 0 && row.liq > refPx * 10) return "—";
+                      if (row.liq >= 1000) {
+                        return row.liq.toLocaleString("en-US", {
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 2,
+                        });
+                      }
+                      return formatPrice(row.liq);
+                    })()}
                   </td>
                   <td className="is-num mono">
                     {row.marginUsed > 0

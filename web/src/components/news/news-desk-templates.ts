@@ -386,8 +386,8 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
   },
   {
     kind: "trade_ticket",
-    label: "Order Ticket",
-    shortLabel: "Ticket",
+    label: "Trade",
+    shortLabel: "Trade",
     group: "trading",
     defaultW: 6,
     defaultH: 16,

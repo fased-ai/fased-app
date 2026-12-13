@@ -10,7 +10,6 @@ import {
   Radio,
   RotateCcw,
   SlidersHorizontal,
-  Sparkles,
   Trash2,
   TrendingUp,
   Upload,
@@ -207,7 +206,6 @@ export function ChartSettingsModal({
   onToggleRecording,
   onOpenUploadData,
   onResetView,
-  onOpenCopilot,
   onClose,
 }: {
   tileId: string;
@@ -219,7 +217,6 @@ export function ChartSettingsModal({
   onToggleRecording: () => void;
   onOpenUploadData?: () => void;
   onResetView: () => void;
-  onOpenCopilot?: () => void;
   onClose: () => void;
 }) {
   const [activeTab, setActiveTab] = useState<ChartSettingsTab>(initialTab);
@@ -1316,20 +1313,6 @@ export function ChartSettingsModal({
                     <RotateCcw size={13} aria-hidden="true" />
                     <span>{t("Reset chart view")}</span>
                   </button>
-                  {onOpenCopilot && (
-                    <button
-                      type="button"
-                      className="csm-action-btn"
-                      data-testid={`chart-copilot-btn-${tileId}`}
-                      onClick={() => {
-                        handleApply();
-                        onOpenCopilot();
-                      }}
-                    >
-                      <Sparkles size={13} aria-hidden="true" />
-                      <span>{t("AI Copilot")}</span>
-                    </button>
-                  )}
                 </div>
               </div>
             )}

@@ -12,46 +12,51 @@ import {
   type SSEFrame,
 } from "../../agents-v2";
 import {
+  ArrowUp,
   Camera,
-  Grid2x2,
+  ExternalLink,
   MessageSquare,
+  PanelRightOpen,
   RotateCcw,
-  Send,
   Sparkles,
   X,
-  Zap,
 } from "../../icons";
 import { ChatApprovalCard } from "../chat/ChatApprovalCard";
 import { MarkdownMessage } from "../chat/ChatMessageList";
-import { TRADE_WORKFLOW_SEED_KEY } from "./strategy-workflow-templates";
-import {
-  formatMarketPrice,
-  type Candle,
-  type ChartDrawing,
+import type {
+  Candle,
+  ChartDrawing,
+  ChartTaskOverlay,
+  CompositePoint,
+  EconomicCalendarEvent,
+  EstimatedLiqMapSnapshot,
 } from "../../market-data";
-import type { ScriptSignalMarker } from "../../quantlab-desk";
-import { computeRiskRewardPlan } from "./drawing-tools";
-import { analyzeChartContext, buildChartCopilotPrompt } from "./chart-copilot";
-
-const QUICK_PROMPTS = [
-  {
-    id: "structure",
-    label: "Structure",
-    question: "Assess trend structure, momentum, and invalidation.",
-  },
-  {
-    id: "levels",
-    label: "Key levels",
-    question: "Which key levels matter most right now?",
-  },
-  {
-    id: "risk",
-    label: "Risk plan",
-    question: "Outline entry trigger, stop invalidation, and 2R target.",
-  },
-] as const;
+import type { ChartEventPin } from "../../news";
+import type { ScriptPlotSeries, ScriptSignalMarker } from "../../quantlab-desk";
+import type { ChartAiRangeSelection } from "./chart-drawings-primitive";
+import type { VolumeProfileMode } from "./volume-profile";
+import {
+  buildRangeChartContext,
+  type ChartCopilotPendingQuery,
+  type ChartCopilotTelemetryPacket,
+} from "./chart-copilot";
 
 const COPILOT_THREADS_STORAGE_KEY = "fased.trade.copilot.threads.v1";
+
+const EMPTY_STARTERS = [
+  {
+    id: "explain-move",
+    label: "Explain this price move",
+  },
+  {
+    id: "find-events",
+    label: "Find events behind this move",
+  },
+  {
+    id: "analyze-technicals",
+    label: "Analyze technicals in this area",
+  },
+] as const;
 
 function loadCopilotThreadMap(): Record<string, string> {
   try {
@@ -86,17 +91,39 @@ export function ChartCopilotPanel({
   symbol,
   interval,
   candles,
+  aiRange = null,
+  markPrice,
   drawings,
   scriptName,
+  activeIndicatorNames,
+  scriptTimes,
+  scriptPlots,
   scriptSignals,
+  eventPins,
+  calendarEvents,
+  volumeProfileMode,
+  showSmcStructure,
+  showFvgZones,
+  showSessionSweeps,
+  showHeatmap,
+  showTPO,
+  showOnCandleFootprint,
+  showOiFundingPane,
+  showCompositePane,
+  compositeHistory,
+  estimatedLiqMap,
   replayActive,
-  accountEquityUsd = 10000,
   livePositionSummary,
+  openOrdersSummary,
+  taskOverlays,
+  floating = false,
+  pendingQuery = null,
+  activeContext = null,
+  onClearRange,
+  onToggleRangeSelect,
+  onDockToTrade,
   onClose,
-  onPickPrice,
-  onPrefillBracketOrder,
   onOpenInChat,
-  onOpenWorkflowGrid,
   onCaptureChartImage,
 }: {
   tileId: string;
@@ -104,13 +131,39 @@ export function ChartCopilotPanel({
   symbol: string;
   interval: string;
   candles: readonly Candle[];
+  aiRange?: ChartAiRangeSelection | null;
+  markPrice?: number;
   drawings?: readonly ChartDrawing[];
   scriptName?: string;
+  activeIndicatorNames?: readonly string[];
+  scriptTimes?: readonly number[];
+  scriptPlots?: readonly ScriptPlotSeries[];
   scriptSignals?: readonly ScriptSignalMarker[];
+  eventPins?: readonly ChartEventPin[];
+  calendarEvents?: readonly EconomicCalendarEvent[];
+  volumeProfileMode?: VolumeProfileMode;
+  showSmcStructure?: boolean;
+  showFvgZones?: boolean;
+  showSessionSweeps?: boolean;
+  showHeatmap?: boolean;
+  showTPO?: boolean;
+  showOnCandleFootprint?: boolean;
+  showOiFundingPane?: boolean;
+  showCompositePane?: boolean;
+  compositeHistory?: readonly CompositePoint[];
+  estimatedLiqMap?: EstimatedLiqMapSnapshot | null;
   replayActive?: boolean;
   accountEquityUsd?: number;
   livePositionSummary?: string;
-  onClose: () => void;
+  openOrdersSummary?: string;
+  taskOverlays?: readonly ChartTaskOverlay[];
+  floating?: boolean;
+  pendingQuery?: ChartCopilotPendingQuery | null;
+  activeContext?: ChartCopilotTelemetryPacket | null;
+  onClearRange?: () => void;
+  onToggleRangeSelect?: () => void;
+  onDockToTrade?: () => void;
+  onClose?: () => void;
   onPickPrice?: (price: number) => void;
   onPrefillBracketOrder?: (req: {
     side: "buy" | "sell";
@@ -134,24 +187,81 @@ export function ChartCopilotPanel({
   const [attachChart, setAttachChart] = useState(false);
   const [lastChartLabel, setLastChartLabel] = useState("");
   const [reply, setReply] = useState("");
+  const [optimisticQuestion, setOptimisticQuestion] = useState("");
   const [statusError, setStatusError] = useState("");
   const [streaming, setStreaming] = useState(false);
   const threadIdRef = useRef<string>("");
   const abortRef = useRef<AbortController | null>(null);
+  const lastHandledQueryIdRef = useRef<string>("");
+  const threadScrollRef = useRef<HTMLDivElement>(null);
   const threadKey = `${(venue || "hyperliquid").toLowerCase()}:${(symbol || "BTC").toUpperCase()}`;
 
-  const ctx = useMemo(
+  const derivedTelemetry = useMemo<ChartCopilotTelemetryPacket>(
     () =>
-      analyzeChartContext({
+      activeContext ??
+      buildRangeChartContext({
         venue,
         symbol,
         interval,
         candles,
-        drawings,
-        scriptSignals,
+        aiRange,
         replayActive,
+        markPrice,
+        scriptName,
+        activeIndicatorNames,
+        scriptTimes,
+        scriptPlots,
+        scriptSignals,
+        drawings,
+        eventPins,
+        calendarEvents,
+        volumeProfileMode,
+        showSmcStructure,
+        showFvgZones,
+        showSessionSweeps,
+        showHeatmap,
+        showTPO,
+        showOnCandleFootprint,
+        showOiFundingPane,
+        showCompositePane,
+        compositeHistory,
+        estimatedLiqMap,
+        livePositionSummary,
+        openOrdersSummary,
+        taskOverlays,
       }),
-    [venue, symbol, interval, candles, drawings, scriptSignals, replayActive],
+    [
+      activeContext,
+      venue,
+      symbol,
+      interval,
+      candles,
+      aiRange,
+      replayActive,
+      markPrice,
+      scriptName,
+      activeIndicatorNames,
+      scriptTimes,
+      scriptPlots,
+      scriptSignals,
+      drawings,
+      eventPins,
+      calendarEvents,
+      volumeProfileMode,
+      showSmcStructure,
+      showFvgZones,
+      showSessionSweeps,
+      showHeatmap,
+      showTPO,
+      showOnCandleFootprint,
+      showOiFundingPane,
+      showCompositePane,
+      compositeHistory,
+      estimatedLiqMap,
+      livePositionSummary,
+      openOrdersSummary,
+      taskOverlays,
+    ],
   );
 
   const activeConnection = useMemo(() => {
@@ -189,6 +299,7 @@ export function ChartCopilotPanel({
     abortRef.current?.abort();
     abortRef.current = null;
     setReply("");
+    setOptimisticQuestion("");
     setStatusError("");
     setStreaming(false);
     const saved = loadCopilotThreadMap()[threadKey] || "";
@@ -208,6 +319,13 @@ export function ChartCopilotPanel({
     };
   }, []);
 
+  useEffect(() => {
+    const el = threadScrollRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [messages.length, reply, optimisticQuestion]);
+
   function handleNewChat() {
     abortRef.current?.abort();
     abortRef.current = null;
@@ -217,106 +335,146 @@ export function ChartCopilotPanel({
     setPendingApprovals([]);
     setThreadTainted(false);
     setReply("");
+    setOptimisticQuestion("");
     setStatusError("");
     setStreaming(false);
   }
 
-  async function runCopilotAsk(rawPrompt?: string) {
-    if (streaming) return;
-    setStatusError("");
-    if (core.mode !== "ready" || !activeConnection?.ref) {
-      setStatusError(t("Connect AI provider in Settings"));
-      return;
-    }
-    const q = (rawPrompt ?? question).trim();
-    const prompt = buildChartCopilotPrompt(ctx, q || undefined, {
-      scriptName,
-      livePositionSummary,
-    });
-    let images: AgentV2ImageAttachment[] | undefined;
-    if (attachChart && onCaptureChartImage) {
-      try {
-        const shot = await onCaptureChartImage();
-        if (shot) {
-          images = [shot];
-          setLastChartLabel(shot.label || `${symbol} ${interval}`);
-        }
-      } catch {
-        /* fallback to text-only if canvas screenshot unavailable */
-      }
-    }
-    const ctrl = new AbortController();
-    abortRef.current = ctrl;
-    setStreaming(true);
-    setReply("");
-
-    try {
-      let tid = threadIdRef.current;
-      if (!tid) {
-        const created = await createThreadV2(core, {
-          profileId: "trading-analyst",
-          title: `${symbol} ${interval} Copilot`,
-          connectionRef: activeConnection.ref,
-        });
-        tid = created.thread.id;
-        threadIdRef.current = tid;
-        saveCopilotThreadId(threadKey, tid);
-      }
-      await core.stream(
-        `agents/v2/threads/${encodeURIComponent(tid)}/messages`,
-        {
-          content: prompt,
-          connectionRef: activeConnection.ref,
-          toolsEnabled: true,
-          ...(images ? { images } : {}),
-        },
-        {
-          signal: ctrl.signal,
-          onEvent: (frame: SSEFrame) => {
-            try {
-              const ev = JSON.parse(frame.data) as {
-                type?: string;
-                delta?: string;
-                error?: string;
-                approval?: AgentApproval;
-              };
-              const kind = ev.type || frame.event;
-              if (kind === "error" && ev.error) {
-                setStatusError(ev.error);
-              } else if (kind === "text_delta" && ev.delta) {
-                setReply((prev) => prev + ev.delta);
-              } else if (kind === "approval_required" && ev.approval) {
-                const nextAp = ev.approval;
-                setPendingApprovals((prev) =>
-                  prev.some((a) => a.id === nextAp.id)
-                    ? prev
-                    : [...prev, nextAp],
-                );
-              }
-            } catch {
-              /* ignore malformed keepalive */
-            }
-          },
-        },
-      );
-      if (!rawPrompt && q) setQuestion("");
-      if (tid) {
-        await refreshThreadDetail(tid);
-        setReply("");
-      }
-    } catch (err) {
-      if (!ctrl.signal.aborted) {
-        setStatusError(
-          err instanceof Error ? err.message : t("AI Copilot unavailable"),
-        );
-      }
-    } finally {
-      if (abortRef.current === ctrl) {
-        abortRef.current = null;
-      }
-      setStreaming(false);
-    }
+  function handleConnectProvider() {
+    window.location.hash = "#data/ai";
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
   }
+
+  const runCopilotAsk = useCallback(
+    async (
+      rawQuestion?: string,
+      overrideTelemetry?: ChartCopilotTelemetryPacket,
+      forceAttachChart?: boolean,
+    ) => {
+      if (streaming) return;
+      setStatusError("");
+      const q = (rawQuestion ?? question).trim();
+      if (!q) return;
+      if (core.mode !== "ready" || !activeConnection?.ref) {
+        setStatusError(t("Connect an AI provider in Data & APIs first"));
+        return;
+      }
+      const packet = overrideTelemetry ?? derivedTelemetry;
+      let images: AgentV2ImageAttachment[] | undefined;
+      if ((forceAttachChart || attachChart) && onCaptureChartImage) {
+        try {
+          const shot = await onCaptureChartImage();
+          if (shot) {
+            images = [shot];
+            setLastChartLabel(shot.label || `${symbol} ${interval}`);
+          }
+        } catch {
+          /* fallback to text-only */
+        }
+      }
+
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+      setStreaming(true);
+      setOptimisticQuestion(q);
+      setReply("");
+      if (!rawQuestion) setQuestion("");
+
+      try {
+        let tid = threadIdRef.current;
+        if (!tid) {
+          const created = await createThreadV2(core, {
+            profileId: "trading-analyst",
+            title: `${symbol} ${interval} Copilot`,
+            connectionRef: activeConnection.ref,
+          });
+          tid = created.thread.id;
+          threadIdRef.current = tid;
+          saveCopilotThreadId(threadKey, tid);
+        }
+        await core.stream(
+          `agents/v2/threads/${encodeURIComponent(tid)}/messages`,
+          {
+            content: q,
+            hiddenContext: packet.hiddenContext,
+            connectionRef: activeConnection.ref,
+            toolsEnabled: true,
+            ...(images ? { images } : {}),
+          },
+          {
+            signal: ctrl.signal,
+            onEvent: (frame: SSEFrame) => {
+              try {
+                const ev = JSON.parse(frame.data) as {
+                  type?: string;
+                  delta?: string;
+                  error?: string;
+                  approval?: AgentApproval;
+                };
+                const kind = ev.type || frame.event;
+                if (kind === "error" && ev.error) {
+                  setStatusError(ev.error);
+                } else if (kind === "text_delta" && ev.delta) {
+                  setReply((prev) => prev + ev.delta);
+                } else if (kind === "approval_required" && ev.approval) {
+                  const nextAp = ev.approval;
+                  setPendingApprovals((prev) =>
+                    prev.some((a) => a.id === nextAp.id)
+                      ? prev
+                      : [...prev, nextAp],
+                  );
+                }
+              } catch {
+                /* ignore keepalive */
+              }
+            },
+          },
+        );
+        if (tid) {
+          await refreshThreadDetail(tid);
+          setReply("");
+          setOptimisticQuestion("");
+        }
+      } catch (err) {
+        if (!ctrl.signal.aborted) {
+          setStatusError(
+            err instanceof Error ? err.message : t("AI Copilot unavailable"),
+          );
+        }
+      } finally {
+        if (abortRef.current === ctrl) {
+          abortRef.current = null;
+        }
+        setStreaming(false);
+      }
+    },
+    [
+      streaming,
+      question,
+      core,
+      activeConnection,
+      derivedTelemetry,
+      attachChart,
+      onCaptureChartImage,
+      symbol,
+      interval,
+      threadKey,
+      refreshThreadDetail,
+      t,
+    ],
+  );
+
+  // Auto-dispatch incoming Chart Range queries once per unique query ID
+  useEffect(() => {
+    if (!pendingQuery || !pendingQuery.id) return;
+    if (lastHandledQueryIdRef.current === pendingQuery.id) return;
+    lastHandledQueryIdRef.current = pendingQuery.id;
+    void runCopilotAsk(
+      pendingQuery.question,
+      pendingQuery.telemetry,
+      pendingQuery.attachChart,
+    );
+  }, [pendingQuery, runCopilotAsk]);
 
   async function handleDecideApproval(
     approvalId: string,
@@ -378,94 +536,30 @@ export function ChartCopilotPanel({
     }
   }
 
-  function applySuggestedBracket() {
-    if (!ctx.suggestedPlan || !onPrefillBracketOrder) return;
-    const plan = computeRiskRewardPlan({
-      side: ctx.suggestedPlan.side,
-      entry: ctx.suggestedPlan.entry,
-      stop: ctx.suggestedPlan.stop,
-      target: ctx.suggestedPlan.target,
-      equityUsd: accountEquityUsd,
-      riskPct: 1,
-    });
-    onPrefillBracketOrder({
-      side: ctx.suggestedPlan.side,
-      entry: ctx.suggestedPlan.entry,
-      stop: ctx.suggestedPlan.stop,
-      target: ctx.suggestedPlan.target,
-      quantity: plan.quantity,
-    });
-  }
+  const visibleMessages = useMemo(
+    () =>
+      messages.filter(
+        (m) =>
+          (m.role === "user" || m.role === "assistant") &&
+          m.content.trim().length > 0,
+      ),
+    [messages],
+  );
 
-  function handleAutomateTask() {
-    try {
-      const planDesc = ctx.suggestedPlan
-        ? `${ctx.suggestedPlan.side.toUpperCase()} entry ${formatMarketPrice(ctx.suggestedPlan.entry)} SL ${formatMarketPrice(ctx.suggestedPlan.stop)} TP ${formatMarketPrice(ctx.suggestedPlan.target)}`
-        : `${symbol} (${interval}) trend setup on ${venue}`;
-      sessionStorage.setItem(
-        "fased.task.draft.v1",
-        JSON.stringify({
-          name: `${symbol} ${interval} Agent`.slice(0, 48),
-          goalDomain: "trading",
-          goalObjective: `Monitor ${symbol} on ${venue} (${interval}): ${planDesc}`,
-          scheduleKind: "interval",
-          intervalSec: 300,
-          venue,
-          symbol,
-        }),
-      );
-      window.location.hash = "#tasks";
-      window.dispatchEvent(new HashChangeEvent("hashchange"));
-    } catch {
-      /* ignore storage errors */
-    }
+  const metaParts: string[] = [];
+  if (derivedTelemetry.indicatorCount > 0) {
+    metaParts.push(`${derivedTelemetry.indicatorCount} ind`);
   }
-
-  function handleOpenGridWorkflow() {
-    const lastPrice = candles[candles.length - 1]?.close ?? 0;
-    const lowerPrice =
-      lastPrice > 0 ? Number((lastPrice * 0.96).toPrecision(6)) : 0;
-    const upperPrice =
-      lastPrice > 0 ? Number((lastPrice * 1.04).toPrecision(6)) : 0;
-    try {
-      sessionStorage.setItem(
-        TRADE_WORKFLOW_SEED_KEY,
-        JSON.stringify({
-          templateId: "wf-grid-mm",
-          venue,
-          symbol,
-          interval,
-          lowerPrice,
-          upperPrice,
-        }),
-      );
-    } catch {
-      /* ignore */
-    }
-    if (onOpenWorkflowGrid) {
-      onOpenWorkflowGrid();
-    } else {
-      window.location.hash = "#strategies";
-      window.dispatchEvent(new HashChangeEvent("hashchange"));
-    }
+  if (derivedTelemetry.layerCount > 0) {
+    metaParts.push(`${derivedTelemetry.layerCount} layers`);
   }
-
-  const biasLabel =
-    ctx.bias === "bullish"
-      ? t("Bullish")
-      : ctx.bias === "bearish"
-        ? t("Bearish")
-        : t("Neutral");
-  const biasClass =
-    ctx.bias === "bullish"
-      ? "wt-pos"
-      : ctx.bias === "bearish"
-        ? "wt-neg"
-        : "subtle";
+  if (derivedTelemetry.eventCount > 0) {
+    metaParts.push(`${derivedTelemetry.eventCount} events`);
+  }
 
   return (
     <aside
-      className="trd-copilot-panel"
+      className={`trd-copilot-panel${floating ? " is-floating" : ""}`}
       data-testid={`chart-copilot-panel-${tileId}`}
       aria-label={t("AI Copilot")}
     >
@@ -473,16 +567,38 @@ export function ChartCopilotPanel({
         <div className="trd-copilot-title">
           <Sparkles size={13} aria-hidden="true" />
           <strong>{t("AI Copilot")}</strong>
-          <span
-            className="trade-source-pill mono"
-            data-testid={`chart-copilot-tools-${tileId}`}
-          >
-            {t("80 tools")}
-          </span>
           <span className="subtle mono">{`${symbol} · ${interval}`}</span>
         </div>
         <div className="trd-copilot-head-right">
-          <span className={`trd-copilot-bias ${biasClass}`}>{biasLabel}</span>
+          {floating && onDockToTrade && (
+            <button
+              type="button"
+              className="trade-mini-btn"
+              data-testid={`chart-copilot-dock-${tileId}`}
+              title={t("Dock beside Trade")}
+              onClick={onDockToTrade}
+            >
+              <PanelRightOpen size={12} aria-hidden="true" />
+              <span>{t("Dock")}</span>
+            </button>
+          )}
+          {onOpenInChat && (
+            <button
+              type="button"
+              className="icon-button"
+              data-testid={`chart-copilot-open-chat-${tileId}`}
+              aria-label={t("Open in Chat")}
+              title={t("Open in Chat")}
+              onClick={() =>
+                onOpenInChat(
+                  `${symbol} ${interval} Copilot`,
+                  question.trim() || t("Explain this price move"),
+                )
+              }
+            >
+              <MessageSquare size={12} aria-hidden="true" />
+            </button>
+          )}
           <button
             type="button"
             className="icon-button"
@@ -493,123 +609,168 @@ export function ChartCopilotPanel({
           >
             <RotateCcw size={12} aria-hidden="true" />
           </button>
-          <button
-            type="button"
-            className="icon-button"
-            aria-label={t("Close")}
-            title={t("Close")}
-            onClick={onClose}
-          >
-            <X size={13} aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-
-      <div className="trd-copilot-kpis mono">
-        <div>
-          <span className="subtle">RSI 14</span>
-          <strong>{ctx.rsi14.toFixed(1)}</strong>
-        </div>
-        <div>
-          <span className="subtle">ATR</span>
-          <strong>{formatMarketPrice(ctx.atr14)}</strong>
-        </div>
-        <div>
-          <span className="subtle">POC</span>
-          <strong>{ctx.vp ? formatMarketPrice(ctx.vp.poc) : "—"}</strong>
-        </div>
-      </div>
-
-      {ctx.levels.length > 0 && (
-        <div className="trd-copilot-levels">
-          {ctx.levels.map((lv) => (
-            <button
-              key={`${lv.label}-${lv.price}`}
-              type="button"
-              className="trade-mini-btn mono"
-              onClick={() => onPickPrice?.(lv.price)}
-            >
-              <span>{lv.label}</span>
-              <span>{formatMarketPrice(lv.price)}</span>
-            </button>
-          ))}
-        </div>
-      )}
-
-      {ctx.suggestedPlan && (
-        <div className="trd-copilot-plan">
-          <div className="trd-copilot-plan-meta mono">
-            <strong
-              className={ctx.suggestedPlan.side === "buy" ? "wt-pos" : "wt-neg"}
-            >
-              {ctx.suggestedPlan.side === "buy" ? t("Long") : t("Short")}
-            </strong>
-            <span>{`SL ${formatMarketPrice(ctx.suggestedPlan.stop)}`}</span>
-            <span>{`TP ${formatMarketPrice(ctx.suggestedPlan.target)}`}</span>
-            <span className="subtle">{`${ctx.suggestedPlan.rrRatio.toFixed(1)}R`}</span>
-          </div>
-          {onPrefillBracketOrder && (
+          {floating && onClose && (
             <button
               type="button"
-              className="trade-mini-btn"
-              data-testid={`chart-copilot-apply-${tileId}`}
-              onClick={applySuggestedBracket}
+              className="icon-button"
+              data-testid={`chart-copilot-close-${tileId}`}
+              aria-label={t("Close")}
+              title={t("Close")}
+              onClick={onClose}
             >
-              {t("Size to ticket")}
+              <X size={13} aria-hidden="true" />
             </button>
           )}
         </div>
-      )}
-
-      <div className="trd-copilot-chips">
-        {QUICK_PROMPTS.map((qp) => (
-          <button
-            key={qp.id}
-            type="button"
-            className="trade-mini-btn"
-            disabled={streaming}
-            onClick={() => void runCopilotAsk(qp.question)}
-          >
-            {t(qp.label)}
-          </button>
-        ))}
-        {onOpenInChat && (
-          <button
-            type="button"
-            className="trade-mini-btn"
-            onClick={() =>
-              onOpenInChat(
-                `${symbol} ${interval} Copilot`,
-                buildChartCopilotPrompt(ctx, question || undefined, {
-                  scriptName,
-                  livePositionSummary,
-                }),
-              )
-            }
-          >
-            <MessageSquare size={11} aria-hidden="true" />
-            <span>{t("Open in Chat")}</span>
-          </button>
-        )}
-        <button
-          type="button"
-          className="trade-mini-btn"
-          data-testid={`chart-copilot-automate-${tileId}`}
-          onClick={handleAutomateTask}
-        >
-          <Zap size={11} aria-hidden="true" />
-          <span>{t("Automate task")}</span>
-        </button>
-        <button
-          type="button"
-          className="trade-mini-btn"
-          data-testid={`chart-copilot-grid-${tileId}`}
-          onClick={handleOpenGridWorkflow}
-        >
-          <Grid2x2 size={11} aria-hidden="true" />
-          <span>{t("Grid workflow")}</span>
-        </button>
       </div>
+
+      <div
+        className={`trd-copilot-context-chip${derivedTelemetry.hasRange ? " is-range" : ""}`}
+        data-testid={`chart-copilot-context-${tileId}`}
+        title={t(
+          "Selected range, active indicators, layers, news & positions are injected automatically",
+        )}
+      >
+        <Sparkles size={11} aria-hidden="true" />
+        <span className="mono trd-copilot-context-text">
+          {derivedTelemetry.badgeLabel}
+        </span>
+        {metaParts.length > 0 && (
+          <span className="subtle mono trd-copilot-context-meta">
+            {metaParts.join(" · ")}
+          </span>
+        )}
+        {derivedTelemetry.hasRange && onClearRange ? (
+          <button
+            type="button"
+            className="trd-copilot-chip-action"
+            aria-label={t("Clear range")}
+            title={t("Clear range")}
+            onClick={onClearRange}
+          >
+            <X size={11} aria-hidden="true" />
+          </button>
+        ) : (
+          onToggleRangeSelect && (
+            <button
+              type="button"
+              className="trd-copilot-chip-action"
+              onClick={onToggleRangeSelect}
+            >
+              {t("Select range")}
+            </button>
+          )
+        )}
+      </div>
+
+      <div className="trd-copilot-body" ref={threadScrollRef}>
+        {!activeConnection ? (
+          <div
+            className="trd-copilot-connect"
+            data-testid={`chart-copilot-connect-${tileId}`}
+          >
+            <Sparkles size={18} aria-hidden="true" />
+            <strong>{t("Connect an AI provider")}</strong>
+            <p className="subtle">
+              {t(
+                "Link an AI provider in Data & APIs to analyze selected chart ranges, active indicators, strategies, and news catalysts.",
+              )}
+            </p>
+            <button
+              type="button"
+              className="trd-copilot-connect-btn"
+              onClick={handleConnectProvider}
+            >
+              <span>{t("Connect AI Provider")}</span>
+              <ExternalLink size={12} aria-hidden="true" />
+            </button>
+          </div>
+        ) : visibleMessages.length === 0 &&
+          !optimisticQuestion &&
+          !streaming ? (
+          <div className="trd-copilot-empty">
+            <p className="subtle">
+              {derivedTelemetry.hasRange
+                ? t("Ask anything about the highlighted chart range:")
+                : t(
+                    "Highlight a range on the chart or ask about active indicators, layers, and news:",
+                  )}
+            </p>
+            <div className="trd-copilot-starters">
+              {EMPTY_STARTERS.map((st) => (
+                <button
+                  key={st.id}
+                  type="button"
+                  className="trd-copilot-starter-btn"
+                  disabled={streaming}
+                  onClick={() => void runCopilotAsk(t(st.label))}
+                >
+                  <Sparkles size={11} aria-hidden="true" />
+                  <span>{t(st.label)}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="trd-copilot-thread">
+            {visibleMessages.map((m) => (
+              <div
+                key={m.id}
+                className={`trd-copilot-msg trd-copilot-msg-${m.role}`}
+              >
+                {m.role === "user" ? (
+                  <span>{m.content}</span>
+                ) : (
+                  <MarkdownMessage text={m.content} tainted={threadTainted} />
+                )}
+              </div>
+            ))}
+            {optimisticQuestion && (
+              <div className="trd-copilot-msg trd-copilot-msg-user">
+                <span>{optimisticQuestion}</span>
+              </div>
+            )}
+            {(reply || streaming) && (
+              <div className="trd-copilot-reply">
+                {reply ? (
+                  <MarkdownMessage text={reply} tainted={threadTainted} />
+                ) : (
+                  <span className="subtle">{t("Thinking")}</span>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {pendingApprovals.length > 0 && (
+          <div className="trd-copilot-approvals">
+            {pendingApprovals.map((ap) => (
+              <ChatApprovalCard
+                key={ap.id}
+                approval={ap}
+                busy={resolvingApprovalId === ap.id}
+                onDecide={handleDecideApproval}
+              />
+            ))}
+          </div>
+        )}
+
+        {statusError && (
+          <div className="trd-copilot-error" role="status">
+            {statusError}
+          </div>
+        )}
+      </div>
+
+      {(attachChart || lastChartLabel) && (
+        <div className="trd-copilot-vision-bar">
+          <span className="subtle mono">
+            {attachChart
+              ? `${t("Attach chart")}: ${symbol} ${interval}`
+              : `${t("Chart attached")}: ${lastChartLabel}`}
+          </span>
+        </div>
+      )}
 
       <form
         className="trd-copilot-ask"
@@ -634,86 +795,20 @@ export function ChartCopilotPanel({
         <input
           type="text"
           aria-label={t("AI Copilot")}
-          placeholder={t("Ask copilot")}
+          placeholder={t("Ask about this range...")}
           value={question}
           onChange={(e) => setQuestion(e.target.value)}
         />
         <button
           type="submit"
-          className="icon-button"
+          className="icon-button trd-copilot-send"
           data-testid={`chart-copilot-ask-${tileId}`}
           aria-label={t("Send")}
-          disabled={streaming}
+          disabled={streaming || !question.trim()}
         >
-          <Send size={13} aria-hidden="true" />
+          <ArrowUp size={13} aria-hidden="true" />
         </button>
       </form>
-
-      {(attachChart || lastChartLabel) && (
-        <div className="trd-copilot-vision-bar">
-          <span className="subtle mono">
-            {attachChart
-              ? `${t("Attach chart")}: ${symbol} ${interval}`
-              : `${t("Chart attached")}: ${lastChartLabel}`}
-          </span>
-        </div>
-      )}
-
-      {statusError && (
-        <div className="trd-copilot-error" role="status">
-          {statusError}
-        </div>
-      )}
-
-      {pendingApprovals.length > 0 && (
-        <div className="trd-copilot-approvals">
-          {pendingApprovals.map((ap) => (
-            <ChatApprovalCard
-              key={ap.id}
-              approval={ap}
-              busy={resolvingApprovalId === ap.id}
-              onDecide={handleDecideApproval}
-            />
-          ))}
-        </div>
-      )}
-
-      {(messages.length > 0 || reply || streaming) && (
-        <div className="trd-copilot-thread">
-          {messages
-            .filter(
-              (m) =>
-                (m.role === "user" || m.role === "assistant") &&
-                m.content.trim().length > 0,
-            )
-            .slice(-6)
-            .map((m) => (
-              <div
-                key={m.id}
-                className={`trd-copilot-msg trd-copilot-msg-${m.role}`}
-              >
-                {m.role === "user" ? (
-                  <span className="mono">
-                    {m.content.length > 140
-                      ? `${m.content.slice(0, 140)}…`
-                      : m.content}
-                  </span>
-                ) : (
-                  <MarkdownMessage text={m.content} tainted={threadTainted} />
-                )}
-              </div>
-            ))}
-          {(reply || streaming) && (
-            <div className="trd-copilot-reply">
-              {reply ? (
-                <MarkdownMessage text={reply} tainted={threadTainted} />
-              ) : (
-                t("Thinking")
-              )}
-            </div>
-          )}
-        </div>
-      )}
     </aside>
   );
 }

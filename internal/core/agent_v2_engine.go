@@ -125,10 +125,32 @@ func validateAgentV2Images(raw []AgentV2ImageAttachment) ([]AgentV2ImageAttachme
 
 type AgentV2PromptInput struct {
 	Content       string                   `json:"content"`
+	HiddenContext string                   `json:"hiddenContext,omitempty"`
 	ConnectionRef string                   `json:"connectionRef,omitempty"`
 	Model         string                   `json:"model,omitempty"`
 	ToolsEnabled  *bool                    `json:"toolsEnabled,omitempty"`
 	Images        []AgentV2ImageAttachment `json:"images,omitempty"`
+}
+
+const agentV2MaxHiddenContextBytes = 12 * 1024
+
+func sanitizeAgentV2HiddenContext(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(min(len(trimmed), agentV2MaxHiddenContextBytes))
+	for _, r := range trimmed {
+		if r == 0 || (r < 0x20 && r != '\n' && r != '\t') {
+			continue
+		}
+		if b.Len()+len(string(r)) > agentV2MaxHiddenContextBytes {
+			break
+		}
+		b.WriteRune(r)
+	}
+	return strings.TrimSpace(b.String())
 }
 
 type AgentV2RunResult struct {
@@ -473,8 +495,9 @@ func (s *Store) RunAgentV2Turn(ctx context.Context, threadID string, input Agent
 	if input.ToolsEnabled != nil {
 		toolsEnabled = *input.ToolsEnabled
 	}
+	hiddenCtx := sanitizeAgentV2HiddenContext(input.HiddenContext)
 
-	lastMsg, awaiting, err := s.runAgentV2LoopWithHandoff(ctx, threadID, content, handoffNote, target, toolsEnabled, agentV2MaxToolRounds, emit)
+	lastMsg, awaiting, err := s.runAgentV2LoopWithContext(ctx, threadID, content, handoffNote, hiddenCtx, target, toolsEnabled, agentV2MaxToolRounds, emit)
 	if err != nil {
 		return AgentV2RunResult{}, err
 	}
@@ -676,10 +699,14 @@ func (s *Store) RunAgentV2SideQuestion(ctx context.Context, threadID string, inp
 }
 
 func (s *Store) runAgentV2Loop(ctx context.Context, threadID, latestQuery string, target resolvedAgentProvider, toolsEnabled bool, maxRounds int, emit func(AgentStreamEvent)) (*AgentV2Message, bool, error) {
-	return s.runAgentV2LoopWithHandoff(ctx, threadID, latestQuery, "", target, toolsEnabled, maxRounds, emit)
+	return s.runAgentV2LoopWithContext(ctx, threadID, latestQuery, "", "", target, toolsEnabled, maxRounds, emit)
 }
 
 func (s *Store) runAgentV2LoopWithHandoff(ctx context.Context, threadID, latestQuery, handoffNote string, target resolvedAgentProvider, toolsEnabled bool, maxRounds int, emit func(AgentStreamEvent)) (*AgentV2Message, bool, error) {
+	return s.runAgentV2LoopWithContext(ctx, threadID, latestQuery, handoffNote, "", target, toolsEnabled, maxRounds, emit)
+}
+
+func (s *Store) runAgentV2LoopWithContext(ctx context.Context, threadID, latestQuery, handoffNote, hiddenCtx string, target resolvedAgentProvider, toolsEnabled bool, maxRounds int, emit func(AgentStreamEvent)) (*AgentV2Message, bool, error) {
 	if maxRounds <= 0 {
 		maxRounds = 1
 	}
@@ -733,6 +760,9 @@ func (s *Store) runAgentV2LoopWithHandoff(ctx context.Context, threadID, latestQ
 		instructions := buildAgentV2Instructions(ctx, s, detail.Thread.ProfileID, summary, latestQuery)
 		if round == 0 && strings.TrimSpace(handoffNote) != "" {
 			instructions += "\n\n" + wrapUntrustedContextBlock("workspace_context_data", handoffNote)
+		}
+		if strings.TrimSpace(hiddenCtx) != "" {
+			instructions += "\n\n" + wrapUntrustedContextBlock("active_chart_telemetry", hiddenCtx)
 		}
 
 		assistantMsgID, err := randomToken()

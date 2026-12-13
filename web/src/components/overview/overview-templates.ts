@@ -216,8 +216,8 @@ export const OVERVIEW_PANE_CATALOG: readonly OverviewPaneCatalogEntry[] = [
   },
   {
     kind: "trade_ticket",
-    label: "Order Ticket",
-    shortLabel: "Ticket",
+    label: "Trade",
+    shortLabel: "Trade",
     group: "trading",
     defaultW: 6,
     defaultH: 20,

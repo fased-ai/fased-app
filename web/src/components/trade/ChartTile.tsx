@@ -4,6 +4,7 @@ import { useCore } from "../../core";
 import { livePriceStore, useLivePrice } from "../../live-price-store";
 import { useUI } from "../../ui-preferences";
 import {
+  ArrowUp,
   Camera,
   ChevronDown,
   ChevronRight,
@@ -23,11 +24,21 @@ import {
   Radio,
   RotateCcw,
   Settings,
+  Sparkles,
   Trash2,
   X,
   Zap,
 } from "../../icons";
-import { useChartAppearance } from "./chart-appearance";
+import { useChartAppearance, type ChartTimezoneId } from "./chart-appearance";
+import {
+  buildRangeChartContext,
+  type ChartCopilotPendingQuery,
+  type ChartCopilotTelemetryPacket,
+} from "./chart-copilot";
+import type {
+  ChartAiRangeSelection,
+  ClosedTradeBadge,
+} from "./chart-drawings-primitive";
 import {
   ChartSettingsModal,
   type ChartSettingsTab,
@@ -246,6 +257,62 @@ function setTextSafe(el: HTMLElement | null, value: string): void {
   }
 }
 
+const CHART_RANGE_PRESETS = [
+  { id: "1d", label: "1d", spanSec: 86_400 },
+  { id: "5d", label: "5d", spanSec: 5 * 86_400 },
+  { id: "1m", label: "1m", spanSec: 30 * 86_400 },
+  { id: "3m", label: "3m", spanSec: 90 * 86_400 },
+  { id: "6m", label: "6m", spanSec: 180 * 86_400 },
+  { id: "1y", label: "1y", spanSec: 365 * 86_400 },
+  { id: "all", label: "All", spanSec: 0 },
+] as const;
+
+function formatChartFooterClock(now: Date, tz: ChartTimezoneId): string {
+  const timeZone = tz === "local" ? undefined : tz;
+  let hhmmss = "";
+  try {
+    hhmmss = new Intl.DateTimeFormat("en-GB", {
+      hour12: false,
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      ...(timeZone ? { timeZone } : {}),
+    }).format(now);
+  } catch {
+    hhmmss = now.toTimeString().slice(0, 8);
+  }
+  let tzTag = "UTC";
+  if (tz === "UTC") {
+    tzTag = "UTC";
+  } else if (tz === "local") {
+    const offsetMin = -now.getTimezoneOffset();
+    if (offsetMin === 0) {
+      tzTag = "UTC";
+    } else {
+      const sign = offsetMin > 0 ? "+" : "-";
+      const absMin = Math.abs(offsetMin);
+      const hrs = Math.floor(absMin / 60);
+      const mins = absMin % 60;
+      tzTag =
+        mins > 0
+          ? `UTC${sign}${hrs}:${String(mins).padStart(2, "0")}`
+          : `UTC${sign}${hrs}`;
+    }
+  } else {
+    try {
+      const parts = new Intl.DateTimeFormat("en-US", {
+        timeZone,
+        timeZoneName: "shortOffset",
+      }).formatToParts(now);
+      const raw = parts.find((p) => p.type === "timeZoneName")?.value ?? "UTC";
+      tzTag = raw === "GMT" ? "UTC" : raw.replace(/^GMT/, "UTC");
+    } catch {
+      tzTag = tz;
+    }
+  }
+  return `${hhmmss} (${tzTag})`;
+}
+
 export const ChartTile = memo(function ChartTile({
   tile,
   active,
@@ -308,6 +375,9 @@ export const ChartTile = memo(function ChartTile({
   onOpenCopilotChat,
   onOpenCopilot,
   copilotOpenExternal = false,
+  onSubmitCopilotQuery,
+  onDockCopilotToTrade,
+  aiRangeToggleNonce = 0,
   drawingsLocked = false,
   drawingsHidden = false,
   onToggleDrawingsLocked,
@@ -402,6 +472,9 @@ export const ChartTile = memo(function ChartTile({
   onOpenCopilotChat?: (title: string, prompt: string) => void;
   onOpenCopilot?: () => void;
   copilotOpenExternal?: boolean;
+  onSubmitCopilotQuery?: (query: ChartCopilotPendingQuery) => boolean;
+  onDockCopilotToTrade?: (telemetry: ChartCopilotTelemetryPacket) => void;
+  aiRangeToggleNonce?: number;
   drawingsLocked?: boolean;
   drawingsHidden?: boolean;
   onToggleDrawingsLocked?: () => void;
@@ -412,6 +485,8 @@ export const ChartTile = memo(function ChartTile({
     signals: ScriptSignalMarker[];
     livePositionSummary?: string;
     replayActive: boolean;
+    telemetry?: ChartCopilotTelemetryPacket;
+    aiRange?: ChartAiRangeSelection | null;
     captureChartImage?: () => Promise<AgentV2ImageAttachment | null>;
   }) => void;
   onOpenNewsEvent?: (eventId: string) => void;
@@ -539,6 +614,18 @@ export const ChartTile = memo(function ChartTile({
   const replayIndexRef = useRef(replayIndex);
   replayIndexRef.current = replayIndex;
   const [copilotOpen, setCopilotOpen] = useState(false);
+  const [aiRange, setAiRange] = useState<ChartAiRangeSelection | null>(null);
+  const [aiRangeQuestion, setAiRangeQuestion] = useState("");
+  const [floatingCopilotQuery, setFloatingCopilotQuery] =
+    useState<ChartCopilotPendingQuery | null>(null);
+  const [hoveredTradeBadge, setHoveredTradeBadge] = useState<{
+    badge: ClosedTradeBadge;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [activeRangePreset, setActiveRangePreset] = useState<string>("");
+  const footerClockRef = useRef<HTMLSpanElement | null>(null);
+  const lastAiRangeToggleNonceRef = useRef<number>(aiRangeToggleNonce);
   const [editingIndId, setEditingIndId] = useState<string | null>(null);
   const [editingLayerStyleId, setEditingLayerStyleId] =
     useState<ChartLayerStyleId | null>(null);
@@ -567,6 +654,7 @@ export const ChartTile = memo(function ChartTile({
     ? drawingsHidden
     : localDrawingsHidden;
   void copilotOpenExternal;
+  void onOpenCopilot;
   const [compareCandles, setCompareCandles] = useState<Candle[]>([]);
   const [calendarEvents, setCalendarEvents] = useState<EconomicCalendarEvent[]>(
     [],
@@ -605,7 +693,10 @@ export const ChartTile = memo(function ChartTile({
     tile.overlays?.openOrders !== false &&
     chartAppearance.trading.showPositionsAndOrders;
   const showTpSl = tile.overlays?.tpSl !== false;
-  const showClosedTrades = Boolean(tile.overlays?.closedTrades);
+  const showClosedTrades =
+    !positionsHiddenLocal &&
+    tile.overlays?.closedTrades !== false &&
+    chartAppearance.trading.showPositionsAndOrders;
   const showSmcStructure = Boolean(tile.overlays?.smcStructure);
   const showFvgZones = Boolean(tile.overlays?.fvgZones);
   const showSessionSweeps = Boolean(tile.overlays?.sessionSweeps);
@@ -630,7 +721,6 @@ export const ChartTile = memo(function ChartTile({
     (showEconomicCalendar ? 1 : 0) +
     (showEstimatedLiqMap ? 1 : 0) +
     (showOnCandleFootprint ? 1 : 0) +
-    (showClosedTrades ? 1 : 0) +
     (showSmcStructure ? 1 : 0) +
     (showFvgZones ? 1 : 0) +
     (showSessionSweeps ? 1 : 0) +
@@ -937,30 +1027,6 @@ export const ChartTile = memo(function ChartTile({
   >(() => captureChartImageRef.current());
   const onActiveDataChangeRef = useRef(onActiveDataChange);
   onActiveDataChangeRef.current = onActiveDataChange;
-  useEffect(() => {
-    if (!active || !onActiveDataChangeRef.current) return;
-    const posSummary = tileLivePos
-      ? `${tileLivePos.side.toUpperCase()} ${tileLivePos.quantity} @ ${tileLivePos.entryPrice}`
-      : tilePaperPos
-        ? `${tilePaperPos.side.toUpperCase()} ${tilePaperPos.quantity} @ ${tilePaperPos.entryPrice}`
-        : undefined;
-    onActiveDataChangeRef.current({
-      tileId: tile.id,
-      candles: displayCandles,
-      signals: displayScript.signals,
-      livePositionSummary: posSummary,
-      replayActive,
-      captureChartImage: stableCaptureChartImage.current,
-    });
-  }, [
-    active,
-    tile.id,
-    displayCandles,
-    displayScript.signals,
-    tileLivePos,
-    tilePaperPos,
-    replayActive,
-  ]);
   const focusedReplayIdRef = useRef<string>("");
   const replayBackfillIdRef = useRef<string>("");
   const journalOverlayMatch = useMemo(() => {
@@ -2473,7 +2539,6 @@ export const ChartTile = memo(function ChartTile({
       | "economicCalendar"
       | "estimatedLiqMap"
       | "onCandleFootprint"
-      | "closedTrades"
       | "smcStructure"
       | "fvgZones"
       | "sessionSweeps",
@@ -2490,7 +2555,7 @@ export const ChartTile = memo(function ChartTile({
   }
 
   function toggleDefaultTrueOverlay(
-    key: "positions" | "openOrders" | "tpSl" | "taskOverlays",
+    key: "positions" | "openOrders" | "tpSl" | "taskOverlays" | "closedTrades",
   ) {
     const latestTile = tileLatestRef.current;
     const cur = latestTile.overlays ?? {};
@@ -2846,6 +2911,283 @@ export const ChartTile = memo(function ChartTile({
     chartAppearance.events.showEconomicEvents,
     showEconomicCalendar,
   ]);
+
+  const activeIndicatorNames = useMemo(() => {
+    const names: string[] = [];
+    for (const ind of tile.indicators ?? []) {
+      if (ind.visible === false) continue;
+      const meta = labScripts.find((s) => s.id === ind.scriptId);
+      names.push(meta?.name || ind.scriptId);
+    }
+    if (tile.scriptId) {
+      const meta = labScripts.find((s) => s.id === tile.scriptId);
+      if (meta?.name && !names.includes(meta.name)) names.push(meta.name);
+    }
+    return names;
+  }, [tile.indicators, tile.scriptId, labScripts]);
+
+  const tileOpenOrdersSummary = useMemo(() => {
+    const parts: string[] = [];
+    for (const vo of venueOrders ?? []) {
+      if (
+        !matchInstrumentSymbol(tile.venue, tile.symbol, vo.symbol, safeCoinId)
+      )
+        continue;
+      parts.push(
+        `${vo.side.toUpperCase()} ${vo.quantity} @ ${formatMarketPrice(vo.price)} (${vo.orderType})`,
+      );
+      if (parts.length >= 6) break;
+    }
+    for (const pl of tradePlans ?? []) {
+      if (pl.status !== "active") continue;
+      if (
+        !matchInstrumentSymbol(tile.venue, tile.symbol, pl.symbol, safeCoinId)
+      )
+        continue;
+      if ((pl.entryPrice ?? 0) > 0) {
+        parts.push(
+          `${pl.side.toUpperCase()} ${pl.quantity} @ ${formatMarketPrice(pl.entryPrice!)} (${pl.strategy})`,
+        );
+      }
+      if (parts.length >= 6) break;
+    }
+    return parts.length > 0 ? parts.join(" | ") : undefined;
+  }, [venueOrders, tradePlans, tile.venue, tile.symbol, safeCoinId]);
+
+  const tilePositionSummary = useMemo(() => {
+    if (tileLivePos) {
+      const sign = tileLivePos.unrealizedPnl >= 0 ? "+" : "-";
+      return `${tileLivePos.side.toUpperCase()} ${tileLivePos.quantity} @ ${formatMarketPrice(tileLivePos.entryPrice)} (uPnL ${sign}$${Math.abs(tileLivePos.unrealizedPnl).toFixed(2)})`;
+    }
+    if (tilePaperPos) {
+      const sign = tilePaperPos.unrealizedPnlUsd >= 0 ? "+" : "-";
+      return `PAPER ${tilePaperPos.side.toUpperCase()} ${tilePaperPos.quantity} @ ${formatMarketPrice(tilePaperPos.entryPrice)} (uPnL ${sign}$${Math.abs(tilePaperPos.unrealizedPnlUsd).toFixed(2)})`;
+    }
+    return undefined;
+  }, [tileLivePos, tilePaperPos]);
+
+  const latestMarkPrice =
+    latest && latest.close > 0
+      ? axisPriceToUnitPrice(
+          latest.close,
+          isSolanaVenue,
+          priceMode,
+          seriesMeta?.supply ?? 0,
+        )
+      : undefined;
+
+  const copilotContextActive = Boolean(
+    aiRange || copilotOpen || copilotOpenExternal,
+  );
+
+  const aiTelemetryPacket = useMemo<ChartCopilotTelemetryPacket | null>(() => {
+    if (!copilotContextActive) return null;
+    return buildRangeChartContext({
+      venue: tile.venue,
+      symbol: tile.symbol,
+      interval: tile.interval,
+      candles: displayCandles,
+      aiRange,
+      replayActive,
+      markPrice: latestMarkPrice,
+      scriptName: labScripts.find((s) => s.id === tile.scriptId)?.name,
+      activeIndicatorNames,
+      scriptTimes: displayScript.times,
+      scriptPlots: displayScript.plots,
+      scriptSignals: displayScript.signals,
+      drawings: activeDrawings,
+      eventPins: matchedPins,
+      calendarEvents,
+      volumeProfileMode,
+      showSmcStructure,
+      showFvgZones,
+      showSessionSweeps,
+      showHeatmap,
+      showTPO,
+      showOnCandleFootprint,
+      showOiFundingPane,
+      showCompositePane,
+      compositeHistory,
+      estimatedLiqMap: showEstimatedLiqMap ? estimatedLiqMap : null,
+      livePositionSummary: tilePositionSummary,
+      openOrdersSummary: tileOpenOrdersSummary,
+      taskOverlays,
+    });
+  }, [
+    copilotContextActive,
+    tile.venue,
+    tile.symbol,
+    tile.interval,
+    tile.scriptId,
+    displayCandles,
+    aiRange,
+    replayActive,
+    latestMarkPrice,
+    labScripts,
+    activeIndicatorNames,
+    displayScript.times,
+    displayScript.plots,
+    displayScript.signals,
+    activeDrawings,
+    matchedPins,
+    calendarEvents,
+    volumeProfileMode,
+    showSmcStructure,
+    showFvgZones,
+    showSessionSweeps,
+    showHeatmap,
+    showTPO,
+    showOnCandleFootprint,
+    showOiFundingPane,
+    showCompositePane,
+    compositeHistory,
+    showEstimatedLiqMap,
+    estimatedLiqMap,
+    tilePositionSummary,
+    tileOpenOrdersSummary,
+    taskOverlays,
+  ]);
+
+  const toggleAiRangeMode = () => {
+    if (aiRange) {
+      setAiRange(null);
+      setAiRangeQuestion("");
+      return;
+    }
+    setTool("none");
+    setOpenMenu(null);
+    const list = displayCandles;
+    if (list.length >= 2) {
+      const spanBars = Math.max(
+        6,
+        Math.min(36, Math.round(list.length * 0.22)),
+      );
+      const endIdx = Math.max(1, list.length - 2);
+      const startIdx = Math.max(0, endIdx - spanBars);
+      setAiRange({
+        startTime: list[startIdx].time,
+        endTime: list[endIdx].time,
+      });
+    } else {
+      const nowSec = Math.floor(Date.now() / 1000);
+      setAiRange({ startTime: nowSec - 3600 * 6, endTime: nowSec });
+    }
+  };
+
+  const submitAiRangePrompt = (rawQ: string) => {
+    const q = rawQ.trim();
+    if (!q) return;
+    const packet =
+      aiTelemetryPacket ??
+      buildRangeChartContext({
+        venue: tile.venue,
+        symbol: tile.symbol,
+        interval: tile.interval,
+        candles: displayCandles,
+        aiRange,
+        replayActive,
+        markPrice: latestMarkPrice,
+        scriptName: labScripts.find((s) => s.id === tile.scriptId)?.name,
+        activeIndicatorNames,
+        scriptTimes: displayScript.times,
+        scriptPlots: displayScript.plots,
+        scriptSignals: displayScript.signals,
+        drawings: activeDrawings,
+        eventPins: matchedPins,
+        calendarEvents,
+        volumeProfileMode,
+        showSmcStructure,
+        showFvgZones,
+        showSessionSweeps,
+        showHeatmap,
+        showTPO,
+        showOnCandleFootprint,
+        showOiFundingPane,
+        showCompositePane,
+        compositeHistory,
+        estimatedLiqMap: showEstimatedLiqMap ? estimatedLiqMap : null,
+        livePositionSummary: tilePositionSummary,
+        openOrdersSummary: tileOpenOrdersSummary,
+        taskOverlays,
+      });
+    const query: ChartCopilotPendingQuery = {
+      id: `${tile.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      question: q,
+      telemetry: packet,
+    };
+    setAiRangeQuestion("");
+    const handledDocked = onSubmitCopilotQuery?.(query) ?? false;
+    if (!handledDocked) {
+      setFloatingCopilotQuery(query);
+      setCopilotOpen(true);
+    }
+  };
+
+  useEffect(() => {
+    setAiRange(null);
+    setAiRangeQuestion("");
+    setHoveredTradeBadge(null);
+    setActiveRangePreset("");
+  }, [seriesKey]);
+
+  useEffect(() => {
+    if (aiRangeToggleNonce !== lastAiRangeToggleNonceRef.current) {
+      lastAiRangeToggleNonceRef.current = aiRangeToggleNonce;
+      if (active) {
+        toggleAiRangeMode();
+      }
+    }
+  }, [aiRangeToggleNonce, active]);
+
+  useEffect(() => {
+    if (!aiRange) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setAiRange(null);
+        setAiRangeQuestion("");
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [aiRange]);
+
+  useEffect(() => {
+    if (!active || !onActiveDataChangeRef.current) return;
+    onActiveDataChangeRef.current({
+      tileId: tile.id,
+      candles: displayCandles,
+      signals: displayScript.signals,
+      livePositionSummary: tilePositionSummary,
+      replayActive,
+      telemetry: aiTelemetryPacket ?? undefined,
+      aiRange,
+      captureChartImage: stableCaptureChartImage.current,
+    });
+  }, [
+    active,
+    tile.id,
+    displayCandles,
+    displayScript.signals,
+    tilePositionSummary,
+    replayActive,
+    aiTelemetryPacket,
+    aiRange,
+  ]);
+
+  useEffect(() => {
+    const tz = chartAppearance.symbol.timezone;
+    const renderClock = () => {
+      if (footerClockRef.current) {
+        footerClockRef.current.textContent = formatChartFooterClock(
+          new Date(),
+          tz,
+        );
+      }
+    };
+    renderClock();
+    const timer = window.setInterval(renderClock, 1000);
+    return () => window.clearInterval(timer);
+  }, [chartAppearance.symbol.timezone]);
 
   useEffect(() => {
     if (!axisPlusMenu) return;
@@ -3683,7 +4025,7 @@ export const ChartTile = memo(function ChartTile({
                   aria-pressed={showClosedTrades}
                   data-testid={`chart-layers-closed-${tile.id}`}
                   className={`trd-dd-item ${showClosedTrades ? "is-selected" : ""}`}
-                  onClick={() => toggleOverlay("closedTrades")}
+                  onClick={() => toggleDefaultTrueOverlay("closedTrades")}
                 >
                   <span className="trd-dd-check">
                     {showClosedTrades ? "✓" : ""}
@@ -4188,6 +4530,19 @@ export const ChartTile = memo(function ChartTile({
                       <button
                         type="button"
                         role="menuitem"
+                        data-testid={`chart-ai-range-btn-${tile.id}`}
+                        className={aiRange || copilotOpen ? "is-selected" : ""}
+                        onClick={() => {
+                          setOpenMenu(null);
+                          toggleAiRangeMode();
+                        }}
+                      >
+                        <Sparkles size={13} aria-hidden="true" />
+                        <span>{t("AI Copilot")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
                         data-testid={`chart-replay-btn-${tile.id}`}
                         className={replayActive ? "is-selected" : ""}
                         disabled={candles.length < 2}
@@ -4264,6 +4619,17 @@ export const ChartTile = memo(function ChartTile({
 
               {!isFootprint && !showTechnicals && (
                 <>
+                  <button
+                    type="button"
+                    className={`trd-bar-trigger trd-bar-icon trd-ai-range-btn ${aiRange || copilotOpen ? "is-open" : ""}`}
+                    data-testid={`chart-ai-range-btn-${tile.id}`}
+                    aria-label={t("AI Copilot")}
+                    aria-pressed={Boolean(aiRange || copilotOpen)}
+                    title={t("AI Copilot — select chart range")}
+                    onClick={toggleAiRangeMode}
+                  >
+                    <Sparkles size={14} aria-hidden="true" />
+                  </button>
                   <button
                     type="button"
                     className={`trd-bar-trigger trd-bar-icon ${replayActive ? "is-open" : ""}`}
@@ -5152,105 +5518,110 @@ export const ChartTile = memo(function ChartTile({
               const posKey = tileLivePos
                 ? tileLivePos.symbol
                 : tilePaperPos!.id;
+              const isEditingPos = tpslEditOpen || reverseConfirmKey === posKey;
               return (
                 <div
-                  className={`trd-chart-pos-pill ${sideLong ? "is-long" : "is-short"}`}
+                  className={`trd-chart-pos-pill ${sideLong ? "is-long" : "is-short"}${isEditingPos ? " is-editing" : ""}`}
                   data-testid={`chart-inline-pos-${tile.id}`}
                   style={{ top: `${pillTop}px` }}
+                  title={`${sideLong ? "LONG" : "SHORT"} ${qtyVal}${levVal > 1 ? ` · ${levVal}x` : ""} @ ${formatMarketPrice(entryPx)}`}
                 >
-                  <span className="trd-chart-pos-side mono">
-                    {`${sideLong ? "LONG" : "SHORT"} ${qtyVal}${levVal > 1 ? ` · ${levVal}x` : ""}`}
-                  </span>
-                  <strong
-                    ref={posPnlRef}
-                    className={`mono ${pnlVal >= 0 ? "wt-pos" : "wt-neg"}`}
-                  >
-                    {(() => {
-                      const mode = chartAppearance.trading.pnlDisplayMode;
-                      if (mode === "pct" && entryPx > 0 && qtyVal > 0) {
-                        const notional = entryPx * qtyVal;
-                        const pct =
-                          notional > 0 ? (pnlVal / notional) * 100 : 0;
-                        return `${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%`;
-                      }
-                      if (mode === "r") {
-                        const stopPx = tilePaperPos?.stopPrice ?? 0;
-                        const riskUsd =
-                          stopPx > 0 && qtyVal > 0
-                            ? Math.abs(entryPx - stopPx) * qtyVal
-                            : 0;
-                        if (riskUsd > 0) {
-                          const rMult = pnlVal / riskUsd;
-                          return `${rMult >= 0 ? "+" : ""}${rMult.toFixed(2)}R`;
-                        }
-                      }
-                      return `${pnlVal >= 0 ? "+" : "-"}$${Math.abs(pnlVal).toFixed(2)}`;
-                    })()}
-                  </strong>
-                  {onEditPositionTPSL && (
-                    <button
-                      type="button"
-                      className={`trd-chart-pos-btn ${tpslEditOpen ? "is-active" : ""}`}
-                      onClick={() => {
-                        setTpDraft(
-                          tilePaperPos?.targetPrice
-                            ? String(tilePaperPos.targetPrice)
-                            : "",
-                        );
-                        setSlDraft(
-                          tilePaperPos?.stopPrice
-                            ? String(tilePaperPos.stopPrice)
-                            : "",
-                        );
-                        setTpslEditOpen((v) => !v);
-                      }}
+                  <span className="trd-chart-pos-pnl-cell mono">
+                    <span className="trd-chart-pos-pnl-tag">PNL</span>
+                    <strong
+                      ref={posPnlRef}
+                      className={`mono ${pnlVal >= 0 ? "wt-pos" : "wt-neg"}`}
                     >
-                      TP/SL
-                    </button>
-                  )}
-                  {chartAppearance.trading.showReverseButton &&
-                    (isLive
-                      ? onReverseVenuePosition
-                      : onReversePaperPosition) && (
+                      {(() => {
+                        const mode = chartAppearance.trading.pnlDisplayMode;
+                        if (mode === "pct" && entryPx > 0 && qtyVal > 0) {
+                          const notional = entryPx * qtyVal;
+                          const pct =
+                            notional > 0 ? (pnlVal / notional) * 100 : 0;
+                          return `${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%`;
+                        }
+                        if (mode === "r") {
+                          const stopPx = tilePaperPos?.stopPrice ?? 0;
+                          const riskUsd =
+                            stopPx > 0 && qtyVal > 0
+                              ? Math.abs(entryPx - stopPx) * qtyVal
+                              : 0;
+                          if (riskUsd > 0) {
+                            const rMult = pnlVal / riskUsd;
+                            return `${rMult >= 0 ? "+" : ""}${rMult.toFixed(2)}R`;
+                          }
+                        }
+                        return `${pnlVal >= 0 ? "+" : "-"}$${Math.abs(pnlVal).toFixed(2)}`;
+                      })()}
+                    </strong>
+                  </span>
+                  <span className="trd-chart-pos-qty mono">{qtyVal}</span>
+                  <span className="trd-chart-pos-actions">
+                    {onEditPositionTPSL && (
                       <button
                         type="button"
-                        className={`trd-chart-pos-btn ${reverseConfirmKey === posKey ? "is-active" : ""}`}
-                        title={t("Reverse")}
+                        className={`trd-chart-pos-btn ${tpslEditOpen ? "is-active" : ""}`}
                         onClick={() => {
-                          if (reverseConfirmKey === posKey) {
-                            setReverseConfirmKey(null);
-                            if (tileLivePos) {
-                              void onReverseVenuePosition?.(tileLivePos);
-                            } else if (tilePaperPos) {
-                              onReversePaperPosition?.(tilePaperPos.id);
+                          setTpDraft(
+                            tilePaperPos?.targetPrice
+                              ? String(tilePaperPos.targetPrice)
+                              : "",
+                          );
+                          setSlDraft(
+                            tilePaperPos?.stopPrice
+                              ? String(tilePaperPos.stopPrice)
+                              : "",
+                          );
+                          setTpslEditOpen((v) => !v);
+                        }}
+                      >
+                        TP/SL
+                      </button>
+                    )}
+                    {chartAppearance.trading.showReverseButton &&
+                      (isLive
+                        ? onReverseVenuePosition
+                        : onReversePaperPosition) && (
+                        <button
+                          type="button"
+                          className={`trd-chart-pos-btn ${reverseConfirmKey === posKey ? "is-active" : ""}`}
+                          title={t("Reverse")}
+                          onClick={() => {
+                            if (reverseConfirmKey === posKey) {
+                              setReverseConfirmKey(null);
+                              if (tileLivePos) {
+                                void onReverseVenuePosition?.(tileLivePos);
+                              } else if (tilePaperPos) {
+                                onReversePaperPosition?.(tilePaperPos.id);
+                              }
+                            } else {
+                              setReverseConfirmKey(posKey);
                             }
-                          } else {
-                            setReverseConfirmKey(posKey);
+                          }}
+                        >
+                          {reverseConfirmKey === posKey ? t("Confirm") : "Rev"}
+                        </button>
+                      )}
+                    {(isLive ? onCloseVenuePosition : onClosePaperPosition) && (
+                      <button
+                        type="button"
+                        className="trd-chart-pos-btn is-close"
+                        aria-label={t("Close")}
+                        title={t("Close")}
+                        onClick={() => {
+                          setReverseConfirmKey(null);
+                          setTpslEditOpen(false);
+                          if (tileLivePos) {
+                            void onCloseVenuePosition?.(tileLivePos);
+                          } else if (tilePaperPos) {
+                            onClosePaperPosition?.(tilePaperPos.id);
                           }
                         }}
                       >
-                        {reverseConfirmKey === posKey ? t("Confirm") : "Rev"}
+                        ×
                       </button>
                     )}
-                  {(isLive ? onCloseVenuePosition : onClosePaperPosition) && (
-                    <button
-                      type="button"
-                      className="trd-chart-pos-btn is-close"
-                      aria-label={t("Close")}
-                      title={t("Close")}
-                      onClick={() => {
-                        setReverseConfirmKey(null);
-                        setTpslEditOpen(false);
-                        if (tileLivePos) {
-                          void onCloseVenuePosition?.(tileLivePos);
-                        } else if (tilePaperPos) {
-                          onClosePaperPosition?.(tilePaperPos.id);
-                        }
-                      }}
-                    >
-                      ×
-                    </button>
-                  )}
+                  </span>
                   {tpslEditOpen && onEditPositionTPSL && (
                     <div className="trade-tile-popover trd-chart-tpsl-pop">
                       <label className="trd-draw-edit-row">
@@ -5924,7 +6295,133 @@ export const ChartTile = memo(function ChartTile({
                   })()}
               </div>
             )}
-          {!isFootprint && !onOpenCopilot && copilotOpen && (
+          {!isFootprint && !showTechnicals && hoveredTradeBadge && (
+            <div
+              className="trd-fill-tooltip"
+              data-testid={`chart-fill-tooltip-${tile.id}`}
+              style={{
+                left: `${Math.max(12, Math.min((tileCanvasRef.current?.clientWidth ?? 420) - 216, hoveredTradeBadge.x - 210 > 12 ? hoveredTradeBadge.x - 210 : hoveredTradeBadge.x + 14))}px`,
+                top: `${Math.max(12, Math.min((tileCanvasRef.current?.clientHeight ?? 260) - 58, hoveredTradeBadge.y - 24))}px`,
+              }}
+            >
+              <div className="trd-fill-tooltip-line mono">
+                {`${hoveredTradeBadge.badge.actionLabel}: ${hoveredTradeBadge.badge.quantity} at ${formatMarketPrice(hoveredTradeBadge.badge.price)}`}
+              </div>
+              {hoveredTradeBadge.badge.pnlUsd !== undefined && (
+                <div
+                  className={`trd-fill-tooltip-pnl mono ${hoveredTradeBadge.badge.pnlUsd >= 0 ? "wt-pos" : "wt-neg"}`}
+                >
+                  {`PnL ${hoveredTradeBadge.badge.pnlUsd >= 0 ? "+" : "-"}$${Math.abs(hoveredTradeBadge.badge.pnlUsd).toFixed(2)}`}
+                </div>
+              )}
+            </div>
+          )}
+
+          {!isFootprint &&
+            !showTechnicals &&
+            aiRange &&
+            !copilotOpen &&
+            (() => {
+              void inlinePosTick;
+              const hostW = tileCanvasRef.current?.clientWidth ?? 520;
+              const rawLeftX =
+                chartHandleRef.current?.timeToX?.(aiRange.startTime) ??
+                hostW * 0.52;
+              const menuW = 248;
+              const preferredLeft =
+                rawLeftX - menuW - 14 >= 12
+                  ? rawLeftX - menuW - 14
+                  : Math.min(hostW - menuW - 12, Math.max(12, rawLeftX + 14));
+              const pctVal = aiTelemetryPacket?.pctChange ?? 0;
+              const pctSign = pctVal >= 0 ? "+" : "";
+              const barCnt = aiTelemetryPacket?.barCount ?? 0;
+              return (
+                <div
+                  className="trd-ai-range-menu"
+                  data-ai-range-ui="true"
+                  data-testid={`chart-ai-range-menu-${tile.id}`}
+                  style={{ left: `${Math.round(preferredLeft)}px` }}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="trd-ai-range-menu-head">
+                    <span className="mono subtle">
+                      {`${barCnt} ${t("bars")} · ${pctSign}${pctVal.toFixed(2)}%`}
+                    </span>
+                    <button
+                      type="button"
+                      className="trd-ai-range-menu-close"
+                      data-testid={`chart-ai-range-close-${tile.id}`}
+                      aria-label={t("Close")}
+                      onClick={() => {
+                        setAiRange(null);
+                        setAiRangeQuestion("");
+                      }}
+                    >
+                      <X size={12} aria-hidden="true" />
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    className="trd-ai-range-action"
+                    data-testid={`chart-ai-quick-explain-${tile.id}`}
+                    onClick={() =>
+                      submitAiRangePrompt(t("Explain this price move"))
+                    }
+                  >
+                    <Sparkles size={13} aria-hidden="true" />
+                    <span>{t("Explain this price move")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="trd-ai-range-action"
+                    data-testid={`chart-ai-quick-events-${tile.id}`}
+                    onClick={() =>
+                      submitAiRangePrompt(t("Find events behind this move"))
+                    }
+                  >
+                    <Sparkles size={13} aria-hidden="true" />
+                    <span>{t("Find events behind this move")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="trd-ai-range-action"
+                    data-testid={`chart-ai-quick-technicals-${tile.id}`}
+                    onClick={() =>
+                      submitAiRangePrompt(t("Analyze technicals in this area"))
+                    }
+                  >
+                    <Sparkles size={13} aria-hidden="true" />
+                    <span>{t("Analyze technicals in this area")}</span>
+                  </button>
+                  <form
+                    className="trd-ai-range-input-row"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      submitAiRangePrompt(aiRangeQuestion);
+                    }}
+                  >
+                    <input
+                      type="text"
+                      data-testid={`chart-ai-range-input-${tile.id}`}
+                      placeholder={t("Ask about this range...")}
+                      value={aiRangeQuestion}
+                      onChange={(e) => setAiRangeQuestion(e.target.value)}
+                    />
+                    <button
+                      type="submit"
+                      className="trd-ai-range-send"
+                      data-testid={`chart-ai-range-send-${tile.id}`}
+                      aria-label={t("Send")}
+                      disabled={!aiRangeQuestion.trim()}
+                    >
+                      <ArrowUp size={13} aria-hidden="true" />
+                    </button>
+                  </form>
+                </div>
+              );
+            })()}
+
+          {!isFootprint && copilotOpen && (
             <Suspense fallback={null}>
               <ChartCopilotPanel
                 tileId={tile.id}
@@ -5932,25 +6429,34 @@ export const ChartTile = memo(function ChartTile({
                 symbol={tile.symbol}
                 interval={tile.interval}
                 candles={displayCandles}
-                drawings={activeDrawings}
-                scriptName={
-                  labScripts.find((s) => s.id === tile.scriptId)?.name
-                }
-                scriptSignals={displayScript.signals}
-                replayActive={replayActive}
-                accountEquityUsd={accountEquityUsd}
-                livePositionSummary={
-                  tileLivePos
-                    ? `${tileLivePos.side.toUpperCase()} ${tileLivePos.quantity} @ ${tileLivePos.entryPrice}`
-                    : tilePaperPos
-                      ? `${tilePaperPos.side.toUpperCase()} ${tilePaperPos.quantity} @ ${tilePaperPos.entryPrice}`
-                      : undefined
+                aiRange={aiRange}
+                activeContext={aiTelemetryPacket}
+                pendingQuery={floatingCopilotQuery}
+                floating={true}
+                onClearRange={() => setAiRange(null)}
+                onToggleRangeSelect={toggleAiRangeMode}
+                onDockToTrade={
+                  onDockCopilotToTrade
+                    ? () => {
+                        setCopilotOpen(false);
+                        if (aiTelemetryPacket) {
+                          onDockCopilotToTrade(aiTelemetryPacket);
+                        } else {
+                          onDockCopilotToTrade(
+                            buildRangeChartContext({
+                              venue: tile.venue,
+                              symbol: tile.symbol,
+                              interval: tile.interval,
+                              candles: displayCandles,
+                              aiRange,
+                            }),
+                          );
+                        }
+                      }
+                    : undefined
                 }
                 onClose={() => setCopilotOpen(false)}
-                onPickPrice={onPickPrice}
-                onPrefillBracketOrder={onPrefillBracketOrder}
                 onOpenInChat={onOpenCopilotChat}
-                onOpenWorkflowGrid={onOpenWorkflowGrid}
                 onCaptureChartImage={stableCaptureChartImage.current}
               />
             </Suspense>
@@ -6228,6 +6734,12 @@ export const ChartTile = memo(function ChartTile({
               onUpdateDrawing={onUpdateDrawing}
               onUpdateDrawingFull={onUpdateDrawingFull}
               onSelectDrawing={setSelectedDrawingId}
+              aiRange={aiRange}
+              onChangeAiRange={(next) => {
+                setAiRange(next);
+                scheduleInlinePosSync();
+              }}
+              onHoverTradeBadge={setHoveredTradeBadge}
               onMeasureChange={setMeasureReadout}
               onRequestModifyLine={(req) => {
                 if (
@@ -6679,53 +7191,75 @@ export const ChartTile = memo(function ChartTile({
                   )}
                 </div>
               )}
+            </>
+          )}
+        </div>
+      </div>
 
-              {/* Bottom price-axis micro-bar: Auto | Log | % | Inv */}
-              {chartAppearance.scales.scaleModesVisibility !== "hidden" && (
+      {!isFootprint && !showTechnicals && (
+        <footer
+          className="trd-chart-footer"
+          data-testid={`chart-footer-${tile.id}`}
+        >
+          <div
+            className="trd-chart-footer-ranges"
+            role="group"
+            aria-label={t("Chart range")}
+          >
+            {CHART_RANGE_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                className={`trd-chart-footer-btn mono ${activeRangePreset === preset.id ? "is-active" : ""}`}
+                data-testid={`chart-range-preset-${preset.id}-${tile.id}`}
+                onClick={() => {
+                  setActiveRangePreset(preset.id);
+                  chartHandleRef.current?.setRangeWindow?.(preset.spanSec);
+                  if (preset.spanSec > 0 && displayCandles.length > 0) {
+                    const earliest = displayCandles[0].time;
+                    const targetFrom =
+                      displayCandles[displayCandles.length - 1].time -
+                      preset.spanSec;
+                    if (earliest > targetFrom) {
+                      handleLoadMoreHistory(earliest);
+                    }
+                  }
+                }}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+          <div className="trd-chart-footer-right">
+            <button
+              type="button"
+              className="trd-chart-footer-clock mono"
+              data-testid={`chart-footer-clock-${tile.id}`}
+              title={t("Timezone — open chart settings")}
+              onClick={() => {
+                setChartSettingsTab("symbol");
+                setChartSettingsOpen(true);
+              }}
+            >
+              <span ref={footerClockRef}>
+                {formatChartFooterClock(
+                  new Date(),
+                  chartAppearance.symbol.timezone,
+                )}
+              </span>
+            </button>
+            {chartAppearance.scales.scaleModesVisibility !== "hidden" && (
+              <>
+                <span className="trd-chart-footer-sep" aria-hidden="true" />
                 <div
-                  className={`trd-axis-scale-bar ${
-                    chartAppearance.scales.placement === "left"
-                      ? "is-left"
-                      : "is-right"
-                  } ${
-                    chartAppearance.scales.scaleModesVisibility === "always" ||
-                    tile.priceScaleMode !== "normal" ||
-                    tile.invertScale
-                      ? "is-always"
-                      : ""
-                  }`}
+                  className="trd-chart-footer-scales"
                   role="group"
                   aria-label={t("Price scale")}
                   data-testid={`chart-scale-bar-${tile.id}`}
                 >
                   <button
                     type="button"
-                    className="trd-axis-scale-btn mono"
-                    data-testid={`chart-scale-auto-${tile.id}`}
-                    title={t("Auto scale & reset view")}
-                    onClick={() => chartHandleRef.current?.resetView()}
-                  >
-                    A
-                  </button>
-                  <button
-                    type="button"
-                    className={`trd-axis-scale-btn mono ${tile.priceScaleMode === "log" ? "is-active" : ""}`}
-                    data-testid={`chart-scale-log-${tile.id}`}
-                    title={t("Logarithmic")}
-                    aria-pressed={tile.priceScaleMode === "log"}
-                    onClick={() =>
-                      onChangeTile({
-                        ...tile,
-                        priceScaleMode:
-                          tile.priceScaleMode === "log" ? "normal" : "log",
-                      })
-                    }
-                  >
-                    Log
-                  </button>
-                  <button
-                    type="button"
-                    className={`trd-axis-scale-btn mono ${tile.priceScaleMode === "pct" ? "is-active" : ""}`}
+                    className={`trd-chart-footer-btn mono ${tile.priceScaleMode === "pct" ? "is-active" : ""}`}
                     data-testid={`chart-scale-pct-${tile.id}`}
                     title={t("Percentage")}
                     aria-pressed={tile.priceScaleMode === "pct"}
@@ -6741,7 +7275,35 @@ export const ChartTile = memo(function ChartTile({
                   </button>
                   <button
                     type="button"
-                    className={`trd-axis-scale-btn mono ${tile.invertScale ? "is-active" : ""}`}
+                    className={`trd-chart-footer-btn mono ${tile.priceScaleMode === "log" ? "is-active" : ""}`}
+                    data-testid={`chart-scale-log-${tile.id}`}
+                    title={t("Logarithmic")}
+                    aria-pressed={tile.priceScaleMode === "log"}
+                    onClick={() =>
+                      onChangeTile({
+                        ...tile,
+                        priceScaleMode:
+                          tile.priceScaleMode === "log" ? "normal" : "log",
+                      })
+                    }
+                  >
+                    log
+                  </button>
+                  <button
+                    type="button"
+                    className="trd-chart-footer-btn mono"
+                    data-testid={`chart-scale-auto-${tile.id}`}
+                    title={t("Auto scale & reset view")}
+                    onClick={() => {
+                      setActiveRangePreset("");
+                      chartHandleRef.current?.resetView();
+                    }}
+                  >
+                    auto
+                  </button>
+                  <button
+                    type="button"
+                    className={`trd-chart-footer-btn mono ${tile.invertScale ? "is-active" : ""}`}
                     data-testid={`chart-scale-inv-${tile.id}`}
                     title={t("Invert scale")}
                     aria-pressed={Boolean(tile.invertScale)}
@@ -6752,14 +7314,14 @@ export const ChartTile = memo(function ChartTile({
                       })
                     }
                   >
-                    Inv
+                    inv
                   </button>
                 </div>
-              )}
-            </>
-          )}
-        </div>
-      </div>
+              </>
+            )}
+          </div>
+        </footer>
+      )}
 
       {chartSettingsOpen && (
         <ChartSettingsModal
@@ -6781,10 +7343,6 @@ export const ChartTile = memo(function ChartTile({
               : undefined
           }
           onResetView={() => chartHandleRef.current?.resetView()}
-          onOpenCopilot={() => {
-            if (onOpenCopilot) onOpenCopilot();
-            else setCopilotOpen((v) => !v);
-          }}
           onClose={() => setChartSettingsOpen(false)}
         />
       )}

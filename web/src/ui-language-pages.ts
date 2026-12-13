@@ -14186,4 +14186,103 @@ export const pageCopy = {
     "点击或拖拽起点 → 终点 · Esc",
     "시작 → 끝을 클릭하거나 드래그 · Esc",
   ],
+  "AI Copilot — select chart range": [
+    "AI-копилот — выбрать диапазон графика",
+    "Copiloto IA — seleccionar rango del gráfico",
+    "AI 助手 — 选择图表区间",
+    "AI 코파일럿 — 차트 구간 선택",
+  ],
+  "Explain this price move": [
+    "Объяснить это движение цены",
+    "Explicar este movimiento de precio",
+    "解释此段价格波动",
+    "이 가격 움직임 설명",
+  ],
+  "Find events behind this move": [
+    "Найти события за этим движением",
+    "Buscar eventos detrás de este movimiento",
+    "查找引发此波动的事件",
+    "이 움직임의 배경 이벤트 찾기",
+  ],
+  "Analyze technicals in this area": [
+    "Разобрать технику в этой зоне",
+    "Analizar los técnicos en esta zona",
+    "分析此区域的技术指标",
+    "이 구간 기술적 분석",
+  ],
+  "Ask about this range...": [
+    "Спросить об этом диапазоне...",
+    "Preguntar sobre este rango...",
+    "询问此区间...",
+    "이 구간에 대해 질문...",
+  ],
+  "Chart range": [
+    "Диапазон графика",
+    "Rango del gráfico",
+    "图表区间",
+    "차트 구간",
+  ],
+  "Timezone — open chart settings": [
+    "Часовой пояс — открыть настройки графика",
+    "Zona horaria — abrir ajustes del gráfico",
+    "时区 — 打开图表设置",
+    "시간대 — 차트 설정 열기",
+  ],
+  "Dock beside Trade": [
+    "Закрепить рядом с Trade",
+    "Acoplar junto a Trade",
+    "停靠在 Trade 旁",
+    "Trade 옆에 고정",
+  ],
+  "Clear range": [
+    "Сбросить диапазон",
+    "Limpiar rango",
+    "清除区间",
+    "구간 지우기",
+  ],
+  "Select range": [
+    "Выбрать диапазон",
+    "Seleccionar rango",
+    "选择区间",
+    "구간 선택",
+  ],
+  "Connect an AI provider": [
+    "Подключите AI-провайдера",
+    "Conecta un proveedor de IA",
+    "连接 AI 提供商",
+    "AI 제공자 연결",
+  ],
+  "Connect an AI provider in Data & APIs first": [
+    "Сначала подключите AI-провайдера в Data & APIs",
+    "Primero conecta un proveedor de IA en Datos y APIs",
+    "请先在数据与 API 中连接 AI 提供商",
+    "먼저 데이터 및 API에서 AI 제공자를 연결하세요",
+  ],
+  "Ask anything about the highlighted chart range:": [
+    "Спросите что угодно о выделенном диапазоне графика:",
+    "Pregunta cualquier cosa sobre el rango resaltado del gráfico:",
+    "关于高亮图表区间可任意提问：",
+    "강조된 차트 구간에 대해 무엇이든 질문하세요:",
+  ],
+  "Highlight a range on the chart or ask about active indicators, layers, and news:":
+    [
+      "Выделите диапазон на графике или спросите об активных индикаторах, слоях и новостях:",
+      "Resalta un rango en el gráfico o pregunta por indicadores, capas y noticias activas:",
+      "在图表上高亮选择区间，或询问当前启用的指标、图层和新闻：",
+      "차트에서 구간을 선택하거나 활성 지표, 레이어, 뉴스에 대해 질문하세요:",
+    ],
+  "Link an AI provider in Data & APIs to analyze selected chart ranges, active indicators, strategies, and news catalysts.":
+    [
+      "Подключите AI-провайдера в Data & APIs для анализа выбранных диапазонов, активных индикаторов, стратегий и новостных катализаторов.",
+      "Vincula un proveedor de IA en Datos y APIs para analizar rangos seleccionados, indicadores activos, estrategias y catalizadores de noticias.",
+      "在数据与 API 中关联 AI 提供商，即可分析所选图表区间、启用指标、策略和新闻催化事件。",
+      "데이터 및 API에서 AI 제공자를 연결해 선택한 차트 구간, 활성 지표, 전략 및 뉴스 이벤트를 분석하세요.",
+    ],
+  "Selected range, active indicators, layers, news & positions are injected automatically":
+    [
+      "Выбранный диапазон, активные индикаторы, слои, новости и позиции передаются автоматически",
+      "El rango seleccionado, indicadores activos, capas, noticias y posiciones se inyectan automáticamente",
+      "所选区间、启用指标、图层、新闻与持仓数据将自动注入上下文",
+      "선택 구간, 활성 지표, 레이어, 뉴스 및 포지션 정보가 자동으로 주입됩니다",
+    ],
 } satisfies Record<string, [string, string, string, string]>;
