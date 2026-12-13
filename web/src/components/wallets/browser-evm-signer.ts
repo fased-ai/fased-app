@@ -212,18 +212,68 @@ export async function discoverBrowserEvmProviders(
   return list;
 }
 
+function mergeUniqueAddresses(...lists: string[][]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const list of lists) {
+    for (const raw of list) {
+      const clean = typeof raw === "string" ? raw.trim() : "";
+      if (!clean) continue;
+      const lower = clean.toLowerCase();
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+function extractPermittedAccounts(perms: unknown): string[] {
+  if (!Array.isArray(perms)) return [];
+  const out: string[] = [];
+  for (const item of perms) {
+    if (!item || typeof item !== "object") continue;
+    const perm = item as {
+      parentCapability?: unknown;
+      caveats?: Array<{ type?: unknown; value?: unknown }>;
+    };
+    if (perm.parentCapability !== "eth_accounts") continue;
+    if (!Array.isArray(perm.caveats)) continue;
+    for (const cav of perm.caveats) {
+      if (
+        cav &&
+        cav.type === "restrictReturnedAccounts" &&
+        Array.isArray(cav.value)
+      ) {
+        for (const addr of cav.value) {
+          if (typeof addr === "string" && addr.trim().length > 0) {
+            out.push(addr.trim());
+          }
+        }
+      }
+    }
+  }
+  return mergeUniqueAddresses(out);
+}
+
+export async function probeBrowserEvmProviders(
+  providers: DiscoveredEvmProvider[],
+): Promise<Array<{ entry: DiscoveredEvmProvider; accounts: string[] }>> {
+  return await Promise.all(
+    providers.map(async (entry) => ({
+      entry,
+      accounts: await readAccountsQuietly(entry.provider),
+    })),
+  );
+}
+
 export async function findConnectedBrowserEvmProvider(
   providers: DiscoveredEvmProvider[],
   expectedAddress?: string,
 ): Promise<DiscoveredEvmProvider | null> {
   const want = (expectedAddress || "").trim().toLowerCase();
   if (!want || providers.length === 0) return null;
-  const probed = await Promise.all(
-    providers.map(async (entry) => ({
-      entry,
-      accounts: await readAccountsQuietly(entry.provider),
-    })),
-  );
+  const probed = await probeBrowserEvmProviders(providers);
   const exactMatch = probed.find((item) =>
     item.accounts.some((addr) => addr.trim().toLowerCase() === want),
   );
@@ -234,19 +284,29 @@ async function readAccountsQuietly(
   provider: BrowserEthereumProvider,
   timeoutMs = 350,
 ): Promise<string[]> {
-  try {
-    const res = await Promise.race([
-      provider.request({ method: "eth_accounts" }),
-      new Promise<unknown>((resolve) =>
-        setTimeout(() => resolve([]), timeoutMs),
-      ),
-    ]);
-    return Array.isArray(res)
-      ? res.filter((x): x is string => typeof x === "string" && x.length > 0)
-      : [];
-  } catch {
-    return [];
-  }
+  const readOne = async (method: string): Promise<unknown> => {
+    try {
+      return await Promise.race([
+        provider.request({ method }),
+        new Promise<unknown>((resolve) =>
+          setTimeout(() => resolve([]), timeoutMs),
+        ),
+      ]);
+    } catch {
+      return [];
+    }
+  };
+  const [rawAccts, rawPerms] = await Promise.all([
+    readOne("eth_accounts"),
+    readOne("wallet_getPermissions"),
+  ]);
+  const direct = Array.isArray(rawAccts)
+    ? rawAccts.filter(
+        (x): x is string => typeof x === "string" && x.trim().length > 0,
+      )
+    : [];
+  const permitted = extractPermittedAccounts(rawPerms);
+  return mergeUniqueAddresses(direct, permitted);
 }
 
 export async function pickBrowserEvmProvider(
@@ -383,33 +443,54 @@ export async function ensureArbitrumChain(
 async function resolveSignerAddress(
   provider: BrowserEthereumProvider,
   expectedAddress?: string,
+  providerName?: string,
 ): Promise<string> {
+  const walletLabel =
+    (providerName || "").trim() || providerLabel(provider).name;
   const readRequested = async (): Promise<string[]> => {
     const raw = (await provider.request({
       method: "eth_requestAccounts",
     })) as string[];
-    return Array.isArray(raw)
+    const direct = Array.isArray(raw)
       ? raw.filter(
           (x): x is string => typeof x === "string" && x.trim().length > 0,
         )
       : [];
+    const quiet = await readAccountsQuietly(provider, 250);
+    return mergeUniqueAddresses(direct, quiet);
   };
-  let accounts = await readRequested();
   const want = (expectedAddress || "").trim().toLowerCase();
+  if (want) {
+    // Check already-permitted accounts first (including multi-account MetaMask
+    // wallet_getPermissions caveats) so switching between Hyperliquid and Lighter
+    // accounts inside the same wallet works with zero re-prompting.
+    const alreadyAuthorized = await readAccountsQuietly(provider, 350);
+    const alreadyMatched = alreadyAuthorized.find(
+      (a) => a.trim().toLowerCase() === want,
+    );
+    if (alreadyMatched) return alreadyMatched;
+  }
+
+  let accounts = await readRequested();
   if (want) {
     const matched = accounts.find((a) => a.trim().toLowerCase() === want);
     if (matched) return matched;
     // When the site was previously connected to a different account (e.g. Account 1
     // for Hyperliquid while Lighter uses Account 2), eth_requestAccounts silently
     // returns only the previously-permitted account. Trigger wallet_requestPermissions
-    // so MetaMask/Rabby/Phantom opens its account-selection popup directly.
+    // so MetaMask/Rabby opens its multi-account selector directly.
+    let permPrompted = false;
     try {
-      await provider.request({
+      const startedAt = Date.now();
+      const permRes = await provider.request({
         method: "wallet_requestPermissions",
         params: [{ eth_accounts: {} }],
       });
-      accounts = await readRequested();
-      const matchedAfterPerm = accounts.find(
+      permPrompted = Date.now() - startedAt >= 250;
+      const fromPerm = extractPermittedAccounts(permRes);
+      const afterPerm = mergeUniqueAddresses(fromPerm, await readRequested());
+      accounts = afterPerm;
+      const matchedAfterPerm = afterPerm.find(
         (a) => a.trim().toLowerCase() === want,
       );
       if (matchedAfterPerm) return matchedAfterPerm;
@@ -417,11 +498,34 @@ async function resolveSignerAddress(
       if (extractWalletErrorCode(permErr) === 4001) {
         throw permErr;
       }
-      // Some wallets do not implement wallet_requestPermissions; fall through to clear mismatch error.
+      // Wallet may not implement wallet_requestPermissions; try revoke fallback below.
     }
+
+    // If wallet_requestPermissions was unsupported or auto-resolved silently without
+    // showing an account picker, revoke eth_accounts permission and re-request so the
+    // wallet extension opens its full account checklist.
+    if (!permPrompted) {
+      try {
+        await provider.request({
+          method: "wallet_revokePermissions",
+          params: [{ eth_accounts: {} }],
+        });
+        await new Promise((r) => setTimeout(r, 120));
+        accounts = await readRequested();
+        const matchedAfterRevoke = accounts.find(
+          (a) => a.trim().toLowerCase() === want,
+        );
+        if (matchedAfterRevoke) return matchedAfterRevoke;
+      } catch (revokeErr) {
+        if (extractWalletErrorCode(revokeErr) === 4001) {
+          throw revokeErr;
+        }
+      }
+    }
+
     if (accounts.length > 0) {
       throw new Error(
-        `Connected wallet (${shortAddr(accounts[0])}) does not match Main address (${shortAddr(expectedAddress || "")}). Connect/select ${shortAddr(expectedAddress || "")} in your wallet extension and retry.`,
+        `${walletLabel} is connected to ${shortAddr(accounts[0])}, not ${shortAddr(expectedAddress || "")}. In ${walletLabel}, connect/check ${shortAddr(expectedAddress || "")} for this site (you can check multiple accounts to use both Hyperliquid and Lighter at once), then retry.`,
       );
     }
     throw new Error("No account connected in browser wallet");
@@ -443,6 +547,7 @@ async function reauthorizeAccountForActiveChain(
   provider: BrowserEthereumProvider,
   network: string | undefined,
   expectedAddress: string | undefined,
+  providerName?: string,
 ): Promise<string> {
   try {
     await provider.request({
@@ -463,7 +568,11 @@ async function reauthorizeAccountForActiveChain(
       }
     }
   }
-  const signerAddr = await resolveSignerAddress(provider, expectedAddress);
+  const signerAddr = await resolveSignerAddress(
+    provider,
+    expectedAddress,
+    providerName,
+  );
   if (network) {
     await ensureArbitrumChain(provider, network);
   }
@@ -475,14 +584,21 @@ export async function signEip712WithBrowserWallet(opts: {
   network?: string;
   typedData: Record<string, unknown>;
   provider?: BrowserEthereumProvider;
+  providerName?: string;
 }): Promise<{ r: string; s: string; v: number; signerAddr: string }> {
-  const provider =
-    opts.provider ??
-    (await pickBrowserEvmProvider(opts.expectedAddress))?.provider;
+  const picked = opts.provider
+    ? null
+    : await pickBrowserEvmProvider(opts.expectedAddress);
+  const provider = opts.provider ?? picked?.provider;
+  const providerName = opts.providerName ?? picked?.name;
   if (!provider) {
     throw new NoBrowserWalletError();
   }
-  let signerAddr = await resolveSignerAddress(provider, opts.expectedAddress);
+  let signerAddr = await resolveSignerAddress(
+    provider,
+    opts.expectedAddress,
+    providerName,
+  );
   await ensureArbitrumChain(provider, opts.network);
   const serialized = JSON.stringify(opts.typedData);
 
@@ -500,6 +616,7 @@ export async function signEip712WithBrowserWallet(opts: {
       provider,
       opts.network,
       opts.expectedAddress,
+      providerName,
     );
     sigHex = (await provider.request({
       method: "eth_signTypedData_v4",
@@ -517,14 +634,21 @@ export async function sendArbitrumTxWithBrowserWallet(opts: {
   data: string;
   value?: string;
   provider?: BrowserEthereumProvider;
+  providerName?: string;
 }): Promise<{ txHash: string; signerAddr: string }> {
-  const provider =
-    opts.provider ??
-    (await pickBrowserEvmProvider(opts.expectedAddress))?.provider;
+  const picked = opts.provider
+    ? null
+    : await pickBrowserEvmProvider(opts.expectedAddress);
+  const provider = opts.provider ?? picked?.provider;
+  const providerName = opts.providerName ?? picked?.name;
   if (!provider) {
     throw new NoBrowserWalletError();
   }
-  let signerAddr = await resolveSignerAddress(provider, opts.expectedAddress);
+  let signerAddr = await resolveSignerAddress(
+    provider,
+    opts.expectedAddress,
+    providerName,
+  );
   await ensureArbitrumChain(provider, opts.network);
 
   const sendOnce = (from: string) =>
@@ -551,6 +675,7 @@ export async function sendArbitrumTxWithBrowserWallet(opts: {
       provider,
       opts.network,
       opts.expectedAddress,
+      providerName,
     );
     txHash = await sendOnce(signerAddr);
   }
@@ -561,14 +686,21 @@ export async function signPersonalMessageWithBrowserWallet(opts: {
   expectedAddress?: string;
   message: string;
   provider?: BrowserEthereumProvider;
+  providerName?: string;
 }): Promise<{ signature: string; signerAddr: string }> {
-  const provider =
-    opts.provider ??
-    (await pickBrowserEvmProvider(opts.expectedAddress))?.provider;
+  const picked = opts.provider
+    ? null
+    : await pickBrowserEvmProvider(opts.expectedAddress);
+  const provider = opts.provider ?? picked?.provider;
+  const providerName = opts.providerName ?? picked?.name;
   if (!provider) {
     throw new NoBrowserWalletError();
   }
-  let signerAddr = await resolveSignerAddress(provider, opts.expectedAddress);
+  let signerAddr = await resolveSignerAddress(
+    provider,
+    opts.expectedAddress,
+    providerName,
+  );
 
   let signature: string;
   try {
@@ -584,6 +716,7 @@ export async function signPersonalMessageWithBrowserWallet(opts: {
       provider,
       undefined,
       opts.expectedAddress,
+      providerName,
     );
     signature = (await provider.request({
       method: "personal_sign",

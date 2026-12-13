@@ -100,6 +100,7 @@ import {
   buildChartOrderPillItems,
   canSnapToBreakeven,
   findVenuePositionTpSl,
+  formatCompactOwnQty,
 } from "./trader-edge-helpers";
 import {
   computeReplayStats,
@@ -613,6 +614,10 @@ export const ChartTile = memo(function ChartTile({
   const [visibilityNonce, setVisibilityNonce] = useState(0);
   const [pendingModify, setPendingModify] =
     useState<ChartLineModifyRequest | null>(null);
+  const [dragPillPreview, setDragPillPreview] = useState<{
+    pillKey: string;
+    price: number;
+  } | null>(null);
   const [modifyBusy, setModifyBusy] = useState(false);
   const [rrRiskPct, setRrRiskPct] = useState(1);
   const [reverseConfirmKey, setReverseConfirmKey] = useState<string | null>(
@@ -5249,7 +5254,8 @@ export const ChartTile = memo(function ChartTile({
           data-testid={`chart-drag-confirm-${tile.id}`}
         >
           <span className="mono">
-            {t("Move")} {pendingModify.symbol}{" "}
+            {t("Move")} {pendingModify.symbol}
+            {pendingModify.dragLabel ? ` ${pendingModify.dragLabel}` : ""}{" "}
             {formatMarketPrice(pendingModify.oldPrice)} →{" "}
             {formatMarketPrice(pendingModify.newPrice)}
             {pendingModify.previewLabel
@@ -5785,12 +5791,13 @@ export const ChartTile = memo(function ChartTile({
                     slPrice: tilePaperPos?.stopPrice,
                   };
               const isEditingPos = tpslEditOpen || reverseConfirmKey === posKey;
+              const qtyDisplay = formatCompactOwnQty(qtyVal) || String(qtyVal);
               return (
                 <div
                   className={`trd-chart-pos-pill ${sideLong ? "is-long" : "is-short"}${isEditingPos ? " is-editing" : ""}`}
                   data-testid={`chart-inline-pos-${tile.id}`}
                   style={{ top: `${pillTop}px` }}
-                  title={`${sideLong ? "LONG" : "SHORT"} ${qtyVal}${levVal > 1 ? ` · ${levVal}x` : ""} @ ${formatMarketPrice(entryPx)}`}
+                  title={`${sideLong ? "LONG" : "SHORT"} ${qtyDisplay}${levVal > 1 ? ` · ${levVal}x` : ""} @ ${formatMarketPrice(entryPx)}`}
                 >
                   <span className="trd-chart-pos-pnl-cell mono">
                     <span className="trd-chart-pos-pnl-tag">PNL</span>
@@ -5821,7 +5828,7 @@ export const ChartTile = memo(function ChartTile({
                       })()}
                     </strong>
                   </span>
-                  <span className="trd-chart-pos-qty mono">{qtyVal}</span>
+                  <span className="trd-chart-pos-qty mono">{qtyDisplay}</span>
                   <span className="trd-chart-pos-actions">
                     {onEditPositionTPSL && (
                       <button
@@ -6014,7 +6021,7 @@ export const ChartTile = memo(function ChartTile({
                 paperPositions,
                 venueOrders,
                 tradePlans,
-                maxPills: 6,
+                maxPills: 10,
               });
               if (pills.length === 0) return null;
               const hostH = tileCanvasRef.current?.clientHeight || 260;
@@ -6037,8 +6044,14 @@ export const ChartTile = memo(function ChartTile({
                   : [];
               const placed = pills
                 .map((item) => {
+                  const effPrice =
+                    dragPillPreview?.pillKey === item.key
+                      ? dragPillPreview.price
+                      : pendingModify?.pillKey === item.key
+                        ? pendingModify.newPrice
+                        : item.price;
                   const rawY =
-                    chartHandleRef.current?.priceToY(item.price) ?? null;
+                    chartHandleRef.current?.priceToY(effPrice) ?? null;
                   if (rawY === null || rawY < 16 || rawY > hostH - 22) {
                     return null;
                   }
@@ -6052,16 +6065,25 @@ export const ChartTile = memo(function ChartTile({
                     }
                   }
                   usedYs.push(top);
-                  return { item, top };
+                  return {
+                    item,
+                    top,
+                    effPrice,
+                    isDragging: dragPillPreview?.pillKey === item.key,
+                  };
                 })
                 .filter(
                   (
                     entry,
-                  ): entry is { item: (typeof pills)[number]; top: number } =>
-                    entry !== null,
+                  ): entry is {
+                    item: (typeof pills)[number];
+                    top: number;
+                    effPrice: number;
+                    isDragging: boolean;
+                  } => entry !== null,
                 );
               if (placed.length === 0) return null;
-              return placed.map(({ item, top }) => {
+              return placed.map(({ item, top, effPrice, isDragging }) => {
                 const canCancel =
                   item.cancellable &&
                   Boolean(item.cancelId) &&
@@ -6073,10 +6095,29 @@ export const ChartTile = memo(function ChartTile({
                 return (
                   <div
                     key={item.key}
-                    className={`trd-chart-order-pill is-${item.tone}`}
+                    className={`trd-chart-order-pill is-${item.tone}${item.draggable ? " is-draggable" : ""}${isDragging ? " is-dragging" : ""}`}
                     data-testid={`chart-order-pill-${tile.id}`}
+                    data-pill-key={item.key}
                     style={{ top: `${top}px` }}
-                    title={`${item.label} ${item.qtyText} @ ${formatMarketPrice(item.price)}`}
+                    title={`${item.label} ${item.qtyText} @ ${formatMarketPrice(effPrice)}${item.draggable ? ` · ${t("Drag vertically to move")}` : ""}`}
+                    onPointerDown={(e) => {
+                      if (!item.draggable || e.button !== 0) return;
+                      if (
+                        e.target instanceof Element &&
+                        e.target.closest("button, .trd-chart-order-actions")
+                      ) {
+                        return;
+                      }
+                      const started =
+                        chartHandleRef.current?.startLineDragByKey?.(
+                          item.key,
+                          e.pointerId,
+                        );
+                      if (started) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                      }
+                    }}
                   >
                     <span className="trd-chart-order-tag mono">
                       {item.label}
@@ -7166,6 +7207,7 @@ export const ChartTile = memo(function ChartTile({
               onHoverTradeBadge={setHoveredTradeBadge}
               onMeasureChange={setMeasureReadout}
               onRequestModifyLine={(req) => {
+                setDragPillPreview(null);
                 if (
                   chartAppearance.trading.oneClickTrading &&
                   onApplyModifyLine
@@ -7180,6 +7222,7 @@ export const ChartTile = memo(function ChartTile({
                   return req;
                 });
               }}
+              onDragPricePreview={setDragPillPreview}
               onHoverPriceY={(info) => {
                 const btn = axisPlusBtnRef.current;
                 if (!info || !chartAppearance.scales.showPlusButton) {

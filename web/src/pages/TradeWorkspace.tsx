@@ -185,6 +185,7 @@ import {
   updatePaperAccount,
   updatePaperPositionTPSL,
   updateSolanaTrigger,
+  updateTradeOrderPrices,
   type CreateSolanaTriggerRequest,
   type OptimisticTradeOrder,
   type SolanaTrigger,
@@ -3018,6 +3019,7 @@ export function TradeWorkspace() {
               network: acct.network,
               typedData: prep.typedData,
               provider: picked.provider,
+              providerName: picked.name,
             });
             const sub = await approveVenueBuilderFee(core, acct.id, {
               nonce: prep.nonce,
@@ -3341,39 +3343,35 @@ export function TradeWorkspace() {
       if (req.kind === "trade_plan") {
         const orig = trade?.plans.find((p) => p.id === req.id);
         if (!orig) throw new Error(t("Order plan not found"));
-        await cancelTradeOrder(core, req.id);
-        const nextReq: TradeOrderRequest = {
-          venue: orig.venue,
-          symbol: orig.symbol,
-          interval: orig.interval,
-          mode: orig.mode,
-          strategy: orig.strategy,
-          side: orig.side,
-          quantity: orig.quantity,
-          accountId: orig.accountId,
-          executionMode: orig.executionMode === "live" ? "live" : "paper",
-          entryPrice:
-            req.field === "entry" && !req.isTrigger
-              ? req.newPrice
-              : orig.entryPrice,
-          triggerPrice:
-            req.field === "entry" && req.isTrigger
-              ? req.newPrice
-              : orig.triggerPrice,
-          stopPrice: req.field === "stop" ? req.newPrice : orig.stopPrice,
-          targetPrice: req.field === "target" ? req.newPrice : orig.targetPrice,
-          atrMultiplier: orig.atrMultiplier,
-          gridLower: orig.gridLower,
-          gridUpper: orig.gridUpper,
-          gridLevels: orig.gridLevels,
-          slices: orig.slices,
-          intervalSeconds: orig.intervalSeconds,
-          leverage: orig.leverage,
-          marginMode: orig.marginMode,
-          timeInForce: orig.timeInForce,
-          reduceOnly: orig.reduceOnly,
-        };
-        await submitTradeOrder(core, nextReq);
+        const field = req.field ?? (req.isTrigger ? "trigger" : "entry");
+        const patch: {
+          entryPrice?: number;
+          triggerPrice?: number;
+          stopPrice?: number;
+          targetPrice?: number;
+          trailingStopPrice?: number;
+          gridLower?: number;
+          gridUpper?: number;
+        } = {};
+        if (field === "trigger" || (field === "entry" && req.isTrigger)) {
+          patch.triggerPrice = req.newPrice;
+        } else if (field === "entry") {
+          patch.entryPrice = req.newPrice;
+        } else if (field === "stop") {
+          patch.stopPrice = req.newPrice;
+        } else if (field === "target") {
+          patch.targetPrice = req.newPrice;
+        } else if (field === "trailingStop") {
+          patch.trailingStopPrice = req.newPrice;
+        } else if (field === "gridLower") {
+          patch.gridLower = req.newPrice;
+        } else if (field === "gridUpper") {
+          patch.gridUpper = req.newPrice;
+        }
+        await updateTradeOrderPrices(core, req.id, patch);
+        setTradeNotice(
+          `${t("Order modified")}: ${req.symbol}${req.dragLabel ? ` ${req.dragLabel}` : ""}`,
+        );
         await refreshTrade();
         return;
       }

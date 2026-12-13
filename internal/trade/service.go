@@ -1831,6 +1831,152 @@ func (s *Service) CancelPlan(ctx context.Context, id string) (OrderPlan, error) 
 	return cancelledPlan, nil
 }
 
+// PlanPriceUpdate describes an in-place price update for an active simulated
+// order plan (used when dragging order/TP/SL/trigger/grid/trailing lines on chart).
+type PlanPriceUpdate struct {
+	EntryPrice        *float64 `json:"entryPrice,omitempty"`
+	TriggerPrice      *float64 `json:"triggerPrice,omitempty"`
+	StopPrice         *float64 `json:"stopPrice,omitempty"`
+	TargetPrice       *float64 `json:"targetPrice,omitempty"`
+	TrailingStopPrice *float64 `json:"trailingStopPrice,omitempty"`
+	GridLower         *float64 `json:"gridLower,omitempty"`
+	GridUpper         *float64 `json:"gridUpper,omitempty"`
+}
+
+// UpdatePlanPrices modifies price bounds of an active simulated order plan
+// atomically in place without cancelling or re-firing initial fills.
+func (s *Service) UpdatePlanPrices(ctx context.Context, id string, upd PlanPriceUpdate) (OrderPlan, error) {
+	if upd.EntryPrice == nil &&
+		upd.TriggerPrice == nil &&
+		upd.StopPrice == nil &&
+		upd.TargetPrice == nil &&
+		upd.TrailingStopPrice == nil &&
+		upd.GridLower == nil &&
+		upd.GridUpper == nil {
+		return OrderPlan{}, errors.New("at least one price field is required")
+	}
+	for _, ptr := range []*float64{
+		upd.EntryPrice,
+		upd.TriggerPrice,
+		upd.StopPrice,
+		upd.TargetPrice,
+		upd.TrailingStopPrice,
+		upd.GridLower,
+		upd.GridUpper,
+	} {
+		if ptr != nil && !isFinitePositive(*ptr) {
+			return OrderPlan{}, errors.New("updated price must be finite and positive")
+		}
+	}
+
+	s.opMu.Lock()
+	cur, err := s.store.getPlan(ctx, id)
+	if err != nil {
+		s.opMu.Unlock()
+		return OrderPlan{}, err
+	}
+	if cur.Status != StatusActive {
+		s.opMu.Unlock()
+		return OrderPlan{}, fmt.Errorf("plan %s cannot be modified in status %q", cur.ID, cur.Status)
+	}
+	if !cur.Simulated {
+		s.opMu.Unlock()
+		return OrderPlan{}, errors.New("live venue orders must be modified through the venue modify endpoint")
+	}
+
+	if upd.EntryPrice != nil {
+		if cur.FilledQty > 0 && (cur.Strategy == StrategyBracket || cur.Strategy == StrategyDCA || cur.Strategy == StrategyTWAP || cur.Strategy == StrategyTrailingATR) {
+			s.opMu.Unlock()
+			return OrderPlan{}, errors.New("cannot move entry price after order has already filled")
+		}
+		cur.EntryPrice = *upd.EntryPrice
+		if cur.Strategy == StrategyChaseLimit {
+			cur.ChaseMaxPrice = *upd.EntryPrice
+		}
+	}
+	if upd.TriggerPrice != nil {
+		cur.TriggerPrice = *upd.TriggerPrice
+	}
+	if upd.StopPrice != nil {
+		cur.StopPrice = *upd.StopPrice
+	}
+	if upd.TargetPrice != nil {
+		cur.TargetPrice = *upd.TargetPrice
+		if len(cur.TakeProfitLegs) == 1 {
+			cur.TakeProfitLegs[0].Price = *upd.TargetPrice
+		}
+	}
+	if upd.TrailingStopPrice != nil {
+		cur.TrailingStopPrice = *upd.TrailingStopPrice
+		if cur.Strategy == StrategyTrailingPct {
+			ref := cur.TrailPeakPrice
+			if ref <= 0 {
+				ref = cur.MarkPrice
+			}
+			if ref > 0 {
+				pct := math.Abs(ref-*upd.TrailingStopPrice) / ref * 100
+				if pct < 0.1 {
+					pct = 0.1
+				} else if pct > 50.0 {
+					pct = 50.0
+				}
+				cur.TrailPercent = math.Round(pct*100) / 100
+			}
+		}
+	}
+	if upd.GridLower != nil {
+		cur.GridLower = *upd.GridLower
+	}
+	if upd.GridUpper != nil {
+		cur.GridUpper = *upd.GridUpper
+	}
+
+	switch cur.Strategy {
+	case StrategyBracket:
+		if cur.EntryPrice > 0 && cur.StopPrice > 0 && cur.TargetPrice > 0 {
+			if err := validateBracketPrices(cur.Side, cur.EntryPrice, cur.StopPrice, cur.TargetPrice); err != nil {
+				s.opMu.Unlock()
+				return OrderPlan{}, err
+			}
+		}
+	case StrategyOCO:
+		if cur.StopPrice <= 0 || cur.TargetPrice <= 0 || cur.StopPrice == cur.TargetPrice {
+			s.opMu.Unlock()
+			return OrderPlan{}, errors.New("oco strategy requires distinct positive stopPrice and targetPrice")
+		}
+	case StrategyGrid:
+		if cur.GridLower <= 0 || cur.GridUpper <= 0 || cur.GridUpper <= cur.GridLower {
+			s.opMu.Unlock()
+			return OrderPlan{}, errors.New("grid strategy requires gridLower < gridUpper")
+		}
+		if upd.GridLower != nil || upd.GridUpper != nil {
+			ref := cur.MarkPrice
+			if ref <= 0 {
+				ref = (cur.GridLower + cur.GridUpper) / 2
+			}
+			initGridLevels(&cur, ref)
+		}
+	case StrategyScaled:
+		if cur.GridLower <= 0 || cur.GridUpper <= 0 || cur.GridUpper <= cur.GridLower {
+			s.opMu.Unlock()
+			return OrderPlan{}, errors.New("scaled strategy requires gridLower < gridUpper")
+		}
+		if upd.GridLower != nil || upd.GridUpper != nil {
+			initScaledLevels(&cur)
+		}
+	}
+
+	cur.UpdatedAt = s.now().UTC().Unix()
+	if err := s.store.savePlan(ctx, cur); err != nil {
+		s.opMu.Unlock()
+		return OrderPlan{}, err
+	}
+	updatedPlan := cur
+	s.opMu.Unlock()
+	s.notifyPaperStateChanged()
+	return updatedPlan, nil
+}
+
 func isSingleLegVenueStrategy(strategy string) bool {
 	switch strings.ToLower(strings.TrimSpace(strategy)) {
 	case StrategyMarket, StrategyLimit, StrategyStopMarket, StrategyStopLimit, StrategyBracket, StrategyOCO, StrategyChaseLimit:

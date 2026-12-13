@@ -523,6 +523,28 @@ export async function cancelTradeOrder(
   );
 }
 
+export interface TradeOrderPriceUpdate {
+  entryPrice?: number;
+  triggerPrice?: number;
+  stopPrice?: number;
+  targetPrice?: number;
+  trailingStopPrice?: number;
+  gridLower?: number;
+  gridUpper?: number;
+}
+
+export async function updateTradeOrderPrices(
+  core: CoreRequestOnly,
+  id: string,
+  update: TradeOrderPriceUpdate,
+): Promise<TradeOrderPlan> {
+  return core.request<TradeOrderPlan>(
+    `trade/orders/${encodeURIComponent(id)}`,
+    "PATCH",
+    update,
+  );
+}
+
 export async function evaluateTradeOrders(
   core: CoreRequestOnly,
 ): Promise<TradeEvaluateSummary> {

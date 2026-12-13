@@ -32,7 +32,8 @@ export function formatCompactOwnQty(qty: number): string {
   if (abs >= 100) return abs.toFixed(1).replace(/\.0$/, "");
   if (abs >= 1) return abs.toFixed(2).replace(/\.?0+$/, "");
   if (abs >= 0.01) return abs.toFixed(3).replace(/\.?0+$/, "");
-  return abs.toFixed(4).replace(/\.?0+$/, "");
+  if (abs >= 0.0001) return abs.toFixed(5).replace(/\.?0+$/, "");
+  return abs.toFixed(6).replace(/\.?0+$/, "");
 }
 
 function classifyVenueOrderTag(
@@ -419,31 +420,31 @@ export interface ChartOrderPillItem {
   label: string;
   qtyText: string;
   tone: "long" | "short" | "tp" | "sl" | "neutral";
+  draggable?: boolean;
   cancellable: boolean;
   cancelId?: string;
   symbol: string;
 }
 
-function formatPlanPillLabel(
+export function formatPlanPillLabel(
   strategy: string,
   isBuy: boolean,
   isSpot: boolean,
 ): string {
-  const dir = isSpot ? (isBuy ? "BUY" : "SELL") : isBuy ? "LONG" : "SHORT";
   const dirShort = isSpot ? (isBuy ? "B" : "S") : isBuy ? "L" : "S";
   switch (strategy.trim().toLowerCase()) {
     case "limit":
-      return `LIMIT ${dir}`;
+      return `LMT ${dirShort}`;
     case "bracket":
-      return `BRACKET ${dirShort}`;
+      return `BRK ${dirShort}`;
     case "stop_market":
-      return `STOP ${dir}`;
+      return `STOP ${dirShort}`;
     case "stop_limit":
-      return `STOP LMT ${dirShort}`;
+      return "STP LMT";
     case "chase_limit":
       return `CHASE ${dirShort}`;
     case "iceberg":
-      return `ICEBERG ${dirShort}`;
+      return `ICE ${dirShort}`;
     case "trailing_pct":
     case "trailing_atr":
       return `TRAIL ${dirShort}`;
@@ -458,7 +459,7 @@ function formatPlanPillLabel(
     case "grid":
       return `GRID ${dirShort}`;
     default:
-      return `ORDER ${dir}`;
+      return `ORD ${dirShort}`;
   }
 }
 
@@ -486,7 +487,7 @@ export function buildChartOrderPillItems(params: {
     paperPositions,
     venueOrders,
     tradePlans,
-    maxPills = 6,
+    maxPills = 10,
   } = params;
   const symMatch = (targetSym?: string, targetVenue?: string) => {
     if (!targetSym || !symbol) return false;
@@ -530,7 +531,7 @@ export function buildChartOrderPillItems(params: {
         ? "TP"
         : tag === "SL"
           ? "SL"
-          : `STOP ${isSpot ? (isBuy ? "BUY" : "SELL") : isBuy ? "LONG" : "SHORT"}`
+          : `STOP ${isSpot ? (isBuy ? "B" : "S") : isBuy ? "L" : "S"}`
       : formatPlanPillLabel(linked?.strategy || "limit", isBuy, isSpot);
     const tone: ChartOrderPillItem["tone"] = isTrigger
       ? tag === "TP"
@@ -546,6 +547,7 @@ export function buildChartOrderPillItems(params: {
       label,
       qtyText: formatCompactOwnQty(vo.quantity),
       tone,
+      draggable: true,
       cancellable: Boolean(String(vo.orderId || "").trim()),
       cancelId: String(vo.orderId || "").trim() || undefined,
       symbol: vo.symbol,
@@ -561,31 +563,131 @@ export function buildChartOrderPillItems(params: {
       continue;
     }
     const isBuy = pl.side === "buy";
-    const primaryPx =
-      (pl.entryPrice ?? 0) > 0
-        ? pl.entryPrice!
-        : (pl.triggerPrice ?? 0) > 0
-          ? pl.triggerPrice!
-          : 0;
     const strat = (pl.strategy || "limit").trim().toLowerCase();
-    const isTriggerPrimary =
-      (strat === "stop_market" || strat === "trailing_pct") &&
-      !(pl.entryPrice && pl.entryPrice > 0);
-    if (
-      primaryPx > 0 &&
-      (isTriggerPrimary ? showOrders || showTpSl : showOrders)
-    ) {
+    const canDragPlan = Boolean(pl.simulated);
+    const qtyText = formatCompactOwnQty(pl.quantity);
+    const hasGridBounds =
+      (strat === "grid" || strat === "scaled") &&
+      (pl.gridLower ?? 0) > 0 &&
+      (pl.gridUpper ?? 0) > 0;
+
+    if (hasGridBounds && showOrders) {
+      const lo = Math.min(pl.gridLower!, pl.gridUpper!);
+      const hi = Math.max(pl.gridLower!, pl.gridUpper!);
+      const prefix = strat === "grid" ? "GRID" : "SCALE";
       out.push({
-        key: `pl:${pl.id}:entry`,
+        key: `pl:${pl.id}:gridUpper`,
         kind: "trade_plan",
-        price: primaryPx,
-        label: formatPlanPillLabel(pl.strategy, isBuy, isSpot),
-        qtyText: formatCompactOwnQty(pl.quantity),
-        tone: isBuy ? "long" : "short",
+        price: hi,
+        label: `${prefix} HI`,
+        qtyText,
+        tone: "short",
+        draggable: canDragPlan,
         cancellable: true,
         cancelId: pl.id,
         symbol: pl.symbol,
       });
+      out.push({
+        key: `pl:${pl.id}:gridLower`,
+        kind: "trade_plan",
+        price: lo,
+        label: `${prefix} LO`,
+        qtyText,
+        tone: "long",
+        draggable: canDragPlan,
+        cancellable: true,
+        cancelId: pl.id,
+        symbol: pl.symbol,
+      });
+    } else if (strat === "stop_limit") {
+      const entryPx = pl.entryPrice ?? 0;
+      const trigPx = pl.triggerPrice ?? 0;
+      if (showOrders && entryPx > 0) {
+        out.push({
+          key: `pl:${pl.id}:entry`,
+          kind: "trade_plan",
+          price: entryPx,
+          label: "STP LMT",
+          qtyText,
+          tone: isBuy ? "long" : "short",
+          draggable: canDragPlan,
+          cancellable: true,
+          cancelId: pl.id,
+          symbol: pl.symbol,
+        });
+      }
+      if (
+        (showOrders || showTpSl) &&
+        trigPx > 0 &&
+        Math.abs(trigPx - entryPx) > 1e-9
+      ) {
+        out.push({
+          key: `pl:${pl.id}:trigger`,
+          kind: "trade_plan",
+          price: trigPx,
+          label: "TRIG",
+          qtyText,
+          tone: isBuy ? "long" : "short",
+          draggable: canDragPlan,
+          cancellable: true,
+          cancelId: pl.id,
+          symbol: pl.symbol,
+        });
+      }
+    } else if (strat === "trailing_pct" || strat === "trailing_atr") {
+      if (showTpSl && (pl.trailingStopPrice ?? 0) > 0) {
+        out.push({
+          key: `pl:${pl.id}:trailingStop`,
+          kind: "trade_plan",
+          price: pl.trailingStopPrice!,
+          label: "TRAIL",
+          qtyText,
+          tone: "sl",
+          draggable: canDragPlan,
+          cancellable: true,
+          cancelId: pl.id,
+          symbol: pl.symbol,
+        });
+      } else if ((showOrders || showTpSl) && (pl.triggerPrice ?? 0) > 0) {
+        out.push({
+          key: `pl:${pl.id}:trigger`,
+          kind: "trade_plan",
+          price: pl.triggerPrice!,
+          label: formatPlanPillLabel(pl.strategy, isBuy, isSpot),
+          qtyText,
+          tone: isBuy ? "long" : "short",
+          draggable: canDragPlan,
+          cancellable: true,
+          cancelId: pl.id,
+          symbol: pl.symbol,
+        });
+      }
+    } else {
+      const entryPx = pl.entryPrice ?? 0;
+      const trigPx = pl.triggerPrice ?? 0;
+      const primaryPx = entryPx > 0 ? entryPx : trigPx > 0 ? trigPx : 0;
+      const isTriggerOnly = !(entryPx > 0) && trigPx > 0;
+      const entryAlreadyFilled =
+        !isTriggerOnly &&
+        (pl.filledQty ?? 0) > 0 &&
+        (strat === "bracket" || strat === "dca" || strat === "twap");
+      if (
+        primaryPx > 0 &&
+        (isTriggerOnly ? showOrders || showTpSl : showOrders)
+      ) {
+        out.push({
+          key: isTriggerOnly ? `pl:${pl.id}:trigger` : `pl:${pl.id}:entry`,
+          kind: "trade_plan",
+          price: primaryPx,
+          label: formatPlanPillLabel(pl.strategy, isBuy, isSpot),
+          qtyText,
+          tone: isBuy ? "long" : "short",
+          draggable: canDragPlan && !entryAlreadyFilled,
+          cancellable: true,
+          cancelId: pl.id,
+          symbol: pl.symbol,
+        });
+      }
     }
     if (showTpSl && (pl.targetPrice ?? 0) > 0) {
       out.push({
@@ -593,8 +695,9 @@ export function buildChartOrderPillItems(params: {
         kind: "trade_plan",
         price: pl.targetPrice!,
         label: "TP",
-        qtyText: formatCompactOwnQty(pl.quantity),
+        qtyText,
         tone: "tp",
+        draggable: canDragPlan,
         cancellable: true,
         cancelId: pl.id,
         symbol: pl.symbol,
@@ -606,8 +709,9 @@ export function buildChartOrderPillItems(params: {
         kind: "trade_plan",
         price: pl.stopPrice!,
         label: "SL",
-        qtyText: formatCompactOwnQty(pl.quantity),
+        qtyText,
         tone: "sl",
+        draggable: canDragPlan,
         cancellable: true,
         cancelId: pl.id,
         symbol: pl.symbol,
@@ -627,6 +731,7 @@ export function buildChartOrderPillItems(params: {
           label: "TP",
           qtyText: formatCompactOwnQty(pos.quantity),
           tone: "tp",
+          draggable: true,
           cancellable: false,
           symbol: pos.symbol,
         });
@@ -639,6 +744,7 @@ export function buildChartOrderPillItems(params: {
           label: "SL",
           qtyText: formatCompactOwnQty(pos.quantity),
           tone: "sl",
+          draggable: true,
           cancellable: false,
           symbol: pos.symbol,
         });

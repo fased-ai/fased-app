@@ -198,7 +198,90 @@ describe("browser-evm-signer", () => {
         network: "testnet",
         typedData: SAMPLE_TYPED_DATA,
       }),
-    ).rejects.toThrow(/does not match Main address/);
+    ).rejects.toThrow(/MetaMask is connected to 0x1111…1111, not 0xE963…Fafa/);
+  });
+
+  it("matches secondary MetaMask account authorized in wallet_getPermissions caveats without re-prompting", async () => {
+    const calls: string[] = [];
+    const metamask: BrowserEthereumProvider = {
+      isMetaMask: true,
+      request: vi.fn(async ({ method }) => {
+        calls.push(method);
+        if (method === "eth_accounts") {
+          return ["0xe963c638959e8d15269ed65ac101da08b536fafa"];
+        }
+        if (method === "wallet_getPermissions") {
+          return [
+            {
+              parentCapability: "eth_accounts",
+              caveats: [
+                {
+                  type: "restrictReturnedAccounts",
+                  value: [
+                    "0xe963c638959e8d15269ed65ac101da08b536fafa",
+                    "0x226bce46f56aa7ad74399555e987ec9b03057bf1",
+                  ],
+                },
+              ],
+            },
+          ];
+        }
+        if (method === "personal_sign") return "0xabc999";
+        return null;
+      }),
+    };
+    installMockWindow(metamask);
+
+    const res = await signPersonalMessageWithBrowserWallet({
+      expectedAddress: "0x226Bce46f56aA7Ad74399555e987EC9b03057bF1",
+      message: "register lighter api key",
+      provider: metamask,
+      providerName: "MetaMask",
+    });
+    expect(res.signerAddr.toLowerCase()).toBe(
+      "0x226bce46f56aa7ad74399555e987ec9b03057bf1",
+    );
+    expect(res.signature).toBe("0xabc999");
+    expect(calls).not.toContain("wallet_requestPermissions");
+    expect(calls).not.toContain("wallet_revokePermissions");
+  });
+
+  it("falls back to wallet_revokePermissions when wallet_requestPermissions silently auto-resolves with mismatched account", async () => {
+    let selected = "0xe963c638959e8d15269ed65ac101da08b536fafa";
+    const calls: string[] = [];
+    const metamask: BrowserEthereumProvider = {
+      isMetaMask: true,
+      request: vi.fn(async ({ method }) => {
+        calls.push(method);
+        if (method === "eth_accounts" || method === "eth_requestAccounts") {
+          return [selected];
+        }
+        if (method === "wallet_getPermissions") return [];
+        if (method === "wallet_requestPermissions") {
+          return [{ parentCapability: "eth_accounts", caveats: [] }];
+        }
+        if (method === "wallet_revokePermissions") {
+          selected = "0x226bce46f56aa7ad74399555e987ec9b03057bf1";
+          return null;
+        }
+        if (method === "personal_sign") return "0xfeed77";
+        return null;
+      }),
+    };
+    installMockWindow(metamask);
+
+    const res = await signPersonalMessageWithBrowserWallet({
+      expectedAddress: "0x226Bce46f56aA7Ad74399555e987EC9b03057bF1",
+      message: "register lighter api key",
+      provider: metamask,
+      providerName: "MetaMask",
+    });
+    expect(calls).toContain("wallet_requestPermissions");
+    expect(calls).toContain("wallet_revokePermissions");
+    expect(res.signerAddr.toLowerCase()).toBe(
+      "0x226bce46f56aa7ad74399555e987ec9b03057bf1",
+    );
+    expect(res.signature).toBe("0xfeed77");
   });
 
   it("prompts wallet_requestPermissions on account mismatch so user can pick expectedAddress in one step", async () => {

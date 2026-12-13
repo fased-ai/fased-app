@@ -951,6 +951,30 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 		}
 		writeJSON(w, 200, plan)
 
+	case strings.HasPrefix(rel, "orders/") && !strings.Contains(strings.TrimPrefix(rel, "orders/"), "/"):
+		if r.Method != http.MethodPatch {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, false) {
+			return
+		}
+		id := strings.TrimPrefix(rel, "orders/")
+		var upd trade.PlanPriceUpdate
+		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &upd) {
+			return
+		}
+		plan, err := svc.UpdatePlanPrices(ctx, id, upd)
+		if err != nil {
+			if errors.Is(err, trade.ErrPlanNotFound) {
+				writeError(w, 404, "order plan not found")
+				return
+			}
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, plan)
+
 	case rel == "evaluate":
 		if r.Method != http.MethodPost {
 			writeError(w, 405, "method not allowed")

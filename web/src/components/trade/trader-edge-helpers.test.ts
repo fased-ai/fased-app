@@ -263,7 +263,14 @@ describe("trader-edge-helpers", () => {
     ).toBe("SL +$2.00");
   });
 
-  it("builds sleek per-strategy chart order pills including Stop Market triggerPrice and TP/SL", () => {
+  it("formats compact quantities cleanly without JS floating-point noise", () => {
+    expect(formatCompactOwnQty(0.0021200000000000004)).toBe("0.00212");
+    expect(formatCompactOwnQty(0.00054)).toBe("0.00054");
+    expect(formatCompactOwnQty(0.000052)).toBe("0.000052");
+    expect(formatCompactOwnQty(1.5)).toBe("1.5");
+  });
+
+  it("builds short sleek draggable chart order pills across all order types", () => {
     const pills = buildChartOrderPillItems({
       venue: "hyperliquid",
       symbol: "BTC",
@@ -293,16 +300,18 @@ describe("trader-edge-helpers", () => {
           updatedAt: 1,
         },
         {
-          id: "pl-lmt-sell",
+          id: "pl-brk-buy",
           venue: "hyperliquid",
           symbol: "BTC",
           interval: "5m",
           mode: "manual",
-          strategy: "limit",
-          side: "sell",
-          quantity: 0.002,
+          strategy: "bracket",
+          side: "buy",
+          quantity: 0.0021200000000000004,
           filledQty: 0,
-          entryPrice: 48600,
+          entryPrice: 47000,
+          stopPrice: 46000,
+          targetPrice: 49500,
           unrealizedPnlUsd: 0,
           realizedPnlUsd: 0,
           status: "active",
@@ -328,13 +337,78 @@ describe("trader-edge-helpers", () => {
           createdAt: 1,
           updatedAt: 1,
         },
+        {
+          id: "pl-stop-lmt",
+          venue: "hyperliquid",
+          symbol: "BTC",
+          interval: "5m",
+          mode: "manual",
+          strategy: "stop_limit",
+          side: "sell",
+          quantity: 0.002,
+          filledQty: 0,
+          triggerPrice: 47500,
+          entryPrice: 47450,
+          unrealizedPnlUsd: 0,
+          realizedPnlUsd: 0,
+          status: "active",
+          simulated: true,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        {
+          id: "pl-grid",
+          venue: "hyperliquid",
+          symbol: "BTC",
+          interval: "5m",
+          mode: "manual",
+          strategy: "grid",
+          side: "buy",
+          quantity: 0.004,
+          filledQty: 0,
+          gridLower: 46500,
+          gridUpper: 49000,
+          gridLevels: 5,
+          unrealizedPnlUsd: 0,
+          realizedPnlUsd: 0,
+          status: "active",
+          simulated: true,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        {
+          id: "pl-trail",
+          venue: "hyperliquid",
+          symbol: "BTC",
+          interval: "5m",
+          mode: "manual",
+          strategy: "trailing_pct",
+          side: "sell",
+          quantity: 0.002,
+          filledQty: 0,
+          trailingStopPrice: 47100,
+          trailPercent: 2,
+          unrealizedPnlUsd: 0,
+          realizedPnlUsd: 0,
+          status: "active",
+          simulated: true,
+          createdAt: 1,
+          updatedAt: 1,
+        },
       ],
     });
     expect(pills.map((p) => `${p.label} ${p.qtyText}`)).toEqual([
-      "LIMIT LONG 0.002",
-      "LIMIT SHORT 0.002",
-      "STOP LONG 0.003",
+      "LMT L 0.002",
+      "BRK L 0.00212",
+      "TP 0.00212",
+      "SL 0.00212",
+      "STOP L 0.003",
+      "STP LMT 0.002",
+      "TRIG 0.002",
+      "GRID HI 0.004",
+      "GRID LO 0.004",
+      "TRAIL 0.002",
     ]);
-    expect(pills.every((p) => p.cancellable)).toBe(true);
+    expect(pills.every((p) => p.cancellable && p.draggable)).toBe(true);
   });
 });
