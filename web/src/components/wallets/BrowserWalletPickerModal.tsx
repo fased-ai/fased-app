@@ -2,13 +2,24 @@ import { useCallback, useRef, useState } from "react";
 import { Dialog } from "../shared";
 import {
   discoverBrowserEvmProviders,
-  findConnectedBrowserEvmProvider,
+  probeBrowserEvmProviders,
   type DiscoveredEvmProvider,
 } from "./browser-evm-signer";
 
+interface ProbedPickerOption {
+  entry: DiscoveredEvmProvider;
+  accounts: string[];
+}
+
 interface PickerState {
-  providers: DiscoveredEvmProvider[];
+  options: ProbedPickerOption[];
   expectedAddress?: string;
+}
+
+function shortAddr(addr: string): string {
+  const clean = addr.trim();
+  if (clean.length <= 14) return clean;
+  return `${clean.slice(0, 6)}…${clean.slice(-4)}`;
 }
 
 export function useBrowserWalletPicker(t: (key: string) => string) {
@@ -44,18 +55,22 @@ export function useBrowserWalletPicker(t: (key: string) => string) {
       if (providers.length === 0) return null;
       if (providers.length === 1) return providers[0];
 
-      // If one browser wallet already exposes expectedAddress via eth_accounts, use it directly.
-      const matched = await findConnectedBrowserEvmProvider(
-        providers,
-        expectedAddress,
-      );
-      if (matched) return matched;
+      // Probe both eth_accounts and wallet_getPermissions so multi-account wallets
+      // that already permitted expectedAddress auto-match without popping.
+      const probed = await probeBrowserEvmProviders(providers);
+      const want = (expectedAddress || "").trim().toLowerCase();
+      if (want) {
+        const matched = probed.find((item) =>
+          item.accounts.some((addr) => addr.trim().toLowerCase() === want),
+        );
+        if (matched) return matched.entry;
+      }
 
       // Otherwise let the owner explicitly pick MetaMask, Phantom, Rabby, etc.
       return await new Promise<DiscoveredEvmProvider | null>(
         (resolve, reject) => {
           resolverRef.current = { resolve, reject };
-          setPicker({ providers, expectedAddress });
+          setPicker({ options: probed, expectedAddress });
         },
       );
     },
@@ -74,17 +89,23 @@ export function useBrowserWalletPicker(t: (key: string) => string) {
         style={{ gap: 8 }}
       >
         {picker.expectedAddress && (
-          <div className="wt-kv-row" style={{ marginBottom: 4 }}>
-            <span>{t("Main Wallet")}</span>
-            <span className="mono">
-              {picker.expectedAddress.length > 14
-                ? `${picker.expectedAddress.slice(0, 6)}…${picker.expectedAddress.slice(-4)}`
-                : picker.expectedAddress}
-            </span>
-          </div>
+          <>
+            <div className="wt-kv-row" style={{ marginBottom: 2 }}>
+              <span>{t("Main Wallet")}</span>
+              <span className="mono">{shortAddr(picker.expectedAddress)}</span>
+            </div>
+            <p
+              className="subtle"
+              style={{ fontSize: 11.5, margin: "0 0 4px", lineHeight: 1.45 }}
+            >
+              {t(
+                "Pick the wallet holding this address. In MetaMask, you can check multiple accounts when prompted so Hyperliquid and Lighter both sign without switching.",
+              )}
+            </p>
+          </>
         )}
         <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          {picker.providers.map((entry) => (
+          {picker.options.map(({ entry, accounts }) => (
             <button
               key={`${entry.rdns}-${entry.name}`}
               type="button"
@@ -117,7 +138,9 @@ export function useBrowserWalletPicker(t: (key: string) => string) {
                 className="mono"
                 style={{ fontSize: 11, color: "var(--wt-text-muted)" }}
               >
-                {entry.rdns}
+                {accounts.length > 0
+                  ? shortAddr(accounts[0])
+                  : t("Not connected")}
               </span>
             </button>
           ))}

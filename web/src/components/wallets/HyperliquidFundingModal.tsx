@@ -115,6 +115,7 @@ export function HyperliquidFundingModal({
           network: account.network,
           typedData: prep.typedData,
           provider: picked.provider,
+          providerName: picked.name,
         });
         await executeHyperliquidUsdClassTransfer(core, account.id, {
           amount: amt,
@@ -178,6 +179,7 @@ export function HyperliquidFundingModal({
           data: prep.calldata,
           value: "0x0",
           provider: picked.provider,
+          providerName: picked.name,
         });
         const msg = `${t("Deposit submitted on")} ${chainLabel}${txHash ? ` (${txHash.slice(0, 10)}…)` : ""}`;
         setStatusMsg(msg);
@@ -239,6 +241,7 @@ export function HyperliquidFundingModal({
         network: account.network,
         typedData: prep.typedData,
         provider: picked.provider,
+        providerName: picked.name,
       });
       await executeHyperliquidWithdraw(core, account.id, {
         amount: amt,

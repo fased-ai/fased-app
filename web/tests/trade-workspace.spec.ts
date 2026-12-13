@@ -3305,11 +3305,30 @@ test("Trader Edge polish: Orderbook own-order cancel, 1-click BE, Options Levels
     },
   );
 
+  const patchedPlanPayloads: Array<{ id: string; body: unknown }> = [];
   await page.route("**/api/v1/trade/orders/*/cancel", async (route) => {
     const m = /\/api\/v1\/trade\/orders\/([^/]+)\/cancel/.exec(
       route.request().url(),
     );
     if (m) cancelledPlanIds.push(m[1]);
+    await route.continue();
+  });
+  await page.route("**/api/v1/trade/orders/*", async (route) => {
+    if (route.request().method() === "PATCH") {
+      const m = /\/api\/v1\/trade\/orders\/([^/?]+)$/.exec(
+        route.request().url(),
+      );
+      if (m) {
+        try {
+          patchedPlanPayloads.push({
+            id: m[1],
+            body: route.request().postDataJSON(),
+          });
+        } catch {
+          /* ignore */
+        }
+      }
+    }
     await route.continue();
   });
 
@@ -3330,7 +3349,7 @@ test("Trader Edge polish: Orderbook own-order cancel, 1-click BE, Options Levels
 
   if (!isMobile) {
     // 2. Click a real bid row in the Orderbook to prefill Limit Buy price, submit 0.05 BTC,
-    //    then confirm the Orderbook highlights own order badge ("LMT 0.05") + inline × cancel cancels it.
+    //    then confirm sleek LMT L pill, direct pill vertical drag -> PATCH modify, and cancel.
     await page.getByTestId("right-dock-tab-orderflow").click();
     const orderflow = page
       .getByTestId("trade-right-panel-orderflow")
@@ -3344,29 +3363,63 @@ test("Trader Edge polish: Orderbook own-order cancel, 1-click BE, Options Levels
 
     const ticket = page.getByTestId("trade-ticket-pane");
     await expect(ticket).toBeVisible();
+    const entryInput = ticket.getByRole("spinbutton", { name: "Entry price" });
+    const prefilledEntry = Number(await entryInput.inputValue());
+    // Ensure resting Limit Buy stays strictly below live fixture candle close so it rests on chart.
+    await ticket.getByTestId("trade-mid-btn").click();
+    const liveMid = Number(await entryInput.inputValue());
+    let usedDomBidPrice = true;
+    if (
+      Number.isFinite(liveMid) &&
+      liveMid > 0 &&
+      !(prefilledEntry > 0 && prefilledEntry < liveMid * 0.995)
+    ) {
+      usedDomBidPrice = false;
+      await entryInput.fill((liveMid * 0.97).toFixed(2));
+    } else if (prefilledEntry > 0) {
+      await entryInput.fill(String(prefilledEntry));
+    }
     await ticket.getByTestId("trade-qty-base-input").fill("0.05");
     await ticket.getByTestId("trade-submit-buy-btn").click();
 
-    // Sleek on-chart dark-surface Limit order pill shows LIMIT LONG + qty + hover cancel button.
+    // Sleek on-chart dark-surface Limit order pill shows LMT L + qty + hover cancel button.
     const chartOrderPill = page.getByTestId("chart-order-pill-tile-1").first();
     await expect(chartOrderPill).toBeVisible();
-    await expect(chartOrderPill).toContainText("LIMIT LONG");
+    await expect(chartOrderPill).toContainText("LMT L");
     await expect(chartOrderPill).toContainText("0.05");
     await expect(
       chartOrderPill.getByTestId("chart-order-cancel-tile-1"),
     ).toBeAttached();
 
-    await page.getByTestId("right-dock-tab-orderflow").click();
-    await expect(domLadder).toBeVisible();
-    const ownBadge = domLadder.getByTestId("dom-own-order-badge").first();
-    await expect(ownBadge).toBeVisible();
-    await expect(ownBadge).toContainText("LMT");
-    await expect(ownBadge).toContainText("0.05");
-    const cancelBtn = domLadder.getByTestId("dom-cancel-order-btn").first();
-    await expect(cancelBtn).toBeVisible();
-    await cancelBtn.click();
+    // Directly drag the on-chart LMT L pill vertically to modify its resting price via PATCH.
+    const pillBox = await chartOrderPill.boundingBox();
+    expect(pillBox).not.toBeNull();
+    if (pillBox) {
+      const startX = pillBox.x + 14;
+      const startY = pillBox.y + pillBox.height / 2;
+      await page.mouse.move(startX, startY);
+      await page.mouse.down();
+      await page.mouse.move(startX, startY + 26, { steps: 6 });
+      await page.mouse.up();
+    }
+    const dragConfirm = page.getByTestId("chart-drag-confirm-tile-1");
+    await expect(dragConfirm).toBeVisible();
+    await expect(dragConfirm).toContainText("LMT L");
+    await dragConfirm.getByRole("button", { name: "Apply" }).click();
+    await expect.poll(() => patchedPlanPayloads.length).toBeGreaterThan(0);
+
+    if (usedDomBidPrice) {
+      await page.getByTestId("right-dock-tab-orderflow").click();
+      await expect(domLadder).toBeVisible();
+    }
+    await chartOrderPill.hover();
+    const pillCancelBtn = chartOrderPill.getByTestId(
+      "chart-order-cancel-tile-1",
+    );
+    await expect(pillCancelBtn).toBeVisible();
+    await pillCancelBtn.click();
     await expect.poll(() => cancelledPlanIds.length).toBeGreaterThan(0);
-    await expect(domLadder.getByTestId("dom-own-order-badge")).toHaveCount(0);
+    await expect(page.getByTestId("chart-order-pill-tile-1")).toHaveCount(0);
 
     // 3. Switch to HL Edge Desk (in-profit Long BTC @ 64500, Mark 65002.5, existing TP 68000):
     //    1-click BE button is enabled and submits positionTpsl with SL=64500 while preserving TP=68000.

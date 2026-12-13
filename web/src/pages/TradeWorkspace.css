@@ -8531,6 +8531,18 @@ select.trd-tif-inline {
   pointer-events: auto;
 }
 
+.trd-chart-order-pill.is-draggable {
+  cursor: ns-resize;
+  user-select: none;
+}
+
+.trd-chart-order-pill.is-dragging {
+  z-index: 16;
+  box-shadow:
+    var(--wt-shadow),
+    0 0 0 1px var(--shell-accent);
+}
+
 .trd-chart-order-pill.is-long {
   box-shadow:
     var(--wt-shadow),

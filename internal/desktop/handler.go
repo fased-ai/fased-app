@@ -827,7 +827,7 @@ func allowed(method, route string) bool {
 		if strings.HasSuffix(rel, "/cancel") {
 			return method == http.MethodPost && validPathSegment(strings.TrimSuffix(rel, "/cancel"))
 		}
-		return false
+		return method == http.MethodPatch && validPathSegment(rel)
 	}
 	if route == "/api/v1/wallets" {
 		return method == http.MethodGet

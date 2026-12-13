@@ -3390,6 +3390,10 @@ export const trCopy: Record<string, string> = {
   "Open full wire": "Tam akışı aç",
   "Sign in Browser Wallet": "Tarayıcı Cüzdanında İmzala",
   "Choose Browser Wallet": "Tarayıcı Cüzdanı Seç",
+  "Not connected": "Bağlı değil",
+  "Drag vertically to move": "Taşımak için dikey sürükleyin",
+  "Pick the wallet holding this address. In MetaMask, you can check multiple accounts when prompted so Hyperliquid and Lighter both sign without switching.":
+    "Bu adresi içeren cüzdanı seçin. MetaMask istendiğinde birden fazla hesabı işaretleyerek Hyperliquid ve Lighter için geçiş yapmadan imzalayabilirsiniz.",
   "Open in Browser": "Tarayıcıda Aç",
   "Open in Browser to sign with MetaMask / Rabby":
     "MetaMask / Rabby ile imzalamak için tarayıcıda açın",

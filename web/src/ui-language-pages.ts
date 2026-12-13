@@ -11926,6 +11926,20 @@ export const pageCopy = {
     "选择浏览器钱包",
     "브라우저 지갑 선택",
   ],
+  "Not connected": ["Не подключён", "No conectado", "未连接", "연결되지 않음"],
+  "Drag vertically to move": [
+    "Потяните вертикально для переноса",
+    "Arrastra verticalmente para mover",
+    "垂直拖动以移动",
+    "세로로 드래그하여 이동",
+  ],
+  "Pick the wallet holding this address. In MetaMask, you can check multiple accounts when prompted so Hyperliquid and Lighter both sign without switching.":
+    [
+      "Выберите кошелёк с этим адресом. В MetaMask можно отметить сразу несколько счетов, чтобы Hyperliquid и Lighter работали без переключения.",
+      "Elige la billetera con esta dirección. En MetaMask puedes marcar varias cuentas al conectar para que Hyperliquid y Lighter firmen sin cambiar.",
+      "选择包含此地址的钱包。在 MetaMask 弹窗中可同时勾选多个账户，让 Hyperliquid 与 Lighter 无需切换即可签名。",
+      "이 주소가 있는 지갑을 선택하세요. MetaMask 팝업에서 여러 계정을 함께 선택하면 전환 없이 Hyperliquid와 Lighter 모두 서명할 수 있습니다.",
+    ],
   "Open in Browser": [
     "Открыть в браузере",
     "Abrir en el navegador",

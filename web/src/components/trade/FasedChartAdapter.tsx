@@ -102,7 +102,10 @@ import {
   thinFreehandPoints,
 } from "./drawing-geometry";
 import { LAYER_STYLES_CHANGED_EVENT } from "./layer-styles";
-import { formatDragTpSlTitle } from "./trader-edge-helpers";
+import {
+  formatDragTpSlTitle,
+  formatPlanPillLabel,
+} from "./trader-edge-helpers";
 import { computeVolumeProfile, type VolumeProfileMode } from "./volume-profile";
 import {
   computeAnchoredVWAP,
@@ -140,6 +143,7 @@ export type ChartAdapterHandle = {
   setRangeWindow?: (spanSec: number) => void;
   priceToY: (price: number) => number | null;
   timeToX?: (timeSec: number) => number | null;
+  startLineDragByKey?: (pillKey: string, pointerId: number) => boolean;
   finishPendingDrawing?: () => boolean;
   cancelPendingDrawing?: () => boolean;
 };
@@ -148,7 +152,16 @@ export interface ChartLineModifyRequest {
   kind: "venue_order" | "trade_plan" | "paper_position";
   id: string;
   orderId?: string;
-  field?: "entry" | "stop" | "target";
+  pillKey?: string;
+  dragLabel?: string;
+  field?:
+    | "entry"
+    | "trigger"
+    | "stop"
+    | "target"
+    | "trailingStop"
+    | "gridLower"
+    | "gridUpper";
   side?: "buy" | "sell";
   quantity: number;
   symbol: string;
@@ -670,6 +683,7 @@ export function FasedChartAdapter({
   onDrawingStageChange,
   onScaleLayoutChange,
   onRequestModifyLine,
+  onDragPricePreview,
   onAddPaperOrder,
   onSelectEventPin,
   onCanvasContextMenu,
@@ -759,6 +773,9 @@ export function FasedChartAdapter({
   onDrawingStageChange?: (stage: number) => void;
   onScaleLayoutChange?: () => void;
   onRequestModifyLine?: (req: ChartLineModifyRequest) => void;
+  onDragPricePreview?: (
+    preview: { pillKey: string; price: number } | null,
+  ) => void;
   onAddPaperOrder: (o: PaperOrderPreview) => void;
   onSelectEventPin?: (pin: ChartEventPin) => void;
   onCanvasContextMenu?: (ctx: {
@@ -842,10 +859,19 @@ export function FasedChartAdapter({
       origPrice: number;
       currentPrice: number;
       title: string;
+      pillKey?: string;
+      dragLabel?: string;
       kind: "drawing" | "venue_order" | "trade_plan" | "paper_position";
       id: string;
       orderId?: string;
-      field?: "entry" | "stop" | "target";
+      field?:
+        | "entry"
+        | "trigger"
+        | "stop"
+        | "target"
+        | "trailingStop"
+        | "gridLower"
+        | "gridUpper";
       side?: "buy" | "sell";
       quantity: number;
       symbol: string;
@@ -1000,6 +1026,7 @@ export function FasedChartAdapter({
     onDrawingStageChange,
     onScaleLayoutChange,
     onRequestModifyLine,
+    onDragPricePreview,
     onAddPaperOrder,
     onSelectEventPin,
     onCanvasContextMenu,
@@ -1022,6 +1049,7 @@ export function FasedChartAdapter({
     onDrawingStageChange,
     onScaleLayoutChange,
     onRequestModifyLine,
+    onDragPricePreview,
     onAddPaperOrder,
     onSelectEventPin,
     onCanvasContextMenu,
@@ -2544,7 +2572,17 @@ export function FasedChartAdapter({
         });
         item.line.applyOptions({ price: snapped, title: liveTitle });
       } else {
-        item.line.applyOptions({ price: snapped });
+        const { precision } = pricePrecisionFor(snapped);
+        const dragTitle = item.dragLabel
+          ? `${item.dragLabel} · ${snapped.toFixed(precision)}`
+          : item.title;
+        item.line.applyOptions({ price: snapped, title: dragTitle });
+      }
+      if (item.pillKey) {
+        callbacksRef.current.onDragPricePreview?.({
+          pillKey: item.pillKey,
+          price: snapped,
+        });
       }
     };
 
@@ -2738,6 +2776,7 @@ export function FasedChartAdapter({
       const activeDrag = activeDragRef.current;
       if (!activeDrag) return;
       activeDragRef.current = null;
+      detachWindowDragListeners();
       restoreChartInteractionForTool();
       try {
         if (el.hasPointerCapture(activeDrag.pointerId)) {
@@ -2750,8 +2789,10 @@ export function FasedChartAdapter({
       if (!commit || Math.abs(item.currentPrice - item.origPrice) <= 1e-12) {
         item.currentPrice = item.origPrice;
         item.line.applyOptions({ price: item.origPrice, title: item.title });
+        callbacksRef.current.onDragPricePreview?.(null);
         return;
       }
+      callbacksRef.current.onDragPricePreview?.(null);
       if (item.kind === "drawing") {
         item.origPrice = item.currentPrice;
         callbacksRef.current.onUpdateDrawing?.(item.id, item.currentPrice);
@@ -2780,6 +2821,8 @@ export function FasedChartAdapter({
           kind: item.kind,
           id: item.id,
           orderId: item.orderId,
+          pillKey: item.pillKey,
+          dragLabel: item.dragLabel,
           field: item.field,
           side: item.side,
           quantity: item.quantity,
@@ -2797,6 +2840,7 @@ export function FasedChartAdapter({
           revert: () => {
             item.currentPrice = origPrice;
             lineRef.applyOptions({ price: origPrice, title: origTitle });
+            callbacksRef.current.onDragPricePreview?.(null);
           },
         });
       }
@@ -3003,6 +3047,34 @@ export function FasedChartAdapter({
 
     const onPointerUp = (e: PointerEvent) => finishDrag(true, e);
     const onPointerCancel = () => finishDrag(false);
+    let windowDragAttached = false;
+    const onWindowDragMove = (e: PointerEvent) => {
+      if (!activeDragRef.current) return;
+      if (e.target instanceof Node && el.contains(e.target)) return;
+      onPointerMove(e);
+    };
+    const onWindowDragUp = (e: PointerEvent) => {
+      if (!activeDragRef.current) return;
+      finishDrag(true, e);
+    };
+    const onWindowDragCancel = () => {
+      if (!activeDragRef.current) return;
+      finishDrag(false);
+    };
+    const attachWindowDragListeners = () => {
+      if (windowDragAttached) return;
+      windowDragAttached = true;
+      window.addEventListener("pointermove", onWindowDragMove);
+      window.addEventListener("pointerup", onWindowDragUp);
+      window.addEventListener("pointercancel", onWindowDragCancel);
+    };
+    const detachWindowDragListeners = () => {
+      if (!windowDragAttached) return;
+      windowDragAttached = false;
+      window.removeEventListener("pointermove", onWindowDragMove);
+      window.removeEventListener("pointerup", onWindowDragUp);
+      window.removeEventListener("pointercancel", onWindowDragCancel);
+    };
     const onWheel = () => {
       userInteractedRef.current = true;
       callbacksRef.current.onScaleLayoutChange?.();
@@ -3110,6 +3182,22 @@ export function FasedChartAdapter({
       timeToX: (timeSec: number) => {
         if (!Number.isFinite(timeSec)) return null;
         return projectTimeToX(chart.timeScale(), candlesRef.current, timeSec);
+      },
+      startLineDragByKey: (pillKey: string, pointerId: number) => {
+        if (toolRef.current !== "none") return false;
+        const hit = draggableLinesRef.current.find(
+          (item) => item.pillKey === pillKey,
+        );
+        if (!hit) return false;
+        activeDragRef.current = { item: hit, pointerId };
+        attachWindowDragListeners();
+        chart.applyOptions({ handleScroll: false, handleScale: false });
+        try {
+          el.setPointerCapture(pointerId);
+        } catch {
+          /* ignore synthetic pointer events */
+        }
+        return true;
       },
       setRangeWindow: (spanSec: number) => {
         const list = candlesRef.current;
@@ -3302,6 +3390,7 @@ export function FasedChartAdapter({
       chart
         .timeScale()
         .unsubscribeVisibleLogicalRangeChange(handleVisibleRange);
+      detachWindowDragListeners();
       el.removeEventListener("pointerdown", onPointerDown);
       el.removeEventListener("pointermove", onPointerMove);
       el.removeEventListener("pointerleave", onPointerLeave);
@@ -4484,7 +4573,7 @@ export function FasedChartAdapter({
               lineWidth: 1,
               lineStyle: LineStyle.Dotted,
               axisLabelVisible: true,
-              title: `LIQ ${pos.symbol}`,
+              title: "LIQ",
             }),
           );
         }
@@ -4504,6 +4593,8 @@ export function FasedChartAdapter({
           origPrice: pos.stopPrice!,
           currentPrice: pos.stopPrice!,
           title: "",
+          pillKey: `pp:${pos.id}:sl`,
+          dragLabel: "SL",
           kind: "paper_position",
           id: pos.id,
           field: "stop",
@@ -4533,6 +4624,8 @@ export function FasedChartAdapter({
           origPrice: pos.targetPrice!,
           currentPrice: pos.targetPrice!,
           title: "",
+          pillKey: `pp:${pos.id}:tp`,
+          dragLabel: "TP",
           kind: "paper_position",
           id: pos.id,
           field: "target",
@@ -4757,6 +4850,20 @@ export function FasedChartAdapter({
         origPrice: plotPrice,
         currentPrice: plotPrice,
         title: lineTitle,
+        pillKey: `vo:${vOrd.orderId}`,
+        dragLabel: isTrigger
+          ? isTp
+            ? "TP"
+            : isSl
+              ? "SL"
+              : `STOP ${isBuy ? "L" : "S"}`
+          : formatPlanPillLabel(
+              linkedPl?.strategy || "limit",
+              isBuy,
+              venue.trim().toLowerCase() === "solana" ||
+                symbol.includes("/") ||
+                symbol.startsWith("@"),
+            ),
         kind: "venue_order",
         id: vOrd.orderId,
         orderId: vOrd.orderId,
@@ -4790,6 +4897,10 @@ export function FasedChartAdapter({
       candlesRef.current.length > 0
         ? candlesRef.current[candlesRef.current.length - 1].close
         : 0;
+    const isSpotChart =
+      venue.trim().toLowerCase() === "solana" ||
+      symbol.includes("/") ||
+      symbol.startsWith("@");
     for (const pl of tradePlans ?? []) {
       if (pl.status !== "active" || !symMatch(pl.symbol, pl.venue)) {
         continue;
@@ -4801,45 +4912,243 @@ export function FasedChartAdapter({
         continue;
       }
       const isBuy = pl.side === "buy";
-      const primaryPx =
-        (pl.entryPrice ?? 0) > 0
-          ? pl.entryPrice!
-          : (pl.triggerPrice ?? 0) > 0
-            ? pl.triggerPrice!
-            : 0;
-      const isTriggerOnlyPlan =
-        !(pl.entryPrice && pl.entryPrice > 0) && (pl.triggerPrice ?? 0) > 0;
-      if (showOrders && primaryPx > 0) {
-        const plKey = `pl:${pl.id}`;
-        const showAxisLabel =
-          !compactOrdersMode ||
-          plKey === nearestBidId ||
-          plKey === nearestAskId;
-        const line = cSeries.createPriceLine({
-          price: primaryPx,
-          color: isBuy ? p.ok : p.danger,
+      const strat = (pl.strategy || "limit").trim().toLowerCase();
+      const canDragPlan = Boolean(pl.simulated && pl.status === "active");
+      const hasGridBounds =
+        (strat === "grid" || strat === "scaled") &&
+        (pl.gridLower ?? 0) > 0 &&
+        (pl.gridUpper ?? 0) > 0;
+
+      if (hasGridBounds && showOrders) {
+        const lo = Math.min(pl.gridLower!, pl.gridUpper!);
+        const hi = Math.max(pl.gridLower!, pl.gridUpper!);
+        const prefix = strat === "grid" ? "GRID" : "SCALE";
+        const hiLine = cSeries.createPriceLine({
+          price: hi,
+          color: p.danger,
           lineWidth: 1,
-          lineStyle: isTriggerOnlyPlan ? LineStyle.Dotted : LineStyle.Dashed,
-          axisLabelVisible: showAxisLabel,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true,
           title: "",
         });
-        priceLinesRef.current.push(line);
-        if (pl.simulated && pl.status === "active") {
-          draggableLinesRef.current.push({
-            line,
-            origPrice: primaryPx,
-            currentPrice: primaryPx,
+        const loLine = cSeries.createPriceLine({
+          price: lo,
+          color: p.ok,
+          lineWidth: 1,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: "",
+        });
+        priceLinesRef.current.push(hiLine, loLine);
+        if (canDragPlan) {
+          draggableLinesRef.current.push(
+            {
+              line: hiLine,
+              origPrice: hi,
+              currentPrice: hi,
+              title: "",
+              pillKey: `pl:${pl.id}:gridUpper`,
+              dragLabel: `${prefix} HI`,
+              kind: "trade_plan",
+              id: pl.id,
+              field: "gridUpper",
+              side: isBuy ? "buy" : "sell",
+              quantity: pl.quantity,
+              symbol: pl.symbol,
+              isLive: false,
+            },
+            {
+              line: loLine,
+              origPrice: lo,
+              currentPrice: lo,
+              title: "",
+              pillKey: `pl:${pl.id}:gridLower`,
+              dragLabel: `${prefix} LO`,
+              kind: "trade_plan",
+              id: pl.id,
+              field: "gridLower",
+              side: isBuy ? "buy" : "sell",
+              quantity: pl.quantity,
+              symbol: pl.symbol,
+              isLive: false,
+            },
+          );
+        }
+      } else if (strat === "stop_limit") {
+        const entryPx = pl.entryPrice ?? 0;
+        const trigPx = pl.triggerPrice ?? 0;
+        if (showOrders && entryPx > 0) {
+          const line = cSeries.createPriceLine({
+            price: entryPx,
+            color: isBuy ? p.ok : p.danger,
+            lineWidth: 1,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
             title: "",
-            kind: "trade_plan",
-            id: pl.id,
-            field: "entry",
-            side: isBuy ? "buy" : "sell",
-            quantity: pl.quantity,
-            symbol: pl.symbol,
-            isTrigger: isTriggerOnlyPlan,
-            triggerPrice: isTriggerOnlyPlan ? primaryPx : undefined,
-            isLive: false,
           });
+          priceLinesRef.current.push(line);
+          if (canDragPlan) {
+            draggableLinesRef.current.push({
+              line,
+              origPrice: entryPx,
+              currentPrice: entryPx,
+              title: "",
+              pillKey: `pl:${pl.id}:entry`,
+              dragLabel: "STP LMT",
+              kind: "trade_plan",
+              id: pl.id,
+              field: "entry",
+              side: isBuy ? "buy" : "sell",
+              quantity: pl.quantity,
+              symbol: pl.symbol,
+              isLive: false,
+            });
+          }
+        }
+        if (
+          (showOrders || showTpSl) &&
+          trigPx > 0 &&
+          Math.abs(trigPx - entryPx) > 1e-9
+        ) {
+          const trigLine = cSeries.createPriceLine({
+            price: trigPx,
+            color: isBuy ? p.ok : p.danger,
+            lineWidth: 1,
+            lineStyle: LineStyle.Dotted,
+            axisLabelVisible: true,
+            title: "",
+          });
+          priceLinesRef.current.push(trigLine);
+          if (canDragPlan) {
+            draggableLinesRef.current.push({
+              line: trigLine,
+              origPrice: trigPx,
+              currentPrice: trigPx,
+              title: "",
+              pillKey: `pl:${pl.id}:trigger`,
+              dragLabel: "TRIG",
+              kind: "trade_plan",
+              id: pl.id,
+              field: "trigger",
+              side: isBuy ? "buy" : "sell",
+              quantity: pl.quantity,
+              symbol: pl.symbol,
+              isTrigger: true,
+              triggerPrice: trigPx,
+              isLive: false,
+            });
+          }
+        }
+      } else if (strat === "trailing_pct" || strat === "trailing_atr") {
+        if (showTpSl && (pl.trailingStopPrice ?? 0) > 0) {
+          const trailLine = cSeries.createPriceLine({
+            price: pl.trailingStopPrice!,
+            color: p.violet,
+            lineWidth: 1,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: "",
+          });
+          priceLinesRef.current.push(trailLine);
+          if (canDragPlan) {
+            draggableLinesRef.current.push({
+              line: trailLine,
+              origPrice: pl.trailingStopPrice!,
+              currentPrice: pl.trailingStopPrice!,
+              title: "",
+              pillKey: `pl:${pl.id}:trailingStop`,
+              dragLabel: "TRAIL",
+              kind: "trade_plan",
+              id: pl.id,
+              field: "trailingStop",
+              side: isBuy ? "buy" : "sell",
+              quantity: pl.quantity,
+              symbol: pl.symbol,
+              isLive: false,
+            });
+          }
+        } else if ((showOrders || showTpSl) && (pl.triggerPrice ?? 0) > 0) {
+          const trigLine = cSeries.createPriceLine({
+            price: pl.triggerPrice!,
+            color: isBuy ? p.ok : p.danger,
+            lineWidth: 1,
+            lineStyle: LineStyle.Dotted,
+            axisLabelVisible: true,
+            title: "",
+          });
+          priceLinesRef.current.push(trigLine);
+          if (canDragPlan) {
+            draggableLinesRef.current.push({
+              line: trigLine,
+              origPrice: pl.triggerPrice!,
+              currentPrice: pl.triggerPrice!,
+              title: "",
+              pillKey: `pl:${pl.id}:trigger`,
+              dragLabel: formatPlanPillLabel(pl.strategy, isBuy, isSpotChart),
+              kind: "trade_plan",
+              id: pl.id,
+              field: "trigger",
+              side: isBuy ? "buy" : "sell",
+              quantity: pl.quantity,
+              symbol: pl.symbol,
+              isTrigger: true,
+              triggerPrice: pl.triggerPrice!,
+              isLive: false,
+            });
+          }
+        }
+      } else {
+        const primaryPx =
+          (pl.entryPrice ?? 0) > 0
+            ? pl.entryPrice!
+            : (pl.triggerPrice ?? 0) > 0
+              ? pl.triggerPrice!
+              : 0;
+        const isTriggerOnlyPlan =
+          !(pl.entryPrice && pl.entryPrice > 0) && (pl.triggerPrice ?? 0) > 0;
+        const entryAlreadyFilled =
+          !isTriggerOnlyPlan &&
+          (pl.filledQty ?? 0) > 0 &&
+          (strat === "bracket" || strat === "dca" || strat === "twap");
+        if (
+          primaryPx > 0 &&
+          (isTriggerOnlyPlan ? showOrders || showTpSl : showOrders)
+        ) {
+          const plKey = `pl:${pl.id}`;
+          const showAxisLabel =
+            !compactOrdersMode ||
+            plKey === nearestBidId ||
+            plKey === nearestAskId;
+          const line = cSeries.createPriceLine({
+            price: primaryPx,
+            color: isBuy ? p.ok : p.danger,
+            lineWidth: 1,
+            lineStyle: isTriggerOnlyPlan ? LineStyle.Dotted : LineStyle.Dashed,
+            axisLabelVisible: showAxisLabel,
+            title: "",
+          });
+          priceLinesRef.current.push(line);
+          if (canDragPlan && !entryAlreadyFilled) {
+            draggableLinesRef.current.push({
+              line,
+              origPrice: primaryPx,
+              currentPrice: primaryPx,
+              title: "",
+              pillKey: isTriggerOnlyPlan
+                ? `pl:${pl.id}:trigger`
+                : `pl:${pl.id}:entry`,
+              dragLabel: formatPlanPillLabel(pl.strategy, isBuy, isSpotChart),
+              kind: "trade_plan",
+              id: pl.id,
+              field: isTriggerOnlyPlan ? "trigger" : "entry",
+              side: isBuy ? "buy" : "sell",
+              quantity: pl.quantity,
+              symbol: pl.symbol,
+              isTrigger: isTriggerOnlyPlan,
+              triggerPrice: isTriggerOnlyPlan ? primaryPx : undefined,
+              isLive: false,
+            });
+          }
         }
       }
       if (showTpSl && (pl.stopPrice ?? 0) > 0) {
@@ -4852,12 +5161,14 @@ export function FasedChartAdapter({
           title: "",
         });
         priceLinesRef.current.push(line);
-        if (pl.simulated && pl.status === "active") {
+        if (canDragPlan) {
           draggableLinesRef.current.push({
             line,
             origPrice: pl.stopPrice!,
             currentPrice: pl.stopPrice!,
             title: "",
+            pillKey: `pl:${pl.id}:sl`,
+            dragLabel: "SL",
             kind: "trade_plan",
             id: pl.id,
             field: "stop",
@@ -4883,12 +5194,14 @@ export function FasedChartAdapter({
           title: "",
         });
         priceLinesRef.current.push(line);
-        if (pl.simulated && pl.status === "active") {
+        if (canDragPlan) {
           draggableLinesRef.current.push({
             line,
             origPrice: pl.targetPrice!,
             currentPrice: pl.targetPrice!,
             title: "",
+            pillKey: `pl:${pl.id}:tp`,
+            dragLabel: "TP",
             kind: "trade_plan",
             id: pl.id,
             field: "target",
@@ -4903,18 +5216,6 @@ export function FasedChartAdapter({
             isLive: false,
           });
         }
-      }
-      if (showTpSl && (pl.trailingStopPrice ?? 0) > 0) {
-        priceLinesRef.current.push(
-          cSeries.createPriceLine({
-            price: pl.trailingStopPrice!,
-            color: p.violet,
-            lineWidth: 1,
-            lineStyle: LineStyle.Dashed,
-            axisLabelVisible: true,
-            title: `TRAIL ${pl.symbol}`,
-          }),
-        );
       }
       if (showOrders && (pl.gridLower ?? 0) > 0 && (pl.gridUpper ?? 0) > 0) {
         const lo = Math.min(pl.gridLower!, pl.gridUpper!);

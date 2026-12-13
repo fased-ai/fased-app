@@ -874,6 +874,7 @@ export function VenueAccountsPanel({
             expectedAddress: acct.mainAddress,
             message: prepFinal.messageToSign,
             provider: picked.provider,
+            providerName: picked.name,
           },
         );
         const done = await registerLighterAccountKey(core, acct.id, {
@@ -982,6 +983,7 @@ export function VenueAccountsPanel({
             expectedAddress: acct.mainAddress,
             message: prepFinal.messageToSign,
             provider: picked.provider,
+            providerName: picked.name,
           },
         );
         const done = await approveLighterIntegrator(core, acct.id, {
@@ -1256,6 +1258,7 @@ export function VenueAccountsPanel({
             network: acct.network,
             typedData: prep.typedData,
             provider: picked.provider,
+            providerName: picked.name,
           });
           const sub = await approveVenueBuilderFee(core, acct.id, {
             nonce: prep.nonce,
@@ -1363,6 +1366,7 @@ export function VenueAccountsPanel({
         network: acct.network,
         typedData: prep.typedData,
         provider: picked.provider,
+        providerName: picked.name,
       });
       const sub = await executeHyperliquidApproveAgent(core, acct.id, {
         agentAddress: prep.agentAddress || acct.agentAddress,

@@ -517,3 +517,137 @@ func TestNormalizeOrderRequestPreservesAndValidatesExecutionFields(t *testing.T)
 		}
 	}
 }
+
+func TestUpdatePlanPricesAllStrategies(t *testing.T) {
+	now := time.Date(2026, 12, 13, 22, 0, 0, 0, time.UTC)
+	candles := makeTestCandles(100, []float64{
+		100, 100.5, 101, 100.2, 100.8, 101.2, 100.5, 100.0,
+	})
+	svc, err := NewService(Config{
+		DataDir: t.TempDir(),
+		Now:     func() time.Time { return now },
+		MarketReader: func(_ context.Context, _, _, _ string, _ int) ([]marketdata.Candle, error) {
+			return candles, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+	ctx := t.Context()
+	fp := func(v float64) *float64 { return &v }
+
+	// 1. Limit order entry move.
+	lim, err := svc.SubmitOrder(ctx, OrderRequest{
+		Venue:      marketdata.VenueHyperliquid,
+		Symbol:     "BTC",
+		Strategy:   StrategyLimit,
+		Side:       SideBuy,
+		Quantity:   1,
+		EntryPrice: 92,
+	})
+	if err != nil {
+		t.Fatalf("submit limit: %v", err)
+	}
+	limUpd, err := svc.UpdatePlanPrices(ctx, lim.ID, PlanPriceUpdate{EntryPrice: fp(94.5)})
+	if err != nil || limUpd.EntryPrice != 94.5 {
+		t.Fatalf("update limit failed: %+v err=%v", limUpd, err)
+	}
+
+	// 2. Bracket entry + TP + SL moves and invariant rejection (without losing plan).
+	brk, err := svc.SubmitOrder(ctx, OrderRequest{
+		Venue:       marketdata.VenueHyperliquid,
+		Symbol:      "BTC",
+		Strategy:    StrategyBracket,
+		Side:        SideBuy,
+		Quantity:    1,
+		EntryPrice:  95,
+		StopPrice:   90,
+		TargetPrice: 110,
+	})
+	if err != nil {
+		t.Fatalf("submit bracket: %v", err)
+	}
+	if _, err := svc.UpdatePlanPrices(ctx, brk.ID, PlanPriceUpdate{StopPrice: fp(97)}); err == nil {
+		t.Fatal("expected bracket stop >= entry rejection")
+	}
+	brkUpd, err := svc.UpdatePlanPrices(ctx, brk.ID, PlanPriceUpdate{TargetPrice: fp(115), StopPrice: fp(91)})
+	if err != nil || brkUpd.TargetPrice != 115 || brkUpd.StopPrice != 91 || brkUpd.Status != StatusActive {
+		t.Fatalf("update bracket failed: %+v err=%v", brkUpd, err)
+	}
+
+	// 3. Stop Limit trigger & entry move.
+	slmt, err := svc.SubmitOrder(ctx, OrderRequest{
+		Venue:        marketdata.VenueHyperliquid,
+		Symbol:       "BTC",
+		Strategy:     StrategyStopLimit,
+		Side:         SideBuy,
+		Quantity:     1,
+		TriggerPrice: 105,
+		EntryPrice:   105.5,
+	})
+	if err != nil {
+		t.Fatalf("submit stop_limit: %v", err)
+	}
+	slmtUpd, err := svc.UpdatePlanPrices(ctx, slmt.ID, PlanPriceUpdate{TriggerPrice: fp(106), EntryPrice: fp(106.5)})
+	if err != nil || slmtUpd.TriggerPrice != 106 || slmtUpd.EntryPrice != 106.5 {
+		t.Fatalf("update stop_limit failed: %+v err=%v", slmtUpd, err)
+	}
+
+	// 4. Chase Limit updates entry & chaseMaxPrice cap together.
+	chase, err := svc.SubmitOrder(ctx, OrderRequest{
+		Venue:          marketdata.VenueHyperliquid,
+		Symbol:         "BTC",
+		Strategy:       StrategyChaseLimit,
+		Side:           SideBuy,
+		Quantity:       1,
+		ChaseOffsetBps: 2,
+		ChaseMaxPrice:  102,
+	})
+	if err != nil {
+		t.Fatalf("submit chase: %v", err)
+	}
+	chaseUpd, err := svc.UpdatePlanPrices(ctx, chase.ID, PlanPriceUpdate{EntryPrice: fp(101.25)})
+	if err != nil || chaseUpd.EntryPrice != 101.25 || chaseUpd.ChaseMaxPrice != 101.25 {
+		t.Fatalf("update chase failed: %+v err=%v", chaseUpd, err)
+	}
+
+	// 5. Grid bounds drag updates range & validates gridLower < gridUpper.
+	grid, err := svc.SubmitOrder(ctx, OrderRequest{
+		Venue:      marketdata.VenueHyperliquid,
+		Symbol:     "BTC",
+		Strategy:   StrategyGrid,
+		Side:       SideBuy,
+		Quantity:   1,
+		GridLower:  90,
+		GridUpper:  110,
+		GridLevels: 5,
+	})
+	if err != nil {
+		t.Fatalf("submit grid: %v", err)
+	}
+	if _, err := svc.UpdatePlanPrices(ctx, grid.ID, PlanPriceUpdate{GridLower: fp(112)}); err == nil {
+		t.Fatal("expected grid lower >= upper rejection")
+	}
+	gridUpd, err := svc.UpdatePlanPrices(ctx, grid.ID, PlanPriceUpdate{GridUpper: fp(114)})
+	if err != nil || gridUpd.GridUpper != 114 || len(gridUpd.GridLevelPrices) != 5 {
+		t.Fatalf("update grid failed: %+v err=%v", gridUpd, err)
+	}
+
+	// 6. Trailing % active stop drag updates trailingStopPrice & trailPercent cleanly.
+	trail, err := svc.SubmitOrder(ctx, OrderRequest{
+		Venue:        marketdata.VenueHyperliquid,
+		Symbol:       "BTC",
+		Strategy:     StrategyTrailingPct,
+		Side:         SideSell,
+		Quantity:     1,
+		TrailPercent: 2.0,
+	})
+	if err != nil {
+		t.Fatalf("submit trailing_pct: %v", err)
+	}
+	trailUpd, err := svc.UpdatePlanPrices(ctx, trail.ID, PlanPriceUpdate{TrailingStopPrice: fp(96.5)})
+	if err != nil || trailUpd.TrailingStopPrice != 96.5 || trailUpd.TrailPercent <= 0 {
+		t.Fatalf("update trailing_pct failed: %+v err=%v", trailUpd, err)
+	}
+}
