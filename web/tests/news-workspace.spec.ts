@@ -43,7 +43,10 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
   await expect(page.getByTestId("news-command-terminal")).toBeVisible();
   await expect(page.getByTestId("news-terminal-grid")).toBeVisible();
   await expect(page.getByTestId("news-market-tape")).toBeVisible();
-  await expect(page.getByTestId("wire-sentiment-strip")).toBeVisible();
+  await expect(page.getByTestId("wire-sentiment-strip")).toHaveCount(0);
+  await expect(page.locator(".nws-grid-dot")).toHaveCount(0);
+  await expect(page.getByTestId("news-live-streams-btn")).toHaveCount(0);
+  await expect(page.getByTestId("news-data-apis-btn")).toHaveCount(0);
   await expect(page.getByTestId("terminal-wire-list")).toBeVisible();
 
   // Auto-selected inline Story Trade Card is populated immediately inside Wire without requiring a click.
@@ -59,10 +62,14 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
   await page.getByTestId("wire-mode-all").click();
 
   if (!isMobile) {
-    // All 7 independent panes of Markets are visible simultaneously on one screen (ZERO hidden tabs by default!).
-    await expect(page.locator(".nws-grid-tile")).toHaveCount(7);
+    // All 8 independent panes of Markets (including clean modal-first Global Live TV) are visible simultaneously with ZERO colored header dots or strip bars.
+    await expect(page.locator(".nws-grid-tile")).toHaveCount(8);
     await expect(page.getByTestId("terminal-panel-heatmap")).toBeVisible();
-    await expect(page.getByTestId("heatmap-breadth-strip")).toBeVisible();
+    await expect(page.getByTestId("heatmap-breadth-strip")).toHaveCount(0);
+    await expect(page.getByTestId("terminal-panel-livetv")).toBeVisible();
+    await expect(
+      page.getByTestId("terminal-panel-livetv").locator("iframe"),
+    ).toHaveCount(0);
     await expect(page.getByTestId("news-situation-map")).toHaveCount(0);
     await expect(page.getByTestId("terminal-panel-watchlist")).toBeVisible();
     await expect(page.getByTestId("terminal-panel-scatter")).toBeVisible();
@@ -101,22 +108,27 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
       expect(wireScrollCheck.scrollTop).toBeGreaterThan(0);
     }
 
-    // Manual per-pane tabs: clicking + inside a tile header stacks a tab manually without changing tile count.
+    // Manual per-pane tabs: hover tile header and click + in right control cluster to stack a tab without changing tile count.
     const wireTileId = "markets-command-wire-3";
+    await page.getByTestId(`grid-tile-${wireTileId}`).hover();
     await page.getByTestId(`grid-add-tab-btn-${wireTileId}`).click();
     await expect(
       page.getByTestId(`grid-add-tab-pop-${wireTileId}`),
     ).toBeVisible();
     await page.getByTestId("grid-add-tab-kind-story").click();
-    await expect(page.locator(".nws-grid-tile")).toHaveCount(7);
+    await expect(page.locator(".nws-grid-tile")).toHaveCount(8);
     await expect(
       page.locator(`[data-testid^="grid-tab-${wireTileId}-"]`),
     ).toHaveCount(2);
     // Close the manually added tab to restore single-pane Wire cleanly.
     await page
+      .locator(`[data-testid^="grid-tab-${wireTileId}-"]`)
+      .last()
+      .hover();
+    await page
       .locator(`[data-testid^="grid-tab-close-${wireTileId}-"]`)
       .last()
-      .click();
+      .click({ force: true });
     await expect(
       page.locator(`[data-testid^="grid-tab-${wireTileId}-"]`),
     ).toHaveCount(0);
@@ -138,7 +150,6 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
     await page.getByTestId("terminal-lens-macro").click();
     await expect(page.getByTestId("terminal-topic-btn")).toContainText("Macro");
     await expect(page.getByTestId("terminal-panel-heatmap")).toBeVisible();
-    await expect(page.getByTestId("heatmap-breadth-strip")).toBeVisible();
     await page.getByTestId("terminal-topic-btn").click();
     await page.getByTestId("terminal-lens-all").click();
 
@@ -153,7 +164,6 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
     await page.getByTestId("terminal-templates-btn").click();
     await page.getByTestId("template-card-markets-command").click();
     await expect(page.getByTestId("terminal-panel-heatmap")).toBeVisible();
-    await expect(page.getByTestId("heatmap-breadth-strip")).toBeVisible();
 
     // Add a second independent News Wire pane, pin its scope to Crypto, maximize/restore & close it.
     const initialTileCount = await page.locator(".nws-grid-tile").count();
@@ -270,7 +280,8 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
   await page.getByTestId("news-analyze-story-btn").click();
   await expect(page.getByTestId("intel-story-analysis")).toBeVisible();
 
-  await page.getByTestId("news-data-apis-btn").click();
+  await page.getByTestId("news-lang-toggle").click();
+  await page.getByRole("button", { name: "Manage feeds & languages" }).click();
   await expect(page).toHaveURL(/#data\/macro$/);
   const dataHub = page.getByTestId("data-apis-hub");
   await expect(dataHub).toBeVisible();
@@ -344,7 +355,7 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
   await squawkBtn.click();
   await expect(squawkBtn).toHaveAttribute("aria-pressed", "false");
 
-  await page.getByTestId("news-live-streams-btn").click();
+  await page.getByTestId("livetv-channels-btn").click();
   const streamsModal = page.getByTestId("news-live-streams-modal");
   await expect(streamsModal).toBeVisible();
   await expect(streamsModal.locator("iframe")).toHaveCount(0);

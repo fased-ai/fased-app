@@ -49,8 +49,8 @@ import {
 import "./TradeFreeformDock.css";
 
 const SEAM_PX = 2;
-/** Comfortable minimum grid row floor (~696px for 24 rows): fits 1 screen on desktop monitors and scrolls cleanly on smaller laptops without crushing panes. */
-const MIN_ROW_PX = 29;
+/** Compact 24-row floor (~432px) so standard templates fit 100% inside both desktop monitors and laptops (keeping Ticket CTA always on-screen) while scrolling cleanly if extra rows are added. */
+const MIN_ROW_PX = 18;
 
 const SELF_SCROLL_PANES = new Set<FreeformPaneId>([
   "chart",

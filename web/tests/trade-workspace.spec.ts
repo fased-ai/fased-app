@@ -73,25 +73,21 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(tile1.locator("canvas").first()).toBeVisible();
   await expect(tile1.locator("button.trade-symbol-pill")).toHaveCount(0);
 
-  // Multi-workspace switcher: duplicate auto-reveals workspace bar, hide/show works cleanly, switch symbol independently, switch back.
-  await page.getByTestId("trade-ws-trigger").click();
-  const wsPopover = page.getByTestId("trade-ws-popover");
-  await expect(wsPopover).toBeVisible();
+  // Multi-workspace bar toggle: toggle workspace bar from top bar, duplicate right on the bar, hide/show cleanly, switch symbol independently, switch back.
+  await page.getByTestId("trade-ws-bar-toggle").click();
+  await expect(page.getByTestId("trade-ws-compact-bar")).toBeVisible();
   await page.getByTestId("trade-ws-duplicate").click();
   await expect(page.getByTestId("trade-ws-trigger")).toHaveAttribute(
     "data-workspace-name",
     "Workspace 1 (Copy)",
   );
-  await expect(page.getByTestId("trade-ws-compact-bar")).toBeVisible();
   await page.getByTestId("trade-ws-hide-bar").click();
   await expect(page.getByTestId("trade-ws-compact-bar")).toHaveCount(0);
-  await page.getByTestId("trade-ws-trigger").click();
-  await page.getByTestId("trade-ws-compact-tabs").click();
+  await page.getByTestId("trade-ws-bar-toggle").click();
   await expect(page.getByTestId("trade-ws-compact-bar")).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(wsPopover).toHaveCount(0);
   if (!isMobile) {
     await expect(page.getByTestId("trade-live-clock")).toBeVisible();
+    await expect(page.getByTestId("trade-reset-layout-btn")).toBeVisible();
   }
   await expect(page.getByTestId("chart-overlay-toggle-tile-1")).toBeVisible();
   await page.getByTestId("trade-market-picker-btn").click();
@@ -113,8 +109,14 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     "BTC",
   );
 
-  // Switch grid via Workspace/Grid icon popover + Color Link Group: 1x1 -> 1x2 -> 2x1 -> 2x2 -> 3x3 -> 4x4 -> solo-maximize -> 1x1.
+  // Clean Terminal Settings dropdown: Grid, Sync, Link, News markers & Backup (no workspace list clutter).
   await page.getByTestId("trade-ws-trigger").click();
+  const wsPopover = page.getByTestId("trade-ws-popover");
+  await expect(wsPopover).toBeVisible();
+  await expect(wsPopover.getByTestId("trade-ws-list")).toHaveCount(0);
+  await expect(
+    wsPopover.getByTestId("trade-settings-news-markers"),
+  ).toBeVisible();
   await page.getByTestId("trade-link-group-blue").click();
   await expect(page.getByTestId("trade-ws-trigger")).toHaveAttribute(
     "data-link-group",
@@ -1614,8 +1616,8 @@ test("Solana DEX parity, Confirmed Cost Basis, Fan-out & Unified Data & APIs Hub
 
   expect(bogusSolanaPerpCalls).toEqual([]);
 
-  // 1-click Data & APIs button in #trade header opens full-screen #data hub with all 5 clean sector tabs.
-  await page.getByTestId("trade-data-apis-btn").click();
+  // Full-screen #data hub with all 5 clean sector tabs (accessed via top-nav More ▾ or direct route; no redundant top-bar icon in #trade).
+  await page.goto(`${url}/#data/exchanges`);
   await expect(page).toHaveURL(/#data\/exchanges$/);
   const dataHub = page.getByTestId("data-apis-hub");
   await expect(dataHub).toBeVisible();
@@ -1646,10 +1648,12 @@ test("PR 5C.2: Above-the-fold 7-tab Bottom Dock, Right Dock Strip, #trade/intel,
 
   await page.goto(`${url}/#trade`);
 
-  // 1. Header is a pure execution terminal with contextual icon quick-links to decoupled #strategies, #journal, and #data/exchanges (no embedded tablist or Pools).
-  await expect(page.getByTestId("trade-open-strategies-btn")).toBeVisible();
-  await expect(page.getByTestId("trade-open-journal-btn")).toBeVisible();
-  await expect(page.getByTestId("trade-data-apis-btn")).toBeVisible();
+  // 1. Clean execution terminal header: Templates, Add Pane, Workspace Bar toggle, Reset layout, Settings (no Strategies/Journal/Data top-bar clutter or embedded Pools).
+  await expect(page.getByTestId("trade-open-strategies-btn")).toHaveCount(0);
+  await expect(page.getByTestId("trade-open-journal-btn")).toHaveCount(0);
+  await expect(page.getByTestId("trade-data-apis-btn")).toHaveCount(0);
+  await expect(page.getByTestId("trade-ws-bar-toggle")).toBeVisible();
+  await expect(page.getByTestId("trade-reset-layout-btn")).toBeVisible();
   await expect(page.getByTestId("trade-tab-terminal")).toHaveCount(0);
   await expect(page.getByTestId("lab-tab-scripts")).toHaveCount(0);
   await expect(page.getByTestId("lab-tab-journal")).toHaveCount(0);

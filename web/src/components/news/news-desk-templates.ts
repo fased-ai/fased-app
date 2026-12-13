@@ -106,7 +106,8 @@ export interface NewsPaneCatalogEntry {
   supportsVenuePin?: boolean;
 }
 
-export const BENTO_STORAGE_KEY = "fased.news.terminal.grid.v4";
+export const BENTO_STORAGE_KEY = "fased.news.terminal.grid.v5";
+export const CUSTOM_TEMPLATES_STORAGE_KEY = "fased.news.custom.templates.v1";
 export const AUTO_PACKS_STORAGE_KEY = "fased.news.bento.autopacks.v1";
 
 export const MARKET_TAPE_SYMBOLS_BY_TOPIC: Readonly<
@@ -375,7 +376,7 @@ function tplPane(
 }
 
 // Every Desk Template uses 100% INDIVIDUAL visible panes (ZERO hidden tabs!)
-// packed tightly onto a 24x24 viewport grid so all panes fit on one screen at once.
+// packed tightly onto a 24x24 viewport grid so all 17 catalog panes are featured across the 8 desks.
 export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] = [
   {
     id: "markets-command",
@@ -385,8 +386,9 @@ export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] = [
     panes: [
       tplPane("heatmap", 0, 0, 7, 13),
       tplPane("watchlist", 0, 13, 7, 11),
-      tplPane("wire", 7, 0, 10, 17),
-      tplPane("scatter", 7, 17, 10, 7),
+      tplPane("wire", 7, 0, 10, 16),
+      tplPane("scatter", 7, 16, 5, 8),
+      tplPane("livetv", 12, 16, 5, 8),
       tplPane("predictions", 17, 0, 7, 9),
       tplPane("calendar", 17, 9, 7, 8),
       tplPane("pulse", 17, 17, 7, 7),
@@ -413,12 +415,14 @@ export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] = [
     topic: "macro",
     autoPacks: ["core-macro", "sec-filings", "prediction-odds"],
     panes: [
-      tplPane("calendar", 0, 0, 7, 14),
-      tplPane("watchlist", 0, 14, 7, 10),
-      tplPane("wire", 7, 0, 10, 17),
-      tplPane("pulse", 7, 17, 10, 7),
-      tplPane("predictions", 17, 0, 7, 12),
-      tplPane("heatmap", 17, 12, 7, 12),
+      tplPane("calendar", 0, 0, 7, 13),
+      tplPane("watchlist", 0, 13, 7, 11),
+      tplPane("wire", 7, 0, 10, 15),
+      tplPane("study", 7, 15, 5, 9),
+      tplPane("breadth", 12, 15, 5, 9),
+      tplPane("predictions", 17, 0, 7, 8),
+      tplPane("livetv", 17, 8, 7, 8),
+      tplPane("pulse", 17, 16, 7, 8),
     ],
   },
   {
@@ -431,8 +435,9 @@ export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] = [
       tplPane("watchlist", 0, 13, 7, 11),
       tplPane("wire", 7, 0, 10, 16),
       tplPane("scatter", 7, 16, 10, 8),
-      tplPane("calendar", 17, 0, 7, 12),
-      tplPane("predictions", 17, 12, 7, 12),
+      tplPane("story", 17, 0, 7, 10),
+      tplPane("calendar", 17, 10, 7, 7),
+      tplPane("breadth", 17, 17, 7, 7),
     ],
   },
   {
@@ -443,10 +448,11 @@ export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] = [
     panes: [
       tplPane("map", 0, 0, 8, 14),
       tplPane("watchlist", 0, 14, 8, 10),
-      tplPane("wire", 8, 0, 9, 16),
-      tplPane("matrix", 8, 16, 9, 8),
-      tplPane("calendar", 17, 0, 7, 12),
-      tplPane("predictions", 17, 12, 7, 12),
+      tplPane("wire", 8, 0, 9, 15),
+      tplPane("matrix", 8, 15, 9, 9),
+      tplPane("calendar", 17, 0, 7, 8),
+      tplPane("seasonality", 17, 8, 7, 8),
+      tplPane("predictions", 17, 16, 7, 8),
     ],
   },
   {
@@ -462,7 +468,8 @@ export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] = [
     panes: [
       tplPane("map", 0, 0, 8, 14),
       tplPane("livetv", 0, 14, 8, 10),
-      tplPane("wire", 8, 0, 9, 24),
+      tplPane("wire", 8, 0, 9, 15),
+      tplPane("story", 8, 15, 9, 9),
       tplPane("predictions", 17, 0, 7, 14),
       tplPane("pulse", 17, 14, 7, 10),
     ],
@@ -475,10 +482,11 @@ export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] = [
     panes: [
       tplPane("predictions", 0, 0, 8, 15),
       tplPane("watchlist", 0, 15, 8, 9),
-      tplPane("wire", 8, 0, 9, 17),
-      tplPane("pulse", 8, 17, 9, 7),
-      tplPane("heatmap", 17, 0, 7, 14),
-      tplPane("workflows", 17, 14, 7, 10),
+      tplPane("wire", 8, 0, 9, 15),
+      tplPane("study", 8, 15, 9, 9),
+      tplPane("heatmap", 17, 0, 7, 9),
+      tplPane("pulse", 17, 9, 7, 7),
+      tplPane("workflows", 17, 16, 7, 8),
     ],
   },
   {
@@ -488,8 +496,9 @@ export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] = [
     autoPacks: [],
     panes: [
       tplPane("wire", 0, 0, 14, 24),
-      tplPane("heatmap", 14, 0, 10, 12),
-      tplPane("watchlist", 14, 12, 10, 12),
+      tplPane("heatmap", 14, 0, 10, 9),
+      tplPane("watchlist", 14, 9, 10, 8),
+      tplPane("livetv", 14, 17, 10, 7),
     ],
   },
 ];
@@ -798,6 +807,49 @@ export function saveDeskStore(store: NewsDeskStore): void {
   try {
     localStorage.setItem(BENTO_STORAGE_KEY, JSON.stringify(store));
   } catch {}
+}
+
+export function loadCustomNewsTemplates(): NewsDeskTemplate[] {
+  try {
+    const raw = localStorage.getItem(CUSTOM_TEMPLATES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (t): t is NewsDeskTemplate =>
+        Boolean(t) &&
+        typeof t === "object" &&
+        typeof t.id === "string" &&
+        typeof t.name === "string" &&
+        Array.isArray(t.panes) &&
+        t.panes.length > 0,
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomNewsTemplates(templates: NewsDeskTemplate[]): void {
+  try {
+    localStorage.setItem(
+      CUSTOM_TEMPLATES_STORAGE_KEY,
+      JSON.stringify(templates.slice(0, 24)),
+    );
+  } catch {}
+}
+
+export function createCustomNewsTemplate(
+  name: string,
+  desk: NewsDeskWorkspace,
+): NewsDeskTemplate {
+  const cleanName = name.trim().slice(0, 48) || desk.name;
+  return {
+    id: `custom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    name: cleanName,
+    topic: desk.topic,
+    autoPacks: [...desk.autoPacks],
+    panes: desk.panes.map(({ instanceId: _id, ...rest }) => ({ ...rest })),
+  };
 }
 
 export function readAutoPacksPref(): boolean {

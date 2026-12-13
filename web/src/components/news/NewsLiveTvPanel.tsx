@@ -4,7 +4,6 @@ import { safeHttpsHref } from "../../agents-v2";
 import { resolveLiveVideo } from "../../news";
 import {
   CURATED_LIVE_STREAMS,
-  formatLanguageLabel,
   type LiveNewsStream,
 } from "./live-streams-catalog";
 
@@ -22,27 +21,26 @@ export interface NewsLiveTvPanelProps {
   core: LiveVideoCore;
   t: (key: string) => string;
   compact?: boolean;
+  selectedChannelId?: string;
+  onSelectChannel?: (channelId: string) => void;
   onOpenFullModal?: () => void;
 }
-
-const QUICK_REGIONS = [
-  { id: "", label: "All" },
-  { id: "na", label: "NA" },
-  { id: "eu", label: "EU" },
-  { id: "mena", label: "MENA" },
-  { id: "apac", label: "APAC" },
-  { id: "africa", label: "Africa" },
-] as const;
 
 export function NewsLiveTvPanel({
   core,
   t,
   compact = false,
+  selectedChannelId,
+  onSelectChannel,
   onOpenFullModal,
 }: NewsLiveTvPanelProps) {
-  const [regionFilter, setRegionFilter] = useState("");
-  const [langFilter, setLangFilter] = useState("");
-  const [activeId, setActiveId] = useState("");
+  const [localActiveId, setLocalActiveId] = useState("");
+  const activeId =
+    selectedChannelId !== undefined ? selectedChannelId : localActiveId;
+  const setActiveId = (next: string) => {
+    setLocalActiveId(next);
+    onSelectChannel?.(next);
+  };
   const [resolvedUrl, setResolvedUrl] = useState("");
   const [resolving, setResolving] = useState(false);
   const [statusNote, setStatusNote] = useState("");
@@ -97,101 +95,44 @@ export function NewsLiveTvPanel({
     };
   }, [activeStream, core, t]);
 
-  const languages = Array.from(
-    new Set(CURATED_LIVE_STREAMS.map((s) => s.lang)),
-  );
-  const channels = CURATED_LIVE_STREAMS.filter((s) => {
-    if (regionFilter && s.region !== regionFilter) return false;
-    if (langFilter && s.lang !== langFilter) return false;
-    return true;
-  });
-
   return (
     <article
-      className="f-panel nws-cmd-card"
+      className="f-panel nws-cmd-card nws-tv-clean-card"
       data-testid="terminal-panel-livetv"
     >
-      <div className={`nws-cmd-card-head ${compact ? "is-compact-end" : ""}`}>
-        {!compact && (
+      {!compact && (
+        <div className="nws-cmd-card-head">
           <strong className="nws-cmd-card-title">
             <Monitor size={13} aria-hidden="true" />
             <span>{t("Global Live TV")}</span>
           </strong>
-        )}
-        <div className="nws-cmd-head-controls">
-          <select
-            className="nws-cmd-mini-select"
-            aria-label={t("Region")}
-            value={regionFilter}
-            onChange={(e) => setRegionFilter(e.target.value)}
-          >
-            {QUICK_REGIONS.map((r) => (
-              <option key={r.id || "all"} value={r.id}>
-                {r.id ? r.label : t("All regions")}
-              </option>
-            ))}
-          </select>
-          <select
-            className="nws-cmd-mini-select"
-            aria-label={t("Language")}
-            value={langFilter}
-            onChange={(e) => setLangFilter(e.target.value)}
-          >
-            <option value="">{t("All languages")}</option>
-            {languages.map((code) => (
-              <option key={code} value={code}>
-                {formatLanguageLabel(code)}
-              </option>
-            ))}
-          </select>
-          {activeStream && (
-            <button
-              type="button"
-              className="f-icon-btn"
-              title={t("Hide embedded player")}
-              aria-label={t("Hide embedded player")}
-              onClick={() => setActiveId("")}
-            >
-              <Square size={11} aria-hidden="true" />
-            </button>
-          )}
-          {onOpenFullModal && (
-            <button
-              type="button"
-              className="wt-btn-soft nws-cmd-mini-btn"
-              onClick={onOpenFullModal}
-            >
-              {t("All")}
-            </button>
-          )}
+          <div className="nws-cmd-head-controls">
+            {activeStream && (
+              <button
+                type="button"
+                className="f-icon-btn"
+                title={t("Hide embedded player")}
+                aria-label={t("Hide embedded player")}
+                onClick={() => setActiveId("")}
+              >
+                <Square size={11} aria-hidden="true" />
+              </button>
+            )}
+            {onOpenFullModal && (
+              <button
+                type="button"
+                className="f-icon-btn"
+                data-testid="livetv-channels-btn"
+                title={t("Live Streams")}
+                aria-label={t("Live Streams")}
+                onClick={onOpenFullModal}
+              >
+                <Monitor size={13} aria-hidden="true" />
+              </button>
+            )}
+          </div>
         </div>
-      </div>
-
-      <div className="nws-tv-channel-strip">
-        {channels.slice(0, 12).map((ch) => {
-          const isActive = activeId === ch.id;
-          return (
-            <button
-              key={ch.id}
-              type="button"
-              data-testid={`inline-tv-${ch.id}`}
-              className={`nws-tv-pill ${isActive ? "is-active" : ""}`}
-              onClick={() =>
-                setActiveId((prev) => (prev === ch.id ? "" : ch.id))
-              }
-            >
-              <span>
-                {ch.name.replace(/\s+(Television|Live|News|English)$/i, "")}
-              </span>
-              {ch.lang !== "en" && (
-                <span className="f-mono nws-tv-lang">
-                  {ch.lang.toUpperCase()}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
+      )}
 
       {activeStream ? (
         <div className="nws-tv-stage" data-testid="inline-tv-stage">
@@ -217,17 +158,29 @@ export function NewsLiveTvPanel({
             <span className="f-mono nws-pill-count">
               {`${activeStream.name} · ${activeStream.regionLabel} · ${activeStream.lang.toUpperCase()}`}
             </span>
-            {safeHttpsHref(activeStream.watchUrl) && (
-              <a
-                href={safeHttpsHref(activeStream.watchUrl)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="nws-tv-ext"
+            <div className="nws-tv-foot-acts">
+              <button
+                type="button"
+                className="nws-bento-act-btn"
+                title={t("Hide embedded player")}
+                aria-label={t("Hide embedded player")}
+                onClick={() => setActiveId("")}
               >
-                <ExternalLink size={11} aria-hidden="true" />
-                <span>{t("Open official stream")}</span>
-              </a>
-            )}
+                <Square size={10} aria-hidden="true" />
+              </button>
+              {safeHttpsHref(activeStream.watchUrl) && (
+                <a
+                  href={safeHttpsHref(activeStream.watchUrl)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="nws-tv-ext"
+                  title={t("Open official stream")}
+                  aria-label={t("Open official stream")}
+                >
+                  <ExternalLink size={11} aria-hidden="true" />
+                </a>
+              )}
+            </div>
           </div>
         </div>
       ) : (
@@ -235,10 +188,17 @@ export function NewsLiveTvPanel({
           <button
             type="button"
             className="wt-btn-soft"
-            onClick={() => setActiveId(channels[0]?.id || "bloomberg")}
+            data-testid="livetv-choose-btn"
+            onClick={() => {
+              if (onOpenFullModal) {
+                onOpenFullModal();
+              } else {
+                setActiveId(CURATED_LIVE_STREAMS[0]?.id || "bloomberg");
+              }
+            }}
           >
             <Play size={12} aria-hidden="true" />
-            <span>{t("Click a channel to stream live")}</span>
+            <span>{t("Channels")}</span>
           </button>
           <span className="nws-tv-privacy">
             {t("Zero background connections until opened")}

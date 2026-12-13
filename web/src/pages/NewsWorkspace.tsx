@@ -7,7 +7,6 @@ import {
   ExternalLink,
   Globe2,
   MessageSquare,
-  Monitor,
   RefreshCw,
   Search,
   Sparkles,
@@ -254,6 +253,7 @@ export function NewsWorkspace() {
   const squawkEnabledRef = useRef(squawkEnabled);
   squawkEnabledRef.current = squawkEnabled;
   const [streamsOpen, setStreamsOpen] = useState(false);
+  const [liveTvChannelId, setLiveTvChannelId] = useState("");
 
   const toggleSquawk = useCallback(() => {
     setSquawkEnabled((prev) => {
@@ -1360,16 +1360,6 @@ export function NewsWorkspace() {
           <button
             type="button"
             className="f-icon-btn"
-            data-testid="news-live-streams-btn"
-            title={t("Live Streams")}
-            aria-label={t("Live Streams")}
-            onClick={() => setStreamsOpen(true)}
-          >
-            <Monitor size={14} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="f-icon-btn"
             title={t("Sync")}
             aria-label={t("Sync")}
             disabled={busy || reqCore.mode !== "ready"}
@@ -1380,16 +1370,6 @@ export function NewsWorkspace() {
               className={busy ? "spin" : ""}
               aria-hidden="true"
             />
-          </button>
-          <button
-            type="button"
-            className="f-icon-btn"
-            data-testid="news-data-apis-btn"
-            title={t("Data & APIs")}
-            aria-label={t("Data & APIs")}
-            onClick={() => navigate("data/macro")}
-          >
-            <Database size={14} aria-hidden="true" />
           </button>
         </div>
       </header>
@@ -1459,6 +1439,8 @@ export function NewsWorkspace() {
             onCreateAlertFromEvent={createAlertFromEvent}
             onCreateTaskFromArbitrage={createTaskFromArbitrage}
             onLaunchDeskBrief={launchDeskBrief}
+            liveTvChannelId={liveTvChannelId}
+            onSelectLiveTvChannel={setLiveTvChannelId}
             onOpenStreamsModal={() => setStreamsOpen(true)}
             onNavigateTasks={() => navigate("tasks")}
             onOpenFullWire={() => {
@@ -2085,6 +2067,8 @@ export function NewsWorkspace() {
         open={streamsOpen}
         core={reqCore}
         t={t}
+        selectedChannelId={liveTvChannelId}
+        onSelectChannel={setLiveTvChannelId}
         onClose={() => setStreamsOpen(false)}
       />
     </section>

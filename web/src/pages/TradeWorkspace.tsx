@@ -226,7 +226,6 @@ import {
   importWorkspaceStoreJson,
   loadTradeWorkspaceStore,
   renameTradeWorkspace,
-  resetActiveWorkspace,
   resetAllWorkspaces,
   resolvePopoutFromHash,
   resolveWorkspaceFromHash,
@@ -5195,9 +5194,6 @@ export function TradeWorkspace() {
           activeSolanaAudit={activeSolanaAudit}
           solanaAuditBusy={solanaAuditBusy}
           onRefreshSolanaAudit={handleRefreshSolanaAudit}
-          onOpenStrategies={() => navigate("strategies")}
-          onOpenJournal={() => navigate("journal")}
-          onOpenDataApis={() => navigate("data/exchanges")}
           showReferenceFeeds={Boolean(config.showReferenceFeeds)}
           onToggleReferenceFeeds={(show) =>
             setConfig((prev) => ({ ...prev, showReferenceFeeds: show }))
@@ -5213,9 +5209,11 @@ export function TradeWorkspace() {
           onResetLayout={() => {
             setConfig((prev) => ({
               ...prev,
-              freeform: true,
               freeformLayout: undefined,
             }));
+            if (!config.freeform) {
+              update({ layoutPreset: "default" });
+            }
             setFreeformResetNonce((n) => n + 1);
           }}
           onSaveCustomTemplate={(name) =>
@@ -5233,6 +5231,10 @@ export function TradeWorkspace() {
           }
           onAddPane={handleAddOrFocusPane}
           addPaneMenuNonce={addPaneMenuNonce}
+          workspaceBarOpen={wsStore.compactTabs}
+          onToggleWorkspaceBar={() =>
+            setWsStore((prev) => toggleCompactTabs(prev))
+          }
           portfolioPill={
             <TradePortfolioPill
               core={core}
@@ -5282,6 +5284,7 @@ export function TradeWorkspace() {
               syncSymbol={Boolean(config.syncSymbol)}
               syncInterval={Boolean(config.syncInterval)}
               linkGroup={(config.linkGroup as TradeLinkGroup) ?? "none"}
+              showEvents={showEvents}
               onSetLayout={setLayout}
               onSetLayoutPreset={(nextPreset) => {
                 update({ layoutPreset: nextPreset });
@@ -5313,37 +5316,11 @@ export function TradeWorkspace() {
                   linkGroup: group,
                 }))
               }
-              onSelect={(id) =>
-                setWsStore((prev) => selectTradeWorkspace(prev, id))
-              }
-              onCreate={() =>
-                setWsStore((prev) =>
-                  toggleCompactTabs(createTradeWorkspace(prev), true),
-                )
-              }
-              onDuplicate={() =>
-                setWsStore((prev) =>
-                  toggleCompactTabs(duplicateTradeWorkspace(prev), true),
-                )
-              }
-              onRename={(id, name) =>
-                setWsStore((prev) => renameTradeWorkspace(prev, id, name))
-              }
-              onDelete={(id) =>
-                setWsStore((prev) => deleteTradeWorkspace(prev, id))
-              }
-              onResetWorkspace={() => {
-                setWsStore((prev) => resetActiveWorkspace(prev));
-                update({ layoutPreset: "default" });
-                setFreeformResetNonce((n) => n + 1);
-              }}
+              onToggleEvents={() => setShowEvents((v) => !v)}
               onResetAllWorkspaces={() => {
                 setWsStore((prev) => resetAllWorkspaces(prev));
                 setFreeformResetNonce((n) => n + 1);
               }}
-              onToggleCompactTabs={() =>
-                setWsStore((prev) => toggleCompactTabs(prev))
-              }
               onImportBackup={(raw) => {
                 const res = importWorkspaceStoreJson(raw, wsStore);
                 if (!res.ok) return { ok: false, error: res.error };

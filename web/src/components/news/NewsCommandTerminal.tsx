@@ -33,14 +33,15 @@ import {
   LayoutDashboard,
   LayoutGrid,
   List,
-  Maximize2,
   MessageSquare,
+  Monitor,
   Play,
   Plus,
   RotateCcw,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   X,
   Zap,
 } from "../../icons";
@@ -97,7 +98,7 @@ import {
   type TreemapColorMode,
 } from "./MarketSentimentTreemap";
 import { NarrativeVelocityScatter } from "./NarrativeVelocityScatter";
-import { NewsTerminalGrid, type PaneDotTone } from "./NewsTerminalGrid";
+import { NewsTerminalGrid } from "./NewsTerminalGrid";
 import {
   NewsCalendarView,
   type CalendarImpactFilter,
@@ -106,9 +107,11 @@ import {
 import {
   addPaneInstance,
   addTabToPane,
+  createCustomNewsTemplate,
   createWorkspaceFromTemplate,
   filterSymbolsForTopic,
   filterWatchlistForTopic,
+  loadCustomNewsTemplates,
   loadDeskStore,
   NEWS_DESK_TEMPLATES,
   NEWS_PANE_CATALOG,
@@ -117,11 +120,13 @@ import {
   removePaneInstance,
   removePaneTab,
   resolveEffectiveTopic,
+  saveCustomNewsTemplates,
   saveDeskStore,
   selectPaneTab,
   updatePaneConfig,
   writeAutoPacksPref,
   type NewsDeskStore,
+  type NewsDeskTemplate,
   type NewsDeskWorkspace,
   type NewsPaneInstance,
   type NewsPaneKind,
@@ -213,6 +218,8 @@ export interface NewsCommandTerminalProps {
   onCreateAlertFromEvent: (ev: IntelEvent) => void;
   onCreateTaskFromArbitrage: (arb: PredictionArbitrage) => void;
   onLaunchDeskBrief: (headlines: IntelEvent[]) => void;
+  liveTvChannelId?: string;
+  onSelectLiveTvChannel?: (channelId: string) => void;
   onOpenStreamsModal: () => void;
   onNavigateTasks: () => void;
   onOpenFullWire: () => void;
@@ -291,6 +298,8 @@ export function NewsCommandTerminal({
   onCreateAlertFromEvent,
   onCreateTaskFromArbitrage: _onCreateTaskFromArbitrage,
   onLaunchDeskBrief,
+  liveTvChannelId,
+  onSelectLiveTvChannel,
   onOpenStreamsModal,
   onNavigateTasks,
   onOpenFullWire,
@@ -317,6 +326,11 @@ export function NewsCommandTerminal({
   const [activatingPacks, setActivatingPacks] = useState(false);
 
   const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [customTemplates, setCustomTemplates] = useState<NewsDeskTemplate[]>(
+    () => loadCustomNewsTemplates(),
+  );
+  const [saveTplOpen, setSaveTplOpen] = useState(false);
+  const [saveTplDraft, setSaveTplDraft] = useState("");
   const [topicMenuOpen, setTopicMenuOpen] = useState(false);
   const [addPaneOpen, setAddPaneOpen] = useState(false);
   const [addPaneScope, setAddPaneScope] = useState<"desk" | "pinned">("desk");
@@ -481,6 +495,46 @@ export function NewsCommandTerminal({
       },
     }));
     setTemplatesOpen(false);
+  }
+
+  function handleSaveCustomTemplate(name: string) {
+    const created = createCustomNewsTemplate(name, activeDesk);
+    setCustomTemplates((prev) => {
+      const next = [created, ...prev].slice(0, 24);
+      saveCustomNewsTemplates(next);
+      return next;
+    });
+  }
+
+  function handleApplyCustomTemplate(tpl: NewsDeskTemplate) {
+    setTemplatesOpen(false);
+    setWlManualOverrides({});
+    updateStore((prev) => ({
+      ...prev,
+      activeDeskId: tpl.id,
+      desks: {
+        ...prev.desks,
+        [tpl.id]: {
+          id: tpl.id,
+          name: tpl.name,
+          templateId: tpl.id,
+          topic: tpl.topic,
+          autoPacks: [...tpl.autoPacks],
+          panes: tpl.panes.map((p, idx) => ({
+            ...p,
+            instanceId: `${tpl.id}-${p.kind}-${idx + 1}`,
+          })),
+        },
+      },
+    }));
+  }
+
+  function handleDeleteCustomTemplate(tplId: string) {
+    setCustomTemplates((prev) => {
+      const next = prev.filter((item) => item.id !== tplId);
+      saveCustomNewsTemplates(next);
+      return next;
+    });
   }
 
   function toggleAutoEnableFeeds() {
@@ -1029,44 +1083,11 @@ export function NewsCommandTerminal({
         ? activeEvent.id
         : (deduped[0]?.primary.id ?? "");
 
-    let wBull = 0;
-    let wBear = 0;
-    let wNeut = 0;
-    for (const ev of paneEvents) {
-      if (ev.sentiment === "bullish") wBull += 1;
-      else if (ev.sentiment === "bearish") wBear += 1;
-      else wNeut += 1;
-    }
-    const wTot = Math.max(1, paneEvents.length);
-    const wBullPct = Math.round((wBull / wTot) * 100);
-    const wNeutPct = Math.round((wNeut / wTot) * 100);
-    const wBearPct = Math.round((wBear / wTot) * 100);
-
     return (
       <section
         className="f-panel nws-cmd-wire-card"
         aria-label={t("News Wire")}
       >
-        {paneEvents.length > 0 && (
-          <div
-            className="nws-sent-strip"
-            data-testid={isPrimary ? "wire-sentiment-strip" : undefined}
-            title={`${wBullPct}% ${t("Bullish")} · ${wNeutPct}% ${t("Neutral")} · ${wBearPct}% ${t("Bearish")}`}
-          >
-            <span
-              className="nws-sent-strip-seg is-bull"
-              style={{ width: `${wBullPct}%` }}
-            />
-            <span
-              className="nws-sent-strip-seg is-neutral"
-              style={{ width: `${wNeutPct}%` }}
-            />
-            <span
-              className="nws-sent-strip-seg is-bear"
-              style={{ width: `${wBearPct}%` }}
-            />
-          </div>
-        )}
         <div
           className="nws-cmd-wire-list"
           data-testid={
@@ -2255,6 +2276,8 @@ export function NewsCommandTerminal({
       core={core}
       t={t}
       compact
+      selectedChannelId={liveTvChannelId}
+      onSelectChannel={onSelectLiveTvChannel}
       onOpenFullModal={onOpenStreamsModal}
     />
   );
@@ -2532,7 +2555,7 @@ export function NewsCommandTerminal({
             aria-label={t("Open full wire")}
             onClick={onOpenFullWire}
           >
-            <Maximize2 size={11} aria-hidden="true" />
+            <ExternalLink size={11} aria-hidden="true" />
           </button>
         </>
       );
@@ -2600,10 +2623,24 @@ export function NewsCommandTerminal({
               aria-label={t("Calendar")}
               onClick={onOpenFullCalendar}
             >
-              <Maximize2 size={11} aria-hidden="true" />
+              <ExternalLink size={11} aria-hidden="true" />
             </button>
           )}
         </>
+      );
+    }
+    if (pane.kind === "livetv") {
+      return (
+        <button
+          type="button"
+          className="nws-bento-act-btn"
+          data-testid={isPrimary ? "livetv-channels-btn" : undefined}
+          title={t("Live Streams")}
+          aria-label={t("Live Streams")}
+          onClick={onOpenStreamsModal}
+        >
+          <Monitor size={11} aria-hidden="true" />
+        </button>
       );
     }
     if (pane.kind === "screener") {
@@ -2633,45 +2670,6 @@ export function NewsCommandTerminal({
       );
     }
     return null;
-  }
-
-  function getPaneDotTone(pane: NewsPaneInstance): PaneDotTone {
-    switch (pane.kind) {
-      case "wire":
-      case "pulse":
-      case "breadth":
-        if (sentimentPulse.bullPct > sentimentPulse.bearPct + 10) return "bull";
-        if (sentimentPulse.bearPct > sentimentPulse.bullPct + 10) return "bear";
-        return "accent";
-      case "heatmap":
-      case "watchlist":
-      case "screener":
-      case "matrix":
-      case "scatter": {
-        const sample = scopedInstruments.slice(0, 10);
-        const up = sample.filter((i) => (i.change24hPct ?? 0) > 0).length;
-        const down = sample.filter((i) => (i.change24hPct ?? 0) < 0).length;
-        if (up > down + 1) return "bull";
-        if (down > up + 1) return "bear";
-        return pane.scopeMode === "pinned" ? "accent" : "muted";
-      }
-      case "livetv":
-        return "bear";
-      case "calendar":
-        return calendar?.events?.some((e) => e.impact === "high")
-          ? "warn"
-          : "muted";
-      case "predictions":
-      case "arbitrage":
-      case "workflows":
-        return "accent";
-      case "map":
-        return mapSummary && (mapSummary.clusters?.length ?? 0) > 0
-          ? "warn"
-          : "accent";
-      default:
-        return pane.scopeMode === "pinned" ? "accent" : "muted";
-    }
   }
 
   useEffect(() => {
@@ -2711,19 +2709,19 @@ export function NewsCommandTerminal({
       <div ref={templatesMenuRef} className="nws-cmd-panel-menu-wrap">
         <button
           type="button"
-          className={`wt-btn-soft nws-subbar-dd-btn is-icon-only-dd ${templatesOpen ? "is-active" : ""}`}
+          className={`f-icon-btn ${templatesOpen ? "is-active" : ""}`}
           data-testid="terminal-templates-btn"
-          title={`${t("Desk")}: ${t(activeDesk.name)}`}
-          aria-label={`${t("Desk")}: ${t(activeDesk.name)}`}
+          title={`${t("Templates")}: ${t(activeDesk.name)}`}
+          aria-label={`${t("Templates")}: ${t(activeDesk.name)}`}
           aria-expanded={templatesOpen}
           onClick={() => {
             setTemplatesOpen((v) => !v);
+            setSaveTplOpen(false);
             setTopicMenuOpen(false);
             setAddPaneOpen(false);
           }}
         >
-          <LayoutDashboard size={13} aria-hidden="true" />
-          <ChevronDown size={10} aria-hidden="true" />
+          <LayoutDashboard size={14} aria-hidden="true" />
         </button>
         {templatesOpen && (
           <div
@@ -2731,7 +2729,7 @@ export function NewsCommandTerminal({
             data-testid="terminal-templates-modal"
           >
             <div className="nws-cmd-pop-head">
-              <strong>{t("Desk Templates")}</strong>
+              <strong>{t("Templates")}</strong>
               <button
                 type="button"
                 className="nws-cmd-reset-link"
@@ -2739,7 +2737,7 @@ export function NewsCommandTerminal({
                 onClick={resetActiveDesk}
               >
                 <RotateCcw size={10} aria-hidden="true" />
-                <span>{t("Reset desk")}</span>
+                <span>{t("Reset layout")}</span>
               </button>
             </div>
             <div className="nws-tpl-grid">
@@ -2763,6 +2761,93 @@ export function NewsCommandTerminal({
                   </button>
                 );
               })}
+            </div>
+            <div className="nws-tpl-custom-sec">
+              <div className="nws-cmd-pop-head">
+                <span className="nws-bento-pop-lbl">{t("Custom")}</span>
+                {customTemplates.length > 0 && (
+                  <span className="f-mono nws-pill-count">
+                    {customTemplates.length}
+                  </span>
+                )}
+              </div>
+              {customTemplates.length === 0 ? (
+                <div className="nws-tpl-empty">{t("No saved templates")}</div>
+              ) : (
+                <div
+                  className="nws-tpl-custom-list"
+                  data-testid="news-custom-templates-list"
+                >
+                  {customTemplates.map((tpl) => (
+                    <div key={tpl.id} className="nws-tpl-custom-row">
+                      <button
+                        type="button"
+                        className="nws-tpl-custom-pick"
+                        data-testid={`news-custom-template-${tpl.id}`}
+                        onClick={() => handleApplyCustomTemplate(tpl)}
+                      >
+                        <span>{tpl.name}</span>
+                        <span className="f-mono nws-pill-count">
+                          {`${tpl.panes.length} ${t("panes")}`}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className="nws-grid-ico-btn"
+                        data-testid={`news-delete-template-${tpl.id}`}
+                        aria-label={`${t("Delete")} ${tpl.name}`}
+                        title={t("Delete")}
+                        onClick={() => handleDeleteCustomTemplate(tpl.id)}
+                      >
+                        <Trash2 size={11} aria-hidden="true" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {!saveTplOpen ? (
+                <button
+                  type="button"
+                  className="nws-tpl-save-btn"
+                  data-testid="news-save-template-btn"
+                  onClick={() => {
+                    setSaveTplDraft(`${t(activeDesk.name)} Custom`);
+                    setSaveTplOpen(true);
+                  }}
+                >
+                  <Plus size={12} aria-hidden="true" />
+                  <span>{t("Save as template...")}</span>
+                </button>
+              ) : (
+                <form
+                  className="nws-tpl-save-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (saveTplDraft.trim()) {
+                      handleSaveCustomTemplate(saveTplDraft.trim());
+                    }
+                    setSaveTplDraft("");
+                    setSaveTplOpen(false);
+                  }}
+                >
+                  <input
+                    value={saveTplDraft}
+                    onChange={(e) => setSaveTplDraft(e.target.value)}
+                    maxLength={48}
+                    autoFocus
+                    data-testid="news-save-template-input"
+                    aria-label={t("Save as template...")}
+                  />
+                  <button
+                    type="submit"
+                    className="wt-btn-ghost"
+                    data-testid="news-save-template-submit"
+                    aria-label={t("Save")}
+                  >
+                    <Check size={12} aria-hidden="true" />
+                  </button>
+                </form>
+              )}
             </div>
             <label className="nws-tpl-auto-row">
               <input
@@ -2988,7 +3073,6 @@ export function NewsCommandTerminal({
         watchlistSections={wlSections}
         renderPaneBody={renderBentoPane}
         renderPaneControls={renderBentoPaneControls}
-        getPaneDotTone={getPaneDotTone}
         onUpdatePanes={(nextPanes) =>
           updateActiveDesk((d) => ({
             ...d,

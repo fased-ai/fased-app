@@ -25,6 +25,8 @@ export interface NewsLiveStreamsModalProps {
   open: boolean;
   core?: LiveVideoCore;
   t: (key: string) => string;
+  selectedChannelId?: string;
+  onSelectChannel?: (channelId: string) => void;
   onClose: () => void;
 }
 
@@ -41,14 +43,22 @@ export function NewsLiveStreamsModal({
   open,
   core,
   t,
+  selectedChannelId,
+  onSelectChannel,
   onClose,
 }: NewsLiveStreamsModalProps) {
-  const [activeId, setActiveId] = useState<string>("");
+  const [activeId, setActiveId] = useState<string>(selectedChannelId ?? "");
   const [resolvedUrl, setResolvedUrl] = useState<string>("");
   const [resolving, setResolving] = useState(false);
   const [resolveNote, setResolveNote] = useState("");
   const [regionFilter, setRegionFilter] = useState("");
   const [langFilter, setLangFilter] = useState("");
+
+  useEffect(() => {
+    if (open && selectedChannelId !== undefined) {
+      setActiveId(selectedChannelId);
+    }
+  }, [open, selectedChannelId]);
 
   const activeStream =
     CURATED_LIVE_STREAMS.find((s) => s.id === activeId) ?? null;
@@ -229,11 +239,11 @@ export function NewsLiveStreamsModal({
                     type="button"
                     className={isActive ? "wt-btn-rose-sm" : "wt-btn-soft"}
                     data-testid={`stream-embed-${stream.id}`}
-                    onClick={() =>
-                      setActiveId((prev) =>
-                        prev === stream.id ? "" : stream.id,
-                      )
-                    }
+                    onClick={() => {
+                      const nextId = activeId === stream.id ? "" : stream.id;
+                      setActiveId(nextId);
+                      onSelectChannel?.(nextId);
+                    }}
                   >
                     {isActive ? (
                       <Monitor size={12} aria-hidden="true" />

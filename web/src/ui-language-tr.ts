@@ -3889,4 +3889,8 @@ export const trCopy: Record<string, string> = {
   "Reset all": "Tümünü sıfırla",
   "Double-click to rename": "Yeniden adlandırmak için çift tıklayın",
   "Hide workspace bar": "Çalışma alanı çubuğunu gizle",
+  "Terminal settings": "Terminal ayarları",
+  "News & macro markers": "Haber ve makro işaretleri",
+  "Reset all workspaces": "Tüm çalışma alanlarını sıfırla",
+  Channels: "Kanallar",
 };
