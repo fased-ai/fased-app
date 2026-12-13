@@ -1063,13 +1063,29 @@ describe("news helpers and API wrappers", () => {
       expect(totalArea).toBe(GRID_COLS * GRID_VIEWPORT_ROWS);
     }
 
-    // Every single pane in NEWS_PANE_CATALOG is featured across the 8 built-in templates.
+    // Every native News pane in NEWS_PANE_CATALOG is featured across the 8 built-in templates,
+    // while the 7 bidirectional Trading panes are opt-in addable under the "trading" group.
     const coveredKinds = new Set(
       NEWS_DESK_TEMPLATES.flatMap((tpl) => tpl.panes.map((p) => p.kind)),
     );
-    for (const entry of NEWS_PANE_CATALOG) {
+    const nativeNewsPanes = NEWS_PANE_CATALOG.filter(
+      (entry) => entry.group !== "trading",
+    );
+    for (const entry of nativeNewsPanes) {
       expect(coveredKinds.has(entry.kind)).toBe(true);
     }
+    const bridgedTradePanes = NEWS_PANE_CATALOG.filter(
+      (entry) => entry.group === "trading",
+    ).map((entry) => entry.kind);
+    expect(bridgedTradePanes).toEqual([
+      "trade_chart",
+      "trade_ticket",
+      "trade_positions",
+      "trade_orderbook",
+      "trade_tape",
+      "trade_alerts",
+      "trade_copilot",
+    ]);
 
     const desk = createWorkspaceFromTemplate("markets-command");
     const swapped = movePaneOnGrid(

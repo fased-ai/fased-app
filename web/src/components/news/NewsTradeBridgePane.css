@@ -1,0 +1,120 @@
+/* Embedded #trade panes inside #news (and composable #overview) */
+
+.wt .nws-trade-bridge-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--wt-surface);
+  overflow: hidden;
+}
+
+.wt .nws-trade-bridge-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 26px;
+  padding: 2px 6px;
+  background: var(--wt-surface);
+  flex-shrink: 0;
+}
+
+.wt .nws-trade-bridge-bar-left,
+.wt .nws-trade-bridge-bar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.wt .nws-trade-bridge-sym-select {
+  height: 20px;
+  min-height: 20px;
+  padding: 0 18px 0 6px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+  color: var(--wt-text);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wt .nws-trade-bridge-px {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--wt-text);
+  white-space: nowrap;
+}
+
+.wt .nws-trade-bridge-tf {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+}
+
+.wt button.nws-trade-bridge-tf-btn {
+  height: 18px;
+  min-height: 18px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--wt-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wt button.nws-trade-bridge-tf-btn:hover {
+  background: var(--wt-raised);
+  color: var(--wt-text);
+}
+
+.wt button.nws-trade-bridge-tf-btn.is-active {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+}
+
+.wt .nws-trade-bridge-chart-stage {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 140px;
+  width: 100%;
+  overflow: hidden;
+}
+
+.wt .nws-trade-bridge-body {
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.wt .nws-trade-bridge-body > .trd-composer-shell,
+.wt .nws-trade-bridge-body > .trd-dock-card,
+.wt .nws-trade-bridge-body > .trade-orderflow,
+.wt .nws-trade-bridge-body > .trd-right-panel-body {
+  flex: 1 1 0;
+  min-height: 0;
+  height: 100%;
+  width: 100%;
+}
+
+.wt .nws-trade-bridge-notice {
+  padding: 4px 8px;
+  font-size: 11px;
+  color: var(--wt-text-2);
+  background: var(--wt-raised);
+  flex-shrink: 0;
+}
+
+.wt .nws-trade-bridge-notice.is-err {
+  color: var(--wt-danger);
+}

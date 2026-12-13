@@ -1,5 +1,7 @@
 import {
+  lazy,
   memo,
+  Suspense,
   useEffect,
   useMemo,
   useRef,
@@ -37,14 +39,13 @@ import {
   Monitor,
   Play,
   Plus,
-  RotateCcw,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
-  Trash2,
   X,
   Zap,
 } from "../../icons";
+import { TerminalTemplatesPopover } from "../terminal/TerminalTemplatesPopover";
 import {
   DEFAULT_WATCHLIST_ITEMS,
   fetchDeFiLlamaIntel,
@@ -111,6 +112,8 @@ import {
   createWorkspaceFromTemplate,
   filterSymbolsForTopic,
   filterWatchlistForTopic,
+  getPaneTabs,
+  isNewsTradeBridgeKind,
   loadCustomNewsTemplates,
   loadDeskStore,
   NEWS_DESK_TEMPLATES,
@@ -152,6 +155,19 @@ import {
   SourceMonogramBadge,
 } from "./NewsVisualAtoms";
 import { StoryImpactGraph } from "./StoryImpactGraph";
+import type { NewsTradeBridgeKind } from "./NewsTradeBridgePane";
+
+const LazyNewsTradeBridgeProvider = lazy(() =>
+  import("./NewsTradeBridgePane").then((m) => ({
+    default: m.NewsTradeBridgeProvider,
+  })),
+);
+
+const LazyNewsTradeBridgePane = lazy(() =>
+  import("./NewsTradeBridgePane").then((m) => ({
+    default: m.NewsTradeBridgePane,
+  })),
+);
 
 export type TerminalLens =
   "all" | "markets" | "crypto" | "macro" | "equities" | "commodities" | "geo";
@@ -258,12 +274,13 @@ function isSignalHeadline(ev: IntelEvent): boolean {
 }
 
 const ADD_PANE_GROUPS: ReadonlyArray<{
-  id: "visuals" | "streams" | "markets" | "automation";
+  id: "visuals" | "streams" | "markets" | "trading" | "automation";
   label: string;
 }> = [
   { id: "visuals", label: "Visuals & Heatmaps" },
   { id: "streams", label: "News & Streams" },
   { id: "markets", label: "Markets & Intel" },
+  { id: "trading", label: "Trading" },
   { id: "automation", label: "Automation" },
 ];
 
@@ -324,8 +341,11 @@ export function NewsCommandTerminal({
   const [customTemplates, setCustomTemplates] = useState<NewsDeskTemplate[]>(
     () => loadCustomNewsTemplates(),
   );
-  const [saveTplOpen, setSaveTplOpen] = useState(false);
-  const [saveTplDraft, setSaveTplDraft] = useState("");
+  const [tradeBridgeSymReq, setTradeBridgeSymReq] = useState<{
+    venue?: string;
+    symbol: string;
+    nonce: number;
+  } | null>(null);
   const [topicMenuOpen, setTopicMenuOpen] = useState(false);
   const [addPaneOpen, setAddPaneOpen] = useState(false);
   const [addPaneScope, setAddPaneScope] = useState<"desk" | "pinned">("desk");
@@ -392,6 +412,14 @@ export function NewsCommandTerminal({
   }, [deskStore]);
 
   const lens: NewsTopicKey = activeDesk.topic;
+
+  const hasTradeBridgePane = useMemo(
+    () =>
+      activeDesk.panes.some((pane) =>
+        getPaneTabs(pane).some((tb) => isNewsTradeBridgeKind(tb.kind)),
+      ),
+    [activeDesk.panes],
+  );
 
   useEffect(() => {
     onTopicChange?.(activeDesk.topic);
@@ -732,6 +760,13 @@ export function NewsCommandTerminal({
     markPrice?: number,
     change24hPct?: number,
   ) {
+    if (hasTradeBridgePane) {
+      setTradeBridgeSymReq({
+        symbol,
+        venue: venue || "hyperliquid",
+        nonce: Date.now(),
+      });
+    }
     if (onQuickTrade) {
       const base = baseTickerFromSymbol(symbol);
       const cached =
@@ -2429,6 +2464,23 @@ export function NewsCommandTerminal({
         return <NewsEventStudyPanel core={core} t={t} />;
       case "workflows":
         return workflowsPane;
+      case "trade_chart":
+      case "trade_ticket":
+      case "trade_positions":
+      case "trade_orderbook":
+      case "trade_tape":
+      case "trade_alerts":
+      case "trade_copilot":
+        return (
+          <Suspense
+            fallback={<div className="nws-cmd-empty">{t("Loading")}</div>}
+          >
+            <LazyNewsTradeBridgePane
+              kind={pane.kind as NewsTradeBridgeKind}
+              instanceId={pane.instanceId}
+            />
+          </Suspense>
+        );
       default:
         return null;
     }
@@ -2726,7 +2778,6 @@ export function NewsCommandTerminal({
           aria-expanded={templatesOpen}
           onClick={() => {
             setTemplatesOpen((v) => !v);
-            setSaveTplOpen(false);
             setTopicMenuOpen(false);
             setAddPaneOpen(false);
           }}
@@ -2734,141 +2785,52 @@ export function NewsCommandTerminal({
           <LayoutDashboard size={14} aria-hidden="true" />
         </button>
         {templatesOpen && (
-          <div
-            className="nws-tpl-popover"
-            data-testid="terminal-templates-modal"
-          >
-            <div className="nws-cmd-pop-head">
-              <strong>{t("Templates")}</strong>
-              <button
-                type="button"
-                className="nws-cmd-reset-link"
-                data-testid="terminal-reset-desk-btn"
-                onClick={resetActiveDesk}
-              >
-                <RotateCcw size={10} aria-hidden="true" />
-                <span>{t("Reset layout")}</span>
-              </button>
-            </div>
-            <div className="nws-tpl-grid">
-              {NEWS_DESK_TEMPLATES.map((tpl) => {
-                const active = activeDesk.templateId === tpl.id;
-                return (
-                  <button
-                    key={tpl.id}
-                    type="button"
-                    data-testid={`template-card-${tpl.id}`}
-                    className={`nws-tpl-item ${active ? "is-active" : ""}`}
-                    onClick={() => selectDeskTemplate(tpl.id)}
-                  >
-                    <div className="nws-tpl-item-top">
-                      <strong>{t(tpl.name)}</strong>
-                      {active && <Check size={12} aria-hidden="true" />}
-                    </div>
-                    <span className="f-mono nws-pill-count">
-                      {`${tpl.panes.length} ${t("panes")}${tpl.autoPacks.length > 0 ? ` · ${tpl.autoPacks.length} ${t("packs")}` : ""}`}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-            <div className="nws-tpl-custom-sec">
-              <div className="nws-cmd-pop-head">
-                <span className="nws-bento-pop-lbl">{t("Custom")}</span>
-                {customTemplates.length > 0 && (
-                  <span className="f-mono nws-pill-count">
-                    {customTemplates.length}
-                  </span>
-                )}
-              </div>
-              {customTemplates.length === 0 ? (
-                <div className="nws-tpl-empty">{t("No saved templates")}</div>
-              ) : (
-                <div
-                  className="nws-tpl-custom-list"
-                  data-testid="news-custom-templates-list"
-                >
-                  {customTemplates.map((tpl) => (
-                    <div key={tpl.id} className="nws-tpl-custom-row">
-                      <button
-                        type="button"
-                        className="nws-tpl-custom-pick"
-                        data-testid={`news-custom-template-${tpl.id}`}
-                        onClick={() => handleApplyCustomTemplate(tpl)}
-                      >
-                        <span>{tpl.name}</span>
-                        <span className="f-mono nws-pill-count">
-                          {`${tpl.panes.length} ${t("panes")}`}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        className="nws-grid-ico-btn"
-                        data-testid={`news-delete-template-${tpl.id}`}
-                        aria-label={`${t("Delete")} ${tpl.name}`}
-                        title={t("Delete")}
-                        onClick={() => handleDeleteCustomTemplate(tpl.id)}
-                      >
-                        <Trash2 size={11} aria-hidden="true" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-              {!saveTplOpen ? (
-                <button
-                  type="button"
-                  className="nws-tpl-save-btn"
-                  data-testid="news-save-template-btn"
-                  onClick={() => {
-                    setSaveTplDraft(`${t(activeDesk.name)} Custom`);
-                    setSaveTplOpen(true);
-                  }}
-                >
-                  <Plus size={12} aria-hidden="true" />
-                  <span>{t("Save as template...")}</span>
-                </button>
-              ) : (
-                <form
-                  className="nws-tpl-save-form"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (saveTplDraft.trim()) {
-                      handleSaveCustomTemplate(saveTplDraft.trim());
-                    }
-                    setSaveTplDraft("");
-                    setSaveTplOpen(false);
-                  }}
-                >
-                  <input
-                    value={saveTplDraft}
-                    onChange={(e) => setSaveTplDraft(e.target.value)}
-                    maxLength={48}
-                    autoFocus
-                    data-testid="news-save-template-input"
-                    aria-label={t("Save as template...")}
-                  />
-                  <button
-                    type="submit"
-                    className="wt-btn-ghost"
-                    data-testid="news-save-template-submit"
-                    aria-label={t("Save")}
-                  >
-                    <Check size={12} aria-hidden="true" />
-                  </button>
-                </form>
-              )}
-            </div>
-            <label className="nws-tpl-auto-row">
-              <input
-                type="checkbox"
-                data-testid="terminal-auto-packs-toggle"
-                checked={autoEnableFeeds}
-                onChange={toggleAutoEnableFeeds}
-              />
-              <span>{t("Auto-enable matching feeds")}</span>
-            </label>
-          </div>
+          <TerminalTemplatesPopover
+            t={t}
+            menuTestId="terminal-templates-modal"
+            resetTestId="terminal-reset-desk-btn"
+            customListTestId="news-custom-templates-list"
+            saveBtnTestId="news-save-template-btn"
+            saveInputTestId="news-save-template-input"
+            saveSubmitTestId="news-save-template-submit"
+            defaultCustomName={`${t(activeDesk.name)} Custom`}
+            builtIn={NEWS_DESK_TEMPLATES.map((tpl) => ({
+              id: tpl.id,
+              label: t(tpl.name),
+              description: `${tpl.panes.length} ${t("panes")}${tpl.autoPacks.length > 0 ? ` · ${tpl.autoPacks.length} ${t("packs")}` : ""}`,
+              active: activeDesk.templateId === tpl.id,
+              testId: `template-card-${tpl.id}`,
+            }))}
+            customTemplates={customTemplates.map((tpl) => ({
+              id: tpl.id,
+              name: tpl.name,
+              meta: `${tpl.panes.length} ${t("panes")}`,
+              testId: `news-custom-template-${tpl.id}`,
+              deleteTestId: `news-delete-template-${tpl.id}`,
+            }))}
+            onSelectBuiltIn={(id) => selectDeskTemplate(id)}
+            onResetLayout={() => {
+              resetActiveDesk();
+              setTemplatesOpen(false);
+            }}
+            onApplyCustomTemplate={(id) => {
+              const found = customTemplates.find((tpl) => tpl.id === id);
+              if (found) handleApplyCustomTemplate(found);
+            }}
+            onDeleteCustomTemplate={(id) => handleDeleteCustomTemplate(id)}
+            onSaveCustomTemplate={(name) => handleSaveCustomTemplate(name)}
+            footer={
+              <label className="nws-tpl-auto-row">
+                <input
+                  type="checkbox"
+                  data-testid="terminal-auto-packs-toggle"
+                  checked={autoEnableFeeds}
+                  onChange={toggleAutoEnableFeeds}
+                />
+                <span>{t("Auto-enable matching feeds")}</span>
+              </label>
+            }
+          />
         )}
       </div>
 
@@ -3002,18 +2964,53 @@ export function NewsCommandTerminal({
           </div>
         )}
       </div>
-
-      <button
-        type="button"
-        className="f-icon-btn"
-        data-testid="terminal-reset-layout-btn"
-        title={t("Reset layout")}
-        aria-label={t("Reset layout")}
-        onClick={resetActiveDesk}
-      >
-        <RotateCcw size={13} aria-hidden="true" />
-      </button>
     </>
+  );
+
+  const terminalGridNode = (
+    <NewsTerminalGrid
+      t={t}
+      desk={activeDesk}
+      watchlistSections={wlSections}
+      renderPaneBody={renderBentoPane}
+      renderPaneControls={renderBentoPaneControls}
+      onUpdatePanes={(nextPanes) =>
+        updateActiveDesk((d) => ({
+          ...d,
+          panes: nextPanes,
+        }))
+      }
+      onUpdatePane={(instanceId, patch) =>
+        updateActiveDesk((d) => ({
+          ...d,
+          panes: updatePaneConfig(d.panes, instanceId, patch),
+        }))
+      }
+      onRemovePane={(instanceId) =>
+        updateActiveDesk((d) => ({
+          ...d,
+          panes: removePaneInstance(d.panes, instanceId),
+        }))
+      }
+      onAddPaneTab={(instanceId, kind) =>
+        updateActiveDesk((d) => ({
+          ...d,
+          panes: addTabToPane(d.panes, instanceId, kind),
+        }))
+      }
+      onSelectPaneTab={(instanceId, tabId) =>
+        updateActiveDesk((d) => ({
+          ...d,
+          panes: selectPaneTab(d.panes, instanceId, tabId),
+        }))
+      }
+      onRemovePaneTab={(instanceId, tabId) =>
+        updateActiveDesk((d) => ({
+          ...d,
+          panes: removePaneTab(d.panes, instanceId, tabId),
+        }))
+      }
+    />
   );
 
   return (
@@ -3029,49 +3026,21 @@ export function NewsCommandTerminal({
         </div>
       )}
 
-      <NewsTerminalGrid
-        t={t}
-        desk={activeDesk}
-        watchlistSections={wlSections}
-        renderPaneBody={renderBentoPane}
-        renderPaneControls={renderBentoPaneControls}
-        onUpdatePanes={(nextPanes) =>
-          updateActiveDesk((d) => ({
-            ...d,
-            panes: nextPanes,
-          }))
-        }
-        onUpdatePane={(instanceId, patch) =>
-          updateActiveDesk((d) => ({
-            ...d,
-            panes: updatePaneConfig(d.panes, instanceId, patch),
-          }))
-        }
-        onRemovePane={(instanceId) =>
-          updateActiveDesk((d) => ({
-            ...d,
-            panes: removePaneInstance(d.panes, instanceId),
-          }))
-        }
-        onAddPaneTab={(instanceId, kind) =>
-          updateActiveDesk((d) => ({
-            ...d,
-            panes: addTabToPane(d.panes, instanceId, kind),
-          }))
-        }
-        onSelectPaneTab={(instanceId, tabId) =>
-          updateActiveDesk((d) => ({
-            ...d,
-            panes: selectPaneTab(d.panes, instanceId, tabId),
-          }))
-        }
-        onRemovePaneTab={(instanceId, tabId) =>
-          updateActiveDesk((d) => ({
-            ...d,
-            panes: removePaneTab(d.panes, instanceId, tabId),
-          }))
-        }
-      />
+      {hasTradeBridgePane ? (
+        <Suspense
+          fallback={<div className="nws-cmd-empty">{t("Loading")}</div>}
+        >
+          <LazyNewsTradeBridgeProvider
+            instruments={instruments}
+            externalSymbolRequest={tradeBridgeSymReq}
+            onOpenTickerChart={onOpenTickerChart}
+          >
+            {terminalGridNode}
+          </LazyNewsTradeBridgeProvider>
+        </Suspense>
+      ) : (
+        terminalGridNode
+      )}
     </div>
   );
 }

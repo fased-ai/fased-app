@@ -42,6 +42,7 @@ import {
   type UniversalTask,
 } from "../../tasks";
 import { MarketSentimentTreemap } from "../news/MarketSentimentTreemap";
+import { NarrativeVelocityScatter } from "../news/NarrativeVelocityScatter";
 import { AssetCatalystMatrix } from "../news/AssetCatalystMatrix";
 import { NewsRegimeGauge } from "../news/NewsRegimeGauge";
 import { NewsLiveTvPanel } from "../news/NewsLiveTvPanel";
@@ -60,6 +61,7 @@ export type TradeBridgePaneKind =
   | "news_wire"
   | "calendar"
   | "news_heatmap"
+  | "news_velocity"
   | "news_matrix"
   | "news_pulse"
   | "live_tv"
@@ -120,6 +122,7 @@ export function TradeNewsBridgePane({
       if (
         kind === "news_wire" ||
         kind === "news_heatmap" ||
+        kind === "news_velocity" ||
         kind === "news_matrix" ||
         kind === "news_map"
       ) {
@@ -128,6 +131,26 @@ export function TradeNewsBridgePane({
           setWireEvents(res.events ?? []);
         }
       }
+      if (kind === "news_velocity") {
+        return (
+          <div
+            className="trd-bridge-pane is-flush"
+            data-testid="trade-bridge-pane-news_velocity"
+          >
+            <NarrativeVelocityScatter
+              t={t}
+              instruments={hlInstruments}
+              events={wireEvents}
+              viewMode="bars"
+              hideHeader
+              onQuickTrade={(opts) =>
+                handleOpenTicker(opts.symbol, opts.venue || "hyperliquid")
+              }
+            />
+          </div>
+        );
+      }
+
       if (kind === "news_matrix") {
         const pm = await fetchPerpsMatrix(core, 24);
         setPerpsMatrix(pm);
@@ -263,6 +286,26 @@ export function TradeNewsBridgePane({
             handleOpenTicker(opts.symbol, opts.venue || "hyperliquid")
           }
           onSelectTicker={(sym, v) => handleOpenTicker(sym, v)}
+        />
+      </div>
+    );
+  }
+
+  if (kind === "news_velocity") {
+    return (
+      <div
+        className="trd-bridge-pane is-flush"
+        data-testid="trade-bridge-pane-news_velocity"
+      >
+        <NarrativeVelocityScatter
+          t={t}
+          instruments={hlInstruments}
+          events={wireEvents}
+          viewMode="bars"
+          hideHeader
+          onQuickTrade={(opts) =>
+            handleOpenTicker(opts.symbol, opts.venue || "hyperliquid")
+          }
         />
       </div>
     );

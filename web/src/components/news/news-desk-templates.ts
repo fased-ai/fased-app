@@ -1,5 +1,16 @@
 import { baseTickerFromSymbol, type IntelEvent } from "../../news";
 import type { WatchlistItem } from "../../market-data";
+import {
+  clampGridInt,
+  compactGridVertically as sharedCompactGridVertically,
+  findFreeGridSlot as sharedFindFreeGridSlot,
+  gridPanesOverlap,
+  moveGridPane as sharedMoveGridPane,
+  removeGridPaneWithSiblingExpand,
+  resizeGridPane as sharedResizeGridPane,
+  TERMINAL_GRID_COLS,
+  TERMINAL_GRID_VIEWPORT_ROWS,
+} from "../terminal/terminal-grid-math";
 
 export type NewsTopicKey =
   | "all"
@@ -29,16 +40,34 @@ export type NewsPaneKind =
   | "seasonality"
   | "defi"
   | "study"
-  | "workflows";
+  | "workflows"
+  | "trade_chart"
+  | "trade_ticket"
+  | "trade_positions"
+  | "trade_orderbook"
+  | "trade_tape"
+  | "trade_alerts"
+  | "trade_copilot";
 
 export type PaneColSpan = 3 | 4 | 6 | 8 | 12;
 export type PaneRowSpan = 1 | 2 | 3;
 export type PaneScopeMode = "desk" | "pinned";
 
-export const GRID_COLS = 24;
-export const GRID_VIEWPORT_ROWS = 24;
+export const GRID_COLS = TERMINAL_GRID_COLS;
+export const GRID_VIEWPORT_ROWS = TERMINAL_GRID_VIEWPORT_ROWS;
 export const MIN_PANE_W = 4;
 export const MIN_PANE_H = 4;
+
+const NEWS_GRID_BOUNDS = {
+  cols: GRID_COLS,
+  minW: MIN_PANE_W,
+  minH: MIN_PANE_H,
+  maxRows: 48,
+};
+
+export function isNewsTradeBridgeKind(kind: NewsPaneKind): boolean {
+  return kind.startsWith("trade_");
+}
 
 export interface NewsPaneTab {
   tabId: string;
@@ -94,7 +123,7 @@ export interface NewsPaneCatalogEntry {
   kind: NewsPaneKind;
   label: string;
   shortLabel: string;
-  group: "visuals" | "streams" | "markets" | "automation";
+  group: "visuals" | "streams" | "markets" | "trading" | "automation";
   defaultW: number;
   defaultH: number;
   defaultColSpan: PaneColSpan;
@@ -344,6 +373,83 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
     defaultRowSpan: 1,
     supportsTopicPin: false,
   },
+  {
+    kind: "trade_chart",
+    label: "Chart",
+    shortLabel: "Chart",
+    group: "trading",
+    defaultW: 12,
+    defaultH: 13,
+    defaultColSpan: 6,
+    defaultRowSpan: 2,
+    supportsTopicPin: false,
+  },
+  {
+    kind: "trade_ticket",
+    label: "Order Ticket",
+    shortLabel: "Ticket",
+    group: "trading",
+    defaultW: 6,
+    defaultH: 16,
+    defaultColSpan: 4,
+    defaultRowSpan: 2,
+    supportsTopicPin: false,
+  },
+  {
+    kind: "trade_positions",
+    label: "Positions",
+    shortLabel: "Positions",
+    group: "trading",
+    defaultW: 12,
+    defaultH: 9,
+    defaultColSpan: 6,
+    defaultRowSpan: 1,
+    supportsTopicPin: false,
+  },
+  {
+    kind: "trade_orderbook",
+    label: "Orderbook",
+    shortLabel: "Orderbook",
+    group: "trading",
+    defaultW: 6,
+    defaultH: 12,
+    defaultColSpan: 4,
+    defaultRowSpan: 2,
+    supportsTopicPin: false,
+  },
+  {
+    kind: "trade_tape",
+    label: "Tape",
+    shortLabel: "Tape",
+    group: "trading",
+    defaultW: 6,
+    defaultH: 10,
+    defaultColSpan: 4,
+    defaultRowSpan: 1,
+    supportsTopicPin: false,
+  },
+  {
+    kind: "trade_alerts",
+    label: "Price Alerts",
+    shortLabel: "Alerts",
+    group: "trading",
+    defaultW: 6,
+    defaultH: 10,
+    defaultColSpan: 4,
+    defaultRowSpan: 1,
+    supportsTopicPin: false,
+  },
+  {
+    kind: "trade_copilot",
+    label: "AI Copilot",
+    shortLabel: "Copilot",
+    group: "trading",
+    defaultW: 7,
+    defaultH: 12,
+    defaultColSpan: 4,
+    defaultRowSpan: 2,
+    supportsTopicPin: false,
+  },
 ];
 
 const CATALOG_BY_KIND = new Map<NewsPaneKind, NewsPaneCatalogEntry>(
@@ -561,60 +667,14 @@ export function panesOverlap(
   a: Pick<NewsPaneInstance, "x" | "y" | "w" | "h">,
   b: Pick<NewsPaneInstance, "x" | "y" | "w" | "h">,
 ): boolean {
-  return (
-    a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
-  );
-}
-
-function clampInt(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, Math.round(v)));
+  return gridPanesOverlap(a, b);
 }
 
 export function compactGridVertically(
   panes: NewsPaneInstance[],
   pinnedId?: string,
 ): NewsPaneInstance[] {
-  const placed: NewsPaneInstance[] = [];
-  // Keep pinned tile anchored first if provided so it doesn't jump away while dragging.
-  const ordered = [...panes].sort((a, b) => {
-    if (a.instanceId === pinnedId) return -1;
-    if (b.instanceId === pinnedId) return 1;
-    return a.y - b.y || a.x - b.x;
-  });
-
-  for (const item of ordered) {
-    const w = clampInt(item.w, MIN_PANE_W, GRID_COLS);
-    const h = clampInt(item.h, MIN_PANE_H, 48);
-    const x = clampInt(item.x, 0, GRID_COLS - w);
-    let y = Math.max(0, Math.round(item.y));
-
-    if (item.instanceId === pinnedId) {
-      placed.push({ ...item, x, y, w, h });
-      continue;
-    }
-
-    // Push down past any overlap with already-placed panes first.
-    let guard = 0;
-    while (guard < 60) {
-      const hit = placed.find((p) => panesOverlap({ x, y, w, h }, p));
-      if (!hit) break;
-      y = hit.y + hit.h;
-      guard += 1;
-    }
-
-    // Pull upward cleanly into the highest non-overlapping slot.
-    while (y > 0) {
-      const candidate = { x, y: y - 1, w, h };
-      if (placed.some((p) => panesOverlap(candidate, p))) break;
-      y -= 1;
-    }
-
-    placed.push({ ...item, x, y, w, h });
-  }
-
-  // Preserve original array ordering so React keys & DOM order stay stable.
-  const byId = new Map(placed.map((p) => [p.instanceId, p]));
-  return panes.map((p) => byId.get(p.instanceId) ?? p);
+  return sharedCompactGridVertically(panes, pinnedId, NEWS_GRID_BOUNDS);
 }
 
 export function findFreeGridSlot(
@@ -622,17 +682,7 @@ export function findFreeGridSlot(
   w: number,
   h: number,
 ): { x: number; y: number } {
-  const cw = clampInt(w, MIN_PANE_W, GRID_COLS);
-  const ch = clampInt(h, MIN_PANE_H, 48);
-  const maxY = panes.reduce((m, p) => Math.max(m, p.y + p.h), 0);
-  for (let y = 0; y <= maxY + 1; y++) {
-    for (let x = 0; x <= GRID_COLS - cw; x++) {
-      if (!panes.some((p) => panesOverlap({ x, y, w: cw, h: ch }, p))) {
-        return { x, y };
-      }
-    }
-  }
-  return { x: 0, y: maxY };
+  return sharedFindFreeGridSlot(panes, w, h, NEWS_GRID_BOUNDS);
 }
 
 export function movePaneOnGrid(
@@ -642,48 +692,19 @@ export function movePaneOnGrid(
   rawY: number,
   swapTargetId?: string,
 ): NewsPaneInstance[] {
-  const active = panes.find((p) => p.instanceId === instanceId);
-  if (!active) return panes;
-
-  // Effortless swap when user tosses one tile squarely onto another tile!
-  if (swapTargetId && swapTargetId !== instanceId) {
-    const target = panes.find((p) => p.instanceId === swapTargetId);
-    if (target) {
-      const swapped = panes.map((p) => {
-        if (p.instanceId === active.instanceId) {
-          return {
-            ...p,
-            x: target.x,
-            y: target.y,
-            w: target.w,
-            h: target.h,
-            colSpan: target.colSpan,
-            rowSpan: target.rowSpan,
-          };
-        }
-        if (p.instanceId === target.instanceId) {
-          return {
-            ...p,
-            x: active.x,
-            y: active.y,
-            w: active.w,
-            h: active.h,
-            colSpan: active.colSpan,
-            rowSpan: active.rowSpan,
-          };
-        }
-        return p;
-      });
-      return compactGridVertically(swapped);
-    }
-  }
-
-  const x = clampInt(rawX, 0, GRID_COLS - active.w);
-  const y = Math.max(0, Math.round(rawY));
-  const moved = panes.map((p) =>
-    p.instanceId === instanceId ? { ...p, x, y } : p,
+  const moved = sharedMoveGridPane(
+    panes,
+    instanceId,
+    rawX,
+    rawY,
+    swapTargetId,
+    NEWS_GRID_BOUNDS,
   );
-  return compactGridVertically(moved, instanceId);
+  return moved.map((p) => ({
+    ...p,
+    colSpan: snapColSpan(Math.round(p.w / 2)),
+    rowSpan: snapRowSpan(p.h / 8),
+  }));
 }
 
 export function resizePaneOnGrid(
@@ -692,22 +713,18 @@ export function resizePaneOnGrid(
   rawW: number,
   rawH: number,
 ): NewsPaneInstance[] {
-  const active = panes.find((p) => p.instanceId === instanceId);
-  if (!active) return panes;
-  const w = clampInt(rawW, MIN_PANE_W, GRID_COLS - active.x);
-  const h = clampInt(rawH, MIN_PANE_H, 48);
-  const resized = panes.map((p) =>
-    p.instanceId === instanceId
-      ? {
-          ...p,
-          w,
-          h,
-          colSpan: snapColSpan(Math.round(w / 2)),
-          rowSpan: snapRowSpan(h / 8),
-        }
-      : p,
+  const resized = sharedResizeGridPane(
+    panes,
+    instanceId,
+    rawW,
+    rawH,
+    NEWS_GRID_BOUNDS,
   );
-  return compactGridVertically(resized, instanceId);
+  return resized.map((p) => ({
+    ...p,
+    colSpan: snapColSpan(Math.round(p.w / 2)),
+    rowSpan: snapRowSpan(p.h / 8),
+  }));
 }
 
 export function loadDeskStore(): NewsDeskStore {
@@ -765,10 +782,10 @@ export function loadDeskStore(): NewsDeskStore {
                 : cleanTabs?.[0]?.tabId;
             return {
               ...p,
-              x: clampInt(p.x, 0, GRID_COLS - MIN_PANE_W),
+              x: clampGridInt(p.x, 0, GRID_COLS - MIN_PANE_W),
               y: Math.max(0, Math.round(p.y)),
-              w: clampInt(p.w, MIN_PANE_W, GRID_COLS),
-              h: clampInt(p.h, MIN_PANE_H, 48),
+              w: clampGridInt(p.w, MIN_PANE_W, GRID_COLS),
+              h: clampGridInt(p.h, MIN_PANE_H, 48),
               colSpan: snapColSpan(p.colSpan),
               rowSpan: snapRowSpan(p.rowSpan),
               scopeMode: (p.scopeMode === "pinned"
@@ -1057,10 +1074,7 @@ export function removePaneInstance(
   panes: NewsPaneInstance[],
   instanceId: string,
 ): NewsPaneInstance[] {
-  if (panes.length <= 1) return panes;
-  return compactGridVertically(
-    panes.filter((p) => p.instanceId !== instanceId),
-  );
+  return removeGridPaneWithSiblingExpand(panes, instanceId, NEWS_GRID_BOUNDS);
 }
 
 export function addPaneInstance(
@@ -1075,12 +1089,12 @@ export function addPaneInstance(
     seq += 1;
     instanceId = `pane-${kind}-${seq}`;
   }
-  const w = clampInt(overrides.w ?? meta.defaultW, MIN_PANE_W, GRID_COLS);
-  const h = clampInt(overrides.h ?? meta.defaultH, MIN_PANE_H, 48);
+  const w = clampGridInt(overrides.w ?? meta.defaultW, MIN_PANE_W, GRID_COLS);
+  const h = clampGridInt(overrides.h ?? meta.defaultH, MIN_PANE_H, 48);
   const slot =
     typeof overrides.x === "number" && typeof overrides.y === "number"
       ? {
-          x: clampInt(overrides.x, 0, GRID_COLS - w),
+          x: clampGridInt(overrides.x, 0, GRID_COLS - w),
           y: Math.max(0, overrides.y),
         }
       : findFreeGridSlot(panes, w, h);

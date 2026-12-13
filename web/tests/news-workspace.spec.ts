@@ -216,7 +216,18 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
     await page.keyboard.press("Escape");
     await expect(qtDrawer).toHaveCount(0);
 
-    await page.getByTestId("terminal-reset-layout-btn").click();
+    // 1c. Bidirectional Trading panes inside #news (Chart + Order Ticket) & unified Templates Reset Layout (no duplicate top-bar reset button).
+    await expect(page.getByTestId("terminal-reset-layout-btn")).toHaveCount(0);
+    await page.getByTestId("terminal-add-pane-btn").click();
+    await page.getByTestId("add-pane-kind-trade_chart").click();
+    await expect(page.getByTestId("news-trade-bridge-chart")).toBeVisible();
+    await page.getByTestId("terminal-add-pane-btn").click();
+    await page.getByTestId("add-pane-kind-trade_ticket").click();
+    await expect(page.getByTestId("news-trade-bridge-ticket")).toBeVisible();
+
+    await page.getByTestId("terminal-templates-btn").click();
+    await page.getByTestId("terminal-reset-desk-btn").click();
+    await expect(page.getByTestId("news-trade-bridge-chart")).toHaveCount(0);
     await expect(page.getByTestId("news-terminal-grid")).toBeVisible();
 
     // 2. Verify Live Polymarket Predictions inside Command Terminal (Kalshi retired cleanly).
