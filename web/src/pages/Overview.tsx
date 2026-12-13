@@ -881,14 +881,6 @@ export function Overview() {
           ) : (
             <div className="dash-empty">
               <span>{t("WEN Mining")}</span>
-              <button
-                type="button"
-                className="text-button"
-                onClick={() => navigate("mine")}
-              >
-                <span>{t("Open Mine")}</span>
-                <ArrowRight size={13} aria-hidden="true" />
-              </button>
             </div>
           )}
         </div>
@@ -949,14 +941,6 @@ export function Overview() {
           {!tradeSnap?.paperAccount && activePlans.length === 0 && (
             <div className="dash-empty">
               <span>{t("No active orders")}</span>
-              <button
-                type="button"
-                className="text-button"
-                onClick={() => navigate("trade")}
-              >
-                <span>{t("Open Trade")}</span>
-                <ArrowRight size={13} aria-hidden="true" />
-              </button>
             </div>
           )}
         </div>
