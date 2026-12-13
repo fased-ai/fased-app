@@ -23,6 +23,7 @@ test("Dashboard loads live command overview, recovers from outage, and enforces 
   page,
   isMobile,
 }) => {
+  test.setTimeout(60000);
   page.setDefaultTimeout(10000);
   let unavailable = true;
   await page.route("**/api/v1/wallets", async (route) => {
@@ -43,7 +44,7 @@ test("Dashboard loads live command overview, recovers from outage, and enforces 
   await page
     .getByRole("button", { name: "Claim workspace", exact: true })
     .click();
-  const board = page.locator(".dash-grid");
+  const board = page.getByTestId("overview-terminal-grid");
   await expect(board).toBeVisible();
   const dashboard = page.locator(".dash-screen");
   await expect(dashboard.getByRole("alert").first()).toContainText(
@@ -107,19 +108,57 @@ test("Dashboard loads live command overview, recovers from outage, and enforces 
         .querySelector(".shell-header")!
         .getBoundingClientRect().height,
       navFontSize: style(".shell-top-nav > a").fontSize,
-      gridGap: style(".dash-grid").gap,
-      surface: style(".dash-card").backgroundColor,
-      borderWidth: style(".dash-card").borderTopWidth,
+      paneCount: document.querySelectorAll(".fased-tg-tile").length,
+      surface: style(".fased-tg-tile").backgroundColor,
+      borderWidth: style(".fased-tg-tile").borderTopWidth,
+      overflowX: document.documentElement.scrollWidth - innerWidth,
       font: style(".shell-header").fontFamily,
     };
   });
-  expect(geometry.gridGap).toBe("12px");
+  expect(geometry.paneCount).toBe(5);
   expect(geometry.surface).toBe("rgb(15, 18, 24)");
   expect(geometry.borderWidth).toBe("0px");
+  expect(geometry.overflowX).toBeLessThanOrEqual(1);
   if (!isMobile) {
     expect(geometry.headerHeight).toBe(56);
     expect(geometry.navFontSize).toBe("14px");
   }
+
+  // Verify composable Home (#overview) TerminalGrid: Templates popover, Trader + News panes, + Add Pane, Custom Template & Reset.
+  await page.getByTestId("overview-templates-btn").click();
+  await expect(page.getByTestId("overview-templates-menu")).toBeVisible();
+  await expect(page.getByTestId("overview-reset-layout-btn")).toBeVisible();
+  await page.getByTestId("overview-template-trader_news").click();
+  await expect(page.getByTestId("news-trade-bridge-chart")).toBeVisible();
+  await expect(page.getByTestId("news-trade-bridge-ticket")).toBeVisible();
+  await expect(page.getByTestId("trade-bridge-pane-news_wire")).toBeVisible();
+  await expect(page.getByTestId("trade-bridge-pane-calendar")).toBeVisible();
+
+  await page.getByTestId("overview-add-pane-btn").click();
+  await expect(page.getByTestId("overview-add-pane-drawer")).toBeVisible();
+  await page.getByTestId("overview-add-pane-live_tv").click();
+  await expect(page.getByTestId("trade-bridge-pane-live_tv")).toBeVisible();
+  await expect(page.locator("iframe")).toHaveCount(0);
+
+  await page.getByTestId("overview-templates-btn").click();
+  await page.getByTestId("overview-save-template-btn").click();
+  await page.getByTestId("overview-save-template-input").fill("Home Desk");
+  await page.getByTestId("overview-save-template-submit").click();
+  await expect(
+    page.getByTestId("overview-custom-templates-list"),
+  ).toContainText("Home Desk");
+  await page.getByTestId("overview-reset-layout-btn").click();
+  await expect(page.getByTestId("trade-bridge-pane-live_tv")).toHaveCount(0);
+
+  await page.getByTestId("overview-templates-btn").click();
+  await page.getByTestId("overview-template-overview").click();
+  await expect(board.locator('[data-section="wallets"]')).toBeVisible();
+  await expect(board.locator('[data-section="news"]')).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth - innerWidth,
+    ),
+  ).toBeLessThanOrEqual(1);
   await mkdir(resolve(".evidence/b02-workspace"), { recursive: true });
   await writeFile(
     resolve(

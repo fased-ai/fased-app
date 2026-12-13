@@ -3895,4 +3895,14 @@ export const trCopy: Record<string, string> = {
   Channels: "Kanallar",
   "Stop Data": "Veriyi Durdur",
   "Start Data": "Veriyi Başlat",
+  "Trader + News": "Trader + Haberler",
+  "Miner + Markets": "Madenci + Piyasalar",
+  "Wallets, WEN Mining, Trading, Tasks & News command center":
+    "Cüzdanlar, WEN Madenciliği, İşlem, Görevler ve Haberler komuta merkezi",
+  "Live Chart, Positions, Wire, Calendar & Order Ticket":
+    "Canlı Grafik, Pozisyonlar, Haber Akışı, Takvim ve Emir Bileti",
+  "WEN Mining, Wallets, Tasks, Chart, Heatmap, Watchlist & TV":
+    "WEN Madenciliği, Cüzdanlar, Görevler, Grafik, Isı Haritası, İzleme Listesi ve TV",
+  "Starter Chart, Watchlist, Tasks & AI Copilot workspace":
+    "Başlangıç Grafik, İzleme Listesi, Görevler ve AI Copilot çalışma alanı",
 };

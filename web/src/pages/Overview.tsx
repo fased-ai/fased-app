@@ -1,21 +1,57 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useUI } from "../ui-preferences";
 import {
   ArrowRight,
   Bell,
-  Clock3,
-  Globe2,
-  Pickaxe,
+  ExternalLink,
+  LayoutDashboard,
   Plus,
   RefreshCw,
   Shield,
-  TrendingUp,
   Wallet,
+  X,
+  Zap,
 } from "../icons";
 import { useWorkspace } from "../workspace";
 import { WorkspaceTelemetry } from "../components/WorkspaceTelemetry";
 import { StatusDotRail } from "../components/StatusDotRail";
+import { TerminalTemplatesPopover } from "../components/terminal/TerminalTemplatesPopover";
+import {
+  OverviewPaneIcon,
+  OverviewTerminalGrid,
+} from "../components/overview/OverviewTerminalGrid";
+import {
+  addOverviewPane,
+  addOverviewPaneTab,
+  buildOverviewTemplatePanes,
+  isOverviewTradeBridgeKind,
+  loadOverviewWorkspaceState,
+  OVERVIEW_PANE_CATALOG,
+  OVERVIEW_PANE_GROUPS,
+  OVERVIEW_TEMPLATES,
+  overviewHasAnyKind,
+  removeOverviewPane,
+  removeOverviewPaneTab,
+  saveOverviewWorkspaceState,
+  selectOverviewPaneTab,
+  toTradeNewsBridgeKind,
+  type OverviewCustomTemplate,
+  type OverviewPaneInstance,
+  type OverviewPaneKind,
+  type OverviewPaneTab,
+  type OverviewWorkspaceState,
+} from "../components/overview/overview-templates";
 import { mapWithConcurrency } from "../lib/rpc-pace";
+import { fetchInstruments, type Instrument } from "../market-data";
 import {
   fetchWalletBalance,
   listWallets,
@@ -44,13 +80,25 @@ import {
   setAutomationState,
   type AutomationControlState,
 } from "../automation";
-import {
-  fetchIntelEvents,
-  fetchPredictions,
-  formatProbPct,
-  type IntelEvent,
-  type PredictionList,
-} from "../news";
+import { fetchIntelEvents, type IntelEvent } from "../news";
+
+const LazyTradeBridgeProvider = lazy(() =>
+  import("../components/news/NewsTradeBridgePane").then((m) => ({
+    default: m.NewsTradeBridgeProvider,
+  })),
+);
+
+const LazyTradeBridgePane = lazy(() =>
+  import("../components/news/NewsTradeBridgePane").then((m) => ({
+    default: m.NewsTradeBridgePane,
+  })),
+);
+
+const LazyNewsBridgePane = lazy(() =>
+  import("../components/trade/TradeNewsBridgePane").then((m) => ({
+    default: m.TradeNewsBridgePane,
+  })),
+);
 
 const ROLE_LABELS: Record<string, string> = {
   mining: "Mining",
@@ -177,8 +225,219 @@ export function Overview() {
   );
   const [unreadAlerts, setUnreadAlerts] = useState(0);
   const [headlines, setHeadlines] = useState<IntelEvent[]>([]);
-  const [predictions, setPredictions] = useState<PredictionList | null>(null);
   const [controlBusy, setControlBusy] = useState(false);
+
+  // Composable terminal state (persisted in localStorage)
+  const [wsState, setWsState] = useState<OverviewWorkspaceState>(() =>
+    loadOverviewWorkspaceState(),
+  );
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [addPaneOpen, setAddPaneOpen] = useState(false);
+  const templatesMenuRef = useRef<HTMLDivElement | null>(null);
+  const addPaneMenuRef = useRef<HTMLDivElement | null>(null);
+
+  // Cross-pane bridged instruments & active symbol sync (lazy-hydrated only when needed)
+  const [hlInstruments, setHlInstruments] = useState<Instrument[]>([]);
+  const [bridgeSymbolReq, setBridgeSymbolReq] = useState<{
+    venue?: string;
+    symbol: string;
+    nonce: number;
+  } | null>(null);
+
+  const activeTemplate = useMemo(
+    () =>
+      OVERVIEW_TEMPLATES.find((tpl) => tpl.id === wsState.activeTemplateId) ??
+      OVERVIEW_TEMPLATES[0],
+    [wsState.activeTemplateId],
+  );
+
+  const activePanes = useMemo<OverviewPaneInstance[]>(
+    () =>
+      wsState.panesByTemplate[wsState.activeTemplateId] ??
+      buildOverviewTemplatePanes(wsState.activeTemplateId),
+    [wsState.panesByTemplate, wsState.activeTemplateId],
+  );
+
+  const hasTradeBridgePanes = useMemo(
+    () => overviewHasAnyKind(activePanes, isOverviewTradeBridgeKind),
+    [activePanes],
+  );
+
+  const hasNewsBridgePanes = useMemo(
+    () =>
+      overviewHasAnyKind(
+        activePanes,
+        (kind) => toTradeNewsBridgeKind(kind) !== null,
+      ),
+    [activePanes],
+  );
+
+  const updateWorkspaceState = useCallback(
+    (updater: (prev: OverviewWorkspaceState) => OverviewWorkspaceState) => {
+      setWsState((prev) => {
+        const next = updater(prev);
+        saveOverviewWorkspaceState(next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const commitActivePanes = useCallback(
+    (nextPanes: OverviewPaneInstance[]) => {
+      updateWorkspaceState((prev) => ({
+        ...prev,
+        panesByTemplate: {
+          ...prev.panesByTemplate,
+          [prev.activeTemplateId]: nextPanes,
+        },
+      }));
+    },
+    [updateWorkspaceState],
+  );
+
+  const handleSelectBuiltInTemplate = useCallback(
+    (templateId: string) => {
+      updateWorkspaceState((prev) => ({
+        ...prev,
+        activeTemplateId: templateId,
+        panesByTemplate: prev.panesByTemplate[templateId]
+          ? prev.panesByTemplate
+          : {
+              ...prev.panesByTemplate,
+              [templateId]: buildOverviewTemplatePanes(templateId),
+            },
+      }));
+      setTemplatesOpen(false);
+    },
+    [updateWorkspaceState],
+  );
+
+  const handleResetLayout = useCallback(() => {
+    updateWorkspaceState((prev) => ({
+      ...prev,
+      panesByTemplate: {
+        ...prev.panesByTemplate,
+        [prev.activeTemplateId]: buildOverviewTemplatePanes(
+          prev.activeTemplateId,
+        ),
+      },
+    }));
+    setTemplatesOpen(false);
+  }, [updateWorkspaceState]);
+
+  const handleSaveCustomTemplate = useCallback(
+    (name: string) => {
+      const clean = name.trim().slice(0, 48);
+      if (!clean) return;
+      const entry: OverviewCustomTemplate = {
+        id: `ov-custom-${Date.now().toString(36)}`,
+        name: clean,
+        createdAt: Date.now(),
+        panes: activePanes.map((p) => ({
+          ...p,
+          ...(p.tabs ? { tabs: p.tabs.map((tb) => ({ ...tb })) } : {}),
+        })),
+      };
+      updateWorkspaceState((prev) => ({
+        ...prev,
+        customTemplates: [entry, ...prev.customTemplates].slice(0, 16),
+      }));
+    },
+    [activePanes, updateWorkspaceState],
+  );
+
+  const handleApplyCustomTemplate = useCallback(
+    (customId: string) => {
+      updateWorkspaceState((prev) => {
+        const found = prev.customTemplates.find((c) => c.id === customId);
+        if (!found) return prev;
+        return {
+          ...prev,
+          activeTemplateId: "custom",
+          panesByTemplate: {
+            ...prev.panesByTemplate,
+            custom: found.panes.map((p) => ({
+              ...p,
+              ...(p.tabs ? { tabs: p.tabs.map((tb) => ({ ...tb })) } : {}),
+            })),
+          },
+        };
+      });
+      setTemplatesOpen(false);
+    },
+    [updateWorkspaceState],
+  );
+
+  const handleDeleteCustomTemplate = useCallback(
+    (customId: string) => {
+      updateWorkspaceState((prev) => ({
+        ...prev,
+        customTemplates: prev.customTemplates.filter((c) => c.id !== customId),
+      }));
+    },
+    [updateWorkspaceState],
+  );
+
+  const handleAddPane = useCallback(
+    (kind: OverviewPaneKind) => {
+      commitActivePanes(addOverviewPane(activePanes, kind));
+      setAddPaneOpen(false);
+    },
+    [activePanes, commitActivePanes],
+  );
+
+  const handleRemovePane = useCallback(
+    (instanceId: string) => {
+      commitActivePanes(removeOverviewPane(activePanes, instanceId));
+    },
+    [activePanes, commitActivePanes],
+  );
+
+  const handleAddPaneTab = useCallback(
+    (instanceId: string, kind: OverviewPaneKind) => {
+      commitActivePanes(addOverviewPaneTab(activePanes, instanceId, kind));
+    },
+    [activePanes, commitActivePanes],
+  );
+
+  const handleSelectPaneTab = useCallback(
+    (instanceId: string, tabId: string) => {
+      commitActivePanes(selectOverviewPaneTab(activePanes, instanceId, tabId));
+    },
+    [activePanes, commitActivePanes],
+  );
+
+  const handleRemovePaneTab = useCallback(
+    (instanceId: string, tabId: string) => {
+      commitActivePanes(removeOverviewPaneTab(activePanes, instanceId, tabId));
+    },
+    [activePanes, commitActivePanes],
+  );
+
+  // Close top-bar popovers on outside click / Escape
+  useEffect(() => {
+    if (!templatesOpen && !addPaneOpen) return;
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (templatesMenuRef.current?.contains(target)) return;
+      if (addPaneMenuRef.current?.contains(target)) return;
+      setTemplatesOpen(false);
+      setAddPaneOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setTemplatesOpen(false);
+        setAddPaneOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [templatesOpen, addPaneOpen]);
 
   const reload = useCallback(() => {
     setRefreshTick((v) => v + 1);
@@ -222,9 +481,33 @@ export function Overview() {
       instanceId: core.instanceId,
       request: core.request,
       stream: core.stream,
+      streamGet: core.streamGet,
     }),
-    [core.mode, core.instanceId, core.request, core.stream],
+    [core.mode, core.instanceId, core.request, core.stream, core.streamGet],
   );
+
+  // Hydrate shared instruments ONLY when a bridged Trading or News pane is mounted on #overview.
+  useEffect(() => {
+    if (!isReady || (!hasTradeBridgePanes && !hasNewsBridgePanes)) return;
+    if (hlInstruments.length > 0) return;
+    let alive = true;
+    void fetchInstruments(reqCore, "hyperliquid")
+      .then((list) => {
+        if (alive && Array.isArray(list) && list.length > 0) {
+          setHlInstruments(list);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [
+    isReady,
+    hasTradeBridgePanes,
+    hasNewsBridgePanes,
+    hlInstruments.length,
+    reqCore,
+  ]);
 
   useEffect(() => {
     if (!isReady) {
@@ -238,7 +521,6 @@ export function Overview() {
       setAutoState(null);
       setUnreadAlerts(0);
       setHeadlines([]);
-      setPredictions(null);
       setLoadError("");
       return;
     }
@@ -280,20 +562,18 @@ export function Overview() {
         setLoadError("Dashboard data unavailable");
       }
 
-      // Wave 2 (Trading & News — max 4 concurrent)
-      const [tradeRes, intelRes, predRes] = await Promise.allSettled([
+      // Wave 2 (Trading & News)
+      const [tradeRes, intelRes] = await Promise.allSettled([
         getTradeState(reqCore),
-        fetchIntelEvents(reqCore, { limit: 5 }),
-        fetchPredictions(reqCore, { limit: 3 }),
+        fetchIntelEvents(reqCore, { limit: 8 }),
       ]);
       if (cancelled) return;
 
       if (tradeRes.status === "fulfilled") setTradeSnap(tradeRes.value);
       if (intelRes.status === "fulfilled")
         setHeadlines(intelRes.value.events ?? []);
-      if (predRes.status === "fulfilled") setPredictions(predRes.value);
 
-      // Wave 3 (Mining & Bots telemetry — max 2 concurrent)
+      // Wave 3 (Mining & Bots telemetry)
       const [miningRes, botsRes] = await Promise.allSettled([
         fetchMiningStatus(reqCore),
         listTradeBots(reqCore),
@@ -432,9 +712,345 @@ export function Overview() {
     }
   }
 
-  const topArbitrage = predictions?.arbitrage?.[0] ?? null;
+  const handleBridgeSelectSymbol = useCallback(
+    (venue: string, symbol: string) => {
+      if (hasTradeBridgePanes) {
+        setBridgeSymbolReq({ venue, symbol, nonce: Date.now() });
+      } else {
+        navigate("trade");
+      }
+    },
+    [hasTradeBridgePanes, navigate],
+  );
+
   const round = mining?.round;
   const automationLabel = automationStateLabel(autoState);
+
+  function renderPaneControls(
+    _pane: OverviewPaneInstance,
+    activeTab: OverviewPaneTab,
+  ): ReactNode {
+    const jumpMap: Partial<
+      Record<OverviewPaneKind, { route: string; label: string }>
+    > = {
+      wallets: { route: "wallets/overview", label: t("Manage") },
+      mining: { route: "mine", label: t("Open Mine") },
+      trading: { route: "trade", label: t("Open Trade") },
+      tasks: { route: "tasks", label: t("Tasks") },
+      news: { route: "news", label: t("News") },
+      journal: { route: "journal", label: t("Journal") },
+    };
+    const jump = jumpMap[activeTab.kind];
+    if (!jump) return null;
+    return (
+      <button
+        type="button"
+        className="ov-pane-jump-btn"
+        title={jump.label}
+        aria-label={jump.label}
+        onClick={() => navigate(jump.route)}
+      >
+        <ExternalLink size={11} aria-hidden="true" />
+      </button>
+    );
+  }
+
+  function renderPaneBody(
+    pane: OverviewPaneInstance,
+    activeTab: OverviewPaneTab,
+  ): ReactNode {
+    const kind = activeTab.kind;
+
+    if (isOverviewTradeBridgeKind(kind)) {
+      return (
+        <Suspense
+          fallback={<div className="ov-bridge-loading">{t("Loading...")}</div>}
+        >
+          <LazyTradeBridgePane kind={kind} instanceId={pane.instanceId} />
+        </Suspense>
+      );
+    }
+
+    const newsBridgeKind = toTradeNewsBridgeKind(kind);
+    if (newsBridgeKind) {
+      return (
+        <Suspense
+          fallback={<div className="ov-bridge-loading">{t("Loading...")}</div>}
+        >
+          <LazyNewsBridgePane
+            kind={newsBridgeKind}
+            hlInstruments={hlInstruments}
+            intelEvents={headlines}
+            activeSymbol={bridgeSymbolReq?.symbol ?? "BTC"}
+            onSelectSymbol={handleBridgeSelectSymbol}
+          />
+        </Suspense>
+      );
+    }
+
+    if (kind === "wallets") {
+      return (
+        <div className="dash-card-body">
+          {wallets.length > 0 ? (
+            wallets.slice(0, 8).map((wallet) => {
+              const bal = balances[wallet.id];
+              const solText = bal
+                ? formatSol(Number.parseFloat(bal.sol))
+                : wallet.rpc?.configured
+                  ? "—"
+                  : t("Set up RPC");
+              return (
+                <button
+                  key={wallet.id}
+                  type="button"
+                  className="dash-row"
+                  onClick={() => navigate("wallets/overview")}
+                >
+                  <span className="dash-row-main">
+                    <span className="dash-row-title-line">
+                      <strong>{wallet.name}</strong>
+                      <span className="f-pill">
+                        {t(ROLE_LABELS[wallet.role] ?? wallet.role)}
+                      </span>
+                      {wallet.policy?.frozen && (
+                        <span className="f-pill is-danger">{t("Frozen")}</span>
+                      )}
+                    </span>
+                    <small className="mono">
+                      {shortAddress(wallet.publicKey)}
+                    </small>
+                  </span>
+                  <span className="dash-row-right mono">{solText}</span>
+                </button>
+              );
+            })
+          ) : (
+            <div className="dash-empty">
+              <span>{t("No wallets")}</span>
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => navigate("wallets/overview")}
+              >
+                <span>{t("Add wallet")}</span>
+                <ArrowRight size={13} aria-hidden="true" />
+              </button>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    if (kind === "mining") {
+      return (
+        <div className="dash-card-body">
+          {round ? (
+            <div className="dash-mining-grid">
+              <div className="dash-mini-stat">
+                <span>{t("Round")}</span>
+                <strong className="mono">{`#${round.roundSlot}`}</strong>
+                <small className="mono">
+                  {formatCountdown(round.remainingSec)}
+                </small>
+              </div>
+              <div className="dash-mini-stat">
+                <span>{t("Pool")}</span>
+                <strong className="mono">
+                  {formatSol(round.totalPoolSol)}
+                </strong>
+                <small className="mono">
+                  {`${round.minerCount} ${t("Miners")}`}
+                </small>
+              </div>
+              <div className="dash-mini-stat">
+                <span>{t("Claimable")}</span>
+                <strong className="mono">
+                  {miningPortfolio
+                    ? formatSol(miningPortfolio.claimableSol)
+                    : "0 SOL"}
+                </strong>
+                <small className="mono">
+                  {miningPortfolio && miningPortfolio.claimableSat > 0
+                    ? `${miningPortfolio.claimableSat.toFixed(2)} SAT`
+                    : round.markPriceUsd > 0
+                      ? formatUsdPrice(round.markPriceUsd)
+                      : "0 SAT"}
+                </small>
+              </div>
+            </div>
+          ) : (
+            <div className="dash-empty">
+              <span>{t("WEN Mining")}</span>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    if (kind === "trading") {
+      return (
+        <div className="dash-card-body">
+          {tradeSnap?.paperAccount && (
+            <button
+              type="button"
+              className="dash-row"
+              onClick={() => navigate("trade")}
+            >
+              <span className="dash-row-main">
+                <span className="dash-row-title-line">
+                  <strong>
+                    {t(
+                      tradeSnap.killSwitchActive ? "Emergency stop" : "Active",
+                    )}
+                  </strong>
+                  <span className="f-pill">{t("Paper")}</span>
+                </span>
+                <small>{`${tradeSnap.paperAccount.openPositionsCount} ${t("Positions")}`}</small>
+              </span>
+              <span className="dash-row-right mono">
+                {formatCurrencyUSD(tradeSnap.paperAccount.equityUsd)}
+              </span>
+            </button>
+          )}
+          {activePlans.slice(0, 6).map((plan) => (
+            <button
+              key={plan.id}
+              type="button"
+              className="dash-row"
+              onClick={() => navigate("trade")}
+            >
+              <span className="dash-row-main">
+                <span className="dash-row-title-line">
+                  <strong>{plan.symbol}</strong>
+                  <span
+                    className={`f-pill ${plan.side === "buy" ? "is-ok" : "is-danger"}`}
+                  >
+                    {plan.side.toUpperCase()}
+                  </span>
+                  <span className="f-pill">{plan.strategy}</span>
+                </span>
+                <small>{`${plan.venue} · ${plan.quantity}`}</small>
+              </span>
+              <span
+                className={`dash-row-right mono ${plan.unrealizedPnlUsd > 0 ? "is-pos" : plan.unrealizedPnlUsd < 0 ? "is-neg" : ""}`}
+              >
+                {formatCurrencyUSD(plan.unrealizedPnlUsd)}
+              </span>
+            </button>
+          ))}
+          {!tradeSnap?.paperAccount && activePlans.length === 0 && (
+            <div className="dash-empty">
+              <span>{t("No active orders")}</span>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    if (kind === "tasks") {
+      return (
+        <div className="dash-card-body">
+          {isReady && (
+            <div className="dash-auto-strip">
+              <span className="dash-auto-meta">
+                <Bell size={13} aria-hidden="true" />
+                <strong>{t(automationLabel)}</strong>
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => setNoticesOpen(true)}
+                >
+                  <small>{t("{count} unread", { count: unreadAlerts })}</small>
+                </button>
+              </span>
+              <button
+                type="button"
+                className="secondary"
+                disabled={controlBusy}
+                onClick={() => void toggleAutomationState()}
+              >
+                {t(
+                  autoState?.killSwitchActive
+                    ? "Clear kill switch"
+                    : autoState?.paused
+                      ? "Resume"
+                      : "Pause",
+                )}
+              </button>
+            </div>
+          )}
+          {tasks.length > 0 ? (
+            tasks.slice(0, 8).map((task) => (
+              <button
+                key={task.id}
+                type="button"
+                className="dash-row"
+                onClick={() => navigate("tasks")}
+              >
+                <span
+                  className={`dash-dot ${task.status === "active" ? "is-ok" : task.status === "error" || task.status === "killed" ? "is-danger" : ""}`}
+                  aria-hidden="true"
+                />
+                <span className="dash-row-main">
+                  <span className="dash-row-title-line">
+                    <strong>{task.name}</strong>
+                    <span className="f-pill">
+                      {t(DOMAIN_LABELS[task.goalDomain] ?? task.goalDomain)}
+                    </span>
+                  </span>
+                  <small>{`${formatTaskCadence(task)} · ${task.runCount} ${t("Runs")}`}</small>
+                </span>
+                <ArrowRight size={13} aria-hidden="true" />
+              </button>
+            ))
+          ) : (
+            <div className="dash-empty">
+              <span>{t("No tasks")}</span>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    // Default command pane: "news"
+    return (
+      <div className="dash-card-body">
+        {headlines.length > 0 ? (
+          headlines.slice(0, 8).map((ev) => (
+            <button
+              key={ev.id}
+              type="button"
+              className="dash-row is-headline"
+              onClick={() => navigate("news")}
+            >
+              <span
+                className={`dash-dot ${ev.urgency >= 0.75 ? "is-danger" : ev.urgency >= 0.5 ? "is-warn" : ""}`}
+                aria-hidden="true"
+              />
+              <span className="dash-row-main">
+                <strong>{ev.title}</strong>
+                <small>
+                  {`${ev.sourceName} · ${ev.region.toUpperCase()}${ev.publishedAt ? ` · ${formatAge(ev.publishedAt)}` : ""}`}
+                </small>
+              </span>
+            </button>
+          ))
+        ) : (
+          <div className="dash-empty">
+            <span>{t("No headlines")}</span>
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => navigate("data/macro")}
+            >
+              <span>{t("Data & APIs")}</span>
+              <ArrowRight size={13} aria-hidden="true" />
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   if (!isReady) {
     return (
@@ -454,6 +1070,20 @@ export function Overview() {
       </div>
     );
   }
+
+  const gridElement = (
+    <OverviewTerminalGrid
+      t={t}
+      panes={activePanes}
+      renderPaneBody={renderPaneBody}
+      renderPaneControls={renderPaneControls}
+      onCommitPanes={commitActivePanes}
+      onRemovePane={handleRemovePane}
+      onAddPaneTab={handleAddPaneTab}
+      onSelectPaneTab={handleSelectPaneTab}
+      onRemovePaneTab={handleRemovePaneTab}
+    />
+  );
 
   return (
     <div className="wt-pane-shell dash-screen">
@@ -550,6 +1180,112 @@ export function Overview() {
         </div>
 
         <div className="wt-subbar-actions dash-head-actions">
+          <div ref={templatesMenuRef} className="ov-menu-wrap">
+            <button
+              type="button"
+              className={`wt-icon-btn ${templatesOpen ? "is-active" : ""}`}
+              data-testid="overview-templates-btn"
+              title={`${t("Templates")}: ${t(activeTemplate.name)}`}
+              aria-label={`${t("Templates")}: ${t(activeTemplate.name)}`}
+              aria-expanded={templatesOpen}
+              onClick={() => {
+                setTemplatesOpen((v) => !v);
+                setAddPaneOpen(false);
+              }}
+            >
+              <LayoutDashboard size={14} aria-hidden="true" />
+            </button>
+            {templatesOpen && (
+              <TerminalTemplatesPopover
+                t={t}
+                menuTestId="overview-templates-menu"
+                resetTestId="overview-reset-layout-btn"
+                customListTestId="overview-custom-templates-list"
+                saveBtnTestId="overview-save-template-btn"
+                saveInputTestId="overview-save-template-input"
+                saveSubmitTestId="overview-save-template-submit"
+                defaultCustomName={`${t(activeTemplate.name)} Custom`}
+                builtIn={OVERVIEW_TEMPLATES.map((tpl) => ({
+                  id: tpl.id,
+                  label: t(tpl.name),
+                  description: t(tpl.description),
+                  active: wsState.activeTemplateId === tpl.id,
+                  testId: `overview-template-${tpl.id}`,
+                }))}
+                customTemplates={wsState.customTemplates.map((tpl) => ({
+                  id: tpl.id,
+                  name: tpl.name,
+                  meta: `${tpl.panes.length} ${t("panes")}`,
+                  testId: `overview-custom-template-${tpl.id}`,
+                  deleteTestId: `overview-delete-template-${tpl.id}`,
+                }))}
+                onSelectBuiltIn={handleSelectBuiltInTemplate}
+                onResetLayout={handleResetLayout}
+                onApplyCustomTemplate={handleApplyCustomTemplate}
+                onDeleteCustomTemplate={handleDeleteCustomTemplate}
+                onSaveCustomTemplate={handleSaveCustomTemplate}
+              />
+            )}
+          </div>
+
+          <div ref={addPaneMenuRef} className="ov-menu-wrap">
+            <button
+              type="button"
+              className={`wt-icon-btn ${addPaneOpen ? "is-active" : ""}`}
+              data-testid="overview-add-pane-btn"
+              title={t("Add Pane")}
+              aria-label={t("Add Pane")}
+              aria-expanded={addPaneOpen}
+              onClick={() => {
+                setAddPaneOpen((v) => !v);
+                setTemplatesOpen(false);
+              }}
+            >
+              <Plus size={14} aria-hidden="true" />
+            </button>
+            {addPaneOpen && (
+              <div
+                className="ov-addpane-drawer"
+                data-testid="overview-add-pane-drawer"
+              >
+                <div className="ov-pop-head">
+                  <strong>{t("Add Pane")}</strong>
+                  <button
+                    type="button"
+                    className="fased-tg-ico-btn"
+                    aria-label={t("Close")}
+                    onClick={() => setAddPaneOpen(false)}
+                  >
+                    <X size={11} aria-hidden="true" />
+                  </button>
+                </div>
+                <div className="ov-addpane-groups">
+                  {OVERVIEW_PANE_GROUPS.map((grp) => (
+                    <div key={grp.id} className="ov-addpane-grp">
+                      <span className="ov-addpane-lbl">{t(grp.label)}</span>
+                      <div className="ov-addpane-grid">
+                        {OVERVIEW_PANE_CATALOG.filter(
+                          (e) => e.group === grp.id,
+                        ).map((entry) => (
+                          <button
+                            key={entry.kind}
+                            type="button"
+                            className="ov-addpane-item"
+                            data-testid={`overview-add-pane-${entry.kind}`}
+                            onClick={() => handleAddPane(entry.kind)}
+                          >
+                            <OverviewPaneIcon kind={entry.kind} size={12} />
+                            <span>{t(entry.label)}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
           <button
             type="button"
             className="wt-icon-btn"
@@ -565,14 +1301,18 @@ export function Overview() {
           <button
             type="button"
             className="wt-btn-soft dash-action-btn"
+            aria-label={t("New task")}
+            title={t("New task")}
             onClick={() => navigate("tasks")}
           >
-            <Plus size={13} aria-hidden="true" />
+            <Zap size={13} aria-hidden="true" />
             <span>{t("New task")}</span>
           </button>
           <button
             type="button"
             className="wt-btn-soft dash-action-btn"
+            aria-label={t("Add wallet")}
+            title={t("Add wallet")}
             onClick={() => navigate("wallets/overview")}
           >
             <Wallet size={13} aria-hidden="true" />
@@ -581,390 +1321,35 @@ export function Overview() {
         </div>
       </header>
 
-      <div className="dash-body">
-        {loadError && (
-          <div className="dash-error" role="alert">
-            <span>{t(loadError)}</span>
-            <button type="button" className="text-button" onClick={reload}>
-              {t("Reload")}
-            </button>
-          </div>
-        )}
-
-        <div className="dash-grid">
-          <div className="dash-col">
-            <section
-              className="dash-card"
-              data-section="wallets"
-              aria-labelledby="dash-wallets-title"
-            >
-              <div className="dash-card-head">
-                <div className="dash-card-title">
-                  <Wallet size={15} aria-hidden="true" />
-                  <h2 id="dash-wallets-title">{t("Wallets")}</h2>
-                </div>
-                <button
-                  type="button"
-                  className="text-button"
-                  onClick={() => navigate("wallets/overview")}
-                >
-                  <span>{t("Manage")}</span>
-                  <ArrowRight size={13} aria-hidden="true" />
-                </button>
-              </div>
-              <div className="dash-card-body">
-                {wallets.length > 0 ? (
-                  wallets.slice(0, 5).map((wallet) => {
-                    const bal = balances[wallet.id];
-                    const solText = bal
-                      ? formatSol(Number.parseFloat(bal.sol))
-                      : wallet.rpc?.configured
-                        ? "—"
-                        : t("Set up RPC");
-                    return (
-                      <button
-                        key={wallet.id}
-                        type="button"
-                        className="dash-row"
-                        onClick={() => navigate("wallets/overview")}
-                      >
-                        <span className="dash-row-main">
-                          <span className="dash-row-title-line">
-                            <strong>{wallet.name}</strong>
-                            <span className="f-pill">
-                              {t(ROLE_LABELS[wallet.role] ?? wallet.role)}
-                            </span>
-                            {wallet.policy?.frozen && (
-                              <span className="f-pill is-danger">
-                                {t("Frozen")}
-                              </span>
-                            )}
-                          </span>
-                          <small className="mono">
-                            {shortAddress(wallet.publicKey)}
-                          </small>
-                        </span>
-                        <span className="dash-row-right mono">{solText}</span>
-                      </button>
-                    );
-                  })
-                ) : (
-                  <div className="dash-empty">
-                    <span>{t("No wallets")}</span>
-                    <button
-                      type="button"
-                      className="text-button"
-                      onClick={() => navigate("wallets/overview")}
-                    >
-                      <span>{t("Add wallet")}</span>
-                      <ArrowRight size={13} aria-hidden="true" />
-                    </button>
-                  </div>
-                )}
-              </div>
-            </section>
-
-            <section
-              className="dash-card"
-              data-section="mining"
-              aria-labelledby="dash-mining-title"
-            >
-              <div className="dash-card-head">
-                <div className="dash-card-title">
-                  <Pickaxe size={15} aria-hidden="true" />
-                  <h2 id="dash-mining-title">{t("WEN Mining")}</h2>
-                </div>
-                <button
-                  type="button"
-                  className="text-button"
-                  onClick={() => navigate("mine")}
-                >
-                  <span>{t("Open Mine")}</span>
-                  <ArrowRight size={13} aria-hidden="true" />
-                </button>
-              </div>
-              <div className="dash-card-body">
-                {round ? (
-                  <div className="dash-mining-grid">
-                    <div className="dash-mini-stat">
-                      <span>{t("Round")}</span>
-                      <strong className="mono">{`#${round.roundSlot}`}</strong>
-                      <small className="mono">
-                        {formatCountdown(round.remainingSec)}
-                      </small>
-                    </div>
-                    <div className="dash-mini-stat">
-                      <span>{t("Pool")}</span>
-                      <strong className="mono">
-                        {formatSol(round.totalPoolSol)}
-                      </strong>
-                      <small className="mono">
-                        {`${round.minerCount} ${t("Miners")}`}
-                      </small>
-                    </div>
-                    <div className="dash-mini-stat">
-                      <span>{t("Claimable")}</span>
-                      <strong className="mono">
-                        {miningPortfolio
-                          ? formatSol(miningPortfolio.claimableSol)
-                          : "0 SOL"}
-                      </strong>
-                      <small className="mono">
-                        {miningPortfolio && miningPortfolio.claimableSat > 0
-                          ? `${miningPortfolio.claimableSat.toFixed(2)} SAT`
-                          : round.markPriceUsd > 0
-                            ? formatUsdPrice(round.markPriceUsd)
-                            : "0 SAT"}
-                      </small>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="dash-empty">
-                    <span>{t("WEN Mining")}</span>
-                  </div>
-                )}
-              </div>
-            </section>
-
-            <section
-              className="dash-card"
-              data-section="trading"
-              data-testid="overview-trade-widget"
-              aria-labelledby="dash-trading-title"
-            >
-              <div className="dash-card-head">
-                <div className="dash-card-title">
-                  <TrendingUp size={15} aria-hidden="true" />
-                  <h2 id="dash-trading-title">{t("Trading")}</h2>
-                </div>
-                <button
-                  type="button"
-                  className="text-button"
-                  onClick={() => navigate("trade")}
-                >
-                  <span>{t("Open Trade")}</span>
-                  <ArrowRight size={13} aria-hidden="true" />
-                </button>
-              </div>
-              <div className="dash-card-body">
-                {tradeSnap?.paperAccount && (
-                  <button
-                    type="button"
-                    className="dash-row"
-                    onClick={() => navigate("trade")}
-                  >
-                    <span className="dash-row-main">
-                      <span className="dash-row-title-line">
-                        <strong>
-                          {t(
-                            tradeSnap.killSwitchActive
-                              ? "Emergency stop"
-                              : "Active",
-                          )}
-                        </strong>
-                        <span className="f-pill">{t("Paper")}</span>
-                      </span>
-                      <small>{`${tradeSnap.paperAccount.openPositionsCount} ${t("Positions")}`}</small>
-                    </span>
-                    <span className="dash-row-right mono">
-                      {formatCurrencyUSD(tradeSnap.paperAccount.equityUsd)}
-                    </span>
-                  </button>
-                )}
-                {activePlans.slice(0, 4).map((plan) => (
-                  <button
-                    key={plan.id}
-                    type="button"
-                    className="dash-row"
-                    onClick={() => navigate("trade")}
-                  >
-                    <span className="dash-row-main">
-                      <span className="dash-row-title-line">
-                        <strong>{plan.symbol}</strong>
-                        <span
-                          className={`f-pill ${plan.side === "buy" ? "is-ok" : "is-danger"}`}
-                        >
-                          {plan.side.toUpperCase()}
-                        </span>
-                        <span className="f-pill">{plan.strategy}</span>
-                      </span>
-                      <small>{`${plan.venue} · ${plan.quantity}`}</small>
-                    </span>
-                    <span
-                      className={`dash-row-right mono ${plan.unrealizedPnlUsd > 0 ? "is-pos" : plan.unrealizedPnlUsd < 0 ? "is-neg" : ""}`}
-                    >
-                      {formatCurrencyUSD(plan.unrealizedPnlUsd)}
-                    </span>
-                  </button>
-                ))}
-                {!tradeSnap?.paperAccount && activePlans.length === 0 && (
-                  <div className="dash-empty">
-                    <span>{t("No active orders")}</span>
-                  </div>
-                )}
-              </div>
-            </section>
-          </div>
-
-          <div className="dash-col">
-            <section
-              className="dash-card"
-              data-section="tasks"
-              data-testid="overview-alerts-widget"
-              aria-labelledby="dash-tasks-title"
-            >
-              <div className="dash-card-head">
-                <div className="dash-card-title">
-                  <Clock3 size={15} aria-hidden="true" />
-                  <h2 id="dash-tasks-title">{t("Tasks")}</h2>
-                </div>
-                <button
-                  type="button"
-                  className="text-button"
-                  onClick={() => navigate("tasks")}
-                >
-                  <span>{t("Tasks")}</span>
-                  <ArrowRight size={13} aria-hidden="true" />
-                </button>
-              </div>
-              <div className="dash-card-body">
-                {isReady && (
-                  <div className="dash-auto-strip">
-                    <span className="dash-auto-meta">
-                      <Bell size={13} aria-hidden="true" />
-                      <strong>{t(automationLabel)}</strong>
-                      <button
-                        type="button"
-                        className="text-button"
-                        onClick={() => setNoticesOpen(true)}
-                      >
-                        <small>
-                          {t("{count} unread", { count: unreadAlerts })}
-                        </small>
-                      </button>
-                    </span>
-                    <button
-                      type="button"
-                      className="secondary"
-                      disabled={controlBusy}
-                      onClick={() => void toggleAutomationState()}
-                    >
-                      {t(
-                        autoState?.killSwitchActive
-                          ? "Clear kill switch"
-                          : autoState?.paused
-                            ? "Resume"
-                            : "Pause",
-                      )}
-                    </button>
-                  </div>
-                )}
-                {tasks.length > 0 ? (
-                  tasks.slice(0, 5).map((task) => (
-                    <button
-                      key={task.id}
-                      type="button"
-                      className="dash-row"
-                      onClick={() => navigate("tasks")}
-                    >
-                      <span
-                        className={`dash-dot ${task.status === "active" ? "is-ok" : task.status === "error" || task.status === "killed" ? "is-danger" : ""}`}
-                        aria-hidden="true"
-                      />
-                      <span className="dash-row-main">
-                        <span className="dash-row-title-line">
-                          <strong>{task.name}</strong>
-                          <span className="f-pill">
-                            {t(
-                              DOMAIN_LABELS[task.goalDomain] ?? task.goalDomain,
-                            )}
-                          </span>
-                        </span>
-                        <small>{`${formatTaskCadence(task)} · ${task.runCount} ${t("Runs")}`}</small>
-                      </span>
-                      <ArrowRight size={13} aria-hidden="true" />
-                    </button>
-                  ))
-                ) : (
-                  <div className="dash-empty">
-                    <span>{t("No tasks")}</span>
-                  </div>
-                )}
-              </div>
-            </section>
-
-            <section
-              className="dash-card"
-              data-section="news"
-              aria-labelledby="dash-news-title"
-            >
-              <div className="dash-card-head">
-                <div className="dash-card-title">
-                  <Globe2 size={15} aria-hidden="true" />
-                  <h2 id="dash-news-title">{t("News")}</h2>
-                </div>
-                <button
-                  type="button"
-                  className="text-button"
-                  onClick={() => navigate("news")}
-                >
-                  <span>{t("News")}</span>
-                  <ArrowRight size={13} aria-hidden="true" />
-                </button>
-              </div>
-              <div className="dash-card-body">
-                {topArbitrage && (
-                  <button
-                    type="button"
-                    className="dash-row"
-                    onClick={() => navigate("news")}
-                  >
-                    <span className="dash-row-main">
-                      <span className="dash-row-title-line">
-                        <strong>{`${t("Arbitrage")}: ${topArbitrage.topic}`}</strong>
-                      </span>
-                      <small className="mono">{`Polymarket ${formatProbPct(topArbitrage.polymarketProb)} · Kalshi ${formatProbPct(topArbitrage.kalshiProb)}`}</small>
-                    </span>
-                    <span className="dash-row-right mono">{`${topArbitrage.spreadPct.toFixed(1)}%`}</span>
-                  </button>
-                )}
-                {headlines.length > 0 ? (
-                  headlines.slice(0, 5).map((ev) => (
-                    <button
-                      key={ev.id}
-                      type="button"
-                      className="dash-row is-headline"
-                      onClick={() => navigate("news")}
-                    >
-                      <span
-                        className={`dash-dot ${ev.urgency >= 0.75 ? "is-danger" : ev.urgency >= 0.5 ? "is-warn" : ""}`}
-                        aria-hidden="true"
-                      />
-                      <span className="dash-row-main">
-                        <strong>{ev.title}</strong>
-                        <small>
-                          {`${ev.sourceName} · ${ev.region.toUpperCase()}${ev.publishedAt ? ` · ${formatAge(ev.publishedAt)}` : ""}`}
-                        </small>
-                      </span>
-                    </button>
-                  ))
-                ) : (
-                  <div className="dash-empty">
-                    <span>{t("No headlines")}</span>
-                    <button
-                      type="button"
-                      className="text-button"
-                      onClick={() => navigate("data/macro")}
-                    >
-                      <span>{t("Data & APIs")}</span>
-                      <ArrowRight size={13} aria-hidden="true" />
-                    </button>
-                  </div>
-                )}
-              </div>
-            </section>
-          </div>
+      {loadError && (
+        <div className="dash-error ov-error-banner" role="alert">
+          <span>{t(loadError)}</span>
+          <button type="button" className="text-button" onClick={reload}>
+            {t("Reload")}
+          </button>
         </div>
+      )}
+
+      <div className="dash-terminal-stage">
+        {hasTradeBridgePanes ? (
+          <Suspense
+            fallback={
+              <div className="ov-bridge-loading">{t("Loading...")}</div>
+            }
+          >
+            <LazyTradeBridgeProvider
+              initialVenue="hyperliquid"
+              initialSymbol="BTC"
+              externalSymbolRequest={bridgeSymbolReq}
+              instruments={hlInstruments}
+              onOpenTickerChart={() => navigate("trade")}
+            >
+              {gridElement}
+            </LazyTradeBridgeProvider>
+          </Suspense>
+        ) : (
+          gridElement
+        )}
       </div>
 
       <WorkspaceTelemetry

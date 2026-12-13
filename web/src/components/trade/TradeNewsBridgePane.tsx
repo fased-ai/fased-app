@@ -49,6 +49,7 @@ import { NewsLiveTvPanel } from "../news/NewsLiveTvPanel";
 import { NewsCalendarView } from "../news/NewsCalendarView";
 import { NewsSituationMap } from "../news/NewsSituationMap";
 import { deduplicateHeadlines } from "../news/NewsHeadlineDedupe";
+import "../../pages/TradeWorkspace.css";
 import "../../pages/NewsWorkspace.css";
 
 const PolymarketTradeModal = lazy(() =>
@@ -131,26 +132,6 @@ export function TradeNewsBridgePane({
           setWireEvents(res.events ?? []);
         }
       }
-      if (kind === "news_velocity") {
-        return (
-          <div
-            className="trd-bridge-pane is-flush"
-            data-testid="trade-bridge-pane-news_velocity"
-          >
-            <NarrativeVelocityScatter
-              t={t}
-              instruments={hlInstruments}
-              events={wireEvents}
-              viewMode="bars"
-              hideHeader
-              onQuickTrade={(opts) =>
-                handleOpenTicker(opts.symbol, opts.venue || "hyperliquid")
-              }
-            />
-          </div>
-        );
-      }
-
       if (kind === "news_matrix") {
         const pm = await fetchPerpsMatrix(core, 24);
         setPerpsMatrix(pm);

@@ -464,6 +464,12 @@
 }
 
 @media (max-width: 768px) {
+  .wt .fased-tg-viewport.is-stack-768 {
+    flex: 0 0 auto;
+    height: auto;
+    overflow: visible;
+  }
+
   .wt .fased-tg-viewport.is-stack-768 .fased-tg-canvas {
     display: flex;
     flex-direction: column;
@@ -477,7 +483,7 @@
     top: auto !important;
     width: 100% !important;
     height: auto !important;
-    min-height: 260px;
+    min-height: 220px;
     transform: none !important;
   }
 

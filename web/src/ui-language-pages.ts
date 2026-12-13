@@ -13817,4 +13817,40 @@ export const pageCopy = {
     "启动数据",
     "데이터 시작",
   ],
+  "Trader + News": [
+    "Трейдер + Новости",
+    "Trader + Noticias",
+    "交易 + 新闻",
+    "트레이더 + 뉴스",
+  ],
+  "Miner + Markets": [
+    "Майнер + Рынки",
+    "Minero + Mercados",
+    "矿工 + 市场",
+    "마이너 + 마켓",
+  ],
+  "Wallets, WEN Mining, Trading, Tasks & News command center": [
+    "Командный центр: кошельки, WEN Mining, торговля, задачи и новости",
+    "Centro de mando: carteras, WEN Mining, trading, tareas y noticias",
+    "钱包、WEN 挖矿、交易、任务与新闻指挥中心",
+    "지갑, WEN 마이닝, 트레이딩, 작업 및 뉴스 커맨드 센터",
+  ],
+  "Live Chart, Positions, Wire, Calendar & Order Ticket": [
+    "Живой график, позиции, лента, календарь и ордерный тикет",
+    "Gráfico en vivo, posiciones, noticias, calendario y ticket de orden",
+    "实时图表、持仓、快讯、日历与下单面板",
+    "실시간 차트, 포지션, 속보, 캘린더 및 주문 티켓",
+  ],
+  "WEN Mining, Wallets, Tasks, Chart, Heatmap, Watchlist & TV": [
+    "WEN Mining, кошельки, задачи, график, тепловая карта, список и ТВ",
+    "WEN Mining, carteras, tareas, gráfico, mapa de calor, lista y TV",
+    "WEN 挖矿、钱包、任务、图表、热力图、自选与直播电视",
+    "WEN 마이닝, 지갑, 작업, 차트, 히트맵, 관심종목 및 TV",
+  ],
+  "Starter Chart, Watchlist, Tasks & AI Copilot workspace": [
+    "Стартовая панель: график, список наблюдения, задачи и AI Copilot",
+    "Espacio inicial: gráfico, lista de seguimiento, tareas y AI Copilot",
+    "初始布局：图表、自选列表、任务与 AI 副驾驶",
+    "스타터 차트, 관심종목, 작업 및 AI 코파일럿 워크스페이스",
+  ],
 } satisfies Record<string, [string, string, string, string]>;

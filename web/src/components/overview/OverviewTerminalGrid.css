@@ -1,0 +1,207 @@
+/* Composable Home (#overview) Terminal Grid & Add-Pane Popovers — Shared TerminalGrid standard */
+
+.wt .ov-tgrid-viewport {
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.wt .ov-grid-tile-body {
+  padding: 4px 10px 8px;
+}
+
+.wt .ov-grid-tile-body.is-flush {
+  padding: 0;
+}
+
+/* Bridged Trading & News panes fill 100% height cleanly inside Overview tiles */
+.wt .ov-grid-tile-body.is-trade-bridge > .nws-trade-bridge-pane,
+.wt .ov-grid-tile-body.is-news-bridge > .trd-bridge-pane {
+  flex: 1 1 0;
+  min-height: 0;
+  height: 100%;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.wt .ov-grid-tile-body.is-trade-bridge .trd-watchlist {
+  flex: 1 1 0;
+  min-height: 0;
+  height: 100%;
+  padding: 4px 6px;
+}
+
+.wt .ov-grid-tile-body.is-news-bridge .trd-bridge-pane {
+  padding: 4px 8px;
+}
+
+.wt .ov-grid-tile-body.is-news-bridge .trd-bridge-pane.is-flush {
+  padding: 0;
+}
+
+/* Lazy bridge loading fallback */
+.wt .ov-bridge-loading {
+  flex: 1 1 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11.5px;
+  color: var(--wt-muted);
+  min-height: 80px;
+}
+
+/* Top-bar popover wrappers matching #trade & #news */
+.wt .ov-menu-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.wt .ov-addpane-drawer {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 95;
+  width: 340px;
+  max-width: calc(100vw - 24px);
+  max-height: 74dvh;
+  overflow-y: auto;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  background: var(--wt-surface);
+  border: 1px solid var(--wt-border);
+  box-shadow: var(--shell-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wt .ov-addtab-pop {
+  position: fixed;
+  z-index: 220;
+  width: 336px;
+  max-width: calc(100vw - 24px);
+  max-height: 72dvh;
+  overflow-y: auto;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  background: var(--wt-surface);
+  border: 1px solid var(--wt-border);
+  box-shadow: var(--shell-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wt .ov-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wt .ov-pop-head strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--wt-text);
+}
+
+.wt .ov-addpane-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wt .ov-addpane-grp {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.wt .ov-addpane-lbl {
+  font-size: 10px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--wt-muted);
+}
+
+.wt .ov-addpane-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.wt .ov-addpane-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+  color: var(--wt-text);
+  font-size: 11.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.wt .ov-addpane-item:hover {
+  background: var(--wt-raised-2);
+}
+
+.wt .ov-addpane-item svg {
+  color: var(--wt-muted);
+  flex-shrink: 0;
+}
+
+/* Error strip pinned cleanly above the terminal canvas when critical APIs fail */
+.wt .ov-error-banner {
+  margin: 4px 6px 0;
+}
+
+/* Header quick-open button on Command panes */
+.wt .ov-pane-jump-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 19px;
+  height: 19px;
+  min-height: 19px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--wt-muted);
+  cursor: pointer;
+}
+
+.wt .ov-pane-jump-btn:hover {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+}
+
+@media (max-width: 768px) {
+  .wt .ov-tgrid-viewport .fased-tg-tile {
+    min-height: 0;
+  }
+  .wt .ov-tgrid-viewport .fased-tg-tile[data-pane-kind^="trade_"],
+  .wt .ov-tgrid-viewport .fased-tg-tile[data-pane-kind^="news_"],
+  .wt .ov-tgrid-viewport .fased-tg-tile[data-pane-kind="live_tv"],
+  .wt .ov-tgrid-viewport .fased-tg-tile[data-pane-kind="predictions"] {
+    min-height: 300px;
+  }
+  .wt .ov-addpane-drawer,
+  .wt .ov-menu-wrap .fased-tpl-popover {
+    position: fixed;
+    top: 108px;
+    right: 8px;
+    left: 8px;
+    width: auto;
+    max-width: none;
+  }
+}
