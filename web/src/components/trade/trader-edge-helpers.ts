@@ -1,6 +1,17 @@
 import { matchInstrumentSymbol } from "../../market-data";
-import type { TradeOrderPlan, TradePaperPosition } from "../../trade-engine";
+import type {
+  SolanaTrigger,
+  TradeOrderPlan,
+  TradePaperPosition,
+} from "../../trade-engine";
 import type { VenueOpenOrder, VenuePosition } from "../../wallets";
+
+function normalizeVenueBase(v?: string): string {
+  return (v ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/_testnet$/, "");
+}
 
 export interface OrderbookOwnOrderItem {
   id: string;
@@ -40,17 +51,30 @@ function classifyVenueOrderTag(
   vo: VenueOpenOrder,
 ): "LMT" | "TP" | "SL" | "STOP" {
   const otLow = (vo.orderType || "").toLowerCase();
+  const isTakeProfit =
+    otLow.includes("take profit") ||
+    otLow.includes("take-profit") ||
+    otLow.includes("take_profit") ||
+    otLow === "tp" ||
+    otLow.includes(" tp");
+  const isStopLoss =
+    otLow.includes("stop-loss") ||
+    otLow.includes("stop_loss") ||
+    otLow.includes("stop loss") ||
+    otLow.includes("stop") ||
+    otLow === "sl" ||
+    otLow.includes(" sl");
   const isTrigger = Boolean(
     vo.isTrigger ||
     vo.isPositionTpsl ||
-    otLow.includes("stop") ||
-    otLow.includes("take profit") ||
+    isTakeProfit ||
+    isStopLoss ||
     otLow.includes("trigger") ||
     otLow.includes("tpsl"),
   );
   if (!isTrigger) return "LMT";
-  if (otLow.includes("take profit") || otLow.includes("tp")) return "TP";
-  if (otLow.includes("stop") || otLow.includes("sl")) return "SL";
+  if (isTakeProfit) return "TP";
+  if (isStopLoss) return "SL";
   return "STOP";
 }
 
@@ -72,14 +96,17 @@ export function collectOrderbookOwnItems(params: {
     tradePlans,
     pendingCancelIds,
   } = params;
+  const venueBase = normalizeVenueBase(venue);
   const symMatch = (targetSym: string) =>
-    matchInstrumentSymbol(venue, symbol, targetSym);
+    matchInstrumentSymbol(venueBase, symbol, targetSym);
   const items: OrderbookOwnOrderItem[] = [];
   const liveVenueOrderIds = new Set<string>();
 
   for (const vo of venueOrders) {
     const oid = String(vo.orderId || "").trim();
+    const cid = String(vo.clientOrderId || "").trim();
     if (oid) liveVenueOrderIds.add(oid);
+    if (cid) liveVenueOrderIds.add(cid);
     const tag = classifyVenueOrderTag(vo);
     const px =
       tag !== "LMT" && vo.triggerPrice && vo.triggerPrice > 0
@@ -321,10 +348,11 @@ export function findVenuePositionTpSl(
   venue: string,
   symbol: string,
 ): { tpPrice?: number; slPrice?: number } {
+  const venueBase = normalizeVenueBase(venue);
   let tpPrice: number | undefined;
   let slPrice: number | undefined;
   for (const vo of venueOrders) {
-    if (!matchInstrumentSymbol(venue, symbol, vo.symbol)) continue;
+    if (!matchInstrumentSymbol(venueBase, symbol, vo.symbol)) continue;
     const tag = classifyVenueOrderTag(vo);
     const px =
       vo.triggerPrice && vo.triggerPrice > 0 ? vo.triggerPrice : vo.price;
@@ -415,7 +443,7 @@ export function formatDragTpSlTitle(params: {
 
 export interface ChartOrderPillItem {
   key: string;
-  kind: "venue_order" | "trade_plan" | "paper_tpsl";
+  kind: "venue_order" | "trade_plan" | "paper_tpsl" | "solana_trigger";
   price: number;
   label: string;
   qtyText: string;
@@ -424,6 +452,33 @@ export interface ChartOrderPillItem {
   cancellable: boolean;
   cancelId?: string;
   symbol: string;
+}
+
+export function formatSolanaTriggerPillLabel(trig: SolanaTrigger): {
+  label: string;
+  tone: ChartOrderPillItem["tone"];
+} {
+  const k = (trig.kind || "").trim().toLowerCase();
+  const dir = (trig.direction || "").trim().toLowerCase();
+  if (k === "take_profit") return { label: "TP", tone: "tp" };
+  if (k === "stop_loss") return { label: "SL", tone: "sl" };
+  if (k === "trailing_stop") return { label: "TRAIL", tone: "sl" };
+  if (k === "dca") return { label: "DCA", tone: "long" };
+  if (k === "grid") return { label: "GRID", tone: "neutral" };
+  if (k === "ladder") return { label: "SCALE", tone: "long" };
+  if (k === "otoco") {
+    return {
+      label: dir === "above" ? "BRK S" : "BRK B",
+      tone: dir === "above" ? "short" : "long",
+    };
+  }
+  if (k === "limit") {
+    return {
+      label: dir === "above" ? "LMT S" : "LMT B",
+      tone: dir === "above" ? "short" : "long",
+    };
+  }
+  return { label: "TRIG", tone: dir === "above" ? "short" : "long" };
 }
 
 export function formatPlanPillLabel(
@@ -474,6 +529,9 @@ export function buildChartOrderPillItems(params: {
   paperPositions: readonly TradePaperPosition[];
   venueOrders: readonly VenueOpenOrder[];
   tradePlans: readonly TradeOrderPlan[];
+  solanaTriggers?: readonly SolanaTrigger[];
+  priceMode?: "price" | "mcap";
+  supply?: number;
   maxPills?: number;
 }): ChartOrderPillItem[] {
   const {
@@ -487,14 +545,17 @@ export function buildChartOrderPillItems(params: {
     paperPositions,
     venueOrders,
     tradePlans,
+    solanaTriggers = [],
+    priceMode = "price",
+    supply = 0,
     maxPills = 10,
   } = params;
+  const venueBase = normalizeVenueBase(venue);
   const symMatch = (targetSym?: string, targetVenue?: string) => {
     if (!targetSym || !symbol) return false;
-    const tv = (targetVenue ?? "").trim().toLowerCase();
-    const vv = venue.trim().toLowerCase();
-    if (tv && tv !== vv) return false;
-    return matchInstrumentSymbol(venue, symbol, targetSym, coinId);
+    const tv = normalizeVenueBase(targetVenue);
+    if (tv && tv !== venueBase) return false;
+    return matchInstrumentSymbol(venueBase, symbol, targetSym, coinId);
   };
 
   const out: ChartOrderPillItem[] = [];
@@ -503,7 +564,9 @@ export function buildChartOrderPillItems(params: {
 
   for (const vo of venueOrders) {
     const oid = String(vo.orderId || "").trim();
+    const cid = String(vo.clientOrderId || "").trim();
     if (oid) liveVenueOrderIds.add(oid);
+    if (cid) liveVenueOrderIds.add(cid);
   }
   for (const pl of tradePlans) {
     if (pl.status !== "active" || pl.simulated) continue;
@@ -522,10 +585,12 @@ export function buildChartOrderPillItems(params: {
       isTrigger && vo.triggerPrice && vo.triggerPrice > 0
         ? vo.triggerPrice
         : vo.price;
-    const ordVenue = (vo.venue || "hyperliquid").trim().toLowerCase();
+    const ordVenue = normalizeVenueBase(vo.venue || "hyperliquid");
     if (!(px > 0) || !symMatch(vo.symbol, ordVenue)) continue;
     const isBuy = vo.side.toLowerCase() === "buy";
-    const linked = linkedPlanByVenueId.get(String(vo.orderId || "").trim());
+    const linked =
+      linkedPlanByVenueId.get(String(vo.orderId || "").trim()) ??
+      linkedPlanByVenueId.get(String(vo.clientOrderId || "").trim());
     const label = isTrigger
       ? tag === "TP"
         ? "TP"
@@ -747,6 +812,83 @@ export function buildChartOrderPillItems(params: {
           draggable: true,
           cancellable: false,
           symbol: pos.symbol,
+        });
+      }
+    }
+  }
+
+  if (venueBase === "solana" && solanaTriggers.length > 0) {
+    const mcapMult = priceMode === "mcap" && supply > 0 ? supply : 1;
+    for (const trig of solanaTriggers) {
+      if (
+        trig.status !== "active" &&
+        trig.status !== "waiting_entry" &&
+        trig.status !== "armed_exit"
+      ) {
+        continue;
+      }
+      const matched =
+        matchInstrumentSymbol("solana", symbol, trig.trackMint) ||
+        matchInstrumentSymbol("solana", symbol, trig.outputMint) ||
+        matchInstrumentSymbol("solana", symbol, trig.inputMint);
+      if (!matched) continue;
+      const canDragTrig = trig.engine === "local_sovereign";
+      const parsedQty = Number(trig.amountHuman);
+      const qtyText =
+        Number.isFinite(parsedQty) && parsedQty > 0
+          ? formatCompactOwnQty(parsedQty)
+          : (trig.amountHuman || "").trim();
+      const primaryTarget =
+        priceMode === "mcap" && (trig.targetMarketCapUsd ?? 0) > 0
+          ? trig.targetMarketCapUsd!
+          : (trig.targetPriceUsd ?? 0) > 0
+            ? trig.targetPriceUsd! * mcapMult
+            : priceMode === "price" &&
+                (trig.targetMarketCapUsd ?? 0) > 0 &&
+                supply > 0
+              ? trig.targetMarketCapUsd! / supply
+              : 0;
+      const primaryMeta = formatSolanaTriggerPillLabel(trig);
+      if (showOrders && primaryTarget > 0) {
+        out.push({
+          key: `st:${trig.id}:entry`,
+          kind: "solana_trigger",
+          price: primaryTarget,
+          label: primaryMeta.label,
+          qtyText,
+          tone: primaryMeta.tone,
+          draggable: canDragTrig,
+          cancellable: true,
+          cancelId: trig.id,
+          symbol: trig.trackSymbol || symbol,
+        });
+      }
+      if (showTpSl && (trig.takeProfitPriceUsd ?? 0) > 0) {
+        out.push({
+          key: `st:${trig.id}:tp`,
+          kind: "solana_trigger",
+          price: trig.takeProfitPriceUsd! * mcapMult,
+          label: "TP",
+          qtyText,
+          tone: "tp",
+          draggable: canDragTrig,
+          cancellable: true,
+          cancelId: trig.id,
+          symbol: trig.trackSymbol || symbol,
+        });
+      }
+      if (showTpSl && (trig.stopLossPriceUsd ?? 0) > 0) {
+        out.push({
+          key: `st:${trig.id}:sl`,
+          kind: "solana_trigger",
+          price: trig.stopLossPriceUsd! * mcapMult,
+          label: "SL",
+          qtyText,
+          tone: "sl",
+          draggable: canDragTrig,
+          cancellable: true,
+          cancelId: trig.id,
+          symbol: trig.trackSymbol || symbol,
         });
       }
     }

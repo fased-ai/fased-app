@@ -105,6 +105,7 @@ import { LAYER_STYLES_CHANGED_EVENT } from "./layer-styles";
 import {
   formatDragTpSlTitle,
   formatPlanPillLabel,
+  formatSolanaTriggerPillLabel,
 } from "./trader-edge-helpers";
 import { computeVolumeProfile, type VolumeProfileMode } from "./volume-profile";
 import {
@@ -153,7 +154,7 @@ export type ChartAdapterHandle = {
 };
 
 export interface ChartLineModifyRequest {
-  kind: "venue_order" | "trade_plan" | "paper_position";
+  kind: "venue_order" | "trade_plan" | "paper_position" | "solana_trigger";
   id: string;
   orderId?: string;
   pillKey?: string;
@@ -169,6 +170,8 @@ export interface ChartLineModifyRequest {
   side?: "buy" | "sell";
   quantity: number;
   symbol: string;
+  priceMode?: "price" | "mcap";
+  supply?: number;
   timeInForce?: "Gtc" | "Ioc" | "Alo" | string;
   reduceOnly?: boolean;
   isTrigger?: boolean;
@@ -865,9 +868,16 @@ export function FasedChartAdapter({
       title: string;
       pillKey?: string;
       dragLabel?: string;
-      kind: "drawing" | "venue_order" | "trade_plan" | "paper_position";
+      kind:
+        | "drawing"
+        | "venue_order"
+        | "trade_plan"
+        | "paper_position"
+        | "solana_trigger";
       id: string;
       orderId?: string;
+      priceMode?: "price" | "mcap";
+      supply?: number;
       field?:
         | "entry"
         | "trigger"
@@ -2844,6 +2854,8 @@ export function FasedChartAdapter({
           side: item.side,
           quantity: item.quantity,
           symbol: item.symbol,
+          priceMode: item.priceMode,
+          supply: item.supply,
           timeInForce: item.timeInForce,
           reduceOnly: item.reduceOnly,
           isTrigger: item.isTrigger,
@@ -4352,10 +4364,16 @@ export function FasedChartAdapter({
     const p = paletteRef.current;
     const isRefChart = isReferenceOnlyVenue(venue);
     const hlPrefix = isRefChart && showCrossVenueOrders ? "HL " : "";
+    const venueBase = venue
+      .trim()
+      .toLowerCase()
+      .replace(/_testnet$/, "");
     const symMatch = (targetSym?: string, targetVenue?: string) => {
-      const tv = (targetVenue ?? "").trim().toLowerCase();
-      const vv = venue.trim().toLowerCase();
-      if (tv && tv !== vv) {
+      const tv = (targetVenue ?? "")
+        .trim()
+        .toLowerCase()
+        .replace(/_testnet$/, "");
+      if (tv && tv !== venueBase) {
         if (tv === "hyperliquid" && isRefChart && showCrossVenueOrders) {
           if (!targetSym || !symbol) return false;
           return (
@@ -4367,7 +4385,7 @@ export function FasedChartAdapter({
         return false;
       }
       if (!targetSym || !symbol) return false;
-      return matchInstrumentSymbol(venue, symbol, targetSym, coinId);
+      return matchInstrumentSymbol(venueBase, symbol, targetSym, coinId);
     };
 
     for (const d of drawings) {
@@ -4679,7 +4697,7 @@ export function FasedChartAdapter({
         const upnl = vPos.unrealizedPnl ?? 0;
         const sign = upnl >= 0 ? "+" : "-";
         const entryTitle = `${hlPrefix}${vPos.side.toUpperCase()} ${vPos.quantity} · ${sign}$${Math.abs(upnl).toFixed(2)}`;
-        const vCur = venue.trim().toLowerCase();
+        const vCur = venueBase;
         const hasInlinePill = vCur === "hyperliquid" || vCur === "lighter";
         const entryLine = cSeries.createPriceLine({
           price: vPos.entryPrice,
@@ -4712,18 +4730,20 @@ export function FasedChartAdapter({
               lineWidth: 1,
               lineStyle: LineStyle.Dotted,
               axisLabelVisible: true,
-              title: `${hlPrefix}LIQ ${formatMarketPrice(vPos.liquidationPrice!)}`,
+              title: `${hlPrefix}LIQ`,
             }),
           );
         }
       }
     }
 
-    const liveVenueOrderIds = new Set(
-      (venueOrders ?? [])
-        .map((vOrd) => String(vOrd.orderId || "").trim())
-        .filter(Boolean),
-    );
+    const liveVenueOrderIds = new Set<string>();
+    for (const vOrd of venueOrders ?? []) {
+      const oid = String(vOrd.orderId || "").trim();
+      const cid = String(vOrd.clientOrderId || "").trim();
+      if (oid) liveVenueOrderIds.add(oid);
+      if (cid) liveVenueOrderIds.add(cid);
+    }
     const linkedPlanByVenueId = new Map<string, TradeOrderPlan>();
     for (const pl of tradePlans ?? []) {
       if (pl.status !== "active" || pl.simulated) continue;
@@ -4732,6 +4752,20 @@ export function FasedChartAdapter({
         linkedPlanByVenueId.set(vid, pl);
       }
     }
+
+    const isTakeProfitOrderType = (otLow: string) =>
+      otLow.includes("take profit") ||
+      otLow.includes("take-profit") ||
+      otLow.includes("take_profit") ||
+      otLow === "tp" ||
+      otLow.includes(" tp");
+    const isStopLossOrderType = (otLow: string) =>
+      otLow.includes("stop-loss") ||
+      otLow.includes("stop_loss") ||
+      otLow.includes("stop loss") ||
+      otLow.includes("stop") ||
+      otLow === "sl" ||
+      otLow.includes(" sl");
 
     const refLastPx =
       candlesRef.current.length > 0
@@ -4742,8 +4776,8 @@ export function FasedChartAdapter({
       const isTrigger = Boolean(
         vOrd.isTrigger ||
         vOrd.isPositionTpsl ||
-        otLow.includes("stop") ||
-        otLow.includes("take profit") ||
+        isTakeProfitOrderType(otLow) ||
+        isStopLossOrderType(otLow) ||
         otLow.includes("trigger") ||
         otLow.includes("tpsl"),
       );
@@ -4794,11 +4828,13 @@ export function FasedChartAdapter({
 
     for (const vOrd of venueOrders ?? []) {
       const otLow = (vOrd.orderType || "").toLowerCase();
+      const isTp = isTakeProfitOrderType(otLow);
+      const isSl = isStopLossOrderType(otLow);
       const isTrigger = Boolean(
         vOrd.isTrigger ||
         vOrd.isPositionTpsl ||
-        otLow.includes("stop") ||
-        otLow.includes("take profit") ||
+        isTp ||
+        isSl ||
         otLow.includes("trigger") ||
         otLow.includes("tpsl"),
       );
@@ -4811,11 +4847,9 @@ export function FasedChartAdapter({
       const ordVenue = (vOrd.venue || "hyperliquid").trim().toLowerCase();
       if (plotPrice <= 0 || !symMatch(vOrd.symbol, ordVenue)) continue;
       const isBuy = vOrd.side.toLowerCase() === "buy";
-      const isTp = otLow.includes("take profit") || otLow.includes("tp");
-      const isSl = otLow.includes("stop") || otLow.includes("sl");
-      const linkedPl = linkedPlanByVenueId.get(
-        String(vOrd.orderId || "").trim(),
-      );
+      const linkedPl =
+        linkedPlanByVenueId.get(String(vOrd.orderId || "").trim()) ??
+        linkedPlanByVenueId.get(String(vOrd.clientOrderId || "").trim());
       const tag = isTrigger
         ? isTp
           ? "TP"
@@ -4863,9 +4897,8 @@ export function FasedChartAdapter({
                 .toLowerCase();
               if (!symMatch(other.symbol, otherVenue)) return false;
               const oLow = (other.orderType || "").toLowerCase();
-              const otherIsTp =
-                oLow.includes("take profit") || oLow.includes("tp");
-              const otherIsSl = oLow.includes("stop") || oLow.includes("sl");
+              const otherIsTp = isTakeProfitOrderType(oLow);
+              const otherIsSl = isStopLossOrderType(oLow);
               return isTp ? otherIsSl : otherIsTp;
             })
           : undefined;
@@ -5297,7 +5330,7 @@ export function FasedChartAdapter({
     planGridLaddersRef.current = derivedGrids;
     planTwapOverlaysRef.current = derivedTwaps;
 
-    if (venue.trim().toLowerCase() === "solana") {
+    if (venueBase === "solana") {
       const mcapMult = priceMode === "mcap" && supply > 0 ? supply : 1;
       for (const trig of solanaTriggers ?? []) {
         if (
@@ -5312,47 +5345,114 @@ export function FasedChartAdapter({
           matchInstrumentSymbol("solana", symbol, trig.outputMint) ||
           matchInstrumentSymbol("solana", symbol, trig.inputMint);
         if (!matched) continue;
+        const canDragTrig = trig.engine === "local_sovereign";
+        const parsedQty = Number(trig.amountHuman);
+        const qtyNum =
+          Number.isFinite(parsedQty) && parsedQty > 0 ? parsedQty : 0;
         const primaryTarget =
           priceMode === "mcap" && (trig.targetMarketCapUsd ?? 0) > 0
             ? trig.targetMarketCapUsd!
             : (trig.targetPriceUsd ?? 0) > 0
               ? trig.targetPriceUsd! * mcapMult
-              : 0;
+              : priceMode === "price" &&
+                  (trig.targetMarketCapUsd ?? 0) > 0 &&
+                  supply > 0
+                ? trig.targetMarketCapUsd! / supply
+                : 0;
+        const primaryMeta = formatSolanaTriggerPillLabel(trig);
         if (showOrders && primaryTarget > 0) {
-          priceLinesRef.current.push(
-            cSeries.createPriceLine({
-              price: primaryTarget,
-              color: p.cyan,
-              lineWidth: 1,
-              lineStyle: LineStyle.Dashed,
-              axisLabelVisible: true,
-              title: `${trig.kind.toUpperCase()}`,
-            }),
-          );
+          const line = cSeries.createPriceLine({
+            price: primaryTarget,
+            color:
+              primaryMeta.tone === "short" || primaryMeta.tone === "sl"
+                ? p.danger
+                : p.ok,
+            lineWidth: 1,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: "",
+          });
+          priceLinesRef.current.push(line);
+          if (canDragTrig) {
+            draggableLinesRef.current.push({
+              line,
+              origPrice: primaryTarget,
+              currentPrice: primaryTarget,
+              title: "",
+              pillKey: `st:${trig.id}:entry`,
+              dragLabel: primaryMeta.label,
+              kind: "solana_trigger",
+              id: trig.id,
+              field: "entry",
+              quantity: qtyNum,
+              symbol: trig.trackSymbol || symbol,
+              priceMode,
+              supply,
+              isLive: true,
+            });
+          }
         }
         if (showTpSl && (trig.takeProfitPriceUsd ?? 0) > 0) {
-          priceLinesRef.current.push(
-            cSeries.createPriceLine({
-              price: trig.takeProfitPriceUsd! * mcapMult,
-              color: p.ok,
-              lineWidth: 1,
-              lineStyle: LineStyle.Dashed,
-              axisLabelVisible: true,
-              title: "TP",
-            }),
-          );
+          const tpPx = trig.takeProfitPriceUsd! * mcapMult;
+          const tpLine = cSeries.createPriceLine({
+            price: tpPx,
+            color: p.ok,
+            lineWidth: 1,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: "",
+          });
+          priceLinesRef.current.push(tpLine);
+          if (canDragTrig) {
+            draggableLinesRef.current.push({
+              line: tpLine,
+              origPrice: tpPx,
+              currentPrice: tpPx,
+              title: "",
+              pillKey: `st:${trig.id}:tp`,
+              dragLabel: "TP",
+              kind: "solana_trigger",
+              id: trig.id,
+              field: "target",
+              quantity: qtyNum,
+              symbol: trig.trackSymbol || symbol,
+              priceMode,
+              supply,
+              tpsl: "tp",
+              isLive: true,
+            });
+          }
         }
         if (showTpSl && (trig.stopLossPriceUsd ?? 0) > 0) {
-          priceLinesRef.current.push(
-            cSeries.createPriceLine({
-              price: trig.stopLossPriceUsd! * mcapMult,
-              color: p.danger,
-              lineWidth: 1,
-              lineStyle: LineStyle.Dashed,
-              axisLabelVisible: true,
-              title: "SL",
-            }),
-          );
+          const slPx = trig.stopLossPriceUsd! * mcapMult;
+          const slLine = cSeries.createPriceLine({
+            price: slPx,
+            color: p.danger,
+            lineWidth: 1,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: "",
+          });
+          priceLinesRef.current.push(slLine);
+          if (canDragTrig) {
+            draggableLinesRef.current.push({
+              line: slLine,
+              origPrice: slPx,
+              currentPrice: slPx,
+              title: "",
+              pillKey: `st:${trig.id}:sl`,
+              dragLabel: "SL",
+              kind: "solana_trigger",
+              id: trig.id,
+              field: "stop",
+              quantity: qtyNum,
+              symbol: trig.trackSymbol || symbol,
+              priceMode,
+              supply,
+              tpsl: "sl",
+              isLive: true,
+            });
+          }
         }
       }
 

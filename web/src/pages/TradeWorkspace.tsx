@@ -3375,6 +3375,43 @@ export function TradeWorkspace() {
         await refreshTrade();
         return;
       }
+      if (req.kind === "solana_trigger") {
+        const orig = solanaTriggers.find((tr) => tr.id === req.id);
+        if (!orig) throw new Error(t("Order plan not found"));
+        const field = req.field ?? "entry";
+        const supplyVal = req.supply ?? 0;
+        const usdPx =
+          req.priceMode === "mcap" && supplyVal > 0
+            ? req.newPrice / supplyVal
+            : req.newPrice;
+        const patch: Partial<{
+          targetPriceUsd: number;
+          targetMarketCapUsd: number;
+          takeProfitPriceUsd: number;
+          stopLossPriceUsd: number;
+        }> = {};
+        if (field === "target") {
+          patch.takeProfitPriceUsd = usdPx;
+        } else if (field === "stop") {
+          patch.stopLossPriceUsd = usdPx;
+        } else if (orig.targetMode === "market_cap_usd") {
+          if (req.priceMode === "mcap") {
+            patch.targetMarketCapUsd = req.newPrice;
+          } else if (supplyVal > 0) {
+            patch.targetMarketCapUsd = req.newPrice * supplyVal;
+          } else {
+            patch.targetPriceUsd = req.newPrice;
+          }
+        } else {
+          patch.targetPriceUsd = usdPx;
+        }
+        await updateSolanaTrigger(core, req.id, patch);
+        setTradeNotice(
+          `${t("Order modified")}: ${req.symbol}${req.dragLabel ? ` ${req.dragLabel}` : ""}`,
+        );
+        await refreshTrade();
+        return;
+      }
       if (req.kind === "venue_order" && selectedVenueAccount && req.orderId) {
         const acctId = selectedVenueAccount.id;
         const orderId = req.orderId;

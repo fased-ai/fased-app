@@ -6,11 +6,28 @@ import { solscanTxUrl } from "./wallets/wallet-helpers";
 
 export function NotificationViewport() {
   const { t } = useUI();
-  const { navigate } = useWorkspace();
+  const { route, navigate } = useWorkspace();
   const { overlayQueue, dismissOverlay, pauseOverlay, resumeOverlay } =
     useOverlayToasts();
 
   if (overlayQueue.length === 0) return null;
+
+  const normRoute = (r?: string) =>
+    (r || "")
+      .trim()
+      .replace(/^#?\/?/, "")
+      .split("?")[0]
+      .toLowerCase();
+  const curRoute = normRoute(route);
+  const canShowAction = (item: (typeof overlayQueue)[number]) => {
+    if (item.onAction) return true;
+    const target = normRoute(item.actionRoute);
+    if (!target) return false;
+    if (curRoute === target) return false;
+    if (!target.includes("/") && curRoute.startsWith(`${target}/`))
+      return false;
+    return true;
+  };
 
   const banners = overlayQueue.filter((item) => item.style === "banner");
   const tickers = overlayQueue.filter((item) => item.style === "ticker");
@@ -55,7 +72,7 @@ export function NotificationViewport() {
                   <strong>{item.title}</strong>
                   {item.detail && <span>{item.detail}</span>}
                 </div>
-                {(item.onAction || item.actionRoute) && (
+                {canShowAction(item) && (
                   <button
                     type="button"
                     className="f-ntf-cta"
@@ -97,7 +114,7 @@ export function NotificationViewport() {
                 {item.ticker || t(notificationSourceLabel(item.source))}
               </span>
               <span className="f-ntf-ticker-title">{item.title}</span>
-              {(item.onAction || item.actionRoute) && (
+              {canShowAction(item) && (
                 <button
                   type="button"
                   className="f-ntf-ticker-cta"
@@ -165,7 +182,7 @@ export function NotificationViewport() {
                     <span className="f-ntf-detail">{item.detail}</span>
                   )}
                 </div>
-                {(item.onAction || item.actionRoute) && (
+                {canShowAction(item) && (
                   <button
                     type="button"
                     className={isCard ? "f-ntf-primary-cta" : "f-ntf-cta"}
@@ -236,7 +253,7 @@ export function NotificationViewport() {
                     </span>
                   )}
                 </div>
-                {(item.onAction || item.actionRoute) && (
+                {canShowAction(item) && (
                   <button
                     type="button"
                     className="f-ntf-primary-cta"

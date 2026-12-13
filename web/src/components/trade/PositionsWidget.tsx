@@ -67,6 +67,8 @@ function isHlTriggerOrder(o: VenueOpenOrder): boolean {
   return (
     ot.includes("stop") ||
     ot.includes("take profit") ||
+    ot.includes("take-profit") ||
+    ot.includes("take_profit") ||
     ot.includes("trigger") ||
     ot.includes("tpsl")
   );
@@ -568,9 +570,13 @@ export function PositionsWidget({
     selectedVenueAccount?.venue?.trim().toLowerCase() || "hyperliquid";
   const selectedVenueName = venueDisplayName(selectedVenueId);
   const selectedVenueShort = selectedVenueId === "lighter" ? "Lighter" : "HL";
-  const venueOrderIds = new Set(
-    venueOrders.map((o) => String(o.orderId || "").trim()).filter(Boolean),
-  );
+  const venueOrderIds = new Set<string>();
+  for (const o of venueOrders) {
+    const oid = String(o.orderId || "").trim();
+    const cid = String(o.clientOrderId || "").trim();
+    if (oid) venueOrderIds.add(oid);
+    if (cid) venueOrderIds.add(cid);
+  }
   const linkedPlanByVenueOrderId = new Map<string, TradeOrderPlan>();
   for (const p of activePlans) {
     if (p.simulated) continue;
@@ -861,9 +867,9 @@ export function PositionsWidget({
 
   const orderRows: UnifiedOrderRow[] = [
     ...restingVenueOrders.map((vo) => {
-      const linked = linkedPlanByVenueOrderId.get(
-        String(vo.orderId || "").trim(),
-      );
+      const linked =
+        linkedPlanByVenueOrderId.get(String(vo.orderId || "").trim()) ??
+        linkedPlanByVenueOrderId.get(String(vo.clientOrderId || "").trim());
       const linkedTag =
         linked?.strategy === "chase_limit"
           ? "CHASE"

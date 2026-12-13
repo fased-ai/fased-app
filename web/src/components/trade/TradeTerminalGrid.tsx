@@ -657,6 +657,53 @@ export function TradeTerminalGrid({
 
   const isMiniGrid = visibleTiles.length > 4;
 
+  const isPaperAcct = selectedAccountId === "paper";
+  const isSolAcct = selectedAccountId.startsWith("@wallet:");
+  const isHlAcct = Boolean(selectedVenueAccount);
+
+  const scopedTradePlans = useMemo(() => {
+    const raw = trade?.plans ?? [];
+    if (isPaperAcct) {
+      return raw.filter(
+        (pl) => pl.simulated || !pl.accountId || pl.accountId === "paper",
+      );
+    }
+    if (isHlAcct && selectedVenueAccount) {
+      const acctId = selectedVenueAccount.id;
+      return raw.filter(
+        (pl) =>
+          !pl.simulated &&
+          (!pl.accountId ||
+            pl.accountId === selectedAccountId ||
+            pl.accountId === `@venue:${acctId}` ||
+            pl.accountId === acctId),
+      );
+    }
+    if (isSolAcct) {
+      return [];
+    }
+    return raw;
+  }, [
+    isHlAcct,
+    isPaperAcct,
+    isSolAcct,
+    selectedAccountId,
+    selectedVenueAccount,
+    trade?.plans,
+  ]);
+
+  const scopedTrade = useMemo(
+    () => (trade ? { ...trade, plans: scopedTradePlans } : trade),
+    [scopedTradePlans, trade],
+  );
+
+  const scopedPaperPositions = isPaperAcct ? openPaperPositions : [];
+  const scopedPaperFills = isPaperAcct ? (trade?.paperFills ?? []) : [];
+  const scopedVenuePositions = isHlAcct ? venuePositions : [];
+  const scopedVenueOrders = isHlAcct ? venueOrders : [];
+  const scopedVenueFills = isHlAcct ? venueFills : [];
+  const scopedSolanaTriggers = isSolAcct ? solanaTriggers : [];
+
   const renderSingleChartTile = (
     tile: ChartTileConfig,
     opts?: { mini?: boolean; soloHidden?: boolean; expanded?: boolean },
@@ -688,15 +735,15 @@ export function TradeTerminalGrid({
         crosshairBus={crosshairBus}
         syncCrosshair={config.syncCrosshair}
         labScripts={labScripts}
-        paperPositions={openPaperPositions}
-        paperFills={trade?.paperFills ?? []}
-        tradePlans={trade?.plans ?? []}
-        venuePositions={venuePositions}
-        venueOrders={venueOrders}
-        venueFills={venueFills}
+        paperPositions={scopedPaperPositions}
+        paperFills={scopedPaperFills}
+        tradePlans={scopedTradePlans}
+        venuePositions={scopedVenuePositions}
+        venueOrders={scopedVenueOrders}
+        venueFills={scopedVenueFills}
         deribitEnabled={deribitEnabled}
         onEnableDeribit={onEnableDeribit}
-        solanaTriggers={solanaTriggers}
+        solanaTriggers={scopedSolanaTriggers}
         tradingTasks={tradingTasks}
         intelEvents={intelEvents}
         showEvents={showEvents}
@@ -744,6 +791,7 @@ export function TradeTerminalGrid({
                 onCancelVenueOrder(selectedVenueAccount.id, ordId, sym)
             : undefined
         }
+        onCancelSolanaTrigger={onCancelSolanaTrigger}
         onClearOverlays={() => onClearOverlays(tile)}
         onOpenIndicators={onOpenIndicators}
         onOpenCopilot={() => onSelectRightDockTab("copilot")}
@@ -809,20 +857,16 @@ export function TradeTerminalGrid({
     </div>
   );
 
-  const isPaperAcct = selectedAccountId === "paper";
-  const isSolAcct = selectedAccountId.startsWith("@wallet:");
-  const isHlAcct = Boolean(selectedVenueAccount);
-
   const positionsNode = (
     <div className="trd-dock-card">
       <PositionsWidget
-        trade={trade}
+        trade={scopedTrade}
         paperAccount={isPaperAcct ? paperAccount : null}
-        paperPositions={isPaperAcct ? openPaperPositions : []}
-        paperFills={isPaperAcct ? (trade?.paperFills ?? []) : []}
+        paperPositions={scopedPaperPositions}
+        paperFills={scopedPaperFills}
         paperSpotBalances={isPaperAcct ? (trade?.paperSpotBalances ?? []) : []}
         paperFunding={isPaperAcct ? (trade?.paperFunding ?? []) : []}
-        solanaTriggers={isSolAcct ? solanaTriggers : []}
+        solanaTriggers={scopedSolanaTriggers}
         solanaBalance={isSolAcct ? solanaBalance : null}
         solanaPnL={isSolAcct ? solanaPnL : null}
         solanaFills={isSolAcct ? solanaFills : []}
@@ -833,14 +877,14 @@ export function TradeTerminalGrid({
         hlInstruments={hlInstruments}
         optimisticOrders={optimisticOrders}
         pendingCancelIds={pendingCancelIds}
-        venuePositions={isHlAcct ? venuePositions : []}
-        venueOrders={isHlAcct ? venueOrders : []}
+        venuePositions={scopedVenuePositions}
+        venueOrders={scopedVenueOrders}
         venueOrderHistory={isHlAcct ? venueOrderHistory : []}
         spotBalances={isHlAcct ? spotBalances : []}
         activeMarkPrice={activeInstrument?.markPrice ?? 0}
         activeVenue={activeTile?.venue}
         activeSymbol={activeTile?.symbol}
-        venueFills={isHlAcct ? venueFills : []}
+        venueFills={scopedVenueFills}
         venueFunding={isHlAcct ? venueFunding : []}
         venueTwapFills={isHlAcct ? venueTwapFills : []}
         venueTwapStates={isHlAcct ? venueTwapStates : []}
@@ -960,10 +1004,10 @@ export function TradeTerminalGrid({
       streamClient={streamClient}
       crosshairBus={crosshairBus}
       syncCrosshair={config.syncCrosshair}
-      paperPositions={openPaperPositions}
-      venuePositions={venuePositions}
-      venueOrders={venueOrders}
-      tradePlans={trade?.plans ?? []}
+      paperPositions={scopedPaperPositions}
+      venuePositions={scopedVenuePositions}
+      venueOrders={scopedVenueOrders}
+      tradePlans={scopedTradePlans}
       pendingCancelIds={pendingCancelIds}
       onChangeTab={onChangeOrderflowTab}
       onPickPrice={onPickPrice}
@@ -1004,10 +1048,10 @@ export function TradeTerminalGrid({
         streamClient={streamClient}
         crosshairBus={crosshairBus}
         syncCrosshair={config.syncCrosshair}
-        paperPositions={openPaperPositions}
-        venuePositions={venuePositions}
-        venueOrders={venueOrders}
-        tradePlans={trade?.plans ?? []}
+        paperPositions={scopedPaperPositions}
+        venuePositions={scopedVenuePositions}
+        venueOrders={scopedVenueOrders}
+        tradePlans={scopedTradePlans}
         pendingCancelIds={pendingCancelIds}
         onChangeTab={onChangeOrderflowTab}
         onPickPrice={onPickPrice}

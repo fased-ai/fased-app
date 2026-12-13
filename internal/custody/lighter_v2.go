@@ -728,41 +728,43 @@ func enforceAndApplyLighterIntegratorAttrs(network string, attrs *venuecrypto.Li
 	return nil
 }
 
-func (s *Service) validateLighterOrderBoundsLocked(pub LighterKeyPublic, notionalMicroUSD uint64, leverage uint32, refMark, limitPx string, isPassive bool, policy venuecrypto.LighterPolicy) error {
+func (s *Service) validateLighterOrderBoundsLocked(pub LighterKeyPublic, notionalMicroUSD uint64, leverage uint32, refMark, limitPx string, isPassive, reduceOnly bool, policy venuecrypto.LighterPolicy) error {
 	if policy.ExpiresAt > 0 && s.now().UTC().Unix() > policy.ExpiresAt {
 		return fmt.Errorf("%w: lighter order policy expired", ErrPolicyDenied)
 	}
 	if notionalMicroUSD == 0 {
 		return fmt.Errorf("%w: lighter order estimatedMicroUsd must be positive", ErrPolicyDenied)
 	}
-	effectiveMaxNotional := pub.MaxNotionalMicroUSD
-	if effectiveMaxNotional == 0 {
-		effectiveMaxNotional = defaultLighterMaxNotionalMicroUSD
-	}
-	if policy.MaxNotionalMicroUSD > 0 && policy.MaxNotionalMicroUSD < effectiveMaxNotional {
-		effectiveMaxNotional = policy.MaxNotionalMicroUSD
-	}
-	if notionalMicroUSD > effectiveMaxNotional {
-		return fmt.Errorf("%w: lighter notional %d exceeds max %d", ErrPolicyDenied, notionalMicroUSD, effectiveMaxNotional)
-	}
-	if pub.MaxDailyNotionalMicroUSD > 0 {
-		nextDaily, err := addUint64Checked(pub.DailySpentMicroUSD, notionalMicroUSD)
-		if err != nil {
-			return err
+	if !reduceOnly {
+		effectiveMaxNotional := pub.MaxNotionalMicroUSD
+		if effectiveMaxNotional == 0 {
+			effectiveMaxNotional = defaultLighterMaxNotionalMicroUSD
 		}
-		if nextDaily > pub.MaxDailyNotionalMicroUSD {
-			return fmt.Errorf("%w: lighter daily notional %d exceeds cap %d", ErrPolicyDenied, nextDaily, pub.MaxDailyNotionalMicroUSD)
+		if policy.MaxNotionalMicroUSD > 0 && policy.MaxNotionalMicroUSD < effectiveMaxNotional {
+			effectiveMaxNotional = policy.MaxNotionalMicroUSD
 		}
-	}
-	effectiveMaxLev := pub.MaxLeverage
-	if effectiveMaxLev == 0 {
-		effectiveMaxLev = 5
-	}
-	if policy.MaxLeverage > 0 && policy.MaxLeverage < effectiveMaxLev {
-		effectiveMaxLev = policy.MaxLeverage
-	}
-	if leverage > 0 && leverage > effectiveMaxLev {
-		return fmt.Errorf("%w: lighter leverage %dx exceeds max %dx", ErrPolicyDenied, leverage, effectiveMaxLev)
+		if notionalMicroUSD > effectiveMaxNotional {
+			return fmt.Errorf("%w: lighter notional %d exceeds max %d", ErrPolicyDenied, notionalMicroUSD, effectiveMaxNotional)
+		}
+		if pub.MaxDailyNotionalMicroUSD > 0 {
+			nextDaily, err := addUint64Checked(pub.DailySpentMicroUSD, notionalMicroUSD)
+			if err != nil {
+				return err
+			}
+			if nextDaily > pub.MaxDailyNotionalMicroUSD {
+				return fmt.Errorf("%w: lighter daily notional %d exceeds cap %d", ErrPolicyDenied, nextDaily, pub.MaxDailyNotionalMicroUSD)
+			}
+		}
+		effectiveMaxLev := pub.MaxLeverage
+		if effectiveMaxLev == 0 {
+			effectiveMaxLev = 5
+		}
+		if policy.MaxLeverage > 0 && policy.MaxLeverage < effectiveMaxLev {
+			effectiveMaxLev = policy.MaxLeverage
+		}
+		if leverage > 0 && leverage > effectiveMaxLev {
+			return fmt.Errorf("%w: lighter leverage %dx exceeds max %dx", ErrPolicyDenied, leverage, effectiveMaxLev)
+		}
 	}
 	// Authoritative price deviation collar (caller can only tighten stored MaxPriceBpsDeviation).
 	if strings.TrimSpace(refMark) != "" && strings.TrimSpace(limitPx) != "" {
@@ -888,7 +890,8 @@ func (s *Service) SignLighterOrder(ctx context.Context, accountID string, intent
 	}
 	isPassive := intent.OrderType == venuecrypto.LighterOrderTypeLimit &&
 		(intent.TimeInForce == venuecrypto.LighterTIFGoodTillTime || intent.TimeInForce == venuecrypto.LighterTIFPostOnly)
-	if err := s.validateLighterOrderBoundsLocked(pub, intent.EstimatedMicroUSD, intent.Leverage, intent.ReferenceMarkPrice, intent.LimitPriceDecimal, isPassive, policy); err != nil {
+	reduceOnly := intent.ReduceOnly != 0
+	if err := s.validateLighterOrderBoundsLocked(pub, intent.EstimatedMicroUSD, intent.Leverage, intent.ReferenceMarkPrice, intent.LimitPriceDecimal, isPassive, reduceOnly, policy); err != nil {
 		return venuecrypto.LighterSignedTx{}, err
 	}
 	if err := enforceAndApplyLighterIntegratorAttrs(pub.Network, &intent.Attributes); err != nil {
@@ -898,8 +901,12 @@ func (s *Service) SignLighterOrder(ctx context.Context, accountID string, intent
 	if err != nil {
 		return venuecrypto.LighterSignedTx{}, err
 	}
-	if err := s.commitLighterSignTxLocked(ctx, acctID, intent.Nonce, intent.EstimatedMicroUSD, "lighter_order_signed",
-		fmt.Sprintf("Signed Lighter %s order %s mkt=%d notional=%d nonce=%d", pub.Network, intent.Asset, intent.MarketIndex, intent.EstimatedMicroUSD, intent.Nonce)); err != nil {
+	dailyDelta := intent.EstimatedMicroUSD
+	if reduceOnly {
+		dailyDelta = 0
+	}
+	if err := s.commitLighterSignTxLocked(ctx, acctID, intent.Nonce, dailyDelta, "lighter_order_signed",
+		fmt.Sprintf("Signed Lighter %s order %s mkt=%d notional=%d ro=%t nonce=%d", pub.Network, intent.Asset, intent.MarketIndex, intent.EstimatedMicroUSD, reduceOnly, intent.Nonce)); err != nil {
 		return venuecrypto.LighterSignedTx{}, err
 	}
 	return signed, nil
@@ -923,7 +930,7 @@ func (s *Service) SignLighterModify(ctx context.Context, accountID string, inten
 	if err := guardLighterPinnedTarget(pub, intent.AccountIndex, intent.ApiKeyIndex, intent.Asset); err != nil {
 		return venuecrypto.LighterSignedTx{}, err
 	}
-	if err := s.validateLighterOrderBoundsLocked(pub, intent.EstimatedMicroUSD, 0, intent.ReferenceMarkPrice, intent.LimitPriceDecimal, true, policy); err != nil {
+	if err := s.validateLighterOrderBoundsLocked(pub, intent.EstimatedMicroUSD, 0, intent.ReferenceMarkPrice, intent.LimitPriceDecimal, true, false, policy); err != nil {
 		return venuecrypto.LighterSignedTx{}, err
 	}
 	if err := enforceAndApplyLighterIntegratorAttrs(pub.Network, &intent.Attributes); err != nil {
@@ -1091,7 +1098,14 @@ func (s *Service) SignLighterGroupedOrders(ctx context.Context, accountID string
 	if err := guardLighterPinnedTarget(pub, intent.AccountIndex, intent.ApiKeyIndex, intent.Asset); err != nil {
 		return venuecrypto.LighterSignedTx{}, err
 	}
-	if err := s.validateLighterOrderBoundsLocked(pub, intent.EstimatedMicroUSD, 0, "", "", true, policy); err != nil {
+	allReduceOnly := len(intent.Orders) > 0
+	for _, leg := range intent.Orders {
+		if leg.ReduceOnly == 0 {
+			allReduceOnly = false
+			break
+		}
+	}
+	if err := s.validateLighterOrderBoundsLocked(pub, intent.EstimatedMicroUSD, 0, "", "", true, allReduceOnly, policy); err != nil {
 		return venuecrypto.LighterSignedTx{}, err
 	}
 	if err := enforceAndApplyLighterIntegratorAttrs(pub.Network, &intent.Attributes); err != nil {
@@ -1101,9 +1115,13 @@ func (s *Service) SignLighterGroupedOrders(ctx context.Context, accountID string
 	if err != nil {
 		return venuecrypto.LighterSignedTx{}, err
 	}
-	if err := s.commitLighterSignTxLocked(ctx, acctID, intent.Nonce, intent.EstimatedMicroUSD, "lighter_grouped_orders_signed",
-		fmt.Sprintf("Signed Lighter %s grouped orders %s type=%d legs=%d notional=%d nonce=%d",
-			pub.Network, intent.Asset, intent.GroupingType, len(intent.Orders), intent.EstimatedMicroUSD, intent.Nonce)); err != nil {
+	dailyDelta := intent.EstimatedMicroUSD
+	if allReduceOnly {
+		dailyDelta = 0
+	}
+	if err := s.commitLighterSignTxLocked(ctx, acctID, intent.Nonce, dailyDelta, "lighter_grouped_orders_signed",
+		fmt.Sprintf("Signed Lighter %s grouped orders %s type=%d legs=%d notional=%d ro=%t nonce=%d",
+			pub.Network, intent.Asset, intent.GroupingType, len(intent.Orders), intent.EstimatedMicroUSD, allReduceOnly, intent.Nonce)); err != nil {
 		return venuecrypto.LighterSignedTx{}, err
 	}
 	return signed, nil
