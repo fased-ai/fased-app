@@ -1977,6 +1977,48 @@ test("PR 5C.3: Smooth Drawing Engine, Live Indicators & Settings, Scales, DOM Ve
       tile1.getByTestId("chart-watermark-brand-tile-1"),
     ).toBeVisible();
 
+    // 1c. PR 6L.3 Branded 2x Retina Snapshot & Share Popover (Hide positions / PnL, Download PNG, Save to Journal Idea)
+    await tile1.getByTestId("chart-screenshot-tile-1").click();
+    const snapMenu = tile1.getByTestId("chart-snapshot-menu-tile-1");
+    await expect(snapMenu).toBeVisible();
+    await expect(
+      snapMenu.getByTestId("chart-snapshot-copy-tile-1"),
+    ).toBeVisible();
+    await expect(
+      snapMenu.getByTestId("chart-snapshot-brand-tile-1"),
+    ).toBeChecked();
+    await expect(
+      snapMenu.getByTestId("chart-snapshot-header-tile-1"),
+    ).toBeChecked();
+    await snapMenu.getByTestId("chart-snapshot-hide-pnl-tile-1").check();
+    await expect(
+      snapMenu.getByTestId("chart-snapshot-hide-pnl-tile-1"),
+    ).toBeChecked();
+
+    const [pngDownload] = await Promise.all([
+      page.waitForEvent("download"),
+      snapMenu.getByTestId("chart-snapshot-download-tile-1").click(),
+    ]);
+    expect(pngDownload.suggestedFilename()).toMatch(/^fased-.*\.png$/i);
+
+    await tile1.getByTestId("chart-screenshot-tile-1").click();
+    await expect(snapMenu).toBeVisible();
+    const [ideaResp] = await Promise.all([
+      page.waitForResponse(
+        (r) =>
+          r.url().includes("/api/v1/desk/ideas") &&
+          r.request().method() === "PUT",
+      ),
+      snapMenu.getByTestId("chart-snapshot-journal-tile-1").click(),
+    ]);
+    expect(ideaResp.status()).toBe(200);
+    const savedIdea = (await ideaResp.json()) as {
+      id?: string;
+      screenshots?: string[];
+    };
+    expect(savedIdea.id).toBeTruthy();
+    expect(savedIdea.screenshots?.[0]).toMatch(/^data:image\//);
+
     // 2. Series style swap (Line -> Candles)
     await tile1.getByRole("button", { name: "Style", exact: true }).click();
     await tile1.getByTestId("chart-series-style-line-tile-1").click();

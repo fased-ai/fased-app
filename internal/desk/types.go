@@ -217,6 +217,7 @@ type IdeaRecord struct {
 	Timeframe         string   `json:"timeframe,omitempty"`
 	SetupTag          string   `json:"setupTag,omitempty"`
 	Tags              []string `json:"tags,omitempty"`
+	Screenshots       []string `json:"screenshots,omitempty"`
 	CreatedAt         int64    `json:"createdAt"`
 	UpdatedAt         int64    `json:"updatedAt"`
 }
@@ -236,6 +237,7 @@ type IdeaInput struct {
 	Timeframe         string   `json:"timeframe,omitempty"`
 	SetupTag          string   `json:"setupTag,omitempty"`
 	Tags              []string `json:"tags,omitempty"`
+	Screenshots       []string `json:"screenshots,omitempty"`
 }
 
 // Validate normalizes and validates an IdeaInput cleanly.
@@ -330,6 +332,11 @@ func (in *IdeaInput) Validate() error {
 		cleanTags = append(cleanTags, tag)
 	}
 	in.Tags = cleanTags
+	shots, err := NormalizeScreenshots(in.Screenshots)
+	if err != nil {
+		return err
+	}
+	in.Screenshots = shots
 	return nil
 }
 

@@ -821,3 +821,29 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+.jrn-idea-shot-btn {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 1px solid var(--wt-border);
+  border-radius: var(--radius-xs);
+  background: var(--wt-bg);
+  overflow: hidden;
+  cursor: zoom-in;
+}
+
+.jrn-idea-shot-btn img {
+  display: block;
+  width: 100%;
+  max-height: 156px;
+  object-fit: cover;
+}
+
+.jrn-idea-shot-preview img {
+  display: block;
+  width: 100%;
+  max-height: 74dvh;
+  object-fit: contain;
+  border-radius: var(--radius-xs);
+}

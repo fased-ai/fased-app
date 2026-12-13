@@ -5,9 +5,12 @@ import { livePriceStore, useLivePrice } from "../../live-price-store";
 import { useUI } from "../../ui-preferences";
 import {
   ArrowUp,
+  BookOpen,
   Camera,
   ChevronDown,
   ChevronRight,
+  Copy,
+  Download,
   Droplets,
   ExternalLink,
   Eye,
@@ -30,6 +33,16 @@ import {
   Zap,
 } from "../../icons";
 import { useChartAppearance, type ChartTimezoneId } from "./chart-appearance";
+import {
+  buildSnapshotFilename,
+  canvasToBoundedJournalDataUrl,
+  composeChartSnapshotCanvas,
+  copyChartSnapshotToClipboard,
+  downloadChartSnapshotPng,
+  loadChartSnapshotPrefs,
+  saveChartSnapshotPrefs,
+  type ChartSnapshotPrefs,
+} from "./chart-snapshot-composer";
 import {
   buildRangeChartContext,
   type ChartCopilotPendingQuery,
@@ -108,6 +121,7 @@ import {
 } from "./drawing-tools";
 import {
   evaluateLabIndicator,
+  saveDeskIdea,
   saveReplayToJournal,
   type LabScript,
   type ScriptPlotSeries,
@@ -233,6 +247,7 @@ type TileMenu =
   | "indicators"
   | "strategies"
   | "overlays"
+  | "snapshot"
   | "moreTools"
   | null;
 
@@ -624,6 +639,11 @@ export const ChartTile = memo(function ChartTile({
     y: number;
   } | null>(null);
   const [activeRangePreset, setActiveRangePreset] = useState<string>("");
+  const [snapshotPrefs, setSnapshotPrefs] = useState<ChartSnapshotPrefs>(() =>
+    loadChartSnapshotPrefs(),
+  );
+  const [snapshotBusy, setSnapshotBusy] = useState(false);
+  const [snapshotHidePositions, setSnapshotHidePositions] = useState(false);
   const footerClockRef = useRef<HTMLSpanElement | null>(null);
   const lastAiRangeToggleNonceRef = useRef<number>(aiRangeToggleNonce);
   const [editingIndId, setEditingIndId] = useState<string | null>(null);
@@ -684,17 +704,18 @@ export const ChartTile = memo(function ChartTile({
     !isSolanaVenue && Boolean(tile.overlays?.onCandleFootprint);
   const showTaskOverlays =
     tile.overlays?.taskOverlays !== false && chartAppearance.events.showBotPins;
+  const hideTradingOverlays = positionsHiddenLocal || snapshotHidePositions;
   const showPositions =
-    !positionsHiddenLocal &&
+    !hideTradingOverlays &&
     tile.overlays?.positions !== false &&
     chartAppearance.trading.showPositionsAndOrders;
   const showOrders =
-    !positionsHiddenLocal &&
+    !hideTradingOverlays &&
     tile.overlays?.openOrders !== false &&
     chartAppearance.trading.showPositionsAndOrders;
-  const showTpSl = tile.overlays?.tpSl !== false;
+  const showTpSl = !hideTradingOverlays && tile.overlays?.tpSl !== false;
   const showClosedTrades =
-    !positionsHiddenLocal &&
+    !hideTradingOverlays &&
     tile.overlays?.closedTrades !== false &&
     chartAppearance.trading.showPositionsAndOrders;
   const showSmcStructure = Boolean(tile.overlays?.smcStructure);
@@ -3074,6 +3095,141 @@ export const ChartTile = memo(function ChartTile({
     }
   };
 
+  const updateSnapshotPref = (patch: Partial<ChartSnapshotPrefs>) => {
+    setSnapshotPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      saveChartSnapshotPrefs(next);
+      return next;
+    });
+  };
+
+  const captureComposedSnapshot = async (
+    prefsOverride?: ChartSnapshotPrefs,
+  ): Promise<HTMLCanvasElement | null> => {
+    const prefs = prefsOverride ?? snapshotPrefs;
+    const needsTempHide = prefs.hidePositions && !positionsHiddenLocal;
+    if (needsTempHide) {
+      setSnapshotHidePositions(true);
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      );
+    }
+    try {
+      const rawCanvas = isFootprint
+        ? (tileCanvasRef.current?.querySelector("canvas") ?? null)
+        : (chartHandleRef.current?.takeScreenshot() ?? null);
+      if (!rawCanvas || rawCanvas.width === 0 || rawCanvas.height === 0) {
+        return null;
+      }
+      const firstOpen = displayCandles[0]?.open ?? 0;
+      const lastClose = latest?.close ?? 0;
+      const changePct =
+        firstOpen > 0 && lastClose > 0
+          ? ((lastClose - firstOpen) / firstOpen) * 100
+          : null;
+      return composeChartSnapshotCanvas({
+        sourceCanvas: rawCanvas,
+        symbol: tile.symbol,
+        venue: tile.venue,
+        interval: tile.interval,
+        price: latestMarkPrice,
+        changePct,
+        activeIndicators: activeIndicatorNames,
+        timezone: chartAppearance.symbol.timezone,
+        hidePositions: prefs.hidePositions,
+        includeHeader: prefs.includeHeader,
+        includeBrand: prefs.includeBrand,
+        dpr: 2,
+      });
+    } finally {
+      if (needsTempHide) {
+        setSnapshotHidePositions(false);
+      }
+    }
+  };
+
+  const handleCopySnapshot = async () => {
+    if (snapshotBusy) return;
+    setOpenMenu(null);
+    setSnapshotBusy(true);
+    try {
+      const composed = await captureComposedSnapshot();
+      if (!composed) return;
+      const filename = buildSnapshotFilename(tile.symbol, tile.interval);
+      const outcome = await copyChartSnapshotToClipboard(composed, filename);
+      onNotifyBanner?.(
+        outcome === "copied"
+          ? t("Chart snapshot copied")
+          : t("Screenshot downloaded"),
+      );
+    } catch {
+      onNotifyBanner?.(t("Unable to capture chart snapshot"));
+    } finally {
+      setSnapshotBusy(false);
+    }
+  };
+
+  const handleDownloadSnapshot = async () => {
+    if (snapshotBusy) return;
+    setOpenMenu(null);
+    setSnapshotBusy(true);
+    try {
+      const composed = await captureComposedSnapshot();
+      if (!composed) return;
+      const filename = buildSnapshotFilename(tile.symbol, tile.interval);
+      downloadChartSnapshotPng(composed, filename);
+      onNotifyBanner?.(t("Screenshot downloaded"));
+    } catch {
+      onNotifyBanner?.(t("Unable to capture chart snapshot"));
+    } finally {
+      setSnapshotBusy(false);
+    }
+  };
+
+  const handleSaveSnapshotToJournalIdea = async () => {
+    if (snapshotBusy) return;
+    setOpenMenu(null);
+    if (core.mode !== "ready") {
+      onNotifyBanner?.(t("Core offline — cannot save Journal Idea"));
+      return;
+    }
+    setSnapshotBusy(true);
+    try {
+      const composed = await captureComposedSnapshot();
+      if (!composed) return;
+      const dataUrl = canvasToBoundedJournalDataUrl(composed, 240_000);
+      const firstOpen = displayCandles[0]?.open ?? 0;
+      const lastClose = latest?.close ?? 0;
+      const changePct =
+        firstOpen > 0 && lastClose > 0
+          ? ((lastClose - firstOpen) / firstOpen) * 100
+          : 0;
+      const indSummary =
+        activeIndicatorNames.length > 0
+          ? ` Indicators: ${activeIndicatorNames.slice(0, 6).join(", ")}.`
+          : "";
+      await saveDeskIdea(core, {
+        venue: tile.venue,
+        symbol: tile.symbol,
+        bias: changePct >= 0 ? "long" : "short",
+        status: "watching",
+        title: `${tile.symbol} ${tile.interval} Snapshot`,
+        thesis: `Captured ${tile.symbol} (${tile.interval}) at ${latestMarkPrice ? formatMarketPrice(latestMarkPrice) : "market"}.${indSummary}`,
+        entryPrice:
+          latestMarkPrice && latestMarkPrice > 0 ? latestMarkPrice : 0,
+        timeframe: tile.interval,
+        setupTag: "snapshot",
+        tags: ["snapshot", tile.interval],
+        screenshots: [dataUrl],
+      });
+      onNotifyBanner?.(t("Saved to Journal Ideas"));
+    } catch {
+      onNotifyBanner?.(t("Unable to save Journal Idea"));
+    } finally {
+      setSnapshotBusy(false);
+    }
+  };
+
   const submitAiRangePrompt = (rawQ: string) => {
     const q = rawQ.trim();
     if (!q) return;
@@ -4557,28 +4713,32 @@ export const ChartTile = memo(function ChartTile({
                       <button
                         type="button"
                         role="menuitem"
-                        data-testid={`chart-screenshot-${tile.id}`}
-                        onClick={() => {
-                          setOpenMenu(null);
-                          const canvas =
-                            chartHandleRef.current?.takeScreenshot();
-                          if (!canvas) return;
-                          try {
-                            const url = canvas.toDataURL("image/png");
-                            const a = document.createElement("a");
-                            a.href = url;
-                            a.download = `${tile.symbol}-${tile.interval}.png`;
-                            document.body.appendChild(a);
-                            a.click();
-                            a.remove();
-                            onNotifyBanner?.(t("Screenshot downloaded"));
-                          } catch {
-                            /* ignore canvas taint */
-                          }
-                        }}
+                        data-testid={`chart-snapshot-copy-${tile.id}`}
+                        disabled={snapshotBusy}
+                        onClick={() => void handleCopySnapshot()}
                       >
-                        <Camera size={13} aria-hidden="true" />
-                        <span>{t("Screenshot")}</span>
+                        <Copy size={13} aria-hidden="true" />
+                        <span>{t("Copy image")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid={`chart-snapshot-download-${tile.id}`}
+                        disabled={snapshotBusy}
+                        onClick={() => void handleDownloadSnapshot()}
+                      >
+                        <Download size={13} aria-hidden="true" />
+                        <span>{t("Download PNG")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid={`chart-snapshot-journal-${tile.id}`}
+                        disabled={snapshotBusy}
+                        onClick={() => void handleSaveSnapshotToJournalIdea()}
+                      >
+                        <BookOpen size={13} aria-hidden="true" />
+                        <span>{t("Save to Journal Idea")}</span>
                       </button>
                     </>
                   )}
@@ -4642,32 +4802,110 @@ export const ChartTile = memo(function ChartTile({
                   >
                     <History size={14} aria-hidden="true" />
                   </button>
+                </>
+              )}
+
+              {!showTechnicals && (
+                <div className="trade-tile-menu-anchor trd-snapshot-anchor">
                   <button
                     type="button"
-                    className="trd-bar-trigger trd-bar-icon"
+                    className={`trd-bar-trigger trd-snapshot-trigger ${openMenu === "snapshot" ? "is-open" : ""}`}
                     data-testid={`chart-screenshot-${tile.id}`}
-                    aria-label={t("Screenshot")}
-                    title={t("Screenshot")}
-                    onClick={() => {
-                      const canvas = chartHandleRef.current?.takeScreenshot();
-                      if (!canvas) return;
-                      try {
-                        const url = canvas.toDataURL("image/png");
-                        const a = document.createElement("a");
-                        a.href = url;
-                        a.download = `${tile.symbol}-${tile.interval}.png`;
-                        document.body.appendChild(a);
-                        a.click();
-                        a.remove();
-                        onNotifyBanner?.(t("Screenshot downloaded"));
-                      } catch {
-                        /* ignore canvas taint */
-                      }
-                    }}
+                    aria-label={t("Snapshot & share")}
+                    title={t("Snapshot & share")}
+                    aria-haspopup="menu"
+                    aria-expanded={openMenu === "snapshot"}
+                    disabled={snapshotBusy}
+                    onClick={() =>
+                      setOpenMenu((m) => (m === "snapshot" ? null : "snapshot"))
+                    }
                   >
                     <Camera size={14} aria-hidden="true" />
+                    <ChevronDown size={10} aria-hidden="true" />
                   </button>
-                </>
+                  {openMenu === "snapshot" && (
+                    <div
+                      className="trade-tile-popover trd-snapshot-menu"
+                      role="menu"
+                      data-testid={`chart-snapshot-menu-${tile.id}`}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="trd-snapshot-item"
+                        data-testid={`chart-snapshot-copy-${tile.id}`}
+                        disabled={snapshotBusy}
+                        onClick={() => void handleCopySnapshot()}
+                      >
+                        <Copy size={13} aria-hidden="true" />
+                        <span>{t("Copy image")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="trd-snapshot-item"
+                        data-testid={`chart-snapshot-download-${tile.id}`}
+                        disabled={snapshotBusy}
+                        onClick={() => void handleDownloadSnapshot()}
+                      >
+                        <Download size={13} aria-hidden="true" />
+                        <span>{t("Download PNG")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="trd-snapshot-item"
+                        data-testid={`chart-snapshot-journal-${tile.id}`}
+                        disabled={snapshotBusy}
+                        onClick={() => void handleSaveSnapshotToJournalIdea()}
+                      >
+                        <BookOpen size={13} aria-hidden="true" />
+                        <span>{t("Save to Journal Idea")}</span>
+                      </button>
+                      <div className="trd-snapshot-sep" />
+                      <label className="trd-snapshot-opt">
+                        <input
+                          type="checkbox"
+                          data-testid={`chart-snapshot-hide-pnl-${tile.id}`}
+                          checked={snapshotPrefs.hidePositions}
+                          onChange={(e) =>
+                            updateSnapshotPref({
+                              hidePositions: e.target.checked,
+                            })
+                          }
+                        />
+                        <span>{t("Hide positions / PnL")}</span>
+                      </label>
+                      <label className="trd-snapshot-opt">
+                        <input
+                          type="checkbox"
+                          data-testid={`chart-snapshot-brand-${tile.id}`}
+                          checked={snapshotPrefs.includeBrand}
+                          onChange={(e) =>
+                            updateSnapshotPref({
+                              includeBrand: e.target.checked,
+                            })
+                          }
+                        />
+                        <span>{t("Brand signature bar")}</span>
+                      </label>
+                      <label className="trd-snapshot-opt">
+                        <input
+                          type="checkbox"
+                          data-testid={`chart-snapshot-header-${tile.id}`}
+                          checked={snapshotPrefs.includeHeader}
+                          onChange={(e) =>
+                            updateSnapshotPref({
+                              includeHeader: e.target.checked,
+                            })
+                          }
+                        />
+                        <span>{t("Show header strip")}</span>
+                      </label>
+                    </div>
+                  )}
+                </div>
               )}
 
               <button

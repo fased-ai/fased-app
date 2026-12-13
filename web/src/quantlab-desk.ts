@@ -466,6 +466,7 @@ export type IdeaRecord = {
   timeframe?: string;
   setupTag?: string;
   tags?: string[];
+  screenshots?: string[];
   createdAt: number;
   updatedAt: number;
 };
@@ -484,6 +485,7 @@ export type IdeaInput = {
   timeframe?: string;
   setupTag?: string;
   tags?: string[];
+  screenshots?: string[];
 };
 
 export type LessonInput = {

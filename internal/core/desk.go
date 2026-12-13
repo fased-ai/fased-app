@@ -247,7 +247,7 @@ func (h *HTTPHandler) deskAPI(w http.ResponseWriter, r *http.Request, token stri
 				return
 			}
 			var in desk.IdeaInput
-			if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
+			if !httpapi.DecodeStrictJSON(w, r, 1024*1024, &in) {
 				return
 			}
 			saved, err := svc.SaveIdea(ctx, in)
