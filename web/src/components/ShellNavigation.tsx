@@ -31,6 +31,7 @@ export const shellPages = [
   { name: "Tasks", path: "tasks", icon: Clock3 },
   { name: "News", path: "news", icon: Newspaper },
   { name: "Chat", path: "chat", icon: MessageSquare },
+  { name: "Wallets", path: "wallets/overview", icon: Wallet },
 ] as const;
 
 // Decoupled full-screen hubs surfaced in the top-bar `More` dropdown (and mobile menu).
@@ -87,6 +88,12 @@ function isRouteActive(route: string, path: string): boolean {
   if (route === path) return true;
   if (path === "mine" && route.startsWith("mine/")) return true;
   if (path === "trade" && route.startsWith("trade/")) return true;
+  if (
+    path === "wallets/overview" &&
+    (route === "wallets" || route.startsWith("wallets/"))
+  ) {
+    return true;
+  }
   if (
     path === "chat" &&
     route.startsWith("chat/") &&
@@ -495,14 +502,6 @@ export function ShellNavigation(_props: { online?: boolean }) {
                 );
               })}
               <hr />
-              <a
-                href="#wallets/overview"
-                aria-current={route.startsWith("wallets/") ? "page" : undefined}
-                onClick={closeMobileMenu}
-              >
-                <Wallet size={17} aria-hidden="true" />
-                <span>{t("Wallets")}</span>
-              </a>
               {shellMorePages.map((p) => {
                 if (p.matchPrefix === "notifications") {
                   return (

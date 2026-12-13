@@ -26,20 +26,28 @@ describe("ShellNavigation consolidated top bar", () => {
     expect(navSrc).not.toContain("core.sessionLastActivityMs");
   });
 
-  it("exposes strictly the five canonical primary workspaces with zero legacy terminals or dev harnesses", () => {
+  it("exposes strictly the six canonical primary workspaces with zero legacy terminals or dev harnesses", () => {
     const visible = visibleShellPaths(
       "ready",
       { walletSigner: true, financialExecution: true },
       false,
     );
     const paths = visible.map((p) => p.path);
-    expect(paths).toEqual(["mine", "trade", "tasks", "news", "chat"]);
+    expect(paths).toEqual([
+      "mine",
+      "trade",
+      "tasks",
+      "news",
+      "chat",
+      "wallets/overview",
+    ]);
     expect(shellPages.map((p) => p.name)).toEqual([
       "Mine",
       "Trade",
       "Tasks",
       "News",
       "Chat",
+      "Wallets",
     ]);
     expect(paths).not.toContain("terminals/satcoin");
     expect(paths).not.toContain("terminals/jupiter");
