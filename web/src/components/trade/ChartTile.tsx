@@ -2813,10 +2813,12 @@ export const ChartTile = memo(function ChartTile({
     };
   }, [axisPlusMenu]);
 
+  const hasLatestBar = Boolean(latest);
   useEffect(() => {
     const el = countdownTextRef.current;
     if (
       !el ||
+      !hasLatestBar ||
       !chartAppearance.scales.showCountdown ||
       isFootprint ||
       showTechnicals
@@ -2882,6 +2884,7 @@ export const ChartTile = memo(function ChartTile({
     return () => window.clearInterval(timer);
   }, [
     chartAppearance.scales.showCountdown,
+    hasLatestBar,
     isFootprint,
     showTechnicals,
     tile.interval,

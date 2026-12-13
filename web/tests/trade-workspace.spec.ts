@@ -1837,10 +1837,13 @@ test("PR 5C.3: Smooth Drawing Engine, Live Indicators & Settings, Scales, DOM Ve
   await tile1.getByTestId("draw-tool-none-tile-1").click();
 
   if (!isMobile) {
-    // 1. Bottom price-axis scale micro-bar (Log / % / Inv) + subtle monochrome live watermark
+    // 1. Bottom price-axis scale micro-bar (Log / % / Inv) + subtle monochrome live watermark + bar countdown
     await expect(
       tile1.getByTestId("chart-watermark-brand-tile-1"),
     ).toBeVisible();
+    await expect(tile1.getByTestId("chart-bar-countdown-tile-1")).toHaveText(
+      /\d+:\d{2}|\d+d \d{2}h/,
+    );
     await tile1.locator(".trade-tile-canvas").hover();
     for (const scaleKey of ["log", "pct", "inv"] as const) {
       const btn = tile1.getByTestId(`chart-scale-${scaleKey}-tile-1`);
