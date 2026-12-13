@@ -1422,6 +1422,7 @@ export function EvmWalletsPanel({
             <button
               type="button"
               className="wt-btn-soft"
+              title={t("Encrypted backup")}
               disabled={busy}
               onClick={() => {
                 setBackupFp("");
@@ -1430,13 +1431,14 @@ export function EvmWalletsPanel({
               }}
             >
               <Download size={13} aria-hidden="true" />
-              <span>{t("Encrypted backup")}</span>
+              <span>{t("Backup")}</span>
             </button>
           )}
           {rawKeyExportAllowed && selected.custody === "native_signer" && (
             <button
               type="button"
               className="wt-btn-soft"
+              title={t("Export Private Key")}
               disabled={busy}
               onClick={() => {
                 setRevealedKey(null);
@@ -1445,29 +1447,31 @@ export function EvmWalletsPanel({
               }}
             >
               <KeyRound size={13} aria-hidden="true" />
-              <span>{t("Export Private Key")}</span>
+              <span>{t("Export")}</span>
             </button>
           )}
           <button
             type="button"
             className="wt-btn-soft"
+            title={t(
+              selected.policy.frozen ? "Unfreeze wallet" : "Freeze wallet",
+            )}
             disabled={busy}
             onClick={() => void handleToggleFreeze()}
           >
             <LockKeyhole size={13} aria-hidden="true" />
-            <span>
-              {t(selected.policy.frozen ? "Unfreeze wallet" : "Freeze wallet")}
-            </span>
+            <span>{t(selected.policy.frozen ? "Unfreeze" : "Freeze")}</span>
           </button>
           {!confirmRemove ? (
             <button
               type="button"
               className="wt-btn-soft is-danger"
+              title={t("Remove wallet")}
               disabled={busy}
               onClick={() => setConfirmRemove(true)}
             >
               <Trash2 size={13} aria-hidden="true" />
-              <span>{t("Remove wallet")}</span>
+              <span>{t("Remove")}</span>
             </button>
           ) : (
             <div className="wt-wconfirm-inline">

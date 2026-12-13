@@ -799,13 +799,10 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     ).toBeVisible();
 
     await ensureControlsVisible();
-    await controls
-      .getByRole("button", { name: "Retire / Drain", exact: true })
-      .click();
+    await controls.getByRole("button", { name: "Drain", exact: true }).click();
     await expect(page.locator(".wt-whero-id")).toContainText("Draining");
-    await controls
-      .getByRole("button", { name: "Remove wallet", exact: true })
-      .click();
+    await expect(page.getByTestId("wallet-resume-drain-btn")).toBeVisible();
+    await controls.getByRole("button", { name: "Remove", exact: true }).click();
     await controls
       .getByRole("button", { name: "Archive wallet", exact: true })
       .click();
@@ -816,7 +813,7 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await archivedGroup.getByText("Mining Alpha").click();
     await ensureControlsVisible();
     await controls
-      .getByRole("button", { name: "Restore wallet", exact: true })
+      .getByRole("button", { name: "Restore", exact: true })
       .click();
     await expect(confirmDialog).toBeVisible();
     await confirmDialog
@@ -941,6 +938,9 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await expect(
       dataHub.getByTestId("news-fetch-telemetry-card"),
     ).toBeVisible();
+    await expect(dataHub.getByTestId("data-macro-quotas-card")).toHaveCount(0);
+    await dataHub.getByRole("tab", { name: "AI & APIs" }).click();
+    await expect(dataHub.getByTestId("data-macro-quotas-card")).toBeVisible();
 
     await dataHub.getByTestId("data-hub-tab-storage").click();
     await expect(dataHub.getByTestId("data-storage-panel")).toBeVisible();
@@ -1643,9 +1643,7 @@ test("PR 5H.2 Lighter API wallet onboarding, L1 lookup, key registration, rotati
   await confirmStepUp();
   await expect(page.locator(".wt-notice-ok")).toContainText("Limits saved");
 
-  await page
-    .getByRole("button", { name: "Remove wallet", exact: true })
-    .click();
+  await page.getByRole("button", { name: "Remove", exact: true }).click();
   await page
     .getByRole("button", { name: "Confirm remove", exact: true })
     .click();

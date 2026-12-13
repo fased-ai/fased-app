@@ -646,26 +646,28 @@ export function DataPluginsPanel({
               notifyDataPluginsChanged();
               await load();
             }}
+            macroQuotasSlot={
+              <div
+                className="settings-modal-card"
+                data-testid="data-macro-quotas-card"
+              >
+                <div className="settings-modal-row">
+                  <span className="nws-api-name-row">
+                    <Shield size={14} aria-hidden="true" />
+                    <strong>{t("News & Macro Usage")}</strong>
+                  </span>
+                </div>
+                <ServiceQuotasSection
+                  core={core}
+                  category="data_api"
+                  serviceIds={MACRO_QUOTA_IDS}
+                  configuredPluginIds={configuredKeySet}
+                  compact
+                  t={t}
+                />
+              </div>
+            }
           />
-          <div
-            className="settings-modal-card"
-            data-testid="data-macro-quotas-card"
-          >
-            <div className="settings-modal-row">
-              <span className="nws-api-name-row">
-                <Shield size={14} aria-hidden="true" />
-                <strong>{t("News & Macro Usage")}</strong>
-              </span>
-            </div>
-            <ServiceQuotasSection
-              core={core}
-              category="data_api"
-              serviceIds={MACRO_QUOTA_IDS}
-              configuredPluginIds={configuredKeySet}
-              compact
-              t={t}
-            />
-          </div>
         </>
       ) : (
         <>

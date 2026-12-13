@@ -7,7 +7,7 @@ import {
   useState,
 } from "react";
 import { lazyWithRetry } from "../../lib/chunk-recovery";
-import { CandlestickChart, GripHorizontal, Play } from "../../icons";
+import { CandlestickChart, Play } from "../../icons";
 import {
   symbolOverlayKey,
   type Candle,
@@ -548,20 +548,6 @@ export function TradeTerminalGrid({
   }) => Promise<void>;
   onApproveBuilderFee?: (acct: VenueAccountPublic) => Promise<void>;
 }) {
-  const CHART_HEIGHT_STORAGE_KEY = "fased.trade.chartHeightPx.v1";
-
-  function loadInitialChartHeight(): number | null {
-    if (typeof window === "undefined") return null;
-    try {
-      const raw = window.localStorage.getItem(CHART_HEIGHT_STORAGE_KEY);
-      if (!raw) return null;
-      const n = Number(raw);
-      return Number.isFinite(n) && n >= 220 && n <= 1200 ? n : null;
-    } catch {
-      return null;
-    }
-  }
-
   const [proRailTab, setProRailTab] = useState<"orderflow" | "watchlist">(
     "orderflow",
   );
@@ -577,9 +563,6 @@ export function TradeTerminalGrid({
     return () => mq.removeEventListener("change", sync);
   }, []);
   const [expandedTileId, setExpandedTileId] = useState<string | null>(null);
-  const [chartHeightPx, setChartHeightPx] = useState<number | null>(() =>
-    loadInitialChartHeight(),
-  );
   const [drawingsLocked, setDrawingsLocked] = useState(false);
   const [drawingsHidden, setDrawingsHidden] = useState(false);
   const [replayCutoffTime, setReplayCutoffTime] = useState<number | null>(null);
@@ -619,7 +602,6 @@ export function TradeTerminalGrid({
     },
     [],
   );
-  const splitterRef = useRef<HTMLDivElement | null>(null);
   void onBotAction;
   void onDeleteBot;
 
@@ -654,52 +636,6 @@ export function TradeTerminalGrid({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [activeTile]);
-
-  const splitterCleanupRef = useRef<(() => void) | null>(null);
-  useEffect(() => {
-    return () => {
-      splitterCleanupRef.current?.();
-      splitterCleanupRef.current = null;
-    };
-  }, []);
-
-  function startSplitterDrag(e: React.PointerEvent<HTMLDivElement>) {
-    if (e.button !== 0 || typeof window === "undefined") return;
-    splitterCleanupRef.current?.();
-    const el = splitterRef.current;
-    const gridEl = el?.previousElementSibling as HTMLElement | null;
-    const startH =
-      chartHeightPx ?? (gridEl ? gridEl.getBoundingClientRect().height : 360);
-    const startY = e.clientY;
-    const maxH = Math.max(760, window.innerHeight - 180);
-    let latestH = startH;
-
-    const onMove = (mv: PointerEvent) => {
-      latestH = Math.round(
-        Math.max(240, Math.min(maxH, startH + (mv.clientY - startY))),
-      );
-      setChartHeightPx(latestH);
-    };
-    const cleanup = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
-      splitterCleanupRef.current = null;
-    };
-    const onUp = () => {
-      cleanup();
-      try {
-        window.localStorage.setItem(CHART_HEIGHT_STORAGE_KEY, String(latestH));
-      } catch {
-        /* ignore */
-      }
-    };
-    splitterCleanupRef.current = cleanup;
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
-    e.preventDefault();
-  }
 
   const isMiniGrid = visibleTiles.length > 4;
 
@@ -749,8 +685,11 @@ export function TradeTerminalGrid({
         swapMarkerRefreshNonce={swapMarkerRefreshNonce}
         refreshNonce={refreshNonce}
         onSelect={() => onSelectActiveTile(tile.id)}
-        onToggleExpand={() =>
-          setExpandedTileId((cur) => (cur === tile.id ? null : tile.id))
+        onToggleExpand={
+          config.layout !== "1x1"
+            ? () =>
+                setExpandedTileId((cur) => (cur === tile.id ? null : tile.id))
+            : undefined
         }
         onChangeTile={onUpdateTile}
         onAddDrawing={(d) => onAddDrawing(tile, d)}
@@ -1586,11 +1525,6 @@ export function TradeTerminalGrid({
       <div className="trd-grid" data-mobile-view={mobileView}>
         <div
           className={`trd-center ${expandedTileId ? "is-chart-expanded" : ""}`}
-          style={
-            chartHeightPx && !expandedTileId
-              ? { ["--trd-chart-height" as string]: `${chartHeightPx}px` }
-              : undefined
-          }
         >
           {isZeroState ? (
             <div className="trd-zero-state" data-testid="trade-zero-feeds">
@@ -1613,28 +1547,6 @@ export function TradeTerminalGrid({
             </div>
           ) : (
             chartTilesNode
-          )}
-
-          {!isZeroState && !feedsChecking && !expandedTileId && (
-            <div
-              ref={splitterRef}
-              className="trd-chart-splitter"
-              role="separator"
-              aria-orientation="horizontal"
-              aria-label={t("Resize chart")}
-              data-testid="trade-chart-splitter"
-              onPointerDown={startSplitterDrag}
-              onDoubleClick={() => {
-                setChartHeightPx(null);
-                try {
-                  window.localStorage.removeItem(CHART_HEIGHT_STORAGE_KEY);
-                } catch {
-                  /* ignore */
-                }
-              }}
-            >
-              <GripHorizontal size={12} aria-hidden="true" />
-            </div>
           )}
 
           {!expandedTileId && positionsNode}

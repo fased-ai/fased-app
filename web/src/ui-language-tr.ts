@@ -3877,4 +3877,16 @@ export const trCopy: Record<string, string> = {
   "Sync now": "Şimdi Eşitle",
   "Cooling / Errors": "Bekleme / Hatalar",
   "Items / Median Lag": "Öğe / Medyan Gecikme",
+  "New rounds paused while active claims and rent reclaim finish.":
+    "Aktif talepler ve kira iadesi tamamlanırken yeni turlar duraklatıldı.",
+  Drain: "Boşalt",
+  "Expand chart data": "Grafik verilerini genişlet",
+  "Collapse chart data": "Grafik verilerini daralt",
+  Link: "Bağlantı",
+  "Show workspace bar": "Çalışma alanı çubuğunu göster",
+  "Reset back to a single clean Workspace 1":
+    "Tek bir temiz Workspace 1 durumuna sıfırla",
+  "Reset all": "Tümünü sıfırla",
+  "Double-click to rename": "Yeniden adlandırmak için çift tıklayın",
+  "Hide workspace bar": "Çalışma alanı çubuğunu gizle",
 };

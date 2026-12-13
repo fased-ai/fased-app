@@ -28,6 +28,7 @@ export {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Circle,
   CircleHelp,
   ClipboardPaste,

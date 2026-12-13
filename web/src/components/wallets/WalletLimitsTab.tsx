@@ -910,22 +910,42 @@ export function WalletLimitsTab({
 
         {wallet.policy.draining && !wallet.policy.archived && (
           <div className="wt-preflight-box" role="status">
-            <strong>{t("Draining active")}</strong>
+            <strong>{t("Draining")}</strong>
             <p>
               {t(
-                "New mining rounds are paused while auto-reveal, reward claims, and rent reclaim complete.",
+                "New rounds paused while active claims and rent reclaim finish.",
               )}
             </p>
-            {onFetchRemovalPreflight && (
+            {preflight && (
+              <p className="wt-wmeta-note">
+                {(preflight.deleteBlockingReasons ?? []).length > 0
+                  ? preflight.deleteBlockingReasons.join(" · ")
+                  : t("Clear to archive or remove permanently.")}
+              </p>
+            )}
+            <div className="wt-wsafety-actions">
               <button
                 type="button"
                 className="wt-btn-soft"
-                disabled={busy || preflightLoading}
-                onClick={() => void refreshPreflight()}
+                data-testid="wallet-resume-drain-btn"
+                disabled={busy}
+                onClick={() =>
+                  void onSavePolicy({ ...wallet.policy, draining: false })
+                }
               >
-                {preflightLoading ? t("Checking…") : t("Check readiness")}
+                <span>{t("Resume")}</span>
               </button>
-            )}
+              {onFetchRemovalPreflight && (
+                <button
+                  type="button"
+                  className="wt-btn-soft"
+                  disabled={busy || preflightLoading}
+                  onClick={() => void refreshPreflight()}
+                >
+                  {preflightLoading ? t("Checking…") : t("Check")}
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -934,11 +954,12 @@ export function WalletLimitsTab({
             <button
               type="button"
               className="wt-btn-soft"
+              title={t("Encrypted backup")}
               disabled={busy}
               onClick={onOpenBackup}
             >
               <Download size={13} aria-hidden="true" />
-              <span>{t("Encrypted backup")}</span>
+              <span>{t("Backup")}</span>
             </button>
           )}
 
@@ -948,11 +969,12 @@ export function WalletLimitsTab({
               <button
                 type="button"
                 className="wt-btn-soft"
+                title={t("Export Private Key")}
                 disabled={busy}
                 onClick={onOpenExportKey}
               >
                 <KeyRound size={13} aria-hidden="true" />
-                <span>{t("Export Private Key")}</span>
+                <span>{t("Export")}</span>
               </button>
             )}
 
@@ -960,13 +982,14 @@ export function WalletLimitsTab({
             <button
               type="button"
               className={`wt-btn-soft${wallet.policy.frozen ? "" : " is-danger"}`}
+              title={t(
+                wallet.policy.frozen ? "Unfreeze wallet" : "Freeze wallet",
+              )}
               disabled={busy}
               onClick={() => void onToggleFreeze()}
             >
               <LockKeyhole size={13} aria-hidden="true" />
-              <span>
-                {t(wallet.policy.frozen ? "Unfreeze wallet" : "Freeze wallet")}
-              </span>
+              <span>{t(wallet.policy.frozen ? "Unfreeze" : "Freeze")}</span>
             </button>
           )}
 
@@ -977,6 +1000,7 @@ export function WalletLimitsTab({
               <button
                 type="button"
                 className="wt-btn-soft"
+                title={t("Retire / Drain")}
                 disabled={busy}
                 onClick={() =>
                   void onDrainWallet(wallet).then((pf) => {
@@ -984,7 +1008,7 @@ export function WalletLimitsTab({
                   })
                 }
               >
-                <span>{t("Retire / Drain")}</span>
+                <span>{t("Drain")}</span>
               </button>
             )}
 
@@ -992,10 +1016,11 @@ export function WalletLimitsTab({
             <button
               type="button"
               className="wt-btn-soft"
+              title={t("Restore wallet")}
               disabled={busy}
               onClick={() => void onUnarchiveWallet(wallet)}
             >
-              <span>{t("Restore wallet")}</span>
+              <span>{t("Restore")}</span>
             </button>
           )}
 
@@ -1003,6 +1028,7 @@ export function WalletLimitsTab({
             <button
               type="button"
               className="wt-btn-soft is-danger"
+              title={t("Remove wallet")}
               disabled={busy}
               onClick={() => {
                 setConfirmRemove(true);
@@ -1011,7 +1037,7 @@ export function WalletLimitsTab({
               }}
             >
               <Trash2 size={13} aria-hidden="true" />
-              <span>{t("Remove wallet")}</span>
+              <span>{t("Remove")}</span>
             </button>
           ) : (
             <div className="wt-preflight-box wt-wconfirm-stack">

@@ -504,8 +504,8 @@ export function TradeHeaderBar({
                 aria-label={t("Templates")}
               >
                 <div className="trd-tpl-section-head">
-                  <span className="trd-ws-section-label">{t("Built-in")}</span>
-                  {freeform && onResetLayout && (
+                  <strong>{t("Templates")}</strong>
+                  {onResetLayout && (
                     <button
                       type="button"
                       className="trd-tpl-reset-btn"
@@ -520,31 +520,37 @@ export function TradeHeaderBar({
                     </button>
                   )}
                 </div>
-                {TRADE_TERMINAL_TEMPLATES.map((tpl) => {
-                  const isCurrent =
-                    (tpl.modular && freeform && terminalTemplate === tpl.id) ||
-                    (!tpl.modular && !freeform);
-                  return (
-                    <button
-                      key={tpl.id}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={isCurrent}
-                      data-testid={`trade-template-btn-${tpl.id}`}
-                      className={`trd-tpl-row ${isCurrent ? "is-selected" : ""}`}
-                      onClick={() => {
-                        onSelectTerminalTemplate(tpl.id);
-                        setTemplateMenuOpen(false);
-                      }}
-                    >
-                      <span className="trd-tpl-row-head">
-                        <strong>{t(tpl.labelKey)}</strong>
-                        {isCurrent && <Check size={12} aria-hidden="true" />}
-                      </span>
-                      <small className="subtle">{t(tpl.descriptionKey)}</small>
-                    </button>
-                  );
-                })}
+                <div className="trd-tpl-grid">
+                  {TRADE_TERMINAL_TEMPLATES.map((tpl) => {
+                    const isCurrent =
+                      (tpl.modular &&
+                        freeform &&
+                        terminalTemplate === tpl.id) ||
+                      (!tpl.modular && !freeform);
+                    return (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={isCurrent}
+                        data-testid={`trade-template-btn-${tpl.id}`}
+                        className={`trd-tpl-row ${isCurrent ? "is-selected" : ""}`}
+                        onClick={() => {
+                          onSelectTerminalTemplate(tpl.id);
+                          setTemplateMenuOpen(false);
+                        }}
+                      >
+                        <span className="trd-tpl-row-head">
+                          <strong>{t(tpl.labelKey)}</strong>
+                          {isCurrent && <Check size={12} aria-hidden="true" />}
+                        </span>
+                        <small className="subtle">
+                          {t(tpl.descriptionKey)}
+                        </small>
+                      </button>
+                    );
+                  })}
+                </div>
                 {(onSaveCustomTemplate ||
                   onApplyCustomTemplate ||
                   customTemplates.length > 0) && (
