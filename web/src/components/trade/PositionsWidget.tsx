@@ -688,7 +688,12 @@ export function PositionsWidget({
       if (px <= 0) continue;
       const ot = (o.orderType || "").toLowerCase();
       const entry = map.get(sym) ?? {};
-      if (ot.includes("take profit") || ot.includes("tp")) {
+      if (
+        ot.includes("take profit") ||
+        ot.includes("take-profit") ||
+        ot.includes("take_profit") ||
+        ot.includes("tp")
+      ) {
         entry.tp = px;
       } else if (ot.includes("stop") || ot.includes("sl")) {
         entry.sl = px;
