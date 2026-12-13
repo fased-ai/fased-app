@@ -396,7 +396,7 @@
 .wt .shell-wallet-pill-group {
   display: inline-flex;
   align-items: center;
-  height: 32px;
+  min-height: 32px;
   border-radius: var(--radius-sm);
   background: var(--wt-raised);
   transition: background 120ms ease;
@@ -1048,16 +1048,19 @@
     position: static;
   }
   .wt button.shell-wallets-pill {
-    padding: 0 6px;
+    padding: 0 5px;
     gap: 4px;
-    font-size: 11.5px;
+    font-size: 11px;
   }
   .wt .shell-wallet-eq {
-    font-size: 11.5px;
+    font-size: 11px;
   }
   .wt .shell-wallet-pos-badge {
-    padding: 0 5px;
-    font-size: 10px;
+    padding: 0 4px;
+    font-size: 9.5px;
+  }
+  .wt button.shell-wallets-caret {
+    width: 22px;
   }
   .wt .shell-wallet-popover-wrap {
     position: fixed;
@@ -1083,6 +1086,21 @@
   .wt .shell-brand {
     font-size: 16px;
     gap: 5px;
+  }
+  .wt .shell-brand-name {
+    display: none;
+  }
+  .wt .shell-tools {
+    gap: 2px;
+  }
+  .wt .shell-header button.shell-icon {
+    width: 32px;
+    height: 32px;
+    padding: 6px;
+  }
+  .wt .shell-header .shell-demo {
+    padding: 2px 5px;
+    font-size: 10px;
   }
   .wt .shell-instance {
     padding: 0 7px;

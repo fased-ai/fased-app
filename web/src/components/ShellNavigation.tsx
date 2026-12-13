@@ -385,7 +385,7 @@ export function ShellNavigation(_props: { online?: boolean }) {
           height="24"
           className="brand-mark-light"
         />
-        Fased
+        <span className="shell-brand-name">Fased</span>
       </a>
 
       <nav className="shell-top-nav" aria-label={t("Main navigation")}>

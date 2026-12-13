@@ -54,7 +54,7 @@ function compactUsd(val: number): string {
   const abs = Math.abs(val);
   const sign = val < 0 ? "-" : "";
   if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(2)}M`;
-  if (abs >= 100_000) return `${sign}$${(abs / 1_000).toFixed(1)}K`;
+  if (abs >= 10_000) return `${sign}$${(abs / 1_000).toFixed(1)}K`;
   return formatCurrencyUSD(val);
 }
 
