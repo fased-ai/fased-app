@@ -76,12 +76,17 @@
   border-radius: 0;
 }
 
-/* Depth & Rounds rail fills full tile height */
+/* Depth & Rounds rail fills full tile height (always visible in modular panes regardless of data-layout) */
 .wt .fased-mine-root .mine-tg-body.is-kind-depth > .mine-depth-rail {
+  display: flex !important;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
   flex: 1 1 0;
   min-height: 0;
   height: 100%;
   width: 100%;
+  background: var(--wt-surface);
   border-radius: 0;
 }
 
@@ -121,6 +126,20 @@
   overflow: visible;
   height: auto;
   padding: 8px 10px 12px;
+}
+
+.wt .mine-tg-embedded-subpage .wrx-assets-topbar,
+.wt .mine-tg-embedded-subpage .mine-sub-topbar {
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 6px 10px;
+}
+
+.wt .mine-tg-embedded-subpage .wrx-assets-topbar-kpis {
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 6px 12px;
 }
 
 /* Topbar Templates & + Add Pane menus (scoped WEN Rose accent inside #mine) */

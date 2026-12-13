@@ -156,6 +156,9 @@ test("Dashboard loads live command overview, recovers from outage, and enforces 
   await expect(page.getByTestId("overview-mine-bridge-chart")).toBeVisible();
   await expect(page.getByTestId("overview-mine-bridge-composer")).toBeVisible();
   await expect(page.getByTestId("overview-mine-bridge-depth")).toBeVisible();
+  await expect(
+    page.locator('[data-testid="overview-mine-bridge-depth"] .mine-depth-rail'),
+  ).toBeVisible();
 
   await page.getByTestId("overview-templates-btn").click();
   await page.getByTestId("overview-template-overview").click();
