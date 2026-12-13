@@ -143,7 +143,11 @@ export type ChartAdapterHandle = {
   setRangeWindow?: (spanSec: number) => void;
   priceToY: (price: number) => number | null;
   timeToX?: (timeSec: number) => number | null;
-  startLineDragByKey?: (pillKey: string, pointerId: number) => boolean;
+  startLineDragByKey?: (
+    pillKey: string,
+    clientY: number,
+    pointerId: number,
+  ) => boolean;
   finishPendingDrawing?: () => boolean;
   cancelPendingDrawing?: () => boolean;
 };
@@ -890,6 +894,7 @@ export function FasedChartAdapter({
   const activeDragRef = useRef<{
     item: (typeof draggableLinesRef.current)[number];
     pointerId: number;
+    grabOffsetY: number;
   } | null>(null);
   const activeHandleDragRef = useRef<{
     orig: ChartDrawing;
@@ -2169,7 +2174,18 @@ export function FasedChartAdapter({
         if (hit.kind === "drawing") {
           callbacksRef.current.onSelectDrawing?.(hit.id);
         }
-        activeDragRef.current = { item: hit, pointerId: e.pointerId };
+        const hitLineY = candleSeriesRef.current?.priceToCoordinate(
+          hit.currentPrice,
+        );
+        const grabOffsetY =
+          typeof hitLineY === "number" && Number.isFinite(hitLineY)
+            ? localY - hitLineY
+            : 0;
+        activeDragRef.current = {
+          item: hit,
+          pointerId: e.pointerId,
+          grabOffsetY,
+        };
         chart.applyOptions({ handleScroll: false, handleScale: false });
         try {
           el.setPointerCapture(e.pointerId);
@@ -2551,7 +2567,8 @@ export function FasedChartAdapter({
         return;
       }
       const dragTime = resolveTimeAtX(localX);
-      const snapped = resolvePriceAtY(localY, dragTime);
+      const effectiveY = localY - activeDrag.grabOffsetY;
+      const snapped = resolvePriceAtY(effectiveY, dragTime);
       if (snapped === null || snapped === activeDrag.item.currentPrice) return;
       activeDrag.item.currentPrice = snapped;
       const item = activeDrag.item;
@@ -3183,13 +3200,25 @@ export function FasedChartAdapter({
         if (!Number.isFinite(timeSec)) return null;
         return projectTimeToX(chart.timeScale(), candlesRef.current, timeSec);
       },
-      startLineDragByKey: (pillKey: string, pointerId: number) => {
+      startLineDragByKey: (
+        pillKey: string,
+        clientY: number,
+        pointerId: number,
+      ) => {
         if (toolRef.current !== "none") return false;
         const hit = draggableLinesRef.current.find(
           (item) => item.pillKey === pillKey,
         );
         if (!hit) return false;
-        activeDragRef.current = { item: hit, pointerId };
+        const rect = el.getBoundingClientRect();
+        const hitLineY = candleSeriesRef.current?.priceToCoordinate(
+          hit.currentPrice,
+        );
+        const grabOffsetY =
+          typeof hitLineY === "number" && Number.isFinite(hitLineY)
+            ? clientY - rect.top - hitLineY
+            : 0;
+        activeDragRef.current = { item: hit, pointerId, grabOffsetY };
         attachWindowDragListeners();
         chart.applyOptions({ handleScroll: false, handleScale: false });
         try {
