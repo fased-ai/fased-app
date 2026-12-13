@@ -14,6 +14,7 @@ import (
 	"math"
 	"math/big"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -115,6 +116,7 @@ type EVMBalanceResult struct {
 	Address     string            `json:"address"`
 	ChainID     uint64            `json:"chainId"`
 	NetworkName string            `json:"networkName"`
+	RPCHost     string            `json:"rpcHost,omitempty"`
 	BalanceWei  string            `json:"balanceWei"`
 	BalanceETH  string            `json:"balanceEth"`
 	Tokens      []EVMTokenBalance `json:"tokens"`
@@ -157,6 +159,7 @@ type EVMLedgerEntry struct {
 	ID          string `json:"id"`
 	WalletID    string `json:"walletId"`
 	ChainID     uint64 `json:"chainId"`
+	RPCHost     string `json:"rpcHost,omitempty"`
 	TxHash      string `json:"txHash"`
 	ToAddress   string `json:"toAddress"`
 	AssetSymbol string `json:"assetSymbol"`
@@ -165,6 +168,17 @@ type EVMLedgerEntry struct {
 	State       string `json:"state"`
 	ErrorMsg    string `json:"errorMsg,omitempty"`
 	CreatedAt   int64  `json:"createdAt"`
+}
+
+func evmRPCHostLabel(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	if u, err := url.Parse(trimmed); err == nil && u.Hostname() != "" {
+		return strings.ToLower(u.Hostname())
+	}
+	return ""
 }
 
 // EVMRawKeyExport holds sensitive secp256k1 private key hex for local owner backup only.
@@ -1755,6 +1769,7 @@ func (s *Service) FetchEVMBalance(ctx context.Context, walletID string, tokenCon
 		Address:     w.Address,
 		ChainID:     chainID,
 		NetworkName: evmChainName(chainID),
+		RPCHost:     evmRPCHostLabel(usedEndpt),
 		BalanceWei:  balWei.String(),
 		BalanceETH:  FormatBaseUnitsToDecimal(balWei, 18),
 		Tokens:      tokensOut,
@@ -2232,6 +2247,7 @@ func (s *Service) SendEVMTransfer(ctx context.Context, walletID string, req EVMS
 		return EVMLedgerEntry{
 			WalletID:    w.ID,
 			ChainID:     chainID,
+			RPCHost:     evmRPCHostLabel(usedEndpt),
 			ToAddress:   destAddr,
 			AssetSymbol: firstStr(strings.TrimSpace(req.TokenSymbol), "ETH"),
 			AmountRaw:   amountUnits.String(),
@@ -2320,6 +2336,7 @@ func (s *Service) SendEVMTransfer(ctx context.Context, walletID string, req EVMS
 		ID:          entryID,
 		WalletID:    w.ID,
 		ChainID:     chainID,
+		RPCHost:     evmRPCHostLabel(usedEndpt),
 		TxHash:      txHash,
 		ToAddress:   destAddr,
 		AssetSymbol: sym,

@@ -1,6 +1,7 @@
 import "../../pages/NewsWorkspace.css";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  Activity,
   ArrowRight,
   CircleHelp,
   ExternalLink,
@@ -31,6 +32,7 @@ import {
   saveIntelSource,
   saveTriageConfig,
   saveXListConfig,
+  syncIntelSources,
   testIntelConnector,
   toggleDirectoryEntry,
   toggleIntelPack,
@@ -148,6 +150,7 @@ export function NewsDataHubExtras({
   >({});
 
   const [busy, setBusy] = useState(false);
+  const [syncingNow, setSyncingNow] = useState(false);
   const [statusMsg, setStatusMsg] = useState("");
   const [error, setError] = useState("");
 
@@ -547,6 +550,41 @@ export function NewsDataHubExtras({
   );
   const healthyActiveCount =
     activeSources.length - erroredSources.length - coolingSources.length;
+  const totalIngestedItems = useMemo(
+    () => scorecards.reduce((sum, sc) => sum + (sc.itemsIngested || 0), 0),
+    [scorecards],
+  );
+  const medianNewsLagSec = useMemo(() => {
+    const lags = scorecards
+      .map((sc) => sc.medianLagSec)
+      .filter((v) => Number.isFinite(v) && v > 0)
+      .sort((a, b) => a - b);
+    if (lags.length === 0) return 0;
+    return lags[Math.floor(lags.length / 2)];
+  }, [scorecards]);
+  const latestSyncAt = useMemo(
+    () =>
+      activeSources.reduce((mx, src) => Math.max(mx, src.lastSyncAt || 0), 0),
+    [activeSources],
+  );
+  async function onSyncNewsNow() {
+    setSyncingNow(true);
+    setError("");
+    setStatusMsg("");
+    try {
+      await syncIntelSources(core);
+      notifyDataPluginsChanged();
+      onPacksChanged?.();
+      await loadAll();
+      setStatusMsg(t("Synced"));
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Failed to load news settings"),
+      );
+    } finally {
+      setSyncingNow(false);
+    }
+  }
   const activeSearchLower = activeSearch.trim().toLowerCase();
   const filteredActiveSources = activeSearchLower
     ? activeSources.filter(
@@ -562,10 +600,69 @@ export function NewsDataHubExtras({
   return (
     <div className="nws-hub-extras" data-testid="news-data-hub-extras">
       <div
+        className="data-telemetry-card nws-telemetry-card"
+        data-testid="news-fetch-telemetry-card"
+      >
+        <div className="data-telemetry-head">
+          <span className="nws-api-name-row">
+            <Activity size={13} aria-hidden="true" />
+            <strong>{t("Live News Fetch & Health")}</strong>
+          </span>
+          <div className="nws-telemetry-head-right">
+            <span className="mono subtle">
+              {latestSyncAt > 0
+                ? `${Math.max(1, Math.round((nowSec - latestSyncAt) / 60))}m`
+                : "—"}
+            </span>
+            <button
+              type="button"
+              className="secondary"
+              data-testid="news-telemetry-sync-btn"
+              disabled={busy || syncingNow}
+              onClick={() => void onSyncNewsNow()}
+            >
+              <RefreshCw
+                size={12}
+                className={syncingNow ? "spin" : undefined}
+                aria-hidden="true"
+              />
+              <span>{t("Sync now")}</span>
+            </button>
+          </div>
+        </div>
+        <div className="data-telemetry-grid">
+          <div className="data-telemetry-cell">
+            <span className="subtle">{t("Active Feeds")}</span>
+            <strong className="mono">
+              {`${activeSources.length} / ${allSources.length}`}
+            </strong>
+          </div>
+          <div className="data-telemetry-cell">
+            <span className="subtle">{t("Healthy")}</span>
+            <strong className="mono wt-pos">{healthyActiveCount}</strong>
+          </div>
+          <div className="data-telemetry-cell">
+            <span className="subtle">{t("Cooling / Errors")}</span>
+            <strong
+              className={`mono ${erroredSources.length > 0 ? "wt-neg" : ""}`}
+            >
+              {`${coolingSources.length} / ${erroredSources.length}`}
+            </strong>
+          </div>
+          <div className="data-telemetry-cell">
+            <span className="subtle">{t("Items / Median Lag")}</span>
+            <strong className="mono">
+              {`${totalIngestedItems.toLocaleString()} · ${medianNewsLagSec > 0 ? `${Math.round(medianNewsLagSec)}s` : "—"}`}
+            </strong>
+          </div>
+        </div>
+      </div>
+
+      <div
         className="nws-macro-subtabs"
         role="tablist"
         data-testid="macro-hub-tabs"
-        aria-label={t("Macro & News")}
+        aria-label={t("News")}
       >
         {(
           [

@@ -10,6 +10,7 @@ import {
   ClipboardPaste,
   ExternalLink,
   Copy,
+  Shield,
   TerminalSquare,
 } from "../icons";
 import { useUI } from "../ui-preferences";
@@ -30,6 +31,7 @@ import {
 } from "../ai-connection";
 import { ConnectionPicker, AIModelPicker } from "./AIConnectionPickers";
 import { ProviderModelsPanel } from "./ProviderModelsPanel";
+import { ServiceQuotasSection } from "../components/ServiceQuotasSection";
 import { isCompleteSignInCallback } from "../provider-signin-ui";
 
 export { useAIConnection, type Connection, ConnectionPicker, AIModelPicker };
@@ -1813,6 +1815,27 @@ export function AIConnectionSettings({
               onRefresh={() => void change("models-refresh")}
             />
           )}
+          {view?.ref &&
+            core.mode === "ready" &&
+            provider &&
+            provider !== "local" && (
+              <div
+                className="provider-quota-inline"
+                data-testid="ai-provider-inline-quota"
+              >
+                <div className="provider-quota-inline-head">
+                  <Shield size={13} aria-hidden="true" />
+                  <strong>{uiText("Spend & Limits")}</strong>
+                </div>
+                <ServiceQuotasSection
+                  core={core}
+                  category="ai_provider"
+                  serviceIds={[provider]}
+                  compact
+                  t={uiText}
+                />
+              </div>
+            )}
         </section>
       </div>
       {wizardOpen && (

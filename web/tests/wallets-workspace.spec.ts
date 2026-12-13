@@ -873,14 +873,17 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       "Trade-only Exchange API Keys",
     );
 
-    // Dedicated 5th tab RPC & Usage focuses strictly on Helius billing, Per-Engine Solana RPC Quotas, & RPC Quotas (zero DEX/Chart API duplication).
+    // Dedicated 5th tab RPC & Usage focuses strictly on Solana RPC, EVM RPC, & Per-Engine Solana RPC Quotas in a centered 2-col card grid (zero DEX/Chart API duplication).
     await walletsSubbar.getByRole("tab", { name: "RPC & Usage" }).click();
-    await expect(page.getByLabel("RPC & Usage")).toContainText("Helius RPC");
+    await expect(page.getByTestId("usage-solana-rpc-card")).toBeVisible();
+    await expect(page.getByTestId("usage-evm-rpc-card")).toBeVisible();
+    await expect(page.getByTestId("usage-engine-quotas-card")).toBeVisible();
+    await expect(page.getByLabel("RPC & Usage")).toContainText("Solana RPC");
+    await expect(page.getByLabel("RPC & Usage")).toContainText("EVM RPC");
     await expect(page.getByLabel("RPC & Usage")).toContainText(
       "Per-Engine Solana RPC Quotas",
     );
     await expect(page.getByLabel("RPC & Usage")).toContainText("Investigate");
-    await expect(page.getByLabel("RPC & Usage")).toContainText("RPC Quotas");
     await expect(page.getByLabel("RPC & Usage")).not.toContainText(
       "Chart Data Providers",
     );
@@ -902,14 +905,21 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await expect(signerDot).toHaveAttribute("data-status-tone", "ok");
     await expect(signerDot).toHaveAttribute("aria-label", /Ready/);
 
-    // Full-screen #data hub renders all 5 clean sector tabs (AI, Exchanges, Solana, Macro, Storage) with live telemetry & storage tools, excluding moved Chain RPCs and redundant Quotas tab.
+    // Full-screen #data hub renders all 5 clean 1-word sector tabs (AI | Exchanges | Onchain | News | History) with inline provider quotas, live telemetry, and zero legacy Trading API toggles.
     await page.goto(`${url}/#data/exchanges`);
     const dataHub = page.getByTestId("data-apis-hub");
     await expect(dataHub).toBeVisible();
-    for (const subTabId of ["ai", "exchanges", "solana", "macro", "storage"]) {
-      await expect(
-        dataHub.getByTestId(`data-hub-tab-${subTabId}`),
-      ).toBeVisible();
+    const expectedLabels: Record<string, string> = {
+      ai: "AI",
+      exchanges: "Exchanges",
+      solana: "Onchain",
+      macro: "News",
+      storage: "History",
+    };
+    for (const [subTabId, label] of Object.entries(expectedLabels)) {
+      const tabBtn = dataHub.getByTestId(`data-hub-tab-${subTabId}`);
+      await expect(tabBtn).toBeVisible();
+      await expect(tabBtn).toContainText(label);
     }
     await expect(dataHub.getByTestId("data-hub-tab-quotas")).toHaveCount(0);
     await expect(dataHub.getByRole("tab", { name: /Chain RPCs/ })).toHaveCount(
@@ -917,10 +927,19 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     );
     await expect(dataHub.getByTestId("market-recorder-card")).toHaveCount(0);
     await expect(dataHub).not.toContainText("API Quotas & Spend Limits");
+    await expect(dataHub).not.toContainText("Trading API");
     await expect(
       dataHub.getByTestId("data-hub-restore-defaults-btn"),
     ).toBeVisible();
     await expect(dataHub.getByTestId("plugin-telemetry-card")).toBeVisible();
+
+    await dataHub.getByTestId("data-hub-tab-ai").click();
+    await expect(dataHub).not.toContainText("API Quotas & Spend Limits");
+
+    await dataHub.getByTestId("data-hub-tab-macro").click();
+    await expect(
+      dataHub.getByTestId("news-fetch-telemetry-card"),
+    ).toBeVisible();
 
     await dataHub.getByTestId("data-hub-tab-storage").click();
     await expect(dataHub.getByTestId("data-storage-panel")).toBeVisible();
@@ -930,7 +949,7 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await page.goto(`${url}/#wallets/solana`);
     await expect(walletsSubbar).toBeVisible();
 
-    // 1-click Data & APIs trigger in #wallets opens full-screen #data/solana directly with moved Solana DEX providers & scoped quotas.
+    // 1-click Data & APIs trigger in #wallets opens full-screen #data/solana directly with moved Solana DEX providers & inline Usage & Limits.
     await page.getByTestId("wallets-data-apis-btn").click();
     await expect(page).toHaveURL(/#data\/solana$/);
     await expect(dataHub).toBeVisible();
@@ -939,6 +958,7 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       "true",
     );
     await expect(dataHub).toContainText("Birdeye");
+    await expect(dataHub).not.toContainText("Trading API");
     await expect(dataHub.getByTestId("data-solana-quotas-card")).toBeVisible();
     await page.goto(`${url}/#wallets/solana`);
     await expect(walletsSubbar).toBeVisible();

@@ -224,7 +224,7 @@ func (h *HTTPHandler) evmWalletsAPI(w http.ResponseWriter, r *http.Request, toke
 				writeCustodyError(w, err)
 				return
 			}
-			h.store.recordEVMRPCUsage("balance", int64(1+len(tokens)*3))
+			h.store.recordEVMRPCUsage(bal.RPCHost, "balance", int64(1+len(tokens)*3))
 			writeJSON(w, 200, bal)
 
 		case "policy":
@@ -358,7 +358,7 @@ func (h *HTTPHandler) evmWalletsAPI(w http.ResponseWriter, r *http.Request, toke
 				writeCustodyError(w, err)
 				return
 			}
-			h.store.recordEVMRPCUsage("send", 4)
+			h.store.recordEVMRPCUsage(entry.RPCHost, "send", 4)
 			writeJSON(w, 200, map[string]any{"entry": entry})
 
 		case "sign-typed-data":

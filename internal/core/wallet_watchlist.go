@@ -990,7 +990,7 @@ func (s *Store) probeEVMWatchStateForChain(ctx context.Context, addr string, cha
 	if resp.StatusCode != http.StatusOK {
 		return "", 0, fmt.Errorf("evm watch rpc status %d", resp.StatusCode)
 	}
-	s.recordEVMRPCUsage("watch", 1)
+	s.recordEVMRPCUsage(endpoint, "watch", 1)
 
 	var out struct {
 		Result string `json:"result"`

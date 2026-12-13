@@ -10,7 +10,6 @@ import {
   DataPluginsPanel,
   type DataHubSubTab,
 } from "../components/DataPluginsPanel";
-import { ServiceQuotasSection } from "../components/ServiceQuotasSection";
 
 const AIConnectionSettings = lazyWithRetry(() =>
   import("./AIConnection").then((m) => ({ default: m.AIConnectionSettings })),
@@ -19,11 +18,11 @@ const AIConnectionSettings = lazyWithRetry(() =>
 export type DataApisTab = "ai" | DataHubSubTab;
 
 const DATA_TABS: readonly { id: DataApisTab; label: string }[] = [
-  { id: "ai", label: "AI Providers" },
-  { id: "exchanges", label: "Exchanges & Feeds" },
-  { id: "solana", label: "Solana & On-Chain" },
-  { id: "macro", label: "Macro & News" },
-  { id: "storage", label: "Storage & History" },
+  { id: "ai", label: "AI" },
+  { id: "exchanges", label: "Exchanges" },
+  { id: "solana", label: "Onchain" },
+  { id: "macro", label: "News" },
+  { id: "storage", label: "History" },
 ];
 
 function resolveDataTab(rawTab: string): DataApisTab {
@@ -128,13 +127,15 @@ export function DataApisWorkspace() {
           {activeTab === "ai" ? (
             <Suspense fallback={<p role="status">{t("Loading")}</p>}>
               <AIConnectionSettings embedded />
-              <ServiceQuotasSection core={core} category="ai_provider" t={t} />
             </Suspense>
           ) : (
             <DataPluginsPanel
               controlledSubTab={activeTab}
               hideSubTabs
               onOpenWalletsUsage={() => navigate("wallets/usage")}
+              onOpenExecutionWallets={(venue) =>
+                navigate(venue === "solana" ? "wallets/solana" : "wallets/api")
+              }
               onOpenAIProviders={() => navigate("data/ai")}
             />
           )}
@@ -145,10 +146,7 @@ export function DataApisWorkspace() {
         left={
           <span className="wt-tbar-item">
             {t("Data & APIs")} ·{" "}
-            {t(
-              DATA_TABS.find((i) => i.id === activeTab)?.label ??
-                "AI Providers",
-            )}
+            {t(DATA_TABS.find((i) => i.id === activeTab)?.label ?? "AI")}
           </span>
         }
         right={
