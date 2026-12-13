@@ -236,14 +236,14 @@ func (s *Store) checkSolanaRPCQuota(host, method string) error {
 	return nil
 }
 
-func (s *Store) recordEVMRPCUsage(source string, credits int64) {
+func (s *Store) recordEVMRPCUsage(host, source string, credits int64) {
 	if s == nil || credits <= 0 {
 		return
 	}
 	if strings.TrimSpace(source) == "" {
 		source = "evm"
 	}
-	_, _ = s.RecordServiceUsageWithSource(context.Background(), "evm_rpc", source, 0, credits)
+	_, _ = s.RecordServiceUsageWithSourceAndHost(context.Background(), "evm_rpc", source, host, 0, credits)
 }
 
 func (s *Store) checkEVMRPCQuota() error {
@@ -265,6 +265,8 @@ func defaultServiceQuotas(now time.Time) []ServiceQuotaRule {
 		{ServiceID: "openai", Category: "ai_provider", Label: "OpenAI", Unit: "usd", MaxDailyUSD: 20, MaxMonthlyUSD: 250, MaxRequestsPerMin: 60, FailClosed: true, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
 		{ServiceID: "anthropic", Category: "ai_provider", Label: "Anthropic", Unit: "usd", MaxDailyUSD: 20, MaxMonthlyUSD: 250, MaxRequestsPerMin: 60, FailClosed: true, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
 		{ServiceID: "google", Category: "ai_provider", Label: "Google Gemini", Unit: "usd", MaxDailyUSD: 15, MaxMonthlyUSD: 200, MaxRequestsPerMin: 60, FailClosed: true, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "deepseek", Category: "ai_provider", Label: "DeepSeek", Unit: "usd", MaxDailyUSD: 15, MaxMonthlyUSD: 200, MaxRequestsPerMin: 60, FailClosed: true, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "xai", Category: "ai_provider", Label: "xAI (Grok)", Unit: "usd", MaxDailyUSD: 15, MaxMonthlyUSD: 200, MaxRequestsPerMin: 60, FailClosed: true, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
 		{ServiceID: "openrouter", Category: "ai_provider", Label: "OpenRouter", Unit: "usd", MaxDailyUSD: 15, MaxMonthlyUSD: 200, MaxRequestsPerMin: 60, FailClosed: true, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
 		{ServiceID: "helius", Category: "data_api", Label: "Solana RPC", Unit: "credits", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
 		{ServiceID: "evm_rpc", Category: "data_api", Label: "EVM RPC", Unit: "requests", FreePublic: true, DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},

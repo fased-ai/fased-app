@@ -88,13 +88,16 @@ func TestHyperliquidMultiAccountsAndFillsFundingPortfolio(t *testing.T) {
 		t.Fatalf("expected >= 1 portfolio periods, got %+v", pfOut)
 	}
 
-	// 3. Verify recordSolanaRPCUsage stores hostname-only ByHost attribution without query/API key leaks.
+	// 3. Verify recordSolanaRPCUsage & recordEVMRPCUsage store hostname-only ByHost attribution without query/API key leaks.
 	st.recordSolanaRPCUsage("https://devnet.helius-rpc.com/?api-key=super-secret-123", "getBalance", 5)
 	st.recordSolanaRPCUsage("https://api.mainnet-beta.solana.com", "getAssetsByOwner", 10)
+	st.recordEVMRPCUsage("https://arb-mainnet.g.alchemy.com/v2/super-secret-evm-key", "balance", 3)
+	st.recordEVMRPCUsage("https://ethereum-rpc.publicnode.com", "watch", 2)
 	quotas, qErr := st.ListServiceQuotas(ctx)
 	if qErr != nil {
 		t.Fatalf("ListServiceQuotas: %v", qErr)
 	}
+	sawEvmHost := false
 	for _, q := range quotas {
 		if q.ServiceID == "helius" {
 			if q.ByHost["devnet.helius-rpc.com"] != 5 || q.ByHost["api.mainnet-beta.solana.com"] != 10 {
@@ -106,6 +109,20 @@ func TestHyperliquidMultiAccountsAndFillsFundingPortfolio(t *testing.T) {
 				}
 			}
 		}
+		if q.ServiceID == "evm_rpc" {
+			sawEvmHost = true
+			if q.ByHost["arb-mainnet.g.alchemy.com"] != 3 || q.ByHost["ethereum-rpc.publicnode.com"] != 2 {
+				t.Fatalf("unexpected evm_rpc ByHost attribution: %+v", q.ByHost)
+			}
+			for hostKey := range q.ByHost {
+				if hostKey == "super-secret-evm-key" || hostKey != sanitizeRPCHostLabel(hostKey) {
+					t.Fatalf("secret or unsanitized host in evm_rpc ByHost: %q", hostKey)
+				}
+			}
+		}
+	}
+	if !sawEvmHost {
+		t.Fatalf("expected evm_rpc quota rule with ByHost attribution")
 	}
 
 	// 4. Verify multi-project Helius RPC credentials, creditsRemaining/pctRemaining/lowAlert computation & delete.

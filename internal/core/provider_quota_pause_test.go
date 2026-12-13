@@ -176,7 +176,7 @@ func TestDataAPIQuotasDefaultUnlimitedAndMeteringBreakdown(t *testing.T) {
 	}
 
 	s.recordSolanaRPCUsage("https://api.mainnet-beta.solana.com", "getAssetsByOwner", 10)
-	s.recordEVMRPCUsage("balance", 4)
+	s.recordEVMRPCUsage("https://ethereum-rpc.publicnode.com", "balance", 4)
 	after, err := s.ListServiceQuotas(ctx)
 	if err != nil {
 		t.Fatal(err)

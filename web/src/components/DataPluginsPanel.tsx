@@ -46,10 +46,10 @@ import { NewsDataHubExtras } from "./news/NewsDataHubExtras";
 export type DataHubSubTab = "exchanges" | "solana" | "macro" | "storage";
 
 const SUB_TABS: { id: DataHubSubTab; label: string }[] = [
-  { id: "exchanges", label: "Exchanges & Feeds" },
-  { id: "solana", label: "Solana & On-Chain" },
-  { id: "macro", label: "Macro & News" },
-  { id: "storage", label: "Storage & History" },
+  { id: "exchanges", label: "Exchanges" },
+  { id: "solana", label: "Onchain" },
+  { id: "macro", label: "News" },
+  { id: "storage", label: "History" },
 ];
 
 const MARKET_STORAGE_VENUES = new Set([
@@ -66,18 +66,17 @@ const MARKET_STORAGE_VENUES = new Set([
   "custom",
 ]);
 
-const SOLANA_QUOTA_IDS = [
-  "geckoterminal",
-  "dexscreener",
-  "jupiter",
-  "rugcheck",
-  "birdeye",
-  "coingecko_pro",
-  "mobula",
-  "goplus",
-  "defillama",
-  "btc_onchain",
-];
+const ONCHAIN_PLUGIN_QUOTA_IDS: Record<string, string[]> = {
+  solana: ["jupiter", "dexscreener"],
+  geckoterminal_dex: ["geckoterminal"],
+  rugcheck: ["rugcheck"],
+  birdeye: ["birdeye"],
+  coingecko_pro: ["coingecko_pro"],
+  mobula: ["mobula"],
+  goplus: ["goplus"],
+  defillama: ["defillama"],
+  btc_onchain: ["btc_onchain"],
+};
 
 const MACRO_QUOTA_IDS = [
   "cftc_cot",
@@ -134,12 +133,14 @@ export function DataPluginsPanel({
   controlledSubTab,
   hideSubTabs = false,
   onOpenWalletsUsage,
+  onOpenExecutionWallets,
   onOpenAIProviders,
 }: {
   initialSubTab?: string;
   controlledSubTab?: DataHubSubTab;
   hideSubTabs?: boolean;
   onOpenWalletsUsage?: () => void;
+  onOpenExecutionWallets?: (venue: string) => void;
   onOpenAIProviders?: () => void;
 }) {
   const { t } = useUI();
@@ -653,7 +654,7 @@ export function DataPluginsPanel({
             <div className="settings-modal-row">
               <span className="nws-api-name-row">
                 <Shield size={14} aria-hidden="true" />
-                <strong>{t("Macro & News Quotas")}</strong>
+                <strong>{t("News & Macro Usage")}</strong>
               </span>
             </div>
             <ServiceQuotasSection
@@ -916,44 +917,52 @@ export function DataPluginsPanel({
                     </div>
                   )}
 
-                  {activePlugin.supportsTrading && (
+                  {(activePlugin.id === "hyperliquid" ||
+                    activePlugin.id === "lighter" ||
+                    activePlugin.id === "solana") && (
                     <div className="settings-modal-row">
-                      <span>{t("Trading API")}</span>
-                      <ToggleSwitch
-                        checked={activePlugin.tradingEnabled}
-                        disabled={busy}
-                        hideLabel
-                        label={`${t("Trading API")} ${activePlugin.name}`}
-                        onChange={(v) => {
-                          setBusy(true);
-                          setError("");
-                          void stepUp
-                            .runWithStepUp(
-                              "data-plugin",
-                              "*",
-                              async (stepUpToken) => {
-                                await updateDataPlugin(
-                                  core,
-                                  activePlugin.id,
-                                  { tradingEnabled: v },
-                                  stepUpToken,
-                                );
-                                notifyDataPluginsChanged();
-                                await load();
-                              },
-                            )
-                            .catch((err) =>
-                              setError(
-                                err instanceof Error
-                                  ? err.message
-                                  : "Update failed",
-                              ),
-                            )
-                            .finally(() => setBusy(false));
-                        }}
-                      />
+                      <span>{t("Execution Wallets")}</span>
+                      {onOpenExecutionWallets || onOpenWalletsUsage ? (
+                        <button
+                          type="button"
+                          className="wt-btn-soft"
+                          data-testid="plugin-manage-wallets-btn"
+                          onClick={() =>
+                            onOpenExecutionWallets
+                              ? onOpenExecutionWallets(activePlugin.id)
+                              : onOpenWalletsUsage?.()
+                          }
+                        >
+                          <span>{t("Manage in Wallets")}</span>
+                          <ExternalLink size={11} aria-hidden="true" />
+                        </button>
+                      ) : (
+                        <span className="subtle">
+                          {t("Managed in Wallets")}
+                        </span>
+                      )}
                     </div>
                   )}
+
+                  {subTab === "solana" &&
+                    ONCHAIN_PLUGIN_QUOTA_IDS[activePlugin.id] && (
+                      <div
+                        className="data-inline-quota-card"
+                        data-testid="data-solana-quotas-card"
+                      >
+                        <div className="provider-quota-inline-head">
+                          <Shield size={13} aria-hidden="true" />
+                          <strong>{t("Usage & Limits")}</strong>
+                        </div>
+                        <ServiceQuotasSection
+                          core={core}
+                          category="data_api"
+                          serviceIds={ONCHAIN_PLUGIN_QUOTA_IDS[activePlugin.id]}
+                          compact
+                          t={t}
+                        />
+                      </div>
+                    )}
 
                   <label>
                     {t("Endpoint")}
@@ -1018,28 +1027,6 @@ export function DataPluginsPanel({
               )}
             </div>
           </div>
-
-          {subTab === "solana" && (
-            <div
-              className="settings-modal-card"
-              data-testid="data-solana-quotas-card"
-            >
-              <div className="settings-modal-row">
-                <span className="nws-api-name-row">
-                  <Shield size={14} aria-hidden="true" />
-                  <strong>{t("Solana & On-Chain Quotas")}</strong>
-                </span>
-              </div>
-              <ServiceQuotasSection
-                core={core}
-                category="data_api"
-                serviceIds={SOLANA_QUOTA_IDS}
-                configuredPluginIds={configuredKeySet}
-                compact
-                t={t}
-              />
-            </div>
-          )}
         </>
       )}
 

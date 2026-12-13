@@ -249,13 +249,16 @@ export function WalletUsageApisPanel({
       )}
 
       <div className="wt-usage-cards">
-        <div className="wt-wcard wt-helius-card">
+        <div
+          className="wt-wcard wt-usage-rpc-card wt-helius-card"
+          data-testid="usage-solana-rpc-card"
+        >
           <div className="wt-helius-sync-bar">
             <div className="wt-helius-sync-left">
               <Activity size={14} aria-hidden="true" />
-              <h3>{t("Helius RPC")}</h3>
+              <h3>{t("Solana RPC")}</h3>
               {!heliusUsage?.configured && (
-                <span className="f-pill">{t("Not connected")}</span>
+                <span className="f-pill">{t("Public / Custom")}</span>
               )}
               {heliusLowWarn && (
                 <span className="wt-notice-warn">
@@ -283,7 +286,7 @@ export function WalletUsageApisPanel({
                 onClick={() => setHeliusModalOpen(true)}
               >
                 <Plus size={13} aria-hidden="true" />
-                <span>{t("Add Project")}</span>
+                <span>{t("Helius")}</span>
               </button>
               {heliusUsage?.configured && (
                 <button
@@ -297,6 +300,14 @@ export function WalletUsageApisPanel({
               )}
             </div>
           </div>
+
+          <ServiceQuotasSection
+            core={core}
+            category="data_api"
+            serviceIds={["helius"]}
+            compact
+            t={t}
+          />
 
           {heliusUsage?.configured && heliusProjects.length > 0 && (
             <div className="wt-helius-project-list">
@@ -343,6 +354,37 @@ export function WalletUsageApisPanel({
               })}
             </div>
           )}
+        </div>
+
+        <div
+          className="wt-wcard wt-usage-rpc-card"
+          data-testid="usage-evm-rpc-card"
+        >
+          <div className="wt-wcard-head">
+            <div className="wt-wcard-title">
+              <Shield size={14} aria-hidden="true" />
+              <h3>{t("EVM RPC")}</h3>
+            </div>
+            {onOpenDataHub && (
+              <button
+                type="button"
+                className="wt-btn-soft"
+                data-testid="usage-open-data-hub-btn"
+                onClick={onOpenDataHub}
+              >
+                <Database size={13} aria-hidden="true" />
+                <span>{t("Market & On-Chain APIs")}</span>
+                <ExternalLink size={11} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+          <ServiceQuotasSection
+            core={core}
+            category="data_api"
+            serviceIds={["evm_rpc"]}
+            compact
+            t={t}
+          />
         </div>
       </div>
 
@@ -503,7 +545,7 @@ export function WalletUsageApisPanel({
         </Dialog>
       )}
 
-      <div className="wt-wcard">
+      <div className="wt-wcard" data-testid="usage-engine-quotas-card">
         <div className="wt-wcard-head">
           <div className="wt-wcard-title">
             <Shield size={14} aria-hidden="true" />
@@ -531,80 +573,56 @@ export function WalletUsageApisPanel({
             const capVal = engineCaps[def.key] ?? "";
             return (
               <div key={def.key} className="wt-engine-quota-row">
-                <strong>{t(def.label)}</strong>
-                <span className="f-mono wt-wmeta-note">
-                  {`${used.toLocaleString()} ${t("credits today")}`}
-                  {Number(capVal) > 0
-                    ? ` / ${Number(capVal).toLocaleString()}`
-                    : ` · ${t("Unlimited")}`}
-                </span>
-                <input
-                  type="number"
-                  min={0}
-                  step={100}
-                  className="wt-engine-cap-input"
-                  aria-label={`${t(def.label)} ${t("daily cap")}`}
-                  placeholder={t("Unlimited")}
-                  value={capVal}
-                  onChange={(e) =>
-                    setEngineCaps((prev) => ({
-                      ...prev,
-                      [def.key]: e.target.value,
-                    }))
-                  }
-                />
-                <button
-                  type="button"
-                  className="f-icon-btn"
-                  disabled={busy || !heliusQuota}
-                  data-tooltip={
-                    isPaused ? t("Resume engine") : t("Pause engine")
-                  }
-                  aria-label={
-                    isPaused
-                      ? `${t("Resume")} ${t(def.label)}`
-                      : `${t("Pause")} ${t(def.label)}`
-                  }
-                  onClick={() => void handleToggleEnginePause(def.key)}
-                >
-                  {isPaused ? (
-                    <Play size={12} aria-hidden="true" />
-                  ) : (
-                    <Pause size={12} aria-hidden="true" />
-                  )}
-                </button>
+                <div className="wt-engine-quota-meta">
+                  <strong>{t(def.label)}</strong>
+                  <span className="f-mono wt-wmeta-note">
+                    {`${used.toLocaleString()} ${t("credits today")}`}
+                    {Number(capVal) > 0
+                      ? ` / ${Number(capVal).toLocaleString()}`
+                      : ` · ${t("Unlimited")}`}
+                  </span>
+                </div>
+                <div className="wt-engine-quota-controls">
+                  <input
+                    type="number"
+                    min={0}
+                    step={100}
+                    className="wt-engine-cap-input"
+                    aria-label={`${t(def.label)} ${t("daily cap")}`}
+                    placeholder={t("Unlimited")}
+                    value={capVal}
+                    onChange={(e) =>
+                      setEngineCaps((prev) => ({
+                        ...prev,
+                        [def.key]: e.target.value,
+                      }))
+                    }
+                  />
+                  <button
+                    type="button"
+                    className="f-icon-btn"
+                    disabled={busy || !heliusQuota}
+                    data-tooltip={
+                      isPaused ? t("Resume engine") : t("Pause engine")
+                    }
+                    aria-label={
+                      isPaused
+                        ? `${t("Resume")} ${t(def.label)}`
+                        : `${t("Pause")} ${t(def.label)}`
+                    }
+                    onClick={() => void handleToggleEnginePause(def.key)}
+                  >
+                    {isPaused ? (
+                      <Play size={12} aria-hidden="true" />
+                    ) : (
+                      <Pause size={12} aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
               </div>
             );
           })}
         </div>
-      </div>
-
-      <div className="wt-wcard">
-        <div className="wt-wcard-head">
-          <div className="wt-wcard-title">
-            <Shield size={14} aria-hidden="true" />
-            <h3>{t("RPC Quotas")}</h3>
-          </div>
-          {onOpenDataHub && (
-            <button
-              type="button"
-              className="wt-btn-soft"
-              data-testid="usage-open-data-hub-btn"
-              onClick={onOpenDataHub}
-            >
-              <Database size={13} aria-hidden="true" />
-              <span>{t("Market & On-Chain APIs")}</span>
-              <ExternalLink size={11} aria-hidden="true" />
-            </button>
-          )}
-        </div>
-        <ServiceQuotasSection
-          core={core}
-          category="data_api"
-          serviceIds={["helius", "evm_rpc"]}
-          compact
-          t={t}
-        />
       </div>
     </section>
   );
