@@ -15,7 +15,6 @@ import {
   fetchTrades,
   formatCompactVolume,
   formatMarketPrice,
-  matchInstrumentSymbol,
   SOL_NATIVE_MINT,
   TAPE_SUPPORTED_VENUES,
   type CompositeSnapshot,
@@ -39,6 +38,11 @@ import type {
 import { livePriceStore, useLivePrice } from "../../live-price-store";
 import { CompositeTabView, OptionsGexTabView } from "./OrderflowAnalyticsTabs";
 import { SolanaTokenAuditPanel } from "./SolanaTokenAuditPanel";
+import {
+  collectOrderbookOwnItems,
+  matchOrderbookRowOwnOrders,
+  type OrderbookRowOwnMatch,
+} from "./trader-edge-helpers";
 
 export type LockedOrderflowView = "dom" | "tape" | "composite" | "options";
 
@@ -150,6 +154,8 @@ export const OrderflowPane = memo(function OrderflowPane({
   pendingCancelIds,
   onChangeTab,
   onPickPrice,
+  onCancelVenueOrder,
+  onCancelTradePlan,
 }: {
   venue: string;
   hlNetwork?: "mainnet" | "testnet";
@@ -178,6 +184,8 @@ export const OrderflowPane = memo(function OrderflowPane({
   pendingCancelIds?: ReadonlySet<string>;
   onChangeTab: (tab: OrderflowTab) => void;
   onPickPrice?: (price: number, side: "buy" | "sell") => void;
+  onCancelVenueOrder?: (orderId: string, symbol: string) => void;
+  onCancelTradePlan?: (planId: string) => void;
   onSelectSymbol?: (venue: string, symbol: string) => void;
 }) {
   const { t } = useUI();
@@ -852,66 +860,37 @@ export const OrderflowPane = memo(function OrderflowPane({
             depthLimit,
           );
           const halfBand = Math.max(baseStep * domGroupMult * 0.5, 1e-9);
-          const symMatch = (targetSym: string) =>
-            matchInstrumentSymbol(venue, symbol, targetSym);
-          const activeMarkers: {
-            price: number;
-            tag: string;
-            isBuy: boolean;
-          }[] = [];
-          for (const p of paperPositions) {
-            if (p.status === "open" && p.quantity > 0 && symMatch(p.symbol)) {
-              activeMarkers.push({
-                price: p.entryPrice,
-                tag: `POS ${p.side === "buy" ? "L" : "S"}`,
-                isBuy: p.side === "buy",
-              });
+          const ownItems = collectOrderbookOwnItems({
+            venue,
+            symbol,
+            paperPositions,
+            venuePositions,
+            venueOrders,
+            tradePlans,
+            pendingCancelIds,
+          });
+          const matchOwnAt = (
+            px: number,
+            rowSide: "bid" | "ask",
+          ): OrderbookRowOwnMatch | null =>
+            matchOrderbookRowOwnOrders(px, halfBand, ownItems, rowSide);
+          const handleCancelOwn = (own: OrderbookRowOwnMatch) => {
+            const target = own.cancellableOrder;
+            if (!target?.orderId) return;
+            if (target.kind === "venue_order") {
+              onCancelVenueOrder?.(target.orderId, target.symbol);
+            } else if (target.kind === "trade_plan") {
+              onCancelTradePlan?.(target.orderId);
             }
-          }
-          for (const vp of venuePositions) {
-            if (vp.quantity > 0 && symMatch(vp.symbol)) {
-              const isBuy = vp.side.toLowerCase() === "long";
-              activeMarkers.push({
-                price: vp.entryPrice,
-                tag: `POS ${isBuy ? "L" : "S"}`,
-                isBuy,
-              });
-            }
-          }
-          for (const vo of venueOrders) {
-            if (
-              vo.price > 0 &&
-              symMatch(vo.symbol) &&
-              !pendingCancelIds?.has(String(vo.orderId))
-            ) {
-              activeMarkers.push({
-                price: vo.price,
-                tag: `LMT ${vo.side === "buy" ? "B" : "S"}`,
-                isBuy: vo.side === "buy",
-              });
-            }
-          }
-          for (const pl of tradePlans) {
-            const planPx = pl.entryPrice ?? pl.triggerPrice ?? 0;
-            const isOpenPlan =
-              pl.status === "active" ||
-              pl.status === "pending" ||
-              pl.status === "queued";
-            if (
-              planPx > 0 &&
-              isOpenPlan &&
-              symMatch(pl.symbol) &&
-              !pendingCancelIds?.has(pl.id)
-            ) {
-              activeMarkers.push({
-                price: planPx,
-                tag: `LMT ${pl.side === "buy" ? "B" : "S"}`,
-                isBuy: pl.side === "buy",
-              });
-            }
-          }
-          const badgeAt = (px: number) =>
-            activeMarkers.find((m) => Math.abs(m.price - px) <= halfBand);
+          };
+          const canCancelOwn = (own: OrderbookRowOwnMatch | null): boolean => {
+            const target = own?.cancellableOrder;
+            if (!target?.orderId) return false;
+            if (target.kind === "venue_order")
+              return Boolean(onCancelVenueOrder);
+            if (target.kind === "trade_plan") return Boolean(onCancelTradePlan);
+            return false;
+          };
 
           const toUnit = (sz: number, px: number) =>
             domUnitMode === "usd" ? sz * px : sz;
@@ -1114,37 +1093,62 @@ export const OrderflowPane = memo(function OrderflowPane({
                         const lvlPct = Math.min(100, (lvlVal / maxLvl) * 100);
                         const dispVal =
                           domDepthMode === "cum" ? cumVal : lvlVal;
-                        const marker = badgeAt(lv.price);
+                        const ownMatch = matchOwnAt(lv.price, "ask");
+                        const showCancel = canCancelOwn(ownMatch);
                         return (
-                          <button
-                            type="button"
+                          <div
                             key={`va-${lv.price}`}
-                            className="trd-dom-pro-row is-ask mono"
-                            title={t("Limit Sell")}
-                            onClick={() => onPickPrice?.(lv.price, "sell")}
+                            className={`trd-dom-pro-row-wrap is-ask${ownMatch?.hasRestingOrder ? " is-own-order" : ownMatch ? " is-own-pos" : ""}`}
                           >
-                            <span
-                              className="trd-dom-pro-bar-cum is-ask"
-                              style={{ width: `${cumPct}%` }}
-                            />
-                            <span
-                              className="trd-dom-pro-bar-lvl is-ask"
-                              style={{ width: `${lvlPct}%` }}
-                            />
-                            <span className="trd-dom-pro-sz">
-                              {fmtAmt(dispVal)}
-                            </span>
-                            <span className="trd-dom-pro-px">
-                              {marker && (
-                                <em
-                                  className={`trd-dom-badge ${marker.isBuy ? "is-buy" : "is-sell"}`}
-                                >
-                                  {marker.tag}
-                                </em>
-                              )}
-                              <span>{formatMarketPrice(lv.price)}</span>
-                            </span>
-                          </button>
+                            <button
+                              type="button"
+                              className="trd-dom-pro-row is-ask mono"
+                              title={t("Limit Sell")}
+                              onClick={() => onPickPrice?.(lv.price, "sell")}
+                            >
+                              <span
+                                className="trd-dom-pro-bar-cum is-ask"
+                                style={{ width: `${cumPct}%` }}
+                              />
+                              <span
+                                className="trd-dom-pro-bar-lvl is-ask"
+                                style={{ width: `${lvlPct}%` }}
+                              />
+                              <span className="trd-dom-pro-sz">
+                                {fmtAmt(dispVal)}
+                              </span>
+                              <span className="trd-dom-pro-px">
+                                {ownMatch && (
+                                  <em
+                                    className={`trd-dom-badge ${ownMatch.isBuy ? "is-buy" : "is-sell"}`}
+                                    data-testid={
+                                      ownMatch.hasRestingOrder
+                                        ? "dom-own-order-badge"
+                                        : "dom-own-pos-badge"
+                                    }
+                                  >
+                                    {ownMatch.badgeLabel}
+                                  </em>
+                                )}
+                                <span>{formatMarketPrice(lv.price)}</span>
+                              </span>
+                            </button>
+                            {showCancel && ownMatch && (
+                              <button
+                                type="button"
+                                className="trd-dom-cancel-btn"
+                                data-testid="dom-cancel-order-btn"
+                                aria-label={`${t("Cancel order")} ${ownMatch.badgeLabel}`}
+                                title={t("Cancel order")}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleCancelOwn(ownMatch);
+                                }}
+                              >
+                                ×
+                              </button>
+                            )}
+                          </div>
                         );
                       })}
                     </div>
@@ -1171,37 +1175,62 @@ export const OrderflowPane = memo(function OrderflowPane({
                         const lvlPct = Math.min(100, (lvlVal / maxLvl) * 100);
                         const dispVal =
                           domDepthMode === "cum" ? cumVal : lvlVal;
-                        const marker = badgeAt(lv.price);
+                        const ownMatch = matchOwnAt(lv.price, "bid");
+                        const showCancel = canCancelOwn(ownMatch);
                         return (
-                          <button
-                            type="button"
+                          <div
                             key={`vb-${lv.price}`}
-                            className="trd-dom-pro-row is-bid mono"
-                            title={t("Limit Buy")}
-                            onClick={() => onPickPrice?.(lv.price, "buy")}
+                            className={`trd-dom-pro-row-wrap is-bid${ownMatch?.hasRestingOrder ? " is-own-order" : ownMatch ? " is-own-pos" : ""}`}
                           >
-                            <span
-                              className="trd-dom-pro-bar-cum is-bid"
-                              style={{ width: `${cumPct}%` }}
-                            />
-                            <span
-                              className="trd-dom-pro-bar-lvl is-bid"
-                              style={{ width: `${lvlPct}%` }}
-                            />
-                            <span className="trd-dom-pro-sz">
-                              {fmtAmt(dispVal)}
-                            </span>
-                            <span className="trd-dom-pro-px">
-                              {marker && (
-                                <em
-                                  className={`trd-dom-badge ${marker.isBuy ? "is-buy" : "is-sell"}`}
-                                >
-                                  {marker.tag}
-                                </em>
-                              )}
-                              <span>{formatMarketPrice(lv.price)}</span>
-                            </span>
-                          </button>
+                            <button
+                              type="button"
+                              className="trd-dom-pro-row is-bid mono"
+                              title={t("Limit Buy")}
+                              onClick={() => onPickPrice?.(lv.price, "buy")}
+                            >
+                              <span
+                                className="trd-dom-pro-bar-cum is-bid"
+                                style={{ width: `${cumPct}%` }}
+                              />
+                              <span
+                                className="trd-dom-pro-bar-lvl is-bid"
+                                style={{ width: `${lvlPct}%` }}
+                              />
+                              <span className="trd-dom-pro-sz">
+                                {fmtAmt(dispVal)}
+                              </span>
+                              <span className="trd-dom-pro-px">
+                                {ownMatch && (
+                                  <em
+                                    className={`trd-dom-badge ${ownMatch.isBuy ? "is-buy" : "is-sell"}`}
+                                    data-testid={
+                                      ownMatch.hasRestingOrder
+                                        ? "dom-own-order-badge"
+                                        : "dom-own-pos-badge"
+                                    }
+                                  >
+                                    {ownMatch.badgeLabel}
+                                  </em>
+                                )}
+                                <span>{formatMarketPrice(lv.price)}</span>
+                              </span>
+                            </button>
+                            {showCancel && ownMatch && (
+                              <button
+                                type="button"
+                                className="trd-dom-cancel-btn"
+                                data-testid="dom-cancel-order-btn"
+                                aria-label={`${t("Cancel order")} ${ownMatch.badgeLabel}`}
+                                title={t("Cancel order")}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleCancelOwn(ownMatch);
+                                }}
+                              >
+                                ×
+                              </button>
+                            )}
+                          </div>
                         );
                       })}
                     </div>

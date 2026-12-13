@@ -4025,4 +4025,7 @@ export const trCopy: Record<string, string> = {
   "Saved to Journal Ideas": "Günlük Fikirlerine kaydedildi",
   "Unable to save Journal Idea": "Günlük Fikri kaydedilemedi",
   "Preview chart snapshot": "Grafik görüntüsünü önizle",
+  "Options Levels": "Opsiyon Seviyeleri",
+  "Move SL to breakeven": "SL'yi başabaş noktasına taşı",
+  "Cancel order": "Emri iptal et",
 };

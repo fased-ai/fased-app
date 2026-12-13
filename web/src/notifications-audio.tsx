@@ -41,6 +41,8 @@ let sharedAudioCtx: AudioContext | null = null;
 let lastPlayedAtMs = 0;
 let unlockBound = false;
 let masterVolumeGain = 0.7;
+let executionSoundEnabled = true;
+let executionSoundPreset: TradingSoundKind = "fill";
 
 export function setTradingSoundVolume(volumePct: number): void {
   const n = Number.isFinite(volumePct) ? volumePct : 70;
@@ -49,6 +51,35 @@ export function setTradingSoundVolume(volumePct: number): void {
 
 export function getTradingSoundVolume(): number {
   return Math.round(masterVolumeGain * 100);
+}
+
+export function setTradingExecutionSoundPreset(preset: TradingSoundKind): void {
+  executionSoundPreset = preset;
+}
+
+export function getTradingExecutionSoundPreset(): TradingSoundKind {
+  return executionSoundPreset;
+}
+
+export function setTradingExecutionSoundEnabled(enabled: boolean): void {
+  executionSoundEnabled = Boolean(enabled);
+}
+
+export function isTradingExecutionSoundEnabled(): boolean {
+  return executionSoundEnabled;
+}
+
+export function resolveNotificationSoundKind(opts: {
+  sound?: TradingSoundKind;
+  source?: string;
+  category?: string;
+}): TradingSoundKind | null {
+  if (!opts.sound) return null;
+  if (opts.source === "trade" && opts.sound === "fill") {
+    if (!executionSoundEnabled) return null;
+    return executionSoundPreset;
+  }
+  return opts.sound;
 }
 
 function bindAudioGestureUnlock(): void {
@@ -91,11 +122,17 @@ function getAudioContext(): AudioContext | null {
 export function playTradingSound(
   kind: TradingSoundKind,
   mode: SoundMode = "all",
-  { force = false, volumePct }: { force?: boolean; volumePct?: number } = {},
+  {
+    force = false,
+    volumePct,
+    isImportant = false,
+  }: { force?: boolean; volumePct?: number; isImportant?: boolean } = {},
 ): void {
   if (!force) {
     if (mode === "muted") return;
-    if (mode === "important" && !IMPORTANT_KINDS.has(kind)) return;
+    if (mode === "important" && !isImportant && !IMPORTANT_KINDS.has(kind)) {
+      return;
+    }
   }
   const effectiveVol =
     typeof volumePct === "number" && Number.isFinite(volumePct)

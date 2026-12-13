@@ -19,9 +19,11 @@ import {
   fetchVenueAccountBalance,
   fetchVenueAccountOpenOrders,
   fetchVenueAccountPositions,
+  fetchVenueAccountSubAccounts,
   fetchWalletBalancesSummary,
   listVenueAccounts,
   listWallets,
+  type HyperliquidSubAccountSummary,
   type SolanaWallet,
   type VenueAccountPublic,
   type VenueOpenOrder,
@@ -33,6 +35,7 @@ import { listEVMWallets, type EVMWallet } from "../evm-wallets";
 type HydratedVenueDetail = {
   positions: VenuePosition[];
   orders: VenueOpenOrder[];
+  subaccounts: HyperliquidSubAccountSummary[];
 };
 
 const SELECTED_ACCOUNT_STORAGE_KEY = "fased.trade.selectedAccount.v1";
@@ -87,6 +90,7 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
   const [selectedAccountId, setSelectedAccountId] = useState<string>(() =>
     readSelectedAccountId(),
   );
+  const [selectedVaultAddress, setSelectedVaultAddress] = useState<string>("");
   const [paperAccount, setPaperAccount] = useState<TradePaperAccount | null>(
     null,
   );
@@ -200,7 +204,7 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
         }
         const accounts = venueAccountsRef.current;
         const venuePromises = accounts.map(async (acct) => {
-          const [balRes, posRes, ordRes] = await Promise.all([
+          const [balRes, posRes, ordRes, subRes] = await Promise.all([
             force
               ? fetchVenueAccountBalance(reqCore, acct.id).catch(() => null)
               : Promise.resolve(null),
@@ -212,12 +216,23 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
               orders: [] as VenueOpenOrder[],
               count: 0,
             })),
+            acct.accountType === "hyperliquid_api" ||
+            acct.accountType === "lighter_api"
+              ? fetchVenueAccountSubAccounts(reqCore, acct.id).catch(() => ({
+                  subaccounts: [] as HyperliquidSubAccountSummary[],
+                  count: 0,
+                }))
+              : Promise.resolve({
+                  subaccounts: [] as HyperliquidSubAccountSummary[],
+                  count: 0,
+                }),
           ]);
           return {
             id: acct.id,
             updatedAccount: balRes?.account ?? null,
             positions: posRes.positions ?? [],
             orders: ordRes.orders ?? [],
+            subaccounts: subRes.subaccounts ?? [],
           };
         });
         const solPromise =
@@ -233,7 +248,11 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
         const nextHydrated: Record<string, HydratedVenueDetail> = {};
         const updatedMap = new Map<string, VenueAccountPublic>();
         for (const r of venueResults) {
-          nextHydrated[r.id] = { positions: r.positions, orders: r.orders };
+          nextHydrated[r.id] = {
+            positions: r.positions,
+            orders: r.orders,
+            subaccounts: r.subaccounts,
+          };
           if (r.updatedAccount) {
             updatedMap.set(r.id, r.updatedAccount);
           }
@@ -505,12 +524,21 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
     [evmWallets],
   );
 
-  const handleSelectTradeAccount = (accountId: string) => {
+  const handleSelectTradeAccount = (
+    accountId: string,
+    vaultAddress?: string,
+  ) => {
+    const cleanVault = (vaultAddress ?? "").trim();
     setSelectedAccountId(accountId);
+    setSelectedVaultAddress(cleanVault);
     try {
       window.localStorage.setItem(SELECTED_ACCOUNT_STORAGE_KEY, accountId);
     } catch {}
-    stageTradeChartHandoff({ kind: "select_account", accountId });
+    stageTradeChartHandoff({
+      kind: "select_account",
+      accountId,
+      ...(cleanVault ? { vaultAddress: cleanVault } : {}),
+    });
     closePopover();
     if (!route.startsWith("trade")) {
       navigate("trade");
@@ -740,26 +768,71 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
                     ? det.positions.length
                     : (acct.openPositions ?? 0);
                   const ordC = det ? det.orders.length : (acct.openOrders ?? 0);
+                  const subaccounts = det?.subaccounts ?? [];
                   const acctKey = `venue:${acct.id}`;
                   return (
-                    <button
-                      key={acct.id}
-                      type="button"
-                      className={`shell-wallet-row ${selectedAccountId === acctKey ? "is-active" : ""}`}
-                      data-testid={`portfolio-account-row-${acct.id}`}
-                      onClick={() => handleSelectTradeAccount(acctKey)}
-                    >
-                      <span className="shell-wallet-row-main">
-                        <strong>{acct.name}</strong>
-                        <span className="shell-wallet-tag">
-                          {venueBadgeLabel(acct, t)}
+                    <div key={acct.id} className="shell-wallet-acct-group">
+                      <button
+                        type="button"
+                        className={`shell-wallet-row ${selectedAccountId === acctKey && !selectedVaultAddress ? "is-active" : ""}`}
+                        data-testid={`portfolio-account-row-${acct.id}`}
+                        onClick={() => handleSelectTradeAccount(acctKey, "")}
+                      >
+                        <span className="shell-wallet-row-main">
+                          <strong>{acct.name}</strong>
+                          <span className="shell-wallet-tag">
+                            {venueBadgeLabel(acct, t)}
+                          </span>
                         </span>
-                      </span>
-                      <span className="shell-wallet-row-vals mono">
-                        <span>{compactUsd(acct.accountValueUsd ?? 0)}</span>
-                        <span className="subtle">{`${posC}P · ${ordC}O`}</span>
-                      </span>
-                    </button>
+                        <span className="shell-wallet-row-vals mono">
+                          <span>{compactUsd(acct.accountValueUsd ?? 0)}</span>
+                          <span className="subtle">{`${posC}P · ${ordC}O`}</span>
+                        </span>
+                      </button>
+                      {subaccounts.map((sub, subIdx) => {
+                        const subVal = Number(sub.accountValue ?? 0);
+                        const subAddr = (sub.subAccountUser || "").trim();
+                        const isSubActive =
+                          selectedAccountId === acctKey &&
+                          Boolean(subAddr) &&
+                          selectedVaultAddress.toLowerCase() ===
+                            subAddr.toLowerCase();
+                        return (
+                          <button
+                            key={`${acct.id}-sub-${subAddr || subIdx}`}
+                            type="button"
+                            className={`shell-wallet-row shell-wallet-sub-row ${isSubActive ? "is-active" : ""}`}
+                            data-testid={`portfolio-subaccount-row-${acct.id}-${subIdx}`}
+                            title={subAddr || sub.name}
+                            onClick={() =>
+                              handleSelectTradeAccount(acctKey, subAddr)
+                            }
+                          >
+                            <span className="shell-wallet-row-main">
+                              <span
+                                className="shell-wallet-sub-branch subtle"
+                                aria-hidden="true"
+                              >
+                                ↳
+                              </span>
+                              <span>
+                                {sub.name?.trim() || shortAddr(subAddr)}
+                              </span>
+                              <span className="shell-wallet-tag">
+                                {t("Subaccount")}
+                              </span>
+                            </span>
+                            <span className="shell-wallet-row-vals mono">
+                              <span>
+                                {Number.isFinite(subVal)
+                                  ? compactUsd(subVal)
+                                  : "—"}
+                              </span>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   );
                 })}
 

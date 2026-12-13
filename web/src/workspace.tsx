@@ -30,7 +30,11 @@ import {
   getOSNotificationsEnabled,
   OS_NOTIFY_PREF_EVENT,
 } from "./os-notifications";
-import { playTradingSound } from "./notifications-audio";
+import {
+  playTradingSound,
+  resolveNotificationSoundKind,
+} from "./notifications-audio";
+import { syncChartAppearanceAudio } from "./components/trade/chart-appearance";
 import {
   loadCachedNotificationPreferences,
   normalizeNotificationPreferences,
@@ -560,7 +564,17 @@ function WorkspaceNotificationsProvider({ children }: { children: ReactNode }) {
       }
 
       if (!prefs.dnd && enginePref.channels.sound && opts.sound) {
-        playTradingSound(opts.sound, prefs.soundMode);
+        syncChartAppearanceAudio();
+        const resolvedSound = resolveNotificationSoundKind({
+          sound: opts.sound,
+          source: opts.source,
+          category: opts.category,
+        });
+        if (resolvedSound) {
+          playTradingSound(resolvedSound, prefs.soundMode, {
+            isImportant: opts.sound === "fill" || opts.sound === "error",
+          });
+        }
       }
 
       if (osNotifyEnabledRef.current && enginePref.channels.osPush) {

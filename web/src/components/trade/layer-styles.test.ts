@@ -24,6 +24,19 @@ describe("layer-styles", () => {
 
     resetLayerStyle("smcStructure");
     expect(getLayerStyle("smcStructure")).toEqual(DEFAULT_LAYER_APPEARANCE);
+
+    const gexUpdated = setLayerStyle("optionsGex", {
+      color: "#A78BFA",
+      opacity: 0.75,
+      showLabels: false,
+    });
+    expect(gexUpdated).toEqual({
+      color: "#A78BFA",
+      opacity: 0.75,
+      showLabels: false,
+    });
+    resetLayerStyle("optionsGex");
+    expect(getLayerStyle("optionsGex")).toEqual(DEFAULT_LAYER_APPEARANCE);
   });
 
   it("offers cross-market Compare benchmarks (crypto + macro + spot) beyond BTC-only", () => {

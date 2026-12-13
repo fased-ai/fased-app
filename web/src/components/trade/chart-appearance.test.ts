@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  getTradingExecutionSoundPreset,
+  getTradingSoundVolume,
+  isTradingExecutionSoundEnabled,
+  resolveNotificationSoundKind,
+} from "../../notifications-audio";
+import {
   BUILTIN_CHART_STYLE_PRESETS,
   CHART_APPEARANCE_STORAGE_KEY,
   colorWithOpacity,
@@ -13,6 +19,7 @@ import {
   saveCustomChartPreset,
   setChartAppearancePreview,
   subscribeChartAppearance,
+  syncChartAppearanceAudio,
 } from "./chart-appearance";
 
 describe("chart-appearance store and presets", () => {
@@ -117,5 +124,57 @@ describe("chart-appearance store and presets", () => {
     );
     expect(colorWithOpacity("#123456", 100)).toBe("#123456");
     expect(DEFAULT_CHART_APPEARANCE.events.showAlertLines).toBe(true);
+  });
+
+  it("wires execution sound preset, volume, and mute toggle into live fill resolution", () => {
+    const custom: typeof DEFAULT_CHART_APPEARANCE = {
+      ...DEFAULT_CHART_APPEARANCE,
+      trading: {
+        ...DEFAULT_CHART_APPEARANCE.trading,
+        executionSoundEnabled: true,
+        executionSoundVolume: 85,
+        executionSoundPreset: "win",
+      },
+    };
+    saveChartAppearance(custom);
+    expect(isTradingExecutionSoundEnabled()).toBe(true);
+    expect(getTradingExecutionSoundPreset()).toBe("win");
+    expect(getTradingSoundVolume()).toBe(85);
+    expect(
+      resolveNotificationSoundKind({
+        sound: "fill",
+        source: "trade",
+        category: "fill",
+      }),
+    ).toBe("win");
+    // Non-fill alerts keep their original sound kind.
+    expect(
+      resolveNotificationSoundKind({
+        sound: "error",
+        source: "trade",
+        category: "alert",
+      }),
+    ).toBe("error");
+
+    saveChartAppearance({
+      ...custom,
+      trading: { ...custom.trading, executionSoundEnabled: false },
+    });
+    expect(isTradingExecutionSoundEnabled()).toBe(false);
+    expect(getTradingSoundVolume()).toBe(0);
+    expect(
+      resolveNotificationSoundKind({
+        sound: "fill",
+        source: "trade",
+        category: "fill",
+      }),
+    ).toBeNull();
+
+    // Persisted preset rehydrates on cold syncChartAppearanceAudio().
+    resetChartAppearanceStoreForTest();
+    expect(getTradingExecutionSoundPreset()).toBe("fill");
+    syncChartAppearanceAudio();
+    expect(getTradingExecutionSoundPreset()).toBe("win");
+    expect(isTradingExecutionSoundEnabled()).toBe(false);
   });
 });

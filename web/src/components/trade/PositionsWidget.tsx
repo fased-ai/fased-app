@@ -38,6 +38,7 @@ import type {
 import { TokenAvatar } from "../wallets/TokenAvatar";
 import { formatUsdValue } from "../wallets/wallet-helpers";
 import { sortDockRows, type SortDir } from "./pr5c2-helpers";
+import { canSnapToBreakeven } from "./trader-edge-helpers";
 
 export type BottomDockTab =
   | "positions"
@@ -143,6 +144,55 @@ const LivePositionMarkCell = memo(function LivePositionMarkCell({
   });
   const mark = quote?.price ?? fallbackMark;
   return <td className="is-num mono">{mark > 0 ? formatPrice(mark) : "—"}</td>;
+});
+
+const LivePositionBeButton = memo(function LivePositionBeButton({
+  venue,
+  symbol,
+  side,
+  entry,
+  fallbackMark,
+  slPrice,
+  hlNetwork,
+  busy,
+  title,
+  onClick,
+}: {
+  venue: string;
+  symbol: string;
+  side: "buy" | "sell";
+  entry: number;
+  fallbackMark: number;
+  slPrice?: number;
+  hlNetwork: "mainnet" | "testnet";
+  busy: boolean;
+  title: string;
+  onClick: () => void;
+}) {
+  const venueLow = venue.trim().toLowerCase();
+  const quote = useLivePrice(venue, symbol, {
+    network:
+      venueLow === "hyperliquid" || venueLow === "lighter"
+        ? hlNetwork
+        : undefined,
+  });
+  const liveMark = quote?.price && quote.price > 0 ? quote.price : fallbackMark;
+  const eligible = canSnapToBreakeven(entry, slPrice, {
+    side,
+    markPrice: liveMark,
+  });
+  return (
+    <button
+      type="button"
+      className="trade-mini-btn"
+      data-testid={`pos-be-btn-${symbol}`}
+      title={title}
+      disabled={busy || !eligible}
+      onClick={onClick}
+    >
+      BE
+    </button>
+  );
 });
 
 const LivePositionPnlCell = memo(function LivePositionPnlCell({
@@ -1773,6 +1823,38 @@ export function PositionsWidget({
                         >
                           TP/SL
                         </button>
+                      )}
+                      {onEditPositionTPSL && row.entry > 0 && (
+                        <LivePositionBeButton
+                          venue={row.venue}
+                          symbol={row.symbol}
+                          side={row.side}
+                          entry={row.entry}
+                          fallbackMark={row.mark}
+                          slPrice={row.slPrice}
+                          hlNetwork={hlNetwork}
+                          busy={tradeBusy}
+                          title={t("Move SL to breakeven")}
+                          onClick={() => {
+                            setTpslEditKey(null);
+                            setPartialCloseKey(null);
+                            void onEditPositionTPSL({
+                              source: row.kind,
+                              positionId:
+                                row.kind === "paper" ? row.raw.id : undefined,
+                              venue: row.venue,
+                              symbol: row.symbol,
+                              side: row.side,
+                              quantity: row.size,
+                              ...(row.tpPrice && row.tpPrice > 0
+                                ? { tpPrice: row.tpPrice }
+                                : {}),
+                              slPrice: row.entry,
+                              leverage: row.leverage,
+                              marginMode: row.marginMode,
+                            });
+                          }}
+                        />
                       )}
                       {tpslEditKey === row.key && onEditPositionTPSL && (
                         <span className="wt-chip-group trd-inline-popover">

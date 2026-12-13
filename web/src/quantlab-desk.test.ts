@@ -173,6 +173,20 @@ describe("quantlab-desk helpers", () => {
 
     stageTradeChartHandoff(
       {
+        kind: "select_account",
+        accountId: "venue:hl-1",
+        vaultAddress: "0x1111111111111111111111111111111111111111",
+      },
+      memStorage,
+    );
+    expect(consumeTradeChartHandoff(memStorage)).toEqual({
+      kind: "select_account",
+      accountId: "venue:hl-1",
+      vaultAddress: "0x1111111111111111111111111111111111111111",
+    });
+
+    stageTradeChartHandoff(
+      {
         kind: "prefill_idea",
         venue: "lighter",
         symbol: "ETH",

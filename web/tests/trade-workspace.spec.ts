@@ -3051,3 +3051,356 @@ test("PR 6D: modular 18-column terminal templates, split Orderbook/Tape/Options,
   expect(overflow).toBeLessThanOrEqual(1);
   expect(errors).toEqual([]);
 });
+
+test("Trader Edge polish: Orderbook own-order cancel, 1-click BE, Options Levels layer, and Portfolio subaccounts", async ({
+  page,
+  isMobile,
+}) => {
+  test.setTimeout(90_000);
+  page.setDefaultTimeout(12_000);
+  await stop();
+  await start(true, "127.0.0.1:0", "local", false);
+
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (msg) => {
+    if (msg.type() === "error") errors.push(msg.text());
+  });
+
+  const hlAcct = {
+    id: "ven_edge",
+    name: "HL Edge Desk",
+    accountType: "hyperliquid_api",
+    venue: "hyperliquid",
+    network: "testnet",
+    mainAddress: "0x1111111111111111111111111111111111111111",
+    agentAddress: "0x2222222222222222222222222222222222222222",
+    agentApproved: true,
+    hasCredentials: true,
+    custodyV2Managed: true,
+    withdrawalsEnabled: false,
+    accountValueUsd: 950.0,
+    withdrawableUsd: 800.0,
+    openPositions: 1,
+    openOrders: 2,
+    policy: {
+      approvalMode: "bounded_auto",
+      maxOrderUsd: 500,
+      maxDailyVolumeUsd: 2500,
+      maxDailyLossUsd: 500,
+      maxLeverage: 10,
+      marginMode: "isolated",
+      allowTasks: true,
+      allowAgents: false,
+      frozen: false,
+      liveTradingEnabled: true,
+    },
+    createdAt: 1700000000,
+    updatedAt: 1700000000,
+  };
+
+  const cancelledPlanIds: string[] = [];
+  const batchPayloads: Array<Record<string, unknown>> = [];
+  await page.route("**/api/v1/trade/accounts", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        accounts: [
+          {
+            id: "paper",
+            label: "Paper",
+            kind: "paper",
+            venue: "paper",
+            executionMode: "paper",
+            equityUsd: 100000,
+            cashUsd: 100000,
+          },
+          {
+            id: "venue:ven_edge",
+            label: "HL Edge Desk",
+            kind: "exchange",
+            venue: "hyperliquid",
+            cluster: "testnet",
+            executionMode: "live",
+            address: hlAcct.mainAddress,
+          },
+        ],
+      }),
+    });
+  });
+
+  await page.route("**/api/v1/wallets/venues", async (route) => {
+    if (route.request().method() !== "GET") {
+      await route.continue();
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ accounts: [hlAcct] }),
+    });
+  });
+  await page.route(
+    "**/api/v1/wallets/venues/ven_edge/balance*",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ account: hlAcct }),
+      });
+    },
+  );
+  await page.route(
+    "**/api/v1/wallets/venues/ven_edge/positions*",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          positions: [
+            {
+              venue: "hyperliquid",
+              symbol: "BTC",
+              side: "long",
+              quantity: 0.1,
+              entryPrice: 64500,
+              markPrice: 65002.5,
+              unrealizedPnl: 50.25,
+              leverage: 5,
+              marginMode: "cross",
+            },
+          ],
+          count: 1,
+        }),
+      });
+    },
+  );
+  await page.route(
+    "**/api/v1/wallets/venues/ven_edge/orders*",
+    async (route) => {
+      if (route.request().method() === "GET") {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            orders: [
+              {
+                orderId: "8802",
+                venue: "hyperliquid",
+                symbol: "BTC",
+                side: "sell",
+                price: 68000,
+                triggerPrice: 68000,
+                quantity: 0.1,
+                orderType: "Take Profit Market",
+                status: "open",
+                isTrigger: true,
+                isPositionTpsl: true,
+                reduceOnly: true,
+              },
+            ],
+            count: 1,
+          }),
+        });
+        return;
+      }
+      await route.continue();
+    },
+  );
+  await page.route(
+    "**/api/v1/wallets/venues/ven_edge/orders/batch",
+    async (route) => {
+      try {
+        batchPayloads.push(route.request().postDataJSON());
+      } catch {
+        /* ignore */
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ ok: true, results: [] }),
+      });
+    },
+  );
+  await page.route(
+    "**/api/v1/wallets/venues/ven_edge/orders/batch-cancel*",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ cancelled: 1 }),
+      });
+    },
+  );
+  await page.route(
+    "**/api/v1/wallets/venues/ven_edge/spot-balances*",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ balances: [], count: 0 }),
+      });
+    },
+  );
+  await page.route(
+    "**/api/v1/wallets/venues/ven_edge/fills*",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ fills: [], count: 0 }),
+      });
+    },
+  );
+  await page.route(
+    "**/api/v1/wallets/venues/ven_edge/funding*",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ funding: [], count: 0 }),
+      });
+    },
+  );
+  await page.route(
+    "**/api/v1/wallets/venues/ven_edge/order-history*",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ orders: [], count: 0 }),
+      });
+    },
+  );
+  await page.route(
+    "**/api/v1/wallets/venues/ven_edge/twap/*",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ fills: [], twaps: [], count: 0 }),
+      });
+    },
+  );
+  await page.route(
+    "**/api/v1/wallets/venues/ven_edge/subaccounts*",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          subaccounts: [
+            {
+              name: "Momentum Vault",
+              subAccountUser: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              master: hlAcct.mainAddress,
+              accountValue: "350.00",
+              withdrawable: "310.00",
+            },
+          ],
+          count: 1,
+        }),
+      });
+    },
+  );
+
+  await page.route("**/api/v1/trade/orders/*/cancel", async (route) => {
+    const m = /\/api\/v1\/trade\/orders\/([^/]+)\/cancel/.exec(
+      route.request().url(),
+    );
+    if (m) cancelledPlanIds.push(m[1]);
+    await route.continue();
+  });
+
+  await page.goto(`${url}/#trade`);
+  await expect(page.getByTestId("trade-market-picker-btn")).toBeVisible();
+
+  // 1. Top-bar Portfolio popover shows indented per-subaccount breakdown beneath HL Edge Desk.
+  const pill = page.getByTestId("trade-portfolio-pill");
+  await expect(pill).toBeVisible();
+  await pill.click();
+  const popover = page.getByTestId("trade-portfolio-popover");
+  await expect(popover).toBeVisible();
+  const subRow = popover.getByTestId("portfolio-subaccount-row-ven_edge-0");
+  await expect(subRow).toBeVisible();
+  await expect(subRow).toContainText("Momentum Vault");
+  await expect(subRow).toContainText("$350.00");
+  await page.keyboard.press("Escape");
+
+  if (!isMobile) {
+    // 2. Click a real bid row in the Orderbook to prefill Limit Buy price, submit 0.05 BTC,
+    //    then confirm the Orderbook highlights own order badge ("LMT 0.05") + inline × cancel cancels it.
+    await page.getByTestId("right-dock-tab-orderflow").click();
+    const orderflow = page
+      .getByTestId("trade-right-panel-orderflow")
+      .getByTestId("orderflow-pane");
+    await orderflow.getByTestId("orderflow-tab-dom").click();
+    const domLadder = orderflow.getByTestId("dom-vertical-ladder");
+    await expect(domLadder).toBeVisible();
+    const bidRow = domLadder.locator(".trd-dom-pro-row.is-bid").nth(8);
+    await expect(bidRow).toBeVisible();
+    await bidRow.click();
+
+    const ticket = page.getByTestId("trade-ticket-pane");
+    await expect(ticket).toBeVisible();
+    await ticket.getByTestId("trade-qty-base-input").fill("0.05");
+    await ticket.getByTestId("trade-submit-buy-btn").click();
+
+    await page.getByTestId("right-dock-tab-orderflow").click();
+    await expect(domLadder).toBeVisible();
+    const ownBadge = domLadder.getByTestId("dom-own-order-badge").first();
+    await expect(ownBadge).toBeVisible();
+    await expect(ownBadge).toContainText("LMT");
+    await expect(ownBadge).toContainText("0.05");
+    const cancelBtn = domLadder.getByTestId("dom-cancel-order-btn").first();
+    await expect(cancelBtn).toBeVisible();
+    await cancelBtn.click();
+    await expect.poll(() => cancelledPlanIds.length).toBeGreaterThan(0);
+    await expect(domLadder.getByTestId("dom-own-order-badge")).toHaveCount(0);
+
+    // 3. Switch to HL Edge Desk (in-profit Long BTC @ 64500, Mark 65002.5, existing TP 68000):
+    //    1-click BE button is enabled and submits positionTpsl with SL=64500 while preserving TP=68000.
+    await pill.click();
+    await popover.getByTestId("portfolio-account-row-ven_edge").click();
+    const dock = page.getByTestId("trade-bottom-dock");
+    const beBtn = dock.getByTestId("pos-be-btn-BTC").first();
+    await expect(beBtn).toBeVisible();
+    await expect(beBtn).toBeEnabled();
+    await expect(page.getByTestId("chart-pos-be-tile-1")).toBeAttached();
+    await beBtn.click();
+    await expect.poll(() => batchPayloads.length).toBeGreaterThan(0);
+    const submitted = batchPayloads[0] as {
+      grouping?: string;
+      orders?: Array<{ tpsl?: string; triggerPrice?: number }>;
+    };
+    expect(submitted.grouping).toBe("positionTpsl");
+    expect(
+      submitted.orders?.some(
+        (o) => o.tpsl === "sl" && o.triggerPrice === 64500,
+      ),
+    ).toBe(true);
+    expect(
+      submitted.orders?.some(
+        (o) => o.tpsl === "tp" && o.triggerPrice === 68000,
+      ),
+    ).toBe(true);
+
+    // 4. Layers -> Options Levels toggle + style customizer (⚙) work cleanly.
+    const tile1 = page.getByTestId("chart-tile-tile-1");
+    await tile1.getByTestId("chart-layers-btn-tile-1").click();
+    const optBtn = page.getByTestId("chart-layers-gex-tile-1");
+    await expect(optBtn).toBeVisible();
+    await expect(optBtn).toContainText("Options Levels");
+    await optBtn.click();
+    const optStyleBtn = page.getByTestId("layer-style-btn-optionsGex");
+    await expect(optStyleBtn).toBeVisible();
+    await optStyleBtn.click();
+  }
+
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth,
+  );
+  expect(overflow).toBeLessThanOrEqual(1);
+  expect(errors).toEqual([]);
+});
