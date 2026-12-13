@@ -1,0 +1,314 @@
+.trd-draw-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: 38px;
+  flex-shrink: 0;
+  padding: 4px 2px;
+  background: var(--wt-surface);
+  border-right: 1px solid var(--wt-border);
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.trd-draw-rail::-webkit-scrollbar {
+  width: 3px;
+}
+
+.trd-draw-rail::-webkit-scrollbar-thumb {
+  background: var(--wt-sb-thumb);
+  border-radius: 999px;
+}
+
+.trd-draw-bucket-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 28px;
+  flex-shrink: 0;
+}
+
+.trd-draw-rail-btn {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  position: relative;
+}
+
+.trd-draw-rail-btn.is-magnet-strong {
+  color: var(--shell-accent-text, var(--shell-accent));
+  background: var(--wt-raised-2);
+}
+
+.trd-draw-magnet-badge {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  font-size: 7px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--shell-accent-text, var(--shell-accent));
+  pointer-events: none;
+}
+
+.trd-draw-caret {
+  position: absolute;
+  right: 0;
+  bottom: 1px;
+  width: 11px;
+  height: 12px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--wt-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.6;
+  border-radius: var(--radius-xs);
+  transition:
+    opacity 0.12s ease,
+    color 0.12s ease,
+    background 0.12s ease;
+}
+
+.trd-draw-bucket-wrap:hover .trd-draw-caret,
+.trd-draw-bucket-wrap:focus-within .trd-draw-caret,
+.trd-draw-caret[aria-expanded="true"] {
+  opacity: 1;
+  color: var(--wt-text);
+  background: var(--wt-raised-2);
+}
+
+.trd-draw-flyout {
+  position: fixed;
+  z-index: 90;
+  min-width: 218px;
+  max-width: 268px;
+  max-height: min(74dvh, 460px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 6px;
+  background: var(--wt-surface);
+  border: 1px solid var(--wt-border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--wt-bg) 72%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.trd-draw-flyout::-webkit-scrollbar {
+  width: 6px;
+}
+
+.trd-draw-flyout::-webkit-scrollbar-thumb {
+  background: var(--wt-sb-thumb);
+  border-radius: 999px;
+}
+
+.trd-draw-flyout-sec {
+  padding: 5px 7px 2px;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--wt-muted);
+}
+
+.trd-draw-flyout-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: var(--radius-xs);
+}
+
+.trd-draw-flyout-row:hover {
+  background: var(--wt-raised);
+}
+
+.trd-draw-flyout-item {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 7px;
+  border: 0;
+  background: transparent;
+  color: var(--wt-text);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  border-radius: var(--radius-xs);
+}
+
+.trd-draw-flyout-item.is-active {
+  background: var(--wt-raised-2);
+  color: var(--shell-accent-text, var(--shell-accent));
+  font-weight: 600;
+}
+
+.trd-draw-flyout-item.is-danger {
+  color: var(--wt-danger);
+}
+
+.trd-draw-flyout-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trd-draw-flyout-kbd {
+  font-size: 10px;
+  color: var(--wt-muted);
+  flex-shrink: 0;
+}
+
+.trd-draw-star-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--wt-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  border-radius: var(--radius-xs);
+  flex-shrink: 0;
+  opacity: 0.5;
+}
+
+.trd-draw-flyout-row:hover .trd-draw-star-btn,
+.trd-draw-star-btn.is-fav {
+  opacity: 1;
+}
+
+.trd-draw-star-btn.is-fav {
+  color: var(--wt-warn);
+}
+
+.trd-draw-stamp-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3px;
+  padding: 4px 4px 2px;
+}
+
+.trd-draw-stamp-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 5px 2px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+  color: var(--wt-text);
+  font-size: 9.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.trd-draw-stamp-btn:hover {
+  background: var(--wt-raised-2);
+}
+
+.trd-draw-stamp-btn.is-active {
+  background: var(--wt-raised-2);
+  color: var(--shell-accent-text, var(--shell-accent));
+}
+
+.trd-draw-fav-bar {
+  position: absolute;
+  z-index: 26;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 4px;
+  background: var(--wt-surface);
+  border: 1px solid var(--wt-border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--wt-bg) 60%, transparent);
+  user-select: none;
+}
+
+.trd-draw-fav-grip {
+  width: 18px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--wt-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  border-radius: var(--radius-xs);
+}
+
+.trd-draw-fav-grip:active {
+  cursor: grabbing;
+}
+
+.trd-draw-fav-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--wt-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  border-radius: var(--radius-xs);
+}
+
+.trd-draw-fav-btn:hover {
+  background: var(--wt-raised);
+  color: var(--wt-text);
+}
+
+.trd-draw-fav-btn.is-selected {
+  background: var(--wt-raised-2);
+  color: var(--shell-accent-text, var(--shell-accent));
+}
+
+.trd-draw-stamp-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.trd-draw-stamp-select {
+  height: 22px;
+  padding: 0 6px;
+  font-size: 11px;
+  color: var(--wt-text);
+  background: var(--wt-bg);
+  border: 1px solid var(--wt-border);
+  border-radius: var(--radius-xs);
+}
+
+@media (max-width: 768px) {
+  .trd-draw-bucket-wrap {
+    width: 26px;
+    height: 24px;
+  }
+
+  .trd-draw-caret {
+    width: 9px;
+    height: 10px;
+  }
+}

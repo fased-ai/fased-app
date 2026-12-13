@@ -3952,4 +3952,42 @@ export const trCopy: Record<string, string> = {
   "Brand + Symbol": "Marka + Sembol",
   "Replay only": "Yalnızca tekrar",
   "Session breaks": "Seans ayrımları",
+  menu: "menü",
+  "Zoom Box": "Alan Yakınlaştır",
+  "Strong Magnet": "Güçlü Mıknatıs",
+  "Weak Magnet": "Zayıf Mıknatıs",
+  "Magnet mode": "Mıknatıs modu",
+  "Hide options": "Gizleme seçenekleri",
+  "Clear options": "Temizleme seçenekleri",
+  "Favorites toolbar": "Favoriler araç çubuğu",
+  "Move favorites toolbar": "Favoriler araç çubuğunu taşı",
+  "Remove from favorites": "Favorilerden çıkar",
+  "Add to favorites": "Favorilere ekle",
+  "Hide indicators": "Göstergeleri gizle",
+  "Hide positions & orders": "Pozisyonları ve emirleri gizle",
+  "Show all": "Tümünü göster",
+  "Hide all": "Tümünü gizle",
+  "Remove drawings": "Çizimleri kaldır",
+  "Remove indicators": "Göstergeleri kaldır",
+  "Remove drawings & indicators": "Çizimleri ve göstergeleri kaldır",
+  "Trading Stamp": "İşlem Damgası",
+  "Drag area to zoom · Esc": "Yakınlaştırmak için alan sürükleyin · Esc",
+  "Click or drag to measure · Esc":
+    "Ölçmek için tıklayın veya sürükleyin · Esc",
+  "Click any drawing to delete · Esc":
+    "Silmek için herhangi bir çizime tıklayın · Esc",
+  "Click chart to place · Esc": "Yerleştirmek için grafiğe tıklayın · Esc",
+  "Hold & drag to draw · Esc": "Çizmek için basılı tutup sürükleyin · Esc",
+  "Click next point · Double-click or Enter to finish":
+    "Sonraki noktaya tıklayın · Bitirmek için çift tıklayın veya Enter",
+  "Click points to build path · Esc":
+    "Yol oluşturmak için noktalara tıklayın · Esc",
+  "Click point": "Noktaya tıklayın",
+  "Click third point · Esc": "Üçüncü noktaya tıklayın · Esc",
+  "Click second point · Esc": "İkinci noktaya tıklayın · Esc",
+  "Click or drag baseline · Esc":
+    "Taban çizgisi için tıklayın veya sürükleyin · Esc",
+  "Click end point · Esc": "Bitiş noktasına tıklayın · Esc",
+  "Click or drag start → end · Esc":
+    "Başlangıç → bitiş için tıklayın veya sürükleyin · Esc",
 };

@@ -52,20 +52,53 @@ const (
 	maxWatchlistItems    = 64
 	maxDrawingsPerSymbol = 64
 	maxDrawingsTotal     = 512
+	maxDrawingPoints     = 256
+	maxDrawingMetaKeys   = 16
+	maxDrawingMetaBytes  = 2048
 	maxCustomFeeds       = 64
 	maxCSVBytes          = 512 * 1024
 
-	DrawingKindHLine        = "hline"
-	DrawingKindTrendline    = "trendline"
-	DrawingKindFib          = "fib"
-	DrawingKindAVWAP        = "avwap"
-	DrawingKindChannel      = "channel"
-	DrawingKindLongRR       = "long_rr"
-	DrawingKindShortRR      = "short_rr"
-	DrawingKindAlertLine    = "alert_line"
-	DrawingKindText         = "text"
-	DrawingKindRect         = "rect"
-	DrawingKindFixedRangeVP = "frvp"
+	DrawingKindHLine          = "hline"
+	DrawingKindTrendline      = "trendline"
+	DrawingKindFib            = "fib"
+	DrawingKindAVWAP          = "avwap"
+	DrawingKindChannel        = "channel"
+	DrawingKindLongRR         = "long_rr"
+	DrawingKindShortRR        = "short_rr"
+	DrawingKindAlertLine      = "alert_line"
+	DrawingKindText           = "text"
+	DrawingKindRect           = "rect"
+	DrawingKindFixedRangeVP   = "frvp"
+	DrawingKindRay            = "ray"
+	DrawingKindExtendedLine   = "ext_line"
+	DrawingKindInfoLine       = "info_line"
+	DrawingKindHRay           = "hray"
+	DrawingKindVLine          = "vline"
+	DrawingKindCrossline      = "crossline"
+	DrawingKindRegression     = "regression"
+	DrawingKindPitchfork      = "pitchfork"
+	DrawingKindFibExt         = "fib_ext"
+	DrawingKindFibChannel     = "fib_channel"
+	DrawingKindFibTime        = "fib_time"
+	DrawingKindXABCD          = "xabcd"
+	DrawingKindHeadShoulders  = "head_shoulders"
+	DrawingKindWaveImpulse    = "wave_impulse"
+	DrawingKindWaveCorrection = "wave_correction"
+	DrawingKindBarsPattern    = "bars_pattern"
+	DrawingKindBrush          = "brush"
+	DrawingKindHighlighter    = "highlighter"
+	DrawingKindArrow          = "arrow"
+	DrawingKindArrowUp        = "arrow_up"
+	DrawingKindArrowDown      = "arrow_down"
+	DrawingKindRotatedRect    = "rot_rect"
+	DrawingKindCircle         = "circle"
+	DrawingKindEllipse        = "ellipse"
+	DrawingKindTriangle       = "triangle"
+	DrawingKindPath           = "path"
+	DrawingKindCallout        = "callout"
+	DrawingKindPriceLabel     = "price_label"
+	DrawingKindPinNote        = "pin_note"
+	DrawingKindStamp          = "stamp"
 )
 
 var (
@@ -584,19 +617,138 @@ type DrawingPoint struct {
 	Price float64 `json:"price"`
 }
 
-// ChartDrawing persists a user-drawn horizontal level, trendline, or fib retracement.
+// ChartDrawing persists a user-drawn chart overlay, pattern, shape, or annotation.
 type ChartDrawing struct {
-	ID        string        `json:"id"`
-	Venue     string        `json:"venue"`
-	Symbol    string        `json:"symbol"`
-	Interval  string        `json:"interval,omitempty"`
-	Kind      string        `json:"kind"`
-	P1        DrawingPoint  `json:"p1"`
-	P2        *DrawingPoint `json:"p2,omitempty"`
-	P3        *DrawingPoint `json:"p3,omitempty"`
-	Label     string        `json:"label,omitempty"`
-	CreatedAt int64         `json:"createdAt"`
-	UpdatedAt int64         `json:"updatedAt"`
+	ID        string         `json:"id"`
+	Venue     string         `json:"venue"`
+	Symbol    string         `json:"symbol"`
+	Interval  string         `json:"interval,omitempty"`
+	Kind      string         `json:"kind"`
+	P1        DrawingPoint   `json:"p1"`
+	P2        *DrawingPoint  `json:"p2,omitempty"`
+	P3        *DrawingPoint  `json:"p3,omitempty"`
+	Points    []DrawingPoint `json:"points,omitempty"`
+	Meta      map[string]any `json:"meta,omitempty"`
+	Label     string         `json:"label,omitempty"`
+	CreatedAt int64          `json:"createdAt"`
+	UpdatedAt int64          `json:"updatedAt"`
+}
+
+func isValidDrawingPoint(pt DrawingPoint) bool {
+	return pt.Time >= 0 && isFinitePositive(pt.Price)
+}
+
+func isValidMetaKey(k string) bool {
+	if len(k) == 0 || len(k) > 32 {
+		return false
+	}
+	for i := 0; i < len(k); i++ {
+		c := k[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.') {
+			return false
+		}
+	}
+	return true
+}
+
+func sanitizeDrawingMeta(meta map[string]any) (map[string]any, error) {
+	if len(meta) == 0 {
+		return nil, nil
+	}
+	if len(meta) > maxDrawingMetaKeys {
+		return nil, fmt.Errorf("drawing meta exceeds %d keys", maxDrawingMetaKeys)
+	}
+	out := make(map[string]any, len(meta))
+	for rawKey, rawVal := range meta {
+		k := strings.TrimSpace(rawKey)
+		if !isValidMetaKey(k) {
+			return nil, fmt.Errorf("invalid drawing meta key %q", rawKey)
+		}
+		switch v := rawVal.(type) {
+		case nil:
+			continue
+		case string:
+			s := strings.TrimSpace(v)
+			if len(s) > 128 {
+				s = s[:128]
+			}
+			out[k] = s
+		case bool:
+			out[k] = v
+		case float64:
+			if math.IsNaN(v) || math.IsInf(v, 0) {
+				return nil, fmt.Errorf("drawing meta %q contains non-finite number", k)
+			}
+			out[k] = v
+		case int:
+			out[k] = float64(v)
+		case int64:
+			out[k] = float64(v)
+		case []any:
+			if len(v) > 24 {
+				return nil, fmt.Errorf("drawing meta %q array exceeds 24 items", k)
+			}
+			arr := make([]any, 0, len(v))
+			for _, item := range v {
+				switch iv := item.(type) {
+				case float64:
+					if math.IsNaN(iv) || math.IsInf(iv, 0) {
+						return nil, fmt.Errorf("drawing meta %q array contains non-finite number", k)
+					}
+					arr = append(arr, iv)
+				case int:
+					arr = append(arr, float64(iv))
+				case string:
+					s := strings.TrimSpace(iv)
+					if len(s) > 48 {
+						s = s[:48]
+					}
+					arr = append(arr, s)
+				default:
+					return nil, fmt.Errorf("drawing meta %q array has unsupported element type", k)
+				}
+			}
+			out[k] = arr
+		case []float64:
+			if len(v) > 24 {
+				return nil, fmt.Errorf("drawing meta %q array exceeds 24 items", k)
+			}
+			arr := make([]any, 0, len(v))
+			for _, num := range v {
+				if math.IsNaN(num) || math.IsInf(num, 0) {
+					return nil, fmt.Errorf("drawing meta %q array contains non-finite number", k)
+				}
+				arr = append(arr, num)
+			}
+			out[k] = arr
+		case []string:
+			if len(v) > 24 {
+				return nil, fmt.Errorf("drawing meta %q array exceeds 24 items", k)
+			}
+			arr := make([]any, 0, len(v))
+			for _, s := range v {
+				s = strings.TrimSpace(s)
+				if len(s) > 48 {
+					s = s[:48]
+				}
+				arr = append(arr, s)
+			}
+			out[k] = arr
+		default:
+			return nil, fmt.Errorf("drawing meta %q has unsupported value type", k)
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	raw, err := json.Marshal(out)
+	if err != nil {
+		return nil, fmt.Errorf("marshal drawing meta: %w", err)
+	}
+	if len(raw) > maxDrawingMetaBytes {
+		return nil, fmt.Errorf("drawing meta exceeds %d bytes", maxDrawingMetaBytes)
+	}
+	return out, nil
 }
 
 // ValidateChartDrawing canonicalizes and bounds-checks a ChartDrawing payload.
@@ -623,35 +775,94 @@ func ValidateChartDrawing(d ChartDrawing) (ChartDrawing, error) {
 	}
 	kind := strings.ToLower(strings.TrimSpace(d.Kind))
 	switch kind {
-	case DrawingKindHLine, DrawingKindTrendline, DrawingKindFib, DrawingKindAVWAP, DrawingKindChannel, DrawingKindLongRR, DrawingKindShortRR, DrawingKindAlertLine, DrawingKindText, DrawingKindRect, DrawingKindFixedRangeVP:
+	case DrawingKindHLine, DrawingKindTrendline, DrawingKindFib, DrawingKindAVWAP,
+		DrawingKindChannel, DrawingKindLongRR, DrawingKindShortRR, DrawingKindAlertLine,
+		DrawingKindText, DrawingKindRect, DrawingKindFixedRangeVP,
+		DrawingKindRay, DrawingKindExtendedLine, DrawingKindInfoLine,
+		DrawingKindHRay, DrawingKindVLine, DrawingKindCrossline, DrawingKindRegression,
+		DrawingKindPitchfork, DrawingKindFibExt, DrawingKindFibChannel, DrawingKindFibTime,
+		DrawingKindXABCD, DrawingKindHeadShoulders, DrawingKindWaveImpulse, DrawingKindWaveCorrection,
+		DrawingKindBarsPattern, DrawingKindBrush, DrawingKindHighlighter,
+		DrawingKindArrow, DrawingKindArrowUp, DrawingKindArrowDown,
+		DrawingKindRotatedRect, DrawingKindCircle, DrawingKindEllipse, DrawingKindTriangle,
+		DrawingKindPath, DrawingKindCallout, DrawingKindPriceLabel, DrawingKindPinNote, DrawingKindStamp:
 	default:
 		return ChartDrawing{}, fmt.Errorf("unsupported drawing kind %q", d.Kind)
 	}
-	if d.P1.Time < 0 || !isFinitePositive(d.P1.Price) {
+
+	var pointsCopy []DrawingPoint
+	if len(d.Points) > 0 {
+		if len(d.Points) > maxDrawingPoints {
+			return ChartDrawing{}, fmt.Errorf("drawing points exceed max (%d)", maxDrawingPoints)
+		}
+		pointsCopy = make([]DrawingPoint, len(d.Points))
+		for i, pt := range d.Points {
+			if !isValidDrawingPoint(pt) {
+				return ChartDrawing{}, fmt.Errorf("drawing points[%d] must have non-negative time and positive finite price", i)
+			}
+			pointsCopy[i] = pt
+		}
+	}
+
+	p1 := d.P1
+	if !isValidDrawingPoint(p1) && len(pointsCopy) > 0 {
+		p1 = pointsCopy[0]
+	}
+	if !isValidDrawingPoint(p1) {
 		return ChartDrawing{}, errors.New("drawing p1 must have non-negative time and positive finite price")
 	}
+
 	var p2Copy *DrawingPoint
-	if kind == DrawingKindTrendline || kind == DrawingKindFib || kind == DrawingKindChannel || kind == DrawingKindLongRR || kind == DrawingKindShortRR || kind == DrawingKindRect || kind == DrawingKindFixedRangeVP {
-		if d.P2 == nil || d.P2.Time < 0 || !isFinitePositive(d.P2.Price) {
-			return ChartDrawing{}, fmt.Errorf("drawing kind %q requires p2 with non-negative time and positive finite price", kind)
-		}
-		pt := *d.P2
-		p2Copy = &pt
-	} else if d.P2 != nil {
-		if d.P2.Time < 0 || !isFinitePositive(d.P2.Price) {
+	if d.P2 != nil {
+		if !isValidDrawingPoint(*d.P2) {
 			return ChartDrawing{}, errors.New("drawing p2 must have non-negative time and positive finite price")
 		}
 		pt := *d.P2
 		p2Copy = &pt
+	} else if len(pointsCopy) >= 2 {
+		pt := pointsCopy[1]
+		p2Copy = &pt
 	}
+
 	var p3Copy *DrawingPoint
 	if d.P3 != nil {
-		if d.P3.Time < 0 || !isFinitePositive(d.P3.Price) {
+		if !isValidDrawingPoint(*d.P3) {
 			return ChartDrawing{}, errors.New("drawing p3 must have non-negative time and positive finite price")
 		}
 		pt := *d.P3
 		p3Copy = &pt
+	} else if len(pointsCopy) >= 3 {
+		pt := pointsCopy[2]
+		p3Copy = &pt
 	}
+
+	needsP2 := false
+	needsP3 := false
+	switch kind {
+	case DrawingKindTrendline, DrawingKindFib, DrawingKindChannel,
+		DrawingKindLongRR, DrawingKindShortRR, DrawingKindRect, DrawingKindFixedRangeVP,
+		DrawingKindRay, DrawingKindExtendedLine, DrawingKindInfoLine,
+		DrawingKindRegression, DrawingKindFibTime,
+		DrawingKindArrow, DrawingKindCircle, DrawingKindEllipse, DrawingKindCallout,
+		DrawingKindBarsPattern, DrawingKindBrush, DrawingKindHighlighter, DrawingKindPath,
+		DrawingKindXABCD, DrawingKindHeadShoulders, DrawingKindWaveImpulse, DrawingKindWaveCorrection:
+		needsP2 = true
+	case DrawingKindPitchfork, DrawingKindFibExt, DrawingKindFibChannel, DrawingKindRotatedRect, DrawingKindTriangle:
+		needsP2 = true
+		needsP3 = true
+	}
+	if needsP2 && p2Copy == nil {
+		return ChartDrawing{}, fmt.Errorf("drawing kind %q requires p2 with non-negative time and positive finite price", kind)
+	}
+	if needsP3 && p3Copy == nil {
+		return ChartDrawing{}, fmt.Errorf("drawing kind %q requires p3 with non-negative time and positive finite price", kind)
+	}
+
+	cleanMeta, err := sanitizeDrawingMeta(d.Meta)
+	if err != nil {
+		return ChartDrawing{}, err
+	}
+
 	label := strings.TrimSpace(d.Label)
 	if len(label) > 80 {
 		label = label[:80]
@@ -662,9 +873,11 @@ func ValidateChartDrawing(d ChartDrawing) (ChartDrawing, error) {
 		Symbol:    symbol,
 		Interval:  interval,
 		Kind:      kind,
-		P1:        d.P1,
+		P1:        p1,
 		P2:        p2Copy,
 		P3:        p3Copy,
+		Points:    pointsCopy,
+		Meta:      cleanMeta,
 		Label:     label,
 		CreatedAt: d.CreatedAt,
 		UpdatedAt: d.UpdatedAt,
@@ -672,16 +885,20 @@ func ValidateChartDrawing(d ChartDrawing) (ChartDrawing, error) {
 }
 
 // EvaluateDrawingPrice resolves the reference price of a drawing at the given unix timestamp.
-// For horizontal lines it returns p1.price; for trendlines it linearly projects p1->p2;
+// For horizontal lines it returns p1.price; for trendlines/rays/channels it linearly projects p1->p2;
 // for fib drawings it returns the golden 61.8% retracement level matching computeFibLevels.
 func EvaluateDrawingPrice(d ChartDrawing, atTime int64) (float64, bool) {
 	switch strings.ToLower(strings.TrimSpace(d.Kind)) {
-	case DrawingKindHLine, DrawingKindAVWAP, DrawingKindLongRR, DrawingKindShortRR, DrawingKindAlertLine, DrawingKindText:
+	case DrawingKindHLine, DrawingKindAVWAP, DrawingKindLongRR, DrawingKindShortRR,
+		DrawingKindAlertLine, DrawingKindText, DrawingKindHRay, DrawingKindVLine,
+		DrawingKindCrossline, DrawingKindArrowUp, DrawingKindArrowDown,
+		DrawingKindPriceLabel, DrawingKindPinNote, DrawingKindStamp, DrawingKindFibTime:
 		if !isFinitePositive(d.P1.Price) {
 			return 0, false
 		}
 		return d.P1.Price, true
-	case DrawingKindTrendline, DrawingKindChannel:
+	case DrawingKindTrendline, DrawingKindChannel, DrawingKindRay, DrawingKindExtendedLine,
+		DrawingKindInfoLine, DrawingKindRegression, DrawingKindFibChannel:
 		if !isFinitePositive(d.P1.Price) {
 			return 0, false
 		}
@@ -711,7 +928,39 @@ func EvaluateDrawingPrice(d ChartDrawing, atTime int64) (float64, bool) {
 			return 0, false
 		}
 		return level, true
-	case DrawingKindRect, DrawingKindFixedRangeVP:
+	case DrawingKindFibExt:
+		if !isFinitePositive(d.P1.Price) || d.P2 == nil || d.P3 == nil {
+			if isFinitePositive(d.P1.Price) {
+				return d.P1.Price, true
+			}
+			return 0, false
+		}
+		level := d.P3.Price + (d.P2.Price-d.P1.Price)*1.0
+		if !isFinitePositive(level) {
+			return d.P3.Price, isFinitePositive(d.P3.Price)
+		}
+		return level, true
+	case DrawingKindPitchfork:
+		if !isFinitePositive(d.P1.Price) {
+			return 0, false
+		}
+		if d.P2 == nil || d.P3 == nil {
+			return d.P1.Price, true
+		}
+		midT := (d.P2.Time + d.P3.Time) / 2
+		midP := (d.P2.Price + d.P3.Price) / 2
+		if midT == d.P1.Time {
+			return midP, isFinitePositive(midP)
+		}
+		slope := (midP - d.P1.Price) / float64(midT-d.P1.Time)
+		level := d.P1.Price + slope*float64(atTime-d.P1.Time)
+		if !isFinitePositive(level) {
+			return 0, false
+		}
+		return level, true
+	case DrawingKindRect, DrawingKindFixedRangeVP, DrawingKindRotatedRect,
+		DrawingKindCircle, DrawingKindEllipse, DrawingKindTriangle,
+		DrawingKindArrow, DrawingKindCallout, DrawingKindBarsPattern:
 		if !isFinitePositive(d.P1.Price) {
 			return 0, false
 		}
@@ -723,6 +972,21 @@ func EvaluateDrawingPrice(d ChartDrawing, atTime int64) (float64, bool) {
 			return 0, false
 		}
 		return mid, true
+	case DrawingKindXABCD, DrawingKindHeadShoulders, DrawingKindWaveImpulse,
+		DrawingKindWaveCorrection, DrawingKindBrush, DrawingKindHighlighter, DrawingKindPath:
+		if len(d.Points) > 0 {
+			last := d.Points[len(d.Points)-1]
+			if isFinitePositive(last.Price) {
+				return last.Price, true
+			}
+		}
+		if d.P2 != nil && isFinitePositive(d.P2.Price) {
+			return d.P2.Price, true
+		}
+		if isFinitePositive(d.P1.Price) {
+			return d.P1.Price, true
+		}
+		return 0, false
 	default:
 		return 0, false
 	}

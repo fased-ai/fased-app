@@ -193,7 +193,8 @@ func TestStoreChartDrawingsCRUDAndLimits(t *testing.T) {
 	// Reject malformed inputs.
 	for _, bad := range []ChartDrawing{
 		{ID: "../bad", Venue: VenueHyperliquid, Symbol: "BTC", Kind: DrawingKindHLine, P1: DrawingPoint{Time: 1, Price: 1}},
-		{ID: "bad-kind", Venue: VenueHyperliquid, Symbol: "BTC", Kind: "triangle", P1: DrawingPoint{Time: 1, Price: 1}},
+		{ID: "bad-kind", Venue: VenueHyperliquid, Symbol: "BTC", Kind: "unsupported_shape", P1: DrawingPoint{Time: 1, Price: 1}},
+		{ID: "bad-triangle-no-p3", Venue: VenueHyperliquid, Symbol: "BTC", Kind: DrawingKindTriangle, P1: DrawingPoint{Time: 1, Price: 1}, P2: &DrawingPoint{Time: 2, Price: 2}},
 		{ID: "bad-price", Venue: VenueHyperliquid, Symbol: "BTC", Kind: DrawingKindHLine, P1: DrawingPoint{Time: 1, Price: 0}},
 		{ID: "missing-p2", Venue: VenueHyperliquid, Symbol: "BTC", Kind: DrawingKindTrendline, P1: DrawingPoint{Time: 1, Price: 100}},
 	} {
@@ -278,6 +279,85 @@ func TestStoreChartDrawingsCRUDAndLimits(t *testing.T) {
 		if lvl, ok := EvaluateDrawingPrice(got, 1764001800); !ok || lvl <= 0 {
 			t.Fatalf("EvaluateDrawingPrice(%s) = (%v, %v)", sd.ID, lvl, ok)
 		}
+	}
+
+	// PR 6L.2 multi-point + metadata drawing kinds round-trip cleanly.
+	studioDrawings := []ChartDrawing{
+		{
+			ID: "draw-xabcd-sol", Venue: VenueHyperliquid, Symbol: "SOL", Kind: DrawingKindXABCD,
+			P1: DrawingPoint{Time: 1764000000, Price: 180},
+			Points: []DrawingPoint{
+				{Time: 1764000000, Price: 180},
+				{Time: 1764003600, Price: 205},
+				{Time: 1764007200, Price: 190},
+				{Time: 1764010800, Price: 200},
+				{Time: 1764014400, Price: 185},
+			},
+			Meta: map[string]any{"pattern": "gartley", "showRatios": true},
+		},
+		{
+			ID: "draw-pitchfork-sol", Venue: VenueHyperliquid, Symbol: "SOL", Kind: DrawingKindPitchfork,
+			P1: DrawingPoint{Time: 1764000000, Price: 175},
+			P2: &DrawingPoint{Time: 1764003600, Price: 210},
+			P3: &DrawingPoint{Time: 1764007200, Price: 185},
+		},
+		{
+			ID: "draw-stamp-sol", Venue: VenueHyperliquid, Symbol: "SOL", Kind: DrawingKindStamp,
+			P1: DrawingPoint{Time: 1764000000, Price: 195}, Label: "Breakout",
+			Meta: map[string]any{"stamp": "rocket", "size": 1.25},
+		},
+		{
+			ID: "draw-brush-sol", Venue: VenueHyperliquid, Symbol: "SOL", Kind: DrawingKindBrush,
+			P1: DrawingPoint{Time: 1764000000, Price: 190},
+			Points: []DrawingPoint{
+				{Time: 1764000000, Price: 190},
+				{Time: 1764001800, Price: 193},
+				{Time: 1764003600, Price: 191},
+			},
+		},
+	}
+	for _, sd := range studioDrawings {
+		saved, sErr := store.SaveDrawing(ctx, sd)
+		if sErr != nil {
+			t.Fatalf("SaveDrawing(%s): %v", sd.ID, sErr)
+		}
+		got, found, gErr := store.GetDrawing(ctx, saved.ID)
+		if gErr != nil || !found || got.Kind != sd.Kind {
+			t.Fatalf("GetDrawing(%s) = (%+v, %v, %v)", sd.ID, got, found, gErr)
+		}
+		if len(sd.Points) > 0 && len(got.Points) != len(sd.Points) {
+			t.Fatalf("expected %d points on %s, got %d", len(sd.Points), sd.ID, len(got.Points))
+		}
+		if len(sd.Meta) > 0 && len(got.Meta) != len(sd.Meta) {
+			t.Fatalf("expected meta preserved on %s, got %+v", sd.ID, got.Meta)
+		}
+		if lvl, ok := EvaluateDrawingPrice(got, 1764009000); !ok || lvl <= 0 {
+			t.Fatalf("EvaluateDrawingPrice(%s) = (%v, %v)", sd.ID, lvl, ok)
+		}
+	}
+
+	// Reject oversized multi-point & malicious meta payloads.
+	tooManyPts := make([]DrawingPoint, maxDrawingPoints+1)
+	for i := range tooManyPts {
+		tooManyPts[i] = DrawingPoint{Time: int64(1000 + i), Price: 100 + float64(i)}
+	}
+	if _, err := store.SaveDrawing(ctx, ChartDrawing{
+		ID: "draw-too-many", Venue: VenueHyperliquid, Symbol: "SOL", Kind: DrawingKindBrush,
+		P1: tooManyPts[0], Points: tooManyPts,
+	}); err == nil {
+		t.Fatal("expected maxDrawingPoints validation error")
+	}
+	if _, err := store.SaveDrawing(ctx, ChartDrawing{
+		ID: "draw-bad-meta-key", Venue: VenueHyperliquid, Symbol: "SOL", Kind: DrawingKindStamp,
+		P1: DrawingPoint{Time: 1000, Price: 100}, Meta: map[string]any{"bad key!": "x"},
+	}); err == nil {
+		t.Fatal("expected invalid meta key error")
+	}
+	if _, err := store.SaveDrawing(ctx, ChartDrawing{
+		ID: "draw-bad-meta-nested", Venue: VenueHyperliquid, Symbol: "SOL", Kind: DrawingKindStamp,
+		P1: DrawingPoint{Time: 1000, Price: 100}, Meta: map[string]any{"nested": map[string]any{"a": 1}},
+	}); err == nil {
+		t.Fatal("expected unsupported nested meta value error")
 	}
 }
 

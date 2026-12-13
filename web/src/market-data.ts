@@ -607,8 +607,10 @@ export type OrderflowTab =
   | "intel"
   | "desk";
 export type TradeLinkGroup = "none" | "red" | "blue" | "green";
-export type DrawingToolMode =
-  | "none"
+export type ChartCursorStyle = "crosshair" | "dot" | "arrow";
+export type MagnetMode = "off" | "weak" | "strong";
+
+export type ChartDrawingKind =
   | "hline"
   | "trendline"
   | "channel"
@@ -620,27 +622,54 @@ export type DrawingToolMode =
   | "short_rr"
   | "alert_line"
   | "text"
+  | "ray"
+  | "ext_line"
+  | "info_line"
+  | "hray"
+  | "vline"
+  | "crossline"
+  | "regression"
+  | "pitchfork"
+  | "fib_ext"
+  | "fib_channel"
+  | "fib_time"
+  | "xabcd"
+  | "head_shoulders"
+  | "wave_impulse"
+  | "wave_correction"
+  | "bars_pattern"
+  | "brush"
+  | "highlighter"
+  | "arrow"
+  | "arrow_up"
+  | "arrow_down"
+  | "rot_rect"
+  | "circle"
+  | "ellipse"
+  | "triangle"
+  | "path"
+  | "callout"
+  | "price_label"
+  | "pin_note"
+  | "stamp";
+
+export type DrawingToolMode =
+  | "none"
+  | "eraser"
   | "measure"
+  | "zoom_box"
   | "paper_buy"
-  | "paper_sell";
+  | "paper_sell"
+  | ChartDrawingKind;
 
 export type ChartDrawing = {
   id: string;
-  kind:
-    | "hline"
-    | "trendline"
-    | "channel"
-    | "fib"
-    | "rect"
-    | "frvp"
-    | "avwap"
-    | "long_rr"
-    | "short_rr"
-    | "alert_line"
-    | "text";
+  kind: ChartDrawingKind;
   p1: { time: number; price: number };
   p2?: { time: number; price: number };
   p3?: { time: number; price: number };
+  points?: Array<{ time: number; price: number }>;
+  meta?: Record<string, unknown>;
   label?: string;
   venue?: string;
   symbol?: string;

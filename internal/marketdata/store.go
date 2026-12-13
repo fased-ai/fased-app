@@ -257,6 +257,8 @@ CREATE TABLE IF NOT EXISTS chart_drawings (
 	p2_price REAL,
 	p3_time INTEGER,
 	p3_price REAL,
+	points_json TEXT NOT NULL DEFAULT '[]',
+	meta_json TEXT NOT NULL DEFAULT '{}',
 	label TEXT NOT NULL DEFAULT '',
 	created_at INTEGER NOT NULL,
 	updated_at INTEGER NOT NULL
@@ -278,6 +280,8 @@ CREATE TABLE IF NOT EXISTS custom_feeds (
 	for _, stmt := range []string{
 		`ALTER TABLE chart_drawings ADD COLUMN p3_time INTEGER;`,
 		`ALTER TABLE chart_drawings ADD COLUMN p3_price REAL;`,
+		`ALTER TABLE chart_drawings ADD COLUMN points_json TEXT NOT NULL DEFAULT '[]';`,
+		`ALTER TABLE chart_drawings ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}';`,
 		`ALTER TABLE watchlists ADD COLUMN sections_json TEXT NOT NULL DEFAULT '[]';`,
 	} {
 		if _, mErr := s.metaDB.Exec(stmt); mErr != nil && !strings.Contains(strings.ToLower(mErr.Error()), "duplicate column") {
@@ -801,6 +805,7 @@ func scanDrawingRow(scan func(dest ...any) error) (ChartDrawing, error) {
 	var d ChartDrawing
 	var p2Time, p3Time sql.NullInt64
 	var p2Price, p3Price sql.NullFloat64
+	var pointsJSON, metaJSON sql.NullString
 	if err := scan(
 		&d.ID,
 		&d.Venue,
@@ -813,6 +818,8 @@ func scanDrawingRow(scan func(dest ...any) error) (ChartDrawing, error) {
 		&p2Price,
 		&p3Time,
 		&p3Price,
+		&pointsJSON,
+		&metaJSON,
 		&d.Label,
 		&d.CreatedAt,
 		&d.UpdatedAt,
@@ -824,6 +831,24 @@ func scanDrawingRow(scan func(dest ...any) error) (ChartDrawing, error) {
 	}
 	if p3Time.Valid && p3Price.Valid {
 		d.P3 = &DrawingPoint{Time: p3Time.Int64, Price: p3Price.Float64}
+	}
+	if pointsJSON.Valid {
+		raw := strings.TrimSpace(pointsJSON.String)
+		if raw != "" && raw != "[]" && raw != "null" {
+			var pts []DrawingPoint
+			if err := json.Unmarshal([]byte(raw), &pts); err == nil && len(pts) > 0 {
+				d.Points = pts
+			}
+		}
+	}
+	if metaJSON.Valid {
+		raw := strings.TrimSpace(metaJSON.String)
+		if raw != "" && raw != "{}" && raw != "null" {
+			var meta map[string]any
+			if err := json.Unmarshal([]byte(raw), &meta); err == nil && len(meta) > 0 {
+				d.Meta = meta
+			}
+		}
 	}
 	return d, nil
 }
@@ -850,7 +875,7 @@ func (s *Store) ListDrawings(ctx context.Context, venue, symbol, interval string
 		args = append(args, iv)
 	}
 	query := `
-SELECT id, venue, symbol, interval, kind, p1_time, p1_price, p2_time, p2_price, p3_time, p3_price, label, created_at, updated_at
+SELECT id, venue, symbol, interval, kind, p1_time, p1_price, p2_time, p2_price, p3_time, p3_price, points_json, meta_json, label, created_at, updated_at
 FROM chart_drawings`
 	if len(clauses) > 0 {
 		query += " WHERE " + strings.Join(clauses, " AND ")
@@ -888,7 +913,7 @@ func (s *Store) GetDrawing(ctx context.Context, id string) (ChartDrawing, bool, 
 		return ChartDrawing{}, false, errors.New("marketdata store closed")
 	}
 	row := s.metaReaderLocked().QueryRowContext(ctx, `
-SELECT id, venue, symbol, interval, kind, p1_time, p1_price, p2_time, p2_price, p3_time, p3_price, label, created_at, updated_at
+SELECT id, venue, symbol, interval, kind, p1_time, p1_price, p2_time, p2_price, p3_time, p3_price, points_json, meta_json, label, created_at, updated_at
 FROM chart_drawings
 WHERE id = ?
 `, cleanID)
@@ -959,9 +984,25 @@ func (s *Store) SaveDrawing(ctx context.Context, d ChartDrawing) (ChartDrawing, 
 		p3Time = sql.NullInt64{Int64: clean.P3.Time, Valid: true}
 		p3Price = sql.NullFloat64{Float64: clean.P3.Price, Valid: true}
 	}
+	pointsJSON := "[]"
+	if len(clean.Points) > 0 {
+		raw, mErr := json.Marshal(clean.Points)
+		if mErr != nil {
+			return ChartDrawing{}, mErr
+		}
+		pointsJSON = string(raw)
+	}
+	metaJSON := "{}"
+	if len(clean.Meta) > 0 {
+		raw, mErr := json.Marshal(clean.Meta)
+		if mErr != nil {
+			return ChartDrawing{}, mErr
+		}
+		metaJSON = string(raw)
+	}
 	if _, err := s.metaDB.ExecContext(ctx, `
-INSERT INTO chart_drawings (id, venue, symbol, interval, kind, p1_time, p1_price, p2_time, p2_price, p3_time, p3_price, label, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO chart_drawings (id, venue, symbol, interval, kind, p1_time, p1_price, p2_time, p2_price, p3_time, p3_price, points_json, meta_json, label, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
 	venue = excluded.venue,
 	symbol = excluded.symbol,
@@ -973,9 +1014,11 @@ ON CONFLICT(id) DO UPDATE SET
 	p2_price = excluded.p2_price,
 	p3_time = excluded.p3_time,
 	p3_price = excluded.p3_price,
+	points_json = excluded.points_json,
+	meta_json = excluded.meta_json,
 	label = excluded.label,
 	updated_at = excluded.updated_at
-`, clean.ID, clean.Venue, clean.Symbol, clean.Interval, clean.Kind, clean.P1.Time, clean.P1.Price, p2Time, p2Price, p3Time, p3Price, clean.Label, clean.CreatedAt, clean.UpdatedAt); err != nil {
+`, clean.ID, clean.Venue, clean.Symbol, clean.Interval, clean.Kind, clean.P1.Time, clean.P1.Price, p2Time, p2Price, p3Time, p3Price, pointsJSON, metaJSON, clean.Label, clean.CreatedAt, clean.UpdatedAt); err != nil {
 		return ChartDrawing{}, err
 	}
 	return clean, nil
