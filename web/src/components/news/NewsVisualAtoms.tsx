@@ -2,8 +2,10 @@ import {
   Activity,
   ArrowLeftRight,
   BarChart3,
+  Bell,
   BookOpen,
   Calendar,
+  CandlestickChart,
   Coins,
   Droplets,
   Flame,
@@ -11,12 +13,15 @@ import {
   Grid2x2,
   History,
   Landmark,
+  Layers,
   LayoutGrid,
+  List,
   Monitor,
   Newspaper,
   Radio,
   ShieldAlert,
   SlidersHorizontal,
+  Sparkles,
   Star,
   TrendingUp,
   Zap,
@@ -261,6 +266,20 @@ export function PaneKindIcon({
       return <Droplets size={size} aria-hidden="true" />;
     case "workflows":
       return <Zap size={size} aria-hidden="true" />;
+    case "trade_chart":
+      return <CandlestickChart size={size} aria-hidden="true" />;
+    case "trade_ticket":
+      return <ArrowLeftRight size={size} aria-hidden="true" />;
+    case "trade_positions":
+      return <List size={size} aria-hidden="true" />;
+    case "trade_orderbook":
+      return <Layers size={size} aria-hidden="true" />;
+    case "trade_tape":
+      return <Activity size={size} aria-hidden="true" />;
+    case "trade_alerts":
+      return <Bell size={size} aria-hidden="true" />;
+    case "trade_copilot":
+      return <Sparkles size={size} aria-hidden="true" />;
     default:
       return <LayoutGrid size={size} aria-hidden="true" />;
   }

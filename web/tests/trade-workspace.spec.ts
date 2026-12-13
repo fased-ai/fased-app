@@ -87,7 +87,7 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(page.getByTestId("trade-ws-compact-bar")).toBeVisible();
   if (!isMobile) {
     await expect(page.getByTestId("trade-live-clock")).toBeVisible();
-    await expect(page.getByTestId("trade-reset-layout-btn")).toBeVisible();
+    await expect(page.getByTestId("trade-reset-layout-btn")).toHaveCount(0);
   }
   await expect(page.getByTestId("chart-overlay-toggle-tile-1")).toBeVisible();
   await page.getByTestId("trade-market-picker-btn").click();
@@ -1648,12 +1648,12 @@ test("PR 5C.2: Above-the-fold 7-tab Bottom Dock, Right Dock Strip, #trade/intel,
 
   await page.goto(`${url}/#trade`);
 
-  // 1. Clean execution terminal header: Templates, Add Pane, Workspace Bar toggle, Reset layout, Settings (no Strategies/Journal/Data top-bar clutter or embedded Pools).
+  // 1. Clean execution terminal header: Templates (with inline Reset layout), Add Pane, Workspace Bar toggle, Settings (no duplicate top-bar Reset or Strategies/Journal/Data clutter).
   await expect(page.getByTestId("trade-open-strategies-btn")).toHaveCount(0);
   await expect(page.getByTestId("trade-open-journal-btn")).toHaveCount(0);
   await expect(page.getByTestId("trade-data-apis-btn")).toHaveCount(0);
   await expect(page.getByTestId("trade-ws-bar-toggle")).toBeVisible();
-  await expect(page.getByTestId("trade-reset-layout-btn")).toBeVisible();
+  await expect(page.getByTestId("trade-reset-layout-btn")).toHaveCount(0);
   await expect(page.getByTestId("trade-tab-terminal")).toHaveCount(0);
   await expect(page.getByTestId("lab-tab-scripts")).toHaveCount(0);
   await expect(page.getByTestId("lab-tab-journal")).toHaveCount(0);

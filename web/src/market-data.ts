@@ -1176,6 +1176,7 @@ export type FreeformPaneId =
   | "news_wire"
   | "calendar"
   | "news_heatmap"
+  | "news_velocity"
   | "news_matrix"
   | "news_pulse"
   | "live_tv"

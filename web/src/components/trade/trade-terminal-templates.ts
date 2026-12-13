@@ -144,6 +144,13 @@ export const TRADE_PANE_CATALOG: readonly TradePaneCatalogEntry[] = [
     flush: true,
   },
   {
+    id: "news_velocity",
+    labelKey: "Velocity",
+    descriptionKey: "Narrative velocity ladder & market reaction dispersion",
+    group: "news",
+    flush: true,
+  },
+  {
     id: "news_matrix",
     labelKey: "Matrix",
     descriptionKey: "Asset catalyst divergence matrix across headlines",
@@ -180,6 +187,7 @@ const NEWS_BRIDGE_PANE_SET = new Set<FreeformPaneId>([
   "news_wire",
   "calendar",
   "news_heatmap",
+  "news_velocity",
   "news_matrix",
   "news_pulse",
   "live_tv",

@@ -3,12 +3,31 @@ import type {
   TradeTerminalTemplateId,
 } from "../../market-data";
 import { getTradePaneCatalogEntry } from "./trade-terminal-templates";
+import {
+  clampGridInt,
+  compactGridVertically,
+  findFreeGridSlot,
+  gridPanesOverlap,
+  moveGridPane,
+  removeGridPaneWithSiblingExpand,
+  resizeGridPane,
+  TERMINAL_GRID_COLS,
+  TERMINAL_GRID_VIEWPORT_ROWS,
+  TERMINAL_MAX_GRID_ROWS,
+} from "../terminal/terminal-grid-math";
 
-export const TRADE_GRID_COLS = 24;
-export const TRADE_GRID_VIEWPORT_ROWS = 24;
+export const TRADE_GRID_COLS = TERMINAL_GRID_COLS;
+export const TRADE_GRID_VIEWPORT_ROWS = TERMINAL_GRID_VIEWPORT_ROWS;
 export const TRADE_MIN_PANE_W = 4;
 export const TRADE_MIN_PANE_H = 5;
-export const TRADE_MAX_GRID_ROWS = 64;
+export const TRADE_MAX_GRID_ROWS = TERMINAL_MAX_GRID_ROWS;
+
+const TRADE_GRID_BOUNDS = {
+  cols: TRADE_GRID_COLS,
+  minW: TRADE_MIN_PANE_W,
+  minH: TRADE_MIN_PANE_H,
+  maxRows: TRADE_MAX_GRID_ROWS,
+};
 
 export interface TradeGridTab {
   tabId: string;
@@ -33,17 +52,11 @@ export interface TradeFluidGridLayout {
   panes: TradeGridPane[];
 }
 
-function clampInt(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, Math.round(v)));
-}
-
 export function tradePanesOverlap(
   a: Pick<TradeGridPane, "x" | "y" | "w" | "h">,
   b: Pick<TradeGridPane, "x" | "y" | "w" | "h">,
 ): boolean {
-  return (
-    a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
-  );
+  return gridPanesOverlap(a, b);
 }
 
 export function getTradePaneTabs(pane: TradeGridPane): TradeGridTab[] {
@@ -223,43 +236,7 @@ export function compactTradeGridVertically(
   panes: TradeGridPane[],
   pinnedId?: string,
 ): TradeGridPane[] {
-  const placed: TradeGridPane[] = [];
-  const ordered = [...panes].sort((a, b) => {
-    if (a.instanceId === pinnedId) return -1;
-    if (b.instanceId === pinnedId) return 1;
-    return a.y - b.y || a.x - b.x;
-  });
-
-  for (const item of ordered) {
-    const w = clampInt(item.w, TRADE_MIN_PANE_W, TRADE_GRID_COLS);
-    const h = clampInt(item.h, TRADE_MIN_PANE_H, TRADE_MAX_GRID_ROWS);
-    const x = clampInt(item.x, 0, TRADE_GRID_COLS - w);
-    let y = Math.max(0, Math.round(item.y));
-
-    if (item.instanceId === pinnedId) {
-      placed.push({ ...item, x, y, w, h });
-      continue;
-    }
-
-    let guard = 0;
-    while (guard < 80) {
-      const hit = placed.find((p) => tradePanesOverlap({ x, y, w, h }, p));
-      if (!hit) break;
-      y = hit.y + hit.h;
-      guard += 1;
-    }
-
-    while (y > 0) {
-      const candidate = { x, y: y - 1, w, h };
-      if (placed.some((p) => tradePanesOverlap(candidate, p))) break;
-      y -= 1;
-    }
-
-    placed.push({ ...item, x, y, w, h });
-  }
-
-  const byId = new Map(placed.map((p) => [p.instanceId, p]));
-  return panes.map((p) => byId.get(p.instanceId) ?? p);
+  return compactGridVertically(panes, pinnedId, TRADE_GRID_BOUNDS);
 }
 
 export function findFreeTradeGridSlot(
@@ -267,17 +244,7 @@ export function findFreeTradeGridSlot(
   w: number,
   h: number,
 ): { x: number; y: number } {
-  const cw = clampInt(w, TRADE_MIN_PANE_W, TRADE_GRID_COLS);
-  const ch = clampInt(h, TRADE_MIN_PANE_H, TRADE_MAX_GRID_ROWS);
-  const maxY = panes.reduce((m, p) => Math.max(m, p.y + p.h), 0);
-  for (let y = 0; y <= maxY + 1; y++) {
-    for (let x = 0; x <= TRADE_GRID_COLS - cw; x++) {
-      if (!panes.some((p) => tradePanesOverlap({ x, y, w: cw, h: ch }, p))) {
-        return { x, y };
-      }
-    }
-  }
-  return { x: 0, y: maxY };
+  return findFreeGridSlot(panes, w, h, TRADE_GRID_BOUNDS);
 }
 
 export function moveTradeGridPane(
@@ -287,108 +254,23 @@ export function moveTradeGridPane(
   rawY: number,
   swapTargetId?: string,
 ): TradeGridPane[] {
-  const active = panes.find((p) => p.instanceId === instanceId);
-  if (!active) return panes;
-
-  if (swapTargetId && swapTargetId !== instanceId) {
-    const target = panes.find((p) => p.instanceId === swapTargetId);
-    if (target) {
-      const swapped = panes.map((p) => {
-        if (p.instanceId === active.instanceId) {
-          return { ...p, x: target.x, y: target.y, w: target.w, h: target.h };
-        }
-        if (p.instanceId === target.instanceId) {
-          return { ...p, x: active.x, y: active.y, w: active.w, h: active.h };
-        }
-        return p;
-      });
-      return compactTradeGridVertically(swapped);
-    }
-  }
-
-  const x = clampInt(rawX, 0, TRADE_GRID_COLS - active.w);
-  const y = Math.max(0, Math.round(rawY));
-  const moved = panes.map((p) =>
-    p.instanceId === instanceId ? { ...p, x, y } : p,
+  return moveGridPane(
+    panes,
+    instanceId,
+    rawX,
+    rawY,
+    swapTargetId,
+    TRADE_GRID_BOUNDS,
   );
-  return compactTradeGridVertically(moved, instanceId);
 }
 
-/**
- * Resizes a pane on the 24x24 grid. When dragging an edge adjacent to neighboring
- * panes, smoothly adjusts directly touching neighbors if they stay >= min size so
- * resizing Chart vs Positions or Chart vs Ticket behaves like a fluid split pane
- * rather than shoving neighbors off-screen.
- */
 export function resizeTradeGridPane(
   panes: TradeGridPane[],
   instanceId: string,
   rawW: number,
   rawH: number,
 ): TradeGridPane[] {
-  const active = panes.find((p) => p.instanceId === instanceId);
-  if (!active) return panes;
-
-  const nextW = clampInt(rawW, TRADE_MIN_PANE_W, TRADE_GRID_COLS - active.x);
-  const nextH = clampInt(rawH, TRADE_MIN_PANE_H, TRADE_MAX_GRID_ROWS);
-  const oldRight = active.x + active.w;
-  const newRight = active.x + nextW;
-  const oldBottom = active.y + active.h;
-  const newBottom = active.y + nextH;
-
-  let next = panes.map((p) =>
-    p.instanceId === instanceId ? { ...p, w: nextW, h: nextH } : p,
-  );
-
-  // Smooth horizontal edge coupling: adjust directly touching right-side neighbors
-  // when widening or narrowing horizontally and every touching neighbor stays valid.
-  if (newRight !== oldRight) {
-    const rightNeighbors = next.filter(
-      (p) =>
-        p.instanceId !== instanceId &&
-        p.x === oldRight &&
-        p.y < Math.max(oldBottom, newBottom) &&
-        p.y + p.h > active.y,
-    );
-    if (rightNeighbors.length > 0) {
-      const dx = newRight - oldRight;
-      const canAdjustAll = rightNeighbors.every(
-        (nb) => nb.w - dx >= TRADE_MIN_PANE_W && nb.x + dx >= 0,
-      );
-      if (canAdjustAll) {
-        const nbIds = new Set(rightNeighbors.map((nb) => nb.instanceId));
-        next = next.map((p) =>
-          nbIds.has(p.instanceId) ? { ...p, x: p.x + dx, w: p.w - dx } : p,
-        );
-      }
-    }
-  }
-
-  // Smooth vertical edge coupling: adjust directly touching bottom-side neighbors
-  // (e.g. resizing Chart vs Positions) when every touching neighbor stays >= min H.
-  if (newBottom !== oldBottom) {
-    const bottomNeighbors = next.filter(
-      (p) =>
-        p.instanceId !== instanceId &&
-        p.y === oldBottom &&
-        p.x < Math.max(oldRight, newRight) &&
-        p.x + p.w > active.x,
-    );
-    if (bottomNeighbors.length > 0) {
-      const dy = newBottom - oldBottom;
-      const canAdjustAll = bottomNeighbors.every(
-        (nb) => nb.h - dy >= TRADE_MIN_PANE_H && nb.y + dy >= 0,
-      );
-      if (canAdjustAll) {
-        const nbIds = new Set(bottomNeighbors.map((nb) => nb.instanceId));
-        next = next.map((p) =>
-          nbIds.has(p.instanceId) ? { ...p, y: p.y + dy, h: p.h - dy } : p,
-        );
-      }
-    }
-  }
-
-  return compactTradeGridVertically(next, instanceId);
+  return resizeGridPane(panes, instanceId, rawW, rawH, TRADE_GRID_BOUNDS);
 }
 
 export function defaultTradePaneSize(paneId: FreeformPaneId): {
@@ -520,45 +402,7 @@ export function removeTradeGridPane(
   panes: TradeGridPane[],
   instanceId: string,
 ): TradeGridPane[] {
-  if (panes.length <= 1) return panes;
-  const filtered = panes.filter((p) => p.instanceId !== instanceId);
-  // Expand horizontal sibling cleanly if removing a pane leaves an empty vertical band
-  const removed = panes.find((p) => p.instanceId === instanceId);
-  if (removed) {
-    const leftSibling = filtered.find(
-      (p) =>
-        p.x + p.w === removed.x &&
-        p.y === removed.y &&
-        p.h === removed.h &&
-        p.w + removed.w <= TRADE_GRID_COLS,
-    );
-    if (leftSibling) {
-      return compactTradeGridVertically(
-        filtered.map((p) =>
-          p.instanceId === leftSibling.instanceId
-            ? { ...p, w: p.w + removed.w }
-            : p,
-        ),
-      );
-    }
-    const rightSibling = filtered.find(
-      (p) =>
-        p.x === removed.x + removed.w &&
-        p.y === removed.y &&
-        p.h === removed.h &&
-        p.w + removed.w <= TRADE_GRID_COLS,
-    );
-    if (rightSibling) {
-      return compactTradeGridVertically(
-        filtered.map((p) =>
-          p.instanceId === rightSibling.instanceId
-            ? { ...p, x: removed.x, w: p.w + removed.w }
-            : p,
-        ),
-      );
-    }
-  }
-  return compactTradeGridVertically(filtered);
+  return removeGridPaneWithSiblingExpand(panes, instanceId, TRADE_GRID_BOUNDS);
 }
 
 export function focusOrAddTradeGridPane(
@@ -628,10 +472,10 @@ export function parseTradeFluidGridLayout(
       ...(typeof p.chartTileId === "string"
         ? { chartTileId: p.chartTileId }
         : {}),
-      x: clampInt(x, 0, TRADE_GRID_COLS - TRADE_MIN_PANE_W),
+      x: clampGridInt(x, 0, TRADE_GRID_COLS - TRADE_MIN_PANE_W),
       y: Math.max(0, Math.round(y)),
-      w: clampInt(w, TRADE_MIN_PANE_W, TRADE_GRID_COLS),
-      h: clampInt(h, TRADE_MIN_PANE_H, TRADE_MAX_GRID_ROWS),
+      w: clampGridInt(w, TRADE_MIN_PANE_W, TRADE_GRID_COLS),
+      h: clampGridInt(h, TRADE_MIN_PANE_H, TRADE_MAX_GRID_ROWS),
       ...(tabs ? { tabs } : {}),
       ...(tabs && typeof p.activeTabId === "string"
         ? { activeTabId: p.activeTabId }

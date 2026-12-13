@@ -971,6 +971,7 @@ export function TradeTerminalGrid({
       | "news_wire"
       | "calendar"
       | "news_heatmap"
+      | "news_velocity"
       | "news_matrix"
       | "news_pulse"
       | "live_tv"
@@ -1024,6 +1025,7 @@ export function TradeTerminalGrid({
       news_wire: t("Wire"),
       calendar: t("Calendar"),
       news_heatmap: t("Heatmap"),
+      news_velocity: t("Velocity"),
       news_matrix: t("Matrix"),
       news_pulse: t("Pulse"),
       live_tv: t("TV"),
@@ -1264,6 +1266,7 @@ export function TradeTerminalGrid({
     news_wire: makeNewsBridgePane("news_wire"),
     calendar: makeNewsBridgePane("calendar"),
     news_heatmap: makeNewsBridgePane("news_heatmap"),
+    news_velocity: makeNewsBridgePane("news_velocity"),
     news_matrix: makeNewsBridgePane("news_matrix"),
     news_pulse: makeNewsBridgePane("news_pulse"),
     live_tv: makeNewsBridgePane("live_tv"),

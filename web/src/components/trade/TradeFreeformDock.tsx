@@ -1,27 +1,19 @@
 import {
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
-  type PointerEvent as ReactPointerEvent,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import {
-  ExternalLink,
-  GripHorizontal,
-  Maximize2,
-  Minimize2,
-  Plus,
-  RotateCcw,
-  X,
-} from "../../icons";
+import { ExternalLink, Plus, RotateCcw } from "../../icons";
 import type {
   FreeformPaneId,
   TradeTerminalTemplateId,
 } from "../../market-data";
 import { buildPopoutHash } from "../../trade-workspaces";
+import { TerminalGrid } from "../terminal/TerminalGrid";
 import {
   getTradePaneCatalogEntry,
   TRADE_PANE_CATALOG,
@@ -39,12 +31,11 @@ import {
   resolveActiveTradePaneTab,
   selectTradeGridPaneTab,
   serializeTradeFluidGridLayout,
-  TRADE_GRID_COLS,
-  TRADE_GRID_VIEWPORT_ROWS,
   TRADE_MAX_GRID_ROWS,
   TRADE_MIN_PANE_H,
   TRADE_MIN_PANE_W,
   type TradeGridPane,
+  type TradeGridTab,
 } from "./trade-fluid-grid";
 import "./TradeFreeformDock.css";
 
@@ -65,6 +56,7 @@ const SELF_SCROLL_PANES = new Set<FreeformPaneId>([
   "news_wire",
   "calendar",
   "news_heatmap",
+  "news_velocity",
   "news_matrix",
   "news_pulse",
   "live_tv",
@@ -73,25 +65,6 @@ const SELF_SCROLL_PANES = new Set<FreeformPaneId>([
   "journal",
   "tasks",
 ]);
-
-interface DragInteraction {
-  mode: "move" | "resize-e" | "resize-s" | "resize-se";
-  id: string;
-  startClientX: number;
-  startClientY: number;
-  dx: number;
-  dy: number;
-  origX: number;
-  origY: number;
-  origW: number;
-  origH: number;
-  previewPanes: TradeGridPane[];
-  swapTargetId: string;
-  ghostX: number;
-  ghostY: number;
-  ghostW: number;
-  ghostH: number;
-}
 
 export interface TradeFreeformDockProps {
   workspaceId: string;
@@ -142,10 +115,7 @@ export function TradeFreeformDock({
   renderChartTile,
   panes,
 }: TradeFreeformDockProps) {
-  const viewportRef = useRef<HTMLDivElement | null>(null);
-  const [viewportSize, setViewportSize] = useState({ w: 1200, h: 720 });
   const [maximizedId, setMaximizedId] = useState("");
-  const [drag, setDrag] = useState<DragInteraction | null>(null);
   const [addMenu, setAddMenu] = useState<{
     instanceId: string;
     top: number;
@@ -254,42 +224,11 @@ export function TradeFreeformDock({
     });
   }, [focusPaneReq, onSaveLayout]);
 
-  // Track viewport size for pixel-perfect 24x24 layout
-  useEffect(() => {
-    const el = viewportRef.current;
-    if (!el) return;
-    const measure = () => {
-      const r = el.getBoundingClientRect();
-      if (r.width > 120 && r.height > 120) {
-        setViewportSize((prev) =>
-          Math.abs(prev.w - r.width) < 1 && Math.abs(prev.h - r.height) < 1
-            ? prev
-            : { w: r.width, h: r.height },
-        );
-      }
-    };
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-
-  // Escape restores maximized pane & closes popovers
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        if (addMenu) setAddMenu(null);
-        else if (maximizedId) setMaximizedId("");
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [addMenu, maximizedId]);
-
-  // Click-outside closes Add-Tab menu
   useEffect(() => {
     if (!addMenu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setAddMenu(null);
+    };
     const onDown = (e: MouseEvent) => {
       if (
         addMenuRef.current &&
@@ -300,8 +239,12 @@ export function TradeFreeformDock({
       }
       setAddMenu(null);
     };
+    window.addEventListener("keydown", onKey);
     window.addEventListener("mousedown", onDown);
-    return () => window.removeEventListener("mousedown", onDown);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("mousedown", onDown);
+    };
   }, [addMenu]);
 
   const commitPanes = useCallback(
@@ -320,194 +263,12 @@ export function TradeFreeformDock({
     [onSaveLayout],
   );
 
-  const visiblePanes = drag ? drag.previewPanes : gridPanes;
-  const effectiveMaxId =
-    maximizedId ||
-    (externalExpandedChart
-      ? (visiblePanes.find(
-          (p) =>
-            p.paneId === "chart" || p.tabs?.some((tb) => tb.paneId === "chart"),
-        )?.instanceId ?? "")
-      : "");
-  const maxBottomRow = useMemo(
-    () =>
-      visiblePanes.reduce(
-        (m, p) => Math.max(m, p.y + p.h),
-        TRADE_GRID_VIEWPORT_ROWS,
-      ),
-    [visiblePanes],
-  );
-  const colW = viewportSize.w / TRADE_GRID_COLS;
-  const rowH = Math.max(MIN_ROW_PX, viewportSize.h / TRADE_GRID_VIEWPORT_ROWS);
-  const canvasHeightPx = Math.max(viewportSize.h, maxBottomRow * rowH);
-  const isSingleScreen = canvasHeightPx <= viewportSize.h + 2;
-
-  const findSwapTarget = useCallback(
-    (
-      clientX: number,
-      clientY: number,
-      dragId: string,
-      basePanes: TradeGridPane[],
-    ): string => {
-      const el = viewportRef.current;
-      if (!el) return "";
-      const rect = el.getBoundingClientRect();
-      const px = clientX - rect.left;
-      const py = clientY - rect.top + el.scrollTop;
-      for (const p of basePanes) {
-        if (p.instanceId === dragId) continue;
-        const left = p.x * colW;
-        const top = p.y * rowH;
-        const width = p.w * colW;
-        const height = p.h * rowH;
-        // Center 72% hit zone triggers clean 1:1 swap (never accidental tab merge)
-        const padX = width * 0.14;
-        const padY = height * 0.14;
-        if (
-          px >= left + padX &&
-          px <= left + width - padX &&
-          py >= top + padY &&
-          py <= top + height - padY
-        ) {
-          return p.instanceId;
-        }
-      }
-      return "";
-    },
-    [colW, rowH],
-  );
-
-  const beginInteraction = useCallback(
-    (
-      e: ReactPointerEvent<HTMLElement>,
-      pane: TradeGridPane,
-      interactionMode: DragInteraction["mode"],
-    ) => {
-      if (e.button !== 0 || maximizedId) return;
-      if (
-        interactionMode === "move" &&
-        e.target instanceof Element &&
-        e.target.closest("button, input, select, a")
-      ) {
-        return;
-      }
-      e.preventDefault();
-      e.stopPropagation();
-      const targetEl = e.currentTarget;
-      try {
-        targetEl.setPointerCapture(e.pointerId);
-      } catch {
-        /* ignore synthetic pointer events */
-      }
-      const initial: DragInteraction = {
-        mode: interactionMode,
-        id: pane.instanceId,
-        startClientX: e.clientX,
-        startClientY: e.clientY,
-        dx: 0,
-        dy: 0,
-        origX: pane.x,
-        origY: pane.y,
-        origW: pane.w,
-        origH: pane.h,
-        previewPanes: gridPanes,
-        swapTargetId: "",
-        ghostX: pane.x,
-        ghostY: pane.y,
-        ghostW: pane.w,
-        ghostH: pane.h,
-      };
-      setDrag(initial);
-
-      const basePanes = gridPanes;
-      let latest = initial;
-
-      const onMove = (ev: PointerEvent) => {
-        const dx = ev.clientX - initial.startClientX;
-        const dy = ev.clientY - initial.startClientY;
-        if (interactionMode === "move") {
-          const swapTargetId = findSwapTarget(
-            ev.clientX,
-            ev.clientY,
-            pane.instanceId,
-            basePanes,
-          );
-          const rawX = Math.round(initial.origX + dx / Math.max(colW, 1));
-          const rawY = Math.round(initial.origY + dy / Math.max(rowH, 1));
-          const preview = moveTradeGridPane(
-            basePanes,
-            pane.instanceId,
-            rawX,
-            rawY,
-            swapTargetId || undefined,
-          );
-          const placed = preview.find((p) => p.instanceId === pane.instanceId);
-          latest = {
-            ...initial,
-            dx,
-            dy,
-            previewPanes: preview,
-            swapTargetId,
-            ghostX: placed?.x ?? initial.origX,
-            ghostY: placed?.y ?? initial.origY,
-            ghostW: placed?.w ?? initial.origW,
-            ghostH: placed?.h ?? initial.origH,
-          };
-          setDrag(latest);
-          return;
-        }
-
-        const deltaCols =
-          interactionMode === "resize-e" || interactionMode === "resize-se"
-            ? Math.round(dx / Math.max(colW, 1))
-            : 0;
-        const deltaRows =
-          interactionMode === "resize-s" || interactionMode === "resize-se"
-            ? Math.round(dy / Math.max(rowH, 1))
-            : 0;
-        const nextW = Math.max(
-          TRADE_MIN_PANE_W,
-          Math.min(TRADE_GRID_COLS - initial.origX, initial.origW + deltaCols),
-        );
-        const nextH = Math.max(
-          TRADE_MIN_PANE_H,
-          Math.min(TRADE_MAX_GRID_ROWS, initial.origH + deltaRows),
-        );
-        const preview = resizeTradeGridPane(
-          basePanes,
-          pane.instanceId,
-          nextW,
-          nextH,
-        );
-        const placed = preview.find((p) => p.instanceId === pane.instanceId);
-        latest = {
-          ...initial,
-          dx,
-          dy,
-          previewPanes: preview,
-          swapTargetId: "",
-          ghostX: placed?.x ?? initial.origX,
-          ghostY: placed?.y ?? initial.origY,
-          ghostW: placed?.w ?? nextW,
-          ghostH: placed?.h ?? nextH,
-        };
-        setDrag(latest);
-      };
-
-      const onUp = () => {
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", onUp);
-        window.removeEventListener("pointercancel", onUp);
-        setDrag(null);
-        commitPanes(latest.previewPanes);
-      };
-
-      window.addEventListener("pointermove", onMove);
-      window.addEventListener("pointerup", onUp);
-      window.addEventListener("pointercancel", onUp);
-    },
-    [colW, commitPanes, findSwapTarget, gridPanes, maximizedId, rowH],
-  );
+  const externalChartMaxId = externalExpandedChart
+    ? (gridPanes.find(
+        (p) =>
+          p.paneId === "chart" || p.tabs?.some((tb) => tb.paneId === "chart"),
+      )?.instanceId ?? "")
+    : "";
 
   const resolveTabLabel = useCallback(
     (paneId: FreeformPaneId, chartTileId?: string, instanceId?: string) => {
@@ -531,8 +292,7 @@ export function TradeFreeformDock({
   );
 
   const renderTabBody = useCallback(
-    (pane: TradeGridPane) => {
-      const active = resolveActiveTradePaneTab(pane);
+    (pane: TradeGridPane, active: TradeGridTab) => {
       if (
         mode === "compact" &&
         pane.instanceId === "tg-ticket" &&
@@ -550,8 +310,8 @@ export function TradeFreeformDock({
   );
 
   const openAddTabMenu = (
-    e: React.MouseEvent<HTMLButtonElement>,
-    instanceId: string,
+    e: ReactMouseEvent<HTMLButtonElement>,
+    pane: TradeGridPane,
   ) => {
     e.stopPropagation();
     const rect = e.currentTarget.getBoundingClientRect();
@@ -562,19 +322,121 @@ export function TradeFreeformDock({
     );
     const top = Math.min(window.innerHeight - 280, rect.bottom + 4);
     setAddMenu((cur) =>
-      cur?.instanceId === instanceId ? null : { instanceId, top, left },
+      cur?.instanceId === pane.instanceId
+        ? null
+        : { instanceId: pane.instanceId, top, left },
     );
   };
 
   return (
-    <div
-      ref={viewportRef}
-      className={`trd-fg-viewport ${isSingleScreen && !effectiveMaxId ? "is-single-screen" : ""}`}
-      data-testid={
+    <TerminalGrid<TradeGridPane, TradeGridTab>
+      panes={gridPanes}
+      t={t}
+      minRowPx={MIN_ROW_PX}
+      seamPx={SEAM_PX}
+      minPaneW={TRADE_MIN_PANE_W}
+      minPaneH={TRADE_MIN_PANE_H}
+      maxGridRows={TRADE_MAX_GRID_ROWS}
+      mobileStackBreakpoint="768"
+      maximizedId={maximizedId}
+      onMaximizedIdChange={setMaximizedId}
+      externalMaximizedId={externalChartMaxId}
+      viewportClassName="trd-fg-viewport"
+      viewportTestId={
         mode === "modular" ? "trade-freeform-dock" : "trade-compact-grid"
       }
-    >
-      {visiblePanes.length === 0 ? (
+      getTabs={getTradePaneTabs}
+      getTabId={(tb) => tb.tabId}
+      getActiveTab={resolveActiveTradePaneTab}
+      getTabLabel={(pane, tb) =>
+        resolveTabLabel(tb.paneId, tb.chartTileId, pane.instanceId)
+      }
+      getTileClassName={() => "trd-fg-tile"}
+      getTileTestId={(pane) =>
+        pane.instanceId === "tg-pro-rail"
+          ? "trade-pro-rail"
+          : `trade-grid-tile-${pane.instanceId}`
+      }
+      getHeadTestId={(pane) => `trade-pane-head-${pane.instanceId}`}
+      getTitleTestId={(_, active) =>
+        `trade-dock-tab-${active.chartTileId ? `chart:${active.chartTileId}` : active.paneId}`
+      }
+      getTabTestId={(_, tb) =>
+        `trade-dock-tab-${tb.chartTileId ? `chart:${tb.chartTileId}` : tb.paneId}`
+      }
+      getAddTabTestId={() => "trade-freeform-add-tab"}
+      getBodyTestId={(_, active) =>
+        active.chartTileId
+          ? `trade-dock-pane-chart:${active.chartTileId}`
+          : `trade-dock-pane-${active.paneId}`
+      }
+      getBodyClassName={(_, active) =>
+        `trd-ff-pane-body ${active.paneId === "chart" ? "is-chart" : ""}`
+      }
+      isPaneFlush={(_, active) =>
+        active.paneId === "chart" ||
+        Boolean(getTradePaneCatalogEntry(active.paneId)?.flush)
+      }
+      isPaneBodyScroll={(pane, active) =>
+        !SELF_SCROLL_PANES.has(active.paneId) &&
+        !(mode === "compact" && pane.instanceId === "tg-ticket")
+      }
+      isPaneMenuOpen={(pane) => addMenu?.instanceId === pane.instanceId}
+      canClosePane={(pane, count) =>
+        count > 1 || (mode === "compact" && pane.instanceId === "tg-ticket")
+      }
+      renderHeaderRightExtras={(_, active) => (
+        <button
+          type="button"
+          className="fased-tg-ico-btn"
+          aria-label={t("Pop out")}
+          title={t("Pop out")}
+          onClick={(e) => {
+            e.stopPropagation();
+            const hash = buildPopoutHash(
+              workspaceId,
+              active.paneId,
+              active.chartTileId,
+            );
+            window.open(
+              `${window.location.origin}${window.location.pathname}${hash}`,
+              "_blank",
+              "noopener,noreferrer",
+            );
+          }}
+        >
+          <ExternalLink size={11} aria-hidden="true" />
+        </button>
+      )}
+      renderBody={renderTabBody}
+      onCommitPanes={commitPanes}
+      onMovePane={moveTradeGridPane}
+      onResizePane={resizeTradeGridPane}
+      onSelectTab={(pane, tabId) =>
+        commitPanes(selectTradeGridPaneTab(gridPanes, pane.instanceId, tabId))
+      }
+      onRemoveTab={(pane, tb) => {
+        if (tb.chartTileId) onRemoveChartTile?.(tb.chartTileId);
+        commitPanes(
+          removeTradeGridPaneTab(gridPanes, pane.instanceId, tb.tabId),
+        );
+      }}
+      onOpenAddTab={openAddTabMenu}
+      onRemovePane={(pane) => {
+        if (
+          mode === "compact" &&
+          pane.instanceId === "tg-ticket" &&
+          onCollapseCompactRight
+        ) {
+          onCollapseCompactRight();
+          return;
+        }
+        for (const tb of getTradePaneTabs(pane)) {
+          if (tb.chartTileId) onRemoveChartTile?.(tb.chartTileId);
+        }
+        commitPanes(removeTradeGridPane(gridPanes, pane.instanceId));
+      }}
+      emptyState={
         <div className="trd-ff-watermark">
           <span className="subtle">{t("No panes open in this terminal")}</span>
           <div className="trd-ff-watermark-acts">
@@ -600,369 +462,90 @@ export function TradeFreeformDock({
             )}
           </div>
         </div>
-      ) : (
-        <div
-          className="trd-fg-canvas"
-          style={{ height: effectiveMaxId ? "100%" : `${canvasHeightPx}px` }}
-        >
-          {drag && (
-            <div
-              className="trd-fg-ghost"
-              style={{
-                left: `${drag.ghostX * colW + SEAM_PX / 2}px`,
-                top: `${drag.ghostY * rowH + SEAM_PX / 2}px`,
-                width: `${Math.max(40, drag.ghostW * colW - SEAM_PX)}px`,
-                height: `${Math.max(40, drag.ghostH * rowH - SEAM_PX)}px`,
-              }}
-            />
-          )}
-
-          {visiblePanes.map((pane) => {
-            const isMax = effectiveMaxId === pane.instanceId;
-            if (effectiveMaxId && !isMax) return null;
-
-            const isMoving =
-              drag?.id === pane.instanceId && drag.mode === "move";
-            const isResizing =
-              drag?.id === pane.instanceId && drag.mode !== "move";
-            const isSwapTarget = drag?.swapTargetId === pane.instanceId;
-            const tabs = getTradePaneTabs(pane);
-            const activeTab = resolveActiveTradePaneTab(pane);
-            const isMultiTab = tabs.length > 1;
-            const catalogMeta = getTradePaneCatalogEntry(activeTab.paneId);
-            const isChart = activeTab.paneId === "chart";
-            const isFlush = isChart || Boolean(catalogMeta?.flush);
-            const isSelfScroll =
-              SELF_SCROLL_PANES.has(activeTab.paneId) ||
-              (mode === "compact" && pane.instanceId === "tg-ticket");
-            const paneTestId = activeTab.chartTileId
-              ? `trade-dock-pane-chart:${activeTab.chartTileId}`
-              : `trade-dock-pane-${activeTab.paneId}`;
-
-            const leftPx = isMoving
-              ? drag.origX * colW + drag.dx + SEAM_PX / 2
-              : pane.x * colW + SEAM_PX / 2;
-            const topPx = isMoving
-              ? drag.origY * rowH + drag.dy + SEAM_PX / 2
-              : pane.y * rowH + SEAM_PX / 2;
-            const widthPx = Math.max(60, pane.w * colW - SEAM_PX);
-            const heightPx = Math.max(60, pane.h * rowH - SEAM_PX);
-
-            return (
-              <section
-                key={pane.instanceId}
-                className={`trd-fg-tile ${isMoving ? "is-dragging" : ""} ${isResizing ? "is-resizing" : ""} ${isSwapTarget ? "is-swap-target" : ""} ${isMax ? "is-maximized" : ""} ${addMenu?.instanceId === pane.instanceId ? "is-menu-open" : ""}`}
-                data-pane-group={pane.instanceId}
-                data-testid={
-                  pane.instanceId === "tg-pro-rail"
-                    ? "trade-pro-rail"
-                    : `trade-grid-tile-${pane.instanceId}`
-                }
-                style={
-                  isMax
-                    ? undefined
-                    : {
-                        left: `${leftPx}px`,
-                        top: `${topPx}px`,
-                        width: `${widthPx}px`,
-                        height: `${heightPx}px`,
-                      }
-                }
+      }
+      renderOverlays={() =>
+        addMenu && typeof document !== "undefined"
+          ? createPortal(
+              <div
+                ref={addMenuRef}
+                className="trd-ff-add-tab-popover"
+                data-testid="trade-freeform-add-tab-menu"
+                style={{ top: `${addMenu.top}px`, left: `${addMenu.left}px` }}
+                onClick={(e) => e.stopPropagation()}
               >
-                {/* Dedicated non-overlapping 24px header bar: left title/tabs, clear center drag zone, hover-only right actions */}
-                <header
-                  className="trd-fg-head"
-                  data-testid={`trade-pane-head-${pane.instanceId}`}
-                  onPointerDown={(e) => beginInteraction(e, pane, "move")}
-                >
-                  <div className="trd-fg-head-left">
-                    {isMultiTab ? (
-                      <div className="trd-fg-tabstrip" role="tablist">
-                        {tabs.map((tb) => {
-                          const isTabActive = tb.tabId === activeTab.tabId;
-                          const label = resolveTabLabel(
-                            tb.paneId,
-                            tb.chartTileId,
-                            pane.instanceId,
-                          );
-                          return (
-                            <div
-                              key={tb.tabId}
-                              className={`trd-fg-tab-item ${isTabActive ? "is-active" : ""}`}
-                            >
-                              <button
-                                type="button"
-                                role="tab"
-                                aria-selected={isTabActive}
-                                data-testid={`trade-dock-tab-${tb.chartTileId ? `chart:${tb.chartTileId}` : tb.paneId}`}
-                                className={`trd-fg-tab-btn ${isTabActive ? "is-active" : ""}`}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  commitPanes(
-                                    selectTradeGridPaneTab(
-                                      gridPanes,
-                                      pane.instanceId,
-                                      tb.tabId,
-                                    ),
-                                  );
-                                }}
-                              >
-                                <span>{label}</span>
-                              </button>
-                              <button
-                                type="button"
-                                className="trd-fg-tab-x"
-                                aria-label={`${t("Close")} ${label}`}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  if (tb.chartTileId) {
-                                    onRemoveChartTile?.(tb.chartTileId);
-                                  }
-                                  commitPanes(
-                                    removeTradeGridPaneTab(
-                                      gridPanes,
-                                      pane.instanceId,
-                                      tb.tabId,
-                                    ),
-                                  );
-                                }}
-                              >
-                                <X size={10} aria-hidden="true" />
-                              </button>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    ) : (
-                      <span
-                        className="trd-fg-title"
-                        data-testid={`trade-dock-tab-${activeTab.chartTileId ? `chart:${activeTab.chartTileId}` : activeTab.paneId}`}
-                      >
-                        {resolveTabLabel(
-                          activeTab.paneId,
-                          activeTab.chartTileId,
-                          pane.instanceId,
-                        )}
-                      </span>
-                    )}
-                  </div>
-
-                  {/* Center drag grip — strictly separated from buttons and tabs */}
-                  <div
-                    className="trd-fg-head-drag"
-                    aria-hidden="true"
-                    title={t("Drag to reorder")}
-                  >
-                    <GripHorizontal size={12} />
-                  </div>
-
-                  {/* Right pane controls — revealed cleanly on hover without overlapping content */}
-                  <div
-                    className={`trd-fg-head-actions ${isMax || addMenu?.instanceId === pane.instanceId ? "is-visible" : ""}`}
-                  >
+                <div className="trd-pop-head">
+                  <strong>{t("Add tab to pane")}</strong>
+                  {onAddChartTile && (
                     <button
                       type="button"
-                      className="trd-ff-ico-btn"
-                      data-testid="trade-freeform-add-tab"
-                      aria-label={t("Add tab to pane")}
-                      title={t("Add tab to pane")}
-                      onClick={(e) => openAddTabMenu(e, pane.instanceId)}
-                    >
-                      <Plus size={12} aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      className="trd-ff-ico-btn"
-                      aria-label={t("Pop out")}
-                      title={t("Pop out")}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        const hash = buildPopoutHash(
-                          workspaceId,
-                          activeTab.paneId,
-                          activeTab.chartTileId,
-                        );
-                        window.open(
-                          `${window.location.origin}${window.location.pathname}${hash}`,
-                          "_blank",
-                          "noopener,noreferrer",
-                        );
-                      }}
-                    >
-                      <ExternalLink size={11} aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      className={`trd-ff-ico-btn ${isMax ? "is-active" : ""}`}
-                      aria-label={isMax ? t("Restore") : t("Maximize")}
-                      title={isMax ? t("Restore") : t("Maximize")}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setMaximizedId((cur) =>
-                          cur === pane.instanceId ? "" : pane.instanceId,
-                        );
-                      }}
-                    >
-                      {isMax ? (
-                        <Minimize2 size={11} aria-hidden="true" />
-                      ) : (
-                        <Maximize2 size={11} aria-hidden="true" />
-                      )}
-                    </button>
-                    {(gridPanes.length > 1 ||
-                      (mode === "compact" &&
-                        pane.instanceId === "tg-ticket")) && (
-                      <button
-                        type="button"
-                        className="trd-ff-ico-btn"
-                        aria-label={t("Close")}
-                        title={t("Close")}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (
-                            mode === "compact" &&
-                            pane.instanceId === "tg-ticket" &&
-                            onCollapseCompactRight
-                          ) {
-                            onCollapseCompactRight();
-                            return;
-                          }
-                          for (const tb of tabs) {
-                            if (tb.chartTileId) {
-                              onRemoveChartTile?.(tb.chartTileId);
-                            }
-                          }
-                          setMaximizedId("");
+                      className="trd-ff-add-chart-chip"
+                      data-testid="trade-freeform-add-chart"
+                      onClick={() => {
+                        const tid = onAddChartTile();
+                        if (tid) {
                           commitPanes(
-                            removeTradeGridPane(gridPanes, pane.instanceId),
+                            addTabToTradeGridPane(
+                              gridPanes,
+                              addMenu.instanceId,
+                              "chart",
+                              tid,
+                            ),
                           );
-                        }}
-                      >
-                        <X size={11} aria-hidden="true" />
-                      </button>
-                    )}
-                  </div>
-                </header>
-
-                {/* Strictly bounded inner body — never stretches sibling panes */}
-                <div
-                  className={`trd-ff-pane-body ${isChart ? "is-chart" : ""} ${isFlush ? "is-flush" : ""} ${isSelfScroll ? "is-self-scroll" : "is-scroll"}`}
-                  data-testid={paneTestId}
-                >
-                  {renderTabBody(pane)}
+                        }
+                        setAddMenu(null);
+                      }}
+                    >
+                      <Plus size={11} aria-hidden="true" />
+                      <span>{t("Add Chart")}</span>
+                    </button>
+                  )}
                 </div>
-
-                {/* Multi-edge resize handles (Right, Bottom, Bottom-Right corner) */}
-                {!isMax && (
-                  <>
-                    <div
-                      className="trd-fg-resize-e"
-                      aria-hidden="true"
-                      onPointerDown={(e) =>
-                        beginInteraction(e, pane, "resize-e")
-                      }
-                    />
-                    <div
-                      className="trd-fg-resize-s"
-                      aria-hidden="true"
-                      onPointerDown={(e) =>
-                        beginInteraction(e, pane, "resize-s")
-                      }
-                    />
-                    <div
-                      className="trd-fg-resize-se"
-                      aria-label={t("Resize pane")}
-                      title={t("Drag corner to resize")}
-                      onPointerDown={(e) =>
-                        beginInteraction(e, pane, "resize-se")
-                      }
-                    />
-                  </>
-                )}
-              </section>
-            );
-          })}
-        </div>
-      )}
-
-      {addMenu &&
-        createPortal(
-          <div
-            ref={addMenuRef}
-            className="trd-ff-add-tab-popover"
-            data-testid="trade-freeform-add-tab-menu"
-            style={{ top: `${addMenu.top}px`, left: `${addMenu.left}px` }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="trd-pop-head">
-              <strong>{t("Add tab to pane")}</strong>
-              {onAddChartTile && (
-                <button
-                  type="button"
-                  className="trd-ff-add-chart-chip"
-                  data-testid="trade-freeform-add-chart"
-                  onClick={() => {
-                    const tid = onAddChartTile();
-                    if (tid) {
-                      commitPanes(
-                        addTabToTradeGridPane(
-                          gridPanes,
-                          addMenu.instanceId,
-                          "chart",
-                          tid,
-                        ),
-                      );
-                    }
-                    setAddMenu(null);
-                  }}
-                >
-                  <Plus size={11} aria-hidden="true" />
-                  <span>{t("Add Chart")}</span>
-                </button>
-              )}
-            </div>
-            <div className="trd-ff-add-groups">
-              {(
-                [
-                  { id: "trading", label: "Trading" },
-                  { id: "workflow", label: "Workflow" },
-                  { id: "news", label: "News" },
-                ] as const
-              ).map((grp) => (
-                <div key={grp.id} className="trd-ff-add-grp">
-                  <span className="trd-ws-section-label">{t(grp.label)}</span>
-                  <div className="trd-ff-add-grid">
-                    {TRADE_PANE_CATALOG.filter((e) => e.group === grp.id).map(
-                      (entry) => (
-                        <button
-                          key={entry.id}
-                          type="button"
-                          className="trd-ff-add-tile"
-                          data-testid={`trade-group-add-pane-${entry.id}`}
-                          title={t(entry.descriptionKey)}
-                          onClick={() => {
-                            commitPanes(
-                              addTabToTradeGridPane(
-                                gridPanes,
-                                addMenu.instanceId,
-                                entry.id,
-                              ),
-                            );
-                            setAddMenu(null);
-                          }}
-                        >
-                          <span>{titles[entry.id] || t(entry.labelKey)}</span>
-                        </button>
-                      ),
-                    )}
-                  </div>
+                <div className="trd-ff-add-groups">
+                  {(
+                    [
+                      { id: "trading", label: "Trading" },
+                      { id: "workflow", label: "Workflow" },
+                      { id: "news", label: "News" },
+                    ] as const
+                  ).map((grp) => (
+                    <div key={grp.id} className="trd-ff-add-grp">
+                      <span className="trd-ws-section-label">
+                        {t(grp.label)}
+                      </span>
+                      <div className="trd-ff-add-grid">
+                        {TRADE_PANE_CATALOG.filter(
+                          (e) => e.group === grp.id,
+                        ).map((entry) => (
+                          <button
+                            key={entry.id}
+                            type="button"
+                            className="trd-ff-add-tile"
+                            data-testid={`trade-group-add-pane-${entry.id}`}
+                            title={t(entry.descriptionKey)}
+                            onClick={() => {
+                              commitPanes(
+                                addTabToTradeGridPane(
+                                  gridPanes,
+                                  addMenu.instanceId,
+                                  entry.id,
+                                ),
+                              );
+                              setAddMenu(null);
+                            }}
+                          >
+                            <span>{titles[entry.id] || t(entry.labelKey)}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-          </div>,
-          document.body,
-        )}
-    </div>
+              </div>,
+              document.body,
+            )
+          : null
+      }
+    />
   );
 }
 
