@@ -1182,7 +1182,7 @@ func validateVenueAccountOrderPolicy(rec venueAccountRecord, req trade.OrderRequ
 			return fmt.Errorf("venue account %q does not allow automated tasks or agents", rec.Name)
 		}
 	}
-	if rec.Policy.MaxOrderUSD > 0 && estUSD > rec.Policy.MaxOrderUSD {
+	if !req.ReduceOnly && rec.Policy.MaxOrderUSD > 0 && estUSD > rec.Policy.MaxOrderUSD {
 		return fmt.Errorf("order notional ($%.2f) exceeds %q max order limit ($%.2f)", estUSD, rec.Name, rec.Policy.MaxOrderUSD)
 	}
 	if len(rec.Policy.AllowedPairs) > 0 {
@@ -1210,7 +1210,7 @@ func validateVenueAccountOrderPolicy(rec venueAccountRecord, req trade.OrderRequ
 			return fmt.Errorf("venue account %q is configured spot-only (non-spot symbol %q denied)", rec.Name, req.Symbol)
 		}
 	}
-	if rec.Policy.MaxLeverage > 0 && req.Leverage > rec.Policy.MaxLeverage {
+	if !req.ReduceOnly && rec.Policy.MaxLeverage > 0 && req.Leverage > rec.Policy.MaxLeverage {
 		return fmt.Errorf("requested leverage (%dx) exceeds %q max leverage (%dx)", req.Leverage, rec.Name, rec.Policy.MaxLeverage)
 	}
 	return nil

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/fased-ai/fased-app/internal/automation"
 	"github.com/fased-ai/fased-app/internal/trade"
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
@@ -717,5 +718,80 @@ func TestPR5H3LighterTestnetExecSoakPrivateWSAndJournalFIFO(t *testing.T) {
 	_ = json.Unmarshal(data, &syncRes2)
 	if syncRes2.Synced != 0 {
 		t.Fatalf("expected idempotent re-sync (synced=0), got %d", syncRes2.Synced)
+	}
+}
+
+func TestReduceOnlyPolicyAndTradeToastNoAction(t *testing.T) {
+	st := fixtureStore(t)
+	ctx := context.Background()
+	rec := venueAccountRecord{
+		VenueAccountPublic: VenueAccountPublic{
+			ID:          "ven_ro_policy",
+			Name:        "Light",
+			Venue:       "lighter",
+			Network:     "testnet",
+			AccountType: "lighter_api",
+			Policy: VenueAccountPolicy{
+				ApprovalMode: "bounded_auto",
+				MaxOrderUSD:  500,
+				MaxLeverage:  5,
+			},
+		},
+	}
+
+	// Non-ReduceOnly exceeding MaxLeverage or MaxOrderUSD must be blocked.
+	if err := validateVenueAccountOrderPolicy(rec, trade.OrderRequest{
+		Mode: trade.ModeManual, Venue: "lighter", Symbol: "ETH", Side: trade.SideBuy,
+		Quantity: 1, Leverage: 20, ReduceOnly: false,
+	}, 200); err == nil {
+		t.Fatal("expected non-reduce-only 20x order blocked when MaxLeverage=5")
+	}
+	if err := validateVenueAccountOrderPolicy(rec, trade.OrderRequest{
+		Mode: trade.ModeManual, Venue: "lighter", Symbol: "ETH", Side: trade.SideBuy,
+		Quantity: 1, Leverage: 2, ReduceOnly: false,
+	}, 800); err == nil {
+		t.Fatal("expected non-reduce-only $800 order blocked when MaxOrderUSD=500")
+	}
+
+	// ReduceOnly exit must bypass MaxLeverage & MaxOrderUSD so open positions are never trapped.
+	if err := validateVenueAccountOrderPolicy(rec, trade.OrderRequest{
+		Mode: trade.ModeManual, Venue: "lighter", Symbol: "ETH", Side: trade.SideSell,
+		Quantity: 1, Leverage: 20, ReduceOnly: true,
+	}, 800); err != nil {
+		t.Fatalf("expected ReduceOnly close allowed despite 20x > 5x and $800 > $500, got %v", err)
+	}
+
+	// Trade order notifications must NOT attach a dead "Trade" action button.
+	st.recordTradeNotification(ctx, trade.TradeNotification{
+		Category:  "order",
+		EventKey:  "fills",
+		Severity:  "info",
+		Tone:      "info",
+		Sound:     "fill",
+		Title:     "Order submitted",
+		Body:      "BUY ETH",
+		Symbol:    "ETH",
+		Venue:     "lighter",
+		DedupeKey: "test:no-action",
+	})
+	autoSvc, err := st.automationService()
+	if err != nil || autoSvc == nil {
+		t.Fatalf("automationService: %v", err)
+	}
+	items, err := autoSvc.ListNotifications(ctx, automation.NotificationFilter{Limit: 20})
+	if err != nil {
+		t.Fatalf("ListNotifications: %v", err)
+	}
+	found := false
+	for _, n := range items.Notifications {
+		if n.Title == "Order submitted" {
+			found = true
+			if n.ActionRoute != "" || n.ActionLabel != "" {
+				t.Fatalf("expected empty ActionRoute/ActionLabel on order toast, got route=%q label=%q", n.ActionRoute, n.ActionLabel)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected recorded trade notification in automation inbox")
 	}
 }

@@ -394,6 +394,7 @@ export const ChartTile = memo(function ChartTile({
   onEditPositionTPSL,
   onCancelTradePlan,
   onCancelVenueOrder,
+  onCancelSolanaTrigger,
   onClearOverlays,
   onOpenIndicators,
   onOpenCopilotChat,
@@ -494,6 +495,7 @@ export const ChartTile = memo(function ChartTile({
   }) => Promise<void> | void;
   onCancelTradePlan?: (planId: string) => void;
   onCancelVenueOrder?: (orderId: string, symbol: string) => void;
+  onCancelSolanaTrigger?: (id: string) => void;
   onClearOverlays?: () => void;
   onOpenIndicators?: () => void;
   onOpenCopilotChat?: (title: string, prompt: string) => void;
@@ -993,13 +995,20 @@ export const ChartTile = memo(function ChartTile({
   const safeCoinId = effectiveHyperliquidTileCoinId(tile);
 
   const tileLivePos = useMemo(() => {
-    const vLow = tile.venue.trim().toLowerCase();
+    const vLow = tile.venue
+      .trim()
+      .toLowerCase()
+      .replace(/_testnet$/, "");
     if (vLow !== "hyperliquid" && vLow !== "lighter") return null;
     return (
       venuePositions.find(
         (p) =>
           p.quantity > 0 &&
-          (!p.venue || p.venue.trim().toLowerCase() === vLow) &&
+          (!p.venue ||
+            p.venue
+              .trim()
+              .toLowerCase()
+              .replace(/_testnet$/, "") === vLow) &&
           matchInstrumentSymbol(
             vLow,
             tile.symbol,
@@ -1012,13 +1021,20 @@ export const ChartTile = memo(function ChartTile({
 
   const tilePaperPos = useMemo(() => {
     if (tileLivePos) return null;
+    const vLow = tile.venue
+      .trim()
+      .toLowerCase()
+      .replace(/_testnet$/, "");
     return (
       paperPositions.find(
         (p) =>
           p.status === "open" &&
           p.quantity > 0 &&
-          p.venue.trim().toLowerCase() === tile.venue.trim().toLowerCase() &&
-          matchInstrumentSymbol(tile.venue, tile.symbol, p.symbol, safeCoinId),
+          p.venue
+            .trim()
+            .toLowerCase()
+            .replace(/_testnet$/, "") === vLow &&
+          matchInstrumentSymbol(vLow, tile.symbol, p.symbol, safeCoinId),
       ) ?? null
     );
   }, [paperPositions, safeCoinId, tile.symbol, tile.venue, tileLivePos]);
@@ -5741,20 +5757,25 @@ export const ChartTile = memo(function ChartTile({
                 ? tileLivePos.entryPrice
                 : tilePaperPos!.entryPrice;
               const sideLong = tileLivePos
-                ? tileLivePos.side.toLowerCase() === "long"
+                ? tileLivePos.side.toLowerCase() === "long" ||
+                  tileLivePos.side.toLowerCase() === "buy"
                 : tilePaperPos!.side === "buy";
               const qtyVal = tileLivePos
                 ? tileLivePos.quantity
                 : tilePaperPos!.quantity;
               const levVal = tilePaperPos ? tilePaperPos.leverage : 0;
+              const tileVenueBase = tile.venue
+                .trim()
+                .toLowerCase()
+                .replace(/_testnet$/, "");
               const liveStorePx = livePriceStore.getPrice(
                 tile.venue,
                 tile.symbol,
                 {
                   coinId: safeCoinId,
                   network:
-                    tile.venue.trim().toLowerCase() === "hyperliquid" ||
-                    tile.venue.trim().toLowerCase() === "lighter"
+                    tileVenueBase === "hyperliquid" ||
+                    tileVenueBase === "lighter"
                       ? hlNetwork
                       : undefined,
                 },
@@ -6009,7 +6030,7 @@ export const ChartTile = memo(function ChartTile({
                 isSolanaVenue ||
                 tile.symbol.includes("/") ||
                 tile.symbol.startsWith("@");
-              const refPx = latest ? toUnitPrice(latest.close) : 0;
+              const refPx = latest ? latest.close : 0;
               const pills = buildChartOrderPillItems({
                 venue: tile.venue,
                 symbol: tile.symbol,
@@ -6021,6 +6042,9 @@ export const ChartTile = memo(function ChartTile({
                 paperPositions,
                 venueOrders,
                 tradePlans,
+                solanaTriggers,
+                priceMode,
+                supply: seriesMeta?.supply ?? 0,
                 maxPills: 10,
               });
               if (pills.length === 0) return null;
@@ -6094,7 +6118,9 @@ export const ChartTile = memo(function ChartTile({
                     ? Boolean(onCancelVenueOrder)
                     : item.kind === "trade_plan"
                       ? Boolean(onCancelTradePlan)
-                      : false);
+                      : item.kind === "solana_trigger"
+                        ? Boolean(onCancelSolanaTrigger)
+                        : false);
                 return (
                   <div
                     key={item.key}
@@ -6146,6 +6172,8 @@ export const ChartTile = memo(function ChartTile({
                               onCancelVenueOrder?.(item.cancelId, item.symbol);
                             } else if (item.kind === "trade_plan") {
                               onCancelTradePlan?.(item.cancelId);
+                            } else if (item.kind === "solana_trigger") {
+                              onCancelSolanaTrigger?.(item.cancelId);
                             }
                           }}
                         >

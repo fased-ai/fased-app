@@ -320,22 +320,20 @@ func (s *Store) recordTradeNotification(ctx context.Context, n trade.TradeNotifi
 		kind = "kill_switch"
 	}
 	_, _ = autoSvc.RecordNotification(ctx, automation.Notification{
-		Source:      automation.SourceTrade,
-		Category:    category,
-		EventKey:    eventKey,
-		Kind:        kind,
-		Severity:    sev,
-		Tone:        strings.TrimSpace(n.Tone),
-		Sound:       strings.TrimSpace(n.Sound),
-		Title:       strings.TrimSpace(n.Title),
-		Body:        strings.TrimSpace(n.Body),
-		Ticker:      strings.TrimSpace(n.Symbol),
-		Venue:       strings.TrimSpace(n.Venue),
-		ActionRoute: "trade",
-		ActionLabel: "Trade",
-		DedupeKey:   strings.TrimSpace(n.DedupeKey),
-		Urgency:     urgency,
-		Untrusted:   false,
+		Source:    automation.SourceTrade,
+		Category:  category,
+		EventKey:  eventKey,
+		Kind:      kind,
+		Severity:  sev,
+		Tone:      strings.TrimSpace(n.Tone),
+		Sound:     strings.TrimSpace(n.Sound),
+		Title:     strings.TrimSpace(n.Title),
+		Body:      strings.TrimSpace(n.Body),
+		Ticker:    strings.TrimSpace(n.Symbol),
+		Venue:     strings.TrimSpace(n.Venue),
+		DedupeKey: strings.TrimSpace(n.DedupeKey),
+		Urgency:   urgency,
+		Untrusted: false,
 	})
 }
 

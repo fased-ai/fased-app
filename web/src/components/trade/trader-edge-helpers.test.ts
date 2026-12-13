@@ -411,4 +411,169 @@ describe("trader-edge-helpers", () => {
     ]);
     expect(pills.every((p) => p.cancellable && p.draggable)).toBe(true);
   });
+
+  it("classifies Lighter hyphenated take-profit/stop-loss, deduplicates clientOrderId, and normalizes _testnet venues", () => {
+    const venueOrders = [
+      {
+        venue: "lighter",
+        orderId: "562949938324784",
+        clientOrderId: "111575074905443",
+        symbol: "ETH",
+        side: "buy",
+        price: 1200,
+        quantity: 0.02,
+        orderType: "limit",
+        status: "open",
+      },
+      {
+        venue: "lighter",
+        orderId: "562949938324900",
+        symbol: "ETH",
+        side: "sell",
+        price: 1700,
+        triggerPrice: 1700,
+        quantity: 0.02,
+        orderType: "take-profit",
+        isTrigger: true,
+        reduceOnly: true,
+        status: "open",
+      },
+      {
+        venue: "lighter",
+        orderId: "562949938324901",
+        symbol: "ETH",
+        side: "sell",
+        price: 1300,
+        triggerPrice: 1300,
+        quantity: 0.02,
+        orderType: "stop-loss",
+        isTrigger: true,
+        reduceOnly: true,
+        status: "open",
+      },
+    ];
+    const tpSl = findVenuePositionTpSl(venueOrders, "lighter_testnet", "ETH");
+    expect(tpSl).toEqual({ tpPrice: 1700, slPrice: 1300 });
+
+    const pills = buildChartOrderPillItems({
+      venue: "lighter_testnet",
+      symbol: "ETH",
+      isSpot: false,
+      showOrders: true,
+      showTpSl: true,
+      refPrice: 1500,
+      paperPositions: [],
+      venueOrders,
+      tradePlans: [
+        {
+          id: "plan-dup",
+          venue: "lighter",
+          symbol: "ETH",
+          interval: "5m",
+          mode: "manual",
+          strategy: "limit",
+          side: "buy",
+          quantity: 0.02,
+          filledQty: 0,
+          entryPrice: 1200,
+          venueOrderId: "111575074905443",
+          unrealizedPnlUsd: 0,
+          realizedPnlUsd: 0,
+          status: "active",
+          simulated: false,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+    });
+    expect(pills.map((p) => `${p.label} ${p.qtyText}`)).toEqual([
+      "LMT L 0.02",
+      "TP 0.02",
+      "SL 0.02",
+    ]);
+    expect(pills.map((p) => p.tone)).toEqual(["long", "tp", "sl"]);
+  });
+
+  it("renders sleek Solana trigger pills (local_sovereign draggable, onchain_jupiter_v1 non-draggable, mcap fallback)", () => {
+    const mint = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263";
+    const triggers = [
+      {
+        id: "st-local",
+        walletId: "w1",
+        walletHandle: "trader",
+        engine: "local_sovereign" as const,
+        kind: "otoco" as const,
+        status: "active" as const,
+        inputMint: "So11111111111111111111111111111111111111112",
+        inputSymbol: "SOL",
+        inputDecimals: 9,
+        outputMint: mint,
+        outputSymbol: "BONK",
+        outputDecimals: 5,
+        trackMint: mint,
+        trackSymbol: "BONK",
+        amountHuman: "1.5",
+        slippageBps: 50,
+        direction: "below" as const,
+        targetMode: "price_usd" as const,
+        targetPriceUsd: 0.00002,
+        takeProfitPriceUsd: 0.00003,
+        stopLossPriceUsd: 0.000015,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      {
+        id: "st-jup",
+        walletId: "w1",
+        walletHandle: "trader",
+        engine: "onchain_jupiter_v1" as const,
+        kind: "limit" as const,
+        status: "active" as const,
+        inputMint: "So11111111111111111111111111111111111111112",
+        inputSymbol: "SOL",
+        inputDecimals: 9,
+        outputMint: mint,
+        outputSymbol: "BONK",
+        outputDecimals: 5,
+        trackMint: mint,
+        trackSymbol: "BONK",
+        amountHuman: "2",
+        slippageBps: 50,
+        direction: "above" as const,
+        targetMode: "market_cap_usd" as const,
+        targetMarketCapUsd: 2_000_000,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ];
+
+    const pillsPrice = buildChartOrderPillItems({
+      venue: "solana",
+      symbol: mint,
+      isSpot: true,
+      showOrders: true,
+      showTpSl: true,
+      refPrice: 0.000022,
+      paperPositions: [],
+      venueOrders: [],
+      tradePlans: [],
+      solanaTriggers: triggers,
+      priceMode: "price",
+      supply: 100_000_000_000,
+    });
+    expect(pillsPrice.map((p) => `${p.label} ${p.qtyText}`)).toEqual([
+      "BRK B 1.5",
+      "TP 1.5",
+      "SL 1.5",
+      "LMT S 2",
+    ]);
+    expect(pillsPrice.map((p) => p.draggable)).toEqual([
+      true,
+      true,
+      true,
+      false,
+    ]);
+    expect(pillsPrice.every((p) => p.cancellable)).toBe(true);
+    expect(pillsPrice[3].price).toBeCloseTo(0.00002, 10);
+  });
 });

@@ -365,3 +365,72 @@ func TestPR5H2LighterCustodyV2SocketIPCAndHardening(t *testing.T) {
 		t.Fatalf("DeleteLighterAPIKey: deleted=%v err=%v", deleted, err)
 	}
 }
+
+func TestLighterReduceOnlyExemptsMaxLeverageAndDailyNotional(t *testing.T) {
+	ctx := context.Background()
+	svc, err := NewService(Config{
+		DataDir:             t.TempDir(),
+		AllowInsecureDevKEK: true,
+		RequireOwnerAuth:    false,
+		FastKDF:             true,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close()
+
+	acctID := "ven_lighter_ro_test"
+	if _, err := svc.GenerateLighterAPIKey(ctx, LighterKeyRegisterRequest{
+		AccountID:                acctID,
+		Network:                  "testnet",
+		MainAddress:              "0x226bce46f56aa7ad74399555e987ec9b03057bf1",
+		L2AccountIndex:           809,
+		ApiKeyIndex:              3,
+		MaxNotionalMicroUSD:      100_000_000, // $100
+		MaxDailyNotionalMicroUSD: 100_000_000, // $100
+		MaxLeverage:              5,
+	}); err != nil {
+		t.Fatalf("GenerateLighterAPIKey: %v", err)
+	}
+
+	nowMs := time.Now().UnixMilli()
+	expMs := nowMs + 60_000
+	ordExpMs := nowMs + 3600_000
+	pol := venuecrypto.LighterPolicy{Network: "testnet", MaxNotionalMicroUSD: 100_000_000, MaxLeverage: 5}
+
+	// Non-reduce-only order with 20x > 5x max leverage MUST be denied.
+	openOverLev := venuecrypto.LighterOrderIntent{
+		Network: "testnet", ChainID: 300, OperationID: "open-20x", Asset: "ETH",
+		EstimatedMicroUSD: 50_000_000, Leverage: 20, AccountIndex: 809, ApiKeyIndex: 3,
+		MarketIndex: 0, ClientOrderIndex: 1001, BaseAmount: 200, Price: 150000,
+		IsAsk: 0, OrderType: venuecrypto.LighterOrderTypeMarket, TimeInForce: venuecrypto.LighterTIFImmediateOrCancel,
+		ReduceOnly: 0, Nonce: 1, ExpiredAt: expMs,
+	}
+	if _, err := svc.SignLighterOrder(ctx, acctID, openOverLev, pol); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("expected non-reduce-only 20x rejected, got %v", err)
+	}
+
+	// Reduce-only close with 20x leverage and >$100 notional MUST be allowed and not consume daily budget.
+	closeOverLev := openOverLev
+	closeOverLev.OperationID = "close-20x"
+	closeOverLev.EstimatedMicroUSD = 250_000_000 // > $100 cap
+	closeOverLev.IsAsk = 1
+	closeOverLev.ReduceOnly = 1
+	if _, err := svc.SignLighterOrder(ctx, acctID, closeOverLev, pol); err != nil {
+		t.Fatalf("expected reduce-only close allowed despite 20x > 5x & >$100 notional, got %v", err)
+	}
+
+	// Grouped reduce-only OCO TP/SL MUST also be allowed above notional cap without consuming daily budget.
+	grouped := venuecrypto.LighterGroupedOrdersIntent{
+		Network: "testnet", ChainID: 300, OperationID: "grp-oco", Asset: "ETH",
+		EstimatedMicroUSD: 250_000_000, AccountIndex: 809, ApiKeyIndex: 3,
+		GroupingType: 2, Nonce: 2, ExpiredAt: expMs,
+		Orders: []venuecrypto.LighterGroupedOrderLeg{
+			{MarketIndex: 0, ClientOrderIndex: 2001, BaseAmount: 200, Price: 170000, IsAsk: 1, OrderType: venuecrypto.LighterOrderTypeTakeProfit, TimeInForce: venuecrypto.LighterTIFImmediateOrCancel, ReduceOnly: 1, TriggerPrice: 170000, OrderExpiry: ordExpMs},
+			{MarketIndex: 0, ClientOrderIndex: 2002, BaseAmount: 200, Price: 130000, IsAsk: 1, OrderType: venuecrypto.LighterOrderTypeStopLoss, TimeInForce: venuecrypto.LighterTIFImmediateOrCancel, ReduceOnly: 1, TriggerPrice: 130000, OrderExpiry: ordExpMs},
+		},
+	}
+	if _, err := svc.SignLighterGroupedOrders(ctx, acctID, grouped, pol); err != nil {
+		t.Fatalf("expected reduce-only grouped TP/SL allowed, got %v", err)
+	}
+}

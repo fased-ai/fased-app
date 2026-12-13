@@ -2988,17 +2988,13 @@ func (h *HTTPHandler) handleLighterVenuePositionClose(w http.ResponseWriter, r *
 		if strings.EqualFold(pos.Side, "short") || strings.EqualFold(pos.Side, "sell") {
 			closeSide = trade.SideBuy
 		}
-		lev := uint32(pos.Leverage)
-		if lev == 0 {
-			lev = 1
-		}
 		var pErr error
 		prep, pErr = h.store.prepareLighterOrderAction(ctx, sessHash, id, HyperliquidOrderPrepareRequest{
 			Symbol:      pos.Symbol,
 			Side:        closeSide,
 			Quantity:    qty,
 			OrderType:   "market",
-			Leverage:    lev,
+			Leverage:    0,
 			MarginMode:  pos.MarginMode,
 			ReduceOnly:  true,
 			TimeInForce: "Ioc",
@@ -3080,7 +3076,7 @@ func (h *HTTPHandler) handleLighterVenuePositionReverse(w http.ResponseWriter, r
 	}
 
 	// Leg 1: reduce-only close of open position.
-	_, pos, fErr := h.store.findOpenLighterPosition(ctx, id, req.Symbol)
+	rec, pos, fErr := h.store.findOpenLighterPosition(ctx, id, req.Symbol)
 	if fErr != nil {
 		writeHyperliquidExecError(w, fErr)
 		return
@@ -3101,6 +3097,9 @@ func (h *HTTPHandler) handleLighterVenuePositionReverse(w http.ResponseWriter, r
 	if lev == 0 {
 		lev = 1
 	}
+	if rec.Policy.MaxLeverage > 0 && lev > uint32(rec.Policy.MaxLeverage) {
+		lev = uint32(rec.Policy.MaxLeverage)
+	}
 	closeFP := lighterFingerprint(id, "reverse_close", lighter.NormalizeLighterSymbol(pos.Symbol), strconv.FormatFloat(openQty, 'f', -1, 64))
 	closePrep, ok := h.store.lookupLighterPrepared(sessHash, id, ltPrepKindClose, req.PrepareID, presented, closeFP)
 	if !ok {
@@ -3114,7 +3113,7 @@ func (h *HTTPHandler) handleLighterVenuePositionReverse(w http.ResponseWriter, r
 			Side:        closeSide,
 			Quantity:    pos.Quantity,
 			OrderType:   "market",
-			Leverage:    lev,
+			Leverage:    0,
 			MarginMode:  pos.MarginMode,
 			ReduceOnly:  true,
 			TimeInForce: "Ioc",
