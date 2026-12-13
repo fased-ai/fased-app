@@ -1,5 +1,11 @@
 import "../../pages/NewsWorkspace.css";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   Activity,
   ArrowRight,
@@ -72,6 +78,7 @@ export interface NewsDataHubExtrasProps {
       apiSecret?: string;
     },
   ) => Promise<void>;
+  macroQuotasSlot?: ReactNode;
 }
 
 type MacroHubTab = "packs" | "directory" | "ai" | "health";
@@ -107,6 +114,7 @@ export function NewsDataHubExtras({
   newsApiPlugins = [],
   onTestPlugin,
   onSavePluginKey,
+  macroQuotasSlot,
 }: NewsDataHubExtrasProps) {
   const { language: uiLanguage } = useUI();
   const aiConn = useAIConnection();
@@ -1711,6 +1719,7 @@ export function NewsDataHubExtras({
               })}
             </div>
           </section>
+          {macroQuotasSlot}
         </>
       )}
 

@@ -1779,34 +1779,35 @@ export function VenueAccountsPanel({
           <button
             type="button"
             className="wt-btn-soft"
+            title={t("Test connection")}
             disabled={busy}
             onClick={() => void handleTestConnection(selected)}
           >
             <Activity size={13} aria-hidden="true" />
-            <span>{t("Test connection")}</span>
+            <span>{t("Test")}</span>
           </button>
           <button
             type="button"
             className="wt-btn-soft"
+            title={
+              selected.policy.frozen ? t("Unfreeze wallet") : t("Freeze wallet")
+            }
             disabled={busy}
             onClick={() => void handleToggleFreeze(selected)}
           >
             <LockKeyhole size={13} aria-hidden="true" />
-            <span>
-              {selected.policy.frozen
-                ? t("Unfreeze wallet")
-                : t("Freeze wallet")}
-            </span>
+            <span>{t(selected.policy.frozen ? "Unfreeze" : "Freeze")}</span>
           </button>
           {!confirmRemove ? (
             <button
               type="button"
               className="wt-btn-soft is-danger"
+              title={t("Remove wallet")}
               disabled={busy}
               onClick={() => setConfirmRemove(true)}
             >
               <Trash2 size={13} aria-hidden="true" />
-              <span>{t("Remove wallet")}</span>
+              <span>{t("Remove")}</span>
             </button>
           ) : (
             <div className="wt-wconfirm-inline">

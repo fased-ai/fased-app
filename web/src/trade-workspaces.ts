@@ -427,6 +427,16 @@ export function resetActiveWorkspace(
   };
 }
 
+export function resetAllWorkspaces(
+  store: TradeWorkspaceStore,
+): TradeWorkspaceStore {
+  const fresh = defaultTradeWorkspaceStore();
+  return {
+    ...fresh,
+    templates: store.templates,
+  };
+}
+
 export function toggleCompactTabs(
   store: TradeWorkspaceStore,
   next?: boolean,

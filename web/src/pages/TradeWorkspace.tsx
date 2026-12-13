@@ -227,6 +227,7 @@ import {
   loadTradeWorkspaceStore,
   renameTradeWorkspace,
   resetActiveWorkspace,
+  resetAllWorkspaces,
   resolvePopoutFromHash,
   resolveWorkspaceFromHash,
   saveTradeWorkspaceStore,
@@ -5315,9 +5316,15 @@ export function TradeWorkspace() {
               onSelect={(id) =>
                 setWsStore((prev) => selectTradeWorkspace(prev, id))
               }
-              onCreate={() => setWsStore((prev) => createTradeWorkspace(prev))}
+              onCreate={() =>
+                setWsStore((prev) =>
+                  toggleCompactTabs(createTradeWorkspace(prev), true),
+                )
+              }
               onDuplicate={() =>
-                setWsStore((prev) => duplicateTradeWorkspace(prev))
+                setWsStore((prev) =>
+                  toggleCompactTabs(duplicateTradeWorkspace(prev), true),
+                )
               }
               onRename={(id, name) =>
                 setWsStore((prev) => renameTradeWorkspace(prev, id, name))
@@ -5328,6 +5335,10 @@ export function TradeWorkspace() {
               onResetWorkspace={() => {
                 setWsStore((prev) => resetActiveWorkspace(prev));
                 update({ layoutPreset: "default" });
+                setFreeformResetNonce((n) => n + 1);
+              }}
+              onResetAllWorkspaces={() => {
+                setWsStore((prev) => resetAllWorkspaces(prev));
                 setFreeformResetNonce((n) => n + 1);
               }}
               onToggleCompactTabs={() =>
@@ -5388,13 +5399,23 @@ export function TradeWorkspace() {
           onSelect={(id) =>
             setWsStore((prev) => selectTradeWorkspace(prev, id))
           }
-          onCreate={() => setWsStore((prev) => createTradeWorkspace(prev))}
+          onCreate={() =>
+            setWsStore((prev) =>
+              toggleCompactTabs(createTradeWorkspace(prev), true),
+            )
+          }
           onDuplicate={(id) =>
-            setWsStore((prev) => duplicateTradeWorkspace(prev, id))
+            setWsStore((prev) =>
+              toggleCompactTabs(duplicateTradeWorkspace(prev, id), true),
+            )
+          }
+          onRename={(id, name) =>
+            setWsStore((prev) => renameTradeWorkspace(prev, id, name))
           }
           onDelete={(id) =>
             setWsStore((prev) => deleteTradeWorkspace(prev, id))
           }
+          onHideBar={() => setWsStore((prev) => toggleCompactTabs(prev, false))}
         />
       )}
 
@@ -5847,6 +5868,7 @@ export function TradeWorkspace() {
                 {t("Feeds")} <b>{enabledExchanges.length}</b>
               </button>
             )}
+            <LiveTerminalClock />
           </>
         }
       />
@@ -6014,5 +6036,25 @@ export function TradeWorkspace() {
       )}
       {walletPickerModal}
     </section>
+  );
+}
+
+function LiveTerminalClock() {
+  const [now, setNow] = useState<Date>(() => new Date());
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const localStr = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+  const utcStr = `${pad(now.getUTCHours())}:${pad(now.getUTCMinutes())}:${pad(now.getUTCSeconds())} UTC`;
+  return (
+    <span
+      className="wt-tbar-item f-mono trd-live-clock"
+      data-testid="trade-live-clock"
+      title={utcStr}
+    >
+      {localStr}
+    </span>
   );
 }

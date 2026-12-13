@@ -49,8 +49,8 @@ import {
 import "./TradeFreeformDock.css";
 
 const SEAM_PX = 2;
-/** Minimum row floor (~384px for 24 rows): keeps all panes and ticket buttons inside the desktop viewport with strict inner scroll. */
-const MIN_ROW_PX = 16;
+/** Comfortable minimum grid row floor (~696px for 24 rows): fits 1 screen on desktop monitors and scrolls cleanly on smaller laptops without crushing panes. */
+const MIN_ROW_PX = 29;
 
 const SELF_SCROLL_PANES = new Set<FreeformPaneId>([
   "chart",
@@ -151,9 +151,6 @@ export function TradeFreeformDock({
     top: number;
     left: number;
   } | null>(null);
-  const [addGroupFilter, setAddGroupFilter] = useState<
-    "all" | "trading" | "workflow" | "news"
-  >("all");
   const addMenuRef = useRef<HTMLDivElement | null>(null);
 
   const buildDefaultPanes = useCallback(
@@ -897,75 +894,69 @@ export function TradeFreeformDock({
             style={{ top: `${addMenu.top}px`, left: `${addMenu.left}px` }}
             onClick={(e) => e.stopPropagation()}
           >
-            {onAddChartTile && (
-              <button
-                type="button"
-                className="trade-mini-btn trd-ff-add-chart-item"
-                data-testid="trade-freeform-add-chart"
-                onClick={() => {
-                  const tid = onAddChartTile();
-                  if (tid) {
-                    commitPanes(
-                      addTabToTradeGridPane(
-                        gridPanes,
-                        addMenu.instanceId,
-                        "chart",
-                        tid,
-                      ),
-                    );
-                  }
-                  setAddMenu(null);
-                }}
-              >
-                <Plus size={12} aria-hidden="true" />
-                <span>{t("Add Chart")}</span>
-              </button>
-            )}
-            <div className="trd-pane-cat-row" role="tablist">
+            <div className="trd-pop-head">
+              <strong>{t("Add tab to pane")}</strong>
+              {onAddChartTile && (
+                <button
+                  type="button"
+                  className="trd-ff-add-chart-chip"
+                  data-testid="trade-freeform-add-chart"
+                  onClick={() => {
+                    const tid = onAddChartTile();
+                    if (tid) {
+                      commitPanes(
+                        addTabToTradeGridPane(
+                          gridPanes,
+                          addMenu.instanceId,
+                          "chart",
+                          tid,
+                        ),
+                      );
+                    }
+                    setAddMenu(null);
+                  }}
+                >
+                  <Plus size={11} aria-hidden="true" />
+                  <span>{t("Add Chart")}</span>
+                </button>
+              )}
+            </div>
+            <div className="trd-ff-add-groups">
               {(
                 [
-                  { id: "all", label: "All" },
                   { id: "trading", label: "Trading" },
                   { id: "workflow", label: "Workflow" },
                   { id: "news", label: "News" },
                 ] as const
               ).map((grp) => (
-                <button
-                  key={grp.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={addGroupFilter === grp.id}
-                  className={`trade-mini-btn trd-pane-cat-btn ${addGroupFilter === grp.id ? "is-selected" : ""}`}
-                  onClick={() => setAddGroupFilter(grp.id)}
-                >
-                  {t(grp.label)}
-                </button>
-              ))}
-            </div>
-            <div className="trd-pane-list">
-              {TRADE_PANE_CATALOG.filter(
-                (entry) =>
-                  addGroupFilter === "all" || entry.group === addGroupFilter,
-              ).map((entry) => (
-                <button
-                  key={entry.id}
-                  type="button"
-                  className="trd-pane-item"
-                  data-testid={`trade-group-add-pane-${entry.id}`}
-                  onClick={() => {
-                    commitPanes(
-                      addTabToTradeGridPane(
-                        gridPanes,
-                        addMenu.instanceId,
-                        entry.id,
+                <div key={grp.id} className="trd-ff-add-grp">
+                  <span className="trd-ws-section-label">{t(grp.label)}</span>
+                  <div className="trd-ff-add-grid">
+                    {TRADE_PANE_CATALOG.filter((e) => e.group === grp.id).map(
+                      (entry) => (
+                        <button
+                          key={entry.id}
+                          type="button"
+                          className="trd-ff-add-tile"
+                          data-testid={`trade-group-add-pane-${entry.id}`}
+                          title={t(entry.descriptionKey)}
+                          onClick={() => {
+                            commitPanes(
+                              addTabToTradeGridPane(
+                                gridPanes,
+                                addMenu.instanceId,
+                                entry.id,
+                              ),
+                            );
+                            setAddMenu(null);
+                          }}
+                        >
+                          <span>{titles[entry.id] || t(entry.labelKey)}</span>
+                        </button>
                       ),
-                    );
-                    setAddMenu(null);
-                  }}
-                >
-                  <strong>{titles[entry.id] || t(entry.labelKey)}</strong>
-                  <span className="subtle">{t(entry.descriptionKey)}</span>
-                </button>
+                    )}
+                  </div>
+                </div>
               ))}
             </div>
           </div>,

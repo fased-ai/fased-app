@@ -73,7 +73,7 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(tile1.locator("canvas").first()).toBeVisible();
   await expect(tile1.locator("button.trade-symbol-pill")).toHaveCount(0);
 
-  // Multi-workspace switcher: duplicate, compact tabs, switch symbol independently, switch back.
+  // Multi-workspace switcher: duplicate auto-reveals workspace bar, hide/show works cleanly, switch symbol independently, switch back.
   await page.getByTestId("trade-ws-trigger").click();
   const wsPopover = page.getByTestId("trade-ws-popover");
   await expect(wsPopover).toBeVisible();
@@ -82,11 +82,18 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     "data-workspace-name",
     "Workspace 1 (Copy)",
   );
+  await expect(page.getByTestId("trade-ws-compact-bar")).toBeVisible();
+  await page.getByTestId("trade-ws-hide-bar").click();
+  await expect(page.getByTestId("trade-ws-compact-bar")).toHaveCount(0);
   await page.getByTestId("trade-ws-trigger").click();
   await page.getByTestId("trade-ws-compact-tabs").click();
   await expect(page.getByTestId("trade-ws-compact-bar")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(wsPopover).toHaveCount(0);
+  if (!isMobile) {
+    await expect(page.getByTestId("trade-live-clock")).toBeVisible();
+  }
+  await expect(page.getByTestId("chart-overlay-toggle-tile-1")).toBeVisible();
   await page.getByTestId("trade-market-picker-btn").click();
   await page
     .getByTestId("market-picker-popover")
@@ -397,11 +404,18 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await tile1.getByTestId("chart-clear-drawings-tile-1").click();
   await expect(tile1.locator(".trade-ohlc-strip")).not.toContainText("overlay");
 
-  // Expand & Restore chart on 1x1.
-  await tile1.getByTestId("chart-expand-btn-tile-1").click();
-  await expect(page.getByTestId("trade-bottom-dock")).toBeHidden();
-  await tile1.getByTestId("chart-expand-btn-tile-1").click();
+  // Maximize & Restore Chart pane via unified fluid-grid header on desktop (no duplicate 1x1 toolbar expand button).
+  await expect(tile1.getByTestId("chart-expand-btn-tile-1")).toHaveCount(0);
   if (!isMobile) {
+    const chartHead = page.getByTestId("trade-pane-head-tg-chart");
+    await chartHead.hover();
+    await chartHead
+      .getByRole("button", { name: "Maximize", exact: true })
+      .click();
+    await expect(page.getByTestId("trade-bottom-dock")).toBeHidden();
+    await chartHead
+      .getByRole("button", { name: "Restore", exact: true })
+      .click();
     await expect(page.getByTestId("trade-bottom-dock")).toBeVisible();
   }
 

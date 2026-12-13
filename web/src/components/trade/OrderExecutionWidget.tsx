@@ -3258,80 +3258,80 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
             )}
           </>
         )}
-      </div>
 
-      {!isSolanaWallet && !(isRefOnly && !refExpanded) && (
-        <div className="trd-composer-foot">
-          {trade?.killSwitchActive ? (
-            <button
-              type="button"
-              data-testid="trade-submit-btn"
-              className="trd-submit-btn is-sell"
-              disabled
-            >
-              <Shield size={15} aria-hidden="true" />
-              <span>{t("Emergency stop")}</span>
-            </button>
-          ) : (
-            <>
-              {activeRouteHl && crossHlMatch && (
-                <div
-                  className="trd-hl-route-note mono subtle"
-                  data-testid="trade-hl-route-pill"
-                >
-                  {`${crossHlMatch.symbol} (HL)`}
-                </div>
-              )}
-              <div
-                className="trd-split-submit"
-                role="group"
-                aria-label={t("Order side")}
-                data-testid="trade-side-toggle"
-                data-market-kind={marketKind}
+        {!isSolanaWallet && !(isRefOnly && !refExpanded) && (
+          <div className="trd-composer-foot">
+            {trade?.killSwitchActive ? (
+              <button
+                type="button"
+                data-testid="trade-submit-btn"
+                className="trd-submit-btn is-sell"
+                disabled
               >
-                <button
-                  type="button"
-                  data-testid="trade-submit-buy-btn"
-                  className="trd-submit-btn is-buy"
-                  disabled={
-                    busy ||
-                    submittingOrder ||
-                    Boolean(selectedVenueAccount?.policy.frozen)
-                  }
-                  onMouseEnter={() => setSide("buy")}
-                  onFocus={() => setSide("buy")}
-                  onClick={() => submitOrderForSide("buy")}
+                <Shield size={15} aria-hidden="true" />
+                <span>{t("Emergency stop")}</span>
+              </button>
+            ) : (
+              <>
+                {activeRouteHl && crossHlMatch && (
+                  <div
+                    className="trd-hl-route-note mono subtle"
+                    data-testid="trade-hl-route-pill"
+                  >
+                    {`${crossHlMatch.symbol} (HL)`}
+                  </div>
+                )}
+                <div
+                  className="trd-split-submit"
+                  role="group"
+                  aria-label={t("Order side")}
+                  data-testid="trade-side-toggle"
+                  data-market-kind={marketKind}
                 >
-                  <span>
-                    {submittingOrder && side === "buy"
-                      ? t("Submitting…")
-                      : buyLabel}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="trade-submit-sell-btn"
-                  className="trd-submit-btn is-sell"
-                  disabled={
-                    busy ||
-                    submittingOrder ||
-                    Boolean(selectedVenueAccount?.policy.frozen)
-                  }
-                  onMouseEnter={() => setSide("sell")}
-                  onFocus={() => setSide("sell")}
-                  onClick={() => submitOrderForSide("sell")}
-                >
-                  <span>
-                    {submittingOrder && side === "sell"
-                      ? t("Submitting…")
-                      : sellLabel}
-                  </span>
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-      )}
+                  <button
+                    type="button"
+                    data-testid="trade-submit-buy-btn"
+                    className="trd-submit-btn is-buy"
+                    disabled={
+                      busy ||
+                      submittingOrder ||
+                      Boolean(selectedVenueAccount?.policy.frozen)
+                    }
+                    onMouseEnter={() => setSide("buy")}
+                    onFocus={() => setSide("buy")}
+                    onClick={() => submitOrderForSide("buy")}
+                  >
+                    <span>
+                      {submittingOrder && side === "buy"
+                        ? t("Submitting…")
+                        : buyLabel}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="trade-submit-sell-btn"
+                    className="trd-submit-btn is-sell"
+                    disabled={
+                      busy ||
+                      submittingOrder ||
+                      Boolean(selectedVenueAccount?.policy.frozen)
+                    }
+                    onMouseEnter={() => setSide("sell")}
+                    onFocus={() => setSide("sell")}
+                    onClick={() => submitOrderForSide("sell")}
+                  >
+                    <span>
+                      {submittingOrder && side === "sell"
+                        ? t("Submitting…")
+                        : sellLabel}
+                    </span>
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+      </div>
       <PositionSizerModal
         open={sizerOpen}
         symbol={effectiveSymbol}

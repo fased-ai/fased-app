@@ -197,6 +197,8 @@ export const OrderflowPane = memo(function OrderflowPane({
   const [domUnitMode, setDomUnitMode] = useState<"base" | "usd">("base");
   const [domGroupMult, setDomGroupMult] = useState<number>(1);
   const domWrapRef = useRef<HTMLDivElement | null>(null);
+  const asksSideRef = useRef<HTMLDivElement | null>(null);
+  const asksAnchoredKeyRef = useRef<string>("");
   const [domRowsPerSide, setDomRowsPerSide] = useState<number>(
     lockedView ? 10 : 14,
   );
@@ -834,19 +836,20 @@ export const OrderflowPane = memo(function OrderflowPane({
               : rawBids.length >= 2
                 ? Math.abs(rawBids[0].price - rawBids[1].price)
                 : Math.max((book?.midPrice ?? 1) * 0.0005, 1e-8);
+          const depthLimit = Math.max(20, domRowsPerSide);
           const asksGrouped = groupOrderBookLevels(
             rawAsks,
             "ask",
             baseStep,
             domGroupMult,
-            domRowsPerSide,
+            depthLimit,
           ).reverse();
           const bidsGrouped = groupOrderBookLevels(
             rawBids,
             "bid",
             baseStep,
             domGroupMult,
-            domRowsPerSide,
+            depthLimit,
           );
           const halfBand = Math.max(baseStep * domGroupMult * 0.5, 1e-9);
           const symMatch = (targetSym: string) =>
@@ -1088,46 +1091,63 @@ export const OrderflowPane = memo(function OrderflowPane({
                       </>
                     )}
                   </div>
-                  <div className="trd-dom-pro-side is-asks">
-                    {asksGrouped.map((lv) => {
-                      const cumVal = toUnit(lv.total, lv.price);
-                      const lvlVal = toUnit(lv.size, lv.price);
-                      const cumPct = Math.min(100, (cumVal / maxCum) * 100);
-                      const lvlPct = Math.min(100, (lvlVal / maxLvl) * 100);
-                      const dispVal = domDepthMode === "cum" ? cumVal : lvlVal;
-                      const marker = badgeAt(lv.price);
-                      return (
-                        <button
-                          type="button"
-                          key={`va-${lv.price}`}
-                          className="trd-dom-pro-row is-ask mono"
-                          title={t("Limit Sell")}
-                          onClick={() => onPickPrice?.(lv.price, "sell")}
-                        >
-                          <span
-                            className="trd-dom-pro-bar-cum is-ask"
-                            style={{ width: `${cumPct}%` }}
-                          />
-                          <span
-                            className="trd-dom-pro-bar-lvl is-ask"
-                            style={{ width: `${lvlPct}%` }}
-                          />
-                          <span className="trd-dom-pro-sz">
-                            {fmtAmt(dispVal)}
-                          </span>
-                          <span className="trd-dom-pro-px">
-                            {marker && (
-                              <em
-                                className={`trd-dom-badge ${marker.isBuy ? "is-buy" : "is-sell"}`}
-                              >
-                                {marker.tag}
-                              </em>
-                            )}
-                            <span>{formatMarketPrice(lv.price)}</span>
-                          </span>
-                        </button>
-                      );
-                    })}
+                  <div
+                    ref={(el) => {
+                      asksSideRef.current = el;
+                      const key = `${venue}:${symbol}:${domGroupMult}`;
+                      if (
+                        el &&
+                        asksGrouped.length > 0 &&
+                        asksAnchoredKeyRef.current !== key
+                      ) {
+                        asksAnchoredKeyRef.current = key;
+                        el.scrollTop = el.scrollHeight;
+                      }
+                    }}
+                    className="trd-dom-pro-side is-asks"
+                  >
+                    <div className="trd-dom-pro-side-inner">
+                      {asksGrouped.map((lv) => {
+                        const cumVal = toUnit(lv.total, lv.price);
+                        const lvlVal = toUnit(lv.size, lv.price);
+                        const cumPct = Math.min(100, (cumVal / maxCum) * 100);
+                        const lvlPct = Math.min(100, (lvlVal / maxLvl) * 100);
+                        const dispVal =
+                          domDepthMode === "cum" ? cumVal : lvlVal;
+                        const marker = badgeAt(lv.price);
+                        return (
+                          <button
+                            type="button"
+                            key={`va-${lv.price}`}
+                            className="trd-dom-pro-row is-ask mono"
+                            title={t("Limit Sell")}
+                            onClick={() => onPickPrice?.(lv.price, "sell")}
+                          >
+                            <span
+                              className="trd-dom-pro-bar-cum is-ask"
+                              style={{ width: `${cumPct}%` }}
+                            />
+                            <span
+                              className="trd-dom-pro-bar-lvl is-ask"
+                              style={{ width: `${lvlPct}%` }}
+                            />
+                            <span className="trd-dom-pro-sz">
+                              {fmtAmt(dispVal)}
+                            </span>
+                            <span className="trd-dom-pro-px">
+                              {marker && (
+                                <em
+                                  className={`trd-dom-badge ${marker.isBuy ? "is-buy" : "is-sell"}`}
+                                >
+                                  {marker.tag}
+                                </em>
+                              )}
+                              <span>{formatMarketPrice(lv.price)}</span>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                   {book && (
                     <div
@@ -1143,45 +1163,48 @@ export const OrderflowPane = memo(function OrderflowPane({
                     </div>
                   )}
                   <div className="trd-dom-pro-side is-bids">
-                    {bidsGrouped.map((lv) => {
-                      const cumVal = toUnit(lv.total, lv.price);
-                      const lvlVal = toUnit(lv.size, lv.price);
-                      const cumPct = Math.min(100, (cumVal / maxCum) * 100);
-                      const lvlPct = Math.min(100, (lvlVal / maxLvl) * 100);
-                      const dispVal = domDepthMode === "cum" ? cumVal : lvlVal;
-                      const marker = badgeAt(lv.price);
-                      return (
-                        <button
-                          type="button"
-                          key={`vb-${lv.price}`}
-                          className="trd-dom-pro-row is-bid mono"
-                          title={t("Limit Buy")}
-                          onClick={() => onPickPrice?.(lv.price, "buy")}
-                        >
-                          <span
-                            className="trd-dom-pro-bar-cum is-bid"
-                            style={{ width: `${cumPct}%` }}
-                          />
-                          <span
-                            className="trd-dom-pro-bar-lvl is-bid"
-                            style={{ width: `${lvlPct}%` }}
-                          />
-                          <span className="trd-dom-pro-sz">
-                            {fmtAmt(dispVal)}
-                          </span>
-                          <span className="trd-dom-pro-px">
-                            {marker && (
-                              <em
-                                className={`trd-dom-badge ${marker.isBuy ? "is-buy" : "is-sell"}`}
-                              >
-                                {marker.tag}
-                              </em>
-                            )}
-                            <span>{formatMarketPrice(lv.price)}</span>
-                          </span>
-                        </button>
-                      );
-                    })}
+                    <div className="trd-dom-pro-side-inner">
+                      {bidsGrouped.map((lv) => {
+                        const cumVal = toUnit(lv.total, lv.price);
+                        const lvlVal = toUnit(lv.size, lv.price);
+                        const cumPct = Math.min(100, (cumVal / maxCum) * 100);
+                        const lvlPct = Math.min(100, (lvlVal / maxLvl) * 100);
+                        const dispVal =
+                          domDepthMode === "cum" ? cumVal : lvlVal;
+                        const marker = badgeAt(lv.price);
+                        return (
+                          <button
+                            type="button"
+                            key={`vb-${lv.price}`}
+                            className="trd-dom-pro-row is-bid mono"
+                            title={t("Limit Buy")}
+                            onClick={() => onPickPrice?.(lv.price, "buy")}
+                          >
+                            <span
+                              className="trd-dom-pro-bar-cum is-bid"
+                              style={{ width: `${cumPct}%` }}
+                            />
+                            <span
+                              className="trd-dom-pro-bar-lvl is-bid"
+                              style={{ width: `${lvlPct}%` }}
+                            />
+                            <span className="trd-dom-pro-sz">
+                              {fmtAmt(dispVal)}
+                            </span>
+                            <span className="trd-dom-pro-px">
+                              {marker && (
+                                <em
+                                  className={`trd-dom-badge ${marker.isBuy ? "is-buy" : "is-sell"}`}
+                                >
+                                  {marker.tag}
+                                </em>
+                              )}
+                              <span>{formatMarketPrice(lv.price)}</span>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
               )}

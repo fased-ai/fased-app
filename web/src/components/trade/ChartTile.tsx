@@ -45,7 +45,6 @@ const FootprintCanvas = lazyWithRetry(() =>
 );
 import { ChartDrawingRail } from "./ChartDrawingRail";
 import {
-  intervalSeconds,
   DRAWING_SWATCH_TOKENS,
   getDrawingStyle,
   setDrawingStyle,
@@ -510,6 +509,7 @@ export const ChartTile = memo(function ChartTile({
   const [, setLayerStyleRev] = useState(0);
   const [indicatorsHidden, setIndicatorsHidden] = useState(false);
   const [indLegendCollapsed, setIndLegendCollapsed] = useState(false);
+  const [chartOverlayCollapsed, setChartOverlayCollapsed] = useState(false);
   const [showTechnicals, setShowTechnicals] = useState(false);
   const [drawingStage, setDrawingStage] = useState<0 | 1 | 2>(0);
   const [isHoveringChart, setIsHoveringChart] = useState(false);
@@ -520,7 +520,6 @@ export const ChartTile = memo(function ChartTile({
   const [slDraft, setSlDraft] = useState("");
   const inlinePosRafRef = useRef<number | null>(null);
   const tileCanvasRef = useRef<HTMLDivElement | null>(null);
-  const countdownTextRef = useRef<HTMLSpanElement | null>(null);
   const hoveringBarTimeRef = useRef<number | null>(null);
   const latestBarTimeRef = useRef<number>(0);
   const [localDrawingsLocked, setLocalDrawingsLocked] = useState(false);
@@ -1097,38 +1096,6 @@ export const ChartTile = memo(function ChartTile({
 
   const effectiveActive =
     !isSoloHidden && (!isMini || inViewport || isExpanded);
-
-  useEffect(() => {
-    if (!effectiveActive || isFootprint || isMini || replayActive) return;
-    const step = intervalSeconds(tile.interval);
-    if (!step) return;
-    // Unix epoch 0 (1970-01-01) is Thursday; Monday 00:00:00 UTC is +4 days = 345600s.
-    const WEEKLY_MONDAY_ANCHOR = 345600;
-    const updateCountdownDom = () => {
-      const el = countdownTextRef.current;
-      if (!el) return;
-      const now = Math.floor(Date.now() / 1000);
-      const refTs = Math.max(latestBarTimeRef.current || 0, now);
-      const closeAt =
-        step === 604800
-          ? Math.floor((refTs - WEEKLY_MONDAY_ANCHOR) / step) * step +
-            WEEKLY_MONDAY_ANCHOR +
-            step
-          : (Math.floor(refTs / step) + 1) * step;
-      const rem = Math.max(0, closeAt - now);
-      const hrs = Math.floor(rem / 3600);
-      const mins = Math.floor((rem % 3600) / 60);
-      const secs = rem % 60;
-      const pad = (n: number) => String(n).padStart(2, "0");
-      el.textContent =
-        hrs > 0
-          ? `${pad(hrs)}:${pad(mins)}:${pad(secs)}`
-          : `${pad(mins)}:${pad(secs)}`;
-    };
-    updateCountdownDom();
-    const id = window.setInterval(updateCountdownDom, 1000);
-    return () => window.clearInterval(id);
-  }, [effectiveActive, isFootprint, isMini, replayActive, tile.interval]);
 
   const handleDeleteSingleDrawing = (drawingId: string) => {
     if (onDeleteDrawing) {
@@ -5238,213 +5205,236 @@ export const ChartTile = memo(function ChartTile({
             </div>
           )}
 
-          <div className="trade-ohlc-strip">
+          <div
+            className={`trade-ohlc-strip ${chartOverlayCollapsed ? "is-collapsed" : ""}`}
+          >
+            {latest && !isMini && (
+              <button
+                type="button"
+                className="trd-chart-overlay-toggle"
+                data-testid={`chart-overlay-toggle-${tile.id}`}
+                aria-expanded={!chartOverlayCollapsed}
+                aria-label={
+                  chartOverlayCollapsed
+                    ? t("Expand chart data")
+                    : t("Collapse chart data")
+                }
+                title={
+                  chartOverlayCollapsed
+                    ? t("Expand chart data")
+                    : t("Collapse chart data")
+                }
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setChartOverlayCollapsed((v) => !v);
+                }}
+              >
+                {chartOverlayCollapsed ? (
+                  <ChevronRight size={11} aria-hidden="true" />
+                ) : (
+                  <ChevronDown size={11} aria-hidden="true" />
+                )}
+              </button>
+            )}
             {latest ? (
-              <>
-                <span
-                  className={`trd-ohlc-vals ${isHoveringChart ? "is-visible" : ""}`}
-                >
-                  <span className="trade-ohlc-kv">
-                    <span className="subtle">O</span>{" "}
-                    <span ref={openTextRef} className="mono" />
-                  </span>
-                  <span className="trade-ohlc-kv">
-                    <span className="subtle">H</span>{" "}
-                    <span ref={highTextRef} className="mono" />
-                  </span>
-                  <span className="trade-ohlc-kv">
-                    <span className="subtle">L</span>{" "}
-                    <span ref={lowTextRef} className="mono" />
-                  </span>
-                  <span className="trade-ohlc-kv">
-                    <span className="subtle">C</span>{" "}
-                    <strong ref={priceTextRef} className="mono" />
-                  </span>
+              !chartOverlayCollapsed ? (
+                <>
                   <span
-                    ref={pctTextRef}
-                    className={`mono ${latestMovePct >= 0 ? "wt-pos" : "wt-neg"}`}
-                  />
-                  <span ref={volTextRef} className="mono" />
-                </span>
-                {(sourceLabel === "loading" || sourceLabel === "offline") && (
-                  <span className="trade-source-pill">{sourceLabel}</span>
-                )}
-                {isReadOnlyVenue && (
-                  <span
-                    className="trade-source-pill is-readonly"
-                    data-testid={`chart-readonly-pill-${tile.id}`}
+                    className={`trd-ohlc-vals ${isHoveringChart ? "is-visible" : ""}`}
                   >
-                    {t("Read-only")}
-                  </span>
-                )}
-                {crossBasisBps !== null && (
-                  <span
-                    className="trade-source-pill mono"
-                    data-testid={`chart-hl-basis-${tile.id}`}
-                  >
-                    {`HL Δ ${crossBasisBps >= 0 ? "+" : ""}${crossBasisBps.toFixed(1)} bps`}
-                  </span>
-                )}
-                {measureReadout && (
-                  <span
-                    className="trade-source-pill mono is-selected"
-                    data-testid={`chart-measure-pill-${tile.id}`}
-                  >
-                    {`${measureReadout.priceDelta >= 0 ? "+" : ""}${measureReadout.pctDelta.toFixed(2)}% · ${measureReadout.barCount}b · ${formatMeasureDuration(measureReadout.durationSec)}`}
-                  </span>
-                )}
-                {tile.compareOverlay && (
-                  <button
-                    type="button"
-                    className="trade-source-pill is-clickable is-selected mono"
-                    data-testid={`chart-compare-pill-${tile.id}`}
-                    title={t("Clear")}
-                    onClick={() => selectCompareOverlay(null)}
-                  >
-                    {`${t("Compare")} ${tile.compareOverlay.label}${
-                      alignedCompare
-                        ? alignedCompare.spreadPct !== null
-                          ? ` · Δ ${alignedCompare.spreadPct >= 0 ? "+" : ""}${alignedCompare.spreadPct.toFixed(2)}%`
-                          : ` · ${formatMarketPrice(alignedCompare.lastRefValue)}`
-                        : ""
-                    }${
-                      alignedCompare?.correlation !== null &&
-                      alignedCompare?.correlation !== undefined
-                        ? ` · r ${alignedCompare.correlation.toFixed(2)}`
-                        : ""
-                    }`}
-                  </button>
-                )}
-                {seriesMeta?.rateLimited && (
-                  <span className="trade-source-pill is-warn">
-                    {t("Rate limited")}
-                  </span>
-                )}
-                {!seriesMeta?.rateLimited && seriesMeta?.warning && (
-                  <span className="trade-source-pill is-warn">
-                    {seriesMeta.warning}
-                  </span>
-                )}
-                {isFootprint && (
-                  <div className="trd-fp-inline-tools">
-                    <span className="trade-source-pill">{t("Footprint")}</span>
-                    <div
-                      className="trd-fp-seg"
-                      role="group"
-                      aria-label={t("Tick aggregation")}
-                    >
-                      {([1, 2, 5, 10] as const).map((m) => (
-                        <button
-                          key={m}
-                          type="button"
-                          className={fpTickMult === m ? "is-selected" : ""}
-                          onClick={() => setFpTickMult(m)}
-                        >
-                          {m}x
-                        </button>
-                      ))}
-                    </div>
-                    <div
-                      className="trd-fp-seg"
-                      role="group"
-                      aria-label={t("Footprint mode")}
-                    >
-                      {(
-                        [
-                          { id: "bid_ask", label: "Bid×Ask" },
-                          { id: "delta", label: "Delta" },
-                          { id: "imbalance", label: "Imb" },
-                        ] as const
-                      ).map((mode) => (
-                        <button
-                          key={mode.id}
-                          type="button"
-                          className={
-                            fpDisplayMode === mode.id ? "is-selected" : ""
-                          }
-                          onClick={() => setFpDisplayMode(mode.id)}
-                        >
-                          {t(mode.label)}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                {volumeProfileMode !== "off" && (
-                  <span className="trade-source-pill mono">
-                    {volumeProfileMode === "session"
-                      ? t("Session VP")
-                      : t("VP")}
-                  </span>
-                )}
-                {showOiFundingPane && (
-                  <span className="trade-source-pill mono">
-                    {t("OI & Funding")}
-                  </span>
-                )}
-                {showTPO && tpoProfile && tpoProfile.poc > 0 && (
-                  <span className="trade-source-pill mono">
-                    POC {formatMarketPrice(tpoProfile.poc)}
-                  </span>
-                )}
-                {showLiquidations && liquidations.length > 0 && (
-                  <span className="trade-source-pill mono">
-                    {t("Liquidations")} {liquidations.length}
-                  </span>
-                )}
-                {showOptionsGex && optionsGex?.supported && (
-                  <span className="trade-source-pill mono">
-                    GEX {formatMarketPrice(optionsGex.gammaFlip)} · IV{" "}
-                    {optionsGex.atmIv.toFixed(1)}%
-                  </span>
-                )}
-                {overlayCount > 0 && (
-                  <button
-                    type="button"
-                    className={`trade-source-pill is-clickable ${openMenu === "overlays" ? "is-selected" : ""}`}
-                    data-testid={`chart-overlays-btn-${tile.id}`}
-                    aria-expanded={openMenu === "overlays"}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setOpenMenu((m) =>
-                        m === "overlays" ? null : "overlays",
-                      );
-                    }}
-                  >
-                    {overlayCount === 1
-                      ? t("1 overlay")
-                      : `${overlayCount} ${t("overlays")}`}
-                  </button>
-                )}
-                {matchedPins.length > 0 && (
-                  <button
-                    type="button"
-                    className={`trade-source-pill is-clickable ${selectedPin ? "is-selected" : ""}`}
-                    data-testid={`chart-pins-${tile.id}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setSelectedPin((prev) =>
-                        prev
-                          ? null
-                          : (matchedPins[matchedPins.length - 1] ?? null),
-                      );
-                    }}
-                  >
-                    {matchedPins.length} {t("pins")}
-                  </button>
-                )}
-                {!isFootprint &&
-                  !isMini &&
-                  !replayActive &&
-                  latest &&
-                  intervalSeconds(tile.interval) && (
+                    <span className="trade-ohlc-kv">
+                      <span className="subtle">O</span>{" "}
+                      <span ref={openTextRef} className="mono" />
+                    </span>
+                    <span className="trade-ohlc-kv">
+                      <span className="subtle">H</span>{" "}
+                      <span ref={highTextRef} className="mono" />
+                    </span>
+                    <span className="trade-ohlc-kv">
+                      <span className="subtle">L</span>{" "}
+                      <span ref={lowTextRef} className="mono" />
+                    </span>
+                    <span className="trade-ohlc-kv">
+                      <span className="subtle">C</span>{" "}
+                      <strong ref={priceTextRef} className="mono" />
+                    </span>
                     <span
-                      ref={countdownTextRef}
-                      className="trade-source-pill mono trd-bar-countdown"
-                      data-testid={`chart-countdown-${tile.id}`}
+                      ref={pctTextRef}
+                      className={`mono ${latestMovePct >= 0 ? "wt-pos" : "wt-neg"}`}
                     />
+                    <span ref={volTextRef} className="mono" />
+                  </span>
+                  {(sourceLabel === "loading" || sourceLabel === "offline") && (
+                    <span className="trade-source-pill">{sourceLabel}</span>
                   )}
-              </>
+                  {isReadOnlyVenue && (
+                    <span
+                      className="trade-source-pill is-readonly"
+                      data-testid={`chart-readonly-pill-${tile.id}`}
+                    >
+                      {t("Read-only")}
+                    </span>
+                  )}
+                  {crossBasisBps !== null && (
+                    <span
+                      className="trade-source-pill mono"
+                      data-testid={`chart-hl-basis-${tile.id}`}
+                    >
+                      {`HL Δ ${crossBasisBps >= 0 ? "+" : ""}${crossBasisBps.toFixed(1)} bps`}
+                    </span>
+                  )}
+                  {measureReadout && (
+                    <span
+                      className="trade-source-pill mono is-selected"
+                      data-testid={`chart-measure-pill-${tile.id}`}
+                    >
+                      {`${measureReadout.priceDelta >= 0 ? "+" : ""}${measureReadout.pctDelta.toFixed(2)}% · ${measureReadout.barCount}b · ${formatMeasureDuration(measureReadout.durationSec)}`}
+                    </span>
+                  )}
+                  {tile.compareOverlay && (
+                    <button
+                      type="button"
+                      className="trade-source-pill is-clickable is-selected mono"
+                      data-testid={`chart-compare-pill-${tile.id}`}
+                      title={t("Clear")}
+                      onClick={() => selectCompareOverlay(null)}
+                    >
+                      {`${t("Compare")} ${tile.compareOverlay.label}${
+                        alignedCompare
+                          ? alignedCompare.spreadPct !== null
+                            ? ` · Δ ${alignedCompare.spreadPct >= 0 ? "+" : ""}${alignedCompare.spreadPct.toFixed(2)}%`
+                            : ` · ${formatMarketPrice(alignedCompare.lastRefValue)}`
+                          : ""
+                      }${
+                        alignedCompare?.correlation !== null &&
+                        alignedCompare?.correlation !== undefined
+                          ? ` · r ${alignedCompare.correlation.toFixed(2)}`
+                          : ""
+                      }`}
+                    </button>
+                  )}
+                  {seriesMeta?.rateLimited && (
+                    <span className="trade-source-pill is-warn">
+                      {t("Rate limited")}
+                    </span>
+                  )}
+                  {!seriesMeta?.rateLimited && seriesMeta?.warning && (
+                    <span className="trade-source-pill is-warn">
+                      {seriesMeta.warning}
+                    </span>
+                  )}
+                  {isFootprint && (
+                    <div className="trd-fp-inline-tools">
+                      <span className="trade-source-pill">
+                        {t("Footprint")}
+                      </span>
+                      <div
+                        className="trd-fp-seg"
+                        role="group"
+                        aria-label={t("Tick aggregation")}
+                      >
+                        {([1, 2, 5, 10] as const).map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            className={fpTickMult === m ? "is-selected" : ""}
+                            onClick={() => setFpTickMult(m)}
+                          >
+                            {m}x
+                          </button>
+                        ))}
+                      </div>
+                      <div
+                        className="trd-fp-seg"
+                        role="group"
+                        aria-label={t("Footprint mode")}
+                      >
+                        {(
+                          [
+                            { id: "bid_ask", label: "Bid×Ask" },
+                            { id: "delta", label: "Delta" },
+                            { id: "imbalance", label: "Imb" },
+                          ] as const
+                        ).map((mode) => (
+                          <button
+                            key={mode.id}
+                            type="button"
+                            className={
+                              fpDisplayMode === mode.id ? "is-selected" : ""
+                            }
+                            onClick={() => setFpDisplayMode(mode.id)}
+                          >
+                            {t(mode.label)}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {volumeProfileMode !== "off" && (
+                    <span className="trade-source-pill mono">
+                      {volumeProfileMode === "session"
+                        ? t("Session VP")
+                        : t("VP")}
+                    </span>
+                  )}
+                  {showOiFundingPane && (
+                    <span className="trade-source-pill mono">
+                      {t("OI & Funding")}
+                    </span>
+                  )}
+                  {showTPO && tpoProfile && tpoProfile.poc > 0 && (
+                    <span className="trade-source-pill mono">
+                      POC {formatMarketPrice(tpoProfile.poc)}
+                    </span>
+                  )}
+                  {showLiquidations && liquidations.length > 0 && (
+                    <span className="trade-source-pill mono">
+                      {t("Liquidations")} {liquidations.length}
+                    </span>
+                  )}
+                  {showOptionsGex && optionsGex?.supported && (
+                    <span className="trade-source-pill mono">
+                      GEX {formatMarketPrice(optionsGex.gammaFlip)} · IV{" "}
+                      {optionsGex.atmIv.toFixed(1)}%
+                    </span>
+                  )}
+                  {overlayCount > 0 && (
+                    <button
+                      type="button"
+                      className={`trade-source-pill is-clickable ${openMenu === "overlays" ? "is-selected" : ""}`}
+                      data-testid={`chart-overlays-btn-${tile.id}`}
+                      aria-expanded={openMenu === "overlays"}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setOpenMenu((m) =>
+                          m === "overlays" ? null : "overlays",
+                        );
+                      }}
+                    >
+                      {overlayCount === 1
+                        ? t("1 overlay")
+                        : `${overlayCount} ${t("overlays")}`}
+                    </button>
+                  )}
+                  {matchedPins.length > 0 && (
+                    <button
+                      type="button"
+                      className={`trade-source-pill is-clickable ${selectedPin ? "is-selected" : ""}`}
+                      data-testid={`chart-pins-${tile.id}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedPin((prev) =>
+                          prev
+                            ? null
+                            : (matchedPins[matchedPins.length - 1] ?? null),
+                        );
+                      }}
+                    >
+                      {matchedPins.length} {t("pins")}
+                    </button>
+                  )}
+                </>
+              ) : null
             ) : (
               <span>
                 {error
@@ -5457,7 +5447,7 @@ export const ChartTile = memo(function ChartTile({
               </span>
             )}
           </div>
-          {!isFootprint && journalOverlayMatch && (
+          {!chartOverlayCollapsed && !isFootprint && journalOverlayMatch && (
             <div
               className="trd-ind-legend"
               data-testid={`chart-journal-replay-badge-${tile.id}`}
@@ -5479,7 +5469,8 @@ export const ChartTile = memo(function ChartTile({
               </div>
             </div>
           )}
-          {!isFootprint &&
+          {!chartOverlayCollapsed &&
+            !isFootprint &&
             backtestOverlay &&
             backtestOverlay.venue === tile.venue &&
             backtestOverlay.symbol === tile.symbol &&
@@ -5505,282 +5496,287 @@ export const ChartTile = memo(function ChartTile({
                 </div>
               </div>
             )}
-          {!isFootprint && !showTechnicals && activeIndicators.length > 0 && (
-            <div
-              className={`trd-ind-legend ${indicatorsHidden ? "is-all-hidden" : ""} ${indLegendCollapsed ? "is-collapsed" : ""}`}
-              data-testid={`chart-indicator-legend-${tile.id}`}
-            >
-              <button
-                type="button"
-                className="trd-ind-collapse-btn mono"
-                data-testid={`chart-ind-legend-toggle-${tile.id}`}
-                aria-expanded={!indLegendCollapsed}
-                aria-label={
-                  indLegendCollapsed
-                    ? t("Expand indicators")
-                    : t("Collapse indicators")
-                }
-                title={
-                  indLegendCollapsed
-                    ? t("Expand indicators")
-                    : t("Collapse indicators")
-                }
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setIndLegendCollapsed((v) => !v);
-                }}
+          {!chartOverlayCollapsed &&
+            !isFootprint &&
+            !showTechnicals &&
+            activeIndicators.length > 0 && (
+              <div
+                className={`trd-ind-legend ${indicatorsHidden ? "is-all-hidden" : ""} ${indLegendCollapsed ? "is-collapsed" : ""}`}
+                data-testid={`chart-indicator-legend-${tile.id}`}
               >
-                {indLegendCollapsed ? (
-                  <ChevronRight size={11} aria-hidden="true" />
-                ) : (
-                  <ChevronDown size={11} aria-hidden="true" />
-                )}
-                <span>{activeIndicators.length}</span>
-              </button>
-              {!indLegendCollapsed &&
-                activeIndicators.map((ind) => {
-                  const sc = labScripts.find((s) => s.id === ind.scriptId);
-                  const ev = evalByScript[ind.scriptId];
-                  const mcapScale =
-                    isSolanaVenue &&
-                    priceMode === "mcap" &&
-                    (seriesMeta?.supply ?? 0) > 0
-                      ? seriesMeta!.supply!
-                      : 1;
-                  const plotReadouts = (ev?.plots ?? [])
-                    .slice(0, 4)
-                    .map((pl) => {
-                      const vals = pl.values;
-                      if (!vals) return null;
-                      for (let i = vals.length - 1; i >= 0; i--) {
-                        const v = vals[i];
-                        if (typeof v === "number" && Number.isFinite(v)) {
-                          const isOsc = Boolean(
-                            pl.pane && pl.pane !== "overlay",
-                          );
-                          const scaled =
-                            !isOsc && mcapScale !== 1 ? v * mcapScale : v;
-                          return {
-                            name: pl.name,
-                            value:
-                              !isOsc && mcapScale !== 1
-                                ? formatCompactMarketCap(scaled)
-                                : formatMarketPrice(scaled),
-                          };
-                        }
-                      }
-                      return null;
-                    })
-                    .filter((x): x is { name: string; value: string } =>
-                      Boolean(x),
-                    );
-                  return (
-                    <div
-                      key={ind.scriptId}
-                      className={`trd-ind-row ${!ind.visible ? "is-hidden" : ""}`}
-                    >
-                      <span className="trd-ind-name">
-                        {sc?.name || ind.scriptId}
-                      </span>
-                      {plotReadouts.length > 0 && (
-                        <span className="trd-ind-val mono">
-                          {plotReadouts.length === 1
-                            ? plotReadouts[0].value
-                            : plotReadouts
-                                .map((pr) => `${pr.name} ${pr.value}`)
-                                .join(" · ")}
-                        </span>
-                      )}
-                      <div className="trd-ind-actions">
-                        <button
-                          type="button"
-                          className="trd-ind-btn"
-                          data-testid={`ind-toggle-${ind.scriptId}`}
-                          aria-label={
-                            ind.visible
-                              ? t("Hide indicator")
-                              : t("Show indicator")
+                <button
+                  type="button"
+                  className="trd-ind-collapse-btn mono"
+                  data-testid={`chart-ind-legend-toggle-${tile.id}`}
+                  aria-expanded={!indLegendCollapsed}
+                  aria-label={
+                    indLegendCollapsed
+                      ? t("Expand indicators")
+                      : t("Collapse indicators")
+                  }
+                  title={
+                    indLegendCollapsed
+                      ? t("Expand indicators")
+                      : t("Collapse indicators")
+                  }
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setIndLegendCollapsed((v) => !v);
+                  }}
+                >
+                  {indLegendCollapsed ? (
+                    <ChevronRight size={11} aria-hidden="true" />
+                  ) : (
+                    <ChevronDown size={11} aria-hidden="true" />
+                  )}
+                  <span>{activeIndicators.length}</span>
+                </button>
+                {!indLegendCollapsed &&
+                  activeIndicators.map((ind) => {
+                    const sc = labScripts.find((s) => s.id === ind.scriptId);
+                    const ev = evalByScript[ind.scriptId];
+                    const mcapScale =
+                      isSolanaVenue &&
+                      priceMode === "mcap" &&
+                      (seriesMeta?.supply ?? 0) > 0
+                        ? seriesMeta!.supply!
+                        : 1;
+                    const plotReadouts = (ev?.plots ?? [])
+                      .slice(0, 4)
+                      .map((pl) => {
+                        const vals = pl.values;
+                        if (!vals) return null;
+                        for (let i = vals.length - 1; i >= 0; i--) {
+                          const v = vals[i];
+                          if (typeof v === "number" && Number.isFinite(v)) {
+                            const isOsc = Boolean(
+                              pl.pane && pl.pane !== "overlay",
+                            );
+                            const scaled =
+                              !isOsc && mcapScale !== 1 ? v * mcapScale : v;
+                            return {
+                              name: pl.name,
+                              value:
+                                !isOsc && mcapScale !== 1
+                                  ? formatCompactMarketCap(scaled)
+                                  : formatMarketPrice(scaled),
+                            };
                           }
-                          aria-pressed={!ind.visible}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setTileIndicators(
-                              activeIndicators.map((item) =>
-                                item.scriptId === ind.scriptId
-                                  ? { ...item, visible: !item.visible }
-                                  : item,
-                              ),
-                            );
-                          }}
-                        >
-                          {ind.visible ? (
-                            <Eye size={12} aria-hidden="true" />
-                          ) : (
-                            <EyeOff size={12} aria-hidden="true" />
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          className={`trd-ind-btn ${editingIndId === ind.scriptId ? "is-selected" : ""}`}
-                          data-testid={`ind-edit-${ind.scriptId}`}
-                          aria-label={t("Settings")}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setEditingIndId((prev) =>
-                              prev === ind.scriptId ? null : ind.scriptId,
-                            );
-                          }}
-                        >
-                          <Settings size={12} aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          className="trd-ind-btn"
-                          data-testid={`ind-remove-${ind.scriptId}`}
-                          aria-label={t("Remove indicator")}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setTileIndicators(
-                              activeIndicators.filter(
-                                (item) => item.scriptId !== ind.scriptId,
-                              ),
-                            );
-                          }}
-                        >
-                          <X size={12} aria-hidden="true" />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              {editingIndId &&
-                (() => {
-                  const indEntry = activeIndicators.find(
-                    (i) => i.scriptId === editingIndId,
-                  );
-                  const sc = labScripts.find((s) => s.id === editingIndId);
-                  if (!indEntry) return null;
-                  const inputs = sc?.inputs ?? [];
-                  return (
-                    <div
-                      className="trd-ind-settings-popover"
-                      data-testid={`chart-ind-settings-${tile.id}`}
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <div className="trd-ind-settings-head">
-                        <strong>{sc?.name || editingIndId}</strong>
-                        <button
-                          type="button"
-                          className="icon-button"
-                          aria-label={t("Close")}
-                          onClick={() => setEditingIndId(null)}
-                        >
-                          <X size={11} aria-hidden="true" />
-                        </button>
-                      </div>
-                      {inputs.length > 0 ? (
-                        <div className="trd-ind-settings-grid">
-                          {inputs.map((spec) => {
-                            const val =
-                              indEntry.params?.[spec.name] ?? spec.default;
-                            return (
-                              <label
-                                key={spec.name}
-                                className="trd-ind-param-row"
-                              >
-                                <span className="subtle mono">{spec.name}</span>
-                                <input
-                                  type="number"
-                                  min={spec.min}
-                                  max={spec.max}
-                                  step={spec.step}
-                                  value={val}
-                                  data-testid={`ind-param-${spec.name}`}
-                                  onChange={(e) => {
-                                    const num = Number(e.target.value);
-                                    if (!Number.isFinite(num)) return;
-                                    setTileIndicators(
-                                      activeIndicators.map((item) =>
-                                        item.scriptId === editingIndId
-                                          ? {
-                                              ...item,
-                                              params: {
-                                                ...(item.params ?? {}),
-                                                [spec.name]: num,
-                                              },
-                                            }
-                                          : item,
-                                      ),
-                                    );
-                                  }}
-                                />
-                              </label>
-                            );
-                          })}
+                        }
+                        return null;
+                      })
+                      .filter((x): x is { name: string; value: string } =>
+                        Boolean(x),
+                      );
+                    return (
+                      <div
+                        key={ind.scriptId}
+                        className={`trd-ind-row ${!ind.visible ? "is-hidden" : ""}`}
+                      >
+                        <span className="trd-ind-name">
+                          {sc?.name || ind.scriptId}
+                        </span>
+                        {plotReadouts.length > 0 && (
+                          <span className="trd-ind-val mono">
+                            {plotReadouts.length === 1
+                              ? plotReadouts[0].value
+                              : plotReadouts
+                                  .map((pr) => `${pr.name} ${pr.value}`)
+                                  .join(" · ")}
+                          </span>
+                        )}
+                        <div className="trd-ind-actions">
+                          <button
+                            type="button"
+                            className="trd-ind-btn"
+                            data-testid={`ind-toggle-${ind.scriptId}`}
+                            aria-label={
+                              ind.visible
+                                ? t("Hide indicator")
+                                : t("Show indicator")
+                            }
+                            aria-pressed={!ind.visible}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setTileIndicators(
+                                activeIndicators.map((item) =>
+                                  item.scriptId === ind.scriptId
+                                    ? { ...item, visible: !item.visible }
+                                    : item,
+                                ),
+                              );
+                            }}
+                          >
+                            {ind.visible ? (
+                              <Eye size={12} aria-hidden="true" />
+                            ) : (
+                              <EyeOff size={12} aria-hidden="true" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            className={`trd-ind-btn ${editingIndId === ind.scriptId ? "is-selected" : ""}`}
+                            data-testid={`ind-edit-${ind.scriptId}`}
+                            aria-label={t("Settings")}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setEditingIndId((prev) =>
+                                prev === ind.scriptId ? null : ind.scriptId,
+                              );
+                            }}
+                          >
+                            <Settings size={12} aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            className="trd-ind-btn"
+                            data-testid={`ind-remove-${ind.scriptId}`}
+                            aria-label={t("Remove indicator")}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setTileIndicators(
+                                activeIndicators.filter(
+                                  (item) => item.scriptId !== ind.scriptId,
+                                ),
+                              );
+                            }}
+                          >
+                            <X size={12} aria-hidden="true" />
+                          </button>
                         </div>
-                      ) : (
-                        <span className="subtle">{t("No inputs")}</span>
-                      )}
-                      <div className="trd-ind-settings-foot">
-                        <div className="trd-draw-swatches">
-                          {DRAWING_SWATCH_TOKENS.map((sw) => (
+                      </div>
+                    );
+                  })}
+                {editingIndId &&
+                  (() => {
+                    const indEntry = activeIndicators.find(
+                      (i) => i.scriptId === editingIndId,
+                    );
+                    const sc = labScripts.find((s) => s.id === editingIndId);
+                    if (!indEntry) return null;
+                    const inputs = sc?.inputs ?? [];
+                    return (
+                      <div
+                        className="trd-ind-settings-popover"
+                        data-testid={`chart-ind-settings-${tile.id}`}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="trd-ind-settings-head">
+                          <strong>{sc?.name || editingIndId}</strong>
+                          <button
+                            type="button"
+                            className="icon-button"
+                            aria-label={t("Close")}
+                            onClick={() => setEditingIndId(null)}
+                          >
+                            <X size={11} aria-hidden="true" />
+                          </button>
+                        </div>
+                        {inputs.length > 0 ? (
+                          <div className="trd-ind-settings-grid">
+                            {inputs.map((spec) => {
+                              const val =
+                                indEntry.params?.[spec.name] ?? spec.default;
+                              return (
+                                <label
+                                  key={spec.name}
+                                  className="trd-ind-param-row"
+                                >
+                                  <span className="subtle mono">
+                                    {spec.name}
+                                  </span>
+                                  <input
+                                    type="number"
+                                    min={spec.min}
+                                    max={spec.max}
+                                    step={spec.step}
+                                    value={val}
+                                    data-testid={`ind-param-${spec.name}`}
+                                    onChange={(e) => {
+                                      const num = Number(e.target.value);
+                                      if (!Number.isFinite(num)) return;
+                                      setTileIndicators(
+                                        activeIndicators.map((item) =>
+                                          item.scriptId === editingIndId
+                                            ? {
+                                                ...item,
+                                                params: {
+                                                  ...(item.params ?? {}),
+                                                  [spec.name]: num,
+                                                },
+                                              }
+                                            : item,
+                                        ),
+                                      );
+                                    }}
+                                  />
+                                </label>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <span className="subtle">{t("No inputs")}</span>
+                        )}
+                        <div className="trd-ind-settings-foot">
+                          <div className="trd-draw-swatches">
+                            {DRAWING_SWATCH_TOKENS.map((sw) => (
+                              <button
+                                key={sw.id}
+                                type="button"
+                                className={`trd-draw-swatch trd-swatch-${sw.id} ${indEntry.color === sw.fallback ? "is-selected" : ""}`}
+                                title={sw.label}
+                                aria-label={sw.label}
+                                onClick={() =>
+                                  setTileIndicators(
+                                    activeIndicators.map((item) =>
+                                      item.scriptId === editingIndId
+                                        ? { ...item, color: sw.fallback }
+                                        : item,
+                                    ),
+                                  )
+                                }
+                              />
+                            ))}
+                          </div>
+                          <div className="trd-ind-settings-actions">
                             <button
-                              key={sw.id}
                               type="button"
-                              className={`trd-draw-swatch trd-swatch-${sw.id} ${indEntry.color === sw.fallback ? "is-selected" : ""}`}
-                              title={sw.label}
-                              aria-label={sw.label}
+                              className="trade-mini-btn"
                               onClick={() =>
                                 setTileIndicators(
                                   activeIndicators.map((item) =>
                                     item.scriptId === editingIndId
-                                      ? { ...item, color: sw.fallback }
+                                      ? {
+                                          ...item,
+                                          params: undefined,
+                                          color: undefined,
+                                        }
                                       : item,
                                   ),
                                 )
                               }
-                            />
-                          ))}
-                        </div>
-                        <div className="trd-ind-settings-actions">
-                          <button
-                            type="button"
-                            className="trade-mini-btn"
-                            onClick={() =>
-                              setTileIndicators(
-                                activeIndicators.map((item) =>
-                                  item.scriptId === editingIndId
-                                    ? {
-                                        ...item,
-                                        params: undefined,
-                                        color: undefined,
-                                      }
-                                    : item,
-                                ),
-                              )
-                            }
-                          >
-                            {t("Reset")}
-                          </button>
-                          {onOpenIndicators && (
-                            <button
-                              type="button"
-                              className="trade-mini-btn"
-                              onClick={() => {
-                                setEditingIndId(null);
-                                onOpenIndicators();
-                              }}
                             >
-                              {t("Edit code")}
+                              {t("Reset")}
                             </button>
-                          )}
+                            {onOpenIndicators && (
+                              <button
+                                type="button"
+                                className="trade-mini-btn"
+                                onClick={() => {
+                                  setEditingIndId(null);
+                                  onOpenIndicators();
+                                }}
+                              >
+                                {t("Edit code")}
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  );
-                })()}
-            </div>
-          )}
+                    );
+                  })()}
+              </div>
+            )}
           {!isFootprint && !onOpenCopilot && copilotOpen && (
             <Suspense fallback={null}>
               <ChartCopilotPanel

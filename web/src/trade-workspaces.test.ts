@@ -16,6 +16,7 @@ import {
   pruneDeletedTradeWorkspaceScripts,
   renameTradeWorkspace,
   resetActiveWorkspace,
+  resetAllWorkspaces,
   resolveWorkspaceFromHash,
   saveTradeWorkspaceStore,
   saveWorkspaceAsTemplate,
@@ -109,6 +110,16 @@ describe("trade-workspaces", () => {
     // Cannot delete last workspace
     store = deleteTradeWorkspace(store, "ws-1");
     expect(store.workspaces).toHaveLength(1);
+
+    // resetAllWorkspaces collapses back to a single clean Workspace 1 while keeping saved templates
+    store = saveWorkspaceAsTemplate(store, "Saved Layout");
+    store = createTradeWorkspace(store, "Workspace 2");
+    store = createTradeWorkspace(store, "Workspace 3");
+    store = resetAllWorkspaces(store);
+    expect(store.workspaces).toHaveLength(1);
+    expect(store.workspaces[0].name).toBe("Workspace 1");
+    expect(store.activeWorkspaceId).toBe("ws-1");
+    expect(store.templates).toHaveLength(1);
   });
 
   it("saves templates, spawns new workspaces from templates, and deletes templates", () => {
