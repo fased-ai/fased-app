@@ -1063,6 +1063,14 @@ describe("news helpers and API wrappers", () => {
       expect(totalArea).toBe(GRID_COLS * GRID_VIEWPORT_ROWS);
     }
 
+    // Every single pane in NEWS_PANE_CATALOG is featured across the 8 built-in templates.
+    const coveredKinds = new Set(
+      NEWS_DESK_TEMPLATES.flatMap((tpl) => tpl.panes.map((p) => p.kind)),
+    );
+    for (const entry of NEWS_PANE_CATALOG) {
+      expect(coveredKinds.has(entry.kind)).toBe(true);
+    }
+
     const desk = createWorkspaceFromTemplate("markets-command");
     const swapped = movePaneOnGrid(
       desk.panes,
@@ -1124,9 +1132,9 @@ describe("news helpers and API wrappers", () => {
     const wireId = desk.panes[2].instanceId;
     expect(getPaneTabs(desk.panes[2])).toHaveLength(1);
 
-    // Manually add Story tab inside Wire tile; active tab switches to Story while tile count stays 7.
+    // Manually add Story tab inside Wire tile; active tab switches to Story while tile count stays 8.
     const withTab = addTabToPane(desk.panes, wireId, "story");
-    expect(withTab).toHaveLength(7);
+    expect(withTab).toHaveLength(desk.panes.length);
     const wireTile = withTab.find((p) => p.instanceId === wireId)!;
     const tabs = getPaneTabs(wireTile);
     expect(tabs).toHaveLength(2);

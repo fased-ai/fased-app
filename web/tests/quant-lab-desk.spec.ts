@@ -127,7 +127,7 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
       .getByTestId("chart-tile-tile-1")
       .getByTestId("chart-backtest-badge-tile-1"),
   ).toBeVisible();
-  await page.getByTestId("trade-open-strategies-btn").click();
+  await page.goto(`${url}/#strategies`);
   await expect(
     page.getByRole("heading", { name: "Strategies", exact: true, level: 1 }),
   ).toBeVisible();
@@ -223,7 +223,7 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
   await expect(dock).not.toContainText("BTC");
 
   // 4. Switch to standalone Journal hub (#journal): verify analytics, CSV import, No-SL R display, Log Trade auto-PnL, annotation edit, sync, chart replay & lessons.
-  await page.getByTestId("trade-open-journal-btn").click();
+  await page.goto(`${url}/#journal`);
   await expect(
     page.getByRole("heading", { name: "Journal", exact: true, level: 1 }),
   ).toBeVisible();
@@ -367,7 +367,7 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
   }
 
   // Plot on chart jumps straight from #strategies to #trade with active script selected on tile-1.
-  await page.getByTestId("trade-open-strategies-btn").click();
+  await page.goto(`${url}/#strategies`);
   await expect(
     page.getByRole("heading", { name: "Strategies", exact: true, level: 1 }),
   ).toBeVisible();
@@ -382,7 +382,7 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
   ).toHaveAttribute("data-script-id", "ema-rsi-trend");
 
   // 4. PR 2C: Indicators Library (#strategies/indicators) -> 20 built-in indicators -> AST evaluate -> Save -> Publish to Hub -> Install -> Plot on chart.
-  await page.getByTestId("trade-open-strategies-btn").click();
+  await page.goto(`${url}/#strategies`);
   await page.getByTestId("trade-tab-indicators").click();
   await expect(
     page.getByRole("button", { name: "Moving Average Ribbon", exact: true }),
@@ -441,7 +441,7 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
   ).toHaveAttribute("data-script-id", "hub-vwap-sigma-bands");
 
   // 5. PR 2C: Strategies Hub & Tasks workflow bridge (#strategies -> Hub -> Automate in Tasks -> #tasks composer prefill).
-  await page.getByTestId("trade-open-strategies-btn").click();
+  await page.goto(`${url}/#strategies`);
   await page.getByTestId("strat-mode-hub").click();
   await expect(
     page.getByRole("button", { name: "Momentum RSI Filter", exact: true }),

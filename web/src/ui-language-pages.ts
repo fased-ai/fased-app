@@ -13786,4 +13786,23 @@ export const pageCopy = {
     "隐藏工作区栏",
     "워크스페이스 바 숨기기",
   ],
+  "Terminal settings": [
+    "Настройки терминала",
+    "Ajustes del terminal",
+    "终端设置",
+    "터미널 설정",
+  ],
+  "News & macro markers": [
+    "Маркеры новостей и макро",
+    "Marcadores de noticias y macro",
+    "新闻与宏观标记",
+    "뉴스 및 매크로 마커",
+  ],
+  "Reset all workspaces": [
+    "Сбросить все рабочие пространства",
+    "Restablecer todos los espacios",
+    "重置所有工作区",
+    "모든 워크스페이스 초기화",
+  ],
+  Channels: ["Каналы", "Canales", "频道", "채널"],
 } satisfies Record<string, [string, string, string, string]>;

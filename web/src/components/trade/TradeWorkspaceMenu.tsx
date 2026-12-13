@@ -8,7 +8,6 @@ import {
   ExternalLink,
   Pencil,
   Plus,
-  RotateCcw,
   SlidersHorizontal,
   Trash2,
   Upload,
@@ -23,8 +22,6 @@ import {
   workspaceLabelSummary,
   type TradeWorkspaceStore,
 } from "../../trade-workspaces";
-
-type InlinePanel = "none" | "rename";
 
 const GRID_LAYOUTS = TRADE_GRID_LAYOUTS;
 
@@ -50,20 +47,15 @@ export function TradeWorkspaceMenu({
   syncSymbol,
   syncInterval,
   linkGroup,
+  showEvents = true,
   onSetLayout,
   onSetLayoutPreset,
   onToggleCrosshair,
   onToggleSyncSymbol,
   onToggleSyncInterval,
   onSetLinkGroup,
-  onSelect,
-  onCreate,
-  onDuplicate,
-  onRename,
-  onDelete,
-  onResetWorkspace,
+  onToggleEvents,
   onResetAllWorkspaces,
-  onToggleCompactTabs,
   onImportBackup,
 }: {
   store: TradeWorkspaceStore;
@@ -74,27 +66,19 @@ export function TradeWorkspaceMenu({
   syncSymbol: boolean;
   syncInterval: boolean;
   linkGroup: TradeLinkGroup;
+  showEvents?: boolean;
   onSetLayout: (layout: TradeLayoutMode) => void;
   onSetLayoutPreset: (preset: "default" | "flipped" | "pro") => void;
   onToggleCrosshair: () => void;
   onToggleSyncSymbol: () => void;
   onToggleSyncInterval: () => void;
   onSetLinkGroup: (group: TradeLinkGroup) => void;
-  onSelect: (id: string) => void;
-  onCreate: () => void;
-  onDuplicate: () => void;
-  onRename: (id: string, nextName: string) => void;
-  onDelete: (id: string) => void;
-  onResetWorkspace?: () => void;
+  onToggleEvents?: () => void;
   onResetAllWorkspaces?: () => void;
-  onToggleCompactTabs: () => void;
   onImportBackup: (raw: string) => { ok: true } | { ok: false; error: string };
 }) {
   const { t } = useUI();
   const [open, setOpen] = useState(false);
-  const [inlinePanel, setInlinePanel] = useState<InlinePanel>("none");
-  const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [draftName, setDraftName] = useState("");
   const [importError, setImportError] = useState("");
   const rootRef = useRef<HTMLDivElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -106,14 +90,12 @@ export function TradeWorkspaceMenu({
     function onPointerDown(e: MouseEvent) {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
         setOpen(false);
-        setInlinePanel("none");
         setImportError("");
       }
     }
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
         setOpen(false);
-        setInlinePanel("none");
         setImportError("");
       }
     }
@@ -124,12 +106,6 @@ export function TradeWorkspaceMenu({
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [open]);
-
-  function openInNewTab(id: string) {
-    if (typeof window === "undefined") return;
-    const url = `${window.location.pathname}${window.location.search}${buildWorkspaceHash(id)}`;
-    window.open(url, "_blank", "noopener");
-  }
 
   function handleExport() {
     const json = exportWorkspaceStoreJson(store);
@@ -175,13 +151,12 @@ export function TradeWorkspaceMenu({
         data-testid="trade-ws-trigger"
         data-workspace-name={active.name}
         data-link-group={linkGroup}
-        aria-label={`${t("Workspace")}: ${active.name}`}
-        title={`${t("Workspace")}: ${active.name}`}
+        aria-label={t("Terminal settings")}
+        title={t("Terminal settings")}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => {
           setOpen((v) => !v);
-          setInlinePanel("none");
           setImportError("");
         }}
       >
@@ -204,135 +179,8 @@ export function TradeWorkspaceMenu({
           className="trd-ws-popover"
           data-testid="trade-ws-popover"
           role="menu"
-          aria-label={t("Workspaces")}
+          aria-label={t("Terminal settings")}
         >
-          <div className="trd-ws-head-row">
-            <span className="trd-ws-section-label">{t("Workspaces")}</span>
-            <div className="trd-ws-head-acts">
-              <button
-                type="button"
-                className="trd-ws-mini-chip"
-                data-testid="trade-ws-new"
-                title={t("New workspace")}
-                onClick={() => {
-                  onCreate();
-                  setOpen(false);
-                }}
-              >
-                <Plus size={11} aria-hidden="true" />
-                <span>{t("New")}</span>
-              </button>
-              <button
-                type="button"
-                className="trd-ws-mini-icon"
-                data-testid="trade-ws-duplicate"
-                title={t("Duplicate current workspace")}
-                aria-label={t("Duplicate current workspace")}
-                onClick={() => {
-                  onDuplicate();
-                  setOpen(false);
-                }}
-              >
-                <Copy size={12} aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-
-          <div className="trd-ws-saved-list" data-testid="trade-ws-list">
-            {store.workspaces.map((ws) => {
-              const isActive = ws.id === active.id;
-              const isEditing =
-                inlinePanel === "rename" && renamingId === ws.id;
-              if (isEditing) {
-                return (
-                  <form
-                    key={ws.id}
-                    className="trd-ws-inline-form"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      if (draftName.trim()) {
-                        onRename(ws.id, draftName);
-                      }
-                      setInlinePanel("none");
-                      setRenamingId(null);
-                    }}
-                  >
-                    <input
-                      value={draftName}
-                      onChange={(e) => setDraftName(e.target.value)}
-                      maxLength={48}
-                      autoFocus
-                      aria-label={t("Rename current workspace")}
-                    />
-                    <button type="submit" className="wt-btn-ghost">
-                      <Check size={12} aria-hidden="true" />
-                    </button>
-                  </form>
-                );
-              }
-              return (
-                <div
-                  key={ws.id}
-                  className={`trd-ws-saved-row ${isActive ? "is-active" : ""}`}
-                >
-                  <button
-                    type="button"
-                    className="trd-ws-saved-pick"
-                    onClick={() => {
-                      onSelect(ws.id);
-                      setOpen(false);
-                    }}
-                  >
-                    <span className="trd-ws-saved-name">
-                      {isActive && <Check size={11} aria-hidden="true" />}
-                      <span>{ws.name}</span>
-                    </span>
-                    <span className="trd-ws-sym-hint">
-                      {workspaceLabelSummary(ws.config)}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className="trd-ws-mini-icon"
-                    data-testid={isActive ? "trade-ws-rename" : undefined}
-                    title={t("Rename")}
-                    aria-label={`${t("Rename")} ${ws.name}`}
-                    onClick={() => {
-                      setDraftName(ws.name);
-                      setRenamingId(ws.id);
-                      setInlinePanel("rename");
-                    }}
-                  >
-                    <Pencil size={11} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    className="trd-ws-mini-icon"
-                    data-testid={isActive ? "trade-ws-open-new-tab" : undefined}
-                    title={t("Open in new tab")}
-                    aria-label={`${t("Open in new tab")} ${ws.name}`}
-                    onClick={() => openInNewTab(ws.id)}
-                  >
-                    <ExternalLink size={11} aria-hidden="true" />
-                  </button>
-                  {store.workspaces.length > 1 && (
-                    <button
-                      type="button"
-                      className="trd-ws-mini-icon"
-                      title={t("Delete workspace")}
-                      aria-label={`${t("Delete workspace")} ${ws.name}`}
-                      onClick={() => onDelete(ws.id)}
-                    >
-                      <Trash2 size={11} aria-hidden="true" />
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-
-          <div className="trd-ws-divider" />
-
           <div className="trd-ws-section-label">{t("Grid")}</div>
           <div className="trd-ws-controls-block">
             <div
@@ -464,57 +312,23 @@ export function TradeWorkspaceMenu({
             </div>
           </div>
 
-          <div className="trd-ws-divider" />
-
-          <div className="trd-ws-actions">
-            <button
-              type="button"
-              className="trd-ws-item is-toggle"
-              data-testid="trade-ws-compact-tabs"
-              onClick={onToggleCompactTabs}
-            >
-              <span className="trd-ws-item-bold">
-                {t("Show workspace bar")}
-              </span>
-              {store.compactTabs ? (
-                <Check size={13} aria-hidden="true" />
-              ) : null}
-            </button>
-
-            {onResetWorkspace && (
-              <button
-                type="button"
-                className="trd-ws-item"
-                data-testid="trade-ws-reset"
-                title={t(
-                  "Restore this workspace to its default layout, panes, and settings",
-                )}
-                onClick={() => {
-                  onResetWorkspace();
-                  setOpen(false);
-                }}
-              >
-                <RotateCcw size={14} aria-hidden="true" />
-                <span>{t("Reset layout")}</span>
-              </button>
-            )}
-
-            {onResetAllWorkspaces && (
-              <button
-                type="button"
-                className="trd-ws-item"
-                data-testid="trade-ws-reset-all"
-                title={t("Reset back to a single clean Workspace 1")}
-                onClick={() => {
-                  onResetAllWorkspaces();
-                  setOpen(false);
-                }}
-              >
-                <Trash2 size={14} aria-hidden="true" />
-                <span>{t("Reset all")}</span>
-              </button>
-            )}
-          </div>
+          {onToggleEvents && (
+            <>
+              <div className="trd-ws-divider" />
+              <div className="trd-ws-actions">
+                <button
+                  type="button"
+                  className="trd-ws-item is-toggle"
+                  data-testid="trade-settings-news-markers"
+                  aria-pressed={showEvents}
+                  onClick={onToggleEvents}
+                >
+                  <span>{t("News & macro markers")}</span>
+                  {showEvents ? <Check size={13} aria-hidden="true" /> : null}
+                </button>
+              </div>
+            </>
+          )}
 
           <div className="trd-ws-divider" />
 
@@ -538,6 +352,22 @@ export function TradeWorkspaceMenu({
               <Upload size={14} aria-hidden="true" />
               <span>{t("Import backup")}</span>
             </button>
+
+            {onResetAllWorkspaces && (
+              <button
+                type="button"
+                className="trd-ws-item"
+                data-testid="trade-ws-reset-all"
+                title={t("Reset back to a single clean Workspace 1")}
+                onClick={() => {
+                  onResetAllWorkspaces();
+                  setOpen(false);
+                }}
+              >
+                <Trash2 size={14} aria-hidden="true" />
+                <span>{t("Reset all workspaces")}</span>
+              </button>
+            )}
           </div>
 
           {importError && (
@@ -572,6 +402,12 @@ export function TradeWorkspaceCompactTabs({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   if (!store.compactTabs) return null;
+
+  function openInNewTab(id: string) {
+    if (typeof window === "undefined") return;
+    const url = `${window.location.pathname}${window.location.search}${buildWorkspaceHash(id)}`;
+    window.open(url, "_blank", "noopener");
+  }
 
   return (
     <div
@@ -631,14 +467,40 @@ export function TradeWorkspaceCompactTabs({
                 {workspaceLabelSummary(ws.config)}
               </span>
             </button>
+            {onRename && (
+              <button
+                type="button"
+                className="trd-ws-tab-icon"
+                data-testid={active ? "trade-ws-rename" : undefined}
+                title={t("Rename")}
+                aria-label={`${t("Rename")} ${ws.name}`}
+                onClick={() => {
+                  setDraft(ws.name);
+                  setEditingId(ws.id);
+                }}
+              >
+                <Pencil size={10} aria-hidden="true" />
+              </button>
+            )}
             <button
               type="button"
               className="trd-ws-tab-icon"
+              data-testid={active ? "trade-ws-duplicate" : undefined}
               title={t("Duplicate current workspace")}
               aria-label={`${t("Duplicate current workspace")} ${ws.name}`}
               onClick={() => onDuplicate(ws.id)}
             >
-              <Copy size={11} aria-hidden="true" />
+              <Copy size={10} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="trd-ws-tab-icon"
+              data-testid={active ? "trade-ws-open-new-tab" : undefined}
+              title={t("Open in new tab")}
+              aria-label={`${t("Open in new tab")} ${ws.name}`}
+              onClick={() => openInNewTab(ws.id)}
+            >
+              <ExternalLink size={10} aria-hidden="true" />
             </button>
             {store.workspaces.length > 1 && (
               <button
@@ -648,7 +510,7 @@ export function TradeWorkspaceCompactTabs({
                 aria-label={`${t("Delete workspace")} ${ws.name}`}
                 onClick={() => onDelete(ws.id)}
               >
-                <X size={11} aria-hidden="true" />
+                <X size={10} aria-hidden="true" />
               </button>
             )}
           </div>
@@ -657,6 +519,7 @@ export function TradeWorkspaceCompactTabs({
       <button
         type="button"
         className="trd-ws-tab-add"
+        data-testid="trade-ws-new"
         title={t("New workspace")}
         aria-label={t("New workspace")}
         onClick={onCreate}

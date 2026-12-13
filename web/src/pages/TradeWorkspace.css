@@ -598,12 +598,12 @@ select.trd-tif-inline {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 8px 10px;
+  padding: 8px 10px 6px;
 }
 
 .trd-composer-body > *,
@@ -613,15 +613,11 @@ select.trd-tif-inline {
 }
 
 .trd-composer-foot {
-  position: sticky;
-  bottom: -8px;
-  z-index: 4;
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  flex-shrink: 0;
-  margin: 4px -10px -8px;
-  padding: 8px 10px 8px;
+  padding: 6px 10px 10px;
   background: var(--wt-surface);
   border-top: 0;
 }
@@ -2800,6 +2796,7 @@ select.trd-tif-inline {
   .trd-composer-body {
     overflow: visible;
     height: auto;
+    flex: 0 0 auto;
   }
 
   .trade-grid.layout-1x2,

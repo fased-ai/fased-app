@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  BookOpen,
   Check,
   ChevronDown,
   Copy,
-  Database,
   LayoutDashboard,
+  PanelTop,
   Plus,
   Radio,
   RotateCcw,
@@ -14,7 +13,6 @@ import {
   ShieldCheck,
   Star,
   Trash2,
-  Zap,
 } from "../../icons";
 import {
   workspaceLabelSummary,
@@ -81,6 +79,8 @@ export function TradeHeaderBar({
   onDeleteCustomTemplate,
   onAddPane,
   addPaneMenuNonce = 0,
+  workspaceBarOpen = false,
+  onToggleWorkspaceBar,
   portfolioPill,
   workspaceMenu,
   killSwitchActive,
@@ -89,9 +89,6 @@ export function TradeHeaderBar({
   onSelectMarket,
   onToggleFeeds,
   onToggleKill,
-  onOpenStrategies,
-  onOpenJournal,
-  onOpenDataApis,
 }: {
   t: (key: string) => string;
   activeTile?: ChartTileConfig;
@@ -122,6 +119,8 @@ export function TradeHeaderBar({
   onDeleteCustomTemplate?: (templateId: string) => void;
   onAddPane?: (paneId: FreeformPaneId) => void;
   addPaneMenuNonce?: number;
+  workspaceBarOpen?: boolean;
+  onToggleWorkspaceBar?: () => void;
   portfolioPill?: ReactNode;
   workspaceMenu?: ReactNode;
   killSwitchActive: boolean;
@@ -135,9 +134,6 @@ export function TradeHeaderBar({
   }) => Promise<void> | void;
   onToggleFeeds: (enable: boolean) => void;
   onToggleKill: (active: boolean) => void;
-  onOpenStrategies?: () => void;
-  onOpenJournal?: () => void;
-  onOpenDataApis?: () => void;
 }) {
   const [marketPickerOpen, setMarketPickerOpen] = useState(false);
   const [auditOpen, setAuditOpen] = useState(false);
@@ -723,50 +719,38 @@ export function TradeHeaderBar({
             )}
           </div>
         )}
+        {onToggleWorkspaceBar && (
+          <button
+            type="button"
+            className={`f-icon-btn ${workspaceBarOpen ? "is-active" : ""}`}
+            data-testid="trade-ws-bar-toggle"
+            aria-pressed={workspaceBarOpen}
+            aria-label={t(
+              workspaceBarOpen ? "Hide workspace bar" : "Show workspace bar",
+            )}
+            title={t(
+              workspaceBarOpen ? "Hide workspace bar" : "Show workspace bar",
+            )}
+            onClick={onToggleWorkspaceBar}
+          >
+            <PanelTop size={14} aria-hidden="true" />
+          </button>
+        )}
+        {onResetLayout && (
+          <button
+            type="button"
+            className="f-icon-btn"
+            data-testid="trade-reset-layout-btn"
+            aria-label={t("Reset layout")}
+            title={t("Reset layout")}
+            onClick={onResetLayout}
+          >
+            <RotateCcw size={13} aria-hidden="true" />
+          </button>
+        )}
         {workspaceMenu}
 
-        {(onOpenStrategies || onOpenJournal || onOpenDataApis) && (
-          <span className="trd-bar-sep" aria-hidden="true" />
-        )}
-
-        {onOpenStrategies && (
-          <button
-            type="button"
-            className="f-icon-btn"
-            data-testid="trade-open-strategies-btn"
-            aria-label={t("Strategies & Indicators")}
-            title={t("Strategies & Indicators")}
-            onClick={onOpenStrategies}
-          >
-            <Zap size={14} aria-hidden="true" />
-          </button>
-        )}
-
-        {onOpenJournal && (
-          <button
-            type="button"
-            className="f-icon-btn"
-            data-testid="trade-open-journal-btn"
-            aria-label={t("Journal")}
-            title={t("Journal")}
-            onClick={onOpenJournal}
-          >
-            <BookOpen size={14} aria-hidden="true" />
-          </button>
-        )}
-
-        {onOpenDataApis && (
-          <button
-            type="button"
-            className="f-icon-btn"
-            data-testid="trade-data-apis-btn"
-            aria-label={t("Data & APIs")}
-            title={t("Data & APIs")}
-            onClick={onOpenDataApis}
-          >
-            <Database size={14} aria-hidden="true" />
-          </button>
-        )}
+        <span className="trd-bar-sep" aria-hidden="true" />
 
         <button
           type="button"

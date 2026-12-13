@@ -7,7 +7,15 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { Maximize2, Minimize2, Pin, Plus, Settings2, X } from "../../icons";
+import {
+  GripHorizontal,
+  Maximize2,
+  Minimize2,
+  Pin,
+  Plus,
+  Settings2,
+  X,
+} from "../../icons";
 import { NEWS_REGIONS } from "../../news";
 import {
   getPaneCatalogEntry,
@@ -29,8 +37,6 @@ import {
 import { PaneKindIcon } from "./NewsVisualAtoms";
 import "./NewsTerminalGrid.css";
 
-export type PaneDotTone = "bull" | "bear" | "accent" | "warn" | "muted";
-
 const FLUSH_PANE_KINDS = new Set<NewsPaneKind>([
   "heatmap",
   "map",
@@ -46,11 +52,12 @@ const SELF_SCROLL_PANE_KINDS = new Set<NewsPaneKind>([
   "seasonality",
   "study",
   "story",
+  "screener",
 ]);
 
 const SEAM_PX = 2;
-/** Comfortable minimum grid row height (~744px for 24 rows) so smaller laptops scroll cleanly instead of crushing bottom panes. */
-const MIN_ROW_PX = 31;
+/** Comfortable minimum grid row height (~696px for 24 rows) so smaller laptops scroll cleanly while desktop fits 1 screen. */
+const MIN_ROW_PX = 29;
 
 const TAB_ADD_GROUPS: ReadonlyArray<{
   id: "visuals" | "streams" | "markets" | "automation";
@@ -68,7 +75,6 @@ export interface NewsTerminalGridProps {
   watchlistSections: string[];
   renderPaneBody: (pane: NewsPaneInstance) => ReactNode;
   renderPaneControls?: (pane: NewsPaneInstance) => ReactNode;
-  getPaneDotTone?: (pane: NewsPaneInstance) => PaneDotTone;
   onUpdatePanes: (panes: NewsPaneInstance[]) => void;
   onUpdatePane: (instanceId: string, patch: Partial<NewsPaneInstance>) => void;
   onRemovePane: (instanceId: string) => void;
@@ -102,7 +108,6 @@ export function NewsTerminalGrid({
   watchlistSections,
   renderPaneBody,
   renderPaneControls,
-  getPaneDotTone,
   onUpdatePanes,
   onUpdatePane,
   onRemovePane,
@@ -432,11 +437,14 @@ export function NewsTerminalGrid({
       return;
     }
     const rect = e.currentTarget.getBoundingClientRect();
-    const popW = 292;
-    const left = Math.max(8, Math.min(window.innerWidth - popW - 8, rect.left));
+    const popW = 340;
+    const left = Math.max(
+      8,
+      Math.min(window.innerWidth - popW - 8, rect.right - popW),
+    );
     const top = Math.max(
       8,
-      Math.min(window.innerHeight - 310, rect.bottom + 4),
+      Math.min(window.innerHeight - 340, rect.bottom + 4),
     );
     setAddTabState({ id: paneId, top, left });
   }
@@ -519,8 +527,6 @@ export function NewsTerminalGrid({
             }
           }
           const pinLabel = pinParts.join(" · ");
-          const dotTone: PaneDotTone =
-            getPaneDotTone?.(activeView) ?? (isPinned ? "accent" : "muted");
 
           const isDraggingThis =
             interaction?.mode === "move" && interaction.id === pane.instanceId;
@@ -560,7 +566,7 @@ export function NewsTerminalGrid({
           return (
             <section
               key={pane.instanceId}
-              className={`nws-grid-tile ${isDraggingThis ? "is-dragging" : ""} ${isResizingThis ? "is-resizing" : ""} ${isSwapTarget ? "is-swap-target" : ""} ${isMaximized ? "is-maximized" : ""}`}
+              className={`nws-grid-tile ${isDraggingThis ? "is-dragging" : ""} ${isResizingThis ? "is-resizing" : ""} ${isSwapTarget ? "is-swap-target" : ""} ${isMaximized ? "is-maximized" : ""} ${isScopeOpen || isAddTabOpen ? "is-menu-open" : ""}`}
               data-testid={`grid-tile-${pane.instanceId}`}
               data-pane-kind={displayKind}
               data-grid-w={pane.w}
@@ -607,7 +613,7 @@ export function NewsTerminalGrid({
                               type="button"
                               role="tab"
                               aria-selected={isTabActive}
-                              className="nws-grid-tab-btn"
+                              className={`nws-grid-tab-btn ${isTabActive ? "is-active" : ""}`}
                               data-testid={`grid-tab-${pane.instanceId}-${tb.tabId}`}
                               title={tb.title || t(tbMeta.label)}
                               onClick={(e) => {
@@ -615,12 +621,6 @@ export function NewsTerminalGrid({
                                 onSelectPaneTab?.(pane.instanceId, tb.tabId);
                               }}
                             >
-                              {isTabActive && (
-                                <span
-                                  className={`nws-grid-dot is-${dotTone}`}
-                                  aria-hidden="true"
-                                />
-                              )}
                               <span>{tbLabel}</span>
                             </button>
                             <button
@@ -634,20 +634,14 @@ export function NewsTerminalGrid({
                                 onRemovePaneTab?.(pane.instanceId, tb.tabId);
                               }}
                             >
-                              <X size={9} aria-hidden="true" />
+                              <X size={10} aria-hidden="true" />
                             </button>
                           </div>
                         );
                       })}
                     </div>
                   ) : (
-                    <>
-                      <span
-                        className={`nws-grid-dot is-${dotTone}`}
-                        aria-hidden="true"
-                      />
-                      <span className="nws-grid-title">{title}</span>
-                    </>
+                    <span className="nws-grid-title">{title}</span>
                   )}
                   {isPinned && (
                     <span
@@ -658,19 +652,14 @@ export function NewsTerminalGrid({
                       {pinLabel || t("Pinned")}
                     </span>
                   )}
-                  {onAddPaneTab && (
-                    <button
-                      type="button"
-                      className={`nws-grid-add-tab-btn ${isAddTabOpen ? "is-active" : ""}`}
-                      data-testid={`grid-add-tab-btn-${pane.instanceId}`}
-                      title={t("Add tab to pane")}
-                      aria-label={t("Add tab to pane")}
-                      aria-expanded={isAddTabOpen}
-                      onClick={(e) => openAddTabPopover(e, pane.instanceId)}
-                    >
-                      <Plus size={11} aria-hidden="true" />
-                    </button>
-                  )}
+                </div>
+
+                <div
+                  className="nws-grid-head-drag"
+                  aria-hidden="true"
+                  title={t("Drag to reorder")}
+                >
+                  <GripHorizontal size={12} />
                 </div>
 
                 <div className="nws-grid-head-right">
@@ -678,8 +667,21 @@ export function NewsTerminalGrid({
                     <div className="nws-grid-pane-controls">{controls}</div>
                   )}
                   <div
-                    className={`nws-grid-ghost-acts ${isScopeOpen || isMaximized ? "is-visible" : ""}`}
+                    className={`nws-grid-ghost-acts ${isScopeOpen || isAddTabOpen || isMaximized ? "is-visible" : ""}`}
                   >
+                    {onAddPaneTab && (
+                      <button
+                        type="button"
+                        className={`nws-grid-ico-btn ${isAddTabOpen ? "is-active" : ""}`}
+                        data-testid={`grid-add-tab-btn-${pane.instanceId}`}
+                        title={t("Add tab to pane")}
+                        aria-label={t("Add tab to pane")}
+                        aria-expanded={isAddTabOpen}
+                        onClick={(e) => openAddTabPopover(e, pane.instanceId)}
+                      >
+                        <Plus size={12} aria-hidden="true" />
+                      </button>
+                    )}
                     {canConfigureScope && (
                       <button
                         type="button"

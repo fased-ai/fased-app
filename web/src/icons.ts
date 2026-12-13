@@ -76,6 +76,7 @@ export {
   PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
+  PanelTop,
   Pause,
   Pencil,
   Percent,
