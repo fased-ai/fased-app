@@ -423,3 +423,60 @@ it("enforces straight flat bottom underlines (border-radius: 0) on every underli
 
   expect(violations).toEqual([]);
 });
+
+it("enforces high-contrast primary & semantic button hover specificity across web/src", () => {
+  const srcRoot = fileURLToPath(new URL("./", import.meta.url));
+  const shellCss = readFileSync(join(srcRoot, "shell.css"), "utf8").replace(
+    /\/\*[\s\S]*?\*\//g,
+    "",
+  );
+  // Global fallback button:hover in shell.css MUST stay wrapped in :where() so it
+  // never overrides component primary (--shell-primary) or Buy/Sell button hover rules.
+  expect(shellCss).not.toMatch(
+    /:root\.wt\s+button(?::where\([^)]*\))?:hover\b/,
+  );
+  expect(shellCss).toContain(
+    ":where(:root.wt) button:where(:not(.fased-mine-root *):hover:not(:disabled))",
+  );
+
+  const cssFiles = collectCssFiles(srcRoot).filter(
+    (f) => !f.endsWith("pages/MineWorkspace.css"),
+  );
+  const missingHover: string[] = [];
+  for (const file of cssFiles) {
+    const rel = file.replace(srcRoot, "");
+    const raw = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    const ruleRe = /([^{}@]+)\{([^{}]+)\}/g;
+    let m: RegExpExecArray | null;
+    while ((m = ruleRe.exec(raw)) !== null) {
+      const sel = m[1].trim().replace(/\s+/g, " ");
+      const body = m[2];
+      if (/:hover\b/.test(sel)) continue;
+      if (
+        !/(?:^|;)\s*background(?:-color)?\s*:\s*var\(--shell-primary\)/i.test(
+          body,
+        )
+      ) {
+        continue;
+      }
+      // Skip non-button indicators (badges, checkboxes, switches, skip links).
+      if (/badge|check|switch-track|skip-link|wizard-step-badge/i.test(sel)) {
+        continue;
+      }
+      // Extract primary button class name(s) and confirm a matching :hover rule exists in the same file.
+      const classTokens = [...sel.matchAll(/\.([a-z0-9_-]+)/gi)]
+        .map((hit) => hit[1])
+        .filter((cls) => cls !== "wt");
+      const targetCls = classTokens[classTokens.length - 1];
+      if (!targetCls) continue;
+      const hoverRe = new RegExp(
+        `\\.${targetCls.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[^\\{]*:hover[^\\{]*\\{[^\\}]*--shell-primary(?:-hover)?`,
+        "i",
+      );
+      if (!hoverRe.test(raw)) {
+        missingHover.push(`${rel} :: ${sel}`);
+      }
+    }
+  }
+  expect(missingHover).toEqual([]);
+});

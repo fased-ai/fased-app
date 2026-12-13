@@ -395,6 +395,7 @@
   background-color: var(--shell-primary-hover);
   background-image: none;
   border-color: transparent;
+  color: var(--shell-primary-text);
 }
 
 :root.wt button.f-btn-primary-sm,
@@ -419,6 +420,7 @@
 :root.wt button.wt-btn-rose-sm:hover:not(:disabled) {
   background: var(--shell-primary-hover);
   border-color: transparent;
+  color: var(--shell-primary-text);
 }
 
 :root.wt button.f-btn-primary:disabled,

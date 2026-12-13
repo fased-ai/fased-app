@@ -339,8 +339,9 @@
   cursor: pointer;
 }
 
-.f-ntf-primary-cta:hover {
+.f-ntf-primary-cta:hover:not(:disabled) {
   background: var(--shell-primary-hover);
+  color: var(--shell-primary-text);
 }
 
 .f-ntf-cta {

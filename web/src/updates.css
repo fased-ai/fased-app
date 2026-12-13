@@ -118,4 +118,5 @@
   .actions
   button[aria-pressed="true"]:hover:not(:disabled) {
   background: var(--shell-primary-hover);
+  color: var(--shell-primary-text);
 }

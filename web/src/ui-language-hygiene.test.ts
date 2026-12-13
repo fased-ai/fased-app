@@ -122,6 +122,7 @@ describe("UI translation catalog hygiene", () => {
       "components/RemoteDevices.tsx",
       "components/SettingsModal.tsx",
       "components/ShellNavigation.tsx",
+      "components/ShellWalletSummary.tsx",
       "components/SystemAdminPanel.tsx",
       "components/SystemBackupRestoreModal.tsx",
       "components/UpdateStatusPanel.tsx",
