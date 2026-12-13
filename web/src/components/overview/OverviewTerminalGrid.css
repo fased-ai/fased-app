@@ -13,7 +13,8 @@
   padding: 0;
 }
 
-/* Bridged Trading & News panes fill 100% height cleanly inside Overview tiles */
+/* Bridged Mining, Trading & News panes fill 100% height cleanly inside Overview tiles */
+.wt .ov-grid-tile-body.is-mine-bridge > .fased-mine-pane-scope,
 .wt .ov-grid-tile-body.is-trade-bridge > .nws-trade-bridge-pane,
 .wt .ov-grid-tile-body.is-news-bridge > .trd-bridge-pane {
   flex: 1 1 0;
@@ -189,6 +190,7 @@
   .wt .ov-tgrid-viewport .fased-tg-tile {
     min-height: 0;
   }
+  .wt .ov-tgrid-viewport .fased-tg-tile[data-pane-kind^="mine_"],
   .wt .ov-tgrid-viewport .fased-tg-tile[data-pane-kind^="trade_"],
   .wt .ov-tgrid-viewport .fased-tg-tile[data-pane-kind^="news_"],
   .wt .ov-tgrid-viewport .fased-tg-tile[data-pane-kind="live_tv"],

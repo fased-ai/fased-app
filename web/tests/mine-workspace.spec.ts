@@ -318,6 +318,38 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
     await composerTabs.getByRole("tab", { name: /^Mine/ }).click();
   }
 
+  // 3b. Verify modular #mine 24x24 TerminalGrid: Templates, Staker + Portfolio, + Add Pane, Custom Template & Reset.
+  await expect(page.getByTestId("mine-terminal-grid")).toBeVisible();
+  await page.getByTestId("mine-templates-btn").click();
+  await expect(page.getByTestId("mine-templates-menu")).toBeVisible();
+  await expect(page.getByTestId("mine-reset-layout-btn")).toBeVisible();
+  await page.getByTestId("mine-template-pro_depth").click();
+  await expect(page.locator('[data-mine-pane-kind="depth"]')).toBeVisible();
+
+  await page.getByTestId("mine-templates-btn").click();
+  await page.getByTestId("mine-template-staker_portfolio").click();
+  await expect(page.locator('[data-mine-pane-kind="stake"]')).toBeVisible();
+  await expect(page.locator('[data-mine-pane-kind="portfolio"]')).toBeVisible();
+
+  await page.getByTestId("mine-add-pane-btn").click();
+  await expect(page.getByTestId("mine-add-pane-drawer")).toBeVisible();
+  await page.getByTestId("mine-add-pane-journal").click();
+  await expect(page.locator('[data-mine-pane-kind="journal"]')).toBeVisible();
+
+  await page.getByTestId("mine-templates-btn").click();
+  await page.getByTestId("mine-save-template-btn").click();
+  await page.getByTestId("mine-save-template-input").fill("Miner Desk");
+  await page.getByTestId("mine-save-template-submit").click();
+  await expect(page.getByTestId("mine-custom-templates-list")).toContainText(
+    "Miner Desk",
+  );
+  await page.getByTestId("mine-reset-layout-btn").click();
+  await expect(page.locator('[data-mine-pane-kind="journal"]')).toHaveCount(0);
+
+  await page.getByTestId("mine-templates-btn").click();
+  await page.getByTestId("mine-template-classic").click();
+  await expect(page.locator('[data-mine-pane-kind="composer"]')).toBeVisible();
+
   // 4. Navigate Assets, Stake, Portfolio, Strategies subpages.
   const subnav = page.getByRole("navigation", {
     name: "Mining workspace tabs",

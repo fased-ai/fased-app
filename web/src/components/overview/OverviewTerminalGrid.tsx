@@ -15,6 +15,7 @@ import {
   Calendar,
   CandlestickChart,
   Clock3,
+  Coins,
   Globe2,
   Grid2x2,
   Layers,
@@ -34,6 +35,7 @@ import { TerminalGrid } from "../terminal/TerminalGrid";
 import {
   getOverviewCatalogEntry,
   getOverviewPaneTabs,
+  isOverviewMineBridgeKind,
   isOverviewTradeBridgeKind,
   moveOverviewPane,
   OVERVIEW_PANE_CATALOG,
@@ -56,9 +58,13 @@ export function OverviewPaneIcon({
 }) {
   switch (kind) {
     case "wallets":
+    case "mine_portfolio":
       return <Wallet size={size} aria-hidden="true" />;
     case "mining":
+    case "mine_composer":
       return <Pickaxe size={size} aria-hidden="true" />;
+    case "mine_stake":
+      return <Coins size={size} aria-hidden="true" />;
     case "trading":
       return <TrendingUp size={size} aria-hidden="true" />;
     case "tasks":
@@ -67,8 +73,10 @@ export function OverviewPaneIcon({
     case "news_wire":
       return <Newspaper size={size} aria-hidden="true" />;
     case "journal":
+    case "mine_journal":
       return <BookOpen size={size} aria-hidden="true" />;
     case "trade_chart":
+    case "mine_chart":
       return <CandlestickChart size={size} aria-hidden="true" />;
     case "trade_ticket":
       return <Zap size={size} aria-hidden="true" />;
@@ -77,6 +85,7 @@ export function OverviewPaneIcon({
     case "trade_watchlist":
       return <Star size={size} aria-hidden="true" />;
     case "trade_orderbook":
+    case "mine_depth":
       return <Layers size={size} aria-hidden="true" />;
     case "trade_tape":
       return <Activity size={size} aria-hidden="true" />;
@@ -250,7 +259,9 @@ export function OverviewTerminalGrid({
       canClosePane={(_pane, count) => count > 1}
       getBodyClassName={(_pane, activeTab) => {
         const cls: string[] = ["ov-grid-tile-body"];
-        if (isOverviewTradeBridgeKind(activeTab.kind)) {
+        if (isOverviewMineBridgeKind(activeTab.kind)) {
+          cls.push("is-mine-bridge");
+        } else if (isOverviewTradeBridgeKind(activeTab.kind)) {
           cls.push("is-trade-bridge");
         } else if (toTradeNewsBridgeKind(activeTab.kind)) {
           cls.push("is-news-bridge");

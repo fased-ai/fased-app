@@ -6,6 +6,7 @@ import {
   buildOverviewTemplatePanes,
   getOverviewCatalogEntry,
   getOverviewPaneTabs,
+  isOverviewMineBridgeKind,
   isOverviewTradeBridgeKind,
   loadOverviewWorkspaceState,
   moveOverviewPane,
@@ -71,8 +72,9 @@ describe("Composable Home (#overview) terminal templates & grid", () => {
     }
   });
 
-  it("keeps the default Overview template free of heavy lazy bridges", () => {
+  it("keeps the default Overview template free of heavy lazy bridges and exposes #mine panes in Miner + Markets", () => {
     const def = buildOverviewTemplatePanes("overview");
+    expect(overviewHasAnyKind(def, isOverviewMineBridgeKind)).toBe(false);
     expect(overviewHasAnyKind(def, isOverviewTradeBridgeKind)).toBe(false);
     expect(
       overviewHasAnyKind(def, (k) => toTradeNewsBridgeKind(k) !== null),
@@ -84,6 +86,14 @@ describe("Composable Home (#overview) terminal templates & grid", () => {
       "tasks",
       "news",
     ]);
+
+    const minerMarkets = buildOverviewTemplatePanes("miner_markets");
+    expect(overviewHasAnyKind(minerMarkets, isOverviewMineBridgeKind)).toBe(
+      true,
+    );
+    expect(minerMarkets.map((p) => p.kind)).toContain("mine_chart");
+    expect(minerMarkets.map((p) => p.kind)).toContain("mine_composer");
+    expect(minerMarkets.map((p) => p.kind)).toContain("mine_depth");
   });
 
   it("adds, swaps, resizes, and removes panes without overlap", () => {
