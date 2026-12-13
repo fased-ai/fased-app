@@ -602,7 +602,21 @@ export function loadOverviewWorkspaceState(): OverviewWorkspaceState {
     const panesByTemplate: Record<string, OverviewPaneInstance[]> = {};
     if (parsed.panesByTemplate && typeof parsed.panesByTemplate === "object") {
       for (const [k, v] of Object.entries(parsed.panesByTemplate)) {
-        panesByTemplate[k] = sanitizeOverviewPanes(v, k);
+        const sanitized = sanitizeOverviewPanes(v, k);
+        // Auto-upgrade uncustomized legacy Miner + Markets layouts saved before live #mine bridge panes shipped.
+        if (
+          k === "miner_markets" &&
+          !overviewHasAnyKind(sanitized, isOverviewMineBridgeKind) &&
+          sanitized.every(
+            (p) =>
+              p.instanceId.startsWith("miner_markets-") &&
+              (!Array.isArray(p.tabs) || p.tabs.length <= 1),
+          )
+        ) {
+          panesByTemplate[k] = buildOverviewTemplatePanes("miner_markets");
+        } else {
+          panesByTemplate[k] = sanitized;
+        }
       }
     }
     if (!panesByTemplate[activeTemplateId]) {

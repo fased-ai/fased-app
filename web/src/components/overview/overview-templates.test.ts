@@ -203,4 +203,66 @@ describe("Composable Home (#overview) terminal templates & grid", () => {
     ]);
     expect(cleaned).toHaveLength(5);
   });
+
+  it("auto-upgrades uncustomized legacy Miner + Markets layouts to live #mine panes while preserving customized ones", () => {
+    mockStorage.setItem(
+      OVERVIEW_STORAGE_KEY,
+      JSON.stringify({
+        activeTemplateId: "miner_markets",
+        panesByTemplate: {
+          miner_markets: [
+            {
+              instanceId: "miner_markets-mining-1",
+              kind: "mining",
+              x: 0,
+              y: 0,
+              w: 12,
+              h: 12,
+            },
+            {
+              instanceId: "miner_markets-wallets-2",
+              kind: "wallets",
+              x: 12,
+              y: 0,
+              w: 12,
+              h: 12,
+            },
+          ],
+        },
+        customTemplates: [],
+      }),
+    );
+    const upgraded = loadOverviewWorkspaceState();
+    expect(upgraded.panesByTemplate.miner_markets.map((p) => p.kind)).toContain(
+      "mine_chart",
+    );
+    expect(upgraded.panesByTemplate.miner_markets.map((p) => p.kind)).toContain(
+      "mine_depth",
+    );
+
+    mockStorage.setItem(
+      OVERVIEW_STORAGE_KEY,
+      JSON.stringify({
+        activeTemplateId: "miner_markets",
+        panesByTemplate: {
+          miner_markets: [
+            {
+              instanceId: "ov-custom-user-1",
+              kind: "wallets",
+              x: 0,
+              y: 0,
+              w: 24,
+              h: 24,
+            },
+          ],
+        },
+        customTemplates: [],
+      }),
+    );
+    const preserved = loadOverviewWorkspaceState();
+    expect(preserved.panesByTemplate.miner_markets).toHaveLength(1);
+    expect(preserved.panesByTemplate.miner_markets[0].instanceId).toBe(
+      "ov-custom-user-1",
+    );
+  });
 });

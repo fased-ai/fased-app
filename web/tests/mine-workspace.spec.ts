@@ -325,6 +325,9 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   await expect(page.getByTestId("mine-reset-layout-btn")).toBeVisible();
   await page.getByTestId("mine-template-pro_depth").click();
   await expect(page.locator('[data-mine-pane-kind="depth"]')).toBeVisible();
+  await expect(
+    page.locator('[data-mine-pane-kind="depth"] .mine-depth-rail'),
+  ).toBeVisible();
 
   await page.getByTestId("mine-templates-btn").click();
   await page.getByTestId("mine-template-staker_portfolio").click();
