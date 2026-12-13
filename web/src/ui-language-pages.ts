@@ -13666,4 +13666,12 @@ export const pageCopy = {
       "暂无本地历史 K 线序列。请启动数据源、同步自选列表，或向任意交易所上传 CSV / JSON 历史数据。",
       "아직 저장된 과거 시계열이 없습니다. 피드를 시작하거나 관심목록을 동기화하거나 거래소에 CSV / JSON 히스토리를 업로드하세요.",
     ],
+  "Testnet only": ["Только Testnet", "Solo Testnet", "仅测试网", "테스트넷만"],
+  "Show Mainnet": [
+    "Показать Mainnet",
+    "Mostrar Mainnet",
+    "显示主网",
+    "메인넷 표시",
+  ],
+  Filter: ["Фильтр", "Filtro", "筛选", "필터"],
 } satisfies Record<string, [string, string, string, string]>;

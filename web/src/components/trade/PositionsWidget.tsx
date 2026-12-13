@@ -1,5 +1,11 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpDown, Download, RefreshCw, Zap } from "../../icons";
+import {
+  ArrowUpDown,
+  ChevronDown,
+  Download,
+  RefreshCw,
+  Zap,
+} from "../../icons";
 import { useUI } from "../../ui-preferences";
 import { formatCurrencyUSD, formatPrice } from "../../quantlab-desk";
 import { venueDisplayName, type Instrument } from "../../market-data";
@@ -412,6 +418,50 @@ export function PositionsWidget({
   const [confirmCancelAll, setConfirmCancelAll] = useState(false);
   const [confirmCancelAllTriggers, setConfirmCancelAllTriggers] =
     useState(false);
+  const dockRootRef = useRef<HTMLDivElement | null>(null);
+  const dockTabsMenuRef = useRef<HTMLDivElement | null>(null);
+  const [narrowDockTabs, setNarrowDockTabs] = useState(false);
+  const [dockTabsMenuOpen, setDockTabsMenuOpen] = useState(false);
+
+  useEffect(() => {
+    const el = dockRootRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const sync = (w: number) => {
+      const desktop =
+        typeof window === "undefined" ? true : window.innerWidth > 768;
+      const isNarrow = desktop && w > 0 && w < 480;
+      setNarrowDockTabs((prev) => (prev === isNarrow ? prev : isNarrow));
+      if (!isNarrow) setDockTabsMenuOpen(false);
+    };
+    sync(el.getBoundingClientRect().width);
+    const ro = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? 0;
+      sync(width);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!dockTabsMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        dockTabsMenuRef.current &&
+        !dockTabsMenuRef.current.contains(e.target as Node)
+      ) {
+        setDockTabsMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDockTabsMenuOpen(false);
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [dockTabsMenuOpen]);
 
   function selectTab(next: BottomDockTab) {
     setTab(next);
@@ -1259,53 +1309,102 @@ export function PositionsWidget({
     );
   }
 
+  const dockTabItems = [
+    {
+      id: "positions" as const,
+      label: "Positions",
+      count: openPositions.length + venuePositions.length,
+    },
+    { id: "orders" as const, label: "Orders", count: openOrderCount },
+    { id: "triggers" as const, label: "Triggers", count: triggerCount },
+    { id: "twap" as const, label: "TWAP", count: twapCount },
+    { id: "balances" as const, label: "Balances", count: balancesCount },
+    {
+      id: "history" as const,
+      label: "History",
+      count: orderHistoryCount,
+    },
+    { id: "fills" as const, label: "Fills", count: fillsCount },
+    ...(!isPureSolanaSpot || fundingCount > 0
+      ? [{ id: "funding" as const, label: "Funding", count: fundingCount }]
+      : []),
+  ];
+  const activeDockTabItem =
+    dockTabItems.find((item) => item.id === tab) ?? dockTabItems[0];
+
   return (
     <div
+      ref={dockRootRef}
       className="trade-positions-widget wt-dock"
       data-testid="trade-bottom-dock"
     >
       <div className="wt-dock-top trd-dock-head">
-        <div className="wt-tabs-underline trd-tabs-flush" role="tablist">
-          {(
-            [
-              {
-                id: "positions",
-                label: "Positions",
-                count: openPositions.length + venuePositions.length,
-              },
-              { id: "orders", label: "Orders", count: openOrderCount },
-              { id: "triggers", label: "Triggers", count: triggerCount },
-              { id: "twap", label: "TWAP", count: twapCount },
-              { id: "balances", label: "Balances", count: balancesCount },
-              {
-                id: "history",
-                label: "History",
-                count: orderHistoryCount,
-              },
-              { id: "fills", label: "Fills", count: fillsCount },
-              ...(!isPureSolanaSpot || fundingCount > 0
-                ? ([
-                    { id: "funding", label: "Funding", count: fundingCount },
-                  ] as const)
-                : []),
-            ] as const
-          ).map((item) => (
+        {narrowDockTabs ? (
+          <div className="trd-narrow-dd-anchor" ref={dockTabsMenuRef}>
             <button
-              key={item.id}
               type="button"
-              role="tab"
-              data-testid={`dock-tab-${item.id}`}
-              aria-selected={tab === item.id}
-              className={tab === item.id ? "is-selected" : ""}
-              onClick={() => selectTab(item.id)}
+              className={`trd-narrow-dd-trigger ${dockTabsMenuOpen ? "is-open" : ""}`}
+              data-testid="dock-tabs-dropdown-trigger"
+              aria-haspopup="menu"
+              aria-expanded={dockTabsMenuOpen}
+              onClick={() => setDockTabsMenuOpen((o) => !o)}
             >
-              <span>{t(item.label)}</span>
-              {item.count > 0 && (
-                <span className="f-tab-count mono">{item.count}</span>
+              <span>{t(activeDockTabItem.label)}</span>
+              {activeDockTabItem.count > 0 && (
+                <span className="f-tab-count mono">
+                  {activeDockTabItem.count}
+                </span>
               )}
+              <ChevronDown size={11} aria-hidden="true" />
             </button>
-          ))}
-        </div>
+            {dockTabsMenuOpen && (
+              <div
+                className="trd-narrow-dd-menu"
+                role="menu"
+                data-testid="dock-tabs-dropdown-menu"
+              >
+                {dockTabItems.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={tab === item.id}
+                    data-testid={`dock-tab-${item.id}`}
+                    className={`trd-narrow-dd-item ${tab === item.id ? "is-selected" : ""}`}
+                    onClick={() => {
+                      selectTab(item.id);
+                      setDockTabsMenuOpen(false);
+                    }}
+                  >
+                    <span>{t(item.label)}</span>
+                    {item.count > 0 && (
+                      <span className="f-tab-count mono">{item.count}</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="wt-tabs-underline trd-tabs-flush" role="tablist">
+            {dockTabItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                data-testid={`dock-tab-${item.id}`}
+                aria-selected={tab === item.id}
+                className={tab === item.id ? "is-selected" : ""}
+                onClick={() => selectTab(item.id)}
+              >
+                <span>{t(item.label)}</span>
+                {item.count > 0 && (
+                  <span className="f-tab-count mono">{item.count}</span>
+                )}
+              </button>
+            ))}
+          </div>
+        )}
 
         <div className="trade-desk-actions">
           {isSelectedVenueApi && onScheduleHyperliquidCancel && (

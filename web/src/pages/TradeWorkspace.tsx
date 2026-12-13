@@ -1375,6 +1375,51 @@ export function TradeWorkspace() {
     }
   }, [activeTileVenue, accounts, selectedAccountId]);
 
+  // When switching into a Hyperliquid Testnet or Lighter Testnet API wallet,
+  // automatically align the active chart tile's venue so Testnet tickers & feeds match.
+  const prevAccountIdForVenueRef = useRef<string>(selectedAccountId);
+  useEffect(() => {
+    const prevAcct = prevAccountIdForVenueRef.current;
+    prevAccountIdForVenueRef.current = selectedAccountId;
+    if (!prevAcct || prevAcct === selectedAccountId) return;
+    if (
+      !selectedVenueAccount ||
+      selectedVenueAccount.network?.trim().toLowerCase() !== "testnet"
+    ) {
+      return;
+    }
+    const targetVenue = selectedVenueAccount.venue?.trim().toLowerCase();
+    if (targetVenue !== "hyperliquid" && targetVenue !== "lighter") return;
+    setConfig((prev) => {
+      const tile =
+        prev.tiles.find((tItem) => tItem.id === prev.activeTileId) ??
+        prev.tiles[0];
+      if (!tile || tile.venue.trim().toLowerCase() === targetVenue) return prev;
+      const cleanSym =
+        tile.venue.trim().toLowerCase() === "solana" ||
+        tile.symbol.includes(":") ||
+        tile.symbol.length > 16
+          ? "BTC"
+          : tile.symbol.replace(/-USD(C|T)?$/i, "").toUpperCase() || "BTC";
+      return {
+        ...prev,
+        tiles: prev.tiles.map((tItem) =>
+          tItem.id === tile.id
+            ? {
+                ...tItem,
+                venue: targetVenue,
+                symbol: cleanSym,
+                coinId: undefined,
+                label: cleanSym,
+                pool: undefined,
+                priceMode: undefined,
+              }
+            : tItem,
+        ),
+      };
+    });
+  }, [selectedAccountId, selectedVenueAccount]);
+
   useEffect(() => {
     saveRightDockState(rightDock);
   }, [rightDock]);

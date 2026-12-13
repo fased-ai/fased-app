@@ -429,7 +429,17 @@ export function MarketPickerPopover({
   const { t } = useUI();
   const core = useCore();
   const normActiveVenue = activeVenue.trim().toLowerCase();
+  const activeTestnetVenue: "hyperliquid" | "lighter" | null =
+    hlNetwork === "testnet"
+      ? "hyperliquid"
+      : lighterNetwork === "testnet"
+        ? "lighter"
+        : null;
+  const [showAllMainnetVenues, setShowAllMainnetVenues] = useState(false);
   const [draftVenue, setDraftVenue] = useState<string>(() => {
+    if (activeTestnetVenue) {
+      return activeTestnetVenue;
+    }
     if (
       (PRIMARY_PICKER_VENUES as readonly string[]).includes(normActiveVenue) ||
       (EXTRA_DATA_VENUES as readonly string[]).includes(normActiveVenue)
@@ -1350,70 +1360,108 @@ export function MarketPickerPopover({
             <span className="trd-mp-tab-count mono">{favorites.length}</span>
           )}
         </button>
-        {PRIMARY_PICKER_VENUES.map((v) => (
+        {(activeTestnetVenue && !showAllMainnetVenues
+          ? [activeTestnetVenue]
+          : PRIMARY_PICKER_VENUES
+        ).map((v) => {
+          const isVenueTestnet =
+            (v === "hyperliquid" && hlNetwork === "testnet") ||
+            (v === "lighter" && lighterNetwork === "testnet");
+          return (
+            <button
+              key={v}
+              type="button"
+              role="tab"
+              className={`trd-mp-venue-tab ${draftVenue === v ? "is-active" : ""}`}
+              data-testid={`market-picker-venue-${v}`}
+              aria-selected={draftVenue === v}
+              onClick={() => {
+                setDraftVenue(v);
+                setMoreMenuOpen(false);
+                setQuery("");
+                setKbIndex(-1);
+              }}
+            >
+              <span>{venueDisplayName(v)}</span>
+              {isVenueTestnet && (
+                <span
+                  className="trd-mp-testnet-badge"
+                  data-testid={`market-picker-testnet-badge-${v}`}
+                >
+                  {t("Testnet")}
+                </span>
+              )}
+            </button>
+          );
+        })}
+
+        {(!activeTestnetVenue || showAllMainnetVenues) && (
+          <div className="trd-mp-more-anchor">
+            <button
+              type="button"
+              className={`trd-mp-venue-tab trd-mp-more-btn ${
+                activeIsExtraVenue ? "is-active" : ""
+              }`}
+              data-testid="market-picker-more-venues-btn"
+              aria-expanded={moreMenuOpen}
+              onClick={() => setMoreMenuOpen((o) => !o)}
+            >
+              <span>
+                {activeIsExtraVenue ? venueDisplayName(draftVenue) : t("More")}
+              </span>
+              <ChevronDown size={11} aria-hidden="true" />
+            </button>
+            {moreMenuOpen && (
+              <div
+                className="trd-mp-more-menu"
+                role="menu"
+                data-testid="market-picker-more-venues-menu"
+              >
+                {extraVenuesList.map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    role="menuitem"
+                    data-testid={`market-picker-venue-${v}`}
+                    className={`trd-mp-more-item ${draftVenue === v ? "is-active" : ""}`}
+                    onClick={() => {
+                      setDraftVenue(v);
+                      setMoreMenuOpen(false);
+                      setQuery("");
+                      setKbIndex(-1);
+                      if (!showReferenceFeeds) {
+                        onToggleReferenceFeeds?.(true);
+                      }
+                    }}
+                  >
+                    <span>{venueDisplayName(v)}</span>
+                    <span className="subtle">{t("Data & Paper")}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {activeTestnetVenue && (
           <button
-            key={v}
             type="button"
-            role="tab"
-            className={`trd-mp-venue-tab ${draftVenue === v ? "is-active" : ""}`}
-            data-testid={`market-picker-venue-${v}`}
-            aria-selected={draftVenue === v}
+            className="trd-mp-testnet-toggle"
+            data-testid="market-picker-toggle-mainnet"
             onClick={() => {
-              setDraftVenue(v);
+              const next = !showAllMainnetVenues;
+              setShowAllMainnetVenues(next);
               setMoreMenuOpen(false);
-              setQuery("");
-              setKbIndex(-1);
+              if (!next) {
+                setDraftVenue(activeTestnetVenue);
+                setQuery("");
+                setKbIndex(-1);
+              }
             }}
           >
-            {venueDisplayName(v)}
+            {showAllMainnetVenues ? t("Testnet only") : t("Show Mainnet")}
           </button>
-        ))}
-
-        <div className="trd-mp-more-anchor">
-          <button
-            type="button"
-            className={`trd-mp-venue-tab trd-mp-more-btn ${
-              activeIsExtraVenue ? "is-active" : ""
-            }`}
-            data-testid="market-picker-more-venues-btn"
-            aria-expanded={moreMenuOpen}
-            onClick={() => setMoreMenuOpen((o) => !o)}
-          >
-            <span>
-              {activeIsExtraVenue ? venueDisplayName(draftVenue) : t("More")}
-            </span>
-            <ChevronDown size={11} aria-hidden="true" />
-          </button>
-          {moreMenuOpen && (
-            <div
-              className="trd-mp-more-menu"
-              role="menu"
-              data-testid="market-picker-more-venues-menu"
-            >
-              {extraVenuesList.map((v) => (
-                <button
-                  key={v}
-                  type="button"
-                  role="menuitem"
-                  data-testid={`market-picker-venue-${v}`}
-                  className={`trd-mp-more-item ${draftVenue === v ? "is-active" : ""}`}
-                  onClick={() => {
-                    setDraftVenue(v);
-                    setMoreMenuOpen(false);
-                    setQuery("");
-                    setKbIndex(-1);
-                    if (!showReferenceFeeds) {
-                      onToggleReferenceFeeds?.(true);
-                    }
-                  }}
-                >
-                  <span>{venueDisplayName(v)}</span>
-                  <span className="subtle">{t("Data & Paper")}</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+        )}
       </div>
 
       <div className="trd-market-search-row">

@@ -1744,6 +1744,142 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
         </div>
       </div>
 
+      {!(isRefOnly && !refExpanded) && (
+        <div className="trd-composer-tabs-pin">
+          {isSolanaWallet ? (
+            <div
+              className="wt-strat-row"
+              role="tablist"
+              aria-label={t("Solana order mode")}
+              ref={solModeMenuRef}
+            >
+              {SOLANA_PRIMARY_MODES.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={solanaTab === m.id}
+                  className={`wt-strat-btn${solanaTab === m.id ? " is-selected" : ""}`}
+                  onClick={() => {
+                    setSolanaTab(m.id);
+                    setSolModeMenuOpen(false);
+                  }}
+                >
+                  {t(m.label)}
+                </button>
+              ))}
+              <div className="trade-tile-menu-anchor wt-strat-more-anchor">
+                {(() => {
+                  const activeAdvanced = SOLANA_ADVANCED_MODES.find(
+                    (m) => m.id === solanaTab,
+                  );
+                  return (
+                    <button
+                      type="button"
+                      className={`wt-strat-btn wt-strat-more-btn${activeAdvanced ? " is-selected" : ""}`}
+                      aria-haspopup="menu"
+                      aria-expanded={solModeMenuOpen}
+                      data-testid="sol-mode-more-btn"
+                      onClick={() => setSolModeMenuOpen((v) => !v)}
+                    >
+                      <span>{t(activeAdvanced?.label ?? "More")}</span>
+                      <ChevronDown size={11} aria-hidden="true" />
+                    </button>
+                  );
+                })()}
+                {solModeMenuOpen && (
+                  <div
+                    className="trade-tile-popover is-list wt-strat-more-menu"
+                    role="menu"
+                    data-testid="sol-mode-more-menu"
+                  >
+                    {SOLANA_ADVANCED_MODES.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        role="menuitem"
+                        data-testid={`sol-mode-opt-${m.id}`}
+                        className={solanaTab === m.id ? "is-selected" : ""}
+                        onClick={() => {
+                          setSolanaTab(m.id);
+                          setSolModeMenuOpen(false);
+                        }}
+                      >
+                        {t(m.label)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div
+              className="wt-strat-row"
+              role="group"
+              aria-label={t("Strategy")}
+              ref={stratMenuRef}
+            >
+              {PRIMARY_STRATEGIES.map((st) => (
+                <button
+                  key={st.id}
+                  type="button"
+                  className={`wt-strat-btn ${strategy === st.id ? "is-selected" : ""}`}
+                  aria-pressed={strategy === st.id}
+                  onClick={() => {
+                    setStrategy(st.id);
+                    setStratMenuOpen(false);
+                  }}
+                >
+                  {t(st.label)}
+                </button>
+              ))}
+              <div className="trade-tile-menu-anchor wt-strat-more-anchor">
+                {(() => {
+                  const activeAdvanced = visibleAdvancedStrategies.find(
+                    (st) => st.id === strategy,
+                  );
+                  return (
+                    <button
+                      type="button"
+                      className={`wt-strat-btn wt-strat-more-btn ${activeAdvanced ? "is-selected" : ""}`}
+                      aria-haspopup="menu"
+                      aria-expanded={stratMenuOpen}
+                      data-testid="order-type-more-btn"
+                      onClick={() => setStratMenuOpen((v) => !v)}
+                    >
+                      <span>{t(activeAdvanced?.label ?? "More")}</span>
+                      <ChevronDown size={11} aria-hidden="true" />
+                    </button>
+                  );
+                })()}
+                {stratMenuOpen && (
+                  <div
+                    className="trade-tile-popover is-list wt-strat-more-menu"
+                    role="menu"
+                    data-testid="order-type-more-menu"
+                  >
+                    {visibleAdvancedStrategies.map((st) => (
+                      <button
+                        key={st.id}
+                        type="button"
+                        role="menuitem"
+                        className={strategy === st.id ? "is-selected" : ""}
+                        onClick={() => {
+                          setStrategy(st.id);
+                          setStratMenuOpen(false);
+                        }}
+                      >
+                        {t(st.label)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="trd-composer-body">
         {isRefOnly && refExpanded && (
           <div className="wt-field-row">
@@ -1946,25 +2082,13 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                 </div>
               )}
 
-            {execMode === "paper" && !isSolanaWallet && paperAccount && (
-              <div
-                className="trd-paper-strip"
-                data-testid="trade-paper-summary"
-              >
-                <div className="trd-acct-metrics mono">
-                  <span>{`${t("Equity")} ${formatCurrencyUSD(paperAccount.equityUsd)}`}</span>
-                  <span>{`${t("Free margin")} ${formatCurrencyUSD(paperAccount.freeMarginUsd)}`}</span>
-                  <span
-                    className={
-                      paperAccount.unrealizedPnlUsd >= 0 ? "wt-pos" : "wt-neg"
-                    }
-                  >
-                    {`${t("uPnL")} ${paperAccount.unrealizedPnlUsd >= 0 ? "+" : "-"}$${Math.abs(paperAccount.unrealizedPnlUsd).toFixed(2)}`}
-                  </span>
-                </div>
-                {paperSettingsOpen && (
+            {execMode === "paper" &&
+              !isSolanaWallet &&
+              paperAccount &&
+              paperSettingsOpen && (
+                <div className="trd-paper-strip">
                   <div
-                    className="trd-paper-settings"
+                    className="trd-paper-settings is-standalone"
                     data-testid="paper-settings-drawer"
                   >
                     <div className="trade-ticket-pair">
@@ -2069,78 +2193,11 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                       )}
                     </div>
                   </div>
-                )}
-              </div>
-            )}
+                </div>
+              )}
 
             {isSolanaWallet ? (
               <div className="trd-swap-stack" data-testid="trade-jupiter-swap">
-                <div
-                  className="wt-strat-row"
-                  role="tablist"
-                  aria-label={t("Solana order mode")}
-                  ref={solModeMenuRef}
-                >
-                  {SOLANA_PRIMARY_MODES.map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={solanaTab === m.id}
-                      className={`wt-strat-btn${solanaTab === m.id ? " is-selected" : ""}`}
-                      onClick={() => {
-                        setSolanaTab(m.id);
-                        setSolModeMenuOpen(false);
-                      }}
-                    >
-                      {t(m.label)}
-                    </button>
-                  ))}
-                  <div className="trade-tile-menu-anchor wt-strat-more-anchor">
-                    {(() => {
-                      const activeAdvanced = SOLANA_ADVANCED_MODES.find(
-                        (m) => m.id === solanaTab,
-                      );
-                      return (
-                        <button
-                          type="button"
-                          className={`wt-strat-btn wt-strat-more-btn${activeAdvanced ? " is-selected" : ""}`}
-                          aria-haspopup="menu"
-                          aria-expanded={solModeMenuOpen}
-                          data-testid="sol-mode-more-btn"
-                          onClick={() => setSolModeMenuOpen((v) => !v)}
-                        >
-                          <span>{t(activeAdvanced?.label ?? "More")}</span>
-                          <ChevronDown size={11} aria-hidden="true" />
-                        </button>
-                      );
-                    })()}
-                    {solModeMenuOpen && (
-                      <div
-                        className="trade-tile-popover is-list wt-strat-more-menu"
-                        role="menu"
-                        data-testid="sol-mode-more-menu"
-                      >
-                        {SOLANA_ADVANCED_MODES.map((m) => (
-                          <button
-                            key={m.id}
-                            type="button"
-                            role="menuitem"
-                            data-testid={`sol-mode-opt-${m.id}`}
-                            className={solanaTab === m.id ? "is-selected" : ""}
-                            onClick={() => {
-                              setSolanaTab(m.id);
-                              setSolModeMenuOpen(false);
-                            }}
-                          >
-                            {t(m.label)}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-
                 {solanaTab === "swap" ? (
                   (() => {
                     const effectiveCluster =
@@ -2193,70 +2250,6 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
               </div>
             ) : (
               <>
-                <div
-                  className="wt-strat-row"
-                  role="group"
-                  aria-label={t("Strategy")}
-                  ref={stratMenuRef}
-                >
-                  {PRIMARY_STRATEGIES.map((st) => (
-                    <button
-                      key={st.id}
-                      type="button"
-                      className={`wt-strat-btn ${strategy === st.id ? "is-selected" : ""}`}
-                      aria-pressed={strategy === st.id}
-                      onClick={() => {
-                        setStrategy(st.id);
-                        setStratMenuOpen(false);
-                      }}
-                    >
-                      {t(st.label)}
-                    </button>
-                  ))}
-                  <div className="trade-tile-menu-anchor wt-strat-more-anchor">
-                    {(() => {
-                      const activeAdvanced = visibleAdvancedStrategies.find(
-                        (st) => st.id === strategy,
-                      );
-                      return (
-                        <button
-                          type="button"
-                          className={`wt-strat-btn wt-strat-more-btn ${activeAdvanced ? "is-selected" : ""}`}
-                          aria-haspopup="menu"
-                          aria-expanded={stratMenuOpen}
-                          data-testid="order-type-more-btn"
-                          onClick={() => setStratMenuOpen((v) => !v)}
-                        >
-                          <span>{t(activeAdvanced?.label ?? "More")}</span>
-                          <ChevronDown size={11} aria-hidden="true" />
-                        </button>
-                      );
-                    })()}
-                    {stratMenuOpen && (
-                      <div
-                        className="trade-tile-popover is-list wt-strat-more-menu"
-                        role="menu"
-                        data-testid="order-type-more-menu"
-                      >
-                        {visibleAdvancedStrategies.map((st) => (
-                          <button
-                            key={st.id}
-                            type="button"
-                            role="menuitem"
-                            className={strategy === st.id ? "is-selected" : ""}
-                            onClick={() => {
-                              setStrategy(st.id);
-                              setStratMenuOpen(false);
-                            }}
-                          >
-                            {t(st.label)}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-
                 <div className="wt-amount-card">
                   <div className="wt-amount-top">
                     <div className="trd-size-head-left">
@@ -3138,19 +3131,21 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                   className="wt-kv-rows trd-ticket-kv"
                   data-testid="trade-ticket-summary"
                 >
-                  <div>
-                    <span>{t("Available")}</span>
-                    <strong className="mono">
-                      {useSpotBaseSizing
-                        ? `${(effectiveSpotBaseAvail ?? 0).toLocaleString("en-US", { maximumFractionDigits: 6 })} ${hlBaseUnit}`
-                        : isHlVenue
-                          ? `${availableUsdc.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC`
-                          : formatCurrencyUSD(availableUsdc)}
-                      {selectedVenueAccount?.brokerTagEnabled
-                        ? ` · ${t("Partner")}`
-                        : ""}
-                    </strong>
-                  </div>
+                  {!(execMode === "paper" && paperAccount) && (
+                    <div>
+                      <span>{t("Available")}</span>
+                      <strong className="mono">
+                        {useSpotBaseSizing
+                          ? `${(effectiveSpotBaseAvail ?? 0).toLocaleString("en-US", { maximumFractionDigits: 6 })} ${hlBaseUnit}`
+                          : isHlVenue
+                            ? `${availableUsdc.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC`
+                            : formatCurrencyUSD(availableUsdc)}
+                        {selectedVenueAccount?.brokerTagEnabled
+                          ? ` · ${t("Partner")}`
+                          : ""}
+                      </strong>
+                    </div>
+                  )}
                   {computedNotionalUsdc > 0 && (
                     <div>
                       <span>{t("Order Value")}</span>
@@ -3204,6 +3199,37 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                             : `${((paperAccount?.fundingRate8hBps ?? 1) / 100).toFixed(4)}%`
                         }${fundingCountdown ? ` · ${fundingCountdown}` : ""}`}
                       </strong>
+                    </div>
+                  )}
+                  {execMode === "paper" && paperAccount && (
+                    <div
+                      className="trd-paper-summary-rows"
+                      data-testid="trade-paper-summary"
+                    >
+                      <div className="trd-paper-summary-row">
+                        <span>{t("Equity")}</span>
+                        <strong className="mono">
+                          {formatCurrencyUSD(paperAccount.equityUsd)}
+                        </strong>
+                      </div>
+                      <div className="trd-paper-summary-row">
+                        <span>{t("Free margin")}</span>
+                        <strong className="mono">
+                          {formatCurrencyUSD(paperAccount.freeMarginUsd)}
+                        </strong>
+                      </div>
+                      <div className="trd-paper-summary-row">
+                        <span>{t("uPnL")}</span>
+                        <strong
+                          className={`mono ${
+                            paperAccount.unrealizedPnlUsd >= 0
+                              ? "wt-pos"
+                              : "wt-neg"
+                          }`}
+                        >
+                          {`${paperAccount.unrealizedPnlUsd >= 0 ? "+" : "-"}$${Math.abs(paperAccount.unrealizedPnlUsd).toFixed(2)}`}
+                        </strong>
+                      </div>
                     </div>
                   )}
                   {isHlVenue &&

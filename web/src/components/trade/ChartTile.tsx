@@ -205,6 +205,7 @@ type TileMenu =
   | "indicators"
   | "strategies"
   | "overlays"
+  | "moreTools"
   | null;
 
 const BYOK_PROVIDER_LABELS: Record<SolanaOHLCVProviderId, string> = {
@@ -445,6 +446,7 @@ export const ChartTile = memo(function ChartTile({
   );
   const [inViewport, setInViewport] = useState(true);
   const [openMenu, setOpenMenu] = useState<TileMenu>(null);
+  const [narrowChartTools, setNarrowChartTools] = useState(false);
   const [canvasCtxMenu, setCanvasCtxMenu] = useState<{
     x: number;
     y: number;
@@ -1072,6 +1074,26 @@ export const ChartTile = memo(function ChartTile({
     io.observe(el);
     return () => io.disconnect();
   }, [isMini, isExpanded]);
+
+  useEffect(() => {
+    const el = tileRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const sync = (w: number) => {
+      const desktop =
+        typeof window === "undefined" ? true : window.innerWidth > 768;
+      const isNarrow = desktop && w > 0 && w < 520;
+      setNarrowChartTools((prev) => (prev === isNarrow ? prev : isNarrow));
+      if (!isNarrow) {
+        setOpenMenu((m) => (m === "moreTools" ? null : m));
+      }
+    };
+    sync(el.getBoundingClientRect().width);
+    const ro = new ResizeObserver((entries) => {
+      sync(entries[0]?.contentRect.width ?? 0);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const effectiveActive =
     !isSoloHidden && (!isMini || inViewport || isExpanded);
@@ -3028,6 +3050,7 @@ export const ChartTile = memo(function ChartTile({
                 venues={venueList}
                 activeVenue={tile.venue}
                 activeSymbol={tile.symbol}
+                hlNetwork={hlNetwork}
                 hlInstruments={hlInstruments}
                 solanaBalance={solanaBalance}
                 customFeeds={customFeeds}
@@ -3978,163 +4001,356 @@ export const ChartTile = memo(function ChartTile({
         )}
 
         <div className="trade-tile-icon-group">
-          <div className="trade-tile-extra-tools">
-            <button
-              type="button"
-              className={`trd-bar-trigger trd-bar-icon trd-rec-btn ${isTileRecorded ? "is-recording" : ""}`}
-              data-testid={`chart-record-toggle-${tile.id}`}
-              title={t(isTileRecorded ? "Recording" : "Record Footprint 24/7")}
-              aria-label={t(
-                isTileRecorded ? "Recording" : "Record Footprint 24/7",
-              )}
-              aria-pressed={isTileRecorded}
-              disabled={recorderBusy}
-              onClick={() => void toggleTileRecording()}
-            >
-              <Radio size={14} aria-hidden="true" />
-            </button>
-
-            {!isFootprint && !showTechnicals && (
-              <>
+          {narrowChartTools ? (
+            <div className="trade-tile-menu-anchor trd-narrow-dd-anchor">
+              <button
+                type="button"
+                className={`trd-bar-trigger trd-narrow-dd-trigger ${openMenu === "moreTools" ? "is-open" : ""}`}
+                data-testid={`chart-tools-overflow-btn-${tile.id}`}
+                aria-label={t("Tools")}
+                title={t("Tools")}
+                aria-haspopup="menu"
+                aria-expanded={openMenu === "moreTools"}
+                onClick={() =>
+                  setOpenMenu((m) => (m === "moreTools" ? null : "moreTools"))
+                }
+              >
+                <span>{t("Tools")}</span>
+                <ChevronDown size={11} aria-hidden="true" />
+              </button>
+              {openMenu === "moreTools" && (
                 <div
-                  className="trd-scale-group"
-                  role="group"
-                  aria-label={t("Price scale")}
+                  className="trade-tile-popover is-list trd-narrow-dd-menu trd-chart-tools-popover"
+                  role="menu"
+                  data-testid={`chart-tools-overflow-menu-${tile.id}`}
                 >
                   <button
                     type="button"
-                    className={`trd-bar-trigger trd-scale-btn mono ${tile.priceScaleMode === "log" ? "is-open" : ""}`}
-                    data-testid={`chart-scale-log-${tile.id}`}
-                    title={t("Logarithmic")}
-                    aria-pressed={tile.priceScaleMode === "log"}
-                    onClick={() =>
-                      onChangeTile({
-                        ...tile,
-                        priceScaleMode:
-                          tile.priceScaleMode === "log" ? "normal" : "log",
-                      })
-                    }
+                    role="menuitemcheckbox"
+                    aria-checked={isTileRecorded}
+                    data-testid={`chart-record-toggle-${tile.id}`}
+                    className={isTileRecorded ? "is-selected" : ""}
+                    disabled={recorderBusy}
+                    onClick={() => {
+                      void toggleTileRecording();
+                    }}
                   >
-                    Log
+                    <Radio size={13} aria-hidden="true" />
+                    <span>
+                      {t(
+                        isTileRecorded ? "Recording" : "Record Footprint 24/7",
+                      )}
+                    </span>
                   </button>
-                  <button
-                    type="button"
-                    className={`trd-bar-trigger trd-scale-btn mono ${tile.priceScaleMode === "pct" ? "is-open" : ""}`}
-                    data-testid={`chart-scale-pct-${tile.id}`}
-                    title={t("Percentage")}
-                    aria-pressed={tile.priceScaleMode === "pct"}
-                    onClick={() =>
-                      onChangeTile({
-                        ...tile,
-                        priceScaleMode:
-                          tile.priceScaleMode === "pct" ? "normal" : "pct",
-                      })
-                    }
-                  >
-                    %
-                  </button>
-                  <button
-                    type="button"
-                    className={`trd-bar-trigger trd-scale-btn mono ${tile.invertScale ? "is-open" : ""}`}
-                    data-testid={`chart-scale-inv-${tile.id}`}
-                    title={t("Invert scale")}
-                    aria-pressed={Boolean(tile.invertScale)}
-                    onClick={() =>
-                      onChangeTile({
-                        ...tile,
-                        invertScale: !tile.invertScale,
-                      })
-                    }
-                  >
-                    Inv
-                  </button>
+                  {!isFootprint && !showTechnicals && (
+                    <>
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={tile.priceScaleMode === "log"}
+                        data-testid={`chart-scale-log-${tile.id}`}
+                        className={
+                          tile.priceScaleMode === "log" ? "is-selected" : ""
+                        }
+                        onClick={() =>
+                          onChangeTile({
+                            ...tile,
+                            priceScaleMode:
+                              tile.priceScaleMode === "log" ? "normal" : "log",
+                          })
+                        }
+                      >
+                        <span className="mono">Log</span>
+                        <span>{t("Logarithmic")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={tile.priceScaleMode === "pct"}
+                        data-testid={`chart-scale-pct-${tile.id}`}
+                        className={
+                          tile.priceScaleMode === "pct" ? "is-selected" : ""
+                        }
+                        onClick={() =>
+                          onChangeTile({
+                            ...tile,
+                            priceScaleMode:
+                              tile.priceScaleMode === "pct" ? "normal" : "pct",
+                          })
+                        }
+                      >
+                        <span className="mono">%</span>
+                        <span>{t("Percentage")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={Boolean(tile.invertScale)}
+                        data-testid={`chart-scale-inv-${tile.id}`}
+                        className={tile.invertScale ? "is-selected" : ""}
+                        onClick={() =>
+                          onChangeTile({
+                            ...tile,
+                            invertScale: !tile.invertScale,
+                          })
+                        }
+                      >
+                        <span className="mono">Inv</span>
+                        <span>{t("Invert scale")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid={`chart-screenshot-${tile.id}`}
+                        onClick={() => {
+                          setOpenMenu(null);
+                          const canvas =
+                            chartHandleRef.current?.takeScreenshot();
+                          if (!canvas) return;
+                          try {
+                            const url = canvas.toDataURL("image/png");
+                            const a = document.createElement("a");
+                            a.href = url;
+                            a.download = `${tile.symbol}-${tile.interval}.png`;
+                            document.body.appendChild(a);
+                            a.click();
+                            a.remove();
+                            onNotifyBanner?.(t("Screenshot downloaded"));
+                          } catch {
+                            /* ignore canvas taint */
+                          }
+                        }}
+                      >
+                        <Camera size={13} aria-hidden="true" />
+                        <span>{t("Screenshot")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid={`chart-reset-view-${tile.id}`}
+                        onClick={() => {
+                          setOpenMenu(null);
+                          chartHandleRef.current?.resetView();
+                        }}
+                      >
+                        <RotateCcw size={13} aria-hidden="true" />
+                        <span>{t("Reset chart view")}</span>
+                      </button>
+                      {onOpenUploadData && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid={`chart-upload-data-${tile.id}`}
+                          onClick={() => {
+                            setOpenMenu(null);
+                            onOpenUploadData({
+                              venue: tile.venue,
+                              symbol: tile.symbol,
+                              interval: tile.interval,
+                            });
+                          }}
+                        >
+                          <Upload size={13} aria-hidden="true" />
+                          <span>{t("Upload historical data")}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid={`chart-replay-btn-${tile.id}`}
+                        className={replayActive ? "is-selected" : ""}
+                        disabled={candles.length < 2}
+                        onClick={() => {
+                          setOpenMenu(null);
+                          toggleReplayMode();
+                        }}
+                      >
+                        <History size={13} aria-hidden="true" />
+                        <span>{t("Bar Replay")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid={`chart-copilot-btn-${tile.id}`}
+                        className={effectiveCopilotOpen ? "is-selected" : ""}
+                        onClick={() => {
+                          setOpenMenu(null);
+                          if (onOpenCopilot) {
+                            onOpenCopilot();
+                          } else {
+                            setCopilotOpen((v) => !v);
+                          }
+                        }}
+                      >
+                        <Sparkles size={13} aria-hidden="true" />
+                        <span>{t("AI Copilot")}</span>
+                      </button>
+                    </>
+                  )}
                 </div>
-                <button
-                  type="button"
-                  className="trd-bar-trigger trd-bar-icon"
-                  data-testid={`chart-screenshot-${tile.id}`}
-                  aria-label={t("Screenshot")}
-                  title={t("Screenshot")}
-                  onClick={() => {
-                    const canvas = chartHandleRef.current?.takeScreenshot();
-                    if (!canvas) return;
-                    try {
-                      const url = canvas.toDataURL("image/png");
-                      const a = document.createElement("a");
-                      a.href = url;
-                      a.download = `${tile.symbol}-${tile.interval}.png`;
-                      document.body.appendChild(a);
-                      a.click();
-                      a.remove();
-                      onNotifyBanner?.(t("Screenshot downloaded"));
-                    } catch {
-                      /* ignore canvas taint */
-                    }
-                  }}
-                >
-                  <Camera size={14} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  className="trd-bar-trigger trd-bar-icon"
-                  data-testid={`chart-reset-view-${tile.id}`}
-                  aria-label={t("Reset chart view")}
-                  title={t("Reset chart view")}
-                  onClick={() => chartHandleRef.current?.resetView()}
-                >
-                  <RotateCcw size={14} aria-hidden="true" />
-                </button>
-                {onOpenUploadData && (
+              )}
+            </div>
+          ) : (
+            <div className="trade-tile-extra-tools">
+              <button
+                type="button"
+                className={`trd-bar-trigger trd-bar-icon trd-rec-btn ${isTileRecorded ? "is-recording" : ""}`}
+                data-testid={`chart-record-toggle-${tile.id}`}
+                title={t(
+                  isTileRecorded ? "Recording" : "Record Footprint 24/7",
+                )}
+                aria-label={t(
+                  isTileRecorded ? "Recording" : "Record Footprint 24/7",
+                )}
+                aria-pressed={isTileRecorded}
+                disabled={recorderBusy}
+                onClick={() => void toggleTileRecording()}
+              >
+                <Radio size={14} aria-hidden="true" />
+              </button>
+
+              {!isFootprint && !showTechnicals && (
+                <>
+                  <div
+                    className="trd-scale-group"
+                    role="group"
+                    aria-label={t("Price scale")}
+                  >
+                    <button
+                      type="button"
+                      className={`trd-bar-trigger trd-scale-btn mono ${tile.priceScaleMode === "log" ? "is-open" : ""}`}
+                      data-testid={`chart-scale-log-${tile.id}`}
+                      title={t("Logarithmic")}
+                      aria-pressed={tile.priceScaleMode === "log"}
+                      onClick={() =>
+                        onChangeTile({
+                          ...tile,
+                          priceScaleMode:
+                            tile.priceScaleMode === "log" ? "normal" : "log",
+                        })
+                      }
+                    >
+                      Log
+                    </button>
+                    <button
+                      type="button"
+                      className={`trd-bar-trigger trd-scale-btn mono ${tile.priceScaleMode === "pct" ? "is-open" : ""}`}
+                      data-testid={`chart-scale-pct-${tile.id}`}
+                      title={t("Percentage")}
+                      aria-pressed={tile.priceScaleMode === "pct"}
+                      onClick={() =>
+                        onChangeTile({
+                          ...tile,
+                          priceScaleMode:
+                            tile.priceScaleMode === "pct" ? "normal" : "pct",
+                        })
+                      }
+                    >
+                      %
+                    </button>
+                    <button
+                      type="button"
+                      className={`trd-bar-trigger trd-scale-btn mono ${tile.invertScale ? "is-open" : ""}`}
+                      data-testid={`chart-scale-inv-${tile.id}`}
+                      title={t("Invert scale")}
+                      aria-pressed={Boolean(tile.invertScale)}
+                      onClick={() =>
+                        onChangeTile({
+                          ...tile,
+                          invertScale: !tile.invertScale,
+                        })
+                      }
+                    >
+                      Inv
+                    </button>
+                  </div>
                   <button
                     type="button"
                     className="trd-bar-trigger trd-bar-icon"
-                    data-testid={`chart-upload-data-${tile.id}`}
-                    aria-label={t("Upload historical data")}
-                    title={t("Upload historical data")}
-                    onClick={() =>
-                      onOpenUploadData({
-                        venue: tile.venue,
-                        symbol: tile.symbol,
-                        interval: tile.interval,
-                      })
-                    }
+                    data-testid={`chart-screenshot-${tile.id}`}
+                    aria-label={t("Screenshot")}
+                    title={t("Screenshot")}
+                    onClick={() => {
+                      const canvas = chartHandleRef.current?.takeScreenshot();
+                      if (!canvas) return;
+                      try {
+                        const url = canvas.toDataURL("image/png");
+                        const a = document.createElement("a");
+                        a.href = url;
+                        a.download = `${tile.symbol}-${tile.interval}.png`;
+                        document.body.appendChild(a);
+                        a.click();
+                        a.remove();
+                        onNotifyBanner?.(t("Screenshot downloaded"));
+                      } catch {
+                        /* ignore canvas taint */
+                      }
+                    }}
                   >
-                    <Upload size={14} aria-hidden="true" />
+                    <Camera size={14} aria-hidden="true" />
                   </button>
-                )}
-                <button
-                  type="button"
-                  className={`trd-bar-trigger trd-bar-icon ${replayActive ? "is-open" : ""}`}
-                  data-testid={`chart-replay-btn-${tile.id}`}
-                  aria-label={t("Bar Replay")}
-                  aria-pressed={replayActive}
-                  title={t("Bar Replay")}
-                  disabled={candles.length < 2}
-                  onClick={toggleReplayMode}
-                >
-                  <History size={14} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  className={`trd-bar-trigger trd-bar-icon ${effectiveCopilotOpen ? "is-open" : ""}`}
-                  data-testid={`chart-copilot-btn-${tile.id}`}
-                  aria-label={t("AI Copilot")}
-                  aria-pressed={effectiveCopilotOpen}
-                  title={t("AI Copilot")}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    if (onOpenCopilot) {
-                      onOpenCopilot();
-                    } else {
-                      setCopilotOpen((v) => !v);
-                    }
-                  }}
-                >
-                  <Sparkles size={14} aria-hidden="true" />
-                </button>
-              </>
-            )}
-          </div>
+                  <button
+                    type="button"
+                    className="trd-bar-trigger trd-bar-icon"
+                    data-testid={`chart-reset-view-${tile.id}`}
+                    aria-label={t("Reset chart view")}
+                    title={t("Reset chart view")}
+                    onClick={() => chartHandleRef.current?.resetView()}
+                  >
+                    <RotateCcw size={14} aria-hidden="true" />
+                  </button>
+                  {onOpenUploadData && (
+                    <button
+                      type="button"
+                      className="trd-bar-trigger trd-bar-icon"
+                      data-testid={`chart-upload-data-${tile.id}`}
+                      aria-label={t("Upload historical data")}
+                      title={t("Upload historical data")}
+                      onClick={() =>
+                        onOpenUploadData({
+                          venue: tile.venue,
+                          symbol: tile.symbol,
+                          interval: tile.interval,
+                        })
+                      }
+                    >
+                      <Upload size={14} aria-hidden="true" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={`trd-bar-trigger trd-bar-icon ${replayActive ? "is-open" : ""}`}
+                    data-testid={`chart-replay-btn-${tile.id}`}
+                    aria-label={t("Bar Replay")}
+                    aria-pressed={replayActive}
+                    title={t("Bar Replay")}
+                    disabled={candles.length < 2}
+                    onClick={toggleReplayMode}
+                  >
+                    <History size={14} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className={`trd-bar-trigger trd-bar-icon ${effectiveCopilotOpen ? "is-open" : ""}`}
+                    data-testid={`chart-copilot-btn-${tile.id}`}
+                    aria-label={t("AI Copilot")}
+                    aria-pressed={effectiveCopilotOpen}
+                    title={t("AI Copilot")}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      if (onOpenCopilot) {
+                        onOpenCopilot();
+                      } else {
+                        setCopilotOpen((v) => !v);
+                      }
+                    }}
+                  >
+                    <Sparkles size={14} aria-hidden="true" />
+                  </button>
+                </>
+              )}
+            </div>
+          )}
 
           {onToggleExpand && (
             <button

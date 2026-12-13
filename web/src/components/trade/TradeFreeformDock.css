@@ -1,198 +1,242 @@
-/* Unified 100dvh Modular Trade Terminal — Muted Pro Precision Tiling */
+/* Unified 24x24 Fluid Trade Terminal Grid — Non-Overlapping Drag/Resize Headers, Zero Pane Stretch & Strict Inner Scroll */
 
-.wt .trd-freeform-host {
+.wt .trd-fg-viewport {
   position: relative;
   z-index: 1;
   isolation: isolate;
-  flex: 1 1 auto;
+  flex: 1 1 0;
   width: 100%;
   height: 100%;
   min-width: 0;
   min-height: 0;
-  overflow: hidden;
-  border-radius: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
   background: var(--wt-bg);
 }
 
-.wt .dockview-theme-fased {
-  width: 100%;
-  height: 100%;
-  --dv-paneview-active-outline-color: var(--shell-accent);
-  --dv-tabs-and-actions-container-font-size: 11px;
-  --dv-tabs-and-actions-container-height: 26px;
-  --dv-drag-over-background-color: color-mix(
-    in srgb,
-    var(--shell-accent) 12%,
-    transparent
-  );
-  --dv-drag-over-border-color: var(--shell-accent);
-  --dv-drag-over-border: 1px solid var(--shell-accent);
-  --dv-edge-dock-indicator-color: var(--shell-accent);
-  --dv-edge-drop-strip-size: 5px;
-  --dv-icon-hover-background-color: var(--wt-raised-2);
-  --dv-floating-box-shadow: var(--shell-shadow);
-  --dv-floating-border: 1px solid var(--wt-border);
-  --dv-overlay-z-index: 60;
-  --dv-tab-font-size: 11px;
-  --dv-border-radius: 0px;
-  --dv-tab-margin: 0;
-  --dv-sash-color: var(--wt-bg);
-  --dv-active-sash-color: var(--shell-accent);
-  --dv-active-sash-transition-duration: 0.1s;
-  --dv-active-sash-transition-delay: 0.1s;
-  --dv-spacing-padding: 2px;
-  --dv-tab-border-radius: 0px;
-  --dv-sash-border-radius: 0px;
-  --dv-dropdown-border-radius: var(--radius-xs);
-  --dv-floating-group-border: 1px solid var(--wt-border);
-  --dv-floating-group-dragging-opacity: 0.55;
-  --dv-floating-titlebar-height: 22px;
-  --dv-floating-titlebar-background-color: var(--wt-surface);
-  --dv-floating-titlebar-border-bottom: 1px solid var(--wt-border);
-  --dv-group-view-background-color: var(--wt-surface);
-  --dv-tabs-and-actions-container-background-color: var(--wt-surface);
-  --dv-activegroup-visiblepanel-tab-background-color: var(--wt-surface);
-  --dv-activegroup-hiddenpanel-tab-background-color: var(--wt-surface);
-  --dv-inactivegroup-visiblepanel-tab-background-color: var(--wt-surface);
-  --dv-inactivegroup-hiddenpanel-tab-background-color: var(--wt-surface);
-  --dv-tab-divider-color: transparent;
-  --dv-activegroup-visiblepanel-tab-color: var(--wt-text);
-  --dv-activegroup-hiddenpanel-tab-color: var(--wt-muted);
-  --dv-inactivegroup-visiblepanel-tab-color: var(--wt-text);
-  --dv-inactivegroup-hiddenpanel-tab-color: var(--wt-muted);
-  --dv-separator-border: var(--wt-bg);
-  --dv-paneview-header-border-color: var(--wt-border);
-  --dv-context-menu-background-color: var(--wt-raised);
-  --dv-context-menu-color: var(--wt-text);
+.wt .trd-fg-viewport.is-single-screen {
+  overflow: hidden;
 }
 
-/* Flush borderless panels separated strictly by 2px obsidian seams */
-.wt .dockview-theme-fased .dv-groupview {
+.wt .trd-fg-viewport::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.wt .trd-fg-viewport::-webkit-scrollbar-track {
+  background: var(--wt-sb-track);
+}
+
+.wt .trd-fg-viewport::-webkit-scrollbar-thumb {
+  background: var(--wt-sb-thumb);
+  border-radius: 999px;
+}
+
+.wt .trd-fg-viewport::-webkit-scrollbar-thumb:hover {
+  background: var(--wt-sb-thumb-hover);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .wt .trd-fg-viewport {
+    scrollbar-width: thin;
+    scrollbar-color: var(--wt-sb-thumb) transparent;
+  }
+}
+
+.wt .trd-fg-canvas {
   position: relative;
-  background: var(--wt-surface);
-  border-radius: 0;
+  width: 100%;
+  min-height: 100%;
+  background: var(--wt-bg);
 }
 
-.wt .dockview-theme-fased .dv-tabs-and-actions-container {
-  border-bottom: 1px solid var(--wt-border);
-  padding: 0 2px 0 4px;
-}
-
-/* Single-tab panes: reclaim full height (zero double header) & reveal sleek drag/action handle on hover */
-.wt
-  .dockview-theme-fased
-  .dv-groupview.is-single-tab
-  > .dv-tabs-and-actions-container {
+.wt .trd-fg-tile {
   position: absolute;
-  top: 3px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: auto;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
   min-width: 0;
-  max-width: calc(100% - 24px);
-  height: 22px;
-  min-height: 22px;
-  padding: 0 4px;
-  border: 1px solid var(--wt-border);
-  border-radius: var(--radius-xs);
-  background: color-mix(in srgb, var(--wt-raised) 94%, transparent);
-  box-shadow: var(--shell-shadow);
-  z-index: 28;
-  opacity: 0;
-  transition: opacity 0.14s ease;
+  min-height: 0;
+  background: var(--wt-surface);
+  overflow: hidden;
+  transition:
+    left 140ms ease,
+    top 140ms ease,
+    width 140ms ease,
+    height 140ms ease;
 }
 
-.wt
-  .dockview-theme-fased
-  .dv-groupview.is-single-tab:hover
-  > .dv-tabs-and-actions-container,
-.wt
-  .dockview-theme-fased
-  .dv-groupview.is-single-tab:focus-within
-  > .dv-tabs-and-actions-container,
-.wt
-  .dockview-theme-fased
-  .dv-groupview.is-single-tab.is-menu-open
-  > .dv-tabs-and-actions-container,
-.wt
-  .dockview-theme-fased
-  .dv-groupview.is-single-tab.is-maximized
-  > .dv-tabs-and-actions-container {
-  opacity: 1;
+.wt .trd-fg-tile.is-dragging {
+  z-index: 45;
+  transition: none;
+  opacity: 0.94;
+  box-shadow:
+    0 12px 32px color-mix(in srgb, var(--wt-bg) 78%, transparent),
+    0 0 0 1px var(--shell-accent);
+  pointer-events: none;
 }
 
-.wt
-  .dockview-theme-fased
-  .dv-groupview.is-single-tab
-  > .dv-tabs-and-actions-container
-  .dv-tabs-container {
-  flex: 0 1 auto;
+.wt .trd-fg-tile.is-resizing {
+  z-index: 40;
+  transition: none;
+  box-shadow: 0 0 0 1px var(--shell-accent);
 }
 
-.wt
-  .dockview-theme-fased
-  .dv-groupview.is-single-tab
-  > .dv-tabs-and-actions-container
-  .dv-void-container {
-  display: none;
+.wt .trd-fg-tile.is-swap-target {
+  box-shadow: inset 0 0 0 1.5px var(--shell-accent);
+  background: color-mix(in srgb, var(--shell-accent) 6%, var(--wt-surface));
 }
 
-.wt
-  .dockview-theme-fased
-  .dv-groupview.is-single-tab
-  > .dv-tabs-and-actions-container
-  .dv-tab.dv-active-tab {
-  box-shadow: none;
-  background: transparent;
-}
-
-.wt .dockview-theme-fased .dv-groupview.is-single-tab > .dv-content-container {
+.wt .trd-fg-tile.is-maximized {
+  position: absolute !important;
+  inset: 0 !important;
+  left: 0 !important;
+  top: 0 !important;
+  width: 100% !important;
   height: 100% !important;
-  flex: 1 1 100%;
+  z-index: 50;
+  transition: none;
 }
 
-.wt .dockview-theme-fased .dv-tab {
-  padding: 0 5px;
-  min-width: 0;
-  color: var(--wt-muted);
-  transition: color 0.12s ease;
+.wt .trd-fg-ghost {
+  position: absolute;
+  box-sizing: border-box;
+  z-index: 30;
+  pointer-events: none;
+  border: 1.5px dashed var(--shell-accent);
+  background: color-mix(in srgb, var(--shell-accent) 10%, transparent);
+  transition:
+    left 90ms ease,
+    top 90ms ease,
+    width 90ms ease,
+    height 90ms ease;
 }
 
-.wt .dockview-theme-fased .dv-tab:hover {
-  color: var(--wt-text);
+/* Dedicated 24px header — never overlaps chart buttons or pane filters */
+.wt .trd-fg-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0 5px 0 8px;
+  background: var(--wt-surface);
+  border-bottom: 1px solid var(--wt-border);
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
 }
 
-.wt .dockview-theme-fased .dv-tab.dv-active-tab {
-  color: var(--wt-text);
-  font-weight: 600;
-  box-shadow: inset 0 -2px 0 var(--shell-accent);
+.wt .trd-fg-head:active {
+  cursor: grabbing;
 }
 
-.wt .trd-ff-tab {
+.wt .trd-fg-head-left {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 100%;
-  max-width: 150px;
+  gap: 4px;
   min-width: 0;
-  cursor: pointer;
-  user-select: none;
+  flex: 0 1 auto;
+  overflow: hidden;
 }
 
-.wt .trd-ff-tab-title {
+.wt .trd-fg-title {
   font-size: 11px;
+  font-weight: 600;
+  color: var(--wt-muted);
   letter-spacing: 0.01em;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.wt .trd-ff-tab-close {
+.wt .trd-fg-tile:hover .trd-fg-title,
+.wt .trd-fg-tile:focus-within .trd-fg-title {
+  color: var(--wt-text);
+}
+
+/* Dedicated open center drag zone with hover grip */
+.wt .trd-fg-head-drag {
+  flex: 1 1 20px;
+  min-width: 14px;
+  height: 100%;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 15px;
-  height: 15px;
+  color: var(--wt-muted);
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.wt .trd-fg-tile:hover .trd-fg-head-drag,
+.wt .trd-fg-tile.is-dragging .trd-fg-head-drag {
+  opacity: 0.55;
+}
+
+/* Inline multi-tab strip inside a pane (straight 0px-radius underline) */
+.wt .trd-fg-tabstrip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  height: 24px;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.wt .trd-fg-tabstrip::-webkit-scrollbar {
+  display: none;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .wt .trd-fg-tabstrip {
+    scrollbar-width: none;
+  }
+}
+
+.wt .trd-fg-tab-item {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  flex-shrink: 0;
+}
+
+.wt button.trd-fg-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 6px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--wt-muted);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.wt button.trd-fg-tab-btn:hover {
+  color: var(--wt-text);
+  background: var(--shell-hover);
+}
+
+.wt button.trd-fg-tab-btn.is-active,
+.wt button.trd-fg-tab-btn[aria-selected="true"] {
+  color: var(--wt-text);
+  border-bottom-color: var(--shell-accent);
+  background: transparent;
+}
+
+.wt .trd-fg-tab-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
   padding: 0;
   border: 0;
   border-radius: 2px;
@@ -202,60 +246,214 @@
   opacity: 0;
   pointer-events: none;
   transition:
-    opacity 0.12s ease,
-    background 0.12s ease,
-    color 0.12s ease;
-  flex-shrink: 0;
+    opacity 120ms ease,
+    background 120ms ease,
+    color 120ms ease;
 }
 
-.wt .dockview-theme-fased .dv-tab:hover .trd-ff-tab-close,
-.wt .dockview-theme-fased .dv-tab:focus-within .trd-ff-tab-close,
-.wt .trd-ff-tab-close:focus-visible {
+.wt .trd-fg-tab-item:hover .trd-fg-tab-x,
+.wt .trd-fg-tab-item:focus-within .trd-fg-tab-x {
   opacity: 0.85;
   pointer-events: auto;
 }
 
-.wt .trd-ff-tab-close:hover {
+.wt .trd-fg-tab-x:hover {
   opacity: 1;
   background: var(--wt-raised-2);
   color: var(--wt-text);
 }
 
-.wt .trd-ff-group-actions {
+/* Right pane controls — cleanly hidden until pane hover/focus */
+.wt .trd-fg-head-actions {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 1px;
-  padding: 0 2px;
-  height: 100%;
   opacity: 0;
-  pointer-events: auto;
-  transition: opacity 0.14s ease;
+  pointer-events: none;
+  transition: opacity 140ms ease;
 }
 
-.wt .dockview-theme-fased .dv-groupview:hover .trd-ff-group-actions,
-.wt .dockview-theme-fased .dv-groupview:focus-within .trd-ff-group-actions,
-.wt .dockview-theme-fased .dv-groupview.is-menu-open .trd-ff-group-actions,
-.wt .trd-ff-group-actions.is-visible {
+.wt .trd-fg-tile:hover .trd-fg-head-actions,
+.wt .trd-fg-tile:focus-within .trd-fg-head-actions,
+.wt .trd-fg-tile.is-menu-open .trd-fg-head-actions,
+.wt .trd-fg-head-actions.is-visible {
   opacity: 1;
   pointer-events: auto;
 }
 
 @media (hover: none) {
-  .wt .trd-ff-group-actions,
-  .wt .trd-ff-tab-close,
-  .wt
-    .dockview-theme-fased
-    .dv-groupview.is-single-tab
-    > .dv-tabs-and-actions-container {
+  .wt .trd-fg-head-actions,
+  .wt .trd-fg-tab-x {
     opacity: 0.9;
     pointer-events: auto;
+  }
+}
+
+.wt .trd-ff-ico-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--wt-muted);
+  cursor: pointer;
+  transition:
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.wt .trd-ff-ico-btn:hover,
+.wt .trd-ff-ico-btn.is-active {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+}
+
+/* Multi-edge & corner resize hit zones (exact #news parity) */
+.wt .trd-fg-resize-e {
+  position: absolute;
+  top: 24px;
+  right: 0;
+  bottom: 10px;
+  width: 6px;
+  cursor: ew-resize;
+  z-index: 15;
+  touch-action: none;
+}
+
+.wt .trd-fg-resize-s {
+  position: absolute;
+  left: 0;
+  right: 10px;
+  bottom: 0;
+  height: 6px;
+  cursor: ns-resize;
+  z-index: 15;
+  touch-action: none;
+}
+
+.wt .trd-fg-resize-se {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 12px;
+  height: 12px;
+  cursor: nwse-resize;
+  z-index: 18;
+  touch-action: none;
+}
+
+.wt .trd-fg-resize-e:hover,
+.wt .trd-fg-resize-s:hover {
+  background: color-mix(in srgb, var(--shell-accent) 45%, transparent);
+}
+
+.wt .trd-fg-resize-se::after {
+  content: "";
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid var(--wt-muted);
+  border-bottom: 1.5px solid var(--wt-muted);
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.wt .trd-fg-tile:hover .trd-fg-resize-se::after {
+  opacity: 0.65;
+}
+
+/* Strictly bounded pane content container */
+.wt .trd-ff-pane-body {
+  width: 100%;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  background: var(--wt-surface);
+}
+
+.wt .trd-ff-pane-body.is-scroll {
+  overflow: auto;
+}
+
+.wt .trd-ff-pane-body.is-self-scroll {
+  overflow: hidden;
+}
+
+.wt .trd-ff-pane-body.is-flush {
+  padding: 0;
+}
+
+.wt .trd-ff-pane-body.is-chart {
+  padding: 0;
+  overflow: hidden;
+}
+
+.wt .trd-ff-pane-body.is-chart > .trade-grid {
+  flex: 1 1 0;
+  height: 100%;
+  min-height: 0;
+}
+
+.wt .trd-ff-pane-body.is-flush > .trade-orderflow {
+  flex: 1 1 0;
+  height: 100%;
+  min-height: 0;
+  padding: 4px 6px;
+  overflow: hidden;
+}
+
+.wt .trd-ff-pane-body:has(> .trd-watchlist) {
+  overflow: hidden;
+  padding: 6px 8px;
+}
+
+.wt .trd-ff-pane-body > .trd-dock-card,
+.wt .trd-ff-pane-body > .trd-composer-shell,
+.wt .trd-ff-pane-body > .trade-orderflow,
+.wt .trd-ff-pane-body > .trd-bridge-pane,
+.wt .trd-ff-pane-body > .trd-right-panel-body {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  flex: 1 1 0;
+}
+
+.wt .trd-ff-pane-body.is-scroll::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.wt .trd-ff-pane-body.is-scroll::-webkit-scrollbar-track {
+  background: var(--wt-sb-track);
+}
+
+.wt .trd-ff-pane-body.is-scroll::-webkit-scrollbar-thumb {
+  background: var(--wt-sb-thumb);
+  border-radius: 999px;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .wt .trd-ff-pane-body.is-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: var(--wt-sb-thumb) transparent;
   }
 }
 
 .trd-ff-add-tab-popover {
   position: fixed;
   z-index: 220;
-  width: 280px;
+  width: 276px;
   max-height: 70dvh;
   overflow-y: auto;
   padding: 10px;
@@ -297,155 +495,6 @@
   border-radius: 999px;
 }
 
-@media (max-width: 768px) {
-  .wt .trd-freeform-host {
-    min-height: 520px;
-  }
-}
-
-.wt .trd-ff-ico-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border: 0;
-  border-radius: 3px;
-  background: transparent;
-  color: var(--wt-muted);
-  cursor: pointer;
-  transition:
-    background 0.12s ease,
-    color 0.12s ease;
-}
-
-.wt .trd-ff-ico-btn:hover,
-.wt .trd-ff-ico-btn.is-active {
-  background: var(--wt-raised-2);
-  color: var(--wt-text);
-}
-
-.wt .trd-ff-pane-body {
-  width: 100%;
-  height: 100%;
-  min-width: 0;
-  min-height: 0;
-  overflow: auto;
-  padding: 4px;
-  display: flex;
-  flex-direction: column;
-  background: var(--wt-surface);
-}
-
-.wt .trd-ff-pane-body.is-flush {
-  padding: 0;
-}
-
-.wt .trd-ff-pane-body.is-chart {
-  padding: 0;
-  overflow: hidden;
-}
-
-.wt .trd-ff-pane-body.is-chart > .trade-grid {
-  flex: 1 1 auto;
-  height: 100%;
-  min-height: 0;
-}
-
-.wt .trd-ff-pane-body.is-flush > .trade-orderflow {
-  flex: 1 1 auto;
-  height: 100%;
-  min-height: 0;
-  padding: 4px 6px;
-  overflow: hidden;
-}
-
-.wt .trd-ff-pane-body:has(> .trd-watchlist) {
-  overflow: hidden;
-  padding: 6px 8px;
-}
-
-.wt
-  .trd-ff-pane-body.is-flush
-  > .trade-orderflow
-  > .trade-pane-body:not(.trd-of-fill-body),
-.wt .trd-ff-pane-body.is-flush > .trade-orderflow > .trd-flow-stack {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-}
-
-.wt
-  .trd-ff-pane-body.is-flush
-  > .trade-orderflow
-  > .trade-pane-body::-webkit-scrollbar,
-.wt
-  .trd-ff-pane-body.is-flush
-  > .trade-orderflow
-  > .trd-flow-stack::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
-}
-
-.wt
-  .trd-ff-pane-body.is-flush
-  > .trade-orderflow
-  > .trade-pane-body::-webkit-scrollbar-track,
-.wt
-  .trd-ff-pane-body.is-flush
-  > .trade-orderflow
-  > .trd-flow-stack::-webkit-scrollbar-track {
-  background: var(--wt-sb-track);
-}
-
-.wt
-  .trd-ff-pane-body.is-flush
-  > .trade-orderflow
-  > .trade-pane-body::-webkit-scrollbar-thumb,
-.wt
-  .trd-ff-pane-body.is-flush
-  > .trade-orderflow
-  > .trd-flow-stack::-webkit-scrollbar-thumb {
-  background: var(--wt-sb-thumb);
-  border-radius: 999px;
-}
-
-.wt .trd-ff-pane-body > .trd-dock-card,
-.wt .trd-ff-pane-body > .trd-composer-shell,
-.wt .trd-ff-pane-body > .trade-orderflow,
-.wt .trd-ff-pane-body > .trd-bridge-pane {
-  width: 100%;
-  height: 100%;
-  min-height: 0;
-  flex: 1 1 auto;
-}
-
-.wt .trd-ff-pane-body::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
-}
-
-.wt .trd-ff-pane-body::-webkit-scrollbar-track {
-  background: var(--wt-sb-track);
-}
-
-.wt .trd-ff-pane-body::-webkit-scrollbar-thumb {
-  background: var(--wt-sb-thumb);
-  border-radius: 999px;
-}
-
-.wt .trd-ff-pane-body::-webkit-scrollbar-thumb:hover {
-  background: var(--wt-sb-thumb-hover);
-}
-
-@supports not selector(::-webkit-scrollbar) {
-  .wt .trd-ff-pane-body {
-    scrollbar-width: thin;
-    scrollbar-color: var(--wt-sb-thumb) transparent;
-  }
-}
-
 .wt .trd-ff-watermark {
   width: 100%;
   height: 100%;
@@ -465,9 +514,65 @@
   gap: 8px;
 }
 
+/* Compact desktop shell pairing the 24x24 fluid grid with the slim 38px right icon strip */
+.wt .trd-compact-fluid-shell {
+  display: flex;
+  flex: 1 1 0;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  gap: 2px;
+  background: var(--wt-bg);
+}
+
+.wt .trd-compact-fluid-shell > .trd-fg-viewport {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.wt .trd-compact-fluid-shell > .trd-right-dock {
+  flex: 0 0 auto;
+  width: auto;
+  height: 100%;
+}
+
 @media (max-width: 768px) {
-  .wt .trd-freeform-host {
-    height: 620px;
-    min-height: 520px;
+  .wt .trd-fg-viewport,
+  .wt .trd-fg-viewport.is-single-screen {
+    flex: 1 0 auto;
+    min-height: calc(100dvh - 170px);
+    height: auto;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+
+  .wt .trd-fg-canvas {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    height: auto !important;
+    min-height: 100%;
+  }
+
+  .wt .trd-fg-tile {
+    position: relative !important;
+    left: auto !important;
+    top: auto !important;
+    width: 100% !important;
+    height: 360px !important;
+    min-height: 280px;
+  }
+
+  .wt .trd-fg-tile:has(.trade-tile) {
+    height: 440px !important;
+  }
+
+  .wt .trd-fg-resize-e,
+  .wt .trd-fg-resize-s,
+  .wt .trd-fg-resize-se,
+  .wt .trd-fg-drag-zone {
+    display: none;
   }
 }
