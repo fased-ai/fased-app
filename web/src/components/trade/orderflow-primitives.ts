@@ -7,16 +7,17 @@ import type {
   Time,
   UTCTimestamp,
 } from "lightweight-charts";
-import type {
-  Candle,
-  FootprintBar,
-  HeatmapLevel,
-  HeatmapSlice,
-  LiquidationEvent,
-  OptionsGEXSnapshot,
-  OrderBookSnapshot,
-  OrderbookHeatmap,
-  TPOSessionProfile,
+import {
+  formatMarketPrice,
+  type Candle,
+  type FootprintBar,
+  type HeatmapLevel,
+  type HeatmapSlice,
+  type LiquidationEvent,
+  type OptionsGEXSnapshot,
+  type OrderBookSnapshot,
+  type OrderbookHeatmap,
+  type TPOSessionProfile,
 } from "../../market-data";
 import { enrichBarLevels } from "./footprint-analytics";
 import type { MarketStructureSnapshot } from "./market-structure";
@@ -537,11 +538,22 @@ export class OptionsGexPrimitive implements ISeriesPrimitive<Time> {
       draw(target) {
         const param = self._attached;
         const snap = self.snapshot;
-        if (!param || !snap || !snap.supported || snap.strikes.length === 0) {
+        if (!param || !snap || !snap.supported) {
+          return;
+        }
+        const hasAnyLevel =
+          snap.callWall > 0 ||
+          snap.putWall > 0 ||
+          snap.gammaFlip > 0 ||
+          snap.maxPain > 0;
+        if (snap.strikes.length === 0 && !hasAnyLevel) {
           return;
         }
 
         const colors = readPrimitiveTheme();
+        const layerStyle = getLayerStyle("optionsGex");
+        const opacity = layerStyle.opacity;
+        const customColor = layerStyle.color;
         const series = param.series;
 
         target.useMediaCoordinateSpace(({ context, mediaSize }) => {
@@ -553,12 +565,13 @@ export class OptionsGexPrimitive implements ISeriesPrimitive<Time> {
           for (const st of snap.strikes) {
             maxAbsGex = Math.max(maxAbsGex, Math.abs(st.netGexUsd));
           }
-          const barMaxW = Math.min(96, w * 0.2);
+          const barMaxW = Math.min(88, w * 0.18);
           const leftPad = 6;
+          const rightPad = 8;
 
           context.save();
 
-          // Horizontal Net GEX bars anchored along the left edge (never collides with right-edge TPO).
+          // Horizontal Net GEX bars anchored along the left edge.
           for (const st of snap.strikes) {
             const y = series.priceToCoordinate(st.strike);
             if (y === null || y < -6 || y > h + 6) continue;
@@ -566,12 +579,13 @@ export class OptionsGexPrimitive implements ISeriesPrimitive<Time> {
               2,
               (Math.abs(st.netGexUsd) / maxAbsGex) * barMaxW,
             );
-            context.fillStyle = st.netGexUsd >= 0 ? colors.ok : colors.danger;
-            context.globalAlpha = 0.28;
+            context.fillStyle =
+              customColor || (st.netGexUsd >= 0 ? colors.ok : colors.danger);
+            context.globalAlpha = 0.24 * opacity;
             context.fillRect(leftPad, y - 3, bw, 6);
           }
 
-          // Key structural dealer levels: Call Wall, Put Wall, Gamma Flip, Max Pain.
+          // Key structural options levels: Call Wall, Put Wall, Gamma Flip, Max Pain.
           const levels: {
             price: number;
             label: string;
@@ -581,33 +595,33 @@ export class OptionsGexPrimitive implements ISeriesPrimitive<Time> {
           if (snap.callWall > 0) {
             levels.push({
               price: snap.callWall,
-              label: `CALL WALL ${snap.callWall}`,
-              color: colors.ok,
+              label: `CALL WALL ${formatMarketPrice(snap.callWall)}`,
+              color: customColor || colors.ok,
               dash: [5, 3],
             });
           }
           if (snap.putWall > 0) {
             levels.push({
               price: snap.putWall,
-              label: `PUT WALL ${snap.putWall}`,
-              color: colors.danger,
+              label: `PUT WALL ${formatMarketPrice(snap.putWall)}`,
+              color: customColor || colors.danger,
               dash: [5, 3],
             });
           }
           if (snap.gammaFlip > 0) {
             levels.push({
               price: snap.gammaFlip,
-              label: `GAMMA FLIP ${snap.gammaFlip}`,
-              color: colors.violet,
-              dash: [2, 2],
+              label: `GAMMA FLIP ${formatMarketPrice(snap.gammaFlip)}`,
+              color: customColor || colors.accent,
+              dash: [3, 2],
             });
           }
           if (snap.maxPain > 0) {
             levels.push({
               price: snap.maxPain,
-              label: `MAX PAIN ${snap.maxPain}`,
-              color: colors.muted,
-              dash: [3, 4],
+              label: `MAX PAIN ${formatMarketPrice(snap.maxPain)}`,
+              color: customColor || colors.warn,
+              dash: [2, 4],
             });
           }
 
@@ -617,29 +631,32 @@ export class OptionsGexPrimitive implements ISeriesPrimitive<Time> {
             const y = series.priceToCoordinate(lv.price);
             if (y === null || y < 8 || y > h - 8) continue;
             context.strokeStyle = lv.color;
-            context.globalAlpha = 0.85;
+            context.globalAlpha = 0.85 * opacity;
             context.lineWidth = 1.2;
             context.setLineDash(lv.dash);
             context.beginPath();
             context.moveTo(leftPad, y);
-            context.lineTo(w - 6, y);
+            context.lineTo(w - rightPad, y);
             context.stroke();
             context.setLineDash([]);
 
-            let labelY = y - 4;
+            if (!layerStyle.showLabels) continue;
+            let labelY = Math.max(14, Math.min(h - 6, y - 4));
             for (const prevY of usedYs) {
-              if (Math.abs(labelY - prevY) < 12) {
-                labelY = prevY + 12;
+              if (Math.abs(labelY - prevY) < 14) {
+                labelY = Math.min(h - 6, prevY + 14);
               }
             }
             usedYs.push(labelY);
             const tw = context.measureText(lv.label).width;
+            const pillW = tw + 10;
+            const pillX = Math.max(leftPad + 4, w - rightPad - pillW);
             context.fillStyle = colors.surface;
-            context.globalAlpha = 0.78;
-            context.fillRect(leftPad + 2, labelY - 9, tw + 8, 12);
+            context.globalAlpha = Math.min(0.92, 0.84 * opacity + 0.08);
+            context.fillRect(pillX, labelY - 10, pillW, 13);
             context.fillStyle = lv.color;
-            context.globalAlpha = 0.95;
-            context.fillText(lv.label, leftPad + 6, labelY);
+            context.globalAlpha = Math.min(1, 0.96 * opacity + 0.04);
+            context.fillText(lv.label, pillX + 5, labelY);
           }
 
           context.restore();
@@ -667,6 +684,10 @@ export class OptionsGexPrimitive implements ISeriesPrimitive<Time> {
 
   setSnapshot(snapshot: OptionsGEXSnapshot | null) {
     this.snapshot = snapshot;
+    this._attached?.requestUpdate();
+  }
+
+  repaint() {
     this._attached?.requestUpdate();
   }
 

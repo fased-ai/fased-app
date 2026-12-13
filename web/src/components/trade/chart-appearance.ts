@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from "react";
 import {
+  setTradingExecutionSoundEnabled,
+  setTradingExecutionSoundPreset,
   setTradingSoundVolume,
   type TradingSoundKind,
 } from "../../notifications-audio";
@@ -686,10 +688,15 @@ let cachedPersisted: ChartAppearanceConfig | null = null;
 let previewOverride: ChartAppearanceConfig | null = null;
 
 function applyAudioSideEffects(cfg: ChartAppearanceConfig) {
-  const vol = cfg.trading.executionSoundEnabled
-    ? cfg.trading.executionSoundVolume
-    : 0;
+  const enabled = cfg.trading.executionSoundEnabled;
+  setTradingExecutionSoundEnabled(enabled);
+  setTradingExecutionSoundPreset(cfg.trading.executionSoundPreset);
+  const vol = enabled ? cfg.trading.executionSoundVolume : 0;
   setTradingSoundVolume(vol);
+}
+
+export function syncChartAppearanceAudio(): void {
+  applyAudioSideEffects(getEffectiveSnapshot());
 }
 
 function getEffectiveSnapshot(): ChartAppearanceConfig {
@@ -728,6 +735,7 @@ export function setChartAppearancePreview(
 export function resetChartAppearanceStoreForTest(): void {
   cachedPersisted = null;
   previewOverride = null;
+  applyAudioSideEffects(DEFAULT_CHART_APPEARANCE);
   emitChange();
 }
 

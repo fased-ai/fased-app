@@ -1,0 +1,264 @@
+import { describe, expect, it } from "vitest";
+import {
+  canSnapToBreakeven,
+  collectOrderbookOwnItems,
+  findVenuePositionTpSl,
+  formatCompactOwnQty,
+  formatDragTpSlTitle,
+  matchOrderbookRowOwnOrders,
+} from "./trader-edge-helpers";
+import type { TradeOrderPlan, TradePaperPosition } from "../../trade-engine";
+import type { VenueOpenOrder, VenuePosition } from "../../wallets";
+
+describe("trader-edge-helpers", () => {
+  it("formats compact own quantities cleanly", () => {
+    expect(formatCompactOwnQty(0.05)).toBe("0.05");
+    expect(formatCompactOwnQty(1.25)).toBe("1.25");
+    expect(formatCompactOwnQty(125.0)).toBe("125");
+    expect(formatCompactOwnQty(14500)).toBe("14.5K");
+    expect(formatCompactOwnQty(0)).toBe("");
+  });
+
+  it("collects and matches resting venue orders, trade plans, and paper TP/SL in orderbook rows", () => {
+    const venueOrders: VenueOpenOrder[] = [
+      {
+        orderId: "101",
+        venue: "hyperliquid",
+        symbol: "BTC",
+        side: "buy",
+        price: 50000,
+        quantity: 0.25,
+        orderType: "Limit",
+        status: "open",
+        reduceOnly: false,
+      },
+      {
+        orderId: "102",
+        venue: "hyperliquid",
+        symbol: "BTC",
+        side: "sell",
+        price: 52000,
+        triggerPrice: 52000,
+        quantity: 0.25,
+        orderType: "Take Profit Market",
+        status: "open",
+        isTrigger: true,
+        isPositionTpsl: true,
+        reduceOnly: true,
+      },
+      {
+        orderId: "103",
+        venue: "hyperliquid",
+        symbol: "BTC",
+        side: "sell",
+        price: 49000,
+        triggerPrice: 49000,
+        quantity: 0.25,
+        orderType: "Stop Market",
+        status: "open",
+        isTrigger: true,
+        isPositionTpsl: true,
+        reduceOnly: true,
+      },
+      {
+        orderId: "104",
+        venue: "hyperliquid",
+        symbol: "BTC",
+        side: "buy",
+        price: 49500,
+        quantity: 0.1,
+        orderType: "Limit",
+        status: "open",
+        reduceOnly: false,
+      },
+    ];
+    const tradePlans: TradeOrderPlan[] = [
+      {
+        id: "plan-1",
+        venue: "hyperliquid",
+        symbol: "BTC",
+        interval: "15m",
+        mode: "manual",
+        strategy: "limit",
+        side: "buy",
+        quantity: 0.5,
+        filledQty: 0,
+        entryPrice: 50000,
+        unrealizedPnlUsd: 0,
+        realizedPnlUsd: 0,
+        status: "active",
+        simulated: true,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ];
+    const paperPositions: TradePaperPosition[] = [
+      {
+        id: "pos-1",
+        venue: "hyperliquid",
+        symbol: "BTC",
+        side: "buy",
+        quantity: 0.4,
+        entryPrice: 50500,
+        markPrice: 50600,
+        unrealizedPnlUsd: 40,
+        realizedPnlUsd: 0,
+        liquidationPrice: 45000,
+        leverage: 5,
+        marginMode: "cross",
+        stopPrice: 49800,
+        targetPrice: 51500,
+        status: "open",
+        openedAt: 1,
+        updatedAt: 1,
+      } as TradePaperPosition,
+    ];
+    const venuePositions: VenuePosition[] = [];
+
+    const items = collectOrderbookOwnItems({
+      venue: "hyperliquid",
+      symbol: "BTC",
+      paperPositions,
+      venuePositions,
+      venueOrders,
+      tradePlans,
+      pendingCancelIds: new Set(["104"]),
+    });
+
+    // Pending-cancel order 104 should be excluded.
+    expect(items.some((i) => i.orderId === "104")).toBe(false);
+
+    // 50000 row matches both venue order 101 (0.25) and trade plan plan-1 (0.5) => combined 0.75 +1
+    const bidMatch = matchOrderbookRowOwnOrders(50000, 2, items, "bid");
+    expect(bidMatch).not.toBeNull();
+    expect(bidMatch?.hasRestingOrder).toBe(true);
+    expect(bidMatch?.cancellableOrder?.orderId).toBe("101");
+    expect(bidMatch?.cancellableOrder?.kind).toBe("venue_order");
+    expect(bidMatch?.totalOrderQty).toBeCloseTo(0.75, 6);
+    expect(bidMatch?.badgeLabel).toBe("LMT 0.75 +1");
+
+    // 52000 row matches live TP trigger.
+    const tpMatch = matchOrderbookRowOwnOrders(52000, 2, items, "ask");
+    expect(tpMatch?.primary.tag).toBe("TP");
+    expect(tpMatch?.badgeLabel).toBe("TP 0.25");
+    expect(tpMatch?.cancellableOrder?.orderId).toBe("102");
+
+    // 49800 row matches paper SL marker (non-cancellable).
+    const paperSlMatch = matchOrderbookRowOwnOrders(49800, 2, items, "bid");
+    expect(paperSlMatch?.primary.tag).toBe("SL");
+    expect(paperSlMatch?.cancellableOrder).toBeNull();
+
+    // 50500 row matches paper position entry.
+    const posMatch = matchOrderbookRowOwnOrders(50500, 2, items, "bid");
+    expect(posMatch?.primary.tag).toBe("POS");
+    expect(posMatch?.hasRestingOrder).toBe(false);
+    expect(posMatch?.badgeLabel).toBe("POS L 0.4");
+  });
+
+  it("extracts active venue TP/SL trigger prices for a symbol", () => {
+    const res = findVenuePositionTpSl(
+      [
+        {
+          orderId: "1",
+          venue: "hyperliquid",
+          symbol: "ETH",
+          side: "sell",
+          price: 3500,
+          triggerPrice: 3500,
+          quantity: 1,
+          orderType: "Take Profit Market",
+          status: "open",
+          isTrigger: true,
+        },
+        {
+          orderId: "2",
+          venue: "hyperliquid",
+          symbol: "ETH",
+          side: "sell",
+          price: 2900,
+          triggerPrice: 2900,
+          quantity: 1,
+          orderType: "Stop Market",
+          status: "open",
+          isTrigger: true,
+        },
+      ],
+      "hyperliquid",
+      "ETH",
+    );
+    expect(res).toEqual({ tpPrice: 3500, slPrice: 2900 });
+  });
+
+  it("checks breakeven eligibility accurately", () => {
+    expect(canSnapToBreakeven(50000, undefined)).toBe(true);
+    expect(canSnapToBreakeven(50000, 49000)).toBe(true);
+    expect(canSnapToBreakeven(50000, 50000)).toBe(false);
+    expect(canSnapToBreakeven(50000, 50000.01)).toBe(false);
+    expect(canSnapToBreakeven(0, 49000)).toBe(false);
+    // Requires position to be in profit when live markPrice is provided.
+    expect(
+      canSnapToBreakeven(50000, 49000, { side: "buy", markPrice: 50500 }),
+    ).toBe(true);
+    expect(
+      canSnapToBreakeven(50000, 49000, { side: "buy", markPrice: 50000 }),
+    ).toBe(false);
+    expect(
+      canSnapToBreakeven(50000, 49000, { side: "buy", markPrice: 49500 }),
+    ).toBe(false);
+    expect(
+      canSnapToBreakeven(50000, 51000, { side: "short", markPrice: 49200 }),
+    ).toBe(true);
+    expect(
+      canSnapToBreakeven(50000, 51000, { side: "short", markPrice: 50200 }),
+    ).toBe(false);
+  });
+
+  it("formats live drag TP/SL titles with projected $ PnL and R:R for long & short", () => {
+    // Long: entry 100, SL 95 (risk $5/u), dragging TP to 115 (reward $15/u, 3.00R), qty 2 -> +$30.00 (3.00R)
+    expect(
+      formatDragTpSlTitle({
+        kind: "tp",
+        dragPrice: 115,
+        entryPrice: 100,
+        quantity: 2,
+        positionSide: "long",
+        oppositeBoundPrice: 95,
+      }),
+    ).toBe("TP +$30.00 (3.00R)");
+
+    // Long: entry 100, TP 115, dragging SL to 95 -> -$10.00 (3.00R)
+    expect(
+      formatDragTpSlTitle({
+        kind: "sl",
+        dragPrice: 95,
+        entryPrice: 100,
+        quantity: 2,
+        positionSide: "long",
+        oppositeBoundPrice: 115,
+      }),
+    ).toBe("SL -$10.00 (3.00R)");
+
+    // Short: entry 100, SL 105, dragging TP to 90, qty 5 -> +$50.00 (2.00R)
+    expect(
+      formatDragTpSlTitle({
+        kind: "tp",
+        dragPrice: 90,
+        entryPrice: 100,
+        quantity: 5,
+        positionSide: "short",
+        oppositeBoundPrice: 105,
+      }),
+    ).toBe("TP +$50.00 (2.00R)");
+
+    // Without opposite bound: shows PnL only, no R:R
+    expect(
+      formatDragTpSlTitle({
+        kind: "sl",
+        dragPrice: 102,
+        entryPrice: 100,
+        quantity: 1,
+        positionSide: "long",
+      }),
+    ).toBe("SL +$2.00");
+  });
+});

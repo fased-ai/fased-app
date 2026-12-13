@@ -14357,4 +14357,17 @@ export const pageCopy = {
     "预览图表截图",
     "차트 스냅샷 미리보기",
   ],
+  "Options Levels": [
+    "Уровни опционов",
+    "Niveles de opciones",
+    "期权关键位",
+    "옵션 레벨",
+  ],
+  "Move SL to breakeven": [
+    "Перевести SL в безубыток",
+    "Mover SL a punto de equilibrio",
+    "将止损移至保本价",
+    "손절을 본절가로 이동",
+  ],
+  "Cancel order": ["Отменить ордер", "Cancelar orden", "取消委托", "주문 취소"],
 } satisfies Record<string, [string, string, string, string]>;

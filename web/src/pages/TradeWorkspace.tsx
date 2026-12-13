@@ -882,6 +882,7 @@ export function TradeWorkspace() {
         }
         if (chartHandoff.kind === "select_account") {
           setSelectedAccountId(chartHandoff.accountId);
+          setActiveHlVault(chartHandoff.vaultAddress?.trim() || "");
           return;
         }
         if (chartHandoff.kind === "open_position") {
@@ -3310,6 +3311,24 @@ export function TradeWorkspace() {
     setTradeError("");
     setTradeNotice("");
     try {
+      if (req.kind === "paper_position") {
+        const orig = trade?.paperPositions?.find((p) => p.id === req.id);
+        await updatePaperPositionTPSL(core, req.id, {
+          ...(req.field === "stop"
+            ? { stopPrice: req.newPrice }
+            : orig?.stopPrice
+              ? { stopPrice: orig.stopPrice }
+              : {}),
+          ...(req.field === "target"
+            ? { targetPrice: req.newPrice }
+            : orig?.targetPrice
+              ? { targetPrice: orig.targetPrice }
+              : {}),
+        });
+        setTradeNotice(`${t("TP/SL updated")}: ${req.symbol}`);
+        await refreshTrade();
+        return;
+      }
       if (req.kind === "trade_plan") {
         const orig = trade?.plans.find((p) => p.id === req.id);
         if (!orig) throw new Error(t("Order plan not found"));

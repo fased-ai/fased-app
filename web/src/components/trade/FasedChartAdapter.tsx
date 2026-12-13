@@ -102,6 +102,7 @@ import {
   thinFreehandPoints,
 } from "./drawing-geometry";
 import { LAYER_STYLES_CHANGED_EVENT } from "./layer-styles";
+import { formatDragTpSlTitle } from "./trader-edge-helpers";
 import { computeVolumeProfile, type VolumeProfileMode } from "./volume-profile";
 import {
   computeAnchoredVWAP,
@@ -144,7 +145,7 @@ export type ChartAdapterHandle = {
 };
 
 export interface ChartLineModifyRequest {
-  kind: "venue_order" | "trade_plan";
+  kind: "venue_order" | "trade_plan" | "paper_position";
   id: string;
   orderId?: string;
   field?: "entry" | "stop" | "target";
@@ -159,6 +160,7 @@ export interface ChartLineModifyRequest {
   tpsl?: "tp" | "sl";
   oldPrice: number;
   newPrice: number;
+  previewLabel?: string;
   isLive: boolean;
   revert: () => void;
 }
@@ -840,7 +842,7 @@ export function FasedChartAdapter({
       origPrice: number;
       currentPrice: number;
       title: string;
-      kind: "drawing" | "venue_order" | "trade_plan";
+      kind: "drawing" | "venue_order" | "trade_plan" | "paper_position";
       id: string;
       orderId?: string;
       field?: "entry" | "stop" | "target";
@@ -853,6 +855,9 @@ export function FasedChartAdapter({
       triggerPrice?: number;
       triggerIsMarket?: boolean;
       tpsl?: "tp" | "sl";
+      entryPrice?: number;
+      positionSide?: "long" | "short";
+      oppositeBoundPrice?: number;
       isLive: boolean;
     }[]
   >([]);
@@ -2521,7 +2526,26 @@ export function FasedChartAdapter({
       const snapped = resolvePriceAtY(localY, dragTime);
       if (snapped === null || snapped === activeDrag.item.currentPrice) return;
       activeDrag.item.currentPrice = snapped;
-      activeDrag.item.line.applyOptions({ price: snapped });
+      const item = activeDrag.item;
+      if (
+        item.tpsl &&
+        item.entryPrice &&
+        item.entryPrice > 0 &&
+        item.quantity > 0 &&
+        item.positionSide
+      ) {
+        const liveTitle = formatDragTpSlTitle({
+          kind: item.tpsl,
+          dragPrice: snapped,
+          entryPrice: item.entryPrice,
+          quantity: item.quantity,
+          positionSide: item.positionSide,
+          oppositeBoundPrice: item.oppositeBoundPrice,
+        });
+        item.line.applyOptions({ price: snapped, title: liveTitle });
+      } else {
+        item.line.applyOptions({ price: snapped });
+      }
     };
 
     const finishDrag = (commit: boolean, upEvent?: PointerEvent) => {
@@ -2725,7 +2749,7 @@ export function FasedChartAdapter({
       const { item } = activeDrag;
       if (!commit || Math.abs(item.currentPrice - item.origPrice) <= 1e-12) {
         item.currentPrice = item.origPrice;
-        item.line.applyOptions({ price: item.origPrice });
+        item.line.applyOptions({ price: item.origPrice, title: item.title });
         return;
       }
       if (item.kind === "drawing") {
@@ -2736,6 +2760,22 @@ export function FasedChartAdapter({
       if (callbacksRef.current.onRequestModifyLine) {
         const lineRef = item.line;
         const origPrice = item.origPrice;
+        const origTitle = item.title;
+        const previewLabel =
+          item.tpsl &&
+          item.entryPrice &&
+          item.entryPrice > 0 &&
+          item.quantity > 0 &&
+          item.positionSide
+            ? formatDragTpSlTitle({
+                kind: item.tpsl,
+                dragPrice: item.currentPrice,
+                entryPrice: item.entryPrice,
+                quantity: item.quantity,
+                positionSide: item.positionSide,
+                oppositeBoundPrice: item.oppositeBoundPrice,
+              })
+            : undefined;
         callbacksRef.current.onRequestModifyLine({
           kind: item.kind,
           id: item.id,
@@ -2752,10 +2792,11 @@ export function FasedChartAdapter({
           tpsl: item.tpsl,
           oldPrice: origPrice,
           newPrice: item.currentPrice,
+          previewLabel,
           isLive: item.isLive,
           revert: () => {
             item.currentPrice = origPrice;
-            lineRef.applyOptions({ price: origPrice });
+            lineRef.applyOptions({ price: origPrice, title: origTitle });
           },
         });
       }
@@ -4449,28 +4490,64 @@ export function FasedChartAdapter({
         }
       }
       if (showTpSl && (pos.stopPrice ?? 0) > 0) {
-        priceLinesRef.current.push(
-          cSeries.createPriceLine({
-            price: pos.stopPrice!,
-            color: p.coral,
-            lineWidth: 1,
-            lineStyle: LineStyle.Dashed,
-            axisLabelVisible: true,
-            title: `SL ${pos.symbol}`,
-          }),
-        );
+        const slTitle = `SL ${pos.symbol}`;
+        const slLine = cSeries.createPriceLine({
+          price: pos.stopPrice!,
+          color: p.coral,
+          lineWidth: 1,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: slTitle,
+        });
+        priceLinesRef.current.push(slLine);
+        draggableLinesRef.current.push({
+          line: slLine,
+          origPrice: pos.stopPrice!,
+          currentPrice: pos.stopPrice!,
+          title: slTitle,
+          kind: "paper_position",
+          id: pos.id,
+          field: "stop",
+          side: pos.side === "buy" ? "buy" : "sell",
+          quantity: pos.quantity,
+          symbol: pos.symbol,
+          tpsl: "sl",
+          entryPrice: pos.entryPrice,
+          positionSide: pos.side === "buy" ? "long" : "short",
+          oppositeBoundPrice:
+            (pos.targetPrice ?? 0) > 0 ? pos.targetPrice : undefined,
+          isLive: false,
+        });
       }
       if (showTpSl && (pos.targetPrice ?? 0) > 0) {
-        priceLinesRef.current.push(
-          cSeries.createPriceLine({
-            price: pos.targetPrice!,
-            color: p.cyan,
-            lineWidth: 1,
-            lineStyle: LineStyle.Dashed,
-            axisLabelVisible: true,
-            title: `TP ${pos.symbol}`,
-          }),
-        );
+        const tpTitle = `TP ${pos.symbol}`;
+        const tpLine = cSeries.createPriceLine({
+          price: pos.targetPrice!,
+          color: p.cyan,
+          lineWidth: 1,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: tpTitle,
+        });
+        priceLinesRef.current.push(tpLine);
+        draggableLinesRef.current.push({
+          line: tpLine,
+          origPrice: pos.targetPrice!,
+          currentPrice: pos.targetPrice!,
+          title: tpTitle,
+          kind: "paper_position",
+          id: pos.id,
+          field: "target",
+          side: pos.side === "buy" ? "buy" : "sell",
+          quantity: pos.quantity,
+          symbol: pos.symbol,
+          tpsl: "tp",
+          entryPrice: pos.entryPrice,
+          positionSide: pos.side === "buy" ? "long" : "short",
+          oppositeBoundPrice:
+            (pos.stopPrice ?? 0) > 0 ? pos.stopPrice : undefined,
+          isLive: false,
+        });
       }
     }
 
@@ -4646,6 +4723,36 @@ export function FasedChartAdapter({
         title,
       });
       priceLinesRef.current.push(line);
+      const matchedVenuePos = isTrigger
+        ? (venuePositions ?? []).find(
+            (vp) =>
+              vp.quantity > 0 &&
+              symMatch(
+                vp.symbol,
+                (vp.venue || "hyperliquid").trim().toLowerCase(),
+              ),
+          )
+        : undefined;
+      const companionTrigger =
+        isTrigger && (isTp || isSl)
+          ? (venueOrders ?? []).find((other) => {
+              if (other.orderId === vOrd.orderId) return false;
+              const otherVenue = (other.venue || "hyperliquid")
+                .trim()
+                .toLowerCase();
+              if (!symMatch(other.symbol, otherVenue)) return false;
+              const oLow = (other.orderType || "").toLowerCase();
+              const otherIsTp =
+                oLow.includes("take profit") || oLow.includes("tp");
+              const otherIsSl = oLow.includes("stop") || oLow.includes("sl");
+              return isTp ? otherIsSl : otherIsTp;
+            })
+          : undefined;
+      const companionPx = companionTrigger
+        ? companionTrigger.triggerPrice && companionTrigger.triggerPrice > 0
+          ? companionTrigger.triggerPrice
+          : companionTrigger.price
+        : undefined;
       draggableLinesRef.current.push({
         line,
         origPrice: plotPrice,
@@ -4663,6 +4770,17 @@ export function FasedChartAdapter({
         triggerPrice: isTrigger ? plotPrice : undefined,
         triggerIsMarket: isTrigger ? otLow.includes("market") : undefined,
         tpsl: isTrigger ? (isTp ? "tp" : isSl ? "sl" : undefined) : undefined,
+        entryPrice:
+          matchedVenuePos && matchedVenuePos.entryPrice > 0
+            ? matchedVenuePos.entryPrice
+            : undefined,
+        positionSide: matchedVenuePos
+          ? matchedVenuePos.side.toLowerCase() === "long"
+            ? "long"
+            : "short"
+          : undefined,
+        oppositeBoundPrice:
+          companionPx && companionPx > 0 ? companionPx : undefined,
         isLive: true,
       });
     }
@@ -4741,6 +4859,11 @@ export function FasedChartAdapter({
             side: isBuy ? "buy" : "sell",
             quantity: pl.quantity,
             symbol: pl.symbol,
+            tpsl: "sl",
+            entryPrice: (pl.entryPrice ?? 0) > 0 ? pl.entryPrice : undefined,
+            positionSide: isBuy ? "long" : "short",
+            oppositeBoundPrice:
+              (pl.targetPrice ?? 0) > 0 ? pl.targetPrice : undefined,
             isLive: false,
           });
         }
@@ -4768,6 +4891,11 @@ export function FasedChartAdapter({
             side: isBuy ? "buy" : "sell",
             quantity: pl.quantity,
             symbol: pl.symbol,
+            tpsl: "tp",
+            entryPrice: (pl.entryPrice ?? 0) > 0 ? pl.entryPrice : undefined,
+            positionSide: isBuy ? "long" : "short",
+            oppositeBoundPrice:
+              (pl.stopPrice ?? 0) > 0 ? pl.stopPrice : undefined,
             isLive: false,
           });
         }
@@ -5306,6 +5434,7 @@ export function FasedChartAdapter({
       volumeProfilePrimitiveRef.current?.repaint();
       smcPrimitiveRef.current?.repaint();
       footprintPrimitiveRef.current?.repaint();
+      gexPrimitiveRef.current?.repaint();
       drawingsOverlayRef.current?.repaint();
     };
     window.addEventListener(LAYER_STYLES_CHANGED_EVENT, onLayerStyles);

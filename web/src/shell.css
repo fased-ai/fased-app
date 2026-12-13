@@ -574,6 +574,22 @@
 .wt button.shell-wallet-row.is-active {
   background: var(--wt-raised-2);
 }
+.wt .shell-wallet-acct-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.wt button.shell-wallet-sub-row {
+  min-height: 26px;
+  padding: 4px 8px 4px 18px;
+  font-size: 11.5px;
+  color: var(--wt-text-2);
+}
+.wt .shell-wallet-sub-branch {
+  flex-shrink: 0;
+  font-size: 11px;
+  line-height: 1;
+}
 .wt .shell-wallet-row-main {
   display: inline-flex;
   align-items: center;

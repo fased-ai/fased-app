@@ -916,6 +916,7 @@ export type TradeChartHandoff =
   | {
       kind: "select_account";
       accountId: string;
+      vaultAddress?: string;
     }
   | {
       kind: "prefill_idea";
@@ -1043,6 +1044,10 @@ export function consumeTradeChartHandoff(
       return {
         kind: "select_account",
         accountId: parsed.accountId.trim(),
+        vaultAddress:
+          typeof parsed.vaultAddress === "string" && parsed.vaultAddress.trim()
+            ? parsed.vaultAddress.trim()
+            : undefined,
       };
     }
     if (

@@ -97,6 +97,10 @@ import {
   type ChartLayerStyleId,
 } from "./layer-styles";
 import {
+  canSnapToBreakeven,
+  findVenuePositionTpSl,
+} from "./trader-edge-helpers";
+import {
   computeReplayStats,
   createReplaySimState,
   defaultReplayStartIndex,
@@ -355,6 +359,7 @@ export const ChartTile = memo(function ChartTile({
   venueOrders = [],
   venueFills = [],
   deribitEnabled = true,
+  onEnableDeribit,
   solanaTriggers = [],
   tradingTasks = [],
   intelEvents = [],
@@ -435,6 +440,7 @@ export const ChartTile = memo(function ChartTile({
   venueOrders?: VenueOpenOrder[];
   venueFills?: VenueUserFill[];
   deribitEnabled?: boolean;
+  onEnableDeribit?: () => void;
   solanaTriggers?: SolanaTrigger[];
   tradingTasks?: UniversalTask[];
   intelEvents?: IntelEvent[];
@@ -2566,11 +2572,15 @@ export const ChartTile = memo(function ChartTile({
   ) {
     const latestTile = tileLatestRef.current;
     const cur = latestTile.overlays ?? {};
+    const nextVal = !cur[key];
+    if (key === "optionsGex" && nextVal && !deribitEnabled) {
+      onEnableDeribit?.();
+    }
     onChangeTile({
       ...latestTile,
       overlays: {
         ...cur,
-        [key]: !cur[key],
+        [key]: nextVal,
       },
     });
   }
@@ -4414,10 +4424,10 @@ export const ChartTile = memo(function ChartTile({
                     },
                     {
                       key: "optionsGex",
-                      label: "Options GEX",
+                      label: "Options Levels",
                       active: showOptionsGex,
                       tid: `chart-layers-gex-${tile.id}`,
-                      styleId: null as ChartLayerStyleId | null,
+                      styleId: "optionsGex" as ChartLayerStyleId | null,
                     },
                     {
                       key: "smcStructure",
@@ -5237,6 +5247,9 @@ export const ChartTile = memo(function ChartTile({
             {t("Move")} {pendingModify.symbol}{" "}
             {formatMarketPrice(pendingModify.oldPrice)} →{" "}
             {formatMarketPrice(pendingModify.newPrice)}
+            {pendingModify.previewLabel
+              ? ` (${pendingModify.previewLabel})`
+              : ""}
           </span>
           <div className="trade-pos-strip-actions">
             <button
@@ -5756,6 +5769,16 @@ export const ChartTile = memo(function ChartTile({
               const posKey = tileLivePos
                 ? tileLivePos.symbol
                 : tilePaperPos!.id;
+              const existingTpSl = isLive
+                ? findVenuePositionTpSl(
+                    venueOrders,
+                    tileLivePos!.venue || tile.venue,
+                    tileLivePos!.symbol,
+                  )
+                : {
+                    tpPrice: tilePaperPos?.targetPrice,
+                    slPrice: tilePaperPos?.stopPrice,
+                  };
               const isEditingPos = tpslEditOpen || reverseConfirmKey === posKey;
               return (
                 <div
@@ -5779,7 +5802,7 @@ export const ChartTile = memo(function ChartTile({
                           return `${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%`;
                         }
                         if (mode === "r") {
-                          const stopPx = tilePaperPos?.stopPrice ?? 0;
+                          const stopPx = existingTpSl.slPrice ?? 0;
                           const riskUsd =
                             stopPx > 0 && qtyVal > 0
                               ? Math.abs(entryPx - stopPx) * qtyVal
@@ -5801,19 +5824,56 @@ export const ChartTile = memo(function ChartTile({
                         className={`trd-chart-pos-btn ${tpslEditOpen ? "is-active" : ""}`}
                         onClick={() => {
                           setTpDraft(
-                            tilePaperPos?.targetPrice
-                              ? String(tilePaperPos.targetPrice)
+                            existingTpSl.tpPrice
+                              ? String(existingTpSl.tpPrice)
                               : "",
                           );
                           setSlDraft(
-                            tilePaperPos?.stopPrice
-                              ? String(tilePaperPos.stopPrice)
+                            existingTpSl.slPrice
+                              ? String(existingTpSl.slPrice)
                               : "",
                           );
                           setTpslEditOpen((v) => !v);
                         }}
                       >
                         TP/SL
+                      </button>
+                    )}
+                    {onEditPositionTPSL && entryPx > 0 && (
+                      <button
+                        type="button"
+                        className="trd-chart-pos-btn"
+                        data-testid={`chart-pos-be-${tile.id}`}
+                        title={t("Move SL to breakeven")}
+                        disabled={
+                          !canSnapToBreakeven(entryPx, existingTpSl.slPrice, {
+                            side: sideLong ? "long" : "short",
+                            markPrice: livePx,
+                          })
+                        }
+                        onClick={() => {
+                          setTpslEditOpen(false);
+                          setReverseConfirmKey(null);
+                          void onEditPositionTPSL({
+                            source: isLive ? "venue" : "paper",
+                            positionId: isLive ? undefined : tilePaperPos?.id,
+                            venue: isLive
+                              ? tileLivePos!.venue || tile.venue
+                              : tilePaperPos!.venue,
+                            symbol: isLive
+                              ? tileLivePos!.symbol
+                              : tilePaperPos!.symbol,
+                            side: sideLong ? "buy" : "sell",
+                            quantity: qtyVal,
+                            ...(existingTpSl.tpPrice && existingTpSl.tpPrice > 0
+                              ? { tpPrice: existingTpSl.tpPrice }
+                              : {}),
+                            slPrice: entryPx,
+                            ...(levVal > 0 ? { leverage: levVal } : {}),
+                          });
+                        }}
+                      >
+                        BE
                       </button>
                     )}
                     {chartAppearance.trading.showReverseButton &&

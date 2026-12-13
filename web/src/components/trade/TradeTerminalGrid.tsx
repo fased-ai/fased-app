@@ -695,6 +695,7 @@ export function TradeTerminalGrid({
         venueOrders={venueOrders}
         venueFills={venueFills}
         deribitEnabled={deribitEnabled}
+        onEnableDeribit={onEnableDeribit}
         solanaTriggers={solanaTriggers}
         tradingTasks={tradingTasks}
         intelEvents={intelEvents}
@@ -959,6 +960,13 @@ export function TradeTerminalGrid({
       pendingCancelIds={pendingCancelIds}
       onChangeTab={onChangeOrderflowTab}
       onPickPrice={onPickPrice}
+      onCancelVenueOrder={
+        selectedVenueAccount
+          ? (ordId, sym) =>
+              onCancelVenueOrder(selectedVenueAccount.id, ordId, sym)
+          : undefined
+      }
+      onCancelTradePlan={onCancelTrade}
       onSelectSymbol={(v, sym) =>
         onLoadWatchlistItem({ venue: v, symbol: sym })
       }
@@ -996,6 +1004,13 @@ export function TradeTerminalGrid({
         pendingCancelIds={pendingCancelIds}
         onChangeTab={onChangeOrderflowTab}
         onPickPrice={onPickPrice}
+        onCancelVenueOrder={
+          selectedVenueAccount
+            ? (ordId, sym) =>
+                onCancelVenueOrder(selectedVenueAccount.id, ordId, sym)
+            : undefined
+        }
+        onCancelTradePlan={onCancelTrade}
         onSelectSymbol={(v, sym) =>
           onLoadWatchlistItem({ venue: v, symbol: sym })
         }
