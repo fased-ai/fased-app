@@ -150,6 +150,13 @@ test("Dashboard loads live command overview, recovers from outage, and enforces 
   await page.getByTestId("overview-reset-layout-btn").click();
   await expect(page.getByTestId("trade-bridge-pane-live_tv")).toHaveCount(0);
 
+  // Verify Miner + Markets template mounts live modular #mine panes inside #overview.
+  await page.getByTestId("overview-templates-btn").click();
+  await page.getByTestId("overview-template-miner_markets").click();
+  await expect(page.getByTestId("overview-mine-bridge-chart")).toBeVisible();
+  await expect(page.getByTestId("overview-mine-bridge-composer")).toBeVisible();
+  await expect(page.getByTestId("overview-mine-bridge-depth")).toBeVisible();
+
   await page.getByTestId("overview-templates-btn").click();
   await page.getByTestId("overview-template-overview").click();
   await expect(board.locator('[data-section="wallets"]')).toBeVisible();

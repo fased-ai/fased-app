@@ -33,6 +33,7 @@ import {
   addOverviewPane,
   addOverviewPaneTab,
   buildOverviewTemplatePanes,
+  isOverviewMineBridgeKind,
   isOverviewTradeBridgeKind,
   loadOverviewWorkspaceState,
   OVERVIEW_PANE_CATALOG,
@@ -97,6 +98,18 @@ const LazyTradeBridgePane = lazy(() =>
 const LazyNewsBridgePane = lazy(() =>
   import("../components/trade/TradeNewsBridgePane").then((m) => ({
     default: m.TradeNewsBridgePane,
+  })),
+);
+
+const LazyMineBridgeProvider = lazy(() =>
+  import("../components/overview/OverviewMineBridgePane").then((m) => ({
+    default: m.OverviewMineBridgeProvider,
+  })),
+);
+
+const LazyMineBridgePane = lazy(() =>
+  import("../components/overview/OverviewMineBridgePane").then((m) => ({
+    default: m.OverviewMineBridgePane,
   })),
 );
 
@@ -256,6 +269,11 @@ export function Overview() {
       wsState.panesByTemplate[wsState.activeTemplateId] ??
       buildOverviewTemplatePanes(wsState.activeTemplateId),
     [wsState.panesByTemplate, wsState.activeTemplateId],
+  );
+
+  const hasMineBridgePanes = useMemo(
+    () => overviewHasAnyKind(activePanes, isOverviewMineBridgeKind),
+    [activePanes],
   );
 
   const hasTradeBridgePanes = useMemo(
@@ -761,6 +779,16 @@ export function Overview() {
   ): ReactNode {
     const kind = activeTab.kind;
 
+    if (isOverviewMineBridgeKind(kind)) {
+      return (
+        <Suspense
+          fallback={<div className="ov-bridge-loading">{t("Loading...")}</div>}
+        >
+          <LazyMineBridgePane kind={kind} />
+        </Suspense>
+      );
+    }
+
     if (isOverviewTradeBridgeKind(kind)) {
       return (
         <Suspense
@@ -1071,7 +1099,7 @@ export function Overview() {
     );
   }
 
-  const gridElement = (
+  let composedGrid: ReactNode = (
     <OverviewTerminalGrid
       t={t}
       panes={activePanes}
@@ -1084,6 +1112,34 @@ export function Overview() {
       onRemovePaneTab={handleRemovePaneTab}
     />
   );
+
+  if (hasTradeBridgePanes) {
+    composedGrid = (
+      <Suspense
+        fallback={<div className="ov-bridge-loading">{t("Loading...")}</div>}
+      >
+        <LazyTradeBridgeProvider
+          initialVenue="hyperliquid"
+          initialSymbol="BTC"
+          externalSymbolRequest={bridgeSymbolReq}
+          instruments={hlInstruments}
+          onOpenTickerChart={() => navigate("trade")}
+        >
+          {composedGrid}
+        </LazyTradeBridgeProvider>
+      </Suspense>
+    );
+  }
+
+  if (hasMineBridgePanes) {
+    composedGrid = (
+      <Suspense
+        fallback={<div className="ov-bridge-loading">{t("Loading...")}</div>}
+      >
+        <LazyMineBridgeProvider>{composedGrid}</LazyMineBridgeProvider>
+      </Suspense>
+    );
+  }
 
   return (
     <div className="wt-pane-shell dash-screen">
@@ -1330,27 +1386,7 @@ export function Overview() {
         </div>
       )}
 
-      <div className="dash-terminal-stage">
-        {hasTradeBridgePanes ? (
-          <Suspense
-            fallback={
-              <div className="ov-bridge-loading">{t("Loading...")}</div>
-            }
-          >
-            <LazyTradeBridgeProvider
-              initialVenue="hyperliquid"
-              initialSymbol="BTC"
-              externalSymbolRequest={bridgeSymbolReq}
-              instruments={hlInstruments}
-              onOpenTickerChart={() => navigate("trade")}
-            >
-              {gridElement}
-            </LazyTradeBridgeProvider>
-          </Suspense>
-        ) : (
-          gridElement
-        )}
-      </div>
+      <div className="dash-terminal-stage">{composedGrid}</div>
 
       <WorkspaceTelemetry
         left={

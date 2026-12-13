@@ -14,7 +14,7 @@
 .wt .dash-topbar {
   overflow: visible;
   position: relative;
-  z-index: 20;
+  z-index: 60;
 }
 
 .wt .dash-terminal-stage {

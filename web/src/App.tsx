@@ -107,6 +107,7 @@ function WorkspaceShell() {
     setCommandPaletteOpen,
     settingsModalTab,
     openSettingsModal,
+    closeSettingsModal,
     pushNotification,
   } = useWorkspace();
   const gChordTimerRef = useRef<number>(0);
@@ -142,6 +143,9 @@ function WorkspaceShell() {
         }
         if (shortcutsOpen) {
           setShortcutsOpen(false);
+        }
+        if (settingsModalTab && !document.querySelector("dialog[open]")) {
+          closeSettingsModal();
         }
         return;
       }
@@ -278,6 +282,7 @@ function WorkspaceShell() {
       window.clearTimeout(gChordTimerRef.current);
     };
   }, [
+    closeSettingsModal,
     isNoticesOpen,
     navigate,
     openSettingsModal,

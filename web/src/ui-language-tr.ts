@@ -3905,4 +3905,27 @@ export const trCopy: Record<string, string> = {
     "WEN Madenciliği, Cüzdanlar, Görevler, Grafik, Isı Haritası, İzleme Listesi ve TV",
   "Starter Chart, Watchlist, Tasks & AI Copilot workspace":
     "Başlangıç Grafik, İzleme Listesi, Görevler ve AI Copilot çalışma alanı",
+  Classic: "Klasik",
+  "Pro Depth": "Pro Derinlik",
+  "Staker + Portfolio": "Staker + Portföy",
+  "Mine Composer": "Madencilik Paneli",
+  Records: "Kayıtlar",
+  "Depth & Rounds": "Derinlik ve Turlar",
+  "BTC Chart, Records dock & sticky Mine Composer":
+    "BTC Grafiği, Kayıtlar ve sabit Madencilik Paneli",
+  "Chart, Records, A-E Depth & Rounds + Mine Composer":
+    "Grafik, Kayıtlar, A-E Derinlik ve Turlar + Madencilik Paneli",
+  "Chart, WENSAT/FCOD Stake, Portfolio & Mine Composer":
+    "Grafik, WENSAT/FCOD Stake, Portföy ve Madencilik Paneli",
+  "Chart, Journal, Assets, Depth & Mine Composer":
+    "Grafik, Günlük, Varlıklar, Derinlik ve Madencilik Paneli",
+  "WEN Chart": "WEN Grafik",
+  "WEN Stake": "WEN Stake",
+  "WEN Portfolio": "WEN Portföy",
+  "WEN Port": "WEN Portf.",
+  "WEN Journal": "WEN Günlük",
+  "WEN Jrnl": "WEN Günl.",
+  "WEN Chart, Mine Composer, Depth, Wallets & Heatmap":
+    "WEN Grafik, Madencilik Paneli, Derinlik, Cüzdanlar ve Isı Haritası",
+  "Confirm mining action": "Madencilik işlemini onayla",
 };

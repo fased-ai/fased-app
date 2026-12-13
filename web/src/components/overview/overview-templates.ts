@@ -14,6 +14,7 @@ import {
 } from "../terminal/terminal-grid-math";
 import type { NewsTradeBridgeKind } from "../news/NewsTradeBridgePane";
 import type { TradeBridgePaneKind } from "../trade/TradeNewsBridgePane";
+import type { OverviewMineBridgeKind } from "./OverviewMineBridgePane";
 
 export type OverviewCorePaneKind =
   "wallets" | "mining" | "trading" | "tasks" | "news";
@@ -21,6 +22,7 @@ export type OverviewCorePaneKind =
 export type OverviewPaneKind =
   | OverviewCorePaneKind
   | NewsTradeBridgeKind
+  | OverviewMineBridgeKind
   | "news_wire"
   | "news_heatmap"
   | "news_calendar"
@@ -31,7 +33,7 @@ export type OverviewPaneKind =
   | "predictions"
   | "journal";
 
-export type OverviewPaneGroup = "command" | "trading" | "news";
+export type OverviewPaneGroup = "command" | "mining" | "trading" | "news";
 
 export interface OverviewPaneCatalogEntry {
   kind: OverviewPaneKind;
@@ -89,6 +91,7 @@ export const OVERVIEW_PANE_GROUPS: ReadonlyArray<{
   label: string;
 }> = [
   { id: "command", label: "Command" },
+  { id: "mining", label: "Mining" },
   { id: "trading", label: "Trading" },
   { id: "news", label: "News" },
 ];
@@ -146,6 +149,60 @@ export const OVERVIEW_PANE_CATALOG: readonly OverviewPaneCatalogEntry[] = [
     group: "command",
     defaultW: 12,
     defaultH: 10,
+    flush: true,
+  },
+  {
+    kind: "mine_chart",
+    label: "WEN Chart",
+    shortLabel: "WEN Chart",
+    group: "mining",
+    defaultW: 11,
+    defaultH: 14,
+    flush: true,
+  },
+  {
+    kind: "mine_composer",
+    label: "Mine Composer",
+    shortLabel: "Mine",
+    group: "mining",
+    defaultW: 7,
+    defaultH: 24,
+    flush: true,
+  },
+  {
+    kind: "mine_depth",
+    label: "Depth & Rounds",
+    shortLabel: "Depth",
+    group: "mining",
+    defaultW: 6,
+    defaultH: 13,
+    flush: true,
+  },
+  {
+    kind: "mine_stake",
+    label: "WEN Stake",
+    shortLabel: "Stake",
+    group: "mining",
+    defaultW: 10,
+    defaultH: 13,
+    flush: true,
+  },
+  {
+    kind: "mine_portfolio",
+    label: "WEN Portfolio",
+    shortLabel: "WEN Port",
+    group: "mining",
+    defaultW: 10,
+    defaultH: 13,
+    flush: true,
+  },
+  {
+    kind: "mine_journal",
+    label: "WEN Journal",
+    shortLabel: "WEN Jrnl",
+    group: "mining",
+    defaultW: 10,
+    defaultH: 12,
     flush: true,
   },
   {
@@ -305,6 +362,19 @@ export function getOverviewCatalogEntry(
   return OVERVIEW_CATALOG_BY_KIND.get(kind) ?? OVERVIEW_PANE_CATALOG[0];
 }
 
+export function isOverviewMineBridgeKind(
+  kind: OverviewPaneKind,
+): kind is OverviewMineBridgeKind {
+  return (
+    kind === "mine_chart" ||
+    kind === "mine_composer" ||
+    kind === "mine_depth" ||
+    kind === "mine_stake" ||
+    kind === "mine_portfolio" ||
+    kind === "mine_journal"
+  );
+}
+
 export function isOverviewTradeBridgeKind(
   kind: OverviewPaneKind,
 ): kind is NewsTradeBridgeKind {
@@ -367,15 +437,13 @@ export const OVERVIEW_TEMPLATES: readonly OverviewTemplateDef[] = [
   {
     id: "miner_markets",
     name: "Miner + Markets",
-    description: "WEN Mining, Wallets, Tasks, Chart, Heatmap, Watchlist & TV",
+    description: "WEN Chart, Mine Composer, Depth, Wallets & Heatmap",
     panes: [
-      { kind: "mining", x: 0, y: 0, w: 8, h: 8 },
-      { kind: "wallets", x: 0, y: 8, w: 8, h: 8 },
-      { kind: "tasks", x: 0, y: 16, w: 8, h: 8 },
-      { kind: "trade_chart", x: 8, y: 0, w: 10, h: 14 },
-      { kind: "news_heatmap", x: 8, y: 14, w: 10, h: 10 },
-      { kind: "trade_watchlist", x: 18, y: 0, w: 6, h: 13 },
-      { kind: "live_tv", x: 18, y: 13, w: 6, h: 11 },
+      { kind: "mine_chart", x: 0, y: 0, w: 11, h: 14 },
+      { kind: "news_heatmap", x: 0, y: 14, w: 11, h: 10 },
+      { kind: "mine_depth", x: 11, y: 0, w: 6, h: 13 },
+      { kind: "wallets", x: 11, y: 13, w: 6, h: 11 },
+      { kind: "mine_composer", x: 17, y: 0, w: 7, h: 24 },
     ],
   },
   {
