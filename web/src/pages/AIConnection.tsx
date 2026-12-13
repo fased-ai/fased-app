@@ -1815,10 +1815,13 @@ export function AIConnectionSettings({
               onRefresh={() => void change("models-refresh")}
             />
           )}
-          {view?.ref &&
-            core.mode === "ready" &&
-            provider &&
-            provider !== "local" && (
+          {core.mode === "ready" &&
+            (provider === "openai" ||
+              provider === "anthropic" ||
+              provider === "google" ||
+              provider === "deepseek" ||
+              provider === "xai" ||
+              provider === "openrouter") && (
               <div
                 className="provider-quota-inline"
                 data-testid="ai-provider-inline-quota"
