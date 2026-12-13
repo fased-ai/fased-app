@@ -6055,21 +6055,24 @@ export const ChartTile = memo(function ChartTile({
                   if (rawY === null || rawY < 16 || rawY > hostH - 22) {
                     return null;
                   }
+                  const isDragging = dragPillPreview?.pillKey === item.key;
                   let top = Math.max(
                     28,
                     Math.min(hostH - 32, Math.round(rawY - 10)),
                   );
-                  for (const prev of usedYs) {
-                    if (Math.abs(top - prev) < 22) {
-                      top = Math.min(hostH - 32, prev + 22);
+                  if (!isDragging) {
+                    for (const prev of usedYs) {
+                      if (Math.abs(top - prev) < 22) {
+                        top = Math.min(hostH - 32, prev + 22);
+                      }
                     }
+                    usedYs.push(top);
                   }
-                  usedYs.push(top);
                   return {
                     item,
                     top,
                     effPrice,
-                    isDragging: dragPillPreview?.pillKey === item.key,
+                    isDragging,
                   };
                 })
                 .filter(
@@ -6111,6 +6114,7 @@ export const ChartTile = memo(function ChartTile({
                       const started =
                         chartHandleRef.current?.startLineDragByKey?.(
                           item.key,
+                          e.clientY,
                           e.pointerId,
                         );
                       if (started) {
