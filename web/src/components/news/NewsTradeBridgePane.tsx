@@ -12,8 +12,10 @@ import { useCore } from "../../core";
 import { useUI } from "../../ui-preferences";
 import { useWorkspace } from "../../workspace";
 import { ExternalLink } from "../../icons";
-import { useLivePrice } from "../../live-price-store";
+import { livePriceStore, useLivePrice } from "../../live-price-store";
+import { buildAllMidsTopic } from "../../stream-store";
 import {
+  fetchAllMids,
   fetchCandles,
   fetchInstruments,
   formatMarketPrice,
@@ -64,6 +66,7 @@ import { PositionsWidget } from "../trade/PositionsWidget";
 import { OrderflowPane } from "../trade/OrderflowPane";
 import { RightDockAlertsPanel } from "../trade/TradeRightDockPanels";
 import { ChartCopilotPanel } from "../trade/ChartCopilotPanel";
+import { WatchlistPanel } from "../trade/WatchlistPanel";
 import "../../pages/TradeWorkspace.css";
 import "./NewsTradeBridgePane.css";
 
@@ -71,6 +74,7 @@ export type NewsTradeBridgeKind =
   | "trade_chart"
   | "trade_ticket"
   | "trade_positions"
+  | "trade_watchlist"
   | "trade_orderbook"
   | "trade_tape"
   | "trade_alerts"
@@ -324,6 +328,66 @@ export function NewsTradeBridgeProvider({
   useEffect(() => {
     void loadVenueState();
   }, [loadVenueState]);
+
+  // Keep live prices synced across bridged Chart, Ticket, Positions, Watchlist & Orderflow.
+  useEffect(() => {
+    if (core.mode !== "ready") return;
+    let alive = true;
+    const ctrl = new AbortController();
+    const targets: ReadonlyArray<{
+      venue: "hyperliquid" | "lighter" | "binance";
+      network: "mainnet" | "testnet";
+    }> = [
+      { venue: "hyperliquid", network: hlNetwork },
+      { venue: "lighter", network: "mainnet" },
+      { venue: "binance", network: "mainnet" },
+    ];
+    for (const item of targets) {
+      void fetchAllMids(
+        core,
+        { venue: item.venue, network: item.network },
+        ctrl.signal,
+      )
+        .then((res) => {
+          if (!alive || !res?.mids) return;
+          livePriceStore.applyAllMids(
+            item.venue,
+            res.mids,
+            res.timestamp,
+            item.network,
+          );
+        })
+        .catch(() => {});
+    }
+    if (!streamClient) {
+      return () => {
+        alive = false;
+        ctrl.abort();
+      };
+    }
+    const unsubs = targets.map((item) =>
+      streamClient.subscribe(
+        buildAllMidsTopic(item.network, item.venue),
+        (frame) => {
+          const payload = frame.payload as
+            { mids?: Record<string, number>; timestamp?: number } | undefined;
+          if (payload?.mids) {
+            livePriceStore.applyAllMids(
+              item.venue,
+              payload.mids,
+              payload.timestamp,
+              item.network,
+            );
+          }
+        },
+      ),
+    );
+    return () => {
+      alive = false;
+      ctrl.abort();
+      for (const unsub of unsubs) unsub();
+    };
+  }, [core, streamClient, hlNetwork]);
 
   useEffect(() => {
     if (core.mode !== "ready" || !symbol) return;
@@ -864,6 +928,25 @@ export function NewsTradeBridgePane({
               onSelectSymbol={(v, sym) => ctx.setSymbol(sym, v)}
             />
           </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (kind === "trade_watchlist") {
+    return (
+      <div
+        className="nws-trade-bridge-pane"
+        data-testid="news-trade-bridge-watchlist"
+      >
+        <div className="nws-trade-bridge-body">
+          <WatchlistPanel
+            activeVenue={ctx.venue}
+            activeSymbol={ctx.symbol}
+            hlNetwork={ctx.hlNetwork}
+            hlInstruments={ctx.instruments}
+            onSelectItem={(item) => ctx.setSymbol(item.symbol, item.venue)}
+          />
         </div>
       </div>
     );

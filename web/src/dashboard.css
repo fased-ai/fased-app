@@ -11,6 +11,22 @@
   font-variant-numeric: tabular-nums;
 }
 
+.wt .dash-topbar {
+  overflow: visible;
+  position: relative;
+  z-index: 20;
+}
+
+.wt .dash-terminal-stage {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--wt-bg);
+}
+
 .wt .dash-body {
   display: flex;
   flex-direction: column;
@@ -238,7 +254,8 @@
 .wt .dash-card-body {
   display: flex;
   flex-direction: column;
-  padding: 6px 14px 12px;
+  gap: 2px;
+  padding: 2px 2px 6px;
   min-width: 0;
 }
 
@@ -248,20 +265,15 @@
   gap: 10px;
   width: 100%;
   min-width: 0;
-  min-height: 44px;
-  padding: 8px 4px;
+  min-height: 40px;
+  padding: 6px 6px;
   background: transparent;
   border: 0;
-  border-bottom: 1px solid var(--wt-border);
-  border-radius: 0;
+  border-radius: var(--radius-xs);
   text-align: left;
   font-size: 13px;
   color: var(--wt-text);
   cursor: pointer;
-}
-
-.wt .dash-row:last-child {
-  border-bottom: 0;
 }
 
 .wt .dash-row:hover {
@@ -430,6 +442,11 @@
 @media (max-width: 768px) {
   .wt .dash-screen {
     overflow: visible;
+  }
+  .wt .dash-terminal-stage {
+    overflow: visible;
+    flex: 1 0 auto;
+    height: auto;
   }
   .wt .dash-body {
     overflow: visible;
