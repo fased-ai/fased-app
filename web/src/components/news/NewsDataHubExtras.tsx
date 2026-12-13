@@ -88,6 +88,17 @@ function formatRetryIn(
   return `${Math.round(mins / 60)}h`;
 }
 
+function formatLagSeconds(sec: number): string {
+  const s = Math.round(sec);
+  if (s <= 0) return "—";
+  if (s < 60) return `${s}s`;
+  const mins = Math.floor(s / 60);
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return remMins > 0 ? `${hours}h ${remMins}m` : `${hours}h`;
+}
+
 export function NewsDataHubExtras({
   core,
   t,
@@ -652,7 +663,7 @@ export function NewsDataHubExtras({
           <div className="data-telemetry-cell">
             <span className="subtle">{t("Items / Median Lag")}</span>
             <strong className="mono">
-              {`${totalIngestedItems.toLocaleString()} · ${medianNewsLagSec > 0 ? `${Math.round(medianNewsLagSec)}s` : "—"}`}
+              {`${totalIngestedItems.toLocaleString()} · ${formatLagSeconds(medianNewsLagSec)}`}
             </strong>
           </div>
         </div>
