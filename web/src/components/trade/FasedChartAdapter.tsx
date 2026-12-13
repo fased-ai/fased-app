@@ -4490,21 +4490,20 @@ export function FasedChartAdapter({
         }
       }
       if (showTpSl && (pos.stopPrice ?? 0) > 0) {
-        const slTitle = `SL ${pos.symbol}`;
         const slLine = cSeries.createPriceLine({
           price: pos.stopPrice!,
           color: p.coral,
           lineWidth: 1,
           lineStyle: LineStyle.Dashed,
           axisLabelVisible: true,
-          title: slTitle,
+          title: "",
         });
         priceLinesRef.current.push(slLine);
         draggableLinesRef.current.push({
           line: slLine,
           origPrice: pos.stopPrice!,
           currentPrice: pos.stopPrice!,
-          title: slTitle,
+          title: "",
           kind: "paper_position",
           id: pos.id,
           field: "stop",
@@ -4520,21 +4519,20 @@ export function FasedChartAdapter({
         });
       }
       if (showTpSl && (pos.targetPrice ?? 0) > 0) {
-        const tpTitle = `TP ${pos.symbol}`;
         const tpLine = cSeries.createPriceLine({
           price: pos.targetPrice!,
           color: p.cyan,
           lineWidth: 1,
           lineStyle: LineStyle.Dashed,
           axisLabelVisible: true,
-          title: tpTitle,
+          title: "",
         });
         priceLinesRef.current.push(tpLine);
         draggableLinesRef.current.push({
           line: tpLine,
           origPrice: pos.targetPrice!,
           currentPrice: pos.targetPrice!,
-          title: tpTitle,
+          title: "",
           kind: "paper_position",
           id: pos.id,
           field: "target",
@@ -4711,16 +4709,17 @@ export function FasedChartAdapter({
       const key = `vo:${vOrd.orderId}`;
       const showAxisLabel =
         !isCompactResting || key === nearestBidId || key === nearestAskId;
-      const title = isCompactResting
-        ? `${isBuy ? "B" : "S"} ${vOrd.quantity}`
-        : `${hlPrefix}${isBuy ? "BUY" : "SELL"} ${tag} ${vOrd.quantity}`;
+      const lineTitle =
+        isRefChart && showCrossVenueOrders
+          ? `${hlPrefix}${isBuy ? "BUY" : "SELL"} ${tag} ${vOrd.quantity}`
+          : "";
       const line = cSeries.createPriceLine({
         price: plotPrice,
         color: isTrigger ? (isTp ? p.ok : p.coral) : isBuy ? p.ok : p.danger,
         lineWidth: 1,
         lineStyle: isTrigger ? LineStyle.Dotted : LineStyle.Dashed,
         axisLabelVisible: showAxisLabel,
-        title,
+        title: lineTitle,
       });
       priceLinesRef.current.push(line);
       const matchedVenuePos = isTrigger
@@ -4757,7 +4756,7 @@ export function FasedChartAdapter({
         line,
         origPrice: plotPrice,
         currentPrice: plotPrice,
-        title,
+        title: lineTitle,
         kind: "venue_order",
         id: vOrd.orderId,
         orderId: vOrd.orderId,
@@ -4802,49 +4801,55 @@ export function FasedChartAdapter({
         continue;
       }
       const isBuy = pl.side === "buy";
-      if (showOrders && (pl.entryPrice ?? 0) > 0) {
+      const primaryPx =
+        (pl.entryPrice ?? 0) > 0
+          ? pl.entryPrice!
+          : (pl.triggerPrice ?? 0) > 0
+            ? pl.triggerPrice!
+            : 0;
+      const isTriggerOnlyPlan =
+        !(pl.entryPrice && pl.entryPrice > 0) && (pl.triggerPrice ?? 0) > 0;
+      if (showOrders && primaryPx > 0) {
         const plKey = `pl:${pl.id}`;
         const showAxisLabel =
           !compactOrdersMode ||
           plKey === nearestBidId ||
           plKey === nearestAskId;
-        const title = compactOrdersMode
-          ? `${isBuy ? "B" : "S"} ${pl.quantity}`
-          : `ENTRY ${pl.strategy.toUpperCase()} (${pl.quantity})`;
         const line = cSeries.createPriceLine({
-          price: pl.entryPrice!,
+          price: primaryPx,
           color: isBuy ? p.ok : p.danger,
           lineWidth: 1,
-          lineStyle: LineStyle.Dashed,
+          lineStyle: isTriggerOnlyPlan ? LineStyle.Dotted : LineStyle.Dashed,
           axisLabelVisible: showAxisLabel,
-          title,
+          title: "",
         });
         priceLinesRef.current.push(line);
         if (pl.simulated && pl.status === "active") {
           draggableLinesRef.current.push({
             line,
-            origPrice: pl.entryPrice!,
-            currentPrice: pl.entryPrice!,
-            title,
+            origPrice: primaryPx,
+            currentPrice: primaryPx,
+            title: "",
             kind: "trade_plan",
             id: pl.id,
             field: "entry",
             side: isBuy ? "buy" : "sell",
             quantity: pl.quantity,
             symbol: pl.symbol,
+            isTrigger: isTriggerOnlyPlan,
+            triggerPrice: isTriggerOnlyPlan ? primaryPx : undefined,
             isLive: false,
           });
         }
       }
       if (showTpSl && (pl.stopPrice ?? 0) > 0) {
-        const title = `SL ${pl.symbol}`;
         const line = cSeries.createPriceLine({
           price: pl.stopPrice!,
           color: p.coral,
           lineWidth: 1,
           lineStyle: LineStyle.Dashed,
           axisLabelVisible: true,
-          title,
+          title: "",
         });
         priceLinesRef.current.push(line);
         if (pl.simulated && pl.status === "active") {
@@ -4852,7 +4857,7 @@ export function FasedChartAdapter({
             line,
             origPrice: pl.stopPrice!,
             currentPrice: pl.stopPrice!,
-            title,
+            title: "",
             kind: "trade_plan",
             id: pl.id,
             field: "stop",
@@ -4869,14 +4874,13 @@ export function FasedChartAdapter({
         }
       }
       if (showTpSl && (pl.targetPrice ?? 0) > 0) {
-        const title = `TP ${pl.symbol}`;
         const line = cSeries.createPriceLine({
           price: pl.targetPrice!,
           color: p.cyan,
           lineWidth: 1,
           lineStyle: LineStyle.Dashed,
           axisLabelVisible: true,
-          title,
+          title: "",
         });
         priceLinesRef.current.push(line);
         if (pl.simulated && pl.status === "active") {
@@ -4884,7 +4888,7 @@ export function FasedChartAdapter({
             line,
             origPrice: pl.targetPrice!,
             currentPrice: pl.targetPrice!,
-            title,
+            title: "",
             kind: "trade_plan",
             id: pl.id,
             field: "target",

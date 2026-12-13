@@ -3347,6 +3347,15 @@ test("Trader Edge polish: Orderbook own-order cancel, 1-click BE, Options Levels
     await ticket.getByTestId("trade-qty-base-input").fill("0.05");
     await ticket.getByTestId("trade-submit-buy-btn").click();
 
+    // Sleek on-chart dark-surface Limit order pill shows LIMIT LONG + qty + hover cancel button.
+    const chartOrderPill = page.getByTestId("chart-order-pill-tile-1").first();
+    await expect(chartOrderPill).toBeVisible();
+    await expect(chartOrderPill).toContainText("LIMIT LONG");
+    await expect(chartOrderPill).toContainText("0.05");
+    await expect(
+      chartOrderPill.getByTestId("chart-order-cancel-tile-1"),
+    ).toBeAttached();
+
     await page.getByTestId("right-dock-tab-orderflow").click();
     await expect(domLadder).toBeVisible();
     const ownBadge = domLadder.getByTestId("dom-own-order-badge").first();
@@ -3386,13 +3395,19 @@ test("Trader Edge polish: Orderbook own-order cancel, 1-click BE, Options Levels
       ),
     ).toBe(true);
 
-    // 4. Layers -> Options Levels toggle + style customizer (⚙) work cleanly.
+    // 4. Layers -> Options Levels auto-enables Deribit, fetches real /options/gex (200 OK),
+    //    and opens the style customizer (⚙) cleanly.
+    const gexRespPromise = page.waitForResponse(
+      (r) =>
+        r.url().includes("/api/v1/market/options/gex") && r.status() === 200,
+    );
     const tile1 = page.getByTestId("chart-tile-tile-1");
     await tile1.getByTestId("chart-layers-btn-tile-1").click();
     const optBtn = page.getByTestId("chart-layers-gex-tile-1");
     await expect(optBtn).toBeVisible();
     await expect(optBtn).toContainText("Options Levels");
     await optBtn.click();
+    expect((await gexRespPromise).status()).toBe(200);
     const optStyleBtn = page.getByTestId("layer-style-btn-optionsGex");
     await expect(optStyleBtn).toBeVisible();
     await optStyleBtn.click();

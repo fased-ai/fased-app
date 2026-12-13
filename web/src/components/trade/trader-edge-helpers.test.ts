@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildChartOrderPillItems,
   canSnapToBreakeven,
   collectOrderbookOwnItems,
   findVenuePositionTpSl,
@@ -260,5 +261,80 @@ describe("trader-edge-helpers", () => {
         positionSide: "long",
       }),
     ).toBe("SL +$2.00");
+  });
+
+  it("builds sleek per-strategy chart order pills including Stop Market triggerPrice and TP/SL", () => {
+    const pills = buildChartOrderPillItems({
+      venue: "hyperliquid",
+      symbol: "BTC",
+      isSpot: false,
+      showOrders: true,
+      showTpSl: true,
+      refPrice: 48000,
+      paperPositions: [],
+      venueOrders: [],
+      tradePlans: [
+        {
+          id: "pl-lmt-buy",
+          venue: "hyperliquid",
+          symbol: "BTC",
+          interval: "5m",
+          mode: "manual",
+          strategy: "limit",
+          side: "buy",
+          quantity: 0.002,
+          filledQty: 0,
+          entryPrice: 47200,
+          unrealizedPnlUsd: 0,
+          realizedPnlUsd: 0,
+          status: "active",
+          simulated: true,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        {
+          id: "pl-lmt-sell",
+          venue: "hyperliquid",
+          symbol: "BTC",
+          interval: "5m",
+          mode: "manual",
+          strategy: "limit",
+          side: "sell",
+          quantity: 0.002,
+          filledQty: 0,
+          entryPrice: 48600,
+          unrealizedPnlUsd: 0,
+          realizedPnlUsd: 0,
+          status: "active",
+          simulated: true,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        {
+          id: "pl-stop-mkt",
+          venue: "hyperliquid",
+          symbol: "BTC",
+          interval: "5m",
+          mode: "manual",
+          strategy: "stop_market",
+          side: "buy",
+          quantity: 0.003,
+          filledQty: 0,
+          triggerPrice: 48900,
+          unrealizedPnlUsd: 0,
+          realizedPnlUsd: 0,
+          status: "active",
+          simulated: true,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+    });
+    expect(pills.map((p) => `${p.label} ${p.qtyText}`)).toEqual([
+      "LIMIT LONG 0.002",
+      "LIMIT SHORT 0.002",
+      "STOP LONG 0.003",
+    ]);
+    expect(pills.every((p) => p.cancellable)).toBe(true);
   });
 });

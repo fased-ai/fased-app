@@ -97,6 +97,7 @@ import {
   type ChartLayerStyleId,
 } from "./layer-styles";
 import {
+  buildChartOrderPillItems,
   canSnapToBreakeven,
   findVenuePositionTpSl,
 } from "./trader-edge-helpers";
@@ -390,6 +391,8 @@ export const ChartTile = memo(function ChartTile({
   onClosePaperPosition,
   onReversePaperPosition,
   onEditPositionTPSL,
+  onCancelTradePlan,
+  onCancelVenueOrder,
   onClearOverlays,
   onOpenIndicators,
   onOpenCopilotChat,
@@ -488,6 +491,8 @@ export const ChartTile = memo(function ChartTile({
     leverage?: number;
     marginMode?: "isolated" | "cross";
   }) => Promise<void> | void;
+  onCancelTradePlan?: (planId: string) => void;
+  onCancelVenueOrder?: (orderId: string, symbol: string) => void;
   onClearOverlays?: () => void;
   onOpenIndicators?: () => void;
   onOpenCopilotChat?: (title: string, prompt: string) => void;
@@ -5985,6 +5990,127 @@ export const ChartTile = memo(function ChartTile({
                   )}
                 </div>
               );
+            })()}
+
+          {!isFootprint &&
+            !showTechnicals &&
+            !isMini &&
+            (showOrders || showTpSl) &&
+            (() => {
+              void inlinePosTick;
+              const isSpotChart =
+                isSolanaVenue ||
+                tile.symbol.includes("/") ||
+                tile.symbol.startsWith("@");
+              const refPx = latest ? toUnitPrice(latest.close) : 0;
+              const pills = buildChartOrderPillItems({
+                venue: tile.venue,
+                symbol: tile.symbol,
+                coinId: safeCoinId,
+                isSpot: isSpotChart,
+                showOrders,
+                showTpSl,
+                refPrice: refPx,
+                paperPositions,
+                venueOrders,
+                tradePlans,
+                maxPills: 6,
+              });
+              if (pills.length === 0) return null;
+              const hostH = tileCanvasRef.current?.clientHeight || 260;
+              const posEntryY =
+                showPositions && (tileLivePos || tilePaperPos)
+                  ? (chartHandleRef.current?.priceToY(
+                      tileLivePos
+                        ? tileLivePos.entryPrice
+                        : tilePaperPos!.entryPrice,
+                    ) ?? null)
+                  : null;
+              const usedYs: number[] =
+                posEntryY !== null
+                  ? [
+                      Math.max(
+                        30,
+                        Math.min(hostH - 34, Math.round(posEntryY - 12)),
+                      ),
+                    ]
+                  : [];
+              const placed = pills
+                .map((item) => {
+                  const rawY =
+                    chartHandleRef.current?.priceToY(item.price) ?? null;
+                  if (rawY === null || rawY < 16 || rawY > hostH - 22) {
+                    return null;
+                  }
+                  let top = Math.max(
+                    28,
+                    Math.min(hostH - 32, Math.round(rawY - 10)),
+                  );
+                  for (const prev of usedYs) {
+                    if (Math.abs(top - prev) < 22) {
+                      top = Math.min(hostH - 32, prev + 22);
+                    }
+                  }
+                  usedYs.push(top);
+                  return { item, top };
+                })
+                .filter(
+                  (
+                    entry,
+                  ): entry is { item: (typeof pills)[number]; top: number } =>
+                    entry !== null,
+                );
+              if (placed.length === 0) return null;
+              return placed.map(({ item, top }) => {
+                const canCancel =
+                  item.cancellable &&
+                  Boolean(item.cancelId) &&
+                  (item.kind === "venue_order"
+                    ? Boolean(onCancelVenueOrder)
+                    : item.kind === "trade_plan"
+                      ? Boolean(onCancelTradePlan)
+                      : false);
+                return (
+                  <div
+                    key={item.key}
+                    className={`trd-chart-order-pill is-${item.tone}`}
+                    data-testid={`chart-order-pill-${tile.id}`}
+                    style={{ top: `${top}px` }}
+                    title={`${item.label} ${item.qtyText} @ ${formatMarketPrice(item.price)}`}
+                  >
+                    <span className="trd-chart-order-tag mono">
+                      {item.label}
+                    </span>
+                    {item.qtyText && (
+                      <span className="trd-chart-order-qty mono">
+                        {item.qtyText}
+                      </span>
+                    )}
+                    {canCancel && (
+                      <span className="trd-chart-order-actions">
+                        <button
+                          type="button"
+                          className="trd-chart-pos-btn is-close"
+                          data-testid={`chart-order-cancel-${tile.id}`}
+                          aria-label={`${t("Cancel order")} ${item.label}`}
+                          title={t("Cancel order")}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (!item.cancelId) return;
+                            if (item.kind === "venue_order") {
+                              onCancelVenueOrder?.(item.cancelId, item.symbol);
+                            } else if (item.kind === "trade_plan") {
+                              onCancelTradePlan?.(item.cancelId);
+                            }
+                          }}
+                        >
+                          ×
+                        </button>
+                      </span>
+                    )}
+                  </div>
+                );
+              });
             })()}
 
           {drawHintText && !isFootprint && !showTechnicals && (
