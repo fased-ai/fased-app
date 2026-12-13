@@ -76,7 +76,7 @@ func TestDeskHTTPMCPEndpointsAndKillSwitchSync(t *testing.T) {
 	if unauthIdeas.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401 on unauthenticated /api/v1/desk/ideas, got %d", unauthIdeas.StatusCode)
 	}
-	putIdea := doV2JSONRequest(t, http.MethodPut, ts.URL+"/api/v1/desk/ideas", ts.URL, token, csrf, `{"id":"btc-breakout-1","venue":"hyperliquid","symbol":"BTC","bias":"long","status":"watching","title":"BTC range reclaim","thesis":"Reclaim 48k VWAP with funding reset","entryPrice":48100,"targetPrice":51500,"invalidationPrice":46900,"timeframe":"4h","setupTag":"reclaim","tags":["btc","swing"]}`, "application/json")
+	putIdea := doV2JSONRequest(t, http.MethodPut, ts.URL+"/api/v1/desk/ideas", ts.URL, token, csrf, `{"id":"btc-breakout-1","venue":"hyperliquid","symbol":"BTC","bias":"long","status":"watching","title":"BTC range reclaim","thesis":"Reclaim 48k VWAP with funding reset","entryPrice":48100,"targetPrice":51500,"invalidationPrice":46900,"timeframe":"4h","setupTag":"reclaim","tags":["btc","swing"],"screenshots":["data:image/jpeg;base64,`+strings.Repeat("A", 90000)+`"]}`, "application/json")
 	putIdeaRaw, _ := io.ReadAll(putIdea.Body)
 	putIdea.Body.Close()
 	if putIdea.StatusCode != http.StatusOK || !strings.Contains(string(putIdeaRaw), `"btc-breakout-1"`) {

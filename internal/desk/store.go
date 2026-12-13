@@ -112,6 +112,7 @@ CREATE TABLE IF NOT EXISTS desk_ideas(
 	timeframe TEXT NOT NULL DEFAULT '1h',
 	setup_tag TEXT NOT NULL DEFAULT '',
 	tags_json TEXT NOT NULL DEFAULT '[]',
+	screenshots_json TEXT NOT NULL DEFAULT '[]',
 	created_at INTEGER NOT NULL,
 	updated_at INTEGER NOT NULL
 );
@@ -132,6 +133,7 @@ CREATE INDEX IF NOT EXISTS idx_desk_ideas_updated ON desk_ideas(updated_at DESC)
 		`ALTER TABLE desk_journal ADD COLUMN mfe_usd REAL NOT NULL DEFAULT 0`,
 		`ALTER TABLE desk_journal ADD COLUMN screenshots_json TEXT NOT NULL DEFAULT '[]'`,
 		`ALTER TABLE desk_journal ADD COLUMN initial_risk_usd REAL NOT NULL DEFAULT 0`,
+		`ALTER TABLE desk_ideas ADD COLUMN screenshots_json TEXT NOT NULL DEFAULT '[]'`,
 	} {
 		_, _ = db.ExecContext(ctx, stmt)
 	}
@@ -533,7 +535,7 @@ func (s *store) listIdeas(ctx context.Context, status, symbol string, limit int)
 	if limit <= 0 || limit > maxIdeasRetained {
 		limit = maxIdeasRetained
 	}
-	query := `SELECT id, venue, symbol, bias, status, title, thesis, entry_price, target_price, invalidation_price, timeframe, setup_tag, tags_json, created_at, updated_at FROM desk_ideas`
+	query := `SELECT id, venue, symbol, bias, status, title, thesis, entry_price, target_price, invalidation_price, timeframe, setup_tag, tags_json, screenshots_json, created_at, updated_at FROM desk_ideas`
 	var conds []string
 	var args []any
 	if st := strings.ToLower(strings.TrimSpace(status)); st != "" && st != "all" {
@@ -557,15 +559,16 @@ func (s *store) listIdeas(ctx context.Context, status, symbol string, limit int)
 	out := make([]IdeaRecord, 0, 16)
 	for rows.Next() {
 		var rec IdeaRecord
-		var tagsJSON string
+		var tagsJSON, shotsJSON string
 		if err := rows.Scan(
 			&rec.ID, &rec.Venue, &rec.Symbol, &rec.Bias, &rec.Status, &rec.Title, &rec.Thesis,
 			&rec.EntryPrice, &rec.TargetPrice, &rec.InvalidationPrice, &rec.Timeframe, &rec.SetupTag,
-			&tagsJSON, &rec.CreatedAt, &rec.UpdatedAt,
+			&tagsJSON, &shotsJSON, &rec.CreatedAt, &rec.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(tagsJSON), &rec.Tags)
+		_ = json.Unmarshal([]byte(shotsJSON), &rec.Screenshots)
 		out = append(out, rec)
 	}
 	return out, rows.Err()
@@ -583,15 +586,19 @@ func (s *store) saveIdea(ctx context.Context, in IdeaInput, now int64) (IdeaReco
 	if err != nil {
 		tagsBytes = []byte("[]")
 	}
+	shotsBytes, err := json.Marshal(in.Screenshots)
+	if err != nil {
+		shotsBytes = []byte("[]")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	createdAt := now
 	_ = s.db.QueryRowContext(ctx, `SELECT created_at FROM desk_ideas WHERE id=?`, id).Scan(&createdAt)
 	if _, err := s.db.ExecContext(ctx,
-		`INSERT OR REPLACE INTO desk_ideas(id, venue, symbol, bias, status, title, thesis, entry_price, target_price, invalidation_price, timeframe, setup_tag, tags_json, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT OR REPLACE INTO desk_ideas(id, venue, symbol, bias, status, title, thesis, entry_price, target_price, invalidation_price, timeframe, setup_tag, tags_json, screenshots_json, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, in.Venue, in.Symbol, in.Bias, in.Status, in.Title, in.Thesis,
 		in.EntryPrice, in.TargetPrice, in.InvalidationPrice, in.Timeframe, in.SetupTag,
-		string(tagsBytes), createdAt, now,
+		string(tagsBytes), string(shotsBytes), createdAt, now,
 	); err != nil {
 		return IdeaRecord{}, err
 	}
@@ -613,6 +620,7 @@ func (s *store) saveIdea(ctx context.Context, in IdeaInput, now int64) (IdeaReco
 		Timeframe:         in.Timeframe,
 		SetupTag:          in.SetupTag,
 		Tags:              in.Tags,
+		Screenshots:       in.Screenshots,
 		CreatedAt:         createdAt,
 		UpdatedAt:         now,
 	}, nil

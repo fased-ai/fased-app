@@ -72,6 +72,11 @@ export function JournalIdeasSection({
   const [timeframe, setTimeframe] = useState("1h");
   const [setupTag, setSetupTag] = useState("");
   const [tagsText, setTagsText] = useState("");
+  const [editingScreenshots, setEditingScreenshots] = useState<string[]>([]);
+  const [previewShot, setPreviewShot] = useState<{
+    title: string;
+    src: string;
+  } | null>(null);
 
   // Playbook rules (lessons)
   const [newCategory, setNewCategory] = useState("risk");
@@ -110,6 +115,7 @@ export function JournalIdeasSection({
     setTimeframe("1h");
     setSetupTag("");
     setTagsText("");
+    setEditingScreenshots([]);
     setError("");
     setModalOpen(true);
   }
@@ -130,6 +136,9 @@ export function JournalIdeasSection({
     setTimeframe(item.timeframe || "1h");
     setSetupTag(item.setupTag || "");
     setTagsText((item.tags ?? []).join(", "));
+    setEditingScreenshots(
+      Array.isArray(item.screenshots) ? [...item.screenshots] : [],
+    );
     setError("");
     setModalOpen(true);
   }
@@ -159,6 +168,9 @@ export function JournalIdeasSection({
         timeframe,
         setupTag: setupTag.trim(),
         tags,
+        ...(editingScreenshots.length > 0
+          ? { screenshots: editingScreenshots }
+          : {}),
       });
       setModalOpen(false);
       await onChanged();
@@ -385,6 +397,26 @@ export function JournalIdeasSection({
                   </div>
 
                   <h3 className="jrn-idea-title">{idea.title}</h3>
+                  {idea.screenshots && idea.screenshots.length > 0 && (
+                    <button
+                      type="button"
+                      className="jrn-idea-shot-btn"
+                      data-testid={`journal-idea-shot-${idea.id}`}
+                      aria-label={`${t("Preview chart snapshot")} ${idea.title}`}
+                      onClick={() =>
+                        setPreviewShot({
+                          title: idea.title,
+                          src: idea.screenshots![0],
+                        })
+                      }
+                    >
+                      <img
+                        src={idea.screenshots[0]}
+                        alt={idea.title}
+                        loading="lazy"
+                      />
+                    </button>
+                  )}
                   {idea.thesis && (
                     <p className="jrn-idea-thesis">{idea.thesis}</p>
                   )}
@@ -732,6 +764,17 @@ export function JournalIdeasSection({
               </button>
             </div>
           </form>
+        </Dialog>
+      )}
+      {previewShot && (
+        <Dialog
+          wide
+          title={previewShot.title}
+          onClose={() => setPreviewShot(null)}
+        >
+          <div className="jrn-idea-shot-preview">
+            <img src={previewShot.src} alt={previewShot.title} />
+          </div>
         </Dialog>
       )}
     </>

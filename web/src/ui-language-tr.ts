@@ -4011,4 +4011,18 @@ export const trCopy: Record<string, string> = {
     "Seçili grafik aralıklarını, aktif göstergeleri, stratejileri ve haber katalizörlerini analiz etmek için Veri ve API'ler bölümünden bir AI sağlayıcısı bağlayın.",
   "Selected range, active indicators, layers, news & positions are injected automatically":
     "Seçili aralık, aktif göstergeler, katmanlar, haberler ve pozisyonlar otomatik olarak eklenir",
+  "Snapshot & share": "Anlık görüntü ve paylaşım",
+  "Copy image": "Görüntüyü kopyala",
+  "Download PNG": "PNG indir",
+  "Save to Journal Idea": "Günlük Fikrine Kaydet",
+  "Hide positions / PnL": "Pozisyonları / PnL'yi gizle",
+  "Brand signature bar": "Marka imza çubuğu",
+  "Show header strip": "Üst bilgi şeridini göster",
+  "Chart snapshot copied": "Grafik görüntüsü kopyalandı",
+  "Unable to capture chart snapshot": "Grafik görüntüsü alınamadı",
+  "Core offline — cannot save Journal Idea":
+    "Çekirdek çevrimdışı — Günlük Fikri kaydedilemiyor",
+  "Saved to Journal Ideas": "Günlük Fikirlerine kaydedildi",
+  "Unable to save Journal Idea": "Günlük Fikri kaydedilemedi",
+  "Preview chart snapshot": "Grafik görüntüsünü önizle",
 };
