@@ -439,55 +439,73 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await tile1.getByTestId("chart-replay-exit-tile-1").click();
   await expect(replayBar).toBeHidden();
 
+  // Chart Settings Apply contrast (no invisible text) & AI Copilot moved off Settings onto chart top-right bar.
   await tile1.getByTestId("chart-settings-btn-tile-1").click();
   const copilotSettingsModal = page.getByTestId("chart-settings-modal-tile-1");
   await expect(copilotSettingsModal).toBeVisible();
+  const applyContrast = await copilotSettingsModal
+    .getByTestId("csm-apply-btn")
+    .evaluate((el) => {
+      const s = getComputedStyle(el);
+      return { color: s.color, bg: s.backgroundColor };
+    });
+  expect(applyContrast.color).not.toBe(applyContrast.bg);
   await copilotSettingsModal.getByTestId("chart-settings-tab-events").click();
-  await copilotSettingsModal.getByTestId("chart-copilot-btn-tile-1").click();
+  await expect(
+    copilotSettingsModal.getByTestId("chart-copilot-btn-tile-1"),
+  ).toHaveCount(0);
+  await copilotSettingsModal.getByTestId("csm-cancel-btn").click();
+  await expect(copilotSettingsModal).toBeHidden();
+
+  // Chart Top-Bar AI Range Copilot -> floating Range Quick Menu -> pure AI Chat popup -> Dock beside Trade.
+  const toolsOverflowBtn = tile1.getByTestId("chart-tools-overflow-btn-tile-1");
+  if (await toolsOverflowBtn.isVisible()) {
+    await toolsOverflowBtn.click();
+  }
+  await tile1.getByTestId("chart-ai-range-btn-tile-1").click();
+  const rangeMenu = tile1.getByTestId("chart-ai-range-menu-tile-1");
+  await expect(rangeMenu).toBeVisible();
+  await expect(rangeMenu).toContainText("Explain this price move");
+  await expect(rangeMenu).toContainText("Find events behind this move");
+  await expect(rangeMenu).toContainText("Analyze technicals in this area");
+  await rangeMenu.getByTestId("chart-ai-quick-explain-tile-1").click();
+
+  const floatingCopilot = tile1.getByTestId("chart-copilot-panel-tile-1");
+  await expect(floatingCopilot).toBeVisible();
+  await expect(
+    floatingCopilot.getByTestId("chart-copilot-context-tile-1"),
+  ).toBeVisible();
+  await expect(
+    floatingCopilot.getByTestId("chart-copilot-vision-tile-1"),
+  ).toBeVisible();
+  await expect(
+    floatingCopilot.getByTestId("chart-copilot-new-tile-1"),
+  ).toBeVisible();
+  // Pure AI chat: zero legacy static heuristic KPI / bracket / automation junk.
+  await expect(floatingCopilot).not.toContainText("RSI 14");
+  await expect(floatingCopilot).not.toContainText("80 tools");
+  await expect(floatingCopilot).not.toContainText("Size to ticket");
+  await expect(floatingCopilot).not.toContainText("Automate task");
+  await expect(floatingCopilot).not.toContainText("Grid workflow");
+
+  // Dock beside Trade hands off seamlessly to the docked Copilot tab.
+  await floatingCopilot.getByTestId("chart-copilot-dock-tile-1").click();
+  await expect(floatingCopilot).toBeHidden();
   if (isMobile) {
     await page.getByTestId("trade-mobile-tab-more").click();
   }
-  const copilotPanel = page.getByTestId("chart-copilot-panel-tile-1");
-  await expect(copilotPanel).toBeVisible();
+  const dockedCopilot = page.getByTestId("chart-copilot-panel-tile-1");
+  await expect(dockedCopilot).toBeVisible();
   await expect(
-    copilotPanel.getByTestId("chart-copilot-tools-tile-1"),
-  ).toContainText("80 tools");
-  await expect(
-    copilotPanel.getByTestId("chart-copilot-vision-tile-1"),
+    dockedCopilot.getByTestId("chart-copilot-context-tile-1"),
   ).toBeVisible();
-  await expect(
-    copilotPanel.getByTestId("chart-copilot-new-tile-1"),
-  ).toBeVisible();
-  await expect(
-    copilotPanel.getByTestId("chart-copilot-automate-tile-1"),
-  ).toBeVisible();
-  await expect(
-    copilotPanel.getByTestId("chart-copilot-grid-tile-1"),
-  ).toBeVisible();
-  await expect(copilotPanel).toContainText("RSI 14");
-  await expect(copilotPanel).toContainText("ATR");
-  await copilotPanel.getByTestId("chart-copilot-apply-tile-1").click();
-  if (isMobile) {
-    await page.getByTestId("trade-mobile-tab-ticket").click();
-  }
-  await expect(
-    ticketCheck.getByLabel("Entry price", { exact: true }),
-  ).not.toHaveValue("");
-  await page.getByTestId("right-dock-tab-copilot").click();
-  if (isMobile) {
-    await page.getByTestId("trade-mobile-tab-more").click();
-  }
-  await expect(copilotPanel).toBeVisible();
-  await copilotPanel
-    .getByRole("button", { name: "Close", exact: true })
-    .click();
-  await expect(copilotPanel).toBeHidden();
   await page.getByTestId("right-dock-tab-trade").click();
   if (isMobile) {
     await page.getByTestId("trade-mobile-tab-chart").click();
   }
-  if (isMobile) {
-    await page.getByTestId("trade-mobile-tab-chart").click();
+  // Dismiss range selection cleanly.
+  if (await rangeMenu.isVisible()) {
+    await rangeMenu.getByTestId("chart-ai-range-close-tile-1").click();
   }
 
   // Select #mine-style multi-indicator Strategies checkbox popover on tile-1, toggle canvas legend Eye/X, right-click menu & CSV upload modal.
@@ -1810,7 +1828,7 @@ test("PR 5C.3: Smooth Drawing Engine, Live Indicators & Settings, Scales, DOM Ve
   page,
   isMobile,
 }) => {
-  test.setTimeout(90000);
+  test.setTimeout(150000);
   page.setDefaultTimeout(12000);
   await stop();
   await start(true, "127.0.0.1:0", "local", false);
@@ -1887,14 +1905,27 @@ test("PR 5C.3: Smooth Drawing Engine, Live Indicators & Settings, Scales, DOM Ve
   }
 
   if (!isMobile) {
-    // 1. Bottom price-axis scale micro-bar (Log / % / Inv) + subtle monochrome live watermark + bar countdown
+    // 1. Dedicated Chart Bottom Footer Bar below chart stage (range presets + live clock + % | log | auto | inv) + subtle monochrome live watermark + bar countdown
     await expect(
       tile1.getByTestId("chart-watermark-brand-tile-1"),
     ).toBeVisible();
     await expect(tile1.getByTestId("chart-bar-countdown-tile-1")).toHaveText(
       /\d+:\d{2}|\d+d \d{2}h/,
     );
-    await tile1.locator(".trade-tile-canvas").hover();
+    const chartFooter = tile1.getByTestId("chart-footer-tile-1");
+    await expect(chartFooter).toBeVisible();
+    const stageBox = await tile1.locator(".trade-tile-stage").boundingBox();
+    const footerBox = await chartFooter.boundingBox();
+    expect(stageBox).not.toBeNull();
+    expect(footerBox).not.toBeNull();
+    expect(footerBox!.y).toBeGreaterThanOrEqual(
+      stageBox!.y + stageBox!.height - 2,
+    );
+    await expect(tile1.getByTestId("chart-footer-clock-tile-1")).toHaveText(
+      /\d{2}:\d{2}:\d{2} \(UTC/,
+    );
+    await tile1.getByTestId("chart-range-preset-1m-tile-1").click();
+    await tile1.getByTestId("chart-range-preset-all-tile-1").click();
     for (const scaleKey of ["log", "pct", "inv"] as const) {
       const btn = tile1.getByTestId(`chart-scale-${scaleKey}-tile-1`);
       await expect(btn).toBeVisible();

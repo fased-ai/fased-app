@@ -2319,3 +2319,63 @@ func TestAgentV2DelegateToAgentAndRecursionGuard(t *testing.T) {
 		t.Fatal("expected nested delegation to be rejected")
 	}
 }
+
+func TestAgentV2HiddenChartContextInjectedWithoutPollutingUserMessage(t *testing.T) {
+	t.Parallel()
+	s := fixtureStore(t)
+	conn := saveTestConnection(t, s)
+	var capturedInstructions string
+	s.agentV2TransportOverride = aiTestTransport(func(r *http.Request) (*http.Response, error) {
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			Instructions string `json:"instructions"`
+		}
+		_ = json.Unmarshal(body, &req)
+		capturedInstructions = req.Instructions
+		return sseHTTPResponse(
+			`event: response.created`,
+			`data: {"type":"response.created","response":{"id":"hc_1"}}`,
+			``,
+			`event: response.output_text.delta`,
+			`data: {"type":"response.output_text.delta","delta":"Price rallied +4.2% on rising volume."}`,
+			``,
+			`event: response.completed`,
+			`data: {"type":"response.completed","response":{"id":"hc_1","status":"completed","usage":{"input_tokens":40,"output_tokens":12}}}`,
+		), nil
+	})
+
+	created, err := s.CreateThread(t.Context(), "trading-analyst", "BTC 1h Copilot", conn.Ref, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.RunAgentV2Turn(t.Context(), created.ID, AgentV2PromptInput{
+		Content:       "Explain this price move",
+		HiddenContext: "Selected Range: BTC 1h 2026-12-09 15:30 -> 2026-12-13 02:15 (+4.20%) | Active Indicators: EMA20=48100, RSI14=61.4",
+		ConnectionRef: conn.Ref,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(capturedInstructions, "active_chart_telemetry") || !strings.Contains(capturedInstructions, "EMA20=48100") {
+		t.Fatalf("expected hidden chart telemetry injected into provider instructions, got %q", capturedInstructions)
+	}
+	var userMsg *AgentV2Message
+	for i := range res.Messages {
+		if res.Messages[i].Role == "user" {
+			userMsg = &res.Messages[i]
+			break
+		}
+	}
+	if userMsg == nil {
+		t.Fatalf("expected persisted user message, got %+v", res.Messages)
+	}
+	if userMsg.Content != "Explain this price move" {
+		t.Fatalf("user message must stay clean without raw hidden context, got %q", userMsg.Content)
+	}
+
+	// Verify >12 KiB hidden context is cleanly truncated without error.
+	oversized := strings.Repeat("X", agentV2MaxHiddenContextBytes+512)
+	if got := sanitizeAgentV2HiddenContext(oversized); len(got) > agentV2MaxHiddenContextBytes {
+		t.Fatalf("expected hidden context <= %d bytes, got %d", agentV2MaxHiddenContextBytes, len(got))
+	}
+}

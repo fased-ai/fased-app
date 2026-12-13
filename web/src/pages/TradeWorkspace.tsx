@@ -5752,6 +5752,7 @@ export function TradeWorkspace() {
               prompt,
             })
           }
+          onAddOrFocusPane={handleAddOrFocusPane}
           onAccountChange={(nextId) => setSelectedAccountId(nextId)}
           onManageWallets={() =>
             navigate(

@@ -47,6 +47,22 @@ export interface PlanTwapOverlay {
   avgFillPrice?: number;
 }
 
+export interface ClosedTradeBadge {
+  id: string;
+  time: number;
+  barTime: number;
+  price: number;
+  side: "buy" | "sell";
+  actionLabel: string;
+  quantity: number;
+  pnlUsd?: number;
+}
+
+export interface ChartAiRangeSelection {
+  startTime: number;
+  endTime: number;
+}
+
 export interface ChartDrawingsOverlayState {
   drawings: ChartDrawing[];
   selectedId: string | null;
@@ -60,6 +76,9 @@ export interface ChartDrawingsOverlayState {
   } | null;
   measureBox: { p1: DrawingTimePoint; p2: DrawingTimePoint } | null;
   zoomBox?: { x1: number; y1: number; x2: number; y2: number } | null;
+  aiRange?: ChartAiRangeSelection | null;
+  closedTradeBadges?: ClosedTradeBadge[];
+  hoveredBadgeId?: string | null;
   candles: Candle[];
   formatPrice: (price: number) => string;
   calendarEvents?: EconomicCalendarEvent[];
@@ -186,6 +205,60 @@ function drawRoundedRect(
   ctx.arcTo(x, y + h, x, y, rad);
   ctx.arcTo(x, y, x + w, y, rad);
   ctx.closePath();
+}
+
+export function computeClosedTradeBadgeScreenPositions(
+  badges: readonly ClosedTradeBadge[],
+  ts: { timeToCoordinate: (time: Time) => number | null },
+  series: { priceToCoordinate: (price: number) => number | null },
+  candles: readonly Candle[],
+  viewportHeight: number,
+): Array<{ badge: ClosedTradeBadge; x: number; y: number }> {
+  if (!badges.length) return [];
+  const barByTime = new Map<number, Candle>();
+  for (const c of candles) barByTime.set(c.time, c);
+  const stackCountByBar = new Map<number, number>();
+  const out: Array<{ badge: ClosedTradeBadge; x: number; y: number }> = [];
+  for (const badge of badges) {
+    const x = projectTimeToX(ts, candles, badge.barTime);
+    if (x === null) continue;
+    const bar = barByTime.get(badge.barTime);
+    const anchorPrice = bar ? bar.high : badge.price;
+    const baseY = series.priceToCoordinate(anchorPrice);
+    if (baseY === null) continue;
+    const stackIdx = stackCountByBar.get(badge.barTime) ?? 0;
+    stackCountByBar.set(badge.barTime, stackIdx + 1);
+    const y = Math.max(
+      14,
+      Math.min(viewportHeight - 16, Number(baseY) - 16 - stackIdx * 17),
+    );
+    out.push({ badge, x: Number(x), y });
+  }
+  return out;
+}
+
+function formatAxisRangeStamp(unixSec: number): string {
+  const d = new Date(unixSec * 1000);
+  const wd = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.getDay()];
+  const mon = [
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+  ][d.getMonth()];
+  const dd = String(d.getDate()).padStart(2, "0");
+  const yy = String(d.getFullYear()).slice(-2);
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${wd} ${dd} ${mon} '${yy} ${hh}:${mm}`;
 }
 
 /**
@@ -798,6 +871,108 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
             context.setLineDash([4, 3]);
             context.strokeRect(zx, zy, zw, zh);
             context.setLineDash([]);
+            context.restore();
+          }
+
+          // 0e. Render interactive AI Chart Range Selection highlight band + draggable edge handles.
+          if (st.aiRange) {
+            const rStart = Math.min(st.aiRange.startTime, st.aiRange.endTime);
+            const rEnd = Math.max(st.aiRange.startTime, st.aiRange.endTime);
+            const rx1 = projectTimeToX(ts, st.candles, rStart);
+            const rx2 = projectTimeToX(ts, st.candles, rEnd);
+            if (rx1 !== null && rx2 !== null) {
+              const leftX = Math.min(Number(rx1), Number(rx2));
+              const rightX = Math.max(Number(rx1), Number(rx2));
+              const bandW = Math.max(4, rightX - leftX);
+              context.save();
+              const grad = context.createLinearGradient(0, 0, 0, h);
+              grad.addColorStop(0, colors.cyan);
+              grad.addColorStop(1, colors.coral);
+              context.fillStyle = grad;
+              context.globalAlpha = 0.11;
+              context.fillRect(leftX, 0, bandW, h);
+
+              context.strokeStyle = colors.cyan;
+              context.globalAlpha = 0.88;
+              context.lineWidth = 1.5;
+              context.beginPath();
+              context.moveTo(leftX, 0);
+              context.lineTo(leftX, h);
+              context.moveTo(rightX, 0);
+              context.lineTo(rightX, h);
+              context.stroke();
+
+              // Draggable vertical pill handles at vertical midpoint
+              const midY = Math.max(36, Math.min(h - 36, h * 0.48));
+              for (const hx of [leftX, rightX]) {
+                if (hx < -12 || hx > w + 12) continue;
+                drawRoundedRect(context, hx - 5, midY - 9, 10, 18, 4);
+                context.fillStyle = colors.surface;
+                context.globalAlpha = 0.96;
+                context.fill();
+                context.strokeStyle = colors.cyan;
+                context.lineWidth = 1.5;
+                context.stroke();
+              }
+
+              // Bottom axis range timestamp pills
+              context.font = "600 10px ui-monospace, SFMono-Regular, monospace";
+              for (const [hx, tsVal] of [
+                [leftX, rStart],
+                [rightX, rEnd],
+              ] as const) {
+                if (hx < -40 || hx > w + 40) continue;
+                const label = formatAxisRangeStamp(tsVal);
+                const pw = context.measureText(label).width + 12;
+                const ph = 18;
+                const px = Math.max(4, Math.min(w - pw - 4, hx - pw / 2));
+                const py = Math.max(4, h - ph - 4);
+                drawRoundedRect(context, px, py, pw, ph, 4);
+                context.fillStyle = colors.surface;
+                context.globalAlpha = 0.96;
+                context.fill();
+                context.strokeStyle = colors.cyan;
+                context.lineWidth = 1;
+                context.stroke();
+                context.fillStyle = colors.text;
+                context.textBaseline = "middle";
+                context.fillText(label, px + 6, py + ph / 2);
+              }
+              context.restore();
+            }
+          }
+
+          // 0f. Render compact circular B/S closed & live fill badges stacked cleanly above bars.
+          if (st.closedTradeBadges && st.closedTradeBadges.length > 0) {
+            const placed = computeClosedTradeBadgeScreenPositions(
+              st.closedTradeBadges,
+              ts,
+              series,
+              st.candles,
+              h,
+            );
+            context.save();
+            context.font = "700 9.5px ui-sans-serif, system-ui, sans-serif";
+            context.textAlign = "center";
+            context.textBaseline = "middle";
+            for (const item of placed) {
+              if (item.x < -12 || item.x > w + 12) continue;
+              const isBuy = item.badge.side === "buy";
+              const isHover = item.badge.id === st.hoveredBadgeId;
+              const rad = isHover ? 8.5 : 7.5;
+              context.beginPath();
+              context.arc(item.x, item.y, rad, 0, Math.PI * 2);
+              context.fillStyle = isBuy ? colors.ok : colors.danger;
+              context.globalAlpha = isHover ? 1 : 0.94;
+              context.fill();
+              if (isHover) {
+                context.strokeStyle = colors.text;
+                context.lineWidth = 1.4;
+                context.stroke();
+              }
+              context.fillStyle = "#FFFFFF";
+              context.fillText(isBuy ? "B" : "S", item.x, item.y + 0.5);
+            }
             context.restore();
           }
 

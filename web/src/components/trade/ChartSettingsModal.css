@@ -510,7 +510,7 @@ dialog.dialog.chart-settings-modal > .dialog-heading {
   border: 0;
   border-radius: var(--radius-xs);
   background: var(--shell-primary);
-  color: var(--shell-primary-ink);
+  color: var(--shell-primary-text);
   font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
@@ -544,7 +544,7 @@ dialog.dialog.chart-settings-modal > .dialog-heading {
   border: 0;
   border-radius: var(--radius-xs);
   background: var(--shell-primary);
-  color: var(--shell-primary-ink);
+  color: var(--shell-primary-text);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;

@@ -3990,4 +3990,25 @@ export const trCopy: Record<string, string> = {
   "Click end point · Esc": "Bitiş noktasına tıklayın · Esc",
   "Click or drag start → end · Esc":
     "Başlangıç → bitiş için tıklayın veya sürükleyin · Esc",
+  "AI Copilot — select chart range": "AI Yardımcı — grafik aralığı seç",
+  "Explain this price move": "Bu fiyat hareketini açıkla",
+  "Find events behind this move": "Bu hareketin arkasındaki olayları bul",
+  "Analyze technicals in this area": "Bu alandaki teknikleri analiz et",
+  "Ask about this range...": "Bu aralık hakkında sor...",
+  "Chart range": "Grafik aralığı",
+  "Timezone — open chart settings": "Saat dilimi — grafik ayarlarını aç",
+  "Dock beside Trade": "Trade yanına sabitle",
+  "Clear range": "Aralığı temizle",
+  "Select range": "Aralık seç",
+  "Connect an AI provider": "Bir AI sağlayıcısı bağla",
+  "Connect an AI provider in Data & APIs first":
+    "Önce Veri ve API'ler bölümünden bir AI sağlayıcısı bağlayın",
+  "Ask anything about the highlighted chart range:":
+    "Seçili grafik aralığı hakkında istediğiniz her şeyi sorun:",
+  "Highlight a range on the chart or ask about active indicators, layers, and news:":
+    "Grafikte bir aralık seçin veya aktif göstergeler, katmanlar ve haberler hakkında sorun:",
+  "Link an AI provider in Data & APIs to analyze selected chart ranges, active indicators, strategies, and news catalysts.":
+    "Seçili grafik aralıklarını, aktif göstergeleri, stratejileri ve haber katalizörlerini analiz etmek için Veri ve API'ler bölümünden bir AI sağlayıcısı bağlayın.",
+  "Selected range, active indicators, layers, news & positions are injected automatically":
+    "Seçili aralık, aktif göstergeler, katmanlar, haberler ve pozisyonlar otomatik olarak eklenir",
 };

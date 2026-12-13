@@ -48,7 +48,7 @@ export const TRADE_PANE_CATALOG: readonly TradePaneCatalogEntry[] = [
   },
   {
     id: "ticket",
-    labelKey: "Ticket",
+    labelKey: "Trade",
     descriptionKey: "Order ticket with leverage, brackets & fast-lane routing",
     group: "trading",
   },

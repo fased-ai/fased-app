@@ -6,6 +6,11 @@ import {
   useRef,
   useState,
 } from "react";
+import type { ChartAiRangeSelection } from "./chart-drawings-primitive";
+import type {
+  ChartCopilotPendingQuery,
+  ChartCopilotTelemetryPacket,
+} from "./chart-copilot";
 import { lazyWithRetry } from "../../lib/chunk-recovery";
 import { CandlestickChart, Play } from "../../icons";
 import {
@@ -255,6 +260,7 @@ export function TradeTerminalGrid({
   onOpenJournal,
   onOpenNews,
   onOpenCopilotChat,
+  onAddOrFocusPane,
   onOpenWorkflowGrid,
   onOpenUploadData,
   onAccountChange,
@@ -523,6 +529,7 @@ export function TradeTerminalGrid({
   onOpenJournal: () => void;
   onOpenNews: () => void;
   onOpenCopilotChat?: (title: string, prompt: string) => void;
+  onAddOrFocusPane?: (paneId: FreeformPaneId) => void;
   onOpenWorkflowGrid?: () => void;
   onOpenUploadData?: (target: {
     venue: string;
@@ -575,8 +582,13 @@ export function TradeTerminalGrid({
     signals: ScriptSignalMarker[];
     livePositionSummary?: string;
     replayActive: boolean;
+    telemetry?: ChartCopilotTelemetryPacket;
+    aiRange?: ChartAiRangeSelection | null;
     captureChartImage?: () => Promise<AgentV2ImageAttachment | null>;
   } | null>(null);
+  const [dockedCopilotQuery, setDockedCopilotQuery] =
+    useState<ChartCopilotPendingQuery | null>(null);
+  const [aiRangeToggleNonce, setAiRangeToggleNonce] = useState(0);
   const activeTileIdRef = useRef(activeTile?.id);
   activeTileIdRef.current = activeTile?.id;
   const handleActiveChartDataChange = useCallback(
@@ -586,6 +598,8 @@ export function TradeTerminalGrid({
       signals: ScriptSignalMarker[];
       livePositionSummary?: string;
       replayActive: boolean;
+      telemetry?: ChartCopilotTelemetryPacket;
+      aiRange?: ChartAiRangeSelection | null;
       captureChartImage?: () => Promise<AgentV2ImageAttachment | null>;
     }) => {
       if (data.tileId !== activeTileIdRef.current) return;
@@ -595,7 +609,11 @@ export function TradeTerminalGrid({
         prev.candles === data.candles &&
         prev.signals === data.signals &&
         prev.livePositionSummary === data.livePositionSummary &&
-        prev.replayActive === data.replayActive
+        prev.replayActive === data.replayActive &&
+        prev.telemetry?.badgeLabel === data.telemetry?.badgeLabel &&
+        prev.telemetry?.hiddenContext === data.telemetry?.hiddenContext &&
+        prev.aiRange?.startTime === data.aiRange?.startTime &&
+        prev.aiRange?.endTime === data.aiRange?.endTime
           ? prev
           : data,
       );
@@ -726,6 +744,24 @@ export function TradeTerminalGrid({
           rightDockTab === "copilot" &&
           tile.id === activeTile?.id
         }
+        onSubmitCopilotQuery={(query) => {
+          const dockedInCompact =
+            !freeform && rightDockOpen && rightDockTab === "copilot";
+          if (dockedInCompact) {
+            setDockedCopilotQuery(query);
+            return true;
+          }
+          return false;
+        }}
+        onDockCopilotToTrade={() => {
+          if (freeform && onAddOrFocusPane) {
+            onAddOrFocusPane("copilot");
+          } else {
+            if (!rightDockOpen) onToggleRightDockOpen();
+            if (rightDockTab !== "copilot") onSelectRightDockTab("copilot");
+          }
+        }}
+        aiRangeToggleNonce={aiRangeToggleNonce}
         drawingsLocked={drawingsLocked}
         drawingsHidden={drawingsHidden}
         onToggleDrawingsLocked={() => setDrawingsLocked((prev) => !prev)}
@@ -1010,7 +1046,7 @@ export function TradeTerminalGrid({
   const freeformTitles = useMemo<Record<FreeformPaneId, string>>(
     () => ({
       chart: t("Chart"),
-      ticket: t("Ticket"),
+      ticket: t("Trade"),
       positions: t("Positions"),
       orderbook: isSolanaActive ? t("Audit") : t("Orderbook"),
       tape: isSolanaActive ? t("Swaps") : t("Tape"),
@@ -1066,6 +1102,17 @@ export function TradeTerminalGrid({
             ? activeChartData.candles
             : []
         }
+        aiRange={
+          activeChartData?.tileId === activeTile.id
+            ? (activeChartData.aiRange ?? null)
+            : null
+        }
+        activeContext={
+          activeChartData?.tileId === activeTile.id
+            ? (activeChartData.telemetry ?? null)
+            : null
+        }
+        pendingQuery={dockedCopilotQuery}
         drawings={activeDrawings}
         scriptName={activeScriptMeta?.name}
         scriptSignals={
@@ -1084,6 +1131,8 @@ export function TradeTerminalGrid({
             ? activeChartData.livePositionSummary
             : undefined
         }
+        onToggleRangeSelect={() => setAiRangeToggleNonce((n) => n + 1)}
+        onClearRange={() => setAiRangeToggleNonce((n) => n + 1)}
         onClose={onToggleRightDockOpen}
         onPickPrice={onPickPrice}
         onPrefillBracketOrder={onPrefillBracketOrder}
@@ -1423,7 +1472,7 @@ export function TradeTerminalGrid({
   if (!isMobileViewport && !isZeroState && !feedsChecking) {
     const compactRightTitle =
       rightDockTab === "trade"
-        ? t("Ticket")
+        ? t("Trade")
         : rightDockTab === "orderflow"
           ? isSolanaActive
             ? t("Token")
@@ -1489,7 +1538,7 @@ export function TradeTerminalGrid({
         {(
           [
             { id: "chart", label: "Chart" },
-            { id: "ticket", label: "Ticket" },
+            { id: "ticket", label: "Trade" },
             { id: "positions", label: "Positions" },
             { id: "flow", label: isSolanaActive ? "Token" : "Book" },
             { id: "more", label: "More" },
