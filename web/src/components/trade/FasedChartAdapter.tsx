@@ -53,7 +53,9 @@ import {
   matchInstrumentSymbol,
   normalizeCrossVenueBase,
   type Candle,
+  type ChartCursorStyle,
   type ChartDrawing,
+  type ChartDrawingKind,
   type ChartPriceScaleMode,
   type ChartSeriesStyle,
   type ChartTaskOverlay,
@@ -64,6 +66,7 @@ import {
   type EstimatedLiqMapSnapshot,
   type FootprintBar,
   type LiquidationEvent,
+  type MagnetMode,
   type OptionsGEXSnapshot,
   type OrderbookHeatmap,
   type PaperOrderPreview,
@@ -87,6 +90,14 @@ import {
   type PlanTwapOverlay,
 } from "./chart-drawings-primitive";
 import { getDrawingStyle, resolveDrawingSwatchColor } from "./drawing-styles";
+import { getDrawingToolSpec, type TradingStampId } from "./drawing-catalog";
+import {
+  computeFibTimeZones,
+  getDrawingPoints,
+  setDrawingPointAt,
+  shiftDrawingAllPoints,
+  thinFreehandPoints,
+} from "./drawing-geometry";
 import { LAYER_STYLES_CHANGED_EVENT } from "./layer-styles";
 import { computeVolumeProfile, type VolumeProfileMode } from "./volume-profile";
 import {
@@ -97,7 +108,6 @@ import {
   normalizeRiskRewardPoints,
   snapPriceToCandleOHLC,
   stepAnchoredVWAP,
-  updateDrawingPoint,
   type AnchoredVWAPState,
   type DrawingTimePoint,
   type MeasureDelta,
@@ -124,6 +134,8 @@ export type ChartAdapterHandle = {
   takeScreenshot: () => HTMLCanvasElement | null;
   focusTimeRange: (fromSec: number, toSec: number) => void;
   priceToY: (price: number) => number | null;
+  finishPendingDrawing?: () => boolean;
+  cancelPendingDrawing?: () => boolean;
 };
 
 export interface ChartLineModifyRequest {
@@ -584,6 +596,9 @@ export function FasedChartAdapter({
   candles,
   tool,
   magnet = false,
+  magnetMode,
+  cursorStyle = "crosshair",
+  activeStamp = "star",
   drawingsLocked = false,
   stayInDrawingMode = false,
   selectedDrawingId = null,
@@ -639,6 +654,7 @@ export function FasedChartAdapter({
   onClickPrice,
   onLoadMoreHistory,
   onAddDrawing,
+  onDeleteDrawing,
   onUpdateDrawing,
   onUpdateDrawingFull,
   onSelectDrawing,
@@ -666,6 +682,9 @@ export function FasedChartAdapter({
   candles: Candle[];
   tool: DrawingToolMode;
   magnet?: boolean;
+  magnetMode?: MagnetMode;
+  cursorStyle?: ChartCursorStyle;
+  activeStamp?: TradingStampId;
   drawingsLocked?: boolean;
   stayInDrawingMode?: boolean;
   selectedDrawingId?: string | null;
@@ -721,12 +740,13 @@ export function FasedChartAdapter({
   onClickPrice?: (price: number) => void;
   onLoadMoreHistory?: (earliestTimeSec: number) => void;
   onAddDrawing: (d: ChartDrawing) => void;
+  onDeleteDrawing?: (id: string) => void;
   onUpdateDrawing?: (id: string, newPrice: number) => void;
   onUpdateDrawingFull?: (d: ChartDrawing) => void;
   onSelectDrawing?: (id: string | null) => void;
   onMeasureChange?: (readout: MeasureDelta | null) => void;
   onCompleteDrawing?: () => void;
-  onDrawingStageChange?: (stage: 0 | 1 | 2) => void;
+  onDrawingStageChange?: (stage: number) => void;
   onScaleLayoutChange?: () => void;
   onRequestModifyLine?: (req: ChartLineModifyRequest) => void;
   onAddPaperOrder: (o: PaperOrderPreview) => void;
@@ -830,7 +850,7 @@ export function FasedChartAdapter({
   const activeHandleDragRef = useRef<{
     orig: ChartDrawing;
     current: ChartDrawing;
-    handle: "p1" | "p2" | "p3";
+    handleIdx: number;
     pointerId: number;
   } | null>(null);
   const activeBodyDragRef = useRef<{
@@ -849,11 +869,31 @@ export function FasedChartAdapter({
     dragged: boolean;
     pointerId: number;
   } | null>(null);
+  const freehandDragRef = useRef<{
+    tool: "brush" | "highlighter";
+    raw: Array<{ x: number; y: number; time: number; price: number }>;
+    pointerId: number;
+  } | null>(null);
+  const zoomBoxDragRef = useRef<{
+    startX: number;
+    startY: number;
+    curX: number;
+    curY: number;
+    pointerId: number;
+  } | null>(null);
+  const zoomBoxRef = useRef<{
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+  } | null>(null);
+  const pendingPointsRef = useRef<DrawingTimePoint[]>([]);
   const ghostDraftRef = useRef<{
     kind: DrawingToolMode;
     p1: DrawingTimePoint;
     p2: DrawingTimePoint;
     p3?: DrawingTimePoint;
+    points?: DrawingTimePoint[];
   } | null>(null);
   const pendingChannelRef = useRef<{
     p1: DrawingTimePoint;
@@ -898,8 +938,14 @@ export function FasedChartAdapter({
 
   const toolRef = useRef(tool);
   toolRef.current = tool;
-  const magnetRef = useRef(magnet);
-  magnetRef.current = magnet;
+  const effectiveMagnetMode: MagnetMode =
+    magnetMode ?? (magnet ? "strong" : "off");
+  const magnetModeRef = useRef<MagnetMode>(effectiveMagnetMode);
+  magnetModeRef.current = effectiveMagnetMode;
+  const cursorStyleRef = useRef<ChartCursorStyle>(cursorStyle);
+  cursorStyleRef.current = cursorStyle;
+  const activeStampRef = useRef<TradingStampId>(activeStamp);
+  activeStampRef.current = activeStamp;
   const drawingsLockedRef = useRef(drawingsLocked);
   drawingsLockedRef.current = drawingsLocked;
   const stayInDrawingModeRef = useRef(stayInDrawingMode);
@@ -916,6 +962,7 @@ export function FasedChartAdapter({
     onClickPrice,
     onLoadMoreHistory,
     onAddDrawing,
+    onDeleteDrawing,
     onUpdateDrawing,
     onUpdateDrawingFull,
     onSelectDrawing,
@@ -935,6 +982,7 @@ export function FasedChartAdapter({
     onClickPrice,
     onLoadMoreHistory,
     onAddDrawing,
+    onDeleteDrawing,
     onUpdateDrawing,
     onUpdateDrawingFull,
     onSelectDrawing,
@@ -952,7 +1000,11 @@ export function FasedChartAdapter({
   useEffect(() => {
     pendingAnchorRef.current = null;
     pendingChannelRef.current = null;
+    pendingPointsRef.current = [];
     pointerDragCreateRef.current = null;
+    freehandDragRef.current = null;
+    zoomBoxDragRef.current = null;
+    zoomBoxRef.current = null;
     measureDragRef.current = null;
     ghostDraftRef.current = null;
     measureAnchorRef.current = null;
@@ -963,7 +1015,9 @@ export function FasedChartAdapter({
     }
     const ch = chartRef.current;
     const hostEl = hostRef.current;
-    const drawingActive = tool !== "none" && !drawingsLocked;
+    const drawingActive =
+      tool !== "none" &&
+      (!drawingsLocked || tool === "measure" || tool === "zoom_box");
     if (ch) {
       ch.applyOptions(
         drawingActive
@@ -984,13 +1038,26 @@ export function FasedChartAdapter({
       );
     }
     if (hostEl) {
-      hostEl.style.cursor = drawingActive ? "crosshair" : "";
+      if (tool === "zoom_box") {
+        hostEl.style.cursor = "zoom-in";
+      } else if (tool === "eraser") {
+        hostEl.style.cursor = "not-allowed";
+      } else if (drawingActive) {
+        hostEl.style.cursor = "crosshair";
+      } else if (cursorStyle === "arrow") {
+        hostEl.style.cursor = "default";
+      } else if (cursorStyle === "dot") {
+        hostEl.style.cursor = "cell";
+      } else {
+        hostEl.style.cursor = "";
+      }
     }
     drawingsOverlayRef.current?.setState({
       drawings: drawingsRef.current,
       selectedId: selectedDrawingIdRef.current ?? null,
       ghostDraft: null,
       measureBox: measureBoxRef.current,
+      zoomBox: null,
       candles: candlesRef.current,
       formatPrice: (p) =>
         priceModeRef.current === "mcap"
@@ -998,7 +1065,7 @@ export function FasedChartAdapter({
           : formatMarketPrice(p),
       taskOverlays: taskOverlaysRef.current,
     });
-  }, [tool, drawingsLocked]);
+  }, [tool, drawingsLocked, cursorStyle]);
 
   useEffect(() => {
     const el = hostRef.current;
@@ -1084,6 +1151,7 @@ export function FasedChartAdapter({
           null,
         ghostDraft: ghostDraftRef.current,
         measureBox: measureBoxRef.current,
+        zoomBox: zoomBoxRef.current,
         candles: candlesRef.current,
         formatPrice: (pr) =>
           priceModeRef.current === "mcap"
@@ -1268,9 +1336,21 @@ export function FasedChartAdapter({
       if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) {
         return null;
       }
-      const snappedRaw = magnetRef.current
-        ? snapPriceToCandleOHLC(candlesRef.current, timeSec, raw)
-        : raw;
+      const mode = magnetModeRef.current;
+      let snappedRaw: number = raw;
+      if (mode === "strong") {
+        snappedRaw = snapPriceToCandleOHLC(candlesRef.current, timeSec, raw);
+      } else if (mode === "weak") {
+        const candidate = snapPriceToCandleOHLC(
+          candlesRef.current,
+          timeSec,
+          raw,
+        );
+        const cy = ser.priceToCoordinate(candidate);
+        if (typeof cy === "number" && Math.abs(cy - localY) <= 14) {
+          snappedRaw = candidate;
+        }
+      }
       const { precision } = pricePrecisionFor(snappedRaw);
       return Number(snappedRaw.toFixed(precision));
     };
@@ -1297,34 +1377,27 @@ export function FasedChartAdapter({
     const findHitSelectedHandle = (
       x: number,
       y: number,
-    ): { drawing: ChartDrawing; handle: "p1" | "p2" | "p3" } | null => {
+    ): { drawing: ChartDrawing; handleIdx: number } | null => {
       const ser = candleSeriesRef.current;
       if (!ser || drawingsLockedRef.current) return null;
       const selId = selectedDrawingIdRef.current;
       if (!selId) return null;
       const sel = drawingsRef.current.find((d) => d.id === selId);
       if (!sel) return null;
+      if (sel.kind === "brush" || sel.kind === "highlighter") return null;
       const ts = chart.timeScale();
-      const candidates: {
-        handle: "p1" | "p2" | "p3";
-        pt?: DrawingTimePoint;
-      }[] = [
-        { handle: "p1", pt: sel.p1 },
-        { handle: "p2", pt: sel.p2 },
-        { handle: "p3", pt: sel.p3 },
-      ];
-      let best: { drawing: ChartDrawing; handle: "p1" | "p2" | "p3" } | null =
-        null;
+      const pts = getDrawingPoints(sel);
+      let best: { drawing: ChartDrawing; handleIdx: number } | null = null;
       let bestDist = 11;
-      for (const c of candidates) {
-        if (!c.pt) continue;
-        const hx = projectTimeToX(ts, candlesRef.current, c.pt.time);
-        const hy = ser.priceToCoordinate(c.pt.price);
+      for (let i = 0; i < pts.length; i++) {
+        const pt = pts[i];
+        const hx = projectTimeToX(ts, candlesRef.current, pt.time);
+        const hy = ser.priceToCoordinate(pt.price);
         if (hx === null || hy === null) continue;
         const dist = Math.hypot(Number(hx) - x, Number(hy) - y);
         if (dist <= bestDist) {
           bestDist = dist;
-          best = { drawing: sel, handle: c.handle };
+          best = { drawing: sel, handleIdx: i };
         }
       }
       return best;
@@ -1355,23 +1428,33 @@ export function FasedChartAdapter({
       const ts = chart.timeScale();
       for (let i = drawingsRef.current.length - 1; i >= 0; i--) {
         const d = drawingsRef.current[i];
-        const pts = [d.p1, d.p2, d.p3].filter((pt): pt is DrawingTimePoint =>
-          Boolean(pt),
-        );
+        const pts = getDrawingPoints(d);
+        const screenPts: Array<{ x: number; y: number }> = [];
         for (const pt of pts) {
           const hx = projectTimeToX(ts, candlesRef.current, pt.time);
           const hy = ser.priceToCoordinate(pt.price);
           if (hx !== null && hy !== null) {
-            const dist = Math.hypot(Number(hx) - x, Number(hy) - y);
+            const nx = Number(hx);
+            const ny = Number(hy);
+            screenPts.push({ x: nx, y: ny });
+            const dist = Math.hypot(nx - x, ny - y);
             if (dist <= 11) return d.id;
-            if (d.kind === "text") {
-              if (
-                x >= Number(hx) &&
-                x <= Number(hx) + 140 &&
-                Math.abs(y - Number(hy)) <= 14
-              ) {
+            if (
+              d.kind === "text" ||
+              d.kind === "price_label" ||
+              d.kind === "pin_note"
+            ) {
+              if (x >= nx - 8 && x <= nx + 160 && Math.abs(y - ny) <= 16) {
                 return d.id;
               }
+            }
+            if (
+              (d.kind === "stamp" ||
+                d.kind === "arrow_up" ||
+                d.kind === "arrow_down") &&
+              dist <= 16
+            ) {
+              return d.id;
             }
           }
         }
@@ -1379,6 +1462,137 @@ export function FasedChartAdapter({
           const py = ser.priceToCoordinate(d.p1.price);
           if (typeof py === "number" && Math.abs(py - y) <= 7) {
             return d.id;
+          }
+        }
+        if (d.kind === "hray" && screenPts.length >= 1) {
+          if (x >= screenPts[0].x - 6 && Math.abs(y - screenPts[0].y) <= 8) {
+            return d.id;
+          }
+        }
+        if (d.kind === "vline" && screenPts.length >= 1) {
+          if (Math.abs(x - screenPts[0].x) <= 8) {
+            return d.id;
+          }
+        }
+        if (d.kind === "crossline" && screenPts.length >= 1) {
+          if (
+            Math.abs(x - screenPts[0].x) <= 8 ||
+            Math.abs(y - screenPts[0].y) <= 8
+          ) {
+            return d.id;
+          }
+        }
+        if (d.kind === "fib_time" && d.p2) {
+          for (const z of computeFibTimeZones(d.p1.time, d.p2.time)) {
+            const zx = projectTimeToX(ts, candlesRef.current, z.time);
+            if (zx !== null && Math.abs(Number(zx) - x) <= 7) {
+              return d.id;
+            }
+          }
+        }
+        if (d.kind === "circle" && screenPts.length >= 2) {
+          const rad = Math.max(
+            4,
+            Math.hypot(
+              screenPts[1].x - screenPts[0].x,
+              screenPts[1].y - screenPts[0].y,
+            ),
+          );
+          const distCenter = Math.hypot(x - screenPts[0].x, y - screenPts[0].y);
+          if (
+            Math.abs(distCenter - rad) <= 9 ||
+            (d.id === selectedDrawingIdRef.current && distCenter <= rad)
+          ) {
+            return d.id;
+          }
+        }
+        if (d.kind === "ellipse" && screenPts.length >= 2) {
+          const cx = (screenPts[0].x + screenPts[1].x) / 2;
+          const cy = (screenPts[0].y + screenPts[1].y) / 2;
+          const rx = Math.max(4, Math.abs(screenPts[1].x - screenPts[0].x) / 2);
+          const ry = Math.max(4, Math.abs(screenPts[1].y - screenPts[0].y) / 2);
+          const norm =
+            ((x - cx) * (x - cx)) / (rx * rx) +
+            ((y - cy) * (y - cy)) / (ry * ry);
+          if (
+            (norm >= 0.72 && norm <= 1.32) ||
+            (d.id === selectedDrawingIdRef.current && norm <= 1.1)
+          ) {
+            return d.id;
+          }
+        }
+        if (
+          (d.kind === "ray" || d.kind === "ext_line") &&
+          screenPts.length >= 2
+        ) {
+          const [a, b] = screenPts;
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const len = Math.hypot(dx, dy);
+          if (len > 1) {
+            const proj = ((x - a.x) * dx + (y - a.y) * dy) / len;
+            const perp = Math.abs((x - a.x) * dy - (y - a.y) * dx) / len;
+            if (perp <= 8 && (d.kind === "ext_line" || proj >= -8)) {
+              return d.id;
+            }
+          }
+        }
+        if (
+          screenPts.length >= 2 &&
+          (d.kind === "info_line" ||
+            d.kind === "regression" ||
+            d.kind === "pitchfork" ||
+            d.kind === "fib_ext" ||
+            d.kind === "fib_channel" ||
+            d.kind === "xabcd" ||
+            d.kind === "head_shoulders" ||
+            d.kind === "wave_impulse" ||
+            d.kind === "wave_correction" ||
+            d.kind === "bars_pattern" ||
+            d.kind === "brush" ||
+            d.kind === "highlighter" ||
+            d.kind === "arrow" ||
+            d.kind === "rot_rect" ||
+            d.kind === "triangle" ||
+            d.kind === "path" ||
+            d.kind === "callout")
+        ) {
+          const hitPad = d.kind === "highlighter" ? 13 : 9;
+          for (let s = 0; s < screenPts.length - 1; s++) {
+            if (
+              pointToSegDist(
+                x,
+                y,
+                screenPts[s].x,
+                screenPts[s].y,
+                screenPts[s + 1].x,
+                screenPts[s + 1].y,
+              ) <= hitPad
+            ) {
+              return d.id;
+            }
+          }
+          if (
+            d.kind === "triangle" &&
+            screenPts.length >= 3 &&
+            pointToSegDist(
+              x,
+              y,
+              screenPts[2].x,
+              screenPts[2].y,
+              screenPts[0].x,
+              screenPts[0].y,
+            ) <= hitPad
+          ) {
+            return d.id;
+          }
+          if (d.kind === "callout" && screenPts.length >= 2) {
+            if (
+              Math.abs(x - screenPts[1].x) <= 75 &&
+              Math.abs(y - screenPts[1].y) <= 18
+            ) {
+              return d.id;
+            }
           }
         }
         if (d.kind === "trendline" && d.p2) {
@@ -1551,27 +1765,27 @@ export function FasedChartAdapter({
       return null;
     };
 
-    const isTwoPointTool = (k: DrawingToolMode) =>
-      k === "trendline" ||
-      k === "channel" ||
-      k === "fib" ||
-      k === "rect" ||
-      k === "frvp" ||
-      k === "long_rr" ||
-      k === "short_rr";
+    const isDragPairTool = (k: DrawingToolMode) => {
+      const spec = getDrawingToolSpec(k);
+      return spec.placement === "two_point" || spec.placement === "three_point";
+    };
 
-    const commitTwoPointDrawing = (
-      kind: DrawingToolMode,
-      p1: DrawingTimePoint,
-      p2: DrawingTimePoint,
-      p3?: DrawingTimePoint,
+    const commitPointsDrawing = (
+      kind: ChartDrawingKind,
+      points: DrawingTimePoint[],
+      extra?: { label?: string; meta?: Record<string, unknown> },
     ) => {
+      if (points.length === 0) return;
       const id = `draw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      if (kind === "long_rr" || kind === "short_rr") {
+      const p1 = points[0];
+      const p2 = points[1];
+      const p3 = points[2];
+      if ((kind === "long_rr" || kind === "short_rr") && p2) {
         const rr = normalizeRiskRewardPoints(
           kind === "long_rr" ? "buy" : "sell",
           p1,
           p2,
+          p3,
         );
         callbacksRef.current.onAddDrawing({
           id,
@@ -1581,38 +1795,59 @@ export function FasedChartAdapter({
           p3: { time: p2.time, price: rr.target },
           label: kind === "long_rr" ? "LONG R:R" : "SHORT R:R",
         });
-      } else if (kind === "channel") {
+      } else {
+        const defaultLabel =
+          extra?.label ??
+          (kind === "frvp"
+            ? "FRVP"
+            : kind === "callout"
+              ? "Callout"
+              : kind === "text"
+                ? "Note"
+                : kind === "pin_note"
+                  ? "Pin"
+                  : kind === "avwap"
+                    ? "AVWAP"
+                    : undefined);
+        const includePoints =
+          points.length > 3 ||
+          kind === "brush" ||
+          kind === "highlighter" ||
+          kind === "path" ||
+          kind === "xabcd" ||
+          kind === "head_shoulders" ||
+          kind === "wave_impulse" ||
+          kind === "wave_correction";
         callbacksRef.current.onAddDrawing({
           id,
           kind,
           p1,
-          p2,
+          ...(p2 ? { p2 } : {}),
           ...(p3 ? { p3 } : {}),
-        });
-      } else if (
-        kind === "trendline" ||
-        kind === "fib" ||
-        kind === "rect" ||
-        kind === "frvp"
-      ) {
-        callbacksRef.current.onAddDrawing({
-          id,
-          kind,
-          p1,
-          p2,
-          ...(kind === "frvp" ? { label: "FRVP" } : {}),
+          ...(includePoints ? { points } : {}),
+          ...(extra?.meta ? { meta: extra.meta } : {}),
+          ...(defaultLabel ? { label: defaultLabel } : {}),
         });
       }
+      pendingAnchorRef.current = null;
+      pendingChannelRef.current = null;
+      pendingPointsRef.current = [];
+      ghostDraftRef.current = null;
       callbacksRef.current.onDrawingStageChange?.(0);
       callbacksRef.current.onSelectDrawing?.(id);
       if (!stayInDrawingModeRef.current) {
         callbacksRef.current.onCompleteDrawing?.();
       }
+      pushOverlayState();
     };
 
     const restoreChartInteractionForTool = () => {
+      const tCur = toolRef.current;
       const drawingActive =
-        toolRef.current !== "none" && !drawingsLockedRef.current;
+        tCur !== "none" &&
+        (!drawingsLockedRef.current ||
+          tCur === "measure" ||
+          tCur === "zoom_box");
       chart.applyOptions(
         drawingActive
           ? {
@@ -1630,29 +1865,30 @@ export function FasedChartAdapter({
             }
           : { handleScroll: true, handleScale: true },
       );
-      el.style.cursor = drawingActive ? "crosshair" : "";
+      if (tCur === "zoom_box") {
+        el.style.cursor = "zoom-in";
+      } else if (tCur === "eraser") {
+        el.style.cursor = "not-allowed";
+      } else if (drawingActive) {
+        el.style.cursor = "crosshair";
+      } else if (cursorStyleRef.current === "arrow") {
+        el.style.cursor = "default";
+      } else if (cursorStyleRef.current === "dot") {
+        el.style.cursor = "cell";
+      } else {
+        el.style.cursor = "";
+      }
     };
 
     const shiftDrawingBody = (
       orig: ChartDrawing,
       dt: number,
       dp: number,
-    ): ChartDrawing => {
-      const shiftPt = (pt: DrawingTimePoint): DrawingTimePoint => {
-        const nextPrice = Math.max(1e-8, pt.price + dp);
+    ): ChartDrawing =>
+      shiftDrawingAllPoints(orig, dt, dp, (nextPrice) => {
         const { precision } = pricePrecisionFor(nextPrice);
-        return {
-          time: Math.max(0, Math.round(pt.time + dt)),
-          price: Number(nextPrice.toFixed(precision)),
-        };
-      };
-      return {
-        ...orig,
-        p1: shiftPt(orig.p1),
-        p2: orig.p2 ? shiftPt(orig.p2) : undefined,
-        p3: orig.p3 ? shiftPt(orig.p3) : undefined,
-      };
-    };
+        return Number(nextPrice.toFixed(precision));
+      });
 
     const onPointerDown = (e: PointerEvent) => {
       if (e.button === 0) {
@@ -1664,12 +1900,64 @@ export function FasedChartAdapter({
       const localY = e.clientY - rect.top;
 
       if (toolRef.current !== "none") {
-        if (drawingsLockedRef.current && toolRef.current !== "measure") return;
+        const activeTool = toolRef.current;
         if (
-          toolRef.current === "measure" &&
-          !measureAnchorRef.current &&
-          !(e.target instanceof Element && e.target.closest("button, input"))
+          drawingsLockedRef.current &&
+          activeTool !== "measure" &&
+          activeTool !== "zoom_box"
         ) {
+          return;
+        }
+        if (e.target instanceof Element && e.target.closest("button, input")) {
+          return;
+        }
+        if (activeTool === "zoom_box") {
+          zoomBoxDragRef.current = {
+            startX: localX,
+            startY: localY,
+            curX: localX,
+            curY: localY,
+            pointerId: e.pointerId,
+          };
+          zoomBoxRef.current = {
+            x1: localX,
+            y1: localY,
+            x2: localX,
+            y2: localY,
+          };
+          try {
+            el.setPointerCapture(e.pointerId);
+          } catch {
+            /* ignore */
+          }
+          pushOverlayState();
+          return;
+        }
+        if (activeTool === "brush" || activeTool === "highlighter") {
+          const t1 = resolveTimeAtX(localX);
+          const p1 = resolvePriceAtY(localY, t1);
+          if (p1 !== null) {
+            freehandDragRef.current = {
+              tool: activeTool,
+              raw: [{ x: localX, y: localY, time: t1, price: p1 }],
+              pointerId: e.pointerId,
+            };
+            ghostDraftRef.current = {
+              kind: activeTool,
+              p1: { time: t1, price: p1 },
+              p2: { time: t1, price: p1 },
+              points: [{ time: t1, price: p1 }],
+            };
+            try {
+              el.setPointerCapture(e.pointerId);
+            } catch {
+              /* ignore */
+            }
+            pushOverlayState();
+          }
+          return;
+        }
+        if (activeTool === "measure" && !measureAnchorRef.current) {
           const t1 = resolveTimeAtX(localX);
           const p1 = resolvePriceAtY(localY, t1);
           if (p1 !== null) {
@@ -1689,16 +1977,16 @@ export function FasedChartAdapter({
           return;
         }
         if (
-          isTwoPointTool(toolRef.current) &&
+          isDragPairTool(activeTool) &&
           !pendingAnchorRef.current &&
           !pendingChannelRef.current &&
-          !(e.target instanceof Element && e.target.closest("button, input"))
+          pendingPointsRef.current.length === 0
         ) {
           const t1 = resolveTimeAtX(localX);
           const p1 = resolvePriceAtY(localY, t1);
           if (p1 !== null) {
             pointerDragCreateRef.current = {
-              tool: toolRef.current,
+              tool: activeTool,
               p1: { time: t1, price: p1 },
               startX: e.clientX,
               startY: e.clientY,
@@ -1720,7 +2008,7 @@ export function FasedChartAdapter({
         activeHandleDragRef.current = {
           orig: handleHit.drawing,
           current: handleHit.drawing,
-          handle: handleHit.handle,
+          handleIdx: handleHit.handleIdx,
           pointerId: e.pointerId,
         };
         chart.applyOptions({ handleScroll: false, handleScale: false });
@@ -1788,6 +2076,47 @@ export function FasedChartAdapter({
       const localX = e.clientX - rect.left;
       const localY = e.clientY - rect.top;
 
+      const zDrag = zoomBoxDragRef.current;
+      if (zDrag) {
+        zDrag.curX = localX;
+        zDrag.curY = localY;
+        zoomBoxRef.current = {
+          x1: zDrag.startX,
+          y1: zDrag.startY,
+          x2: localX,
+          y2: localY,
+        };
+        pushOverlayState();
+        return;
+      }
+
+      const fhDrag = freehandDragRef.current;
+      if (fhDrag) {
+        const lastRaw = fhDrag.raw[fhDrag.raw.length - 1];
+        if (
+          !lastRaw ||
+          Math.hypot(localX - lastRaw.x, localY - lastRaw.y) >= 3
+        ) {
+          const mt = resolveTimeAtX(localX);
+          const mp = resolvePriceAtY(localY, mt);
+          if (mp !== null) {
+            fhDrag.raw.push({ x: localX, y: localY, time: mt, price: mp });
+            const previewPts = fhDrag.raw.map((r) => ({
+              time: r.time,
+              price: r.price,
+            }));
+            ghostDraftRef.current = {
+              kind: fhDrag.tool,
+              p1: previewPts[0],
+              p2: previewPts[previewPts.length - 1],
+              points: previewPts,
+            };
+            pushOverlayState();
+          }
+        }
+        return;
+      }
+
       const measDrag = measureDragRef.current;
       if (measDrag) {
         if (
@@ -1827,9 +2156,29 @@ export function FasedChartAdapter({
               kind: dragCreate.tool,
               p1: dragCreate.p1,
               p2: { time: moveTime, price: movePrice },
+              points: [dragCreate.p1, { time: moveTime, price: movePrice }],
             };
             pushOverlayState();
           }
+        }
+        return;
+      }
+
+      if (pendingPointsRef.current.length > 0 && toolRef.current !== "none") {
+        const moveTime = resolveTimeAtX(localX);
+        const movePrice = resolvePriceAtY(localY, moveTime);
+        if (movePrice !== null) {
+          const cur = pendingPointsRef.current;
+          const hoverPt = { time: moveTime, price: movePrice };
+          const all = [...cur, hoverPt];
+          ghostDraftRef.current = {
+            kind: toolRef.current,
+            p1: all[0],
+            p2: all[1] ?? hoverPt,
+            p3: all[2],
+            points: all,
+          };
+          pushOverlayState();
         }
         return;
       }
@@ -1852,7 +2201,7 @@ export function FasedChartAdapter({
       if (
         toolRef.current !== "none" &&
         pendingAnchorRef.current &&
-        isTwoPointTool(toolRef.current)
+        isDragPairTool(toolRef.current)
       ) {
         const moveTime = resolveTimeAtX(localX);
         const movePrice = resolvePriceAtY(localY, moveTime);
@@ -1861,6 +2210,10 @@ export function FasedChartAdapter({
             kind: toolRef.current,
             p1: pendingAnchorRef.current,
             p2: { time: moveTime, price: movePrice },
+            points: [
+              pendingAnchorRef.current,
+              { time: moveTime, price: movePrice },
+            ],
           };
           pushOverlayState();
         }
@@ -1889,9 +2242,9 @@ export function FasedChartAdapter({
         const nextTime = resolveTimeAtX(localX);
         const nextPrice = resolvePriceAtY(localY, nextTime);
         if (nextPrice !== null) {
-          const updated = updateDrawingPoint(
+          const updated = setDrawingPointAt(
             handleDrag.orig,
-            handleDrag.handle,
+            handleDrag.handleIdx,
             { time: nextTime, price: nextPrice },
           );
           handleDrag.current = updated;
@@ -1955,6 +2308,61 @@ export function FasedChartAdapter({
     };
 
     const finishDrag = (commit: boolean, upEvent?: PointerEvent) => {
+      const zDrag = zoomBoxDragRef.current;
+      if (zDrag) {
+        zoomBoxDragRef.current = null;
+        zoomBoxRef.current = null;
+        try {
+          if (el.hasPointerCapture(zDrag.pointerId)) {
+            el.releasePointerCapture(zDrag.pointerId);
+          }
+        } catch {
+          /* ignore */
+        }
+        if (commit && Math.abs(zDrag.curX - zDrag.startX) >= 12) {
+          suppressNextClickRef.current = true;
+          const t1 = resolveTimeAtX(Math.min(zDrag.startX, zDrag.curX));
+          const t2 = resolveTimeAtX(Math.max(zDrag.startX, zDrag.curX));
+          if (t2 > t1) {
+            userInteractedRef.current = true;
+            try {
+              chart.timeScale().setVisibleRange({
+                from: t1 as UTCTimestamp,
+                to: t2 as UTCTimestamp,
+              });
+            } catch {
+              /* ignore invalid zoom bounds */
+            }
+          }
+          callbacksRef.current.onCompleteDrawing?.();
+        }
+        pushOverlayState();
+        return;
+      }
+
+      const fhDrag = freehandDragRef.current;
+      if (fhDrag) {
+        freehandDragRef.current = null;
+        try {
+          if (el.hasPointerCapture(fhDrag.pointerId)) {
+            el.releasePointerCapture(fhDrag.pointerId);
+          }
+        } catch {
+          /* ignore */
+        }
+        ghostDraftRef.current = null;
+        if (commit && fhDrag.raw.length >= 2) {
+          suppressNextClickRef.current = true;
+          const thinned = thinFreehandPoints(fhDrag.raw, 4, 180);
+          if (thinned.length >= 2) {
+            commitPointsDrawing(fhDrag.tool, thinned);
+            return;
+          }
+        }
+        pushOverlayState();
+        return;
+      }
+
       const measDrag = measureDragRef.current;
       if (measDrag) {
         measureDragRef.current = null;
@@ -1999,13 +2407,18 @@ export function FasedChartAdapter({
           if (p2 !== null) {
             suppressNextClickRef.current = true;
             const endPt = { time: t2, price: p2 };
-            if (dragCreate.tool === "channel") {
-              pendingChannelRef.current = { p1: dragCreate.p1, p2: endPt };
+            const spec = getDrawingToolSpec(dragCreate.tool);
+            if (spec.placement === "three_point") {
+              if (dragCreate.tool === "channel") {
+                pendingChannelRef.current = { p1: dragCreate.p1, p2: endPt };
+              }
+              pendingPointsRef.current = [dragCreate.p1, endPt];
               ghostDraftRef.current = {
-                kind: "channel",
+                kind: dragCreate.tool,
                 p1: dragCreate.p1,
                 p2: endPt,
                 p3: endPt,
+                points: [dragCreate.p1, endPt, endPt],
               };
               callbacksRef.current.onDrawingStageChange?.(2);
               pushOverlayState();
@@ -2013,7 +2426,10 @@ export function FasedChartAdapter({
             }
             ghostDraftRef.current = null;
             pushOverlayState();
-            commitTwoPointDrawing(dragCreate.tool, dragCreate.p1, endPt);
+            commitPointsDrawing(dragCreate.tool as ChartDrawingKind, [
+              dragCreate.p1,
+              endPt,
+            ]);
             return;
           }
         }
@@ -2143,6 +2559,20 @@ export function FasedChartAdapter({
         return;
       }
 
+      if (activeTool === "eraser") {
+        if (!drawingsLockedRef.current) {
+          const hitId = findHitDrawingForSelect(localX, localY);
+          if (hitId) {
+            callbacksRef.current.onDeleteDrawing?.(hitId);
+          }
+        }
+        return;
+      }
+
+      if (activeTool === "zoom_box") {
+        return;
+      }
+
       if (drawingsLockedRef.current && activeTool !== "measure") {
         return;
       }
@@ -2150,85 +2580,28 @@ export function FasedChartAdapter({
       const clickTime = resolveTimeAtX(localX);
       const snappedPrice = resolvePriceAtY(localY, clickTime);
       if (snappedPrice === null) return;
+      const clickPt: DrawingTimePoint = {
+        time: clickTime,
+        price: snappedPrice,
+      };
 
       if (activeTool === "measure") {
         if (!measureAnchorRef.current) {
-          const p1 = { time: clickTime, price: snappedPrice };
-          measureAnchorRef.current = p1;
-          measureBoxRef.current = { p1, p2: p1 };
+          measureAnchorRef.current = clickPt;
+          measureBoxRef.current = { p1: clickPt, p2: clickPt };
           pushOverlayState();
           callbacksRef.current.onMeasureChange?.(
-            computeMeasureDelta(candlesRef.current, p1, p1),
+            computeMeasureDelta(candlesRef.current, clickPt, clickPt),
           );
           return;
         }
         const p1 = measureAnchorRef.current;
-        const p2 = { time: clickTime, price: snappedPrice };
         measureAnchorRef.current = null;
-        measureBoxRef.current = { p1, p2 };
+        measureBoxRef.current = { p1, p2: clickPt };
         pushOverlayState();
         callbacksRef.current.onMeasureChange?.(
-          computeMeasureDelta(candlesRef.current, p1, p2),
+          computeMeasureDelta(candlesRef.current, p1, clickPt),
         );
-        return;
-      }
-
-      if (activeTool === "text") {
-        const id = `draw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-        callbacksRef.current.onAddDrawing({
-          id,
-          kind: "text",
-          p1: { time: clickTime, price: snappedPrice },
-          label: "Note",
-        });
-        callbacksRef.current.onSelectDrawing?.(id);
-        if (!stayInDrawingModeRef.current) {
-          callbacksRef.current.onCompleteDrawing?.();
-        }
-        return;
-      }
-
-      if (activeTool === "hline") {
-        const id = `draw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-        callbacksRef.current.onAddDrawing({
-          id,
-          kind: "hline",
-          p1: { time: clickTime, price: snappedPrice },
-        });
-        callbacksRef.current.onSelectDrawing?.(id);
-        if (!stayInDrawingModeRef.current) {
-          callbacksRef.current.onCompleteDrawing?.();
-        }
-        return;
-      }
-
-      if (activeTool === "avwap") {
-        const id = `draw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-        callbacksRef.current.onAddDrawing({
-          id,
-          kind: "avwap",
-          p1: { time: clickTime, price: snappedPrice },
-          label: "AVWAP",
-        });
-        callbacksRef.current.onSelectDrawing?.(id);
-        if (!stayInDrawingModeRef.current) {
-          callbacksRef.current.onCompleteDrawing?.();
-        }
-        return;
-      }
-
-      if (activeTool === "alert_line") {
-        const id = `draw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-        callbacksRef.current.onAddDrawing({
-          id,
-          kind: "alert_line",
-          p1: { time: clickTime, price: snappedPrice },
-          label: `ALERT ${snappedPrice}`,
-        });
-        callbacksRef.current.onSelectDrawing?.(id);
-        if (!stayInDrawingModeRef.current) {
-          callbacksRef.current.onCompleteDrawing?.();
-        }
         return;
       }
 
@@ -2243,40 +2616,114 @@ export function FasedChartAdapter({
         return;
       }
 
-      if (activeTool === "channel" && pendingChannelRef.current) {
-        const { p1, p2 } = pendingChannelRef.current;
-        pendingChannelRef.current = null;
-        ghostDraftRef.current = null;
-        pushOverlayState();
-        commitTwoPointDrawing("channel", p1, p2, {
-          time: clickTime,
-          price: snappedPrice,
-        });
+      const spec = getDrawingToolSpec(activeTool);
+
+      if (spec.placement === "instant") {
+        if (activeTool === "stamp") {
+          commitPointsDrawing("stamp", [clickPt], {
+            meta: { stamp: activeStampRef.current },
+          });
+          return;
+        }
+        if (activeTool === "alert_line") {
+          commitPointsDrawing("alert_line", [clickPt], {
+            label: `ALERT ${snappedPrice}`,
+          });
+          return;
+        }
+        commitPointsDrawing(activeTool as ChartDrawingKind, [clickPt]);
         return;
       }
 
-      if (isTwoPointTool(activeTool)) {
+      if (spec.placement === "two_point") {
         if (!pendingAnchorRef.current) {
-          const p1 = { time: clickTime, price: snappedPrice };
-          pendingAnchorRef.current = p1;
-          ghostDraftRef.current = { kind: activeTool, p1, p2: p1 };
+          pendingAnchorRef.current = clickPt;
+          ghostDraftRef.current = {
+            kind: activeTool,
+            p1: clickPt,
+            p2: clickPt,
+            points: [clickPt, clickPt],
+          };
           callbacksRef.current.onDrawingStageChange?.(1);
           pushOverlayState();
           return;
         }
         const p1 = pendingAnchorRef.current;
         pendingAnchorRef.current = null;
-        const p2 = { time: clickTime, price: snappedPrice };
-        if (activeTool === "channel") {
-          pendingChannelRef.current = { p1, p2 };
-          ghostDraftRef.current = { kind: "channel", p1, p2, p3: p2 };
+        commitPointsDrawing(activeTool as ChartDrawingKind, [p1, clickPt]);
+        return;
+      }
+
+      if (spec.placement === "three_point") {
+        const cur = pendingPointsRef.current;
+        if (cur.length === 0) {
+          pendingPointsRef.current = [clickPt];
+          pendingAnchorRef.current = clickPt;
+          ghostDraftRef.current = {
+            kind: activeTool,
+            p1: clickPt,
+            p2: clickPt,
+            points: [clickPt, clickPt],
+          };
+          callbacksRef.current.onDrawingStageChange?.(1);
+          pushOverlayState();
+          return;
+        }
+        if (cur.length === 1) {
+          const next = [cur[0], clickPt];
+          pendingPointsRef.current = next;
+          pendingAnchorRef.current = null;
+          if (activeTool === "channel") {
+            pendingChannelRef.current = { p1: cur[0], p2: clickPt };
+          }
+          ghostDraftRef.current = {
+            kind: activeTool,
+            p1: cur[0],
+            p2: clickPt,
+            p3: clickPt,
+            points: [cur[0], clickPt, clickPt],
+          };
           callbacksRef.current.onDrawingStageChange?.(2);
           pushOverlayState();
           return;
         }
-        ghostDraftRef.current = null;
+        commitPointsDrawing(activeTool as ChartDrawingKind, [
+          cur[0],
+          cur[1],
+          clickPt,
+        ]);
+        return;
+      }
+
+      if (spec.placement === "multi_click" || spec.placement === "poly_path") {
+        const next = [...pendingPointsRef.current, clickPt];
+        if (next.length >= spec.maxPoints) {
+          commitPointsDrawing(activeTool as ChartDrawingKind, next);
+          return;
+        }
+        pendingPointsRef.current = next;
+        ghostDraftRef.current = {
+          kind: activeTool,
+          p1: next[0],
+          p2: next[1] ?? clickPt,
+          p3: next[2],
+          points: [...next, clickPt],
+        };
+        callbacksRef.current.onDrawingStageChange?.(next.length);
         pushOverlayState();
-        commitTwoPointDrawing(activeTool, p1, p2);
+      }
+    };
+
+    const onDoubleClick = (e: MouseEvent) => {
+      const activeTool = toolRef.current;
+      const spec = getDrawingToolSpec(activeTool);
+      if (
+        (spec.placement === "poly_path" || spec.placement === "multi_click") &&
+        pendingPointsRef.current.length >= 2
+      ) {
+        e.preventDefault();
+        const pts = [...pendingPointsRef.current];
+        commitPointsDrawing(activeTool as ChartDrawingKind, pts);
       }
     };
 
@@ -2316,11 +2763,46 @@ export function FasedChartAdapter({
     el.addEventListener("pointerup", onPointerUp);
     el.addEventListener("pointercancel", onPointerCancel);
     el.addEventListener("click", onChartClick);
+    el.addEventListener("dblclick", onDoubleClick);
     el.addEventListener("wheel", onWheel, { passive: true });
     el.addEventListener("touchmove", onTouchMove, { passive: true });
     el.addEventListener("contextmenu", onContextMenu);
 
     callbacksRef.current.onReadyHandle?.({
+      finishPendingDrawing: () => {
+        const activeTool = toolRef.current;
+        const spec = getDrawingToolSpec(activeTool);
+        if (
+          (spec.placement === "poly_path" ||
+            spec.placement === "multi_click") &&
+          pendingPointsRef.current.length >= 2
+        ) {
+          commitPointsDrawing(activeTool as ChartDrawingKind, [
+            ...pendingPointsRef.current,
+          ]);
+          return true;
+        }
+        return false;
+      },
+      cancelPendingDrawing: () => {
+        if (
+          pendingPointsRef.current.length > 0 ||
+          pendingAnchorRef.current ||
+          pendingChannelRef.current ||
+          ghostDraftRef.current ||
+          zoomBoxRef.current
+        ) {
+          pendingPointsRef.current = [];
+          pendingAnchorRef.current = null;
+          pendingChannelRef.current = null;
+          ghostDraftRef.current = null;
+          zoomBoxRef.current = null;
+          callbacksRef.current.onDrawingStageChange?.(0);
+          pushOverlayState();
+          return true;
+        }
+        return false;
+      },
       resetView: () => {
         userInteractedRef.current = false;
         const scaleId =
@@ -2510,6 +2992,7 @@ export function FasedChartAdapter({
       el.removeEventListener("pointerup", onPointerUp);
       el.removeEventListener("pointercancel", onPointerCancel);
       el.removeEventListener("click", onChartClick);
+      el.removeEventListener("dblclick", onDoubleClick);
       el.removeEventListener("wheel", onWheel);
       el.removeEventListener("touchmove", onTouchMove);
       el.removeEventListener("contextmenu", onContextMenu);

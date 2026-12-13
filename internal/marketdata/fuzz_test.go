@@ -12,6 +12,7 @@ func FuzzMarketDataParsersAndTransforms(f *testing.F) {
 	f.Add([]byte(`{"retCode":0,"result":{"list":[["1760000000000","100","101","99","100","5"]]}}`))
 	f.Add([]byte("DATE,CPI\n2026-10-01,314.5\n2026-11-01,.\n"))
 	f.Add([]byte(`{"name":"Issuer","filings":{"recent":{"accessionNumber":["0001-26-000001"],"filingDate":["2026-10-01"],"form":["10-Q"],"primaryDocument":["doc.htm"]}}}`))
+	f.Add([]byte(`{"id":"d1","venue":"hyperliquid","symbol":"BTC","kind":"xabcd","p1":{"time":1000,"price":100},"points":[{"time":1000,"price":100},{"time":2000,"price":110},{"time":3000,"price":105},{"time":4000,"price":115},{"time":5000,"price":102}],"meta":{"stamp":"bull","showRatios":true}}`))
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		candles, _ := ParseHyperliquidCandles(data)

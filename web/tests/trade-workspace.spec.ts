@@ -342,24 +342,27 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     "1h",
   );
 
-  // Left Drawing Rail: Magnet toggle, H-Line, Anchored VWAP, Long R:R, Text note + per-drawing delete, Measure, Price Alert, Clear.
+  // Left Drawing Rail (PR 6L.2 grouped flyouts): Magnet Weak/Strong, H-Line, Anchored VWAP, Long R:R, Text note + per-drawing delete, Measure, Price Alert, Clear.
   await tile1.getByTestId("draw-magnet-tile-1").click();
   await expect(tile1.getByTestId("draw-magnet-tile-1")).toHaveAttribute(
     "aria-pressed",
     "true",
   );
-  await tile1.getByTestId("draw-tool-hline-tile-1").click();
+  await tile1.getByTestId("draw-bucket-menu-lines-tile-1").click();
+  await page.getByTestId("draw-tool-hline-tile-1").click();
   await expect(tile1.getByTestId("chart-draw-hint-tile-1")).toBeVisible();
   const chartHost = tile1.locator(".trade-chart-host");
   await chartHost.scrollIntoViewIfNeeded();
   await chartHost.click({ position: { x: 90, y: 130 } });
   await expect(tile1.locator(".trade-ohlc-strip")).toContainText("1 overlay");
 
-  await tile1.getByTestId("draw-tool-avwap-tile-1").click();
+  await tile1.getByTestId("draw-bucket-menu-risk_volume-tile-1").click();
+  await page.getByTestId("draw-tool-avwap-tile-1").click();
   await chartHost.click({ position: { x: 110, y: 140 } });
   await expect(tile1.locator(".trade-ohlc-strip")).toContainText("2 overlays");
 
-  await tile1.getByTestId("draw-tool-text-tile-1").click();
+  await tile1.getByTestId("draw-bucket-menu-annotations-tile-1").click();
+  await page.getByTestId("draw-tool-text-tile-1").click();
   await chartHost.click({ position: { x: 120, y: 145 } });
   await expect(tile1.locator(".trade-ohlc-strip")).toContainText("3 overlays");
   await expect(
@@ -373,7 +376,8 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await chartHost.click({ position: { x: 145, y: 165 } });
   await expect(tile1.getByTestId("chart-measure-pill-tile-1")).toBeVisible();
 
-  await tile1.getByTestId("draw-tool-long_rr-tile-1").click();
+  await tile1.getByTestId("draw-bucket-menu-risk_volume-tile-1").click();
+  await page.getByTestId("draw-tool-long_rr-tile-1").click();
   await chartHost.click({ position: { x: 130, y: 135 } });
   await chartHost.click({ position: { x: 160, y: 175 } });
   const rrBar = tile1.getByTestId("chart-rr-bar-tile-1");
@@ -396,7 +400,8 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     await page.getByTestId("trade-mobile-tab-chart").click();
   }
 
-  await tile1.getByTestId("draw-tool-alert_line-tile-1").click();
+  await tile1.getByTestId("draw-bucket-menu-risk_volume-tile-1").click();
+  await page.getByTestId("draw-tool-alert_line-tile-1").click();
   await chartHost.click({ position: { x: 140, y: 125 } });
   await expect(
     page.locator(".f-ntf-toast").filter({ hasText: "Alert armed" }).first(),
@@ -632,7 +637,9 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     "OI & Funding",
   );
   if (!isMobile) {
-    await expect(tile1.getByTestId("draw-tool-frvp-tile-1")).toBeVisible();
+    await tile1.getByTestId("draw-bucket-menu-risk_volume-tile-1").click();
+    await expect(page.getByTestId("draw-tool-frvp-tile-1")).toBeVisible();
+    await page.keyboard.press("Escape");
   }
 
   // Cross-market reference overlay + Read-only FRED macro feed check.
@@ -1775,7 +1782,8 @@ test("PR 5C.2: Above-the-fold 7-tab Bottom Dock, Right Dock Strip, #trade/intel,
     await expect(
       tile1.getByTestId("chart-indicators-btn-tile-1"),
     ).toContainText("2");
-    await tile1.getByTestId("chart-clear-indicators-tile-1").click();
+    await tile1.getByTestId("draw-clear-menu-tile-1").click();
+    await page.getByTestId("chart-clear-indicators-tile-1").click();
 
     // 6. Market Picker Favorites star + ArrowDown/Enter keyboard nav.
     await page.getByTestId("trade-market-picker-btn").click();
@@ -1824,17 +1832,59 @@ test("PR 5C.3: Smooth Drawing Engine, Live Indicators & Settings, Scales, DOM Ve
   );
   expect(overflow).toBeLessThanOrEqual(0);
 
-  // Left rail Rect tool + Stay-in-drawing-mode pin toggle
-  const rectBtn = tile1.getByTestId("draw-tool-rect-tile-1");
-  await expect(rectBtn).toBeVisible();
-  await rectBtn.click();
-  await expect(rectBtn).toHaveAttribute("aria-pressed", "true");
+  // Left rail grouped Shapes bucket (Rectangle default) + Stay-in-drawing-mode pin toggle
+  const shapesBucketBtn = tile1.getByTestId("draw-bucket-shapes-tile-1");
+  await expect(shapesBucketBtn).toBeVisible();
+  await shapesBucketBtn.click();
+  await expect(shapesBucketBtn).toHaveAttribute("aria-pressed", "true");
   const stayBtn = tile1.getByTestId("draw-stay-tile-1");
   await expect(stayBtn).toBeVisible();
   await stayBtn.click();
   await expect(stayBtn).toHaveAttribute("aria-pressed", "true");
   await stayBtn.click();
   await tile1.getByTestId("draw-tool-none-tile-1").click();
+
+  // PR 6L.2: Grouped flyouts, ★ Favorites floating mini-bar, Weak/Strong Magnet, XABCD multi-point, Stamp & Eraser
+  if (!isMobile) {
+    await tile1.getByTestId("draw-bucket-menu-patterns-tile-1").click();
+    await expect(page.getByTestId("draw-tool-xabcd-tile-1")).toBeVisible();
+    await page.getByTestId("draw-fav-star-xabcd-tile-1").click();
+    await expect(tile1.getByTestId("draw-favorites-bar-tile-1")).toBeVisible();
+    await page.getByTestId("draw-tool-xabcd-tile-1").click();
+    const chartHost6l2 = tile1.locator(".trade-chart-host");
+    await chartHost6l2.click({ position: { x: 80, y: 150 } });
+    await chartHost6l2.click({ position: { x: 110, y: 100 } });
+    await chartHost6l2.click({ position: { x: 140, y: 135 } });
+    await chartHost6l2.click({ position: { x: 170, y: 110 } });
+    await chartHost6l2.click({ position: { x: 200, y: 145 } });
+    await expect(tile1.locator(".trade-ohlc-strip")).toContainText("1 overlay");
+    await expect(
+      tile1.getByTestId("chart-selected-drawing-bar-tile-1"),
+    ).toContainText("XABCD");
+
+    // Stamp placement + stamp swap
+    await tile1.getByTestId("draw-bucket-menu-annotations-tile-1").click();
+    await page.getByTestId("draw-stamp-bull-tile-1").click();
+    await chartHost6l2.click({ position: { x: 230, y: 120 } });
+    await expect(tile1.locator(".trade-ohlc-strip")).toContainText(
+      "2 overlays",
+    );
+
+    // Magnet Weak -> Strong -> Off flyout + Hide menu + Clear
+    await tile1.getByTestId("draw-magnet-menu-tile-1").click();
+    await page.getByTestId("draw-magnet-strong-tile-1").click();
+    await expect(tile1.getByTestId("draw-magnet-tile-1")).toContainText("S");
+    await tile1.getByTestId("draw-magnet-menu-tile-1").click();
+    await page.getByTestId("draw-magnet-off-tile-1").click();
+
+    await tile1.getByTestId("draw-hide-menu-tile-1").click();
+    await expect(page.getByTestId("draw-hide-indicators-tile-1")).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    await tile1.getByTestId("draw-favorites-close-tile-1").click();
+    await expect(tile1.getByTestId("draw-favorites-bar-tile-1")).toHaveCount(0);
+    await tile1.getByTestId("chart-clear-drawings-tile-1").click();
+  }
 
   if (!isMobile) {
     // 1. Bottom price-axis scale micro-bar (Log / % / Inv) + subtle monochrome live watermark + bar countdown
@@ -1912,7 +1962,8 @@ test("PR 5C.3: Smooth Drawing Engine, Live Indicators & Settings, Scales, DOM Ve
     await expect(legend).toBeVisible();
     await legend.locator("[data-testid^='ind-edit-']").first().click();
     await expect(tile1.getByTestId("chart-ind-settings-tile-1")).toBeVisible();
-    await tile1.getByTestId("chart-clear-indicators-tile-1").click();
+    await tile1.getByTestId("draw-clear-menu-tile-1").click();
+    await page.getByTestId("chart-clear-indicators-tile-1").click();
 
     // 4. Vertical DOM Ladder + Tape + Options in OrderflowPane (heatmap lives on chart)
     await page.getByTestId("right-dock-tab-orderflow").click();

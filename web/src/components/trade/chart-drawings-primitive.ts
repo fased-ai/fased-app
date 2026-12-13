@@ -21,6 +21,11 @@ import {
   normalizeRiskRewardPoints,
   type DrawingTimePoint,
 } from "./drawing-tools";
+import {
+  isStudioCanvasDrawingKind,
+  renderStudioDrawing,
+} from "./chart-drawings-studio-render";
+import { getDrawingPoints } from "./drawing-geometry";
 import { getDrawingStyle, resolveDrawingSwatchColor } from "./drawing-styles";
 import { getLayerStyle } from "./layer-styles";
 import { computeRangeVolumeProfile } from "./volume-profile";
@@ -51,8 +56,10 @@ export interface ChartDrawingsOverlayState {
     p1: DrawingTimePoint;
     p2: DrawingTimePoint;
     p3?: DrawingTimePoint;
+    points?: DrawingTimePoint[];
   } | null;
   measureBox: { p1: DrawingTimePoint; p2: DrawingTimePoint } | null;
+  zoomBox?: { x1: number; y1: number; x2: number; y2: number } | null;
   candles: Candle[];
   formatPrice: (price: number) => string;
   calendarEvents?: EconomicCalendarEvent[];
@@ -587,134 +594,211 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
             context.restore();
           }
 
-          // 0c. Render live rubber-band ghost preview while actively placing a two/three-point tool.
+          // 0b3. Render extended multi-point, shape, wave, channel, and annotation studio drawings.
+          const studioRC = {
+            ctx: context,
+            w,
+            h,
+            ts,
+            series,
+            candles: st.candles,
+            colors,
+            selectedId: st.selectedId,
+            formatPrice: st.formatPrice,
+            projectTimeToX: (timeSec: number) =>
+              projectTimeToX(ts, st.candles, timeSec),
+            drawRoundedRect,
+          };
+          for (const d of st.drawings) {
+            if (!isStudioCanvasDrawingKind(d.kind)) continue;
+            renderStudioDrawing(studioRC, d, false);
+          }
+
+          // 0c. Render live rubber-band ghost preview while actively placing a two/three/multi-point tool.
           if (st.ghostDraft) {
-            const { kind, p1, p2, p3 } = st.ghostDraft;
-            const x1 = projectTimeToX(ts, st.candles, p1.time);
-            const y1 = series.priceToCoordinate(p1.price);
-            const x2 = projectTimeToX(ts, st.candles, p2.time);
-            const y2 = series.priceToCoordinate(p2.price);
-            if (x1 !== null && y1 !== null && x2 !== null && y2 !== null) {
-              const nx1 = Number(x1);
-              const ny1 = Number(y1);
-              const nx2 = Number(x2);
-              const ny2 = Number(y2);
+            const { kind, p1, p2, p3, points: draftPts } = st.ghostDraft;
+            if (isStudioCanvasDrawingKind(kind)) {
+              const allPts =
+                draftPts && draftPts.length > 0
+                  ? draftPts
+                  : p3
+                    ? [p1, p2, p3]
+                    : [p1, p2];
+              renderStudioDrawing(
+                studioRC,
+                {
+                  id: "__ghost__",
+                  kind: kind as ChartDrawing["kind"],
+                  p1: allPts[0],
+                  p2: allPts[1],
+                  p3: allPts[2],
+                  points: allPts,
+                },
+                true,
+              );
               context.save();
-              context.setLineDash([5, 4]);
-              context.lineWidth = 1.5;
-              if (kind === "channel" && p3) {
-                const x3 = projectTimeToX(ts, st.candles, p3.time);
-                const y3 = series.priceToCoordinate(p3.price);
-                const nx3 = x3 !== null ? Number(x3) : nx2;
-                const ny3 = y3 !== null ? Number(y3) : ny2;
-                const dx = nx2 - nx1;
-                const frac = Math.abs(dx) > 1 ? (nx3 - nx1) / dx : 0.5;
-                const baseYAt3 = ny1 + (ny2 - ny1) * frac;
-                const dyOff = ny3 - baseYAt3;
-                const py1 = ny1 + dyOff;
-                const py2 = ny2 + dyOff;
-                context.fillStyle = colors.cyan;
-                context.globalAlpha = 0.12;
+              const handleSamples =
+                kind === "brush" || kind === "highlighter"
+                  ? [allPts[0], allPts[allPts.length - 1]]
+                  : allPts;
+              for (const pt of handleSamples) {
+                const gx = projectTimeToX(ts, st.candles, pt.time);
+                const gy = series.priceToCoordinate(pt.price);
+                if (gx === null || gy === null) continue;
                 context.beginPath();
-                context.moveTo(nx1, ny1);
-                context.lineTo(nx2, ny2);
-                context.lineTo(nx2, py2);
-                context.lineTo(nx1, py1);
-                context.closePath();
-                context.fill();
-                context.globalAlpha = 0.92;
-                context.strokeStyle = colors.cyan;
-                context.beginPath();
-                context.moveTo(nx1, ny1);
-                context.lineTo(nx2, ny2);
-                context.moveTo(nx1, py1);
-                context.lineTo(nx2, py2);
-                context.stroke();
-                context.setLineDash([]);
-                context.beginPath();
-                context.arc(nx3, ny3, 4, 0, Math.PI * 2);
-                context.fillStyle = colors.cyan;
-                context.globalAlpha = 1;
-                context.fill();
-              } else if (kind === "rect" || kind === "frvp") {
-                const rx = Math.min(nx1, nx2);
-                const ry = Math.min(ny1, ny2);
-                const rw = Math.max(2, Math.abs(nx2 - nx1));
-                const rh = Math.max(2, Math.abs(ny2 - ny1));
-                context.fillStyle = kind === "frvp" ? colors.warn : colors.cyan;
-                context.globalAlpha = 0.14;
-                context.fillRect(rx, ry, rw, rh);
-                context.globalAlpha = 0.9;
-                context.strokeStyle =
-                  kind === "frvp" ? colors.warn : colors.cyan;
-                context.strokeRect(rx, ry, rw, rh);
-              } else if (kind === "long_rr" || kind === "short_rr") {
-                const rr = normalizeRiskRewardPoints(
-                  kind === "long_rr" ? "buy" : "sell",
-                  p1,
-                  p2,
-                );
-                const yT = series.priceToCoordinate(rr.target);
-                const yS = series.priceToCoordinate(rr.stop);
-                const leftX = Math.min(nx1, nx2);
-                const boxW = Math.max(40, Math.abs(nx2 - nx1));
-                if (yT !== null && yS !== null) {
-                  context.fillStyle = colors.ok;
-                  context.globalAlpha = 0.14;
-                  context.fillRect(
-                    leftX,
-                    Math.min(ny1, Number(yT)),
-                    boxW,
-                    Math.max(2, Math.abs(Number(yT) - ny1)),
-                  );
-                  context.fillStyle = colors.danger;
-                  context.globalAlpha = 0.14;
-                  context.fillRect(
-                    leftX,
-                    Math.min(ny1, Number(yS)),
-                    boxW,
-                    Math.max(2, Math.abs(Number(yS) - ny1)),
-                  );
-                }
-                context.globalAlpha = 0.9;
-                context.strokeStyle = colors.text;
-                context.beginPath();
-                context.moveTo(leftX, ny1);
-                context.lineTo(leftX + boxW, ny1);
-                context.stroke();
-              } else if (kind === "fib") {
-                const hi = Math.max(ny1, ny2);
-                const lo = Math.min(ny1, ny2);
-                context.strokeStyle = colors.warn;
-                context.globalAlpha = 0.78;
-                for (const ratio of [0, 0.382, 0.5, 0.618, 1]) {
-                  const ly = lo + (hi - lo) * ratio;
-                  context.beginPath();
-                  context.moveTo(Math.min(nx1, nx2), ly);
-                  context.lineTo(Math.max(nx1, nx2), ly);
-                  context.stroke();
-                }
-              } else {
-                context.strokeStyle = colors.coral;
-                context.globalAlpha = 0.9;
-                context.beginPath();
-                context.moveTo(nx1, ny1);
-                context.lineTo(nx2, ny2);
-                context.stroke();
-              }
-              context.setLineDash([]);
-              for (const [ax, ay] of [
-                [nx1, ny1],
-                [nx2, ny2],
-              ]) {
-                context.beginPath();
-                context.arc(ax, ay, 4, 0, Math.PI * 2);
+                context.arc(Number(gx), Number(gy), 4, 0, Math.PI * 2);
                 context.fillStyle = colors.coral;
                 context.globalAlpha = 1;
                 context.fill();
               }
               context.restore();
+            } else {
+              const x1 = projectTimeToX(ts, st.candles, p1.time);
+              const y1 = series.priceToCoordinate(p1.price);
+              const x2 = projectTimeToX(ts, st.candles, p2.time);
+              const y2 = series.priceToCoordinate(p2.price);
+              if (x1 !== null && y1 !== null && x2 !== null && y2 !== null) {
+                const nx1 = Number(x1);
+                const ny1 = Number(y1);
+                const nx2 = Number(x2);
+                const ny2 = Number(y2);
+                context.save();
+                context.setLineDash([5, 4]);
+                context.lineWidth = 1.5;
+                if (kind === "channel" && p3) {
+                  const x3 = projectTimeToX(ts, st.candles, p3.time);
+                  const y3 = series.priceToCoordinate(p3.price);
+                  const nx3 = x3 !== null ? Number(x3) : nx2;
+                  const ny3 = y3 !== null ? Number(y3) : ny2;
+                  const dx = nx2 - nx1;
+                  const frac = Math.abs(dx) > 1 ? (nx3 - nx1) / dx : 0.5;
+                  const baseYAt3 = ny1 + (ny2 - ny1) * frac;
+                  const dyOff = ny3 - baseYAt3;
+                  const py1 = ny1 + dyOff;
+                  const py2 = ny2 + dyOff;
+                  context.fillStyle = colors.cyan;
+                  context.globalAlpha = 0.12;
+                  context.beginPath();
+                  context.moveTo(nx1, ny1);
+                  context.lineTo(nx2, ny2);
+                  context.lineTo(nx2, py2);
+                  context.lineTo(nx1, py1);
+                  context.closePath();
+                  context.fill();
+                  context.globalAlpha = 0.92;
+                  context.strokeStyle = colors.cyan;
+                  context.beginPath();
+                  context.moveTo(nx1, ny1);
+                  context.lineTo(nx2, ny2);
+                  context.moveTo(nx1, py1);
+                  context.lineTo(nx2, py2);
+                  context.stroke();
+                  context.setLineDash([]);
+                  context.beginPath();
+                  context.arc(nx3, ny3, 4, 0, Math.PI * 2);
+                  context.fillStyle = colors.cyan;
+                  context.globalAlpha = 1;
+                  context.fill();
+                } else if (kind === "rect" || kind === "frvp") {
+                  const rx = Math.min(nx1, nx2);
+                  const ry = Math.min(ny1, ny2);
+                  const rw = Math.max(2, Math.abs(nx2 - nx1));
+                  const rh = Math.max(2, Math.abs(ny2 - ny1));
+                  context.fillStyle =
+                    kind === "frvp" ? colors.warn : colors.cyan;
+                  context.globalAlpha = 0.14;
+                  context.fillRect(rx, ry, rw, rh);
+                  context.globalAlpha = 0.9;
+                  context.strokeStyle =
+                    kind === "frvp" ? colors.warn : colors.cyan;
+                  context.strokeRect(rx, ry, rw, rh);
+                } else if (kind === "long_rr" || kind === "short_rr") {
+                  const rr = normalizeRiskRewardPoints(
+                    kind === "long_rr" ? "buy" : "sell",
+                    p1,
+                    p2,
+                  );
+                  const yT = series.priceToCoordinate(rr.target);
+                  const yS = series.priceToCoordinate(rr.stop);
+                  const leftX = Math.min(nx1, nx2);
+                  const boxW = Math.max(40, Math.abs(nx2 - nx1));
+                  if (yT !== null && yS !== null) {
+                    context.fillStyle = colors.ok;
+                    context.globalAlpha = 0.14;
+                    context.fillRect(
+                      leftX,
+                      Math.min(ny1, Number(yT)),
+                      boxW,
+                      Math.max(2, Math.abs(Number(yT) - ny1)),
+                    );
+                    context.fillStyle = colors.danger;
+                    context.globalAlpha = 0.14;
+                    context.fillRect(
+                      leftX,
+                      Math.min(ny1, Number(yS)),
+                      boxW,
+                      Math.max(2, Math.abs(Number(yS) - ny1)),
+                    );
+                  }
+                  context.globalAlpha = 0.9;
+                  context.strokeStyle = colors.text;
+                  context.beginPath();
+                  context.moveTo(leftX, ny1);
+                  context.lineTo(leftX + boxW, ny1);
+                  context.stroke();
+                } else if (kind === "fib") {
+                  const hi = Math.max(ny1, ny2);
+                  const lo = Math.min(ny1, ny2);
+                  context.strokeStyle = colors.warn;
+                  context.globalAlpha = 0.78;
+                  for (const ratio of [0, 0.382, 0.5, 0.618, 1]) {
+                    const ly = lo + (hi - lo) * ratio;
+                    context.beginPath();
+                    context.moveTo(Math.min(nx1, nx2), ly);
+                    context.lineTo(Math.max(nx1, nx2), ly);
+                    context.stroke();
+                  }
+                } else {
+                  context.strokeStyle = colors.coral;
+                  context.globalAlpha = 0.9;
+                  context.beginPath();
+                  context.moveTo(nx1, ny1);
+                  context.lineTo(nx2, ny2);
+                  context.stroke();
+                }
+                context.setLineDash([]);
+                for (const [ax, ay] of [
+                  [nx1, ny1],
+                  [nx2, ny2],
+                ]) {
+                  context.beginPath();
+                  context.arc(ax, ay, 4, 0, Math.PI * 2);
+                  context.fillStyle = colors.coral;
+                  context.globalAlpha = 1;
+                  context.fill();
+                }
+                context.restore();
+              }
             }
+          }
+
+          // 0d. Render Zoom Box drag overlay.
+          if (st.zoomBox) {
+            const zx = Math.min(st.zoomBox.x1, st.zoomBox.x2);
+            const zy = Math.min(st.zoomBox.y1, st.zoomBox.y2);
+            const zw = Math.max(2, Math.abs(st.zoomBox.x2 - st.zoomBox.x1));
+            const zh = Math.max(2, Math.abs(st.zoomBox.y2 - st.zoomBox.y1));
+            context.save();
+            context.fillStyle = colors.cyan;
+            context.globalAlpha = 0.14;
+            context.fillRect(zx, zy, zw, zh);
+            context.globalAlpha = 0.9;
+            context.strokeStyle = colors.cyan;
+            context.lineWidth = 1.25;
+            context.setLineDash([4, 3]);
+            context.strokeRect(zx, zy, zw, zh);
+            context.setLineDash([]);
+            context.restore();
           }
 
           // 1. Render text note annotations.
@@ -833,9 +917,16 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
           if (st.selectedId) {
             const sel = st.drawings.find((d) => d.id === st.selectedId);
             if (sel) {
-              const pts: DrawingTimePoint[] = [sel.p1];
-              if (sel.p2) pts.push(sel.p2);
-              if (sel.p3) pts.push(sel.p3);
+              const allPts = getDrawingPoints(sel);
+              const pts: DrawingTimePoint[] =
+                (sel.kind === "brush" || sel.kind === "highlighter") &&
+                allPts.length > 3
+                  ? [
+                      allPts[0],
+                      allPts[Math.floor(allPts.length / 2)],
+                      allPts[allPts.length - 1],
+                    ]
+                  : allPts;
               for (const pt of pts) {
                 const hx = projectTimeToX(ts, st.candles, pt.time);
                 const hy = series.priceToCoordinate(pt.price);

@@ -47,7 +47,19 @@ const ChartCopilotPanel = lazyWithRetry(() =>
 const FootprintCanvas = lazyWithRetry(() =>
   import("./FootprintCanvas").then((m) => ({ default: m.FootprintCanvas })),
 );
-import { ChartDrawingRail } from "./ChartDrawingRail";
+import { ChartDrawingFavoritesBar, ChartDrawingRail } from "./ChartDrawingRail";
+import {
+  TRADING_STAMPS,
+  formatDrawingKindBadge,
+  getDrawingToolSpec,
+  loadDrawingFavoritesState,
+  resolveDrawingShortcut,
+  saveDrawingFavoritesState,
+  toggleFavoriteDrawingTool,
+  type DrawingBucketId,
+  type DrawingFavoritesState,
+  type TradingStampId,
+} from "./drawing-catalog";
 import {
   DRAWING_SWATCH_TOKENS,
   getDrawingStyle,
@@ -134,6 +146,7 @@ import {
   type CandleSeries,
   type CandleStyle,
   type ChartCompareOverlay,
+  type ChartCursorStyle,
   type ChartDrawing,
   type ChartIndicatorEntry,
   type ChartSeriesStyle,
@@ -150,6 +163,7 @@ import {
   type FootprintSeries,
   type Instrument,
   type LiquidationEvent,
+  type MagnetMode,
   type OptionsGEXSnapshot,
   type OrderBookSnapshot,
   type OrderbookHeatmap,
@@ -445,7 +459,14 @@ export const ChartTile = memo(function ChartTile({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [tool, setTool] = useState<DrawingToolMode>("none");
-  const [magnet, setMagnet] = useState(false);
+  const [cursorStyle, setCursorStyle] = useState<ChartCursorStyle>("crosshair");
+  const [activeStamp, setActiveStamp] = useState<TradingStampId>("star");
+  const [magnetMode, setMagnetMode] = useState<MagnetMode>("off");
+  const lastActiveMagnetRef = useRef<"weak" | "strong">("weak");
+  const [favoritesState, setFavoritesState] = useState<DrawingFavoritesState>(
+    () => loadDrawingFavoritesState(),
+  );
+  const [positionsHiddenLocal, setPositionsHiddenLocal] = useState(false);
   const [stayInDrawingMode, setStayInDrawingMode] = useState(false);
   const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(
     null,
@@ -526,7 +547,7 @@ export const ChartTile = memo(function ChartTile({
   const [indLegendCollapsed, setIndLegendCollapsed] = useState(false);
   const [chartOverlayCollapsed, setChartOverlayCollapsed] = useState(false);
   const [showTechnicals, setShowTechnicals] = useState(false);
-  const [drawingStage, setDrawingStage] = useState<0 | 1 | 2>(0);
+  const [drawingStage, setDrawingStage] = useState<number>(0);
   const [isHoveringChart, setIsHoveringChart] = useState(false);
   const [drawSubMenu, setDrawSubMenu] = useState<"color" | "edit" | null>(null);
   const [inlinePosTick, setInlinePosTick] = useState(0);
@@ -576,9 +597,11 @@ export const ChartTile = memo(function ChartTile({
   const showTaskOverlays =
     tile.overlays?.taskOverlays !== false && chartAppearance.events.showBotPins;
   const showPositions =
+    !positionsHiddenLocal &&
     tile.overlays?.positions !== false &&
     chartAppearance.trading.showPositionsAndOrders;
   const showOrders =
+    !positionsHiddenLocal &&
     tile.overlays?.openOrders !== false &&
     chartAppearance.trading.showPositionsAndOrders;
   const showTpSl = tile.overlays?.tpSl !== false;
@@ -1165,17 +1188,42 @@ export const ChartTile = memo(function ChartTile({
         onRedoDrawing?.();
         return;
       }
+      if (e.key === "Enter" && tool !== "none") {
+        if (chartHandleRef.current?.finishPendingDrawing?.()) {
+          e.preventDefault();
+          return;
+        }
+      }
       if (e.key === "Escape") {
+        if (chartHandleRef.current?.cancelPendingDrawing?.()) {
+          e.preventDefault();
+          return;
+        }
         if (selectedDrawingId || measureReadout || tool !== "none") {
           setSelectedDrawingId(null);
           setMeasureReadout(null);
           setTool("none");
         }
+        return;
+      }
+      if (!effectiveDrawingsLocked) {
+        const shortcutTool = resolveDrawingShortcut(e);
+        if (shortcutTool) {
+          e.preventDefault();
+          setTool(shortcutTool);
+          setMeasureReadout(null);
+        }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [active, selectedDrawingId, measureReadout, tool]);
+  }, [
+    active,
+    effectiveDrawingsLocked,
+    selectedDrawingId,
+    measureReadout,
+    tool,
+  ]);
 
   const latestRR = useMemo(() => {
     for (let i = activeDrawings.length - 1; i >= 0; i--) {
@@ -3074,23 +3122,33 @@ export const ChartTile = memo(function ChartTile({
         : ((tile.seriesStyle ?? "candles") as TradeChartIconKind);
 
   const drawHintText = (() => {
-    if (effectiveDrawingsLocked || tool === "none") return "";
-    if (tool === "measure") return "Click or drag to measure · Esc";
-    if (
-      tool === "hline" ||
-      tool === "avwap" ||
-      tool === "text" ||
-      tool === "alert_line"
-    ) {
-      return "Click chart to place · Esc";
+    if (tool === "none") return "";
+    if (tool === "zoom_box") return t("Drag area to zoom · Esc");
+    if (effectiveDrawingsLocked && tool !== "measure") return "";
+    if (tool === "measure") return t("Click or drag to measure · Esc");
+    if (tool === "eraser") return t("Click any drawing to delete · Esc");
+    const spec = getDrawingToolSpec(tool);
+    if (spec.placement === "instant") {
+      return t("Click chart to place · Esc");
     }
-    if (tool === "channel") {
-      if (drawingStage === 2) return "Click parallel width · Esc";
-      if (drawingStage === 1) return "Click baseline end · Esc";
-      return "Click or drag baseline · Esc";
+    if (spec.placement === "freehand") {
+      return t("Hold & drag to draw · Esc");
     }
-    if (drawingStage === 1) return "Click end point · Esc";
-    return "Click or drag start → end · Esc";
+    if (spec.placement === "poly_path") {
+      return drawingStage >= 2
+        ? `${t("Click next point · Double-click or Enter to finish")} (${drawingStage})`
+        : t("Click points to build path · Esc");
+    }
+    if (spec.placement === "multi_click") {
+      return `${t("Click point")} ${Math.min(spec.maxPoints, drawingStage + 1)}/${spec.maxPoints} · Esc`;
+    }
+    if (spec.placement === "three_point") {
+      if (drawingStage === 2) return t("Click third point · Esc");
+      if (drawingStage === 1) return t("Click second point · Esc");
+      return t("Click or drag baseline · Esc");
+    }
+    if (drawingStage === 1) return t("Click end point · Esc");
+    return t("Click or drag start → end · Esc");
   })();
 
   const indScripts = useMemo(
@@ -4620,21 +4678,59 @@ export const ChartTile = memo(function ChartTile({
         {!isFootprint && !showTechnicals && (!isMini || isExpanded) && (
           <ChartDrawingRail
             tileId={tile.id}
-            tool={effectiveDrawingsLocked ? "none" : tool}
-            magnet={magnet}
+            tool={
+              effectiveDrawingsLocked &&
+              tool !== "measure" &&
+              tool !== "zoom_box"
+                ? "none"
+                : tool
+            }
+            cursorStyle={cursorStyle}
+            activeStamp={activeStamp}
+            magnet={magnetMode !== "off"}
+            magnetMode={magnetMode}
             stayInDrawingMode={stayInDrawingMode}
             drawingsLocked={effectiveDrawingsLocked}
             drawingsHidden={effectiveDrawingsHidden}
+            indicatorsHidden={indicatorsHidden}
+            positionsHidden={positionsHiddenLocal}
             canUndo={canUndoDrawing}
             canRedo={canRedoDrawing}
             overlayCount={overlayCount}
             indicatorCount={activeIndicators.length}
+            favorites={favoritesState}
             t={t}
-            onSelectTool={(nextTool) => {
+            onSelectTool={(nextTool, bucketId?: DrawingBucketId) => {
               setTool(nextTool);
               if (nextTool !== "measure") setMeasureReadout(null);
+              if (bucketId) {
+                setFavoritesState((prev) => {
+                  if (prev.lastByBucket[bucketId] === nextTool) return prev;
+                  const next = {
+                    ...prev,
+                    lastByBucket: {
+                      ...prev.lastByBucket,
+                      [bucketId]: nextTool,
+                    },
+                  };
+                  saveDrawingFavoritesState(next);
+                  return next;
+                });
+              }
             }}
-            onToggleMagnet={() => setMagnet((v) => !v)}
+            onSelectCursorStyle={setCursorStyle}
+            onSelectStamp={setActiveStamp}
+            onToggleMagnet={() =>
+              setMagnetMode((cur) =>
+                cur === "off" ? lastActiveMagnetRef.current : "off",
+              )
+            }
+            onSelectMagnetMode={(mode) => {
+              if (mode === "weak" || mode === "strong") {
+                lastActiveMagnetRef.current = mode;
+              }
+              setMagnetMode(mode);
+            }}
             onToggleStayInDrawingMode={() => setStayInDrawingMode((v) => !v)}
             onUndo={onUndoDrawing}
             onRedo={onRedoDrawing}
@@ -4648,6 +4744,35 @@ export const ChartTile = memo(function ChartTile({
                 ? onToggleDrawingsHidden()
                 : setLocalDrawingsHidden((v) => !v)
             }
+            onToggleHideIndicators={() => setIndicatorsHidden((v) => !v)}
+            onToggleHidePositions={() => setPositionsHiddenLocal((v) => !v)}
+            onToggleHideAll={() => {
+              const anyHidden =
+                effectiveDrawingsHidden ||
+                indicatorsHidden ||
+                positionsHiddenLocal;
+              const targetHidden = !anyHidden;
+              if (effectiveDrawingsHidden !== targetHidden) {
+                if (onToggleDrawingsHidden) onToggleDrawingsHidden();
+                else setLocalDrawingsHidden(targetHidden);
+              }
+              setIndicatorsHidden(targetHidden);
+              setPositionsHiddenLocal(targetHidden);
+            }}
+            onToggleFavoriteTool={(toolId) => {
+              setFavoritesState((prev) => {
+                const next = toggleFavoriteDrawingTool(prev, toolId);
+                saveDrawingFavoritesState(next);
+                return next;
+              });
+            }}
+            onToggleFavoritesBar={() => {
+              setFavoritesState((prev) => {
+                const next = { ...prev, visible: !prev.visible };
+                saveDrawingFavoritesState(next);
+                return next;
+              });
+            }}
             onClearAll={() => {
               setSelectedDrawingId(null);
               if (onClearOverlays) onClearOverlays();
@@ -4739,8 +4864,39 @@ export const ChartTile = memo(function ChartTile({
                   data-testid={`chart-selected-drawing-bar-${tile.id}`}
                 >
                   <span className="trd-draw-kind-chip mono">
-                    {selectedDrawing.kind.toUpperCase()}
+                    {formatDrawingKindBadge(selectedDrawing.kind)}
                   </span>
+                  {selectedDrawing.kind === "stamp" && (
+                    <div className="trd-draw-stamp-inline">
+                      <select
+                        className="trd-draw-stamp-select"
+                        aria-label={t("Trading Stamp")}
+                        value={
+                          typeof selectedDrawing.meta?.stamp === "string"
+                            ? selectedDrawing.meta.stamp
+                            : "star"
+                        }
+                        onChange={(e) => {
+                          const nextStamp = e.target.value as TradingStampId;
+                          setActiveStamp(nextStamp);
+                          onUpdateDrawingFull?.({
+                            ...selectedDrawing,
+                            meta: {
+                              ...(selectedDrawing.meta ?? {}),
+                              stamp: nextStamp,
+                            },
+                            updatedAt: Date.now(),
+                          });
+                        }}
+                      >
+                        {TRADING_STAMPS.map((st) => (
+                          <option key={st.id} value={st.id}>
+                            {t(st.label)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                   <div className="trd-draw-pop-anchor">
                     <button
                       type="button"
@@ -5993,12 +6149,22 @@ export const ChartTile = memo(function ChartTile({
               invertScale={Boolean(tile.invertScale)}
               appearance={chartAppearance}
               candles={displayCandles}
-              tool={effectiveDrawingsLocked ? "none" : tool}
-              magnet={magnet}
+              tool={
+                effectiveDrawingsLocked &&
+                tool !== "measure" &&
+                tool !== "zoom_box"
+                  ? "none"
+                  : tool
+              }
+              magnet={magnetMode !== "off"}
+              magnetMode={magnetMode}
+              cursorStyle={cursorStyle}
+              activeStamp={activeStamp}
               drawingsLocked={effectiveDrawingsLocked}
               stayInDrawingMode={stayInDrawingMode}
               onCompleteDrawing={() => setTool("none")}
               onDrawingStageChange={setDrawingStage}
+              onDeleteDrawing={handleDeleteSingleDrawing}
               onScaleLayoutChange={scheduleInlinePosSync}
               selectedDrawingId={selectedDrawingId}
               showCrossVenueOrders={
@@ -6123,6 +6289,33 @@ export const ChartTile = memo(function ChartTile({
                     paperOrders: [...tile.paperOrders, o].slice(-16),
                   });
                 }
+              }}
+            />
+          )}
+          {!isFootprint && !showTechnicals && (!isMini || isExpanded) && (
+            <ChartDrawingFavoritesBar
+              tileId={tile.id}
+              tool={tool}
+              favorites={favoritesState}
+              containerRef={tileCanvasRef}
+              t={t}
+              onSelectTool={(nextTool) => {
+                setTool(nextTool);
+                if (nextTool !== "measure") setMeasureReadout(null);
+              }}
+              onMove={(x, y) => {
+                setFavoritesState((prev) => {
+                  const next = { ...prev, x, y };
+                  saveDrawingFavoritesState(next);
+                  return next;
+                });
+              }}
+              onHide={() => {
+                setFavoritesState((prev) => {
+                  const next = { ...prev, visible: false };
+                  saveDrawingFavoritesState(next);
+                  return next;
+                });
               }}
             />
           )}
