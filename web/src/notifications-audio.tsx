@@ -40,6 +40,16 @@ const IMPORTANT_KINDS = new Set<TradingSoundKind>([
 let sharedAudioCtx: AudioContext | null = null;
 let lastPlayedAtMs = 0;
 let unlockBound = false;
+let masterVolumeGain = 0.7;
+
+export function setTradingSoundVolume(volumePct: number): void {
+  const n = Number.isFinite(volumePct) ? volumePct : 70;
+  masterVolumeGain = Math.max(0, Math.min(1, n / 100));
+}
+
+export function getTradingSoundVolume(): number {
+  return Math.round(masterVolumeGain * 100);
+}
 
 function bindAudioGestureUnlock(): void {
   if (unlockBound || typeof window === "undefined") return;
@@ -81,12 +91,18 @@ function getAudioContext(): AudioContext | null {
 export function playTradingSound(
   kind: TradingSoundKind,
   mode: SoundMode = "all",
-  { force = false } = {},
+  { force = false, volumePct }: { force?: boolean; volumePct?: number } = {},
 ): void {
   if (!force) {
     if (mode === "muted") return;
     if (mode === "important" && !IMPORTANT_KINDS.has(kind)) return;
   }
+  const effectiveVol =
+    typeof volumePct === "number" && Number.isFinite(volumePct)
+      ? Math.max(0, Math.min(1, volumePct / 100))
+      : masterVolumeGain;
+  if (!force && effectiveVol <= 0.001) return;
+  const volScale = Math.max(0.05, effectiveVol / 0.7);
   const nowMs = Date.now();
   if (!force && nowMs - lastPlayedAtMs < 140) return;
   lastPlayedAtMs = nowMs;
@@ -102,13 +118,14 @@ export function playTradingSound(
     type: OscillatorType = "sine",
   ) => {
     try {
+      const scaledGain = Math.max(0.001, Math.min(0.35, peakGain * volScale));
       const t0 = ctx.currentTime + startOffset;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = type;
       osc.frequency.setValueAtTime(freq, t0);
       gain.gain.setValueAtTime(0.0001, t0);
-      gain.gain.linearRampToValueAtTime(peakGain, t0 + 0.012);
+      gain.gain.linearRampToValueAtTime(scaledGain, t0 + 0.012);
       gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
       osc.connect(gain);
       gain.connect(ctx.destination);

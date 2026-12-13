@@ -3,6 +3,7 @@ import {
   AreaSeries,
   BarSeries,
   CandlestickSeries,
+  ColorType,
   createChart,
   createSeriesMarkers,
   HistogramSeries,
@@ -36,6 +37,14 @@ import type {
   VenuePosition,
   VenueUserFill,
 } from "../../wallets";
+import {
+  colorWithOpacity,
+  DEFAULT_CHART_APPEARANCE,
+  type ChartAppearanceConfig,
+  type ChartLineDashStyle,
+  type ChartPrecisionMode,
+  type ChartTimezoneId,
+} from "./chart-appearance";
 import {
   computeFibLevels,
   formatCompactMarketCap,
@@ -239,9 +248,125 @@ function toneToColor(tone: string, p: ChartPalette): string {
   }
 }
 
-function toMainSeriesPoint(c: Candle, style: ChartSeriesStyle) {
+function dashToLineStyle(style: ChartLineDashStyle): LineStyle {
+  if (style === "dotted") return LineStyle.Dotted;
+  if (style === "solid") return LineStyle.Solid;
+  return LineStyle.Dashed;
+}
+
+function buildTimezoneFormatter(tz: ChartTimezoneId) {
+  if (tz === "local") return undefined;
+  return (time: Time): string => {
+    const sec = typeof time === "number" ? time : 0;
+    if (!Number.isFinite(sec) || sec <= 0) return "";
+    try {
+      return new Intl.DateTimeFormat("en-US", {
+        timeZone: tz,
+        month: "short",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      }).format(new Date(sec * 1000));
+    } catch {
+      return "";
+    }
+  };
+}
+
+function resolveConfiguredPriceFormat(
+  refPrice: number,
+  priceMode: "price" | "mcap",
+  precision: ChartPrecisionMode,
+) {
+  if (priceMode === "mcap") {
+    return {
+      key: "mcap",
+      format: {
+        type: "custom" as const,
+        formatter: formatCompactMarketCap,
+        minMove: 1,
+      },
+    };
+  }
+  if (precision !== "default") {
+    const digits = Number(precision);
+    if (Number.isFinite(digits) && digits >= 0 && digits <= 8) {
+      const minMove = Number(Math.pow(10, -digits).toFixed(digits));
+      return {
+        key: `fixed:${digits}`,
+        format: { type: "price" as const, precision: digits, minMove },
+      };
+    }
+  }
+  const fmt = pricePrecisionFor(refPrice);
+  return {
+    key: `${fmt.precision}:${fmt.minMove}`,
+    format: { type: "price" as const, ...fmt },
+  };
+}
+
+function resolveCandleColors(p: ChartPalette, app: ChartAppearanceConfig) {
+  const upBody = app.symbol.bodyUpColor || p.ok;
+  const downBody = app.symbol.bodyDownColor || p.danger;
+  const upBorder = app.symbol.borderUpColor || upBody;
+  const downBorder = app.symbol.borderDownColor || downBody;
+  const upWick = app.symbol.wickUpColor || upBorder;
+  const downWick = app.symbol.wickDownColor || downBorder;
+  return {
+    upBody: app.symbol.bodyEnabled ? upBody : "transparent",
+    downBody: app.symbol.bodyEnabled ? downBody : "transparent",
+    borderVisible: app.symbol.borderEnabled,
+    upBorder: app.symbol.borderEnabled ? upBorder : "transparent",
+    downBorder: app.symbol.borderEnabled ? downBorder : "transparent",
+    wickVisible: app.symbol.wickEnabled,
+    upWick: app.symbol.wickEnabled ? upWick : "transparent",
+    downWick: app.symbol.wickEnabled ? downWick : "transparent",
+    rawUp: upBody,
+    rawDown: downBody,
+  };
+}
+
+function toMainSeriesPoint(
+  c: Candle,
+  style: ChartSeriesStyle,
+  prevClose?: number,
+  app?: ChartAppearanceConfig,
+  p?: ChartPalette,
+) {
   if (style === "line" || style === "area") {
     return { time: c.time as UTCTimestamp, value: c.close };
+  }
+  if (app?.symbol.colorBasedOnPrevClose && p) {
+    const cols = resolveCandleColors(p, app);
+    const isUp = c.close >= (prevClose ?? c.open);
+    if (style === "bars") {
+      return {
+        time: c.time as UTCTimestamp,
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+        color: isUp ? cols.rawUp : cols.rawDown,
+      };
+    }
+    return {
+      time: c.time as UTCTimestamp,
+      open: c.open,
+      high: c.high,
+      low: c.low,
+      close: c.close,
+      color:
+        style === "hollow"
+          ? isUp
+            ? "transparent"
+            : cols.downBody
+          : isUp
+            ? cols.upBody
+            : cols.downBody,
+      borderColor: isUp ? cols.upBorder : cols.downBorder,
+      wickColor: isUp ? cols.upWick : cols.downWick,
+    };
   }
   return {
     time: c.time as UTCTimestamp,
@@ -252,48 +377,141 @@ function toMainSeriesPoint(c: Candle, style: ChartSeriesStyle) {
   };
 }
 
+function applyChartAppearanceOptions(
+  chart: IChartApi,
+  ser: ISeriesApi<"Candlestick" | "Bar" | "Line" | "Area"> | null,
+  style: ChartSeriesStyle,
+  next: ChartPalette,
+  app: ChartAppearanceConfig,
+) {
+  const topBg = app.canvas.bgColor || next.surface;
+  const bottomBg = app.canvas.bgBottomColor || next.bg;
+  const vertCol = colorWithOpacity(
+    app.canvas.vertGridColor || next.border,
+    app.canvas.vertGridOpacity,
+  );
+  const horzCol = colorWithOpacity(
+    app.canvas.horzGridColor || next.border,
+    app.canvas.horzGridOpacity,
+  );
+  const axisCol = app.canvas.axisLineColor || next.border;
+  const crossCol = app.canvas.crosshairColor || next.chartCross;
+  const crossLs = dashToLineStyle(app.canvas.crosshairStyle);
+  const scaleId = app.scales.placement === "left" ? "left" : "right";
+  const tzFormatter = buildTimezoneFormatter(app.symbol.timezone);
+
+  chart.applyOptions({
+    layout: {
+      background:
+        app.canvas.bgMode === "gradient"
+          ? {
+              type: ColorType.VerticalGradient,
+              topColor: topBg,
+              bottomColor: bottomBg,
+            }
+          : { type: ColorType.Solid, color: topBg },
+      textColor: app.canvas.scaleTextColor || next.muted,
+      fontSize: app.canvas.scaleFontSize,
+    },
+    grid: {
+      vertLines: {
+        visible: app.canvas.vertGridEnabled,
+        color: vertCol,
+      },
+      horzLines: {
+        visible: app.canvas.horzGridEnabled,
+        color: horzCol,
+      },
+    },
+    rightPriceScale: {
+      visible: scaleId === "right",
+      borderColor: axisCol,
+    },
+    leftPriceScale: {
+      visible: scaleId === "left",
+      borderColor: axisCol,
+    },
+    timeScale: {
+      borderColor: axisCol,
+    },
+    crosshair: {
+      vertLine: { color: crossCol, style: crossLs },
+      horzLine: { color: crossCol, style: crossLs },
+    },
+    ...(tzFormatter
+      ? { localization: { timeFormatter: tzFormatter } }
+      : { localization: { timeFormatter: undefined } }),
+  });
+
+  if (ser) {
+    applyMainSeriesTheme(ser, style, next, app);
+  }
+}
+
 function createMainSeries(
   chart: IChartApi,
   style: ChartSeriesStyle,
   p: ChartPalette,
+  app: ChartAppearanceConfig = DEFAULT_CHART_APPEARANCE,
 ): ISeriesApi<"Candlestick" | "Bar" | "Line" | "Area"> {
+  const c = resolveCandleColors(p, app);
+  const scaleId = app.scales.placement === "left" ? "left" : "right";
+  const lastValVis = app.scales.lastPriceMode !== "hidden";
+  const lastLineVis = app.scales.lastPriceMode === "value_line";
+  const common = {
+    priceScaleId: scaleId,
+    lastValueVisible: lastValVis,
+    priceLineVisible: lastLineVis,
+    ...(app.scales.lastPriceLineColor
+      ? { priceLineColor: app.scales.lastPriceLineColor }
+      : {}),
+  };
   if (style === "hollow") {
     return chart.addSeries(CandlestickSeries, {
+      ...common,
       upColor: "transparent",
-      downColor: p.danger,
-      borderUpColor: p.ok,
-      borderDownColor: p.danger,
-      wickUpColor: p.ok,
-      wickDownColor: p.danger,
+      downColor: c.downBody,
+      borderVisible: c.borderVisible,
+      borderUpColor: c.upBorder,
+      borderDownColor: c.downBorder,
+      wickVisible: c.wickVisible,
+      wickUpColor: c.upWick,
+      wickDownColor: c.downWick,
     });
   }
   if (style === "bars") {
     return chart.addSeries(BarSeries, {
-      upColor: p.ok,
-      downColor: p.danger,
+      ...common,
+      upColor: c.rawUp,
+      downColor: c.rawDown,
     });
   }
   if (style === "line") {
     return chart.addSeries(LineSeries, {
-      color: p.cyan,
+      ...common,
+      color: app.symbol.bodyUpColor || p.cyan,
       lineWidth: 2,
     });
   }
   if (style === "area") {
     return chart.addSeries(AreaSeries, {
-      lineColor: p.cyan,
-      topColor: "rgba(51, 169, 184, 0.24)",
-      bottomColor: "rgba(51, 169, 184, 0.02)",
+      ...common,
+      lineColor: app.symbol.bodyUpColor || p.cyan,
+      topColor: colorWithOpacity(app.symbol.bodyUpColor || "#33A9B8", 24),
+      bottomColor: colorWithOpacity(app.symbol.bodyUpColor || "#33A9B8", 2),
       lineWidth: 2,
     });
   }
   return chart.addSeries(CandlestickSeries, {
-    upColor: p.ok,
-    downColor: p.danger,
-    borderUpColor: p.ok,
-    borderDownColor: p.danger,
-    wickUpColor: p.ok,
-    wickDownColor: p.danger,
+    ...common,
+    upColor: c.upBody,
+    downColor: c.downBody,
+    borderVisible: c.borderVisible,
+    borderUpColor: c.upBorder,
+    borderDownColor: c.downBorder,
+    wickVisible: c.wickVisible,
+    wickUpColor: c.upWick,
+    wickDownColor: c.downWick,
   });
 }
 
@@ -301,30 +519,52 @@ function applyMainSeriesTheme(
   ser: ISeriesApi<"Candlestick" | "Bar" | "Line" | "Area">,
   style: ChartSeriesStyle,
   next: ChartPalette,
+  app: ChartAppearanceConfig = DEFAULT_CHART_APPEARANCE,
 ) {
+  const c = resolveCandleColors(next, app);
+  const scaleId = app.scales.placement === "left" ? "left" : "right";
+  const lastValVis = app.scales.lastPriceMode !== "hidden";
+  const lastLineVis = app.scales.lastPriceMode === "value_line";
+  const common = {
+    priceScaleId: scaleId,
+    lastValueVisible: lastValVis,
+    priceLineVisible: lastLineVis,
+    priceLineColor: app.scales.lastPriceLineColor || "",
+  };
   if (style === "hollow") {
     ser.applyOptions({
+      ...common,
       upColor: "transparent",
-      downColor: next.danger,
-      borderUpColor: next.ok,
-      borderDownColor: next.danger,
-      wickUpColor: next.ok,
-      wickDownColor: next.danger,
+      downColor: c.downBody,
+      borderVisible: c.borderVisible,
+      borderUpColor: c.upBorder,
+      borderDownColor: c.downBorder,
+      wickVisible: c.wickVisible,
+      wickUpColor: c.upWick,
+      wickDownColor: c.downWick,
     });
   } else if (style === "bars") {
-    ser.applyOptions({ upColor: next.ok, downColor: next.danger });
+    ser.applyOptions({ ...common, upColor: c.rawUp, downColor: c.rawDown });
   } else if (style === "line") {
-    ser.applyOptions({ color: next.cyan });
+    ser.applyOptions({ ...common, color: app.symbol.bodyUpColor || next.cyan });
   } else if (style === "area") {
-    ser.applyOptions({ lineColor: next.cyan });
+    ser.applyOptions({
+      ...common,
+      lineColor: app.symbol.bodyUpColor || next.cyan,
+      topColor: colorWithOpacity(app.symbol.bodyUpColor || "#33A9B8", 24),
+      bottomColor: colorWithOpacity(app.symbol.bodyUpColor || "#33A9B8", 2),
+    });
   } else {
     ser.applyOptions({
-      upColor: next.ok,
-      downColor: next.danger,
-      borderUpColor: next.ok,
-      borderDownColor: next.danger,
-      wickUpColor: next.ok,
-      wickDownColor: next.danger,
+      ...common,
+      upColor: c.upBody,
+      downColor: c.downBody,
+      borderVisible: c.borderVisible,
+      borderUpColor: c.upBorder,
+      borderDownColor: c.downBorder,
+      wickVisible: c.wickVisible,
+      wickUpColor: c.upWick,
+      wickDownColor: c.downWick,
     });
   }
 }
@@ -340,6 +580,7 @@ export function FasedChartAdapter({
   seriesStyle = "candles",
   priceScaleMode = "normal",
   invertScale = false,
+  appearance = DEFAULT_CHART_APPEARANCE,
   candles,
   tool,
   magnet = false,
@@ -409,6 +650,7 @@ export function FasedChartAdapter({
   onAddPaperOrder,
   onSelectEventPin,
   onCanvasContextMenu,
+  onHoverPriceY,
 }: {
   tileId: string;
   seriesKey?: string;
@@ -420,6 +662,7 @@ export function FasedChartAdapter({
   seriesStyle?: ChartSeriesStyle;
   priceScaleMode?: ChartPriceScaleMode;
   invertScale?: boolean;
+  appearance?: ChartAppearanceConfig;
   candles: Candle[];
   tool: DrawingToolMode;
   magnet?: boolean;
@@ -494,6 +737,7 @@ export function FasedChartAdapter({
     price: number | null;
     time: number | null;
   }) => void;
+  onHoverPriceY?: (info: { price: number; y: number } | null) => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -504,6 +748,8 @@ export function FasedChartAdapter({
   const [seriesSwapNonce, setSeriesSwapNonce] = useState(0);
   const seriesStyleRef = useRef<ChartSeriesStyle>(seriesStyle);
   seriesStyleRef.current = seriesStyle;
+  const appearanceRef = useRef<ChartAppearanceConfig>(appearance);
+  appearanceRef.current = appearance;
   const mountedSeriesStyleRef = useRef<ChartSeriesStyle>(seriesStyle);
   const avwapSeriesRef = useRef<
     {
@@ -681,6 +927,7 @@ export function FasedChartAdapter({
     onAddPaperOrder,
     onSelectEventPin,
     onCanvasContextMenu,
+    onHoverPriceY,
   });
   callbacksRef.current = {
     onReadyHandle,
@@ -699,6 +946,7 @@ export function FasedChartAdapter({
     onAddPaperOrder,
     onSelectEventPin,
     onCanvasContextMenu,
+    onHoverPriceY,
   };
 
   useEffect(() => {
@@ -787,7 +1035,19 @@ export function FasedChartAdapter({
       },
     });
 
-    const cSeries = createMainSeries(chart, seriesStyleRef.current, p);
+    const cSeries = createMainSeries(
+      chart,
+      seriesStyleRef.current,
+      p,
+      appearanceRef.current,
+    );
+    applyChartAppearanceOptions(
+      chart,
+      cSeries,
+      seriesStyleRef.current,
+      p,
+      appearanceRef.current,
+    );
     mountedSeriesStyleRef.current = seriesStyleRef.current;
 
     const vSeries = chart.addSeries(HistogramSeries, {
@@ -832,32 +1092,25 @@ export function FasedChartAdapter({
         taskOverlays: taskOverlaysRef.current,
         planGridLadders: planGridLaddersRef.current,
         planTwapOverlays: planTwapOverlaysRef.current,
+        showEventBreaks: appearanceRef.current.events.showEventBreaks,
+        sessionBreaks: {
+          enabled: appearanceRef.current.scales.showSessionBreaks,
+          color: appearanceRef.current.scales.sessionBreakColor,
+          style: appearanceRef.current.scales.sessionBreakStyle,
+        },
       });
     };
 
     const applyTheme = () => {
       const next = resolveThemePalette();
       paletteRef.current = next;
-      chart.applyOptions({
-        layout: {
-          background: { color: next.surface },
-          textColor: next.muted,
-        },
-        grid: {
-          vertLines: { color: next.border },
-          horzLines: { color: next.border },
-        },
-        rightPriceScale: { borderColor: next.border },
-        timeScale: { borderColor: next.border },
-        crosshair: {
-          vertLine: { color: next.chartCross, style: LineStyle.Dashed },
-          horzLine: { color: next.chartCross, style: LineStyle.Dashed },
-        },
-      });
-      const liveSer = candleSeriesRef.current;
-      if (liveSer) {
-        applyMainSeriesTheme(liveSer, seriesStyleRef.current, next);
-      }
+      applyChartAppearanceOptions(
+        chart,
+        candleSeriesRef.current,
+        seriesStyleRef.current,
+        next,
+        appearanceRef.current,
+      );
     };
 
     const mo = new MutationObserver(applyTheme);
@@ -894,6 +1147,19 @@ export function FasedChartAdapter({
       };
       if (syncEnabledRef.current) {
         crosshairBus?.publish(pt);
+      }
+      if (
+        param.point &&
+        typeof rawPoint === "number" &&
+        Number.isFinite(rawPoint) &&
+        rawPoint > 0
+      ) {
+        callbacksRef.current.onHoverPriceY?.({
+          price: rawPoint,
+          y: param.point.y,
+        });
+      } else {
+        callbacksRef.current.onHoverPriceY?.(null);
       }
       callbacksRef.current.onCrosshairMove?.(pt);
     });
@@ -2057,8 +2323,10 @@ export function FasedChartAdapter({
     callbacksRef.current.onReadyHandle?.({
       resetView: () => {
         userInteractedRef.current = false;
+        const scaleId =
+          appearanceRef.current.scales.placement === "left" ? "left" : "right";
         try {
-          chart.priceScale("right").applyOptions({ autoScale: true });
+          chart.priceScale(scaleId).applyOptions({ autoScale: true });
         } catch {}
         chart.timeScale().fitContent();
       },
@@ -2157,7 +2425,11 @@ export function FasedChartAdapter({
             if (shifted) evictedTime = shifted.time;
           }
         }
-        activeSeries.update(toMainSeriesPoint(c, curStyle));
+        const prevClose =
+          list.length >= 2 ? list[list.length - 2].close : undefined;
+        activeSeries.update(
+          toMainSeriesPoint(c, curStyle, prevClose, appearanceRef.current, pal),
+        );
         vSeries.update({
           time: c.time as UTCTimestamp,
           value: c.volume,
@@ -2402,7 +2674,12 @@ export function FasedChartAdapter({
       /* ignore */
     }
 
-    const nextSeries = createMainSeries(chart, seriesStyle, p);
+    const nextSeries = createMainSeries(
+      chart,
+      seriesStyle,
+      p,
+      appearanceRef.current,
+    );
     candleSeriesRef.current = nextSeries;
     markersPluginRef.current = createSeriesMarkers(nextSeries, []);
     for (const pr of activePrims) {
@@ -2418,25 +2695,28 @@ export function FasedChartAdapter({
     lastPriceFormatKeyRef.current = "";
     if (bars.length > 0) {
       const refPrice = bars[bars.length - 1].close;
-      const fmt = pricePrecisionFor(refPrice);
-      const fmtKey =
-        priceModeRef.current === "mcap"
-          ? "mcap"
-          : `${fmt.precision}:${fmt.minMove}`;
-      lastPriceFormatKeyRef.current = fmtKey;
+      const cfgFmt = resolveConfiguredPriceFormat(
+        refPrice,
+        priceModeRef.current,
+        appearanceRef.current.symbol.precision,
+      );
+      lastPriceFormatKeyRef.current = cfgFmt.key;
       nextSeries.applyOptions({
-        priceFormat:
-          priceModeRef.current === "mcap"
-            ? {
-                type: "custom",
-                formatter: formatCompactMarketCap,
-                minMove: 1,
-              }
-            : { type: "price", ...fmt },
+        priceFormat: cfgFmt.format,
       });
       suppressHistoryLoadRef.current = true;
       try {
-        nextSeries.setData(bars.map((b) => toMainSeriesPoint(b, seriesStyle)));
+        nextSeries.setData(
+          bars.map((b, idx) =>
+            toMainSeriesPoint(
+              b,
+              seriesStyle,
+              idx > 0 ? bars[idx - 1].close : undefined,
+              appearanceRef.current,
+              p,
+            ),
+          ),
+        );
       } finally {
         suppressHistoryLoadRef.current = false;
       }
@@ -2453,15 +2733,62 @@ export function FasedChartAdapter({
         : priceScaleMode === "pct"
           ? PriceScaleMode.Percentage
           : PriceScaleMode.Normal;
+    const scaleId = appearance.scales.placement === "left" ? "left" : "right";
     try {
-      chart.priceScale("right").applyOptions({
+      chart.priceScale(scaleId).applyOptions({
         mode: modeNum,
         invertScale: Boolean(invertScale),
       });
     } catch {
       /* ignore */
     }
-  }, [priceScaleMode, invertScale, seriesSwapNonce]);
+  }, [
+    priceScaleMode,
+    invertScale,
+    seriesSwapNonce,
+    appearance.scales.placement,
+  ]);
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    const cSeries = candleSeriesRef.current;
+    if (!chart) return;
+    applyChartAppearanceOptions(
+      chart,
+      cSeries,
+      seriesStyleRef.current,
+      paletteRef.current,
+      appearance,
+    );
+    if (cSeries && candlesRef.current.length > 0) {
+      const refPrice = candlesRef.current[candlesRef.current.length - 1].close;
+      const cfgFmt = resolveConfiguredPriceFormat(
+        refPrice,
+        priceMode,
+        appearance.symbol.precision,
+      );
+      if (cfgFmt.key !== lastPriceFormatKeyRef.current) {
+        lastPriceFormatKeyRef.current = cfgFmt.key;
+        cSeries.applyOptions({ priceFormat: cfgFmt.format });
+      }
+      suppressHistoryLoadRef.current = true;
+      try {
+        cSeries.setData(
+          candlesRef.current.map((c, idx) =>
+            toMainSeriesPoint(
+              c,
+              seriesStyleRef.current,
+              idx > 0 ? candlesRef.current[idx - 1].close : undefined,
+              appearance,
+              paletteRef.current,
+            ),
+          ),
+        );
+      } finally {
+        suppressHistoryLoadRef.current = false;
+      }
+    }
+  }, [appearance, seriesSwapNonce, priceMode]);
 
   useEffect(() => {
     const cSeries = candleSeriesRef.current;
@@ -2514,27 +2841,28 @@ export function FasedChartAdapter({
     }
 
     const refPrice = deduped[deduped.length - 1].close;
-    const fmt = pricePrecisionFor(refPrice);
-    const fmtKey =
-      priceMode === "mcap" ? "mcap" : `${fmt.precision}:${fmt.minMove}`;
-    if (fmtKey !== lastPriceFormatKeyRef.current) {
-      lastPriceFormatKeyRef.current = fmtKey;
-      cSeries.applyOptions({
-        priceFormat:
-          priceMode === "mcap"
-            ? {
-                type: "custom",
-                formatter: formatCompactMarketCap,
-                minMove: 1,
-              }
-            : { type: "price", ...fmt },
-      });
+    const cfgFmt = resolveConfiguredPriceFormat(
+      refPrice,
+      priceMode,
+      appearanceRef.current.symbol.precision,
+    );
+    if (cfgFmt.key !== lastPriceFormatKeyRef.current) {
+      lastPriceFormatKeyRef.current = cfgFmt.key;
+      cSeries.applyOptions({ priceFormat: cfgFmt.format });
     }
 
     suppressHistoryLoadRef.current = true;
     try {
       cSeries.setData(
-        deduped.map((c) => toMainSeriesPoint(c, seriesStyleRef.current)),
+        deduped.map((c, idx) =>
+          toMainSeriesPoint(
+            c,
+            seriesStyleRef.current,
+            idx > 0 ? deduped[idx - 1].close : undefined,
+            appearanceRef.current,
+            p,
+          ),
+        ),
       );
       vSeries.setData(
         deduped.map((c) => ({
@@ -3110,10 +3438,11 @@ export function FasedChartAdapter({
           isLive: false,
         });
       } else if (d.kind === "alert_line") {
+        if (!appearance.events.showAlertLines) continue;
         const title = d.label || "ALERT";
         const line = cSeries.createPriceLine({
           price: d.p1.price,
-          color: customCol ?? p.warn,
+          color: customCol ?? (appearance.events.alertLineColor || p.warn),
           lineWidth: dStyle.lineWidth ?? (isSelected ? 3 : 2),
           lineStyle:
             dStyle.lineStyle === "solid" ? LineStyle.Solid : LineStyle.Dashed,
@@ -3756,6 +4085,38 @@ export function FasedChartAdapter({
         );
       }
     }
+    if (appearance.scales.showHighLowLines && candles.length > 0) {
+      let hi = -Infinity;
+      let lo = Infinity;
+      for (const c of candles) {
+        if (c.high > hi) hi = c.high;
+        if (c.low < lo) lo = c.low;
+      }
+      if (Number.isFinite(hi) && hi > 0) {
+        priceLinesRef.current.push(
+          cSeries.createPriceLine({
+            price: hi,
+            color: appearance.symbol.bodyUpColor || p.ok,
+            lineWidth: 1,
+            lineStyle: LineStyle.Dotted,
+            axisLabelVisible: true,
+            title: "HIGH",
+          }),
+        );
+      }
+      if (Number.isFinite(lo) && lo > 0 && lo < hi) {
+        priceLinesRef.current.push(
+          cSeries.createPriceLine({
+            price: lo,
+            color: appearance.symbol.bodyDownColor || p.danger,
+            lineWidth: 1,
+            lineStyle: LineStyle.Dotted,
+            axisLabelVisible: true,
+            title: "LOW",
+          }),
+        );
+      }
+    }
     drawingsOverlayRef.current?.setState({
       drawings,
       selectedId: selectedDrawingId ?? null,
@@ -3767,6 +4128,12 @@ export function FasedChartAdapter({
           ? formatCompactMarketCap(pr)
           : formatMarketPrice(pr),
       calendarEvents,
+      showEventBreaks: appearance.events.showEventBreaks,
+      sessionBreaks: {
+        enabled: appearance.scales.showSessionBreaks,
+        color: appearance.scales.sessionBreakColor,
+        style: appearance.scales.sessionBreakStyle,
+      },
       estimatedLiqMap,
       taskOverlays,
       planGridLadders: derivedGrids,
@@ -3774,6 +4141,7 @@ export function FasedChartAdapter({
     });
     callbacksRef.current.onScaleLayoutChange?.();
   }, [
+    appearance,
     calendarEvents,
     candles,
     coinId,
