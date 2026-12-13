@@ -65,7 +65,7 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   );
   await expect(page.getByTestId("trade-feeds-toggle-btn")).toHaveAttribute(
     "aria-label",
-    "Stop Feeds",
+    "Stop Data",
   );
 
   // Verify Lightweight Charts v5 canvas mounted inside tile-1.
@@ -109,14 +109,14 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     "BTC",
   );
 
-  // Clean Terminal Settings dropdown: Grid, Sync, Link, News markers & Backup (no workspace list clutter).
+  // Clean Terminal Settings dropdown: Grid, Sync, Link & Backup (no workspace list or News markers clutter).
   await page.getByTestId("trade-ws-trigger").click();
   const wsPopover = page.getByTestId("trade-ws-popover");
   await expect(wsPopover).toBeVisible();
   await expect(wsPopover.getByTestId("trade-ws-list")).toHaveCount(0);
   await expect(
     wsPopover.getByTestId("trade-settings-news-markers"),
-  ).toBeVisible();
+  ).toHaveCount(0);
   await page.getByTestId("trade-link-group-blue").click();
   await expect(page.getByTestId("trade-ws-trigger")).toHaveAttribute(
     "data-link-group",

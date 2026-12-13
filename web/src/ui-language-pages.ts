@@ -13805,4 +13805,16 @@ export const pageCopy = {
     "모든 워크스페이스 초기화",
   ],
   Channels: ["Каналы", "Canales", "频道", "채널"],
+  "Stop Data": [
+    "Остановить данные",
+    "Detener datos",
+    "停止数据",
+    "데이터 중지",
+  ],
+  "Start Data": [
+    "Запустить данные",
+    "Iniciar datos",
+    "启动数据",
+    "데이터 시작",
+  ],
 } satisfies Record<string, [string, string, string, string]>;

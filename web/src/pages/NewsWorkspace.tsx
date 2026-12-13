@@ -76,7 +76,6 @@ import {
   readSquawkEnabled,
 } from "../components/news/NewsMarketTape";
 import type { NewsTopicKey } from "../components/news/news-desk-templates";
-import { NewsLiveStreamsModal } from "../components/news/NewsLiveStreamsModal";
 import { NewsCommandTerminal } from "../components/news/NewsCommandTerminal";
 import {
   NewsQuickTradeDrawer,
@@ -203,9 +202,6 @@ export function NewsWorkspace() {
   const [terminalInstruments, setTerminalInstruments] = useState<Instrument[]>(
     [],
   );
-  const [subbarCenterEl, setSubbarCenterEl] = useState<HTMLDivElement | null>(
-    null,
-  );
   const [subbarActionsEl, setSubbarActionsEl] = useState<HTMLDivElement | null>(
     null,
   );
@@ -252,7 +248,6 @@ export function NewsWorkspace() {
   const [squawkEnabled, setSquawkEnabled] = useState(() => readSquawkEnabled());
   const squawkEnabledRef = useRef(squawkEnabled);
   squawkEnabledRef.current = squawkEnabled;
-  const [streamsOpen, setStreamsOpen] = useState(false);
   const [liveTvChannelId, setLiveTvChannelId] = useState("");
 
   const toggleSquawk = useCallback(() => {
@@ -916,34 +911,6 @@ export function NewsWorkspace() {
     });
   }
 
-  function launchDeskBrief(headlines: IntelEvent[]) {
-    const profileId = agents.profileId || "trading-analyst";
-    const topLines = headlines
-      .slice(0, 8)
-      .map(
-        (ev, idx) =>
-          `${idx + 1}. [${ev.category.toUpperCase()} · ${ev.sourceName}] ${ev.title}${(ev.tickers ?? []).length ? ` (${ev.tickers!.slice(0, 3).join(", ")})` : ""}`,
-      )
-      .join("\n");
-    const topPreds = (predictions?.markets ?? [])
-      .slice(0, 4)
-      .map((m) => `- ${m.question}: YES ${formatProbPct(m.yesProb)}`)
-      .join("\n");
-    launchChatPrompt({
-      profileId,
-      title: t("AI Desk Brief"),
-      prompt: [
-        "Synthesize an actionable 24h trading desk brief from these live deduplicated wire catalysts and prediction market odds. Highlight: (1) top 3 tradeable setups across Crypto, Equities, Commodities & Polymarket, (2) tail risks / macro blackouts, and (3) invalidation triggers.",
-        "",
-        "Top Headlines:",
-        topLines || "(No headlines)",
-        topPreds ? `\nLive Prediction Markets:\n${topPreds}` : "",
-      ]
-        .filter(Boolean)
-        .join("\n"),
-    });
-  }
-
   async function handleAnalyzeStoryId(storyId: string) {
     if (!storyId || analyzingStory || reqCore.mode !== "ready") return;
     setAnalyzingStory(true);
@@ -1279,9 +1246,6 @@ export function NewsWorkspace() {
             </button>
           </div>
         </div>
-        {wireTab === "terminal" && (
-          <div ref={setSubbarCenterEl} className="nws-subbar-center" />
-        )}
         <div className="wt-subbar-actions nws-rail-actions">
           {wireTab === "terminal" && (
             <div
@@ -1438,10 +1402,8 @@ export function NewsWorkspace() {
             onTranslateEvent={(ev) => void handleTranslateEvent(ev)}
             onCreateAlertFromEvent={createAlertFromEvent}
             onCreateTaskFromArbitrage={createTaskFromArbitrage}
-            onLaunchDeskBrief={launchDeskBrief}
             liveTvChannelId={liveTvChannelId}
             onSelectLiveTvChannel={setLiveTvChannelId}
-            onOpenStreamsModal={() => setStreamsOpen(true)}
             onNavigateTasks={() => navigate("tasks")}
             onOpenFullWire={() => {
               setWireTab("wire");
@@ -1454,7 +1416,6 @@ export function NewsWorkspace() {
             onFeedsActivated={() => {
               void loadAll();
             }}
-            subbarCenterHost={subbarCenterEl}
             subbarActionsHost={subbarActionsEl}
             onTopicChange={setTerminalTopic}
             onInstrumentsLoaded={setTerminalInstruments}
@@ -2061,15 +2022,6 @@ export function NewsWorkspace() {
           } catch {}
           navigate("tasks");
         }}
-      />
-
-      <NewsLiveStreamsModal
-        open={streamsOpen}
-        core={reqCore}
-        t={t}
-        selectedChannelId={liveTvChannelId}
-        onSelectChannel={setLiveTvChannelId}
-        onClose={() => setStreamsOpen(false)}
       />
     </section>
   );

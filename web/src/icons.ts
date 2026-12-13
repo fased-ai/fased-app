@@ -31,6 +31,8 @@ export {
   ChevronUp,
   Circle,
   CircleHelp,
+  CirclePlay,
+  CircleStop,
   ClipboardPaste,
   Clock3,
   Coins,

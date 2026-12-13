@@ -28,16 +28,6 @@
   font-size: 11.5px;
 }
 
-.nws-subbar-center {
-  display: flex;
-  align-items: center;
-  flex: 1 1 auto;
-  min-width: 0;
-  justify-content: flex-start;
-  padding-left: 6px;
-  border-left: 1px solid var(--wt-border);
-}
-
 .nws-subbar-desk-controls {
   display: inline-flex;
   align-items: center;
@@ -3372,19 +3362,20 @@
 .nws-cmd-wire-row {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 7px 6px;
-  border-bottom: 1px solid var(--wt-border);
-  border-radius: 0;
+  gap: 4px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-xs);
   min-width: 0;
+  transition: background 110ms ease;
 }
 
-.nws-cmd-wire-row:last-child {
-  border-bottom: 0;
+.nws-cmd-wire-row:hover {
+  background: var(--wt-raised);
 }
 
 .nws-cmd-wire-row.is-selected {
-  background: var(--wt-raised);
+  background: var(--wt-raised-2);
 }
 
 :root.wt button.nws-cmd-wire-main {
@@ -3532,13 +3523,15 @@
   grid-template-columns: minmax(0, 1fr) auto auto auto;
   align-items: center;
   gap: 8px;
-  padding: 5px 4px;
-  border-bottom: 1px solid var(--wt-border);
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--radius-xs);
   font-size: 12px;
+  transition: background 110ms ease;
 }
 
-.nws-cmd-wl-row:last-child {
-  border-bottom: 0;
+.nws-cmd-wl-row:hover {
+  background: var(--wt-raised);
 }
 
 :root.wt button.nws-cmd-wl-sym {
@@ -3610,12 +3603,14 @@
   display: flex;
   flex-direction: column;
   gap: 5px;
-  padding: 7px 2px;
-  border-bottom: 1px solid var(--wt-border);
+  padding: 6px 6px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  transition: background 110ms ease;
 }
 
-.nws-cmd-pred-row:last-child {
-  border-bottom: 0;
+.nws-cmd-pred-row:hover {
+  background: var(--wt-raised);
 }
 
 .nws-cmd-pred-top {
@@ -3820,13 +3815,14 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 4px;
-  border-bottom: 1px solid var(--wt-border);
+  padding: 6px 6px;
+  border-bottom: 0;
+  border-radius: var(--radius-xs);
 }
 
-.nws-cmd-cal-row:last-child,
-.nws-cmd-wf-row:last-child {
-  border-bottom: 0;
+.nws-cmd-cal-row:hover,
+.nws-cmd-wf-row:hover {
+  background: var(--wt-raised);
 }
 
 .nws-cmd-cal-info {
@@ -4279,13 +4275,13 @@
 
 .nws-matrix-table td {
   padding: 5px;
-  border-bottom: 1px solid var(--wt-border);
+  border-bottom: 0;
   color: var(--wt-text);
   white-space: nowrap;
 }
 
-.nws-matrix-table tr:last-child td {
-  border-bottom: 0;
+.nws-matrix-table tbody tr:hover td {
+  background: var(--wt-raised);
 }
 
 .nws-matrix-sig {
@@ -4372,7 +4368,7 @@
   min-height: 26px;
   padding: 0 8px;
   border: 0;
-  border-bottom: 1px solid var(--wt-border);
+  border-radius: var(--radius-xs);
   background: transparent;
   color: var(--wt-text);
   font-size: 11px;
@@ -4749,7 +4745,8 @@
 .nws-tpl-popover {
   position: absolute;
   top: calc(100% + 6px);
-  left: 0;
+  right: 0;
+  left: auto;
   z-index: 80;
   width: 390px;
   max-width: calc(100vw - 24px);
@@ -5128,23 +5125,40 @@
 }
 
 .nws-reader-view-seg.is-bento-seg {
-  height: 22px;
-  padding: 1px;
+  height: 18px;
+  padding: 0;
+  gap: 2px;
+  background: transparent;
+  border-radius: 3px;
 }
 
 .nws-reader-view-seg.is-bento-seg button {
-  height: 20px;
-  padding: 0 6px;
+  height: 18px;
+  padding: 0 5px;
   font-size: 10.5px;
+  font-weight: 600;
   line-height: 1;
+  border-radius: 3px;
+  color: var(--wt-muted);
+  background: transparent;
+}
+
+.nws-reader-view-seg.is-bento-seg button:hover {
+  background: var(--wt-raised);
+  color: var(--wt-text);
+}
+
+.nws-reader-view-seg.is-bento-seg button.is-active {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
 }
 
 .nws-reader-view-seg.is-icon-seg button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 22px;
-  padding: 0 5px;
+  min-width: 18px;
+  padding: 0 4px;
 }
 
 .nws-wire-title-line {
@@ -5173,8 +5187,10 @@
   flex-direction: column;
   gap: 8px;
   margin-top: 6px;
-  padding-top: 8px;
-  border-top: 1px solid var(--wt-border);
+  padding: 8px 8px 4px;
+  border-top: 0;
+  border-radius: var(--radius-xs);
+  background: var(--wt-surface);
 }
 
 .nws-wire-inline-head {
@@ -5223,14 +5239,17 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 18px;
+  height: 18px;
   padding: 0;
   border: 0;
-  border-radius: var(--radius-xs);
+  border-radius: 3px;
   background: transparent;
-  color: var(--wt-text-2);
+  color: var(--wt-muted);
   cursor: pointer;
+  transition:
+    background 120ms ease,
+    color 120ms ease;
 }
 
 :root.wt button.nws-bento-act-btn:hover,
@@ -6215,7 +6234,7 @@
   padding: 4px 6px;
   font-size: 11px;
   color: var(--wt-muted);
-  border-bottom: 1px solid var(--wt-border);
+  border-bottom: 0;
 }
 
 .nws-cal-list-day-hdr strong {
@@ -6232,9 +6251,7 @@
 :root.wt button.nws-cmd-cal-row {
   width: 100%;
   border: 0;
-  border-bottom: 1px solid var(--wt-border);
-  border-left: 2px solid var(--wt-border);
-  border-radius: 0;
+  border-radius: var(--radius-xs);
   background: transparent;
   text-align: left;
   cursor: pointer;
@@ -6433,15 +6450,6 @@
     flex-wrap: wrap;
     row-gap: 4px;
   }
-
-  .nws-subbar-center {
-    order: 3;
-    flex-basis: 100%;
-    border-left: 0;
-    padding-left: 0;
-    padding-top: 3px;
-    border-top: 1px solid var(--wt-border);
-  }
 }
 
 @media (max-width: 768px) {
@@ -6484,32 +6492,26 @@
   background: var(--wt-danger);
 }
 
-/* Crisp 2-line Wire rows with straight 2px sentiment rail, 3-dot signal strength & inline tickers */
+/* Clean borderless Wire rows matching #trade panes + short horizontal sentiment bar */
 .nws-grid-tile-body .nws-cmd-wire-card {
   gap: 0;
-  padding: 0;
+  padding: 4px;
+}
+
+.nws-grid-tile-body .nws-cmd-wire-list {
+  gap: 2px;
 }
 
 .nws-grid-tile-body .nws-cmd-wire-row {
-  padding: 6px 8px 6px 10px;
+  padding: 6px 8px;
   gap: 4px;
-  border-radius: 0;
-  border-bottom: 1px solid var(--wt-border);
-  border-left-width: 2px;
-  border-left-style: solid;
-}
-
-.nws-grid-tile-body .nws-cmd-wire-row.is-high-impact.is-sent-bull {
-  border-left-color: var(--wt-ok);
-}
-
-.nws-grid-tile-body .nws-cmd-wire-row.is-high-impact.is-sent-bear {
-  border-left-color: var(--wt-danger);
+  border: 0;
+  border-radius: var(--radius-xs);
 }
 
 .nws-grid-tile-body .nws-cmd-wire-row .nws-card-title {
-  font-size: 12.5px;
-  line-height: 1.32;
+  font-size: 12px;
+  line-height: 1.34;
   font-weight: 500;
 }
 
@@ -6522,40 +6524,35 @@
 }
 
 .nws-wire-subline .nws-cmd-wire-meta {
-  gap: 5px;
+  gap: 6px;
   font-size: 10.5px;
   min-width: 0;
 }
 
 .nws-wire-age {
-  color: var(--wt-text-2);
+  color: var(--wt-muted);
   font-weight: 500;
 }
 
-.nws-sig-dots {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-}
-
-.nws-sig-dots i {
+.nws-wire-sent-bar {
   display: inline-block;
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
+  width: 18px;
+  height: 3px;
+  border-radius: 999px;
+  flex-shrink: 0;
   background: var(--wt-border-strong);
 }
 
-.nws-sig-dots.is-sent-bull i.is-on {
+.nws-wire-sent-bar.is-sent-bull {
   background: var(--wt-ok);
 }
 
-.nws-sig-dots.is-sent-bear i.is-on {
+.nws-wire-sent-bar.is-sent-bear {
   background: var(--wt-danger);
 }
 
-.nws-sig-dots.is-sent-neutral i.is-on {
-  background: var(--shell-accent);
+.nws-wire-sent-bar.is-sent-neutral {
+  background: var(--wt-border-strong);
 }
 
 .nws-wire-subline .nws-cmd-wire-chips {

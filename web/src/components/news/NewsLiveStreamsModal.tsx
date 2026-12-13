@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Dialog } from "../shared";
-import { ExternalLink, Monitor, Play } from "../../icons";
+import { ExternalLink, Maximize2, Monitor, Play } from "../../icons";
 import { safeHttpsHref } from "../../agents-v2";
 import { resolveLiveVideo } from "../../news";
 import {
@@ -26,7 +26,8 @@ export interface NewsLiveStreamsModalProps {
   core?: LiveVideoCore;
   t: (key: string) => string;
   selectedChannelId?: string;
-  onSelectChannel?: (channelId: string) => void;
+  initialExpandStreamId?: string;
+  onPlayInPane?: (channelId: string) => void;
   onClose: () => void;
 }
 
@@ -44,10 +45,13 @@ export function NewsLiveStreamsModal({
   core,
   t,
   selectedChannelId,
-  onSelectChannel,
+  initialExpandStreamId,
+  onPlayInPane,
   onClose,
 }: NewsLiveStreamsModalProps) {
-  const [activeId, setActiveId] = useState<string>(selectedChannelId ?? "");
+  const [expandedId, setExpandedId] = useState<string>(
+    initialExpandStreamId ?? "",
+  );
   const [resolvedUrl, setResolvedUrl] = useState<string>("");
   const [resolving, setResolving] = useState(false);
   const [resolveNote, setResolveNote] = useState("");
@@ -55,13 +59,16 @@ export function NewsLiveStreamsModal({
   const [langFilter, setLangFilter] = useState("");
 
   useEffect(() => {
-    if (open && selectedChannelId !== undefined) {
-      setActiveId(selectedChannelId);
+    if (open) {
+      setExpandedId(initialExpandStreamId ?? "");
+    } else {
+      setExpandedId("");
+      setResolvedUrl("");
     }
-  }, [open, selectedChannelId]);
+  }, [open, initialExpandStreamId]);
 
   const activeStream =
-    CURATED_LIVE_STREAMS.find((s) => s.id === activeId) ?? null;
+    CURATED_LIVE_STREAMS.find((s) => s.id === expandedId) ?? null;
 
   useEffect(() => {
     if (!open || !activeStream) {
@@ -128,7 +135,7 @@ export function NewsLiveStreamsModal({
     <Dialog
       title={t("Global Live TV")}
       onClose={() => {
-        setActiveId("");
+        setExpandedId("");
         setResolvedUrl("");
         onClose();
       }}
@@ -195,7 +202,7 @@ export function NewsLiveStreamsModal({
                 <button
                   type="button"
                   className="wt-btn-soft"
-                  onClick={() => setActiveId("")}
+                  onClick={() => setExpandedId("")}
                 >
                   {t("Hide embedded player")}
                 </button>
@@ -225,7 +232,8 @@ export function NewsLiveStreamsModal({
         <div className="nws-streams-grid">
           {filtered.map((stream) => {
             const safeUrl = safeHttpsHref(stream.watchUrl);
-            const isActive = activeId === stream.id;
+            const isSelectedInPane = selectedChannelId === stream.id;
+            const isExpandedHere = expandedId === stream.id;
             return (
               <div key={stream.id} className="nws-stream-card">
                 <div className="nws-stream-meta">
@@ -237,20 +245,42 @@ export function NewsLiveStreamsModal({
                 <div className="nws-stream-actions">
                   <button
                     type="button"
-                    className={isActive ? "wt-btn-rose-sm" : "wt-btn-soft"}
+                    className={
+                      isSelectedInPane ? "wt-btn-soft is-active" : "wt-btn-soft"
+                    }
                     data-testid={`stream-embed-${stream.id}`}
                     onClick={() => {
-                      const nextId = activeId === stream.id ? "" : stream.id;
-                      setActiveId(nextId);
-                      onSelectChannel?.(nextId);
+                      if (onPlayInPane) {
+                        onPlayInPane(isSelectedInPane ? "" : stream.id);
+                        setExpandedId("");
+                        onClose();
+                      } else {
+                        setExpandedId((prev) =>
+                          prev === stream.id ? "" : stream.id,
+                        );
+                      }
                     }}
                   >
-                    {isActive ? (
+                    {isSelectedInPane ? (
                       <Monitor size={12} aria-hidden="true" />
                     ) : (
                       <Play size={12} aria-hidden="true" />
                     )}
-                    <span>{isActive ? t("Watching") : t("Play")}</span>
+                    <span>{isSelectedInPane ? t("Watching") : t("Play")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`f-icon-btn ${isExpandedHere ? "is-active" : ""}`}
+                    data-testid={`stream-expand-${stream.id}`}
+                    title={t("Expand")}
+                    aria-label={`${t("Expand")} ${stream.name}`}
+                    onClick={() =>
+                      setExpandedId((prev) =>
+                        prev === stream.id ? "" : stream.id,
+                      )
+                    }
+                  >
+                    <Maximize2 size={12} aria-hidden="true" />
                   </button>
                   {safeUrl && (
                     <a

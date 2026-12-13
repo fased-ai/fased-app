@@ -3893,4 +3893,6 @@ export const trCopy: Record<string, string> = {
   "News & macro markers": "Haber ve makro işaretleri",
   "Reset all workspaces": "Tüm çalışma alanlarını sıfırla",
   Channels: "Kanallar",
+  "Stop Data": "Veriyi Durdur",
+  "Start Data": "Veriyi Başlat",
 };

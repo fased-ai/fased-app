@@ -5284,7 +5284,6 @@ export function TradeWorkspace() {
               syncSymbol={Boolean(config.syncSymbol)}
               syncInterval={Boolean(config.syncInterval)}
               linkGroup={(config.linkGroup as TradeLinkGroup) ?? "none"}
-              showEvents={showEvents}
               onSetLayout={setLayout}
               onSetLayoutPreset={(nextPreset) => {
                 update({ layoutPreset: nextPreset });
@@ -5316,7 +5315,6 @@ export function TradeWorkspace() {
                   linkGroup: group,
                 }))
               }
-              onToggleEvents={() => setShowEvents((v) => !v)}
               onResetAllWorkspaces={() => {
                 setWsStore((prev) => resetAllWorkspaces(prev));
                 setFreeformResetNonce((n) => n + 1);
