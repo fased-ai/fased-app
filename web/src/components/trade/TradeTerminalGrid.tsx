@@ -81,8 +81,8 @@ import {
   RightDockStudioPreviewPanel,
 } from "./TradeRightDockPanels";
 import { WatchlistPanel } from "./WatchlistPanel";
+import { TradeFreeformDock } from "./TradeFreeformDock";
 
-const TradeFreeformDock = lazyWithRetry(() => import("./TradeFreeformDock"));
 const TradeNewsBridgePane = lazyWithRetry(() =>
   import("./TradeNewsBridgePane").then((m) => ({
     default: m.TradeNewsBridgePane,
@@ -565,6 +565,17 @@ export function TradeTerminalGrid({
   const [proRailTab, setProRailTab] = useState<"orderflow" | "watchlist">(
     "orderflow",
   );
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth <= 768 : false,
+  );
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(max-width: 768px)");
+    const sync = () => setIsMobileViewport(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
   const [expandedTileId, setExpandedTileId] = useState<string | null>(null);
   const [chartHeightPx, setChartHeightPx] = useState<number | null>(() =>
     loadInitialChartHeight(),
@@ -1344,17 +1355,165 @@ export function TradeTerminalGrid({
   if (freeform && !isZeroState && !feedsChecking) {
     return (
       <div className="trd-workspace-frame">
-        <Suspense
-          fallback={
-            <div className="trd-zero-state">
-              <span className="subtle">{t("Loading")}</span>
-            </div>
-          }
-        >
+        <TradeFreeformDock
+          key={workspaceId}
+          workspaceId={workspaceId}
+          templateId={terminalTemplate}
+          mode="modular"
+          t={t}
+          titles={freeformTitles}
+          savedLayout={config.freeformLayout}
+          resetNonce={freeformResetNonce}
+          focusPaneReq={freeformFocusPane}
+          onSaveLayout={(layout) => onSaveFreeformLayout?.(layout)}
+          onAddChartTile={onAddFreeformChartTile}
+          onRemoveChartTile={onRemoveFreeformChartTile}
+          onOpenAddPane={onOpenAddPane}
+          onResetLayout={onResetFreeform}
+          renderChartTile={(tid) => {
+            const target = config.tiles.find((item) => item.id === tid);
+            return target ? renderSingleChartTile(target) : chartTilesNode;
+          }}
+          panes={freeformPanes}
+        />
+      </div>
+    );
+  }
+
+  const sharedRightDockProps = {
+    activeTab: rightDockTab,
+    open: rightDockOpen,
+    activeTile,
+    activeInstrument,
+    activeSolanaMeta,
+    enabledExchanges: enabledExchanges ?? undefined,
+    hlNetwork,
+    hlInstruments,
+    labScripts,
+    activeIndicators,
+    activeDrawings,
+    drawingsLocked,
+    drawingsHidden,
+    tradingTasks,
+    tasksPulseNonce,
+    pendingApprovalCount,
+    wsStore,
+    layout: config.layout,
+    layoutPreset,
+    freeform,
+    terminalTemplate,
+    syncCrosshair: Boolean(config.syncCrosshair),
+    syncSymbol: Boolean(config.syncSymbol),
+    syncInterval: Boolean(config.syncInterval),
+    linkGroup: (config.linkGroup as TradeLinkGroup) ?? "none",
+    composerNode,
+    orderflowNode,
+    copilotNode,
+    onSelectTab: onSelectRightDockTab,
+    onToggleOpen: onToggleRightDockOpen,
+    onSelectWatchlistItem: onLoadWatchlistItem,
+    onSelectSymbol: (v: string, sym: string) =>
+      onLoadWatchlistItem({ venue: v, symbol: sym }),
+    onRefreshTasks,
+    onOpenTasksWorkspace,
+    onToggleIndicator: (scriptId: string) => {
+      if (!activeTile) return;
+      const list = activeTile.indicators ?? [];
+      const exists = list.find((ind) => ind.scriptId === scriptId);
+      const next = exists
+        ? list.map((ind) =>
+            ind.scriptId === scriptId
+              ? { ...ind, visible: ind.visible === false }
+              : ind,
+          )
+        : [...list, { scriptId, visible: true }];
+      onUpdateTile({ ...activeTile, indicators: next });
+    },
+    onRemoveIndicator: (scriptId: string) => {
+      if (!activeTile) return;
+      onUpdateTile({
+        ...activeTile,
+        indicators: (activeTile.indicators ?? []).filter(
+          (ind) => ind.scriptId !== scriptId,
+        ),
+        ...(activeTile.scriptId === scriptId ? { scriptId: undefined } : {}),
+      });
+    },
+    onClearIndicators: () => {
+      if (!activeTile) return;
+      onUpdateTile({
+        ...activeTile,
+        indicators: [],
+        scriptId: undefined,
+      });
+    },
+    onUpdateIndicatorParams: handleUpdateActiveIndicatorParams,
+    onToggleOverlay: handleToggleActiveOverlay,
+    onToggleDrawingsLocked: () => setDrawingsLocked((prev) => !prev),
+    onToggleDrawingsHidden: () => setDrawingsHidden((prev) => !prev),
+    onDeleteDrawing: (drawingId: string) => {
+      if (!activeTile) return;
+      onDeleteDrawing?.(activeTile, drawingId);
+    },
+    onClearDrawings: () => {
+      if (!activeTile) return;
+      onClearOverlays(activeTile);
+    },
+    onOpenStudio: (scriptId?: string) => {
+      void scriptId;
+      onOpenIndicators?.();
+    },
+    onOpenStrategies,
+    onOpenJournal,
+    onOpenNews,
+    onSetLayout,
+    onSetLayoutPreset,
+    onSetFreeform,
+    onSelectTerminalTemplate,
+    onToggleCrosshair,
+    onToggleSyncSymbol,
+    onToggleSyncInterval,
+    onSetLinkGroup,
+    onApplyTemplate,
+    onOpenDataApis,
+  };
+
+  if (!isMobileViewport && !isZeroState && !feedsChecking) {
+    const compactRightTitle =
+      rightDockTab === "trade"
+        ? t("Ticket")
+        : rightDockTab === "orderflow"
+          ? isSolanaActive
+            ? t("Token")
+            : t("Book")
+          : rightDockTab === "intel"
+            ? t("News")
+            : rightDockTab === "watchlist"
+              ? t("Watchlist")
+              : rightDockTab === "alerts"
+                ? t("Alerts")
+                : rightDockTab === "copilot"
+                  ? t("Copilot")
+                  : rightDockTab === "objects"
+                    ? t("Objects")
+                    : t("Settings");
+    return (
+      <div className="trd-workspace-frame">
+        <div className="trd-compact-fluid-shell">
           <TradeFreeformDock
-            key={workspaceId}
+            key={`${workspaceId}:compact`}
             workspaceId={workspaceId}
-            templateId={terminalTemplate}
+            templateId="compact"
+            mode="compact"
+            compactRightOpen={rightDockOpen}
+            compactProRail={layoutPreset === "pro"}
+            compactFlipped={layoutPreset === "flipped"}
+            compactRightTitle={compactRightTitle}
+            compactRightNode={
+              <TradeRightDock {...sharedRightDockProps} panelOnly />
+            }
+            externalExpandedChart={expandedTileId !== null}
+            onCollapseCompactRight={onToggleRightDockOpen}
             t={t}
             titles={freeformTitles}
             savedLayout={config.freeformLayout}
@@ -1371,7 +1530,8 @@ export function TradeTerminalGrid({
             }}
             panes={freeformPanes}
           />
-        </Suspense>
+          <TradeRightDock {...sharedRightDockProps} stripOnly />
+        </div>
       </div>
     );
   }

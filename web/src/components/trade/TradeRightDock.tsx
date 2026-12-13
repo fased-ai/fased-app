@@ -57,6 +57,8 @@ const RIGHT_STRIP_ITEMS: readonly {
 export function TradeRightDock({
   activeTab,
   open,
+  stripOnly = false,
+  panelOnly = false,
   activeTile,
   activeInstrument,
   activeSolanaMeta,
@@ -115,6 +117,8 @@ export function TradeRightDock({
 }: {
   activeTab: RightDockTab;
   open: boolean;
+  stripOnly?: boolean;
+  panelOnly?: boolean;
   activeTile?: ChartTileConfig;
   activeInstrument?: Instrument | null;
   activeSolanaMeta?: SolanaTokenMeta | null;
@@ -184,151 +188,158 @@ export function TradeRightDock({
   ).length;
   const activeMeta = RIGHT_STRIP_ITEMS.find((i) => i.id === activeTab);
 
+  const panelContent = (
+    <div
+      className={`trd-right-panel ${panelOnly ? "is-fluid-panel" : ""}`}
+      data-testid={`trade-right-panel-${activeTab}`}
+    >
+      {!panelOnly &&
+        activeTab !== "trade" &&
+        activeTab !== "copilot" &&
+        activeTab !== "watchlist" && (
+          <div className="trd-right-panel-head">
+            <strong>
+              {activeMeta
+                ? t(labelForStrip(activeMeta.id, activeMeta.label))
+                : t("Right panel")}
+            </strong>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label={t("Collapse panel")}
+              onClick={onToggleOpen}
+            >
+              <PanelRightClose size={13} aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
+      <div className="trd-right-panel-body">
+        {activeTab === "trade" && composerNode}
+
+        {activeTab === "watchlist" && (
+          <RightDockWatchlistPanel
+            activeTile={activeTile}
+            activeInstrument={activeInstrument}
+            activeSolanaMeta={activeSolanaMeta}
+            enabledExchanges={enabledExchanges}
+            hlNetwork={hlNetwork}
+            hlInstruments={hlInstruments}
+            onSelectItem={onSelectWatchlistItem}
+            onSwitchToTrade={() => onSelectTab("trade")}
+            onCollapse={onToggleOpen}
+          />
+        )}
+
+        {activeTab === "orderflow" && (
+          <div className="trd-rpanel-scroll trd-rpanel-orderflow">
+            {orderflowNode}
+          </div>
+        )}
+
+        {activeTab === "alerts" && (
+          <RightDockAlertsPanel
+            activeVenue={activeTile?.venue ?? "hyperliquid"}
+            activeSymbol={activeTile?.symbol ?? "BTC"}
+            activeInterval={activeTile?.interval ?? "1h"}
+            currentPrice={
+              activeTile?.venue === "solana"
+                ? activeSolanaMeta?.priceUsd
+                : activeInstrument?.markPrice
+            }
+            tradingTasks={tradingTasks}
+            pulseNonce={tasksPulseNonce}
+            onRefreshTasks={onRefreshTasks}
+            onSelectTaskChart={onSelectSymbol}
+            onOpenTasksWorkspace={onOpenTasksWorkspace}
+          />
+        )}
+
+        {activeTab === "copilot" && (
+          <div className="trd-rpanel-scroll">{copilotNode}</div>
+        )}
+
+        {activeTab === "objects" && (
+          <RightDockObjectsPanel
+            venue={activeTile?.venue}
+            symbol={activeTile?.symbol}
+            indicators={activeIndicators}
+            drawings={activeDrawings}
+            labScripts={labScripts}
+            overlays={activeTile?.overlays}
+            drawingsLocked={drawingsLocked}
+            drawingsHidden={drawingsHidden}
+            onToggleIndicator={onToggleIndicator}
+            onRemoveIndicator={onRemoveIndicator}
+            onClearIndicators={onClearIndicators}
+            onUpdateIndicatorParams={onUpdateIndicatorParams}
+            onToggleOverlay={onToggleOverlay}
+            onToggleDrawingsLocked={onToggleDrawingsLocked}
+            onToggleDrawingsHidden={onToggleDrawingsHidden}
+            onDeleteDrawing={onDeleteDrawing}
+            onClearDrawings={onClearDrawings}
+            onOpenStudio={onOpenStudio}
+          />
+        )}
+
+        {activeTab === "intel" && (
+          <RightDockIntelPanel
+            venue={activeTile?.venue ?? "hyperliquid"}
+            symbol={activeTile?.symbol ?? "BTC"}
+            onSelectSymbol={onSelectSymbol}
+            onOpenNews={onOpenNews}
+          />
+        )}
+
+        {activeTab === "studio" && (
+          <RightDockStudioPreviewPanel
+            symbol={activeTile?.symbol ?? "BTC"}
+            activeIndicators={activeIndicators}
+            labScripts={labScripts}
+            onToggleIndicator={onToggleIndicator}
+            onOpenStrategies={onOpenStrategies}
+            onOpenJournal={onOpenJournal}
+          />
+        )}
+
+        {activeTab === "settings" && (
+          <RightDockSettingsPanel
+            wsStore={wsStore}
+            layout={layout}
+            layoutPreset={layoutPreset}
+            freeform={freeform}
+            terminalTemplate={terminalTemplate}
+            syncCrosshair={syncCrosshair}
+            syncSymbol={syncSymbol}
+            syncInterval={syncInterval}
+            linkGroup={linkGroup}
+            onSetLayout={onSetLayout}
+            onSetLayoutPreset={onSetLayoutPreset}
+            onSetFreeform={onSetFreeform}
+            onSelectTerminalTemplate={onSelectTerminalTemplate}
+            onToggleCrosshair={onToggleCrosshair}
+            onToggleSyncSymbol={onToggleSyncSymbol}
+            onToggleSyncInterval={onToggleSyncInterval}
+            onSetLinkGroup={onSetLinkGroup}
+            onApplyTemplate={onApplyTemplate}
+            onOpenDataApis={onOpenDataApis}
+          />
+        )}
+      </div>
+    </div>
+  );
+
+  if (panelOnly) {
+    return panelContent;
+  }
+
   return (
     <aside
-      className={`trd-right-dock ${open ? "is-open" : "is-collapsed"}`}
+      className={`trd-right-dock ${open ? "is-open" : "is-collapsed"} ${stripOnly ? "is-strip-only" : ""}`}
       data-testid="trade-right-dock"
       aria-label={t("Right panel")}
     >
-      {open && (
-        <div
-          className="trd-right-panel"
-          data-testid={`trade-right-panel-${activeTab}`}
-        >
-          {activeTab !== "trade" &&
-            activeTab !== "copilot" &&
-            activeTab !== "watchlist" && (
-              <div className="trd-right-panel-head">
-                <strong>
-                  {activeMeta
-                    ? t(labelForStrip(activeMeta.id, activeMeta.label))
-                    : t("Right panel")}
-                </strong>
-                <button
-                  type="button"
-                  className="icon-button"
-                  aria-label={t("Collapse panel")}
-                  onClick={onToggleOpen}
-                >
-                  <PanelRightClose size={13} aria-hidden="true" />
-                </button>
-              </div>
-            )}
-
-          <div className="trd-right-panel-body">
-            {activeTab === "trade" && composerNode}
-
-            {activeTab === "watchlist" && (
-              <RightDockWatchlistPanel
-                activeTile={activeTile}
-                activeInstrument={activeInstrument}
-                activeSolanaMeta={activeSolanaMeta}
-                enabledExchanges={enabledExchanges}
-                hlNetwork={hlNetwork}
-                hlInstruments={hlInstruments}
-                onSelectItem={onSelectWatchlistItem}
-                onSwitchToTrade={() => onSelectTab("trade")}
-                onCollapse={onToggleOpen}
-              />
-            )}
-
-            {activeTab === "orderflow" && (
-              <div className="trd-rpanel-scroll trd-rpanel-orderflow">
-                {orderflowNode}
-              </div>
-            )}
-
-            {activeTab === "alerts" && (
-              <RightDockAlertsPanel
-                activeVenue={activeTile?.venue ?? "hyperliquid"}
-                activeSymbol={activeTile?.symbol ?? "BTC"}
-                activeInterval={activeTile?.interval ?? "1h"}
-                currentPrice={
-                  activeTile?.venue === "solana"
-                    ? activeSolanaMeta?.priceUsd
-                    : activeInstrument?.markPrice
-                }
-                tradingTasks={tradingTasks}
-                pulseNonce={tasksPulseNonce}
-                onRefreshTasks={onRefreshTasks}
-                onSelectTaskChart={onSelectSymbol}
-                onOpenTasksWorkspace={onOpenTasksWorkspace}
-              />
-            )}
-
-            {activeTab === "copilot" && (
-              <div className="trd-rpanel-scroll">{copilotNode}</div>
-            )}
-
-            {activeTab === "objects" && (
-              <RightDockObjectsPanel
-                venue={activeTile?.venue}
-                symbol={activeTile?.symbol}
-                indicators={activeIndicators}
-                drawings={activeDrawings}
-                labScripts={labScripts}
-                overlays={activeTile?.overlays}
-                drawingsLocked={drawingsLocked}
-                drawingsHidden={drawingsHidden}
-                onToggleIndicator={onToggleIndicator}
-                onRemoveIndicator={onRemoveIndicator}
-                onClearIndicators={onClearIndicators}
-                onUpdateIndicatorParams={onUpdateIndicatorParams}
-                onToggleOverlay={onToggleOverlay}
-                onToggleDrawingsLocked={onToggleDrawingsLocked}
-                onToggleDrawingsHidden={onToggleDrawingsHidden}
-                onDeleteDrawing={onDeleteDrawing}
-                onClearDrawings={onClearDrawings}
-                onOpenStudio={onOpenStudio}
-              />
-            )}
-
-            {activeTab === "intel" && (
-              <RightDockIntelPanel
-                venue={activeTile?.venue ?? "hyperliquid"}
-                symbol={activeTile?.symbol ?? "BTC"}
-                onSelectSymbol={onSelectSymbol}
-                onOpenNews={onOpenNews}
-              />
-            )}
-
-            {activeTab === "studio" && (
-              <RightDockStudioPreviewPanel
-                symbol={activeTile?.symbol ?? "BTC"}
-                activeIndicators={activeIndicators}
-                labScripts={labScripts}
-                onToggleIndicator={onToggleIndicator}
-                onOpenStrategies={onOpenStrategies}
-                onOpenJournal={onOpenJournal}
-              />
-            )}
-
-            {activeTab === "settings" && (
-              <RightDockSettingsPanel
-                wsStore={wsStore}
-                layout={layout}
-                layoutPreset={layoutPreset}
-                freeform={freeform}
-                terminalTemplate={terminalTemplate}
-                syncCrosshair={syncCrosshair}
-                syncSymbol={syncSymbol}
-                syncInterval={syncInterval}
-                linkGroup={linkGroup}
-                onSetLayout={onSetLayout}
-                onSetLayoutPreset={onSetLayoutPreset}
-                onSetFreeform={onSetFreeform}
-                onSelectTerminalTemplate={onSelectTerminalTemplate}
-                onToggleCrosshair={onToggleCrosshair}
-                onToggleSyncSymbol={onToggleSyncSymbol}
-                onToggleSyncInterval={onToggleSyncInterval}
-                onSetLinkGroup={onSetLinkGroup}
-                onApplyTemplate={onApplyTemplate}
-                onOpenDataApis={onOpenDataApis}
-              />
-            )}
-          </div>
-        </div>
-      )}
+      {open && !stripOnly && panelContent}
 
       <nav
         className="trd-right-strip"

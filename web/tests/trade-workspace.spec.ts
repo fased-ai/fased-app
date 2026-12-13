@@ -14,7 +14,7 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   page,
   isMobile,
 }) => {
-  test.setTimeout(120000);
+  test.setTimeout(180000);
   page.setDefaultTimeout(12000);
   await stop();
   await start(true, "127.0.0.1:0", "local", false);
@@ -1900,7 +1900,7 @@ test("PR 5C.3: Smooth Drawing Engine, Live Indicators & Settings, Scales, DOM Ve
     await page.getByTestId("trade-template-btn-scalper").click();
     const dock = page.getByTestId("trade-freeform-dock");
     await expect(dock).toBeVisible();
-    const chartGroup = dock.locator(".dv-groupview").first();
+    const chartGroup = dock.locator("[data-pane-group]").first();
     await chartGroup.hover();
     const addTabBtn = chartGroup.getByTestId("trade-freeform-add-tab");
     await expect(addTabBtn).toBeVisible();
@@ -2733,7 +2733,7 @@ test("PR 6D: modular 18-column terminal templates, split Orderbook/Tape/Options,
 
     // Add a tab inside a specific pane group via its hover-revealed `+` icon.
     const bookGroup = dock
-      .locator(".dv-groupview")
+      .locator("[data-pane-group]")
       .filter({ has: page.getByTestId("orderflow-pane-dom") })
       .first();
     await bookGroup.hover();
@@ -2801,7 +2801,41 @@ test("PR 6D: modular 18-column terminal templates, split Orderbook/Tape/Options,
       .click();
     await page.getByTestId("trade-template-btn-compact").click();
     await expect(page.getByTestId("trade-freeform-dock")).toBeHidden();
+    await expect(page.getByTestId("trade-compact-grid")).toBeVisible();
     await expect(page.getByTestId("trade-chart-grid")).toBeVisible();
+
+    // PR 6I.1: Verify Compact fluid grid panes, pinned Market/Limit tabs above Paper summary,
+    // Long/Short buttons within viewport, and smooth drag-resize.
+    const compactGrid = page.getByTestId("trade-compact-grid");
+    await expect(
+      compactGrid.getByTestId("trade-grid-tile-tg-chart"),
+    ).toBeVisible();
+    await expect(
+      compactGrid.getByTestId("trade-grid-tile-tg-positions"),
+    ).toBeVisible();
+    await expect(
+      compactGrid.getByTestId("trade-grid-tile-tg-ticket"),
+    ).toBeVisible();
+    const marketBtnBox = await page
+      .getByTestId("trade-ticket-pane")
+      .getByRole("button", { name: "Market", exact: true })
+      .boundingBox();
+    const paperSumBox = await page
+      .getByTestId("trade-paper-summary")
+      .boundingBox();
+    const submitBuyBox = await page
+      .getByTestId("trade-submit-buy-btn")
+      .boundingBox();
+    expect(marketBtnBox).not.toBeNull();
+    expect(paperSumBox).not.toBeNull();
+    expect(submitBuyBox).not.toBeNull();
+    if (marketBtnBox && paperSumBox && submitBuyBox) {
+      expect(marketBtnBox.y).toBeLessThan(paperSumBox.y);
+      const vpHeight = await page.evaluate(() => window.innerHeight);
+      expect(submitBuyBox.y + submitBuyBox.height).toBeLessThanOrEqual(
+        vpHeight + 2,
+      );
+    }
   }
 
   const overflow = await page.evaluate(

@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useCore } from "../../core";
 import { useUI } from "../../ui-preferences";
-import { ExternalLink, RefreshCw } from "../../icons";
+import { ChevronDown, ExternalLink, RefreshCw } from "../../icons";
 import type { CrosshairBus, FasedStreamClient } from "../../stream-store";
 import {
   baseAssetFromSymbol,
@@ -258,6 +258,48 @@ export const OrderflowPane = memo(function OrderflowPane({
     !lockedView && isSolana && !isNativeSol && rawTab === "options"
       ? "dom"
       : rawTab;
+
+  const paneRootRef = useRef<HTMLElement | null>(null);
+  const filterMenuRef = useRef<HTMLDivElement | null>(null);
+  const [narrowToolbar, setNarrowToolbar] = useState(false);
+  const [filterMenuOpen, setFilterMenuOpen] = useState(false);
+
+  useEffect(() => {
+    const el = paneRootRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const sync = (w: number) => {
+      const next = w > 0 && w < 235;
+      setNarrowToolbar((prev) => (prev === next ? prev : next));
+      if (!next) setFilterMenuOpen(false);
+    };
+    sync(el.getBoundingClientRect().width);
+    const ro = new ResizeObserver((entries) => {
+      sync(entries[0]?.contentRect.width ?? 0);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!filterMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        filterMenuRef.current &&
+        !filterMenuRef.current.contains(e.target as Node)
+      ) {
+        setFilterMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setFilterMenuOpen(false);
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [filterMenuOpen]);
 
   useEffect(() => {
     const px =
@@ -718,6 +760,7 @@ export const OrderflowPane = memo(function OrderflowPane({
 
   return (
     <aside
+      ref={paneRootRef}
       className="trade-orderflow"
       data-testid={
         lockedView ? `orderflow-pane-${lockedView}` : "orderflow-pane"
@@ -906,59 +949,144 @@ export const OrderflowPane = memo(function OrderflowPane({
                   data-testid="dom-vertical-ladder"
                 >
                   <div className="trd-dom-toolbar trd-dom-toolbar-slim">
-                    <div
-                      className="trd-fp-seg"
-                      role="group"
-                      aria-label={t("Grouping")}
-                    >
-                      {DOM_GROUP_PRESETS.map((mult) => (
-                        <button
-                          key={mult}
-                          type="button"
-                          data-testid={`dom-group-${mult}x`}
-                          className={domGroupMult === mult ? "is-selected" : ""}
-                          onClick={() => setDomGroupMult(mult)}
-                        >
-                          {`${mult}x`}
-                        </button>
-                      ))}
-                    </div>
-                    <div className="trd-dom-toolbar-right">
-                      <div
-                        className="trd-fp-seg"
-                        role="group"
-                        aria-label={t("Depth")}
-                      >
+                    {narrowToolbar ? (
+                      <div className="trd-narrow-dd-anchor" ref={filterMenuRef}>
                         <button
                           type="button"
-                          className={
-                            domDepthMode === "size" ? "is-selected" : ""
-                          }
-                          onClick={() => setDomDepthMode("size")}
+                          className={`trd-narrow-dd-trigger ${filterMenuOpen ? "is-open" : ""}`}
+                          data-testid="orderflow-filter-dropdown-btn"
+                          aria-haspopup="menu"
+                          aria-expanded={filterMenuOpen}
+                          onClick={() => setFilterMenuOpen((o) => !o)}
                         >
-                          {t("Size")}
+                          <span>{`${domGroupMult}x · ${domDepthMode === "cum" ? t("Cum") : t("Size")} · ${domUnitMode === "usd" ? "$" : baseAsset}`}</span>
+                          <ChevronDown size={11} aria-hidden="true" />
                         </button>
-                        <button
-                          type="button"
-                          className={
-                            domDepthMode === "cum" ? "is-selected" : ""
-                          }
-                          onClick={() => setDomDepthMode("cum")}
-                        >
-                          {t("Cum")}
-                        </button>
+                        {filterMenuOpen && (
+                          <div
+                            className="trd-narrow-dd-menu trd-narrow-dd-panel"
+                            role="menu"
+                            data-testid="orderflow-filter-dropdown-menu"
+                          >
+                            <div className="trd-narrow-dd-row">
+                              <span className="subtle">{t("Grouping")}</span>
+                              <div className="trd-fp-seg" role="group">
+                                {DOM_GROUP_PRESETS.map((mult) => (
+                                  <button
+                                    key={mult}
+                                    type="button"
+                                    data-testid={`dom-group-${mult}x`}
+                                    className={
+                                      domGroupMult === mult ? "is-selected" : ""
+                                    }
+                                    onClick={() => setDomGroupMult(mult)}
+                                  >
+                                    {`${mult}x`}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                            <div className="trd-narrow-dd-row">
+                              <span className="subtle">{t("Depth")}</span>
+                              <div className="trd-fp-seg" role="group">
+                                <button
+                                  type="button"
+                                  className={
+                                    domDepthMode === "size" ? "is-selected" : ""
+                                  }
+                                  onClick={() => setDomDepthMode("size")}
+                                >
+                                  {t("Size")}
+                                </button>
+                                <button
+                                  type="button"
+                                  className={
+                                    domDepthMode === "cum" ? "is-selected" : ""
+                                  }
+                                  onClick={() => setDomDepthMode("cum")}
+                                >
+                                  {t("Cum")}
+                                </button>
+                              </div>
+                            </div>
+                            <div className="trd-narrow-dd-row">
+                              <span className="subtle">{t("Unit")}</span>
+                              <button
+                                type="button"
+                                className={`trd-dom-unit-btn mono ${domUnitMode === "usd" ? "is-selected" : ""}`}
+                                onClick={() =>
+                                  setDomUnitMode((m) =>
+                                    m === "base" ? "usd" : "base",
+                                  )
+                                }
+                              >
+                                {domUnitMode === "usd" ? "USD" : baseAsset}
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
-                      <button
-                        type="button"
-                        className={`trd-dom-unit-btn mono ${domUnitMode === "usd" ? "is-selected" : ""}`}
-                        title={domUnitMode === "usd" ? baseAsset : "USD"}
-                        onClick={() =>
-                          setDomUnitMode((m) => (m === "base" ? "usd" : "base"))
-                        }
-                      >
-                        {domUnitMode === "usd" ? "$" : baseAsset}
-                      </button>
-                    </div>
+                    ) : (
+                      <>
+                        <div
+                          className="trd-fp-seg"
+                          role="group"
+                          aria-label={t("Grouping")}
+                        >
+                          {DOM_GROUP_PRESETS.map((mult) => (
+                            <button
+                              key={mult}
+                              type="button"
+                              data-testid={`dom-group-${mult}x`}
+                              className={
+                                domGroupMult === mult ? "is-selected" : ""
+                              }
+                              onClick={() => setDomGroupMult(mult)}
+                            >
+                              {`${mult}x`}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="trd-dom-toolbar-right">
+                          <div
+                            className="trd-fp-seg"
+                            role="group"
+                            aria-label={t("Depth")}
+                          >
+                            <button
+                              type="button"
+                              className={
+                                domDepthMode === "size" ? "is-selected" : ""
+                              }
+                              onClick={() => setDomDepthMode("size")}
+                            >
+                              {t("Size")}
+                            </button>
+                            <button
+                              type="button"
+                              className={
+                                domDepthMode === "cum" ? "is-selected" : ""
+                              }
+                              onClick={() => setDomDepthMode("cum")}
+                            >
+                              {t("Cum")}
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            className={`trd-dom-unit-btn mono ${domUnitMode === "usd" ? "is-selected" : ""}`}
+                            title={domUnitMode === "usd" ? baseAsset : "USD"}
+                            onClick={() =>
+                              setDomUnitMode((m) =>
+                                m === "base" ? "usd" : "base",
+                              )
+                            }
+                          >
+                            {domUnitMode === "usd" ? "$" : baseAsset}
+                          </button>
+                        </div>
+                      </>
+                    )}
                   </div>
                   <div className="trd-dom-pro-side is-asks">
                     {asksGrouped.map((lv) => {
@@ -1067,63 +1195,179 @@ export const OrderflowPane = memo(function OrderflowPane({
           data-testid={isSolana ? "solana-swaps-tape" : "tape-trades-liqs"}
         >
           <div className="trd-dom-toolbar trd-dom-toolbar-slim">
-            {isSolana ? (
-              <div className="trd-fp-seg" role="group">
-                {(
-                  [
-                    { id: "all", label: t("All") },
-                    { id: "buy", label: t("Buys") },
-                    { id: "sell", label: t("Sells") },
-                  ] as const
-                ).map((f) => (
-                  <button
-                    key={f.id}
-                    type="button"
-                    data-testid={`solana-swap-filter-${f.id}`}
-                    className={swapSideFilter === f.id ? "is-selected" : ""}
-                    onClick={() => setSwapSideFilter(f.id)}
+            {narrowToolbar ? (
+              <div className="trd-narrow-dd-anchor" ref={filterMenuRef}>
+                <button
+                  type="button"
+                  className={`trd-narrow-dd-trigger ${filterMenuOpen ? "is-open" : ""}`}
+                  data-testid="orderflow-filter-dropdown-btn"
+                  aria-haspopup="menu"
+                  aria-expanded={filterMenuOpen}
+                  onClick={() => setFilterMenuOpen((o) => !o)}
+                >
+                  <span>
+                    {isSolana
+                      ? swapSideFilter === "all"
+                        ? t("All")
+                        : swapSideFilter === "buy"
+                          ? t("Buys")
+                          : t("Sells")
+                      : tapeFilter === "all"
+                        ? t("All")
+                        : tapeFilter === "trades"
+                          ? t("Trades")
+                          : t("Liqs")}
+                    {tapeMinUsd > 0
+                      ? ` · ≥$${formatCompactVolume(tapeMinUsd)}`
+                      : ""}
+                  </span>
+                  <ChevronDown size={11} aria-hidden="true" />
+                </button>
+                {filterMenuOpen && (
+                  <div
+                    className="trd-narrow-dd-menu trd-narrow-dd-panel"
+                    role="menu"
+                    data-testid="orderflow-filter-dropdown-menu"
                   >
-                    {f.label}
-                  </button>
-                ))}
+                    <div className="trd-narrow-dd-row">
+                      <span className="subtle">{t("Filter")}</span>
+                      {isSolana ? (
+                        <div className="trd-fp-seg" role="group">
+                          {(
+                            [
+                              { id: "all", label: t("All") },
+                              { id: "buy", label: t("Buys") },
+                              { id: "sell", label: t("Sells") },
+                            ] as const
+                          ).map((f) => (
+                            <button
+                              key={f.id}
+                              type="button"
+                              data-testid={`solana-swap-filter-${f.id}`}
+                              className={
+                                swapSideFilter === f.id ? "is-selected" : ""
+                              }
+                              onClick={() => setSwapSideFilter(f.id)}
+                            >
+                              {f.label}
+                            </button>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="trd-fp-seg" role="group">
+                          {(
+                            [
+                              { id: "all", label: t("All") },
+                              { id: "trades", label: t("Trades") },
+                              { id: "liqs", label: t("Liqs") },
+                            ] as const
+                          ).map((f) => (
+                            <button
+                              key={f.id}
+                              type="button"
+                              data-testid={`tape-filter-${f.id}`}
+                              className={
+                                tapeFilter === f.id ? "is-selected" : ""
+                              }
+                              onClick={() => setTapeFilter(f.id)}
+                            >
+                              {f.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    <div className="trd-narrow-dd-row">
+                      <span className="subtle">{t("Min size")}</span>
+                      <div className="trd-fp-seg" role="group">
+                        {(isSolana
+                          ? SOLANA_SWAP_MIN_USD_PRESETS
+                          : TAPE_MIN_USD_PRESETS
+                        ).map((preset) => (
+                          <button
+                            key={preset.value}
+                            type="button"
+                            data-testid={`tape-min-${preset.value}`}
+                            className={
+                              tapeMinUsd === preset.value ? "is-selected" : ""
+                            }
+                            onClick={() => setTapeMinUsd(preset.value)}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
-              <div className="trd-fp-seg" role="group">
-                {(
-                  [
-                    { id: "all", label: t("All") },
-                    { id: "trades", label: t("Trades") },
-                    { id: "liqs", label: t("Liqs") },
-                  ] as const
-                ).map((f) => (
-                  <button
-                    key={f.id}
-                    type="button"
-                    data-testid={`tape-filter-${f.id}`}
-                    className={tapeFilter === f.id ? "is-selected" : ""}
-                    onClick={() => setTapeFilter(f.id)}
-                  >
-                    {f.label}
-                  </button>
-                ))}
-              </div>
-            )}
-            <div className="trd-fp-seg" role="group" aria-label={t("Min size")}>
-              {(isSolana
-                ? SOLANA_SWAP_MIN_USD_PRESETS
-                : TAPE_MIN_USD_PRESETS
-              ).map((preset) => (
-                <button
-                  key={preset.value}
-                  type="button"
-                  data-testid={`tape-min-${preset.value}`}
-                  className={tapeMinUsd === preset.value ? "is-selected" : ""}
-                  onClick={() => setTapeMinUsd(preset.value)}
+              <>
+                {isSolana ? (
+                  <div className="trd-fp-seg" role="group">
+                    {(
+                      [
+                        { id: "all", label: t("All") },
+                        { id: "buy", label: t("Buys") },
+                        { id: "sell", label: t("Sells") },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        data-testid={`solana-swap-filter-${f.id}`}
+                        className={swapSideFilter === f.id ? "is-selected" : ""}
+                        onClick={() => setSwapSideFilter(f.id)}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="trd-fp-seg" role="group">
+                    {(
+                      [
+                        { id: "all", label: t("All") },
+                        { id: "trades", label: t("Trades") },
+                        { id: "liqs", label: t("Liqs") },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        data-testid={`tape-filter-${f.id}`}
+                        className={tapeFilter === f.id ? "is-selected" : ""}
+                        onClick={() => setTapeFilter(f.id)}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div
+                  className="trd-fp-seg"
+                  role="group"
+                  aria-label={t("Min size")}
                 >
-                  {preset.label}
-                </button>
-              ))}
-            </div>
+                  {(isSolana
+                    ? SOLANA_SWAP_MIN_USD_PRESETS
+                    : TAPE_MIN_USD_PRESETS
+                  ).map((preset) => (
+                    <button
+                      key={preset.value}
+                      type="button"
+                      data-testid={`tape-min-${preset.value}`}
+                      className={
+                        tapeMinUsd === preset.value ? "is-selected" : ""
+                      }
+                      onClick={() => setTapeMinUsd(preset.value)}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
           </div>
           {!tapeSupported && tapeFilter === "trades" ? (
             <div className="trade-pane-empty">

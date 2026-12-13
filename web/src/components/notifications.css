@@ -45,6 +45,20 @@
   pointer-events: none;
 }
 
+/* On desktop #trade, anchor toasts top-center over the empty header gap so they never block Positions Close or Long/Short buttons */
+@media (min-width: 769px) {
+  .wt:has(.trd-shell) .f-ntf-toast-stack {
+    top: 10px;
+    left: 50%;
+    right: auto;
+    bottom: auto;
+    transform: translateX(-50%);
+    flex-direction: column;
+    width: min(360px, calc(100vw - 32px));
+    z-index: 110;
+  }
+}
+
 .f-ntf-toast {
   position: relative;
   width: 100%;

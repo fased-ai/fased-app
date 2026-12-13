@@ -3862,4 +3862,7 @@ export const trCopy: Record<string, string> = {
     "Biçimler: CSV (Standart / Borsa / Yahoo), JSON veya NDJSON",
   "No cached historical series yet. Start feeds, sync Watchlists, or upload CSV / JSON history into any exchange.":
     "Henüz önbelleğe alınmış geçmiş seri yok. Akışları başlatın, izleme listelerini eşitleyin veya herhangi bir borsaya CSV / JSON geçmişi yükleyin.",
+  "Testnet only": "Yalnızca Testnet",
+  "Show Mainnet": "Mainnet Göster",
+  Filter: "Filtre",
 };
