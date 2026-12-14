@@ -480,3 +480,26 @@ it("enforces high-contrast primary & semantic button hover specificity across we
   }
   expect(missingHover).toEqual([]);
 });
+
+it("keeps Trade chart footer, ticket flags row, and compact modals above .wt button/dialog specificity", () => {
+  const srcRoot = fileURLToPath(new URL("./", import.meta.url));
+  const tradeCss = readFileSync(
+    join(srcRoot, "pages/TradeWorkspace.css"),
+    "utf8",
+  );
+  expect(tradeCss).toMatch(
+    /:root\.wt \.trd-chart-footer button\.trd-chart-footer-btn\s*\{[^}]*min-height:\s*17px[^}]*font-size:\s*10px/s,
+  );
+  expect(tradeCss).toMatch(
+    /:root\.wt \.trd-chart-footer button\.trd-chart-footer-clock\s*\{[^}]*min-height:\s*17px[^}]*font-size:\s*10px/s,
+  );
+  expect(tradeCss).toMatch(
+    /:root\.wt \.trd-opt-chip\s*\{[^}]*height:\s*23px[^}]*min-height:\s*23px/s,
+  );
+  expect(tradeCss).toMatch(
+    /:root\.wt dialog\.dialog\.trd-limits-dialog\s*\{[^}]*width:\s*min\(440px/s,
+  );
+  expect(tradeCss).toMatch(
+    /:root\.wt dialog\.dialog\.trd-sizer-dialog\s*\{[^}]*width:\s*min\(440px/s,
+  );
+});
