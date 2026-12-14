@@ -510,13 +510,17 @@
 }
 
 :root.wt .trd-opt-chip {
+  display: inline-flex;
+  align-items: center;
   height: 23px;
-  padding: 0 6px;
+  min-height: 23px;
+  padding: 0 5px;
   border: 0;
   border-radius: var(--radius-xs);
   background: var(--wt-raised);
   color: var(--wt-muted);
   font-size: 10.5px;
+  line-height: 1;
   font-weight: 600;
   white-space: nowrap;
   flex: 0 1 auto;
@@ -537,13 +541,14 @@
   box-shadow: inset 0 0 0 1px var(--shell-accent);
 }
 
+:root.wt .trd-opt-row select.trd-tif-inline,
 .trd-composer-form select.trd-tif-inline,
 select.trd-tif-inline {
   margin-left: auto;
   height: 23px;
   min-height: 23px;
-  line-height: 21px;
-  padding: 0 18px 0 6px;
+  line-height: 1;
+  padding: 0 16px 0 5px;
   border: 0;
   border-radius: var(--radius-xs);
   background: var(--wt-raised);
@@ -2040,20 +2045,22 @@ select.trd-tif-inline {
   left: auto;
   right: 0;
   display: grid;
-  grid-template-columns: repeat(2, minmax(96px, 1fr));
+  grid-template-columns: repeat(2, minmax(92px, 1fr));
   gap: 2px;
   padding: 5px;
-  min-width: 204px;
+  min-width: 196px;
   max-width: calc(100vw - 24px);
   max-height: 240px;
   overflow-y: auto;
   z-index: 45;
 }
 
-.trade-tile-popover.is-list.wt-strat-more-menu button {
-  min-height: 26px;
-  padding: 4px 7px;
-  font-size: 11.5px;
+:root.wt .trade-tile-popover.is-list.wt-strat-more-menu button {
+  height: 25px;
+  min-height: 25px;
+  padding: 0 6px;
+  font-size: 11px;
+  line-height: 1;
   white-space: nowrap;
 }
 
@@ -6688,8 +6695,12 @@ select.trd-tif-inline {
   flex: 0 0 auto;
 }
 
-.trd-chart-footer-btn {
+:root.wt .trd-chart-footer button.trd-chart-footer-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   height: 17px;
+  min-height: 17px;
   min-width: 18px;
   padding: 0 4px;
   border: 0;
@@ -6697,6 +6708,7 @@ select.trd-tif-inline {
   background: transparent;
   color: var(--wt-muted);
   font-size: 10px;
+  line-height: 1;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
@@ -6705,29 +6717,33 @@ select.trd-tif-inline {
     color 100ms ease;
 }
 
-.trd-chart-footer-btn:hover {
+:root.wt .trd-chart-footer button.trd-chart-footer-btn:hover {
   background: var(--wt-raised);
   color: var(--wt-text);
 }
 
-.trd-chart-footer-btn.is-active {
+:root.wt .trd-chart-footer button.trd-chart-footer-btn.is-active {
   color: var(--shell-accent);
   font-weight: 600;
 }
 
-.trd-chart-footer-clock {
+:root.wt .trd-chart-footer button.trd-chart-footer-clock {
+  display: inline-flex;
+  align-items: center;
   height: 17px;
+  min-height: 17px;
   padding: 0 4px;
   border: 0;
   border-radius: 3px;
   background: transparent;
   color: var(--wt-text-2);
   font-size: 10px;
+  line-height: 1;
   cursor: pointer;
   white-space: nowrap;
 }
 
-.trd-chart-footer-clock:hover {
+:root.wt .trd-chart-footer button.trd-chart-footer-clock:hover {
   background: var(--wt-raised);
   color: var(--wt-text);
 }
@@ -10147,8 +10163,9 @@ select.trd-tif-inline {
 }
 
 /* Risk-% Position Sizer Modal (rendered inside shared top-layer <Dialog>) */
-.trd-sizer-dialog {
+:root.wt dialog.dialog.trd-sizer-dialog {
   width: min(440px, calc(100vw - 24px));
+  max-width: min(440px, calc(100vw - 24px));
 }
 
 .trd-sizer-content {
@@ -10984,8 +11001,9 @@ select.trd-tif-inline {
 }
 
 /* Trade Limits & Drawdown Modal (matches PositionSizerModal proportions) */
-.trd-limits-dialog {
+:root.wt dialog.dialog.trd-limits-dialog {
   width: min(440px, calc(100vw - 24px));
+  max-width: min(440px, calc(100vw - 24px));
 }
 
 .trd-limits-content {
