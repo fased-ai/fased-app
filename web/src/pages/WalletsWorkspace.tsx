@@ -1024,6 +1024,7 @@ export function WalletsWorkspace() {
             <EvmWalletsPanel
               core={core}
               wallets={evmWallets}
+              solanaWallets={wallets}
               defaultRpc={evmDefaultRpc}
               rawKeyExportAllowed={
                 rawKeyExportAllowed || evmRawKeyExportAllowed
