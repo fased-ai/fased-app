@@ -879,6 +879,10 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     const evmSendDlg = page.getByRole("dialog", { name: /^Send · / });
     await expect(evmSendDlg).toBeVisible();
     await evmSendDlg.getByLabel(/Private Send/i).check();
+    await expect(evmSendDlg.locator(".wt-pal-label")).toContainText(
+      "Private Send",
+    );
+    await expect(evmSendDlg.locator(".wt-pal-label")).not.toContainText("NEAR");
     await expect(evmSendDlg).toContainText("NEAR Intents");
     await expect(
       evmSendDlg.getByRole("button", {
@@ -1049,6 +1053,10 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await expect(sendDlg).toBeVisible();
     await expect(sendDlg.locator("select.wt-wallet-select")).toBeVisible();
     await sendDlg.getByLabel(/Private Send/i).check();
+    await expect(sendDlg.locator(".wt-pal-label")).toContainText(
+      "Private Send",
+    );
+    await expect(sendDlg.locator(".wt-pal-label")).not.toContainText("NEAR");
     await expect(sendDlg).toContainText("NEAR Intents");
     await expect(sendDlg).not.toContainText("RocketX");
     await sendDlg
