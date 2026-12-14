@@ -452,8 +452,8 @@ func parseFlexibleFloat(raw any) float64 {
 
 // AccountLimits mirrors Lighter GET /api/v1/accountLimits.
 type AccountLimits struct {
-	UserTier            string `json:"userTier"`           // standard | plus | advanced
-	UserTierName        string `json:"userTierName"`       // e.g. standard | plus | advanced | advanced_3
+	UserTier            string `json:"userTier"`     // standard | plus | advanced
+	UserTierName        string `json:"userTierName"` // e.g. standard | plus | advanced | advanced_3
 	CurrentMakerFeeTick int32  `json:"currentMakerFeeTick"`
 	CurrentTakerFeeTick int32  `json:"currentTakerFeeTick"`
 	UserTierLastUpdate  int64  `json:"userTierLastUpdate,omitempty"`
