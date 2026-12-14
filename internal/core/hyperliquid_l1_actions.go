@@ -600,7 +600,7 @@ func (s *Store) executePreparedHLBatchOrder(ctx context.Context, prep *hlPrepare
 			Sound:    "fill",
 			Venue:    marketdata.VenueHyperliquid,
 			Symbol:   sym,
-			Title:    fmt.Sprintf("Hyperliquid batch order submitted: %s (%d legs)", sym, len(prep.BatchOrderIntent.Orders)),
+			Title:    fmt.Sprintf("Batch order submitted: %s (%d legs)", sym, len(prep.BatchOrderIntent.Orders)),
 			Body:     fmt.Sprintf("Grouping: %s · State: %s", prep.BatchOrderIntent.Grouping, res.State),
 		})
 	} else if subErr != nil && len(prep.BatchOrderIntent.Orders) > 0 {
@@ -613,7 +613,7 @@ func (s *Store) executePreparedHLBatchOrder(ctx context.Context, prep *hlPrepare
 			Sound:    "error",
 			Venue:    marketdata.VenueHyperliquid,
 			Symbol:   sym,
-			Title:    fmt.Sprintf("Hyperliquid batch order rejected: %s", sym),
+			Title:    fmt.Sprintf("Batch order rejected: %s", sym),
 			Body:     subErr.Error(),
 		})
 	}
@@ -710,7 +710,7 @@ func (s *Store) CancelHyperliquidOrdersBatch(ctx context.Context, id string, req
 			Sound:    "fill",
 			Venue:    marketdata.VenueHyperliquid,
 			Symbol:   items[0].Asset,
-			Title:    fmt.Sprintf("Hyperliquid orders cancelled (%d)", len(items)),
+			Title:    fmt.Sprintf("Orders cancelled (%d)", len(items)),
 			Body:     fmt.Sprintf("%s batch cancel state: %s", items[0].Asset, res.State),
 		})
 	}
@@ -1165,8 +1165,8 @@ func (s *Store) executePreparedHLTwapOrder(ctx context.Context, prep *hlPrepared
 			Sound:    "fill",
 			Venue:    marketdata.VenueHyperliquid,
 			Symbol:   prep.TwapOrderIntent.Asset,
-			Title:    fmt.Sprintf("Hyperliquid TWAP started: %s %s", sideWord, prep.TwapOrderIntent.Asset),
-			Body:     fmt.Sprintf("Size %s over %dm (twapId #%d)", prep.TwapOrderIntent.Size, prep.TwapOrderIntent.DurationMinutes, res.TwapID),
+			Title:    fmt.Sprintf("TWAP started: %s %s", sideWord, prep.TwapOrderIntent.Asset),
+			Body:     fmt.Sprintf("Size %s over %dm", prep.TwapOrderIntent.Size, prep.TwapOrderIntent.DurationMinutes),
 		})
 	}
 	return res, subErr
@@ -1231,8 +1231,8 @@ func (s *Store) CancelHyperliquidTwapOrder(ctx context.Context, id, symbol, vaul
 			Sound:    "fill",
 			Venue:    marketdata.VenueHyperliquid,
 			Symbol:   mkt.Symbol,
-			Title:    fmt.Sprintf("Hyperliquid TWAP cancelled: %s", mkt.Symbol),
-			Body:     fmt.Sprintf("twapId #%d cancelled", twapID),
+			Title:    fmt.Sprintf("TWAP cancelled: %s", mkt.Symbol),
+			Body:     fmt.Sprintf("%s TWAP cancelled", mkt.Symbol),
 		})
 	}
 	return res, subErr

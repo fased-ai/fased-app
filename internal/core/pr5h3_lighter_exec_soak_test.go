@@ -761,16 +761,16 @@ func TestReduceOnlyPolicyAndTradeToastNoAction(t *testing.T) {
 		t.Fatalf("expected ReduceOnly close allowed despite 20x > 5x and $800 > $500, got %v", err)
 	}
 
-	// Trade order notifications must NOT attach a dead "Trade" action button.
+	// Trade order notifications must NOT attach a dead "Trade" action button and must strip venue/network noise.
 	st.recordTradeNotification(ctx, trade.TradeNotification{
-		Category:  "order",
+		Category:  "fill",
 		EventKey:  "fills",
 		Severity:  "info",
-		Tone:      "info",
+		Tone:      "success",
 		Sound:     "fill",
-		Title:     "Order submitted",
-		Body:      "BUY ETH",
-		Symbol:    "ETH",
+		Title:     "Hyperliquid Mainnet BUY filled: SOL",
+		Body:      "lighter_testnet 0.5 @ 180.00 (Devnet)",
+		Symbol:    "SOL",
 		Venue:     "lighter",
 		DedupeKey: "test:no-action",
 	})
@@ -784,10 +784,23 @@ func TestReduceOnlyPolicyAndTradeToastNoAction(t *testing.T) {
 	}
 	found := false
 	for _, n := range items.Notifications {
-		if n.Title == "Order submitted" {
+		if n.Ticker == "SOL" {
 			found = true
 			if n.ActionRoute != "" || n.ActionLabel != "" {
 				t.Fatalf("expected empty ActionRoute/ActionLabel on order toast, got route=%q label=%q", n.ActionRoute, n.ActionLabel)
+			}
+			if n.Venue != "" {
+				t.Fatalf("expected empty Venue on sanitized order toast, got %q", n.Venue)
+			}
+			if strings.Contains(strings.ToLower(n.Title+" "+n.Body), "hyperliquid") ||
+				strings.Contains(strings.ToLower(n.Title+" "+n.Body), "lighter") ||
+				strings.Contains(strings.ToLower(n.Title+" "+n.Body), "mainnet") ||
+				strings.Contains(strings.ToLower(n.Title+" "+n.Body), "testnet") ||
+				strings.Contains(strings.ToLower(n.Title+" "+n.Body), "devnet") {
+				t.Fatalf("expected venue/network stripped from order toast, got title=%q body=%q", n.Title, n.Body)
+			}
+			if !strings.Contains(n.Title, "SOL") || !strings.Contains(n.Body, "0.5 @ 180.00") {
+				t.Fatalf("expected symbol and order details preserved, got title=%q body=%q", n.Title, n.Body)
 			}
 		}
 	}

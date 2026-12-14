@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useCore } from "../core";
 import { useUI } from "../ui-preferences";
 import { useWorkspace } from "../workspace";
@@ -45,6 +53,7 @@ import {
   fetchWalletSolanaPnL,
   listVenueAccounts,
   listWalletActivity,
+  listWalletClusters,
   listWallets,
   lookupSolanaTokenMeta,
   modifyHyperliquidOrder,
@@ -76,9 +85,11 @@ import {
   type VenueUserFill,
   type VenueUserFunding,
   type WalletBalanceResult,
+  type WalletCluster,
   fetchMainnetLiveStatus,
   type WalletSolanaPnLResponse,
 } from "../wallets";
+import { listEVMWallets, type EVMWallet } from "../evm-wallets";
 import {
   buildAllMidsTopic,
   buildHyperliquidUserTopic,
@@ -196,7 +207,17 @@ import {
   type TradeSnapshot,
 } from "../trade-engine";
 import { listAgentApprovals } from "../agents-v2";
-import { listUniversalTasks, type UniversalTask } from "../tasks";
+import {
+  createTaskSwarm,
+  createUniversalTask,
+  listTaskLibraries,
+  listUniversalTasks,
+  saveTaskGraph,
+  type SwarmRequest,
+  type TaskLibraries,
+  type UniversalTask,
+} from "../tasks";
+import type { TaskComposerDraftSeed } from "./TaskComposerModal";
 import { StatusDotRail } from "../components/StatusDotRail";
 import { TradeHeaderBar } from "../components/trade/TradeHeaderBar";
 import { TradeTerminalGrid } from "../components/trade/TradeTerminalGrid";
@@ -239,6 +260,10 @@ import {
   type TradeWorkspaceStore,
 } from "../trade-workspaces";
 import "./TradeWorkspace.css";
+
+const TaskComposerModal = lazy(() =>
+  import("./TaskComposerModal").then((m) => ({ default: m.TaskComposerModal })),
+);
 
 export function TradeWorkspace() {
   const { t, preferences, update } = useUI();
@@ -491,6 +516,13 @@ export function TradeWorkspace() {
     symbol: string;
     interval: string;
   } | null>(null);
+  const [taskComposerDraft, setTaskComposerDraft] =
+    useState<TaskComposerDraftSeed | null>(null);
+  const [taskLibraries, setTaskLibraries] = useState<TaskLibraries | null>(
+    null,
+  );
+  const [taskClusters, setTaskClusters] = useState<WalletCluster[]>([]);
+  const [taskEvmWallets, setTaskEvmWallets] = useState<EVMWallet[]>([]);
   const [backtestOverlay, setBacktestOverlay] = useState<{
     scriptId?: string;
     scriptName?: string;
@@ -5694,7 +5726,46 @@ export function TradeWorkspace() {
           mainnetLiveForbidden={mainnetLiveForbidden}
           onEnableWalletLive={handleEnableSelectedWalletLive}
           onRefreshTasks={() => void refreshTradingTasks()}
-          onOpenTasksWorkspace={() => navigate("tasks")}
+          onOpenTasksWorkspace={() => {
+            const tileSym = activeTile?.symbol || "BTC";
+            const tileVenue = activeTile?.venue || "hyperliquid";
+            let walletHandle = "paper";
+            if (selectedVenueAccount) {
+              walletHandle = `@venue:${selectedVenueAccount.id}`;
+            } else if (selectedAccountId.startsWith("@wallet:")) {
+              const wid = selectedAccountId.slice("@wallet:".length);
+              const matchedSol = solanaWallets.find((w) => w.id === wid);
+              walletHandle = matchedSol?.handle
+                ? `@wallet:${matchedSol.handle}`
+                : selectedAccountId;
+            }
+            setTaskComposerDraft({
+              goalDomain: "trading",
+              name: `${cleanDisplayTicker(tileSym)} Strategy`,
+              venue: tileVenue,
+              symbol: tileSym,
+              walletHandle,
+            });
+            if (core.mode === "ready") {
+              if (!taskLibraries) {
+                void listTaskLibraries(core)
+                  .then((libs) => {
+                    if (mountedRef.current) setTaskLibraries(libs);
+                  })
+                  .catch(() => {});
+              }
+              void listWalletClusters(core)
+                .then((res) => {
+                  if (mountedRef.current) setTaskClusters(res.clusters ?? []);
+                })
+                .catch(() => {});
+              void listEVMWallets(core)
+                .then((res) => {
+                  if (mountedRef.current) setTaskEvmWallets(res.wallets ?? []);
+                })
+                .catch(() => {});
+            }
+          }}
           onOpenStrategies={() => navigate("strategies")}
           onOpenJournal={() => navigate("journal")}
           onOpenNews={() => navigate("news/intel")}
@@ -6032,6 +6103,36 @@ export function TradeWorkspace() {
             );
           }}
         />
+      )}
+      {taskComposerDraft && (
+        <Suspense fallback={null}>
+          <TaskComposerModal
+            initialMode="single"
+            initialDraft={taskComposerDraft}
+            libraries={taskLibraries}
+            internalWallets={solanaWallets}
+            walletClusters={taskClusters}
+            evmWallets={taskEvmWallets}
+            venueAccounts={venueAccounts}
+            onClose={() => setTaskComposerDraft(null)}
+            onCreateTask={async (input) => {
+              const { workflowGraph, ...createPayload } = input;
+              const created = await createUniversalTask(core, createPayload);
+              if (workflowGraph && workflowGraph.nodes.length > 0) {
+                await saveTaskGraph(core, created.id, workflowGraph);
+              }
+              setTaskComposerDraft(null);
+              void refreshTradingTasks();
+              setTradeNotice(`${t("Saved")}: ${created.name}`);
+            }}
+            onCreateWorkflow={async (req: SwarmRequest) => {
+              const res = await createTaskSwarm(core, req);
+              setTaskComposerDraft(null);
+              void refreshTradingTasks();
+              setTradeNotice(`${t("Saved")}: ${res.rootTask.name}`);
+            }}
+          />
+        </Suspense>
       )}
       {walletPickerModal}
     </section>

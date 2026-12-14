@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -288,6 +289,30 @@ func (s *Store) loadedOrExistingTradeService() *trade.Service {
 	return svc
 }
 
+var (
+	orderToastNoiseRe      = regexp.MustCompile(`(?i)\b(?:hyperliquid(?:_testnet)?|lighter(?:_testnet)?|solana(?:_devnet)?|binance|bybit|okx|coinbase|mainnet|testnet|devnet)\b`)
+	orderToastModePrefixRe = regexp.MustCompile(`(?i)^\s*(?:paper|live)\s+`)
+	orderToastMultiSpaceRe = regexp.MustCompile(`\s{2,}`)
+)
+
+// sanitizeOrderToastText removes exchange/network/source prefixes so order toast
+// alerts stay focused strictly on symbol and order status/fill details.
+func sanitizeOrderToastText(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = orderToastNoiseRe.ReplaceAllString(s, " ")
+	s = orderToastModePrefixRe.ReplaceAllString(s, "")
+	s = strings.ReplaceAll(s, "( )", "")
+	s = strings.ReplaceAll(s, "()", "")
+	s = strings.ReplaceAll(s, " · · ", " · ")
+	s = orderToastMultiSpaceRe.ReplaceAllString(s, " ")
+	s = strings.TrimLeft(s, " ·:-–—")
+	s = strings.TrimRight(s, " ·-–—")
+	return strings.TrimSpace(s)
+}
+
 func (s *Store) recordTradeNotification(ctx context.Context, n trade.TradeNotification) {
 	if s == nil || strings.TrimSpace(n.Title) == "" {
 		return
@@ -319,6 +344,14 @@ func (s *Store) recordTradeNotification(ctx context.Context, n trade.TradeNotifi
 	if category == "kill_switch" {
 		kind = "kill_switch"
 	}
+	title := strings.TrimSpace(n.Title)
+	body := strings.TrimSpace(n.Body)
+	if category != "kill_switch" && category != "drawdown" {
+		if cleanTitle := sanitizeOrderToastText(title); cleanTitle != "" {
+			title = cleanTitle
+		}
+		body = sanitizeOrderToastText(body)
+	}
 	_, _ = autoSvc.RecordNotification(ctx, automation.Notification{
 		Source:    automation.SourceTrade,
 		Category:  category,
@@ -327,10 +360,10 @@ func (s *Store) recordTradeNotification(ctx context.Context, n trade.TradeNotifi
 		Severity:  sev,
 		Tone:      strings.TrimSpace(n.Tone),
 		Sound:     strings.TrimSpace(n.Sound),
-		Title:     strings.TrimSpace(n.Title),
-		Body:      strings.TrimSpace(n.Body),
+		Title:     title,
+		Body:      body,
 		Ticker:    strings.TrimSpace(n.Symbol),
-		Venue:     strings.TrimSpace(n.Venue),
+		Venue:     "",
 		DedupeKey: strings.TrimSpace(n.DedupeKey),
 		Urgency:   urgency,
 		Untrusted: false,

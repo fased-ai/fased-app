@@ -173,9 +173,11 @@ export function NotificationViewport() {
                 <ActionGlyph kind={vis.icon} tone={vis.tone} size={12} />
                 <div className="f-ntf-copy">
                   <div className="f-ntf-head-line">
-                    <span className="f-ntf-source-tag">
-                      {t(notificationSourceLabel(item.source))}
-                    </span>
+                    {item.source !== "trade" && (
+                      <span className="f-ntf-source-tag">
+                        {t(notificationSourceLabel(item.source))}
+                      </span>
+                    )}
                     <strong>{item.title}</strong>
                   </div>
                   {item.detail && (
@@ -232,9 +234,9 @@ export function NotificationViewport() {
                   <strong>{item.title}</strong>
                   {(item.detail ||
                     item.txSignature ||
-                    item.source !== "mine") && (
+                    (item.source !== "mine" && item.source !== "trade")) && (
                     <span className="f-ntf-toast-meta">
-                      {item.source !== "mine" && (
+                      {item.source !== "mine" && item.source !== "trade" && (
                         <span className="f-ntf-source-tag">
                           {t(notificationSourceLabel(item.source))}
                         </span>

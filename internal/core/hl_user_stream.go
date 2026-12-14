@@ -344,8 +344,8 @@ func (s *Store) handleHyperliquidUserStreamNotifications(evt hyperliquid.UserStr
 					Sound:     "error",
 					Venue:     venue,
 					Symbol:    coin,
-					Title:     fmt.Sprintf("Hyperliquid liquidation: %s", coin),
-					Body:      fmt.Sprintf("%s order #%d status: %s (%s @ %s)", sideWord, u.Order.Oid, st, sz, u.Order.LimitPx),
+					Title:     fmt.Sprintf("Liquidation: %s", coin),
+					Body:      fmt.Sprintf("%s %s @ %s (%s)", sideWord, sz, u.Order.LimitPx, st),
 					DedupeKey: dedupe,
 				})
 			case lowSt == "filled":
@@ -371,7 +371,7 @@ func (s *Store) handleHyperliquidUserStreamNotifications(evt hyperliquid.UserStr
 					Sound:     "error",
 					Venue:     venue,
 					Symbol:    coin,
-					Title:     fmt.Sprintf("Hyperliquid order rejected: %s", coin),
+					Title:     fmt.Sprintf("Order rejected: %s", coin),
 					Body:      fmt.Sprintf("%s %s @ %s (%s)", sideWord, sz, u.Order.LimitPx, st),
 					DedupeKey: dedupe,
 				})
@@ -389,8 +389,8 @@ func (s *Store) handleHyperliquidUserStreamNotifications(evt hyperliquid.UserStr
 					Sound:     "fill",
 					Venue:     venue,
 					Symbol:    coin,
-					Title:     fmt.Sprintf("Hyperliquid order cancelled: %s", coin),
-					Body:      fmt.Sprintf("%s %s @ %s (%s, oid #%d)", sideWord, sz, u.Order.LimitPx, st, u.Order.Oid),
+					Title:     fmt.Sprintf("Order cancelled: %s", coin),
+					Body:      fmt.Sprintf("%s %s @ %s", sideWord, sz, u.Order.LimitPx),
 					DedupeKey: dedupe,
 				})
 			}
@@ -453,7 +453,7 @@ func (s *Store) handleHyperliquidUserStreamNotifications(evt hyperliquid.UserStr
 				Sound:     "fill",
 				Venue:     venue,
 				Symbol:    coin,
-				Title:     fmt.Sprintf("Hyperliquid fill: %s %s", sideWord, coin),
+				Title:     fmt.Sprintf("Order filled: %s %s", sideWord, coin),
 				Body:      body,
 				DedupeKey: fillDedupe,
 			})
@@ -467,7 +467,7 @@ func (s *Store) handleHyperliquidUserStreamNotifications(evt hyperliquid.UserStr
 				Sound:     "error",
 				Venue:     venue,
 				Symbol:    "ACCOUNT",
-				Title:     "Hyperliquid liquidation event",
+				Title:     "Liquidation event",
 				Body:      fmt.Sprintf("Liquidated notional $%s (account value $%s)", payload.Liquidation.LiquidatedNtlPos, payload.Liquidation.LiquidatedAcctPos),
 				DedupeKey: fmt.Sprintf("hl-ws:liq:%d", payload.Liquidation.Lid),
 			})
