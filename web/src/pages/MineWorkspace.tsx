@@ -6264,7 +6264,6 @@ export function MineWorkspace() {
             />
 
             {(lifecycle?.stage === "pricing_only" ||
-              status?.newsShock?.active ||
               (isBootstrap && protoStats)) && (
               <div className="mine-tg-banners">
                 {lifecycle?.stage === "pricing_only" && (
@@ -6295,36 +6294,6 @@ export function MineWorkspace() {
                         <Plus size={13} aria-hidden="true" />
                         <span>Add Mining Wallet</span>
                       </button>
-                    </div>
-                  </section>
-                )}
-                {status?.newsShock?.active && (
-                  <section
-                    className={`mine-stage-banner is-news-shock${status.newsShock.severity === "critical" ? " is-critical" : ""}`}
-                    role="status"
-                    aria-label={t("News shock guard")}
-                  >
-                    <div className="mine-stage-copy">
-                      <strong>
-                        {t("News shock guard")} ·{" "}
-                        {status.newsShock.action === "wide"
-                          ? t("Wide defensive mode")
-                          : t("Auto-mining paused")}
-                      </strong>
-                      <span>
-                        {status.newsShock.headline}
-                        {status.newsShock.source
-                          ? ` · ${status.newsShock.source}`
-                          : ""}
-                        {status.newsShock.expiresAt > 0
-                          ? ` · ${new Date(
-                              status.newsShock.expiresAt * 1000,
-                            ).toLocaleTimeString([], {
-                              hour: "2-digit",
-                              minute: "2-digit",
-                            })}`
-                          : ""}
-                      </span>
                     </div>
                   </section>
                 )}

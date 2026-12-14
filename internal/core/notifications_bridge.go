@@ -219,7 +219,7 @@ func (s *Store) handleMiningNotificationEvent(ctx context.Context, ev wenmining.
 		if !ev.Participated {
 			return
 		}
-	case "stake.matured", "news.shock":
+	case "stake.matured":
 	default:
 		return
 	}
@@ -275,22 +275,6 @@ func (s *Store) handleMiningNotificationEvent(ctx context.Context, ev wenmining.
 			ActionLabel: "Stake",
 			DedupeKey:   fmt.Sprintf("mine:stake-matured:%s", ev.Cluster),
 			Urgency:     0.75,
-		}
-	case "news.shock":
-		n = automation.Notification{
-			Source:      automation.SourceMine,
-			Category:    "signal",
-			EventKey:    "oracle",
-			Kind:        "mining",
-			Severity:    automation.SeverityWarn,
-			Tone:        "warn",
-			Sound:       "closing",
-			Title:       "Mining news volatility pause",
-			Body:        "High-urgency market catalyst detected.",
-			ActionRoute: "mine",
-			ActionLabel: "Inspect",
-			DedupeKey:   fmt.Sprintf("mine:news-shock:%d", ev.Timestamp/60),
-			Urgency:     0.80,
 		}
 	}
 	_, _ = autoSvc.RecordNotification(ctx, n)
