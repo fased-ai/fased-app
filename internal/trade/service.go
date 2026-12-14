@@ -435,7 +435,7 @@ func (s *Service) SubmitOrder(ctx context.Context, rawReq OrderRequest) (OrderPl
 				sound:    "error",
 				venue:    req.Venue,
 				symbol:   req.Symbol,
-				title:    fmt.Sprintf("Live order rejected: %s %s", strings.ToUpper(req.Side), req.Symbol),
+				title:    fmt.Sprintf("Order rejected: %s %s", strings.ToUpper(req.Side), req.Symbol),
 				body:     liveErr.Error(),
 			})
 			return OrderPlan{}, liveErr
@@ -462,8 +462,8 @@ func (s *Service) SubmitOrder(ctx context.Context, rawReq OrderRequest) (OrderPl
 				sound:     "fill",
 				venue:     savedPlan.Venue,
 				symbol:    savedPlan.Symbol,
-				title:     fmt.Sprintf("Live %s %s: %s", strings.ToUpper(savedPlan.Side), statusWord, savedPlan.Symbol),
-				body:      fmt.Sprintf("%s %.6g @ %.4f (%s)", savedPlan.Venue, savedPlan.Quantity, px, savedPlan.Strategy),
+				title:     fmt.Sprintf("%s %s: %s", strings.ToUpper(savedPlan.Side), statusWord, savedPlan.Symbol),
+				body:      fmt.Sprintf("%.6g @ %.4f (%s)", savedPlan.Quantity, px, savedPlan.Strategy),
 				dedupeKey: "live-plan:" + savedPlan.ID + ":" + savedPlan.VenueOrderID,
 			})
 		}
@@ -1412,7 +1412,7 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 					venue:    p.Venue,
 					symbol:   p.Symbol,
 					title:    fmt.Sprintf("Bracket entry filled: %s %s", strings.ToUpper(p.Side), p.Symbol),
-					body:     fmt.Sprintf("%s %.6g @ %.4f", p.Venue, p.FilledQty, fillPx),
+					body:     fmt.Sprintf("%.6g @ %.4f", p.FilledQty, fillPx),
 				}
 			}
 		}
@@ -1481,7 +1481,7 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 					venue:    p.Venue,
 					symbol:   p.Symbol,
 					title:    fmt.Sprintf("%s %s bracket %s", hitReason, p.Symbol, p.Side),
-					body:     fmt.Sprintf("%s closed @ %.4f (PnL $%.2f)", p.Venue, exitPrice, realized),
+					body:     fmt.Sprintf("Closed @ %.4f (PnL $%.2f)", exitPrice, realized),
 				}
 			} else {
 				uPnL := calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
@@ -1701,7 +1701,7 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 					venue:    p.Venue,
 					symbol:   p.Symbol,
 					title:    fmt.Sprintf("Grid %s filled: %s (%d/%d)", strings.ToUpper(fillSide), p.Symbol, p.GridFills, p.GridLevels),
-					body:     fmt.Sprintf("%s %.6g @ %.4f", p.Venue, sliceQty, fillPx),
+					body:     fmt.Sprintf("%.6g @ %.4f", sliceQty, fillPx),
 				}
 				changed = true
 				break
@@ -1763,7 +1763,7 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 				venue:    p.Venue,
 				symbol:   p.Symbol,
 				title:    fmt.Sprintf("%s slice %d/%d filled: %s", strings.ToUpper(p.Strategy), p.SlicesFilled, p.Slices, p.Symbol),
-				body:     fmt.Sprintf("%s %s %.6g @ %.4f", p.Venue, strings.ToUpper(p.Side), execQty, fillPx),
+				body:     fmt.Sprintf("%s %.6g @ %.4f", strings.ToUpper(p.Side), execQty, fillPx),
 			}
 			changed = true
 		} else if p.FilledQty > 0 {
@@ -1822,7 +1822,7 @@ func (s *Service) CancelPlan(ctx context.Context, id string) (OrderPlan, error) 
 		venue:     cancelledPlan.Venue,
 		symbol:    cancelledPlan.Symbol,
 		title:     fmt.Sprintf("Order cancelled: %s %s", strings.ToUpper(cancelledPlan.Side), cancelledPlan.Symbol),
-		body:      fmt.Sprintf("%s %s plan %s cancelled", cancelledPlan.Venue, cancelledPlan.Strategy, cancelledPlan.ID),
+		body:      fmt.Sprintf("%s order cancelled", cancelledPlan.Strategy),
 		dedupeKey: "cancel:" + cancelledPlan.ID,
 	})
 	if cancelledPlan.Simulated {

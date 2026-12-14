@@ -1024,8 +1024,8 @@ func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, no
 				sound:    "fill",
 				venue:    p.Venue,
 				symbol:   p.Symbol,
-				title:    fmt.Sprintf("Paper %s %s", hitReason, p.Symbol),
-				body:     fmt.Sprintf("%s closed @ %.4f (PnL $%.2f)", p.Venue, res.FillPrice, res.RealizedPnLUSD),
+				title:    fmt.Sprintf("%s: %s", hitReason, p.Symbol),
+				body:     fmt.Sprintf("Closed @ %.4f (PnL $%.2f)", res.FillPrice, res.RealizedPnLUSD),
 			})
 			continue
 		}
@@ -1096,8 +1096,8 @@ func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, no
 					sound:    "win",
 					venue:    curPos.Venue,
 					symbol:   curPos.Symbol,
-					title:    fmt.Sprintf("Paper %s %s", tpNote, curPos.Symbol),
-					body:     fmt.Sprintf("%s filled %.6g @ %.4f (PnL $%.2f)", curPos.Venue, res.FilledQty, res.FillPrice, res.RealizedPnLUSD),
+					title:    fmt.Sprintf("%s: %s", tpNote, curPos.Symbol),
+					body:     fmt.Sprintf("Filled %.6g @ %.4f (PnL $%.2f)", res.FilledQty, res.FillPrice, res.RealizedPnLUSD),
 				})
 				if curPos.BreakevenOnTP1 && !curPos.BreakevenMoved {
 					if afterPos, aOK, aErr := s.store.getPaperPosition(ctx, p.ID); aErr == nil && aOK && afterPos.Status == "open" && afterPos.Quantity > 1e-12 {
@@ -1153,8 +1153,8 @@ func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, no
 			sound:    "win",
 			venue:    p.Venue,
 			symbol:   p.Symbol,
-			title:    fmt.Sprintf("Paper Take profit %s", p.Symbol),
-			body:     fmt.Sprintf("%s closed @ %.4f (PnL $%.2f)", p.Venue, res.FillPrice, res.RealizedPnLUSD),
+			title:    fmt.Sprintf("Take profit: %s", p.Symbol),
+			body:     fmt.Sprintf("Closed @ %.4f (PnL $%.2f)", res.FillPrice, res.RealizedPnLUSD),
 		})
 	}
 
@@ -1209,7 +1209,7 @@ func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, no
 			sound:    "error",
 			venue:    p.Venue,
 			symbol:   p.Symbol,
-			title:    fmt.Sprintf("Paper liquidation: %s", p.Symbol),
+			title:    fmt.Sprintf("Liquidation: %s", p.Symbol),
 			body:     fmt.Sprintf("Isolated %dx %s liquidated @ %.4f", p.Leverage, p.Symbol, res.FillPrice),
 		})
 	}
@@ -1273,7 +1273,7 @@ func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, no
 				sound:    "error",
 				venue:    p.Venue,
 				symbol:   p.Symbol,
-				title:    fmt.Sprintf("Paper cross liquidation: %s", p.Symbol),
+				title:    fmt.Sprintf("Cross liquidation: %s", p.Symbol),
 				body:     fmt.Sprintf("Cross account liquidated %s @ %.4f", p.Symbol, res.FillPrice),
 			})
 		}
@@ -1671,8 +1671,8 @@ func (s *Service) ClosePaperPosition(ctx context.Context, idOrSymbol string, par
 		sound:    "fill",
 		venue:    pos.Venue,
 		symbol:   pos.Symbol,
-		title:    fmt.Sprintf("Paper closed: %s", pos.Symbol),
-		body:     fmt.Sprintf("%s %.6g @ %.4f (PnL $%.2f)", pos.Venue, res.FilledQty, res.FillPrice, res.RealizedPnLUSD),
+		title:    fmt.Sprintf("Position closed: %s", pos.Symbol),
+		body:     fmt.Sprintf("%.6g @ %.4f (PnL $%.2f)", res.FilledQty, res.FillPrice, res.RealizedPnLUSD),
 	}}
 	s.dispatchPaperSideEffects(ctx, res.ClosedPositions, closeAlert, res.Fills, res.LossDelta)
 	s.notifyPaperStateChanged()
@@ -1764,8 +1764,8 @@ func (s *Service) ReversePaperPosition(ctx context.Context, idOrSymbol string) (
 		sound:    "fill",
 		venue:    pos.Venue,
 		symbol:   pos.Symbol,
-		title:    fmt.Sprintf("Paper reversed: %s → %s", pos.Symbol, strings.ToUpper(oppositeSide(pos.Side))),
-		body:     fmt.Sprintf("%s @ %.4f (realized PnL $%.2f)", pos.Venue, res.FillPrice, res.RealizedPnLUSD),
+		title:    fmt.Sprintf("Position reversed: %s → %s", pos.Symbol, strings.ToUpper(oppositeSide(pos.Side))),
+		body:     fmt.Sprintf("@ %.4f (PnL $%.2f)", res.FillPrice, res.RealizedPnLUSD),
 	}}
 	s.dispatchPaperSideEffects(ctx, res.ClosedPositions, revAlert, res.Fills, res.LossDelta)
 	s.notifyPaperStateChanged()
@@ -2126,7 +2126,7 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 		totalRes.ClosedPositions = append(totalRes.ClosedPositions, res.ClosedPositions...)
 		totalRes.Alerts = append(totalRes.Alerts, res.Alerts...)
 		totalRes.Fills = append(totalRes.Fills, res.Fills...)
-		fillBody := fmt.Sprintf("%s %.6g @ %.4f", plan.Venue, res.FilledQty, res.FillPrice)
+		fillBody := fmt.Sprintf("%.6g @ %.4f", res.FilledQty, res.FillPrice)
 		if math.Abs(res.RealizedPnLUSD) >= 0.01 {
 			fillBody = fmt.Sprintf("%s (PnL $%.2f)", fillBody, res.RealizedPnLUSD)
 		}
@@ -2138,7 +2138,7 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 			sound:    "fill",
 			venue:    plan.Venue,
 			symbol:   plan.Symbol,
-			title:    fmt.Sprintf("Paper %s filled: %s", strings.ToUpper(side), plan.Symbol),
+			title:    fmt.Sprintf("%s filled: %s", strings.ToUpper(side), plan.Symbol),
 			body:     fillBody,
 		})
 		return res, nil
@@ -2189,7 +2189,7 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 				sound:    "fill",
 				venue:    plan.Venue,
 				symbol:   plan.Symbol,
-				title:    fmt.Sprintf("Paper %s cancelled: %s", strings.ToUpper(tif), plan.Symbol),
+				title:    fmt.Sprintf("Order cancelled (%s): %s", strings.ToUpper(tif), plan.Symbol),
 				body:     plan.LastError,
 			})
 		} else {
@@ -2437,7 +2437,7 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 					sound:    "error",
 					venue:    p.Venue,
 					symbol:   p.Symbol,
-					title:    fmt.Sprintf("Paper limit rejected: %s", p.Symbol),
+					title:    fmt.Sprintf("Limit rejected: %s", p.Symbol),
 					body:     p.LastError,
 				}
 				break
@@ -2457,8 +2457,8 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 				sound:    "fill",
 				venue:    p.Venue,
 				symbol:   p.Symbol,
-				title:    fmt.Sprintf("Paper limit %s filled: %s", strings.ToUpper(p.Side), p.Symbol),
-				body:     fmt.Sprintf("%s %.6g @ %.4f", p.Venue, res.FilledQty, res.FillPrice),
+				title:    fmt.Sprintf("Limit %s filled: %s", strings.ToUpper(p.Side), p.Symbol),
+				body:     fmt.Sprintf("%.6g @ %.4f", res.FilledQty, res.FillPrice),
 			}
 		}
 
@@ -2475,7 +2475,7 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 					sound:    "error",
 					venue:    p.Venue,
 					symbol:   p.Symbol,
-					title:    fmt.Sprintf("Paper chase limit rejected: %s", p.Symbol),
+					title:    fmt.Sprintf("Chase limit rejected: %s", p.Symbol),
 					body:     p.LastError,
 				}
 				break
@@ -2495,8 +2495,8 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 				sound:    "fill",
 				venue:    p.Venue,
 				symbol:   p.Symbol,
-				title:    fmt.Sprintf("Paper chase limit %s filled: %s", strings.ToUpper(p.Side), p.Symbol),
-				body:     fmt.Sprintf("%s %.6g @ %.4f (maker, %d reprices)", p.Venue, res.FilledQty, res.FillPrice, p.ChaseReprices),
+				title:    fmt.Sprintf("Chase limit %s filled: %s", strings.ToUpper(p.Side), p.Symbol),
+				body:     fmt.Sprintf("%.6g @ %.4f (maker, %d reprices)", res.FilledQty, res.FillPrice, p.ChaseReprices),
 			}
 		} else {
 			nextPx := computeChaseLimitPrice(p.Side, 0, 0, latest.Close, p.ChaseOffsetBps, p.ChaseMaxPrice)
@@ -2563,8 +2563,8 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 				sound:    "fill",
 				venue:    p.Venue,
 				symbol:   p.Symbol,
-				title:    fmt.Sprintf("Paper iceberg clip %d/%d filled: %s", p.ClipsFilled, p.Slices, p.Symbol),
-				body:     fmt.Sprintf("%s %s %.6g @ %.4f", p.Venue, strings.ToUpper(p.Side), res.FilledQty, res.FillPrice),
+				title:    fmt.Sprintf("Iceberg clip %d/%d filled: %s", p.ClipsFilled, p.Slices, p.Symbol),
+				body:     fmt.Sprintf("%s %.6g @ %.4f", strings.ToUpper(p.Side), res.FilledQty, res.FillPrice),
 			}
 		}
 
@@ -2595,8 +2595,8 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 				sound:    "fill",
 				venue:    p.Venue,
 				symbol:   p.Symbol,
-				title:    fmt.Sprintf("Paper stop_market triggered: %s %s", p.Side, p.Symbol),
-				body:     fmt.Sprintf("%s filled @ %.4f", p.Venue, res.FillPrice),
+				title:    fmt.Sprintf("Stop market triggered: %s %s", strings.ToUpper(p.Side), p.Symbol),
+				body:     fmt.Sprintf("Filled @ %.4f", res.FillPrice),
 			}
 		}
 
@@ -2630,8 +2630,8 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 					sound:    "fill",
 					venue:    p.Venue,
 					symbol:   p.Symbol,
-					title:    fmt.Sprintf("Paper stop_limit filled: %s %s", p.Side, p.Symbol),
-					body:     fmt.Sprintf("%s filled @ %.4f", p.Venue, res.FillPrice),
+					title:    fmt.Sprintf("Stop limit filled: %s %s", strings.ToUpper(p.Side), p.Symbol),
+					body:     fmt.Sprintf("Filled @ %.4f", res.FillPrice),
 				}
 			}
 		}
@@ -2683,8 +2683,8 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 				sound:    ocoSound,
 				venue:    p.Venue,
 				symbol:   p.Symbol,
-				title:    fmt.Sprintf("Paper OCO (%s): %s", note, p.Symbol),
-				body:     fmt.Sprintf("%s filled @ %.4f", p.Venue, res.FillPrice),
+				title:    fmt.Sprintf("OCO (%s): %s", note, p.Symbol),
+				body:     fmt.Sprintf("Filled @ %.4f", res.FillPrice),
 			}
 		}
 
@@ -2723,8 +2723,8 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 				sound:    "fill",
 				venue:    p.Venue,
 				symbol:   p.Symbol,
-				title:    fmt.Sprintf("Paper scaled fill (%d/%d): %s", p.GridFills, n, p.Symbol),
-				body:     fmt.Sprintf("%s %s %.6g @ %.4f", p.Venue, strings.ToUpper(p.Side), res.FilledQty, res.FillPrice),
+				title:    fmt.Sprintf("Scaled fill (%d/%d): %s", p.GridFills, n, p.Symbol),
+				body:     fmt.Sprintf("%s %.6g @ %.4f", strings.ToUpper(p.Side), res.FilledQty, res.FillPrice),
 			}
 		}
 		if p.GridFills >= n {
@@ -2774,7 +2774,7 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 					sound:    "fill",
 					venue:    p.Venue,
 					symbol:   p.Symbol,
-					title:    fmt.Sprintf("Paper trailing %% triggered: %s", p.Symbol),
+					title:    fmt.Sprintf("Trailing %% triggered: %s", p.Symbol),
 					body:     fmt.Sprintf("Sell filled @ %.4f", res.FillPrice),
 				}
 			}
@@ -2804,7 +2804,7 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 					sound:    "fill",
 					venue:    p.Venue,
 					symbol:   p.Symbol,
-					title:    fmt.Sprintf("Paper trailing %% triggered: %s", p.Symbol),
+					title:    fmt.Sprintf("Trailing %% triggered: %s", p.Symbol),
 					body:     fmt.Sprintf("Buy filled @ %.4f", res.FillPrice),
 				}
 			}
@@ -2829,8 +2829,8 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 					sound:    "fill",
 					venue:    p.Venue,
 					symbol:   p.Symbol,
-					title:    fmt.Sprintf("Paper bracket entry filled: %s %s", strings.ToUpper(p.Side), p.Symbol),
-					body:     fmt.Sprintf("%s %.6g @ %.4f", p.Venue, res.FilledQty, res.FillPrice),
+					title:    fmt.Sprintf("Bracket entry filled: %s %s", strings.ToUpper(p.Side), p.Symbol),
+					body:     fmt.Sprintf("%.6g @ %.4f", res.FilledQty, res.FillPrice),
 				}
 			}
 		}
@@ -2911,7 +2911,7 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 						venue:    p.Venue,
 						symbol:   p.Symbol,
 						title:    fmt.Sprintf("Take profit TP%d %s", i+1, p.Symbol),
-						body:     fmt.Sprintf("%s filled %.6g @ %.4f (PnL $%.2f)%s", p.Venue, res.FilledQty, res.FillPrice, res.RealizedPnLUSD, beSuffix),
+						body:     fmt.Sprintf("Filled %.6g @ %.4f (PnL $%.2f)%s", res.FilledQty, res.FillPrice, res.RealizedPnLUSD, beSuffix),
 					}
 				}
 			}
@@ -2942,7 +2942,7 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 					venue:    p.Venue,
 					symbol:   p.Symbol,
 					title:    fmt.Sprintf("%s %s bracket %s", hitReason, p.Symbol, p.Side),
-					body:     fmt.Sprintf("%s closed @ %.4f (PnL $%.2f)", p.Venue, res.FillPrice, res.RealizedPnLUSD),
+					body:     fmt.Sprintf("Closed @ %.4f (PnL $%.2f)", res.FillPrice, res.RealizedPnLUSD),
 				}
 			} else {
 				uPnL := calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
@@ -3118,8 +3118,8 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 						sound:    "fill",
 						venue:    p.Venue,
 						symbol:   p.Symbol,
-						title:    fmt.Sprintf("Paper grid %s filled: %s (%d/%d)", strings.ToUpper(fillSide), p.Symbol, p.GridFills, p.GridLevels),
-						body:     fmt.Sprintf("%s %.6g @ %.4f", p.Venue, res.FilledQty, res.FillPrice),
+						title:    fmt.Sprintf("Grid %s filled: %s (%d/%d)", strings.ToUpper(fillSide), p.Symbol, p.GridFills, p.GridLevels),
+						body:     fmt.Sprintf("%.6g @ %.4f", res.FilledQty, res.FillPrice),
 					}
 					changed = true
 					break
@@ -3168,8 +3168,8 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 					sound:    "fill",
 					venue:    p.Venue,
 					symbol:   p.Symbol,
-					title:    fmt.Sprintf("Paper %s slice %d/%d: %s", strings.ToUpper(p.Strategy), p.SlicesFilled, p.Slices, p.Symbol),
-					body:     fmt.Sprintf("%s %s %.6g @ %.4f", p.Venue, strings.ToUpper(p.Side), res.FilledQty, res.FillPrice),
+					title:    fmt.Sprintf("%s slice %d/%d: %s", strings.ToUpper(p.Strategy), p.SlicesFilled, p.Slices, p.Symbol),
+					body:     fmt.Sprintf("%s %.6g @ %.4f", strings.ToUpper(p.Side), res.FilledQty, res.FillPrice),
 				}
 				changed = true
 			}

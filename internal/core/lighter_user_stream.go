@@ -341,7 +341,7 @@ func (s *Store) handleLighterUserStreamNotifications(accountID string, evt light
 				Sound:     "fill",
 				Venue:     venue,
 				Symbol:    sym,
-				Title:     fmt.Sprintf("Lighter fill: %s %s", sideWord, sym),
+				Title:     fmt.Sprintf("Order filled: %s %s", sideWord, sym),
 				Body:      fmt.Sprintf("%s %g @ %g", sideWord, tr.Size, tr.Price),
 				DedupeKey: fmt.Sprintf("lt-ws:trade:%d", tr.TradeID),
 			})
@@ -371,8 +371,8 @@ func (s *Store) handleLighterUserStreamNotifications(accountID string, evt light
 					Sound:     "fill",
 					Venue:     venue,
 					Symbol:    sym,
-					Title:     fmt.Sprintf("Lighter %s filled: %s", sideWord, sym),
-					Body:      fmt.Sprintf("%g @ %g (oid #%d)", o.InitialBaseAmount, o.Price, o.OrderIndex),
+					Title:     fmt.Sprintf("%s filled: %s", sideWord, sym),
+					Body:      fmt.Sprintf("%g @ %g", o.InitialBaseAmount, o.Price),
 					DedupeKey: fmt.Sprintf("lt-ws:order:%d:%s", o.OrderIndex, st),
 				})
 			} else if strings.Contains(st, "cancel") {
@@ -384,8 +384,8 @@ func (s *Store) handleLighterUserStreamNotifications(accountID string, evt light
 					Sound:     "fill",
 					Venue:     venue,
 					Symbol:    sym,
-					Title:     fmt.Sprintf("Lighter order cancelled: %s", sym),
-					Body:      fmt.Sprintf("%s %g @ %g (%s, oid #%d)", sideWord, o.RemainingBaseAmount, o.Price, o.Status, o.OrderIndex),
+					Title:     fmt.Sprintf("Order cancelled: %s", sym),
+					Body:      fmt.Sprintf("%s %g @ %g", sideWord, o.RemainingBaseAmount, o.Price),
 					DedupeKey: fmt.Sprintf("lt-ws:order:%d:%s", o.OrderIndex, st),
 				})
 			}

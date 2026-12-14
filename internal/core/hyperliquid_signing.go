@@ -902,8 +902,8 @@ func (s *Store) executePreparedHLOrder(ctx context.Context, prep *hlPreparedActi
 			Sound:    "error",
 			Venue:    marketdata.VenueHyperliquid,
 			Symbol:   prep.OrderIntent.Asset,
-			Title:    fmt.Sprintf("Hyperliquid order rejected: %s", prep.OrderIntent.Asset),
-			Body:     errMsg,
+			Title:    fmt.Sprintf("Order rejected: %s", prep.OrderIntent.Asset),
+			Body:     fmt.Sprintf("Rejected (%s): %s", res.State, res.Message),
 		})
 		return trade.LiveExecReceipt{}, errors.New(errMsg)
 	}
@@ -933,8 +933,8 @@ func (s *Store) executePreparedHLOrder(ctx context.Context, prep *hlPreparedActi
 		Sound:     "fill",
 		Venue:     marketdata.VenueHyperliquid,
 		Symbol:    prep.OrderIntent.Asset,
-		Title:     fmt.Sprintf("Hyperliquid %s %s: %s", sideWord, statusWord, prep.OrderIntent.Asset),
-		Body:      fmt.Sprintf("%s @ %.4f (oid #%d)", prep.OrderIntent.Size, filledPx, res.OrderID),
+		Title:     fmt.Sprintf("%s %s: %s", sideWord, statusWord, prep.OrderIntent.Asset),
+		Body:      fmt.Sprintf("%s @ %.4f", prep.OrderIntent.Size, filledPx),
 		DedupeKey: dedupeKey,
 	})
 	st := client.TransportStats()
@@ -995,8 +995,8 @@ func (s *Store) executePreparedHLModify(ctx context.Context, prep *hlPreparedAct
 			Sound:     "fill",
 			Venue:     marketdata.VenueHyperliquid,
 			Symbol:    prep.ModifyIntent.Order.Asset,
-			Title:     fmt.Sprintf("Hyperliquid order modified: %s", prep.ModifyIntent.Order.Asset),
-			Body:      fmt.Sprintf("oid #%d → %s @ %s", prep.ModifyIntent.OrderID, prep.ModifyIntent.Order.Size, prep.ModifyIntent.Order.LimitPrice),
+			Title:     fmt.Sprintf("Order modified: %s", prep.ModifyIntent.Order.Asset),
+			Body:      fmt.Sprintf("%s @ %s", prep.ModifyIntent.Order.Size, prep.ModifyIntent.Order.LimitPrice),
 			DedupeKey: fmt.Sprintf("hl-modify:%d:%s", prep.ModifyIntent.OrderID, prep.ModifyIntent.Order.LimitPrice),
 		})
 	}

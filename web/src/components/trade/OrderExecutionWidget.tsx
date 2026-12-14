@@ -52,6 +52,7 @@ import {
   type TradeStrategy,
   type TradeTakeProfitLeg,
 } from "../../trade-engine";
+import { Dialog } from "../shared";
 import { SolanaSwapComposer } from "../wallets/SolanaSwapComposer";
 import { shortAddress } from "../wallets/wallet-helpers";
 import { SolanaTriggersComposer } from "./SolanaTriggersComposer";
@@ -334,7 +335,6 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const stratMenuRef = useRef<HTMLDivElement | null>(null);
   const solModeMenuRef = useRef<HTMLDivElement | null>(null);
-  const limitsMenuRef = useRef<HTMLDivElement | null>(null);
   const userEditedQtyRef = useRef(false);
   const autoSizedKeyRef = useRef("");
 
@@ -455,8 +455,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
   }
 
   useEffect(() => {
-    if (!accountMenuOpen && !stratMenuOpen && !solModeMenuOpen && !limitsOpen)
-      return;
+    if (!accountMenuOpen && !stratMenuOpen && !solModeMenuOpen) return;
     const onDown = (e: Event) => {
       if (
         accountMenuOpen &&
@@ -473,16 +472,12 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
       ) {
         setSolModeMenuOpen(false);
       }
-      if (limitsOpen && !limitsMenuRef.current?.contains(e.target as Node)) {
-        setLimitsOpen(false);
-      }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setAccountMenuOpen(false);
         setStratMenuOpen(false);
         setSolModeMenuOpen(false);
-        setLimitsOpen(false);
       }
     };
     document.addEventListener("pointerdown", onDown);
@@ -491,7 +486,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
       document.removeEventListener("pointerdown", onDown);
       document.removeEventListener("keydown", onKey);
     };
-  }, [accountMenuOpen, stratMenuOpen, solModeMenuOpen, limitsOpen]);
+  }, [accountMenuOpen, stratMenuOpen, solModeMenuOpen]);
 
   const accountOptions: TradeAccountOption[] =
     accounts.length > 0
@@ -1450,306 +1445,22 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
               <Settings size={13} aria-hidden="true" />
             </button>
           )}
-          <div className="trade-tile-menu-anchor" ref={limitsMenuRef}>
-            <button
-              type="button"
-              className={`icon-button ${limitsOpen ? "is-selected" : ""} ${trade?.policy.drawdownTripped || drawdownStatus?.tripped ? "is-danger-dot" : ""}`}
-              data-testid="trade-limits-btn"
-              aria-label={t("Limits")}
-              aria-expanded={limitsOpen}
-              title={
-                trade?.policy.drawdownTripped || drawdownStatus?.tripped
-                  ? t("Drawdown breaker tripped")
-                  : t("Limits")
-              }
-              onClick={() => setLimitsOpen((v) => !v)}
-            >
-              <Shield size={13} aria-hidden="true" />
-            </button>
-            {limitsOpen && (
-              <div
-                className="trade-tile-popover trd-limits-popover"
-                data-testid="trade-limits-popover"
-              >
-                <div className="wt-kv-rows">
-                  {isSolanaWallet && matchedSolWallet && (
-                    <>
-                      {solanaBalance && (
-                        <div>
-                          <span>{t("Balance")}</span>
-                          <strong className="mono">
-                            {`${Number(solanaBalance.sol || 0).toFixed(3)} SOL${typeof solanaBalance.totalUsd === "number" && solanaBalance.totalUsd > 0 ? ` · ${formatCurrencyUSD(solanaBalance.totalUsd)}` : ""}`}
-                          </strong>
-                        </div>
-                      )}
-                      {matchedSolWallet.policy?.solCap?.maxPerTxRaw && (
-                        <div>
-                          <span>{t("Max per tx")}</span>
-                          <strong className="mono">
-                            {`${(Number(matchedSolWallet.policy.solCap.maxPerTxRaw) / 1e9).toFixed(3).replace(/\.?0+$/, "")} SOL`}
-                          </strong>
-                        </div>
-                      )}
-                      {typeof matchedSolWallet.policy?.maxDailyUsd ===
-                        "number" &&
-                        matchedSolWallet.policy.maxDailyUsd > 0 && (
-                          <div>
-                            <span>{t("Daily cap")}</span>
-                            <strong className="mono">
-                              {formatCurrencyUSD(
-                                matchedSolWallet.policy.maxDailyUsd,
-                              )}
-                            </strong>
-                          </div>
-                        )}
-                      {typeof matchedSolWallet.policy?.maxSlippageBps ===
-                        "number" &&
-                        matchedSolWallet.policy.maxSlippageBps > 0 && (
-                          <div>
-                            <span>{t("Max slippage")}</span>
-                            <strong className="mono">
-                              {`${(matchedSolWallet.policy.maxSlippageBps / 100).toFixed(2)}%`}
-                            </strong>
-                          </div>
-                        )}
-                      {matchedSolWallet.policy?.minReserveLamports && (
-                        <div>
-                          <span>{t("Min SOL reserve")}</span>
-                          <strong className="mono">
-                            {`${(Number(matchedSolWallet.policy.minReserveLamports) / 1e9).toFixed(4).replace(/\.?0+$/, "")} SOL`}
-                          </strong>
-                        </div>
-                      )}
-                    </>
-                  )}
-                  {selectedVenueAccount && (
-                    <>
-                      <div>
-                        <span>{t("Equity")}</span>
-                        <strong className="mono">
-                          {formatCurrencyUSD(
-                            selectedVenueAccount.accountValueUsd || 0,
-                          )}
-                        </strong>
-                      </div>
-                      <div>
-                        <span>{t("Max lev")}</span>
-                        <strong className="mono">
-                          {`${selectedVenueAccount.policy.maxLeverage || effectiveMaxLeverage}x · ${t("Trade only")}`}
-                        </strong>
-                      </div>
-                    </>
-                  )}
-                  <div>
-                    <span>{t("Max order")}</span>
-                    <strong className="mono">
-                      {isHlVenue
-                        ? `${(selectedVenueAccount?.policy.maxOrderUsd ?? trade?.policy.maxOrderNotionalUsd ?? 25000).toLocaleString("en-US", { maximumFractionDigits: 0 })} USDC`
-                        : formatCurrencyUSD(
-                            selectedVenueAccount?.policy.maxOrderUsd ??
-                              trade?.policy.maxOrderNotionalUsd ??
-                              25000,
-                          )}
-                    </strong>
-                  </div>
-                  <div>
-                    <span>{t("Daily loss")}</span>
-                    <strong className="mono">
-                      {`${formatCurrencyUSD(trade?.policy.dailyLossUsd ?? 0)} / ${formatCurrencyUSD(selectedVenueAccount?.policy.maxDailyLossUsd ?? trade?.policy.maxDailyLossUsd ?? 2000)}`}
-                    </strong>
-                  </div>
-                  {isHlPerpTicket && (
-                    <div>
-                      <span>{t("Next Funding")}</span>
-                      <strong className="mono">
-                        {`${fundingCountdown} · ${formatHyperliquidFunding8h(effectiveInstrument)}`}
-                      </strong>
-                    </div>
-                  )}
-                  {isHlVenue &&
-                    !isLighterVenue &&
-                    execMode === "live" &&
-                    trade?.fastLane?.enabled && (
-                      <div>
-                        <span>{t("Fast-Lane")}</span>
-                        <strong
-                          className={`mono ${trade.fastLane.lastTransport === "rest" ? "" : "wt-pos"}`}
-                        >
-                          {trade.fastLane.lastTransport === "ws" &&
-                          (trade.fastLane.lastLatencyMs ?? 0) > 0
-                            ? `WS · ${trade.fastLane.lastLatencyMs}ms`
-                            : trade.fastLane.lastTransport === "rest"
-                              ? `REST · ${trade.fastLane.lastLatencyMs ?? 0}ms`
-                              : trade.fastLane.connected
-                                ? "WS live"
-                                : "WS ready"}
-                        </strong>
-                      </div>
-                    )}
-                  {isHlVenue &&
-                    execMode === "live" &&
-                    selectedVenueAccount?.network === "mainnet" &&
-                    selectedVenueAccount.builderAddress && (
-                      <div>
-                        <span
-                          title={t(
-                            "Covers native Perps, Spot & all HIP-3 (xyz) markets",
-                          )}
-                        >
-                          {t("Builder fee")}
-                        </span>
-                        {selectedVenueAccount.builderFeeApproved ? (
-                          <strong className="mono wt-pos">
-                            {`${selectedVenueAccount.builderFeeRatePct || "0.03%"} ✓`}
-                          </strong>
-                        ) : (
-                          <button
-                            type="button"
-                            className="trade-mini-btn"
-                            disabled={busy}
-                            onClick={() =>
-                              void onApproveBuilderFee?.(selectedVenueAccount)
-                            }
-                          >
-                            {t("Approve")}
-                          </button>
-                        )}
-                      </div>
-                    )}
-                </div>
-
-                <div
-                  className="trd-dd-breaker-box"
-                  data-testid="trade-drawdown-breaker"
-                >
-                  <div className="trd-dd-breaker-head">
-                    <strong>{t("Drawdown Circuit Breaker")}</strong>
-                    <span
-                      className={`mono ${drawdownStatus?.tripped ? "wt-neg" : drawdownStatus?.enabled ? "wt-pos" : "subtle"}`}
-                    >
-                      {drawdownStatus?.tripped
-                        ? t("Tripped")
-                        : drawdownStatus?.enabled
-                          ? `-${drawdownStatus.drawdownPct.toFixed(2)}%`
-                          : t("Off")}
-                    </span>
-                  </div>
-                  {drawdownStatus && (
-                    <div className="trd-dd-meter-meta mono subtle">
-                      <span>
-                        {`${t("Eq")} ${formatCurrencyUSD(drawdownStatus.totalEquityUsd)} · ${t("Peak")} ${formatCurrencyUSD(drawdownStatus.dailyPeakEquityUsd)}`}
-                      </span>
-                      <span>{`-${formatCurrencyUSD(drawdownStatus.drawdownUsd)}`}</span>
-                    </div>
-                  )}
-                  {drawdownStatus?.tripped && (
-                    <div className="trd-dd-tripped-bar">
-                      <span className="wt-neg">
-                        {drawdownStatus.trippedReason ||
-                          t("Drawdown breaker tripped")}
-                      </span>
-                      <button
-                        type="button"
-                        className="trade-mini-btn"
-                        data-testid="trade-drawdown-reset-btn"
-                        disabled={ddBusy}
-                        onClick={() => void handleResetDrawdownBreaker()}
-                      >
-                        {t("Reset")}
-                      </button>
-                    </div>
-                  )}
-                  <label className="trd-dd-breaker-toggle">
-                    <input
-                      type="checkbox"
-                      data-testid="trade-drawdown-enable-toggle"
-                      checked={ddEnabledDraft}
-                      onChange={(e) => setDdEnabledDraft(e.target.checked)}
-                    />
-                    <span>{t("Enable daily drawdown breaker")}</span>
-                  </label>
-                  <div className="trd-dd-breaker-grid">
-                    <label>
-                      <span className="subtle">{t("Max DD %")}</span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={95}
-                        step={0.5}
-                        data-testid="trade-drawdown-pct-input"
-                        value={ddMaxPctDraft}
-                        onChange={(e) => setDdMaxPctDraft(e.target.value)}
-                      />
-                    </label>
-                    <label>
-                      <span className="subtle">{t("Max DD $")}</span>
-                      <input
-                        type="number"
-                        min={0}
-                        step={50}
-                        data-testid="trade-drawdown-usd-input"
-                        value={ddMaxUsdDraft}
-                        onChange={(e) => setDdMaxUsdDraft(e.target.value)}
-                      />
-                    </label>
-                    <label>
-                      <span className="subtle">{t("Daily loss $")}</span>
-                      <input
-                        type="number"
-                        min={10}
-                        step={50}
-                        value={ddMaxLossDraft}
-                        onChange={(e) => setDdMaxLossDraft(e.target.value)}
-                      />
-                    </label>
-                  </div>
-                  <label className="trd-dd-breaker-select">
-                    <span className="subtle">{t("On breach")}</span>
-                    <select
-                      data-testid="trade-drawdown-action-select"
-                      value={ddActionDraft}
-                      onChange={(e) =>
-                        setDdActionDraft(e.target.value as DrawdownAction)
-                      }
-                    >
-                      <option value="pause_all">{t("Pause all tasks")}</option>
-                      <option value="halve_sizing">
-                        {t("Halve sizing (0.5x)")}
-                      </option>
-                      <option value="flatten_paper_and_pause">
-                        {t("Flatten paper & pause")}
-                      </option>
-                      <option value="flatten_all_reduce_only">
-                        {t("Flatten all (reduce-only)")}
-                      </option>
-                    </select>
-                  </label>
-                  <label className="trd-dd-breaker-toggle">
-                    <input
-                      type="checkbox"
-                      checked={ddIncUnrealizedDraft}
-                      onChange={(e) =>
-                        setDdIncUnrealizedDraft(e.target.checked)
-                      }
-                    />
-                    <span>{t("Include unrealized PnL")}</span>
-                  </label>
-                  <div className="trd-dd-breaker-foot">
-                    <span className="subtle">{ddNotice}</span>
-                    <button
-                      type="button"
-                      className="wt-btn-rose-sm"
-                      data-testid="trade-drawdown-save-btn"
-                      disabled={ddBusy || core.mode !== "ready"}
-                      onClick={() => void handleSaveDrawdownPolicy()}
-                    >
-                      {t("Save")}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
+          <button
+            type="button"
+            className={`icon-button ${limitsOpen ? "is-selected" : ""} ${trade?.policy.drawdownTripped || drawdownStatus?.tripped ? "is-danger-dot" : ""}`}
+            data-testid="trade-limits-btn"
+            aria-label={t("Limits")}
+            aria-haspopup="dialog"
+            aria-expanded={limitsOpen}
+            title={
+              trade?.policy.drawdownTripped || drawdownStatus?.tripped
+                ? t("Drawdown breaker tripped")
+                : t("Limits")
+            }
+            onClick={() => setLimitsOpen(true)}
+          >
+            <Shield size={13} aria-hidden="true" />
+          </button>
           {onOpenTasks && (
             <button
               type="button"
@@ -3394,6 +3105,304 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
           }
         }}
       />
+      {limitsOpen && (
+        <Dialog
+          title={`${t("Limits")} · ${selectedVenueAccount?.name || matchedSolWallet?.name || t("Paper")}`}
+          onClose={() => setLimitsOpen(false)}
+          className="wt-modal-compact trd-limits-dialog"
+        >
+          <div
+            className="trd-limits-content"
+            data-testid="trade-limits-popover"
+          >
+            <div className="trd-limits-summary-card">
+              <div className="wt-kv-rows">
+                {isSolanaWallet && matchedSolWallet && (
+                  <>
+                    {solanaBalance && (
+                      <div>
+                        <span>{t("Balance")}</span>
+                        <strong className="mono">
+                          {`${Number(solanaBalance.sol || 0).toFixed(3)} SOL${typeof solanaBalance.totalUsd === "number" && solanaBalance.totalUsd > 0 ? ` · ${formatCurrencyUSD(solanaBalance.totalUsd)}` : ""}`}
+                        </strong>
+                      </div>
+                    )}
+                    {matchedSolWallet.policy?.solCap?.maxPerTxRaw && (
+                      <div>
+                        <span>{t("Max per tx")}</span>
+                        <strong className="mono">
+                          {`${(Number(matchedSolWallet.policy.solCap.maxPerTxRaw) / 1e9).toFixed(3).replace(/\.?0+$/, "")} SOL`}
+                        </strong>
+                      </div>
+                    )}
+                    {typeof matchedSolWallet.policy?.maxDailyUsd === "number" &&
+                      matchedSolWallet.policy.maxDailyUsd > 0 && (
+                        <div>
+                          <span>{t("Daily cap")}</span>
+                          <strong className="mono">
+                            {formatCurrencyUSD(
+                              matchedSolWallet.policy.maxDailyUsd,
+                            )}
+                          </strong>
+                        </div>
+                      )}
+                    {typeof matchedSolWallet.policy?.maxSlippageBps ===
+                      "number" &&
+                      matchedSolWallet.policy.maxSlippageBps > 0 && (
+                        <div>
+                          <span>{t("Max slippage")}</span>
+                          <strong className="mono">
+                            {`${(matchedSolWallet.policy.maxSlippageBps / 100).toFixed(2)}%`}
+                          </strong>
+                        </div>
+                      )}
+                    {matchedSolWallet.policy?.minReserveLamports && (
+                      <div>
+                        <span>{t("Min SOL reserve")}</span>
+                        <strong className="mono">
+                          {`${(Number(matchedSolWallet.policy.minReserveLamports) / 1e9).toFixed(4).replace(/\.?0+$/, "")} SOL`}
+                        </strong>
+                      </div>
+                    )}
+                  </>
+                )}
+                {selectedVenueAccount && (
+                  <>
+                    <div>
+                      <span>{t("Equity")}</span>
+                      <strong className="mono">
+                        {formatCurrencyUSD(
+                          selectedVenueAccount.accountValueUsd || 0,
+                        )}
+                      </strong>
+                    </div>
+                    <div>
+                      <span>{t("Max lev")}</span>
+                      <strong className="mono">
+                        {`${selectedVenueAccount.policy.maxLeverage || effectiveMaxLeverage}x · ${t("Trade only")}`}
+                      </strong>
+                    </div>
+                  </>
+                )}
+                <div>
+                  <span>{t("Max order")}</span>
+                  <strong className="mono">
+                    {isHlVenue
+                      ? `${(selectedVenueAccount?.policy.maxOrderUsd ?? trade?.policy.maxOrderNotionalUsd ?? 25000).toLocaleString("en-US", { maximumFractionDigits: 0 })} USDC`
+                      : formatCurrencyUSD(
+                          selectedVenueAccount?.policy.maxOrderUsd ??
+                            trade?.policy.maxOrderNotionalUsd ??
+                            25000,
+                        )}
+                  </strong>
+                </div>
+                <div>
+                  <span>{t("Daily loss")}</span>
+                  <strong className="mono">
+                    {`${formatCurrencyUSD(trade?.policy.dailyLossUsd ?? 0)} / ${formatCurrencyUSD(selectedVenueAccount?.policy.maxDailyLossUsd ?? trade?.policy.maxDailyLossUsd ?? 2000)}`}
+                  </strong>
+                </div>
+                {isHlPerpTicket && (
+                  <div>
+                    <span>{t("Next Funding")}</span>
+                    <strong className="mono">
+                      {`${fundingCountdown} · ${formatHyperliquidFunding8h(effectiveInstrument)}`}
+                    </strong>
+                  </div>
+                )}
+                {isHlVenue &&
+                  !isLighterVenue &&
+                  execMode === "live" &&
+                  trade?.fastLane?.enabled && (
+                    <div>
+                      <span>{t("Fast-Lane")}</span>
+                      <strong
+                        className={`mono ${trade.fastLane.lastTransport === "rest" ? "" : "wt-pos"}`}
+                      >
+                        {trade.fastLane.lastTransport === "ws" &&
+                        (trade.fastLane.lastLatencyMs ?? 0) > 0
+                          ? `WS · ${trade.fastLane.lastLatencyMs}ms`
+                          : trade.fastLane.lastTransport === "rest"
+                            ? `REST · ${trade.fastLane.lastLatencyMs ?? 0}ms`
+                            : trade.fastLane.connected
+                              ? "WS live"
+                              : "WS ready"}
+                      </strong>
+                    </div>
+                  )}
+                {isHlVenue &&
+                  execMode === "live" &&
+                  selectedVenueAccount?.network === "mainnet" &&
+                  selectedVenueAccount.builderAddress && (
+                    <div>
+                      <span
+                        title={t(
+                          "Covers native Perps, Spot & all HIP-3 (xyz) markets",
+                        )}
+                      >
+                        {t("Builder fee")}
+                      </span>
+                      {selectedVenueAccount.builderFeeApproved ? (
+                        <strong className="mono wt-pos">
+                          {`${selectedVenueAccount.builderFeeRatePct || "0.03%"} ✓`}
+                        </strong>
+                      ) : (
+                        <button
+                          type="button"
+                          className="trade-mini-btn"
+                          disabled={busy}
+                          onClick={() =>
+                            void onApproveBuilderFee?.(selectedVenueAccount)
+                          }
+                        >
+                          {t("Approve")}
+                        </button>
+                      )}
+                    </div>
+                  )}
+              </div>
+            </div>
+
+            <div
+              className="trd-dd-breaker-box"
+              data-testid="trade-drawdown-breaker"
+            >
+              <div className="trd-dd-breaker-head">
+                <strong>{t("Drawdown Circuit Breaker")}</strong>
+                <span
+                  className={`mono ${drawdownStatus?.tripped ? "wt-neg" : drawdownStatus?.enabled ? "wt-pos" : "subtle"}`}
+                >
+                  {drawdownStatus?.tripped
+                    ? t("Tripped")
+                    : drawdownStatus?.enabled
+                      ? `-${drawdownStatus.drawdownPct.toFixed(2)}%`
+                      : t("Off")}
+                </span>
+              </div>
+              {drawdownStatus && (
+                <div className="trd-dd-meter-meta mono subtle">
+                  <span>
+                    {`${t("Eq")} ${formatCurrencyUSD(drawdownStatus.totalEquityUsd)} · ${t("Peak")} ${formatCurrencyUSD(drawdownStatus.dailyPeakEquityUsd)}`}
+                  </span>
+                  <span>{`-${formatCurrencyUSD(drawdownStatus.drawdownUsd)}`}</span>
+                </div>
+              )}
+              {drawdownStatus?.tripped && (
+                <div className="trd-dd-tripped-bar">
+                  <span className="wt-neg">
+                    {drawdownStatus.trippedReason ||
+                      t("Drawdown breaker tripped")}
+                  </span>
+                  <button
+                    type="button"
+                    className="trade-mini-btn"
+                    data-testid="trade-drawdown-reset-btn"
+                    disabled={ddBusy}
+                    onClick={() => void handleResetDrawdownBreaker()}
+                  >
+                    {t("Reset")}
+                  </button>
+                </div>
+              )}
+              <label className="trd-dd-breaker-toggle">
+                <input
+                  type="checkbox"
+                  data-testid="trade-drawdown-enable-toggle"
+                  checked={ddEnabledDraft}
+                  onChange={(e) => setDdEnabledDraft(e.target.checked)}
+                />
+                <span>{t("Enable daily drawdown breaker")}</span>
+              </label>
+              <div className="trd-dd-breaker-grid">
+                <label>
+                  <span className="subtle">{t("Max DD %")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={95}
+                    step={0.5}
+                    data-testid="trade-drawdown-pct-input"
+                    value={ddMaxPctDraft}
+                    onChange={(e) => setDdMaxPctDraft(e.target.value)}
+                  />
+                </label>
+                <label>
+                  <span className="subtle">{t("Max DD $")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step={50}
+                    data-testid="trade-drawdown-usd-input"
+                    value={ddMaxUsdDraft}
+                    onChange={(e) => setDdMaxUsdDraft(e.target.value)}
+                  />
+                </label>
+                <label>
+                  <span className="subtle">{t("Daily loss $")}</span>
+                  <input
+                    type="number"
+                    min={10}
+                    step={50}
+                    value={ddMaxLossDraft}
+                    onChange={(e) => setDdMaxLossDraft(e.target.value)}
+                  />
+                </label>
+              </div>
+              <label className="trd-dd-breaker-select">
+                <span className="subtle">{t("On breach")}</span>
+                <select
+                  data-testid="trade-drawdown-action-select"
+                  value={ddActionDraft}
+                  onChange={(e) =>
+                    setDdActionDraft(e.target.value as DrawdownAction)
+                  }
+                >
+                  <option value="pause_all">{t("Pause all tasks")}</option>
+                  <option value="halve_sizing">
+                    {t("Halve sizing (0.5x)")}
+                  </option>
+                  <option value="flatten_paper_and_pause">
+                    {t("Flatten paper & pause")}
+                  </option>
+                  <option value="flatten_all_reduce_only">
+                    {t("Flatten all (reduce-only)")}
+                  </option>
+                </select>
+              </label>
+              <label className="trd-dd-breaker-toggle">
+                <input
+                  type="checkbox"
+                  checked={ddIncUnrealizedDraft}
+                  onChange={(e) => setDdIncUnrealizedDraft(e.target.checked)}
+                />
+                <span>{t("Include unrealized PnL")}</span>
+              </label>
+            </div>
+
+            <div className="trd-limits-footer">
+              <span className="subtle">{ddNotice}</span>
+              <div className="trd-limits-footer-actions">
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => setLimitsOpen(false)}
+                >
+                  {t("Close")}
+                </button>
+                <button
+                  type="button"
+                  className="wt-btn-rose-sm"
+                  data-testid="trade-drawdown-save-btn"
+                  disabled={ddBusy || core.mode !== "ready"}
+                  onClick={() => void handleSaveDrawdownPolicy()}
+                >
+                  {t("Save")}
+                </button>
+              </div>
+            </div>
+          </div>
+        </Dialog>
+      )}
     </form>
   );
 });
