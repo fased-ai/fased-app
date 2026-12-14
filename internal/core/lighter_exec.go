@@ -391,6 +391,51 @@ func (s *Store) lighterIntegratorsForNetwork(ctx context.Context, network string
 	}
 }
 
+// resolveLighterOrderIntegratorAttrs enforces Option A on Lighter Mainnet whenever a Fased
+// integrator account is configured:
+//   - Testnet (or unconfigured integrator): returns zero attrs and never blocks.
+//   - ReduceOnly exits / TP / SL: NEVER traps open positions; attaches integrator attrs if eligible
+//     and approved, otherwise falls back to 0-fee so closes always succeed.
+//   - Opening / non-ReduceOnly orders on Mainnet: requires Plus or Advanced tier (checked live once
+//     if cached tier is standard/empty) AND one-time Approve Integrator signature.
+func (s *Store) resolveLighterOrderIntegratorAttrs(ctx context.Context, rec venueAccountRecord, reduceOnly bool) (venuecrypto.LighterIntegratorAttrs, error) {
+	sched := onchain.EffectiveLighterIntegratorFee(rec.Network, s.ActiveFeeTier(ctx))
+	if !sched.Enabled {
+		return venuecrypto.LighterIntegratorAttrs{}, nil
+	}
+	tier := lighter.NormalizeLighterUserTier(rec.LighterUserTier)
+	if !lighter.IsLighterIntegratorTierEligible(tier) {
+		if lim, err := s.fetchLighterAccountLimitsForRecord(ctx, rec); err == nil && lim.UserTier != "" {
+			tier = lim.UserTier
+			if tier != lighter.NormalizeLighterUserTier(rec.LighterUserTier) {
+				s.persistLighterAccountTier(rec.ID, lim.UserTier, lim.UserTierName)
+			}
+		}
+	}
+	eligibleTier := lighter.IsLighterIntegratorTierEligible(tier)
+	if reduceOnly {
+		if eligibleTier && rec.IntegratorFeeApproved {
+			return venuecrypto.LighterIntegratorAttrs{
+				IntegratorAccountIndex: sched.AccountIndex,
+				IntegratorTakerFee:     sched.TakerFee,
+				IntegratorMakerFee:     sched.MakerFee,
+			}, nil
+		}
+		return venuecrypto.LighterIntegratorAttrs{}, nil
+	}
+	if !eligibleTier {
+		return venuecrypto.LighterIntegratorAttrs{}, fmt.Errorf("%w: Lighter Mainnet requires Plus or Advanced tier for Fased integrator fees — click Switch to Plus in Trade or Wallets -> API Wallets", custody.ErrPolicyDenied)
+	}
+	if !rec.IntegratorFeeApproved {
+		return venuecrypto.LighterIntegratorAttrs{}, fmt.Errorf("%w: Lighter Mainnet requires one-time Fased integrator approval (%s taker / %s maker) — click Approve Integrator in Trade or Wallets -> API Wallets", custody.ErrPolicyDenied, sched.TakerFeeRatePct, sched.MakerFeeRatePct)
+	}
+	return venuecrypto.LighterIntegratorAttrs{
+		IntegratorAccountIndex: sched.AccountIndex,
+		IntegratorTakerFee:     sched.TakerFee,
+		IntegratorMakerFee:     sched.MakerFee,
+	}, nil
+}
+
 func fixtureLighterMarketSnapshot(network string) *lighter.MarketSnapshot {
 	isTestnet := strings.EqualFold(strings.TrimSpace(network), "testnet")
 	btcID, ethID, solID, ethSpotID := int64(1), int64(0), int64(2), int64(2048)
@@ -741,7 +786,10 @@ func (s *Store) prepareLighterOrderAction(
 	if err != nil {
 		return nil, err
 	}
-	attrs := s.lighterIntegratorsForNetwork(ctx, rec.Network)
+	attrs, err := s.resolveLighterOrderIntegratorAttrs(ctx, rec, req.ReduceOnly)
+	if err != nil {
+		return nil, err
+	}
 	prepID := newLighterPrepareID()
 	intent := venuecrypto.LighterOrderIntent{
 		Network:            policy.Network,
@@ -845,7 +893,17 @@ func (s *Store) prepareLighterBatchOrderAction(
 	if err != nil {
 		return nil, err
 	}
-	attrs := s.lighterIntegratorsForNetwork(ctx, rec.Network)
+	allReduceOnly := len(req.Orders) > 0
+	for _, leg := range req.Orders {
+		if !leg.ReduceOnly {
+			allReduceOnly = false
+			break
+		}
+	}
+	attrs, err := s.resolveLighterOrderIntegratorAttrs(ctx, rec, allReduceOnly)
+	if err != nil {
+		return nil, err
+	}
 	cs, _ := s.custodyBackend()
 
 	// Check if all legs share one market and fit Lighter's native L2CreateGroupedOrders (Tx 28, 1..3 legs).
@@ -1142,6 +1200,10 @@ func (s *Store) prepareLighterModifyAction(
 	if err != nil {
 		return nil, err
 	}
+	attrs, err := s.resolveLighterOrderIntegratorAttrs(ctx, rec, req.ReduceOnly)
+	if err != nil {
+		return nil, err
+	}
 	now := s.now().UTC()
 	nowMs := now.UnixMilli()
 	prepID := newLighterPrepareID()
@@ -1163,7 +1225,7 @@ func (s *Store) prepareLighterModifyAction(
 		Nonce:              nonce,
 		ExpiredAt:          nowMs + lighterTxExpiryWindowMs,
 		IntentExpiresAt:    now.Unix() + 120,
-		Attributes:         s.lighterIntegratorsForNetwork(ctx, rec.Network),
+		Attributes:         attrs,
 	}
 	digest := custody.LighterModifyProofDigest(rec.ID, intent, policy)
 	fp := lighterFingerprint(

@@ -1234,6 +1234,8 @@ export interface VenueAccountPublic {
   lighterPublicKeyHex?: string;
   lighterKeyRegistered?: boolean;
   lighterNextNonce?: number;
+  lighterUserTier?: string;
+  lighterUserTierName?: string;
   lighterSubAccounts?: LighterSubAccountSummary[];
   spotBalances?: HyperliquidSpotBalance[];
   maskedKey?: string;
@@ -1249,6 +1251,7 @@ export interface VenueAccountPublic {
   integratorMakerFee?: number;
   integratorFeeApproved?: boolean;
   integratorFeeRatePct?: string;
+  integratorMakerFeeRatePct?: string;
   accountValueUsd?: number;
   withdrawableUsd?: number;
   marginUsedUsd?: number;
@@ -2043,6 +2046,68 @@ export async function approveLighterIntegrator(
     req,
     undefined,
     stepUpHeaders(stepUpToken),
+  );
+}
+
+export interface LighterAccountLimits {
+  userTier: string;
+  userTierName: string;
+  currentMakerFeeTick: number;
+  currentTakerFeeTick: number;
+  userTierLastUpdate?: number;
+}
+
+export interface LighterAccountLimitsResponse {
+  account: VenueAccountPublic;
+  limits: LighterAccountLimits;
+}
+
+export interface LighterChangeTierResponse {
+  account: VenueAccountPublic;
+  userTier: string;
+  userTierName?: string;
+  message?: string;
+}
+
+export function normalizeLighterUserTier(raw?: string | null): string {
+  const s = (raw || "").trim().toLowerCase();
+  if (s === "standard") return "standard";
+  if (s === "plus" || s.startsWith("plus_")) return "plus";
+  if (
+    s === "advanced" ||
+    s.startsWith("advanced_") ||
+    s === "premium" ||
+    s.startsWith("premium_")
+  ) {
+    return "advanced";
+  }
+  return "";
+}
+
+export function isLighterIntegratorTierEligible(raw?: string | null): boolean {
+  const tier = normalizeLighterUserTier(raw);
+  return tier === "plus" || tier === "advanced";
+}
+
+export async function fetchLighterAccountLimits(
+  core: CoreRequestOnly,
+  id: string,
+): Promise<LighterAccountLimitsResponse> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/lighter/account-limits`,
+    "GET",
+  );
+}
+
+export async function changeLighterAccountTier(
+  core: CoreRequestOnly,
+  id: string,
+  tier: "plus" | "advanced" | "standard",
+): Promise<LighterChangeTierResponse> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/lighter/account-tier`,
+    "POST",
+    { tier },
   );
 }
 

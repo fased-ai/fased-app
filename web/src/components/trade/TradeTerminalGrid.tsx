@@ -273,6 +273,8 @@ export function TradeTerminalGrid({
   onCreateSolanaTrigger,
   onUpdateHyperliquidLeverage,
   onApproveBuilderFee,
+  onChangeLighterTier,
+  onApproveLighterIntegrator,
 }: {
   t: (key: string) => string;
   config: TradeWorkspaceConfig;
@@ -554,6 +556,11 @@ export function TradeTerminalGrid({
     marginMode: "isolated" | "cross";
   }) => Promise<void>;
   onApproveBuilderFee?: (acct: VenueAccountPublic) => Promise<void>;
+  onChangeLighterTier?: (
+    acct: VenueAccountPublic,
+    tier: "plus" | "advanced",
+  ) => Promise<void>;
+  onApproveLighterIntegrator?: (acct: VenueAccountPublic) => Promise<void>;
 }) {
   const [proRailTab, setProRailTab] = useState<"orderflow" | "watchlist">(
     "orderflow",
@@ -962,6 +969,8 @@ export function TradeTerminalGrid({
         onCreateSolanaTrigger={onCreateSolanaTrigger}
         onUpdateHyperliquidLeverage={onUpdateHyperliquidLeverage}
         onApproveBuilderFee={onApproveBuilderFee}
+        onChangeLighterTier={onChangeLighterTier}
+        onApproveLighterIntegrator={onApproveLighterIntegrator}
         mainnetLiveEnabled={mainnetLiveEnabled}
         mainnetLiveForbidden={mainnetLiveForbidden}
         onEnableWalletLive={onEnableWalletLive}

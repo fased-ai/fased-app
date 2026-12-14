@@ -449,3 +449,35 @@ func parseFlexibleFloat(raw any) float64 {
 		return 0
 	}
 }
+
+// AccountLimits mirrors Lighter GET /api/v1/accountLimits.
+type AccountLimits struct {
+	UserTier            string `json:"userTier"`           // standard | plus | advanced
+	UserTierName        string `json:"userTierName"`       // e.g. standard | plus | advanced | advanced_3
+	CurrentMakerFeeTick int32  `json:"currentMakerFeeTick"`
+	CurrentTakerFeeTick int32  `json:"currentTakerFeeTick"`
+	UserTierLastUpdate  int64  `json:"userTierLastUpdate,omitempty"`
+}
+
+// NormalizeLighterUserTier normalizes Lighter's user_tier / user_tier_name values into
+// one of "standard", "plus", or "advanced" (mapping legacy "premium" / "premium_*" -> "advanced").
+func NormalizeLighterUserTier(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	switch {
+	case s == "standard":
+		return "standard"
+	case s == "plus" || strings.HasPrefix(s, "plus_"):
+		return "plus"
+	case s == "advanced" || strings.HasPrefix(s, "advanced_") || s == "premium" || strings.HasPrefix(s, "premium_"):
+		return "advanced"
+	default:
+		return ""
+	}
+}
+
+// IsLighterIntegratorTierEligible reports whether the given Lighter account tier allows
+// non-zero partner attribution / integrator fees (Plus or Advanced/Premium).
+func IsLighterIntegratorTierEligible(raw string) bool {
+	tier := NormalizeLighterUserTier(raw)
+	return tier == "plus" || tier == "advanced"
+}

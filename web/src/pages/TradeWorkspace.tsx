@@ -24,6 +24,7 @@ import {
   discoverBrowserEvmProviders,
   extractWalletErrorMessage,
   signEip712WithBrowserWallet,
+  signPersonalMessageWithBrowserWallet,
 } from "../components/wallets/browser-evm-signer";
 import { SimulationDiffCard } from "../components/wallets/SimulationDiffCard";
 import { VaultUnlockModal } from "../components/wallets/VaultUnlockModal";
@@ -43,7 +44,9 @@ import {
   fetchVenueAccountFunding,
   fetchVenueAccountOpenOrders,
   fetchVenueAccountOrderHistory,
+  approveLighterIntegrator,
   approveVenueBuilderFee,
+  changeLighterAccountTier,
   fetchVenueAccountPositions,
   fetchVenueAccountSpotBalances,
   fetchVenueAccountSubAccounts,
@@ -3113,6 +3116,130 @@ export function TradeWorkspace() {
     }
   }
 
+  async function handleChangeLighterTier(
+    acct: VenueAccountPublic,
+    tier: "plus" | "advanced",
+  ) {
+    if (core.mode !== "ready" || tradeBusy) return;
+    setTradeBusy(true);
+    setTradeError("");
+    setTradeNotice("");
+    try {
+      const res = await changeLighterAccountTier(core, acct.id, tier);
+      setVenueAccounts((prev) =>
+        prev.map((a) => (a.id === acct.id ? res.account : a)),
+      );
+      setTradeNotice(
+        res.message ||
+          `${t("Account tier")}: ${tier === "advanced" ? "Advanced" : "Plus"}`,
+      );
+    } catch (err) {
+      setTradeError(
+        extractWalletErrorMessage(err, t("Could not switch Lighter tier")),
+      );
+    } finally {
+      setTradeBusy(false);
+    }
+  }
+
+  async function handleApproveLighterIntegrator(acct: VenueAccountPublic) {
+    if (core.mode !== "ready" || tradeBusy) return;
+    setTradeBusy(true);
+    setTradeError("");
+    setTradeNotice("");
+    try {
+      const browserProviders = await discoverBrowserEvmProviders();
+      if (browserProviders.length > 0 && acct.mainAddress) {
+        const picked = await resolveBrowserProvider(
+          acct.mainAddress,
+          browserProviders,
+        );
+        if (picked) {
+          let approvedRes: Awaited<
+            ReturnType<typeof approveLighterIntegrator>
+          > | null = null;
+          const ok = await stepUp.runWithStepUp(
+            "lighter-sign",
+            acct.id,
+            async (tok) => {
+              const prep = await approveLighterIntegrator(
+                core,
+                acct.id,
+                { useLocalWallet: false },
+                tok,
+              );
+              if (prep.submitted) {
+                approvedRes = prep;
+                return;
+              }
+              if (!prep.prepareId || !prep.messageToSign) {
+                throw new Error(
+                  t("Could not prepare Lighter integrator challenge"),
+                );
+              }
+              const { signature: l1Sig } =
+                await signPersonalMessageWithBrowserWallet({
+                  expectedAddress: acct.mainAddress,
+                  message: prep.messageToSign,
+                  provider: picked.provider,
+                  providerName: picked.name,
+                });
+              approvedRes = await approveLighterIntegrator(core, acct.id, {
+                prepareId: prep.prepareId,
+                l1Sig,
+              });
+            },
+          );
+          if (ok && approvedRes) {
+            const done = approvedRes as Awaited<
+              ReturnType<typeof approveLighterIntegrator>
+            >;
+            setVenueAccounts((prev) =>
+              prev.map((a) => (a.id === acct.id ? done.account : a)),
+            );
+            setTradeNotice(done.message || t("Lighter integrator approved"));
+            return;
+          }
+          return;
+        }
+      }
+      // Fallback: 1-click local Custody V2 EVM wallet if mainAddress matches; otherwise open Wallets -> API Wallets.
+      let localRes: Awaited<
+        ReturnType<typeof approveLighterIntegrator>
+      > | null = null;
+      const ok = await stepUp.runWithStepUp(
+        "lighter-sign",
+        acct.id,
+        async (tok) => {
+          localRes = await approveLighterIntegrator(
+            core,
+            acct.id,
+            { useLocalWallet: true },
+            tok,
+          );
+        },
+      );
+      if (ok && localRes) {
+        const done = localRes as Awaited<
+          ReturnType<typeof approveLighterIntegrator>
+        >;
+        setVenueAccounts((prev) =>
+          prev.map((a) => (a.id === acct.id ? done.account : a)),
+        );
+        setTradeNotice(done.message || t("Lighter integrator approved"));
+      }
+    } catch (err) {
+      setTradeError(
+        extractWalletErrorMessage(
+          err,
+          t("Could not approve Lighter integrator"),
+        ),
+      );
+    } finally {
+      setTradeBusy(false);
+    }
+  }
+
   async function handleUpdateHyperliquidLeverage(req: {
     symbol: string;
     leverage: number;
@@ -5870,6 +5997,16 @@ export function TradeWorkspace() {
           onApproveBuilderFee={
             selectedVenueAccount?.accountType === "hyperliquid_api"
               ? handleApproveBuilderFee
+              : undefined
+          }
+          onChangeLighterTier={
+            selectedVenueAccount?.accountType === "lighter_api"
+              ? handleChangeLighterTier
+              : undefined
+          }
+          onApproveLighterIntegrator={
+            selectedVenueAccount?.accountType === "lighter_api"
+              ? handleApproveLighterIntegrator
               : undefined
           }
           onSubmitHyperliquidBatch={

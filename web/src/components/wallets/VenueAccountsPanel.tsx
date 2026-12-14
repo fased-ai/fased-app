@@ -36,6 +36,7 @@ import {
   approveLighterIntegrator,
   approveVenueBuilderFee,
   cancelVenueAccountOrder,
+  changeLighterAccountTier,
   createVenueAccount,
   deleteVenueAccount,
   executeHyperliquidApproveAgent,
@@ -49,7 +50,9 @@ import {
   fetchVenueAccountPositions,
   fetchVenueAccountSubAccounts,
   generateVenueAccountAgentKey,
+  isLighterIntegratorTierEligible,
   lookupLighterAccountsByL1,
+  normalizeLighterUserTier,
   registerLighterAccountKey,
   renameVenueAccount,
   setVenueAccountLiveTrading,
@@ -946,6 +949,29 @@ export function VenueAccountsPanel({
     }
   }
 
+  async function handleChangeLighterTier(
+    acct: VenueAccountPublic,
+    tier: "plus" | "advanced",
+  ) {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await changeLighterAccountTier(core, acct.id, tier);
+      onChanged(accounts.map((a) => (a.id === acct.id ? res.account : a)));
+      setNotice(
+        res.message ||
+          `${t("Account tier")}: ${tier === "advanced" ? "Advanced" : "Plus"}`,
+      );
+    } catch (err) {
+      setError(
+        extractWalletErrorMessage(err, t("Could not switch Lighter tier")),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleApproveLighterIntegrator(acct: VenueAccountPublic) {
     setBusy(true);
     setError("");
@@ -1749,25 +1775,49 @@ export function VenueAccountsPanel({
                 <h3>{t("Integrator fee")}</h3>
               </div>
               <span
-                className={`f-pill ${selected.integratorFeeApproved ? "is-ok" : "is-warn"}`}
+                className={`f-pill ${selected.integratorFeeApproved && isLighterIntegratorTierEligible(selected.lighterUserTier) ? "is-ok" : "is-warn"}`}
               >
-                {selected.integratorFeeApproved
-                  ? `${selected.integratorFeeRatePct || "0.03%"} ✓`
-                  : t("Not verified")}
+                {selected.integratorFeeApproved &&
+                isLighterIntegratorTierEligible(selected.lighterUserTier)
+                  ? `${selected.integratorFeeRatePct || "0.03%"} / ${selected.integratorMakerFeeRatePct || "0.01%"} ✓`
+                  : !isLighterIntegratorTierEligible(selected.lighterUserTier)
+                    ? t("Lighter Plus tier required")
+                    : t("Not verified")}
               </span>
             </div>
             <div className="wt-wmeta-note f-mono">
-              {`#${selected.integratorAccountIndex} · ${t("Taker")} ${selected.integratorFeeRatePct || "0.03%"}`}
+              {`#${selected.integratorAccountIndex} · ${t("Taker")} ${selected.integratorFeeRatePct || "0.03%"} · ${t("Maker")} ${selected.integratorMakerFeeRatePct || "0.01%"}`}
             </div>
+            {selected.network === "mainnet" &&
+              selected.lighterKeyRegistered &&
+              !isLighterIntegratorTierEligible(selected.lighterUserTier) && (
+                <button
+                  type="button"
+                  className="wt-btn-rose-sm"
+                  data-testid="lighter-card-switch-plus-btn"
+                  disabled={busy}
+                  title={t(
+                    "Lighter Plus tier (0.004% maker / 0.01% taker, 4,000 tx/min) is required for Fased integrator fees",
+                  )}
+                  onClick={() => void handleChangeLighterTier(selected, "plus")}
+                >
+                  {t("Switch to Plus")}
+                </button>
+              )}
             <button
               type="button"
-              className="wt-btn-soft"
+              className={
+                isLighterIntegratorTierEligible(selected.lighterUserTier) &&
+                !selected.integratorFeeApproved
+                  ? "wt-btn-rose-sm"
+                  : "wt-btn-soft"
+              }
               disabled={busy}
               onClick={() => void handleApproveLighterIntegrator(selected)}
             >
               {selected.integratorFeeApproved
-                ? `${t("Integrator fee")} (${selected.integratorFeeRatePct || "0.03%"})`
-                : `${t("Approve Integrator")} (${selected.integratorFeeRatePct || "0.03%"})`}
+                ? `${t("Integrator fee")} (${selected.integratorFeeRatePct || "0.03%"} / ${selected.integratorMakerFeeRatePct || "0.01%"})`
+                : `${t("Approve Integrator")} (${selected.integratorFeeRatePct || "0.03%"} / ${selected.integratorMakerFeeRatePct || "0.01%"})`}
             </button>
           </section>
         )}
@@ -2322,6 +2372,24 @@ export function VenueAccountsPanel({
                             <span className="f-pill f-mono">
                               {`${t("Account")} #${selected.lighterAccountIndex || "—"}`}
                             </span>
+                            {normalizeLighterUserTier(
+                              selected.lighterUserTier,
+                            ) && (
+                              <span
+                                className={`f-pill ${isLighterIntegratorTierEligible(selected.lighterUserTier) ? "is-ok" : ""}`}
+                                data-testid="lighter-tier-pill"
+                              >
+                                {normalizeLighterUserTier(
+                                  selected.lighterUserTier,
+                                ) === "advanced"
+                                  ? "Advanced"
+                                  : normalizeLighterUserTier(
+                                        selected.lighterUserTier,
+                                      ) === "plus"
+                                    ? "Plus"
+                                    : "Standard"}
+                              </span>
+                            )}
                             {selected.lighterPublicKeyHex && (
                               <button
                                 type="button"
@@ -2375,10 +2443,40 @@ export function VenueAccountsPanel({
                             <LockKeyhole size={14} aria-hidden="true" />
                             <span>{t("Rotate L2 Key")}</span>
                           </button>
+                          {(selected.integratorAccountIndex ?? 0) > 0 &&
+                            selected.network === "mainnet" &&
+                            keyRegistered &&
+                            !isLighterIntegratorTierEligible(
+                              selected.lighterUserTier,
+                            ) && (
+                              <button
+                                type="button"
+                                className="wt-btn-rose-sm"
+                                data-testid="lighter-switch-plus-btn"
+                                disabled={busy}
+                                title={t(
+                                  "Lighter Plus tier (0.004% maker / 0.01% taker, 4,000 tx/min) is required for Fased integrator fees",
+                                )}
+                                onClick={() =>
+                                  void handleChangeLighterTier(selected, "plus")
+                                }
+                              >
+                                <ShieldCheck size={14} aria-hidden="true" />
+                                <span>{t("Switch to Plus")}</span>
+                              </button>
+                            )}
                           {(selected.integratorAccountIndex ?? 0) > 0 && (
                             <button
                               type="button"
-                              className="wt-btn-soft"
+                              className={
+                                keyRegistered &&
+                                isLighterIntegratorTierEligible(
+                                  selected.lighterUserTier,
+                                ) &&
+                                !selected.integratorFeeApproved
+                                  ? "wt-btn-rose-sm"
+                                  : "wt-btn-soft"
+                              }
                               data-testid="lighter-approve-integrator-btn"
                               disabled={busy}
                               onClick={() =>

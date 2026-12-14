@@ -3298,6 +3298,14 @@ export const trCopy: Record<string, string> = {
   "Register API Key": "API Anahtarını Kaydet",
   "Rotate L2 Key": "L2 Anahtarını Yenile",
   "Approve Integrator": "Entegratörü Onayla",
+  "Switch to Plus": "Plus'a Geç",
+  "Account tier": "Hesap seviyesi",
+  "Lighter Plus tier required": "Lighter Plus seviyesi gerekli",
+  "Lighter Plus tier (0.004% maker / 0.01% taker, 4,000 tx/min) is required for Fased integrator fees":
+    "Fased entegratör ücretleri için Lighter Plus seviyesi (%0,004 yapıcı / %0,01 alıcı, 4.000 işlem/dk) gereklidir",
+  "Could not switch Lighter tier": "Lighter seviyesi değiştirilemedi",
+  "Could not prepare Lighter integrator challenge":
+    "Lighter entegratör doğrulaması hazırlanamadı",
   "Test & Sync": "Test Et ve Eşitle",
   "Lighter API key registered": "Lighter API anahtarı kaydedildi",
   "Could not register Lighter API key": "Lighter API anahtarı kaydedilemedi",
@@ -3305,6 +3313,7 @@ export const trCopy: Record<string, string> = {
   "Could not approve Lighter integrator": "Lighter entegratörü onaylanamadı",
   "Integrator fee": "Entegratör ücreti",
   Taker: "Taker",
+  Maker: "Maker",
   Key: "Anahtar",
   Registered: "Kayıtlı",
   Unregistered: "Kayıtsız",

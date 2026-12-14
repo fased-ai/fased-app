@@ -1038,13 +1038,13 @@ func allowed(method, route string) bool {
 				if method == http.MethodGet && vParts[1] == "twap" && (vParts[2] == "fills" || vParts[2] == "states") {
 					return true
 				}
-				if method == http.MethodGet && vParts[1] == "lighter" && vParts[2] == "nonce" {
+				if method == http.MethodGet && vParts[1] == "lighter" && (vParts[2] == "nonce" || vParts[2] == "account-limits") {
 					return true
 				}
 				return method == http.MethodPost &&
 					((vParts[1] == "positions" && (vParts[2] == "close" || vParts[2] == "reverse")) ||
 						(vParts[1] == "orders" && (vParts[2] == "prepare" || vParts[2] == "confirm" || vParts[2] == "batch" || vParts[2] == "batch-modify" || vParts[2] == "batch-cancel")) ||
-						(vParts[1] == "lighter" && (vParts[2] == "register-key" || vParts[2] == "approve-integrator" || vParts[2] == "auth-token")))
+						(vParts[1] == "lighter" && (vParts[2] == "register-key" || vParts[2] == "approve-integrator" || vParts[2] == "auth-token" || vParts[2] == "account-tier")))
 			case 4:
 				return method == http.MethodPost && validPathSegment(vParts[0]) &&
 					((vParts[1] == "orders" && validPathSegment(vParts[2]) && (vParts[3] == "cancel" || vParts[3] == "modify")) ||
