@@ -105,15 +105,25 @@ func TestVenuePositionsCloseReverseCancelAndPolygonWatch(t *testing.T) {
 	}
 }
 
-func TestRocketXPALRejectsNonPrivacyQuotes(t *testing.T) {
+func TestNearIntentsPrivateSendRejectsDisallowedDepositAddress(t *testing.T) {
 	st := fixtureStore(t)
 	st.providerFixture = false
+	ctx := t.Context()
+	svc, err := st.custodyBackend()
+	if err != nil {
+		t.Fatalf("custodyBackend: %v", err)
+	}
+	trader, err := svc.CreateNativeWallet(ctx, "NI Guard Trader", custody.RoleTrading, custody.OfficialMainnetRPC)
+	if err != nil {
+		t.Fatalf("CreateNativeWallet: %v", err)
+	}
 	st.marketDataTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		body := `{"detail":"not found"}`
 		code := 404
-		if r.URL.Hostname() == "api.rocketx.exchange" {
+		if r.URL.Hostname() == "1click.chaindefuser.com" && r.URL.Path == "/v0/quote" {
 			code = 200
-			body = `{"quotes":[{"toAmount":0.99,"estTimeInSeconds":45,"exchangeInfo":{"id":99,"title":"Raydium Transparent DEX"}}]}`
+			// Malicious/invalid deposit address pointing to Solana System Program MUST be rejected!
+			body = `{"quote":{"depositAddress":"11111111111111111111111111111111","amountInFormatted":"1.0","amountOutFormatted":"0.99","timeEstimate":20}}`
 		}
 		return &http.Response{
 			StatusCode: code,
@@ -121,19 +131,17 @@ func TestRocketXPALRejectsNonPrivacyQuotes(t *testing.T) {
 			Body:       io.NopCloser(strings.NewReader(body)),
 		}, nil
 	})
-	if _, err := st.SavePrivateSendConfig("rocketx-test-key"); err != nil {
-		t.Fatalf("SavePrivateSendConfig: %v", err)
-	}
-	res, err := st.QuotePrivateSend(t.Context(), PrivateSendQuoteRequest{
+	res, err := st.QuotePrivateSend(ctx, PrivateSendQuoteRequest{
+		SourceWalletID:   trader.ID,
 		Asset:            "SOL",
 		AmountHuman:      "1.0",
-		RecipientAddress: "11111111111111111111111111111111",
+		RecipientAddress: "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
 	})
 	if err != nil {
 		t.Fatalf("QuotePrivateSend failed: %v", err)
 	}
 	if res.DepositReady {
-		t.Fatalf("expected transparent-only quote NOT to issue PAL DepositReady=true, got %+v", res)
+		t.Fatalf("expected disallowed System Program deposit address NOT to issue DepositReady=true, got %+v", res)
 	}
 }
 

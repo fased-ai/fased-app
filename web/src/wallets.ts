@@ -2967,7 +2967,9 @@ export type SolanaBridgeChain =
   | "optimism"
   | "polygon"
   | "hypercore"
-  | "hyperevm";
+  | "hyperevm"
+  | "zcash"
+  | "bitcoin";
 
 export interface SolanaBridgeQuoteResponse {
   provider: string;
@@ -2999,7 +3001,7 @@ export async function quoteSolanaBridge(
     amountHuman: string;
     destinationChain: SolanaBridgeChain;
     destinationAddress: string;
-    provider?: "relay";
+    provider?: "near_intents" | "relay";
   },
 ): Promise<SolanaBridgeQuoteResponse> {
   return core.request("wallets/bridge/quote", "POST", req);
@@ -3048,10 +3050,88 @@ export async function quotePrivateSend(
     asset: "SOL" | "USDC";
     amountHuman: string;
     recipientAddress: string;
-    provider?: "rocketx" | "houdini";
+    provider?: "near_intents" | "rocketx" | "houdini";
   },
 ): Promise<PrivateSendQuoteResponse> {
   return core.request("wallets/private-send/quote", "POST", req);
+}
+
+export type PrivateDepositChain =
+  | "solana"
+  | "arbitrum"
+  | "base"
+  | "ethereum"
+  | "optimism"
+  | "polygon"
+  | "zcash"
+  | "bitcoin";
+
+export interface PrivateDepositQuoteRequest {
+  targetChain:
+    "solana" | "arbitrum" | "base" | "ethereum" | "optimism" | "polygon";
+  targetAsset: "SOL" | "USDC" | "ETH";
+  targetAddress: string;
+  sourceChain: PrivateDepositChain;
+  sourceAsset: "ZEC" | "BTC" | "SOL" | "USDC" | "ETH";
+  amountHuman: string;
+  refundAddress?: string;
+}
+
+export interface PrivateDepositQuoteResponse {
+  provider: string;
+  sourceChain: string;
+  sourceAsset: string;
+  targetChain: string;
+  targetAsset: string;
+  targetAddress: string;
+  depositAddress: string;
+  depositMemo?: string;
+  amountInFormatted: string;
+  amountOutEstimate: string;
+  amountInUsd?: number;
+  amountOutUsd?: number;
+  platformFeeBps: number;
+  etaSeconds: number;
+  deadline?: string;
+  routeSummary: string;
+  privacyDisclosure: string;
+  fixture?: boolean;
+}
+
+export interface NearIntentsStatusResponse {
+  provider: string;
+  depositAddress: string;
+  status:
+    | "PENDING_DEPOSIT"
+    | "KNOWN_DEPOSIT_TX"
+    | "PROCESSING"
+    | "SUCCESS"
+    | "REFUNDED"
+    | "FAILED"
+    | string;
+  amountInFormatted?: string;
+  amountOutFormatted?: string;
+  originTxHashes?: string[];
+  destinationTxHashes?: string[];
+  updatedAt?: string;
+  fixture?: boolean;
+}
+
+export async function quotePrivateDeposit(
+  core: CoreRequestOnly,
+  req: PrivateDepositQuoteRequest,
+): Promise<PrivateDepositQuoteResponse> {
+  return core.request("wallets/private-deposit/quote", "POST", req);
+}
+
+export async function fetchPrivateDepositStatus(
+  core: CoreRequestOnly,
+  depositAddress: string,
+): Promise<NearIntentsStatusResponse> {
+  return core.request(
+    `wallets/private-deposit/status?depositAddress=${encodeURIComponent(depositAddress)}`,
+    "GET",
+  );
 }
 
 export async function preparePrivateSend(

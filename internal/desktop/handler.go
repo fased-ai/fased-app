@@ -975,7 +975,7 @@ func allowed(method, route string) bool {
 	if strings.HasPrefix(route, "/api/v1/wallets/") {
 		rel := strings.TrimPrefix(route, "/api/v1/wallets/")
 		switch rel {
-		case "create", "attach", "restore", "panic-evacuate", "address-book/check", "bridge/hyperliquid/quote", "bridge/hyperliquid/prepare", "bridge/quote", "bridge/prepare", "private-send/quote", "private-send/prepare", "clusters/create", "clusters/import-recovery", "batch/disperse", "batch/consolidate", "batch/reclaim-rent", "batch/swap", "vault/unlock", "watch/batch", "watch/check", "osint/detect", "osint/sleuth", "osint/token-map":
+		case "create", "attach", "restore", "panic-evacuate", "address-book/check", "bridge/hyperliquid/quote", "bridge/hyperliquid/prepare", "bridge/quote", "bridge/prepare", "private-send/quote", "private-send/prepare", "private-deposit/quote", "clusters/create", "clusters/import-recovery", "batch/disperse", "batch/consolidate", "batch/reclaim-rent", "batch/swap", "vault/unlock", "watch/batch", "watch/check", "osint/detect", "osint/sleuth", "osint/token-map":
 			return method == http.MethodPost
 		case "vault/lock", "balances/summary", "watch":
 			return method == http.MethodGet || method == http.MethodPost
@@ -985,7 +985,7 @@ func allowed(method, route string) bool {
 			return method == http.MethodGet || method == http.MethodPut
 		case "address-book", "venues":
 			return method == http.MethodGet || method == http.MethodPost
-		case "export/tax-csv", "clusters", "audit/verify":
+		case "export/tax-csv", "clusters", "audit/verify", "private-deposit/status":
 			return method == http.MethodGet
 		}
 		if strings.HasPrefix(rel, "watch/") {
@@ -1442,6 +1442,13 @@ func allowedQuery(r *http.Request) bool {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/stream/sse":
 		for key := range q {
 			if key != "topics" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/wallets/private-deposit/status":
+		for key := range q {
+			if key != "depositAddress" {
 				return false
 			}
 		}

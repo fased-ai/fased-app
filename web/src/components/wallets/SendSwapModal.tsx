@@ -1,21 +1,11 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { useCore } from "../../core";
-import {
-  ChevronDown,
-  ExternalLink,
-  Search,
-  Shield,
-  ShieldCheck,
-} from "../../icons";
+import { ChevronDown, Search, Shield, ShieldCheck } from "../../icons";
 import { Dialog } from "../shared";
 import type { EVMWallet } from "../../evm-wallets";
 import {
-  fetchPrivateSendConfig,
-  savePrivateSendConfig,
   type AddressBookEntry,
   type AddressPoisoningCheck,
   type JupiterSwapQuoteResponse,
-  type PrivateSendConfig,
   type PrivateSendQuoteResponse,
   type SolanaBridgeChain,
   type SolanaBridgeQuoteResponse,
@@ -41,13 +31,15 @@ const USDC_MAINNET_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 const SOL_FEE_RESERVE_SOL = 0.002;
 
 const BRIDGE_CHAINS: { id: SolanaBridgeChain; label: string }[] = [
-  { id: "arbitrum", label: "Arbitrum" },
-  { id: "base", label: "Base" },
-  { id: "ethereum", label: "Ethereum" },
-  { id: "optimism", label: "Optimism" },
-  { id: "polygon", label: "Polygon" },
-  { id: "hypercore", label: "Hyperliquid Core" },
-  { id: "hyperevm", label: "HyperEVM" },
+  { id: "arbitrum", label: "Arbitrum (USDC)" },
+  { id: "base", label: "Base (USDC)" },
+  { id: "ethereum", label: "Ethereum (USDC)" },
+  { id: "optimism", label: "Optimism (USDC)" },
+  { id: "polygon", label: "Polygon (USDC)" },
+  { id: "hypercore", label: "Hyperliquid Core (USDC)" },
+  { id: "hyperevm", label: "HyperEVM (HYPE)" },
+  { id: "zcash", label: "Zcash (ZEC · Zodl)" },
+  { id: "bitcoin", label: "Bitcoin (BTC)" },
 ];
 
 interface HeldAssetOption {
@@ -86,7 +78,6 @@ export function SendSwapModal({
   onPrepareBridge,
   onFetchSwapQuote,
   onPrepareSwap,
-  onSaveRocketXKey,
   onExecuteReview,
 }: {
   wallet: SolanaWallet;
@@ -116,7 +107,7 @@ export function SendSwapModal({
     asset: "SOL" | "USDC";
     amountHuman: string;
     recipientAddress: string;
-    provider: "rocketx" | "houdini";
+    provider: "near_intents";
   }) => Promise<PrivateSendQuoteResponse | null>;
   onPreparePrivateSend?: (req: {
     asset: "SOL" | "USDC";
@@ -130,7 +121,7 @@ export function SendSwapModal({
     amountHuman: string;
     destinationChain: SolanaBridgeChain;
     destinationAddress: string;
-    provider: "relay";
+    provider: "near_intents" | "relay";
   }) => Promise<SolanaBridgeQuoteResponse | null>;
   onPrepareBridge?: (req: {
     sourceAsset: "SOL" | "USDC";
@@ -138,7 +129,7 @@ export function SendSwapModal({
     destinationChain: SolanaBridgeChain;
     destinationAddress: string;
     depositAddress: string;
-    provider: "relay";
+    provider: "near_intents" | "relay";
   }) => Promise<WalletReview | null>;
   onFetchSwapQuote: (req: {
     inputMint: string;
@@ -166,7 +157,6 @@ export function SendSwapModal({
     inputDecimals?: number;
     outputDecimals?: number;
   }) => Promise<JupiterSwapQuoteResponse | null>;
-  onSaveRocketXKey?: (apiKey: string) => Promise<PrivateSendConfig | null>;
   onExecuteReview: (rev: WalletReview) => Promise<boolean>;
 }) {
   const mode = initialMode;
@@ -229,13 +219,19 @@ export function SendSwapModal({
   const [bridgeAsset, setBridgeAsset] = useState<"SOL" | "USDC">("SOL");
   const [bridgeChain, setBridgeChain] =
     useState<SolanaBridgeChain>(initialBridgeChain);
-  const [bridgeProvider] = useState<"relay">("relay");
+  const [bridgeProvider, setBridgeProvider] = useState<
+    "near_intents" | "relay"
+  >(initialBridgeChain === "hyperevm" ? "relay" : "near_intents");
   const [bridgeDest, setBridgeDest] = useState(
-    initialBridgeDest || evmWallets[0]?.address || "",
+    initialBridgeDest ||
+      (initialBridgeChain !== "zcash" && initialBridgeChain !== "bitcoin"
+        ? evmWallets[0]?.address || ""
+        : ""),
   );
   const [bridgeAmount, setBridgeAmount] = useState("");
   const [bridgeQuote, setBridgeQuote] =
     useState<SolanaBridgeQuoteResponse | null>(null);
+  const isEvmBridgeChain = bridgeChain !== "zcash" && bridgeChain !== "bitcoin";
 
   const [localError, setLocalError] = useState("");
   const [review, setReview] = useState<WalletReview | null>(null);
@@ -334,57 +330,6 @@ export function SendSwapModal({
     return formatUsdValue(n * selectedAsset.priceUsd);
   }, [amount, selectedAsset.priceUsd]);
 
-  const core = useCore();
-  const [rkCfg, setRkCfg] = useState<PrivateSendConfig | null>(null);
-  const [rkKeyOpen, setRkKeyOpen] = useState(false);
-  const [rkKeyInput, setRkKeyInput] = useState("");
-  const [rkSaving, setRkSaving] = useState(false);
-
-  useEffect(() => {
-    if (!privateSend || rkCfg !== null) return;
-    void fetchPrivateSendConfig(core)
-      .then((res) => setRkCfg(res))
-      .catch(() => {});
-  }, [privateSend, rkCfg, core]);
-
-  async function handleSaveRocketXKey() {
-    if (!rkKeyInput.trim()) return;
-    setRkSaving(true);
-    setLocalError("");
-    try {
-      const res = onSaveRocketXKey
-        ? await onSaveRocketXKey(rkKeyInput.trim())
-        : await savePrivateSendConfig(core, rkKeyInput.trim());
-      if (!res) return;
-      setRkCfg(res);
-      setRkKeyInput("");
-      setRkKeyOpen(false);
-      if (
-        res.hasApiKey &&
-        onQuotePrivateSend &&
-        amount.trim() &&
-        Number(amount) > 0 &&
-        destination.trim()
-      ) {
-        const asset: "SOL" | "USDC" =
-          selectedAsset.kind === "sol" ? "SOL" : "USDC";
-        const q = await onQuotePrivateSend({
-          asset,
-          amountHuman: amount.trim(),
-          recipientAddress: destination.trim(),
-          provider: "rocketx",
-        });
-        if (q) setPrivateQuote(q);
-      }
-    } catch (err) {
-      setLocalError(
-        err instanceof Error ? err.message : t("Could not save RocketX key"),
-      );
-    } finally {
-      setRkSaving(false);
-    }
-  }
-
   async function handlePrepare(e: FormEvent) {
     e.preventDefault();
     setLocalError("");
@@ -406,7 +351,7 @@ export function SendSwapModal({
           asset,
           amountHuman: amtClean,
           recipientAddress: destClean,
-          provider: "rocketx",
+          provider: "near_intents",
         });
         if (q) setPrivateQuote(q);
       } catch (err) {
@@ -476,7 +421,13 @@ export function SendSwapModal({
       return;
     }
     if (!destClean) {
-      setLocalError(t("Enter a valid 0x destination address"));
+      setLocalError(
+        bridgeChain === "zcash"
+          ? t("Enter a valid Zcash address")
+          : bridgeChain === "bitcoin"
+            ? t("Enter a valid Bitcoin address")
+            : t("Enter a valid 0x destination address"),
+      );
       return;
     }
     try {
@@ -505,7 +456,7 @@ export function SendSwapModal({
         destinationChain: bridgeQuote.destinationChain as SolanaBridgeChain,
         destinationAddress: bridgeQuote.destinationAddress,
         depositAddress: bridgeQuote.depositAddress,
-        provider: "relay",
+        provider: bridgeQuote.provider === "relay" ? "relay" : "near_intents",
       });
       if (rev) setReview(rev);
     } catch (err) {
@@ -845,7 +796,7 @@ export function SendSwapModal({
                     <span className="wt-pal-label">
                       <Shield size={13} aria-hidden="true" />
                       <strong>{t("Private Send")}</strong>
-                      <span className="f-pill">RocketX PAL</span>
+                      <span className="f-pill">NEAR Intents</span>
                     </span>
                     <input
                       type="checkbox"
@@ -858,63 +809,11 @@ export function SendSwapModal({
                     />
                   </label>
                   {privateSend && (
-                    <>
-                      <span className="wt-wmeta-note">
-                        {t(
-                          "Breaks the direct on-chain link between sender and recipient via RocketX PAL. Amount and token remain visible on-chain.",
-                        )}
-                      </span>
-                      {rkCfg && !rkCfg.hasApiKey && (
-                        <div className="wt-pal-key-box">
-                          {!rkKeyOpen ? (
-                            <div className="wt-pal-key-row">
-                              <button
-                                type="button"
-                                className="wt-btn-soft"
-                                onClick={() => setRkKeyOpen(true)}
-                              >
-                                {t("Add RocketX API key")}
-                              </button>
-                              <a
-                                className="wt-rpc-rec-link"
-                                href="https://rocketx.exchange/apis"
-                                target="_blank"
-                                rel="noopener noreferrer"
-                              >
-                                <span>{t("Get key")}</span>
-                                <ExternalLink size={11} aria-hidden="true" />
-                              </a>
-                            </div>
-                          ) : (
-                            <div className="wt-pal-key-row">
-                              <input
-                                type="password"
-                                aria-label={t("RocketX API key")}
-                                placeholder={t("Paste RocketX x-api-key…")}
-                                value={rkKeyInput}
-                                onChange={(e) => setRkKeyInput(e.target.value)}
-                              />
-                              <button
-                                type="button"
-                                className="wt-btn-rose-sm"
-                                disabled={rkSaving || !rkKeyInput.trim()}
-                                onClick={() => void handleSaveRocketXKey()}
-                              >
-                                {t("Save")}
-                              </button>
-                              <button
-                                type="button"
-                                className="wt-btn-soft"
-                                disabled={rkSaving}
-                                onClick={() => setRkKeyOpen(false)}
-                              >
-                                {t("Cancel")}
-                              </button>
-                            </div>
-                          )}
-                        </div>
+                    <span className="wt-wmeta-note">
+                      {t(
+                        "Solver-routed via NEAR Intents to break the direct explorer link. For zero-knowledge privacy, bridge to Zcash (Zodl/Zashi).",
                       )}
-                    </>
+                    </span>
                   )}
                 </div>
               )}
@@ -994,7 +893,27 @@ export function SendSwapModal({
                 <select
                   value={bridgeChain}
                   onChange={(e) => {
-                    setBridgeChain(e.target.value as SolanaBridgeChain);
+                    const next = e.target.value as SolanaBridgeChain;
+                    setBridgeChain(next);
+                    if (next === "zcash" || next === "bitcoin") {
+                      setBridgeProvider("near_intents");
+                      if (bridgeDest.trim().startsWith("0x")) {
+                        setBridgeDest("");
+                      }
+                    } else if (next === "hyperevm") {
+                      setBridgeProvider("relay");
+                      if (!bridgeDest.trim() && evmWallets[0]?.address) {
+                        setBridgeDest(evmWallets[0].address);
+                      }
+                    } else {
+                      if (
+                        !bridgeDest.trim() ||
+                        (!bridgeDest.trim().startsWith("0x") &&
+                          evmWallets[0]?.address)
+                      ) {
+                        setBridgeDest(evmWallets[0]?.address || "");
+                      }
+                    }
                     setBridgeQuote(null);
                     setReview(null);
                   }}
@@ -1025,12 +944,47 @@ export function SendSwapModal({
               </label>
               <label className="wt-field">
                 <span>{t("Bridge Router")}</span>
-                <input value="Relay" readOnly />
+                <div
+                  className="f-seg"
+                  role="group"
+                  aria-label={t("Bridge Router")}
+                >
+                  <button
+                    type="button"
+                    aria-pressed={bridgeProvider === "near_intents"}
+                    disabled={bridgeChain === "hyperevm"}
+                    onClick={() => {
+                      setBridgeProvider("near_intents");
+                      setBridgeQuote(null);
+                      setReview(null);
+                    }}
+                  >
+                    NEAR Intents
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={bridgeProvider === "relay"}
+                    disabled={!isEvmBridgeChain}
+                    onClick={() => {
+                      setBridgeProvider("relay");
+                      setBridgeQuote(null);
+                      setReview(null);
+                    }}
+                  >
+                    Relay
+                  </button>
+                </div>
               </label>
             </div>
 
             <label className="wt-field">
-              <span>{t("Destination 0x Address")}</span>
+              <span>
+                {bridgeChain === "zcash"
+                  ? t("Zcash Destination Address")
+                  : bridgeChain === "bitcoin"
+                    ? t("Bitcoin Destination Address")
+                    : t("Destination 0x Address")}
+              </span>
               <input
                 value={bridgeDest}
                 onChange={(e) => {
@@ -1038,45 +992,52 @@ export function SendSwapModal({
                   setBridgeQuote(null);
                   setReview(null);
                 }}
-                placeholder="0x..."
+                placeholder={
+                  bridgeChain === "zcash"
+                    ? "t1... or u1..."
+                    : bridgeChain === "bitcoin"
+                      ? "bc1..."
+                      : "0x..."
+                }
                 spellCheck={false}
                 required
               />
             </label>
 
-            {(evmWallets.length > 0 || evmContacts.length > 0) && (
-              <select
-                className="wt-wallet-select"
-                aria-label={t("Choose saved EVM destination")}
-                value={bridgeDest}
-                onChange={(e) => {
-                  if (!e.target.value) return;
-                  setBridgeDest(e.target.value);
-                  setBridgeQuote(null);
-                  setReview(null);
-                }}
-              >
-                <option value="">{t("Choose wallet or contact…")}</option>
-                {evmWallets.length > 0 && (
-                  <optgroup label={t("My EVM Wallets")}>
-                    {evmWallets.map((w) => (
-                      <option key={w.id} value={w.address}>
-                        {`${w.name} (${shortAddress(w.address)})`}
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-                {evmContacts.length > 0 && (
-                  <optgroup label={t("Address Book")}>
-                    {evmContacts.map((c) => (
-                      <option key={c.id} value={c.address}>
-                        {`${c.label} (${shortAddress(c.address)})`}
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-              </select>
-            )}
+            {isEvmBridgeChain &&
+              (evmWallets.length > 0 || evmContacts.length > 0) && (
+                <select
+                  className="wt-wallet-select"
+                  aria-label={t("Choose saved EVM destination")}
+                  value={bridgeDest}
+                  onChange={(e) => {
+                    if (!e.target.value) return;
+                    setBridgeDest(e.target.value);
+                    setBridgeQuote(null);
+                    setReview(null);
+                  }}
+                >
+                  <option value="">{t("Choose wallet or contact…")}</option>
+                  {evmWallets.length > 0 && (
+                    <optgroup label={t("My EVM Wallets")}>
+                      {evmWallets.map((w) => (
+                        <option key={w.id} value={w.address}>
+                          {`${w.name} (${shortAddress(w.address)})`}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {evmContacts.length > 0 && (
+                    <optgroup label={t("Address Book")}>
+                      {evmContacts.map((c) => (
+                        <option key={c.id} value={c.address}>
+                          {`${c.label} (${shortAddress(c.address)})`}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+              )}
 
             <button type="submit" className="wt-btn-rose" disabled={busy}>
               {t("Get Bridge Quote")}

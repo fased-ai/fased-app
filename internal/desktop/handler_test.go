@@ -1285,6 +1285,8 @@ func TestDesktopProxyWave3To10WalletRoutes(t *testing.T) {
 		{http.MethodPost, "/api/v1/wallets/private-send/prepare"},
 		{http.MethodGet, "/api/v1/wallets/private-send/config"},
 		{http.MethodPut, "/api/v1/wallets/private-send/config"},
+		{http.MethodPost, "/api/v1/wallets/private-deposit/quote"},
+		{http.MethodGet, "/api/v1/wallets/private-deposit/status?depositAddress=t1Rv4exT7bqhZqi2j7xz8bUHDMxwosrjADU"},
 		{http.MethodGet, "/api/v1/wallets/rpc/helius-usage"},
 		{http.MethodPut, "/api/v1/wallets/rpc/helius-usage"},
 		{http.MethodGet, "/api/v1/wallets/jupiter/config"},
