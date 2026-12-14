@@ -2143,20 +2143,24 @@ func seedPriceForSymbol(venue, symbol string) (float64, uint64) {
 	}
 }
 
+func syntheticBarPrice(basePrice float64, seed uint64, idx int64) float64 {
+	f := float64(idx)
+	s := float64(seed % 97)
+	phase := f*0.19 + s*0.03
+	drift := math.Sin(f*0.05+float64(seed%31)*0.1)*0.026 +
+		math.Sin(phase)*0.014 +
+		math.Cos(phase*0.5)*0.008 +
+		math.Sin(f*1.45+s)*0.012
+	return math.Max(basePrice*(1.0+drift), basePrice*0.25)
+}
+
 func generateSyntheticCandles(venue, symbol string, stepSec, startSec int64, count int) []Candle {
 	if stepSec <= 0 {
 		stepSec = 3600
 	}
 	basePrice, seed := seedPriceForSymbol(venue, symbol)
 	barPrice := func(idx int64) float64 {
-		f := float64(idx)
-		s := float64(seed % 97)
-		phase := f*0.19 + s*0.03
-		drift := math.Sin(f*0.05+float64(seed%31)*0.1)*0.026 +
-			math.Sin(phase)*0.014 +
-			math.Cos(phase*0.5)*0.008 +
-			math.Sin(f*1.45+s)*0.012
-		return math.Max(basePrice*(1.0+drift), basePrice*0.25)
+		return syntheticBarPrice(basePrice, seed, idx)
 	}
 	out := make([]Candle, 0, count)
 	for i := 0; i < count; i++ {
@@ -2189,7 +2193,8 @@ func generateSyntheticCandles(venue, symbol string, stepSec, startSec int64, cou
 }
 
 func generateSyntheticOrderBook(venue, symbol string, nowMs int64, levels int) OrderBookSnapshot {
-	mid, _ := seedPriceForSymbol(venue, symbol)
+	basePrice, seed := seedPriceForSymbol(venue, symbol)
+	mid := round2(syntheticBarPrice(basePrice, seed, (nowMs/1000)/3600))
 	step := math.Max(mid*0.0005, 0.01)
 	bids := make([]OrderBookLevel, 0, levels)
 	asks := make([]OrderBookLevel, 0, levels)
@@ -2208,7 +2213,8 @@ func generateSyntheticOrderBook(venue, symbol string, nowMs int64, levels int) O
 }
 
 func generateSyntheticTicks(venue, symbol string, endMs int64, count int) []TradeTick {
-	mid, seed := seedPriceForSymbol(venue, symbol)
+	basePrice, seed := seedPriceForSymbol(venue, symbol)
+	mid := round2(syntheticBarPrice(basePrice, seed, (endMs/1000)/3600))
 	out := make([]TradeTick, 0, count)
 	for i := 0; i < count; i++ {
 		ts := endMs - int64(count-1-i)*1500
