@@ -953,6 +953,8 @@ func allowed(method, route string) bool {
 			return method == http.MethodGet || method == http.MethodPut
 		case "wallets":
 			return method == http.MethodGet || method == http.MethodPost
+		case "bridge/quote", "bridge/send", "private-send/quote", "private-send/send":
+			return method == http.MethodPost
 		}
 		if strings.HasPrefix(rel, "wallets/") {
 			parts := strings.Split(strings.TrimPrefix(rel, "wallets/"), "/")

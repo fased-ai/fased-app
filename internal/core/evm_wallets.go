@@ -138,6 +138,128 @@ func (h *HTTPHandler) evmWalletsAPI(w http.ResponseWriter, r *http.Request, toke
 			writeError(w, 405, "method not allowed")
 		}
 
+	case rel == "bridge/quote":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, false) {
+			return
+		}
+		var in EVMBridgeQuoteRequest
+		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
+			return
+		}
+		q, err := h.store.QuoteEVMBridge(ctx, in)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, q)
+
+	case rel == "bridge/send":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var in EVMBridgeSendRequest
+		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
+			return
+		}
+		sendReq, consume, err := h.store.BuildEVMBridgeSendRequest(ctx, in)
+		if err != nil {
+			writeCustodyError(w, err)
+			return
+		}
+		wid := strings.TrimSpace(in.SourceWalletID)
+		callCtx := ctx
+		if !sendReq.DryRun {
+			var ok bool
+			callCtx, ok = h.requireStepUpCtxBound(w, r, token, "evm-send", wid, custody.EVMSendProofDigest(wid, sendReq))
+			if !ok {
+				return
+			}
+		}
+		if !consume() {
+			writeCustodyError(w, custody.ErrPolicyDenied)
+			return
+		}
+		if qErr := h.store.checkEVMRPCQuota(); qErr != nil {
+			writeError(w, 429, qErr.Error())
+			return
+		}
+		entry, err := svc.SendEVMTransfer(callCtx, wid, sendReq, "owner")
+		if err != nil {
+			writeCustodyError(w, err)
+			return
+		}
+		h.store.recordEVMRPCUsage(entry.RPCHost, "bridge", 4)
+		writeJSON(w, 200, map[string]any{"entry": entry})
+
+	case rel == "private-send/quote":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, false) {
+			return
+		}
+		var in EVMPrivateSendQuoteRequest
+		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
+			return
+		}
+		q, err := h.store.QuoteEVMPrivateSend(ctx, in)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, q)
+
+	case rel == "private-send/send":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var in EVMPrivateSendSendRequest
+		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
+			return
+		}
+		sendReq, consume, err := h.store.BuildEVMPrivateSendRequest(ctx, in)
+		if err != nil {
+			writeCustodyError(w, err)
+			return
+		}
+		wid := strings.TrimSpace(in.SourceWalletID)
+		callCtx := ctx
+		if !sendReq.DryRun {
+			var ok bool
+			callCtx, ok = h.requireStepUpCtxBound(w, r, token, "evm-send", wid, custody.EVMSendProofDigest(wid, sendReq))
+			if !ok {
+				return
+			}
+		}
+		if !consume() {
+			writeCustodyError(w, custody.ErrPolicyDenied)
+			return
+		}
+		if qErr := h.store.checkEVMRPCQuota(); qErr != nil {
+			writeError(w, 429, qErr.Error())
+			return
+		}
+		entry, err := svc.SendEVMTransfer(callCtx, wid, sendReq, "owner")
+		if err != nil {
+			writeCustodyError(w, err)
+			return
+		}
+		h.store.recordEVMRPCUsage(entry.RPCHost, "private-send", 4)
+		writeJSON(w, 200, map[string]any{"entry": entry})
+
 	case strings.HasPrefix(rel, "wallets/"):
 		sub := strings.TrimPrefix(rel, "wallets/")
 		parts := strings.Split(sub, "/")

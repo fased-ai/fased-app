@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   Activity,
   ArrowDownLeft,
+  ArrowLeftRight,
   ArrowUpRight,
   Check,
   CircleHelp,
@@ -31,6 +32,7 @@ import {
   type AddressBookEntry,
   type CoreRequestOnly,
   type MainnetLiveStatus,
+  type SolanaWallet,
 } from "../../wallets";
 import {
   backupEVMWallet,
@@ -41,7 +43,9 @@ import {
   formatEthFromWei,
   ethToWeiString,
   listEVMLedger,
+  quoteEVMPrivateSend,
   renameEVMWallet,
+  sendEVMPrivateSend,
   sendEVMTransfer,
   setDefaultEVMRPC,
   setEVMFreeze,
@@ -50,15 +54,18 @@ import {
   type EVMApprovalMode,
   type EVMBalanceResult,
   type EVMLedgerEntry,
+  type EVMNearIntentsChain,
+  type EVMPrivateSendQuoteResponse,
   type EVMRawKeyExport,
   type EVMRPCStatus,
   type EVMWallet,
 } from "../../evm-wallets";
 import { Dialog } from "../shared";
 import { ServiceQuotasSection } from "../ServiceQuotasSection";
+import { EvmBridgeModal } from "./EvmBridgeModal";
+import { EvmReceiveModal } from "./EvmReceiveModal";
 import { DONUT_PALETTE, WalletDonutChart } from "./WalletDonutChart";
 import {
-  encodeQrMatrix,
   formatEndpointUrl,
   formatReadableAmount,
   shortAddress,
@@ -417,6 +424,7 @@ export function EvmDefaultRpcModal({
 export function EvmWalletsPanel({
   core,
   wallets,
+  solanaWallets = [],
   defaultRpc,
   rawKeyExportAllowed,
   addressBook,
@@ -431,6 +439,7 @@ export function EvmWalletsPanel({
 }: {
   core: CoreRequestOnly;
   wallets: EVMWallet[];
+  solanaWallets?: SolanaWallet[];
   defaultRpc: EVMRPCStatus | null;
   rawKeyExportAllowed: boolean;
   addressBook: AddressBookEntry[];
@@ -483,6 +492,7 @@ export function EvmWalletsPanel({
   const [restorePass, setRestorePass] = useState("");
 
   const [receiveOpen, setReceiveOpen] = useState(false);
+  const [bridgeOpen, setBridgeOpen] = useState(false);
   const [sendOpen, setSendOpen] = useState(false);
   const [sendChainId, setSendChainId] = useState(1);
   const [sendTo, setSendTo] = useState("");
@@ -490,6 +500,9 @@ export function EvmWalletsPanel({
   const [sendTokenContract, setSendTokenContract] = useState("");
   const [sendTokenSymbol, setSendTokenSymbol] = useState("ETH");
   const [sendDecimals, setSendDecimals] = useState("18");
+  const [sendPrivate, setSendPrivate] = useState(false);
+  const [sendPrivateQuote, setSendPrivateQuote] =
+    useState<EVMPrivateSendQuoteResponse | null>(null);
 
   const [backupOpen, setBackupOpen] = useState(false);
   const [backupPass, setBackupPass] = useState("");
@@ -857,12 +870,65 @@ export function EvmWalletsPanel({
     }
   }
 
+  function privateSendChainForId(cid: number): EVMNearIntentsChain | null {
+    switch (cid) {
+      case 1:
+        return "ethereum";
+      case 42161:
+        return "arbitrum";
+      case 8453:
+        return "base";
+      case 10:
+        return "optimism";
+      case 137:
+        return "polygon";
+      default:
+        return null;
+    }
+  }
+
+  function privateSendAssetForSelection(): "ETH" | "USDC" | null {
+    const chain = privateSendChainForId(sendChainId);
+    if (!chain) return null;
+    const tc = sendTokenContract.trim().toLowerCase();
+    if (!tc) {
+      return chain === "polygon" ? null : "ETH";
+    }
+    const chainToks = EVM_CHAIN_TOKENS[sendChainId] ?? [];
+    const usdc = chainToks.find(
+      (tk) => tk.symbol === "USDC" && tk.address.toLowerCase() === tc,
+    );
+    return usdc ? "USDC" : null;
+  }
+
+  const canEvmPrivateSend =
+    selected !== null &&
+    selected.role !== "vault" &&
+    privateSendAssetForSelection() !== null;
+
   async function handleSendSubmit(e: FormEvent) {
     e.preventDefault();
     if (!selected) return;
     setBusy(true);
     setError("");
     try {
+      if (sendPrivate && canEvmPrivateSend) {
+        const chain = privateSendChainForId(sendChainId);
+        const asset = privateSendAssetForSelection();
+        if (!chain || !asset) {
+          setError(t("Could not quote Private Send"));
+          return;
+        }
+        const q = await quoteEVMPrivateSend(core, {
+          sourceWalletId: selected.id,
+          chain,
+          asset,
+          amountHuman: sendAmount.trim(),
+          recipientAddress: sendTo.trim(),
+        });
+        setSendPrivateQuote(q);
+        return;
+      }
       await runWithStepUp(
         "evm-send",
         selected.id,
@@ -890,6 +956,8 @@ export function EvmWalletsPanel({
           setSendOpen(false);
           setSendTo("");
           setSendAmount("");
+          setSendPrivate(false);
+          setSendPrivateQuote(null);
           setNotice(
             `${t("Transaction submitted")} · ${shortAddress(res.entry.txHash, 8, 6)}`,
           );
@@ -913,6 +981,66 @@ export function EvmWalletsPanel({
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Transfer failed"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleExecuteEvmPrivateSend() {
+    if (!selected || !sendPrivateQuote?.depositAddress) return;
+    setBusy(true);
+    setError("");
+    try {
+      await runWithStepUp(
+        "evm-send",
+        selected.id,
+        async (stepUpToken) => {
+          const res = await sendEVMPrivateSend(
+            core,
+            {
+              sourceWalletId: selected.id,
+              chain: sendPrivateQuote.chain as EVMNearIntentsChain,
+              asset: sendPrivateQuote.asset === "USDC" ? "USDC" : "ETH",
+              amountHuman: sendPrivateQuote.amountHuman,
+              recipientAddress: sendPrivateQuote.recipientAddress,
+              depositAddress: sendPrivateQuote.depositAddress!,
+            },
+            stepUpToken,
+          );
+          await onReload();
+          await refreshBalance(selected);
+          setLedger((prev) => [res.entry, ...prev]);
+          setSendOpen(false);
+          setSendTo("");
+          setSendAmount("");
+          setSendPrivate(false);
+          setSendPrivateQuote(null);
+          setNotice(
+            `${t("Transaction submitted")} · ${shortAddress(res.entry.txHash, 8, 6)}`,
+          );
+        },
+        undefined,
+        undefined,
+        [
+          { label: t("From"), value: selected.name },
+          { label: t("Route"), value: sendPrivateQuote.routeSummary },
+          {
+            label: t("Amount"),
+            value: `${sendPrivateQuote.amountHuman} ${sendPrivateQuote.asset}`,
+          },
+          {
+            label: t("Recipient"),
+            value: sendPrivateQuote.recipientAddress,
+            mono: true,
+          },
+        ],
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : t("Could not execute Private Send"),
+      );
     } finally {
       setBusy(false);
     }
@@ -996,11 +1124,6 @@ export function EvmWalletsPanel({
       setBusy(false);
     }
   }
-
-  const qr = useMemo(
-    () => (selected ? encodeQrMatrix(selected.address) : null),
-    [selected?.address],
-  );
 
   const selStatus = selected ? evmWalletStatusBadge(selected) : null;
   const dailyUsedEth = selected
@@ -1893,22 +2016,37 @@ export function EvmWalletsPanel({
                     </button>
                     {selected.custody === "native_signer" &&
                       !selected.policy.frozen && (
-                        <button
-                          type="button"
-                          className="wt-btn-soft"
-                          disabled={!selected.rpc.configured}
-                          onClick={() => {
-                            const cid = selected.rpc.chainId || 1;
-                            setSendChainId(cid);
-                            setSendTokenContract("");
-                            setSendTokenSymbol(evmNativeSymbol(cid));
-                            setSendDecimals("18");
-                            setSendOpen(true);
-                          }}
-                        >
-                          <ArrowUpRight size={14} aria-hidden="true" />
-                          <span>{t("Send")}</span>
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            className="wt-btn-soft"
+                            disabled={!selected.rpc.configured}
+                            onClick={() => {
+                              const cid = selected.rpc.chainId || 1;
+                              setSendChainId(cid);
+                              setSendTokenContract("");
+                              setSendTokenSymbol(evmNativeSymbol(cid));
+                              setSendDecimals("18");
+                              setSendPrivate(false);
+                              setSendPrivateQuote(null);
+                              setSendOpen(true);
+                            }}
+                          >
+                            <ArrowUpRight size={14} aria-hidden="true" />
+                            <span>{t("Send")}</span>
+                          </button>
+                          {selected.role !== "vault" && (
+                            <button
+                              type="button"
+                              className="wt-btn-soft"
+                              disabled={!selected.rpc.configured}
+                              onClick={() => setBridgeOpen(true)}
+                            >
+                              <ArrowLeftRight size={14} aria-hidden="true" />
+                              <span>{t("Bridge")}</span>
+                            </button>
+                          )}
+                        </>
                       )}
                   </div>
                 </div>
@@ -2539,58 +2677,37 @@ export function EvmWalletsPanel({
         </Dialog>
       )}
 
-      {receiveOpen && selected && qr && (
-        <Dialog
-          title={`${t("Receive")} · ${selected.name}`}
+      {receiveOpen && selected && (
+        <EvmReceiveModal
+          core={core}
+          wallet={selected}
+          solanaWallets={solanaWallets}
+          t={t}
           onClose={() => setReceiveOpen(false)}
-        >
-          <div className="wt-wreceive">
-            <div className="wt-wqr-box" aria-label={t("Wallet QR code")}>
-              <svg
-                viewBox={`0 0 ${qr.size + 4} ${qr.size + 4}`}
-                width={184}
-                height={184}
-                shapeRendering="crispEdges"
-                role="img"
-                aria-label={selected.address}
-              >
-                <rect
-                  width={qr.size + 4}
-                  height={qr.size + 4}
-                  className="wt-wqr-bg"
-                />
-                {qr.modules.map((dark, idx) => {
-                  if (!dark) return null;
-                  const r = Math.floor(idx / qr.size);
-                  const c = idx % qr.size;
-                  return (
-                    <rect
-                      key={idx}
-                      x={c + 2}
-                      y={r + 2}
-                      width={1}
-                      height={1}
-                      className="wt-wqr-fg"
-                    />
-                  );
-                })}
-              </svg>
-            </div>
-            <code className="wt-waddr-full f-mono">{selected.address}</code>
-            <button
-              type="button"
-              className="wt-btn-rose"
-              onClick={() => void handleCopy(selected.address)}
-            >
-              {copiedAddr ? (
-                <Check size={14} aria-hidden="true" />
-              ) : (
-                <Copy size={14} aria-hidden="true" />
-              )}
-              <span>{t(copiedAddr ? "Copied" : "Copy address")}</span>
-            </button>
-          </div>
-        </Dialog>
+        />
+      )}
+
+      {bridgeOpen && selected && (
+        <EvmBridgeModal
+          core={core}
+          wallet={selected}
+          evmWallets={wallets}
+          solanaWallets={solanaWallets}
+          addressBook={addressBook}
+          runWithStepUp={runWithStepUp}
+          busy={busy}
+          setBusy={setBusy}
+          onSuccess={async (entry) => {
+            await onReload();
+            await refreshBalance(selected);
+            setLedger((prev) => [entry, ...prev]);
+            setNotice(
+              `${t("Transaction submitted")} · ${shortAddress(entry.txHash, 8, 6)}`,
+            );
+          }}
+          t={t}
+          onClose={() => setBridgeOpen(false)}
+        />
       )}
 
       {sendOpen && selected && (
@@ -2625,6 +2742,8 @@ export function EvmWalletsPanel({
                   setSendTokenContract("");
                   setSendTokenSymbol(evmNativeSymbol(nextCid));
                   setSendDecimals("18");
+                  setSendPrivateQuote(null);
+                  if (nextCid === 137) setSendPrivate(false);
                 }}
               >
                 {PUBLIC_EVM_RPC_PRESETS.map((c) => (
@@ -2643,6 +2762,8 @@ export function EvmWalletsPanel({
                   setSendTokenContract("");
                   setSendTokenSymbol(evmNativeSymbol(sendChainId));
                   setSendDecimals("18");
+                  setSendPrivateQuote(null);
+                  if (sendChainId === 137) setSendPrivate(false);
                 }}
               >
                 {evmNativeSymbol(sendChainId)}
@@ -2659,6 +2780,8 @@ export function EvmWalletsPanel({
                     setSendTokenContract(tok.address);
                     setSendTokenSymbol(tok.symbol);
                     setSendDecimals(String(tok.decimals));
+                    setSendPrivateQuote(null);
+                    if (tok.symbol !== "USDC") setSendPrivate(false);
                   }}
                 >
                   {tok.symbol}
@@ -2669,7 +2792,10 @@ export function EvmWalletsPanel({
               <span>{t("To (@wallet:handle or 0x address)")}</span>
               <input
                 value={sendTo}
-                onChange={(e) => setSendTo(e.target.value)}
+                onChange={(e) => {
+                  setSendTo(e.target.value);
+                  setSendPrivateQuote(null);
+                }}
                 placeholder="@wallet:evm-vault or 0x..."
                 spellCheck={false}
                 required
@@ -2682,7 +2808,10 @@ export function EvmWalletsPanel({
                   className="wt-wallet-select"
                   value={sendTo}
                   onChange={(e) => {
-                    if (e.target.value) setSendTo(e.target.value);
+                    if (e.target.value) {
+                      setSendTo(e.target.value);
+                      setSendPrivateQuote(null);
+                    }
                   }}
                 >
                   <option value="">
@@ -2706,55 +2835,130 @@ export function EvmWalletsPanel({
               <span>{t("Amount")}</span>
               <input
                 value={sendAmount}
-                onChange={(e) => setSendAmount(e.target.value)}
+                onChange={(e) => {
+                  setSendAmount(e.target.value);
+                  setSendPrivateQuote(null);
+                }}
                 placeholder="0.05"
                 inputMode="decimal"
                 required
               />
             </label>
 
-            <details
-              className="wt-wadv"
-              open={sendTokenContract ? true : undefined}
-            >
-              <summary>{t("ERC-20 token (optional)")}</summary>
-              <div className="wt-form-stack wt-wadv-body">
-                <label className="wt-field">
-                  <span>{t("Token contract (0x...)")}</span>
+            {canEvmPrivateSend && (
+              <div className="wt-pal-box">
+                <label className="wt-toggle-row">
+                  <span className="wt-pal-label">
+                    <Shield size={13} aria-hidden="true" />
+                    <strong>{t("Private Send")}</strong>
+                    <span className="f-pill">NEAR Intents</span>
+                  </span>
                   <input
-                    value={sendTokenContract}
-                    onChange={(e) => setSendTokenContract(e.target.value)}
-                    placeholder="0x..."
-                    spellCheck={false}
+                    type="checkbox"
+                    checked={sendPrivate}
+                    onChange={(e) => {
+                      setSendPrivate(e.target.checked);
+                      setSendPrivateQuote(null);
+                    }}
                   />
                 </label>
-                <div className="wt-wform-row2">
-                  <label className="wt-field">
-                    <span>{t("Symbol")}</span>
-                    <input
-                      value={sendTokenSymbol}
-                      onChange={(e) => setSendTokenSymbol(e.target.value)}
-                      placeholder="USDC"
-                    />
-                  </label>
-                  <label className="wt-field">
-                    <span>{t("Decimals")}</span>
-                    <input
-                      type="number"
-                      min="0"
-                      max="18"
-                      value={sendDecimals}
-                      onChange={(e) => setSendDecimals(e.target.value)}
-                    />
-                  </label>
-                </div>
+                {sendPrivate && (
+                  <span className="wt-wmeta-note">
+                    {t(
+                      "Solver-routed via NEAR Intents to break the direct explorer link. For zero-knowledge privacy, bridge to Zcash (Zodl/Zashi).",
+                    )}
+                  </span>
+                )}
               </div>
-            </details>
+            )}
+
+            {!sendPrivate && (
+              <details
+                className="wt-wadv"
+                open={sendTokenContract ? true : undefined}
+              >
+                <summary>{t("ERC-20 token (optional)")}</summary>
+                <div className="wt-form-stack wt-wadv-body">
+                  <label className="wt-field">
+                    <span>{t("Token contract (0x...)")}</span>
+                    <input
+                      value={sendTokenContract}
+                      onChange={(e) => setSendTokenContract(e.target.value)}
+                      placeholder="0x..."
+                      spellCheck={false}
+                    />
+                  </label>
+                  <div className="wt-wform-row2">
+                    <label className="wt-field">
+                      <span>{t("Symbol")}</span>
+                      <input
+                        value={sendTokenSymbol}
+                        onChange={(e) => setSendTokenSymbol(e.target.value)}
+                        placeholder="USDC"
+                      />
+                    </label>
+                    <label className="wt-field">
+                      <span>{t("Decimals")}</span>
+                      <input
+                        type="number"
+                        min="0"
+                        max="18"
+                        value={sendDecimals}
+                        onChange={(e) => setSendDecimals(e.target.value)}
+                      />
+                    </label>
+                  </div>
+                </div>
+              </details>
+            )}
 
             <button type="submit" className="wt-btn-rose" disabled={busy}>
               <ArrowUpRight size={14} aria-hidden="true" />
-              <span>{t("Sign & Broadcast")}</span>
+              <span>
+                {sendPrivate && canEvmPrivateSend
+                  ? t("Get Private Quote")
+                  : t("Sign & Broadcast")}
+              </span>
             </button>
+
+            {sendPrivate && canEvmPrivateSend && sendPrivateQuote && (
+              <div className="wt-review-box">
+                <div className="wt-review-kv">
+                  <span>{t("Route")}</span>
+                  <span className="f-mono">
+                    {sendPrivateQuote.routeSummary}
+                  </span>
+                </div>
+                <div className="wt-review-kv">
+                  <span>{t("Receive")}</span>
+                  <strong className="f-mono">
+                    {`${sendPrivateQuote.receiveAmount} ${sendPrivateQuote.asset}`}
+                  </strong>
+                </div>
+                <div className="wt-review-kv">
+                  <span>{t("Provider + Network fee")}</span>
+                  <span className="f-mono">
+                    {`$${(sendPrivateQuote.providerFeeUsd + sendPrivateQuote.networkFeeUsd).toFixed(2)} · ~${Math.round(sendPrivateQuote.etaSeconds)}s`}
+                  </span>
+                </div>
+                {sendPrivateQuote.warning && (
+                  <div className="wt-wmeta-note">
+                    {sendPrivateQuote.warning}
+                  </div>
+                )}
+                {sendPrivateQuote.depositReady &&
+                  sendPrivateQuote.depositAddress && (
+                    <button
+                      type="button"
+                      className="wt-btn-rose"
+                      disabled={busy}
+                      onClick={() => void handleExecuteEvmPrivateSend()}
+                    >
+                      {t("Sign & Private Send")}
+                    </button>
+                  )}
+              </div>
+            )}
           </form>
         </Dialog>
       )}

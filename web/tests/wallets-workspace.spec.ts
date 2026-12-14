@@ -854,6 +854,58 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await expect(page.locator(".wt-wlist")).toContainText("EVM Trader");
     await expect(page.locator(".wt-whero-addr-row")).toContainText(/@wallet:/);
 
+    // EVM NEAR Intents 1Click: Receive (Direct | Private Deposit), Send (Private Send toggle), and Bridge (Solana/Zcash/Bitcoin/EVM).
+    await page.getByRole("button", { name: "Receive", exact: true }).click();
+    const evmReceiveDlg = page.getByRole("dialog", { name: /^Receive · / });
+    await expect(evmReceiveDlg).toBeVisible();
+    await expect(
+      evmReceiveDlg.getByRole("tab", {
+        name: "Direct Address",
+        selected: true,
+      }),
+    ).toBeVisible();
+    await evmReceiveDlg.getByRole("tab", { name: /Private Deposit/ }).click();
+    await expect(evmReceiveDlg.getByLabel("Target Network")).toContainText(
+      "Arbitrum",
+    );
+    await expect(evmReceiveDlg.getByLabel("Fund From")).toContainText(
+      "Zcash (ZEC · Zodl / Zashi)",
+    );
+    await evmReceiveDlg
+      .getByRole("button", { name: "Close dialog", exact: true })
+      .click();
+
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    const evmSendDlg = page.getByRole("dialog", { name: /^Send · / });
+    await expect(evmSendDlg).toBeVisible();
+    await evmSendDlg.getByLabel(/Private Send/i).check();
+    await expect(evmSendDlg).toContainText("NEAR Intents");
+    await expect(
+      evmSendDlg.getByRole("button", {
+        name: "Get Private Quote",
+        exact: true,
+      }),
+    ).toBeVisible();
+    await evmSendDlg
+      .getByRole("button", { name: "Close dialog", exact: true })
+      .click();
+
+    await page.getByRole("button", { name: "Bridge", exact: true }).click();
+    const evmBridgeDlg = page.getByRole("dialog", { name: /^Bridge · / });
+    await expect(evmBridgeDlg).toBeVisible();
+    await expect(evmBridgeDlg.getByLabel("Destination Chain")).toContainText(
+      "Solana (SOL)",
+    );
+    await expect(evmBridgeDlg.getByLabel("Destination Chain")).toContainText(
+      "Zcash (ZEC · Zodl)",
+    );
+    await expect(evmBridgeDlg.getByLabel("Destination Chain")).toContainText(
+      "Bitcoin (BTC)",
+    );
+    await evmBridgeDlg
+      .getByRole("button", { name: "Close dialog", exact: true })
+      .click();
+
     await walletsSubbar.getByRole("tab", { name: /^API Wallets / }).click();
     await expect(page.locator(".wt-venue-panel")).toContainText("API Wallets");
     await expect(page.locator(".wt-venue-panel")).not.toContainText(

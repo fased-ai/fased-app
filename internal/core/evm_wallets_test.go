@@ -309,3 +309,224 @@ func TestEVMWalletsHTTPEndpointsAndSecurity(t *testing.T) {
 		t.Fatalf("expected %s in toolListWallets evmAccounts, got %+v", trOut.Wallet.ID, toolOut.EVMAccounts)
 	}
 }
+
+func TestEVMNearIntentsBridgePrivateSendAndDeposit(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	balances := map[string]*big.Int{}
+	rpcSrv, txs := mockCoreEVMJSONRPC(t, balances)
+	defer rpcSrv.Close()
+
+	st := fixtureStore(t)
+	st.providerFixture = true
+	svc, err := st.custodyBackend()
+	if err != nil {
+		t.Fatalf("custodyBackend: %v", err)
+	}
+	trader, err := svc.CreateNativeEVMWallet(ctx, custody.EVMCreateWalletRequest{
+		Name:          "Base Desk",
+		Role:          custody.EVMRoleTrading,
+		PrimaryRPCURL: rpcSrv.URL,
+	})
+	if err != nil {
+		t.Fatalf("CreateNativeEVMWallet trader: %v", err)
+	}
+	vault, err := svc.CreateNativeEVMWallet(ctx, custody.EVMCreateWalletRequest{
+		Name:          "Base Vault",
+		Role:          custody.EVMRoleVault,
+		PrimaryRPCURL: rpcSrv.URL,
+	})
+	if err != nil {
+		t.Fatalf("CreateNativeEVMWallet vault: %v", err)
+	}
+	// Switch core store to non-fixture mode so NEAR Intents 1Click HTTP & single-use deposit enforcement run live.
+	st.providerFixture = false
+	balances[strings.ToLower(trader.Address)] = new(big.Int).Mul(big.NewInt(5), new(big.Int).Exp(big.NewInt(10), big.NewInt(18), nil))
+
+	depAddr := "0x2222222222222222222222222222222222222222"
+	st.marketDataTransport = roundTripFuncCore(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Hostname() == "1click.chaindefuser.com" && r.URL.Path == "/v0/quote" {
+			if r.Header.Get("User-Agent") != nearIntentsUserAgent {
+				t.Fatalf("expected User-Agent=%q, got %q", nearIntentsUserAgent, r.Header.Get("User-Agent"))
+			}
+			raw, _ := io.ReadAll(r.Body)
+			var reqBody map[string]any
+			_ = json.Unmarshal(raw, &reqBody)
+			outFmt := "0.148"
+			if reqBody["destinationAsset"] == "nep141:sol.omft.near" {
+				outFmt = "0.52"
+			} else if reqBody["destinationAsset"] == "nep141:base.omft.near" {
+				outFmt = "0.0992"
+			}
+			body, _ := json.Marshal(map[string]any{
+				"quote": map[string]any{
+					"depositAddress":     depAddr,
+					"amountInFormatted":  "0.1",
+					"amountOutFormatted": outFmt,
+					"amountInUsd":        "250.00",
+					"amountOutUsd":       "248.50",
+					"timeEstimate":       21,
+				},
+			})
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(string(body)))}, nil
+		}
+		return &http.Response{StatusCode: 404, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+	})
+
+	// Polygon native ETH must be rejected with clear guidance to use USDC.
+	if _, err := st.QuoteEVMBridge(ctx, EVMBridgeQuoteRequest{
+		SourceWalletID:     trader.ID,
+		SourceChain:        "polygon",
+		SourceAsset:        "ETH",
+		AmountHuman:        "0.1",
+		DestinationChain:   "solana",
+		DestinationAddress: "7SZLdV14N5dru4A5YkVzx6szpfScfgMZT99T6G7ydFzp",
+	}); err == nil {
+		t.Fatalf("expected Polygon ETH bridge to fail cleanly")
+	}
+
+	ts, token, csrf := startV2HTTPTestServer(t, st)
+	ownerPass := "EvmBridgePass!2026"
+	setOwner := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/auth/password", ts.URL, token, csrf,
+		`{"password":"`+ownerPass+`"}`, "application/json")
+	setOwner.Body.Close()
+	if setOwner.StatusCode != http.StatusOK {
+		t.Fatalf("set owner password status %d", setOwner.StatusCode)
+	}
+	getStepUpBound := func(action, walletID, digest string) string {
+		payload, _ := json.Marshal(map[string]any{"password": ownerPass, "action": action, "walletId": walletID, "bindingDigest": digest})
+		r := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/auth/step-up", ts.URL, token, csrf, string(payload), "application/json")
+		defer r.Body.Close()
+		var out struct {
+			StepUpToken string `json:"stepUpToken"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&out)
+		if r.StatusCode != http.StatusOK || out.StepUpToken == "" {
+			t.Fatalf("step-up(%s,%s) failed: status=%d", action, walletID, r.StatusCode)
+		}
+		return out.StepUpToken
+	}
+
+	// 1. Quote EVM Bridge Base ETH -> Zcash ZEC via HTTP route.
+	bQuoteReq, _ := json.Marshal(EVMBridgeQuoteRequest{
+		SourceWalletID:     trader.ID,
+		SourceChain:        "base",
+		SourceAsset:        "ETH",
+		AmountHuman:        "0.05",
+		DestinationChain:   "zcash",
+		DestinationAddress: "t1KXrsHFf9RCbGbr83cN4YNKfHr3cUYfFK4",
+	})
+	bqResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/evm/bridge/quote", ts.URL, token, csrf, string(bQuoteReq), "application/json")
+	var bq EVMBridgeQuoteResponse
+	_ = json.NewDecoder(bqResp.Body).Decode(&bq)
+	bqResp.Body.Close()
+	if bqResp.StatusCode != http.StatusOK || !bq.DepositReady || !strings.EqualFold(bq.DepositAddress, depAddr) || bq.ReceiveSymbol != "ZEC" {
+		t.Fatalf("POST /api/v1/evm/bridge/quote failed: status=%d out=%+v", bqResp.StatusCode, bq)
+	}
+
+	// Vault wallet must be denied before step-up.
+	vaultSendBody, _ := json.Marshal(EVMBridgeSendRequest{
+		SourceWalletID:     vault.ID,
+		SourceChain:        "base",
+		SourceAsset:        "ETH",
+		AmountHuman:        "0.05",
+		DestinationChain:   "zcash",
+		DestinationAddress: "t1KXrsHFf9RCbGbr83cN4YNKfHr3cUYfFK4",
+		DepositAddress:     bq.DepositAddress,
+	})
+	vaultResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/evm/bridge/send", ts.URL, token, csrf, string(vaultSendBody), "application/json")
+	vaultResp.Body.Close()
+	if vaultResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for vault EVM bridge send, got %d", vaultResp.StatusCode)
+	}
+
+	// 2. Step-up challenge (403) must NOT consume the single-use deposit binding; bound step-up succeeds once, replay fails.
+	bSendBody, _ := json.Marshal(EVMBridgeSendRequest{
+		SourceWalletID:     trader.ID,
+		SourceChain:        "base",
+		SourceAsset:        "ETH",
+		AmountHuman:        "0.05",
+		DestinationChain:   "zcash",
+		DestinationAddress: "t1KXrsHFf9RCbGbr83cN4YNKfHr3cUYfFK4",
+		DepositAddress:     bq.DepositAddress,
+	})
+	chalResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/evm/bridge/send", ts.URL, token, csrf, string(bSendBody), "application/json")
+	var chal struct {
+		BindingDigest string `json:"bindingDigest"`
+	}
+	_ = json.NewDecoder(chalResp.Body).Decode(&chal)
+	chalResp.Body.Close()
+	if chalResp.StatusCode != http.StatusForbidden || chal.BindingDigest == "" {
+		t.Fatalf("expected 403 step-up challenge with bindingDigest, got status=%d digest=%q", chalResp.StatusCode, chal.BindingDigest)
+	}
+	sendResp := doV2JSONWithStepUp(t, http.MethodPost, ts.URL+"/api/v1/evm/bridge/send", ts.URL, token, csrf,
+		getStepUpBound("evm-send", trader.ID, chal.BindingDigest), string(bSendBody))
+	rawSend, _ := io.ReadAll(sendResp.Body)
+	sendResp.Body.Close()
+	if sendResp.StatusCode != http.StatusOK || len(*txs) != 1 {
+		t.Fatalf("POST /api/v1/evm/bridge/send failed: status=%d txs=%d body=%s", sendResp.StatusCode, len(*txs), rawSend)
+	}
+	// Replay with same depositAddress must be rejected (single-use).
+	replayResp := doV2JSONWithStepUp(t, http.MethodPost, ts.URL+"/api/v1/evm/bridge/send", ts.URL, token, csrf,
+		getStepUpBound("evm-send", trader.ID, chal.BindingDigest), string(bSendBody))
+	replayResp.Body.Close()
+	if replayResp.StatusCode == http.StatusOK {
+		t.Fatalf("expected replay of single-use EVM bridge deposit to fail")
+	}
+
+	// 3. EVM Private Send quote (@wallet: handle resolution) + bound step-up send.
+	psQuoteReq, _ := json.Marshal(EVMPrivateSendQuoteRequest{
+		SourceWalletID:   trader.ID,
+		Chain:            "base",
+		Asset:            "ETH",
+		AmountHuman:      "0.05",
+		RecipientAddress: vault.Handle,
+	})
+	psqResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/evm/private-send/quote", ts.URL, token, csrf, string(psQuoteReq), "application/json")
+	var psq EVMPrivateSendQuoteResponse
+	_ = json.NewDecoder(psqResp.Body).Decode(&psq)
+	psqResp.Body.Close()
+	if psqResp.StatusCode != http.StatusOK || !psq.DepositReady || !strings.EqualFold(psq.RecipientAddress, vault.Address) {
+		t.Fatalf("POST /api/v1/evm/private-send/quote failed: status=%d out=%+v", psqResp.StatusCode, psq)
+	}
+	psSendBody, _ := json.Marshal(EVMPrivateSendSendRequest{
+		SourceWalletID:   trader.ID,
+		Chain:            "base",
+		Asset:            "ETH",
+		AmountHuman:      "0.05",
+		RecipientAddress: vault.Handle,
+		DepositAddress:   psq.DepositAddress,
+	})
+	psChalResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/evm/private-send/send", ts.URL, token, csrf, string(psSendBody), "application/json")
+	var psChal struct {
+		BindingDigest string `json:"bindingDigest"`
+	}
+	_ = json.NewDecoder(psChalResp.Body).Decode(&psChal)
+	psChalResp.Body.Close()
+	if psChalResp.StatusCode != http.StatusForbidden || psChal.BindingDigest == "" {
+		t.Fatalf("expected 403 challenge on evm private-send/send, got %d", psChalResp.StatusCode)
+	}
+	psSendResp := doV2JSONWithStepUp(t, http.MethodPost, ts.URL+"/api/v1/evm/private-send/send", ts.URL, token, csrf,
+		getStepUpBound("evm-send", trader.ID, psChal.BindingDigest), string(psSendBody))
+	rawPS, _ := io.ReadAll(psSendResp.Body)
+	psSendResp.Body.Close()
+	if psSendResp.StatusCode != http.StatusOK || len(*txs) != 2 {
+		t.Fatalf("POST /api/v1/evm/private-send/send failed: status=%d txs=%d body=%s", psSendResp.StatusCode, len(*txs), rawPS)
+	}
+
+	// 4. Private Deposit targeting EVM wallet (Zcash ZEC -> Arbitrum USDC) via fixture store.
+	stFix := fixtureStore(t)
+	stFix.providerFixture = true
+	evmDep, dErr := stFix.QuotePrivateDeposit(ctx, PrivateDepositQuoteRequest{
+		TargetChain:   "arbitrum",
+		TargetAsset:   "USDC",
+		TargetAddress: trader.Address,
+		SourceChain:   "zcash",
+		SourceAsset:   "ZEC",
+		AmountHuman:   "0.05",
+		RefundAddress: "t1KXrsHFf9RCbGbr83cN4YNKfHr3cUYfFK4",
+	})
+	if dErr != nil || !strings.HasPrefix(evmDep.DepositAddress, "t1") || evmDep.TargetChain != "arbitrum" {
+		t.Fatalf("QuotePrivateDeposit(zec->arb) failed: res=%+v err=%v", evmDep, dErr)
+	}
+}
