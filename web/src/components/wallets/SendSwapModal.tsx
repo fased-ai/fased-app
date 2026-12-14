@@ -796,7 +796,6 @@ export function SendSwapModal({
                     <span className="wt-pal-label">
                       <Shield size={13} aria-hidden="true" />
                       <strong>{t("Private Send")}</strong>
-                      <span className="f-pill">NEAR Intents</span>
                     </span>
                     <input
                       type="checkbox"
