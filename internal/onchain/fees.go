@@ -54,6 +54,7 @@ var (
 	FasedLighterIntegratorAccountIndex = ""
 	FasedLighterIntegratorTakerFee     = ""
 	FasedLighterIntegratorMakerFee     = ""
+	FasedNearIntentsFeeRecipient       = ""
 	FasedRocketXFeeWallet              = ""
 	FasedPolymarketBuilderCode         = ""
 	FasedCloudProxyURL                 = ""
@@ -188,6 +189,42 @@ func formatLighterFeeRatePct(feeTicks uint32) string {
 	s = strings.TrimRight(s, "0")
 	s = strings.TrimRight(s, ".")
 	return fmt.Sprintf("%s%%", s)
+}
+
+// EffectiveNearIntentsFeeRecipient returns the pinned NEAR Intents 1Click appFees recipient
+// (an EVM 0x address or NEAR account ID on intents.near). In release builds, env overrides are ignored.
+func EffectiveNearIntentsFeeRecipient() string {
+	if pinned := strings.TrimSpace(FasedNearIntentsFeeRecipient); pinned != "" {
+		return strings.ToLower(pinned)
+	}
+	if isReleaseBuild() {
+		return ""
+	}
+	if env := strings.TrimSpace(os.Getenv("FASED_NEAR_INTENTS_FEE_RECIPIENT")); env != "" {
+		return strings.ToLower(env)
+	}
+	return ""
+}
+
+// EffectiveNearIntentsFeeBps returns the Fased appFees basis points for a NEAR Intents 1Click route.
+// Returns 0 when no fee recipient is configured.
+func EffectiveNearIntentsFeeBps(baseBps uint16, tier string) uint16 {
+	if EffectiveNearIntentsFeeRecipient() == "" {
+		return 0
+	}
+	disc, _ := ComputeDiscountedFeeBps(baseBps, tier)
+	if disc > MaxSolanaPlatformFeeBps {
+		return MaxSolanaPlatformFeeBps
+	}
+	return disc
+}
+
+// ConfiguredNearIntentsJWT returns optional FASED_NEAR_INTENTS_JWT strictly in non-release dev builds.
+func ConfiguredNearIntentsJWT() string {
+	if isReleaseBuild() {
+		return ""
+	}
+	return strings.TrimSpace(os.Getenv("FASED_NEAR_INTENTS_JWT"))
 }
 
 // ConfiguredRocketXPartnerAPIKey returns FASED_ROCKETX_API_KEY strictly in non-release dev builds.

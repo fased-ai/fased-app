@@ -642,7 +642,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 	case rel == "venues" || strings.HasPrefix(rel, "venues/") || rel == "bridge/hyperliquid/quote" || rel == "bridge/hyperliquid/prepare":
 		h.handleVenueAccountsAPI(w, r, token, rel)
 
-	case rel == "bridge/quote" || rel == "bridge/prepare" || rel == "private-send/quote" || rel == "private-send/prepare" || rel == "private-send/config":
+	case rel == "bridge/quote" || rel == "bridge/prepare" || rel == "private-send/quote" || rel == "private-send/prepare" || rel == "private-send/config" || rel == "private-deposit/quote" || rel == "private-deposit/status":
 		h.handleWalletBridgeAndPrivacyAPI(w, r, token, rel)
 
 	case rel == "jupiter/config":

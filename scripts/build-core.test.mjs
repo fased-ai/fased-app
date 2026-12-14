@@ -104,6 +104,8 @@ test("build-core builds fased-app with optional release version ldflags and reje
           FASED_LIGHTER_INTEGRATOR_MAKER_FEE: "100",
           FASED_HL_BUILDER_ADDRESS:
             "0xABCDEF0123456789ABCDEF0123456789ABCDEF01",
+          FASED_NEAR_INTENTS_FEE_RECIPIENT:
+            "0x226BCE46F56AA7AD74399555E987EC9B03057BF1",
         },
         encoding: "utf8",
       },
@@ -126,6 +128,22 @@ test("build-core builds fased-app with optional release version ldflags and reje
         "internal/onchain.FasedHyperliquidBuilderAddress=0xabcdef0123456789abcdef0123456789abcdef01",
       ),
     );
+    assert.ok(
+      feeArgs.includes(
+        "internal/onchain.FasedNearIntentsFeeRecipient=0x226bce46f56aa7ad74399555e987ec9b03057bf1",
+      ),
+    );
+
+    const badNearRecip = spawnSync(
+      process.execPath,
+      ["scripts/build-core.mjs", "--version=0.7.7"],
+      {
+        cwd: dir,
+        env: { ...env, FASED_NEAR_INTENTS_FEE_RECIPIENT: "bad recipient!" },
+        encoding: "utf8",
+      },
+    );
+    assert.notEqual(badNearRecip.status, 0);
 
     const badLighterFee = spawnSync(
       process.execPath,

@@ -21,12 +21,6 @@ import (
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/netguard"
 	"github.com/fased-ai/fased-app/internal/onchain"
-	"github.com/fased-ai/fased-app/internal/venuecrypto"
-)
-
-const (
-	rocketxQuotationURL = "https://api.rocketx.exchange/v1/quotation"
-	rocketxSwapURL      = "https://api.rocketx.exchange/v1/swap"
 )
 
 // SolanaBridgeQuoteRequest asks for a cross-chain bridge quote from a Solana wallet.
@@ -34,9 +28,9 @@ type SolanaBridgeQuoteRequest struct {
 	SourceWalletID     string `json:"sourceWalletId,omitempty"`
 	SourceAsset        string `json:"sourceAsset"` // SOL | USDC
 	AmountHuman        string `json:"amountHuman"`
-	DestinationChain   string `json:"destinationChain"`   // arbitrum | base | ethereum | optimism | polygon | hypercore | hyperevm
-	DestinationAddress string `json:"destinationAddress"` // 0x...
-	Provider           string `json:"provider,omitempty"` // relay | lifi
+	DestinationChain   string `json:"destinationChain"`   // arbitrum | base | ethereum | optimism | polygon | hypercore | hyperevm | zcash | bitcoin
+	DestinationAddress string `json:"destinationAddress"` // 0x... | t1.../u1... | bc1...
+	Provider           string `json:"provider,omitempty"` // near_intents | relay | lifi
 }
 
 // SolanaBridgeQuoteResponse returns cross-chain bridge routing metadata and solver deposit target.
@@ -73,13 +67,13 @@ type SolanaBridgePrepareRequest struct {
 	Provider           string `json:"provider,omitempty"`
 }
 
-// PrivateSendQuoteRequest quotes a Solflare PAL / RocketX unlinkable transfer from Solana.
+// PrivateSendQuoteRequest quotes a NEAR Intents 1Click unlinkable transfer from Solana.
 type PrivateSendQuoteRequest struct {
 	SourceWalletID   string `json:"sourceWalletId,omitempty"`
 	Asset            string `json:"asset"` // SOL | USDC
 	AmountHuman      string `json:"amountHuman"`
 	RecipientAddress string `json:"recipientAddress"`
-	Provider         string `json:"provider,omitempty"` // rocketx
+	Provider         string `json:"provider,omitempty"` // near_intents
 }
 
 // PrivateSendQuoteResponse describes a PAL private-send route and solver deposit instruction.
@@ -188,6 +182,50 @@ var supportedSolanaBridgeChains = map[string]bridgeChainTarget{
 		RelayToToken:  evmNativeZeroAddr,
 		ReceiveSymbol: "HYPE",
 	},
+	"zcash": {
+		Slug:          "zcash",
+		Label:         "Zcash",
+		RelayChainID:  0,
+		LifiChainKey:  "",
+		LifiToToken:   "",
+		RelayToToken:  "",
+		ReceiveSymbol: "ZEC",
+	},
+	"bitcoin": {
+		Slug:          "bitcoin",
+		Label:         "Bitcoin",
+		RelayChainID:  0,
+		LifiChainKey:  "",
+		LifiToToken:   "",
+		RelayToToken:  "",
+		ReceiveSymbol: "BTC",
+	},
+}
+
+func normalizeSolanaBridgeProvider(raw string, target bridgeChainTarget) (string, error) {
+	p := strings.ToLower(strings.TrimSpace(raw))
+	if target.RelayChainID == 0 {
+		if p == "" || p == "near_intents" {
+			return "near_intents", nil
+		}
+		return "", fmt.Errorf("%s bridging requires NEAR Intents", target.Label)
+	}
+	switch p {
+	case "near_intents":
+		if target.Slug == "hyperevm" {
+			return "", errors.New("NEAR Intents does not support HyperEVM; use Relay")
+		}
+		return "near_intents", nil
+	case "lifi":
+		if target.LifiChainKey == "" {
+			return "", fmt.Errorf("LI.FI does not support direct Solana bridging to %s; use NEAR Intents or Relay", target.Label)
+		}
+		return "lifi", nil
+	case "", "relay":
+		return "relay", nil
+	default:
+		return "relay", nil
+	}
 }
 
 func resolveBridgeChainTarget(raw string) (bridgeChainTarget, bool) {
@@ -259,18 +297,15 @@ func (s *Store) QuoteSolanaBridge(ctx context.Context, req SolanaBridgeQuoteRequ
 	canonAmt := strconv.FormatFloat(amt, 'g', -1, 64)
 	target, ok := resolveBridgeChainTarget(req.DestinationChain)
 	if !ok {
-		return SolanaBridgeQuoteResponse{}, errors.New("destinationChain must be arbitrum, base, ethereum, optimism, polygon, hypercore, or hyperevm")
+		return SolanaBridgeQuoteResponse{}, errors.New("destinationChain must be arbitrum, base, ethereum, optimism, polygon, hypercore, hyperevm, zcash, or bitcoin")
 	}
-	destAddr, err := venuecrypto.ValidateEthereumAddress(req.DestinationAddress)
+	destAddr, err := validateNearIntentsAddress(target.Slug, req.DestinationAddress)
 	if err != nil {
-		return SolanaBridgeQuoteResponse{}, errors.New("valid 0x destinationAddress required")
+		return SolanaBridgeQuoteResponse{}, err
 	}
-	provider := strings.ToLower(strings.TrimSpace(req.Provider))
-	if provider != "lifi" {
-		provider = "relay"
-	}
-	if provider == "lifi" && target.LifiChainKey == "" {
-		return SolanaBridgeQuoteResponse{}, fmt.Errorf("LI.FI does not support direct Solana bridging to %s; use Relay", target.Label)
+	provider, err := normalizeSolanaBridgeProvider(req.Provider, target)
+	if err != nil {
+		return SolanaBridgeQuoteResponse{}, err
 	}
 
 	usdEstimate := s.estimateSolanaBridgeInputUSD(ctx, asset, amt)
@@ -279,10 +314,18 @@ func (s *Store) QuoteSolanaBridge(ctx context.Context, req SolanaBridgeQuoteRequ
 	}
 
 	solanaUser, cluster := s.resolveSolanaBridgeWalletAndCluster(ctx, req.SourceWalletID)
-	feeSpec := onchain.EffectiveSolanaPlatformFee(cluster, onchain.SOL, onchain.USDC, onchain.Token, onchain.Token, "")
 	bridgeBps := uint16(0)
-	if feeSpec.Enabled || s.providerFixture {
-		bridgeBps = onchain.DefaultBridgeFeeBps
+	if provider == "near_intents" {
+		if s.providerFixture {
+			bridgeBps = onchain.DefaultBridgeFeeBps
+		} else {
+			bridgeBps = onchain.EffectiveNearIntentsFeeBps(onchain.DefaultBridgeFeeBps, s.ActiveFeeTier(ctx))
+		}
+	} else {
+		feeSpec := onchain.EffectiveSolanaPlatformFee(cluster, onchain.SOL, onchain.USDC, onchain.Token, onchain.Token, "")
+		if feeSpec.Enabled || s.providerFixture {
+			bridgeBps = onchain.DefaultBridgeFeeBps
+		}
 	}
 	platformFeeUSD := usdEstimate * float64(bridgeBps) / 10_000.0
 	feePct := "0%"
@@ -296,9 +339,20 @@ func (s *Store) QuoteSolanaBridge(ctx context.Context, req SolanaBridgeQuoteRequ
 			bridgeFee = 0.25
 		}
 		gasFee := 0.02
-		receive := usdEstimate - bridgeFee - gasFee - platformFeeUSD
-		if receive < 0 {
-			receive = 0
+		receiveUSD := usdEstimate - bridgeFee - gasFee - platformFeeUSD
+		if receiveUSD < 0 {
+			receiveUSD = 0
+		}
+		receiveFmt := fmt.Sprintf("%.2f", receiveUSD)
+		switch target.ReceiveSymbol {
+		case "ZEC":
+			receiveFmt = fmt.Sprintf("%.6g", receiveUSD/500.0)
+		case "BTC":
+			receiveFmt = fmt.Sprintf("%.6g", receiveUSD/65000.0)
+		}
+		providerLabel := strings.ToUpper(provider)
+		if provider == "near_intents" {
+			providerLabel = "NEAR Intents"
 		}
 		return SolanaBridgeQuoteResponse{
 			Provider:           provider,
@@ -309,15 +363,101 @@ func (s *Store) QuoteSolanaBridge(ctx context.Context, req SolanaBridgeQuoteRequ
 			DestinationAddress: destAddr,
 			DepositAddress:     "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
 			DepositReady:       true,
-			ReceiveAmount:      fmt.Sprintf("%.2f", receive),
+			ReceiveAmount:      receiveFmt,
 			ReceiveSymbol:      target.ReceiveSymbol,
 			BridgeFeeUSD:       bridgeFee,
 			GasFeeUSD:          gasFee,
 			PlatformFeeBps:     int(bridgeBps),
 			PlatformFeePct:     feePct,
 			ETASeconds:         22,
-			RouteSummary:       fmt.Sprintf("Solana %s -> %s Solver -> %s %s", asset, strings.ToUpper(provider), target.Label, target.ReceiveSymbol),
+			RouteSummary:       fmt.Sprintf("Solana %s -> %s -> %s %s", asset, providerLabel, target.Label, target.ReceiveSymbol),
 			Fixture:            true,
+		}, nil
+	}
+
+	if provider == "near_intents" {
+		if qDec, qErr := s.CheckServiceQuota(ctx, "near_intents"); qErr == nil && !qDec.Allowed && qDec.FailClosed {
+			return SolanaBridgeQuoteResponse{}, errors.New("NEAR Intents quota exceeded: " + qDec.Reason)
+		}
+		_, _ = s.RecordServiceUsageWithSource(ctx, "near_intents", "bridge", 0, 1)
+		if isDisallowedDepositProgram(solanaUser) {
+			return SolanaBridgeQuoteResponse{}, errors.New("select a Solana wallet first to generate a refund-bound NEAR Intents bridge quote")
+		}
+		q, qErr := s.requestNearIntentsQuote(ctx, nearIntentsQuoteParams{
+			OriginChain:      "solana",
+			OriginAsset:      asset,
+			DestChain:        target.Slug,
+			DestAsset:        target.ReceiveSymbol,
+			AmountHuman:      canonAmt,
+			RecipientAddress: destAddr,
+			RefundAddress:    solanaUser,
+			SlippageBps:      100,
+			BaseFeeBps:       onchain.DefaultBridgeFeeBps,
+		})
+		if qErr == nil {
+			recordVerifiedBridgeDeposit(solanaUser, asset+"|"+provider+"|"+canonAmt, target.Slug+":"+destAddr, q.DepositAddress)
+			inUSD := q.AmountInUSD
+			if inUSD <= 0 {
+				inUSD = usdEstimate
+			}
+			pfUSD := inUSD * float64(q.PlatformFeeBps) / 10_000.0
+			bf := 0.0
+			if q.AmountOutUSD > 0 && inUSD > q.AmountOutUSD+pfUSD {
+				bf = inUSD - q.AmountOutUSD - pfUSD
+			}
+			qFeePct := "0%"
+			if q.PlatformFeeBps > 0 {
+				qFeePct = fmt.Sprintf("%.2f%%", float64(q.PlatformFeeBps)/100.0)
+			}
+			return SolanaBridgeQuoteResponse{
+				Provider:           "near_intents",
+				SourceChain:        "solana",
+				SourceAsset:        asset,
+				AmountHuman:        strings.TrimSpace(req.AmountHuman),
+				DestinationChain:   target.Slug,
+				DestinationAddress: destAddr,
+				DepositAddress:     q.DepositAddress,
+				DepositReady:       true,
+				ReceiveAmount:      q.AmountOutFormatted,
+				ReceiveSymbol:      target.ReceiveSymbol,
+				BridgeFeeUSD:       bf,
+				GasFeeUSD:          0.01,
+				PlatformFeeBps:     q.PlatformFeeBps,
+				PlatformFeePct:     qFeePct,
+				ETASeconds:         q.ETASeconds,
+				RouteSummary:       fmt.Sprintf("Solana %s -> NEAR Intents -> %s %s", asset, target.Label, target.ReceiveSymbol),
+			}, nil
+		}
+		bridgeFee := usdEstimate * 0.0015
+		if bridgeFee < 0.25 {
+			bridgeFee = 0.25
+		}
+		receiveUSD := math.Max(0, usdEstimate-bridgeFee-0.01-platformFeeUSD)
+		receiveFmt := fmt.Sprintf("%.2f", receiveUSD)
+		switch target.ReceiveSymbol {
+		case "ZEC":
+			receiveFmt = fmt.Sprintf("%.6g", receiveUSD/500.0)
+		case "BTC":
+			receiveFmt = fmt.Sprintf("%.6g", receiveUSD/65000.0)
+		}
+		return SolanaBridgeQuoteResponse{
+			Provider:           "near_intents",
+			SourceChain:        "solana",
+			SourceAsset:        asset,
+			AmountHuman:        strings.TrimSpace(req.AmountHuman),
+			DestinationChain:   target.Slug,
+			DestinationAddress: destAddr,
+			DepositReady:       false,
+			ReceiveAmount:      receiveFmt,
+			ReceiveSymbol:      target.ReceiveSymbol,
+			BridgeFeeUSD:       bridgeFee,
+			GasFeeUSD:          0.01,
+			PlatformFeeBps:     int(bridgeBps),
+			PlatformFeePct:     feePct,
+			ETASeconds:         25,
+			RouteSummary:       fmt.Sprintf("Solana %s -> NEAR Intents -> %s %s (estimated)", asset, target.Label, target.ReceiveSymbol),
+			Estimated:          true,
+			Warning:            qErr.Error(),
 		}, nil
 	}
 
@@ -543,9 +683,9 @@ func (s *Store) PrepareSolanaBridge(ctx context.Context, req SolanaBridgePrepare
 	if !ok {
 		return custody.WalletReview{}, errors.New("invalid destinationChain")
 	}
-	destEVM, err := venuecrypto.ValidateEthereumAddress(req.DestinationAddress)
+	destAddr, err := validateNearIntentsAddress(target.Slug, req.DestinationAddress)
 	if err != nil {
-		return custody.WalletReview{}, errors.New("valid 0x destinationAddress required")
+		return custody.WalletReview{}, err
 	}
 	depAddr, _, err := custody.ValidateSolanaPublicAddress(req.DepositAddress)
 	if err != nil || isDisallowedDepositProgram(depAddr) {
@@ -558,12 +698,12 @@ func (s *Store) PrepareSolanaBridge(ctx context.Context, req SolanaBridgePrepare
 		return custody.WalletReview{}, errors.New("positive amountHuman required")
 	}
 	canonAmt := strconv.FormatFloat(amtVal, 'g', -1, 64)
-	provider := strings.ToLower(strings.TrimSpace(req.Provider))
-	if provider != "lifi" {
-		provider = "relay"
+	provider, pErr := normalizeSolanaBridgeProvider(req.Provider, target)
+	if pErr != nil {
+		return custody.WalletReview{}, pErr
 	}
 	if !s.providerFixture {
-		if !consumeVerifiedBridgeDeposit(w.PublicKey, asset+"|"+provider+"|"+canonAmt, target.Slug+":"+destEVM, depAddr) {
+		if !consumeVerifiedBridgeDeposit(w.PublicKey, asset+"|"+provider+"|"+canonAmt, target.Slug+":"+destAddr, depAddr) {
 			return custody.WalletReview{}, fmt.Errorf("%w: bridge depositAddress was not issued by a fresh server quote for this wallet, amount, provider, and destination", custody.ErrPolicyDenied)
 		}
 	}
@@ -652,41 +792,44 @@ func (s *Store) QuotePrivateSend(ctx context.Context, req PrivateSendQuoteReques
 	}
 	canonAmt := strconv.FormatFloat(amt, 'g', -1, 64)
 	recipient, _, err := custody.ValidateSolanaPublicAddress(strings.TrimSpace(req.RecipientAddress))
-	if err != nil {
+	if err != nil || isDisallowedDepositProgram(recipient) {
 		return PrivateSendQuoteResponse{}, errors.New("valid Solana recipientAddress required")
 	}
-	provider := "rocketx"
+	provider := "near_intents"
 
-	if qDec, qErr := s.CheckServiceQuota(ctx, "rocketx"); qErr == nil && !qDec.Allowed && qDec.FailClosed {
-		return PrivateSendQuoteResponse{}, errors.New("RocketX PAL quota exceeded: " + qDec.Reason)
+	if qDec, qErr := s.CheckServiceQuota(ctx, "near_intents"); qErr == nil && !qDec.Allowed && qDec.FailClosed {
+		return PrivateSendQuoteResponse{}, errors.New("NEAR Intents quota exceeded: " + qDec.Reason)
 	}
-	_, _ = s.RecordServiceUsageWithSource(ctx, "rocketx", "private-send", 0, 1)
+	_, _ = s.RecordServiceUsageWithSource(ctx, "near_intents", "private-send", 0, 1)
 
 	usdEstimate := s.estimateSolanaBridgeInputUSD(ctx, asset, amt)
 	if usdEstimate < 5.0 {
 		return PrivateSendQuoteResponse{}, errors.New("minimum Private Send amount is $5.00 USD equivalent")
 	}
 
-	providerFee := usdEstimate * 0.0045
-	if providerFee < 0.25 {
-		providerFee = 0.25
+	providerFee := usdEstimate * 0.0015
+	if providerFee < 0.08 {
+		providerFee = 0.08
 	}
-	netFee := 0.01
-	palFeeBps := int(onchain.DefaultPrivateSendFeeBps)
+	netFee := 0.005
+	palFeeBps := int(onchain.EffectiveNearIntentsFeeBps(onchain.DefaultPrivateSendFeeBps, s.ActiveFeeTier(ctx)))
+	if s.providerFixture {
+		palFeeBps = int(onchain.DefaultPrivateSendFeeBps)
+	}
 	palFeeUSD := usdEstimate * float64(palFeeBps) / 10_000.0
 	estOut := amt * (1 - (providerFee+palFeeUSD)/usdEstimate)
 	if estOut < 0 {
 		estOut = 0
 	}
-	disclosure := "Routes through RocketX PAL to break the direct on-chain link between sender and recipient. Amount and token remain visible on-chain."
+	disclosure := "Solver-routed via NEAR Intents to break the direct explorer link between sender and recipient. Amount and token remain visible on Solana; for zero-knowledge privacy, bridge to Zcash (Zodl/Zashi)."
 
 	if s.providerFixture {
 		solanaUser, _ := s.resolveSolanaBridgeWalletAndCluster(ctx, req.SourceWalletID)
 		fixtureDeposit := "7SZLdV14N5dru4A5YkVzx6szpfScfgMZT99T6G7ydFzp"
-		recordVerifiedPrivateSendDeposit(solanaUser, asset, recipient, fixtureDeposit)
+		recordVerifiedPrivateSendDeposit(solanaUser, asset+"|"+canonAmt, recipient, fixtureDeposit)
 		return PrivateSendQuoteResponse{
 			Provider:          provider,
-			Layer:             "PAL",
+			Layer:             "1Click",
 			Asset:             asset,
 			AmountHuman:       strings.TrimSpace(req.AmountHuman),
 			RecipientAddress:  recipient,
@@ -696,135 +839,77 @@ func (s *Store) QuotePrivateSend(ctx context.Context, req PrivateSendQuoteReques
 			ProviderFeeUSD:    providerFee,
 			NetworkFeeUSD:     netFee,
 			PlatformFeeBps:    palFeeBps,
-			ETASeconds:        120,
-			RouteSummary:      fmt.Sprintf("Solana %s -> %s PAL -> Solana %s", asset, strings.ToUpper(provider), asset),
+			ETASeconds:        22,
+			RouteSummary:      fmt.Sprintf("Solana %s -> NEAR Intents -> Solana %s", asset, asset),
 			PrivacyDisclosure: disclosure,
 			Fixture:           true,
 		}, nil
 	}
 
-	apiKey, _, _, _ := s.resolveRocketXAPIKey()
-	if apiKey != "" && provider == "rocketx" {
-		fromToken := "SOL"
-		toToken := "SOL"
-		if asset == "USDC" {
-			fromToken = onchain.USDC
-			toToken = onchain.USDC
-		}
-		solanaUser, _ := s.resolveSolanaBridgeWalletAndCluster(ctx, req.SourceWalletID)
-		q := url.Values{}
-		q.Set("fromToken", fromToken)
-		q.Set("toToken", toToken)
-		q.Set("fromNetwork", "solana")
-		q.Set("toNetwork", "solana")
-		q.Set("amount", canonAmt)
-		q.Set("slippage", "1")
-		client := s.sharedPublicHTTPClient(8*time.Second, netguard.RefuseRedirects)
-		hReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, rocketxQuotationURL+"?"+q.Encode(), nil)
-		hReq.Header.Set("Accept", "application/json")
-		hReq.Header.Set("x-api-key", apiKey)
-		if resp, rErr := client.Do(hReq); rErr == nil {
-			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 128*1024))
-			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				var parsed struct {
-					Quotes []struct {
-						ToAmount       float64 `json:"toAmount"`
-						EstTimeSeconds int     `json:"estTimeInSeconds"`
-						ExchangeInfo   struct {
-							ID    int64  `json:"id"`
-							Title string `json:"title"`
-						} `json:"exchangeInfo"`
-					} `json:"quotes"`
-				}
-				if json.Unmarshal(raw, &parsed) == nil && len(parsed.Quotes) > 0 {
-					type rocketQuote = struct {
-						ToAmount       float64 `json:"toAmount"`
-						EstTimeSeconds int     `json:"estTimeInSeconds"`
-						ExchangeInfo   struct {
-							ID    int64  `json:"id"`
-							Title string `json:"title"`
-						} `json:"exchangeInfo"`
-					}
-					var best *rocketQuote
-					for i := range parsed.Quotes {
-						q := &parsed.Quotes[i]
-						if math.IsNaN(q.ToAmount) || math.IsInf(q.ToAmount, 0) || q.ToAmount <= 0 || q.ExchangeInfo.ID <= 0 {
-							continue
-						}
-						titleLower := strings.ToLower(strings.TrimSpace(q.ExchangeInfo.Title))
-						if strings.Contains(titleLower, "pal") || strings.Contains(titleLower, "priv") || strings.Contains(titleLower, "rocket") || strings.Contains(titleLower, "change") || strings.Contains(titleLower, "simple") {
-							best = q
-							break
-						}
-					}
-					if best != nil {
-						swapBody, _ := json.Marshal(map[string]any{
-							"fromToken":          fromToken,
-							"toToken":            toToken,
-							"fromNetwork":        "solana",
-							"toNetwork":          "solana",
-							"amount":             canonAmt,
-							"slippage":           1,
-							"userAddress":        solanaUser,
-							"destinationAddress": recipient,
-							"exchangeId":         best.ExchangeInfo.ID,
-						})
-						sReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, rocketxSwapURL, bytes.NewReader(swapBody))
-						sReq.Header.Set("Accept", "application/json")
-						sReq.Header.Set("Content-Type", "application/json")
-						sReq.Header.Set("x-api-key", apiKey)
-						if sResp, sErr := client.Do(sReq); sErr == nil {
-							sRaw, _ := io.ReadAll(io.LimitReader(sResp.Body, 128*1024))
-							_ = sResp.Body.Close()
-							if sResp.StatusCode == http.StatusOK {
-								var swapOut struct {
-									Swap struct {
-										DepositAddress string `json:"depositAddress"`
-									} `json:"swap"`
-									DepositAddress string `json:"depositAddress"`
-								}
-								if json.Unmarshal(sRaw, &swapOut) == nil {
-									depCandidate := nonEmpty(strings.TrimSpace(swapOut.Swap.DepositAddress), strings.TrimSpace(swapOut.DepositAddress))
-									if clean, _, vErr := custody.ValidateSolanaPublicAddress(depCandidate); vErr == nil && !isDisallowedDepositProgram(clean) {
-										recordVerifiedPrivateSendDeposit(solanaUser, asset+"|"+canonAmt, recipient, clean)
-										eta := best.EstTimeSeconds
-										if eta <= 0 {
-											eta = 150
-										}
-										return PrivateSendQuoteResponse{
-											Provider:          "rocketx",
-											Layer:             "PAL",
-											Asset:             asset,
-											AmountHuman:       strings.TrimSpace(req.AmountHuman),
-											RecipientAddress:  recipient,
-											DepositAddress:    clean,
-											DepositReady:      true,
-											ReceiveAmount:     fmt.Sprintf("%.6g", best.ToAmount),
-											ProviderFeeUSD:    providerFee,
-											NetworkFeeUSD:     netFee,
-											PlatformFeeBps:    palFeeBps,
-											ETASeconds:        eta,
-											RouteSummary:      fmt.Sprintf("Solana %s -> RocketX PAL -> Solana %s", asset, asset),
-											PrivacyDisclosure: disclosure,
-										}, nil
-									}
-								}
-							}
-						}
-					}
-				}
-			}
-		}
+	solanaUser, _ := s.resolveSolanaBridgeWalletAndCluster(ctx, req.SourceWalletID)
+	if isDisallowedDepositProgram(solanaUser) {
+		return PrivateSendQuoteResponse{
+			Provider:          provider,
+			Layer:             "1Click",
+			Asset:             asset,
+			AmountHuman:       strings.TrimSpace(req.AmountHuman),
+			RecipientAddress:  recipient,
+			DepositReady:      false,
+			ReceiveAmount:     fmt.Sprintf("%.6g", estOut),
+			ProviderFeeUSD:    providerFee,
+			NetworkFeeUSD:     netFee,
+			PlatformFeeBps:    palFeeBps,
+			ETASeconds:        25,
+			RouteSummary:      fmt.Sprintf("Solana %s -> NEAR Intents -> Solana %s (estimated)", asset, asset),
+			PrivacyDisclosure: disclosure,
+			Estimated:         true,
+			Warning:           "Private Send routing is temporarily unavailable: select a Solana source wallet",
+		}, nil
 	}
 
-	warn := "Private Send routing is temporarily unavailable; showing estimated privacy route only"
-	if apiKey != "" {
-		warn = "RocketX swap deposit address unavailable for recipient; showing estimate only"
+	q, qErr := s.requestNearIntentsQuote(ctx, nearIntentsQuoteParams{
+		OriginChain:      "solana",
+		OriginAsset:      asset,
+		DestChain:        "solana",
+		DestAsset:        asset,
+		AmountHuman:      canonAmt,
+		RecipientAddress: recipient,
+		RefundAddress:    solanaUser,
+		SlippageBps:      100,
+		BaseFeeBps:       onchain.DefaultPrivateSendFeeBps,
+	})
+	if qErr == nil {
+		recordVerifiedPrivateSendDeposit(solanaUser, asset+"|"+canonAmt, recipient, q.DepositAddress)
+		inUSD := q.AmountInUSD
+		if inUSD <= 0 {
+			inUSD = usdEstimate
+		}
+		pfUSD := inUSD * float64(q.PlatformFeeBps) / 10_000.0
+		pFee := 0.0
+		if q.AmountOutUSD > 0 && inUSD > q.AmountOutUSD+pfUSD {
+			pFee = inUSD - q.AmountOutUSD - pfUSD
+		}
+		return PrivateSendQuoteResponse{
+			Provider:          provider,
+			Layer:             "1Click",
+			Asset:             asset,
+			AmountHuman:       strings.TrimSpace(req.AmountHuman),
+			RecipientAddress:  recipient,
+			DepositAddress:    q.DepositAddress,
+			DepositReady:      true,
+			ReceiveAmount:     q.AmountOutFormatted,
+			ProviderFeeUSD:    pFee,
+			NetworkFeeUSD:     netFee,
+			PlatformFeeBps:    q.PlatformFeeBps,
+			ETASeconds:        q.ETASeconds,
+			RouteSummary:      fmt.Sprintf("Solana %s -> NEAR Intents -> Solana %s", asset, asset),
+			PrivacyDisclosure: disclosure,
+		}, nil
 	}
+
 	return PrivateSendQuoteResponse{
 		Provider:          provider,
-		Layer:             "PAL",
+		Layer:             "1Click",
 		Asset:             asset,
 		AmountHuman:       strings.TrimSpace(req.AmountHuman),
 		RecipientAddress:  recipient,
@@ -833,12 +918,11 @@ func (s *Store) QuotePrivateSend(ctx context.Context, req PrivateSendQuoteReques
 		ProviderFeeUSD:    providerFee,
 		NetworkFeeUSD:     netFee,
 		PlatformFeeBps:    palFeeBps,
-		ETASeconds:        150,
-		RouteSummary:      fmt.Sprintf("Solana %s -> %s PAL -> Solana %s (estimated)", asset, strings.ToUpper(provider), asset),
+		ETASeconds:        25,
+		RouteSummary:      fmt.Sprintf("Solana %s -> NEAR Intents -> Solana %s (estimated)", asset, asset),
 		PrivacyDisclosure: disclosure,
-		NeedsAPIKey:       apiKey == "",
 		Estimated:         true,
-		Warning:           warn,
+		Warning:           "Private Send routing is temporarily unavailable: " + qErr.Error(),
 	}, nil
 }
 
@@ -862,15 +946,15 @@ func (s *Store) PreparePrivateSend(ctx context.Context, req PrivateSendPrepareRe
 		return custody.WalletReview{}, err
 	}
 	if w.Role == custody.RoleVault {
-		return custody.WalletReview{}, fmt.Errorf("%w: vault wallets cannot initiate PAL private transfers", custody.ErrRoleDenied)
+		return custody.WalletReview{}, fmt.Errorf("%w: vault wallets cannot initiate Private Send transfers", custody.ErrRoleDenied)
 	}
 	recipient, _, err := custody.ValidateSolanaPublicAddress(strings.TrimSpace(req.RecipientAddress))
-	if err != nil {
+	if err != nil || isDisallowedDepositProgram(recipient) {
 		return custody.WalletReview{}, errors.New("valid Solana recipientAddress required")
 	}
 	depAddr, _, err := custody.ValidateSolanaPublicAddress(strings.TrimSpace(req.DepositAddress))
 	if err != nil || isDisallowedDepositProgram(depAddr) {
-		return custody.WalletReview{}, errors.New("valid PAL depositAddress required from quote")
+		return custody.WalletReview{}, errors.New("valid Private Send depositAddress required from quote")
 	}
 	asset := strings.ToUpper(strings.TrimSpace(req.Asset))
 	amtStr := strings.TrimSpace(req.AmountHuman)
@@ -881,7 +965,7 @@ func (s *Store) PreparePrivateSend(ctx context.Context, req PrivateSendPrepareRe
 	canonAmt := strconv.FormatFloat(amtVal, 'g', -1, 64)
 	if !s.providerFixture {
 		if !consumeVerifiedPrivateSendDeposit(w.PublicKey, asset+"|"+canonAmt, recipient, depAddr) {
-			return custody.WalletReview{}, fmt.Errorf("%w: PAL depositAddress was not issued by a fresh recipient-bound swap quote for this wallet and amount", custody.ErrPolicyDenied)
+			return custody.WalletReview{}, fmt.Errorf("%w: Private Send depositAddress was not issued by a fresh recipient-bound quote for this wallet and amount", custody.ErrPolicyDenied)
 		}
 	}
 
@@ -1001,6 +1085,20 @@ func (s *Store) SavePrivateSendConfig(apiKey string) (PrivateSendConfigResponse,
 
 func (h *HTTPHandler) handleWalletBridgeAndPrivacyAPI(w http.ResponseWriter, r *http.Request, token, rel string) {
 	ctx := r.Context()
+	if rel == "private-deposit/status" {
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		dep := strings.TrimSpace(r.URL.Query().Get("depositAddress"))
+		st, err := h.store.FetchNearIntentsStatus(ctx, dep)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, st)
+		return
+	}
 	if rel == "private-send/config" {
 		switch r.Method {
 		case http.MethodGet:
@@ -1097,6 +1195,21 @@ func (h *HTTPHandler) handleWalletBridgeAndPrivacyAPI(w http.ResponseWriter, r *
 			return
 		}
 		writeJSON(w, 200, map[string]any{"review": rev})
+
+	case "private-deposit/quote":
+		if !h.v2Mutation(w, r, token, false) {
+			return
+		}
+		var req PrivateDepositQuoteRequest
+		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &req) {
+			return
+		}
+		q, err := h.store.QuotePrivateDeposit(ctx, req)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, q)
 
 	default:
 		writeError(w, 404, "not found")

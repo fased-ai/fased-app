@@ -967,12 +967,18 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await page.goto(`${url}/#wallets/solana`);
     await expect(walletsSubbar).toBeVisible();
 
-    // Separate Bridge & Send modals: Bridge has zero Send/Private Send bleed; Send has Private Send & dropdown picker.
+    // Separate Bridge, Send & Receive modals: Bridge defaults to NEAR Intents (plus Zcash/Bitcoin/Relay), Send Private Send uses NEAR Intents with zero API key box, Receive has Direct Address | Private Deposit tabs.
     await page.getByRole("button", { name: "Bridge", exact: true }).click();
     const bridgeDlg = page.getByRole("dialog", { name: /^Bridge · / });
     await expect(bridgeDlg).toBeVisible();
     await expect(bridgeDlg).not.toContainText("Private Send");
     await expect(bridgeDlg).not.toContainText("Review transfer");
+    await expect(bridgeDlg.getByLabel("Destination Chain")).toContainText(
+      "Zcash (ZEC · Zodl)",
+    );
+    await expect(bridgeDlg.getByLabel("Destination Chain")).toContainText(
+      "Bitcoin (BTC)",
+    );
     await bridgeDlg.getByLabel("Amount").fill("0.5");
     await bridgeDlg
       .getByLabel("Destination 0x Address")
@@ -980,7 +986,8 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await bridgeDlg
       .getByRole("button", { name: "Get Bridge Quote", exact: true })
       .click();
-    await expect(bridgeDlg).toContainText("Relay Solver");
+    await expect(bridgeDlg).toContainText("NEAR Intents", { timeout: 15_000 });
+    await expect(bridgeDlg).toContainText("Arbitrum USDC", { timeout: 15_000 });
     await bridgeDlg
       .getByRole("button", { name: "Close dialog", exact: true })
       .click();
@@ -990,8 +997,29 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await expect(sendDlg).toBeVisible();
     await expect(sendDlg.locator("select.wt-wallet-select")).toBeVisible();
     await sendDlg.getByLabel(/Private Send/i).check();
-    await expect(sendDlg).toContainText("RocketX PAL");
+    await expect(sendDlg).toContainText("NEAR Intents");
+    await expect(sendDlg).not.toContainText("RocketX");
     await sendDlg
+      .getByRole("button", { name: "Close dialog", exact: true })
+      .click();
+
+    await page.getByRole("button", { name: "Receive", exact: true }).click();
+    const receiveDlg = page.getByRole("dialog", { name: /^Receive · / });
+    await expect(receiveDlg).toBeVisible();
+    await expect(
+      receiveDlg.getByRole("tab", { name: "Direct Address", selected: true }),
+    ).toBeVisible();
+    await receiveDlg.getByRole("tab", { name: /Private Deposit/ }).click();
+    await expect(receiveDlg.getByLabel("Fund From")).toContainText(
+      "Zcash (ZEC · Zodl / Zashi)",
+    );
+    await expect(
+      receiveDlg.getByRole("button", {
+        name: "Generate Deposit Address",
+        exact: true,
+      }),
+    ).toBeVisible();
+    await receiveDlg
       .getByRole("button", { name: "Close dialog", exact: true })
       .click();
 

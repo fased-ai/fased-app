@@ -59,6 +59,13 @@ function resolveReleaseFeeLdflags(env) {
     "Lighter maker fee ticks (0..1000)",
   );
   add(
+    "FASED_NEAR_INTENTS_FEE_RECIPIENT",
+    "FasedNearIntentsFeeRecipient",
+    /^(?:0x[0-9a-fA-F]{40}|[a-z0-9][a-z0-9._-]{1,63})$/,
+    "0x EVM address or NEAR account ID",
+    (v) => v.toLowerCase(),
+  );
+  add(
     "FASED_POLYMARKET_BUILDER_CODE",
     "FasedPolymarketBuilderCode",
     /^[0-9a-zA-Z_-]{1,80}$/,

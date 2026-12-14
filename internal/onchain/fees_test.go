@@ -328,3 +328,45 @@ func TestLighterProtocolIntegratorFeeScheduleAndReleasePinning(t *testing.T) {
 		t.Fatalf("SECURITY FAILURE: release build accepted env Lighter integrator injection: %+v", s)
 	}
 }
+
+func TestNearIntentsFeeRecipientAndTierSchedule(t *testing.T) {
+	origRel := FasedReleaseBuild
+	origRecip := FasedNearIntentsFeeRecipient
+	t.Cleanup(func() {
+		FasedReleaseBuild = origRel
+		FasedNearIntentsFeeRecipient = origRecip
+	})
+
+	FasedReleaseBuild = ""
+	FasedNearIntentsFeeRecipient = ""
+	t.Setenv("FASED_NEAR_INTENTS_FEE_RECIPIENT", "")
+	if got := EffectiveNearIntentsFeeRecipient(); got != "" {
+		t.Fatalf("expected empty recipient when unset, got %q", got)
+	}
+	if bps := EffectiveNearIntentsFeeBps(DefaultPrivateSendFeeBps, FeeTierStandard); bps != 0 {
+		t.Fatalf("expected 0 bps when recipient unset, got %d", bps)
+	}
+
+	// Dev env accepts 0x EVM address (lowercased) or NEAR account ID.
+	t.Setenv("FASED_NEAR_INTENTS_FEE_RECIPIENT", "0x226BCE46F56AA7AD74399555E987EC9B03057BF1")
+	if got := EffectiveNearIntentsFeeRecipient(); got != "0x226bce46f56aa7ad74399555e987ec9b03057bf1" {
+		t.Fatalf("unexpected lowercased EVM recipient: %q", got)
+	}
+	if bps := EffectiveNearIntentsFeeBps(DefaultPrivateSendFeeBps, FeeTierStandard); bps != 35 {
+		t.Fatalf("expected 35 bps standard, got %d", bps)
+	}
+	if bps := EffectiveNearIntentsFeeBps(DefaultPrivateSendFeeBps, FeeTierWensatStaker); bps != 17 {
+		t.Fatalf("expected 17 bps staker (50%% off), got %d", bps)
+	}
+	if bps := EffectiveNearIntentsFeeBps(DefaultPrivateSendFeeBps, FeeTierFcodePro); bps != 0 {
+		t.Fatalf("expected 0 bps fcode_pro, got %d", bps)
+	}
+
+	// Release builds pin compile-time -ldflags and reject env override.
+	FasedReleaseBuild = "true"
+	FasedNearIntentsFeeRecipient = "treasury.near"
+	t.Setenv("FASED_NEAR_INTENTS_FEE_RECIPIENT", "attacker.near")
+	if got := EffectiveNearIntentsFeeRecipient(); got != "treasury.near" {
+		t.Fatalf("SECURITY FAILURE: env overrode pinned NEAR Intents recipient: %q", got)
+	}
+}

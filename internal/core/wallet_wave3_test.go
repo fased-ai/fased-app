@@ -70,17 +70,46 @@ func TestWave3SolanaBridgeAndPrivateSendFixtureAndGuards(t *testing.T) {
 		t.Fatalf("expected invalid destinationChain to fail")
 	}
 
+	zecQuote, err := st.QuoteSolanaBridge(ctx, SolanaBridgeQuoteRequest{
+		SourceWalletID:     trader.ID,
+		SourceAsset:        "SOL",
+		AmountHuman:        "0.5",
+		DestinationChain:   "zcash",
+		DestinationAddress: "t1Rv4exT7bqhZqi2j7xz8bUHDMxwosrjADU",
+		Provider:           "near_intents",
+	})
+	if err != nil {
+		t.Fatalf("QuoteSolanaBridge(zcash): %v", err)
+	}
+	if !zecQuote.DepositReady || zecQuote.Provider != "near_intents" || zecQuote.ReceiveSymbol != "ZEC" {
+		t.Fatalf("unexpected zcash bridge quote: %+v", zecQuote)
+	}
+
+	btcQuote, err := st.QuoteSolanaBridge(ctx, SolanaBridgeQuoteRequest{
+		SourceWalletID:     trader.ID,
+		SourceAsset:        "USDC",
+		AmountHuman:        "25",
+		DestinationChain:   "bitcoin",
+		DestinationAddress: "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
+	})
+	if err != nil {
+		t.Fatalf("QuoteSolanaBridge(bitcoin): %v", err)
+	}
+	if !btcQuote.DepositReady || btcQuote.Provider != "near_intents" || btcQuote.ReceiveSymbol != "BTC" {
+		t.Fatalf("unexpected bitcoin bridge quote: %+v", btcQuote)
+	}
+
 	pQuote, err := st.QuotePrivateSend(ctx, PrivateSendQuoteRequest{
 		SourceWalletID:   trader.ID,
 		Asset:            "SOL",
 		AmountHuman:      "0.5",
 		RecipientAddress: trader.PublicKey,
-		Provider:         "rocketx",
+		Provider:         "near_intents",
 	})
 	if err != nil {
 		t.Fatalf("QuotePrivateSend: %v", err)
 	}
-	if pQuote.Layer != "PAL" || !pQuote.DepositReady || pQuote.DepositAddress == "" || pQuote.PlatformFeeBps != 35 {
+	if pQuote.Provider != "near_intents" || pQuote.Layer != "1Click" || !pQuote.DepositReady || pQuote.DepositAddress == "" || pQuote.PlatformFeeBps != 35 || pQuote.NeedsAPIKey {
 		t.Fatalf("unexpected private send quote: %+v", pQuote)
 	}
 
@@ -98,17 +127,48 @@ func TestWave3SolanaBridgeAndPrivateSendFixtureAndGuards(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListServiceQuotas: %v", err)
 	}
-	foundRocketx := false
+	foundNearIntents := false
 	for _, q := range quotas {
-		if q.ServiceID == "rocketx" {
-			foundRocketx = true
+		if q.ServiceID == "near_intents" {
+			foundNearIntents = true
 			if q.CreditsToday < 1 || q.BySource["private-send"] < 1 {
-				t.Fatalf("expected rocketx private-send usage >= 1, got %+v", q)
+				t.Fatalf("expected near_intents private-send usage >= 1, got %+v", q)
 			}
 		}
 	}
-	if !foundRocketx {
-		t.Fatalf("rocketx rule missing from service quotas")
+	if !foundNearIntents {
+		t.Fatalf("near_intents rule missing from service quotas")
+	}
+
+	// Private Deposit fixture quote + HTTP status route.
+	depQuote, err := st.QuotePrivateDeposit(ctx, PrivateDepositQuoteRequest{
+		TargetChain:   "solana",
+		TargetAsset:   "SOL",
+		TargetAddress: trader.PublicKey,
+		SourceChain:   "zcash",
+		SourceAsset:   "ZEC",
+		AmountHuman:   "0.25",
+		RefundAddress: "t1Rv4exT7bqhZqi2j7xz8bUHDMxwosrjADU",
+	})
+	if err != nil {
+		t.Fatalf("QuotePrivateDeposit(zec->sol): %v", err)
+	}
+	if depQuote.Provider != "near_intents" || !strings.HasPrefix(depQuote.DepositAddress, "t1") || depQuote.PlatformFeeBps != 35 {
+		t.Fatalf("unexpected private deposit quote: %+v", depQuote)
+	}
+	if _, err := st.QuotePrivateDeposit(ctx, PrivateDepositQuoteRequest{
+		TargetChain:   "solana",
+		TargetAsset:   "SOL",
+		TargetAddress: trader.PublicKey,
+		SourceChain:   "zcash",
+		SourceAsset:   "ZEC",
+		AmountHuman:   "0.25",
+	}); err == nil {
+		t.Fatalf("expected missing Zcash refundAddress to fail for cross-chain private deposit")
+	}
+	depSt, err := st.FetchNearIntentsStatus(ctx, depQuote.DepositAddress)
+	if err != nil || depSt.Status != "PENDING_DEPOSIT" {
+		t.Fatalf("FetchNearIntentsStatus fixture: st=%+v err=%v", depSt, err)
 	}
 
 	// Verify non-fixture deposit binding enforcement rejects unverified deposit address.
@@ -304,13 +364,45 @@ func TestWave4RenameRocketXConfigAndHyperliquidWatch(t *testing.T) {
 		Asset:            "SOL",
 		AmountHuman:      "1.5",
 		RecipientAddress: solW.PublicKey,
-		Provider:         "rocketx",
+		Provider:         "near_intents",
 	})
 	if pErr != nil {
 		t.Fatalf("QuotePrivateSend non-fixture: %v", pErr)
 	}
-	if pq.DepositReady || strings.Contains(pq.Warning, "FASED_ROCKETX_API_KEY") || strings.Contains(pq.Warning, "RocketX API key") || !strings.Contains(pq.Warning, "Private Send routing is temporarily unavailable") {
+	if pq.DepositReady || pq.NeedsAPIKey || strings.Contains(pq.Warning, "FASED_ROCKETX_API_KEY") || strings.Contains(pq.Warning, "RocketX API key") || !strings.Contains(pq.Warning, "Private Send routing is temporarily unavailable") {
 		t.Fatalf("unexpected warning string: %q", pq.Warning)
+	}
+
+	// Verify HTTP routes for private-deposit/quote and private-deposit/status.
+	pdBody, _ := json.Marshal(PrivateDepositQuoteRequest{
+		TargetChain:   "solana",
+		TargetAsset:   "USDC",
+		TargetAddress: solW.PublicKey,
+		SourceChain:   "solana",
+		SourceAsset:   "SOL",
+		AmountHuman:   "0.5",
+	})
+	pdResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/private-deposit/quote", ts.URL, token, csrf, string(pdBody), "application/json")
+	if pdResp.StatusCode != http.StatusOK {
+		pdResp.Body.Close()
+		t.Fatalf("POST private-deposit/quote status %d", pdResp.StatusCode)
+	}
+	var pdOut PrivateDepositQuoteResponse
+	_ = json.NewDecoder(pdResp.Body).Decode(&pdOut)
+	pdResp.Body.Close()
+	if pdOut.DepositAddress == "" || pdOut.Provider != "near_intents" {
+		t.Fatalf("unexpected private-deposit/quote response: %+v", pdOut)
+	}
+	stResp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/wallets/private-deposit/status?depositAddress="+pdOut.DepositAddress, ts.URL, token, csrf, "", "application/json")
+	if stResp.StatusCode != http.StatusOK {
+		stResp.Body.Close()
+		t.Fatalf("GET private-deposit/status status %d", stResp.StatusCode)
+	}
+	var stOut NearIntentsStatusResponse
+	_ = json.NewDecoder(stResp.Body).Decode(&stOut)
+	stResp.Body.Close()
+	if stOut.Status != "PENDING_DEPOSIT" || stOut.DepositAddress != pdOut.DepositAddress {
+		t.Fatalf("unexpected private-deposit/status response: %+v", stOut)
 	}
 
 	// Clear saved key
@@ -501,14 +593,12 @@ func TestP0BridgePALNaNAndSingleUseGuards(t *testing.T) {
 		t.Fatalf("expected hyperevm HYPE symbol, got %+v err=%v", hypeQuote, hErr)
 	}
 
-	// 3. Non-fixture RocketX PAL calls /v1/quotation THEN recipient-bound /v1/swap, and deposit is single-use.
+	// 3. Non-fixture NEAR Intents 1Click Private Send works with zero API key, sends appFees + User-Agent, and deposit is single-use.
 	stLive := fixtureStore(t)
 	stLive.providerFixture = false
-	if _, sErr := stLive.SavePrivateSendConfig("rx-test-key"); sErr != nil {
-		t.Fatalf("SavePrivateSendConfig: %v", sErr)
-	}
 	depWallet := "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
-	var sawSwap bool
+	var sawQuote bool
+	var sawBridgeQuote bool
 	var expectedRecipient string
 	stLive.marketDataTransport = roundTripFuncCore(func(r *http.Request) (*http.Response, error) {
 		u := r.URL.String()
@@ -516,25 +606,41 @@ func TestP0BridgePALNaNAndSingleUseGuards(t *testing.T) {
 			body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "result": custody.SolanaMainnetGenesis})
 			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(body))}, nil
 		}
-		if strings.Contains(u, "/v1/quotation") {
-			body, _ := json.Marshal(map[string]any{
-				"quotes": []map[string]any{{
-					"toAmount":         0.49,
-					"estTimeInSeconds": 90,
-					"exchangeInfo":     map[string]any{"id": 42, "title": "PAL"},
-				}},
-			})
-			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(body))}, nil
-		}
-		if strings.Contains(u, "/v1/swap") {
+		if r.URL.Hostname() == "1click.chaindefuser.com" && r.URL.Path == "/v0/quote" {
+			if r.Header.Get("User-Agent") != nearIntentsUserAgent {
+				t.Fatalf("expected User-Agent=%q, got %q", nearIntentsUserAgent, r.Header.Get("User-Agent"))
+			}
 			raw, _ := io.ReadAll(r.Body)
 			var reqBody map[string]any
 			_ = json.Unmarshal(raw, &reqBody)
-			if reqBody["destinationAddress"] != expectedRecipient {
-				t.Fatalf("expected /v1/swap destinationAddress=%s, got %s", expectedRecipient, raw)
+			if reqBody["destinationAsset"] == "nep141:zec.omft.near" {
+				sawBridgeQuote = true
+				body, _ := json.Marshal(map[string]any{
+					"quote": map[string]any{
+						"depositAddress":     depWallet,
+						"amountInFormatted":  "0.5",
+						"amountOutFormatted": "0.149",
+						"amountInUsd":        "75.00",
+						"amountOutUsd":       "74.60",
+						"timeEstimate":       24,
+					},
+				})
+				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(body))}, nil
 			}
-			sawSwap = true
-			body, _ := json.Marshal(map[string]any{"depositAddress": depWallet})
+			if reqBody["recipient"] != expectedRecipient {
+				t.Fatalf("expected /v0/quote recipient=%s, got %s", expectedRecipient, raw)
+			}
+			sawQuote = true
+			body, _ := json.Marshal(map[string]any{
+				"quote": map[string]any{
+					"depositAddress":     depWallet,
+					"amountInFormatted":  "0.5",
+					"amountOutFormatted": "0.4978",
+					"amountInUsd":        "75.00",
+					"amountOutUsd":       "74.67",
+					"timeEstimate":       18,
+				},
+			})
 			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(body))}, nil
 		}
 		return &http.Response{StatusCode: 404, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`))}, nil
@@ -543,7 +649,7 @@ func TestP0BridgePALNaNAndSingleUseGuards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	liveTrader, err := liveSvc.CreateNativeWallet(ctx, "Live PAL Trader", custody.RoleTrading, custody.OfficialMainnetRPC)
+	liveTrader, err := liveSvc.CreateNativeWallet(ctx, "Live NI Trader", custody.RoleTrading, custody.OfficialMainnetRPC)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -553,10 +659,10 @@ func TestP0BridgePALNaNAndSingleUseGuards(t *testing.T) {
 		Asset:            "SOL",
 		AmountHuman:      "0.5",
 		RecipientAddress: liveTrader.PublicKey,
-		Provider:         "rocketx",
+		Provider:         "near_intents",
 	})
-	if pqErr != nil || !pq.DepositReady || pq.DepositAddress != depWallet || !sawSwap {
-		t.Fatalf("expected recipient-bound /v1/swap quote, got %+v err=%v sawSwap=%v", pq, pqErr, sawSwap)
+	if pqErr != nil || !pq.DepositReady || pq.DepositAddress != depWallet || !sawQuote || pq.NeedsAPIKey || pq.Provider != "near_intents" {
+		t.Fatalf("expected recipient-bound NEAR Intents /v0/quote, got %+v err=%v sawQuote=%v", pq, pqErr, sawQuote)
 	}
 	// Mismatched amount rejected:
 	if consumeVerifiedPrivateSendDeposit(liveTrader.PublicKey, "SOL|0.9", liveTrader.PublicKey, depWallet) {
@@ -568,6 +674,25 @@ func TestP0BridgePALNaNAndSingleUseGuards(t *testing.T) {
 	}
 	if consumeVerifiedPrivateSendDeposit(liveTrader.PublicKey, "SOL|0.5", liveTrader.PublicKey, depWallet) {
 		t.Fatalf("expected replay consumption to fail")
+	}
+
+	// Non-fixture Solana -> Zcash bridge quote via NEAR Intents binds single-use deposit address too.
+	zecLive, zErr := stLive.QuoteSolanaBridge(ctx, SolanaBridgeQuoteRequest{
+		SourceWalletID:     liveTrader.ID,
+		SourceAsset:        "SOL",
+		AmountHuman:        "0.5",
+		DestinationChain:   "zcash",
+		DestinationAddress: "t1Rv4exT7bqhZqi2j7xz8bUHDMxwosrjADU",
+		Provider:           "near_intents",
+	})
+	if zErr != nil || !zecLive.DepositReady || zecLive.DepositAddress != depWallet || !sawBridgeQuote {
+		t.Fatalf("expected NEAR Intents Zcash bridge quote, got %+v err=%v sawBridge=%v", zecLive, zErr, sawBridgeQuote)
+	}
+	if !consumeVerifiedBridgeDeposit(liveTrader.PublicKey, "SOL|near_intents|0.5", "zcash:t1Rv4exT7bqhZqi2j7xz8bUHDMxwosrjADU", depWallet) {
+		t.Fatalf("expected verified NEAR Intents bridge deposit to consume once")
+	}
+	if consumeVerifiedBridgeDeposit(liveTrader.PublicKey, "SOL|near_intents|0.5", "zcash:t1Rv4exT7bqhZqi2j7xz8bUHDMxwosrjADU", depWallet) {
+		t.Fatalf("expected verified NEAR Intents bridge deposit replay to fail")
 	}
 }
 
