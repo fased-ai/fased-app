@@ -40,14 +40,14 @@ func TestPR5G5_PaperPartialCloseExcursionAndTrueRisk(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Open 0.1 BTC Long with real Stop (below fixture market fill ~98k).
+	// Open 0.1 BTC Long with real Stop (strictly below fixture market range ~88.8k–100.2k).
 	plan, err := ts.SubmitOrder(t.Context(), trade.OrderRequest{
 		Venue:         marketdata.VenueHyperliquid,
 		Symbol:        "BTC",
 		Strategy:      trade.StrategyMarket,
 		Side:          trade.SideBuy,
 		Quantity:      0.1,
-		StopPrice:     90000,
+		StopPrice:     80000,
 		Leverage:      5,
 		ExecutionMode: trade.ExecutionModePaper,
 		MarginMode:    "cross",
@@ -59,7 +59,7 @@ func TestPR5G5_PaperPartialCloseExcursionAndTrueRisk(t *testing.T) {
 	if entryPx <= 0 {
 		t.Fatalf("expected positive AvgFillPrice, got %+v", plan)
 	}
-	expectedTotalRisk := math.Abs(entryPx-90000) * 0.1
+	expectedTotalRisk := math.Abs(entryPx-80000) * 0.1
 
 	nowSec := time.Now().Unix()
 	// Simulate adverse excursion (-1.5%) then favorable excursion (+3%).

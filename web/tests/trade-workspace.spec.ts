@@ -3365,17 +3365,38 @@ test("Trader Edge polish: Orderbook own-order cancel, 1-click BE, Options Levels
     await expect(ticket).toBeVisible();
     const entryInput = ticket.getByRole("spinbutton", { name: "Entry price" });
     const prefilledEntry = Number(await entryInput.inputValue());
-    // Ensure resting Limit Buy stays strictly below live fixture candle close so it rests on chart.
+    // Ensure resting Limit Buy stays strictly below BOTH live orderbook mid and current fixture candle close
+    // (synthetic candles drift ±6% around seed mid) while staying inside the visible chart Y-axis.
     await ticket.getByTestId("trade-mid-btn").click();
     const liveMid = Number(await entryInput.inputValue());
+    const latestCandleClose = await page.evaluate(async () => {
+      try {
+        const res = await fetch(
+          "/api/v1/market/candles?venue=hyperliquid&symbol=BTC&interval=15m&limit=5",
+          { credentials: "include" },
+        );
+        if (!res.ok) return 0;
+        const data = (await res.json()) as {
+          candles?: Array<{ close?: number }>;
+        };
+        const list = data.candles ?? [];
+        return Number(list[list.length - 1]?.close || 0);
+      } catch {
+        return 0;
+      }
+    });
+    const refPx =
+      latestCandleClose > 0 && liveMid > 0
+        ? Math.min(liveMid, latestCandleClose)
+        : latestCandleClose || liveMid;
     let usedDomBidPrice = true;
     if (
-      Number.isFinite(liveMid) &&
-      liveMid > 0 &&
-      !(prefilledEntry > 0 && prefilledEntry < liveMid * 0.995)
+      Number.isFinite(refPx) &&
+      refPx > 0 &&
+      !(prefilledEntry > 0 && prefilledEntry < refPx * 0.995)
     ) {
       usedDomBidPrice = false;
-      await entryInput.fill((liveMid * 0.97).toFixed(2));
+      await entryInput.fill((refPx * 0.985).toFixed(2));
     } else if (prefilledEntry > 0) {
       await entryInput.fill(String(prefilledEntry));
     }
