@@ -35,6 +35,8 @@ import {
   type VenueAccountPublic,
   type WalletBalanceResult,
   type WalletPublic,
+  isLighterIntegratorTierEligible,
+  normalizeLighterUserTier,
 } from "../../wallets";
 import {
   fetchPortfolioDrawdown,
@@ -164,6 +166,8 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
   onCreateSolanaTrigger,
   onUpdateHyperliquidLeverage,
   onApproveBuilderFee,
+  onChangeLighterTier,
+  onApproveLighterIntegrator,
   mainnetLiveEnabled = null,
   mainnetLiveForbidden = false,
   onEnableWalletLive,
@@ -229,6 +233,13 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
     marginMode: "isolated" | "cross";
   }) => Promise<void> | void;
   onApproveBuilderFee?: (acct: VenueAccountPublic) => Promise<void> | void;
+  onChangeLighterTier?: (
+    acct: VenueAccountPublic,
+    tier: "plus" | "advanced",
+  ) => Promise<void> | void;
+  onApproveLighterIntegrator?: (
+    acct: VenueAccountPublic,
+  ) => Promise<void> | void;
   mainnetLiveEnabled?: boolean | null;
   mainnetLiveForbidden?: boolean;
   onEnableWalletLive?: () => Promise<void> | void;
@@ -1783,6 +1794,75 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                 </div>
               )}
 
+            {isLighterVenue &&
+              execMode === "live" &&
+              selectedVenueAccount?.accountType === "lighter_api" &&
+              selectedVenueAccount.network === "mainnet" &&
+              selectedVenueAccount.lighterKeyRegistered &&
+              (selectedVenueAccount.integratorAccountIndex ?? 0) > 0 &&
+              !isLighterIntegratorTierEligible(
+                selectedVenueAccount.lighterUserTier,
+              ) &&
+              onChangeLighterTier && (
+                <div
+                  className="trd-builder-fee-bar"
+                  data-testid="trade-lighter-tier-bar"
+                  title={t(
+                    "Lighter Plus tier (0.004% maker / 0.01% taker, 4,000 tx/min) is required for Fased integrator fees",
+                  )}
+                >
+                  <span className="trd-builder-fee-label">
+                    <ShieldCheck size={13} aria-hidden="true" />
+                    <span>{t("Lighter Plus tier required")}</span>
+                  </span>
+                  <button
+                    type="button"
+                    className="trade-mini-btn is-selected"
+                    data-testid="trade-lighter-switch-plus-btn"
+                    disabled={busy}
+                    onClick={() =>
+                      void onChangeLighterTier(selectedVenueAccount, "plus")
+                    }
+                  >
+                    {t("Switch to Plus")}
+                  </button>
+                </div>
+              )}
+
+            {isLighterVenue &&
+              execMode === "live" &&
+              selectedVenueAccount?.accountType === "lighter_api" &&
+              selectedVenueAccount.network === "mainnet" &&
+              selectedVenueAccount.lighterKeyRegistered &&
+              (selectedVenueAccount.integratorAccountIndex ?? 0) > 0 &&
+              isLighterIntegratorTierEligible(
+                selectedVenueAccount.lighterUserTier,
+              ) &&
+              !selectedVenueAccount.integratorFeeApproved &&
+              onApproveLighterIntegrator && (
+                <div
+                  className="trd-builder-fee-bar"
+                  data-testid="trade-approve-integrator-bar"
+                  title={`#${selectedVenueAccount.integratorAccountIndex} · ${t("Taker")} ${selectedVenueAccount.integratorFeeRatePct || "0.03%"} · ${t("Maker")} ${selectedVenueAccount.integratorMakerFeeRatePct || "0.01%"}`}
+                >
+                  <span className="trd-builder-fee-label">
+                    <ShieldCheck size={13} aria-hidden="true" />
+                    <span>{`${t("Integrator fee")} (${selectedVenueAccount.integratorFeeRatePct || "0.03%"} / ${selectedVenueAccount.integratorMakerFeeRatePct || "0.01%"})`}</span>
+                  </span>
+                  <button
+                    type="button"
+                    className="trade-mini-btn is-selected"
+                    data-testid="trade-approve-integrator-btn"
+                    disabled={busy}
+                    onClick={() =>
+                      void onApproveLighterIntegrator(selectedVenueAccount)
+                    }
+                  >
+                    {t("Approve")}
+                  </button>
+                </div>
+              )}
+
             {isHlVenue &&
               execMode === "live" &&
               selectedVenueAccount?.network === "mainnet" &&
@@ -3259,6 +3339,59 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                         </button>
                       )}
                     </div>
+                  )}
+                {isLighterVenue &&
+                  execMode === "live" &&
+                  selectedVenueAccount?.accountType === "lighter_api" &&
+                  selectedVenueAccount.network === "mainnet" &&
+                  (selectedVenueAccount.integratorAccountIndex ?? 0) > 0 && (
+                    <>
+                      <div>
+                        <span>{t("Account tier")}</span>
+                        {isLighterIntegratorTierEligible(
+                          selectedVenueAccount.lighterUserTier,
+                        ) ? (
+                          <strong className="mono wt-pos">
+                            {`${normalizeLighterUserTier(selectedVenueAccount.lighterUserTier) === "advanced" ? "Advanced" : "Plus"} ✓`}
+                          </strong>
+                        ) : (
+                          <button
+                            type="button"
+                            className="trade-mini-btn"
+                            disabled={busy || !onChangeLighterTier}
+                            onClick={() =>
+                              void onChangeLighterTier?.(
+                                selectedVenueAccount,
+                                "plus",
+                              )
+                            }
+                          >
+                            {t("Switch to Plus")}
+                          </button>
+                        )}
+                      </div>
+                      <div>
+                        <span>{t("Integrator fee")}</span>
+                        {selectedVenueAccount.integratorFeeApproved ? (
+                          <strong className="mono wt-pos">
+                            {`${selectedVenueAccount.integratorFeeRatePct || "0.03%"} / ${selectedVenueAccount.integratorMakerFeeRatePct || "0.01%"} ✓`}
+                          </strong>
+                        ) : (
+                          <button
+                            type="button"
+                            className="trade-mini-btn"
+                            disabled={busy || !onApproveLighterIntegrator}
+                            onClick={() =>
+                              void onApproveLighterIntegrator?.(
+                                selectedVenueAccount,
+                              )
+                            }
+                          >
+                            {t("Approve")}
+                          </button>
+                        )}
+                      </div>
+                    </>
                   )}
               </div>
             </div>

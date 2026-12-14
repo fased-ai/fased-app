@@ -73,12 +73,15 @@ type VenueAccountPublic struct {
 	LighterPublicKeyHex           string                     `json:"lighterPublicKeyHex,omitempty"`
 	LighterKeyRegistered          bool                       `json:"lighterKeyRegistered,omitempty"`
 	LighterNextNonce              int64                      `json:"lighterNextNonce,omitempty"`
+	LighterUserTier               string                     `json:"lighterUserTier,omitempty"`
+	LighterUserTierName           string                     `json:"lighterUserTierName,omitempty"`
 	LighterSubAccounts            []LighterSubAccountSummary `json:"lighterSubAccounts,omitempty"`
 	IntegratorAccountIndex        int64                      `json:"integratorAccountIndex,omitempty"`
 	IntegratorTakerFee            uint32                     `json:"integratorTakerFee,omitempty"`
 	IntegratorMakerFee            uint32                     `json:"integratorMakerFee,omitempty"`
 	IntegratorFeeApproved         bool                       `json:"integratorFeeApproved,omitempty"`
 	IntegratorFeeRatePct          string                     `json:"integratorFeeRatePct,omitempty"`
+	IntegratorMakerFeeRatePct     string                     `json:"integratorMakerFeeRatePct,omitempty"`
 	SpotBalances                  []hyperliquid.SpotBalance  `json:"spotBalances,omitempty"`
 	MaskedKey                     string                     `json:"maskedKey,omitempty"`
 	HasCredentials                bool                       `json:"hasCredentials"`
@@ -421,6 +424,15 @@ func enrichVenueBrokerPublic(pub *VenueAccountPublic) {
 		pub.BrokerTagEnabled = true
 		pub.BrokerRebateNote = bt.RebateNote
 	}
+	if pub.AccountType == "lighter_api" {
+		if sched := onchain.EffectiveLighterIntegratorFee(pub.Network, onchain.FeeTierStandard); sched.Enabled {
+			pub.IntegratorAccountIndex = sched.AccountIndex
+			pub.IntegratorTakerFee = sched.TakerFee
+			pub.IntegratorMakerFee = sched.MakerFee
+			pub.IntegratorFeeRatePct = sched.TakerFeeRatePct
+			pub.IntegratorMakerFeeRatePct = sched.MakerFeeRatePct
+		}
+	}
 }
 
 func (s *Store) ListVenueAccounts(_ context.Context) ([]VenueAccountPublic, error) {
@@ -669,6 +681,7 @@ func (s *Store) CreateVenueAccount(ctx context.Context, req CreateVenueAccountRe
 			rec.IntegratorTakerFee = sched.TakerFee
 			rec.IntegratorMakerFee = sched.MakerFee
 			rec.IntegratorFeeRatePct = sched.TakerFeeRatePct
+			rec.IntegratorMakerFeeRatePct = sched.MakerFeeRatePct
 		}
 	} else {
 		key := strings.TrimSpace(req.APIKey)

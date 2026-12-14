@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
@@ -392,4 +393,158 @@ func ctxWithTestOwnerProof(t *testing.T, cs custody.Backend, password, action, t
 		t.Fatalf("AuthorizeOwnerActionBound(%s): %v", action, err)
 	}
 	return custody.WithOwnerProof(context.Background(), proof)
+}
+
+func TestLighterOptionATierAndIntegratorPreflight(t *testing.T) {
+	origIdx, origTaker, origMaker := onchain.FasedLighterIntegratorAccountIndex, onchain.FasedLighterIntegratorTakerFee, onchain.FasedLighterIntegratorMakerFee
+	t.Cleanup(func() {
+		onchain.FasedLighterIntegratorAccountIndex = origIdx
+		onchain.FasedLighterIntegratorTakerFee = origTaker
+		onchain.FasedLighterIntegratorMakerFee = origMaker
+	})
+	onchain.FasedLighterIntegratorAccountIndex = "281474976370963"
+	onchain.FasedLighterIntegratorTakerFee = "300"
+	onchain.FasedLighterIntegratorMakerFee = "100"
+
+	s := fixtureStore(t)
+	s.providerFixture = false
+	ownerPass := "OptionA-Owner-Pass!2026"
+
+	var (
+		mockMu   sync.Mutex
+		userTier = "standard"
+	)
+	mockLighter := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/accountLimits":
+			if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 20001, "message": "missing auth"})
+				return
+			}
+			mockMu.Lock()
+			tier := userTier
+			mockMu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code":                   200,
+				"user_tier":              tier,
+				"user_tier_name":         tier,
+				"current_maker_fee_tick": 40,
+				"current_taker_fee_tick": 100,
+			})
+		case "/api/v1/changeAccountTier":
+			if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 20001, "message": "missing auth"})
+				return
+			}
+			_ = r.ParseForm()
+			mockMu.Lock()
+			if nt := strings.TrimSpace(r.FormValue("new_tier")); nt != "" {
+				userTier = nt
+			}
+			mockMu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "message": "ok"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mockLighter.Close()
+	restoreHTTP := setLighterHTTPTestOverride(map[string]string{
+		"mainnet": mockLighter.URL,
+		"testnet": mockLighter.URL,
+	}, mockLighter.Client())
+	defer restoreHTTP()
+
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+	if code, data := doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/auth/password", ts.URL, token, csrf, "", map[string]any{"password": ownerPass}); code != 200 {
+		t.Fatalf("POST /api/v1/auth/password: %d %s", code, data)
+	}
+
+	// Create a Mainnet Lighter API wallet and confirm dynamic enrichment exposes integrator 281474976370963 (0.03% / 0.01%).
+	regTok := mintPR5G1StepUp(t, ts.URL, token, csrf, ownerPass, "lighter-key", "register:mainnet", "")
+	code, data := doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/wallets/venues", ts.URL, token, csrf, regTok, map[string]any{
+		"name":                "Lighter Mainnet OptionA",
+		"venue":               "lighter",
+		"accountType":         "lighter_api",
+		"network":             "mainnet",
+		"mainAddress":         "0x226bce46f56aa7ad74399555e987ec9b03057bf1",
+		"lighterAccountIndex": 778602,
+		"lighterApiKeyIndex":  3,
+		"generateAgentKey":    true,
+	})
+	if code != 201 {
+		t.Fatalf("create Mainnet Lighter wallet: %d %s", code, data)
+	}
+	var created struct {
+		Account VenueAccountPublic `json:"account"`
+	}
+	_ = json.Unmarshal(data, &created)
+	acct := created.Account
+	if acct.IntegratorAccountIndex != 281474976370963 || acct.IntegratorFeeRatePct != "0.03%" || acct.IntegratorMakerFeeRatePct != "0.01%" {
+		t.Fatalf("expected enriched integrator schedule 281474976370963 0.03%%/0.01%%, got %+v", acct)
+	}
+
+	// 1. GET account-limits reports "standard" and persists it.
+	code, data = doPR5G1Req(t, http.MethodGet, ts.URL+"/api/v1/wallets/venues/"+acct.ID+"/lighter/account-limits", ts.URL, token, csrf, "", nil)
+	if code != 200 {
+		t.Fatalf("GET account-limits: %d %s", code, data)
+	}
+	var limResp LighterAccountLimitsResponse
+	_ = json.Unmarshal(data, &limResp)
+	if limResp.Limits.UserTier != "standard" || limResp.Account.LighterUserTier != "standard" {
+		t.Fatalf("expected standard tier, got %+v", limResp)
+	}
+
+	// 2. Opening Mainnet order on Standard tier is blocked cleanly; ReduceOnly close is EXEMPT (0-fee, never traps positions).
+	rec, err := s.loadVenueAccountRecord(acct.ID)
+	if err != nil {
+		t.Fatalf("loadVenueAccountRecord: %v", err)
+	}
+	if _, err := s.resolveLighterOrderIntegratorAttrs(context.Background(), rec, false); err == nil || !strings.Contains(err.Error(), "Plus or Advanced tier") {
+		t.Fatalf("expected Option A Standard-tier rejection on opening order, got err=%v", err)
+	}
+	closeAttrs, err := s.resolveLighterOrderIntegratorAttrs(context.Background(), rec, true)
+	if err != nil || closeAttrs.IntegratorAccountIndex != 0 || closeAttrs.IntegratorTakerFee != 0 {
+		t.Fatalf("expected ReduceOnly close exempt with 0 fee on Standard tier, got attrs=%+v err=%v", closeAttrs, err)
+	}
+
+	// 3. POST account-tier upgrades to "plus" via Lighter /api/v1/changeAccountTier.
+	code, data = doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/wallets/venues/"+acct.ID+"/lighter/account-tier", ts.URL, token, csrf, "", map[string]any{
+		"tier": "plus",
+	})
+	if code != 200 {
+		t.Fatalf("POST account-tier (plus): %d %s", code, data)
+	}
+	var tierResp LighterChangeTierResponse
+	_ = json.Unmarshal(data, &tierResp)
+	if tierResp.UserTier != "plus" || tierResp.Account.LighterUserTier != "plus" {
+		t.Fatalf("expected plus tier after upgrade, got %+v", tierResp)
+	}
+
+	// 4. Opening Mainnet order on Plus WITHOUT Approve Integrator is blocked with actionable approval message.
+	rec, _ = s.loadVenueAccountRecord(acct.ID)
+	if _, err := s.resolveLighterOrderIntegratorAttrs(context.Background(), rec, false); err == nil || !strings.Contains(err.Error(), "one-time Fased integrator approval") {
+		t.Fatalf("expected Option A unapproved integrator rejection, got err=%v", err)
+	}
+
+	// 5. After Approve Integrator, opening Mainnet order attaches pinned 281474976370963 (300 taker / 100 maker).
+	approved := true
+	s.persistLighterAccountFlags(acct.ID, nil, &approved, nil, nil)
+	rec, _ = s.loadVenueAccountRecord(acct.ID)
+	openAttrs, err := s.resolveLighterOrderIntegratorAttrs(context.Background(), rec, false)
+	if err != nil || openAttrs.IntegratorAccountIndex != 281474976370963 || openAttrs.IntegratorTakerFee != 300 || openAttrs.IntegratorMakerFee != 100 {
+		t.Fatalf("expected full Option A integrator attrs (281474976370963, 300, 100), got attrs=%+v err=%v", openAttrs, err)
+	}
+
+	// 6. Testnet orders remain 0-fee regardless of tier/approval.
+	testnetRec := rec
+	testnetRec.Network = "testnet"
+	testnetRec.LighterUserTier = "standard"
+	testnetRec.IntegratorFeeApproved = false
+	tnAttrs, err := s.resolveLighterOrderIntegratorAttrs(context.Background(), testnetRec, false)
+	if err != nil || tnAttrs.IntegratorAccountIndex != 0 || tnAttrs.IntegratorTakerFee != 0 {
+		t.Fatalf("expected Testnet 0-fee bypass, got attrs=%+v err=%v", tnAttrs, err)
+	}
 }

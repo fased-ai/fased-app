@@ -11618,6 +11618,43 @@ export const pageCopy = {
     "授权集成商",
     "통합자 승인",
   ],
+  "Switch to Plus": [
+    "Перейти на Plus",
+    "Cambiar a Plus",
+    "切换至 Plus",
+    "Plus로 전환",
+  ],
+  "Account tier": [
+    "Уровень аккаунта",
+    "Nivel de cuenta",
+    "账户等级",
+    "계정 등급",
+  ],
+  "Lighter Plus tier required": [
+    "Требуется уровень Lighter Plus",
+    "Se requiere nivel Lighter Plus",
+    "需要 Lighter Plus 等级",
+    "Lighter Plus 등급 필요",
+  ],
+  "Lighter Plus tier (0.004% maker / 0.01% taker, 4,000 tx/min) is required for Fased integrator fees":
+    [
+      "Для комиссий интегратора Fased требуется уровень Lighter Plus (0,004% мейкер / 0,01% тейкер, 4 000 транз./мин)",
+      "Se requiere el nivel Lighter Plus (0,004% maker / 0,01% taker, 4.000 tx/min) para las comisiones de integrador de Fased",
+      "Fased 集成商费率需要 Lighter Plus 等级（0.004% 挂单 / 0.01% 吃单，4,000 笔/分钟）",
+      "Fased 통합자 수수료를 사용하려면 Lighter Plus 등급(메이커 0.004% / 테이커 0.01%, 분당 4,000 tx)이 필요합니다",
+    ],
+  "Could not switch Lighter tier": [
+    "Не удалось сменить уровень Lighter",
+    "No se pudo cambiar el nivel de Lighter",
+    "无法切换 Lighter 等级",
+    "Lighter 등급을 변경할 수 없습니다",
+  ],
+  "Could not prepare Lighter integrator challenge": [
+    "Не удалось подготовить запрос интегратора Lighter",
+    "No se pudo preparar el desafío del integrador de Lighter",
+    "无法准备 Lighter 集成商签名请求",
+    "Lighter 통합자 서명 요청을 준비할 수 없습니다",
+  ],
   "Test & Sync": [
     "Проверить и синхр.",
     "Probar y sincr.",
@@ -11655,6 +11692,7 @@ export const pageCopy = {
     "통합자 수수료",
   ],
   Taker: ["Тейкер", "Taker", "吃单", "테이커"],
+  Maker: ["Мейкер", "Maker", "挂单", "메이커"],
   Registered: ["Зарегистрирован", "Registrada", "已注册", "등록됨"],
   Unregistered: ["Не зарегистрирован", "Sin registrar", "未注册", "미등록"],
   "L2 Public Key": [

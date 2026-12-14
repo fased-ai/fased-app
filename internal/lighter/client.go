@@ -195,6 +195,97 @@ func (c *Client) getJSON(ctx context.Context, path string, params url.Values, au
 	return nil
 }
 
+func (c *Client) postFormJSON(ctx context.Context, path string, form url.Values, authToken string, out any) error {
+	endpoint := c.baseURL + path
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	if tok := strings.TrimSpace(authToken); tok != "" {
+		req.Header.Set("Authorization", tok)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("lighter POST %s: %w", path, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	if err != nil {
+		return fmt.Errorf("lighter POST %s read: %w", path, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("lighter %s returned HTTP %d: %s", path, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var status struct {
+		Code    int32  `json:"code"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(body, &status); err == nil && status.Code != 0 && status.Code != 200 {
+		msg := strings.TrimSpace(status.Message)
+		if msg == "" {
+			msg = fmt.Sprintf("code %d", status.Code)
+		}
+		return fmt.Errorf("lighter %s error (%d): %s", path, status.Code, msg)
+	}
+	if out != nil {
+		if err := json.Unmarshal(body, out); err != nil {
+			return fmt.Errorf("decode lighter %s: %w", path, err)
+		}
+	}
+	return nil
+}
+
+// FetchAccountLimits queries GET /api/v1/accountLimits for the account's live tier and fee ticks.
+func (c *Client) FetchAccountLimits(ctx context.Context, accountIndex int64, authToken string) (AccountLimits, error) {
+	if accountIndex <= 0 {
+		return AccountLimits{}, errors.New("lighter account_index must be > 0")
+	}
+	params := url.Values{}
+	params.Set("account_index", strconv.FormatInt(accountIndex, 10))
+	var raw struct {
+		UserTier            string `json:"user_tier"`
+		UserTierName        string `json:"user_tier_name"`
+		CurrentMakerFeeTick int32  `json:"current_maker_fee_tick"`
+		CurrentTakerFeeTick int32  `json:"current_taker_fee_tick"`
+		UserTierLastUpdate  int64  `json:"user_tier_last_update"`
+	}
+	if err := c.getJSON(ctx, "/api/v1/accountLimits", params, authToken, &raw); err != nil {
+		return AccountLimits{}, err
+	}
+	tier := NormalizeLighterUserTier(raw.UserTier)
+	if tier == "" {
+		tier = NormalizeLighterUserTier(raw.UserTierName)
+	}
+	tierName := strings.TrimSpace(raw.UserTierName)
+	if tierName == "" {
+		tierName = tier
+	}
+	return AccountLimits{
+		UserTier:            tier,
+		UserTierName:        tierName,
+		CurrentMakerFeeTick: raw.CurrentMakerFeeTick,
+		CurrentTakerFeeTick: raw.CurrentTakerFeeTick,
+		UserTierLastUpdate:  raw.UserTierLastUpdate,
+	}, nil
+}
+
+// ChangeAccountTier calls POST /api/v1/changeAccountTier to switch between standard, plus, and advanced tiers.
+func (c *Client) ChangeAccountTier(ctx context.Context, accountIndex int64, newTier string, authToken string) error {
+	if accountIndex <= 0 {
+		return errors.New("lighter account_index must be > 0")
+	}
+	norm := NormalizeLighterUserTier(newTier)
+	if norm != "standard" && norm != "plus" && norm != "advanced" {
+		return fmt.Errorf("unsupported Lighter account tier %q (expected standard, plus, or advanced)", newTier)
+	}
+	form := url.Values{}
+	form.Set("account_index", strconv.FormatInt(accountIndex, 10))
+	form.Set("new_tier", norm)
+	return c.postFormJSON(ctx, "/api/v1/changeAccountTier", form, authToken, nil)
+}
+
 // FetchMarkets queries GET /api/v1/orderBookDetails (Perps + Spot) and indexes all active markets.
 func (c *Client) FetchMarkets(ctx context.Context) (MarketSnapshot, error) {
 	type rawDetail struct {

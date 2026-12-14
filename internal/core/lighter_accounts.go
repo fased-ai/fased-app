@@ -19,6 +19,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/cex"
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
+	"github.com/fased-ai/fased-app/internal/lighter"
 	"github.com/fased-ai/fased-app/internal/netguard"
 	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
@@ -124,6 +125,25 @@ type LighterApproveIntegratorResponse struct {
 	Message                string             `json:"message,omitempty"`
 }
 
+// LighterAccountLimitsResponse returns a Lighter API account's live tier and fee ticks.
+type LighterAccountLimitsResponse struct {
+	Account VenueAccountPublic    `json:"account"`
+	Limits  lighter.AccountLimits `json:"limits"`
+}
+
+// LighterChangeTierRequest switches a Lighter account between standard, plus, and advanced tiers.
+type LighterChangeTierRequest struct {
+	Tier string `json:"tier"` // plus | advanced | standard
+}
+
+// LighterChangeTierResponse returns the updated Lighter account and active tier after changeAccountTier.
+type LighterChangeTierResponse struct {
+	Account      VenueAccountPublic `json:"account"`
+	UserTier     string             `json:"userTier"`
+	UserTierName string             `json:"userTierName,omitempty"`
+	Message      string             `json:"message,omitempty"`
+}
+
 const (
 	lighterPreparedTTL        = 120 * time.Second
 	lighterPreparedMaxEntries = 128
@@ -204,6 +224,10 @@ func resolveLighterRESTBase(network string) (string, *http.Client, error) {
 }
 
 func lighterGetJSON(ctx context.Context, network, path string, params url.Values, out any) error {
+	return lighterGetJSONAuth(ctx, network, path, params, "", out)
+}
+
+func lighterGetJSONAuth(ctx context.Context, network, path string, params url.Values, authToken string, out any) error {
 	base, cli, err := resolveLighterRESTBase(network)
 	if err != nil {
 		return err
@@ -217,6 +241,9 @@ func lighterGetJSON(ctx context.Context, network, path string, params url.Values
 		return err
 	}
 	req.Header.Set("Accept", "application/json")
+	if tok := strings.TrimSpace(authToken); tok != "" {
+		req.Header.Set("Authorization", tok)
+	}
 	resp, err := cli.Do(req)
 	if err != nil {
 		return fmt.Errorf("lighter GET %s: %w", path, err)
@@ -242,6 +269,49 @@ func lighterGetJSON(ctx context.Context, network, path string, params url.Values
 	}
 	if err := json.Unmarshal(body, out); err != nil {
 		return fmt.Errorf("decode lighter %s: %w", path, err)
+	}
+	return nil
+}
+
+func lighterPostFormAuth(ctx context.Context, network, path string, form url.Values, authToken string, out any) error {
+	base, cli, err := resolveLighterRESTBase(network)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path, strings.NewReader(form.Encode()))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	if tok := strings.TrimSpace(authToken); tok != "" {
+		req.Header.Set("Authorization", tok)
+	}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return fmt.Errorf("lighter POST %s: %w", path, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, lighterMaxHTTPBodyBytes))
+	if err != nil {
+		return fmt.Errorf("lighter POST %s read: %w", path, err)
+	}
+	var status struct {
+		Code    int32  `json:"code"`
+		Message string `json:"message"`
+	}
+	_ = json.Unmarshal(body, &status)
+	if resp.StatusCode != http.StatusOK || (status.Code != 0 && status.Code != 200) {
+		msg := strings.TrimSpace(status.Message)
+		if msg == "" {
+			msg = strings.TrimSpace(string(body))
+		}
+		return fmt.Errorf("lighter %s rejected (HTTP %d, code %d): %s", path, resp.StatusCode, status.Code, msg)
+	}
+	if out != nil {
+		if err := json.Unmarshal(body, out); err != nil {
+			return fmt.Errorf("decode lighter %s: %w", path, err)
+		}
 	}
 	return nil
 }
@@ -596,6 +666,12 @@ func (s *Store) FetchLighterAccountBalance(ctx context.Context, id string) (Venu
 				}
 				acct.LighterKeyRegistered = matched
 			}
+			if acct.LighterKeyRegistered && acct.CustodyV2Managed {
+				if lim, limErr := s.fetchLighterAccountLimitsForRecord(ctx, venueAccountRecord{VenueAccountPublic: acct}); limErr == nil && lim.UserTier != "" {
+					acct.LighterUserTier = lim.UserTier
+					acct.LighterUserTierName = lim.UserTierName
+				}
+			}
 		}
 	}
 
@@ -604,6 +680,7 @@ func (s *Store) FetchLighterAccountBalance(ctx context.Context, id string) (Venu
 		acct.IntegratorTakerFee = sched.TakerFee
 		acct.IntegratorMakerFee = sched.MakerFee
 		acct.IntegratorFeeRatePct = sched.TakerFeeRatePct
+		acct.IntegratorMakerFeeRatePct = sched.MakerFeeRatePct
 	}
 
 	venueAccountsMu.Lock()
@@ -616,6 +693,10 @@ func (s *Store) FetchLighterAccountBalance(ctx context.Context, id string) (Venu
 				list[i].LighterSubAccounts = acct.LighterSubAccounts
 				list[i].LighterKeyRegistered = acct.LighterKeyRegistered
 				list[i].LighterNextNonce = acct.LighterNextNonce
+				if acct.LighterUserTier != "" {
+					list[i].LighterUserTier = acct.LighterUserTier
+					list[i].LighterUserTierName = acct.LighterUserTierName
+				}
 				list[i].AccountValueUSD = acct.AccountValueUSD
 				list[i].WithdrawableUSD = acct.WithdrawableUSD
 				list[i].MarginUsedUSD = acct.MarginUsedUSD
@@ -626,13 +707,186 @@ func (s *Store) FetchLighterAccountBalance(ctx context.Context, id string) (Venu
 				list[i].IntegratorTakerFee = acct.IntegratorTakerFee
 				list[i].IntegratorMakerFee = acct.IntegratorMakerFee
 				list[i].IntegratorFeeRatePct = acct.IntegratorFeeRatePct
+				list[i].IntegratorMakerFeeRatePct = acct.IntegratorMakerFeeRatePct
 				list[i].UpdatedAt = now
 				_ = s.saveVenueAccountsLocked(list)
-				return list[i].VenueAccountPublic, nil
+				pub := list[i].VenueAccountPublic
+				enrichVenueBrokerPublic(&pub)
+				return pub, nil
 			}
 		}
 	}
 	return acct, nil
+}
+
+func (s *Store) fetchLighterAccountLimitsForRecord(ctx context.Context, rec venueAccountRecord) (lighter.AccountLimits, error) {
+	if rec.LighterAccountIndex <= 0 {
+		return lighter.AccountLimits{}, errors.New("Lighter accountIndex is required before checking account tier")
+	}
+	if s.providerFixture && !s.hasLighterTestOverride(rec.Network) {
+		tier := lighter.NormalizeLighterUserTier(rec.LighterUserTier)
+		if tier == "" {
+			tier = "standard"
+		}
+		name := strings.TrimSpace(rec.LighterUserTierName)
+		if name == "" {
+			name = tier
+		}
+		return lighter.AccountLimits{UserTier: tier, UserTierName: name}, nil
+	}
+	cs, err := s.custodyBackend()
+	if err != nil || cs == nil {
+		return lighter.AccountLimits{}, errors.New("custody signer unavailable for Lighter auth token")
+	}
+	authToken, err := s.lighterAuthTokenForAccount(ctx, cs, rec)
+	if err != nil {
+		return lighter.AccountLimits{}, err
+	}
+	params := url.Values{}
+	params.Set("account_index", strconv.FormatInt(rec.LighterAccountIndex, 10))
+	var raw struct {
+		UserTier            string `json:"user_tier"`
+		UserTierName        string `json:"user_tier_name"`
+		CurrentMakerFeeTick int32  `json:"current_maker_fee_tick"`
+		CurrentTakerFeeTick int32  `json:"current_taker_fee_tick"`
+		UserTierLastUpdate  int64  `json:"user_tier_last_update"`
+	}
+	if err := lighterGetJSONAuth(ctx, rec.Network, "/api/v1/accountLimits", params, authToken, &raw); err != nil {
+		return lighter.AccountLimits{}, err
+	}
+	tier := lighter.NormalizeLighterUserTier(raw.UserTier)
+	if tier == "" {
+		tier = lighter.NormalizeLighterUserTier(raw.UserTierName)
+	}
+	name := strings.TrimSpace(raw.UserTierName)
+	if name == "" {
+		name = tier
+	}
+	return lighter.AccountLimits{
+		UserTier:            tier,
+		UserTierName:        name,
+		CurrentMakerFeeTick: raw.CurrentMakerFeeTick,
+		CurrentTakerFeeTick: raw.CurrentTakerFeeTick,
+		UserTierLastUpdate:  raw.UserTierLastUpdate,
+	}, nil
+}
+
+func (s *Store) persistLighterAccountTier(id, userTier, userTierName string) VenueAccountPublic {
+	norm := lighter.NormalizeLighterUserTier(userTier)
+	if norm == "" {
+		return VenueAccountPublic{}
+	}
+	name := strings.TrimSpace(userTierName)
+	if name == "" {
+		name = norm
+	}
+	now := time.Now().UTC().Unix()
+	venueAccountsMu.Lock()
+	defer venueAccountsMu.Unlock()
+	list, err := s.loadVenueAccountsLocked()
+	if err != nil {
+		return VenueAccountPublic{}
+	}
+	for i := range list {
+		if list[i].ID == id {
+			list[i].LighterUserTier = norm
+			list[i].LighterUserTierName = name
+			list[i].UpdatedAt = now
+			_ = s.saveVenueAccountsLocked(list)
+			pub := list[i].VenueAccountPublic
+			enrichVenueBrokerPublic(&pub)
+			return pub
+		}
+	}
+	return VenueAccountPublic{}
+}
+
+// FetchLighterAccountLimits refreshes and persists the live Lighter tier (standard | plus | advanced).
+func (s *Store) FetchLighterAccountLimits(ctx context.Context, id string) (LighterAccountLimitsResponse, error) {
+	rec, err := s.loadVenueAccountRecord(id)
+	if err != nil {
+		return LighterAccountLimitsResponse{}, err
+	}
+	if rec.AccountType != "lighter_api" {
+		return LighterAccountLimitsResponse{}, errors.New("account is not a Lighter API wallet")
+	}
+	lim, err := s.fetchLighterAccountLimitsForRecord(ctx, rec)
+	if err != nil {
+		return LighterAccountLimitsResponse{}, err
+	}
+	updated := s.persistLighterAccountTier(rec.ID, lim.UserTier, lim.UserTierName)
+	if updated.ID == "" {
+		updated = rec.VenueAccountPublic
+		updated.LighterUserTier = lim.UserTier
+		updated.LighterUserTierName = lim.UserTierName
+		enrichVenueBrokerPublic(&updated)
+	}
+	return LighterAccountLimitsResponse{
+		Account: updated,
+		Limits:  lim,
+	}, nil
+}
+
+// ChangeLighterAccountTier upgrades/switches a Lighter account's tier (standard | plus | advanced)
+// via POST /api/v1/changeAccountTier using a Custody V2 signed Lighter auth token.
+func (s *Store) ChangeLighterAccountTier(ctx context.Context, id, requestedTier string) (LighterChangeTierResponse, error) {
+	rec, err := s.loadVenueAccountRecord(id)
+	if err != nil {
+		return LighterChangeTierResponse{}, err
+	}
+	if rec.AccountType != "lighter_api" {
+		return LighterChangeTierResponse{}, errors.New("account is not a Lighter API wallet")
+	}
+	if !rec.CustodyV2Managed {
+		return LighterChangeTierResponse{}, errors.New("Lighter account has no sealed ECgFp5 key in vault")
+	}
+	if rec.LighterAccountIndex <= 0 {
+		return LighterChangeTierResponse{}, errors.New("Lighter accountIndex is required before changing account tier")
+	}
+	target := lighter.NormalizeLighterUserTier(requestedTier)
+	if target == "" {
+		target = "plus"
+	}
+	if target != "standard" && target != "plus" && target != "advanced" {
+		return LighterChangeTierResponse{}, fmt.Errorf("unsupported Lighter tier %q (expected plus, advanced, or standard)", requestedTier)
+	}
+	if !s.providerFixture || s.hasLighterTestOverride(rec.Network) {
+		cs, csErr := s.custodyBackend()
+		if csErr != nil || cs == nil {
+			return LighterChangeTierResponse{}, errors.New("custody signer unavailable for Lighter auth token")
+		}
+		authToken, tErr := s.lighterAuthTokenForAccount(ctx, cs, rec)
+		if tErr != nil {
+			return LighterChangeTierResponse{}, tErr
+		}
+		form := url.Values{}
+		form.Set("account_index", strconv.FormatInt(rec.LighterAccountIndex, 10))
+		form.Set("new_tier", target)
+		if pErr := lighterPostFormAuth(ctx, rec.Network, "/api/v1/changeAccountTier", form, authToken, nil); pErr != nil {
+			return LighterChangeTierResponse{}, pErr
+		}
+	}
+	tierName := target
+	if lim, lErr := s.fetchLighterAccountLimitsForRecord(ctx, rec); lErr == nil && lim.UserTier != "" {
+		target = lim.UserTier
+		if lim.UserTierName != "" {
+			tierName = lim.UserTierName
+		}
+	}
+	updated := s.persistLighterAccountTier(rec.ID, target, tierName)
+	if updated.ID == "" {
+		updated = rec.VenueAccountPublic
+		updated.LighterUserTier = target
+		updated.LighterUserTierName = tierName
+		enrichVenueBrokerPublic(&updated)
+	}
+	label := strings.ToUpper(target[:1]) + target[1:]
+	return LighterChangeTierResponse{
+		Account:      updated,
+		UserTier:     target,
+		UserTierName: tierName,
+		Message:      fmt.Sprintf("Lighter account #%d switched to %s tier", rec.LighterAccountIndex, label),
+	}, nil
 }
 
 // TestLighterAccountConnection checks Lighter account reachability, key registration, nextNonce, and local vault auth-token signing.
@@ -794,7 +1048,9 @@ func (s *Store) persistLighterAccountFlags(id string, keyRegistered *bool, integ
 			}
 			list[i].UpdatedAt = now
 			_ = s.saveVenueAccountsLocked(list)
-			return list[i].VenueAccountPublic
+			pub := list[i].VenueAccountPublic
+			enrichVenueBrokerPublic(&pub)
+			return pub
 		}
 	}
 	return VenueAccountPublic{}
@@ -927,6 +1183,41 @@ func (h *HTTPHandler) handleLighterVenueRoute(w http.ResponseWriter, r *http.Req
 			return true
 		}
 		writeJSON(w, 200, status)
+		return true
+
+	case "account-limits":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return true
+		}
+		res, err := h.store.FetchLighterAccountLimits(ctx, id)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return true
+		}
+		writeJSON(w, 200, res)
+		return true
+
+	case "account-tier":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return true
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return true
+		}
+		var req LighterChangeTierRequest
+		if r.Body != nil {
+			if !httpapi.DecodeStrictJSON(w, r, 4*1024, &req) {
+				return true
+			}
+		}
+		res, err := h.store.ChangeLighterAccountTier(ctx, id, req.Tier)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return true
+		}
+		writeJSON(w, 200, res)
 		return true
 
 	case "auth-token":
@@ -1187,6 +1478,7 @@ func (h *HTTPHandler) handleLighterVenueRoute(w http.ResponseWriter, r *http.Req
 				ExpiredAt:              prep.ExpiredAt,
 				IntegratorAccountIndex: prep.IntegratorIdx,
 				TakerFeeRatePct:        updated.IntegratorFeeRatePct,
+				MakerFeeRatePct:        updated.IntegratorMakerFeeRatePct,
 				Message:                fmt.Sprintf("Lighter integrator #%d approval submitted on %s", prep.IntegratorIdx, prep.Network),
 			})
 			return true

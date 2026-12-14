@@ -15,8 +15,10 @@ type mockLighterRT struct {
 	mu           sync.Mutex
 	marketsCalls int
 	nonceVal     int64
+	userTier     string
 	lastSendTx   url.Values
 	lastBatchTx  url.Values
+	lastTierForm url.Values
 }
 
 func (m *mockLighterRT) ControlledFixture() bool { return true }
@@ -65,6 +67,38 @@ func (m *mockLighterRT) RoundTrip(req *http.Request) (*http.Response, error) {
 		m.nonceVal += 2
 		m.mu.Unlock()
 		body = `{"code":200,"tx_hash":["0xbatch_1","0xbatch_2"],"predicted_execution_time_ms":30}`
+	case "/api/v1/accountLimits":
+		if req.Header.Get("Authorization") == "" {
+			return &http.Response{StatusCode: 400, Body: io.NopCloser(strings.NewReader(`{"code":20001,"message":"auth required"}`))}, nil
+		}
+		m.mu.Lock()
+		tier := m.userTier
+		if tier == "" {
+			tier = "standard"
+		}
+		m.mu.Unlock()
+		b, _ := json.Marshal(map[string]any{
+			"code":                   200,
+			"user_tier":              tier,
+			"user_tier_name":         tier,
+			"current_maker_fee_tick": 40,
+			"current_taker_fee_tick": 100,
+			"user_tier_last_update":  1770000300,
+		})
+		body = string(b)
+	case "/api/v1/changeAccountTier":
+		if req.Header.Get("Authorization") == "" {
+			return &http.Response{StatusCode: 400, Body: io.NopCloser(strings.NewReader(`{"code":20001,"message":"auth required"}`))}, nil
+		}
+		raw, _ := io.ReadAll(req.Body)
+		vals, _ := url.ParseQuery(string(raw))
+		m.mu.Lock()
+		m.lastTierForm = vals
+		if nt := vals.Get("new_tier"); nt != "" {
+			m.userTier = nt
+		}
+		m.mu.Unlock()
+		body = `{"code":200,"message":"ok"}`
 	default:
 		return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader(`{"code":404}`))}, nil
 	}
@@ -158,5 +192,31 @@ func TestPR5H3LighterClientCatalogScalingNonceAndPrivateWS(t *testing.T) {
 	ev, ok := ParseUserWSFrame(wsFrame, snap)
 	if !ok || ev.Kind != "account" || len(ev.Positions) != 1 || len(ev.Trades) != 1 || ev.Trades[0].TradeID != 888 {
 		t.Fatalf("ParseUserWSFrame: ok=%v ev=%+v", ok, ev)
+	}
+
+	// 6. AccountLimits & ChangeAccountTier (including legacy "premium" -> "advanced" normalization).
+	lim0, err := cli.FetchAccountLimits(ctx, 141, "tok-123")
+	if err != nil || lim0.UserTier != "standard" || IsLighterIntegratorTierEligible(lim0.UserTier) {
+		t.Fatalf("FetchAccountLimits(standard): %+v err=%v", lim0, err)
+	}
+	if err := cli.ChangeAccountTier(ctx, 141, "invalid_tier", "tok-123"); err == nil {
+		t.Fatal("expected ChangeAccountTier to reject invalid tier")
+	}
+	if err := cli.ChangeAccountTier(ctx, 141, "plus", "tok-123"); err != nil {
+		t.Fatalf("ChangeAccountTier(plus): %v", err)
+	}
+	if rt.lastTierForm.Get("new_tier") != "plus" || rt.lastTierForm.Get("account_index") != "141" {
+		t.Fatalf("unexpected changeAccountTier form: %v", rt.lastTierForm)
+	}
+	lim1, err := cli.FetchAccountLimits(ctx, 141, "tok-123")
+	if err != nil || lim1.UserTier != "plus" || !IsLighterIntegratorTierEligible(lim1.UserTier) {
+		t.Fatalf("FetchAccountLimits(plus): %+v err=%v", lim1, err)
+	}
+	rt.mu.Lock()
+	rt.userTier = "premium_2"
+	rt.mu.Unlock()
+	lim2, err := cli.FetchAccountLimits(ctx, 141, "tok-123")
+	if err != nil || lim2.UserTier != "advanced" || !IsLighterIntegratorTierEligible(lim2.UserTier) {
+		t.Fatalf("FetchAccountLimits(premium_2 -> advanced): %+v err=%v", lim2, err)
 	}
 }
