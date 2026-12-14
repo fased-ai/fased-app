@@ -900,3 +900,51 @@ export function buildChartOrderPillItems(params: {
     .sort((a, b) => Math.abs(a.price - anchor) - Math.abs(b.price - anchor))
     .slice(0, maxPills);
 }
+
+export function layoutChartOrderPillTops(params: {
+  entries: readonly { key: string; rawY: number; isDragging: boolean }[];
+  anchorY: number | null;
+  minTop: number;
+  maxTop: number;
+  gap?: number;
+}): Map<string, number> {
+  const { entries, anchorY, minTop, maxTop, gap = 22 } = params;
+  const clamp = (v: number) => Math.max(minTop, Math.min(maxTop, v));
+  const result = new Map<string, number>();
+
+  const above: { key: string; rawTop: number }[] = [];
+  const below: { key: string; rawTop: number }[] = [];
+
+  for (const e of entries) {
+    const rawTop = clamp(Math.round(e.rawY - 10));
+    if (e.isDragging) {
+      result.set(e.key, rawTop);
+      continue;
+    }
+    if (anchorY !== null && rawTop < anchorY) {
+      above.push({ key: e.key, rawTop });
+    } else {
+      below.push({ key: e.key, rawTop });
+    }
+  }
+
+  // Stack pills above the anchor upward so higher prices (e.g. TP) never get pushed below entry.
+  above.sort((a, b) => b.rawTop - a.rawTop);
+  let ceiling = anchorY !== null ? anchorY - gap : maxTop;
+  for (const item of above) {
+    const top = clamp(Math.min(item.rawTop, ceiling));
+    result.set(item.key, top);
+    ceiling = top - gap;
+  }
+
+  // Stack pills at or below the anchor downward in ascending Y order (highest price first).
+  below.sort((a, b) => a.rawTop - b.rawTop);
+  let floor = anchorY !== null ? anchorY + gap : minTop;
+  for (const item of below) {
+    const top = clamp(Math.max(item.rawTop, floor));
+    result.set(item.key, top);
+    floor = top + gap;
+  }
+
+  return result;
+}

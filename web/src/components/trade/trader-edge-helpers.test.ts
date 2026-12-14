@@ -6,6 +6,7 @@ import {
   findVenuePositionTpSl,
   formatCompactOwnQty,
   formatDragTpSlTitle,
+  layoutChartOrderPillTops,
   matchOrderbookRowOwnOrders,
 } from "./trader-edge-helpers";
 import type { TradeOrderPlan, TradePaperPosition } from "../../trade-engine";
@@ -575,5 +576,25 @@ describe("trader-edge-helpers", () => {
     ]);
     expect(pillsPrice.every((p) => p.cancellable)).toBe(true);
     expect(pillsPrice[3].price).toBeCloseTo(0.00002, 10);
+  });
+
+  it("stacks chart order pills above entry upward so TP never drops below entry or SL", () => {
+    const tops = layoutChartOrderPillTops({
+      entries: [
+        { key: "lmt", rawY: 256, isDragging: false }, // lowest price -> below SL
+        { key: "tp", rawY: 207, isDragging: false }, // highest price -> above entry (218)
+        { key: "sl", rawY: 245, isDragging: false }, // mid-low -> below entry
+      ],
+      anchorY: 218,
+      minTop: 28,
+      maxTop: 320,
+      gap: 22,
+    });
+    expect(tops.get("tp")).toBe(196);
+    expect(tops.get("sl")).toBe(240);
+    expect(tops.get("lmt")).toBe(262);
+    expect(tops.get("tp")!).toBeLessThan(218);
+    expect(tops.get("sl")!).toBeGreaterThan(218);
+    expect(tops.get("lmt")!).toBeGreaterThan(tops.get("sl")!);
   });
 });

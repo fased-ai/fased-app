@@ -101,6 +101,7 @@ import {
   canSnapToBreakeven,
   findVenuePositionTpSl,
   formatCompactOwnQty,
+  layoutChartOrderPillTops,
 } from "./trader-edge-helpers";
 import {
   computeReplayStats,
@@ -6057,16 +6058,14 @@ export const ChartTile = memo(function ChartTile({
                         : tilePaperPos!.entryPrice,
                     ) ?? null)
                   : null;
-              const usedYs: number[] =
+              const anchorY =
                 posEntryY !== null
-                  ? [
-                      Math.max(
-                        30,
-                        Math.min(hostH - 34, Math.round(posEntryY - 12)),
-                      ),
-                    ]
-                  : [];
-              const placed = pills
+                  ? Math.max(
+                      30,
+                      Math.min(hostH - 34, Math.round(posEntryY - 12)),
+                    )
+                  : null;
+              const visibleEntries = pills
                 .map((item) => {
                   const effPrice =
                     dragPillPreview?.pillKey === item.key
@@ -6080,21 +6079,9 @@ export const ChartTile = memo(function ChartTile({
                     return null;
                   }
                   const isDragging = dragPillPreview?.pillKey === item.key;
-                  let top = Math.max(
-                    28,
-                    Math.min(hostH - 32, Math.round(rawY - 10)),
-                  );
-                  if (!isDragging) {
-                    for (const prev of usedYs) {
-                      if (Math.abs(top - prev) < 22) {
-                        top = Math.min(hostH - 32, prev + 22);
-                      }
-                    }
-                    usedYs.push(top);
-                  }
                   return {
                     item,
-                    top,
+                    rawY,
                     effPrice,
                     isDragging,
                   };
@@ -6104,12 +6091,31 @@ export const ChartTile = memo(function ChartTile({
                     entry,
                   ): entry is {
                     item: (typeof pills)[number];
-                    top: number;
+                    rawY: number;
                     effPrice: number;
                     isDragging: boolean;
                   } => entry !== null,
                 );
-              if (placed.length === 0) return null;
+              if (visibleEntries.length === 0) return null;
+              const topByKey = layoutChartOrderPillTops({
+                entries: visibleEntries.map((e) => ({
+                  key: e.item.key,
+                  rawY: e.rawY,
+                  isDragging: e.isDragging,
+                })),
+                anchorY,
+                minTop: 28,
+                maxTop: hostH - 32,
+                gap: 22,
+              });
+              const placed = visibleEntries.map((e) => ({
+                item: e.item,
+                top:
+                  topByKey.get(e.item.key) ??
+                  Math.max(28, Math.min(hostH - 32, Math.round(e.rawY - 10))),
+                effPrice: e.effPrice,
+                isDragging: e.isDragging,
+              }));
               return placed.map(({ item, top, effPrice, isDragging }) => {
                 const canCancel =
                   item.cancellable &&
