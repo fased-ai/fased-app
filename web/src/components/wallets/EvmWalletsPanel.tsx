@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   Activity,
   ArrowDownLeft,
-  ArrowLeftRight,
   ArrowUpRight,
   Check,
   CircleHelp,
@@ -27,11 +26,8 @@ import {
 import { handoffTaskDraftToTasks } from "../../tasks";
 import { CoreError } from "../../core";
 import {
-  fetchMainnetLiveStatus,
-  updateMainnetLiveStatus,
   type AddressBookEntry,
   type CoreRequestOnly,
-  type MainnetLiveStatus,
   type SolanaWallet,
 } from "../../wallets";
 import {
@@ -513,26 +509,6 @@ export function EvmWalletsPanel({
   const [revealedKey, setRevealedKey] = useState<EVMRawKeyExport | null>(null);
 
   const [confirmRemove, setConfirmRemove] = useState(false);
-  const [mainnetLive, setMainnetLive] = useState<MainnetLiveStatus | null>(
-    null,
-  );
-
-  useEffect(() => {
-    let cancelled = false;
-    const loadMainnet = () => {
-      void fetchMainnetLiveStatus(core)
-        .then((res) => {
-          if (!cancelled) setMainnetLive(res);
-        })
-        .catch(() => {});
-    };
-    loadMainnet();
-    window.addEventListener("fased:mainnet-live-changed", loadMainnet);
-    return () => {
-      cancelled = true;
-      window.removeEventListener("fased:mainnet-live-changed", loadMainnet);
-    };
-  }, [core]);
 
   // Policy draft
   const selected = useMemo(
@@ -1173,79 +1149,6 @@ export function EvmWalletsPanel({
 
   const limitsElement = selected ? (
     <div className="wt-wtab-stack">
-      {selected.custody === "native_signer" && selected.role !== "watch" && (
-        <section
-          className="wt-wcard"
-          aria-label={t("Mainnet Signing (Global)")}
-          data-testid="evm-live-trading-card"
-        >
-          <div className="wt-wcard-head">
-            <div className="wt-wcard-title">
-              <Zap size={15} aria-hidden="true" />
-              <h3>{t("Mainnet Signing (Global)")}</h3>
-            </div>
-            <span
-              className={`f-pill ${!mainnetLive?.mainnetLiveForbidden && mainnetLive?.mainnetLiveEnabled ? "is-ok" : ""}`}
-            >
-              {mainnetLive?.mainnetLiveForbidden
-                ? t("Locked by CLI")
-                : mainnetLive?.mainnetLiveEnabled
-                  ? t("Live")
-                  : t("Locked")}
-            </span>
-          </div>
-          {!mainnetLive?.mainnetLiveForbidden &&
-            !mainnetLive?.mainnetLiveEnabled && (
-              <>
-                <span className="wt-wmeta-note">
-                  {t(
-                    "Unlocks real Mainnet signing for all Solana, EVM & API wallets.",
-                  )}
-                </span>
-                <button
-                  type="button"
-                  className="wt-btn-rose-sm"
-                  disabled={busy}
-                  data-testid="evm-live-trading-enable-btn"
-                  onClick={() => {
-                    setError("");
-                    setNotice("");
-                    void runWithStepUp(
-                      "custody-mainnet-toggle",
-                      "*",
-                      async (tok) => {
-                        const next = await updateMainnetLiveStatus(
-                          core,
-                          true,
-                          tok,
-                        );
-                        setMainnetLive(next);
-                        window.dispatchEvent(
-                          new Event("fased:mainnet-live-changed"),
-                        );
-                        setNotice(
-                          `${selected.name}: ${t("Live trading enabled")}`,
-                        );
-                      },
-                      undefined,
-                      undefined,
-                      [
-                        { label: t("Wallet"), value: selected.name },
-                        { label: t("Network"), value: t("Mainnet") },
-                      ],
-                    ).catch((err) =>
-                      setError(
-                        err instanceof Error ? err.message : t("Update failed"),
-                      ),
-                    );
-                  }}
-                >
-                  {t("Enable Live")}
-                </button>
-              </>
-            )}
-        </section>
-      )}
       <section className="wt-wcard" aria-label={t("Spending limits")}>
         <div className="wt-wcard-head">
           <div className="wt-wcard-title">
@@ -2015,7 +1918,11 @@ export function EvmWalletsPanel({
                   <div className="wt-whero-cta">
                     <button
                       type="button"
-                      className="wt-btn-soft"
+                      className={
+                        !selBalance || Number(selBalance.balanceEth || "0") <= 0
+                          ? "wt-btn-rose-sm"
+                          : "wt-btn-soft"
+                      }
                       onClick={() => setReceiveOpen(true)}
                     >
                       <ArrowDownLeft size={14} aria-hidden="true" />
@@ -2049,7 +1956,7 @@ export function EvmWalletsPanel({
                               disabled={!selected.rpc.configured}
                               onClick={() => setBridgeOpen(true)}
                             >
-                              <ArrowLeftRight size={14} aria-hidden="true" />
+                              <Globe2 size={14} aria-hidden="true" />
                               <span>{t("Bridge")}</span>
                             </button>
                           )}
