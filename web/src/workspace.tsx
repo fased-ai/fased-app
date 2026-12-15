@@ -463,8 +463,9 @@ function WorkspaceNotificationsProvider({ children }: { children: ReactNode }) {
       const tone = resolveNotificationTone(opts.tone, opts.severity);
       const isKillSwitch =
         opts.kind === "kill_switch" || opts.eventKey === "kill_switch";
+      const isExplicitToast = opts.styleOverride === "toast";
 
-      if (!isKillSwitch) {
+      if (!isKillSwitch && !isExplicitToast) {
         if (!enginePref.enabled) return;
         if (
           opts.eventKey &&
@@ -482,10 +483,12 @@ function WorkspaceNotificationsProvider({ children }: { children: ReactNode }) {
           ? `ui-${opts.source}-${nowMs}-${++overlaySeqRef.current}`
           : "");
       if (dedupeKey) {
+        const dedupeWindowMs = isExplicitToast ? 2_000 : 30_000;
         for (const [k, at] of recentDedupeKeysRef.current.entries()) {
           if (nowMs - at > 30_000) recentDedupeKeysRef.current.delete(k);
         }
-        if (recentDedupeKeysRef.current.has(dedupeKey)) {
+        const prevAt = recentDedupeKeysRef.current.get(dedupeKey);
+        if (prevAt !== undefined && nowMs - prevAt < dedupeWindowMs) {
           return;
         }
         recentDedupeKeysRef.current.set(dedupeKey, nowMs);
@@ -505,8 +508,7 @@ function WorkspaceNotificationsProvider({ children }: { children: ReactNode }) {
       );
 
       if (
-        !prefs.dnd &&
-        enginePref.channels.inApp &&
+        (isExplicitToast || (!prefs.dnd && enginePref.channels.inApp)) &&
         effectiveStyle !== "off" &&
         effectiveStyle !== "inbox"
       ) {

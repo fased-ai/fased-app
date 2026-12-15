@@ -215,8 +215,14 @@ function formatAge(tsSeconds: number): string {
 
 export function Overview() {
   const { t } = useUI();
-  const { core, streamClient, navigate, openSettingsModal, setNoticesOpen } =
-    useWorkspace();
+  const {
+    core,
+    streamClient,
+    navigate,
+    openSettingsModal,
+    pushNotification,
+    setNoticesOpen,
+  } = useWorkspace();
   const isReady = core.mode === "ready";
 
   const [loadError, setLoadError] = useState("");
@@ -492,6 +498,21 @@ export function Overview() {
       for (const unsub of unsubs) unsub();
     };
   }, [isReady, streamClient, reload]);
+
+  useEffect(() => {
+    const clean = loadError.trim();
+    if (!clean) return;
+    pushNotification({
+      source: "system",
+      tone: "error",
+      styleOverride: "toast",
+      title: t(clean),
+      actionLabel: t("Reload"),
+      onAction: reload,
+      dedupeKey: `overview-err:${clean}`,
+      durationMs: 6000,
+    });
+  }, [loadError, pushNotification, reload, t]);
 
   const reqCore = useMemo(
     () => ({
@@ -1376,15 +1397,6 @@ export function Overview() {
           </button>
         </div>
       </header>
-
-      {loadError && (
-        <div className="dash-error ov-error-banner" role="alert">
-          <span>{t(loadError)}</span>
-          <button type="button" className="text-button" onClick={reload}>
-            {t("Reload")}
-          </button>
-        </div>
-      )}
 
       <div className="dash-terminal-stage">{composedGrid}</div>
 

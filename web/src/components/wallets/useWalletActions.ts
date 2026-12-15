@@ -52,6 +52,7 @@ import type { MiningDraft } from "./WalletOverviewTab";
 import {
   buildTradingActivationConnections,
   buildTradingActivationPolicy,
+  defaultLimitsForRole,
   formatSolFromLamports,
   normalizeClusterChoice,
   operationLabel,
@@ -151,13 +152,19 @@ export function useWalletActions({
     name: string;
     role: WalletRole;
     rpcUrl: string;
+    maxPerTxSol?: string;
+    maxDailySol?: string;
   }): Promise<SolanaWallet | null> {
     setBusy(true);
     setError("");
     setNotice("");
     let created: SolanaWallet | null = null;
     try {
-      const res = await createNativeWallet(core, req);
+      const res = await createNativeWallet(core, {
+        name: req.name,
+        role: req.role,
+        rpcUrl: req.rpcUrl,
+      });
       created = res.wallet;
       setSelectedId(created.id);
       setActiveTab("tokens");
@@ -170,8 +177,15 @@ export function useWalletActions({
     } finally {
       setBusy(false);
     }
-    if (created && created.role === "mining") {
-      await activateMiningDefaults(created);
+    if (created) {
+      const defaults = defaultLimitsForRole(created.role);
+      const perTxSol = req.maxPerTxSol?.trim() || defaults.perTxSol;
+      const dailySol = req.maxDailySol?.trim() || defaults.dailySol;
+      if (created.role === "mining") {
+        await activateMiningDefaults(created, perTxSol, dailySol);
+      } else if (created.role === "trading" || created.role === "agent") {
+        await activateTradingDefaults(created, perTxSol, dailySol);
+      }
     }
     return created;
   }
@@ -322,12 +336,16 @@ export function useWalletActions({
     }
   }
 
-  async function activateMiningDefaults(target: SolanaWallet) {
+  async function activateMiningDefaults(
+    target: SolanaWallet,
+    maxPerRoundSol = "0.5",
+    maxDailySol = "5",
+  ) {
     await saveMiningSettings(
       target,
       {
-        maxPerRoundSol: "0.5",
-        maxDailySol: "5",
+        maxPerRoundSol,
+        maxDailySol,
         autoClaim: true,
         autoStakeWensat: false,
         allowFallbackCrank: false,
@@ -341,6 +359,7 @@ export function useWalletActions({
     nextPolicy: WalletPolicy,
     confirmLoosen = false,
     afterSave?: () => Promise<void>,
+    nextConnections?: WalletConnections,
   ) {
     setBusy(true);
     setError("");
@@ -355,13 +374,19 @@ export function useWalletActions({
             target.id,
             {
               policy: nextPolicy,
+              ...(nextConnections ? { connections: nextConnections } : {}),
               confirmLoosen: confirmLoosen || Boolean(stepUp),
               expectedPolicyHash: target.policy.policyHash,
             },
             stepUp,
           );
           setPendingLoosen(null);
-          setNotice("Limits saved");
+          setCreateModal((p) =>
+            p.createdWallet?.id === target.id
+              ? { ...p, open: false, createdWallet: null }
+              : p,
+          );
+          setNotice(nextConnections ? `${target.name} ready` : "Limits saved");
           await loadWallets();
           if (afterSave) {
             await afterSave();
@@ -391,7 +416,8 @@ export function useWalletActions({
               value: `${formatSolFromLamports(nextPolicy.solCap.maxDailyRaw)} SOL`,
             },
           ],
-          run: () => savePolicy(target, nextPolicy, true, afterSave),
+          run: () =>
+            savePolicy(target, nextPolicy, true, afterSave, nextConnections),
         });
       } else {
         setError(msg);
@@ -430,14 +456,12 @@ export function useWalletActions({
 
   async function activateTradingDefaults(
     target: SolanaWallet,
-    perTxSol = "1",
-    dailySol = "5",
+    perTxSol?: string,
+    dailySol?: string,
   ) {
     const nextPolicy = buildTradingActivationPolicy(target, perTxSol, dailySol);
     const nextConns = buildTradingActivationConnections(target);
-    await savePolicy(target, nextPolicy, true, async () => {
-      await saveConnections(target, nextConns);
-    });
+    await savePolicy(target, nextPolicy, true, undefined, nextConns);
   }
 
   async function handleSaveDefaultRpc(

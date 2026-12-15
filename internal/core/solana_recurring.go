@@ -138,12 +138,14 @@ func (s *Store) prepareJupiterRecurringV1Order(
 	if !rev.SimulationOK {
 		return preparedJupiterOrderPlan{}, fmt.Errorf("jupiter recurring v1 simulation failed: %s", firstNonEmptyStr(rev.SimulationError, "rejected"))
 	}
+	actor := "owner:jupiter-recurring-v1-create"
 	return preparedJupiterOrderPlan{
-		orderPub: firstNonEmptyStr(strings.TrimSpace(parsed.Order), rev.ID),
-		walletID: w.ID,
-		revID:    rev.ID,
-		txDigest: rev.TxDigest,
-		actor:    "owner:jupiter-recurring-v1-create",
+		orderPub:    firstNonEmptyStr(strings.TrimSpace(parsed.Order), rev.ID),
+		walletID:    w.ID,
+		revID:       rev.ID,
+		txDigest:    rev.TxDigest,
+		actor:       actor,
+		autoAllowed: custody.AllowInteractiveAutoExecution(w, rev, actor),
 	}, nil
 }
 
@@ -231,12 +233,14 @@ func (s *Store) prepareCancelJupiterRecurringV1Order(ctx context.Context, tr tra
 	if !rev.SimulationOK {
 		return preparedJupiterOrderPlan{}, fmt.Errorf("jupiter recurring v1 cancel simulation failed: %s", firstNonEmptyStr(rev.SimulationError, "rejected"))
 	}
+	actor := "owner:jupiter-recurring-v1-cancel"
 	return preparedJupiterOrderPlan{
-		orderPub: strings.TrimSpace(tr.OnchainOrderPubkey),
-		walletID: w.ID,
-		revID:    rev.ID,
-		txDigest: rev.TxDigest,
-		actor:    "owner:jupiter-recurring-v1-cancel",
+		orderPub:    strings.TrimSpace(tr.OnchainOrderPubkey),
+		walletID:    w.ID,
+		revID:       rev.ID,
+		txDigest:    rev.TxDigest,
+		actor:       actor,
+		autoAllowed: custody.AllowInteractiveAutoExecution(w, rev, actor),
 	}, nil
 }
 

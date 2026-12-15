@@ -1659,11 +1659,12 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		var req struct {
-			Policy             WalletPolicy `json:"policy"`
-			ConfirmLoosen      bool         `json:"confirmLoosen"`
-			PolicyAcknowledged bool         `json:"policyAcknowledged"`
-			ExpectedPolicyHash string       `json:"expectedPolicyHash"`
-			Actor              string       `json:"actor"`
+			Policy             WalletPolicy       `json:"policy"`
+			Connections        *WalletConnections `json:"connections,omitempty"`
+			ConfirmLoosen      bool               `json:"confirmLoosen"`
+			PolicyAcknowledged bool               `json:"policyAcknowledged"`
+			ExpectedPolicyHash string             `json:"expectedPolicyHash"`
+			Actor              string             `json:"actor"`
 		}
 		if err := decodeSockBody(r, &req); err != nil {
 			writeSockErr(w, err)
@@ -1673,6 +1674,21 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 		cur, gErr := s.svc.GetWallet(r.Context(), walletID)
 		if gErr != nil {
 			writeSockErr(w, gErr)
+			return
+		}
+		if req.Connections != nil {
+			nextPolicy := req.Policy
+			nextPolicy.Role = cur.Role
+			nextPolicy.Version = cur.Policy.Version + 1
+			if !s.requireOwnerProofBound(w, r, "policy", walletID, ComputePolicyAndConnectionsDigest(nextPolicy, *req.Connections)) {
+				return
+			}
+			wp, err := s.svc.UpdatePolicyAndConnections(r.Context(), walletID, req.Policy, *req.Connections, loosen, req.ExpectedPolicyHash, req.Actor)
+			if err != nil {
+				writeSockErr(w, err)
+				return
+			}
+			writeSockJSON(w, http.StatusOK, wp)
 			return
 		}
 		if !IsPolicyTighterOrEqual(cur.Policy, req.Policy) {

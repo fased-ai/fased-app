@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Globe2, Pause, Play, Shield } from "../icons";
+import { useWorkspace } from "../workspace";
 import {
   listServiceQuotas,
   upsertServiceQuota,
@@ -67,11 +68,27 @@ export function ServiceQuotasSection({
   compact?: boolean;
   t: (key: string) => string;
 }) {
+  const { pushNotification } = useWorkspace();
   const [quotas, setQuotas] = useState<ServiceQuotaRule[]>([]);
   const [editingId, setEditingId] = useState("");
   const [draft, setDraft] = useState<Partial<ServiceQuotaRule>>({});
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const setError = useCallback(
+    (msg: string) => {
+      const clean = msg.trim();
+      if (!clean) return;
+      pushNotification({
+        source: "system",
+        tone: "error",
+        styleOverride: "toast",
+        sound: "error",
+        title: clean,
+        dedupeKey: `quota-err:${clean}`,
+        durationMs: 5500,
+      });
+    },
+    [pushNotification],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -144,7 +161,6 @@ export function ServiceQuotasSection({
           </h3>
         </div>
       )}
-      {error && <div className="wt-notice-err">{error}</div>}
       <div className="wt-quota-list">
         {quotas.map((q) => {
           const isEdit = editingId === q.serviceId;

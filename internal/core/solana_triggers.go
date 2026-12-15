@@ -84,11 +84,12 @@ func resolveDefaultSolanaTrackMint(inMint, outMint, inSym, outSym string) (strin
 }
 
 type preparedJupiterOrderPlan struct {
-	orderPub string
-	walletID string
-	revID    string
-	txDigest string
-	actor    string
+	orderPub    string
+	walletID    string
+	revID       string
+	txDigest    string
+	actor       string
+	autoAllowed bool
 }
 
 func (s *Store) executePreparedJupiterOrder(ctx context.Context, plan preparedJupiterOrderPlan) (string, error) {
@@ -266,6 +267,7 @@ func (s *Store) prepareJupiterTriggerV1Order(
 		}
 		plan.revID = rev.ID
 		plan.txDigest = rev.TxDigest
+		plan.autoAllowed = custody.AllowInteractiveAutoExecution(w, rev, plan.actor)
 	}
 	return plan, nil
 }
@@ -351,12 +353,14 @@ func (s *Store) prepareCancelJupiterTriggerV1Order(ctx context.Context, tr trade
 	if !rev.SimulationOK {
 		return preparedJupiterOrderPlan{}, fmt.Errorf("jupiter trigger v1 cancel simulation failed: %s", firstNonEmptyStr(rev.SimulationError, "rejected"))
 	}
+	actor := "owner:jupiter-trigger-v1-cancel"
 	return preparedJupiterOrderPlan{
-		orderPub: strings.TrimSpace(tr.OnchainOrderPubkey),
-		walletID: w.ID,
-		revID:    rev.ID,
-		txDigest: rev.TxDigest,
-		actor:    "owner:jupiter-trigger-v1-cancel",
+		orderPub:    strings.TrimSpace(tr.OnchainOrderPubkey),
+		walletID:    w.ID,
+		revID:       rev.ID,
+		txDigest:    rev.TxDigest,
+		actor:       actor,
+		autoAllowed: custody.AllowInteractiveAutoExecution(w, rev, actor),
 	}, nil
 }
 
@@ -776,14 +780,14 @@ func (h *HTTPHandler) handleSolanaTriggersAPI(w http.ResponseWriter, r *http.Req
 			// Optional On-Chain Jupiter Trigger V1 / Recurring V1 PDA escrow creation with txDigest-bound step-up.
 			if strings.EqualFold(strings.TrimSpace(req.Engine), trade.TriggerEngineOnchainJupV1) {
 				inPx := priceMap[inMint].USDPrice
-				res, ok := h.executeBoundTriggerOrder(w, r, token, "trade/solana/triggers/create-v1", wallet.ID, req, func(pCtx context.Context) (string, func(context.Context) (any, error), error) {
+				res, ok := h.executeBoundTriggerOrder(w, r, token, "trade/solana/triggers/create-v1", wallet.ID, req, func(pCtx context.Context) (string, bool, func(context.Context) (any, error), error) {
 					plan, pErr := h.store.prepareJupiterTriggerV1Order(
 						pCtx, wallet, inMint, outMint, inDec, outDec, req.AmountHuman, req.TargetPriceUSD, inPx, req.ExpiresAt,
 					)
 					if pErr != nil {
-						return "", nil, pErr
+						return "", false, nil, pErr
 					}
-					return plan.txDigest, func(execCtx context.Context) (any, error) {
+					return plan.txDigest, plan.autoAllowed, func(execCtx context.Context) (any, error) {
 						return h.store.executePreparedJupiterOrder(execCtx, plan)
 					}, nil
 				})
@@ -795,14 +799,14 @@ func (h *HTTPHandler) handleSolanaTriggersAPI(w http.ResponseWriter, r *http.Req
 				}
 			} else if strings.EqualFold(strings.TrimSpace(req.Engine), trade.TriggerEngineOnchainJupRecurring) {
 				inPx := priceMap[inMint].USDPrice
-				res, ok := h.executeBoundTriggerOrder(w, r, token, "trade/solana/triggers/create-recurring", wallet.ID, req, func(pCtx context.Context) (string, func(context.Context) (any, error), error) {
+				res, ok := h.executeBoundTriggerOrder(w, r, token, "trade/solana/triggers/create-recurring", wallet.ID, req, func(pCtx context.Context) (string, bool, func(context.Context) (any, error), error) {
 					plan, pErr := h.store.prepareJupiterRecurringV1Order(
 						pCtx, wallet, inMint, outMint, inDec, req.AmountHuman, req.TotalSlices, req.IntervalSeconds, req.MinPriceUSD, req.MaxPriceUSD, inPx,
 					)
 					if pErr != nil {
-						return "", nil, pErr
+						return "", false, nil, pErr
 					}
-					return plan.txDigest, func(execCtx context.Context) (any, error) {
+					return plan.txDigest, plan.autoAllowed, func(execCtx context.Context) (any, error) {
 						return h.store.executePreparedJupiterOrder(execCtx, plan)
 					}, nil
 				})
@@ -873,7 +877,7 @@ func (h *HTTPHandler) handleSolanaTriggersAPI(w http.ResponseWriter, r *http.Req
 				if cand.Engine == trade.TriggerEngineOnchainJupRecurring {
 					route = "trade/solana/triggers/cancel-recurring:" + cand.ID
 				}
-				_, ok := h.executeBoundTriggerOrder(w, r, token, route, cand.WalletID, map[string]string{"id": cand.ID, "order": cand.OnchainOrderPubkey}, func(pCtx context.Context) (string, func(context.Context) (any, error), error) {
+				_, ok := h.executeBoundTriggerOrder(w, r, token, route, cand.WalletID, map[string]string{"id": cand.ID, "order": cand.OnchainOrderPubkey}, func(pCtx context.Context) (string, bool, func(context.Context) (any, error), error) {
 					var (
 						plan preparedJupiterOrderPlan
 						pErr error
@@ -884,9 +888,9 @@ func (h *HTTPHandler) handleSolanaTriggersAPI(w http.ResponseWriter, r *http.Req
 						plan, pErr = h.store.prepareCancelJupiterTriggerV1Order(pCtx, cand)
 					}
 					if pErr != nil {
-						return "", nil, pErr
+						return "", false, nil, pErr
 					}
-					return plan.txDigest, func(execCtx context.Context) (any, error) {
+					return plan.txDigest, plan.autoAllowed, func(execCtx context.Context) (any, error) {
 						return h.store.executePreparedJupiterOrder(execCtx, plan)
 					}, nil
 				})

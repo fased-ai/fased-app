@@ -123,15 +123,49 @@ describe("wallet-helpers", () => {
     });
     expect(isMiningWalletReady(readyMiner)).toBe(true);
 
-    const trader = sampleWallet({ role: "trading" });
+    const trader = sampleWallet({
+      role: "trading",
+      connections: {
+        ...freshMiner.connections,
+        allowedVenues: ["solana", "hyperliquid"],
+      },
+    });
     expect(isTradingWalletReady(trader)).toBe(false);
     const actPol = buildTradingActivationPolicy(trader, "1", "5");
     const actConn = buildTradingActivationConnections(trader);
     expect(actPol.operations).toContain("jupiter.swap");
+    expect(actPol.operations).toContain("jupiter.triggerV1");
+    expect(actPol.operations).toContain("jupiter.recurringV1");
+    expect(actPol.operations).toContain("solana.nativeTransfer");
+    expect(actPol.allowBridgeDeposits).toBe(true);
+    expect(actPol.autoApproveMaxUsd).toBeGreaterThanOrEqual(1000);
+    expect(actPol.minReserveLamports).toBe("50000000");
     expect(actConn.allowTradeManual).toBe(true);
-    expect(actConn.allowedVenues).toContain("solana");
+    expect(actConn.allowTradeBots).toBe(false);
+    expect(actConn.allowedVenues).toEqual(["solana"]);
     expect(
       isTradingWalletReady({ ...trader, policy: actPol, connections: actConn }),
+    ).toBe(true);
+
+    const agentW = sampleWallet({ role: "agent" });
+    const agentPol = buildTradingActivationPolicy(agentW);
+    const agentConn = buildTradingActivationConnections(agentW);
+    expect(agentPol.solCap.maxPerTxRaw).toBe("250000000");
+    expect(agentPol.solCap.maxDailyRaw).toBe("1000000000");
+    expect(agentPol.operations).toContain("jupiter.triggerV1");
+    expect(agentPol.operations).toContain("jupiter.recurringV1");
+    expect(agentPol.operations).not.toContain("solana.nativeTransfer");
+    expect(agentPol.operations).not.toContain("solana.splTransferChecked");
+    expect(agentPol.allowBridgeDeposits).toBe(false);
+    expect(agentConn.allowTradeManual).toBe(true);
+    expect(agentConn.allowTradeBots).toBe(true);
+    expect(agentConn.allowedVenues).toEqual(["solana"]);
+    expect(
+      isTradingWalletReady({
+        ...agentW,
+        policy: agentPol,
+        connections: agentConn,
+      }),
     ).toBe(true);
   });
 

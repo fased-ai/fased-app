@@ -74,6 +74,7 @@ type Backend interface {
 	SignLighterAuthToken(ctx context.Context, accountID string, deadlineUnixSec int64) (LighterAuthTokenResult, error)
 	AttachExternalWallet(ctx context.Context, custodyMode, name, role, publicKeyB58, primaryRPCURL string) (WalletPublic, error)
 	UpdatePolicy(ctx context.Context, walletID string, next WalletPolicy, confirmLoosen bool, expectedPolicyHash, actor string) (WalletPublic, error)
+	UpdatePolicyAndConnections(ctx context.Context, walletID string, next WalletPolicy, nextConn WalletConnections, confirmLoosen bool, expectedPolicyHash, actor string) (WalletPublic, error)
 	SetFreeze(ctx context.Context, walletID string, frozen bool, reason, actor string) (WalletPublic, error)
 	RenameWallet(ctx context.Context, walletID, name, actor string) (WalletPublic, error)
 	GetGlobalFreeze(ctx context.Context) (GlobalFreezeState, error)

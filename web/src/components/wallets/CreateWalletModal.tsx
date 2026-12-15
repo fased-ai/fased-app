@@ -15,6 +15,7 @@ import type { SolanaWallet, WalletRole, WalletRPCStatus } from "../../wallets";
 import { SolanaRpcPicker } from "./SolanaRpcPicker";
 import {
   clearRpcSecrets,
+  defaultLimitsForRole,
   defaultRpcState,
   resolveRpcUrl,
   rolePlaceholderName,
@@ -27,10 +28,10 @@ import {
 export type CreateModalTab = "create" | "cluster" | "watch" | "restore";
 
 const PURPOSE_CAPABILITY_SUMMARY: Record<string, string> = {
-  mining: "WEN Mining · Auto-reveal, auto-claim & optional Vault sweep",
-  trading: "Solana swaps · Any SPL / Token-2022 token, triggers & bots",
-  agent: "AI & Tasks · Autonomous task execution under spend caps",
-  vault: "Cold storage · Manual approval only & auto-sweep target",
+  mining: "Auto-reveal, auto-claim & optional Vault sweep within round caps",
+  trading: "1-click swaps, limit & DCA orders, DeFi, transfers & private send",
+  agent: "Autonomous AI & Tasks swaps under caps · External transfers off",
+  vault: "Cold storage · Manual owner approval for every withdrawal",
 };
 
 const PURPOSE_CARDS: readonly {
@@ -73,6 +74,8 @@ export function CreateWalletModal({
     name: string;
     role: WalletRole;
     rpcUrl: string;
+    maxPerTxSol?: string;
+    maxDailySol?: string;
   }) => Promise<SolanaWallet | null>;
   onAttachExternal: (req: {
     custody: "watch_only";
@@ -101,6 +104,11 @@ export function CreateWalletModal({
     initialRole === "watch" ? "mining" : initialRole,
   );
   const [name, setName] = useState("");
+  const initLimits = defaultLimitsForRole(
+    initialRole === "watch" ? "mining" : initialRole,
+  );
+  const [maxPerTxSol, setMaxPerTxSol] = useState(initLimits.perTxSol);
+  const [maxDailySol, setMaxDailySol] = useState(initLimits.dailySol);
   const defaultCluster: RpcClusterChoice = initialCluster ?? "mainnet-beta";
   const [clusterTouched, setClusterTouched] = useState(Boolean(initialCluster));
   const [useCustomCreateRpc, setUseCustomCreateRpc] = useState(!hasGlobalRpc);
@@ -147,6 +155,12 @@ export function CreateWalletModal({
       name: name.trim() || rolePlaceholderName(role),
       role,
       rpcUrl,
+      ...(role !== "vault" && role !== "watch"
+        ? {
+            maxPerTxSol: maxPerTxSol.trim(),
+            maxDailySol: maxDailySol.trim(),
+          }
+        : {}),
     });
     setRpcState((p) => clearRpcSecrets(p));
   }
@@ -262,12 +276,16 @@ export function CreateWalletModal({
             <strong>
               {isMining
                 ? t("Ready for WEN Mining?")
-                : t("Ready for Trading & Swaps?")}
+                : createdWallet.role === "agent"
+                  ? t("Ready for AI & Bots?")
+                  : t("Ready for Trading & Swaps?")}
             </strong>
             <span className="wt-wmeta-note">
               {isMining
                 ? "0.5 SOL / round · 5 SOL / day · Auto with limits"
-                : "1 SOL / trade · 5 SOL / day · Auto with limits"}
+                : createdWallet.role === "agent"
+                  ? "0.25 SOL / trade · 1 SOL / day · Swaps & orders only"
+                  : "1 SOL / trade · 5 SOL / day · Swaps, DeFi & transfers"}
             </span>
           </div>
 
@@ -395,6 +413,9 @@ export function CreateWalletModal({
                       aria-pressed={active}
                       onClick={() => {
                         setRole(card.id);
+                        const nextLimits = defaultLimitsForRole(card.id);
+                        setMaxPerTxSol(nextLimits.perTxSol);
+                        setMaxDailySol(nextLimits.dailySol);
                         if (!clusterTouched) {
                           setRpcState((prev) => ({
                             ...prev,
@@ -424,6 +445,31 @@ export function CreateWalletModal({
                 placeholder={rolePlaceholderName(role)}
               />
             </label>
+
+            {role !== "vault" && role !== "watch" && (
+              <div className="wt-limits-pair">
+                <label className="wt-field">
+                  <span>
+                    {role === "mining"
+                      ? t("Max per round (SOL)")
+                      : t("Max per trade (SOL)")}
+                  </span>
+                  <input
+                    value={maxPerTxSol}
+                    onChange={(e) => setMaxPerTxSol(e.target.value)}
+                    placeholder={defaultLimitsForRole(role).perTxSol}
+                  />
+                </label>
+                <label className="wt-field">
+                  <span>{t("Daily limit (SOL)")}</span>
+                  <input
+                    value={maxDailySol}
+                    onChange={(e) => setMaxDailySol(e.target.value)}
+                    placeholder={defaultLimitsForRole(role).dailySol}
+                  />
+                </label>
+              </div>
+            )}
 
             {renderRpcSection(
               useCustomCreateRpc,

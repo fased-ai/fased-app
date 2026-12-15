@@ -323,6 +323,22 @@ func (s *Service) UpdateConnections(ctx context.Context, walletID string, rawCon
 	return s.getWalletLocked(ctx, cur.ID)
 }
 
+// UpdatePolicyAndConnections validates role-scoped connections first and then applies
+// both policy and connections updates cleanly under a single owner authorization.
+func (s *Service) UpdatePolicyAndConnections(ctx context.Context, walletID string, next WalletPolicy, rawConn WalletConnections, confirmLoosen bool, expectedPolicyHash, actor string) (WalletPublic, error) {
+	cur, err := s.GetWallet(ctx, walletID)
+	if err != nil {
+		return WalletPublic{}, err
+	}
+	if _, err := ValidateConnectionsForRole(cur.Role, rawConn); err != nil {
+		return WalletPublic{}, err
+	}
+	if _, err := s.UpdatePolicy(ctx, walletID, next, confirmLoosen, expectedPolicyHash, actor); err != nil {
+		return WalletPublic{}, err
+	}
+	return s.UpdateConnections(ctx, walletID, rawConn, actor)
+}
+
 const fallbackSOLPriceUSD = 250.0
 
 // effectiveSOLPriceUSD returns the live SOL/USD price for policy USD cap checks,

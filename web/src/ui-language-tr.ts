@@ -4077,4 +4077,23 @@ export const trCopy: Record<string, string> = {
   "Options Levels": "Opsiyon Seviyeleri",
   "Move SL to breakeven": "SL'yi başabaş noktasına taşı",
   "Cancel order": "Emri iptal et",
+  "Auto-reveal, auto-claim & optional Vault sweep within round caps":
+    "Tur limitleri dahilinde otomatik açma, talep ve isteğe bağlı kasa aktarımı",
+  "1-click swaps, limit & DCA orders, DeFi, transfers & private send":
+    "Tek tıkla takas, limit ve DCA emirleri, DeFi, transfer ve gizli gönderim",
+  "Autonomous AI & Tasks swaps under caps · External transfers off":
+    "Limitler dahilinde otonom YZ ve görev takasları · Dış transferler kapalı",
+  "Cold storage · Manual owner approval for every withdrawal":
+    "Soğuk depolama · Her çekim için manuel sahip onayı",
+  "Ready for AI & Bots?": "YZ ve Botlar için hazır mı?",
+  "AI & Automation": "YZ ve Otomasyon",
+  "Activate for AI & Bots": "YZ ve Botlar için etkinleştir",
+  "Allow Tasks & Bots": "Görevlere ve Botlara izin ver",
+  "Swaps & orders only": "Yalnızca takaslar ve emirler",
+  "Swaps, DeFi & transfers": "Takaslar, DeFi ve transferler",
+  "Allow instant swaps, limit/trigger, and recurring DCA orders":
+    "Anlık takaslara, limit/tetik ve yinelenen DCA emirlerine izin ver",
+  "Mainnet Signing (Global)": "Mainnet İmzalama (Genel)",
+  "Unlocks real Mainnet signing for all Solana, EVM & API wallets.":
+    "Tüm Solana, EVM ve API cüzdanları için gerçek Mainnet imzalamasını açar.",
 };

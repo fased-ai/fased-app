@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import {
   Activity,
   ArrowLeftRight,
@@ -139,6 +146,8 @@ export function VenueAccountsPanel({
   runWithStepUp,
   onChanged,
   onOpenBridge,
+  onError,
+  onNotice,
 }: {
   core: CoreRequestOnly;
   accounts: VenueAccountPublic[];
@@ -146,6 +155,8 @@ export function VenueAccountsPanel({
   runWithStepUp?: RunWithStepUpFn;
   onChanged: (next: VenueAccountPublic[]) => void;
   onOpenBridge: (acct?: VenueAccountPublic) => void;
+  onError?: (msg: string) => void;
+  onNotice?: (msg: string) => void;
 }) {
   const inspectorRef = useRef<HTMLElement>(null);
   const hlAccounts = useMemo(
@@ -201,8 +212,26 @@ export function VenueAccountsPanel({
   const [mainnetLive, setMainnetLive] = useState<MainnetLiveStatus | null>(
     null,
   );
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [error, setErrorState] = useState("");
+  const addingRef = useRef(adding);
+  addingRef.current = adding;
+  const setError = useCallback(
+    (msg: string) => {
+      if (addingRef.current) {
+        setErrorState(msg);
+      } else {
+        setErrorState("");
+        if (msg.trim()) onError?.(msg);
+      }
+    },
+    [onError],
+  );
+  const setNotice = useCallback(
+    (msg: string) => {
+      if (msg.trim()) onNotice?.(msg);
+    },
+    [onNotice],
+  );
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
   const [renaming, setRenaming] = useState(false);
@@ -2153,9 +2182,6 @@ export function VenueAccountsPanel({
         ) : isLighterAccount(selected) ? (
           <>
             <section className="wt-wmain" aria-label={selected.name}>
-              {error && <div className="wt-notice-err">{error}</div>}
-              {notice && <div className="wt-notice-ok">{notice}</div>}
-
               {(() => {
                 const ltrNonceEntry = lighterNonceCache[selected.id];
                 const ltrNonce = ltrNonceEntry?.status;
@@ -2781,9 +2807,6 @@ export function VenueAccountsPanel({
         ) : (
           <>
             <section className="wt-wmain" aria-label={selected.name}>
-              {error && <div className="wt-notice-err">{error}</div>}
-              {notice && <div className="wt-notice-ok">{notice}</div>}
-
               <div className="wt-wpanel wt-whero">
                 <div className="wt-whero-top">
                   <div className="wt-whero-id">

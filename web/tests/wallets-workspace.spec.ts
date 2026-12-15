@@ -622,7 +622,10 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       .getByRole("button", { name: "Confirm", exact: true })
       .click();
     await expect(confirmDialog).toBeHidden();
-    await expect(page.locator(".wt-notice-err").first()).toBeVisible();
+    await expect(page.locator(".f-ntf-toast.is-error").first()).toBeVisible();
+    await expect(page.locator(".wt-wallets-body > .wt-notice-err")).toHaveCount(
+      0,
+    );
     await expect(controls.getByLabel("RPC URL", { exact: true })).toHaveValue(
       failingRpcUrl,
     );
@@ -642,8 +645,11 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       .getByRole("button", { name: "Confirm", exact: true })
       .click();
     await expect(confirmDialog).toBeHidden();
-    await expect(page.locator(".wt-notice-ok").first()).toContainText(
-      "RPC updated",
+    await expect(
+      page.locator(".f-ntf-toast").filter({ hasText: "RPC updated" }).first(),
+    ).toBeVisible();
+    await expect(page.locator(".wt-wallets-body > .wt-notice-ok")).toHaveCount(
+      0,
     );
     await expect(controls).toContainText("Custom");
 
@@ -693,25 +699,39 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       .getByRole("button", { name: "Clear & Close", exact: true })
       .click();
 
-    // 6. Create a Trading wallet inheriting Default RPC automatically, verify All Wallets rollup & Trading & Agents controls.
+    // 6. Create a Trading wallet inheriting Default RPC automatically, auto-activating in 1 step, and verify clean Solana-only Trading & Agents controls.
     await page.getByRole("button", { name: "New", exact: true }).click();
     await createDialog
       .getByRole("button", { name: "Trading", exact: true })
       .click();
     await createDialog.getByLabel("Wallet name").fill("Main Trader");
+    await expect(createDialog.getByLabel("Max per trade (SOL)")).toHaveValue(
+      "1",
+    );
+    await expect(createDialog.getByLabel("Daily limit (SOL)")).toHaveValue("5");
     await expect(createDialog).toContainText("Default RPC");
     await createDialog
       .getByRole("button", { name: "Create Wallet", exact: true })
       .click();
 
     await expect(createDialog).toBeHidden();
+    await expect(confirmDialog).toBeVisible();
+    await confirmDialog
+      .getByLabel("Owner password", { exact: true })
+      .fill(fixturePassword);
+    await confirmDialog
+      .getByRole("button", { name: "Confirm", exact: true })
+      .click();
     await expect(confirmDialog).toBeHidden();
     await expect(
       page.getByRole("heading", { name: "Main Trader", level: 2, exact: true }),
     ).toBeVisible();
     await expect(overview).toContainText("Trading & Agents");
-    await expect(overview).toContainText("Manual Trading");
-    await expect(overview).toContainText("Hyperliquid");
+    await expect(overview).toContainText("Ready to trade");
+    await expect(overview).toContainText("Allow Tasks & Bots");
+    await expect(overview).not.toContainText("Manual Trading");
+    await expect(overview).not.toContainText("Allowed Trading Venues");
+    await expect(overview).not.toContainText("Hyperliquid");
     await ensureControlsVisible();
     await expect(
       controls.getByLabel("Automatic (Policy-Capped)", { exact: true }),
@@ -1710,7 +1730,9 @@ test("PR 5H.2 Lighter API wallet onboarding, L1 lookup, key registration, rotati
 
   // 4. Test & Sync live connection.
   await page.getByTestId("lighter-test-btn").click();
-  await expect(page.locator(".wt-notice-ok")).toContainText("Lighter");
+  await expect(
+    page.locator(".f-ntf-toast").filter({ hasText: "Lighter" }).first(),
+  ).toBeVisible();
 
   // 5. Rotate L2 key (resets registered status cleanly with step-up).
   const initialPubText = await page
@@ -1718,7 +1740,9 @@ test("PR 5H.2 Lighter API wallet onboarding, L1 lookup, key registration, rotati
     .innerText();
   await page.getByTestId("lighter-rotate-key-btn").click();
   await confirmStepUp();
-  await expect(page.locator(".wt-notice-ok")).toContainText("Rotated");
+  await expect(
+    page.locator(".f-ntf-toast").filter({ hasText: "Rotated" }).first(),
+  ).toBeVisible();
   const rotatedPubText = await page
     .getByTestId("lighter-pubkey-copy")
     .innerText();
@@ -1732,7 +1756,9 @@ test("PR 5H.2 Lighter API wallet onboarding, L1 lookup, key registration, rotati
   }
   await page.getByRole("button", { name: "Save limits", exact: true }).click();
   await confirmStepUp();
-  await expect(page.locator(".wt-notice-ok")).toContainText("Limits saved");
+  await expect(
+    page.locator(".f-ntf-toast").filter({ hasText: "Limits saved" }).first(),
+  ).toBeVisible();
 
   await page.getByRole("button", { name: "Remove", exact: true }).click();
   await page
