@@ -348,6 +348,7 @@ jobs:
   assemble-release:
     if: github.ref == 'refs/heads/main' && github.repository == 'fased-ai/fased-app' && github.repository_id == '1426211857' && github.repository_owner_id == '279582504'
     needs: [cli-archives, desktop-installers, installer-host-smoke]
+    environment: release
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
