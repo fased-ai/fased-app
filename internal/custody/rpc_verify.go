@@ -205,14 +205,30 @@ func isBlockhashNotFoundPreflight(err error) bool {
 	return strings.Contains(strings.ToLower(re.Message), "blockhash not found")
 }
 
+type miningReviewKey struct{}
+
 func rpcJSONCall(ctx context.Context, transport http.RoundTripper, rpcURL, method string, params any, resultOut any) (int64, error) {
+	// Bound the entire retry loop per provider. A stalled primary must
+	// leave the caller time for its pinned backup and the remaining checks.
+	if ctx.Value(miningReviewKey{}) == true && method != "sendTransaction" {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		budget := 4 * time.Second
+		if deadline, ok := ctx.Deadline(); ok {
+			budget = min(budget, time.Until(deadline)/2)
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, budget)
+		defer cancel()
+	}
 	if transport == nil {
 		transport = getPooledRPCTransport(rpcURL)
 	}
 	sc := rpcScopeFromContext(ctx)
 	hostOnly := sanitizedRPCHostOnly(rpcURL)
 	if sc != nil && sc.rt != nil {
-		if sc.rt.checkQuota != nil {
+		if sc.rt.checkQuota != nil && miningGate(ctx) == nil {
 			if qErr := sc.rt.checkQuota(hostOnly, method); qErr != nil {
 				return 0, qErr
 			}
@@ -259,7 +275,9 @@ func rpcJSONCall(ctx context.Context, transport http.RoundTripper, rpcURL, metho
 			return 0, sanitizeRPCError(rErr, rpcURL)
 		}
 		req.Header.Set("Content-Type", "application/json")
-		recordRPCUsageFromContext(ctx, rpcURL, method, params)
+		if err := recordRPCUsageFromContext(ctx, rpcURL, method, params); err != nil {
+			return 0, err
+		}
 		start := time.Now()
 		resp, doErr := client.Do(req)
 		if doErr != nil {
@@ -501,14 +519,35 @@ func VerifyAndPinRPC(ctx context.Context, transport http.RoundTripper, primaryUR
 }
 
 func simulateRPCMessage(ctx context.Context, transport http.RoundTripper, rpcURL string, unsignedPacket []byte) (bool, string) {
-	b64 := base64.StdEncoding.EncodeToString(unsignedPacket)
+	detail, err := simulatePacket(ctx, transport, rpcURL, unsignedPacket)
+	if err != nil {
+		return false, err.Error()
+	}
+	return detail == "", detail
+}
+
+func simulateMiningReview(ctx context.Context, transport http.RoundTripper, creds sealedRPCPayload, packet []byte) (bool, string) {
+	detail, err := simulatePacket(ctx, transport, creds.PrimaryURL, packet)
+	// Only retry a failed RPC. Never bypass a program rejection or re-send a
+	// transaction. Both unsigned simulations share one metered request scope.
+	if err != nil && !isPreflightRejectedError(err) && ctx.Err() == nil && strings.TrimSpace(creds.FallbackURL) != "" &&
+		sanitizedRPCHostOnly(creds.PrimaryURL) != sanitizedRPCHostOnly(creds.FallbackURL) {
+		detail, err = simulatePacket(ctx, transport, creds.FallbackURL, packet)
+	}
+	if err != nil {
+		return false, err.Error()
+	}
+	return detail == "", detail
+}
+
+func simulatePacket(ctx context.Context, transport http.RoundTripper, rpcURL string, unsignedPacket []byte) (string, error) {
 	var out struct {
 		Value struct {
-			Err any `json:"err"`
+			Err json.RawMessage `json:"err"`
 		} `json:"value"`
 	}
 	_, err := rpcJSONCall(ctx, transport, rpcURL, "simulateTransaction", []any{
-		b64,
+		base64.StdEncoding.EncodeToString(unsignedPacket),
 		map[string]any{
 			"encoding":   "base64",
 			"sigVerify":  false,
@@ -516,13 +555,15 @@ func simulateRPCMessage(ctx context.Context, transport http.RoundTripper, rpcURL
 		},
 	}, &out)
 	if err != nil {
-		return false, err.Error()
+		return "", err
 	}
-	if out.Value.Err != nil {
-		b, _ := json.Marshal(out.Value.Err)
-		return false, string(b)
+	if len(out.Value.Err) == 0 {
+		return "", errors.New("missing simulation result")
 	}
-	return true, ""
+	if string(out.Value.Err) != "null" {
+		return string(out.Value.Err), nil
+	}
+	return "", nil
 }
 
 const (
@@ -1584,24 +1625,40 @@ func fetchTokenProgramBalancesRPC(ctx context.Context, transport http.RoundTripp
 			} `json:"account"`
 		} `json:"value"`
 	}
+	options := map[string]string{"encoding": "jsonParsed"}
+	if isRemovalBalance(ctx) {
+		options["commitment"] = "finalized"
+	}
 	if _, err := rpcJSONCall(ctx, transport, rpcURL, "getTokenAccountsByOwner", []any{
 		ownerPubkey,
 		map[string]string{"programId": programID},
-		map[string]string{"encoding": "jsonParsed"},
+		options,
 	}, &out); err != nil {
 		return nil, err
+	}
+	if isRemovalBalance(ctx) && out.Value == nil {
+		return nil, errors.New("token account list missing")
 	}
 	byMint := make(map[string]*TokenBalance)
 	for _, item := range out.Value {
 		info := item.Account.Data.Parsed.Info
 		if info.Mint == "" {
+			if isRemovalBalance(ctx) {
+				return nil, errors.New("token mint missing")
+			}
 			continue
 		}
 		amt, pErr := strconv.ParseUint(strings.TrimSpace(info.TokenAmount.Amount), 10, 64)
+		if pErr != nil && isRemovalBalance(ctx) {
+			return nil, pErr
+		}
 		if pErr != nil || (!includeZero && amt == 0) {
 			continue
 		}
 		if cur, ok := byMint[info.Mint]; ok {
+			if isRemovalBalance(ctx) && amt > ^uint64(0)-cur.AmountRaw {
+				return nil, errors.New("invalid token balance")
+			}
 			cur.AmountRaw += amt
 			cur.AmountHuman = FormatRawAmount(cur.AmountRaw, cur.Decimals)
 		} else {
@@ -1648,6 +1705,9 @@ func fetchSPLBalancesRPCWithOptions(ctx context.Context, transport http.RoundTri
 		t22Tokens, t22Err = fetchTokenProgramBalancesRPC(ctx, transport, rpcURL, ownerPubkey, SolanaToken2022, "token-2022", includeZero)
 	}()
 	wg.Wait()
+	if isRemovalBalance(ctx) && (splErr != nil || t22Err != nil) {
+		return nil, errors.New("both token programs must be verified")
+	}
 	if splErr != nil && t22Err != nil {
 		return nil, splErr
 	}

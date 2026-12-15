@@ -1,3 +1,4 @@
+import { miningPulse } from "./mine-chart-bars";
 import { describe, expect, it } from "vitest";
 import { encodeQrSvgPath } from "./mine-qr-svg";
 import {
@@ -99,4 +100,23 @@ describe("PR #414 WEN Mine parity utilities", () => {
     expect(openScheduleStartMs(slotStart + 509_999)).toBe(slotStart);
     expect(openScheduleStartMs(slotStart + 510_000)).toBe(slotStart + 600_000);
   });
+});
+
+it("counts exact 10m moves at WEN boundaries and skips missing samples", () => {
+  const bars = [
+    { time: 600, close: 10000 },
+    { time: 1200, close: 10005 },
+    { time: 2100, close: 10030 },
+  ];
+  expect(miningPulse(bars, [], 15, 5, 20)).toEqual({
+    pcts: [0, 0, 0, 100, 0],
+    sampleCount: 1,
+  });
+  expect(miningPulse([], [], 15, 5, 20)).toEqual({
+    pcts: [0, 0, 0, 0, 0],
+    sampleCount: 0,
+  });
+  expect(
+    miningPulse([], [{ range: 0 }, { range: 1 }, { range: 4 }], 15, 5, 20),
+  ).toEqual({ pcts: [0, 50, 0, 0, 50], sampleCount: 2 });
 });

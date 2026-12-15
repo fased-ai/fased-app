@@ -5,6 +5,8 @@ import {
   buildTradingActivationConnections,
   buildTradingActivationPolicy,
   defaultRpcState,
+  clearRpcSecrets,
+  rpcBackupError,
   detectClusterFromUrl,
   encodeQrMatrix,
   isMiningWalletReady,
@@ -329,4 +331,30 @@ describe("wallet-helpers", () => {
       tone: "info",
     });
   });
+});
+
+it("keeps Solana backup settings explicit and clears both endpoint secrets", () => {
+  const primary = {
+    ...defaultRpcState("devnet"),
+    customUrl: "https://devnet.a.invalid/key",
+  };
+  const saved = "https://devnet.b.invalid";
+  expect(rpcBackupError(primary)).toBeNull();
+  expect(rpcBackupError(primary, saved)).toMatch(/confirm removal/);
+  expect(rpcBackupError({ ...primary, removeBackup: true }, saved)).toBeNull();
+  expect(
+    rpcBackupError({ ...primary, backupUrl: "https://devnet.a.invalid/other" }),
+  ).toMatch(/different host/);
+  expect(
+    rpcBackupError({ ...primary, backupUrl: "https://mainnet.b.invalid/" }),
+  ).toMatch(/same network/);
+  const backupOnly = { ...defaultRpcState("devnet"), backupUrl: saved };
+  expect(rpcBackupError(backupOnly, "", primary.customUrl)).toBeNull();
+  expect(rpcBackupError(backupOnly, "", saved)).toMatch(/different host/);
+  expect(rpcBackupError(backupOnly, "", "https://mainnet.a.invalid")).toMatch(
+    /same network/,
+  );
+  const pair = { ...primary, backupUrl: saved + "/private" };
+  expect(rpcBackupError(pair, saved)).toBeNull();
+  expect(clearRpcSecrets(pair)).toEqual(defaultRpcState("devnet"));
 });

@@ -108,6 +108,8 @@ export interface RpcFieldState {
   provider: RpcProviderChoice;
   heliusInput: string;
   customUrl: string;
+  backupUrl?: string;
+  removeBackup?: boolean;
 }
 
 export function defaultRpcState(
@@ -118,7 +120,38 @@ export function defaultRpcState(
 }
 
 export function clearRpcSecrets(state: RpcFieldState): RpcFieldState {
-  return { ...state, heliusInput: "", customUrl: "" };
+  return defaultRpcState(state.cluster, state.provider);
+}
+
+export function rpcBackupError(
+  state: RpcFieldState,
+  existing?: string,
+  savedPrimary?: string,
+): string | null {
+  const backup = state.backupUrl?.trim();
+  if (!backup)
+    return existing && !state.removeBackup
+      ? "Re-enter the backup URL or confirm removal."
+      : null;
+  const primary = resolveRpcUrl(state) || savedPrimary || "";
+  try {
+    const url = new URL(backup);
+    if (
+      !["http:", "https:"].includes(url.protocol) ||
+      url.username ||
+      url.password
+    )
+      return "Enter a valid backup RPC URL.";
+    if (url.origin === new URL(primary).origin)
+      return "Use a different host for the backup RPC.";
+    const network = detectClusterFromUrl(new URL(primary).hostname);
+    const other = detectClusterFromUrl(url.hostname);
+    if (network && other && network !== other)
+      return "Both RPCs must use the same network.";
+  } catch {
+    return "Check both RPC URLs.";
+  }
+  return null;
 }
 
 export function normalizeClusterChoice(cluster?: string): RpcClusterChoice {

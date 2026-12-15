@@ -540,7 +540,7 @@ func (e *Engine) Tick(ctx context.Context) {
 	if e == nil || !e.HasActiveTasks(ctx) || e.killBlocked(ctx) {
 		return
 	}
-	tasks, err := e.store.ListTasks(ctx, TaskFilter{Status: StatusActive, Limit: 200})
+	tasks, err := e.store.scheduledTasks(ctx)
 	if err != nil {
 		return
 	}
@@ -598,7 +598,7 @@ func (e *Engine) EmitEvent(ctx context.Context, topic, payloadJSON string) int {
 	if cleanTopic == "" {
 		return 0
 	}
-	tasks, err := e.store.ListTasks(ctx, TaskFilter{Status: StatusActive, Limit: 200})
+	tasks, err := e.store.scheduledTasks(ctx)
 	if err != nil {
 		return 0
 	}
@@ -671,6 +671,9 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 	}
 	if t.Status == StatusKilled {
 		return TaskRun{}, errors.New("task is killed")
+	}
+	if t.GoalDomain == GoalMining && t.ApprovalPolicy == ApprovalAuto && t.Status != StatusActive {
+		return TaskRun{}, errors.New("automatic mining task is not active")
 	}
 	if t.Tainted && (t.HasLiveWalletBinding() || t.ApprovalPolicy == ApprovalAuto) {
 		reason := "tainted task blocked from live or autonomous execution until reviewed"

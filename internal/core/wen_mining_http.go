@@ -204,8 +204,7 @@ func (s *Store) wenMiningEngine() (*wenmining.Engine, error) {
 		FixtureMode:          isFixture,
 		RequireActivation:    !isFixture,
 		DefaultDevnetProfile: defProfile,
-		OnRPCUsage:           s.recordSolanaRPCUsage,
-		CheckRPCQuota:        s.checkSolanaRPCQuota,
+		MiningRPCGate:        s.beginMiningRPC,
 		ResolveSolanaRPC:     s.resolveSolanaRPC,
 	})
 	if err != nil {
@@ -458,6 +457,23 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 		}
 		writeJSON(w, 200, eng.GetManifestStatus(ctx))
 
+	case rel == "oracle/history":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		slot, err := strconv.ParseUint(r.URL.Query().Get("round"), 10, 64)
+		if err != nil {
+			writeError(w, 400, "invalid round")
+			return
+		}
+		rows, err := eng.OracleHistory(ctx, r.URL.Query().Get("cluster"), slot)
+		if err != nil {
+			writeError(w, 503, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"round": strconv.FormatUint(slot, 10), "reports": rows})
+
 	case rel == "oracle":
 		if r.Method != http.MethodGet {
 			writeError(w, 405, "method not allowed")
@@ -545,6 +561,26 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 			return
 		}
 		writeJSON(w, 200, resp)
+
+	case rel == "funding":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		q := r.URL.Query()
+		slot, parseErr := strconv.ParseUint(q.Get("roundSlot"), 10, 53)
+		legs, _ := strconv.Atoi(q.Get("legs"))
+		rounds, _ := strconv.Atoi(q.Get("rounds"))
+		if parseErr != nil || slot == 0 {
+			writeError(w, 400, "invalid funding round")
+			return
+		}
+		quote, err := eng.Funding(ctx, q.Get("cluster"), q.Get("walletId"), slot, legs, rounds)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, quote)
 
 	case rel == "portfolio":
 		if r.Method != http.MethodGet {
@@ -1014,6 +1050,21 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 				writeError(w, 500, lErr.Error())
 				return
 			}
+			if r.URL.Query().Has("entrySlot") {
+				slot, err := strconv.ParseUint(r.URL.Query().Get("entrySlot"), 10, 53)
+				cluster := r.URL.Query().Get("cluster")
+				if err != nil || slot == 0 || (cluster != "devnet" && cluster != "mainnet-beta") {
+					writeError(w, 400, "invalid mining activity scope")
+					return
+				}
+				activity, err := eng.WalletRoundActivity(ctx, cluster, r.URL.Query().Get("walletId"), slot)
+				if err != nil {
+					writeError(w, 500, "mining activity unavailable")
+					return
+				}
+				writeJSON(w, 200, map[string]any{"sessions": list, "activity": activity})
+				return
+			}
 			writeJSON(w, 200, map[string]any{"sessions": list})
 		case http.MethodPost:
 			if !h.v2Mutation(w, r, token, true) {
@@ -1023,11 +1074,11 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 			if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
 				return
 			}
-			if wenmining.IsAutoSessionMode(in.Mode) {
-				if hasPW, _ := h.store.hasPassword(ctx); hasPW {
-					if _, ok := h.requireStepUpCtx(w, r, token, "mining-session", nonEmpty(in.WalletID, "session")); !ok {
-						return
-					}
+			// A hash requests policy authorization. CreateSession checks the current
+			// signer wallet and binds the schedule before it can wake the keeper.
+			if wenmining.IsAutoSessionMode(in.Mode) && in.SessionPolicyHash == "" {
+				if _, ok := h.requireStepUpCtx(w, r, token, "mining-session", nonEmpty(in.WalletID, "session")); !ok {
+					return
 				}
 			}
 			sess, sErr := eng.CreateSession(ctx, in)

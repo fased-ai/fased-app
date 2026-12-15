@@ -247,7 +247,7 @@ func TestWave3MiningVaultSweepExecutesCustodySweep(t *testing.T) {
 		t.Fatalf("expected vaultSweep.actionTaken=wallet_auto_sweep_preview, got %+v", manualPayload.VaultSweep)
 	}
 
-	// 2. Auto approval executes both Self-Keeper sweep and custody Vault sweep.
+	// 2. Auto approval executes the bound wallet’s custody sweep only.
 	autoOut, err := srv.Store.runTaskDomain(ctx, tasks.Task{
 		ID:             "tsk-mine-sweep-auto",
 		TemplateID:     "tpl-mining-vault-sweep",

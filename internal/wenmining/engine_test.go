@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -87,7 +88,7 @@ func TestPresetsCurveReversalAndEngineLifecycle(t *testing.T) {
 			Asset:       "solana:native",
 			Symbol:      "SOL",
 			Decimals:    9,
-			MaxPerTxRaw: 50_000_000,
+			MaxPerTxRaw: 70_000_000, // Room for fees above the 0.05 SOL allocation.
 			MaxDailyRaw: 200_000_000,
 		},
 		Mining: &custody.MiningPolicy{
@@ -126,17 +127,21 @@ func TestPresetsCurveReversalAndEngineLifecycle(t *testing.T) {
 		t.Fatalf("expected ErrPolicyDenied on mainnet commit, got %v", err)
 	}
 
+	// The 5% Center legs cannot be funded by 0.02 SOL. Never silently reassign them.
+	if _, led, err := eng.SubmitCommit(ctx, CommitRequest{WalletID: mineW.ID, Cluster: "devnet", AmountSOL: 0.02, StrategyID: "center", Autonomous: true, TaskID: "tsk-small"}); err == nil || led != nil || !strings.Contains(err.Error(), "minimum") {
+		t.Fatalf("small Center allocation: %v", err)
+	}
 	// Devnet autonomous commit + claim + session lifecycle succeed.
 	rev, led, err := eng.SubmitCommit(ctx, CommitRequest{
 		WalletID:   mineW.ID,
 		Cluster:    "devnet",
-		AmountSOL:  0.02,
-		StrategyID: "center",
+		AmountSOL:  0.05,
+		StrategyID: "wide",
 		Autonomous: true,
 		TaskID:     "tsk-mine-auto",
 	})
 	if err != nil || led == nil || led.State != custody.LedgerConfirmed || rev.Operation != custody.MiningOpCommit {
-		t.Fatalf("Devnet auto commit failed: rev=%+v led=%+v err=%v", rev, led, err)
+		t.Fatalf("Devnet auto commit failed: err=%v operation=%s", err, rev.Operation)
 	}
 
 	_, claimLed, err := eng.SubmitClaim(ctx, ClaimRequest{
@@ -692,5 +697,34 @@ func TestSavedStrategyRulesAndZeroLookaheadSimulation(t *testing.T) {
 	}
 	if sim.SatPer001SOL <= 0 {
 		t.Fatalf("expected positive SatPer001SOL, got %+v", sim)
+	}
+}
+
+func TestMiningSessionBindsReviewedVersion(t *testing.T) {
+	ctx := t.Context()
+	e, err := NewEngine(Config{DataDir: t.TempDir(), FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	saved, err := e.SaveStrategy(ctx, SavedStrategy{Name: "Review", Buckets: BuiltInPresetWeights["wide"]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := SessionRecord{Mode: "auto", Cluster: "devnet", StrategyID: saved.ID, PerRoundSOL: 0.06, StrategyVersion: saved.UpdatedAt}
+	sess, err := e.CreateSession(ctx, in)
+	if err != nil || sess.StrategyVersion != saved.UpdatedAt || BucketsFromCurve(sess.Curve) != saved.Buckets {
+		t.Fatalf("session version %d: %v", sess.StrategyVersion, err)
+	}
+	saved.Name = "Edited"
+	updated, err := e.SaveStrategy(ctx, saved)
+	if err != nil || updated.UpdatedAt <= saved.UpdatedAt {
+		t.Fatal("version did not advance", err)
+	}
+	if _, err := e.CreateSession(ctx, in); err == nil {
+		t.Fatal("stale approval accepted")
+	}
+	if !commitResultUncertain(ctx, custody.LedgerEntry{}, fmt.Errorf("signer connection lost")) {
+		t.Fatal("unresolved submission can be retried")
 	}
 }

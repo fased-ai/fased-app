@@ -220,6 +220,7 @@ func TestBTCUSDFeedKrakenPrimaryFailoverCoinbaseAndFailback(t *testing.T) {
 	}
 
 	// 2. Drop Kraken WS -> verify automatic failover to Coinbase WS without volume spike.
+	dropAt := time.Now()
 	krakenAllow.Store(false)
 	deadline2 := time.After(5 * time.Second)
 	gotCoinbase := false
@@ -234,6 +235,31 @@ func TestBTCUSDFeedKrakenPrimaryFailoverCoinbaseAndFailback(t *testing.T) {
 			}
 		case <-deadline2:
 			t.Fatalf("timed out waiting for Coinbase WS failover; snap=%+v", feed.Snapshot())
+		}
+	}
+
+	t.Logf("simulated Kraken silence to Coinbase: %v", time.Since(dropAt))
+	// Require a tick from a new primary connection, not a cached Kraken frame.
+	restoreAt := time.Now()
+	krakenAllow.Store(true)
+	restored := time.NewTimer(6 * time.Second)
+	defer restored.Stop()
+recoverPrimary:
+	for {
+		select {
+		case tk, ok := <-subCh:
+			if !ok {
+				t.Fatal("feed closed during recovery")
+			}
+			if tk.ActiveFeed == VenueKraken && !tk.Stale && tk.QuoteAtMs >= restoreAt.UnixMilli() {
+				if tk.Bar10s != nil && tk.Bar10s.Volume > 100 {
+					t.Fatal("volume spike on return to primary")
+				}
+				t.Logf("simulated primary restoration to fresh Kraken tick: %v", time.Since(restoreAt))
+				break recoverPrimary
+			}
+		case <-restored.C:
+			t.Fatal("did not return to a fresh Kraken quote")
 		}
 	}
 
@@ -369,5 +395,36 @@ func TestPRS3bBTCUSDFeedBackfillSingleWriteAnd48hRetention(t *testing.T) {
 	feed.flushDirtyBars(context.Background())
 	if pruneCalls.Load() != firstPrunes {
 		t.Fatalf("expected hourly DB prune gate to suppress repeat PruneBefore calls (%d -> %d)", firstPrunes, pruneCalls.Load())
+	}
+}
+
+func TestBTCUSDRejectsLateFailoverAndInvalidBooks(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	feed := NewBTCUSDFeed(BTCUSDFeedConfig{Now: func() time.Time { return now }, WSFreshnessWindow: 5 * time.Second, RESTFreshnessWin: 10 * time.Second})
+	defer feed.Close()
+	at := now.UnixMilli()
+	if !feed.ingestTick(usdTickInput{feed: VenueCoinbase, bid: 99999, ask: 100001, tsMs: at}) {
+		t.Fatal("valid quote rejected")
+	}
+	now = now.Add(6 * time.Second)
+	for _, in := range []usdTickInput{
+		{feed: VenueKraken, price: 90000, tsMs: at},
+		{feed: "bitstamp-rest", price: 90000, tsMs: at - 1000},
+		{feed: VenueKraken, price: 90000, bid: 91000, ask: 89000, tsMs: now.UnixMilli()},
+		{feed: VenueKraken, price: 90000, bid: 89000, ask: 91000, tsMs: now.UnixMilli()},
+		{feed: VenueKraken, price: 90000, tsMs: now.Add(time.Minute).UnixMilli()},
+	} {
+		if feed.ingestTick(in) {
+			t.Errorf("accepted bad or delayed tick %+v", in)
+		}
+	}
+	if feed.liveQuote != 100000 || feed.krakenLastTickMs != 0 || feed.quoteAtMs != at {
+		t.Fatal("late frame replaced market or refreshed watchdog")
+	}
+	if stale, _ := feed.freshnessLocked(); !stale {
+		t.Fatal("old quote restored as live")
+	}
+	if !feed.ingestTick(usdTickInput{feed: VenueKraken, price: 100010, tsMs: now.UnixMilli()}) {
+		t.Fatal("failed to recover on valid frame")
 	}
 }

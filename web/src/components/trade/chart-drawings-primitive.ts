@@ -1,3 +1,4 @@
+import { createTaskLabelLayout } from "./task-chart-overlays";
 import type {
   IPrimitivePaneRenderer,
   IPrimitivePaneView,
@@ -62,6 +63,27 @@ export interface ChartAiRangeSelection {
   startTime: number;
   endTime: number;
 }
+
+export interface ChartMarketOverlay {
+  draw(input: {
+    ctx: CanvasRenderingContext2D;
+    w: number;
+    h: number;
+    x: (time: number) => number | null;
+    y: (price: number) => number | null;
+    colors: OverlayTheme;
+    positions: boolean;
+    orders: boolean;
+    closed: boolean;
+  }): void;
+  click(x: number, y: number): boolean;
+}
+export type ChartMarketLayer = {
+  overlay: ChartMarketOverlay;
+  positions: boolean;
+  orders: boolean;
+  closed: boolean;
+};
 
 export interface ChartDrawingsOverlayState {
   drawings: ChartDrawing[];
@@ -274,6 +296,14 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
     formatPrice: (p) => p.toFixed(2),
   };
   private readonly view: IPrimitivePaneView;
+  private marketLayer?: ChartMarketLayer;
+  setMarketLayer(layer?: ChartMarketLayer) {
+    this.marketLayer = layer;
+    this.repaint();
+  }
+  clickMarketLabel(x: number, y: number) {
+    return this.marketLayer?.overlay.click(x, y) ?? false;
+  }
 
   constructor() {
     const self = this;
@@ -1379,7 +1409,7 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
 
           // 6. Render Active Trading Task decision pins & grid ladders.
           if (st.taskOverlays && st.taskOverlays.length > 0) {
-            let stackXOffset = 0;
+            const placeLabel = createTaskLabelLayout(w);
             for (const tk of st.taskOverlays) {
               if (tk.gridLevels && tk.gridLevels.length > 0) {
                 for (let gi = 0; gi < tk.gridLevels.length; gi += 1) {
@@ -1433,32 +1463,32 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
                 : `BOT · ${tk.name}`;
               context.save();
               context.font = "600 10px ui-monospace, SFMono-Regular, monospace";
+              if (w <= 24) {
+                context.restore();
+                continue;
+              }
               const pillW = Math.min(
                 210,
+                w - 12,
                 context.measureText(pillLabel).width + 12,
               );
               const pillH = 16;
-              let pillX = 8 + stackXOffset;
-              if (
-                runX !== null &&
-                Number(runX) >= 8 &&
-                Number(runX) <= w - 40
-              ) {
-                const vx = Number(runX);
+              const vx =
+                runX !== null && Number(runX) >= 8 && Number(runX) <= w - 40
+                  ? Number(runX)
+                  : undefined;
+              const { x: pillX, y: pillY } = placeLabel(pillW, vx);
+              if (vx !== undefined) {
                 context.strokeStyle = colors.coral;
                 context.globalAlpha = 0.42;
                 context.lineWidth = 1;
                 context.setLineDash([2, 3]);
                 context.beginPath();
-                context.moveTo(vx, 42);
+                context.moveTo(vx, pillY);
                 context.lineTo(vx, h);
                 context.stroke();
                 context.setLineDash([]);
-                pillX = Math.max(6, Math.min(w - pillW - 6, vx - pillW / 2));
-              } else {
-                stackXOffset = Math.min(w * 0.55, stackXOffset + pillW + 6);
               }
-              const pillY = 42;
               drawRoundedRect(context, pillX, pillY, pillW, pillH, 4);
               context.fillStyle = colors.surface;
               context.globalAlpha = 0.92;
@@ -1605,6 +1635,22 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
             }
           }
 
+          const layer = self.marketLayer;
+          if (layer && st.candles.length) {
+            context.save();
+            layer.overlay.draw({
+              ctx: context,
+              w,
+              h,
+              colors,
+              x: (time) => projectTimeToX(ts, st.candles, time),
+              y: (price) => series.priceToCoordinate(price),
+              positions: layer.positions,
+              orders: layer.orders,
+              closed: layer.closed,
+            });
+            context.restore();
+          }
           context.restore();
         });
       },

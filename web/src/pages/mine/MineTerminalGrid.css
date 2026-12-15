@@ -53,18 +53,19 @@
   flex-direction: column;
 }
 
-.wt .fased-mine-root .mine-tg-body.is-kind-chart .rmc-root {
+.wt .fased-mine-root .mine-tg-body.is-kind-chart .retail-market-chart {
   flex: 1 1 0;
   min-height: 0;
   height: 100%;
+  min-width: 0;
   border-radius: 0;
   display: flex;
   flex-direction: column;
 }
 
-.wt .fased-mine-root .mine-tg-body.is-kind-chart .rmc-stage {
+.wt .fased-mine-root .mine-tg-body.is-kind-chart .rmc-tv-wrap {
   flex: 1 1 0;
-  min-height: 150px;
+  min-height: 0;
   height: auto !important;
 }
 
@@ -73,6 +74,7 @@
   flex: 1 1 0;
   min-height: 0;
   height: 100%;
+  min-width: 0;
   border-radius: 0;
 }
 
@@ -260,7 +262,25 @@
     overflow: visible;
     flex: 1 0 auto;
     height: auto;
-    padding-bottom: 88px;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  /* Match the desktop selector's specificity so stacked tiles size their parent. */
+  .wt .fased-mine-root .mine-tg-viewport.is-stack-768 {
+    flex: 0 0 auto;
+    height: auto;
+    overflow: visible;
+  }
+
+  /* Do not animate desktop pixel widths into a narrower stacked canvas. */
+  .wt .fased-mine-root .mine-tg-viewport.is-stack-768 .fased-tg-tile {
+    max-width: 100%;
+    transition: none;
+  }
+
+  .wt .fased-mine-root .mine-chart-pane-host > .trade-grid.layout-1x1 {
+    flex: 0 0 auto;
+    height: clamp(340px, calc(100dvh - 346px), 580px);
   }
 
   .wt .fased-mine-root .mine-tg-banners {
@@ -297,14 +317,14 @@
   }
 
   .wt .fased-mine-root .mine-tg-body.is-kind-chart .mine-chart-pane-host,
-  .wt .fased-mine-root .mine-tg-body.is-kind-chart .rmc-root,
+  .wt .fased-mine-root .mine-tg-body.is-kind-chart .retail-market-chart,
   .wt .fased-mine-root .mine-tg-body.is-kind-composer > .mine-composer,
   .wt .fased-mine-root .mine-tg-body.is-kind-depth > .mine-depth-rail {
     flex: 0 0 auto;
     height: auto;
   }
 
-  .wt .fased-mine-root .mine-tg-body.is-kind-chart .rmc-stage {
+  .wt .fased-mine-root .mine-tg-body.is-kind-chart .rmc-tv-wrap {
     flex: 0 0 auto;
     height: 300px !important;
     min-height: 260px;
@@ -339,4 +359,307 @@
     width: auto;
     max-width: none;
   }
+}
+
+.wt .fased-mine-root :is(.fased-tg-head, .mine-chart-pane-host) {
+  user-select: none;
+}
+.wt
+  .fased-mine-root
+  .mine-chart-pane-host
+  :is(input, textarea, [contenteditable="true"]) {
+  user-select: text;
+}
+
+.wrx.fased-mine-root .mine-outcome {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 6px;
+  font-size: 11.5px;
+  color: var(--wt-muted);
+  font-variant-numeric: tabular-nums;
+}
+.wrx.fased-mine-root .mine-outcome strong {
+  color: var(--wt-text);
+  font-weight: 600;
+}
+@media (max-width: 768px) {
+  .wrx.fased-mine-root .mine-mobile-action:has(.mine-outcome) {
+    flex-wrap: wrap;
+    row-gap: 5px;
+  }
+  .wrx.fased-mine-root .mine-mobile-action .mine-outcome {
+    flex-basis: 100%;
+  }
+}
+
+.wrx.fased-mine-root .mine-presets-line {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.wrx.fased-mine-root .mine-presets-line .mine-presets-grid.wrx-shapes {
+  flex: 1 1 178px;
+  min-width: 156px;
+  width: auto;
+}
+.wrx.fased-mine-root .mine-presets-line .mine-alloc-head.wrx-allocation-title {
+  width: auto;
+  flex: 0 1 auto;
+  margin: 0;
+}
+.wrx.fased-mine-root button.mine-outcome {
+  width: 100%;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+.wrx.fased-mine-root button.mine-outcome:hover {
+  color: var(--wt-text);
+}
+.mine-batch-row {
+  display: grid !important;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 4px 10px;
+  font-variant-numeric: tabular-nums;
+}
+.mine-batch-row small {
+  grid-column: 2/-1;
+  color: var(--wt-muted);
+}
+.mine-scenarios :is(th, td) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.mine-scenarios th:first-child {
+  text-align: left;
+}
+@media (max-height: 740px), (max-width: 768px) {
+  .wrx.fased-mine-root .mine-composer-body {
+    gap: 6px;
+    padding: 6px 10px;
+  }
+  .wrx.fased-mine-root .mine-composer-foot.wrx-composer-foot {
+    padding: 6px 10px;
+    gap: 4px;
+  }
+}
+@media (max-width: 768px) {
+  .wrx.fased-mine-root .is-mine-classic-mobile .fased-tg-head {
+    min-height: 24px;
+    height: 24px;
+  }
+}
+
+.mine-position-ranges {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
+  gap: 4px;
+}
+.mine-position-ranges button {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  padding: 4px;
+}
+.mine-position-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* The hover readout must never take width away from the preset buttons. */
+.wrx.fased-mine-root .mine-presets-line .wrx-alloc-edge-tip {
+  position: absolute;
+  right: 0;
+  bottom: 100%;
+  z-index: 4;
+  pointer-events: none;
+  padding: 4px 8px;
+  background: var(--wt-raised-2);
+  border-radius: 4px;
+  max-width: 100%;
+}
+
+.mine-wallet-activity {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0;
+}
+.mine-wallet-activity button {
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--wt-raised);
+  color: var(--wt-muted);
+  text-align: left;
+  font: inherit;
+  overflow-wrap: anywhere;
+}
+.mine-wallet-activity button:is(:hover, [aria-pressed="true"]) {
+  color: var(--wt-text);
+  background: var(--wt-raised-2);
+}
+.mine-wallet-activity button[aria-pressed="true"] {
+  border-color: var(--mine-primary, var(--wt-coral));
+}
+.mine-batch-outcomes summary {
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  padding-block: 6px;
+}
+.mine-batch-outcomes[open] {
+  overflow-x: auto;
+}
+
+.mine-wallet-overview {
+  min-width: 0;
+  font-size: 13px;
+  color: var(--wt-muted);
+}
+.mine-wallet-scroll {
+  overflow: auto;
+  max-width: 100%;
+  overscroll-behavior: contain;
+}
+.mine-wallet-scroll table {
+  width: 100%;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  border-collapse: separate;
+  border-spacing: 0;
+  white-space: nowrap;
+  color: var(--wt-text);
+}
+.mine-wallet-scroll :is(th, td) {
+  padding: 9px 7px;
+  text-align: right;
+  border-bottom: 1px solid var(--wt-border);
+}
+.mine-wallet-scroll th:first-child {
+  position: sticky;
+  left: 0;
+  background: var(--wt-surface);
+  color: var(--wt-muted);
+  font-weight: 500;
+  text-align: left;
+}
+.mine-wallet-scroll td:nth-child(2) {
+  font-weight: 600;
+}
+.mine-wallet-scroll button.wt-btn-soft {
+  max-width: 138px;
+  min-width: 92px;
+  display: inline-grid;
+  justify-items: end;
+  gap: 2px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+.mine-wallet-scroll small {
+  display: block;
+  color: var(--wt-muted);
+  font-weight: 400;
+  font-size: 12px;
+}
+@media (max-width: 600px) {
+  .mine-modal-form.mine-wallet-overview {
+    padding: 12px;
+  }
+  .mine-wallet-scroll :is(th, td) {
+    padding: 8px 5px;
+    font-size: 12px;
+  }
+}
+
+.mine-funding {
+  display: block;
+  color: var(--wt-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+.mine-funding strong {
+  color: var(--mine-primary, var(--wt-coral));
+}
+
+.mine-fit {
+  border: 0;
+  background: var(--wt-surface);
+  border-radius: 6px;
+  padding: 8px;
+  font-size: 12px;
+  color: var(--wt-muted);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+.mine-fit strong {
+  color: var(--mine-primary, var(--wt-coral));
+}
+.mine-fit-weights {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  text-align: center;
+  margin: 6px 0;
+}
+.mine-fit-weights b {
+  display: block;
+  color: var(--wt-text);
+}
+.mine-fit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.mine-fit-actions button {
+  border: 1px solid var(--wt-border);
+  border-radius: 4px;
+  background: var(--wt-raised);
+  color: var(--wt-text);
+  padding: 5px 8px;
+  font: inherit;
+  cursor: pointer;
+}
+.mine-fit-actions button:hover:not(:disabled) {
+  background: var(--wt-raised-2);
+}
+
+.mine-round-receipt {
+  min-width: 0;
+  color: var(--wt-text);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+.mine-round-receipt header {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.mine-round-receipt :is(header, p, dl) {
+  margin: 0;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--wt-border);
+}
+.mine-round-receipt dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(132px, 100%), 1fr));
+  gap: 6px;
+}
+.mine-round-receipt dt {
+  color: var(--wt-muted);
+}
+.mine-round-receipt dd {
+  margin: 0;
+  overflow-wrap: anywhere;
 }

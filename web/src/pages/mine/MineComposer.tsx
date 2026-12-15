@@ -1,3 +1,6 @@
+import { MineAllocationFit, draftAllocationPreset } from "./MineAllocationFit";
+import { FundingLine, fundingSOL, type FundingStatus } from "./mine-funding";
+import { MineOutcome } from "./MineOutcome";
 import { useMemo, useState } from "react";
 import { Check, Clock3, Copy, SlidersHorizontal } from "../../icons";
 import { useUI } from "../../ui-preferences";
@@ -24,12 +27,12 @@ import {
 import {
   exactFloatTip,
   exactTip,
+  entryCountLabel,
   formatRetailAmount,
   formatSatFloat,
   formatSolChip,
   formatSolFloat,
   formatSolHuman,
-  solToLamportsBig,
 } from "./mine-format";
 import {
   resolveEffectiveEndsAtSec,
@@ -135,7 +138,9 @@ export interface MineComposerProps {
   onOpenScheduleGrid: () => void;
   amountStr: string;
   onAmountChange: (v: string) => void;
-  walletSolBalance: number;
+  funding: FundingStatus;
+  walletName?: string;
+  onBatch?: () => void;
   selectedWalletId: string;
   onSelectPreset: (p: StrategyPreset) => void;
   onCurveRebalance: (idx: number, bps: number) => void;
@@ -193,6 +198,7 @@ export interface MineComposerProps {
   onClaimWinRound?: (slot: number) => void;
   activeSessionsCount?: number;
   onOpenMobileActivity?: () => void;
+  walletFrozen?: boolean;
   walletDraining?: boolean;
 }
 
@@ -215,7 +221,9 @@ export function MineComposer({
   onOpenScheduleGrid,
   amountStr,
   onAmountChange,
-  walletSolBalance,
+  funding,
+  walletName,
+  onBatch,
   selectedWalletId,
   onSelectPreset,
   onCurveRebalance,
@@ -262,6 +270,7 @@ export function MineComposer({
   onClaimWinRound,
   activeSessionsCount = 0,
   onOpenMobileActivity,
+  walletFrozen = false,
   walletDraining = false,
 }: MineComposerProps) {
   const { t } = useUI();
@@ -296,23 +305,8 @@ export function MineComposer({
     () => parseDecimalToLamports(amountStr),
     [amountStr],
   );
-  const balanceLamports = solToLamportsBig(walletSolBalance);
-  const activeRangeCount = useMemo(
-    () => Math.max(1, weightsBps.filter((w) => w > 0).length),
-    [weightsBps],
-  );
-  const feeReserveLamports =
-    effectiveRounds === 1 && startMode === "now"
-      ? BigInt(activeRangeCount) * 12_000_000n + 5_000_000n
-      : 10_000_000n;
-  const fundingInsufficient =
-    Boolean(selectedWalletId) &&
-    depositLamports !== null &&
-    depositLamports > 0n &&
-    depositLamports + feeReserveLamports > balanceLamports;
-  const shortfallLamports = fundingInsufficient
-    ? depositLamports! + feeReserveLamports - balanceLamports
-    : 0n;
+  const { balance: balanceLamports, overhead: feeReserveLamports } = funding;
+  const fundingInsufficient = funding.short > 0n;
 
   const allocError = budget.error;
   const quickSolChips = useMemo(
@@ -451,7 +445,9 @@ export function MineComposer({
   const estSatText =
     estRoundSat > 0 ? formatSatFloat(estRoundSat, { compact: true }) : null;
   const poolTitle = `Pool ${formatSolFloat(poolSol, { compact: true })} SOL${
-    (round?.minerCount ?? 0) > 0 ? ` · ${round!.minerCount}m` : ""
+    (round?.minerCount ?? 0) > 0
+      ? ` · ${entryCountLabel(round!.minerCount)}`
+      : ""
   }${estSatText ? ` · ~${estSatText} WENSAT` : ""}`;
 
   const isMainnet = cluster === "mainnet-beta";
@@ -498,7 +494,9 @@ export function MineComposer({
   const inUnrevealedReveal = phaseUpper === "REVEAL" && hasUnrevealedEntries;
   const needsWallet = !selectedWalletId && (isLiveRound || safeRounds <= 1);
   const drainingBlocked =
-    Boolean(walletDraining) && !inUnrevealedReveal && !needsWallet;
+    Boolean(walletDraining || walletFrozen) &&
+    !inUnrevealedReveal &&
+    !needsWallet;
   const roundNotOpenedYet =
     isLiveRound &&
     safeRounds <= 1 &&
@@ -520,7 +518,7 @@ export function MineComposer({
       !inUnrevealedReveal &&
       (safeRounds === 0 ||
         !budget.valid ||
-        fundingInsufficient ||
+        funding.blocked ||
         !depositLamports ||
         depositLamports <= 0n));
 
@@ -537,7 +535,9 @@ export function MineComposer({
             : inUnrevealedReveal
               ? "Review reveal →"
               : drainingBlocked
-                ? "Wallet Draining"
+                ? walletFrozen
+                  ? "Wallet frozen"
+                  : "Wallet Draining"
                 : entryClosedForSingle
                   ? phaseUpper === "REVEAL"
                     ? "Entry closed · Reveal"
@@ -546,8 +546,8 @@ export function MineComposer({
                     ? publicOpenWaitSec > 0
                       ? `Opens in ${publicOpenWaitSec}s`
                       : "Round not opened"
-                    : fundingInsufficient
-                      ? t("Insufficient SOL")
+                    : funding.blocked
+                      ? t(funding.label)
                       : safeRounds > 1
                         ? `${t("Mine")} · ${safeRounds}r · ${depositLamports ? formatSolHuman(depositLamports.toString()) : amountStr || "0"} SOL →`
                         : `${t("Mine")} · ${depositLamports ? formatSolHuman(depositLamports.toString()) : amountStr || "0"} SOL →`;
@@ -635,108 +635,298 @@ export function MineComposer({
                 <span className="wrx-msb-cta">Activity →</span>
               </button>
             )}
-            {/* 1. Compact 6-preset icon bar: 5 built-ins + Custom (opens Allocation modal without wiping!) */}
-            <div
-              className="mine-presets-grid wrx-shapes"
-              role="group"
-              aria-label="Strategy presets"
-            >
-              {standardPresets.map((p) => {
-                const displayName =
-                  p.id === "trend-up" || /^trend\s+up$/i.test(p.name)
-                    ? t("Trend ↑")
-                    : p.id === "trend-down" || /^trend\s+down$/i.test(p.name)
-                      ? t("Trend ↓")
-                      : t(p.name);
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className="mine-preset-btn"
-                    data-preset={p.id}
-                    aria-label={displayName}
-                    title={displayName}
-                    aria-pressed={matchedPresetId === p.id}
-                    onClick={() => onSelectPreset(p)}
-                  >
-                    <MinePresetIcon weights={p.bucketsBps} />
-                  </button>
-                );
-              })}
-              <button
-                type="button"
-                className="mine-preset-btn"
-                data-preset="custom"
-                aria-label={t("Custom allocation")}
-                title={t("Custom")}
-                aria-pressed={matchedPresetId === "custom"}
-                onClick={() => onOpenAllocationModal()}
+            {/* 6. Deposit input, quick chips, rolling budget & 2.005x skip-risk */}
+            <div className="mine-deposit-sec">
+              {(walletName ||
+                (effectiveRounds > 1 && budget.perRoundLamports > 0n) ||
+                balanceLamports > 0n) && (
+                <div
+                  className="mine-deposit-head"
+                  title="Total SOL deposit for this round or multi-round session"
+                >
+                  <span className="wrx-deposit-split-wrap">
+                    {onBatch ? (
+                      <button
+                        type="button"
+                        className="mine-bal-btn"
+                        disabled={busy}
+                        onClick={onBatch}
+                        title="Review multiple wallets"
+                      >
+                        {walletName} · Wallets
+                      </button>
+                    ) : (
+                      walletName
+                    )}
+                    {effectiveRounds > 1 && budget.perRoundLamports > 0n ? (
+                      <em className="wrx-deposit-split">
+                        {effectiveRounds}r ×{" "}
+                        {formatSolHuman(budget.perRoundLamports.toString())} SOL
+                      </em>
+                    ) : null}
+                  </span>
+                  {balanceLamports > 0n && (
+                    <button
+                      type="button"
+                      className="mine-bal-btn"
+                      disabled={balanceLamports <= feeReserveLamports}
+                      title={exactTip(balanceLamports.toString(), 9, "SOL")}
+                      onClick={() => {
+                        if (balanceLamports > feeReserveLamports) {
+                          onAmountChange(
+                            fundingSOL(balanceLamports - feeReserveLamports),
+                          );
+                        }
+                      }}
+                    >
+                      Bal {formatSolHuman(balanceLamports.toString())} SOL
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div className="mine-amount-box">
+                <input
+                  id="mine-amount-input"
+                  name="depositSol"
+                  className="mine-amount-input"
+                  inputMode="decimal"
+                  aria-label="Deposit amount in SOL"
+                  aria-invalid={Boolean(allocError || fundingInsufficient)}
+                  aria-describedby={
+                    allocError ? "retail-allocation-error" : undefined
+                  }
+                  value={amountStr}
+                  onChange={(e) => onAmountChange(e.target.value)}
+                />
+                <span className="mine-amount-unit">
+                  <img
+                    src="/wen/sol-icon.svg"
+                    alt=""
+                    width={16}
+                    height={16}
+                    aria-hidden="true"
+                  />
+                  <span>SOL</span>
+                </span>
+              </div>
+
+              <div
+                className="mine-quick-grid"
+                role="group"
+                aria-label="Quick deposit amounts"
               >
-                <MinePresetIcon weights={weightsBps} />
-              </button>
+                {quickSolChips.map((chip) => (
+                  <button
+                    key={chip}
+                    type="button"
+                    className="mine-chip"
+                    aria-pressed={amountStr === chip}
+                    onClick={() => onAmountChange(chip)}
+                  >
+                    {chip}
+                  </button>
+                ))}
+                {balanceLamports > feeReserveLamports &&
+                  ([25, 50] as const).map((pct) => {
+                    const spendable = balanceLamports - feeReserveLamports;
+                    const sol = fundingSOL((spendable * BigInt(pct)) / 100n);
+                    return (
+                      <button
+                        key={pct}
+                        type="button"
+                        className="mine-chip"
+                        aria-pressed={amountStr === sol}
+                        onClick={() => onAmountChange(sol)}
+                      >
+                        {pct}%
+                      </button>
+                    );
+                  })}
+              </div>
+
+              {effectiveRounds > 1 &&
+                (budget.splitFloored || budget.consecutiveShortfall) && (
+                  <div
+                    className="wrx-budget-summary"
+                    aria-label="Session budget summary"
+                  >
+                    {budget.splitFloored && (
+                      <div className="wrx-budget-summary-row">
+                        <span>
+                          Rolling budget · ~
+                          {formatSolHuman(
+                            budget.totalTurnoverLamports.toString(),
+                          )}{" "}
+                          SOL total across {effectiveRounds}r
+                        </span>
+                      </div>
+                    )}
+                    {budget.consecutiveShortfall && (
+                      <div className="mine-skip-warn" role="status">
+                        <span>
+                          Min{" "}
+                          {formatSolChip(budget.consecutiveMinDepositLamports)}{" "}
+                          SOL to avoid skipping consecutive rounds
+                        </span>
+                        <div className="mine-skip-warn-actions">
+                          <button
+                            type="button"
+                            className="mine-skip-fix-btn"
+                            onClick={() =>
+                              onAmountChange(
+                                formatSolChip(
+                                  budget.consecutiveMinDepositLamports,
+                                ),
+                              )
+                            }
+                          >
+                            {formatSolChip(
+                              budget.consecutiveMinDepositLamports,
+                            )}{" "}
+                            SOL
+                          </button>
+                          {budget.fullUpfrontDepositLamports >
+                            budget.consecutiveMinDepositLamports && (
+                            <button
+                              type="button"
+                              className="mine-skip-fix-btn"
+                              onClick={() =>
+                                onAmountChange(
+                                  formatSolChip(
+                                    budget.fullUpfrontDepositLamports,
+                                  ),
+                                )
+                              }
+                            >
+                              Full{" "}
+                              {formatSolChip(budget.fullUpfrontDepositLamports)}{" "}
+                              SOL ({effectiveRounds}r)
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+              {selectedWalletId && !mainnetLocked && (
+                <FundingLine status={funding} />
+              )}
+
+              {mainnetLocked && (
+                <div className="mine-gate-note" role="status">
+                  {mainnetGateNote || t("Mainnet mining is not enabled yet.")}
+                </div>
+              )}
             </div>
 
-            {/* 2. Single 28px utility bar: Smart / live hover edge LEFT, Sliders + Share + Saved + Info RIGHT */}
-            <div className="wrx-allocation-title mine-sec-head mine-alloc-head">
-              <div className="wrx-alloc-lead">
-                {hoveredRange !== null && hoveredEdgeStats?.[hoveredRange] ? (
-                  <span
-                    className="wrx-alloc-edge-tip"
-                    title={`${RANGE_LABELS[hoveredRange]} ${RANGE_NAMES[hoveredRange]} · Pool ~${hoveredEdgeStats[hoveredRange].poolSharePct.toFixed(0)}% vs Hit ${hoveredEdgeStats[hoveredRange].hitPct.toFixed(0)}%${hoveredEdgeStats[hoveredRange].expectedRetX ? ` · ~${(hoveredEdgeStats[hoveredRange].expectedRetX! * 100).toFixed(1)}% ret` : ""}`}
-                  >
-                    <b>{RANGE_LABELS[hoveredRange]}</b>
-                    <span>
-                      ~{Math.round(hoveredEdgeStats[hoveredRange].poolSharePct)}
-                      % pool
-                    </span>
-                    <em
-                      className={
-                        hoveredEdgeStats[hoveredRange].edgePct >= 0
-                          ? "is-pos"
-                          : "is-neg"
-                      }
+            <div className="mine-presets-line">
+              <div
+                className="mine-presets-grid wrx-shapes"
+                role="group"
+                aria-label="Strategy presets"
+              >
+                {standardPresets.map((p) => {
+                  const displayName =
+                    p.id === "trend-up" || /^trend\s+up$/i.test(p.name)
+                      ? t("Trend ↑")
+                      : p.id === "trend-down" || /^trend\s+down$/i.test(p.name)
+                        ? t("Trend ↓")
+                        : t(p.name);
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className="mine-preset-btn"
+                      data-preset={p.id}
+                      aria-label={displayName}
+                      title={displayName}
+                      aria-pressed={matchedPresetId === p.id}
+                      onClick={() => onSelectPreset(p)}
                     >
-                      {hoveredEdgeStats[hoveredRange].edgePct >= 0 ? "+" : ""}
-                      {Math.round(hoveredEdgeStats[hoveredRange].edgePct)}% edge
-                    </em>
-                  </span>
-                ) : onApplySmart ? (
-                  <button
-                    type="button"
-                    className="wrx-smart-chip"
-                    aria-pressed={smartActive}
-                    title={
-                      smartTooltip ||
-                      "Load Top 10 ROI Smart Money A–E skew (Shift+S)"
-                    }
-                    onClick={onApplySmart}
-                  >
-                    {t("Smart")}
-                  </button>
-                ) : null}
-              </div>
-              <div className="wrx-strategy-tools">
+                      <MinePresetIcon weights={p.bucketsBps} />
+                    </button>
+                  );
+                })}
                 <button
                   type="button"
-                  className="mine-inline-icon"
-                  title={t("Fine-tune allocation")}
-                  aria-label={t("Edit allocation")}
+                  className="mine-preset-btn"
+                  data-preset="custom"
+                  aria-label={t("Custom allocation")}
+                  title={t("Custom")}
+                  aria-pressed={matchedPresetId === "custom"}
                   onClick={() => onOpenAllocationModal()}
                 >
-                  <SlidersHorizontal size={14} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  className="mine-inline-icon"
-                  title="Copy share curve link"
-                  aria-label="Share curve link"
-                  onClick={onShareCurve}
-                >
-                  <ShareNetworkIcon />
+                  <MinePresetIcon weights={weightsBps} />
                 </button>
               </div>
-            </div>
 
+              <div className="wrx-allocation-title mine-sec-head mine-alloc-head">
+                <div className="wrx-alloc-lead">
+                  {hoveredRange !== null && hoveredEdgeStats?.[hoveredRange] ? (
+                    <span
+                      className="wrx-alloc-edge-tip"
+                      title={`${RANGE_LABELS[hoveredRange]} ${RANGE_NAMES[hoveredRange]} · Pool ~${hoveredEdgeStats[hoveredRange].poolSharePct.toFixed(0)}% vs Hit ${hoveredEdgeStats[hoveredRange].hitPct.toFixed(0)}%${hoveredEdgeStats[hoveredRange].expectedRetX ? ` · ~${(hoveredEdgeStats[hoveredRange].expectedRetX! * 100).toFixed(1)}% ret` : ""}`}
+                    >
+                      <b>{RANGE_LABELS[hoveredRange]}</b>
+                      <span>
+                        ~
+                        {Math.round(
+                          hoveredEdgeStats[hoveredRange].poolSharePct,
+                        )}
+                        % pool
+                      </span>
+                      <em
+                        className={
+                          hoveredEdgeStats[hoveredRange].edgePct >= 0
+                            ? "is-pos"
+                            : "is-neg"
+                        }
+                      >
+                        {hoveredEdgeStats[hoveredRange].edgePct >= 0 ? "+" : ""}
+                        {Math.round(hoveredEdgeStats[hoveredRange].edgePct)} pp
+                        skew
+                      </em>
+                    </span>
+                  ) : null}
+                  {onApplySmart ? (
+                    <button
+                      type="button"
+                      className="wrx-smart-chip"
+                      aria-pressed={smartActive}
+                      title={
+                        smartTooltip ||
+                        "Load Top 10 ROI Smart Money A–E skew (Shift+S)"
+                      }
+                      onClick={onApplySmart}
+                    >
+                      {t("Smart")}
+                    </button>
+                  ) : null}
+                </div>
+                <div className="wrx-strategy-tools">
+                  <button
+                    type="button"
+                    className="mine-inline-icon"
+                    title={t("Fine-tune allocation")}
+                    aria-label={t("Edit allocation")}
+                    onClick={() => onOpenAllocationModal()}
+                  >
+                    <SlidersHorizontal size={14} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="mine-inline-icon"
+                    title="Copy share curve link"
+                    aria-label="Share curve link"
+                    onClick={onShareCurve}
+                  >
+                    <ShareNetworkIcon />
+                  </button>
+                </div>
+              </div>
+            </div>
             <MineAllocationCurve
               weightsBps={weightsBps}
               innerBps={innerBps}
@@ -800,13 +990,17 @@ export function MineComposer({
             </div>
 
             {allocError && (
-              <p
+              <MineAllocationFit
                 id="retail-allocation-error"
-                className="mine-error"
-                role="alert"
-              >
-                {allocError}
-              </p>
+                error={allocError}
+                weights={weightsBps}
+                deposit={budget.depositLamports}
+                rounds={effectiveRounds}
+                disabled={busy}
+                onApply={(next) =>
+                  onSelectPreset(draftAllocationPreset(next, presets))
+                }
+              />
             )}
 
             {/* 5. Schedule section (Rounds + Start + pattern tag + cutoff-aware time) */}
@@ -908,191 +1102,6 @@ export function MineComposer({
               )}
             </section>
 
-            {/* 6. Deposit input, quick chips, rolling budget & 2.005x skip-risk */}
-            <div className="mine-deposit-sec">
-              {((effectiveRounds > 1 && budget.perRoundLamports > 0n) ||
-                balanceLamports > 0n) && (
-                <div
-                  className="mine-deposit-head"
-                  title="Total SOL deposit for this round or multi-round session"
-                >
-                  <span className="wrx-deposit-split-wrap">
-                    {effectiveRounds > 1 && budget.perRoundLamports > 0n ? (
-                      <em className="wrx-deposit-split">
-                        {effectiveRounds}r ×{" "}
-                        {formatSolHuman(budget.perRoundLamports.toString())} SOL
-                      </em>
-                    ) : null}
-                  </span>
-                  {balanceLamports > 0n && (
-                    <button
-                      type="button"
-                      className="mine-bal-btn"
-                      disabled={balanceLamports <= feeReserveLamports}
-                      title={exactTip(balanceLamports.toString(), 9, "SOL")}
-                      onClick={() => {
-                        if (balanceLamports > feeReserveLamports) {
-                          onAmountChange(
-                            formatSolChip(balanceLamports - feeReserveLamports),
-                          );
-                        }
-                      }}
-                    >
-                      Bal {formatSolHuman(balanceLamports.toString())} SOL
-                    </button>
-                  )}
-                </div>
-              )}
-
-              <div className="mine-amount-box">
-                <input
-                  id="mine-amount-input"
-                  name="depositSol"
-                  className="mine-amount-input"
-                  inputMode="decimal"
-                  aria-label="Deposit amount in SOL"
-                  aria-invalid={Boolean(allocError || fundingInsufficient)}
-                  aria-describedby={
-                    allocError ? "retail-allocation-error" : undefined
-                  }
-                  value={amountStr}
-                  onChange={(e) => onAmountChange(e.target.value)}
-                />
-                <span className="mine-amount-unit">
-                  <img
-                    src="/wen/sol-icon.svg"
-                    alt=""
-                    width={16}
-                    height={16}
-                    aria-hidden="true"
-                  />
-                  <span>SOL</span>
-                </span>
-              </div>
-
-              <div
-                className="mine-quick-grid"
-                role="group"
-                aria-label="Quick deposit amounts"
-              >
-                {quickSolChips.map((chip) => (
-                  <button
-                    key={chip}
-                    type="button"
-                    className="mine-chip"
-                    aria-pressed={amountStr === chip}
-                    onClick={() => onAmountChange(chip)}
-                  >
-                    {chip}
-                  </button>
-                ))}
-                {balanceLamports > 30_000_000n &&
-                  ([25, 50] as const).map((pct) => {
-                    const spendable = balanceLamports - 20_000_000n;
-                    const sol = (Number((spendable * BigInt(pct)) / 100n) / 1e9)
-                      .toFixed(3)
-                      .replace(/\.?0+$/, "");
-                    return (
-                      <button
-                        key={pct}
-                        type="button"
-                        className="mine-chip"
-                        aria-pressed={amountStr === sol}
-                        onClick={() => onAmountChange(sol)}
-                      >
-                        {pct}%
-                      </button>
-                    );
-                  })}
-              </div>
-
-              {effectiveRounds > 1 &&
-                (budget.splitFloored || budget.consecutiveShortfall) && (
-                  <div
-                    className="wrx-budget-summary"
-                    aria-label="Session budget summary"
-                  >
-                    {budget.splitFloored && (
-                      <div className="wrx-budget-summary-row">
-                        <span>
-                          Rolling budget · ~
-                          {formatSolHuman(
-                            budget.totalTurnoverLamports.toString(),
-                          )}{" "}
-                          SOL total across {effectiveRounds}r
-                        </span>
-                      </div>
-                    )}
-                    {budget.consecutiveShortfall && (
-                      <div className="mine-skip-warn" role="status">
-                        <span>
-                          Min{" "}
-                          {formatSolChip(budget.consecutiveMinDepositLamports)}{" "}
-                          SOL to avoid skipping consecutive rounds
-                        </span>
-                        <div className="mine-skip-warn-actions">
-                          <button
-                            type="button"
-                            className="mine-skip-fix-btn"
-                            onClick={() =>
-                              onAmountChange(
-                                formatSolChip(
-                                  budget.consecutiveMinDepositLamports,
-                                ),
-                              )
-                            }
-                          >
-                            {formatSolChip(
-                              budget.consecutiveMinDepositLamports,
-                            )}{" "}
-                            SOL
-                          </button>
-                          {budget.fullUpfrontDepositLamports >
-                            budget.consecutiveMinDepositLamports && (
-                            <button
-                              type="button"
-                              className="mine-skip-fix-btn"
-                              onClick={() =>
-                                onAmountChange(
-                                  formatSolChip(
-                                    budget.fullUpfrontDepositLamports,
-                                  ),
-                                )
-                              }
-                            >
-                              Full{" "}
-                              {formatSolChip(budget.fullUpfrontDepositLamports)}{" "}
-                              SOL ({effectiveRounds}r)
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-              {fundingInsufficient && (
-                <p className="mine-error" role="alert">
-                  Need +{formatSolHuman(shortfallLamports.toString())} SOL more
-                  (leave ~0.01 SOL for fees){" "}
-                  <a
-                    className="wrx-inline-swap-link"
-                    href="https://jup.ag/swap/USDC-SOL"
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Swap USDC → SOL ↗
-                  </a>
-                </p>
-              )}
-
-              {mainnetLocked && (
-                <div className="mine-gate-note" role="status">
-                  {mainnetGateNote || t("Mainnet mining is not enabled yet.")}
-                </div>
-              )}
-            </div>
-
             {error && (
               <p className="mine-error mine-desktop-only-err" role="alert">
                 {error}
@@ -1103,6 +1112,11 @@ export function MineComposer({
           {/* 7. Sticky Composer Footer — crisp single-line Round #slot + Cutoff/Reveal timer + CTA (1:1 WEN) */}
           <div className="mine-composer-foot wrx-composer-foot">
             <div className="wrx-round-status-wrap">
+              <MineOutcome
+                budget={budget}
+                round={round}
+                walletName={walletName}
+              />
               <div className="mine-foot-meta wrx-round-status" role="timer">
                 <span className="mine-foot-round-label" title={poolTitle}>
                   {isOffline

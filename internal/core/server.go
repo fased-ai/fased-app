@@ -912,6 +912,15 @@ func (s *Server) ConfigureCustodySocket(sockPath string) {
 		return
 	}
 	s.Store.ConfigureCustodySocket(sockPath)
+	// Installed runtimes attach the isolated signer after Start. At that
+	// point the first keeper check may have deferred for lack of custody.
+	// Resume existing state without creating mining storage on new installs.
+	if strings.TrimSpace(sockPath) == "" || s.agentFixture || s.serverCtx == nil || s.serverCtx.Err() != nil || s.Store.loadedWENMiningEngine() != nil {
+		return
+	}
+	if info, err := os.Stat(filepath.Join(s.Store.dir, "mining", "mining.sqlite")); err == nil && info.Mode().IsRegular() {
+		s.Store.startWENMiningSelfKeeper(s.serverCtx)
+	}
 }
 
 // ConfigureCustodyUnavailable locks the custody subsystem fail-closed when the isolated

@@ -279,6 +279,9 @@ export function useWalletActions({
                 allowedStrategies:
                   target.policy.mining?.allowedStrategies ?? [],
                 autoClaim: draft.autoClaim,
+                allowPasswordlessSessions:
+                  cluster === "devnet" &&
+                  target.policy.mining?.allowPasswordlessSessions,
                 autoStakeWensat: Boolean(draft.autoStakeWensat),
                 allowFallbackCrank: Boolean(draft.allowFallbackCrank),
                 allowMainnet:
@@ -399,6 +402,17 @@ export function useWalletActions({
             label: t("Limits"),
             value: `${formatSolFromLamports(nextPolicy.solCap.maxPerTxRaw)} / ${formatSolFromLamports(nextPolicy.solCap.maxDailyRaw)} SOL`,
           },
+          ...(nextPolicy.mining?.allowPasswordlessSessions !==
+          target.policy.mining?.allowPasswordlessSessions
+            ? [
+                {
+                  label: t("Devnet mining schedules"),
+                  value: nextPolicy.mining?.allowPasswordlessSessions
+                    ? t("Allow without password within wallet limits")
+                    : t("Require owner confirmation"),
+                },
+              ]
+            : []),
         ],
       );
     } catch (err) {

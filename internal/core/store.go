@@ -171,6 +171,8 @@ type Store struct {
 	venueCacheList                []venueAccountRecord
 	venueCacheByID                map[string]int
 	quotasMu                      sync.Mutex
+	miningRPCReserved             int64
+	miningRequestsReserved        int64
 	quotasLoaded                  bool
 	quotasCache                   []ServiceQuotaRule
 	quotasDirty                   bool

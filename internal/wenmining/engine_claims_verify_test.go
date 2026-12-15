@@ -7,6 +7,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/onchain"
 )
 
 func TestParseClaimTxBalanceDeltasAndBatchRequiredFloor(t *testing.T) {
@@ -156,5 +159,43 @@ func TestParseClaimTxBalanceDeltasAndBatchRequiredFloor(t *testing.T) {
 	}
 	if eng.clusterSlotFloorValue("devnet") != 0 {
 		t.Fatalf("expected post-write floor to clear once fresh slot >= floor is observed, got %d", eng.clusterSlotFloorValue("devnet"))
+	}
+}
+
+func TestMixedClaimReceipt(t *testing.T) {
+	t.Parallel()
+	bind := clusterBinding{ProgramID: onchain.WENMiningDevnetProgramID, LedgerID: onchain.WENMiningDevnetLedgerID, BTCMint: "btc"}
+	req := ClaimRequest{RoundSlot: 1186, PartialDualEscape: true}
+	round, err := onchain.WENMiningRoundPDA(bind.ProgramID, bind.LedgerID, req.RoundSlot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A 605376 lamport fallback, a 5000 fee and 2039280 rent leave
+	// the wallet down 1438904 despite receiving a real SOL payment.
+	raw := strings.ReplaceAll(`{"slot":12,"transaction":{"signatures":["sig"],"message":{"accountKeys":[{"pubkey":"owner"},"ROUND","ata","other"]}},
+	"meta":{"err":null,"fee":5000,"preBalances":[5000000,1000000,0,10],"postBalances":[3561096,394624,2039280,10],
+	"postTokenBalances":[{"accountIndex":2,"owner":"owner","mint":"btc","uiTokenAmount":{"amount":"123"}}]}}`, "ROUND", round)
+	for _, tc := range []struct {
+		name, owner, sig, payload string
+		wantSOL, wantBTC          uint64
+	}{
+		{"both", "owner", "sig", raw, 605376, 123},
+		{"wrong recipient", "other", "sig", raw, 0, 0},
+		{"wrong signature", "owner", "wrong", raw, 0, 0},
+		{"wrong source", "owner", "sig", strings.Replace(raw, round, "other-round", 1), 0, 123},
+		{"split debit", "owner", "sig", strings.Replace(raw, "394624,2039280,10", "394625,2039280,9", 1), 0, 123},
+		{"fee mismatch", "owner", "sig", strings.Replace(raw, "3561096", "3561097", 1), 0, 123},
+		{"wrong mint", "owner", "sig", strings.Replace(raw, "btc", "other-mint", 1), 605376, 0},
+		{"failed", "owner", "sig", strings.Replace(raw, "null", "42", 1), 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, err := custody.ParseSolanaTxBalanceDeltas(json.RawMessage(tc.payload), tc.owner)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sol, btc := confirmedBTCPayout(bind, req, tc.sig, d); sol != tc.wantSOL || btc != tc.wantBTC {
+				t.Fatalf("got %d lamports, %d BTC atoms, want %d, %d", sol, btc, tc.wantSOL, tc.wantBTC)
+			}
+		})
 	}
 }

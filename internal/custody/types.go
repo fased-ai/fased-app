@@ -437,6 +437,11 @@ type SolanaSignatureSummary struct {
 
 // TxBalanceDeltas captures parsed preBalances/postBalances & token balance deltas for one owner in a confirmed tx.
 type TxBalanceDeltas struct {
+	// Set only when the owner paid the fee and exactly one other account
+	// funded the owner's entire gross SOL credit.
+	SoleSOLSource     string           `json:"soleSolSource,omitempty"`
+	Signature         string           `json:"signature,omitempty"`
+	OwnerFeePayer     bool             `json:"ownerFeePayer,omitempty"`
 	Confirmed         bool             `json:"confirmed"`
 	Slot              uint64           `json:"slot,omitempty"`
 	FeeLamports       uint64           `json:"feeLamports,omitempty"`
@@ -537,6 +542,7 @@ type TokenBalance struct {
 
 // BalanceResult holds signer-queried SOL, SPL, and Token-2022 balance metrics plus USD valuations.
 type BalanceResult struct {
+	RemovalVerified bool           `json:"removalVerified,omitempty"`
 	WalletID        string         `json:"walletId"`
 	PublicKey       string         `json:"publicKey"`
 	Cluster         string         `json:"cluster"`

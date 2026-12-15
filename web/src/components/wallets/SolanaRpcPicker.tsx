@@ -12,6 +12,7 @@ export function SolanaRpcPicker({
   urlLabel = "RPC URL",
   required = true,
   allowPublicToggle = true,
+  backupHost,
 }: {
   state: RpcFieldState;
   onChange: (next: RpcFieldState) => void;
@@ -19,6 +20,7 @@ export function SolanaRpcPicker({
   urlLabel?: string;
   required?: boolean;
   allowPublicToggle?: boolean;
+  backupHost?: string;
 }) {
   const isPublic = state.provider === "public";
   const currentUrl =
@@ -41,6 +43,7 @@ export function SolanaRpcPicker({
             const url = e.target.value;
             const detected = detectClusterFromUrl(url);
             onChange({
+              ...state,
               cluster: detected ?? state.cluster,
               provider: "custom",
               heliusInput: "",
@@ -59,6 +62,7 @@ export function SolanaRpcPicker({
             aria-pressed={isPublic}
             onClick={() =>
               onChange({
+                ...state,
                 cluster: state.cluster,
                 provider: isPublic ? "custom" : "public",
                 heliusInput: "",
@@ -79,6 +83,39 @@ export function SolanaRpcPicker({
           <ExternalLink size={11} aria-hidden="true" />
         </a>
       </div>
+      {backupHost !== undefined && (
+        <>
+          <label className="wt-field">
+            <span>{t("Backup RPC URL (optional)")}</span>
+            <input
+              type="password"
+              autoComplete="off"
+              spellCheck={false}
+              value={state.backupUrl ?? ""}
+              onChange={(e) =>
+                onChange({
+                  ...state,
+                  backupUrl: e.target.value,
+                  removeBackup: false,
+                })
+              }
+              placeholder="https://..."
+            />
+          </label>
+          {backupHost && !state.backupUrl?.trim() && (
+            <label className="wt-toggle-row">
+              <input
+                type="checkbox"
+                checked={!!state.removeBackup}
+                onChange={(e) =>
+                  onChange({ ...state, removeBackup: e.target.checked })
+                }
+              />
+              {t("Save without the current backup RPC")}
+            </label>
+          )}
+        </>
+      )}
       {isPublic && (
         <div className="wt-notice-warn" role="status">
           {t(

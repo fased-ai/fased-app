@@ -154,6 +154,8 @@ export function WalletLimitsTab({
   const isWatch = wallet.role === "watch";
   const isVault = wallet.role === "vault";
   const isMining = wallet.role === "mining";
+  const mining = wallet.policy.mining;
+  const passwordless = !!mining?.allowPasswordlessSessions;
   const isAgent = wallet.role === "agent";
   const isTrading = wallet.role === "trading";
   const isPolicyCappedAuto = !isVault && !isWatch;
@@ -191,6 +193,7 @@ export function WalletLimitsTab({
             maxSolPerRoundLamports: solToLamportsString(maxPerTxSol || "0.5"),
             maxDailySolLamports: solToLamportsString(maxDailySol || "5"),
             allowedStrategies: p.mining?.allowedStrategies ?? [],
+            allowPasswordlessSessions: p.mining?.allowPasswordlessSessions,
             autoClaim,
             autoStakeWensat,
             allowFallbackCrank: Boolean(p.mining?.allowFallbackCrank),
@@ -243,10 +246,12 @@ export function WalletLimitsTab({
 
   async function refreshPreflight() {
     if (!onFetchRemovalPreflight) return;
+    setAckFundedDelete(false);
+    setPreflight(null);
     setPreflightLoading(true);
     try {
       const pf = await onFetchRemovalPreflight(wallet.id);
-      if (pf) setPreflight(pf);
+      if (pf?.walletId === wallet.id) setPreflight(pf);
     } finally {
       setPreflightLoading(false);
     }
@@ -354,6 +359,41 @@ export function WalletLimitsTab({
                     onChange={(e) => setAutoStakeWensat(e.target.checked)}
                   />
                 </label>
+                {mining?.cluster === "devnet" &&
+                  wallet.custody === "native_signer" && (
+                    <label className="wt-toggle-row">
+                      <span>
+                        {t("Passwordless mining schedules")}
+                        <small style={{ display: "block" }}>
+                          {t(
+                            "Devnet only. Start schedules within saved limits. Changing the policy stops future entries in these schedules.",
+                          )}
+                        </small>
+                      </span>
+                      <input
+                        type="checkbox"
+                        aria-label={t("Passwordless mining schedules")}
+                        checked={passwordless}
+                        disabled={
+                          busy ||
+                          (!passwordless &&
+                            (wallet.policy.approvalMode !== "bounded_auto" ||
+                              wallet.policy.frozen ||
+                              wallet.policy.draining ||
+                              wallet.policy.archived))
+                        }
+                        onChange={(e) =>
+                          void onSavePolicy({
+                            ...wallet.policy,
+                            mining: {
+                              ...mining,
+                              allowPasswordlessSessions: e.target.checked,
+                            },
+                          })
+                        }
+                      />
+                    </label>
+                  )}
               </div>
             )}
 
@@ -773,7 +813,9 @@ export function WalletLimitsTab({
                     <p className="wt-wmeta-note">
                       {(preflight.deleteBlockingReasons ?? []).length > 0
                         ? preflight.deleteBlockingReasons.join(" · ")
-                        : t("Clear to archive or remove permanently.")}
+                        : t(
+                            "Before permanent removal, confirm you can restore this wallet from your backup.",
+                          )}
                     </p>
                   )}
                   <div className="wt-wsafety-actions">
@@ -814,7 +856,7 @@ export function WalletLimitsTab({
                       disabled={busy}
                       onClick={() =>
                         void onDrainWallet(wallet).then((pf) => {
-                          if (pf) setPreflight(pf);
+                          if (pf?.walletId === wallet.id) setPreflight(pf);
                         })
                       }
                     >
@@ -867,25 +909,29 @@ export function WalletLimitsTab({
                           </ul>
                         ) : (
                           <p className="wt-wmeta-note">
-                            {t("Clear to archive or remove permanently.")}
+                            {t(
+                              "Before permanent removal, confirm you can restore this wallet from your backup.",
+                            )}
                           </p>
                         )}
-                        {preflight.canArchive && !preflight.canDelete && (
-                          <label className="wt-toggle-row">
-                            <span>
-                              {t(
-                                "Confirm permanent remove despite remaining SOL/token balance",
-                              )}
-                            </span>
-                            <input
-                              type="checkbox"
-                              checked={ackFundedDelete}
-                              onChange={(e) =>
-                                setAckFundedDelete(e.target.checked)
-                              }
-                            />
-                          </label>
-                        )}
+                        {preflight.balanceVerified &&
+                          preflight.canArchive &&
+                          !preflight.canDelete && (
+                            <label className="wt-toggle-row">
+                              <span>
+                                {t(
+                                  "Confirm permanent remove despite remaining SOL/token balance",
+                                )}
+                              </span>
+                              <input
+                                type="checkbox"
+                                checked={ackFundedDelete}
+                                onChange={(e) =>
+                                  setAckFundedDelete(e.target.checked)
+                                }
+                              />
+                            </label>
+                          )}
                       </>
                     ) : null}
 
@@ -908,10 +954,15 @@ export function WalletLimitsTab({
                         disabled={
                           busy ||
                           preflightLoading ||
+                          preflight?.walletId !== wallet.id ||
                           (preflight
                             ? !preflight.canDelete &&
-                              !(preflight.canArchive && ackFundedDelete)
-                            : false)
+                              !(
+                                preflight.balanceVerified &&
+                                preflight.canArchive &&
+                                ackFundedDelete
+                              )
+                            : true)
                         }
                         onClick={() => void onDeleteWallet(ackFundedDelete)}
                       >

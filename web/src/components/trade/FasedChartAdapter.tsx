@@ -85,6 +85,7 @@ import {
 import { computeMarketStructure } from "./market-structure";
 import {
   ChartDrawingsOverlayPrimitive,
+  type ChartMarketLayer,
   computeClosedTradeBadgeScreenPositions,
   projectTimeToX,
   type ChartAiRangeSelection,
@@ -376,6 +377,9 @@ function toMainSeriesPoint(
   if (style === "line" || style === "area") {
     return { time: c.time as UTCTimestamp, value: c.close };
   }
+  const rangeColor = (c as Candle & { miningRangeColor?: string })
+    .miningRangeColor;
+  if(style==="candles" && rangeColor) return {time:c.time as UTCTimestamp,open:c.open,high:c.high,low:c.low,close:c.close,color:rangeColor,borderColor:rangeColor,wickColor:rangeColor};
   if (app?.symbol.colorBasedOnPrevClose && p) {
     const cols = resolveCandleColors(p, app);
     const isUp = c.close >= (prevClose ?? c.open);
@@ -673,6 +677,7 @@ export function FasedChartAdapter({
   calendarEvents = [],
   estimatedLiqMap = null,
   taskOverlays = [],
+  marketLayer,
   syncedCrosshair = null,
   crosshairBus,
   syncCrosshair = true,
@@ -763,6 +768,7 @@ export function FasedChartAdapter({
   calendarEvents?: EconomicCalendarEvent[];
   estimatedLiqMap?: EstimatedLiqMapSnapshot | null;
   taskOverlays?: ChartTaskOverlay[];
+  marketLayer?: ChartMarketLayer;
   syncedCrosshair?: CrosshairSyncPoint | null;
   crosshairBus?: CrosshairBus;
   syncCrosshair?: boolean;
@@ -990,6 +996,11 @@ export function FasedChartAdapter({
   const smcPrimitiveRef = useRef<MarketStructurePrimitive | null>(null);
   const footprintPrimitiveRef = useRef<FootprintOverlayPrimitive | null>(null);
   const drawingsOverlayRef = useRef<ChartDrawingsOverlayPrimitive | null>(null);
+  const marketLayerRef = useRef(marketLayer);
+  marketLayerRef.current = marketLayer;
+  useEffect(() => {
+    drawingsOverlayRef.current?.setMarketLayer(marketLayer);
+  }, [marketLayer]);
   const compositeCvdSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const compositeSpotCvdSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const compositeDeltaSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
@@ -1203,7 +1214,7 @@ export function FasedChartAdapter({
         borderColor: p.border,
         timeVisible: true,
         secondsVisible: false,
-        rightOffset: 8,
+        rightOffset: marketLayerRef.current ? 18 : 8,
       },
       crosshair: {
         vertLine: { color: p.chartCross, style: LineStyle.Dashed },
@@ -1243,6 +1254,7 @@ export function FasedChartAdapter({
     const drawingsOverlay = new ChartDrawingsOverlayPrimitive();
     cSeries.attachPrimitive(drawingsOverlay);
     drawingsOverlayRef.current = drawingsOverlay;
+    drawingsOverlay.setMarketLayer(marketLayerRef.current);
 
     const pushOverlayState = (
       overrideDrawings?: ChartDrawing[],
@@ -1346,6 +1358,13 @@ export function FasedChartAdapter({
 
     chart.subscribeClick((param) => {
       const activeTool = toolRef.current;
+      if (
+        activeTool === "none" &&
+        param.point &&
+        !param.sourceEvent?.shiftKey &&
+        drawingsOverlay.clickMarketLabel(param.point.x, param.point.y)
+      )
+        return;
       if (activeTool === "none") {
         if (
           param.point &&
@@ -4285,7 +4304,8 @@ export function FasedChartAdapter({
         }
       } else {
         const line = chart.addSeries(LineSeries, {
-          title: plot.name,
+          // Mine reserves the edge for A–E. The legend still lists each plot and value.
+          title: marketLayerRef.current ? "" : plot.name,
           color: plot.color || toneToColor(plot.tone, p),
           lineWidth: 2,
           priceScaleId: "right",

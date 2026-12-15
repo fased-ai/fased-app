@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/automation"
+	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/netguard"
 )
@@ -209,6 +210,81 @@ func sanitizeRPCHostLabel(raw string) string {
 		s = s[:i]
 	}
 	return strings.ToLower(strings.TrimSpace(s))
+}
+
+// Mining is an authenticated caller scope, independent of the RPC method used
+// to price each attempt. A zero cost reserves a signer request whose exact cost
+// is returned by the daemon. Negative cost only probes admission (WebSocket).
+func (s *Store) beginMiningRPC(host string, cost int64) (custody.MiningRPCBudget, func(custody.MiningRPCUsage), error) {
+	s.quotasMu.Lock()
+	defer s.quotasMu.Unlock()
+	now := time.Now().UTC()
+	list, err := s.loadServiceQuotasLocked(now)
+	if err != nil {
+		return custody.MiningRPCBudget{}, nil, fmt.Errorf("mining quota unavailable: %w", err)
+	}
+	dec, err := s.checkQuotaLocked("helius", "mine", "mine", now)
+	if err != nil {
+		return custody.MiningRPCBudget{}, nil, err
+	}
+	if !dec.Allowed {
+		return custody.MiningRPCBudget{}, nil, errors.New("mining RPC quota: " + dec.Reason)
+	}
+	for _, r := range list {
+		if r.ServiceID != "helius" {
+			continue
+		}
+		available := int64(math.MaxInt64)
+		if cap := r.EngineLimits["mine"]; cap > 0 {
+			available = cap - r.BySource["mine"]
+		}
+		if r.DailyCreditBudget > 0 {
+			available = min(available, r.DailyCreditBudget-r.CreditsToday)
+		}
+		available -= s.miningRPCReserved
+		if available < max(1, cost) {
+			return custody.MiningRPCBudget{}, nil, errors.New("mining RPC quota: insufficient remaining credits")
+		}
+		var requests int64
+		if r.MaxRequestsPerMin > 0 {
+			remaining := int64(r.MaxRequestsPerMin-len(s.pruneServiceRPMLocked("helius", now.Unix()))) - s.miningRequestsReserved
+			if remaining <= 0 {
+				return custody.MiningRPCBudget{}, nil, errors.New("mining RPC quota: no requests remaining this minute")
+			}
+			// Leave room for concurrent wallet work on a busy signer. Every
+			// unused request is returned as soon as the socket call finishes.
+			requests = min(remaining, 32)
+			// Share the tail of a busy minute between concurrent signer calls.
+			if remaining >= 8 && s.miningRequestsReserved == 0 {
+				requests = min(requests, (remaining+1)/2)
+			}
+		}
+		if cost < 0 {
+			return custody.MiningRPCBudget{}, nil, nil
+		}
+		if cost > 0 {
+			_, err = s.recordQuotaLocked("helius", "mine", sanitizeRPCHostLabel(host), 0, cost, now)
+			return custody.MiningRPCBudget{}, nil, err
+		}
+		// Reserve a bounded window without holding the store mutex over IPC.
+		// No artificial request ceiling on an uncapped installation.
+		held := int64(0)
+		if r.DailyCreditBudget > 0 || r.EngineLimits["mine"] > 0 {
+			held = min(available, 256)
+		}
+		s.miningRPCReserved += held
+		s.miningRequestsReserved += requests
+		return custody.MiningRPCBudget{Credits: held, Attempts: requests}, func(usage custody.MiningRPCUsage) {
+			s.quotasMu.Lock()
+			defer s.quotasMu.Unlock()
+			s.miningRPCReserved -= held
+			s.miningRequestsReserved -= requests
+			if usage.Credits > 0 {
+				_, _ = s.recordUsageLocked("helius", "mine", "rpc", 0, usage.Credits, time.Now().UTC(), usage.Attempts, usage.HeliusCredits)
+			}
+		}, nil
+	}
+	return custody.MiningRPCBudget{}, nil, errors.New("missing Solana mining quota")
 }
 
 // recordSolanaRPCUsage records real upstream Solana RPC calls into ServiceQuotas ("helius")
@@ -535,6 +611,10 @@ func (s *Store) CheckServiceQuotaForSource(_ context.Context, serviceID, source 
 	now := time.Now().UTC()
 	s.quotasMu.Lock()
 	defer s.quotasMu.Unlock()
+	return s.checkQuotaLocked(sid, src, bucket, now)
+}
+
+func (s *Store) checkQuotaLocked(sid, src, bucket string, now time.Time) (ServiceQuotaDecision, error) {
 	list, err := s.loadServiceQuotasLocked(now)
 	if err != nil {
 		return ServiceQuotaDecision{Allowed: true}, nil
@@ -619,6 +699,14 @@ func (s *Store) RecordServiceUsageWithSourceAndHost(_ context.Context, serviceID
 	now := time.Now().UTC()
 	s.quotasMu.Lock()
 	defer s.quotasMu.Unlock()
+	return s.recordQuotaLocked(sid, src, cleanHost, spentUSD, credits, now)
+}
+
+func (s *Store) recordQuotaLocked(sid, src, cleanHost string, spentUSD float64, credits int64, now time.Time) (ServiceQuotaRule, error) {
+	return s.recordUsageLocked(sid, src, cleanHost, spentUSD, credits, now, 1, 0)
+}
+
+func (s *Store) recordUsageLocked(sid, src, cleanHost string, spentUSD float64, credits int64, now time.Time, attempts, heliusCredits int64) (ServiceQuotaRule, error) {
 	list, err := s.loadServiceQuotasLocked(now)
 	if err != nil {
 		return ServiceQuotaRule{}, err
@@ -630,7 +718,7 @@ func (s *Store) RecordServiceUsageWithSourceAndHost(_ context.Context, serviceID
 				list[i].SpentTodayUSD += spentUSD
 				list[i].SpentMonthUSD += spentUSD
 			}
-			list[i].RequestsToday++
+			list[i].RequestsToday += attempts
 			if credits > 0 {
 				list[i].CreditsToday += credits
 				list[i].HourlyCredits[now.Hour()] += credits
@@ -644,14 +732,22 @@ func (s *Store) RecordServiceUsageWithSourceAndHost(_ context.Context, serviceID
 					if list[i].ByHost == nil {
 						list[i].ByHost = make(map[string]int64, 4)
 					}
-					list[i].ByHost[cleanHost] += credits
+					if heliusCredits > 0 {
+						list[i].ByHost["helius-rpc.com"] += heliusCredits
+					}
+					if credits > heliusCredits {
+						list[i].ByHost[cleanHost] += credits - heliusCredits
+					}
 				}
 			}
 			if s.quotasRPMWindow == nil {
 				s.quotasRPMWindow = make(map[string][]int64, 4)
 			}
 			recent := s.pruneServiceRPMLocked(sid, now.Unix())
-			s.quotasRPMWindow[sid] = append(recent, now.Unix())
+			for range attempts {
+				recent = append(recent, now.Unix())
+			}
+			s.quotasRPMWindow[sid] = recent
 			list[i].UpdatedAt = now.Unix()
 			refreshQuotaRollover(&list[i], now)
 			s.scheduleServiceQuotasFlushLocked()

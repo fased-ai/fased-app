@@ -423,12 +423,12 @@ func TestReadGlobalSnapshotPrefetchesExtraShardsSingleBatch(t *testing.T) {
 	bodyLen := int(binary.LittleEndian.Uint32(rkBytes[8:12]))
 	rkBytes[12+bodyLen-29] = 2
 
-	buildShard := func(id uint8) []byte {
+	buildShard := func(id uint8, round string, slot uint64) []byte {
 		var b bytes.Buffer
 		writeKey(&b, ledgerID)
 		writeKey(&b, ledgerID) // rentPayer
-		writeKey(&b, slot6RkAddr)
-		writeU64(&b, 6)
+		writeKey(&b, round)
+		writeU64(&b, slot)
 		b.WriteByte(id)
 		writeU32(&b, 1)           // count
 		writeU64(&b, 500_000_000) // acceptedStake
@@ -438,8 +438,13 @@ func TestReadGlobalSnapshotPrefetchesExtraShardsSingleBatch(t *testing.T) {
 		writeU32(&b, 0)           // closedPages
 		return encodeFrame(onchain.WENMiningMagicRoundShard, onchain.WENMiningSpaceRoundShard, b.Bytes())
 	}
-	sh0Bytes := buildShard(0)
-	sh1Bytes := buildShard(1)
+	sh0Bytes := buildShard(0, slot6RkAddr, 6)
+	sh1Bytes := buildShard(1, slot6RkAddr, 6)
+	liveAddr, _ := onchain.WENMiningRoundPDA(progID, ledgerID, 5)
+	liveShard, _ := onchain.WENMiningShardPDA(progID, liveAddr, 1)
+	liveBytes := buildTestRoundFrame(ledgerID, 5, epoch+4*600, 0, 0, 0, 0, 0, 0, 0)
+	liveBytes[12+bodyLen-29] = 2
+	liveLeg := buildShard(1, liveAddr, 5)
 
 	var multiCalls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -469,6 +474,10 @@ func TestReadGlobalSnapshotPrefetchesExtraShardsSingleBatch(t *testing.T) {
 					acct = buildTestStakingFrame(ledgerID)
 				case trAddr:
 					acct = buildTestTreasuryFrame(ledgerID, 55_000, 12_500_000_000)
+				case liveAddr:
+					acct = liveBytes
+				case liveShard:
+					acct = liveLeg
 				case slot6RkAddr:
 					acct = rkBytes
 				case sh0Addr:
@@ -526,11 +535,27 @@ VALUES ('devnet', ?, ?, ?, 3, ?, ?, '{}', ?)`, progID, ledgerID, sl, epoch, epoc
 	if snap1.Round == nil || len(snap1.Shards) != 2 {
 		t.Fatalf("expected initial read to decode Round + 2 shards, got round=%v shards=%d", snap1.Round != nil, len(snap1.Shards))
 	}
+	checkLive := func(snap rpcSnapshot) {
+		t.Helper()
+		r := eng.roundTelemetryFromSnapshot(ctx, "devnet", snap)
+		encoded, _ := json.Marshal(r)
+		var wire struct {
+			LivePool *struct {
+				RoundSlot, Entries int
+				PoolSol            float64
+			}
+		}
+		if err := json.Unmarshal(encoded, &wire); err != nil || wire.LivePool == nil || wire.LivePool.RoundSlot != 5 || wire.LivePool.Entries != 5 || wire.LivePool.PoolSol != .5 || r.TotalPoolSOL != 2 || r.MinerCount != 6 {
+			t.Fatalf("live pool must include only slot 5 and its unmerged shard, got %+v, entry pool %v/%d", wire.LivePool, r.TotalPoolSOL, r.MinerCount)
+		}
+	}
+	checkLive(snap1)
 	callsAfterFirst := multiCalls.Load()
 
 	// Advance past TTL so readGlobalSnapshot refreshes with cached ShardCount=2 -> MUST take only 1 getMultipleAccounts call!
 	curNow.Add(60)
 	snap2 := eng.readGlobalSnapshot(ctx, "devnet", "", bind)
+	checkLive(snap2)
 	if len(snap2.Shards) != 2 {
 		t.Fatalf("expected 2 shards on second read, got %d", len(snap2.Shards))
 	}
@@ -986,13 +1011,18 @@ func TestSubmitClaimSkipsGetTransactionWhenPreClaimHasExactPayout(t *testing.T) 
 	progID := onchain.WENMiningDevnetProgramID
 	ledgerID := onchain.WENMiningDevnetLedgerID
 	var getTxCalls atomic.Int32
-	fakeSig := "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW"
+	var sends atomic.Uint32
 	blockhash := "11111111111111111111111111111111"
 
+	round, err := onchain.WENMiningRoundPDA(progID, ledgerID, 1186)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var walletPub string
 	transport := testRT(func(r *http.Request) (*http.Response, error) {
 		var req struct {
-			Method string `json:"method"`
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		var res any
@@ -1004,7 +1034,7 @@ func TestSubmitClaimSkipsGetTransactionWhenPreClaimHasExactPayout(t *testing.T) 
 		case "simulateTransaction":
 			res = map[string]any{"value": map[string]any{"err": nil, "unitsConsumed": 25000}}
 		case "sendTransaction":
-			res = fakeSig
+			res = onchain.Base58(bytes.Repeat([]byte{byte(sends.Add(1))}, 64))
 		case "getSignatureStatuses":
 			res = map[string]any{"value": []any{map[string]any{"confirmationStatus": "confirmed", "err": nil}}}
 		case "getTransaction":
@@ -1012,15 +1042,16 @@ func TestSubmitClaimSkipsGetTransactionWhenPreClaimHasExactPayout(t *testing.T) 
 			res = map[string]any{
 				"slot": 1234,
 				"transaction": map[string]any{
+					"signatures": []json.RawMessage{req.Params[0]},
 					"message": map[string]any{
-						"accountKeys": []any{walletPub},
+						"accountKeys": []any{walletPub, round},
 					},
 				},
 				"meta": map[string]any{
 					"err":               nil,
 					"fee":               5000,
-					"preBalances":       []uint64{1_000_000_000},
-					"postBalances":      []uint64{1_049_995_000},
+					"preBalances":       []uint64{1_000_000_000, 5_000_000},
+					"postBalances":      []uint64{1_000_600_376, 4_394_624},
 					"preTokenBalances":  []any{},
 					"postTokenBalances": []any{},
 				},
@@ -1049,8 +1080,8 @@ func TestSubmitClaimSkipsGetTransactionWhenPreClaimHasExactPayout(t *testing.T) 
 	walletPub = w.PublicKey
 	pol := w.Policy
 	pol.ApprovalMode = custody.ApprovalBoundedAuto
-	pol.Operations = []string{custody.MiningOpClaim}
-	pol.Programs = []string{custody.SolanaSystemProgram, custody.SolanaComputeBudget, progID}
+	pol.Operations = []string{custody.MiningOpClaim, custody.MiningOpClaimBtcBatch}
+	pol.Programs = []string{custody.SolanaSystemProgram, custody.SolanaComputeBudget, custody.SolanaTokenProgram, progID}
 	pol.SOLCap = custody.AssetCap{MaxPerTxRaw: 1_000_000_000, MaxDailyRaw: 5_000_000_000}
 	pol.Mining = &custody.MiningPolicy{
 		Cluster:   "devnet",
@@ -1072,7 +1103,7 @@ func TestSubmitClaimSkipsGetTransactionWhenPreClaimHasExactPayout(t *testing.T) 
 	}
 	defer eng.Close()
 
-	// 1. With preClaimItems containing exact payout for row 0 -> MUST skip 10-credit getTransaction!
+	// 1. With preClaimItems containing exact payout for row 0 -> MUST skip getTransaction.
 	pre := []ClaimableRoundItem{{
 		RoundSlot:   42,
 		ShardID:     0,
@@ -1116,6 +1147,82 @@ func TestSubmitClaimSkipsGetTransactionWhenPreClaimHasExactPayout(t *testing.T) 
 	if getTxCalls.Load() != 1 {
 		t.Fatalf("expected 1 fallback getTransaction call when preClaimItems is missing, got %d", getTxCalls.Load())
 	}
+
+	// Materialize the principal first, as happened in the local archive.
+	win := uint8(3)
+	for i, amt := range []float64{.03, .01} {
+		sel := uint8(i + 3)
+		eng.recordEntry(ctx, w.ID, "devnet", 1186, 3, 0, uint8(i), 64+uint64(i), true, false, "commit", &sel, "wide", amt, 0, 0, "", "commit", custody.LedgerConfirmed)
+	}
+	rec := LeaderboardRound{RoundSlot: 1186, Start: 1797198000, WinningRange: &win, EntryCount: 2, MinerCount: 1, PoolSOL: .04, MinerBtcSolSOL: .000605376,
+		Miners: []RoundMinerEntry{{Address: walletPub, Entries: 2, CommittedSOL: .04, ReturnedSOL: .0390092, RangeStakeSOL: [5]float64{0, 0, 0, .03, .01}}}}
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = eng.db.ExecContext(ctx, `INSERT INTO mining_settled_rounds(cluster,program_id,ledger_id,round_slot,stage,start_sec,settled_at,payload_json,updated_at) VALUES ('devnet',?,?,1186,3,1797198000,1797198600,?,1797198700)`, progID, ledgerID, string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	bind := eng.resolveClusterBinding(ctx, "devnet")
+	checkArchive := func(want string) {
+		t.Helper()
+		if err := eng.archiveLocalSettlements(ctx, "devnet", bind, w.ID, walletPub); err != nil {
+			t.Fatal(err)
+		}
+		var amount, principal string
+		if err := eng.db.QueryRowContext(ctx, `SELECT coalesce(json_extract(payload_json,'$.fallbackPaidLamports'),''),json_extract(payload_json,'$.returnedLamports') FROM mining_wallet_ledger WHERE round_slot=1186 AND wallet_pubkey=?`, walletPub).Scan(&amount, &principal); err != nil {
+			t.Fatal(err)
+		}
+		if amount != want || principal != "39009200" {
+			t.Fatalf("receipt amount=%q want=%q principal=%q", amount, want, principal)
+		}
+	}
+	checkArchive("")
+
+	// #1186 paid 605376, one more than the sum of independently floored rows.
+	// Unlike principal, a fallback estimate is not a transaction receipt.
+	if _, _, err := eng.SubmitClaim(ctx, ClaimRequest{
+		WalletID: w.ID, Cluster: "devnet", Asset: "btc", RoundSlot: 1186, ShardID: 3,
+		Batch: true, EntriesMask: 3, SolEscape: true, Autonomous: true,
+		preClaimItems: []ClaimableRoundItem{
+			{RoundSlot: 1186, ShardID: 3, EntryRow: 0, EscapeSolLamports: 400000},
+			{RoundSlot: 1186, ShardID: 3, EntryRow: 1, EscapeSolLamports: 205375},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var got int64
+	if err := eng.db.QueryRowContext(ctx, "SELECT cast(round(amount_sol*1e9) as integer) FROM mining_entries WHERE round_slot=1186 AND kind='claim_btc' AND status='confirmed'").Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got != 605376 || getTxCalls.Load() != 2 {
+		t.Fatalf("fallback=%d reads=%d, want 605376 and one additional read", got, getTxCalls.Load())
+	}
+	checkArchive("605376")
+
+	// Re-run receipt admission against an unfilled archive in the fixture.
+	// The actual claim alone cannot establish a split pool or another signature.
+	var sig string
+	if err := eng.db.QueryRowContext(ctx, "SELECT tx_signature FROM mining_entries WHERE round_slot=1186 AND kind='claim_btc'").Scan(&sig); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.db.ExecContext(ctx, `UPDATE mining_wallet_ledger SET payload_json=json_remove(payload_json,'$.fallbackPaidLamports') WHERE round_slot=1186`); err != nil {
+		t.Fatal(err)
+	}
+	replay := func(signature string, miners int, want string) {
+		t.Helper()
+		if _, err := eng.db.ExecContext(ctx, `UPDATE mining_settled_rounds SET payload_json=json_set(payload_json,'$.minerCount',?) WHERE round_slot=1186`, miners); err != nil {
+			t.Fatal(err)
+		}
+		if err := eng.archiveSettlements(ctx, "devnet", bind, w.ID, walletPub, fallbackReceipt{1186, signature, 605376}); err != nil {
+			t.Fatal(err)
+		}
+		checkArchive(want)
+	}
+	replay("wrong-signature", 1, "")
+	replay(sig, 2, "")
+	replay(sig, 1, "605376")
+	replay(sig, 1, "605376")
 }
 
 func TestFetchAccountsChunkedSplitsOver100Addresses(t *testing.T) {

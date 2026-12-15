@@ -153,7 +153,15 @@ func (c *Client) DoWithHeaders(ctx context.Context, method, route string, header
 		if route == "/api/v1/agents" || strings.HasPrefix(route, "/api/v1/agents?") {
 			limit = agentDocumentLimit + 32*1024
 		}
-		if err = json.NewDecoder(io.LimitReader(response.Body, limit)).Decode(output); err != nil {
+		// Status includes up to 50 sessions across wallets, plus round and oracle detail.
+		if method == http.MethodGet && (route == "/api/v1/mining/status" || strings.HasPrefix(route, "/api/v1/mining/status?")) {
+			limit = 1 << 20
+		}
+		reader := &io.LimitedReader{R: response.Body, N: limit}
+		if err = json.NewDecoder(reader).Decode(output); err != nil {
+			if reader.N == 0 {
+				return fmt.Errorf("core response exceeds %d-byte limit", limit)
+			}
 			return errors.New("invalid core response")
 		}
 	}

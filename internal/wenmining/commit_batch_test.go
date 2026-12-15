@@ -92,6 +92,27 @@ func TestAtomicMultiRangeCommitDryRunAndStepUpExecuteRecordsAll5Legs(t *testing.
 	execReq := req
 	execReq.DryRunPreview = false
 	execReq.ReviewID = rev.ID
+	// A failed third write must leave no partial commitment and never reach the signer.
+	if _, err := eng.db.ExecContext(ctx, `CREATE TRIGGER fail_middle BEFORE INSERT ON mining_entries WHEN NEW.selection=2 BEGIN SELECT RAISE(ABORT,'fixture disk error'); END`); err != nil {
+		t.Fatal(err)
+	}
+	direct := execReq
+	direct.ReviewID = ""
+	for _, r := range []CommitRequest{execReq, direct} {
+		if _, led, err := eng.SubmitCommit(ctx, r); err == nil || led != nil {
+			t.Fatal("commit executed without all reveal records")
+		}
+		var n int
+		if err := eng.db.QueryRowContext(ctx, "SELECT count(*) FROM mining_entries").Scan(&n); err != nil || n != 0 {
+			t.Fatal("partial write-ahead batch")
+		}
+		if rows, err := cust.ListLedgerEntries(ctx, w.ID, 10, 0, ""); err != nil || len(rows) != 0 {
+			t.Fatal("signer was called on failed persistence")
+		}
+	}
+	if _, err := eng.db.ExecContext(ctx, "DROP TRIGGER fail_middle"); err != nil {
+		t.Fatal(err)
+	}
 	_, led, err := eng.SubmitCommit(ctx, execReq)
 	if err != nil || led == nil || led.TxSignature == "" {
 		t.Fatalf("step-up execute failed: led=%+v err=%v", led, err)
@@ -104,5 +125,28 @@ func TestAtomicMultiRangeCommitDryRunAndStepUpExecuteRecordsAll5Legs(t *testing.
 	}
 	if cnt != 5 {
 		t.Fatalf("expected 5 distinct range entries recorded with salts for Self-Keeper reveal, got %d", cnt)
+	}
+
+	// Manual, scheduled and task entries share a single wallet/round reservation.
+	for _, task := range []string{"", "session:next", "task-second"} {
+		repeat := direct
+		repeat.TaskID, repeat.Autonomous = task, task != ""
+		if _, next, err := eng.SubmitCommit(ctx, repeat); err == nil || next != nil {
+			t.Fatal("duplicate allocation reached signer", task)
+		}
+	}
+	// Simulate a crash after the signer committed but before local signature attachment.
+	if _, err := eng.db.Exec("UPDATE mining_entries SET status='broadcasting',tx_signature=''"); err != nil {
+		t.Fatal(err)
+	}
+	eng.Close()
+	reopened, err := NewEngine(Config{DataDir: filepath.Join(dir, "mining"), Custody: cust, FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	reopened.recoverMiningReceipts(ctx, w.ID)
+	if err := reopened.db.QueryRow("SELECT count(*) FROM mining_entries WHERE status='confirmed' AND tx_signature=?", led.TxSignature).Scan(&cnt); err != nil || cnt != 5 {
+		t.Fatalf("receipt recovery after restart: %d confirmed, %v", cnt, err)
 	}
 }

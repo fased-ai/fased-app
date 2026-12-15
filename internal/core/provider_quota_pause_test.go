@@ -2,9 +2,13 @@ package core
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/custody"
@@ -195,5 +199,204 @@ func TestDataAPIQuotasDefaultUnlimitedAndMeteringBreakdown(t *testing.T) {
 	}
 	if gotEvm.CreditsToday < 4 || gotEvm.BySource["balance"] < 4 {
 		t.Fatalf("expected EVM RPC usage tracked cleanly, got %+v", gotEvm)
+	}
+}
+
+func TestMiningQuotaReservesSignerAndDirectAttempts(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	rule := ServiceQuotaRule{ServiceID: "helius", Category: "data_api", Label: "Solana", EngineLimits: map[string]int64{"mine": 11}, PausedEngines: []string{"mine"}}
+	set := func() {
+		if _, err := s.UpsertServiceQuota(ctx, rule); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set()
+	for _, cost := range []int64{-1, 0, 1} {
+		if _, _, err := s.beginMiningRPC("rpc", cost); err == nil {
+			t.Fatal("paused mining admitted")
+		}
+	}
+	rule.PausedEngines = nil
+	set()
+	s.recordSolanaRPCUsage("rpc", "getMultipleAccounts", 1)
+	if _, _, err := s.beginMiningRPC("rpc", 1); err != nil {
+		t.Fatal(err)
+	}
+	limit, finish, err := s.beginMiningRPC("", 0)
+	if err != nil || limit.Credits != 10 {
+		t.Fatalf("signer remaining %d, %v", limit.Credits, err)
+	}
+	if _, _, err := s.beginMiningRPC("rpc", 1); err == nil {
+		t.Fatal("concurrent call exceeded remaining budget")
+	}
+	finish(custody.MiningRPCUsage{Credits: 1, Attempts: 1})
+	if _, _, err := s.beginMiningRPC("rpc", 10); err == nil {
+		t.Fatal("expensive method overshot cap")
+	}
+	if _, _, err := s.beginMiningRPC("rpc", 9); err != nil {
+		t.Fatal(err)
+	}
+	for _, cost := range []int64{-1, 0, 1} {
+		if _, _, err := s.beginMiningRPC("rpc", cost); err == nil {
+			t.Fatal("exhausted mining admitted")
+		}
+	}
+	list, _ := s.ListServiceQuotas(ctx)
+	for _, q := range list {
+		if q.ServiceID == "helius" && (q.BySource["mine"] != 11 || q.BySource["balance"] != 1 || q.CreditsToday != 12) {
+			t.Fatalf("wrong allocation %v", q.BySource)
+		}
+	}
+}
+
+// Exercise the actual signer socket with an isolated wallet. A dead socket
+// must release its reservation and a later read may only use the remaining budget.
+func TestMineSignerReconnect(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	if _, err := s.UpsertServiceQuota(ctx, ServiceQuotaRule{ServiceID: "helius", Category: "data_api", Label: "Solana", MaxRequestsPerMin: 2, EngineLimits: map[string]int64{"mine": 2}}); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	tr := aiTestTransport(func(r *http.Request) (*http.Response, error) {
+		raw, _ := io.ReadAll(r.Body)
+		var result string
+		switch {
+		case bytes.Contains(raw, []byte("getGenesisHash")):
+			result = `"` + custody.SolanaDevnetGenesis + `"`
+		case bytes.Contains(raw, []byte("getSlot")):
+			result = "101"
+		case bytes.Contains(raw, []byte("getMultipleAccounts")):
+			calls.Add(1)
+			if r.URL.Host == "devnet.helius-rpc.com" {
+				return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": []string{"10"}}, Body: http.NoBody}, nil
+			}
+			if r.URL.Host != "api.devnet.solana.com" {
+				return nil, errors.New("unexpected RPC")
+			}
+			result = `{"context":{"slot":101},"value":[null]}`
+		default:
+			return nil, errors.New("unexpected method")
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":` + result + `}`))}, nil
+	})
+	cfg := custody.Config{DataDir: t.TempDir(), FixtureMode: true, FastKDF: true, AllowInsecureDevKEK: true, RPCTransport: tr}
+	svc, err := custody.NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if svc != nil {
+			svc.Close()
+		}
+	}()
+	w, err := svc.CreateNativeWallet(ctx, "Mine", custody.RoleMining, "https://devnet.helius-rpc.com/?api-key=fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.SetWalletRPC(ctx, w.ID, custody.KeepWalletPrimary, custody.OfficialDevnetRPC, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(t.TempDir(), "s.sock")
+	start := func() *custody.SocketServer {
+		srv, err := custody.StartSocketServerAt(svc, socket, os.Getuid(), 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return srv
+	}
+	srv := start()
+	client, err := custody.NewSocketClient(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if _, err = client.GetWallet(ctx, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = srv.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	svc.Close()
+	read := func() (custody.WalletAccountsRPCResult, error) {
+		return client.ReadWalletAccountsRPC(custody.WithMiningRPC(ctx, s.beginMiningRPC), w.ID, []string{custody.SolanaSystemProgram})
+	}
+	if _, err := read(); err == nil || calls.Load() != 0 {
+		t.Fatal("offline signer served an account read")
+	}
+	svc, err = custody.NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv = start()
+	defer srv.Close(ctx)
+	res, err := read()
+	if err != nil || res.ContextSlot != 101 || calls.Load() != 2 {
+		t.Fatalf("reconnect: calls=%d slot=%d err=%v", calls.Load(), res.ContextSlot, err)
+	}
+	if _, err := read(); err == nil || !strings.Contains(err.Error(), "quota") || calls.Load() != 2 {
+		t.Fatalf("exhausted read: %v", err)
+	}
+	rules, err := s.ListServiceQuotas(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range rules {
+		if q.ServiceID == "helius" {
+			if q.ByHost["helius-rpc.com"] != 1 || q.ByHost["rpc"] != 1 || q.BySource["mine"] != 2 || q.RequestsToday != 2 || q.CreditsToday != 2 {
+				t.Fatalf("usage mismatch: %v", q)
+			}
+			return
+		}
+	}
+	t.Fatal("missing quota")
+}
+
+func TestMiningRPMReservation(t *testing.T) {
+	s := fixtureStore(t)
+	_, err := s.UpsertServiceQuota(t.Context(), ServiceQuotaRule{ServiceID: "helius", Category: "data_api", Label: "Solana", MaxRequestsPerMin: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.beginMiningRPC("rpc", 10); err != nil {
+		t.Fatal(err)
+	}
+	_, finish, err := s.beginMiningRPC("", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.beginMiningRPC("rpc", 1); err == nil {
+		t.Fatal("another call consumed the signer's last RPM slot")
+	}
+	finish(custody.MiningRPCUsage{})
+	if _, _, err := s.beginMiningRPC("rpc", 1); err != nil {
+		t.Fatal("unused slot not released", err)
+	}
+	if _, _, err := s.beginMiningRPC("rpc", 1); err == nil {
+		t.Fatal("RPM cap exceeded")
+	}
+}
+
+func TestMiningRPMConcurrentWalletCapacity(t *testing.T) {
+	s := fixtureStore(t)
+	if _, err := s.UpsertServiceQuota(t.Context(), ServiceQuotaRule{ServiceID: "helius", Category: "data_api", Label: "Solana", MaxRequestsPerMin: 20}); err != nil {
+		t.Fatal(err)
+	}
+	a, finishA, err := s.beginMiningRPC("", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer finishA(custody.MiningRPCUsage{})
+	b, finishB, err := s.beginMiningRPC("", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer finishB(custody.MiningRPCUsage{})
+	if a.Attempts != 10 || b.Attempts != 10 {
+		t.Fatal(a, b)
+	}
+	if _, _, err = s.beginMiningRPC("rpc", 1); err == nil {
+		t.Fatal("overbooked")
 	}
 }

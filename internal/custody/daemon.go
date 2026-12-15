@@ -134,6 +134,22 @@ func startSocketServer(svc *Service, sockPath string, allowedPeerUID int, mode o
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mCtx, scope := withRPCRuntime(r.Context(), ss.svc.rpcRT)
+		if raw := r.Header.Get("X-Fased-Mining-Credit-Limit"); raw != "" {
+			n, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || n <= 0 {
+				http.Error(w, "invalid mining credit limit", http.StatusBadRequest)
+				return
+			}
+			scope.limit = n
+		}
+		if raw := r.Header.Get("X-Fased-Mining-Request-Limit"); raw != "" {
+			n, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || n <= 0 {
+				http.Error(w, "invalid mining request limit", http.StatusBadRequest)
+				return
+			}
+			scope.attemptLimit = n
+		}
 		mw := &rpcMeterResponseWriter{ResponseWriter: w, scope: scope}
 		mux.ServeHTTP(mw, r.WithContext(mCtx))
 	})
@@ -1779,7 +1795,11 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		bal, err := s.svc.FetchBalance(r.Context(), walletID)
+		ctx := r.Context()
+		if r.URL.Query().Get("removal") == "1" {
+			ctx = ForRemovalBalance(ctx)
+		}
+		bal, err := s.svc.FetchBalance(ctx, walletID)
 		if err != nil {
 			writeSockErr(w, err)
 			return
@@ -2325,6 +2345,10 @@ func (s *SocketServer) handleRPCTxDeltas(w http.ResponseWriter, r *http.Request)
 func (s *SocketServer) handleMiningManifest(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
+		if q := r.URL.Query(); q.Has("walletId") {
+			writeSockJSON(w, http.StatusOK, map[string]bool{"verified": s.svc.VerifyMiningWallet(r.Context(), q.Get("walletId"), q.Get("digest"))})
+			return
+		}
 		vm, err := s.svc.GetVerifiedMiningManifest(r.Context())
 		if err != nil {
 			writeSockErr(w, err)
@@ -2363,7 +2387,10 @@ func (rw *rpcMeterResponseWriter) stampHeaders() {
 	rw.wroteHeader = true
 	if c := rw.scope.credits.Load(); c > 0 {
 		rw.Header().Set("X-Fased-RPC-Credits", strconv.FormatInt(c, 10))
-		if rw.scope.helius.Load() {
+		rw.Header().Set("X-Fased-RPC-Attempts", strconv.FormatInt(rw.scope.attempts.Load(), 10))
+		helius := rw.scope.helius.Load()
+		rw.Header().Set("X-Fased-RPC-Helius-Credits", strconv.FormatInt(helius, 10))
+		if helius > 0 {
 			rw.Header().Set("X-Fased-RPC-Helius", "1")
 		}
 	}

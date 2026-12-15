@@ -102,6 +102,11 @@ type ExecutionBinding struct {
 
 // TaskAttachments binds composable persona, skills, strategy, script, and AI model overrides.
 type TaskAttachments struct {
+	MiningPolicyHash string   `json:"miningPolicyHash,omitempty"`
+	MiningPublicKey  string   `json:"miningPublicKey,omitempty"`
+	MiningWeights    []uint16 `json:"miningWeightsBps,omitempty"`
+	MiningMode       string   `json:"miningMode,omitempty"`
+	MiningVersion    int64    `json:"miningVersion,omitempty"`
 	PersonaID        string   `json:"personaId,omitempty"`
 	SkillIDs         []string `json:"skillIds,omitempty"`
 	StrategyID       string   `json:"strategyId,omitempty"`
@@ -125,15 +130,18 @@ type MacroGuardConfig struct {
 
 // TaskConstraints bounds budget, run counts, lifetimes, and reversal safeguards.
 type TaskConstraints struct {
-	MaxRuns          int64             `json:"maxRuns,omitempty"`
-	ExpiresAt        int64             `json:"expiresAt,omitempty"`
-	MaxSpendUSD      float64           `json:"maxSpendUsd,omitempty"`
-	MaxSpendLamports uint64            `json:"maxSpendLamports,omitempty"`
-	DailyLossCapUSD  float64           `json:"dailyLossCapUsd,omitempty"`
-	StopOnReversal   bool              `json:"stopOnReversal,omitempty"`
-	CooldownSec      int64             `json:"cooldownSec,omitempty"`
-	MacroBlackoutMin int               `json:"macroBlackoutMin,omitempty"`
-	MacroGuard       *MacroGuardConfig `json:"macroGuard,omitempty"`
+	MaxRuns              int64             `json:"maxRuns,omitempty"`
+	ExpiresAt            int64             `json:"expiresAt,omitempty"`
+	MaxSpendUSD          float64           `json:"maxSpendUsd,omitempty"`
+	MiningMaxRounds      uint64            `json:"miningMaxRounds,omitempty"`
+	MiningBudgetLamports uint64            `json:"miningBudgetLamports,omitempty"`
+	MiningGroupLamports  uint64            `json:"miningGroupLamports,omitempty"`
+	MaxSpendLamports     uint64            `json:"maxSpendLamports,omitempty"`
+	DailyLossCapUSD      float64           `json:"dailyLossCapUsd,omitempty"`
+	StopOnReversal       bool              `json:"stopOnReversal,omitempty"`
+	CooldownSec          int64             `json:"cooldownSec,omitempty"`
+	MacroBlackoutMin     int               `json:"macroBlackoutMin,omitempty"`
+	MacroGuard           *MacroGuardConfig `json:"macroGuard,omitempty"`
 }
 
 // EffectiveMacroGuard returns a normalized MacroGuardConfig honoring both structured MacroGuard
@@ -220,6 +228,7 @@ type Task struct {
 	LastRunAt        int64            `json:"lastRunAt,omitempty"`
 	NextRunAt        int64            `json:"nextRunAt,omitempty"`
 	LastHybridAt     int64            `json:"lastHybridAt,omitempty"`
+	MiningRounds     uint64           `json:"miningRounds,omitempty"`
 	RunCount         int64            `json:"runCount"`
 	ErrorCount       int64            `json:"errorCount"`
 	LastError        string           `json:"lastError,omitempty"`
