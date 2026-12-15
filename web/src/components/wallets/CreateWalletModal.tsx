@@ -28,10 +28,10 @@ import {
 export type CreateModalTab = "create" | "cluster" | "watch" | "restore";
 
 const PURPOSE_CAPABILITY_SUMMARY: Record<string, string> = {
-  mining: "Auto-reveal, auto-claim & optional Vault sweep within round caps",
-  trading: "1-click swaps, limit & DCA orders, DeFi, transfers & private send",
-  agent: "Autonomous AI & Tasks swaps under caps · External transfers off",
-  vault: "Cold storage · Manual owner approval for every withdrawal",
+  mining: "WEN Mining · Auto-claim, Receive, Send & optional Vault sweep",
+  trading: "Ready immediately · Swaps, Limit/DCA orders, Bridge & Send",
+  agent: "AI & Tasks · Swaps & orders under caps · Bots cannot withdraw",
+  vault: "Cold storage · Owner password required for every send",
 };
 
 const PURPOSE_CARDS: readonly {
@@ -57,8 +57,8 @@ export function CreateWalletModal({
   onCreateNative,
   onAttachExternal,
   onRestoreBackup,
-  onActivateMining,
-  onActivateTrading,
+  onActivateMining: _onActivateMining,
+  onActivateTrading: _onActivateTrading,
   onOpenCreateCluster,
   onOpenImportCluster,
 }: {
@@ -273,47 +273,25 @@ export function CreateWalletModal({
           </div>
 
           <div className="wt-wcreated-next">
-            <strong>
-              {isMining
-                ? t("Ready for WEN Mining?")
-                : createdWallet.role === "agent"
-                  ? t("Ready for AI & Bots?")
-                  : t("Ready for Trading & Swaps?")}
-            </strong>
+            <strong>{t("Wallet ready")}</strong>
             <span className="wt-wmeta-note">
               {isMining
-                ? "0.5 SOL / round · 5 SOL / day · Auto with limits"
+                ? "0.5 SOL / round · 5 SOL / day"
                 : createdWallet.role === "agent"
                   ? "0.25 SOL / trade · 1 SOL / day · Swaps & orders only"
-                  : "1 SOL / trade · 5 SOL / day · Swaps, DeFi & transfers"}
+                  : "5 SOL / trade · 25 SOL / day · Larger trades prompt password"}
             </span>
           </div>
 
           <div className="wt-rail-btns">
             <button
               type="button"
-              className="wt-btn-soft"
+              className="wt-btn-rose-sm"
               disabled={busy}
               onClick={handleClose}
             >
-              {t("Later")}
-            </button>
-            <button
-              type="button"
-              className="wt-btn-rose-sm"
-              disabled={busy}
-              onClick={async () => {
-                if (isMining) {
-                  await onActivateMining(createdWallet);
-                } else {
-                  await onActivateTrading(createdWallet);
-                }
-              }}
-            >
               <Check size={14} aria-hidden="true" />
-              <span>
-                {isMining ? t("Activate for Mining") : t("Enable Trading")}
-              </span>
+              <span>{t("Done")}</span>
             </button>
           </div>
         </div>

@@ -941,16 +941,12 @@ func (s *SocketServer) handleCreateWallet(w http.ResponseWriter, r *http.Request
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	var req struct {
-		Name          string `json:"name"`
-		Role          string `json:"role"`
-		PrimaryRPCURL string `json:"primaryRpcUrl"`
-	}
+	var req NativeWalletCreateOptions
 	if err := decodeSockBody(r, &req); err != nil {
 		writeSockErr(w, err)
 		return
 	}
-	wallet, err := s.svc.CreateNativeWallet(r.Context(), req.Name, req.Role, req.PrimaryRPCURL)
+	wallet, err := s.svc.CreateNativeWalletWithOptions(r.Context(), req)
 	if err != nil {
 		writeSockErr(w, err)
 		return

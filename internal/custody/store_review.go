@@ -188,6 +188,9 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 	if !opAllowed && isSolanaDeFiOp(op) && !req.IsBotOrAuto {
 		opAllowed = slices.Contains(w.Policy.Operations, "jupiter.swap")
 	}
+	if !opAllowed && !req.IsBotOrAuto && w.Policy.AllowOwnerAnyDestination && (op == "solana.nativeTransfer" || op == "solana.splTransferChecked") {
+		opAllowed = true
+	}
 	if !opAllowed {
 		s.mu.Unlock()
 		return WalletReview{}, fmt.Errorf("%w: operation %q is not permitted in policy", ErrPolicyDenied, op)
@@ -224,9 +227,12 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		extMsgBytes       []byte
 		extALTKeys        []string
 		extALTRefs        []onchain.AddressLookupTableRef
-		extHasCoSigs      bool
-		usedBridgeDest    bool
+		extHasCoSigs       bool
+		usedBridgeDest     bool
+		isExternalTransfer bool
+		exceedsAutoCap     bool
 	)
+	ownerCapOverrideAllowed := !req.IsBotOrAuto && w.Policy.AllowOwnerCapOverride
 
 	switch op {
 	case "solana.nativeTransfer":
@@ -251,11 +257,13 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 			}
 		}
 		destOwned, _ := s.isOwnedWalletAddressLocked(ctx, destAddr)
+		isExternalTransfer = !destOwned
 		bridgeDestOK := req.AllowBridgeDeposit && w.Policy.AllowBridgeDeposits && !req.IsBotOrAuto && w.Role != RoleVault && w.Role != RoleMining
 		if bridgeDestOK {
 			usedBridgeDest = true
 		}
-		if !panicToVaultOK && !sweepDestOK && !bridgeDestOK && !(!req.IsBotOrAuto && destOwned) && !slices.Contains(w.Policy.Destinations, destAddr) && !slices.Contains(w.Policy.Destinations, destHandleForm) {
+		ownerAnyDestOK := !req.IsBotOrAuto && w.Policy.AllowOwnerAnyDestination && len(w.Policy.Destinations) == 0 && !(req.AllowBridgeDeposit && w.Role == RoleVault)
+		if !panicToVaultOK && !sweepDestOK && !bridgeDestOK && !(!req.IsBotOrAuto && destOwned) && !ownerAnyDestOK && !slices.Contains(w.Policy.Destinations, destAddr) && !slices.Contains(w.Policy.Destinations, destHandleForm) {
 			s.mu.Unlock()
 			if req.AllowBridgeDeposit && !w.Policy.AllowBridgeDeposits {
 				return WalletReview{}, fmt.Errorf("%w: destination %s is not in wallet allowlist (enable allowBridgeDeposits in wallet policy to permit ephemeral bridge/private-send deposit addresses)", ErrPolicyDenied, destAddr)
@@ -273,15 +281,23 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		totalDebit := amountRaw + estFeeLamports
 		if !panicToVaultOK {
 			if w.Policy.SOLCap.MaxPerTxRaw == 0 || totalDebit > w.Policy.SOLCap.MaxPerTxRaw {
-				s.mu.Unlock()
-				return WalletReview{}, fmt.Errorf("%w: amount+fee exceeds per-transaction cap", ErrPolicyDenied)
+				if ownerCapOverrideAllowed {
+					exceedsAutoCap = true
+				} else {
+					s.mu.Unlock()
+					return WalletReview{}, fmt.Errorf("%w: amount+fee exceeds per-transaction cap", ErrPolicyDenied)
+				}
 			}
 			if w.DailySpentLamports > math.MaxUint64-w.DailyReservedLamports ||
 				w.DailySpentLamports+w.DailyReservedLamports > math.MaxUint64-totalDebit ||
 				w.Policy.SOLCap.MaxDailyRaw == 0 ||
 				w.DailySpentLamports+w.DailyReservedLamports+totalDebit > w.Policy.SOLCap.MaxDailyRaw {
-				s.mu.Unlock()
-				return WalletReview{}, fmt.Errorf("%w: amount+fee exceeds remaining daily cap", ErrPolicyDenied)
+				if ownerCapOverrideAllowed {
+					exceedsAutoCap = true
+				} else {
+					s.mu.Unlock()
+					return WalletReview{}, fmt.Errorf("%w: amount+fee exceeds remaining daily cap", ErrPolicyDenied)
+				}
 			}
 		}
 		amountHuman = FormatLamportsToSOL(amountRaw)
@@ -374,6 +390,7 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 			}
 		}
 		destOwned, _ := s.isOwnedWalletAddressLocked(ctx, destAddr)
+		isExternalTransfer = !destOwned
 		tokProg := SolanaTokenProgram
 		if strings.EqualFold(strings.TrimSpace(req.TokenProgram), "token-2022") || strings.TrimSpace(req.TokenProgram) == SolanaToken2022 {
 			tokProg = SolanaToken2022
@@ -421,7 +438,8 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		if bridgeTokenDestOK {
 			usedBridgeDest = true
 		}
-		if !panicToVaultOK && !sweepTokenOK && !bridgeTokenDestOK && !(!req.IsBotOrAuto && destOwned) && !slices.Contains(w.Policy.Destinations, destAddr) && !slices.Contains(w.Policy.Destinations, destHandleForm) {
+		ownerAnyTokenDestOK := !req.IsBotOrAuto && w.Policy.AllowOwnerAnyDestination && len(w.Policy.Destinations) == 0 && !(req.AllowBridgeDeposit && w.Role == RoleVault)
+		if !panicToVaultOK && !sweepTokenOK && !bridgeTokenDestOK && !(!req.IsBotOrAuto && destOwned) && !ownerAnyTokenDestOK && !slices.Contains(w.Policy.Destinations, destAddr) && !slices.Contains(w.Policy.Destinations, destHandleForm) {
 			s.mu.Unlock()
 			if req.AllowBridgeDeposit && !w.Policy.AllowBridgeDeposits {
 				return WalletReview{}, fmt.Errorf("%w: destination %s is not in wallet allowlist (enable allowBridgeDeposits in wallet policy to permit ephemeral bridge/private-send deposit addresses)", ErrPolicyDenied, destAddr)
@@ -439,8 +457,12 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		if !panicToVaultOK && (w.Policy.SOLCap.MaxPerTxRaw < estFeeLamports ||
 			w.Policy.SOLCap.MaxDailyRaw == 0 ||
 			w.DailySpentLamports+w.DailyReservedLamports+estFeeLamports > w.Policy.SOLCap.MaxDailyRaw) {
-			s.mu.Unlock()
-			return WalletReview{}, fmt.Errorf("%w: fee and ATA rent lamports exceed remaining SOL cap", ErrPolicyDenied)
+			if ownerCapOverrideAllowed {
+				exceedsAutoCap = true
+			} else {
+				s.mu.Unlock()
+				return WalletReview{}, fmt.Errorf("%w: fee and ATA rent lamports exceed remaining SOL cap", ErrPolicyDenied)
+			}
 		}
 		symbol = firstStr(tc.Symbol, mintAddr[:6])
 		amountHuman = FormatRawAmount(amountRaw, decimals)
@@ -720,8 +742,12 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 					w.DailySpentLamports > math.MaxUint64-w.DailyReservedLamports ||
 					w.DailySpentLamports+w.DailyReservedLamports > math.MaxUint64-solNeed ||
 					w.DailySpentLamports+w.DailyReservedLamports+solNeed > w.Policy.SOLCap.MaxDailyRaw {
-					s.mu.Unlock()
-					return WalletReview{}, fmt.Errorf("%w: Trigger V1 SOL amount exceeds wallet SOL cap", ErrPolicyDenied)
+					if ownerCapOverrideAllowed {
+						exceedsAutoCap = true
+					} else {
+						s.mu.Unlock()
+						return WalletReview{}, fmt.Errorf("%w: Trigger V1 SOL amount exceeds wallet SOL cap", ErrPolicyDenied)
+					}
 				}
 				estimatedUSD = max(estimatedUSD, effectiveSOLValuationUSD(solPriceUSD, amountRaw, 0))
 			} else if mintAddr != "" {
@@ -743,8 +769,12 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 				}
 				if w.Policy.SOLCap.MaxPerTxRaw < estFeeLamports ||
 					w.DailySpentLamports+w.DailyReservedLamports+estFeeLamports > w.Policy.SOLCap.MaxDailyRaw {
-					s.mu.Unlock()
-					return WalletReview{}, fmt.Errorf("%w: fee lamports exceed remaining SOL cap", ErrPolicyDenied)
+					if ownerCapOverrideAllowed {
+						exceedsAutoCap = true
+					} else {
+						s.mu.Unlock()
+						return WalletReview{}, fmt.Errorf("%w: fee lamports exceed remaining SOL cap", ErrPolicyDenied)
+					}
 				}
 				estimatedUSD = max(estimatedUSD, stableMintValuationUSD(mintAddr, amountRaw))
 			}
@@ -759,8 +789,12 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		} else {
 			if w.Policy.SOLCap.MaxPerTxRaw < estFeeLamports ||
 				w.DailySpentLamports+w.DailyReservedLamports+estFeeLamports > w.Policy.SOLCap.MaxDailyRaw {
-				s.mu.Unlock()
-				return WalletReview{}, fmt.Errorf("%w: fee lamports exceed remaining SOL cap", ErrPolicyDenied)
+				if ownerCapOverrideAllowed {
+					exceedsAutoCap = true
+				} else {
+					s.mu.Unlock()
+					return WalletReview{}, fmt.Errorf("%w: fee lamports exceed remaining SOL cap", ErrPolicyDenied)
+				}
 			}
 		}
 		programs = trigPkt.Programs
@@ -908,8 +942,12 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 			totalDebit := inRaw + estFeeLamports
 			if w.Policy.SOLCap.MaxPerTxRaw == 0 || totalDebit > w.Policy.SOLCap.MaxPerTxRaw ||
 				w.DailySpentLamports+w.DailyReservedLamports+totalDebit > w.Policy.SOLCap.MaxDailyRaw {
-				s.mu.Unlock()
-				return WalletReview{}, fmt.Errorf("%w: swap SOL amount+fee exceeds wallet cap", ErrPolicyDenied)
+				if ownerCapOverrideAllowed {
+					exceedsAutoCap = true
+				} else {
+					s.mu.Unlock()
+					return WalletReview{}, fmt.Errorf("%w: swap SOL amount+fee exceeds wallet cap", ErrPolicyDenied)
+				}
 			}
 			amountHuman = FormatLamportsToSOL(inRaw)
 		} else {
@@ -939,8 +977,12 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 			}
 			if w.Policy.SOLCap.MaxPerTxRaw < estFeeLamports ||
 				w.DailySpentLamports+w.DailyReservedLamports+estFeeLamports > w.Policy.SOLCap.MaxDailyRaw {
-				s.mu.Unlock()
-				return WalletReview{}, fmt.Errorf("%w: fee lamports exceed remaining SOL cap", ErrPolicyDenied)
+				if ownerCapOverrideAllowed {
+					exceedsAutoCap = true
+				} else {
+					s.mu.Unlock()
+					return WalletReview{}, fmt.Errorf("%w: fee lamports exceed remaining SOL cap", ErrPolicyDenied)
+				}
 			}
 		}
 		if q.PlatformFeeBPS > 0 {
@@ -1062,8 +1104,12 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 					w.DailySpentLamports > math.MaxUint64-w.DailyReservedLamports ||
 					w.DailySpentLamports+w.DailyReservedLamports > math.MaxUint64-solNeed ||
 					w.DailySpentLamports+w.DailyReservedLamports+solNeed > w.Policy.SOLCap.MaxDailyRaw {
-					s.mu.Unlock()
-					return WalletReview{}, fmt.Errorf("%w: DeFi SOL amount exceeds wallet SOL cap", ErrPolicyDenied)
+					if ownerCapOverrideAllowed {
+						exceedsAutoCap = true
+					} else {
+						s.mu.Unlock()
+						return WalletReview{}, fmt.Errorf("%w: DeFi SOL amount exceeds wallet SOL cap", ErrPolicyDenied)
+					}
 				}
 			} else {
 				if tc, ok := findTokenCap(w.Policy.TokenCaps, mintAddr); ok {
@@ -1543,6 +1589,8 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		CreatedAtMs:          nowMs,
 		SimPreview:           buildReviewSimPreview(op, symbol, mintAddr, outputMintAddr, amountHuman, quotedOutRaw, minOutRaw, decimals, req.OutputDecimals, estimatedUSD, estFeeLamports, programs, simOK, simErr, req.OutputFreezeAuthority, usedBridgeDest, req.JupiterQuote),
 		IsBotOrAuto:          req.IsBotOrAuto,
+		IsExternalTransfer:   isExternalTransfer,
+		ExceedsAutoCap:       exceedsAutoCap,
 		PanicEvacuate:        panicToVaultOK,
 		AllowBridgeDeposit:   usedBridgeDest || req.AllowBridgeDeposit,
 		HasExternalRawTx:     strings.TrimSpace(req.RawUnsignedTxBase64) != "",

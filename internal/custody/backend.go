@@ -37,6 +37,7 @@ type Backend interface {
 	GetWallet(ctx context.Context, idOrHandle string) (WalletPublic, error)
 	ResolveWallet(ctx context.Context, sel WalletSelector) (WalletPublic, error)
 	CreateNativeWallet(ctx context.Context, name, role, primaryRPCURL string) (WalletPublic, error)
+	CreateNativeWalletWithOptions(ctx context.Context, opts NativeWalletCreateOptions) (WalletPublic, error)
 	CreateNativeWalletCluster(ctx context.Context, namePrefix string, count int, role, primaryRPCURL string, policyTmpl ...ClusterPolicyTemplate) (rootID string, wallets []WalletPublic, err error)
 	DeriveNextClusterWallet(ctx context.Context, hdRootID, name, role, primaryRPCURL string, policyTmpl ...ClusterPolicyTemplate) (WalletPublic, error)
 	ExportEncryptedHDRootRecovery(ctx context.Context, hdRootID, passphrase, actor string) ([]byte, string, error)

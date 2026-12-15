@@ -223,6 +223,7 @@ export async function start(
   listen = "127.0.0.1:0",
   location = "local",
   requirePassword = true,
+  extraArgs: string[] = [],
 ) {
   output = "";
   child = spawn(
@@ -234,6 +235,7 @@ export async function start(
       ...(requirePassword && location === "local"
         ? ["--require-password"]
         : []),
+      ...extraArgs,
       "--listen",
       listen,
       "--data-dir",

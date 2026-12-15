@@ -14753,4 +14753,84 @@ export const pageCopy = {
     "管理钱包",
     "지갑 관리",
   ],
+  "Vault Protection": [
+    "Защита хранилища",
+    "Protección de bóveda",
+    "金库保护",
+    "볼트 보호",
+  ],
+  "Quick-Trade Caps": [
+    "Лимиты быстрых сделок",
+    "Límites de trade rápido",
+    "快捷交易上限",
+    "빠른 거래 한도",
+  ],
+  "Bot Spend Caps": [
+    "Лимиты бота",
+    "Límites del bot",
+    "机器人支出上限",
+    "봇 지출 한도",
+  ],
+  "Mining Caps": [
+    "Лимиты майнинга",
+    "Límites de minería",
+    "挖矿上限",
+    "마이닝 한도",
+  ],
+  "1-click max (SOL)": [
+    "Макс. в 1 клик (SOL)",
+    "Máx. en 1 clic (SOL)",
+    "一键上限 (SOL)",
+    "원클릭 최대 (SOL)",
+  ],
+  "Larger trades prompt password": [
+    "Крупные сделки запрашивают пароль",
+    "Operaciones mayores piden contraseña",
+    "更大金额需密码确认",
+    "초과 거래 시 비밀번호 확인",
+  ],
+  "Larger sends prompt password": [
+    "Крупные переводы запрашивают пароль",
+    "Envíos mayores piden contraseña",
+    "更大转账需密码确认",
+    "초과 전송 시 비밀번호 확인",
+  ],
+  "Applied to autonomous rounds": [
+    "Применяется к авто-раундам",
+    "Aplicado a rondas automáticas",
+    "适用于自动挖矿回合",
+    "자동 라운드에 적용",
+  ],
+  "Swaps & orders only · Bots cannot withdraw": [
+    "Только свопы и ордера · Боты не могут выводить",
+    "Solo swaps y órdenes · Los bots no pueden retirar",
+    "仅限兑换与挂单 · 机器人无法提现",
+    "스왑·주문 전용 · 봇 출금 불가",
+  ],
+  "Cold storage · Owner password required for every send · Blocked from bots.":
+    [
+      "Холодное хранение · Пароль владельца для каждого перевода · Заблокировано для ботов.",
+      "Almacenamiento frío · Contraseña requerida en cada envío · Bloqueado para bots.",
+      "冷存储 · 每次转出均需所有者密码确认 · 禁止机器人访问。",
+      "콜드 스토리지 · 모든 전송 시 소유자 비밀번호 필요 · 봇 접근 차단.",
+    ],
+  "Recipient Allowlist": [
+    "Список получателей",
+    "Lista de destinatarios",
+    "收款人白名单",
+    "수신자 허용 목록",
+  ],
+  "Optional: leave empty to allow owner-confirmed sends to any address, or list addresses to restrict Vault withdrawals.":
+    [
+      "Необязательно: оставьте пустым для переводов на любой адрес с паролем или укажите адреса для ограничения вывода из хранилища.",
+      "Opcional: déjalo vacío para enviar a cualquier dirección con confirmación o lista direcciones para restringir retiros de la bóveda.",
+      "可选：留空则允许经所有者确认转至任意地址，或填写地址以限制金库提现目标。",
+      "선택 사항: 비워 두면 소유자 확인 후 모든 주소로 전송 가능하며, 주소를 지정하면 볼트 출금 대상을 제한합니다.",
+    ],
+  "Wallet ready": [
+    "Кошелёк готов",
+    "Billetera lista",
+    "钱包已就绪",
+    "지갑 준비 완료",
+  ],
 } satisfies Record<string, [string, string, string, string]>;

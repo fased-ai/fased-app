@@ -138,8 +138,12 @@ describe("wallet-helpers", () => {
     expect(actPol.operations).toContain("jupiter.recurringV1");
     expect(actPol.operations).toContain("solana.nativeTransfer");
     expect(actPol.allowBridgeDeposits).toBe(true);
-    expect(actPol.autoApproveMaxUsd).toBeGreaterThanOrEqual(1000);
-    expect(actPol.minReserveLamports).toBe("50000000");
+    expect(actPol.allowOwnerAnyDestination).toBe(true);
+    expect(actPol.allowOwnerCapOverride).toBe(true);
+    expect(actPol.autoApproveMaxUsd).toBe(0);
+    expect(actPol.minReserveLamports).toBe("0");
+    expect(actPol.blockFreezeAuthority).toBe(false);
+    expect(actPol.maxSlippageBps).toBeGreaterThanOrEqual(2500);
     expect(actConn.allowTradeManual).toBe(true);
     expect(actConn.allowTradeBots).toBe(false);
     expect(actConn.allowedVenues).toEqual(["solana"]);
@@ -229,8 +233,8 @@ describe("wallet-helpers", () => {
   it("computes clear human wallet status badges and activity visuals", () => {
     const base = sampleWallet();
     expect(walletStatusBadge(base, false)).toMatchObject({
-      label: "Setup needed",
-      tone: "warn",
+      label: "Manual",
+      tone: "muted",
     });
     expect(
       walletStatusBadge({
@@ -299,7 +303,7 @@ describe("wallet-helpers", () => {
         false,
         { balance: { lamports: "10000000" } },
       ),
-    ).toMatchObject({ label: "Low reserve", tone: "warn" });
+    ).toMatchObject({ label: "Active", tone: "ok" });
     expect(
       walletStatusBadge(sampleWallet({ role: "vault" }), false),
     ).toMatchObject({

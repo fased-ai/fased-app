@@ -471,16 +471,12 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       .getByRole("button", { name: "Create Wallet", exact: true })
       .click();
 
-    // 1-step creation: mining wallet creates + immediately asks for Owner Confirmation to activate mining defaults.
-    await expect(confirmDialog).toBeVisible();
-    await confirmDialog
-      .getByLabel("Owner password", { exact: true })
-      .fill(fixturePassword);
-    await confirmDialog
-      .getByRole("button", { name: "Confirm", exact: true })
-      .click();
-    await expect(confirmDialog).toBeHidden();
+    // 1-click ready creation: mining wallet is immediately ready with zero extra Activate/password popup.
     await expect(createDialog).toBeHidden();
+    await expect(confirmDialog).toHaveCount(0);
+    await expect(
+      page.getByTestId("wallets-mainnet-live-enable-btn"),
+    ).toHaveCount(0);
     await expect(
       page.getByRole("heading", {
         name: "Mining Alpha",
@@ -488,6 +484,10 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
         exact: true,
       }),
     ).toBeVisible();
+    await expect(page.locator(".wt-whero-id")).toContainText("Active");
+    await expect(page.locator(".wt-whero-id")).not.toContainText(
+      "Setup needed",
+    );
     const heroHeaderText = await page.locator(".wt-whero-id").innerText();
     expect(heroHeaderText).not.toContain("Devnet");
     expect(heroHeaderText).not.toContain("Mainnet");
@@ -708,40 +708,43 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       .getByRole("button", { name: "Clear & Close", exact: true })
       .click();
 
-    // 6. Create a Trading wallet inheriting Default RPC automatically, auto-activating in 1 step, and verify clean Solana-only Trading & Agents controls.
+    // 6. Create a Trading wallet inheriting Default RPC automatically — born ready in 1 click (zero password popup, zero policy clutter).
     await page.getByRole("button", { name: "New", exact: true }).click();
     await createDialog
       .getByRole("button", { name: "Trading", exact: true })
       .click();
     await createDialog.getByLabel("Wallet name").fill("Main Trader");
     await expect(createDialog.getByLabel("Max per trade (SOL)")).toHaveValue(
-      "1",
+      "5",
     );
-    await expect(createDialog.getByLabel("Daily limit (SOL)")).toHaveValue("5");
+    await expect(createDialog.getByLabel("Daily limit (SOL)")).toHaveValue(
+      "25",
+    );
     await expect(createDialog).toContainText("Default RPC");
     await createDialog
       .getByRole("button", { name: "Create Wallet", exact: true })
       .click();
 
     await expect(createDialog).toBeHidden();
-    await expect(confirmDialog).toBeVisible();
-    await confirmDialog
-      .getByLabel("Owner password", { exact: true })
-      .fill(fixturePassword);
-    await confirmDialog
-      .getByRole("button", { name: "Confirm", exact: true })
-      .click();
-    await expect(confirmDialog).toBeHidden();
+    await expect(confirmDialog).toHaveCount(0);
     await expect(
       page.getByRole("heading", { name: "Main Trader", level: 2, exact: true }),
     ).toBeVisible();
-    await expect(overview).toContainText("Trading & Agents");
-    await expect(overview).toContainText("Ready to trade");
-    await expect(overview).toContainText("Allow Tasks & Bots");
+    await expect(page.locator(".wt-whero-id")).toContainText("Active");
+    await expect(page.locator(".wt-whero-id")).not.toContainText(
+      "Setup needed",
+    );
+    await expect(overview).not.toContainText("Trading & Agents");
     await expect(overview).not.toContainText("Manual Trading");
     await expect(overview).not.toContainText("Allowed Trading Venues");
     await expect(overview).not.toContainText("Hyperliquid");
     await ensureControlsVisible();
+    await expect(controls).toContainText("Quick-Trade Caps");
+    await expect(controls).toContainText("Allow Tasks & Bots");
+    await expect(controls).not.toContainText("Permissions & Guardrails");
+    await expect(controls).not.toContainText("Min SOL reserve floor");
+    await expect(controls).not.toContainText("Swaps & Orders");
+    await expect(controls).not.toContainText("Block freezable tokens");
     await expect(
       controls.getByLabel("Automatic (Policy-Capped)", { exact: true }),
     ).toBeVisible();

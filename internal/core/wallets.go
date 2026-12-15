@@ -900,21 +900,31 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			return
 		}
 		var in struct {
-			Name   string `json:"name"`
-			Role   string `json:"role"`
-			RPCURL string `json:"rpcUrl"`
+			Name             string `json:"name"`
+			Role             string `json:"role"`
+			RPCURL           string `json:"rpcUrl"`
+			ReadyDefaults    bool   `json:"readyDefaults"`
+			MaxPerTxLamports uint64 `json:"maxPerTxLamports"`
+			MaxDailyLamports uint64 `json:"maxDailyLamports"`
 		}
 		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
 			return
 		}
-		rec, err := svc.CreateNativeWallet(ctx, in.Name, in.Role, in.RPCURL)
+		rec, err := svc.CreateNativeWalletWithOptions(ctx, custody.NativeWalletCreateOptions{
+			Name:             in.Name,
+			Role:             in.Role,
+			PrimaryRPCURL:    in.RPCURL,
+			ReadyDefaults:    in.ReadyDefaults,
+			MaxPerTxLamports: in.MaxPerTxLamports,
+			MaxDailyLamports: in.MaxDailyLamports,
+		})
 		if err != nil {
 			writeCustodyError(w, err)
 			return
 		}
 		h.store.syncSolanaRPCPluginFromCustody(ctx, rec.RPC.Cluster, in.RPCURL)
 		resp := map[string]any{"wallet": rec}
-		if rec.Role == custody.RoleMining {
+		if rec.Role == custody.RoleMining && !in.ReadyDefaults {
 			resp["miningActivationPending"] = true
 		}
 		writeJSON(w, 200, resp)

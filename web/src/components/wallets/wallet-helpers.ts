@@ -90,7 +90,7 @@ export function defaultLimitsForRole(role: WalletRole): {
 } {
   switch (role) {
     case "trading":
-      return { perTxSol: "1", dailySol: "5" };
+      return { perTxSol: "5", dailySol: "25" };
     case "agent":
       return { perTxSol: "0.25", dailySol: "1" };
     case "mining":
@@ -544,29 +544,16 @@ export function buildTradingActivationPolicy(
   dailySol?: string,
 ): WalletPolicy {
   const defaults = defaultLimitsForRole(wallet.role);
-  const effPerTx = perTxSol?.trim() || defaults.perTxSol || "1";
-  const effDaily = dailySol?.trim() || defaults.dailySol || "5";
+  const effPerTx = perTxSol?.trim() || defaults.perTxSol || "5";
+  const effDaily = dailySol?.trim() || defaults.dailySol || "25";
   const maxPerTxRaw = solToLamportsString(effPerTx);
   const maxDailyRaw = solToLamportsString(effDaily);
-  const perTxNum = Math.max(0.01, Number(effPerTx) || 1);
-  const dailyNum = Math.max(perTxNum, Number(effDaily) || 5);
   const isHot = wallet.role !== "vault" && wallet.role !== "watch";
   const isAgent = wallet.role === "agent";
-  const minReserveLamports =
-    wallet.policy.minReserveLamports &&
-    Number(wallet.policy.minReserveLamports) > 0
-      ? wallet.policy.minReserveLamports
-      : "50000000";
   return {
     ...wallet.policy,
     approvalMode: isHot ? "bounded_auto" : wallet.policy.approvalMode,
-    autoApproveMaxUsd: isHot
-      ? Math.max(
-          250,
-          wallet.policy.autoApproveMaxUsd || 0,
-          Math.round(perTxNum * 1000),
-        )
-      : 0,
+    autoApproveMaxUsd: 0,
     autoConfirmManual: isHot ? true : wallet.policy.autoConfirmManual,
     operations: isAgent
       ? [...AGENT_DEFAULT_OPERATIONS]
@@ -576,12 +563,14 @@ export function buildTradingActivationPolicy(
       : [...TRADING_DEFAULT_PROGRAMS],
     allowAnySwapToken: true,
     allowBridgeDeposits: isHot && !isAgent,
-    minReserveLamports,
-    maxDailyUsd: Math.max(
-      wallet.policy.maxDailyUsd || 0,
-      Math.round(dailyNum * 1000),
-    ),
-    blockFreezeAuthority: true,
+    allowOwnerAnyDestination: true,
+    allowOwnerCapOverride: true,
+    minReserveLamports: "0",
+    maxDailyUsd: 0,
+    maxWeeklyUsd: 0,
+    dailyLossCapUsd: 0,
+    maxSlippageBps: Math.max(2500, wallet.policy.maxSlippageBps || 0),
+    blockFreezeAuthority: false,
     solCap: {
       ...wallet.policy.solCap,
       maxPerTxRaw,
@@ -920,38 +909,11 @@ export function walletStatusBadge(
   if (opts?.balanceError) {
     return { label: "RPC error", tone: "danger", reason: opts.balanceError };
   }
-  const minReserve = Number(w.policy.minReserveLamports || "0");
-  const curRaw = opts?.balance?.lamports ?? opts?.balance?.solLamports;
-  const curSol = curRaw !== undefined ? Number(curRaw) : NaN;
-  if (Number.isFinite(curSol) && minReserve > 0 && curSol < minReserve) {
-    return {
-      label: "Low reserve",
-      tone: "warn",
-      reason: `Balance below ${(minReserve / 1e9).toFixed(3).replace(/\.?0+$/, "")} SOL reserve floor`,
-    };
-  }
-  if (w.role === "mining" && !isMiningWalletReady(w)) {
-    return {
-      label: "Setup needed",
-      tone: "warn",
-      reason: "Enable WEN Mining connection & Automatic approval to mine",
-    };
-  }
-  if (
-    (w.role === "trading" || w.role === "agent") &&
-    !isTradingWalletReady(w)
-  ) {
-    return {
-      label: "Setup needed",
-      tone: "warn",
-      reason: "Enable Trade connection or Agents, set RPC, and allow execution",
-    };
-  }
   if (w.role === "vault" || w.policy.approvalMode === "manual_review") {
     return {
       label: "Manual",
       tone: "muted",
-      reason: "Manual review mode — every transaction requires owner sign-off",
+      reason: "Cold storage — owner confirmation required for every send",
     };
   }
   return {
@@ -960,7 +922,7 @@ export function walletStatusBadge(
     reason:
       capPct >= 80
         ? `Ready · ${capPct.toFixed(0)}% of daily spend cap used`
-        : "Ready for automated and manual execution within policy caps",
+        : "Ready to use",
   };
 }
 
