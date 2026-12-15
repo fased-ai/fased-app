@@ -158,36 +158,35 @@ export function useWalletActions({
     setBusy(true);
     setError("");
     setNotice("");
-    let created: SolanaWallet | null = null;
     try {
+      const defaults = defaultLimitsForRole(req.role);
+      const perTxSol = req.maxPerTxSol?.trim() || defaults.perTxSol;
+      const dailySol = req.maxDailySol?.trim() || defaults.dailySol;
+      const maxPerTxLamports =
+        req.role === "vault" ? 0 : Number(solToLamportsString(perTxSol)) || 0;
+      const maxDailyLamports =
+        req.role === "vault" ? 0 : Number(solToLamportsString(dailySol)) || 0;
       const res = await createNativeWallet(core, {
         name: req.name,
         role: req.role,
         rpcUrl: req.rpcUrl,
+        readyDefaults: true,
+        maxPerTxLamports,
+        maxDailyLamports,
       });
-      created = res.wallet;
+      const created = res.wallet;
       setSelectedId(created.id);
       setActiveTab("tokens");
-      setNotice(`${created.name} created`);
+      setNotice(`${created.name} ready`);
       setCreateModal((p) => ({ ...p, open: false, createdWallet: null }));
       await loadWallets();
+      return created;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not create wallet");
       return null;
     } finally {
       setBusy(false);
     }
-    if (created) {
-      const defaults = defaultLimitsForRole(created.role);
-      const perTxSol = req.maxPerTxSol?.trim() || defaults.perTxSol;
-      const dailySol = req.maxDailySol?.trim() || defaults.dailySol;
-      if (created.role === "mining") {
-        await activateMiningDefaults(created, perTxSol, dailySol);
-      } else if (created.role === "trading" || created.role === "agent") {
-        await activateTradingDefaults(created, perTxSol, dailySol);
-      }
-    }
-    return created;
   }
 
   async function handleAttachExternal(req: {

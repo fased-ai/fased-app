@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   ArrowLeftRight,
   ArrowUpRight,
@@ -23,7 +23,6 @@ import {
   formatReadableAmount,
   formatSolFromLamports,
   formatUsdValue,
-  isTradingWalletReady,
   shortAddress,
   solscanTokenUrl,
 } from "./wallet-helpers";
@@ -39,13 +38,13 @@ export interface MiningDraft {
 export function WalletOverviewTab({
   wallet,
   balance,
-  agents,
+  agents: _agents,
   busy,
   t,
   onSaveMining: _onSaveMining,
   onActivateMining: _onActivateMining,
   onActivateTrading: _onActivateTrading,
-  onSaveConnections,
+  onSaveConnections: _onSaveConnections,
   onOpenMine: _onOpenMine,
   onOpenTrade: _onOpenTrade,
   onOpenSafety: _onOpenSafety,
@@ -73,24 +72,9 @@ export function WalletOverviewTab({
   onInspectTokenMint?: (mint: string) => void;
   onReclaimRent?: () => Promise<void>;
 }) {
-  const [connDraft, setConnDraft] = useState<WalletConnections>(
-    wallet.connections,
-  );
-
-  useEffect(() => {
-    setConnDraft(wallet.connections);
-  }, [
-    wallet.id,
-    wallet.policy.policyHash,
-    wallet.updatedAt,
-    wallet.connections,
-  ]);
-
-  const tradingReady = isTradingWalletReady(wallet);
   const isVault = wallet.role === "vault";
   const isWatch = wallet.role === "watch";
   const isMining = wallet.role === "mining";
-  const isTradingOrAgent = wallet.role === "trading" || wallet.role === "agent";
   const tokens = balance?.tokens ?? [];
   const [copiedMint, setCopiedMint] = useState("");
 
@@ -101,8 +85,6 @@ export function WalletOverviewTab({
       setCopiedMint((prev) => (prev === mint ? "" : prev));
     }, 1500);
   }
-  const connDirty =
-    JSON.stringify(connDraft) !== JSON.stringify(wallet.connections);
 
   const allocSlices = useMemo(() => {
     if (!balance?.totalUsd || balance.totalUsd <= 0) return [];
@@ -488,162 +470,6 @@ export function WalletOverviewTab({
           })}
         </div>
       </section>
-
-      {/* 2. Trading & AI Connections */}
-      {isTradingOrAgent &&
-        (() => {
-          const isAgentRole = wallet.role === "agent";
-          const showAgentControls =
-            isAgentRole ||
-            connDraft.allowTradeBots ||
-            connDraft.defaultAgentWallet ||
-            connDraft.agentIds.length > 0;
-          const normalizedConnToSave: WalletConnections = {
-            ...connDraft,
-            allowTradeManual: true,
-            allowedVenues: ["solana"],
-          };
-          return (
-            <section className="wt-wcard" aria-label={t("Trading & Agents")}>
-              <div className="wt-wcard-head">
-                <div className="wt-wcard-title">
-                  <TrendingUp size={15} aria-hidden="true" />
-                  <h3>
-                    {isAgentRole ? t("AI & Automation") : t("Trading & Agents")}
-                  </h3>
-                  <span
-                    className={`f-pill${tradingReady ? " is-ok" : " is-warn"}`}
-                  >
-                    {tradingReady ? t("Ready to trade") : t("Setup needed")}
-                  </span>
-                </div>
-              </div>
-
-              <div className="wt-form-stack">
-                <div className="wt-toggle-list">
-                  <label className="wt-toggle-row">
-                    <span>{t("Allow Tasks & Bots")}</span>
-                    <input
-                      type="checkbox"
-                      checked={connDraft.allowTradeBots}
-                      onChange={(e) =>
-                        setConnDraft((prev) => ({
-                          ...prev,
-                          allowTradeBots: e.target.checked,
-                        }))
-                      }
-                    />
-                  </label>
-                  {showAgentControls && (
-                    <label className="wt-toggle-row">
-                      <span>{t("Default wallet for AI agents")}</span>
-                      <input
-                        type="checkbox"
-                        checked={connDraft.defaultAgentWallet}
-                        onChange={(e) =>
-                          setConnDraft((prev) => ({
-                            ...prev,
-                            defaultAgentWallet: e.target.checked,
-                          }))
-                        }
-                      />
-                    </label>
-                  )}
-                </div>
-
-                {showAgentControls && agents.length > 0 && (
-                  <div className="wt-field">
-                    <span>{t("Assigned Agents")}</span>
-                    <div className="wt-preset-chips">
-                      {agents.map((ag) => {
-                        const on = connDraft.agentIds.includes(ag.id);
-                        return (
-                          <button
-                            key={ag.id}
-                            type="button"
-                            aria-pressed={on}
-                            onClick={() =>
-                              setConnDraft((prev) => ({
-                                ...prev,
-                                agentIds: on
-                                  ? prev.agentIds.filter((x) => x !== ag.id)
-                                  : [...prev.agentIds, ag.id],
-                              }))
-                            }
-                          >
-                            {ag.name}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                <div className="wt-wcard-foot">
-                  <span className="wt-wmeta-note">
-                    {connDirty ? t("Unsaved changes") : t("Connections saved")}
-                  </span>
-                  <button
-                    type="button"
-                    className="wt-btn-soft"
-                    disabled={busy || !connDirty}
-                    onClick={() => void onSaveConnections(normalizedConnToSave)}
-                  >
-                    {t("Save connections")}
-                  </button>
-                </div>
-              </div>
-            </section>
-          );
-        })()}
-
-      {/* 4. Vault / Watch Summary */}
-      {(isVault || isWatch) && (
-        <section className="wt-wcard" aria-label={t("Wallet mode")}>
-          <div className="wt-wcard-head">
-            <div className="wt-wcard-title">
-              <ShieldCheck size={15} aria-hidden="true" />
-              <h3>{isWatch ? t("Watch Only") : t("Vault Storage")}</h3>
-            </div>
-          </div>
-          {isVault ? (
-            <div className="wt-form-stack">
-              <label className="wt-toggle-row">
-                <span>
-                  {t("Allow manual Trade orders (with confirmation)")}
-                </span>
-                <input
-                  type="checkbox"
-                  checked={connDraft.allowTradeManual}
-                  onChange={(e) =>
-                    setConnDraft((prev) => ({
-                      ...prev,
-                      allowTradeManual: e.target.checked,
-                    }))
-                  }
-                />
-              </label>
-              {connDirty && (
-                <div className="wt-wcard-foot">
-                  <span className="wt-wmeta-note">{t("Unsaved changes")}</span>
-                  <button
-                    type="button"
-                    className="wt-btn-soft"
-                    disabled={busy}
-                    onClick={() => void onSaveConnections(connDraft)}
-                  >
-                    {t("Save connections")}
-                  </button>
-                </div>
-              )}
-            </div>
-          ) : (
-            <span className="wt-wmeta-note">
-              {t("Read-only balance tracking")}
-            </span>
-          )}
-        </section>
-      )}
     </div>
   );
 }

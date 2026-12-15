@@ -133,6 +133,8 @@ export interface WalletPolicy {
   minOrganicScore?: number;
   allowAnySwapToken?: boolean;
   allowBridgeDeposits?: boolean;
+  allowOwnerAnyDestination?: boolean;
+  allowOwnerCapOverride?: boolean;
   expiresAt?: number;
   mining?: WalletMiningPolicy;
   sweep?: SweepPolicy;
@@ -602,7 +604,14 @@ export interface WalletRemovalPreflight {
 
 export async function createNativeWallet(
   core: CoreRequestOnly,
-  req: { name: string; role: WalletRole; rpcUrl: string },
+  req: {
+    name: string;
+    role: WalletRole;
+    rpcUrl: string;
+    readyDefaults?: boolean;
+    maxPerTxLamports?: number;
+    maxDailyLamports?: number;
+  },
   stepUpToken?: string,
 ): Promise<{ wallet: SolanaWallet; miningActivationPending?: boolean }> {
   return core.request<{

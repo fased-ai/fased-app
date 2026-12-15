@@ -290,14 +290,25 @@ func (s *Service) uniqueWalletIDLocked(ctx context.Context, name, role string) (
 // CreateNativeWallet creates a brand-new Ed25519 key inside the signer, pins the RPC genesis,
 // applies a fail-closed read-only policy baseline, and returns ONLY public metadata.
 func (s *Service) CreateNativeWallet(ctx context.Context, name, role, primaryRPCURL string) (WalletPublic, error) {
-	cleanRole := strings.ToLower(strings.TrimSpace(role))
+	return s.CreateNativeWalletWithOptions(ctx, NativeWalletCreateOptions{
+		Name:          name,
+		Role:          role,
+		PrimaryRPCURL: primaryRPCURL,
+		ReadyDefaults: false,
+	})
+}
+
+// CreateNativeWalletWithOptions creates a brand-new Ed25519 key inside the signer, pins the RPC genesis,
+// and when ReadyDefaults is true initializes clean role-scoped ready defaults in one atomic insert.
+func (s *Service) CreateNativeWalletWithOptions(ctx context.Context, opts NativeWalletCreateOptions) (WalletPublic, error) {
+	cleanRole := strings.ToLower(strings.TrimSpace(opts.Role))
 	if !ValidRole(cleanRole) {
 		return WalletPublic{}, errors.New("wallet role must be agent, trading, vault, or mining")
 	}
 	if cleanRole == RoleWatch {
 		return WalletPublic{}, errors.New("watch role cannot create native signing key")
 	}
-	cleanName := strings.TrimSpace(name)
+	cleanName := strings.TrimSpace(opts.Name)
 	if cleanName == "" {
 		cleanName = strings.ToUpper(cleanRole[:1]) + cleanRole[1:]
 	}
@@ -305,7 +316,7 @@ func (s *Service) CreateNativeWallet(ctx context.Context, name, role, primaryRPC
 		cleanName = cleanName[:64]
 	}
 
-	rpcStatus, canonRPC, err := s.resolveWalletCreateRPC(ctx, primaryRPCURL)
+	rpcStatus, canonRPC, err := s.resolveWalletCreateRPC(ctx, opts.PrimaryRPCURL)
 	if err != nil {
 		return WalletPublic{}, err
 	}
@@ -319,7 +330,80 @@ func (s *Service) CreateNativeWallet(ctx context.Context, name, role, primaryRPC
 	defer clear(seed)
 
 	pubB58 := Base58Encode(pub)
-	return s.insertWalletRecord(ctx, cleanName, CustodyNativeSigner, cleanRole, pubB58, seed, rpcStatus, canonRPC, "", "owner-create")
+	pol := DefaultBaselinePolicy(cleanRole)
+	con := DefaultConnections()
+	if opts.ReadyDefaults {
+		pol = ReadyPolicyForRole(cleanRole, rpcStatus.Cluster, opts.MaxPerTxLamports, opts.MaxDailyLamports)
+		con = ReadyConnectionsForRole(cleanRole)
+	}
+	return s.insertWalletRecordWithState(ctx, cleanName, CustodyNativeSigner, cleanRole, pubB58, seed, rpcStatus, canonRPC, "", "owner-create", pol, con)
+}
+
+// UpgradeLegacyUnconfiguredWallets idempotently upgrades untouched legacy Version-1 native wallets
+// that were born paralyzed (empty Operations, zero SOLCap, not frozen/archived) to clean ready defaults.
+// Already-configured wallets (Version > 1, non-empty Operations, or non-zero SOLCap) are never modified.
+func (s *Service) UpgradeLegacyUnconfiguredWallets(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id, role, custody, policy_json, connections_json, rpc_status_json FROM wallets`)
+	if err != nil {
+		return err
+	}
+	type legacyRow struct {
+		id      string
+		role    string
+		cluster string
+	}
+	var toUpgrade []legacyRow
+	for rows.Next() {
+		var id, role, custodyType, polRaw, conRaw, rpcRaw string
+		if rows.Scan(&id, &role, &custodyType, &polRaw, &conRaw, &rpcRaw) != nil {
+			continue
+		}
+		if custodyType != CustodyNativeSigner || role == RoleWatch {
+			continue
+		}
+		var pol WalletPolicy
+		if json.Unmarshal([]byte(polRaw), &pol) != nil {
+			continue
+		}
+		if pol.Version > 1 || pol.Frozen || pol.Archived || len(pol.Operations) > 0 || pol.SOLCap.MaxPerTxRaw > 0 || pol.SOLCap.MaxDailyRaw > 0 {
+			continue
+		}
+		var rpc WalletRPCStatus
+		_ = json.Unmarshal([]byte(rpcRaw), &rpc)
+		toUpgrade = append(toUpgrade, legacyRow{id: id, role: role, cluster: rpc.Cluster})
+	}
+	_ = rows.Close()
+	if len(toUpgrade) == 0 {
+		return nil
+	}
+	nowSec := s.now().UTC().Unix()
+	for _, item := range toUpgrade {
+		pol := ReadyPolicyForRole(item.role, item.cluster, 0, 0)
+		pol.Version = 2
+		pol.PolicyHash = ComputePolicyHash(pol)
+		con := ReadyConnectionsForRole(item.role)
+		polBytes, _ := json.Marshal(pol)
+		conBytes, _ := json.Marshal(con)
+		tx, tErr := s.db.BeginTx(ctx, nil)
+		if tErr != nil {
+			continue
+		}
+		if _, uErr := tx.ExecContext(ctx,
+			`UPDATE wallets SET policy_json = ?, connections_json = ?, policy_acknowledged = 1, updated_at = ? WHERE id = ?`,
+			string(polBytes), string(conBytes), nowSec, item.id,
+		); uErr != nil {
+			_ = tx.Rollback()
+			continue
+		}
+		_ = s.appendAuditExecLocked(ctx, tx, item.id, "wallet_ready_defaults_migrated", "system", fmt.Sprintf("Initialized ready %s role defaults", item.role), pol.PolicyHash)
+		_ = tx.Commit()
+	}
+	return nil
 }
 
 // CreateNativeWalletCluster generates a single 64-byte CSPRNG master seed sealed inside
@@ -571,6 +655,10 @@ func (s *Service) AttachExternalWallet(ctx context.Context, custodyType, name, r
 }
 
 func (s *Service) insertWalletRecord(ctx context.Context, name, custodyType, role, pubB58 string, seed []byte, rpcStatus WalletRPCStatus, canonPrimary, canonFallback, actor string) (WalletPublic, error) {
+	return s.insertWalletRecordWithState(ctx, name, custodyType, role, pubB58, seed, rpcStatus, canonPrimary, canonFallback, actor, DefaultBaselinePolicy(role), DefaultConnections())
+}
+
+func (s *Service) insertWalletRecordWithState(ctx context.Context, name, custodyType, role, pubB58 string, seed []byte, rpcStatus WalletRPCStatus, canonPrimary, canonFallback, actor string, pol WalletPolicy, con WalletConnections) (WalletPublic, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.db == nil {
@@ -581,8 +669,6 @@ func (s *Service) insertWalletRecord(ctx context.Context, name, custodyType, rol
 		return WalletPublic{}, err
 	}
 	handle := "@wallet:" + id
-	pol := DefaultBaselinePolicy(role)
-	con := DefaultConnections()
 	polBytes, _ := json.Marshal(pol)
 	conBytes, _ := json.Marshal(con)
 	rpcBytes, _ := json.Marshal(rpcStatus)

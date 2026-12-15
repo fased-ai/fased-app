@@ -421,12 +421,18 @@ func (c *SocketClient) ResolveWallet(ctx context.Context, sel WalletSelector) (W
 }
 
 func (c *SocketClient) CreateNativeWallet(ctx context.Context, name, role, primaryRPCURL string) (WalletPublic, error) {
+	return c.CreateNativeWalletWithOptions(ctx, NativeWalletCreateOptions{
+		Name:          name,
+		Role:          role,
+		PrimaryRPCURL: primaryRPCURL,
+	})
+}
+
+func (c *SocketClient) CreateNativeWalletWithOptions(ctx context.Context, opts NativeWalletCreateOptions) (WalletPublic, error) {
 	var resp struct {
 		Wallet WalletPublic `json:"wallet"`
 	}
-	err := c.do(ctx, http.MethodPost, "/v1/wallets/create", map[string]string{
-		"name": name, "role": role, "primaryRpcUrl": primaryRPCURL,
-	}, &resp)
+	err := c.do(ctx, http.MethodPost, "/v1/wallets/create", opts, &resp)
 	return resp.Wallet, err
 }
 

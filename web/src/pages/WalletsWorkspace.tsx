@@ -14,7 +14,6 @@ import {
   LockKeyhole,
   Plus,
   Wallet,
-  Zap,
 } from "../icons";
 import { setTradeSolanaHandoff } from "../trade-engine";
 import {
@@ -34,7 +33,6 @@ import {
   renameWallet,
   renameWalletCluster,
   scanReclaimRent,
-  updateMainnetLiveStatus,
   type AddressBookEntry,
   type AuditEntry,
   type LedgerEntry,
@@ -760,30 +758,6 @@ export function WalletsWorkspace() {
   );
   const vaultLocked = Boolean(vaultLockStatus?.locked);
 
-  async function handleEnableGlobalMainnetLive() {
-    setBusy(true);
-    setError("");
-    try {
-      await stepUp.runWithStepUp(
-        "custody-mainnet-toggle",
-        "*",
-        async (tok) => {
-          const next = await updateMainnetLiveStatus(core, true, tok);
-          setMainnetLive(next);
-          window.dispatchEvent(new Event("fased:mainnet-live-changed"));
-          setNotice(t("Mainnet signing enabled"));
-        },
-        undefined,
-        undefined,
-        [{ label: t("Scope"), value: t("Mainnet Signing (Global)") }],
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("Update failed"));
-    } finally {
-      setBusy(false);
-    }
-  }
-
   const activeRpcConfigured =
     walletSection === "evm"
       ? Boolean(evmDefaultRpc?.configured)
@@ -872,8 +846,7 @@ export function WalletsWorkspace() {
               </span>
             )}
             {(walletSection === "solana" || walletSection === "evm") &&
-              mainnetLive &&
-              (mainnetLive.mainnetLiveForbidden ? (
+              mainnetLive?.mainnetLiveForbidden && (
                 <span
                   className="f-pill"
                   data-testid="wallets-mainnet-live-pill"
@@ -881,31 +854,7 @@ export function WalletsWorkspace() {
                 >
                   {t("Mainnet · Locked")}
                 </span>
-              ) : mainnetLive.mainnetLiveEnabled ? (
-                <span
-                  className="f-pill is-ok"
-                  data-testid="wallets-mainnet-live-pill"
-                  data-tooltip={t(
-                    "Mainnet signing is enabled for Solana, EVM & API wallets.",
-                  )}
-                >
-                  {t("Mainnet Live")}
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  className="wt-btn-rose-sm"
-                  disabled={busy}
-                  data-testid="wallets-mainnet-live-enable-btn"
-                  data-tooltip={t(
-                    "Unlocks real Mainnet signing for all Solana, EVM & API wallets.",
-                  )}
-                  onClick={() => void handleEnableGlobalMainnetLive()}
-                >
-                  <Zap size={13} aria-hidden="true" />
-                  <span>{t("Enable Mainnet")}</span>
-                </button>
-              ))}
+              )}
             {(walletSection === "solana" || walletSection === "evm") && (
               <button
                 type="button"
@@ -1282,47 +1231,10 @@ export function WalletsWorkspace() {
                     name: p.name,
                   }))}
                   rawKeyExportAllowed={rawKeyExportAllowed}
-                  mainnetLive={mainnetLive}
                   vaultLocked={vaultLocked}
                   busy={busy}
                   copiedAddress={actions.copiedAddress}
                   t={t}
-                  onEnableMainnetLive={async () => {
-                    setBusy(true);
-                    setError("");
-                    try {
-                      await stepUp.runWithStepUp(
-                        "custody-mainnet-toggle",
-                        "*",
-                        async (tok) => {
-                          const next = await updateMainnetLiveStatus(
-                            core,
-                            true,
-                            tok,
-                          );
-                          setMainnetLive(next);
-                          window.dispatchEvent(
-                            new Event("fased:mainnet-live-changed"),
-                          );
-                          setNotice(
-                            `${selected.name}: ${t("Live trading enabled")}`,
-                          );
-                        },
-                        undefined,
-                        undefined,
-                        [
-                          { label: t("Wallet"), value: selected.name },
-                          { label: t("Network"), value: t("Mainnet") },
-                        ],
-                      );
-                    } catch (err) {
-                      setError(
-                        err instanceof Error ? err.message : t("Update failed"),
-                      );
-                    } finally {
-                      setBusy(false);
-                    }
-                  }}
                   onCopyAddress={actions.copyAddress}
                   onRefreshBalance={(w) => refreshWalletBalance(w, false, true)}
                   onRefreshHistory={(id) => loadHistory(id, true)}

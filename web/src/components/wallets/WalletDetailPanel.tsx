@@ -20,7 +20,6 @@ import type {
   AuditEntry,
   JupiterSwapQuoteResponse,
   LedgerEntry,
-  MainnetLiveStatus,
   OnchainTxRecord,
   SolanaWallet,
   SweepPlan,
@@ -41,13 +40,10 @@ import { WalletOverviewTab, type MiningDraft } from "./WalletOverviewTab";
 import { WalletPortfolioTab } from "./WalletPortfolioTab";
 import {
   custodyLabel,
-  defaultLimitsForRole,
   formatReadableAmount,
   formatSolFromLamports,
   formatUsdValue,
-  isMiningWalletReady,
   isPublicSolanaRpc,
-  isTradingWalletReady,
   rpcProviderLabel,
   shortAddress,
   solscanAddressUrl,
@@ -68,12 +64,10 @@ export function WalletDetailPanel({
   history,
   agents,
   rawKeyExportAllowed,
-  mainnetLive = null,
   vaultLocked = false,
   busy,
   copiedAddress,
   t,
-  onEnableMainnetLive,
   onCopyAddress,
   onRefreshBalance,
   onRefreshHistory,
@@ -120,12 +114,10 @@ export function WalletDetailPanel({
   history: OnchainTxRecord[];
   agents: { id: string; name: string }[];
   rawKeyExportAllowed: boolean;
-  mainnetLive?: MainnetLiveStatus | null;
   vaultLocked?: boolean;
   busy: boolean;
   copiedAddress: boolean;
   t: (key: string) => string;
-  onEnableMainnetLive?: () => Promise<void>;
   onCopyAddress: () => Promise<void>;
   onRefreshBalance: (w: SolanaWallet) => Promise<void>;
   onRefreshHistory: (walletId: string) => Promise<void>;
@@ -253,16 +245,6 @@ export function WalletDetailPanel({
   const canSwapOrBridge =
     canSendOrSwap && selected.role !== "mining" && selected.role !== "vault";
   const hasSolBalance = Number(selBalance?.sol || "0") > 0;
-  const needsMiningActivate =
-    selected.role === "mining" &&
-    !selected.policy.frozen &&
-    !selected.policy.archived &&
-    !isMiningWalletReady(selected);
-  const needsTradingActivate =
-    (selected.role === "trading" || selected.role === "agent") &&
-    !selected.policy.frozen &&
-    !selected.policy.archived &&
-    !isTradingWalletReady(selected);
 
   useEffect(() => {
     if (activeTab === "swap" && !canSwapOrBridge) {
@@ -312,14 +294,14 @@ export function WalletDetailPanel({
     <WalletLimitsTab
       wallet={selected}
       wallets={wallets}
+      agents={agents}
       defaultRpc={defaultRpc}
       balance={selBalance}
       rawKeyExportAllowed={rawKeyExportAllowed}
-      mainnetLive={mainnetLive}
       busy={busy}
       t={t}
-      onEnableMainnetLive={onEnableMainnetLive}
       onSavePolicy={onSavePolicy}
+      onSaveConnections={onSaveConnections}
       onSaveMining={onSaveMining}
       onSaveRpc={onSaveRpc}
       onResetToDefaultRpc={onResetToDefaultRpc}
@@ -651,46 +633,6 @@ export function WalletDetailPanel({
               )}
             </div>
           </div>
-
-          {(needsMiningActivate || needsTradingActivate) &&
-            (() => {
-              const roleLimits = defaultLimitsForRole(selected.role);
-              return (
-                <div className="wt-wactivate-bar">
-                  <div className="wt-wactivate-summary">
-                    <strong>
-                      {needsMiningActivate
-                        ? t("Activate for WEN Mining")
-                        : selected.role === "agent"
-                          ? t("Activate for AI & Bots")
-                          : t("Activate for Trading & Swaps")}
-                    </strong>
-                    <span>
-                      {needsMiningActivate
-                        ? `${roleLimits.perTxSol} SOL / round · ${roleLimits.dailySol} SOL / day`
-                        : selected.role === "agent"
-                          ? `${roleLimits.perTxSol} SOL / trade · ${roleLimits.dailySol} SOL / day · ${t("Swaps & orders only")}`
-                          : `${roleLimits.perTxSol} SOL / trade · ${roleLimits.dailySol} SOL / day · ${t("Swaps, DeFi & transfers")}`}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    className="wt-btn-rose-sm"
-                    disabled={busy}
-                    onClick={() =>
-                      needsMiningActivate
-                        ? void onActivateMining()
-                        : void onActivateTrading(
-                            roleLimits.perTxSol,
-                            roleLimits.dailySol,
-                          )
-                    }
-                  >
-                    {t("Activate")}
-                  </button>
-                </div>
-              );
-            })()}
 
           {dailyCapSol > 0 && (
             <div className="wt-wusage">

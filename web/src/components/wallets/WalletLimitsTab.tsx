@@ -8,10 +8,10 @@ import {
 } from "../../icons";
 import type {
   ApprovalMode,
-  MainnetLiveStatus,
   SolanaWallet,
   SweepPlan,
   WalletBalanceResult,
+  WalletConnections,
   WalletPolicy,
   WalletRemovalPreflight,
   WalletRPCStatus,
@@ -19,60 +19,24 @@ import type {
 import type { MiningDraft } from "./WalletOverviewTab";
 import { WalletRpcTab } from "./WalletRpcTab";
 import {
-  CORE_SOLANA_PROGRAMS,
-  DEFI_SOLANA_PROGRAMS,
   formatSolFromLamports,
   isPublicSolanaRpc,
-  JUPITER_V6_PROGRAM_ID,
   normalizeClusterChoice,
   rpcProviderLabel,
   solToLamportsString,
 } from "./wallet-helpers";
 
-const CAPABILITY_GROUPS = [
-  {
-    id: "swaps",
-    label: "Swaps & Orders",
-    hint: "Allow instant swaps, limit/trigger, and recurring DCA orders",
-    ops: [
-      "jupiter.swap",
-      "jupiter.trigger",
-      "jupiter.triggerV1",
-      "jupiter.recurringV1",
-      "trade.order",
-    ],
-  },
-  {
-    id: "defi",
-    label: "DeFi & Staking",
-    hint: "Allow deposits, withdrawals, LP, and staking",
-    ops: [
-      "solana.defi.deposit",
-      "solana.defi.withdraw",
-      "solana.defi.claim",
-      "solana.defi.stake",
-      "solana.defi.supply",
-    ],
-  },
-  {
-    id: "transfers",
-    label: "External Transfers",
-    hint: "Allow sending SOL and tokens to other addresses",
-    ops: ["solana.nativeTransfer", "solana.splTransferChecked"],
-  },
-] as const;
-
 export function WalletLimitsTab({
   wallet,
   wallets,
+  agents = [],
   defaultRpc,
   balance,
   rawKeyExportAllowed: _rawKeyExportAllowed = false,
-  mainnetLive: _mainnetLive = null,
   busy,
   t,
-  onEnableMainnetLive: _onEnableMainnetLive,
   onSavePolicy,
+  onSaveConnections,
   onSaveMining,
   onSaveRpc,
   onResetToDefaultRpc,
@@ -91,14 +55,14 @@ export function WalletLimitsTab({
 }: {
   wallet: SolanaWallet;
   wallets: SolanaWallet[];
+  agents?: { id: string; name: string }[];
   defaultRpc?: WalletRPCStatus | null;
   balance?: WalletBalanceResult;
   rawKeyExportAllowed?: boolean;
-  mainnetLive?: MainnetLiveStatus | null;
   busy: boolean;
   t: (key: string) => string;
-  onEnableMainnetLive?: () => Promise<void>;
   onSavePolicy: (nextPolicy: WalletPolicy) => Promise<void>;
+  onSaveConnections?: (next: WalletConnections) => Promise<void>;
   onSaveMining?: (draft: MiningDraft) => Promise<void>;
   onSaveRpc: (primaryUrl: string, fallbackUrl: string) => Promise<boolean>;
   onResetToDefaultRpc?: () => Promise<boolean>;
@@ -119,22 +83,15 @@ export function WalletLimitsTab({
   onUnarchiveWallet?: (target: SolanaWallet) => Promise<boolean>;
   onDeleteWallet: (ackFundedDelete?: boolean) => Promise<void>;
 }) {
-  const [draft, setDraft] = useState<WalletPolicy>(wallet.policy);
-  const [maxPerTxSol, setMaxPerTxSol] = useState("0");
-  const [minPerTxSol, setMinPerTxSol] = useState("");
-  const [maxDailySol, setMaxDailySol] = useState("0");
-  const [minReserveSol, setMinReserveSol] = useState("");
-  const [autoMaxUsd, setAutoMaxUsd] = useState("");
-  const [maxDailyUsd, setMaxDailyUsd] = useState("");
-  const [maxWeeklyUsd, setMaxWeeklyUsd] = useState("");
-  const [dailyLossUsd, setDailyLossUsd] = useState("");
-  const [maxTxHour, setMaxTxHour] = useState("");
-  const [maxTxDay, setMaxTxDay] = useState("");
-  const [slippagePct, setSlippagePct] = useState("0.5");
-  const [blockFreezeAuth, setBlockFreezeAuth] = useState(false);
-  const [allowAnySwapToken, setAllowAnySwapToken] = useState(false);
-  const [allowBridgeDeposits, setAllowBridgeDeposits] = useState(false);
-  const [minOrganicScore, setMinOrganicScore] = useState("");
+  const [maxPerTxSol, setMaxPerTxSol] = useState("5");
+  const [maxDailySol, setMaxDailySol] = useState("25");
+  const [autoClaim, setAutoClaim] = useState(true);
+  const [autoStakeWensat, setAutoStakeWensat] = useState(false);
+
+  // Tasks & AI automation bindings (Trading / AI & Bots)
+  const [connDraft, setConnDraft] = useState<WalletConnections>(
+    wallet.connections,
+  );
 
   // Auto-Sweep state
   const [sweepEnabled, setSweepEnabled] = useState(false);
@@ -145,9 +102,10 @@ export function WalletLimitsTab({
   const [sweepTokens, setSweepTokens] = useState(false);
   const [sweepPreview, setSweepPreview] = useState<SweepPlan | null>(null);
 
+  // Vault-only optional recipient allowlist
   const [destText, setDestText] = useState("");
-  const [autoClaim, setAutoClaim] = useState(true);
-  const [autoStakeWensat, setAutoStakeWensat] = useState(false);
+
+  // Manage Wallet / Remove preflight
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [preflight, setPreflight] = useState<WalletRemovalPreflight | null>(
     null,
@@ -157,30 +115,11 @@ export function WalletLimitsTab({
 
   useEffect(() => {
     const p = wallet.policy;
-    setDraft(p);
     setMaxPerTxSol(formatSolFromLamports(p.solCap.maxPerTxRaw));
-    setMinPerTxSol(
-      p.minPerTxLamports && Number(p.minPerTxLamports) > 0
-        ? formatSolFromLamports(p.minPerTxLamports)
-        : "",
-    );
     setMaxDailySol(formatSolFromLamports(p.solCap.maxDailyRaw));
-    setMinReserveSol(
-      p.minReserveLamports && Number(p.minReserveLamports) > 0
-        ? formatSolFromLamports(p.minReserveLamports)
-        : "",
-    );
-    setAutoMaxUsd(p.autoApproveMaxUsd ? String(p.autoApproveMaxUsd) : "");
-    setMaxDailyUsd(p.maxDailyUsd ? String(p.maxDailyUsd) : "");
-    setMaxWeeklyUsd(p.maxWeeklyUsd ? String(p.maxWeeklyUsd) : "");
-    setDailyLossUsd(p.dailyLossCapUsd ? String(p.dailyLossCapUsd) : "");
-    setMaxTxHour(p.maxTxPerHour ? String(p.maxTxPerHour) : "");
-    setMaxTxDay(p.maxTxPerDay ? String(p.maxTxPerDay) : "");
-    setSlippagePct(p.maxSlippageBps ? String(p.maxSlippageBps / 100) : "0.5");
-    setBlockFreezeAuth(Boolean(p.blockFreezeAuthority));
-    setAllowAnySwapToken(Boolean(p.allowAnySwapToken));
-    setAllowBridgeDeposits(Boolean(p.allowBridgeDeposits));
-    setMinOrganicScore(p.minOrganicScore ? String(p.minOrganicScore) : "");
+    setAutoClaim(p.mining?.autoClaim ?? true);
+    setAutoStakeWensat(Boolean(p.mining?.autoStakeWensat));
+    setConnDraft(wallet.connections);
 
     const sw = p.sweep;
     setSweepEnabled(Boolean(sw?.enabled));
@@ -200,80 +139,64 @@ export function WalletLimitsTab({
     setSweepPreview(null);
 
     setDestText((p.destinations ?? []).join("\n"));
-    setAutoClaim(p.mining?.autoClaim ?? true);
-    setAutoStakeWensat(Boolean(p.mining?.autoStakeWensat));
     setConfirmRemove(false);
     setPreflight(null);
     setPreflightLoading(false);
     setAckFundedDelete(false);
-  }, [wallet.id, wallet.policy.policyHash, wallet.updatedAt, wallet.policy]);
+  }, [
+    wallet.id,
+    wallet.policy.policyHash,
+    wallet.updatedAt,
+    wallet.policy,
+    wallet.connections,
+  ]);
 
-  const vaultLocked = wallet.role === "vault" || wallet.role === "watch";
+  const isWatch = wallet.role === "watch";
+  const isVault = wallet.role === "vault";
   const isMining = wallet.role === "mining";
-  const isPolicyCappedAuto = !vaultLocked;
+  const isAgent = wallet.role === "agent";
+  const isTrading = wallet.role === "trading";
+  const isPolicyCappedAuto = !isVault && !isWatch;
   const otherWallets = wallets.filter((w) => w.id !== wallet.id);
 
-  function parsePosNum(raw: string): number {
-    const n = Number(raw);
-    return Number.isFinite(n) && n > 0 ? n : 0;
-  }
-
-  function handleSave() {
-    const slipBps = Math.max(
-      1,
-      Math.min(5000, Math.round((parsePosNum(slippagePct) || 0.5) * 100)),
-    );
-    const roundSolNum = Math.max(0.01, parsePosNum(maxPerTxSol) || 0.5);
+  function buildCleanPolicy(opts?: { destinations?: string[] }): WalletPolicy {
+    const p = wallet.policy;
     const effectiveApproval: ApprovalMode = isPolicyCappedAuto
       ? "bounded_auto"
       : "manual_review";
-    const next: WalletPolicy = {
-      ...draft,
+    return {
+      ...p,
       approvalMode: effectiveApproval,
-      autoApproveMaxUsd: isPolicyCappedAuto
-        ? Math.max(
-            250,
-            parsePosNum(autoMaxUsd),
-            parsePosNum(maxDailyUsd),
-            Math.round(roundSolNum * 1000),
-          )
-        : 0,
+      autoApproveMaxUsd: 0,
       autoConfirmManual: isPolicyCappedAuto,
+      allowAnySwapToken: true,
+      allowBridgeDeposits: isTrading,
+      allowOwnerAnyDestination: true,
+      allowOwnerCapOverride: true,
+      minReserveLamports: "0",
+      maxDailyUsd: 0,
+      maxWeeklyUsd: 0,
+      dailyLossCapUsd: 0,
+      maxSlippageBps: Math.max(2500, p.maxSlippageBps || 0),
+      blockFreezeAuthority: false,
       solCap: {
-        ...draft.solCap,
-        maxPerTxRaw: solToLamportsString(maxPerTxSol),
-        maxDailyRaw: solToLamportsString(maxDailySol),
+        ...p.solCap,
+        maxPerTxRaw: isVault ? "0" : solToLamportsString(maxPerTxSol),
+        maxDailyRaw: isVault ? "0" : solToLamportsString(maxDailySol),
       },
-      minPerTxLamports: minPerTxSol.trim()
-        ? solToLamportsString(minPerTxSol)
-        : "0",
-      minReserveLamports: minReserveSol.trim()
-        ? solToLamportsString(minReserveSol)
-        : "0",
-      maxDailyUsd: parsePosNum(maxDailyUsd),
-      maxWeeklyUsd: parsePosNum(maxWeeklyUsd),
-      dailyLossCapUsd: parsePosNum(dailyLossUsd),
-      maxTxPerHour: Math.floor(parsePosNum(maxTxHour)),
-      maxTxPerDay: Math.floor(parsePosNum(maxTxDay)),
-      maxSlippageBps: slipBps,
-      blockFreezeAuthority: blockFreezeAuth,
-      allowAnySwapToken,
-      allowBridgeDeposits,
-      minOrganicScore: Math.min(100, parsePosNum(minOrganicScore)),
       mining: isMining
         ? {
             cluster:
-              draft.mining?.cluster ??
-              normalizeClusterChoice(wallet.rpc.cluster),
+              p.mining?.cluster ?? normalizeClusterChoice(wallet.rpc.cluster),
             maxSolPerRoundLamports: solToLamportsString(maxPerTxSol || "0.5"),
             maxDailySolLamports: solToLamportsString(maxDailySol || "5"),
-            allowedStrategies: draft.mining?.allowedStrategies ?? [],
+            allowedStrategies: p.mining?.allowedStrategies ?? [],
             autoClaim,
             autoStakeWensat,
-            allowFallbackCrank: Boolean(draft.mining?.allowFallbackCrank),
-            allowMainnet: Boolean(draft.mining?.allowMainnet),
+            allowFallbackCrank: Boolean(p.mining?.allowFallbackCrank),
+            allowMainnet: Boolean(p.mining?.allowMainnet),
           }
-        : draft.mining,
+        : p.mining,
       sweep: sweepEnabled
         ? {
             enabled: true,
@@ -284,46 +207,19 @@ export function WalletLimitsTab({
             sweepTokens,
           }
         : undefined,
-      destinations: destText
-        .split(/[\n,]+/)
-        .map((s) => s.trim())
-        .filter(Boolean),
-      programs: (() => {
-        const nextPrograms = new Set(draft.programs);
-        const hasSwaps = CAPABILITY_GROUPS[0].ops.some((op) =>
-          draft.operations.includes(op),
-        );
-        const hasDefi = CAPABILITY_GROUPS[1].ops.some((op) =>
-          draft.operations.includes(op),
-        );
-        const hasTransfers = CAPABILITY_GROUPS[2].ops.some((op) =>
-          draft.operations.includes(op),
-        );
-        if (hasSwaps || hasDefi || hasTransfers) {
-          for (const p of CORE_SOLANA_PROGRAMS) nextPrograms.add(p);
-        }
-        if (hasSwaps) {
-          nextPrograms.add(JUPITER_V6_PROGRAM_ID);
-        }
-        if (hasDefi) {
-          for (const p of DEFI_SOLANA_PROGRAMS) nextPrograms.add(p);
-        }
-        return Array.from(nextPrograms);
-      })(),
+      destinations:
+        opts?.destinations ??
+        (isVault
+          ? destText
+              .split(/[\n,]+/)
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : p.destinations),
     };
-    void onSavePolicy(next);
   }
 
   async function handleSaveLimits() {
     if (isMining && onSaveMining) {
-      const prevReserve = wallet.policy.minReserveLamports ?? "0";
-      const nextReserve = minReserveSol.trim()
-        ? solToLamportsString(minReserveSol)
-        : "0";
-      if (nextReserve !== prevReserve) {
-        handleSave();
-        return;
-      }
       await onSaveMining({
         maxPerRoundSol: maxPerTxSol || "0.5",
         maxDailySol: maxDailySol || "5",
@@ -333,7 +229,16 @@ export function WalletLimitsTab({
       });
       return;
     }
-    handleSave();
+    await onSavePolicy(buildCleanPolicy());
+  }
+
+  async function handleSaveAutomation() {
+    if (!onSaveConnections) return;
+    await onSaveConnections({
+      ...connDraft,
+      allowTradeManual: true,
+      allowedVenues: ["solana"],
+    });
   }
 
   async function refreshPreflight() {
@@ -347,17 +252,8 @@ export function WalletLimitsTab({
     }
   }
 
-  const enabledCapLabels = CAPABILITY_GROUPS.filter((g) =>
-    g.ops.some((op) => draft.operations.includes(op)),
-  ).map((g) =>
-    g.id === "swaps"
-      ? t("Swaps")
-      : g.id === "defi"
-        ? t("DeFi")
-        : t("Transfers"),
-  );
-  const capSummaryText =
-    enabledCapLabels.length > 0 ? enabledCapLabels.join(" · ") : t("None");
+  const connDirty =
+    JSON.stringify(connDraft) !== JSON.stringify(wallet.connections);
   const rpcHostShort = wallet.rpc.configured
     ? rpcProviderLabel(wallet.rpc.host).includes("helius")
       ? "Helius"
@@ -370,17 +266,42 @@ export function WalletLimitsTab({
     : `${t("Custom")} · ${rpcHostShort}`;
   const sweepDirty =
     sweepEnabled !== Boolean(wallet.policy.sweep?.enabled) || sweepEnabled;
+  const allowlistCount = destText
+    .split(/[\n,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean).length;
 
   return (
     <div className="wt-wtab-stack">
-      {/* 1. Primary Spend Caps */}
-      <section className="wt-wcard" aria-label={t("Spending limits")}>
-        <div className="wt-wcard-head">
-          <div className="wt-wcard-title">
-            <ShieldCheck size={15} aria-hidden="true" />
-            <h3>{t("Spend Caps")}</h3>
+      {/* 1. Primary Role Card */}
+      {isVault ? (
+        <section className="wt-wcard" aria-label={t("Vault Protection")}>
+          <div className="wt-wcard-head">
+            <div className="wt-wcard-title">
+              <ShieldCheck size={15} aria-hidden="true" />
+              <h3>{t("Vault Protection")}</h3>
+            </div>
+            <span className="f-pill f-mono">{t("Manual")}</span>
           </div>
-          {isPolicyCappedAuto ? (
+          <p className="wt-wmeta-note">
+            {t(
+              "Cold storage · Owner password required for every send · Blocked from bots.",
+            )}
+          </p>
+        </section>
+      ) : !isWatch ? (
+        <section className="wt-wcard" aria-label={t("Spending limits")}>
+          <div className="wt-wcard-head">
+            <div className="wt-wcard-title">
+              <ShieldCheck size={15} aria-hidden="true" />
+              <h3>
+                {isMining
+                  ? t("Mining Caps")
+                  : isAgent
+                    ? t("Bot Spend Caps")
+                    : t("Quick-Trade Caps")}
+              </h3>
+            </div>
             <span
               className="wt-exec-badge"
               aria-label={t("Automatic (Policy-Capped)")}
@@ -389,86 +310,163 @@ export function WalletLimitsTab({
             >
               <Zap size={13} aria-hidden="true" />
             </span>
-          ) : (
-            <span className="f-pill f-mono">{t("Manual")}</span>
-          )}
-        </div>
+          </div>
 
-        <div className="wt-form-stack">
-          <div className={!vaultLocked ? "wt-limits-pair" : "wt-form-stack"}>
-            {!vaultLocked && (
+          <div className="wt-form-stack">
+            <div className="wt-limits-pair">
               <label className="wt-field">
                 <span>
                   {isMining
                     ? t("Max per round (SOL)")
-                    : t("Max per trade (SOL)")}
+                    : isAgent
+                      ? t("Max per trade (SOL)")
+                      : t("1-click max (SOL)")}
                 </span>
                 <input
                   value={maxPerTxSol}
                   onChange={(e) => setMaxPerTxSol(e.target.value)}
                 />
               </label>
-            )}
-            <label className="wt-field">
-              <span>{t("Daily limit (SOL)")}</span>
-              <input
-                value={maxDailySol}
-                disabled={wallet.role === "watch"}
-                onChange={(e) => setMaxDailySol(e.target.value)}
-              />
-            </label>
-          </div>
-
-          {isMining && (
-            <div className="wt-toggle-list">
-              <label className="wt-toggle-row">
-                <span>{t("Auto-claim settled rewards")}</span>
+              <label className="wt-field">
+                <span>{t("Daily limit (SOL)")}</span>
                 <input
-                  type="checkbox"
-                  checked={autoClaim}
-                  onChange={(e) => setAutoClaim(e.target.checked)}
-                />
-              </label>
-              <label className="wt-toggle-row">
-                <span>{t("Auto-stake mined rewards")}</span>
-                <input
-                  type="checkbox"
-                  checked={autoStakeWensat}
-                  onChange={(e) => setAutoStakeWensat(e.target.checked)}
+                  value={maxDailySol}
+                  onChange={(e) => setMaxDailySol(e.target.value)}
                 />
               </label>
             </div>
-          )}
 
-          <div className="wt-wcard-foot">
-            <span
-              className="wt-help-icon"
-              role="img"
-              aria-label={t("Increasing limits asks for owner confirmation")}
-              data-tooltip={t("Increasing limits asks for owner confirmation")}
-            >
-              <CircleHelp size={14} aria-hidden="true" />
-            </span>
-            <button
-              type="button"
-              className="wt-btn-rose-sm"
-              disabled={busy || wallet.role === "watch"}
-              onClick={() => void handleSaveLimits()}
-            >
-              {t("Save limits")}
-            </button>
+            {isMining && (
+              <div className="wt-toggle-list">
+                <label className="wt-toggle-row">
+                  <span>{t("Auto-claim settled rewards")}</span>
+                  <input
+                    type="checkbox"
+                    checked={autoClaim}
+                    onChange={(e) => setAutoClaim(e.target.checked)}
+                  />
+                </label>
+                <label className="wt-toggle-row">
+                  <span>{t("Auto-stake mined rewards")}</span>
+                  <input
+                    type="checkbox"
+                    checked={autoStakeWensat}
+                    onChange={(e) => setAutoStakeWensat(e.target.checked)}
+                  />
+                </label>
+              </div>
+            )}
+
+            <div className="wt-wcard-foot">
+              <span className="wt-wmeta-note">
+                {isAgent
+                  ? t("Swaps & orders only · Bots cannot withdraw")
+                  : isTrading
+                    ? t("Larger trades prompt password")
+                    : t("Applied to autonomous rounds")}
+              </span>
+              <button
+                type="button"
+                className="wt-btn-rose-sm"
+                disabled={busy}
+                onClick={() => void handleSaveLimits()}
+              >
+                {t("Save limits")}
+              </button>
+            </div>
           </div>
-        </div>
-      </section>
+        </section>
+      ) : null}
 
-      {/* 2. Collapsible Controls & Safety Drawers */}
+      {/* 2. Compact Controls & Drawers */}
       <section
         className="wt-wcard wt-wcontrols-card"
         aria-label={t("Wallet Safety")}
       >
         <div className="wt-form-stack">
-          {/* Auto-Sweep to Vault */}
-          {wallet.role !== "watch" && (
+          {/* Tasks & AI Automation (Trading / AI & Bots) */}
+          {(isTrading || isAgent) && onSaveConnections && (
+            <div className="wt-wdrawer-box">
+              <label className="wt-toggle-row">
+                <span>{t("Allow Tasks & Bots")}</span>
+                <input
+                  type="checkbox"
+                  checked={connDraft.allowTradeBots}
+                  onChange={(e) =>
+                    setConnDraft((prev) => ({
+                      ...prev,
+                      allowTradeBots: e.target.checked,
+                    }))
+                  }
+                />
+              </label>
+
+              {(isAgent || connDraft.allowTradeBots || connDirty) && (
+                <div className="wt-form-stack wt-wadv-body">
+                  <label className="wt-toggle-row">
+                    <span>{t("Default wallet for AI agents")}</span>
+                    <input
+                      type="checkbox"
+                      checked={connDraft.defaultAgentWallet}
+                      onChange={(e) =>
+                        setConnDraft((prev) => ({
+                          ...prev,
+                          defaultAgentWallet: e.target.checked,
+                        }))
+                      }
+                    />
+                  </label>
+
+                  {agents.length > 0 && (
+                    <div className="wt-field">
+                      <span>{t("Assigned Agents")}</span>
+                      <div className="wt-preset-chips">
+                        {agents.map((ag) => {
+                          const on = connDraft.agentIds.includes(ag.id);
+                          return (
+                            <button
+                              key={ag.id}
+                              type="button"
+                              aria-pressed={on}
+                              onClick={() =>
+                                setConnDraft((prev) => ({
+                                  ...prev,
+                                  agentIds: on
+                                    ? prev.agentIds.filter((x) => x !== ag.id)
+                                    : [...prev.agentIds, ag.id],
+                                }))
+                              }
+                            >
+                              {ag.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {connDirty && (
+                    <div className="wt-wcard-foot">
+                      <span className="wt-wmeta-note">
+                        {t("Unsaved changes")}
+                      </span>
+                      <button
+                        type="button"
+                        className="wt-btn-soft"
+                        disabled={busy}
+                        onClick={() => void handleSaveAutomation()}
+                      >
+                        {t("Save")}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Auto-Sweep to Vault (non-Vault, non-Watch) */}
+          {!isWatch && !isVault && (
             <div className="wt-wdrawer-box">
               <label className="wt-toggle-row">
                 <span>{t("Auto-sweep excess to Vault")}</span>
@@ -494,16 +492,14 @@ export function WalletLimitsTab({
                     <div className="wt-preset-chips">
                       {otherWallets.map((w) => (
                         <button
-                          key={`sw-${w.id}`}
+                          key={w.id}
                           type="button"
                           aria-pressed={
                             sweepDest === w.handle || sweepDest === w.publicKey
                           }
-                          onClick={() => setSweepDest(w.handle)}
+                          onClick={() => setSweepDest(w.handle || w.publicKey)}
                         >
-                          {w.custody === "hardware_standard"
-                            ? `${w.name} (${t("Hardware")})`
-                            : w.name}
+                          {`${w.name}${w.role === "vault" ? " (Vault)" : ""}`}
                         </button>
                       ))}
                     </div>
@@ -511,7 +507,7 @@ export function WalletLimitsTab({
 
                   <div className="wt-limits-pair">
                     <label className="wt-field">
-                      <span>{t("Sweep SOL when above")}</span>
+                      <span>{t("Trigger above (SOL)")}</span>
                       <input
                         value={sweepTriggerSol}
                         onChange={(e) => setSweepTriggerSol(e.target.value)}
@@ -519,7 +515,7 @@ export function WalletLimitsTab({
                       />
                     </label>
                     <label className="wt-field">
-                      <span>{t("Keep SOL reserve")}</span>
+                      <span>{t("Keep in wallet (SOL)")}</span>
                       <input
                         value={sweepReserveSol}
                         onChange={(e) => setSweepReserveSol(e.target.value)}
@@ -529,7 +525,7 @@ export function WalletLimitsTab({
                   </div>
 
                   <div className="wt-field">
-                    <span>{t("Sweep percentage")}</span>
+                    <span>{`${t("Sweep amount")}: ${sweepPct}%`}</span>
                     <div className="wt-preset-chips">
                       {[25, 50, 75, 100].map((pct) => (
                         <button
@@ -545,81 +541,85 @@ export function WalletLimitsTab({
                   </div>
 
                   <label className="wt-toggle-row">
-                    <span>
-                      {t(
-                        "Also sweep earned SPL / Token-2022 tokens (WENSAT, cbBTC, USDC)",
-                      )}
-                    </span>
+                    <span>{t("Also sweep earned tokens (WENSAT / USDC)")}</span>
                     <input
                       type="checkbox"
                       checked={sweepTokens}
                       onChange={(e) => setSweepTokens(e.target.checked)}
                     />
                   </label>
-                </div>
-              )}
 
-              {sweepPreview && (
-                <div className="wt-review-box wt-wadv-body">
-                  <div className="wt-review-kv">
-                    <span>{t("Destination")}</span>
-                    <strong>{sweepPreview.destinationLabel || "—"}</strong>
-                  </div>
-                  <div className="wt-review-kv">
-                    <span>{t("SOL to sweep")}</span>
-                    <strong className="f-mono">{`${sweepPreview.sweepSol} SOL`}</strong>
-                  </div>
-                  {sweepPreview.tokenSweeps &&
-                    sweepPreview.tokenSweeps.length > 0 && (
+                  {sweepPreview && (
+                    <div className="wt-review-box">
                       <div className="wt-review-kv">
-                        <span>{t("Tokens to sweep")}</span>
-                        <span className="f-mono">
-                          {sweepPreview.tokenSweeps
-                            .map(
-                              (ts) =>
-                                `${ts.amountHuman} ${ts.symbol || ts.mint.slice(0, 4)}`,
-                            )
-                            .join(", ")}
-                        </span>
+                        <span>{t("Eligible")}</span>
+                        <strong>
+                          {sweepPreview.eligible
+                            ? `${sweepPreview.sweepSol} SOL`
+                            : t("Below trigger")}
+                        </strong>
                       </div>
-                    )}
-                  {!sweepPreview.eligible && sweepPreview.reason && (
-                    <span className="wt-wmeta-note">{sweepPreview.reason}</span>
+                      {sweepPreview.destinationLabel && (
+                        <div className="wt-review-kv">
+                          <span>{t("Destination")}</span>
+                          <strong>{sweepPreview.destinationLabel}</strong>
+                        </div>
+                      )}
+                      {sweepPreview.reason && (
+                        <span className="wt-wmeta-note">
+                          {sweepPreview.reason}
+                        </span>
+                      )}
+                    </div>
                   )}
-                  {sweepPreview.eligible && onPrepareSweep && (
-                    <button
-                      type="button"
-                      className="wt-btn-rose-sm"
-                      disabled={busy}
-                      onClick={() => void onPrepareSweep()}
-                    >
-                      {t("Prepare Sweep")}
-                    </button>
-                  )}
-                </div>
-              )}
 
-              {sweepDirty && (
-                <div className="wt-wcard-foot wt-wadv-body">
-                  {wallet.policy.sweep?.enabled && onPlanSweep ? (
+                  <div className="wt-wcard-foot">
+                    <div className="wt-wcard-actions">
+                      {onPlanSweep && (
+                        <button
+                          type="button"
+                          className="wt-btn-soft"
+                          disabled={busy || !wallet.policy.sweep?.enabled}
+                          onClick={async () => {
+                            const plan = await onPlanSweep();
+                            if (plan) setSweepPreview(plan);
+                          }}
+                        >
+                          {t("Preview sweep")}
+                        </button>
+                      )}
+                      {onPrepareSweep && sweepPreview?.eligible && (
+                        <button
+                          type="button"
+                          className="wt-btn-rose-sm"
+                          disabled={busy}
+                          onClick={() => void onPrepareSweep()}
+                        >
+                          {t("Sweep now")}
+                        </button>
+                      )}
+                    </div>
                     <button
                       type="button"
                       className="wt-btn-soft"
                       disabled={busy}
-                      onClick={() =>
-                        void onPlanSweep().then((p) => setSweepPreview(p))
-                      }
+                      onClick={() => void onSavePolicy(buildCleanPolicy())}
                     >
-                      {t("Preview sweep")}
+                      {t("Save")}
                     </button>
-                  ) : (
-                    <span />
-                  )}
+                  </div>
+                </div>
+              )}
+              {!sweepEnabled && sweepDirty && (
+                <div className="wt-wcard-foot wt-wadv-body">
+                  <span className="wt-wmeta-note">
+                    {t("Auto-sweep disabled")}
+                  </span>
                   <button
                     type="button"
                     className="wt-btn-soft"
                     disabled={busy}
-                    onClick={handleSave}
+                    onClick={() => void onSavePolicy(buildCleanPolicy())}
                   >
                     {t("Save")}
                   </button>
@@ -628,8 +628,8 @@ export function WalletLimitsTab({
             </div>
           )}
 
-          {/* Permissions & Guardrails (collapsed by default) */}
-          {wallet.role !== "watch" && (
+          {/* Optional Recipient Allowlist — Vault Cold Storage ONLY */}
+          {isVault && (
             <details className="wt-wadv">
               <summary className="wt-wadv-summary">
                 <span className="wt-wadv-title">
@@ -638,275 +638,65 @@ export function WalletLimitsTab({
                     className="wt-wadv-chev"
                     aria-hidden="true"
                   />
-                  <span>{t("Permissions & Guardrails")}</span>
+                  <span>{t("Recipient Allowlist")}</span>
                 </span>
                 <span className="wt-wadv-meta">
-                  {!isMining && !vaultLocked
-                    ? capSummaryText
-                    : `${minReserveSol || "0.05"} SOL`}
+                  {allowlistCount > 0 ? `${allowlistCount}` : t("Open")}
                 </span>
               </summary>
               <div className="wt-form-stack wt-wadv-body">
                 <label className="wt-field">
-                  <span>{t("Min SOL reserve floor")}</span>
-                  <input
-                    value={minReserveSol}
-                    onChange={(e) => setMinReserveSol(e.target.value)}
-                    placeholder="0.05"
+                  <span className="wt-field-help-head">
+                    <span>{t("Allowed recipients")}</span>
+                    <span
+                      className="wt-help-icon"
+                      role="img"
+                      aria-label={t(
+                        "Optional: leave empty to allow owner-confirmed sends to any address, or list addresses to restrict Vault withdrawals.",
+                      )}
+                      data-tooltip={t(
+                        "Optional: leave empty to allow owner-confirmed sends to any address, or list addresses to restrict Vault withdrawals.",
+                      )}
+                    >
+                      <CircleHelp size={12} aria-hidden="true" />
+                    </span>
+                  </span>
+                  <textarea
+                    rows={2}
+                    value={destText}
+                    onChange={(e) => setDestText(e.target.value)}
+                    placeholder={t("Paste @wallet:handle or Solana address")}
                   />
                 </label>
-
-                {!isMining && !vaultLocked && (
-                  <>
-                    <div className="wt-toggle-list">
-                      {CAPABILITY_GROUPS.map((group) => {
-                        const enabled = group.ops.some((op) =>
-                          draft.operations.includes(op),
-                        );
-                        return (
-                          <label key={group.id} className="wt-toggle-row">
-                            <span className="wt-field-help-head">
-                              <span>{t(group.label)}</span>
-                              <span
-                                className="wt-help-icon"
-                                role="img"
-                                aria-label={t(group.hint)}
-                                data-tooltip={t(group.hint)}
-                              >
-                                <CircleHelp size={12} aria-hidden="true" />
-                              </span>
-                            </span>
-                            <input
-                              type="checkbox"
-                              checked={enabled}
-                              onChange={(e) => {
-                                const checked = e.target.checked;
-                                setDraft((prev) => ({
-                                  ...prev,
-                                  operations: checked
-                                    ? Array.from(
-                                        new Set([
-                                          ...prev.operations,
-                                          ...group.ops,
-                                        ]),
-                                      )
-                                    : prev.operations.filter(
-                                        (op) =>
-                                          !(
-                                            group.ops as readonly string[]
-                                          ).includes(op),
-                                      ),
-                                }));
-                              }}
-                            />
-                          </label>
-                        );
-                      })}
-                      <label className="wt-toggle-row">
-                        <span className="wt-field-help-head">
-                          <span>{t("Bridge & private deposits")}</span>
-                          <span
-                            className="wt-help-icon"
-                            role="img"
-                            aria-label={t(
-                              "OFF: allowlisted addresses only · ON: permit ephemeral quoted bridge and private-send deposit addresses (owner step-up still required)",
-                            )}
-                            data-tooltip={t(
-                              "OFF: allowlisted addresses only · ON: permit ephemeral quoted bridge and private-send deposit addresses (owner step-up still required)",
-                            )}
-                          >
-                            <CircleHelp size={12} aria-hidden="true" />
-                          </span>
-                        </span>
-                        <input
-                          type="checkbox"
-                          checked={allowBridgeDeposits}
-                          onChange={(e) =>
-                            setAllowBridgeDeposits(e.target.checked)
+                {otherWallets.length > 0 && (
+                  <div className="wt-preset-chips">
+                    {otherWallets.map((w) => {
+                      const token = w.handle || w.publicKey;
+                      return (
+                        <button
+                          key={w.id}
+                          type="button"
+                          onClick={() =>
+                            setDestText((prev) =>
+                              prev.includes(token) || prev.includes(w.publicKey)
+                                ? prev
+                                : [prev, token].filter(Boolean).join("\n"),
+                            )
                           }
-                        />
-                      </label>
-                      <label className="wt-toggle-row">
-                        <span className="wt-field-help-head">
-                          <span>{t("Unverified tokens")}</span>
-                          <span
-                            className="wt-help-icon"
-                            role="img"
-                            aria-label={t(
-                              "OFF: verified tokens only · ON: allow swapping any Solana mint",
-                            )}
-                            data-tooltip={t(
-                              "OFF: verified tokens only · ON: allow swapping any Solana mint",
-                            )}
-                          >
-                            <CircleHelp size={12} aria-hidden="true" />
-                          </span>
-                        </span>
-                        <input
-                          type="checkbox"
-                          checked={allowAnySwapToken}
-                          onChange={(e) =>
-                            setAllowAnySwapToken(e.target.checked)
-                          }
-                        />
-                      </label>
-                      <label className="wt-toggle-row">
-                        <span className="wt-field-help-head">
-                          <span>{t("Block freezable tokens")}</span>
-                          <span
-                            className="wt-help-icon"
-                            role="img"
-                            aria-label={t(
-                              "Blocks buying tokens whose creator can freeze your token account",
-                            )}
-                            data-tooltip={t(
-                              "Blocks buying tokens whose creator can freeze your token account",
-                            )}
-                          >
-                            <CircleHelp size={12} aria-hidden="true" />
-                          </span>
-                        </span>
-                        <input
-                          type="checkbox"
-                          checked={blockFreezeAuth}
-                          onChange={(e) => setBlockFreezeAuth(e.target.checked)}
-                        />
-                      </label>
-                    </div>
-
-                    <div className="wt-policy-grid">
-                      <label className="wt-field">
-                        <span>{t("Max slippage (%)")}</span>
-                        <input
-                          type="number"
-                          min={0.01}
-                          max={50}
-                          step="0.1"
-                          value={slippagePct}
-                          onChange={(e) => setSlippagePct(e.target.value)}
-                        />
-                      </label>
-                      <label className="wt-field">
-                        <span>{t("Daily USD cap")}</span>
-                        <input
-                          type="number"
-                          min={0}
-                          step="10"
-                          value={maxDailyUsd}
-                          onChange={(e) => setMaxDailyUsd(e.target.value)}
-                          placeholder="500"
-                        />
-                      </label>
-                      <label className="wt-field">
-                        <span>{t("Weekly USD cap")}</span>
-                        <input
-                          type="number"
-                          min={0}
-                          step="50"
-                          value={maxWeeklyUsd}
-                          onChange={(e) => setMaxWeeklyUsd(e.target.value)}
-                          placeholder="2500"
-                        />
-                      </label>
-                      <label className="wt-field">
-                        <span>{t("Daily spend cap (USD)")}</span>
-                        <input
-                          type="number"
-                          min={0}
-                          step="10"
-                          value={dailyLossUsd}
-                          onChange={(e) => setDailyLossUsd(e.target.value)}
-                          placeholder="250"
-                        />
-                      </label>
-                      <label className="wt-field">
-                        <span>{t("Max tx / hour")}</span>
-                        <input
-                          type="number"
-                          min={0}
-                          step="1"
-                          value={maxTxHour}
-                          onChange={(e) => setMaxTxHour(e.target.value)}
-                          placeholder="20"
-                        />
-                      </label>
-                      <label className="wt-field">
-                        <span>{t("Max tx / day")}</span>
-                        <input
-                          type="number"
-                          min={0}
-                          step="1"
-                          value={maxTxDay}
-                          onChange={(e) => setMaxTxDay(e.target.value)}
-                          placeholder="100"
-                        />
-                      </label>
-                      <label className="wt-field">
-                        <span>{t("Min per tx (SOL)")}</span>
-                        <input
-                          value={minPerTxSol}
-                          onChange={(e) => setMinPerTxSol(e.target.value)}
-                          placeholder="0"
-                        />
-                      </label>
-                      <label className="wt-field">
-                        <span>{t("Minimum Shield organic score (0-100)")}</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={100}
-                          step="5"
-                          value={minOrganicScore}
-                          onChange={(e) => setMinOrganicScore(e.target.value)}
-                          placeholder="0"
-                        />
-                      </label>
-                    </div>
-
-                    <label className="wt-field">
-                      <span>{t("Allowed recipients")}</span>
-                      <textarea
-                        rows={2}
-                        value={destText}
-                        onChange={(e) => setDestText(e.target.value)}
-                        placeholder={t(
-                          "Paste @wallet:handle or Solana address",
-                        )}
-                      />
-                    </label>
-                    {otherWallets.length > 0 && (
-                      <div className="wt-preset-chips">
-                        {otherWallets.map((w) => {
-                          const token = w.handle || w.publicKey;
-                          return (
-                            <button
-                              key={w.id}
-                              type="button"
-                              onClick={() =>
-                                setDestText((prev) =>
-                                  prev.includes(token) ||
-                                  prev.includes(w.publicKey)
-                                    ? prev
-                                    : [prev, token].filter(Boolean).join("\n"),
-                                )
-                              }
-                            >
-                              {`+ ${w.handle || w.name}`}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </>
+                        >
+                          {`+ ${w.handle || w.name}`}
+                        </button>
+                      );
+                    })}
+                  </div>
                 )}
-
                 <div className="wt-wcard-foot">
                   <span />
                   <button
                     type="button"
                     className="wt-btn-soft"
                     disabled={busy}
-                    onClick={() => void handleSaveLimits()}
+                    onClick={() => void onSavePolicy(buildCleanPolicy())}
                   >
                     {t("Save")}
                   </button>

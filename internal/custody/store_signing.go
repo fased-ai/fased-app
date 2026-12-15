@@ -458,7 +458,8 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 			effectiveDailySOLCap = mPolExec.MaxDailySOLLamports
 		}
 	}
-	if review.Operation != "solana.closeTokenAccount" && review.Operation != "solana.batchCloseTokenAccount" && review.Operation != "solana.burnAndCloseTokenAccount" && !panicToVaultOK && (spent > math.MaxUint64-reserved || spent+reserved > math.MaxUint64-debitRaw || effectiveDailySOLCap == 0 || spent+reserved+debitRaw > effectiveDailySOLCap) {
+	ownerCapOverrideOK := w.Policy.AllowOwnerCapOverride && !review.IsBotOrAuto && isOwnerInteractiveActor(review.Operation, actor)
+	if review.Operation != "solana.closeTokenAccount" && review.Operation != "solana.batchCloseTokenAccount" && review.Operation != "solana.burnAndCloseTokenAccount" && !panicToVaultOK && !ownerCapOverrideOK && (spent > math.MaxUint64-reserved || spent+reserved > math.MaxUint64-debitRaw || effectiveDailySOLCap == 0 || spent+reserved+debitRaw > effectiveDailySOLCap) {
 		_ = tx.Rollback()
 		s.mu.Unlock()
 		return LedgerEntry{}, fmt.Errorf("%w: daily cap exhausted during atomic reservation", ErrPolicyDenied)

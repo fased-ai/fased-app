@@ -147,7 +147,7 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 	custodyOwnerSocket := flags.String("custody-owner-socket", "", "optional Local-only owner Unix socket path of fased-signer for initial local owner auth enrollment")
 	custodyBootstrapTokenFile := flags.String("custody-bootstrap-token-file", "", "optional 0600 one-time bootstrap token file for initial remote signer owner auth enrollment")
 	proxySecretFile := flags.String("proxy-secret-file", strings.TrimSpace(os.Getenv("FASED_PROXY_SECRET_FILE")), "optional file containing shared X-Fased-Proxy-Secret for trusted loopback reverse proxy")
-	allowLiveCustody := flags.Bool("allow-live-custody", false, "explicitly enable Mainnet-Beta native Custody V2 signing & broadcast (default false; can also be enabled per-vault in Settings -> Security)")
+	allowLiveCustody := flags.Bool("allow-live-custody", true, "enable Mainnet-Beta native Custody V2 signing & broadcast (default true; disable with --forbid-live-custody)")
 	forbidLiveCustody := flags.Bool("forbid-live-custody", false, "hard-lock Mainnet native Custody V2 signing off (overrides vault toggle and --allow-live-custody)")
 	allowLoopbackRPC := flags.Bool("allow-loopback-rpc", strings.TrimSpace(os.Getenv("FASED_ALLOW_LOOPBACK_RPC")) == "1", "development/CI-only flag allowing loopback http://127.0.0.1 Solana RPC URLs")
 	defaultInsecureDevKEK := !onchain.IsReleaseBuild() && strings.TrimSpace(os.Getenv("FASED_ALLOW_INSECURE_DEV_KEK")) == "1"
@@ -480,8 +480,10 @@ func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin
 			localSigner = nil
 		}
 	}
+	custodyConfigured := false
 	if strings.TrimSpace(custodySocket) != "" {
 		server.ConfigureCustodySocket(custodySocket)
+		custodyConfigured = true
 		if location == "local" && strings.TrimSpace(custodyOwnerSocket) != "" {
 			server.ConfigureCustodyOwnerSocket(custodyOwnerSocket)
 		}
@@ -509,6 +511,7 @@ func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin
 			localSigner = sup
 			server.ConfigureCustodySocket(sup.AppEndpoint())
 			server.ConfigureCustodyOwnerSocket(sup.OwnerEndpoint())
+			custodyConfigured = true
 		}
 	} else if location == "remote" && !fixture {
 		server.ConfigureCustodyUnavailable("remote server mode requires isolated --custody-socket")
@@ -518,7 +521,7 @@ func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin
 	}
 	if forbidLiveCustody {
 		server.Store.ConfigureForbidLiveCustody(true)
-	} else if allowLiveCustody || stage4Cfg.Profile == venuecrypto.ExecutionProfileMainnetCapped {
+	} else if custodyConfigured && !fixture && (allowLiveCustody || stage4Cfg.Profile == venuecrypto.ExecutionProfileMainnetCapped) {
 		server.Store.ConfigureLiveCustody(true)
 	}
 	if err = server.ConfigureConnectionWithTransport(location, remoteTransport, ownerUID); err == nil {

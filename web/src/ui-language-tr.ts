@@ -4111,4 +4111,20 @@ export const trCopy: Record<string, string> = {
   "Permissions & Guardrails": "İzinler ve Korumalar",
   "RPC Endpoint": "RPC Uç Noktası",
   "Manage Wallet": "Cüzdanı Yönet",
+  "Vault Protection": "Kasa Koruması",
+  "Quick-Trade Caps": "Hızlı İşlem Limitleri",
+  "Bot Spend Caps": "Bot Harcama Limitleri",
+  "Mining Caps": "Madencilik Limitleri",
+  "1-click max (SOL)": "Tek tık maks (SOL)",
+  "Larger trades prompt password": "Büyük işlemler parola ister",
+  "Larger sends prompt password": "Büyük gönderimler parola ister",
+  "Applied to autonomous rounds": "Otomatik turlara uygulanır",
+  "Swaps & orders only · Bots cannot withdraw":
+    "Yalnızca takas ve emirler · Botlar çekim yapamaz",
+  "Cold storage · Owner password required for every send · Blocked from bots.":
+    "Soğuk depolama · Her gönderim için sahip parolası gerekir · Botlara kapalı.",
+  "Recipient Allowlist": "Alıcı İzin Listesi",
+  "Optional: leave empty to allow owner-confirmed sends to any address, or list addresses to restrict Vault withdrawals.":
+    "İsteğe bağlı: sahip onaylı herhangi bir adrese gönderim için boş bırakın veya Kasa çekimlerini kısıtlamak için adres listeleyin.",
+  "Wallet ready": "Cüzdan hazır",
 };

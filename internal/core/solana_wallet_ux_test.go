@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -259,5 +260,197 @@ func TestSolanaWalletAtomicActivationAndBoundedAutoTriggerV1(t *testing.T) {
 	}
 	if err := json.Unmarshal(overBody, &overChal); err != nil || overChal.BindingDigest == "" {
 		t.Fatalf("expected bindingDigest on over-cap Trigger V1 challenge, got %s", overBody)
+	}
+}
+
+func TestSolanaWalletCleanSlateReadyDefaultsAndOwnerOverrides(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dir := t.TempDir()
+
+	signerSvc, err := custody.NewService(custody.Config{
+		DataDir:             filepath.Join(dir, "signer"),
+		FixtureMode:         true,
+		FastKDF:             true,
+		AllowMainnetCustody: true,
+		RequireOwnerAuth:    true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = signerSvc.Close() })
+
+	appSrv, err := custody.StartSocketServerAt(signerSvc, filepath.Join(dir, "app.sock"), os.Getuid(), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = appSrv.Close(ctx) })
+
+	s := fixtureStore(t)
+	s.ConfigureCustodySocket(appSrv.SocketPath())
+	s.ConfigureLiveCustody(true)
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+
+	ownerPass := "CleanSlatePass!2026"
+	if err := signerSvc.ConfigureOwnerAuth(ctx, ownerPass); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/auth/password", ts.URL, token, csrf, "", map[string]any{"password": ownerPass}); code != http.StatusOK {
+		t.Fatalf("set owner password: %d %s", code, body)
+	}
+
+	// 1. 1-click readyDefaults creation works across Trading, AI & Bots, Mining, and Vault with ZERO step-up ceremony.
+	createReady := func(name, role string, maxPerTx, maxDaily uint64) custody.WalletPublic {
+		code, body := doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/wallets/create", ts.URL, token, csrf, "", map[string]any{
+			"name":             name,
+			"role":             role,
+			"rpcUrl":           "https://api.mainnet-beta.solana.com",
+			"readyDefaults":    true,
+			"maxPerTxLamports": maxPerTx,
+			"maxDailyLamports": maxDaily,
+		})
+		if code != http.StatusOK {
+			t.Fatalf("create ready %s (%s): %d %s", name, role, code, body)
+		}
+		var out struct {
+			Wallet custody.WalletPublic `json:"wallet"`
+		}
+		if err := json.Unmarshal(body, &out); err != nil {
+			t.Fatalf("decode create %s: %v", name, err)
+		}
+		return out.Wallet
+	}
+
+	trader := createReady("Desk Trader", custody.RoleTrading, 1_000_000_000, 5_000_000_000)
+	if trader.Policy.ApprovalMode != custody.ApprovalBoundedAuto ||
+		!trader.Policy.AutoConfirmManual ||
+		!trader.Policy.AllowOwnerAnyDestination ||
+		!trader.Policy.AllowOwnerCapOverride ||
+		trader.Policy.MinReserveLamports != 0 ||
+		trader.Policy.MaxDailyUSD != 0 ||
+		trader.Policy.BlockFreezeAuthority ||
+		trader.Policy.MaxSlippageBps < 2500 ||
+		!slices.Contains(trader.Policy.Operations, "jupiter.swap") ||
+		!slices.Contains(trader.Policy.Operations, "jupiter.triggerV1") ||
+		!slices.Contains(trader.Policy.Operations, "jupiter.recurringV1") {
+		t.Fatalf("unexpected ready Trading policy: %+v", trader.Policy)
+	}
+
+	agentW := createReady("Bot Desk", custody.RoleAgent, 0, 0)
+	if agentW.Policy.SOLCap.MaxPerTxRaw != 250_000_000 ||
+		agentW.Policy.SOLCap.MaxDailyRaw != 1_000_000_000 ||
+		slices.Contains(agentW.Policy.Operations, "solana.nativeTransfer") ||
+		slices.Contains(agentW.Policy.Operations, "solana.splTransferChecked") ||
+		!agentW.Connections.AllowTradeBots {
+		t.Fatalf("unexpected ready Agent policy/connections: %+v %+v", agentW.Policy, agentW.Connections)
+	}
+
+	miner := createReady("Mainnet Miner", custody.RoleMining, 0, 0)
+	if miner.Policy.ApprovalMode != custody.ApprovalBoundedAuto ||
+		slices.Contains(miner.Policy.Operations, "jupiter.swap") ||
+		slices.Contains(miner.Policy.Operations, "jupiter.triggerV1") ||
+		miner.Policy.AllowBridgeDeposits {
+		t.Fatalf("expected Option A strict isolation on ready Mining wallet, got %+v", miner.Policy)
+	}
+
+	vaultW := createReady("Cold Vault", custody.RoleVault, 0, 0)
+	if vaultW.Policy.ApprovalMode != custody.ApprovalManualReview ||
+		vaultW.Policy.AutoConfirmManual ||
+		!vaultW.Policy.AllowOwnerAnyDestination ||
+		!vaultW.Policy.AllowOwnerCapOverride {
+		t.Fatalf("unexpected ready Vault policy: %+v", vaultW.Policy)
+	}
+
+	// 2. Owner can send SOL to an arbitrary external address WITHOUT allowlist — marked IsExternalTransfer=true so it ALWAYS requires owner step-up!
+	extDest := "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+	rev, err := signerSvc.PrepareReview(ctx, custody.PrepareReviewRequest{
+		WalletID:    trader.ID,
+		Operation:   "solana.nativeTransfer",
+		Destination: extDest,
+		AmountHuman: "0.2",
+	})
+	if err != nil {
+		t.Fatalf("expected owner external send without allowlist to prepare cleanly, got %v", err)
+	}
+	if !rev.IsExternalTransfer {
+		t.Fatalf("expected IsExternalTransfer=true on arbitrary external send, got %+v", rev)
+	}
+	if custody.AllowInteractiveAutoExecution(trader, rev, "owner") {
+		t.Fatal("AllowInteractiveAutoExecution MUST return false on external transfers")
+	}
+
+	// 3. Autonomous bot on AI & Bots is STRICTLY BLOCKED from external transfers!
+	if _, bErr := signerSvc.PrepareReview(ctx, custody.PrepareReviewRequest{
+		WalletID:    agentW.ID,
+		Operation:   "solana.nativeTransfer",
+		Destination: extDest,
+		AmountHuman: "0.05",
+		IsBotOrAuto: true,
+	}); bErr == nil {
+		t.Fatal("expected autonomous bot external transfer on AI & Bots wallet to be denied")
+	}
+	// Human owner CAN withdraw from their own AI & Bots wallet (forcing owner step-up).
+	ownerAgentRev, err := signerSvc.PrepareReview(ctx, custody.PrepareReviewRequest{
+		WalletID:    agentW.ID,
+		Operation:   "solana.nativeTransfer",
+		Destination: extDest,
+		AmountHuman: "0.5",
+	})
+	if err != nil {
+		t.Fatalf("expected owner withdrawal from AI & Bots wallet to prepare, got %v", err)
+	}
+	if !ownerAgentRev.IsExternalTransfer || !ownerAgentRev.ExceedsAutoCap || custody.AllowInteractiveAutoExecution(agentW, ownerAgentRev, "owner") {
+		t.Fatalf("expected owner AI withdrawal to require step-up, got %+v", ownerAgentRev)
+	}
+
+	// 4. Owner exceeding quick-trade cap (2 SOL > 1 SOL cap) prepares with ExceedsAutoCap=true, forces step-up (403 without token), and executes cleanly WITH owner step-up!
+	overRev, err := signerSvc.PrepareReview(ctx, custody.PrepareReviewRequest{
+		WalletID:    trader.ID,
+		Operation:   "solana.nativeTransfer",
+		Destination: vaultW.Handle,
+		AmountHuman: "2.0",
+	})
+	if err != nil {
+		t.Fatalf("expected owner over-cap send to prepare cleanly, got %v", err)
+	}
+	if !overRev.ExceedsAutoCap || custody.AllowInteractiveAutoExecution(trader, overRev, "owner") {
+		t.Fatalf("expected ExceedsAutoCap=true and AllowInteractiveAutoExecution=false, got %+v", overRev)
+	}
+	// Execute without step-up via HTTP MUST return 403 step-up challenge.
+	code, noStepBody := doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/wallets/"+trader.ID+"/reviews/"+overRev.ID+"/execute", ts.URL, token, csrf, "", map[string]any{})
+	if code != http.StatusForbidden {
+		t.Fatalf("expected 403 step-up on over-cap owner send, got %d %s", code, noStepBody)
+	}
+	stepTok := mintPR5G1StepUp(t, ts.URL, token, csrf, ownerPass, "execute", trader.ID, overRev.TxDigest)
+	code, okBody := doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/wallets/"+trader.ID+"/reviews/"+overRev.ID+"/execute", ts.URL, token, csrf, stepTok, map[string]any{})
+	if code != http.StatusOK {
+		t.Fatalf("expected 200 executing over-cap owner send with step-up, got %d %s", code, okBody)
+	}
+
+	// 5. UpgradeLegacyUnconfiguredWallets upgrades untouched paralyzed Version-1 wallets while preserving already-configured wallets.
+	legacyW, err := signerSvc.CreateNativeWallet(ctx, "Legacy Paralyzed", custody.RoleTrading, "https://api.mainnet-beta.solana.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(legacyW.Policy.Operations) != 0 || legacyW.Policy.SOLCap.MaxPerTxRaw != 0 {
+		t.Fatalf("expected raw CreateNativeWallet baseline to be paralyzed, got %+v", legacyW.Policy)
+	}
+	if err := signerSvc.UpgradeLegacyUnconfiguredWallets(ctx); err != nil {
+		t.Fatalf("UpgradeLegacyUnconfiguredWallets: %v", err)
+	}
+	upgraded, err := signerSvc.GetWallet(ctx, legacyW.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if upgraded.Policy.ApprovalMode != custody.ApprovalBoundedAuto || upgraded.Policy.SOLCap.MaxPerTxRaw != 5_000_000_000 || !upgraded.Policy.AllowOwnerAnyDestination {
+		t.Fatalf("expected legacy paralyzed wallet upgraded to ready Trading defaults, got %+v", upgraded.Policy)
+	}
+	// Already-configured Desk Trader (custom 1 SOL cap) MUST remain untouched.
+	traderAfter, err := signerSvc.GetWallet(ctx, trader.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if traderAfter.Policy.SOLCap.MaxPerTxRaw != 1_000_000_000 {
+		t.Fatalf("expected configured wallet cap untouched by legacy upgrade, got %d", traderAfter.Policy.SOLCap.MaxPerTxRaw)
 	}
 }
