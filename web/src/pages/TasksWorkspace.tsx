@@ -120,6 +120,7 @@ export function TasksWorkspace() {
     streamClient,
     navigate,
     openSettingsModal,
+    pushNotification,
     setNoticesOpen,
     agents,
     launchChatPrompt,
@@ -144,7 +145,21 @@ export function TasksWorkspace() {
   const [hubPackages, setHubPackages] = useState<HubPackage[]>([]);
   const [busyHubId, setBusyHubId] = useState("");
   const [syncingHub, setSyncingHub] = useState(false);
-  const [notice, setNotice] = useState("");
+  const setNotice = useCallback(
+    (msg: string) => {
+      const clean = msg.trim();
+      if (!clean) return;
+      pushNotification({
+        source: "tasks",
+        tone: "success",
+        styleOverride: "toast",
+        title: clean,
+        dedupeKey: `tasks-notice:${clean}`,
+        durationMs: 3800,
+      });
+    },
+    [pushNotification],
+  );
   const [wallets, setWallets] = useState<SolanaWallet[]>([]);
   const [clusters, setClusters] = useState<WalletCluster[]>([]);
   const [evmWallets, setEvmWallets] = useState<EVMWallet[]>([]);
@@ -178,7 +193,22 @@ export function TasksWorkspace() {
   const [busyId, setBusyId] = useState("");
   const [reflectBusyId, setReflectBusyId] = useState("");
   const [busyTemplateId, setBusyTemplateId] = useState("");
-  const [error, setError] = useState("");
+  const setError = useCallback(
+    (msg: string) => {
+      const clean = msg.trim();
+      if (!clean) return;
+      pushNotification({
+        source: "tasks",
+        tone: "error",
+        styleOverride: "toast",
+        sound: "error",
+        title: clean,
+        dedupeKey: `tasks-err:${clean}`,
+        durationMs: 5500,
+      });
+    },
+    [pushNotification],
+  );
 
   const [stepUpTarget, setStepUpTarget] = useState<
     | { kind: "activate"; task: UniversalTask }
@@ -1195,18 +1225,6 @@ export function TasksWorkspace() {
             </button>
           </div>
         ) : null}
-
-        {error && (
-          <div className="tsk-error" role="alert">
-            {error}
-          </div>
-        )}
-
-        {notice && (
-          <div className="tsk-note" role="status">
-            {notice}
-          </div>
-        )}
 
         {activeTab === "tasks" && (
           <div className="tsk-master-detail">

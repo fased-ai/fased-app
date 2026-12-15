@@ -47,15 +47,12 @@ test("Dashboard loads live command overview, recovers from outage, and enforces 
   const board = page.getByTestId("overview-terminal-grid");
   await expect(board).toBeVisible();
   const dashboard = page.locator(".dash-screen");
-  await expect(dashboard.getByRole("alert").first()).toContainText(
-    "Dashboard data unavailable",
-  );
+  const errorToast = page.locator(".f-ntf-toast.is-error").first();
+  await expect(errorToast).toContainText("Dashboard data unavailable");
+  await expect(dashboard.locator(".ov-error-banner")).toHaveCount(0);
   unavailable = false;
-  await dashboard
-    .getByRole("button", { name: "Reload", exact: true })
-    .first()
-    .click();
-  await expect(dashboard.getByRole("alert")).toHaveCount(0);
+  await errorToast.getByRole("button", { name: "Reload", exact: true }).click();
+  await expect(errorToast).toHaveCount(0);
   await expect(
     page.locator('.shell-top-nav > a[href="#overview"]'),
   ).toHaveCount(0);

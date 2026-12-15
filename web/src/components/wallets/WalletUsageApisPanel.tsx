@@ -36,6 +36,8 @@ export function WalletUsageApisPanel({
   core,
   runWithStepUp,
   onOpenDataHub,
+  onError,
+  onNotice,
   t,
 }: {
   core: CoreRequestOnly;
@@ -45,6 +47,8 @@ export function WalletUsageApisPanel({
     fn: (stepUpToken?: string) => Promise<void>,
   ) => Promise<boolean | void>;
   onOpenDataHub?: () => void;
+  onError?: (msg: string) => void;
+  onNotice?: (msg: string) => void;
   t: (key: string) => string;
 }) {
   const [heliusUsage, setHeliusUsage] = useState<HeliusUsageReport | null>(
@@ -61,8 +65,18 @@ export function WalletUsageApisPanel({
 
   const [busy, setBusy] = useState(false);
   const [heliusModalOpen, setHeliusModalOpen] = useState(false);
-  const [notice, setNotice] = useState("");
-  const [error, setError] = useState("");
+  const setNotice = useCallback(
+    (msg: string) => {
+      if (msg.trim()) onNotice?.(msg);
+    },
+    [onNotice],
+  );
+  const setError = useCallback(
+    (msg: string) => {
+      if (msg.trim()) onError?.(msg);
+    },
+    [onError],
+  );
 
   const coreRequest = core.request;
   const loadAll = useCallback(async () => {
@@ -237,17 +251,6 @@ export function WalletUsageApisPanel({
 
   return (
     <section className="wt-wmain wt-usage-grid" aria-label={t("RPC & Usage")}>
-      {error && (
-        <div className="wt-notice-err" role="alert">
-          {error}
-        </div>
-      )}
-      {notice && (
-        <div className="wt-notice-ok" role="status">
-          {notice}
-        </div>
-      )}
-
       <div className="wt-usage-cards">
         <div
           className="wt-wcard wt-usage-rpc-card wt-helius-card"

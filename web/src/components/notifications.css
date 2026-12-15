@@ -57,6 +57,17 @@
     width: min(360px, calc(100vw - 32px));
     z-index: 110;
   }
+
+  /* On other non-#mine desktop workspaces (#wallets, #tasks, #news, #overview, #data), anchor bottom-center so toasts never cover top nav or right-rail CTAs */
+  .wt:not(:has(.trd-shell)):not(:has(.fased-mine-root)) .f-ntf-toast-stack {
+    left: 50%;
+    right: auto;
+    bottom: 42px;
+    transform: translateX(-50%);
+    flex-direction: column-reverse;
+    width: min(380px, calc(100vw - 32px));
+    z-index: 110;
+  }
 }
 
 .f-ntf-toast {

@@ -1176,13 +1176,13 @@ export function EvmWalletsPanel({
       {selected.custody === "native_signer" && selected.role !== "watch" && (
         <section
           className="wt-wcard"
-          aria-label={t("Live Trading")}
+          aria-label={t("Mainnet Signing (Global)")}
           data-testid="evm-live-trading-card"
         >
           <div className="wt-wcard-head">
             <div className="wt-wcard-title">
               <Zap size={15} aria-hidden="true" />
-              <h3>{t("Live Trading")}</h3>
+              <h3>{t("Mainnet Signing (Global)")}</h3>
             </div>
             <span
               className={`f-pill ${!mainnetLive?.mainnetLiveForbidden && mainnetLive?.mainnetLiveEnabled ? "is-ok" : ""}`}
@@ -1196,46 +1196,53 @@ export function EvmWalletsPanel({
           </div>
           {!mainnetLive?.mainnetLiveForbidden &&
             !mainnetLive?.mainnetLiveEnabled && (
-              <button
-                type="button"
-                className="wt-btn-rose-sm"
-                disabled={busy}
-                data-testid="evm-live-trading-enable-btn"
-                onClick={() => {
-                  setError("");
-                  setNotice("");
-                  void runWithStepUp(
-                    "custody-mainnet-toggle",
-                    "*",
-                    async (tok) => {
-                      const next = await updateMainnetLiveStatus(
-                        core,
-                        true,
-                        tok,
-                      );
-                      setMainnetLive(next);
-                      window.dispatchEvent(
-                        new Event("fased:mainnet-live-changed"),
-                      );
-                      setNotice(
-                        `${selected.name}: ${t("Live trading enabled")}`,
-                      );
-                    },
-                    undefined,
-                    undefined,
-                    [
-                      { label: t("Wallet"), value: selected.name },
-                      { label: t("Network"), value: t("Mainnet") },
-                    ],
-                  ).catch((err) =>
-                    setError(
-                      err instanceof Error ? err.message : t("Update failed"),
-                    ),
-                  );
-                }}
-              >
-                {t("Enable Live")}
-              </button>
+              <>
+                <span className="wt-wmeta-note">
+                  {t(
+                    "Unlocks real Mainnet signing for all Solana, EVM & API wallets.",
+                  )}
+                </span>
+                <button
+                  type="button"
+                  className="wt-btn-rose-sm"
+                  disabled={busy}
+                  data-testid="evm-live-trading-enable-btn"
+                  onClick={() => {
+                    setError("");
+                    setNotice("");
+                    void runWithStepUp(
+                      "custody-mainnet-toggle",
+                      "*",
+                      async (tok) => {
+                        const next = await updateMainnetLiveStatus(
+                          core,
+                          true,
+                          tok,
+                        );
+                        setMainnetLive(next);
+                        window.dispatchEvent(
+                          new Event("fased:mainnet-live-changed"),
+                        );
+                        setNotice(
+                          `${selected.name}: ${t("Live trading enabled")}`,
+                        );
+                      },
+                      undefined,
+                      undefined,
+                      [
+                        { label: t("Wallet"), value: selected.name },
+                        { label: t("Network"), value: t("Mainnet") },
+                      ],
+                    ).catch((err) =>
+                      setError(
+                        err instanceof Error ? err.message : t("Update failed"),
+                      ),
+                    );
+                  }}
+                >
+                  {t("Enable Live")}
+                </button>
+              </>
             )}
         </section>
       )}

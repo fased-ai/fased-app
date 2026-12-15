@@ -128,9 +128,24 @@ func TestJupiterRecurringV1CustodyAndAutoConfirmGuard(t *testing.T) {
 		t.Fatalf("unexpected recurring review metadata: %+v", rev)
 	}
 
-	// AllowInteractiveAutoExecution MUST always reject jupiter.recurringV1.
-	if AllowInteractiveAutoExecution(w, rev, "owner") {
-		t.Fatal("AllowInteractiveAutoExecution MUST return false for jupiter.recurringV1")
+	// Bounded-auto Trading wallet with AutoConfirmManual allows interactive 1-click owner execution
+	// strictly within caps, while rejecting over-cap, non-owner actors, and manual_review wallets.
+	if !AllowInteractiveAutoExecution(w, rev, "owner:jupiter-recurring-v1-create") {
+		t.Fatal("expected AllowInteractiveAutoExecution=true for bounded-auto Trading wallet within caps")
+	}
+	if AllowInteractiveAutoExecution(w, rev, "trade-bot") {
+		t.Fatal("AllowInteractiveAutoExecution MUST reject non-owner actor for jupiter.recurringV1")
+	}
+	overCapRev := rev
+	overCapRev.EstimatedUSD = w.Policy.AutoApproveMaxUSD + 1
+	if AllowInteractiveAutoExecution(w, overCapRev, "owner:jupiter-recurring-v1-create") {
+		t.Fatal("AllowInteractiveAutoExecution MUST reject jupiter.recurringV1 exceeding AutoApproveMaxUSD")
+	}
+	manualW := w
+	manualW.Policy.ApprovalMode = ApprovalManualReview
+	manualW.Policy.AutoConfirmManual = false
+	if AllowInteractiveAutoExecution(manualW, rev, "owner:jupiter-recurring-v1-create") {
+		t.Fatal("AllowInteractiveAutoExecution MUST reject manual_review wallet for jupiter.recurringV1")
 	}
 
 	// Execution succeeds for owner:jupiter-recurring-v1-create.

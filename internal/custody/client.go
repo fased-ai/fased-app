@@ -461,6 +461,14 @@ func (c *SocketClient) UpdatePolicy(ctx context.Context, walletID string, next W
 	return out, err
 }
 
+func (c *SocketClient) UpdatePolicyAndConnections(ctx context.Context, walletID string, next WalletPolicy, nextConn WalletConnections, confirmLoosen bool, expectedPolicyHash, actor string) (WalletPublic, error) {
+	var out WalletPublic
+	err := c.do(ctx, http.MethodPut, "/v1/wallets/"+url.PathEscape(walletID)+"/policy", map[string]any{
+		"policy": next, "connections": nextConn, "confirmLoosen": confirmLoosen, "expectedPolicyHash": expectedPolicyHash, "actor": actor,
+	}, &out)
+	return out, err
+}
+
 func (c *SocketClient) SetFreeze(ctx context.Context, walletID string, frozen bool, reason, actor string) (WalletPublic, error) {
 	var out WalletPublic
 	err := c.do(ctx, http.MethodPost, "/v1/wallets/"+url.PathEscape(walletID)+"/freeze", map[string]any{

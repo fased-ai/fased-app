@@ -22,7 +22,10 @@ import type {
 import type { MiningDraft } from "./WalletOverviewTab";
 import { WalletRpcTab } from "./WalletRpcTab";
 import {
+  CORE_SOLANA_PROGRAMS,
+  DEFI_SOLANA_PROGRAMS,
   formatSolFromLamports,
+  JUPITER_V6_PROGRAM_ID,
   normalizeClusterChoice,
   solToLamportsString,
 } from "./wallet-helpers";
@@ -31,8 +34,14 @@ const CAPABILITY_GROUPS = [
   {
     id: "swaps",
     label: "Swaps & Orders",
-    hint: "Allow instant swaps and limit/trigger orders",
-    ops: ["jupiter.swap", "jupiter.trigger", "trade.order"],
+    hint: "Allow instant swaps, limit/trigger, and recurring DCA orders",
+    ops: [
+      "jupiter.swap",
+      "jupiter.trigger",
+      "jupiter.triggerV1",
+      "jupiter.recurringV1",
+      "trade.order",
+    ],
   },
   {
     id: "defi",
@@ -280,7 +289,28 @@ export function WalletLimitsTab({
         .split(/[\n,]+/)
         .map((s) => s.trim())
         .filter(Boolean),
-      programs: draft.programs,
+      programs: (() => {
+        const nextPrograms = new Set(draft.programs);
+        const hasSwaps = CAPABILITY_GROUPS[0].ops.some((op) =>
+          draft.operations.includes(op),
+        );
+        const hasDefi = CAPABILITY_GROUPS[1].ops.some((op) =>
+          draft.operations.includes(op),
+        );
+        const hasTransfers = CAPABILITY_GROUPS[2].ops.some((op) =>
+          draft.operations.includes(op),
+        );
+        if (hasSwaps || hasDefi || hasTransfers) {
+          for (const p of CORE_SOLANA_PROGRAMS) nextPrograms.add(p);
+        }
+        if (hasSwaps) {
+          nextPrograms.add(JUPITER_V6_PROGRAM_ID);
+        }
+        if (hasDefi) {
+          for (const p of DEFI_SOLANA_PROGRAMS) nextPrograms.add(p);
+        }
+        return Array.from(nextPrograms);
+      })(),
     };
     void onSavePolicy(next);
   }
@@ -328,13 +358,13 @@ export function WalletLimitsTab({
         wallet.role !== "watch" && (
           <section
             className="wt-wcard"
-            aria-label={t("Live Trading")}
+            aria-label={t("Mainnet Signing (Global)")}
             data-testid="solana-live-trading-card"
           >
             <div className="wt-wcard-head">
               <div className="wt-wcard-title">
                 <Zap size={15} aria-hidden="true" />
-                <h3>{t("Live Trading")}</h3>
+                <h3>{t("Mainnet Signing (Global)")}</h3>
               </div>
               <span
                 className={`f-pill ${!mainnetLive?.mainnetLiveForbidden && mainnetLive?.mainnetLiveEnabled ? "is-ok" : ""}`}
@@ -349,15 +379,22 @@ export function WalletLimitsTab({
             {!mainnetLive?.mainnetLiveForbidden &&
               !mainnetLive?.mainnetLiveEnabled &&
               onEnableMainnetLive && (
-                <button
-                  type="button"
-                  className="wt-btn-rose-sm"
-                  disabled={busy}
-                  data-testid="solana-live-trading-enable-btn"
-                  onClick={() => void onEnableMainnetLive()}
-                >
-                  {t("Enable Live")}
-                </button>
+                <>
+                  <span className="wt-wmeta-note">
+                    {t(
+                      "Unlocks real Mainnet signing for all Solana, EVM & API wallets.",
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    className="wt-btn-rose-sm"
+                    disabled={busy}
+                    data-testid="solana-live-trading-enable-btn"
+                    onClick={() => void onEnableMainnetLive()}
+                  >
+                    {t("Enable Live")}
+                  </button>
+                </>
               )}
           </section>
         )}

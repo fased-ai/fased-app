@@ -657,6 +657,12 @@ func ComputeConnectionsHash(c WalletConnections) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// ComputePolicyAndConnectionsDigest binds an atomic policy + connections update into one step-up digest.
+func ComputePolicyAndConnectionsDigest(p WalletPolicy, c WalletConnections) string {
+	sum := sha256.Sum256([]byte("fased-custody-policy-conn:v1\x00" + ComputePolicyHash(p) + "|" + ComputeConnectionsHash(c)))
+	return hex.EncodeToString(sum[:])
+}
+
 // NormalizePolicy canonicalizes slices and enforces strict role invariants.
 func NormalizePolicy(p WalletPolicy) WalletPolicy {
 	out := p
@@ -954,19 +960,25 @@ func IsPolicyTighterOrEqual(prevRaw, nextRaw WalletPolicy) bool {
 }
 
 // AllowInteractiveAutoExecution returns true when an interactive owner UI click
-// (IsBotOrAuto == false, actor == "owner") may execute without a per-tx password/passkey
-// popup because the owner explicitly enabled AutoConfirmManual within signer-enforced caps.
-// Autonomous bots/agents (actor != "owner"), Watch wallets, and Hardware wallets NEVER match.
+// (IsBotOrAuto == false, actor == "owner" or verified Jupiter order owner actor) may execute
+// without a per-tx password/passkey popup because the owner explicitly enabled AutoConfirmManual
+// within signer-enforced caps. Autonomous bots/agents, Watch wallets, Vault wallets, Bridge
+// deposits, and unverified external raw DeFi transactions NEVER match.
 func AllowInteractiveAutoExecution(w WalletPublic, rev WalletReview, actor string) bool {
 	if w.Custody != CustodyNativeSigner || w.Policy.Frozen || w.Role == RoleWatch || w.Role == RoleVault {
 		return false
 	}
-	if rev.IsBotOrAuto || strings.TrimSpace(actor) != "owner" {
+	actorClean := strings.TrimSpace(actor)
+	isJupiterOrderOp := rev.Operation == "jupiter.triggerV1" || rev.Operation == "jupiter.recurringV1"
+	actorIsOwner := actorClean == "owner" ||
+		(rev.Operation == "jupiter.triggerV1" && (actorClean == "owner:jupiter-trigger-v1-create" || actorClean == "owner:jupiter-trigger-v1-cancel")) ||
+		(rev.Operation == "jupiter.recurringV1" && (actorClean == "owner:jupiter-recurring-v1-create" || actorClean == "owner:jupiter-recurring-v1-cancel"))
+	if rev.IsBotOrAuto || !actorIsOwner {
 		return false
 	}
-	// Bridge deposits, Jupiter Trigger V1, Jupiter Recurring, and externally-supplied raw DeFi transactions
+	// Bridge deposits and non-Jupiter externally-supplied raw DeFi transactions
 	// ALWAYS require explicit interactive owner password/passkey step-up.
-	if rev.AllowBridgeDeposit || rev.Operation == "jupiter.triggerV1" || rev.Operation == "jupiter.recurringV1" || rev.HasExternalRawTx {
+	if rev.AllowBridgeDeposit || (rev.HasExternalRawTx && !isJupiterOrderOp) {
 		return false
 	}
 	if !w.Policy.AutoConfirmManual {
@@ -1000,7 +1012,7 @@ func AllowInteractiveAutoExecution(w WalletPublic, rev WalletReview, actor strin
 	}
 	// Fail-closed: any outgoing value-moving tx (AmountRaw > 0) must carry a positive
 	// USD valuation within AutoApproveMaxUSD. Never skip AutoApproveMaxUSD when EstimatedUSD == 0.
-	isZeroValueClaim := rev.AmountRaw == 0 && (isMiningOperation(rev.Operation) || rev.Operation == "solana.closeTokenAccount" || rev.Operation == "solana.batchCloseTokenAccount" || rev.Operation == DeFiOpClaim || rev.Operation == DeFiOpWithdraw)
+	isZeroValueClaim := rev.AmountRaw == 0 && (isMiningOperation(rev.Operation) || rev.Operation == "solana.closeTokenAccount" || rev.Operation == "solana.batchCloseTokenAccount" || rev.Operation == DeFiOpClaim || rev.Operation == DeFiOpWithdraw || isJupiterOrderOp)
 	if !isZeroValueClaim {
 		if w.Policy.AutoApproveMaxUSD <= 0 || rev.EstimatedUSD <= 0 || rev.EstimatedUSD > w.Policy.AutoApproveMaxUSD {
 			return false

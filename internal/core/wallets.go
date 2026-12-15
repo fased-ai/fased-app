@@ -993,9 +993,10 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 				return
 			}
 			var in struct {
-				Policy             custody.WalletPolicy `json:"policy"`
-				ConfirmLoosen      bool                 `json:"confirmLoosen"`
-				ExpectedPolicyHash string               `json:"expectedPolicyHash"`
+				Policy             custody.WalletPolicy       `json:"policy"`
+				Connections        *custody.WalletConnections `json:"connections,omitempty"`
+				ConfirmLoosen      bool                       `json:"confirmLoosen"`
+				ExpectedPolicyHash string                     `json:"expectedPolicyHash"`
 			}
 			if !httpapi.DecodeStrictJSON(w, r, 32*1024, &in) {
 				return
@@ -1006,6 +1007,23 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 				return
 			}
 			callCtx := ctx
+			if in.Connections != nil {
+				nextPolicy := in.Policy
+				nextPolicy.Role = cur.Role
+				nextPolicy.Version = cur.Policy.Version + 1
+				var ok bool
+				callCtx, ok = h.requireStepUpCtxBound(w, r, token, "policy", id, custody.ComputePolicyAndConnectionsDigest(nextPolicy, *in.Connections))
+				if !ok {
+					return
+				}
+				rec, err := svc.UpdatePolicyAndConnections(callCtx, id, in.Policy, *in.Connections, in.ConfirmLoosen, in.ExpectedPolicyHash, "owner")
+				if err != nil {
+					writeCustodyError(w, err)
+					return
+				}
+				writeJSON(w, 200, map[string]any{"wallet": rec})
+				return
+			}
 			if !custody.IsPolicyTighterOrEqual(cur.Policy, in.Policy) {
 				nextPolicy := in.Policy
 				nextPolicy.Role = cur.Role

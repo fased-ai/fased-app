@@ -632,6 +632,7 @@ export async function updateWalletPolicy(
   walletId: string,
   req: {
     policy: WalletPolicy;
+    connections?: WalletConnections;
     confirmLoosen?: boolean;
     expectedPolicyHash?: string;
   },

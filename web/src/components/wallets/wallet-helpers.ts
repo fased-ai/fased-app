@@ -51,6 +51,8 @@ export const TRADING_DEFAULT_OPERATIONS = [
   "solana.splTransferChecked",
   "jupiter.swap",
   "jupiter.trigger",
+  "jupiter.triggerV1",
+  "jupiter.recurringV1",
   "trade.order",
   "solana.defi.deposit",
   "solana.defi.withdraw",
@@ -59,15 +61,44 @@ export const TRADING_DEFAULT_OPERATIONS = [
   "solana.defi.supply",
 ] as const;
 
+export const AGENT_DEFAULT_OPERATIONS = [
+  "jupiter.swap",
+  "jupiter.trigger",
+  "jupiter.triggerV1",
+  "jupiter.recurringV1",
+  "trade.order",
+] as const;
+
 export const TRADING_DEFAULT_PROGRAMS = [
+  ...CORE_SOLANA_PROGRAMS,
+  JUPITER_V6_PROGRAM_ID,
+  ...DEFI_SOLANA_PROGRAMS,
+] as const;
+
+export const AGENT_DEFAULT_PROGRAMS = [
   ...CORE_SOLANA_PROGRAMS,
   JUPITER_V6_PROGRAM_ID,
 ] as const;
 
 export const TRADING_VENUES: readonly { id: string; label: string }[] = [
   { id: "solana", label: "Solana" },
-  { id: "hyperliquid", label: "Hyperliquid" },
 ];
+
+export function defaultLimitsForRole(role: WalletRole): {
+  perTxSol: string;
+  dailySol: string;
+} {
+  switch (role) {
+    case "trading":
+      return { perTxSol: "1", dailySol: "5" };
+    case "agent":
+      return { perTxSol: "0.25", dailySol: "1" };
+    case "mining":
+      return { perTxSol: "0.5", dailySol: "5" };
+    default:
+      return { perTxSol: "0", dailySol: "0" };
+  }
+}
 
 export type RpcClusterChoice = "mainnet-beta" | "devnet";
 export type RpcProviderChoice = "helius" | "public" | "custom";
@@ -427,7 +458,10 @@ export function operationLabel(op: string): string {
     case "jupiter.swap":
       return "Swap";
     case "jupiter.trigger":
+    case "jupiter.triggerV1":
       return "Limit Order";
+    case "jupiter.recurringV1":
+      return "Recurring DCA";
     case "trade.order":
       return "Trade";
     case "mining.wen.commit":
@@ -506,28 +540,47 @@ export function isTradingWalletReady(wallet: SolanaWallet): boolean {
 
 export function buildTradingActivationPolicy(
   wallet: SolanaWallet,
-  perTxSol = "1",
-  dailySol = "5",
+  perTxSol?: string,
+  dailySol?: string,
 ): WalletPolicy {
-  const maxPerTxRaw = solToLamportsString(perTxSol);
-  const maxDailyRaw = solToLamportsString(dailySol);
+  const defaults = defaultLimitsForRole(wallet.role);
+  const effPerTx = perTxSol?.trim() || defaults.perTxSol || "1";
+  const effDaily = dailySol?.trim() || defaults.dailySol || "5";
+  const maxPerTxRaw = solToLamportsString(effPerTx);
+  const maxDailyRaw = solToLamportsString(effDaily);
+  const perTxNum = Math.max(0.01, Number(effPerTx) || 1);
+  const dailyNum = Math.max(perTxNum, Number(effDaily) || 5);
   const isHot = wallet.role !== "vault" && wallet.role !== "watch";
+  const isAgent = wallet.role === "agent";
+  const minReserveLamports =
+    wallet.policy.minReserveLamports &&
+    Number(wallet.policy.minReserveLamports) > 0
+      ? wallet.policy.minReserveLamports
+      : "50000000";
   return {
     ...wallet.policy,
     approvalMode: isHot ? "bounded_auto" : wallet.policy.approvalMode,
     autoApproveMaxUsd: isHot
-      ? wallet.policy.autoApproveMaxUsd && wallet.policy.autoApproveMaxUsd > 0
-        ? wallet.policy.autoApproveMaxUsd
-        : 250
+      ? Math.max(
+          250,
+          wallet.policy.autoApproveMaxUsd || 0,
+          Math.round(perTxNum * 1000),
+        )
       : 0,
     autoConfirmManual: isHot ? true : wallet.policy.autoConfirmManual,
-    operations: [...TRADING_DEFAULT_OPERATIONS],
-    programs: [...TRADING_DEFAULT_PROGRAMS],
+    operations: isAgent
+      ? [...AGENT_DEFAULT_OPERATIONS]
+      : [...TRADING_DEFAULT_OPERATIONS],
+    programs: isAgent
+      ? [...AGENT_DEFAULT_PROGRAMS]
+      : [...TRADING_DEFAULT_PROGRAMS],
     allowAnySwapToken: true,
-    maxDailyUsd:
-      wallet.policy.maxDailyUsd && wallet.policy.maxDailyUsd > 0
-        ? wallet.policy.maxDailyUsd
-        : 1000,
+    allowBridgeDeposits: isHot && !isAgent,
+    minReserveLamports,
+    maxDailyUsd: Math.max(
+      wallet.policy.maxDailyUsd || 0,
+      Math.round(dailyNum * 1000),
+    ),
     blockFreezeAuthority: true,
     solCap: {
       ...wallet.policy.solCap,
@@ -540,15 +593,12 @@ export function buildTradingActivationPolicy(
 export function buildTradingActivationConnections(
   wallet: SolanaWallet,
 ): WalletConnections {
-  const venues = wallet.connections.allowedVenues.includes("solana")
-    ? wallet.connections.allowedVenues
-    : [...wallet.connections.allowedVenues, "solana"];
   return {
     ...wallet.connections,
     allowTradeManual: true,
     allowTradeBots:
       wallet.role === "agent" ? true : wallet.connections.allowTradeBots,
-    allowedVenues: venues,
+    allowedVenues: ["solana"],
   };
 }
 

@@ -214,52 +214,42 @@ export function WalletsWorkspace() {
   }, [core.mode, core.request]);
 
   const [busy, setBusy] = useState(false);
-  const [error, setErrorState] = useState("");
-  const [notice, setNoticeState] = useState("");
 
   const setError = useCallback(
     (msg: string) => {
-      setErrorState(msg);
-      if (msg) {
-        const low = msg.toLowerCase();
-        pushNotification({
-          source: "wallets",
-          eventKey: low.includes("rpc")
-            ? "rpc"
-            : low.includes("limit") || low.includes("cap")
-              ? "caps"
-              : low.includes("vault") || low.includes("locked")
-                ? "signer"
-                : "transfers",
-          tone: "error",
-          severity:
-            low.includes("vault") || low.includes("rpc") ? "critical" : "warn",
-          sound: "error",
-          title: t("Wallet alert"),
-          detail: msg,
-          actionRoute: "wallets/overview",
-        });
-      }
+      const clean = msg.trim();
+      if (!clean) return;
+      pushNotification({
+        source: "wallets",
+        tone: "error",
+        styleOverride: "toast",
+        sound: "error",
+        title: clean,
+        dedupeKey: `wallets-err:${clean}`,
+        durationMs: 5500,
+      });
     },
-    [pushNotification, t],
+    [pushNotification],
   );
 
   const setNotice = useCallback(
     (msg: string) => {
-      setNoticeState(msg);
-      if (
-        msg &&
-        /sent|transfer|swapped|evacuated|reclaimed|created|restored/i.test(msg)
-      ) {
-        pushNotification({
-          source: "wallets",
-          eventKey: "transfers",
-          tone: "success",
-          sound: "fill",
-          title: msg,
-          actionRoute: "wallets/activity",
-        });
-      }
+      const clean = msg.trim();
+      if (!clean) return;
+      pushNotification({
+        source: "wallets",
+        tone: "success",
+        styleOverride: "toast",
+        sound:
+          /sent|transfer|swapped|evacuated|reclaimed|created|restored/i.test(
+            clean,
+          )
+            ? "fill"
+            : undefined,
+        title: clean,
+        dedupeKey: `wallets-notice:${clean}`,
+        durationMs: 3800,
+      });
     },
     [pushNotification],
   );
@@ -961,22 +951,13 @@ export function WalletsWorkspace() {
         </header>
 
         <div className="wt-wallets-body">
-          {error && (
-            <div className="wt-notice-err" role="alert">
-              {error}
-            </div>
-          )}
-          {notice && (
-            <div className="wt-notice-ok" role="status">
-              {notice}
-            </div>
-          )}
-
           {walletSection === "usage" ? (
             <WalletUsageApisPanel
               core={core}
               runWithStepUp={stepUp.runWithStepUp}
               onOpenDataHub={() => navigate("data/solana")}
+              onError={setError}
+              onNotice={setNotice}
               t={t}
             />
           ) : walletSection === "watch" ? (
@@ -1016,6 +997,8 @@ export function WalletsWorkspace() {
               t={t}
               runWithStepUp={stepUp.runWithStepUp}
               onChanged={setVenueAccounts}
+              onError={setError}
+              onNotice={setNotice}
               onOpenBridge={(acct) =>
                 setBridgeModal({ open: true, account: acct ?? null })
               }
