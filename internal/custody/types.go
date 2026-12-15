@@ -163,31 +163,31 @@ type SweepPlan struct {
 // WalletPolicy defines fail-closed signer-enforced authority bounds.
 // Empty lists or zero caps mean DENY.
 type WalletPolicy struct {
-	Version              int           `json:"version"`
-	PolicyHash           string        `json:"policyHash"`
-	Role                 string        `json:"role"`
-	Frozen               bool          `json:"frozen"`
-	FreezeReason         string        `json:"freezeReason,omitempty"`
-	Draining             bool          `json:"draining,omitempty"`
-	Archived             bool          `json:"archived,omitempty"`
-	ApprovalMode         string        `json:"approvalMode"` // manual_review | semi_auto | bounded_auto
-	AutoApproveMaxUSD    float64       `json:"autoApproveMaxUsd,omitempty"`
-	AutoConfirmManual    bool          `json:"autoConfirmManual,omitempty"`
-	Operations           []string      `json:"operations"`
-	Programs             []string      `json:"programs"`
-	Destinations         []string      `json:"destinations"`
-	SOLCap               AssetCap      `json:"solCap"`
-	TokenCaps            []AssetCap    `json:"tokenCaps"`
-	MinReserveLamports   uint64        `json:"minReserveLamports,string,omitempty"`
-	MinPerTxLamports     uint64        `json:"minPerTxLamports,string,omitempty"`
-	MaxDailyUSD          float64       `json:"maxDailyUsd,omitempty"`
-	MaxWeeklyUSD         float64       `json:"maxWeeklyUsd,omitempty"`
-	MaxTxPerHour         uint32        `json:"maxTxPerHour,omitempty"`
-	MaxTxPerDay          uint32        `json:"maxTxPerDay,omitempty"`
-	MaxSlippageBps       uint32        `json:"maxSlippageBps"`
-	DailyLossCapUSD      float64       `json:"dailyLossCapUsd,omitempty"`
-	BlockFreezeAuthority bool          `json:"blockFreezeAuthority,omitempty"`
-	MinOrganicScore      float64       `json:"minOrganicScore,omitempty"`
+	Version                  int           `json:"version"`
+	PolicyHash               string        `json:"policyHash"`
+	Role                     string        `json:"role"`
+	Frozen                   bool          `json:"frozen"`
+	FreezeReason             string        `json:"freezeReason,omitempty"`
+	Draining                 bool          `json:"draining,omitempty"`
+	Archived                 bool          `json:"archived,omitempty"`
+	ApprovalMode             string        `json:"approvalMode"` // manual_review | semi_auto | bounded_auto
+	AutoApproveMaxUSD        float64       `json:"autoApproveMaxUsd,omitempty"`
+	AutoConfirmManual        bool          `json:"autoConfirmManual,omitempty"`
+	Operations               []string      `json:"operations"`
+	Programs                 []string      `json:"programs"`
+	Destinations             []string      `json:"destinations"`
+	SOLCap                   AssetCap      `json:"solCap"`
+	TokenCaps                []AssetCap    `json:"tokenCaps"`
+	MinReserveLamports       uint64        `json:"minReserveLamports,string,omitempty"`
+	MinPerTxLamports         uint64        `json:"minPerTxLamports,string,omitempty"`
+	MaxDailyUSD              float64       `json:"maxDailyUsd,omitempty"`
+	MaxWeeklyUSD             float64       `json:"maxWeeklyUsd,omitempty"`
+	MaxTxPerHour             uint32        `json:"maxTxPerHour,omitempty"`
+	MaxTxPerDay              uint32        `json:"maxTxPerDay,omitempty"`
+	MaxSlippageBps           uint32        `json:"maxSlippageBps"`
+	DailyLossCapUSD          float64       `json:"dailyLossCapUsd,omitempty"`
+	BlockFreezeAuthority     bool          `json:"blockFreezeAuthority,omitempty"`
+	MinOrganicScore          float64       `json:"minOrganicScore,omitempty"`
 	AllowAnySwapToken        bool          `json:"allowAnySwapToken,omitempty"`
 	AllowBridgeDeposits      bool          `json:"allowBridgeDeposits,omitempty"`
 	AllowOwnerAnyDestination bool          `json:"allowOwnerAnyDestination,omitempty"`

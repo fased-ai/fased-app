@@ -205,28 +205,28 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 	}
 
 	var (
-		destAddr          string
-		destPK            [32]byte
-		mintAddr          string
-		outputMintAddr    string
-		mintPK            [32]byte
-		symbol            = "SOL"
-		amountRaw         = req.AmountRaw
-		amountHuman       string
-		quotedOutRaw      uint64
-		minOutRaw         uint64
-		slippageBps       uint32
-		estimatedUSD      float64
-		decimals          uint8  = 9
-		estFeeLamports    uint64 = 5_000
-		programs          []string
-		miningDetails     preparedMiningDetails
-		batchTransferLegs []onchain.NativeTransferLeg
-		batchCloseLegs    []onchain.CloseTokenAccountLeg
-		batchBurnLegs     []onchain.BurnAndCloseTokenAccountLeg
-		extMsgBytes       []byte
-		extALTKeys        []string
-		extALTRefs        []onchain.AddressLookupTableRef
+		destAddr           string
+		destPK             [32]byte
+		mintAddr           string
+		outputMintAddr     string
+		mintPK             [32]byte
+		symbol             = "SOL"
+		amountRaw          = req.AmountRaw
+		amountHuman        string
+		quotedOutRaw       uint64
+		minOutRaw          uint64
+		slippageBps        uint32
+		estimatedUSD       float64
+		decimals           uint8  = 9
+		estFeeLamports     uint64 = 5_000
+		programs           []string
+		miningDetails      preparedMiningDetails
+		batchTransferLegs  []onchain.NativeTransferLeg
+		batchCloseLegs     []onchain.CloseTokenAccountLeg
+		batchBurnLegs      []onchain.BurnAndCloseTokenAccountLeg
+		extMsgBytes        []byte
+		extALTKeys         []string
+		extALTRefs         []onchain.AddressLookupTableRef
 		extHasCoSigs       bool
 		usedBridgeDest     bool
 		isExternalTransfer bool

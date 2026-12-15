@@ -252,7 +252,9 @@ export async function start(
   child.stdout!.on("data", (data) => (output += String(data)));
   child.stderr!.on("data", (data) => (output += String(data)));
   try {
-    await expect.poll(() => output.includes('"event":"listening"')).toBe(true);
+    await expect
+      .poll(() => output.includes('"event":"listening"'), { timeout: 15_000 })
+      .toBe(true);
   } catch (error) {
     await writeFile(
       resolve(
