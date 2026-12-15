@@ -5,14 +5,16 @@ import { useWorkspace } from "../workspace";
 import { WorkspaceTelemetry } from "../components/WorkspaceTelemetry";
 import { StatusDotRail } from "../components/StatusDotRail";
 import {
+  AlertTriangle,
   BookOpen,
-  Database,
+  ChevronDown,
   Download,
   Globe2,
   Layers,
   LockKeyhole,
   Plus,
   Wallet,
+  Zap,
 } from "../icons";
 import { setTradeSolanaHandoff } from "../trade-engine";
 import {
@@ -86,6 +88,7 @@ import type { OsintInspectSeed } from "../components/wallets/WalletOsintPanel";
 import { WalletWatchPanel } from "../components/wallets/WalletWatchPanel";
 import {
   formatUsdValue,
+  isPublicSolanaRpc,
   rpcProviderLabel,
   type RpcClusterChoice,
 } from "../components/wallets/wallet-helpers";
@@ -109,8 +112,8 @@ export function WalletsWorkspace() {
   const [walletSection, setWalletSection] = useState<WalletSection>(() =>
     sectionFromRoute(route),
   );
-  const [exportMenuOpen, setExportMenuOpen] = useState(false);
-  const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
+  const toolsMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (route.startsWith("wallets/")) {
@@ -134,18 +137,18 @@ export function WalletsWorkspace() {
   }, [core]);
 
   useEffect(() => {
-    if (!exportMenuOpen) return;
+    if (!toolsMenuOpen) return;
     function onDocPointerDown(e: PointerEvent) {
       if (
-        exportMenuRef.current &&
+        toolsMenuRef.current &&
         e.target instanceof Node &&
-        !exportMenuRef.current.contains(e.target)
+        !toolsMenuRef.current.contains(e.target)
       ) {
-        setExportMenuOpen(false);
+        setToolsMenuOpen(false);
       }
     }
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") setExportMenuOpen(false);
+      if (e.key === "Escape") setToolsMenuOpen(false);
     }
     document.addEventListener("pointerdown", onDocPointerDown);
     document.addEventListener("keydown", onKeyDown);
@@ -153,7 +156,7 @@ export function WalletsWorkspace() {
       document.removeEventListener("pointerdown", onDocPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [exportMenuOpen]);
+  }, [toolsMenuOpen]);
 
   function selectWalletSection(next: WalletSection) {
     setWalletSection(next);
@@ -757,6 +760,56 @@ export function WalletsWorkspace() {
   );
   const vaultLocked = Boolean(vaultLockStatus?.locked);
 
+  async function handleEnableGlobalMainnetLive() {
+    setBusy(true);
+    setError("");
+    try {
+      await stepUp.runWithStepUp(
+        "custody-mainnet-toggle",
+        "*",
+        async (tok) => {
+          const next = await updateMainnetLiveStatus(core, true, tok);
+          setMainnetLive(next);
+          window.dispatchEvent(new Event("fased:mainnet-live-changed"));
+          setNotice(t("Mainnet signing enabled"));
+        },
+        undefined,
+        undefined,
+        [{ label: t("Scope"), value: t("Mainnet Signing (Global)") }],
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("Update failed"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const activeRpcConfigured =
+    walletSection === "evm"
+      ? Boolean(evmDefaultRpc?.configured)
+      : Boolean(defaultRpc?.configured);
+  const activeRpcHostLabel =
+    walletSection === "evm"
+      ? evmDefaultRpc?.configured
+        ? rpcProviderLabel(evmDefaultRpc.host)
+        : ""
+      : defaultRpc?.configured
+        ? rpcProviderLabel(defaultRpc.host)
+        : "";
+  const activeRpcPublic =
+    walletSection === "solana" &&
+    Boolean(defaultRpc?.configured) &&
+    isPublicSolanaRpc(defaultRpc?.host);
+  const shortRpcChipText = activeRpcConfigured
+    ? activeRpcHostLabel.includes("helius")
+      ? "Helius"
+      : activeRpcPublic
+        ? t("Public RPC")
+        : activeRpcHostLabel.length > 18
+          ? `${activeRpcHostLabel.slice(0, 16)}…`
+          : activeRpcHostLabel
+    : t("Set RPC");
+
   return (
     <div className="wallet-workspace">
       <div className="wt-wallets-root wt-pane-shell">
@@ -818,6 +871,66 @@ export function WalletsWorkspace() {
                 {totalUsd > 0 ? ` · ${formatUsdValue(totalUsd)}` : ""}
               </span>
             )}
+            {(walletSection === "solana" || walletSection === "evm") &&
+              mainnetLive &&
+              (mainnetLive.mainnetLiveForbidden ? (
+                <span
+                  className="f-pill"
+                  data-testid="wallets-mainnet-live-pill"
+                  data-tooltip={t("Locked by CLI")}
+                >
+                  {t("Mainnet · Locked")}
+                </span>
+              ) : mainnetLive.mainnetLiveEnabled ? (
+                <span
+                  className="f-pill is-ok"
+                  data-testid="wallets-mainnet-live-pill"
+                  data-tooltip={t(
+                    "Mainnet signing is enabled for Solana, EVM & API wallets.",
+                  )}
+                >
+                  {t("Mainnet Live")}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  className="wt-btn-rose-sm"
+                  disabled={busy}
+                  data-testid="wallets-mainnet-live-enable-btn"
+                  data-tooltip={t(
+                    "Unlocks real Mainnet signing for all Solana, EVM & API wallets.",
+                  )}
+                  onClick={() => void handleEnableGlobalMainnetLive()}
+                >
+                  <Zap size={13} aria-hidden="true" />
+                  <span>{t("Enable Mainnet")}</span>
+                </button>
+              ))}
+            {(walletSection === "solana" || walletSection === "evm") && (
+              <button
+                type="button"
+                className="wt-btn-soft wt-subbar-rpc-btn"
+                disabled={busy}
+                aria-label={t("Default RPC")}
+                data-tooltip={
+                  activeRpcConfigured
+                    ? `${t("Default RPC")}: ${activeRpcHostLabel}`
+                    : t("Set Default RPC (Helius recommended)")
+                }
+                onClick={() =>
+                  walletSection === "evm"
+                    ? setEvmDefaultRpcOpen(true)
+                    : setGlobalRpcOpen(true)
+                }
+              >
+                <Globe2 size={13} aria-hidden="true" />
+                <span
+                  className={`wt-rpc-dot ${!activeRpcConfigured ? "is-danger" : activeRpcPublic ? "is-warn" : "is-ok"}`}
+                  aria-hidden="true"
+                />
+                <span>{shortRpcChipText}</span>
+              </button>
+            )}
             {vaultLocked ? (
               <button
                 type="button"
@@ -842,111 +955,99 @@ export function WalletsWorkspace() {
                 </button>
               )
             )}
-            {(walletSection === "solana" || walletSection === "evm") && (
-              <>
-                <button
-                  type="button"
-                  className="f-icon-btn"
-                  disabled={busy}
-                  data-tooltip={t("Data & APIs")}
-                  aria-label={t("Data & APIs")}
-                  data-testid="wallets-data-apis-btn"
-                  onClick={() => navigate("data/solana")}
-                >
-                  <Database size={14} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  className="f-icon-btn"
-                  disabled={busy}
-                  data-tooltip={t("Default RPC")}
-                  aria-label={t("Default RPC")}
-                  onClick={() =>
-                    walletSection === "evm"
-                      ? setEvmDefaultRpcOpen(true)
-                      : setGlobalRpcOpen(true)
-                  }
-                >
-                  <Globe2 size={14} aria-hidden="true" />
-                </button>
-              </>
-            )}
-            {walletSection === "solana" && (
+            <div className="wt-wmenu-wrap" ref={toolsMenuRef}>
               <button
                 type="button"
-                className="f-icon-btn"
+                className="wt-btn-soft wt-tools-btn"
                 disabled={busy}
-                data-tooltip={t("Batch Ops & Rent Reclaim")}
-                aria-label={t("Batch Ops & Rent Reclaim")}
-                onClick={() =>
-                  setBatchOpsState({ open: true, tab: "disperse" })
-                }
+                aria-label={t("Wallet tools")}
+                aria-expanded={toolsMenuOpen}
+                aria-haspopup="menu"
+                onClick={() => setToolsMenuOpen((v) => !v)}
               >
-                <Layers size={14} aria-hidden="true" />
+                <span>{t("Tools")}</span>
+                <ChevronDown size={13} aria-hidden="true" />
               </button>
-            )}
-            <button
-              type="button"
-              className="f-icon-btn"
-              disabled={busy}
-              data-tooltip={t("Address Book")}
-              data-tooltip-align="right"
-              aria-label={t("Address Book")}
-              onClick={() => setAddressBookOpen(true)}
-            >
-              <BookOpen size={14} aria-hidden="true" />
-            </button>
-            {walletSection === "solana" && (
-              <div className="wt-wmenu-wrap" ref={exportMenuRef}>
-                <button
-                  type="button"
-                  className="f-icon-btn"
-                  disabled={busy}
-                  data-tooltip={t("Export CSV")}
-                  data-tooltip-align="right"
-                  aria-label={t("Export CSV")}
-                  aria-expanded={exportMenuOpen}
-                  aria-haspopup="menu"
-                  onClick={() => setExportMenuOpen((v) => !v)}
-                >
-                  <Download size={14} aria-hidden="true" />
-                </button>
-                {exportMenuOpen && (
-                  <div className="wt-wmenu" role="menu">
+              {toolsMenuOpen && (
+                <div className="wt-wmenu wt-tools-menu" role="menu">
+                  {walletSection === "solana" && (
                     <button
                       type="button"
                       role="menuitem"
                       onClick={() => {
-                        setExportMenuOpen(false);
-                        void actions.handleExportTaxCsv("standard");
+                        setToolsMenuOpen(false);
+                        setBatchOpsState({ open: true, tab: "disperse" });
                       }}
                     >
-                      {t("Export CSV (Standard)")}
+                      <Layers size={13} aria-hidden="true" />
+                      <span>{t("Batch Ops & Rent Reclaim")}</span>
                     </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setExportMenuOpen(false);
-                        void actions.handleExportTaxCsv("koinly");
-                      }}
-                    >
-                      {t("Export CSV (Koinly)")}
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setExportMenuOpen(false);
-                        void actions.handleExportTaxCsv("cointracker");
-                      }}
-                    >
-                      {t("Export CSV (CoinTracker)")}
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
+                  )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setToolsMenuOpen(false);
+                      setAddressBookOpen(true);
+                    }}
+                  >
+                    <BookOpen size={13} aria-hidden="true" />
+                    <span>{t("Address Book")}</span>
+                  </button>
+                  {walletSection === "solana" && (
+                    <>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setToolsMenuOpen(false);
+                          void actions.handleExportTaxCsv("standard");
+                        }}
+                      >
+                        <Download size={13} aria-hidden="true" />
+                        <span>{t("Export CSV (Standard)")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setToolsMenuOpen(false);
+                          void actions.handleExportTaxCsv("koinly");
+                        }}
+                      >
+                        <Download size={13} aria-hidden="true" />
+                        <span>{t("Export CSV (Koinly)")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setToolsMenuOpen(false);
+                          void actions.handleExportTaxCsv("cointracker");
+                        }}
+                      >
+                        <Download size={13} aria-hidden="true" />
+                        <span>{t("Export CSV (CoinTracker)")}</span>
+                      </button>
+                      {wallets.length >= 2 && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="is-danger"
+                          onClick={() => {
+                            setToolsMenuOpen(false);
+                            setPanicOpen(true);
+                          }}
+                        >
+                          <AlertTriangle size={13} aria-hidden="true" />
+                          <span>{t("Emergency Evacuate")}</span>
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </header>
 

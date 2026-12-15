@@ -788,6 +788,14 @@
     width: auto;
   }
 
+  /* Outside #mine on mobile, float toasts at top over the 56px header so they never cover subbar tabs or bottom action buttons */
+  .wt:not(:has(.fased-mine-root)) .f-ntf-toast-stack {
+    top: 8px;
+    bottom: auto;
+    flex-direction: column;
+    z-index: 120;
+  }
+
   .f-ntf-pill-host {
     left: 12px;
     right: 12px;

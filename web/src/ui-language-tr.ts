@@ -4096,4 +4096,19 @@ export const trCopy: Record<string, string> = {
   "Mainnet Signing (Global)": "Mainnet İmzalama (Genel)",
   "Unlocks real Mainnet signing for all Solana, EVM & API wallets.":
     "Tüm Solana, EVM ve API cüzdanları için gerçek Mainnet imzalamasını açar.",
+  "Mainnet signing enabled": "Mainnet imzalama etkinleştirildi",
+  "Mainnet · Locked": "Mainnet · Kilitli",
+  "Mainnet Live": "Mainnet Canlı",
+  "Mainnet signing is enabled for Solana, EVM & API wallets.":
+    "Solana, EVM ve API cüzdanları için Mainnet imzalama etkin.",
+  "Enable Mainnet": "Mainnet'i Etkinleştir",
+  "Set RPC": "RPC Ayarla",
+  "Set Default RPC (Helius recommended)":
+    "Varsayılan RPC'yi ayarla (Helius önerilir)",
+  "Wallet tools": "Cüzdan araçları",
+  "Emergency Evacuate": "Acil Tahliye",
+  "Spend Caps": "Harcama Limitleri",
+  "Permissions & Guardrails": "İzinler ve Korumalar",
+  "RPC Endpoint": "RPC Uç Noktası",
+  "Manage Wallet": "Cüzdanı Yönet",
 };

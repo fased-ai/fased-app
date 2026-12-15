@@ -6,7 +6,6 @@ import {
   Copy,
   Crosshair,
   ExternalLink,
-  Pickaxe,
   ShieldCheck,
   Trash2,
   TrendingUp,
@@ -20,12 +19,10 @@ import {
 import { TokenAvatar } from "./TokenAvatar";
 import { DONUT_PALETTE, WalletDonutChart } from "./WalletDonutChart";
 import {
-  defaultLimitsForRole,
   formatPctChange,
   formatReadableAmount,
   formatSolFromLamports,
   formatUsdValue,
-  isMiningWalletReady,
   isTradingWalletReady,
   shortAddress,
   solscanTokenUrl,
@@ -46,8 +43,8 @@ export function WalletOverviewTab({
   busy,
   t,
   onSaveMining: _onSaveMining,
-  onActivateMining,
-  onActivateTrading,
+  onActivateMining: _onActivateMining,
+  onActivateTrading: _onActivateTrading,
   onSaveConnections,
   onOpenMine: _onOpenMine,
   onOpenTrade: _onOpenTrade,
@@ -89,7 +86,6 @@ export function WalletOverviewTab({
     wallet.connections,
   ]);
 
-  const miningReady = isMiningWalletReady(wallet);
   const tradingReady = isTradingWalletReady(wallet);
   const isVault = wallet.role === "vault";
   const isWatch = wallet.role === "watch";
@@ -493,40 +489,10 @@ export function WalletOverviewTab({
         </div>
       </section>
 
-      {/* 2. One-click activation prompt only when a Mining wallet is not yet activated */}
-      {isMining && !miningReady && (
-        <section className="wt-wcard" aria-label={t("WEN Mining")}>
-          <div className="wt-wcard-head">
-            <div className="wt-wcard-title">
-              <Pickaxe size={15} aria-hidden="true" />
-              <h3>{t("WEN Mining")}</h3>
-              <span className="f-pill is-warn">{t("Setup needed")}</span>
-            </div>
-          </div>
-          <div className="wt-wactivate-bar">
-            <div className="wt-wactivate-summary">
-              <strong>{t("Activate for WEN Mining")}</strong>
-              <span>
-                {`0.5 SOL / round · 5 SOL / day · ${t("Automatic (Policy-Capped)")}`}
-              </span>
-            </div>
-            <button
-              type="button"
-              className="wt-btn-rose-sm"
-              disabled={busy || wallet.policy.frozen || wallet.policy.archived}
-              onClick={() => void onActivateMining()}
-            >
-              {t("Activate")}
-            </button>
-          </div>
-        </section>
-      )}
-
-      {/* 3. Trading & AI Connections */}
+      {/* 2. Trading & AI Connections */}
       {isTradingOrAgent &&
         (() => {
           const isAgentRole = wallet.role === "agent";
-          const roleLimits = defaultLimitsForRole(wallet.role);
           const showAgentControls =
             isAgentRole ||
             connDraft.allowTradeBots ||
@@ -552,36 +518,6 @@ export function WalletOverviewTab({
                   </span>
                 </div>
               </div>
-
-              {!tradingReady && (
-                <div className="wt-wactivate-bar">
-                  <div className="wt-wactivate-summary">
-                    <strong>
-                      {isAgentRole
-                        ? t("Activate for AI & Bots")
-                        : t("Activate for Trading & Swaps")}
-                    </strong>
-                    <span>
-                      {isAgentRole
-                        ? `${roleLimits.perTxSol} SOL / trade · ${roleLimits.dailySol} SOL / day · ${t("Swaps & orders only")}`
-                        : `${roleLimits.perTxSol} SOL / trade · ${roleLimits.dailySol} SOL / day · ${t("Swaps, DeFi & transfers")}`}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    className="wt-btn-rose-sm"
-                    disabled={busy || wallet.policy.frozen}
-                    onClick={() =>
-                      void onActivateTrading(
-                        roleLimits.perTxSol,
-                        roleLimits.dailySol,
-                      )
-                    }
-                  >
-                    {t("Activate")}
-                  </button>
-                </div>
-              )}
 
               <div className="wt-form-stack">
                 <div className="wt-toggle-list">

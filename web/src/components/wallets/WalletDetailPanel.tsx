@@ -41,10 +41,13 @@ import { WalletOverviewTab, type MiningDraft } from "./WalletOverviewTab";
 import { WalletPortfolioTab } from "./WalletPortfolioTab";
 import {
   custodyLabel,
+  defaultLimitsForRole,
   formatReadableAmount,
   formatSolFromLamports,
   formatUsdValue,
+  isMiningWalletReady,
   isPublicSolanaRpc,
+  isTradingWalletReady,
   rpcProviderLabel,
   shortAddress,
   solscanAddressUrl,
@@ -247,6 +250,25 @@ export function WalletDetailPanel({
     selected.role !== "watch" &&
     !selected.policy.frozen &&
     !selected.policy.archived;
+  const canSwapOrBridge =
+    canSendOrSwap && selected.role !== "mining" && selected.role !== "vault";
+  const hasSolBalance = Number(selBalance?.sol || "0") > 0;
+  const needsMiningActivate =
+    selected.role === "mining" &&
+    !selected.policy.frozen &&
+    !selected.policy.archived &&
+    !isMiningWalletReady(selected);
+  const needsTradingActivate =
+    (selected.role === "trading" || selected.role === "agent") &&
+    !selected.policy.frozen &&
+    !selected.policy.archived &&
+    !isTradingWalletReady(selected);
+
+  useEffect(() => {
+    if (activeTab === "swap" && !canSwapOrBridge) {
+      setActiveTab("tokens");
+    }
+  }, [activeTab, canSwapOrBridge, setActiveTab]);
   const statusBadge = walletStatusBadge(selected, vaultLocked, {
     balance: selBalance,
   });
@@ -318,7 +340,7 @@ export function WalletDetailPanel({
 
   const detailTabs: { id: WalletDetailTab; label: string }[] = [
     { id: "tokens", label: t("Assets") },
-    ...(canSendOrSwap && onFetchSwapQuote && onPrepareSwap
+    ...(canSwapOrBridge && onFetchSwapQuote && onPrepareSwap
       ? [{ id: "swap" as const, label: t("Swap") }]
       : []),
     { id: "portfolio", label: t("Portfolio") },
@@ -583,7 +605,11 @@ export function WalletDetailPanel({
             <div className="wt-whero-cta">
               <button
                 type="button"
-                className="wt-btn-soft"
+                className={
+                  !hasSolBalance || !canSwapOrBridge
+                    ? "wt-btn-rose-sm"
+                    : "wt-btn-soft"
+                }
                 onClick={onOpenReceive}
               >
                 <ArrowDownLeft size={14} aria-hidden="true" />
@@ -599,30 +625,72 @@ export function WalletDetailPanel({
                     <ArrowUpRight size={14} aria-hidden="true" />
                     <span>{t("Send")}</span>
                   </button>
-                  {selected.role !== "vault" && (
-                    <button
-                      type="button"
-                      className="wt-btn-soft"
-                      onClick={() => onOpenSendModal("bridge", "", "9")}
-                    >
-                      <ArrowLeftRight size={14} aria-hidden="true" />
-                      <span>{t("Bridge")}</span>
-                    </button>
-                  )}
-                  {selected.role !== "mining" && (
-                    <button
-                      type="button"
-                      className="wt-btn-soft"
-                      onClick={() => onOpenSendModal("swap", "", "6")}
-                    >
-                      <ArrowLeftRight size={14} aria-hidden="true" />
-                      <span>{t("Swap")}</span>
-                    </button>
+                  {canSwapOrBridge && (
+                    <>
+                      <button
+                        type="button"
+                        className="wt-btn-soft"
+                        onClick={() => onOpenSendModal("bridge", "", "9")}
+                      >
+                        <Globe2 size={14} aria-hidden="true" />
+                        <span>{t("Bridge")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={
+                          hasSolBalance ? "wt-btn-rose-sm" : "wt-btn-soft"
+                        }
+                        onClick={() => onOpenSendModal("swap", "", "6")}
+                      >
+                        <ArrowLeftRight size={14} aria-hidden="true" />
+                        <span>{t("Swap")}</span>
+                      </button>
+                    </>
                   )}
                 </>
               )}
             </div>
           </div>
+
+          {(needsMiningActivate || needsTradingActivate) &&
+            (() => {
+              const roleLimits = defaultLimitsForRole(selected.role);
+              return (
+                <div className="wt-wactivate-bar">
+                  <div className="wt-wactivate-summary">
+                    <strong>
+                      {needsMiningActivate
+                        ? t("Activate for WEN Mining")
+                        : selected.role === "agent"
+                          ? t("Activate for AI & Bots")
+                          : t("Activate for Trading & Swaps")}
+                    </strong>
+                    <span>
+                      {needsMiningActivate
+                        ? `${roleLimits.perTxSol} SOL / round · ${roleLimits.dailySol} SOL / day`
+                        : selected.role === "agent"
+                          ? `${roleLimits.perTxSol} SOL / trade · ${roleLimits.dailySol} SOL / day · ${t("Swaps & orders only")}`
+                          : `${roleLimits.perTxSol} SOL / trade · ${roleLimits.dailySol} SOL / day · ${t("Swaps, DeFi & transfers")}`}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="wt-btn-rose-sm"
+                    disabled={busy}
+                    onClick={() =>
+                      needsMiningActivate
+                        ? void onActivateMining()
+                        : void onActivateTrading(
+                            roleLimits.perTxSol,
+                            roleLimits.dailySol,
+                          )
+                    }
+                  >
+                    {t("Activate")}
+                  </button>
+                </div>
+              );
+            })()}
 
           {dailyCapSol > 0 && (
             <div className="wt-wusage">
