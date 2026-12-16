@@ -1,3 +1,4 @@
+import { newlyClaimedStake, units } from "./mine/mine-accounting";
 import { MineReadiness } from "./mine/MineExecutionHistory";
 import {
   GroupProgress,
@@ -466,7 +467,9 @@ function MineNetworkWorkspace({
   const [syncingArchive, setSyncingArchive] = useState(false);
   const [savedStrategies, setSavedStrategies] = useState<SavedStrategy[]>([]);
 
-  const [overviewOpen, setOverviewOpen] = useState(false);
+  const [overviewOpen, setOverviewOpen] = useState<
+    boolean | { label: string; rates: ReadonlyMap<number, number> }
+  >(false);
   const [batchOpen, setBatchOpen] = useState(false);
   const [batchResults, setBatchResults] = useState<Record<string, string>>({});
   const [continuation, setContinuation] =
@@ -1525,7 +1528,14 @@ function MineNetworkWorkspace({
               ),
         ]);
         const stillSameWallet = selectedWalletIdRef.current === activeWalletId;
-        if (stk && stillSameWallet) setStaking(stk);
+        if (stillSameWallet && wantStaking)
+          setStaking(
+            stk &&
+              stk.cluster === cluster &&
+              (stk.walletId ?? "") === activeWalletId
+              ? stk
+              : null,
+          );
         if (lb) setLeaderboard(lb);
         setManifest(mf);
         if (stillSameWallet) setSelfKeeper(sk ?? null);
@@ -3294,18 +3304,27 @@ function MineNetworkWorkspace({
   // Safe 1-click Claim & Stake: requires explicit non-empty confirmed tx signature from Claim
   // before firing Stake, preventing accidental staking when Claim fails, cancels, or no-ops.
   async function handleClaimAndStake(stepUpToken?: string) {
-    if (!selectedWalletId) return;
-    const parseAtoms = (raw: string | undefined, fallbackFloat: number) => {
-      if (raw && /^[0-9]+$/.test(raw.trim())) return BigInt(raw.trim());
-      return BigInt(Math.max(0, Math.round(fallbackFloat * 1e9)));
-    };
-    const expectedAtoms =
-      parseAtoms(portfolio?.vestedSatAtoms, portfolio?.vestedSat ?? 0) > 0n
-        ? parseAtoms(portfolio?.vestedSatAtoms, portfolio?.vestedSat ?? 0)
-        : parseAtoms(
-            portfolio?.claimableSatAtoms,
-            portfolio?.claimableSat ?? 0,
-          );
+    if (
+      !selectedWalletId ||
+      selectedWalletIdRef.current !== selectedWalletId ||
+      portfolio?.walletId !== selectedWalletId ||
+      portfolio.cluster !== cluster ||
+      staking?.walletId !== selectedWalletId ||
+      staking.cluster !== cluster
+    )
+      return;
+    const expectedAtoms = units(portfolio.vestedSatAtoms) ?? 0n;
+    if (
+      !portfolio.balancesReady ||
+      !portfolio.walletPublicKey ||
+      portfolio.walletPublicKey !== currentWallet?.publicKey ||
+      units(portfolio.satBalanceAtoms) === null
+    ) {
+      setError(
+        "Wait for the selected wallet balance before claiming and staking.",
+      );
+      return;
+    }
     if (expectedAtoms < 1_000_000_000n) {
       setError("At least 1 vested WENSAT is required to Claim & Stake.");
       return;
@@ -3337,37 +3356,27 @@ function MineNetworkWorkspace({
       }
       emitReceipt({
         status: "ok",
-        title: "Claim confirmed — staking WENSAT",
+        title: "Claim confirmed",
         detail: `${res.count} claim ${res.count === 1 ? "tx" : "txs"} confirmed`,
         txSignature: confirmedSigs[0],
         category: "claim",
         sound: "win",
       });
       const loaded = await loadState();
-      let stakeAtoms = expectedAtoms;
-      try {
-        const freshPf =
-          loaded?.walletId === selectedWalletId && loaded.portfolio
-            ? loaded.portfolio
-            : await fetchMiningPortfolio(core, cluster, selectedWalletId);
-        if (freshPf) {
-          const walletAtoms = parseAtoms(
-            freshPf.satBalanceAtoms,
-            freshPf.satBalance ?? 0,
-          );
-          if (walletAtoms >= 1_000_000_000n) {
-            stakeAtoms =
-              expectedAtoms <= walletAtoms ? expectedAtoms : walletAtoms;
-          } else {
-            stakeAtoms = 0n;
-          }
-        }
-      } catch {
-        // Fallback to expectedAtoms if fresh portfolio read fails transiently
-      }
-      if (stakeAtoms < 1_000_000_000n) {
-        setError(
-          "Claim confirmed, but available wallet WENSAT is below 1 WENSAT; Stake skipped.",
+      if (selectedWalletIdRef.current !== selectedWalletId) return;
+      const fresh =
+        loaded?.walletId === selectedWalletId && loaded.portfolio
+          ? loaded.portfolio
+          : await fetchMiningPortfolio(core, cluster, selectedWalletId).catch(
+              () => null,
+            );
+      const stakeAtoms = newlyClaimedStake(portfolio, fresh, expectedAtoms);
+      if (
+        stakeAtoms < 1_000_000_000n ||
+        selectedWalletIdRef.current !== selectedWalletId
+      ) {
+        setNotice(
+          "Claim confirmed. Staking skipped because a new credit of at least 1 WENSAT could not be verified for this wallet.",
         );
         return;
       }
@@ -3511,7 +3520,13 @@ function MineNetworkWorkspace({
     amountAtoms?: string,
     stepUpToken?: string,
   ) {
-    if (!selectedWalletId) return;
+    if (
+      !selectedWalletId ||
+      selectedWalletIdRef.current !== selectedWalletId ||
+      staking?.walletId !== selectedWalletId ||
+      staking.cluster !== cluster
+    )
+      return;
     setBusy(true);
     setError("");
     setNotice("");
@@ -5888,7 +5903,7 @@ function MineNetworkWorkspace({
               </>
             }
             onWalletOverview={
-              wallets.length > 1 ? () => setOverviewOpen(true) : undefined
+              wallets.length ? () => setOverviewOpen(true) : undefined
             }
             liveMarker={userChartMarkers.find(
               (m) =>
@@ -6191,7 +6206,11 @@ function MineNetworkWorkspace({
               if (!walletAtCall) return;
               void fetchMiningStaking(core, cluster, walletAtCall)
                 .then((stk) => {
-                  if (stk && selectedWalletIdRef.current === walletAtCall) {
+                  if (
+                    stk?.walletId === walletAtCall &&
+                    stk.cluster === cluster &&
+                    selectedWalletIdRef.current === walletAtCall
+                  ) {
                     setStaking(stk);
                   }
                 })
@@ -6250,7 +6269,7 @@ function MineNetworkWorkspace({
             onStopSession={(id) => void handleSessionAction("stop", id)}
             onCloseSession={(id) => void handleSessionAction("close", id)}
             onOpenWallets={
-              wallets.length > 1 ? () => setOverviewOpen(true) : undefined
+              wallets.length ? () => setOverviewOpen(true) : undefined
             }
             onOpenPolicy={openWalletPolicyModal}
             onAddWallet={openAddMiningWallet}
@@ -6278,6 +6297,9 @@ function MineNetworkWorkspace({
           fallback={<div className="mine-subpage-loading">Loading…</div>}
         >
           <MineAssetsPage
+            onOpenWallets={
+              wallets.length ? () => setOverviewOpen(true) : undefined
+            }
             leaderboard={leaderboard}
             stats={protoStats}
             staking={staking}
@@ -6307,7 +6329,7 @@ function MineNetworkWorkspace({
       <MineJournalPane
         key={JSON.stringify([cluster, selectedWalletId, walletOwner])}
         onWalletOverview={
-          wallets.length > 1 ? () => setOverviewOpen(true) : undefined
+          wallets.length ? () => setOverviewOpen(true) : undefined
         }
         selectedWalletId={selectedWalletId}
         walletOwner={walletOwner}
@@ -7162,6 +7184,9 @@ function MineNetworkWorkspace({
             fallback={<div className="mine-subpage-loading">Loading…</div>}
           >
             <MineAssetsPage
+              onOpenWallets={
+                wallets.length ? () => setOverviewOpen(true) : undefined
+              }
               leaderboard={leaderboard}
               stats={protoStats}
               staking={staking}
@@ -7193,6 +7218,11 @@ function MineNetworkWorkspace({
             fallback={<div className="mine-subpage-loading">Loading…</div>}
           >
             <MineStrategiesPage
+              onCompareExecution={
+                wallets.length
+                  ? (label, rates) => setOverviewOpen({ label, rates })
+                  : undefined
+              }
               strategyTasks={scopedMiningTasks}
               presets={presets}
               savedStrategies={savedStrategies}
@@ -7304,7 +7334,7 @@ function MineNetworkWorkspace({
               onStopSession={(id) => void handleSessionAction("stop", id)}
               onCloseSession={(id) => void handleSessionAction("close", id)}
               onOpenWallets={
-                wallets.length > 1 ? () => setOverviewOpen(true) : undefined
+                wallets.length ? () => setOverviewOpen(true) : undefined
               }
               onOpenPolicy={openWalletPolicyModal}
               onAddWallet={openAddMiningWallet}
@@ -7388,7 +7418,11 @@ function MineNetworkWorkspace({
                 if (!walletAtCall) return;
                 void fetchMiningStaking(core, cluster, walletAtCall)
                   .then((stk) => {
-                    if (stk && selectedWalletIdRef.current === walletAtCall) {
+                    if (
+                      stk?.walletId === walletAtCall &&
+                      stk.cluster === cluster &&
+                      selectedWalletIdRef.current === walletAtCall
+                    ) {
                       setStaking(stk);
                     }
                   })
@@ -7989,8 +8023,12 @@ function MineNetworkWorkspace({
 
       {overviewOpen && (
         <MineWalletOverview
+          replay={typeof overviewOpen === "object" ? overviewOpen : undefined}
           beforeSlot={round?.liveRaceSlot || (round?.roundSlot ?? 1) - 1}
-          key={cluster}
+          key={JSON.stringify([
+            cluster,
+            ...wallets.map((w) => [w.id, w.publicKey]),
+          ])}
           wallets={wallets}
           cluster={cluster}
           core={core}

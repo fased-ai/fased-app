@@ -1202,6 +1202,105 @@ async function checkWalletReceipts({
       await expect(receipt).toHaveCount(0);
     }
     await page.unroute("**/mining/portfolio?**");
+    // Put the same settled slot under each disposable wallet. Distinct
+    // fallback receipts must survive comparison and must never trigger a claim.
+    const matchSlot = Math.floor(Date.now() / 600000) - 4;
+    await page.route("**/mining/portfolio?**", async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      const alpha = body.walletId === bodyA.wallet.id;
+      await route.fulfill({
+        response,
+        json: {
+          ...body,
+          balancesReady: true,
+          source: "fixture",
+          solBalanceLamports: "1200000000",
+          satBalanceAtoms: "342195534",
+          btcBalanceAtoms: "1",
+          claimItems: [],
+          settledItems: [],
+          history: [],
+          archivedRounds: [
+            {
+              roundSlot: matchSlot,
+              start: matchSlot * 600,
+              entries: 5,
+              completePrincipal: true,
+              stakeLamports: "60000000",
+              returnedLamports: "55435655",
+              fallbackPaidLamports: alpha ? "3250321" : "3250322",
+              rangeStakeLamports: [
+                "10002000",
+                "10002000",
+                "10002000",
+                "19284000",
+                "10710000",
+              ],
+              satAtoms: "342195534",
+              btcAtoms: "0",
+              satAwarded: 0.342195534,
+              btcAwarded: 0,
+            },
+          ],
+          executions: [
+            {
+              roundSlot: matchSlot,
+              walletId: body.walletId,
+              cluster: "devnet",
+              signature: "fixture-" + body.walletId,
+              kind: "commit",
+              status: "confirmed",
+              slot: 100,
+              committedLamports: "60000000",
+              feeLamports: "26000",
+              rentDepositedLamports: "6509600",
+              rentRefundedLamports: "0",
+              satDeltaAtoms: "0",
+              btcDeltaAtoms: "0",
+            },
+          ],
+        },
+      });
+    });
+    const miningTabs = page.getByRole("navigation", {
+      name: "Mining workspace tabs",
+    });
+    for (const [name, action] of [
+      ["Assets", "Wallet balances & returns"],
+      ["Portfolio", "All mining wallets"],
+      ["Strategies", "Compare with wallet results"],
+    ] as const) {
+      await miningTabs.getByRole("button", { name, exact: true }).click();
+      await page.getByRole("button", { name: action, exact: true }).click();
+      const overview = page.getByRole("dialog", {
+        name:
+          name === "Strategies"
+            ? "Backtest vs wallet results"
+            : "Mining wallets",
+      });
+      await expect(overview).toContainText("2 of 2 wallets");
+      await expect(
+        overview.getByRole("row", { name: /Net after fees/ }),
+      ).toContainText("−0.002680047");
+      await expect(
+        overview.getByRole("row", { name: /Verified return/ }),
+      ).toContainText("0.117371953");
+      await expect(
+        overview.getByRole("row", { name: /Rent deposited/ }),
+      ).toContainText("0.0130192");
+      if (name === "Strategies") {
+        await expect(
+          overview.getByRole("row", { name: /Actual D/ }),
+        ).toContainText("0.038568");
+        await expect(
+          overview.getByRole("row", { name: /Simulated return/ }),
+        ).toContainText("≈");
+      }
+      await overview.getByRole("button", { name: "Close dialog" }).click();
+    }
+    expect(requests).toEqual([]);
+    await page.unroute("**/mining/portfolio?**");
     // Verify Auto-stake claimed WENSAT lives in #mine -> Stake and persists on Beta Miner.
     await page
       .getByRole("navigation", { name: "Mining workspace tabs", exact: true })

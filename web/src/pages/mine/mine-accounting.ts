@@ -137,3 +137,115 @@ export function walletStatement(p: PortfolioResponse) {
     return { ...r, amounts, awards, net, failedOnly };
   }).sort((a, b) => b.roundSlot - a.roundSlot);
 }
+
+// A replay supplies the simulated return percentage by eligible round.
+// Weight it by each wallet's actual principal. Never scale observed receipts.
+function blankComparison() {
+  return {
+    matched: 0,
+    failed: 0,
+    unresolved: 0,
+    principal: 0n,
+    returned: 0n,
+    estimated: 0n,
+    fallback: 0n,
+    fees: 0n,
+    deposited: 0n,
+    refunded: 0n,
+    net: 0n,
+    sat: 0n,
+    btc: 0n,
+    allocations: Array<bigint>(5).fill(0n),
+  };
+}
+
+export type ComparisonStatement = ReturnType<typeof blankComparison>;
+
+export function comparisonStatement(
+  p: PortfolioResponse,
+  beforeSlot: number,
+  replay?: ReadonlyMap<number, number>,
+) {
+  const total = blankComparison();
+  for (const r of walletStatement(p)) {
+    if (r.roundSlot <= 0 || r.roundSlot >= beforeSlot) continue;
+    const pct = replay?.get(r.roundSlot);
+    if (
+      replay &&
+      (pct === undefined || !Number.isFinite(pct) || pct < 0 || pct > 100)
+    )
+      continue;
+    if (r.net === null) {
+      total.unresolved++;
+      continue;
+    }
+    total.failed += r.failed;
+    total.fees += r.fees;
+    total.net += r.net;
+    total.deposited += r.deposited;
+    total.refunded += r.refunded;
+    total.sat += r.satCredited;
+    total.btc += r.btcCredited;
+    if (!r.amounts) continue; // A failed-only commit still costs its network fee.
+    total.matched++;
+    total.principal += r.amounts.stake;
+    total.returned += r.amounts.total;
+    total.fallback += r.amounts.fallback;
+    r.amounts.stakes.forEach(
+      (amount, i) => (total.allocations[i] += BigInt(amount)),
+    );
+    if (pct !== undefined) {
+      const rate = BigInt(Math.round(pct * 1e7));
+      total.estimated += (r.amounts.stake * rate + 500000000n) / 1000000000n;
+    }
+  }
+  return total;
+}
+
+export function combineStatements(rows: ComparisonStatement[]) {
+  const total = blankComparison();
+  for (const row of rows) {
+    for (const k of ["matched", "failed", "unresolved"] as const)
+      total[k] += row[k];
+    for (const k of [
+      "principal",
+      "returned",
+      "estimated",
+      "fallback",
+      "fees",
+      "deposited",
+      "refunded",
+      "net",
+      "sat",
+      "btc",
+    ] as const)
+      total[k] += row[k];
+    row.allocations.forEach((amount, i) => (total.allocations[i] += amount));
+  }
+  return total;
+}
+
+// Claim & Stake must not consume a pre-existing balance when a refresh is
+// missing, reflects a different account, or precedes the credit.
+export function newlyClaimedStake(
+  before: PortfolioResponse,
+  after: PortfolioResponse | null,
+  expected: bigint,
+) {
+  if (
+    !after ||
+    !before.walletId ||
+    !before.walletPublicKey ||
+    after.walletId !== before.walletId ||
+    after.cluster !== before.cluster ||
+    after.walletPublicKey !== before.walletPublicKey ||
+    !before.balancesReady ||
+    !after.balancesReady ||
+    expected <= 0n
+  )
+    return 0n;
+  const old = units(before.satBalanceAtoms),
+    current = units(after.satBalanceAtoms);
+  if (old === null || current === null || current <= old) return 0n;
+  return current - old < expected ? current - old : expected;
+}

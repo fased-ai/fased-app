@@ -161,17 +161,28 @@ type historyWallet struct {
 	postClaim bool
 }
 
+// The entry window leads the race by one round. While #2679 accepts
+// commits, #2678 is racing and #2677 is the latest possible settlement.
+// A zero slot means there is no eligible history yet.
+func latestClosedRound(commitSlot uint64) uint64 {
+	if commitSlot < 3 {
+		return 0
+	}
+	return commitSlot - 2
+}
+
 // This indexed local hint only changes scheduling. Receipt amounts still
 // require the bound settlement, matching commits and balanced payouts.
-func (e *Engine) recentSettlementConfirmed(ctx context.Context, cluster, wid string, current uint64, now int64) bool {
-	if current < 3 || e.fixture || e.db == nil {
+func (e *Engine) recentSettlementConfirmed(ctx context.Context, cluster, wid string, commitSlot uint64, now int64) bool {
+	closed := latestClosedRound(commitSlot)
+	if closed == 0 || e.fixture || e.db == nil {
 		return false
 	}
 	var confirmed bool
 	err := e.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM mining_entries
  WHERE wallet_id=? AND cluster=? AND round_slot=? AND status='confirmed' AND tx_signature!=''
  AND kind IN ('claim_sol','claim_sat','claim_btc','close_nonce') AND created_at>=?)`,
-		wid, cluster, current-1, now-90).Scan(&confirmed)
+		wid, cluster, closed, now-90).Scan(&confirmed)
 	return err == nil && confirmed
 }
 
@@ -291,8 +302,13 @@ func (e *Engine) missingReceipts(ctx context.Context, b clusterBinding, wallets 
 // Both normal and post-claim sweeps use the same receipt path. Consume
 // locally indexed settlements first, then share a single pinned public
 // refresh across unresolved wallets. Only the retry schedule differs.
-func (e *Engine) reconcileRecentReceipts(ctx context.Context, b clusterBinding, wallets []historyWallet, current uint64, fast bool) {
-	first, last := current-2, current-1
+func (e *Engine) reconcileRecentReceipts(ctx context.Context, b clusterBinding, wallets []historyWallet, commitSlot uint64, fast bool) {
+	last := latestClosedRound(commitSlot)
+	if last == 0 {
+		return
+	}
+	// Keep the ordinary sweep at two rounds without polling an active race.
+	first := max(uint64(1), last-1)
 	ttl := int64(indexerPositiveTTLSec)
 	delays := []time.Duration{0}
 	if fast {

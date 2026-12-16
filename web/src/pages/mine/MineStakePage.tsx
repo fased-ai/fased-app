@@ -339,8 +339,8 @@ export interface MineStakePageProps {
 }
 
 export function MineStakePage({
-  portfolio,
-  staking,
+  portfolio: suppliedPortfolio,
+  staking: suppliedStaking,
   fcodState = null,
   stats = null,
   rounds = [],
@@ -419,7 +419,19 @@ export function MineStakePage({
   const solscanCluster = cluster === "mainnet-beta" ? "" : "?cluster=devnet";
   const hasWallet = Boolean(selectedWalletId);
 
-  const boundPosition = staking?.walletId === selectedWalletId && hasWallet;
+  const portfolio =
+    hasWallet &&
+    suppliedPortfolio?.walletId === selectedWalletId &&
+    suppliedPortfolio.cluster === cluster
+      ? suppliedPortfolio
+      : null;
+  // Keep protocol-wide pool data available for viewers without a wallet.
+  const staking =
+    suppliedStaking?.cluster === cluster &&
+    (suppliedStaking.walletId ?? "") === selectedWalletId
+      ? suppliedStaking
+      : null;
+  const boundPosition = hasWallet && !!staking;
   const positionKnown =
     boundPosition &&
     parseExactAtoms(staking?.userActiveSatAtoms) != null &&
@@ -661,8 +673,7 @@ export function MineStakePage({
     !mainnetLocked &&
     Boolean(staking) &&
     phase !== 255;
-  const disabledBase =
-    !hasWallet || busy || mainnetLocked || !staking || phase === 255;
+  const disabledBase = !positionKnown || busy || mainnetLocked || phase === 255;
 
   const streamRemSec = isStreamingBtc ? Math.max(0, streamEndTs - nowSec) : 0;
   const streamSpanSec = Math.max(
@@ -1462,7 +1473,7 @@ export function MineStakePage({
                       ? "wrx-primary wrx-stake-claim-btn"
                       : "wrx-stake-claim-btn"
                   }
-                  disabled={disabledBase || !canClaimBtc}
+                  disabled={disabledBase || !stakingBtcKnown || !canClaimBtc}
                   onClick={() => {
                     setPendingOp("claim_btc");
                     onClaimBtc();
@@ -1964,10 +1975,26 @@ export function MineStakePage({
               </div>
             ) : (
               <>
+                <div className="wrx-amount-meta" role="status">
+                  <span>
+                    {portfolio?.walletPublicKey
+                      ? portfolio.walletPublicKey.slice(0, 4) +
+                        "…" +
+                        portfolio.walletPublicKey.slice(-4)
+                      : "Mining wallet"}
+                  </span>
+                  <span>
+                    {positionKnown ? cluster : "Waiting for this wallet"}
+                  </span>
+                </div>
                 <div className="wrx-amount-meta">
                   <span>{mode === "stake" ? t("Available") : t("Staked")}</span>
                   <b title={exactTip(sourceAtoms.toString(), 9, "WENSAT")}>
-                    {formatSatHuman(sourceAtoms.toString())} WENSAT
+                    {positionKnown &&
+                    (mode !== "stake" ||
+                      parseExactAtoms(staking?.walletSatAtoms) !== null)
+                      ? formatExactSatAtoms(sourceAtoms) + " WENSAT"
+                      : "Pending"}
                   </b>
                 </div>
 
@@ -2109,6 +2136,7 @@ export function MineStakePage({
                 )}
                 {hasWallet &&
                   mode === "stake" &&
+                  portfolio &&
                   unclaimedSatAtoms >= minStakeAtoms &&
                   !projection.stakeBlocked &&
                   onClaimAndStake && (
@@ -2166,7 +2194,11 @@ export function MineStakePage({
                 <button
                   type="button"
                   className="wrx-primary wrx-desktop-review"
-                  disabled={disabledBase || !projection.validStakeAmount}
+                  disabled={
+                    disabledBase ||
+                    parseExactAtoms(staking?.walletSatAtoms) == null ||
+                    !projection.validStakeAmount
+                  }
                   onClick={() => {
                     setPendingOp("stake");
                     onStake(

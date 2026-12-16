@@ -47,6 +47,19 @@ const RANGE_TEXT_COLORS = [
 type StratTab = "builtin" | "saved" | "pipeline";
 type SortKey = "default" | "retained" | "eff" | "hit";
 type ReplayWindow = "24h" | "7d" | "all";
+export function replayWindowRounds(
+  rounds: LeaderboardRound[],
+  window: ReplayWindow,
+  nowSec: number,
+) {
+  const cutoff =
+    window === "all" ? 0 : nowSec - (window === "24h" ? 86400 : 7 * 86400);
+  return rounds.filter((r) => {
+    const start = r.start || (r.settledAt > 0 ? r.settledAt - 600 : 0);
+    if (start <= 0) return window === "all" && !r.settledAt;
+    return start >= cutoff && start <= nowSec && !(r.settledAt > nowSec);
+  });
+}
 type LabTab = "curve" | "rules";
 type ReplayChartMode = "edge" | "sat" | "net";
 
@@ -1002,7 +1015,7 @@ export function simulateStrategyOnRounds(
     estSatAtoms: estSatAtoms.toString(),
     estBtcAtoms: estBtcAtoms.toString(),
     totalCommitted,
-    outcomes: [...chronoOutcomes].reverse().slice(0, 32),
+    outcomes: chronoOutcomes.reverse(),
     cumSeries,
   };
 }
@@ -1189,6 +1202,10 @@ function ImportIcon() {
 }
 
 export interface MineStrategiesPageProps {
+  onCompareExecution?: (
+    label: string,
+    rates: ReadonlyMap<number, number>,
+  ) => void;
   presets: StrategyPreset[];
   savedStrategies: SavedStrategy[];
   currentWeightsBps?: number[];
@@ -1238,6 +1255,7 @@ export interface MineStrategiesPageProps {
 }
 
 export function MineStrategiesPage({
+  onCompareExecution,
   presets,
   savedStrategies,
   currentWeightsBps = [2000, 2000, 2000, 2000, 2000],
@@ -1314,16 +1332,11 @@ export function MineStrategiesPage({
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const importFileRef = useRef<HTMLInputElement | null>(null);
 
-  const replayRounds = useMemo(() => {
-    if (replayWindow === "all") return rounds;
-    const maxAge = replayWindow === "24h" ? 86400 : 7 * 86400;
-    const nowSec = Math.floor(Date.now() / 1000);
-    const filtered = rounds.filter((r) => {
-      const ts = r.start ?? (r.settledAt > 0 ? r.settledAt - 600 : 0);
-      return ts <= 0 || nowSec - ts <= maxAge;
-    });
-    return filtered.length > 0 ? filtered : rounds;
-  }, [rounds, replayWindow]);
+  const replayRounds = useMemo(
+    () =>
+      replayWindowRounds(rounds, replayWindow, Math.floor(Date.now() / 1000)),
+    [rounds, replayWindow],
+  );
 
   const autoHitWeights = useMemo(() => buildHitCurveWeights(rounds), [rounds]);
   const top10RoiWeights = useMemo(
@@ -3653,6 +3666,29 @@ export function MineStrategiesPage({
                 </p>
               ) : (
                 <>
+                  {onCompareExecution && (
+                    <button
+                      type="button"
+                      className="wrx-tag-chip is-xs"
+                      onClick={() =>
+                        onCompareExecution(
+                          builderName +
+                            " · " +
+                            (replayWindow === "all"
+                              ? "All history"
+                              : replayWindow),
+                          new Map(
+                            focusedSim.outcomes.map((o) => [
+                              Number(o.slot),
+                              o.retPct,
+                            ]),
+                          ),
+                        )
+                      }
+                    >
+                      Compare with wallet results
+                    </button>
+                  )}
                   {(() => {
                     const wideRet =
                       wideActiveSim && wideActiveSim.rounds > 0
@@ -4070,7 +4106,7 @@ export function MineStrategiesPage({
                     className="wrx-sim-dots"
                     aria-label="Recent round outcomes"
                   >
-                    {focusedSim.outcomes.map((o) => (
+                    {focusedSim.outcomes.slice(0, 32).map((o) => (
                       <span
                         key={o.slot}
                         className={`wrx-sim-dot is-${o.kind}`}

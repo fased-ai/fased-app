@@ -351,3 +351,103 @@ it("round trips exact minimum deposits through the SOL input", () => {
   for (const n of [60000001n, 1200000001n, 1000000000001n])
     expect(parseDecimalToLamports(formatSolChip(n))).toBe(n);
 });
+
+import { comparisonStatement, combineStatements } from "./mine-accounting";
+it("matches the exact replay slots, counts each wallet and separates rent, credits and failed fees", () => {
+  const p = portfolioFor("one"),
+    q = portfolioFor("two");
+  const replay = new Map([[2504, 95]]);
+  const a = comparisonStatement(p, 2506, replay);
+  const b = comparisonStatement(q, 2506, replay);
+  expect(combineStatements([a, b])).toMatchObject({
+    matched: 2,
+    principal: 120000000n,
+    returned: 117380987n,
+    estimated: 114000000n,
+    fees: 117500n,
+    deposited: 2000000n,
+    refunded: 2000000n,
+    net: -2736513n,
+    failed: 1,
+    unresolved: 0,
+    sat: 684391068n,
+    btc: 0n,
+    allocations: [20004000n, 20004000n, 20004000n, 38568000n, 21420000n],
+  });
+  expect(comparisonStatement(p, 2504)).toMatchObject({ matched: 0, fees: 0n });
+  expect(comparisonStatement(p, 2506, new Map([[2503, 90]]))).toMatchObject({
+    matched: 0,
+    fees: 0n,
+  });
+  p.executions!.push({
+    ...p.executions![0],
+    roundSlot: 2503,
+    feeLamports: "32500",
+    status: "failed",
+    signature: "failed-only",
+    committedLamports: "0",
+    rentDepositedLamports: "0",
+  });
+  expect(comparisonStatement(p, 2506)).toMatchObject({
+    failed: 2,
+    net: -1417007n,
+    matched: 1,
+  });
+  delete q.archivedRounds![0].fallbackPaidLamports;
+  expect(comparisonStatement(q, 2506)).toMatchObject({
+    unresolved: 1,
+    matched: 0,
+    net: 0n,
+  });
+});
+
+it("does not present another network's staking balance as ready for this wallet", async () => {
+  const p = portfolioFor("one");
+  const html = await render(
+    createElement(MineStakePage, {
+      selectedWalletId: "one",
+      cluster: "devnet",
+      portfolio: p,
+      staking: {
+        walletId: "one",
+        cluster: "mainnet-beta",
+        userActiveSatAtoms: "987654321000000000",
+        userPendingSatAtoms: "0",
+        walletSatAtoms: "999999999999",
+        claimableBtcAtoms: "99999999",
+        phase: 1,
+      } as StakingOverviewResponse,
+      activeAsset: "wensat",
+      busy: false,
+      mainnetLocked: false,
+      onStake: noop,
+      onUnstake: noop,
+      onActivate: noop,
+      onClaimBtc: noop,
+    }),
+  );
+  expect(html).not.toContain("987,654,321");
+  expect(html).toContain("Waiting for this wallet");
+});
+
+import { newlyClaimedStake } from "./mine-accounting";
+it("only stakes a fresh same-wallet balance increase up to the vested claim", () => {
+  const before = {
+    ...portfolioFor("one"),
+    balancesReady: true,
+    satBalanceAtoms: "20000000000",
+  };
+  const after = { ...before, satBalanceAtoms: "21111111111" };
+  for (const other of [
+    null,
+    before,
+    { ...after, walletId: "two" },
+    { ...after, cluster: "mainnet-beta" },
+    { ...after, walletPublicKey: "wrong" },
+    { ...after, balancesReady: false },
+    { ...after, satBalanceAtoms: undefined },
+  ])
+    expect(newlyClaimedStake(before, other, 2000000000n)).toBe(0n);
+  expect(newlyClaimedStake(before, after, 2000000000n)).toBe(1111111111n);
+  expect(newlyClaimedStake(before, after, 1000000000n)).toBe(1000000000n);
+});

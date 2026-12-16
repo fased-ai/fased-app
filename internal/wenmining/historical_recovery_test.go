@@ -430,12 +430,19 @@ func testUnattendedReceipts(t *testing.T, postClaim bool, paidAt int) {
 	}
 	run := func(at int64) {
 		now = at
+		// Reproduce #2677: the claim arrives while #2678 races and
+		// #2679 accepts commits. Use the same clock as the production sweep.
+		interval := onchain.WENMiningRoundIntervalSec
+		commitSlot, _ := deriveWENMiningSlot(int64(slot+1)*interval+147, nil)
+		if commitSlot != slot+2 {
+			t.Fatalf("unexpected commit window %d for settled round %d", commitSlot, slot)
+		}
 		for i, w := range wallets {
-			wallets[i].postClaim = e.recentSettlementConfirmed(ctx, b.Cluster, w.id, slot+1, now)
+			wallets[i].postClaim = e.recentSettlementConfirmed(ctx, b.Cluster, w.id, commitSlot, now)
 		}
 		var sweep historySweep
 		for i, w := range wallets {
-			result := walletSweepResult{historySlot: slot + 1, historyBinding: b, postClaim: w.postClaim}
+			result := walletSweepResult{historySlot: commitSlot, historyBinding: b, postClaim: w.postClaim}
 			if postClaim && i == 0 {
 				// A new round on the first wallet must not starve the second.
 				result.activeCommits, result.nextReveal = 5, now+300
