@@ -628,6 +628,7 @@ export interface PipelineBacktestResult {
 }
 
 export interface PortfolioResponse {
+  balancesReady?: boolean;
   executions?: ExecutionReceipt[];
   cluster: string;
   walletId: string;

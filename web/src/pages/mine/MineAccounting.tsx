@@ -104,7 +104,9 @@ export function MineAccounting({
         <>
           <header>Wallet balances</header>
           <p>
-            {p.source === "gated" || p.source === "stopped" ? (
+            {p.balancesReady === false ||
+            p.source === "gated" ||
+            p.source === "stopped" ? (
               "Pending"
             ) : (
               <>

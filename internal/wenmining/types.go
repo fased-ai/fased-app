@@ -609,6 +609,7 @@ type PortfolioResponse struct {
 	SolBalanceSOL        float64                      `json:"solBalanceSol"`
 	SatBalance           float64                      `json:"satBalance"`
 	BtcBalance           float64                      `json:"btcBalance"`
+	BalancesReady        bool                         `json:"balancesReady"`
 	SolBalanceLamports   uint64                       `json:"solBalanceLamports,string"`
 	SatBalanceAtoms      uint64                       `json:"satBalanceAtoms,string"`
 	BtcBalanceAtoms      uint64                       `json:"btcBalanceAtoms,string"`

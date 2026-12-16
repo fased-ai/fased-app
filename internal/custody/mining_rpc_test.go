@@ -212,3 +212,18 @@ func TestMiningSimulationBudgetAndRejection(t *testing.T) {
 		})
 	}
 }
+
+func TestMiningAccountBatchDistinguishesAbsentFromUnknown(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		valid bool
+	}{{"[null,null]", true}, {"[null]", false}, {"[null,{}]", false}} {
+		transport := miningTestTransport(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{"context":{"slot":11},"value":` + tc.value + `}}`))}, nil
+		})
+		_, _, _, _, _, err := fetchMultipleAccountsSlicedWithSlotExecRPC(t.Context(), transport, "https://devnet.helius.test", []string{"wallet", "stake"}, -1, 0)
+		if (err == nil) != tc.valid {
+			t.Errorf("batch %s: %v", tc.value, err)
+		}
+	}
+}

@@ -52,6 +52,8 @@ type rpcSnapshot struct {
 	Staking               *onchain.WENMiningStakingStateAccount
 	Treasury              *onchain.WENMiningTreasuryStateAccount
 	StakePos              *onchain.WENMiningStakePositionAccount
+	StakeAbsent           bool
+	BalancesReady         bool
 	WalletSol             float64
 	WalletSat             float64
 	WalletBtc             float64
@@ -406,11 +408,17 @@ func (e *Engine) getMultipleAccountsSlicedRawWithSlot(ctx context.Context, clust
 	out := make([][]byte, len(addrs))
 	owners := make([]string, len(addrs))
 	lamps := make([]uint64, len(addrs))
-	for i := 0; i < len(addrs) && i < len(res.Value); i++ {
+	if len(res.Value) != len(addrs) {
+		return nil, nil, nil, 0, errors.New("incomplete Solana account batch")
+	}
+	for i := range addrs {
 		if res.Value[i] == nil {
 			continue
 		}
 		owners[i] = strings.TrimSpace(res.Value[i].Owner)
+		if owners[i] == "" {
+			return nil, nil, nil, 0, errors.New("missing Solana account owner")
+		}
 		lamps[i] = res.Value[i].Lamports
 		if res.Value[i].Data[0] != "" {
 			if b, dErr := base64.StdEncoding.DecodeString(res.Value[i].Data[0]); dErr == nil {
@@ -732,25 +740,33 @@ func (e *Engine) readTxBalanceDeltas(ctx context.Context, cluster, walletID, txS
 // parseVerifiedSPLTokenAmount validates a 165-byte SPL Token Account owned by the SPL Token
 // program and confirms mint, owner, and initialized/frozen account state before reading amount.
 func parseVerifiedSPLTokenAmount(data []byte, accountOwner, expectedMint, expectedOwner string) uint64 {
+	amount, _ := verifiedTokenBalance(data, accountOwner, expectedMint, expectedOwner)
+	return amount
+}
+
+func verifiedTokenBalance(data []byte, accountOwner, expectedMint, expectedOwner string) (uint64, bool) {
+	if accountOwner == "" && data == nil {
+		return 0, true
+	}
 	if len(data) != 165 {
-		return 0
+		return 0, false
 	}
 	if strings.TrimSpace(accountOwner) != custody.SolanaTokenProgram {
-		return 0
+		return 0, false
 	}
 	_, mintBytes, mErr := custody.ValidateSolanaPublicAddress(expectedMint)
 	if mErr != nil || !bytes.Equal(data[0:32], mintBytes[:]) {
-		return 0
+		return 0, false
 	}
 	_, ownerBytes, oErr := custody.ValidateSolanaPublicAddress(expectedOwner)
 	if oErr != nil || !bytes.Equal(data[32:64], ownerBytes[:]) {
-		return 0
+		return 0, false
 	}
 	// SPL Token AccountState at offset 108: 0=Uninitialized, 1=Initialized, 2=Frozen.
 	if data[108] != 1 && data[108] != 2 {
-		return 0
+		return 0, false
 	}
-	return binary.LittleEndian.Uint64(data[64:72])
+	return binary.LittleEndian.Uint64(data[64:72]), true
 }
 
 func (e *Engine) fetchWalletBalances(ctx context.Context, cluster, walletID, owner, satMint, btcMint string) (sol float64, sat float64, btc float64, solLamps uint64, satAtoms uint64, btcAtoms uint64) {
@@ -1922,19 +1938,28 @@ func (e *Engine) readWalletOverlay(ctx context.Context, c, walletID, walletPub s
 		defer cancel()
 		out := cachedWalletOverlay{fetchedAt: nowInner, cluster: c, walletID: walletID}
 		accts, owners, lamps, _, err := e.fetchAccountsWithOwners(rCtx, c, walletID, addrs)
-		if err == nil && len(lamps) > 0 {
+		if err == nil && len(lamps) == len(addrs) && len(owners) == len(addrs) && len(accts) == len(addrs) {
+			out.balancesReady = satIdx > 0 && btcIdx > 0
 			out.walletSolLamports = lamps[0]
 			out.walletSol = float64(out.walletSolLamports) / 1e9
 			if satIdx > 0 && satIdx < len(accts) && satIdx < len(owners) {
-				out.walletSatAtoms = parseVerifiedSPLTokenAmount(accts[satIdx], owners[satIdx], satMint, walletPub)
+				var ok bool
+				out.walletSatAtoms, ok = verifiedTokenBalance(accts[satIdx], owners[satIdx], satMint, walletPub)
+				out.balancesReady = out.balancesReady && ok
 				out.walletSat = float64(out.walletSatAtoms) / 1e9
 			}
 			if btcIdx > 0 && btcIdx < len(accts) && btcIdx < len(owners) {
-				out.walletBtcAtoms = parseVerifiedSPLTokenAmount(accts[btcIdx], owners[btcIdx], btcMint, walletPub)
+				var ok bool
+				out.walletBtcAtoms, ok = verifiedTokenBalance(accts[btcIdx], owners[btcIdx], btcMint, walletPub)
+				out.balancesReady = out.balancesReady && ok
 				out.walletBtc = float64(out.walletBtcAtoms) / 1e8
 			}
-			if posIdx > 0 && posIdx < len(accts) && len(accts[posIdx]) == onchain.WENMiningSpaceStakePosition {
-				if pos, dErr := onchain.DecodeWENMiningStakePosition(accts[posIdx]); dErr == nil {
+			// A null position and an unresolved position are different. Do not
+			// manufacture a position that might be consumed by the self-keeper.
+			if posIdx > 0 && owners[posIdx] == "" && lamps[posIdx] == 0 && accts[posIdx] == nil {
+				out.stakeAbsent = true
+			} else if posIdx > 0 && owners[posIdx] == prog && len(accts[posIdx]) == onchain.WENMiningSpaceStakePosition {
+				if pos, dErr := onchain.DecodeWENMiningStakePosition(accts[posIdx]); dErr == nil && pos.Owner == walletPub && pos.Ledger == ledger {
 					out.stakePos = &pos
 				}
 			}
@@ -2016,6 +2041,8 @@ func (e *Engine) readSnapshotWithOverlay(ctx context.Context, cluster, walletID 
 		snap.WalletSatAtoms = ov.walletSatAtoms
 		snap.WalletBtcAtoms = ov.walletBtcAtoms
 		snap.StakePos = ov.stakePos
+		snap.StakeAbsent = ov.stakeAbsent
+		snap.BalancesReady = ov.balancesReady
 	}
 	return snap
 }

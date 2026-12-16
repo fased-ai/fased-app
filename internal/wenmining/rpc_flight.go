@@ -76,6 +76,8 @@ type cachedWalletOverlay struct {
 	cluster           string
 	walletID          string
 	stakePos          *onchain.WENMiningStakePositionAccount
+	stakeAbsent       bool
+	balancesReady     bool
 	walletSol         float64
 	walletSat         float64
 	walletBtc         float64

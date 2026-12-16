@@ -815,6 +815,15 @@ func TestReadGlobalOnlySnapshotSkipsWalletOverlay(t *testing.T) {
 	if walletAddrFetches.Load() == 0 {
 		t.Fatalf("expected explicit readSnapshot(walletID) to read wallet overlay")
 	}
+	before := walletAddrFetches.Load()
+	ov, err := eng.StakingOverview(ctx, "devnet", w.ID)
+	if err != nil || ov.WalletID != w.ID || ov.UserActiveSatAtoms != "0" || ov.UserPendingSatAtoms != "0" || ov.ClaimableBtcAtoms != "0" {
+		t.Fatal("a confirmed absent stake position must return exact zeros")
+	}
+	if walletAddrFetches.Load() != before {
+		t.Fatal("stake position should reuse the existing wallet read")
+	}
+
 }
 
 func TestListRoundItemsReusesLiveRaceRoundAndCachesBootstrapVesting(t *testing.T) {

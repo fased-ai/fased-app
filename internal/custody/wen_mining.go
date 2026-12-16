@@ -2296,16 +2296,24 @@ func fetchMultipleAccountsSlicedWithSlotExecRPC(ctx context.Context, tr http.Rou
 	if _, err := rpcJSONCall(ctx, tr, rpcURL, "getMultipleAccounts", []any{addrs, opts}, &rpcOut); err != nil {
 		return nil, nil, nil, nil, 0, err
 	}
+	// Only an explicit null represents a missing account. Never pad a
+	// truncated provider reply with apparent zero balances.
+	if len(rpcOut.Value) != len(addrs) {
+		return nil, nil, nil, nil, 0, errors.New("incomplete Solana account batch")
+	}
 	accts := make([][]byte, len(addrs))
 	owners := make([]string, len(addrs))
 	lamps := make([]uint64, len(addrs))
 	execs := make([]bool, len(addrs))
 	for i := range addrs {
-		if i >= len(rpcOut.Value) || rpcOut.Value[i] == nil {
+		if rpcOut.Value[i] == nil {
 			continue
 		}
 		v := rpcOut.Value[i]
 		owners[i] = strings.TrimSpace(v.Owner)
+		if owners[i] == "" {
+			return nil, nil, nil, nil, 0, errors.New("missing Solana account owner")
+		}
 		lamps[i] = v.Lamports
 		execs[i] = v.Executable
 		if len(v.Data) > 0 && v.Data[0] != "" {

@@ -280,3 +280,28 @@ it("withholds net on missing fees, ambiguous credit, late fallback and wallet ch
     ),
   ).toBe("");
 });
+
+it("distinguishes no position from an unavailable wallet read", async () => {
+  const p = portfolioFor("one");
+  const staking = {
+    walletId: "one",
+    cluster: "devnet",
+    userActiveSatAtoms: "0",
+    userPendingSatAtoms: "0",
+    claimableBtcAtoms: "0",
+  } as StakingOverviewResponse;
+  const display = () =>
+    render(
+      createElement(MineAccounting, { portfolio: p, walletId: "one", staking }),
+    );
+  const empty = await display();
+  expect(empty).toContain("Active stake</dt><dd>0 WENSAT");
+  expect(empty).toContain("Staking claimable</dt><dd>0 BTC");
+  delete staking.userActiveSatAtoms;
+  delete staking.claimableBtcAtoms;
+  p.balancesReady = false;
+  const unknown = await display();
+  expect(unknown).toContain("Active stake</dt><dd>Pending");
+  expect(unknown).toContain("Staking claimable</dt><dd>Pending");
+  expect(unknown).not.toContain("1.3 SOL");
+});

@@ -419,6 +419,13 @@ export function MineStakePage({
   const solscanCluster = cluster === "mainnet-beta" ? "" : "?cluster=devnet";
   const hasWallet = Boolean(selectedWalletId);
 
+  const boundPosition = staking?.walletId === selectedWalletId && hasWallet;
+  const positionKnown =
+    boundPosition &&
+    parseExactAtoms(staking?.userActiveSatAtoms) != null &&
+    parseExactAtoms(staking?.userPendingSatAtoms) != null;
+  const stakingBtcKnown =
+    boundPosition && parseExactAtoms(staking?.claimableBtcAtoms) != null;
   const activeBig =
     parseExactAtoms(staking?.userActiveSatAtoms) ??
     satToAtomsBig(staking?.userActiveSat ?? 0);
@@ -1013,24 +1020,26 @@ export function MineStakePage({
             <span>Active</span>
             <b
               title={
-                staking
+                positionKnown
                   ? exactTip(activeBig.toString(), 9, "WENSAT")
                   : undefined
               }
             >
-              {staking ? `${formatSatHuman(activeBig.toString())} WENSAT` : "—"}
+              {positionKnown
+                ? `${formatSatHuman(activeBig.toString())} WENSAT`
+                : "—"}
             </b>
           </span>
           <span className="wrx-assets-kpi-item">
             <span>Pending</span>
             <b
               title={
-                staking
+                positionKnown
                   ? exactTip(pendingBig.toString(), 9, "WENSAT")
                   : undefined
               }
             >
-              {staking
+              {positionKnown
                 ? `${formatSatHuman(pendingBig.toString())} WENSAT${maturityLabel}`
                 : "—"}
             </b>
@@ -1231,12 +1240,12 @@ export function MineStakePage({
                   <dt>{t("Active")}</dt>
                   <dd
                     title={
-                      staking
+                      positionKnown
                         ? exactTip(activeBig.toString(), 9, "WENSAT")
                         : undefined
                     }
                   >
-                    {staking
+                    {positionKnown
                       ? `${formatSatHuman(activeBig.toString())} WENSAT`
                       : "—"}
                   </dd>
@@ -1245,12 +1254,12 @@ export function MineStakePage({
                   <dt>Warmup</dt>
                   <dd
                     title={
-                      staking
+                      positionKnown
                         ? exactTip(pendingBig.toString(), 9, "WENSAT")
                         : undefined
                     }
                   >
-                    {staking
+                    {positionKnown
                       ? `${formatSatHuman(pendingBig.toString())} WENSAT${maturityLabel}`
                       : "—"}
                   </dd>
@@ -1259,12 +1268,12 @@ export function MineStakePage({
                   <dt>Total</dt>
                   <dd
                     title={
-                      staking
+                      positionKnown
                         ? exactTip(totalStakedAtoms.toString(), 9, "WENSAT")
                         : undefined
                     }
                   >
-                    {staking
+                    {positionKnown
                       ? `${formatSatHuman(totalStakedAtoms.toString())} WENSAT`
                       : "—"}
                   </dd>
@@ -1434,12 +1443,14 @@ export function MineStakePage({
                 <strong
                   className="wrx-big-num"
                   title={
-                    staking
+                    stakingBtcKnown
                       ? exactTip(claimableBtcAtoms.toString(), 8, "BTC")
                       : undefined
                   }
                 >
-                  {staking ? formatBtcHuman(claimableBtcAtoms.toString()) : "—"}{" "}
+                  {stakingBtcKnown
+                    ? formatBtcHuman(claimableBtcAtoms.toString())
+                    : "—"}{" "}
                   <small>BTC</small>
                 </strong>
               </div>
