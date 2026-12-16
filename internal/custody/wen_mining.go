@@ -755,20 +755,14 @@ func (s *Service) reserveMiningRoundTxLocked(ctx context.Context, tx *sql.Tx, wa
 }
 
 func (s *Service) settleMiningRoundTxLocked(ctx context.Context, tx *sql.Tx, walletID, cluster string, roundSlot uint64, amountLamports uint64, confirmed bool) error {
+	var spend uint64
 	if confirmed {
-		_, err := tx.ExecContext(
-			ctx,
-			`UPDATE mining_round_usage SET reserved_lamports = MAX(0, reserved_lamports - ?), spent_lamports = spent_lamports + ? WHERE wallet_id = ? AND cluster = ? AND round_slot = ?`,
-			amountLamports, amountLamports, walletID, cluster, int64(roundSlot),
-		)
-		return err
+		spend = amountLamports
 	}
-	_, err := tx.ExecContext(
-		ctx,
-		`UPDATE mining_round_usage SET reserved_lamports = MAX(0, reserved_lamports - ?) WHERE wallet_id = ? AND cluster = ? AND round_slot = ?`,
-		amountLamports, walletID, cluster, int64(roundSlot),
-	)
-	return err
+	return requireReservation(tx.ExecContext(ctx,
+		`UPDATE mining_round_usage SET reserved_lamports=reserved_lamports-?, spent_lamports=spent_lamports+?
+ WHERE wallet_id=? AND cluster=? AND round_slot=? AND reserved_lamports>=?`,
+		amountLamports, spend, walletID, cluster, int64(roundSlot), amountLamports))
 }
 
 type preparedMiningCommitItem struct {
@@ -1868,20 +1862,14 @@ func (s *Service) reserveFallbackGasTxLocked(ctx context.Context, tx *sql.Tx, wa
 }
 
 func (s *Service) settleFallbackGasTxLocked(ctx context.Context, tx *sql.Tx, walletID, dayUTC string, gasLamports uint64, confirmed bool) error {
+	var spend uint64
 	if confirmed {
-		_, err := tx.ExecContext(
-			ctx,
-			`UPDATE mining_fallback_gas SET reserved_lamports = MAX(0, reserved_lamports - ?), spent_lamports = spent_lamports + ? WHERE wallet_id = ? AND day_utc = ?`,
-			gasLamports, gasLamports, walletID, dayUTC,
-		)
-		return err
+		spend = gasLamports
 	}
-	_, err := tx.ExecContext(
-		ctx,
-		`UPDATE mining_fallback_gas SET reserved_lamports = MAX(0, reserved_lamports - ?) WHERE wallet_id = ? AND day_utc = ?`,
-		gasLamports, walletID, dayUTC,
-	)
-	return err
+	return requireReservation(tx.ExecContext(ctx,
+		`UPDATE mining_fallback_gas SET reserved_lamports=reserved_lamports-?, spent_lamports=spent_lamports+?
+ WHERE wallet_id=? AND day_utc=? AND reserved_lamports>=?`,
+		gasLamports, spend, walletID, dayUTC, gasLamports))
 }
 
 func (s *Service) getVerifiedMiningManifestLocked(ctx context.Context) (*onchain.WENMiningVerifiedManifest, error) {

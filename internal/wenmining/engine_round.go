@@ -1278,18 +1278,30 @@ func (e *Engine) finalizeWriteAheadEntries(ctx context.Context, ids []string, si
 	}
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	args := []any{sig, status}
+	// Recovery may have committed the receipt before the send reply arrived.
+	// Accept an identical replay, but never replace a signature or roll a
+	// terminal state back. A missing or conflicting leg aborts the whole batch.
+	tx, err := e.db.BeginTx(saveCtx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	args := []any{sig, status, sig, status, status}
 	for _, id := range ids {
 		args = append(args, id)
 	}
-	result, err := e.db.ExecContext(saveCtx, `UPDATE mining_entries SET tx_signature=?,status=? WHERE id IN (?`+strings.Repeat(",?", len(ids)-1)+")", args...)
+	result, err := tx.ExecContext(saveCtx, `UPDATE mining_entries
+ SET tx_signature=?, status=CASE WHEN status IN ('confirmed','failed') THEN status ELSE ? END
+ WHERE (tx_signature='' OR tx_signature=?)
+ AND (status NOT IN ('confirmed','failed') OR ? NOT IN ('confirmed','failed') OR status=?)
+ AND id IN (?`+strings.Repeat(",?", len(ids)-1)+")", args...)
 	if err != nil {
 		return err
 	}
 	if n, err := result.RowsAffected(); err != nil || n != int64(len(ids)) {
-		return errors.New("incomplete mining receipt")
+		return errors.New("incomplete or conflicting mining receipt")
 	}
-	return nil
+	return tx.Commit()
 }
 
 type groupedRevealJob struct {

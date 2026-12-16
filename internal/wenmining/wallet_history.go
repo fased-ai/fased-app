@@ -46,12 +46,12 @@ func (e *Engine) applyMiningReceipts(ctx context.Context, wid string, receipts [
 		if r.Operation == custody.MiningOpCommit && r.ReviewID != "" {
 			// The signer may have persisted a receipt before the app recorded its signature.
 			if err := update(r.Cluster, `UPDATE mining_entries SET status=?,tx_signature=?
-                WHERE wallet_id=? AND cluster=? AND kind='commit' AND review_id=? AND tx_signature='' AND status IN ('broadcasting','unknown','broadcast')`, r.State, r.TxSignature, wid, r.Cluster, r.ReviewID); err != nil {
+                WHERE wallet_id=? AND cluster=? AND kind='commit' AND review_id=? AND tx_signature='' AND status IN ('broadcast','unknown','broadcasting','reserved')`, r.State, r.TxSignature, wid, r.Cluster, r.ReviewID); err != nil {
 				return err
 			}
 		}
 		if err := update(r.Cluster, `UPDATE mining_entries SET status=?
-   WHERE wallet_id=? AND cluster=? AND tx_signature=? AND tx_signature<>'' AND status IN ('broadcast','unknown','broadcasting')`, r.State, wid, r.Cluster, r.TxSignature); err != nil {
+   WHERE wallet_id=? AND cluster=? AND tx_signature=? AND tx_signature<>'' AND status IN ('broadcast','unknown','broadcasting','reserved')`, r.State, wid, r.Cluster, r.TxSignature); err != nil {
 			return err
 		}
 	}
@@ -76,7 +76,7 @@ func (e *Engine) recoverMiningReceipts(ctx context.Context, wid string) {
 	e.receiptReplayAt[wid] = now
 	e.cacheMu.Unlock()
 	var pending int
-	if err := e.db.QueryRowContext(ctx, `SELECT 1 FROM mining_entries WHERE wallet_id=? AND status IN ('broadcast','unknown','broadcasting') AND (tx_signature<>'' OR review_id<>'') LIMIT 1`, wid).Scan(&pending); err != nil {
+	if err := e.db.QueryRowContext(ctx, `SELECT 1 FROM mining_entries WHERE wallet_id=? AND status IN ('broadcast','unknown','broadcasting','reserved') AND (tx_signature<>'' OR review_id<>'') LIMIT 1`, wid).Scan(&pending); err != nil {
 		return
 	}
 	recent, err := e.custody.ListLedgerEntries(ctx, wid, 128, 0, "")

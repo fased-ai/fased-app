@@ -374,6 +374,13 @@ func TestCustodyRPCBudgetCachesBatchReconcileFeeAnd429(t *testing.T) {
 			CreatedAt:   nowSec.Load() - 5,
 			UpdatedAt:   nowSec.Load() - 5,
 		}
+		// Model pre-upgrade reviews without a separate USD reservation field.
+		rev := WalletReview{ID: entry.ReviewID, WalletID: w.ID, Operation: entry.Operation, Status: ReviewStatusExecuted}
+		raw, _ := json.Marshal(rev)
+		if _, err := svc.db.ExecContext(ctx, `INSERT INTO reviews (id,wallet_id,status,payload_json,expires_at,created_at) VALUES (?,?,?,?,?,?)`,
+			rev.ID, w.ID, rev.Status, string(raw), entry.CreatedAt+60, entry.CreatedAt); err != nil {
+			t.Fatal(err)
+		}
 		b, _ := json.Marshal(entry)
 		if _, err := svc.db.ExecContext(ctx, `INSERT INTO ledger (id, wallet_id, review_id, state, payload_json, created_at, updated_at, cluster) VALUES (?, ?, ?, ?, ?, ?, ?, 'devnet')`,
 			entry.ID, w.ID, entry.ReviewID, entry.State, string(b), entry.CreatedAt, entry.UpdatedAt); err != nil {

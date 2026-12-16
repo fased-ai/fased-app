@@ -369,11 +369,16 @@ func testUnattendedReceipts(t *testing.T, postClaim bool, paidAt int) {
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(raw))}, err
 	})}
-	e, err := NewEngine(Config{DataDir: t.TempDir(), Now: func() time.Time { return time.Unix(now, 0).Add(time.Since(started)) }, HTTPClient: client, ProtocolStatsURLs: map[string][]string{"devnet": {endpoint}}})
+	cfg := Config{DataDir: t.TempDir(), Now: func() time.Time { return time.Unix(now, 0).Add(time.Since(started)) }, HTTPClient: client, ProtocolStatsURLs: map[string][]string{"devnet": {endpoint}}}
+	e, err := NewEngine(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer e.Close()
+	defer func() {
+		if e != nil {
+			e.Close()
+		}
+	}()
 	for i, w := range wallets {
 		for j, amount := range amounts {
 			sel := uint8(j)
@@ -441,7 +446,17 @@ func testUnattendedReceipts(t *testing.T, postClaim bool, paidAt int) {
 		e.waitBackgroundSync()
 	}
 	updates, unsubscribe := e.Subscribe()
-	defer unsubscribe()
+	defer func() { unsubscribe() }()
+	restart := func() {
+		t.Helper()
+		unsubscribe()
+		e.Close()
+		e, err = NewEngine(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		updates, unsubscribe = e.Subscribe()
+	}
 	checkEvents := func(want int) {
 		t.Helper()
 		n := 0
@@ -503,6 +518,9 @@ func testUnattendedReceipts(t *testing.T, postClaim bool, paidAt int) {
 			if _, err := e.db.Exec("DROP TRIGGER fail_first"); err != nil {
 				t.Fatal(err)
 			}
+			// Crash after only wallet two archived. No UI or additional RPC
+			// should be required to finish the first wallet from local evidence.
+			restart()
 			run(147)
 		}
 		if paidAt == 0 {
@@ -528,8 +546,15 @@ func testUnattendedReceipts(t *testing.T, postClaim bool, paidAt int) {
 	} else {
 		checkEvents(2)
 	}
+	if paidAt == 1 {
+		restart()
+	}
 	run(163)
 	checkEvents(0)
+	if paidAt == 1 {
+		check(wallets[0], paid1, 5)
+		check(wallets[1], paid2, 5)
+	}
 	if calls != paidAt {
 		t.Fatalf("expected %d shared refreshes and no completed replay, got %d", paidAt, calls)
 	}
