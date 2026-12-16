@@ -464,6 +464,7 @@ it("separates engine traffic from the selected wallet and app quota", async () =
       feed: "",
       ends: 0,
       historyOK: false,
+      refreshing: false,
       tasksOK: true,
       quota: { creditsToday: 200 },
       keeper: {

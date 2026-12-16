@@ -195,6 +195,25 @@ func needsKeeperCadence(targets []sweepTarget) bool {
 	return false
 }
 
+// fundedWaitReady allows one quiet minute only when all unfinished work is
+// confirmed in a single Devnet commit window. A stale sweep count, a different
+// round or an unreadable store keeps the normal cadence.
+func (e *Engine) fundedWaitReady(ctx context.Context, active int, revealAt int64) bool {
+	if e.db == nil || e.IsMiningStopping() || revealAt-e.chainNowUnix() < 120 || !e.devnetStreamCovers(e.now().Unix()+60) {
+		return false
+	}
+	var ready bool
+	err := e.db.QueryRowContext(ctx, `SELECT
+ NOT EXISTS(SELECT 1 FROM mining_pending_commits)
+ AND NOT EXISTS(SELECT 1 FROM mining_sessions WHERE status!='closed')
+ AND COUNT(*)=? AND MIN(round_slot)=MAX(round_slot) AND MIN(round_slot)>0
+ AND MIN(cluster='devnet' AND status='confirmed' AND kind='commit' AND revealed=0 AND tx_signature!='')=1
+ FROM mining_entries WHERE status NOT IN ('confirmed','failed')
+ OR (status='confirmed' AND kind='commit' AND
+ (revealed=0 OR nonce_closed=0 OR sol_claimed=0 OR sat_claimed=0 OR btc_claimed=0))`, active).Scan(&ready)
+	return err == nil && ready
+}
+
 // nextKeeperDelay steps sweep cadence down to <= 4s while locally sealed commits
 // are approaching or inside the 30s on-chain reveal window (30s < remaining <= 90s),
 // backs off exponentially on consecutive sweep errors (capped at 30s, or 5s in reveal window),
@@ -208,7 +227,7 @@ func (e *Engine) nextKeeperDelay(ctx context.Context, base time.Duration) time.D
 	errStreak := e.keeperErrStreak
 	paused := e.keeperRuntimePaused
 	quiet := !e.keeperNeedsCadence && e.lastKeeperStatus.Cluster == "devnet" &&
-		e.lastKeeperStatus.LastSweepSummary == "idle" && errStreak == 0 && nextRev == 0
+		e.lastKeeperStatus.LastSweepSummary == "idle" && errStreak == 0
 	e.keeperMu.Unlock()
 
 	inRevealWindow := false
@@ -248,13 +267,16 @@ func (e *Engine) nextKeeperDelay(ctx context.Context, base time.Duration) time.D
 		}
 		return base
 	}
+	if quiet && base < 30*time.Second && activeCommits > 0 && pendingClaims == 0 && nextRev > 0 && e.fundedWaitReady(ctx, activeCommits, nextRev) {
+		return time.Minute
+	}
 	if activeCommits == 0 && pendingClaims == 0 {
 		var runningSessions int
 		if e.db != nil {
 			_ = e.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM mining_sessions WHERE status = 'active'`).Scan(&runningSessions)
 		}
 		if runningSessions == 0 && base < 30*time.Second {
-			if quiet && e.quietMiningWallets(ctx) {
+			if quiet && nextRev == 0 && e.quietMiningWallets(ctx) {
 				return time.Minute
 			}
 			return 30 * time.Second

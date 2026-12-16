@@ -341,9 +341,17 @@ func (e *Engine) reconcileRecentReceipts(ctx context.Context, b clusterBinding, 
 	first := max(uint64(1), last-1)
 	ttl := int64(indexerPositiveTTLSec)
 	delays := []time.Duration{0}
+	// The first ordinary sweep can land 27s after the last fast probe.
+	// Keep the shorter cache age for that unresolved post-claim batch,
+	// without restarting the retry train or polling either wallet separately.
+	for _, w := range wallets {
+		if w.postClaim {
+			ttl = 15
+			break
+		}
+	}
 	if fast {
 		first = last
-		ttl = 15
 		delays = []time.Duration{0, 15 * time.Second, 18 * time.Second}
 	}
 	applyLocal := func(pending []historyWallet) []historyWallet {

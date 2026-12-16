@@ -1295,6 +1295,7 @@ export function MineActiveSessionsStrip({
 
 interface MineRecordsPanelProps {
   onWalletOverview?: () => void;
+  historyReady: boolean;
   walletStatus?: import("react").ReactNode;
   liveMarker?: UserChartMarker;
   liveQuote?: number | null;
@@ -1457,6 +1458,7 @@ export function MineRoundReceipt({
 
 export function MineRecordsPanel({
   onWalletOverview,
+  historyReady,
   walletStatus,
   liveMarker,
   liveQuote = null,
@@ -2110,7 +2112,7 @@ export function MineRecordsPanel({
             onClick={() => onTabChange("rounds")}
           >
             <span>{t("Rounds")}</span>
-            {pastRounds.length > 0 && (
+            {historyReady && pastRounds.length > 0 && (
               <em className="wrx-tab-count">{pastRounds.length}</em>
             )}
           </button>

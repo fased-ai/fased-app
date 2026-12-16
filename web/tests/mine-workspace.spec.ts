@@ -1105,12 +1105,17 @@ async function checkWalletReceipts({
     // A receipt arrived during Strategies, with no replayed socket event.
     // Returning must refresh only the selected wallet, without a page reload.
     let reads = 0;
+    let release!: () => void;
+    let held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     await page.route("**/mining/portfolio?**", async (route) => {
       const id = new URL(route.request().url()).searchParams.get("walletId");
       if (id !== bodyB.wallet.id) return route.continue();
       const response = await route.fetch();
       const body = await response.json();
       reads++;
+      await held;
       await route.fulfill({
         response,
         json: {
@@ -1166,8 +1171,20 @@ async function checkWalletReceipts({
       .getByRole("navigation", { name: "Mining workspace tabs" })
       .getByRole("button", { name: "Mine", exact: true })
       .click();
+    try {
+      await expect.poll(() => reads, { timeout: 3500 }).toBeGreaterThan(0);
+      await page.getByRole("tab", { name: /^Active/ }).click();
+      await expect(
+        page.getByText(/Beta Miner · Refreshing history/),
+      ).toBeVisible({ timeout: 2500 });
+      await expect(page.getByRole("tab", { name: /^Rounds/ })).toHaveText(
+        "Rounds",
+      );
+    } finally {
+      release();
+    }
+    await expect(page.getByText(/Beta Miner · History loaded/)).toBeVisible();
     await page.getByRole("tab", { name: /^Rounds/ }).click();
-    await expect.poll(() => reads, { timeout: 3500 }).toBeGreaterThan(0);
     await expect(
       page.getByRole("button", { name: "#2668", exact: true }),
     ).toBeVisible();
@@ -1176,6 +1193,23 @@ async function checkWalletReceipts({
         .getByTitle(/Returned 0\.058625036 SOL including 0\.003407026 SOL/)
         .first(),
     ).toBeVisible();
+
+    // A populated count from an earlier visit must disappear before the new response.
+    const roundsTab = page.getByRole("tab", { name: /^Rounds/ });
+    const nav = page.getByRole("navigation", { name: "Mining workspace tabs" });
+    await expect(roundsTab).toHaveText("Rounds1");
+    await nav.getByRole("button", { name: "Strategies", exact: true }).click();
+    held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    try {
+      await nav.getByRole("button", { name: "Mine", exact: true }).click();
+      await expect(roundsTab).toHaveText("Rounds");
+    } finally {
+      release();
+    }
+    await expect(roundsTab).toHaveText("Rounds1");
+    await roundsTab.click();
 
     const requests: string[] = [];
     await page.route("**/mining/claim**", async (route) => {

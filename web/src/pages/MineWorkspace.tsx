@@ -42,6 +42,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -476,7 +477,9 @@ function MineNetworkWorkspace({
     useState<ReturnType<typeof remainingBatch>>(null);
   const batchRunning = useRef(false);
   const [signerState, setSignerState] = useState("unknown");
-  const [historyOK, setHistoryOK] = useState(false);
+  const [historyState, setHistoryState] = useState<
+    "refreshing" | "ready" | "unavailable"
+  >("refreshing");
   const [tasksOK, setTasksOK] = useState(false);
   const [wallets, setWallets] = useState<SolanaWallet[]>([]);
   const [selectedWalletId, setSelectedWalletId] = useState("");
@@ -1247,6 +1250,10 @@ function MineNetworkWorkspace({
   const historyRequest = useRef(0);
   const receiptsDirty = useRef(false);
   const previousRoute = useRef(subRoute);
+  const historyReady =
+    historyState === "ready" &&
+    portfolio?.walletId === selectedWalletId &&
+    portfolio?.cluster === cluster;
   const refreshHistory = useCallback(
     async (walletId: string) => {
       const request = ++historyRequest.current;
@@ -1259,10 +1266,10 @@ function MineNetworkWorkspace({
       )
         return null;
       if (result?.walletId !== walletId || result.cluster !== cluster) {
-        setHistoryOK(false);
+        setHistoryState("unavailable");
         return null;
       }
-      setHistoryOK(true);
+      setHistoryState("ready");
       receiptsDirty.current = false;
       setPortfolio(result);
       return result;
@@ -1277,12 +1284,14 @@ function MineNetworkWorkspace({
     [cluster, core],
   );
   // Recover missed events on return, including a socket gap during Strategies.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const changed = previousRoute.current !== subRoute;
     previousRoute.current = subRoute;
     const id = selectedWalletIdRef.current;
-    if (changed && id && core.mode === "ready" && subRoute !== "strategies")
+    if (changed && id && core.mode === "ready" && subRoute !== "strategies") {
+      setHistoryState("refreshing");
       void refreshHistory(id);
+    }
   }, [subRoute, core.mode, refreshHistory]);
 
   const stakingLoadedRef = useRef(false);
@@ -1302,6 +1311,7 @@ function MineNetworkWorkspace({
     if (!nextId || nextId === selectedWalletIdRef.current) return;
     historyRequest.current++;
     selectedWalletIdRef.current = nextId;
+    setHistoryState("refreshing");
     setStatus(null);
     setSelfKeeper(null);
     setLifecycle(null);
@@ -1480,6 +1490,7 @@ function MineNetworkWorkspace({
         lastLoadedWalletIdRef.current = activeWalletId;
         selectedWalletIdRef.current = activeWalletId;
         if (walletChanged) {
+          setHistoryState("refreshing");
           setPortfolio(null);
           setStaking(null);
           setFcodState(null);
@@ -1556,7 +1567,7 @@ function MineNetworkWorkspace({
       } catch (err) {
         if (selectedWalletIdRef.current !== reqWalletId) return null;
         setSignerState("unknown");
-        setHistoryOK(false);
+        setHistoryState("unavailable");
         setTasksOK(false);
         if (cluster === "mainnet-beta") setStatus(null);
         setError(
@@ -1902,6 +1913,7 @@ function MineNetworkWorkspace({
         // A request started before this durable write can still resolve later.
         historyRequest.current++;
         receiptsDirty.current = true;
+        setHistoryState("refreshing");
       }
       scheduleReload();
     });
@@ -5855,6 +5867,7 @@ function MineNetworkWorkspace({
           <MineRecordsPanel
             key={cluster + ":" + selectedWalletId}
             walletLabel={currentWallet?.name}
+            historyReady={historyReady}
             walletStatus={
               <>
                 {currentWallet && (
@@ -5871,8 +5884,9 @@ function MineNetworkWorkspace({
                     quota={heliusQuota}
                     ends={effectiveRoundEndsAtSec ?? 0}
                     historyOK={
-                      historyOK && portfolio?.walletId === currentWallet.id
+                      historyReady && currentWallet.id === selectedWalletId
                     }
+                    refreshing={historyState === "refreshing"}
                     tasksOK={tasksOK}
                   />
                 )}

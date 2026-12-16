@@ -132,6 +132,7 @@ export function MineReadiness({
   quota,
   ends,
   historyOK,
+  refreshing,
   tasksOK,
 }: {
   wallet: SolanaWallet;
@@ -146,6 +147,7 @@ export function MineReadiness({
   quota?: { creditsToday: number; dailyCreditBudget?: number } | null;
   ends: number;
   historyOK: boolean;
+  refreshing: boolean;
   tasksOK: boolean;
 }) {
   const rows = useMemo(
@@ -172,8 +174,13 @@ export function MineReadiness({
   return (
     <details className="mine-trace">
       <summary>
-        {wallet.name} · {historyOK ? "History loaded" : "History unavailable"} ·
-        #{round?.roundSlot ?? "—"}{" "}
+        {wallet.name} ·{" "}
+        {refreshing
+          ? "Refreshing history"
+          : historyOK
+            ? "History loaded"
+            : "History unavailable"}{" "}
+        · #{round?.roundSlot ?? "—"}{" "}
         {ends > 60 && (
           <>
             {" "}

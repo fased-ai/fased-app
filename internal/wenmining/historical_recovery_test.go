@@ -575,6 +575,15 @@ func testUnattendedReceipts(t *testing.T, postClaim bool, paidAt int, replay2706
 			if calls != 4 || time.Since(started) != 33*time.Second {
 				t.Fatalf("unbounded or duplicate refreshes: requests=%d elapsed=%s", calls, time.Since(started))
 			}
+			// A regular sweep 60s after confirmation is only 27s after
+			// the last fast probe. Do not reuse an incomplete response.
+			time.Sleep(23 * time.Second) // run(120) advanced the injected clock by 4s.
+			e.reconcileRecentReceipts(ctx, b, wallets, slot+2, false)
+			if calls != 5 {
+				t.Fatalf("regular sweep reused partial payout: %d requests", calls)
+			}
+			check(wallets[0], "", 0)
+			check(wallets[1], "", 0)
 			return
 		}
 		if want := map[int]time.Duration{2: 0, 3: 15 * time.Second, 4: 33 * time.Second}[paidAt]; time.Since(started) != want {
@@ -684,4 +693,48 @@ func TestQuietWalletKeeperDelay(t *testing.T) {
 	e.lastKeeperStatus.PendingClaimsCount = 0
 	e.recordEntry(ctx, "second", "devnet", 2706, 0, 0, 0, 1, false, false, "commit", nil, "", 0, 0, 0, "", "pending", custody.LedgerBroadcast)
 	check(30 * time.Second)
+}
+
+func TestFundedKeeperDelay(t *testing.T) {
+	ctx := t.Context()
+	now := time.Unix(1797427900, 0)
+	e, err := NewEngine(Config{DataDir: t.TempDir(), Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	for _, wid := range []string{"one", "two"} {
+		for i := uint8(0); i < 5; i++ {
+			e.recordEntry(ctx, wid, "devnet", 2723, 1, 0, i, 64+uint64(i), false, false, "commit", &i, "custom", .012, 0, 0, "", "batch"+wid, custody.LedgerConfirmed)
+		}
+	}
+	e.lastKeeperStatus = SelfKeeperStatus{Cluster: "devnet", SweptWallets: 2, LastSweepSummary: "idle", ActiveRoundCommits: 10, NextRevealAt: now.Unix() + 300}
+	check := func(sec int) {
+		t.Helper()
+		if got := e.nextKeeperDelay(ctx, 10*time.Second); got != time.Duration(sec)*time.Second {
+			t.Fatalf("got %s want %ds", got, sec)
+		}
+	}
+	check(10)
+	e.markWSHealthy("devnet", 90*time.Second)
+	check(60)
+	e.lastKeeperStatus.PendingClaimsCount = 1
+	check(10)
+	e.lastKeeperStatus.PendingClaimsCount = 0
+	e.keeperNeedsCadence = true
+	check(10)
+	e.keeperNeedsCadence = false
+	e.lastKeeperStatus.NextRevealAt = now.Unix() + 95
+	check(10)
+	e.lastKeeperStatus.NextRevealAt = now.Unix() + 8
+	check(3)
+	e.lastKeeperStatus.NextRevealAt = now.Unix() + 300
+	e.recordEntry(ctx, "one", "devnet", 2722, 1, 0, 1, 88, true, false, "claim_sat", nil, "", 0, 0, 0, "", "pending", custody.LedgerBroadcast)
+	check(10)
+	if _, err := e.db.Exec("UPDATE mining_entries SET status='failed' WHERE tx_signature='pending'"); err != nil {
+		t.Fatal(err)
+	}
+	check(60)
+	e.recordEntry(ctx, "two", "devnet", 2722, 1, 0, 1, 99, true, false, "commit", nil, "", .01, 0, 0, "", "older", custody.LedgerConfirmed)
+	check(10)
 }
