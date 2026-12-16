@@ -101,7 +101,6 @@ func (e *Engine) recoverRentReceipt(ctx context.Context, b clusterBinding, w his
 	// Don't consume the retry window before settlement. A missing index row
 	// may be a delayed index or an old commit. In that case wait through the
 	// possible entry and racing windows, but never require a public index.
-	const grace = 180 // seconds after close, including the QA settlement delay
 	var payload, addr, amount string
 	var closedAt int64
 	err := e.db.QueryRowContext(ctx, `SELECT x.payload_json,a.key,a.value,
@@ -120,7 +119,7 @@ func (e *Engine) recoverRentReceipt(ctx context.Context, b clusterBinding, w his
  WHERE y.cluster=x.cluster AND y.program_id=x.program_id AND y.ledger_id=x.ledger_id
  AND y.wallet_id=x.wallet_id AND y.wallet_pubkey=x.wallet_pubkey AND p.key=a.key)
  ORDER BY x.retry_after, json_extract(x.payload_json,'$.slot') DESC,a.key<=x.last_account,a.key LIMIT 1`,
-		onchain.WENMiningRoundIntervalSec, 2*onchain.WENMiningRoundIntervalSec, now-grace, b.Cluster, b.ProgramID, b.LedgerID, w.id, w.pub, now).Scan(&payload, &addr, &amount, &closedAt)
+		onchain.WENMiningRoundIntervalSec, 2*onchain.WENMiningRoundIntervalSec, now-externalCleanupGraceSec, b.Cluster, b.ProgramID, b.LedgerID, w.id, w.pub, now).Scan(&payload, &addr, &amount, &closedAt)
 	var r ExecutionReceipt
 	deposit, parseErr := strconv.ParseUint(amount, 10, 64)
 	if err != nil || parseErr != nil || deposit == 0 || addr == w.pub || json.Unmarshal([]byte(payload), &r) != nil || r.Kind != "commit" || r.Status != "confirmed" || r.WalletID != w.id || r.Cluster != b.Cluster || r.Slot == 0 || r.Deposit < r.Refund || r.Deposit-r.Refund < deposit {

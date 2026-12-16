@@ -11,16 +11,22 @@ import (
 
 type nonceGroup struct{ slot, idx uint64 }
 
+// Leave the initial post-race settlement window to the protocol keeper.
+const externalCleanupGraceSec = 180
+
+// The entry window ends one interval after the latest race closed. This
+// grace only affects automatic Devnet rent cleanup, never a manual close.
+func deferNonceClose(cluster string, round RoundTelemetry, slot uint64) bool {
+	return cluster == "devnet" && slot != 0 && slot == latestClosedRound(round.RoundSlot) &&
+		round.RemainingSec > onchain.WENMiningRoundIntervalSec-externalCleanupGraceSec && round.RemainingSec <= onchain.WENMiningRoundIntervalSec
+}
+
 // A keeper outside this process can close the whole nonce group. A missing
 // page or cached history alone is never sufficient evidence of rent recovery.
 // A late BTC fallback can finish after the local page disappears. A finalized
 // missing nonce proves closure only. Preserve every independent claim flag.
 func (e *Engine) reconcileSettledNonces(ctx context.Context, b clusterBinding, walletID, pub string, current uint64, now int64) (closed map[nonceGroup]bool) {
 	if current < 3 || walletID == "" || pub == "" || !b.Enabled || e.fixture {
-		return
-	}
-	key := "nonce-proof:" + b.Cluster + ":" + b.ProgramID + ":" + walletID
-	if e.keeperOpBackedOff(key, now) {
 		return
 	}
 	rows, err := e.db.QueryContext(ctx, `SELECT m.round_slot, m.nonce/64, MIN(m.tx_signature)
@@ -49,8 +55,23 @@ func (e *Engine) reconcileSettledNonces(ctx context.Context, b clusterBinding, w
 	if rows.Err() != nil || len(groups) == 0 {
 		return
 	}
-	// Never run a recovery loop on each history read if a provider is behind.
-	e.recordKeeperOpOutcomeWithDelay(key, false, now, 300)
+	// A live nonce immediately after settlement is normal. Retry on ordinary
+	// sweeps (15, 30, 60, 120, 240s), independently of old history. Reserve
+	// the read atomically so an open Journal cannot duplicate keeper RPCs.
+	key := "nonce-proof:" + b.Cluster + ":" + b.ProgramID + ":" + b.LedgerID + ":" + walletID
+	recent := b.Cluster == "devnet" && groups[0].slot == latestClosedRound(current)
+	delay := int64(300)
+	if recent {
+		key += ":recent"
+		delay = 0
+	}
+	e.keeperMu.Lock()
+	if now < e.keeperFailBackoff[key].nextTryAt {
+		e.keeperMu.Unlock()
+		return
+	}
+	e.recordKeeperOpOutcomeLocked(key, false, now, delay)
+	e.keeperMu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	raw, err := e.callSolanaRPCForCluster(ctx, b.Cluster, "getSignatureStatuses", []any{sigs, map[string]any{"searchTransactionHistory": true}})
@@ -116,6 +137,17 @@ func (e *Engine) reconcileSettledNonces(ctx context.Context, b clusterBinding, w
 			return
 		}
 		closed[g] = true
+	}
+	if recent && len(closed) == len(groups) {
+		e.recordKeeperOpOutcome(key, true, now)
+	}
+	if recent && len(closed) > 0 {
+		// Reuse the bound, balanced settlement immediately. A missing nonce
+		// is never evidence of a fallback payment. Ordinary sweeps retry gaps.
+		slot := groups[0].slot
+		if err := e.archiveSettlementRange(ctx, b.Cluster, b, walletID, pub, fallbackReceipt{}, slot, slot); err != nil {
+			e.publish(MiningEvent{Event: "receipt.deferred", Cluster: b.Cluster, RoundSlot: slot})
+		}
 	}
 	return closed
 }

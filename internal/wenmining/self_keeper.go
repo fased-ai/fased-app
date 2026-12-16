@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"slices"
@@ -136,6 +137,10 @@ func (e *Engine) recordKeeperOpOutcome(key string, ok bool, nowSec int64) {
 func (e *Engine) recordKeeperOpOutcomeWithDelay(key string, ok bool, nowSec, fixedDelaySec int64) {
 	e.keeperMu.Lock()
 	defer e.keeperMu.Unlock()
+	e.recordKeeperOpOutcomeLocked(key, ok, nowSec, fixedDelaySec)
+}
+
+func (e *Engine) recordKeeperOpOutcomeLocked(key string, ok bool, nowSec, fixedDelaySec int64) {
 	if e.keeperFailBackoff == nil {
 		e.keeperFailBackoff = make(map[string]keeperOpBackoff)
 	}
@@ -1079,6 +1084,11 @@ func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet c
 		}
 		for _, it := range items {
 			if !it.NonceClosed && it.Nonce > 0 {
+				// Let the protocol keeper finish its own cleanup before paying
+				// for a competing close. Claims above remain immediate.
+				if deferNonceClose(cluster, round, it.RoundSlot) {
+					continue
+				}
 				gk := fmt.Sprintf("%d:%d", it.RoundSlot, it.Nonce/64)
 				if !closedGroups[gk] {
 					closedGroups[gk] = true
@@ -1086,7 +1096,7 @@ func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet c
 					if e.keeperOpBackedOff(opKey, nowSec) {
 						continue
 					}
-					if _, _, nErr := e.SubmitCloseNonce(ctx, CloseNonceRequest{
+					if review, entry, nErr := e.SubmitCloseNonce(ctx, CloseNonceRequest{
 						WalletID: wid, Cluster: cluster, RoundSlot: it.RoundSlot, Nonce: it.Nonce, Autonomous: true,
 						skipCacheInvalidate: true,
 					}); nErr == nil {
@@ -1096,7 +1106,10 @@ func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet c
 						claimedSolEstLamports += 3_000_000 // conservative upper bound for 64-nonce PDA rent reclaim
 					} else {
 						e.recordKeeperOpOutcome(opKey, false, nowSec)
-						res.lastErr = nErr.Error()
+						// Keep enough context after the next clean sweep clears LastError.
+						// Never journal provider messages, wallet IDs or signatures.
+						slog.Warn("mining nonce close failed", "round", it.RoundSlot, "reviewPrepared", review.ID != "", "ledgerReturned", entry != nil, "policyDenied", errors.Is(nErr, custody.ErrPolicyDenied), "timeout", errors.Is(nErr, context.DeadlineExceeded))
+						res.lastErr = fmt.Sprintf("close nonce for round #%d: %v", it.RoundSlot, nErr)
 					}
 				}
 			}
