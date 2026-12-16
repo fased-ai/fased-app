@@ -7,11 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/fased-ai/fased-app/internal/miningcompat"
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -26,7 +27,6 @@ const (
 	defaultAutoUpdateWindowPollInterval = 30 * time.Minute
 	defaultAutoUpdateErrorBackoff       = 30 * time.Minute
 	defaultSelfUpdateApplyTimeout       = 3 * time.Minute
-	defaultVerifyNewBinaryTimeout       = 10 * time.Second
 )
 
 var errSelfUpdateUnavailable = errors.New("in-app self-update is unavailable")
@@ -45,6 +45,7 @@ type SelfUpdateConfig struct {
 	ExternalTriggerPath    string
 	ExternalStatusPath     string
 	PolicySyncPath         string
+	VerifyStaged           func(context.Context, string) error
 	VerifyNew              func(context.Context, string) error
 	AfterSwap              func(ctx context.Context, newVersion string, digests map[string]string) error
 	CanRestartSafely       func() bool
@@ -127,19 +128,6 @@ func probeDirWritable(dir string) error {
 	return nil
 }
 
-func verifySelfUpdatedBinaryVersion(ctx context.Context, binaryPath string) error {
-	vctx, cancel := context.WithTimeout(ctx, defaultVerifyNewBinaryTimeout)
-	defer cancel()
-	out, err := exec.CommandContext(vctx, binaryPath, "version").CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%s version check failed: %w (%s)", filepath.Base(binaryPath), err, strings.TrimSpace(string(out)))
-	}
-	if strings.TrimSpace(string(out)) == "" {
-		return fmt.Errorf("%s version output was empty", filepath.Base(binaryPath))
-	}
-	return nil
-}
-
 func newSelfUpdateController(store *Store, releaseCache *desktopReleaseCache, runCtx context.Context, cfg SelfUpdateConfig) *SelfUpdateController {
 	if strings.TrimSpace(cfg.CurrentVersion) == "" {
 		cfg.CurrentVersion = Version
@@ -157,7 +145,8 @@ func newSelfUpdateController(store *Store, releaseCache *desktopReleaseCache, ru
 		manifestURL = update.DefaultDesktopManifestURL
 	}
 	if cfg.VerifyNew == nil {
-		cfg.VerifyNew = verifySelfUpdatedBinaryVersion
+		cfg.VerifyNew = update.VerifyMiningBinary
+		cfg.VerifyStaged = update.VerifyMiningBinary
 	}
 	if cfg.RestartDelay <= 0 {
 		cfg.RestartDelay = defaultSelfUpdateRestartDelay
@@ -226,6 +215,9 @@ func (c *SelfUpdateController) confirmPendingUpdateStartup() {
 	}
 	sentinel := filepath.Join(strings.TrimSpace(c.cfg.DataDir), "update-pending.json")
 	if _, err := os.Lstat(sentinel); err != nil {
+		return
+	}
+	if c.store != nil && c.store.miningStartupIssue.Load() != nil {
 		return
 	}
 	_ = os.Remove(sentinel)
@@ -463,19 +455,46 @@ func (c *SelfUpdateController) runApply(ctx context.Context) (SelfUpdateStatusVi
 		HTTPClient:       c.cfg.HTTPClient,
 		AllowCustomHosts: c.cfg.AllowCustomHosts,
 		KeepPrevBackup:   strings.TrimSpace(c.cfg.DataDir) != "",
-		BeforeSwap:       nil, // Never kill our own supervisor mid-swap from inside core.
-		VerifyNew:        c.cfg.VerifyNew,
-		AfterSwap:        afterSwapHook,
+		BeforeSwap: func(ctx context.Context) (bool, error) {
+			if c.store != nil {
+				if c.store.HasInFlightMiningExecution() {
+					return false, errors.New("mining transaction in flight, deferring update")
+				}
+				if c.store.hasCustodyState() {
+					svc, err := c.store.custodyBackend()
+					if err != nil || svc == nil {
+						return false, errors.New("cannot verify signer before update")
+					}
+					sec, err := svc.SecurityStatus(ctx)
+					if err != nil || sec.PendingTransactions {
+						return false, errors.New("signer unavailable or pending transactions, deferring update")
+					}
+				}
+
+			}
+			return false, nil
+		},
+		VerifyNew:    c.cfg.VerifyNew,
+		DataDir:      c.cfg.DataDir,
+		VerifyStaged: c.cfg.VerifyStaged,
+		AfterSwap:    afterSwapHook,
 	}
 
 	res, err := update.SelfUpdateCLI(applyCtx, opts)
 	nowMs := c.cfg.Now().UTC().UnixMilli()
 	if err == nil && res.Applied && strings.TrimSpace(c.cfg.DataDir) != "" {
-		_ = WritePrivateJSON(filepath.Join(strings.TrimSpace(c.cfg.DataDir), "update-pending.json"), map[string]any{
-			"previousVersion": c.cfg.CurrentVersion,
-			"targetVersion":   res.LatestVersion,
-			"swappedAt":       nowMs,
-		})
+		pair, pairErr := update.PreviousMiningPair(c.targetDir, runtime.GOOS)
+		if pairErr != nil {
+			err = pairErr
+		} else {
+			err = WritePrivateJSON(filepath.Join(strings.TrimSpace(c.cfg.DataDir), "update-pending.json"), map[string]any{
+				"previousMiningPair":     pair,
+				"previousMiningContract": miningcompat.Current(),
+				"previousVersion":        c.cfg.CurrentVersion,
+				"targetVersion":          res.LatestVersion,
+				"swappedAt":              nowMs,
+			})
+		}
 	}
 
 	var scheduleRestart bool

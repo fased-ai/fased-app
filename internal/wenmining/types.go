@@ -32,8 +32,10 @@ type Config struct {
 	KeeperInterval       time.Duration          // optional self-keeper poll cadence (defaults to 10s)
 	ManifestSyncInterval time.Duration          // optional manifest sync interval (defaults to 6h)
 	FixtureMode          bool
-	RequireActivation    bool                                     // live installs default mining_enabled=false & self_keeper_enabled=false until user activates
-	DefaultDevnetProfile string                                   // "qa" | "release" (defaults to "release" in isolated unit tests, "qa" in live Core Store)
+	FixtureFunding       func(walletID string) FundingQuote // Isolated fixture wallets only.
+	RequireActivation    bool                               // live installs default mining_enabled=false & self_keeper_enabled=false until user activates
+	DefaultDevnetProfile string                             // "qa" | "release" (defaults to "release" in isolated unit tests, "qa" in live Core Store)
+	MiningRPCGate        custody.MiningRPCGate
 	OnRPCUsage           func(host, method string, credits int64) // optional telemetry/quota callback for direct RPC calls
 	CheckRPCQuota        func(host, method string) error          // optional fail-closed quota guard evaluated before upstream RPC calls
 	ResolveSolanaRPC     func(cluster string) (rawURL string, host string, ok bool)
@@ -113,45 +115,54 @@ type RoundBucket struct {
 	EVMultiple float64 `json:"evMultiple"`
 }
 
+// LiveRoundPool describes the observed race, independent of the entry window.
+// A missing snapshot is different from a confirmed empty pool.
+type LiveRoundPool struct {
+	RoundSlot uint64  `json:"roundSlot"`
+	PoolSOL   float64 `json:"poolSol"`
+	Entries   uint32  `json:"entries"`
+}
+
 // RoundTelemetry captures the current or historical WEN mining round window.
 type RoundTelemetry struct {
-	Cluster               string        `json:"cluster"`
-	ProgramID             string        `json:"programId"`
-	LedgerID              string        `json:"ledgerId"`
-	Epoch                 int64         `json:"epoch,omitempty"`
-	RoundSlot             uint64        `json:"roundSlot"`
-	Phase                 string        `json:"phase"` // commit | reveal | locked | settle | settled
-	EndsAt                int64         `json:"endsAt"`
-	RemainingSec          int64         `json:"remainingSec"`
-	LiveRaceSlot          uint64        `json:"liveRaceSlot,omitempty"`
-	LiveRaceStartSec      int64         `json:"liveRaceStartSec,omitempty"`
-	LiveRaceEndSec        int64         `json:"liveRaceEndSec,omitempty"`
-	LiveOracleOpenUSD     float64       `json:"liveOracleOpenUsd,omitempty"`
-	LiveRaceInnerBps      int           `json:"liveRaceInnerBps,omitempty"`
-	LiveRaceOuterBps      int           `json:"liveRaceOuterBps,omitempty"`
-	OpenPriceUSD          float64       `json:"openPriceUsd"`
-	MarkPriceUSD          float64       `json:"markPriceUsd"`
-	MoveBps               int           `json:"moveBps"`
-	WinningRange          *uint8        `json:"winningRange,omitempty"`
-	InnerBps              int           `json:"innerBps"`
-	OuterBps              int           `json:"outerBps"`
-	TotalPoolSOL          float64       `json:"totalPoolSol"`
-	MinerCount            uint32        `json:"minerCount"`
-	BTCVaultSat           uint64        `json:"btcVaultSat,omitempty"`
-	CrowdHidden           bool          `json:"crowdHidden,omitempty"`
-	Buckets               []RoundBucket `json:"buckets"`
-	Source                string        `json:"source"` // devnet-rpc | mainnet-rpc | cached | simulation
-	BPFVerified           bool          `json:"bpfVerified"`
-	DeployedSHA256        string        `json:"deployedSha256"`
-	RoundAvailable        bool          `json:"roundAvailable"`
-	CanOpenRound          bool          `json:"canOpenRound,omitempty"`
-	PublicOpenInSec       int64         `json:"publicOpenInSec,omitempty"`
-	OracleQuorumThreshold uint8         `json:"oracleQuorumThreshold,omitempty"`
-	OracleOpenVotes       uint8         `json:"oracleOpenVotes,omitempty"`
-	OracleCloseVotes      uint8         `json:"oracleCloseVotes,omitempty"`
-	OracleHealthy         bool          `json:"oracleHealthy,omitempty"`
-	UsingPublicFallback   bool          `json:"usingPublicFallback,omitempty"`
-	DevnetProfile         string        `json:"devnetProfile,omitempty"`
+	Cluster               string         `json:"cluster"`
+	ProgramID             string         `json:"programId"`
+	LedgerID              string         `json:"ledgerId"`
+	Epoch                 int64          `json:"epoch,omitempty"`
+	RoundSlot             uint64         `json:"roundSlot"`
+	Phase                 string         `json:"phase"` // commit | reveal | locked | settle | settled
+	EndsAt                int64          `json:"endsAt"`
+	RemainingSec          int64          `json:"remainingSec"`
+	LivePool              *LiveRoundPool `json:"livePool,omitempty"`
+	LiveRaceSlot          uint64         `json:"liveRaceSlot,omitempty"`
+	LiveRaceStartSec      int64          `json:"liveRaceStartSec,omitempty"`
+	LiveRaceEndSec        int64          `json:"liveRaceEndSec,omitempty"`
+	LiveOracleOpenUSD     float64        `json:"liveOracleOpenUsd,omitempty"`
+	LiveRaceInnerBps      int            `json:"liveRaceInnerBps,omitempty"`
+	LiveRaceOuterBps      int            `json:"liveRaceOuterBps,omitempty"`
+	OpenPriceUSD          float64        `json:"openPriceUsd"`
+	MarkPriceUSD          float64        `json:"markPriceUsd"`
+	MoveBps               int            `json:"moveBps"`
+	WinningRange          *uint8         `json:"winningRange,omitempty"`
+	InnerBps              int            `json:"innerBps"`
+	OuterBps              int            `json:"outerBps"`
+	TotalPoolSOL          float64        `json:"totalPoolSol"`
+	MinerCount            uint32         `json:"minerCount"`
+	BTCVaultSat           uint64         `json:"btcVaultSat,omitempty"`
+	CrowdHidden           bool           `json:"crowdHidden,omitempty"`
+	Buckets               []RoundBucket  `json:"buckets"`
+	Source                string         `json:"source"` // devnet-rpc | mainnet-rpc | cached | simulation
+	BPFVerified           bool           `json:"bpfVerified"`
+	DeployedSHA256        string         `json:"deployedSha256"`
+	RoundAvailable        bool           `json:"roundAvailable"`
+	CanOpenRound          bool           `json:"canOpenRound,omitempty"`
+	PublicOpenInSec       int64          `json:"publicOpenInSec,omitempty"`
+	OracleQuorumThreshold uint8          `json:"oracleQuorumThreshold,omitempty"`
+	OracleOpenVotes       uint8          `json:"oracleOpenVotes,omitempty"`
+	OracleCloseVotes      uint8          `json:"oracleCloseVotes,omitempty"`
+	OracleHealthy         bool           `json:"oracleHealthy,omitempty"`
+	UsingPublicFallback   bool           `json:"usingPublicFallback,omitempty"`
+	DevnetProfile         string         `json:"devnetProfile,omitempty"`
 }
 
 // StreakEntry records one settled round chip for the 24-round streak strip.
@@ -207,46 +218,59 @@ type CandleResponse struct {
 	Candles           []CandleBar `json:"candles"`
 }
 
+// SessionFundingHold belongs to one scheduled entry. It never reserves
+// funds, advances the schedule or prevents reveal and claim processing.
+type SessionFundingHold struct {
+	RoundSlot     uint64 `json:"roundSlot"`
+	ShortLamports uint64 `json:"shortLamports,string"`
+	RetryAt       int64  `json:"retryAt"`
+}
+
 // SessionRecord tracks an active or closed local/managed WEN mining session.
 type SessionRecord struct {
-	ID                 string        `json:"id"`
-	WalletID           string        `json:"walletId"`
-	WalletHandle       string        `json:"walletHandle"`
-	Cluster            string        `json:"cluster"`
-	StrategyID         string        `json:"strategyId"`
-	Mode               string        `json:"mode"`         // manual | semi_auto | auto
-	Status             string        `json:"status"`       // active | paused | stopped | closed
-	ScheduleMode       string        `json:"scheduleMode"` // every | choose | cycle | random
-	HorizonLabel       string        `json:"horizonLabel"` // 4h | 12h | 24h | 7d | 30d
-	ScheduleHours      int           `json:"scheduleHours,omitempty"`
-	ScheduleCadence    int           `json:"scheduleCadence,omitempty"`
-	ScheduleCycleOn    int           `json:"scheduleCycleOn,omitempty"`
-	ScheduleCycleOff   int           `json:"scheduleCycleOff,omitempty"`
-	SchedulePerDay     int           `json:"schedulePerDay,omitempty"`
-	ScheduleSeed       string        `json:"scheduleSeed,omitempty"`
-	StartMode          string        `json:"startMode"` // now | next | plus2
-	SelectedSlots      []uint64      `json:"selectedSlots,omitempty"`
-	RoundsCount        int           `json:"roundsCount"`
-	PerRoundSOL        float64       `json:"perRoundSol"`
-	DepositSOL         float64       `json:"depositSol"`
-	RollingBudget      bool          `json:"rollingBudget"`
-	SkipRiskWarning    string        `json:"skipRiskWarning,omitempty"`
-	TotalCommitted     float64       `json:"totalCommittedSol"`
-	TotalClaimedSOL    float64       `json:"totalClaimedSol"`
-	TotalClaimedSAT    float64       `json:"totalClaimedSat"`
-	RoundsPlayed       int           `json:"roundsPlayed"`
-	AutoClaim          bool          `json:"autoClaim"`
-	StopOnReversal     bool          `json:"stopOnReversal"`
-	Curve              []float64     `json:"curve"`
-	Pipeline           *PipelineSpec `json:"pipeline,omitempty"`
-	StartSlot          uint64        `json:"startSlot,omitempty"`
-	LastPipelineBranch string        `json:"lastPipelineBranch,omitempty"`
-	SessionRef         uint64        `json:"sessionRef,omitempty"`
-	LastRoundSlot      uint64        `json:"lastRoundSlot,omitempty"`
-	LastTxSignature    string        `json:"lastTxSignature,omitempty"`
-	LastDecision       string        `json:"lastDecision,omitempty"`
-	CreatedAt          int64         `json:"createdAt"`
-	UpdatedAt          int64         `json:"updatedAt"`
+	// Nonempty only for sessions started under an explicit wallet grant.
+	SessionPolicyHash  string              `json:"sessionPolicyHash,omitempty"`
+	ID                 string              `json:"id"`
+	WalletID           string              `json:"walletId"`
+	WalletHandle       string              `json:"walletHandle"`
+	Cluster            string              `json:"cluster"`
+	StrategyID         string              `json:"strategyId"`
+	StrategyVersion    int64               `json:"strategyVersion,omitempty"`
+	Mode               string              `json:"mode"`         // manual | semi_auto | auto
+	Status             string              `json:"status"`       // active | paused | stopped | closed
+	ScheduleMode       string              `json:"scheduleMode"` // every | choose | cycle | random
+	HorizonLabel       string              `json:"horizonLabel"` // 4h | 12h | 24h | 7d | 30d
+	ScheduleHours      int                 `json:"scheduleHours,omitempty"`
+	ScheduleCadence    int                 `json:"scheduleCadence,omitempty"`
+	ScheduleCycleOn    int                 `json:"scheduleCycleOn,omitempty"`
+	ScheduleCycleOff   int                 `json:"scheduleCycleOff,omitempty"`
+	SchedulePerDay     int                 `json:"schedulePerDay,omitempty"`
+	ScheduleSeed       string              `json:"scheduleSeed,omitempty"`
+	StartMode          string              `json:"startMode"` // now | next | plus2
+	SelectedSlots      []uint64            `json:"selectedSlots,omitempty"`
+	RoundsCount        int                 `json:"roundsCount"`
+	PerRoundSOL        float64             `json:"perRoundSol"`
+	DepositSOL         float64             `json:"depositSol"`
+	RollingBudget      bool                `json:"rollingBudget"`
+	SkipRiskWarning    string              `json:"skipRiskWarning,omitempty"`
+	TotalCommitted     float64             `json:"totalCommittedSol"`
+	TotalClaimedSOL    float64             `json:"totalClaimedSol"`
+	TotalClaimedSAT    float64             `json:"totalClaimedSat"`
+	RoundsPlayed       int                 `json:"roundsPlayed"`
+	AutoClaim          bool                `json:"autoClaim"`
+	StopOnReversal     bool                `json:"stopOnReversal"`
+	Curve              []float64           `json:"curve"`
+	Pipeline           *PipelineSpec       `json:"pipeline,omitempty"`
+	StartSlot          uint64              `json:"startSlot,omitempty"`
+	LastPipelineBranch string              `json:"lastPipelineBranch,omitempty"`
+	SessionRef         uint64              `json:"sessionRef,omitempty"`
+	LastRoundSlot      uint64              `json:"lastRoundSlot,omitempty"`
+	LastTxSignature    string              `json:"lastTxSignature,omitempty"`
+	LastDecision       string              `json:"lastDecision,omitempty"`
+	FundingHold        *SessionFundingHold `json:"fundingHold,omitempty"`
+	LastLowSOLRound    uint64              `json:"lastLowSolRound,omitempty"`
+	CreatedAt          int64               `json:"createdAt"`
+	UpdatedAt          int64               `json:"updatedAt"`
 }
 
 // LPMarketStats captures live Raydium WENSAT/SOL market pricing & liquidity from DexScreener/indexer.
@@ -352,51 +376,54 @@ type LeaderboardMiner struct {
 
 // RoundMinerEntry captures one miner's settled performance inside a specific round.
 type RoundMinerEntry struct {
-	Address       string     `json:"address"`
-	ShortAddress  string     `json:"shortAddress"`
-	Entries       int        `json:"entries"`
-	ExactHits     int        `json:"exactHits"`
-	CommittedSOL  float64    `json:"committedSol"`
-	ReturnedSOL   float64    `json:"returnedSol"`
-	ExactStakeSOL float64    `json:"exactStakeSol,omitempty"`
-	NetSOL        float64    `json:"netSol"`
-	ForfeitedSOL  float64    `json:"forfeitedSol,omitempty"`
-	ROIBps        int        `json:"roiBps"`
-	EarnedSAT     float64    `json:"earnedSat"`
-	EarnedBTC     float64    `json:"earnedBtc"`
-	FavoriteRange *uint8     `json:"favoriteRange,omitempty"`
-	RangeCounts   [5]int     `json:"rangeCounts,omitempty"`
-	RangeStakeSOL [5]float64 `json:"rangeStakeSol,omitempty"`
+	FallbackPaidLamports string     `json:"fallbackPaidLamports,omitempty"`
+	Address              string     `json:"address"`
+	ShortAddress         string     `json:"shortAddress"`
+	Entries              int        `json:"entries"`
+	ExactHits            int        `json:"exactHits"`
+	CommittedSOL         float64    `json:"committedSol"`
+	ReturnedSOL          float64    `json:"returnedSol"`
+	ExactStakeSOL        float64    `json:"exactStakeSol,omitempty"`
+	NetSOL               float64    `json:"netSol"`
+	ForfeitedSOL         float64    `json:"forfeitedSol,omitempty"`
+	ROIBps               int        `json:"roiBps"`
+	EarnedSAT            float64    `json:"earnedSat"`
+	EarnedBTC            float64    `json:"earnedBtc"`
+	FavoriteRange        *uint8     `json:"favoriteRange,omitempty"`
+	RangeCounts          [5]int     `json:"rangeCounts,omitempty"`
+	RangeStakeSOL        [5]float64 `json:"rangeStakeSol,omitempty"`
 }
 
 // LeaderboardRound captures one historical protocol round row.
 type LeaderboardRound struct {
-	RoundSlot         uint64            `json:"roundSlot"`
-	Start             int64             `json:"start,omitempty"`
-	Phase             string            `json:"phase"`
-	WinningRange      *uint8            `json:"winningRange,omitempty"`
-	Code              string            `json:"code"`
-	MoveBps           int               `json:"moveBps"`
-	InnerBps          int               `json:"innerBps,omitempty"`
-	OuterBps          int               `json:"outerBps,omitempty"`
-	OpenPriceUSD      float64           `json:"openPriceUsd,omitempty"`
-	ClosePriceUSD     float64           `json:"closePriceUsd,omitempty"`
-	PoolSOL           float64           `json:"poolSol"`
-	ExactWinStakeSOL  float64           `json:"exactWinStakeSol,omitempty"`
-	ExactWinRateBps   int               `json:"exactWinRateBps"`
-	ForfeituresSOL    float64           `json:"forfeituresSol"`
-	WinnerFeesSOL     float64           `json:"winnerFeesSol,omitempty"`
-	EntryCount        uint32            `json:"entryCount"`
-	MinerCount        uint32            `json:"minerCount"`
-	MinerSat          float64           `json:"minerSat"`
-	MinerBtcTotal     float64           `json:"minerBtcTotal"`
-	MinerBtcSolSOL    float64           `json:"minerBtcSolSol,omitempty"`
-	StakingSolSOL     float64           `json:"stakingSolSol,omitempty"`
-	TotalCreditWeight string            `json:"totalCreditWeight,omitempty"`
-	RangeStakeSOL     [5]float64        `json:"rangeStakeSol"`
-	CrowdShares       [5]float64        `json:"crowdShares"`
-	Miners            []RoundMinerEntry `json:"miners,omitempty"`
-	SettledAt         int64             `json:"settledAt"`
+	// Local observation of the validated public payout, never an upstream publication time.
+	PayoutObservedAtMs int64             `json:"payoutObservedAtMs,omitempty"`
+	RoundSlot          uint64            `json:"roundSlot"`
+	Start              int64             `json:"start,omitempty"`
+	Phase              string            `json:"phase"`
+	WinningRange       *uint8            `json:"winningRange,omitempty"`
+	Code               string            `json:"code"`
+	MoveBps            int               `json:"moveBps"`
+	InnerBps           int               `json:"innerBps,omitempty"`
+	OuterBps           int               `json:"outerBps,omitempty"`
+	OpenPriceUSD       float64           `json:"openPriceUsd,omitempty"`
+	ClosePriceUSD      float64           `json:"closePriceUsd,omitempty"`
+	PoolSOL            float64           `json:"poolSol"`
+	ExactWinStakeSOL   float64           `json:"exactWinStakeSol,omitempty"`
+	ExactWinRateBps    int               `json:"exactWinRateBps"`
+	ForfeituresSOL     float64           `json:"forfeituresSol"`
+	WinnerFeesSOL      float64           `json:"winnerFeesSol,omitempty"`
+	EntryCount         uint32            `json:"entryCount"`
+	MinerCount         uint32            `json:"minerCount"`
+	MinerSat           float64           `json:"minerSat"`
+	MinerBtcTotal      float64           `json:"minerBtcTotal"`
+	MinerBtcSolSOL     float64           `json:"minerBtcSolSol,omitempty"`
+	StakingSolSOL      float64           `json:"stakingSolSol,omitempty"`
+	TotalCreditWeight  string            `json:"totalCreditWeight,omitempty"`
+	RangeStakeSOL      [5]float64        `json:"rangeStakeSol"`
+	CrowdShares        [5]float64        `json:"crowdShares"`
+	Miners             []RoundMinerEntry `json:"miners,omitempty"`
+	SettledAt          int64             `json:"settledAt"`
 }
 
 // LeaderboardSeriesPoint represents one time-bucketed point for the Volume & Hit Rate chart (up to 36 points).
@@ -469,6 +496,7 @@ type LeaderboardResponse struct {
 
 // ClaimableRoundItem describes unclaimed SOL/SAT/BTC rewards on one round page entry.
 type ClaimableRoundItem struct {
+	HistoryOnly       bool    `json:"historyOnly,omitempty"` // Retired round, no live account evidence for wallet actions.
 	RoundSlot         uint64  `json:"roundSlot"`
 	ShardID           uint8   `json:"shardId"`
 	Page              uint32  `json:"page"`
@@ -518,26 +546,40 @@ type EntryHistoryItem struct {
 	CreatedAt   int64   `json:"createdAt"`
 }
 
+// ReceiptTiming uses local clock readings after checking the public response
+// binding and immediately before writing the wallet row. Only successful
+// transactions expose these diagnostics. Older receipts have no timing data.
+type ReceiptTiming struct {
+	ObservedAtMs int64 `json:"observedAtMs"`
+	WriteAtMs    int64 `json:"writeAtMs"`
+}
+
 // ArchivedWalletRound mirrors one settled wallet round row returned by WEN's
 // wen-wallet-ledger/1 endpoint and durably cached in SQLite mining_wallet_ledger.
 type ArchivedWalletRound struct {
-	RoundSlot     uint64     `json:"roundSlot"`
-	Start         int64      `json:"start"`
-	Phase         string     `json:"phase,omitempty"`
-	WinningRange  *uint8     `json:"winningRange,omitempty"`
-	WinningLetter string     `json:"winningLetter,omitempty"`
-	MoveBps       int        `json:"moveBps"`
-	RangeInnerBps int        `json:"rangeInnerBps"`
-	RangeOuterBps int        `json:"rangeOuterBps"`
-	StakeSOL      float64    `json:"stakeSol"`
-	ReturnedSOL   float64    `json:"returnedSol"`
-	ExactStakeSOL float64    `json:"exactStakeSol,omitempty"`
-	SatAwarded    float64    `json:"satAwarded"`
-	BtcAwarded    float64    `json:"btcAwarded"`
-	Entries       int        `json:"entries"`
-	ExactHits     int        `json:"exactHits"`
-	FavoriteRange *uint8     `json:"favoriteRange,omitempty"`
-	RangeStakeSOL [5]float64 `json:"rangeStakeSol,omitempty"`
+	Timing               *ReceiptTiming `json:"receiptTiming,omitempty"`
+	CompletePrincipal    bool           `json:"completePrincipal"`
+	StakeLamports        string         `json:"stakeLamports,omitempty"`
+	ReturnedLamports     string         `json:"returnedLamports,omitempty"`
+	FallbackPaidLamports string         `json:"fallbackPaidLamports,omitempty"`
+	RangeStakeLamports   []string       `json:"rangeStakeLamports,omitempty"`
+	RoundSlot            uint64         `json:"roundSlot"`
+	Start                int64          `json:"start"`
+	Phase                string         `json:"phase,omitempty"`
+	WinningRange         *uint8         `json:"winningRange,omitempty"`
+	WinningLetter        string         `json:"winningLetter,omitempty"`
+	MoveBps              int            `json:"moveBps"`
+	RangeInnerBps        int            `json:"rangeInnerBps"`
+	RangeOuterBps        int            `json:"rangeOuterBps"`
+	StakeSOL             float64        `json:"stakeSol"`
+	ReturnedSOL          float64        `json:"returnedSol"`
+	ExactStakeSOL        float64        `json:"exactStakeSol,omitempty"`
+	SatAwarded           float64        `json:"satAwarded"`
+	BtcAwarded           float64        `json:"btcAwarded"`
+	Entries              int            `json:"entries"`
+	ExactHits            int            `json:"exactHits"`
+	FavoriteRange        *uint8         `json:"favoriteRange,omitempty"`
+	RangeStakeSOL        [5]float64     `json:"rangeStakeSol,omitempty"`
 }
 
 // JournalNoteRecord stores a user's persistent round note and setup tags in SQLite.
@@ -656,23 +698,28 @@ type SimulateResponse struct {
 
 // CommitRequest submits or simulates a commit into the active WEN mining round.
 type CommitRequest struct {
-	WalletID      string     `json:"walletId"`
-	Cluster       string     `json:"cluster,omitempty"`
-	AmountSOL     float64    `json:"amountSol"`
-	Selection     *uint8     `json:"selection,omitempty"` // explicit single bucket 0..4
-	BucketWeights *[5]uint16 `json:"bucketWeightsBps,omitempty"`
-	StrategyID    string     `json:"strategyId,omitempty"`
-	Curve         []float64  `json:"curve,omitempty"` // 80-bar curve if customized
-	ShardID       uint8      `json:"shardId"`
-	ExplicitShard bool       `json:"explicitShard,omitempty"`
-	Nonce         uint64     `json:"nonce,omitempty"`
-	SaltHex       string     `json:"saltHex,omitempty"`
-	SessionRef    uint64     `json:"sessionRef,omitempty"`
-	UseSession    bool       `json:"useSession,omitempty"`
-	Autonomous    bool       `json:"autonomous,omitempty"`
-	TaskID        string     `json:"taskId,omitempty"`
-	DryRunPreview bool       `json:"dryRunPreview,omitempty"`
-	ReviewID      string     `json:"reviewId,omitempty"`
+	taskActive        func() error
+	taskLimit         *TaskLimit
+	sessionPolicyHash string
+	sessionID         string
+	ExpectedRound     uint64     `json:"expectedRound,omitempty"`
+	WalletID          string     `json:"walletId"`
+	Cluster           string     `json:"cluster,omitempty"`
+	AmountSOL         float64    `json:"amountSol"`
+	Selection         *uint8     `json:"selection,omitempty"` // explicit single bucket 0..4
+	BucketWeights     *[5]uint16 `json:"bucketWeightsBps,omitempty"`
+	StrategyID        string     `json:"strategyId,omitempty"`
+	Curve             []float64  `json:"curve,omitempty"` // 80-bar curve if customized
+	ShardID           uint8      `json:"shardId"`
+	ExplicitShard     bool       `json:"explicitShard,omitempty"`
+	Nonce             uint64     `json:"nonce,omitempty"`
+	SaltHex           string     `json:"saltHex,omitempty"`
+	SessionRef        uint64     `json:"sessionRef,omitempty"`
+	UseSession        bool       `json:"useSession,omitempty"`
+	Autonomous        bool       `json:"autonomous,omitempty"`
+	TaskID            string     `json:"taskId,omitempty"`
+	DryRunPreview     bool       `json:"dryRunPreview,omitempty"`
+	ReviewID          string     `json:"reviewId,omitempty"`
 }
 
 // RevealItem describes one entry leg inside a batched RevealPageBatch (37) transaction.
@@ -834,6 +881,8 @@ type ReclaimRentRequest struct {
 
 // ManifestStatus summarizes the pinned offline-signed WEN WEN mining manifest inside fased-signer.
 type ManifestStatus struct {
+	MainnetLedgerID    string `json:"mainnetLedgerId,omitempty"`
+	MainnetELFSHA256   string `json:"mainnetElfSha256,omitempty"`
 	Pinned             bool   `json:"pinned"`
 	KeyID              string `json:"keyId,omitempty"`
 	Sequence           uint64 `json:"sequence"`
@@ -946,6 +995,7 @@ type MiningLifecycleStatus struct {
 // StopPreflightStatus inventories every open commitment, reward, nonce, or stake
 // before allowing complete mining & price-recorder shutdown.
 type StopPreflightStatus struct {
+	VerificationPending      bool     `json:"verificationPending,omitempty"`
 	Cluster                  string   `json:"cluster"`
 	WalletID                 string   `json:"walletId,omitempty"`
 	ActiveSessions           int      `json:"activeSessions"`
@@ -987,6 +1037,7 @@ type WalletRemovalPreflight struct {
 	SolLamports              uint64   `json:"solLamports,string"`
 	TokenCount               int      `json:"tokenCount"`
 	CanArchive               bool     `json:"canArchive"`
+	BalanceVerified          bool     `json:"balanceVerified"`
 	CanDelete                bool     `json:"canDelete"`
 	BlockingReasons          []string `json:"blockingReasons"`
 	DeleteBlockingReasons    []string `json:"deleteBlockingReasons"`
@@ -1043,6 +1094,7 @@ type RPCTestResult struct {
 
 // MiningStatus bundles active cluster posture, round telemetry, streak, presets, and sessions.
 type MiningStatus struct {
+	VerifiedWalletID    string                `json:"verifiedWalletId,omitempty"`
 	Cluster             string                `json:"cluster"`
 	DevnetProfile       string                `json:"devnetProfile,omitempty"`
 	UsingPublicFallback bool                  `json:"usingPublicFallback,omitempty"`

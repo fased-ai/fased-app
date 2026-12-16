@@ -1,4 +1,27 @@
+import { ChartBrand } from "../../components/trade/ChartChrome";
+import "../TradeWorkspace.css";
+import { ChartIcon } from "./MineChartIcon";
 import {
+  aggregateTenMin,
+  miningPulse,
+  buildRenkoBars,
+  findBarTime,
+} from "./mine-chart-bars";
+import {
+  computeEma,
+  computeVwap,
+  computeRsi,
+  computeBollinger,
+} from "./mine-studio-plots";
+import { liveMiningQuote, snapMiningPrice } from "./mine-format";
+import {
+  livePositionExample,
+  priceRange,
+  type PricedEntry,
+} from "../../vendor/wen-mining/retail-priced-round.mjs";
+import {
+  lazy,
+  Suspense,
   memo,
   useEffect,
   useMemo,
@@ -16,14 +39,12 @@ import {
   HistogramSeries,
   LineSeries,
   LineStyle,
+  PriceScaleMode,
   createChart,
-  createSeriesMarkers,
   type AutoscaleInfoProvider,
   type IChartApi,
   type IPriceLine,
   type ISeriesApi,
-  type ISeriesMarkersPluginApi,
-  type SeriesMarker,
   type Time,
   type UTCTimestamp,
 } from "lightweight-charts";
@@ -50,6 +71,7 @@ import {
   formatRoundPhaseLabel,
   resolveEffectiveEndsAtSec,
   resolveRoundPhaseCountdown,
+  roundEntryHint,
   useRoundCountdownSec,
 } from "./RoundCountdown";
 
@@ -87,13 +109,16 @@ export interface FocusedMarketRound {
 }
 
 export interface UserChartMarker {
+  pricedEntries?: readonly PricedEntry[];
   time: number;
   roundSlot: number;
-  kind: "live" | "queued" | "settled" | "active" | "planned";
+  kind: "live" | "settling" | "queued" | "settled" | "active" | "planned";
   settled?: boolean;
   hasUnclaimed?: boolean;
   committedSol?: string | null;
   solReturned?: string | null;
+  fallbackSol?: string | null;
+  changeBeforeFees?: string | null;
   satAwarded?: string | null;
   btcAwarded?: string | null;
   ranges?: number[];
@@ -143,7 +168,13 @@ interface TenMinOutcome {
 
 const CHART_PREFS_KEY = "fased:mine:chart-prefs-v1";
 
+type MineScale = "normal" | "log" | "pct";
 interface StoredChartPrefs {
+  scale?: MineScale;
+  grid?: boolean;
+  watermark?: boolean;
+  positions?: boolean;
+  snap?: boolean;
   styleMode?: ChartStyleMode;
   lookback?: number;
   showRanges?: boolean;
@@ -175,7 +206,10 @@ function loadStoredChartPrefs(): StoredChartPrefs {
   }
 }
 
+const MineTradeChart = lazy(() => import("./MineTradeChart"));
 export interface MineMarketChartProps {
+  tileId?: string;
+  onChartNotice?: (message: string) => void;
   candles: CandleBar[];
   tenMinCandles?: CandleBar[];
   interval: ChartInterval;
@@ -480,7 +514,7 @@ export const MineRoundHeaderPill = memo(function MineRoundHeaderPill({
       aria-label={`${roundLabel} ${timerText}`}
       title={
         showLiveRace && entrySlot != null
-          ? `10m BTC round #${liveRaceSlot} (Entry open for #${entrySlot})`
+          ? `10m BTC round #${liveRaceSlot} (${roundEntryHint(phase, liveCountdownSec, entrySlot)})`
           : undefined
       }
     >
@@ -502,478 +536,6 @@ export const MineRoundHeaderPill = memo(function MineRoundHeaderPill({
     </span>
   );
 });
-
-function ChartIcon({
-  kind,
-}: {
-  kind: "fx" | "reset" | "expand" | "collapse" | ChartStyleMode;
-}) {
-  if (kind === "expand") {
-    return (
-      <svg
-        className="rmc-ico"
-        viewBox="0 0 16 16"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden="true"
-      >
-        <path d="M9.5 2.5h4v4M13.5 2.5L9 7M6.5 13.5h-4v-4M2.5 13.5L7 9" />
-      </svg>
-    );
-  }
-  if (kind === "collapse") {
-    return (
-      <svg
-        className="rmc-ico"
-        viewBox="0 0 16 16"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden="true"
-      >
-        <path d="M9 7h4V3M13.5 2.5L9 7M7 9H3v4M2.5 13.5L7 9" />
-      </svg>
-    );
-  }
-  if (kind === "fx") {
-    return (
-      <svg
-        className="rmc-ico"
-        viewBox="0 0 16 16"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden="true"
-      >
-        <path d="M2.5 11.5L6 7.5l3 2.5 4.5-5.5" />
-        <path d="M10.5 4.5h3v3" />
-      </svg>
-    );
-  }
-  if (kind === "reset") {
-    return (
-      <svg
-        className="rmc-ico"
-        viewBox="0 0 16 16"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden="true"
-      >
-        <path d="M3 8a5 5 0 1 1 1.4 3.5" />
-        <path d="M3 4.5V8h3.5" />
-      </svg>
-    );
-  }
-  if (kind === "line") {
-    return (
-      <svg
-        className="rmc-ico"
-        viewBox="0 0 16 16"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden="true"
-      >
-        <path d="M2 11.5l3.5-4 3 2.5L14 4" />
-      </svg>
-    );
-  }
-  if (kind === "baseline") {
-    return (
-      <svg
-        className="rmc-ico"
-        viewBox="0 0 16 16"
-        fill="none"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden="true"
-      >
-        <line
-          x1="2"
-          y1="8.5"
-          x2="14"
-          y2="8.5"
-          stroke="currentColor"
-          strokeDasharray="2 2"
-          opacity="0.65"
-        />
-        <path d="M2 11l3-4 2.5 2L11 4.5 14 7" stroke="#2FB88C" />
-      </svg>
-    );
-  }
-  if (kind === "bars") {
-    return (
-      <svg
-        className="rmc-ico"
-        viewBox="0 0 16 16"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.4"
-        strokeLinecap="round"
-        aria-hidden="true"
-      >
-        <path d="M5 3v10M3.2 6H5M5 10h1.8M11 2.5v11M9.2 9.5H11M11 5.5h1.8" />
-      </svg>
-    );
-  }
-  if (kind === "renko") {
-    return (
-      <svg
-        className="rmc-ico"
-        viewBox="0 0 16 16"
-        fill="none"
-        strokeWidth="1.2"
-        aria-hidden="true"
-      >
-        <rect x="2" y="9" width="3.5" height="3.5" rx="0.5" fill="#E0566F" />
-        <rect x="6" y="6" width="3.5" height="3.5" rx="0.5" fill="#2FB88C" />
-        <rect x="10" y="3" width="3.5" height="3.5" rx="0.5" fill="#33A9B8" />
-      </svg>
-    );
-  }
-  if (kind === "pulse") {
-    return (
-      <svg
-        className="rmc-ico"
-        viewBox="0 0 16 16"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-        aria-hidden="true"
-      >
-        <path d="M3 13V9M6.3 13V5.5M9.7 13V3.5M13 13V7.5" />
-      </svg>
-    );
-  }
-  if (kind === "technicals") {
-    return (
-      <svg
-        className="rmc-ico"
-        viewBox="0 0 16 16"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        aria-hidden="true"
-      >
-        <path d="M2.5 11.5a5.5 5.5 0 0 1 11 0" />
-        <path d="M8 11.5L10.8 7" />
-        <circle cx="8" cy="11.5" r="1.1" fill="currentColor" stroke="none" />
-      </svg>
-    );
-  }
-  if (kind === "hollow") {
-    return (
-      <svg
-        className="rmc-ico"
-        viewBox="0 0 16 16"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.4"
-        strokeLinecap="round"
-        aria-hidden="true"
-      >
-        <path d="M5 2.5v2M5 10.5v3M11 3.5v2M11 11.5v2" />
-        <rect x="3.5" y="4.5" width="3" height="6" rx="0.5" />
-        <rect
-          x="9.5"
-          y="5.5"
-          width="3"
-          height="6"
-          rx="0.5"
-          fill="currentColor"
-        />
-      </svg>
-    );
-  }
-  if (kind === "rounds") {
-    return (
-      <svg
-        className="rmc-ico"
-        viewBox="0 0 16 16"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.4"
-        strokeLinecap="round"
-        aria-hidden="true"
-      >
-        <rect
-          x="2.5"
-          y="4"
-          width="3"
-          height="8"
-          rx="0.7"
-          fill="#E0566F"
-          stroke="#E0566F"
-        />
-        <rect
-          x="6.5"
-          y="6"
-          width="3"
-          height="5"
-          rx="0.7"
-          fill="#6F7889"
-          stroke="#6F7889"
-        />
-        <rect
-          x="10.5"
-          y="3"
-          width="3"
-          height="9"
-          rx="0.7"
-          fill="#2FB88C"
-          stroke="#2FB88C"
-        />
-      </svg>
-    );
-  }
-  return (
-    <svg
-      className="rmc-ico"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.4"
-      strokeLinecap="round"
-      aria-hidden="true"
-    >
-      <path d="M5 2v2.5M5 10.5V14M11 3v2M11 11v3" />
-      <rect x="3.5" y="4.5" width="3" height="6" rx="0.5" fill="currentColor" />
-      <rect
-        x="9.5"
-        y="5.5"
-        width="3"
-        height="6"
-        rx="0.5"
-        fill={kind === "ha" ? "#2FB88C" : "none"}
-      />
-    </svg>
-  );
-}
-
-function aggregateTenMin(bars: readonly CandleBar[]): CandleBar[] {
-  const buckets = new Map<number, CandleBar>();
-  for (const b of bars) {
-    const slot = Math.floor(b.time / 600) * 600;
-    const vol = Number.isFinite(b.volume) && b.volume > 0 ? b.volume : 0;
-    const prev = buckets.get(slot);
-    if (!prev) {
-      buckets.set(slot, {
-        time: slot,
-        open: b.open,
-        high: b.high,
-        low: b.low,
-        close: b.close,
-        volume: vol,
-      });
-    } else {
-      prev.high = Math.max(prev.high, b.high);
-      prev.low = Math.min(prev.low, b.low);
-      prev.close = b.close;
-      prev.volume += vol;
-    }
-  }
-  return [...buckets.values()].sort((a, b) => a.time - b.time);
-}
-
-/** Synthesize fixed 0.05% Renko bricks matching WEN's B/C/D range boundary step. */
-function buildRenkoBars(
-  bars: readonly CandleBar[],
-  brickPct = 0.0005,
-): CandleBar[] {
-  if (bars.length < 2) return [...bars];
-  const out: CandleBar[] = [];
-  let ref = bars[0].close;
-  let brickSize = Math.max(1e-6, ref * brickPct);
-  let lastTime = 0;
-  let accVol = 0;
-
-  for (const b of bars) {
-    accVol += Number.isFinite(b.volume) && b.volume > 0 ? b.volume : 0;
-    brickSize = Math.max(1e-6, ref * brickPct);
-    let steps = 0;
-    while (b.close >= ref + brickSize && steps < 12) {
-      const open = ref;
-      const close = ref + brickSize;
-      const t = b.time > lastTime ? b.time : lastTime + 1;
-      lastTime = t;
-      out.push({
-        time: t,
-        open,
-        high: close,
-        low: open,
-        close,
-        volume: steps === 0 ? accVol : 0,
-      });
-      accVol = 0;
-      ref = close;
-      brickSize = Math.max(1e-6, ref * brickPct);
-      steps++;
-    }
-    while (b.close <= ref - brickSize && steps < 12) {
-      const open = ref;
-      const close = ref - brickSize;
-      const t = b.time > lastTime ? b.time : lastTime + 1;
-      lastTime = t;
-      out.push({
-        time: t,
-        open,
-        high: open,
-        low: close,
-        close,
-        volume: steps === 0 ? accVol : 0,
-      });
-      accVol = 0;
-      ref = close;
-      brickSize = Math.max(1e-6, ref * brickPct);
-      steps++;
-    }
-  }
-  return out.length >= 2 ? out : [...bars];
-}
-
-function findBarTime(
-  visibleTimes: readonly number[],
-  targetSec: number,
-  maxDriftSec: number,
-): number | null {
-  if (!visibleTimes.length) return null;
-  let lo = 0;
-  let hi = visibleTimes.length - 1;
-  let best = 0;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (visibleTimes[mid] <= targetSec) {
-      best = mid;
-      lo = mid + 1;
-    } else {
-      hi = mid - 1;
-    }
-  }
-  let candidate = visibleTimes[best];
-  if (
-    best + 1 < visibleTimes.length &&
-    Math.abs(visibleTimes[best + 1] - targetSec) <
-      Math.abs(candidate - targetSec)
-  ) {
-    candidate = visibleTimes[best + 1];
-  }
-  return Math.abs(candidate - targetSec) <= maxDriftSec ? candidate : null;
-}
-
-function computeEma(
-  bars: readonly CandleBar[],
-  period: number,
-): Array<{ time: UTCTimestamp; value: number }> {
-  if (bars.length < 2) return [];
-  const k = 2 / (period + 1);
-  let ema = bars[0].close;
-  const out: Array<{ time: UTCTimestamp; value: number }> = [];
-  for (let i = 0; i < bars.length; i++) {
-    ema = i === 0 ? bars[i].close : bars[i].close * k + ema * (1 - k);
-    out.push({ time: bars[i].time as UTCTimestamp, value: ema });
-  }
-  return out;
-}
-
-function computeBollinger(bars: readonly CandleBar[], period = 20, mult = 2) {
-  const upper: Array<{ time: UTCTimestamp; value: number }> = [];
-  const basis: Array<{ time: UTCTimestamp; value: number }> = [];
-  const lower: Array<{ time: UTCTimestamp; value: number }> = [];
-  if (bars.length < period) return { upper, basis, lower };
-  for (let i = period - 1; i < bars.length; i++) {
-    let sum = 0;
-    for (let j = i - period + 1; j <= i; j++) sum += bars[j].close;
-    const mean = sum / period;
-    let sq = 0;
-    for (let j = i - period + 1; j <= i; j++) {
-      const d = bars[j].close - mean;
-      sq += d * d;
-    }
-    const std = Math.sqrt(sq / period);
-    const t = bars[i].time as UTCTimestamp;
-    basis.push({ time: t, value: mean });
-    upper.push({ time: t, value: mean + mult * std });
-    lower.push({ time: t, value: mean - mult * std });
-  }
-  return { upper, basis, lower };
-}
-
-function computeVwap(
-  bars: readonly CandleBar[],
-): Array<{ time: UTCTimestamp; value: number }> {
-  if (bars.length < 2) return [];
-  let cumPV = 0;
-  let cumV = 0;
-  let currentDay = -1;
-  const out: Array<{ time: UTCTimestamp; value: number }> = [];
-  for (const b of bars) {
-    const day = Math.floor(b.time / 86400);
-    if (day !== currentDay) {
-      currentDay = day;
-      cumPV = 0;
-      cumV = 0;
-    }
-    const typical = (b.high + b.low + b.close) / 3;
-    const vol = Number.isFinite(b.volume) && b.volume > 0 ? b.volume : 1;
-    cumPV += typical * vol;
-    cumV += vol;
-    out.push({
-      time: b.time as UTCTimestamp,
-      value: cumV > 0 ? cumPV / cumV : typical,
-    });
-  }
-  return out;
-}
-
-function computeRsi(
-  bars: readonly CandleBar[],
-  period = 14,
-): Array<{ time: UTCTimestamp; value: number }> {
-  if (bars.length <= period) return [];
-  let gainSum = 0;
-  let lossSum = 0;
-  for (let i = 1; i <= period; i++) {
-    const diff = bars[i].close - bars[i - 1].close;
-    if (diff >= 0) gainSum += diff;
-    else lossSum -= diff;
-  }
-  let avgGain = gainSum / period;
-  let avgLoss = lossSum / period;
-  const out: Array<{ time: UTCTimestamp; value: number }> = [];
-  const calc = (g: number, l: number) =>
-    l === 0 ? (g === 0 ? 50 : 100) : 100 - 100 / (1 + g / l);
-  out.push({
-    time: bars[period].time as UTCTimestamp,
-    value: calc(avgGain, avgLoss),
-  });
-  for (let i = period + 1; i < bars.length; i++) {
-    const diff = bars[i].close - bars[i - 1].close;
-    const g = diff > 0 ? diff : 0;
-    const l = diff < 0 ? -diff : 0;
-    avgGain = (avgGain * (period - 1) + g) / period;
-    avgLoss = (avgLoss * (period - 1) + l) / period;
-    out.push({
-      time: bars[i].time as UTCTimestamp,
-      value: calc(avgGain, avgLoss),
-    });
-  }
-  return out;
-}
 
 function readChartTheme() {
   const isLight =
@@ -1074,33 +636,14 @@ function formatUsdShort(p: number): string {
   return `$${p.toLocaleString(undefined, { maximumFractionDigits: 1 })}`;
 }
 
-function estimateLiveReturnSol(
-  rangeSol: readonly (string | null)[] | undefined,
-  winRange: number | null,
-): { sol: string; pct: string } | null {
-  if (!rangeSol || rangeSol.length !== 5 || winRange === null) return null;
-  let total = 0;
-  let est = 0;
-  for (let i = 0; i < 5; i++) {
-    const v = Number(String(rangeSol[i] ?? "0").replace(/,/g, ""));
-    if (!Number.isFinite(v) || v <= 0) continue;
-    total += v;
-    const dist = Math.abs(i - winRange);
-    est += v * (dist === 0 ? 0.995 : dist === 1 ? 0.925 : 0.9);
-  }
-  if (total <= 0) return null;
-  return {
-    sol: est >= 1 ? est.toFixed(3) : est.toFixed(4),
-    pct: `${((est / total) * 100).toFixed(1)}%`,
-  };
-}
-
 interface TradingViewCanvasProps {
   bars: readonly CandleBar[];
   tab: TvMainTab;
   candleMode: TvCandleMode;
   interval: ChartInterval;
   roundOpenPrice?: number | null;
+  liveOpen: number | null;
+  liveQuote: number | null;
   rangeInnerBps: number;
   rangeOuterBps: number;
   showRangeLines: boolean;
@@ -1117,7 +660,14 @@ interface TradingViewCanvasProps {
   showRangeProb: boolean;
   avgMoveBps10m: number | null;
   resetSeq: number;
+  scale: MineScale;
+  grid: boolean;
+  watermark: boolean;
+  snap: boolean;
+  windowRequest: { seconds: number } | null;
+  liveEndsAt?: number;
   roundOutcomes: readonly TenMinOutcome[];
+  inspectedTime: number | null;
   focusRange: {
     roundSlot: number;
     startSec: number;
@@ -1162,6 +712,8 @@ function TradingViewCanvas({
   candleMode,
   interval,
   roundOpenPrice = null,
+  liveOpen,
+  liveQuote,
   rangeInnerBps,
   rangeOuterBps,
   showRangeLines,
@@ -1178,7 +730,14 @@ function TradingViewCanvas({
   showRangeProb,
   avgMoveBps10m,
   resetSeq,
+  scale,
+  grid,
+  watermark,
+  snap,
+  windowRequest,
+  liveEndsAt,
   roundOutcomes,
+  inspectedTime,
   focusRange,
   highlightRange,
   onClearFocus,
@@ -1225,7 +784,6 @@ function TradingViewCanvas({
   const macdLineRef = useRef<ISeriesApi<"Line"> | null>(null);
   const macdSigRef = useRef<ISeriesApi<"Line"> | null>(null);
   const macdHistRef = useRef<ISeriesApi<"Histogram"> | null>(null);
-  const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const priceLinesRef = useRef<IPriceLine[]>([]);
   const autoscaleBoundsRef = useRef<{ min: number; max: number } | null>(null);
   const expandRangeAutoscale = useRef<AutoscaleInfoProvider>((original) => {
@@ -1983,10 +1541,6 @@ function TradingViewCanvas({
         chart.timeScale().unsubscribeVisibleLogicalRangeChange(handleRangeSync);
       } catch {}
       try {
-        markersPluginRef.current?.detach();
-      } catch {}
-      markersPluginRef.current = null;
-      try {
         chart.remove();
       } catch {}
       chartRef.current = null;
@@ -2190,12 +1744,6 @@ function TradingViewCanvas({
     let seriesRecreated = false;
     if (seriesKindRef.current !== desiredKind) {
       seriesRecreated = true;
-      if (markersPluginRef.current) {
-        try {
-          markersPluginRef.current.detach();
-        } catch {}
-        markersPluginRef.current = null;
-      }
       if (seriesRef.current) {
         try {
           chart.removeSeries(seriesRef.current);
@@ -2378,82 +1926,6 @@ function TradingViewCanvas({
       len: mainData.length,
       indSig,
     };
-
-    // Combined markers: 10m Round Outcomes (aboveBar) + User rounds (belowBar)
-    const visibleTimes = mainData.map((d) => Number(d.time));
-    const stepSec =
-      tab === "Candles" && candleMode === "rounds"
-        ? 600
-        : INTERVAL_SECONDS[interval];
-    const mappedMarkers: SeriesMarker<Time>[] = [];
-
-    if (visibleTimes.length > 0 && candleMode !== "renko") {
-      const firstT = visibleTimes[0];
-      const lastT = visibleTimes[visibleTimes.length - 1];
-
-      if (
-        showOutcomes &&
-        interval !== "1h" &&
-        interval !== "1d" &&
-        roundOutcomes.length > 0
-      ) {
-        const seenOutcomeBars = new Set<number>();
-        for (const r of roundOutcomes) {
-          if (r.startSec < firstT - 600 || r.startSec > lastT + 600) continue;
-          const barTime = findBarTime(
-            visibleTimes,
-            r.startSec,
-            Math.max(stepSec, 300),
-          );
-          if (barTime === null || seenOutcomeBars.has(barTime)) continue;
-          seenOutcomeBars.add(barTime);
-          const isFocused = Boolean(
-            focusRange && focusRange.startSec === r.startSec,
-          );
-          mappedMarkers.push({
-            time: barTime as UTCTimestamp,
-            position: "aboveBar",
-            color: isFocused
-              ? readChartTheme().strong
-              : (RANGE_SPECTRUM_COLORS[r.range] ?? "#6F7889"),
-            shape: isFocused ? "arrowDown" : "circle",
-            text: isFocused
-              ? `${r.letter} (${r.moveBps >= 0 ? "+" : ""}${(r.moveBps / 100).toFixed(2)}%)`
-              : r.letter,
-            size: isFocused ? 1 : 0.7,
-          });
-        }
-      } else if (focusRange) {
-        const barTime = findBarTime(
-          visibleTimes,
-          focusRange.startSec,
-          Math.max(stepSec, 600),
-        );
-        if (barTime !== null) {
-          mappedMarkers.push({
-            time: barTime as UTCTimestamp,
-            position: "aboveBar",
-            color:
-              RANGE_SPECTRUM_COLORS[focusRange.range] ??
-              readChartTheme().strong,
-            shape: "arrowDown",
-            text: `${focusRange.letter} (${focusRange.moveBps >= 0 ? "+" : ""}${(focusRange.moveBps / 100).toFixed(2)}%)`,
-            size: 1,
-          });
-        }
-      }
-
-      // User positions now render in coordinate-synced Perp-Order-Style `.rmc-pos-layer`
-    }
-
-    mappedMarkers.sort((a, b) => Number(a.time) - Number(b.time));
-    try {
-      if (!markersPluginRef.current) {
-        markersPluginRef.current = createSeriesMarkers(series, mappedMarkers);
-      } else {
-        markersPluginRef.current.setMarkers(mappedMarkers);
-      }
-    } catch {}
 
     const fitKey = `${tab}:${candleMode}:${interval}`;
     const count = mainData.length;
@@ -2746,6 +2218,46 @@ function TradingViewCanvas({
     drawings.alerts,
   ]);
 
+  useEffect(() => {
+    chartRef.current?.applyOptions({
+      grid: { vertLines: { visible: grid }, horzLines: { visible: grid } },
+    });
+  }, [grid, tab, candleMode]);
+
+  useEffect(() => {
+    const mode =
+      scale === "log"
+        ? PriceScaleMode.Logarithmic
+        : scale === "pct"
+          ? PriceScaleMode.Percentage
+          : PriceScaleMode.Normal;
+    chartRef.current
+      ?.priceScale("right")
+      .applyOptions({ mode, autoScale: true });
+  }, [scale, tab, candleMode]);
+
+  // A window is a single navigation request. Live candles should not reset manual pans.
+  const lastWindow = useRef(windowRequest);
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || !windowRequest || lastWindow.current === windowRequest)
+      return;
+    lastWindow.current = windowRequest;
+    const data = tab === "Candles" ? prepared.candleData : prepared.lineData;
+    if (!data.length) return;
+    const axis = chart.timeScale();
+    if (!windowRequest.seconds) {
+      axis.fitContent();
+      return;
+    }
+    const start = Number(data[data.length - 1].time) - windowRequest.seconds;
+    const first = data.findIndex((b) => Number(b.time) >= start);
+    axis.setVisibleLogicalRange({
+      from: Math.max(0, first),
+      to: data.length + 1,
+    });
+  }, [prepared, tab, windowRequest]);
+
   // Reset chart view (zoom, pan, vertical auto-scale) without wiping style/indicators
   useEffect(() => {
     const chart = chartRef.current;
@@ -2862,27 +2374,23 @@ function TradingViewCanvas({
     onPriceAlertTriggered,
   ]);
 
-  const outcomeByStart = useMemo(() => {
-    const map = new Map<number, TenMinOutcome>();
-    for (const oc of roundOutcomes) map.set(oc.startSec, oc);
-    return map;
-  }, [roundOutcomes]);
-
   const rangeProbs = useMemo(() => {
-    if (!showRangeProb) return null;
-    const remSec = 600 - (Math.floor(Date.now() / 1000) % 600);
+    if (!showRangeProb || !liveOpen || !liveQuote || !liveEndsAt) return null;
+    const remainingSec = liveEndsAt - Math.floor(Date.now() / 1000);
+    if (remainingSec <= 0 || remainingSec > 600) return null;
     return computeRangeProbabilities({
-      openPrice: anchorOpenPrice,
-      currentPrice,
-      remainingSec: remSec,
+      openPrice: liveOpen,
+      currentPrice: liveQuote,
+      remainingSec,
       bars: prepared.rawBars,
       innerBps: rangeInnerBps,
       outerBps: rangeOuterBps,
     });
   }, [
     showRangeProb,
-    anchorOpenPrice,
-    currentPrice,
+    liveOpen,
+    liveQuote,
+    liveEndsAt,
     prepared.rawBars,
     rangeInnerBps,
     rangeOuterBps,
@@ -2920,6 +2428,18 @@ function TradingViewCanvas({
       Array.isArray(allocationWeights) &&
       allocationWeights.length === 5,
     );
+    type Badge = {
+      x: number;
+      round: Pick<
+        TenMinOutcome,
+        "startSec" | "endSec" | "letter" | "range" | "moveBps"
+      >;
+      selected: boolean;
+    };
+    const outcomesVisible =
+      candleMode !== "renko" &&
+      ((showOutcomes && effectiveStepSec <= 600 && roundOutcomes.length > 0) ||
+        !!focusRange);
     const hasDrawings =
       drawings.trendlines.length > 0 ||
       drawings.alerts.length > 0 ||
@@ -2929,10 +2449,14 @@ function TradingViewCanvas({
       !chart ||
       !series ||
       !host ||
-      (!userMarkers.length && !hasPreview && !hasDrawings) ||
+      (!outcomesVisible &&
+        !userMarkers.length &&
+        !hasPreview &&
+        !hasDrawings) ||
       !prepared.rawBars.length
     ) {
       return {
+        badges: [] as Badge[],
         plotW: 0,
         plotH: 0,
         priceScaleW: 66,
@@ -3066,6 +2590,35 @@ function TradingViewCanvas({
       return null;
     };
 
+    const badges: Badge[] = [];
+    if (outcomesVisible) {
+      const candidates: Badge["round"][] =
+        showOutcomes && stepSec <= 600 ? [...roundOutcomes].reverse() : [];
+      if (focusRange) candidates.unshift(focusRange);
+      for (const round of candidates) {
+        if (round.startSec < visibleTimes[0] || round.startSec > lastVisibleT)
+          continue;
+        const x = projectTime(round.startSec);
+        if (
+          x == null ||
+          x < 14 ||
+          x > plotW - 14 ||
+          badges.some((b) => Math.abs(b.x - x) < 29)
+        )
+          continue;
+        badges.push({
+          x,
+          round,
+          selected:
+            round.startSec === focusRange?.startSec ||
+            (inspectedTime != null &&
+              inspectedTime >= round.startSec &&
+              inspectedTime < round.endSec),
+        });
+      }
+      badges.sort((a, b) => a.x - b.x);
+    }
+
     const projectPrice = (p: number): number | null => {
       try {
         const y = series.priceToCoordinate(p);
@@ -3076,7 +2629,6 @@ function TradingViewCanvas({
     };
 
     const resolveRoundPrices = (m: UserChartMarker) => {
-      const oc = outcomeByStart.get(m.time);
       const isLive =
         m.kind === "live" ||
         (m.kind === "active" &&
@@ -3085,25 +2637,23 @@ function TradingViewCanvas({
       const barAtStart = prepared.rawBars.find(
         (b) => b.time >= m.time && b.time < m.time + 600,
       );
-      const openP =
-        m.openPrice ??
-        (isLive ? anchorOpenPrice : null) ??
-        oc?.open ??
-        barAtStart?.open ??
-        null;
-      const closeP =
-        m.closePrice ?? (isLive ? currentPrice : null) ?? oc?.close ?? null;
+      const openP = m.openPrice ?? (isLive ? liveOpen : null);
+      const closeP = isLive
+        ? liveQuote
+        : m.kind === "settling"
+          ? null
+          : (m.closePrice ?? null);
       const inBps = m.innerBps ?? rangeInnerBps;
       const outBps = m.outerBps ?? rangeOuterBps;
       const moveBps =
         openP && closeP && openP > 0
-          ? Math.round(((closeP - openP) / openP) * 10_000)
-          : (oc?.moveBps ?? null);
+          ? ((closeP - openP) / openP) * 10000
+          : null;
       const winRange =
-        m.winningRange ??
-        (moveBps !== null
-          ? classifyMoveBps(moveBps, inBps, outBps)
-          : (oc?.range ?? null));
+        m.kind === "settling"
+          ? null
+          : ((!isLive ? m.winningRange : null) ??
+            priceRange(openP, closeP, inBps, outBps));
       let minLow = barAtStart?.low ?? openP ?? null;
       for (const b of prepared.rawBars) {
         if (b.time >= m.time && b.time < m.time + 600) {
@@ -3486,6 +3036,7 @@ function TradingViewCanvas({
 
     const sortedQueued = queuedAll.sort((a, b) => a.time - b.time);
     return {
+      badges,
       plotW,
       plotH,
       priceScaleW,
@@ -3501,15 +3052,20 @@ function TradingViewCanvas({
     };
   }, [
     overlayTick,
+    showOutcomes,
+    roundOutcomes,
+    focusRange,
+    inspectedTime,
+    candleMode,
     userMarkers,
     prepared.rawBars,
     prepared.candleData,
     prepared.lineData,
     anchorOpenPrice,
-    currentPrice,
+    liveOpen,
+    liveQuote,
     rangeInnerBps,
     rangeOuterBps,
-    outcomeByStart,
     effectiveStepSec,
     interval,
     tab,
@@ -3536,7 +3092,6 @@ function TradingViewCanvas({
 
   const inspectedDetails = useMemo(() => {
     if (!inspectedMarker) return null;
-    const oc = outcomeByStart.get(inspectedMarker.time);
     const isLive =
       inspectedMarker.kind === "live" ||
       (inspectedMarker.kind === "active" &&
@@ -3546,32 +3101,21 @@ function TradingViewCanvas({
       inspectedMarker.kind === "queued" ||
       (inspectedMarker.kind === "active" && inspectedMarker.time > lastBarSec);
     const isPlanned = inspectedMarker.kind === "planned";
-    const barAtStart = prepared.rawBars.find(
-      (b) =>
-        b.time >= inspectedMarker.time && b.time < inspectedMarker.time + 600,
-    );
-    const openP =
-      inspectedMarker.openPrice ??
-      (isLive ? anchorOpenPrice : null) ??
-      oc?.open ??
-      barAtStart?.open ??
-      null;
-    const closeP =
-      inspectedMarker.closePrice ??
-      (isLive ? currentPrice : null) ??
-      oc?.close ??
-      null;
+    const openP = inspectedMarker.openPrice ?? (isLive ? liveOpen : null);
+    const closeP = isLive
+      ? liveQuote
+      : inspectedMarker.kind === "settling"
+        ? null
+        : (inspectedMarker.closePrice ?? null);
     const inBps = inspectedMarker.innerBps ?? rangeInnerBps;
     const outBps = inspectedMarker.outerBps ?? rangeOuterBps;
     const moveBps =
-      openP && closeP && openP > 0
-        ? Math.round(((closeP - openP) / openP) * 10_000)
-        : (oc?.moveBps ?? null);
+      openP && closeP && openP > 0 ? ((closeP - openP) / openP) * 10000 : null;
     const winRange =
-      inspectedMarker.winningRange ??
-      (moveBps !== null
-        ? classifyMoveBps(moveBps, inBps, outBps)
-        : (oc?.range ?? null));
+      inspectedMarker.kind === "settling"
+        ? null
+        : ((!isLive ? inspectedMarker.winningRange : null) ??
+          priceRange(openP, closeP, inBps, outBps));
     const inRange =
       winRange !== null &&
       inspectedMarker.ranges &&
@@ -3579,7 +3123,13 @@ function TradingViewCanvas({
         ? inspectedMarker.ranges.includes(winRange)
         : null;
     const estLive = isLive
-      ? estimateLiveReturnSol(inspectedMarker.rangeSol, winRange)
+      ? livePositionExample(
+          inspectedMarker.pricedEntries,
+          inBps,
+          outBps,
+          openP,
+          liveQuote,
+        )
       : null;
     const retPct = (() => {
       if (!inspectedMarker.committedSol || !inspectedMarker.solReturned) {
@@ -3604,11 +3154,11 @@ function TradingViewCanvas({
     };
   }, [
     inspectedMarker,
-    outcomeByStart,
     lastBarSec,
     prepared.rawBars,
     anchorOpenPrice,
-    currentPrice,
+    liveOpen,
+    liveQuote,
     rangeInnerBps,
     rangeOuterBps,
   ]);
@@ -3638,6 +3188,10 @@ function TradingViewCanvas({
       const rawT = chart.timeScale().coordinateToTime(x);
       if (typeof rawT === "number" && Number.isFinite(rawT)) tSec = rawT;
     } catch {}
+    if (snap && activeTool === "trendline" && p !== null && tSec !== null) {
+      const bar = prepared.rawBars.find((b) => b.time === tSec);
+      p = snapMiningPrice(p, bar, (price) => series.priceToCoordinate(price));
+    }
     return { x, y, p, tSec };
   };
 
@@ -3972,6 +3526,9 @@ function TradingViewCanvas({
           ))}
         </div>
       )}
+      {watermark && (
+        <ChartBrand tileId="mine-rounds" placement="right" opacity={18} />
+      )}
       <div
         ref={hostRef}
         className="rmc-tv-canvas"
@@ -3984,6 +3541,30 @@ function TradingViewCanvas({
           style={{ width: overlayModel.plotW, height: overlayModel.plotH }}
           aria-label="Mining round positions"
         >
+          {!activeTool &&
+            overlayModel.badges.map(({ x, round, selected }) => {
+              const title = `${formatClockHHMM(round.startSec)} · ${round.letter} · ${round.moveBps >= 0 ? "+" : ""}${(round.moveBps / 100).toFixed(2)}%`;
+              return (
+                <button
+                  type="button"
+                  key={round.startSec}
+                  className="rmc-outcome-badge"
+                  style={{
+                    left: x,
+                    boxShadow: `inset 0 -2px ${RANGE_SPECTRUM_COLORS[round.range]}`,
+                  }}
+                  title={title}
+                  aria-label={title}
+                  aria-pressed={selected}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onClickOutcomeTime?.(round.startSec);
+                  }}
+                >
+                  {round.letter}
+                </button>
+              );
+            })}
           {(overlayModel.bands.length > 0 ||
             overlayModel.previewBands.length > 0 ||
             overlayModel.entryLines.length > 0 ||
@@ -4480,15 +4061,12 @@ function TradingViewCanvas({
                   onMouseLeave={() => leaveHover(lt.marker.roundSlot)}
                   onClick={(e) => togglePin(lt.marker.roundSlot, e)}
                 >
-                  <i className="rmc-pos-dot" aria-hidden="true" />
+                  <span className="rmc-live-label">LIVE</span>
                   <b>#{lt.marker.roundSlot}</b>
                   {lt.marker.committedSol && (
                     <span className="rmc-pos-size">
                       {lt.marker.committedSol} SOL
                     </span>
-                  )}
-                  {lt.rangesLabel && (
-                    <span className="rmc-pos-rng">{lt.rangesLabel}</span>
                   )}
                   {lt.liveRange !== null && (
                     <em
@@ -4573,9 +4151,7 @@ function TradingViewCanvas({
           {/* Rich Perp Position Hover / Tap Detail Card */}
           {inspectedMarker && inspectedDetails && (
             <div
-              className={`rmc-pos-card${pinnedSlot === inspectedMarker.roundSlot || hoveredTagSlot === inspectedMarker.roundSlot ? " is-interactive" : ""}`}
-              onMouseEnter={() => enterHover(inspectedMarker.roundSlot)}
-              onMouseLeave={() => leaveHover(inspectedMarker.roundSlot)}
+              className={`rmc-pos-card${pinnedSlot === inspectedMarker.roundSlot ? " is-interactive" : ""}`}
               onClick={(e) => e.stopPropagation()}
             >
               <div className="rmc-pos-card-head">
@@ -4586,7 +4162,8 @@ function TradingViewCanvas({
                         ? inspectedDetails.inRange === false
                           ? "is-miss"
                           : "is-win"
-                        : inspectedDetails.isQueued ||
+                        : inspectedMarker.kind === "settling" ||
+                            inspectedDetails.isQueued ||
                             inspectedDetails.isPlanned
                           ? "is-queued"
                           : inspectedMarker.hasUnclaimed
@@ -4599,17 +4176,19 @@ function TradingViewCanvas({
                   />
                   <b>#{inspectedMarker.roundSlot}</b>
                   <span className="rmc-pos-card-status">
-                    {inspectedDetails.isLive
-                      ? "Live"
-                      : inspectedDetails.isQueued
-                        ? "Queued"
-                        : inspectedDetails.isPlanned
-                          ? "Scheduled"
-                          : inspectedMarker.hasUnclaimed
-                            ? "Unclaimed"
-                            : inspectedMarker.exactHit
-                              ? "Won"
-                              : "Settled"}
+                    {inspectedMarker.kind === "settling"
+                      ? "Settling"
+                      : inspectedDetails.isLive
+                        ? "Live"
+                        : inspectedDetails.isQueued
+                          ? "Queued"
+                          : inspectedDetails.isPlanned
+                            ? "Scheduled"
+                            : inspectedMarker.hasUnclaimed
+                              ? "Unclaimed"
+                              : inspectedMarker.exactHit
+                                ? "Won"
+                                : "Settled"}
                   </span>
                 </span>
                 <span className="rmc-pos-card-clock">
@@ -4669,13 +4248,15 @@ function TradingViewCanvas({
                         const val = inspectedMarker.rangeSol?.[idx];
                         if (!val) return null;
                         const isQueuedChip = inspectedMarker.kind === "queued";
-                        const isLiveChip = inspectedDetails.estLive;
+                        const isLiveChip = inspectedDetails.isLive;
                         const hasOutcome =
                           !isQueuedChip && inspectedDetails.winRange !== null;
                         const isWin =
                           hasOutcome && inspectedDetails.winRange === idx;
                         const isLoss =
-                          hasOutcome && inspectedDetails.winRange !== idx;
+                          !isLiveChip &&
+                          hasOutcome &&
+                          inspectedDetails.winRange !== idx;
                         const winIdx = inspectedDetails.winRange;
                         const chipTitle = !hasOutcome
                           ? isQueuedChip
@@ -4722,7 +4303,9 @@ function TradingViewCanvas({
                 <div className="rmc-pos-card-pnl">
                   {inspectedMarker.solReturned ? (
                     <div className="rmc-pos-card-row">
-                      <small>Returned</small>
+                      <small>
+                        {inspectedMarker.fallbackSol ? "Principal" : "Returned"}
+                      </small>
                       <b>
                         {inspectedMarker.solReturned} SOL
                         {inspectedDetails.retPct ? (
@@ -4731,14 +4314,32 @@ function TradingViewCanvas({
                       </b>
                     </div>
                   ) : inspectedDetails.estLive ? (
-                    <div className="rmc-pos-card-row">
-                      <small>Est. return</small>
-                      <b>
-                        ~{inspectedDetails.estLive.sol} SOL{" "}
-                        <em>({inspectedDetails.estLive.pct})</em>
-                      </b>
-                    </div>
+                    <>
+                      <div className="rmc-pos-card-row">
+                        <small>Est. return</small>
+                        <b>
+                          ~{inspectedDetails.estLive.sol} SOL{" "}
+                          <em>({inspectedDetails.estLive.pct})</em>
+                        </b>
+                      </div>
+                      <div className="rmc-pos-card-row">
+                        <small>Est. deduction</small>
+                        <b>−{inspectedDetails.estLive.deductionSol} SOL</b>
+                      </div>
+                    </>
                   ) : null}
+                  {inspectedMarker.fallbackSol && (
+                    <div className="rmc-pos-card-row">
+                      <small>Fallback paid</small>
+                      <b>+{inspectedMarker.fallbackSol} SOL</b>
+                    </div>
+                  )}
+                  {inspectedMarker.changeBeforeFees && (
+                    <div className="rmc-pos-card-row">
+                      <small>Before fees</small>
+                      <b>{inspectedMarker.changeBeforeFees} SOL</b>
+                    </div>
+                  )}
                   {(inspectedMarker.satAwarded ||
                     inspectedMarker.btcAwarded) && (
                     <div className="rmc-pos-card-rewards">
@@ -4757,8 +4358,7 @@ function TradingViewCanvas({
                 </div>
               )}
 
-              {(pinnedSlot === inspectedMarker.roundSlot ||
-                hoveredTagSlot === inspectedMarker.roundSlot) &&
+              {pinnedSlot === inspectedMarker.roundSlot &&
                 (inspectedMarker.hasUnclaimed ||
                   (!inspectedDetails.isPlanned && onInspectUserRound) ||
                   (inspectedMarker.rangeSol && onCloneUserRound)) && (
@@ -4826,6 +4426,8 @@ function TradingViewCanvas({
 }
 
 export function MineMarketChart({
+  tileId,
+  onChartNotice,
   candles,
   tenMinCandles = [],
   interval,
@@ -4881,8 +4483,21 @@ export function MineMarketChart({
     () => initialPrefs.lookback ?? 60,
   );
   const [openMenu, setOpenMenu] = useState<
-    "interval" | "style" | "indicators" | "tools" | null
+    "interval" | "style" | "indicators" | "tools" | "settings" | null
   >(null);
+  const [scale, setScale] = useState<MineScale>(() =>
+    initialPrefs.scale === "log" || initialPrefs.scale === "pct"
+      ? initialPrefs.scale
+      : "normal",
+  );
+  const [grid, setGrid] = useState(initialPrefs.grid !== false);
+  const [watermark, setWatermark] = useState(initialPrefs.watermark !== false);
+  const [positions, setPositions] = useState(initialPrefs.positions !== false);
+  const [snap, setSnap] = useState(initialPrefs.snap === true);
+  const [query, setQuery] = useState("");
+  const [windowRequest, setWindowRequest] = useState<{
+    seconds: number;
+  } | null>(null);
   const [showRanges, setShowRanges] = useState(
     () => initialPrefs.showRanges ?? true,
   );
@@ -4966,7 +4581,22 @@ export function MineMarketChart({
   const [drawings, setDrawings] = useState<ChartDrawingsState>(() =>
     loadChartDrawings(walletOwner),
   );
+  const [cleared, setCleared] = useState<{
+    owner: typeof walletOwner;
+    items: ChartDrawingsState;
+  } | null>(null);
+  function clearDrawings() {
+    if (drawings.alerts.length || drawings.trendlines.length)
+      setCleared({ owner: walletOwner, items: drawings });
+    const empty = { alerts: [], trendlines: [] };
+    setDrawings(empty);
+    saveChartDrawings(walletOwner, empty);
+    setClearRulerSeq((n) => n + 1);
+    setActiveTool(null);
+    setOpenMenu(null);
+  }
   useEffect(() => {
+    setCleared(null);
     setDrawings(loadChartDrawings(walletOwner));
   }, [walletOwner]);
   const [resetSeq, setResetSeq] = useState(0);
@@ -4997,6 +4627,11 @@ export function MineMarketChart({
         localStorage.setItem(
           CHART_PREFS_KEY,
           JSON.stringify({
+            scale,
+            grid,
+            watermark,
+            positions,
+            snap,
             styleMode,
             lookback,
             showRanges,
@@ -5017,6 +4652,11 @@ export function MineMarketChart({
       }
     } catch {}
   }, [
+    scale,
+    grid,
+    watermark,
+    positions,
+    snap,
     styleMode,
     lookback,
     showRanges,
@@ -5199,27 +4839,35 @@ export function MineMarketChart({
 
   // All closed 10m round outcomes (up to 144 = 24h) for chart markers & Pulse
   const chartRoundOutcomes = useMemo<TenMinOutcome[]>(() => {
+    const closed = (b: { time: number }) =>
+      (b.time + 600) * 1000 <= Math.min(Date.now(), observedAtMs ?? Date.now());
     if (preparedTenMin.length >= 2) {
-      return preparedTenMin.slice(-144).map((b) => {
-        const moveBps = b.open > 0 ? ((b.close - b.open) / b.open) * 10_000 : 0;
-        const range = classifyMoveBps(moveBps, innerBps, outerBps);
-        const slot =
-          typeof b.roundSlot === "number" && b.roundSlot > 0
-            ? b.roundSlot
-            : Math.floor(b.time / 600);
-        return {
-          roundSlot: slot,
-          startSec: b.time,
-          endSec: b.time + 600,
-          startTime: b.time * 1000,
-          endTime: (b.time + 600) * 1000,
-          open: b.open,
-          close: b.close,
-          moveBps,
-          range,
-          letter: RANGE_LETTERS[range] ?? "C",
-        };
-      });
+      return preparedTenMin
+        .filter(closed)
+        .slice(-144)
+        .map((b) => {
+          const moveBps =
+            b.open > 0 ? ((b.close - b.open) / b.open) * 10_000 : 0;
+          const range =
+            priceRange(b.open, b.close, innerBps, outerBps) ??
+            classifyMoveBps(moveBps, innerBps, outerBps);
+          const slot =
+            typeof b.roundSlot === "number" && b.roundSlot > 0
+              ? b.roundSlot
+              : 0;
+          return {
+            roundSlot: slot,
+            startSec: b.time,
+            endSec: b.time + 600,
+            startTime: b.time * 1000,
+            endTime: (b.time + 600) * 1000,
+            open: b.open,
+            close: b.close,
+            moveBps,
+            range,
+            letter: RANGE_LETTERS[range] ?? "C",
+          };
+        });
     }
     if (streak.length > 0) {
       return [...streak].reverse().map((s) => {
@@ -5246,13 +4894,16 @@ export function MineMarketChart({
     }
     if (prepared.length >= 2) {
       return aggregateTenMin(prepared)
-        .slice(-24)
+        .filter(closed)
+        .slice(-144)
         .map((b) => {
           const moveBps =
             b.open > 0 ? ((b.close - b.open) / b.open) * 10_000 : 0;
-          const range = classifyMoveBps(moveBps, innerBps, outerBps);
+          const range =
+            priceRange(b.open, b.close, innerBps, outerBps) ??
+            classifyMoveBps(moveBps, innerBps, outerBps);
           return {
-            roundSlot: Math.floor(b.time / 600),
+            roundSlot: 0,
             startSec: b.time,
             endSec: b.time + 600,
             startTime: b.time * 1000,
@@ -5268,6 +4919,7 @@ export function MineMarketChart({
     return [];
   }, [
     preparedTenMin,
+    observedAtMs,
     streak,
     prepared,
     innerBps,
@@ -5287,73 +4939,18 @@ export function MineMarketChart({
     return sumAbs / outcomeStrip.length;
   }, [outcomeStrip]);
 
-  // Canonical WEN rolling 10-minute return distribution (retailRangePulse parity from wen/retail-chart.mjs)
+  // Use WEN price boundaries and skip gaps in the selected price feed.
   const pulseRolling = useMemo(() => {
-    const windowMs = 600_000;
-    const lookbackMs = Math.max(15, lookback) * 60_000;
-    const useMainSub10mBars =
+    const useMain =
       (effectiveBarInterval === "1m" || effectiveBarInterval === "5m") &&
       prepared.length >= 4;
-    const barsSource = useMainSub10mBars ? prepared : preparedTenMin;
-    if (barsSource.length >= 4) {
-      const latestMs = barsSource[barsSource.length - 1].time * 1000;
-      const cutoffMs = latestMs - lookbackMs - windowMs;
-      const pts = barsSource
-        .filter(
-          (b) =>
-            b.time * 1000 >= cutoffMs &&
-            Number.isFinite(b.close) &&
-            b.close > 0,
-        )
-        .map((b) => ({ time: b.time * 1000, value: b.close }));
-      if (pts.length >= 2) {
-        const spanMs = pts[pts.length - 1].time - pts[0].time;
-        const effWin =
-          spanMs >= windowMs
-            ? windowMs
-            : Math.max(60_000, Math.floor(spanMs / 2));
-        const counts = [0, 0, 0, 0, 0];
-        let left = 0;
-        let sampleCount = 0;
-        const evalCutoff = latestMs - lookbackMs;
-        for (let right = 1; right < pts.length; right++) {
-          const target = pts[right].time - effWin;
-          while (left + 1 < right && pts[left + 1].time <= target) left++;
-          if (pts[right].time < evalCutoff) continue;
-          if (pts[right].time - pts[left].time < Math.min(effWin * 0.6, 60_000))
-            continue;
-          const bps =
-            ((pts[right].value - pts[left].value) / pts[left].value) * 10_000;
-          counts[classifyMoveBps(bps, innerBps, outerBps)]++;
-          sampleCount++;
-        }
-        if (sampleCount >= 4) {
-          return {
-            pcts: counts.map((c) => Math.round((c / sampleCount) * 1000) / 10),
-            sampleCount,
-          };
-        }
-      }
-    }
-    const targetRounds = Math.max(2, Math.round(lookback / 10));
-    const sample =
-      chartRoundOutcomes.length >= 2
-        ? chartRoundOutcomes.slice(-targetRounds)
-        : [];
-    if (sample.length >= 2) {
-      const counts = [0, 0, 0, 0, 0];
-      for (const s of sample) {
-        if (s.range >= 0 && s.range < 5) counts[s.range]++;
-      }
-      const total = counts.reduce((a, b) => a + b, 0);
-      if (total > 0) {
-        return {
-          pcts: counts.map((c) => Math.round((c / total) * 1000) / 10),
-          sampleCount: total,
-        };
-      }
-    }
-    return { pcts: [20, 20, 20, 20, 20], sampleCount: 0 };
+    return miningPulse(
+      useMain ? prepared : preparedTenMin,
+      chartRoundOutcomes,
+      lookback,
+      innerBps,
+      outerBps,
+    );
   }, [
     effectiveBarInterval,
     prepared,
@@ -5373,6 +4970,7 @@ export function MineMarketChart({
 
   // Merge explicit userMarkers with plannedSlots fallback if plannedSlots passed separately
   const effectiveUserMarkers = useMemo<readonly UserChartMarker[]>(() => {
+    if (!positions) return [];
     if (userMarkers.length > 0 || plannedSlots.length === 0) return userMarkers;
     const nowSlot = round?.roundSlot ?? Math.floor(Date.now() / 600_000);
     const baseSec = prepared.length
@@ -5385,7 +4983,7 @@ export function MineMarketChart({
         roundSlot: slot,
         kind: "planned" as const,
       }));
-  }, [userMarkers, plannedSlots, round?.roundSlot, prepared]);
+  }, [positions, userMarkers, plannedSlots, round?.roundSlot, prepared]);
 
   // Auto-switch interval when inspecting an external round out of 10s/1d bounds
   useEffect(() => {
@@ -5435,7 +5033,7 @@ export function MineMarketChart({
       };
     }
     if (selectedStreakStartSec === null) return null;
-    const found = outcomeStrip.find(
+    const found = chartRoundOutcomes.find(
       (r) => r.startSec === selectedStreakStartSec,
     );
     if (!found) return null;
@@ -5452,7 +5050,7 @@ export function MineMarketChart({
   }, [
     externalFocusRound,
     selectedStreakStartSec,
-    outcomeStrip,
+    chartRoundOutcomes,
     round?.openPriceUsd,
     prepared,
   ]);
@@ -5615,7 +5213,7 @@ export function MineMarketChart({
     },
     {
       key: "rangeprob",
-      label: "Live Range Odds",
+      label: "Estimated range odds",
       color: "#E5476A",
       active: showRangeProb,
       toggle: () => setShowRangeProb((v) => !v),
@@ -5635,6 +5233,14 @@ export function MineMarketChart({
       toggle: () => setShowMacd((v) => !v),
     },
   ];
+  const filteredIndicators = indicatorList.filter((i) =>
+    [i.key, i.label, t(i.label)].some((label) =>
+      label.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
+    ),
+  );
+  const loadedSeconds = prepared.length
+    ? prepared[prepared.length - 1].time - prepared[0].time
+    : 0;
   const activeIndicatorCount = indicatorList.filter((i) => i.active).length;
   const drawingsCount =
     drawings.alerts.length + drawings.trendlines.length + (hasRuler ? 1 : 0);
@@ -5757,246 +5363,616 @@ export function MineMarketChart({
     );
     if (!outcome) return null;
     const matchedMarker =
-      effectiveUserMarkers.find(
-        (m) =>
-          (m.roundSlot > 0 && m.roundSlot === outcome.roundSlot) ||
-          (t >= m.time && t < m.time + 600),
+      effectiveUserMarkers.find((m) =>
+        outcome.roundSlot > 0
+          ? m.roundSlot === outcome.roundSlot
+          : m.time === outcome.startSec,
       ) ?? null;
     return { outcome, matchedMarker };
   }, [inspectedOutcomeTime, chartRoundOutcomes, effectiveUserMarkers]);
 
-  const hoverLegend = legendBar ? (
-    <div className={`rmc-tv-ohlc${tvHover ? " is-hovering" : ""}`}>
-      <div style={{ display: "contents" }} aria-hidden="true">
-        {tvMainTab === "Candles" ? (
-          <>
-            {legendBar.letter &&
-              legendBar.range !== undefined &&
-              legendBar.moveBps !== undefined && (
-                <b
-                  style={{
-                    color:
-                      RANGE_SPECTRUM_COLORS[legendBar.range] ??
-                      "var(--wt-muted)",
-                  }}
-                >
-                  {legendBar.letter} ({legendBar.moveBps >= 0 ? "+" : ""}
-                  {(legendBar.moveBps / 100).toFixed(2)}%)
-                </b>
-              )}
-            <span>
-              O <em>{formatPriceUsd(legendBar.rawOpen)}</em>
-            </span>
-            <span>
-              H <em>{formatPriceUsd(legendBar.rawHigh)}</em>
-            </span>
-            <span>
-              L <em>{formatPriceUsd(legendBar.rawLow)}</em>
-            </span>
-            <span>
-              C <em>{formatPriceUsd(legendBar.rawClose)}</em>
-            </span>
-            {showVolume &&
-              typeof legendBar.volume === "number" &&
-              legendBar.volume > 0 && (
-                <span className="rmc-vol-stat">
-                  Vol <em>{formatVol(legendBar.volume)} BTC</em>
+  const hoverLegend =
+    legendBar || inspectedOutcome ? (
+      <div className={`rmc-tv-ohlc${tvHover ? " is-hovering" : ""}`}>
+        {legendBar && (
+          <div style={{ display: "contents" }} aria-hidden="true">
+            {tvMainTab === "Candles" ? (
+              <>
+                {legendBar.letter &&
+                  legendBar.range !== undefined &&
+                  legendBar.moveBps !== undefined && (
+                    <b
+                      style={{
+                        color:
+                          RANGE_SPECTRUM_COLORS[legendBar.range] ??
+                          "var(--wt-muted)",
+                      }}
+                    >
+                      {legendBar.letter} ({legendBar.moveBps >= 0 ? "+" : ""}
+                      {(legendBar.moveBps / 100).toFixed(2)}%)
+                    </b>
+                  )}
+                <span>
+                  O <em>{formatPriceUsd(legendBar.rawOpen)}</em>
                 </span>
-              )}
-            {showEmaCross && (
-              <span className="rmc-ind-tag" style={{ color: "#2FB88C" }}>
-                EMA 9/21
-              </span>
-            )}
-            {showSupertrend && (
-              <span className="rmc-ind-tag" style={{ color: "#2FB88C" }}>
-                ST
-              </span>
-            )}
-            {showBollinger && (
-              <span
-                className="rmc-ind-tag"
-                style={{ color: "var(--wt-text-2)" }}
-              >
-                BB
-              </span>
-            )}
-            {showBbSqueeze && bbSqueeze?.ready && (
-              <span
-                className={`rmc-squeeze-pill${bbSqueeze.isSqueeze ? " is-squeeze" : ""}`}
-                title={`BB Width ${bbSqueeze.widthBps}bps`}
-              >
-                {bbSqueeze.isSqueeze ? "BB Squeeze" : "BBW"}{" "}
-                {bbSqueeze.widthBps}bps
-              </span>
-            )}
-            {showVwap && (
-              <span className="rmc-ind-tag" style={{ color: "#D4A24C" }}>
-                VWAP
-              </span>
-            )}
-            {showPrevRoundHL && (
-              <span className="rmc-ind-tag" style={{ color: "#868FA2" }}>
-                PR H/L
-              </span>
-            )}
-            {showAtr && avgMoveBps10m !== null && (
-              <span className="rmc-ind-tag" style={{ color: "#D4A24C" }}>
-                Avg 10m ±{(avgMoveBps10m / 100).toFixed(2)}%
-                {atrRangeHint ? ` (${atrRangeHint})` : ""}
-              </span>
-            )}
-            {showRsi && (
-              <span
-                className="rmc-ind-tag"
-                style={{ color: "var(--wt-cyan-text)" }}
-              >
-                RSI
-                {typeof legendBar.rsi === "number"
-                  ? ` ${legendBar.rsi.toFixed(1)}`
-                  : " 14"}
-              </span>
-            )}
-            {showMacd && (
-              <span className="rmc-ind-tag" style={{ color: "#8B5CF6" }}>
-                MACD
-              </span>
-            )}
-            {tvHover && (
-              <span className="rmc-muted">
-                {formatClockTime(legendBar.timeMs)}
-              </span>
-            )}
-          </>
-        ) : (
-          <>
-            <span>{formatPriceUsd(legendBar.rawClose)}</span>
-            {showVolume &&
-              typeof legendBar.volume === "number" &&
-              legendBar.volume > 0 && (
-                <span className="rmc-vol-stat">
-                  Vol <em>{formatVol(legendBar.volume)} BTC</em>
+                <span>
+                  H <em>{formatPriceUsd(legendBar.rawHigh)}</em>
                 </span>
-              )}
-            {showAtr && avgMoveBps10m !== null && (
-              <span className="rmc-ind-tag" style={{ color: "#D4A24C" }}>
-                Avg 10m ±{(avgMoveBps10m / 100).toFixed(2)}%
-              </span>
+                <span>
+                  L <em>{formatPriceUsd(legendBar.rawLow)}</em>
+                </span>
+                <span>
+                  C <em>{formatPriceUsd(legendBar.rawClose)}</em>
+                </span>
+                {showVolume &&
+                  typeof legendBar.volume === "number" &&
+                  legendBar.volume > 0 && (
+                    <span className="rmc-vol-stat">
+                      Vol <em>{formatVol(legendBar.volume)} BTC</em>
+                    </span>
+                  )}
+                {showEmaCross && (
+                  <span className="rmc-ind-tag" style={{ color: "#2FB88C" }}>
+                    EMA 9/21
+                  </span>
+                )}
+                {showSupertrend && (
+                  <span className="rmc-ind-tag" style={{ color: "#2FB88C" }}>
+                    ST
+                  </span>
+                )}
+                {showBollinger && (
+                  <span
+                    className="rmc-ind-tag"
+                    style={{ color: "var(--wt-text-2)" }}
+                  >
+                    BB
+                  </span>
+                )}
+                {showBbSqueeze && bbSqueeze?.ready && (
+                  <span
+                    className={`rmc-squeeze-pill${bbSqueeze.isSqueeze ? " is-squeeze" : ""}`}
+                    title={`BB Width ${bbSqueeze.widthBps}bps`}
+                  >
+                    {bbSqueeze.isSqueeze ? "BB Squeeze" : "BBW"}{" "}
+                    {bbSqueeze.widthBps}bps
+                  </span>
+                )}
+                {showVwap && (
+                  <span className="rmc-ind-tag" style={{ color: "#D4A24C" }}>
+                    VWAP
+                  </span>
+                )}
+                {showPrevRoundHL && (
+                  <span className="rmc-ind-tag" style={{ color: "#868FA2" }}>
+                    PR H/L
+                  </span>
+                )}
+                {showAtr && avgMoveBps10m !== null && (
+                  <span className="rmc-ind-tag" style={{ color: "#D4A24C" }}>
+                    Avg 10m ±{(avgMoveBps10m / 100).toFixed(2)}%
+                    {atrRangeHint ? ` (${atrRangeHint})` : ""}
+                  </span>
+                )}
+                {showRsi && (
+                  <span
+                    className="rmc-ind-tag"
+                    style={{ color: "var(--wt-cyan-text)" }}
+                  >
+                    RSI
+                    {typeof legendBar.rsi === "number"
+                      ? ` ${legendBar.rsi.toFixed(1)}`
+                      : " 14"}
+                  </span>
+                )}
+                {showMacd && (
+                  <span className="rmc-ind-tag" style={{ color: "#8B5CF6" }}>
+                    MACD
+                  </span>
+                )}
+                {tvHover && (
+                  <span className="rmc-muted">
+                    {formatClockTime(legendBar.timeMs)}
+                  </span>
+                )}
+              </>
+            ) : (
+              <>
+                <span>{formatPriceUsd(legendBar.rawClose)}</span>
+                {showVolume &&
+                  typeof legendBar.volume === "number" &&
+                  legendBar.volume > 0 && (
+                    <span className="rmc-vol-stat">
+                      Vol <em>{formatVol(legendBar.volume)} BTC</em>
+                    </span>
+                  )}
+                {showAtr && avgMoveBps10m !== null && (
+                  <span className="rmc-ind-tag" style={{ color: "#D4A24C" }}>
+                    Avg 10m ±{(avgMoveBps10m / 100).toFixed(2)}%
+                  </span>
+                )}
+                {showRsi && typeof legendBar.rsi === "number" && (
+                  <span
+                    className="rmc-ind-tag"
+                    style={{ color: "var(--wt-cyan-text)" }}
+                  >
+                    RSI {legendBar.rsi.toFixed(1)}
+                  </span>
+                )}
+                {tvHover && (
+                  <span className="rmc-muted">
+                    {formatClockTime(legendBar.timeMs)}
+                  </span>
+                )}
+              </>
             )}
-            {showRsi && typeof legendBar.rsi === "number" && (
+            {hoveredMarker && (
               <span
-                className="rmc-ind-tag"
-                style={{ color: "var(--wt-cyan-text)" }}
+                className={`rmc-user-badge${hoveredMarker.hasUnclaimed ? " is-claim" : hoveredMarker.kind === "planned" ? " is-planned" : ""}`}
               >
-                RSI {legendBar.rsi.toFixed(1)}
-              </span>
-            )}
-            {tvHover && (
-              <span className="rmc-muted">
-                {formatClockTime(legendBar.timeMs)}
-              </span>
-            )}
-          </>
-        )}
-        {hoveredMarker && (
-          <span
-            className={`rmc-user-badge${hoveredMarker.hasUnclaimed ? " is-claim" : hoveredMarker.kind === "planned" ? " is-planned" : ""}`}
-          >
-            {hoveredMarker.hasUnclaimed
-              ? "★ "
-              : hoveredMarker.kind === "planned"
-                ? "→ "
-                : "● "}
-            {hoveredMarker.kind === "planned"
-              ? `Planned #${hoveredMarker.roundSlot}`
-              : `Mined #${hoveredMarker.roundSlot}`}
-            {hoveredMarker.committedSol
-              ? ` · ${hoveredMarker.committedSol} SOL`
-              : ""}
-            {hoveredMarker.satAwarded
-              ? ` · +${hoveredMarker.satAwarded} WENSAT`
-              : ""}
-          </span>
-        )}
-      </div>
-      {inspectedOutcome && (
-        <div className="rmc-outcome-inspect-row">
-          <div
-            className="rmc-outcome-inspect"
-            role="status"
-            aria-label={`Settled round #${inspectedOutcome.outcome.roundSlot}`}
-          >
-            <span
-              className="rmc-oi-pill"
-              style={{
-                color:
-                  RANGE_SPECTRUM_COLORS[inspectedOutcome.outcome.range] ??
-                  "var(--wt-text)",
-              }}
-            >
-              {inspectedOutcome.outcome.letter} (
-              {inspectedOutcome.outcome.moveBps >= 0 ? "+" : ""}
-              {(inspectedOutcome.outcome.moveBps / 100).toFixed(2)}%)
-            </span>
-            <span className="rmc-oi-meta">
-              #{inspectedOutcome.outcome.roundSlot} ·{" "}
-              {formatPriceUsd(inspectedOutcome.outcome.open)} →{" "}
-              {formatPriceUsd(inspectedOutcome.outcome.close)}
-            </span>
-            {inspectedOutcome.matchedMarker && (
-              <span
-                className={`rmc-oi-user ${inspectedOutcome.matchedMarker.exactHit === true ? "is-win" : "is-miss"}`}
-              >
-                {inspectedOutcome.matchedMarker.exactHit === true
-                  ? "Hit ✓"
-                  : inspectedOutcome.matchedMarker.settled
-                    ? "Near / Miss"
-                    : "Active"}
-                {inspectedOutcome.matchedMarker.committedSol
-                  ? ` · ${inspectedOutcome.matchedMarker.committedSol} SOL`
+                {hoveredMarker.hasUnclaimed
+                  ? "★ "
+                  : hoveredMarker.kind === "planned"
+                    ? "→ "
+                    : "● "}
+                {hoveredMarker.kind === "planned"
+                  ? `Planned #${hoveredMarker.roundSlot}`
+                  : `Mined #${hoveredMarker.roundSlot}`}
+                {hoveredMarker.committedSol
+                  ? ` · ${hoveredMarker.committedSol} SOL`
+                  : ""}
+                {hoveredMarker.satAwarded
+                  ? ` · +${hoveredMarker.satAwarded} WENSAT`
                   : ""}
               </span>
             )}
-            {inspectedOutcome.matchedMarker?.hasUnclaimed &&
-              onClaimUserRound && (
+          </div>
+        )}
+        {inspectedOutcome && (
+          <div className="rmc-outcome-inspect-row">
+            <div
+              className="rmc-outcome-inspect"
+              role="status"
+              aria-label="Market round"
+            >
+              <span
+                className="rmc-oi-pill"
+                style={{
+                  color:
+                    RANGE_SPECTRUM_COLORS[inspectedOutcome.outcome.range] ??
+                    "var(--wt-text)",
+                }}
+              >
+                {inspectedOutcome.outcome.letter} (
+                {inspectedOutcome.outcome.moveBps >= 0 ? "+" : ""}
+                {(inspectedOutcome.outcome.moveBps / 100).toFixed(2)}%)
+              </span>
+              <span className="rmc-oi-meta">
+                {inspectedOutcome.outcome.roundSlot > 0
+                  ? "#" + inspectedOutcome.outcome.roundSlot
+                  : formatClockHHMM(inspectedOutcome.outcome.startSec)}{" "}
+                · {formatPriceUsd(inspectedOutcome.outcome.open)} →{" "}
+                {formatPriceUsd(inspectedOutcome.outcome.close)}
+              </span>
+              {inspectedOutcome.matchedMarker && (
+                <span
+                  className={`rmc-oi-user ${inspectedOutcome.matchedMarker.exactHit === true ? "is-win" : "is-miss"}`}
+                >
+                  {inspectedOutcome.matchedMarker.exactHit === true
+                    ? "Hit ✓"
+                    : inspectedOutcome.matchedMarker.settled
+                      ? "Near / Miss"
+                      : "Active"}
+                  {inspectedOutcome.matchedMarker.committedSol
+                    ? ` · ${inspectedOutcome.matchedMarker.committedSol} SOL`
+                    : ""}
+                </span>
+              )}
+              {inspectedOutcome.matchedMarker?.hasUnclaimed &&
+                onClaimUserRound && (
+                  <button
+                    type="button"
+                    className="rmc-oi-btn is-claim"
+                    disabled={Boolean(claimBusy)}
+                    onClick={() => {
+                      if (inspectedOutcome.matchedMarker?.hasUnclaimed)
+                        onClaimUserRound(
+                          inspectedOutcome.matchedMarker.roundSlot,
+                        );
+                      setInspectedOutcomeTime(null);
+                    }}
+                  >
+                    Claim
+                  </button>
+                )}
+              {inspectedOutcome.matchedMarker?.rangeSol && onCloneUserRound && (
                 <button
                   type="button"
-                  className="rmc-oi-btn is-claim"
-                  disabled={Boolean(claimBusy)}
+                  className="rmc-oi-btn"
                   onClick={() => {
-                    onClaimUserRound(inspectedOutcome.outcome.roundSlot);
+                    onCloneUserRound(inspectedOutcome.matchedMarker!);
                     setInspectedOutcomeTime(null);
                   }}
                 >
-                  Claim
+                  Clone
                 </button>
               )}
-            {inspectedOutcome.matchedMarker?.rangeSol && onCloneUserRound && (
               <button
                 type="button"
-                className="rmc-oi-btn"
-                onClick={() => {
-                  onCloneUserRound(inspectedOutcome.matchedMarker!);
-                  setInspectedOutcomeTime(null);
+                className="rmc-oi-close"
+                aria-label="Close round inspector"
+                onClick={() => setInspectedOutcomeTime(null)}
+              >
+                ×
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    ) : null;
+
+  const pulseContent =
+    styleMode !== "pulse" ? null : pulseSampleCount === 0 ? (
+      <div role="status">Waiting for ten-minute price history…</div>
+    ) : (
+      <div
+        className="rmc-pulse"
+        aria-label={t("10m range sentiment and hit-rate distribution")}
+      >
+        <div className="rmc-pulse-head">
+          <div className="rmc-pulse-badges">
+            <span className={`rmc-regime is-${pulseSkew.toLowerCase()}`}>
+              {t(pulseSkew)}
+            </span>
+            {pulseSampleCount > 0 && (
+              <span
+                className="rmc-pulse-samples"
+                title={`${pulseSampleCount} rolling 10m samples across ${activeTimeLabel}`}
+              >
+                {pulseSampleCount} samples
+              </span>
+            )}
+            {validCurve && (
+              <span className="rmc-edge-legend">
+                <i className="is-hit" aria-hidden="true" />
+                {t("Hit rate")}
+                <i className="is-curve" aria-hidden="true" />
+                {t("Your curve")}
+              </span>
+            )}
+          </div>
+          <div className="rmc-pulse-actions">
+            <span className="rmc-muted">
+              {t("10m move")}{" "}
+              <b
+                style={{
+                  color: hasLiveMove ? RANGE_TEXT_COLORS[winIdx] : undefined,
                 }}
               >
-                Clone
+                {hasLiveMove
+                  ? `${moveBps >= 0 ? "+" : ""}${(moveBps / 100).toFixed(2)}% · ${RANGE_LETTERS[winIdx]}`
+                  : "—"}
+              </b>
+            </span>
+            {onApplyPresetFromTechnicals && (
+              <button
+                type="button"
+                className="rmc-apply-pulse rmc-pulse-apply"
+                onClick={() =>
+                  onApplyPresetFromTechnicals(
+                    pulseWeightsFromShares(pulseBucketPcts),
+                    "Pulse",
+                  )
+                }
+              >
+                {t("Apply")}
               </button>
             )}
-            <button
-              type="button"
-              className="rmc-oi-close"
-              aria-label="Close round inspector"
-              onClick={() => setInspectedOutcomeTime(null)}
-            >
-              ×
-            </button>
           </div>
         </div>
-      )}
-    </div>
-  ) : null;
 
+        <div className="rmc-meter-stage">
+          <div className="rmc-meter-grid" aria-hidden="true">
+            <span />
+            <span />
+            <span />
+          </div>
+          <div className="rmc-meter-bounds" aria-hidden="true">
+            <i style={{ left: "20%" }}>
+              <span>{boundaryTicks[0]}</span>
+            </i>
+            <i style={{ left: "40%" }}>
+              <span>{boundaryTicks[1]}</span>
+            </i>
+            <i style={{ left: "60%" }}>
+              <span>{boundaryTicks[2]}</span>
+            </i>
+            <i style={{ left: "80%" }}>
+              <span>{boundaryTicks[3]}</span>
+            </i>
+          </div>
+          <div
+            className="rmc-meter-bars"
+            role="img"
+            aria-label={`10m range hit rates: ${RANGE_LETTERS.map(
+              (l, i) => `${l} ${Math.round(pulseBucketPcts[i] ?? 0)}%`,
+            ).join(", ")}`}
+          >
+            {RANGE_LETTERS.map((code, rIdx) => {
+              const hitPct = pulseBucketPcts[rIdx] ?? 20;
+              const curvePct = validCurve ? validCurve[rIdx] : null;
+              const isCurrent = hasLiveMove && rIdx === winIdx;
+              return (
+                <div
+                  key={code}
+                  className={`rmc-meter-group${isCurrent ? " is-current" : ""}`}
+                  title={
+                    curvePct !== null
+                      ? `Range ${code} (${rangePctLabels[rIdx]}): Hit rate ${hitPct.toFixed(1)}% · Your curve ${curvePct.toFixed(1)}%`
+                      : `Range ${code} (${rangePctLabels[rIdx]}): Hit rate ${hitPct.toFixed(1)}%`
+                  }
+                >
+                  {pulseHitBars[rIdx].map((hitH, sIdx) => {
+                    const curveH = pulseCurveBars
+                      ? pulseCurveBars[rIdx][sIdx]
+                      : 0;
+                    return (
+                      <div key={sIdx} className="rmc-meter-slot">
+                        {curveH > 0 && (
+                          <span
+                            className="rmc-meter-ghost"
+                            style={{ height: `${Math.max(3, curveH)}%` }}
+                          />
+                        )}
+                        <i
+                          className={`rmc-meter-fill${hitH > 0 ? " has-fill" : ""}`}
+                          style={{
+                            height: `${Math.max(hitH > 0 ? 4 : 0, hitH)}%`,
+                            background: rangeMicrobarColor(rIdx, sIdx, 16),
+                          }}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })}
+          </div>
+          <div
+            className={`rmc-meter-marker${pulseNeedlePct < 14 ? " is-edge-left" : pulseNeedlePct > 86 ? " is-edge-right" : ""}`}
+            style={{ left: `${Math.max(3, Math.min(97, pulseNeedlePct))}%` }}
+            aria-hidden="true"
+          >
+            <span className="rmc-meter-tag">
+              {hasLiveMove
+                ? `${moveBps >= 0 ? "+" : ""}${(moveBps / 100).toFixed(2)}% · ${RANGE_LETTERS[winIdx]}`
+                : "—"}
+            </span>
+            <i className="rmc-meter-line" />
+          </div>
+        </div>
+
+        <div
+          className="rmc-meter-axis"
+          role="group"
+          aria-label="Pulse range focus"
+        >
+          {RANGE_LETTERS.map((code, idx) => {
+            const hitPct = pulseBucketPcts[idx] ?? 20;
+            const curvePct = validCurve ? validCurve[idx] : null;
+            const delta =
+              curvePct !== null ? Math.round(hitPct - curvePct) : null;
+            const isCurrent = hasLiveMove && idx === winIdx;
+            const isSelected = activeHighlightRange === idx;
+            return (
+              <button
+                key={code}
+                type="button"
+                aria-pressed={isSelected}
+                className={`rmc-meter-col${isCurrent ? " is-current" : ""}${isSelected ? " is-selected" : ""}`}
+                onClick={() => {
+                  const next = isSelected ? null : idx;
+                  setLocalHighlightRange(next);
+                  onSelectHighlightRange?.(next);
+                }}
+              >
+                <div className="rmc-meter-col-top">
+                  <strong style={{ color: RANGE_TEXT_COLORS[idx] }}>
+                    {code}
+                  </strong>
+                  <span className="rmc-pulse-pct">
+                    <b>{hitPct.toFixed(0)}%</b>
+                    {delta !== null && (
+                      <em
+                        className={
+                          delta > 3 ? "is-pos" : delta < -3 ? "is-neg" : ""
+                        }
+                        title={`Hit rate vs your curve (${curvePct?.toFixed(0)}%)`}
+                      >
+                        {delta > 0 ? `+${delta}` : `${delta}`}
+                      </em>
+                    )}
+                  </span>
+                </div>
+                <small>{rangePctLabels[idx]}</small>
+              </button>
+            );
+          })}
+        </div>
+
+        {outcomeStrip.length > 1 && (
+          <div className="rmc-pulse-history" ref={streakStripRef}>
+            <div className="rmc-pulse-history-head">
+              <span className="rmc-pulse-history-label">
+                Last {outcomeStrip.length} rounds
+              </span>
+              {streakTip ? (
+                <span className="rmc-pulse-history-readout">
+                  <span>
+                    {formatHm(streakTip.outcome.startTime)}–
+                    {formatHm(streakTip.outcome.endTime)}
+                  </span>
+                  <b
+                    style={{
+                      color:
+                        RANGE_TEXT_COLORS[streakTip.outcome.range] ??
+                        "var(--wt-muted)",
+                    }}
+                  >
+                    {streakTip.outcome.letter} (
+                    {streakTip.outcome.moveBps >= 0 ? "+" : ""}
+                    {(streakTip.outcome.moveBps / 100).toFixed(2)}%)
+                  </b>
+                </span>
+              ) : (
+                <span className="rmc-pulse-history-hint">Oldest → Latest</span>
+              )}
+              {selectedStreakStartSec !== null && (
+                <button
+                  type="button"
+                  className="rmc-streak-clear"
+                  onClick={clearFocusAll}
+                >
+                  Live
+                </button>
+              )}
+            </div>
+            <div
+              className="rmc-streak-cells"
+              role="group"
+              aria-label="Jump chart to recent 10m round"
+            >
+              {outcomeStrip.map((r, idx) => {
+                const isSelected = selectedStreakStartSec === r.startSec;
+                const isLatest = idx === outcomeStrip.length - 1;
+                const isChartHover = hoveredRoundSlotMs === r.startTime;
+                const userParticipated =
+                  Boolean(r.userStaked) ||
+                  effectiveUserMarkers.some(
+                    (m) => m.time >= r.startSec - 60 && m.time < r.endSec,
+                  );
+                const accent = RANGE_SPECTRUM_COLORS[r.range] ?? "#6F7889";
+                const textColor =
+                  RANGE_TEXT_COLORS[r.range] ?? "var(--wt-text-2)";
+                return (
+                  <button
+                    key={r.startSec}
+                    type="button"
+                    className={`rmc-streak-cell${isSelected ? " is-selected" : ""}${isLatest ? " is-latest" : ""}${isChartHover ? " is-chart-hover" : ""}${userParticipated ? " is-user" : ""}`}
+                    aria-pressed={isSelected}
+                    style={{
+                      borderColor:
+                        isSelected || isChartHover
+                          ? "var(--wt-text)"
+                          : `${accent}66`,
+                      color: textColor,
+                      background: isSelected
+                        ? `${accent}38`
+                        : isChartHover
+                          ? `${accent}26`
+                          : `${accent}14`,
+                    }}
+                    aria-label={`Jump chart to ${formatHm(r.startTime)}–${formatHm(r.endTime)} · Range ${r.letter} (${r.moveBps >= 0 ? "+" : ""}${(r.moveBps / 100).toFixed(2)}%)${userParticipated ? " · You mined this round" : ""}`}
+                    onMouseEnter={(e) => showTip(r, e.currentTarget)}
+                    onFocus={(e) => showTip(r, e.currentTarget)}
+                    onMouseLeave={() => setStreakTip(null)}
+                    onBlur={() => setStreakTip(null)}
+                    onClick={() => handleSelectOutcome(r)}
+                  >
+                    {r.letter}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  const showRounds = styleMode === "rounds" && interval === "10m";
+  const roundBars = useMemo(() => {
+    if (!showRounds) return candles;
+    return aggregateTenMin(candles.length ? candles : preparedTenMin).map(
+      (bar) => {
+        const range = priceRange(bar.open, bar.close, innerBps, outerBps);
+        return range === null
+          ? bar
+          : { ...bar, miningRangeColor: RANGE_SPECTRUM_COLORS[range] };
+      },
+    );
+  }, [showRounds, preparedTenMin, candles, innerBps, outerBps]);
+  if (tileId)
+    return (
+      <Suspense fallback={<div role="status">{t("Loading chart…")}</div>}>
+        <MineTradeChart
+          key={JSON.stringify([
+            tileId,
+            round?.cluster,
+            round?.programId,
+            walletOwner,
+          ])}
+          tileId={tileId}
+          walletOwner={walletOwner}
+          round={round}
+          miningModes={{
+            selected:
+              styleMode === "pulse"
+                ? "pulse"
+                : showRounds
+                  ? "rounds"
+                  : undefined,
+            choose: (mode) => setStyleMode(mode),
+            pulse: pulseContent && (
+              <section className="retail-market-chart mine-chart-card mine-chart-pulse">
+                <div className="wrx-proto-toggle" aria-label="Pulse history">
+                  {PULSE_LOOKBACKS.map(([n, label]) => (
+                    <button
+                      key={n}
+                      type="button"
+                      aria-pressed={n === lookback}
+                      onClick={() => setLookback(n)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                  <button type="button" onClick={() => setStyleMode("candles")}>
+                    Candles
+                  </button>
+                </div>
+                {pulseContent}
+              </section>
+            ),
+          }}
+          market={{
+            candles: roundBars,
+            interval,
+            onIntervalChange,
+            isStale,
+            activeFeed: _activeFeed,
+            userMarkers,
+            externalFocusRound,
+            userWeightsBps,
+            highlightRange,
+            onClearExternalFocus,
+            onInspectUserRound,
+            onSelectHighlightRange,
+            onClaimUserRound,
+            onCloneUserRound,
+            claimBusy,
+            roundHeader: (
+              <MineRoundHeaderPill
+                compact
+                round={round}
+                endsAtSec={endsAtSec}
+                pinnedSlot={externalFocusRound?.roundSlot}
+                onUnpin={onClearExternalFocus}
+              />
+            ),
+          }}
+          onNotice={onChartNotice}
+          onAlert={onPriceAlertTriggered}
+        />
+      </Suspense>
+    );
   return (
     <section
       className="retail-market-chart mine-chart-card"
@@ -6133,9 +6109,12 @@ export function MineMarketChart({
                 title={t("Indicators")}
                 aria-haspopup="menu"
                 aria-expanded={openMenu === "indicators"}
-                onClick={() =>
-                  setOpenMenu((v) => (v === "indicators" ? null : "indicators"))
-                }
+                onClick={() => {
+                  setQuery("");
+                  setOpenMenu((v) =>
+                    v === "indicators" ? null : "indicators",
+                  );
+                }}
               >
                 <ChartIcon kind="fx" />
                 {activeIndicatorCount > 0 && (
@@ -6147,32 +6126,44 @@ export function MineMarketChart({
               </button>
               {openMenu === "indicators" && (
                 <div
-                  className="rmc-dd-menu"
-                  role="menu"
+                  className="rmc-dd-menu mine-ind-list"
+                  role="group"
                   aria-label={t("Toggle chart indicators")}
                 >
-                  {indicatorList.map((ind) => (
-                    <button
-                      key={ind.key}
-                      type="button"
-                      role="menuitemcheckbox"
-                      aria-checked={ind.active}
-                      className={`rmc-dd-item${ind.active ? " is-selected" : ""}`}
-                      onClick={ind.toggle}
-                    >
-                      <span
-                        className="rmc-dd-check"
-                        style={{
-                          borderColor: ind.active ? ind.color : undefined,
-                          background: ind.active ? `${ind.color}28` : undefined,
-                          color: ind.color,
-                        }}
+                  <input
+                    type="search"
+                    aria-label={t("Find indicator")}
+                    placeholder={t("Find indicator")}
+                    value={query}
+                    onChange={(e) => setQuery(e.currentTarget.value)}
+                  />
+                  {!filteredIndicators.length && <span>{t("No matches")}</span>}
+                  <div role="menu" aria-label={t("Indicators")}>
+                    {filteredIndicators.map((ind) => (
+                      <button
+                        key={ind.key}
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={ind.active}
+                        className={`rmc-dd-item${ind.active ? " is-selected" : ""}`}
+                        onClick={ind.toggle}
                       >
-                        {ind.active ? "✓" : ""}
-                      </span>
-                      <span className="rmc-dd-label">{t(ind.label)}</span>
-                    </button>
-                  ))}
+                        <span
+                          className="rmc-dd-check"
+                          style={{
+                            borderColor: ind.active ? ind.color : undefined,
+                            background: ind.active
+                              ? `${ind.color}28`
+                              : undefined,
+                            color: ind.color,
+                          }}
+                        >
+                          {ind.active ? "✓" : ""}
+                        </span>
+                        <span className="rmc-dd-label">{t(ind.label)}</span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
@@ -6272,13 +6263,7 @@ export function MineMarketChart({
                   className="rmc-dd-trigger rmc-dd-icon rmc-clear-draw-btn"
                   aria-label={`Clear drawings (${drawingsCount})`}
                   title={`Clear drawings (${drawingsCount})`}
-                  onClick={() => {
-                    const empty = { alerts: [], trendlines: [] };
-                    setDrawings(empty);
-                    saveChartDrawings(walletOwner, empty);
-                    setClearRulerSeq((n) => n + 1);
-                    setActiveTool(null);
-                  }}
+                  onClick={clearDrawings}
                 >
                   <svg
                     viewBox="0 0 24 24"
@@ -6340,19 +6325,31 @@ export function MineMarketChart({
                     </span>
                     <span className="rmc-dd-label">Keep drawing active</span>
                   </button>
+                  {cleared &&
+                    cleared.owner === walletOwner &&
+                    drawingsCount === 0 && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="rmc-dd-item"
+                        onClick={() => {
+                          setDrawings(cleared.items);
+                          saveChartDrawings(walletOwner, cleared.items);
+                          setCleared(null);
+                          setOpenMenu(null);
+                        }}
+                      >
+                        <span className="rmc-dd-label">
+                          Restore lines and alerts
+                        </span>
+                      </button>
+                    )}
                   {drawingsCount > 0 && (
                     <button
                       type="button"
                       role="menuitem"
                       className="rmc-dd-item rmc-dd-danger"
-                      onClick={() => {
-                        const empty = { alerts: [], trendlines: [] };
-                        setDrawings(empty);
-                        saveChartDrawings(walletOwner, empty);
-                        setClearRulerSeq((n) => n + 1);
-                        setActiveTool(null);
-                        setOpenMenu(null);
-                      }}
+                      onClick={clearDrawings}
                     >
                       <span className="rmc-dd-label">
                         Clear drawings ({drawingsCount})
@@ -6364,6 +6361,60 @@ export function MineMarketChart({
             </div>
           )}
 
+          {styleMode !== "pulse" && styleMode !== "technicals" && (
+            <div className="rmc-dd-wrap">
+              <button
+                type="button"
+                className="rmc-dd-trigger rmc-dd-icon"
+                title={t("Chart settings")}
+                aria-label={t("Chart settings")}
+                aria-expanded={openMenu === "settings"}
+                onClick={() =>
+                  setOpenMenu((v) => (v === "settings" ? null : "settings"))
+                }
+              >
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  aria-hidden="true"
+                >
+                  <path d="M3 6h5m4 0h9M3 12h11m4 0h3M3 18h3m4 0h11" />
+                  <circle cx="10" cy="6" r="2" />
+                  <circle cx="16" cy="12" r="2" />
+                  <circle cx="8" cy="18" r="2" />
+                </svg>
+              </button>
+              {openMenu === "settings" && (
+                <div
+                  className="rmc-dd-menu mine-chart-settings"
+                  role="group"
+                  aria-label={t("Chart settings")}
+                >
+                  {(
+                    [
+                      ["Watermark", watermark, setWatermark],
+                      ["Grid", grid, setGrid],
+                      ["My positions", positions, setPositions],
+                      ["Snap trendlines to candles", snap, setSnap],
+                    ] as const
+                  ).map(([label, value, set]) => (
+                    <label key={label} className="rmc-dd-item">
+                      <input
+                        type="checkbox"
+                        checked={value}
+                        onChange={(e) => set(e.currentTarget.checked)}
+                      />
+                      {t(label)}
+                    </label>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
           {/* 4. Reset zoom/scale (preserves style & indicators) + Expand across ALL views */}
           {styleMode !== "pulse" && styleMode !== "technicals" && (
             <button
@@ -6421,6 +6472,9 @@ export function MineMarketChart({
                 {observedLabel ? `Stale · ${observedLabel}` : "Stale"}
               </span>
             ) : (
+              (styleMode === "pulse" ||
+                styleMode === "technicals" ||
+                !prepared.length) &&
               observedLabel && <span className="rmc-live">{observedLabel}</span>
             )}
           </div>
@@ -6428,280 +6482,7 @@ export function MineMarketChart({
       </div>
 
       {styleMode === "pulse" ? (
-        <div
-          className="rmc-pulse"
-          aria-label={t("10m range sentiment and hit-rate distribution")}
-        >
-          <div className="rmc-pulse-head">
-            <div className="rmc-pulse-badges">
-              <span className={`rmc-regime is-${pulseSkew.toLowerCase()}`}>
-                {t(pulseSkew)}
-              </span>
-              {pulseSampleCount > 0 && (
-                <span
-                  className="rmc-pulse-samples"
-                  title={`${pulseSampleCount} rolling 10m samples across ${activeTimeLabel}`}
-                >
-                  {pulseSampleCount} samples
-                </span>
-              )}
-              {validCurve && (
-                <span className="rmc-edge-legend">
-                  <i className="is-hit" aria-hidden="true" />
-                  {t("Hit rate")}
-                  <i className="is-curve" aria-hidden="true" />
-                  {t("Your curve")}
-                </span>
-              )}
-            </div>
-            <div className="rmc-pulse-actions">
-              <span className="rmc-muted">
-                {t("10m move")}{" "}
-                <b
-                  style={{
-                    color: hasLiveMove ? RANGE_TEXT_COLORS[winIdx] : undefined,
-                  }}
-                >
-                  {hasLiveMove
-                    ? `${moveBps >= 0 ? "+" : ""}${(moveBps / 100).toFixed(2)}% · ${RANGE_LETTERS[winIdx]}`
-                    : "—"}
-                </b>
-              </span>
-              {onApplyPresetFromTechnicals && (
-                <button
-                  type="button"
-                  className="rmc-apply-pulse rmc-pulse-apply"
-                  onClick={() =>
-                    onApplyPresetFromTechnicals(
-                      pulseWeightsFromShares(pulseBucketPcts),
-                      "Pulse",
-                    )
-                  }
-                >
-                  {t("Apply")}
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="rmc-meter-stage">
-            <div className="rmc-meter-grid" aria-hidden="true">
-              <span />
-              <span />
-              <span />
-            </div>
-            <div className="rmc-meter-bounds" aria-hidden="true">
-              <i style={{ left: "20%" }}>
-                <span>{boundaryTicks[0]}</span>
-              </i>
-              <i style={{ left: "40%" }}>
-                <span>{boundaryTicks[1]}</span>
-              </i>
-              <i style={{ left: "60%" }}>
-                <span>{boundaryTicks[2]}</span>
-              </i>
-              <i style={{ left: "80%" }}>
-                <span>{boundaryTicks[3]}</span>
-              </i>
-            </div>
-            <div
-              className="rmc-meter-bars"
-              role="img"
-              aria-label={`10m range hit rates: ${RANGE_LETTERS.map(
-                (l, i) => `${l} ${Math.round(pulseBucketPcts[i] ?? 0)}%`,
-              ).join(", ")}`}
-            >
-              {RANGE_LETTERS.map((code, rIdx) => {
-                const hitPct = pulseBucketPcts[rIdx] ?? 20;
-                const curvePct = validCurve ? validCurve[rIdx] : null;
-                const isCurrent = hasLiveMove && rIdx === winIdx;
-                return (
-                  <div
-                    key={code}
-                    className={`rmc-meter-group${isCurrent ? " is-current" : ""}`}
-                    title={
-                      curvePct !== null
-                        ? `Range ${code} (${rangePctLabels[rIdx]}): Hit rate ${hitPct.toFixed(1)}% · Your curve ${curvePct.toFixed(1)}%`
-                        : `Range ${code} (${rangePctLabels[rIdx]}): Hit rate ${hitPct.toFixed(1)}%`
-                    }
-                  >
-                    {pulseHitBars[rIdx].map((hitH, sIdx) => {
-                      const curveH = pulseCurveBars
-                        ? pulseCurveBars[rIdx][sIdx]
-                        : 0;
-                      return (
-                        <div key={sIdx} className="rmc-meter-slot">
-                          {curveH > 0 && (
-                            <span
-                              className="rmc-meter-ghost"
-                              style={{ height: `${Math.max(3, curveH)}%` }}
-                            />
-                          )}
-                          <i
-                            className={`rmc-meter-fill${hitH > 0 ? " has-fill" : ""}`}
-                            style={{
-                              height: `${Math.max(hitH > 0 ? 4 : 0, hitH)}%`,
-                              background: rangeMicrobarColor(rIdx, sIdx, 16),
-                            }}
-                          />
-                        </div>
-                      );
-                    })}
-                  </div>
-                );
-              })}
-            </div>
-            <div
-              className={`rmc-meter-marker${pulseNeedlePct < 14 ? " is-edge-left" : pulseNeedlePct > 86 ? " is-edge-right" : ""}`}
-              style={{ left: `${Math.max(3, Math.min(97, pulseNeedlePct))}%` }}
-              aria-hidden="true"
-            >
-              <span className="rmc-meter-tag">
-                {hasLiveMove
-                  ? `${moveBps >= 0 ? "+" : ""}${(moveBps / 100).toFixed(2)}% · ${RANGE_LETTERS[winIdx]}`
-                  : "—"}
-              </span>
-              <i className="rmc-meter-line" />
-            </div>
-          </div>
-
-          <div
-            className="rmc-meter-axis"
-            role="group"
-            aria-label="Pulse range focus"
-          >
-            {RANGE_LETTERS.map((code, idx) => {
-              const hitPct = pulseBucketPcts[idx] ?? 20;
-              const curvePct = validCurve ? validCurve[idx] : null;
-              const delta =
-                curvePct !== null ? Math.round(hitPct - curvePct) : null;
-              const isCurrent = hasLiveMove && idx === winIdx;
-              const isSelected = activeHighlightRange === idx;
-              return (
-                <button
-                  key={code}
-                  type="button"
-                  aria-pressed={isSelected}
-                  className={`rmc-meter-col${isCurrent ? " is-current" : ""}${isSelected ? " is-selected" : ""}`}
-                  onClick={() => {
-                    const next = isSelected ? null : idx;
-                    setLocalHighlightRange(next);
-                    onSelectHighlightRange?.(next);
-                  }}
-                >
-                  <div className="rmc-meter-col-top">
-                    <strong style={{ color: RANGE_TEXT_COLORS[idx] }}>
-                      {code}
-                    </strong>
-                    <span className="rmc-pulse-pct">
-                      <b>{hitPct.toFixed(0)}%</b>
-                      {delta !== null && (
-                        <em
-                          className={
-                            delta > 3 ? "is-pos" : delta < -3 ? "is-neg" : ""
-                          }
-                          title={`Hit rate vs your curve (${curvePct?.toFixed(0)}%)`}
-                        >
-                          {delta > 0 ? `+${delta}` : `${delta}`}
-                        </em>
-                      )}
-                    </span>
-                  </div>
-                  <small>{rangePctLabels[idx]}</small>
-                </button>
-              );
-            })}
-          </div>
-
-          {outcomeStrip.length > 1 && (
-            <div className="rmc-pulse-history" ref={streakStripRef}>
-              <div className="rmc-pulse-history-head">
-                <span className="rmc-pulse-history-label">
-                  Last {outcomeStrip.length} rounds
-                </span>
-                {streakTip ? (
-                  <span className="rmc-pulse-history-readout">
-                    <span>
-                      {formatHm(streakTip.outcome.startTime)}–
-                      {formatHm(streakTip.outcome.endTime)}
-                    </span>
-                    <b
-                      style={{
-                        color:
-                          RANGE_TEXT_COLORS[streakTip.outcome.range] ??
-                          "var(--wt-muted)",
-                      }}
-                    >
-                      {streakTip.outcome.letter} (
-                      {streakTip.outcome.moveBps >= 0 ? "+" : ""}
-                      {(streakTip.outcome.moveBps / 100).toFixed(2)}%)
-                    </b>
-                  </span>
-                ) : (
-                  <span className="rmc-pulse-history-hint">
-                    Oldest → Latest
-                  </span>
-                )}
-                {selectedStreakStartSec !== null && (
-                  <button
-                    type="button"
-                    className="rmc-streak-clear"
-                    onClick={clearFocusAll}
-                  >
-                    Live
-                  </button>
-                )}
-              </div>
-              <div
-                className="rmc-streak-cells"
-                role="group"
-                aria-label="Jump chart to recent 10m round"
-              >
-                {outcomeStrip.map((r, idx) => {
-                  const isSelected = selectedStreakStartSec === r.startSec;
-                  const isLatest = idx === outcomeStrip.length - 1;
-                  const isChartHover = hoveredRoundSlotMs === r.startTime;
-                  const userParticipated =
-                    Boolean(r.userStaked) ||
-                    effectiveUserMarkers.some(
-                      (m) => m.time >= r.startSec - 60 && m.time < r.endSec,
-                    );
-                  const accent = RANGE_SPECTRUM_COLORS[r.range] ?? "#6F7889";
-                  const textColor =
-                    RANGE_TEXT_COLORS[r.range] ?? "var(--wt-text-2)";
-                  return (
-                    <button
-                      key={r.startSec}
-                      type="button"
-                      className={`rmc-streak-cell${isSelected ? " is-selected" : ""}${isLatest ? " is-latest" : ""}${isChartHover ? " is-chart-hover" : ""}${userParticipated ? " is-user" : ""}`}
-                      aria-pressed={isSelected}
-                      style={{
-                        borderColor:
-                          isSelected || isChartHover
-                            ? "var(--wt-text)"
-                            : `${accent}66`,
-                        color: textColor,
-                        background: isSelected
-                          ? `${accent}38`
-                          : isChartHover
-                            ? `${accent}26`
-                            : `${accent}14`,
-                      }}
-                      aria-label={`Jump chart to ${formatHm(r.startTime)}–${formatHm(r.endTime)} · Range ${r.letter} (${r.moveBps >= 0 ? "+" : ""}${(r.moveBps / 100).toFixed(2)}%)${userParticipated ? " · You mined this round" : ""}`}
-                      onMouseEnter={(e) => showTip(r, e.currentTarget)}
-                      onFocus={(e) => showTip(r, e.currentTarget)}
-                      onMouseLeave={() => setStreakTip(null)}
-                      onBlur={() => setStreakTip(null)}
-                      onClick={() => handleSelectOutcome(r)}
-                    >
-                      {r.letter}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </div>
+        pulseContent
       ) : styleMode === "technicals" ? (
         <MineTechnicalsView
           bars={prepared}
@@ -6723,6 +6504,12 @@ export function MineMarketChart({
               ? round.liveOracleOpenUsd
               : (round?.openPriceUsd ?? null)
           }
+          liveOpen={round?.liveOracleOpenUsd ?? null}
+          liveQuote={liveMiningQuote(
+            round,
+            observedAtMs,
+            !isStale && source === "live",
+          )}
           rangeInnerBps={innerBps}
           rangeOuterBps={outerBps}
           showRangeLines={showRanges}
@@ -6739,7 +6526,14 @@ export function MineMarketChart({
           showRangeProb={showRangeProb}
           avgMoveBps10m={avgMoveBps10m}
           resetSeq={resetSeq}
+          scale={scale}
+          grid={grid}
+          snap={snap}
+          liveEndsAt={round?.liveRaceEndSec}
+          watermark={watermark}
+          windowRequest={windowRequest}
           roundOutcomes={chartRoundOutcomes}
+          inspectedTime={inspectedOutcomeTime}
           focusRange={activeFocusRange}
           highlightRange={activeHighlightRange}
           onClearFocus={clearFocusAll}
@@ -6758,7 +6552,10 @@ export function MineMarketChart({
           onHasRulerChange={setHasRuler}
           onClearTool={() => setActiveTool(null)}
           drawings={drawings}
-          onChangeDrawings={setDrawings}
+          onChangeDrawings={(next) => {
+            setCleared(null);
+            setDrawings(next);
+          }}
           onPriceAlertTriggered={onPriceAlertTriggered}
           onClaimUserRound={onClaimUserRound}
           onInspectUserRound={onInspectUserRound}
@@ -6788,6 +6585,43 @@ export function MineMarketChart({
         </div>
       )}
 
+      {styleMode !== "pulse" &&
+        styleMode !== "technicals" &&
+        prepared.length > 0 && (
+          <div className="mine-chart-footer">
+            {candleMode !== "renko" &&
+              [1, 4, 12, 24]
+                .filter((h) => loadedSeconds >= h * 3600)
+                .map((h) => (
+                  <button
+                    key={h}
+                    type="button"
+                    onClick={() => setWindowRequest({ seconds: h * 3600 })}
+                  >
+                    {h === 24 ? "1D" : h + "H"}
+                  </button>
+                ))}
+            <button
+              type="button"
+              onClick={() => setWindowRequest({ seconds: 0 })}
+            >
+              {t("All")}
+            </button>
+            <time title={t("Last price update")}>
+              {isStale ? "" : observedLabel}
+            </time>
+            {(["normal", "pct", "log"] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                aria-pressed={mode === scale}
+                onClick={() => setScale(mode)}
+              >
+                {mode === "normal" ? "Auto" : mode === "pct" ? "%" : "Log"}
+              </button>
+            ))}
+          </div>
+        )}
       {localShowHitBar &&
         styleMode !== "pulse" &&
         styleMode !== "technicals" &&

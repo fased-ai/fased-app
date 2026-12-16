@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -206,6 +208,7 @@ func TestSyncWalletLedgerDevnetEndpointAndBody(t *testing.T) {
 	t.Parallel()
 	var gotOrigin string
 	var gotBody map[string]any
+	var requestNumber atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotOrigin = r.Header.Get("Origin")
 		_ = json.NewDecoder(r.Body).Decode(&gotBody)
@@ -213,11 +216,26 @@ func TestSyncWalletLedgerDevnetEndpointAndBody(t *testing.T) {
 			http.Error(w, "unexpected field limit", http.StatusBadRequest)
 			return
 		}
+		owner := gotBody["wallet"]
+		slot := "101"
+		switch requestNumber.Add(1) {
+		case 3:
+			http.Error(w, "untrusted detail", http.StatusTooManyRequests)
+			return
+		case 4:
+			_ = json.NewEncoder(w).Encode(map[string]any{"schema": wenWalletLedgerSchema, "wallet": owner, "rounds": []map[string]any{{"roundSlot": "1940", "entries": 5, "stakeLamports": "60000000", "returnedLamports": "60000001"}}})
+			return
+		case 2:
+			owner = strings.Repeat("f", 64)
+			slot = "102"
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"schema": wenWalletLedgerSchema,
+			"schema": wenWalletLedgerSchema, "wallet": owner,
 			"rounds": []map[string]any{
-				{"roundSlot": "101", "start": 1789900000, "phase": "normal", "winningRange": 2, "winningLetter": "C", "stakeLamports": "20000000", "returnedLamports": "22000000"},
+				{"roundSlot": slot, "start": 1789900000, "phase": "normal", "winningRange": 2, "winningLetter": "C", "stakeLamports": "60000000", "returnedLamports": "55440000", "entries": 5,
+					"completePrincipal": true, "fallbackPaidLamports": "3240000",
+					"rangeStakeLamports": []string{"12000000", "12000000", "12000000", "12000000", "12000000"}},
 			},
 		})
 	}))
@@ -262,11 +280,26 @@ func TestSyncWalletLedgerDevnetEndpointAndBody(t *testing.T) {
 	if len(rounds) != 1 || rounds[0].RoundSlot != 101 {
 		t.Fatalf("expected 1 synced round, got %+v", rounds)
 	}
+	var fields map[string]any
+	encoded, _ := json.Marshal(rounds[0])
+	if err := json.Unmarshal(encoded, &fields); err != nil || fields["completePrincipal"] != true || fields["fallbackPaidLamports"] != "3240000" || fields["stakeLamports"] != "60000000" {
+		t.Fatalf("missing archived principal or verified fallback: %s", encoded)
+	}
 	if gotOrigin != srv.URL {
 		t.Fatalf("expected Origin=%q, got %q", srv.URL, gotOrigin)
 	}
 	if _, hasLimit := gotBody["limit"]; hasLimit {
 		t.Fatalf("SyncWalletLedger must not send forbidden limit field: %+v", gotBody)
+	}
+	again, err := eng.SyncWalletLedger(t.Context(), "devnet", w.ID, true)
+	if err == nil || !strings.Contains(err.Error(), "wallet mismatch") || len(again) != 1 || again[0].RoundSlot != 101 {
+		t.Fatalf("wrong wallet contaminated local archive: %v %+v", err, again)
+	}
+	for _, reason := range []string{"HTTP 429", "round #1940"} {
+		cached, err := eng.SyncWalletLedger(t.Context(), "devnet", w.ID, true)
+		if err == nil || !strings.Contains(err.Error(), reason) || strings.Contains(err.Error(), "untrusted detail") || strings.Contains(err.Error(), w.PublicKey) || len(cached) != 1 || cached[0].FallbackPaidLamports != "3240000" {
+			t.Fatalf("expected safe %s diagnostic and intact cache, got %v", reason, err)
+		}
 	}
 }
 

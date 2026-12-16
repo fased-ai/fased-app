@@ -100,6 +100,7 @@ type Backend interface {
 	ReadWalletAddressSignaturesRPC(ctx context.Context, walletID, cluster, addr string, limit int) ([]SolanaSignatureSummary, error)
 	ReadWalletTxBalanceDeltasRPC(ctx context.Context, walletID, cluster, txSig, ownerPubkey string) (TxBalanceDeltas, error)
 	SetVerifiedMiningManifest(ctx context.Context, rawEnvelope []byte) (onchain.WENMiningVerifiedManifest, error)
+	VerifyMiningWallet(ctx context.Context, walletID, digest string) bool
 	GetVerifiedMiningManifest(ctx context.Context) (*onchain.WENMiningVerifiedManifest, error)
 	PrepareReview(ctx context.Context, req PrepareReviewRequest) (WalletReview, error)
 	GetReview(ctx context.Context, walletID, reviewID string) (WalletReview, error)

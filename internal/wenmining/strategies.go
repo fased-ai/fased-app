@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"math"
 	"strings"
+
+	"github.com/fased-ai/fased-app/internal/onchain"
 )
 
 const (
@@ -276,4 +278,19 @@ func EvaluateTrendDecision(currentStrategy string, stopOnReversal bool, moveBps 
 		RecommendedSOL:  baseSOL,
 		SignalTriggered: bestEV >= 1.15,
 	}
+}
+
+// ValidateFixedAllocation prevents a small leg from being silently redistributed.
+func ValidateFixedAllocation(total uint64, weights [5]uint16) error {
+	var sum int
+	for i, w := range weights {
+		sum += int(w)
+		if w != 0 && total < (onchain.WENMiningMinCommitLamports*10000+uint64(w)-1)/uint64(w) {
+			return fmt.Errorf("range %s is below the 0.01 SOL minimum, adjust the amount or allocation", BucketCodes[i])
+		}
+	}
+	if sum != 10000 {
+		return fmt.Errorf("mining weights must total 100%%")
+	}
+	return nil
 }

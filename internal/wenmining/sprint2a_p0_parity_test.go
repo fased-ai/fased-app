@@ -188,10 +188,14 @@ func TestJournalNotesWalletLedgerAndFcodStaking(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/__wen/mining-read/wallet-ledger":
+			var request struct {
+				Wallet string `json:"wallet"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&request)
 			_ = json.NewEncoder(rw).Encode(map[string]any{
 				"schema":       "wen-wallet-ledger/1",
 				"observedAtMs": nowSec * 1000,
-				"wallet":       "abcd",
+				"wallet":       request.Wallet,
 				"rounds": []map[string]any{
 					{
 						"roundSlot":          "99",
@@ -203,7 +207,7 @@ func TestJournalNotesWalletLedgerAndFcodStaking(t *testing.T) {
 						"rangeInnerBps":      5,
 						"rangeOuterBps":      20,
 						"stakeLamports":      "50000000",
-						"returnedLamports":   "55000000",
+						"returnedLamports":   "45000000",
 						"satAtoms":           "28500000000",
 						"btcAtoms":           "1200",
 						"entries":            2,
@@ -267,7 +271,7 @@ func TestJournalNotesWalletLedgerAndFcodStaking(t *testing.T) {
 
 	// 2. Opt-in wallet-ledger sync persists into SQLite.
 	archived, err := eng.SyncWalletLedger(ctx, "devnet", w.ID, true)
-	if err != nil || len(archived) != 1 || archived[0].RoundSlot != 99 || archived[0].ReturnedSOL != 0.055 {
+	if err != nil || len(archived) != 1 || archived[0].RoundSlot != 99 || archived[0].ReturnedSOL != 0.045 {
 		t.Fatalf("SyncWalletLedger: %+v err=%v", archived, err)
 	}
 

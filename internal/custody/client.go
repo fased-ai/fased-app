@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/fased-ai/fased-app/internal/miningcompat"
 	"io"
 	"net"
 	"net/http"
@@ -158,7 +159,18 @@ func mapSentinelCode(code, msg string) error {
 }
 
 func (c *SocketClient) do(ctx context.Context, method, path string, reqBody, out any) error {
-	if rpcMethod, gated := socketPathRPCQuotaMethod(method, path); gated {
+	var finish func(MiningRPCUsage)
+	var usage MiningRPCUsage
+	var limit MiningRPCBudget
+
+	if gate := miningGate(ctx); gate != nil {
+		var err error
+		limit, finish, err = gate("", 0)
+		if err != nil {
+			return err
+		}
+		defer func() { finish(usage) }()
+	} else if rpcMethod, gated := socketPathRPCQuotaMethod(method, path); gated {
 		c.obsMu.RLock()
 		qFn := c.checkQuota
 		c.obsMu.RUnlock()
@@ -185,6 +197,13 @@ func (c *SocketClient) do(ctx context.Context, method, path string, reqBody, out
 	}
 	if reqBody != nil {
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(miningcompat.Header, strconv.Itoa(miningcompat.Protocol))
+	}
+	if limit.Attempts > 0 {
+		req.Header.Set("X-Fased-Mining-Request-Limit", strconv.FormatInt(limit.Attempts, 10))
+	}
+	if limit.Credits > 0 {
+		req.Header.Set("X-Fased-Mining-Credit-Limit", strconv.FormatInt(limit.Credits, 10))
 	}
 	if proof := OwnerProofFromContext(ctx); proof != "" {
 		req.Header.Set(ownerProofHeader, proof)
@@ -199,12 +218,27 @@ func (c *SocketClient) do(ctx context.Context, method, path string, reqBody, out
 			c.obsMu.RLock()
 			fn := c.onUsage
 			c.obsMu.RUnlock()
-			if fn != nil {
-				host := "rpc"
+			// Older signers return only the boolean provider flag.
+			helius, parseErr := strconv.ParseInt(resp.Header.Get("X-Fased-RPC-Helius-Credits"), 10, 64)
+			if parseErr != nil || helius < 0 || helius > cr {
+				helius = 0
 				if resp.Header.Get("X-Fased-RPC-Helius") == "1" {
-					host = "https://helius-rpc.com"
+					helius = cr
 				}
-				fn(host, path, cr)
+			}
+			attempts, _ := strconv.ParseInt(resp.Header.Get("X-Fased-RPC-Attempts"), 10, 64)
+			if attempts < 1 || attempts > cr {
+				attempts = 1
+			}
+			if finish != nil {
+				usage = MiningRPCUsage{Credits: cr, HeliusCredits: helius, Attempts: attempts}
+			} else if fn != nil {
+				if helius > 0 {
+					fn("https://helius-rpc.com", path, helius)
+				}
+				if cr > helius {
+					fn("rpc", path, cr-helius)
+				}
 			}
 		}
 	}
@@ -545,7 +579,11 @@ func (c *SocketClient) DeleteWallet(ctx context.Context, walletID string) (bool,
 
 func (c *SocketClient) FetchBalance(ctx context.Context, walletID string) (BalanceResult, error) {
 	var out BalanceResult
-	err := c.do(ctx, http.MethodGet, "/v1/wallets/"+url.PathEscape(walletID)+"/balance", nil, &out)
+	path := "/v1/wallets/" + url.PathEscape(walletID) + "/balance"
+	if isRemovalBalance(ctx) {
+		path += "?removal=1"
+	}
+	err := c.do(ctx, http.MethodGet, path, nil, &out)
 	return out, err
 }
 
@@ -748,6 +786,14 @@ func (c *SocketClient) SetVerifiedMiningManifest(ctx context.Context, rawEnvelop
 		"rawEnvelope": json.RawMessage(rawEnvelope),
 	}, &out)
 	return out, err
+}
+
+func (c *SocketClient) VerifyMiningWallet(ctx context.Context, walletID, digest string) bool {
+	var out struct {
+		Verified bool `json:"verified"`
+	}
+	q := url.Values{"walletId": {walletID}, "digest": {digest}}
+	return c.do(ctx, http.MethodGet, "/v1/mining/manifest?"+q.Encode(), nil, &out) == nil && out.Verified
 }
 
 func (c *SocketClient) GetVerifiedMiningManifest(ctx context.Context) (*onchain.WENMiningVerifiedManifest, error) {

@@ -1,3 +1,11 @@
+import type {
+  LeaderboardRound,
+  PortfolioResponse,
+  SessionRecord,
+} from "../../wen-mining";
+import type { AggregatedPastRound } from "./mine-round-history";
+import { RANGE_LABELS } from "../MineAllocationCurve";
+
 // Pure Trading Journal analytics & local round-notes store for Fased #mine/portfolio.
 
 const NOTES_PREFIX = "wen-journal-notes-v1:";
@@ -78,6 +86,7 @@ export interface JournalAnalytics {
   }>;
   byPreset: JournalBucketStats[];
   byRegime: JournalBucketStats[];
+  byRange: JournalBucketStats[];
   rangeMatrix: Array<{
     range: number;
     letter: string;
@@ -285,6 +294,7 @@ export function computeTradingJournal({
   const rangeActualHits = [0, 0, 0, 0, 0];
   let rangeActualCount = 0;
 
+  const rangeMap: typeof presetMap = new Map();
   const ensureBucket = (map: typeof presetMap, key: string) => {
     let b = map.get(key);
     if (!b) {
@@ -375,23 +385,17 @@ export function computeTradingJournal({
     }
 
     const preset = classifyCurvePreset(r.curveWeightsBps);
-    const pb = ensureBucket(presetMap, preset);
-    pb.rounds += 1;
-    if (isHit) pb.hits += 1;
-    pb.committedSol += comm;
-    pb.returnedSol += ret;
-    pb.netSol += netSol;
-    pb.sat += sat;
-
     const regime = classifyJournalVolRegime(r.innerBps, r.outerBps);
-    const rb = ensureBucket(regimeMap, regime);
-    rb.rounds += 1;
-    if (isHit) rb.hits += 1;
-    rb.committedSol += comm;
-    rb.returnedSol += ret;
-    rb.netSol += netSol;
-    rb.sat += sat;
-
+    const add = (bucket: ReturnType<typeof ensureBucket>) => {
+      bucket.rounds++;
+      if (isHit) bucket.hits++;
+      bucket.committedSol += comm;
+      bucket.returnedSol += ret;
+      bucket.netSol += netSol;
+      bucket.sat += sat;
+    };
+    add(ensureBucket(presetMap, preset));
+    add(ensureBucket(regimeMap, regime));
     if (Array.isArray(r.curveWeightsBps) && r.curveWeightsBps.length === 5) {
       for (let i = 0; i < 5; i++) {
         rangeAllocSum[i] += Number(r.curveWeightsBps[i] || 0) / 100;
@@ -405,6 +409,7 @@ export function computeTradingJournal({
       winRange >= 0 &&
       winRange < 5
     ) {
+      add(ensureBucket(rangeMap, "ABCDE"[winRange]));
       rangeActualHits[winRange] += 1;
       rangeActualCount += 1;
     }
@@ -508,8 +513,92 @@ export function computeTradingJournal({
     daily,
     byPreset: finalizeBuckets(presetMap),
     byRegime: finalizeBuckets(regimeMap),
+    byRange: finalizeBuckets(rangeMap).sort((a, b) =>
+      a.key.localeCompare(b.key),
+    ),
     rangeMatrix,
     hasActualOutcomes: rangeActualCount > 0,
     sessions: sessionRows,
   };
+}
+
+export function journalMetadata(
+  protocolRounds: readonly LeaderboardRound[],
+  archived: PortfolioResponse["archivedRounds"],
+) {
+  const m = new Map<number, LeaderboardRound>();
+  for (const ar of archived ?? []) {
+    const slotKey = ar.roundSlot;
+    if (m.has(slotKey)) continue;
+    m.set(slotKey, {
+      roundSlot: ar.roundSlot,
+      start: ar.start,
+      settledAt: ar.start > 0 ? ar.start + 600 : 0,
+      winningRange: ar.winningRange,
+      code:
+        ar.winningLetter ??
+        (typeof ar.winningRange === "number"
+          ? (RANGE_LABELS[ar.winningRange] ?? "C")
+          : "—"),
+      moveBps: ar.moveBps,
+      innerBps: ar.rangeInnerBps ?? 5,
+      outerBps: ar.rangeOuterBps ?? 20,
+      poolSol: 0,
+      minerCount: 0,
+      minerSat: 0,
+      crowdShares: [],
+      phase: ar.phase ?? "normal",
+    });
+  }
+  for (const r of protocolRounds) m.set(r.roundSlot, r);
+  return m;
+}
+
+export function journalRoundInputs(
+  pastRounds: readonly AggregatedPastRound[],
+  protoRoundBySlot: ReadonlyMap<number, LeaderboardRound>,
+): JournalRoundInput[] {
+  return pastRounds.map((r) => {
+    const pr = protoRoundBySlot.get(r.roundSlot);
+    return {
+      roundSlot: r.roundSlot,
+      committedSol: Number(r.committedLamports) / 1e9,
+      returnedSol: Number(r.solReturnLamports) / 1e9,
+      exactStakeSol: Number(r.exactStakeLamports) / 1e9,
+      satAwarded: Number(r.satAwardedAtoms) / 1e9,
+      btcAwarded: Number(r.btcAcquiredAtoms) / 1e8,
+      curveWeightsBps: r.curveWeights,
+      startSec: pr?.start ?? (pr?.settledAt ? pr.settledAt - 600 : null),
+      winningRange: r.winningRange ?? pr?.winningRange ?? null,
+      innerBps: pr?.innerBps ?? null,
+      outerBps: pr?.outerBps ?? null,
+    };
+  });
+}
+
+export function journalSessionInputs(
+  sessions: readonly SessionRecord[],
+): JournalSessionInput[] {
+  return sessions.map((s) => {
+    const curveBps =
+      Array.isArray(s.curve) && s.curve.length === 80
+        ? [0, 1, 2, 3, 4].map((bi) => {
+            let sum = 0;
+            for (let k = bi * 16; k < (bi + 1) * 16; k++) {
+              sum += s.curve[k] ?? 0;
+            }
+            return Math.round(sum * 10_000);
+          })
+        : null;
+    return {
+      id: s.id,
+      name: s.strategyId || s.id,
+      status: s.status,
+      roundsPlayed: s.roundsPlayed ?? 0,
+      roundsCount: s.roundsCount ?? 0,
+      committedSol: s.totalCommittedSol ?? s.depositSol ?? 0,
+      returnedSol: s.totalClaimedSol ?? 0,
+      curveWeightsBps: curveBps,
+    };
+  });
 }

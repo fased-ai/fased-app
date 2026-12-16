@@ -135,7 +135,7 @@ describe("RoundCountdown discrete stage scheduler", () => {
 });
 
 describe("aggregatePastRounds", () => {
-  it("sums all multi-range commit legs for unsettled history-only rounds", () => {
+  it("sums all multi-range commit legs only once a return is confirmed", () => {
     const history = [0, 1, 2, 3, 4].map((sel, i) => ({
       id: `ment-${i}`,
       walletId: "w-1",
@@ -151,11 +151,36 @@ describe("aggregatePastRounds", () => {
       status: "confirmed",
       createdAt: 1796070447,
     }));
-    const rows = aggregatePastRounds([], history, 461);
+    expect(aggregatePastRounds([], history, 461)).toEqual([]);
+    const rows = aggregatePastRounds(
+      [],
+      [
+        ...history,
+        { ...history[0], id: "sol-460", kind: "claim_sol", amountSol: 0.046 },
+      ],
+      461,
+    );
+    expect(rows[0].solReturnLamports).toBe(46_000_000n);
     expect(rows).toHaveLength(1);
     expect(rows[0].roundSlot).toBe(460);
     expect(rows[0].entryCount).toBe(5);
     expect(rows[0].committedLamports).toBe(50_000_000n);
     expect(rows[0].curveWeights).toEqual([2000, 2000, 2000, 2000, 2000]);
   });
+});
+
+it("keeps the live #2448 pool separate from the #2449 entry window", async () => {
+  const { liveMiningPool } = await import("./mine-format");
+  const feed = {
+    liveRaceSlot: 2448,
+    roundSlot: 2449,
+    totalPoolSol: 0,
+    minerCount: 0,
+    livePool: { roundSlot: 2448, poolSol: 0.12, entries: 10 },
+  };
+  expect(liveMiningPool(feed)).toEqual(feed.livePool);
+  expect(liveMiningPool({ ...feed, liveRaceSlot: 2449 })).toBeNull();
+  expect(liveMiningPool({ ...feed, livePool: undefined })).toBeNull();
+  const empty = { roundSlot: 2448, poolSol: 0, entries: 0 };
+  expect(liveMiningPool({ ...feed, livePool: empty })).toEqual(empty);
 });

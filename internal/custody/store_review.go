@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
 )
@@ -28,6 +29,15 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 	}
 	if math.IsNaN(req.EstimatedUSD) || math.IsInf(req.EstimatedUSD, 0) || req.EstimatedUSD < 0 {
 		return WalletReview{}, fmt.Errorf("%w: invalid estimatedUSD", ErrPolicyDenied)
+	}
+
+	// Leave time to deliver the result and metering headers before the 35s
+	// signer socket timeout. This budget applies only to unsigned mining reviews.
+	if isMiningOperation(op) {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 26*time.Second)
+		defer cancel()
+		ctx = context.WithValue(ctx, miningReviewKey{}, true)
 	}
 
 	solPriceUSD := s.effectiveSOLPriceUSD(ctx)
@@ -1540,10 +1550,14 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 	simErr := ""
 	simSkipped := isFreshFastSwapQuote(op, req.FastSwap, req.QuoteFetchedAtMs, nowMs)
 	if !simSkipped && !(s.cfg.FixtureMode && s.cfg.RPCTransport == nil) {
-		simOK, simErr = simulateRPCMessage(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, unsignedPkt)
-		if !simOK && strings.Contains(simErr, "RPC ") && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
-			if fbOK, fbErr := simulateRPCMessage(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, unsignedPkt); fbOK || !strings.Contains(fbErr, "RPC ") {
-				simOK, simErr = fbOK, fbErr
+		if isMiningOperation(op) {
+			simOK, simErr = simulateMiningReview(ctx, s.cfg.RPCTransport, rpcCreds, unsignedPkt)
+		} else {
+			simOK, simErr = simulateRPCMessage(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, unsignedPkt)
+			if !simOK && strings.Contains(simErr, "RPC ") && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
+				if fbOK, fbErr := simulateRPCMessage(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, unsignedPkt); fbOK || !strings.Contains(fbErr, "RPC ") {
+					simOK, simErr = fbOK, fbErr
+				}
 			}
 		}
 	}

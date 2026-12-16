@@ -422,6 +422,147 @@ func (e *Engine) SetSelfKeeperEnabled(ctx context.Context, enabled bool) (Mining
 	return e.GetLifecycleStatus(ctx, wallet.Policy.Mining.Cluster, wallet.ID), nil
 }
 
+// Count one claim per wallet/round, and one rent account per 64-nonce group.
+func addWalletObligations(out *StopPreflightStatus, items []ClaimableRoundItem) {
+	rounds := map[uint64]bool{}
+	groups := map[[2]uint64]bool{}
+	for _, it := range items {
+		if it.HistoryOnly {
+			continue
+		}
+		var sol, btc uint64
+		if !it.SolClaimed {
+			sol = it.SolLamports
+		}
+		if !it.BtcClaimed {
+			btc = it.BtcAtoms
+			if it.SolEscape || it.PartialDualEscape {
+				sol += it.EscapeSolLamports
+			}
+		}
+		if sol > 0 || btc > 0 || it.VestedAtoms > 0 {
+			rounds[it.RoundSlot] = true
+			out.ClaimableSolLamports += sol
+			out.ClaimableSatAtoms += it.VestedAtoms
+			out.ClaimableBtcAtoms += btc
+		}
+		if it.Nonce > 0 && !it.NonceClosed {
+			groups[[2]uint64{it.RoundSlot, it.Nonce / 64}] = true
+		}
+	}
+	out.ClaimableRounds += len(rounds)
+	out.OpenNonces += len(groups)
+}
+
+// A cached absence or a partial RPC result must never authorize wallet removal.
+// Require a live runtime for the expected ledger and explicit nulls for every
+// unresolved historical account. This says nothing about prior payout amounts.
+func finalizedExitClear(raw []byte, program string, count int) bool {
+	var r struct {
+		Context struct {
+			Slot uint64 `json:"slot"`
+		} `json:"context"`
+		Value []*struct {
+			Owner    string `json:"owner"`
+			Lamports uint64 `json:"lamports"`
+		} `json:"value"`
+	}
+	if json.Unmarshal(raw, &r) != nil || r.Context.Slot == 0 || count < 2 || len(r.Value) != count || r.Value[0] == nil || r.Value[0].Owner != program || r.Value[0].Lamports == 0 {
+		return false
+	}
+	for _, account := range r.Value[1:] {
+		if account != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func (e *Engine) historicalExitClear(ctx context.Context, c string, w custody.WalletPublic, items []ClaimableRoundItem) bool {
+	if e.fixture {
+		return true
+	}
+	// Include locally unresolved commits even if a read missed a page or a
+	// retired round. Live decoded rows are already checked by addWalletObligations.
+	type key struct {
+		slot  uint64
+		shard uint8
+		page  uint32
+		row   uint8
+		nonce uint64
+	}
+	live := map[key]bool{}
+	for _, it := range items {
+		if !it.HistoryOnly {
+			live[key{it.RoundSlot, it.ShardID, it.Page, it.EntryRow, it.Nonce}] = true
+		}
+	}
+	rows, err := e.db.QueryContext(ctx, `SELECT round_slot,shard_id,page,entry_row,nonce FROM mining_entries WHERE cluster=? AND wallet_id=? AND kind='commit' AND COALESCE(status,'')!='failed' AND (sol_claimed=0 OR sat_claimed=0 OR btc_claimed=0 OR nonce_closed=0)`, c, w.ID)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	pending := []key{}
+	for rows.Next() {
+		var k key
+		if rows.Scan(&k.slot, &k.shard, &k.page, &k.row, &k.nonce) != nil {
+			return false
+		}
+		if !live[k] {
+			pending = append(pending, k)
+		}
+	}
+	if rows.Err() != nil {
+		return false
+	}
+	if len(pending) == 0 {
+		return true
+	}
+	b := e.resolveClusterBinding(ctx, c)
+	runtimeAddr, err := onchain.WENMiningRuntimePDA(b.ProgramID, b.LedgerID)
+	if err != nil {
+		return false
+	}
+	addrs := []string{runtimeAddr}
+	seen := map[string]bool{}
+	add := func(addr string, err error) bool {
+		if err != nil || addr == "" {
+			return false
+		}
+		if !seen[addr] {
+			addrs = append(addrs, addr)
+			seen[addr] = true
+		}
+		return true
+	}
+	for _, k := range pending {
+		round, err := onchain.WENMiningRoundPDA(b.ProgramID, b.LedgerID, k.slot)
+		if !add(round, err) {
+			return false
+		}
+		if k.shard == onchain.WENMiningUnshardedShardID {
+			if !add(onchain.WENMiningPagePDA(b.ProgramID, round, k.page)) {
+				return false
+			}
+		} else if !add(onchain.WENMiningShardPagePDA(b.ProgramID, round, k.shard, k.page)) {
+			return false
+		}
+		if !add(onchain.WENMiningNoncePDA(b.ProgramID, round, w.PublicKey, k.nonce/64)) {
+			return false
+		}
+	}
+	for start := 1; start < len(addrs); start += 99 {
+		batch := append([]string{runtimeAddr}, addrs[start:min(start+99, len(addrs))]...)
+		raw, err := e.callSolanaRPCForCluster(ctx, c, "getMultipleAccounts", []any{batch, map[string]any{"encoding": "base64", "commitment": "finalized", "dataSlice": map[string]int{"offset": 0, "length": 1}}})
+		if err != nil || !finalizedExitClear(raw, b.ProgramID, len(batch)) {
+			return false
+		}
+	}
+	return true
+}
+
+const pendingExitReason = "Wallet exit verification incomplete. Check unsettled rounds, reward pages and rent accounts again."
+
 // PreflightStop inventories every open commitment, reward, nonce, or stake before shutdown.
 func (e *Engine) PreflightStop(ctx context.Context, cluster, walletID string) (StopPreflightStatus, error) {
 	c := normalizeCluster(cluster)
@@ -484,7 +625,7 @@ WHERE me.cluster = ? AND me.kind = 'commit' AND me.revealed = 1
 
 	var wallets []custody.WalletPublic
 	if out.WalletID != "" {
-		if w := e.resolveMiningWallet(ctx, c, out.WalletID); w != nil {
+		if w := e.resolveMiningWallet(ctx, c, out.WalletID); w != nil && w.ID == out.WalletID {
 			wallets = append(wallets, *w)
 		}
 	} else {
@@ -494,29 +635,11 @@ WHERE me.cluster = ? AND me.kind = 'commit' AND me.revealed = 1
 		if out.WalletID == "" {
 			out.WalletID = w.ID
 		}
-		if items, err := e.ListSettledItemsForCluster(ctx, c, w.ID); err == nil {
-			for _, it := range items {
-				needsClaim := (!it.SolClaimed && (it.SolLamports > 0 || (it.SolEscape && it.EscapeSolLamports > 0))) ||
-					it.VestedAtoms > 0 ||
-					(!it.BtcClaimed && it.BtcAtoms > 0)
-				if needsClaim {
-					out.ClaimableRounds++
-					if !it.SolClaimed {
-						out.ClaimableSolLamports += it.SolLamports
-						if it.SolEscape || it.PartialDualEscape {
-							out.ClaimableSolLamports += it.EscapeSolLamports
-						}
-					}
-					out.ClaimableSatAtoms += it.VestedAtoms
-					if !it.BtcClaimed {
-						out.ClaimableBtcAtoms += it.BtcAtoms
-					}
-				}
-				if it.Nonce > 0 && !it.NonceClosed {
-					out.OpenNonces++
-				}
-			}
+		items, err := e.ListSettledItemsForCluster(ctx, c, w.ID)
+		if err != nil || !e.historicalExitClear(ctx, c, w, items) {
+			out.VerificationPending = true
 		}
+		addWalletObligations(&out, items)
 		if stk, err := e.StakingOverview(ctx, c, w.ID); err == nil {
 			out.WensatWarmingAtoms += uint64(math.Round(maxFloat(0, stk.UserPendingSat) * 1e9))
 			out.WensatActiveAtoms += uint64(math.Round(maxFloat(0, stk.UserActiveSat) * 1e9))
@@ -543,6 +666,9 @@ WHERE me.cluster = ? AND me.kind = 'commit' AND me.revealed = 1
 	}
 	if out.OpenNonces > 0 {
 		out.BlockingReasons = append(out.BlockingReasons, fmt.Sprintf("%d unclosed nonce PDA(s) holding SOL rent", out.OpenNonces))
+	}
+	if out.VerificationPending {
+		out.BlockingReasons = append(out.BlockingReasons, pendingExitReason)
 	}
 	out.CanStopCompletely = len(out.BlockingReasons) == 0
 	return out, nil
@@ -677,7 +803,7 @@ func (e *Engine) ReconcileForStop(ctx context.Context, req ReconcileStopRequest)
 		closedNonces := 0
 		var lastNonceSig string
 		for _, it := range settledItems {
-			if it.Nonce == 0 || it.NonceClosed {
+			if it.HistoryOnly || it.Nonce == 0 || it.NonceClosed {
 				continue
 			}
 			// Only close nonces once all claimable rewards for the round are already settled cleanly.
@@ -687,7 +813,7 @@ func (e *Engine) ReconcileForStop(ctx context.Context, req ReconcileStopRequest)
 			if needsClaim {
 				continue
 			}
-			key := fmt.Sprintf("%d:%d", it.RoundSlot, it.Nonce)
+			key := fmt.Sprintf("%d:%d", it.RoundSlot, it.Nonce/64)
 			if seenNonces[key] {
 				continue
 			}
@@ -941,7 +1067,7 @@ func (e *Engine) TestMiningRPC(ctx context.Context, req RPCTestRequest) RPCTestR
 			}
 		}
 		if wid != "" {
-			res, err := e.custody.ReadWalletAccountsSlicedRPC(ctx, wid, []string{probeAddr}, 0, 1)
+			res, err := e.custody.ReadWalletAccountsSlicedRPC(custody.WithMiningRPC(ctx, e.miningRPCGate), wid, []string{probeAddr}, 0, 1)
 			latMs := time.Since(start).Milliseconds()
 			if err != nil {
 				return RPCTestResult{OK: false, Error: err.Error()}
@@ -958,7 +1084,7 @@ func (e *Engine) TestMiningRPC(ctx context.Context, req RPCTestRequest) RPCTestR
 		}
 		defStatus, dErr := e.custody.GetDefaultRPC(ctx)
 		if dErr == nil && defStatus.Configured {
-			res, err := e.custody.ReadDefaultSolanaAccountsSlicedRPC(ctx, []string{probeAddr}, 0, 1)
+			res, err := e.custody.ReadDefaultSolanaAccountsSlicedRPC(custody.WithMiningRPC(ctx, e.miningRPCGate), []string{probeAddr}, 0, 1)
 			latMs := time.Since(start).Milliseconds()
 			if err != nil {
 				return RPCTestResult{OK: false, SanitizedHost: defStatus.Host, Error: err.Error()}
@@ -1074,6 +1200,9 @@ func (e *Engine) PreflightWalletRemoval(ctx context.Context, walletID string) (W
 	}
 	for _, c := range clusters {
 		pf, err := e.PreflightStop(ctx, c, wid)
+		if err != nil || pf.VerificationPending {
+			out.BlockingReasons = append(out.BlockingReasons, pendingExitReason)
+		}
 		if err != nil {
 			continue
 		}

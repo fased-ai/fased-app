@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/fased-ai/fased-app/internal/miningcompat"
 	"io"
 	"net/http"
 	"os"
@@ -121,7 +122,7 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 	}
 	if args[0] == "version" {
 		if len(args) == 2 && args[1] == "--json" {
-			return json.NewEncoder(out).Encode(map[string]any{"version": core.Version, "stateSchema": core.StateSchema, "maintenanceProtocol": 1})
+			return json.NewEncoder(out).Encode(map[string]any{"version": core.Version, "stateSchema": core.StateSchema, "maintenanceProtocol": 1, "maxStateSchema": core.RemoteOwnerStateSchema, "miningCompatibility": miningcompat.Current()})
 		}
 		if len(args) != 1 {
 			return errors.New("usage: fased-app version [--json]")
@@ -462,7 +463,7 @@ func serve(dir, listen, publicOrigin string, out io.Writer) error {
 }
 
 func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin, location, remoteTransport, source string, ownerUID int, fixture, requirePassword, allowLiveCustody, forbidLiveCustody, allowLoopbackRPC, allowInsecureDevKEK bool, custodySocket, custodyOwnerSocket, custodyBootstrapTokenFile, proxySecret string, out io.Writer, stage4Cfg core.TestnetExecutionConfig) error {
-	start := core.Start
+	start := core.PrepareInstalled
 	if fixture {
 		if installationRoot == "" || source != location || (source != "local" && source != "remote") {
 			return errors.New("provider fixture requires its validated app-only installation")
@@ -537,6 +538,7 @@ func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin
 		return err
 	}
 	defer cleanupSigner()
+	server.StartBackground()
 	restartCh := make(chan string, 1)
 	if !fixture {
 		configureServerSelfUpdate(server, dir, restartCh)

@@ -123,3 +123,28 @@ export function buildChartTaskOverlays(
   }
   return out;
 }
+
+// One layout per paint. Keep timed labels over their candle and let undated
+// labels fill the available gaps, starting a new row only on collision.
+export function createTaskLabelLayout(width: number) {
+  const rows: { left: number; right: number }[][] = [];
+  return (labelWidth: number, runX?: number) => {
+    const rightmost = Math.max(6, width - labelWidth - 6);
+    const start =
+      runX === undefined
+        ? Math.min(8, rightmost)
+        : Math.max(6, Math.min(rightmost, runX - labelWidth / 2));
+    for (let i = 0; ; i++) {
+      const row = (rows[i] ??= []);
+      let x = start;
+      let slot = 0;
+      while (slot < row.length && row[slot].left < x + labelWidth + 6) {
+        x = Math.max(x, row[slot].right + 6);
+        slot++;
+      }
+      if (x > rightmost || (runX !== undefined && x !== start)) continue;
+      row.splice(slot, 0, { left: x, right: x + labelWidth });
+      return { x, y: 42 + i * 20 };
+    }
+  };
+}

@@ -134,12 +134,12 @@ func (e *Engine) SaveStrategy(ctx context.Context, in SavedStrategy) (SavedStrat
 		Schedule:   out.Schedule,
 		Pipeline:   out.Pipeline,
 	})
-	if _, err := e.db.ExecContext(ctx, `
+	if err := e.db.QueryRowContext(ctx, `
 INSERT INTO mining_saved_strategies(id, name, description, mode, buckets_json, curve_json, config_json, source, created_at, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(id) DO UPDATE SET name=excluded.name, description=excluded.description, mode=excluded.mode, buckets_json=excluded.buckets_json, curve_json=excluded.curve_json, config_json=excluded.config_json, source=excluded.source, updated_at=excluded.updated_at`,
+ON CONFLICT(id) DO UPDATE SET name=excluded.name, description=excluded.description, mode=excluded.mode, buckets_json=excluded.buckets_json, curve_json=excluded.curve_json, config_json=excluded.config_json, source=excluded.source, updated_at=max(mining_saved_strategies.updated_at+1,excluded.updated_at) RETURNING updated_at`,
 		out.ID, out.Name, out.Description, out.Mode, string(bRaw), string(cRaw), string(cfgRaw), out.Source, out.CreatedAt, out.UpdatedAt,
-	); err != nil {
+	).Scan(&out.UpdatedAt); err != nil {
 		return SavedStrategy{}, err
 	}
 	return out, nil

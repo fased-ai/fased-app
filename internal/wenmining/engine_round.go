@@ -12,6 +12,7 @@ import (
 	"math/bits"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/onchain"
@@ -26,8 +27,11 @@ func (e *Engine) CurrentRound(ctx context.Context, cluster string) RoundTelemetr
 func (e *Engine) roundTelemetryFromSnapshot(ctx context.Context, cluster string, snap rpcSnapshot) RoundTelemetry {
 	c := normalizeCluster(cluster)
 	now := e.chainNowUnix()
-	prog := nonEmptyStr(snap.ProgramID, custody.EffectiveDevnetProgramID())
-	ledger := nonEmptyStr(snap.LedgerID, custody.EffectiveDevnetLedgerID())
+	prog, ledger := snap.ProgramID, snap.LedgerID
+	if c == "devnet" {
+		prog = nonEmptyStr(prog, custody.EffectiveDevnetProgramID())
+		ledger = nonEmptyStr(ledger, custody.EffectiveDevnetLedgerID())
+	}
 	slot := snap.RoundSlot
 	endsAt := snap.EndsAt
 	rem := int64(0)
@@ -62,7 +66,6 @@ func (e *Engine) roundTelemetryFromSnapshot(ctx context.Context, cluster string,
 	if source == "" {
 		source = "simulation"
 	}
-	bpfVerified := snap.ProgramLive && c == "devnet"
 
 	openPrice := 0.0
 	markPrice := 0.0
@@ -131,12 +134,16 @@ func (e *Engine) roundTelemetryFromSnapshot(ctx context.Context, cluster string,
 		}
 	}
 
-	bpfVerified = snap.ProgramLive && (c == "devnet" || snap.MainnetActive)
+	bpfVerified := snap.ProgramLive && c == "devnet"
 	deployedSHA := onchain.WENMiningDevnetELFSHA256
 	if prog == onchain.WENMiningDevnetQAProgramID {
-		deployedSHA = onchain.WENMiningDevnetQAELFSHA256
+		bpfVerified = c == "devnet" && snap.qaVerified(e.now().UTC().Unix())
+		deployedSHA = ""
+		if bpfVerified {
+			deployedSHA = onchain.WENMiningDevnetQAELFSHA256
+		}
 	} else if c == "mainnet-beta" {
-		deployedSHA = onchain.WENMiningMainnetELFSHA256
+		deployedSHA = "" // Mainnet proof belongs to the selected signer wallet.
 	}
 
 	var oracleThreshold, oracleOpenVotes, oracleCloseVotes uint8
@@ -172,6 +179,10 @@ func (e *Engine) roundTelemetryFromSnapshot(ctx context.Context, cluster string,
 	var liveRaceSlot uint64
 	if slot > 0 {
 		liveRaceSlot = slot - 1
+	}
+	livePool := snap.LivePool
+	if livePool != nil && livePool.RoundSlot != liveRaceSlot {
+		livePool = nil
 	}
 	liveRaceEndSec := endsAt
 	liveRaceStartSec := endsAt - onchain.WENMiningRoundIntervalSec
@@ -268,6 +279,7 @@ func (e *Engine) roundTelemetryFromSnapshot(ctx context.Context, cluster string,
 		EndsAt:                endsAt,
 		RemainingSec:          rem,
 		LiveRaceSlot:          liveRaceSlot,
+		LivePool:              livePool,
 		LiveRaceStartSec:      liveRaceStartSec,
 		LiveRaceEndSec:        liveRaceEndSec,
 		LiveOracleOpenUSD:     liveOracleOpenUSD,
@@ -576,7 +588,7 @@ func computeCommitLegs(req CommitRequest, preview CommitPreview) []commitLeg {
 		if w == 0 {
 			continue
 		}
-		amt := (total * uint64(w)) / 10_000
+		amt := total/10_000*uint64(w) + (total%10_000)*uint64(w)/10_000
 		if amt < onchain.WENMiningMinCommitLamports {
 			continue
 		}
@@ -596,7 +608,80 @@ func computeCommitLegs(req CommitRequest, preview CommitPreview) []commitLeg {
 	return legs
 }
 
+// Reserve only during planning and submission. Never hold the lock over
+// RPC or signing. The durable write-ahead entries take over after release.
+type taskShardKey struct {
+	cluster string
+	slot    uint64
+	shard   uint8
+}
+
+var ErrTaskShardBusy = errors.New("mining shard waiting for prior local allocations")
+
+func (e *Engine) reserveTaskShard(ctx context.Context, cluster string, slot uint64, rk *onchain.WENMiningRoundAccount, shards map[uint8]*onchain.WENMiningRoundShardAccount, legs int) (uint8, uint32, func(), error) {
+	e.taskShardMu.Lock()
+	defer e.taskShardMu.Unlock()
+	if e.taskShards == nil {
+		e.taskShards = make(map[taskShardKey]bool)
+	}
+	busy := map[uint8]bool{}
+	for k := range e.taskShards {
+		if k.cluster == cluster && k.slot == slot {
+			busy[k.shard] = true
+		}
+	}
+	// A concurrent caller can hold an older RPC snapshot after a transaction
+	// lands. Never guess the next index from an unconfirmed transaction.
+	rows, err := e.db.QueryContext(ctx, `SELECT shard_id,max(page*?+entry_row+1),min(status='confirmed')
+ FROM mining_entries WHERE cluster=? AND round_slot=? AND kind='commit' AND status!='failed' GROUP BY shard_id`, onchain.WENMiningPageEntries, cluster, slot)
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id uint8
+		var end, count uint32
+		var confirmed bool
+		if err = rows.Scan(&id, &end, &confirmed); err != nil {
+			return 0, 0, nil, err
+		}
+		if sh := shards[id]; sh != nil {
+			count = sh.Count
+		} else if rk != nil && rk.ShardCount == 0 {
+			count = rk.Count
+		}
+		if !confirmed || end > count {
+			busy[id] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, 0, nil, err
+	}
+	if rk == nil || rk.ShardCount == 0 {
+		if len(busy) > 0 {
+			return 0, 0, nil, ErrTaskShardBusy
+		}
+	} else if busy[onchain.WENMiningUnshardedShardID] {
+		return 0, 0, nil, ErrTaskShardBusy
+	}
+	id, idx, err := selectAvailableCommitShard(rk, shards, 0, false, legs, busy)
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	if rk == nil {
+		id = onchain.WENMiningUnshardedShardID
+	}
+	key := taskShardKey{cluster, slot, id}
+	e.taskShards[key] = true
+	release := func() { e.taskShardMu.Lock(); delete(e.taskShards, key); e.taskShardMu.Unlock() }
+	return id, idx, release, nil
+}
+
 func selectBestCommitShard(rk *onchain.WENMiningRoundAccount, shards map[uint8]*onchain.WENMiningRoundShardAccount, reqShard uint8, explicit bool, legCount int) (uint8, uint32, error) {
+	return selectAvailableCommitShard(rk, shards, reqShard, explicit, legCount, nil)
+}
+
+func selectAvailableCommitShard(rk *onchain.WENMiningRoundAccount, shards map[uint8]*onchain.WENMiningRoundShardAccount, reqShard uint8, explicit bool, legCount int, busy map[uint8]bool) (uint8, uint32, error) {
 	if rk == nil {
 		return reqShard, 0, nil
 	}
@@ -632,6 +717,9 @@ func selectBestCommitShard(rk *onchain.WENMiningRoundAccount, shards map[uint8]*
 	bestFits := false
 	bestCount := uint32(math.MaxUint32)
 	for sid := uint8(0); sid < rk.ShardCount; sid++ {
+		if busy[sid] {
+			continue
+		}
 		var cnt uint32
 		if sh := shards[sid]; sh != nil {
 			cnt = sh.Count
@@ -649,6 +737,9 @@ func selectBestCommitShard(rk *onchain.WENMiningRoundAccount, shards map[uint8]*
 		} else if fits == bestFits && cnt == bestCount {
 			cands = append(cands, cand{sid: sid, count: cnt, fits: fits})
 		}
+	}
+	if len(cands) == 0 && len(busy) > 0 {
+		return 0, 0, ErrTaskShardBusy
 	}
 	if len(cands) == 0 {
 		return 0, 0, fmt.Errorf("all %d shards in this round are at capacity (%d entries/shard)", rk.ShardCount, maxShardEntries)
@@ -675,8 +766,16 @@ func isOpenRoundPhaseEligible(rt *onchain.WENMiningRuntimeAccount, roundSlot uin
 	return false
 }
 
+// An interrupted signer connection cannot establish that nothing was sent.
+func commitResultUncertain(ctx context.Context, entry custody.LedgerEntry, err error) bool {
+	if entry.State == custody.LedgerUnknown || ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return true
+	}
+	return entry.State != custody.LedgerFailed && !errors.Is(err, custody.ErrPolicyDenied) && !isCommitPageCollisionErr(err)
+}
+
 func isCommitPageCollisionErr(err error) bool {
-	if err == nil {
+	if err == nil || errors.Is(err, errFunding) {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
@@ -708,6 +807,77 @@ func formatUnopenedRoundWindowError(rt *onchain.WENMiningRuntimeAccount, roundSl
 	return nil
 }
 
+type pendingLegRecord struct {
+	EntryIndex uint32  `json:"entryIndex"`
+	Nonce      uint64  `json:"nonce"`
+	Selection  uint8   `json:"selection"`
+	AmountSOL  float64 `json:"amountSol"`
+	SaltSealed string  `json:"saltSealed"`
+}
+
+// The signer may run only after every reveal record is durable. A failed leg
+// rolls back the entire batch, including any prior successful inserts.
+func (e *Engine) persistCommitBatch(ctx context.Context, walletID, cluster string, slot uint64, shard uint8, strategy, reviewID string, amount uint64, legs []pendingLegRecord, limit *TaskLimit) ([]string, error) {
+	if len(legs) == 0 || len(legs) > 5 || amount == 0 || reviewID == "" {
+		return nil, errors.New("missing mining allocation")
+	}
+	tx, err := e.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	taskID := ""
+	if limit != nil {
+		used, pending, err := taskCommitUsage(ctx, tx, walletID, *limit)
+		if err != nil {
+			return nil, err
+		}
+		if cluster != "devnet" || amount != limit.Amount || used >= limit.Rounds || pending {
+			return nil, errors.New("mining task budget exhausted or awaiting confirmation")
+		}
+		taskID = limit.ID
+	}
+	// Check inside the same SQLite transaction as the first durable leg.
+	// Concurrent writers either see the reservation or fail to promote their snapshot.
+	var occupied bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM mining_entries WHERE wallet_id=? AND cluster=? AND round_slot=? AND kind='commit' AND COALESCE(status,'')!='failed')`, walletID, cluster, int64(slot)).Scan(&occupied); err != nil {
+		return nil, err
+	}
+	if occupied {
+		return nil, fmt.Errorf("wallet already has a pending or confirmed allocation for round #%d", slot)
+	}
+	ids := make([]string, 0, len(legs))
+	left := amount
+	seen := map[uint64]bool{}
+	for i, leg := range legs {
+		value := math.Round(leg.AmountSOL * 1e9)
+		if leg.Selection >= 5 || seen[leg.Nonce] || value <= 0 || value > float64(left) || leg.EntryIndex != legs[0].EntryIndex+uint32(i) {
+			return nil, errors.New("inconsistent mining allocation")
+		}
+		seen[leg.Nonce] = true
+		left -= uint64(value)
+		plain, err := e.openSalt(walletID, cluster, slot, leg.Nonce, leg.SaltSealed)
+		if err != nil || plain == "" {
+			return nil, errors.New("mining reveal record unavailable")
+		}
+		id, err := e.insertEntry(ctx, tx, walletID, cluster, slot, shard, leg.EntryIndex/onchain.WENMiningPageEntries, uint8(leg.EntryIndex%onchain.WENMiningPageEntries), leg.Nonce, false, false, "commit", &leg.Selection, strategy, leg.AmountSOL, 0, 0, leg.SaltSealed, "", "broadcasting")
+		if err != nil {
+			return nil, fmt.Errorf("save mining reveal record: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE mining_entries SET review_id=?,mining_task_id=? WHERE id=?", reviewID, taskID, id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if left != 0 {
+		return nil, errors.New("incomplete mining allocation")
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
 func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.WalletReview, *custody.LedgerEntry, error) {
 	c := normalizeCluster(req.Cluster)
 	bind := e.resolveClusterBinding(ctx, c)
@@ -723,6 +893,9 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 	if e.custody == nil {
 		return custody.WalletReview{}, nil, errors.New("custody backend unavailable")
 	}
+	if err := e.CheckAutomation(ctx); err != nil {
+		return custody.WalletReview{}, nil, err
+	}
 	if !req.DryRunPreview {
 		defer e.trackInFlightTx()()
 	}
@@ -737,16 +910,19 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 		}
 	}
 	round := e.CurrentRound(ctx, c)
-	preview := e.PreviewCommit(ctx, req)
-	legs := computeCommitLegs(req, preview)
-
-	type pendingLegRecord struct {
-		EntryIndex uint32  `json:"entryIndex"`
-		Nonce      uint64  `json:"nonce"`
-		Selection  uint8   `json:"selection"`
-		AmountSOL  float64 `json:"amountSol"`
-		SaltSealed string  `json:"saltSealed"`
+	if req.ExpectedRound != 0 && req.ExpectedRound != round.RoundSlot {
+		return custody.WalletReview{}, nil, errors.New("mining round changed, refresh the allocation")
 	}
+	preview := e.PreviewCommit(ctx, req)
+	if round.RoundSlot == 0 || preview.RoundSlot != round.RoundSlot {
+		return custody.WalletReview{}, nil, errors.New("mining round unavailable or changed")
+	}
+	if req.Autonomous && req.Selection == nil && req.ReviewID == "" {
+		if err := ValidateFixedAllocation(preview.AmountLamports, preview.BucketWeights); err != nil {
+			return custody.WalletReview{}, nil, err
+		}
+	}
+	legs := computeCommitLegs(req, preview)
 
 	if strings.TrimSpace(req.ReviewID) != "" {
 		revID := strings.TrimSpace(req.ReviewID)
@@ -769,54 +945,55 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 		var pPage uint32
 		var pStrat, pSaltSealed string
 		var pAmt float64
-		hasPending := e.db.QueryRowContext(
-			ctx,
+		err = e.db.QueryRowContext(ctx,
 			`SELECT round_slot, shard_id, page, entry_row, nonce, selection, strategy_id, amount_sol, salt_hex
-			 FROM mining_pending_commits WHERE review_id = ? AND wallet_id = ?`,
-			rev.ID, req.WalletID,
-		).Scan(&pSlot, &pShard, &pPage, &pRow, &pNonce, &pSel, &pStrat, &pAmt, &pSaltSealed) == nil && pSaltSealed != ""
-		var waIDs []string
-		var streakSlot uint64
-		if hasPending {
-			streakSlot = uint64(pSlot)
-			if strings.HasPrefix(pSaltSealed, "legs:") {
-				var savedLegs []pendingLegRecord
-				if jErr := json.Unmarshal([]byte(strings.TrimPrefix(pSaltSealed, "legs:")), &savedLegs); jErr == nil && len(savedLegs) > 0 {
-					for _, sl := range savedLegs {
-						plainSalt, _ := e.openSalt(req.WalletID, c, uint64(pSlot), sl.Nonce, sl.SaltSealed)
-						sel := sl.Selection
-						id := e.recordEntryWithID(ctx, req.WalletID, c, uint64(pSlot), uint8(pShard), sl.EntryIndex/onchain.WENMiningPageEntries, uint8(sl.EntryIndex%onchain.WENMiningPageEntries), sl.Nonce, false, false, "commit", &sel, pStrat, sl.AmountSOL, 0, 0, plainSalt, "", "broadcasting")
-						waIDs = append(waIDs, id)
-					}
-				}
-			} else {
-				plainSalt, _ := e.openSalt(req.WalletID, c, uint64(pSlot), uint64(pNonce), pSaltSealed)
-				sel := uint8(pSel)
-				id := e.recordEntryWithID(ctx, req.WalletID, c, uint64(pSlot), uint8(pShard), pPage, uint8(pRow), uint64(pNonce), false, false, "commit", &sel, pStrat, pAmt, 0, 0, plainSalt, "", "broadcasting")
-				waIDs = append(waIDs, id)
+             FROM mining_pending_commits WHERE review_id = ? AND wallet_id = ? AND cluster = ?`,
+			rev.ID, req.WalletID, c,
+		).Scan(&pSlot, &pShard, &pPage, &pRow, &pNonce, &pSel, &pStrat, &pAmt, &pSaltSealed)
+		if err != nil || pSaltSealed == "" || rev.Operation != custody.MiningOpCommit || rev.MiningCluster != c || rev.MiningRoundSlot != uint64(pSlot) {
+			return rev, nil, errors.New("mining review no longer matches saved reveal data. Preview again")
+		}
+		streakSlot := uint64(pSlot)
+		savedLegs := []pendingLegRecord{{EntryIndex: pPage*onchain.WENMiningPageEntries + uint32(pRow), Nonce: uint64(pNonce), Selection: uint8(pSel), AmountSOL: pAmt, SaltSealed: pSaltSealed}}
+		if strings.HasPrefix(pSaltSealed, "legs:") {
+			savedLegs = nil
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(pSaltSealed, "legs:")), &savedLegs); err != nil {
+				return rev, nil, errors.New("invalid saved reveal data")
 			}
-		} else {
-			streakSlot = round.RoundSlot
-			sel := preview.DominantBucket
-			id := e.recordEntryWithID(ctx, req.WalletID, c, round.RoundSlot, req.ShardID, 0, 0, req.Nonce, false, false, "commit", &sel, NormalizeSessionStrategyID(req.StrategyID), preview.AmountSOL, 0, 0, req.SaltHex, "", "broadcasting")
-			waIDs = append(waIDs, id)
+		}
+		if len(savedLegs) == 0 {
+			return rev, nil, errors.New("empty saved reveal data")
+		}
+		plan := fundingPlan{slot: streakSlot, shard: uint8(pShard), index: savedLegs[0].EntryIndex, nonce: savedLegs[0].Nonce, legs: len(savedLegs), open: uint8(pShard) == onchain.WENMiningUnshardedShardID}
+		if err := e.checkCommitFunding(ctx, c, req.WalletID, plan, rev.AmountRaw); err != nil {
+			return rev, nil, err
+		}
+		waIDs, err := e.persistCommitBatch(ctx, req.WalletID, c, streakSlot, uint8(pShard), pStrat, rev.ID, rev.AmountRaw, savedLegs, nil)
+		if err != nil {
+			return rev, nil, err
 		}
 		entry, execErr := e.executeNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
 		wasBroadcast := entry.TxSignature != "" || entry.State == custody.LedgerBroadcast || entry.State == custody.LedgerConfirmed
 		if execErr != nil && !wasBroadcast {
+			if commitResultUncertain(ctx, entry, execErr) {
+				return rev, &entry, fmt.Errorf("mining submission uncertain, reconcile before retry: %w", execErr)
+			}
 			e.cleanupWriteAheadEntries(ctx, waIDs)
 			return rev, nil, execErr
 		}
-		if hasPending {
-			_, _ = e.db.ExecContext(ctx, `DELETE FROM mining_pending_commits WHERE review_id = ?`, rev.ID)
-		}
+		_, _ = e.db.ExecContext(ctx, `DELETE FROM mining_pending_commits WHERE review_id = ?`, rev.ID)
 		_, _ = e.db.ExecContext(ctx, `UPDATE mining_streak SET user_staked = 1 WHERE round_slot = ?`, int64(streakSlot))
-		e.finalizeWriteAheadEntries(ctx, waIDs, entry.TxSignature, entry.State)
+		if err := e.finalizeWriteAheadEntries(ctx, waIDs, entry.TxSignature, entry.State); err != nil {
+			return rev, &entry, fmt.Errorf("mining submission needs reconciliation, do not resubmit: %w", err)
+		}
 		if execErr != nil {
 			return rev, &entry, execErr
 		}
 		if !e.fixture && entry.State == custody.LedgerBroadcast {
-			_, _ = e.custody.ReconcileLedgerEntry(ctx, req.WalletID, entry.ID)
+			if rec, err := e.custody.ReconcileLedgerEntry(custody.WithMiningRPC(ctx, e.miningRPCGate), req.WalletID, entry.ID); err == nil {
+				entry = rec
+				_ = e.applyMiningReceipts(ctx, req.WalletID, []custody.LedgerEntry{rec})
+			}
 		}
 		e.advanceClusterSlotFloorFromObserved(c)
 		e.invalidateRPCCacheScoped(c, req.WalletID, !req.Autonomous)
@@ -824,6 +1001,9 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 		return rev, &entry, nil
 	}
 
+	if req.taskActive != nil && round.TaskWindowClosed() {
+		return custody.WalletReview{}, nil, ErrTaskWindowClosed
+	}
 	if !e.fixture && round.EndsAt > 0 && e.chainNowUnix() >= round.EndsAt-60 {
 		return custody.WalletReview{}, nil, fmt.Errorf("round #%d entry window closed (reveal phase active) — wait for round #%d", round.RoundSlot, round.RoundSlot+1)
 	}
@@ -840,7 +1020,18 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 		rk = snap.Round
 		shards = snap.Shards
 	}
-	shardID, baseEntryIndex, shardErr := selectBestCommitShard(rk, shards, req.ShardID, req.ExplicitShard, len(legs))
+	var shardID uint8
+	var baseEntryIndex uint32
+	var shardErr error
+	if req.taskLimit != nil && !e.fixture {
+		var release func()
+		shardID, baseEntryIndex, release, shardErr = e.reserveTaskShard(ctx, c, round.RoundSlot, rk, shards, len(legs))
+		if shardErr == nil {
+			defer release()
+		}
+	} else {
+		shardID, baseEntryIndex, shardErr = selectBestCommitShard(rk, shards, req.ShardID, req.ExplicitShard, len(legs))
+	}
 	if shardErr != nil {
 		return custody.WalletReview{}, nil, shardErr
 	}
@@ -869,13 +1060,11 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 
 	baseNonce := req.Nonce
 	if baseNonce == 0 {
-		var maxNonce int64
-		_ = e.db.QueryRowContext(
-			ctx,
-			`SELECT COALESCE(MAX(nonce), 0) FROM mining_entries WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit'`,
-			req.WalletID, c, int64(round.RoundSlot),
-		).Scan(&maxNonce)
-		baseNonce = uint64(maxNonce + 1)
+		var err error
+		baseNonce, err = e.nextMiningNonce(ctx, req.WalletID, c, round.RoundSlot)
+		if err != nil {
+			return custody.WalletReview{}, nil, err
+		}
 	}
 
 	// Generate cryptographically secure per-leg salts once so dry-run & execution share exact commitments.
@@ -901,6 +1090,10 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 	}
 
 	prepareAndExecBatch := func(curBaseIdx uint32) (custody.WalletReview, *custody.LedgerEntry, error) {
+		plan := fundingPlan{slot: round.RoundSlot, shard: shardID, index: curBaseIdx, nonce: baseNonce, legs: len(prepLegs), open: prependOpenRound}
+		if err := e.checkCommitFunding(ctx, c, req.WalletID, plan, totalLamports); err != nil {
+			return custody.WalletReview{}, nil, err
+		}
 		wmReq := &custody.WENMiningRequest{
 			Cluster:              c,
 			ProgramID:            round.ProgramID,
@@ -930,7 +1123,7 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 				})
 			}
 		}
-		rev, err := e.custody.PrepareReview(ctx, custody.PrepareReviewRequest{
+		rev, err := e.custody.PrepareReview(custody.WithMiningRPC(ctx, e.miningRPCGate), custody.PrepareReviewRequest{
 			WalletID:    req.WalletID,
 			Operation:   custody.MiningOpCommit,
 			AmountRaw:   totalLamports,
@@ -944,62 +1137,78 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 			}
 			return custody.WalletReview{}, nil, err
 		}
+		// Custody also rechecks the review policy hash immediately before signing.
+		if req.sessionPolicyHash != "" && rev.PolicyHash != req.sessionPolicyHash {
+			return rev, nil, fmt.Errorf("%w: mining session policy changed", custody.ErrPolicyDenied)
+		}
 		if !rev.SimulationOK && unopenedRoundErr != nil {
 			return rev, nil, unopenedRoundErr
 		}
+		recs := make([]pendingLegRecord, 0, len(prepLegs))
+		for idx, pl := range prepLegs {
+			sealed, err := e.sealSalt(req.WalletID, c, round.RoundSlot, pl.nonce, pl.saltHex)
+			if err != nil || sealed == "" {
+				return rev, nil, errors.New("unable to protect mining reveal data")
+			}
+			recs = append(recs, pendingLegRecord{EntryIndex: curBaseIdx + uint32(idx), Nonce: pl.nonce, Selection: pl.leg.Selection, AmountSOL: float64(pl.leg.AmountLamports) / 1e9, SaltSealed: sealed})
+		}
 		if req.DryRunPreview {
-			// Seal and persist ALL leg salts keyed by reviewID so ONE owner step-up signs & reveals every range.
 			nowSec := e.now().UTC().Unix()
 			_, _ = e.db.ExecContext(ctx, `DELETE FROM mining_pending_commits WHERE created_at < ?`, nowSec-1800)
-			var sealedPayload string
-			if len(prepLegs) == 1 {
-				sealedPayload, _ = e.sealSalt(req.WalletID, c, round.RoundSlot, prepLegs[0].nonce, prepLegs[0].saltHex)
-			} else {
-				recs := make([]pendingLegRecord, 0, len(prepLegs))
-				for idx, pl := range prepLegs {
-					s, sErr := e.sealSalt(req.WalletID, c, round.RoundSlot, pl.nonce, pl.saltHex)
-					if sErr == nil && s != "" {
-						recs = append(recs, pendingLegRecord{
-							EntryIndex: curBaseIdx + uint32(idx),
-							Nonce:      pl.nonce,
-							Selection:  pl.leg.Selection,
-							AmountSOL:  float64(pl.leg.AmountLamports) / 1e9,
-							SaltSealed: s,
-						})
-					}
+			sealedPayload := recs[0].SaltSealed
+			if len(recs) > 1 {
+				raw, err := json.Marshal(recs)
+				if err != nil {
+					return rev, nil, err
 				}
-				if rawLegs, mErr := json.Marshal(recs); mErr == nil {
-					sealedPayload = "legs:" + string(rawLegs)
-				}
+				sealedPayload = "legs:" + string(raw)
 			}
-			if sealedPayload != "" {
-				_, _ = e.db.ExecContext(
-					ctx,
-					`INSERT OR REPLACE INTO mining_pending_commits
-					 (review_id, wallet_id, cluster, round_slot, shard_id, page, entry_row, nonce, selection, strategy_id, amount_sol, salt_hex, created_at)
-					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-					rev.ID, req.WalletID, c, int64(round.RoundSlot), int(shardID), int(curBaseIdx/onchain.WENMiningPageEntries),
-					int(curBaseIdx%onchain.WENMiningPageEntries), int64(prepLegs[0].nonce), int(prepLegs[0].leg.Selection), NormalizeSessionStrategyID(req.StrategyID),
-					float64(totalLamports)/1e9, sealedPayload, nowSec,
-				)
+			_, err := e.db.ExecContext(ctx, `INSERT OR REPLACE INTO mining_pending_commits
+                (review_id,wallet_id,cluster,round_slot,shard_id,page,entry_row,nonce,selection,strategy_id,amount_sol,salt_hex,created_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, rev.ID, req.WalletID, c, int64(round.RoundSlot), int(shardID), int(curBaseIdx/onchain.WENMiningPageEntries), int(curBaseIdx%onchain.WENMiningPageEntries), int64(prepLegs[0].nonce), int(prepLegs[0].leg.Selection), NormalizeSessionStrategyID(req.StrategyID), float64(totalLamports)/1e9, sealedPayload, nowSec)
+			if err != nil {
+				return rev, nil, fmt.Errorf("save mining preview: %w", err)
 			}
 			return rev, nil, nil
 		}
-		// Persist write-ahead sealed salt(s) BEFORE ExecuteNativeReview so crashes mid-broadcast never forfeit on reveal.
-		waIDs := make([]string, 0, len(prepLegs))
-		for idx, pl := range prepLegs {
-			entryIndex := curBaseIdx + uint32(idx)
-			sel := pl.leg.Selection
-			id := e.recordEntryWithID(ctx, req.WalletID, c, round.RoundSlot, shardID, entryIndex/onchain.WENMiningPageEntries, uint8(entryIndex%onchain.WENMiningPageEntries), pl.nonce, false, false, "commit", &sel, NormalizeSessionStrategyID(req.StrategyID), float64(pl.leg.AmountLamports)/1e9, 0, 0, pl.saltHex, "", "broadcasting")
-			waIDs = append(waIDs, id)
+		// The funding read and simulation may outlast a stop request or the
+		// session entry window. Check again before writing any commit intent.
+		if req.taskActive != nil {
+			if !e.IsMiningEnabled() || e.IsMiningStopping() || !e.IsSelfKeeperEnabled() {
+				return rev, nil, errors.New("recurring mining or self-keeper disabled")
+			}
+			if round.EndsAt <= e.chainNowUnix()+sessionEntryCutoffSec {
+				return rev, nil, ErrTaskWindowClosed
+			}
+			if err := req.taskActive(); err != nil {
+				return rev, nil, err
+			}
+		}
+		if req.sessionID != "" {
+			var active int
+			if err := e.db.QueryRowContext(ctx, `SELECT 1 FROM mining_sessions WHERE id=? AND wallet_id=? AND cluster=? AND status='active'`, req.sessionID, req.WalletID, c).Scan(&active); err != nil {
+				return rev, nil, fmt.Errorf("mining session no longer active: %w", err)
+			}
+			if round.EndsAt <= e.chainNowUnix()+sessionEntryCutoffSec {
+				return rev, nil, fmt.Errorf("round #%d session entry window closed", round.RoundSlot)
+			}
+		}
+		waIDs, err := e.persistCommitBatch(ctx, req.WalletID, c, round.RoundSlot, shardID, NormalizeSessionStrategyID(req.StrategyID), rev.ID, rev.AmountRaw, recs, req.taskLimit)
+		if err != nil {
+			return rev, nil, err
 		}
 		entry, execErr := e.executeNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
 		wasBroadcast := entry.TxSignature != "" || entry.State == custody.LedgerBroadcast || entry.State == custody.LedgerConfirmed
 		if execErr != nil && !wasBroadcast {
+			if commitResultUncertain(ctx, entry, execErr) {
+				return rev, &entry, fmt.Errorf("mining submission uncertain, reconcile before retry: %w", execErr)
+			}
 			e.cleanupWriteAheadEntries(ctx, waIDs)
 			return rev, nil, execErr
 		}
-		e.finalizeWriteAheadEntries(ctx, waIDs, entry.TxSignature, entry.State)
+		if err := e.finalizeWriteAheadEntries(ctx, waIDs, entry.TxSignature, entry.State); err != nil {
+			return rev, &entry, fmt.Errorf("mining submission needs reconciliation, do not resubmit: %w", err)
+		}
 		if execErr != nil {
 			return rev, &entry, execErr
 		}
@@ -1008,7 +1217,7 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 
 	rev, entryPtr, stepErr := prepareAndExecBatch(baseEntryIndex)
 	// Retry once on concurrent page-rollover collision by refreshing RoundShard.Count on-chain.
-	if stepErr != nil && !req.DryRunPreview && !e.fixture && isCommitPageCollisionErr(stepErr) {
+	if stepErr != nil && entryPtr == nil && !req.DryRunPreview && !e.fixture && isCommitPageCollisionErr(stepErr) {
 		if freshRk, freshShards := e.readFreshRoundAndShards(ctx, c, req.WalletID, round.ProgramID, round.LedgerID, round.RoundSlot); freshRk != nil {
 			var refreshedIdx uint32
 			if freshRk.ShardCount == 0 {
@@ -1029,8 +1238,9 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 		return rev, nil, nil
 	}
 	if !e.fixture && entryPtr.State == custody.LedgerBroadcast {
-		if rec, rErr := e.custody.ReconcileLedgerEntry(ctx, req.WalletID, entryPtr.ID); rErr == nil {
+		if rec, rErr := e.custody.ReconcileLedgerEntry(custody.WithMiningRPC(ctx, e.miningRPCGate), req.WalletID, entryPtr.ID); rErr == nil {
 			entryPtr = &rec
+			_ = e.applyMiningReceipts(ctx, req.WalletID, []custody.LedgerEntry{rec})
 		}
 	}
 	if entryPtr.State == custody.LedgerFailed {
@@ -1060,15 +1270,26 @@ func (e *Engine) cleanupWriteAheadEntries(ctx context.Context, ids []string) {
 	}
 }
 
-func (e *Engine) finalizeWriteAheadEntries(ctx context.Context, ids []string, sig, status string) {
-	if e.db == nil {
-		return
+// Finish the local receipt even if the browser disconnects during submission.
+// One statement covers the entire batch. Never retry a submission on a local error.
+func (e *Engine) finalizeWriteAheadEntries(ctx context.Context, ids []string, sig, status string) error {
+	if len(ids) == 0 || e.db == nil {
+		return errors.New("missing mining entries")
 	}
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	args := []any{sig, status}
 	for _, id := range ids {
-		if id != "" {
-			_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET tx_signature = ?, status = ? WHERE id = ?`, sig, status, id)
-		}
+		args = append(args, id)
 	}
+	result, err := e.db.ExecContext(saveCtx, `UPDATE mining_entries SET tx_signature=?,status=? WHERE id IN (?`+strings.Repeat(",?", len(ids)-1)+")", args...)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != int64(len(ids)) {
+		return errors.New("incomplete mining receipt")
+	}
+	return nil
 }
 
 type groupedRevealJob struct {
@@ -1104,7 +1325,7 @@ func (e *Engine) buildGroupedRevealRequests(ctx context.Context, walletID, clust
 	rows, err := e.db.QueryContext(ctx, `
 SELECT id, shard_id, page, entry_row, nonce, COALESCE(selection, 2), salt_hex
 FROM mining_entries
-WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND revealed = 0`,
+WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND revealed = 0 AND COALESCE(status, '') != 'failed'`,
 		walletID, c, int64(roundSlot),
 	)
 	if err != nil {
@@ -1346,7 +1567,7 @@ func (e *Engine) submitRevealBatchWithJobs(ctx context.Context, c string, bind c
 	if strings.TrimSpace(req.ReviewID) != "" {
 		rev, err = e.custody.GetReview(ctx, req.WalletID, strings.TrimSpace(req.ReviewID))
 	} else {
-		rev, err = e.custody.PrepareReview(ctx, custody.PrepareReviewRequest{
+		rev, err = e.custody.PrepareReview(custody.WithMiningRPC(ctx, e.miningRPCGate), custody.PrepareReviewRequest{
 			WalletID:    req.WalletID,
 			Operation:   custody.MiningOpReveal,
 			IsBotOrAuto: req.Autonomous,

@@ -15,6 +15,23 @@ func TestWenminingSlotFloorAndBehindNodeRetries(t *testing.T) {
 	ctx := context.Background()
 	owner := "7SZLdV14N5dru4A5YkVzx6szpfScfgMZT99T6G7ydFzp"
 
+	t.Run("backup_without_slot_cannot_clear_post_write_floor", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"value":[null]}}`))
+		}))
+		defer srv.Close()
+		eng, err := NewEngine(Config{DataDir: t.TempDir(), DevnetRPCURL: srv.URL, HTTPClient: srv.Client()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer eng.Close()
+		eng.advanceClusterSlotFloor("devnet", 60000)
+		_, _, _, _, err = eng.fetchAccountsSlicedWithOwners(ctx, "devnet", "", []string{owner}, -1, 0)
+		if err == nil || !strings.Contains(err.Error(), "RECOVERY_WINDOW_EXCEEDED") || eng.clusterSlotFloorValue("devnet") != 60000 {
+			t.Fatalf("missing slot accepted or floor discarded: %v", err)
+		}
+	})
+
 	t.Run("slot_floor_recovers_after_three_32016_errors", func(t *testing.T) {
 		var calls atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

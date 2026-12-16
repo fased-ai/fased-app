@@ -79,6 +79,7 @@ export interface RoundTelemetry {
   endsAt: number;
   remainingSec: number;
   liveRaceSlot?: number;
+  livePool?: { roundSlot: number; poolSol: number; entries: number };
   liveRaceStartSec?: number;
   liveRaceEndSec?: number;
   liveOracleOpenUsd?: number;
@@ -182,6 +183,8 @@ export type MiningMode = "manual" | "semi_auto" | "auto";
 export type ScheduleMode = "every" | "choose" | "cycle" | "random";
 
 export interface SessionRecord {
+  sessionPolicyHash?: string;
+  strategyVersion?: number;
   id: string;
   walletId: string;
   walletHandle: string;
@@ -212,6 +215,8 @@ export interface SessionRecord {
   lastRoundSlot?: number;
   lastTxSignature?: string;
   lastDecision?: string;
+  fundingHold?: { roundSlot: number; shortLamports: string; retryAt: number };
+  lastLowSolRound?: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -475,6 +480,12 @@ export interface EntryHistoryItem {
 }
 
 export interface ArchivedWalletRound {
+  receiptTiming?: { observedAtMs: number; writeAtMs: number } | null;
+  completePrincipal?: boolean;
+  stakeLamports?: string;
+  returnedLamports?: string;
+  fallbackPaidLamports?: string;
+  rangeStakeLamports?: string[];
   roundSlot: number;
   start: number;
   phase?: string;
@@ -725,6 +736,7 @@ export interface MiningStatus {
   devnetProfile?: string;
   usingPublicFallback?: boolean;
   mainnetEnabled: boolean;
+  verifiedWalletId?: string;
   mainnetGateNote: string;
   lifecycle?: MiningLifecycleStatus;
   oracle?: OracleClusterStatus | null;
@@ -737,6 +749,7 @@ export interface MiningStatus {
 }
 
 export interface CommitRequest {
+  expectedRound?: number;
   walletId: string;
   cluster?: string;
   amountSol: number;
@@ -797,6 +810,8 @@ export interface ManifestStatus {
   lastSyncError?: string;
   mainnetStatus?: string;
   mainnetProgramId?: string;
+  mainnetLedgerId?: string;
+  mainnetElfSha256?: string;
   devnetProgramId: string;
 }
 
@@ -856,6 +871,7 @@ export interface MiningPolicyInput {
   allowedStrategies: string[];
   autoClaim: boolean;
   autoStakeWensat?: boolean;
+  allowPasswordlessSessions?: boolean;
   allowFallbackCrank?: boolean;
   allowMainnet?: boolean;
 }
@@ -1310,13 +1326,28 @@ export async function submitMiningClaimStaking(
   );
 }
 
-export async function listMiningSessions(
+export interface WalletRoundProgress {
+  walletId: string;
+  roundSlot: number;
+  committed: number;
+  pending: number;
+  revealed: number;
+}
+
+export async function listMiningActivity(
   core: CoreReq,
-): Promise<SessionRecord[]> {
-  const res = await core.request<{ sessions: SessionRecord[] }>(
-    "mining/sessions",
+  cluster: string,
+  entrySlot: number,
+) {
+  const res = await core.request<{
+    sessions: SessionRecord[];
+    activity: WalletRoundProgress[];
+  }>(
+    `mining/sessions?cluster=${encodeURIComponent(cluster)}&entrySlot=${entrySlot}`,
   );
-  return res.sessions ?? [];
+  if (!Array.isArray(res.activity))
+    throw Error("Wallet execution status unavailable");
+  return { sessions: res.sessions ?? [], activity: res.activity };
 }
 
 export async function createMiningSession(
@@ -1404,6 +1435,41 @@ export async function updateMiningPolicy(
     stepUpHeaders(stepUpToken),
   );
   return res.wallet;
+}
+
+// Draining wallets stay selectable for existing positions, but are never
+// preferred over an available wallet on first use.
+export function walletSessions<
+  T extends Pick<SessionRecord, "walletId" | "cluster">,
+>(sessions: T[], cluster: string, walletId: string) {
+  return sessions.filter(
+    (s) => !!walletId && s.walletId === walletId && s.cluster === cluster,
+  );
+}
+
+export function miningReplacements(
+  wallets: SolanaWallet[],
+  cluster: string,
+  sourceId: string,
+) {
+  return filterRoleMiningWallets(wallets, cluster).filter(
+    (w) => w.id !== sourceId && !w.policy.draining && !w.policy.frozen,
+  );
+}
+
+export function preferredMiningWallet(
+  wallets: SolanaWallet[],
+  cluster: string,
+  preferred: string,
+) {
+  const eligible = filterRoleMiningWallets(wallets, cluster);
+  return (
+    (
+      eligible.find((w) => w.id === preferred) ??
+      eligible.find((w) => !w.policy?.frozen && !w.policy?.draining) ??
+      eligible[0]
+    )?.id ?? ""
+  );
 }
 
 export function filterRoleMiningWallets(
@@ -1751,3 +1817,24 @@ export const DEFAULT_PRESETS: StrategyPreset[] = [
     curve: [],
   },
 ];
+
+// A task with no complete execution binding belongs in the Tasks workspace.
+export function miningTaskScope(
+  binding: { walletHandle?: string; cluster?: string } | undefined,
+  cluster: string,
+  walletId: string,
+  handle?: string,
+): "selected" | "unbound" | "other" {
+  const network = binding?.cluster?.trim();
+  const wallet = binding?.walletHandle?.trim();
+  if (network && network !== cluster) return "other";
+  if (
+    !walletId ||
+    (wallet &&
+      wallet !== walletId &&
+      wallet !== `@wallet:${walletId}` &&
+      wallet !== handle?.trim())
+  )
+    return "other";
+  return wallet && network ? "selected" : "unbound";
+}

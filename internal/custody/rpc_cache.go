@@ -54,22 +54,13 @@ func isRateLimitError(err error) bool {
 	return errors.As(err, &rl)
 }
 
-// ClassifyHeliusCredits mirrors Helius's documented credit weights (aligned with WEN's helius-usage meter).
-func ClassifyHeliusCredits(method string, params any) int64 {
+// ClassifyHeliusCredits estimates the methods used by Fased. Standard and
+// historical RPCs (including signature history) cost one credit per request.
+// https://www.helius.dev/docs/billing/credits
+func ClassifyHeliusCredits(method string, _ any) int64 {
 	switch method {
-	case "getAssetsByOwner", "getProgramAccounts", "getSignaturesForAddress", "getTransaction", "getBlock", "getBlockTime":
+	case "getAssetsByOwner", "getProgramAccounts":
 		return 10
-	case "getSignatureStatuses":
-		if arr, ok := params.([]any); ok && len(arr) > 1 {
-			if cfg, ok := arr[1].(map[string]any); ok {
-				if v, ok := cfg["searchTransactionHistory"].(bool); ok && v {
-					return 10
-				}
-			}
-		}
-		return 1
-	case "getProgramAccountsV2":
-		return 1
 	default:
 		return 1
 	}
@@ -196,12 +187,39 @@ func newRPCRuntime(onUsage RPCUsageFunc, checkQuota RPCQuotaCheckFunc) *rpcRunti
 	}
 }
 
+// MiningRPCUsage separates the local all-provider quota from Helius estimates.
+// Only counters cross the signer socket, never provider credentials.
+type MiningRPCUsage struct {
+	Credits, HeliusCredits, Attempts int64
+}
+
+// MiningRPCBudget keeps method weights independent of request rate. Zero is uncapped.
+type MiningRPCBudget struct{ Credits, Attempts int64 }
+
+// MiningRPCGate reserves a signer budget or charges an individual direct call.
+type MiningRPCGate func(host string, cost int64) (limit MiningRPCBudget, finish func(MiningRPCUsage), err error)
+type miningRPCKey struct{}
+
+func WithMiningRPC(ctx context.Context, gate MiningRPCGate) context.Context {
+	if gate == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, miningRPCKey{}, gate)
+}
+func miningGate(ctx context.Context) MiningRPCGate {
+	gate, _ := ctx.Value(miningRPCKey{}).(MiningRPCGate)
+	return gate
+}
+
 type rpcCtxKey struct{}
 
 type rpcMeterScope struct {
-	rt      *rpcRuntime
-	credits atomic.Int64
-	helius  atomic.Bool
+	limit        int64
+	attemptLimit int64
+	rt           *rpcRuntime
+	credits      atomic.Int64
+	helius       atomic.Int64
+	attempts     atomic.Int64
 }
 
 func withRPCRuntime(ctx context.Context, rt *rpcRuntime) (context.Context, *rpcMeterScope) {
@@ -474,18 +492,37 @@ func (rt *rpcRuntime) cachedSOLPrice(now time.Time) float64 {
 	return px
 }
 
-func recordRPCUsageFromContext(ctx context.Context, rpcURL, method string, params any) {
+func recordRPCUsageFromContext(ctx context.Context, rpcURL, method string, params any) error {
 	sc := rpcScopeFromContext(ctx)
 	if sc == nil {
-		return
+		return nil
 	}
 	credits := ClassifyHeliusCredits(method, params)
-	sc.credits.Add(credits)
+	if gate := miningGate(ctx); gate != nil {
+		if _, _, err := gate(sanitizedRPCHostOnly(rpcURL), credits); err != nil {
+			return err
+		}
+	}
+	if n := sc.attempts.Add(1); sc.attemptLimit > 0 && n > sc.attemptLimit {
+		sc.attempts.Add(-1)
+		return errors.New("mining RPC request limit reached")
+	}
+	for {
+		used := sc.credits.Load()
+		if sc.limit > 0 && credits > sc.limit-used {
+			sc.attempts.Add(-1)
+			return errors.New("mining RPC credit limit reached")
+		}
+		if sc.credits.CompareAndSwap(used, used+credits) {
+			break
+		}
+	}
 	host := sanitizedRPCHostOnly(rpcURL)
 	if isHeliusRPCHost(rpcURL) {
-		sc.helius.Store(true)
+		sc.helius.Add(credits)
 	}
-	if sc.rt != nil && sc.rt.onUsage != nil {
+	if miningGate(ctx) == nil && sc.rt != nil && sc.rt.onUsage != nil {
 		sc.rt.onUsage(host, method, credits)
 	}
+	return nil
 }

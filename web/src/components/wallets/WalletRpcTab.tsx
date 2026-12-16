@@ -11,6 +11,8 @@ import {
   defaultRpcState,
   formatEndpointUrl,
   resolveRpcUrl,
+  rpcBackupError,
+  normalizeClusterChoice,
   type RpcFieldState,
 } from "./wallet-helpers";
 
@@ -38,24 +40,43 @@ export function WalletRpcTab({
   onTestConnection: () => Promise<void>;
 }) {
   const [rpcState, setRpcState] = useState<RpcFieldState>(() =>
-    defaultRpcState("mainnet-beta", "custom"),
+    defaultRpcState(normalizeClusterChoice(wallet.rpc?.cluster), "custom"),
   );
   const [localError, setLocalError] = useState("");
 
   useEffect(() => {
-    setRpcState(defaultRpcState("mainnet-beta", "custom"));
+    setRpcState(
+      defaultRpcState(normalizeClusterChoice(wallet.rpc?.cluster), "custom"),
+    );
     setLocalError("");
-  }, [wallet.id, wallet.rpc.version]);
+  }, [wallet.id, wallet.rpc.version, wallet.rpc.cluster]);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setLocalError("");
     const primary = resolveRpcUrl(rpcState);
-    if (!primary) {
+    const keepPrimary =
+      !primary &&
+      wallet.rpc.configured &&
+      (rpcState.backupUrl?.trim() ||
+        (wallet.rpc.fallbackHost && rpcState.removeBackup));
+    if (!primary && !keepPrimary) {
       setLocalError(t("Enter an RPC URL"));
       return;
     }
-    const saved = await onSaveRpc(primary, "");
+    const backupError = rpcBackupError(
+      rpcState,
+      wallet.rpc?.fallbackHost,
+      wallet.rpc.host,
+    );
+    if (backupError) {
+      setLocalError(t(backupError));
+      return;
+    }
+    const saved = await onSaveRpc(
+      keepPrimary ? "keep-primary" : primary,
+      rpcState.backupUrl?.trim() ?? "",
+    );
     if (saved) {
       setRpcState((prev) => clearRpcSecrets(prev));
     }
@@ -116,10 +137,24 @@ export function WalletRpcTab({
           <span className="wt-wmeta-note">{t("Endpoint")}</span>
           <code className="f-mono">{formatEndpointUrl(wallet.rpc.host)}</code>
         </div>
+        {wallet.rpc.fallbackHost && (
+          <div className="wt-hairline-row">
+            <span>{t("Backup RPC")}</span>
+            <code className="f-mono">
+              {formatEndpointUrl(wallet.rpc.fallbackHost)}
+            </code>
+          </div>
+        )}
         {wallet.rpc.cluster ? (
           <div className="wt-hairline-row">
             <span className="wt-wmeta-note">{t("Network")}</span>
-            <strong>{t("Solana")}</strong>
+            <strong>
+              {wallet.rpc.cluster === "devnet"
+                ? "Solana Devnet"
+                : wallet.rpc.cluster === "mainnet-beta"
+                  ? "Solana Mainnet"
+                  : t("Solana")}
+            </strong>
           </div>
         ) : null}
         {latency ? (
@@ -142,7 +177,13 @@ export function WalletRpcTab({
             state={rpcState}
             onChange={setRpcState}
             t={t}
-            urlLabel="RPC URL"
+            required={!wallet.rpc.configured}
+            urlLabel={
+              wallet.rpc.configured
+                ? "Primary RPC URL (leave blank to keep current)"
+                : "RPC URL"
+            }
+            backupHost={wallet.rpc?.fallbackHost ?? ""}
           />
 
           <div className="wt-wcard-foot">

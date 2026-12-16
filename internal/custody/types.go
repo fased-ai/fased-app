@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/fased-ai/fased-app/internal/miningcompat"
 	"math"
 	"slices"
 	"strings"
@@ -399,21 +400,23 @@ type VaultLockStatus struct {
 
 // SecurityStatus reports the signer process isolation, master-key protection & vault lock posture.
 type SecurityStatus struct {
-	ProcessIsolated      bool   `json:"processIsolated"`
-	KEKProtection        string `json:"kekProtection"` // systemd-creds | os-keychain | file-dev-only
-	OwnerAuthEnforced    bool   `json:"ownerAuthEnforced"`
-	PasskeyCount         int    `json:"passkeyCount"`
-	PasskeyEnabled       bool   `json:"passkeyEnabled"`
-	VaultLocked          bool   `json:"vaultLocked"`
-	IdleLockMinutes      int    `json:"idleLockMinutes"`
-	LastActivityAt       int64  `json:"lastActivityAt,omitempty"`
-	MainnetLiveEnabled   bool   `json:"mainnetLiveEnabled"`
-	MainnetLiveSource    string `json:"mainnetLiveSource,omitempty"` // cli | vault | disabled | forbidden
-	MainnetLiveForbidden bool   `json:"mainnetLiveForbidden,omitempty"`
-	AuditCount           int    `json:"auditCount"`
-	AuditAnchorValid     bool   `json:"auditAnchorValid"`
-	SocketPath           string `json:"socketPath,omitempty"`
-	AllowedPeerUID       int    `json:"allowedPeerUid,omitempty"`
+	PendingTransactions  bool                  `json:"pendingTransactions,omitempty"`
+	MiningCompatibility  miningcompat.Contract `json:"miningCompatibility"`
+	ProcessIsolated      bool                  `json:"processIsolated"`
+	KEKProtection        string                `json:"kekProtection"` // systemd-creds | os-keychain | file-dev-only
+	OwnerAuthEnforced    bool                  `json:"ownerAuthEnforced"`
+	PasskeyCount         int                   `json:"passkeyCount"`
+	PasskeyEnabled       bool                  `json:"passkeyEnabled"`
+	VaultLocked          bool                  `json:"vaultLocked"`
+	IdleLockMinutes      int                   `json:"idleLockMinutes"`
+	LastActivityAt       int64                 `json:"lastActivityAt,omitempty"`
+	MainnetLiveEnabled   bool                  `json:"mainnetLiveEnabled"`
+	MainnetLiveSource    string                `json:"mainnetLiveSource,omitempty"` // cli | vault | disabled | forbidden
+	MainnetLiveForbidden bool                  `json:"mainnetLiveForbidden,omitempty"`
+	AuditCount           int                   `json:"auditCount"`
+	AuditAnchorValid     bool                  `json:"auditAnchorValid"`
+	SocketPath           string                `json:"socketPath,omitempty"`
+	AllowedPeerUID       int                   `json:"allowedPeerUid,omitempty"`
 }
 
 // WalletAccountsRPCResult returns read-only account state decoded via the wallet's encrypted RPC.
@@ -437,6 +440,11 @@ type SolanaSignatureSummary struct {
 
 // TxBalanceDeltas captures parsed preBalances/postBalances & token balance deltas for one owner in a confirmed tx.
 type TxBalanceDeltas struct {
+	// Set only when the owner paid the fee and exactly one other account
+	// funded the owner's entire gross SOL credit.
+	SoleSOLSource     string           `json:"soleSolSource,omitempty"`
+	Signature         string           `json:"signature,omitempty"`
+	OwnerFeePayer     bool             `json:"ownerFeePayer,omitempty"`
 	Confirmed         bool             `json:"confirmed"`
 	Slot              uint64           `json:"slot,omitempty"`
 	FeeLamports       uint64           `json:"feeLamports,omitempty"`
@@ -537,6 +545,7 @@ type TokenBalance struct {
 
 // BalanceResult holds signer-queried SOL, SPL, and Token-2022 balance metrics plus USD valuations.
 type BalanceResult struct {
+	RemovalVerified bool           `json:"removalVerified,omitempty"`
 	WalletID        string         `json:"walletId"`
 	PublicKey       string         `json:"publicKey"`
 	Cluster         string         `json:"cluster"`

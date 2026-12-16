@@ -1,4 +1,42 @@
 import {
+  GroupProgress,
+  reviewTaskGroup,
+  taskRoundProgress,
+  TaskGroupFields,
+  type GroupDraft,
+} from "./mine/MineTaskGroup";
+import { useFunding, fundingStatus, FundingLine } from "./mine/mine-funding";
+import { MineWalletOverview } from "./mine/MineWalletOverview";
+import { MineOracleHistory } from "./mine/MineOracleHistory";
+import {
+  checkWalletBatch,
+  reviewedBatchWeights,
+  MineWalletActivity,
+  MineWalletBatch,
+  remainingBatch,
+  sessionPolicyHash,
+  type BatchMember,
+} from "./mine/MineWalletBatch";
+import { claimSummary, verifiedArchives } from "./mine/mine-round-history";
+import { MineOutcome } from "./mine/MineOutcome";
+import {
+  commitReceipt,
+  extractTxSignature,
+  classifyReceiptErrorStatus,
+  formatMineActionError,
+  draftKey,
+  UI_STORAGE_KEY,
+  REVEAL_ALERT_KEY,
+  formatRevealTime,
+  shortAddr,
+  parseSharedCurveFromHash,
+  loadStoredDraft,
+  loadStoredUi,
+  formatRangeBoundLabels,
+  humanizeExecMode,
+  humanizeScheduleKind,
+} from "./mine/mine-workspace-helpers";
+import {
   Suspense,
   useCallback,
   useEffect,
@@ -7,6 +45,7 @@ import {
   useState,
 } from "react";
 import { CoreError } from "../core";
+import { MineWalletReplacement } from "./mine/MineWalletReplacement";
 import { Dialog } from "../components/shared";
 import { ShellFooterVersion } from "../components/ShellFooterVersion";
 import { StatusDotRail, type StatusDotItem } from "../components/StatusDotRail";
@@ -21,6 +60,7 @@ import {
 } from "../wallets";
 import { VaultUnlockModal } from "../components/wallets/VaultUnlockModal";
 import {
+  ArrowLeftRight,
   ArrowUpRight,
   Check,
   ChevronDown,
@@ -40,6 +80,7 @@ import { TerminalTemplatesPopover } from "../components/terminal/TerminalTemplat
 import {
   activateUniversalTask,
   createUniversalTask,
+  createMiningTaskGroup,
   listUniversalTasks,
   pauseUniversalTask,
   requestTaskStepUpToken,
@@ -72,7 +113,9 @@ import {
   fetchMiningStopPreflight,
   fetchMiningWalletLedger,
   fetchSelfKeeperStatus,
-  filterRoleMiningWallets,
+  walletSessions,
+  preferredMiningWallet,
+  miningTaskScope,
   importMiningSaltBackup,
   reconcileMiningForStop,
   requestMiningStepUpToken,
@@ -124,19 +167,27 @@ import {
   weightsBpsToCurve80,
 } from "./MineAllocationCurve";
 import {
+  MineAllocationFit,
+  draftAllocationPreset,
+} from "./mine/MineAllocationFit";
+import {
   classifyVolatilityRegime,
   computeMiningBudget,
-  fitAllocationWeightsToBudget,
   hasConsecutiveSlots,
   parseDecimalToLamports,
-  parseSharedCurveParam,
 } from "./mine/mine-budget";
 import {
   exactTip,
   formatBtcFloat,
   formatSatFloat,
-  formatSolChip,
   formatSolFloat,
+  entryCountLabel,
+  liveMiningPool,
+  formatRetailAmount,
+  liveMiningQuote,
+  archivePosition,
+  positionStage,
+  miningTaskBudget,
   formatSolHuman,
   solToLamportsBig,
 } from "./mine/mine-format";
@@ -227,12 +278,17 @@ const MineStrategiesPage = lazyWithRetry(() =>
   })),
 );
 
-type ClusterChoice = "devnet" | "mainnet-beta";
+import {
+  type ClusterChoice,
+  mainnetPins,
+  verifiedMainnetSelection,
+  networkWallets,
+} from "./mine/mine-network";
 type MineSubRoute = "mine" | "assets" | "strategies" | "portfolio" | "stake";
 
 interface MineReceipt {
   id: number;
-  status: "ok" | "warn" | "error";
+  status: "ok" | "warn" | "error" | "pending";
   title: string;
   detail?: string;
   txSignature?: string;
@@ -242,163 +298,29 @@ interface MineReceipt {
   sound?: TradingSoundKind;
 }
 
-function extractTxSignature(res: unknown): string | undefined {
-  if (!res || typeof res !== "object") return undefined;
-  const r = res as Record<string, unknown>;
-  const ledger =
-    r.ledger && typeof r.ledger === "object"
-      ? (r.ledger as Record<string, unknown>)
-      : null;
-  const sig =
-    (typeof ledger?.txSignature === "string" && ledger.txSignature) ||
-    (typeof ledger?.signature === "string" && ledger.signature) ||
-    (typeof r.txSignature === "string" && r.txSignature) ||
-    (typeof r.signature === "string" && r.signature) ||
-    "";
-  return sig.trim() || undefined;
-}
-
-function classifyReceiptErrorStatus(msg: string): "warn" | "error" {
-  const low = msg.toLowerCase();
-  if (
-    low.includes("not included") ||
-    low.includes("expired") ||
-    low.includes("timed out") ||
-    low.includes("timeout") ||
-    low.includes("quote_unknown") ||
-    low.includes("recovery_window_exceeded") ||
-    low.includes("recovery window") ||
-    low.includes("no claimable btc")
-  ) {
-    return "warn";
-  }
-  return "error";
-}
-
-function formatMineActionError(raw: string): string {
-  const msg = String(raw || "").trim();
-  if (/QUOTE_UNKNOWN|Unknown quote/i.test(msg)) {
-    return "Quote expired — click again to refresh.";
-  }
-  if (
-    /RECOVERY_WINDOW_EXCEEDED|History outside bounded recovery window/i.test(
-      msg,
-    )
-  ) {
-    return "Saved action is past the recovery window — refresh and try Recover again.";
-  }
-  if (/No claimable BTC/i.test(msg)) {
-    return "BTC payout already settled — refreshed.";
-  }
-  return msg;
-}
-
-const DRAFT_STORAGE_KEY = "fased:mine:draft-v1";
-const UI_STORAGE_KEY = "fased:mine:ui-v1";
-const REVEAL_ALERT_KEY = "fased:mine:reveal-alert-v1";
-
-function formatRevealTime(unixSec?: number): string {
-  if (!unixSec || unixSec <= 0) return "";
-  const d = new Date(unixSec * 1000);
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-}
-
-function shortAddr(addr: string): string {
-  if (!addr || addr.length <= 10) return addr;
-  return `${addr.slice(0, 4)}…${addr.slice(-4)}`;
-}
-
-function parseSharedCurveFromHash(): number[] | null {
-  try {
-    const hash = window.location.hash || "";
-    const qIdx = hash.indexOf("?");
-    if (qIdx < 0) return null;
-    const raw = new URLSearchParams(hash.slice(qIdx + 1)).get("curve");
-    return parseSharedCurveParam(raw);
-  } catch {
-    return null;
-  }
-}
-
-function loadStoredDraft(): {
-  weightsBps?: number[];
-  amountStr?: string;
-  roundsCount?: number;
-} {
-  try {
-    const raw =
-      typeof localStorage !== "undefined"
-        ? localStorage.getItem(DRAFT_STORAGE_KEY)
-        : null;
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-function loadStoredUi(): {
-  composerTab?: ComposerTab;
-  recordsTab?: RecordsTab;
-  mobileView?: "mine" | "chart" | "activity";
-} {
-  try {
-    const raw =
-      typeof localStorage !== "undefined"
-        ? localStorage.getItem(UI_STORAGE_KEY)
-        : null;
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object") return {};
-    const out = { ...parsed } as {
-      composerTab?: ComposerTab;
-      recordsTab?: RecordsTab | string;
-      mobileView?: "mine" | "chart" | "activity";
-    };
-    if (out.recordsTab === "claims") {
-      out.recordsTab = "active";
-    }
-    return out as {
-      composerTab?: ComposerTab;
-      recordsTab?: RecordsTab;
-      mobileView?: "mine" | "chart" | "activity";
-    };
-  } catch {
-    return {};
-  }
-}
-
-function formatRangeBoundLabels(
-  innerBps = 5,
-  outerBps = 20,
-): readonly string[] {
-  const inner = (innerBps / 100).toFixed(2);
-  const outer = (outerBps / 100).toFixed(2);
-  return [
-    `< −${outer}%`,
-    `−${outer}% to −${inner}%`,
-    `−${inner}% to +${inner}%`,
-    `+${inner}% to +${outer}%`,
-    `≥ +${outer}%`,
-  ];
-}
-
-function humanizeExecMode(mode: string): string {
-  if (mode === "standalone") return "Standalone";
-  if (mode === "hybrid") return "Hybrid";
-  if (mode === "ai") return "AI Strategist";
-  return mode;
-}
-
-function humanizeScheduleKind(kind: string): string {
-  if (kind === "interval") return "Interval";
-  if (kind === "continuous") return "Continuous";
-  if (kind === "event") return "Round event";
-  return kind;
-}
-
 export function MineWorkspace() {
+  const [selection, select] = useState<{ cluster: ClusterChoice; id: string }>({
+    cluster: "devnet",
+    id: "",
+  });
+  return (
+    <MineNetworkWorkspace
+      key={selection.cluster}
+      cluster={selection.cluster}
+      initialId={selection.id}
+      switchWallet={select}
+    />
+  );
+}
+function MineNetworkWorkspace({
+  cluster,
+  initialId,
+  switchWallet,
+}: {
+  cluster: ClusterChoice;
+  initialId: string;
+  switchWallet: (s: { cluster: ClusterChoice; id: string }) => void;
+}) {
   const { t, preferences: uiPrefs, update: updateUiPrefs } = useUI();
   const {
     core,
@@ -439,7 +361,6 @@ export function MineWorkspace() {
       ? tab
       : "mine";
 
-  const [cluster] = useState<ClusterChoice>("devnet");
   const [status, setStatus] = useState<MiningStatus | null>(null);
   const [protoStats, setProtoStats] = useState<ProtocolStats | null>(null);
   const [candles, setCandles] = useState<CandleBar[]>([]);
@@ -503,7 +424,7 @@ export function MineWorkspace() {
   }, [candleInterval]);
 
   const initialSharedCurve = useMemo(() => parseSharedCurveFromHash(), []);
-  const initialDraft = useMemo(() => loadStoredDraft(), []);
+  const initialDraft = useMemo(() => loadStoredDraft(cluster), [cluster]);
   const initialUi = useMemo(() => loadStoredUi(), []);
 
   const [pulseHitRates, setPulseHitRates] = useState<number[]>([]);
@@ -544,12 +465,44 @@ export function MineWorkspace() {
   const [syncingArchive, setSyncingArchive] = useState(false);
   const [savedStrategies, setSavedStrategies] = useState<SavedStrategy[]>([]);
 
+  const [overviewOpen, setOverviewOpen] = useState(false);
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [batchResults, setBatchResults] = useState<Record<string, string>>({});
+  const [continuation, setContinuation] =
+    useState<ReturnType<typeof remainingBatch>>(null);
+  const batchRunning = useRef(false);
   const [wallets, setWallets] = useState<SolanaWallet[]>([]);
   const [selectedWalletId, setSelectedWalletId] = useState("");
+  // An explicit selection belongs to this tab and network. Always validate it
+  // against the current role list before using it in any wallet request.
+  const selectionKey = "fased:mine:wallet:v1:" + cluster;
+  const [otherWallets, setOtherWallets] = useState<SolanaWallet[]>([]);
+  const otherCluster = cluster === "devnet" ? "mainnet-beta" : "devnet";
+  const [preferredId] = useState(() => {
+    if (initialId) return initialId;
+    try {
+      return sessionStorage.getItem(selectionKey) ?? "";
+    } catch {
+      return "";
+    }
+  });
+  useEffect(() => {
+    if (!selectedWalletId) return;
+    try {
+      sessionStorage.setItem(selectionKey, selectedWalletId);
+    } catch {
+      /* Storage may be disabled. */
+    }
+  }, [selectionKey, selectedWalletId]);
   const currentWallet = useMemo(
     () => wallets.find((w) => w.id === selectedWalletId) ?? null,
     [wallets, selectedWalletId],
   );
+  const scopedSessions = useMemo(
+    () => walletSessions(status?.sessions ?? [], cluster, selectedWalletId),
+    [status?.sessions, cluster, selectedWalletId],
+  );
+  const [replacementSource, setReplacementSource] = useState("");
   const walletOwner = currentWallet?.publicKey ?? null;
   const walletOwnerRef = useRef<string | null>(walletOwner);
   walletOwnerRef.current = walletOwner;
@@ -870,12 +823,16 @@ export function MineWorkspace() {
   }, []);
 
   const [recordsResetSeq, setRecordsResetSeq] = useState(0);
-  const chartPaneHostRef = useRef<HTMLDivElement>(null);
-
   const emitReceipt = useCallback(
     (r: Omit<MineReceipt, "id">) => {
       const tone: "success" | "warn" | "error" | "info" =
-        r.status === "ok" ? "success" : r.status === "warn" ? "warn" : "error";
+        r.status === "pending"
+          ? "info"
+          : r.status === "ok"
+            ? "success"
+            : r.status === "warn"
+              ? "warn"
+              : "error";
       const lowTitle = r.title.toLowerCase();
       const inferredCategory: AlertCategory =
         r.category ??
@@ -1031,7 +988,7 @@ export function MineWorkspace() {
     try {
       if (typeof localStorage !== "undefined") {
         localStorage.setItem(
-          DRAFT_STORAGE_KEY,
+          draftKey(cluster),
           JSON.stringify({ weightsBps, amountStr, roundsCount }),
         );
       }
@@ -1086,6 +1043,7 @@ export function MineWorkspace() {
   const [allocModalOpen, setAllocModalOpen] = useState(false);
   const [saveStratOpen, setSaveStratOpen] = useState(false);
   const [saveStratName, setSaveStratName] = useState("My Custom Curve");
+  const [mainnetConsent, setMainnetConsent] = useState(false);
   const [walletPolicyOpen, setWalletPolicyOpen] = useState(false);
   const [policyMaxRoundSol, setPolicyMaxRoundSol] = useState("0.5");
   const [policyMaxDailySol, setPolicyMaxDailySol] = useState("5");
@@ -1114,6 +1072,11 @@ export function MineWorkspace() {
   } | null>(null);
   const [stakeUncertain, setStakeUncertain] = useState(false);
   const [automationModalOpen, setAutomationModalOpen] = useState(false);
+  const [reviewSweep, setReviewSweep] = useState(false);
+  useEffect(
+    () => setReviewSweep(false),
+    [automationModalOpen, selectedWalletId, cluster],
+  );
   const [saltBackupOpen, setSaltBackupOpen] = useState(false);
   const [saltBackupMode, setSaltBackupMode] = useState<"export" | "import">(
     "export",
@@ -1122,8 +1085,14 @@ export function MineWorkspace() {
   const [saltBackupJson, setSaltBackupJson] = useState("");
   const [saltBackupNotice, setSaltBackupNotice] = useState("");
   const [miningTasks, setMiningTasks] = useState<UniversalTask[]>([]);
+  const [taskGroup, setTaskGroup] = useState<GroupDraft | null>(null);
   const [automateOpen, setAutomateOpen] = useState(false);
   const [autoName, setAutoName] = useState("Mining · Wide");
+  const [autoBinding, setAutoBinding] = useState<{
+    wallet: string;
+    cluster: string;
+    version?: number;
+  }>();
   const [autoStrategyId, setAutoStrategyId] = useState<string | null>(null);
   const [autoBucketsBps, setAutoBucketsBps] = useState<number[] | null>(null);
   const [autoExecMode, setAutoExecMode] = useState<ExecMode>("hybrid");
@@ -1252,6 +1221,18 @@ export function MineWorkspace() {
 
   const selectedWalletIdRef = useRef(selectedWalletId);
   selectedWalletIdRef.current = selectedWalletId;
+  const batchKey = JSON.stringify([
+    cluster,
+    selectedWalletId,
+    plannedSlots.length ? plannedSlots : [effectiveEntrySlot],
+    weightsBps,
+    presetId,
+    amountStr,
+    scheduleDraft,
+  ]);
+  const currentBatchKey = useRef(batchKey);
+  currentBatchKey.current = batchKey;
+  const reviewedBatchKey = useRef("");
   const subRouteRef = useRef(subRoute);
   subRouteRef.current = subRoute;
   const portfolioLoadedRef = useRef(false);
@@ -1269,10 +1250,16 @@ export function MineWorkspace() {
 
   const selectMiningWallet = useCallback((nextId: string) => {
     setWalletMenuOpen(false);
+    setReplacementSource("");
     if (!nextId || nextId === selectedWalletIdRef.current) return;
+    selectedWalletIdRef.current = nextId;
+    setStatus(null);
+    setSelfKeeper(null);
+    setLifecycle(null);
     setPortfolio(null);
     setStaking(null);
     setFcodState(null);
+    setInspectedMarketRound(null);
     setSelectedWalletId(nextId);
   }, []);
 
@@ -1293,7 +1280,19 @@ export function MineWorkspace() {
         let ps: ProtocolStats | null;
         let cd: Awaited<ReturnType<typeof fetchMiningCandles>> | null;
         let cd10m: Awaited<ReturnType<typeof fetchMiningCandles>> | null;
-        let mTasks: UniversalTask[];
+        let mTasks: UniversalTask[] | null;
+        const taskList = listUniversalTasks(core, { goal: "mining", limit: 30 })
+          .then(async (recent) => {
+            if (recent.length < 30) return recent;
+            const active = await listUniversalTasks(core, {
+              goal: "mining",
+              status: "active",
+              limit: 200,
+            });
+            const ids = new Set(active.map((t) => t.id));
+            return [...active, ...recent.filter((t) => !ids.has(t.id))];
+          })
+          .catch(() => null);
 
         if (reqWalletId) {
           [st, walletsRes, ps, cd, cd10m, mTasks] = await Promise.all([
@@ -1304,9 +1303,7 @@ export function MineWorkspace() {
             curInterval === "10m"
               ? Promise.resolve(null)
               : fetchMiningCandles(core, "10m", 144).catch(() => null),
-            listUniversalTasks(core, { goal: "mining", limit: 30 }).catch(
-              () => [] as UniversalTask[],
-            ),
+            taskList,
           ]);
         } else {
           [walletsRes, ps, cd, cd10m, mTasks] = await Promise.all([
@@ -1316,37 +1313,58 @@ export function MineWorkspace() {
             curInterval === "10m"
               ? Promise.resolve(null)
               : fetchMiningCandles(core, "10m", 144).catch(() => null),
-            listUniversalTasks(core, { goal: "mining", limit: 30 }).catch(
-              () => [] as UniversalTask[],
-            ),
+            taskList,
           ]);
-          const initialMining = filterRoleMiningWallets(
-            walletsRes?.wallets ?? [],
+          const initialId = preferredMiningWallet(
+            networkWallets(walletsRes?.wallets ?? [], cluster),
             cluster,
+            preferredId,
           );
-          const initialId = initialMining[0]?.id ?? "";
           st = await fetchMiningStatus(core, cluster, initialId);
         }
 
-        const miningWallets = filterRoleMiningWallets(
+        if (!walletsRes && reqWalletId)
+          throw new Error("Unable to refresh mining wallets.");
+        const miningWallets = networkWallets(
           walletsRes?.wallets ?? [],
           cluster,
         );
-        const activeWalletId =
-          reqWalletId && miningWallets.some((w) => w.id === reqWalletId)
-            ? reqWalletId
-            : (miningWallets[0]?.id ?? "");
+        const activeWalletId = preferredMiningWallet(
+          miningWallets,
+          cluster,
+          reqWalletId || preferredId,
+        );
+        if (
+          cluster === "mainnet-beta" &&
+          (reqWalletId || preferredId) &&
+          activeWalletId !== (reqWalletId || preferredId)
+        ) {
+          setStatus(null);
+          setWallets([]);
+          setOtherWallets(
+            networkWallets(walletsRes?.wallets ?? [], otherCluster),
+          );
+          throw new Error("Selected Mainnet wallet is no longer available.");
+        }
         if (reqWalletId && activeWalletId !== reqWalletId) {
           st = await fetchMiningStatus(core, cluster, activeWalletId);
         }
+        if (selectedWalletIdRef.current !== reqWalletId) return null;
         const hasPasskey = Boolean(walletsRes?.security?.passkeyEnabled);
         setStatus(st);
         setRoundSyncedAtMs(Date.now());
         setWallets(miningWallets);
+        setOtherWallets(
+          networkWallets(walletsRes?.wallets ?? [], otherCluster),
+        );
         setPasskeyEnabled(hasPasskey);
-        setMiningTasks(mTasks);
+        if (mTasks) setMiningTasks(mTasks);
         if (ps) setProtoStats(ps);
-        if (cd) {
+        if (
+          cd &&
+          curInterval === candleIntervalRef.current &&
+          cd.interval === curInterval
+        ) {
           if (Array.isArray(cd.candles)) {
             setCandles(cd.candles);
             if (curInterval === "10m") {
@@ -1454,11 +1472,17 @@ export function MineWorkspace() {
               ),
         ]);
         const stillSameWallet = selectedWalletIdRef.current === activeWalletId;
-        if (pf && stillSameWallet) setPortfolio(pf);
+        if (
+          pf &&
+          stillSameWallet &&
+          pf.walletId === activeWalletId &&
+          pf.cluster === cluster
+        )
+          setPortfolio(pf);
         if (stk && stillSameWallet) setStaking(stk);
         if (lb) setLeaderboard(lb);
-        if (mf) setManifest(mf);
-        if (sk) setSelfKeeper(sk);
+        setManifest(mf);
+        if (stillSameWallet) setSelfKeeper(sk ?? null);
         if (lc && stillSameWallet) {
           setLifecycle(lc);
         }
@@ -1474,6 +1498,7 @@ export function MineWorkspace() {
           walletId: activeWalletId,
         };
       } catch (err) {
+        if (cluster === "mainnet-beta") setStatus(null);
         setError(
           err instanceof Error
             ? err.message
@@ -1482,7 +1507,7 @@ export function MineWorkspace() {
         return null;
       }
     },
-    [core, cluster, t],
+    [core, cluster, t, preferredId, otherCluster],
   );
 
   // Lightweight round-only refresh for phase boundaries (avoids hammering Portfolio/Leaderboard/Staking every 2s).
@@ -1490,15 +1515,14 @@ export function MineWorkspace() {
     if (core.mode !== "ready") return;
     if (typeof document !== "undefined" && document.hidden) return;
     try {
-      const st = await fetchMiningStatus(
-        core,
-        cluster,
-        selectedWalletIdRef.current,
-      );
+      const requestedWallet = selectedWalletIdRef.current;
+      const st = await fetchMiningStatus(core, cluster, requestedWallet);
+      if (requestedWallet !== selectedWalletIdRef.current) return;
       setStatus(st);
       setRoundSyncedAtMs(Date.now());
     } catch {
-      // ignore transient boundary poll errors
+      if (cluster === "mainnet-beta") setStatus(null);
+      // ignore transient boundary poll errors on Devnet
     }
   }, [core, cluster]);
 
@@ -1525,10 +1549,11 @@ export function MineWorkspace() {
     }
     if (prevCandleIntervalRef.current === candleInterval) return;
     prevCandleIntervalRef.current = candleInterval;
+    setCandles([]);
     let cancelled = false;
     void fetchMiningCandles(core, candleInterval, 300)
       .then((cd) => {
-        if (cancelled || !cd) return;
+        if (cancelled || !cd || cd.interval !== candleInterval) return;
         if (Array.isArray(cd.candles)) {
           setCandles(cd.candles);
           if (candleInterval === "10m") {
@@ -1650,6 +1675,11 @@ export function MineWorkspace() {
   const liveRoundReloadRef = useRef(loadLiveRound);
   liveRoundReloadRef.current = loadLiveRound;
 
+  const activeRecorder = useRef(false);
+  activeRecorder.current =
+    !!lifecycle?.recorder?.running && !candleFeedMeta.fixture;
+  const lastFeedObservation = useRef(candlesObservedAtMs);
+  lastFeedObservation.current = candlesObservedAtMs;
   const candleIntervalRef = useRef(candleInterval);
   candleIntervalRef.current = candleInterval;
 
@@ -1818,7 +1848,7 @@ export function MineWorkspace() {
   const roundEndsAtRef = useRef<number>(effectiveRoundEndsAtSec);
   roundEndsAtRef.current = effectiveRoundEndsAtSec;
 
-  // Periodic protocol/round refresh (60s when WS/SSE live, 15s disconnected) + adaptive candle HTTP fallback ONLY when stream is disconnected
+  // Periodic protocol/round refresh (60s when WS/SSE live, 15s disconnected) + bounded candle fallback when quotes stall even if the stream is connected
   useEffect(() => {
     if (core.mode !== "ready") return;
     let cancelled = false;
@@ -1866,7 +1896,15 @@ export function MineWorkspace() {
       const offline =
         typeof navigator !== "undefined" && navigator.onLine === false;
       const st = streamClient?.getStatus?.();
-      if (hidden || offline || st === "ws" || st === "sse") {
+      const feedActive =
+        lastFeedObservation.current != null &&
+        Date.now() - lastFeedObservation.current < 5000;
+      if (
+        hidden ||
+        offline ||
+        !activeRecorder.current ||
+        (feedActive && (st === "ws" || st === "sse"))
+      ) {
         candleErrStreak = 0;
         candleTimer = window.setTimeout(() => void runCandleFallback(), 3_000);
         return;
@@ -1878,7 +1916,7 @@ export function MineWorkspace() {
           300,
         );
         candleErrStreak = 0;
-        if (!cancelled && cd) {
+        if (!cancelled && cd && cd.interval === candleIntervalRef.current) {
           if (Array.isArray(cd.candles)) {
             setCandles(cd.candles);
             if (candleIntervalRef.current === "10m") {
@@ -2135,10 +2173,34 @@ export function MineWorkspace() {
     }
   }, [staking, navigate, pushToast]);
 
+  const positionSol = (value: number) =>
+    formatRetailAmount(solToLamportsBig(value), 9);
+  const raceEnd = status?.round?.liveRaceEndSec || status?.round?.endsAt;
+  const [expiredRace, setExpiredRace] = useState(0);
+  useEffect(() => {
+    if (!raceEnd) return;
+    const onClose = () => {
+      if (Date.now() >= raceEnd * 1000) setExpiredRace(raceEnd);
+    };
+    const timer = setTimeout(
+      onClose,
+      Math.max(0, raceEnd * 1000 - Date.now()) + 1,
+    );
+    document.addEventListener("visibilitychange", onClose);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onClose);
+    };
+  }, [raceEnd]);
   const userChartMarkers = useMemo<UserChartMarker[]>(() => {
     const curSlot = status?.round?.roundSlot ?? 0;
-    const liveRaceSlot = curSlot > 1 ? curSlot - 1 : 0;
-    const curEndsAt = status?.round?.endsAt ?? Math.floor(Date.now() / 1000);
+    const liveRaceSlot =
+      status?.round?.liveRaceSlot || Math.max(0, curSlot - 1);
+    const curEndsAt = status?.round?.endsAt ?? 0;
+    const nowSec = Math.max(
+      Math.floor(Date.now() / 1000),
+      expiredRace === raceEnd ? expiredRace : 0,
+    );
     const bySlot = new Map<number, UserChartMarker>();
 
     const roundMetaBySlot = new Map<
@@ -2182,29 +2244,42 @@ export function MineWorkspace() {
     const slotToTime = (slot: number, fallbackTs?: number) => {
       const meta = roundMetaBySlot.get(slot);
       if (meta?.start && meta.start > 0) return meta.start;
-      if (fallbackTs && fallbackTs > 0) return fallbackTs;
+      if (slot === liveRaceSlot && status?.round?.liveRaceStartSec)
+        return status.round.liveRaceStartSec;
       if (curSlot > 0 && curEndsAt > 0) {
         // curEndsAt is the observation start of entry round curSlot (and end of live race curSlot - 1)
         return curEndsAt + (slot - curSlot) * 600;
       }
-      return Math.floor(Date.now() / 1000);
+      return fallbackTs && fallbackTs > 0
+        ? fallbackTs
+        : Math.floor(Date.now() / 1000);
     };
 
     const claimBySlot = new Map<number, ClaimableRoundItem[]>();
-    for (const c of portfolio?.claimItems ?? []) {
+    // Settled items include already claimed legs. Only claimItems can authorize an action.
+    const claims = portfolio?.claimItems ?? [];
+    const claimableSlots = new Set(claims.map((c) => c.roundSlot));
+    const settled = portfolio?.settledItems ?? [];
+    const settledSlots = new Set(settled.map((c) => c.roundSlot));
+    for (const c of [
+      ...settled,
+      ...claims.filter((item) => !settledSlots.has(item.roundSlot)),
+    ]) {
       const arr = claimBySlot.get(c.roundSlot) ?? [];
       arr.push(c);
       claimBySlot.set(c.roundSlot, arr);
     }
 
     for (const [slot, list] of claimBySlot.entries()) {
-      const unclaimed = list.some(
-        (c) =>
-          (!c.solClaimed && Number(c.solLamports) > 0) ||
-          Number(c.vestedSatAtoms) > 0 ||
-          (!c.btcClaimed &&
-            (Number(c.btcAtoms) > 0 || Number(c.escapeSolLamports ?? 0) > 0)),
-      );
+      const unclaimed =
+        claimableSlots.has(slot) &&
+        list.some(
+          (c) =>
+            (!c.solClaimed && Number(c.solLamports) > 0) ||
+            Number(c.vestedSatAtoms) > 0 ||
+            (!c.btcClaimed &&
+              (Number(c.btcAtoms) > 0 || Number(c.escapeSolLamports ?? 0) > 0)),
+        );
       const perRangeSol = [0, 0, 0, 0, 0];
       const rangeSet = new Set<number>();
       let totalCommitted = 0;
@@ -2216,8 +2291,8 @@ export function MineWorkspace() {
       for (const c of list) {
         const staked = Number(c.stakedSol) || 0;
         totalCommitted += staked;
-        totalSolRet +=
-          (Number(c.solLamports) + Number(c.escapeSolLamports ?? 0)) / 1e9;
+        // An outstanding escape amount is not a paid fallback.
+        totalSolRet += Number(c.solLamports) / 1e9;
         const awardedSatAtoms =
           Number(c.satAwardedAtoms ?? 0) > 0
             ? Number(c.satAwardedAtoms)
@@ -2226,7 +2301,12 @@ export function MineWorkspace() {
               : Number(c.vestedSatAtoms);
         totalSat += awardedSatAtoms / 1e9;
         totalBtc += Number(c.btcAwardedAtoms || c.btcAtoms) / 1e8;
-        if (c.selection >= 0 && c.selection <= 4) {
+        if (
+          c.revealed !== false &&
+          Number.isInteger(c.selection) &&
+          c.selection >= 0 &&
+          c.selection <= 4
+        ) {
           rangeSet.add(c.selection);
           perRangeSol[c.selection] += staked;
         }
@@ -2239,20 +2319,19 @@ export function MineWorkspace() {
       const winningRange =
         meta?.winningRange !== undefined ? meta.winningRange : winFromItem;
       const ranges = [...rangeSet].sort((a, b) => a - b);
-      const rangeSol = perRangeSol.map((v) =>
-        v > 0 ? formatSolFloat(v) : null,
-      );
-      const isLive = slot === liveRaceSlot && winningRange === null;
-      const isQueued = slot >= curSlot;
+      const rangeSol = perRangeSol.map((v) => (v > 0 ? positionSol(v) : null));
+      const stage =
+        winningRange !== null || settledSlots.has(slot)
+          ? "settled"
+          : positionStage(slot, liveRaceSlot, raceEnd, nowSec);
       bySlot.set(slot, {
         time: slotToTime(slot),
         roundSlot: slot,
-        kind: isLive ? "live" : isQueued ? "queued" : "settled",
-        settled: !isLive && !isQueued,
+        kind: stage,
+        settled: stage === "settled",
         hasUnclaimed: unclaimed,
-        committedSol:
-          totalCommitted > 0 ? formatSolFloat(totalCommitted) : null,
-        solReturned: totalSolRet > 0 ? formatSolFloat(totalSolRet) : null,
+        committedSol: totalCommitted > 0 ? positionSol(totalCommitted) : null,
+        solReturned: totalSolRet > 0 ? positionSol(totalSolRet) : null,
         satAwarded: totalSat > 0 ? formatSatFloat(totalSat) : null,
         btcAwarded: totalBtc > 0 ? formatBtcFloat(totalBtc) : null,
         ranges,
@@ -2271,6 +2350,7 @@ export function MineWorkspace() {
     const histBySlot = new Map<
       number,
       {
+        pricedEntries: { range: number; lamports: string }[] | undefined;
         createdAt: number;
         totalSol: number;
         totalSat: number;
@@ -2288,9 +2368,16 @@ export function MineWorkspace() {
       ) {
         continue;
       }
+      if (
+        h.status !== "confirmed" ||
+        h.walletId !== selectedWalletId ||
+        h.cluster !== cluster
+      )
+        continue;
       let acc = histBySlot.get(h.roundSlot);
       if (!acc) {
         acc = {
+          pricedEntries: [],
           createdAt: h.createdAt,
           totalSol: 0,
           totalSat: 0,
@@ -2300,6 +2387,22 @@ export function MineWorkspace() {
         histBySlot.set(h.roundSlot, acc);
       }
       const amt = Number(h.amountSol) || 0;
+      // The local ledger stores SOL as a float. Require an unambiguous
+      // lamport round trip for every confirmed leg, before display formatting.
+      const raw = Math.round(amt * 1e9);
+      if (
+        h.selection == null ||
+        !Number.isInteger(h.selection) ||
+        h.selection < 0 ||
+        h.selection > 4 ||
+        raw <= 0 ||
+        !Number.isSafeInteger(raw) ||
+        raw / 1e9 !== amt
+      ) {
+        acc.pricedEntries = undefined;
+      } else {
+        acc.pricedEntries?.push({ range: h.selection, lamports: String(raw) });
+      }
       acc.totalSol += amt;
       acc.totalSat += Number(h.amountSat) || 0;
       if (
@@ -2313,25 +2416,29 @@ export function MineWorkspace() {
     }
     for (const [slot, acc] of histBySlot.entries()) {
       const meta = roundMetaBySlot.get(slot);
-      const isLive = slot === liveRaceSlot;
-      const isQueued = slot >= curSlot;
-      const ranges = [...acc.ranges].sort((a, b) => a - b);
+      const stage =
+        meta?.closePriceUsd && meta.closePriceUsd > 0
+          ? "settled"
+          : positionStage(slot, liveRaceSlot, raceEnd, nowSec);
+      if (stage === "settling" && slot < liveRaceSlot - 1) continue;
+      const isLive = stage === "live";
+      const ranges = acc.pricedEntries
+        ? [...acc.ranges].sort((a, b) => a - b)
+        : [];
       bySlot.set(slot, {
         time: slotToTime(slot, acc.createdAt),
+        pricedEntries: isLive ? acc.pricedEntries : undefined,
         roundSlot: slot,
-        kind: isLive ? "live" : isQueued ? "queued" : "settled",
-        settled: !isLive && !isQueued,
-        committedSol: acc.totalSol > 0 ? formatSolFloat(acc.totalSol) : null,
+        kind: stage,
+        settled: stage === "settled",
+        committedSol: acc.totalSol > 0 ? positionSol(acc.totalSol) : null,
         satAwarded: acc.totalSat > 0 ? formatSatFloat(acc.totalSat) : null,
         ranges,
-        rangeSol: acc.perRangeSol.map((v) =>
-          v > 0 ? formatSolFloat(v) : null,
-        ),
+        rangeSol: !acc.pricedEntries
+          ? undefined
+          : acc.perRangeSol.map((v) => (v > 0 ? positionSol(v) : null)),
         openPrice: isLive
-          ? (status?.round?.liveOracleOpenUsd ??
-            status?.round?.openPriceUsd ??
-            meta?.openPriceUsd ??
-            null)
+          ? (status?.round?.liveOracleOpenUsd ?? meta?.openPriceUsd ?? null)
           : (meta?.openPriceUsd ?? null),
         closePrice: meta?.closePriceUsd ?? null,
         winningRange: meta?.winningRange ?? null,
@@ -2344,8 +2451,47 @@ export function MineWorkspace() {
       });
     }
 
+    // Archive sync is opt-in. Only complete, balanced entries can replace partial page totals.
+    for (const row of verifiedArchives(
+      portfolio?.archivedRounds ?? [],
+      liveRaceSlot,
+    )) {
+      const totals = archivePosition(row);
+      if (!totals) continue;
+      const prior = bySlot.get(row.roundSlot);
+      if (
+        prior?.committedSol &&
+        Number(prior.committedSol.replace(/,/g, "")) > row.stakeSol
+      )
+        continue;
+      const meta = roundMetaBySlot.get(row.roundSlot);
+      bySlot.set(row.roundSlot, {
+        ...prior,
+        ...totals,
+        roundSlot: row.roundSlot,
+        time: slotToTime(row.roundSlot, row.start),
+        kind: "settled",
+        settled: true,
+        hasUnclaimed: prior?.hasUnclaimed ?? false,
+        openPrice: meta?.openPriceUsd ?? null,
+        closePrice: meta?.closePriceUsd ?? null,
+        winningRange: row.winningRange ?? meta?.winningRange ?? null,
+        exactHit: row.exactHits > 0,
+        innerBps: row.rangeInnerBps,
+        outerBps: row.rangeOuterBps,
+        satAwarded:
+          row.satAwarded > 0
+            ? formatSatFloat(row.satAwarded)
+            : prior?.satAwarded,
+        btcAwarded:
+          row.btcAwarded > 0
+            ? formatBtcFloat(row.btcAwarded)
+            : prior?.btcAwarded,
+      });
+    }
+
     // Active sessions queued slots (future or current entry round)
-    for (const s of status?.sessions ?? []) {
+    for (const s of scopedSessions) {
       if (s.status !== "active") continue;
       const targetSlots =
         Array.isArray(s.selectedSlots) && s.selectedSlots.length > 0
@@ -2368,7 +2514,7 @@ export function MineWorkspace() {
           rawSums.forEach((v, idx) => {
             if (v > 0) {
               activeRanges.push(idx);
-              rangeSol[idx] = formatSolFloat((s.perRoundSol * v) / total);
+              rangeSol[idx] = positionSol((s.perRoundSol * v) / total);
             }
           });
         }
@@ -2380,8 +2526,7 @@ export function MineWorkspace() {
           roundSlot: slot,
           kind: "queued",
           settled: false,
-          committedSol:
-            s.perRoundSol > 0 ? formatSolFloat(s.perRoundSol) : null,
+          committedSol: s.perRoundSol > 0 ? positionSol(s.perRoundSol) : null,
           ranges: activeRanges,
           rangeSol,
           innerBps: status?.round?.innerBps ?? 5,
@@ -2403,6 +2548,8 @@ export function MineWorkspace() {
   }, [
     status?.round?.roundSlot,
     status?.round?.endsAt,
+    status?.round?.liveRaceSlot,
+    status?.round?.liveRaceStartSec,
     status?.round?.liveOracleOpenUsd,
     status?.round?.openPriceUsd,
     status?.round?.liveRaceInnerBps,
@@ -2410,18 +2557,24 @@ export function MineWorkspace() {
     status?.round?.innerBps,
     status?.round?.outerBps,
     status?.streak,
-    status?.sessions,
+    scopedSessions,
     leaderboard?.rounds,
     leaderboard?.roundsArchive,
     portfolio?.claimItems,
     portfolio?.history,
+    portfolio?.settledItems,
+    portfolio?.archivedRounds,
+    selectedWalletId,
+    cluster,
+    raceEnd,
+    expiredRace,
     plannedSlots,
   ]);
 
   // Live race entry start + final-60s closing warning for user's live position
   useEffect(() => {
     const curSlot = status?.round?.roundSlot ?? 0;
-    const liveSlot = curSlot > 1 ? curSlot - 1 : 0;
+    const liveSlot = status?.round?.liveRaceSlot || Math.max(0, curSlot - 1);
     if (liveSlot <= 0) return;
     const liveMarker = userChartMarkers.find(
       (m) => m.roundSlot === liveSlot && m.kind === "live",
@@ -2599,12 +2752,183 @@ export function MineWorkspace() {
     return false;
   }
 
+  async function scheduleBatch(
+    members: BatchMember[],
+    adjusted?: number[],
+    index = 0,
+    token?: string,
+  ) {
+    if (
+      core.mode !== "ready" ||
+      cluster !== "devnet" ||
+      batchRunning.current ||
+      selectedWalletIdRef.current !== selectedWalletId
+    )
+      return;
+    batchRunning.current = true;
+    setContinuation(null);
+    setBusy(true);
+    const slots = plannedSlots.length ? plannedSlots : [effectiveEntrySlot];
+    const mark = (id: string, message: string) =>
+      setBatchResults((old) => ({ ...old, [id]: message }));
+    let target = members[index];
+    let submitting = false;
+    try {
+      if (
+        currentBatchKey.current !== reviewedBatchKey.current ||
+        batchKey !== reviewedBatchKey.current ||
+        !slots[0] ||
+        members.length < 2 ||
+        members.some((m) => m.error) ||
+        !status?.round.programId
+      )
+        throw Error("Review the schedule and wallets again.");
+      const batchWeights = reviewedBatchWeights(
+        members,
+        weightsBps,
+        slots.length,
+        adjusted,
+      );
+      const strategy = adjusted
+        ? draftAllocationPreset(batchWeights, presets).id
+        : presetId;
+      const fresh = await checkWalletBatch(
+        core,
+        members.slice(index),
+        slots,
+        status.round,
+        strategy,
+        (member) => {
+          target = member;
+        },
+        mark,
+        batchWeights.filter((w) => w > 0).length,
+      );
+      for (let i = index; i < members.length; i++) {
+        target = members[i];
+        const w = fresh.find((x) => x.id === target.id)!;
+        if (
+          currentBatchKey.current !== batchKey ||
+          selectedWalletIdRef.current !== selectedWalletId
+        )
+          throw Error("Wallet or round changed. Review again.");
+        submitting = true;
+        const created = await createMiningSession(
+          core,
+          {
+            walletId: w.id,
+            walletHandle: w.handle,
+            sessionPolicyHash: sessionPolicyHash(w, cluster),
+            cluster,
+            mode: "auto",
+            strategyId: strategy,
+            strategyVersion: savedStrategies.find((v) => v.id === strategy)
+              ?.updatedAt,
+            scheduleMode: scheduleDraft.scheduleMode,
+            startMode: scheduleDraft.startMode,
+            selectedSlots: slots,
+            roundsCount: slots.length,
+            perRoundSol: Number(target.perRound) / 1e9,
+            depositSol: Number(target.deposit) / 1e9,
+            rollingBudget: scheduleDraft.rollingBudget,
+            autoClaim: !!w.policy.mining?.autoClaim,
+            curve: weightsBpsToCurve80(batchWeights),
+          },
+          i === index ? token : undefined,
+        );
+        if (created.walletId !== w.id || !created.id)
+          throw Error("Check session history before retrying.");
+        submitting = false;
+        mark(w.id, "Scheduled · " + created.id.slice(-6));
+        setStepUpPending(null);
+        setStepUpPassword("");
+        setStepUpPasswordConfirm("");
+      }
+      setRecordsTab("active");
+      if (
+        !members
+          .slice(0, index)
+          .some((m) => !batchResults[m.id]?.startsWith("Scheduled · "))
+      )
+        setBatchOpen(false);
+      void loadState();
+    } catch (err) {
+      const at = members.indexOf(target);
+      if (
+        submitting &&
+        maybeHandleStepUp(
+          err,
+          "mining-session",
+          (tok) => scheduleBatch(members, adjusted, at, tok),
+          at === index ? token : undefined,
+          target.id,
+        )
+      ) {
+        mark(target.id, "Awaiting approval");
+      } else {
+        mark(
+          target.id,
+          (submitting ? "Check Active before retrying. " : "") +
+            (err instanceof Error ? err.message : String(err)),
+        );
+        for (const m of members.slice(at + 1)) mark(m.id, "Not started");
+        if (submitting) setContinuation(remainingBatch(members, at, adjusted));
+        setRecordsTab("active");
+        void loadState();
+        setStepUpPending(null);
+      }
+    } finally {
+      batchRunning.current = false;
+      setBusy(false);
+    }
+  }
+
+  const fundingLegs = weightsBps.filter((w) => w > 0).length;
+  const canQuoteFunding =
+    isLiveFeedRound &&
+    currentWallet?.policy.mining?.cluster === cluster &&
+    !currentWallet.policy.frozen &&
+    !currentWallet.policy.draining;
+  const estimates = useFunding(
+    core,
+    cluster,
+    core.mode === "ready" &&
+      canQuoteFunding &&
+      !batchOpen &&
+      subRoute === "mine" &&
+      composerTab === "mine"
+      ? [selectedWalletId]
+      : [],
+    plannedSlots[0] ?? effectiveEntrySlot,
+    fundingLegs,
+    plannedSlots.length || Math.max(1, roundsCount),
+  );
+  const funding = fundingStatus(
+    canQuoteFunding ? estimates[selectedWalletId] : "unavailable",
+    parseDecimalToLamports(amountStr) ?? 0n,
+  );
+
   async function runPrimaryAction(stepUpToken?: string) {
     if (core.mode !== "ready") return;
-    if (cluster === "mainnet-beta" && !status?.mainnetEnabled) {
+    if (selectedWalletIdRef.current !== selectedWalletId) return;
+    if (
+      selectedWalletId &&
+      (!currentWallet || walletFrozen || walletDraining)
+    ) {
+      setError(t("Choose an active mining wallet."));
+      return;
+    }
+    if (
+      cluster === "mainnet-beta" &&
+      !verifiedMainnetSelection(status, manifest, currentWallet)
+    ) {
       setError(
         status?.mainnetGateNote || t("Mainnet mining is not enabled yet."),
       );
+      return;
+    }
+    if (selectedWalletId && funding.blocked) {
+      setError(funding.label);
       return;
     }
     if (parsedAmount <= 0) {
@@ -2619,7 +2943,7 @@ export function MineWorkspace() {
         ? effectiveEntrySlot
         : (status?.round.roundSlot ?? 0);
     try {
-      if (!selectedWalletId && (!isScheduledOrMulti || isLiveFeedRound)) {
+      if (!selectedWalletId) {
         openAddMiningWallet();
         return;
       }
@@ -2628,6 +2952,7 @@ export function MineWorkspace() {
         const res = await submitMiningCommit(
           core,
           {
+            expectedRound: entrySlot,
             walletId: selectedWalletId,
             cluster,
             amountSol: parsedAmount,
@@ -2644,9 +2969,7 @@ export function MineWorkspace() {
           stepUpToken,
         );
         emitReceipt({
-          status: "ok",
-          title:
-            entrySlot > 0 ? `Entered Round #${entrySlot}` : "Round entered",
+          ...commitReceipt(res.ledger, entrySlot),
           detail: `${formatSolFloat(parsedAmount)} SOL`,
           txSignature: extractTxSignature(res),
           showActivity: true,
@@ -2680,8 +3003,11 @@ export function MineWorkspace() {
           {
             walletId: selectedWalletId,
             walletHandle: wallet?.handle ?? "",
+            sessionPolicyHash: sessionPolicyHash(wallet, cluster),
             cluster,
             strategyId: presetId,
+            strategyVersion: savedStrategies.find((v) => v.id === presetId)
+              ?.updatedAt,
             mode: "auto",
             scheduleMode: scheduleDraft.scheduleMode,
             horizonLabel: scheduleDraft.horizonLabel,
@@ -3020,6 +3346,7 @@ export function MineWorkspace() {
   async function handleSyncWalletArchive() {
     if (!selectedWalletId || syncingArchive) return;
     setSyncingArchive(true);
+    setNotice("");
     try {
       const res = await fetchMiningWalletLedger(
         core,
@@ -3028,14 +3355,16 @@ export function MineWorkspace() {
         true,
         200,
       );
+      if (selectedWalletIdRef.current !== selectedWalletId) return;
       await loadState();
+      if (selectedWalletIdRef.current !== selectedWalletId) return;
       setNotice(
-        `Synced ${res.rounds?.length ?? 0} archived wallet rounds into SQLite.`,
+        `Archive checked. ${res.rounds?.length ?? 0} rounds in local history.`,
       );
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to sync wallet archive",
-      );
+      if (selectedWalletIdRef.current !== selectedWalletId) return;
+      // Background portfolio refreshes clear the shared form error.
+      setNotice(err instanceof Error ? err.message : "Archive sync failed.");
     } finally {
       setSyncingArchive(false);
     }
@@ -3225,6 +3554,12 @@ export function MineWorkspace() {
     sol?: number,
   ) {
     if (core.mode !== "ready") return;
+    if (
+      selectedWalletIdRef.current !== selectedWalletId ||
+      !scopedSessions.some((s) => s.id === id) ||
+      (kind === "deposit" && !canStartTask)
+    )
+      return;
     setBusy(true);
     setError("");
     try {
@@ -3276,6 +3611,7 @@ export function MineWorkspace() {
     setPolicyMaxDailySol(
       (Math.max(5e7, Number(mp?.maxDailySolLamports) || 5e9) / 1e9).toFixed(2),
     );
+    setMainnetConsent(false);
     setWalletPolicyOpen(true);
   }
 
@@ -3539,6 +3875,12 @@ export function MineWorkspace() {
   }
 
   async function handleTriggerSweep() {
+    if (!keeperStatus || busy) return;
+    if (!reviewSweep) {
+      setReviewSweep(true);
+      return;
+    }
+    setReviewSweep(false);
     if (core.mode !== "ready") return;
     setBusy(true);
     setError("");
@@ -3577,6 +3919,8 @@ export function MineWorkspace() {
   }
 
   async function savePolicy(stepUpToken?: string) {
+    const pins = cluster === "mainnet-beta" ? mainnetPins(manifest) : null;
+    if (cluster === "mainnet-beta" && (!pins || !mainnetConsent)) return;
     if (!selectedWalletId) return;
     setBusy(true);
     setError("");
@@ -3604,14 +3948,17 @@ export function MineWorkspace() {
             maxDailySolLamports: dailyLamports,
             allowedStrategies: presets.map((p) => p.id),
             autoClaim: true,
+            allowPasswordlessSessions:
+              cluster === "devnet" &&
+              activeWallet?.policy.mining?.allowPasswordlessSessions,
             autoStakeWensat: Boolean(
               activeWallet?.policy.mining?.autoStakeWensat,
             ),
             allowFallbackCrank: Boolean(
               activeWallet?.policy.mining?.allowFallbackCrank,
             ),
-            allowMainnet:
-              cluster === "mainnet-beta" && Boolean(status?.mainnetEnabled),
+            ...pins,
+            allowMainnet: cluster === "mainnet-beta" && mainnetConsent,
           },
         },
         stepUpToken,
@@ -3635,7 +3982,12 @@ export function MineWorkspace() {
   ) {
     if (!selectedWalletId) return;
     const activeWallet = wallets.find((w) => w.id === selectedWalletId);
-    if (!activeWallet) return;
+    if (
+      !activeWallet ||
+      (cluster === "mainnet-beta" &&
+        !verifiedMainnetSelection(status, manifest, activeWallet))
+    )
+      return;
     setBusy(true);
     setError("");
     try {
@@ -3667,7 +4019,10 @@ export function MineWorkspace() {
               : presets.map((p) => p.id),
             autoClaim: true,
             autoStakeWensat: next,
+            allowPasswordlessSessions:
+              cluster === "devnet" && mp?.allowPasswordlessSessions,
             allowFallbackCrank: Boolean(mp?.allowFallbackCrank),
+            ...(cluster === "mainnet-beta" ? mainnetPins(manifest) : null),
             allowMainnet:
               cluster === "mainnet-beta" && Boolean(status?.mainnetEnabled),
           },
@@ -3722,12 +4077,13 @@ export function MineWorkspace() {
                 core,
                 stepUpPassword,
                 stepUpPending.targetId ?? selectedWalletId,
+                stepUpPending.bindingDigest,
               )
             : await requestMiningStepUpToken(
                 core,
                 stepUpPassword,
                 stepUpPending.action,
-                selectedWalletId,
+                stepUpPending.targetId ?? selectedWalletId,
                 stepUpPending.bindingDigest ?? "",
               );
         await stepUpPending.retry(token);
@@ -3745,10 +4101,7 @@ export function MineWorkspace() {
     if (!stepUpPending) return;
     setStepUpError("");
     try {
-      const wid =
-        stepUpPending.action === "task-activate"
-          ? (stepUpPending.targetId ?? selectedWalletId)
-          : selectedWalletId;
+      const wid = stepUpPending.targetId ?? selectedWalletId;
       const res = await requestPasskeyStepUpToken(
         core,
         stepUpPending.action,
@@ -3776,22 +4129,8 @@ export function MineWorkspace() {
       .catch(() => setNotice("Copy failed — copy the URL from the bar."));
   }
 
-  function applyFittedWeights(rawWeights: number[], sourceLabel?: string) {
-    const depLamports = parseDecimalToLamports(amountStr);
-    const budgetLamports =
-      depLamports && depLamports > 0n
-        ? depLamports / BigInt(Math.max(1, roundsCount))
-        : 0n;
-    const fitted =
-      budgetLamports > 0n
-        ? fitAllocationWeightsToBudget(rawWeights, budgetLamports)
-        : rawWeights;
-    const matched = presets.find(
-      (p) => p.id !== "custom" && p.bucketsBps.every((v, i) => v === fitted[i]),
-    );
-    setPresetId(matched ? matched.id : "custom");
-    setSelectedBucket(null);
-    setWeightsBps(fitted);
+  function applyTechnicalWeights(rawWeights: number[], sourceLabel?: string) {
+    applyPreset(draftAllocationPreset(rawWeights, presets));
     setMobileView("mine");
     setComposerTab("mine");
     setInspectedMarketRound(null);
@@ -3812,29 +4151,26 @@ export function MineWorkspace() {
     const streakFound = (status?.streak ?? []).find(
       (s) => s.roundSlot === slot,
     );
-    if (found) {
+    const result = found?.winningRange != null ? found : streakFound;
+    if (
+      result?.winningRange != null &&
+      RANGE_LABELS[result.winningRange] &&
+      result.openPriceUsd &&
+      result.closePriceUsd
+    ) {
+      const start = result === found ? found.start : undefined;
       setInspectedMarketRound({
-        roundSlot: found.roundSlot,
-        startSec: found.start,
-        endSec: found.start ? found.start + 600 : undefined,
-        openPriceUsd: found.openPriceUsd,
-        closePriceUsd: found.closePriceUsd,
-        moveBps: found.moveBps,
-        winningRange: found.winningRange ?? 2,
-        code: found.code || RANGE_LABELS[found.winningRange ?? 2] || "C",
+        roundSlot: slot,
+        startSec: start,
+        endSec: start ? start + 600 : undefined,
+        openPriceUsd: result.openPriceUsd,
+        closePriceUsd: result.closePriceUsd,
+        moveBps: result.moveBps,
+        winningRange: result.winningRange,
+        code: result.code || RANGE_LABELS[result.winningRange],
       });
-    } else if (streakFound) {
-      setInspectedMarketRound({
-        roundSlot: streakFound.roundSlot,
-        openPriceUsd: streakFound.openPriceUsd,
-        closePriceUsd: streakFound.closePriceUsd,
-        moveBps: streakFound.moveBps,
-        winningRange: streakFound.winningRange ?? 2,
-        code:
-          streakFound.code ||
-          RANGE_LABELS[streakFound.winningRange ?? 2] ||
-          "C",
-      });
+    } else {
+      setInspectedMarketRound(null);
     }
     const isLiveOrQueued =
       slot >= Math.max(0, (status?.round?.roundSlot ?? 0) - 1) ||
@@ -3970,17 +4306,7 @@ export function MineWorkspace() {
     if (amountSol && Number(amountSol) > 0) {
       setAmountStr(amountSol);
     }
-    const depLamports = parseDecimalToLamports(amountSol || amountStr);
-    const fitted =
-      depLamports && depLamports > 0n
-        ? fitAllocationWeightsToBudget(weights, depLamports)
-        : weights;
-    const matched = presets.find(
-      (p) => p.id !== "custom" && p.bucketsBps.every((v, i) => v === fitted[i]),
-    );
-    setPresetId(matched ? matched.id : "custom");
-    setSelectedBucket(null);
-    setWeightsBps(fitted);
+    applyPreset(draftAllocationPreset(weights, presets));
     setMobileView("mine");
     setComposerTab("mine");
     setInspectedMarketRound(null);
@@ -4116,7 +4442,18 @@ export function MineWorkspace() {
     stepUpToken?: string,
   ) {
     if (core.mode !== "ready") return;
-    if (cluster === "mainnet-beta" && !status?.mainnetEnabled) {
+    if (selectedWalletIdRef.current !== selectedWalletId) return;
+    if (
+      selectedWalletId &&
+      (!currentWallet || walletFrozen || walletDraining)
+    ) {
+      setError(t("Choose an active mining wallet."));
+      return;
+    }
+    if (
+      cluster === "mainnet-beta" &&
+      !verifiedMainnetSelection(status, manifest, currentWallet)
+    ) {
       setError(
         status?.mainnetGateNote || t("Mainnet mining is not enabled yet."),
       );
@@ -4248,11 +4585,17 @@ export function MineWorkspace() {
       presets.find((p) => p.id === targetId)?.name ??
       curatedNames[targetId] ??
       targetId;
-    setAutoStrategyId(strategyId?.trim() || null);
+    setTaskGroup(null);
+    setAutoStrategyId(targetId);
+    setAutoBinding({
+      wallet: selectedWalletId,
+      cluster,
+      version: savedStrategies.find((s) => s.id === targetId)?.updatedAt,
+    });
     setAutoBucketsBps(
       Array.isArray(bucketsBps) && bucketsBps.length === 5
         ? [...bucketsBps]
-        : null,
+        : [...weightsBps],
     );
     setAutoName(`Mining · ${presetLabel}`);
     setAutoExecMode("hybrid");
@@ -4265,6 +4608,14 @@ export function MineWorkspace() {
 
   async function submitAutomateTask(stepUpToken?: string) {
     if (core.mode !== "ready") return;
+    if (
+      !canStartTask ||
+      !autoPlanReady ||
+      selectedWalletIdRef.current !== currentWallet?.id ||
+      (!taskGroup && !taskBudget) ||
+      !intervalValid
+    )
+      return;
     setBusy(true);
     setError("");
     setNotice("");
@@ -4273,59 +4624,93 @@ export function MineWorkspace() {
       ? ` [${autoBucketsBps.map((w) => Math.round(w / 100)).join("/")}%]`
       : "";
     try {
-      const ivSec = Math.max(15, Math.round(Number(autoIntervalSec) || 300));
+      const ivSec = Number(autoIntervalSec);
       const scheduleSpec =
         autoSchedule === "interval"
           ? { intervalSec: ivSec }
           : autoSchedule === "continuous"
             ? { intervalSec: 60, eventFilter: autoEventFilter.trim() }
             : { eventFilter: autoEventFilter.trim() || "mining.round.opened" };
-      const created = await createUniversalTask(
-        core,
-        {
-          name: autoName.trim() || `Mining · ${activeStrategyId}`,
-          goalDomain: "mining",
-          goalObjective: `Automate ${activeStrategyId}${curveHint} mining (${amountStr} SOL)`,
-          scheduleKind: autoSchedule,
-          scheduleSpec,
-          execMode: autoExecMode,
-          approvalPolicy: autoApproval,
-          executionBinding: {
-            walletHandle:
-              currentWallet?.handle || currentWallet?.id || selectedWalletId,
-            venue: "wen_mining",
-            cluster,
-          },
-          attachments: {
-            personaId: autoExecMode === "standalone" ? undefined : "miner",
-            skillIds:
-              autoExecMode === "standalone"
-                ? []
-                : [
-                    "wen-btc-10m-regime",
-                    "wen-range-ev-calc",
-                    "wen-onchain-pool-inspector",
-                  ],
-            strategyId: activeStrategyId,
-          },
-          constraints: {
-            stopOnReversal: false,
-            cooldownSec: 30,
-            maxSpendLamports:
-              parsedAmount > 0
-                ? Math.max(10_000_000, Math.round(parsedAmount * 1e9))
-                : undefined,
-          },
-          status: "active",
-          createdVia: "ui",
-        },
-        stepUpToken,
-      );
+      const created =
+        taskGroup && groupReview && cluster === "devnet"
+          ? await createMiningTaskGroup(
+              core,
+              {
+                requestId: taskGroup.requestId,
+                name: autoName.trim() || "Mining · " + activeStrategyId,
+                strategyId: activeStrategyId,
+                version: autoBinding?.version,
+                scheduleKind: autoSchedule,
+                intervalSec: autoSchedule === "interval" ? ivSec : undefined,
+                weightsBps: autoBucketsBps ?? [],
+                totalLamports: Number(groupReview.total),
+                maxRounds: groupReview.maxRounds,
+                budgetLamports: Number(groupReview.budget),
+                members: groupReview.members.map(
+                  ({ walletId, publicKey, policyHash, lamports }) => ({
+                    walletId,
+                    publicKey,
+                    policyHash,
+                    lamports,
+                  }),
+                ),
+              },
+              stepUpToken,
+            )
+          : await createUniversalTask(
+              core,
+              {
+                name: autoName.trim() || `Mining · ${activeStrategyId}`,
+                goalDomain: "mining",
+                goalObjective: `Automate ${activeStrategyId}${curveHint} mining (${amountStr} SOL)`,
+                scheduleKind: autoSchedule,
+                scheduleSpec,
+                execMode: autoExecMode,
+                approvalPolicy: autoApproval,
+                executionBinding: {
+                  walletHandle:
+                    currentWallet?.handle ||
+                    currentWallet?.id ||
+                    selectedWalletId,
+                  venue: "wen_mining",
+                  cluster,
+                },
+                attachments: {
+                  personaId:
+                    autoExecMode === "standalone" ? undefined : "miner",
+                  skillIds:
+                    autoExecMode === "standalone"
+                      ? []
+                      : [
+                          "wen-btc-10m-regime",
+                          "wen-range-ev-calc",
+                          "wen-onchain-pool-inspector",
+                        ],
+                  strategyId: activeStrategyId,
+                  miningMode: autoBinding?.version ? "saved" : "fixed",
+                  miningVersion: autoBinding?.version,
+                  miningWeightsBps: autoBucketsBps ?? undefined,
+                },
+                constraints: {
+                  stopOnReversal: false,
+                  cooldownSec: 30,
+                  maxSpendLamports: taskBudget ?? undefined,
+                },
+                status: "active",
+                createdVia: "ui",
+              },
+              stepUpToken,
+            );
       setAutomateOpen(false);
       setStepUpPending(null);
       setStepUpPassword("");
       setStepUpPasswordConfirm("");
-      setNotice(`Created mining task: ${created.name}`);
+      setNotice(
+        Array.isArray(created)
+          ? `Saved ${created.length} wallet tasks.`
+          : `Created mining task: ${created.name}`,
+      );
+      setTaskGroup(null);
       await loadState();
       setAutomationModalOpen(true);
     } catch (err) {
@@ -4334,7 +4719,8 @@ export function MineWorkspace() {
         "task-activate",
         (tok) => submitAutomateTask(tok),
         stepUpToken,
-        currentWallet?.id || selectedWalletId || "mining",
+        taskGroup?.requestId ??
+          (autoName.trim() || `Mining · ${activeStrategyId}`),
       );
     } finally {
       setBusy(false);
@@ -4346,6 +4732,8 @@ export function MineWorkspace() {
     stepUpToken?: string,
   ) {
     if (core.mode !== "ready") return;
+    if (!taskInScope(task) || (task.status !== "active" && !canStartTask))
+      return;
     setBusy(true);
     setError("");
     setNotice("");
@@ -4376,6 +4764,7 @@ export function MineWorkspace() {
 
   async function handleRunMiningTask(task: UniversalTask) {
     if (core.mode !== "ready") return;
+    if (!taskInScope(task) || !canStartTask || task.status !== "active") return;
     setBusy(true);
     setError("");
     setNotice("");
@@ -4481,6 +4870,7 @@ export function MineWorkspace() {
       shortcutsOpen ||
       Boolean(settingsModalTab) ||
       scheduleOpen ||
+      !!replacementSource ||
       allocModalOpen ||
       saveStratOpen ||
       walletPolicyOpen ||
@@ -4641,6 +5031,7 @@ export function MineWorkspace() {
     shortcutsOpen,
     settingsModalTab,
     scheduleOpen,
+    replacementSource,
     allocModalOpen,
     saveStratOpen,
     walletPolicyOpen,
@@ -4650,34 +5041,84 @@ export function MineWorkspace() {
   ]);
 
   const mainnetLocked =
-    cluster === "mainnet-beta" && !(status?.mainnetEnabled ?? false);
+    cluster === "mainnet-beta" &&
+    !verifiedMainnetSelection(status, manifest, currentWallet);
+  const walletFrozen = Boolean(currentWallet?.policy.frozen);
   const walletDraining = Boolean(currentWallet?.policy?.draining);
-  const scopedMiningTasks = useMemo(() => {
-    if (!selectedWalletId) return miningTasks;
-    const handle = currentWallet?.handle?.trim();
-    return miningTasks.filter((tk) => {
-      const bound = tk.executionBinding?.walletHandle?.trim();
-      if (!bound) return true;
-      return (
-        bound === selectedWalletId || (Boolean(handle) && bound === handle)
+  const taskBudget = miningTaskBudget(amountStr);
+  const autoBudget = computeMiningBudget({
+    depositInput: amountStr,
+    roundsCount: 1,
+    weightsBps: autoBucketsBps ?? [],
+  });
+  const autoSaved = savedStrategies.find((x) => x.id === autoStrategyId);
+  const groupReview = taskGroup
+    ? reviewTaskGroup(taskGroup, wallets, autoBucketsBps ?? [])
+    : null;
+  const autoPlanReady =
+    autoBinding?.wallet === selectedWalletId &&
+    autoBinding.cluster === cluster &&
+    (taskGroup
+      ? cluster === "devnet" &&
+        groupReview?.valid &&
+        !autoSaved?.rules?.length &&
+        taskGroup.amounts[selectedWalletId] !== undefined
+      : autoBudget.valid) &&
+    autoBinding.version === autoSaved?.updatedAt &&
+    !autoSaved?.pipeline &&
+    !autoSaved?.schedule;
+  const intervalValid =
+    autoSchedule !== "interval" ||
+    (Number.isSafeInteger(Number(autoIntervalSec)) &&
+      Number(autoIntervalSec) >= 15 &&
+      (!taskGroup || Number(autoIntervalSec) <= 86400));
+  const canStartTask = Boolean(
+    currentWallet && !walletDraining && !walletFrozen && !mainnetLocked,
+  );
+  function taskInScope(task: UniversalTask) {
+    return (
+      currentWallet &&
+      selectedWalletIdRef.current === currentWallet.id &&
+      miningTaskScope(
+        task.executionBinding,
+        cluster,
+        currentWallet.id,
+        currentWallet.handle,
+      ) === "selected"
+    );
+  }
+  const { scopedMiningTasks, unboundTasks } = useMemo(() => {
+    const scopedMiningTasks: UniversalTask[] = [];
+    let unboundTasks = 0;
+    for (const task of miningTasks) {
+      const scope = miningTaskScope(
+        task.executionBinding,
+        cluster,
+        currentWallet?.id ?? "",
+        currentWallet?.handle,
       );
-    });
-  }, [miningTasks, selectedWalletId, currentWallet?.handle]);
+      if (scope === "selected") scopedMiningTasks.push(task);
+      if (scope === "unbound") unboundTasks++;
+    }
+    return { scopedMiningTasks, unboundTasks };
+  }, [miningTasks, cluster, currentWallet?.id, currentWallet?.handle]);
+  const keeperStatus = selfKeeper?.cluster === cluster ? selfKeeper : null;
   const activeMiningTaskCount = scopedMiningTasks.filter(
     (tk) => tk.status === "active",
   ).length;
   const activeSessionsCount = useMemo(
-    () => (status?.sessions ?? []).filter((s) => s.status === "active").length,
-    [status?.sessions],
+    () => scopedSessions.filter((s) => s.status === "active").length,
+    [scopedSessions],
   );
-  const recorderHealthy =
-    Boolean(lifecycle?.recorder?.running) && !lifecycle?.recorder?.stale;
+  const feedLifetimeMs = candleFeedMeta.activeFeed.endsWith("-rest")
+    ? 10000
+    : 5000;
   useEffect(() => {
     if (candleFeedMeta.fixture || candlesObservedAtMs === null) {
       setCandlesTimedOut(false);
       return;
     }
-    const thresholdMs = recorderHealthy ? 35_000 : 12_000;
+    const thresholdMs = feedLifetimeMs;
     const elapsed = Date.now() - candlesObservedAtMs;
     if (elapsed > thresholdMs) {
       setCandlesTimedOut(true);
@@ -4689,7 +5130,7 @@ export function MineWorkspace() {
       thresholdMs - elapsed + 50,
     );
     return () => window.clearTimeout(id);
-  }, [candlesObservedAtMs, recorderHealthy, candleFeedMeta.fixture]);
+  }, [candlesObservedAtMs, feedLifetimeMs, candleFeedMeta.fixture]);
 
   const candlesAreStale = candleFeedMeta.fixture
     ? false
@@ -4755,24 +5196,14 @@ export function MineWorkspace() {
     }
   }, [core, cluster]);
 
-  const revealUntilStr = formatRevealTime(selfKeeper?.nextRevealAt);
+  const revealUntilStr = formatRevealTime(keeperStatus?.nextRevealAt);
 
   // Distinct claimable rounds + staking BTC (accurate badge count matching WEN)
-  const claimBadgeCount = useMemo(() => {
-    const slots = new Set<number>();
-    for (const c of portfolio?.claimItems ?? []) {
-      if (
-        (!c.solClaimed && Number(c.solLamports) > 0) ||
-        Number(c.vestedSatAtoms) > 0 ||
-        (!c.btcClaimed &&
-          (Number(c.btcAtoms) > 0 || Number(c.escapeSolLamports ?? 0) > 0))
-      ) {
-        slots.add(c.roundSlot);
-      }
-    }
-    return slots.size + ((staking?.claimableBtc ?? 0) > 0 ? 1 : 0);
-  }, [portfolio?.claimItems, staking?.claimableBtc]);
-
+  const claimBadgeCount = useMemo(
+    () =>
+      claimSummary(portfolio?.claimItems ?? [], staking?.claimableBtc).count,
+    [portfolio?.claimItems, staking?.claimableBtc],
+  );
   const isCustomSchedule =
     scheduleDraft.scheduleMode !== "every" ||
     scheduleDraft.everyN > 1 ||
@@ -4798,7 +5229,9 @@ export function MineWorkspace() {
     const oracleOnlineCount = oracleStatus
       ? oracleStatus.online
       : Math.max(round?.oracleOpenVotes ?? 0, round?.oracleCloseVotes ?? 0);
-    const oracleTotalCount = oracleStatus?.total ?? oracleThreshold;
+    const oracleReading = oracleStatus
+      ? `${oracleOnlineCount}/${oracleStatus.total} ${oracleStatus.quorumMet ? t("Online") : t("Degraded")}`
+      : `${oracleOnlineCount} ${t("votes")} · ${oracleThreshold} ${t("required")}`;
     const oracleOk = oracleStatus
       ? oracleStatus.quorumMet
       : Boolean(round?.oracleHealthy);
@@ -4813,7 +5246,7 @@ export function MineWorkspace() {
     const oracleTooltip = offline
       ? `${t("Oracle")} · ${t("Offline")}`
       : oracleStatus || (round?.oracleQuorumThreshold ?? 0) > 0
-        ? `${t("Oracle")} · ${oracleOnlineCount}/${oracleTotalCount} ${oracleOk ? t("Online") : t("Degraded")}`
+        ? `${t("Oracle")} · ${oracleReading}`
         : `${t("Oracle")} · ${t("Reconnecting")}`;
     const oracleAlertText = offline
       ? t("Offline")
@@ -4967,56 +5400,19 @@ export function MineWorkspace() {
   }, [leaderboard, pulseHitRates]);
 
   const handleApplySmartCurve = useCallback(() => {
-    const nRounds = Math.max(1, roundsCount);
-    const depLamports = parseDecimalToLamports(amountStr);
-    const perRoundLamports =
-      depLamports !== null && depLamports > 0n
-        ? depLamports / BigInt(nRounds)
-        : null;
-    const fitted =
-      perRoundLamports !== null && perRoundLamports >= 10_000_000n
-        ? fitAllocationWeightsToBudget(
-            smartMoneyWeightsBps.weights,
-            perRoundLamports,
-          )
-        : fitAllocationWeightsToBudget(
-            smartMoneyWeightsBps.weights,
-            10_000_000n,
-          );
-    if (
-      depLamports !== null &&
-      depLamports > 0n &&
-      perRoundLamports !== null &&
-      perRoundLamports < 10_000_000n
-    ) {
-      setAmountStr(formatSolChip(10_000_000n * BigInt(nRounds)));
-    }
     setPresetId("custom");
     setSelectedBucket(null);
-    setWeightsBps(fitted);
+    setWeightsBps([...smartMoneyWeightsBps.weights]);
     setNotice(
       smartMoneyWeightsBps.fromTop10
         ? "Loaded Top-10 ROI Smart Money A–E skew."
         : "Loaded recent hit-rate A–E skew.",
     );
-  }, [amountStr, roundsCount, smartMoneyWeightsBps]);
+  }, [smartMoneyWeightsBps]);
 
-  const smartActive = useMemo(() => {
-    const nRounds = Math.max(1, roundsCount);
-    const depLamports = parseDecimalToLamports(amountStr);
-    const perRoundLamports =
-      depLamports !== null && depLamports > 0n
-        ? depLamports / BigInt(nRounds)
-        : null;
-    const target =
-      perRoundLamports !== null && perRoundLamports >= 10_000_000n
-        ? fitAllocationWeightsToBudget(
-            smartMoneyWeightsBps.weights,
-            perRoundLamports,
-          )
-        : smartMoneyWeightsBps.weights;
-    return target.every((w, i) => Math.abs((weightsBps[i] ?? 0) - w) <= 50);
-  }, [amountStr, roundsCount, smartMoneyWeightsBps.weights, weightsBps]);
+  const smartActive = smartMoneyWeightsBps.weights.every(
+    (w, i) => weightsBps[i] === w,
+  );
 
   const hoveredEdgeStats = useMemo(() => {
     const winCounts =
@@ -5064,7 +5460,7 @@ export function MineWorkspace() {
         roundsCount: Math.max(1, roundsCount),
         consecutive: scheduleHasConsecutive,
       });
-      const balLamports = solToLamportsBig(portfolio?.solBalanceSol ?? 0);
+
       const livePhaseUpper = String(round?.phase || "COMMIT").toUpperCase();
       const singleCutoffClosed =
         !isScheduledOrMulti &&
@@ -5077,7 +5473,7 @@ export function MineWorkspace() {
         Boolean(protoStats?.paused) ||
         singleCutoffClosed ||
         !budgetCheck.valid ||
-        budgetCheck.depositLamports > balLamports
+        funding.blocked
       ) {
         return;
       }
@@ -5095,8 +5491,7 @@ export function MineWorkspace() {
       handleComposerTabChange("claim");
     },
   };
-  const poolSol = round?.totalPoolSol ?? 0;
-  const liveMiners = round?.minerCount ?? 0;
+  const livePool = liveMiningPool(round);
   const activeInnerBps = round?.liveRaceInnerBps || round?.innerBps || 5;
   const activeOuterBps = round?.liveRaceOuterBps || round?.outerBps || 20;
 
@@ -5166,23 +5561,18 @@ export function MineWorkspace() {
     plannedSlots,
     roundsCount,
   ]);
-  const mobileBalanceLamports = solToLamportsBig(portfolio?.solBalanceSol ?? 0);
   const mobileDepositLamports = parseDecimalToLamports(amountStr);
-  const mobileInsufficient =
-    Boolean(selectedWalletId) &&
-    mobileDepositLamports !== null &&
-    mobileDepositLamports > 0n &&
-    mobileDepositLamports + 10_000_000n > mobileBalanceLamports;
-  const mobileNeedsWallet =
-    !selectedWalletId && (isLiveFeedRound || roundsCount <= 1);
+  const mobileInsufficient = funding.short > 0n;
+  const mobileNeedsWallet = !selectedWalletId;
   const mobileCtaDisabled =
     busy ||
     Boolean(protoStats?.paused) ||
     mainnetLocked ||
     (!mobileNeedsWallet &&
-      (walletDraining ||
+      (walletFrozen ||
+        walletDraining ||
         !modalBudget.valid ||
-        mobileInsufficient ||
+        funding.blocked ||
         !mobileDepositLamports ||
         mobileDepositLamports <= 0n));
   const mobileCtaLabel = busy
@@ -5193,11 +5583,13 @@ export function MineWorkspace() {
         ? "Mainnet Gated"
         : mobileNeedsWallet
           ? "+ Add Wallet"
-          : walletDraining
-            ? "Wallet Draining"
-            : mobileInsufficient
-              ? "Insufficient SOL"
-              : `Mine · ${mobileDepositLamports ? formatSolHuman(mobileDepositLamports.toString()) : amountStr} SOL →`;
+          : walletFrozen
+            ? "Wallet frozen"
+            : walletDraining
+              ? "Wallet Draining"
+              : funding.blocked
+                ? funding.label
+                : `Mine · ${mobileDepositLamports ? formatSolHuman(mobileDepositLamports.toString()) : amountStr} SOL →`;
 
   const isBootstrap =
     protoStats?.phase === 0 &&
@@ -5217,8 +5609,10 @@ export function MineWorkspace() {
     const kind = activeTab.kind;
     if (kind === "chart") {
       return (
-        <div ref={chartPaneHostRef} className="mine-chart-pane-host">
+        <div className="mine-chart-pane-host trd-ff-pane-body is-chart is-flush">
           <MineMarketChart
+            tileId={activeTab.id}
+            onChartNotice={setNotice}
             candles={candles}
             tenMinCandles={tenMinCandles}
             interval={candleInterval}
@@ -5248,7 +5642,7 @@ export function MineWorkspace() {
             externalFocusRound={inspectedMarketRound}
             onClearExternalFocus={() => setInspectedMarketRound(null)}
             onChange24hPct={setChange24hPct}
-            onApplyPresetFromTechnicals={applyFittedWeights}
+            onApplyPresetFromTechnicals={applyTechnicalWeights}
             onPulseHitRatesChange={setPulseHitRates}
             walletOwner={walletOwner}
             showPreviewBands={displayPrefs.showPreviewBands}
@@ -5273,7 +5667,7 @@ export function MineWorkspace() {
         <>
           {recordsTab !== "active" && !chartExpanded && (
             <MineActiveSessionsStrip
-              sessions={status?.sessions ?? []}
+              sessions={scopedSessions}
               currentSlot={round?.roundSlot ?? 0}
               busy={busy}
               depositBlocked={Boolean(
@@ -5291,13 +5685,42 @@ export function MineWorkspace() {
             />
           )}
           <MineRecordsPanel
+            walletStatus={
+              wallets.length > 1 ? (
+                <MineWalletActivity
+                  key={cluster}
+                  entrySlot={round?.roundSlot ?? 0}
+                  core={core}
+                  wallets={wallets}
+                  selected={selectedWalletId}
+                  cluster={cluster}
+                  onSelect={selectMiningWallet}
+                  refresh={JSON.stringify(batchResults)}
+                />
+              ) : null
+            }
+            onWalletOverview={
+              wallets.length > 1 ? () => setOverviewOpen(true) : undefined
+            }
+            liveMarker={userChartMarkers.find(
+              (m) =>
+                m.roundSlot ===
+                  (status?.round?.liveRaceSlot ||
+                    (status?.round?.roundSlot ?? 0) - 1) &&
+                (m.kind === "live" || m.kind === "settling"),
+            )}
+            liveQuote={liveMiningQuote(
+              round,
+              candlesObservedAtMs,
+              !candlesAreStale && !candleFeedMeta.fixture,
+            )}
             activeTab={recordsTab}
             onTabChange={setRecordsTab}
             round={round}
             stats={protoStats}
             staking={staking}
             leaderboard={leaderboard}
-            sessions={status?.sessions ?? []}
+            sessions={scopedSessions}
             portfolio={portfolio}
             protocolRounds={leaderboard?.rounds ?? []}
             streak={status?.streak ?? []}
@@ -5414,7 +5837,18 @@ export function MineWorkspace() {
           onOpenScheduleGrid={() => setScheduleOpen(true)}
           amountStr={amountStr}
           onAmountChange={setAmountStr}
-          walletSolBalance={portfolio?.solBalanceSol ?? 0}
+          funding={funding}
+          walletName={currentWallet?.name}
+          onBatch={
+            cluster === "devnet" && wallets.length > 1 && currentWallet
+              ? () => {
+                  reviewedBatchKey.current = batchKey;
+                  setBatchResults({});
+                  setContinuation(null);
+                  setBatchOpen(true);
+                }
+              : undefined
+          }
           selectedWalletId={selectedWalletId}
           onSelectPreset={applyPreset}
           onCurveRebalance={handleCurveRebalance}
@@ -5504,6 +5938,7 @@ export function MineWorkspace() {
             setMobileView("activity");
             setRecordsTab("active");
           }}
+          walletFrozen={walletFrozen}
           walletDraining={walletDraining}
         />
       );
@@ -5597,7 +6032,7 @@ export function MineWorkspace() {
             staking={staking}
             stats={protoStats}
             leaderboard={leaderboard}
-            sessions={status?.sessions ?? []}
+            sessions={scopedSessions}
             round={round}
             wallet={currentWallet ?? undefined}
             cluster={cluster}
@@ -5626,6 +6061,9 @@ export function MineWorkspace() {
             }
             onStopSession={(id) => void handleSessionAction("stop", id)}
             onCloseSession={(id) => void handleSessionAction("close", id)}
+            onOpenWallets={
+              wallets.length > 1 ? () => setOverviewOpen(true) : undefined
+            }
             onOpenPolicy={openWalletPolicyModal}
             onAddWallet={openAddMiningWallet}
             onRefresh={() => void loadState()}
@@ -5679,13 +6117,17 @@ export function MineWorkspace() {
     // Standalone Journal pane
     return (
       <MineJournalPane
+        key={JSON.stringify([cluster, selectedWalletId, walletOwner])}
+        onWalletOverview={
+          wallets.length > 1 ? () => setOverviewOpen(true) : undefined
+        }
         selectedWalletId={selectedWalletId}
         walletOwner={walletOwner}
         portfolio={portfolio}
         round={round}
         stats={protoStats}
         protocolRounds={leaderboard?.rounds ?? []}
-        sessions={status?.sessions ?? []}
+        sessions={scopedSessions}
         syncingArchive={syncingArchive}
         onSyncArchive={() => void handleSyncWalletArchive()}
         onPersistJournalNote={(slot, note, tags) =>
@@ -5906,22 +6348,6 @@ export function MineWorkspace() {
             </span>
           )}
 
-          <button
-            type="button"
-            className={`mine-icon-pill${activeMiningTaskCount > 0 ? " is-active" : ""}`}
-            aria-label="Mining tasks"
-            title="Mining Tasks"
-            onClick={() => setAutomationModalOpen(true)}
-          >
-            <Zap size={14} aria-hidden="true" />
-            {activeMiningTaskCount > 0 && (
-              <>
-                <i className="mine-icon-dot" aria-hidden="true" />
-                <em className="mine-icon-count">{activeMiningTaskCount}</em>
-              </>
-            )}
-          </button>
-
           {lifecycle?.walletBound &&
             lifecycle?.usingPublicFallback &&
             !lifecycle?.rpcVerified && (
@@ -5935,6 +6361,35 @@ export function MineWorkspace() {
               </button>
             )}
 
+          {cluster === "mainnet-beta" && (
+            <button
+              type="button"
+              className="mine-lifecycle-pill is-warn"
+              disabled={busy}
+              onClick={() =>
+                currentWallet
+                  ? openWalletPolicyModal()
+                  : switchWallet({ cluster: "devnet", id: "" })
+              }
+            >
+              {mainnetLocked ? "Mainnet · Locked" : "Mainnet · Real SOL"}
+            </button>
+          )}
+          {!currentWallet && otherWallets.length > 0 && (
+            <button
+              type="button"
+              className="mine-wallet-pill"
+              disabled={
+                busy ||
+                (otherCluster === "mainnet-beta" && !mainnetPins(manifest))
+              }
+              onClick={() =>
+                switchWallet({ cluster: otherCluster, id: otherWallets[0].id })
+              }
+            >
+              {otherWallets[0].name} · {otherCluster}
+            </button>
+          )}
           {currentWallet ? (
             <div className="mine-wallet-anchor" ref={walletMenuRef}>
               <button
@@ -6002,7 +6457,56 @@ export function MineWorkspace() {
                       </button>
                     );
                   })}
+                  {otherWallets.map((w) => (
+                    <button
+                      key={w.id}
+                      role="menuitem"
+                      type="button"
+                      className="mine-wallet-menu-item"
+                      disabled={
+                        busy ||
+                        !!stepUpPending ||
+                        !!vaultUnlockPending ||
+                        (otherCluster === "mainnet-beta" &&
+                          !mainnetPins(manifest))
+                      }
+                      onClick={() =>
+                        switchWallet({ cluster: otherCluster, id: w.id })
+                      }
+                    >
+                      <strong>{w.name}</strong>
+                      <code>
+                        {otherCluster === "devnet"
+                          ? "Devnet"
+                          : mainnetPins(manifest)
+                            ? "Mainnet · Real SOL"
+                            : "Mainnet · Awaiting verified release"}
+                      </code>
+                    </button>
+                  ))}
+
                   <div className="mine-wallet-menu-sep" />
+                  {currentWallet && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="mine-wallet-menu-item"
+                      disabled={busy}
+                      onClick={() => {
+                        setWalletMenuOpen(false);
+                        setReplacementSource(currentWallet.id);
+                      }}
+                    >
+                      <span className="mine-wallet-menu-action">
+                        <ArrowLeftRight size={13} aria-hidden="true" />
+                        <span>
+                          {walletDraining
+                            ? t("Exit progress")
+                            : t("Replace wallet")}
+                        </span>
+                      </span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     role="menuitem"
@@ -6409,14 +6913,18 @@ export function MineWorkspace() {
             />
           </div>
 
-          {composerTab === "mine" && (
+          {mobileView === "mine" && composerTab === "mine" && (
             <div
               className="mine-mobile-action"
               role="region"
               aria-label="Round action bar"
             >
+              <MineOutcome budget={modalBudget} round={round} />
               <span>
                 <small>{mobileTargetInfo.heading}</small>
+                {selectedWalletId && !mainnetLocked && (
+                  <FundingLine status={funding} />
+                )}
                 <RoundCountdown
                   mode="mobile"
                   endsAtSec={effectiveRoundEndsAtSec}
@@ -6497,6 +7005,7 @@ export function MineWorkspace() {
             fallback={<div className="mine-subpage-loading">Loading…</div>}
           >
             <MineStrategiesPage
+              strategyTasks={scopedMiningTasks}
               presets={presets}
               savedStrategies={savedStrategies}
               currentWeightsBps={weightsBps}
@@ -6577,7 +7086,7 @@ export function MineWorkspace() {
               staking={staking}
               stats={protoStats}
               leaderboard={leaderboard}
-              sessions={status?.sessions ?? []}
+              sessions={scopedSessions}
               round={round}
               wallet={currentWallet ?? undefined}
               cluster={cluster}
@@ -6606,6 +7115,9 @@ export function MineWorkspace() {
               }
               onStopSession={(id) => void handleSessionAction("stop", id)}
               onCloseSession={(id) => void handleSessionAction("close", id)}
+              onOpenWallets={
+                wallets.length > 1 ? () => setOverviewOpen(true) : undefined
+              }
               onOpenPolicy={openWalletPolicyModal}
               onAddWallet={openAddMiningWallet}
               onRefresh={() => void loadState()}
@@ -6713,11 +7225,21 @@ export function MineWorkspace() {
           aria-label="Mining status bar"
         >
           {mineStatusRail}
-          <span className="wrx-tel-item" title="Live round SOL pool">
-            Pool {formatSolFloat(poolSol, { compact: true })} SOL
+          <span
+            className="wrx-tel-item"
+            title={
+              livePool
+                ? `Round #${livePool.roundSlot} · Live SOL pool`
+                : "Live pool unavailable"
+            }
+          >
+            Pool{" "}
+            {livePool
+              ? `${formatSolFloat(livePool.poolSol, { compact: true })} SOL`
+              : "—"}
           </span>
           <span className="wrx-tel-item wrx-tel-hide-md">
-            {liveMiners} {liveMiners === 1 ? "miner" : "miners"}
+            {livePool ? entryCountLabel(livePool.entries) : "— entries"}
           </span>
           <span className="wrx-tel-group-right">
             {heliusQuota && (
@@ -6774,6 +7296,27 @@ export function MineWorkspace() {
         />
       )}
 
+      {currentWallet && replacementSource === currentWallet.id && (
+        <MineWalletReplacement
+          core={core}
+          source={currentWallet}
+          cluster={cluster}
+          isCurrent={() => selectedWalletIdRef.current === replacementSource}
+          onClose={() => setReplacementSource("")}
+          onAdd={() => {
+            setReplacementSource("");
+            openAddMiningWallet();
+          }}
+          onManage={() => {
+            setReplacementSource("");
+            navigate("wallets/accounts");
+          }}
+          onSwitch={(fresh, id) => {
+            setWallets(fresh);
+            selectMiningWallet(id);
+          }}
+        />
+      )}
       {allocModalOpen && (
         <Dialog
           title={t("Allocation")}
@@ -6851,9 +7394,16 @@ export function MineWorkspace() {
               );
             })}
             {modalBudget.error && (
-              <p className="mine-error" role="alert">
-                {modalBudget.error}
-              </p>
+              <MineAllocationFit
+                error={modalBudget.error}
+                weights={weightsBps}
+                deposit={modalBudget.depositLamports}
+                rounds={modalBudget.rounds}
+                disabled={busy}
+                onApply={(next) =>
+                  applyPreset(draftAllocationPreset(next, presets))
+                }
+              />
             )}
             <footer className="wrx-allocation-footer">
               <span>
@@ -7207,6 +7757,18 @@ export function MineWorkspace() {
               </div>
             </div>
 
+            {cluster === "mainnet-beta" && (
+              <label>
+                <input
+                  type="checkbox"
+                  checked={mainnetConsent}
+                  onChange={(e) => setMainnetConsent(e.target.checked)}
+                />{" "}
+                Allow Mainnet mining with real SOL under these limits, including
+                automatic confirmations and claims. Signed release #
+                {manifest?.sequence} · {manifest?.mainnetProgramId}
+              </label>
+            )}
             <div className="mine-modal-actions">
               <button
                 type="button"
@@ -7221,7 +7783,12 @@ export function MineWorkspace() {
               <button
                 type="button"
                 className="wrx-primary wrx-dialog-done-sm"
-                disabled={busy || !selectedWalletId}
+                disabled={
+                  busy ||
+                  !selectedWalletId ||
+                  (cluster === "mainnet-beta" &&
+                    (!mainnetConsent || !mainnetPins(manifest)))
+                }
                 onClick={() => void savePolicy()}
               >
                 Save Limits
@@ -7231,6 +7798,40 @@ export function MineWorkspace() {
         </Dialog>
       )}
 
+      {overviewOpen && (
+        <MineWalletOverview
+          beforeSlot={round?.liveRaceSlot || (round?.roundSlot ?? 1) - 1}
+          key={cluster}
+          wallets={wallets}
+          cluster={cluster}
+          core={core}
+          tasks={miningTasks}
+          onSelect={(id) => {
+            selectMiningWallet(id);
+            setOverviewOpen(false);
+          }}
+          onClose={() => setOverviewOpen(false)}
+        />
+      )}
+      {batchOpen && (
+        <MineWalletBatch
+          core={core}
+          round={round}
+          wallets={wallets}
+          initial={selectedWalletId}
+          amount={amountStr}
+          weights={weightsBps}
+          slots={plannedSlots.length ? plannedSlots : [effectiveEntrySlot]}
+          consecutive={scheduleHasConsecutive}
+          onClose={() => setBatchOpen(false)}
+          continuation={continuation}
+          onSchedule={(members, adjusted, index) =>
+            void scheduleBatch(members, adjusted, index)
+          }
+          busy={busy}
+          results={batchResults}
+        />
+      )}
       {automationModalOpen && (
         <Dialog
           title={t("Mining Tasks")}
@@ -7238,6 +7839,68 @@ export function MineWorkspace() {
           onClose={() => setAutomationModalOpen(false)}
         >
           <div className="mine-modal-form">
+            <div className="mine-task-context">
+              <label>
+                <span>Mining wallet · {cluster}</span>
+                {wallets.length > 0 ? (
+                  <select
+                    aria-label="Mining wallet"
+                    disabled={busy}
+                    value={currentWallet?.id ?? ""}
+                    onChange={(e) => selectMiningWallet(e.currentTarget.value)}
+                  >
+                    {!currentWallet && (
+                      <option value="" disabled>
+                        Select wallet
+                      </option>
+                    )}
+                    {wallets.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name} · {shortAddr(w.publicKey)}
+                        {w.policy?.draining ? " · Draining" : ""}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <span>No mining wallet connected</span>
+                )}
+              </label>
+              <div>
+                <span>Self-keeper</span>
+                <strong>
+                  {!keeperStatus
+                    ? "Unknown"
+                    : keeperStatus.lastError
+                      ? "Check required"
+                      : keeperStatus.running
+                        ? "Running"
+                        : "Stopped"}
+                </strong>
+                <small>
+                  {keeperStatus?.lastSweepAt
+                    ? "Last sweep " +
+                      new Date(
+                        keeperStatus.lastSweepAt * 1000,
+                      ).toLocaleTimeString()
+                    : "No sweep recorded"}
+                </small>
+              </div>
+            </div>
+            {cluster === "devnet" && (
+              <GroupProgress
+                tasks={miningTasks}
+                wallets={wallets}
+                selected={selectedWalletId}
+                core={core}
+                select={selectMiningWallet}
+              />
+            )}
+            {unboundTasks > 0 && (
+              <span className="mine-muted-note">
+                {unboundTasks} without a complete wallet or network binding.
+                Review in Tasks.
+              </span>
+            )}
             <div className="mine-tasks-drawer-head">
               <strong>
                 Scheduled Mining Tasks ({activeMiningTaskCount}/
@@ -7247,6 +7910,7 @@ export function MineWorkspace() {
                 <button
                   type="button"
                   className="wt-btn-soft"
+                  disabled={busy || !canStartTask}
                   onClick={() => {
                     setAutomationModalOpen(false);
                     openAutomateDialog();
@@ -7271,8 +7935,7 @@ export function MineWorkspace() {
 
             {scopedMiningTasks.length === 0 ? (
               <p className="mine-muted-note">
-                No scheduled mining tasks yet. Create one from your active
-                curve.
+                No scheduled tasks for this wallet on {cluster}.
               </p>
             ) : (
               <div className="wt-hairline-table">
@@ -7282,8 +7945,8 @@ export function MineWorkspace() {
                       <span className="mine-task-title">{tk.name}</span>
                       <span className="mine-muted-note">
                         {humanizeExecMode(tk.execMode)} ·{" "}
-                        {humanizeScheduleKind(tk.scheduleKind)} · {tk.runCount}{" "}
-                        runs
+                        {humanizeScheduleKind(tk.scheduleKind)} ·{" "}
+                        {taskRoundProgress(tk) || tk.runCount + " runs"}
                       </span>
                     </div>
                     <div className="mine-task-actions">
@@ -7299,7 +7962,12 @@ export function MineWorkspace() {
                             : `Activate task ${tk.name}`
                         }
                         title={tk.status === "active" ? "Pause" : "Activate"}
-                        disabled={busy}
+                        disabled={
+                          busy ||
+                          (tk.status === "completed" &&
+                            !!tk.constraints.miningMaxRounds) ||
+                          (tk.status !== "active" && !canStartTask)
+                        }
                         onClick={() => void handleToggleMiningTask(tk)}
                       >
                         {tk.status === "active" ? (
@@ -7313,7 +7981,9 @@ export function MineWorkspace() {
                         className="icon-btn"
                         aria-label={`Run task ${tk.name}`}
                         title="Run once"
-                        disabled={busy}
+                        disabled={
+                          busy || !canStartTask || tk.status !== "active"
+                        }
                         onClick={() => void handleRunMiningTask(tk)}
                       >
                         <Zap size={13} aria-hidden="true" />
@@ -7332,8 +8002,9 @@ export function MineWorkspace() {
                     : "Pending Reveal / Claims"}
                 </span>
                 <span>
-                  {selfKeeper?.activeRoundCommits ?? 0} reveals ·{" "}
-                  {selfKeeper?.pendingClaimsCount ?? 0} claims
+                  {keeperStatus
+                    ? `${keeperStatus.activeRoundCommits} reveals · ${keeperStatus.pendingClaimsCount} claims`
+                    : "Unavailable"}
                 </span>
               </div>
               {revealUntilStr && (
@@ -7345,12 +8016,33 @@ export function MineWorkspace() {
               <div className="wt-hairline-row">
                 <span>Protocol Config</span>
                 <span>
-                  v{manifest?.sequence ?? selfKeeper?.manifestSequence ?? 0} ·{" "}
-                  {manifest?.status || selfKeeper?.manifestStatus || "ready"}
+                  {manifest?.sequence || keeperStatus?.manifestSequence
+                    ? `v${manifest?.sequence || keeperStatus?.manifestSequence} · `
+                    : ""}
+                  {manifest?.status ||
+                    keeperStatus?.manifestStatus ||
+                    "Unknown"}
                 </span>
               </div>
             </div>
 
+            <div className="mine-muted-note" aria-live="polite">
+              {reviewSweep ? (
+                <>
+                  This checks all eligible wallets on every enabled network,
+                  including Mainnet if enabled. Wallet policies apply.{" "}
+                  <button
+                    type="button"
+                    className="wt-btn-soft"
+                    onClick={() => setReviewSweep(false)}
+                  >
+                    Cancel
+                  </button>
+                </>
+              ) : (
+                "Keeper sweeps cover all eligible wallets and enabled networks."
+              )}
+            </div>
             <div className="mine-modal-actions">
               <button
                 type="button"
@@ -7378,10 +8070,10 @@ export function MineWorkspace() {
               <button
                 type="button"
                 className="wrx-primary wrx-dialog-done-sm"
-                disabled={busy}
+                disabled={busy || !keeperStatus}
                 onClick={() => void handleTriggerSweep()}
               >
-                Sync Now
+                {reviewSweep ? "Confirm sweep" : "Review sweep"}
               </button>
             </div>
           </div>
@@ -7558,35 +8250,83 @@ export function MineWorkspace() {
                 onChange={(e) => setAutoName(e.target.value)}
               />
             </div>
+            {cluster === "devnet" &&
+              currentWallet &&
+              (wallets.length > 1 || taskGroup) && (
+                <label className="mine-batch-row">
+                  <input
+                    type="checkbox"
+                    checked={!!taskGroup}
+                    onChange={(e) =>
+                      setTaskGroup(
+                        e.target.checked
+                          ? {
+                              requestId: crypto
+                                .randomUUID()
+                                .replaceAll("-", ""),
+                              amounts: { [currentWallet.id]: amountStr },
+                              maxRounds: "2",
+                            }
+                          : null,
+                      )
+                    }
+                  />
+                  Multiple wallets
+                </label>
+              )}
+            {taskGroup && !!autoSaved?.rules?.length && (
+              <small role="alert">
+                Choose a fixed allocation for multiple wallets.
+              </small>
+            )}
+            {taskGroup && groupReview && (
+              <TaskGroupFields
+                draft={taskGroup}
+                wallets={wallets}
+                selected={selectedWalletId}
+                amount={amountStr}
+                review={groupReview}
+                change={setTaskGroup}
+              />
+            )}
             <div className="mine-automate-grid">
-              <div className="mine-field">
-                <label htmlFor="mine-auto-mode">Engine Mode</label>
-                <select
-                  id="mine-auto-mode"
-                  className="mine-modal-input"
-                  value={autoExecMode}
-                  onChange={(e) => setAutoExecMode(e.target.value as ExecMode)}
-                >
-                  <option value="standalone">Standalone (No AI)</option>
-                  <option value="hybrid">Hybrid (Algo + AI Check)</option>
-                  <option value="ai">AI Strategist</option>
-                </select>
-              </div>
-              <div className="mine-field">
-                <label htmlFor="mine-auto-approval">Approval</label>
-                <select
-                  id="mine-auto-approval"
-                  className="mine-modal-input"
-                  value={autoApproval}
-                  onChange={(e) =>
-                    setAutoApproval(e.target.value as ApprovalPolicy)
-                  }
-                >
-                  <option value="semi_auto">Semi-Auto</option>
-                  <option value="manual">Manual</option>
-                  <option value="auto">Autonomous</option>
-                </select>
-              </div>
+              {!taskGroup && (
+                <>
+                  {" "}
+                  <div className="mine-field">
+                    <label htmlFor="mine-auto-mode">Engine Mode</label>
+                    <select
+                      id="mine-auto-mode"
+                      className="mine-modal-input"
+                      value={autoExecMode}
+                      onChange={(e) =>
+                        setAutoExecMode(e.target.value as ExecMode)
+                      }
+                    >
+                      <option value="standalone">Standalone (No AI)</option>
+                      <option value="hybrid">Hybrid (Algo + AI Check)</option>
+                      <option value="ai">AI Strategist</option>
+                    </select>
+                  </div>
+                  <div className="mine-field">
+                    <label htmlFor="mine-auto-approval">Approval</label>
+                    <select
+                      id="mine-auto-approval"
+                      className="mine-modal-input"
+                      value={autoApproval}
+                      onChange={(e) =>
+                        setAutoApproval(e.target.value as ApprovalPolicy)
+                      }
+                    >
+                      <option value="semi_auto">
+                        Semi-Auto · evaluate only
+                      </option>
+                      <option value="manual">Manual</option>
+                      <option value="auto">Autonomous</option>
+                    </select>
+                  </div>
+                </>
+              )}{" "}
               <div className="mine-field">
                 <label htmlFor="mine-auto-schedule">Trigger</label>
                 <select
@@ -7620,7 +8360,8 @@ export function MineWorkspace() {
                   <select
                     id="mine-auto-event"
                     className="mine-modal-input"
-                    value={autoEventFilter}
+                    disabled={!!taskGroup}
+                    value={taskGroup ? "mining.round.opened" : autoEventFilter}
                     onChange={(e) => setAutoEventFilter(e.target.value)}
                   >
                     <option value="mining.round.opened">New round opens</option>
@@ -7630,12 +8371,55 @@ export function MineWorkspace() {
               )}
             </div>
             <div className="mine-muted-note">
-              Wallet:{" "}
-              {currentWallet
-                ? shortAddr(currentWallet.publicKey)
-                : "Default mining"}{" "}
-              · {presets.find((p) => p.id === presetId)?.name ?? "Custom"} (
-              {amountStr} SOL)
+              {currentWallet ? (
+                <>
+                  {currentWallet.name} · {shortAddr(currentWallet.publicKey)} ·{" "}
+                  {cluster}
+                </>
+              ) : (
+                "Select a mining wallet"
+              )}
+              <br />
+              {presets.find((p) => p.id === (autoStrategyId || presetId))
+                ?.name ||
+                autoStrategyId ||
+                presetId ||
+                "Custom"}{" "}
+              ·{" "}
+              {taskGroup
+                ? "Per-wallet limits"
+                : taskBudget
+                  ? `Spend cap ${amountStr} SOL`
+                  : "Enter at least 0.01 SOL with up to 9 decimal places in Mine."}
+              {autoBucketsBps && (
+                <div>
+                  {autoBinding?.version
+                    ? "Saved rules · version " + autoBinding.version
+                    : "Fixed A–E"}{" "}
+                  · {autoBucketsBps.map((b) => b / 100 + "%").join(" / ")}
+                  {!autoPlanReady &&
+                    (!taskGroup ||
+                      (groupReview?.valid && !autoSaved?.rules?.length)) && (
+                      <p role="alert">
+                        {(!taskGroup && autoBudget.error) ||
+                          (autoSaved?.pipeline || autoSaved?.schedule
+                            ? "Use a session for scheduled strategies and pipelines."
+                            : "Wallet or strategy changed. Reopen Automate.")}
+                      </p>
+                    )}
+                </div>
+              )}
+              {!intervalValid && (
+                <div>
+                  {taskGroup
+                    ? "Use 15–86,400 whole seconds."
+                    : "Use a whole number of seconds, at least 15."}
+                </div>
+              )}
+              {walletDraining && (
+                <div>Draining wallets cannot start new tasks.</div>
+              )}
+              {mainnetLocked && <div>Mainnet is disabled.</div>}
             </div>
             <div className="mine-modal-actions">
               <button
@@ -7648,7 +8432,13 @@ export function MineWorkspace() {
               <button
                 type="button"
                 className="wrx-primary wrx-dialog-done-sm"
-                disabled={busy}
+                disabled={
+                  busy ||
+                  !canStartTask ||
+                  !autoPlanReady ||
+                  (!taskGroup && !taskBudget) ||
+                  !intervalValid
+                }
                 onClick={() => void submitAutomateTask()}
               >
                 Create &amp; Activate
@@ -7667,10 +8457,45 @@ export function MineWorkspace() {
           }
           className="mine-dialog"
           onClose={() => {
+            if (batchOpen && stepUpPending.targetId) {
+              const id = stepUpPending.targetId;
+              setBatchResults((old) => ({
+                ...old,
+                [id]: "Approval cancelled · check Active",
+              }));
+            }
             setStepUpPending(null);
             setStepUpError("");
           }}
         >
+          {taskGroup &&
+            groupReview &&
+            stepUpPending.action === "task-activate" && (
+              <div className="mine-muted-note">
+                Recurring Devnet mining ·{" "}
+                {groupReview.members
+                  .map(
+                    (m) =>
+                      (wallets.find((w) => w.id === m.walletId)?.name ??
+                        "Unavailable") +
+                      " " +
+                      (m.lamports / 1e9).toFixed(9) +
+                      " SOL",
+                  )
+                  .join(" · ")}{" "}
+                per round · {groupReview.rounds} funded rounds per wallet ·{" "}
+                {formatRetailAmount(groupReview.spend, 9)} SOL maximum across
+                all wallets · fees and rent extra
+              </div>
+            )}
+          {batchOpen && stepUpPending.targetId && (
+            <strong>
+              {wallets.find((w) => w.id === stepUpPending.targetId)?.name} · …
+              {wallets
+                .find((w) => w.id === stepUpPending.targetId)
+                ?.publicKey.slice(-5)}
+            </strong>
+          )}
           <form
             className="mine-modal-form"
             onSubmit={(e) => {
@@ -7735,6 +8560,13 @@ export function MineWorkspace() {
                 type="button"
                 className="wt-btn-soft"
                 onClick={() => {
+                  if (batchOpen && stepUpPending.targetId) {
+                    const id = stepUpPending.targetId;
+                    setBatchResults((old) => ({
+                      ...old,
+                      [id]: "Approval cancelled · check Active",
+                    }));
+                  }
                   setStepUpPending(null);
                   setStepUpError("");
                 }}
@@ -7952,7 +8784,7 @@ export function MineWorkspace() {
               <strong>
                 {oracleStatus
                   ? `${oracleStatus.quorumMet ? t("Healthy") : t("Degraded")} (${oracleStatus.online}/${oracleStatus.total})`
-                  : `${round?.oracleHealthy ? t("Healthy") : t("Degraded")} (${Math.max(round?.oracleOpenVotes ?? 0, round?.oracleCloseVotes ?? 0)}/${round?.oracleQuorumThreshold ?? 2})`}
+                  : `${round?.oracleHealthy ? t("Healthy") : t("Degraded")} (${Math.max(round?.oracleOpenVotes ?? 0, round?.oracleCloseVotes ?? 0)} ${t("votes")} · ${round?.oracleQuorumThreshold ?? 2} ${t("required")})`}
               </strong>
             </div>
 
@@ -8053,6 +8885,11 @@ export function MineWorkspace() {
               })}
             </div>
 
+            <MineOracleHistory
+              key={[cluster, round?.programId, round?.ledgerId].join(":")}
+              cluster={cluster}
+              latest={(round?.liveRaceSlot || (round?.roundSlot ?? 1) - 1) - 1}
+            />
             {oracleError && (
               <p role="alert" className="wrx-error">
                 {oracleError}

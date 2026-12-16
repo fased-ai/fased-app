@@ -182,15 +182,17 @@ type BacktestMetrics struct {
 
 // EvalIndicatorRequest runs a script or inline FasedScript source to extract chart plots.
 type EvalIndicatorRequest struct {
-	ScriptID string             `json:"scriptId,omitempty"`
-	Source   string             `json:"source,omitempty"`
-	Venue    string             `json:"venue,omitempty"`
-	Symbol   string             `json:"symbol,omitempty"`
-	Interval string             `json:"interval,omitempty"`
-	Limit    int                `json:"limit,omitempty"`
-	FromSec  int64              `json:"fromSec,omitempty"`
-	ToSec    int64              `json:"toSec,omitempty"`
-	Params   map[string]float64 `json:"params,omitempty"`
+	// Explicit displayed bars are for chart evaluation only. Never cache, backtest or trade on them.
+	ChartBars []marketdata.Candle `json:"chartBars,omitempty"`
+	ScriptID  string              `json:"scriptId,omitempty"`
+	Source    string              `json:"source,omitempty"`
+	Venue     string              `json:"venue,omitempty"`
+	Symbol    string              `json:"symbol,omitempty"`
+	Interval  string              `json:"interval,omitempty"`
+	Limit     int                 `json:"limit,omitempty"`
+	FromSec   int64               `json:"fromSec,omitempty"`
+	ToSec     int64               `json:"toSec,omitempty"`
+	Params    map[string]float64  `json:"params,omitempty"`
 }
 
 // EvalIndicatorResult returns aligned timestamps and computed indicator plot series.

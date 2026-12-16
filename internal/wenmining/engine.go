@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/fased-ai/fased-app/internal/miningcompat"
 	"math"
 	"net/http"
 	"os"
@@ -35,6 +36,7 @@ const postWriteFloorTTLSec = int64(15)
 // Engine manages WEN mining round telemetry, streak history, local/managed sessions,
 // staking, saved strategies, candles, autonomous Self-Keeper, and Custody RoleMining execution.
 type Engine struct {
+	sweepCursor          uint64 // protected by keeperSweepMu
 	dir                  string
 	db                   *sql.DB
 	custody              custody.Backend
@@ -48,9 +50,11 @@ type Engine struct {
 	keeperInterval       time.Duration
 	manifestSyncInterval time.Duration
 	fixture              bool
+	fixtureFunding       func(string) FundingQuote
 	requireActivation    bool
 	defaultDevnetProfile string
 	priceRecorder        *MiningPriceRecorder
+	miningRPCGate        custody.MiningRPCGate
 	onRPCUsage           func(host, method string, credits int64)
 	checkRPCQuota        func(host, method string) error
 	resolveSolanaRPC     func(cluster string) (rawURL string, host string, ok bool)
@@ -58,6 +62,9 @@ type Engine struct {
 	safeHTTPClient       *http.Client
 	oracle               *OracleClient
 	now                  func() time.Time
+
+	taskShardMu sync.Mutex
+	taskShards  map[taskShardKey]bool
 
 	cacheMu                 sync.RWMutex
 	globalCache             map[string]cachedGlobalSnapshot
@@ -72,6 +79,7 @@ type Engine struct {
 	indexerCache            map[string]cachedIndexerPayload
 	lpMarketCache           map[string]cachedLPMarket
 	walletLedgerSyncAt      map[string]int64
+	receiptReplayAt         map[string]int64
 	fcodCache               map[string]cachedFcodState
 	fcodBuybackCache        map[string]cachedFcodBuybacks
 	fcodVerifiedBuybacks    map[string]bool
@@ -102,7 +110,11 @@ type Engine struct {
 	bgSyncCtx    context.Context
 	bgSyncCancel context.CancelFunc
 	bgSyncWG     sync.WaitGroup
+	historyBusy  bool
+	// Protected by bgSyncMu. Coalesce claim/close events across all QA wallets.
+	historyStartedSlot uint64
 
+	keeperSweepMu       sync.Mutex
 	keeperMu            sync.Mutex
 	keeperStarted       bool
 	keeperBaseCtx       context.Context
@@ -160,7 +172,7 @@ func (e *Engine) HasInFlightExecution() bool {
 
 func (e *Engine) executeNativeReview(ctx context.Context, walletID, reviewID, actor string) (custody.LedgerEntry, error) {
 	defer e.trackInFlightTx()()
-	return e.custody.ExecuteNativeReview(ctx, walletID, reviewID, actor)
+	return e.custody.ExecuteNativeReview(custody.WithMiningRPC(ctx, e.miningRPCGate), walletID, reviewID, actor)
 }
 
 type wsWatcherHandle struct {
@@ -176,6 +188,21 @@ type MiningEvent struct {
 	SessionID    string `json:"sessionId,omitempty"`
 	Participated bool   `json:"participated,omitempty"`
 	Timestamp    int64  `json:"timestamp"`
+}
+
+// Check the live signer again on each admission. The signer may have
+// restarted independently since the keeper booted. Recovery remains available.
+func (e *Engine) CheckAutomation(ctx context.Context) error {
+	if e.custody == nil {
+		return errors.New("mining signer unavailable")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	status, err := e.custody.SecurityStatus(ctx)
+	if err != nil {
+		return errors.New("cannot verify mining signer, check the signer service")
+	}
+	return status.MiningCompatibility.Check()
 }
 
 func NewEngine(cfg Config) (*Engine, error) {
@@ -195,6 +222,11 @@ func NewEngine(cfg Config) (*Engine, error) {
 		RegisterForMaintenance:  true,
 	})
 	if err != nil {
+		return nil, err
+	}
+	if err := miningcompat.CheckSchema(context.Background(), db, miningcompat.MiningSchema); err != nil {
+		sqliteutil.UnregisterDB(db)
+		_ = db.Close()
 		return nil, err
 	}
 	if err := migrateLegacyMiningTables(db); err != nil {
@@ -314,6 +346,10 @@ CREATE TABLE IF NOT EXISTS mining_wallet_ledger (
 );
 CREATE INDEX IF NOT EXISTS idx_mining_wallet_ledger_lookup
 	ON mining_wallet_ledger (cluster, program_id, ledger_id, wallet_pubkey, round_slot DESC);
+CREATE INDEX IF NOT EXISTS idx_mining_receipts_pending ON mining_entries(wallet_id,cluster,tx_signature)
+ WHERE status IN ('broadcast','unknown','broadcasting') AND tx_signature<>'';
+CREATE INDEX IF NOT EXISTS idx_mining_archive_commits ON mining_entries(wallet_id,cluster,round_slot DESC)
+ WHERE kind='commit' AND status!='failed';
 CREATE INDEX IF NOT EXISTS idx_mining_entries_wallet_round_kind
 	ON mining_entries (wallet_id, round_slot, kind, revealed);
 CREATE INDEX IF NOT EXISTS idx_mining_entries_cluster_round
@@ -379,6 +415,9 @@ CREATE TABLE IF NOT EXISTS mining_settings (
 		return nil, err
 	}
 	for _, ddl := range []string{
+		`ALTER TABLE mining_entries ADD COLUMN mining_task_id TEXT NOT NULL DEFAULT ''`,
+		`CREATE INDEX IF NOT EXISTS idx_mining_task_commits ON mining_entries(mining_task_id,round_slot) WHERE mining_task_id<>''`,
+		`ALTER TABLE mining_entries ADD COLUMN review_id TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE mining_entries ADD COLUMN nonce INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE mining_entries ADD COLUMN revealed INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE mining_entries ADD COLUMN nonce_closed INTEGER NOT NULL DEFAULT 0`,
@@ -399,6 +438,11 @@ CREATE TABLE IF NOT EXISTS mining_settings (
 			_ = db.Close()
 			return nil, aErr
 		}
+	}
+	if err := miningcompat.MarkSchema(db, miningcompat.MiningSchema); err != nil {
+		sqliteutil.UnregisterDB(db)
+		_ = db.Close()
+		return nil, err
 	}
 	_ = os.Chmod(dbPath, 0o600)
 	kekSrc := cfg.KEKSource
@@ -475,9 +519,11 @@ CREATE TABLE IF NOT EXISTS mining_settings (
 		keeperInterval:       kInterval,
 		manifestSyncInterval: mInterval,
 		fixture:              cfg.FixtureMode,
+		fixtureFunding:       cfg.FixtureFunding,
 		requireActivation:    cfg.RequireActivation,
 		defaultDevnetProfile: defaultProfile,
 		priceRecorder:        pr,
+		miningRPCGate:        cfg.MiningRPCGate,
 		onRPCUsage:           cfg.OnRPCUsage,
 		checkRPCQuota:        cfg.CheckRPCQuota,
 		resolveSolanaRPC:     cfg.ResolveSolanaRPC,
@@ -497,6 +543,7 @@ CREATE TABLE IF NOT EXISTS mining_settings (
 		indexerCache:         make(map[string]cachedIndexerPayload),
 		lpMarketCache:        make(map[string]cachedLPMarket),
 		walletLedgerSyncAt:   make(map[string]int64),
+		receiptReplayAt:      make(map[string]int64),
 		fcodCache:            make(map[string]cachedFcodState),
 		fcodBuybackCache:     make(map[string]cachedFcodBuybacks),
 		fcodVerifiedBuybacks: make(map[string]bool),
@@ -722,9 +769,6 @@ func migrateLegacyMiningTables(db *sql.DB) error {
 
 // IsMainnetEnabled reports whether signed manifest + policy gates permit Mainnet WEN mining.
 func (e *Engine) IsMainnetEnabled(ctx context.Context) bool {
-	if onchain.WENMiningMainnetProgramID != "" {
-		return true
-	}
 	return e.resolveClusterBinding(ctx, "mainnet-beta").Enabled
 }
 
@@ -735,6 +779,19 @@ func (e *Engine) Status(ctx context.Context, cluster string) (MiningStatus, erro
 func (e *Engine) StatusForWallet(ctx context.Context, cluster, walletID string) (MiningStatus, error) {
 	c := normalizeCluster(cluster)
 	round := e.CurrentRound(ctx, c)
+	binding := e.resolveClusterBinding(ctx, "mainnet-beta")
+	enabled := binding.Enabled
+	note := MainnetGateMessage
+	verifiedWalletID := ""
+	if c == "mainnet-beta" {
+		enabled = enabled && binding.Manifest != nil && walletID != "" && round.ProgramID == binding.ProgramID && round.LedgerID == binding.LedgerID && e.custody.VerifyMiningWallet(custody.WithMiningRPC(ctx, e.miningRPCGate), walletID, binding.Manifest.PayloadSHA256)
+		if enabled {
+			note = ""
+			verifiedWalletID = walletID
+			round.BPFVerified = true
+			round.DeployedSHA256 = binding.Manifest.Payload.Clusters[c].ExpectedELFSHA256
+		}
+	}
 	oracleCached := e.oracle.CachedStatus(c)
 	if oracleCached == nil && e.IsMiningEnabled() && !e.fixture {
 		e.triggerBackgroundOracleWarm(c)
@@ -753,8 +810,9 @@ func (e *Engine) StatusForWallet(ctx context.Context, cluster, walletID string) 
 		Cluster:             c,
 		DevnetProfile:       e.DevnetProfile(),
 		UsingPublicFallback: round.UsingPublicFallback || life.UsingPublicFallback,
-		MainnetEnabled:      e.IsMainnetEnabled(ctx),
-		MainnetGateNote:     MainnetGateMessage,
+		MainnetEnabled:      enabled,
+		VerifiedWalletID:    verifiedWalletID,
+		MainnetGateNote:     note,
 		Lifecycle:           life,
 		Round:               round,
 		Oracle:              oracleCached,
@@ -833,7 +891,7 @@ func (e *Engine) PreviewCommit(ctx context.Context, req CommitRequest) CommitPre
 	if req.Selection != nil && *req.Selection <= 4 {
 		dom = *req.Selection
 	}
-	lamports := uint64(req.AmountSOL * 1e9)
+	lamports := uint64(math.Round(req.AmountSOL * 1e9))
 	if lamports < onchain.WENMiningMinCommitLamports {
 		lamports = onchain.WENMiningMinCommitLamports
 	}

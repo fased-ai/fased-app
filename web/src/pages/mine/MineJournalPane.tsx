@@ -7,12 +7,13 @@ import type {
   RoundTelemetry,
   SessionRecord,
 } from "../../wen-mining";
-import { aggregatePastRounds } from "./MineRecordsPanel";
+import { walletRoundHistory } from "./mine-round-history";
 import {
   loadRoundNotes,
   saveRoundNote,
-  type JournalRoundInput,
-  type JournalSessionInput,
+  journalMetadata,
+  journalRoundInputs,
+  journalSessionInputs,
 } from "./mine-journal-analytics";
 
 const MineTradingJournal = lazyWithRetry(() =>
@@ -30,6 +31,7 @@ export interface MineJournalPaneProps {
   protocolRounds: readonly LeaderboardRound[];
   sessions: readonly SessionRecord[];
   syncingArchive?: boolean;
+  onWalletOverview?: () => void;
   onSyncArchive?: () => void;
   onPersistJournalNote?: (slot: number, note: string, tags?: string[]) => void;
   onOpenRound?: (slot: number) => void;
@@ -44,12 +46,13 @@ export function MineJournalPane({
   protocolRounds,
   sessions,
   syncingArchive = false,
+  onWalletOverview,
   onSyncArchive,
   onPersistJournalNote,
   onOpenRound,
 }: MineJournalPaneProps) {
   const [localNotes, setLocalNotes] = useState<Record<string, string>>(() =>
-    loadRoundNotes(walletOwner ?? selectedWalletId),
+    loadRoundNotes(walletOwner || selectedWalletId),
   );
 
   const { mergedNotes, mergedTags } = useMemo(() => {
@@ -58,6 +61,7 @@ export function MineJournalPane({
     if (portfolio?.journalNotes) {
       for (const [k, rec] of Object.entries(portfolio.journalNotes)) {
         if (rec.note) outNotes[k] = rec.note;
+        else delete outNotes[k];
         if (Array.isArray(rec.tags) && rec.tags.length > 0) {
           outTags[k] = rec.tags;
         }
@@ -66,81 +70,23 @@ export function MineJournalPane({
     return { mergedNotes: outNotes, mergedTags: outTags };
   }, [localNotes, portfolio?.journalNotes]);
 
-  const protoRoundBySlot = useMemo(() => {
-    const map = new Map<string, LeaderboardRound>();
-    for (const r of protocolRounds) {
-      if (r && Number.isFinite(r.roundSlot)) {
-        map.set(String(r.roundSlot), r);
-      }
-    }
-    return map;
-  }, [protocolRounds]);
+  const protoRoundBySlot = useMemo(
+    () => journalMetadata(protocolRounds, portfolio?.archivedRounds),
+    [protocolRounds, portfolio?.archivedRounds],
+  );
 
   const pastRounds = useMemo(
     () =>
-      aggregatePastRounds(
-        portfolio?.claimItems ?? [],
-        portfolio?.history ?? [],
-        round?.roundSlot ?? 0,
-      ),
-    [portfolio?.claimItems, portfolio?.history, round?.roundSlot],
+      walletRoundHistory(portfolio, round?.roundSlot ?? 0, protoRoundBySlot),
+    [portfolio, round?.roundSlot, protoRoundBySlot],
   );
 
-  const journalRounds = useMemo<JournalRoundInput[]>(
-    () =>
-      pastRounds.map((r) => {
-        const pr = protoRoundBySlot.get(String(r.roundSlot));
-        const itemWin = r.items.find(
-          (it) => typeof it.winningRange === "number",
-        )?.winningRange;
-        const exactStakeSol =
-          r.exactStakeLamports != null
-            ? Number(r.exactStakeLamports) / 1e9
-            : r.items.reduce(
-                (sum, it) => sum + (it.exact ? Number(it.stakedSol || 0) : 0),
-                0,
-              );
-        return {
-          roundSlot: r.roundSlot,
-          committedSol: Number(r.committedLamports) / 1e9,
-          returnedSol: Number(r.solReturnLamports) / 1e9,
-          exactStakeSol,
-          satAwarded: Number(r.satAwardedAtoms) / 1e9,
-          btcAwarded: Number(r.btcAcquiredAtoms) / 1e8,
-          curveWeightsBps: r.curveWeights,
-          startSec: pr?.start ?? (pr?.settledAt ? pr.settledAt - 600 : null),
-          winningRange: pr?.winningRange ?? itemWin ?? null,
-          innerBps: pr?.innerBps ?? null,
-          outerBps: pr?.outerBps ?? null,
-        };
-      }),
+  const journalRounds = useMemo(
+    () => journalRoundInputs(pastRounds, protoRoundBySlot),
     [pastRounds, protoRoundBySlot],
   );
-
-  const journalSessions = useMemo<JournalSessionInput[]>(
-    () =>
-      sessions.map((s) => {
-        const curveBps =
-          Array.isArray(s.curve) && s.curve.length === 80
-            ? [0, 1, 2, 3, 4].map((bi) => {
-                let sum = 0;
-                for (let k = bi * 16; k < (bi + 1) * 16; k++) {
-                  sum += s.curve[k] ?? 0;
-                }
-                return Math.round(sum * 10_000);
-              })
-            : null;
-        return {
-          id: s.id,
-          name: s.strategyId || s.id,
-          status: s.status,
-          roundsPlayed: s.roundsPlayed ?? 0,
-          roundsCount: s.roundsCount ?? 0,
-          committedSol: s.totalCommittedSol ?? s.depositSol ?? 0,
-          returnedSol: s.totalClaimedSol ?? 0,
-          curveWeightsBps: curveBps,
-        };
-      }),
+  const journalSessions = useMemo(
+    () => journalSessionInputs(sessions),
     [sessions],
   );
 
@@ -158,6 +104,7 @@ export function MineJournalPane({
     <div className="mine-round-journal-wrap">
       <Suspense fallback={<p className="wrx-muted-line">Loading…</p>}>
         <MineTradingJournal
+          onWalletOverview={onWalletOverview}
           rounds={journalRounds}
           epochSec={stats?.epoch ?? null}
           sessions={journalSessions}
@@ -165,7 +112,7 @@ export function MineJournalPane({
           tagsBySlot={mergedTags}
           onSaveNote={(slotStr, note, tags) => {
             const next = saveRoundNote(
-              walletOwner ?? selectedWalletId,
+              walletOwner || selectedWalletId,
               slotStr,
               note,
             );

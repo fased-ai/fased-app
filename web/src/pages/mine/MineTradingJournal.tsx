@@ -14,6 +14,7 @@ export interface MineTradingJournalProps {
   notes: Record<string, string>;
   tagsBySlot?: Record<string, string[]>;
   onSaveNote: (roundSlot: string, note: string, tags?: string[]) => void;
+  onWalletOverview?: () => void;
   onSyncArchive?: () => void;
   syncingArchive?: boolean;
   onOpenRound?: (roundSlot: number) => void;
@@ -58,14 +59,15 @@ export function MineTradingJournal({
   notes,
   tagsBySlot = {},
   onSaveNote,
+  onWalletOverview,
   onSyncArchive,
   syncingArchive = false,
   onOpenRound,
 }: MineTradingJournalProps) {
   const { t } = useUI();
-  const [breakdownTab, setBreakdownTab] = useState<"preset" | "regime">(
-    "preset",
-  );
+  const [breakdownTab, setBreakdownTab] = useState<
+    "preset" | "regime" | "range"
+  >("preset");
   const [timeframe, setTimeframe] = useState<"7d" | "30d" | "all">("all");
   const [editingSlot, setEditingSlot] = useState<string | null>(null);
   const [draftNote, setDraftNote] = useState("");
@@ -148,6 +150,15 @@ export function MineTradingJournal({
 
   const isFiltered = timeframe !== "all";
 
+  const walletComparison = onWalletOverview && (
+    <button
+      type="button"
+      className="wrx-tag-chip is-xs"
+      onClick={onWalletOverview}
+    >
+      {t("All wallets")}
+    </button>
+  );
   if (rounds.length === 0) {
     return (
       <section
@@ -157,6 +168,7 @@ export function MineTradingJournal({
         <p className="wrx-muted-line">
           Mine rounds to build your trading journal.
         </p>
+        {walletComparison}
         {onSyncArchive && (
           <button
             type="button"
@@ -173,7 +185,11 @@ export function MineTradingJournal({
   const maxBlockRounds = Math.max(1, ...hourlyBlocks.map((h) => h.rounds));
   const maxDayRounds = Math.max(1, ...analytics.daily.map((d) => d.rounds));
   const activeBreakdown =
-    breakdownTab === "preset" ? analytics.byPreset : analytics.byRegime;
+    breakdownTab === "preset"
+      ? analytics.byPreset
+      : breakdownTab === "range"
+        ? analytics.byRange
+        : analytics.byRegime;
 
   const commitNote = (slot: string) => {
     onSaveNote(slot, draftNote, tagsBySlot[slot] ?? []);
@@ -216,6 +232,7 @@ export function MineTradingJournal({
               Reset
             </button>
           )}
+          {walletComparison}
           {onSyncArchive && (
             <button
               type="button"
@@ -438,7 +455,7 @@ export function MineTradingJournal({
               <div className="wrx-journal-card-head">
                 <h4
                   className="is-tip"
-                  title="Performance breakdown grouped by A–E curve shape or market volatility regime"
+                  title="Group whole-round outcomes by allocation, volatility or winning range"
                 >
                   Breakdown
                 </h4>
@@ -460,13 +477,24 @@ export function MineTradingJournal({
                   >
                     {t("Volatility")}
                   </button>
+                  <button
+                    type="button"
+                    aria-pressed={breakdownTab === "range"}
+                    onClick={() => setBreakdownTab("range")}
+                  >
+                    Ranges
+                  </button>
                 </div>
               </div>
               <table className="wrx-entry-table wrx-journal-table">
                 <thead>
                   <tr>
                     <th>
-                      {breakdownTab === "preset" ? t("Curve") : t("Volatility")}
+                      {breakdownTab === "preset"
+                        ? t("Curve")
+                        : breakdownTab === "range"
+                          ? "Winner"
+                          : t("Volatility")}
                     </th>
                     <th>{t("Rounds")}</th>
                     <th>{t("Hit %")}</th>
@@ -474,7 +502,7 @@ export function MineTradingJournal({
                       className="is-tip"
                       title="Share of committed SOL retained after settlement"
                     >
-                      SOL
+                      SOL back %
                     </th>
                     <th>{t("WENSAT")}</th>
                   </tr>

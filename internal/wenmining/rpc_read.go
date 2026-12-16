@@ -11,11 +11,13 @@ import (
 	"io"
 	"math"
 	"math/big"
+	"net"
 	"net/http"
 	"net/url"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
@@ -44,6 +46,7 @@ type rpcSnapshot struct {
 	Runtime               *onchain.WENMiningRuntimeAccount
 	Round                 *onchain.WENMiningRoundAccount
 	LiveRaceRound         *onchain.WENMiningRoundAccount
+	LivePool              *LiveRoundPool
 	Shard                 *onchain.WENMiningRoundShardAccount
 	Shards                map[uint8]*onchain.WENMiningRoundShardAccount
 	Staking               *onchain.WENMiningStakingStateAccount
@@ -59,6 +62,7 @@ type rpcSnapshot struct {
 	UpgradeAuthority      string
 	UpgradeAuthorityKnown bool
 	ProgramLive           bool
+	qaCheck               qaBinaryCheck
 	MinerBTCVaultFrozen   bool
 	UsingPublicFallback   bool
 	ClaimableItems        []ClaimableRoundItem
@@ -104,16 +108,16 @@ func (e *Engine) resolveClusterBinding(ctx context.Context, cluster string) clus
 	out.Manifest = vm
 	if c == "mainnet-beta" {
 		out.Enabled = false
-		if vm.Compatible {
-			if cl, ok := vm.Payload.Clusters["mainnet-beta"]; ok && cl.Status == "active" && strings.TrimSpace(cl.ProgramID) != "" && strings.TrimSpace(cl.LedgerID) != "" {
+		if vm.Compatible && vm.Payload.ExpiresAt > e.now().Unix() {
+			if cl, ok := vm.Payload.Clusters["mainnet-beta"]; ok && cl.Status == "active" && cl.GenesisHash == custody.SolanaMainnetGenesis && strings.TrimSpace(cl.ProgramID) != "" && strings.TrimSpace(cl.LedgerID) != "" && len(cl.OraclePubkeys) == 3 {
 				out.ProgramID = strings.TrimSpace(cl.ProgramID)
 				out.LedgerID = strings.TrimSpace(cl.LedgerID)
-				if strings.TrimSpace(cl.Mint) != "" {
-					out.Mint = strings.TrimSpace(cl.Mint)
-				} else {
-					out.Mint, _ = onchain.WENMiningMintPDA(out.ProgramID, out.LedgerID)
+				mint, err := onchain.WENMiningMintPDA(out.ProgramID, out.LedgerID)
+				if err != nil || mint != cl.Mint || cl.BTCMint == "" {
+					return clusterBinding{Cluster: c}
 				}
-				out.BTCMint = nonEmptyStr(cl.BTCMint, onchain.WENMiningMainnetBTCMint)
+				out.Mint = mint
+				out.BTCMint = cl.BTCMint
 				out.Enabled = true
 			}
 		}
@@ -256,11 +260,6 @@ func (e *Engine) callSolanaRPCForCluster(ctx context.Context, cluster, method st
 	if !ok {
 		return nil, fmt.Errorf("%s RPC not configured", c)
 	}
-	if e.checkRPCQuota != nil {
-		if qErr := e.checkRPCQuota(rpcHost, method); qErr != nil {
-			return nil, qErr
-		}
-	}
 	payload, err := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      1,
@@ -269,6 +268,11 @@ func (e *Engine) callSolanaRPCForCluster(ctx context.Context, cluster, method st
 	})
 	if err != nil {
 		return nil, err
+	}
+	retryRead := false
+	switch method {
+	case "getMultipleAccounts", "getBalance", "getTokenAccountBalance", "getSignaturesForAddress", "getTransaction", "getSlot":
+		retryRead = true
 	}
 	backoffDelays := []time.Duration{250 * time.Millisecond, 600 * time.Millisecond}
 	for attempt := 0; attempt < 3; attempt++ {
@@ -287,17 +291,43 @@ func (e *Engine) callSolanaRPCForCluster(ctx context.Context, cluster, method st
 			return nil, fmt.Errorf("rpc request init failed (%s)", rpcHost)
 		}
 		req.Header.Set("Content-Type", "application/json")
-		if e.onRPCUsage != nil {
-			e.onRPCUsage(rpcHost, method, custody.ClassifyHeliusCredits(method, params))
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		cost := custody.ClassifyHeliusCredits(method, params)
+		if e.miningRPCGate != nil {
+			if _, _, err := e.miningRPCGate(rpcHost, cost); err != nil {
+				return nil, err
+			}
+		} else {
+			if e.checkRPCQuota != nil {
+				if err := e.checkRPCQuota(rpcHost, method); err != nil {
+					return nil, err
+				}
+			}
+			if e.onRPCUsage != nil {
+				e.onRPCUsage(rpcHost, method, cost)
+			}
 		}
 		resp, err := e.httpClient.Do(req)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			// A pooled connection can be gone after sleep. Retry one known read
+			// through the same quota gate. Never replay a write on a lost response.
+			var netErr net.Error
+			disconnected := errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+				errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
+			if retryRead && attempt == 0 && (disconnected || (errors.As(err, &netErr) && netErr.Timeout())) {
+				continue
+			}
 			return nil, fmt.Errorf("rpc unreachable (%s)", rpcHost)
 		}
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout {
 			ra := strings.TrimSpace(resp.Header.Get("Retry-After"))
 			_ = resp.Body.Close()
-			if attempt < 2 {
+			if retryRead && attempt < 2 {
 				if secs, pErr := strconv.Atoi(ra); pErr == nil && secs > 0 {
 					capWait := min(time.Duration(secs)*time.Second, 2*time.Second)
 					timer := time.NewTimer(capWait)
@@ -332,7 +362,7 @@ func (e *Engine) callSolanaRPCForCluster(ctx context.Context, cluster, method st
 			if out.Error.Code == -32016 || strings.Contains(lowerMsg, "min context slot") {
 				return nil, fmt.Errorf("RECOVERY_WINDOW_EXCEEDED: minContextSlot not reached (%s)", rpcHost)
 			}
-			if out.Error.Code == -32005 && attempt < 2 {
+			if retryRead && out.Error.Code == -32005 && attempt < 2 {
 				_ = resp.Body.Close()
 				continue
 			}
@@ -423,6 +453,7 @@ func (e *Engine) resolveMiningWallet(ctx context.Context, cluster, preferredID s
 		if w, err := e.custody.GetWallet(ctx, clean); err == nil && w.Role == custody.RoleMining && w.Custody == custody.CustodyNativeSigner && !w.Policy.Archived && walletMatchesCluster(w, c) {
 			return &w
 		}
+		return nil
 	}
 	wallets, err := e.custody.ListWallets(ctx)
 	if err != nil {
@@ -534,16 +565,16 @@ func (e *Engine) fetchAccountsSlicedWithOwnersAndSlot(ctx context.Context, clust
 				err error
 			)
 			if offset >= 0 && length > 0 {
-				res, err = e.custody.ReadWalletAccountsSlicedRPC(ctx, wid, addrs, offset, length)
+				res, err = e.custody.ReadWalletAccountsSlicedRPC(custody.WithMiningRPC(ctx, e.miningRPCGate), wid, addrs, offset, length)
 			} else {
-				res, err = e.custody.ReadWalletAccountsRPC(ctx, wid, addrs)
+				res, err = e.custody.ReadWalletAccountsRPC(custody.WithMiningRPC(ctx, e.miningRPCGate), wid, addrs)
 			}
 			if err == nil {
 				rawResCluster := strings.ToLower(strings.TrimSpace(res.Cluster))
 				if rawResCluster != "" && rawResCluster != "custom" && normalizeCluster(rawResCluster) != c {
 					return nil, nil, nil, 0, c + "-rpc", fmt.Errorf("wallet RPC cluster %q does not match requested cluster %q", res.Cluster, c)
 				}
-				if floor := e.clusterSlotFloorValue(c); floor > 0 && res.ContextSlot > 0 && res.ContextSlot < floor {
+				if floor := e.clusterSlotFloorValue(c); floor > 0 && res.ContextSlot < floor {
 					for retryIdx, delay := range []time.Duration{150 * time.Millisecond, 300 * time.Millisecond} {
 						_ = retryIdx
 						t := time.NewTimer(delay)
@@ -556,18 +587,21 @@ func (e *Engine) fetchAccountsSlicedWithOwnersAndSlot(ctx context.Context, clust
 						var retry custody.WalletAccountsRPCResult
 						var rErr error
 						if offset >= 0 && length > 0 {
-							retry, rErr = e.custody.ReadWalletAccountsSlicedRPC(ctx, wid, addrs, offset, length)
+							retry, rErr = e.custody.ReadWalletAccountsSlicedRPC(custody.WithMiningRPC(ctx, e.miningRPCGate), wid, addrs, offset, length)
 						} else {
-							retry, rErr = e.custody.ReadWalletAccountsRPC(ctx, wid, addrs)
+							retry, rErr = e.custody.ReadWalletAccountsRPC(custody.WithMiningRPC(ctx, e.miningRPCGate), wid, addrs)
 						}
 						if rErr == nil {
+							if !strings.EqualFold(strings.TrimSpace(retry.Cluster), rawResCluster) {
+								return nil, nil, nil, 0, c + "-rpc", errors.New("RPC cluster changed during recovery")
+							}
 							res = retry
-							if res.ContextSlot == 0 || res.ContextSlot >= floor {
+							if res.ContextSlot >= floor {
 								break
 							}
 						}
 					}
-					if res.ContextSlot > 0 && res.ContextSlot < floor {
+					if res.ContextSlot < floor {
 						return nil, nil, nil, 0, c + "-rpc", fmt.Errorf("RECOVERY_WINDOW_EXCEEDED: wallet RPC slot %d behind floor %d", res.ContextSlot, floor)
 					}
 				}
@@ -587,10 +621,10 @@ func (e *Engine) fetchAccountsSlicedWithOwnersAndSlot(ctx context.Context, clust
 			if c == "mainnet-beta" {
 				return nil, nil, nil, 0, "mainnet-rpc", err
 			}
-		} else if res, err := e.custody.ReadDefaultSolanaAccountsSlicedRPC(ctx, addrs, offset, length); err == nil {
+		} else if res, err := e.custody.ReadDefaultSolanaAccountsSlicedRPC(custody.WithMiningRPC(ctx, e.miningRPCGate), addrs, offset, length); err == nil {
 			rawResCluster := strings.ToLower(strings.TrimSpace(res.Cluster))
 			if rawResCluster == "" || rawResCluster == "custom" || normalizeCluster(rawResCluster) == c {
-				if floor := e.clusterSlotFloorValue(c); floor > 0 && res.ContextSlot > 0 && res.ContextSlot < floor {
+				if floor := e.clusterSlotFloorValue(c); floor > 0 && res.ContextSlot < floor {
 					for _, delay := range []time.Duration{150 * time.Millisecond, 300 * time.Millisecond} {
 						t := time.NewTimer(delay)
 						select {
@@ -599,14 +633,17 @@ func (e *Engine) fetchAccountsSlicedWithOwnersAndSlot(ctx context.Context, clust
 							return nil, nil, nil, 0, c + "-rpc", ctx.Err()
 						case <-t.C:
 						}
-						if retry, rErr := e.custody.ReadDefaultSolanaAccountsSlicedRPC(ctx, addrs, offset, length); rErr == nil {
+						if retry, rErr := e.custody.ReadDefaultSolanaAccountsSlicedRPC(custody.WithMiningRPC(ctx, e.miningRPCGate), addrs, offset, length); rErr == nil {
+							if !strings.EqualFold(strings.TrimSpace(retry.Cluster), rawResCluster) {
+								return nil, nil, nil, 0, c + "-rpc", errors.New("RPC cluster changed during recovery")
+							}
 							res = retry
-							if res.ContextSlot == 0 || res.ContextSlot >= floor {
+							if res.ContextSlot >= floor {
 								break
 							}
 						}
 					}
-					if res.ContextSlot > 0 && res.ContextSlot < floor {
+					if res.ContextSlot < floor {
 						return nil, nil, nil, 0, c + "-rpc", fmt.Errorf("RECOVERY_WINDOW_EXCEEDED: default RPC slot %d behind floor %d", res.ContextSlot, floor)
 					}
 				}
@@ -634,7 +671,7 @@ func (e *Engine) fetchAccountsSlicedWithOwnersAndSlot(ctx context.Context, clust
 	}
 	floor := e.clusterSlotFloorValue(c)
 	accts, owners, lamps, ctxSlot, err := e.getMultipleAccountsSlicedRawWithSlot(ctx, c, addrs, offset, length, floor)
-	if floor > 0 && ((err != nil && strings.Contains(err.Error(), "RECOVERY_WINDOW_EXCEEDED")) || (err == nil && ctxSlot > 0 && ctxSlot < floor)) {
+	if floor > 0 && ((err != nil && strings.Contains(err.Error(), "RECOVERY_WINDOW_EXCEEDED")) || (err == nil && ctxSlot < floor)) {
 		for _, delay := range slotFloorRetryDelays {
 			t := time.NewTimer(delay)
 			select {
@@ -644,14 +681,14 @@ func (e *Engine) fetchAccountsSlicedWithOwnersAndSlot(ctx context.Context, clust
 			case <-t.C:
 			}
 			accts, owners, lamps, ctxSlot, err = e.getMultipleAccountsSlicedRawWithSlot(ctx, c, addrs, offset, length, floor)
-			if err == nil && (ctxSlot == 0 || ctxSlot >= floor) {
+			if err == nil && ctxSlot >= floor {
 				break
 			}
 			if err != nil && !strings.Contains(err.Error(), "RECOVERY_WINDOW_EXCEEDED") {
 				break
 			}
 		}
-		if err == nil && ctxSlot > 0 && ctxSlot < floor {
+		if err == nil && ctxSlot < floor {
 			return nil, nil, nil, 0, c + "-rpc", fmt.Errorf("RECOVERY_WINDOW_EXCEEDED: rpc context slot %d behind floor %d", ctxSlot, floor)
 		}
 	}
@@ -675,7 +712,7 @@ func (e *Engine) fetchAccountsSlicedWithOwnersAndSlot(ctx context.Context, clust
 func (e *Engine) readTxBalanceDeltas(ctx context.Context, cluster, walletID, txSig, ownerPubkey string) (custody.TxBalanceDeltas, error) {
 	c := normalizeCluster(cluster)
 	if e.custody != nil && !e.fixture {
-		if deltas, err := e.custody.ReadWalletTxBalanceDeltasRPC(ctx, walletID, c, txSig, ownerPubkey); err == nil {
+		if deltas, err := e.custody.ReadWalletTxBalanceDeltasRPC(custody.WithMiningRPC(ctx, e.miningRPCGate), walletID, c, txSig, ownerPubkey); err == nil {
 			return deltas, nil
 		}
 	}
@@ -1379,6 +1416,49 @@ ON CONFLICT(round_slot) DO UPDATE SET
 	_ = tx.Commit()
 }
 
+// QA status evidence only. Custody still applies its own policy before signing.
+// This replaces the authority-only probe on QA, outside the fast chart poll.
+type qaBinaryCheck struct {
+	checkedAt int64
+	verified  bool
+	authority string
+}
+
+func (q qaBinaryCheck) fresh(now int64) bool {
+	ttl := int64(30)
+	if q.verified {
+		ttl = 300
+	}
+	return q.checkedAt > 0 && now >= q.checkedAt && now-q.checkedAt < ttl
+}
+
+func verifyQABinary(now int64, raws [][]byte, owners []string) qaBinaryCheck {
+	result := qaBinaryCheck{checkedAt: now}
+	if len(raws) != 2 || len(owners) != 2 || len(raws[1]) != bpfProgramDataSliceLen+onchain.WENMiningDevnetQAELFBytes {
+		return result
+	}
+	progOwner, err := onchain.Key(owners[0])
+	if err != nil {
+		return result
+	}
+	dataOwner, err := onchain.Key(owners[1])
+	if err != nil {
+		return result
+	}
+	slot, authority, err := onchain.VerifyBPFLoaderProgramDataPrefix(
+		onchain.WENMiningDevnetQAProgramID, progOwner, raws[0], dataOwner, raws[1],
+		onchain.WENMiningDevnetQAELFBytes, onchain.WENMiningDevnetQAELFSHA256, nil, true)
+	if err == nil && slot > 0 {
+		result.verified = true
+		result.authority = authority
+	}
+	return result
+}
+
+func (s rpcSnapshot) qaVerified(now int64) bool {
+	return s.ProgramID == onchain.WENMiningDevnetQAProgramID && s.ProgramLive && s.Source == "devnet-rpc" && s.qaCheck.verified && s.qaCheck.fresh(now)
+}
+
 func (e *Engine) readProgramUpgradeAuthority(ctx context.Context, cluster, walletID, progDataAddr string) (string, bool) {
 	if strings.TrimSpace(progDataAddr) == "" {
 		return "", false
@@ -1592,7 +1672,23 @@ func (e *Engine) readGlobalSnapshot(ctx context.Context, c, walletID string, bin
 
 		if len(raws) > 0 {
 			if progDataAddr, ok := onchain.DecodeBPFProgramDataAddress(raws[0]); ok && progDataAddr != "" {
-				out.UpgradeAuthority, out.UpgradeAuthorityKnown = e.readProgramUpgradeAuthority(rCtx, c, walletID, progDataAddr)
+				if c == "devnet" && prog == onchain.WENMiningDevnetQAProgramID {
+					if progDataAddr == onchain.WENMiningDevnetQAProgramDataID {
+						if hasCache && cached.data.qaCheck.fresh(nowInner) {
+							out.qaCheck = cached.data.qaCheck
+						} else {
+							pair, owners, _, _, readErr := e.fetchAccountsWithOwners(rCtx, c, walletID, []string{prog, progDataAddr})
+							if readErr == nil {
+								out.qaCheck = verifyQABinary(nowInner, pair, owners)
+							} else {
+								out.qaCheck = qaBinaryCheck{checkedAt: nowInner}
+							}
+						}
+						out.UpgradeAuthority, out.UpgradeAuthorityKnown = out.qaCheck.authority, out.qaCheck.verified
+					}
+				} else {
+					out.UpgradeAuthority, out.UpgradeAuthorityKnown = e.readProgramUpgradeAuthority(rCtx, c, walletID, progDataAddr)
+				}
 			}
 		}
 
@@ -1670,12 +1766,12 @@ func (e *Engine) readGlobalSnapshot(ctx context.Context, c, walletID string, bin
 			}
 		}
 
+		var remIDs []uint8
+		var remAddrs []string
 		if rkAddrForShards != "" && out.Round != nil && out.Round.ShardCount > 1 {
 			if out.Shards == nil {
 				out.Shards = make(map[uint8]*onchain.WENMiningRoundShardAccount, int(out.Round.ShardCount))
 			}
-			remIDs := make([]uint8, 0, int(out.Round.ShardCount)-1)
-			remAddrs := make([]string, 0, int(out.Round.ShardCount)-1)
 			for sid := uint8(1); sid < out.Round.ShardCount; sid++ {
 				if _, already := out.Shards[sid]; already {
 					continue
@@ -1688,16 +1784,40 @@ func (e *Engine) readGlobalSnapshot(ctx context.Context, c, walletID string, bin
 					remAddrs = append(remAddrs, shAddr)
 				}
 			}
-			if len(remAddrs) > 0 {
-				if shRaws, _, _, shErr := e.fetchAccounts(rCtx, c, walletID, remAddrs); shErr == nil {
-					for idx, raw := range shRaws {
-						if idx < len(remIDs) && len(raw) == onchain.WENMiningSpaceRoundShard {
-							if sh, dErr := onchain.DecodeWENMiningRoundShard(raw); dErr == nil {
-								shCopy := sh
-								out.Shards[sh.ShardID] = &shCopy
-							}
-						}
+		}
+
+		// The observed race has stopped accepting entries. Read its unmerged
+		// shards once per slot, sharing the entry-shard batch on a cold cache.
+		live := out.LiveRaceRound
+		var liveAddr string
+		if live != nil && live.Slot > 0 && live.Slot+1 == slot && live.Ledger == ledger && live.ShardCount <= onchain.WENMiningMaxShards {
+			if prev := cached.data.LivePool; hasCache && prev != nil && prev.RoundSlot == live.Slot && cached.data.ProgramID == prog && cached.data.LedgerID == ledger {
+				out.LivePool = prev
+			} else if live.Stage >= 2 || live.ShardCount == 0 {
+				out.LivePool = observedPool(live, "", prog, nil, nil)
+			} else if addr, err := onchain.WENMiningRoundPDA(prog, ledger, live.Slot); err == nil {
+				liveAddr = addr
+				for sid := uint8(0); sid < live.ShardCount; sid++ {
+					sh, err := onchain.WENMiningShardPDA(prog, addr, sid)
+					if err != nil {
+						liveAddr = ""
+						remAddrs = remAddrs[:len(remIDs)]
+						break
 					}
+					remAddrs = append(remAddrs, sh)
+				}
+			}
+		}
+		if len(remAddrs) > 0 {
+			raw, owners, _, _, err := e.fetchAccountsWithOwners(rCtx, c, walletID, remAddrs)
+			if err == nil && len(raw) == len(remAddrs) {
+				for i, sid := range remIDs {
+					if sh, err := onchain.DecodeWENMiningRoundShard(raw[i]); err == nil && sh.ShardID == sid {
+						out.Shards[sid] = &sh
+					}
+				}
+				if liveAddr != "" && len(owners) == len(raw) {
+					out.LivePool = observedPool(live, liveAddr, prog, raw[len(remIDs):], owners[len(remIDs):])
 				}
 			}
 		}
@@ -1724,6 +1844,35 @@ func (e *Engine) readGlobalSnapshot(ctx context.Context, c, walletID string, bin
 		return out, nil
 	})
 	return snap
+}
+
+// Decode only a complete, slot-bound sample. Unused shard PDAs may be
+// absent. A merged shard is already included in the round account.
+func observedPool(r *onchain.WENMiningRoundAccount, addr, program string, raw [][]byte, owners []string) *LiveRoundPool {
+	total, count := r.AcceptedStake, r.Count
+	if r.Stage >= 2 {
+		total = r.TotalStake
+	} else {
+		if len(raw) != int(r.ShardCount) || len(owners) != len(raw) {
+			return nil
+		}
+		for i, frame := range raw {
+			if r.MergedShardsMask&(1<<i) != 0 {
+				continue
+			}
+			if len(frame) == 0 && owners[i] == "" && r.ActiveShardsMask&(1<<i) == 0 {
+				continue
+			}
+			sh, err := onchain.DecodeWENMiningRoundShard(frame)
+			if err != nil || owners[i] != program || sh.Round != addr || sh.Slot != r.Slot || sh.Ledger != r.Ledger || int(sh.ShardID) != i || sh.Merged ||
+				sh.AcceptedStake > math.MaxUint64-total || sh.Count > math.MaxUint32-count {
+				return nil
+			}
+			total += sh.AcceptedStake
+			count += sh.Count
+		}
+	}
+	return &LiveRoundPool{RoundSlot: r.Slot, PoolSOL: float64(total) / 1e9, Entries: count}
 }
 
 func (e *Engine) readWalletOverlay(ctx context.Context, c, walletID, walletPub string, bind clusterBinding, satMint, btcMint string) cachedWalletOverlay {
@@ -2100,4 +2249,15 @@ func (e *Engine) readFreshRoundAndShards(ctx context.Context, cluster, walletID,
 		}
 	}
 	return &rk, shards
+}
+
+func (e *Engine) CheckTaskWallet(ctx context.Context, cluster, id string) error {
+	if strings.TrimSpace(id) == "" {
+		return fmt.Errorf("missing mining wallet")
+	}
+	w := e.resolveMiningWallet(ctx, cluster, id)
+	if w == nil || w.ID != id || w.Policy.Frozen || w.Policy.Draining {
+		return fmt.Errorf("bound mining wallet unavailable on %s", cluster)
+	}
+	return nil
 }

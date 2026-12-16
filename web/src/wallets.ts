@@ -61,6 +61,7 @@ export interface WalletMiningPolicy {
   allowedStrategies: string[];
   autoClaim: boolean;
   autoStakeWensat?: boolean;
+  allowPasswordlessSessions?: boolean;
   allowFallbackCrank?: boolean;
   allowMainnet?: boolean;
 }
@@ -597,6 +598,7 @@ export interface WalletRemovalPreflight {
   solLamports: string;
   tokenCount: number;
   canArchive: boolean;
+  balanceVerified?: boolean;
   canDelete: boolean;
   blockingReasons: string[];
   deleteBlockingReasons: string[];

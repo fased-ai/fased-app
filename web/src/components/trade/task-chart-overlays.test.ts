@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { UniversalTask } from "../../tasks";
-import { buildChartTaskOverlays } from "./task-chart-overlays";
+import {
+  buildChartTaskOverlays,
+  createTaskLabelLayout,
+} from "./task-chart-overlays";
 
 function makeTask(overrides: Partial<UniversalTask> = {}): UniversalTask {
   return {
@@ -126,4 +129,23 @@ describe("buildChartTaskOverlays", () => {
       { price: 105, side: "sell" },
     ]);
   });
+});
+
+it("wraps the three BTC task labels without moving the desktop labels", () => {
+  const desktop = createTaskLabelLayout(1250);
+  expect([desktop(210), desktop(210), desktop(210)]).toEqual([
+    { x: 8, y: 42 },
+    { x: 224, y: 42 },
+    { x: 440, y: 42 },
+  ]);
+  const phone = createTaskLabelLayout(278);
+  expect([phone(210), phone(210), phone(210)]).toEqual([
+    { x: 8, y: 42 },
+    { x: 8, y: 62 },
+    { x: 8, y: 82 },
+  ]);
+  const timed = createTaskLabelLayout(278);
+  expect(timed(140, 210)).toEqual({ x: 132, y: 42 });
+  expect(timed(140, 210)).toEqual({ x: 132, y: 62 });
+  expect(timed(90)).toEqual({ x: 8, y: 42 });
 });
