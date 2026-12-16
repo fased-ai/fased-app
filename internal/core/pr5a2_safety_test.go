@@ -1,10 +1,12 @@
 package core
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -65,6 +67,7 @@ func TestPR5A2TradeRouterLimitGuardSubPennyBuyAndFilledPrice(t *testing.T) {
 	pol.AllowAnySwapToken = true
 	pol.ApprovalMode = custody.ApprovalBoundedAuto
 	pol.AutoApproveMaxUSD = 1000
+	pol.AutoConfirmManual = true
 	pol.MaxDailyUSD = 5000
 	pol.SOLCap.MaxPerTxRaw = 1_000_000_000
 	pol.SOLCap.MaxDailyRaw = 5_000_000_000
@@ -80,8 +83,15 @@ func TestPR5A2TradeRouterLimitGuardSubPennyBuyAndFilledPrice(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Calling the router directly cannot confer manual owner authority.
+	plain := trade.OrderRequest{Venue: marketdata.VenueSolana, Symbol: "SOL", Side: trade.SideSell, Quantity: 0.1, Strategy: trade.StrategyMarket, AccountID: w.Handle, Mode: trade.ModeManual}
+	if _, err := s.executeLiveTradeRoute(ctx, plain, 140); !errors.Is(err, custody.ErrRoleDenied) {
+		t.Fatalf("missing authenticated owner context: %v", err)
+	}
+	ownerCtx := context.WithValue(ctx, manualSwapKey{}, &manualSwap{})
+
 	// 1. Live Solana StrategyLimit MUST fail closed on immediate swap path.
-	if _, err := s.executeLiveTradeRoute(ctx, trade.OrderRequest{
+	if _, err := s.executeLiveTradeRoute(ownerCtx, trade.OrderRequest{
 		Venue:     marketdata.VenueSolana,
 		Symbol:    "SOL",
 		Side:      trade.SideBuy,
@@ -94,7 +104,7 @@ func TestPR5A2TradeRouterLimitGuardSubPennyBuyAndFilledPrice(t *testing.T) {
 	}
 
 	// 2. Zero/non-positive reference price on Solana buy fails closed.
-	if _, err := s.executeLiveTradeRoute(ctx, trade.OrderRequest{
+	if _, err := s.executeLiveTradeRoute(ownerCtx, trade.OrderRequest{
 		Venue:     marketdata.VenueSolana,
 		Symbol:    "BONK",
 		Side:      trade.SideBuy,
@@ -162,7 +172,7 @@ func TestPR5A2TradeRouterLimitGuardSubPennyBuyAndFilledPrice(t *testing.T) {
 		}
 	})
 
-	rec, err := s.executeLiveTradeRoute(ctx, trade.OrderRequest{
+	rec, err := s.executeLiveTradeRoute(ownerCtx, trade.OrderRequest{
 		Venue:     marketdata.VenueSolana,
 		Symbol:    "BONK",
 		Side:      trade.SideBuy,
