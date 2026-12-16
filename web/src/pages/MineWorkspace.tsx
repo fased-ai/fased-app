@@ -1328,7 +1328,7 @@ function MineNetworkWorkspace({
       const reqWalletId = explicitWalletId ?? selectedWalletIdRef.current;
       const curInterval = candleIntervalRef.current;
       try {
-        let st: MiningStatus;
+        let st: MiningStatus | Error;
         let walletsRes: Awaited<ReturnType<typeof listWallets>> | null;
         let ps: ProtocolStats | null;
         let cd: Awaited<ReturnType<typeof fetchMiningCandles>> | null;
@@ -1349,7 +1349,11 @@ function MineNetworkWorkspace({
 
         if (reqWalletId) {
           [st, walletsRes, ps, cd, cd10m, mTasks] = await Promise.all([
-            fetchMiningStatus(core, cluster, reqWalletId),
+            fetchMiningStatus(core, cluster, reqWalletId).catch((err) =>
+              err instanceof Error
+                ? err
+                : new Error("Mining status unavailable."),
+            ),
             listWallets(core).catch(() => null),
             fetchMiningProtocolStats(core, cluster).catch(() => null),
             fetchMiningCandles(core, curInterval, 300).catch(() => null),
@@ -1385,24 +1389,33 @@ function MineNetworkWorkspace({
         const activeWalletId = preferredMiningWallet(
           miningWallets,
           cluster,
-          reqWalletId || preferredId,
+          preferredId,
+          reqWalletId,
         );
+        if (selectedWalletIdRef.current !== reqWalletId) return null;
         if (
-          cluster === "mainnet-beta" &&
-          (reqWalletId || preferredId) &&
-          activeWalletId !== (reqWalletId || preferredId)
+          (reqWalletId && !activeWalletId) ||
+          (cluster === "mainnet-beta" &&
+            !reqWalletId &&
+            preferredId &&
+            activeWalletId !== preferredId)
         ) {
+          historyRequest.current++;
           setStatus(null);
-          setWallets([]);
+          setPortfolio(null);
+          setStaking(null);
+          setFcodState(null);
+          setSelfKeeper(null);
+          setLifecycle(null);
+          setWallets(miningWallets);
           setOtherWallets(
             networkWallets(walletsRes?.wallets ?? [], otherCluster),
           );
-          throw new Error("Selected Mainnet wallet is no longer available.");
+          throw new Error(
+            "Mining wallet unavailable. Select a wallet to continue.",
+          );
         }
-        if (reqWalletId && activeWalletId !== reqWalletId) {
-          st = await fetchMiningStatus(core, cluster, activeWalletId);
-        }
-        if (selectedWalletIdRef.current !== reqWalletId) return null;
+        if (st instanceof Error) throw st;
         setSignerState(
           !walletsRes?.socketReady
             ? "unavailable"

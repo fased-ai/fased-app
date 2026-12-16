@@ -44,6 +44,7 @@ import {
   fetchSelfKeeperStatus,
   type SelfKeeperStatus,
   filterRoleMiningWallets,
+  preferredMiningWallet,
   stopMiningSession,
   submitFcodStakeDeposit,
   submitFcodStakeRedeem,
@@ -266,12 +267,16 @@ export function OverviewMineBridgeProvider({
     const mineWallets = filterRoleMiningWallets(wRes.wallets ?? [], cluster);
     setWallets(mineWallets);
     // Only auto-select at initial load. Removal must not move an existing draft.
-    if (!preferredWalletId && mineWallets.length) {
-      selectWallet(mineWallets[0].id);
+    const activeId = preferredMiningWallet(
+      mineWallets,
+      cluster,
+      "",
+      preferredWalletId,
+    );
+    if (!preferredWalletId && activeId) {
+      selectWallet(activeId);
       return;
     }
-    const activeId =
-      mineWallets.find((w) => w.id === preferredWalletId)?.id ?? "";
     if (!activeId) {
       setPortfolio(null);
       setStaking(null);

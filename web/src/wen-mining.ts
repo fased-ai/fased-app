@@ -1498,8 +1498,11 @@ export function preferredMiningWallet(
   wallets: SolanaWallet[],
   cluster: string,
   preferred: string,
+  activeId = "",
 ) {
   const eligible = filterRoleMiningWallets(wallets, cluster);
+  // Only initial selection may fall back. Losing a draft's wallet blocks it.
+  if (activeId) return eligible.find((w) => w.id === activeId)?.id ?? "";
   return (
     (
       eligible.find((w) => w.id === preferred) ??
