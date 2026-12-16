@@ -185,6 +185,7 @@ export function MineWalletBatch({
   onClose,
   onSchedule,
   continuation,
+  reviewChanged = false,
   busy,
   results,
 }: {
@@ -203,6 +204,7 @@ export function MineWalletBatch({
     index?: number,
   ) => void;
   continuation?: ReturnType<typeof remainingBatch>;
+  reviewChanged?: boolean;
   busy: boolean;
   results: Record<string, string>;
 }) {
@@ -229,7 +231,7 @@ export function MineWalletBatch({
   const estimates = useFunding(
     core,
     "devnet",
-    selected.map((w) => w.id),
+    reviewChanged ? [] : selected.map((w) => w.id),
     slots[0],
     weights.filter((w) => w > 0).length,
     slots.length,
@@ -271,7 +273,7 @@ export function MineWalletBatch({
           9,
         )
       : null;
-  const locked = busy || Object.keys(results).length > 0;
+  const locked = reviewChanged || busy || Object.keys(results).length > 0;
   const ordered = useMemo(
     () => [...wallets].sort((a, b) => a.name.localeCompare(b.name)),
     [wallets],
@@ -413,24 +415,31 @@ export function MineWalletBatch({
         {rows.length !== ids.length && (
           <p role="alert">Wallet selection changed. Reopen the review.</p>
         )}
-        <button
-          type="button"
-          className="wrx-primary"
-          disabled={
-            locked ||
-            rows.length < 2 ||
-            rows.length !== ids.length ||
-            !slots.length ||
-            rows.some(
-              (r) =>
-                !!r.error || fundingStatus(estimates[r.id], r.deposit).blocked,
-            )
-          }
-          onClick={() => onSchedule(rows, override)}
-        >
-          Schedule {summary}
-        </button>
-        {continuation && (
+        {reviewChanged ? (
+          <p role="alert">
+            Review expired. Check Active before reopening the schedule.
+          </p>
+        ) : (
+          <button
+            type="button"
+            className="wrx-primary"
+            disabled={
+              locked ||
+              rows.length < 2 ||
+              rows.length !== ids.length ||
+              !slots.length ||
+              rows.some(
+                (r) =>
+                  !!r.error ||
+                  fundingStatus(estimates[r.id], r.deposit).blocked,
+              )
+            }
+            onClick={() => onSchedule(rows, override)}
+          >
+            Schedule {summary}
+          </button>
+        )}
+        {!reviewChanged && continuation && (
           <button
             type="button"
             className="wrx-primary"

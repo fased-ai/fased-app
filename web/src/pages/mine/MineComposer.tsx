@@ -177,6 +177,7 @@ export interface MineComposerProps {
   countdownSec?: number;
   roundEndsAtSec?: number;
   roundPhaseStage?: RoundPhaseStage;
+  effectiveEntrySlot?: number;
   cluster: string;
   mainnetLocked: boolean;
   mainnetGateNote?: string;
@@ -253,6 +254,7 @@ export function MineComposer({
   countdownSec,
   roundEndsAtSec,
   roundPhaseStage,
+  effectiveEntrySlot,
   cluster,
   mainnetLocked,
   mainnetGateNote,
@@ -368,7 +370,12 @@ export function MineComposer({
     (fallbackPhase
       ? phaseUpper === "COMMIT" && fallbackPhase.phaseSec <= 30
       : roundPhaseStage!.withinCommitLead30s);
-  const effectivePastCutoff = pastCommitCutoff || rolledSessionCutoff;
+  // Mine owns the session lead time used for funding and wallet review.
+  // The standalone Overview composer has no scheduling draft.
+  const effectivePastCutoff =
+    effectiveEntrySlot === undefined
+      ? pastCommitCutoff || rolledSessionCutoff
+      : effectiveEntrySlot > (round?.roundSlot ?? 0);
   const resolvedEndsAtSec =
     typeof roundEndsAtSec === "number" && roundEndsAtSec > 0
       ? roundEndsAtSec
@@ -407,11 +414,8 @@ export function MineComposer({
     new Date(schedEndMs).toDateString();
 
   const liveEntrySlot =
-    round?.roundSlot && round.roundSlot > 0
-      ? effectivePastCutoff
-        ? round.roundSlot + 1
-        : round.roundSlot
-      : 0;
+    effectiveEntrySlot ??
+    (round?.roundSlot ? round.roundSlot + Number(effectivePastCutoff) : 0);
   const targetFirstSlot = liveEntrySlot > 0 ? liveEntrySlot + startOffset : 0;
   const targetLastSlot =
     targetFirstSlot > 0 ? targetFirstSlot + lastSlotOffset : 0;

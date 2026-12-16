@@ -6141,6 +6141,7 @@ function MineNetworkWorkspace({
           claimBadgeCount={claimBadgeCount}
           roundEndsAtSec={effectiveRoundEndsAtSec}
           roundPhaseStage={roundPhaseStage}
+          effectiveEntrySlot={effectiveEntrySlot}
           cluster={cluster}
           mainnetLocked={mainnetLocked}
           mainnetGateNote={status?.mainnetGateNote}
@@ -8112,6 +8113,7 @@ function MineNetworkWorkspace({
           }
           busy={busy}
           results={batchResults}
+          reviewChanged={batchKey !== reviewedBatchKey.current}
         />
       )}
       {automationModalOpen && (

@@ -493,3 +493,50 @@ it("separates engine traffic from the selected wallet and app quota", async () =
   expect(text).toContain("Received 10 (1200 bytes) · Sent 2 (40 bytes)");
   expect(text).toContain("WebSocket billing is unknown.");
 });
+
+import { MineComposer, type MineComposerProps } from "./MineComposer";
+import { resolveRoundPhaseStage } from "./RoundCountdown";
+it.each([
+  ["next", 91, 2738, 2739],
+  ["next", 90, 2739, 2740],
+  ["plus2", 75, 2739, 2741],
+  ["now", 75, 2738, 2738],
+  ["now", 60, 2739, 2739],
+] as const)(
+  "shows the reviewed %s start with %i seconds left",
+  async (startMode, seconds, entrySlot, target) => {
+    const props = {
+      composerTab: "mine",
+      cluster: "devnet",
+      presets: [],
+      amountStr: "0.06",
+      selectedWalletId: "one",
+      weightsBps: [1667, 1667, 1667, 3214, 1785],
+      roundsCount: 1,
+      startMode,
+      round: {
+        roundSlot: 2738,
+        phase: "COMMIT",
+        remainingSec: seconds,
+        source: "rpc",
+      },
+      roundPhaseStage: resolveRoundPhaseStage("COMMIT", seconds),
+      effectiveEntrySlot: entrySlot,
+      funding: {
+        balance: 1000000000n,
+        overhead: 0n,
+        short: 0n,
+        minimum: 60000000n,
+        blocked: false,
+        label: "",
+      },
+    } as unknown as MineComposerProps;
+    const html = await render(createElement(MineComposer, props));
+    expect(
+      html.match(/aria-pressed="true"[^>]*>#[0-9]+<\/button>/g),
+    ).toHaveLength(1);
+    expect(
+      html.match(/aria-pressed="true"[^>]*>#[0-9]+<\/button>/)?.[0],
+    ).toContain("#" + target + "<");
+  },
+);

@@ -887,3 +887,24 @@ it("sums wallet-level lamports over whole funded rounds, including adjusted Tren
     ).toBe(240000000);
   expect(Number(all[2].back)).toBe(2 * Number(members[0].flat?.back));
 });
+
+it("requires a fresh review when the target changes during wallet selection", () => {
+  const html = renderToStaticMarkup(
+    createElement(MineWalletBatch, {
+      core: { request: vi.fn() },
+      wallets,
+      initial: wallets[0].id,
+      amount: "0.06",
+      weights: wide,
+      slots: [2740],
+      consecutive: false,
+      onClose: vi.fn(),
+      onSchedule: vi.fn(),
+      busy: false,
+      results: {},
+      reviewChanged: true,
+    }),
+  );
+  expect(html).toContain("Review expired");
+  expect(html).not.toContain("Schedule 1 wallet");
+});
