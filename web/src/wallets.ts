@@ -433,6 +433,7 @@ export interface WalletsListResponse {
   defaultRpc?: WalletRPCStatus;
   socketReady?: boolean;
   signerPresent?: boolean;
+  miningSignerCompatible?: boolean;
   security?: WalletSecurityPosture;
   auditChainCount?: number;
   auditChainVerified?: boolean;

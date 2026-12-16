@@ -553,6 +553,19 @@ func runMiningPair(t *testing.T, short bool) {
 		if r, err := eng.RunTaskNow(ctx, task.ID, tasks.RunInput{TriggerSource: "scheduler"}); err == nil && r.ActionTaken == "mining_auto_commit" {
 			t.Fatalf("wallet %d spent expired principal in round three", i)
 		}
+		mining, err := s.wenMiningEngine()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := mining.ListEntriesForCluster(ctx, "devnet", plan.Members[i].WalletID, 100)
+		if err != nil || len(rows) == 0 {
+			t.Fatalf("wallet %d history: %v", i, err)
+		}
+		for _, row := range rows {
+			if row.Kind == "commit" && row.MiningTaskID != task.ID {
+				t.Fatalf("wallet %d lost task attribution", i)
+			}
+		}
 		current, err := eng.Store().GetTask(ctx, task.ID)
 		want := uint64(2)
 		if i == 0 {

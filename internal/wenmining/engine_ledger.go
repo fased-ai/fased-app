@@ -95,7 +95,7 @@ func (e *Engine) listEntriesFiltered(ctx context.Context, cluster, walletID stri
 	if !e.fixture {
 		e.recoverMiningReceipts(ctx, strings.TrimSpace(walletID))
 	}
-	query := `SELECT id, wallet_id, cluster, round_slot, kind, selection, strategy_id, amount_sol, amount_sat, amount_btc, tx_signature, status, created_at FROM mining_entries`
+	query := `SELECT id, wallet_id, cluster, round_slot, kind, selection, strategy_id, amount_sol, amount_sat, amount_btc, tx_signature, status, created_at, mining_task_id FROM mining_entries`
 	var clauses []string
 	var args []any
 	if clean := strings.TrimSpace(walletID); clean != "" {
@@ -120,7 +120,7 @@ func (e *Engine) listEntriesFiltered(ctx context.Context, cluster, walletID stri
 	for rows.Next() {
 		var item EntryHistoryItem
 		var sel sql.NullInt64
-		if err := rows.Scan(&item.ID, &item.WalletID, &item.Cluster, &item.RoundSlot, &item.Kind, &sel, &item.StrategyID, &item.AmountSOL, &item.AmountSAT, &item.AmountBTC, &item.TxSignature, &item.Status, &item.CreatedAt); err != nil {
+		if err := rows.Scan(&item.ID, &item.WalletID, &item.Cluster, &item.RoundSlot, &item.Kind, &sel, &item.StrategyID, &item.AmountSOL, &item.AmountSAT, &item.AmountBTC, &item.TxSignature, &item.Status, &item.CreatedAt, &item.MiningTaskID); err != nil {
 			return nil, err
 		}
 		if sel.Valid && sel.Int64 >= 0 && sel.Int64 <= 4 {

@@ -851,10 +851,20 @@ async function completeMineStepUpIfOpen(page: Page) {
   await page.getByRole("button", { name: "Verify & Execute" }).click();
 }
 
-test("Wave B (#mine): Unified wallet popover (1 -> N wallets), slim Limits modal enforcing bounded_auto, and Stake auto-stake switch", async ({
+test.describe("Wallet receipts", () => {
+  test.use({ hasTouch: true });
+  test(
+    "Wave B (#mine): Unified wallet popover (1 -> N wallets), slim Limits modal enforcing bounded_auto, and Stake auto-stake switch",
+    checkWalletReceipts,
+  );
+});
+async function checkWalletReceipts({
   page,
   isMobile,
-}) => {
+}: {
+  page: Page;
+  isMobile: boolean;
+}) {
   test.skip(isMobile, "Desktop wallet popover & stake flow");
   test.setTimeout(90000);
   page.setDefaultTimeout(12000);
@@ -1053,16 +1063,116 @@ test("Wave B (#mine): Unified wallet popover (1 -> N wallets), slim Limits modal
     for (const name of ["Alpha Miner", "Beta Miner"]) {
       await draft.getByLabel(name + " SOL per round").fill("0.06");
     }
-    await expect(draft.getByLabel("Max rounds per wallet")).toHaveValue("2");
-    await expect(draft.getByLabel("Total budget (SOL)")).toHaveValue("0.24");
+    await expect(draft.getByLabel("Scheduled rounds")).toHaveValue("2");
+    await expect(draft.getByLabel("Group principal (SOL)")).toHaveValue("0.24");
     await expect(draft).toContainText("2 wallets · 0.12 SOL per round");
-    await draft.getByLabel("Total budget (SOL)").fill("0.119999999");
+    await draft.getByLabel("Group principal (SOL)").fill("0.119999999");
     await expect(
       draft.getByRole("button", { name: "Create & Activate" }),
     ).toBeDisabled();
     await draft.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(draft).toBeHidden();
 
+    // A receipt arrived during Strategies, with no replayed socket event.
+    // Returning must refresh only the selected wallet, without a page reload.
+    let reads = 0;
+    await page.route("**/mining/portfolio?**", async (route) => {
+      const id = new URL(route.request().url()).searchParams.get("walletId");
+      if (id !== bodyB.wallet.id) return route.continue();
+      const response = await route.fetch();
+      const body = await response.json();
+      reads++;
+      await route.fulfill({
+        response,
+        json: {
+          ...body,
+          claimItems: [
+            {
+              roundSlot: 2668,
+              shardId: 0,
+              page: 0,
+              entryRow: 0,
+              selection: 1,
+              selectionCode: "B",
+              solLamports: "0",
+              satAtoms: "342195534",
+              vestedSatAtoms: "342195534",
+              btcAtoms: "0",
+              solClaimed: true,
+              btcClaimed: true,
+              stakedSol: 0.010002,
+            },
+          ],
+          archivedRounds: [
+            {
+              roundSlot: 2668,
+              start: 1797395400,
+              winningRange: 1,
+              moveBps: -10,
+              stakeSol: 0.06,
+              returnedSol: 0.05521801,
+              entries: 5,
+              exactHits: 1,
+              completePrincipal: true,
+              stakeLamports: "60000000",
+              returnedLamports: "55218010",
+              fallbackPaidLamports: "3407026",
+              rangeStakeLamports: [
+                "10002000",
+                "10002000",
+                "10002000",
+                "19284000",
+                "10710000",
+              ],
+              satAtoms: "342195534",
+              btcAtoms: "0",
+              satAwarded: 0.342195534,
+              btcAwarded: 0,
+            },
+          ],
+        },
+      });
+    });
+    await page
+      .getByRole("navigation", { name: "Mining workspace tabs" })
+      .getByRole("button", { name: "Mine", exact: true })
+      .click();
+    await page.getByRole("tab", { name: /^Rounds/ }).click();
+    await expect.poll(() => reads, { timeout: 3500 }).toBeGreaterThan(0);
+    await expect(
+      page.getByRole("button", { name: "#2668", exact: true }),
+    ).toBeVisible();
+    await expect(
+      page
+        .getByTitle(/Returned 0\.058625036 SOL including 0\.003407026 SOL/)
+        .first(),
+    ).toBeVisible();
+
+    const requests: string[] = [];
+    await page.route("**/mining/claim**", async (route) => {
+      requests.push(route.request().method());
+      await route.abort();
+    });
+    await page.getByRole("button", { name: "Unclaimed", exact: true }).click();
+    await expect(
+      page.getByRole("button", { name: /Claim #2668 · Beta Miner/ }),
+    ).toBeVisible();
+    const reward = page.getByRole("button", {
+      name: /View reward details for #2668/,
+    });
+    for (const action of ["keyboard", "click", "touch"]) {
+      if (action === "keyboard") await reward.press("Enter");
+      else if (action === "click") await reward.click();
+      else await reward.tap();
+      const receipt = page.getByRole("region", { name: "Settled round #2668" });
+      await expect(receipt).toContainText("Beta Miner");
+      await expect(receipt).toContainText("0.019284 SOL");
+      await expect(receipt).toContainText("0.010002 SOL");
+      expect(requests).toEqual([]);
+      await page.getByRole("button", { name: "Live round →" }).click();
+      await expect(receipt).toHaveCount(0);
+    }
+    await page.unroute("**/mining/portfolio?**");
     // Verify Auto-stake claimed WENSAT lives in #mine -> Stake and persists on Beta Miner.
     await page
       .getByRole("navigation", { name: "Mining workspace tabs", exact: true })
@@ -1089,4 +1199,4 @@ test("Wave B (#mine): Unified wallet popover (1 -> N wallets), slim Limits modal
   } finally {
     await rpcStub.close();
   }
-});
+}

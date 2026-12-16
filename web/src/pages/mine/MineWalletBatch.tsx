@@ -260,6 +260,17 @@ export function MineWalletBatch({
         )
       : [];
   const flat = scenarios.find((s) => s.bp === 0);
+  const costs = rows.map((r) => estimates[r.id]);
+  const totalCost = (field: "fees" | "rent") =>
+    costs.every((q) => typeof q === "object")
+      ? formatRetailAmount(
+          costs.reduce(
+            (sum, q) => sum + (typeof q === "object" ? q[field] : 0n),
+            0n,
+          ),
+          9,
+        )
+      : null;
   const locked = busy || Object.keys(results).length > 0;
   const ordered = useMemo(
     () => [...wallets].sort((a, b) => a.name.localeCompare(b.name)),
@@ -367,6 +378,27 @@ export function MineWalletBatch({
             <summary>
               Flat BTC · {flat.back} SOL returned · −{flat.deduction} SOL
             </summary>
+            {rows.map((row) => {
+              const member = combinedScenarios(
+                [row],
+                weights,
+                slots.length,
+                round?.innerBps ?? 5,
+                round?.outerBps ?? 20,
+              ).find((s) => s.bp === 0);
+              return (
+                member && (
+                  <div key={row.id}>
+                    {selected.find((w) => w.id === row.id)?.name} ·{" "}
+                    {member.back} SOL returned · −{member.deduction} SOL
+                  </div>
+                )
+              );
+            })}
+            <div>
+              Estimated fees {totalCost("fees") ?? "—"} SOL · Rent{" "}
+              {totalCost("rent") ?? "—"} SOL
+            </div>
             <OutcomeTable rows={scenarios} />
             <small>
               All {rows.length} wallets across {slots.length} rounds, assuming

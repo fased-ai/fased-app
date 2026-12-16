@@ -1,3 +1,4 @@
+import { MineReadiness } from "./mine/MineExecutionHistory";
 import {
   GroupProgress,
   reviewTaskGroup,
@@ -471,6 +472,9 @@ function MineNetworkWorkspace({
   const [continuation, setContinuation] =
     useState<ReturnType<typeof remainingBatch>>(null);
   const batchRunning = useRef(false);
+  const [signerState, setSignerState] = useState("unknown");
+  const [historyOK, setHistoryOK] = useState(false);
+  const [tasksOK, setTasksOK] = useState(false);
   const [wallets, setWallets] = useState<SolanaWallet[]>([]);
   const [selectedWalletId, setSelectedWalletId] = useState("");
   // An explicit selection belongs to this tab and network. Always validate it
@@ -1237,6 +1241,47 @@ function MineNetworkWorkspace({
   subRouteRef.current = subRoute;
   const portfolioLoadedRef = useRef(false);
   portfolioLoadedRef.current = portfolio !== null;
+  const historyRequest = useRef(0);
+  const receiptsDirty = useRef(false);
+  const previousRoute = useRef(subRoute);
+  const refreshHistory = useCallback(
+    async (walletId: string) => {
+      const request = ++historyRequest.current;
+      const result = await fetchMiningPortfolio(core, cluster, walletId).catch(
+        () => null,
+      );
+      if (
+        request !== historyRequest.current ||
+        selectedWalletIdRef.current !== walletId
+      )
+        return null;
+      if (result?.walletId !== walletId || result.cluster !== cluster) {
+        setHistoryOK(false);
+        return null;
+      }
+      setHistoryOK(true);
+      receiptsDirty.current = false;
+      setPortfolio(result);
+      return result;
+    },
+    [core, cluster],
+  );
+
+  useEffect(
+    () => () => {
+      historyRequest.current++;
+    },
+    [cluster, core],
+  );
+  // Recover missed events on return, including a socket gap during Strategies.
+  useEffect(() => {
+    const changed = previousRoute.current !== subRoute;
+    previousRoute.current = subRoute;
+    const id = selectedWalletIdRef.current;
+    if (changed && id && core.mode === "ready" && subRoute !== "strategies")
+      void refreshHistory(id);
+  }, [subRoute, core.mode, refreshHistory]);
+
   const stakingLoadedRef = useRef(false);
   stakingLoadedRef.current = staking !== null;
   const leaderboardLoadedRef = useRef(false);
@@ -1252,6 +1297,7 @@ function MineNetworkWorkspace({
     setWalletMenuOpen(false);
     setReplacementSource("");
     if (!nextId || nextId === selectedWalletIdRef.current) return;
+    historyRequest.current++;
     selectedWalletIdRef.current = nextId;
     setStatus(null);
     setSelfKeeper(null);
@@ -1350,6 +1396,14 @@ function MineNetworkWorkspace({
           st = await fetchMiningStatus(core, cluster, activeWalletId);
         }
         if (selectedWalletIdRef.current !== reqWalletId) return null;
+        setSignerState(
+          !walletsRes?.socketReady
+            ? "unavailable"
+            : walletsRes.miningSignerCompatible
+              ? "compatible"
+              : "compatibility unverified",
+        );
+        setTasksOK(!!mTasks);
         const hasPasskey = Boolean(walletsRes?.security?.passkeyEnabled);
         setStatus(st);
         setRoundSyncedAtMs(Date.now());
@@ -1434,6 +1488,7 @@ function MineNetworkWorkspace({
           activeSub === "mine" ||
           activeSub === "portfolio" ||
           walletChanged ||
+          receiptsDirty.current ||
           !portfolioLoadedRef.current;
         const wantStaking =
           activeSub === "mine" ||
@@ -1448,9 +1503,7 @@ function MineNetworkWorkspace({
 
         const [pf, stk, lb, mf, sk, sq, lc] = await Promise.all([
           wantPortfolio
-            ? fetchMiningPortfolio(core, cluster, activeWalletId).catch(
-                () => null,
-              )
+            ? refreshHistory(activeWalletId)
             : Promise.resolve(null),
           wantStaking
             ? fetchMiningStaking(core, cluster, activeWalletId).catch(
@@ -1472,13 +1525,6 @@ function MineNetworkWorkspace({
               ),
         ]);
         const stillSameWallet = selectedWalletIdRef.current === activeWalletId;
-        if (
-          pf &&
-          stillSameWallet &&
-          pf.walletId === activeWalletId &&
-          pf.cluster === cluster
-        )
-          setPortfolio(pf);
         if (stk && stillSameWallet) setStaking(stk);
         if (lb) setLeaderboard(lb);
         setManifest(mf);
@@ -1498,6 +1544,10 @@ function MineNetworkWorkspace({
           walletId: activeWalletId,
         };
       } catch (err) {
+        if (selectedWalletIdRef.current !== reqWalletId) return null;
+        setSignerState("unknown");
+        setHistoryOK(false);
+        setTasksOK(false);
         if (cluster === "mainnet-beta") setStatus(null);
         setError(
           err instanceof Error
@@ -1507,7 +1557,7 @@ function MineNetworkWorkspace({
         return null;
       }
     },
-    [core, cluster, t, preferredId, otherCluster],
+    [core, cluster, t, preferredId, otherCluster, refreshHistory],
   );
 
   // Lightweight round-only refresh for phase boundaries (avoids hammering Portfolio/Leaderboard/Staking every 2s).
@@ -1834,7 +1884,17 @@ function MineNetworkWorkspace({
       scheduleReload();
     };
 
-    const unsubMining = streamClient.subscribe("mining", scheduleReload);
+    const unsubMining = streamClient.subscribe("mining", (msg) => {
+      if (msg.event === "receipt.updated") {
+        const network = (msg.payload as { cluster?: string } | undefined)
+          ?.cluster;
+        if (network && network !== cluster) return;
+        // A request started before this durable write can still resolve later.
+        historyRequest.current++;
+        receiptsDirty.current = true;
+      }
+      scheduleReload();
+    });
     const unsubPrice = streamClient.subscribe("mining:price", onPriceTick);
     const unsubTasks = streamClient.subscribe("tasks", onTasksEvent);
     return () => {
@@ -1843,7 +1903,7 @@ function MineNetworkWorkspace({
       unsubPrice();
       unsubTasks();
     };
-  }, [streamClient, core.mode]);
+  }, [streamClient, core.mode, cluster]);
 
   const roundEndsAtRef = useRef<number>(effectiveRoundEndsAtSec);
   roundEndsAtRef.current = effectiveRoundEndsAtSec;
@@ -4192,7 +4252,15 @@ function MineNetworkWorkspace({
       setError(t("Attach a Mining wallet first."));
       return;
     }
-    const slotItems = (portfolio?.claimItems ?? []).filter(
+    if (
+      portfolio?.walletId !== selectedWalletId ||
+      portfolio.cluster !== cluster ||
+      selectedWalletIdRef.current !== selectedWalletId
+    ) {
+      setError(t("Refresh the selected wallet before claiming."));
+      return;
+    }
+    const slotItems = (portfolio.claimItems ?? []).filter(
       (c) => c.roundSlot === slot,
     );
     const tasks: { asset: "sol" | "sat" | "btc"; item: ClaimableRoundItem }[] =
@@ -4224,6 +4292,8 @@ function MineNetworkWorkspace({
       let lastSig: string | undefined;
       try {
         for (let idx = 0; idx < tasks.length; idx++) {
+          if (selectedWalletIdRef.current !== selectedWalletId)
+            throw new Error("Wallet changed. Check remaining claims.");
           const task = tasks[idx];
           setClaimProgress({ current: idx + 1, total: tasks.length });
           const isBtcSolEscape =
@@ -4724,6 +4794,87 @@ function MineNetworkWorkspace({
         taskGroup?.requestId ??
           (autoName.trim() || `Mining · ${activeStrategyId}`),
       );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function pauseMiningMembers(group: string, member?: string) {
+    if (
+      busy ||
+      core.mode !== "ready" ||
+      cluster !== "devnet" ||
+      !group.startsWith("mine_")
+    )
+      return;
+    const rows = miningTasks.filter(
+      (t) =>
+        t.goalDomain === "mining" &&
+        t.swarmGroupId === group &&
+        t.executionBinding.cluster === cluster,
+    );
+    if (!rows.some(taskInScope)) return;
+    const targets = rows.filter(
+      (t) => t.status === "active" && (member === undefined || member === t.id),
+    );
+    if (!targets.length) return;
+    setBusy(true);
+    setError("");
+    try {
+      const active = await listUniversalTasks(core, {
+        goal: "mining",
+        status: "active",
+        limit: 200,
+      });
+      const current = active.filter(
+        (t) =>
+          t.swarmGroupId === group &&
+          t.executionBinding.cluster === cluster &&
+          (member === undefined || member === t.id),
+      );
+      if (
+        active.length >= 200 ||
+        current.length !== targets.length ||
+        !targets.every((t) =>
+          current.some(
+            (a) =>
+              a.id === t.id &&
+              a.executionBinding.walletHandle ===
+                t.executionBinding.walletHandle,
+          ),
+        ) ||
+        !rows.some(taskInScope)
+      ) {
+        await loadState();
+        setError("The active task list changed. Review Tasks before pausing.");
+        return;
+      }
+      const outcome = await Promise.allSettled(
+        targets.map((t) =>
+          pauseUniversalTask(core, t.id, "Paused from Mine Active"),
+        ),
+      );
+      await loadState();
+      const failed = targets.filter((task, i) => {
+        const result = outcome[i];
+        return (
+          result.status === "rejected" ||
+          result.value?.id !== task.id ||
+          result.value.status !== "paused"
+        );
+      });
+      if (failed.length)
+        setError(
+          "Could not confirm pause for " +
+            failed.map((t) => t.name).join(", ") +
+            ". Check Tasks.",
+        );
+      else
+        setNotice(
+          "Paused future entries. Funded rounds continue to settlement.",
+        );
+    } catch {
+      setError("Could not verify active tasks. Check Tasks before retrying.");
     } finally {
       setBusy(false);
     }
@@ -5687,19 +5838,54 @@ function MineNetworkWorkspace({
             />
           )}
           <MineRecordsPanel
+            key={cluster + ":" + selectedWalletId}
+            walletLabel={currentWallet?.name}
             walletStatus={
-              wallets.length > 1 ? (
-                <MineWalletActivity
-                  key={cluster}
-                  entrySlot={round?.roundSlot ?? 0}
-                  core={core}
-                  wallets={wallets}
-                  selected={selectedWalletId}
-                  cluster={cluster}
-                  onSelect={selectMiningWallet}
-                  refresh={JSON.stringify(batchResults)}
-                />
-              ) : null
+              <>
+                {currentWallet && (
+                  <MineReadiness
+                    wallet={currentWallet}
+                    portfolio={portfolio}
+                    round={round}
+                    lifecycle={lifecycle}
+                    keeper={selfKeeper}
+                    signer={signerState}
+                    age={candlesObservedAtMs}
+                    stale={candlesAreStale}
+                    feed={candleFeedMeta.activeFeed}
+                    quota={heliusQuota}
+                    ends={effectiveRoundEndsAtSec ?? 0}
+                    historyOK={
+                      historyOK && portfolio?.walletId === currentWallet.id
+                    }
+                    tasksOK={tasksOK}
+                  />
+                )}
+                {cluster === "devnet" && (
+                  <GroupProgress
+                    compact
+                    tasks={miningTasks}
+                    wallets={wallets}
+                    selected={selectedWalletId}
+                    core={core}
+                    select={selectMiningWallet}
+                    busy={busy}
+                    pause={pauseMiningMembers}
+                  />
+                )}
+                {wallets.length > 1 ? (
+                  <MineWalletActivity
+                    key={cluster}
+                    entrySlot={round?.roundSlot ?? 0}
+                    core={core}
+                    wallets={wallets}
+                    selected={selectedWalletId}
+                    cluster={cluster}
+                    onSelect={selectMiningWallet}
+                    refresh={JSON.stringify(batchResults)}
+                  />
+                ) : null}
+              </>
             }
             onWalletOverview={
               wallets.length > 1 ? () => setOverviewOpen(true) : undefined
@@ -5730,7 +5916,6 @@ function MineNetworkWorkspace({
             cluster={cluster}
             selectedWalletId={selectedWalletId}
             walletOwner={walletOwner}
-            onOpenClaim={() => handleComposerTabChange("claim")}
             onSyncArchive={() => void handleSyncWalletArchive()}
             syncingArchive={syncingArchive}
             onPersistJournalNote={(slot, note, tags) =>
@@ -8285,6 +8470,9 @@ function MineNetworkWorkspace({
             )}
             {taskGroup && groupReview && (
               <TaskGroupFields
+                core={core}
+                weights={autoBucketsBps ?? []}
+                round={round}
                 draft={taskGroup}
                 wallets={wallets}
                 selected={selectedWalletId}

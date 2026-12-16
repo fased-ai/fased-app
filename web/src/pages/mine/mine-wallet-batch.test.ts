@@ -1,6 +1,7 @@
 import {
   GroupBudget,
   reviewTaskGroup,
+  projectedMembers,
   memberSummary,
   taskRoundProgress,
 } from "./MineTaskGroup";
@@ -860,4 +861,29 @@ it("treats group fees and rent as separate exact limits", () => {
     expect(
       reviewTaskGroup({ ...draft, feeLimit: value }, wallets, wide).valid,
     ).toBe(false);
+});
+
+it("sums wallet-level lamports over whole funded rounds, including adjusted Trend Up", () => {
+  const weights = [1667, 1667, 1667, 3214, 1785];
+  const review = reviewTaskGroup(
+    {
+      requestId: "b".repeat(32),
+      maxRounds: "2",
+      amounts: { 0: "0.06", 1: "0.06" },
+      budget: "0.24",
+    },
+    wallets,
+    weights,
+  );
+  const { members, all } = projectedMembers(review, weights, {
+    innerBps: 5,
+    outerBps: 20,
+  });
+  expect(members).toHaveLength(2);
+  expect(all).toHaveLength(5);
+  for (const s of all)
+    expect(
+      Math.round(Number(s.back) * 1e9) + Math.round(Number(s.deduction) * 1e9),
+    ).toBe(240000000);
+  expect(Number(all[2].back)).toBe(2 * Number(members[0].flat?.back));
 });

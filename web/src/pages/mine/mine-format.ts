@@ -146,6 +146,7 @@ export function formatSolHuman(
   const neg = v < 0n;
   const abs = neg ? -v : v;
   const sign = neg ? "−" : "";
+  if (!opts.compact) return sign + formatRetailAmount(abs, 9);
   if (opts.compact) {
     const suff = formatCompactSuffix(abs, 9);
     if (suff) return sign + suff;
@@ -178,6 +179,7 @@ export function formatSatHuman(
   const neg = v < 0n;
   const abs = neg ? -v : v;
   const sign = neg ? "−" : "";
+  if (!opts.compact) return sign + formatRetailAmount(abs, 9);
   if (opts.compact) {
     const suff = formatCompactSuffix(abs, 9);
     if (suff) return sign + suff;
@@ -209,12 +211,7 @@ export function formatBtcHuman(
   const neg = v < 0n;
   const abs = neg ? -v : v;
   const sign = neg ? "−" : "";
-  if (abs < 100_000n) {
-    const sub = formatSubscriptSmall(abs, 8, 2);
-    if (sub) return sign + sub;
-  }
-  const dp = abs >= 100_000_000n ? 2 : abs >= 1_000_000n ? 3 : 4;
-  return sign + (formatFixedHuman(abs.toString(), 8, dp) ?? "0");
+  return sign + formatRetailAmount(abs, 8);
 }
 
 export function formatBtcFloat(btc: number | null | undefined): string {

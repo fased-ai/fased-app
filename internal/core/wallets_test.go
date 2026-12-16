@@ -658,15 +658,16 @@ func TestWalletsListFastAnchorAndAuditVerifyEndpoint(t *testing.T) {
 			t.Fatalf("GET /wallets iter %d: %d %s", i, resp.StatusCode, raw)
 		}
 		var out struct {
-			Count              int  `json:"count"`
-			SocketReady        bool `json:"socketReady"`
-			AuditChainCount    int  `json:"auditChainCount"`
-			AuditChainVerified bool `json:"auditChainVerified"`
+			Count                  int  `json:"count"`
+			SocketReady            bool `json:"socketReady"`
+			MiningSignerCompatible bool `json:"miningSignerCompatible"`
+			AuditChainCount        int  `json:"auditChainCount"`
+			AuditChainVerified     bool `json:"auditChainVerified"`
 		}
 		if uErr := json.Unmarshal(raw, &out); uErr != nil {
 			t.Fatalf("unmarshal GET /wallets: %v", uErr)
 		}
-		if out.Count != 20 || !out.SocketReady || !out.AuditChainVerified || out.AuditChainCount < 20 {
+		if out.Count != 20 || !out.MiningSignerCompatible || !out.SocketReady || !out.AuditChainVerified || out.AuditChainCount < 20 {
 			t.Fatalf("unexpected GET /wallets response: %+v", out)
 		}
 	}

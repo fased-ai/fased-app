@@ -688,3 +688,59 @@
   border-radius: 4px;
   max-width: 100%;
 }
+
+.mine-history-tools,
+.mine-member-line,
+.mine-projection-grid {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mine-history-tools,
+.mine-trace,
+.mine-member-line,
+.mine-projection-grid > div {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--wt-border);
+  color: var(--wt-text);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.mine-history-tools {
+  position: sticky;
+  left: 0;
+}
+.mine-trace summary,
+.mine-projection summary {
+  cursor: pointer;
+}
+.mine-trace p {
+  margin: 6px 0;
+  color: var(--wt-muted);
+}
+.mine-member-line > :first-child,
+.mine-projection-grid > div {
+  flex: 1 1 170px;
+  min-width: 0;
+}
+.mine-history-tools input,
+.mine-log-search,
+.mine-trace select {
+  background: transparent;
+  color: var(--wt-text);
+  border: 1px solid var(--wt-border);
+  padding: 5px 8px;
+  border-radius: 5px;
+  max-width: 100%;
+}
+.mine-history-tools input,
+.mine-log-search {
+  width: 100px;
+}
+.mine-projection {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}

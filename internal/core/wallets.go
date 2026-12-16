@@ -621,16 +621,17 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			auditVerified = sec.AuditAnchorValid
 		}
 		writeJSON(w, 200, map[string]any{
-			"wallets":             list,
-			"count":               len(list),
-			"defaultRpc":          defRPC,
-			"socketReady":         sockReady,
-			"signerPresent":       true,
-			"security":            sec,
-			"auditChainCount":     auditCount,
-			"auditChainVerified":  auditVerified,
-			"ownerPasswordSet":    ownerPasswordSet,
-			"rawKeyExportAllowed": h.localRawKeyExportAllowed(r),
+			"wallets":                list,
+			"count":                  len(list),
+			"defaultRpc":             defRPC,
+			"socketReady":            sockReady,
+			"signerPresent":          true,
+			"miningSignerCompatible": secErr == nil && sec.MiningCompatibility.Check() == nil,
+			"security":               sec,
+			"auditChainCount":        auditCount,
+			"auditChainVerified":     auditVerified,
+			"ownerPasswordSet":       ownerPasswordSet,
+			"rawKeyExportAllowed":    h.localRawKeyExportAllowed(r),
 		})
 
 	case rel == "audit/verify":

@@ -1,3 +1,5 @@
+import { executionGroups } from "./MineExecutionHistory";
+import { formatBtcHuman, formatSolHuman, formatSatHuman } from "./mine-format";
 import { createElement } from "react";
 import { expect, it, vi } from "vitest";
 vi.mock("../../components/ShellFooterVersion", () => ({
@@ -304,4 +306,42 @@ it("distinguishes no position from an unavailable wallet read", async () => {
   expect(unknown).toContain("Active stake</dt><dd>Pending");
   expect(unknown).toContain("Staking claimable</dt><dd>Pending");
   expect(unknown).not.toContain("1.3 SOL");
+});
+
+it("keeps journal attribution within a wallet, network, task and round", () => {
+  const h = {
+    id: "a",
+    roundSlot: 2668,
+    kind: "commit",
+    amountSol: 0.010002,
+    status: "confirmed",
+    walletId: "one",
+    cluster: "devnet",
+    miningTaskId: "t",
+    strategyId: "trend-up",
+  };
+  const rows = executionGroups({
+    walletId: "one",
+    cluster: "devnet",
+    history: [
+      h,
+      { ...h, status: "failed", id: "b" },
+      { ...h, status: "broadcasting", id: "c" },
+      { ...h, walletId: "two" },
+      { ...h, cluster: "mainnet-beta" },
+      { ...h, kind: "claim" },
+      { ...h, miningTaskId: "other" },
+      { ...h, roundSlot: 2669 },
+    ],
+  } as unknown as PortfolioResponse);
+  expect(rows).toHaveLength(3);
+  expect(rows.find((r) => r.task === "t" && r.round === 2668)).toMatchObject({
+    confirmed: 10002000n,
+    failed: 1,
+    pending: 1,
+    legs: 1,
+  });
+  expect(formatSolHuman(10002000n)).toBe("0.010002");
+  expect(formatBtcHuman(1n)).toBe("0.00000001");
+  expect(formatSatHuman(342195534n)).toBe("0.342195534");
 });

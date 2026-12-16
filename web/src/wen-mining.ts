@@ -464,6 +464,7 @@ export interface ClaimableRoundItem {
 }
 
 export interface EntryHistoryItem {
+  miningTaskId?: string;
   id: string;
   walletId: string;
   cluster: string;
