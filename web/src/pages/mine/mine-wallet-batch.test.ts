@@ -24,6 +24,7 @@ import {
   sessionExecutionStatus,
   checkWalletBatch,
   sessionPolicyHash,
+  sessionWalletBinding,
   planWallets,
   reviewedBatchWeights,
 } from "./MineWalletBatch";
@@ -907,4 +908,44 @@ it("requires a fresh review when the target changes during wallet selection", ()
   );
   expect(html).toContain("Review expired");
   expect(html).not.toContain("Schedule 1 wallet");
+});
+
+it("binds Overview, single and batch sessions to the selected wallet without promoting its policy", () => {
+  const w = wallets[0];
+  const enabled = {
+    ...w,
+    handle: "handle",
+    policy: {
+      ...w.policy,
+      mining: {
+        ...w.policy.mining!,
+        allowPasswordlessSessions: true,
+        autoClaim: false,
+      },
+    },
+  };
+  expect(sessionWalletBinding(enabled, "devnet")).toEqual({
+    walletId: w.id,
+    walletHandle: "handle",
+    cluster: "devnet",
+    sessionPolicyHash: "v1",
+    autoClaim: false,
+  });
+  expect(
+    sessionWalletBinding(wallets[1], "devnet").sessionPolicyHash,
+  ).toBeUndefined();
+  for (const wrong of [
+    undefined,
+    { ...enabled, rpc: { ...enabled.rpc!, cluster: "mainnet-beta" } },
+    { ...enabled, rpc: { ...enabled.rpc!, configured: false } },
+    { ...enabled, policy: { ...enabled.policy, mining: undefined } },
+    { ...enabled, policy: { ...enabled.policy, frozen: true } },
+    { ...enabled, policy: { ...enabled.policy, draining: true } },
+    { ...enabled, policy: { ...enabled.policy, archived: true } },
+  ]) {
+    expect(() => sessionWalletBinding(wrong, "devnet")).toThrow(
+      /wallet changed/,
+    );
+  }
+  expect(() => sessionWalletBinding(enabled, "mainnet-beta")).toThrow();
 });

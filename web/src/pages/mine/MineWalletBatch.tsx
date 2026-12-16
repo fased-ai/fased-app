@@ -19,6 +19,7 @@ import { listWallets } from "../../wallets";
 import { listUniversalTasks } from "../../tasks";
 import { networkWallets } from "./mine-network";
 import {
+  filterRoleMiningWallets,
   fetchMiningPortfolio,
   fetchMiningStatus,
   miningTaskScope,
@@ -48,6 +49,30 @@ export function sessionPolicyHash(
     !p.archived
     ? p.policyHash || undefined
     : undefined;
+}
+
+// A missing grant must never become an automatic session on a different wallet.
+export function sessionWalletBinding(
+  w: SolanaWallet | undefined,
+  cluster: string,
+) {
+  if (
+    !w ||
+    !w.id ||
+    !cluster ||
+    !filterRoleMiningWallets([w], cluster).length ||
+    w.policy?.mining?.cluster !== cluster ||
+    w.policy.frozen ||
+    w.policy.draining
+  )
+    throw Error("Mining wallet changed. Review the wallet and network again.");
+  return {
+    walletId: w.id,
+    walletHandle: w.handle,
+    cluster,
+    sessionPolicyHash: sessionPolicyHash(w, cluster),
+    autoClaim: !!w.policy.mining.autoClaim,
+  };
 }
 
 export type BatchMember = {

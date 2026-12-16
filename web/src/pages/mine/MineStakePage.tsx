@@ -1,3 +1,4 @@
+import type { ClaimMode } from "./mine-claim-state";
 import { MineAccounting } from "./MineAccounting";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Dialog } from "../../components/shared";
@@ -306,6 +307,7 @@ export function computeStakingYieldSummary({
 }
 
 export interface MineStakePageProps {
+  claimMode?: ClaimMode;
   portfolio?: PortfolioResponse | null;
   staking: StakingOverviewResponse | null;
   fcodState?: FcodStakingState | null;
@@ -352,6 +354,7 @@ export function MineStakePage({
   mainnetLocked,
   busy,
   error = "",
+  claimMode = "manual",
   unclaimedSatAtoms = 0n,
   onClaimAndStake,
   onStake,
@@ -1465,7 +1468,14 @@ export function MineStakePage({
                   <small>BTC</small>
                 </strong>
               </div>
-              {hasWallet && (
+              {hasWallet && claimMode !== "manual" && canClaimBtc && (
+                <span role="status">
+                  {claimMode === "confirming"
+                    ? "Claim confirming…"
+                    : "Auto-claim on"}
+                </span>
+              )}
+              {hasWallet && claimMode === "manual" && (
                 <button
                   type="button"
                   className={
@@ -2137,6 +2147,7 @@ export function MineStakePage({
                 {hasWallet &&
                   mode === "stake" &&
                   portfolio &&
+                  claimMode === "manual" &&
                   unclaimedSatAtoms >= minStakeAtoms &&
                   !projection.stakeBlocked &&
                   onClaimAndStake && (

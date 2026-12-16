@@ -532,6 +532,14 @@ it.each([
       },
     } as unknown as MineComposerProps;
     const html = await render(createElement(MineComposer, props));
+    // Every choice must show the slot that selecting that mode would submit.
+    const first = seconds <= 60 ? 2739 : 2738;
+    const scheduled = seconds <= 90 ? 2739 : 2738;
+    expect(
+      [...html.matchAll(/title="Start entering at #(\d+)"/g)].map((m) =>
+        Number(m[1]),
+      ),
+    ).toEqual([first, scheduled + 1, scheduled + 2]);
     expect(
       html.match(/aria-pressed="true"[^>]*>#[0-9]+<\/button>/g),
     ).toHaveLength(1);
@@ -601,5 +609,40 @@ it.each([
       expect(html).not.toContain(">Claimable<");
       expect(html).not.toContain(">Claim all<");
     }
+  },
+);
+
+it.each(["manual", "automatic", "confirming"] as const)(
+  "keeps Stake BTC actions consistent for %s mining",
+  async (claimMode) => {
+    const html = await render(
+      createElement(MineStakePage, {
+        claimMode,
+        selectedWalletId: "one",
+        cluster: "devnet",
+        portfolio: portfolioFor("one"),
+        staking: {
+          walletId: "one",
+          cluster: "devnet",
+          phase: 1,
+          userActiveSatAtoms: "1000000000",
+          userPendingSatAtoms: "0",
+          walletSatAtoms: "42000000",
+          claimableBtcAtoms: "42",
+        } as StakingOverviewResponse,
+        activeAsset: "wensat",
+        busy: false,
+        mainnetLocked: false,
+        onStake: vi.fn(),
+        onUnstake: vi.fn(),
+        onActivate: vi.fn(),
+        onClaimBtc: vi.fn(),
+      }),
+    );
+    expect(html.includes(">Claim BTC<")).toBe(claimMode === "manual");
+    if (claimMode !== "manual")
+      expect(html).toContain(
+        claimMode === "automatic" ? "Auto-claim on" : "Claim confirming…",
+      );
   },
 );

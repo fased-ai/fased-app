@@ -1,6 +1,12 @@
 import { it, expect } from "vitest";
 import type { EntryHistoryItem, SelfKeeperStatus } from "../../wen-mining";
-import { miningClaimMode, autoClaimAssets } from "./mine-claim-state";
+import type { SolanaWallet } from "../../wallets";
+import type { PortfolioResponse } from "../../wen-mining";
+import {
+  miningClaimMode,
+  autoClaimAssets,
+  walletClaimMode,
+} from "./mine-claim-state";
 const healthy = {
   running: true,
   lastSweepAt: 100,
@@ -50,4 +56,37 @@ it("attributes confirmed automatic claims to the specific wallet and round only"
     { txSignature: "" },
   ])
     expect(label({ ...entry, ...patch })).toBe("");
+});
+
+it("uses the same signed wallet and current reads across Overview, Stake and Mine", () => {
+  const w = {
+    id: "A",
+    role: "mining",
+    custody: "native_signer",
+    rpc: { configured: true, cluster: "devnet" },
+    policy: { mining: { autoClaim: true, cluster: "devnet" } },
+  } as SolanaWallet;
+  const p = {
+    walletId: "A",
+    cluster: "devnet",
+    history: [entry],
+  } as PortfolioResponse;
+  const mode = (wallet: SolanaWallet, portfolio = p, ready = true) =>
+    walletClaimMode(wallet, portfolio, "A", "devnet", ready, healthy, 105);
+  expect(mode(w)).toBe("automatic");
+  expect(mode(w, p, false)).toBe("manual");
+  expect(mode({ ...w, id: "B" })).toBe("manual");
+  expect(mode(w, { ...p, cluster: "mainnet-beta" })).toBe("manual");
+  expect(
+    mode({
+      ...w,
+      policy: {
+        ...w.policy,
+        mining: { ...w.policy.mining!, autoClaim: false },
+      },
+    }),
+  ).toBe("manual");
+  expect(
+    mode(w, { ...p, history: [{ ...entry, status: "unknown" }] }, false),
+  ).toBe("confirming");
 });

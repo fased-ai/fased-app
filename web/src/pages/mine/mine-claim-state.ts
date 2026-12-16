@@ -1,4 +1,9 @@
-import type { EntryHistoryItem, SelfKeeperStatus } from "../../wen-mining";
+import type { SolanaWallet } from "../../wallets";
+import type {
+  EntryHistoryItem,
+  PortfolioResponse,
+  SelfKeeperStatus,
+} from "../../wen-mining";
 
 export type ClaimMode = "manual" | "automatic" | "confirming";
 
@@ -60,4 +65,37 @@ export function autoClaimAssets(
       assets.add("BTC");
   }
   return [...assets].join(" · ");
+}
+
+export function walletClaimMode(
+  wallet: SolanaWallet | null | undefined,
+  portfolio: PortfolioResponse | null,
+  walletId: string,
+  cluster: string,
+  signerReady: boolean,
+  keeper: SelfKeeperStatus | null,
+  now: number,
+): ClaimMode {
+  const bound =
+    portfolio?.walletId === walletId && portfolio.cluster === cluster;
+  return miningClaimMode(
+    bound ? (portfolio.history ?? []) : [],
+    walletId,
+    cluster,
+    bound &&
+      signerReady &&
+      wallet?.id === walletId &&
+      wallet.role === "mining" &&
+      wallet.custody === "native_signer" &&
+      !!wallet.rpc?.configured &&
+      (wallet.rpc.cluster === "mainnet"
+        ? "mainnet-beta"
+        : wallet.rpc.cluster) === cluster &&
+      !!wallet.policy.mining?.autoClaim &&
+      wallet.policy.mining.cluster === cluster &&
+      !wallet.policy.frozen &&
+      !wallet.policy.archived,
+    keeper,
+    now,
+  );
 }

@@ -16,10 +16,10 @@ import {
   MineWalletActivity,
   MineWalletBatch,
   remainingBatch,
-  sessionPolicyHash,
+  sessionWalletBinding,
   type BatchMember,
 } from "./mine/MineWalletBatch";
-import { miningClaimMode } from "./mine/mine-claim-state";
+import { walletClaimMode } from "./mine/mine-claim-state";
 import { claimSummary, verifiedArchives } from "./mine/mine-round-history";
 import { MineOutcome } from "./mine/MineOutcome";
 import {
@@ -212,6 +212,7 @@ import {
   resolveEffectiveEndsAtSec,
   RoundCountdown,
   useRoundPhaseStage,
+  entryBaseSlot,
 } from "./mine/RoundCountdown";
 import {
   MineActiveSessionsStrip,
@@ -1191,19 +1192,11 @@ function MineNetworkWorkspace({
     selectedSlotOffsets.some((o) => o > 0);
   const isScheduledOrMulti =
     roundsCount > 1 || scheduleDraft.startMode !== "now" || hasChooseOffset;
-  const effectiveEntrySlot = useMemo(() => {
-    const cur = status?.round?.roundSlot ?? 0;
-    if (cur <= 0) return 0;
-    const pastCutoff = roundPhaseStage.pastCommitCutoff;
-    const rolledLead =
-      isScheduledOrMulti && roundPhaseStage.withinCommitLead30s;
-    return pastCutoff || rolledLead ? cur + 1 : cur;
-  }, [
-    status?.round?.roundSlot,
-    roundPhaseStage.pastCommitCutoff,
-    roundPhaseStage.withinCommitLead30s,
+  const effectiveEntrySlot = entryBaseSlot(
+    status?.round?.roundSlot ?? 0,
+    roundPhaseStage,
     isScheduledOrMulti,
-  ]);
+  );
 
   const plannedSlots = useMemo(() => {
     if (effectiveEntrySlot <= 0) return [];
@@ -2187,17 +2180,12 @@ function MineNetworkWorkspace({
     subRoute,
   ]);
 
-  const claimMode = miningClaimMode(
-    portfolio?.history ?? [],
+  const claimMode = walletClaimMode(
+    currentWallet,
+    portfolio,
     selectedWalletId,
     cluster,
-    !!currentWallet?.policy.mining?.autoClaim &&
-      currentWallet.policy.mining.cluster === cluster &&
-      !currentWallet.policy.frozen &&
-      !currentWallet.policy.archived &&
-      signerState === "compatible" &&
-      portfolio?.walletId === selectedWalletId &&
-      portfolio.cluster === cluster,
+    signerState === "compatible",
     selfKeeper,
     Math.floor(Date.now() / 1000),
   );
@@ -2925,14 +2913,12 @@ function MineNetworkWorkspace({
           selectedWalletIdRef.current !== selectedWalletId
         )
           throw Error("Wallet or round changed. Review again.");
+        const binding = sessionWalletBinding(w, cluster);
         submitting = true;
         const created = await createMiningSession(
           core,
           {
-            walletId: w.id,
-            walletHandle: w.handle,
-            sessionPolicyHash: sessionPolicyHash(w, cluster),
-            cluster,
+            ...binding,
             mode: "auto",
             strategyId: strategy,
             strategyVersion: savedStrategies.find((v) => v.id === strategy)
@@ -2944,7 +2930,6 @@ function MineNetworkWorkspace({
             perRoundSol: Number(target.perRound) / 1e9,
             depositSol: Number(target.deposit) / 1e9,
             rollingBudget: scheduleDraft.rollingBudget,
-            autoClaim: !!w.policy.mining?.autoClaim,
             curve: weightsBpsToCurve80(batchWeights),
           },
           i === index ? token : undefined,
@@ -3114,10 +3099,7 @@ function MineNetworkWorkspace({
         const created = await createMiningSession(
           core,
           {
-            walletId: selectedWalletId,
-            walletHandle: wallet?.handle ?? "",
-            sessionPolicyHash: sessionPolicyHash(wallet, cluster),
-            cluster,
+            ...sessionWalletBinding(wallet, cluster),
             strategyId: presetId,
             strategyVersion: savedStrategies.find((v) => v.id === presetId)
               ?.updatedAt,
@@ -3130,7 +3112,6 @@ function MineNetworkWorkspace({
             perRoundSol: perRound,
             depositSol: parsedAmount,
             rollingBudget: scheduleDraft.rollingBudget,
-            autoClaim: true,
             stopOnReversal: false,
             curve: weightsBpsToCurve80(weightsBps),
           },
@@ -4069,7 +4050,7 @@ function MineNetworkWorkspace({
             maxSolPerRoundLamports: perRoundLamports,
             maxDailySolLamports: dailyLamports,
             allowedStrategies: presets.map((p) => p.id),
-            autoClaim: true,
+            autoClaim: activeWallet?.policy.mining?.autoClaim ?? true,
             allowPasswordlessSessions:
               cluster === "devnet" &&
               activeWallet?.policy.mining?.allowPasswordlessSessions,
@@ -4139,7 +4120,7 @@ function MineNetworkWorkspace({
             allowedStrategies: mp?.allowedStrategies?.length
               ? mp.allowedStrategies
               : presets.map((p) => p.id),
-            autoClaim: true,
+            autoClaim: mp?.autoClaim ?? true,
             autoStakeWensat: next,
             allowPasswordlessSessions:
               cluster === "devnet" && mp?.allowPasswordlessSessions,
@@ -4621,7 +4602,7 @@ function MineNetworkWorkspace({
           perRoundSol: perRound,
           depositSol,
           rollingBudget: true,
-          autoClaim: true,
+          autoClaim: !!wallet?.policy.mining?.autoClaim,
           stopOnReversal: false,
           curve: weightsBpsToCurve80(liveWeightsBps),
           pipeline: pipeline as unknown as Record<string, unknown>,
@@ -5742,13 +5723,8 @@ function MineNetworkWorkspace({
   );
   const mobileTargetInfo = useMemo(() => {
     const curSlot = round?.roundSlot ?? 0;
-    const offset =
-      scheduleDraft.startMode === "now"
-        ? 0
-        : scheduleDraft.startMode === "next"
-          ? 1
-          : 2;
-    const firstSlot = curSlot > 0 ? curSlot + offset : 0;
+    const firstSlot = plannedSlots[0] ?? effectiveEntrySlot;
+    const offset = Math.max(0, firstSlot - curSlot);
     const lastSlot =
       plannedSlots.length > 0
         ? plannedSlots[plannedSlots.length - 1]
@@ -5774,7 +5750,7 @@ function MineNetworkWorkspace({
   }, [
     round?.roundSlot,
     round?.endsAt,
-    scheduleDraft.startMode,
+    effectiveEntrySlot,
     plannedSlots,
     roundsCount,
   ]);
@@ -6075,6 +6051,7 @@ function MineNetworkWorkspace({
           roundsCount={roundsCount}
           schedulePatternLabel={schedulePatternLabel}
           isCustomSchedule={isCustomSchedule}
+          scheduledNow={roundsCount > 1 || hasChooseOffset}
           selectedSlotOffsets={selectedSlotOffsets}
           startMode={scheduleDraft.startMode}
           onStartModeChange={(m) =>
@@ -6206,6 +6183,7 @@ function MineNetworkWorkspace({
           fallback={<div className="mine-subpage-loading">Loading…</div>}
         >
           <MineStakePage
+            claimMode={claimMode}
             portfolio={portfolio}
             staking={staking}
             fcodState={fcodState}
@@ -7420,6 +7398,7 @@ function MineNetworkWorkspace({
             fallback={<div className="mine-subpage-loading">Loading…</div>}
           >
             <MineStakePage
+              claimMode={claimMode}
               portfolio={portfolio}
               staking={staking}
               fcodState={fcodState}
