@@ -311,6 +311,7 @@ func (e *Engine) callSolanaRPCForCluster(ctx context.Context, cluster, method st
 				e.onRPCUsage(rpcHost, method, cost)
 			}
 		}
+		e.traffic.record(custody.DirectMiningUsage(rawRPC, cost, attempt > 0))
 		resp, err := e.httpClient.Do(req)
 		if err != nil {
 			if ctx.Err() != nil {

@@ -54,6 +54,18 @@ func isRateLimitError(err error) bool {
 	return errors.As(err, &rl)
 }
 
+// DirectMiningUsage uses the same provider classification as the signer.
+func DirectMiningUsage(rawURL string, credits int64, retry bool) MiningRPCUsage {
+	u := MiningRPCUsage{Credits: credits, Attempts: 1, BreakdownKnown: true}
+	if isHeliusRPCHost(rawURL) {
+		u.HeliusCredits, u.HeliusAttempts = credits, 1
+	}
+	if retry {
+		u.Retries = 1
+	}
+	return u
+}
+
 // ClassifyHeliusCredits estimates the methods used by Fased. Standard and
 // historical RPCs (including signature history) cost one credit per request.
 // https://www.helius.dev/docs/billing/credits
@@ -191,6 +203,8 @@ func newRPCRuntime(onUsage RPCUsageFunc, checkQuota RPCQuotaCheckFunc) *rpcRunti
 // Only counters cross the signer socket, never provider credentials.
 type MiningRPCUsage struct {
 	Credits, HeliusCredits, Attempts int64
+	HeliusAttempts, Retries          int64
+	BreakdownKnown                   bool
 }
 
 // MiningRPCBudget keeps method weights independent of request rate. Zero is uncapped.
@@ -214,12 +228,14 @@ func miningGate(ctx context.Context) MiningRPCGate {
 type rpcCtxKey struct{}
 
 type rpcMeterScope struct {
-	limit        int64
-	attemptLimit int64
-	rt           *rpcRuntime
-	credits      atomic.Int64
-	helius       atomic.Int64
-	attempts     atomic.Int64
+	limit          int64
+	attemptLimit   int64
+	rt             *rpcRuntime
+	credits        atomic.Int64
+	helius         atomic.Int64
+	attempts       atomic.Int64
+	heliusAttempts atomic.Int64
+	retries        atomic.Int64
 }
 
 func withRPCRuntime(ctx context.Context, rt *rpcRuntime) (context.Context, *rpcMeterScope) {
@@ -520,6 +536,7 @@ func recordRPCUsageFromContext(ctx context.Context, rpcURL, method string, param
 	host := sanitizedRPCHostOnly(rpcURL)
 	if isHeliusRPCHost(rpcURL) {
 		sc.helius.Add(credits)
+		sc.heliusAttempts.Add(1)
 	}
 	if miningGate(ctx) == nil && sc.rt != nil && sc.rt.onUsage != nil {
 		sc.rt.onUsage(host, method, credits)

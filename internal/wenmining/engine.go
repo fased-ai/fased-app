@@ -36,6 +36,7 @@ const postWriteFloorTTLSec = int64(15)
 // Engine manages WEN mining round telemetry, streak history, local/managed sessions,
 // staking, saved strategies, candles, autonomous Self-Keeper, and Custody RoleMining execution.
 type Engine struct {
+	traffic              trafficMeter
 	sweepCursor          uint64 // protected by keeperSweepMu
 	dir                  string
 	db                   *sql.DB
@@ -529,7 +530,6 @@ CREATE TABLE IF NOT EXISTS mining_settings (
 		requireActivation:    cfg.RequireActivation,
 		defaultDevnetProfile: defaultProfile,
 		priceRecorder:        pr,
-		miningRPCGate:        cfg.MiningRPCGate,
 		onRPCUsage:           cfg.OnRPCUsage,
 		checkRPCQuota:        cfg.CheckRPCQuota,
 		resolveSolanaRPC:     cfg.ResolveSolanaRPC,
@@ -570,6 +570,8 @@ CREATE TABLE IF NOT EXISTS mining_settings (
 		settingsCache:        make(map[string]string),
 		subs:                 make(map[chan MiningEvent]struct{}),
 	}
+	eng.traffic.counts.Since = nowFn().Unix()
+	eng.miningRPCGate = eng.traffic.observeSigner(cfg.MiningRPCGate)
 	eng.bgSyncCtx, eng.bgSyncCancel = context.WithCancel(context.Background())
 	initEnabled := !cfg.RequireActivation
 	if cfg.RequireActivation && !cfg.FixtureMode {

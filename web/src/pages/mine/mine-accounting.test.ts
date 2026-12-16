@@ -1,5 +1,5 @@
 import { formatSolChip, parseDecimalToLamports } from "./mine-format";
-import { executionGroups } from "./MineExecutionHistory";
+import { executionGroups, MineReadiness } from "./MineExecutionHistory";
 import { formatBtcHuman, formatSolHuman, formatSatHuman } from "./mine-format";
 import { createElement } from "react";
 import { expect, it, vi } from "vitest";
@@ -58,6 +58,7 @@ import { UIProvider } from "../../ui-preferences";
 import type { ReactElement } from "react";
 import type {
   ExecutionReceipt,
+  SelfKeeperStatus,
   RoundTelemetry,
   StakingOverviewResponse,
 } from "../../wen-mining";
@@ -450,4 +451,44 @@ it("only stakes a fresh same-wallet balance increase up to the vested claim", ()
     expect(newlyClaimedStake(before, other, 2000000000n)).toBe(0n);
   expect(newlyClaimedStake(before, after, 2000000000n)).toBe(1111111111n);
   expect(newlyClaimedStake(before, after, 1000000000n)).toBe(1000000000n);
+});
+
+it("separates engine traffic from the selected wallet and app quota", async () => {
+  const html = await render(
+    createElement(MineReadiness, {
+      wallet: { id: "two", name: "Second" } as SolanaWallet,
+      portfolio: null,
+      signer: "ready",
+      age: null,
+      stale: false,
+      feed: "",
+      ends: 0,
+      historyOK: false,
+      tasksOK: true,
+      quota: { creditsToday: 200 },
+      keeper: {
+        traffic: {
+          since: 1797369000,
+          attempts: 30,
+          heliusAttempts: 19,
+          unattributed: 4,
+          retries: 3,
+          credits: 48,
+          heliusCredits: 37,
+          wsIn: 10,
+          wsBytesIn: 1200,
+          wsOut: 2,
+          wsBytesOut: 40,
+        },
+      } as SelfKeeperStatus,
+    }),
+  );
+  const text = html.replace(/<[^>]+>/g, "").replace(/\s+/g, " ");
+  expect(text).toContain("All mining wallets · 30 RPC attempts");
+  expect(text).toContain(
+    "Helius 19 · Other providers 7 · Unknown provider 4 · 3 recorded retries",
+  );
+  expect(text).toContain("Estimated credits 48 · Helius 37 · Other 11");
+  expect(text).toContain("Received 10 (1200 bytes) · Sent 2 (40 bytes)");
+  expect(text).toContain("WebSocket billing is unknown.");
 });

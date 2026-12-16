@@ -916,6 +916,8 @@ type ManifestStatus struct {
 
 // SelfKeeperStatus reports live state for Fased's autonomous personal WEN mining Self-Keeper.
 type SelfKeeperStatus struct {
+	Traffic MiningTraffic `json:"traffic"`
+
 	Running                 bool   `json:"running"`
 	Cluster                 string `json:"cluster"`
 	WalletID                string `json:"walletId,omitempty"`

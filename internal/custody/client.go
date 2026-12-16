@@ -232,6 +232,12 @@ func (c *SocketClient) do(ctx context.Context, method, path string, reqBody, out
 			}
 			if finish != nil {
 				usage = MiningRPCUsage{Credits: cr, HeliusCredits: helius, Attempts: attempts}
+				// Optional diagnostics from newer signers never alter quota accounting.
+				h, hErr := strconv.ParseInt(resp.Header.Get("X-Fased-RPC-Helius-Attempts"), 10, 64)
+				retries, rErr := strconv.ParseInt(resp.Header.Get("X-Fased-RPC-Retries"), 10, 64)
+				if hErr == nil && rErr == nil && h >= 0 && h <= attempts && h <= helius && attempts-h <= cr-helius && retries >= 0 && retries < attempts {
+					usage.HeliusAttempts, usage.Retries, usage.BreakdownKnown = h, retries, true
+				}
 			} else if fn != nil {
 				if helius > 0 {
 					fn("https://helius-rpc.com", path, helius)

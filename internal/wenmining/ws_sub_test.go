@@ -145,6 +145,10 @@ func TestAccountSubscribeInvalidatesRPCCache(t *testing.T) {
 	if !stillCached || cur.fetchedAt != 0 {
 		t.Fatalf("expected accountNotification to expire devnet globalCache in-place (exists=%v fetchedAt=%d)", stillCached, cur.fetchedAt)
 	}
+	stats := eng.traffic.snapshot()
+	if stats.WSIn != 3 || stats.WSOut != 2 || stats.WSBytesIn == 0 || stats.WSBytesOut == 0 {
+		t.Fatalf("socket traffic: %+v", stats)
+	}
 	if subCount.Load() != 2 {
 		t.Fatalf("expected 2 accountSubscribe calls, got %d", subCount.Load())
 	}
@@ -331,6 +335,10 @@ func TestMiningReadRetryOnDisconnect(t *testing.T) {
 		e.onRPCUsage = func(string, string, int64) { charges++ }
 		res, err := e.callSolanaRPC(t.Context(), method, []any{})
 		if method == "getMultipleAccounts" {
+			stats := e.traffic.snapshot()
+			if stats.Attempts != 2 || stats.Retries != 1 || stats.HeliusAttempts != 0 || stats.Credits != 2 {
+				t.Fatalf("retry traffic: %+v", stats)
+			}
 			if err != nil || string(res) != "123" || attempts != 2 || charges != 2 {
 				t.Fatalf("read recovery: attempts=%d charges=%d err=%v", attempts, charges, err)
 			}

@@ -625,7 +625,11 @@ func (e *Engine) runWSSubscriptionSession(ctx context.Context, cluster string, o
 		}
 		writeMu.Lock()
 		defer writeMu.Unlock()
-		return conn.Write(wCtx, websocket.MessageText, rawReq)
+		if err := conn.Write(wCtx, websocket.MessageText, rawReq); err != nil {
+			return err
+		}
+		e.traffic.message(false, len(rawReq))
+		return nil
 	}
 
 	subscribeTarget := func(wCtx context.Context, target wsSubTarget) error {
@@ -801,6 +805,7 @@ func (e *Engine) runWSSubscriptionSession(ctx context.Context, cluster string, o
 			}
 			return rErr
 		}
+		e.traffic.message(true, len(msg))
 		var frame wsAccountNotification
 		if json.Unmarshal(msg, &frame) != nil {
 			continue

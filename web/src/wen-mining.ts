@@ -839,6 +839,19 @@ export interface ManifestStatus {
 }
 
 export interface SelfKeeperStatus {
+  traffic?: {
+    since: number;
+    attempts: number;
+    heliusAttempts: number;
+    unattributed: number;
+    retries: number;
+    credits: number;
+    heliusCredits: number;
+    wsIn: number;
+    wsOut: number;
+    wsBytesIn: number;
+    wsBytesOut: number;
+  };
   running: boolean;
   cluster: string;
   walletId?: string;

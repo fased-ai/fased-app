@@ -2368,6 +2368,8 @@ func (rw *rpcMeterResponseWriter) stampHeaders() {
 	if c := rw.scope.credits.Load(); c > 0 {
 		rw.Header().Set("X-Fased-RPC-Credits", strconv.FormatInt(c, 10))
 		rw.Header().Set("X-Fased-RPC-Attempts", strconv.FormatInt(rw.scope.attempts.Load(), 10))
+		rw.Header().Set("X-Fased-RPC-Helius-Attempts", strconv.FormatInt(rw.scope.heliusAttempts.Load(), 10))
+		rw.Header().Set("X-Fased-RPC-Retries", strconv.FormatInt(rw.scope.retries.Load(), 10))
 		helius := rw.scope.helius.Load()
 		rw.Header().Set("X-Fased-RPC-Helius-Credits", strconv.FormatInt(helius, 10))
 		if helius > 0 {

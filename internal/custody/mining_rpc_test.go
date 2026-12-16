@@ -22,6 +22,9 @@ func TestMiningRPCSignerLimitAndMeter(t *testing.T) {
 			return MiningRPCBudget{Credits: 1, Attempts: 2}, func(usage MiningRPCUsage) {
 				used := usage.Credits
 				finished++
+				if want > 0 && (!usage.BreakdownKnown || usage.HeliusAttempts != 0 || usage.Retries != 0) {
+					t.Errorf("bad provider diagnostics: %+v", usage)
+				}
 				if used != want {
 					t.Errorf("charged %d want %d", used, want)
 				}
@@ -158,7 +161,7 @@ func TestSustainedMiningFailoverBudget(t *testing.T) {
 	rec := httptest.NewRecorder()
 	writer := rpcMeterResponseWriter{ResponseWriter: rec, scope: meter}
 	writer.WriteHeader(http.StatusOK)
-	if primary != 201 || backup != 200 || rec.Header().Get("X-Fased-RPC-Helius-Credits") != "201" || rec.Header().Get("X-Fased-RPC-Attempts") != "401" || rec.Header().Get("X-Fased-RPC-Credits") != "401" {
+	if rec.Header().Get("X-Fased-RPC-Helius-Attempts") != "201" || rec.Header().Get("X-Fased-RPC-Retries") != "0" || primary != 201 || backup != 200 || rec.Header().Get("X-Fased-RPC-Helius-Credits") != "201" || rec.Header().Get("X-Fased-RPC-Attempts") != "401" || rec.Header().Get("X-Fased-RPC-Credits") != "401" {
 		t.Fatalf("primary=%d backup=%d meter=%v", primary, backup, rec.Header())
 	}
 }
@@ -224,6 +227,35 @@ func TestMiningAccountBatchDistinguishesAbsentFromUnknown(t *testing.T) {
 		_, _, _, _, _, err := fetchMultipleAccountsSlicedWithSlotExecRPC(t.Context(), transport, "https://devnet.helius.test", []string{"wallet", "stake"}, -1, 0)
 		if (err == nil) != tc.valid {
 			t.Errorf("batch %s: %v", tc.value, err)
+		}
+	}
+}
+
+func TestMiningSignerOptionalBreakdown(t *testing.T) {
+	for _, tc := range []struct {
+		helius, retries string
+		known           bool
+	}{
+		{"", "", false}, {"3", "0", false}, {"1", "2", false}, {"1", "-1", false}, {"1", "0", true},
+	} {
+		var got MiningRPCUsage
+		ctx := WithMiningRPC(t.Context(), func(string, int64) (MiningRPCBudget, func(MiningRPCUsage), error) {
+			return MiningRPCBudget{}, func(u MiningRPCUsage) { got = u }, nil
+		})
+		client := SocketClient{client: &http.Client{Transport: miningTestTransport(func(*http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			for name, value := range map[string]string{"Credits": "11", "Attempts": "2", "Helius-Credits": "10", "Helius-Attempts": tc.helius, "Retries": tc.retries} {
+				if value != "" {
+					rec.Header().Set("X-Fased-RPC-"+name, value)
+				}
+			}
+			return rec.Result(), nil
+		})}}
+		if err := client.do(ctx, http.MethodPost, "/v1/wallets/test/rpc-accounts", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got.Credits != 11 || got.HeliusCredits != 10 || got.Attempts != 2 || got.BreakdownKnown != tc.known {
+			t.Fatalf("%+v: %+v", tc, got)
 		}
 	}
 }

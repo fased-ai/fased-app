@@ -278,6 +278,9 @@ func rpcJSONCall(ctx context.Context, transport http.RoundTripper, rpcURL, metho
 		if err := recordRPCUsageFromContext(ctx, rpcURL, method, params); err != nil {
 			return 0, err
 		}
+		if sc != nil && (attempt > 0 || replicaLagRetries > 0) {
+			sc.retries.Add(1)
+		}
 		start := time.Now()
 		resp, doErr := client.Do(req)
 		if doErr != nil {

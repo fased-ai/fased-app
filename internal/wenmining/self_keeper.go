@@ -411,6 +411,7 @@ func (e *Engine) reconcileWalletPending(ctx context.Context, walletID string) {
 func (e *Engine) SelfKeeperStatus(ctx context.Context) SelfKeeperStatus {
 	e.keeperMu.Lock()
 	st := e.lastKeeperStatus
+	st.Traffic = e.traffic.snapshot()
 	st.Running = e.keeperStarted
 	st.LastManifestSyncAt = e.lastManifestSync
 	if st.LastError == "" && e.lastSyncErr != "" {

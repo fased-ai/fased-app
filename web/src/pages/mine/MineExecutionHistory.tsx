@@ -168,6 +168,7 @@ export function MineReadiness({
   );
   const lastSettled = rows.find((r) => r.amounts);
   const rpc = wallet.rpc;
+  const traffic = keeper?.traffic;
   return (
     <details className="mine-trace">
       <summary>
@@ -195,11 +196,39 @@ export function MineReadiness({
           : rpc?.fallbackHost
             ? "Backup configured"
             : "Backup unknown"}{" "}
-        · Helius today{" "}
+        · App RPC credits today{" "}
         {quota
           ? quota.creditsToday + " / " + (quota.dailyCreditBudget || "—")
           : "—"}
       </p>
+      {traffic && traffic.since > 0 && (
+        <details>
+          <summary>
+            All mining wallets · {traffic.attempts} RPC attempts since{" "}
+            {time(traffic.since * 1000)}
+          </summary>
+          <p>
+            Helius {traffic.heliusAttempts} · Other providers{" "}
+            {traffic.attempts - traffic.heliusAttempts - traffic.unattributed}
+            {traffic.unattributed > 0 && (
+              <> · Unknown provider {traffic.unattributed}</>
+            )}{" "}
+            · {traffic.retries} recorded retries
+          </p>
+          <p>
+            Estimated credits {traffic.credits} · Helius {traffic.heliusCredits}{" "}
+            · Other {traffic.credits - traffic.heliusCredits}
+          </p>
+          <p>
+            WebSocket payloads · Received {traffic.wsIn} ({traffic.wsBytesIn}{" "}
+            bytes) · Sent {traffic.wsOut} ({traffic.wsBytesOut} bytes)
+          </p>
+          <small>
+            Includes background reads since startup. WebSocket billing is
+            unknown.
+          </small>
+        </details>
+      )}
       <p>
         Chart {feed || "—"} · {stale ? "Stale" : "Last update"}{" "}
         {age === null
