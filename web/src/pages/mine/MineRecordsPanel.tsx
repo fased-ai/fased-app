@@ -2073,7 +2073,12 @@ export function MineRecordsPanel({
       rows.push({
         slot: pr.roundSlot,
         kind: "unclaimed",
-        statusLabel: "Claimable",
+        statusLabel:
+          claimMode === "manual"
+            ? "Claimable"
+            : claimMode === "confirming"
+              ? "Confirming"
+              : "Auto-claim",
         tone: "claim",
         committedSol: Number(pr.committedLamports) / 1e9,
         ranges,
@@ -2099,6 +2104,7 @@ export function MineRecordsPanel({
     activeSessions,
     pastRounds,
     claimItems,
+    claimMode,
   ]);
 
   const activeBadgeCount =

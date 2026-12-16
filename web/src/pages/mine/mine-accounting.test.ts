@@ -540,3 +540,66 @@ it.each([
     ).toContain("#" + target + "<");
   },
 );
+
+import { MineRecordsPanel } from "./MineRecordsPanel";
+it.each([
+  ["manual", "Claimable"],
+  ["confirming", "Confirming"],
+  ["automatic", "Auto-claim"],
+] as const)(
+  "labels a settled Active row for %s handling",
+  async (claimMode, label) => {
+    const portfolio = portfolioFor("one");
+    portfolio.claimItems = [
+      {
+        roundSlot: 2739,
+        shardId: 0,
+        page: 0,
+        entryRow: 0,
+        entriesMask: 1,
+        selection: 0,
+        selectionCode: "A",
+        solLamports: "0",
+        satAtoms: "342195534",
+        vestedSatAtoms: "342195534",
+        btcAtoms: "0",
+        solClaimed: true,
+        btcClaimed: true,
+        stakedSol: 0.010002,
+        winningRange: 0,
+        revealed: true,
+      },
+    ];
+    const html = await render(
+      createElement(MineRecordsPanel, {
+        activeTab: "active",
+        historyReady: true,
+        selectedWalletId: "one",
+        cluster: "devnet",
+        claimMode,
+        portfolio,
+        sessions: [],
+        protocolRounds: [],
+        streak: [],
+        userWeightsBps: [],
+        busy: false,
+        stats: null,
+        staking: null,
+        round: { roundSlot: 2741 } as RoundTelemetry,
+        onTabChange: vi.fn(),
+        onDepositSession: vi.fn(),
+        onStopSession: vi.fn(),
+        onCloseSession: vi.fn(),
+        onClaimAsset: vi.fn(),
+        onClaimAll: vi.fn(),
+        onLoadCurveFromSlot: vi.fn(),
+        onNavigateSub: vi.fn(),
+      }),
+    );
+    expect(html).toContain(">" + label + "<");
+    if (claimMode !== "manual") {
+      expect(html).not.toContain(">Claimable<");
+      expect(html).not.toContain(">Claim all<");
+    }
+  },
+);
