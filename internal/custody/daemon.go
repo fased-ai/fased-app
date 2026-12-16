@@ -1650,10 +1650,11 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 			}
 			writeSockJSON(w, http.StatusOK, wp)
 		case http.MethodDelete:
-			if !s.requireOwnerProof(w, r, "delete", walletID) {
+			digest := r.URL.Query().Get("removalDigest")
+			if !s.requireOwnerProofBound(w, r, "delete", walletID, digest) {
 				return
 			}
-			deleted, err := s.svc.DeleteWallet(r.Context(), walletID)
+			deleted, err := s.svc.DeleteWallet(WithRemovalDigest(r.Context(), digest), walletID)
 			if err != nil {
 				writeSockErr(w, err)
 				return
@@ -2076,37 +2077,7 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 						wCopy := wPub
 						loadedWallet = &wCopy
 						if rev.IsBotOrAuto {
-							actorClean := strings.TrimSpace(req.Actor)
-							actorAllowed := false
-							var matchedGrant *SkillGrant
-							if rev.SkillGrantID != "" {
-								for i := range wPub.Connections.SkillGrants {
-									if strings.TrimSpace(wPub.Connections.SkillGrants[i].SkillID) == rev.SkillGrantID {
-										g := wPub.Connections.SkillGrants[i]
-										matchedGrant = &g
-										break
-									}
-								}
-							}
-							if rev.AgentID != "" {
-								actorAllowed = actorClean == "agent:"+rev.AgentID && slices.Contains(wPub.Connections.AgentIDs, rev.AgentID)
-							} else if rev.SkillGrantID != "" && matchedGrant != nil && matchedGrant.ScheduledAllowed {
-								actorAllowed = actorClean == "skill:"+rev.SkillGrantID ||
-									actorClean == "trade-bot" ||
-									(strings.HasPrefix(actorClean, "sovereign-trigger:") && len(actorClean) > len("sovereign-trigger:") && rev.Operation == "jupiter.swap")
-							}
-							connMatch := rev.ConnectionsHash != "" && rev.ConnectionsHash == ComputeConnectionsHash(wPub.Connections)
-							usdAllowed := wPub.Policy.AutoApproveMaxUSD > 0 && rev.EstimatedUSD > 0 && rev.EstimatedUSD <= wPub.Policy.AutoApproveMaxUSD
-							if matchedGrant != nil && matchedGrant.MaxPerTxUSD > 0 && rev.EstimatedUSD > matchedGrant.MaxPerTxUSD {
-								usdAllowed = false
-							}
-							if wPub.Policy.DailyLossCapUSD > 0 && rev.EstimatedUSD > wPub.Policy.DailyLossCapUSD {
-								usdAllowed = false
-							}
-							if actorAllowed && connMatch && usdAllowed && wPub.Role != RoleVault && wPub.Role != RoleMining && wPub.Policy.ApprovalMode == ApprovalBoundedAuto && wPub.Connections.AllowTradeBots {
-								needOwnerProof = false
-							}
-							if allowMiningAutonomousExecution(wPub, rev, req.Actor) || s.svc.AllowAutoSweepExecution(r.Context(), wPub, rev, req.Actor) {
+							if allowTradeAutoExecution(wPub, rev, req.Actor) || allowMiningAutonomousExecution(wPub, rev, req.Actor) || s.svc.AllowAutoSweepExecution(r.Context(), wPub, rev, req.Actor) {
 								needOwnerProof = false
 							}
 						} else if AllowInteractiveAutoExecution(wPub, rev, req.Actor) {

@@ -53,6 +53,7 @@ import {
   buildTradingActivationConnections,
   buildTradingActivationPolicy,
   defaultLimitsForRole,
+  miningSetupMessage,
   formatSolFromLamports,
   normalizeClusterChoice,
   operationLabel,
@@ -177,7 +178,11 @@ export function useWalletActions({
       const created = res.wallet;
       setSelectedId(created.id);
       setActiveTab("tokens");
-      setNotice(`${created.name} ready`);
+      setNotice(
+        res.miningActivationPending
+          ? `${created.name} created. ${miningSetupMessage(created)}`
+          : `${created.name} ready`,
+      );
       setCreateModal((p) => ({ ...p, open: false, createdWallet: null }));
       await loadWallets();
       return created;
@@ -713,17 +718,30 @@ export function useWalletActions({
     }
   }
 
-  async function handleDeleteWallet(ackFundedDelete = false) {
+  async function handleDeleteWallet(
+    ackFundedDelete = false,
+    removalDigest?: string,
+  ) {
     if (!selected) return;
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      await runWithStepUp("delete", selected.id, async (stepUp) => {
-        await deleteWallet(core, selected.id, stepUp, ackFundedDelete);
-        setNotice(`${selected.name} removed`);
-        await loadWallets();
-      });
+      await runWithStepUp(
+        "delete",
+        selected.id,
+        async (stepUp) => {
+          await deleteWallet(core, selected.id, stepUp, ackFundedDelete);
+          setNotice(`${selected.name} removed`);
+          await loadWallets();
+        },
+        undefined,
+        removalDigest,
+        [
+          { label: "Wallet", value: selected.name },
+          { label: "Address", value: selected.publicKey, mono: true },
+        ],
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not remove wallet");
     } finally {

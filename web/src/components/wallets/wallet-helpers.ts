@@ -5,6 +5,7 @@ import type {
   WalletConnections,
   WalletPolicy,
   WalletRole,
+  WalletRemovalPreflight,
 } from "../../wallets";
 import type {
   ActionIconKind,
@@ -550,14 +551,39 @@ export function auditActionLabel(action: string): string {
   }
 }
 
+export function miningSetupMessage(wallet: SolanaWallet): string {
+  if (
+    !wallet.rpc.configured ||
+    !["devnet", "mainnet-beta"].includes(wallet.rpc.cluster ?? "") ||
+    (wallet.policy.mining &&
+      wallet.policy.mining.cluster !== wallet.rpc.cluster)
+  )
+    return "Choose a verified RPC matching the mining network";
+  if (wallet.rpc.cluster === "mainnet-beta")
+    return "Mainnet mining requires a verified deployment and owner approval";
+  return "Configure Devnet mining permissions and limits";
+}
+
 export function isMiningWalletReady(wallet: SolanaWallet): boolean {
   if (wallet.role !== "mining") return false;
   const mp = wallet.policy.mining;
   return Boolean(
+    wallet.custody === "native_signer" &&
+    wallet.rpc.configured &&
+    !wallet.policy.archived &&
+    !wallet.policy.frozen &&
+    !wallet.policy.draining &&
     mp &&
+    mp.cluster === wallet.rpc.cluster &&
+    (mp.cluster === "devnet" ||
+      (mp.cluster === "mainnet-beta" &&
+        mp.allowMainnet &&
+        mp.programId &&
+        mp.ledgerId &&
+        mp.expectedElfSha256)) &&
     Number(mp.maxSolPerRoundLamports || "0") > 0 &&
     Number(mp.maxDailySolLamports || "0") > 0 &&
-    wallet.policy.operations.length > 0,
+    wallet.policy.operations.includes("mining.wen.commit"),
   );
 }
 
@@ -942,6 +968,13 @@ export function walletStatusBadge(
   if (opts?.balanceError) {
     return { label: "RPC error", tone: "danger", reason: opts.balanceError };
   }
+  if (w.role === "mining" && !isMiningWalletReady(w)) {
+    return {
+      label: "Setup needed",
+      tone: "warn",
+      reason: miningSetupMessage(w),
+    };
+  }
   if (w.role === "vault" || w.policy.approvalMode === "manual_review") {
     return {
       label: "Manual",
@@ -1003,4 +1036,28 @@ export function walletActivityVisual(
     icon: "ok",
     tone: st === "confirmed" || st === "executed" ? "ok" : "info",
   };
+}
+
+export function canRemoveWallet(
+  wallet: Pick<SolanaWallet, "id" | "custody">,
+  check: Pick<
+    WalletRemovalPreflight,
+    | "walletId"
+    | "canDelete"
+    | "canArchive"
+    | "balanceVerified"
+    | "recoveryExported"
+    | "removalDigest"
+  > | null,
+  ack: { backupConfirmed: boolean; ackFundedDelete: boolean },
+): boolean {
+  if (!check || check.walletId !== wallet.id || !check.canArchive) return false;
+  if (wallet.custody !== "native_signer") return check.canDelete;
+  return Boolean(
+    check.balanceVerified &&
+    check.recoveryExported &&
+    check.removalDigest &&
+    ack.backupConfirmed &&
+    (check.canDelete || ack.ackFundedDelete),
+  );
 }

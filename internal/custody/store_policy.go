@@ -88,8 +88,12 @@ func (s *Service) UpdatePolicy(ctx context.Context, walletID string, rawNext Wal
 		if m, mErr := s.getVerifiedMiningManifestLocked(ctx); mErr == nil {
 			vm = m
 		}
-		if mErr := ValidateMiningPolicyWithManifest(next.Mining, vm); mErr != nil {
-			return WalletPublic{}, mErr
+		// An unbound, disabled policy can be edited (including a freeze) before
+		// Mainnet deployment. Reviews and signing always validate the manifest.
+		if !dormantMainnetPolicy(cur.Policy.Mining) || !dormantMainnetPolicy(next.Mining) {
+			if mErr := ValidateMiningPolicyWithManifest(next.Mining, vm); mErr != nil {
+				return WalletPublic{}, mErr
+			}
 		}
 		normM := NormalizeMiningPolicy(next.Mining)
 		if cur.RPC.Cluster != "" && cur.RPC.Cluster != "custom" && normM != nil && normM.Cluster != cur.RPC.Cluster {
@@ -477,11 +481,11 @@ func (s *Service) resolveDestinationAddressLocked(ctx context.Context, raw strin
 
 func (s *Service) hasUnresolvedBroadcastLocked(ctx context.Context, walletID string) bool {
 	var cnt int
-	_ = s.db.QueryRowContext(ctx,
+	err := s.db.QueryRowContext(ctx,
 		`SELECT COUNT(1) FROM ledger WHERE wallet_id = ? AND state IN (?, ?, ?)`,
 		walletID, LedgerReserved, LedgerBroadcast, LedgerUnknown,
 	).Scan(&cnt)
-	return cnt > 0
+	return err != nil || cnt > 0
 }
 
 func (s *Service) fetchBlockhashOrFixture(ctx context.Context, walletID, primaryURL, fallbackURL string) ([32]byte, uint64, error) {

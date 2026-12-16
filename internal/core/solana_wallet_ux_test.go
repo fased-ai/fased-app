@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,8 +17,8 @@ import (
 	"github.com/fased-ai/fased-app/internal/trade"
 )
 
-func TestSolanaWalletAtomicActivationAndBoundedAutoTriggerV1(t *testing.T) {
-	t.Parallel()
+func solanaOwnerFixture(t *testing.T) (*Store, *custody.Service, *httptest.Server, string, string, string) {
+	t.Helper()
 	ctx := t.Context()
 	dir := t.TempDir()
 
@@ -54,6 +55,13 @@ func TestSolanaWalletAtomicActivationAndBoundedAutoTriggerV1(t *testing.T) {
 		t.Fatalf("POST /api/v1/auth/password: %d %s", code, body)
 	}
 
+	return s, signerSvc, ts, token, csrf, ownerPass
+}
+
+func TestSolanaWalletAtomicActivationAndBoundedAutoTriggerV1(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, _, ts, token, csrf, ownerPass := solanaOwnerFixture(t)
 	cs, err := s.custodyBackend()
 	if err != nil {
 		t.Fatal(err)
@@ -346,11 +354,13 @@ func TestSolanaWalletCleanSlateReadyDefaultsAndOwnerOverrides(t *testing.T) {
 	}
 
 	miner := createReady("Mainnet Miner", custody.RoleMining, 0, 0)
-	if miner.Policy.ApprovalMode != custody.ApprovalBoundedAuto ||
+	if miner.Policy.ApprovalMode != custody.ApprovalManualReview ||
+		miner.Policy.Mining == nil || miner.Policy.Mining.Cluster != "mainnet-beta" ||
+		miner.Policy.Mining.AllowMainnet || miner.Policy.AutoConfirmManual || miner.MiningConfigured() ||
 		slices.Contains(miner.Policy.Operations, "jupiter.swap") ||
 		slices.Contains(miner.Policy.Operations, "jupiter.triggerV1") ||
 		miner.Policy.AllowBridgeDeposits {
-		t.Fatalf("expected Option A strict isolation on ready Mining wallet, got %+v", miner.Policy)
+		t.Fatalf("expected a disabled Mainnet mining policy, got %+v", miner.Policy)
 	}
 
 	vaultW := createReady("Cold Vault", custody.RoleVault, 0, 0)
@@ -427,7 +437,7 @@ func TestSolanaWalletCleanSlateReadyDefaultsAndOwnerOverrides(t *testing.T) {
 		t.Fatalf("expected 200 executing over-cap owner send with step-up, got %d %s", code, okBody)
 	}
 
-	// 5. UpgradeLegacyUnconfiguredWallets upgrades untouched paralyzed Version-1 wallets while preserving already-configured wallets.
+	// 5. A signer restart must not turn a manual Trading baseline into an automatic grant.
 	legacyW, err := signerSvc.CreateNativeWallet(ctx, "Legacy Paralyzed", custody.RoleTrading, "https://api.mainnet-beta.solana.com")
 	if err != nil {
 		t.Fatal(err)
@@ -442,8 +452,10 @@ func TestSolanaWalletCleanSlateReadyDefaultsAndOwnerOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if upgraded.Policy.ApprovalMode != custody.ApprovalBoundedAuto || upgraded.Policy.SOLCap.MaxPerTxRaw != 5_000_000_000 || !upgraded.Policy.AllowOwnerAnyDestination {
-		t.Fatalf("expected legacy paralyzed wallet upgraded to ready Trading defaults, got %+v", upgraded.Policy)
+	if upgraded.Policy.PolicyHash != legacyW.Policy.PolicyHash ||
+		custody.ComputeConnectionsHash(upgraded.Connections) != custody.ComputeConnectionsHash(legacyW.Connections) ||
+		upgraded.Policy.ApprovalMode != custody.ApprovalManualReview || upgraded.Policy.SOLCap.MaxPerTxRaw != 0 {
+		t.Fatal("startup migration expanded Trading wallet permissions")
 	}
 	// Already-configured Desk Trader (custom 1 SOL cap) MUST remain untouched.
 	traderAfter, err := signerSvc.GetWallet(ctx, trader.ID)
@@ -452,5 +464,120 @@ func TestSolanaWalletCleanSlateReadyDefaultsAndOwnerOverrides(t *testing.T) {
 	}
 	if traderAfter.Policy.SOLCap.MaxPerTxRaw != 1_000_000_000 {
 		t.Fatalf("expected configured wallet cap untouched by legacy upgrade, got %d", traderAfter.Policy.SOLCap.MaxPerTxRaw)
+	}
+}
+
+func TestMiningNetworkHTTP(t *testing.T) {
+	for _, network := range []string{"devnet", "mainnet-beta"} {
+		t.Run(network, func(t *testing.T) {
+			dir := t.TempDir()
+			svc, err := custody.NewService(custody.Config{DataDir: dir, FixtureMode: true, FastKDF: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer svc.Close()
+			srv, err := custody.StartSocketServerAt(svc, filepath.Join(dir, "app.sock"), os.Getuid(), 0o600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer srv.Close(t.Context())
+			s := fixtureStore(t)
+			s.ConfigureCustodySocket(srv.SocketPath())
+			ts, token, csrf := startV2HTTPTestServer(t, s)
+			rpc := "https://api." + network + ".solana.com"
+			if _, err := svc.SetDefaultRPC(t.Context(), rpc, "", "owner"); err != nil {
+				t.Fatal(err)
+			}
+			for _, url := range []string{"", rpc} {
+				code, body := doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/wallets/create", ts.URL, token, csrf, "", map[string]any{"role": "mining", "readyDefaults": true, "rpcUrl": url})
+				if code != http.StatusOK {
+					t.Fatalf("create returned %d", code)
+				}
+				var out struct {
+					Wallet  custody.WalletPublic `json:"wallet"`
+					Pending bool                 `json:"miningActivationPending"`
+				}
+				if err := json.Unmarshal(body, &out); err != nil {
+					t.Fatal(err)
+				}
+				if out.Pending != (network == "mainnet-beta") || out.Wallet.MiningConfigured() == out.Pending || out.Wallet.RPC.UsingDefaultRPC != (url == "") {
+					t.Fatal("misreported mining readiness")
+				}
+			}
+		})
+	}
+}
+
+func TestSolanaTradeOwnerReview(t *testing.T) {
+	s, svc, ts, token, csrf, password := solanaOwnerFixture(t)
+	ctx := t.Context()
+	s.ConfigureLiveCustody(true)
+	w, err := svc.CreateNativeWallet(ctx, "Desk", custody.RoleTrading, custody.OfficialMainnetRPC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := custody.ReadyPolicyForRole(w.Role, "mainnet-beta", 1_000_000_000, 5_000_000_000)
+	p.AutoConfirmManual = false
+	p.AllowAnySwapToken = true
+	p.AutoApproveMaxUSD = 50
+	p.ApprovalMode = custody.ApprovalBoundedAuto
+	if _, err = svc.UpdatePolicy(ctx, w.ID, p, true, w.Policy.PolicyHash, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	conns := custody.WalletConnections{AllowTradeManual: true, AllowTradeBots: true, AllowedVenues: []string{"solana"}, AgentIDs: []string{"a"}, SkillGrants: []custody.SkillGrant{{SkillID: "scheduled", Actions: []string{"jupiter.swap"}, MaxPerTxUSD: 10, ScheduledAllowed: true}}}
+	if _, err = svc.UpdateConnections(ctx, w.ID, conns, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	order := trade.OrderRequest{Venue: "solana", Symbol: "SOL", Strategy: "market", Side: "sell", Quantity: 0.01, EntryPrice: 120, AccountID: w.Handle, ExecutionMode: "live", Mode: "manual"}
+	submit := func(o trade.OrderRequest, proof string, want int) []byte {
+		t.Helper()
+		code, body := doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/trade/orders", ts.URL, token, csrf, proof, o)
+		if code != want {
+			t.Fatalf("order status %d, want %d: %.240s", code, want, body)
+		}
+		return body
+	}
+	impostor := order
+	impostor.Mode = " BOT "
+	submit(impostor, "", 403)
+	impostor = order
+	impostor.AgentID = "a"
+	submit(impostor, "", 403)
+	impostor = order
+	impostor.Source = "bot"
+	submit(impostor, "", 403)
+	challenge := func() string {
+		t.Helper()
+		body := submit(order, "", 403)
+		var c struct{ Action, WalletID, BindingDigest string }
+		if err := json.Unmarshal(body, &c); err != nil || c.WalletID != w.ID || c.Action != "execute" || len(c.BindingDigest) != 64 {
+			t.Fatalf("missing transaction binding: %.200s", body)
+		}
+		return mintPR5G1StepUp(t, ts.URL, token, csrf, password, c.Action, c.WalletID, c.BindingDigest)
+	}
+	changed := order
+	changed.Quantity *= 2
+	submit(changed, challenge(), 409)
+	proof := challenge()
+	submit(order, proof, 200)
+	submit(order, proof, 403)
+	for _, mode := range []string{trade.ModeBot, trade.ModeAIAgent} {
+		req := order
+		req.Mode = mode
+		req.Quantity = 0.012
+		if mode == trade.ModeBot {
+			req.BotID = "scheduled"
+		} else {
+			req.AgentID = "a"
+			req.Quantity = 0.014
+		}
+		if _, err := s.executeLiveTradeRoute(ctx, req, 120); err != nil {
+			t.Fatalf("bound %s: %v", mode, err)
+		}
+		req.BotID = "unbound"
+		req.AgentID = ""
+		if _, err := s.executeLiveTradeRoute(ctx, req, 120); err == nil {
+			t.Fatalf("unassigned %s ran", mode)
+		}
 	}
 }

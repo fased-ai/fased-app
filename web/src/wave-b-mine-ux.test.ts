@@ -72,6 +72,22 @@ function makeMiningWallet(
 }
 
 describe("Wave B: #mine wallet UX and multi-wallet safety contracts", () => {
+  it("never substitutes Devnet for an unverified or mismatched RPC", () => {
+    const wallet = makeMiningWallet("miner");
+    for (const cluster of ["", "custom", "unknown", "mainnet-beta"]) {
+      const other = { ...wallet, rpc: { ...wallet.rpc, cluster } };
+      expect(filterRoleMiningWallets([other], "devnet")).toEqual([]);
+      expect(filterRoleMiningWallets([other], "mainnet-beta")).toEqual([]);
+    }
+    expect(filterRoleMiningWallets([wallet], "custom")).toEqual([]);
+    expect(
+      filterRoleMiningWallets(
+        [{ ...wallet, rpc: { ...wallet.rpc, configured: false } }],
+        "devnet",
+      ),
+    ).toEqual([]);
+  });
+
   it("excludes archived mining wallets while keeping active and draining wallets", () => {
     const filtered = filterRoleMiningWallets(
       [
@@ -448,7 +464,7 @@ it("routes Mainnet by explicit wallet identity and rejects missing, stale or mis
     id: "one",
     role: "mining",
     custody: "native_signer",
-    rpc: { cluster: "mainnet-beta" },
+    rpc: { configured: true, cluster: "mainnet-beta" },
     policy: {
       mining: {
         cluster: "mainnet-beta",
@@ -477,6 +493,17 @@ it("routes Mainnet by explicit wallet identity and rejects missing, stale or mis
   expect(mainnetPins({ ...mf, compatible: false }, 100)).toBeNull();
   expect(mainnetPins(mf, 200)).toBeNull();
   expect(verifiedMainnetSelection(st, mf, wallet, 100)).toBe(true);
+  expect(
+    verifiedMainnetSelection(
+      st,
+      mf,
+      {
+        ...wallet,
+        rpc: { ...wallet.rpc, cluster: "devnet" },
+      },
+      100,
+    ),
+  ).toBe(false);
   for (const changed of [
     { programId: "other" },
     { ledgerId: "other" },

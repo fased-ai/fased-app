@@ -146,3 +146,46 @@ func TestPR6APerWalletMainnetLiveActivationAndOrderHistory(t *testing.T) {
 		t.Fatalf("expected >= 2 fixture historical orders, got %d (%s)", histResp.Count, data)
 	}
 }
+
+func TestVenueNetworkRequired(t *testing.T) {
+	s := fixtureStore(t)
+	for _, venue := range []string{"hyperliquid", "lighter", "binance"} {
+		for _, net := range []string{"", "testent", "development"} {
+			_, err := s.CreateVenueAccount(t.Context(), CreateVenueAccountRequest{Name: "No implicit environment", Venue: venue, Network: net, AccountType: "cex_api"})
+			if err == nil || !strings.Contains(err.Error(), "network") {
+				t.Errorf("%s %q must fail on network before key handling, got %v", venue, net, err)
+			}
+		}
+	}
+}
+
+func TestVenueAutomationRolesAndCaps(t *testing.T) {
+	rec := venueAccountRecord{}
+	rec.Network = "testnet"
+	rec.Policy = VenueAccountPolicy{ApprovalMode: "bounded_auto", MaxOrderUSD: 50, MaxDailyVolumeUSD: 100, AllowTasks: true}
+	bot := trade.OrderRequest{Mode: trade.ModeBot}
+	agent := trade.OrderRequest{Mode: trade.ModeAIAgent}
+	if err := validateVenueAccountOrderPolicy(rec, bot, 50); err != nil {
+		t.Fatal(err)
+	}
+	if validateVenueAccountOrderPolicy(rec, agent, 50) == nil || validateVenueAccountOrderPolicy(rec, bot, 0) == nil || validateVenueAccountOrderPolicy(rec, bot, 51) == nil {
+		t.Fatal("crossed role or order limits")
+	}
+	rec.Policy.AllowTasks = false
+	rec.Policy.AllowAgents = true
+	if validateVenueAccountOrderPolicy(rec, agent, 50) != nil || validateVenueAccountOrderPolicy(rec, bot, 50) == nil {
+		t.Fatal("wrong agent authority")
+	}
+	rec.Policy.MaxDailyVolumeUSD = 0
+	if _, err := normalizeVenuePolicy(rec.Policy, false); err == nil {
+		t.Fatal("zero daily limit became a grant")
+	}
+	if validateVenueAccountOrderPolicy(rec, agent, 1) == nil {
+		t.Fatal("zero daily limit accepted")
+	}
+	rec.Policy.MaxDailyVolumeUSD = 100
+	rec.Policy.ApprovalMode = "manual_review"
+	if validateVenueAccountOrderPolicy(rec, agent, 1) == nil {
+		t.Fatal("manual-only account executed unattended")
+	}
+}

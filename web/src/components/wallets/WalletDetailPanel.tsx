@@ -144,7 +144,10 @@ export function WalletDetailPanel({
   ) => Promise<WalletRemovalPreflight | null>;
   onArchiveWallet?: (target: SolanaWallet) => Promise<boolean>;
   onUnarchiveWallet?: (target: SolanaWallet) => Promise<boolean>;
-  onDeleteWallet: (ackFundedDelete?: boolean) => Promise<void>;
+  onDeleteWallet: (
+    ackFundedDelete?: boolean,
+    removalDigest?: string,
+  ) => Promise<void>;
   onExecuteReview: (rv: WalletReview) => Promise<boolean>;
   onFetchSwapQuote?: (req: {
     inputMint: string;

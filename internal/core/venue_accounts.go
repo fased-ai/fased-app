@@ -344,11 +344,7 @@ func normalizeVenuePolicy(p VenueAccountPolicy, withdrawalsEnabled bool) (VenueA
 	case "manual_review", "semi_auto", "bounded_auto":
 		out.ApprovalMode = mode
 	default:
-		if withdrawalsEnabled {
-			out.ApprovalMode = "manual_review"
-		} else {
-			out.ApprovalMode = "bounded_auto"
-		}
+		out.ApprovalMode = custody.ApprovalManualReview
 	}
 	if withdrawalsEnabled && (out.ApprovalMode != "manual_review" || out.AllowTasks || out.AllowAgents) {
 		return VenueAccountPolicy{}, errors.New("API keys with withdrawals enabled cannot run autonomous tasks or bots — disable withdrawals on your exchange API key first")
@@ -365,6 +361,9 @@ func normalizeVenuePolicy(p VenueAccountPolicy, withdrawalsEnabled bool) (VenueA
 		if math.IsNaN(f.val) || math.IsInf(f.val, 0) || f.val < 0 || f.val > maxVenueUSD {
 			return VenueAccountPolicy{}, fmt.Errorf("invalid %s policy value", f.name)
 		}
+	}
+	if (out.AllowAgents || out.AllowTasks) && out.ApprovalMode == custody.ApprovalBoundedAuto && (out.MaxOrderUSD == 0 || out.MaxDailyVolumeUSD == 0) {
+		return VenueAccountPolicy{}, errors.New("automated venue policies require positive order and daily limits")
 	}
 	if out.MaxOrderUSD == 0 {
 		out.MaxOrderUSD = 500
@@ -482,7 +481,10 @@ func (s *Store) CreateVenueAccount(ctx context.Context, req CreateVenueAccountRe
 	if err != nil {
 		return VenueAccountPublic{}, err
 	}
-	netName := nonEmpty(strings.ToLower(strings.TrimSpace(req.Network)), "mainnet")
+	netName := strings.ToLower(strings.TrimSpace(req.Network))
+	if netName != "mainnet" && netName != "testnet" {
+		return VenueAccountPublic{}, errors.New("venue network must be explicitly set to mainnet or testnet")
+	}
 	// Never allow creating a Mainnet account pre-enabled for live trading unless Mainnet
 	// live custody is already unlocked on the signer.
 	if netName != "testnet" && pol.LiveTradingEnabled != nil && *pol.LiveTradingEnabled && !s.liveCustodyEnabled() {
@@ -1180,6 +1182,9 @@ func isVenueSpotSymbol(venue, symbol string) bool {
 // validateVenueAccountOrderPolicy enforces per-account capital, pair, freeze, and withdrawal-safety
 // guardrails on every order targeting a connected venue:ven_* account.
 func validateVenueAccountOrderPolicy(rec venueAccountRecord, req trade.OrderRequest, estUSD float64) error {
+	if rec.Network != "mainnet" && rec.Network != "testnet" {
+		return fmt.Errorf("%w: unknown venue network", custody.ErrPolicyDenied)
+	}
 	if rec.Policy.Frozen {
 		return fmt.Errorf("venue account %q is frozen", rec.Name)
 	}
@@ -1191,8 +1196,11 @@ func validateVenueAccountOrderPolicy(rec venueAccountRecord, req trade.OrderRequ
 		if rec.WithdrawalsEnabled {
 			return fmt.Errorf("venue account %q has withdrawals enabled — autonomous orders are blocked", rec.Name)
 		}
-		if !rec.Policy.AllowTasks && !rec.Policy.AllowAgents {
-			return fmt.Errorf("venue account %q does not allow automated tasks or agents", rec.Name)
+		if rec.Policy.ApprovalMode != custody.ApprovalBoundedAuto || (req.Mode == trade.ModeBot && !rec.Policy.AllowTasks) || (req.Mode == trade.ModeAIAgent && !rec.Policy.AllowAgents) {
+			return fmt.Errorf("%w: venue account does not authorize this automation mode", custody.ErrPolicyDenied)
+		}
+		if !req.ReduceOnly && (!(rec.Policy.MaxOrderUSD > 0) || !(rec.Policy.MaxDailyVolumeUSD > 0) || !(estUSD > 0) || math.IsInf(estUSD, 0)) {
+			return fmt.Errorf("%w: automation requires positive order and daily limits and a verified notional", custody.ErrPolicyDenied)
 		}
 	}
 	if !req.ReduceOnly && rec.Policy.MaxOrderUSD > 0 && estUSD > rec.Policy.MaxOrderUSD {

@@ -19,6 +19,7 @@ import type {
 import type { MiningDraft } from "./WalletOverviewTab";
 import { WalletRpcTab } from "./WalletRpcTab";
 import {
+  canRemoveWallet,
   formatSolFromLamports,
   isPublicSolanaRpc,
   normalizeClusterChoice,
@@ -45,7 +46,7 @@ export function WalletLimitsTab({
   onPlanSweep,
   onPrepareSweep,
   onToggleFreeze: _onToggleFreeze,
-  onOpenBackup: _onOpenBackup,
+  onOpenBackup,
   onOpenExportKey: _onOpenExportKey,
   onFetchRemovalPreflight,
   onDrainWallet,
@@ -81,7 +82,10 @@ export function WalletLimitsTab({
   ) => Promise<WalletRemovalPreflight | null>;
   onArchiveWallet?: (target: SolanaWallet) => Promise<boolean>;
   onUnarchiveWallet?: (target: SolanaWallet) => Promise<boolean>;
-  onDeleteWallet: (ackFundedDelete?: boolean) => Promise<void>;
+  onDeleteWallet: (
+    ackFundedDelete?: boolean,
+    removalDigest?: string,
+  ) => Promise<void>;
 }) {
   const [maxPerTxSol, setMaxPerTxSol] = useState("5");
   const [maxDailySol, setMaxDailySol] = useState("25");
@@ -111,6 +115,7 @@ export function WalletLimitsTab({
     null,
   );
   const [preflightLoading, setPreflightLoading] = useState(false);
+  const [backupConfirmed, setBackupConfirmed] = useState(false);
   const [ackFundedDelete, setAckFundedDelete] = useState(false);
 
   useEffect(() => {
@@ -143,6 +148,7 @@ export function WalletLimitsTab({
     setPreflight(null);
     setPreflightLoading(false);
     setAckFundedDelete(false);
+    setBackupConfirmed(false);
   }, [
     wallet.id,
     wallet.policy.policyHash,
@@ -247,6 +253,7 @@ export function WalletLimitsTab({
   async function refreshPreflight() {
     if (!onFetchRemovalPreflight) return;
     setAckFundedDelete(false);
+    setBackupConfirmed(false);
     setPreflight(null);
     setPreflightLoading(true);
     try {
@@ -885,6 +892,7 @@ export function WalletLimitsTab({
                     onClick={() => {
                       setConfirmRemove(true);
                       setAckFundedDelete(false);
+                      setBackupConfirmed(false);
                       void refreshPreflight();
                     }}
                   >
@@ -907,14 +915,34 @@ export function WalletLimitsTab({
                               ),
                             )}
                           </ul>
-                        ) : (
-                          <p className="wt-wmeta-note">
-                            {t(
-                              "Before permanent removal, confirm you can restore this wallet from your backup.",
-                            )}
-                          </p>
-                        )}
+                        ) : null}
+                        {wallet.custody === "native_signer" &&
+                          preflight.balanceVerified &&
+                          (preflight.recoveryExported &&
+                          preflight.removalDigest ? (
+                            <label className="wt-toggle-row">
+                              <span>
+                                {t("I can restore this wallet from my backup")}
+                              </span>
+                              <input
+                                type="checkbox"
+                                checked={backupConfirmed}
+                                onChange={(e) =>
+                                  setBackupConfirmed(e.target.checked)
+                                }
+                              />
+                            </label>
+                          ) : (
+                            <button
+                              type="button"
+                              className="wt-btn-soft-sm"
+                              onClick={onOpenBackup}
+                            >
+                              {t("Export encrypted backup")}
+                            </button>
+                          ))}
                         {preflight.balanceVerified &&
+                          preflight.removalDigest &&
                           preflight.canArchive &&
                           !preflight.canDelete && (
                             <label className="wt-toggle-row">
@@ -954,17 +982,17 @@ export function WalletLimitsTab({
                         disabled={
                           busy ||
                           preflightLoading ||
-                          preflight?.walletId !== wallet.id ||
-                          (preflight
-                            ? !preflight.canDelete &&
-                              !(
-                                preflight.balanceVerified &&
-                                preflight.canArchive &&
-                                ackFundedDelete
-                              )
-                            : true)
+                          !canRemoveWallet(wallet, preflight, {
+                            backupConfirmed,
+                            ackFundedDelete,
+                          })
                         }
-                        onClick={() => void onDeleteWallet(ackFundedDelete)}
+                        onClick={() =>
+                          void onDeleteWallet(
+                            ackFundedDelete,
+                            preflight?.removalDigest,
+                          )
+                        }
                       >
                         {t("Confirm remove")}
                       </button>
@@ -975,6 +1003,7 @@ export function WalletLimitsTab({
                         onClick={() => {
                           setConfirmRemove(false);
                           setAckFundedDelete(false);
+                          setBackupConfirmed(false);
                         }}
                       >
                         {t("Cancel")}

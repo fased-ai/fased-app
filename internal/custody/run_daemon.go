@@ -140,7 +140,11 @@ func RunDaemon(args []string, defaultDataDir string, out, errOut io.Writer) erro
 	defer svc.Close()
 
 	if !*fixtureRPC {
-		_ = svc.UpgradeLegacyUnconfiguredWallets(context.Background())
+		if err := svc.UpgradeLegacyUnconfiguredWallets(context.Background()); err != nil {
+			// Keep recovery and reveal services available. The transaction
+			// rolled back and no wallet received additional permissions.
+			_, _ = io.WriteString(errOut, "Mining network initialization failed. Existing wallet policies are unchanged.\n")
+		}
 	}
 
 	if tokFile := strings.TrimSpace(*ownerBootstrapTokenFile); tokFile != "" {

@@ -120,9 +120,6 @@ func (s *Service) RegisterLighterAPIKey(ctx context.Context, req LighterKeyRegis
 		return LighterKeyPublic{}, err
 	}
 	netName := strings.ToLower(strings.TrimSpace(req.Network))
-	if netName == "" {
-		netName = "testnet"
-	}
 	if netName != "testnet" && netName != "mainnet" {
 		return LighterKeyPublic{}, errors.New("lighter network must be testnet or mainnet")
 	}
@@ -664,7 +661,7 @@ func (s *Service) loadAndGuardLighterKeyLocked(ctx context.Context, accountID, r
 		return LighterKeyPublic{}, nil, false, fmt.Errorf("%w: lighter account %s is frozen", ErrPolicyDenied, accountID)
 	}
 	netNorm := strings.ToLower(strings.TrimSpace(reqNetwork))
-	if netNorm != "" && netNorm != pub.Network {
+	if !venueNetworkMatches(pub.Network, netNorm) {
 		return LighterKeyPublic{}, nil, false, fmt.Errorf("%w: lighter key is bound to %s, not %s", ErrPolicyDenied, pub.Network, netNorm)
 	}
 	allowMainnet := s.cfg.FixtureMode || s.isMainnetCustodyAllowedLocked()

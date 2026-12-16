@@ -527,6 +527,11 @@ func (h *HTTPHandler) buildWalletRemovalPreflight(ctx context.Context, svc custo
 	if cur.Custody == custody.CustodyNativeSigner && cur.RPC.Configured && svc != nil {
 		if bal, err := svc.FetchBalance(custody.ForRemovalBalance(ctx), cur.ID); err == nil && bal.RemovalVerified && bal.WalletID == cur.ID && bal.PublicKey != "" && bal.PublicKey == cur.PublicKey && bal.Cluster == cur.RPC.Cluster {
 			pf.BalanceVerified = true
+			pf.RecoveryExported = bal.RecoveryExported
+			pf.RemovalDigest = bal.RemovalDigest
+			if !pf.RecoveryExported || pf.RemovalDigest == "" {
+				pf.DeleteBlockingReasons = append(pf.DeleteBlockingReasons, "Export an encrypted wallet backup before removing this key.")
+			}
 			pf.SolLamports = bal.Lamports
 			for _, tk := range bal.Tokens {
 				if tk.AmountRaw > 0 {
@@ -936,7 +941,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 		}
 		h.store.syncSolanaRPCPluginFromCustody(ctx, rec.RPC.Cluster, in.RPCURL)
 		resp := map[string]any{"wallet": rec}
-		if rec.Role == custody.RoleMining && !in.ReadyDefaults {
+		if rec.Role == custody.RoleMining && !rec.MiningConfigured() {
 			resp["miningActivationPending"] = true
 		}
 		writeJSON(w, 200, resp)
@@ -1613,6 +1618,10 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
 			return
 		}
+		if in.IsBotOrAuto || in.AgentID != "" || in.SkillGrantID != "" {
+			writeError(w, 403, "manual wallet reviews cannot request automation grants")
+			return
+		}
 		in.WalletID = id
 		in.PanicEvacuate = false
 		in.AllowBridgeDeposit = false
@@ -1772,7 +1781,8 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 		if !h.v2Mutation(w, r, token, true) {
 			return
 		}
-		authCtx, ok := h.requireStepUpCtx(w, r, token, "delete", rel)
+		digest := h.presentedStepUpDigest(r, token, "delete", rel)
+		authCtx, ok := h.requireStepUpCtxBound(w, r, token, "delete", rel, digest)
 		if !ok {
 			return
 		}
@@ -1790,6 +1800,13 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			if cur.Custody == custody.CustodyNativeSigner && !pf.BalanceVerified {
 				writeJSON(w, http.StatusConflict, map[string]any{"error": strings.Join(pf.DeleteBlockingReasons, ". "), "code": "wallet_balance_unverified", "preflight": pf})
 				return
+			}
+			if cur.Custody == custody.CustodyNativeSigner {
+				if !pf.RecoveryExported || pf.RemovalDigest == "" || digest != pf.RemovalDigest {
+					writeJSON(w, http.StatusConflict, map[string]any{"error": "Export an encrypted backup and refresh the wallet removal check.", "code": "wallet_removal_stale", "preflight": pf})
+					return
+				}
+				authCtx = custody.WithRemovalDigest(authCtx, digest)
 			}
 			ackFunded := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("ackFundedDelete")), "true")
 			if cur.Custody == custody.CustodyNativeSigner && (pf.SolLamports > 50_000 || pf.TokenCount > 0) && !ackFunded {

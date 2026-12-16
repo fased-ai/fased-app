@@ -563,7 +563,7 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 		orderCtx := ctx
 		if norm.ExecutionMode == trade.ExecutionModeLive {
 			// Human HTTP live orders can NEVER claim bot/ai_agent mode to skip step-up confirmation.
-			if req.Mode == trade.ModeBot || req.Mode == trade.ModeAIAgent {
+			if norm.Mode == trade.ModeBot || norm.Mode == trade.ModeAIAgent || norm.BotID != "" || norm.AgentID != "" || norm.Source == trade.SourceBot || norm.Source == trade.SourceAIAgent {
 				writeError(w, 403, "autonomous bot/agent modes cannot be invoked via manual order HTTP endpoint")
 				return
 			}
@@ -943,6 +943,17 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 						return
 					}
 				}
+			} else if (norm.Venue == marketdata.VenueSolana || norm.Venue == "onchain") && (strings.HasPrefix(norm.AccountID, "@wallet:") || strings.HasPrefix(norm.AccountID, "wallet:")) {
+				if norm.Strategy != trade.StrategyMarket {
+					writeError(w, 400, "use a market swap or an explicitly authorized Solana trigger")
+					return
+				}
+				wallet := strings.TrimPrefix(strings.TrimPrefix(norm.AccountID, "@"), "wallet:")
+				var ok bool
+				orderCtx, ok = h.manualSwapContext(w, r, token, wallet, norm)
+				if !ok {
+					return
+				}
 			} else {
 				stepTarget := "trade:" + norm.Venue
 				if strings.HasPrefix(norm.AccountID, "@wallet:") || strings.HasPrefix(norm.AccountID, "wallet:") {
@@ -956,6 +967,11 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 			}
 		}
 		plan, err := svc.SubmitOrder(orderCtx, req)
+		if errors.Is(err, trade.ErrReviewRequired) {
+			m, _ := orderCtx.Value(manualSwapKey{}).(*manualSwap)
+			h.requestSwapApproval(w, r, token, norm, m)
+			return
+		}
 		if err != nil {
 			writeHyperliquidExecError(w, err)
 			return

@@ -26,7 +26,7 @@ func (s *Service) resolveWalletCreateRPC(ctx context.Context, primaryRPCURL stri
 		if !defRPC.Configured {
 			return WalletRPCStatus{}, "", errors.New("Solana RPC URL is required (or configure a workspace default RPC first)")
 		}
-		return WalletRPCStatus{UsingDefaultRPC: true}, "", nil
+		return WalletRPCStatus{UsingDefaultRPC: true, Cluster: defRPC.Cluster, GenesisHash: defRPC.GenesisHash}, "", nil
 	}
 	if err := s.checkRPCURLsAllowed(primaryRPCURL, ""); err != nil {
 		return WalletRPCStatus{}, "", err
@@ -37,6 +37,36 @@ func (s *Service) resolveWalletCreateRPC(ctx context.Context, primaryRPCURL stri
 	}
 	rpcStatus.UsingDefaultRPC = false
 	return rpcStatus, canonRPC, nil
+}
+
+func supportedMiningRPC(rpc WalletRPCStatus) bool {
+	return (rpc.Cluster == "devnet" && rpc.GenesisHash == SolanaDevnetGenesis) ||
+		(rpc.Cluster == "mainnet-beta" && rpc.GenesisHash == SolanaMainnetGenesis)
+}
+
+// RPC verification runs outside the store lock. Check the identity again at
+// insertion so a concurrent default switch cannot bind a key to stale pins.
+func (s *Service) checkCreateRPCLocked(ctx context.Context, role string, rpc WalletRPCStatus) error {
+	if rpc.UsingDefaultRPC {
+		def, err := s.getDefaultRPCStatusLocked(ctx)
+		if err != nil {
+			return err
+		}
+		if !def.Configured || def.GenesisHash != rpc.GenesisHash || def.Cluster != rpc.Cluster {
+			return errors.New("workspace RPC network changed during wallet creation, refresh and retry")
+		}
+	}
+	if role == RoleMining && !supportedMiningRPC(rpc) {
+		return fmt.Errorf("%w: mining requires verified Devnet or Mainnet RPC", ErrPolicyDenied)
+	}
+	return nil
+}
+
+func checkMiningRPC(role string, policy WalletPolicy, next WalletRPCStatus) error {
+	if role == RoleMining && (!supportedMiningRPC(next) || (policy.Mining != nil && policy.Mining.Cluster != next.Cluster)) {
+		return fmt.Errorf("%w: mining policy is pinned to another network, keep a matching wallet RPC override", ErrPolicyDenied)
+	}
+	return nil
 }
 
 func (s *Service) getDefaultRPCStatusLocked(ctx context.Context) (WalletRPCStatus, error) {
@@ -109,21 +139,47 @@ func (s *Service) SetDefaultRPC(ctx context.Context, primaryURL, fallbackURL, ac
 	if err != nil {
 		return WalletRPCStatus{}, err
 	}
-	if curDef.GenesisHash != "" && curDef.GenesisHash != nextStatus.GenesisHash {
-		rows, qErr := s.db.QueryContext(ctx, `SELECT wallet_id FROM wallet_keys WHERE length(rpc_ciphertext) = 0`)
-		if qErr == nil {
-			var inheriting []string
-			for rows.Next() {
-				var wid string
-				if rows.Scan(&wid) == nil {
-					inheriting = append(inheriting, wid)
+	if curDef.GenesisHash != nextStatus.GenesisHash {
+		// Use the same inheritance rule as GetWallet, including old rows
+		// without encrypted per-wallet credentials. Fail closed on read errors.
+		rows, err := s.db.QueryContext(ctx, `SELECT id,role,rpc_status_json,policy_json FROM wallets`)
+		if err != nil {
+			return WalletRPCStatus{}, err
+		}
+		defer rows.Close()
+		var inheriting []string
+		for rows.Next() {
+			var wid, role, rpcRaw, polRaw string
+			if err := rows.Scan(&wid, &role, &rpcRaw, &polRaw); err != nil {
+				return WalletRPCStatus{}, err
+			}
+			var rpc WalletRPCStatus
+			if err := json.Unmarshal([]byte(rpcRaw), &rpc); err != nil {
+				return WalletRPCStatus{}, err
+			}
+			if rpc.Configured && !rpc.UsingDefaultRPC {
+				continue
+			}
+			if role == RoleMining {
+				var pol WalletPolicy
+				if err := json.Unmarshal([]byte(polRaw), &pol); err != nil {
+					return WalletRPCStatus{}, err
+				}
+				if err := checkMiningRPC(role, pol, nextStatus); err != nil {
+					return WalletRPCStatus{}, err
 				}
 			}
-			_ = rows.Close()
-			for _, wid := range inheriting {
-				if s.hasUnresolvedBroadcastLocked(ctx, wid) {
-					return WalletRPCStatus{}, fmt.Errorf("%w: cannot switch workspace RPC network while wallet %s has an unconfirmed transaction; reconcile first", ErrAmbiguousState, wid)
-				}
+			inheriting = append(inheriting, wid)
+		}
+		if err := rows.Err(); err != nil {
+			return WalletRPCStatus{}, err
+		}
+		if err := rows.Close(); err != nil {
+			return WalletRPCStatus{}, err
+		}
+		for _, wid := range inheriting {
+			if s.hasUnresolvedBroadcastLocked(ctx, wid) {
+				return WalletRPCStatus{}, fmt.Errorf("%w: cannot switch workspace RPC network while wallet %s has an unconfirmed transaction; reconcile first", ErrAmbiguousState, wid)
 			}
 		}
 	}
@@ -206,6 +262,9 @@ func (s *Service) SetWalletRPC(ctx context.Context, walletID, primaryURL, fallba
 		if !defRPC.Configured {
 			return WalletPublic{}, errors.New("workspace default Solana RPC is not configured")
 		}
+		if err := checkMiningRPC(cur2.Role, cur2.Policy, defRPC); err != nil {
+			return WalletPublic{}, err
+		}
 		if cur2.RPC.GenesisHash != "" && defRPC.GenesisHash != "" && cur2.RPC.GenesisHash != defRPC.GenesisHash && s.hasUnresolvedBroadcastLocked(ctx, cur2.ID) {
 			return WalletPublic{}, fmt.Errorf("%w: cannot switch wallet RPC network while an unconfirmed transaction is pending; reconcile first", ErrAmbiguousState)
 		}
@@ -251,6 +310,9 @@ func (s *Service) SetWalletRPC(ctx context.Context, walletID, primaryURL, fallba
 	}
 	if keep && cur2.RPC != cur.RPC {
 		return WalletPublic{}, errors.New("wallet RPC changed during verification, refresh and retry")
+	}
+	if err := checkMiningRPC(cur2.Role, cur2.Policy, nextStatus); err != nil {
+		return WalletPublic{}, err
 	}
 	if cur2.RPC.GenesisHash != "" && nextStatus.GenesisHash != "" && cur2.RPC.GenesisHash != nextStatus.GenesisHash && s.hasUnresolvedBroadcastLocked(ctx, cur2.ID) {
 		return WalletPublic{}, fmt.Errorf("%w: cannot switch wallet RPC network while an unconfirmed transaction is pending; reconcile first", ErrAmbiguousState)
@@ -385,7 +447,7 @@ func (s *Service) fetchBalanceUncached(ctx context.Context, w WalletPublic, rpcC
 		if err != nil {
 			return BalanceResult{}, errors.New("complete token balances unavailable")
 		}
-		return BalanceResult{WalletID: w.ID, PublicKey: w.PublicKey, Cluster: w.RPC.Cluster, Lamports: *out.Value, Tokens: tokens, RemovalVerified: true}, nil
+		return s.removalEvidence(ctx, w, BalanceResult{WalletID: w.ID, PublicKey: w.PublicKey, Cluster: w.RPC.Cluster, Lamports: *out.Value, Tokens: tokens, RemovalVerified: true})
 	}
 	var lamports uint64
 	var latency int64

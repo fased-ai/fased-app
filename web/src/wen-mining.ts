@@ -1477,29 +1477,22 @@ export function filterRoleMiningWallets(
   cluster?: string,
 ): SolanaWallet[] {
   const rawWant = (cluster ?? "").toLowerCase().trim();
-  const want =
-    rawWant === "mainnet-beta" || rawWant === "mainnet"
-      ? "mainnet-beta"
-      : rawWant === "devnet"
-        ? "devnet"
-        : "";
+  const normalize = (value?: string) => {
+    const id = value?.toLowerCase().trim();
+    return id === "mainnet" ? "mainnet-beta" : id;
+  };
+  const want = normalize(rawWant);
+  if (want && want !== "mainnet-beta" && want !== "devnet") return [];
   return wallets.filter((w) => {
-    if (w.role !== "mining" || w.custody !== "native_signer") return false;
-    if (w.policy?.archived) return false;
+    if (
+      w.role !== "mining" ||
+      w.custody !== "native_signer" ||
+      w.policy?.archived
+    )
+      return false;
     if (!want) return true;
-    const norm = (c: string) =>
-      c === "mainnet" || c === "mainnet-beta" ? "mainnet-beta" : "devnet";
-    const rpcCluster = (w.rpc?.cluster ?? "").toLowerCase().trim();
-    const polCluster = (w.policy?.mining?.cluster ?? "").toLowerCase().trim();
-    if (polCluster) {
-      if (norm(polCluster) !== want) return false;
-      if (rpcCluster && rpcCluster !== "custom" && norm(rpcCluster) !== want) {
-        return false;
-      }
-      return true;
-    }
-    if (!rpcCluster || rpcCluster === "custom") return true;
-    return norm(rpcCluster) === want;
+    if (!w.rpc?.configured || normalize(w.rpc.cluster) !== want) return false;
+    return !w.policy?.mining || normalize(w.policy.mining.cluster) === want;
   });
 }
 

@@ -1019,6 +1019,8 @@ type StopPreflightStatus struct {
 // WalletRemovalPreflight summarizes every mining/staking/task/balance blocker
 // preventing archiving or permanently deleting a wallet.
 type WalletRemovalPreflight struct {
+	RecoveryExported         bool     `json:"recoveryExported,omitempty"`
+	RemovalDigest            string   `json:"removalDigest,omitempty"`
 	WalletID                 string   `json:"walletId"`
 	Draining                 bool     `json:"draining"`
 	Archived                 bool     `json:"archived"`

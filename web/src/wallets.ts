@@ -580,6 +580,8 @@ export async function listWallets(
 }
 
 export interface WalletRemovalPreflight {
+  removalDigest?: string;
+  recoveryExported?: boolean;
   walletId: string;
   draining: boolean;
   archived: boolean;

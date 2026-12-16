@@ -345,6 +345,39 @@ func isMiningClaimOp(op string) bool {
 	}
 }
 
+// bindMiningNetwork prepares pins and limits only. It never adds operations,
+// connections or automatic approvals to a baseline, restored or derived key.
+func bindMiningNetwork(p WalletPolicy, cluster string) WalletPolicy {
+	if p.Role != RoleMining || p.Mining != nil || (cluster != "devnet" && cluster != "mainnet-beta") {
+		return p
+	}
+	p.Mining = NormalizeMiningPolicy(&MiningPolicy{
+		Cluster: cluster, MaxSOLPerRoundLamport: p.SOLCap.MaxPerTxRaw, MaxDailySOLLamports: p.SOLCap.MaxDailyRaw,
+	})
+	p.PolicyHash = ComputePolicyHash(p)
+	return p
+}
+
+// MiningConfigured reports configuration for the UI, never signer authorization.
+func (w WalletPublic) MiningConfigured() bool {
+	m := w.Policy.Mining
+	if w.Role != RoleMining || w.Custody != CustodyNativeSigner || !w.RPC.Configured || !supportedMiningRPC(w.RPC) || m == nil ||
+		w.Policy.Frozen || w.Policy.Draining || w.Policy.Archived || w.RPC.Cluster != m.Cluster ||
+		m.MaxSOLPerRoundLamport == 0 || m.MaxDailySOLLamports == 0 || !slices.Contains(w.Policy.Operations, MiningOpCommit) {
+		return false
+	}
+	return m.Cluster == "devnet" || (m.Cluster == "mainnet-beta" && m.AllowMainnet &&
+		m.ProgramID != "" && m.LedgerID != "" && m.ExpectedELFSHA256 != "")
+}
+
+func dormantMainnetPolicy(m *MiningPolicy) bool {
+	return m != nil && m.Cluster == "mainnet-beta" && !m.AllowMainnet &&
+		!m.AllowPasswordlessSessions && !m.AutoClaim && !m.AutoStakeWensat &&
+		!m.AllowFallbackCrank && !m.AllowSelfKeeper && m.MaxDailyKeeperGasLamports == 0 &&
+		m.ProgramID == "" && m.LedgerID == "" && m.ExpectedELFSHA256 == "" &&
+		len(m.AllowedStrategies) == 0 && m.MaxSOLPerRoundLamport <= m.MaxDailySOLLamports
+}
+
 func NormalizeMiningPolicy(m *MiningPolicy) *MiningPolicy {
 	if m == nil {
 		return nil
@@ -582,7 +615,7 @@ func allowMiningAutonomousExecution(w WalletPublic, rev WalletReview, actor stri
 	if !isMiningOperation(rev.Operation) || !rev.IsBotOrAuto {
 		return false
 	}
-	if rev.ConnectionsHash == "" || rev.ConnectionsHash != ComputeConnectionsHash(w.Connections) {
+	if !rev.matchesWallet(w) {
 		return false
 	}
 	normM := NormalizeMiningPolicy(w.Policy.Mining)
@@ -593,7 +626,7 @@ func allowMiningAutonomousExecution(w WalletPublic, rev WalletReview, actor stri
 		return false
 	}
 	actorClean := strings.TrimSpace(actor)
-	if actorClean != "mining-engine" && !strings.HasPrefix(actorClean, "task:") {
+	if actorClean != "mining-engine" && (!strings.HasPrefix(actorClean, "task:") || strings.TrimSpace(strings.TrimPrefix(actorClean, "task:")) == "") {
 		return false
 	}
 	// Reveal transfers 0 SOL and prevents irreversible 10% unrevealed forfeiture,
@@ -630,7 +663,7 @@ func allowMiningAutonomousExecution(w WalletPublic, rev WalletReview, actor stri
 	if w.Policy.AutoApproveMaxUSD <= 0 || rev.EstimatedUSD <= 0 || rev.EstimatedUSD > w.Policy.AutoApproveMaxUSD {
 		return false
 	}
-	if normM.MaxSOLPerRoundLamport > 0 && rev.AmountRaw > normM.MaxSOLPerRoundLamport {
+	if normM.MaxSOLPerRoundLamport == 0 || normM.MaxDailySOLLamports == 0 || rev.AmountRaw > normM.MaxSOLPerRoundLamport {
 		return false
 	}
 	return true
@@ -651,7 +684,7 @@ func (s *Service) AllowAutoSweepExecution(ctx context.Context, w WalletPublic, r
 	if rev.Operation != "solana.nativeTransfer" && (rev.Operation != "solana.splTransferChecked" || !w.Policy.Sweep.SweepTokens) {
 		return false
 	}
-	if rev.ConnectionsHash == "" || rev.ConnectionsHash != ComputeConnectionsHash(w.Connections) {
+	if !rev.matchesWallet(w) {
 		return false
 	}
 	rawDest := strings.TrimSpace(w.Policy.Sweep.Destination)
@@ -833,7 +866,7 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 	if cluster != mPol.Cluster {
 		return out, fmt.Errorf("%w: cluster %q does not match pinned wallet mining cluster %q", ErrPolicyDenied, cluster, mPol.Cluster)
 	}
-	if w.RPC.Cluster != "" && w.RPC.Cluster != "custom" && w.RPC.Cluster != cluster {
+	if !w.RPC.Configured || !supportedMiningRPC(w.RPC) || w.RPC.Cluster != cluster {
 		return out, fmt.Errorf("%w: wallet pinned RPC cluster %q does not match mining cluster %q", ErrPolicyDenied, w.RPC.Cluster, cluster)
 	}
 	if cluster == "mainnet-beta" {

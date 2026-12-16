@@ -152,6 +152,7 @@ func TestWave7MultiVenueAccountsWithdrawalGuardAndHyperliquidBridge(t *testing.T
 	badCEX := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/venues", ts.URL, token, csrf, `{
 		"name": "Unsafe Binance",
 		"accountType": "cex_api",
+        "network": "mainnet",
 		"venue": "binance",
 		"apiKey": "bn_live_key_1234567890",
 		"apiSecret": "bn_super_secret_0987654321",
@@ -168,6 +169,7 @@ func TestWave7MultiVenueAccountsWithdrawalGuardAndHyperliquidBridge(t *testing.T
 	goodCEX := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/venues", ts.URL, token, csrf, `{
 		"name": "Kraken Spot",
 		"accountType": "cex_api",
+        "network": "mainnet",
 		"venue": "kraken",
 		"apiKey": "krk_public_abcd9876",
 		"apiSecret": "krk_super_secret_never_return",
@@ -303,7 +305,7 @@ func TestWave7TaxExportCSVAndPanicEvacuate(t *testing.T) {
 	_ = json.Unmarshal(rawHot, &hotWrap)
 
 	_, err := s.CreateVenueAccount(t.Context(), CreateVenueAccountRequest{
-		Name: "Binance Active", AccountType: "cex_api", Venue: "binance",
+		Name: "Binance Active", AccountType: "cex_api", Venue: "binance", Network: "mainnet",
 		APIKey: "bn_key_1234567890", APISecret: "bn_secret_1234567890",
 		Policy: VenueAccountPolicy{ApprovalMode: "semi_auto", MaxOrderUSD: 500, AllowTasks: true},
 	})
