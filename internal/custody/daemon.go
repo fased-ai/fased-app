@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/fased-ai/fased-app/internal/miningcompat"
 	"io"
 	"net"
 	"net/http"
@@ -2016,6 +2017,10 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 				writeSockErr(w, err)
 				return
 			}
+			if normalizeMiningOp(req.Operation) == MiningOpCommit && r.Header.Get(miningcompat.Header) != strconv.Itoa(miningcompat.Protocol) {
+				writeSockErr(w, fmt.Errorf("%w: incompatible mining client, update Fased before committing", ErrPolicyDenied))
+				return
+			}
 			req.WalletID = walletID
 			rev, err := s.svc.PrepareReview(r.Context(), req)
 			if err != nil {
@@ -2060,6 +2065,10 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 				var loadedRev *WalletReview
 				var loadedWallet *WalletPublic
 				if rev, rErr := s.svc.GetReview(r.Context(), walletID, revID); rErr == nil {
+					if rev.Operation == MiningOpCommit && r.Header.Get(miningcompat.Header) != strconv.Itoa(miningcompat.Protocol) {
+						writeSockErr(w, fmt.Errorf("%w: incompatible mining client, update Fased before committing", ErrPolicyDenied))
+						return
+					}
 					revCopy := rev
 					loadedRev = &revCopy
 					txDigest = rev.TxDigest

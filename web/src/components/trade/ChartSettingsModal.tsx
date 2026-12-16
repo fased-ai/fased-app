@@ -226,7 +226,9 @@ export function ChartSettingsModal({
   onResetView: () => void;
   onClose: () => void;
 }) {
-  const [activeTab, setActiveTab] = useState<ChartSettingsTab>(mining && initialTab === "trading" ? "symbol" : initialTab);
+  const [activeTab, setActiveTab] = useState<ChartSettingsTab>(
+    mining && initialTab === "trading" ? "symbol" : initialTab,
+  );
   const [draft, setDraft] = useState<ChartAppearanceConfig>(() =>
     cloneChartAppearance(initialConfig),
   );
@@ -321,7 +323,8 @@ export function ChartSettingsModal({
             {TABS.filter(
               (tab) =>
                 (!mining || tab.id !== "trading") &&
-                (!mineAppearance || ["symbol", "scales", "canvas"].includes(tab.id)),
+                (!mineAppearance ||
+                  ["symbol", "scales", "canvas"].includes(tab.id)),
             ).map(({ id, label, Icon }) => (
               <button
                 key={id}

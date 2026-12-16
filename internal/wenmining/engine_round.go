@@ -893,6 +893,9 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 	if e.custody == nil {
 		return custody.WalletReview{}, nil, errors.New("custody backend unavailable")
 	}
+	if err := e.CheckAutomation(ctx); err != nil {
+		return custody.WalletReview{}, nil, err
+	}
 	if !req.DryRunPreview {
 		defer e.trackInFlightTx()()
 	}

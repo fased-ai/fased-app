@@ -32,8 +32,9 @@ type Config struct {
 	KeeperInterval       time.Duration          // optional self-keeper poll cadence (defaults to 10s)
 	ManifestSyncInterval time.Duration          // optional manifest sync interval (defaults to 6h)
 	FixtureMode          bool
-	RequireActivation    bool   // live installs default mining_enabled=false & self_keeper_enabled=false until user activates
-	DefaultDevnetProfile string // "qa" | "release" (defaults to "release" in isolated unit tests, "qa" in live Core Store)
+	FixtureFunding       func(walletID string) FundingQuote // Isolated fixture wallets only.
+	RequireActivation    bool                               // live installs default mining_enabled=false & self_keeper_enabled=false until user activates
+	DefaultDevnetProfile string                             // "qa" | "release" (defaults to "release" in isolated unit tests, "qa" in live Core Store)
 	MiningRPCGate        custody.MiningRPCGate
 	OnRPCUsage           func(host, method string, credits int64) // optional telemetry/quota callback for direct RPC calls
 	CheckRPCQuota        func(host, method string) error          // optional fail-closed quota guard evaluated before upstream RPC calls

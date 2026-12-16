@@ -34,6 +34,9 @@ func (e *Engine) CheckTaskBinding(ctx context.Context, id, key, hash, strategy s
 	if !e.IsMiningEnabled() || e.IsMiningStopping() || !e.IsSelfKeeperEnabled() {
 		return false, errors.New("enable mining and the self-keeper first")
 	}
+	if err := e.CheckAutomation(ctx); err != nil {
+		return false, err
+	}
 	w := e.resolveMiningWallet(ctx, "devnet", id)
 	if id == "" || key == "" || hash == "" || w == nil || w.ID != id || w.PublicKey != key || w.Policy.PolicyHash != hash {
 		return false, errors.New("mining wallet or policy changed; review the plan")

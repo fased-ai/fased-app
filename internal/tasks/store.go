@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/fased-ai/fased-app/internal/miningcompat"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -135,7 +136,17 @@ func NewStore(dataDir string, now func() time.Time) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("chmod tasks sqlite: %w", err)
 	}
+	if err := miningcompat.CheckSchema(context.Background(), db, miningcompat.TaskSchema); err != nil {
+		sqliteutil.UnregisterDB(db)
+		_ = db.Close()
+		return nil, err
+	}
 	if err := migrateTasksSchema(context.Background(), db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := miningcompat.MarkSchema(db, miningcompat.TaskSchema); err != nil {
+		sqliteutil.UnregisterDB(db)
 		_ = db.Close()
 		return nil, err
 	}

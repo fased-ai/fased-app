@@ -37,6 +37,8 @@ type Server struct {
 	serverCancel     context.CancelFunc
 	taskCancel       context.CancelFunc
 	taskDone         chan struct{}
+	backgroundOnce   sync.Once
+	deferBackground  bool
 	selfUpdateMu     sync.Mutex
 	selfUpdateCancel context.CancelFunc
 	selfUpdateDone   chan struct{}
@@ -51,6 +53,16 @@ func start(ctx context.Context, dir, listen, publicOrigin string, assets fs.FS, 
 }
 
 func startModesWithTaskSecrets(ctx context.Context, dir, listen, publicOrigin string, assets fs.FS, fixture bool, taskSecrets providersecrets.Source, providerOnly bool, custodyConfig ...string) (*Server, error) {
+	return prepareServer(ctx, dir, listen, publicOrigin, assets, fixture, taskSecrets, providerOnly, false, custodyConfig...)
+}
+
+// PrepareInstalled opens the instance but delays workers until the isolated
+// signer and execution restrictions have been configured by the launcher.
+func PrepareInstalled(ctx context.Context, dir, listen, publicOrigin string, assets fs.FS, custodyConfig ...string) (*Server, error) {
+	return prepareServer(ctx, dir, listen, publicOrigin, assets, false, providersecrets.Native{}, false, true, custodyConfig...)
+}
+
+func prepareServer(ctx context.Context, dir, listen, publicOrigin string, assets fs.FS, fixture bool, taskSecrets providersecrets.Source, providerOnly, deferBackground bool, custodyConfig ...string) (*Server, error) {
 
 	host, _, err := net.SplitHostPort(listen)
 	if err != nil || !isLoopbackHost(host) {
@@ -148,15 +160,30 @@ func startModesWithTaskSecrets(ctx context.Context, dir, listen, publicOrigin st
 	}
 	handler.agentFixture = fixture
 	server.agentFixture = fixture
-	server.startAgentTasks()
-	server.Store.startTasksEngine(serverCtx)
-	server.Store.startPortfolioDrawdownMonitor(serverCtx)
-	if !fixture {
-		server.Store.startWENMiningSelfKeeper(serverCtx)
-		server.Store.resumeMarketRecorderIfEnabled()
+	server.deferBackground = deferBackground
+	if !deferBackground {
+		server.StartBackground()
 	}
 	failed = false
 	return server, nil
+}
+
+// StartBackground is called once during configuration, before serving HTTP.
+// Attach the keeper context before recovering tasks that can load the engine.
+func (s *Server) StartBackground() {
+	s.backgroundOnce.Do(func() {
+		s.deferBackground = false
+		ctx := s.serverCtx
+		if !s.agentFixture {
+			s.Store.startWENMiningSelfKeeper(ctx)
+		}
+		s.startAgentTasks()
+		s.Store.startTasksEngine(ctx)
+		s.Store.startPortfolioDrawdownMonitor(ctx)
+		if !s.agentFixture {
+			s.Store.resumeMarketRecorderIfEnabled()
+		}
+	})
 }
 func (s *Server) startAgentTasks() {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -915,7 +942,7 @@ func (s *Server) ConfigureCustodySocket(sockPath string) {
 	// Installed runtimes attach the isolated signer after Start. At that
 	// point the first keeper check may have deferred for lack of custody.
 	// Resume existing state without creating mining storage on new installs.
-	if strings.TrimSpace(sockPath) == "" || s.agentFixture || s.serverCtx == nil || s.serverCtx.Err() != nil || s.Store.loadedWENMiningEngine() != nil {
+	if s.deferBackground || strings.TrimSpace(sockPath) == "" || s.agentFixture || s.serverCtx == nil || s.serverCtx.Err() != nil || s.Store.loadedWENMiningEngine() != nil {
 		return
 	}
 	if info, err := os.Stat(filepath.Join(s.Store.dir, "mining", "mining.sqlite")); err == nil && info.Mode().IsRegular() {

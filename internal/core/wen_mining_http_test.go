@@ -385,7 +385,7 @@ func TestWENMiningSelfKeeperDefersCustodyVaultInitOnEmptyStore(t *testing.T) {
 func TestWENMiningPolicyAllowsOwnerSOLAndTokenTransfers(t *testing.T) {
 	t.Parallel()
 	dir := fixtureDir(t)
-	srv, err := Start(t.Context(), dir, "127.0.0.1:0", "", nil)
+	srv, err := start(t.Context(), dir, "127.0.0.1:0", "", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -520,4 +520,51 @@ func TestWENMiningPolicyAllowsOwnerSOLAndTokenTransfers(t *testing.T) {
 		slots = fmt.Sprintf("[%d,%d]", current-2, current-1)
 		schedule(approved.Policy.PolicyHash, 403)
 	})
+}
+
+func TestInstalledMiningStartupWaitsForSigner(t *testing.T) {
+	dir := fixtureDir(t)
+	path := filepath.Join(dir, "mining", "mining.sqlite")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := PrepareInstalled(t.Context(), dir, "127.0.0.1:0", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close(context.Background())
+	signerDir := t.TempDir()
+	signer, err := custody.NewService(custody.Config{DataDir: signerDir, FixtureMode: true, FastKDF: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer signer.Close()
+	socket := filepath.Join(signerDir, "app.sock")
+	peer, err := custody.StartSocketServerAt(signer, socket, os.Getuid(), 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close(context.Background())
+	srv.ConfigureCustodySocket(socket)
+	if srv.Store.loadedWENMiningEngine() != nil || srv.Store.loadedTasksEngine() != nil {
+		t.Fatal("workers ran before signer configuration finished")
+	}
+	srv.StartBackground()
+	eng := srv.Store.loadedWENMiningEngine()
+	if eng == nil || srv.Store.loadedTasksEngine() == nil || srv.Store.Health().MiningStartupIssue != "" {
+		t.Fatalf("unhealthy startup: %s", srv.Store.Health().MiningStartupIssue)
+	}
+	if err := eng.CheckAutomation(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "signer-vault")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("created secondary in-process vault")
+	}
+	srv.StartBackground()
+	if srv.Store.loadedWENMiningEngine() != eng {
+		t.Fatal("duplicate keeper")
+	}
 }

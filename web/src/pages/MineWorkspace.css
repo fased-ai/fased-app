@@ -6137,7 +6137,14 @@ dialog.mine-dialog .wrx-rail-head-ico.is-paused {
 }
 
 /* Compact 28px Segmented Pill Toggle (Timeframe, View Tabs, Miner Modes, Range Filter) */
-.wrx.fased-mine-root :is(.mine-assets-terminal, .mine-stake-terminal, .mine-portfolio-terminal, .mine-strat-terminal) .wrx-proto-toggle {
+.wrx.fased-mine-root
+  :is(
+    .mine-assets-terminal,
+    .mine-stake-terminal,
+    .mine-portfolio-terminal,
+    .mine-strat-terminal
+  )
+  .wrx-proto-toggle {
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -6148,7 +6155,15 @@ dialog.mine-dialog .wrx-rail-head-ico.is-paused {
   flex-shrink: 0;
 }
 
-.wrx.fased-mine-root :is(.mine-assets-terminal, .mine-stake-terminal, .mine-portfolio-terminal, .mine-strat-terminal) .wrx-proto-toggle button {
+.wrx.fased-mine-root
+  :is(
+    .mine-assets-terminal,
+    .mine-stake-terminal,
+    .mine-portfolio-terminal,
+    .mine-strat-terminal
+  )
+  .wrx-proto-toggle
+  button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -6166,16 +6181,34 @@ dialog.mine-dialog .wrx-rail-head-ico.is-paused {
   white-space: nowrap;
 }
 
-.wrx.fased-mine-root :is(.mine-assets-terminal, .mine-stake-terminal, .mine-portfolio-terminal, .mine-strat-terminal) .wrx-proto-toggle button:hover {
+.wrx.fased-mine-root
+  :is(
+    .mine-assets-terminal,
+    .mine-stake-terminal,
+    .mine-portfolio-terminal,
+    .mine-strat-terminal
+  )
+  .wrx-proto-toggle
+  button:hover {
   color: var(--wt-text);
 }
 
 .wrx.fased-mine-root
-  :is(.mine-assets-terminal, .mine-stake-terminal, .mine-portfolio-terminal, .mine-strat-terminal)
+  :is(
+    .mine-assets-terminal,
+    .mine-stake-terminal,
+    .mine-portfolio-terminal,
+    .mine-strat-terminal
+  )
   .wrx-proto-toggle
   button[aria-pressed="true"],
 .wrx.fased-mine-root
-  :is(.mine-assets-terminal, .mine-stake-terminal, .mine-portfolio-terminal, .mine-strat-terminal)
+  :is(
+    .mine-assets-terminal,
+    .mine-stake-terminal,
+    .mine-portfolio-terminal,
+    .mine-strat-terminal
+  )
   .wrx-proto-toggle
   button[aria-selected="true"] {
   background: var(--wt-raised-2);

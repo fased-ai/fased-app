@@ -702,7 +702,12 @@ func TestSavedStrategyRulesAndZeroLookaheadSimulation(t *testing.T) {
 
 func TestMiningSessionBindsReviewedVersion(t *testing.T) {
 	ctx := t.Context()
-	e, err := NewEngine(Config{DataDir: t.TempDir(), FixtureMode: true})
+	signer, err := custody.NewService(custody.Config{DataDir: t.TempDir(), FixtureMode: true, FastKDF: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer signer.Close()
+	e, err := NewEngine(Config{DataDir: t.TempDir(), FixtureMode: true, Custody: signer})
 	if err != nil {
 		t.Fatal(err)
 	}

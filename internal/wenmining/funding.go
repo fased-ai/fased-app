@@ -176,6 +176,9 @@ func (e *Engine) Funding(ctx context.Context, c, wid string, slot uint64, legs, 
 
 func (e *Engine) checkCommitFunding(ctx context.Context, c, wid string, p fundingPlan, amount uint64) error {
 	if e.fixture {
+		if e.fixtureFunding != nil {
+			return e.fixtureFunding(wid).check(amount)
+		}
 		return nil
 	}
 	p.rounds = 1

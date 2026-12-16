@@ -72,7 +72,7 @@ func (s *Store) ReadUpdateStatus(ctx context.Context) UpdateStatus {
 			if err == nil && svc != nil {
 				if sec, secErr := svc.SecurityStatus(probeCtx); secErr == nil {
 					locked := sec.VaultLocked
-					updateHeld := s.HasInFlightMiningExecution()
+					updateHeld := s.HasInFlightMiningExecution() || sec.MiningCompatibility.Check() != nil || sec.PendingTransactions
 					recoveryRequired := false
 					v.Signer = UpdateSignerStatus{
 						State:            "available",
@@ -136,6 +136,10 @@ func (s *Store) ReadUpdateStatus(ctx context.Context) UpdateStatus {
 		if !*v.Signer.UpdateHeld && !*v.Signer.RecoveryRequired {
 			v.Guidance = append(v.Guidance, UpdateGuidance{Code: "signer-available", Message: "Custody signer is reachable. Vault lock and update hold observations reflect live signer status."})
 		}
+	}
+	if issue := s.miningStartupIssue.Load(); issue != nil {
+		v.State = "unavailable"
+		v.Guidance = append(v.Guidance, UpdateGuidance{Code: "mining-startup", Message: *issue})
 	}
 	return v
 }

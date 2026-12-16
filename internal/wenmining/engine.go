@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/fased-ai/fased-app/internal/miningcompat"
 	"math"
 	"net/http"
 	"os"
@@ -49,6 +50,7 @@ type Engine struct {
 	keeperInterval       time.Duration
 	manifestSyncInterval time.Duration
 	fixture              bool
+	fixtureFunding       func(string) FundingQuote
 	requireActivation    bool
 	defaultDevnetProfile string
 	priceRecorder        *MiningPriceRecorder
@@ -188,6 +190,21 @@ type MiningEvent struct {
 	Timestamp    int64  `json:"timestamp"`
 }
 
+// Check the live signer again on each admission. The signer may have
+// restarted independently since the keeper booted. Recovery remains available.
+func (e *Engine) CheckAutomation(ctx context.Context) error {
+	if e.custody == nil {
+		return errors.New("mining signer unavailable")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	status, err := e.custody.SecurityStatus(ctx)
+	if err != nil {
+		return errors.New("cannot verify mining signer, check the signer service")
+	}
+	return status.MiningCompatibility.Check()
+}
+
 func NewEngine(cfg Config) (*Engine, error) {
 	if strings.TrimSpace(cfg.DataDir) == "" {
 		return nil, errors.New("wenmining DataDir required")
@@ -205,6 +222,11 @@ func NewEngine(cfg Config) (*Engine, error) {
 		RegisterForMaintenance:  true,
 	})
 	if err != nil {
+		return nil, err
+	}
+	if err := miningcompat.CheckSchema(context.Background(), db, miningcompat.MiningSchema); err != nil {
+		sqliteutil.UnregisterDB(db)
+		_ = db.Close()
 		return nil, err
 	}
 	if err := migrateLegacyMiningTables(db); err != nil {
@@ -417,6 +439,11 @@ CREATE TABLE IF NOT EXISTS mining_settings (
 			return nil, aErr
 		}
 	}
+	if err := miningcompat.MarkSchema(db, miningcompat.MiningSchema); err != nil {
+		sqliteutil.UnregisterDB(db)
+		_ = db.Close()
+		return nil, err
+	}
 	_ = os.Chmod(dbPath, 0o600)
 	kekSrc := cfg.KEKSource
 	if kekSrc == nil {
@@ -492,6 +519,7 @@ CREATE TABLE IF NOT EXISTS mining_settings (
 		keeperInterval:       kInterval,
 		manifestSyncInterval: mInterval,
 		fixture:              cfg.FixtureMode,
+		fixtureFunding:       cfg.FixtureFunding,
 		requireActivation:    cfg.RequireActivation,
 		defaultDevnetProfile: defaultProfile,
 		priceRecorder:        pr,

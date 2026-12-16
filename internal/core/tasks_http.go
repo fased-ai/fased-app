@@ -168,7 +168,13 @@ func (s *Store) startTasksEngine(ctx context.Context) {
 	if s == nil || s.dir == "" {
 		return
 	}
-	if eng, err := s.tasksEngine(); err == nil && eng != nil {
+	eng, err := s.tasksEngine()
+	if err != nil {
+		reason := "Task database unavailable or incompatible. Check the installed version before resuming automation."
+		s.miningStartupIssue.Store(&reason)
+		return
+	}
+	if eng != nil {
 		s.recoverMiningGroups(ctx, eng.Store())
 		eng.Start(ctx)
 		s.startTaskEventBridge(ctx, eng)

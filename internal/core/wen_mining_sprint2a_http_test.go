@@ -3,9 +3,11 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"github.com/fased-ai/fased-app/internal/wenmining"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/onchain"
@@ -14,7 +16,7 @@ import (
 func TestMiningSprint2AHTTPAutonomousBypassRejectedAndClaimAllStepUp(t *testing.T) {
 	t.Parallel()
 	dir := fixtureDir(t)
-	srv, err := Start(t.Context(), dir, "127.0.0.1:0", "", nil)
+	srv, err := start(t.Context(), dir, "127.0.0.1:0", "", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,6 +65,23 @@ func TestMiningSprint2AHTTPAutonomousBypassRejectedAndClaimAllStepUp(t *testing.
 		t.Fatal(err)
 	}
 
+	// Keep the funding check and owner challenge independent of public RPC,
+	// round timing and the balance of a random Devnet address.
+	s := srv.Store
+	m, err := wenmining.NewEngine(wenmining.Config{DataDir: s.dir, Custody: cust, KEKSource: s.taskSecretSource(), FixtureMode: true, RequireActivation: true, DefaultDevnetProfile: wenmining.DevnetProfileQA, Now: func() time.Time { return time.Unix(1800000545, 0) }, FixtureFunding: func(id string) wenmining.FundingQuote {
+		q := wenmining.FundingQuote{Rent: 6509600, Fees: 30000}
+		if id == w1.ID {
+			q.Balance = 30000000
+		}
+		return q
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wenMiningMu.Lock()
+	wenMiningEngines[s] = m
+	wenMiningMu.Unlock()
+
 	// Stage 0 sovereign lifecycle guard: /commit before activating mining is rejected cleanly.
 	unactivatedCommit := stage4Req(h, http.MethodPost, srv.URL, "/api/v1/mining/commit",
 		`{"walletId":"`+w1.ID+`","cluster":"devnet","amountSol":0.02,"strategyId":"wide","autonomous":true}`,
@@ -79,28 +98,22 @@ func TestMiningSprint2AHTTPAutonomousBypassRejectedAndClaimAllStepUp(t *testing.
 	commitBypass := stage4Req(h, http.MethodPost, srv.URL, "/api/v1/mining/commit",
 		`{"walletId":"`+w1.ID+`","cluster":"devnet","amountSol":0.02,"strategyId":"wide","autonomous":true}`,
 		token, srv.URL, csrf)
-	if commitBypass.Code == http.StatusOK {
-		t.Fatalf("autonomous=true on /commit MUST NEVER succeed without step-up, got (200): %s", commitBypass.Body.String())
+	if commitBypass.Code != http.StatusForbidden || !strings.Contains(commitBypass.Body.String(), "step_up_required") {
+		t.Fatalf("funded manual commit must require approval, got %d %s", commitBypass.Code, commitBypass.Body.String())
 	}
-	if !strings.Contains(commitBypass.Body.String(), "step_up_required") &&
-		!strings.Contains(commitBypass.Body.String(), "entry window closed") &&
-		!strings.Contains(commitBypass.Body.String(), "was not opened on-chain") &&
-		!strings.Contains(commitBypass.Body.String(), "opens in ") &&
-		!strings.Contains(commitBypass.Body.String(), "RPC rate-limit") &&
-		!strings.Contains(commitBypass.Body.String(), "429") {
-		t.Fatalf("expected step_up_required (or closed/unopened-round dry-run rejection) on /commit, got (%d): %s", commitBypass.Code, commitBypass.Body.String())
+	short := stage4Req(h, http.MethodPost, srv.URL, "/api/v1/mining/commit", `{"walletId":"`+w2.ID+`","cluster":"devnet","amountSol":0.02,"strategyId":"wide","autonomous":true}`, token, srv.URL, csrf)
+	if short.Code != http.StatusBadRequest || !strings.Contains(short.Body.String(), "mining funding check: need") {
+		t.Fatalf("expected funding rejection: %d %s", short.Code, short.Body.String())
 	}
 
-	// /claim with autonomous=true MUST NEVER succeed without step-up (403 step_up_required; tolerate transient public Devnet 429).
+	// A client cannot opt into autonomous claims.
 	claimBypass := stage4Req(h, http.MethodPost, srv.URL, "/api/v1/mining/claim",
 		`{"walletId":"`+w1.ID+`","cluster":"devnet","asset":"sol","roundSlot":1,"shardId":0,"page":0,"entryRow":0,"autonomous":true}`,
 		token, srv.URL, csrf)
 	if claimBypass.Code == http.StatusOK {
 		t.Fatalf("autonomous=true on /claim MUST NEVER succeed without step-up, got (200): %s", claimBypass.Body.String())
 	}
-	if !(claimBypass.Code == http.StatusForbidden && strings.Contains(claimBypass.Body.String(), "step_up_required")) &&
-		!strings.Contains(claimBypass.Body.String(), "RPC rate-limit") &&
-		!strings.Contains(claimBypass.Body.String(), "429") {
+	if claimBypass.Code != http.StatusForbidden || !strings.Contains(claimBypass.Body.String(), "step_up_required") {
 		t.Fatalf("expected step_up_required blocking autonomous=true on /claim, got (%d): %s", claimBypass.Code, claimBypass.Body.String())
 	}
 

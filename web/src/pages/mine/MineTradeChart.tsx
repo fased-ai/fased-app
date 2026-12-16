@@ -79,7 +79,9 @@ export default function MineTradeChart({
   onAlert,
 }: {
   tileId: string;
-  miningModes: NonNullable<import("react").ComponentProps<typeof ChartTile>["marketSeries"]>["miningModes"];
+  miningModes: NonNullable<
+    import("react").ComponentProps<typeof ChartTile>["marketSeries"]
+  >["miningModes"];
   market: Pick<
     MineMarketChartProps,
     | "candles"
@@ -389,7 +391,16 @@ export default function MineTradeChart({
               {detail.winningRange != null &&
                 " · Winner " + "ABCDE"[detail.winningRange]}
             </strong>
-            {detail.openPrice!=null && detail.openPrice>0 && <span>BTC open ${detail.openPrice.toFixed(2)}{detail.kind==="settled" && detail.closePrice!=null && detail.closePrice>0 ? " → $"+detail.closePrice.toFixed(2):""}</span>}
+            {detail.openPrice != null && detail.openPrice > 0 && (
+              <span>
+                BTC open ${detail.openPrice.toFixed(2)}
+                {detail.kind === "settled" &&
+                detail.closePrice != null &&
+                detail.closePrice > 0
+                  ? " → $" + detail.closePrice.toFixed(2)
+                  : ""}
+              </span>
+            )}
             {detail.committedSol && (
               <span>Committed · {detail.committedSol} SOL</span>
             )}
@@ -400,7 +411,9 @@ export default function MineTradeChart({
                     type="button"
                     className="wt-btn-soft"
                     aria-pressed={feed.highlightRange === i}
-                    data-winner={detail.kind==="settled"&&detail.winningRange===i}
+                    data-winner={
+                      detail.kind === "settled" && detail.winningRange === i
+                    }
                     key={i}
                     onClick={() => {
                       feed.onSelectHighlightRange?.(i);

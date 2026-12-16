@@ -245,7 +245,23 @@ func (s *Store) startWENMiningSelfKeeper(ctx context.Context) {
 	if !s.hasCustodyState() {
 		return
 	}
-	_, _ = s.wenMiningEngine()
+	// Register the keeper context on fresh installations without creating
+	// wallets or a mining database until the user opens Mine.
+	if _, statErr := os.Stat(filepath.Join(s.dir, "mining", "mining.sqlite")); errors.Is(statErr, os.ErrNotExist) {
+		return
+	}
+	eng, err := s.wenMiningEngine()
+	if err != nil {
+		reason := "Mining database unavailable or incompatible. Restore a compatible Fased build before scheduling."
+		s.miningStartupIssue.Store(&reason)
+		return
+	}
+	if err := eng.CheckAutomation(ctx); err != nil {
+		reason := err.Error()
+		s.miningStartupIssue.Store(&reason)
+		return
+	}
+	s.miningStartupIssue.Store(nil)
 }
 
 func writeMiningErr(w http.ResponseWriter, err error) {

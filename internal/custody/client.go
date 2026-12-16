@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/fased-ai/fased-app/internal/miningcompat"
 	"io"
 	"net"
 	"net/http"
@@ -196,6 +197,7 @@ func (c *SocketClient) do(ctx context.Context, method, path string, reqBody, out
 	}
 	if reqBody != nil {
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(miningcompat.Header, strconv.Itoa(miningcompat.Protocol))
 	}
 	if limit.Attempts > 0 {
 		req.Header.Set("X-Fased-Mining-Request-Limit", strconv.FormatInt(limit.Attempts, 10))

@@ -374,9 +374,9 @@ export const ChartTile = memo(function ChartTile({
   showSymbolPicker?: boolean;
   marketSeries?: {
     miningModes?: {
-      selected?:"pulse"|"rounds";
-      choose:(mode:"candles"|"pulse"|"rounds")=>void;
-      pulse:import("react").ReactNode;
+      selected?: "pulse" | "rounds";
+      choose: (mode: "candles" | "pulse" | "rounds") => void;
+      pulse: import("react").ReactNode;
     };
     roundHeader?: import("react").ReactNode;
     candles: Candle[];
@@ -666,7 +666,8 @@ export const ChartTile = memo(function ChartTile({
   const isNativeSolMint =
     isSolanaVenue && tile.symbol.trim() === SOL_NATIVE_MINT;
 
-  const showHeatmap = !isSolanaVenue && !miningModes && Boolean(tile.overlays?.heatmap);
+  const showHeatmap =
+    !isSolanaVenue && !miningModes && Boolean(tile.overlays?.heatmap);
   const showTPO = !isSolanaVenue && Boolean(tile.overlays?.tpo);
   const showLiquidations =
     !isSolanaVenue && !miningModes && Boolean(tile.overlays?.liquidations);
@@ -674,7 +675,8 @@ export const ChartTile = memo(function ChartTile({
     !isSolanaVenue && !miningModes && Boolean(tile.overlays?.compositePane);
   const showOiFundingPane =
     !isSolanaVenue && !miningModes && Boolean(tile.overlays?.oiFundingPane);
-  const showCrossVenueOrders = !miningModes && tile.overlays?.crossVenueOrders !== false;
+  const showCrossVenueOrders =
+    !miningModes && tile.overlays?.crossVenueOrders !== false;
   const showEconomicCalendar = Boolean(tile.overlays?.economicCalendar);
   const calendarImpact: ChartTileCalendarImpact =
     tile.overlays?.calendarImpact === "high" ? "high" : "all";
@@ -683,7 +685,9 @@ export const ChartTile = memo(function ChartTile({
   const showOnCandleFootprint =
     !isSolanaVenue && !miningModes && Boolean(tile.overlays?.onCandleFootprint);
   const showTaskOverlays =
-    !miningModes && tile.overlays?.taskOverlays !== false && chartAppearance.events.showBotPins;
+    !miningModes &&
+    tile.overlays?.taskOverlays !== false &&
+    chartAppearance.events.showBotPins;
   const hideTradingOverlays = positionsHiddenLocal || snapshotHidePositions;
   const showPositions =
     !hideTradingOverlays &&
@@ -693,7 +697,8 @@ export const ChartTile = memo(function ChartTile({
     !hideTradingOverlays &&
     tile.overlays?.openOrders !== false &&
     (Boolean(miningModes) || chartAppearance.trading.showPositionsAndOrders);
-  const showTpSl = !miningModes && !hideTradingOverlays && tile.overlays?.tpSl !== false;
+  const showTpSl =
+    !miningModes && !hideTradingOverlays && tile.overlays?.tpSl !== false;
   const showClosedTrades =
     !hideTradingOverlays &&
     tile.overlays?.closedTrades !== false &&
@@ -710,7 +715,9 @@ export const ChartTile = memo(function ChartTile({
       ? tile.overlays.volumeProfile
       : "off";
   const showOptionsGex =
-    (!isSolanaVenue || isNativeSolMint) && !miningModes && Boolean(tile.overlays?.optionsGex);
+    (!isSolanaVenue || isNativeSolMint) &&
+    !miningModes &&
+    Boolean(tile.overlays?.optionsGex);
   const activeLayerCount =
     (showHeatmap ? 1 : 0) +
     (showTPO ? 1 : 0) +
@@ -777,7 +784,8 @@ export const ChartTile = memo(function ChartTile({
     ? baseVenues
     : [tile.venue, ...baseVenues];
   const isReadOnlyVenue = isReferenceOnlyVenue(tile.venue);
-  const isFootprint = !miningModes && !isSolanaVenue && tile.style === "footprint";
+  const isFootprint =
+    !miningModes && !isSolanaVenue && tile.style === "footprint";
   const activeDrawings = drawings ?? tile.drawings;
   const activeOrders = paperOrders ?? tile.paperOrders;
   const displayCandles = useMemo(() => {

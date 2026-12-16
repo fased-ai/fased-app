@@ -7,11 +7,11 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/fased-ai/fased-app/internal/miningcompat"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -116,19 +116,6 @@ func loadUpdateSession(ctx context.Context, c *core.Client, dir string) error {
 	return c.LocalOwner(ctx)
 }
 
-func verifySwappedBinaryVersion(ctx context.Context, binaryPath string) error {
-	vctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(vctx, binaryPath, "version").CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%s version check failed: %w (%s)", filepath.Base(binaryPath), err, strings.TrimSpace(string(out)))
-	}
-	if strings.TrimSpace(string(out)) == "" {
-		return fmt.Errorf("%s version output was empty", filepath.Base(binaryPath))
-	}
-	return nil
-}
-
 func waitForHealthyCore(ctx context.Context, dataDir string, timeout time.Duration) error {
 	deadline, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -140,7 +127,7 @@ func waitForHealthyCore(ctx context.Context, dataDir string, timeout time.Durati
 			var health core.Health
 			hErr := c.Do(deadline, http.MethodGet, "/api/v1/health", nil, &health)
 			c.Close()
-			if hErr == nil {
+			if hErr == nil && health.Status == "ok" && health.MiningStartupIssue == "" {
 				return nil
 			}
 		}
@@ -596,7 +583,9 @@ func selfUpdateCLICommand(args []string, out, errOut io.Writer) error {
 		CACertPEM:           caPEM,
 		FromArchivePath:     strings.TrimSpace(*fromArchive),
 		FromArchiveSHA256:   strings.TrimSpace(*archiveSHA256),
-		VerifyNew:           verifySwappedBinaryVersion,
+		VerifyNew:           update.VerifyMiningBinary,
+		VerifyStaged:        update.VerifyMiningBinary,
+		DataDir:             *dataDir,
 	}
 	if !*noRestart && !*checkOnly {
 		opts.BeforeSwap, opts.AfterSwap, opts.AfterRollback = buildSelfUpdateLifecycleHooks(*dataDir, dir)
@@ -641,7 +630,7 @@ func selfUpdateCLICommand(args []string, out, errOut io.Writer) error {
 		writeExternalUpdateStatus(extStatusPath, view)
 	}
 	if err != nil {
-		if *jsonOut && res.RolledBack {
+		if *jsonOut && (res.RolledBack || res.PreflightError != "") {
 			_ = json.NewEncoder(out).Encode(res)
 		}
 		return err
@@ -689,6 +678,12 @@ func rollbackCLICommand(args []string, out, errOut io.Writer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
+	if err := miningcompat.CheckIdle(ctx, *dataDir); err != nil {
+		return err
+	}
+	if err := update.CheckMiningRollback(*dataDir, dir, runtime.GOOS); err != nil {
+		return err
+	}
 	var before func(context.Context) (bool, error)
 	var afterRollback func(context.Context, bool) error
 	if !*noRestart {
@@ -779,25 +774,25 @@ func externalUpdatePolicyAllows(dataDir string, now time.Time) bool {
 func waitUntilHardenedMiningIdle(ctx context.Context, listen string, maxWait time.Duration) error {
 	normListen, _, lErr := validateLoopbackListen(listen)
 	if lErr != nil {
-		return nil
+		return lErr
 	}
 	checkInFlight := func() bool {
 		pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		req, err := http.NewRequestWithContext(pctx, http.MethodGet, "http://"+normListen+"/api/v1/health", nil)
 		if err != nil {
-			return false
+			return true
 		}
-		resp, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
+		resp, err := (&http.Client{Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
 		if err != nil {
-			return false
+			return true
 		}
 		defer resp.Body.Close()
 		var health core.Health
 		if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&health) != nil {
-			return false
+			return true
 		}
-		return health.InFlightMining
+		return health.Status != "ok" || health.InFlightMining
 	}
 	if !checkInFlight() {
 		return nil

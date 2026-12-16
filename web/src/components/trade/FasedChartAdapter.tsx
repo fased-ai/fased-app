@@ -379,7 +379,17 @@ function toMainSeriesPoint(
   }
   const rangeColor = (c as Candle & { miningRangeColor?: string })
     .miningRangeColor;
-  if(style==="candles" && rangeColor) return {time:c.time as UTCTimestamp,open:c.open,high:c.high,low:c.low,close:c.close,color:rangeColor,borderColor:rangeColor,wickColor:rangeColor};
+  if (style === "candles" && rangeColor)
+    return {
+      time: c.time as UTCTimestamp,
+      open: c.open,
+      high: c.high,
+      low: c.low,
+      close: c.close,
+      color: rangeColor,
+      borderColor: rangeColor,
+      wickColor: rangeColor,
+    };
   if (app?.symbol.colorBasedOnPrevClose && p) {
     const cols = resolveCandleColors(p, app);
     const isUp = c.close >= (prevClose ?? c.open);

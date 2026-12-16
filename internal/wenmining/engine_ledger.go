@@ -200,6 +200,11 @@ func (e *Engine) CreateSession(ctx context.Context, in SessionRecord) (SessionRe
 	if e.IsMiningStopping() {
 		return SessionRecord{}, errors.New("mining is stopping; resume mining before starting new sessions")
 	}
+	if IsAutoSessionMode(in.Mode) {
+		if err := e.CheckAutomation(ctx); err != nil {
+			return SessionRecord{}, err
+		}
+	}
 	if !e.fixture && IsAutoSessionMode(in.Mode) && strings.TrimSpace(in.WalletID) == "" {
 		return SessionRecord{}, errors.New("walletId is required for autonomous mining sessions")
 	}

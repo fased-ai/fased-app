@@ -458,6 +458,11 @@ func (e *Engine) SelfKeeperStatus(ctx context.Context) SelfKeeperStatus {
 	if st.ManifestError == "" {
 		st.ManifestError = ms.CompatibilityError
 	}
+	if e.IsMiningEnabled() && !e.fixture {
+		if err := e.CheckAutomation(ctx); err != nil {
+			st.LastError = err.Error()
+		}
+	}
 	return st
 }
 
