@@ -122,6 +122,15 @@ func (s *Service) SubmitHardwareSignedReview(ctx context.Context, walletID, revi
 	return s.executePreparedReview(ctx, walletID, reviewID, signedTxBase64, firstStr(actor, "hardware-device"))
 }
 
+// Prepared reviews are short-lived. A legacy review without a verified
+// network or a connection binding must be prepared again after an update.
+func (rev WalletReview) matchesWallet(w WalletPublic) bool {
+	return rev.WalletID == w.ID && rev.Role == w.Role && rev.Custody == w.Custody &&
+		w.RPC.Configured && rev.GenesisHash != "" && rev.GenesisHash == w.RPC.GenesisHash &&
+		rev.PolicyHash != "" && rev.PolicyHash == w.Policy.PolicyHash &&
+		rev.ConnectionsHash == ComputeConnectionsHash(w.Connections)
+}
+
 func (s *Service) recheckReviewAndWalletLocked(ctx context.Context, walletID, reviewID, policyHash, connectionsHash string, allowGlobalFreeze bool) (int64, error) {
 	if s.closed || s.db == nil {
 		return 0, errors.New("custody store closed")
@@ -147,7 +156,7 @@ func (s *Service) recheckReviewAndWalletLocked(ctx context.Context, walletID, re
 		return 0, fmt.Errorf("%w: review expired; re-prepare a fresh transaction", ErrPolicyDenied)
 	}
 	curW, wErr := s.getWalletLocked(ctx, walletID)
-	if wErr != nil || curW.Policy.PolicyHash != policyHash || ComputeConnectionsHash(curW.Connections) != connectionsHash {
+	if wErr != nil || curRev.PolicyHash != policyHash || curRev.ConnectionsHash != connectionsHash || !curRev.matchesWallet(curW) {
 		return 0, fmt.Errorf("%w: wallet state changed during signing preparation", ErrPolicyConflict)
 	}
 	if lcErr := s.checkWalletLifecycleExecutionLocked(ctx, curW, curRev.Operation, curRev.Destination); lcErr != nil {
@@ -223,13 +232,9 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 		s.mu.Unlock()
 		return LedgerEntry{}, errors.New("review expired; prepare a new transaction")
 	}
-	if review.PolicyHash != w.Policy.PolicyHash {
+	if !review.matchesWallet(w) {
 		s.mu.Unlock()
-		return LedgerEntry{}, ErrPolicyConflict
-	}
-	if review.ConnectionsHash != "" && review.ConnectionsHash != ComputeConnectionsHash(w.Connections) {
-		s.mu.Unlock()
-		return LedgerEntry{}, fmt.Errorf("%w: wallet connections or skill grants changed after review preparation", ErrPolicyConflict)
+		return LedgerEntry{}, fmt.Errorf("%w: wallet network, policy or permissions changed, prepare a new review", ErrPolicyConflict)
 	}
 	if !review.SimulationOK {
 		s.mu.Unlock()

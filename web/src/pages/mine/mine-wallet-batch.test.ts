@@ -45,7 +45,7 @@ const wallets = Array.from(
       id: String(i),
       role: "mining",
       custody: "native_signer",
-      rpc: { cluster: "devnet" },
+      rpc: { configured: true, cluster: "devnet" },
       name: "Miner " + i,
       publicKey: "owner-" + i,
       policy: {

@@ -346,11 +346,13 @@ func TestSolanaWalletCleanSlateReadyDefaultsAndOwnerOverrides(t *testing.T) {
 	}
 
 	miner := createReady("Mainnet Miner", custody.RoleMining, 0, 0)
-	if miner.Policy.ApprovalMode != custody.ApprovalBoundedAuto ||
+	if miner.Policy.ApprovalMode != custody.ApprovalManualReview ||
+		miner.Policy.Mining == nil || miner.Policy.Mining.Cluster != "mainnet-beta" ||
+		miner.Policy.Mining.AllowMainnet || miner.Policy.AutoConfirmManual || miner.MiningConfigured() ||
 		slices.Contains(miner.Policy.Operations, "jupiter.swap") ||
 		slices.Contains(miner.Policy.Operations, "jupiter.triggerV1") ||
 		miner.Policy.AllowBridgeDeposits {
-		t.Fatalf("expected Option A strict isolation on ready Mining wallet, got %+v", miner.Policy)
+		t.Fatalf("expected a disabled Mainnet mining policy, got %+v", miner.Policy)
 	}
 
 	vaultW := createReady("Cold Vault", custody.RoleVault, 0, 0)
@@ -427,7 +429,7 @@ func TestSolanaWalletCleanSlateReadyDefaultsAndOwnerOverrides(t *testing.T) {
 		t.Fatalf("expected 200 executing over-cap owner send with step-up, got %d %s", code, okBody)
 	}
 
-	// 5. UpgradeLegacyUnconfiguredWallets upgrades untouched paralyzed Version-1 wallets while preserving already-configured wallets.
+	// 5. A signer restart must not turn a manual Trading baseline into an automatic grant.
 	legacyW, err := signerSvc.CreateNativeWallet(ctx, "Legacy Paralyzed", custody.RoleTrading, "https://api.mainnet-beta.solana.com")
 	if err != nil {
 		t.Fatal(err)
@@ -442,8 +444,10 @@ func TestSolanaWalletCleanSlateReadyDefaultsAndOwnerOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if upgraded.Policy.ApprovalMode != custody.ApprovalBoundedAuto || upgraded.Policy.SOLCap.MaxPerTxRaw != 5_000_000_000 || !upgraded.Policy.AllowOwnerAnyDestination {
-		t.Fatalf("expected legacy paralyzed wallet upgraded to ready Trading defaults, got %+v", upgraded.Policy)
+	if upgraded.Policy.PolicyHash != legacyW.Policy.PolicyHash ||
+		custody.ComputeConnectionsHash(upgraded.Connections) != custody.ComputeConnectionsHash(legacyW.Connections) ||
+		upgraded.Policy.ApprovalMode != custody.ApprovalManualReview || upgraded.Policy.SOLCap.MaxPerTxRaw != 0 {
+		t.Fatal("startup migration expanded Trading wallet permissions")
 	}
 	// Already-configured Desk Trader (custom 1 SOL cap) MUST remain untouched.
 	traderAfter, err := signerSvc.GetWallet(ctx, trader.ID)
@@ -452,5 +456,46 @@ func TestSolanaWalletCleanSlateReadyDefaultsAndOwnerOverrides(t *testing.T) {
 	}
 	if traderAfter.Policy.SOLCap.MaxPerTxRaw != 1_000_000_000 {
 		t.Fatalf("expected configured wallet cap untouched by legacy upgrade, got %d", traderAfter.Policy.SOLCap.MaxPerTxRaw)
+	}
+}
+
+func TestMiningNetworkHTTP(t *testing.T) {
+	for _, network := range []string{"devnet", "mainnet-beta"} {
+		t.Run(network, func(t *testing.T) {
+			dir := t.TempDir()
+			svc, err := custody.NewService(custody.Config{DataDir: dir, FixtureMode: true, FastKDF: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer svc.Close()
+			srv, err := custody.StartSocketServerAt(svc, filepath.Join(dir, "app.sock"), os.Getuid(), 0o600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer srv.Close(t.Context())
+			s := fixtureStore(t)
+			s.ConfigureCustodySocket(srv.SocketPath())
+			ts, token, csrf := startV2HTTPTestServer(t, s)
+			rpc := "https://api." + network + ".solana.com"
+			if _, err := svc.SetDefaultRPC(t.Context(), rpc, "", "owner"); err != nil {
+				t.Fatal(err)
+			}
+			for _, url := range []string{"", rpc} {
+				code, body := doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/wallets/create", ts.URL, token, csrf, "", map[string]any{"role": "mining", "readyDefaults": true, "rpcUrl": url})
+				if code != http.StatusOK {
+					t.Fatalf("create returned %d", code)
+				}
+				var out struct {
+					Wallet  custody.WalletPublic `json:"wallet"`
+					Pending bool                 `json:"miningActivationPending"`
+				}
+				if err := json.Unmarshal(body, &out); err != nil {
+					t.Fatal(err)
+				}
+				if out.Pending != (network == "mainnet-beta") || out.Wallet.MiningConfigured() == out.Pending || out.Wallet.RPC.UsingDefaultRPC != (url == "") {
+					t.Fatal("misreported mining readiness")
+				}
+			}
+		})
 	}
 }

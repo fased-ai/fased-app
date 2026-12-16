@@ -10,12 +10,7 @@ export function networkWallets(
   wallets: SolanaWallet[],
   cluster: ClusterChoice,
 ) {
-  return filterRoleMiningWallets(wallets, cluster).filter(
-    (w) =>
-      cluster === "devnet" ||
-      ["mainnet", "mainnet-beta"].includes(w.rpc?.cluster ?? "") ||
-      w.policy.mining?.cluster === "mainnet-beta",
-  );
+  return filterRoleMiningWallets(wallets, cluster);
 }
 export function mainnetPins(m: ManifestStatus | null, now = Date.now() / 1000) {
   if (
@@ -49,6 +44,8 @@ export function verifiedMainnetSelection(
     w &&
     w.role === "mining" &&
     w.custody === "native_signer" &&
+    w.rpc?.configured &&
+    ["mainnet-beta", "mainnet"].includes(w.rpc.cluster ?? "") &&
     !w.policy.frozen &&
     !w.policy.archived &&
     !w.policy.draining &&

@@ -272,19 +272,31 @@ func normalizeWalletSlug(name, role string) string {
 	return slug
 }
 
-func (s *Service) uniqueWalletIDLocked(ctx context.Context, name, role string) (string, error) {
+// The app retains receipts and task references after a key is removed.
+// Audit rows outlive deletion and reserve the old ID even across restarts.
+// With a transaction, earlier inserts in the same group are already visible.
+func uniqueWalletID(ctx context.Context, q sqlExecQuerier, name, role string) (string, error) {
 	base := normalizeWalletSlug(name, role)
-	candidate := base
-	for i := 0; i < 100; i++ {
-		if i > 0 {
+	for i := 0; i <= 100; i++ {
+		candidate := base
+		if i == 100 {
+			var err error
+			candidate, err = randomHexID(base, 8)
+			if err != nil {
+				return "", err
+			}
+		} else if i > 0 {
 			candidate = fmt.Sprintf("%s-%d", base, i+1)
 		}
-		var exists int
-		if err := s.db.QueryRowContext(ctx, `SELECT 1 FROM wallets WHERE id = ?`, candidate).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
+		var used bool
+		if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM wallets WHERE id=?) OR EXISTS(SELECT 1 FROM audit_log WHERE wallet_id=?)`, candidate, candidate).Scan(&used); err != nil {
+			return "", err
+		}
+		if !used {
 			return candidate, nil
 		}
 	}
-	return randomHexID(base, 4)
+	return "", errors.New("unable to allocate a fresh wallet identity")
 }
 
 // CreateNativeWallet creates a brand-new Ed25519 key inside the signer, pins the RPC genesis,
@@ -339,76 +351,78 @@ func (s *Service) CreateNativeWalletWithOptions(ctx context.Context, opts Native
 	return s.insertWalletRecordWithState(ctx, cleanName, CustodyNativeSigner, cleanRole, pubB58, seed, rpcStatus, canonRPC, "", "owner-create", pol, con)
 }
 
-// UpgradeLegacyUnconfiguredWallets idempotently upgrades untouched legacy Version-1 native wallets
-// that were born paralyzed (empty Operations, zero SOLCap, not frozen/archived) to clean ready defaults.
-// Already-configured wallets (Version > 1, non-empty Operations, or non-zero SOLCap) are never modified.
+// UpgradeLegacyUnconfiguredWallets binds only untouched Mining baselines.
+// A daemon restart must never grant operations or acknowledge policy for an owner.
 func (s *Service) UpgradeLegacyUnconfiguredWallets(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.db == nil {
 		return nil
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, role, custody, policy_json, connections_json, rpc_status_json FROM wallets`)
+	def, err := s.getDefaultRPCStatusLocked(ctx)
 	if err != nil {
 		return err
 	}
-	type legacyRow struct {
-		id      string
-		role    string
-		cluster string
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
-	var toUpgrade []legacyRow
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT id, policy_json, connections_json, rpc_status_json FROM wallets WHERE role=? AND custody=?`, RoleMining, CustodyNativeSigner)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type update struct {
+		id     string
+		policy WalletPolicy
+	}
+	var eligible []update
+	baseline := DefaultBaselinePolicy(RoleMining)
 	for rows.Next() {
-		var id, role, custodyType, polRaw, conRaw, rpcRaw string
-		if rows.Scan(&id, &role, &custodyType, &polRaw, &conRaw, &rpcRaw) != nil {
-			continue
-		}
-		if custodyType != CustodyNativeSigner || role == RoleWatch {
-			continue
+		var id, polRaw, conRaw, rpcRaw string
+		if err := rows.Scan(&id, &polRaw, &conRaw, &rpcRaw); err != nil {
+			return err
 		}
 		var pol WalletPolicy
-		if json.Unmarshal([]byte(polRaw), &pol) != nil {
-			continue
-		}
-		if pol.Version > 1 || pol.Frozen || pol.Archived || len(pol.Operations) > 0 || pol.SOLCap.MaxPerTxRaw > 0 || pol.SOLCap.MaxDailyRaw > 0 {
-			continue
-		}
+		var con WalletConnections
 		var rpc WalletRPCStatus
-		_ = json.Unmarshal([]byte(rpcRaw), &rpc)
-		toUpgrade = append(toUpgrade, legacyRow{id: id, role: role, cluster: rpc.Cluster})
-	}
-	_ = rows.Close()
-	if len(toUpgrade) == 0 {
-		return nil
-	}
-	nowSec := s.now().UTC().Unix()
-	for _, item := range toUpgrade {
-		pol := ReadyPolicyForRole(item.role, item.cluster, 0, 0)
-		pol.Version = 2
-		pol.PolicyHash = ComputePolicyHash(pol)
-		con := ReadyConnectionsForRole(item.role)
-		polBytes, _ := json.Marshal(pol)
-		conBytes, _ := json.Marshal(con)
-		tx, tErr := s.db.BeginTx(ctx, nil)
-		if tErr != nil {
+		if json.Unmarshal([]byte(polRaw), &pol) != nil || pol.Version != 1 || pol.Role != RoleMining ||
+			pol.PolicyHash != baseline.PolicyHash || ComputePolicyHash(pol) != baseline.PolicyHash ||
+			json.Unmarshal([]byte(conRaw), &con) != nil || ComputeConnectionsHash(con) != ComputeConnectionsHash(DefaultConnections()) ||
+			json.Unmarshal([]byte(rpcRaw), &rpc) != nil {
 			continue
 		}
-		if _, uErr := tx.ExecContext(ctx,
-			`UPDATE wallets SET policy_json = ?, connections_json = ?, policy_acknowledged = 1, updated_at = ? WHERE id = ?`,
-			string(polBytes), string(conBytes), nowSec, item.id,
-		); uErr != nil {
-			_ = tx.Rollback()
+		if rpc.UsingDefaultRPC || !rpc.Configured {
+			rpc = def
+		}
+		if !rpc.Configured || !supportedMiningRPC(rpc) {
 			continue
 		}
-		_ = s.appendAuditExecLocked(ctx, tx, item.id, "wallet_ready_defaults_migrated", "system", fmt.Sprintf("Initialized ready %s role defaults", item.role), pol.PolicyHash)
-		_ = tx.Commit()
+		pol.Version++
+		eligible = append(eligible, update{id, bindMiningNetwork(pol, rpc.Cluster)})
 	}
-	return nil
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, u := range eligible {
+		raw, err := json.Marshal(u.policy)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE wallets SET policy_json=?,updated_at=? WHERE id=?`, string(raw), s.now().UTC().Unix(), u.id); err != nil {
+			return err
+		}
+		if err := s.appendAuditExecLocked(ctx, tx, u.id, "wallet_mining_network_bound", "system", "Bound inactive mining policy to verified RPC", u.policy.PolicyHash); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
-// CreateNativeWalletCluster generates a single 64-byte CSPRNG master seed sealed inside
-// signer-vault's hd_roots table and derives count Ed25519 wallets along SLIP-0010 hardened
-// Solana paths m/44'/501'/0'/0' .. m/44'/501'/(count-1)'/0' atomically in one transaction.
 // ApplyClusterPolicyTemplate applies an optional initial ClusterPolicyTemplate onto
 // DefaultBaselinePolicy(role) and returns the normalized policy with updated PolicyHash.
 func ApplyClusterPolicyTemplate(role string, tmpl ClusterPolicyTemplate) (WalletPolicy, error) {
@@ -428,13 +442,31 @@ func ApplyClusterPolicyTemplate(role string, tmpl ClusterPolicyTemplate) (Wallet
 		}
 	}
 	if pol.SOLCap.MaxDailyRaw > 0 && pol.SOLCap.MaxPerTxRaw > pol.SOLCap.MaxDailyRaw {
-		pol.SOLCap.MaxDailyRaw = pol.SOLCap.MaxPerTxRaw
+		pol.SOLCap.MaxPerTxRaw = pol.SOLCap.MaxDailyRaw
 	}
 	pol = NormalizePolicy(pol)
 	pol.PolicyHash = ComputePolicyHash(pol)
 	return pol, nil
 }
 
+func (s *Service) initialClusterPolicyLocked(ctx context.Context, role string, rpc WalletRPCStatus, templates []ClusterPolicyTemplate) (WalletPolicy, error) {
+	if err := s.checkCreateRPCLocked(ctx, role, rpc); err != nil {
+		return WalletPolicy{}, err
+	}
+	var tmpl ClusterPolicyTemplate
+	if len(templates) > 0 {
+		tmpl = templates[0]
+	}
+	p, err := ApplyClusterPolicyTemplate(role, tmpl)
+	if err != nil {
+		return WalletPolicy{}, err
+	}
+	return bindMiningNetwork(p, rpc.Cluster), nil
+}
+
+// CreateNativeWalletCluster generates a single 64-byte CSPRNG master seed sealed inside
+// signer-vault's hd_roots table and derives count Ed25519 wallets along SLIP-0010 hardened
+// Solana paths m/44'/501'/0'/0' .. m/44'/501'/(count-1)'/0' atomically in one transaction.
 func (s *Service) CreateNativeWalletCluster(ctx context.Context, namePrefix string, count int, role, primaryRPCURL string, policyTmpl ...ClusterPolicyTemplate) (string, []WalletPublic, error) {
 	if count < 1 || count > 25 {
 		return "", nil, errors.New("HD wallet cluster count must be between 1 and 25")
@@ -510,13 +542,9 @@ func (s *Service) CreateNativeWalletCluster(ctx context.Context, namePrefix stri
 	if err != nil {
 		return "", nil, err
 	}
-	pol := DefaultBaselinePolicy(cleanRole)
-	if len(policyTmpl) > 0 {
-		var pErr error
-		pol, pErr = ApplyClusterPolicyTemplate(cleanRole, policyTmpl[0])
-		if pErr != nil {
-			return "", nil, pErr
-		}
+	pol, err := s.initialClusterPolicyLocked(ctx, cleanRole, rpcStatus, policyTmpl)
+	if err != nil {
+		return "", nil, err
 	}
 	con := DefaultConnections()
 	polBytes, _ := json.Marshal(pol)
@@ -539,31 +567,11 @@ VALUES (?, ?, ?, ?, ?, ?)`,
 	}
 
 	createdIDs := make([]string, 0, count)
-	reservedIDs := make(map[string]bool, count)
 	for _, sp := range specs {
-		base := normalizeWalletSlug(sp.name, cleanRole)
-		candidate := base
-		found := false
-		for suffix := 0; suffix < 100; suffix++ {
-			if suffix > 0 {
-				candidate = fmt.Sprintf("%s-%d", base, suffix+1)
-			}
-			if reservedIDs[candidate] {
-				continue
-			}
-			var exists int
-			if qErr := tx.QueryRowContext(ctx, `SELECT 1 FROM wallets WHERE id = ?`, candidate).Scan(&exists); errors.Is(qErr, sql.ErrNoRows) {
-				found = true
-				break
-			}
+		candidate, err := uniqueWalletID(ctx, tx, sp.name, cleanRole)
+		if err != nil {
+			return "", nil, err
 		}
-		if !found {
-			candidate, err = randomHexID(base, 4)
-			if err != nil {
-				return "", nil, err
-			}
-		}
-		reservedIDs[candidate] = true
 		handle := "@wallet:" + candidate
 
 		keyNonce, keyCT, sErr := s.sealBytes("custody-key:"+candidate+":"+sp.pubB58, sp.seed)
@@ -664,7 +672,13 @@ func (s *Service) insertWalletRecordWithState(ctx context.Context, name, custody
 	if s.closed || s.db == nil {
 		return WalletPublic{}, errors.New("custody store closed")
 	}
-	id, err := s.uniqueWalletIDLocked(ctx, name, role)
+	if err := s.checkCreateRPCLocked(ctx, role, rpcStatus); err != nil {
+		return WalletPublic{}, err
+	}
+	if custodyType == CustodyNativeSigner {
+		pol = bindMiningNetwork(pol, rpcStatus.Cluster)
+	}
+	id, err := uniqueWalletID(ctx, s.db, name, role)
 	if err != nil {
 		return WalletPublic{}, err
 	}

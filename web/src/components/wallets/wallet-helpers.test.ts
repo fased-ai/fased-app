@@ -124,6 +124,29 @@ describe("wallet-helpers", () => {
       },
     });
     expect(isMiningWalletReady(readyMiner)).toBe(true);
+    const main = {
+      ...readyMiner,
+      rpc: { ...readyMiner.rpc, cluster: "mainnet-beta" },
+      policy: {
+        ...readyMiner.policy,
+        mining: { ...readyMiner.policy.mining!, cluster: "mainnet-beta" },
+      },
+    };
+    expect(isMiningWalletReady(main)).toBe(false);
+    expect(walletStatusBadge(main)).toMatchObject({
+      label: "Setup needed",
+      reason: expect.stringContaining("verified deployment"),
+    });
+    expect(isMiningWalletReady({ ...main, rpc: readyMiner.rpc })).toBe(false);
+    expect(
+      isMiningWalletReady({
+        ...readyMiner,
+        policy: {
+          ...readyMiner.policy,
+          operations: ["solana.nativeTransfer"],
+        },
+      }),
+    ).toBe(false);
 
     const trader = sampleWallet({
       role: "trading",
@@ -235,8 +258,8 @@ describe("wallet-helpers", () => {
   it("computes clear human wallet status badges and activity visuals", () => {
     const base = sampleWallet();
     expect(walletStatusBadge(base, false)).toMatchObject({
-      label: "Manual",
-      tone: "muted",
+      label: "Setup needed",
+      tone: "warn",
     });
     expect(
       walletStatusBadge({

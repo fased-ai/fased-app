@@ -53,6 +53,7 @@ import {
   buildTradingActivationConnections,
   buildTradingActivationPolicy,
   defaultLimitsForRole,
+  miningSetupMessage,
   formatSolFromLamports,
   normalizeClusterChoice,
   operationLabel,
@@ -177,7 +178,11 @@ export function useWalletActions({
       const created = res.wallet;
       setSelectedId(created.id);
       setActiveTab("tokens");
-      setNotice(`${created.name} ready`);
+      setNotice(
+        res.miningActivationPending
+          ? `${created.name} created. ${miningSetupMessage(created)}`
+          : `${created.name} ready`,
+      );
       setCreateModal((p) => ({ ...p, open: false, createdWallet: null }));
       await loadWallets();
       return created;

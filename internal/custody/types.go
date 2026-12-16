@@ -300,6 +300,7 @@ type SimPreview struct {
 
 // WalletReview is an immutable prepared & simulated transaction authorization request.
 type WalletReview struct {
+	GenesisHash          string      `json:"genesisHash"`
 	ID                   string      `json:"id"`
 	WalletID             string      `json:"walletId"`
 	Role                 string      `json:"role"`
@@ -656,13 +657,12 @@ func DefaultConnections() WalletConnections {
 	}
 }
 
-// ReadyPolicyForRole returns a clean, immediately usable role-isolated policy so newly
-// created wallets work right away with zero "Setup needed" / "Activate" ceremony while
-// preserving strict autonomous bot isolation (bots cannot withdraw externally or exceed caps).
+// ReadyPolicyForRole applies requested role defaults. Mainnet mining stays inactive
+// until the owner approves a verified deployment.
 func ReadyPolicyForRole(role, cluster string, maxPerTxLamports, maxDailyLamports uint64) WalletPolicy {
 	cleanRole := strings.ToLower(strings.TrimSpace(role))
 	if !ValidRole(cleanRole) {
-		cleanRole = RoleTrading
+		return DefaultBaselinePolicy(RoleWatch)
 	}
 	cleanCluster := strings.ToLower(strings.TrimSpace(cluster))
 	p := DefaultBaselinePolicy(cleanRole)
@@ -708,7 +708,7 @@ func ReadyPolicyForRole(role, cluster string, maxPerTxLamports, maxDailyLamports
 			daily = 25_000_000_000 // 25 SOL daily quick-trade cap
 		}
 		if daily < perTx {
-			daily = perTx
+			perTx = daily
 		}
 		p.ApprovalMode = ApprovalBoundedAuto
 		p.AutoConfirmManual = true
@@ -740,7 +740,7 @@ func ReadyPolicyForRole(role, cluster string, maxPerTxLamports, maxDailyLamports
 			daily = 1_000_000_000 // 1 SOL daily bot cap
 		}
 		if daily < perTx {
-			daily = perTx
+			perTx = daily
 		}
 		p.ApprovalMode = ApprovalBoundedAuto
 		p.AutoConfirmManual = true
@@ -766,28 +766,27 @@ func ReadyPolicyForRole(role, cluster string, maxPerTxLamports, maxDailyLamports
 			daily = 5_000_000_000 // 5 SOL daily mining cap
 		}
 		if daily < perTx {
-			daily = perTx
+			perTx = daily
+		}
+		if cleanCluster != "devnet" {
+			// An RPC selection cannot authorize a Mainnet deployment.
+			p = DefaultBaselinePolicy(RoleMining)
+			if cleanCluster == "mainnet-beta" {
+				p.SOLCap.MaxPerTxRaw, p.SOLCap.MaxDailyRaw = perTx, daily
+				p = bindMiningNetwork(p, cleanCluster)
+			}
+			return p
 		}
 		p.ApprovalMode = ApprovalBoundedAuto
 		p.AutoConfirmManual = true
+		p.AllowAnySwapToken = false
 		p.AllowBridgeDeposits = false
 		p.SOLCap.MaxPerTxRaw = perTx
 		p.SOLCap.MaxDailyRaw = daily
-		// Strict Isolation (Option A): Mining keys never carry Swap/Trigger/Recurring/Bridge authority.
 		p.Operations = append(AllMiningOperations(), "solana.nativeTransfer", "solana.splTransferChecked")
-		p.Programs = append([]string(nil), baseProgs...)
-		if cleanCluster == "devnet" {
-			p.Programs = append(p.Programs, onchain.WENMiningDevnetProgramID)
-			p.Mining = &MiningPolicy{
-				Cluster:               "devnet",
-				ProgramID:             onchain.WENMiningDevnetProgramID,
-				LedgerID:              onchain.WENMiningDevnetLedgerID,
-				ExpectedELFSHA256:     onchain.WENMiningDevnetELFSHA256,
-				MaxSOLPerRoundLamport: perTx,
-				MaxDailySOLLamports:   daily,
-				AutoClaim:             true,
-			}
-		}
+		p = bindMiningNetwork(p, cleanCluster)
+		p.Programs = append(baseProgs, p.Mining.ProgramID)
+		p.Mining.AutoClaim = true
 
 	case RoleVault:
 		p.ApprovalMode = ApprovalManualReview
@@ -1190,10 +1189,7 @@ func AllowInteractiveAutoExecution(w WalletPublic, rev WalletReview, actor strin
 	if !w.Policy.AutoConfirmManual {
 		return false
 	}
-	if rev.PolicyHash == "" || rev.PolicyHash != w.Policy.PolicyHash {
-		return false
-	}
-	if rev.ConnectionsHash == "" || rev.ConnectionsHash != ComputeConnectionsHash(w.Connections) {
+	if !rev.matchesWallet(w) {
 		return false
 	}
 	if w.Policy.ApprovalMode != ApprovalBoundedAuto {
@@ -1251,7 +1247,7 @@ func ComputeWalletCapabilities(w WalletPublic) []string {
 		}
 	case RoleMining:
 		add("mine")
-		if w.Policy.Mining != nil && w.Policy.ApprovalMode != ApprovalManualReview {
+		if w.MiningConfigured() && w.Policy.ApprovalMode != ApprovalManualReview {
 			add("tasks")
 		}
 	case RoleTrading:

@@ -936,7 +936,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 		}
 		h.store.syncSolanaRPCPluginFromCustody(ctx, rec.RPC.Cluster, in.RPCURL)
 		resp := map[string]any{"wallet": rec}
-		if rec.Role == custody.RoleMining && !in.ReadyDefaults {
+		if rec.Role == custody.RoleMining && !rec.MiningConfigured() {
 			resp["miningActivationPending"] = true
 		}
 		writeJSON(w, 200, resp)

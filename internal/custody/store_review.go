@@ -1572,6 +1572,7 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		blockhashStr = Base58Encode(bhBytes[:])
 	}
 	review := WalletReview{
+		GenesisHash:          w.RPC.GenesisHash,
 		ID:                   revID,
 		WalletID:             w.ID,
 		Role:                 w.Role,
@@ -1626,6 +1627,14 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 	defer s.mu.Unlock()
 	if s.closed || s.db == nil {
 		return WalletReview{}, errors.New("custody store closed")
+	}
+	// Simulation released the lock. Never publish a review for a stale wallet.
+	current, err := s.getWalletLocked(ctx, w.ID)
+	if err != nil {
+		return WalletReview{}, err
+	}
+	if !review.matchesWallet(current) {
+		return WalletReview{}, ErrPolicyConflict
 	}
 	rawRev, _ := json.Marshal(review)
 	if _, err := s.db.ExecContext(ctx,
