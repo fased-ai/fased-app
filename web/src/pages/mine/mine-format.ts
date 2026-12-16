@@ -243,12 +243,8 @@ export function exactFloatTip(
 }
 
 export function formatSolChip(lamports: bigint): string {
-  const exact = formatRetailAmount(lamports.toString(), 9) ?? "0";
-  const num = Number(lamports) / 1e9;
-  if (num >= 10) return num.toFixed(1).replace(/\.?0+$/, "");
-  if (num >= 1) return num.toFixed(2).replace(/\.?0+$/, "");
-  if (num >= 0.01) return num.toFixed(3).replace(/\.?0+$/, "");
-  return exact;
+  // Buttons feed decimal strings directly back to the deposit input.
+  return formatRetailAmount(lamports, 9)?.replaceAll(",", "") ?? "0";
 }
 
 // Only a fresh sample from the observed race can price a position.

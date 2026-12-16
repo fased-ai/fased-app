@@ -1,3 +1,4 @@
+import { formatSolChip, parseDecimalToLamports } from "./mine-format";
 import { executionGroups } from "./MineExecutionHistory";
 import { formatBtcHuman, formatSolHuman, formatSatHuman } from "./mine-format";
 import { createElement } from "react";
@@ -344,4 +345,9 @@ it("keeps journal attribution within a wallet, network, task and round", () => {
   expect(formatSolHuman(10002000n)).toBe("0.010002");
   expect(formatBtcHuman(1n)).toBe("0.00000001");
   expect(formatSatHuman(342195534n)).toBe("0.342195534");
+});
+
+it("round trips exact minimum deposits through the SOL input", () => {
+  for (const n of [60000001n, 1200000001n, 1000000000001n])
+    expect(parseDecimalToLamports(formatSolChip(n))).toBe(n);
 });

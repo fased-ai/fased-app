@@ -950,12 +950,7 @@ export function MineComposer({
                 const bucketLamports = budget.allocationsLamports
                   ? budget.allocationsLamports[i]
                   : null;
-                const bucketSolShort =
-                  bucketLamports !== null
-                    ? (Number(bucketLamports) / 1e9)
-                        .toFixed(3)
-                        .replace(/\.?0+$/, "") || "0"
-                    : "—";
+                const bucketSol = formatRetailAmount(bucketLamports, 9) ?? "—";
                 const bucketSolTip =
                   bucketLamports !== null
                     ? exactTip(bucketLamports.toString(), 9, "SOL")
@@ -972,7 +967,7 @@ export function MineComposer({
                     onFocus={() => setHoveredRange(i)}
                     onBlur={() => setHoveredRange(null)}
                     onClick={() => onOpenAllocationModal(i)}
-                    aria-label={`${code} ${RANGE_NAMES[i]} ${pctText}`}
+                    aria-label={`${code} ${RANGE_NAMES[i]} ${pctText} · ${bucketSolTip}`}
                   >
                     <span className="mine-bucket-code">
                       {code}
@@ -982,7 +977,7 @@ export function MineComposer({
                     </span>
                     <strong className="mine-bucket-pct">{pctText}</strong>
                     <small className="mine-bucket-sol" title={bucketSolTip}>
-                      <span>{bucketSolShort}</span>
+                      <span>{bucketSol}</span>
                     </small>
                   </button>
                 );

@@ -144,6 +144,35 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   ).toBeVisible();
   await page.getByRole("button", { name: "Done", exact: true }).click();
 
+  // One extra lamport cannot disappear in a compact range label.
+  const amountField = page.getByLabel("Deposit amount in SOL", { exact: true });
+  const beforeAmount = await amountField.inputValue();
+  await amountField.fill("0.060000001");
+  const ranges = page
+    .getByRole("group", { name: "Range buckets" })
+    .getByRole("button");
+  await expect(ranges).toHaveCount(5);
+  await expect
+    .poll(
+      async () =>
+        (await ranges.locator("small").allTextContents()).reduce(
+          (n, s) => n + Math.round(Number(s) * 1e9),
+          0,
+        ),
+      { timeout: 3000 },
+    )
+    .toBe(60000001);
+  for (const button of await ranges.all()) {
+    const exact = await button.locator("small").innerText();
+    await expect(button).toHaveAccessibleName(
+      new RegExp(exact.replace(".", "\\.") + " SOL$"),
+    );
+    expect(
+      await button.evaluate((b) => b.scrollWidth <= b.clientWidth + 1),
+    ).toBe(true);
+  }
+  await amountField.fill(beforeAmount);
+
   // Verify Target Start Round exact #slot pills, Schedule modal, & multi-round session creation.
   const startGroup = page.getByRole("group", {
     name: "Target start round",
