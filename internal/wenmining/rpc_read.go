@@ -108,6 +108,9 @@ func (e *Engine) resolveClusterBinding(ctx context.Context, cluster string) clus
 		if !explicitDevOverride && e.DevnetProfile() == DevnetProfileQA {
 			devProg = onchain.WENMiningDevnetQAProgramID
 			devLedger = onchain.WENMiningDevnetQALedgerID
+		}
+		// Explicit program overrides must select the same BTC mint as custody.
+		if devProg == onchain.WENMiningDevnetQAProgramID {
 			devBTCMint = onchain.WENMiningDevnetQABTCMint
 		}
 		devMint, _ = onchain.WENMiningMintPDA(devProg, devLedger)

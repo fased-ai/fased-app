@@ -860,7 +860,7 @@ func (e *Engine) persistCommitBatch(ctx context.Context, walletID, cluster strin
 		if err != nil || plain == "" {
 			return nil, errors.New("mining reveal record unavailable")
 		}
-		id, err := e.insertEntry(ctx, tx, walletID, cluster, slot, shard, leg.EntryIndex/onchain.WENMiningPageEntries, uint8(leg.EntryIndex%onchain.WENMiningPageEntries), leg.Nonce, false, false, "commit", &leg.Selection, strategy, leg.AmountSOL, 0, 0, leg.SaltSealed, "", "broadcasting")
+		id, err := e.insertEntry(ctx, tx, walletID, cluster, slot, shard, leg.EntryIndex/onchain.WENMiningPageEntries, uint8(leg.EntryIndex%onchain.WENMiningPageEntries), leg.Nonce, false, false, "commit", &leg.Selection, strategy, leg.AmountSOL, 0, 0, leg.SaltSealed, "", "broadcasting", claimMetadata{})
 		if err != nil {
 			return nil, fmt.Errorf("save mining reveal record: %w", err)
 		}

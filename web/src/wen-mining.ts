@@ -464,6 +464,7 @@ export interface ClaimableRoundItem {
 }
 
 export interface EntryHistoryItem {
+  autoClaim?: boolean;
   miningTaskId?: string;
   id: string;
   walletId: string;

@@ -1,3 +1,4 @@
+import { type ClaimMode } from "./mine-claim-state";
 import { MineAccounting } from "./MineAccounting";
 import { receiptVisibility } from "./mine-workspace-helpers";
 import {
@@ -121,6 +122,7 @@ export interface MinePortfolioPageProps {
   online?: boolean;
   statusRail?: React.ReactNode;
   busy: boolean;
+  claimMode?: ClaimMode;
   claimProgress?: { current: number; total: number } | null;
   onClaimAsset?: (
     asset: "sol" | "sat" | "btc",
@@ -551,6 +553,7 @@ export function MinePortfolioPage({
   online = true,
   statusRail,
   busy,
+  claimMode = "manual",
   claimProgress = null,
   onClaimAsset,
   onClaimAll,
@@ -1229,7 +1232,7 @@ export function MinePortfolioPage({
         )}
 
         <div className="wrx-portfolio-topbar-right">
-          {wallet && unclaimedBadgeCount > 0 && (
+          {claimMode === "manual" && wallet && unclaimedBadgeCount > 0 && (
             <button
               type="button"
               className="wrx-primary wrx-asset-mine-cta wrx-portfolio-mobile-claim"
@@ -2691,52 +2694,54 @@ export function MinePortfolioPage({
                                 </td>
                                 <td onClick={(ev) => ev.stopPropagation()}>
                                   <div className="wrx-past-row-actions">
-                                    {r.hasUnclaimed && (
-                                      <button
-                                        type="button"
-                                        className="wrx-table-cta is-claim"
-                                        disabled={busy}
-                                        onClick={() => {
-                                          const slotItems = claimItems.filter(
-                                            (c) => c.roundSlot === r.roundSlot,
-                                          );
-                                          const readySol = slotItems.find(
-                                            (c) =>
-                                              !c.solClaimed &&
-                                              bigStr(c.solLamports) > 0n,
-                                          );
-                                          const readySat = slotItems.find(
-                                            (c) =>
-                                              bigStr(c.vestedSatAtoms) > 0n,
-                                          );
-                                          const readyBtc = slotItems.find(
-                                            (c) =>
-                                              !c.btcClaimed &&
-                                              bigStr(c.btcAtoms) > 0n,
-                                          );
-                                          const readyCount =
-                                            (readySol ? 1 : 0) +
-                                            (readySat ? 1 : 0) +
-                                            (readyBtc ? 1 : 0);
-                                          if (
-                                            readyCount === 1 &&
-                                            onClaimAsset
-                                          ) {
-                                            if (readySol) {
-                                              onClaimAsset("sol", readySol);
-                                            } else if (readySat) {
-                                              onClaimAsset("sat", readySat);
-                                            } else if (readyBtc) {
-                                              onClaimAsset("btc", readyBtc);
+                                    {claimMode === "manual" &&
+                                      r.hasUnclaimed && (
+                                        <button
+                                          type="button"
+                                          className="wrx-table-cta is-claim"
+                                          disabled={busy}
+                                          onClick={() => {
+                                            const slotItems = claimItems.filter(
+                                              (c) =>
+                                                c.roundSlot === r.roundSlot,
+                                            );
+                                            const readySol = slotItems.find(
+                                              (c) =>
+                                                !c.solClaimed &&
+                                                bigStr(c.solLamports) > 0n,
+                                            );
+                                            const readySat = slotItems.find(
+                                              (c) =>
+                                                bigStr(c.vestedSatAtoms) > 0n,
+                                            );
+                                            const readyBtc = slotItems.find(
+                                              (c) =>
+                                                !c.btcClaimed &&
+                                                bigStr(c.btcAtoms) > 0n,
+                                            );
+                                            const readyCount =
+                                              (readySol ? 1 : 0) +
+                                              (readySat ? 1 : 0) +
+                                              (readyBtc ? 1 : 0);
+                                            if (
+                                              readyCount === 1 &&
+                                              onClaimAsset
+                                            ) {
+                                              if (readySol) {
+                                                onClaimAsset("sol", readySol);
+                                              } else if (readySat) {
+                                                onClaimAsset("sat", readySat);
+                                              } else if (readyBtc) {
+                                                onClaimAsset("btc", readyBtc);
+                                              }
+                                            } else {
+                                              onClaimAll(r.roundSlot, false);
                                             }
-                                          } else {
-                                            onClaimAll(r.roundSlot, false);
-                                          }
-                                        }}
-                                      >
-                                        {t("Claim")}
-                                      </button>
-                                    )}
+                                          }}
+                                        >
+                                          {t("Claim")}
+                                        </button>
+                                      )}
                                     <button
                                       type="button"
                                       className="wrx-table-cta"
@@ -3238,6 +3243,7 @@ export function MinePortfolioPage({
             </header>
             {wallet ? (
               <MineClaimsPanel
+                claimMode={claimMode}
                 portfolio={portfolio}
                 staking={staking}
                 stats={stats}

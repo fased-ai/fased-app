@@ -1,3 +1,4 @@
+import { type ClaimMode } from "./mine-claim-state";
 import { MineAllocationFit, draftAllocationPreset } from "./MineAllocationFit";
 import { FundingLine, fundingSOL, type FundingStatus } from "./mine-funding";
 import { MineOutcome } from "./MineOutcome";
@@ -189,6 +190,7 @@ export interface MineComposerProps {
   busy: boolean;
   notice: string;
   error: string;
+  claimMode?: ClaimMode;
   claimProgress?: { current: number; total: number } | null;
   pulseHitRates?: number[];
   pinnedRoundSlot?: number | null;
@@ -261,6 +263,7 @@ export function MineComposer({
   lpTvlUsd = null,
   busy,
   error,
+  claimMode = "manual",
   claimProgress = null,
   pulseHitRates: _pulseHitRates = [],
   pinnedRoundSlot = null,
@@ -1172,6 +1175,7 @@ export function MineComposer({
               </div>
             )}
           <MineClaimsPanel
+            claimMode={claimMode}
             portfolio={portfolio}
             staking={staking}
             stats={stats}

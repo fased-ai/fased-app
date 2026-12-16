@@ -537,6 +537,7 @@ type ClaimableRoundItem struct {
 
 // EntryHistoryItem records one commit/claim/stake action in local mining history.
 type EntryHistoryItem struct {
+	AutoClaim    bool    `json:"autoClaim,omitempty"`
 	MiningTaskID string  `json:"miningTaskId,omitempty"`
 	ID           string  `json:"id"`
 	WalletID     string  `json:"walletId"`

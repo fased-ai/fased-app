@@ -1388,23 +1388,29 @@ func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.Wal
 			}
 		}
 	}
-	for row := uint8(0); row < 8; row++ {
-		if rowsMask&(1<<row) == 0 {
-			continue
-		}
-		switch kind {
-		case "claim_sol":
-			_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET sol_claimed = 1 WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND shard_id = ? AND page = ? AND entry_row = ?`, req.WalletID, c, int64(req.RoundSlot), int(req.ShardID), int(req.Page), int(row))
-		case "claim_sat":
-			e.deleteSettledBootstrapEntry(ctx, c, req.WalletID, req.RoundSlot, req.ShardID, req.Page, row)
-			if (!checkedSatVesting && !partiallyVestedRows[row]) || fullyVestedRows[row] {
-				_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET sat_claimed = 1 WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND shard_id = ? AND page = ? AND entry_row = ?`, req.WalletID, c, int64(req.RoundSlot), int(req.ShardID), int(req.Page), int(row))
+	completeMask := rowsMask
+	if kind == "claim_sat" {
+		for row := uint8(0); row < 8; row++ {
+			if rowsMask&(1<<row) == 0 {
+				continue
 			}
-		case "claim_btc":
-			_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET btc_claimed = 1 WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND shard_id = ? AND page = ? AND entry_row = ?`, req.WalletID, c, int64(req.RoundSlot), int(req.ShardID), int(req.Page), int(row))
+			e.deleteSettledBootstrapEntry(ctx, c, req.WalletID, req.RoundSlot, req.ShardID, req.Page, row)
+			if !fullyVestedRows[row] && (checkedSatVesting || partiallyVestedRows[row]) {
+				completeMask &^= 1 << row
+			}
 		}
 	}
-	e.recordEntry(ctx, req.WalletID, c, req.RoundSlot, req.ShardID, req.Page, req.EntryRow, 0, false, req.SolEscape, kind, nil, "", claimedSol, claimedSat, claimedBtc, "", entry.TxSignature, entry.State)
+	// A submitted batch can be pending for multiple sweeps. Keep the original
+	// page and fully vested row mask, but never spend a pending receipt twice.
+	_, saveErr := e.insertEntry(ctx, e.db, req.WalletID, c, req.RoundSlot, req.ShardID, req.Page, req.EntryRow, 0, false, req.SolEscape, kind, nil, "", claimedSol, claimedSat, claimedBtc, "", entry.TxSignature, entry.State, claimMetadata{req.Autonomous, completeMask})
+	if saveErr != nil {
+		return rev, &entry, fmt.Errorf("claim submitted, local receipt unavailable: %w", saveErr)
+	}
+	if entry.State == custody.LedgerConfirmed {
+		if err := e.completeClaimRows(ctx, req.WalletID, c, kind, entry.TxSignature); err != nil {
+			return rev, &entry, err
+		}
+	}
 	if paidFallback > 0 && req.SolEscape && !req.PartialDualEscape {
 		// The transaction has already succeeded. Missing settlement evidence
 		// must never cause the keeper to resubmit it.
@@ -1864,6 +1870,10 @@ func (e *Engine) SubmitClaimAll(ctx context.Context, req ClaimAllRequest) ([]cus
 			}
 			if led != nil {
 				out = append(out, *led)
+				if awaitingConfirmation(led) {
+					e.invalidateRPCCacheScoped(c, req.WalletID, !req.Autonomous)
+					return out, errors.Join(errs...)
+				}
 			}
 		}
 	}
@@ -1970,7 +1980,15 @@ func (e *Engine) submitStakingOpWithAuth(ctx context.Context, req StakeActionReq
 		}
 		return rev, nil, execErr
 	}
+	if autonomous && !e.fixture && entry.State == custody.LedgerBroadcast {
+		if rec, err := e.custody.ReconcileLedgerEntry(custody.WithMiningRPC(ctx, e.miningRPCGate), req.WalletID, entry.ID); err == nil {
+			entry = rec
+		}
+	}
 	e.recordEntry(ctx, req.WalletID, c, 0, 0, 0, 0, 0, false, false, kind, nil, "", 0, req.AmountSAT, 0, "", entry.TxSignature, entry.State)
+	if entry.State == custody.LedgerFailed {
+		return rev, &entry, fmt.Errorf("staking transaction failed on-chain: %s", entry.Error)
+	}
 	e.advanceClusterSlotFloorFromObserved(c)
 	e.invalidateRPCCacheScoped(c, req.WalletID, !autonomous)
 	e.publish(MiningEvent{Event: "stake.updated", Cluster: c})

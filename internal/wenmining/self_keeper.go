@@ -910,6 +910,26 @@ func (e *Engine) hasRoundParticipation(ctx context.Context, cluster string, roun
 	return false
 }
 
+// Reconcile before submitting another transaction for the same wallet, even
+// after a restart. Other wallets retain independent sweep and reveal windows.
+func (e *Engine) pendingSettlement(ctx context.Context, cluster, wid string) (bool, error) {
+	var pending bool
+	err := e.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM mining_entries
+ WHERE wallet_id=? AND cluster=? AND kind IN ('claim_sol','claim_sat','claim_btc','claim_staking','activate_stake','stake','close_nonce')
+ AND status IN ('reserved','broadcasting','broadcast','unknown'))`, wid, cluster).Scan(&pending)
+	return pending, err
+}
+
+func awaitingConfirmation(entry *custody.LedgerEntry) bool {
+	return entry != nil && entry.State != custody.LedgerConfirmed && entry.State != custody.LedgerFailed
+}
+
+func (res *walletSweepResult) awaitingSettlement() walletSweepResult {
+	res.pendingClaims = max(1, res.pendingClaims)
+	res.summaryParts = append(res.summaryParts, "settlement confirming")
+	return *res
+}
+
 func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet custody.WalletPublic, nowSec int64, res walletSweepResult) walletSweepResult {
 	if res.revealSlot != 0 && res.activeCommits > 0 {
 		return res
@@ -1038,6 +1058,13 @@ func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet c
 		return res
 	}
 
+	if pending, err := e.pendingSettlement(ctx, cluster, wid); err != nil {
+		res.lastErr = err.Error()
+		return res
+	} else if pending {
+		return res.awaitingSettlement()
+	}
+
 	// 2. Auto-Claim (SOL + Vested SAT + BTC w/ SolEscape, coalesced per page) + CloseNonce(18).
 	didClaimOrUnstake := false
 	var claimedSolEstLamports uint64
@@ -1049,12 +1076,17 @@ func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet c
 		closedGroups := make(map[string]bool)
 		for _, asset := range []string{"sol", "sat", "btc"} {
 			for _, b := range coalesceClaimItemsByPage(items, asset) {
+				// The protocol keeper already returns principal and full SOL
+				// fallback during Devnet cleanup. Leave token claims immediate.
+				if protocolCleanupWindow(cluster, round, b.RoundSlot) && (asset == "sol" || (asset == "btc" && b.SolEscape && !b.PartialDualEscape)) {
+					continue
+				}
 				opKey := fmt.Sprintf("claim:%s:%s:%s:%d:%d:%d", wid, cluster, asset, b.RoundSlot, b.ShardID, b.Page)
 				if e.keeperOpBackedOff(opKey, nowSec) {
 					continue
 				}
 				createATA := asset == "sat" || (asset == "btc" && (!b.SolEscape || b.PartialDualEscape))
-				if _, _, cErr := e.SubmitClaim(ctx, ClaimRequest{
+				if _, entry, cErr := e.SubmitClaim(ctx, ClaimRequest{
 					WalletID: wid, Cluster: cluster, Asset: asset,
 					RoundSlot: b.RoundSlot, ShardID: b.ShardID, Page: b.Page,
 					EntryRow: b.FirstEntryRow, EntriesMask: b.EntriesMask,
@@ -1065,6 +1097,9 @@ func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet c
 					preClaimItems:       items,
 				}); cErr == nil {
 					e.recordKeeperOpOutcome(opKey, true, nowSec)
+					if awaitingConfirmation(entry) {
+						return res.awaitingSettlement()
+					}
 					claimedCnt++
 					didClaimOrUnstake = true
 					for _, it := range items {
@@ -1079,6 +1114,9 @@ func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet c
 				} else {
 					e.recordKeeperOpOutcome(opKey, false, nowSec)
 					res.lastErr = cErr.Error()
+					if entry != nil || errors.Is(cErr, custody.ErrAmbiguousState) {
+						return res
+					}
 				}
 			}
 		}
@@ -1086,7 +1124,7 @@ func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet c
 			if !it.NonceClosed && it.Nonce > 0 {
 				// Let the protocol keeper finish its own cleanup before paying
 				// for a competing close. Claims above remain immediate.
-				if deferNonceClose(cluster, round, it.RoundSlot) {
+				if protocolCleanupWindow(cluster, round, it.RoundSlot) {
 					continue
 				}
 				gk := fmt.Sprintf("%d:%d", it.RoundSlot, it.Nonce/64)
@@ -1101,6 +1139,9 @@ func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet c
 						skipCacheInvalidate: true,
 					}); nErr == nil {
 						e.recordKeeperOpOutcome(opKey, true, nowSec)
+						if awaitingConfirmation(entry) {
+							return res.awaitingSettlement()
+						}
 						closedNonces++
 						didClaimOrUnstake = true
 						claimedSolEstLamports += 3_000_000 // conservative upper bound for 64-nonce PDA rent reclaim
@@ -1131,7 +1172,10 @@ func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet c
 	// 3. Yield Autopilot (zero-principal ActivateStake + ClaimStakingReward; opt-in AutoStakeWensat).
 	if mPol.AutoClaim && snap.StakePos != nil {
 		if snap.StakePos.PendingStake > 0 && nowSec >= snap.StakePos.PendingMatureAt {
-			if _, _, sErr := e.submitStakingOpWithAuth(ctx, StakeActionRequest{WalletID: wid, Cluster: cluster}, custody.MiningOpActivateStake, "activate_stake", true, ""); sErr == nil {
+			if _, entry, sErr := e.submitStakingOpWithAuth(ctx, StakeActionRequest{WalletID: wid, Cluster: cluster}, custody.MiningOpActivateStake, "activate_stake", true, ""); sErr == nil {
+				if awaitingConfirmation(entry) {
+					return res.awaitingSettlement()
+				}
 				res.summaryParts = append(res.summaryParts, "activated stake")
 				if !e.fixture {
 					e.reconcileWalletPending(ctx, wid)
@@ -1145,7 +1189,10 @@ func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet c
 			rtPhase = snap.Runtime.Phase
 		}
 		if computeClaimableStakingBtcAtomsForPhase(snap.Staking, snap.StakePos, nowSec, rtPhase) > 0 {
-			if _, _, sErr := e.submitStakingOpWithAuth(ctx, StakeActionRequest{WalletID: wid, Cluster: cluster, CreateATA: true}, custody.MiningOpClaimStaking, "claim_staking", true, ""); sErr == nil {
+			if _, entry, sErr := e.submitStakingOpWithAuth(ctx, StakeActionRequest{WalletID: wid, Cluster: cluster, CreateATA: true}, custody.MiningOpClaimStaking, "claim_staking", true, ""); sErr == nil {
+				if awaitingConfirmation(entry) {
+					return res.awaitingSettlement()
+				}
 				res.summaryParts = append(res.summaryParts, "claimed staking btc")
 				didClaimOrUnstake = true
 				if !e.fixture {
@@ -1157,7 +1204,10 @@ func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet c
 		}
 	}
 	if mPol.AutoStakeWensat && !e.IsMiningStopping() && !wallet.Policy.Draining && wallet.Policy.ApprovalMode == custody.ApprovalBoundedAuto && snap.WalletSat >= 1.0 {
-		if _, _, sErr := e.submitStakingOpWithAuth(ctx, StakeActionRequest{WalletID: wid, Cluster: cluster, AmountSAT: float64(uint64(snap.WalletSat))}, custody.MiningOpStake, "stake", true, ""); sErr == nil {
+		if _, entry, sErr := e.submitStakingOpWithAuth(ctx, StakeActionRequest{WalletID: wid, Cluster: cluster, AmountSAT: float64(uint64(snap.WalletSat))}, custody.MiningOpStake, "stake", true, ""); sErr == nil {
+			if awaitingConfirmation(entry) {
+				return res.awaitingSettlement()
+			}
 			res.summaryParts = append(res.summaryParts, fmt.Sprintf("auto-staked %d SAT", uint64(snap.WalletSat)))
 			if !e.fixture {
 				e.reconcileWalletPending(ctx, wid)

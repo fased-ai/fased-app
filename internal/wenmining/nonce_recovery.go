@@ -15,8 +15,8 @@ type nonceGroup struct{ slot, idx uint64 }
 const externalCleanupGraceSec = 180
 
 // The entry window ends one interval after the latest race closed. This
-// grace only affects automatic Devnet rent cleanup, never a manual close.
-func deferNonceClose(cluster string, round RoundTelemetry, slot uint64) bool {
+// grace only affects automatic Devnet cleanup, never a manual claim or close.
+func protocolCleanupWindow(cluster string, round RoundTelemetry, slot uint64) bool {
 	return cluster == "devnet" && slot != 0 && slot == latestClosedRound(round.RoundSlot) &&
 		round.RemainingSec > onchain.WENMiningRoundIntervalSec-externalCleanupGraceSec && round.RemainingSec <= onchain.WENMiningRoundIntervalSec
 }

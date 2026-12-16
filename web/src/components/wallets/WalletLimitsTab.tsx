@@ -369,17 +369,10 @@ export function WalletLimitsTab({
                 {mining?.cluster === "devnet" &&
                   wallet.custody === "native_signer" && (
                     <label className="wt-toggle-row">
-                      <span>
-                        {t("Passwordless mining schedules")}
-                        <small style={{ display: "block" }}>
-                          {t(
-                            "Devnet only. Start schedules within saved limits. Changing the policy stops future entries in these schedules.",
-                          )}
-                        </small>
-                      </span>
+                      <span>{t("Allow scheduled mining within limits")}</span>
                       <input
                         type="checkbox"
-                        aria-label={t("Passwordless mining schedules")}
+                        aria-label={t("Allow scheduled mining within limits")}
                         checked={passwordless}
                         disabled={
                           busy ||

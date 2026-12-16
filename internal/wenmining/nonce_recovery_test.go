@@ -116,7 +116,7 @@ func TestDevnetAutomaticNonceCloseGrace2730(t *testing.T) {
 		{"devnet", 2730, 158, true}, {"devnet", 2730, 179, true}, {"devnet", 2730, 180, false}, {"devnet", 2729, 158, false}, {"mainnet-beta", 2730, 158, false}, {"devnet", 2730, 590, false},
 	} {
 		round := RoundTelemetry{RoundSlot: 2732, RemainingSec: 600 - tc.elapsed}
-		if got := deferNonceClose(tc.cluster, round, tc.slot); got != tc.want {
+		if got := protocolCleanupWindow(tc.cluster, round, tc.slot); got != tc.want {
 			t.Fatalf("%+v: got %v", tc, got)
 		}
 	}

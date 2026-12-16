@@ -19,6 +19,7 @@ import {
   sessionPolicyHash,
   type BatchMember,
 } from "./mine/MineWalletBatch";
+import { miningClaimMode } from "./mine/mine-claim-state";
 import { claimSummary, verifiedArchives } from "./mine/mine-round-history";
 import { MineOutcome } from "./mine/MineOutcome";
 import {
@@ -2186,10 +2187,30 @@ function MineNetworkWorkspace({
     subRoute,
   ]);
 
+  const claimMode = miningClaimMode(
+    portfolio?.history ?? [],
+    selectedWalletId,
+    cluster,
+    !!currentWallet?.policy.mining?.autoClaim &&
+      currentWallet.policy.mining.cluster === cluster &&
+      !currentWallet.policy.frozen &&
+      !currentWallet.policy.archived &&
+      signerState === "compatible" &&
+      portfolio?.walletId === selectedWalletId &&
+      portfolio.cluster === cluster,
+    selfKeeper,
+    Math.floor(Date.now() / 1000),
+  );
+
   // Detect newly settled rounds (1r and 2r+ sessions) and emit cascading win toast + sound + alert history.
   useEffect(() => {
     const items = portfolio?.claimItems;
-    if (!items) return;
+    if (
+      !items ||
+      portfolio?.walletId !== selectedWalletId ||
+      portfolio.cluster !== cluster
+    )
+      return;
     if (seenClaimSlotsRef.current === null) {
       seenClaimSlotsRef.current = new Set(items.map((c) => c.roundSlot));
       return;
@@ -2204,6 +2225,7 @@ function MineNetworkWorkspace({
     }
     for (const slot of newlySettledSlots.slice(0, 3)) {
       const slotItems = items.filter((c) => c.roundSlot === slot);
+      if (claimMode !== "manual" || !claimSummary(slotItems).count) continue;
       const totalSol = slotItems.reduce(
         (acc, c) => acc + Number(c.solLamports) / 1e9,
         0,
@@ -2228,7 +2250,16 @@ function MineNetworkWorkspace({
         },
       });
     }
-  }, [portfolio?.claimItems, navigate, pushToast]);
+  }, [
+    portfolio?.claimItems,
+    portfolio?.walletId,
+    portfolio?.cluster,
+    selectedWalletId,
+    cluster,
+    claimMode,
+    navigate,
+    pushToast,
+  ]);
 
   // Detect matured pending WENSAT stake ready to activate.
   useEffect(() => {
@@ -3278,7 +3309,11 @@ function MineNetworkWorkspace({
           : undefined;
       emitReceipt({
         status: "ok",
-        title: "Claim All confirmed",
+        title: res.ledgers?.some(
+          (l) => (l as { state?: string })?.state !== "confirmed",
+        )
+          ? "Claim submitted"
+          : "Claim All confirmed",
         detail: `${res.count} ${res.count === 1 ? "transaction" : "transactions"}`,
         txSignature: firstSig,
         category: "claim",
@@ -5381,8 +5416,10 @@ function MineNetworkWorkspace({
   // Distinct claimable rounds + staking BTC (accurate badge count matching WEN)
   const claimBadgeCount = useMemo(
     () =>
-      claimSummary(portfolio?.claimItems ?? [], staking?.claimableBtc).count,
-    [portfolio?.claimItems, staking?.claimableBtc],
+      claimMode === "manual"
+        ? claimSummary(portfolio?.claimItems ?? [], staking?.claimableBtc).count
+        : 0,
+    [claimMode, portfolio?.claimItems, staking?.claimableBtc],
   );
   const isCustomSchedule =
     scheduleDraft.scheduleMode !== "every" ||
@@ -5865,6 +5902,7 @@ function MineNetworkWorkspace({
             />
           )}
           <MineRecordsPanel
+            claimMode={claimMode}
             key={cluster + ":" + selectedWalletId}
             walletLabel={currentWallet?.name}
             historyReady={historyReady}
@@ -6023,6 +6061,7 @@ function MineNetworkWorkspace({
     if (kind === "composer") {
       return (
         <MineComposer
+          claimMode={claimMode}
           composerTab={composerTab}
           onComposerTabChange={handleComposerTabChange}
           claimProgress={claimProgress}
@@ -6249,6 +6288,7 @@ function MineNetworkWorkspace({
           fallback={<div className="mine-subpage-loading">Loading…</div>}
         >
           <MinePortfolioPage
+            claimMode={claimMode}
             portfolio={portfolio}
             staking={staking}
             stats={protoStats}
@@ -7314,6 +7354,7 @@ function MineNetworkWorkspace({
             fallback={<div className="mine-subpage-loading">Loading…</div>}
           >
             <MinePortfolioPage
+              claimMode={claimMode}
               portfolio={portfolio}
               staking={staking}
               stats={protoStats}

@@ -43,6 +43,22 @@ func (e *Engine) applyMiningReceipts(ctx context.Context, wid string, receipts [
 			(r.State != custody.LedgerConfirmed && r.State != custody.LedgerFailed) {
 			continue
 		}
+		if r.State == custody.LedgerConfirmed {
+			var kind string
+			switch r.Operation {
+			case custody.MiningOpClaim:
+				kind = "claim_sol"
+			case custody.MiningOpClaimSat, custody.MiningOpClaimSatBatch:
+				kind = "claim_sat"
+			case custody.MiningOpClaimBtc, custody.MiningOpClaimBtcBatch:
+				kind = "claim_btc"
+			}
+			if kind != "" {
+				if err := e.completeClaimRows(ctx, wid, r.Cluster, kind, r.TxSignature); err != nil {
+					return err
+				}
+			}
+		}
 		if r.Operation == custody.MiningOpCommit && r.ReviewID != "" {
 			// The signer may have persisted a receipt before the app recorded its signature.
 			if err := update(r.Cluster, `UPDATE mining_entries SET status=?,tx_signature=?
@@ -423,4 +439,29 @@ func (p *wenWalletLedgerPayload) validateRounds() error {
 		}
 	}
 	return nil
+}
+
+// Use the original wallet, page and proven completed subset on both immediate
+// and delayed confirmation. Old receipts have a zero mask and prove no rows.
+func (e *Engine) completeClaimRows(ctx context.Context, wid, cluster, kind, sig string) error {
+	if sig == "" {
+		return nil
+	}
+	var column string
+	switch kind {
+	case "claim_sol":
+		column = "sol_claimed"
+	case "claim_sat":
+		column = "sat_claimed"
+	case "claim_btc":
+		column = "btc_claimed"
+	default:
+		return nil
+	}
+	_, err := e.db.ExecContext(ctx, `UPDATE mining_entries AS m SET `+column+`=1 FROM mining_entries AS c
+ WHERE c.wallet_id=? AND c.cluster=? AND c.kind=? AND c.tx_signature=? AND c.status!='failed'
+ AND m.kind='commit' AND m.status='confirmed' AND m.wallet_id=c.wallet_id AND m.cluster=c.cluster
+ AND m.round_slot=c.round_slot AND m.shard_id=c.shard_id AND m.page=c.page AND m.entry_row BETWEEN 0 AND 7
+ AND (c.claim_complete_mask & (1 << m.entry_row)) != 0 AND m.`+column+`=0`, wid, cluster, kind, sig)
+	return err
 }

@@ -1,3 +1,4 @@
+import { autoClaimAssets, type ClaimMode } from "./mine-claim-state";
 import { ExecutionJournal } from "./MineExecutionHistory";
 import { MineAccounting } from "./MineAccounting";
 import { receiptVisibility } from "./mine-workspace-helpers";
@@ -308,6 +309,7 @@ export interface MineClaimsPanelProps {
   busy: boolean;
   compact?: boolean;
   hideTitle?: boolean;
+  claimMode?: ClaimMode;
   claimProgress?: { current: number; total: number } | null;
   onClaimAsset: (
     asset: "sol" | "sat" | "btc",
@@ -335,6 +337,7 @@ export function MineClaimsPanel({
   busy,
   compact = false,
   hideTitle = false,
+  claimMode = "manual",
   claimProgress = null,
   onClaimAsset,
   onClaimAll,
@@ -704,7 +707,14 @@ export function MineClaimsPanel({
                 {formatBtcHuman(totalBtcReadyAtoms.toString())}
               </b>
             </div>
-            {hasHeaderCta && (
+            {hasHeaderCta && claimMode !== "manual" && (
+              <div className="wrx-claim-cta-row" role="status">
+                {claimMode === "confirming"
+                  ? "Claim confirming…"
+                  : "Auto-claim on"}
+              </div>
+            )}
+            {hasHeaderCta && claimMode === "manual" && (
               <div className="wrx-claim-cta-row">
                 <button
                   type="button"
@@ -878,43 +888,50 @@ export function MineClaimsPanel({
                       </span>
                     </div>
                     <div className="wrx-round-actions">
-                      <button
-                        type="button"
-                        disabled={busy || !selectedWalletId || !solReady}
-                        title={solReason}
-                        onClick={() => onClaimAsset("sol", item)}
-                      >
-                        Claim SOL
-                      </button>
-                      <button
-                        type="button"
-                        className={satReady ? "wrx-primary" : ""}
-                        disabled={busy || !selectedWalletId || !satReady}
-                        title={satReason}
-                        onClick={() => onClaimAsset("sat", item)}
-                      >
-                        Claim WENSAT
-                      </button>
-                      <button
-                        type="button"
-                        className={btcReady ? "wrx-primary" : ""}
-                        disabled={busy || !selectedWalletId || !btcReady}
-                        title={btcReason}
-                        onClick={() => onClaimAsset("btc", item)}
-                      >
-                        {item.solEscape && bigStr(item.btcAtoms) === 0n
-                          ? "Claim SOL"
-                          : "Claim BTC"}
-                      </button>
-                      {canReclaimRent && onCloseNonce && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => onCloseNonce(item)}
-                        >
-                          Reclaim Rent
-                        </button>
+                      {claimMode === "manual" && (
+                        <>
+                          {" "}
+                          <button
+                            type="button"
+                            disabled={busy || !selectedWalletId || !solReady}
+                            title={solReason}
+                            onClick={() => onClaimAsset("sol", item)}
+                          >
+                            Claim SOL
+                          </button>
+                          <button
+                            type="button"
+                            className={satReady ? "wrx-primary" : ""}
+                            disabled={busy || !selectedWalletId || !satReady}
+                            title={satReason}
+                            onClick={() => onClaimAsset("sat", item)}
+                          >
+                            Claim WENSAT
+                          </button>
+                          <button
+                            type="button"
+                            className={btcReady ? "wrx-primary" : ""}
+                            disabled={busy || !selectedWalletId || !btcReady}
+                            title={btcReason}
+                            onClick={() => onClaimAsset("btc", item)}
+                          >
+                            {item.solEscape && bigStr(item.btcAtoms) === 0n
+                              ? "Claim SOL"
+                              : "Claim BTC"}
+                          </button>
+                        </>
                       )}
+                      {claimMode === "manual" &&
+                        canReclaimRent &&
+                        onCloseNonce && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => onCloseNonce(item)}
+                          >
+                            Reclaim Rent
+                          </button>
+                        )}
                       {item.canReclaimLp &&
                         !item.lpReclaimed &&
                         onReclaimLp && (
@@ -933,7 +950,7 @@ export function MineClaimsPanel({
             </div>
           )}
 
-          {canClaimStakingBtc && (
+          {claimMode === "manual" && canClaimStakingBtc && (
             <div
               className="wrx-cross-claims wrx-staking-claim-row"
               aria-label="Staking BTC rewards"
@@ -989,13 +1006,15 @@ export function MineClaimsPanel({
                       <b>#{r.roundSlot}</b>
                       {parts.length ? ` · ${parts.join(" · ")}` : ""}
                     </span>
-                    <button
-                      type="button"
-                      disabled={busy || !onClaimWinRound}
-                      onClick={() => onClaimWinRound?.(r.roundSlot)}
-                    >
-                      Claim
-                    </button>
+                    {claimMode === "manual" && (
+                      <button
+                        type="button"
+                        disabled={busy || !onClaimWinRound}
+                        onClick={() => onClaimWinRound?.(r.roundSlot)}
+                      >
+                        Claim
+                      </button>
+                    )}
                   </div>
                 );
               })}
@@ -1337,6 +1356,7 @@ interface MineRecordsPanelProps {
   highlightedSlot?: number | null;
   resetFocusSeq?: number;
   walletOwner?: string | null;
+  claimMode?: ClaimMode;
   walletLabel?: string;
   onSyncArchive?: () => void;
   syncingArchive?: boolean;
@@ -1374,6 +1394,12 @@ export function MineRoundReceipt({
   const archive = round.archive;
   const position = archive && archivePosition(archive);
   const owner = walletLabel || walletId;
+  const automatic = autoClaimAssets(
+    portfolio?.history ?? [],
+    walletId ?? "",
+    portfolio?.cluster ?? "",
+    round.roundSlot,
+  );
   if (!archive || !position)
     return (
       <section
@@ -1390,6 +1416,7 @@ export function MineRoundReceipt({
           Rewards · {formatSatHuman(round.satAwardedAtoms)} WENSAT ·{" "}
           {formatBtcHuman(round.btcAcquiredAtoms)} BTC
         </p>
+        {automatic && <p>Auto-claimed · {automatic}</p>}
         <MineAccounting
           portfolio={portfolio}
           walletId={walletId}
@@ -1439,6 +1466,7 @@ export function MineRoundReceipt({
         Rewards · {formatRetailAmount(round.satAwardedAtoms, 9)} WENSAT ·{" "}
         {formatRetailAmount(round.btcAcquiredAtoms, 8)} BTC
       </p>
+      {automatic && <p>Auto-claimed · {automatic}</p>}
       <MineAccounting
         portfolio={portfolio}
         walletId={walletId}
@@ -1497,6 +1525,7 @@ export function MineRecordsPanel({
   resetFocusSeq = 0,
   walletOwner = null,
   walletLabel,
+  claimMode = "manual",
   onSyncArchive,
   syncingArchive = false,
   onPersistJournalNote,
@@ -2146,7 +2175,14 @@ export function MineRecordsPanel({
         </div>
 
         <div className="mine-round-head-tools">
-          {latestUnclaimedWin && (
+          {claimMode !== "manual" && latestUnclaimedWin && (
+            <span role="status">
+              {claimMode === "confirming"
+                ? "Claim confirming…"
+                : "Auto-claim on"}
+            </span>
+          )}
+          {claimMode === "manual" && latestUnclaimedWin && (
             <button
               type="button"
               className="mine-round-win-pill"
@@ -2438,7 +2474,7 @@ export function MineRecordsPanel({
                   Positions
                   <em className="wrx-tab-count">{livePositions.length}</em>
                 </span>
-                {hasAnyUnclaimedInPositions && (
+                {claimMode === "manual" && hasAnyUnclaimedInPositions && (
                   <button
                     type="button"
                     className="wrx-mini-cta is-claim"
@@ -2661,16 +2697,18 @@ export function MineRecordsPanel({
                                 <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
                               </svg>
                             </button>
-                            {pos.kind === "unclaimed" && onClaimWinRound && (
-                              <button
-                                type="button"
-                                className="wrx-table-cta is-claim"
-                                disabled={busy}
-                                onClick={() => onClaimWinRound(pos.slot)}
-                              >
-                                Claim →
-                              </button>
-                            )}
+                            {claimMode === "manual" &&
+                              pos.kind === "unclaimed" &&
+                              onClaimWinRound && (
+                                <button
+                                  type="button"
+                                  className="wrx-table-cta is-claim"
+                                  disabled={busy}
+                                  onClick={() => onClaimWinRound(pos.slot)}
+                                >
+                                  Claim →
+                                </button>
+                              )}
                             {pos.weightsBps &&
                               (onClonePosition || onLoadCurveWeights) && (
                                 <button
@@ -2977,7 +3015,7 @@ export function MineRecordsPanel({
               {phase === "COMMIT" && !isPinnedRound && (
                 <span>Entries committed</span>
               )}
-              {viewedSettled && (
+              {claimMode === "manual" && viewedSettled && (
                 <>
                   <button
                     type="button"
@@ -3211,17 +3249,19 @@ export function MineRecordsPanel({
                           >
                             Details
                           </button>
-                          {pr.hasUnclaimed && onClaimWinRound && (
-                            <button
-                              type="button"
-                              className="wrx-table-cta is-claim"
-                              disabled={busy}
-                              aria-label={`Claim #${pr.roundSlot} · ${walletLabel || selectedWalletId}`}
-                              onClick={() => onClaimWinRound(pr.roundSlot)}
-                            >
-                              Claim
-                            </button>
-                          )}
+                          {claimMode === "manual" &&
+                            pr.hasUnclaimed &&
+                            onClaimWinRound && (
+                              <button
+                                type="button"
+                                className="wrx-table-cta is-claim"
+                                disabled={busy}
+                                aria-label={`Claim #${pr.roundSlot} · ${walletLabel || selectedWalletId}`}
+                                onClick={() => onClaimWinRound(pr.roundSlot)}
+                              >
+                                Claim
+                              </button>
+                            )}
                           <button
                             type="button"
                             className="wrx-icon-btn wrx-replay-btn"
@@ -3375,7 +3415,11 @@ export function MineRecordsPanel({
                               tone={opMeta.tone}
                               size={12}
                             />
-                            <span>{humanizeAction(h.kind)}</span>
+                            <span>
+                              {h.autoClaim && h.status === "confirmed"
+                                ? "Auto-claimed"
+                                : humanizeAction(h.kind)}
+                            </span>
                             <ActivityAmount entry={h} />
                           </span>
                         </td>

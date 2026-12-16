@@ -427,6 +427,8 @@ CREATE TABLE IF NOT EXISTS mining_settings (
 		`ALTER TABLE mining_entries ADD COLUMN mining_task_id TEXT NOT NULL DEFAULT ''`,
 		`CREATE INDEX IF NOT EXISTS idx_mining_task_commits ON mining_entries(mining_task_id,round_slot) WHERE mining_task_id<>''`,
 		`ALTER TABLE mining_entries ADD COLUMN review_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE mining_entries ADD COLUMN claim_complete_mask INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE mining_entries ADD COLUMN auto_claim INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE mining_entries ADD COLUMN nonce INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE mining_entries ADD COLUMN revealed INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE mining_entries ADD COLUMN nonce_closed INTEGER NOT NULL DEFAULT 0`,
