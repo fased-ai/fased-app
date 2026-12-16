@@ -34,7 +34,24 @@ type clusterBinding struct {
 	Manifest  *onchain.WENMiningVerifiedManifest
 }
 
+// Negative evidence is useful only for speculative discovery. Never apply it
+// to a recorded entry, ledger hit, index hit or an execution-time check.
+type recentEmptyRounds struct {
+	slots       [4]uint64
+	at          int64
+	contextSlot uint64
+}
+
+func (s rpcSnapshot) skipEmptyProbe(back uint64, now int64, floor uint64) bool {
+	r := s.recentEmpty
+	return back >= 1 && back <= uint64(len(r.slots)) && s.RoundSlot > back &&
+		s.Source == "devnet-rpc" && r.contextSlot > 0 && r.contextSlot >= floor &&
+		now >= r.at && now-r.at < roundItemsCacheTTLSec &&
+		r.slots[back-1] == s.RoundSlot-back && (back != 1 || s.LiveRaceRound == nil)
+}
+
 type rpcSnapshot struct {
+	recentEmpty           recentEmptyRounds
 	Source                string
 	ProgramID             string
 	LedgerID              string
@@ -517,11 +534,6 @@ func (e *Engine) ResolveDefaultMiningWalletID(ctx context.Context, cluster strin
 func (e *Engine) fetchAccounts(ctx context.Context, cluster, walletID string, addrs []string) ([][]byte, []uint64, string, error) {
 	accts, _, lamps, _, src, err := e.fetchAccountsSlicedWithOwnersAndSlot(ctx, cluster, walletID, addrs, -1, 0)
 	return accts, lamps, src, err
-}
-
-func (e *Engine) fetchAccountsWithSlot(ctx context.Context, cluster, walletID string, addrs []string) ([][]byte, []uint64, uint64, string, error) {
-	accts, _, lamps, ctxSlot, src, err := e.fetchAccountsSlicedWithOwnersAndSlot(ctx, cluster, walletID, addrs, -1, 0)
-	return accts, lamps, ctxSlot, src, err
 }
 
 // fetchAccountsChunked fetches arbitrary-length address lists in <=100-address batches
@@ -1606,9 +1618,20 @@ func (e *Engine) readGlobalSnapshot(ctx context.Context, c, walletID string, bin
 			}
 		}
 
+		// Piggyback the past window on the public round batch. Always give
+		// current shards priority within the provider's 100-account cap.
+		recentIdx := [4]int{prefetchedLRIdx, -1, -1, -1}
+		if c == "devnet" && prefetchedRKIdx >= 0 {
+			for i := 1; i < len(recentIdx) && prefetchedSlot > uint64(i+1) && len(addrs) < 100; i++ {
+				if addr, err := onchain.WENMiningRoundPDA(prog, ledger, prefetchedSlot-uint64(i+1)); err == nil && addr != "" {
+					recentIdx[i] = len(addrs)
+					addrs = append(addrs, addr)
+				}
+			}
+		}
 		rCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		raws, _, ctxSlot, rpcSource, err := e.fetchAccountsWithSlot(rCtx, c, walletID, addrs)
+		raws, owners, lamps, ctxSlot, rpcSource, err := e.fetchAccountsSlicedWithOwnersAndSlot(rCtx, c, walletID, addrs, -1, 0)
 		if err != nil {
 			if hasCache {
 				out := cached.data
@@ -1712,6 +1735,14 @@ func (e *Engine) readGlobalSnapshot(ctx context.Context, c, walletID string, bin
 		var rkAddrForShards string
 		if prefetchedRKIdx >= 0 && slot == prefetchedSlot && prefetchedRKIdx < len(raws) {
 			rkAddrForShards = prefetchedRKAddr
+			if c == "devnet" && ctxSlot > 0 && out.Runtime != nil && len(raws) == len(addrs) && len(owners) == len(raws) && len(lamps) == len(raws) {
+				out.recentEmpty = recentEmptyRounds{at: nowInner, contextSlot: ctxSlot}
+				for i, idx := range recentIdx {
+					if idx >= 0 && owners[idx] == "" && lamps[idx] == 0 && len(raws[idx]) == 0 {
+						out.recentEmpty.slots[i] = slot - uint64(i+1)
+					}
+				}
+			}
 			if len(raws[prefetchedRKIdx]) == onchain.WENMiningSpaceRound {
 				if rk, dErr := onchain.DecodeWENMiningRound(raws[prefetchedRKIdx]); dErr == nil {
 					out.Round = &rk

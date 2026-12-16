@@ -468,7 +468,11 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 			}
 		}
 		// 3. Last 4 settled window slots so commits placed in WEN web show up immediately.
+		floor := e.clusterSlotFloorValue(c)
 		for back := uint64(1); back <= 4 && snap.RoundSlot > back; back++ {
+			if c == "devnet" && snap.ProgramID == bind.ProgramID && snap.LedgerID == bind.LedgerID && snap.skipEmptyProbe(back, nowSec, floor) {
+				continue
+			}
 			addCand(snap.RoundSlot - back)
 		}
 
