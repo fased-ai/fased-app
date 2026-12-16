@@ -60,6 +60,7 @@ const (
 )
 
 var (
+	ErrReviewRequired   = errors.New("wallet review required")
 	ErrKillSwitchActive = errors.New("global kill switch is active; order placement is halted")
 	ErrRiskRejected     = errors.New("trade risk policy rejected order")
 	ErrPlanNotFound     = errors.New("trade order plan not found")

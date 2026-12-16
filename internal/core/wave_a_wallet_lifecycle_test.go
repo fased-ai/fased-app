@@ -24,13 +24,16 @@ func TestWaveAWalletRemovalDrainArchiveGlobalStopAndAutoClaimPolicy(t *testing.T
 	}
 	defer srv.Close(context.Background())
 
-	var failToken atomic.Bool
+	var failToken, balanceChanged atomic.Bool
 	transport := devnetRPCTestTransport()
 	srv.Store.marketDataTransport = aiTestTransport(func(r *http.Request) (*http.Response, error) {
-		if failToken.Load() && r.Body != nil {
+		if (failToken.Load() || balanceChanged.Load()) && r.Body != nil {
 			raw, _ := io.ReadAll(r.Body)
 			r.Body = io.NopCloser(bytes.NewReader(raw))
-			if bytes.Contains(raw, []byte(custody.SolanaToken2022)) {
+			if balanceChanged.Load() && bytes.Contains(raw, []byte(`"getBalance"`)) {
+				return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{"value":1}}`))}, nil
+			}
+			if failToken.Load() && bytes.Contains(raw, []byte(custody.SolanaToken2022)) {
 				return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"unavailable"}}`))}, nil
 			}
 		}
@@ -209,8 +212,40 @@ func TestWaveAWalletRemovalDrainArchiveGlobalStopAndAutoClaimPolicy(t *testing.T
 		t.Fatalf("partial token lookup must block even with acknowledgement: %d", refused.Code)
 	}
 	failToken.Store(false)
-	// Empty drained Miner B deletes cleanly once all blockers are cleared.
-	delStep2, _, err := h.issueStepUpToken(token, "delete", "miner-b", "")
+	// An empty balance does not prove the owner has a recovery copy.
+	getCheck := func() string {
+		t.Helper()
+		w, err := cust.GetWallet(t.Context(), "miner-b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pf := h.buildWalletRemovalPreflight(t.Context(), cust, w)
+		if !pf.BalanceVerified {
+			t.Fatal("unverified balance")
+		}
+		return pf.RemovalDigest
+	}
+	if getCheck() != "" {
+		t.Fatal("unbacked wallet eligible for deletion")
+	}
+	if _, _, err := cust.ExportEncryptedRecovery(t.Context(), "miner-b", "isolated-wallet-recovery-pass", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	digest := getCheck()
+	if digest == "" {
+		t.Fatal("missing bound removal digest")
+	}
+	stale, _, err := h.issueStepUpTokenBound(token, "delete", "miner-b", digest, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	balanceChanged.Store(true)
+	denied := stage4ReqWithStepUp(h, http.MethodDelete, srv.URL, "/api/v1/wallets/miner-b?ackFundedDelete=true", "{}", token, srv.URL, csrf, stale)
+	if denied.Code != 409 || !strings.Contains(denied.Body.String(), "wallet_removal_stale") {
+		t.Fatalf("stale check accepted: %d", denied.Code)
+	}
+	digest = getCheck()
+	delStep2, _, err := h.issueStepUpTokenBound(token, "delete", "miner-b", digest, "")
 	if err != nil {
 		t.Fatalf("issueStepUpToken delete 2: %v", err)
 	}

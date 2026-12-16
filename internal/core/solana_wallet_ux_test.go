@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,8 +17,8 @@ import (
 	"github.com/fased-ai/fased-app/internal/trade"
 )
 
-func TestSolanaWalletAtomicActivationAndBoundedAutoTriggerV1(t *testing.T) {
-	t.Parallel()
+func solanaOwnerFixture(t *testing.T) (*Store, *custody.Service, *httptest.Server, string, string, string) {
+	t.Helper()
 	ctx := t.Context()
 	dir := t.TempDir()
 
@@ -54,6 +55,13 @@ func TestSolanaWalletAtomicActivationAndBoundedAutoTriggerV1(t *testing.T) {
 		t.Fatalf("POST /api/v1/auth/password: %d %s", code, body)
 	}
 
+	return s, signerSvc, ts, token, csrf, ownerPass
+}
+
+func TestSolanaWalletAtomicActivationAndBoundedAutoTriggerV1(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, _, ts, token, csrf, ownerPass := solanaOwnerFixture(t)
 	cs, err := s.custodyBackend()
 	if err != nil {
 		t.Fatal(err)
@@ -497,5 +505,79 @@ func TestMiningNetworkHTTP(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSolanaTradeOwnerReview(t *testing.T) {
+	s, svc, ts, token, csrf, password := solanaOwnerFixture(t)
+	ctx := t.Context()
+	s.ConfigureLiveCustody(true)
+	w, err := svc.CreateNativeWallet(ctx, "Desk", custody.RoleTrading, custody.OfficialMainnetRPC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := custody.ReadyPolicyForRole(w.Role, "mainnet-beta", 1_000_000_000, 5_000_000_000)
+	p.AutoConfirmManual = false
+	p.AllowAnySwapToken = true
+	p.AutoApproveMaxUSD = 50
+	p.ApprovalMode = custody.ApprovalBoundedAuto
+	if _, err = svc.UpdatePolicy(ctx, w.ID, p, true, w.Policy.PolicyHash, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	conns := custody.WalletConnections{AllowTradeManual: true, AllowTradeBots: true, AllowedVenues: []string{"solana"}, AgentIDs: []string{"a"}, SkillGrants: []custody.SkillGrant{{SkillID: "scheduled", Actions: []string{"jupiter.swap"}, MaxPerTxUSD: 10, ScheduledAllowed: true}}}
+	if _, err = svc.UpdateConnections(ctx, w.ID, conns, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	order := trade.OrderRequest{Venue: "solana", Symbol: "SOL", Strategy: "market", Side: "sell", Quantity: 0.01, EntryPrice: 120, AccountID: w.Handle, ExecutionMode: "live", Mode: "manual"}
+	submit := func(o trade.OrderRequest, proof string, want int) []byte {
+		t.Helper()
+		code, body := doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/trade/orders", ts.URL, token, csrf, proof, o)
+		if code != want {
+			t.Fatalf("order status %d, want %d: %.240s", code, want, body)
+		}
+		return body
+	}
+	impostor := order
+	impostor.Mode = " BOT "
+	submit(impostor, "", 403)
+	impostor = order
+	impostor.AgentID = "a"
+	submit(impostor, "", 403)
+	impostor = order
+	impostor.Source = "bot"
+	submit(impostor, "", 403)
+	challenge := func() string {
+		t.Helper()
+		body := submit(order, "", 403)
+		var c struct{ Action, WalletID, BindingDigest string }
+		if err := json.Unmarshal(body, &c); err != nil || c.WalletID != w.ID || c.Action != "execute" || len(c.BindingDigest) != 64 {
+			t.Fatalf("missing transaction binding: %.200s", body)
+		}
+		return mintPR5G1StepUp(t, ts.URL, token, csrf, password, c.Action, c.WalletID, c.BindingDigest)
+	}
+	changed := order
+	changed.Quantity *= 2
+	submit(changed, challenge(), 409)
+	proof := challenge()
+	submit(order, proof, 200)
+	submit(order, proof, 403)
+	for _, mode := range []string{trade.ModeBot, trade.ModeAIAgent} {
+		req := order
+		req.Mode = mode
+		req.Quantity = 0.012
+		if mode == trade.ModeBot {
+			req.BotID = "scheduled"
+		} else {
+			req.AgentID = "a"
+			req.Quantity = 0.014
+		}
+		if _, err := s.executeLiveTradeRoute(ctx, req, 120); err != nil {
+			t.Fatalf("bound %s: %v", mode, err)
+		}
+		req.BotID = "unbound"
+		req.AgentID = ""
+		if _, err := s.executeLiveTradeRoute(ctx, req, 120); err == nil {
+			t.Fatalf("unassigned %s ran", mode)
+		}
 	}
 }

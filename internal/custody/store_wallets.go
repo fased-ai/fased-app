@@ -994,6 +994,26 @@ func (s *Service) ExportRawKeypairFile(ctx context.Context, walletID, absOutPath
 
 // DeleteWallet removes a wallet entry when no unresolved broadcast/unknown tx remains.
 func (s *Service) DeleteWallet(ctx context.Context, walletID string) (bool, error) {
+	prior, err := s.GetWallet(ctx, walletID)
+	if errors.Is(err, ErrWalletNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var verified BalanceResult
+	if prior.Custody == CustodyNativeSigner {
+		if removalDigest(ctx) == "" {
+			return false, fmt.Errorf("%w: review wallet removal and confirm backup first", ErrPolicyDenied)
+		}
+		verified, err = s.FetchBalance(ForRemovalBalance(ctx), prior.ID)
+		if err != nil {
+			return false, err
+		}
+		if !verified.RecoveryExported || verified.RemovalDigest != removalDigest(ctx) {
+			return false, ErrPolicyConflict
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.db == nil {
@@ -1005,6 +1025,9 @@ func (s *Service) DeleteWallet(ctx context.Context, walletID string) (bool, erro
 	}
 	if err != nil {
 		return false, err
+	}
+	if w.PublicKey != prior.PublicKey || w.Custody != prior.Custody || (w.Custody == CustodyNativeSigner && removalFingerprint(w, verified) != removalDigest(ctx)) {
+		return false, ErrPolicyConflict
 	}
 	if s.hasUnresolvedBroadcastLocked(ctx, w.ID) {
 		return false, ErrAmbiguousState

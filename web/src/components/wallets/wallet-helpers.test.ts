@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  canRemoveWallet,
   approvalModeLabel,
   auditActionLabel,
   buildTradingActivationConnections,
@@ -380,4 +381,44 @@ it("keeps Solana backup settings explicit and clears both endpoint secrets", () 
   const pair = { ...primary, backupUrl: saved + "/private" };
   expect(rpcBackupError(pair, saved)).toBeNull();
   expect(clearRpcSecrets(pair)).toEqual(defaultRpcState("devnet"));
+});
+
+it("requires matching removal evidence even after acknowledging a balance", () => {
+  const wallet = { id: "a", custody: "native_signer" } as const;
+  const check = {
+    walletId: "a",
+    canDelete: false,
+    canArchive: true,
+    balanceVerified: true,
+    recoveryExported: true,
+    removalDigest: "fresh",
+  };
+  const ack = { backupConfirmed: true, ackFundedDelete: true };
+  expect(canRemoveWallet(wallet, check, ack)).toBe(true);
+  for (const change of [
+    { walletId: "b" },
+    { canArchive: false },
+    { balanceVerified: false },
+    { recoveryExported: false },
+    { removalDigest: "" },
+  ]) {
+    expect(canRemoveWallet(wallet, { ...check, ...change }, ack)).toBe(false);
+  }
+  expect(
+    canRemoveWallet(wallet, check, { ...ack, ackFundedDelete: false }),
+  ).toBe(false);
+  expect(
+    canRemoveWallet(
+      wallet,
+      { ...check, canDelete: true },
+      { ...ack, backupConfirmed: false },
+    ),
+  ).toBe(false);
+  expect(
+    canRemoveWallet(
+      { ...wallet, custody: "watch_only" },
+      { ...check, canDelete: true, removalDigest: "" },
+      { backupConfirmed: false, ackFundedDelete: false },
+    ),
+  ).toBe(true);
 });

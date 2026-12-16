@@ -1,9 +1,13 @@
 package custody
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -169,22 +173,62 @@ func TestMiningCreationAndRecovery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := restored.SetDefaultRPC(ctx, rpc, "", "owner"); err != nil {
-				t.Fatal(err)
-			}
-			single, err := restored.ImportEncryptedRecovery(ctx, key, pass, "Restored", RoleMining, "")
+			pub, private, err := ed25519.GenerateKey(rand.Reader)
 			if err != nil {
 				t.Fatal(err)
 			}
-			checkInactive(t, single)
-			_, children, err := restored.ImportEncryptedHDRootRecovery(ctx, tree, pass, "Recovered", 2, RoleMining, "")
+			defer clear(private)
+			var sequence [ed25519.PrivateKeySize]byte
+			copy(sequence[:], private)
+			raw, err := json.Marshal(sequence)
+			clear(sequence[:])
 			if err != nil {
 				t.Fatal(err)
 			}
-			for i, member := range append(children, single) {
-				checkInactive(t, member)
-				if member.Policy.Mining.Cluster != network || member.PublicKey != []string{group[0].PublicKey, child.PublicKey, w.PublicKey}[i] {
-					t.Fatal("restore pin or identity changed")
+			file := filepath.Join(t.TempDir(), "test-wallet.json")
+			if err := os.WriteFile(file, raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			clear(raw)
+			if _, err := restored.ImportSolanaKeypairFile(ctx, file, "Key", RoleMining, ""); err == nil {
+				t.Fatal("key import without RPC")
+			}
+			if _, err := restored.ImportEncryptedRecovery(ctx, key, pass, "Restored", RoleMining, ""); err == nil {
+				t.Fatal("restore without RPC")
+			}
+			if _, _, err := restored.ImportEncryptedHDRootRecovery(ctx, tree, pass, "Recovered", 2, RoleMining, ""); err == nil {
+				t.Fatal("HD restore without RPC")
+			}
+			if got, err := restored.ListWallets(ctx); err != nil || len(got) != 0 {
+				t.Fatal("failed import left wallets")
+			}
+			for _, url := range []string{"", rpc} {
+				target := restored
+				if url != "" {
+					target = service()
+				} else if _, err := target.SetDefaultRPC(ctx, rpc, "", "owner"); err != nil {
+					t.Fatal(err)
+				}
+				imported, err := target.ImportSolanaKeypairFile(ctx, file, "Key", RoleMining, url)
+				if err != nil {
+					t.Fatal(err)
+				}
+				single, err := target.ImportEncryptedRecovery(ctx, key, pass, "Restored", RoleMining, url)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, children, err := target.ImportEncryptedHDRootRecovery(ctx, tree, pass, "Recovered", 2, RoleMining, url)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(children) != 2 {
+					t.Fatal("lost HD children")
+				}
+				for i, member := range append(children, single, imported) {
+					checkInactive(t, member)
+					if member.Policy.Mining.Cluster != network || member.RPC.UsingDefaultRPC != (url == "") || member.PublicKey != []string{group[0].PublicKey, child.PublicKey, w.PublicKey, Base58Encode(pub)}[i] {
+						t.Fatal("import pin or identity changed")
+					}
 				}
 			}
 		})
@@ -250,14 +294,48 @@ func TestMiningRPCChangesFailClosed(t *testing.T) {
 
 func TestRetiredWalletIDNeverReassigned(t *testing.T) {
 	ctx := t.Context()
-	s, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true, FastKDF: true})
+	s, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true, FastKDF: true, RequireOwnerAuth: true, RPCTransport: multiEndpointMockTransport{}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	const ownerPass = "isolated-owner-fixture-2026"
+	if err := s.ConfigureOwnerAuth(ctx, ownerPass); err != nil {
+		t.Fatal(err)
+	}
+	socket, err := StartSocketServerAt(s, filepath.Join(t.TempDir(), "app.sock"), os.Getuid(), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close(ctx)
+	client, err := NewSocketClient(socket.SocketPath())
+	if err != nil {
+		t.Fatal(err)
+	}
 	const rpc = "https://api.devnet.solana.com"
 	retire := func(w WalletPublic) {
-		if deleted, err := s.DeleteWallet(ctx, w.ID); err != nil || !deleted {
+		if _, err := s.DeleteWallet(ctx, w.ID); !errors.Is(err, ErrPolicyDenied) {
+			t.Fatal("unbound removal accepted")
+		}
+		if _, _, err := s.ExportEncryptedRecovery(ctx, w.ID, "fixture-only-backup-confirmation", "owner"); err != nil {
+			t.Fatal(err)
+		}
+		b, err := client.FetchBalance(ForRemovalBalance(ctx), w.ID)
+		if err != nil || !b.RecoveryExported || b.RemovalDigest == "" {
+			t.Fatalf("missing recovery proof %v", err)
+		}
+		if _, err := s.DeleteWallet(WithRemovalDigest(ctx, "stale"), w.ID); !errors.Is(err, ErrPolicyConflict) {
+			t.Fatal("stale removal accepted")
+		}
+		bound := WithRemovalDigest(ctx, b.RemovalDigest)
+		if _, err := client.DeleteWallet(bound, w.ID); !errors.Is(err, ErrOwnerAuthRequired) {
+			t.Fatalf("digest without owner proof: %v", err)
+		}
+		proof, _, err := s.AuthorizeOwnerActionBound(ctx, ownerPass, "delete", w.ID, b.RemovalDigest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if deleted, err := client.DeleteWallet(WithOwnerProof(bound, proof), w.ID); err != nil || !deleted {
 			t.Fatalf("retire: %v", err)
 		}
 	}

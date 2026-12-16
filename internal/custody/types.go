@@ -546,20 +546,22 @@ type TokenBalance struct {
 
 // BalanceResult holds signer-queried SOL, SPL, and Token-2022 balance metrics plus USD valuations.
 type BalanceResult struct {
-	RemovalVerified bool           `json:"removalVerified,omitempty"`
-	WalletID        string         `json:"walletId"`
-	PublicKey       string         `json:"publicKey"`
-	Cluster         string         `json:"cluster"`
-	RPCHost         string         `json:"rpcHost"`
-	Lamports        uint64         `json:"lamports,string"`
-	SOL             string         `json:"sol"`
-	SOLPriceUSD     float64        `json:"solPriceUsd,omitempty"`
-	SOLValueUSD     float64        `json:"solValueUsd,omitempty"`
-	SOLChange24hPct *float64       `json:"solChange24hPct,omitempty"`
-	TotalUSD        float64        `json:"totalUsd,omitempty"`
-	DASUsed         bool           `json:"dasUsed,omitempty"`
-	Tokens          []TokenBalance `json:"tokens,omitempty"`
-	LatencyMs       int64          `json:"latencyMs"`
+	RecoveryExported bool           `json:"recoveryExported,omitempty"`
+	RemovalDigest    string         `json:"removalDigest,omitempty"`
+	RemovalVerified  bool           `json:"removalVerified,omitempty"`
+	WalletID         string         `json:"walletId"`
+	PublicKey        string         `json:"publicKey"`
+	Cluster          string         `json:"cluster"`
+	RPCHost          string         `json:"rpcHost"`
+	Lamports         uint64         `json:"lamports,string"`
+	SOL              string         `json:"sol"`
+	SOLPriceUSD      float64        `json:"solPriceUsd,omitempty"`
+	SOLValueUSD      float64        `json:"solValueUsd,omitempty"`
+	SOLChange24hPct  *float64       `json:"solChange24hPct,omitempty"`
+	TotalUSD         float64        `json:"totalUsd,omitempty"`
+	DASUsed          bool           `json:"dasUsed,omitempty"`
+	Tokens           []TokenBalance `json:"tokens,omitempty"`
+	LatencyMs        int64          `json:"latencyMs"`
 }
 
 // OnchainTokenDelta describes a net SPL/Token-2022 balance change in a confirmed on-chain transaction.
@@ -1222,6 +1224,19 @@ func AllowInteractiveAutoExecution(w WalletPublic, rev WalletReview, actor strin
 			}
 		} else if !w.Policy.AllowOwnerCapOverride {
 			return false
+		} else if rev.Operation == "jupiter.swap" {
+			// A SOL fee allowance alone cannot authorize spending a different token.
+			cap := w.Policy.SOLCap
+			if rev.Mint != onchain.SOL {
+				tc, ok := findTokenCap(w.Policy.TokenCaps, rev.Mint)
+				if !ok {
+					return false
+				}
+				cap.MaxPerTxRaw, cap.MaxDailyRaw = tc.MaxPerTxRaw, tc.MaxDailyRaw
+			}
+			if rev.AmountRaw == 0 || rev.AmountRaw > cap.MaxPerTxRaw || rev.AmountRaw > cap.MaxDailyRaw {
+				return false
+			}
 		}
 	}
 	return true

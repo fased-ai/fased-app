@@ -69,6 +69,7 @@ type HTTPHandler struct {
 	streamFanout         *streamFanoutBroker
 	stepUpMu             sync.Mutex
 	stepUpTokens         map[string]stepUpEntry
+	swapReviews          map[swapReviewKey]pendingSwap
 	passkeyRegMu         sync.Mutex
 	passkeyRegChallenges map[string]passkeyRegEntry
 	activeWSConns        atomic.Int32

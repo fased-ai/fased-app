@@ -573,7 +573,11 @@ func (c *SocketClient) DeleteWallet(ctx context.Context, walletID string) (bool,
 	var resp struct {
 		Deleted bool `json:"deleted"`
 	}
-	err := c.do(ctx, http.MethodDelete, "/v1/wallets/"+url.PathEscape(walletID), nil, &resp)
+	path := "/v1/wallets/" + url.PathEscape(walletID)
+	if digest := removalDigest(ctx); digest != "" {
+		path += "?removalDigest=" + url.QueryEscape(digest)
+	}
+	err := c.do(ctx, http.MethodDelete, path, nil, &resp)
 	return resp.Deleted, err
 }
 

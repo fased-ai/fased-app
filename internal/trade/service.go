@@ -426,6 +426,9 @@ func (s *Service) SubmitOrder(ctx context.Context, rawReq OrderRequest) (OrderPl
 	}
 	if needsLiveExec {
 		receipt, liveErr := s.cfg.LiveExecutor(ctx, execReq, execRef)
+		if errors.Is(liveErr, ErrReviewRequired) {
+			return OrderPlan{}, liveErr
+		}
 		if liveErr != nil {
 			s.emitTradeAlert(ctx, tradeAlert{
 				severity: "warn",

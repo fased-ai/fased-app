@@ -447,7 +447,7 @@ func (s *Service) fetchBalanceUncached(ctx context.Context, w WalletPublic, rpcC
 		if err != nil {
 			return BalanceResult{}, errors.New("complete token balances unavailable")
 		}
-		return BalanceResult{WalletID: w.ID, PublicKey: w.PublicKey, Cluster: w.RPC.Cluster, Lamports: *out.Value, Tokens: tokens, RemovalVerified: true}, nil
+		return s.removalEvidence(ctx, w, BalanceResult{WalletID: w.ID, PublicKey: w.PublicKey, Cluster: w.RPC.Cluster, Lamports: *out.Value, Tokens: tokens, RemovalVerified: true})
 	}
 	var lamports uint64
 	var latency int64

@@ -165,9 +165,6 @@ func (s *Service) RegisterHyperliquidAgentKey(ctx context.Context, req Hyperliqu
 		return HyperliquidKeyPublic{}, err
 	}
 	netName := strings.ToLower(strings.TrimSpace(req.Network))
-	if netName == "" {
-		netName = "testnet"
-	}
 	if netName != "testnet" && netName != "mainnet" {
 		return HyperliquidKeyPublic{}, errors.New("hyperliquid network must be testnet or mainnet")
 	}
@@ -764,7 +761,7 @@ func (s *Service) resolveHyperliquidAccountNetwork(ctx context.Context, accountI
 		return "", err
 	}
 	wantNet := strings.ToLower(strings.TrimSpace(fallbackNet))
-	if wantNet != "" && wantNet != netName {
+	if !venueNetworkMatches(netName, wantNet) {
 		return "", fmt.Errorf("%w: hyperliquid network mismatch (stored=%s requested=%s)", ErrPolicyDenied, netName, wantNet)
 	}
 	return netName, nil
@@ -970,7 +967,7 @@ WHERE k.account_id = ?`, day, acctID).Scan(
 	}
 
 	wantNet := strings.ToLower(strings.TrimSpace(reqNetwork))
-	if wantNet != "" && wantNet != pub.Network {
+	if !venueNetworkMatches(pub.Network, wantNet) {
 		return HyperliquidKeyPublic{}, nil, 0, fmt.Errorf("%w: hyperliquid network mismatch (stored=%s requested=%s)", ErrPolicyDenied, pub.Network, wantNet)
 	}
 	if pub.Network == "mainnet" && !s.isMainnetCustodyAllowedLocked() {

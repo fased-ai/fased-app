@@ -5,6 +5,7 @@ import type {
   WalletConnections,
   WalletPolicy,
   WalletRole,
+  WalletRemovalPreflight,
 } from "../../wallets";
 import type {
   ActionIconKind,
@@ -1035,4 +1036,28 @@ export function walletActivityVisual(
     icon: "ok",
     tone: st === "confirmed" || st === "executed" ? "ok" : "info",
   };
+}
+
+export function canRemoveWallet(
+  wallet: Pick<SolanaWallet, "id" | "custody">,
+  check: Pick<
+    WalletRemovalPreflight,
+    | "walletId"
+    | "canDelete"
+    | "canArchive"
+    | "balanceVerified"
+    | "recoveryExported"
+    | "removalDigest"
+  > | null,
+  ack: { backupConfirmed: boolean; ackFundedDelete: boolean },
+): boolean {
+  if (!check || check.walletId !== wallet.id || !check.canArchive) return false;
+  if (wallet.custody !== "native_signer") return check.canDelete;
+  return Boolean(
+    check.balanceVerified &&
+    check.recoveryExported &&
+    check.removalDigest &&
+    ack.backupConfirmed &&
+    (check.canDelete || ack.ackFundedDelete),
+  );
 }
