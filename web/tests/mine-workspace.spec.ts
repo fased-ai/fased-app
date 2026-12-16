@@ -1224,6 +1224,64 @@ async function checkWalletReceipts({
     );
     expect(betaSaved.policy.mining.autoStakeWensat).toBe(true);
     expect(betaSaved.policy.approvalMode).toBe("bounded_auto");
+    // A successful HTTP response without a confirmed pause is still a failure.
+    // All mutations terminate at the fixture. Keep unrelated tasks untouched.
+    const mockMembers = [bodyA.wallet, bodyB.wallet, bodyB.wallet].map(
+      (wallet, index) => ({
+        id: "isolated-" + index,
+        name: ["Alpha task", "Beta task", "Unrelated task"][index],
+        goalDomain: "mining",
+        status: "active",
+        swarmGroupId: index === 2 ? "mine_elsewhere" : "mine_pair",
+        executionBinding: {
+          cluster: "devnet",
+          walletHandle: "@wallet:" + wallet.id,
+        },
+        constraints: { maxSpendLamports: 60000000 },
+        runCount: 1,
+      }),
+    );
+    const pauses: string[] = [];
+    await page.route("**/tasks?goal=mining**", (route) =>
+      route.fulfill({
+        json: {
+          tasks: mockMembers.filter(
+            (t) =>
+              !route.request().url().includes("status=active") ||
+              t.status === "active",
+          ),
+        },
+      }),
+    );
+    await page.route("**/tasks/*/pause", async (route) => {
+      const id = new URL(route.request().url()).pathname.split("/").at(-2)!;
+      pauses.push(id);
+      const task = mockMembers.find((t) => t.id === id)!;
+      if (id !== "isolated-1" || pauses.filter((x) => x === id).length > 1)
+        task.status = "paused";
+      await route.fulfill({ json: { task } });
+    });
+    await page.reload();
+    await page
+      .getByRole("navigation", { name: "Mining workspace tabs" })
+      .getByRole("button", { name: "Mine", exact: true })
+      .click();
+    await page.getByRole("tab", { name: "Active", exact: true }).click();
+    const group = page.getByText(/Alpha task ·/).locator("..");
+    await group.getByRole("button", { name: "Pause group" }).click();
+    await expect(
+      page.getByText(/Could not confirm pause for Beta task/).first(),
+    ).toBeVisible();
+    expect([...pauses].sort()).toEqual(["isolated-0", "isolated-1"]);
+    await expect(
+      group.getByRole("button", { name: "Pause Alpha Miner" }),
+    ).toHaveCount(0);
+    await group.getByRole("button", { name: "Pause Beta Miner" }).click();
+    await expect(
+      group.getByRole("button", { name: "Pause group" }),
+    ).toHaveCount(0);
+    expect(pauses).toHaveLength(3);
+    expect(pauses[2]).toBe("isolated-1");
     expect(errors, "zero console/page errors in Wave B test").toEqual([]);
   } finally {
     await rpcStub.close();
