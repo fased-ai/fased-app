@@ -1273,6 +1273,9 @@ func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.Wal
 	}
 	entry, execErr := e.executeNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
 	if execErr != nil {
+		if entry.TxSignature != "" {
+			e.recordEntry(ctx, req.WalletID, c, req.RoundSlot, 0, 0, 0, 0, false, false, kind, nil, "", 0, 0, 0, "", entry.TxSignature, entry.State)
+		}
 		return rev, nil, execErr
 	}
 	if !e.fixture && entry.State == custody.LedgerBroadcast {
@@ -1448,6 +1451,9 @@ func (e *Engine) SubmitCloseNonce(ctx context.Context, req CloseNonceRequest) (c
 	}
 	entry, execErr := e.executeNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
 	if execErr != nil {
+		if entry.TxSignature != "" {
+			e.recordEntry(ctx, req.WalletID, c, req.RoundSlot, 0, 0, 0, 0, false, false, "close_nonce", nil, "", 0, 0, 0, "", entry.TxSignature, entry.State)
+		}
 		return rev, nil, execErr
 	}
 	if !e.fixture && entry.State == custody.LedgerBroadcast {
@@ -1616,6 +1622,9 @@ func (e *Engine) SubmitReclaimRent(ctx context.Context, req ReclaimRentRequest) 
 		return custody.WalletReview{}, nil, err
 	}
 	entry, execErr := e.executeNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
+	if entry.TxSignature != "" {
+		e.recordEntry(ctx, req.WalletID, c, req.RoundSlot, req.ShardID, 0, 0, 0, false, false, "reclaim_rent", nil, "", 0, 0, 0, "", entry.TxSignature, entry.State)
+	}
 	if execErr != nil {
 		return rev, nil, execErr
 	}
@@ -1952,6 +1961,9 @@ func (e *Engine) submitStakingOpWithAuth(ctx context.Context, req StakeActionReq
 	}
 	entry, execErr := e.executeNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(autonomous, taskID))
 	if execErr != nil {
+		if entry.TxSignature != "" {
+			e.recordEntry(ctx, req.WalletID, c, 0, 0, 0, 0, 0, false, false, kind, nil, "", 0, 0, 0, "", entry.TxSignature, entry.State)
+		}
 		return rev, nil, execErr
 	}
 	e.recordEntry(ctx, req.WalletID, c, 0, 0, 0, 0, 0, false, false, kind, nil, "", 0, req.AmountSAT, 0, "", entry.TxSignature, entry.State)

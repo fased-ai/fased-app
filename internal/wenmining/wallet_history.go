@@ -158,6 +158,19 @@ func (e *Engine) archiveSettlementRange(ctx context.Context, c string, bind clus
 			if miner.Address != pub || miner.Entries != count || miner.ReturnedSOL < 0 || miner.ReturnedSOL > miner.CommittedSOL || miner.EarnedSAT < 0 || miner.EarnedBTC < 0 || math.Round(miner.CommittedSOL*1e9) != float64(stake) || stake > 1<<53 {
 				continue
 			}
+			// New indexer rows carry integer amounts. Use the float adapter
+			// only for older snapshots that predate those fields.
+			if miner.StakeLamports != "" && miner.StakeLamports != strconv.FormatUint(stake, 10) {
+				continue
+			}
+			returned := uint64(math.Round(miner.ReturnedSOL * 1e9))
+			if miner.ReturnedLamports != "" {
+				n, parseErr := strconv.ParseUint(miner.ReturnedLamports, 10, 64)
+				if parseErr != nil || n > stake {
+					continue
+				}
+				returned = n
+			}
 			// Older snapshots contain exact wallet totals but no A–E amounts.
 			// Recover only the split from confirmed, distinct reveals. Never use
 			// stake proportions to estimate an award or overwrite a partial split.
@@ -180,6 +193,25 @@ func (e *Engine) archiveSettlementRange(ctx context.Context, c string, bind clus
 				v := uint64(math.Round(value * 1e9))
 				sum += v
 				ranges = append(ranges, strconv.FormatUint(v, 10))
+			}
+			if len(miner.RangeStakeLamports) > 0 {
+				if len(miner.RangeStakeLamports) != 5 {
+					continue
+				}
+				left := stake
+				for _, amount := range miner.RangeStakeLamports {
+					n, err := strconv.ParseUint(amount, 10, 64)
+					if err != nil || n > left {
+						left = ^uint64(0)
+						break
+					}
+					left -= n
+				}
+				if left != 0 {
+					continue
+				}
+				ranges = miner.RangeStakeLamports
+				sum = stake
 			}
 			if len(ranges) != 5 || sum != stake {
 				continue
@@ -212,12 +244,17 @@ func (e *Engine) archiveSettlementRange(ctx context.Context, c string, bind clus
 			if payment.slot == 0 && round.PayoutObservedAtMs > 0 && paid > 0 && parseErr == nil {
 				timing = &ReceiptTiming{ObservedAtMs: round.PayoutObservedAtMs}
 			}
+			if miner.ReturnedIncludesFallback && (parseErr != nil || paid == 0 || paid > returned) {
+				continue
+			}
 			ready = append(ready, ArchivedWalletRound{
+				SatAtoms: miner.SatAtoms, BtcAtoms: miner.BtcAtoms, ReturnedIncludesFallback: miner.ReturnedIncludesFallback,
+				ReturnComplete:       paid > 0 || round.MinerBtcSolSOL == 0 || round.MinerBtcTotal > 0,
 				Timing:               timing,
 				FallbackPaidLamports: miner.FallbackPaidLamports,
 				CompletePrincipal:    true, RoundSlot: slot, Entries: count, Start: round.Start, Phase: round.Phase, WinningRange: round.WinningRange, WinningLetter: round.Code, MoveBps: round.MoveBps,
 				RangeInnerBps: round.InnerBps, RangeOuterBps: round.OuterBps, RangeStakeSOL: miner.RangeStakeSOL, RangeStakeLamports: ranges, ExactHits: miner.ExactHits, FavoriteRange: miner.FavoriteRange,
-				StakeSOL: miner.CommittedSOL, StakeLamports: strconv.FormatUint(stake, 10), ReturnedSOL: miner.ReturnedSOL, ReturnedLamports: strconv.FormatUint(uint64(math.Round(miner.ReturnedSOL*1e9)), 10),
+				StakeSOL: miner.CommittedSOL, StakeLamports: strconv.FormatUint(stake, 10), ReturnedSOL: miner.ReturnedSOL, ReturnedLamports: strconv.FormatUint(returned, 10),
 				ExactStakeSOL: miner.ExactStakeSOL, SatAwarded: miner.EarnedSAT, BtcAwarded: miner.EarnedBTC})
 			break
 		}
@@ -261,11 +298,12 @@ func (e *Engine) archiveSettlementRange(ctx context.Context, c string, bind clus
  VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(cluster,program_id,ledger_id,wallet_pubkey,round_slot)
  DO UPDATE SET payload_json=CASE WHEN json_extract(mining_wallet_ledger.payload_json,'$.completePrincipal')=1
  THEN json_set(mining_wallet_ledger.payload_json,'$.fallbackPaidLamports',json_extract(excluded.payload_json,'$.fallbackPaidLamports'),
- '$.receiptTiming',json_extract(excluded.payload_json,'$.receiptTiming'))
+ '$.returnComplete',json('true'),'$.receiptTiming',json_extract(excluded.payload_json,'$.receiptTiming'))
  ELSE excluded.payload_json END,updated_at=excluded.updated_at,start_sec=excluded.start_sec
  WHERE coalesce(json_extract(mining_wallet_ledger.payload_json,'$.fallbackPaidLamports'),'0')='0'
  AND (coalesce(json_extract(mining_wallet_ledger.payload_json,'$.completePrincipal'),0)=0 OR
  (json_extract(excluded.payload_json,'$.fallbackPaidLamports') IS NOT NULL
+ AND coalesce(json_extract(mining_wallet_ledger.payload_json,'$.returnedIncludesFallback'),0)=coalesce(json_extract(excluded.payload_json,'$.returnedIncludesFallback'),0)
  AND mining_wallet_ledger.start_sec=excluded.start_sec
  AND json_extract(mining_wallet_ledger.payload_json,'$.btcAwarded')=0
  AND json_extract(mining_wallet_ledger.payload_json,'$.winningRange')=json_extract(excluded.payload_json,'$.winningRange')
@@ -363,7 +401,7 @@ func (p *wenWalletLedgerPayload) validateRounds() error {
 		}
 		fallback, _ := strconv.ParseUint(r.FallbackPaidLamports, 10, 64)
 		btc, _ := strconv.ParseUint(r.BtcAtoms, 10, 64)
-		if fallback > 0 && btc > 0 {
+		if fallback > 0 && btc > 0 || r.ReturnedIncludesFallback && (fallback == 0 || fallback > returned) {
 			return fmt.Errorf("invalid receipt for round #%d", r.RoundSlot)
 		}
 		if len(r.RangeStakeLamports) == 0 && !r.CompletePrincipal {

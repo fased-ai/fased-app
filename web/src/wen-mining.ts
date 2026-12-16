@@ -479,7 +479,26 @@ export interface EntryHistoryItem {
   createdAt: number;
 }
 
+export interface ExecutionReceipt {
+  walletId: string;
+  cluster: string;
+  signature: string;
+  roundSlot: number;
+  kind: string;
+  status: string;
+  slot?: number;
+  feeLamports: string;
+  rentDepositedLamports: string;
+  rentRefundedLamports: string;
+  committedLamports: string;
+  satDeltaAtoms?: string;
+  btcDeltaAtoms?: string;
+}
 export interface ArchivedWalletRound {
+  satAtoms?: string;
+  btcAtoms?: string;
+  returnedIncludesFallback?: boolean;
+  returnComplete?: boolean;
   receiptTiming?: { observedAtMs: number; writeAtMs: number } | null;
   completePrincipal?: boolean;
   stakeLamports?: string;
@@ -609,6 +628,7 @@ export interface PipelineBacktestResult {
 }
 
 export interface PortfolioResponse {
+  executions?: ExecutionReceipt[];
   cluster: string;
   walletId: string;
   walletPublicKey: string;
@@ -639,6 +659,7 @@ export interface PortfolioResponse {
 }
 
 export interface StakingOverviewResponse {
+  walletId?: string;
   cluster: string;
   stakingAddress: string;
   positionAddress?: string;

@@ -1,3 +1,4 @@
+import { MineAccounting } from "./MineAccounting";
 import { receiptVisibility } from "./mine-workspace-helpers";
 import {
   bigStr,
@@ -1116,7 +1117,7 @@ export function MinePortfolioPage({
                 </span>
                 <span
                   className="wrx-ticker-pair wrx-assets-stat-hide-md"
-                  title="Satcoin Net SOL"
+                  title="Satcoin SOL before fees"
                 >
                   <b
                     className={
@@ -1191,7 +1192,7 @@ export function MinePortfolioPage({
               </span>
             ) : (
               <span className="wrx-assets-kpi-item">
-                <em>{isAllScope ? t("Net P&L") : t("Net SOL")}</em>
+                <em>{t("SOL before fees")}</em>
                 <b
                   className={
                     perfData.netSolTotal >= 0n ? "wrx-lb-pos" : "wrx-lb-neg"
@@ -1923,7 +1924,7 @@ export function MinePortfolioPage({
                           aria-pressed={effectivePerfMode === "sol"}
                           onClick={() => setPerfMode("sol")}
                         >
-                          Net SOL
+                          SOL before fees
                         </button>
                         <button
                           type="button"
@@ -2542,6 +2543,7 @@ export function MinePortfolioPage({
             )}
           </div>
 
+          <MineAccounting portfolio={portfolio} walletId={wallet?.id} />
           {/* Records Container Card */}
           <div className="wrx-card wrx-portfolio-records">
             {!wallet ? (
@@ -2569,7 +2571,7 @@ export function MinePortfolioPage({
                           <th>{t("Round")}</th>
                           <th>{t("Entries")}</th>
                           <th>{t("Committed")}</th>
-                          <th>{t("Net SOL")}</th>
+                          <th>{t("SOL before fees")}</th>
                           <th>{t("WENSAT")}</th>
                           <th>{t("BTC")}</th>
                           <th>{t("Action")}</th>
@@ -3364,7 +3366,7 @@ export function MinePortfolioPage({
             <span
               className={`wrx-tel-item ${perfData.netSolTotal >= 0n ? "wrx-lb-pos" : "wrx-lb-neg"}`}
             >
-              Net {formatSignedSolWithUnit(perfData.netSolTotal)}
+              Before fees {formatSignedSolWithUnit(perfData.netSolTotal)}
             </span>
           )}
           <ShellFooterVersion />

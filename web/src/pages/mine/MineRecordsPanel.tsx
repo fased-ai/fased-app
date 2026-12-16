@@ -1,3 +1,4 @@
+import { MineAccounting } from "./MineAccounting";
 import { receiptVisibility } from "./mine-workspace-helpers";
 import { fundingNotice } from "./mine-funding";
 import {
@@ -1380,7 +1381,9 @@ export function ActivityAmount({
 export function MineRoundReceipt({
   round,
   walletId,
+  portfolio,
 }: {
+  portfolio?: PortfolioResponse | null;
   round: AggregatedPastRound;
   walletId?: string;
 }) {
@@ -1427,6 +1430,11 @@ export function MineRoundReceipt({
         Rewards · {formatRetailAmount(round.satAwardedAtoms, 9)} WENSAT ·{" "}
         {formatRetailAmount(round.btcAcquiredAtoms, 8)} BTC
       </p>
+      <MineAccounting
+        portfolio={portfolio}
+        walletId={walletId}
+        slot={round.roundSlot}
+      />
       <dl aria-label="Committed by range">
         {position.ranges.map((i) => (
           <div key={i}>
@@ -2698,7 +2706,11 @@ export function MineRecordsPanel({
           )}
 
           {receipt && (
-            <MineRoundReceipt round={receipt} walletId={portfolio?.walletId} />
+            <MineRoundReceipt
+              round={receipt}
+              walletId={selectedWalletId}
+              portfolio={portfolio}
+            />
           )}
           {activeEntries.length > 0 && (
             <div className="mine-table-scroll" tabIndex={0}>
@@ -3203,6 +3215,10 @@ export function MineRecordsPanel({
             </p>
           ) : (
             <Suspense fallback={<p className="wrx-muted-line">Loading…</p>}>
+              <MineAccounting
+                portfolio={portfolio}
+                walletId={selectedWalletId}
+              />
               <MineTradingJournal
                 key={noteOwner}
                 onWalletOverview={onWalletOverview}

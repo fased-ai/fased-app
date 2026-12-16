@@ -235,6 +235,12 @@ func NewEngine(cfg Config) (*Engine, error) {
 		return nil, err
 	}
 	schema := `
+CREATE TABLE IF NOT EXISTS mining_execution_receipts (
+ cluster TEXT NOT NULL, program_id TEXT NOT NULL, ledger_id TEXT NOT NULL,
+ wallet_id TEXT NOT NULL, wallet_pubkey TEXT NOT NULL, signature TEXT NOT NULL,
+ payload_json TEXT, retry_after INTEGER NOT NULL DEFAULT 0, last_account TEXT NOT NULL DEFAULT '',
+ PRIMARY KEY(cluster,program_id,ledger_id,wallet_id,wallet_pubkey,signature)
+);
 CREATE TABLE IF NOT EXISTS mining_sessions (
 	id TEXT PRIMARY KEY,
 	wallet_id TEXT NOT NULL,

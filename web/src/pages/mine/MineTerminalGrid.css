@@ -663,3 +663,28 @@
   margin: 0;
   overflow-wrap: anywhere;
 }
+
+.mine-accounting {
+  min-width: 0;
+  flex: 0 0 auto;
+  max-height: min(320px, 44vh);
+  overflow: auto;
+}
+.mine-accounting > summary {
+  cursor: pointer;
+  padding: 7px 10px;
+  color: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.mine-accounting header {
+  flex-wrap: wrap;
+}
+.mine-accounting select {
+  font: inherit;
+  color: inherit;
+  background: var(--wt-panel, #181a22);
+  border: 1px solid var(--wt-border);
+  border-radius: 4px;
+  max-width: 100%;
+}

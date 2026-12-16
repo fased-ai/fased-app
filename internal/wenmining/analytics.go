@@ -585,6 +585,7 @@ func (e *Engine) Portfolio(ctx context.Context, cluster, walletID string) (Portf
 		ClaimItems:           claimItems,
 		SettledItems:         settledItems,
 		ArchivedRounds:       archivedRounds,
+		Executions:           e.executionReceipts(ctx, e.resolveClusterBinding(ctx, c), historyWallet{id: walletID, pub: pub}),
 		JournalNotes:         journalNotes,
 		History:              history,
 		Sessions:             sessions,
@@ -608,6 +609,7 @@ func (e *Engine) StakingOverview(ctx context.Context, cluster, walletID string) 
 	}
 
 	out := StakingOverviewResponse{
+		WalletID:         walletID,
 		Cluster:          c,
 		StakingAddress:   stAddr,
 		PositionAddress:  posAddr,

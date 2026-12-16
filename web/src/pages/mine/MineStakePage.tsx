@@ -1,9 +1,11 @@
+import { MineAccounting } from "./MineAccounting";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Dialog } from "../../components/shared";
 import { ShellFooterVersion } from "../../components/ShellFooterVersion";
 import { Check, Copy, ExternalLink, Radio } from "../../icons";
 import { useUI } from "../../ui-preferences";
 import type {
+  PortfolioResponse,
   FcodStakingState,
   LeaderboardRound,
   ProtocolStats,
@@ -304,6 +306,7 @@ export function computeStakingYieldSummary({
 }
 
 export interface MineStakePageProps {
+  portfolio?: PortfolioResponse | null;
   staking: StakingOverviewResponse | null;
   fcodState?: FcodStakingState | null;
   stats?: ProtocolStats | null;
@@ -336,6 +339,7 @@ export interface MineStakePageProps {
 }
 
 export function MineStakePage({
+  portfolio,
   staking,
   fcodState = null,
   stats = null,
@@ -1811,6 +1815,11 @@ export function MineStakePage({
             </div>
           </div>
 
+          <MineAccounting
+            portfolio={portfolio}
+            walletId={selectedWalletId}
+            staking={staking}
+          />
           <div className="wrx-card wrx-portfolio-records">
             {midTab === "inflows" ? (
               yieldSummary.recentStakerRounds.length > 0 ? (

@@ -169,22 +169,23 @@ type wenProtocolMiner struct {
 }
 
 type wenProtocolRoundMiner struct {
-	FallbackPaidLamports string   `json:"fallbackPaidLamports"`
-	CreditWeight         string   `json:"creditWeight"`
-	Wallet               string   `json:"wallet"`
-	StakeLamports        string   `json:"stakeLamports"`
-	ReturnedLamports     string   `json:"returnedLamports"`
-	ExactStakeLamports   string   `json:"exactStakeLamports"`
-	ForfeitedLamports    string   `json:"forfeitedLamports"`
-	NetSolLamports       string   `json:"netSolLamports"`
-	ROIBps               int      `json:"roiBps"`
-	SatAtoms             string   `json:"satAtoms"`
-	BtcAtoms             string   `json:"btcAtoms"`
-	Entries              int      `json:"entries"`
-	ExactHits            int      `json:"exactHits"`
-	FavoriteRange        *uint8   `json:"favoriteRange"`
-	RangeCounts          []int    `json:"rangeCounts"`
-	RangeStakeLamports   []string `json:"rangeStakeLamports"`
+	ReturnedIncludesFallback bool     `json:"returnedIncludesFallback,omitempty"`
+	FallbackPaidLamports     string   `json:"fallbackPaidLamports"`
+	CreditWeight             string   `json:"creditWeight"`
+	Wallet                   string   `json:"wallet"`
+	StakeLamports            string   `json:"stakeLamports"`
+	ReturnedLamports         string   `json:"returnedLamports"`
+	ExactStakeLamports       string   `json:"exactStakeLamports"`
+	ForfeitedLamports        string   `json:"forfeitedLamports"`
+	NetSolLamports           string   `json:"netSolLamports"`
+	ROIBps                   int      `json:"roiBps"`
+	SatAtoms                 string   `json:"satAtoms"`
+	BtcAtoms                 string   `json:"btcAtoms"`
+	Entries                  int      `json:"entries"`
+	ExactHits                int      `json:"exactHits"`
+	FavoriteRange            *uint8   `json:"favoriteRange"`
+	RangeCounts              []int    `json:"rangeCounts"`
+	RangeStakeLamports       []string `json:"rangeStakeLamports"`
 }
 
 type wenProtocolRound struct {
@@ -825,22 +826,28 @@ func convertIndexerRound(r wenProtocolRound) LeaderboardRound {
 			fallback = rm.FallbackPaidLamports
 		}
 		miners = append(miners, RoundMinerEntry{
-			FallbackPaidLamports: fallback,
-			Address:              addr,
-			ShortAddress:         shortB58(addr),
-			Entries:              rm.Entries,
-			ExactHits:            rm.ExactHits,
-			CommittedSOL:         parseAtomsFloat(rm.StakeLamports, 1e9),
-			ReturnedSOL:          parseAtomsFloat(rm.ReturnedLamports, 1e9),
-			ExactStakeSOL:        parseAtomsFloat(rm.ExactStakeLamports, 1e9),
-			NetSOL:               parseAtomsFloat(rm.NetSolLamports, 1e9),
-			ForfeitedSOL:         parseAtomsFloat(rm.ForfeitedLamports, 1e9),
-			ROIBps:               rm.ROIBps,
-			EarnedSAT:            parseAtomsFloat(rm.SatAtoms, 1e9),
-			EarnedBTC:            parseAtomsFloat(rm.BtcAtoms, 1e8),
-			FavoriteRange:        rm.FavoriteRange,
-			RangeCounts:          rmCounts,
-			RangeStakeSOL:        rmStakeSOL,
+			SatAtoms:                 rm.SatAtoms,
+			BtcAtoms:                 rm.BtcAtoms,
+			StakeLamports:            rm.StakeLamports,
+			ReturnedLamports:         rm.ReturnedLamports,
+			RangeStakeLamports:       rm.RangeStakeLamports,
+			ReturnedIncludesFallback: rm.ReturnedIncludesFallback,
+			FallbackPaidLamports:     fallback,
+			Address:                  addr,
+			ShortAddress:             shortB58(addr),
+			Entries:                  rm.Entries,
+			ExactHits:                rm.ExactHits,
+			CommittedSOL:             parseAtomsFloat(rm.StakeLamports, 1e9),
+			ReturnedSOL:              parseAtomsFloat(rm.ReturnedLamports, 1e9),
+			ExactStakeSOL:            parseAtomsFloat(rm.ExactStakeLamports, 1e9),
+			NetSOL:                   parseAtomsFloat(rm.NetSolLamports, 1e9),
+			ForfeitedSOL:             parseAtomsFloat(rm.ForfeitedLamports, 1e9),
+			ROIBps:                   rm.ROIBps,
+			EarnedSAT:                parseAtomsFloat(rm.SatAtoms, 1e9),
+			EarnedBTC:                parseAtomsFloat(rm.BtcAtoms, 1e8),
+			FavoriteRange:            rm.FavoriteRange,
+			RangeCounts:              rmCounts,
+			RangeStakeSOL:            rmStakeSOL,
 		})
 	}
 	settledAt := r.Start + onchain.WENMiningRoundIntervalSec
@@ -1361,25 +1368,26 @@ type wenWalletLedgerPayload struct {
 	ObservedAtMs int64  `json:"observedAtMs"`
 	Wallet       string `json:"wallet"`
 	Rounds       []struct {
-		RoundSlot            flexUint64 `json:"roundSlot"`
-		Start                int64      `json:"start"`
-		Phase                string     `json:"phase"`
-		WinningRange         *uint8     `json:"winningRange"`
-		WinningLetter        string     `json:"winningLetter"`
-		MoveBps              int        `json:"moveBps"`
-		RangeInnerBps        int        `json:"rangeInnerBps"`
-		RangeOuterBps        int        `json:"rangeOuterBps"`
-		CompletePrincipal    bool       `json:"completePrincipal"`
-		FallbackPaidLamports string     `json:"fallbackPaidLamports"`
-		StakeLamports        string     `json:"stakeLamports"`
-		ReturnedLamports     string     `json:"returnedLamports"`
-		ExactStakeLamports   string     `json:"exactStakeLamports"`
-		SatAtoms             string     `json:"satAtoms"`
-		BtcAtoms             string     `json:"btcAtoms"`
-		Entries              int        `json:"entries"`
-		ExactHits            int        `json:"exactHits"`
-		FavoriteRange        *uint8     `json:"favoriteRange"`
-		RangeStakeLamports   []string   `json:"rangeStakeLamports"`
+		RoundSlot                flexUint64 `json:"roundSlot"`
+		Start                    int64      `json:"start"`
+		Phase                    string     `json:"phase"`
+		WinningRange             *uint8     `json:"winningRange"`
+		WinningLetter            string     `json:"winningLetter"`
+		MoveBps                  int        `json:"moveBps"`
+		RangeInnerBps            int        `json:"rangeInnerBps"`
+		RangeOuterBps            int        `json:"rangeOuterBps"`
+		CompletePrincipal        bool       `json:"completePrincipal"`
+		ReturnedIncludesFallback bool       `json:"returnedIncludesFallback,omitempty"`
+		FallbackPaidLamports     string     `json:"fallbackPaidLamports"`
+		StakeLamports            string     `json:"stakeLamports"`
+		ReturnedLamports         string     `json:"returnedLamports"`
+		ExactStakeLamports       string     `json:"exactStakeLamports"`
+		SatAtoms                 string     `json:"satAtoms"`
+		BtcAtoms                 string     `json:"btcAtoms"`
+		Entries                  int        `json:"entries"`
+		ExactHits                int        `json:"exactHits"`
+		FavoriteRange            *uint8     `json:"favoriteRange"`
+		RangeStakeLamports       []string   `json:"rangeStakeLamports"`
 	} `json:"rounds"`
 }
 
@@ -1559,6 +1567,9 @@ ON CONFLICT(cluster, program_id, ledger_id, wallet_pubkey, round_slot) DO UPDATE
   updated_at = excluded.updated_at
 WHERE (coalesce(json_extract(mining_wallet_ledger.payload_json,'$.completePrincipal'),0)=0
  OR (json_extract(excluded.payload_json,'$.completePrincipal')=1
+ AND coalesce(json_extract(excluded.payload_json,'$.returnedIncludesFallback'),0)=coalesce(json_extract(mining_wallet_ledger.payload_json,'$.returnedIncludesFallback'),0)
+ AND (json_extract(mining_wallet_ledger.payload_json,'$.satAtoms') IS NULL OR json_extract(excluded.payload_json,'$.satAtoms')=json_extract(mining_wallet_ledger.payload_json,'$.satAtoms'))
+ AND (json_extract(mining_wallet_ledger.payload_json,'$.btcAtoms') IS NULL OR json_extract(excluded.payload_json,'$.btcAtoms')=json_extract(mining_wallet_ledger.payload_json,'$.btcAtoms'))
  AND json_extract(excluded.payload_json,'$.stakeLamports')=json_extract(mining_wallet_ledger.payload_json,'$.stakeLamports')
  AND json_extract(excluded.payload_json,'$.returnedLamports')=json_extract(mining_wallet_ledger.payload_json,'$.returnedLamports')))
  AND (coalesce(json_extract(mining_wallet_ledger.payload_json,'$.fallbackPaidLamports'),'0')='0'
@@ -1569,27 +1580,31 @@ WHERE (coalesce(json_extract(mining_wallet_ledger.payload_json,'$.completePrinci
 			defer stmt.Close()
 			for _, r := range payload.Rounds {
 				rec := ArchivedWalletRound{
-					CompletePrincipal:    r.CompletePrincipal,
-					StakeLamports:        r.StakeLamports,
-					ReturnedLamports:     r.ReturnedLamports,
-					FallbackPaidLamports: r.FallbackPaidLamports,
-					RangeStakeLamports:   r.RangeStakeLamports,
-					RoundSlot:            uint64(r.RoundSlot),
-					Start:                r.Start,
-					Phase:                r.Phase,
-					WinningRange:         r.WinningRange,
-					WinningLetter:        r.WinningLetter,
-					MoveBps:              r.MoveBps,
-					RangeInnerBps:        r.RangeInnerBps,
-					RangeOuterBps:        r.RangeOuterBps,
-					StakeSOL:             parseAtomsFloat(r.StakeLamports, 1e9),
-					ReturnedSOL:          parseAtomsFloat(r.ReturnedLamports, 1e9),
-					ExactStakeSOL:        parseAtomsFloat(r.ExactStakeLamports, 1e9),
-					SatAwarded:           parseAtomsFloat(r.SatAtoms, 1e9),
-					BtcAwarded:           parseAtomsFloat(r.BtcAtoms, 1e8),
-					Entries:              r.Entries,
-					ExactHits:            r.ExactHits,
-					FavoriteRange:        r.FavoriteRange,
+					SatAtoms:                 r.SatAtoms,
+					BtcAtoms:                 r.BtcAtoms,
+					ReturnedIncludesFallback: r.ReturnedIncludesFallback,
+					ReturnComplete:           r.FallbackPaidLamports != "" && r.FallbackPaidLamports != "0" || r.BtcAtoms != "" && r.BtcAtoms != "0",
+					CompletePrincipal:        r.CompletePrincipal,
+					StakeLamports:            r.StakeLamports,
+					ReturnedLamports:         r.ReturnedLamports,
+					FallbackPaidLamports:     r.FallbackPaidLamports,
+					RangeStakeLamports:       r.RangeStakeLamports,
+					RoundSlot:                uint64(r.RoundSlot),
+					Start:                    r.Start,
+					Phase:                    r.Phase,
+					WinningRange:             r.WinningRange,
+					WinningLetter:            r.WinningLetter,
+					MoveBps:                  r.MoveBps,
+					RangeInnerBps:            r.RangeInnerBps,
+					RangeOuterBps:            r.RangeOuterBps,
+					StakeSOL:                 parseAtomsFloat(r.StakeLamports, 1e9),
+					ReturnedSOL:              parseAtomsFloat(r.ReturnedLamports, 1e9),
+					ExactStakeSOL:            parseAtomsFloat(r.ExactStakeLamports, 1e9),
+					SatAwarded:               parseAtomsFloat(r.SatAtoms, 1e9),
+					BtcAwarded:               parseAtomsFloat(r.BtcAtoms, 1e8),
+					Entries:                  r.Entries,
+					ExactHits:                r.ExactHits,
+					FavoriteRange:            r.FavoriteRange,
 				}
 				for i := 0; i < 5 && i < len(r.RangeStakeLamports); i++ {
 					rec.RangeStakeSOL[i] = parseAtomsFloat(r.RangeStakeLamports[i], 1e9)

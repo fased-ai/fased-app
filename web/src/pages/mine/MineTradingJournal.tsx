@@ -199,6 +199,9 @@ export function MineTradingJournal({
 
   return (
     <section className="wrx-journal" aria-label="Trading Insights">
+      <small className="wrx-muted-line">
+        Strategy returns before network fees and rent
+      </small>
       {/* 0. Timeframe (7d / 30d / All) + Archive Sync */}
       <div className="wrx-journal-filter-bar">
         <div

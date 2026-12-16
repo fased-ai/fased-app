@@ -5950,6 +5950,7 @@ function MineNetworkWorkspace({
           fallback={<div className="mine-subpage-loading">Loading…</div>}
         >
           <MineStakePage
+            portfolio={portfolio}
             staking={staking}
             fcodState={fcodState}
             activeAsset={activeStakeAsset}
@@ -7146,6 +7147,7 @@ function MineNetworkWorkspace({
             fallback={<div className="mine-subpage-loading">Loading…</div>}
           >
             <MineStakePage
+              portfolio={portfolio}
               staking={staking}
               fcodState={fcodState}
               activeAsset={activeStakeAsset}

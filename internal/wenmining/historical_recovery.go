@@ -92,7 +92,14 @@ func loadHistoricalBatch(ctx context.Context, db historyQuery, b clusterBinding,
 	if err != nil || h.principal == 0 || h.principal > stake || stake > 1<<53 || a.StakeLamports != strconv.FormatUint(stake, 10) || math.Round(a.StakeSOL*1e9) != float64(stake) || math.Round(a.ReturnedSOL*1e9) != float64(h.principal) {
 		return
 	}
-	h.sat = uint64(math.Round(a.SatAwarded * 1e9))
+	if a.SatAtoms != "" {
+		h.sat, err = strconv.ParseUint(a.SatAtoms, 10, 64)
+		if err != nil {
+			return
+		}
+	} else if a.SatAwarded*1e9 <= 1<<53 {
+		h.sat = uint64(math.Round(a.SatAwarded * 1e9))
+	}
 	h.budget = uint64(math.Round(r.MinerBtcSolSOL * 1e9))
 	h.sole = r.MinerCount == 1
 	seen := map[string]bool{}
@@ -241,6 +248,19 @@ func (e *Engine) scheduleHistoricalRecovery(s historySweep, now int64) {
 		e.reconcileRecentReceipts(ctx, b, wallets, current, fast)
 		if !fast && s.nextReveal == 0 && ctx.Err() == nil && !e.IsMiningStopping() {
 			e.recoverOlderReceipts(ctx, b, wallets, current, now)
+			// Read finalized metadata only during idle history work. No wallet
+			// addresses are sent. Keep a shared ceiling even for large groups.
+			left := 4
+			for _, wallet := range wallets {
+				if ctx.Err() != nil || e.IsMiningStopping() || left == 0 {
+					break
+				}
+				n := e.recoverExecutionReceipts(ctx, b, wallet, now, min(left, 2), e.callSolanaRPCForCluster)
+				left -= n
+				if n == 0 && left >= 2 && ctx.Err() == nil && !e.IsMiningStopping() {
+					left -= e.recoverRentReceipt(ctx, b, wallet, now, e.callSolanaRPCForCluster)
+				}
+			}
 		}
 	}()
 }

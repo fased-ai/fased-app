@@ -322,6 +322,7 @@ type ArchiveAmounts = Pick<
   | "stakeLamports"
   | "returnedLamports"
   | "fallbackPaidLamports"
+  | "returnedIncludesFallback"
   | "rangeStakeLamports"
 >;
 export function archiveAmounts(row: ArchiveAmounts) {
@@ -346,8 +347,11 @@ export function archiveAmounts(row: ArchiveAmounts) {
   )
     return null;
   const stake = BigInt(row.stakeLamports);
-  const principal = BigInt(row.returnedLamports);
+  const raw = BigInt(row.returnedLamports);
   const fallback = BigInt(paid);
+  if (row.returnedIncludesFallback && (fallback === 0n || fallback > raw))
+    return null;
+  const principal = row.returnedIncludesFallback ? raw - fallback : raw;
   return { stake, principal, fallback, total: principal + fallback, stakes };
 }
 export function archivePosition(row: ArchiveAmounts) {
