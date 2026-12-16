@@ -701,6 +701,13 @@ func (s *Store) runTaskDomainCore(ctx context.Context, task tasks.Task, input ta
 		}
 		if fixed != nil {
 			if err := wenmining.ValidateFixedAllocation(uint64(math.Round(baseSOL*1e9)), *fixed); err != nil {
+				// The Tasks editor can run an unbound draft. Its implicit
+				// preview size is not an approved amount. Never increase it to fit.
+				if (task.ApprovalPolicy == tasks.ApprovalManual || task.ApprovalPolicy == tasks.ApprovalSemiAuto) &&
+					walletID == "" && task.Attachments.MiningMode == "" &&
+					task.Constraints.MaxSpendLamports == 0 && task.Constraints.MaxSpendUSD == 0 {
+					return tasks.RunOutput{Status: "skipped", ActionTaken: "mining_allocation_required", DecisionSummary: "Set a mining allocation before running this strategy. No funds were committed."}, nil
+				}
 				return fail(err)
 			}
 			savedCommitWeights = fixed

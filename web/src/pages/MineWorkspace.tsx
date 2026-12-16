@@ -2884,10 +2884,16 @@ function MineNetworkWorkspace({
   }
 
   const fundingLegs = weightsBps.filter((w) => w > 0).length;
+  const canQuoteFunding =
+    isLiveFeedRound &&
+    currentWallet?.policy.mining?.cluster === cluster &&
+    !currentWallet.policy.frozen &&
+    !currentWallet.policy.draining;
   const estimates = useFunding(
     core,
     cluster,
     core.mode === "ready" &&
+      canQuoteFunding &&
       !batchOpen &&
       subRoute === "mine" &&
       composerTab === "mine"
@@ -2898,7 +2904,7 @@ function MineNetworkWorkspace({
     plannedSlots.length || Math.max(1, roundsCount),
   );
   const funding = fundingStatus(
-    estimates[selectedWalletId],
+    canQuoteFunding ? estimates[selectedWalletId] : "unavailable",
     parseDecimalToLamports(amountStr) ?? 0n,
   );
 
@@ -2937,7 +2943,7 @@ function MineNetworkWorkspace({
         ? effectiveEntrySlot
         : (status?.round.roundSlot ?? 0);
     try {
-      if (!selectedWalletId && (!isScheduledOrMulti || isLiveFeedRound)) {
+      if (!selectedWalletId) {
         openAddMiningWallet();
         return;
       }
@@ -5557,8 +5563,7 @@ function MineNetworkWorkspace({
   ]);
   const mobileDepositLamports = parseDecimalToLamports(amountStr);
   const mobileInsufficient = funding.short > 0n;
-  const mobileNeedsWallet =
-    !selectedWalletId && (isLiveFeedRound || roundsCount <= 1);
+  const mobileNeedsWallet = !selectedWalletId;
   const mobileCtaDisabled =
     busy ||
     Boolean(protoStats?.paused) ||

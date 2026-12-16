@@ -619,7 +619,11 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
 
     // Failing RPC endpoint fails live RPC check cleanly after step-up (no infinite password modal loop) and keeps user input intact.
     const failingRpcUrl = `${rpcStub.baseUrl}/fail`;
-    await controls.getByLabel("RPC URL", { exact: true }).fill(failingRpcUrl);
+    await controls
+      .getByLabel("Primary RPC URL (leave blank to keep current)", {
+        exact: true,
+      })
+      .fill(failingRpcUrl);
     await controls
       .getByRole("button", { name: "Save RPC", exact: true })
       .click();
@@ -635,13 +639,17 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await expect(page.locator(".wt-wallets-body > .wt-notice-err")).toHaveCount(
       0,
     );
-    await expect(controls.getByLabel("RPC URL", { exact: true })).toHaveValue(
-      failingRpcUrl,
-    );
+    await expect(
+      controls.getByLabel("Primary RPC URL (leave blank to keep current)", {
+        exact: true,
+      }),
+    ).toHaveValue(failingRpcUrl);
 
     // Saving a valid per-wallet RPC override succeeds cleanly and shows Custom + Use default RPC reset.
     await controls
-      .getByLabel("RPC URL", { exact: true })
+      .getByLabel("Primary RPC URL (leave blank to keep current)", {
+        exact: true,
+      })
       .fill(`${rpcStub.baseUrl}/override`);
     await controls
       .getByRole("button", { name: "Save RPC", exact: true })

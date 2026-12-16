@@ -366,3 +366,27 @@ func TestWave3MiningRoundPhaseAndMultiBucketPresetCommit(t *testing.T) {
 		t.Fatalf("expected multi-bucket preset commit (>=2 distinct buckets), got %d buckets across %d entries (%+v)", len(distinctBuckets), len(entries), wenmining.BucketCodes)
 	}
 }
+
+func TestUnfundedMiningDraftNeverCommits(t *testing.T) {
+	s := fixtureStore(t)
+	task := tasks.Task{ID: "draft-only", GoalDomain: tasks.GoalMining, ApprovalPolicy: tasks.ApprovalManual, Attachments: tasks.TaskAttachments{StrategyID: "wide"}}
+	run := func() (tasks.RunOutput, error) {
+		return s.runTaskDomainCore(t.Context(), task, tasks.RunInput{TriggerSource: "manual"})
+	}
+	for _, policy := range []tasks.ApprovalPolicy{tasks.ApprovalManual, tasks.ApprovalSemiAuto} {
+		task.ApprovalPolicy = policy
+		out, err := run()
+		if err != nil || out.Status != "skipped" || out.ActionTaken != "mining_allocation_required" || out.SignalEmitted {
+			t.Fatalf("%s: expected a non-executing draft result, got %+v, %v", policy, out, err)
+		}
+	}
+	task.Constraints.MaxSpendLamports = 20000000
+	if _, err := run(); err == nil || !strings.Contains(err.Error(), "minimum") {
+		t.Fatalf("explicit invalid allocation was not rejected: %v", err)
+	}
+	task.ApprovalPolicy = tasks.ApprovalAuto
+	task.Constraints.MaxSpendLamports = 0
+	if _, err := run(); err == nil || !strings.Contains(err.Error(), "wallet") {
+		t.Fatalf("unbound automatic mining was not rejected: %v", err)
+	}
+}
