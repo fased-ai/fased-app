@@ -100,7 +100,16 @@ func (h *HTTPHandler) createMiningGroup(ctx context.Context, w http.ResponseWrit
 			return
 		}
 	}
-	rows, err := eng.CreateMiningGroup(ctx, in)
+	round := mining.CurrentRound(ctx, "devnet")
+	if round.RoundSlot == 0 || round.EndsAt <= 0 {
+		writeError(w, 503, "mining round unavailable")
+		return
+	}
+	first := round.RoundSlot
+	if round.TaskWindowClosed() {
+		first++
+	}
+	rows, err := eng.CreateMiningGroupAt(ctx, in, first)
 	if err != nil {
 		writeError(w, 409, err.Error())
 		return
@@ -119,19 +128,29 @@ func syncMiningUsage(ctx context.Context, store *tasks.Store, m *wenmining.Engin
 	}
 	limit := &wenmining.TaskLimit{ID: t.ID, Amount: t.Constraints.MaxSpendLamports, Rounds: t.Constraints.MiningRoundLimit()}
 	wallet := strings.TrimPrefix(t.ExecutionBinding.WalletHandle, "@wallet:")
-	used, pending, err := m.TaskCommitUsage(ctx, wallet, *limit)
-	if errors.Is(err, wenmining.ErrTaskCommitFailed) {
-		return nil, false, false, errors.Join(err, store.PauseFailedMining(ctx, t, used, err.Error()))
-	}
-	if err != nil {
+	evidence, err := m.TaskCommitEvidence(ctx, wallet, *limit)
+	if err != nil && !errors.Is(err, wenmining.ErrTaskCommitFailed) {
 		return nil, false, false, err
 	}
-	done, err := store.SyncMiningRounds(ctx, t, used)
-	return limit, done, pending, err
+	window, done, syncErr := store.ReconcileMining(ctx, t, evidence.Confirmed, evidence.Pending, evidence.Failed)
+	if err != nil || syncErr != nil {
+		return nil, false, false, errors.Join(err, syncErr)
+	}
+	limit.First, limit.Step = window.First, window.Step
+	limit.FeeLimit = t.Constraints.MiningFeeLimit
+	limit.RentLimit = t.Constraints.MiningRentLimit
+	return limit, done, evidence.Pending != 0 || window.Awaiting, nil
 }
 
 func (s *Store) recoverMiningGroups(ctx context.Context, store *tasks.Store) {
-	active, err := store.ActiveMiningTasks(ctx)
+	if err := store.RecoverMiningPreflights(ctx); err != nil {
+		return
+	}
+	s.syncMiningGroups(ctx, store, false)
+}
+
+func (s *Store) syncMiningGroups(ctx context.Context, store *tasks.Store, pendingOnly bool) {
+	active, err := store.MiningRecoveryTasks(ctx, pendingOnly)
 	if err != nil {
 		return
 	}

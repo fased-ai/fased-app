@@ -832,7 +832,7 @@ func (e *Engine) persistCommitBatch(ctx context.Context, walletID, cluster strin
 		if err != nil {
 			return nil, err
 		}
-		if cluster != "devnet" || amount != limit.Amount || used >= limit.Rounds || pending {
+		if cluster != "devnet" || amount != limit.Amount || !limit.permits(slot) || used >= limit.Rounds || pending {
 			return nil, errors.New("mining task budget exhausted or awaiting confirmation")
 		}
 		taskID = limit.ID
@@ -1023,7 +1023,12 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 	var shardID uint8
 	var baseEntryIndex uint32
 	var shardErr error
-	if req.taskLimit != nil && !e.fixture {
+	if req.taskLimit != nil {
+		// The offline signer has no RPC snapshot. Model a sharded round
+		// while running the same capacity and stale-read checks as live.
+		if e.fixture && rk == nil {
+			rk = &onchain.WENMiningRoundAccount{ShardCount: 8}
+		}
 		var release func()
 		shardID, baseEntryIndex, release, shardErr = e.reserveTaskShard(ctx, c, round.RoundSlot, rk, shards, len(legs))
 		if shardErr == nil {
@@ -1091,7 +1096,7 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 
 	prepareAndExecBatch := func(curBaseIdx uint32) (custody.WalletReview, *custody.LedgerEntry, error) {
 		plan := fundingPlan{slot: round.RoundSlot, shard: shardID, index: curBaseIdx, nonce: baseNonce, legs: len(prepLegs), open: prependOpenRound}
-		if err := e.checkCommitFunding(ctx, c, req.WalletID, plan, totalLamports); err != nil {
+		if err := e.checkCommitFunding(ctx, c, req.WalletID, plan, totalLamports, req.taskLimit); err != nil {
 			return custody.WalletReview{}, nil, err
 		}
 		wmReq := &custody.WENMiningRequest{

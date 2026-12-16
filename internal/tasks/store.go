@@ -376,6 +376,16 @@ CREATE TABLE IF NOT EXISTS task_lessons (
 );
 CREATE INDEX IF NOT EXISTS idx_task_lessons_task_ts ON task_lessons(task_id, created_at DESC);
 
+CREATE TABLE IF NOT EXISTS mining_groups (
+ group_id TEXT PRIMARY KEY, plan_json TEXT NOT NULL, first_slot INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mining_group_members (
+ task_id TEXT PRIMARY KEY, group_id TEXT NOT NULL REFERENCES mining_groups(group_id),
+ policy_hash TEXT NOT NULL, elapsed INTEGER NOT NULL DEFAULT 0,
+ pending_slot INTEGER NOT NULL DEFAULT 0, dispatch_ready INTEGER NOT NULL DEFAULT 0, failed_slot INTEGER NOT NULL DEFAULT 0,
+ reason TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS mining_group_lookup ON mining_group_members(group_id);
 CREATE TABLE IF NOT EXISTS mining_task_slots (
   task_id TEXT NOT NULL,
   cluster TEXT NOT NULL,
@@ -411,7 +421,11 @@ CREATE INDEX IF NOT EXISTS idx_task_signal_dedupe_ts ON task_signal_dedupe(claim
 	if _, err := db.ExecContext(ctx, `ALTER TABLE tasks ADD COLUMN mining_rounds INTEGER NOT NULL DEFAULT 0`); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
 		return fmt.Errorf("add mining progress: %w", err)
 	}
-	return nil
+	// A legacy active group has no approved schedule anchor. Keep its history
+	// and require review instead of guessing a new spending window on upgrade.
+	_, err := db.ExecContext(ctx, `UPDATE tasks SET status='paused',next_run_at=0,last_error='Review this legacy mining schedule before creating a replacement'
+ WHERE goal_domain='mining' AND status='active' AND substr(swarm_group_id,1,5)='mine_' AND NOT EXISTS(SELECT 1 FROM mining_group_members WHERE task_id=tasks.id)`)
+	return err
 }
 
 // CreateTask validates and persists a new task.
@@ -709,8 +723,19 @@ func (s *Store) SetTaskStatus(ctx context.Context, id string, status TaskStatus,
 		return Task{}, err
 	}
 	nowUnix := s.now().Unix()
-	if status == StatusActive && t.MiningLimitReached() {
-		return Task{}, errors.New("mining task completed its approved allocation")
+	if t.Constraints.HasMiningLimits() && (status == StatusActive || status == StatusPaused) {
+		if t.MiningLimitReached() || t.Status == StatusCompleted || t.Status == StatusStopped || t.Status == StatusKilled {
+			return Task{}, errors.New("mining task has ended")
+		}
+		if status == StatusActive {
+			group, err := s.MiningGroupProgress(ctx, t.SwarmGroupID)
+			if err != nil {
+				return Task{}, err
+			}
+			if member, ok := group[id]; !ok || member.Failed != 0 || member.MemberPending != 0 {
+				return Task{}, errors.New("review the outstanding mining receipt before starting another task")
+			}
+		}
 	}
 	t.Status = status
 	if err := s.checkMiningOverlapLocked(ctx, t); err != nil {
@@ -766,6 +791,13 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 	mutated := false
 	deletedID := ""
 	defer func() { s.finishMutation(mutated, deletedID) }()
+	var retained bool
+	if err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM mining_group_members WHERE task_id=?)", id).Scan(&retained); err != nil {
+		return err
+	}
+	if retained {
+		return errors.New("stop the mining task instead; its group retains the budget and receipt history")
+	}
 	res, err := s.db.ExecContext(ctx, `DELETE FROM tasks WHERE id=?`, id)
 	if err != nil {
 		return err
@@ -1009,7 +1041,9 @@ INSERT INTO task_runs (
 	if updatedHybridAt > 0 {
 		t.LastHybridAt = updatedHybridAt
 	}
-	if run.Status == "failed" {
+	if t.Constraints.HasMiningLimits() && t.Status != StatusActive {
+		// A late scheduler result cannot erase a stop, skip or failure reason.
+	} else if run.Status == "failed" {
 		t.ErrorCount++
 		t.LastError = run.Error
 	} else {
@@ -1021,6 +1055,11 @@ INSERT INTO task_runs (
 			t.NextRunAt = 0
 		} else {
 			t.NextRunAt = computeNextRunAt(t, s.now().Unix(), false)
+			// A late activation runs a read-only check before the first
+			// eligible slot. Avoid sleeping through it on long schedules.
+			if t.Constraints.HasMiningLimits() && t.ScheduleKind == ScheduleInterval && (run.ActionTaken == "mining_window_closed" || run.ActionTaken == "mining_off_schedule") {
+				t.NextRunAt = min(t.NextRunAt, s.now().Unix()+60)
+			}
 		}
 	}
 	t.UpdatedAt = s.now().Unix()
@@ -1364,6 +1403,9 @@ func (s *Store) claimMiningSlot(ctx context.Context, taskID, cluster string, slo
 		if current.Status != StatusActive || current.MiningLimitReached() || current.PolicyHash != policy || current.GoalDomain != GoalMining || current.ApprovalPolicy != ApprovalAuto {
 			return false, errors.New("mining task paused or changed")
 		}
+		if current.Constraints.HasMiningLimits() {
+			return s.reserveGroup(ctx, current, slot)
+		}
 	}
 	nowUnix := s.now().UTC().Unix()
 	res, err := s.db.ExecContext(ctx, `
@@ -1389,6 +1431,10 @@ func (s *Store) ReleaseMiningTaskSlot(ctx context.Context, taskID, cluster strin
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.releaseMiningSlotLocked(ctx, taskID, cluster, slot)
+}
+
+func (s *Store) releaseMiningSlotLocked(ctx context.Context, taskID, cluster string, slot uint64) error {
 	_, err := s.db.ExecContext(ctx,
 		// Retain the high-water mark for every earlier round, including after restart.
 		`UPDATE mining_task_slots SET last_slot=last_slot-1 WHERE task_id = ? AND cluster = ? AND last_slot = ? AND last_slot>0`,

@@ -189,6 +189,10 @@ func normalizeMiningOps(ops []string) []string {
 // MiningFeeEstimateLamports is the signer reservation estimate for mining transactions.
 const MiningFeeEstimateLamports uint64 = 10_000
 
+// MiningTaskFeeReserveLamports adds headroom for a full 1.4M compute
+// units at the default priority cap. This is a preflight allowance only.
+const MiningTaskFeeReserveLamports = MiningFeeEstimateLamports + (1_400_000*maxPriorityFeeMicroLamport+999_999)/1_000_000
+
 // MiningPolicy bounds WEN mining authority on RoleMining wallets.
 // Devnet uses the pinned WEN mining program/ledger by default; Mainnet stays strictly
 // gated behind signed manifest verification + live BPF ELF check + AllowMainnet owner step-up.

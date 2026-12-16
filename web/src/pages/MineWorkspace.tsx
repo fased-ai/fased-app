@@ -4646,6 +4646,8 @@ function MineNetworkWorkspace({
                 totalLamports: Number(groupReview.total),
                 maxRounds: groupReview.maxRounds,
                 budgetLamports: Number(groupReview.budget),
+                feeLimitLamports: groupReview.feeLimit ?? undefined,
+                rentLimitLamports: groupReview.rentLimit ?? undefined,
                 members: groupReview.members.map(
                   ({ walletId, publicKey, policyHash, lamports }) => ({
                     walletId,
@@ -8355,6 +8357,14 @@ function MineNetworkWorkspace({
                     value={autoIntervalSec}
                     onChange={(e) => setAutoIntervalSec(e.target.value)}
                   />
+                  {taskGroup &&
+                    intervalValid &&
+                    Number(autoIntervalSec) > 600 && (
+                      <small>
+                        Every {Math.ceil(Number(autoIntervalSec) / 600)} rounds,
+                        rounded up to full 10-minute rounds.
+                      </small>
+                    )}
                 </div>
               ) : (
                 <div className="mine-field">
@@ -8485,9 +8495,10 @@ function MineNetworkWorkspace({
                       " SOL",
                   )
                   .join(" · ")}{" "}
-                per round · {groupReview.rounds} funded rounds per wallet ·{" "}
+                per round · {groupReview.rounds} scheduled rounds per wallet ·{" "}
                 {formatRetailAmount(groupReview.spend, 9)} SOL maximum across
-                all wallets · fees and rent extra
+                all wallets · {groupReview.feeInput} SOL fees and{" "}
+                {groupReview.rentInput} SOL rent allowed per wallet per round
               </div>
             )}
           {batchOpen && stepUpPending.targetId && (

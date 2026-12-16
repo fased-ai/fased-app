@@ -77,6 +77,8 @@ export type TaskConstraints = {
   miningMaxRounds?: number;
   miningBudgetLamports?: number;
   miningGroupLamports?: number;
+  miningFeeLimitLamports?: number;
+  miningRentLimitLamports?: number;
   dailyLossCapUsd?: number;
   stopOnReversal?: boolean;
   cooldownSec?: number;
@@ -226,6 +228,20 @@ export type UniversalTask = {
   parentTaskId?: string;
   swarmGroupId?: string;
   miningRounds?: number;
+  miningProgress?: {
+    firstRound: number;
+    lastRound: number;
+    confirmedLamports: number;
+    pendingLamports: number;
+    remainingLamports: number;
+    expiredLamports: number;
+    availableLamports: number;
+    pendingRound?: number;
+    failedRound?: number;
+    skippedRounds: number;
+    state: string;
+    reason?: string;
+  };
   templateId?: string;
   createdVia: string;
   policyHash: string;
@@ -675,6 +691,8 @@ export type MiningTaskGroup = {
   totalLamports: number;
   maxRounds: number;
   budgetLamports: number;
+  feeLimitLamports?: number;
+  rentLimitLamports?: number;
   members: {
     walletId: string;
     publicKey: string;
@@ -705,7 +723,11 @@ export async function createMiningTaskGroup(
         t.constraints.maxSpendLamports !== input.members[i].lamports ||
         t.constraints.miningGroupLamports !== input.totalLamports ||
         t.constraints.miningMaxRounds !== input.maxRounds ||
-        t.constraints.miningBudgetLamports !== input.budgetLamports,
+        t.constraints.miningBudgetLamports !== input.budgetLamports ||
+        (input.feeLimitLamports !== undefined &&
+          t.constraints.miningFeeLimitLamports !== input.feeLimitLamports) ||
+        (input.rentLimitLamports !== undefined &&
+          t.constraints.miningRentLimitLamports !== input.rentLimitLamports),
     )
   )
     throw Error("Check the saved wallet tasks before retrying.");

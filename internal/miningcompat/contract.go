@@ -16,7 +16,7 @@ import (
 const Protocol = 1
 const Header = "X-Fased-Mining-Protocol"
 const MiningSchema = 1
-const TaskSchema = 1
+const TaskSchema = 2
 
 type Contract struct {
 	Signer       int  `json:"signer"`
@@ -91,6 +91,13 @@ func CheckIdle(ctx context.Context, dir string) error {
 		if err = CheckSchema(ctx, db, spec.version); err == nil {
 			err = db.QueryRowContext(ctx, spec.query).Scan(&busy)
 		}
+		// Stopping a task does not settle an in-flight transaction.
+		if err == nil && !busy && spec.name == "tasks" {
+			var version int
+			if err = db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err == nil && version >= 2 {
+				err = db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM mining_group_members WHERE pending_slot<>0)").Scan(&busy)
+			}
+		}
 		db.Close()
 		if err != nil {
 			return fmt.Errorf("cannot verify %s database before update: %w", spec.name, err)
@@ -111,7 +118,9 @@ func MarkSchema(db *sql.DB, version int) error {
 	if now == version {
 		return nil
 	}
-	if now != 0 {
+	// Only the tasks store has an approved migration from a versioned
+	// database. Its coordinator tables and legacy pause run before this.
+	if now != 0 && !(now == 1 && version == 2) {
 		return fmt.Errorf("unexpected database schema %d during migration", now)
 	}
 	_, err := db.Exec(fmt.Sprintf("PRAGMA user_version=%d", version))

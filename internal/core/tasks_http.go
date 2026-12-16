@@ -356,6 +356,9 @@ func (s *Store) startTaskEventBridge(ctx context.Context, eng *tasks.Engine) {
 					miningCh = nil
 					continue
 				}
+				if ev.Event == "receipt.updated" {
+					s.syncMiningGroups(bridgeCtx, eng.Store(), true)
+				}
 				if !eng.HasActiveEventTasks(bridgeCtx) {
 					continue
 				}
@@ -501,9 +504,22 @@ func miningTaskCommitFailure(ctx context.Context, store *tasks.Store, taskID, cl
 	// SubmitCommit returns a receipt on broadcast or uncertainty, even for a
 	// failed ledger state. Only a known unsent attempt may release its round.
 	if led == nil {
-		if releaseErr := store.ReleaseMiningTaskSlot(ctx, taskID, cluster, slot); releaseErr != nil {
+		reason := ""
+		var short *wenmining.FundingShortfall
+		switch {
+		case errors.As(err, &short):
+			reason = "Low SOL"
+		case errors.Is(err, wenmining.ErrTaskWindowClosed):
+			reason = "Entry window closed"
+		case errors.Is(err, wenmining.ErrTaskCostLimit):
+			reason = "Fee or rent allowance exceeded"
+		}
+		if releaseErr := store.FinishUnsentMining(ctx, taskID, cluster, slot, reason); releaseErr != nil {
 			err = errors.Join(err, releaseErr)
 		} else {
+			if errors.Is(err, wenmining.ErrTaskCostLimit) {
+				return tasks.RunOutput{Status: "skipped", ActionTaken: "mining_cost_limit", DecisionSummary: reason}, nil
+			}
 			if errors.Is(err, wenmining.ErrTaskShardBusy) {
 				return tasks.RunOutput{Status: "skipped", ActionTaken: "mining_shard_busy", DecisionSummary: "Waiting for earlier mining entries to confirm"}, nil
 			}
@@ -623,6 +639,22 @@ func (s *Store) runTaskDomainCore(ctx context.Context, task tasks.Task, input ta
 			return tasks.RunOutput{Status: "completed", ActionTaken: "mining_auto_claim", DecisionSummary: fmt.Sprintf("Submitted %d claim transactions", len(claimed)), SignalEmitted: true}, nil
 		}
 
+		if limit != nil && limit.First != 0 && round.RoundSlot != 0 {
+			last := limit.First + (limit.Rounds-1)*limit.Step
+			if round.RoundSlot > last {
+				engine, err := s.tasksEngine()
+				if err != nil {
+					return fail(err)
+				}
+				if err = engine.Store().ExpireMiningWindow(ctx, task, round.RoundSlot); err != nil {
+					return fail(err)
+				}
+				return tasks.RunOutput{Status: "completed", ActionTaken: "mining_limit_reached", DecisionSummary: "Scheduled mining rounds ended"}, nil
+			}
+			if round.RoundSlot < limit.First || (round.RoundSlot-limit.First)%limit.Step != 0 {
+				return tasks.RunOutput{Status: "skipped", ActionTaken: "mining_off_schedule", DecisionSummary: "Waiting for the next scheduled round"}, nil
+			}
+		}
 		if limit != nil && round.TaskWindowClosed() {
 			return skippedMiningWindow(round.RoundSlot), nil
 		}
@@ -902,6 +934,9 @@ func (s *Store) runTaskDomainCore(ctx context.Context, task tasks.Task, input ta
 				claimed, err = tEng.Store().ClaimMiningTaskSlot(ctx, task.ID, cluster, round.RoundSlot)
 			}
 			if err != nil {
+				if errors.Is(err, tasks.ErrMiningExpired) {
+					return tasks.RunOutput{Status: "completed", ActionTaken: "mining_limit_reached", DecisionSummary: err.Error()}, nil
+				}
 				return fail(fmt.Errorf("reserve mining round: %w", err))
 			}
 			if !claimed {
@@ -932,7 +967,13 @@ func (s *Store) runTaskDomainCore(ctx context.Context, task tasks.Task, input ta
 				Autonomous:    true,
 				TaskID:        task.ID,
 			}, hash, limit, func() error {
-				return tEng.CheckMiningRun(ctx, task)
+				if err := tEng.CheckMiningRun(ctx, task); err != nil {
+					return err
+				}
+				if limit != nil {
+					return tEng.Store().MarkMiningDispatch(ctx, task, round.RoundSlot)
+				}
+				return nil
 			})
 			if limit != nil && led != nil && (led.State == custody.LedgerConfirmed || led.State == custody.LedgerFailed) {
 				saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -945,7 +986,9 @@ func (s *Store) runTaskDomainCore(ctx context.Context, task tasks.Task, input ta
 				}
 			}
 			if cErr != nil || led == nil {
-				return miningTaskCommitFailure(ctx, tEng.Store(), task.ID, cluster, round.RoundSlot, led, cErr)
+				saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer cancel()
+				return miningTaskCommitFailure(saveCtx, tEng.Store(), task.ID, cluster, round.RoundSlot, led, cErr)
 			} else if led.State != custody.LedgerConfirmed {
 				return tasks.RunOutput{Status: "completed", ActionTaken: "mining_awaiting_confirmation", DecisionSummary: fmt.Sprintf("Round #%d submitted, awaiting confirmation", round.RoundSlot)}, nil
 			} else {
@@ -1222,6 +1265,7 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 				writeError(w, 500, "failed to list tasks")
 				return
 			}
+			eng.Store().AttachMiningProgress(ctx, list)
 			writeJSON(w, 200, map[string]any{"tasks": list})
 		case http.MethodPost:
 			if !h.v2Mutation(w, r, token, true) {

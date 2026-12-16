@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -26,6 +27,8 @@ type MiningGroup struct {
 	Interval       int64          `json:"intervalSec,omitempty"`
 	Total          uint64         `json:"totalLamports"`
 	MaxRounds      uint64         `json:"maxRounds"`
+	FeeLimit       uint64         `json:"feeLimitLamports,omitempty"`
+	RentLimit      uint64         `json:"rentLimitLamports,omitempty"`
 	BudgetLamports uint64         `json:"budgetLamports"`
 	Members        []MiningMember `json:"members"`
 }
@@ -38,6 +41,16 @@ func (g MiningGroup) Tasks() ([]Task, error) {
 	}
 	if g.MaxRounds == 0 || g.MaxRounds > 1<<53-1 || g.BudgetLamports < g.Total || g.BudgetLamports > 1<<53-1 {
 		return nil, errors.New("set a maximum round count and a principal budget covering at least one full group round")
+	}
+	// Per member and scheduled round, never pooled between wallets.
+	if g.FeeLimit == 0 {
+		g.FeeLimit = 500_000
+	}
+	if g.RentLimit == 0 {
+		g.RentLimit = 20_000_000
+	}
+	if g.FeeLimit > 1<<53-1 || g.RentLimit > 1<<53-1 {
+		return nil, errors.New("invalid mining fee or rent limit")
 	}
 	sum := 0
 	for _, n := range g.Weights {
@@ -57,6 +70,11 @@ func (g MiningGroup) Tasks() ([]Task, error) {
 			return nil, errors.New("interval must be 15 to 86400 seconds")
 		}
 		spec.IntervalSec = g.Interval
+		if g.Interval > 600 {
+			// A bounded plan has a fixed slot grid. Never poll before a long
+			// interval elapses and accidentally sleep through its next slot.
+			spec.IntervalSec = ((g.Interval + 599) / 600) * 600
+		}
 	case ScheduleContinuous, ScheduleEvent:
 		spec.EventFilter = "mining.round.opened"
 		if g.Schedule == ScheduleContinuous {
@@ -78,7 +96,7 @@ func (g MiningGroup) Tasks() ([]Task, error) {
 			ScheduleKind: g.Schedule, ScheduleSpec: spec, ExecMode: ExecStandalone, ApprovalPolicy: ApprovalAuto,
 			ExecutionBinding: ExecutionBinding{WalletHandle: "@wallet:" + m.WalletID, Cluster: "devnet", Venue: "wen_mining"},
 			Attachments:      TaskAttachments{StrategyID: g.StrategyID, MiningMode: mode, MiningVersion: g.Version, MiningWeights: append([]uint16(nil), g.Weights...), MiningPolicyHash: m.PolicyHash, MiningPublicKey: m.PublicKey},
-			Constraints:      TaskConstraints{MaxSpendLamports: m.Lamports, MiningMaxRounds: g.MaxRounds, MiningBudgetLamports: g.BudgetLamports, MiningGroupLamports: g.Total, CooldownSec: 30},
+			Constraints:      TaskConstraints{MiningFeeLimit: g.FeeLimit, MiningRentLimit: g.RentLimit, MaxSpendLamports: m.Lamports, MiningMaxRounds: g.MaxRounds, MiningBudgetLamports: g.BudgetLamports, MiningGroupLamports: g.Total, CooldownSec: 30},
 			Status:           StatusActive, SwarmGroupID: "mine_" + g.RequestID, CreatedVia: "ui"}
 		if err := NormalizeAndValidate(&task); err != nil {
 			return nil, err
@@ -94,6 +112,10 @@ func (g MiningGroup) Tasks() ([]Task, error) {
 // CreateMiningGroup publishes only after all members commit. The ordinary
 // scheduler, pause/kill, exit checks and run history still operate per wallet.
 func (e *Engine) CreateMiningGroup(ctx context.Context, g MiningGroup) ([]Task, error) {
+	return e.CreateMiningGroupAt(ctx, g, 0)
+}
+
+func (e *Engine) CreateMiningGroupAt(ctx context.Context, g MiningGroup, first uint64) ([]Task, error) {
 	if e.killBlocked(ctx) {
 		return nil, errors.New("kill switch active")
 	}
@@ -101,7 +123,7 @@ func (e *Engine) CreateMiningGroup(ctx context.Context, g MiningGroup) ([]Task, 
 	if err != nil {
 		return nil, err
 	}
-	rows, created, err := e.store.insertMiningGroup(ctx, members)
+	rows, created, err := e.store.insertMiningGroup(ctx, members, g, first)
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +135,7 @@ func (e *Engine) CreateMiningGroup(ctx context.Context, g MiningGroup) ([]Task, 
 	return rows, nil
 }
 
-func (s *Store) insertMiningGroup(ctx context.Context, members []Task) ([]Task, bool, error) {
+func (s *Store) insertMiningGroup(ctx context.Context, members []Task, g MiningGroup, first uint64) ([]Task, bool, error) {
 	s.mu.Lock()
 	mutated := false
 	defer func() { s.finishMutation(mutated, "") }()
@@ -123,7 +145,7 @@ func (s *Store) insertMiningGroup(ctx context.Context, members []Task) ([]Task, 
 	}
 	defer tx.Rollback()
 	group := members[0].SwarmGroupID
-	rows, err := tx.QueryContext(ctx, "SELECT "+taskSelectCols+" FROM tasks WHERE swarm_group_id=? OR (goal_domain='mining' AND status='active' AND approval_policy='auto')", group)
+	rows, err := tx.QueryContext(ctx, "SELECT "+taskSelectCols+" FROM tasks WHERE swarm_group_id=? OR (goal_domain='mining' AND approval_policy='auto' AND (status='active' OR id IN (SELECT task_id FROM mining_group_members WHERE pending_slot>0)))", group)
 	if err != nil {
 		return nil, false, err
 	}
@@ -141,6 +163,8 @@ func (s *Store) insertMiningGroup(ctx context.Context, members []Task) ([]Task, 
 				return nil, false, errors.New("duplicate group member")
 			}
 			existing[wallet] = t
+		} else if t.Status != StatusActive {
+			busy[wallet] = true
 		} else if id := automaticMinerWallet(t); id != "" {
 			busy[id] = true
 		}
@@ -149,6 +173,9 @@ func (s *Store) insertMiningGroup(ctx context.Context, members []Task) ([]Task, 
 		return nil, false, err
 	}
 	if len(existing) > 0 {
+		if _, err := loadMiningPlan(ctx, tx, group); err != nil {
+			return nil, false, err
+		}
 		if len(existing) != len(members) {
 			return nil, false, errors.New("group membership changed; review existing tasks")
 		}
@@ -161,6 +188,15 @@ func (s *Store) insertMiningGroup(ctx context.Context, members []Task) ([]Task, 
 		}
 		return members, false, nil
 	}
+	g.FeeLimit = members[0].Constraints.MiningFeeLimit
+	g.RentLimit = members[0].Constraints.MiningRentLimit
+	plan, err := json.Marshal(g)
+	if err != nil {
+		return nil, false, err
+	}
+	if _, err = tx.ExecContext(ctx, "INSERT INTO mining_groups(group_id,plan_json,first_slot) VALUES(?,?,?)", group, string(plan), first); err != nil {
+		return nil, false, err
+	}
 	now := s.now().Unix()
 	for i := range members {
 		t := &members[i]
@@ -170,6 +206,9 @@ func (s *Store) insertMiningGroup(ctx context.Context, members []Task) ([]Task, 
 		t.ID = randomHexID("tsk_")
 		t.CreatedAt, t.UpdatedAt = now, now
 		t.NextRunAt = computeNextRunAt(*t, now, true)
+		if _, err = tx.ExecContext(ctx, "INSERT INTO mining_group_members(task_id,group_id,policy_hash) VALUES(?,?,?)", t.ID, group, t.PolicyHash); err != nil {
+			return nil, false, err
+		}
 		if err := insertTask(ctx, tx, *t); err != nil {
 			return nil, false, err
 		}
@@ -240,7 +279,7 @@ func (s *Store) checkMiningOverlapLocked(ctx context.Context, candidate Task) er
 	if id == "" {
 		return nil
 	}
-	rows, err := s.db.QueryContext(ctx, "SELECT "+taskSelectCols+" FROM tasks WHERE goal_domain='mining' AND status='active' AND approval_policy='auto' AND id<>?", candidate.ID)
+	rows, err := s.db.QueryContext(ctx, "SELECT "+taskSelectCols+" FROM tasks WHERE goal_domain='mining' AND (status='active' OR id IN (SELECT task_id FROM mining_group_members WHERE pending_slot>0)) AND approval_policy='auto' AND id<>?", candidate.ID)
 	if err != nil {
 		return err
 	}
@@ -249,6 +288,10 @@ func (s *Store) checkMiningOverlapLocked(ctx context.Context, candidate Task) er
 		t, err := scanTaskRow(rows)
 		if err != nil {
 			return err
+		}
+		// A stopped member can still own an unresolved submission.
+		if t.Status != StatusActive && strings.TrimPrefix(t.ExecutionBinding.WalletHandle, "@wallet:") == id {
+			return errors.New("wallet has an unresolved mining transaction")
 		}
 		if (candidate.Attachments.MiningPolicyHash != "" || t.Attachments.MiningPolicyHash != "") && automaticMinerWallet(t) == id {
 			return errors.New("wallet already has an active mining task")
@@ -260,7 +303,7 @@ func (s *Store) checkMiningOverlapLocked(ctx context.Context, candidate Task) er
 // An incomplete group allocation never becomes a smaller bet or moves to
 // another wallet. Each member keeps its own share for the same number of rounds.
 func (c TaskConstraints) HasMiningLimits() bool {
-	return c.MiningMaxRounds != 0 || c.MiningBudgetLamports != 0 || c.MiningGroupLamports != 0
+	return c.MiningFeeLimit != 0 || c.MiningRentLimit != 0 || c.MiningMaxRounds != 0 || c.MiningBudgetLamports != 0 || c.MiningGroupLamports != 0
 }
 
 func (c TaskConstraints) MiningRoundLimit() uint64 {
@@ -272,48 +315,4 @@ func (c TaskConstraints) MiningRoundLimit() uint64 {
 
 func (t Task) MiningLimitReached() bool {
 	return t.Constraints.HasMiningLimits() && t.MiningRounds >= t.Constraints.MiningRoundLimit()
-}
-
-// SyncMiningRounds mirrors the mining ledger, independent of retained scheduler
-// history. Never reset the count if the databases disagree after a restore.
-func (s *Store) SyncMiningRounds(ctx context.Context, t Task, rounds uint64) (bool, error) {
-	return s.syncMiningRounds(ctx, t, rounds, "")
-}
-
-// PauseFailedMining records funded rounds and cancels the next wake-up in one write.
-func (s *Store) PauseFailedMining(ctx context.Context, t Task, rounds uint64, reason string) error {
-	_, err := s.syncMiningRounds(ctx, t, rounds, reason)
-	return err
-}
-
-func (s *Store) syncMiningRounds(ctx context.Context, t Task, rounds uint64, pauseReason string) (bool, error) {
-	s.mu.Lock()
-	mutated := false
-	defer func() { s.finishMutation(mutated, "") }()
-	current, err := s.getTaskLocked(ctx, t.ID)
-	if err != nil {
-		return false, err
-	}
-	limit := current.Constraints.MiningRoundLimit()
-	if limit == 0 || current.Attachments.MiningPolicyHash == "" || current.PolicyHash != t.PolicyHash || current.PolicyHash != ComputeTaskPolicyHash(current) || rounds < current.MiningRounds || rounds > limit {
-		return false, errors.New("mining history or approved limits changed; check receipts")
-	}
-	done := rounds == limit
-	if pauseReason != "" && current.Status == StatusActive && !done {
-		current.UpdatedAt = s.now().Unix()
-		current.Status = StatusPaused
-		current.NextRunAt = 0
-		current.LastError = pauseReason
-	} else if current.MiningRounds == rounds && (!done || current.Status != StatusActive) {
-		return done, nil
-	}
-	if done && (current.Status == StatusActive || current.Status == StatusPaused) {
-		current.UpdatedAt = s.now().Unix()
-		current.Status = StatusCompleted
-		current.NextRunAt = 0
-		current.LastError = ""
-	}
-	_, err = s.db.ExecContext(ctx, `UPDATE tasks SET mining_rounds=?,status=?,next_run_at=?,last_error=?,updated_at=? WHERE id=?`, rounds, current.Status, current.NextRunAt, current.LastError, current.UpdatedAt, current.ID)
-	mutated = err == nil
-	return done, err
 }

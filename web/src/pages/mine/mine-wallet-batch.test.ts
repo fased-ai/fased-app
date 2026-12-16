@@ -1,4 +1,5 @@
 import {
+  GroupBudget,
   reviewTaskGroup,
   memberSummary,
   taskRoundProgress,
@@ -814,4 +815,49 @@ it("caps every member at the smaller of whole group rounds and the exact shared 
       },
     } as UniversalTask),
   ).toBe("1/2 funded");
+});
+
+it("keeps expired principal out of spendable amounts and shows pending before completion", () => {
+  const t = {
+    status: "completed",
+    constraints: { miningBudgetLamports: 240000000 },
+    miningProgress: {
+      firstRound: 1,
+      lastRound: 2,
+      confirmedLamports: 180000000,
+      pendingLamports: 0,
+      remainingLamports: 60000000,
+      expiredLamports: 60000000,
+      availableLamports: 0,
+      state: "completed",
+      skippedRounds: 1,
+      reason: "Low SOL",
+    },
+  } as UniversalTask;
+  const html = renderToStaticMarkup(createElement(GroupBudget, { task: t }));
+  expect(html).toContain("0.18 SOL");
+  expect(html).toContain("Expired or unused</dt><dd>0.06 SOL");
+  expect(html).toContain("Available for scheduled entries</dt><dd>0 SOL");
+  expect(memberSummary(t, [])).toContain("Low SOL");
+  t.miningProgress!.pendingRound = 2;
+  expect(memberSummary(t, [])).toContain("Awaiting confirmation");
+});
+it("treats group fees and rent as separate exact limits", () => {
+  const draft = {
+    requestId: "c".repeat(32),
+    maxRounds: "2",
+    amounts: { 0: "0.06", 1: "0.06" },
+    feeLimit: "0.000100001",
+    rentLimit: "0.008000002",
+  };
+  expect(reviewTaskGroup(draft, wallets, wide)).toMatchObject({
+    valid: true,
+    feeLimit: 100001,
+    rentLimit: 8000002,
+    spend: 240000000n,
+  });
+  for (const value of ["-1", "0", "1e-3", "0.1000000001"])
+    expect(
+      reviewTaskGroup({ ...draft, feeLimit: value }, wallets, wide).valid,
+    ).toBe(false);
 });

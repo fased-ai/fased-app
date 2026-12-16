@@ -133,6 +133,8 @@ type TaskConstraints struct {
 	MaxRuns              int64             `json:"maxRuns,omitempty"`
 	ExpiresAt            int64             `json:"expiresAt,omitempty"`
 	MaxSpendUSD          float64           `json:"maxSpendUsd,omitempty"`
+	MiningFeeLimit       uint64            `json:"miningFeeLimitLamports,omitempty"`
+	MiningRentLimit      uint64            `json:"miningRentLimitLamports,omitempty"`
 	MiningMaxRounds      uint64            `json:"miningMaxRounds,omitempty"`
 	MiningBudgetLamports uint64            `json:"miningBudgetLamports,omitempty"`
 	MiningGroupLamports  uint64            `json:"miningGroupLamports,omitempty"`
@@ -228,6 +230,7 @@ type Task struct {
 	LastRunAt        int64            `json:"lastRunAt,omitempty"`
 	NextRunAt        int64            `json:"nextRunAt,omitempty"`
 	LastHybridAt     int64            `json:"lastHybridAt,omitempty"`
+	MiningProgress   *MiningProgress  `json:"miningProgress,omitempty"`
 	MiningRounds     uint64           `json:"miningRounds,omitempty"`
 	RunCount         int64            `json:"runCount"`
 	ErrorCount       int64            `json:"errorCount"`

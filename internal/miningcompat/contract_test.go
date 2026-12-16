@@ -76,5 +76,17 @@ func TestUpdateDefersOnDurableObligations(t *testing.T) {
 			t.Fatal(err)
 		}
 		check(true)
+		if store == "tasks" {
+			exec("CREATE TABLE mining_group_members(pending_slot); INSERT INTO mining_group_members VALUES(20)")
+			if err := MarkSchema(db, TaskSchema); err != nil {
+				t.Fatal(err)
+			}
+			if err := MarkSchema(db, 1); err == nil {
+				t.Fatal("downgrade accepted")
+			}
+			check(false)
+			exec("UPDATE mining_group_members SET pending_slot=0")
+			check(true)
+		}
 	}
 }

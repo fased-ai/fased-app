@@ -137,3 +137,28 @@ func TestMiningGroupShardReservation(t *testing.T) {
 	}
 	release()
 }
+
+func TestMiningGroupFundingLimits(t *testing.T) {
+	q := FundingQuote{Balance: 100000000, Fees: 100000, Rent: 7000000}
+	e := &Engine{fixture: true, fixtureFunding: func(string) FundingQuote { return q }}
+	l := &TaskLimit{FeeLimit: 100000, RentLimit: 7000000}
+	check := func() error { return e.checkCommitFunding(t.Context(), "devnet", "test", fundingPlan{}, 60000000, l) }
+	if err := check(); err != nil {
+		t.Fatal(err)
+	}
+	q.Fees++
+	if !errors.Is(check(), ErrTaskCostLimit) {
+		t.Fatal("fee overflow")
+	}
+	q.Fees--
+	q.Rent++
+	if !errors.Is(check(), ErrTaskCostLimit) {
+		t.Fatal("rent overflow")
+	}
+	q.Rent--
+	q.Balance = 67099999
+	var short *FundingShortfall
+	if !errors.As(check(), &short) || short.Short != 1 {
+		t.Fatal("one lamport short must block")
+	}
+}

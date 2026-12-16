@@ -67,7 +67,7 @@ func (e *Engine) CheckTaskBinding(ctx context.Context, id, key, hash, strategy s
 	if !m.AllowPasswordlessSessions {
 		return false, nil
 	}
-	daily := min(p.SOLCap.MaxDailyRaw, m.MaxDailySOLLamports)
+	daily := taskDailyLimit(p.SOLCap.MaxDailyRaw, m.MaxDailySOLLamports)
 	if w.DailySpentLamports > daily || w.DailyReservedLamports > daily-w.DailySpentLamports || amount+custody.MiningFeeEstimateLamports > daily-w.DailySpentLamports-w.DailyReservedLamports {
 		return false, errors.New("task exceeds remaining daily mining allowance")
 	}
@@ -96,9 +96,29 @@ func (e *Engine) SubmitTaskCommit(ctx context.Context, req CommitRequest, hash s
 // TaskLimit is supplied by the internal scheduler only. The public TaskID
 // field alone must never attribute a transaction to another owner's allowance.
 type TaskLimit struct {
-	ID     string
-	Amount uint64
-	Rounds uint64
+	ID                  string
+	Amount              uint64
+	Rounds              uint64
+	First, Step         uint64
+	FeeLimit, RentLimit uint64
+}
+
+func (l TaskLimit) permits(slot uint64) bool {
+	if l.First == 0 {
+		return true
+	}
+	return slot >= l.First && l.Step != 0 && (slot-l.First)%l.Step == 0 && (slot-l.First)/l.Step < l.Rounds
+}
+
+type TaskEvidence struct {
+	Confirmed       []uint64
+	Pending, Failed uint64
+}
+
+func (e *Engine) TaskCommitEvidence(ctx context.Context, wallet string, limit TaskLimit) (TaskEvidence, error) {
+	var evidence TaskEvidence
+	_, _, err := taskCommitUsage(ctx, e.db, wallet, limit, &evidence)
+	return evidence, err
 }
 
 // A finalized failed commit must not silently fund a later round.
@@ -113,7 +133,11 @@ func (e *Engine) TaskCommitUsage(ctx context.Context, wallet string, limit TaskL
 // Checking again inside persistCommitBatch serializes competing final slots.
 func taskCommitUsage(ctx context.Context, db interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}, wallet string, limit TaskLimit) (uint64, bool, error) {
+}, wallet string, limit TaskLimit, result ...*TaskEvidence) (uint64, bool, error) {
+	var evidence TaskEvidence
+	if len(result) > 0 {
+		defer func() { *result[0] = evidence }()
+	}
 	if limit.ID == "" || wallet == "" || limit.Amount == 0 || limit.Rounds == 0 {
 		return 0, false, errors.New("missing mining task limit")
 	}
@@ -132,17 +156,26 @@ func taskCommitUsage(ctx context.Context, db interface {
 		if err = rows.Scan(&slot, &amount, &reviews, &sigs, &confirmed, &valid, &failed); err != nil {
 			return 0, false, err
 		}
-		if !valid || slot == 0 || amount != limit.Amount || reviews != 1 || sigs > 1 {
+		if !valid || slot == 0 || amount != limit.Amount || reviews != 1 || sigs > 1 || pending || evidence.Failed != 0 || count >= limit.Rounds || !limit.permits(slot) {
 			return 0, false, errors.New("inconsistent mining task receipt")
 		}
 		if failed {
-			return count, false, fmt.Errorf("%w in round #%d. Review the receipt before starting a new task", ErrTaskCommitFailed, slot)
+			evidence.Failed = slot
+			continue
 		}
 		if confirmed {
 			count++
+			evidence.Confirmed = append(evidence.Confirmed, slot)
 		} else {
+			evidence.Pending = slot
 			pending = true
 		}
 	}
-	return count, pending, rows.Err()
+	if err = rows.Err(); err != nil {
+		return 0, false, err
+	}
+	if evidence.Failed != 0 {
+		return count, false, fmt.Errorf("%w in round #%d. Review the receipt before starting a new task", ErrTaskCommitFailed, evidence.Failed)
+	}
+	return count, pending, nil
 }

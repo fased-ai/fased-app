@@ -380,12 +380,12 @@ export function positionStage(
   if (slot === liveSlot && endSec && nowSec < endSec) return "live";
   return "settling";
 }
-export function miningTaskBudget(value: string) {
+export function miningTaskBudget(value: string, minimum = 10000000) {
   const match = /^(0|[1-9]\d{0,6})(?:\.(\d{1,9}))?$/.exec(value.trim());
   if (!match) return null;
   const lamports =
     Number(match[1]) * 1e9 + Number((match[2] ?? "").padEnd(9, "0"));
-  return Number.isSafeInteger(lamports) && lamports >= 10000000
+  return Number.isSafeInteger(lamports) && lamports >= minimum
     ? lamports
     : null;
 }
