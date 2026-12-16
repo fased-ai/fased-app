@@ -230,6 +230,9 @@ func (e *Engine) scheduleHistoricalRecovery(s historySweep, now int64) {
 	const key = "history:recent:devnet"
 	e.bgSyncMu.Lock()
 	defer e.bgSyncMu.Unlock()
+	// Retain the binding and public identities from the last eligible sweep.
+	// An independent index refresh can finish the receipts before our timer.
+	e.recentHistory = historySweep{binding: b, current: current, nextReveal: s.nextReveal, wallets: append([]historyWallet(nil), wallets...)}
 	fast := false
 	for _, w := range wallets {
 		if w.postClaim && current > e.historyStartedSlot {
@@ -274,6 +277,33 @@ func (e *Engine) scheduleHistoricalRecovery(s historySweep, now int64) {
 			}
 		}
 	}()
+}
+
+// archiveIndexedPayments runs after the index transaction releases its writer.
+// Only materialize newly paid, recent QA rounds. This path is SQLite-only.
+// A failed wallet remains eligible for ordinary recovery, including after restart.
+func (e *Engine) archiveIndexedPayments(ctx context.Context, b clusterBinding, slots []uint64) {
+	e.bgSyncMu.Lock()
+	s := e.recentHistory
+	e.bgSyncMu.Unlock()
+	last := latestClosedRound(s.current)
+	if last == 0 || !b.Enabled || b.Cluster != s.binding.Cluster || b.ProgramID != s.binding.ProgramID || b.LedgerID != s.binding.LedgerID ||
+		(s.nextReveal > 0 && s.nextReveal-e.chainNowUnix() <= 90) || !e.IsMiningEnabled() || e.IsMiningStopping() {
+		return
+	}
+	for _, slot := range slots {
+		if slot == 0 || slot > last || last-slot > 1 {
+			continue
+		}
+		for _, w := range s.wallets {
+			if ctx.Err() != nil {
+				return
+			}
+			if err := e.archiveSettlementRange(ctx, b.Cluster, b, w.id, w.pub, fallbackReceipt{}, slot, slot); err != nil && ctx.Err() == nil {
+				e.publish(MiningEvent{Event: "receipt.deferred", Cluster: b.Cluster, RoundSlot: slot})
+			}
+		}
+	}
 }
 
 func (e *Engine) missingReceipts(ctx context.Context, b clusterBinding, wallets []historyWallet, first, last uint64) []historyWallet {

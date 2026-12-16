@@ -314,7 +314,7 @@ func (f roundStatsTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 // No portfolio read, wallet selection or archive sync may be needed to persist
 // the two different payments from #2500, even during historical RPC backoff.
 func TestUnattendedReceipts2500(t *testing.T) {
-	testUnattendedReceipts(t, false, 2)
+	testUnattendedReceipts(t, false, 2, false)
 }
 
 // In #2504 the first indexed snapshot only had principal. A successful
@@ -322,12 +322,18 @@ func TestUnattendedReceipts2500(t *testing.T) {
 func TestPostClaimReceipts2504(t *testing.T) {
 	for _, paidAt := range []int{1, 2, 3, 4, 0} {
 		t.Run(fmt.Sprintf("paidOnRequest%d", paidAt), func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) { testUnattendedReceipts(t, true, paidAt) })
+			synctest.Test(t, func(t *testing.T) { testUnattendedReceipts(t, true, paidAt, false) })
 		})
 	}
 }
 
-func testUnattendedReceipts(t *testing.T, postClaim bool, paidAt int) {
+// Replay the two equal payouts from #2706 with an independent index refresh.
+// Use real SQLite and wall time here, without waiting for a keeper sweep.
+func TestIndexedPayout2706(t *testing.T) {
+	testUnattendedReceipts(t, true, 1, true)
+}
+
+func testUnattendedReceipts(t *testing.T, postClaim bool, paidAt int, replay2706 bool) {
 	ctx := t.Context()
 	b := clusterBinding{Cluster: "devnet", ProgramID: onchain.WENMiningDevnetQAProgramID, LedgerID: onchain.WENMiningDevnetQALedgerID, Mint: onchain.WENMiningDevnetQAMint, Enabled: true}
 	wallets := []historyWallet{{id: "one", pub: onchain.WENMiningDevnetQAProgramID}, {id: "two", pub: onchain.WENMiningDevnetQALedgerID}}
@@ -338,6 +344,9 @@ func testUnattendedReceipts(t *testing.T, postClaim bool, paidAt int) {
 	slot, principal, budget, paid1, paid2 := uint64(2500), "56259600", "5247331", "2623666", "2623665"
 	if postClaim {
 		slot, principal, budget, paid1, paid2 = 2504, "55451789", "6477409", "3238704", "3238705"
+	}
+	if replay2706 {
+		slot, principal, budget, paid1, paid2 = 2706, "55864191", "5883550", "2941775", "2941775"
 	}
 	calls := 0
 	var indexed wenProtocolStatsPayload
@@ -362,6 +371,9 @@ func testUnattendedReceipts(t *testing.T, postClaim bool, paidAt int) {
 		r := map[string]any{"roundSlot": fmt.Sprint(slot), "start": 1797294600, "phase": "normal", "winningRange": 3, "winningLetter": "D", "entryCount": 10, "uniqueMiners": 2, "totalStakeLamports": "120000000", "completePrincipal": true, "minerBtcTotalAtoms": "0", "minerBtcSolLamports": budget, "totalCreditWeight": "2", "miners": miners}
 		if postClaim {
 			r["start"], r["winningRange"], r["winningLetter"] = 1797297000, 2, "C"
+		}
+		if replay2706 {
+			r["start"] = 1797418200
 		}
 		raw, err := json.Marshal(map[string]any{"schema": wenProtocolStatsSchema, "identity": map[string]any{"binding": map[string]string{"program": b.ProgramID, "ledger": b.LedgerID}}, "rounds": []any{r}})
 		if paidAt == 1 && calls == 1 && err == nil {
@@ -414,12 +426,16 @@ func testUnattendedReceipts(t *testing.T, postClaim bool, paidAt int) {
 			expected := int64(118000) + time.Since(started).Milliseconds()
 			expectedWrite := expected
 			if paidAt == 1 {
-				expected, expectedWrite = 115000, 116000
+				expected, expectedWrite = 115000, 115000
 				if w.id == wallets[0].id {
 					expectedWrite = 147000
 				}
 			}
-			if observed != expected || written != expectedWrite || indexedAt != observed/1000 {
+			if replay2706 {
+				if observed < 115000 || written < observed || written-observed >= 1000 {
+					t.Fatalf("unexpected archive delay observed=%d written=%d", observed, written)
+				}
+			} else if observed != expected || written != expectedWrite || indexedAt != observed/1000 {
 				t.Fatalf("receipt timing observed=%d expected=%d written=%d indexed=%d", observed, expected, written, indexedAt)
 			}
 			t.Logf("receipt timing observed=%d write=%d delay=%dms", observed, written, written-observed)
@@ -500,18 +516,39 @@ func testUnattendedReceipts(t *testing.T, postClaim bool, paidAt int) {
 			// both receipts locally, even with the network unavailable.
 			indexed.Rounds[0].Miners[0].FallbackPaidLamports = paid1
 			indexed.Rounds[0].Miners[1].FallbackPaidLamports = paid2
-			now = 115
-			e.persistIndexerRounds(ctx, b.Cluster, b, &indexed, now)
+			if replay2706 {
+				now = 115
+				begin := time.Now()
+				e.persistIndexerRounds(ctx, b.Cluster, b, &indexed, now)
+				elapsed := time.Since(begin)
+				check(wallets[0], paid1, 5)
+				check(wallets[1], paid2, 5)
+				checkEvents(2)
+				if calls != 1 || elapsed >= time.Second {
+					t.Fatalf("refresh calls=%d elapsed=%s", calls, elapsed)
+				}
+				t.Logf("index commit and both wallet writes in %s", elapsed)
+				restart()
+				check(wallets[0], paid1, 5)
+				check(wallets[1], paid2, 5)
+				return
+			}
 			// Only the first wallet fails to write. No additional HTTP request
 			// can fix that. The next ordinary sweep must use the local data.
 			if _, err := e.db.Exec(`CREATE TRIGGER fail_first BEFORE UPDATE ON mining_wallet_ledger
  WHEN OLD.wallet_pubkey='` + wallets[0].pub + `' BEGIN SELECT RAISE(ABORT,'test failure'); END`); err != nil {
 				t.Fatal(err)
 			}
+			// #2706: analytics can observe a balanced payment between sweeps.
+			// No timer, wallet history read or further HTTP request should be needed.
+			now = 115
+			e.persistIndexerRounds(ctx, b.Cluster, b, &indexed, now)
+			check(wallets[1], paid2, 5)
+			checkEvents(1)
 		}
 		run(116)
 		if paidAt == 1 {
-			checkEvents(1)
+			checkEvents(0)
 		}
 		if wallets[0].postClaim || !wallets[1].postClaim {
 			t.Fatal("wrong wallet or missed delayed confirmation")
@@ -603,4 +640,48 @@ func TestReceiptSweepRevealPriority(t *testing.T) {
 	if !e.keeperOpBackedOff("history:recent:devnet", now) || e.keeperOpBackedOff("history:one", now) {
 		t.Fatal("expected only recent receipt checks while a commit is active")
 	}
+}
+
+func TestQuietWalletKeeperDelay(t *testing.T) {
+	ctx := t.Context()
+	now := time.Unix(1797418800, 0)
+	e, err := NewEngine(Config{DataDir: t.TempDir(), Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	e.lastKeeperStatus = SelfKeeperStatus{Cluster: "devnet", SweptWallets: 2, LastSweepSummary: "idle", LastSweepAt: now.Unix()}
+	check := func(want time.Duration) {
+		t.Helper()
+		if d := e.nextKeeperDelay(ctx, 10*time.Second); d != want {
+			t.Fatalf("got %v, want %v", d, want)
+		}
+	}
+	check(30 * time.Second)
+	e.markWSHealthy("devnet", 90*time.Second)
+	check(60 * time.Second)
+	e.clearWSHealthy("devnet")
+	check(30 * time.Second)
+	e.markWSHealthy("devnet", 90*time.Second)
+	targets := []sweepTarget{{cluster: "devnet"}, {cluster: "devnet"}}
+	for i := range targets {
+		targets[i].wallet.Policy.Mining = &custody.MiningPolicy{Cluster: "devnet", AutoClaim: true}
+	}
+	if needsKeeperCadence(targets) {
+		t.Fatal("idle claim wallets require unnecessary polling")
+	}
+	targets[1].wallet.Policy.Mining.AllowFallbackCrank = true
+	e.keeperNeedsCadence = needsKeeperCadence(targets)
+	check(30 * time.Second)
+	e.keeperNeedsCadence = false
+	e.lastKeeperStatus.ActiveRoundCommits = 1
+	e.lastKeeperStatus.NextRevealAt = now.Unix() + 8
+	check(3 * time.Second)
+	e.lastKeeperStatus.ActiveRoundCommits = 0
+	e.lastKeeperStatus.NextRevealAt = 0
+	e.lastKeeperStatus.PendingClaimsCount = 1
+	check(10 * time.Second)
+	e.lastKeeperStatus.PendingClaimsCount = 0
+	e.recordEntry(ctx, "second", "devnet", 2706, 0, 0, 0, 1, false, false, "commit", nil, "", 0, 0, 0, "", "pending", custody.LedgerBroadcast)
+	check(30 * time.Second)
 }

@@ -114,6 +114,7 @@ type Engine struct {
 	historyBusy  bool
 	// Protected by bgSyncMu. Coalesce claim/close events across all QA wallets.
 	historyStartedSlot uint64
+	recentHistory      historySweep
 
 	keeperSweepMu       sync.Mutex
 	keeperMu            sync.Mutex
@@ -130,6 +131,7 @@ type Engine struct {
 	lastSweepCheckAt    map[string]int64
 	keeperErrStreak     int
 	keeperRuntimePaused bool
+	keeperNeedsCadence  bool
 	keeperFailBackoff   map[string]keeperOpBackoff
 	keeperVolState      map[string]VolatilityRegimeState
 

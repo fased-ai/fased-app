@@ -515,15 +515,23 @@ WHERE instr(mining_settled_rounds.payload_json,'"fallbackPaidLamports":')=0
 		return
 	}
 	defer stmt.Close()
+	var paid []uint64
 	for _, item := range toWrite {
 		rec := item.rec
-		_, _ = stmt.ExecContext(ctx,
+		result, writeErr := stmt.ExecContext(ctx,
 			cluster, bind.ProgramID, bind.LedgerID, int64(rec.RoundSlot), rec.Start, rec.SettledAt,
 			item.win, rec.MoveBps, rec.PoolSOL, rec.ExactWinStakeSOL, rec.MinerSat, rec.MinerBtcTotal, rec.TotalCreditWeight,
 			item.raw, nowSec,
 		)
+		if writeErr == nil && rec.PayoutObservedAtMs > 0 {
+			if n, err := result.RowsAffected(); err == nil && n > 0 {
+				paid = append(paid, rec.RoundSlot)
+			}
+		}
 	}
-	_ = tx.Commit()
+	if err := tx.Commit(); err == nil && len(paid) > 0 {
+		e.archiveIndexedPayments(ctx, bind, paid)
+	}
 }
 
 const dexWSOLMint58 = "So11111111111111111111111111111111111111112"

@@ -98,14 +98,29 @@ func proveRentReturn(raw json.RawMessage, b clusterBinding, pub, address string,
 // At most two reads in the idle history budget. Use the mining account,
 // never the wallet address. Do not fetch again once proof is durable.
 func (e *Engine) recoverRentReceipt(ctx context.Context, b clusterBinding, w historyWallet, now int64, rpc historyRPC) int {
+	// Don't consume the retry window before settlement. A missing index row
+	// may be a delayed index or an old commit. In that case wait through the
+	// possible entry and racing windows, but never require a public index.
+	const grace = 180 // seconds after close, including the QA settlement delay
 	var payload, addr, amount string
-	err := e.db.QueryRowContext(ctx, `SELECT x.payload_json,a.key,a.value FROM mining_execution_receipts x,
- json_each(x.payload_json,'$.rentAccounts') a WHERE x.cluster=? AND x.program_id=? AND x.ledger_id=? AND x.wallet_id=? AND x.wallet_pubkey=?
- AND x.payload_json IS NOT NULL AND x.retry_after<=? AND NOT EXISTS
+	var closedAt int64
+	err := e.db.QueryRowContext(ctx, `SELECT x.payload_json,a.key,a.value,
+ COALESCE(NULLIF(s.start_sec,0)+?,(SELECT min(created_at)+? FROM mining_entries
+ WHERE cluster=x.cluster AND wallet_id=x.wallet_id AND kind='commit'
+ AND round_slot=json_extract(x.payload_json,'$.roundSlot') AND tx_signature=x.signature),0) AS closed_at
+ FROM mining_execution_receipts x JOIN json_each(x.payload_json,'$.rentAccounts') a
+ LEFT JOIN mining_settled_rounds s ON s.cluster=x.cluster AND s.program_id=x.program_id AND s.ledger_id=x.ledger_id
+ AND s.round_slot=json_extract(x.payload_json,'$.roundSlot') AND s.stage=3
+ WHERE closed_at<=? AND x.cluster=? AND x.program_id=? AND x.ledger_id=? AND x.wallet_id=? AND x.wallet_pubkey=?
+ AND x.payload_json IS NOT NULL AND x.retry_after<=?
+ AND json_extract(x.payload_json,'$.kind')='commit' AND json_extract(x.payload_json,'$.status')='confirmed'
+ AND CAST(json_extract(x.payload_json,'$.rentDepositedLamports') AS INTEGER)>CAST(json_extract(x.payload_json,'$.rentRefundedLamports') AS INTEGER)
+ AND NOT EXISTS
  (SELECT 1 FROM mining_execution_receipts y, json_each(y.payload_json,'$.refundProofs') p
  WHERE y.cluster=x.cluster AND y.program_id=x.program_id AND y.ledger_id=x.ledger_id
  AND y.wallet_id=x.wallet_id AND y.wallet_pubkey=x.wallet_pubkey AND p.key=a.key)
- ORDER BY x.retry_after, json_extract(x.payload_json,'$.slot') DESC,a.key<=x.last_account,a.key LIMIT 1`, b.Cluster, b.ProgramID, b.LedgerID, w.id, w.pub, now).Scan(&payload, &addr, &amount)
+ ORDER BY x.retry_after, json_extract(x.payload_json,'$.slot') DESC,a.key<=x.last_account,a.key LIMIT 1`,
+		onchain.WENMiningRoundIntervalSec, 2*onchain.WENMiningRoundIntervalSec, now-grace, b.Cluster, b.ProgramID, b.LedgerID, w.id, w.pub, now).Scan(&payload, &addr, &amount, &closedAt)
 	var r ExecutionReceipt
 	deposit, parseErr := strconv.ParseUint(amount, 10, 64)
 	if err != nil || parseErr != nil || deposit == 0 || addr == w.pub || json.Unmarshal([]byte(payload), &r) != nil || r.Kind != "commit" || r.Status != "confirmed" || r.WalletID != w.id || r.Cluster != b.Cluster || r.Slot == 0 || r.Deposit < r.Refund || r.Deposit-r.Refund < deposit {
@@ -113,7 +128,11 @@ func (e *Engine) recoverRentReceipt(ctx context.Context, b clusterBinding, w his
 	}
 	key := []any{b.Cluster, b.ProgramID, b.LedgerID, w.id, w.pub, r.Signature, payload}
 	const match = ` WHERE cluster=? AND program_id=? AND ledger_id=? AND wallet_id=? AND wallet_pubkey=? AND signature=? AND payload_json=?`
-	res, err := e.db.ExecContext(ctx, `UPDATE mining_execution_receipts SET last_account=?,retry_after=?`+match+" AND retry_after<=?", append(append([]any{addr, now + 1800}, key...), now)...)
+	retry := int64(1800)
+	if closedAt > 0 && now-closedAt < 600 {
+		retry = 90
+	}
+	res, err := e.db.ExecContext(ctx, `UPDATE mining_execution_receipts SET last_account=?,retry_after=?`+match+" AND retry_after<=?", append(append([]any{addr, now + retry}, key...), now)...)
 	if err != nil {
 		return 0
 	}

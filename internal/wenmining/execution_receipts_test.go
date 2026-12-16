@@ -227,7 +227,28 @@ func TestExternalRentReturn(t *testing.T) {
 		t.Fatal("unexpected RPC")
 		return nil, nil
 	}
-	if e.recoverRentReceipt(ctx, b, w, 2000, rpc) != 2 || e.recoverRentReceipt(ctx, b, w, 4000, rpc) != 0 {
+	// A pre-settlement read used to hold this entire receipt for 30 minutes.
+	e.recordEntry(ctx, w.id, b.Cluster, slot, 0, 0, 0, 1, false, false, "commit", nil, "", 0, 0, 0, "", r.Signature, "confirmed")
+	if _, err := e.db.Exec("UPDATE mining_entries SET created_at=400 WHERE tx_signature=?", r.Signature); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.recoverRentReceipt(ctx, b, w, 1650, rpc); n != 0 {
+		t.Fatalf("premature rent reads before indexing: %d", n)
+	}
+	if _, err := e.db.Exec(`INSERT INTO mining_settled_rounds(cluster,program_id,ledger_id,round_slot,stage,start_sec,settled_at,payload_json,updated_at) VALUES(?,?,?,?,3,1000,1600,'{}',1600)`, b.Cluster, b.ProgramID, b.LedgerID, slot); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.recoverRentReceipt(ctx, b, w, 1650, rpc); n != 0 {
+		t.Fatalf("premature rent reads: %d", n)
+	}
+	missed := func(context.Context, string, string, any) (json.RawMessage, error) { return json.RawMessage("[]"), nil }
+	if n := e.recoverRentReceipt(ctx, b, w, 1800, missed); n != 1 {
+		t.Fatalf("first eligible read: %d", n)
+	}
+	if n := e.recoverRentReceipt(ctx, b, w, 1810, rpc); n != 0 {
+		t.Fatal("retried too soon")
+	}
+	if e.recoverRentReceipt(ctx, b, w, 1900, rpc) != 2 || e.recoverRentReceipt(ctx, b, w, 4000, rpc) != 0 {
 		t.Fatal("refund reads repeated")
 	}
 	var stored string

@@ -81,6 +81,9 @@ func (e *Engine) Start(ctx context.Context) {
 				case <-timer.C:
 				case <-resumeCheck.C:
 					elapsed := time.Since(started).Milliseconds()
+					if wait == time.Minute && interval < 30*time.Second && elapsed >= 30000 && !e.devnetStreamCovers(e.now().Unix()) {
+						break waitLoop
+					}
 					if e.now().UnixMilli()-wall-elapsed < 3000 {
 						continue
 					}
@@ -156,6 +159,42 @@ func (e *Engine) recordKeeperOpOutcomeWithDelay(key string, ok bool, nowSec, fix
 	e.keeperFailBackoff[key] = cur
 }
 
+func (e *Engine) devnetStreamCovers(until int64) bool {
+	e.cacheMu.RLock()
+	defer e.cacheMu.RUnlock()
+	return e.wsHealthyUntil["devnet"] >= until
+}
+
+// Only relax periodic reads for idle Devnet wallets. Task dispatch, commits,
+// WebSocket invalidations and reconnects retain their immediate wakeups.
+func (e *Engine) quietMiningWallets(ctx context.Context) bool {
+	if e.db == nil || e.IsMiningStopping() {
+		return false
+	}
+	now := e.now().Unix()
+	if !e.devnetStreamCovers(now + 60) {
+		return false
+	}
+	var busy bool
+	err := e.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM mining_pending_commits)
+ OR EXISTS(SELECT 1 FROM mining_sessions WHERE status!='closed')
+ OR EXISTS(SELECT 1 FROM mining_entries WHERE status NOT IN ('confirmed','failed')
+ OR (status='confirmed' AND (created_at>=? OR (kind='commit' AND
+ (revealed=0 OR nonce_closed=0 OR sol_claimed=0 OR sat_claimed=0 OR btc_claimed=0)))))`, now-300).Scan(&busy)
+	return err == nil && !busy
+}
+
+func needsKeeperCadence(targets []sweepTarget) bool {
+	for _, t := range targets {
+		p := t.wallet.Policy
+		if t.cluster != "devnet" || p.Mining == nil || p.Draining || p.Mining.AllowSelfKeeper ||
+			p.Mining.AllowFallbackCrank || p.Mining.AutoStakeWensat || (p.Sweep != nil && p.Sweep.Enabled) {
+			return true
+		}
+	}
+	return false
+}
+
 // nextKeeperDelay steps sweep cadence down to <= 4s while locally sealed commits
 // are approaching or inside the 30s on-chain reveal window (30s < remaining <= 90s),
 // backs off exponentially on consecutive sweep errors (capped at 30s, or 5s in reveal window),
@@ -168,6 +207,8 @@ func (e *Engine) nextKeeperDelay(ctx context.Context, base time.Duration) time.D
 	nextRev := e.lastKeeperStatus.NextRevealAt
 	errStreak := e.keeperErrStreak
 	paused := e.keeperRuntimePaused
+	quiet := !e.keeperNeedsCadence && e.lastKeeperStatus.Cluster == "devnet" &&
+		e.lastKeeperStatus.LastSweepSummary == "idle" && errStreak == 0 && nextRev == 0
 	e.keeperMu.Unlock()
 
 	inRevealWindow := false
@@ -213,6 +254,9 @@ func (e *Engine) nextKeeperDelay(ctx context.Context, base time.Duration) time.D
 			_ = e.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM mining_sessions WHERE status = 'active'`).Scan(&runningSessions)
 		}
 		if runningSessions == 0 && base < 30*time.Second {
+			if quiet && e.quietMiningWallets(ctx) {
+				return time.Minute
+			}
 			return 30 * time.Second
 		}
 	}
@@ -671,6 +715,7 @@ func (e *Engine) TriggerSelfKeeperSweep(ctx context.Context) (SelfKeeperStatus, 
 		e.keeperErrStreak = 0
 	}
 	e.keeperRuntimePaused = anyPaused && allPaused
+	e.keeperNeedsCadence = needsKeeperCadence(targets)
 	e.lastKeeperStatus = st
 	e.keeperMu.Unlock()
 
