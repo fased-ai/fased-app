@@ -155,3 +155,40 @@ func TestWalletCLIClusterSLIP10RoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestWalletCLIMiningNetwork(t *testing.T) {
+	ctx := t.Context()
+	for _, network := range []string{"devnet", "mainnet-beta"} {
+		t.Run(network, func(t *testing.T) {
+			dir := t.TempDir()
+			svc, err := custody.NewService(custody.Config{DataDir: dir, FixtureMode: true, FastKDF: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer svc.Close()
+			sock := filepath.Join(dir, "owner.sock")
+			srv, err := custody.StartOwnerSocketServerAt(svc, sock, os.Getuid(), 0o600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer srv.Close(ctx)
+			rpc := "https://api." + network + ".solana.com"
+			if _, err := svc.SetDefaultRPC(ctx, rpc, "", "owner"); err != nil {
+				t.Fatal(err)
+			}
+			for _, url := range []string{"", rpc} {
+				var out, errOut bytes.Buffer
+				if err := walletCommand([]string{"create", "--socket", sock, "--role", "mining", "--rpc-url", url}, nil, &out, &errOut); err != nil {
+					t.Fatal(err)
+				}
+				var w custody.WalletPublic
+				if err := json.Unmarshal(out.Bytes(), &w); err != nil {
+					t.Fatal(err)
+				}
+				if w.Policy.Mining == nil || w.Policy.Mining.Cluster != network || w.MiningConfigured() || len(w.Policy.Operations) != 0 || w.RPC.UsingDefaultRPC != (url == "") {
+					t.Fatal("unexpected CLI grants or network")
+				}
+			}
+		})
+	}
+}

@@ -298,7 +298,7 @@ export function MineAllocationCurve({
       ref={hostRef}
       className={`mine-allocation-chart${onRebalance ? " is-interactive" : ""}${typeof focusedRange === "number" ? " has-focus" : ""}`}
       role={onRebalance ? "group" : "img"}
-      aria-label={`Allocation curve: ${values.map((w, i) => `${RANGE_LABELS[i]} ${(w / 100).toFixed(0)}%`).join(", ")}`}
+      aria-label={`Allocation curve: ${values.map((w, i) => `${RANGE_LABELS[i]} ${w / 100}%`).join(", ")}`}
       onPointerDown={
         onRebalance
           ? (e) => {
@@ -361,10 +361,8 @@ export function MineAllocationCurve({
           }
           aria-valuemin={onRebalance ? 0 : undefined}
           aria-valuemax={onRebalance ? 100 : undefined}
-          aria-valuenow={onRebalance ? Math.round(weight / 100) : undefined}
-          aria-valuetext={
-            onRebalance ? `${(weight / 100).toFixed(1)}%` : undefined
-          }
+          aria-valuenow={onRebalance ? weight / 100 : undefined}
+          aria-valuetext={onRebalance ? `${weight / 100}%` : undefined}
           data-weight={weight}
           onKeyDown={
             onRebalance

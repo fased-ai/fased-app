@@ -222,6 +222,8 @@ export function WalletModals({
     name: string;
     role: WalletRole;
     rpcUrl: string;
+    maxPerTxSol?: string;
+    maxDailySol?: string;
   }) => Promise<SolanaWallet | null>;
   onAttachExternal: (req: {
     custody: "watch_only";

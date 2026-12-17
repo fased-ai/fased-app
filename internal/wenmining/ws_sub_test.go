@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -153,8 +154,6 @@ func TestAccountSubscribeInvalidatesRPCCache(t *testing.T) {
 
 func TestClusterRPCResolutionAndWSWatcherIdempotency(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 
 	var mainnetCalled, devnetCalled atomic.Int32
 	mainnetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -184,7 +183,7 @@ func TestClusterRPCResolutionAndWSWatcherIdempotency(t *testing.T) {
 	if _, _, ok := engNoMainnet.resolveClusterDirectRPC("mainnet-beta"); ok {
 		t.Fatalf("mainnet-beta must never fall back to devnetRPC")
 	}
-	engNoMainnet.readFcodBuybacksOnChain(ctx, "mainnet-beta", "", "BbA19M4wUoxGN14bzoYPeeoRmA6EucVfZNEcBbVLYjDG", "VaultState111111111111111111111111111111111", 0)
+	engNoMainnet.readFcodBuybacksOnChain(t.Context(), "mainnet-beta", "", "BbA19M4wUoxGN14bzoYPeeoRmA6EucVfZNEcBbVLYjDG", "VaultState111111111111111111111111111111111", 0)
 	if devnetCalled.Load() != 0 {
 		t.Fatalf("mainnet buyback read must never hit devnetRPC, got %d calls", devnetCalled.Load())
 	}
@@ -205,6 +204,8 @@ func TestClusterRPCResolutionAndWSWatcherIdempotency(t *testing.T) {
 	}
 	defer eng.Close()
 
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	eng.readFcodBuybacksOnChain(ctx, "mainnet-beta", "", "BbA19M4wUoxGN14bzoYPeeoRmA6EucVfZNEcBbVLYjDG", "VaultState111111111111111111111111111111111", 0)
 	if mainnetCalled.Load() != 1 || devnetCalled.Load() != 0 {
 		t.Fatalf("expected mainnet resolver hit (mainnet=%d devnet=%d)", mainnetCalled.Load(), devnetCalled.Load())
@@ -291,4 +292,114 @@ func TestRestartWSWatcherReplacesActiveWatcher(t *testing.T) {
 		t.Fatalf("expected active replacement watcher (before=%d after=%d cur=%+v ok=%v)", genBefore, genAfter, cur, ok)
 	}
 	eng.stopWSWatcher()
+}
+
+func TestMiningQuotaStopsRetry(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	var charged int64
+	e, err := NewEngine(Config{DataDir: t.TempDir(), DevnetRPCURL: srv.URL, HTTPClient: srv.Client(), CheckRPCQuota: func(host, method string) error {
+		if charged > 0 {
+			return errors.New("mining quota reached")
+		}
+		return nil
+	}, OnRPCUsage: func(host, method string, credits int64) { charged += credits }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	_, err = e.callSolanaRPC(t.Context(), "getMultipleAccounts", []any{})
+	if err == nil || !strings.Contains(err.Error(), "quota") || calls.Load() != 1 || charged != 1 {
+		t.Fatalf("retry escaped quota: calls=%d charged=%d err=%v", calls.Load(), charged, err)
+	}
+}
+
+func TestMiningReadRetryOnDisconnect(t *testing.T) {
+	for _, method := range []string{"getMultipleAccounts", "sendTransaction"} {
+		attempts, charges := 0, 0
+		e := &Engine{devnetRPC: "https://rpc.invalid", httpClient: &http.Client{Transport: testRT(func(r *http.Request) (*http.Response, error) {
+			attempts++
+			if attempts == 1 {
+				return nil, io.ErrUnexpectedEOF
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"result":123}`))}, nil
+		})}}
+		e.onRPCUsage = func(string, string, int64) { charges++ }
+		res, err := e.callSolanaRPC(t.Context(), method, []any{})
+		if method == "getMultipleAccounts" {
+			if err != nil || string(res) != "123" || attempts != 2 || charges != 2 {
+				t.Fatalf("read recovery: attempts=%d charges=%d err=%v", attempts, charges, err)
+			}
+		} else if err == nil || attempts != 1 || charges != 1 {
+			t.Fatalf("retried %s", method)
+		}
+	}
+}
+
+func TestWSRestoreWakesKeeper(t *testing.T) {
+	t.Parallel()
+	var connections atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			http.Error(w, "rpc offline", 503)
+			return
+		}
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		n := connections.Add(1)
+		for i := 0; i < 2; i++ {
+			_, raw, err := conn.Read(r.Context())
+			if err != nil {
+				return
+			}
+			var req struct {
+				ID uint64 `json:"id"`
+			}
+			if json.Unmarshal(raw, &req) != nil {
+				return
+			}
+			if n == 1 {
+				// A connected socket with a rejected subscription cannot be healthy.
+				msg, _ := json.Marshal(map[string]any{"id": req.ID, "error": map[string]int{"code": -32005}})
+				_ = conn.Write(r.Context(), websocket.MessageText, msg)
+				_, _, _ = conn.Read(r.Context())
+				_, _, _ = conn.Read(r.Context())
+				return
+			}
+			ack, _ := json.Marshal(map[string]any{"id": req.ID, "result": i + 1})
+			if conn.Write(r.Context(), websocket.MessageText, ack) != nil {
+				return
+			}
+		}
+		_, _, _ = conn.Read(r.Context())
+	}))
+	defer srv.Close()
+	e, err := NewEngine(Config{DataDir: t.TempDir(), DevnetRPCURL: srv.URL, HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	e.cacheMu.Lock()
+	e.globalCache["devnet:test"] = cachedGlobalSnapshot{cluster: "devnet", fetchedAt: 1}
+	e.cacheMu.Unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancel()
+	e.StartWSWatcher(ctx, "devnet")
+	select {
+	case <-ctx.Done():
+		t.Fatalf("no recovery wake after %d connections", connections.Load())
+	case <-e.keeperWakeCh:
+		e.cacheMu.RLock()
+		defer e.cacheMu.RUnlock()
+		if connections.Load() != 2 || e.globalCache["devnet:test"].fetchedAt != 0 || e.wsHealthyUntil["devnet"] <= time.Now().Unix() {
+			t.Fatal("bad reconnect state")
+		}
+	}
 }

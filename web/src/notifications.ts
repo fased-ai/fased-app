@@ -477,6 +477,9 @@ export function resolveEffectiveNotificationStyle(
   >,
   enginePref: EngineNotificationPref,
 ): NotificationStyle {
+  if (input.styleOverride === "toast") {
+    return "toast";
+  }
   const baseStyle = input.styleOverride ?? enginePref.style;
   if (baseStyle === "off" || baseStyle === "inbox") {
     return baseStyle;

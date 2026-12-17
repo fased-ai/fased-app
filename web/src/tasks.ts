@@ -47,6 +47,9 @@ export type TaskAttachments = {
   personaId?: string;
   skillIds?: string[];
   strategyId?: string;
+  miningMode?: "fixed" | "saved";
+  miningWeightsBps?: number[];
+  miningVersion?: number;
   scriptId?: string;
   aiProvider?: string;
   aiModel?: string;
@@ -71,6 +74,9 @@ export type TaskConstraints = {
   expiresAt?: number;
   maxSpendUsd?: number;
   maxSpendLamports?: number;
+  miningMaxRounds?: number;
+  miningBudgetLamports?: number;
+  miningGroupLamports?: number;
   dailyLossCapUsd?: number;
   stopOnReversal?: boolean;
   cooldownSec?: number;
@@ -219,6 +225,7 @@ export type UniversalTask = {
   tainted?: boolean;
   parentTaskId?: string;
   swarmGroupId?: string;
+  miningRounds?: number;
   templateId?: string;
   createdVia: string;
   policyHash: string;
@@ -657,6 +664,54 @@ export async function listAllTaskEdges(
   return res.edges ?? [];
 }
 
+export type MiningTaskGroup = {
+  requestId: string;
+  name: string;
+  strategyId: string;
+  version?: number;
+  weightsBps: number[];
+  scheduleKind: ScheduleKind;
+  intervalSec?: number;
+  totalLamports: number;
+  maxRounds: number;
+  budgetLamports: number;
+  members: {
+    walletId: string;
+    publicKey: string;
+    policyHash: string;
+    lamports: number;
+  }[];
+};
+
+export async function createMiningTaskGroup(
+  core: AgentV2CoreClient,
+  input: MiningTaskGroup,
+  stepUpToken?: string,
+) {
+  const result = await core.request<{ tasks: UniversalTask[] }>(
+    "tasks/mining-group",
+    "POST",
+    input,
+    undefined,
+    stepUpToken ? { "X-Fased-Step-Up": stepUpToken } : undefined,
+  );
+  if (
+    result.tasks?.length !== input.members.length ||
+    result.tasks.some(
+      (t, i) =>
+        t.swarmGroupId !== "mine_" + input.requestId ||
+        t.executionBinding.walletHandle !==
+          "@wallet:" + input.members[i].walletId ||
+        t.constraints.maxSpendLamports !== input.members[i].lamports ||
+        t.constraints.miningGroupLamports !== input.totalLamports ||
+        t.constraints.miningMaxRounds !== input.maxRounds ||
+        t.constraints.miningBudgetLamports !== input.budgetLamports,
+    )
+  )
+    throw Error("Check the saved wallet tasks before retrying.");
+  return result.tasks;
+}
+
 export async function createUniversalTask(
   core: AgentV2CoreClient,
   input: Partial<UniversalTask>,
@@ -811,11 +866,12 @@ export async function requestTaskStepUpToken(
   core: AgentV2CoreClient,
   password: string,
   targetId: string,
+  bindingDigest?: string,
 ): Promise<string> {
   const res = await core.request<{ stepUpToken: string }>(
     "auth/step-up",
     "POST",
-    { password, action: "task-activate", walletId: targetId },
+    { password, action: "task-activate", walletId: targetId, bindingDigest },
   );
   return res.stepUpToken;
 }
@@ -1236,6 +1292,7 @@ export async function rejectTaskRevision(
 }
 
 export type TaskPulse = {
+  run?: TaskRun;
   taskId: string;
   taskName: string;
   goalDomain: GoalDomain;

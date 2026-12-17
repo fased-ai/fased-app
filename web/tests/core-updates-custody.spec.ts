@@ -266,6 +266,8 @@ test("Deferred Mining preserves existing links and disabled authority across cor
   page,
   isMobile,
 }) => {
+  await stop();
+  await start(false, "127.0.0.1:0", "local", true, ["--forbid-live-custody"]);
   await page.goto(url);
   const claim = JSON.parse(
     await readFile(join(dir, "claim-code.json"), "utf8"),
@@ -317,7 +319,7 @@ test("Deferred Mining preserves existing links and disabled authority across cor
   expect(external).toEqual([]);
   expect(mutations).toEqual([]);
   await stop();
-  await start();
+  await start(false, "127.0.0.1:0", "local", true, ["--forbid-live-custody"]);
   await page.goto(`${url}/#terminals/loss`);
   await revealControl(
     page,

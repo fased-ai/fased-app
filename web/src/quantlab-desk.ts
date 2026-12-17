@@ -56,6 +56,7 @@ export type ScriptSignalMarker = {
 };
 
 export type EvalIndicatorRequest = {
+  chartBars?: import("./market-data").Candle[];
   scriptId?: string;
   source?: string;
   venue?: string;

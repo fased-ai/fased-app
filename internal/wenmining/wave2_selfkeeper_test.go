@@ -85,9 +85,9 @@ func TestSelfKeeperEnforcesSessionModeAndApprovalMode(t *testing.T) {
 		Cluster:     "devnet",
 		StrategyID:  "center",
 		Mode:        "manual",
-		PerRoundSOL: 0.02,
+		PerRoundSOL: 0.20,
 		RoundsCount: 2,
-		DepositSOL:  0.04,
+		DepositSOL:  0.40,
 	})
 	if err != nil {
 		t.Fatalf("CreateSession(manual): %v", err)
@@ -115,9 +115,9 @@ func TestSelfKeeperEnforcesSessionModeAndApprovalMode(t *testing.T) {
 		Cluster:     "devnet",
 		StrategyID:  "center",
 		Mode:        "bounded_auto",
-		PerRoundSOL: 0.02,
+		PerRoundSOL: 0.20,
 		RoundsCount: 2,
-		DepositSOL:  0.04,
+		DepositSOL:  0.40,
 	})
 	if err != nil {
 		t.Fatalf("CreateSession(bounded_auto): %v", err)
@@ -210,9 +210,9 @@ func TestSelfKeeperStopOnReversalStopsDirectionalSession(t *testing.T) {
 		Cluster:        "devnet",
 		StrategyID:     "custom",
 		Mode:           "auto",
-		PerRoundSOL:    0.02,
+		PerRoundSOL:    0.10,
 		RoundsCount:    3,
-		DepositSOL:     0.06,
+		DepositSOL:     0.30,
 		StopOnReversal: true,
 		Curve:          WeightsBpsToCurve([5]int{0, 0, 1000, 5000, 4000}),
 	})
@@ -252,5 +252,69 @@ ON CONFLICT(round_slot) DO UPDATE SET winning_range = 0, code = 'A', move_bps = 
 	list, _ = eng.ListSessionsForWallet(ctx, w.ID)
 	if list[0].Status != "stopped" || !strings.Contains(list[0].LastDecision, "reversal guard") || list[0].RoundsPlayed != 1 {
 		t.Fatalf("expected directional session stopped by reversal guard after round 1, got %+v", list[0])
+	}
+}
+
+func TestPasswordlessWalletPolicyAndRevocation(t *testing.T) {
+	now := time.Unix(1_796_066_400-120, 0)
+	ctx, cs, eng, w := setupWave2Harness(t, func() time.Time { return now })
+	slot := eng.CurrentRound(ctx, "devnet").RoundSlot
+	if slot == 0 {
+		t.Fatal("missing fixture slot")
+	}
+	base := SessionRecord{WalletID: w.ID, Cluster: "devnet", StrategyID: "wide", Mode: "bounded_auto", RoundsCount: 1, SelectedSlots: []uint64{slot}, PerRoundSOL: 0.06, DepositSOL: 0.06, SessionPolicyHash: w.Policy.PolicyHash}
+	if _, err := eng.CreateSession(ctx, base); err == nil {
+		t.Fatal("existing bounded auto wallet implicitly opted in")
+	}
+	pol := w.Policy
+	m := *pol.Mining
+	m.AllowPasswordlessSessions = true
+	pol.Mining = &m
+	if custody.IsPolicyTighterOrEqual(w.Policy, pol) {
+		t.Fatal("grant must require owner confirmation")
+	}
+	updated, err := cs.UpdatePolicy(ctx, w.ID, pol, true, w.Policy.PolicyHash, "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base.SessionPolicyHash = updated.Policy.PolicyHash
+	for name, mutate := range map[string]func(*SessionRecord){
+		"stale":             func(r *SessionRecord) { r.SessionPolicyHash = w.Policy.PolicyHash },
+		"wallet":            func(r *SessionRecord) { r.WalletID = "another" },
+		"mainnet":           func(r *SessionRecord) { r.Cluster = "mainnet-beta" },
+		"over limit":        func(r *SessionRecord) { r.PerRoundSOL = 0.51; r.DepositSOL = 0.51 },
+		"no fee room":       func(r *SessionRecord) { r.PerRoundSOL = 0.5; r.DepositSOL = 0.5 },
+		"missing slots":     func(r *SessionRecord) { r.SelectedSlots = nil },
+		"duplicate":         func(r *SessionRecord) { r.SelectedSlots = []uint64{slot, slot}; r.RoundsCount = 2 },
+		"strategy mismatch": func(r *SessionRecord) { r.Curve = CurveFromBuckets(BuiltInPresetWeights["center"]) },
+		"dynamic":           func(r *SessionRecord) { r.Pipeline = &PipelineSpec{} },
+	} {
+		invalid := base
+		mutate(&invalid)
+		if _, err := eng.CreateSession(ctx, invalid); err == nil {
+			t.Fatalf("%s accepted", name)
+		}
+	}
+	now = now.Add(55 * time.Second)
+	if _, err := eng.CreateSession(ctx, base); err == nil {
+		t.Fatal("accepted current round at the keeper cutoff")
+	}
+	now = now.Add(-55 * time.Second)
+	rec, err := eng.CreateSession(ctx, base)
+	if err != nil || rec.SessionPolicyHash != updated.Policy.PolicyHash {
+		t.Fatalf("create policy session: %v", err)
+	}
+	if _, err := eng.CreateSession(ctx, base); err == nil {
+		t.Fatal("accepted duplicate")
+	}
+	if _, err := cs.UpdatePolicy(ctx, w.ID, w.Policy, true, updated.Policy.PolicyHash, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.TriggerSelfKeeperSweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sessions, err := eng.ListSessionsForWallet(ctx, w.ID)
+	if err != nil || len(sessions) != 1 || sessions[0].Status != "stopped" || sessions[0].RoundsPlayed != 0 {
+		t.Fatalf("revoked session dispatched: %+v %v", sessions, err)
 	}
 }

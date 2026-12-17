@@ -187,6 +187,18 @@ func TestOracleClientFetchInfoAndVerifiedQuorum(t *testing.T) {
 	if finErr != nil || finClique != nil {
 		t.Fatalf("expected nil, nil on already-finalized window with warm cache, got clique=%+v err=%v", finClique, finErr)
 	}
+	// History inspects every recorder even with a warm quorum or missing close.
+	rows := oc.inspectWindows(t.Context(), progK, ledgerK, pubs, eps, 900)
+	for i, want := range []string{"valid", "valid", "unverified", "unavailable", "unavailable", "unavailable"} {
+		if rows[i].Status != want || rows[i].Phase != uint8(i/3) || rows[i].Recorder != uint8(i%3) || (rows[i].MedianP2 != 0) != (want == "valid") {
+			t.Fatalf("historical report %d: %+v", i, rows[i])
+		}
+	}
+	swapped := []string{eps[1], eps[0], eps[2]}
+	if bad := oc.inspectWindows(t.Context(), progK, ledgerK, pubs, swapped, 900); bad[0].Status == "valid" || bad[1].Status == "valid" {
+		t.Fatal("recorder index changed")
+	}
+
 }
 
 func TestOracleClientRejectsUnsyncedClockWideBoundAndIndexMismatch(t *testing.T) {

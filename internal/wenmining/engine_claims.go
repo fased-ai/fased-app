@@ -392,7 +392,21 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 	alreadyClaimed := make([]localCommitRow, 0)
 	cachedBootstrap := make([]localCachedBootstrap, 0)
 	pendingRPC := make([]localCommitRow, 0, len(locals))
+	var recovered map[nonceGroup]bool
 	for _, r := range locals {
+		// Keep historical repair away from the keeper's time-sensitive reveal window.
+		if snap.EndsAt-nowSec <= 90 {
+			break
+		}
+		if r.revealed && r.solClaimed && r.satClaimed && !r.nonceClose && r.nonce > 0 && r.slot+1 < snap.RoundSlot {
+			recovered = e.reconcileSettledNonces(ctx, bind, cleanWalletID, pub, snap.RoundSlot, nowSec)
+			break
+		}
+	}
+	for _, r := range locals {
+		if recovered[nonceGroup{r.slot, r.nonce / 64}] && r.revealed && r.solClaimed && r.satClaimed && r.nonce > 0 {
+			r.nonceClose = true
+		}
 		if (r.solClaimed && r.satClaimed && r.btcClaimed && r.nonceClose) || hasTombstone(r.slot) {
 			alreadyClaimed = append(alreadyClaimed, r)
 			continue
@@ -688,7 +702,7 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 			if rk, dErr := onchain.DecodeWENMiningRound(raw); dErr == nil {
 				roundsBySlot[slot] = rk
 			}
-		} else if !rpcFailed && snap.RoundSlot > 2 && slot+2 < snap.RoundSlot {
+		} else if !ok && !rpcFailed && snap.RoundSlot > 2 && slot+2 < snap.RoundSlot {
 			reclaimedSlots = append(reclaimedSlots, slot)
 		}
 	}
@@ -701,6 +715,19 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 			e.nilSlotTombstones[tombPrefix+strconv.FormatUint(slot, 10)] = true
 		}
 		e.cacheMu.Unlock()
+	}
+	// Apply newly retired slots on the cold read too, so a second read
+	// cannot turn absent accounts into apparent claims.
+	if len(reclaimedSlots) > 0 {
+		retired := make(map[uint64]bool, len(reclaimedSlots))
+		for _, slot := range reclaimedSlots {
+			retired[slot] = true
+		}
+		for _, r := range pendingRPC {
+			if retired[r.slot] {
+				alreadyClaimed = append(alreadyClaimed, r)
+			}
+		}
 	}
 	sessionRefSet := make(map[uint64]string)
 	for pk, addr := range pageSet {
@@ -761,7 +788,7 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 		}
 		byRowClaim := make(map[string]realizedClaimTotals)
 		bySlotClaim := make(map[uint64]realizedClaimTotals)
-		cQuery := `SELECT round_slot, shard_id, page, entry_row, sol_escape, kind, amount_sol, amount_sat, amount_btc FROM mining_entries WHERE cluster = ? AND kind IN ('claim_sol', 'claim_sat', 'claim_btc') AND COALESCE(status, '') != 'failed'`
+		cQuery := `SELECT round_slot, shard_id, page, entry_row, sol_escape, kind, amount_sol, amount_sat, amount_btc FROM mining_entries WHERE cluster = ? AND kind IN ('claim_sol', 'claim_sat', 'claim_btc') AND status = 'confirmed'`
 		cArgs := []any{c}
 		if clean := strings.TrimSpace(walletID); clean != "" {
 			cQuery += ` AND wallet_id = ?`
@@ -807,10 +834,8 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 			_ = cRows.Close()
 		}
 		slotCommitCount := make(map[uint64]int)
-		slotCommitSum := make(map[uint64]float64)
 		for _, r := range locals {
 			slotCommitCount[r.slot]++
-			slotCommitSum[r.slot] += r.amountSOL
 		}
 		// Only fetch Miners[] JSON for the sparse subset of slots lacking local claim rows.
 		var fallbackSlots []uint64
@@ -818,6 +843,11 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 			fallbackSeen := make(map[uint64]struct{})
 			for _, r := range alreadyClaimed {
 				rowKey := fmt.Sprintf("%d:%d:%d:%d", r.slot, r.shardID, r.page, r.entryRow)
+				// A miner total is a per-entry amount only for single-entry rounds.
+				// Multiple entries use the bound wallet archive in Portfolio instead.
+				if slotCommitCount[r.slot] != 1 {
+					continue
+				}
 				rc, hasRow := byRowClaim[rowKey]
 				if !hasRow && slotCommitCount[r.slot] <= 1 {
 					if sc, ok := bySlotClaim[r.slot]; ok {
@@ -854,21 +884,15 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 			escLamps := rc.escapeLamports
 			if sr, hasSet := settledBySlot[r.slot]; hasSet && pub != "" && (solLamps == 0 && satAwarded == 0 && btcAwarded == 0 && escLamps == 0) {
 				for _, m := range sr.Miners {
-					if m.Address == pub {
-						share := 1.0
-						if r.amountSOL > 0 && m.CommittedSOL > 0 {
-							share = min(1.0, r.amountSOL/m.CommittedSOL)
-						} else if slotCommitCount[r.slot] > 1 && slotCommitSum[r.slot] > 0 && r.amountSOL > 0 {
-							share = r.amountSOL / slotCommitSum[r.slot]
-						}
+					if m.Address == pub && m.Entries == 1 && slotCommitCount[r.slot] == 1 && math.Round(r.amountSOL*1e9) == math.Round(m.CommittedSOL*1e9) {
 						if m.ReturnedSOL > 0 {
-							solLamps = uint64(math.Round(m.ReturnedSOL * share * 1e9))
+							solLamps = uint64(math.Round(m.ReturnedSOL * 1e9))
 						}
 						if m.EarnedSAT > 0 {
-							satAwarded = uint64(math.Round(m.EarnedSAT * share * 1e9))
+							satAwarded = uint64(math.Round(m.EarnedSAT * 1e9))
 						}
 						if m.EarnedBTC > 0 {
-							btcAwarded = uint64(math.Round(m.EarnedBTC * share * 1e8))
+							btcAwarded = uint64(math.Round(m.EarnedBTC * 1e8))
 						}
 						break
 					}
@@ -879,6 +903,7 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 				satClaimedAtoms = satAwarded
 			}
 			allOut = append(allOut, ClaimableRoundItem{
+				HistoryOnly:       true,
 				RoundSlot:         r.slot,
 				ShardID:           r.shardID,
 				Page:              r.page,
@@ -1093,7 +1118,7 @@ WHERE kind = 'commit' AND cluster = ? AND wallet_id = ? AND round_slot = ? AND s
 			PartialDualEscape: partialDualEscape && entryWeight.Sign() > 0,
 			EscapeSolLamports: unclaimedEscapeSol,
 			Revealed:          matched.Selection != nil,
-			NonceClosed:       r.nonceClose,
+			NonceClosed:       nonceDone,
 			Exact:             matched.Exact,
 			WinningRange:      winPtr,
 			IsBootstrap:       rk.OriginalPhase == 0,
@@ -1135,6 +1160,30 @@ WHERE kind = 'commit' AND cluster = ? AND wallet_id = ? AND round_slot = ? AND s
 		}
 	}
 	return allOut, claimableOut, nil
+}
+
+// A BTC claim may credit SOL, BTC or both. Bind the read to the signed
+// claim and the paying wallet before using either balance change.
+func confirmedBTCPayout(bind clusterBinding, req ClaimRequest, sig string, d custody.TxBalanceDeltas) (lamports, atoms uint64) {
+	if !d.Confirmed || d.Err != "" || d.Slot == 0 || !d.OwnerFeePayer || sig == "" || d.Signature != sig {
+		return 0, 0
+	}
+	if bind.BTCMint != "" && (!req.SolEscape || req.PartialDualEscape) {
+		if amount := d.TokenDeltasByMint[bind.BTCMint]; amount > 0 {
+			atoms = uint64(amount)
+		}
+	}
+	if (!req.SolEscape && !req.PartialDualEscape) || (!req.PartialDualEscape && d.ATARentLamports != 0) {
+		return 0, atoms
+	}
+	round, err := onchain.WENMiningRoundPDA(bind.ProgramID, bind.LedgerID, req.RoundSlot)
+	if err == nil && round == d.SoleSOLSource {
+		gross := d.SolDeltaLamports + int64(d.FeeLamports) + int64(d.ATARentLamports)
+		if gross > 0 {
+			lamports = uint64(gross)
+		}
+	}
+	return lamports, atoms
 }
 
 // SubmitClaim prepares and executes an WEN mining SOL, SAT, or cbBTC claim transaction via Custody V2.
@@ -1194,7 +1243,7 @@ func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.Wal
 	if strings.TrimSpace(req.ReviewID) != "" {
 		rev, err = e.custody.GetReview(ctx, req.WalletID, strings.TrimSpace(req.ReviewID))
 	} else {
-		rev, err = e.custody.PrepareReview(ctx, custody.PrepareReviewRequest{
+		rev, err = e.custody.PrepareReview(custody.WithMiningRPC(ctx, e.miningRPCGate), custody.PrepareReviewRequest{
 			WalletID:    req.WalletID,
 			Operation:   op,
 			IsBotOrAuto: req.Autonomous,
@@ -1227,7 +1276,7 @@ func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.Wal
 		return rev, nil, execErr
 	}
 	if !e.fixture && entry.State == custody.LedgerBroadcast {
-		if rec, rErr := e.custody.ReconcileLedgerEntry(ctx, req.WalletID, entry.ID); rErr == nil {
+		if rec, rErr := e.custody.ReconcileLedgerEntry(custody.WithMiningRPC(ctx, e.miningRPCGate), req.WalletID, entry.ID); rErr == nil {
 			entry = rec
 		}
 	}
@@ -1287,15 +1336,19 @@ func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.Wal
 				partiallyVestedRows[it.EntryRow] = true
 			}
 		case "claim_btc":
-			claimedBtc += float64(it.BtcAtoms) / 1e8
-			claimedSol += float64(it.EscapeSolLamports) / 1e9
+			if e.fixture {
+				claimedBtc += float64(it.BtcAtoms) / 1e8
+				claimedSol += float64(it.EscapeSolLamports) / 1e9
+			}
 		}
 	}
+	// Principal and vested WENSAT are fixed per row. BTC uses cumulative
+	// weights and a SOL fallback floors the batch once, not once per row.
+	// Never treat the preview of either as a receipt.
 	hasComputedPayout := matchedMask == rowsMask && ((kind == "claim_sol" && claimedSol > 0) ||
-		(kind == "claim_sat" && claimedSat > 0) ||
-		(kind == "claim_btc" && (claimedBtc > 0 || ((req.SolEscape || req.PartialDualEscape) && claimedSol > 0))))
-	// Only pay 10-credit getTransaction when preClaimItems did not already supply exact on-chain Page payouts.
-	// Custody ReconcileLedgerEntry has already checked getSignatureStatuses status.Err != nil above.
+		(kind == "claim_sat" && claimedSat > 0))
+	var fallbackOwner string
+	var paidFallback uint64
 	if !hasComputedPayout && !e.fixture && entry.State == custody.LedgerConfirmed && entry.TxSignature != "" {
 		ownerPub := e.resolveWalletPublicKey(ctx, req.WalletID)
 		if ownerPub != "" {
@@ -1319,17 +1372,11 @@ func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.Wal
 					}
 				}
 				if kind == "claim_btc" {
-					if bind.BTCMint != "" {
-						if btcDelta := deltas.TokenDeltasByMint[bind.BTCMint]; btcDelta > 0 {
-							claimedBtc = float64(btcDelta) / 1e8
-						}
-					}
-					if req.SolEscape || req.PartialDualEscape {
-						grossSolLamports := deltas.SolDeltaLamports + int64(deltas.FeeLamports) + int64(deltas.ATARentLamports)
-						if grossSolLamports > 0 {
-							claimedSol = float64(grossSolLamports) / 1e9
-						}
-					}
+					var paidAtoms uint64
+					paidFallback, paidAtoms = confirmedBTCPayout(bind, req, entry.TxSignature, deltas)
+					fallbackOwner = ownerPub
+					claimedSol = float64(paidFallback) / 1e9
+					claimedBtc = float64(paidAtoms) / 1e8
 				}
 			}
 		}
@@ -1351,6 +1398,11 @@ func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.Wal
 		}
 	}
 	e.recordEntry(ctx, req.WalletID, c, req.RoundSlot, req.ShardID, req.Page, req.EntryRow, 0, false, req.SolEscape, kind, nil, "", claimedSol, claimedSat, claimedBtc, "", entry.TxSignature, entry.State)
+	if paidFallback > 0 && req.SolEscape && !req.PartialDualEscape {
+		// The transaction has already succeeded. Missing settlement evidence
+		// must never cause the keeper to resubmit it.
+		_ = e.archiveSettlements(ctx, c, bind, req.WalletID, fallbackOwner, fallbackReceipt{req.RoundSlot, entry.TxSignature, paidFallback})
+	}
 	e.advanceClusterSlotFloorFromObserved(c)
 	if !req.skipCacheInvalidate {
 		e.invalidateRPCCacheScoped(c, req.WalletID, !req.Autonomous)
@@ -1374,7 +1426,7 @@ func (e *Engine) SubmitCloseNonce(ctx context.Context, req CloseNonceRequest) (c
 	if strings.TrimSpace(req.ReviewID) != "" {
 		rev, err = e.custody.GetReview(ctx, req.WalletID, strings.TrimSpace(req.ReviewID))
 	} else {
-		rev, err = e.custody.PrepareReview(ctx, custody.PrepareReviewRequest{
+		rev, err = e.custody.PrepareReview(custody.WithMiningRPC(ctx, e.miningRPCGate), custody.PrepareReviewRequest{
 			WalletID:    req.WalletID,
 			Operation:   custody.MiningOpCloseNonce,
 			IsBotOrAuto: req.Autonomous,
@@ -1399,7 +1451,7 @@ func (e *Engine) SubmitCloseNonce(ctx context.Context, req CloseNonceRequest) (c
 		return rev, nil, execErr
 	}
 	if !e.fixture && entry.State == custody.LedgerBroadcast {
-		if rec, rErr := e.custody.ReconcileLedgerEntry(ctx, req.WalletID, entry.ID); rErr == nil {
+		if rec, rErr := e.custody.ReconcileLedgerEntry(custody.WithMiningRPC(ctx, e.miningRPCGate), req.WalletID, entry.ID); rErr == nil {
 			entry = rec
 		}
 	}
@@ -1434,7 +1486,7 @@ func (e *Engine) SubmitFallbackSettle(ctx context.Context, req FallbackSettleReq
 	if e.custody == nil {
 		return custody.WalletReview{}, nil, errors.New("custody backend unavailable")
 	}
-	rev, err := e.custody.PrepareReview(ctx, custody.PrepareReviewRequest{
+	rev, err := e.custody.PrepareReview(custody.WithMiningRPC(ctx, e.miningRPCGate), custody.PrepareReviewRequest{
 		WalletID:    req.WalletID,
 		Operation:   custody.MiningOpFallbackSettle,
 		IsBotOrAuto: req.Autonomous,
@@ -1472,7 +1524,7 @@ func (e *Engine) SubmitOracleReports(ctx context.Context, req OracleSubmitReques
 	if e.custody == nil {
 		return custody.WalletReview{}, nil, errors.New("custody backend unavailable")
 	}
-	rev, err := e.custody.PrepareReview(ctx, custody.PrepareReviewRequest{
+	rev, err := e.custody.PrepareReview(custody.WithMiningRPC(ctx, e.miningRPCGate), custody.PrepareReviewRequest{
 		WalletID:    req.WalletID,
 		Operation:   custody.MiningOpSubmitPriceWindow,
 		IsBotOrAuto: req.Autonomous,
@@ -1506,7 +1558,7 @@ func (e *Engine) SubmitOpenRound(ctx context.Context, req OpenRoundRequest) (cus
 	if e.custody == nil {
 		return custody.WalletReview{}, nil, errors.New("custody backend unavailable")
 	}
-	rev, err := e.custody.PrepareReview(ctx, custody.PrepareReviewRequest{
+	rev, err := e.custody.PrepareReview(custody.WithMiningRPC(ctx, e.miningRPCGate), custody.PrepareReviewRequest{
 		WalletID:    req.WalletID,
 		Operation:   custody.MiningOpOpenRound,
 		IsBotOrAuto: req.Autonomous,
@@ -1542,7 +1594,7 @@ func (e *Engine) SubmitReclaimRent(ctx context.Context, req ReclaimRentRequest) 
 	if e.custody == nil {
 		return custody.WalletReview{}, nil, errors.New("custody backend unavailable")
 	}
-	rev, err := e.custody.PrepareReview(ctx, custody.PrepareReviewRequest{
+	rev, err := e.custody.PrepareReview(custody.WithMiningRPC(ctx, e.miningRPCGate), custody.PrepareReviewRequest{
 		WalletID:    req.WalletID,
 		Operation:   custody.MiningOpReclaimRent,
 		IsBotOrAuto: req.Autonomous,
@@ -1585,7 +1637,7 @@ func (e *Engine) SubmitReclaimLp(ctx context.Context, req ClaimRequest) (custody
 	if strings.TrimSpace(req.ReviewID) != "" {
 		rev, err = e.custody.GetReview(ctx, req.WalletID, strings.TrimSpace(req.ReviewID))
 	} else {
-		rev, err = e.custody.PrepareReview(ctx, custody.PrepareReviewRequest{
+		rev, err = e.custody.PrepareReview(custody.WithMiningRPC(ctx, e.miningRPCGate), custody.PrepareReviewRequest{
 			WalletID:    req.WalletID,
 			Operation:   custody.MiningOpReclaimLp,
 			IsBotOrAuto: req.Autonomous,
@@ -1877,7 +1929,7 @@ func (e *Engine) submitStakingOpWithAuth(ctx context.Context, req StakeActionReq
 	if strings.TrimSpace(req.ReviewID) != "" {
 		rev, err = e.custody.GetReview(ctx, req.WalletID, strings.TrimSpace(req.ReviewID))
 	} else {
-		rev, err = e.custody.PrepareReview(ctx, custody.PrepareReviewRequest{
+		rev, err = e.custody.PrepareReview(custody.WithMiningRPC(ctx, e.miningRPCGate), custody.PrepareReviewRequest{
 			WalletID:    req.WalletID,
 			Operation:   op,
 			IsBotOrAuto: autonomous,

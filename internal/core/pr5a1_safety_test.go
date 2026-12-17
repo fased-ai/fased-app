@@ -54,7 +54,7 @@ func TestPR5A1HLSizeRoundingTriggerAnchorAndPolicy(t *testing.T) {
 	// SpotOnly denies HL 1x perp ("BTC") while allowing spot pair ("HYPE/USDC").
 	spotRec := venueAccountRecord{
 		VenueAccountPublic: VenueAccountPublic{
-			ID: "ven_spot", Name: "HL Spot", AccountType: "hyperliquid_api", Venue: marketdata.VenueHyperliquid,
+			ID: "ven_spot", Network: "testnet", Name: "HL Spot", AccountType: "hyperliquid_api", Venue: marketdata.VenueHyperliquid,
 			Policy: VenueAccountPolicy{SpotOnly: true, MaxOrderUSD: 5000, MaxDailyVolumeUSD: 1000, MaxDailyLossUSD: 100},
 		},
 	}

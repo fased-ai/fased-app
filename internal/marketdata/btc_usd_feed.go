@@ -910,7 +910,7 @@ func (f *BTCUSDFeed) handleKrakenTickerFrame(raw []byte) {
 		}
 		tsMs := parseKrakenTimestampMs(r.Timestamp, nowMs)
 		if tsMs > nowMs+1000 {
-			tsMs = nowMs
+			continue
 		}
 		var vol, chg, hi, lo *float64
 		if isFinitePositive(r.Volume) {
@@ -1151,8 +1151,7 @@ func (f *BTCUSDFeed) handleCoinbaseTickerFrame(raw []byte) {
 func (f *BTCUSDFeed) pollRESTFallbackTicker(ctx context.Context) {
 	reqCtx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
 	defer cancel()
-	if in, err := f.fetchCoinbaseRESTTicker(reqCtx); err == nil {
-		f.ingestTick(in)
+	if in, err := f.fetchCoinbaseRESTTicker(reqCtx); err == nil && f.ingestTick(in) {
 		return
 	}
 	reqCtx2, cancel2 := context.WithTimeout(ctx, 3500*time.Millisecond)
@@ -1396,7 +1395,10 @@ func (f *BTCUSDFeed) flushDirtyBars(ctx context.Context) {
 
 func (f *BTCUSDFeed) ingestTick(in usdTickInput) bool {
 	mid := in.price
-	if isFinitePositive(in.bid) && isFinitePositive(in.ask) && in.ask >= in.bid {
+	if in.bid != 0 || in.ask != 0 {
+		if _, err := MidpointFromBidAskP2(in.bid, in.ask); err != nil {
+			return false
+		}
 		mid = (in.bid + in.ask) / 2
 	}
 	if !isFinitePositive(mid) {
@@ -1404,12 +1406,26 @@ func (f *BTCUSDFeed) ingestTick(in usdTickInput) bool {
 	}
 	nowMs := f.now().UTC().UnixMilli()
 	tsMs := in.tsMs
-	if tsMs <= 0 || tsMs > nowMs+1000 {
+	// A delayed response must not restart the freshness clock or take back
+	// the primary feed. Kraken ticker frames can omit the exchange timestamp.
+	if tsMs <= 0 {
 		tsMs = nowMs
 	}
+	freshness := f.cfg.WSFreshnessWindow
+	if strings.HasSuffix(in.feed, "-rest") {
+		freshness = f.cfg.RESTFreshnessWin
+	}
+	if tsMs > nowMs+1000 || nowMs-tsMs > freshness.Milliseconds() {
+		return false
+	}
+	tsMs = min(tsMs, nowMs)
 	tsSec := tsMs / 1000
 
 	f.mu.Lock()
+	if tsMs < f.quoteAtMs {
+		f.mu.Unlock()
+		return false
+	}
 	// If primary Kraken WS is fresh, ignore stale fallback ticks from Coinbase/REST.
 	if in.feed != VenueKraken && f.krakenConnected && f.krakenLastTickMs > 0 && (nowMs-f.krakenLastTickMs) <= f.cfg.FailoverSilence.Milliseconds() {
 		f.mu.Unlock()
@@ -1430,9 +1446,9 @@ func (f *BTCUSDFeed) ingestTick(in usdTickInput) bool {
 	}
 
 	if in.feed == VenueKraken {
-		f.krakenLastTickMs = nowMs
+		f.krakenLastTickMs = tsMs
 	} else if in.feed == VenueCoinbase {
-		f.coinbaseLastTick = nowMs
+		f.coinbaseLastTick = tsMs
 	}
 
 	f.activeFeed = in.feed
@@ -1443,7 +1459,7 @@ func (f *BTCUSDFeed) ingestTick(in usdTickInput) bool {
 	if isFinitePositive(in.ask) {
 		f.ask = in.ask
 	}
-	f.quoteAtMs = nowMs
+	f.quoteAtMs = tsMs
 	if in.chg24hPct != nil {
 		cp := *in.chg24hPct
 		f.change24hPct = &cp
@@ -1807,9 +1823,7 @@ func (f *BTCUSDFeed) fetchCoinbaseRESTTicker(ctx context.Context) (usdTickInput,
 	}
 	nowMs := f.now().UTC().UnixMilli()
 	tsMs := parseKrakenTimestampMs(msg.Time, nowMs)
-	if tsMs > nowMs+1000 {
-		tsMs = nowMs
-	}
+
 	return usdTickInput{
 		feed:   "coinbase-rest",
 		bid:    bid,

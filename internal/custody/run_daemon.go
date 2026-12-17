@@ -39,7 +39,7 @@ func RunDaemon(args []string, defaultDataDir string, out, errOut io.Writer) erro
 	ownerBootstrapTokenFile := flags.String("owner-bootstrap-token-file", "", "optional 0600 one-time bootstrap token file permitting initial owner enrollment over app.sock while unenrolled")
 	minOwnerPassword := flags.Int("min-owner-password", ownerMinPassChars, "minimum owner password length (6..8 allowed in single-UID local mode; multi-UID remote always enforces 8)")
 	allowLoopbackRPC := flags.Bool("allow-loopback-rpc", false, "allow loopback http://127.0.0.1 RPC endpoints for localnet development")
-	allowMainnetCustody := flags.Bool("allow-mainnet-custody", false, "explicitly unlock non-WEN Mainnet native custody signing inside fased-signer")
+	allowMainnetCustody := flags.Bool("allow-mainnet-custody", true, "enable non-WEN Mainnet native custody signing inside fased-signer (default true; override with --forbid-mainnet-custody)")
 	forbidMainnetCustody := flags.Bool("forbid-mainnet-custody", false, "hard-lock non-WEN Mainnet native custody signing off inside fased-signer (overrides vault toggle)")
 	fixtureRPC := flags.Bool("fixture-rpc", false, "development-only fixture RPC mode for isolated local testing")
 	parentPID := flags.Int("parent-pid", 0, "optional supervising parent PID; daemon exits cleanly if parent terminates")
@@ -128,7 +128,7 @@ func RunDaemon(args []string, defaultDataDir string, out, errOut io.Writer) erro
 		OwnerBootstrapTokenFile: strings.TrimSpace(*ownerBootstrapTokenFile),
 		MinOwnerPassChars:       effectiveMinOwnerPass,
 		AllowLoopbackRPC:        *allowLoopbackRPC,
-		AllowMainnetCustody:     *allowMainnetCustody,
+		AllowMainnetCustody:     *allowMainnetCustody && !*forbidMainnetCustody && !*fixtureRPC,
 		ForbidMainnetCustody:    *forbidMainnetCustody,
 		FixtureMode:             *fixtureRPC,
 		FastKDF:                 *fixtureRPC,
@@ -138,6 +138,14 @@ func RunDaemon(args []string, defaultDataDir string, out, errOut io.Writer) erro
 		return err
 	}
 	defer svc.Close()
+
+	if !*fixtureRPC {
+		if err := svc.UpgradeLegacyUnconfiguredWallets(context.Background()); err != nil {
+			// Keep recovery and reveal services available. The transaction
+			// rolled back and no wallet received additional permissions.
+			_, _ = io.WriteString(errOut, "Mining network initialization failed. Existing wallet policies are unchanged.\n")
+		}
+	}
 
 	if tokFile := strings.TrimSpace(*ownerBootstrapTokenFile); tokFile != "" {
 		if has, hErr := svc.HasOwnerAuth(context.Background()); hErr == nil && has {

@@ -535,3 +535,58 @@ func TestMacroBlackoutRiskGateSkipsTradingTask(t *testing.T) {
 		t.Fatalf("expected normal execution after blackout cleared, got run=%+v domainCalls=%d err=%v", run2, domainCalls, err)
 	}
 }
+
+func TestActiveMiningTasksBeyondRecentWindow(t *testing.T) {
+	eng, err := NewEngine(Config{DataDir: t.TempDir(), Now: time.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	ctx := t.Context()
+	store := eng.Store()
+	for _, id := range []string{"one", "two"} {
+		_, err := eng.InstantiateTemplate(ctx, "tpl-det-band-miner", Task{Name: "Mining " + id, ApprovalPolicy: ApprovalSemiAuto, ExecutionBinding: ExecutionBinding{WalletHandle: "@wallet:" + id}, CreatedVia: "ui"})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.db.ExecContext(ctx, "UPDATE tasks SET status='active', updated_at=1 WHERE goal_domain='mining'"); err != nil {
+		t.Fatal(err)
+	}
+	// Newer drafts fill the dashboard but cannot hide either wallet's work.
+	for i := 0; i < 201; i++ {
+		if _, err := store.CreateTask(ctx, Task{Name: "Draft", GoalDomain: GoalMining, ScheduleKind: ScheduleOnce, ExecMode: ExecStandalone, ApprovalPolicy: ApprovalSemiAuto, ExecutionBinding: ExecutionBinding{WalletHandle: "@wallet:two"}, Status: StatusDraft, CreatedVia: "ui"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recent, err := store.ListTasks(ctx, TaskFilter{GoalDomain: GoalMining, Status: StatusActive, Limit: 200})
+	if err != nil || len(recent) != 2 {
+		t.Fatalf("active mining tasks hidden behind drafts: %d %v", len(recent), err)
+	}
+	active, err := store.ActiveMiningTasks(ctx)
+	if err != nil || len(active) != 2 || active[0].ExecutionBinding.WalletHandle == active[1].ExecutionBinding.WalletHandle {
+		t.Fatalf("lost distinct mining tasks: %d %v", len(active), err)
+	}
+}
+
+func TestMiningAllocationPolicyRoundTrip(t *testing.T) {
+	eng, err := NewEngine(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	s := eng.Store()
+	original, err := s.CreateTask(t.Context(), Task{Name: "Pinned", GoalDomain: GoalMining, ScheduleKind: ScheduleOnce, ExecMode: ExecStandalone, ApprovalPolicy: ApprovalSemiAuto, ExecutionBinding: ExecutionBinding{WalletHandle: "@wallet:one", Cluster: "devnet"}, Attachments: TaskAttachments{StrategyID: "custom", MiningMode: "fixed", MiningWeights: []uint16{0, 1000, 6000, 3000, 0}}, Constraints: TaskConstraints{MaxSpendLamports: 100000000}, Status: StatusDraft, CreatedVia: "ui"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := s.GetTask(t.Context(), original.ID)
+	if err != nil || saved.PolicyHash != ComputeTaskPolicyHash(saved) || len(saved.Attachments.MiningWeights) != 5 || saved.Attachments.MiningWeights[3] != 3000 {
+		t.Fatal("allocation not preserved", err)
+	}
+	saved.Attachments.MiningWeights[1]++
+	saved.Attachments.MiningWeights[3]--
+	if saved.PolicyHash == ComputeTaskPolicyHash(saved) {
+		t.Fatal("allocation not bound to approval")
+	}
+}

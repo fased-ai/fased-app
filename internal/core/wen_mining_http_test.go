@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -25,6 +26,10 @@ func devnetRPCTestTransport() http.RoundTripper {
 		}
 		body := `{"jsonrpc":"2.0","id":1,"result":{"value":[null]}}`
 		switch {
+		case strings.Contains(string(raw), `"getBalance"`):
+			body = `{"jsonrpc":"2.0","id":1,"result":{"value":0}}`
+		case strings.Contains(string(raw), `"getTokenAccountsByOwner"`):
+			body = `{"jsonrpc":"2.0","id":1,"result":{"value":[]}}`
 		case strings.Contains(string(raw), `"getGenesisHash"`):
 			body = `{"jsonrpc":"2.0","id":1,"result":"` + custody.SolanaDevnetGenesis + `"}`
 		case strings.Contains(string(raw), `"getSlot"`):
@@ -84,6 +89,14 @@ func TestWENMiningMiningCoreRoutesAndMainnetGate(t *testing.T) {
 	sessDev := stage4Req(h, http.MethodPost, srv.URL, "/api/v1/mining/sessions", `{"cluster":"devnet","strategyId":"center","mode":"semi_auto","perRoundSol":0.02}`, token, srv.URL, csrf)
 	if sessDev.Code != http.StatusCreated || !strings.Contains(sessDev.Body.String(), `"strategyId":"center"`) {
 		t.Fatalf("expected 201 devnet session, got %d: %s", sessDev.Code, sessDev.Body.String())
+	}
+	activity := stage4Req(h, http.MethodGet, srv.URL, "/api/v1/mining/sessions?cluster=devnet&entrySlot=2438", "", token, "", "")
+	if activity.Code != http.StatusOK || !strings.Contains(activity.Body.String(), `"activity":[]`) {
+		t.Errorf("missing empty wallet activity: %d", activity.Code)
+	}
+	badSlot := stage4Req(h, http.MethodGet, srv.URL, "/api/v1/mining/sessions?cluster=devnet&entrySlot=-1", "", token, "", "")
+	if badSlot.Code != http.StatusBadRequest {
+		t.Errorf("invalid activity slot accepted %d", badSlot.Code)
 	}
 
 	// 4. Candles, protocol-stats, leaderboard, portfolio, staking & saved strategies endpoints.
@@ -164,16 +177,16 @@ func TestGoalMiningStrategiesAndIdempotentSlotGuard(t *testing.T) {
 			Asset:       "solana:native",
 			Symbol:      "SOL",
 			Decimals:    9,
-			MaxPerTxRaw: 50_000_000,
-			MaxDailyRaw: 200_000_000,
+			MaxPerTxRaw: 500_000_000,
+			MaxDailyRaw: 1_000_000_000,
 		},
 		Mining: &custody.MiningPolicy{
 			Cluster:               "devnet",
 			ProgramID:             onchain.WENMiningDevnetProgramID,
 			LedgerID:              onchain.WENMiningDevnetLedgerID,
 			ExpectedELFSHA256:     onchain.WENMiningDevnetELFSHA256,
-			MaxSOLPerRoundLamport: 50_000_000,
-			MaxDailySOLLamports:   200_000_000,
+			MaxSOLPerRoundLamport: 500_000_000,
+			MaxDailySOLLamports:   1_000_000_000,
 			AllowedStrategies:     []string{"wide", "center", "trend-up", "trend-down", "tails"},
 			AutoClaim:             true,
 		},
@@ -182,14 +195,14 @@ func TestGoalMiningStrategiesAndIdempotentSlotGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. yield-sweep executes Self-Keeper sweep cleanly.
+	// A task must not trigger reconciliation for unrelated wallets.
 	yOut, err := s.runTaskDomain(ctx, tasks.Task{
 		ID:          "tsk-yield-1",
 		GoalDomain:  tasks.GoalMining,
 		Attachments: tasks.TaskAttachments{StrategyID: "yield-sweep"},
 	}, tasks.RunInput{TriggerSource: "schedule"})
-	if err != nil || yOut.ActionTaken != "mining_yield_sweep" {
-		t.Fatalf("yield-sweep failed: out=%+v err=%v", yOut, err)
+	if err == nil || !strings.Contains(err.Error(), "explicit mining wallet") {
+		t.Fatalf("unbound sweep accepted: out=%+v err=%v", yOut, err)
 	}
 
 	// 2. det-band adapts regime and idempotent per-slot guard skips duplicate commit on same round slot.
@@ -197,6 +210,7 @@ func TestGoalMiningStrategiesAndIdempotentSlotGuard(t *testing.T) {
 		ID:               "tsk-det-1",
 		GoalDomain:       tasks.GoalMining,
 		ApprovalPolicy:   tasks.ApprovalAuto,
+		Constraints:      tasks.TaskConstraints{MaxSpendLamports: 200_000_000},
 		Attachments:      tasks.TaskAttachments{StrategyID: "det-band"},
 		ExecutionBinding: tasks.ExecutionBinding{Cluster: "devnet", WalletHandle: "@wallet:" + w.ID},
 	}
@@ -209,16 +223,99 @@ func TestGoalMiningStrategiesAndIdempotentSlotGuard(t *testing.T) {
 		t.Fatalf("expected idempotent slot guard on duplicate run, got out=%+v err=%v", d2, err)
 	}
 
+	// A separate task cannot take the same wallet and round.
+	duplicate := detTask
+	duplicate.ID = "second-task"
+	duplicate.Attachments = tasks.TaskAttachments{StrategyID: "wide", MiningMode: "fixed", MiningWeights: []uint16{2000, 2000, 2000, 2000, 2000}}
+	duplicate.Constraints.MaxSpendLamports = 60000000
+	if _, err := s.runTaskDomain(ctx, duplicate, tasks.RunInput{TriggerSource: "schedule"}); err == nil || !strings.Contains(err.Error(), "already has") {
+		t.Fatalf("second task not held: %v", err)
+	}
 	// 3. contrarian-ev selects the +EV bucket (>= 1.15x) from fixture crowd skew.
+	other, err := cust.CreateNativeWallet(ctx, "Second Miner", custody.RoleMining, "https://api.devnet.solana.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = cust.UpdatePolicy(ctx, other.ID, w.Policy, true, other.Policy.PolicyHash, "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
 	cOut, err := s.runTaskDomain(ctx, tasks.Task{
 		ID:               "tsk-ev-1",
 		GoalDomain:       tasks.GoalMining,
 		ApprovalPolicy:   tasks.ApprovalAuto,
+		Constraints:      tasks.TaskConstraints{MaxSpendLamports: 200_000_000},
 		Attachments:      tasks.TaskAttachments{StrategyID: "contrarian-ev"},
-		ExecutionBinding: tasks.ExecutionBinding{Cluster: "devnet", WalletHandle: "@wallet:" + w.ID},
+		ExecutionBinding: tasks.ExecutionBinding{Cluster: "devnet", WalletHandle: "@wallet:" + other.ID},
 	}, tasks.RunInput{TriggerSource: "schedule"})
 	if err != nil || cOut.ActionTaken != "mining_auto_commit" || !strings.Contains(cOut.DecisionSummary, "Contrarian-EV selected bucket") {
 		t.Fatalf("expected contrarian-ev commit on +EV bucket, got out=%+v err=%v", cOut, err)
+	}
+	third, err := cust.CreateNativeWallet(ctx, "Fixed Miner", custody.RoleMining, "https://api.devnet.solana.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = cust.UpdatePolicy(ctx, third.ID, w.Policy, true, third.Policy.PolicyHash, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	duplicate.ExecutionBinding.WalletHandle = third.Handle
+	duplicate.Attachments.MiningWeights = []uint16{0, 2000, 6000, 2000, 0}
+	if _, err := s.runTaskDomain(ctx, duplicate, tasks.RunInput{TriggerSource: "schedule"}); err == nil || !strings.Contains(err.Error(), "custom") {
+		t.Fatalf("edited Wide bypassed policy: %v", err)
+	}
+	duplicate.Attachments.MiningWeights = []uint16{2000, 2000, 2000, 2000, 2000}
+	out, err := s.runTaskDomain(ctx, duplicate, tasks.RunInput{TriggerSource: "schedule"})
+	if err != nil || out.ActionTaken != "mining_auto_commit" {
+		t.Fatalf("fixed task retry: %v %s", err, out.ActionTaken)
+	}
+	eng, err := s.wenMiningEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := eng.ListEntriesForCluster(ctx, "devnet", third.ID, 10)
+	if err != nil || len(entries) != 5 {
+		t.Fatalf("legs: %d %v", len(entries), err)
+	}
+	for _, leg := range entries {
+		if leg.AmountSOL != 0.012 || leg.Kind != "commit" {
+			t.Fatalf("leg: %s %.9f", leg.Kind, leg.AmountSOL)
+		}
+	}
+}
+
+func TestWENMiningResumeOnExternalSignerBinding(t *testing.T) {
+	dir := fixtureDir(t)
+	srv, err := Start(t.Context(), dir, "127.0.0.1:0", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close(context.Background())
+	socket := filepath.Join(t.TempDir(), "app.sock")
+	srv.ConfigureCustodySocket(socket)
+	if srv.Store.loadedWENMiningEngine() != nil {
+		t.Fatal("fresh install must not initialize mining on signer binding")
+	}
+	// Model an existing workspace with an isolated signer and no browser client.
+	if err := os.MkdirAll(filepath.Join(dir, "mining"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "mining", "mining.sqlite"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	srv.ConfigureCustodySocket(socket)
+	eng := srv.Store.loadedWENMiningEngine()
+	if eng == nil {
+		t.Fatal("existing mining workspace was skipped until a browser request")
+	}
+	if eng.IsMiningEnabled() || eng.IsSelfKeeperEnabled() {
+		t.Fatal("attaching signer must not activate disabled mining")
+	}
+	srv.ConfigureCustodySocket(socket)
+	if srv.Store.loadedWENMiningEngine() != eng {
+		t.Fatal("binding twice replaced the mining engine")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "signer-vault")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("external signer binding created an in-process vault")
 	}
 }
 
@@ -288,7 +385,7 @@ func TestWENMiningSelfKeeperDefersCustodyVaultInitOnEmptyStore(t *testing.T) {
 func TestWENMiningPolicyAllowsOwnerSOLAndTokenTransfers(t *testing.T) {
 	t.Parallel()
 	dir := fixtureDir(t)
-	srv, err := Start(t.Context(), dir, "127.0.0.1:0", "", nil)
+	srv, err := start(t.Context(), dir, "127.0.0.1:0", "", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -356,5 +453,118 @@ func TestWENMiningPolicyAllowsOwnerSOLAndTokenTransfers(t *testing.T) {
 	cnDry := stage4Req(h, http.MethodPost, srv.URL, "/api/v1/mining/close-nonce", `{"cluster":"devnet","walletId":"sendable-miner","roundSlot":10,"nonce":5,"dryRunPreview":true}`, token, srv.URL, csrf)
 	if cnDry.Code != http.StatusOK || !strings.Contains(cnDry.Body.String(), `"review"`) {
 		t.Fatalf("expected 200 dryRunPreview review from POST /api/v1/mining/close-nonce, got %d: %s", cnDry.Code, cnDry.Body.String())
+	}
+
+	t.Run("passwordless sessions require explicit policy consent", func(t *testing.T) {
+		act := stage4Req(h, http.MethodPost, srv.URL, "/api/v1/mining/lifecycle/activate", "{}", token, srv.URL, csrf)
+		if act.Code != 200 {
+			t.Fatal(act.Body.String())
+		}
+		eng, err := srv.Store.wenMiningEngine()
+		if err != nil {
+			t.Fatal(err)
+		}
+		current := eng.CurrentRound(t.Context(), "devnet").RoundSlot
+		if current < 3 {
+			t.Fatal("fixture round unavailable")
+		}
+		// Keep the schedule active across background sweeps while testing duplicate admission.
+		slots := fmt.Sprintf("[%d,%d]", current+2, current+3)
+		schedule := func(hash string, expected int) {
+			t.Helper()
+			in := `{"walletId":"sendable-miner","cluster":"devnet","mode":"auto","strategyId":"wide","selectedSlots":` + slots + `,"roundsCount":2,"perRoundSol":0.06,"depositSol":0.12,"sessionPolicyHash":"` + hash + `"}`
+			res := stage4Req(h, http.MethodPost, srv.URL, "/api/v1/mining/sessions", in, token, srv.URL, csrf)
+			if res.Code != expected {
+				t.Fatalf("want %d, got %d %s", expected, res.Code, res.Body.String())
+			}
+		}
+		schedule("", 403)
+		schedule(updated.Policy.PolicyHash, 403)
+		// Reproduce WalletLimitsTab's full-policy PUT, changing only the grant.
+		policyURL := "/api/v1/wallets/" + updated.ID + "/policy"
+		next := updated.Policy
+		mining := *next.Mining
+		mining.AllowPasswordlessSessions = true
+		next.Mining = &mining
+		raw, err := json.Marshal(map[string]any{"policy": next, "expectedPolicyHash": updated.Policy.PolicyHash, "confirmLoosen": true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		opt := string(raw)
+		challenge.BindingDigest = ""
+		ch := stage4Req(h, http.MethodPut, srv.URL, policyURL, opt, token, srv.URL, csrf)
+		if ch.Code != 403 || json.Unmarshal(ch.Body.Bytes(), &challenge) != nil || challenge.BindingDigest == "" {
+			t.Fatalf("expected owner policy challenge: %d %s", ch.Code, ch.Body.String())
+		}
+		auth, _, err := h.issueStepUpTokenBound(token, "policy", updated.ID, challenge.BindingDigest, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := stage4ReqWithStepUp(h, http.MethodPut, srv.URL, policyURL, opt, token, srv.URL, csrf, auth)
+		if res.Code != 200 {
+			t.Fatal(res.Body.String())
+		}
+		approved, err := cust.GetWallet(t.Context(), updated.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		schedule(updated.Policy.PolicyHash, 403)
+		if approved.Policy.SOLCap != updated.Policy.SOLCap || approved.Policy.AutoConfirmManual != updated.Policy.AutoConfirmManual || !approved.Policy.Mining.AllowPasswordlessSessions {
+			t.Fatal("grant did not preserve existing limits")
+		}
+		schedule(approved.Policy.PolicyHash, 201)
+		if _, err := eng.TriggerSelfKeeperSweep(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		schedule(approved.Policy.PolicyHash, 403)
+		slots = fmt.Sprintf("[%d,%d]", current-2, current-1)
+		schedule(approved.Policy.PolicyHash, 403)
+	})
+}
+
+func TestInstalledMiningStartupWaitsForSigner(t *testing.T) {
+	dir := fixtureDir(t)
+	path := filepath.Join(dir, "mining", "mining.sqlite")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := PrepareInstalled(t.Context(), dir, "127.0.0.1:0", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close(context.Background())
+	signerDir := t.TempDir()
+	signer, err := custody.NewService(custody.Config{DataDir: signerDir, FixtureMode: true, FastKDF: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer signer.Close()
+	socket := filepath.Join(signerDir, "app.sock")
+	peer, err := custody.StartSocketServerAt(signer, socket, os.Getuid(), 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close(context.Background())
+	srv.ConfigureCustodySocket(socket)
+	if srv.Store.loadedWENMiningEngine() != nil || srv.Store.loadedTasksEngine() != nil {
+		t.Fatal("workers ran before signer configuration finished")
+	}
+	srv.StartBackground()
+	eng := srv.Store.loadedWENMiningEngine()
+	if eng == nil || srv.Store.loadedTasksEngine() == nil || srv.Store.Health().MiningStartupIssue != "" {
+		t.Fatalf("unhealthy startup: %s", srv.Store.Health().MiningStartupIssue)
+	}
+	if err := eng.CheckAutomation(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "signer-vault")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("created secondary in-process vault")
+	}
+	srv.StartBackground()
+	if srv.Store.loadedWENMiningEngine() != eng {
+		t.Fatal("duplicate keeper")
 	}
 }

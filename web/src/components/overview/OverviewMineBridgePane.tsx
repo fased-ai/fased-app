@@ -1,4 +1,10 @@
 import {
+  useFunding,
+  fundingStatus,
+  type FundingStatus,
+} from "../../pages/mine/mine-funding";
+import { parseDecimalToLamports } from "../../pages/mine/mine-budget";
+import {
   createContext,
   Suspense,
   useCallback,
@@ -91,6 +97,7 @@ export type OverviewMineBridgeKind =
   | "mine_journal";
 
 interface OverviewMineBridgeContextValue {
+  funding: FundingStatus;
   cluster: "devnet" | "mainnet-beta";
   wallets: SolanaWallet[];
   selectedWalletId: string;
@@ -313,7 +320,24 @@ export function OverviewMineBridgeProvider({
     setWeightsBps((prev) => rebalanceBucketsBps(prev, idx, nextBps));
   }, []);
 
+  const estimates = useFunding(
+    core,
+    cluster,
+    core.mode === "ready" && composerTab === "mine" ? [selectedWalletId] : [],
+    status?.round?.roundSlot ?? 0,
+    weightsBps.filter((w) => w > 0).length,
+    roundsCount,
+  );
+  const funding = useMemo(
+    () =>
+      fundingStatus(
+        estimates[selectedWalletId],
+        parseDecimalToLamports(amountStr) ?? 0n,
+      ),
+    [estimates, selectedWalletId, amountStr],
+  );
   const submitPrimary = useCallback(() => {
+    if (funding.blocked) return;
     if (core.mode !== "ready" || !selectedWalletId || busy) return;
     const sol = Number.parseFloat(amountStr);
     if (!Number.isFinite(sol) || sol <= 0) {
@@ -366,6 +390,7 @@ export function OverviewMineBridgeProvider({
     core,
     selectedWalletId,
     busy,
+    funding.blocked,
     amountStr,
     weightsBps,
     roundsCount,
@@ -608,6 +633,7 @@ export function OverviewMineBridgeProvider({
   const value = useMemo<OverviewMineBridgeContextValue>(
     () => ({
       cluster,
+      funding,
       wallets,
       selectedWalletId,
       currentWallet,
@@ -653,6 +679,7 @@ export function OverviewMineBridgeProvider({
     }),
     [
       cluster,
+      funding,
       wallets,
       selectedWalletId,
       currentWallet,
@@ -818,7 +845,7 @@ export function OverviewMineBridgePane({
           onOpenScheduleGrid={() => navigate("mine")}
           amountStr={ctx.amountStr}
           onAmountChange={ctx.setAmountStr}
-          walletSolBalance={ctx.portfolio?.solBalanceSol ?? 0}
+          funding={ctx.funding}
           selectedWalletId={ctx.selectedWalletId}
           onSelectPreset={ctx.selectPreset}
           onCurveRebalance={ctx.rebalanceCurve}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/fased-ai/fased-app/internal/miningcompat"
 	"math"
 	"slices"
 	"strings"
@@ -163,36 +164,48 @@ type SweepPlan struct {
 // WalletPolicy defines fail-closed signer-enforced authority bounds.
 // Empty lists or zero caps mean DENY.
 type WalletPolicy struct {
-	Version              int           `json:"version"`
-	PolicyHash           string        `json:"policyHash"`
-	Role                 string        `json:"role"`
-	Frozen               bool          `json:"frozen"`
-	FreezeReason         string        `json:"freezeReason,omitempty"`
-	Draining             bool          `json:"draining,omitempty"`
-	Archived             bool          `json:"archived,omitempty"`
-	ApprovalMode         string        `json:"approvalMode"` // manual_review | semi_auto | bounded_auto
-	AutoApproveMaxUSD    float64       `json:"autoApproveMaxUsd,omitempty"`
-	AutoConfirmManual    bool          `json:"autoConfirmManual,omitempty"`
-	Operations           []string      `json:"operations"`
-	Programs             []string      `json:"programs"`
-	Destinations         []string      `json:"destinations"`
-	SOLCap               AssetCap      `json:"solCap"`
-	TokenCaps            []AssetCap    `json:"tokenCaps"`
-	MinReserveLamports   uint64        `json:"minReserveLamports,string,omitempty"`
-	MinPerTxLamports     uint64        `json:"minPerTxLamports,string,omitempty"`
-	MaxDailyUSD          float64       `json:"maxDailyUsd,omitempty"`
-	MaxWeeklyUSD         float64       `json:"maxWeeklyUsd,omitempty"`
-	MaxTxPerHour         uint32        `json:"maxTxPerHour,omitempty"`
-	MaxTxPerDay          uint32        `json:"maxTxPerDay,omitempty"`
-	MaxSlippageBps       uint32        `json:"maxSlippageBps"`
-	DailyLossCapUSD      float64       `json:"dailyLossCapUsd,omitempty"`
-	BlockFreezeAuthority bool          `json:"blockFreezeAuthority,omitempty"`
-	MinOrganicScore      float64       `json:"minOrganicScore,omitempty"`
-	AllowAnySwapToken    bool          `json:"allowAnySwapToken,omitempty"`
-	AllowBridgeDeposits  bool          `json:"allowBridgeDeposits,omitempty"`
-	ExpiresAt            int64         `json:"expiresAt,omitempty"`
-	Mining               *MiningPolicy `json:"mining,omitempty"`
-	Sweep                *SweepPolicy  `json:"sweep,omitempty"`
+	Version                  int           `json:"version"`
+	PolicyHash               string        `json:"policyHash"`
+	Role                     string        `json:"role"`
+	Frozen                   bool          `json:"frozen"`
+	FreezeReason             string        `json:"freezeReason,omitempty"`
+	Draining                 bool          `json:"draining,omitempty"`
+	Archived                 bool          `json:"archived,omitempty"`
+	ApprovalMode             string        `json:"approvalMode"` // manual_review | semi_auto | bounded_auto
+	AutoApproveMaxUSD        float64       `json:"autoApproveMaxUsd,omitempty"`
+	AutoConfirmManual        bool          `json:"autoConfirmManual,omitempty"`
+	Operations               []string      `json:"operations"`
+	Programs                 []string      `json:"programs"`
+	Destinations             []string      `json:"destinations"`
+	SOLCap                   AssetCap      `json:"solCap"`
+	TokenCaps                []AssetCap    `json:"tokenCaps"`
+	MinReserveLamports       uint64        `json:"minReserveLamports,string,omitempty"`
+	MinPerTxLamports         uint64        `json:"minPerTxLamports,string,omitempty"`
+	MaxDailyUSD              float64       `json:"maxDailyUsd,omitempty"`
+	MaxWeeklyUSD             float64       `json:"maxWeeklyUsd,omitempty"`
+	MaxTxPerHour             uint32        `json:"maxTxPerHour,omitempty"`
+	MaxTxPerDay              uint32        `json:"maxTxPerDay,omitempty"`
+	MaxSlippageBps           uint32        `json:"maxSlippageBps"`
+	DailyLossCapUSD          float64       `json:"dailyLossCapUsd,omitempty"`
+	BlockFreezeAuthority     bool          `json:"blockFreezeAuthority,omitempty"`
+	MinOrganicScore          float64       `json:"minOrganicScore,omitempty"`
+	AllowAnySwapToken        bool          `json:"allowAnySwapToken,omitempty"`
+	AllowBridgeDeposits      bool          `json:"allowBridgeDeposits,omitempty"`
+	AllowOwnerAnyDestination bool          `json:"allowOwnerAnyDestination,omitempty"`
+	AllowOwnerCapOverride    bool          `json:"allowOwnerCapOverride,omitempty"`
+	ExpiresAt                int64         `json:"expiresAt,omitempty"`
+	Mining                   *MiningPolicy `json:"mining,omitempty"`
+	Sweep                    *SweepPolicy  `json:"sweep,omitempty"`
+}
+
+// NativeWalletCreateOptions parameterizes ready-to-use native Solana wallet creation.
+type NativeWalletCreateOptions struct {
+	Name             string `json:"name"`
+	Role             string `json:"role"`
+	PrimaryRPCURL    string `json:"primaryRpcUrl,omitempty"`
+	ReadyDefaults    bool   `json:"readyDefaults,omitempty"`
+	MaxPerTxLamports uint64 `json:"maxPerTxLamports,omitempty"`
+	MaxDailyLamports uint64 `json:"maxDailyLamports,omitempty"`
 }
 
 // WalletConnections tracks explicit opt-in bindings between a wallet and Fased agents/modules.
@@ -287,6 +300,7 @@ type SimPreview struct {
 
 // WalletReview is an immutable prepared & simulated transaction authorization request.
 type WalletReview struct {
+	GenesisHash          string      `json:"genesisHash"`
 	ID                   string      `json:"id"`
 	WalletID             string      `json:"walletId"`
 	Role                 string      `json:"role"`
@@ -318,6 +332,8 @@ type WalletReview struct {
 	CreatedAtMs          int64       `json:"createdAtMs,omitempty"`
 	SimPreview           *SimPreview `json:"simPreview,omitempty"`
 	IsBotOrAuto          bool        `json:"isBotOrAuto,omitempty"`
+	IsExternalTransfer   bool        `json:"isExternalTransfer,omitempty"`
+	ExceedsAutoCap       bool        `json:"exceedsAutoCap,omitempty"`
 	PanicEvacuate        bool        `json:"panicEvacuate,omitempty"`
 	AllowBridgeDeposit   bool        `json:"allowBridgeDeposit,omitempty"`
 	HasExternalRawTx     bool        `json:"hasExternalRawTx,omitempty"`
@@ -385,21 +401,23 @@ type VaultLockStatus struct {
 
 // SecurityStatus reports the signer process isolation, master-key protection & vault lock posture.
 type SecurityStatus struct {
-	ProcessIsolated      bool   `json:"processIsolated"`
-	KEKProtection        string `json:"kekProtection"` // systemd-creds | os-keychain | file-dev-only
-	OwnerAuthEnforced    bool   `json:"ownerAuthEnforced"`
-	PasskeyCount         int    `json:"passkeyCount"`
-	PasskeyEnabled       bool   `json:"passkeyEnabled"`
-	VaultLocked          bool   `json:"vaultLocked"`
-	IdleLockMinutes      int    `json:"idleLockMinutes"`
-	LastActivityAt       int64  `json:"lastActivityAt,omitempty"`
-	MainnetLiveEnabled   bool   `json:"mainnetLiveEnabled"`
-	MainnetLiveSource    string `json:"mainnetLiveSource,omitempty"` // cli | vault | disabled | forbidden
-	MainnetLiveForbidden bool   `json:"mainnetLiveForbidden,omitempty"`
-	AuditCount           int    `json:"auditCount"`
-	AuditAnchorValid     bool   `json:"auditAnchorValid"`
-	SocketPath           string `json:"socketPath,omitempty"`
-	AllowedPeerUID       int    `json:"allowedPeerUid,omitempty"`
+	PendingTransactions  bool                  `json:"pendingTransactions,omitempty"`
+	MiningCompatibility  miningcompat.Contract `json:"miningCompatibility"`
+	ProcessIsolated      bool                  `json:"processIsolated"`
+	KEKProtection        string                `json:"kekProtection"` // systemd-creds | os-keychain | file-dev-only
+	OwnerAuthEnforced    bool                  `json:"ownerAuthEnforced"`
+	PasskeyCount         int                   `json:"passkeyCount"`
+	PasskeyEnabled       bool                  `json:"passkeyEnabled"`
+	VaultLocked          bool                  `json:"vaultLocked"`
+	IdleLockMinutes      int                   `json:"idleLockMinutes"`
+	LastActivityAt       int64                 `json:"lastActivityAt,omitempty"`
+	MainnetLiveEnabled   bool                  `json:"mainnetLiveEnabled"`
+	MainnetLiveSource    string                `json:"mainnetLiveSource,omitempty"` // cli | vault | disabled | forbidden
+	MainnetLiveForbidden bool                  `json:"mainnetLiveForbidden,omitempty"`
+	AuditCount           int                   `json:"auditCount"`
+	AuditAnchorValid     bool                  `json:"auditAnchorValid"`
+	SocketPath           string                `json:"socketPath,omitempty"`
+	AllowedPeerUID       int                   `json:"allowedPeerUid,omitempty"`
 }
 
 // WalletAccountsRPCResult returns read-only account state decoded via the wallet's encrypted RPC.
@@ -423,6 +441,11 @@ type SolanaSignatureSummary struct {
 
 // TxBalanceDeltas captures parsed preBalances/postBalances & token balance deltas for one owner in a confirmed tx.
 type TxBalanceDeltas struct {
+	// Set only when the owner paid the fee and exactly one other account
+	// funded the owner's entire gross SOL credit.
+	SoleSOLSource     string           `json:"soleSolSource,omitempty"`
+	Signature         string           `json:"signature,omitempty"`
+	OwnerFeePayer     bool             `json:"ownerFeePayer,omitempty"`
 	Confirmed         bool             `json:"confirmed"`
 	Slot              uint64           `json:"slot,omitempty"`
 	FeeLamports       uint64           `json:"feeLamports,omitempty"`
@@ -523,19 +546,22 @@ type TokenBalance struct {
 
 // BalanceResult holds signer-queried SOL, SPL, and Token-2022 balance metrics plus USD valuations.
 type BalanceResult struct {
-	WalletID        string         `json:"walletId"`
-	PublicKey       string         `json:"publicKey"`
-	Cluster         string         `json:"cluster"`
-	RPCHost         string         `json:"rpcHost"`
-	Lamports        uint64         `json:"lamports,string"`
-	SOL             string         `json:"sol"`
-	SOLPriceUSD     float64        `json:"solPriceUsd,omitempty"`
-	SOLValueUSD     float64        `json:"solValueUsd,omitempty"`
-	SOLChange24hPct *float64       `json:"solChange24hPct,omitempty"`
-	TotalUSD        float64        `json:"totalUsd,omitempty"`
-	DASUsed         bool           `json:"dasUsed,omitempty"`
-	Tokens          []TokenBalance `json:"tokens,omitempty"`
-	LatencyMs       int64          `json:"latencyMs"`
+	RecoveryExported bool           `json:"recoveryExported,omitempty"`
+	RemovalDigest    string         `json:"removalDigest,omitempty"`
+	RemovalVerified  bool           `json:"removalVerified,omitempty"`
+	WalletID         string         `json:"walletId"`
+	PublicKey        string         `json:"publicKey"`
+	Cluster          string         `json:"cluster"`
+	RPCHost          string         `json:"rpcHost"`
+	Lamports         uint64         `json:"lamports,string"`
+	SOL              string         `json:"sol"`
+	SOLPriceUSD      float64        `json:"solPriceUsd,omitempty"`
+	SOLValueUSD      float64        `json:"solValueUsd,omitempty"`
+	SOLChange24hPct  *float64       `json:"solChange24hPct,omitempty"`
+	TotalUSD         float64        `json:"totalUsd,omitempty"`
+	DASUsed          bool           `json:"dasUsed,omitempty"`
+	Tokens           []TokenBalance `json:"tokens,omitempty"`
+	LatencyMs        int64          `json:"latencyMs"`
 }
 
 // OnchainTokenDelta describes a net SPL/Token-2022 balance change in a confirmed on-chain transaction.
@@ -633,6 +659,178 @@ func DefaultConnections() WalletConnections {
 	}
 }
 
+// ReadyPolicyForRole applies requested role defaults. Mainnet mining stays inactive
+// until the owner approves a verified deployment.
+func ReadyPolicyForRole(role, cluster string, maxPerTxLamports, maxDailyLamports uint64) WalletPolicy {
+	cleanRole := strings.ToLower(strings.TrimSpace(role))
+	if !ValidRole(cleanRole) {
+		return DefaultBaselinePolicy(RoleWatch)
+	}
+	cleanCluster := strings.ToLower(strings.TrimSpace(cluster))
+	p := DefaultBaselinePolicy(cleanRole)
+	p.AllowAnySwapToken = true
+	p.AllowOwnerAnyDestination = true
+	p.AllowOwnerCapOverride = true
+	p.BlockFreezeAuthority = false
+	p.MinReserveLamports = 0
+	p.MaxSlippageBps = 2500
+
+	baseProgs := []string{
+		SolanaSystemProgram,
+		SolanaComputeBudget,
+		SolanaTokenProgram,
+		SolanaToken2022,
+		SolanaATAProgram,
+		SolanaMemoProgram,
+	}
+	jupiterProgs := []string{
+		SolanaJupiterV6Program,
+		onchain.JupiterTriggerV1,
+		onchain.JupiterRecurringV1,
+	}
+	defiProgs := []string{
+		onchain.MeteoraDLMMProgram,
+		onchain.MeteoraDAMMProgram,
+		onchain.RaydiumCLMMProgram,
+		onchain.OrcaWhirlpoolProgram,
+		onchain.KaminoLendProgram,
+		onchain.JitoStakePoolProgram,
+		onchain.MarinadeFinanceProgram,
+		onchain.SanctumRouterProgram,
+	}
+
+	switch cleanRole {
+	case RoleTrading:
+		perTx := maxPerTxLamports
+		if perTx == 0 {
+			perTx = 5_000_000_000 // 5 SOL 1-click quick-trade cap
+		}
+		daily := maxDailyLamports
+		if daily == 0 {
+			daily = 25_000_000_000 // 25 SOL daily quick-trade cap
+		}
+		if daily < perTx {
+			perTx = daily
+		}
+		p.ApprovalMode = ApprovalBoundedAuto
+		p.AutoConfirmManual = true
+		p.AllowBridgeDeposits = true
+		p.SOLCap.MaxPerTxRaw = perTx
+		p.SOLCap.MaxDailyRaw = daily
+		p.Operations = []string{
+			"solana.nativeTransfer",
+			"solana.batchNativeTransfer",
+			"solana.splTransferChecked",
+			"jupiter.swap",
+			"jupiter.triggerV1",
+			"jupiter.recurringV1",
+			DeFiOpDeposit,
+			DeFiOpWithdraw,
+			DeFiOpClaim,
+			DeFiOpStake,
+			DeFiOpSupply,
+		}
+		p.Programs = append(append(append([]string(nil), baseProgs...), jupiterProgs...), defiProgs...)
+
+	case RoleAgent:
+		perTx := maxPerTxLamports
+		if perTx == 0 {
+			perTx = 250_000_000 // 0.25 SOL per bot trade
+		}
+		daily := maxDailyLamports
+		if daily == 0 {
+			daily = 1_000_000_000 // 1 SOL daily bot cap
+		}
+		if daily < perTx {
+			perTx = daily
+		}
+		p.ApprovalMode = ApprovalBoundedAuto
+		p.AutoConfirmManual = true
+		p.AllowBridgeDeposits = false
+		p.SOLCap.MaxPerTxRaw = perTx
+		p.SOLCap.MaxDailyRaw = daily
+		// Bots are strictly restricted to Swaps & Orders — zero external transfer operations.
+		// Human owners may still withdraw via interactive owner step-up (AllowOwnerAnyDestination).
+		p.Operations = []string{
+			"jupiter.swap",
+			"jupiter.triggerV1",
+			"jupiter.recurringV1",
+		}
+		p.Programs = append(append([]string(nil), baseProgs...), jupiterProgs...)
+
+	case RoleMining:
+		perTx := maxPerTxLamports
+		if perTx == 0 {
+			perTx = 500_000_000 // 0.5 SOL per round
+		}
+		daily := maxDailyLamports
+		if daily == 0 {
+			daily = 5_000_000_000 // 5 SOL daily mining cap
+		}
+		if daily < perTx {
+			perTx = daily
+		}
+		if cleanCluster != "devnet" {
+			// An RPC selection cannot authorize a Mainnet deployment.
+			p = DefaultBaselinePolicy(RoleMining)
+			if cleanCluster == "mainnet-beta" {
+				p.SOLCap.MaxPerTxRaw, p.SOLCap.MaxDailyRaw = perTx, daily
+				p = bindMiningNetwork(p, cleanCluster)
+			}
+			return p
+		}
+		p.ApprovalMode = ApprovalBoundedAuto
+		p.AutoConfirmManual = true
+		p.AllowAnySwapToken = false
+		p.AllowBridgeDeposits = false
+		p.SOLCap.MaxPerTxRaw = perTx
+		p.SOLCap.MaxDailyRaw = daily
+		p.Operations = append(AllMiningOperations(), "solana.nativeTransfer", "solana.splTransferChecked")
+		p = bindMiningNetwork(p, cleanCluster)
+		p.Programs = append(baseProgs, p.Mining.ProgramID)
+		p.Mining.AutoClaim = true
+
+	case RoleVault:
+		p.ApprovalMode = ApprovalManualReview
+		p.AutoConfirmManual = false
+		p.AllowBridgeDeposits = false
+		p.Operations = []string{
+			"solana.nativeTransfer",
+			"solana.splTransferChecked",
+		}
+		p.Programs = append([]string(nil), baseProgs...)
+	}
+
+	p = NormalizePolicy(p)
+	p.PolicyHash = ComputePolicyHash(p)
+	return p
+}
+
+// ReadyConnectionsForRole returns default module bindings matching each ready wallet role.
+func ReadyConnectionsForRole(role string) WalletConnections {
+	cleanRole := strings.ToLower(strings.TrimSpace(role))
+	switch cleanRole {
+	case RoleTrading:
+		return WalletConnections{
+			AgentIDs:         []string{},
+			AllowTradeManual: true,
+			AllowTradeBots:   false,
+			AllowedVenues:    []string{"solana"},
+			SkillGrants:      []SkillGrant{},
+		}
+	case RoleAgent:
+		return WalletConnections{
+			AgentIDs:         []string{"operator", "trading-analyst"},
+			AllowTradeManual: true,
+			AllowTradeBots:   true,
+			AllowedVenues:    []string{"solana"},
+			SkillGrants:      []SkillGrant{},
+		}
+	default:
+		return DefaultConnections()
+	}
+}
+
 // ComputePolicyHash computes a canonical SHA-256 digest of a normalized WalletPolicy.
 func ComputePolicyHash(p WalletPolicy) string {
 	norm := NormalizePolicy(p)
@@ -654,6 +852,12 @@ func ComputeConnectionsHash(c WalletConnections) string {
 	norm.SweepToWalletID = strings.TrimSpace(norm.SweepToWalletID)
 	raw, _ := json.Marshal(norm)
 	sum := sha256.Sum256(append([]byte("fased-custody-connections:v1\x00"), raw...))
+	return hex.EncodeToString(sum[:])
+}
+
+// ComputePolicyAndConnectionsDigest binds an atomic policy + connections update into one step-up digest.
+func ComputePolicyAndConnectionsDigest(p WalletPolicy, c WalletConnections) string {
+	sum := sha256.Sum256([]byte("fased-custody-policy-conn:v1\x00" + ComputePolicyHash(p) + "|" + ComputeConnectionsHash(c)))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -938,6 +1142,12 @@ func IsPolicyTighterOrEqual(prevRaw, nextRaw WalletPolicy) bool {
 	if !prev.AllowBridgeDeposits && next.AllowBridgeDeposits {
 		return false
 	}
+	if !prev.AllowOwnerAnyDestination && next.AllowOwnerAnyDestination {
+		return false
+	}
+	if !prev.AllowOwnerCapOverride && next.AllowOwnerCapOverride {
+		return false
+	}
 	if next.MinOrganicScore < prev.MinOrganicScore {
 		return false
 	}
@@ -953,29 +1163,35 @@ func IsPolicyTighterOrEqual(prevRaw, nextRaw WalletPolicy) bool {
 	return true
 }
 
+func isOwnerInteractiveActor(op, actor string) bool {
+	actorClean := strings.TrimSpace(actor)
+	return actorClean == "owner" ||
+		(op == "jupiter.triggerV1" && (actorClean == "owner:jupiter-trigger-v1-create" || actorClean == "owner:jupiter-trigger-v1-cancel")) ||
+		(op == "jupiter.recurringV1" && (actorClean == "owner:jupiter-recurring-v1-create" || actorClean == "owner:jupiter-recurring-v1-cancel"))
+}
+
 // AllowInteractiveAutoExecution returns true when an interactive owner UI click
-// (IsBotOrAuto == false, actor == "owner") may execute without a per-tx password/passkey
-// popup because the owner explicitly enabled AutoConfirmManual within signer-enforced caps.
-// Autonomous bots/agents (actor != "owner"), Watch wallets, and Hardware wallets NEVER match.
+// (IsBotOrAuto == false, actor == "owner" or verified Jupiter order owner actor) may execute
+// without a per-tx password/passkey popup because the owner explicitly enabled AutoConfirmManual
+// within signer-enforced caps. Autonomous bots/agents, Watch wallets, Vault wallets, external
+// transfers, over-cap owner actions, Bridge deposits, and unverified external raw DeFi transactions NEVER match.
 func AllowInteractiveAutoExecution(w WalletPublic, rev WalletReview, actor string) bool {
 	if w.Custody != CustodyNativeSigner || w.Policy.Frozen || w.Role == RoleWatch || w.Role == RoleVault {
 		return false
 	}
-	if rev.IsBotOrAuto || strings.TrimSpace(actor) != "owner" {
+	isJupiterOrderOp := rev.Operation == "jupiter.triggerV1" || rev.Operation == "jupiter.recurringV1"
+	if rev.IsBotOrAuto || !isOwnerInteractiveActor(rev.Operation, actor) {
 		return false
 	}
-	// Bridge deposits, Jupiter Trigger V1, Jupiter Recurring, and externally-supplied raw DeFi transactions
-	// ALWAYS require explicit interactive owner password/passkey step-up.
-	if rev.AllowBridgeDeposit || rev.Operation == "jupiter.triggerV1" || rev.Operation == "jupiter.recurringV1" || rev.HasExternalRawTx {
+	// External transfers, over-cap owner overrides, bridge deposits, and non-Jupiter externally-supplied
+	// raw DeFi transactions ALWAYS require explicit interactive owner password/passkey step-up.
+	if rev.IsExternalTransfer || rev.ExceedsAutoCap || rev.AllowBridgeDeposit || (rev.HasExternalRawTx && !isJupiterOrderOp) {
 		return false
 	}
 	if !w.Policy.AutoConfirmManual {
 		return false
 	}
-	if rev.PolicyHash == "" || rev.PolicyHash != w.Policy.PolicyHash {
-		return false
-	}
-	if rev.ConnectionsHash == "" || rev.ConnectionsHash != ComputeConnectionsHash(w.Connections) {
+	if !rev.matchesWallet(w) {
 		return false
 	}
 	if w.Policy.ApprovalMode != ApprovalBoundedAuto {
@@ -998,12 +1214,29 @@ func AllowInteractiveAutoExecution(w WalletPublic, rev WalletReview, actor strin
 			}
 		}
 	}
-	// Fail-closed: any outgoing value-moving tx (AmountRaw > 0) must carry a positive
-	// USD valuation within AutoApproveMaxUSD. Never skip AutoApproveMaxUSD when EstimatedUSD == 0.
-	isZeroValueClaim := rev.AmountRaw == 0 && (isMiningOperation(rev.Operation) || rev.Operation == "solana.closeTokenAccount" || rev.Operation == "solana.batchCloseTokenAccount" || rev.Operation == DeFiOpClaim || rev.Operation == DeFiOpWithdraw)
+	// Enforce AutoApproveMaxUSD when configured (or on legacy policies without AllowOwnerCapOverride).
+	// Clean ready policies (AllowOwnerCapOverride=true, AutoApproveMaxUSD=0) use SOLCap directly via !rev.ExceedsAutoCap.
+	isZeroValueClaim := rev.AmountRaw == 0 && (isMiningOperation(rev.Operation) || rev.Operation == "solana.closeTokenAccount" || rev.Operation == "solana.batchCloseTokenAccount" || rev.Operation == DeFiOpClaim || rev.Operation == DeFiOpWithdraw || isJupiterOrderOp)
 	if !isZeroValueClaim {
-		if w.Policy.AutoApproveMaxUSD <= 0 || rev.EstimatedUSD <= 0 || rev.EstimatedUSD > w.Policy.AutoApproveMaxUSD {
+		if w.Policy.AutoApproveMaxUSD > 0 {
+			if rev.EstimatedUSD <= 0 || rev.EstimatedUSD > w.Policy.AutoApproveMaxUSD {
+				return false
+			}
+		} else if !w.Policy.AllowOwnerCapOverride {
 			return false
+		} else if rev.Operation == "jupiter.swap" {
+			// A SOL fee allowance alone cannot authorize spending a different token.
+			cap := w.Policy.SOLCap
+			if rev.Mint != onchain.SOL {
+				tc, ok := findTokenCap(w.Policy.TokenCaps, rev.Mint)
+				if !ok {
+					return false
+				}
+				cap.MaxPerTxRaw, cap.MaxDailyRaw = tc.MaxPerTxRaw, tc.MaxDailyRaw
+			}
+			if rev.AmountRaw == 0 || rev.AmountRaw > cap.MaxPerTxRaw || rev.AmountRaw > cap.MaxDailyRaw {
+				return false
+			}
 		}
 	}
 	return true
@@ -1029,7 +1262,7 @@ func ComputeWalletCapabilities(w WalletPublic) []string {
 		}
 	case RoleMining:
 		add("mine")
-		if w.Policy.Mining != nil && w.Policy.ApprovalMode != ApprovalManualReview {
+		if w.MiningConfigured() && w.Policy.ApprovalMode != ApprovalManualReview {
 			add("tasks")
 		}
 	case RoleTrading:

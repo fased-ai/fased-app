@@ -498,6 +498,10 @@ func (e *Engine) Leaderboard(ctx context.Context, cluster, rawWindow string) (Le
 	return buildLeaderboardFromSettledRounds(c, window, settled, nowSec, "onchain+ledger"), nil
 }
 
+func isPortfolioClaim(it ClaimableRoundItem) bool {
+	return !it.HistoryOnly && !(it.SolClaimed && it.BtcClaimed && it.SatAtoms == 0 && it.VestedAtoms == 0 && it.NonceClosed && !it.CanReclaimLp)
+}
+
 // Portfolio aggregates wallet SOL/SAT/BTC balances, claimable breakdown, vesting progress, history & sessions.
 func (e *Engine) Portfolio(ctx context.Context, cluster, walletID string) (PortfolioResponse, error) {
 	c := normalizeCluster(cluster)
@@ -524,8 +528,7 @@ func (e *Engine) Portfolio(ctx context.Context, cluster, walletID string) (Portf
 			}
 			it.VestedAtoms = vestedAtoms
 		}
-		isOpenClaim := !(it.SolClaimed && it.BtcClaimed && it.SatAtoms == 0 && it.VestedAtoms == 0 && it.NonceClosed && !it.CanReclaimLp)
-		if !isOpenClaim {
+		if !isPortfolioClaim(*it) {
 			continue
 		}
 		claimItems = append(claimItems, *it)

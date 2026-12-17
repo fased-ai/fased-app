@@ -166,7 +166,7 @@ export function MineTerminalGrid({
     <TerminalGrid<MinePaneInstance, MinePaneTab>
       panes={panes}
       t={t}
-      minRowPx={24}
+      minRowPx={18}
       seamPx={2}
       mobileStackBreakpoint="768"
       maximizedId={maximizedId}

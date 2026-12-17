@@ -6,6 +6,7 @@ import (
 	"errors"
 	"go/parser"
 	"go/token"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -145,7 +146,7 @@ func TestPreflightReconcileDeactivateSelfKeeperGatingDevnetQAAndTestRPC(t *testi
 	defer eng.Close()
 
 	// 1. DefaultDevnetProfile="qa" binds Devnet QA (2p7AcpX49...); toggling "release" binds WAcbznz9...
-	if st, err := eng.Status(ctx, "devnet"); err != nil || st.DevnetProfile != DevnetProfileQA || st.Round.ProgramID != onchain.WENMiningDevnetQAProgramID || st.Round.DeployedSHA256 != onchain.WENMiningDevnetQAELFSHA256 {
+	if st, err := eng.Status(ctx, "devnet"); err != nil || st.DevnetProfile != DevnetProfileQA || st.Round.ProgramID != onchain.WENMiningDevnetQAProgramID || st.Round.BPFVerified || st.Round.DeployedSHA256 != "" {
 		t.Fatalf("expected Devnet QA binding, got profile=%q prog=%s sha=%s err=%v", st.DevnetProfile, st.Round.ProgramID, st.Round.DeployedSHA256, err)
 	}
 	if _, err := eng.SetDevnetProfile(ctx, DevnetProfileRelease); err != nil {
@@ -562,6 +563,11 @@ func TestWaveAPreflightStopVsRemovalAndDrainingGuards(t *testing.T) {
 		t.Fatalf("expected global PreflightStop to catch w2 blockers, got %+v err=%v", globalPf, err)
 	}
 
+	// Both sessions coexist and retiring w2 must leave w1 running.
+	first, err := eng.CreateSession(ctx, SessionRecord{WalletID: w1.ID, Cluster: "devnet", StrategyID: "wide", PerRoundSOL: 0.05, RoundsCount: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
 	// 2. Setting Draining on w2 stops new commits & sessions, while listMiningWallets still includes w2 & frozen w1.
 	if _, err := svc.SetFreeze(ctx, w1.ID, true, "test freeze", "owner"); err != nil {
 		t.Fatalf("SetFreeze w1: %v", err)
@@ -572,7 +578,13 @@ func TestWaveAPreflightStopVsRemovalAndDrainingGuards(t *testing.T) {
 	if _, err := svc.UpdatePolicy(ctx, w2.ID, drainPol, false, w2Latest.Policy.PolicyHash, "owner"); err != nil {
 		t.Fatalf("UpdatePolicy draining w2: %v", err)
 	}
-	eng.StopSessionsForWallet(ctx, w2.ID)
+	if stopped := eng.StopSessionsForWallet(ctx, w2.ID); stopped != 1 {
+		t.Fatalf("stopped %d sessions", stopped)
+	}
+	remaining, err := eng.ListSessionsForCluster(ctx, "devnet", w1.ID)
+	if err != nil || len(remaining) != 1 || remaining[0].ID != first.ID || remaining[0].Status != "active" {
+		t.Fatalf("sibling session interrupted: %v", err)
+	}
 
 	activeList := eng.listMiningWallets(ctx, "devnet")
 	if len(activeList) != 2 {
@@ -583,5 +595,219 @@ func TestWaveAPreflightStopVsRemovalAndDrainingGuards(t *testing.T) {
 	}
 	if _, sErr := eng.CreateSession(ctx, SessionRecord{WalletID: w2.ID, Cluster: "devnet", StrategyID: "wide", PerRoundSOL: 0.05, RoundsCount: 2}); !errors.Is(sErr, custody.ErrPolicyDenied) {
 		t.Fatalf("expected CreateSession blocked on draining w2, got %v", sErr)
+	}
+}
+
+func TestQABinaryPin(t *testing.T) {
+	if onchain.WENMiningDevnetQAELFBytes != 617272 || onchain.WENMiningDevnetQAELFSHA256 != "8bc85ec24e26f31a20876320588b39f5d67b03133e2f87aabe3d85a7314627d8" {
+		t.Fatal("QA pin differs from the finalized Devnet deployment at slot 532431584")
+	}
+}
+
+func TestQABinaryStatusEvidence(t *testing.T) {
+	s := rpcSnapshot{ProgramID: onchain.WENMiningDevnetQAProgramID, Source: "devnet-rpc", ProgramLive: true}
+	if s.qaVerified(100) {
+		t.Fatal("account presence is not binary evidence")
+	}
+	s.qaCheck = verifyQABinary(100, [][]byte{nil, make([]byte, 45+onchain.WENMiningDevnetQAELFBytes)}, []string{onchain.BPFLoaderUpgradeableID, onchain.BPFLoaderUpgradeableID})
+	if s.qaVerified(100) || !s.qaCheck.fresh(129) || s.qaCheck.fresh(130) {
+		t.Fatal("malformed QA binary or retry interval")
+	}
+	s.qaCheck = qaBinaryCheck{checkedAt: 100, verified: true}
+	if !s.qaVerified(399) || s.qaVerified(400) || s.qaVerified(99) {
+		t.Fatal("QA evidence lifetime")
+	}
+	for _, source := range []string{"cached", "stopped", "simulation", "gated", "mainnet-rpc"} {
+		s.Source = source
+		if s.qaVerified(101) {
+			t.Fatalf("invalid source %q", source)
+		}
+	}
+}
+
+func TestExitCountsDistinctRoundsAndRentGroups(t *testing.T) {
+	var out StopPreflightStatus
+	items := []ClaimableRoundItem{
+		{RoundSlot: 460, Nonce: 1, SolLamports: 9},
+		{RoundSlot: 460, Nonce: 2, SolLamports: 8},
+		{RoundSlot: 460, Nonce: 65, SolClaimed: true, PartialDualEscape: true, EscapeSolLamports: 7},
+		{RoundSlot: 475, Nonce: 1, VestedAtoms: 11},
+		{RoundSlot: 476, Nonce: 1, SolLamports: 100, HistoryOnly: true},
+	}
+	addWalletObligations(&out, items)
+	if out.ClaimableRounds != 2 || out.OpenNonces != 3 || out.ClaimableSolLamports != 24 || out.ClaimableSatAtoms != 11 {
+		t.Fatalf("bad totals: %+v", out)
+	}
+	if isPortfolioClaim(items[4]) || !isPortfolioClaim(items[0]) {
+		t.Fatal("historical and live claim items confused")
+	}
+}
+func TestFinalizedExitProof(t *testing.T) {
+	const p = "testprogram"
+	for _, tc := range []struct {
+		raw string
+		ok  bool
+	}{
+		{`{"context":{"slot":100},"value":[{"owner":"testprogram","lamports":1},null,null,null]}`, true},
+		{`{"context":{"slot":100},"value":[{"owner":"testprogram","lamports":1},null]}`, false},
+		{`{"context":{"slot":100},"value":[null,null,null,null]}`, false},
+		{`{"context":{"slot":100},"value":[{"owner":"testprogram","lamports":1},null,null,{"owner":"testprogram","lamports":1000}]}`, false},
+		{`{"context":{"slot":100},"value":[{"owner":"testprogram","lamports":1},null,{},null]}`, false},
+	} {
+		if finalizedExitClear([]byte(tc.raw), p, 4) != tc.ok {
+			t.Errorf("unexpected proof %s", tc.raw)
+		}
+	}
+}
+
+func TestExitUsesDerivedRuntimeAndChecksOrphanNonces(t *testing.T) {
+	ctx := t.Context()
+	var rt, program string
+	var orphan bool
+	var batches int
+	mock := testRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		var req struct {
+			Method string
+			Params []json.RawMessage
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			return nil, err
+		}
+		var addrs []string
+		if req.Method != "getMultipleAccounts" || len(req.Params) != 2 || json.Unmarshal(req.Params[0], &addrs) != nil || len(addrs) != 4 || addrs[0] != rt || !strings.Contains(string(req.Params[1]), "finalized") {
+			return nil, errors.New("unexpected exit query")
+		}
+		batches++
+		vals := make([]any, 4)
+		vals[0] = map[string]any{"owner": program, "lamports": 1}
+		if orphan {
+			vals[3] = vals[0]
+		}
+		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]any{"context": map[string]int{"slot": 100}, "value": vals}})
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(string(b)))}, nil
+	})
+	eng, err := NewEngine(Config{DataDir: t.TempDir(), DevnetRPCURL: "https://api.devnet.solana.com", HTTPClient: &http.Client{Transport: mock}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	binding := eng.resolveClusterBinding(ctx, "devnet")
+	program = binding.ProgramID
+	rt, err = onchain.WENMiningRuntimePDA(program, binding.LedgerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := custody.WalletPublic{ID: "w", PublicKey: onchain.WENMiningDevnetQAMint}
+	if !eng.historicalExitClear(ctx, "devnet", w, nil) || batches != 0 {
+		t.Fatal("unexpected idle work")
+	}
+	for i := 0; i < 5; i++ {
+		_, err = eng.db.ExecContext(ctx, `INSERT INTO mining_entries (id,wallet_id,cluster,round_slot,kind,selection,strategy_id,amount_sol,amount_sat,amount_btc,shard_id,page,entry_row,nonce,revealed,sol_claimed,sat_claimed,btc_claimed,nonce_closed,status,created_at) VALUES (?, 'w','devnet',460,'commit',?,'wide',0.01,0,0,3,0,?,?,1,0,0,0,0,'broadcast',100)`, string(rune('a'+i)), i, i, i+1)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !eng.historicalExitClear(ctx, "devnet", w, nil) || batches != 1 {
+		t.Fatal("missing verified runtime or repeated accounts")
+	}
+	orphan = true
+	if eng.historicalExitClear(ctx, "devnet", w, nil) || batches != 2 {
+		t.Fatal("orphan nonce passed")
+	}
+}
+
+func TestFinalizedNonceRecovery2362(t *testing.T) {
+	ctx := t.Context()
+	var program, runtime, nonce, fault string
+	var calls int
+	mock := testRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		var req struct {
+			Method string
+			Params []json.RawMessage
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatal(err)
+		}
+		var result string
+		switch req.Method {
+		case "getSignatureStatuses":
+			if string(req.Params[0]) != `["commit2362"]` {
+				t.Fatal("expected one group signature")
+			}
+			result = `{"value":[{"slot":532815264,"confirmationStatus":"finalized","err":null}]}`
+			if fault == "pending" {
+				result = strings.ReplaceAll(result, "finalized", "confirmed")
+			}
+		case "getMultipleAccounts":
+			if string(req.Params[0]) != `["`+runtime+`","`+nonce+`"]` || !strings.Contains(string(req.Params[1]), `"commitment":"finalized"`) || !strings.Contains(string(req.Params[1]), `"minContextSlot":532815264`) {
+				t.Fatal("wrong closure proof")
+			}
+			result = `{"context":{"slot":532820897},"value":[{"owner":"` + program + `","lamports":1},null]}`
+			switch fault {
+			case "live":
+				result = strings.ReplaceAll(result, "null", "{}")
+			case "behind":
+				result = strings.ReplaceAll(result, "532820897", "532815263")
+			case "owner":
+				result = strings.ReplaceAll(result, program, "wrong")
+			case "down":
+				return nil, errors.New("unavailable")
+			}
+		default:
+			t.Fatal(req.Method)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":` + result + `}`))}, nil
+	})
+	eng, err := NewEngine(Config{DataDir: t.TempDir(), DevnetRPCURL: "https://api.devnet.solana.com", HTTPClient: &http.Client{Transport: mock}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	b := eng.resolveClusterBinding(ctx, "devnet")
+	pub := onchain.WENMiningDevnetQAMint
+	program = b.ProgramID
+	runtime, _ = onchain.WENMiningRuntimePDA(program, b.LedgerID)
+	round, _ := onchain.WENMiningRoundPDA(program, b.LedgerID, 2362)
+	nonce, _ = onchain.WENMiningNoncePDA(program, round, pub, 0)
+	if _, err := eng.db.Exec(`INSERT INTO mining_settled_rounds(cluster,program_id,ledger_id,round_slot,stage,payload_json,updated_at) VALUES ('devnet',?,?,2362,3,'{}',1)`, program, b.LedgerID); err != nil {
+		t.Fatal(err)
+	}
+	for _, wid := range []string{"first", "second"} {
+		for i := 1; i <= 5; i++ {
+			if _, err := eng.db.Exec(`INSERT INTO mining_entries(id,wallet_id,cluster,round_slot,kind,nonce,revealed,sol_claimed,sat_claimed,btc_claimed,status,tx_signature,created_at) VALUES (?,?,'devnet',2362,'commit',?,1,1,1,1,'confirmed','commit2362',1)`, wid+string(rune('a'+i)), wid, i); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// #2377 had five confirmed legs sharing one nonce account but only
+	// two completed BTC flags. Closing rent must not invent a BTC payment.
+	if _, err := eng.db.Exec("UPDATE mining_entries SET btc_claimed=0 WHERE wallet_id='first' AND nonce BETWEEN 2 AND 4"); err != nil {
+		t.Fatal(err)
+	}
+	for i, mode := range []string{"pending", "behind", "owner", "down", "live", "closed", "repeat"} {
+		fault = mode
+		prev := calls
+		eng.reconcileSettledNonces(ctx, b, "first", pub, 2366, 1000+int64(i)*600)
+		var total, own, btc int
+		if err := eng.db.QueryRow(`SELECT sum(nonce_closed),sum(nonce_closed*(wallet_id='first')),sum(btc_claimed*(wallet_id='first')) FROM mining_entries`).Scan(&total, &own, &btc); err != nil {
+			t.Fatal(err)
+		}
+		if btc != 2 {
+			t.Fatalf("closure changed BTC flags: %d", btc)
+		}
+		want, reads := 0, 2
+		if mode == "pending" {
+			reads = 1
+		}
+		if mode == "closed" || mode == "repeat" {
+			want = 5
+		}
+		if mode == "repeat" {
+			reads = 0
+		}
+		if total != want || own != want || calls-prev != reads {
+			t.Fatalf("%s: total=%d own=%d reads=%d", mode, total, own, calls-prev)
+		}
 	}
 }

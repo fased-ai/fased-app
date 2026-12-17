@@ -37,6 +37,7 @@ type Backend interface {
 	GetWallet(ctx context.Context, idOrHandle string) (WalletPublic, error)
 	ResolveWallet(ctx context.Context, sel WalletSelector) (WalletPublic, error)
 	CreateNativeWallet(ctx context.Context, name, role, primaryRPCURL string) (WalletPublic, error)
+	CreateNativeWalletWithOptions(ctx context.Context, opts NativeWalletCreateOptions) (WalletPublic, error)
 	CreateNativeWalletCluster(ctx context.Context, namePrefix string, count int, role, primaryRPCURL string, policyTmpl ...ClusterPolicyTemplate) (rootID string, wallets []WalletPublic, err error)
 	DeriveNextClusterWallet(ctx context.Context, hdRootID, name, role, primaryRPCURL string, policyTmpl ...ClusterPolicyTemplate) (WalletPublic, error)
 	ExportEncryptedHDRootRecovery(ctx context.Context, hdRootID, passphrase, actor string) ([]byte, string, error)
@@ -74,6 +75,7 @@ type Backend interface {
 	SignLighterAuthToken(ctx context.Context, accountID string, deadlineUnixSec int64) (LighterAuthTokenResult, error)
 	AttachExternalWallet(ctx context.Context, custodyMode, name, role, publicKeyB58, primaryRPCURL string) (WalletPublic, error)
 	UpdatePolicy(ctx context.Context, walletID string, next WalletPolicy, confirmLoosen bool, expectedPolicyHash, actor string) (WalletPublic, error)
+	UpdatePolicyAndConnections(ctx context.Context, walletID string, next WalletPolicy, nextConn WalletConnections, confirmLoosen bool, expectedPolicyHash, actor string) (WalletPublic, error)
 	SetFreeze(ctx context.Context, walletID string, frozen bool, reason, actor string) (WalletPublic, error)
 	RenameWallet(ctx context.Context, walletID, name, actor string) (WalletPublic, error)
 	GetGlobalFreeze(ctx context.Context) (GlobalFreezeState, error)
@@ -98,6 +100,7 @@ type Backend interface {
 	ReadWalletAddressSignaturesRPC(ctx context.Context, walletID, cluster, addr string, limit int) ([]SolanaSignatureSummary, error)
 	ReadWalletTxBalanceDeltasRPC(ctx context.Context, walletID, cluster, txSig, ownerPubkey string) (TxBalanceDeltas, error)
 	SetVerifiedMiningManifest(ctx context.Context, rawEnvelope []byte) (onchain.WENMiningVerifiedManifest, error)
+	VerifyMiningWallet(ctx context.Context, walletID, digest string) bool
 	GetVerifiedMiningManifest(ctx context.Context) (*onchain.WENMiningVerifiedManifest, error)
 	PrepareReview(ctx context.Context, req PrepareReviewRequest) (WalletReview, error)
 	GetReview(ctx context.Context, walletID, reviewID string) (WalletReview, error)

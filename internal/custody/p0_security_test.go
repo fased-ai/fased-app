@@ -73,6 +73,10 @@ func TestP0InSignerOwnerAuthBlocksCompromisedApp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateNativeWallet: %v", err)
 	}
+	dest, err := appClient.CreateNativeWallet(ctx, "Savings", RoleVault, OfficialMainnetRPC)
+	if err != nil {
+		t.Fatal(err)
+	}
 	const ownerPass = "strong-signer-owner-2026"
 	if err := appClient.ConfigureOwnerAuth(ctx, ownerPass); err != nil {
 		t.Fatalf("ConfigureOwnerAuth: %v", err)
@@ -142,7 +146,7 @@ func TestP0InSignerOwnerAuthBlocksCompromisedApp(t *testing.T) {
 	pol.DailyLossCapUSD = 200
 	pol.Operations = []string{"solana.nativeTransfer"}
 	pol.Programs = []string{SolanaSystemProgram, SolanaComputeBudget}
-	pol.Destinations = []string{destAddr}
+	pol.Destinations = []string{destAddr, dest.PublicKey}
 	pol.SOLCap.MaxPerTxRaw = 500_000_000
 	pol.SOLCap.MaxDailyRaw = 1_000_000_000
 	// Even over owner.sock, once owner auth is enrolled, privileged mutations require owner proofs.
@@ -211,8 +215,22 @@ func TestP0InSignerOwnerAuthBlocksCompromisedApp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareReview(bot): %v", err)
 	}
-	if _, err := appClient.ExecuteNativeReview(ctx, w.ID, revBot.ID, "trade-bot"); err != nil {
-		t.Fatalf("expected bounded-auto trade-bot execution to succeed within caps, got %v", err)
+	// A scheduled grant cannot authorize an external transfer even to a listed address.
+	if _, err := appClient.ExecuteNativeReview(ctx, w.ID, revBot.ID, "skill:bot-skill-1"); !errors.Is(err, ErrOwnerAuthRequired) {
+		t.Fatalf("external transfer without owner proof: %v", err)
+	}
+	owned, err := appClient.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID: w.ID, Operation: "solana.nativeTransfer", Destination: dest.PublicKey,
+		AmountHuman: "0.1", IsBotOrAuto: true, SkillGrantID: "bot-skill-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := appClient.ExecuteNativeReview(ctx, w.ID, owned.ID, "trade-bot"); !errors.Is(err, ErrOwnerAuthRequired) {
+		t.Fatalf("generic actor without owner proof: %v", err)
+	}
+	if _, err := appClient.ExecuteNativeReview(ctx, w.ID, owned.ID, "skill:bot-skill-1"); err != nil {
+		t.Fatalf("expected scheduled skill to execute the bounded internal transfer: %v", err)
 	}
 }
 

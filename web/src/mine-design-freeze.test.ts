@@ -13,7 +13,9 @@ import {
   parseSharedCurveParam,
 } from "./pages/mine/mine-budget";
 import {
+  entryCountLabel,
   formatBtcHuman,
+  liveMiningPool,
   formatSatHuman,
   formatSolHuman,
   parseDecimalToLamports,
@@ -61,7 +63,10 @@ import {
   computeRangeProbabilities,
   computeSupertrend,
 } from "./pages/mine/mine-chart-pro-tools";
-import { computeTradingJournal } from "./pages/mine/mine-journal-analytics";
+import {
+  computeTradingJournal,
+  journalRoundInputs,
+} from "./pages/mine/mine-journal-analytics";
 import {
   backtestPipeline,
   CURVE_PRESET_BPS,
@@ -218,8 +223,16 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
     );
     expect(railSrc).not.toContain("94265");
     expect(wsSrc).not.toContain("94265");
-    expect(wsSrc).toContain("Pool {formatSolFloat(poolSol");
-    expect(wsSrc).toContain("miners");
+    const pool = { roundSlot: 2448, poolSol: 0.12, entries: 10 };
+    expect(liveMiningPool({ liveRaceSlot: 2448, livePool: pool })).toEqual(
+      pool,
+    );
+    expect(liveMiningPool({ liveRaceSlot: 2449, livePool: pool })).toBeNull();
+    expect(entryCountLabel(pool.entries)).toBe("10 entries");
+    expect(entryCountLabel(1)).toBe("1 entry");
+    expect(wsSrc).toContain("liveMiningPool(round)");
+    expect(wsSrc).toContain("formatSolFloat(livePool.poolSol");
+    expect(wsSrc).toContain("entryCountLabel(livePool.entries)");
     expect(wsSrc).not.toContain("WENSAT/r");
     expect(wsSrc).toContain("Unclaimed ");
 
@@ -451,7 +464,7 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
     );
   });
 
-  it("enforces 1:1 WEN Portfolio math, deduplicated claims desk, zero fake 0.05 SOL fallback, and 10-column CSV export", () => {
+  it("enforces 1:1 WEN Portfolio math, live-only claims, zero fake 0.05 SOL fallback, and 11-column CSV export", () => {
     const portfolioSrc = readFileSync(
       new URL("./pages/mine/MinePortfolioPage.tsx", import.meta.url),
       "utf8",
@@ -481,56 +494,84 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
       ],
     ]);
 
-    const rounds = summarizePortfolioRounds(
-      [
-        {
-          roundSlot: 215,
-          shardId: 255,
-          page: 0,
-          entryRow: 0,
-          entriesMask: 1,
-          selection: 2,
-          selectionCode: "C",
-          solLamports: "99500000",
-          satAtoms: "0",
-          vestedSatAtoms: "0",
-          satAwardedAtoms: "5000000000",
-          satClaimedAtoms: "5000000000",
-          btcAtoms: "0",
-          btcAwardedAtoms: "1500",
-          solClaimed: true,
-          btcClaimed: true,
-          stakedSol: 0.1,
-          exact: true,
-          winningRange: 2,
-        },
-        {
-          roundSlot: 216,
-          shardId: 255,
-          page: 0,
-          entryRow: 1,
-          entriesMask: 2,
-          selection: 0,
-          selectionCode: "A",
-          solLamports: "90000000",
-          satAtoms: "0",
-          vestedSatAtoms: "0",
-          satAwardedAtoms: "0",
-          satClaimedAtoms: "0",
-          btcAtoms: "0",
-          btcAwardedAtoms: "0",
-          solClaimed: false,
-          btcClaimed: false,
-          stakedSol: 0.1,
-          exact: false,
-          winningRange: 3,
-        },
-      ],
+    const settled = [
+      {
+        roundSlot: 215,
+        shardId: 255,
+        page: 0,
+        entryRow: 0,
+        entriesMask: 1,
+        selection: 2,
+        selectionCode: "C",
+        solLamports: "99500000",
+        satAtoms: "0",
+        vestedSatAtoms: "0",
+        satAwardedAtoms: "5000000000",
+        satClaimedAtoms: "5000000000",
+        btcAtoms: "0",
+        btcAwardedAtoms: "1500",
+        solClaimed: true,
+        btcClaimed: true,
+        stakedSol: 0.1,
+        exact: true,
+        winningRange: 2,
+      },
+      {
+        roundSlot: 216,
+        shardId: 255,
+        page: 0,
+        entryRow: 1,
+        entriesMask: 2,
+        selection: 0,
+        selectionCode: "A",
+        solLamports: "90000000",
+        satAtoms: "0",
+        vestedSatAtoms: "0",
+        satAwardedAtoms: "0",
+        satClaimedAtoms: "0",
+        btcAtoms: "0",
+        btcAwardedAtoms: "0",
+        solClaimed: false,
+        btcClaimed: false,
+        stakedSol: 0.1,
+        exact: false,
+        winningRange: 3,
+      },
+    ];
+    // A recorded return survives page closure. An old false flag cannot authorize a new payment.
+    const archived = summarizePortfolioRounds(
+      settled,
       [],
       [],
       protoBySlot,
       218,
     );
+    expect(archived[0]).toMatchObject({
+      roundSlot: 216,
+      hasUnclaimed: false,
+      solReturnLamports: 90_000_000n,
+      solClaimedLamports: 0n,
+      solUnclaimedLamports: 0n,
+    });
+    expect(buildPortfolioCsv(archived, protoBySlot).split("\n")[1]).toMatch(
+      /,no,$/,
+    );
+    const live = [settled[1], settled[1]];
+    const rounds = summarizePortfolioRounds(
+      settled,
+      live,
+      [],
+      protoBySlot,
+      218,
+    );
+    expect(aggregatePastRounds(live, [], 218, [], settled)[0]).toMatchObject({
+      roundSlot: 216,
+      entryCount: 1,
+      hasUnclaimed: true,
+      solUnclaimedLamports: 90_000_000n,
+    });
+    expect(rounds[0].solUnclaimedLamports).toBe(90_000_000n);
+    expect(rounds[0].entryCount).toBe(1);
 
     expect(rounds).toHaveLength(2);
     expect(rounds[0].roundSlot).toBe(216);
@@ -596,6 +637,7 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
       "asset,round,start_utc,entries,committed_sol,returned_sol,net_sol,wensat_awarded,btc_acquired,unclaimed,note",
     );
     expect(lines[0].split(",")).toHaveLength(11);
+    expect(lines[1]).toMatch(/,yes,$/);
     expect(lines[2]).toContain(
       'Satcoin,215,2023-11-14T22:13:20.000Z,1,0.100000,0.099500,-0.000500,5.000000,0.00001500,no,"Tight center, Asia"',
     );
@@ -1563,7 +1605,53 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
     );
 
     expect(analyticsSrc).toContain("rawStart > 1_600_000_000");
-    expect(recSrc).toContain("exactStakeSol,");
+    expect(recSrc).toContain(
+      "journalRoundInputs(pastRounds, protoRoundBySlot)",
+    );
+    const leg = {
+      roundSlot: 2438,
+      shardId: 0,
+      page: 0,
+      entryRow: 0,
+      entriesMask: 1,
+      selection: 0,
+      selectionCode: "A",
+      solLamports: "11000000",
+      satAtoms: "0",
+      vestedSatAtoms: "0",
+      btcAtoms: "0",
+      solClaimed: true,
+      btcClaimed: true,
+      stakedSol: 0.012,
+      exact: false,
+    };
+    const past = aggregatePastRounds(
+      [],
+      [],
+      2439,
+      [],
+      [
+        leg,
+        {
+          ...leg,
+          entryRow: 1,
+          entriesMask: 2,
+          selection: 1,
+          selectionCode: "B",
+          exact: true,
+        },
+      ],
+    );
+    expect(journalRoundInputs(past, new Map())[0]).toMatchObject({
+      committedSol: 0.024,
+      exactStakeSol: 0.012,
+    });
+    expect(
+      journalRoundInputs(
+        [{ ...past[0], items: [], exactStakeLamports: 12000000n }],
+        new Map(),
+      )[0].exactStakeSol,
+    ).toBe(0.012);
     expect(recSrc).toContain("onInspectUserRound?.(slot)");
     expect(jourSrc).toContain("wrx-journal-note-body");
     expect(jourSrc).toContain("wrx-journal-note-tag");

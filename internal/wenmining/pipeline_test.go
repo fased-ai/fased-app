@@ -151,7 +151,7 @@ func TestSelfKeeperDynamicPipelineDispatchWindowAndDrawdownGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	maxDD := 0.003 // > 1-round near-miss loss (~0.002 SOL) so Round 2 plays, <= 2-round cumulative realized drawdown so Round 3 stops!
+	maxDD := 0.03 // > 1-round near-miss loss (~0.02 SOL) so Round 2 plays, <= 2-round cumulative realized drawdown so Round 3 stops!
 	asiaPipe := &PipelineSpec{
 		Schema: PipelineSchemaV1,
 		ID:     "asia-dyn",
@@ -187,8 +187,8 @@ func TestSelfKeeperDynamicPipelineDispatchWindowAndDrawdownGuard(t *testing.T) {
 		StrategyID:  "wide",
 		Mode:        "auto",
 		RoundsCount: 3,
-		PerRoundSOL: 0.02,
-		DepositSOL:  0.06,
+		PerRoundSOL: 0.20,
+		DepositSOL:  0.60,
 		Pipeline:    asiaPipe,
 	})
 	if err != nil {
@@ -200,8 +200,8 @@ func TestSelfKeeperDynamicPipelineDispatchWindowAndDrawdownGuard(t *testing.T) {
 		StrategyID:  "wide",
 		Mode:        "auto",
 		RoundsCount: 3,
-		PerRoundSOL: 0.02,
-		DepositSOL:  0.06,
+		PerRoundSOL: 0.20,
+		DepositSOL:  0.60,
 		Pipeline:    &nyPipe,
 	})
 	if err != nil {
@@ -231,8 +231,8 @@ func TestSelfKeeperDynamicPipelineDispatchWindowAndDrawdownGuard(t *testing.T) {
 		t.Fatalf("expected NY pipeline to stay paused at 03:01 UTC, got %+v", byID[sNY.ID])
 	}
 
-	// Sweep #2 at next round (+700s): Round 1 realized drawdown (~0.002 SOL < 0.003) MUST NOT
-	// falsely trip maxDrawdownSol (unlike gross committed 0.02), and MUST populate TotalClaimedSOL.
+	// Sweep #2 at next round (+700s): Round 1 realized drawdown (~0.02 SOL < 0.03) MUST NOT
+	// falsely trip maxDrawdownSol (unlike gross committed 0.20), and MUST populate TotalClaimedSOL.
 	curNow.Store(asiaStart + 700)
 	if _, err := eng.TriggerSelfKeeperSweep(ctx); err != nil {
 		t.Fatalf("Sweep 2: %v", err)
@@ -248,7 +248,7 @@ func TestSelfKeeperDynamicPipelineDispatchWindowAndDrawdownGuard(t *testing.T) {
 		t.Fatalf("expected Asia session to stay active through round 2 with populated TotalClaimedSOL, got %+v", byID[sAsia.ID])
 	}
 
-	// Sweep #3 at +1400s: cumulative realized drawdown across settled rounds 1+2 exceeds 0.003 SOL -> stops before round 3!
+	// Sweep #3 at +1400s: cumulative realized drawdown across settled rounds 1+2 exceeds 0.03 SOL -> stops before round 3!
 	curNow.Store(asiaStart + 1400)
 	if _, err := eng.TriggerSelfKeeperSweep(ctx); err != nil {
 		t.Fatalf("Sweep 3: %v", err)

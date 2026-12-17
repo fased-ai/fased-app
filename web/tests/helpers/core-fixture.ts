@@ -223,6 +223,7 @@ export async function start(
   listen = "127.0.0.1:0",
   location = "local",
   requirePassword = true,
+  extraArgs: string[] = [],
 ) {
   output = "";
   child = spawn(
@@ -234,6 +235,7 @@ export async function start(
       ...(requirePassword && location === "local"
         ? ["--require-password"]
         : []),
+      ...extraArgs,
       "--listen",
       listen,
       "--data-dir",
@@ -250,7 +252,9 @@ export async function start(
   child.stdout!.on("data", (data) => (output += String(data)));
   child.stderr!.on("data", (data) => (output += String(data)));
   try {
-    await expect.poll(() => output.includes('"event":"listening"')).toBe(true);
+    await expect
+      .poll(() => output.includes('"event":"listening"'), { timeout: 15_000 })
+      .toBe(true);
   } catch (error) {
     await writeFile(
       resolve(

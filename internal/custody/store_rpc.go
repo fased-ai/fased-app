@@ -26,7 +26,7 @@ func (s *Service) resolveWalletCreateRPC(ctx context.Context, primaryRPCURL stri
 		if !defRPC.Configured {
 			return WalletRPCStatus{}, "", errors.New("Solana RPC URL is required (or configure a workspace default RPC first)")
 		}
-		return WalletRPCStatus{UsingDefaultRPC: true}, "", nil
+		return WalletRPCStatus{UsingDefaultRPC: true, Cluster: defRPC.Cluster, GenesisHash: defRPC.GenesisHash}, "", nil
 	}
 	if err := s.checkRPCURLsAllowed(primaryRPCURL, ""); err != nil {
 		return WalletRPCStatus{}, "", err
@@ -37,6 +37,36 @@ func (s *Service) resolveWalletCreateRPC(ctx context.Context, primaryRPCURL stri
 	}
 	rpcStatus.UsingDefaultRPC = false
 	return rpcStatus, canonRPC, nil
+}
+
+func supportedMiningRPC(rpc WalletRPCStatus) bool {
+	return (rpc.Cluster == "devnet" && rpc.GenesisHash == SolanaDevnetGenesis) ||
+		(rpc.Cluster == "mainnet-beta" && rpc.GenesisHash == SolanaMainnetGenesis)
+}
+
+// RPC verification runs outside the store lock. Check the identity again at
+// insertion so a concurrent default switch cannot bind a key to stale pins.
+func (s *Service) checkCreateRPCLocked(ctx context.Context, role string, rpc WalletRPCStatus) error {
+	if rpc.UsingDefaultRPC {
+		def, err := s.getDefaultRPCStatusLocked(ctx)
+		if err != nil {
+			return err
+		}
+		if !def.Configured || def.GenesisHash != rpc.GenesisHash || def.Cluster != rpc.Cluster {
+			return errors.New("workspace RPC network changed during wallet creation, refresh and retry")
+		}
+	}
+	if role == RoleMining && !supportedMiningRPC(rpc) {
+		return fmt.Errorf("%w: mining requires verified Devnet or Mainnet RPC", ErrPolicyDenied)
+	}
+	return nil
+}
+
+func checkMiningRPC(role string, policy WalletPolicy, next WalletRPCStatus) error {
+	if role == RoleMining && (!supportedMiningRPC(next) || (policy.Mining != nil && policy.Mining.Cluster != next.Cluster)) {
+		return fmt.Errorf("%w: mining policy is pinned to another network, keep a matching wallet RPC override", ErrPolicyDenied)
+	}
+	return nil
 }
 
 func (s *Service) getDefaultRPCStatusLocked(ctx context.Context) (WalletRPCStatus, error) {
@@ -109,21 +139,47 @@ func (s *Service) SetDefaultRPC(ctx context.Context, primaryURL, fallbackURL, ac
 	if err != nil {
 		return WalletRPCStatus{}, err
 	}
-	if curDef.GenesisHash != "" && curDef.GenesisHash != nextStatus.GenesisHash {
-		rows, qErr := s.db.QueryContext(ctx, `SELECT wallet_id FROM wallet_keys WHERE length(rpc_ciphertext) = 0`)
-		if qErr == nil {
-			var inheriting []string
-			for rows.Next() {
-				var wid string
-				if rows.Scan(&wid) == nil {
-					inheriting = append(inheriting, wid)
+	if curDef.GenesisHash != nextStatus.GenesisHash {
+		// Use the same inheritance rule as GetWallet, including old rows
+		// without encrypted per-wallet credentials. Fail closed on read errors.
+		rows, err := s.db.QueryContext(ctx, `SELECT id,role,rpc_status_json,policy_json FROM wallets`)
+		if err != nil {
+			return WalletRPCStatus{}, err
+		}
+		defer rows.Close()
+		var inheriting []string
+		for rows.Next() {
+			var wid, role, rpcRaw, polRaw string
+			if err := rows.Scan(&wid, &role, &rpcRaw, &polRaw); err != nil {
+				return WalletRPCStatus{}, err
+			}
+			var rpc WalletRPCStatus
+			if err := json.Unmarshal([]byte(rpcRaw), &rpc); err != nil {
+				return WalletRPCStatus{}, err
+			}
+			if rpc.Configured && !rpc.UsingDefaultRPC {
+				continue
+			}
+			if role == RoleMining {
+				var pol WalletPolicy
+				if err := json.Unmarshal([]byte(polRaw), &pol); err != nil {
+					return WalletRPCStatus{}, err
+				}
+				if err := checkMiningRPC(role, pol, nextStatus); err != nil {
+					return WalletRPCStatus{}, err
 				}
 			}
-			_ = rows.Close()
-			for _, wid := range inheriting {
-				if s.hasUnresolvedBroadcastLocked(ctx, wid) {
-					return WalletRPCStatus{}, fmt.Errorf("%w: cannot switch workspace RPC network while wallet %s has an unconfirmed transaction; reconcile first", ErrAmbiguousState, wid)
-				}
+			inheriting = append(inheriting, wid)
+		}
+		if err := rows.Err(); err != nil {
+			return WalletRPCStatus{}, err
+		}
+		if err := rows.Close(); err != nil {
+			return WalletRPCStatus{}, err
+		}
+		for _, wid := range inheriting {
+			if s.hasUnresolvedBroadcastLocked(ctx, wid) {
+				return WalletRPCStatus{}, fmt.Errorf("%w: cannot switch workspace RPC network while wallet %s has an unconfirmed transaction; reconcile first", ErrAmbiguousState, wid)
 			}
 		}
 	}
@@ -156,18 +212,40 @@ func (s *Service) SetDefaultRPC(ctx context.Context, primaryURL, fallbackURL, ac
 	return nextStatus, nil
 }
 
+// KeepWalletPrimary is deliberately not a URL. Older signers reject this
+// request instead of interpreting an empty primary as reset-to-default.
+const KeepWalletPrimary = "keep-primary"
+
 // SetWalletRPC sets a per-wallet encrypted execution RPC override, or clears the override to inherit
 // the Workspace Default Solana RPC when primaryURL is empty. Network/cluster derives automatically from
 // the RPC's verified genesis hash, blocking mid-flight cluster switches during unresolved broadcasts.
 func (s *Service) SetWalletRPC(ctx context.Context, walletID, primaryURL, fallbackURL, actor string) (WalletPublic, error) {
 	s.mu.Lock()
 	cur, err := s.getWalletLocked(ctx, walletID)
+	keep := primaryURL == KeepWalletPrimary
+	expected := ""
+	if err == nil && keep {
+		if !cur.RPC.Configured || cur.RPC.GenesisHash == "" {
+			err = errors.New("wallet has no pinned primary RPC")
+		} else {
+			var sealed sealedRPCPayload
+			sealed, err = s.unsealRPCLocked(ctx, cur.ID)
+			primaryURL = sealed.PrimaryURL
+			expected = cur.RPC.GenesisHash
+			if err == nil && strings.TrimSpace(primaryURL) == "" {
+				err = errors.New("missing stored primary RPC")
+			}
+		}
+	}
 	s.mu.Unlock()
 	if err != nil {
 		return WalletPublic{}, err
 	}
 
 	if strings.TrimSpace(primaryURL) == "" {
+		if strings.TrimSpace(fallbackURL) != "" {
+			return WalletPublic{}, errors.New("a backup RPC needs a primary")
+		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if s.closed || s.db == nil {
@@ -183,6 +261,9 @@ func (s *Service) SetWalletRPC(ctx context.Context, walletID, primaryURL, fallba
 		}
 		if !defRPC.Configured {
 			return WalletPublic{}, errors.New("workspace default Solana RPC is not configured")
+		}
+		if err := checkMiningRPC(cur2.Role, cur2.Policy, defRPC); err != nil {
+			return WalletPublic{}, err
 		}
 		if cur2.RPC.GenesisHash != "" && defRPC.GenesisHash != "" && cur2.RPC.GenesisHash != defRPC.GenesisHash && s.hasUnresolvedBroadcastLocked(ctx, cur2.ID) {
 			return WalletPublic{}, fmt.Errorf("%w: cannot switch wallet RPC network while an unconfirmed transaction is pending; reconcile first", ErrAmbiguousState)
@@ -213,7 +294,7 @@ func (s *Service) SetWalletRPC(ctx context.Context, walletID, primaryURL, fallba
 	if err := s.checkRPCURLsAllowed(primaryURL, fallbackURL); err != nil {
 		return WalletPublic{}, err
 	}
-	nextStatus, canonPrimary, canonFallback, err := VerifyAndPinRPC(ctx, s.cfg.RPCTransport, primaryURL, fallbackURL, "", s.cfg.FixtureMode)
+	nextStatus, canonPrimary, canonFallback, err := VerifyAndPinRPC(ctx, s.cfg.RPCTransport, primaryURL, fallbackURL, expected, s.cfg.FixtureMode)
 	if err != nil {
 		return WalletPublic{}, err
 	}
@@ -225,6 +306,12 @@ func (s *Service) SetWalletRPC(ctx context.Context, walletID, primaryURL, fallba
 	}
 	cur2, err := s.getWalletLocked(ctx, cur.ID)
 	if err != nil {
+		return WalletPublic{}, err
+	}
+	if keep && cur2.RPC != cur.RPC {
+		return WalletPublic{}, errors.New("wallet RPC changed during verification, refresh and retry")
+	}
+	if err := checkMiningRPC(cur2.Role, cur2.Policy, nextStatus); err != nil {
 		return WalletPublic{}, err
 	}
 	if cur2.RPC.GenesisHash != "" && nextStatus.GenesisHash != "" && cur2.RPC.GenesisHash != nextStatus.GenesisHash && s.hasUnresolvedBroadcastLocked(ctx, cur2.ID) {
@@ -286,8 +373,16 @@ func (s *Service) unsealRPCLocked(ctx context.Context, walletID string) (sealedR
 // On Helius RPC endpoints it uses a 1-call DAS getAssetsByOwner fast path with seamless fallback
 // to getBalance + dual-program (SPL + Token-2022) getTokenAccountsByOwner, guarded by a 20s TTL
 // cache + singleflight coalescer so parallel UI/task callers never burst Helius DAS RPS limits.
+type removalBalanceKey struct{}
+
+// ForRemovalBalance requests fresh, complete evidence through the existing signer.
+func ForRemovalBalance(ctx context.Context) context.Context {
+	return context.WithValue(ctx, removalBalanceKey{}, true)
+}
+func isRemovalBalance(ctx context.Context) bool { return ctx.Value(removalBalanceKey{}) == true }
+
 func (s *Service) FetchBalance(ctx context.Context, walletID string) (BalanceResult, error) {
-	if s.rpcRT != nil && !s.rpcCacheBlocked.Load() && walletID != "" && !strings.HasPrefix(walletID, "@") {
+	if !isRemovalBalance(ctx) && s.rpcRT != nil && !s.rpcCacheBlocked.Load() && walletID != "" && !strings.HasPrefix(walletID, "@") {
 		now := s.now()
 		s.rpcRT.mu.Lock()
 		hit, ok := s.rpcRT.balanceCache[walletID]
@@ -320,7 +415,7 @@ func (s *Service) FetchBalance(ctx context.Context, walletID string) (BalanceRes
 		return BalanceResult{}, err
 	}
 
-	if s.rpcRT != nil && !s.rpcCacheBlocked.Load() {
+	if !isRemovalBalance(ctx) && s.rpcRT != nil && !s.rpcCacheBlocked.Load() {
 		now := s.now()
 		s.rpcRT.mu.Lock()
 		if hit, ok := s.rpcRT.balanceCache[w.ID]; ok && now.Before(hit.expiresAt) && !s.rpcCacheBlocked.Load() {
@@ -337,6 +432,23 @@ func (s *Service) FetchBalance(ctx context.Context, walletID string) (BalanceRes
 
 func (s *Service) fetchBalanceUncached(ctx context.Context, w WalletPublic, rpcCreds sealedRPCPayload, rpcGen uint64) (BalanceResult, error) {
 	ctx, _ = withRPCRuntime(ctx, s.rpcRT)
+	if isRemovalBalance(ctx) {
+		if !w.RPC.Configured || w.PublicKey == "" || rpcCreds.PrimaryURL == "" {
+			return BalanceResult{}, errors.New("wallet RPC unavailable")
+		}
+		var out struct {
+			Value *uint64 `json:"value"`
+		}
+		_, err := rpcJSONCall(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, "getBalance", []any{w.PublicKey, map[string]string{"commitment": "finalized"}}, &out)
+		if err != nil || out.Value == nil {
+			return BalanceResult{}, errors.New("fresh SOL balance unavailable")
+		}
+		tokens, err := fetchSPLBalancesRPC(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, w.PublicKey)
+		if err != nil {
+			return BalanceResult{}, errors.New("complete token balances unavailable")
+		}
+		return s.removalEvidence(ctx, w, BalanceResult{WalletID: w.ID, PublicKey: w.PublicKey, Cluster: w.RPC.Cluster, Lamports: *out.Value, Tokens: tokens, RemovalVerified: true})
+	}
 	var lamports uint64
 	var latency int64
 	var solPriceUSD, solValueUSD float64

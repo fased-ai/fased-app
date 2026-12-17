@@ -171,9 +171,24 @@ func (s *Service) EvaluateIndicator(ctx context.Context, req EvalIndicatorReques
 	if err != nil {
 		return EvalIndicatorResult{}, err
 	}
-	candles, err := s.fetchCandles(ctx, normCfg.Venue, normCfg.Symbol, normCfg.Interval, normCfg.Limit, normCfg.FromSec, normCfg.ToSec)
-	if err != nil {
-		return EvalIndicatorResult{}, err
+	candles := req.ChartBars
+	if candles == nil {
+		candles, err = s.fetchCandles(ctx, normCfg.Venue, normCfg.Symbol, normCfg.Interval, normCfg.Limit, normCfg.FromSec, normCfg.ToSec)
+		if err != nil {
+			return EvalIndicatorResult{}, err
+		}
+	} else {
+		if len(candles) < 30 || len(candles) > 320 || req.FromSec != 0 || req.ToSec != 0 {
+			return EvalIndicatorResult{}, errors.New("chart evaluation requires 30 to 320 displayed bars")
+		}
+		var prev int64
+		for _, b := range candles {
+			if b.Time <= prev || b.Low <= 0 || b.High < max(b.Open, b.Close) || b.Low > min(b.Open, b.Close) || b.Volume < 0 || math.IsNaN(b.Open+b.High+b.Low+b.Close+b.Volume) || math.IsInf(b.Open+b.High+b.Low+b.Close+b.Volume, 0) || b.BuyVolume != 0 || b.SellVolume != 0 || b.Trades != 0 {
+				return EvalIndicatorResult{}, errors.New("invalid chart candle")
+			}
+			prev = b.Time
+		}
+		normCfg.Venue = "chart"
 	}
 
 	evalCtx, cancelEval := context.WithTimeout(ctx, fasedscript.DefaultEvalTimeout)

@@ -173,81 +173,86 @@ export function computeMiningBudget(opts: {
   };
 }
 
-/**
- * Adjusts raw 5-range bps weights (sum 10,000) so every nonzero range receives
- * >= 0.01 SOL under perRoundLamports. Drops lowest tail ranges and redistributes.
- */
+function validWeights(weights: readonly number[]) {
+  return (
+    weights.length === 5 &&
+    weights.every((w) => Number.isInteger(w) && w >= 0) &&
+    weights.reduce((a, b) => a + b, 0) === 10000
+  );
+}
+
+// Keep as many selected ranges as the signer's whole-basis-point minimum permits.
+// Pin undersized ranges to the floor, then split the rest proportionally.
 export function fitAllocationWeightsToBudget(
-  rawWeights: readonly number[],
-  perRoundLamports: bigint,
+  weights: readonly number[],
+  amount: bigint,
 ): number[] {
-  const base = [0, 1, 2, 3, 4].map((i) => {
-    const v = Number(rawWeights?.[i] ?? 0);
-    return Number.isFinite(v) && v > 0 ? v : 0;
-  });
-  let maxIdx = 2;
-  for (let i = 0; i < 5; i++) if (base[i] > base[maxIdx]) maxIdx = i;
-  if (base[maxIdx] <= 0) {
-    return [2000, 2000, 2000, 2000, 2000];
-  }
-  if (perRoundLamports < MIN_RANGE_ENTRY_LAMPORTS) {
-    const single = [0, 0, 0, 0, 0];
-    single[maxIdx] = 10_000;
-    return single;
-  }
-
-  const maxRanges = Math.min(
-    5,
-    Number(perRoundLamports / MIN_RANGE_ENTRY_LAMPORTS),
+  if (
+    !validWeights(weights) ||
+    amount < MIN_RANGE_ENTRY_LAMPORTS ||
+    amount >= computeMinPerRoundLamports(weights)
+  )
+    return [...weights];
+  const floor = Number(
+    (MIN_RANGE_ENTRY_LAMPORTS * 10000n + amount - 1n) / amount,
   );
-  const minBps = Number(
-    (MIN_RANGE_ENTRY_LAMPORTS * 10_000n + perRoundLamports - 1n) /
-      perRoundLamports,
-  );
-  const active = base.map((v) => v > 0);
-
-  const normalizeActive = () => {
-    const sum = base.reduce((acc, v, i) => acc + (active[i] ? v : 0), 0);
-    if (sum <= 0) {
-      const out = [0, 0, 0, 0, 0];
-      out[maxIdx] = 10_000;
-      return out;
+  let active = weights
+    .map((w, i) => ({ w, i }))
+    .filter((r) => r.w > 0)
+    .sort((a, b) => b.w - a.w || Math.abs(a.i - 2) - Math.abs(b.i - 2))
+    .slice(0, Math.floor(10000 / floor));
+  const next = [0, 0, 0, 0, 0];
+  let available = 10000;
+  while (active.length) {
+    const sum = active.reduce((n, r) => n + r.w, 0);
+    const small = active.filter((r) => r.w * available < floor * sum);
+    if (small.length) {
+      for (const r of small) next[r.i] = floor;
+      available -= floor * small.length;
+      active = active.filter((r) => next[r.i] === 0);
+      continue;
     }
-    const raw = base.map((v, i) =>
-      active[i] ? Math.round((v / sum) * 100) * 100 : 0,
+    let spare = available;
+    for (const r of active) {
+      next[r.i] = Math.floor((r.w * available) / sum);
+      spare -= next[r.i];
+    }
+    active.sort(
+      (a, b) => ((b.w * available) % sum) - ((a.w * available) % sum),
     );
-    const diff = 10_000 - raw.reduce((a, b) => a + b, 0);
-    let top = -1;
-    for (let i = 0; i < 5; i++) {
-      if (active[i] && (top === -1 || base[i] > base[top])) top = i;
-    }
-    if (top !== -1) raw[top] += diff;
-    return raw;
-  };
-
-  for (;;) {
-    const activeCount = active.filter(Boolean).length;
-    const candidate = normalizeActive();
-    const amounts = allocateLamportsToRanges(perRoundLamports, candidate);
-    const valid =
-      activeCount <= maxRanges &&
-      candidate.every(
-        (w, i) =>
-          !active[i] || (w >= minBps && amounts[i] >= MIN_RANGE_ENTRY_LAMPORTS),
-      );
-    if (valid || activeCount <= 1) {
-      return candidate;
-    }
-    let dropIdx = -1;
-    for (let i = 0; i < 5; i++) {
-      if (active[i] && (dropIdx === -1 || base[i] < base[dropIdx])) dropIdx = i;
-    }
-    if (dropIdx === -1) break;
-    active[dropIdx] = false;
+    for (const r of active.slice(0, spare)) next[r.i]++;
+    break;
   }
-  const single = [0, 0, 0, 0, 0];
-  single[maxIdx] = 10_000;
-  return single;
+  return next;
+}
+
+// Preserve valid rolling schedules. Only suggest fully funded replacements.
+export function suggestAllocation(
+  weights: readonly number[],
+  deposit: bigint,
+  rounds: number,
+) {
+  if (
+    !validWeights(weights) ||
+    !Number.isSafeInteger(rounds) ||
+    rounds < 1 ||
+    deposit > BigInt(Number.MAX_SAFE_INTEGER) ||
+    deposit >= computeMinPerRoundLamports(weights)
+  )
+    return null;
+  const perRound = deposit / BigInt(rounds);
+  if (perRound < MIN_RANGE_ENTRY_LAMPORTS) return null;
+  const next = fitAllocationWeightsToBudget(weights, perRound);
+  if (computeMinPerRoundLamports(next) > perRound) return null;
+  const dropped = weights.flatMap((w, i) =>
+    w > 0 && !next[i] ? ["ABCDE"[i]] : [],
+  );
+  return {
+    weights: next,
+    perRound,
+    amounts: allocateLamportsToRanges(perRound, next),
+    dropped,
+  };
 }
 
 /** Exact WEN quick SOL chips: ['0.1', '0.5'] for 1r, clean presets >= consecutive min for >1r. */

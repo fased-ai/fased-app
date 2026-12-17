@@ -315,6 +315,9 @@ func (s *Store) PromoteRevision(ctx context.Context, taskID, revID string) (Task
 	if err != nil {
 		return Task{}, TaskRevision{}, err
 	}
+	if t.Attachments.MiningPolicyHash != "" {
+		return Task{}, TaskRevision{}, errors.New("grouped mining plans require a new owner review")
+	}
 	var rev TaskRevision
 	var vp int
 	err = s.db.QueryRowContext(ctx, `
@@ -417,6 +420,9 @@ func (s *Store) RollbackRevision(ctx context.Context, taskID, targetRevID string
 	t, err := s.getTaskLocked(ctx, taskID)
 	if err != nil {
 		return Task{}, TaskRevision{}, err
+	}
+	if t.Attachments.MiningPolicyHash != "" {
+		return Task{}, TaskRevision{}, errors.New("grouped mining plans require a new owner review")
 	}
 	var target TaskRevision
 	var vp int

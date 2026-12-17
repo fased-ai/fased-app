@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   Activity,
   ArrowDownLeft,
-  ArrowLeftRight,
   ArrowUpRight,
   Check,
   CircleHelp,
@@ -27,11 +26,8 @@ import {
 import { handoffTaskDraftToTasks } from "../../tasks";
 import { CoreError } from "../../core";
 import {
-  fetchMainnetLiveStatus,
-  updateMainnetLiveStatus,
   type AddressBookEntry,
   type CoreRequestOnly,
-  type MainnetLiveStatus,
   type SolanaWallet,
 } from "../../wallets";
 import {
@@ -165,13 +161,6 @@ function evmWalletStatusBadge(w: EVMWallet): {
   }
   if (w.custody === "watch_only" || w.role === "watch") {
     return { label: "Watch-only", tone: "muted" };
-  }
-  if (!w.rpc.configured) {
-    return {
-      label: "Setup needed",
-      tone: "warn",
-      reason: "Configure EVM RPC",
-    };
   }
   if (w.policy.approvalMode === "manual_review" || w.role === "vault") {
     return { label: "Manual", tone: "muted" };
@@ -513,26 +502,6 @@ export function EvmWalletsPanel({
   const [revealedKey, setRevealedKey] = useState<EVMRawKeyExport | null>(null);
 
   const [confirmRemove, setConfirmRemove] = useState(false);
-  const [mainnetLive, setMainnetLive] = useState<MainnetLiveStatus | null>(
-    null,
-  );
-
-  useEffect(() => {
-    let cancelled = false;
-    const loadMainnet = () => {
-      void fetchMainnetLiveStatus(core)
-        .then((res) => {
-          if (!cancelled) setMainnetLive(res);
-        })
-        .catch(() => {});
-    };
-    loadMainnet();
-    window.addEventListener("fased:mainnet-live-changed", loadMainnet);
-    return () => {
-      cancelled = true;
-      window.removeEventListener("fased:mainnet-live-changed", loadMainnet);
-    };
-  }, [core]);
 
   // Policy draft
   const selected = useMemo(
@@ -1173,79 +1142,28 @@ export function EvmWalletsPanel({
 
   const limitsElement = selected ? (
     <div className="wt-wtab-stack">
-      {selected.custody === "native_signer" && selected.role !== "watch" && (
-        <section
-          className="wt-wcard"
-          aria-label={t("Live Trading")}
-          data-testid="evm-live-trading-card"
-        >
+      {selected.role === "vault" ? (
+        <section className="wt-wcard" aria-label={t("Vault Protection")}>
           <div className="wt-wcard-head">
             <div className="wt-wcard-title">
-              <Zap size={15} aria-hidden="true" />
-              <h3>{t("Live Trading")}</h3>
+              <ShieldCheck size={15} aria-hidden="true" />
+              <h3>{t("Vault Protection")}</h3>
             </div>
-            <span
-              className={`f-pill ${!mainnetLive?.mainnetLiveForbidden && mainnetLive?.mainnetLiveEnabled ? "is-ok" : ""}`}
-            >
-              {mainnetLive?.mainnetLiveForbidden
-                ? t("Locked by CLI")
-                : mainnetLive?.mainnetLiveEnabled
-                  ? t("Live")
-                  : t("Locked")}
-            </span>
+            <span className="f-pill f-mono">{t("Manual")}</span>
           </div>
-          {!mainnetLive?.mainnetLiveForbidden &&
-            !mainnetLive?.mainnetLiveEnabled && (
-              <button
-                type="button"
-                className="wt-btn-rose-sm"
-                disabled={busy}
-                data-testid="evm-live-trading-enable-btn"
-                onClick={() => {
-                  setError("");
-                  setNotice("");
-                  void runWithStepUp(
-                    "custody-mainnet-toggle",
-                    "*",
-                    async (tok) => {
-                      const next = await updateMainnetLiveStatus(
-                        core,
-                        true,
-                        tok,
-                      );
-                      setMainnetLive(next);
-                      window.dispatchEvent(
-                        new Event("fased:mainnet-live-changed"),
-                      );
-                      setNotice(
-                        `${selected.name}: ${t("Live trading enabled")}`,
-                      );
-                    },
-                    undefined,
-                    undefined,
-                    [
-                      { label: t("Wallet"), value: selected.name },
-                      { label: t("Network"), value: t("Mainnet") },
-                    ],
-                  ).catch((err) =>
-                    setError(
-                      err instanceof Error ? err.message : t("Update failed"),
-                    ),
-                  );
-                }}
-              >
-                {t("Enable Live")}
-              </button>
+          <p className="wt-wmeta-note">
+            {t(
+              "Cold storage · Owner password required for every send · Blocked from bots.",
             )}
+          </p>
         </section>
-      )}
-      <section className="wt-wcard" aria-label={t("Spending limits")}>
-        <div className="wt-wcard-head">
-          <div className="wt-wcard-title">
-            <ShieldCheck size={15} aria-hidden="true" />
-            <h3>{t("Approval & Limits")}</h3>
-          </div>
-          {selected.role === "trading" ? (
+      ) : selected.role !== "watch" ? (
+        <section className="wt-wcard" aria-label={t("Spending limits")}>
+          <div className="wt-wcard-head">
+            <div className="wt-wcard-title">
+              <ShieldCheck size={15} aria-hidden="true" />
+              <h3>{t("Quick-Trade Caps")}</h3>
+            </div>
             <span
               className="wt-exec-badge"
               aria-label={t("Automatic (Policy-Capped)")}
@@ -1254,14 +1172,10 @@ export function EvmWalletsPanel({
             >
               <Zap size={13} aria-hidden="true" />
             </span>
-          ) : (
-            <span className="f-pill f-mono">{t("Manual")}</span>
-          )}
-        </div>
+          </div>
 
-        <div className="wt-form-stack">
-          <div className="wt-policy-grid">
-            {selected.role !== "vault" && selected.role !== "watch" && (
+          <div className="wt-form-stack">
+            <div className="wt-limits-pair">
               <label className="wt-field">
                 <span>{t("Max per trade (ETH)")}</span>
                 <input
@@ -1269,353 +1183,306 @@ export function EvmWalletsPanel({
                   onChange={(e) => setMaxPerTxEth(e.target.value)}
                 />
               </label>
-            )}
-            <label className="wt-field">
-              <span>{t("Daily limit (ETH)")}</span>
-              <input
-                value={maxDailyEth}
-                disabled={selected.role === "watch"}
-                onChange={(e) => setMaxDailyEth(e.target.value)}
-              />
-            </label>
-            <label className="wt-field">
-              <span>{t("Min gas reserve (ETH)")}</span>
-              <input
-                value={minReserveEth}
-                disabled={selected.role === "watch"}
-                onChange={(e) => setMinReserveEth(e.target.value)}
-              />
-            </label>
-          </div>
-
-          {selected.role === "trading" && (
-            <>
-              <label className="wt-toggle-row">
-                <span>{t("Allow AI & Bots automation")}</span>
+              <label className="wt-field">
+                <span>{t("Daily limit (ETH)")}</span>
                 <input
-                  type="checkbox"
-                  checked={allowAgents}
-                  onChange={(e) => setAllowAgents(e.target.checked)}
+                  value={maxDailyEth}
+                  onChange={(e) => setMaxDailyEth(e.target.value)}
                 />
               </label>
-
-              <details className="wt-wadv">
-                <summary>{t("Allowed recipients")}</summary>
-                <div className="wt-form-stack wt-wadv-body">
-                  <label className="wt-field">
-                    <span>{t("Allowed recipients")}</span>
-                    <textarea
-                      rows={2}
-                      value={recipientsText}
-                      onChange={(e) => setRecipientsText(e.target.value)}
-                      placeholder={t("Paste @wallet:handle or 0x address")}
-                    />
-                  </label>
-                  {otherWallets.length > 0 && (
-                    <div className="wt-preset-chips">
-                      {otherWallets.map((w) => (
-                        <button
-                          key={w.id}
-                          type="button"
-                          onClick={() =>
-                            setRecipientsText((prev) =>
-                              prev.includes(w.handle)
-                                ? prev
-                                : [prev, w.handle].filter(Boolean).join("\n"),
-                            )
-                          }
-                        >
-                          {`+ ${w.handle}`}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </details>
-            </>
-          )}
-
-          <div className="wt-wcard-foot">
-            <span
-              className="wt-help-icon"
-              role="img"
-              aria-label={t("Increasing limits asks for owner confirmation")}
-              data-tooltip={t("Increasing limits asks for owner confirmation")}
-            >
-              <CircleHelp size={14} aria-hidden="true" />
-            </span>
-            <button
-              type="button"
-              className="wt-btn-rose-sm"
-              disabled={busy || selected.role === "watch"}
-              onClick={() => void handleSavePolicy()}
-            >
-              {t("Save limits")}
-            </button>
-          </div>
-        </div>
-      </section>
-
-      {selected.custody === "native_signer" && selected.role !== "watch" && (
-        <section className="wt-wcard" aria-label={t("Auto-Sweep")}>
-          <div className="wt-wcard-head">
-            <div className="wt-wcard-title">
-              <ShieldCheck size={15} aria-hidden="true" />
-              <h3>{t("Auto-Sweep to Vault")}</h3>
             </div>
-          </div>
-          <div className="wt-form-stack">
-            {(otherWallets.length > 0 || evmAddressBook.length > 0) && (
-              <label className="wt-field">
-                <span>{t("Saved destination")}</span>
-                <select
-                  className="wt-wallet-select"
-                  value={sweepDest}
-                  onChange={(e) => {
-                    if (e.target.value) setSweepDest(e.target.value);
-                  }}
-                >
-                  <option value="">{t("Choose destination...")}</option>
-                  {otherWallets.map((w) => (
-                    <option key={w.id} value={w.handle}>
-                      {`${w.name} (${shortAddress(w.address, 6, 4)})`}
-                    </option>
-                  ))}
-                  {evmAddressBook.map((ab) => (
-                    <option key={ab.id} value={ab.address}>
-                      {`${ab.label} (${shortAddress(ab.address, 6, 4)})`}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-            <label className="wt-field">
-              <span>{t("Auto-sweep destination")}</span>
+
+            <label className="wt-toggle-row">
+              <span>{t("Allow Tasks & Bots")}</span>
               <input
-                value={sweepDest}
-                onChange={(e) => setSweepDest(e.target.value)}
-                placeholder="@wallet:evm-vault or 0x..."
-                spellCheck={false}
+                type="checkbox"
+                checked={allowAgents}
+                onChange={(e) => setAllowAgents(e.target.checked)}
               />
             </label>
+
             <div className="wt-wcard-foot">
-              <span
-                className="wt-help-icon"
-                role="img"
-                aria-label={t("Destination changes require owner confirmation")}
-                data-tooltip={t(
-                  "Destination changes require owner confirmation",
-                )}
-              >
-                <CircleHelp size={14} aria-hidden="true" />
+              <span className="wt-wmeta-note">
+                {t("Larger sends prompt password")}
               </span>
               <button
                 type="button"
-                className="wt-btn-soft"
+                className="wt-btn-rose-sm"
                 disabled={busy}
                 onClick={() => void handleSavePolicy()}
               >
-                {t("Save")}
+                {t("Save limits")}
               </button>
             </div>
           </div>
         </section>
-      )}
+      ) : null}
 
-      <section className="wt-wcard" aria-label={t("Active RPC connection")}>
-        <div className="wt-wcard-head">
-          <div className="wt-wcard-title">
-            <Globe2 size={15} aria-hidden="true" />
-            <h3>{t("RPC")}</h3>
-            <span
-              className={`f-pill ${selected.rpc.configured ? "is-ok" : "is-warn"}`}
-            >
-              {selected.rpc.usingDefaultRpc
-                ? t("Default")
-                : selected.rpc.configured
-                  ? t("Custom")
-                  : t("Not set")}
-            </span>
-          </div>
-          <div className="wt-wcard-actions">
-            {!selected.rpc.usingDefaultRpc && defaultRpc?.configured && (
-              <button
-                type="button"
-                className="wt-btn-soft"
-                disabled={busy}
-                onClick={() => void handleSaveWalletRpc(true)}
-              >
-                {t("Use default RPC")}
-              </button>
-            )}
-            <button
-              type="button"
-              className="wt-btn-soft"
-              disabled={busy || !selected.rpc.configured}
-              onClick={() => void refreshBalance(selected)}
-            >
-              <RefreshCw size={12} aria-hidden="true" />
-              <span>{t("Test connection")}</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="wt-hairline-table">
-          <div className="wt-hairline-row">
-            <span className="wt-wmeta-note">{t("Endpoint")}</span>
-            <code className="f-mono">
-              {selected.rpc.configured
-                ? formatEndpointUrl(selected.rpc.host)
-                : t("Not configured")}
-            </code>
-          </div>
-          {selected.rpc.networkName && (
-            <div className="wt-hairline-row">
-              <span className="wt-wmeta-note">{t("Network")}</span>
-              <strong>{`${selected.rpc.networkName} (${selected.rpc.chainId})`}</strong>
-            </div>
+      <section
+        className="wt-wcard wt-wcontrols-card"
+        aria-label={t("Wallet Safety")}
+      >
+        <div className="wt-form-stack">
+          {selected.role === "vault" && (
+            <details className="wt-wadv">
+              <summary className="wt-wadv-summary">
+                <span className="wt-wadv-title">
+                  <span>{t("Recipient Allowlist")}</span>
+                </span>
+                <span className="wt-wadv-meta">
+                  {recipientsText
+                    .split(/[\n,]+/)
+                    .map((s) => s.trim())
+                    .filter(Boolean).length || t("Open")}
+                </span>
+              </summary>
+              <div className="wt-form-stack wt-wadv-body">
+                <label className="wt-field">
+                  <span>{t("Allowed recipients")}</span>
+                  <textarea
+                    rows={2}
+                    value={recipientsText}
+                    onChange={(e) => setRecipientsText(e.target.value)}
+                    placeholder={t("Paste @wallet:handle or 0x address")}
+                  />
+                </label>
+                {otherWallets.length > 0 && (
+                  <div className="wt-preset-chips">
+                    {otherWallets.map((w) => (
+                      <button
+                        key={w.id}
+                        type="button"
+                        onClick={() =>
+                          setRecipientsText((prev) =>
+                            prev.includes(w.handle)
+                              ? prev
+                              : [prev, w.handle].filter(Boolean).join("\n"),
+                          )
+                        }
+                      >
+                        {`+ ${w.handle}`}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div className="wt-wcard-foot">
+                  <span />
+                  <button
+                    type="button"
+                    className="wt-btn-soft"
+                    disabled={busy}
+                    onClick={() => void handleSavePolicy()}
+                  >
+                    {t("Save")}
+                  </button>
+                </div>
+              </div>
+            </details>
           )}
-          {selLatency ? (
-            <div className="wt-hairline-row">
-              <span className="wt-wmeta-note">{t("Latency")}</span>
-              <span className="f-mono">{`${selLatency} ms`}</span>
-            </div>
-          ) : null}
-        </div>
 
-        <details className="wt-wadv">
-          <summary>{t("Override RPC")}</summary>
-          <div className="wt-form-stack wt-wadv-body">
-            <div className="wt-preset-chips">
-              {PUBLIC_EVM_RPC_PRESETS.map((p) => (
+          {selected.custody === "native_signer" &&
+            selected.role !== "watch" &&
+            selected.role !== "vault" && (
+              <details className="wt-wadv">
+                <summary className="wt-wadv-summary">
+                  <span className="wt-wadv-title">
+                    <span>{t("Auto-Sweep to Vault")}</span>
+                  </span>
+                  <span className="wt-wadv-meta">
+                    {sweepDest.trim() ? t("Configured") : t("Off")}
+                  </span>
+                </summary>
+                <div className="wt-form-stack wt-wadv-body">
+                  {(otherWallets.length > 0 || evmAddressBook.length > 0) && (
+                    <label className="wt-field">
+                      <span>{t("Saved destination")}</span>
+                      <select
+                        className="wt-wallet-select"
+                        value={sweepDest}
+                        onChange={(e) => {
+                          if (e.target.value) setSweepDest(e.target.value);
+                        }}
+                      >
+                        <option value="">{t("Choose destination...")}</option>
+                        {otherWallets.map((w) => (
+                          <option key={w.id} value={w.handle}>
+                            {`${w.name} (${shortAddress(w.address, 6, 4)})`}
+                          </option>
+                        ))}
+                        {evmAddressBook.map((ab) => (
+                          <option key={ab.id} value={ab.address}>
+                            {`${ab.label} (${shortAddress(ab.address, 6, 4)})`}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  <label className="wt-field">
+                    <span>{t("Auto-sweep destination")}</span>
+                    <input
+                      value={sweepDest}
+                      onChange={(e) => setSweepDest(e.target.value)}
+                      placeholder="@wallet:evm-vault or 0x..."
+                      spellCheck={false}
+                    />
+                  </label>
+                  <div className="wt-wcard-foot">
+                    <span />
+                    <button
+                      type="button"
+                      className="wt-btn-soft"
+                      disabled={busy}
+                      onClick={() => void handleSavePolicy()}
+                    >
+                      {t("Save")}
+                    </button>
+                  </div>
+                </div>
+              </details>
+            )}
+
+          <details className="wt-wadv">
+            <summary className="wt-wadv-summary">
+              <span className="wt-wadv-title">
+                <span>{t("RPC Endpoint")}</span>
+              </span>
+              <span className="wt-wadv-meta f-mono">
+                {selected.rpc.usingDefaultRpc
+                  ? `${t("Default")} · ${selected.rpc.networkName || formatEndpointUrl(selected.rpc.host)}`
+                  : selected.rpc.configured
+                    ? `${t("Custom")} · ${selected.rpc.networkName || formatEndpointUrl(selected.rpc.host)}`
+                    : t("Not set")}
+              </span>
+            </summary>
+            <div className="wt-form-stack wt-wadv-body">
+              <div className="wt-hairline-table">
+                <div className="wt-hairline-row">
+                  <span className="wt-wmeta-note">{t("Endpoint")}</span>
+                  <code className="f-mono">
+                    {selected.rpc.configured
+                      ? formatEndpointUrl(selected.rpc.host)
+                      : t("Not configured")}
+                  </code>
+                </div>
+                {selected.rpc.networkName && (
+                  <div className="wt-hairline-row">
+                    <span className="wt-wmeta-note">{t("Network")}</span>
+                    <strong>{`${selected.rpc.networkName} (${selected.rpc.chainId})`}</strong>
+                  </div>
+                )}
+                {selLatency ? (
+                  <div className="wt-hairline-row">
+                    <span className="wt-wmeta-note">{t("Latency")}</span>
+                    <span className="f-mono">{`${selLatency} ms`}</span>
+                  </div>
+                ) : null}
+              </div>
+              <div className="wt-preset-chips">
+                {PUBLIC_EVM_RPC_PRESETS.map((p) => (
+                  <button
+                    key={p.label}
+                    type="button"
+                    aria-pressed={rpcOverrideUrl === p.url}
+                    onClick={() => setRpcOverrideUrl(p.url)}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+              <label className="wt-field">
+                <span>{t("Custom RPC URL")}</span>
+                <input
+                  type="url"
+                  value={rpcOverrideUrl}
+                  onChange={(e) => setRpcOverrideUrl(e.target.value)}
+                  placeholder="https://..."
+                  spellCheck={false}
+                />
+              </label>
+              <label className="wt-field">
+                <span>{t("Fallback RPC URL (optional)")}</span>
+                <input
+                  type="url"
+                  value={rpcFallbackUrl}
+                  onChange={(e) => setRpcFallbackUrl(e.target.value)}
+                  placeholder="https://..."
+                  spellCheck={false}
+                />
+              </label>
+              <div className="wt-wcard-foot">
+                <div className="wt-wcard-actions">
+                  {!selected.rpc.usingDefaultRpc && defaultRpc?.configured && (
+                    <button
+                      type="button"
+                      className="wt-btn-soft"
+                      disabled={busy}
+                      onClick={() => void handleSaveWalletRpc(true)}
+                    >
+                      {t("Use default RPC")}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="wt-btn-soft"
+                    disabled={busy || !selected.rpc.configured}
+                    onClick={() => void refreshBalance(selected)}
+                  >
+                    <RefreshCw size={12} aria-hidden="true" />
+                    <span>{t("Test connection")}</span>
+                  </button>
+                </div>
                 <button
-                  key={p.label}
                   type="button"
-                  aria-pressed={rpcOverrideUrl === p.url}
-                  onClick={() => setRpcOverrideUrl(p.url)}
+                  className="wt-btn-rose-sm"
+                  disabled={busy || !rpcOverrideUrl.trim()}
+                  onClick={() => void handleSaveWalletRpc(false)}
                 >
-                  {p.label}
+                  {t("Save RPC")}
                 </button>
-              ))}
+              </div>
             </div>
-            <label className="wt-field">
-              <span>{t("Custom RPC URL")}</span>
-              <input
-                type="url"
-                value={rpcOverrideUrl}
-                onChange={(e) => setRpcOverrideUrl(e.target.value)}
-                placeholder="https://..."
-                spellCheck={false}
-              />
-            </label>
-            <label className="wt-field">
-              <span>{t("Fallback RPC URL (optional)")}</span>
-              <input
-                type="url"
-                value={rpcFallbackUrl}
-                onChange={(e) => setRpcFallbackUrl(e.target.value)}
-                placeholder="https://..."
-                spellCheck={false}
-              />
-            </label>
-            <div className="wt-wcard-foot">
-              <span />
-              <button
-                type="button"
-                className="wt-btn-rose-sm"
-                disabled={busy || !rpcOverrideUrl.trim()}
-                onClick={() => void handleSaveWalletRpc(false)}
-              >
-                {t("Save RPC")}
-              </button>
-            </div>
-          </div>
-        </details>
-      </section>
+          </details>
 
-      <section className="wt-wcard" aria-label={t("Wallet Safety")}>
-        <div className="wt-wcard-head">
-          <div className="wt-wcard-title">
-            <LockKeyhole size={15} aria-hidden="true" />
-            <h3>{t("Security & Lifecycle")}</h3>
-          </div>
-        </div>
-        <div className="wt-wsafety-actions">
-          {selected.custody === "native_signer" && (
-            <button
-              type="button"
-              className="wt-btn-soft"
-              title={t("Encrypted backup")}
-              disabled={busy}
-              onClick={() => {
-                setBackupFp("");
-                setBackupPass("");
-                setBackupOpen(true);
-              }}
-            >
-              <Download size={13} aria-hidden="true" />
-              <span>{t("Backup")}</span>
-            </button>
-          )}
-          {rawKeyExportAllowed && selected.custody === "native_signer" && (
-            <button
-              type="button"
-              className="wt-btn-soft"
-              title={t("Export Private Key")}
-              disabled={busy}
-              onClick={() => {
-                setRevealedKey(null);
-                setExportAck(false);
-                setExportOpen(true);
-              }}
-            >
-              <KeyRound size={13} aria-hidden="true" />
-              <span>{t("Export")}</span>
-            </button>
-          )}
-          <button
-            type="button"
-            className="wt-btn-soft"
-            title={t(
-              selected.policy.frozen ? "Unfreeze wallet" : "Freeze wallet",
-            )}
-            disabled={busy}
-            onClick={() => void handleToggleFreeze()}
-          >
-            <LockKeyhole size={13} aria-hidden="true" />
-            <span>{t(selected.policy.frozen ? "Unfreeze" : "Freeze")}</span>
-          </button>
-          {!confirmRemove ? (
-            <button
-              type="button"
-              className="wt-btn-soft is-danger"
-              title={t("Remove wallet")}
-              disabled={busy}
-              onClick={() => setConfirmRemove(true)}
-            >
-              <Trash2 size={13} aria-hidden="true" />
-              <span>{t("Remove")}</span>
-            </button>
-          ) : (
-            <div className="wt-wconfirm-inline">
-              <button
-                type="button"
-                className="wt-btn-rose-sm"
-                disabled={busy}
-                onClick={() => void handleDeleteWallet()}
-              >
-                {t("Confirm remove")}
-              </button>
-              <button
-                type="button"
-                className="wt-btn-soft"
-                disabled={busy}
-                onClick={() => setConfirmRemove(false)}
-              >
-                {t("Cancel")}
-              </button>
+          <details className="wt-wadv" open={confirmRemove || undefined}>
+            <summary className="wt-wadv-summary">
+              <span className="wt-wadv-title">
+                <span>{t("Manage Wallet")}</span>
+              </span>
+            </summary>
+            <div className="wt-wsafety-actions wt-wadv-body">
+              {!confirmRemove ? (
+                <button
+                  type="button"
+                  className="wt-btn-soft is-danger"
+                  title={t("Remove wallet")}
+                  disabled={busy}
+                  onClick={() => setConfirmRemove(true)}
+                >
+                  <Trash2 size={13} aria-hidden="true" />
+                  <span>{t("Remove")}</span>
+                </button>
+              ) : (
+                <div className="wt-wconfirm-inline">
+                  <button
+                    type="button"
+                    className="wt-btn-rose-sm"
+                    disabled={busy}
+                    onClick={() => void handleDeleteWallet()}
+                  >
+                    {t("Confirm remove")}
+                  </button>
+                  <button
+                    type="button"
+                    className="wt-btn-soft"
+                    disabled={busy}
+                    onClick={() => setConfirmRemove(false)}
+                  >
+                    {t("Cancel")}
+                  </button>
+                </div>
+              )}
             </div>
-          )}
+          </details>
         </div>
       </section>
     </div>
@@ -2008,7 +1875,11 @@ export function EvmWalletsPanel({
                   <div className="wt-whero-cta">
                     <button
                       type="button"
-                      className="wt-btn-soft"
+                      className={
+                        !selBalance || Number(selBalance.balanceEth || "0") <= 0
+                          ? "wt-btn-rose-sm"
+                          : "wt-btn-soft"
+                      }
                       onClick={() => setReceiveOpen(true)}
                     >
                       <ArrowDownLeft size={14} aria-hidden="true" />
@@ -2042,7 +1913,7 @@ export function EvmWalletsPanel({
                               disabled={!selected.rpc.configured}
                               onClick={() => setBridgeOpen(true)}
                             >
-                              <ArrowLeftRight size={14} aria-hidden="true" />
+                              <Globe2 size={14} aria-hidden="true" />
                               <span>{t("Bridge")}</span>
                             </button>
                           )}

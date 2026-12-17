@@ -61,6 +61,7 @@ export interface WalletMiningPolicy {
   allowedStrategies: string[];
   autoClaim: boolean;
   autoStakeWensat?: boolean;
+  allowPasswordlessSessions?: boolean;
   allowFallbackCrank?: boolean;
   allowMainnet?: boolean;
 }
@@ -133,6 +134,8 @@ export interface WalletPolicy {
   minOrganicScore?: number;
   allowAnySwapToken?: boolean;
   allowBridgeDeposits?: boolean;
+  allowOwnerAnyDestination?: boolean;
+  allowOwnerCapOverride?: boolean;
   expiresAt?: number;
   mining?: WalletMiningPolicy;
   sweep?: SweepPolicy;
@@ -577,6 +580,8 @@ export async function listWallets(
 }
 
 export interface WalletRemovalPreflight {
+  removalDigest?: string;
+  recoveryExported?: boolean;
   walletId: string;
   draining: boolean;
   archived: boolean;
@@ -595,6 +600,7 @@ export interface WalletRemovalPreflight {
   solLamports: string;
   tokenCount: number;
   canArchive: boolean;
+  balanceVerified?: boolean;
   canDelete: boolean;
   blockingReasons: string[];
   deleteBlockingReasons: string[];
@@ -602,7 +608,14 @@ export interface WalletRemovalPreflight {
 
 export async function createNativeWallet(
   core: CoreRequestOnly,
-  req: { name: string; role: WalletRole; rpcUrl: string },
+  req: {
+    name: string;
+    role: WalletRole;
+    rpcUrl: string;
+    readyDefaults?: boolean;
+    maxPerTxLamports?: number;
+    maxDailyLamports?: number;
+  },
   stepUpToken?: string,
 ): Promise<{ wallet: SolanaWallet; miningActivationPending?: boolean }> {
   return core.request<{
@@ -632,6 +645,7 @@ export async function updateWalletPolicy(
   walletId: string,
   req: {
     policy: WalletPolicy;
+    connections?: WalletConnections;
     confirmLoosen?: boolean;
     expectedPolicyHash?: string;
   },

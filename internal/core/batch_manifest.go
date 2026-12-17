@@ -159,14 +159,15 @@ func (h *HTTPHandler) executeManifestBoundBatch(
 	writeJSON(w, 200, res)
 }
 
-// executeBoundTriggerOrder orchestrates prepare -> txDigest-bound "trigger-order" step-up -> execute
-// so the retry after owner confirmation executes the exact prepared Jupiter Trigger/Recurring tx.
+// executeBoundTriggerOrder orchestrates prepare -> optional bounded-auto 1-click OR txDigest-bound
+// "trigger-order" step-up -> execute so interactive owner orders within caps execute in 1 click
+// while manual/over-cap orders enforce digest-bound owner confirmation on the exact prepared tx.
 func (h *HTTPHandler) executeBoundTriggerOrder(
 	w http.ResponseWriter,
 	r *http.Request,
 	token, route, walletID string,
 	reqPayload any,
-	prepareFn func(ctx context.Context) (txDigest string, execFn func(context.Context) (any, error), err error),
+	prepareFn func(ctx context.Context) (txDigest string, autoAllowed bool, execFn func(context.Context) (any, error), err error),
 ) (any, bool) {
 	ctx := r.Context()
 	cacheKey := preparedPlanCacheKey(token, route, reqPayload)
@@ -184,7 +185,7 @@ func (h *HTTPHandler) executeBoundTriggerOrder(
 		return res, true
 	}
 
-	txDigest, execFn, err := prepareFn(ctx)
+	txDigest, autoAllowed, execFn, err := prepareFn(ctx)
 	if err != nil {
 		writeError(w, 502, err.Error())
 		return nil, false
@@ -192,7 +193,7 @@ func (h *HTTPHandler) executeBoundTriggerOrder(
 	if execFn == nil {
 		return nil, true
 	}
-	if strings.TrimSpace(txDigest) == "" {
+	if strings.TrimSpace(txDigest) == "" || autoAllowed {
 		res, eErr := execFn(ctx)
 		if eErr != nil {
 			writeError(w, 502, eErr.Error())

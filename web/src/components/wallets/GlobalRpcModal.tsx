@@ -16,6 +16,8 @@ import {
   formatEndpointUrl,
   isPublicSolanaRpc,
   resolveRpcUrl,
+  rpcBackupError,
+  normalizeClusterChoice,
   type RpcFieldState,
 } from "./wallet-helpers";
 
@@ -46,7 +48,7 @@ export function GlobalRpcModal({
   onClose: () => void;
 }) {
   const [rpcState, setRpcState] = useState<RpcFieldState>(() =>
-    defaultRpcState("mainnet-beta", "custom"),
+    defaultRpcState(normalizeClusterChoice(defaultRpc?.cluster), "custom"),
   );
   const [localError, setLocalError] = useState("");
   const [heliusUsage, setHeliusUsage] = useState<HeliusUsageReport | null>(
@@ -90,7 +92,12 @@ export function GlobalRpcModal({
       setLocalError(t("Enter an RPC URL"));
       return;
     }
-    const saved = await onSave(primary, "");
+    const backupError = rpcBackupError(rpcState, defaultRpc?.fallbackHost);
+    if (backupError) {
+      setLocalError(t(backupError));
+      return;
+    }
+    const saved = await onSave(primary, rpcState.backupUrl?.trim() ?? "");
     if (saved) {
       handleClose();
     }
@@ -148,10 +155,24 @@ export function GlobalRpcModal({
                   {formatEndpointUrl(defaultRpc.host)}
                 </code>
               </div>
+              {defaultRpc.fallbackHost && (
+                <div className="wt-review-kv">
+                  <span>{t("Backup RPC")}</span>
+                  <code className="f-mono">
+                    {formatEndpointUrl(defaultRpc.fallbackHost)}
+                  </code>
+                </div>
+              )}
               {defaultRpc.cluster ? (
                 <div className="wt-review-kv">
                   <span>{t("Network")}</span>
-                  <strong>{t("Solana")}</strong>
+                  <strong>
+                    {defaultRpc.cluster === "devnet"
+                      ? "Solana Devnet"
+                      : defaultRpc.cluster === "mainnet-beta"
+                        ? "Solana Mainnet"
+                        : t("Solana")}
+                  </strong>
                 </div>
               ) : null}
               {isPublicSolanaRpc(defaultRpc.host) && (
@@ -175,6 +196,7 @@ export function GlobalRpcModal({
             onChange={setRpcState}
             t={t}
             urlLabel="RPC URL"
+            backupHost={defaultRpc?.fallbackHost ?? ""}
           />
 
           <button type="submit" className="wt-btn-rose" disabled={busy}>

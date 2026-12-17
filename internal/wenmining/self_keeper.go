@@ -3,6 +3,7 @@ package wenmining
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
@@ -18,6 +20,7 @@ import (
 )
 
 const (
+	sessionEntryCutoffSec   = 65 // Stop scheduling and dispatch before the 60s on-chain cutoff.
 	revealWindowStartRemSec = 58 // Start Auto-Reveal at <= 58s remaining (on-chain opens at 60s)
 	revealWindowEndRemSec   = 30 // Strictly > 30s remaining (on-chain locks at <= 30s)
 	revealFastPollInterval  = 3 * time.Second
@@ -58,35 +61,53 @@ func (e *Engine) Start(ctx context.Context) {
 			_, _ = e.TriggerSelfKeeperSweep(runCtx)
 			lastWakeSweep = time.Now()
 		}
-		for {
-			if runCtx.Err() != nil {
-				return
-			}
+		// Go timers can stop during suspend. Compare wall elapsed time to a
+		// monotonic duration locally, without polling RPC or SQLite on each tick.
+		resumeCheck := time.NewTicker(2 * time.Second)
+		defer resumeCheck.Stop()
+		for runCtx.Err() == nil {
 			wait := e.nextKeeperDelay(runCtx, interval)
 			timer := time.NewTimer(wait)
-			select {
-			case <-runCtx.Done():
-				timer.Stop()
-				return
-			case <-e.keeperWakeCh:
-				timer.Stop()
-				if !lastWakeSweep.IsZero() {
-					if rem := time.Second - time.Since(lastWakeSweep); rem > 0 {
-						cool := time.NewTimer(rem)
-						select {
-						case <-runCtx.Done():
-							cool.Stop()
-							return
-						case <-cool.C:
-						}
+			started, wall := time.Now(), e.now().UnixMilli()
+			woken := false
+		waitLoop:
+			for {
+				select {
+				case <-runCtx.Done():
+					timer.Stop()
+					return
+				case <-e.keeperWakeCh:
+					woken = true
+				case <-timer.C:
+				case <-resumeCheck.C:
+					elapsed := time.Since(started).Milliseconds()
+					if e.now().UnixMilli()-wall-elapsed < 3000 {
+						continue
 					}
 				}
-				_, _ = e.TriggerSelfKeeperSweep(runCtx)
-				lastWakeSweep = time.Now()
-			case <-timer.C:
-				_, _ = e.TriggerSelfKeeperSweep(runCtx)
-				lastWakeSweep = time.Now()
+				break waitLoop
 			}
+			timer.Stop()
+			if e.now().UnixMilli()-wall-time.Since(started).Milliseconds() >= 3000 {
+				// Never replay elapsed rounds. Re-read current state on the normal
+				// guarded sweep, retaining slot floors, quotas and wallet policies.
+				for _, cluster := range []string{"devnet", "mainnet-beta"} {
+					e.clearWSHealthy(cluster)
+					e.invalidateRPCCacheScoped(cluster, "", false)
+				}
+			} else if woken && !lastWakeSweep.IsZero() {
+				if rem := time.Second - time.Since(lastWakeSweep); rem > 0 {
+					cool := time.NewTimer(rem)
+					select {
+					case <-runCtx.Done():
+						cool.Stop()
+						return
+					case <-cool.C:
+					}
+				}
+			}
+			_, _ = e.TriggerSelfKeeperSweep(runCtx)
+			lastWakeSweep = time.Now()
 		}
 	}()
 }
@@ -354,6 +375,8 @@ func (e *Engine) GetManifestStatus(ctx context.Context) ManifestStatus {
 	if cl, ok := vm.Payload.Clusters["mainnet-beta"]; ok {
 		out.MainnetStatus = cl.Status
 		out.MainnetProgramID = cl.ProgramID
+		out.MainnetLedgerID = cl.LedgerID
+		out.MainnetELFSHA256 = cl.ExpectedELFSHA256
 	}
 	return out
 }
@@ -380,7 +403,8 @@ func (e *Engine) reconcileWalletPending(ctx context.Context, walletID string) {
 	if e.custody == nil || strings.TrimSpace(walletID) == "" {
 		return
 	}
-	_, _ = e.custody.ReconcileWalletPending(ctx, walletID)
+	receipts, _ := e.custody.ReconcileWalletPending(custody.WithMiningRPC(ctx, e.miningRPCGate), walletID)
+	_ = e.applyMiningReceipts(ctx, walletID, receipts)
 }
 
 // SelfKeeperStatus returns the latest telemetry, next Auto-Reveal timestamp, and manifest health.
@@ -434,6 +458,11 @@ func (e *Engine) SelfKeeperStatus(ctx context.Context) SelfKeeperStatus {
 	if st.ManifestError == "" {
 		st.ManifestError = ms.CompatibilityError
 	}
+	if e.IsMiningEnabled() && !e.fixture {
+		if err := e.CheckAutomation(ctx); err != nil {
+			st.LastError = err.Error()
+		}
+	}
 	return st
 }
 
@@ -457,12 +486,15 @@ func (e *Engine) TriggerSelfKeeperSweep(ctx context.Context) (SelfKeeperStatus, 
 		}
 		return st, nil
 	}
+	// Timer, wakeups and manual sweeps must not submit the same work twice.
+	if !e.keeperSweepMu.TryLock() {
+		e.keeperMu.Lock()
+		defer e.keeperMu.Unlock()
+		return e.lastKeeperStatus, nil
+	}
+	defer e.keeperSweepMu.Unlock()
 	nowSec := e.now().UTC().Unix()
 
-	type sweepTarget struct {
-		cluster string
-		wallet  custody.WalletPublic
-	}
 	var targets []sweepTarget
 	seenWallets := make(map[string]bool)
 	if e.IsMainnetEnabled(ctx) {
@@ -480,6 +512,7 @@ func (e *Engine) TriggerSelfKeeperSweep(ctx context.Context) (SelfKeeperStatus, 
 		}
 	}
 
+	priority := e.prioritizeReveals(ctx, targets)
 	e.keeperMu.Lock()
 	// Sync manifest when explicit URLs are configured OR at least 1 active mining wallet exists (never burn idle HTTP/RPC on 0-wallet installs).
 	dueManifest := len(e.manifestURLs) > 0 || (!e.fixture && len(targets) > 0)
@@ -552,8 +585,10 @@ func (e *Engine) TriggerSelfKeeperSweep(ctx context.Context) (SelfKeeperStatus, 
 		return st, nil
 	}
 
-	for _, tgt := range targets {
-		wRes := e.sweepMiningWallet(ctx, tgt.cluster, tgt.wallet, nowSec)
+	var history historySweep
+	for i, tgt := range targets {
+		wRes := e.sweepMiningWallet(ctx, tgt.cluster, tgt.wallet, nowSec, priority[i])
+		history.add(wRes, tgt.wallet.ID, tgt.wallet.PublicKey)
 		totalActiveCommits += wRes.activeCommits
 		totalPendingClaims += wRes.pendingClaims
 		if wRes.runtimePaused {
@@ -576,6 +611,9 @@ func (e *Engine) TriggerSelfKeeperSweep(ctx context.Context) (SelfKeeperStatus, 
 		}
 	}
 
+	if len(history.wallets) > 0 && !e.IsMiningStopping() {
+		e.scheduleHistoricalRecovery(history, nowSec)
+	}
 	drainFinalized := false
 	if e.IsMiningStopping() {
 		finalized, drainSummary, drainErr := e.maybeFinalizeAutoDrain(ctx, primaryCluster)
@@ -638,13 +676,144 @@ func (e *Engine) TriggerSelfKeeperSweep(ctx context.Context) (SelfKeeperStatus, 
 	return st, nil
 }
 
+type sweepTarget struct {
+	cluster string
+	wallet  custody.WalletPublic
+}
+
+// Prioritize deadline-sensitive reveals over manifest refresh, claims and cleanup.
+// Only distinct wallets run concurrently. Keep a single global round read per
+// cluster and no additional network reads when there are no pending commits.
+func (e *Engine) prioritizeReveals(ctx context.Context, targets []sweepTarget) []walletSweepResult {
+	results := make([]walletSweepResult, len(targets))
+	if len(targets) == 0 {
+		return results
+	}
+	rounds := make(map[string]RoundTelemetry)
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 2)
+	// Rotate only urgent work, preserving the primary status identity.
+	start := int(e.sweepCursor % uint64(len(targets)))
+	e.sweepCursor++
+	for offset := range targets {
+		i := (start + offset) % len(targets)
+		t := targets[i]
+		if ctx.Err() != nil {
+			break
+		}
+		var pending int
+		if err := e.db.QueryRowContext(ctx, `SELECT 1 FROM mining_entries WHERE wallet_id=? AND cluster=? AND kind='commit' AND revealed=0 AND COALESCE(status,'')!='failed' LIMIT 1`, t.wallet.ID, t.cluster).Scan(&pending); err != nil {
+			continue
+		}
+		round, ok := rounds[t.cluster]
+		if !ok {
+			round = e.CurrentRound(ctx, t.cluster)
+			rounds[t.cluster] = round
+		}
+		if round.RoundSlot == 0 || round.RemainingSec <= revealWindowEndRemSec || round.RemainingSec > revealWindowStartRemSec {
+			continue
+		}
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			wg.Wait()
+			return results
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-slots }()
+			results[i].revealSlot = round.RoundSlot
+			remaining := round.RemainingSec
+			if !e.fixture {
+				remaining = round.EndsAt - e.chainNowUnix()
+			}
+			if remaining <= revealWindowEndRemSec || remaining > revealWindowStartRemSec {
+				results[i].lastErr = "reveal window changed while waiting"
+				return
+			}
+			// Bound queue occupancy, leaving time for the other wallets and a retry.
+			budget := min(int64(8), remaining-revealWindowEndRemSec)
+			revealCtx, cancel := context.WithTimeout(ctx, time.Duration(budget)*time.Second)
+			defer cancel()
+			e.revealWallet(revealCtx, t.cluster, t.wallet.ID, e.now().Unix(), round, e.resolveClusterBinding(revealCtx, t.cluster), &results[i])
+		}()
+	}
+	wg.Wait()
+	return results
+}
+
+func (e *Engine) revealWallet(ctx context.Context, cluster, wid string, nowSec int64, round RoundTelemetry, bind clusterBinding, res *walletSweepResult) {
+	_ = e.db.QueryRowContext(
+		ctx,
+		`SELECT COUNT(1) FROM mining_entries WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND revealed = 0 AND COALESCE(status, '') != 'failed'`,
+		wid, cluster, int64(round.RoundSlot),
+	).Scan(&res.activeCommits)
+	if res.activeCommits > 0 && round.EndsAt > revealWindowStartRemSec {
+		res.nextReveal = round.EndsAt - revealWindowStartRemSec
+	}
+
+	// 1. Auto-Reveal strictly inside the on-chain reveal window (30s < RemainingSec <= 58s).
+	// Always decoupled from AutoClaim so turning off AutoClaim NEVER causes 10% forfeiture.
+	// Scoped invalidation (wake=false) + short 6s backoff prevent 0ms spin-loops on error/slow confirm
+	// while still allowing multiple retries inside the 28s reveal window.
+	if res.activeCommits > 0 && round.RemainingSec > revealWindowEndRemSec && round.RemainingSec <= revealWindowStartRemSec {
+		revealOpKey := fmt.Sprintf("reveal:%s:%s:%d", wid, cluster, round.RoundSlot)
+		if !e.keeperOpBackedOff(revealOpKey, nowSec) {
+			e.invalidateRPCCacheScoped(cluster, wid, false)
+			plan, pErr := e.buildGroupedRevealRequests(ctx, wid, cluster, round.RoundSlot)
+			if pErr != nil {
+				res.lastErr = pErr.Error()
+				e.recordKeeperOpOutcomeWithDelay(revealOpKey, false, nowSec, 6)
+			} else {
+				batchHadErr := false
+				if plan.UnsealErr != nil {
+					res.lastErr = plan.UnsealErr.Error()
+					batchHadErr = true
+				}
+				revealedCnt := plan.AlreadyRevealed
+				for _, batch := range plan.Batches {
+					if !e.fixture && round.EndsAt-e.chainNowUnix() <= revealWindowEndRemSec {
+						res.lastErr = "reveal window closed"
+						batchHadErr = true
+						break
+					}
+					bReq := batch.Request
+					bReq.Autonomous = true
+					_, revLedger, rErr := e.submitRevealBatchWithJobs(ctx, cluster, bind, bReq, batch.Jobs)
+					if rErr != nil {
+						res.lastErr = rErr.Error()
+						batchHadErr = true
+					} else if revLedger != nil && revLedger.State == custody.LedgerConfirmed {
+						revealedCnt += len(batch.Jobs)
+					}
+				}
+				if revealedCnt > 0 {
+					res.summaryParts = append(res.summaryParts, fmt.Sprintf("revealed %d", revealedCnt))
+					res.activeCommits = max(0, res.activeCommits-revealedCnt)
+				}
+				if res.activeCommits == 0 && !batchHadErr {
+					e.recordKeeperOpOutcomeWithDelay(revealOpKey, true, nowSec, 0)
+				} else {
+					e.recordKeeperOpOutcomeWithDelay(revealOpKey, false, nowSec, 6)
+				}
+			}
+		}
+	}
+
+}
+
 type walletSweepResult struct {
-	summaryParts  []string
-	lastErr       string
-	nextReveal    int64
-	activeCommits int
-	pendingClaims int
-	runtimePaused bool
+	postClaim      bool
+	historySlot    uint64
+	historyBinding clusterBinding
+	revealSlot     uint64
+	summaryParts   []string
+	lastErr        string
+	nextReveal     int64
+	activeCommits  int
+	pendingClaims  int
+	runtimePaused  bool
 }
 
 func (e *Engine) hasRoundParticipation(ctx context.Context, cluster string, roundSlot uint64) bool {
@@ -668,11 +837,14 @@ func (e *Engine) hasRoundParticipation(ctx context.Context, cluster string, roun
 	return false
 }
 
-func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet custody.WalletPublic, nowSec int64) walletSweepResult {
-	var res walletSweepResult
+func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet custody.WalletPublic, nowSec int64, res walletSweepResult) walletSweepResult {
+	if res.revealSlot != 0 && res.activeCommits > 0 {
+		return res
+	}
 	wid := wallet.ID
 	if !e.fixture {
 		e.reconcileWalletPending(ctx, wid)
+		e.recoverMiningReceipts(ctx, wid)
 	}
 	snap := e.readSnapshot(ctx, cluster, wid)
 	if snap.Runtime != nil && snap.Runtime.Paused {
@@ -774,63 +946,20 @@ func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet c
 	}
 	mPol := wallet.Policy.Mining
 
-	// 0. Autonomous Multi-Round & Scheduled Session Dispatch (entry window only: RemainingSec > 65s, never while stopping/frozen/draining).
-	if !e.IsMiningStopping() && !wallet.Policy.Frozen && !wallet.Policy.Draining && round.RemainingSec > 65 && round.RoundSlot > 0 {
-		e.dispatchActiveSessionsForWallet(ctx, cluster, wallet, snap, round, nowSec, &res)
+	// Expire funding holds at cutoff. Dispatch still requires an open entry window.
+	if !e.IsMiningStopping() && !wallet.Policy.Frozen && !wallet.Policy.Draining && round.RoundSlot > 0 {
+		e.dispatchActiveSessionsForWallet(ctx, cluster, wallet, round, nowSec, &res)
 	}
 
-	_ = e.db.QueryRowContext(
-		ctx,
-		`SELECT COUNT(1) FROM mining_entries WHERE wallet_id = ? AND round_slot = ? AND kind = 'commit' AND revealed = 0 AND COALESCE(status, '') != 'failed'`,
-		wid, int64(round.RoundSlot),
-	).Scan(&res.activeCommits)
-	if res.activeCommits > 0 && round.EndsAt > revealWindowStartRemSec {
-		res.nextReveal = round.EndsAt - revealWindowStartRemSec
+	if res.revealSlot == 0 || res.revealSlot != round.RoundSlot {
+		e.revealWallet(ctx, cluster, wid, nowSec, round, bind, &res)
 	}
 
-	// 1. Auto-Reveal strictly inside the on-chain reveal window (30s < RemainingSec <= 58s).
-	// Always decoupled from AutoClaim so turning off AutoClaim NEVER causes 10% forfeiture.
-	// Scoped invalidation (wake=false) + short 6s backoff prevent 0ms spin-loops on error/slow confirm
-	// while still allowing multiple retries inside the 28s reveal window.
-	if res.activeCommits > 0 && round.RemainingSec > revealWindowEndRemSec && round.RemainingSec <= revealWindowStartRemSec {
-		revealOpKey := fmt.Sprintf("reveal:%s:%s:%d", wid, cluster, round.RoundSlot)
-		if !e.keeperOpBackedOff(revealOpKey, nowSec) {
-			e.invalidateRPCCacheScoped(cluster, wid, false)
-			plan, pErr := e.buildGroupedRevealRequests(ctx, wid, cluster, round.RoundSlot)
-			if pErr != nil {
-				res.lastErr = pErr.Error()
-				e.recordKeeperOpOutcomeWithDelay(revealOpKey, false, nowSec, 6)
-			} else {
-				batchHadErr := false
-				if plan.UnsealErr != nil {
-					res.lastErr = plan.UnsealErr.Error()
-					batchHadErr = true
-				}
-				revealedCnt := plan.AlreadyRevealed
-				for _, batch := range plan.Batches {
-					bReq := batch.Request
-					bReq.Autonomous = true
-					_, revLedger, rErr := e.submitRevealBatchWithJobs(ctx, cluster, bind, bReq, batch.Jobs)
-					if rErr != nil {
-						res.lastErr = rErr.Error()
-						batchHadErr = true
-					} else if revLedger != nil && revLedger.State == custody.LedgerConfirmed {
-						revealedCnt += len(batch.Jobs)
-					}
-				}
-				if revealedCnt > 0 {
-					res.summaryParts = append(res.summaryParts, fmt.Sprintf("revealed %d", revealedCnt))
-					res.activeCommits = max(0, res.activeCommits-revealedCnt)
-				}
-				if res.activeCommits == 0 && !batchHadErr {
-					e.recordKeeperOpOutcomeWithDelay(revealOpKey, true, nowSec, 0)
-				} else {
-					e.recordKeeperOpOutcomeWithDelay(revealOpKey, false, nowSec, 6)
-				}
-			}
-		}
+	// Reserve the last minute before the reveal deadline for pending work.
+	// Do not let claim discovery, historical repair or rent sweeps consume it.
+	if res.activeCommits > 0 && round.RemainingSec > revealWindowEndRemSec && round.RemainingSec <= 90 {
+		return res
 	}
-
 	// Frozen wallets still execute Step 1 Auto-Reveal (preventing 10% forfeiture), then stop here.
 	if wallet.Policy.Frozen {
 		return res
@@ -1083,6 +1212,18 @@ ORDER BY round_slot DESC LIMIT 4`,
 		e.runReclaimRentPass(ctx, cluster, wid, wallet.PublicKey, bind, snap, nowSec, &res)
 	}
 
+	if !res.runtimePaused && round.RemainingSec > 120 && !e.IsMiningStopping() {
+		if cluster == "devnet" && bind.Enabled && bind.ProgramID == onchain.WENMiningDevnetQAProgramID && wallet.PublicKey != "" {
+			// pendingClaims describes the pre-submit snapshot. Check the durable
+			// result too, including confirmations reconciled on a later sweep.
+			res.postClaim = e.recentSettlementConfirmed(ctx, cluster, wid, round.RoundSlot, nowSec)
+			if res.pendingClaims == 0 || res.postClaim {
+				res.historySlot = round.RoundSlot
+				res.historyBinding = bind
+			}
+		}
+	}
+
 	// 5. Post-Claim Auto-Sweep to Vault when enabled on non-manual wallet policy.
 	// Guarded so idle wallets NEVER burn 10-credit Helius DAS getAssetsByOwner every 10s:
 	// only check PlanWalletSweep right after a claim/unstake OR once every 15 minutes (and pre-check snap.WalletSol first!).
@@ -1126,7 +1267,7 @@ ORDER BY round_slot DESC LIMIT 4`,
 			e.keeperMu.Unlock()
 		}
 		if dueSweep {
-			if plan, pErr := e.custody.PlanWalletSweep(ctx, wid); pErr == nil && plan.Eligible && plan.Destination != "" {
+			if plan, pErr := e.custody.PlanWalletSweep(custody.WithMiningRPC(ctx, e.miningRPCGate), wid); pErr == nil && plan.Eligible && plan.Destination != "" {
 				reconcileSweep := func(entry custody.LedgerEntry) {
 					if entry.ID == "" || entry.State == custody.LedgerConfirmed || entry.State == custody.LedgerFailed {
 						return
@@ -1134,7 +1275,7 @@ ORDER BY round_slot DESC LIMIT 4`,
 					deadline := time.Now().Add(20 * time.Second)
 					pollDelays := []time.Duration{1 * time.Second, 2 * time.Second, 3 * time.Second}
 					for attempt := 0; time.Now().Before(deadline) && ctx.Err() == nil; attempt++ {
-						if rec, err := e.custody.ReconcileLedgerEntry(ctx, wid, entry.ID); err == nil {
+						if rec, err := e.custody.ReconcileLedgerEntry(custody.WithMiningRPC(ctx, e.miningRPCGate), wid, entry.ID); err == nil {
 							if rec.State == custody.LedgerConfirmed || rec.State == custody.LedgerFailed {
 								return
 							}
@@ -1149,7 +1290,7 @@ ORDER BY round_slot DESC LIMIT 4`,
 				}
 				sweptCount := 0
 				if plan.SweepLamports > 0 {
-					if rev, rErr := e.custody.PrepareReview(ctx, custody.PrepareReviewRequest{
+					if rev, rErr := e.custody.PrepareReview(custody.WithMiningRPC(ctx, e.miningRPCGate), custody.PrepareReviewRequest{
 						WalletID:    wid,
 						Operation:   "solana.nativeTransfer",
 						Destination: plan.Destination,
@@ -1168,7 +1309,7 @@ ORDER BY round_slot DESC LIMIT 4`,
 					if tok.AmountRaw == 0 {
 						continue
 					}
-					if rev, rErr := e.custody.PrepareReview(ctx, custody.PrepareReviewRequest{
+					if rev, rErr := e.custody.PrepareReview(custody.WithMiningRPC(ctx, e.miningRPCGate), custody.PrepareReviewRequest{
 						WalletID:      wid,
 						Operation:     "solana.splTransferChecked",
 						Destination:   plan.Destination,
@@ -1442,7 +1583,6 @@ func (e *Engine) dispatchActiveSessionsForWallet(
 	ctx context.Context,
 	cluster string,
 	wallet custody.WalletPublic,
-	snap rpcSnapshot,
 	round RoundTelemetry,
 	nowSec int64,
 	res *walletSweepResult,
@@ -1457,12 +1597,43 @@ func (e *Engine) dispatchActiveSessionsForWallet(
 		if mErr != nil {
 			return
 		}
-		_, _ = e.db.ExecContext(ctx, `UPDATE mining_sessions SET status = ?, payload_json = ?, updated_at = ? WHERE id = ?`, rec.Status, string(up), rec.UpdatedAt, rec.ID)
+		result, err := e.db.ExecContext(ctx, `UPDATE mining_sessions SET status = ?, payload_json = ?, updated_at = ? WHERE id = ? AND status='active'`, rec.Status, string(up), rec.UpdatedAt, rec.ID)
+		if err != nil {
+			res.lastErr = err.Error()
+			return
+		}
+		if n, _ := result.RowsAffected(); n == 0 {
+			return
+		}
 		e.publish(MiningEvent{Event: "session.updated", Cluster: rec.Cluster, SessionID: rec.ID, RoundSlot: round.RoundSlot})
 	}
 
 	for _, sess := range sessions {
 		if sess.Status != "active" || normalizeCluster(sess.Cluster) != normalizeCluster(cluster) {
+			continue
+		}
+		// Closing the entry window must never turn a missed allocation into
+		// a new slot. Preserve the reason even if the keeper missed the cutoff sweep.
+		if h := sess.FundingHold; h != nil {
+			if h.RoundSlot > round.RoundSlot {
+				continue
+			}
+			if h.RoundSlot < round.RoundSlot || round.RemainingSec <= sessionEntryCutoffSec {
+				sess.FundingHold = nil
+				sess.LastLowSOLRound = h.RoundSlot
+				sess.LastDecision = fmt.Sprintf("Skipped #%d · Low SOL", h.RoundSlot)
+				if len(sess.SelectedSlots) > 0 && !slices.ContainsFunc(sess.SelectedSlots, func(slot uint64) bool {
+					return slot > round.RoundSlot || slot == round.RoundSlot && round.RemainingSec > sessionEntryCutoffSec
+				}) {
+					sess.Status = "closed"
+				}
+				saveSession(sess)
+				if sess.Status == "closed" {
+					continue
+				}
+			}
+		}
+		if round.RemainingSec <= sessionEntryCutoffSec {
 			continue
 		}
 		if !IsAutoSessionMode(sess.Mode) {
@@ -1471,6 +1642,13 @@ func (e *Engine) dispatchActiveSessionsForWallet(
 				sess.LastDecision = msg
 				saveSession(sess)
 			}
+			continue
+		}
+		if sess.SessionPolicyHash != "" && (wallet.Policy.PolicyHash != sess.SessionPolicyHash || wallet.Policy.Mining == nil || !wallet.Policy.Mining.AllowPasswordlessSessions || wallet.Policy.ExpiresAt > 0 && wallet.Policy.ExpiresAt <= nowSec) {
+			sess.Status = "stopped"
+			sess.FundingHold = nil
+			sess.LastDecision = "Wallet policy changed or expired. Review a new schedule."
+			saveSession(sess)
 			continue
 		}
 		if sess.RoundsCount > 0 && sess.RoundsPlayed >= sess.RoundsCount {
@@ -1516,6 +1694,15 @@ func (e *Engine) dispatchActiveSessionsForWallet(
 			continue
 		}
 
+		if h := sess.FundingHold; h != nil {
+			if nowSec < h.RetryAt {
+				res.summaryParts = append(res.summaryParts, sess.LastDecision)
+				continue
+			}
+			// The next decision supersedes the old quote, including any strategy guard.
+			sess.FundingHold = nil
+		}
+
 		// Evaluate StopOnReversal after at least 1 committed round if the most recent settled outcome reversed
 		// against a directional session bias (>50% weight bearish vs bullish settle, or vice versa).
 		if sess.StopOnReversal && sess.RoundsPlayed > 0 {
@@ -1554,6 +1741,19 @@ func (e *Engine) dispatchActiveSessionsForWallet(
 
 		// Dynamic wen-strategy-pipeline/1 evaluation: check sessionWindow, everyN cadence,
 		// maxDrawdownSol circuit breaker, and select live curve weights from 10m BTC candles.
+		var savedStrat SavedStrategy
+		if strings.HasPrefix(sess.StrategyID, "strat-") {
+			var found bool
+			savedStrat, found = e.GetSavedStrategy(ctx, sess.StrategyID)
+			if !found || sess.StrategyVersion == 0 || savedStrat.UpdatedAt != sess.StrategyVersion {
+				const msg = "Saved strategy changed or unavailable. Review before resuming."
+				if sess.LastDecision != msg {
+					sess.LastDecision = msg
+					saveSession(sess)
+				}
+				continue
+			}
+		}
 		commitCurve := sess.Curve
 		pipelineBranch := ""
 		pipelinePreset := ""
@@ -1613,7 +1813,7 @@ func (e *Engine) dispatchActiveSessionsForWallet(
 			pipelineBranch = eval.ActiveBranch
 			pipelinePreset = eval.PresetKey
 		} else if sess.StrategyID != "" {
-			if savedStrat, ok := e.GetSavedStrategy(ctx, sess.StrategyID); ok && (len(savedStrat.UTCWindows) > 0 || len(savedStrat.Conditions) > 0 || len(savedStrat.Rules) > 0 || savedStrat.Schedule != nil) {
+			if len(savedStrat.UTCWindows) > 0 || len(savedStrat.Conditions) > 0 || len(savedStrat.Rules) > 0 || savedStrat.Schedule != nil {
 				if okGate, skipReason := e.checkSavedStrategyScheduleGate(ctx, wallet.ID, cluster, sess, savedStrat.Name, savedStrat.Schedule, round.RoundSlot, nowSec); !okGate {
 					if sess.LastDecision != skipReason {
 						sess.LastDecision = skipReason
@@ -1649,28 +1849,46 @@ func (e *Engine) dispatchActiveSessionsForWallet(
 			}
 		}
 		if shock != nil && shock.Action == "wide" {
-			commitCurve = WeightsBpsToCurve([5]int{2000, 2000, 2000, 2000, 2000})
+			if BucketsFromCurve(commitCurve) != BuiltInPresetWeights["wide"] {
+				const msg = "Paused during volatility to preserve the reviewed allocation."
+				if sess.LastDecision != msg {
+					sess.LastDecision = msg
+					saveSession(sess)
+				}
+				continue
+			}
 		}
 
-		// On live RPC, verify sufficient SOL + 0.005 SOL gas reserve before committing.
-		if !e.fixture && snap.WalletSol > 0 && snap.WalletSol < sess.PerRoundSOL+0.005 {
-			msg := fmt.Sprintf("Skipped #%d: waiting for %.4f SOL balance", round.RoundSlot, sess.PerRoundSOL+0.005)
-			if sess.LastDecision != msg {
-				sess.LastDecision = msg
-				saveSession(sess)
-			}
+		fundingKey := fmt.Sprintf("funding:%s:%s:%d", cluster, sess.ID, round.RoundSlot)
+		if e.keeperOpBackedOff(fundingKey, nowSec) {
 			continue
 		}
 
 		_, entry, cErr := e.SubmitCommit(ctx, CommitRequest{
-			WalletID:   wallet.ID,
-			Cluster:    cluster,
-			StrategyID: sess.StrategyID,
-			AmountSOL:  sess.PerRoundSOL,
-			Curve:      commitCurve,
-			Autonomous: true,
-			TaskID:     "session:" + sess.ID,
+			ExpectedRound:     round.RoundSlot,
+			WalletID:          wallet.ID,
+			Cluster:           cluster,
+			StrategyID:        sess.StrategyID,
+			AmountSOL:         sess.PerRoundSOL,
+			Curve:             commitCurve,
+			Autonomous:        true,
+			TaskID:            "session:" + sess.ID,
+			sessionPolicyHash: sess.SessionPolicyHash,
+			sessionID:         sess.ID,
 		})
+		var low *FundingShortfall
+		if errors.As(cErr, &low) {
+			// The balance is known and the attempt ended before signing. Persist
+			// the retry deadline across restarts without slowing healthy wallets.
+			sess.FundingHold = &SessionFundingHold{RoundSlot: round.RoundSlot, ShortLamports: low.Short, RetryAt: nowSec + 20}
+			sess.LastDecision = fmt.Sprintf("Low SOL · #%d short %d.%09d SOL", round.RoundSlot, low.Short/1e9, low.Short%1e9)
+			saveSession(sess)
+			res.summaryParts = append(res.summaryParts, sess.LastDecision)
+			continue
+		}
+		if errors.Is(cErr, errFunding) {
+			e.recordKeeperOpOutcomeWithDelay(fundingKey, false, nowSec, 20)
+		}
 		if cErr != nil {
 			res.lastErr = cErr.Error()
 			sess.LastDecision = fmt.Sprintf("Round #%d held: %s", round.RoundSlot, cErr.Error())
@@ -1698,9 +1916,6 @@ func (e *Engine) dispatchActiveSessionsForWallet(
 		}
 		saveSession(sess)
 		res.summaryParts = append(res.summaryParts, fmt.Sprintf("session %s entered #%d", sess.ID, round.RoundSlot))
-		if !e.fixture && snap.WalletSol >= sess.PerRoundSOL {
-			snap.WalletSol -= sess.PerRoundSOL
-		}
 	}
 }
 

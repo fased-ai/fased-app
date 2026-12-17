@@ -620,6 +620,25 @@ func TestCustodyMainnetUnlockRequiresManifestPlusLiveBPFPlusOwnerStepUp(t *testi
 	if rec, rErr := svc.ReconcileLedgerEntry(ctx, w.ID, led.ID); rErr != nil || rec.State != LedgerConfirmed {
 		t.Fatalf("ReconcileLedgerEntry mainnet commit failed: state=%s err=%v", rec.State, rErr)
 	}
+	if svc.VerifyMiningWallet(ctx, w.ID, vm.PayloadSHA256) {
+		t.Fatal("live custody off must block readiness")
+	}
+	if _, err := svc.SetMainnetLiveEnabled(ctx, true, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if !svc.VerifyMiningWallet(ctx, w.ID, vm.PayloadSHA256) || svc.VerifyMiningWallet(ctx, w.ID, "wrong") {
+		t.Fatal("readiness must bind the approved manifest and wallet")
+	}
+	// Retiring a manifest must not retire its sequence floor.
+	now = now.Add(25 * time.Hour)
+	lower := vm.Payload
+	lower.Sequence = "1"
+	lower.IssuedAt = now.Unix() - 1
+	lower.ExpiresAt = now.Unix() + 3600
+	if _, err := svc.SetVerifiedMiningManifest(ctx, buildTestWENMiningManifestEnvelope(t, priv, pub, keyID, lower)); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("expired deployment accepted a lower sequence: %v", err)
+	}
+
 }
 
 func TestCustodyAutoStakeWensatFallbackCrankBatchClaimsAndRPCAccounts(t *testing.T) {
@@ -631,6 +650,8 @@ func TestCustodyAutoStakeWensatFallbackCrankBatchClaimsAndRPCAccounts(t *testing
 	fallbackAcct := base64.StdEncoding.EncodeToString([]byte{1, 2, 3, 4})
 	var confirmState string
 	confirmState = "finalized"
+	var claimFault string
+	var simHosts []string
 	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		raw, _ := io.ReadAll(r.Body)
 		var req struct {
@@ -649,6 +670,20 @@ func TestCustodyAutoStakeWensatFallbackCrankBatchClaimsAndRPCAccounts(t *testing
 		case "getLatestBlockhash":
 			res = map[string]any{"value": map[string]any{"blockhash": bh}}
 		case "simulateTransaction":
+			if claimFault != "" {
+				simHosts = append(simHosts, r.URL.Host)
+				if r.URL.Host == "primary.devnet.test" {
+					switch claimFault {
+					case "stall":
+						<-r.Context().Done()
+						return nil, r.Context().Err()
+					case "rejected":
+						res = map[string]any{"value": map[string]any{"err": "InstructionError"}}
+						break
+					}
+					break
+				}
+			}
 			res = map[string]any{"value": map[string]any{"err": nil}}
 		case "sendTransaction":
 			res = "5xDevnetPhase2Sig1111111111111111111111111111"
@@ -797,6 +832,26 @@ func TestCustodyAutoStakeWensatFallbackCrankBatchClaimsAndRPCAccounts(t *testing
 	}); !errors.Is(err, ErrRoleDenied) {
 		t.Fatalf("expected ErrRoleDenied for unattended unstake, got %v", err)
 	}
+
+	// A stalled primary must leave time for the pinned backup. Never route
+	// around a program rejection, even when another RPC would say success.
+	for _, fault := range []string{"stall", "rejected"} {
+		claimFault, simHosts = fault, nil
+		claimCtx, cancel := context.WithTimeout(ctx, 1600*time.Millisecond)
+		rev, err := svc.PrepareReview(claimCtx, PrepareReviewRequest{
+			WalletID: w.ID, Operation: MiningOpClaimSatBatch, IsBotOrAuto: true,
+			WENMining: &WENMiningRequest{RoundSlot: 2438, EntriesMask: 3},
+		})
+		cancel()
+		want := "primary.devnet.test"
+		if fault == "stall" {
+			want += ",fallback.devnet.test"
+		}
+		if err != nil || rev.SimulationOK != (fault == "stall") || strings.Join(simHosts, ",") != want {
+			t.Fatalf("%s simulation ok=%v providers=%v err=%v", fault, rev.SimulationOK, simHosts, err)
+		}
+	}
+	claimFault = ""
 
 	// ClaimBtcBatch(solEscape=true), ClaimSatBatch, CloseNonce prepare & execute cleanly.
 	for _, tc := range []struct {

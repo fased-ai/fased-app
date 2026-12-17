@@ -160,24 +160,28 @@ export function useWalletStepUp({
         pending.summary,
         pending.technical,
       );
-      pendingStepUpRef.current = null;
-      setStepUpPassword("");
-      setStepUpPasswordConfirm("");
-      setStepUpSummary([]);
-      setStepUpTechDetails([]);
-      setStepUpError("");
-      setStepUpMode("");
+      if (pendingStepUpRef.current === pending) {
+        pendingStepUpRef.current = null;
+        setStepUpPassword("");
+        setStepUpPasswordConfirm("");
+        setStepUpSummary([]);
+        setStepUpTechDetails([]);
+        setStepUpError("");
+        setStepUpMode("");
+      }
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : "Passkey confirmation failed";
       if (authStage || isStepUpAuthError(err)) {
         setStepUpError(msg);
       } else {
-        pendingStepUpRef.current = null;
-        setStepUpMode("");
-        setStepUpSummary([]);
-        setStepUpTechDetails([]);
-        setStepUpError("");
+        if (pendingStepUpRef.current === pending) {
+          pendingStepUpRef.current = null;
+          setStepUpMode("");
+          setStepUpSummary([]);
+          setStepUpTechDetails([]);
+          setStepUpError("");
+        }
         setError(msg);
       }
     } finally {
@@ -287,11 +291,13 @@ export function useWalletStepUp({
         setNotice?.("Owner password saved");
         await loadWallets?.();
       }
-      pendingStepUpRef.current = null;
-      setStepUpMode("");
-      setStepUpSummary([]);
-      setStepUpTechDetails([]);
-      setStepUpError("");
+      if (!pending || pendingStepUpRef.current === pending) {
+        pendingStepUpRef.current = null;
+        setStepUpMode("");
+        setStepUpSummary([]);
+        setStepUpTechDetails([]);
+        setStepUpError("");
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Confirmation failed";
       if (authStage || isStepUpAuthError(err)) {

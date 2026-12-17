@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/fased-ai/fased-app/internal/miningcompat"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -135,7 +136,17 @@ func NewStore(dataDir string, now func() time.Time) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("chmod tasks sqlite: %w", err)
 	}
+	if err := miningcompat.CheckSchema(context.Background(), db, miningcompat.TaskSchema); err != nil {
+		sqliteutil.UnregisterDB(db)
+		_ = db.Close()
+		return nil, err
+	}
 	if err := migrateTasksSchema(context.Background(), db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := miningcompat.MarkSchema(db, miningcompat.TaskSchema); err != nil {
+		sqliteutil.UnregisterDB(db)
 		_ = db.Close()
 		return nil, err
 	}
@@ -397,6 +408,9 @@ CREATE INDEX IF NOT EXISTS idx_task_signal_dedupe_ts ON task_signal_dedupe(claim
 	} {
 		_, _ = db.ExecContext(ctx, stmt)
 	}
+	if _, err := db.ExecContext(ctx, `ALTER TABLE tasks ADD COLUMN mining_rounds INTEGER NOT NULL DEFAULT 0`); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+		return fmt.Errorf("add mining progress: %w", err)
+	}
 	return nil
 }
 
@@ -405,6 +419,9 @@ func (s *Store) CreateTask(ctx context.Context, in Task) (Task, error) {
 	s.mu.Lock()
 	mutated := false
 	defer func() { s.finishMutation(mutated, "") }()
+	if in.Constraints.HasMiningLimits() || in.Attachments.MiningPolicyHash != "" || strings.HasPrefix(in.SwarmGroupID, "mine_") {
+		return Task{}, errors.New("use the reviewed mining group endpoint")
+	}
 	if in.ID == "" {
 		in.ID = randomHexID("tsk_")
 	}
@@ -430,14 +447,19 @@ func (s *Store) CreateTask(ctx context.Context, in Task) (Task, error) {
 	if in.Status == StatusActive && in.NextRunAt == 0 {
 		in.NextRunAt = computeNextRunAt(in, nowUnix, true)
 	}
-	if err := s.insertTaskLocked(ctx, in); err != nil {
+	if err := s.checkMiningOverlapLocked(ctx, in); err != nil {
+		return Task{}, err
+	}
+	if err := insertTask(ctx, s.db, in); err != nil {
 		return Task{}, err
 	}
 	mutated = true
 	return in, nil
 }
 
-func (s *Store) insertTaskLocked(ctx context.Context, t Task) error {
+func insertTask(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, t Task) error {
 	schedB, _ := json.Marshal(t.ScheduleSpec)
 	bindB, _ := json.Marshal(t.ExecutionBinding)
 	attB, _ := json.Marshal(t.Attachments)
@@ -455,7 +477,7 @@ func (s *Store) insertTaskLocked(ctx context.Context, t Task) error {
 	if t.Tainted {
 		taintedInt = 1
 	}
-	_, err := s.db.ExecContext(ctx, `
+	_, err := db.ExecContext(ctx, `
 INSERT INTO tasks (
   id, name, goal_domain, goal_objective, schedule_kind, schedule_spec_json,
   exec_mode, approval_policy, execution_binding_json, attachments_json, constraints_json,
@@ -480,7 +502,7 @@ func scanTaskRow(row interface{ Scan(dest ...any) error }) (Task, error) {
 		&execMode, &appPol, &bindJSON, &attJSON, &conJSON,
 		&graphJSON, &refJSON, &t.ActiveRevision,
 		&status, &taintedInt, &t.ParentTaskID, &t.SwarmGroupID, &t.TemplateID, &t.CreatedVia, &t.PolicyHash,
-		&t.LastRunAt, &t.NextRunAt, &t.LastHybridAt, &t.RunCount, &t.ErrorCount, &t.LastError, &t.CreatedAt, &t.UpdatedAt,
+		&t.LastRunAt, &t.NextRunAt, &t.LastHybridAt, &t.RunCount, &t.ErrorCount, &t.LastError, &t.CreatedAt, &t.UpdatedAt, &t.MiningRounds,
 	); err != nil {
 		return Task{}, err
 	}
@@ -514,7 +536,7 @@ const taskSelectCols = `id, name, goal_domain, goal_objective, schedule_kind, sc
   exec_mode, approval_policy, execution_binding_json, attachments_json, constraints_json,
   workflow_graph_json, reflection_policy_json, active_revision,
   status, tainted, parent_task_id, swarm_group_id, template_id, created_via, policy_hash,
-  last_run_at, next_run_at, last_hybrid_at, run_count, error_count, last_error, created_at, updated_at`
+  last_run_at, next_run_at, last_hybrid_at, run_count, error_count, last_error, created_at, updated_at, mining_rounds`
 
 func (s *Store) getTaskLocked(ctx context.Context, id string) (Task, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT `+taskSelectCols+` FROM tasks WHERE id=?`, id)
@@ -528,15 +550,39 @@ func (s *Store) GetTask(ctx context.Context, id string) (Task, error) {
 	return s.getTaskLocked(ctx, id)
 }
 
-// ListTasks lists persisted tasks filtered by GoalDomain, Status, and search query.
+// ActiveMiningTasks inventories all running mining work for wallet exits.
+// The UI's recent-task window can omit long-lived tasks.
+func (s *Store) ActiveMiningTasks(ctx context.Context) ([]Task, error) {
+	return s.listMatchingTasks(ctx, TaskFilter{GoalDomain: GoalMining, Status: StatusActive})
+}
+
+// ListTasks applies the dashboard limit after filtering. Wallet exits need all matches.
 func (s *Store) ListTasks(ctx context.Context, f TaskFilter) ([]Task, error) {
+	if f.Limit <= 0 || f.Limit > 200 {
+		f.Limit = 200
+	}
+	return s.listMatchingTasks(ctx, f)
+}
+
+func (s *Store) listMatchingTasks(ctx context.Context, f TaskFilter) ([]Task, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	limit := f.Limit
-	if limit <= 0 || limit > 200 {
-		limit = 200
+	query := "SELECT " + taskSelectCols + " FROM tasks WHERE 1=1"
+	var args []any
+	if f.GoalDomain != "" {
+		query += " AND goal_domain=?"
+		args = append(args, f.GoalDomain)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+taskSelectCols+` FROM tasks ORDER BY updated_at DESC, created_at DESC LIMIT ?`, limit)
+	if f.Status != "" {
+		query += " AND status=?"
+		args = append(args, f.Status)
+	}
+	query += " ORDER BY updated_at DESC, created_at DESC, id"
+	if f.Limit > 0 && strings.TrimSpace(f.Query) == "" {
+		query += " LIMIT ?"
+		args = append(args, f.Limit)
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -548,12 +594,6 @@ func (s *Store) ListTasks(ctx context.Context, f TaskFilter) ([]Task, error) {
 		if err != nil {
 			return nil, err
 		}
-		if f.GoalDomain != "" && t.GoalDomain != f.GoalDomain {
-			continue
-		}
-		if f.Status != "" && t.Status != f.Status {
-			continue
-		}
 		if q != "" {
 			hay := strings.ToLower(t.Name + " " + t.GoalObjective + " " + t.ID + " " + string(t.GoalDomain))
 			if !strings.Contains(hay, q) {
@@ -561,6 +601,9 @@ func (s *Store) ListTasks(ctx context.Context, f TaskFilter) ([]Task, error) {
 			}
 		}
 		out = append(out, t)
+		if f.Limit > 0 && len(out) >= f.Limit {
+			break
+		}
 	}
 	return out, rows.Err()
 }
@@ -573,6 +616,9 @@ func (s *Store) UpdateTask(ctx context.Context, in Task) (Task, error) {
 	cur, err := s.getTaskLocked(ctx, in.ID)
 	if err != nil {
 		return Task{}, err
+	}
+	if cur.Attachments.MiningPolicyHash != "" || in.Attachments.MiningPolicyHash != "" || in.Constraints.HasMiningLimits() || strings.HasPrefix(in.SwarmGroupID, "mine_") {
+		return Task{}, errors.New("grouped mining plans are immutable; pause or stop this wallet and create a reviewed replacement")
 	}
 	in.CreatedAt = cur.CreatedAt
 	in.CreatedVia = cur.CreatedVia
@@ -603,6 +649,9 @@ func (s *Store) UpdateTask(ctx context.Context, in Task) (Task, error) {
 		in.Tainted = true
 	}
 	if err := NormalizeAndValidate(&in); err != nil {
+		return Task{}, err
+	}
+	if err := s.checkMiningOverlapLocked(ctx, in); err != nil {
 		return Task{}, err
 	}
 	if in.Status == StatusActive && in.NextRunAt == 0 {
@@ -660,7 +709,13 @@ func (s *Store) SetTaskStatus(ctx context.Context, id string, status TaskStatus,
 		return Task{}, err
 	}
 	nowUnix := s.now().Unix()
+	if status == StatusActive && t.MiningLimitReached() {
+		return Task{}, errors.New("mining task completed its approved allocation")
+	}
 	t.Status = status
+	if err := s.checkMiningOverlapLocked(ctx, t); err != nil {
+		return Task{}, err
+	}
 	t.UpdatedAt = nowUnix
 	t.LastError = strings.TrimSpace(lastErr)
 	if status == StatusActive {
@@ -1284,12 +1339,33 @@ func (s *Store) GetTemplate(ctx context.Context, id string) (TaskTemplate, error
 // ClaimMiningTaskSlot atomically persists slot for (taskID, cluster) only if no slot >= slot
 // was already claimed, preventing duplicate task commits across daemon restarts.
 func (s *Store) ClaimMiningTaskSlot(ctx context.Context, taskID, cluster string, slot uint64) (bool, error) {
+	return s.claimMiningSlot(ctx, taskID, cluster, slot, "")
+}
+
+// ReserveMiningRun rechecks the persisted activation and policy after slow feed reads.
+func (s *Store) ReserveMiningRun(ctx context.Context, task Task, slot uint64) (bool, error) {
+	if task.PolicyHash == "" || task.PolicyHash != ComputeTaskPolicyHash(task) {
+		return false, errors.New("mining plan changed")
+	}
+	return s.claimMiningSlot(ctx, task.ID, task.ExecutionBinding.Cluster, slot, task.PolicyHash)
+}
+
+func (s *Store) claimMiningSlot(ctx context.Context, taskID, cluster string, slot uint64, policy string) (bool, error) {
 	if s == nil || s.db == nil || strings.TrimSpace(taskID) == "" || slot == 0 {
 		return false, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	nowUnix := time.Now().UTC().Unix()
+	if policy != "" {
+		current, err := s.getTaskLocked(ctx, taskID)
+		if err != nil {
+			return false, err
+		}
+		if current.Status != StatusActive || current.MiningLimitReached() || current.PolicyHash != policy || current.GoalDomain != GoalMining || current.ApprovalPolicy != ApprovalAuto {
+			return false, errors.New("mining task paused or changed")
+		}
+	}
+	nowUnix := s.now().UTC().Unix()
 	res, err := s.db.ExecContext(ctx, `
 INSERT INTO mining_task_slots (task_id, cluster, last_slot, updated_at)
 VALUES (?, ?, ?, ?)
@@ -1314,7 +1390,8 @@ func (s *Store) ReleaseMiningTaskSlot(ctx context.Context, taskID, cluster strin
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, err := s.db.ExecContext(ctx,
-		`DELETE FROM mining_task_slots WHERE task_id = ? AND cluster = ? AND last_slot = ?`,
+		// Retain the high-water mark for every earlier round, including after restart.
+		`UPDATE mining_task_slots SET last_slot=last_slot-1 WHERE task_id = ? AND cluster = ? AND last_slot = ? AND last_slot>0`,
 		strings.TrimSpace(taskID), strings.TrimSpace(cluster), int64(slot),
 	)
 	return err
