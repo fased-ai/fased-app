@@ -54,8 +54,8 @@ const (
 	WENMiningDevnetQALedgerID       = "HpQ6rcRaCX1d6Top4wwqARHa6uDyuwT2tfuMDTDa1ZeR"
 	WENMiningDevnetQAMint           = "9MruTUbDQZ8aMWZYnhvoLS6M7nhfkiZtCjHveyxZbLLo"
 	WENMiningDevnetQABTCMint        = "9Hqm6M2sm42y3Wg6YgYWyPPdQNNMnZDQ9JET5oiQ4B7x"
-	WENMiningDevnetQAELFBytes       = 641_656
-	WENMiningDevnetQAELFSHA256      = "c53da714c399c1c76d5582eeb7c5c4178c24219be6a9926e3652a6a815215029"
+	WENMiningDevnetQAELFBytes       = 617_272
+	WENMiningDevnetQAELFSHA256      = "8bc85ec24e26f31a20876320588b39f5d67b03133e2f87aabe3d85a7314627d8"
 	WENMiningMainnetELFSHA256       = "260e34771cdad30e0cb8d86aa19c7145bee9b0b295f39b62645514896cfd34c6"
 	WENMiningMainnetVendorELFSHA256 = "260e34771cdad30e0cb8d86aa19c7145bee9b0b295f39b62645514896cfd34c6"
 	WENMiningMainnetBTCMint         = "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij"

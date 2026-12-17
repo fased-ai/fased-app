@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  canRemoveWallet,
   approvalModeLabel,
   auditActionLabel,
   buildTradingActivationConnections,
   buildTradingActivationPolicy,
   defaultRpcState,
+  clearRpcSecrets,
+  rpcBackupError,
   detectClusterFromUrl,
   encodeQrMatrix,
   isMiningWalletReady,
@@ -122,16 +125,77 @@ describe("wallet-helpers", () => {
       },
     });
     expect(isMiningWalletReady(readyMiner)).toBe(true);
+    const main = {
+      ...readyMiner,
+      rpc: { ...readyMiner.rpc, cluster: "mainnet-beta" },
+      policy: {
+        ...readyMiner.policy,
+        mining: { ...readyMiner.policy.mining!, cluster: "mainnet-beta" },
+      },
+    };
+    expect(isMiningWalletReady(main)).toBe(false);
+    expect(walletStatusBadge(main)).toMatchObject({
+      label: "Setup needed",
+      reason: expect.stringContaining("verified deployment"),
+    });
+    expect(isMiningWalletReady({ ...main, rpc: readyMiner.rpc })).toBe(false);
+    expect(
+      isMiningWalletReady({
+        ...readyMiner,
+        policy: {
+          ...readyMiner.policy,
+          operations: ["solana.nativeTransfer"],
+        },
+      }),
+    ).toBe(false);
 
-    const trader = sampleWallet({ role: "trading" });
+    const trader = sampleWallet({
+      role: "trading",
+      connections: {
+        ...freshMiner.connections,
+        allowedVenues: ["solana", "hyperliquid"],
+      },
+    });
     expect(isTradingWalletReady(trader)).toBe(false);
     const actPol = buildTradingActivationPolicy(trader, "1", "5");
     const actConn = buildTradingActivationConnections(trader);
     expect(actPol.operations).toContain("jupiter.swap");
+    expect(actPol.operations).toContain("jupiter.triggerV1");
+    expect(actPol.operations).toContain("jupiter.recurringV1");
+    expect(actPol.operations).toContain("solana.nativeTransfer");
+    expect(actPol.allowBridgeDeposits).toBe(true);
+    expect(actPol.allowOwnerAnyDestination).toBe(true);
+    expect(actPol.allowOwnerCapOverride).toBe(true);
+    expect(actPol.autoApproveMaxUsd).toBe(0);
+    expect(actPol.minReserveLamports).toBe("0");
+    expect(actPol.blockFreezeAuthority).toBe(false);
+    expect(actPol.maxSlippageBps).toBeGreaterThanOrEqual(2500);
     expect(actConn.allowTradeManual).toBe(true);
-    expect(actConn.allowedVenues).toContain("solana");
+    expect(actConn.allowTradeBots).toBe(false);
+    expect(actConn.allowedVenues).toEqual(["solana"]);
     expect(
       isTradingWalletReady({ ...trader, policy: actPol, connections: actConn }),
+    ).toBe(true);
+
+    const agentW = sampleWallet({ role: "agent" });
+    const agentPol = buildTradingActivationPolicy(agentW);
+    const agentConn = buildTradingActivationConnections(agentW);
+    expect(agentPol.solCap.maxPerTxRaw).toBe("250000000");
+    expect(agentPol.solCap.maxDailyRaw).toBe("1000000000");
+    expect(agentPol.operations).toContain("jupiter.triggerV1");
+    expect(agentPol.operations).toContain("jupiter.recurringV1");
+    expect(agentPol.operations).not.toContain("solana.nativeTransfer");
+    expect(agentPol.operations).not.toContain("solana.splTransferChecked");
+    expect(agentPol.allowBridgeDeposits).toBe(false);
+    expect(agentConn.allowTradeManual).toBe(true);
+    expect(agentConn.allowTradeBots).toBe(true);
+    expect(agentConn.allowedVenues).toEqual(["solana"]);
+    expect(
+      isTradingWalletReady({
+        ...agentW,
+        policy: agentPol,
+        connections: agentConn,
+      }),
     ).toBe(true);
   });
 
@@ -265,7 +329,7 @@ describe("wallet-helpers", () => {
         false,
         { balance: { lamports: "10000000" } },
       ),
-    ).toMatchObject({ label: "Low reserve", tone: "warn" });
+    ).toMatchObject({ label: "Active", tone: "ok" });
     expect(
       walletStatusBadge(sampleWallet({ role: "vault" }), false),
     ).toMatchObject({
@@ -291,4 +355,70 @@ describe("wallet-helpers", () => {
       tone: "info",
     });
   });
+});
+
+it("keeps Solana backup settings explicit and clears both endpoint secrets", () => {
+  const primary = {
+    ...defaultRpcState("devnet"),
+    customUrl: "https://devnet.a.invalid/key",
+  };
+  const saved = "https://devnet.b.invalid";
+  expect(rpcBackupError(primary)).toBeNull();
+  expect(rpcBackupError(primary, saved)).toMatch(/confirm removal/);
+  expect(rpcBackupError({ ...primary, removeBackup: true }, saved)).toBeNull();
+  expect(
+    rpcBackupError({ ...primary, backupUrl: "https://devnet.a.invalid/other" }),
+  ).toMatch(/different host/);
+  expect(
+    rpcBackupError({ ...primary, backupUrl: "https://mainnet.b.invalid/" }),
+  ).toMatch(/same network/);
+  const backupOnly = { ...defaultRpcState("devnet"), backupUrl: saved };
+  expect(rpcBackupError(backupOnly, "", primary.customUrl)).toBeNull();
+  expect(rpcBackupError(backupOnly, "", saved)).toMatch(/different host/);
+  expect(rpcBackupError(backupOnly, "", "https://mainnet.a.invalid")).toMatch(
+    /same network/,
+  );
+  const pair = { ...primary, backupUrl: saved + "/private" };
+  expect(rpcBackupError(pair, saved)).toBeNull();
+  expect(clearRpcSecrets(pair)).toEqual(defaultRpcState("devnet"));
+});
+
+it("requires matching removal evidence even after acknowledging a balance", () => {
+  const wallet = { id: "a", custody: "native_signer" } as const;
+  const check = {
+    walletId: "a",
+    canDelete: false,
+    canArchive: true,
+    balanceVerified: true,
+    recoveryExported: true,
+    removalDigest: "fresh",
+  };
+  const ack = { backupConfirmed: true, ackFundedDelete: true };
+  expect(canRemoveWallet(wallet, check, ack)).toBe(true);
+  for (const change of [
+    { walletId: "b" },
+    { canArchive: false },
+    { balanceVerified: false },
+    { recoveryExported: false },
+    { removalDigest: "" },
+  ]) {
+    expect(canRemoveWallet(wallet, { ...check, ...change }, ack)).toBe(false);
+  }
+  expect(
+    canRemoveWallet(wallet, check, { ...ack, ackFundedDelete: false }),
+  ).toBe(false);
+  expect(
+    canRemoveWallet(
+      wallet,
+      { ...check, canDelete: true },
+      { ...ack, backupConfirmed: false },
+    ),
+  ).toBe(false);
+  expect(
+    canRemoveWallet(
+      { ...wallet, custody: "watch_only" },
+      { ...check, canDelete: true, removalDigest: "" },
+      { backupConfirmed: false, ackFundedDelete: false },
+    ),
+  ).toBe(true);
 });

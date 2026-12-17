@@ -57,6 +57,17 @@
     width: min(360px, calc(100vw - 32px));
     z-index: 110;
   }
+
+  /* On other non-#mine desktop workspaces (#wallets, #tasks, #news, #overview, #data), anchor bottom-center so toasts never cover top nav or right-rail CTAs */
+  .wt:not(:has(.trd-shell)):not(:has(.fased-mine-root)) .f-ntf-toast-stack {
+    left: 50%;
+    right: auto;
+    bottom: 42px;
+    transform: translateX(-50%);
+    flex-direction: column-reverse;
+    width: min(380px, calc(100vw - 32px));
+    z-index: 110;
+  }
 }
 
 .f-ntf-toast {
@@ -775,6 +786,14 @@
     left: 12px;
     bottom: 14px;
     width: auto;
+  }
+
+  /* Outside #mine on mobile, float toasts at top over the 56px header so they never cover subbar tabs or bottom action buttons */
+  .wt:not(:has(.fased-mine-root)) .f-ntf-toast-stack {
+    top: 8px;
+    bottom: auto;
+    flex-direction: column;
+    z-index: 120;
   }
 
   .f-ntf-pill-host {

@@ -62,10 +62,14 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
       exact: true,
     });
     await expect(telemetryBar).toBeVisible();
-    await expect(telemetryBar).toContainText(/Pool .* SOL/);
+    await expect(telemetryBar).toContainText(/Pool (?:—|[0-9.,]+ SOL)/);
     await expect(telemetryBar).not.toContainText(/Bounds ±|WENSAT\/r/);
   }
-  await expect(page.getByLabel(/BTC\/USD .* interactive chart/)).toBeVisible();
+  const chart = page.getByTestId("mine-trade-chart");
+  await expect(chart).toBeVisible();
+  await expect(
+    chart.getByRole("button", { name: "Interval", exact: true }),
+  ).toBeVisible();
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= innerWidth,
@@ -80,75 +84,44 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   await expect(page.getByText("DEVNET", { exact: true })).toHaveCount(0);
   await expect(page.getByText(/\b(LV1X|BPF|ELF)\b/)).toHaveCount(0);
 
-  // 2. Verify hit-rate bar is hidden by default and reveals 5 clickable A-E buttons via fx Indicators menu, Pulse 24-round streak, & Technicals modal.
-  const hitbarGroup = page.getByRole("group", {
-    name: "Range distribution",
+  // Mine uses the Trade toolbar with its own round and pulse views.
+  const interval = chart.getByRole("button", { name: "Interval", exact: true });
+  await interval.click();
+  await chart.getByRole("menuitemradio", { name: "1h", exact: true }).click();
+  await expect(interval).toContainText("1h");
+  const indicators = chart.getByRole("button", {
+    name: "Indicators",
     exact: true,
   });
-  await expect(hitbarGroup).toHaveCount(0);
-  await page.getByRole("button", { name: /Indicators/ }).click();
-  const indMenu = page.getByRole("menu", {
-    name: "Toggle chart indicators",
-    exact: true,
-  });
-  await indMenu.getByRole("menuitemcheckbox", { name: "10m hit bar" }).click();
+  await indicators.click();
+  const rsi = chart
+    .getByRole("menuitemcheckbox", { name: /RSI|Relative Strength/i })
+    .first();
+  await expect(rsi).toBeVisible();
+  const oldState = await rsi.getAttribute("aria-checked");
+  await rsi.click();
+  await expect(rsi).toHaveAttribute(
+    "aria-checked",
+    oldState === "true" ? "false" : "true",
+  );
+  await rsi.click();
   await page.keyboard.press("Escape");
-  await expect(hitbarGroup.locator("button")).toHaveCount(5);
-  await page.getByRole("button", { name: /Indicators/ }).click();
-  await indMenu.getByRole("menuitemcheckbox", { name: "10m hit bar" }).click();
-  await page.keyboard.press("Escape");
-  await expect(hitbarGroup).toHaveCount(0);
-
-  await page.getByRole("button", { name: /Timeframe/ }).click();
-  await page
-    .getByRole("menu", { name: "Select timeframe", exact: true })
-    .getByRole("menuitemradio", { name: "1h", exact: true })
+  const style = chart.getByRole("button", { name: "Style", exact: true });
+  await style.click();
+  await chart
+    .getByRole("button", { name: "WEN rounds · 10m", exact: true })
     .click();
-
-  await page.getByRole("button", { name: /Indicators/ }).click();
-  await indMenu.getByRole("menuitemcheckbox", { name: /RSI \(14\)/ }).click();
-  await indMenu.getByRole("menuitemcheckbox", { name: /10m Avg Move/ }).click();
-  await page.keyboard.press("Escape");
-
-  await page.getByRole("button", { name: "Chart type", exact: true }).click();
-  await page
-    .getByRole("menu", { name: "Select chart style", exact: true })
-    .getByRole("menuitemradio", { name: "Pulse", exact: true })
-    .click();
-  const streakGroup = page.getByRole("group", {
-    name: "Jump chart to recent 10m round",
-    exact: true,
-  });
-  await expect(streakGroup.locator("button")).toHaveCount(24);
-  await page.getByRole("button", { name: "Chart type", exact: true }).click();
-  await page
-    .getByRole("menu", { name: "Select chart style", exact: true })
-    .getByRole("menuitemradio", { name: "Technicals", exact: true })
-    .click();
-  const techRegion = page.getByRole("region", {
-    name: "Technical sentiment gauges",
-    exact: true,
-  });
-  if ((await techRegion.count()) > 0) {
-    await expect(techRegion).toBeVisible();
-    await techRegion
-      .getByRole("button", { name: "Indicators", exact: true })
-      .click();
-    await expect(
-      page.getByRole("dialog", { name: /Indicators/ }),
-    ).toBeVisible();
-    await expect(page.getByText("Relative Strength Index (14)")).toBeVisible();
-    await page.keyboard.press("Escape");
-  } else {
-    await expect(
-      page.getByText(/Collecting (?:enough )?1h bars/),
-    ).toBeVisible();
-  }
-  await page.getByRole("button", { name: "Chart type", exact: true }).click();
-  await page
-    .getByRole("menu", { name: "Select chart style", exact: true })
-    .getByRole("menuitemradio", { name: "Candles", exact: true })
-    .click();
+  await expect(interval).toContainText("10m");
+  await style.click();
+  await chart.getByRole("button", { name: "Pulse", exact: true }).click();
+  const pulse = chart.getByLabel("Pulse history");
+  await expect(pulse).toBeVisible();
+  await pulse.getByRole("button", { name: "24h", exact: true }).click();
+  await expect(
+    pulse.getByRole("button", { name: "24h", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await pulse.getByRole("button", { name: "Candles", exact: true }).click();
+  await expect(pulse).toBeHidden();
 
   if (isMobile) {
     await mobileViews
@@ -193,17 +166,21 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   ).toBeVisible();
   await page.getByRole("button", { name: "Done", exact: true }).click();
 
-  // Clicking 2r + Deposit 0.2 -> Mine creates a session and surfaces the receipt toaster.
+  // Without a wallet, two rounds must not create a session or a false entry receipt.
   await roundsGroup.getByRole("button", { name: "2r", exact: true }).click();
   await page.getByLabel("Deposit amount in SOL", { exact: true }).fill("0.2");
-  await page
-    .getByRole("button", { name: /^Mine · (?:2r · )?0\.2 SOL/ })
-    .first()
-    .click();
-
   await expect(
-    page.locator(".wrx-toast-stack .wrx-stack-toast").first(),
-  ).toBeVisible();
+    page
+      .getByRole("button", {
+        name: isMobile ? "+ Add Wallet" : "+ Add Mining Wallet",
+        exact: true,
+      })
+      .first(),
+  ).toBeEnabled();
+  await expect(page.getByRole("button", { name: /^Mine ·/ })).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Checking funding…" }),
+  ).toHaveCount(0);
 
   // Verify unified Top-Bar Notification Bell replaces internal Mine Bell and surfaces the Mine alert
   await expect(
@@ -215,7 +192,7 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   await page.getByRole("button", { name: /^Notifications,/ }).click();
   const inboxDialog = page.getByRole("dialog", { name: "Notification inbox" });
   await expect(inboxDialog).toBeVisible();
-  await expect(inboxDialog).toContainText(/Entered Rounds|0\.2 SOL/i);
+  await expect(inboxDialog).not.toContainText(/Entered Rounds|0\.2 SOL/i);
   await page.keyboard.press("Escape");
   await expect(inboxDialog).toHaveCount(0);
 
@@ -270,12 +247,9 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
     name: "Mining sessions",
     exact: true,
   });
-  await expect(sessionsTable).toContainText("tails");
-  await sessionsTable
-    .getByRole("button", { name: "Stop", exact: true })
-    .first()
-    .click();
-  await expect(sessionsTable).toContainText("Stopped");
+  await expect(
+    sessionsTable.getByRole("button", { name: "Stop", exact: true }),
+  ).toHaveCount(0);
 
   // 3. Check WEN 5-tab middle dock: Active | Rounds | Journal | Activity | Market, plus Composer Claim tab.
   const recordsTabs = page.getByRole("tablist", {
@@ -515,6 +489,19 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
     .getByRole("button", { name: "Templates", exact: true })
     .click();
 
+  // Launch automation through Strategies. An unbound draft cannot be activated.
+  await page
+    .getByRole("button", { name: /^Automate / })
+    .first()
+    .click();
+  const taskDialog = page.getByRole("dialog", { name: "New Mining Task" });
+  await expect(taskDialog).toBeVisible();
+  await expect(
+    taskDialog.getByRole("button", { name: "Create & Activate" }),
+  ).toBeDisabled();
+  await taskDialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(taskDialog).toHaveCount(0);
+
   // Direct WCAG AA contrast check on #mine/strategies
   const strategiesA11y = await auditPageAccessibility(page, {
     checkContrast: true,
@@ -695,7 +682,7 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   });
   expect(stakeA11y.violations, "stake a11y violations").toEqual([]);
 
-  // 5. Back to #mine: verify Mining Tasks icon modal (no Keeper Active pill or Self-Keeper jargon) & Single Wallet Policy modal.
+  // 5. The walletless composer must not expose the retired automation shortcut.
   await subnav.getByRole("button", { name: "Mine", exact: true }).click();
   if (isMobile) {
     await mobileViews
@@ -707,85 +694,12 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
     page.getByRole("button", { name: /Keeper Active/i }),
   ).toHaveCount(0);
 
-  await page.getByRole("button", { name: "Mining tasks", exact: true }).click();
   await expect(
-    page.getByRole("heading", {
-      name: "Mining Tasks",
-      exact: true,
-    }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "+ New Task", exact: true }).click();
+    page.getByRole("button", { name: "Mining tasks", exact: true }),
+  ).toHaveCount(0);
   await expect(
-    page.getByRole("heading", { name: "New Mining Task", exact: true }),
+    page.getByRole("button", { name: "Add mining wallet", exact: true }),
   ).toBeVisible();
-  await page.getByLabel("Task Name").fill("Cert Auto Tails");
-  await page.getByRole("button", { name: "Create & Activate" }).click();
-
-  const tasksDialog = page.getByRole("dialog", {
-    name: "Mining Tasks",
-  });
-  await expect(
-    tasksDialog.getByText("Cert Auto Tails", { exact: true }),
-  ).toBeVisible();
-  await tasksDialog
-    .getByRole("button", { name: "Run task Cert Auto Tails", exact: true })
-    .click();
-  await tasksDialog
-    .getByRole("button", { name: "Pause task Cert Auto Tails", exact: true })
-    .click();
-  await expect(tasksDialog.getByText("paused", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Close dialog" }).click();
-
-  const walletPill = page.getByRole("button", {
-    name: "Mining wallet",
-    exact: true,
-  });
-  if ((await walletPill.count()) > 0) {
-    await walletPill.click();
-    const walletMenu = page.getByRole("menu", {
-      name: "Mining wallets",
-      exact: true,
-    });
-    await expect(walletMenu).toBeVisible();
-    await walletMenu
-      .getByRole("menuitem", { name: "Limits", exact: true })
-      .click();
-    const limitsDialog = page.getByRole("dialog", {
-      name: "Mining Wallet Limits",
-    });
-    await expect(limitsDialog).toBeVisible();
-    await expect(limitsDialog.getByLabel("Max SOL / Round")).toBeVisible();
-    await expect(limitsDialog.getByLabel("Max SOL / Day")).toBeVisible();
-    await expect(
-      limitsDialog.getByRole("button", {
-        name: "Open in Wallets",
-        exact: true,
-      }),
-    ).toBeVisible();
-    await expect(
-      limitsDialog.getByRole("button", { name: "Save Limits", exact: true }),
-    ).toBeVisible();
-    await expect(limitsDialog.getByText(/Active Mining Wallet/)).toHaveCount(0);
-    await expect(
-      limitsDialog.getByText(/Auto-claim settled rewards/),
-    ).toHaveCount(0);
-    await expect(
-      limitsDialog.getByText(/Auto-stake newly claimed WENSAT/),
-    ).toHaveCount(0);
-    await expect(limitsDialog.getByText(/Backup round settlement/)).toHaveCount(
-      0,
-    );
-    await expect(limitsDialog.getByText(/Enable Mainnet mining/)).toHaveCount(
-      0,
-    );
-    await expect(limitsDialog.getByText(/Devnet Program Profile/)).toHaveCount(
-      0,
-    );
-    await expect(
-      limitsDialog.getByRole("button", { name: "Test RPC" }),
-    ).toHaveCount(0);
-    await page.getByRole("button", { name: "Close dialog" }).click();
-  }
 
   // 6. Dark mode WCAG AA + zero errors / zero external requests / zero overflow.
   const report = await auditPageAccessibility(page, { checkContrast: true });
@@ -1120,6 +1034,34 @@ test("Wave B (#mine): Unified wallet popover (1 -> N wallets), slim Limits modal
       "0.50",
     );
     await limitsDialog.getByRole("button", { name: "Close dialog" }).click();
+
+    // Use both disposable wallets to verify the current strategy entry point
+    // and principal cap without granting a pending wallet any authority.
+    await page
+      .getByRole("navigation", { name: "Mining workspace tabs" })
+      .getByRole("button", { name: "Strategies", exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "Automate Balanced Wide", exact: true })
+      .first()
+      .click();
+    const draft = page.getByRole("dialog", { name: "New Mining Task" });
+    await draft.getByLabel("Multiple wallets").check();
+    await expect(draft.getByLabel("Include Beta Miner")).toBeChecked();
+    await expect(draft.getByLabel("Include Beta Miner")).toBeDisabled();
+    await draft.getByLabel("Include Alpha Miner").check();
+    for (const name of ["Alpha Miner", "Beta Miner"]) {
+      await draft.getByLabel(name + " SOL per round").fill("0.06");
+    }
+    await expect(draft.getByLabel("Max rounds per wallet")).toHaveValue("2");
+    await expect(draft.getByLabel("Total budget (SOL)")).toHaveValue("0.24");
+    await expect(draft).toContainText("2 wallets · 0.12 SOL per round");
+    await draft.getByLabel("Total budget (SOL)").fill("0.119999999");
+    await expect(
+      draft.getByRole("button", { name: "Create & Activate" }),
+    ).toBeDisabled();
+    await draft.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(draft).toBeHidden();
 
     // Verify Auto-stake claimed WENSAT lives in #mine -> Stake and persists on Beta Miner.
     await page

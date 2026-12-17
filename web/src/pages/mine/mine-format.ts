@@ -1,3 +1,4 @@
+import type { ArchivedWalletRound, RoundTelemetry } from "../../wen-mining";
 // Exact 1:1 port of WEN retail-amount.mjs formatting for Fased #mine.
 // Preserves full precision via BigInt where raw atoms/lamports are available,
 // with safe float adapters for numeric telemetry fields.
@@ -251,4 +252,151 @@ export function formatSolChip(lamports: bigint): string {
   if (num >= 1) return num.toFixed(2).replace(/\.?0+$/, "");
   if (num >= 0.01) return num.toFixed(3).replace(/\.?0+$/, "");
   return exact;
+}
+
+// Only a fresh sample from the observed race can price a position.
+export function liveMiningQuote(
+  round:
+    | Pick<
+        RoundTelemetry,
+        | "liveRaceStartSec"
+        | "liveRaceEndSec"
+        | "liveOracleOpenUsd"
+        | "markPriceUsd"
+      >
+    | undefined,
+  observedAtMs: number | null,
+  fresh: boolean,
+) {
+  if (
+    !fresh ||
+    !observedAtMs ||
+    !round?.liveRaceStartSec ||
+    !round.liveRaceEndSec ||
+    !round.liveOracleOpenUsd
+  )
+    return null;
+  const end = round.liveRaceEndSec * 1000;
+  return observedAtMs >= round.liveRaceStartSec * 1000 &&
+    observedAtMs < end &&
+    Date.now() < end &&
+    round.markPriceUsd > 0
+    ? round.markPriceUsd
+    : null;
+}
+
+// Use screen distance so snapping remains predictable at any zoom or scale.
+export function snapMiningPrice(
+  price: number,
+  candle:
+    { open: number; high: number; low: number; close: number } | undefined,
+  project: (p: number) => number | null,
+) {
+  if (!candle) return price;
+  const y = project(price);
+  if (y == null) return price;
+  let nearest = price,
+    distance = 6;
+  for (const candidate of [
+    candle.open,
+    candle.high,
+    candle.low,
+    candle.close,
+  ]) {
+    const pixel = project(candidate);
+    if (pixel == null) continue;
+    const delta = Math.abs(pixel - y);
+    if (delta <= distance) {
+      nearest = candidate;
+      distance = delta;
+    }
+  }
+  return nearest;
+}
+
+// A summary can describe a closed position but never authorize a wallet action.
+type ArchiveAmounts = Pick<
+  ArchivedWalletRound,
+  | "entries"
+  | "completePrincipal"
+  | "stakeLamports"
+  | "returnedLamports"
+  | "fallbackPaidLamports"
+  | "rangeStakeLamports"
+>;
+export function archiveAmounts(row: ArchiveAmounts) {
+  const valid = (s: unknown): s is string =>
+    typeof s === "string" &&
+    /^(0|[1-9]\d{0,19})$/.test(s) &&
+    BigInt(s) < 1n << 64n;
+  const stakes = row.rangeStakeLamports;
+  const paid = row.fallbackPaidLamports ?? "0";
+  if (
+    row.completePrincipal !== true ||
+    !Number.isSafeInteger(row.entries) ||
+    row.entries < 1 ||
+    !valid(row.stakeLamports) ||
+    row.stakeLamports === "0" ||
+    !valid(row.returnedLamports) ||
+    !valid(paid) ||
+    !Array.isArray(stakes) ||
+    stakes.length !== 5 ||
+    !stakes.every(valid) ||
+    stakes.reduce((sum, n) => sum + BigInt(n), 0n) !== BigInt(row.stakeLamports)
+  )
+    return null;
+  const stake = BigInt(row.stakeLamports);
+  const principal = BigInt(row.returnedLamports);
+  const fallback = BigInt(paid);
+  return { stake, principal, fallback, total: principal + fallback, stakes };
+}
+export function archivePosition(row: ArchiveAmounts) {
+  const amounts = archiveAmounts(row);
+  if (!amounts) return null;
+  const { stake, principal, fallback, total, stakes } = amounts;
+  const delta = total - stake;
+  return {
+    committedSol: formatRetailAmount(stake, 9),
+    solReturned: formatRetailAmount(principal, 9),
+    fallbackSol: fallback === 0n ? null : formatRetailAmount(fallback, 9),
+    changeBeforeFees:
+      (delta < 0n ? "−" : delta > 0n ? "+" : "") +
+      formatRetailAmount(delta < 0n ? -delta : delta, 9),
+    ranges: stakes.flatMap((n, i) => (n === "0" ? [] : [i])),
+    rangeSol: stakes.map((n) => (n === "0" ? null : formatRetailAmount(n, 9))),
+  };
+}
+export function positionStage(
+  slot: number,
+  liveSlot: number,
+  endSec: number | undefined,
+  nowSec: number,
+) {
+  if (slot > liveSlot) return "queued";
+  if (slot === liveSlot && endSec && nowSec < endSec) return "live";
+  return "settling";
+}
+export function miningTaskBudget(value: string) {
+  const match = /^(0|[1-9]\d{0,6})(?:\.(\d{1,9}))?$/.exec(value.trim());
+  if (!match) return null;
+  const lamports =
+    Number(match[1]) * 1e9 + Number((match[2] ?? "").padEnd(9, "0"));
+  return Number.isSafeInteger(lamports) && lamports >= 10000000
+    ? lamports
+    : null;
+}
+
+// Missing or stale observations must not borrow the next entry window's totals.
+export function liveMiningPool(
+  round?: Pick<RoundTelemetry, "liveRaceSlot" | "livePool"> | null,
+) {
+  const pool = round?.livePool;
+  return pool && pool.roundSlot > 0 && pool.roundSlot === round?.liveRaceSlot
+    ? pool
+    : null;
+}
+
+// Live round telemetry counts entries across shards. A Wide wallet contributes five.
+export function entryCountLabel(count: number) {
+  return count === 1 ? "1 entry" : count + " entries";
 }

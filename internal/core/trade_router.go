@@ -182,7 +182,7 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 			return trade.LiveExecReceipt{}, errors.New("custody signer unavailable")
 		}
 		resolved, rErr := cs.ResolveWallet(ctx, custody.WalletSelector{
-			WalletHandle: strings.TrimSpace(req.AccountID),
+			WalletHandle: "@" + strings.TrimPrefix(strings.TrimSpace(req.AccountID), "@"),
 			AgentID:      req.AgentID,
 			IsAutonomous: isBotOrAuto,
 			Venue:        req.Venue,
@@ -307,49 +307,66 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 				quoteMint = onchain.SOL // SOL
 			}
 			inMint, outMint := quoteMint, targetMint
-			var amtHuman string
-			if strings.EqualFold(req.Side, trade.SideSell) {
-				inMint, outMint = targetMint, quoteMint
-				amtHuman = strconv.FormatFloat(req.Quantity, 'f', -1, 64)
-			} else {
-				if effPrice <= 0 {
-					return trade.LiveExecReceipt{}, errors.New("positive reference price required to size Solana buy swap")
-				}
-				quoteAmt := req.Quantity * effPrice
-				if quoteMint == onchain.SOL {
-					// Buying USDC with SOL: convert USD notional into SOL quantity using live SOL USD price.
-					var solPriceUSD float64
-					if eng, tErr := s.solTokens(); tErr == nil && eng != nil {
-						if pMap := eng.FetchPrices(ctx, []string{onchain.SOL}); pMap[onchain.SOL].USDPrice > 0 {
-							solPriceUSD = pMap[onchain.SOL].USDPrice
-						}
-					}
-					if solPriceUSD <= 0 {
-						return trade.LiveExecReceipt{}, errors.New("unable to resolve live SOL USD price for USDC buy swap")
-					}
-					quoteAmt = quoteAmt / solPriceUSD
-				}
-				if quoteAmt <= 0 || math.IsNaN(quoteAmt) || math.IsInf(quoteAmt, 0) {
-					return trade.LiveExecReceipt{}, errors.New("computed Solana buy swap amount must be positive")
-				}
-				amtHuman = strconv.FormatFloat(quoteAmt, 'f', 6, 64)
-				if parsedAmt, pErr := strconv.ParseFloat(amtHuman, 64); pErr != nil || parsedAmt <= 0 {
-					return trade.LiveExecReceipt{}, errors.New("computed Solana buy swap amount underflows 6 decimals")
-				}
+			actor, skillID, authErr := swapAuthority(ctx, req)
+			if authErr != nil {
+				return trade.LiveExecReceipt{}, authErr
 			}
-			qRes, qErr := s.quoteJupiterSwap(ctx, resolvedWallet.ID, JupiterSwapQuoteRequest{
-				WalletID:      resolvedWallet.ID,
-				InputMint:     inMint,
-				OutputMint:    outMint,
-				AmountHuman:   amtHuman,
-				FastSwap:      req.FastSwap,
-				PrepareReview: true,
-				IsBotOrAuto:   isBotOrAuto,
-				AgentID:       req.AgentID,
-				Venue:         marketdata.VenueSolana,
-			})
-			if qErr != nil {
-				return trade.LiveExecReceipt{}, qErr
+			m, _ := ctx.Value(manualSwapKey{}).(*manualSwap)
+			var qRes JupiterSwapQuoteResponse
+			if m != nil && m.retry {
+				if strings.EqualFold(req.Side, trade.SideSell) {
+					inMint, outMint = targetMint, quoteMint
+				}
+				qRes = m.pending.quote
+				if isBotOrAuto || resolvedWallet.ID != qRes.WalletID || req.Quantity != m.pending.quantity || inMint != qRes.InputMint || outMint != qRes.OutputMint {
+					return trade.LiveExecReceipt{}, errors.New("wallet or swap terms changed; review again")
+				}
+			} else {
+				var qErr error
+				var amtHuman string
+				if strings.EqualFold(req.Side, trade.SideSell) {
+					inMint, outMint = targetMint, quoteMint
+					amtHuman = strconv.FormatFloat(req.Quantity, 'f', -1, 64)
+				} else {
+					if effPrice <= 0 {
+						return trade.LiveExecReceipt{}, errors.New("positive reference price required to size Solana buy swap")
+					}
+					quoteAmt := req.Quantity * effPrice
+					if quoteMint == onchain.SOL {
+						// Buying USDC with SOL: convert USD notional into SOL quantity using live SOL USD price.
+						var solPriceUSD float64
+						if eng, tErr := s.solTokens(); tErr == nil && eng != nil {
+							if pMap := eng.FetchPrices(ctx, []string{onchain.SOL}); pMap[onchain.SOL].USDPrice > 0 {
+								solPriceUSD = pMap[onchain.SOL].USDPrice
+							}
+						}
+						if solPriceUSD <= 0 {
+							return trade.LiveExecReceipt{}, errors.New("unable to resolve live SOL USD price for USDC buy swap")
+						}
+						quoteAmt = quoteAmt / solPriceUSD
+					}
+					if quoteAmt <= 0 || math.IsNaN(quoteAmt) || math.IsInf(quoteAmt, 0) {
+						return trade.LiveExecReceipt{}, errors.New("computed Solana buy swap amount must be positive")
+					}
+					amtHuman = strconv.FormatFloat(quoteAmt, 'f', 6, 64)
+					if parsedAmt, pErr := strconv.ParseFloat(amtHuman, 64); pErr != nil || parsedAmt <= 0 {
+						return trade.LiveExecReceipt{}, errors.New("computed Solana buy swap amount underflows 6 decimals")
+					}
+				}
+				qRes, qErr = s.quoteJupiterSwap(ctx, resolvedWallet.ID, JupiterSwapQuoteRequest{
+					WalletID:      resolvedWallet.ID,
+					InputMint:     inMint,
+					OutputMint:    outMint,
+					AmountHuman:   amtHuman,
+					FastSwap:      req.FastSwap,
+					PrepareReview: true,
+					IsBotOrAuto:   isBotOrAuto,
+					AgentID:       req.AgentID, SkillGrantID: skillID,
+					Venue: marketdata.VenueSolana,
+				})
+				if qErr != nil {
+					return trade.LiveExecReceipt{}, qErr
+				}
 			}
 			if qRes.Review == nil || !qRes.Review.SimulationOK {
 				simErr := "swap simulation failed"
@@ -358,9 +375,10 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 				}
 				return trade.LiveExecReceipt{}, errors.New(simErr)
 			}
-			actor := "trade:" + req.Mode
-			if req.AgentID != "" {
-				actor = "agent:" + req.AgentID
+			if !isBotOrAuto && !m.retry {
+				if err := m.review(*resolvedWallet, req.Quantity, qRes); err != nil {
+					return trade.LiveExecReceipt{}, err
+				}
 			}
 			led, eErr := custodyBackend.ExecuteNativeReview(ctx, resolvedWallet.ID, qRes.Review.ID, actor)
 			if eErr != nil {

@@ -52,6 +52,8 @@ import type { MiningDraft } from "./WalletOverviewTab";
 import {
   buildTradingActivationConnections,
   buildTradingActivationPolicy,
+  defaultLimitsForRole,
+  miningSetupMessage,
   formatSolFromLamports,
   normalizeClusterChoice,
   operationLabel,
@@ -151,29 +153,45 @@ export function useWalletActions({
     name: string;
     role: WalletRole;
     rpcUrl: string;
+    maxPerTxSol?: string;
+    maxDailySol?: string;
   }): Promise<SolanaWallet | null> {
     setBusy(true);
     setError("");
     setNotice("");
-    let created: SolanaWallet | null = null;
     try {
-      const res = await createNativeWallet(core, req);
-      created = res.wallet;
+      const defaults = defaultLimitsForRole(req.role);
+      const perTxSol = req.maxPerTxSol?.trim() || defaults.perTxSol;
+      const dailySol = req.maxDailySol?.trim() || defaults.dailySol;
+      const maxPerTxLamports =
+        req.role === "vault" ? 0 : Number(solToLamportsString(perTxSol)) || 0;
+      const maxDailyLamports =
+        req.role === "vault" ? 0 : Number(solToLamportsString(dailySol)) || 0;
+      const res = await createNativeWallet(core, {
+        name: req.name,
+        role: req.role,
+        rpcUrl: req.rpcUrl,
+        readyDefaults: true,
+        maxPerTxLamports,
+        maxDailyLamports,
+      });
+      const created = res.wallet;
       setSelectedId(created.id);
       setActiveTab("tokens");
-      setNotice(`${created.name} created`);
+      setNotice(
+        res.miningActivationPending
+          ? `${created.name} created. ${miningSetupMessage(created)}`
+          : `${created.name} ready`,
+      );
       setCreateModal((p) => ({ ...p, open: false, createdWallet: null }));
       await loadWallets();
+      return created;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not create wallet");
       return null;
     } finally {
       setBusy(false);
     }
-    if (created && created.role === "mining") {
-      await activateMiningDefaults(created);
-    }
-    return created;
   }
 
   async function handleAttachExternal(req: {
@@ -266,6 +284,9 @@ export function useWalletActions({
                 allowedStrategies:
                   target.policy.mining?.allowedStrategies ?? [],
                 autoClaim: draft.autoClaim,
+                allowPasswordlessSessions:
+                  cluster === "devnet" &&
+                  target.policy.mining?.allowPasswordlessSessions,
                 autoStakeWensat: Boolean(draft.autoStakeWensat),
                 allowFallbackCrank: Boolean(draft.allowFallbackCrank),
                 allowMainnet:
@@ -322,12 +343,16 @@ export function useWalletActions({
     }
   }
 
-  async function activateMiningDefaults(target: SolanaWallet) {
+  async function activateMiningDefaults(
+    target: SolanaWallet,
+    maxPerRoundSol = "0.5",
+    maxDailySol = "5",
+  ) {
     await saveMiningSettings(
       target,
       {
-        maxPerRoundSol: "0.5",
-        maxDailySol: "5",
+        maxPerRoundSol,
+        maxDailySol,
         autoClaim: true,
         autoStakeWensat: false,
         allowFallbackCrank: false,
@@ -341,6 +366,7 @@ export function useWalletActions({
     nextPolicy: WalletPolicy,
     confirmLoosen = false,
     afterSave?: () => Promise<void>,
+    nextConnections?: WalletConnections,
   ) {
     setBusy(true);
     setError("");
@@ -355,13 +381,19 @@ export function useWalletActions({
             target.id,
             {
               policy: nextPolicy,
+              ...(nextConnections ? { connections: nextConnections } : {}),
               confirmLoosen: confirmLoosen || Boolean(stepUp),
               expectedPolicyHash: target.policy.policyHash,
             },
             stepUp,
           );
           setPendingLoosen(null);
-          setNotice("Limits saved");
+          setCreateModal((p) =>
+            p.createdWallet?.id === target.id
+              ? { ...p, open: false, createdWallet: null }
+              : p,
+          );
+          setNotice(nextConnections ? `${target.name} ready` : "Limits saved");
           await loadWallets();
           if (afterSave) {
             await afterSave();
@@ -375,6 +407,17 @@ export function useWalletActions({
             label: t("Limits"),
             value: `${formatSolFromLamports(nextPolicy.solCap.maxPerTxRaw)} / ${formatSolFromLamports(nextPolicy.solCap.maxDailyRaw)} SOL`,
           },
+          ...(nextPolicy.mining?.allowPasswordlessSessions !==
+          target.policy.mining?.allowPasswordlessSessions
+            ? [
+                {
+                  label: t("Devnet mining schedules"),
+                  value: nextPolicy.mining?.allowPasswordlessSessions
+                    ? t("Allow without password within wallet limits")
+                    : t("Require owner confirmation"),
+                },
+              ]
+            : []),
         ],
       );
     } catch (err) {
@@ -391,7 +434,8 @@ export function useWalletActions({
               value: `${formatSolFromLamports(nextPolicy.solCap.maxDailyRaw)} SOL`,
             },
           ],
-          run: () => savePolicy(target, nextPolicy, true, afterSave),
+          run: () =>
+            savePolicy(target, nextPolicy, true, afterSave, nextConnections),
         });
       } else {
         setError(msg);
@@ -430,14 +474,12 @@ export function useWalletActions({
 
   async function activateTradingDefaults(
     target: SolanaWallet,
-    perTxSol = "1",
-    dailySol = "5",
+    perTxSol?: string,
+    dailySol?: string,
   ) {
     const nextPolicy = buildTradingActivationPolicy(target, perTxSol, dailySol);
     const nextConns = buildTradingActivationConnections(target);
-    await savePolicy(target, nextPolicy, true, async () => {
-      await saveConnections(target, nextConns);
-    });
+    await savePolicy(target, nextPolicy, true, undefined, nextConns);
   }
 
   async function handleSaveDefaultRpc(
@@ -676,17 +718,30 @@ export function useWalletActions({
     }
   }
 
-  async function handleDeleteWallet(ackFundedDelete = false) {
+  async function handleDeleteWallet(
+    ackFundedDelete = false,
+    removalDigest?: string,
+  ) {
     if (!selected) return;
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      await runWithStepUp("delete", selected.id, async (stepUp) => {
-        await deleteWallet(core, selected.id, stepUp, ackFundedDelete);
-        setNotice(`${selected.name} removed`);
-        await loadWallets();
-      });
+      await runWithStepUp(
+        "delete",
+        selected.id,
+        async (stepUp) => {
+          await deleteWallet(core, selected.id, stepUp, ackFundedDelete);
+          setNotice(`${selected.name} removed`);
+          await loadWallets();
+        },
+        undefined,
+        removalDigest,
+        [
+          { label: "Wallet", value: selected.name },
+          { label: "Address", value: selected.publicKey, mono: true },
+        ],
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not remove wallet");
     } finally {

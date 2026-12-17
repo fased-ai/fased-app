@@ -32,7 +32,8 @@ import {
   X,
   Zap,
 } from "../../icons";
-import { useChartAppearance, type ChartTimezoneId } from "./chart-appearance";
+import { ChartBrand, ChartFooter } from "./ChartChrome";
+import { useChartAppearance } from "./chart-appearance";
 import {
   buildSnapshotFilename,
   canvasToBoundedJournalDataUrl,
@@ -279,62 +280,6 @@ function setTextSafe(el: HTMLElement | null, value: string): void {
   }
 }
 
-const CHART_RANGE_PRESETS = [
-  { id: "1d", label: "1d", spanSec: 86_400 },
-  { id: "5d", label: "5d", spanSec: 5 * 86_400 },
-  { id: "1m", label: "1m", spanSec: 30 * 86_400 },
-  { id: "3m", label: "3m", spanSec: 90 * 86_400 },
-  { id: "6m", label: "6m", spanSec: 180 * 86_400 },
-  { id: "1y", label: "1y", spanSec: 365 * 86_400 },
-  { id: "all", label: "All", spanSec: 0 },
-] as const;
-
-function formatChartFooterClock(now: Date, tz: ChartTimezoneId): string {
-  const timeZone = tz === "local" ? undefined : tz;
-  let hhmmss = "";
-  try {
-    hhmmss = new Intl.DateTimeFormat("en-GB", {
-      hour12: false,
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      ...(timeZone ? { timeZone } : {}),
-    }).format(now);
-  } catch {
-    hhmmss = now.toTimeString().slice(0, 8);
-  }
-  let tzTag = "UTC";
-  if (tz === "UTC") {
-    tzTag = "UTC";
-  } else if (tz === "local") {
-    const offsetMin = -now.getTimezoneOffset();
-    if (offsetMin === 0) {
-      tzTag = "UTC";
-    } else {
-      const sign = offsetMin > 0 ? "+" : "-";
-      const absMin = Math.abs(offsetMin);
-      const hrs = Math.floor(absMin / 60);
-      const mins = absMin % 60;
-      tzTag =
-        mins > 0
-          ? `UTC${sign}${hrs}:${String(mins).padStart(2, "0")}`
-          : `UTC${sign}${hrs}`;
-    }
-  } else {
-    try {
-      const parts = new Intl.DateTimeFormat("en-US", {
-        timeZone,
-        timeZoneName: "shortOffset",
-      }).formatToParts(now);
-      const raw = parts.find((p) => p.type === "timeZoneName")?.value ?? "UTC";
-      tzTag = raw === "GMT" ? "UTC" : raw.replace(/^GMT/, "UTC");
-    } catch {
-      tzTag = tz;
-    }
-  }
-  return `${hhmmss} (${tzTag})`;
-}
-
 export const ChartTile = memo(function ChartTile({
   tile,
   active,
@@ -342,6 +287,7 @@ export const ChartTile = memo(function ChartTile({
   isMini = false,
   isSoloHidden = false,
   showSymbolPicker = true,
+  marketSeries,
   enabledVenues,
   hlNetwork = "mainnet",
   hlInstruments = [],
@@ -426,6 +372,18 @@ export const ChartTile = memo(function ChartTile({
   isMini?: boolean;
   isSoloHidden?: boolean;
   showSymbolPicker?: boolean;
+  marketSeries?: {
+    miningModes?: {
+      selected?: "pulse" | "rounds";
+      choose: (mode: "candles" | "pulse" | "rounds") => void;
+      pulse: import("react").ReactNode;
+    };
+    roundHeader?: import("react").ReactNode;
+    candles: Candle[];
+    source: string;
+    stale: boolean;
+    overlay: import("./chart-drawings-primitive").ChartMarketOverlay;
+  };
   enabledVenues?: string[];
   hlNetwork?: "mainnet" | "testnet";
   hlInstruments?: Instrument[];
@@ -554,7 +512,10 @@ export const ChartTile = memo(function ChartTile({
   } | null>(null);
   const countdownTextRef = useRef<HTMLSpanElement | null>(null);
   const core = useCore();
-  const [candles, setCandles] = useState<Candle[]>([]);
+  const [venueCandles, setCandles] = useState<Candle[]>([]);
+  const candles = marketSeries?.candles ?? venueCandles;
+  const externalSeries = Boolean(marketSeries);
+  const miningModes = marketSeries?.miningModes;
   const [seriesMeta, setSeriesMeta] = useState<Omit<
     CandleSeries,
     "candles"
@@ -663,7 +624,7 @@ export const ChartTile = memo(function ChartTile({
   );
   const [snapshotBusy, setSnapshotBusy] = useState(false);
   const [snapshotHidePositions, setSnapshotHidePositions] = useState(false);
-  const footerClockRef = useRef<HTMLSpanElement | null>(null);
+
   const lastAiRangeToggleNonceRef = useRef<number>(aiRangeToggleNonce);
   const [editingIndId, setEditingIndId] = useState<string | null>(null);
   const [editingLayerStyleId, setEditingLayerStyleId] =
@@ -705,38 +666,43 @@ export const ChartTile = memo(function ChartTile({
   const isNativeSolMint =
     isSolanaVenue && tile.symbol.trim() === SOL_NATIVE_MINT;
 
-  const showHeatmap = !isSolanaVenue && Boolean(tile.overlays?.heatmap);
+  const showHeatmap =
+    !isSolanaVenue && !miningModes && Boolean(tile.overlays?.heatmap);
   const showTPO = !isSolanaVenue && Boolean(tile.overlays?.tpo);
   const showLiquidations =
-    !isSolanaVenue && Boolean(tile.overlays?.liquidations);
+    !isSolanaVenue && !miningModes && Boolean(tile.overlays?.liquidations);
   const showCompositePane =
-    !isSolanaVenue && Boolean(tile.overlays?.compositePane);
+    !isSolanaVenue && !miningModes && Boolean(tile.overlays?.compositePane);
   const showOiFundingPane =
-    !isSolanaVenue && Boolean(tile.overlays?.oiFundingPane);
-  const showCrossVenueOrders = tile.overlays?.crossVenueOrders !== false;
+    !isSolanaVenue && !miningModes && Boolean(tile.overlays?.oiFundingPane);
+  const showCrossVenueOrders =
+    !miningModes && tile.overlays?.crossVenueOrders !== false;
   const showEconomicCalendar = Boolean(tile.overlays?.economicCalendar);
   const calendarImpact: ChartTileCalendarImpact =
     tile.overlays?.calendarImpact === "high" ? "high" : "all";
   const showEstimatedLiqMap =
-    !isSolanaVenue && Boolean(tile.overlays?.estimatedLiqMap);
+    !isSolanaVenue && !miningModes && Boolean(tile.overlays?.estimatedLiqMap);
   const showOnCandleFootprint =
-    !isSolanaVenue && Boolean(tile.overlays?.onCandleFootprint);
+    !isSolanaVenue && !miningModes && Boolean(tile.overlays?.onCandleFootprint);
   const showTaskOverlays =
-    tile.overlays?.taskOverlays !== false && chartAppearance.events.showBotPins;
+    !miningModes &&
+    tile.overlays?.taskOverlays !== false &&
+    chartAppearance.events.showBotPins;
   const hideTradingOverlays = positionsHiddenLocal || snapshotHidePositions;
   const showPositions =
     !hideTradingOverlays &&
     tile.overlays?.positions !== false &&
-    chartAppearance.trading.showPositionsAndOrders;
+    (Boolean(miningModes) || chartAppearance.trading.showPositionsAndOrders);
   const showOrders =
     !hideTradingOverlays &&
     tile.overlays?.openOrders !== false &&
-    chartAppearance.trading.showPositionsAndOrders;
-  const showTpSl = !hideTradingOverlays && tile.overlays?.tpSl !== false;
+    (Boolean(miningModes) || chartAppearance.trading.showPositionsAndOrders);
+  const showTpSl =
+    !miningModes && !hideTradingOverlays && tile.overlays?.tpSl !== false;
   const showClosedTrades =
     !hideTradingOverlays &&
     tile.overlays?.closedTrades !== false &&
-    chartAppearance.trading.showPositionsAndOrders;
+    (Boolean(miningModes) || chartAppearance.trading.showPositionsAndOrders);
   const showSmcStructure = Boolean(tile.overlays?.smcStructure);
   const showFvgZones = Boolean(tile.overlays?.fvgZones);
   const showSessionSweeps = Boolean(tile.overlays?.sessionSweeps);
@@ -749,7 +715,9 @@ export const ChartTile = memo(function ChartTile({
       ? tile.overlays.volumeProfile
       : "off";
   const showOptionsGex =
-    (!isSolanaVenue || isNativeSolMint) && Boolean(tile.overlays?.optionsGex);
+    (!isSolanaVenue || isNativeSolMint) &&
+    !miningModes &&
+    Boolean(tile.overlays?.optionsGex);
   const activeLayerCount =
     (showHeatmap ? 1 : 0) +
     (showTPO ? 1 : 0) +
@@ -816,7 +784,8 @@ export const ChartTile = memo(function ChartTile({
     ? baseVenues
     : [tile.venue, ...baseVenues];
   const isReadOnlyVenue = isReferenceOnlyVenue(tile.venue);
-  const isFootprint = !isSolanaVenue && tile.style === "footprint";
+  const isFootprint =
+    !miningModes && !isSolanaVenue && tile.style === "footprint";
   const activeDrawings = drawings ?? tile.drawings;
   const activeOrders = paperOrders ?? tile.paperOrders;
   const displayCandles = useMemo(() => {
@@ -1116,6 +1085,7 @@ export const ChartTile = memo(function ChartTile({
 
     // Auto-backfill historical candles when replayed trade precedes the currently loaded bar window.
     if (
+      !externalSeries &&
       entrySec > 0 &&
       earliestLoaded > 0 &&
       entrySec < earliestLoaded &&
@@ -1616,6 +1586,12 @@ export const ChartTile = memo(function ChartTile({
   useEffect(() => {
     setFootprint(null);
     setError("");
+    if (externalSeries && !isFootprint) {
+      setLoading(false);
+      setSeriesMeta(null);
+      setSourceLabel("");
+      return;
+    }
     if (core.mode !== "ready") {
       setCandles([]);
       setSeriesMeta(null);
@@ -1750,6 +1726,7 @@ export const ChartTile = memo(function ChartTile({
     };
   }, [
     activeProvider,
+    externalSeries,
     core,
     core.mode,
     core.request,
@@ -1788,6 +1765,7 @@ export const ChartTile = memo(function ChartTile({
         },
       );
     }
+    if (externalSeries) return;
     const topic = `candle:${streamVenue}:${streamSymbol}:${tile.interval}:${tile.style}`;
     return streamClient.subscribe(topic, (msg) => {
       const payload = msg.payload as
@@ -1901,6 +1879,7 @@ export const ChartTile = memo(function ChartTile({
       }
     });
   }, [
+    externalSeries,
     streamClient,
     core.mode,
     isSolanaVenue,
@@ -1919,6 +1898,7 @@ export const ChartTile = memo(function ChartTile({
     const ids = activeScriptIdsKey ? activeScriptIdsKey.split("|") : [];
     if (
       ids.length === 0 ||
+      (externalSeries && candlesRef.current.length < 30) ||
       core.mode !== "ready" ||
       isFootprint ||
       tile.venue.trim().toLowerCase() === "fred"
@@ -1929,6 +1909,20 @@ export const ChartTile = memo(function ChartTile({
     const controller = new AbortController();
     let cancelled = false;
     const evalLimit = Math.min(2000, Math.max(300, candlesRef.current.length));
+    // Evaluate the recorder's own OHLCV sequence. Strip ledger metadata and never
+    // fall back to the auxiliary venue behind order flow tools.
+    const chartBars = externalSeries
+      ? candlesRef.current
+          .slice(-300)
+          .map(({ time, open, high, low, close, volume }) => ({
+            time,
+            open,
+            high,
+            low,
+            close,
+            volume,
+          }))
+      : undefined;
     const evalVenue = effectiveHyperliquidStreamVenue(tile.venue, hlNetwork);
     const evalSymbol = safeCoinId || tile.symbol;
     const timer = window.setTimeout(() => {
@@ -1944,6 +1938,7 @@ export const ChartTile = memo(function ChartTile({
                 symbol: evalSymbol,
                 interval: tile.interval,
                 limit: evalLimit,
+                chartBars,
                 params: entry?.params,
               },
               controller.signal,
@@ -1973,6 +1968,7 @@ export const ChartTile = memo(function ChartTile({
   }, [
     activeScriptIdsKey,
     activeIndicatorsParamsKey,
+    externalSeries,
     candlesEvalKey,
     core.mode,
     core.request,
@@ -3368,21 +3364,6 @@ export const ChartTile = memo(function ChartTile({
   ]);
 
   useEffect(() => {
-    const tz = chartAppearance.symbol.timezone;
-    const renderClock = () => {
-      if (footerClockRef.current) {
-        footerClockRef.current.textContent = formatChartFooterClock(
-          new Date(),
-          tz,
-        );
-      }
-    };
-    renderClock();
-    const timer = window.setInterval(renderClock, 1000);
-    return () => window.clearInterval(timer);
-  }, [chartAppearance.symbol.timezone]);
-
-  useEffect(() => {
     if (!axisPlusMenu) return;
     const onDown = () => setAxisPlusMenu(null);
     const onKey = (e: KeyboardEvent) => {
@@ -3474,6 +3455,7 @@ export const ChartTile = memo(function ChartTile({
   ]);
 
   function handleLoadMoreHistory(earliestTimeSec: number) {
+    if (externalSeries) return;
     if (
       core.mode !== "ready" ||
       isFootprint ||
@@ -3721,6 +3703,7 @@ export const ChartTile = memo(function ChartTile({
           onToggleExpand?.();
         }}
       >
+        {marketSeries?.roundHeader}
         {showSymbolPicker && (
           <div className="trade-tile-menu-anchor">
             <button
@@ -3801,6 +3784,7 @@ export const ChartTile = memo(function ChartTile({
                   aria-checked={tile.interval === iv}
                   className={tile.interval === iv ? "is-selected" : ""}
                   onClick={() => {
+                    if (miningModes?.selected) miningModes.choose("candles");
                     onChangeTile({ ...tile, interval: iv });
                     setOpenMenu(null);
                   }}
@@ -3844,6 +3828,7 @@ export const ChartTile = memo(function ChartTile({
                   type="button"
                   data-testid={`chart-series-style-${ss.id}-${tile.id}`}
                   className={
+                    !miningModes?.selected &&
                     (tile.seriesStyle ?? "candles") === ss.id &&
                     !isFootprint &&
                     !showTechnicals
@@ -3852,6 +3837,7 @@ export const ChartTile = memo(function ChartTile({
                   }
                   onClick={() => {
                     setShowTechnicals(false);
+                    miningModes?.choose("candles");
                     onChangeTile({
                       ...tile,
                       style:
@@ -3865,7 +3851,32 @@ export const ChartTile = memo(function ChartTile({
                   <span>{t(ss.label)}</span>
                 </button>
               ))}
-              {!isSolanaVenue && (
+              {miningModes &&
+                (["rounds", "pulse"] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    className={
+                      miningModes.selected === mode ? "is-selected" : ""
+                    }
+                    aria-pressed={miningModes.selected === mode}
+                    onClick={() => {
+                      setShowTechnicals(false);
+                      if (mode === "rounds")
+                        onChangeTile({
+                          ...tile,
+                          interval: "10m",
+                          style: "standard",
+                          seriesStyle: "candles",
+                        });
+                      miningModes.choose(mode);
+                      setOpenMenu(null);
+                    }}
+                  >
+                    {mode === "rounds" ? "WEN rounds · 10m" : "Pulse"}
+                  </button>
+                ))}
+              {!miningModes && !isSolanaVenue && (
                 <button
                   type="button"
                   data-testid={`chart-series-style-footprint-${tile.id}`}
@@ -3887,6 +3898,7 @@ export const ChartTile = memo(function ChartTile({
                 data-testid={`chart-series-style-technicals-${tile.id}`}
                 className={showTechnicals ? "is-selected" : ""}
                 onClick={() => {
+                  miningModes?.choose("candles");
                   setShowTechnicals((v) => !v);
                   setOpenMenu(null);
                 }}
@@ -3906,6 +3918,7 @@ export const ChartTile = memo(function ChartTile({
                   }
                   onClick={() => {
                     setShowTechnicals(false);
+                    miningModes?.choose("candles");
                     onChangeTile({ ...tile, style: st.id as CandleStyle });
                     setOpenMenu(null);
                   }}
@@ -4165,19 +4178,23 @@ export const ChartTile = memo(function ChartTile({
                 data-testid={`chart-layers-menu-${tile.id}`}
               >
                 <span className="trade-menu-section-label">
-                  {t("Execution")}
+                  {miningModes ? "Mining" : t("Execution")}
                 </span>
                 {(
                   [
                     {
                       key: "positions",
-                      label: "Positions",
+                      label: miningModes
+                        ? "Live positions & boundaries"
+                        : "Positions",
                       active: showPositions,
                       tid: `chart-layers-positions-${tile.id}`,
                     },
                     {
                       key: "openOrders",
-                      label: "Orders",
+                      label: miningModes
+                        ? "Queued rounds & allocation"
+                        : "Orders",
                       active: showOrders,
                       tid: `chart-layers-orders-${tile.id}`,
                     },
@@ -4194,23 +4211,29 @@ export const ChartTile = memo(function ChartTile({
                       tid: `chart-layers-tasks-${tile.id}`,
                     },
                   ] as const
-                ).map((item) => (
-                  <button
-                    key={item.key}
-                    type="button"
-                    role="menuitemcheckbox"
-                    aria-checked={item.active}
-                    aria-pressed={item.active}
-                    data-testid={item.tid}
-                    className={`trd-dd-item ${item.active ? "is-selected" : ""}`}
-                    onClick={() => toggleDefaultTrueOverlay(item.key)}
-                  >
-                    <span className="trd-dd-check">
-                      {item.active ? "✓" : ""}
-                    </span>
-                    <span className="trd-dd-label">{t(item.label)}</span>
-                  </button>
-                ))}
+                )
+                  .filter(
+                    (item) =>
+                      !miningModes ||
+                      (item.key !== "tpSl" && item.key !== "taskOverlays"),
+                  )
+                  .map((item) => (
+                    <button
+                      key={item.key}
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={item.active}
+                      aria-pressed={item.active}
+                      data-testid={item.tid}
+                      className={`trd-dd-item ${item.active ? "is-selected" : ""}`}
+                      onClick={() => toggleDefaultTrueOverlay(item.key)}
+                    >
+                      <span className="trd-dd-check">
+                        {item.active ? "✓" : ""}
+                      </span>
+                      <span className="trd-dd-label">{t(item.label)}</span>
+                    </button>
+                  ))}
                 <button
                   type="button"
                   role="menuitemcheckbox"
@@ -4223,9 +4246,11 @@ export const ChartTile = memo(function ChartTile({
                   <span className="trd-dd-check">
                     {showClosedTrades ? "✓" : ""}
                   </span>
-                  <span className="trd-dd-label">{t("Closed Trades")}</span>
+                  <span className="trd-dd-label">
+                    {miningModes ? "Settled rounds" : t("Closed Trades")}
+                  </span>
                 </button>
-                {isReadOnlyVenue && crossVenueHlMatch && (
+                {!miningModes && isReadOnlyVenue && crossVenueHlMatch && (
                   <button
                     type="button"
                     role="menuitemcheckbox"
@@ -4479,11 +4504,17 @@ export const ChartTile = memo(function ChartTile({
                     },
                   ] as const
                 )
-                  .filter(
-                    (item) =>
-                      !isSolanaVenue ||
-                      (!PERP_ONLY_CHART_OVERLAYS.has(item.key) &&
-                        (item.key !== "optionsGex" || isNativeSolMint)),
+                  .filter((item) =>
+                    miningModes
+                      ? [
+                          "smcStructure",
+                          "fvgZones",
+                          "sessionSweeps",
+                          "tpo",
+                        ].includes(item.key)
+                      : !isSolanaVenue ||
+                        (!PERP_ONLY_CHART_OVERLAYS.has(item.key) &&
+                          (item.key !== "optionsGex" || isNativeSolMint)),
                   )
                   .map((item) => (
                     <div key={item.key}>
@@ -5320,6 +5351,12 @@ export const ChartTile = memo(function ChartTile({
       )}
 
       <div className="trade-tile-stage">
+        {miningModes?.pulse}
+        {marketSeries && (marketSeries.stale || isFootprint) && (
+          <span className="trade-source-pill mine-chart-source" role="status">
+            {isFootprint ? "BTC · " + tile.venue : "BTC/USD · stale"}
+          </span>
+        )}
         {!isFootprint && !showTechnicals && (!isMini || isExpanded) && (
           <ChartDrawingRail
             tileId={tile.id}
@@ -5429,6 +5466,15 @@ export const ChartTile = memo(function ChartTile({
 
         <div
           ref={tileCanvasRef}
+          aria-label={
+            marketSeries
+              ? isFootprint
+                ? "BTC footprint · " + tile.venue
+                : "BTC/USD · " +
+                  marketSeries.source +
+                  (marketSeries.stale ? " · stale" : "")
+              : undefined
+          }
           className={`trade-tile-canvas ${isHoveringChart ? "is-hovering" : ""}`}
           onPointerEnter={() => setIsHoveringChart(true)}
           onPointerLeave={() => {
@@ -7228,6 +7274,16 @@ export const ChartTile = memo(function ChartTile({
               calendarEvents={filteredCalendarEvents}
               estimatedLiqMap={showEstimatedLiqMap ? estimatedLiqMap : null}
               taskOverlays={taskOverlays}
+              marketLayer={
+                marketSeries && !replayActive && replayCutoffTime == null
+                  ? {
+                      overlay: marketSeries.overlay,
+                      positions: showPositions,
+                      orders: showOrders,
+                      closed: showClosedTrades,
+                    }
+                  : undefined
+              }
               crosshairBus={crosshairBus}
               syncCrosshair={syncCrosshair}
               onSelectEventPin={(pin) => setSelectedPin(pin)}
@@ -7532,32 +7588,11 @@ export const ChartTile = memo(function ChartTile({
                 chartAppearance.canvas.watermarkMode === "both" ||
                 (chartAppearance.canvas.watermarkMode === "replay" &&
                   replayActive)) && (
-                <div
-                  className={`trd-chart-watermark-brand ${
-                    chartAppearance.scales.placement === "left"
-                      ? "is-right"
-                      : "is-left"
-                  }`}
-                  data-testid={`chart-watermark-brand-${tile.id}`}
-                  aria-hidden="true"
-                  style={{
-                    opacity: chartAppearance.canvas.watermarkOpacity / 100,
-                  }}
-                >
-                  <svg
-                    viewBox="0 0 1024 1024"
-                    width={13}
-                    height={13}
-                    aria-hidden="true"
-                  >
-                    <path
-                      d="M 501 64.680 C 398.727 68.121, 303.198 118.670, 240.500 202.523 C 207.575 246.557, 186.023 296.254, 176.005 351.242 L 174.777 357.983 170.638 359.026 C 138.268 367.182, 115.655 387.731, 104.891 418.771 C 100.462 431.543, 100.012 439.686, 100.006 507.178 C 100 575.646, 100.289 580.675, 105.082 595.500 C 115.504 627.734, 141.700 650.078, 177.190 657.006 C 182.754 658.092, 182.917 658.220, 184.599 662.808 C 207.655 725.711, 251.222 783.456, 306.811 824.795 C 337.999 847.988, 377.288 867.543, 413.616 877.955 C 452.104 888.986, 480.488 892.640, 520.496 891.711 C 546.781 891.101, 566.229 888.687, 590 883.084 C 653.663 868.078, 709.969 836.347, 757.094 788.917 C 790.575 755.220, 815.945 716.546, 836.832 667.365 L 840.597 658.500 846.048 657.259 C 868.914 652.054, 882.882 644.379, 897.079 629.218 C 908.082 617.468, 915.308 604.239, 919.662 587.871 C 921.156 582.254, 921.396 573.625, 921.695 515 C 922.071 441.441, 921.638 432.773, 916.881 418.500 C 906.997 388.847, 884.733 368.044, 853 358.810 C 847.988 357.351, 848.809 359.225, 844.536 339.500 C 830.140 273.040, 798.803 215.008, 750.820 165.949 C 726.216 140.792, 693.387 116.710, 661 100.058 C 635.640 87.020, 599.912 75.063, 570 69.604 C 551.178 66.169, 520.920 64.009, 501 64.680 M 233.147 472.031 C 224.180 473.885, 214.881 481.579, 210.826 490.500 C 207.662 497.462, 207.701 507.536, 210.919 514.770 C 213.964 521.615, 222.202 529.213, 229.238 531.666 C 234.302 533.431, 244.935 533.487, 512 533.146 L 789.500 532.792 795.247 530.261 C 808.075 524.610, 815.373 510.817, 812.828 497.032 C 811.468 489.668, 809.038 485.211, 803.699 480.290 C 795.165 472.424, 795.805 472.559, 764.500 472 C 712.854 471.078, 237.625 471.106, 233.147 472.031"
-                      fill="currentColor"
-                      fillRule="evenodd"
-                    />
-                  </svg>
-                  <span>fased.ai</span>
-                </div>
+                <ChartBrand
+                  tileId={tile.id}
+                  placement={chartAppearance.scales.placement}
+                  opacity={chartAppearance.canvas.watermarkOpacity}
+                />
               )}
 
               {/* Opt-in on-chart quick Buy / Sell buttons (Chart Settings -> Trading) */}
@@ -7618,8 +7653,16 @@ export const ChartTile = memo(function ChartTile({
                       : "is-right"
                   }`}
                   data-testid={`chart-axis-plus-${tile.id}`}
-                  aria-label={t("Quick alert or order at price")}
-                  title={t("Quick alert or order at price")}
+                  aria-label={
+                    miningModes
+                      ? t("Add alert")
+                      : t("Quick alert or order at price")
+                  }
+                  title={
+                    miningModes
+                      ? t("Add alert")
+                      : t("Quick alert or order at price")
+                  }
                   style={{ opacity: 0 }}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -7668,7 +7711,7 @@ export const ChartTile = memo(function ChartTile({
                   >
                     {`${t("Add alert")} @ ${formatTileAxisVal(axisPlusMenu.price)}`}
                   </button>
-                  {onQuickSide && (
+                  {!miningModes && onQuickSide && (
                     <>
                       <button
                         type="button"
@@ -7702,136 +7745,46 @@ export const ChartTile = memo(function ChartTile({
       </div>
 
       {!isFootprint && !showTechnicals && (
-        <footer
-          className="trd-chart-footer"
-          data-testid={`chart-footer-${tile.id}`}
-        >
-          <div
-            className="trd-chart-footer-ranges"
-            role="group"
-            aria-label={t("Chart range")}
-          >
-            {CHART_RANGE_PRESETS.map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                className={`trd-chart-footer-btn mono ${activeRangePreset === preset.id ? "is-active" : ""}`}
-                data-testid={`chart-range-preset-${preset.id}-${tile.id}`}
-                onClick={() => {
-                  setActiveRangePreset(preset.id);
-                  chartHandleRef.current?.setRangeWindow?.(preset.spanSec);
-                  if (preset.spanSec > 0 && displayCandles.length > 0) {
-                    const earliest = displayCandles[0].time;
-                    const targetFrom =
-                      displayCandles[displayCandles.length - 1].time -
-                      preset.spanSec;
-                    if (earliest > targetFrom) {
-                      handleLoadMoreHistory(earliest);
-                    }
-                  }
-                }}
-              >
-                {preset.label}
-              </button>
-            ))}
-          </div>
-          <div className="trd-chart-footer-right">
-            <button
-              type="button"
-              className="trd-chart-footer-clock mono"
-              data-testid={`chart-footer-clock-${tile.id}`}
-              title={t("Timezone — open chart settings")}
-              onClick={() => {
-                setChartSettingsTab("symbol");
-                setChartSettingsOpen(true);
-              }}
-            >
-              <span ref={footerClockRef}>
-                {formatChartFooterClock(
-                  new Date(),
-                  chartAppearance.symbol.timezone,
-                )}
-              </span>
-            </button>
-            {chartAppearance.scales.scaleModesVisibility !== "hidden" && (
-              <>
-                <span className="trd-chart-footer-sep" aria-hidden="true" />
-                <div
-                  className="trd-chart-footer-scales"
-                  role="group"
-                  aria-label={t("Price scale")}
-                  data-testid={`chart-scale-bar-${tile.id}`}
-                >
-                  <button
-                    type="button"
-                    className={`trd-chart-footer-btn mono ${tile.priceScaleMode === "pct" ? "is-active" : ""}`}
-                    data-testid={`chart-scale-pct-${tile.id}`}
-                    title={t("Percentage")}
-                    aria-pressed={tile.priceScaleMode === "pct"}
-                    onClick={() =>
-                      onChangeTile({
-                        ...tile,
-                        priceScaleMode:
-                          tile.priceScaleMode === "pct" ? "normal" : "pct",
-                      })
-                    }
-                  >
-                    %
-                  </button>
-                  <button
-                    type="button"
-                    className={`trd-chart-footer-btn mono ${tile.priceScaleMode === "log" ? "is-active" : ""}`}
-                    data-testid={`chart-scale-log-${tile.id}`}
-                    title={t("Logarithmic")}
-                    aria-pressed={tile.priceScaleMode === "log"}
-                    onClick={() =>
-                      onChangeTile({
-                        ...tile,
-                        priceScaleMode:
-                          tile.priceScaleMode === "log" ? "normal" : "log",
-                      })
-                    }
-                  >
-                    log
-                  </button>
-                  <button
-                    type="button"
-                    className="trd-chart-footer-btn mono"
-                    data-testid={`chart-scale-auto-${tile.id}`}
-                    title={t("Auto scale & reset view")}
-                    onClick={() => {
-                      setActiveRangePreset("");
-                      chartHandleRef.current?.resetView();
-                    }}
-                  >
-                    auto
-                  </button>
-                  <button
-                    type="button"
-                    className={`trd-chart-footer-btn mono ${tile.invertScale ? "is-active" : ""}`}
-                    data-testid={`chart-scale-inv-${tile.id}`}
-                    title={t("Invert scale")}
-                    aria-pressed={Boolean(tile.invertScale)}
-                    onClick={() =>
-                      onChangeTile({
-                        ...tile,
-                        invertScale: !tile.invertScale,
-                      })
-                    }
-                  >
-                    inv
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-        </footer>
+        <ChartFooter
+          tile={tile}
+          chartAppearance={chartAppearance}
+          t={t}
+          activeRangePreset={activeRangePreset}
+          onChangeTile={(next) =>
+            onChangeTile({
+              ...tile,
+              priceScaleMode: next.priceScaleMode,
+              invertScale: next.invertScale,
+            })
+          }
+          onRange={(preset) => {
+            setActiveRangePreset(preset.id);
+            chartHandleRef.current?.setRangeWindow?.(preset.spanSec);
+            if (preset.spanSec > 0 && displayCandles.length > 0) {
+              const earliest = displayCandles[0].time;
+              const targetFrom =
+                displayCandles[displayCandles.length - 1].time - preset.spanSec;
+              if (earliest > targetFrom) {
+                handleLoadMoreHistory(earliest);
+              }
+            }
+          }}
+          onSettings={() => {
+            setChartSettingsTab("symbol");
+            setChartSettingsOpen(true);
+          }}
+          onReset={() => {
+            setActiveRangePreset("");
+            chartHandleRef.current?.resetView();
+          }}
+        />
       )}
 
       {chartSettingsOpen && (
         <ChartSettingsModal
           tileId={tile.id}
           initialConfig={chartAppearance}
+          mining={Boolean(miningModes)}
           initialTab={chartSettingsTab}
           isTileRecorded={isTileRecorded}
           recorderBusy={recorderBusy}

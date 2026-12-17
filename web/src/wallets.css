@@ -213,6 +213,32 @@
   color: var(--wt-text);
 }
 
+:root.wt .wt-tools-menu {
+  min-width: 214px;
+}
+
+:root.wt .wt-tools-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.wt-subbar-rpc-btn,
+.wt-tools-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wt-subbar-rpc-btn .wt-rpc-dot {
+  position: static;
+  width: 6px;
+  height: 6px;
+  flex: none;
+  box-shadow: none;
+}
+
 .wt-wlist {
   display: grid;
   gap: 4px;
@@ -1069,7 +1095,8 @@
   color: var(--wt-text);
 }
 
-.wt-policy-grid {
+.wt-policy-grid,
+.wt-limits-pair {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
@@ -1083,7 +1110,7 @@
 .wt-wadv {
   border-radius: var(--radius-xs);
   background: var(--wt-raised);
-  padding: 8px 11px;
+  padding: 9px 11px;
 }
 
 .wt-wadv > summary {
@@ -1092,6 +1119,61 @@
   font-weight: 600;
   color: var(--wt-muted);
   user-select: none;
+}
+
+.wt-wadv > summary.wt-wadv-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  list-style: none;
+  color: var(--wt-text-2);
+}
+
+.wt-wadv > summary.wt-wadv-summary::-webkit-details-marker {
+  display: none;
+}
+
+.wt-wadv-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.wt-wadv-chev {
+  color: var(--wt-muted);
+  flex: none;
+  transition: transform 0.14s ease;
+}
+
+.wt-wadv[open] > summary .wt-wadv-chev {
+  transform: rotate(90deg);
+}
+
+.wt-wadv-meta {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--wt-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 145px;
+}
+
+.wt-wdrawer-box {
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+  padding: 2px 11px 4px;
+}
+
+.wt-wdrawer-box > .wt-toggle-row {
+  padding: 6px 0;
+  background: transparent;
+}
+
+.wt-wcontrols-card {
+  padding: 12px;
 }
 
 .wt-wadv-body {

@@ -2,12 +2,15 @@ package wenmining
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net/http"
@@ -256,6 +259,14 @@ func buildTestSPLAccount(mint, owner string, amount uint64) []byte {
 }
 
 func TestSelfKeeperCommitRevealClaimCloseNonceLifecycle(t *testing.T) {
+	runKeeperLifecycle(t, false)
+}
+
+func TestSessionLowSOLRecovery(t *testing.T) {
+	runKeeperLifecycle(t, true)
+}
+
+func runKeeperLifecycle(t *testing.T, recovery bool) {
 	t.Parallel()
 	ctx := t.Context()
 
@@ -280,7 +291,9 @@ func TestSelfKeeperCommitRevealClaimCloseNonceLifecycle(t *testing.T) {
 	bh := custody.Base58Encode([]byte{9, 8, 7, 6, 5, 4, 3, 2, 1, 9, 8, 7, 6, 5, 4, 3, 2, 1, 9, 8, 7, 6, 5, 4, 3, 2, 1, 9, 8, 7, 6, 5})
 
 	var sendCount atomic.Int32
-	var walletPub string
+	var balance atomic.Uint64
+	balance.Store(65_000_000)
+	var walletPub, otherPub string
 	var posAddr, satATA, btcATA string
 	settledSlot := uint64(20)
 	stalledSlot := uint64(21)
@@ -334,10 +347,19 @@ func TestSelfKeeperCommitRevealClaimCloseNonceLifecycle(t *testing.T) {
 					if walletPub != "" {
 						acct = buildTestStakePosFrame(ledgerID, walletPub, 10_000_000_000, 5_000_000_000, epoch+10, 1_500)
 					}
-				case walletPub:
+				case otherPub:
 					owner = custody.SolanaSystemProgram
 					lamps = 8_000_000_000
-					acct = []byte{0}
+					acct = []byte{}
+				case walletPub:
+					owner = custody.SolanaSystemProgram
+					lamps = balance.Load()
+					acct = []byte{}
+				case onchain.SolanaSysvarRent:
+					owner = sysvarOwner
+					acct = make([]byte, 17)
+					binary.LittleEndian.PutUint64(acct, 2575)
+					binary.LittleEndian.PutUint64(acct[8:], 0x3ff0000000000000)
 				case satATA:
 					owner = custody.SolanaTokenProgram
 					acct = buildTestSPLAccount(mintID, walletPub, 2_500_000_000) // 2.5 WENSAT
@@ -455,12 +477,13 @@ func TestSelfKeeperCommitRevealClaimCloseNonceLifecycle(t *testing.T) {
 			AllowFallbackCrank:    true,
 		},
 	}
+	pol.Mining.AllowPasswordlessSessions = recovery
 	w, err = custSvc.UpdatePolicy(ctx, w.ID, pol, true, w.Policy.PolicyHash, "owner")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	eng, err := NewEngine(Config{
+	cfg := Config{
 		DataDir:              t.TempDir(),
 		Custody:              custSvc,
 		FixtureMode:          false,
@@ -469,15 +492,39 @@ func TestSelfKeeperCommitRevealClaimCloseNonceLifecycle(t *testing.T) {
 		ManifestSyncInterval: time.Hour,
 		HTTPClient:           manifestSrv.Client(),
 		Now:                  func() time.Time { return time.Unix(curNow.Load(), 0).UTC() },
-	})
+	}
+	eng, err := NewEngine(cfg)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if recovery {
+		other, err := custSvc.CreateNativeWallet(ctx, "Second miner", custody.RoleMining, "https://devnet.helius.test/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		otherPub = other.PublicKey
+		other, err = custSvc.UpdatePolicy(ctx, other.ID, pol, true, other.Policy.PolicyHash, "owner")
+		if err != nil {
+			t.Fatal(err)
+		}
+		testLowSOLRecovery(t, eng, cfg, &curNow, &balance, epoch, w, other)
+		return
 	}
 	defer eng.Close()
 
 	evCh, unsub := eng.Subscribe()
 	defer unsub()
 
+	// Check the actual admission and execution paths before allowing any send.
+	_, err = eng.CreateSession(ctx, SessionRecord{WalletID: w.ID, Cluster: "devnet", Mode: "auto", StrategyID: "wide", PerRoundSOL: 0.06, DepositSOL: 0.06, RoundsCount: 1, SelectedSlots: []uint64{22}})
+	if !errors.Is(err, errFunding) {
+		t.Fatalf("underfunded session: %v", err)
+	}
+	_, _, err = eng.SubmitCommit(ctx, CommitRequest{WalletID: w.ID, Cluster: "devnet", AmountSOL: 0.06, StrategyID: "wide", Autonomous: true})
+	if !errors.Is(err, errFunding) || sendCount.Load() != 0 {
+		t.Fatalf("underfunded commit: %v, sends %d", err, sendCount.Load())
+	}
+	balance.Store(8_000_000_000)
 	// 1. Multi-bucket commit split into 4 buckets (30/20/30/20%) & sealed salts at rest.
 	_, _, err = eng.SubmitCommit(ctx, CommitRequest{
 		WalletID:      w.ID,
@@ -856,8 +903,70 @@ func TestSelfKeeperDecoupledRevealLockedGuardStepUpSaltAndBackup(t *testing.T) {
 	}
 }
 
+// A slow provider for the first wallet must not starve a second wallet.
+type revealBarrier struct {
+	custody.Backend
+	arrivals chan string
+}
+
+func (b *revealBarrier) PrepareReview(ctx context.Context, req custody.PrepareReviewRequest) (custody.WalletReview, error) {
+	if req.Operation == custody.MiningOpReveal {
+		select {
+		case b.arrivals <- req.WalletID:
+		case <-b.arrivals:
+		case <-time.After(time.Second):
+			return custody.WalletReview{}, errors.New("other wallet blocked")
+		}
+
+	}
+	return b.Backend.PrepareReview(ctx, req)
+}
+
 func TestPhase5MultiWalletSelfKeeperSweepSessionAndStreakIsolation(t *testing.T) {
 	t.Parallel()
+	runMultiWalletSweep(t, revealHealthy)
+}
+
+func TestMultiWalletRevealRecoveryAfterRestart(t *testing.T) {
+	t.Parallel()
+	runMultiWalletSweep(t, revealRestart)
+}
+
+func TestMultiWalletRevealRecoveryWithoutRestart(t *testing.T) {
+	t.Parallel()
+	runMultiWalletSweep(t, revealTransient)
+}
+
+type revealTestMode uint8
+
+const (
+	revealHealthy revealTestMode = iota
+	revealRestart
+	revealTransient
+)
+
+// Simulate an unreachable provider before the affected wallet can sign.
+type miningReviewOutage struct {
+	custody.Backend
+	operation string
+	blocked   string
+	failures  atomic.Int32
+	reviews   atomic.Int32
+}
+
+func (b *miningReviewOutage) PrepareReview(ctx context.Context, req custody.PrepareReviewRequest) (custody.WalletReview, error) {
+	if req.Operation == b.operation {
+		b.reviews.Add(1)
+	}
+	if req.Operation == b.operation && req.WalletID == b.blocked {
+		b.failures.Add(1)
+		return custody.WalletReview{}, errors.New("simulated RPC interruption before mining review")
+	}
+	return b.Backend.PrepareReview(ctx, req)
+}
+
+func runMultiWalletSweep(t *testing.T, mode revealTestMode) {
+	t.Helper()
 	ctx := t.Context()
 
 	custSvc, err := custody.NewService(custody.Config{DataDir: t.TempDir(), FixtureMode: true, FastKDF: true})
@@ -921,16 +1030,21 @@ func TestPhase5MultiWalletSelfKeeperSweepSessionAndStreakIsolation(t *testing.T)
 	var curNow atomic.Int64
 	curNow.Store(endsAt - 450)
 
-	eng, err := NewEngine(Config{
+	cfg := Config{
 		DataDir:     t.TempDir(),
 		Custody:     custSvc,
 		FixtureMode: true,
 		Now:         func() time.Time { return time.Unix(curNow.Load(), 0).UTC() },
-	})
+	}
+	eng, err := NewEngine(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer eng.Close()
+	defer func() {
+		if eng != nil {
+			eng.Close()
+		}
+	}()
 
 	// Create separate sessions for Miner One and Miner Two and verify per-wallet isolation.
 	if _, err := eng.CreateSession(ctx, SessionRecord{
@@ -986,8 +1100,102 @@ VALUES ('ent-hist-w1', ?, 'devnet', ?, 0, 0, 0, 'commit', ?, 0.02, '', 'sig-hist
 		t.Fatalf("expected streak isolation (W1 staked+won, W2 neither), got W1=%+v W2=%+v", streakW1[0], streakW2[0])
 	}
 
+	if mode != revealHealthy {
+		outage := &miningReviewOutage{Backend: custSvc, operation: custody.MiningOpReveal, blocked: w1.ID}
+		eng.custody = outage
+		check := func(wid string, want int) {
+			t.Helper()
+			var commits, revealed, receipts int
+			err := eng.db.QueryRowContext(ctx, `SELECT COUNT(*) FILTER(WHERE kind='commit'), COUNT(*) FILTER(WHERE kind='commit' AND revealed=1), COUNT(*) FILTER(WHERE kind='reveal' AND status='confirmed') FROM mining_entries WHERE wallet_id=? AND cluster='devnet' AND round_slot=?`, wid, baseSlot).Scan(&commits, &revealed, &receipts)
+			if err != nil || commits != 1 || revealed != want || receipts != want {
+				t.Fatalf("want 1 commit and %d confirmed reveal, got %d commits, %d revealed, %d receipts: %v", want, commits, revealed, receipts, err)
+			}
+		}
+		sweep := func() {
+			t.Helper()
+			status, err := eng.TriggerSelfKeeperSweep(ctx)
+			if err != nil || status.SweptWallets != 2 {
+				t.Fatalf("swept %d wallets: %v", status.SweptWallets, err)
+			}
+		}
+		curNow.Store(endsAt - 52)
+		sweep()
+		check(w1.ID, 0)
+		check(w2.ID, 1)
+		curNow.Store(endsAt - 50)
+		sweep()
+		if outage.failures.Load() != 1 {
+			t.Fatalf("expected one failed review during backoff, got %d", outage.failures.Load())
+		}
+		if mode == revealTransient {
+			// Provider returns before the six-second backoff ends. Neither
+			// an early review nor a duplicate successful reveal is safe.
+			outage.blocked = ""
+			curNow.Store(endsAt - 47)
+			sweep()
+			check(w1.ID, 0)
+			check(w2.ID, 1)
+			if n := outage.reviews.Load(); n != 2 {
+				t.Fatalf("reviews during cooldown: %d", n)
+			}
+			for _, remaining := range []int64{46, 40, 31} {
+				curNow.Store(endsAt - remaining)
+				sweep()
+				check(w1.ID, 1)
+				check(w2.ID, 1)
+			}
+			if n := outage.reviews.Load(); n != 3 {
+				t.Fatalf("expected only the interrupted review to retry, got %d attempts", n)
+			}
+			return
+		}
+		if err := eng.Close(); err != nil {
+			t.Fatal(err)
+		}
+		eng = nil
+		curNow.Store(endsAt - 44)
+		outage.blocked = ""
+		cfg.Custody = outage
+		cfg.KeeperInterval = 200 * time.Millisecond
+		eng, err = NewEngine(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(w1.ID, 0)
+		check(w2.ID, 1)
+		// Reopen the same SQLite store and allow the real keeper loop to recover
+		// the outstanding reveal without a manual sweep or a new session.
+		start := time.Now()
+		eng.Start(ctx)
+		for {
+			eng.keeperMu.Lock()
+			status := eng.lastKeeperStatus
+			eng.keeperMu.Unlock()
+			if status.LastSweepAt == curNow.Load() && status.SweptWallets == 2 {
+				break
+			}
+			if time.Since(start) > 5*time.Second {
+				t.Fatal("background keeper did not complete its recovery sweep")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		eng.StopKeeper()
+		t.Logf("automatic recovery sweep took %v with a %v fixture cadence", time.Since(start), cfg.KeeperInterval)
+		check(w1.ID, 1)
+		check(w2.ID, 1)
+		curNow.Store(endsAt - 36)
+		sweep()
+		check(w1.ID, 1)
+		check(w2.ID, 1)
+		if n := outage.reviews.Load(); n != 3 {
+			t.Fatalf("expected one failed and two successful reveal reviews, got %d attempts", n)
+		}
+		return
+	}
+
 	// Advance into reveal window (45s remaining) and run ONE TriggerSelfKeeperSweep!
 	// BOTH Miner One AND Miner Two MUST be revealed, SweptWallets == 2, AND Miner One auto-sweeps excess SOL to Vault!
+	eng.custody = &revealBarrier{Backend: custSvc, arrivals: make(chan string)}
 	curNow.Store(endsAt - 45)
 	sk, err := eng.TriggerSelfKeeperSweep(ctx)
 	if err != nil {
@@ -1204,5 +1412,161 @@ func TestSelfKeeperRPCBudgetIdleSweepDataSliceAndCache(t *testing.T) {
 	}
 	if secondSweepGMA != firstSweepGMA {
 		t.Fatalf("expected 2nd sweep within TTL to hit global+wallet caches (first=%d, after2nd=%d)", firstSweepGMA, secondSweepGMA)
+	}
+}
+
+func TestKeeperRevealPrioritySingleWallet(t *testing.T) {
+	ctx := t.Context()
+	now := time.Unix(1795800000+22*600-47, 0)
+	eng, err := NewEngine(Config{DataDir: t.TempDir(), FixtureMode: true, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	round := eng.CurrentRound(ctx, "devnet")
+	if round.RemainingSec <= 30 || round.RemainingSec > 58 {
+		t.Fatalf("fixture not in reveal window: %d", round.RemainingSec)
+	}
+	target := sweepTarget{cluster: "devnet", wallet: custody.WalletPublic{ID: "only-miner"}}
+	if res := eng.prioritizeReveals(ctx, []sweepTarget{target}); res[0].revealSlot != 0 {
+		t.Fatal("idle keeper must not try reveal")
+	}
+	eng.recordEntry(ctx, target.wallet.ID, "devnet", round.RoundSlot, 0, 0, 0, 1, false, false, "commit", nil, "wide", 0.02, 0, 0, "", "sig-single", custody.LedgerConfirmed)
+	op := fmt.Sprintf("reveal:only-miner:devnet:%d", round.RoundSlot)
+	eng.recordKeeperOpOutcomeWithDelay(op, false, now.Unix(), 6)
+	res := eng.prioritizeReveals(ctx, []sweepTarget{target})[0]
+	if res.revealSlot != round.RoundSlot || res.activeCommits != 1 {
+		t.Fatalf("single wallet skipped priority pass: %+v", res)
+	}
+}
+
+func TestKeeperResumeAfterSleep(t *testing.T) {
+	t.Parallel()
+	var slept atomic.Int64
+	clock := func() time.Time { return time.Now().Add(time.Duration(slept.Load())) }
+	eng, err := NewEngine(Config{DataDir: t.TempDir(), FixtureMode: true, Now: clock, KeeperInterval: 30 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	eng.Start(t.Context())
+	// No normal sweep is due for 30 seconds. Advance wall time alone to
+	// model suspend on systems whose monotonic clock stops while asleep.
+	time.Sleep(100 * time.Millisecond)
+	before := time.Now()
+	slept.Store(int64(4 * time.Minute))
+	for time.Since(before) < 4*time.Second {
+		eng.keeperMu.Lock()
+		at := eng.lastKeeperStatus.LastSweepAt
+		eng.keeperMu.Unlock()
+		if at >= before.Add(4*time.Minute).Unix() {
+			t.Logf("resumed sweep after %v", time.Since(before))
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("keeper still waiting on pre-suspend timer")
+}
+
+// Two real policy-bound sessions with a simulated chain. Only the first
+// wallet runs out of funds. The simulated signer still has enough for reveals.
+func testLowSOLRecovery(t *testing.T, e *Engine, cfg Config, now *atomic.Int64, balance *atomic.Uint64, epoch int64, first, second custody.WalletPublic) {
+	t.Helper()
+	ctx := t.Context()
+	defer func() {
+		if e != nil {
+			e.Close()
+		}
+	}()
+	balance.Store(8_000_000_000)
+	for _, w := range []custody.WalletPublic{first, second} {
+		_, err := e.CreateSession(ctx, SessionRecord{WalletID: w.ID, SessionPolicyHash: w.Policy.PolicyHash, Cluster: "devnet", Mode: "auto", StrategyID: "wide", Curve: CurveFromBuckets(BuiltInPresetWeights["wide"]), PerRoundSOL: 0.06, DepositSOL: 0.30, RoundsCount: 5, SelectedSlots: []uint64{22, 23, 24, 26, 27}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	sweep := func(slot, remaining int64) SelfKeeperStatus {
+		t.Helper()
+		now.Store(epoch + slot*600 - remaining)
+		st, err := e.TriggerSelfKeeperSweep(ctx)
+		if err != nil || st.SweptWallets != 2 {
+			t.Fatalf("sweep %d: %v, %s", slot, err, st.LastError)
+		}
+		return st
+	}
+	session := func(id string) SessionRecord {
+		t.Helper()
+		rows, err := e.ListSessionsForWallet(ctx, id)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("session: %d, %v", len(rows), err)
+		}
+		return rows[0]
+	}
+	check := func(id string, round, legs, reveals int) {
+		t.Helper()
+		var n, r int
+		err := e.db.QueryRow("SELECT count(*),COALESCE(sum(revealed),0) FROM mining_entries WHERE kind='commit' AND wallet_id=? AND round_slot=?", id, round).Scan(&n, &r)
+		if err != nil || n != legs || r != reveals {
+			t.Fatalf("round %d got %d commits %d reveals, want %d/%d: %v (%s)", round, n, r, legs, reveals, err, session(id).LastDecision)
+		}
+	}
+	sweep(22, 500)
+	balance.Store(65_000_000)
+	sweep(22, 48)
+	check(first.ID, 22, 5, 5)
+	check(second.ID, 22, 5, 5)
+	st := sweep(23, 500)
+	check(first.ID, 23, 0, 0)
+	check(second.ID, 23, 5, 0)
+	held := session(first.ID)
+	if held.FundingHold == nil || held.FundingHold.ShortLamports != 1569600 || held.FundingHold.RoundSlot != 23 || held.FundingHold.RetryAt != now.Load()+20 {
+		t.Fatalf("wrong wallet shortage: %+v", held.FundingHold)
+	}
+	if st.LastError != "" || e.keeperErrStreak != 0 || held.Status != "active" || held.RoundsPlayed != 1 || held.TotalCommitted != 0.06 || !strings.Contains(held.LastDecision, "Low SOL") {
+		t.Fatalf("expected local hold without global backoff, decision=%q error=%q streak=%d", held.LastDecision, st.LastError, e.keeperErrStreak)
+	}
+	if err := e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	e, err = NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	balance.Store(8_000_000_000)
+	sweep(23, 495)
+	check(first.ID, 23, 0, 0)
+	sweep(23, 478)
+	sweep(23, 477)
+	check(first.ID, 23, 5, 0)
+	check(second.ID, 23, 5, 0)
+	sweep(23, 48)
+	check(first.ID, 23, 5, 5)
+	check(second.ID, 23, 5, 5)
+	balance.Store(0)
+	sweep(24, 110)
+	sweep(24, 65)
+	balance.Store(8_000_000_000)
+	sweep(24, 48)
+	sweep(25, 500)
+	check(first.ID, 24, 0, 0)
+	check(first.ID, 25, 0, 0)
+	check(second.ID, 24, 5, 5)
+	if s := session(first.ID); s.FundingHold != nil || s.Status != "active" || s.LastLowSOLRound != 24 || s.TotalCommitted != 0.12 {
+		t.Fatalf("unexpected status after skipped slot: %s", s.LastDecision)
+	}
+	sweep(26, 500)
+	sweep(26, 48)
+	check(first.ID, 26, 5, 5)
+	check(second.ID, 26, 5, 5)
+	balance.Store(0)
+	sweep(27, 110)
+	sweep(27, 48)
+	sweep(28, 500)
+	check(first.ID, 27, 0, 0)
+	check(second.ID, 27, 5, 5)
+	a, b := session(first.ID), session(second.ID)
+	if a.Status != "closed" || a.RoundsPlayed != 3 || a.TotalCommitted != 0.18 || a.LastRoundSlot != 26 || a.LastLowSOLRound != 27 || !strings.Contains(a.LastDecision, "Skipped #27") || b.Status != "closed" || b.RoundsPlayed != 5 {
+		t.Fatalf("completion %s %d %s / %s %d %s", a.Status, a.RoundsPlayed, a.LastDecision, b.Status, b.RoundsPlayed, b.LastDecision)
 	}
 }

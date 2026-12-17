@@ -166,6 +166,7 @@ export function NewsWorkspace() {
     launchChatPrompt,
     navigate,
     openSettingsModal,
+    pushNotification,
   } = useWorkspace();
 
   const reqCore = useMemo(
@@ -210,7 +211,22 @@ export function NewsWorkspace() {
 
   const [busy, setBusy] = useState(false);
   const [analyzingStory, setAnalyzingStory] = useState(false);
-  const [error, setError] = useState("");
+  const setError = useCallback(
+    (msg: string) => {
+      const clean = msg.trim();
+      if (!clean) return;
+      pushNotification({
+        source: "news",
+        tone: "error",
+        styleOverride: "toast",
+        sound: "error",
+        title: clean,
+        dedupeKey: `news-err:${clean}`,
+        durationMs: 5500,
+      });
+    },
+    [pushNotification],
+  );
   const [activeFeedCount, setActiveFeedCount] = useState<number | null>(null);
 
   const [mapSummary, setMapSummary] = useState<IntelMapSummary | null>(null);
@@ -1366,12 +1382,6 @@ export function NewsWorkspace() {
       <div
         className={`nws-body ${wireTab === "terminal" ? "is-terminal" : ""}`}
       >
-        {error && (
-          <div className="nws-error" role="alert">
-            {error}
-          </div>
-        )}
-
         {wireTab === "terminal" ? (
           <NewsCommandTerminal
             core={reqCore}

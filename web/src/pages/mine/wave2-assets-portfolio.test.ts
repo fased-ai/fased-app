@@ -89,7 +89,17 @@ describe("Wave 2 Assets & Portfolio parity", () => {
       1210,
     );
     expect(rounds.map((r) => r.roundSlot)).toEqual([1201]);
-    expect(rounds[0].solReturnLamports).toBe(102_000_000n);
+    // Unclaimed escape is actionable separately. Count it as returned only once paid.
+    expect(rounds[0].solReturnLamports).toBe(90_000_000n);
+    expect(
+      summarizePortfolioRounds(
+        items.map((item) => ({ ...item, btcClaimed: true })),
+        [],
+        history,
+        new Map(),
+        1210,
+      )[0].solReturnLamports,
+    ).toBe(102_000_000n);
     expect(rounds[0].solUnclaimedLamports).toBe(90_000_000n);
     expect(rounds[0].btcEscapeLamports).toBe(12_000_000n);
     expect(rounds[0].hasUnclaimed).toBe(true);

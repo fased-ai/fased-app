@@ -67,6 +67,18 @@ describe("unified notifications engine helpers", () => {
         DEFAULT_NOTIFICATION_PREFERENCES.engines.wallets,
       ),
     ).toBe("banner");
+    expect(
+      resolveEffectiveNotificationStyle(
+        {
+          source: "wallets",
+          eventKey: "rpc",
+          severity: "critical",
+          tone: "error",
+          styleOverride: "toast",
+        },
+        DEFAULT_NOTIFICATION_PREFERENCES.engines.wallets,
+      ),
+    ).toBe("toast");
   });
 
   it("maps legacy kinds to canonical sources and computes persistent/preset durations", () => {

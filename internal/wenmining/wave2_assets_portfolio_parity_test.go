@@ -174,6 +174,10 @@ func TestWave2ResolveClusterBindingMainnetIsolation(t *testing.T) {
 	}
 	defer eng.Close()
 
+	round := eng.roundTelemetryFromSnapshot(ctx, "mainnet-beta", rpcSnapshot{Source: "gated"})
+	if round.ProgramID != "" || round.LedgerID != "" || round.BPFVerified || round.DeployedSHA256 != "" {
+		t.Fatal("locked Mainnet must not inherit Devnet program identity")
+	}
 	b := eng.resolveClusterBinding(ctx, "mainnet-beta")
 	if b.Enabled || b.ProgramID != "" || b.LedgerID != "" || b.BTCMint != "" {
 		t.Fatalf("expected clean empty mainnet binding before release manifest, got %+v", b)

@@ -615,6 +615,20 @@ func TestGlobalRPCInheritanceClusterScopedCapsAndMidFlightGuard(t *testing.T) {
 		t.Fatalf("expected dedicated devnet override, got %+v", wOverride.RPC)
 	}
 
+	// Editing only the backup must never reset a Devnet override to the workspace Mainnet RPC.
+	updated, err := svc.SetWalletRPC(ctx, wOverride.ID, "keep-primary", OfficialDevnetRPC, "owner")
+	if err != nil || updated.RPC.UsingDefaultRPC || updated.RPC.Host != wOverride.RPC.Host || updated.RPC.FallbackHost != OfficialDevnetRPC || updated.RPC.GenesisHash != wOverride.RPC.GenesisHash {
+		t.Fatalf("backup-only update lost the pinned primary: %v", err)
+	}
+	svc.mu.Lock()
+	creds, err := svc.unsealRPCLocked(ctx, wOverride.ID)
+	svc.mu.Unlock()
+	if err != nil || creds.PrimaryURL != "https://devnet.helius-rpc.com/?api-key=secret-dev" {
+		t.Fatal("sealed primary changed")
+	}
+	if _, err := svc.SetWalletRPC(ctx, wOverride.ID, "keep-primary", wOverride.RPC.Host, "owner"); err == nil {
+		t.Fatal("accepted duplicate primary")
+	}
 	// 3. Updating Workspace Default RPC updates inheriting wallets while keeping overrides intact.
 	if _, err := svc.SetDefaultRPC(ctx, "https://api.mainnet-beta.solana.com", "", "owner"); err != nil {
 		t.Fatalf("SetDefaultRPC(2): %v", err)

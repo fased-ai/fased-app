@@ -1,3 +1,22 @@
+import { receiptVisibility } from "./mine-workspace-helpers";
+import { fundingNotice } from "./mine-funding";
+import {
+  type AggregatedPastRound,
+  bigStr,
+  claimSummary,
+  claimAmounts,
+  liveClaims,
+  walletRoundHistory,
+} from "./mine-round-history";
+export {
+  aggregatePastRounds,
+  type AggregatedPastRound,
+} from "./mine-round-history";
+import type { UserChartMarker } from "./MineMarketChart";
+import {
+  livePositionExample,
+  priceRange,
+} from "../../vendor/wen-mining/retail-priced-round.mjs";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { lazyWithRetry } from "../../lib/chunk-recovery";
 import { Dialog } from "../../components/shared";
@@ -16,6 +35,7 @@ import type {
 } from "../../wen-mining";
 import { RANGE_LABELS, RANGE_NAMES } from "../MineAllocationCurve";
 import {
+  archivePosition,
   exactFloatTip,
   exactTip,
   formatBtcFloat,
@@ -30,8 +50,9 @@ import {
 import {
   loadRoundNotes,
   saveRoundNote,
-  type JournalRoundInput,
-  type JournalSessionInput,
+  journalMetadata,
+  journalRoundInputs,
+  journalSessionInputs,
 } from "./mine-journal-analytics";
 import {
   RANGE_SPECTRUM_COLORS,
@@ -60,10 +81,6 @@ const RANGE_TEXT = [
 
 export type RecordsTab =
   "active" | "rounds" | "journal" | "activity" | "market";
-
-function bigStr(v?: string | null): bigint {
-  return typeof v === "string" && /^[0-9]+$/.test(v) ? BigInt(v) : 0n;
-}
 
 function shortSig6(sig?: string): string {
   if (!sig) return "—";
@@ -261,278 +278,21 @@ function BellIcon() {
   );
 }
 
-export interface AggregatedPastRound {
-  roundSlot: number;
-  entryCount: number;
-  primarySelection: number;
-  selectionCode: string;
-  committedLamports: bigint;
-  exactStakeLamports?: bigint;
-  solReturnLamports: bigint;
-  solUnclaimedLamports: bigint;
-  satAwardedAtoms: bigint;
-  satVestedAtoms: bigint;
-  satUnclaimedAtoms: bigint;
-  btcAcquiredAtoms: bigint;
-  btcUnclaimedAtoms: bigint;
-  btcEscapeLamports: bigint;
-  hasUnclaimed: boolean;
-  curveWeights: number[] | null;
-  items: ClaimableRoundItem[];
+function itemHasUnclaimedSol(item: ClaimableRoundItem) {
+  return claimAmounts(item).sol > 0n;
 }
-
-export function aggregatePastRounds(
-  claimItems: readonly ClaimableRoundItem[],
-  history: readonly EntryHistoryItem[],
-  currentSlot: number,
-): AggregatedPastRound[] {
-  const bySlot = new Map<
-    number,
-    {
-      roundSlot: number;
-      entryCount: number;
-      rangeLamports: [bigint, bigint, bigint, bigint, bigint];
-      primarySelection: number;
-      primaryCode: string;
-      committedLamports: bigint;
-      solReturnLamports: bigint;
-      solUnclaimedLamports: bigint;
-      satAwardedAtoms: bigint;
-      satVestedAtoms: bigint;
-      satUnclaimedAtoms: bigint;
-      btcAcquiredAtoms: bigint;
-      btcUnclaimedAtoms: bigint;
-      btcEscapeLamports: bigint;
-      items: ClaimableRoundItem[];
-    }
-  >();
-
-  for (const c of claimItems) {
-    let acc = bySlot.get(c.roundSlot);
-    if (!acc) {
-      acc = {
-        roundSlot: c.roundSlot,
-        entryCount: 0,
-        rangeLamports: [0n, 0n, 0n, 0n, 0n],
-        primarySelection: c.selection,
-        primaryCode: c.selectionCode || RANGE_LABELS[c.selection] || "C",
-        committedLamports: 0n,
-        solReturnLamports: 0n,
-        solUnclaimedLamports: 0n,
-        satAwardedAtoms: 0n,
-        satVestedAtoms: 0n,
-        satUnclaimedAtoms: 0n,
-        btcAcquiredAtoms: 0n,
-        btcUnclaimedAtoms: 0n,
-        btcEscapeLamports: 0n,
-        items: [],
-      };
-      bySlot.set(c.roundSlot, acc);
-    }
-    const committed = solToLamportsBig(c.stakedSol);
-    const solRet = bigStr(c.solLamports);
-    const escSol = bigStr(c.escapeSolLamports);
-    const satAwarded =
-      bigStr(c.satAwardedAtoms) > 0n
-        ? bigStr(c.satAwardedAtoms)
-        : bigStr(c.satAtoms) + bigStr(c.satClaimedAtoms) > 0n
-          ? bigStr(c.satAtoms) + bigStr(c.satClaimedAtoms)
-          : bigStr(c.vestedSatAtoms);
-    const satVested = bigStr(c.vestedSatAtoms);
-    const btcAwarded =
-      bigStr(c.btcAwardedAtoms) > 0n
-        ? bigStr(c.btcAwardedAtoms)
-        : bigStr(c.btcAtoms);
-    const btcUnclaimed = bigStr(c.btcAtoms);
-
-    acc.entryCount += 1;
-    acc.items.push(c);
-    acc.committedLamports += committed;
-    if (c.selection >= 0 && c.selection < 5) {
-      acc.rangeLamports[c.selection] += committed > 0n ? committed : 1n;
-    }
-    acc.solReturnLamports += solRet + escSol;
-    if (!c.solClaimed && solRet > 0n) acc.solUnclaimedLamports += solRet;
-    if (!c.btcClaimed && escSol > 0n) {
-      acc.btcEscapeLamports += escSol;
-    } else if (
-      c.solEscape &&
-      solRet > 0n &&
-      btcUnclaimed === 0n &&
-      escSol === 0n
-    ) {
-      if (!c.solClaimed) acc.btcEscapeLamports += solRet;
-    }
-    acc.satAwardedAtoms += satAwarded > 0n ? satAwarded : satVested;
-    acc.satVestedAtoms += satVested;
-    if (satVested > 0n) acc.satUnclaimedAtoms += satVested;
-    acc.btcAcquiredAtoms += btcAwarded;
-    if (!c.btcClaimed && btcUnclaimed > 0n)
-      acc.btcUnclaimedAtoms += btcUnclaimed;
-  }
-
-  // Merge history-only rounds (unsettled multi-range commits or already-closed rounds not in claimItems)
-  const claimSlots = new Set(bySlot.keys());
-  for (const h of history) {
-    if (String(h.status ?? "").toLowerCase() === "failed") continue;
-    if (h.roundSlot <= 0 || h.roundSlot === currentSlot) continue;
-    const kind = h.kind.toLowerCase();
-    const isCommit = kind.includes("commit");
-    const isClaimSol = kind.includes("claim_sol");
-    const isClaimSat = kind.includes("claim_sat");
-    const isClaimBtc = kind.includes("claim_btc");
-    const fromOnChain = claimSlots.has(h.roundSlot);
-    const existing = bySlot.get(h.roundSlot);
-    if (existing) {
-      if (isCommit && !fromOnChain && (h.amountSol ?? 0) > 0) {
-        const comm = solToLamportsBig(h.amountSol);
-        existing.committedLamports += comm;
-        existing.entryCount += 1;
-        if (
-          typeof h.selection === "number" &&
-          h.selection >= 0 &&
-          h.selection < 5
-        ) {
-          existing.rangeLamports[h.selection] += comm;
-        }
-      }
-      if (isClaimSol && (h.amountSol ?? 0) > 0) {
-        if (!fromOnChain || existing.solReturnLamports === 0n) {
-          existing.solReturnLamports += solToLamportsBig(h.amountSol);
-        }
-      }
-      if (isClaimSat && (h.amountSat ?? 0) > 0) {
-        if (!fromOnChain || existing.satAwardedAtoms === 0n) {
-          const sat = solToLamportsBig(h.amountSat);
-          existing.satAwardedAtoms += sat;
-          existing.satVestedAtoms += sat;
-        }
-      }
-      if (isClaimBtc && (h.amountBtc ?? 0) > 0) {
-        if (!fromOnChain || existing.btcAcquiredAtoms === 0n) {
-          existing.btcAcquiredAtoms += BigInt(
-            Math.max(0, Math.round((h.amountBtc ?? 0) * 1e8)),
-          );
-        }
-      }
-      continue;
-    }
-    if (!isCommit && !isClaimSol && !isClaimSat && !isClaimBtc) continue;
-    const comm = isCommit ? solToLamportsBig(h.amountSol) : 0n;
-    const solRet = isClaimSol ? solToLamportsBig(h.amountSol) : 0n;
-    const sat = solToLamportsBig(h.amountSat);
-    const btc = BigInt(Math.max(0, Math.round((h.amountBtc ?? 0) * 1e8)));
-    const sel =
-      typeof h.selection === "number" && h.selection >= 0 && h.selection < 5
-        ? h.selection
-        : 2;
-    const rangeLamports: [bigint, bigint, bigint, bigint, bigint] = [
-      0n,
-      0n,
-      0n,
-      0n,
-      0n,
-    ];
-    if (
-      typeof h.selection === "number" &&
-      h.selection >= 0 &&
-      h.selection < 5
-    ) {
-      rangeLamports[h.selection] = comm > 0n ? comm : 1n;
-    }
-    bySlot.set(h.roundSlot, {
-      roundSlot: h.roundSlot,
-      entryCount: isCommit ? 1 : 0,
-      rangeLamports,
-      primarySelection: sel,
-      primaryCode:
-        typeof h.selection === "number" ? (RANGE_LABELS[sel] ?? "C") : "—",
-      committedLamports: comm,
-      solReturnLamports: solRet,
-      solUnclaimedLamports: 0n,
-      satAwardedAtoms: sat,
-      satVestedAtoms: sat,
-      satUnclaimedAtoms: 0n,
-      btcAcquiredAtoms: btc,
-      btcUnclaimedAtoms: 0n,
-      btcEscapeLamports: 0n,
-      items: [],
-    });
-  }
-
-  return Array.from(bySlot.values())
-    .map((acc): AggregatedPastRound => {
-      const rSum = acc.rangeLamports.reduce((a, b) => a + b, 0n);
-      let curveWeights: number[] | null = null;
-      let primarySel = acc.primarySelection;
-      if (rSum > 0n) {
-        const bps = acc.rangeLamports.map((v) =>
-          Math.round((Number(v) / Number(rSum)) * 10000),
-        );
-        const diff = 10000 - bps.reduce((a, b) => a + b, 0);
-        let maxI = 0;
-        for (let i = 1; i < 5; i++) {
-          if (bps[i] > bps[maxI]) maxI = i;
-        }
-        if (diff !== 0) bps[maxI] = Math.max(0, bps[maxI] + diff);
-        if (bps.reduce((a, b) => a + b, 0) === 10000) {
-          curveWeights = bps;
-          primarySel = maxI;
-        }
-      }
-      const hasUnclaimed =
-        acc.solUnclaimedLamports > 0n ||
-        acc.satUnclaimedAtoms > 0n ||
-        acc.btcUnclaimedAtoms > 0n ||
-        acc.btcEscapeLamports > 0n;
-      return {
-        roundSlot: acc.roundSlot,
-        entryCount: acc.entryCount,
-        primarySelection: primarySel,
-        selectionCode:
-          acc.entryCount > 1
-            ? `${acc.entryCount} ranges`
-            : (RANGE_LABELS[primarySel] ?? acc.primaryCode),
-        committedLamports: acc.committedLamports,
-        solReturnLamports: acc.solReturnLamports,
-        solUnclaimedLamports: acc.solUnclaimedLamports,
-        satAwardedAtoms: acc.satAwardedAtoms,
-        satVestedAtoms: acc.satVestedAtoms,
-        satUnclaimedAtoms: acc.satUnclaimedAtoms,
-        btcAcquiredAtoms: acc.btcAcquiredAtoms,
-        btcUnclaimedAtoms: acc.btcUnclaimedAtoms,
-        btcEscapeLamports: acc.btcEscapeLamports,
-        hasUnclaimed,
-        curveWeights,
-        items: acc.items,
-      };
-    })
-    .sort((a, b) => b.roundSlot - a.roundSlot);
+function itemHasUnclaimedSat(item: ClaimableRoundItem) {
+  return claimAmounts(item).sat > 0n;
 }
-
-function itemHasUnclaimedSol(item: ClaimableRoundItem): boolean {
-  return !item.solClaimed && bigStr(item.solLamports) > 0n;
+function itemHasUnclaimedBtc(item: ClaimableRoundItem) {
+  const a = claimAmounts(item);
+  return a.btc + a.escape > 0n;
 }
-
-function itemHasUnclaimedSat(item: ClaimableRoundItem): boolean {
-  return bigStr(item.vestedSatAtoms) > 0n;
-}
-
-function itemHasUnclaimedBtc(item: ClaimableRoundItem): boolean {
+function itemIsComplete(item: ClaimableRoundItem) {
+  const a = claimAmounts(item);
   return (
-    !item.btcClaimed &&
-    (bigStr(item.btcAtoms) > 0n || bigStr(item.escapeSolLamports) > 0n)
+    a.sol + a.sat + a.escape + a.btc === 0n && bigStr(item.satAtoms) === 0n
   );
-}
-
-function itemIsComplete(item: ClaimableRoundItem): boolean {
-  const solDone = item.solClaimed || bigStr(item.solLamports) === 0n;
-  const satDone =
-    bigStr(item.vestedSatAtoms) === 0n && bigStr(item.satAtoms) === 0n;
-  const btcDone =
-    item.btcClaimed ||
-    (bigStr(item.btcAtoms) === 0n && bigStr(item.escapeSolLamports) === 0n);
-  return solDone && satDone && btcDone;
 }
 
 export interface MineClaimsPanelProps {
@@ -587,105 +347,17 @@ export function MineClaimsPanel({
 }: MineClaimsPanelProps) {
   const { t } = useUI();
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
-  const claimItems = portfolio?.claimItems ?? [];
-  const history = portfolio?.history ?? [];
+  const claimItems = useMemo(
+    () => liveClaims(portfolio?.claimItems ?? []),
+    [portfolio?.claimItems],
+  );
   const viewedSlot = focusedSlot ?? currentSlot;
 
-  const pastRounds = useMemo(() => {
-    const base = aggregatePastRounds(claimItems, history, currentSlot);
-    const archived = portfolio?.archivedRounds ?? [];
-    if (archived.length === 0) return base;
-    const bySlotMap = new Map(base.map((r) => [r.roundSlot, r]));
-    const merged = [...base];
-    for (const ar of archived) {
-      if (ar.roundSlot === currentSlot) continue;
-      const comm = solToLamportsBig(ar.stakeSol);
-      const ret = solToLamportsBig(ar.returnedSol);
-      const exactStake = solToLamportsBig(ar.exactStakeSol ?? 0);
-      const satAtoms = solToLamportsBig(ar.satAwarded);
-      const btcAtoms = BigInt(
-        Math.max(0, Math.round((ar.btcAwarded ?? 0) * 1e8)),
-      );
-      let curveWeights: number[] | null = null;
-      let primarySel =
-        typeof ar.favoriteRange === "number" &&
-        ar.favoriteRange >= 0 &&
-        ar.favoriteRange < 5
-          ? ar.favoriteRange
-          : 2;
-      if (
-        Array.isArray(ar.rangeStakeSol) &&
-        ar.rangeStakeSol.length === 5 &&
-        ar.stakeSol > 0
-      ) {
-        const bps = ar.rangeStakeSol.map((v) =>
-          Math.max(0, Math.round((v / ar.stakeSol) * 10000)),
-        );
-        const diff = 10000 - bps.reduce((a, b) => a + b, 0);
-        let maxI = 0;
-        for (let i = 1; i < 5; i++) if (bps[i] > bps[maxI]) maxI = i;
-        if (diff !== 0) bps[maxI] = Math.max(0, bps[maxI] + diff);
-        if (bps.reduce((a, b) => a + b, 0) === 10000) {
-          curveWeights = bps;
-          primarySel = maxI;
-        }
-      } else if (
-        typeof ar.favoriteRange === "number" &&
-        ar.favoriteRange >= 0 &&
-        ar.favoriteRange < 5
-      ) {
-        curveWeights = [0, 1, 2, 3, 4].map((i) =>
-          i === ar.favoriteRange ? 10000 : 0,
-        );
-      }
-      const existing = bySlotMap.get(ar.roundSlot);
-      if (existing) {
-        if (
-          existing.solReturnLamports === 0n &&
-          existing.satAwardedAtoms === 0n &&
-          existing.btcAcquiredAtoms === 0n &&
-          (ret > 0n || satAtoms > 0n || btcAtoms > 0n)
-        ) {
-          existing.solReturnLamports = ret;
-          existing.exactStakeLamports = exactStake;
-          existing.satAwardedAtoms = satAtoms;
-          existing.satVestedAtoms = satAtoms;
-          existing.btcAcquiredAtoms = btcAtoms;
-          if (!existing.curveWeights && curveWeights) {
-            existing.curveWeights = curveWeights;
-            existing.primarySelection = primarySel;
-          }
-        }
-        continue;
-      }
-      const entryCount = Math.max(1, ar.entries || 1);
-      merged.push({
-        roundSlot: ar.roundSlot,
-        entryCount,
-        primarySelection: primarySel,
-        selectionCode:
-          entryCount > 1
-            ? `${entryCount} ranges`
-            : (RANGE_LABELS[primarySel] ?? "C"),
-        committedLamports: comm,
-        exactStakeLamports: exactStake,
-        solReturnLamports: ret,
-        solUnclaimedLamports: 0n,
-        satAwardedAtoms: satAtoms,
-        satVestedAtoms: satAtoms,
-        satUnclaimedAtoms: 0n,
-        btcAcquiredAtoms: btcAtoms,
-        btcUnclaimedAtoms: 0n,
-        btcEscapeLamports: 0n,
-        hasUnclaimed: false,
-        curveWeights,
-        items: [],
-      });
-    }
-    return merged.sort((a, b) => b.roundSlot - a.roundSlot);
-  }, [claimItems, history, currentSlot, portfolio?.archivedRounds]);
+  const pastRounds = useMemo(
+    () => walletRoundHistory(portfolio, currentSlot),
+    [portfolio, currentSlot],
+  );
 
-  // ALL entries for the viewed round (fixes single-entry .find() bug!)
   const viewedEntries = useMemo(
     () => claimItems.filter((c) => c.roundSlot === viewedSlot),
     [claimItems, viewedSlot],
@@ -819,31 +491,13 @@ export function MineClaimsPanel({
   const currentReadySat = viewedEntries.filter(itemHasUnclaimedSat);
   const currentReadyBtc = viewedEntries.filter(itemHasUnclaimedBtc);
 
-  const totalSolReadyLamports =
-    currentReadySol.reduce((acc, e) => acc + bigStr(e.solLamports), 0n) +
-    currentReadyBtc.reduce(
-      (acc, e) => acc + (!e.btcClaimed ? bigStr(e.escapeSolLamports) : 0n),
-      0n,
-    ) +
-    otherUnclaimed.reduce(
-      (acc, r) => acc + r.solUnclaimedLamports + r.btcEscapeLamports,
-      0n,
-    );
-  const staticSatReadyAtoms =
-    currentReadySat.reduce((acc, e) => acc + bigStr(e.vestedSatAtoms), 0n) +
-    otherUnclaimed.reduce((acc, r) => acc + r.satUnclaimedAtoms, 0n);
-  const totalSatReadyAtoms =
-    vesting.totalAwarded > 0n && vesting.claimable > staticSatReadyAtoms
-      ? vesting.claimable
-      : staticSatReadyAtoms;
-  const stakingBtcAtoms = BigInt(
-    Math.max(0, Math.round((staking?.claimableBtc ?? 0) * 1e8)),
-  );
-  const totalBtcReadyAtoms =
-    currentReadyBtc.reduce((acc, e) => acc + bigStr(e.btcAtoms), 0n) +
-    otherUnclaimed.reduce((acc, r) => acc + r.btcUnclaimedAtoms, 0n) +
-    stakingBtcAtoms;
-
+  const {
+    sol: totalSolReadyLamports,
+    sat: totalSatReadyAtoms,
+    btc: miningBtcAtoms,
+    staking: stakingBtcAtoms,
+  } = claimSummary(claimItems, staking?.claimableBtc);
+  const totalBtcReadyAtoms = miningBtcAtoms + stakingBtcAtoms;
   const hasCurrentReady =
     currentReadySol.length > 0 ||
     currentReadySat.length > 0 ||
@@ -1450,19 +1104,32 @@ function MineSessionsTable({
                   sess.status === "paused" ||
                   sess.status === "closed";
                 const isClosed = sess.status === "closed";
+                const held =
+                  sess.status === "active" &&
+                  sess.fundingHold?.roundSlot === currentSlot;
+                const notice = fundingNotice(sess, currentSlot);
                 const totalSol = sess.depositSol ?? sess.perRoundSol;
-                const inRoundSol = !isStopped
-                  ? Math.min(totalSol, sess.perRoundSol)
-                  : 0;
+                const inRoundSol =
+                  !isStopped &&
+                  !held &&
+                  sess.lastRoundSlot === currentSlot &&
+                  currentSlot > 0
+                    ? Math.min(totalSol, sess.perRoundSol)
+                    : 0;
                 const availSol = Math.max(0, totalSol - inRoundSol);
                 const earnedSat = sess.totalClaimedSat ?? 0;
-                const nextSlot =
-                  sess.selectedSlots?.find((sl) => sl >= currentSlot) ??
-                  (sess.lastRoundSlot && !isStopped
-                    ? sess.lastRoundSlot + 1
-                    : currentSlot > 0 && !isStopped
-                      ? currentSlot + 1
-                      : null);
+                const nextSlot = isStopped
+                  ? null
+                  : sess.selectedSlots?.length
+                    ? sess.selectedSlots.find(
+                        (sl) =>
+                          sl >= currentSlot &&
+                          sl !== (sess.lastLowSolRound ?? 0) &&
+                          sl !== (sess.lastRoundSlot ?? 0),
+                      )
+                    : currentSlot > 0
+                      ? Math.max(currentSlot, (sess.lastRoundSlot ?? 0) + 1)
+                      : null;
                 const depositValue = deposits[sess.id] ?? "0.05";
                 const isDepositOpen = depositOpenId === sess.id;
                 const parsedDeposit = Number(depositValue);
@@ -1489,10 +1156,11 @@ function MineSessionsTable({
                               tone={meta.tone}
                               size={11}
                             />
-                            {st.label}
+                            {held ? "Low SOL" : st.label}
                           </span>
                         );
                       })()}
+                      {notice && <div role="status">{notice}</div>}
                     </td>
                     <td
                       data-label="Balance"
@@ -1526,6 +1194,7 @@ function MineSessionsTable({
                             Stop
                           </button>
                           {onDepositSession &&
+                            !held &&
                             (!isDepositOpen ? (
                               <button
                                 type="button"
@@ -1643,6 +1312,10 @@ export function MineActiveSessionsStrip({
 }
 
 interface MineRecordsPanelProps {
+  onWalletOverview?: () => void;
+  walletStatus?: import("react").ReactNode;
+  liveMarker?: UserChartMarker;
+  liveQuote?: number | null;
   activeTab: RecordsTab;
   onTabChange: (tab: RecordsTab) => void;
   round?: RoundTelemetry;
@@ -1688,7 +1361,89 @@ interface MineRecordsPanelProps {
   onNavigateSub: (sub: "assets" | "stake" | "portfolio") => void;
 }
 
+export function ActivityAmount({
+  entry: h,
+}: {
+  entry: Pick<EntryHistoryItem, "amountSol" | "amountSat" | "amountBtc">;
+}) {
+  const label = [
+    h.amountSol && exactFloatTip(h.amountSol, 9, "SOL"),
+    h.amountSat && exactFloatTip(h.amountSat, 9, "WENSAT"),
+    h.amountBtc && exactFloatTip(h.amountBtc, 8, "BTC"),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return label ? <span className="mine-muted-note">· {label}</span> : null;
+}
+
+// A closed page retains wallet totals and range stakes, not individual payouts.
+export function MineRoundReceipt({
+  round,
+  walletId,
+}: {
+  round: AggregatedPastRound;
+  walletId?: string;
+}) {
+  const archive = round.archive;
+  const position = archive && archivePosition(archive);
+  if (!archive || !position) return null;
+  const winner = archive.winningRange;
+  const winningRange = winner === undefined ? undefined : RANGE_LABELS[winner];
+  return (
+    <section
+      ref={receiptVisibility(archive, "detail", walletId)}
+      className="mine-round-receipt"
+      aria-label={`Settled round #${round.roundSlot}`}
+    >
+      <header>
+        <strong>#{round.roundSlot} · Settled</strong>
+        {winningRange && <span>Winner · {winningRange}</span>}
+      </header>
+      <dl>
+        <div>
+          <dt>Committed</dt>
+          <dd>{position.committedSol} SOL</dd>
+        </div>
+        <div>
+          <dt>Principal returned</dt>
+          <dd>{position.solReturned} SOL</dd>
+        </div>
+        {position.fallbackSol && (
+          <div>
+            <dt>Fallback paid</dt>
+            <dd>{position.fallbackSol} SOL</dd>
+          </div>
+        )}
+        <div>
+          <dt>Total returned</dt>
+          <dd>{formatRetailAmount(round.solReturnLamports, 9)} SOL</dd>
+        </div>
+        <div>
+          <dt>Before fees</dt>
+          <dd>{position.changeBeforeFees} SOL</dd>
+        </div>
+      </dl>
+      <p>
+        Rewards · {formatRetailAmount(round.satAwardedAtoms, 9)} WENSAT ·{" "}
+        {formatRetailAmount(round.btcAcquiredAtoms, 8)} BTC
+      </p>
+      <dl aria-label="Committed by range">
+        {position.ranges.map((i) => (
+          <div key={i}>
+            <dt style={{ color: RANGE_TEXT[i] }}>Range {RANGE_LABELS[i]}</dt>
+            <dd>{position.rangeSol[i]} SOL</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
+
 export function MineRecordsPanel({
+  onWalletOverview,
+  walletStatus,
+  liveMarker,
+  liveQuote = null,
   activeTab,
   onTabChange,
   round,
@@ -1782,34 +1537,10 @@ export function MineRecordsPanel({
     }
   };
 
-  const protoRoundBySlot = useMemo(() => {
-    const m = new Map<string, LeaderboardRound>();
-    for (const ar of portfolio?.archivedRounds ?? []) {
-      const slotKey = String(ar.roundSlot);
-      if (m.has(slotKey)) continue;
-      m.set(slotKey, {
-        roundSlot: ar.roundSlot,
-        start: ar.start,
-        settledAt: ar.start > 0 ? ar.start + 600 : 0,
-        winningRange: ar.winningRange,
-        code:
-          ar.winningLetter ??
-          (typeof ar.winningRange === "number"
-            ? (RANGE_LABELS[ar.winningRange] ?? "C")
-            : "—"),
-        moveBps: ar.moveBps,
-        innerBps: ar.rangeInnerBps ?? 5,
-        outerBps: ar.rangeOuterBps ?? 20,
-        poolSol: 0,
-        minerCount: 0,
-        minerSat: 0,
-        crowdShares: [],
-        phase: ar.phase ?? "normal",
-      });
-    }
-    for (const r of protocolRounds) m.set(String(r.roundSlot), r);
-    return m;
-  }, [protocolRounds, portfolio?.archivedRounds]);
+  const protoRoundBySlot = useMemo(
+    () => journalMetadata(protocolRounds, portfolio?.archivedRounds),
+    [protocolRounds, portfolio?.archivedRounds],
+  );
 
   useEffect(() => {
     if (resetFocusSeq > 0) setFocusedSlot(null);
@@ -1836,18 +1567,9 @@ export function MineRecordsPanel({
   const moveBps = round?.moveBps ?? 0;
   const innerBps = round?.liveRaceInnerBps || round?.innerBps || 5;
   const outerBps = round?.liveRaceOuterBps || round?.outerBps || 20;
-  const hasLiveMove =
-    typeof round?.openPriceUsd === "number" && round.openPriceUsd > 0;
   const liveRange =
-    moveBps < -outerBps
-      ? 0
-      : moveBps < -innerBps
-        ? 1
-        : moveBps < innerBps
-          ? 2
-          : moveBps < outerBps
-            ? 3
-            : 4;
+    priceRange(round?.liveOracleOpenUsd, liveQuote, innerBps, outerBps) ?? -1;
+  const hasLiveMove = liveRange >= 0;
 
   const claimItems = portfolio?.claimItems ?? [];
   const history: EntryHistoryItem[] = portfolio?.history ?? [];
@@ -1861,9 +1583,25 @@ export function MineRecordsPanel({
   const isPinnedRound = focusedSlot !== null && focusedSlot !== currentSlot;
   const viewedSettled = isPinnedRound || phase === "SETTLED";
 
-  // Build Active tab entries from claimItems (for settled/viewed) OR commit history for live round
+  const pastRounds = useMemo(
+    () => walletRoundHistory(portfolio, currentSlot, protoRoundBySlot),
+    [portfolio, currentSlot, protoRoundBySlot],
+  );
+
+  const receipt =
+    isPinnedRound &&
+    portfolio?.walletId === selectedWalletId &&
+    portfolio.cluster === cluster
+      ? pastRounds.find((r) => r.roundSlot === viewedSlot && r.archive)
+      : undefined;
   const activeEntries = useMemo(() => {
-    const slotClaims = claimItems.filter((c) => c.roundSlot === viewedSlot);
+    if (receipt && !receipt.hasUnclaimed) return [];
+    const live = claimItems.filter((c) => c.roundSlot === viewedSlot);
+    const slotClaims = live.length
+      ? live
+      : (portfolio?.settledItems ?? []).filter(
+          (c) => c.roundSlot === viewedSlot,
+        );
     if (slotClaims.length > 0) {
       return slotClaims.map((c) => {
         const claimedSat = bigStr(c.satClaimedAtoms);
@@ -1887,18 +1625,25 @@ export function MineRecordsPanel({
           exact: Boolean(c.exact),
           btcClaimed: c.btcClaimed,
           solEscape: Boolean(c.solEscape),
-          claimItem: c,
+          claimItem: live.length ? c : undefined,
+          settled: true,
         };
       });
     }
     if (!viewedSlot) return [];
     const commits = history.filter(
       (h) =>
-        h.roundSlot === viewedSlot && h.kind.toLowerCase().includes("commit"),
+        h.status === "confirmed" &&
+        h.walletId === selectedWalletId &&
+        h.roundSlot === viewedSlot &&
+        h.kind.toLowerCase().includes("commit"),
     );
     const hasReveal = history.some(
       (h) =>
-        h.roundSlot === viewedSlot && h.kind.toLowerCase().includes("reveal"),
+        h.status === "confirmed" &&
+        h.walletId === selectedWalletId &&
+        h.roundSlot === viewedSlot &&
+        h.kind.toLowerCase().includes("reveal"),
     );
     return commits.map((h) => ({
       key: h.id,
@@ -1917,9 +1662,17 @@ export function MineRecordsPanel({
       exact: false,
       btcClaimed: false,
       solEscape: false,
+      settled: false,
       claimItem: undefined as ClaimableRoundItem | undefined,
     }));
-  }, [claimItems, history, viewedSlot]);
+  }, [
+    claimItems,
+    history,
+    viewedSlot,
+    selectedWalletId,
+    receipt,
+    portfolio?.settledItems,
+  ]);
 
   const hasEntryBtc = useMemo(
     () =>
@@ -1929,100 +1682,6 @@ export function MineRecordsPanel({
       ),
     [activeEntries],
   );
-
-  const pastRounds = useMemo(() => {
-    const base = aggregatePastRounds(claimItems, history, currentSlot);
-    const archived = portfolio?.archivedRounds ?? [];
-    if (archived.length === 0) return base;
-    const bySlotMap = new Map(base.map((r) => [r.roundSlot, r]));
-    const merged = [...base];
-    for (const ar of archived) {
-      if (ar.roundSlot === currentSlot) continue;
-      const comm = solToLamportsBig(ar.stakeSol);
-      const ret = solToLamportsBig(ar.returnedSol);
-      const exactStake = solToLamportsBig(ar.exactStakeSol ?? 0);
-      const satAtoms = solToLamportsBig(ar.satAwarded);
-      const btcAtoms = BigInt(
-        Math.max(0, Math.round((ar.btcAwarded ?? 0) * 1e8)),
-      );
-      let curveWeights: number[] | null = null;
-      let primarySel =
-        typeof ar.favoriteRange === "number" &&
-        ar.favoriteRange >= 0 &&
-        ar.favoriteRange < 5
-          ? ar.favoriteRange
-          : 2;
-      if (
-        Array.isArray(ar.rangeStakeSol) &&
-        ar.rangeStakeSol.length === 5 &&
-        ar.stakeSol > 0
-      ) {
-        const bps = ar.rangeStakeSol.map((v) =>
-          Math.max(0, Math.round((v / ar.stakeSol) * 10000)),
-        );
-        const diff = 10000 - bps.reduce((a, b) => a + b, 0);
-        let maxI = 0;
-        for (let i = 1; i < 5; i++) if (bps[i] > bps[maxI]) maxI = i;
-        if (diff !== 0) bps[maxI] = Math.max(0, bps[maxI] + diff);
-        if (bps.reduce((a, b) => a + b, 0) === 10000) {
-          curveWeights = bps;
-          primarySel = maxI;
-        }
-      } else if (
-        typeof ar.favoriteRange === "number" &&
-        ar.favoriteRange >= 0 &&
-        ar.favoriteRange < 5
-      ) {
-        curveWeights = [0, 1, 2, 3, 4].map((i) =>
-          i === ar.favoriteRange ? 10000 : 0,
-        );
-      }
-      const existing = bySlotMap.get(ar.roundSlot);
-      if (existing) {
-        if (
-          existing.solReturnLamports === 0n &&
-          existing.satAwardedAtoms === 0n &&
-          existing.btcAcquiredAtoms === 0n &&
-          (ret > 0n || satAtoms > 0n || btcAtoms > 0n)
-        ) {
-          existing.solReturnLamports = ret;
-          existing.exactStakeLamports = exactStake;
-          existing.satAwardedAtoms = satAtoms;
-          existing.satVestedAtoms = satAtoms;
-          existing.btcAcquiredAtoms = btcAtoms;
-          if (!existing.curveWeights && curveWeights) {
-            existing.curveWeights = curveWeights;
-            existing.primarySelection = primarySel;
-          }
-        }
-        continue;
-      }
-      const entryCount = Math.max(1, ar.entries || 1);
-      merged.push({
-        roundSlot: ar.roundSlot,
-        entryCount,
-        primarySelection: primarySel,
-        selectionCode:
-          entryCount > 1
-            ? `${entryCount} ranges`
-            : (RANGE_LABELS[primarySel] ?? "C"),
-        committedLamports: comm,
-        exactStakeLamports: exactStake,
-        solReturnLamports: ret,
-        solUnclaimedLamports: 0n,
-        satAwardedAtoms: satAtoms,
-        satVestedAtoms: satAtoms,
-        satUnclaimedAtoms: 0n,
-        btcAcquiredAtoms: btcAtoms,
-        btcUnclaimedAtoms: 0n,
-        btcEscapeLamports: 0n,
-        hasUnclaimed: false,
-        curveWeights,
-        items: [],
-      });
-    }
-    return merged.sort((a, b) => b.roundSlot - a.roundSlot);
-  }, [claimItems, history, currentSlot, portfolio?.archivedRounds]);
 
   // User-only win pill (NEVER fall back to global protocolRounds[0]!)
   const latestUnclaimedWin = useMemo(() => {
@@ -2170,7 +1829,7 @@ export function MineRecordsPanel({
   const livePositions = useMemo(() => {
     interface PosRow {
       slot: number;
-      kind: "live" | "queued" | "unclaimed";
+      kind: "live" | "settling" | "queued" | "unclaimed";
       statusLabel: string;
       tone: "win" | "miss" | "queued" | "claim";
       committedSol: number;
@@ -2181,6 +1840,7 @@ export function MineRecordsPanel({
       markPrice?: number;
       moveBps?: number;
       returnSol?: number;
+      estimatedReturn?: string;
       satAwarded?: number;
       claimItem?: ClaimableRoundItem;
     }
@@ -2192,7 +1852,11 @@ export function MineRecordsPanel({
       kind: "live" | "queued",
     ): PosRow | null => {
       const commits = history.filter(
-        (h) => h.roundSlot === slot && h.kind.toLowerCase().includes("commit"),
+        (h) =>
+          h.status === "confirmed" &&
+          h.walletId === selectedWalletId &&
+          h.roundSlot === slot &&
+          h.kind.toLowerCase().includes("commit"),
       );
       if (commits.length === 0) return null;
       const bySel = [0, 0, 0, 0, 0];
@@ -2216,18 +1880,30 @@ export function MineRecordsPanel({
           ? bySel.map((v) => Math.round((v / sum) * 10_000))
           : undefined;
       if (kind === "live") {
+        if (liveMarker?.roundSlot === slot && liveMarker.kind === "settling") {
+          return {
+            slot,
+            kind: "settling",
+            statusLabel: "Settling",
+            tone: "queued",
+            committedSol: sum,
+            ranges,
+            weightsBps,
+            hitRange: null,
+          };
+        }
         const inMoney =
           hasLiveMove && ranges.length > 0 && ranges.includes(liveRange);
-        let estReturnSol: number | undefined;
-        if (hasLiveMove && sum > 0) {
-          estReturnSol = 0;
-          for (let i = 0; i < 5; i++) {
-            if (bySel[i] <= 0) continue;
-            const dist = Math.abs(i - liveRange);
-            estReturnSol +=
-              bySel[i] * (dist === 0 ? 0.995 : dist === 1 ? 0.925 : 0.9);
-          }
-        }
+        const estimate =
+          liveMarker?.roundSlot === slot
+            ? livePositionExample(
+                liveMarker.pricedEntries,
+                innerBps,
+                outerBps,
+                round?.liveOracleOpenUsd,
+                liveQuote,
+              )
+            : null;
         return {
           slot,
           kind: "live",
@@ -2241,10 +1917,10 @@ export function MineRecordsPanel({
           ranges,
           weightsBps,
           hitRange: hasLiveMove ? liveRange : null,
-          openPrice: round?.liveOracleOpenUsd || round?.openPriceUsd,
-          markPrice: round?.markPriceUsd,
-          moveBps,
-          returnSol: estReturnSol,
+          openPrice: round?.liveOracleOpenUsd,
+          markPrice: liveQuote ?? undefined,
+          moveBps: hasLiveMove ? moveBps : undefined,
+          estimatedReturn: estimate?.sol,
           claimItem: undefined,
         };
       }
@@ -2339,6 +2015,9 @@ export function MineRecordsPanel({
     return rows;
   }, [
     history,
+    liveQuote,
+    liveMarker,
+    selectedWalletId,
     round,
     currentSlot,
     hasLiveMove,
@@ -2365,7 +2044,7 @@ export function MineRecordsPanel({
     >
       <header className="mine-round-topbar wrx-round-topbar">
         <div
-          className="wt-tabs-underline mine-round-tabs wrx-activity-tabs"
+          className="wrx-tabs mine-round-tabs wrx-activity-tabs"
           role="tablist"
           aria-label="Mining records and claims"
         >
@@ -2378,7 +2057,7 @@ export function MineRecordsPanel({
           >
             <span>{t("Active")}</span>
             {activeBadgeCount > 0 && (
-              <em className="mine-tab-badge">{activeBadgeCount}</em>
+              <em className="wrx-tab-count">{activeBadgeCount}</em>
             )}
           </button>
           <button
@@ -2390,7 +2069,7 @@ export function MineRecordsPanel({
           >
             <span>{t("Rounds")}</span>
             {pastRounds.length > 0 && (
-              <em className="mine-tab-badge">{pastRounds.length}</em>
+              <em className="wrx-tab-count">{pastRounds.length}</em>
             )}
           </button>
           <button
@@ -2409,7 +2088,7 @@ export function MineRecordsPanel({
             aria-pressed={activeTab === "activity"}
             onClick={() => onTabChange("activity")}
           >
-            <span>{t("Activity")}</span>
+            <span>{t("Wallet log")}</span>
           </button>
           <button
             type="button"
@@ -2504,6 +2183,7 @@ export function MineRecordsPanel({
 
       {activeTab === "active" && (
         <div className="mine-active-dock" aria-label="Active round entries">
+          {walletStatus}
           {(() => {
             const visibleSessions = sessions.filter(
               (s) =>
@@ -2561,7 +2241,11 @@ export function MineRecordsPanel({
                   const meta = resolveSessionStateMeta(sess.status);
                   const isStopped =
                     sess.status === "stopped" || sess.status === "paused";
-                  const isTopUpOpen = tickerDepositId === sess.id;
+                  const fundingMessage = fundingNotice(sess, currentSlot);
+                  const held =
+                    sess.status === "active" &&
+                    sess.fundingHold?.roundSlot === currentSlot;
+                  const isTopUpOpen = !held && tickerDepositId === sess.id;
                   const topUpVal = tickerDeposits[sess.id] ?? "0.05";
                   const parsedTopUp = Number(topUpVal);
                   const validTopUp =
@@ -2601,9 +2285,11 @@ export function MineRecordsPanel({
                           {retainedPct !== null && (
                             <span>{retainedPct.toFixed(1)}% retained</span>
                           )}
-                          <span title="Estimated session completion time">
-                            Est. {estHm}
-                          </span>
+                          {!held && (
+                            <span title="Estimated session completion time">
+                              Est. {estHm}
+                            </span>
+                          )}
                         </span>
                         <span className="wrx-session-ticker-actions">
                           {isStopped ? (
@@ -2654,19 +2340,21 @@ export function MineRecordsPanel({
                             </span>
                           ) : (
                             <>
-                              <button
-                                type="button"
-                                className="wrx-mini-cta"
-                                disabled={busy || depositBlocked}
-                                title={
-                                  depositBlocked
-                                    ? "Deposits are paused while the protocol is paused, draining, or in wind-down"
-                                    : undefined
-                                }
-                                onClick={() => setTickerDepositId(sess.id)}
-                              >
-                                + Top up
-                              </button>
+                              {!held && (
+                                <button
+                                  type="button"
+                                  className="wrx-mini-cta"
+                                  disabled={busy || depositBlocked}
+                                  title={
+                                    depositBlocked
+                                      ? "Deposits are paused while the protocol is paused, draining, or in wind-down"
+                                      : undefined
+                                  }
+                                  onClick={() => setTickerDepositId(sess.id)}
+                                >
+                                  + Top up
+                                </button>
+                              )}{" "}
                               <button
                                 type="button"
                                 className="wrx-mini-cta"
@@ -2679,6 +2367,14 @@ export function MineRecordsPanel({
                           )}
                         </span>
                       </div>
+                      {fundingMessage && (
+                        <small role="status">
+                          {fundingMessage}
+                          {held
+                            ? " · Auto-recheck until cutoff. Fund this wallet to resume."
+                            : ""}
+                        </small>
+                      )}
                       <div
                         className="wrx-session-ticker-bar"
                         role="progressbar"
@@ -2702,7 +2398,7 @@ export function MineRecordsPanel({
               <div className="wrx-positions-head">
                 <span className="wrx-positions-title">
                   Positions
-                  <em className="mine-tab-badge">{livePositions.length}</em>
+                  <em className="wrx-tab-count">{livePositions.length}</em>
                 </span>
                 {hasAnyUnclaimedInPositions && (
                   <button
@@ -2754,7 +2450,13 @@ export function MineRecordsPanel({
                                 const pr = protocolRounds.find(
                                   (r) => r.roundSlot === pos.slot,
                                 );
-                                if (pr && onInspectMarketRound) {
+                                if (
+                                  pr?.winningRange != null &&
+                                  RANGE_LABELS[pr.winningRange] &&
+                                  pr.openPriceUsd &&
+                                  pr.closePriceUsd &&
+                                  onInspectMarketRound
+                                ) {
                                   onInspectMarketRound({
                                     roundSlot: pr.roundSlot,
                                     startSec: pr.start,
@@ -2764,8 +2466,9 @@ export function MineRecordsPanel({
                                     openPriceUsd: pr.openPriceUsd,
                                     closePriceUsd: pr.closePriceUsd,
                                     moveBps: pr.moveBps,
-                                    winningRange: pr.winningRange ?? 2,
-                                    code: pr.code || "C",
+                                    winningRange: pr.winningRange,
+                                    code:
+                                      pr.code || RANGE_LABELS[pr.winningRange],
                                     settledAt: pr.settledAt,
                                   });
                                 }
@@ -2804,7 +2507,11 @@ export function MineRecordsPanel({
                             <span className="wrx-pos-clock">
                               {pos.kind === "queued"
                                 ? "Awaiting open"
-                                : "Settled"}
+                                : pos.kind === "settling"
+                                  ? "Awaiting result"
+                                  : pos.kind === "live"
+                                    ? "Awaiting price"
+                                    : "Settled"}
                             </span>
                           )}
                         </td>
@@ -2850,9 +2557,11 @@ export function MineRecordsPanel({
                         <td>
                           <span className="wrx-pos-ret-cell">
                             <b>
-                              {pos.returnSol !== undefined
-                                ? `${pos.kind === "live" ? "~" : ""}${formatSolFloat(pos.returnSol)} SOL`
-                                : "—"}
+                              {pos.estimatedReturn
+                                ? "~" + pos.estimatedReturn + " SOL"
+                                : pos.returnSol !== undefined
+                                  ? `${formatSolFloat(pos.returnSol)} SOL`
+                                  : "—"}
                             </b>
                             {pos.satAwarded !== undefined &&
                               pos.satAwarded > 0 && (
@@ -2871,10 +2580,14 @@ export function MineRecordsPanel({
                               title={t("Focus round on chart")}
                               onClick={() => {
                                 setFocusedSlot(pos.slot);
-                                const pr = protoRoundBySlot.get(
-                                  String(pos.slot),
-                                );
-                                if (pr && onInspectMarketRound) {
+                                const pr = protoRoundBySlot.get(pos.slot);
+                                if (
+                                  pr?.winningRange != null &&
+                                  RANGE_LABELS[pr.winningRange] &&
+                                  pr.openPriceUsd &&
+                                  pr.closePriceUsd &&
+                                  onInspectMarketRound
+                                ) {
                                   onInspectMarketRound({
                                     roundSlot: pr.roundSlot,
                                     startSec: pr.start,
@@ -2884,8 +2597,9 @@ export function MineRecordsPanel({
                                     openPriceUsd: pr.openPriceUsd,
                                     closePriceUsd: pr.closePriceUsd,
                                     moveBps: pr.moveBps,
-                                    winningRange: pr.winningRange ?? 2,
-                                    code: pr.code || "C",
+                                    winningRange: pr.winningRange,
+                                    code:
+                                      pr.code || RANGE_LABELS[pr.winningRange],
                                     settledAt: pr.settledAt,
                                   });
                                 } else {
@@ -2983,6 +2697,9 @@ export function MineRecordsPanel({
             </div>
           )}
 
+          {receipt && (
+            <MineRoundReceipt round={receipt} walletId={portfolio?.walletId} />
+          )}
           {activeEntries.length > 0 && (
             <div className="mine-table-scroll" tabIndex={0}>
               <table className="mine-table" aria-label="Active round entries">
@@ -3007,11 +2724,13 @@ export function MineRecordsPanel({
                       entry.selection !== null
                         ? (RANGE_LABELS[entry.selection] ?? "C")
                         : "Sealed";
-                    const stageLabel = entry.revealed
-                      ? "Revealed"
-                      : viewedSettled
-                        ? "Not revealed"
-                        : "Committed";
+                    const stageLabel = entry.settled
+                      ? "Settled"
+                      : entry.revealed
+                        ? "Revealed"
+                        : viewedSettled
+                          ? "Not revealed"
+                          : "Committed";
                     return (
                       <tr
                         key={entry.key}
@@ -3042,12 +2761,12 @@ export function MineRecordsPanel({
                             "SOL",
                           )}
                         >
-                          {formatSolHuman(entry.amountLamports.toString())}
+                          {formatRetailAmount(entry.amountLamports, 9)}
                         </td>
                         <td>{stageLabel}</td>
                         <td
                           title={
-                            viewedSettled
+                            entry.settled
                               ? exactTip(
                                   entry.solReturnLamports.toString(),
                                   9,
@@ -3056,13 +2775,13 @@ export function MineRecordsPanel({
                               : undefined
                           }
                         >
-                          {viewedSettled
+                          {entry.settled
                             ? formatSolHuman(entry.solReturnLamports.toString())
                             : "—"}
                         </td>
                         <td
                           title={
-                            viewedSettled
+                            entry.settled
                               ? exactTip(
                                   (entry.satAtoms > 0n
                                     ? entry.satAtoms
@@ -3074,8 +2793,9 @@ export function MineRecordsPanel({
                               : undefined
                           }
                         >
-                          {viewedSettled
-                            ? entry.satAtoms > 0n &&
+                          {entry.settled
+                            ? entry.claimItem &&
+                              entry.satAtoms > 0n &&
                               entry.vestedSatAtoms < entry.satAtoms
                               ? `${formatSatHuman(entry.vestedSatAtoms.toString())}/${formatSatHuman(entry.satAtoms.toString())}`
                               : formatSatHuman(
@@ -3089,7 +2809,7 @@ export function MineRecordsPanel({
                         {hasEntryBtc && (
                           <td
                             title={
-                              viewedSettled
+                              entry.settled
                                 ? entry.escapeSolLamports > 0n &&
                                   entry.btcAtoms === 0n
                                   ? exactTip(
@@ -3105,7 +2825,7 @@ export function MineRecordsPanel({
                                 : undefined
                             }
                           >
-                            {viewedSettled
+                            {entry.settled
                               ? entry.partialDualEscape &&
                                 entry.btcAtoms > 0n &&
                                 entry.escapeSolLamports > 0n
@@ -3178,7 +2898,8 @@ export function MineRecordsPanel({
                 </button>
               )}
             </div>
-          ) : activeEntries.length === 0 && activeSessions.length === 0 ? (
+          ) : receipt && !receipt.hasUnclaimed ? null : activeEntries.length ===
+              0 && activeSessions.length === 0 ? (
             <div className="mine-empty-row">
               <span>
                 No entries in Round {viewedSlot > 0 ? viewedSlot : "—"} yet.
@@ -3311,7 +3032,7 @@ export function MineRecordsPanel({
                 <tr>
                   <th>Round</th>
                   <th>Committed</th>
-                  <th>Net</th>
+                  <th>Before fees</th>
                   <th>WENSAT</th>
                   <th>BTC</th>
                   <th>Action</th>
@@ -3330,11 +3051,16 @@ export function MineRecordsPanel({
                   const netText =
                     net === 0n
                       ? "0"
-                      : `${net > 0n ? "+" : "−"}${formatSolHuman(netAbs)} SOL`;
+                      : `${net > 0n ? "+" : "−"}${formatRetailAmount(netAbs, 9)} SOL`;
                   const isSelected = viewedSlot === pr.roundSlot;
                   return (
                     <tr
                       key={pr.roundSlot}
+                      ref={receiptVisibility(
+                        pr.archive,
+                        "rounds",
+                        portfolio?.walletId,
+                      )}
                       data-round-slot={pr.roundSlot}
                       className={
                         highlightedSlot === pr.roundSlot
@@ -3351,10 +3077,14 @@ export function MineRecordsPanel({
                           title={`Focus round #${pr.roundSlot} on chart`}
                           onClick={() => {
                             setFocusedSlot(pr.roundSlot);
-                            const mr = protoRoundBySlot.get(
-                              String(pr.roundSlot),
-                            );
-                            if (mr && onInspectMarketRound) {
+                            const mr = protoRoundBySlot.get(pr.roundSlot);
+                            if (
+                              mr?.winningRange != null &&
+                              RANGE_LABELS[mr.winningRange] &&
+                              mr.openPriceUsd &&
+                              mr.closePriceUsd &&
+                              onInspectMarketRound
+                            ) {
                               onInspectMarketRound({
                                 roundSlot: mr.roundSlot,
                                 startSec: mr.start,
@@ -3362,8 +3092,8 @@ export function MineRecordsPanel({
                                 openPriceUsd: mr.openPriceUsd,
                                 closePriceUsd: mr.closePriceUsd,
                                 moveBps: mr.moveBps,
-                                winningRange: mr.winningRange ?? 2,
-                                code: mr.code || "C",
+                                winningRange: mr.winningRange,
+                                code: mr.code || RANGE_LABELS[mr.winningRange],
                                 settledAt: mr.settledAt,
                               });
                             } else {
@@ -3385,7 +3115,7 @@ export function MineRecordsPanel({
                       </td>
                       <td
                         className={netCls}
-                        title={`Returned ${formatRetailAmount(pr.solReturnLamports.toString(), 9) ?? "0"} SOL`}
+                        title={`Returned ${formatRetailAmount(pr.solReturnLamports, 9) ?? "0"} SOL${bigStr(pr.archive?.fallbackPaidLamports) > 0n ? " including " + formatRetailAmount(pr.archive!.fallbackPaidLamports!, 9) + " SOL fallback" : ""}`}
                       >
                         {netText}
                       </td>
@@ -3474,57 +3204,11 @@ export function MineRecordsPanel({
           ) : (
             <Suspense fallback={<p className="wrx-muted-line">Loading…</p>}>
               <MineTradingJournal
-                rounds={pastRounds.map<JournalRoundInput>((r) => {
-                  const pr = protoRoundBySlot.get(String(r.roundSlot));
-                  const itemWin = r.items.find(
-                    (it) => typeof it.winningRange === "number",
-                  )?.winningRange;
-                  const exactStakeSol =
-                    r.exactStakeLamports != null
-                      ? Number(r.exactStakeLamports) / 1e9
-                      : r.items.reduce(
-                          (sum, it) =>
-                            sum + (it.exact ? Number(it.stakedSol || 0) : 0),
-                          0,
-                        );
-                  return {
-                    roundSlot: r.roundSlot,
-                    committedSol: Number(r.committedLamports) / 1e9,
-                    returnedSol: Number(r.solReturnLamports) / 1e9,
-                    exactStakeSol,
-                    satAwarded: Number(r.satAwardedAtoms) / 1e9,
-                    btcAwarded: Number(r.btcAcquiredAtoms) / 1e8,
-                    curveWeightsBps: r.curveWeights,
-                    startSec:
-                      pr?.start ?? (pr?.settledAt ? pr.settledAt - 600 : null),
-                    winningRange: pr?.winningRange ?? itemWin ?? null,
-                    innerBps: pr?.innerBps ?? null,
-                    outerBps: pr?.outerBps ?? null,
-                  };
-                })}
+                key={noteOwner}
+                onWalletOverview={onWalletOverview}
+                rounds={journalRoundInputs(pastRounds, protoRoundBySlot)}
                 epochSec={stats?.epoch ?? null}
-                sessions={sessions.map<JournalSessionInput>((s) => {
-                  const curveBps =
-                    Array.isArray(s.curve) && s.curve.length === 80
-                      ? [0, 1, 2, 3, 4].map((bi) => {
-                          let sum = 0;
-                          for (let k = bi * 16; k < (bi + 1) * 16; k++) {
-                            sum += s.curve[k] ?? 0;
-                          }
-                          return Math.round(sum * 10_000);
-                        })
-                      : null;
-                  return {
-                    id: s.id,
-                    name: s.strategyId || s.id,
-                    status: s.status,
-                    roundsPlayed: s.roundsPlayed ?? 0,
-                    roundsCount: s.roundsCount ?? 0,
-                    committedSol: s.totalCommittedSol ?? s.depositSol ?? 0,
-                    returnedSol: s.totalClaimedSol ?? 0,
-                    curveWeightsBps: curveBps,
-                  };
-                })}
+                sessions={journalSessionInputs(sessions)}
                 notes={roundNotes}
                 tagsBySlot={roundTags}
                 onSaveNote={handleSaveRoundNote}
@@ -3597,19 +3281,7 @@ export function MineRecordsPanel({
                             size={12}
                           />
                           <span>{humanizeAction(h.kind)}</span>
-                          {h.amountSol ? (
-                            <span className="mine-muted-note">
-                              · {formatSolFloat(h.amountSol)} SOL
-                            </span>
-                          ) : h.amountSat ? (
-                            <span className="mine-muted-note">
-                              · {formatSatFloat(h.amountSat)} WENSAT
-                            </span>
-                          ) : h.amountBtc ? (
-                            <span className="mine-muted-note">
-                              · {formatBtcFloat(h.amountBtc)} BTC
-                            </span>
-                          ) : null}
+                          <ActivityAmount entry={h} />
                         </span>
                       </td>
                       <td>{h.roundSlot > 0 ? `#${h.roundSlot}` : "—"}</td>

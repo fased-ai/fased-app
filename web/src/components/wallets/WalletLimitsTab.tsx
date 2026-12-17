@@ -1,20 +1,17 @@
 import { useEffect, useState } from "react";
 import {
-  ArrowRight,
+  ChevronRight,
   CircleHelp,
-  Download,
-  KeyRound,
-  LockKeyhole,
   ShieldCheck,
   Trash2,
   Zap,
 } from "../../icons";
 import type {
   ApprovalMode,
-  MainnetLiveStatus,
   SolanaWallet,
   SweepPlan,
   WalletBalanceResult,
+  WalletConnections,
   WalletPolicy,
   WalletRemovalPreflight,
   WalletRPCStatus,
@@ -22,49 +19,25 @@ import type {
 import type { MiningDraft } from "./WalletOverviewTab";
 import { WalletRpcTab } from "./WalletRpcTab";
 import {
+  canRemoveWallet,
   formatSolFromLamports,
+  isPublicSolanaRpc,
   normalizeClusterChoice,
+  rpcProviderLabel,
   solToLamportsString,
 } from "./wallet-helpers";
-
-const CAPABILITY_GROUPS = [
-  {
-    id: "swaps",
-    label: "Swaps & Orders",
-    hint: "Allow instant swaps and limit/trigger orders",
-    ops: ["jupiter.swap", "jupiter.trigger", "trade.order"],
-  },
-  {
-    id: "defi",
-    label: "DeFi & Staking",
-    hint: "Allow deposits, withdrawals, LP, and staking",
-    ops: [
-      "solana.defi.deposit",
-      "solana.defi.withdraw",
-      "solana.defi.claim",
-      "solana.defi.stake",
-      "solana.defi.supply",
-    ],
-  },
-  {
-    id: "transfers",
-    label: "External Transfers",
-    hint: "Allow sending SOL and tokens to other addresses",
-    ops: ["solana.nativeTransfer", "solana.splTransferChecked"],
-  },
-] as const;
 
 export function WalletLimitsTab({
   wallet,
   wallets,
+  agents = [],
   defaultRpc,
   balance,
-  rawKeyExportAllowed = false,
-  mainnetLive = null,
+  rawKeyExportAllowed: _rawKeyExportAllowed = false,
   busy,
   t,
-  onEnableMainnetLive,
   onSavePolicy,
+  onSaveConnections,
   onSaveMining,
   onSaveRpc,
   onResetToDefaultRpc,
@@ -72,9 +45,9 @@ export function WalletLimitsTab({
   onTestConnection,
   onPlanSweep,
   onPrepareSweep,
-  onToggleFreeze,
+  onToggleFreeze: _onToggleFreeze,
   onOpenBackup,
-  onOpenExportKey,
+  onOpenExportKey: _onOpenExportKey,
   onFetchRemovalPreflight,
   onDrainWallet,
   onArchiveWallet,
@@ -83,14 +56,14 @@ export function WalletLimitsTab({
 }: {
   wallet: SolanaWallet;
   wallets: SolanaWallet[];
+  agents?: { id: string; name: string }[];
   defaultRpc?: WalletRPCStatus | null;
   balance?: WalletBalanceResult;
   rawKeyExportAllowed?: boolean;
-  mainnetLive?: MainnetLiveStatus | null;
   busy: boolean;
   t: (key: string) => string;
-  onEnableMainnetLive?: () => Promise<void>;
   onSavePolicy: (nextPolicy: WalletPolicy) => Promise<void>;
+  onSaveConnections?: (next: WalletConnections) => Promise<void>;
   onSaveMining?: (draft: MiningDraft) => Promise<void>;
   onSaveRpc: (primaryUrl: string, fallbackUrl: string) => Promise<boolean>;
   onResetToDefaultRpc?: () => Promise<boolean>;
@@ -109,24 +82,20 @@ export function WalletLimitsTab({
   ) => Promise<WalletRemovalPreflight | null>;
   onArchiveWallet?: (target: SolanaWallet) => Promise<boolean>;
   onUnarchiveWallet?: (target: SolanaWallet) => Promise<boolean>;
-  onDeleteWallet: (ackFundedDelete?: boolean) => Promise<void>;
+  onDeleteWallet: (
+    ackFundedDelete?: boolean,
+    removalDigest?: string,
+  ) => Promise<void>;
 }) {
-  const [draft, setDraft] = useState<WalletPolicy>(wallet.policy);
-  const [maxPerTxSol, setMaxPerTxSol] = useState("0");
-  const [minPerTxSol, setMinPerTxSol] = useState("");
-  const [maxDailySol, setMaxDailySol] = useState("0");
-  const [minReserveSol, setMinReserveSol] = useState("");
-  const [autoMaxUsd, setAutoMaxUsd] = useState("");
-  const [maxDailyUsd, setMaxDailyUsd] = useState("");
-  const [maxWeeklyUsd, setMaxWeeklyUsd] = useState("");
-  const [dailyLossUsd, setDailyLossUsd] = useState("");
-  const [maxTxHour, setMaxTxHour] = useState("");
-  const [maxTxDay, setMaxTxDay] = useState("");
-  const [slippagePct, setSlippagePct] = useState("0.5");
-  const [blockFreezeAuth, setBlockFreezeAuth] = useState(false);
-  const [allowAnySwapToken, setAllowAnySwapToken] = useState(false);
-  const [allowBridgeDeposits, setAllowBridgeDeposits] = useState(false);
-  const [minOrganicScore, setMinOrganicScore] = useState("");
+  const [maxPerTxSol, setMaxPerTxSol] = useState("5");
+  const [maxDailySol, setMaxDailySol] = useState("25");
+  const [autoClaim, setAutoClaim] = useState(true);
+  const [autoStakeWensat, setAutoStakeWensat] = useState(false);
+
+  // Tasks & AI automation bindings (Trading / AI & Bots)
+  const [connDraft, setConnDraft] = useState<WalletConnections>(
+    wallet.connections,
+  );
 
   // Auto-Sweep state
   const [sweepEnabled, setSweepEnabled] = useState(false);
@@ -137,42 +106,25 @@ export function WalletLimitsTab({
   const [sweepTokens, setSweepTokens] = useState(false);
   const [sweepPreview, setSweepPreview] = useState<SweepPlan | null>(null);
 
+  // Vault-only optional recipient allowlist
   const [destText, setDestText] = useState("");
-  const [autoClaim, setAutoClaim] = useState(true);
-  const [autoStakeWensat, setAutoStakeWensat] = useState(false);
+
+  // Manage Wallet / Remove preflight
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [preflight, setPreflight] = useState<WalletRemovalPreflight | null>(
     null,
   );
   const [preflightLoading, setPreflightLoading] = useState(false);
+  const [backupConfirmed, setBackupConfirmed] = useState(false);
   const [ackFundedDelete, setAckFundedDelete] = useState(false);
 
   useEffect(() => {
     const p = wallet.policy;
-    setDraft(p);
     setMaxPerTxSol(formatSolFromLamports(p.solCap.maxPerTxRaw));
-    setMinPerTxSol(
-      p.minPerTxLamports && Number(p.minPerTxLamports) > 0
-        ? formatSolFromLamports(p.minPerTxLamports)
-        : "",
-    );
     setMaxDailySol(formatSolFromLamports(p.solCap.maxDailyRaw));
-    setMinReserveSol(
-      p.minReserveLamports && Number(p.minReserveLamports) > 0
-        ? formatSolFromLamports(p.minReserveLamports)
-        : "",
-    );
-    setAutoMaxUsd(p.autoApproveMaxUsd ? String(p.autoApproveMaxUsd) : "");
-    setMaxDailyUsd(p.maxDailyUsd ? String(p.maxDailyUsd) : "");
-    setMaxWeeklyUsd(p.maxWeeklyUsd ? String(p.maxWeeklyUsd) : "");
-    setDailyLossUsd(p.dailyLossCapUsd ? String(p.dailyLossCapUsd) : "");
-    setMaxTxHour(p.maxTxPerHour ? String(p.maxTxPerHour) : "");
-    setMaxTxDay(p.maxTxPerDay ? String(p.maxTxPerDay) : "");
-    setSlippagePct(p.maxSlippageBps ? String(p.maxSlippageBps / 100) : "0.5");
-    setBlockFreezeAuth(Boolean(p.blockFreezeAuthority));
-    setAllowAnySwapToken(Boolean(p.allowAnySwapToken));
-    setAllowBridgeDeposits(Boolean(p.allowBridgeDeposits));
-    setMinOrganicScore(p.minOrganicScore ? String(p.minOrganicScore) : "");
+    setAutoClaim(p.mining?.autoClaim ?? true);
+    setAutoStakeWensat(Boolean(p.mining?.autoStakeWensat));
+    setConnDraft(wallet.connections);
 
     const sw = p.sweep;
     setSweepEnabled(Boolean(sw?.enabled));
@@ -192,80 +144,68 @@ export function WalletLimitsTab({
     setSweepPreview(null);
 
     setDestText((p.destinations ?? []).join("\n"));
-    setAutoClaim(p.mining?.autoClaim ?? true);
-    setAutoStakeWensat(Boolean(p.mining?.autoStakeWensat));
     setConfirmRemove(false);
     setPreflight(null);
     setPreflightLoading(false);
     setAckFundedDelete(false);
-  }, [wallet.id, wallet.policy.policyHash, wallet.updatedAt, wallet.policy]);
+    setBackupConfirmed(false);
+  }, [
+    wallet.id,
+    wallet.policy.policyHash,
+    wallet.updatedAt,
+    wallet.policy,
+    wallet.connections,
+  ]);
 
-  const vaultLocked = wallet.role === "vault" || wallet.role === "watch";
+  const isWatch = wallet.role === "watch";
+  const isVault = wallet.role === "vault";
   const isMining = wallet.role === "mining";
-  const isPolicyCappedAuto = !vaultLocked;
+  const mining = wallet.policy.mining;
+  const passwordless = !!mining?.allowPasswordlessSessions;
+  const isAgent = wallet.role === "agent";
+  const isTrading = wallet.role === "trading";
+  const isPolicyCappedAuto = !isVault && !isWatch;
   const otherWallets = wallets.filter((w) => w.id !== wallet.id);
 
-  function parsePosNum(raw: string): number {
-    const n = Number(raw);
-    return Number.isFinite(n) && n > 0 ? n : 0;
-  }
-
-  function handleSave() {
-    const slipBps = Math.max(
-      1,
-      Math.min(5000, Math.round((parsePosNum(slippagePct) || 0.5) * 100)),
-    );
-    const roundSolNum = Math.max(0.01, parsePosNum(maxPerTxSol) || 0.5);
+  function buildCleanPolicy(opts?: { destinations?: string[] }): WalletPolicy {
+    const p = wallet.policy;
     const effectiveApproval: ApprovalMode = isPolicyCappedAuto
       ? "bounded_auto"
       : "manual_review";
-    const next: WalletPolicy = {
-      ...draft,
+    return {
+      ...p,
       approvalMode: effectiveApproval,
-      autoApproveMaxUsd: isPolicyCappedAuto
-        ? Math.max(
-            250,
-            parsePosNum(autoMaxUsd),
-            parsePosNum(maxDailyUsd),
-            Math.round(roundSolNum * 1000),
-          )
-        : 0,
+      autoApproveMaxUsd: 0,
       autoConfirmManual: isPolicyCappedAuto,
+      allowAnySwapToken: true,
+      allowBridgeDeposits: isTrading,
+      allowOwnerAnyDestination: true,
+      allowOwnerCapOverride: true,
+      minReserveLamports: "0",
+      maxDailyUsd: 0,
+      maxWeeklyUsd: 0,
+      dailyLossCapUsd: 0,
+      maxSlippageBps: Math.max(2500, p.maxSlippageBps || 0),
+      blockFreezeAuthority: false,
       solCap: {
-        ...draft.solCap,
-        maxPerTxRaw: solToLamportsString(maxPerTxSol),
-        maxDailyRaw: solToLamportsString(maxDailySol),
+        ...p.solCap,
+        maxPerTxRaw: isVault ? "0" : solToLamportsString(maxPerTxSol),
+        maxDailyRaw: isVault ? "0" : solToLamportsString(maxDailySol),
       },
-      minPerTxLamports: minPerTxSol.trim()
-        ? solToLamportsString(minPerTxSol)
-        : "0",
-      minReserveLamports: minReserveSol.trim()
-        ? solToLamportsString(minReserveSol)
-        : "0",
-      maxDailyUsd: parsePosNum(maxDailyUsd),
-      maxWeeklyUsd: parsePosNum(maxWeeklyUsd),
-      dailyLossCapUsd: parsePosNum(dailyLossUsd),
-      maxTxPerHour: Math.floor(parsePosNum(maxTxHour)),
-      maxTxPerDay: Math.floor(parsePosNum(maxTxDay)),
-      maxSlippageBps: slipBps,
-      blockFreezeAuthority: blockFreezeAuth,
-      allowAnySwapToken,
-      allowBridgeDeposits,
-      minOrganicScore: Math.min(100, parsePosNum(minOrganicScore)),
       mining: isMining
         ? {
             cluster:
-              draft.mining?.cluster ??
-              normalizeClusterChoice(wallet.rpc.cluster),
+              p.mining?.cluster ?? normalizeClusterChoice(wallet.rpc.cluster),
             maxSolPerRoundLamports: solToLamportsString(maxPerTxSol || "0.5"),
             maxDailySolLamports: solToLamportsString(maxDailySol || "5"),
-            allowedStrategies: draft.mining?.allowedStrategies ?? [],
+            allowedStrategies: p.mining?.allowedStrategies ?? [],
+            allowPasswordlessSessions: p.mining?.allowPasswordlessSessions,
             autoClaim,
             autoStakeWensat,
-            allowFallbackCrank: Boolean(draft.mining?.allowFallbackCrank),
-            allowMainnet: Boolean(draft.mining?.allowMainnet),
+            allowFallbackCrank: Boolean(p.mining?.allowFallbackCrank),
+            allowMainnet: Boolean(p.mining?.allowMainnet),
           }
-        : draft.mining,
+        : p.mining,
       sweep: sweepEnabled
         ? {
             enabled: true,
@@ -276,25 +216,19 @@ export function WalletLimitsTab({
             sweepTokens,
           }
         : undefined,
-      destinations: destText
-        .split(/[\n,]+/)
-        .map((s) => s.trim())
-        .filter(Boolean),
-      programs: draft.programs,
+      destinations:
+        opts?.destinations ??
+        (isVault
+          ? destText
+              .split(/[\n,]+/)
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : p.destinations),
     };
-    void onSavePolicy(next);
   }
 
   async function handleSaveLimits() {
     if (isMining && onSaveMining) {
-      const prevReserve = wallet.policy.minReserveLamports ?? "0";
-      const nextReserve = minReserveSol.trim()
-        ? solToLamportsString(minReserveSol)
-        : "0";
-      if (nextReserve !== prevReserve) {
-        handleSave();
-        return;
-      }
       await onSaveMining({
         maxPerRoundSol: maxPerTxSol || "0.5",
         maxDailySol: maxDailySol || "5",
@@ -304,71 +238,82 @@ export function WalletLimitsTab({
       });
       return;
     }
-    handleSave();
+    await onSavePolicy(buildCleanPolicy());
+  }
+
+  async function handleSaveAutomation() {
+    if (!onSaveConnections) return;
+    await onSaveConnections({
+      ...connDraft,
+      allowTradeManual: true,
+      allowedVenues: ["solana"],
+    });
   }
 
   async function refreshPreflight() {
     if (!onFetchRemovalPreflight) return;
+    setAckFundedDelete(false);
+    setBackupConfirmed(false);
+    setPreflight(null);
     setPreflightLoading(true);
     try {
       const pf = await onFetchRemovalPreflight(wallet.id);
-      if (pf) setPreflight(pf);
+      if (pf?.walletId === wallet.id) setPreflight(pf);
     } finally {
       setPreflightLoading(false);
     }
   }
 
-  const isMainnetSolana =
-    normalizeClusterChoice(wallet.rpc.cluster) === "mainnet-beta";
+  const connDirty =
+    JSON.stringify(connDraft) !== JSON.stringify(wallet.connections);
+  const rpcHostShort = wallet.rpc.configured
+    ? rpcProviderLabel(wallet.rpc.host).includes("helius")
+      ? "Helius"
+      : isPublicSolanaRpc(wallet.rpc.host)
+        ? t("Public RPC")
+        : rpcProviderLabel(wallet.rpc.host)
+    : t("Not set");
+  const rpcSummaryText = wallet.rpc.usingDefaultRpc
+    ? `${t("Default")} · ${rpcHostShort}`
+    : `${t("Custom")} · ${rpcHostShort}`;
+  const sweepDirty =
+    sweepEnabled !== Boolean(wallet.policy.sweep?.enabled) || sweepEnabled;
+  const allowlistCount = destText
+    .split(/[\n,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean).length;
 
   return (
     <div className="wt-wtab-stack">
-      {isMainnetSolana &&
-        wallet.custody === "native_signer" &&
-        wallet.role !== "watch" && (
-          <section
-            className="wt-wcard"
-            aria-label={t("Live Trading")}
-            data-testid="solana-live-trading-card"
-          >
-            <div className="wt-wcard-head">
-              <div className="wt-wcard-title">
-                <Zap size={15} aria-hidden="true" />
-                <h3>{t("Live Trading")}</h3>
-              </div>
-              <span
-                className={`f-pill ${!mainnetLive?.mainnetLiveForbidden && mainnetLive?.mainnetLiveEnabled ? "is-ok" : ""}`}
-              >
-                {mainnetLive?.mainnetLiveForbidden
-                  ? t("Locked by CLI")
-                  : mainnetLive?.mainnetLiveEnabled
-                    ? t("Live")
-                    : t("Locked")}
-              </span>
+      {/* 1. Primary Role Card */}
+      {isVault ? (
+        <section className="wt-wcard" aria-label={t("Vault Protection")}>
+          <div className="wt-wcard-head">
+            <div className="wt-wcard-title">
+              <ShieldCheck size={15} aria-hidden="true" />
+              <h3>{t("Vault Protection")}</h3>
             </div>
-            {!mainnetLive?.mainnetLiveForbidden &&
-              !mainnetLive?.mainnetLiveEnabled &&
-              onEnableMainnetLive && (
-                <button
-                  type="button"
-                  className="wt-btn-rose-sm"
-                  disabled={busy}
-                  data-testid="solana-live-trading-enable-btn"
-                  onClick={() => void onEnableMainnetLive()}
-                >
-                  {t("Enable Live")}
-                </button>
-              )}
-          </section>
-        )}
-      {/* 1. Approval & Spending Quotas */}
-      <section className="wt-wcard" aria-label={t("Spending limits")}>
-        <div className="wt-wcard-head">
-          <div className="wt-wcard-title">
-            <ShieldCheck size={15} aria-hidden="true" />
-            <h3>{t("Approval & Limits")}</h3>
+            <span className="f-pill f-mono">{t("Manual")}</span>
           </div>
-          {isPolicyCappedAuto ? (
+          <p className="wt-wmeta-note">
+            {t(
+              "Cold storage · Owner password required for every send · Blocked from bots.",
+            )}
+          </p>
+        </section>
+      ) : !isWatch ? (
+        <section className="wt-wcard" aria-label={t("Spending limits")}>
+          <div className="wt-wcard-head">
+            <div className="wt-wcard-title">
+              <ShieldCheck size={15} aria-hidden="true" />
+              <h3>
+                {isMining
+                  ? t("Mining Caps")
+                  : isAgent
+                    ? t("Bot Spend Caps")
+                    : t("Quick-Trade Caps")}
+              </h3>
+            </div>
             <span
               className="wt-exec-badge"
               aria-label={t("Automatic (Policy-Capped)")}
@@ -377,744 +322,698 @@ export function WalletLimitsTab({
             >
               <Zap size={13} aria-hidden="true" />
             </span>
-          ) : (
-            <span className="f-pill f-mono">{t("Manual")}</span>
-          )}
-        </div>
+          </div>
 
-        <div className="wt-form-stack">
-          <div className="wt-policy-grid">
-            {!vaultLocked && (
+          <div className="wt-form-stack">
+            <div className="wt-limits-pair">
               <label className="wt-field">
                 <span>
                   {isMining
                     ? t("Max per round (SOL)")
-                    : t("Max per trade (SOL)")}
+                    : isAgent
+                      ? t("Max per trade (SOL)")
+                      : t("1-click max (SOL)")}
                 </span>
                 <input
                   value={maxPerTxSol}
                   onChange={(e) => setMaxPerTxSol(e.target.value)}
                 />
               </label>
-            )}
-            <label className="wt-field">
-              <span>{t("Daily limit (SOL)")}</span>
-              <input
-                value={maxDailySol}
-                disabled={wallet.role === "watch"}
-                onChange={(e) => setMaxDailySol(e.target.value)}
-              />
-            </label>
-            <label className="wt-field">
-              <span>{t("Min SOL reserve floor")}</span>
-              <input
-                value={minReserveSol}
-                disabled={wallet.role === "watch"}
-                onChange={(e) => setMinReserveSol(e.target.value)}
-                placeholder="0.05"
-              />
-            </label>
-          </div>
-
-          {isMining && (
-            <div className="wt-toggle-list">
-              <label className="wt-toggle-row">
-                <span>{t("Auto-claim settled rewards")}</span>
+              <label className="wt-field">
+                <span>{t("Daily limit (SOL)")}</span>
                 <input
-                  type="checkbox"
-                  checked={autoClaim}
-                  onChange={(e) => setAutoClaim(e.target.checked)}
-                />
-              </label>
-              <label className="wt-toggle-row">
-                <span>{t("Auto-stake mined rewards")}</span>
-                <input
-                  type="checkbox"
-                  checked={autoStakeWensat}
-                  onChange={(e) => setAutoStakeWensat(e.target.checked)}
+                  value={maxDailySol}
+                  onChange={(e) => setMaxDailySol(e.target.value)}
                 />
               </label>
             </div>
-          )}
 
-          {!isMining && !vaultLocked && (
-            <>
+            {isMining && (
               <div className="wt-toggle-list">
-                {CAPABILITY_GROUPS.map((group) => {
-                  const enabled = group.ops.some((op) =>
-                    draft.operations.includes(op),
-                  );
-                  return (
-                    <label key={group.id} className="wt-toggle-row">
-                      <span className="wt-field-help-head">
-                        <span>{t(group.label)}</span>
-                        <span
-                          className="wt-help-icon"
-                          role="img"
-                          aria-label={t(group.hint)}
-                          data-tooltip={t(group.hint)}
-                        >
-                          <CircleHelp size={12} aria-hidden="true" />
-                        </span>
-                      </span>
-                      <input
-                        type="checkbox"
-                        checked={enabled}
-                        onChange={(e) => {
-                          const checked = e.target.checked;
-                          setDraft((prev) => ({
-                            ...prev,
-                            operations: checked
-                              ? Array.from(
-                                  new Set([...prev.operations, ...group.ops]),
-                                )
-                              : prev.operations.filter(
-                                  (op) =>
-                                    !(group.ops as readonly string[]).includes(
-                                      op,
-                                    ),
-                                ),
-                          }));
-                        }}
-                      />
-                    </label>
-                  );
-                })}
-              </div>
-
-              <details className="wt-wadv">
-                <summary>{t("Swap & rate guardrails")}</summary>
-                <div className="wt-form-stack wt-wadv-body">
-                  <div className="wt-policy-grid">
-                    <label className="wt-field">
-                      <span>{t("Daily USD cap")}</span>
-                      <input
-                        type="number"
-                        min={0}
-                        step="10"
-                        value={maxDailyUsd}
-                        onChange={(e) => setMaxDailyUsd(e.target.value)}
-                        placeholder="500"
-                      />
-                    </label>
-                    <label className="wt-field">
-                      <span>{t("Weekly USD cap")}</span>
-                      <input
-                        type="number"
-                        min={0}
-                        step="50"
-                        value={maxWeeklyUsd}
-                        onChange={(e) => setMaxWeeklyUsd(e.target.value)}
-                        placeholder="2500"
-                      />
-                    </label>
-                    <label className="wt-field">
-                      <span>{t("Daily spend cap (USD)")}</span>
-                      <input
-                        type="number"
-                        min={0}
-                        step="10"
-                        value={dailyLossUsd}
-                        onChange={(e) => setDailyLossUsd(e.target.value)}
-                        placeholder="250"
-                      />
-                    </label>
-                    <label className="wt-field">
-                      <span>{t("Max slippage (%)")}</span>
-                      <input
-                        type="number"
-                        min={0.01}
-                        max={50}
-                        step="0.1"
-                        value={slippagePct}
-                        onChange={(e) => setSlippagePct(e.target.value)}
-                      />
-                    </label>
-                    <label className="wt-field">
-                      <span>{t("Max tx / hour")}</span>
-                      <input
-                        type="number"
-                        min={0}
-                        step="1"
-                        value={maxTxHour}
-                        onChange={(e) => setMaxTxHour(e.target.value)}
-                        placeholder="20"
-                      />
-                    </label>
-                    <label className="wt-field">
-                      <span>{t("Max tx / day")}</span>
-                      <input
-                        type="number"
-                        min={0}
-                        step="1"
-                        value={maxTxDay}
-                        onChange={(e) => setMaxTxDay(e.target.value)}
-                        placeholder="100"
-                      />
-                    </label>
-                    <label className="wt-field">
-                      <span>{t("Min per tx (SOL)")}</span>
-                      <input
-                        value={minPerTxSol}
-                        onChange={(e) => setMinPerTxSol(e.target.value)}
-                        placeholder="0"
-                      />
-                    </label>
-                  </div>
-                  <div className="wt-toggle-list">
-                    <label className="wt-toggle-row">
-                      <span className="wt-field-help-head">
-                        <span>{t("Unverified tokens")}</span>
-                        <span
-                          className="wt-help-icon"
-                          role="img"
-                          aria-label={t(
-                            "OFF: verified tokens only · ON: allow swapping any Solana mint",
-                          )}
-                          data-tooltip={t(
-                            "OFF: verified tokens only · ON: allow swapping any Solana mint",
-                          )}
-                        >
-                          <CircleHelp size={12} aria-hidden="true" />
-                        </span>
-                      </span>
-                      <input
-                        type="checkbox"
-                        checked={allowAnySwapToken}
-                        onChange={(e) => setAllowAnySwapToken(e.target.checked)}
-                      />
-                    </label>
-                    <label className="wt-toggle-row">
-                      <span className="wt-field-help-head">
-                        <span>{t("Block freezable tokens")}</span>
-                        <span
-                          className="wt-help-icon"
-                          role="img"
-                          aria-label={t(
-                            "Blocks buying tokens whose creator can freeze your token account",
-                          )}
-                          data-tooltip={t(
-                            "Blocks buying tokens whose creator can freeze your token account",
-                          )}
-                        >
-                          <CircleHelp size={12} aria-hidden="true" />
-                        </span>
-                      </span>
-                      <input
-                        type="checkbox"
-                        checked={blockFreezeAuth}
-                        onChange={(e) => setBlockFreezeAuth(e.target.checked)}
-                      />
-                    </label>
-                    <label className="wt-toggle-row">
-                      <span className="wt-field-help-head">
-                        <span>{t("Bridge & private deposits")}</span>
-                        <span
-                          className="wt-help-icon"
-                          role="img"
-                          aria-label={t(
-                            "OFF: allowlisted addresses only · ON: permit ephemeral quoted bridge and private-send deposit addresses (owner step-up still required)",
-                          )}
-                          data-tooltip={t(
-                            "OFF: allowlisted addresses only · ON: permit ephemeral quoted bridge and private-send deposit addresses (owner step-up still required)",
-                          )}
-                        >
-                          <CircleHelp size={12} aria-hidden="true" />
-                        </span>
-                      </span>
-                      <input
-                        type="checkbox"
-                        checked={allowBridgeDeposits}
-                        onChange={(e) =>
-                          setAllowBridgeDeposits(e.target.checked)
-                        }
-                      />
-                    </label>
-                  </div>
-                  <label className="wt-field">
-                    <span>{t("Minimum Shield organic score (0-100)")}</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      step="5"
-                      value={minOrganicScore}
-                      onChange={(e) => setMinOrganicScore(e.target.value)}
-                      placeholder="0"
-                    />
-                  </label>
-                </div>
-              </details>
-
-              <details className="wt-wadv">
-                <summary>{t("Allowed recipients")}</summary>
-                <div className="wt-form-stack wt-wadv-body">
-                  <label className="wt-field">
-                    <span>{t("Allowed recipients")}</span>
-                    <textarea
-                      rows={2}
-                      value={destText}
-                      onChange={(e) => setDestText(e.target.value)}
-                      placeholder={t("Paste @wallet:handle or Solana address")}
-                    />
-                  </label>
-                  {otherWallets.length > 0 && (
-                    <div className="wt-preset-chips">
-                      {otherWallets.map((w) => {
-                        const token = w.handle || w.publicKey;
-                        return (
-                          <button
-                            key={w.id}
-                            type="button"
-                            onClick={() =>
-                              setDestText((prev) =>
-                                prev.includes(token) ||
-                                prev.includes(w.publicKey)
-                                  ? prev
-                                  : [prev, token].filter(Boolean).join("\n"),
-                              )
-                            }
-                          >
-                            {`+ ${w.handle || w.name}`}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              </details>
-            </>
-          )}
-
-          <div className="wt-wcard-foot">
-            <span
-              className="wt-help-icon"
-              role="img"
-              aria-label={t("Increasing limits asks for owner confirmation")}
-              data-tooltip={t("Increasing limits asks for owner confirmation")}
-            >
-              <CircleHelp size={14} aria-hidden="true" />
-            </span>
-            <button
-              type="button"
-              className="wt-btn-rose-sm"
-              disabled={busy || wallet.role === "watch"}
-              onClick={() => void handleSaveLimits()}
-            >
-              {t("Save limits")}
-            </button>
-          </div>
-        </div>
-      </section>
-
-      {/* 2. Auto-Sweep to Vault / Cold Address */}
-      {wallet.role !== "watch" && (
-        <section className="wt-wcard" aria-label={t("Auto-Sweep")}>
-          <div className="wt-wcard-head">
-            <div className="wt-wcard-title">
-              <ArrowRight size={15} aria-hidden="true" />
-              <h3>{t("Auto-Sweep to Vault")}</h3>
-              {wallet.policy.sweep?.enabled && (
-                <span className="f-pill is-ok">{t("Active")}</span>
-              )}
-            </div>
-            {wallet.policy.sweep?.enabled && onPlanSweep && (
-              <button
-                type="button"
-                className="wt-btn-soft"
-                disabled={busy}
-                onClick={() =>
-                  void onPlanSweep().then((p) => setSweepPreview(p))
-                }
-              >
-                {t("Preview sweep")}
-              </button>
-            )}
-          </div>
-
-          <div className="wt-form-stack">
-            <label className="wt-toggle-row">
-              <span>{t("Auto-sweep excess to Vault")}</span>
-              <input
-                type="checkbox"
-                checked={sweepEnabled}
-                onChange={(e) => setSweepEnabled(e.target.checked)}
-              />
-            </label>
-
-            {sweepEnabled && (
-              <>
-                <label className="wt-field">
-                  <span>{t("Sweep destination")}</span>
-                  <input
-                    value={sweepDest}
-                    onChange={(e) => setSweepDest(e.target.value)}
-                    placeholder={t("Choose a Vault wallet or paste address")}
-                  />
-                </label>
-
-                {otherWallets.length > 0 && (
-                  <div className="wt-preset-chips">
-                    {otherWallets.map((w) => (
-                      <button
-                        key={`sw-${w.id}`}
-                        type="button"
-                        aria-pressed={
-                          sweepDest === w.handle || sweepDest === w.publicKey
-                        }
-                        onClick={() => setSweepDest(w.handle)}
-                      >
-                        {w.custody === "hardware_standard"
-                          ? `${w.name} (${t("Hardware")})`
-                          : w.name}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                <div className="wt-policy-grid">
-                  <label className="wt-field">
-                    <span>{t("Sweep SOL when above")}</span>
-                    <input
-                      value={sweepTriggerSol}
-                      onChange={(e) => setSweepTriggerSol(e.target.value)}
-                      placeholder="2"
-                    />
-                  </label>
-                  <label className="wt-field">
-                    <span>{t("Keep SOL reserve")}</span>
-                    <input
-                      value={sweepReserveSol}
-                      onChange={(e) => setSweepReserveSol(e.target.value)}
-                      placeholder="0.1"
-                    />
-                  </label>
-                </div>
-
-                <div className="wt-field">
-                  <span>{t("Sweep percentage")}</span>
-                  <div className="wt-preset-chips">
-                    {[25, 50, 75, 100].map((pct) => (
-                      <button
-                        key={pct}
-                        type="button"
-                        aria-pressed={sweepPct === pct}
-                        onClick={() => setSweepPct(pct)}
-                      >
-                        {`${pct}%`}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
                 <label className="wt-toggle-row">
-                  <span>
-                    {t(
-                      "Also sweep earned SPL / Token-2022 tokens (WENSAT, cbBTC, USDC)",
-                    )}
-                  </span>
+                  <span>{t("Auto-claim settled rewards")}</span>
                   <input
                     type="checkbox"
-                    checked={sweepTokens}
-                    onChange={(e) => setSweepTokens(e.target.checked)}
+                    checked={autoClaim}
+                    onChange={(e) => setAutoClaim(e.target.checked)}
                   />
                 </label>
-              </>
-            )}
-
-            {sweepPreview && (
-              <div className="wt-review-box">
-                <div className="wt-review-kv">
-                  <span>{t("Destination")}</span>
-                  <strong>{sweepPreview.destinationLabel || "—"}</strong>
-                </div>
-                <div className="wt-review-kv">
-                  <span>{t("SOL to sweep")}</span>
-                  <strong className="f-mono">{`${sweepPreview.sweepSol} SOL`}</strong>
-                </div>
-                {sweepPreview.tokenSweeps &&
-                  sweepPreview.tokenSweeps.length > 0 && (
-                    <div className="wt-review-kv">
-                      <span>{t("Tokens to sweep")}</span>
-                      <span className="f-mono">
-                        {sweepPreview.tokenSweeps
-                          .map(
-                            (ts) =>
-                              `${ts.amountHuman} ${ts.symbol || ts.mint.slice(0, 4)}`,
-                          )
-                          .join(", ")}
+                <label className="wt-toggle-row">
+                  <span>{t("Auto-stake mined rewards")}</span>
+                  <input
+                    type="checkbox"
+                    checked={autoStakeWensat}
+                    onChange={(e) => setAutoStakeWensat(e.target.checked)}
+                  />
+                </label>
+                {mining?.cluster === "devnet" &&
+                  wallet.custody === "native_signer" && (
+                    <label className="wt-toggle-row">
+                      <span>
+                        {t("Passwordless mining schedules")}
+                        <small style={{ display: "block" }}>
+                          {t(
+                            "Devnet only. Start schedules within saved limits. Changing the policy stops future entries in these schedules.",
+                          )}
+                        </small>
                       </span>
-                    </div>
+                      <input
+                        type="checkbox"
+                        aria-label={t("Passwordless mining schedules")}
+                        checked={passwordless}
+                        disabled={
+                          busy ||
+                          (!passwordless &&
+                            (wallet.policy.approvalMode !== "bounded_auto" ||
+                              wallet.policy.frozen ||
+                              wallet.policy.draining ||
+                              wallet.policy.archived))
+                        }
+                        onChange={(e) =>
+                          void onSavePolicy({
+                            ...wallet.policy,
+                            mining: {
+                              ...mining,
+                              allowPasswordlessSessions: e.target.checked,
+                            },
+                          })
+                        }
+                      />
+                    </label>
                   )}
-                {!sweepPreview.eligible && sweepPreview.reason && (
-                  <span className="wt-wmeta-note">{sweepPreview.reason}</span>
-                )}
-                {sweepPreview.eligible && onPrepareSweep && (
-                  <button
-                    type="button"
-                    className="wt-btn-rose-sm"
-                    disabled={busy}
-                    onClick={() => void onPrepareSweep()}
-                  >
-                    {t("Prepare Sweep")}
-                  </button>
-                )}
               </div>
             )}
 
             <div className="wt-wcard-foot">
-              <span
-                className="wt-help-icon"
-                role="img"
-                aria-label={t("Destination changes require owner confirmation")}
-                data-tooltip={t(
-                  "Destination changes require owner confirmation",
-                )}
-              >
-                <CircleHelp size={14} aria-hidden="true" />
+              <span className="wt-wmeta-note">
+                {isAgent
+                  ? t("Swaps & orders only · Bots cannot withdraw")
+                  : isTrading
+                    ? t("Larger trades prompt password")
+                    : t("Applied to autonomous rounds")}
               </span>
               <button
                 type="button"
-                className="wt-btn-soft"
+                className="wt-btn-rose-sm"
                 disabled={busy}
-                onClick={handleSave}
+                onClick={() => void handleSaveLimits()}
               >
-                {t("Save")}
+                {t("Save limits")}
               </button>
             </div>
           </div>
         </section>
-      )}
+      ) : null}
 
-      {/* 3. Per-Wallet RPC Connection (consolidated cleanly under Permissions & Safety) */}
-      <WalletRpcTab
-        wallet={wallet}
-        defaultRpc={defaultRpc}
-        balance={balance}
-        busy={busy}
-        t={t}
-        onSaveRpc={onSaveRpc}
-        onResetToDefaultRpc={onResetToDefaultRpc}
-        onOpenGlobalRpc={onOpenGlobalRpc}
-        onTestConnection={onTestConnection}
-      />
+      {/* 2. Compact Controls & Drawers */}
+      <section
+        className="wt-wcard wt-wcontrols-card"
+        aria-label={t("Wallet Safety")}
+      >
+        <div className="wt-form-stack">
+          {/* Tasks & AI Automation (Trading / AI & Bots) */}
+          {(isTrading || isAgent) && onSaveConnections && (
+            <div className="wt-wdrawer-box">
+              <label className="wt-toggle-row">
+                <span>{t("Allow Tasks & Bots")}</span>
+                <input
+                  type="checkbox"
+                  checked={connDraft.allowTradeBots}
+                  onChange={(e) =>
+                    setConnDraft((prev) => ({
+                      ...prev,
+                      allowTradeBots: e.target.checked,
+                    }))
+                  }
+                />
+              </label>
 
-      {/* 4. Security, Backup & Lifecycle */}
-      <section className="wt-wcard" aria-label={t("Wallet Safety")}>
-        <div className="wt-wcard-head">
-          <div className="wt-wcard-title">
-            <LockKeyhole size={15} aria-hidden="true" />
-            <h3>{t("Security & Lifecycle")}</h3>
-          </div>
-        </div>
+              {(isAgent || connDraft.allowTradeBots || connDirty) && (
+                <div className="wt-form-stack wt-wadv-body">
+                  <label className="wt-toggle-row">
+                    <span>{t("Default wallet for AI agents")}</span>
+                    <input
+                      type="checkbox"
+                      checked={connDraft.defaultAgentWallet}
+                      onChange={(e) =>
+                        setConnDraft((prev) => ({
+                          ...prev,
+                          defaultAgentWallet: e.target.checked,
+                        }))
+                      }
+                    />
+                  </label>
 
-        {wallet.policy.draining && !wallet.policy.archived && (
-          <div className="wt-preflight-box" role="status">
-            <strong>{t("Draining")}</strong>
-            <p>
-              {t(
-                "New rounds paused while active claims and rent reclaim finish.",
-              )}
-            </p>
-            {preflight && (
-              <p className="wt-wmeta-note">
-                {(preflight.deleteBlockingReasons ?? []).length > 0
-                  ? preflight.deleteBlockingReasons.join(" · ")
-                  : t("Clear to archive or remove permanently.")}
-              </p>
-            )}
-            <div className="wt-wsafety-actions">
-              <button
-                type="button"
-                className="wt-btn-soft"
-                data-testid="wallet-resume-drain-btn"
-                disabled={busy}
-                onClick={() =>
-                  void onSavePolicy({ ...wallet.policy, draining: false })
-                }
-              >
-                <span>{t("Resume")}</span>
-              </button>
-              {onFetchRemovalPreflight && (
-                <button
-                  type="button"
-                  className="wt-btn-soft"
-                  disabled={busy || preflightLoading}
-                  onClick={() => void refreshPreflight()}
-                >
-                  {preflightLoading ? t("Checking…") : t("Check")}
-                </button>
+                  {agents.length > 0 && (
+                    <div className="wt-field">
+                      <span>{t("Assigned Agents")}</span>
+                      <div className="wt-preset-chips">
+                        {agents.map((ag) => {
+                          const on = connDraft.agentIds.includes(ag.id);
+                          return (
+                            <button
+                              key={ag.id}
+                              type="button"
+                              aria-pressed={on}
+                              onClick={() =>
+                                setConnDraft((prev) => ({
+                                  ...prev,
+                                  agentIds: on
+                                    ? prev.agentIds.filter((x) => x !== ag.id)
+                                    : [...prev.agentIds, ag.id],
+                                }))
+                              }
+                            >
+                              {ag.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {connDirty && (
+                    <div className="wt-wcard-foot">
+                      <span className="wt-wmeta-note">
+                        {t("Unsaved changes")}
+                      </span>
+                      <button
+                        type="button"
+                        className="wt-btn-soft"
+                        disabled={busy}
+                        onClick={() => void handleSaveAutomation()}
+                      >
+                        {t("Save")}
+                      </button>
+                    </div>
+                  )}
+                </div>
               )}
             </div>
-          </div>
-        )}
-
-        <div className="wt-wsafety-actions">
-          {wallet.custody === "native_signer" && (
-            <button
-              type="button"
-              className="wt-btn-soft"
-              title={t("Encrypted backup")}
-              disabled={busy}
-              onClick={onOpenBackup}
-            >
-              <Download size={13} aria-hidden="true" />
-              <span>{t("Backup")}</span>
-            </button>
           )}
 
-          {rawKeyExportAllowed &&
-            wallet.custody === "native_signer" &&
-            onOpenExportKey && (
-              <button
-                type="button"
-                className="wt-btn-soft"
-                title={t("Export Private Key")}
-                disabled={busy}
-                onClick={onOpenExportKey}
-              >
-                <KeyRound size={13} aria-hidden="true" />
-                <span>{t("Export")}</span>
-              </button>
-            )}
+          {/* Auto-Sweep to Vault (non-Vault, non-Watch) */}
+          {!isWatch && !isVault && (
+            <div className="wt-wdrawer-box">
+              <label className="wt-toggle-row">
+                <span>{t("Auto-sweep excess to Vault")}</span>
+                <input
+                  type="checkbox"
+                  checked={sweepEnabled}
+                  onChange={(e) => setSweepEnabled(e.target.checked)}
+                />
+              </label>
 
-          {!wallet.policy.archived && (
-            <button
-              type="button"
-              className={`wt-btn-soft${wallet.policy.frozen ? "" : " is-danger"}`}
-              title={t(
-                wallet.policy.frozen ? "Unfreeze wallet" : "Freeze wallet",
-              )}
-              disabled={busy}
-              onClick={() => void onToggleFreeze()}
-            >
-              <LockKeyhole size={13} aria-hidden="true" />
-              <span>{t(wallet.policy.frozen ? "Unfreeze" : "Freeze")}</span>
-            </button>
-          )}
+              {sweepEnabled && (
+                <div className="wt-form-stack wt-wadv-body">
+                  <label className="wt-field">
+                    <span>{t("Sweep destination")}</span>
+                    <input
+                      value={sweepDest}
+                      onChange={(e) => setSweepDest(e.target.value)}
+                      placeholder={t("Choose a Vault wallet or paste address")}
+                    />
+                  </label>
 
-          {wallet.role === "mining" &&
-            !wallet.policy.draining &&
-            !wallet.policy.archived &&
-            onDrainWallet && (
-              <button
-                type="button"
-                className="wt-btn-soft"
-                title={t("Retire / Drain")}
-                disabled={busy}
-                onClick={() =>
-                  void onDrainWallet(wallet).then((pf) => {
-                    if (pf) setPreflight(pf);
-                  })
-                }
-              >
-                <span>{t("Drain")}</span>
-              </button>
-            )}
-
-          {wallet.policy.archived && onUnarchiveWallet && (
-            <button
-              type="button"
-              className="wt-btn-soft"
-              title={t("Restore wallet")}
-              disabled={busy}
-              onClick={() => void onUnarchiveWallet(wallet)}
-            >
-              <span>{t("Restore")}</span>
-            </button>
-          )}
-
-          {!confirmRemove ? (
-            <button
-              type="button"
-              className="wt-btn-soft is-danger"
-              title={t("Remove wallet")}
-              disabled={busy}
-              onClick={() => {
-                setConfirmRemove(true);
-                setAckFundedDelete(false);
-                void refreshPreflight();
-              }}
-            >
-              <Trash2 size={13} aria-hidden="true" />
-              <span>{t("Remove")}</span>
-            </button>
-          ) : (
-            <div className="wt-preflight-box wt-wconfirm-stack">
-              {preflightLoading ? (
-                <p className="wt-wmeta-note">{t("Checking wallet status…")}</p>
-              ) : preflight ? (
-                <>
-                  {(preflight.deleteBlockingReasons ?? []).length > 0 ? (
-                    <ul className="wt-preflight-reasons">
-                      {(preflight.deleteBlockingReasons ?? []).map((reason) => (
-                        <li key={reason}>{reason}</li>
+                  {otherWallets.length > 0 && (
+                    <div className="wt-preset-chips">
+                      {otherWallets.map((w) => (
+                        <button
+                          key={w.id}
+                          type="button"
+                          aria-pressed={
+                            sweepDest === w.handle || sweepDest === w.publicKey
+                          }
+                          onClick={() => setSweepDest(w.handle || w.publicKey)}
+                        >
+                          {`${w.name}${w.role === "vault" ? " (Vault)" : ""}`}
+                        </button>
                       ))}
-                    </ul>
-                  ) : (
-                    <p className="wt-wmeta-note">
-                      {t("Clear to archive or remove permanently.")}
-                    </p>
+                    </div>
                   )}
-                  {preflight.canArchive && !preflight.canDelete && (
-                    <label className="wt-toggle-row">
-                      <span>
-                        {t(
-                          "Confirm permanent remove despite remaining SOL/token balance",
-                        )}
-                      </span>
+
+                  <div className="wt-limits-pair">
+                    <label className="wt-field">
+                      <span>{t("Trigger above (SOL)")}</span>
                       <input
-                        type="checkbox"
-                        checked={ackFundedDelete}
-                        onChange={(e) => setAckFundedDelete(e.target.checked)}
+                        value={sweepTriggerSol}
+                        onChange={(e) => setSweepTriggerSol(e.target.value)}
+                        placeholder="2"
                       />
                     </label>
-                  )}
-                </>
-              ) : null}
+                    <label className="wt-field">
+                      <span>{t("Keep in wallet (SOL)")}</span>
+                      <input
+                        value={sweepReserveSol}
+                        onChange={(e) => setSweepReserveSol(e.target.value)}
+                        placeholder="0.1"
+                      />
+                    </label>
+                  </div>
 
-              <div className="wt-wconfirm-inline">
-                {!wallet.policy.archived && onArchiveWallet && (
+                  <div className="wt-field">
+                    <span>{`${t("Sweep amount")}: ${sweepPct}%`}</span>
+                    <div className="wt-preset-chips">
+                      {[25, 50, 75, 100].map((pct) => (
+                        <button
+                          key={pct}
+                          type="button"
+                          aria-pressed={sweepPct === pct}
+                          onClick={() => setSweepPct(pct)}
+                        >
+                          {`${pct}%`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <label className="wt-toggle-row">
+                    <span>{t("Also sweep earned tokens (WENSAT / USDC)")}</span>
+                    <input
+                      type="checkbox"
+                      checked={sweepTokens}
+                      onChange={(e) => setSweepTokens(e.target.checked)}
+                    />
+                  </label>
+
+                  {sweepPreview && (
+                    <div className="wt-review-box">
+                      <div className="wt-review-kv">
+                        <span>{t("Eligible")}</span>
+                        <strong>
+                          {sweepPreview.eligible
+                            ? `${sweepPreview.sweepSol} SOL`
+                            : t("Below trigger")}
+                        </strong>
+                      </div>
+                      {sweepPreview.destinationLabel && (
+                        <div className="wt-review-kv">
+                          <span>{t("Destination")}</span>
+                          <strong>{sweepPreview.destinationLabel}</strong>
+                        </div>
+                      )}
+                      {sweepPreview.reason && (
+                        <span className="wt-wmeta-note">
+                          {sweepPreview.reason}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="wt-wcard-foot">
+                    <div className="wt-wcard-actions">
+                      {onPlanSweep && (
+                        <button
+                          type="button"
+                          className="wt-btn-soft"
+                          disabled={busy || !wallet.policy.sweep?.enabled}
+                          onClick={async () => {
+                            const plan = await onPlanSweep();
+                            if (plan) setSweepPreview(plan);
+                          }}
+                        >
+                          {t("Preview sweep")}
+                        </button>
+                      )}
+                      {onPrepareSweep && sweepPreview?.eligible && (
+                        <button
+                          type="button"
+                          className="wt-btn-rose-sm"
+                          disabled={busy}
+                          onClick={() => void onPrepareSweep()}
+                        >
+                          {t("Sweep now")}
+                        </button>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      className="wt-btn-soft"
+                      disabled={busy}
+                      onClick={() => void onSavePolicy(buildCleanPolicy())}
+                    >
+                      {t("Save")}
+                    </button>
+                  </div>
+                </div>
+              )}
+              {!sweepEnabled && sweepDirty && (
+                <div className="wt-wcard-foot wt-wadv-body">
+                  <span className="wt-wmeta-note">
+                    {t("Auto-sweep disabled")}
+                  </span>
                   <button
                     type="button"
                     className="wt-btn-soft"
-                    disabled={
-                      busy || (preflight ? !preflight.canArchive : false)
-                    }
-                    onClick={() => void onArchiveWallet(wallet)}
+                    disabled={busy}
+                    onClick={() => void onSavePolicy(buildCleanPolicy())}
                   >
-                    {t("Archive wallet")}
+                    {t("Save")}
                   </button>
-                )}
-                <button
-                  type="button"
-                  className="wt-btn-rose-sm"
-                  disabled={
-                    busy ||
-                    preflightLoading ||
-                    (preflight
-                      ? !preflight.canDelete &&
-                        !(preflight.canArchive && ackFundedDelete)
-                      : false)
-                  }
-                  onClick={() => void onDeleteWallet(ackFundedDelete)}
-                >
-                  {t("Confirm remove")}
-                </button>
-                <button
-                  type="button"
-                  className="wt-btn-soft"
-                  disabled={busy}
-                  onClick={() => {
-                    setConfirmRemove(false);
-                    setAckFundedDelete(false);
-                  }}
-                >
-                  {t("Cancel")}
-                </button>
-              </div>
+                </div>
+              )}
             </div>
           )}
+
+          {/* Optional Recipient Allowlist — Vault Cold Storage ONLY */}
+          {isVault && (
+            <details className="wt-wadv">
+              <summary className="wt-wadv-summary">
+                <span className="wt-wadv-title">
+                  <ChevronRight
+                    size={13}
+                    className="wt-wadv-chev"
+                    aria-hidden="true"
+                  />
+                  <span>{t("Recipient Allowlist")}</span>
+                </span>
+                <span className="wt-wadv-meta">
+                  {allowlistCount > 0 ? `${allowlistCount}` : t("Open")}
+                </span>
+              </summary>
+              <div className="wt-form-stack wt-wadv-body">
+                <label className="wt-field">
+                  <span className="wt-field-help-head">
+                    <span>{t("Allowed recipients")}</span>
+                    <span
+                      className="wt-help-icon"
+                      role="img"
+                      aria-label={t(
+                        "Optional: leave empty to allow owner-confirmed sends to any address, or list addresses to restrict Vault withdrawals.",
+                      )}
+                      data-tooltip={t(
+                        "Optional: leave empty to allow owner-confirmed sends to any address, or list addresses to restrict Vault withdrawals.",
+                      )}
+                    >
+                      <CircleHelp size={12} aria-hidden="true" />
+                    </span>
+                  </span>
+                  <textarea
+                    rows={2}
+                    value={destText}
+                    onChange={(e) => setDestText(e.target.value)}
+                    placeholder={t("Paste @wallet:handle or Solana address")}
+                  />
+                </label>
+                {otherWallets.length > 0 && (
+                  <div className="wt-preset-chips">
+                    {otherWallets.map((w) => {
+                      const token = w.handle || w.publicKey;
+                      return (
+                        <button
+                          key={w.id}
+                          type="button"
+                          onClick={() =>
+                            setDestText((prev) =>
+                              prev.includes(token) || prev.includes(w.publicKey)
+                                ? prev
+                                : [prev, token].filter(Boolean).join("\n"),
+                            )
+                          }
+                        >
+                          {`+ ${w.handle || w.name}`}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+                <div className="wt-wcard-foot">
+                  <span />
+                  <button
+                    type="button"
+                    className="wt-btn-soft"
+                    disabled={busy}
+                    onClick={() => void onSavePolicy(buildCleanPolicy())}
+                  >
+                    {t("Save")}
+                  </button>
+                </div>
+              </div>
+            </details>
+          )}
+
+          {/* RPC Endpoint (collapsed by default) */}
+          <details className="wt-wadv">
+            <summary className="wt-wadv-summary">
+              <span className="wt-wadv-title">
+                <ChevronRight
+                  size={13}
+                  className="wt-wadv-chev"
+                  aria-hidden="true"
+                />
+                <span>{t("RPC Endpoint")}</span>
+              </span>
+              <span className="wt-wadv-meta f-mono">{rpcSummaryText}</span>
+            </summary>
+            <div className="wt-wadv-body">
+              <WalletRpcTab
+                compact
+                wallet={wallet}
+                defaultRpc={defaultRpc}
+                balance={balance}
+                busy={busy}
+                t={t}
+                onSaveRpc={onSaveRpc}
+                onResetToDefaultRpc={onResetToDefaultRpc}
+                onOpenGlobalRpc={onOpenGlobalRpc}
+                onTestConnection={onTestConnection}
+              />
+            </div>
+          </details>
+
+          {/* Manage Wallet (Drain / Archive / Remove — open automatically when draining or archived) */}
+          <details
+            className="wt-wadv"
+            open={
+              wallet.policy.draining ||
+              wallet.policy.archived ||
+              confirmRemove ||
+              undefined
+            }
+          >
+            <summary className="wt-wadv-summary">
+              <span className="wt-wadv-title">
+                <ChevronRight
+                  size={13}
+                  className="wt-wadv-chev"
+                  aria-hidden="true"
+                />
+                <span>{t("Manage Wallet")}</span>
+              </span>
+              {wallet.policy.draining ? (
+                <span className="f-pill is-warn">{t("Draining")}</span>
+              ) : wallet.policy.archived ? (
+                <span className="f-pill">{t("Archived")}</span>
+              ) : null}
+            </summary>
+
+            <div className="wt-form-stack wt-wadv-body">
+              {wallet.policy.draining && !wallet.policy.archived && (
+                <div className="wt-preflight-box" role="status">
+                  <strong>{t("Draining")}</strong>
+                  <p>
+                    {t(
+                      "New rounds paused while active claims and rent reclaim finish.",
+                    )}
+                  </p>
+                  {preflight && (
+                    <p className="wt-wmeta-note">
+                      {(preflight.deleteBlockingReasons ?? []).length > 0
+                        ? preflight.deleteBlockingReasons.join(" · ")
+                        : t(
+                            "Before permanent removal, confirm you can restore this wallet from your backup.",
+                          )}
+                    </p>
+                  )}
+                  <div className="wt-wsafety-actions">
+                    <button
+                      type="button"
+                      className="wt-btn-soft"
+                      data-testid="wallet-resume-drain-btn"
+                      disabled={busy}
+                      onClick={() =>
+                        void onSavePolicy({ ...wallet.policy, draining: false })
+                      }
+                    >
+                      <span>{t("Resume")}</span>
+                    </button>
+                    {onFetchRemovalPreflight && (
+                      <button
+                        type="button"
+                        className="wt-btn-soft"
+                        disabled={busy || preflightLoading}
+                        onClick={() => void refreshPreflight()}
+                      >
+                        {preflightLoading ? t("Checking…") : t("Check")}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div className="wt-wsafety-actions">
+                {wallet.role === "mining" &&
+                  !wallet.policy.draining &&
+                  !wallet.policy.archived &&
+                  onDrainWallet && (
+                    <button
+                      type="button"
+                      className="wt-btn-soft"
+                      title={t("Retire / Drain")}
+                      disabled={busy}
+                      onClick={() =>
+                        void onDrainWallet(wallet).then((pf) => {
+                          if (pf?.walletId === wallet.id) setPreflight(pf);
+                        })
+                      }
+                    >
+                      <span>{t("Drain")}</span>
+                    </button>
+                  )}
+
+                {wallet.policy.archived && onUnarchiveWallet && (
+                  <button
+                    type="button"
+                    className="wt-btn-soft"
+                    title={t("Restore wallet")}
+                    disabled={busy}
+                    onClick={() => void onUnarchiveWallet(wallet)}
+                  >
+                    <span>{t("Restore")}</span>
+                  </button>
+                )}
+
+                {!confirmRemove ? (
+                  <button
+                    type="button"
+                    className="wt-btn-soft is-danger"
+                    title={t("Remove wallet")}
+                    disabled={busy}
+                    onClick={() => {
+                      setConfirmRemove(true);
+                      setAckFundedDelete(false);
+                      setBackupConfirmed(false);
+                      void refreshPreflight();
+                    }}
+                  >
+                    <Trash2 size={13} aria-hidden="true" />
+                    <span>{t("Remove")}</span>
+                  </button>
+                ) : (
+                  <div className="wt-preflight-box wt-wconfirm-stack">
+                    {preflightLoading ? (
+                      <p className="wt-wmeta-note">
+                        {t("Checking wallet status…")}
+                      </p>
+                    ) : preflight ? (
+                      <>
+                        {(preflight.deleteBlockingReasons ?? []).length > 0 ? (
+                          <ul className="wt-preflight-reasons">
+                            {(preflight.deleteBlockingReasons ?? []).map(
+                              (reason) => (
+                                <li key={reason}>{reason}</li>
+                              ),
+                            )}
+                          </ul>
+                        ) : null}
+                        {wallet.custody === "native_signer" &&
+                          preflight.balanceVerified &&
+                          (preflight.recoveryExported &&
+                          preflight.removalDigest ? (
+                            <label className="wt-toggle-row">
+                              <span>
+                                {t("I can restore this wallet from my backup")}
+                              </span>
+                              <input
+                                type="checkbox"
+                                checked={backupConfirmed}
+                                onChange={(e) =>
+                                  setBackupConfirmed(e.target.checked)
+                                }
+                              />
+                            </label>
+                          ) : (
+                            <button
+                              type="button"
+                              className="wt-btn-soft-sm"
+                              onClick={onOpenBackup}
+                            >
+                              {t("Export encrypted backup")}
+                            </button>
+                          ))}
+                        {preflight.balanceVerified &&
+                          preflight.removalDigest &&
+                          preflight.canArchive &&
+                          !preflight.canDelete && (
+                            <label className="wt-toggle-row">
+                              <span>
+                                {t(
+                                  "Confirm permanent remove despite remaining SOL/token balance",
+                                )}
+                              </span>
+                              <input
+                                type="checkbox"
+                                checked={ackFundedDelete}
+                                onChange={(e) =>
+                                  setAckFundedDelete(e.target.checked)
+                                }
+                              />
+                            </label>
+                          )}
+                      </>
+                    ) : null}
+
+                    <div className="wt-wconfirm-inline">
+                      {!wallet.policy.archived && onArchiveWallet && (
+                        <button
+                          type="button"
+                          className="wt-btn-soft"
+                          disabled={
+                            busy || (preflight ? !preflight.canArchive : false)
+                          }
+                          onClick={() => void onArchiveWallet(wallet)}
+                        >
+                          {t("Archive wallet")}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="wt-btn-rose-sm"
+                        disabled={
+                          busy ||
+                          preflightLoading ||
+                          !canRemoveWallet(wallet, preflight, {
+                            backupConfirmed,
+                            ackFundedDelete,
+                          })
+                        }
+                        onClick={() =>
+                          void onDeleteWallet(
+                            ackFundedDelete,
+                            preflight?.removalDigest,
+                          )
+                        }
+                      >
+                        {t("Confirm remove")}
+                      </button>
+                      <button
+                        type="button"
+                        className="wt-btn-soft"
+                        disabled={busy}
+                        onClick={() => {
+                          setConfirmRemove(false);
+                          setAckFundedDelete(false);
+                          setBackupConfirmed(false);
+                        }}
+                      >
+                        {t("Cancel")}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </details>
         </div>
       </section>
     </div>

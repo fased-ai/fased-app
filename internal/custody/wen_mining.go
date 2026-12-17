@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
 )
@@ -185,6 +186,9 @@ func normalizeMiningOps(ops []string) []string {
 	return out
 }
 
+// MiningFeeEstimateLamports is the signer reservation estimate for mining transactions.
+const MiningFeeEstimateLamports uint64 = 10_000
+
 // MiningPolicy bounds WEN mining authority on RoleMining wallets.
 // Devnet uses the pinned WEN mining program/ledger by default; Mainnet stays strictly
 // gated behind signed manifest verification + live BPF ELF check + AllowMainnet owner step-up.
@@ -197,6 +201,7 @@ type MiningPolicy struct {
 	MaxDailySOLLamports       uint64   `json:"maxDailySolLamports,string"`
 	AllowedStrategies         []string `json:"allowedStrategies"`
 	AutoClaim                 bool     `json:"autoClaim"`
+	AllowPasswordlessSessions bool     `json:"allowPasswordlessSessions,omitempty"`
 	AutoStakeWensat           bool     `json:"autoStakeWensat,omitempty"`
 	AllowFallbackCrank        bool     `json:"allowFallbackCrank,omitempty"`
 	AllowSelfKeeper           bool     `json:"allowSelfKeeper,omitempty"`
@@ -340,6 +345,39 @@ func isMiningClaimOp(op string) bool {
 	}
 }
 
+// bindMiningNetwork prepares pins and limits only. It never adds operations,
+// connections or automatic approvals to a baseline, restored or derived key.
+func bindMiningNetwork(p WalletPolicy, cluster string) WalletPolicy {
+	if p.Role != RoleMining || p.Mining != nil || (cluster != "devnet" && cluster != "mainnet-beta") {
+		return p
+	}
+	p.Mining = NormalizeMiningPolicy(&MiningPolicy{
+		Cluster: cluster, MaxSOLPerRoundLamport: p.SOLCap.MaxPerTxRaw, MaxDailySOLLamports: p.SOLCap.MaxDailyRaw,
+	})
+	p.PolicyHash = ComputePolicyHash(p)
+	return p
+}
+
+// MiningConfigured reports configuration for the UI, never signer authorization.
+func (w WalletPublic) MiningConfigured() bool {
+	m := w.Policy.Mining
+	if w.Role != RoleMining || w.Custody != CustodyNativeSigner || !w.RPC.Configured || !supportedMiningRPC(w.RPC) || m == nil ||
+		w.Policy.Frozen || w.Policy.Draining || w.Policy.Archived || w.RPC.Cluster != m.Cluster ||
+		m.MaxSOLPerRoundLamport == 0 || m.MaxDailySOLLamports == 0 || !slices.Contains(w.Policy.Operations, MiningOpCommit) {
+		return false
+	}
+	return m.Cluster == "devnet" || (m.Cluster == "mainnet-beta" && m.AllowMainnet &&
+		m.ProgramID != "" && m.LedgerID != "" && m.ExpectedELFSHA256 != "")
+}
+
+func dormantMainnetPolicy(m *MiningPolicy) bool {
+	return m != nil && m.Cluster == "mainnet-beta" && !m.AllowMainnet &&
+		!m.AllowPasswordlessSessions && !m.AutoClaim && !m.AutoStakeWensat &&
+		!m.AllowFallbackCrank && !m.AllowSelfKeeper && m.MaxDailyKeeperGasLamports == 0 &&
+		m.ProgramID == "" && m.LedgerID == "" && m.ExpectedELFSHA256 == "" &&
+		len(m.AllowedStrategies) == 0 && m.MaxSOLPerRoundLamport <= m.MaxDailySOLLamports
+}
+
 func NormalizeMiningPolicy(m *MiningPolicy) *MiningPolicy {
 	if m == nil {
 		return nil
@@ -442,6 +480,9 @@ func ValidateMiningPolicyWithManifest(m *MiningPolicy, manifest *onchain.WENMini
 	if _, err := hex.DecodeString(norm.ExpectedELFSHA256); err != nil {
 		return errors.New("WEN mining expectedElfSha256 must be valid lowercase hex")
 	}
+	if norm.AllowPasswordlessSessions && (norm.Cluster != "devnet" || norm.MaxSOLPerRoundLamport == 0 || norm.MaxDailySOLLamports == 0) {
+		return fmt.Errorf("%w: passwordless sessions require Devnet and positive round and daily limits", ErrPolicyDenied)
+	}
 	if norm.MaxDailySOLLamports > 0 && norm.MaxSOLPerRoundLamport > norm.MaxDailySOLLamports {
 		return errors.New("maxSolPerRoundLamports cannot exceed maxDailySolLamports")
 	}
@@ -468,6 +509,9 @@ func IsMiningPolicyTighterOrEqual(prev, next *MiningPolicy) bool {
 		return false
 	}
 	if !p.AllowMainnet && n.AllowMainnet {
+		return false
+	}
+	if !p.AllowPasswordlessSessions && n.AllowPasswordlessSessions {
 		return false
 	}
 	if !p.AutoClaim && n.AutoClaim {
@@ -571,7 +615,7 @@ func allowMiningAutonomousExecution(w WalletPublic, rev WalletReview, actor stri
 	if !isMiningOperation(rev.Operation) || !rev.IsBotOrAuto {
 		return false
 	}
-	if rev.ConnectionsHash == "" || rev.ConnectionsHash != ComputeConnectionsHash(w.Connections) {
+	if !rev.matchesWallet(w) {
 		return false
 	}
 	normM := NormalizeMiningPolicy(w.Policy.Mining)
@@ -582,7 +626,7 @@ func allowMiningAutonomousExecution(w WalletPublic, rev WalletReview, actor stri
 		return false
 	}
 	actorClean := strings.TrimSpace(actor)
-	if actorClean != "mining-engine" && !strings.HasPrefix(actorClean, "task:") {
+	if actorClean != "mining-engine" && (!strings.HasPrefix(actorClean, "task:") || strings.TrimSpace(strings.TrimPrefix(actorClean, "task:")) == "") {
 		return false
 	}
 	// Reveal transfers 0 SOL and prevents irreversible 10% unrevealed forfeiture,
@@ -619,7 +663,7 @@ func allowMiningAutonomousExecution(w WalletPublic, rev WalletReview, actor stri
 	if w.Policy.AutoApproveMaxUSD <= 0 || rev.EstimatedUSD <= 0 || rev.EstimatedUSD > w.Policy.AutoApproveMaxUSD {
 		return false
 	}
-	if normM.MaxSOLPerRoundLamport > 0 && rev.AmountRaw > normM.MaxSOLPerRoundLamport {
+	if normM.MaxSOLPerRoundLamport == 0 || normM.MaxDailySOLLamports == 0 || rev.AmountRaw > normM.MaxSOLPerRoundLamport {
 		return false
 	}
 	return true
@@ -640,7 +684,7 @@ func (s *Service) AllowAutoSweepExecution(ctx context.Context, w WalletPublic, r
 	if rev.Operation != "solana.nativeTransfer" && (rev.Operation != "solana.splTransferChecked" || !w.Policy.Sweep.SweepTokens) {
 		return false
 	}
-	if rev.ConnectionsHash == "" || rev.ConnectionsHash != ComputeConnectionsHash(w.Connections) {
+	if !rev.matchesWallet(w) {
 		return false
 	}
 	rawDest := strings.TrimSpace(w.Policy.Sweep.Destination)
@@ -822,7 +866,7 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 	if cluster != mPol.Cluster {
 		return out, fmt.Errorf("%w: cluster %q does not match pinned wallet mining cluster %q", ErrPolicyDenied, cluster, mPol.Cluster)
 	}
-	if w.RPC.Cluster != "" && w.RPC.Cluster != "custom" && w.RPC.Cluster != cluster {
+	if !w.RPC.Configured || !supportedMiningRPC(w.RPC) || w.RPC.Cluster != cluster {
 		return out, fmt.Errorf("%w: wallet pinned RPC cluster %q does not match mining cluster %q", ErrPolicyDenied, w.RPC.Cluster, cluster)
 	}
 	if cluster == "mainnet-beta" {
@@ -870,7 +914,7 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 		out.FcodAmountAtoms = m.FcodAmountAtoms
 		out.FcodMinOutAtoms = minOut
 		out.CreateATA = true
-		out.EstFeeLamports = 10_000
+		out.EstFeeLamports = MiningFeeEstimateLamports
 		out.EstimatedUSD = (float64(out.EstFeeLamports) / 1e9) * solPriceUSD
 		out.DestAddr = pdas.VaultState
 		out.Programs = []string{SolanaComputeBudget, SolanaSystemProgram, SolanaTokenProgram, SolanaATAProgram, fcodProg}
@@ -971,7 +1015,7 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 	out.ReclaimAction = strings.ToLower(strings.TrimSpace(m.ReclaimAction))
 	out.ReclaimPages = slices.Clone(m.ReclaimPages)
 	out.ReclaimRentPayer = strings.TrimSpace(m.ReclaimRentPayer)
-	out.EstFeeLamports = 10_000
+	out.EstFeeLamports = MiningFeeEstimateLamports
 	out.Programs = []string{SolanaComputeBudget, SolanaSystemProgram, progID}
 
 	requireTokenProgram := func(needATA bool) error {
@@ -1886,9 +1930,10 @@ func (s *Service) SetVerifiedMiningManifest(ctx context.Context, rawEnvelope []b
 	if s.closed || s.db == nil {
 		return onchain.WENMiningVerifiedManifest{}, errors.New("custody store closed")
 	}
+	// Expiration or key retirement must never reset the persisted high-water mark.
 	var minSeq uint64
-	if cur, err := s.getVerifiedMiningManifestLocked(ctx); err == nil && cur != nil {
-		minSeq = cur.SequenceNum
+	if err := s.db.QueryRowContext(ctx, `SELECT wen_mining_manifest_seq FROM signer_meta WHERE id=1`).Scan(&minSeq); err != nil {
+		return onchain.WENMiningVerifiedManifest{}, err
 	}
 	nowUnix := s.now().UTC().Unix()
 	vm, err := onchain.VerifyWENMiningManifest(rawEnvelope, onchain.WENMiningManifestVerifyOptions{
@@ -1898,6 +1943,13 @@ func (s *Service) SetVerifiedMiningManifest(ctx context.Context, rawEnvelope []b
 	})
 	if err != nil {
 		return onchain.WENMiningVerifiedManifest{}, fmt.Errorf("%w: manifest verification rejected: %v", ErrPolicyDenied, err)
+	}
+	if minSeq > 0 && vm.SequenceNum == minSeq {
+		current, err := s.getVerifiedMiningManifestLocked(ctx)
+		if err != nil || current == nil || current.PayloadSHA256 != vm.PayloadSHA256 {
+			return onchain.WENMiningVerifiedManifest{}, fmt.Errorf("%w: manifest sequence already used", ErrPolicyDenied)
+		}
+		return *current, nil
 	}
 	if _, err := s.db.ExecContext(
 		ctx,
@@ -1927,11 +1979,9 @@ type bpfVerifiedRecord struct {
 }
 
 func bpfVerifiedCacheKey(pol *MiningPolicy, cl onchain.WENMiningManifestCluster) string {
-	fcodKey := ""
-	if cl.FcodStaking != nil && strings.TrimSpace(cl.FcodStaking.ProgramID) != "" {
-		fcodKey = ":" + strings.TrimSpace(cl.FcodStaking.ProgramID) + ":" + strings.ToLower(strings.TrimSpace(cl.FcodStaking.ExpectedELFSHA256))
-	}
-	return fmt.Sprintf("%s:%s:%s%s", pol.Cluster, pol.ProgramID, strings.ToLower(strings.TrimSpace(cl.ExpectedELFSHA256)), fcodKey)
+	// Bind cached proofs to all signed identity, authority and deployment pins.
+	payload, _ := json.Marshal(cl)
+	return fmt.Sprintf("%s:%s:%x", pol.Cluster, pol.ProgramID, sha256.Sum256(payload))
 }
 
 func bpfRecordMatchesBinding(rec bpfVerifiedRecord, rpcURL string, pol *MiningPolicy, cl onchain.WENMiningManifestCluster) bool {
@@ -1960,6 +2010,44 @@ func (s *Service) isBPFVerifiedFresh(rpcURL string, pol *MiningPolicy, cl onchai
 	return nowSec >= rec.verifiedAt && nowSec-rec.verifiedAt < ttl
 }
 
+// VerifyMiningWallet returns a read-only proof for this wallet and manifest.
+// Never expose a wallet's provider URL or implicitly change any permission.
+func (s *Service) VerifyMiningWallet(ctx context.Context, walletID, digest string) bool {
+	s.mu.Lock()
+	if s.closed || s.db == nil || !s.isMainnetCustodyAllowedLocked() || walletID == "" || digest == "" {
+		s.mu.Unlock()
+		return false
+	}
+	vm, err := s.getVerifiedMiningManifestLocked(ctx)
+	if err != nil || vm == nil || vm.PayloadSHA256 != digest || !vm.Compatible {
+		s.mu.Unlock()
+		return false
+	}
+	w, err := s.getWalletLocked(ctx, walletID)
+	pol := NormalizeMiningPolicy(w.Policy.Mining)
+	cl := vm.Payload.Clusters["mainnet-beta"]
+	if err != nil || w.Role != RoleMining || w.Custody != CustodyNativeSigner || w.Policy.Archived || w.Policy.Frozen || pol == nil || pol.Cluster != "mainnet-beta" || cl.GenesisHash != SolanaMainnetGenesis || ValidateMiningPolicyWithManifest(pol, vm) != nil {
+		s.mu.Unlock()
+		return false
+	}
+	rpc, err := s.unsealRPCLocked(ctx, walletID)
+	s.mu.Unlock()
+	if err != nil || s.ensureMiningProgramVerified(ctx, rpc.PrimaryURL, pol, cl) != nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.db == nil || !s.isMainnetCustodyAllowedLocked() {
+		return false
+	}
+	cur, err := s.getWalletLocked(ctx, walletID)
+	if err != nil || cur.Policy.PolicyHash != w.Policy.PolicyHash || cur.RPC.Version != w.RPC.Version {
+		return false
+	}
+	fresh, err := s.getVerifiedMiningManifestLocked(ctx)
+	return err == nil && fresh != nil && fresh.PayloadSHA256 == digest
+}
+
 // ensureMiningProgramVerified is the signing hot-path verifier: it coalesces concurrent
 // verifications via singleflight, honors cached TTLs (300s upgradeable, 24h immutable),
 // re-checks only the 45-byte ProgramData header (lastDeployedSlot + upgradeAuthority) on
@@ -1973,7 +2061,7 @@ func (s *Service) ensureMiningProgramVerified(ctx context.Context, rpcURL string
 		return errors.New("wallet RPC URL required for live BPF verification")
 	}
 	cacheKey := bpfVerifiedCacheKey(pol, cl)
-	_, err := s.bpfVerifyFlight.Do(cacheKey, func() (struct{}, error) {
+	_, err := s.bpfVerifyFlight.Do(fmt.Sprintf("%s:%x", cacheKey, sha256.Sum256([]byte(strings.TrimSpace(rpcURL)))), func() (struct{}, error) {
 		nowSec := s.now().UTC().Unix()
 		if s.isBPFVerifiedFresh(rpcURL, pol, cl, nowSec) {
 			return struct{}{}, nil
@@ -2322,9 +2410,29 @@ func (s *Service) readAccountsSlicedViaCreds(ctx context.Context, clean []string
 			Lamports: make([]uint64, len(clean)),
 		}, nil
 	}
-	accts, owners, lamps, _, ctxSlot, err := fetchMultipleAccountsSlicedWithSlotExecRPC(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, clean, offset, length)
-	if err != nil && !isRateLimitError(err) && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
+	// Only use the independently pinned origin from the sealed wallet configuration.
+	// Reserve time for it even when the primary accepts a connection and stalls.
+	if err := ctx.Err(); err != nil {
+		return WalletAccountsRPCResult{}, err
+	}
+	backupHost := sanitizedRPCHostOnly(rpcCreds.FallbackURL)
+	hasBackup := backupHost != "rpc" && backupHost != sanitizedRPCHostOnly(rpcCreds.PrimaryURL)
+	primaryCtx := ctx
+	if hasBackup {
+		budget := 2 * time.Second
+		if deadline, ok := ctx.Deadline(); ok {
+			budget = min(budget, time.Until(deadline)/2)
+		}
+		var cancel context.CancelFunc
+		primaryCtx, cancel = context.WithTimeout(ctx, budget)
+		defer cancel()
+	}
+	accts, owners, lamps, _, ctxSlot, err := fetchMultipleAccountsSlicedWithSlotExecRPC(primaryCtx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, clean, offset, length)
+	if err != nil && hasBackup && ctx.Err() == nil {
+		// This includes a primary host cooldown. Both reads share the original
+		// per-call credit ceiling and each attempt must pass its own quota gate.
 		accts, owners, lamps, _, ctxSlot, err = fetchMultipleAccountsSlicedWithSlotExecRPC(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, clean, offset, length)
+		host = backupHost
 	}
 	if err != nil {
 		return WalletAccountsRPCResult{}, err
@@ -2460,7 +2568,8 @@ func ParseSolanaTxBalanceDeltas(rawResult json.RawMessage, ownerPubkey string) (
 	var txRes struct {
 		Slot        uint64 `json:"slot"`
 		Transaction struct {
-			Message struct {
+			Signatures []string `json:"signatures"`
+			Message    struct {
 				AccountKeys []json.RawMessage `json:"accountKeys"`
 			} `json:"message"`
 		} `json:"transaction"`
@@ -2488,7 +2597,15 @@ func ParseSolanaTxBalanceDeltas(rawResult json.RawMessage, ownerPubkey string) (
 	if trimmedErr := strings.TrimSpace(string(txRes.Meta.Err)); trimmedErr != "" && trimmedErr != "null" {
 		out.Err = trimmedErr
 	}
-	for i, rawKey := range txRes.Transaction.Message.AccountKeys {
+	if sigs := txRes.Transaction.Signatures; len(sigs) == 1 && string(txRes.Meta.Err) == "null" {
+		out.Signature = sigs[0]
+	}
+	keys := txRes.Transaction.Message.AccountKeys
+	preBalances, postBalances := txRes.Meta.PreBalances, txRes.Meta.PostBalances
+	var source string
+	var debit uint64
+	changed := 0
+	for i, rawKey := range keys {
 		var pub string
 		if json.Unmarshal(rawKey, &pub) != nil {
 			var obj struct {
@@ -2497,15 +2614,26 @@ func ParseSolanaTxBalanceDeltas(rawResult json.RawMessage, ownerPubkey string) (
 			_ = json.Unmarshal(rawKey, &obj)
 			pub = obj.Pubkey
 		}
-		if strings.TrimSpace(pub) == owner && i < len(txRes.Meta.PreBalances) && i < len(txRes.Meta.PostBalances) {
-			pre := txRes.Meta.PreBalances[i]
-			post := txRes.Meta.PostBalances[i]
+		if i >= len(preBalances) || i >= len(postBalances) {
+			continue
+		}
+		if i > 0 && preBalances[i] != postBalances[i] {
+			changed++
+			if preBalances[i] > postBalances[i] {
+				source, debit = pub, preBalances[i]-postBalances[i]
+			}
+		}
+		if owner != "" && strings.TrimSpace(pub) == owner {
+			out.OwnerFeePayer = i == 0
+			pre, post := preBalances[i], postBalances[i]
+			if post >= pre && post-pre > math.MaxInt64 || pre > post && pre-post > math.MaxInt64 {
+				return TxBalanceDeltas{}, errors.New("wallet balance delta out of range")
+			}
 			if post >= pre {
 				out.SolDeltaLamports = int64(post - pre)
 			} else {
 				out.SolDeltaLamports = -int64(pre - post)
 			}
-			break
 		}
 	}
 	parseU64 := func(s string) int64 {
@@ -2530,13 +2658,21 @@ func ParseSolanaTxBalanceDeltas(rawResult json.RawMessage, ownerPubkey string) (
 		if strings.TrimSpace(tb.Owner) == owner && strings.TrimSpace(tb.Mint) != "" {
 			out.TokenDeltasByMint[strings.TrimSpace(tb.Mint)] += parseU64(tb.UITokenAmount.Amount)
 			idx := tb.AccountIndex
-			if !preTokenIdx[idx] && !rentAccounted[idx] && idx >= 0 && idx < len(txRes.Meta.PreBalances) && idx < len(txRes.Meta.PostBalances) {
+			if !preTokenIdx[idx] && !rentAccounted[idx] && idx > 0 && idx < len(txRes.Meta.PreBalances) && idx < len(txRes.Meta.PostBalances) {
 				if txRes.Meta.PreBalances[idx] == 0 && txRes.Meta.PostBalances[idx] > 0 {
 					out.ATARentLamports += txRes.Meta.PostBalances[idx]
 					rentAccounted[idx] = true
 				}
 			}
 		}
+	}
+	// A mixed claim can create an owner token account. Its rent is the
+	// only allowed balance change besides the payer and the single debit.
+	if out.OwnerFeePayer && out.Signature != "" && out.Slot > 0 && source != "" && source != owner &&
+		len(keys) == len(preBalances) && len(keys) == len(postBalances) && changed == 1+len(rentAccounted) &&
+		debit > 0 && debit <= 1<<53 && out.FeeLamports <= 1<<53 && out.ATARentLamports <= 1<<53 &&
+		out.SolDeltaLamports == int64(debit)-int64(out.FeeLamports)-int64(out.ATARentLamports) {
+		out.SoleSOLSource = source
 	}
 	return out, nil
 }

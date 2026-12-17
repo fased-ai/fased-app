@@ -52,7 +52,7 @@ const APP_BIN = flagVal(
   path.join(REPO_ROOT, ".evidence", "bin", "fased-app"),
 );
 
-const MOCK_CUSTOM_GENESIS = "FasedMockDevnetGenesis1111111111111111111111";
+const MOCK_DEVNET_GENESIS = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG";
 
 const DAS_AND_HIST = new Set([
   "getAssetsByOwner",
@@ -145,7 +145,7 @@ function startMockSolanaUpstream() {
         const params = call?.params ?? [];
         switch (m) {
           case "getGenesisHash":
-            return { jsonrpc: "2.0", id, result: MOCK_CUSTOM_GENESIS };
+            return { jsonrpc: "2.0", id, result: MOCK_DEVNET_GENESIS };
           case "getSlot":
             mockSlot += 1;
             return { jsonrpc: "2.0", id, result: mockSlot };

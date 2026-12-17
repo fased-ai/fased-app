@@ -79,15 +79,24 @@ func (e *Engine) StartWSWatcher(ctx context.Context, cluster string) {
 		}()
 
 		backoff := 2 * time.Second
+		reconnecting := false
 		for {
 			if wsCtx.Err() != nil {
 				return
 			}
-			err := e.runWSSubscriptionSession(wsCtx, c)
+			var readyAt time.Time
+			_ = e.runWSSubscriptionSession(wsCtx, c, func() {
+				readyAt = time.Now()
+				if reconnecting && wsCtx.Err() == nil {
+					// Account notifications missed while offline cannot be replayed.
+					e.invalidateRPCCacheScoped(c, "", true)
+				}
+			})
+			reconnecting = true
 			if wsCtx.Err() != nil {
 				return
 			}
-			if err == nil {
+			if !readyAt.IsZero() && time.Since(readyAt) >= 15*time.Second {
 				backoff = 2 * time.Second
 			}
 			t := time.NewTimer(backoff)
@@ -563,7 +572,7 @@ func formatUint64(v uint64) string {
 	return string(buf[i:])
 }
 
-func (e *Engine) runWSSubscriptionSession(ctx context.Context, cluster string) error {
+func (e *Engine) runWSSubscriptionSession(ctx context.Context, cluster string, onReady func()) error {
 	c := normalizeCluster(cluster)
 	rawRPC, rpcHost, ok := e.resolveClusterDirectRPC(c)
 	if !ok {
@@ -573,7 +582,11 @@ func (e *Engine) runWSSubscriptionSession(ctx context.Context, cluster string) e
 	if err != nil {
 		return err
 	}
-	if e.checkRPCQuota != nil {
+	if e.miningRPCGate != nil {
+		if _, _, err := e.miningRPCGate(rpcHost, -1); err != nil {
+			return err
+		}
+	} else if e.checkRPCQuota != nil {
 		if qErr := e.checkRPCQuota(rpcHost, "accountSubscribe"); qErr != nil {
 			return qErr
 		}
@@ -719,12 +732,17 @@ func (e *Engine) runWSSubscriptionSession(ctx context.Context, cluster string) e
 			return wErr
 		}
 	}
-	e.markWSHealthy(c, 90*time.Second)
-
+	// Dial and ping success are insufficient. Require the provider to
+	// acknowledge every initial subscription before extending cache TTLs.
 	sessionCtx, sessionCancel := context.WithCancel(ctx)
-	defer sessionCancel()
+	ackTimer := time.AfterFunc(10*time.Second, sessionCancel)
+	defer ackTimer.Stop()
+	ready := false
 	pingErrCh := make(chan error, 1)
+	pingDone := make(chan struct{})
+	defer func() { sessionCancel(); <-pingDone }()
 	go func() {
+		defer close(pingDone)
 		t := time.NewTicker(30 * time.Second)
 		defer t.Stop()
 		for {
@@ -745,10 +763,15 @@ func (e *Engine) runWSSubscriptionSession(ctx context.Context, cluster string) e
 					sessionCancel()
 					return
 				}
-				e.markWSHealthy(c, 90*time.Second)
 				subMu.Lock()
 				prevSlot := curSubSlot
+				pending := len(pendingSubs)
 				subMu.Unlock()
+				if pending > 0 {
+					sessionCancel()
+					return
+				}
+				e.markWSHealthy(c, 90*time.Second)
 				if curSlot := e.wsCurrentDerivedSlot(sessionCtx, c); curSlot > 0 && curSlot != prevSlot {
 					if rErr := reconcileSlot(sessionCtx, curSlot); rErr != nil {
 						select {
@@ -783,23 +806,36 @@ func (e *Engine) runWSSubscriptionSession(ctx context.Context, cluster string) e
 			continue
 		}
 		// Record JSON-RPC accountSubscribe acknowledgement (id -> subscription ID).
-		if frame.Method == "" && frame.ID > 0 && len(frame.Result) > 0 {
-			var subID uint64
-			if json.Unmarshal(frame.Result, &subID) == nil && subID > 0 {
-				subMu.Lock()
-				if target, ok := pendingSubs[frame.ID]; ok {
-					delete(pendingSubs, frame.ID)
-					if latest, stillWanted := targetByAddr[target.addr]; stillWanted {
-						activeByID[subID] = latest
-						subIDByAddr[target.addr] = subID
-					}
-				}
+		if frame.Method == "" && frame.ID > 0 {
+			subMu.Lock()
+			target, pending := pendingSubs[frame.ID]
+			if !pending {
 				subMu.Unlock()
+				continue
+			}
+			var subID uint64
+			if json.Unmarshal(frame.Result, &subID) != nil || subID == 0 {
+				subMu.Unlock()
+				return errors.New("Solana account subscription rejected")
+			}
+			delete(pendingSubs, frame.ID)
+			if latest, wanted := targetByAddr[target.addr]; wanted {
+				activeByID[subID] = latest
+				subIDByAddr[target.addr] = subID
+			}
+			allReady := len(pendingSubs) == 0 && len(activeByID) == len(targetByAddr)
+			subMu.Unlock()
+			if allReady && !ready {
+				if !ackTimer.Stop() || sessionCtx.Err() != nil {
+					return errors.New("Solana subscription timeout")
+				}
+				ready = true
+				e.markWSHealthy(c, 90*time.Second)
+				onReady()
 			}
 			continue
 		}
 		if frame.Method == "accountNotification" {
-			e.markWSHealthy(c, 90*time.Second)
 			var (
 				target    wsSubTarget
 				hasTarget bool
@@ -809,7 +845,13 @@ func (e *Engine) runWSSubscriptionSession(ctx context.Context, cluster string) e
 				target, hasTarget = activeByID[frame.Params.Subscription]
 				subMu.Unlock()
 			}
-			patched := hasTarget && e.applyWSAccountNotification(
+			if !hasTarget {
+				continue
+			}
+			if ready {
+				e.markWSHealthy(c, 90*time.Second)
+			}
+			patched := e.applyWSAccountNotification(
 				sessionCtx,
 				c,
 				target,

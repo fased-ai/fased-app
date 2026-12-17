@@ -88,8 +88,12 @@ func (s *Service) UpdatePolicy(ctx context.Context, walletID string, rawNext Wal
 		if m, mErr := s.getVerifiedMiningManifestLocked(ctx); mErr == nil {
 			vm = m
 		}
-		if mErr := ValidateMiningPolicyWithManifest(next.Mining, vm); mErr != nil {
-			return WalletPublic{}, mErr
+		// An unbound, disabled policy can be edited (including a freeze) before
+		// Mainnet deployment. Reviews and signing always validate the manifest.
+		if !dormantMainnetPolicy(cur.Policy.Mining) || !dormantMainnetPolicy(next.Mining) {
+			if mErr := ValidateMiningPolicyWithManifest(next.Mining, vm); mErr != nil {
+				return WalletPublic{}, mErr
+			}
 		}
 		normM := NormalizeMiningPolicy(next.Mining)
 		if cur.RPC.Cluster != "" && cur.RPC.Cluster != "custom" && normM != nil && normM.Cluster != cur.RPC.Cluster {
@@ -323,6 +327,22 @@ func (s *Service) UpdateConnections(ctx context.Context, walletID string, rawCon
 	return s.getWalletLocked(ctx, cur.ID)
 }
 
+// UpdatePolicyAndConnections validates role-scoped connections first and then applies
+// both policy and connections updates cleanly under a single owner authorization.
+func (s *Service) UpdatePolicyAndConnections(ctx context.Context, walletID string, next WalletPolicy, rawConn WalletConnections, confirmLoosen bool, expectedPolicyHash, actor string) (WalletPublic, error) {
+	cur, err := s.GetWallet(ctx, walletID)
+	if err != nil {
+		return WalletPublic{}, err
+	}
+	if _, err := ValidateConnectionsForRole(cur.Role, rawConn); err != nil {
+		return WalletPublic{}, err
+	}
+	if _, err := s.UpdatePolicy(ctx, walletID, next, confirmLoosen, expectedPolicyHash, actor); err != nil {
+		return WalletPublic{}, err
+	}
+	return s.UpdateConnections(ctx, walletID, rawConn, actor)
+}
+
 const fallbackSOLPriceUSD = 250.0
 
 // effectiveSOLPriceUSD returns the live SOL/USD price for policy USD cap checks,
@@ -461,11 +481,11 @@ func (s *Service) resolveDestinationAddressLocked(ctx context.Context, raw strin
 
 func (s *Service) hasUnresolvedBroadcastLocked(ctx context.Context, walletID string) bool {
 	var cnt int
-	_ = s.db.QueryRowContext(ctx,
+	err := s.db.QueryRowContext(ctx,
 		`SELECT COUNT(1) FROM ledger WHERE wallet_id = ? AND state IN (?, ?, ?)`,
 		walletID, LedgerReserved, LedgerBroadcast, LedgerUnknown,
 	).Scan(&cnt)
-	return cnt > 0
+	return err != nil || cnt > 0
 }
 
 func (s *Service) fetchBlockhashOrFixture(ctx context.Context, walletID, primaryURL, fallbackURL string) ([32]byte, uint64, error) {

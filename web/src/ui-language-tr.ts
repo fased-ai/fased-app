@@ -4077,4 +4077,54 @@ export const trCopy: Record<string, string> = {
   "Options Levels": "Opsiyon Seviyeleri",
   "Move SL to breakeven": "SL'yi başabaş noktasına taşı",
   "Cancel order": "Emri iptal et",
+  "Auto-reveal, auto-claim & optional Vault sweep within round caps":
+    "Tur limitleri dahilinde otomatik açma, talep ve isteğe bağlı kasa aktarımı",
+  "1-click swaps, limit & DCA orders, DeFi, transfers & private send":
+    "Tek tıkla takas, limit ve DCA emirleri, DeFi, transfer ve gizli gönderim",
+  "Autonomous AI & Tasks swaps under caps · External transfers off":
+    "Limitler dahilinde otonom YZ ve görev takasları · Dış transferler kapalı",
+  "Cold storage · Manual owner approval for every withdrawal":
+    "Soğuk depolama · Her çekim için manuel sahip onayı",
+  "Ready for AI & Bots?": "YZ ve Botlar için hazır mı?",
+  "AI & Automation": "YZ ve Otomasyon",
+  "Activate for AI & Bots": "YZ ve Botlar için etkinleştir",
+  "Allow Tasks & Bots": "Görevlere ve Botlara izin ver",
+  "Swaps & orders only": "Yalnızca takaslar ve emirler",
+  "Swaps, DeFi & transfers": "Takaslar, DeFi ve transferler",
+  "Allow instant swaps, limit/trigger, and recurring DCA orders":
+    "Anlık takaslara, limit/tetik ve yinelenen DCA emirlerine izin ver",
+  "Mainnet Signing (Global)": "Mainnet İmzalama (Genel)",
+  "Unlocks real Mainnet signing for all Solana, EVM & API wallets.":
+    "Tüm Solana, EVM ve API cüzdanları için gerçek Mainnet imzalamasını açar.",
+  "Mainnet signing enabled": "Mainnet imzalama etkinleştirildi",
+  "Mainnet · Locked": "Mainnet · Kilitli",
+  "Mainnet Live": "Mainnet Canlı",
+  "Mainnet signing is enabled for Solana, EVM & API wallets.":
+    "Solana, EVM ve API cüzdanları için Mainnet imzalama etkin.",
+  "Enable Mainnet": "Mainnet'i Etkinleştir",
+  "Set RPC": "RPC Ayarla",
+  "Set Default RPC (Helius recommended)":
+    "Varsayılan RPC'yi ayarla (Helius önerilir)",
+  "Wallet tools": "Cüzdan araçları",
+  "Emergency Evacuate": "Acil Tahliye",
+  "Spend Caps": "Harcama Limitleri",
+  "Permissions & Guardrails": "İzinler ve Korumalar",
+  "RPC Endpoint": "RPC Uç Noktası",
+  "Manage Wallet": "Cüzdanı Yönet",
+  "Vault Protection": "Kasa Koruması",
+  "Quick-Trade Caps": "Hızlı İşlem Limitleri",
+  "Bot Spend Caps": "Bot Harcama Limitleri",
+  "Mining Caps": "Madencilik Limitleri",
+  "1-click max (SOL)": "Tek tık maks (SOL)",
+  "Larger trades prompt password": "Büyük işlemler parola ister",
+  "Larger sends prompt password": "Büyük gönderimler parola ister",
+  "Applied to autonomous rounds": "Otomatik turlara uygulanır",
+  "Swaps & orders only · Bots cannot withdraw":
+    "Yalnızca takas ve emirler · Botlar çekim yapamaz",
+  "Cold storage · Owner password required for every send · Blocked from bots.":
+    "Soğuk depolama · Her gönderim için sahip parolası gerekir · Botlara kapalı.",
+  "Recipient Allowlist": "Alıcı İzin Listesi",
+  "Optional: leave empty to allow owner-confirmed sends to any address, or list addresses to restrict Vault withdrawals.":
+    "İsteğe bağlı: sahip onaylı herhangi bir adrese gönderim için boş bırakın veya Kasa çekimlerini kısıtlamak için adres listeleyin.",
+  "Wallet ready": "Cüzdan hazır",
 };

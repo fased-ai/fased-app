@@ -197,6 +197,8 @@ function DashStyleSelect({
 }
 
 export function ChartSettingsModal({
+  mineAppearance,
+  mining = false,
   tileId,
   initialConfig,
   initialTab = "symbol",
@@ -210,6 +212,11 @@ export function ChartSettingsModal({
 }: {
   tileId: string;
   initialConfig: ChartAppearanceConfig;
+  mining?: boolean;
+  mineAppearance?: {
+    preview: (config: ChartAppearanceConfig | null) => void;
+    save: (config: ChartAppearanceConfig) => void;
+  };
   initialTab?: ChartSettingsTab;
   isTileRecorded: boolean;
   recorderBusy: boolean;
@@ -219,7 +226,9 @@ export function ChartSettingsModal({
   onResetView: () => void;
   onClose: () => void;
 }) {
-  const [activeTab, setActiveTab] = useState<ChartSettingsTab>(initialTab);
+  const [activeTab, setActiveTab] = useState<ChartSettingsTab>(
+    mining && initialTab === "trading" ? "symbol" : initialTab,
+  );
   const [draft, setDraft] = useState<ChartAppearanceConfig>(() =>
     cloneChartAppearance(initialConfig),
   );
@@ -234,12 +243,13 @@ export function ChartSettingsModal({
 
   // Live preview every edit on the canvas behind the modal; revert cleanly on Cancel / unmount.
   useEffect(() => {
-    setChartAppearancePreview(draft);
-  }, [draft]);
+    if (mineAppearance) mineAppearance.preview(draft);
+    else setChartAppearancePreview(draft);
+  }, [draft, mineAppearance]);
 
   useEffect(() => {
     return () => {
-      if (!committedRef.current) {
+      if (!committedRef.current && !mineAppearance) {
         setChartAppearancePreview(null);
       }
     };
@@ -271,13 +281,15 @@ export function ChartSettingsModal({
 
   const handleCancel = () => {
     committedRef.current = false;
-    setChartAppearancePreview(null);
+    if (mineAppearance) mineAppearance.preview(null);
+    else setChartAppearancePreview(null);
     onClose();
   };
 
   const handleApply = () => {
     committedRef.current = true;
-    saveChartAppearance(draft);
+    if (mineAppearance) mineAppearance.save(draft);
+    else saveChartAppearance(draft);
     onClose();
   };
 
@@ -308,7 +320,12 @@ export function ChartSettingsModal({
             aria-label={t("Chart settings sections")}
             role="tablist"
           >
-            {TABS.map(({ id, label, Icon }) => (
+            {TABS.filter(
+              (tab) =>
+                (!mining || tab.id !== "trading") &&
+                (!mineAppearance ||
+                  ["symbol", "scales", "canvas"].includes(tab.id)),
+            ).map(({ id, label, Icon }) => (
               <button
                 key={id}
                 type="button"

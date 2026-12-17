@@ -105,12 +105,9 @@ func (s *Service) DeriveNextClusterWallet(ctx context.Context, hdRootID, name, r
 		wName = wName[:64]
 	}
 
-	pol := DefaultBaselinePolicy(cleanRole)
-	if len(policyTmpl) > 0 {
-		pol, err = ApplyClusterPolicyTemplate(cleanRole, policyTmpl[0])
-		if err != nil {
-			return WalletPublic{}, err
-		}
+	pol, err := s.initialClusterPolicyLocked(ctx, cleanRole, rpcStatus, policyTmpl)
+	if err != nil {
+		return WalletPublic{}, err
 	}
 	con := DefaultConnections()
 	polBytes, _ := json.Marshal(pol)
@@ -124,24 +121,9 @@ func (s *Service) DeriveNextClusterWallet(ctx context.Context, hdRootID, name, r
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	base := normalizeWalletSlug(wName, cleanRole)
-	candidate := base
-	found := false
-	for suffix := 0; suffix < 100; suffix++ {
-		if suffix > 0 {
-			candidate = fmt.Sprintf("%s-%d", base, suffix+1)
-		}
-		var exists int
-		if qErr := tx.QueryRowContext(ctx, `SELECT 1 FROM wallets WHERE id = ?`, candidate).Scan(&exists); errors.Is(qErr, sql.ErrNoRows) {
-			found = true
-			break
-		}
-	}
-	if !found {
-		candidate, err = randomHexID(base, 4)
-		if err != nil {
-			return WalletPublic{}, err
-		}
+	candidate, err := uniqueWalletID(ctx, tx, wName, cleanRole)
+	if err != nil {
+		return WalletPublic{}, err
 	}
 	handle := "@wallet:" + candidate
 
@@ -401,7 +383,10 @@ func (s *Service) ImportEncryptedHDRootRecovery(ctx context.Context, archiveRaw 
 	if err != nil {
 		return "", nil, err
 	}
-	pol := DefaultBaselinePolicy(cleanRole)
+	pol, err := s.initialClusterPolicyLocked(ctx, cleanRole, rpcStatus, nil)
+	if err != nil {
+		return "", nil, err
+	}
 	con := DefaultConnections()
 	polBytes, _ := json.Marshal(pol)
 	conBytes, _ := json.Marshal(con)
@@ -423,31 +408,11 @@ VALUES (?, ?, ?, ?, ?, ?)`,
 	}
 
 	createdIDs := make([]string, 0, count)
-	reservedIDs := make(map[string]bool, count)
 	for _, sp := range specs {
-		base := normalizeWalletSlug(sp.name, cleanRole)
-		candidate := base
-		found := false
-		for suffix := 0; suffix < 100; suffix++ {
-			if suffix > 0 {
-				candidate = fmt.Sprintf("%s-%d", base, suffix+1)
-			}
-			if reservedIDs[candidate] {
-				continue
-			}
-			var exists int
-			if qErr := tx.QueryRowContext(ctx, `SELECT 1 FROM wallets WHERE id = ?`, candidate).Scan(&exists); errors.Is(qErr, sql.ErrNoRows) {
-				found = true
-				break
-			}
+		candidate, err := uniqueWalletID(ctx, tx, sp.name, cleanRole)
+		if err != nil {
+			return "", nil, err
 		}
-		if !found {
-			candidate, err = randomHexID(base, 4)
-			if err != nil {
-				return "", nil, err
-			}
-		}
-		reservedIDs[candidate] = true
 		handle := "@wallet:" + candidate
 
 		keyNonce, keyCT, sErr := s.sealBytes("custody-key:"+candidate+":"+sp.pubB58, sp.seed)

@@ -37,6 +37,16 @@ export function formatRoundPhaseLabel(phase?: string | null): string {
  * - 30 < remainingSec <= 60: Reveal window counting down to reveal close (remainingSec - 30)
  * - remainingSec <= 30: Observe / settlement observation window counting down to round start
  */
+export function roundEntryHint(
+  phase: string,
+  remainingSec: number,
+  slot: number,
+) {
+  return phase === "COMMIT" && remainingSec > 60
+    ? `Entry open for #${slot}`
+    : `Entry closed for #${slot}`;
+}
+
 export function resolveRoundPhaseCountdown(
   phase?: string | null,
   remainingSec = 0,

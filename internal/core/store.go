@@ -48,6 +48,7 @@ CREATE TRIGGER update_pause_instance BEFORE UPDATE OF setup,revision,password_sa
 WHEN (SELECT phase FROM update_pause WHERE id=1)='paused' BEGIN SELECT RAISE(ABORT,'core metadata paused for update'); END;`
 
 type Store struct {
+	miningStartupIssue atomic.Pointer[string]
 	installationSource atomic.Uint32 // Verified installer class, never a browser preference.
 	updatePrefsMu      sync.Mutex
 
@@ -171,6 +172,8 @@ type Store struct {
 	venueCacheList                []venueAccountRecord
 	venueCacheByID                map[string]int
 	quotasMu                      sync.Mutex
+	miningRPCReserved             int64
+	miningRequestsReserved        int64
 	quotasLoaded                  bool
 	quotasCache                   []ServiceQuotaRule
 	quotasDirty                   bool

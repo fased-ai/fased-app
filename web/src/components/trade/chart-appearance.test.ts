@@ -178,3 +178,35 @@ describe("chart-appearance store and presets", () => {
     expect(isTradingExecutionSoundEnabled()).toBe(false);
   });
 });
+
+it("shares the Trade corner brand and price scale controls with Mine", async () => {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { ChartBrand, ChartFooter } = await import("./ChartChrome");
+  const brand = renderToStaticMarkup(
+    createElement(ChartBrand, {
+      tileId: "mine",
+      placement: "right",
+      opacity: 18,
+    }),
+  );
+  expect(brand).toContain("trd-chart-watermark-brand is-left");
+  expect(brand).toContain("<svg");
+  expect(brand).toContain("fased.ai");
+  expect(brand).not.toContain("BTC");
+  const footer = renderToStaticMarkup(
+    createElement(ChartFooter, {
+      tile: { id: "mine", priceScaleMode: "log", invertScale: false },
+      chartAppearance: DEFAULT_CHART_APPEARANCE,
+      activeRangePreset: "",
+      onRange: () => {},
+      onChangeTile: () => {},
+      onReset: () => {},
+      onSettings: () => {},
+      t: (s: string) => s,
+    }),
+  );
+  for (const key of ["pct", "log", "auto", "inv"])
+    expect(footer).toContain("chart-scale-" + key + "-mine");
+  expect(footer).toContain("chart-footer-clock-mine");
+});

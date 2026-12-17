@@ -2155,7 +2155,7 @@ func (s *Store) runTaskAIGovernorWithOptions(ctx context.Context, task tasks.Tas
 		task.Name, task.GoalDomain, max(1, task.ActiveRevision), input.TriggerSource,
 		nonEmpty(task.ExecutionBinding.Venue, "hyperliquid"), nonEmpty(task.ExecutionBinding.Symbol, "BTC"),
 		task.Tainted,
-		nonEmpty(task.GoalObjective, "Monitor and execute safely"),
+		nonEmpty(task.GoalObjective, "Check the run against configured limits and report the evidence for the verdict."),
 		nonEmpty(domainOut.DecisionSummary, "none"),
 		nonEmpty(input.ParentOutputJSON, "none"))
 	if strings.TrimSpace(task.Attachments.PromptTemplate) != "" {

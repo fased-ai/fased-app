@@ -448,7 +448,7 @@ func (e *Engine) readFcodBuybacksOnChain(ctx context.Context, cluster, walletID,
 
 		var sigs []custody.SolanaSignatureSummary
 		if e.custody != nil {
-			if proxySigs, cErr := e.custody.ReadWalletAddressSignaturesRPC(ctx, walletID, c, vaultStateAddr, 25); cErr == nil {
+			if proxySigs, cErr := e.custody.ReadWalletAddressSignaturesRPC(custody.WithMiningRPC(ctx, e.miningRPCGate), walletID, c, vaultStateAddr, 25); cErr == nil {
 				sigs = proxySigs
 			}
 		}
@@ -1006,7 +1006,7 @@ func (e *Engine) SubmitFcodStakeAction(ctx context.Context, action string, req F
 		minOutAtoms = 1
 	}
 
-	rev, err := e.custody.PrepareReview(ctx, custody.PrepareReviewRequest{
+	rev, err := e.custody.PrepareReview(custody.WithMiningRPC(ctx, e.miningRPCGate), custody.PrepareReviewRequest{
 		WalletID:  req.WalletID,
 		Operation: op,
 		WENMining: &custody.WENMiningRequest{

@@ -168,7 +168,14 @@ func (s *Store) startTasksEngine(ctx context.Context) {
 	if s == nil || s.dir == "" {
 		return
 	}
-	if eng, err := s.tasksEngine(); err == nil && eng != nil {
+	eng, err := s.tasksEngine()
+	if err != nil {
+		reason := "Task database unavailable or incompatible. Check the installed version before resuming automation."
+		s.miningStartupIssue.Store(&reason)
+		return
+	}
+	if eng != nil {
+		s.recoverMiningGroups(ctx, eng.Store())
 		eng.Start(ctx)
 		s.startTaskEventBridge(ctx, eng)
 	}
@@ -451,6 +458,70 @@ func (s *Store) runTaskTradingCore(ctx context.Context, task tasks.Task) (tasks.
 	}, nil
 }
 
+func miningTaskPlan(a tasks.TaskAttachments, id string, saved wenmining.SavedStrategy, found bool) (*[5]uint16, error) {
+	switch a.MiningMode {
+	case "fixed":
+		if len(a.MiningWeights) != 5 {
+			return nil, errors.New("fixed mining task needs five weights")
+		}
+		w := [5]uint16(a.MiningWeights)
+		return &w, nil
+	case "saved":
+		if !found || saved.ID != id || a.MiningVersion <= 0 || saved.UpdatedAt != a.MiningVersion {
+			return nil, errors.New("saved mining strategy missing or changed, review the task")
+		}
+	case "":
+		if !found {
+			switch id {
+			case "adaptive-trend", "fasedscript-miner", "det-band", "contrarian-ev":
+				return nil, nil
+			case "wide", "center", "trend_up", "trend_down", "trend-up", "trend-down", "tails":
+				w := wenmining.BuiltInPresetWeights[wenmining.CanonicalPresetID(id)]
+				return &w, nil
+			default:
+				return nil, errors.New("unknown mining strategy or missing fixed allocation")
+			}
+		}
+	default:
+		return nil, errors.New("unknown mining execution mode")
+	}
+	if saved.Pipeline != nil || saved.Schedule != nil {
+		return nil, errors.New("use a mining session to enforce this strategy's schedule or pipeline")
+	}
+	return nil, nil
+}
+
+func skippedMiningWindow(slot uint64) tasks.RunOutput {
+	return tasks.RunOutput{Status: "skipped", ActionTaken: "mining_window_closed", DecisionSummary: fmt.Sprintf("Entry closed for #%d. Waiting for the next round.", slot)}
+}
+
+// A verified shortfall is a skipped run. The task can try again only on
+// its normal schedule, under its original run limits and wallet binding.
+func miningTaskCommitFailure(ctx context.Context, store *tasks.Store, taskID, cluster string, slot uint64, led *custody.LedgerEntry, err error) (tasks.RunOutput, error) {
+	// SubmitCommit returns a receipt on broadcast or uncertainty, even for a
+	// failed ledger state. Only a known unsent attempt may release its round.
+	if led == nil {
+		if releaseErr := store.ReleaseMiningTaskSlot(ctx, taskID, cluster, slot); releaseErr != nil {
+			err = errors.Join(err, releaseErr)
+		} else {
+			if errors.Is(err, wenmining.ErrTaskShardBusy) {
+				return tasks.RunOutput{Status: "skipped", ActionTaken: "mining_shard_busy", DecisionSummary: "Waiting for earlier mining entries to confirm"}, nil
+			}
+			if errors.Is(err, wenmining.ErrTaskWindowClosed) {
+				return skippedMiningWindow(slot), nil
+			}
+			var low *wenmining.FundingShortfall
+			if errors.As(err, &low) {
+				return tasks.RunOutput{Status: "skipped", ActionTaken: "mining_low_sol", DecisionSummary: fmt.Sprintf("Skipped #%d · Low SOL · %s", slot, low)}, nil
+			}
+		}
+	}
+	if err == nil {
+		err = errors.New("mining returned no ledger receipt")
+	}
+	return tasks.RunOutput{Status: "failed", DecisionSummary: err.Error()}, err
+}
+
 func (s *Store) runTaskDomainCore(ctx context.Context, task tasks.Task, input tasks.RunInput) (tasks.RunOutput, error) {
 	switch task.GoalDomain {
 	case tasks.GoalNews:
@@ -487,73 +558,74 @@ func (s *Store) runTaskDomainCore(ctx context.Context, task tasks.Task, input ta
 			return tasks.RunOutput{Status: "failed", DecisionSummary: err.Error()}, err
 		}
 		cluster := nonEmpty(task.ExecutionBinding.Cluster, "devnet")
+		walletID := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(task.ExecutionBinding.WalletHandle), "@wallet:"))
+		strategyID := strings.TrimSpace(task.Attachments.StrategyID)
+		fail := func(err error) (tasks.RunOutput, error) {
+			return tasks.RunOutput{Status: "failed", DecisionSummary: err.Error()}, err
+		}
+		var limit *wenmining.TaskLimit
+		if task.Constraints.HasMiningLimits() {
+			engine, err := s.tasksEngine()
+			if err != nil {
+				return fail(err)
+			}
+			var done, pending bool
+			limit, done, pending, err = syncMiningUsage(ctx, engine.Store(), mEng, task)
+			if err != nil {
+				return fail(err)
+			}
+			if done {
+				return tasks.RunOutput{Status: "completed", ActionTaken: "mining_limit_reached", DecisionSummary: "Approved mining allocation completed"}, nil
+			}
+			if pending {
+				return tasks.RunOutput{Status: "skipped", ActionTaken: "mining_awaiting_confirmation", DecisionSummary: "Waiting for the previous allocation to reconcile"}, nil
+			}
+		}
+		if cluster != "devnet" && cluster != "mainnet-beta" {
+			return fail(errors.New("invalid mining network"))
+		}
+		if task.ApprovalPolicy == tasks.ApprovalAuto || strategyID == "auto-claim" || strategyID == "yield-sweep" || strategyID == "auto-sweep" {
+			if walletID == "" || task.ExecutionBinding.Cluster == "" {
+				return fail(errors.New("explicit mining wallet and network required"))
+			}
+			if err := mEng.CheckTaskWallet(ctx, cluster, walletID); err != nil {
+				return fail(err)
+			}
+		}
 		round := mEng.CurrentRound(ctx, cluster)
-		walletID := strings.TrimPrefix(strings.TrimSpace(task.ExecutionBinding.WalletHandle), "@wallet:")
-		if walletID == "" {
-			walletID = mEng.ResolveDefaultMiningWalletID(ctx, cluster)
+		if task.Attachments.MiningMode != "" && (strategyID == "yield-sweep" || strategyID == "auto-sweep" || strategyID == "auto-claim") {
+			return fail(errors.New("invalid mining strategy binding"))
 		}
-		strategyID := strings.ToLower(strings.TrimSpace(nonEmpty(task.Attachments.StrategyID, "wide")))
-
 		if strategyID == "yield-sweep" || strategyID == "auto-sweep" {
-			skSt, sErr := mEng.TriggerSelfKeeperSweep(ctx)
-			if sErr != nil {
-				return tasks.RunOutput{Status: "failed", DecisionSummary: sErr.Error()}, sErr
+			if task.ApprovalPolicy != tasks.ApprovalAuto {
+				task.ApprovalPolicy = tasks.ApprovalManual
 			}
-			if walletID != "" {
-				vaultOut, vErr := s.runWalletAutoSweepTask(ctx, walletID, task)
-				if vErr != nil {
-					return tasks.RunOutput{Status: "failed", DecisionSummary: vErr.Error()}, vErr
-				}
-				b, _ := json.Marshal(map[string]any{
-					"selfKeeper": skSt,
-					"vaultSweep": vaultOut,
-				})
-				return tasks.RunOutput{
-					Status:          "completed",
-					ActionTaken:     "mining_yield_sweep",
-					DecisionSummary: fmt.Sprintf("Self-Keeper yield sweep (%s, %d wallets): %s | Vault sweep: %s", skSt.Cluster, skSt.SweptWallets, nonEmpty(skSt.LastSweepSummary, "idle"), nonEmpty(vaultOut.DecisionSummary, vaultOut.ActionTaken)),
-					SignalEmitted:   (skSt.LastSweepSummary != "" && skSt.LastSweepSummary != "idle") || vaultOut.SignalEmitted,
-					ThresholdHit:    vaultOut.ThresholdHit,
-					ResultJSON:      string(b),
-				}, nil
+			out, err := s.runWalletAutoSweepTask(ctx, walletID, task)
+			if err != nil {
+				return fail(err)
 			}
-			b, _ := json.Marshal(skSt)
-			return tasks.RunOutput{
-				Status:          "completed",
-				ActionTaken:     "mining_yield_sweep",
-				DecisionSummary: fmt.Sprintf("Self-Keeper yield sweep (%s, %d wallets): %s", skSt.Cluster, skSt.SweptWallets, nonEmpty(skSt.LastSweepSummary, "idle")),
-				SignalEmitted:   skSt.LastSweepSummary != "" && skSt.LastSweepSummary != "idle",
-				ResultJSON:      string(b),
-			}, nil
+			payload, _ := json.Marshal(map[string]any{"vaultSweep": out})
+			out.ActionTaken = "mining_yield_sweep"
+			out.ResultJSON = string(payload)
+			return out, nil
 		}
-
 		if strategyID == "auto-claim" {
-			skSt, _ := mEng.TriggerSelfKeeperSweep(ctx)
-			if walletID != "" && task.ApprovalPolicy != tasks.ApprovalManual {
-				if claimed, cErr := mEng.SubmitClaimAll(ctx, wenmining.ClaimAllRequest{
-					WalletID:   walletID,
-					Cluster:    cluster,
-					Assets:     []string{"sol", "sat", "btc"},
-					Autonomous: true,
-					TaskID:     task.ID,
-				}); cErr == nil && len(claimed) > 0 {
-					return tasks.RunOutput{
-						Status:          "completed",
-						ActionTaken:     "mining_auto_claim",
-						DecisionSummary: fmt.Sprintf("Auto-claimed %d WEN mining reward txs (%s)", len(claimed), nonEmpty(skSt.LastSweepSummary, "settled")),
-						SignalEmitted:   true,
-					}, nil
-				}
+			if task.ApprovalPolicy != tasks.ApprovalAuto {
+				return tasks.RunOutput{Status: "completed", ActionTaken: "mining_auto_claim_check", DecisionSummary: "Claim requires automatic approval"}, nil
 			}
-			b, _ := json.Marshal(skSt)
-			return tasks.RunOutput{
-				Status:          "completed",
-				ActionTaken:     "mining_auto_claim_check",
-				DecisionSummary: fmt.Sprintf("Auto-claim sweep (%s): %s", cluster, nonEmpty(skSt.LastSweepSummary, "none claimable")),
-				ResultJSON:      string(b),
-			}, nil
+			claimed, err := mEng.SubmitClaimAll(ctx, wenmining.ClaimAllRequest{WalletID: walletID, Cluster: cluster, Assets: []string{"sol", "sat", "btc"}, Autonomous: true, TaskID: task.ID})
+			if err != nil {
+				return fail(err)
+			}
+			if len(claimed) == 0 {
+				return tasks.RunOutput{Status: "completed", ActionTaken: "mining_auto_claim_check", DecisionSummary: "No claims submitted"}, nil
+			}
+			return tasks.RunOutput{Status: "completed", ActionTaken: "mining_auto_claim", DecisionSummary: fmt.Sprintf("Submitted %d claim transactions", len(claimed)), SignalEmitted: true}, nil
 		}
 
+		if limit != nil && round.TaskWindowClosed() {
+			return skippedMiningWindow(round.RoundSlot), nil
+		}
 		if wantedPhase := strings.TrimSpace(task.ScheduleSpec.RoundPhase); wantedPhase != "" && input.TriggerSource != "manual" && !matchesMiningRoundPhase(wantedPhase, round.Phase) {
 			return tasks.RunOutput{
 				Status:          "completed",
@@ -608,7 +680,12 @@ func (s *Store) runTaskDomainCore(ctx context.Context, task tasks.Task, input ta
 
 		baseSOL := 0.02
 		if task.Constraints.MaxSpendLamports > 0 {
-			baseSOL = math.Max(0.01, float64(task.Constraints.MaxSpendLamports)/1e9)
+			baseSOL = float64(task.Constraints.MaxSpendLamports) / 1e9
+			if baseSOL < 0.01 || task.Constraints.MaxSpendLamports > 1<<53 || uint64(math.Round(baseSOL*1e9)) != task.Constraints.MaxSpendLamports {
+				return fail(errors.New("invalid mining amount in lamports"))
+			}
+		} else if task.ApprovalPolicy == tasks.ApprovalAuto {
+			return fail(errors.New("autonomous mining needs an explicit SOL amount"))
 		} else if task.Constraints.MaxSpendUSD > 0 {
 			baseSOL = math.Max(0.01, task.Constraints.MaxSpendUSD/250.0)
 		}
@@ -617,7 +694,36 @@ func (s *Store) runTaskDomainCore(ctx context.Context, task tasks.Task, input ta
 		var savedCommitWeights *[5]uint16
 		var savedCommitCurve []float64
 		var savedCommitID string
-		if saved, ok := mEng.GetSavedStrategy(ctx, strategyID); ok {
+		saved, found := mEng.GetSavedStrategy(ctx, strategyID)
+		fixed, err := miningTaskPlan(task.Attachments, strategyID, saved, found)
+		if err != nil {
+			return fail(err)
+		}
+		if fixed != nil {
+			if err := wenmining.ValidateFixedAllocation(uint64(math.Round(baseSOL*1e9)), *fixed); err != nil {
+				// The Tasks editor can run an unbound draft. Its implicit
+				// preview size is not an approved amount. Never increase it to fit.
+				if (task.ApprovalPolicy == tasks.ApprovalManual || task.ApprovalPolicy == tasks.ApprovalSemiAuto) &&
+					walletID == "" && task.Attachments.MiningMode == "" &&
+					task.Constraints.MaxSpendLamports == 0 && task.Constraints.MaxSpendUSD == 0 {
+					return tasks.RunOutput{Status: "skipped", ActionTaken: "mining_allocation_required", DecisionSummary: "Set a mining allocation before running this strategy. No funds were committed."}, nil
+				}
+				return fail(err)
+			}
+			savedCommitWeights = fixed
+			savedCommitCurve = wenmining.CurveFromBuckets(*fixed)
+			// A snapshot can have a curated label or edited preset weights.
+			// Do not send the signer a built-in policy label for a different allocation.
+			savedCommitID = fixedTaskStrategy(strategyID, *fixed)
+			dec = wenmining.EvaluateTrendDecision(strategyID, task.Constraints.StopOnReversal, round.MoveBps, volBps, round, baseSOL)
+			if dec.Action != "pause" {
+				dec.SelectedPreset = savedCommitID
+				dec.SignalTriggered = true
+				dec.RecommendedSOL = baseSOL
+				dec.SelectedBucket = wenmining.DominantBucket(*fixed)
+				dec.Reason = fmt.Sprintf("Fixed %s, A–E bps %v", strategyID, *fixed)
+			}
+		} else if found {
 			roundStart := int64(0)
 			if round.EndsAt > 600 {
 				roundStart = round.EndsAt - 600
@@ -632,7 +738,9 @@ func (s *Store) runTaskDomainCore(ctx context.Context, task tasks.Task, input ta
 				}, nil
 			}
 			var priorMoves []float64
-			if streak, sErr := mEng.ListStreak(ctx, 24); sErr == nil {
+			if streak, sErr := mEng.ListStreak(ctx, 24); sErr != nil && (len(saved.Rules) > 0 || len(saved.Conditions) > 0) {
+				return fail(sErr)
+			} else {
 				for _, sr := range streak {
 					priorMoves = append(priorMoves, float64(sr.MoveBps))
 				}
@@ -770,15 +878,33 @@ func (s *Store) runTaskDomainCore(ctx context.Context, task tasks.Task, input ta
 			}, nil
 		}
 		if walletID != "" && task.ApprovalPolicy == tasks.ApprovalAuto {
-			tEng, _ := s.tasksEngine()
-			alreadyCommitted := false
-			if tEng != nil && tEng.Store() != nil {
-				claimed, slErr := tEng.Store().ClaimMiningTaskSlot(ctx, task.ID, cluster, round.RoundSlot)
-				if slErr == nil && !claimed {
-					alreadyCommitted = true
-				}
+			tEng, err := s.tasksEngine()
+			if err != nil || tEng == nil || tEng.Store() == nil || round.RoundSlot == 0 {
+				return fail(errors.New("mining task reservation unavailable"))
 			}
-			if alreadyCommitted {
+			hash := task.Attachments.MiningPolicyHash
+			var claimed bool
+			if hash != "" {
+				if cluster != "devnet" || savedCommitWeights == nil || task.Status != tasks.StatusActive {
+					return fail(errors.New("invalid mining group member"))
+				}
+				if len(task.Attachments.MiningWeights) != 5 || [5]uint16(task.Attachments.MiningWeights) != *savedCommitWeights {
+					return fail(errors.New("reviewed mining allocation changed"))
+				}
+				if err := wenmining.ValidateFixedAllocation(task.Constraints.MaxSpendLamports, *savedCommitWeights); err != nil {
+					return fail(err)
+				}
+				if _, err := mEng.CheckTaskBinding(ctx, walletID, task.Attachments.MiningPublicKey, hash, savedCommitID, task.Constraints.MaxSpendLamports); err != nil {
+					return fail(err)
+				}
+				claimed, err = tEng.Store().ReserveMiningRun(ctx, task, round.RoundSlot)
+			} else {
+				claimed, err = tEng.Store().ClaimMiningTaskSlot(ctx, task.ID, cluster, round.RoundSlot)
+			}
+			if err != nil {
+				return fail(fmt.Errorf("reserve mining round: %w", err))
+			}
+			if !claimed {
 				return tasks.RunOutput{
 					Status:          "completed",
 					ActionTaken:     "mining_slot_already_committed",
@@ -794,7 +920,8 @@ func (s *Store) runTaskDomainCore(ctx context.Context, task tasks.Task, input ta
 			if savedCommitID != "" {
 				commitStratID = savedCommitID
 			}
-			_, led, cErr := mEng.SubmitCommit(ctx, wenmining.CommitRequest{
+			_, led, cErr := mEng.SubmitTaskCommit(ctx, wenmining.CommitRequest{
+				ExpectedRound: round.RoundSlot,
 				WalletID:      walletID,
 				Cluster:       cluster,
 				AmountSOL:     dec.RecommendedSOL,
@@ -804,14 +931,23 @@ func (s *Store) runTaskDomainCore(ctx context.Context, task tasks.Task, input ta
 				StrategyID:    commitStratID,
 				Autonomous:    true,
 				TaskID:        task.ID,
+			}, hash, limit, func() error {
+				return tEng.CheckMiningRun(ctx, task)
 			})
+			if limit != nil && led != nil && (led.State == custody.LedgerConfirmed || led.State == custody.LedgerFailed) {
+				saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer cancel()
+				if _, _, _, err := syncMiningUsage(saveCtx, tEng.Store(), mEng, task); err != nil {
+					if errors.Is(err, wenmining.ErrTaskCommitFailed) {
+						return fail(err)
+					}
+					return fail(fmt.Errorf("mining submitted, reconcile receipt: %w", err))
+				}
+			}
 			if cErr != nil || led == nil {
-				if tEng != nil && tEng.Store() != nil {
-					_ = tEng.Store().ReleaseMiningTaskSlot(ctx, task.ID, cluster, round.RoundSlot)
-				}
-				if cErr != nil {
-					return tasks.RunOutput{Status: "failed", DecisionSummary: cErr.Error()}, cErr
-				}
+				return miningTaskCommitFailure(ctx, tEng.Store(), task.ID, cluster, round.RoundSlot, led, cErr)
+			} else if led.State != custody.LedgerConfirmed {
+				return tasks.RunOutput{Status: "completed", ActionTaken: "mining_awaiting_confirmation", DecisionSummary: fmt.Sprintf("Round #%d submitted, awaiting confirmation", round.RoundSlot)}, nil
 			} else {
 				b, _ := json.Marshal(dec)
 				targetDesc := fmt.Sprintf("preset %s", dec.SelectedPreset)
@@ -821,7 +957,7 @@ func (s *Store) runTaskDomainCore(ctx context.Context, task tasks.Task, input ta
 				return tasks.RunOutput{
 					Status:          "completed",
 					ActionTaken:     "mining_auto_commit",
-					DecisionSummary: fmt.Sprintf("%s -> committed %.3f SOL (%s)", dec.Reason, dec.RecommendedSOL, targetDesc),
+					DecisionSummary: fmt.Sprintf("%s -> committed %.9f SOL (%s)", dec.Reason, dec.RecommendedSOL, targetDesc),
 					SignalEmitted:   dec.SignalTriggered,
 					ResultJSON:      string(b),
 				}, nil
@@ -1112,6 +1248,8 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 			writeError(w, 405, "method not allowed")
 		}
 
+	case rel == "mining-group":
+		h.createMiningGroup(ctx, w, r, token, eng)
 	case rel == "pulses":
 		if r.Method != http.MethodGet {
 			writeError(w, 405, "method not allowed")
@@ -1341,7 +1479,34 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 				writeError(w, 404, "task not found")
 				return
 			}
-			if cur.NeedsOwnerStepUpToActivate() {
+			if cur.Constraints.HasMiningLimits() {
+				if cur.Status != tasks.StatusPaused || cur.MiningLimitReached() {
+					writeError(w, 400, "only an unfinished paused mining task can resume")
+					return
+				}
+				m, err := h.store.wenMiningEngine()
+				if err != nil {
+					writeError(w, 503, "mining unavailable")
+					return
+				}
+				if _, done, pending, err := syncMiningUsage(ctx, eng.Store(), m, cur); err != nil {
+					writeError(w, 409, err.Error())
+					return
+				} else if done || pending {
+					writeError(w, 409, "mining task completed or awaiting a receipt")
+					return
+				}
+				granted, err := validateMiningMember(ctx, m, cur)
+				if err != nil {
+					writeError(w, 400, err.Error())
+					return
+				}
+				if !granted {
+					if _, ok := h.requireStepUpCtx(w, r, token, "task-activate", taskID); !ok {
+						return
+					}
+				}
+			} else if cur.NeedsOwnerStepUpToActivate() {
 				if hasPW, _ := h.store.hasPassword(ctx); hasPW {
 					if _, ok := h.requireStepUpCtx(w, r, token, "task-activate", taskID); !ok {
 						return
@@ -1986,24 +2151,17 @@ func taskMatchesWallet(t tasks.Task, walletID string) bool {
 	return bound != "" && bound == cleanID
 }
 
-func (h *HTTPHandler) listActiveMiningTasks(ctx context.Context, walletID string) []tasks.Task {
+func (h *HTTPHandler) listActiveMiningTasks(ctx context.Context, walletID string) ([]tasks.Task, error) {
 	if h == nil || h.store == nil {
-		return nil
+		return nil, errors.New("task store unavailable")
 	}
 	eng, err := h.store.tasksEngine()
 	if err != nil || eng == nil || eng.Store() == nil {
-		return nil
+		return nil, errors.New("task engine unavailable")
 	}
-	all, err := eng.Store().ListTasks(ctx, tasks.TaskFilter{
-		GoalDomain: tasks.GoalMining,
-		Status:     tasks.StatusActive,
-		Limit:      200,
-	})
+	all, err := eng.Store().ActiveMiningTasks(ctx)
 	if err != nil {
-		return nil
-	}
-	if strings.TrimSpace(walletID) == "" {
-		return all
+		return nil, err
 	}
 	matched := make([]tasks.Task, 0, len(all))
 	for _, tk := range all {
@@ -2011,11 +2169,7 @@ func (h *HTTPHandler) listActiveMiningTasks(ctx context.Context, walletID string
 			matched = append(matched, tk)
 		}
 	}
-	return matched
-}
-
-func (h *HTTPHandler) countActiveMiningTasksForWallet(ctx context.Context, walletID string) int {
-	return len(h.listActiveMiningTasks(ctx, walletID))
+	return matched, nil
 }
 
 func (h *HTTPHandler) pauseMiningTasks(ctx context.Context, walletID, reason string) int {
@@ -2026,7 +2180,10 @@ func (h *HTTPHandler) pauseMiningTasks(ctx context.Context, walletID, reason str
 	if err != nil || eng == nil {
 		return 0
 	}
-	targets := h.listActiveMiningTasks(ctx, walletID)
+	targets, err := h.listActiveMiningTasks(ctx, walletID)
+	if err != nil {
+		return 0
+	}
 	paused := 0
 	why := nonEmpty(reason, "mining wallet lifecycle")
 	for _, tk := range targets {

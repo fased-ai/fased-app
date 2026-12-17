@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useCore } from "../core";
 import { useUI } from "../ui-preferences";
+import { useWorkspace } from "../workspace";
 import {
   Activity,
   AlertTriangle,
@@ -145,6 +146,7 @@ export function DataPluginsPanel({
 }) {
   const { t } = useUI();
   const core = useCore();
+  const { pushNotification } = useWorkspace();
 
   const [internalSubTab, setInternalSubTab] = useState<DataHubSubTab>(() =>
     normalizeSubTab(controlledSubTab ?? initialSubTab),
@@ -163,8 +165,37 @@ export function DataPluginsPanel({
   });
   const [selectedId, setSelectedId] = useState<string>("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const setError = useCallback(
+    (msg: string) => {
+      const clean = msg.trim();
+      if (!clean) return;
+      pushNotification({
+        source: "system",
+        tone: "error",
+        styleOverride: "toast",
+        sound: "error",
+        title: clean,
+        dedupeKey: `data-err:${clean}`,
+        durationMs: 5500,
+      });
+    },
+    [pushNotification],
+  );
+  const setNotice = useCallback(
+    (msg: string) => {
+      const clean = msg.trim();
+      if (!clean) return;
+      pushNotification({
+        source: "system",
+        tone: "success",
+        styleOverride: "toast",
+        title: clean,
+        dedupeKey: `data-notice:${clean}`,
+        durationMs: 3800,
+      });
+    },
+    [pushNotification],
+  );
 
   // Editable fields for the selected plugin
   const [editEndpoint, setEditEndpoint] = useState("");
@@ -546,13 +577,6 @@ export function DataPluginsPanel({
             )}
           </div>
         </div>
-      )}
-
-      {error && <p role="alert">{error}</p>}
-      {notice && (
-        <p className="subtle" role="status">
-          {notice}
-        </p>
       )}
 
       {addingCustom && (

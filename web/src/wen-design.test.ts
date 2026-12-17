@@ -503,3 +503,15 @@ it("keeps Trade chart footer, ticket flags row, and compact modals above .wt but
     /:root\.wt dialog\.dialog\.trd-sizer-dialog\s*\{[^}]*width:\s*min\(440px/s,
   );
 });
+
+it("keeps mobile Mine tiles within the canvas during a desktop resize", () => {
+  const css = readFileSync(
+    new URL("./pages/mine/MineTerminalGrid.css", import.meta.url),
+    "utf8",
+  );
+  const tile = css.match(
+    /@media \(max-width: 768px\)[\s\S]*?\.mine-tg-viewport\.is-stack-768 \.fased-tg-tile\s*\{([^}]*)\}/,
+  )?.[1];
+  expect(tile).toMatch(/max-width:\s*100%;/);
+  expect(tile).toMatch(/transition:\s*none;/);
+});

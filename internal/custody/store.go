@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/fased-ai/fased-app/internal/miningcompat"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -892,6 +893,10 @@ func (s *Service) SecurityStatus(ctx context.Context) (SecurityStatus, error) {
 	hasOwner := len(pwSalt) == 16 && len(pwHash) == 32
 	var passkeyCount int
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM owner_passkeys`).Scan(&passkeyCount)
+	var pending bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ledger WHERE state IN ('reserved','broadcast','unknown'))`).Scan(&pending); err != nil {
+		pending = true
+	}
 
 	auditAnchorValid := false
 	if auditCount == 0 && auditHead == "" {
@@ -921,6 +926,8 @@ func (s *Service) SecurityStatus(ctx context.Context) (SecurityStatus, error) {
 	}
 	s.mu.Unlock()
 	return SecurityStatus{
+		PendingTransactions:  pending,
+		MiningCompatibility:  miningcompat.Current(),
 		ProcessIsolated:      false,
 		KEKProtection:        kekProt,
 		OwnerAuthEnforced:    hasOwner || passkeyCount > 0 || requireOwner,

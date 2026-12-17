@@ -72,7 +72,9 @@ type CLISelfUpdateOptions struct {
 	CACertPEM           []byte       // required TLS root CA PEM when AllowLoopbackMirror is true
 	FromArchivePath     string       // optional local .tar.gz/.zip archive path for offline air-gapped updates
 	FromArchiveSHA256   string       // required 64-hex SHA-256 digest when FromArchivePath is set
-	KeepPrevBackup      bool         // keep .prev binary backup on disk after swap for post-restart verification/rollback
+	DataDir             string
+	VerifyStaged        func(context.Context, string) error
+	KeepPrevBackup      bool // keep .prev binary backup on disk after swap for post-restart verification/rollback
 	BeforeSwap          func(ctx context.Context) (wasRunning bool, err error)
 	VerifyNew           func(ctx context.Context, binaryPath string) error
 	AfterSwap           func(ctx context.Context, wasRunning bool, newVersion string, binaryDigests map[string]string) error
@@ -87,6 +89,7 @@ type CLISelfUpdateResult struct {
 	UpdateAvailable bool     `json:"updateAvailable"`
 	Applied         bool     `json:"applied"`
 	RolledBack      bool     `json:"rolledBack,omitempty"`
+	PreflightError  string   `json:"preflightError,omitempty"`
 	RollbackReason  string   `json:"rollbackReason,omitempty"`
 	AssetName       string   `json:"assetName,omitempty"`
 	AssetSHA256     string   `json:"assetSha256,omitempty"`
@@ -540,6 +543,11 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 		}
 	}
 
+	if err := checkMiningUpdate(ctx, opts, res.SignatureOK || strings.TrimSpace(opts.FromArchivePath) != "", targetDir, goos, stagedNew); err != nil {
+		res.PreflightError = err.Error()
+		cleanupStaged()
+		return res, err
+	}
 	var wasRunning bool
 	if opts.BeforeSwap != nil {
 		var bErr error
@@ -634,10 +642,11 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 		return rollback(fmt.Errorf("sync target directory: %w", err))
 	}
 
-	mainDst := filepath.Join(targetDir, mainBin)
 	if opts.VerifyNew != nil {
-		if err := opts.VerifyNew(ctx, mainDst); err != nil {
-			return rollback(fmt.Errorf("verify updated binary: %w", err))
+		for _, binName := range binOrder {
+			if err := opts.VerifyNew(ctx, filepath.Join(targetDir, binName)); err != nil {
+				return rollback(fmt.Errorf("verify updated binary: %w", err))
+			}
 		}
 	}
 	if opts.AfterSwap != nil {

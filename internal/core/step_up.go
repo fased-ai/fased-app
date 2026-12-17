@@ -81,6 +81,11 @@ func (h *HTTPHandler) clearStepUpForSessionHash(sessHash string) {
 	}
 	h.stepUpMu.Lock()
 	defer h.stepUpMu.Unlock()
+	for k := range h.swapReviews {
+		if k.sessionHash == sessHash {
+			delete(h.swapReviews, k)
+		}
+	}
 	for k, v := range h.stepUpTokens {
 		if v.sessionHash == sessHash {
 			delete(h.stepUpTokens, k)
@@ -94,6 +99,7 @@ func (h *HTTPHandler) clearAllStepUp() {
 	}
 	h.stepUpMu.Lock()
 	clear(h.stepUpTokens)
+	clear(h.swapReviews)
 	h.stepUpMu.Unlock()
 }
 

@@ -89,7 +89,7 @@ func TestSelfUpdateCLIValidationAndLoopbackMirrorRollback(t *testing.T) {
 	}
 	pubHex := hex.EncodeToString(pub)
 
-	// Build a failing candidate binary whose `version` command exits 2, triggering auto-rollback.
+	// Reject the verified but incompatible candidate before stopping or swapping.
 	badBinary := []byte("#!/bin/sh\nexit 2\n")
 	var tarBuf bytes.Buffer
 	gz := gzip.NewWriter(&tarBuf)
@@ -197,16 +197,16 @@ func TestSelfUpdateCLIValidationAndLoopbackMirrorRollback(t *testing.T) {
 		"--pubkey-hex", pubHex,
 		"--json",
 	}, &out, &errOut)
-	if err == nil || !strings.Contains(err.Error(), "rolled back") {
-		t.Fatalf("expected rollback error, got %v (out=%q)", err, out.String())
+	if err == nil || !strings.Contains(err.Error(), "blocked before service stop") {
+		t.Fatalf("expected capability preflight rejection, got %v (out=%q)", err, out.String())
 	}
 	var parsed update.CLISelfUpdateResult
-	if jErr := json.Unmarshal(out.Bytes(), &parsed); jErr != nil || !parsed.RolledBack || parsed.Applied {
-		t.Fatalf("expected rolledBack JSON output, jErr=%v out=%q", jErr, out.String())
+	if jErr := json.Unmarshal(out.Bytes(), &parsed); jErr != nil || parsed.PreflightError == "" || parsed.RolledBack || parsed.Applied {
+		t.Fatalf("expected no rollback or swap, jErr=%v out=%q", jErr, out.String())
 	}
 	gotApp, _ := os.ReadFile(filepath.Join(targetDir, "fased-app"))
 	if !bytes.Equal(gotApp, priorApp) {
-		t.Fatalf("binary not restored on rollback: got=%q want=%q", gotApp, priorApp)
+		t.Fatalf("preflight changed installed binary: got=%q want=%q", gotApp, priorApp)
 	}
 }
 

@@ -501,23 +501,37 @@ func (h *HTTPHandler) buildWalletRemovalPreflight(ctx context.Context, svc custo
 		BlockingReasons:       []string{},
 		DeleteBlockingReasons: []string{},
 	}
-	if cur.Role == custody.RoleMining && h != nil && h.store != nil {
-		if eng, err := h.store.wenMiningEngine(); err == nil && eng != nil {
-			if mpf, mErr := eng.PreflightWalletRemoval(ctx, cur.ID); mErr == nil {
-				pf = mpf
+	if cur.Role == custody.RoleMining {
+		pf.BlockingReasons = []string{"Mining exit check unavailable. Refresh before archiving."}
+		if h != nil && h.store != nil {
+			if eng, err := h.store.wenMiningEngine(); err == nil && eng != nil {
+				if mpf, mErr := eng.PreflightWalletRemoval(ctx, cur.ID); mErr == nil && mpf.WalletID == cur.ID {
+					pf = mpf
+				}
 			}
+		}
+		active, err := h.listActiveMiningTasks(ctx, cur.ID)
+		if err != nil {
+			pf.BlockingReasons = append(pf.BlockingReasons, "Mining task check unavailable. Refresh before archiving.")
+		} else {
+			pf.ActiveTasks = len(active)
 		}
 	}
 	pf.Draining = cur.Policy.Draining
 	pf.Archived = cur.Policy.Archived
-	pf.ActiveTasks = h.countActiveMiningTasksForWallet(ctx, cur.ID)
 	if pf.ActiveTasks > 0 {
 		pf.BlockingReasons = append(pf.BlockingReasons, fmt.Sprintf("%d active scheduled mining task(s)", pf.ActiveTasks))
 	}
 	pf.CanArchive = len(pf.BlockingReasons) == 0
 	pf.DeleteBlockingReasons = append([]string(nil), pf.BlockingReasons...)
 	if cur.Custody == custody.CustodyNativeSigner && cur.RPC.Configured && svc != nil {
-		if bal, err := svc.FetchBalance(ctx, cur.ID); err == nil {
+		if bal, err := svc.FetchBalance(custody.ForRemovalBalance(ctx), cur.ID); err == nil && bal.RemovalVerified && bal.WalletID == cur.ID && bal.PublicKey != "" && bal.PublicKey == cur.PublicKey && bal.Cluster == cur.RPC.Cluster {
+			pf.BalanceVerified = true
+			pf.RecoveryExported = bal.RecoveryExported
+			pf.RemovalDigest = bal.RemovalDigest
+			if !pf.RecoveryExported || pf.RemovalDigest == "" {
+				pf.DeleteBlockingReasons = append(pf.DeleteBlockingReasons, "Export an encrypted wallet backup before removing this key.")
+			}
 			pf.SolLamports = bal.Lamports
 			for _, tk := range bal.Tokens {
 				if tk.AmountRaw > 0 {
@@ -528,6 +542,9 @@ func (h *HTTPHandler) buildWalletRemovalPreflight(ctx context.Context, svc custo
 				pf.DeleteBlockingReasons = append(pf.DeleteBlockingReasons, "wallet holds on-chain SOL or token balance (sweep to vault or archive instead)")
 			}
 		}
+	}
+	if cur.Custody == custody.CustodyNativeSigner && !pf.BalanceVerified {
+		pf.DeleteBlockingReasons = append(pf.DeleteBlockingReasons, "Unable to verify current SOL and token balances. Restore RPC access and refresh before removing this wallet.")
 	}
 	pf.CanDelete = len(pf.DeleteBlockingReasons) == 0
 	return pf
@@ -900,21 +917,31 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			return
 		}
 		var in struct {
-			Name   string `json:"name"`
-			Role   string `json:"role"`
-			RPCURL string `json:"rpcUrl"`
+			Name             string `json:"name"`
+			Role             string `json:"role"`
+			RPCURL           string `json:"rpcUrl"`
+			ReadyDefaults    bool   `json:"readyDefaults"`
+			MaxPerTxLamports uint64 `json:"maxPerTxLamports"`
+			MaxDailyLamports uint64 `json:"maxDailyLamports"`
 		}
 		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
 			return
 		}
-		rec, err := svc.CreateNativeWallet(ctx, in.Name, in.Role, in.RPCURL)
+		rec, err := svc.CreateNativeWalletWithOptions(ctx, custody.NativeWalletCreateOptions{
+			Name:             in.Name,
+			Role:             in.Role,
+			PrimaryRPCURL:    in.RPCURL,
+			ReadyDefaults:    in.ReadyDefaults,
+			MaxPerTxLamports: in.MaxPerTxLamports,
+			MaxDailyLamports: in.MaxDailyLamports,
+		})
 		if err != nil {
 			writeCustodyError(w, err)
 			return
 		}
 		h.store.syncSolanaRPCPluginFromCustody(ctx, rec.RPC.Cluster, in.RPCURL)
 		resp := map[string]any{"wallet": rec}
-		if rec.Role == custody.RoleMining {
+		if rec.Role == custody.RoleMining && !rec.MiningConfigured() {
 			resp["miningActivationPending"] = true
 		}
 		writeJSON(w, 200, resp)
@@ -993,9 +1020,10 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 				return
 			}
 			var in struct {
-				Policy             custody.WalletPolicy `json:"policy"`
-				ConfirmLoosen      bool                 `json:"confirmLoosen"`
-				ExpectedPolicyHash string               `json:"expectedPolicyHash"`
+				Policy             custody.WalletPolicy       `json:"policy"`
+				Connections        *custody.WalletConnections `json:"connections,omitempty"`
+				ConfirmLoosen      bool                       `json:"confirmLoosen"`
+				ExpectedPolicyHash string                     `json:"expectedPolicyHash"`
 			}
 			if !httpapi.DecodeStrictJSON(w, r, 32*1024, &in) {
 				return
@@ -1006,6 +1034,23 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 				return
 			}
 			callCtx := ctx
+			if in.Connections != nil {
+				nextPolicy := in.Policy
+				nextPolicy.Role = cur.Role
+				nextPolicy.Version = cur.Policy.Version + 1
+				var ok bool
+				callCtx, ok = h.requireStepUpCtxBound(w, r, token, "policy", id, custody.ComputePolicyAndConnectionsDigest(nextPolicy, *in.Connections))
+				if !ok {
+					return
+				}
+				rec, err := svc.UpdatePolicyAndConnections(callCtx, id, in.Policy, *in.Connections, in.ConfirmLoosen, in.ExpectedPolicyHash, "owner")
+				if err != nil {
+					writeCustodyError(w, err)
+					return
+				}
+				writeJSON(w, 200, map[string]any{"wallet": rec})
+				return
+			}
 			if !custody.IsPolicyTighterOrEqual(cur.Policy, in.Policy) {
 				nextPolicy := in.Policy
 				nextPolicy.Role = cur.Role
@@ -1057,13 +1102,15 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			writeError(w, 400, "only mining wallets support retire/drain")
 			return
 		}
-		stoppedSessions := 0
-		var eng *wenmining.Engine
-		if e, eErr := h.store.wenMiningEngine(); eErr == nil && e != nil {
-			eng = e
-			stoppedSessions = eng.StopSessionsForWallet(ctx, cur.ID)
+		eng, engineErr := h.store.wenMiningEngine()
+		if engineErr != nil || eng == nil {
+			writeError(w, 503, "mining engine unavailable")
+			return
 		}
-		pausedTasks := h.pauseMiningTasks(ctx, cur.ID, "wallet retiring from mining")
+		if _, err := h.listActiveMiningTasks(ctx, cur.ID); err != nil {
+			writeError(w, 503, "mining task check unavailable")
+			return
+		}
 		upW := cur
 		if !cur.Policy.Draining && !cur.Policy.Archived {
 			nextPol := cur.Policy
@@ -1075,9 +1122,11 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 				return
 			}
 		}
-		if eng != nil {
-			eng.EnsureSelfKeeperActive(ctx)
-		}
+		// Stop admission before retiring this wallet's work. A rejected
+		// policy change must leave all sessions and tasks intact.
+		stoppedSessions := eng.StopSessionsForWallet(ctx, cur.ID)
+		pausedTasks := h.pauseMiningTasks(ctx, cur.ID, "wallet retiring from mining")
+		eng.EnsureSelfKeeperActive(ctx)
 		pf := h.buildWalletRemovalPreflight(ctx, svc, upW)
 		writeJSON(w, 200, map[string]any{
 			"wallet":          upW,
@@ -1247,7 +1296,9 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			writeCustodyError(w, err)
 			return
 		}
-		h.store.syncSolanaRPCPluginFromCustody(authCtx, rec.RPC.Cluster, in.PrimaryRPCURL)
+		if in.PrimaryRPCURL != custody.KeepWalletPrimary {
+			h.store.syncSolanaRPCPluginFromCustody(authCtx, rec.RPC.Cluster, in.PrimaryRPCURL)
+		}
 		h.store.invalidateWalletBalanceCache(id)
 		writeJSON(w, 200, map[string]any{"wallet": rec})
 
@@ -1567,6 +1618,10 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
 			return
 		}
+		if in.IsBotOrAuto || in.AgentID != "" || in.SkillGrantID != "" {
+			writeError(w, 403, "manual wallet reviews cannot request automation grants")
+			return
+		}
 		in.WalletID = id
 		in.PanicEvacuate = false
 		in.AllowBridgeDeposit = false
@@ -1726,7 +1781,8 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 		if !h.v2Mutation(w, r, token, true) {
 			return
 		}
-		authCtx, ok := h.requireStepUpCtx(w, r, token, "delete", rel)
+		digest := h.presentedStepUpDigest(r, token, "delete", rel)
+		authCtx, ok := h.requireStepUpCtxBound(w, r, token, "delete", rel, digest)
 		if !ok {
 			return
 		}
@@ -1741,6 +1797,17 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 				})
 				return
 			}
+			if cur.Custody == custody.CustodyNativeSigner && !pf.BalanceVerified {
+				writeJSON(w, http.StatusConflict, map[string]any{"error": strings.Join(pf.DeleteBlockingReasons, ". "), "code": "wallet_balance_unverified", "preflight": pf})
+				return
+			}
+			if cur.Custody == custody.CustodyNativeSigner {
+				if !pf.RecoveryExported || pf.RemovalDigest == "" || digest != pf.RemovalDigest {
+					writeJSON(w, http.StatusConflict, map[string]any{"error": "Export an encrypted backup and refresh the wallet removal check.", "code": "wallet_removal_stale", "preflight": pf})
+					return
+				}
+				authCtx = custody.WithRemovalDigest(authCtx, digest)
+			}
 			ackFunded := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("ackFundedDelete")), "true")
 			if cur.Custody == custody.CustodyNativeSigner && (pf.SolLamports > 50_000 || pf.TokenCount > 0) && !ackFunded {
 				writeJSON(w, http.StatusConflict, map[string]any{
@@ -1751,7 +1818,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 				})
 				return
 			}
-		} else if !errors.Is(gErr, custody.ErrWalletNotFound) {
+		} else {
 			writeCustodyError(w, gErr)
 			return
 		}

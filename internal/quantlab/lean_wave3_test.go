@@ -135,3 +135,34 @@ func TestWave3GetScriptResolveProgramAndEvalGuards(t *testing.T) {
 		t.Fatal("expected <30 candles error")
 	}
 }
+
+func TestIndicatorChartBarsNeverFallback(t *testing.T) {
+	svc, err := NewService(Config{DataDir: t.TempDir(), MarketReader: func(context.Context, string, string, string, int) ([]marketdata.Candle, error) {
+		t.Fatal("chart evaluation requested a separate feed")
+		return nil, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	bars := make([]marketdata.Candle, 40)
+	for i := range bars {
+		bars[i] = marketdata.Candle{Time: int64(i+1) * 60, Open: 100, High: 105, Low: 95, Close: 102, Volume: 3}
+	}
+	req := EvalIndicatorRequest{Source: `plot("c", close);`, Symbol: "BTC", Interval: "1m", ChartBars: bars}
+	res, err := svc.EvaluateIndicator(t.Context(), req)
+	if err != nil || res.BarCount != 40 || res.Times[39] != 2400 || res.Venue != "chart" {
+		t.Fatalf("did not evaluate chart series: %+v %v", res, err)
+	}
+	for _, bad := range [][]marketdata.Candle{{}, bars[:29], append(bars, bars[0]), make([]marketdata.Candle, 321)} {
+		req.ChartBars = bad
+		if _, err := svc.EvaluateIndicator(t.Context(), req); err == nil {
+			t.Fatal("invalid chart data accepted")
+		}
+	}
+	bars[1].High = 99
+	req.ChartBars = bars
+	if _, err := svc.EvaluateIndicator(t.Context(), req); err == nil {
+		t.Fatal("invalid OHLC accepted")
+	}
+}

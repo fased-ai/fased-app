@@ -471,16 +471,12 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       .getByRole("button", { name: "Create Wallet", exact: true })
       .click();
 
-    // 1-step creation: mining wallet creates + immediately asks for Owner Confirmation to activate mining defaults.
-    await expect(confirmDialog).toBeVisible();
-    await confirmDialog
-      .getByLabel("Owner password", { exact: true })
-      .fill(fixturePassword);
-    await confirmDialog
-      .getByRole("button", { name: "Confirm", exact: true })
-      .click();
-    await expect(confirmDialog).toBeHidden();
+    // 1-click ready creation: mining wallet is immediately ready with zero extra Activate/password popup.
     await expect(createDialog).toBeHidden();
+    await expect(confirmDialog).toHaveCount(0);
+    await expect(
+      page.getByTestId("wallets-mainnet-live-enable-btn"),
+    ).toHaveCount(0);
     await expect(
       page.getByRole("heading", {
         name: "Mining Alpha",
@@ -488,6 +484,10 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
         exact: true,
       }),
     ).toBeVisible();
+    await expect(page.locator(".wt-whero-id")).toContainText("Active");
+    await expect(page.locator(".wt-whero-id")).not.toContainText(
+      "Setup needed",
+    );
     const heroHeaderText = await page.locator(".wt-whero-id").innerText();
     expect(heroHeaderText).not.toContain("Devnet");
     expect(heroHeaderText).not.toContain("Mainnet");
@@ -529,15 +529,15 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await expect(page.locator(".wt-wlist")).toContainText("Mining Alpha");
     await expect(
       overview.getByRole("tab", { name: "Swap", exact: true }),
-    ).toBeVisible();
+    ).toHaveCount(0);
+    await expect(
+      overview.getByRole("button", { name: "Bridge", exact: true }),
+    ).toHaveCount(0);
     await expect(
       overview.getByRole("tab", { name: "Portfolio", exact: true }),
     ).toBeVisible();
     await overview.getByRole("tab", { name: "Portfolio", exact: true }).click();
     await expect(overview).toContainText("Mining Performance");
-    await overview.getByRole("tab", { name: "Swap", exact: true }).click();
-    await expect(overview).toContainText("Swap SOL → USDC");
-    await expect(overview).not.toContainText("Price impact");
     await overview.getByRole("tab", { name: "Assets", exact: true }).click();
     await expect(overview).not.toContainText("Manual Trading");
     await expect(overview.locator(".wt-woverview-kpis")).toBeVisible();
@@ -592,9 +592,16 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await expect(
       controls.getByRole("button", { name: "Manual", exact: true }),
     ).toHaveCount(0);
-    await expect(controls).toContainText("Auto-Sweep to Vault");
-    await expect(controls).toContainText("RPC");
-    await expect(controls).toContainText(rpcStub.hostPort);
+    // Strict Isolation (Option A): Mining wallet hides Swap tab and Bridge button cleanly.
+    await expect(
+      page.getByRole("tab", { name: "Swap", exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Bridge", exact: true }),
+    ).toHaveCount(0);
+
+    await expect(controls).toContainText("Auto-sweep excess to Vault");
+    await expect(controls).toContainText("RPC Endpoint");
     await expect(controls).toContainText("Default");
     await expect(controls).not.toContainText("Workspace RPC");
     await expect(controls).not.toContainText("Provider");
@@ -606,11 +613,17 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       controls.getByText("Auto-sweep excess to Vault"),
     ).toBeVisible();
 
+    await controls.getByText("RPC Endpoint", { exact: true }).click();
+    await expect(controls).toContainText(rpcStub.hostPort);
     await controls.getByText("Override RPC", { exact: true }).click();
 
     // Failing RPC endpoint fails live RPC check cleanly after step-up (no infinite password modal loop) and keeps user input intact.
     const failingRpcUrl = `${rpcStub.baseUrl}/fail`;
-    await controls.getByLabel("RPC URL", { exact: true }).fill(failingRpcUrl);
+    await controls
+      .getByLabel("Primary RPC URL (leave blank to keep current)", {
+        exact: true,
+      })
+      .fill(failingRpcUrl);
     await controls
       .getByRole("button", { name: "Save RPC", exact: true })
       .click();
@@ -622,14 +635,21 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       .getByRole("button", { name: "Confirm", exact: true })
       .click();
     await expect(confirmDialog).toBeHidden();
-    await expect(page.locator(".wt-notice-err").first()).toBeVisible();
-    await expect(controls.getByLabel("RPC URL", { exact: true })).toHaveValue(
-      failingRpcUrl,
+    await expect(page.locator(".f-ntf-toast.is-error").first()).toBeVisible();
+    await expect(page.locator(".wt-wallets-body > .wt-notice-err")).toHaveCount(
+      0,
     );
+    await expect(
+      controls.getByLabel("Primary RPC URL (leave blank to keep current)", {
+        exact: true,
+      }),
+    ).toHaveValue(failingRpcUrl);
 
     // Saving a valid per-wallet RPC override succeeds cleanly and shows Custom + Use default RPC reset.
     await controls
-      .getByLabel("RPC URL", { exact: true })
+      .getByLabel("Primary RPC URL (leave blank to keep current)", {
+        exact: true,
+      })
       .fill(`${rpcStub.baseUrl}/override`);
     await controls
       .getByRole("button", { name: "Save RPC", exact: true })
@@ -642,8 +662,11 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       .getByRole("button", { name: "Confirm", exact: true })
       .click();
     await expect(confirmDialog).toBeHidden();
-    await expect(page.locator(".wt-notice-ok").first()).toContainText(
-      "RPC updated",
+    await expect(
+      page.locator(".f-ntf-toast").filter({ hasText: "RPC updated" }).first(),
+    ).toBeVisible();
+    await expect(page.locator(".wt-wallets-body > .wt-notice-ok")).toHaveCount(
+      0,
     );
     await expect(controls).toContainText("Custom");
 
@@ -693,26 +716,43 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       .getByRole("button", { name: "Clear & Close", exact: true })
       .click();
 
-    // 6. Create a Trading wallet inheriting Default RPC automatically, verify All Wallets rollup & Trading & Agents controls.
+    // 6. Create a Trading wallet inheriting Default RPC automatically — born ready in 1 click (zero password popup, zero policy clutter).
     await page.getByRole("button", { name: "New", exact: true }).click();
     await createDialog
       .getByRole("button", { name: "Trading", exact: true })
       .click();
     await createDialog.getByLabel("Wallet name").fill("Main Trader");
+    await expect(createDialog.getByLabel("Max per trade (SOL)")).toHaveValue(
+      "5",
+    );
+    await expect(createDialog.getByLabel("Daily limit (SOL)")).toHaveValue(
+      "25",
+    );
     await expect(createDialog).toContainText("Default RPC");
     await createDialog
       .getByRole("button", { name: "Create Wallet", exact: true })
       .click();
 
     await expect(createDialog).toBeHidden();
-    await expect(confirmDialog).toBeHidden();
+    await expect(confirmDialog).toHaveCount(0);
     await expect(
       page.getByRole("heading", { name: "Main Trader", level: 2, exact: true }),
     ).toBeVisible();
-    await expect(overview).toContainText("Trading & Agents");
-    await expect(overview).toContainText("Manual Trading");
-    await expect(overview).toContainText("Hyperliquid");
+    await expect(page.locator(".wt-whero-id")).toContainText("Active");
+    await expect(page.locator(".wt-whero-id")).not.toContainText(
+      "Setup needed",
+    );
+    await expect(overview).not.toContainText("Trading & Agents");
+    await expect(overview).not.toContainText("Manual Trading");
+    await expect(overview).not.toContainText("Allowed Trading Venues");
+    await expect(overview).not.toContainText("Hyperliquid");
     await ensureControlsVisible();
+    await expect(controls).toContainText("Quick-Trade Caps");
+    await expect(controls).toContainText("Allow Tasks & Bots");
+    await expect(controls).not.toContainText("Permissions & Guardrails");
+    await expect(controls).not.toContainText("Min SOL reserve floor");
+    await expect(controls).not.toContainText("Swaps & Orders");
+    await expect(controls).not.toContainText("Block freezable tokens");
     await expect(
       controls.getByLabel("Automatic (Policy-Capped)", { exact: true }),
     ).toBeVisible();
@@ -730,6 +770,13 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await expect(
       page.getByRole("heading", { name: "Main Trader", level: 2, exact: true }),
     ).toBeVisible();
+    await expect(
+      overview.getByRole("tab", { name: "Swap", exact: true }),
+    ).toBeVisible();
+    await overview.getByRole("tab", { name: "Swap", exact: true }).click();
+    await expect(overview).toContainText("Swap SOL → USDC");
+    await expect(overview).not.toContainText("Price impact");
+    await overview.getByRole("tab", { name: "Assets", exact: true }).click();
 
     // 7. Phase 2 Universal Token Engine: USD valuation, token search API, CSP-safe icon proxy, and live Activity tab.
     const tokenChecks = await page.evaluate(async () => {
@@ -802,6 +849,7 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     ).toBeVisible();
 
     await ensureControlsVisible();
+    await controls.getByText("Manage Wallet", { exact: true }).click();
     await controls.getByRole("button", { name: "Drain", exact: true }).click();
     await expect(page.locator(".wt-whero-id")).toContainText("Draining");
     await expect(page.getByTestId("wallet-resume-drain-btn")).toBeVisible();
@@ -1009,9 +1057,21 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await page.goto(`${url}/#wallets/solana`);
     await expect(walletsSubbar).toBeVisible();
 
-    // 1-click Data & APIs trigger in #wallets opens full-screen #data/solana directly with moved Solana DEX providers & inline Usage & Limits.
-    await page.getByTestId("wallets-data-apis-btn").click();
-    await expect(page).toHaveURL(/#data\/solana$/);
+    // Subbar removed redundant Data & APIs icon and consolidated Batch / Address Book / Export CSV under labeled Tools menu.
+    await expect(page.getByTestId("wallets-data-apis-btn")).toHaveCount(0);
+    await walletsSubbar
+      .getByRole("button", { name: "Wallet tools", exact: true })
+      .click();
+    await expect(
+      page.getByRole("menuitem", { name: "Batch Ops & Rent Reclaim" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("menuitem", { name: "Address Book" }),
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    // Verify #data/solana directly with Solana DEX providers & inline Usage & Limits.
+    await page.goto(`${url}/#data/solana`);
     await expect(dataHub).toBeVisible();
     await expect(dataHub.getByTestId("data-hub-tab-solana")).toHaveAttribute(
       "aria-selected",
@@ -1023,7 +1083,8 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await page.goto(`${url}/#wallets/solana`);
     await expect(walletsSubbar).toBeVisible();
 
-    // Separate Bridge, Send & Receive modals: Bridge defaults to NEAR Intents (plus Zcash/Bitcoin/Relay), Send Private Send uses NEAR Intents with zero API key box, Receive has Direct Address | Private Deposit tabs.
+    // Select Main Trader (Mining Alpha hides Bridge/Swap under strict isolation) and verify separate Bridge, Send & Receive modals.
+    await page.locator(".wt-wlist").getByText("Main Trader").click();
     await page.getByRole("button", { name: "Bridge", exact: true }).click();
     const bridgeDlg = page.getByRole("dialog", { name: /^Bridge · / });
     await expect(bridgeDlg).toBeVisible();
@@ -1710,7 +1771,9 @@ test("PR 5H.2 Lighter API wallet onboarding, L1 lookup, key registration, rotati
 
   // 4. Test & Sync live connection.
   await page.getByTestId("lighter-test-btn").click();
-  await expect(page.locator(".wt-notice-ok")).toContainText("Lighter");
+  await expect(
+    page.locator(".f-ntf-toast").filter({ hasText: "Lighter" }).first(),
+  ).toBeVisible();
 
   // 5. Rotate L2 key (resets registered status cleanly with step-up).
   const initialPubText = await page
@@ -1718,7 +1781,9 @@ test("PR 5H.2 Lighter API wallet onboarding, L1 lookup, key registration, rotati
     .innerText();
   await page.getByTestId("lighter-rotate-key-btn").click();
   await confirmStepUp();
-  await expect(page.locator(".wt-notice-ok")).toContainText("Rotated");
+  await expect(
+    page.locator(".f-ntf-toast").filter({ hasText: "Rotated" }).first(),
+  ).toBeVisible();
   const rotatedPubText = await page
     .getByTestId("lighter-pubkey-copy")
     .innerText();
@@ -1732,7 +1797,9 @@ test("PR 5H.2 Lighter API wallet onboarding, L1 lookup, key registration, rotati
   }
   await page.getByRole("button", { name: "Save limits", exact: true }).click();
   await confirmStepUp();
-  await expect(page.locator(".wt-notice-ok")).toContainText("Limits saved");
+  await expect(
+    page.locator(".f-ntf-toast").filter({ hasText: "Limits saved" }).first(),
+  ).toBeVisible();
 
   await page.getByRole("button", { name: "Remove", exact: true }).click();
   await page

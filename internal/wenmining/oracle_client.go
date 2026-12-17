@@ -611,3 +611,80 @@ func VerifiedOracleReportToPayload(v onchain.WENMiningVerifiedOracleReport) onch
 		SignatureHex: hex.EncodeToString(v.Signature[:]),
 	}
 }
+
+// OracleWindowProof describes a recorder signature, not a vote accepted on chain.
+type OracleWindowProof struct {
+	Phase    uint8  `json:"phase"`
+	Recorder uint8  `json:"recorder"`
+	Status   string `json:"status"`
+	MedianP2 uint64 `json:"medianP2,omitempty,string"`
+}
+
+// Historical lookups never add to or rely on the keeper's live quorum cache.
+func (c *OracleClient) inspectWindows(ctx context.Context, program, ledger [32]byte, keys [3][32]byte, endpoints []string, slot uint64) [6]OracleWindowProof {
+	var rows [6]OracleWindowProof
+	eps := c.normalizeEndpoints(endpoints)
+	var wg sync.WaitGroup
+	for i := range rows {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			idx, phase := uint8(i%3), uint8(i/3)
+			row := &rows[i]
+			*row = OracleWindowProof{Recorder: idx, Phase: phase, Status: "unavailable"}
+			payload, err := c.fetchReportPayload(ctx, fmt.Sprintf("%s/v1/oracle/report/%d/%d", eps[idx], slot, phase), false)
+			if err != nil {
+				return
+			}
+			row.Status = "unverified"
+			if payload.RecorderIndex != idx || payload.Report.Recorder != idx || payload.Report.Phase != phase || payload.Report.Slot != strconv.FormatUint(slot, 10) {
+				return
+			}
+			v, err := onchain.VerifyWENMiningWindowReport(program, ledger, keys, payload)
+			if err == nil && v.Report.Slot == slot && v.Report.Phase == phase && v.Report.Recorder == idx {
+				row.Status = "valid"
+				row.MedianP2 = v.MedianP2
+			}
+		}(i)
+	}
+	wg.Wait()
+	return rows
+}
+
+func (e *Engine) OracleHistory(ctx context.Context, cluster string, slot uint64) ([6]OracleWindowProof, error) {
+	var empty [6]OracleWindowProof
+	unavailable := errors.New("verified mining deployment and recorder keys required")
+	if (cluster != "devnet" && cluster != "mainnet-beta") || e.oracle == nil || e.fixture {
+		return empty, unavailable
+	}
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	b := e.resolveClusterBinding(ctx, cluster)
+	if !b.Enabled {
+		return empty, unavailable
+	}
+	snap := e.readGlobalOnlySnapshot(ctx, cluster)
+	if snap.Runtime == nil || !snap.ProgramLive || snap.ProgramID != b.ProgramID || snap.LedgerID != b.LedgerID || slot >= snap.RoundSlot {
+		return empty, unavailable
+	}
+	var keys [3][32]byte
+	var program, ledger [32]byte
+	for i, s := range []string{b.ProgramID, b.LedgerID, snap.Runtime.Recorders[0], snap.Runtime.Recorders[1], snap.Runtime.Recorders[2]} {
+		raw, err := onchain.Key(s)
+		if err != nil || len(raw) != 32 || [32]byte(raw) == ([32]byte{}) {
+			return empty, unavailable
+		}
+		switch i {
+		case 0:
+			program = [32]byte(raw)
+		case 1:
+			ledger = [32]byte(raw)
+		default:
+			keys[i-2] = [32]byte(raw)
+		}
+	}
+	if keys[0] == keys[1] || keys[0] == keys[2] || keys[1] == keys[2] {
+		return empty, unavailable
+	}
+	return e.oracle.inspectWindows(ctx, program, ledger, keys, e.resolveOracleEndpoints(b), slot), nil
+}

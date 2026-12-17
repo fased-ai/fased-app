@@ -5,6 +5,7 @@ import type {
   WalletConnections,
   WalletPolicy,
   WalletRole,
+  WalletRemovalPreflight,
 } from "../../wallets";
 import type {
   ActionIconKind,
@@ -51,6 +52,8 @@ export const TRADING_DEFAULT_OPERATIONS = [
   "solana.splTransferChecked",
   "jupiter.swap",
   "jupiter.trigger",
+  "jupiter.triggerV1",
+  "jupiter.recurringV1",
   "trade.order",
   "solana.defi.deposit",
   "solana.defi.withdraw",
@@ -59,15 +62,44 @@ export const TRADING_DEFAULT_OPERATIONS = [
   "solana.defi.supply",
 ] as const;
 
+export const AGENT_DEFAULT_OPERATIONS = [
+  "jupiter.swap",
+  "jupiter.trigger",
+  "jupiter.triggerV1",
+  "jupiter.recurringV1",
+  "trade.order",
+] as const;
+
 export const TRADING_DEFAULT_PROGRAMS = [
+  ...CORE_SOLANA_PROGRAMS,
+  JUPITER_V6_PROGRAM_ID,
+  ...DEFI_SOLANA_PROGRAMS,
+] as const;
+
+export const AGENT_DEFAULT_PROGRAMS = [
   ...CORE_SOLANA_PROGRAMS,
   JUPITER_V6_PROGRAM_ID,
 ] as const;
 
 export const TRADING_VENUES: readonly { id: string; label: string }[] = [
   { id: "solana", label: "Solana" },
-  { id: "hyperliquid", label: "Hyperliquid" },
 ];
+
+export function defaultLimitsForRole(role: WalletRole): {
+  perTxSol: string;
+  dailySol: string;
+} {
+  switch (role) {
+    case "trading":
+      return { perTxSol: "5", dailySol: "25" };
+    case "agent":
+      return { perTxSol: "0.25", dailySol: "1" };
+    case "mining":
+      return { perTxSol: "0.5", dailySol: "5" };
+    default:
+      return { perTxSol: "0", dailySol: "0" };
+  }
+}
 
 export type RpcClusterChoice = "mainnet-beta" | "devnet";
 export type RpcProviderChoice = "helius" | "public" | "custom";
@@ -77,6 +109,8 @@ export interface RpcFieldState {
   provider: RpcProviderChoice;
   heliusInput: string;
   customUrl: string;
+  backupUrl?: string;
+  removeBackup?: boolean;
 }
 
 export function defaultRpcState(
@@ -87,7 +121,38 @@ export function defaultRpcState(
 }
 
 export function clearRpcSecrets(state: RpcFieldState): RpcFieldState {
-  return { ...state, heliusInput: "", customUrl: "" };
+  return defaultRpcState(state.cluster, state.provider);
+}
+
+export function rpcBackupError(
+  state: RpcFieldState,
+  existing?: string,
+  savedPrimary?: string,
+): string | null {
+  const backup = state.backupUrl?.trim();
+  if (!backup)
+    return existing && !state.removeBackup
+      ? "Re-enter the backup URL or confirm removal."
+      : null;
+  const primary = resolveRpcUrl(state) || savedPrimary || "";
+  try {
+    const url = new URL(backup);
+    if (
+      !["http:", "https:"].includes(url.protocol) ||
+      url.username ||
+      url.password
+    )
+      return "Enter a valid backup RPC URL.";
+    if (url.origin === new URL(primary).origin)
+      return "Use a different host for the backup RPC.";
+    const network = detectClusterFromUrl(new URL(primary).hostname);
+    const other = detectClusterFromUrl(url.hostname);
+    if (network && other && network !== other)
+      return "Both RPCs must use the same network.";
+  } catch {
+    return "Check both RPC URLs.";
+  }
+  return null;
 }
 
 export function normalizeClusterChoice(cluster?: string): RpcClusterChoice {
@@ -427,7 +492,10 @@ export function operationLabel(op: string): string {
     case "jupiter.swap":
       return "Swap";
     case "jupiter.trigger":
+    case "jupiter.triggerV1":
       return "Limit Order";
+    case "jupiter.recurringV1":
+      return "Recurring DCA";
     case "trade.order":
       return "Trade";
     case "mining.wen.commit":
@@ -483,14 +551,39 @@ export function auditActionLabel(action: string): string {
   }
 }
 
+export function miningSetupMessage(wallet: SolanaWallet): string {
+  if (
+    !wallet.rpc.configured ||
+    !["devnet", "mainnet-beta"].includes(wallet.rpc.cluster ?? "") ||
+    (wallet.policy.mining &&
+      wallet.policy.mining.cluster !== wallet.rpc.cluster)
+  )
+    return "Choose a verified RPC matching the mining network";
+  if (wallet.rpc.cluster === "mainnet-beta")
+    return "Mainnet mining requires a verified deployment and owner approval";
+  return "Configure Devnet mining permissions and limits";
+}
+
 export function isMiningWalletReady(wallet: SolanaWallet): boolean {
   if (wallet.role !== "mining") return false;
   const mp = wallet.policy.mining;
   return Boolean(
+    wallet.custody === "native_signer" &&
+    wallet.rpc.configured &&
+    !wallet.policy.archived &&
+    !wallet.policy.frozen &&
+    !wallet.policy.draining &&
     mp &&
+    mp.cluster === wallet.rpc.cluster &&
+    (mp.cluster === "devnet" ||
+      (mp.cluster === "mainnet-beta" &&
+        mp.allowMainnet &&
+        mp.programId &&
+        mp.ledgerId &&
+        mp.expectedElfSha256)) &&
     Number(mp.maxSolPerRoundLamports || "0") > 0 &&
     Number(mp.maxDailySolLamports || "0") > 0 &&
-    wallet.policy.operations.length > 0,
+    wallet.policy.operations.includes("mining.wen.commit"),
   );
 }
 
@@ -506,29 +599,37 @@ export function isTradingWalletReady(wallet: SolanaWallet): boolean {
 
 export function buildTradingActivationPolicy(
   wallet: SolanaWallet,
-  perTxSol = "1",
-  dailySol = "5",
+  perTxSol?: string,
+  dailySol?: string,
 ): WalletPolicy {
-  const maxPerTxRaw = solToLamportsString(perTxSol);
-  const maxDailyRaw = solToLamportsString(dailySol);
+  const defaults = defaultLimitsForRole(wallet.role);
+  const effPerTx = perTxSol?.trim() || defaults.perTxSol || "5";
+  const effDaily = dailySol?.trim() || defaults.dailySol || "25";
+  const maxPerTxRaw = solToLamportsString(effPerTx);
+  const maxDailyRaw = solToLamportsString(effDaily);
   const isHot = wallet.role !== "vault" && wallet.role !== "watch";
+  const isAgent = wallet.role === "agent";
   return {
     ...wallet.policy,
     approvalMode: isHot ? "bounded_auto" : wallet.policy.approvalMode,
-    autoApproveMaxUsd: isHot
-      ? wallet.policy.autoApproveMaxUsd && wallet.policy.autoApproveMaxUsd > 0
-        ? wallet.policy.autoApproveMaxUsd
-        : 250
-      : 0,
+    autoApproveMaxUsd: 0,
     autoConfirmManual: isHot ? true : wallet.policy.autoConfirmManual,
-    operations: [...TRADING_DEFAULT_OPERATIONS],
-    programs: [...TRADING_DEFAULT_PROGRAMS],
+    operations: isAgent
+      ? [...AGENT_DEFAULT_OPERATIONS]
+      : [...TRADING_DEFAULT_OPERATIONS],
+    programs: isAgent
+      ? [...AGENT_DEFAULT_PROGRAMS]
+      : [...TRADING_DEFAULT_PROGRAMS],
     allowAnySwapToken: true,
-    maxDailyUsd:
-      wallet.policy.maxDailyUsd && wallet.policy.maxDailyUsd > 0
-        ? wallet.policy.maxDailyUsd
-        : 1000,
-    blockFreezeAuthority: true,
+    allowBridgeDeposits: isHot && !isAgent,
+    allowOwnerAnyDestination: true,
+    allowOwnerCapOverride: true,
+    minReserveLamports: "0",
+    maxDailyUsd: 0,
+    maxWeeklyUsd: 0,
+    dailyLossCapUsd: 0,
+    maxSlippageBps: Math.max(2500, wallet.policy.maxSlippageBps || 0),
+    blockFreezeAuthority: false,
     solCap: {
       ...wallet.policy.solCap,
       maxPerTxRaw,
@@ -540,15 +641,12 @@ export function buildTradingActivationPolicy(
 export function buildTradingActivationConnections(
   wallet: SolanaWallet,
 ): WalletConnections {
-  const venues = wallet.connections.allowedVenues.includes("solana")
-    ? wallet.connections.allowedVenues
-    : [...wallet.connections.allowedVenues, "solana"];
   return {
     ...wallet.connections,
     allowTradeManual: true,
     allowTradeBots:
       wallet.role === "agent" ? true : wallet.connections.allowTradeBots,
-    allowedVenues: venues,
+    allowedVenues: ["solana"],
   };
 }
 
@@ -870,38 +968,18 @@ export function walletStatusBadge(
   if (opts?.balanceError) {
     return { label: "RPC error", tone: "danger", reason: opts.balanceError };
   }
-  const minReserve = Number(w.policy.minReserveLamports || "0");
-  const curRaw = opts?.balance?.lamports ?? opts?.balance?.solLamports;
-  const curSol = curRaw !== undefined ? Number(curRaw) : NaN;
-  if (Number.isFinite(curSol) && minReserve > 0 && curSol < minReserve) {
-    return {
-      label: "Low reserve",
-      tone: "warn",
-      reason: `Balance below ${(minReserve / 1e9).toFixed(3).replace(/\.?0+$/, "")} SOL reserve floor`,
-    };
-  }
   if (w.role === "mining" && !isMiningWalletReady(w)) {
     return {
       label: "Setup needed",
       tone: "warn",
-      reason: "Enable WEN Mining connection & Automatic approval to mine",
-    };
-  }
-  if (
-    (w.role === "trading" || w.role === "agent") &&
-    !isTradingWalletReady(w)
-  ) {
-    return {
-      label: "Setup needed",
-      tone: "warn",
-      reason: "Enable Trade connection or Agents, set RPC, and allow execution",
+      reason: miningSetupMessage(w),
     };
   }
   if (w.role === "vault" || w.policy.approvalMode === "manual_review") {
     return {
       label: "Manual",
       tone: "muted",
-      reason: "Manual review mode — every transaction requires owner sign-off",
+      reason: "Cold storage — owner confirmation required for every send",
     };
   }
   return {
@@ -910,7 +988,7 @@ export function walletStatusBadge(
     reason:
       capPct >= 80
         ? `Ready · ${capPct.toFixed(0)}% of daily spend cap used`
-        : "Ready for automated and manual execution within policy caps",
+        : "Ready to use",
   };
 }
 
@@ -958,4 +1036,28 @@ export function walletActivityVisual(
     icon: "ok",
     tone: st === "confirmed" || st === "executed" ? "ok" : "info",
   };
+}
+
+export function canRemoveWallet(
+  wallet: Pick<SolanaWallet, "id" | "custody">,
+  check: Pick<
+    WalletRemovalPreflight,
+    | "walletId"
+    | "canDelete"
+    | "canArchive"
+    | "balanceVerified"
+    | "recoveryExported"
+    | "removalDigest"
+  > | null,
+  ack: { backupConfirmed: boolean; ackFundedDelete: boolean },
+): boolean {
+  if (!check || check.walletId !== wallet.id || !check.canArchive) return false;
+  if (wallet.custody !== "native_signer") return check.canDelete;
+  return Boolean(
+    check.balanceVerified &&
+    check.recoveryExported &&
+    check.removalDigest &&
+    ack.backupConfirmed &&
+    (check.canDelete || ack.ackFundedDelete),
+  );
 }

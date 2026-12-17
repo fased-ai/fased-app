@@ -20,7 +20,6 @@ import type {
   AuditEntry,
   JupiterSwapQuoteResponse,
   LedgerEntry,
-  MainnetLiveStatus,
   OnchainTxRecord,
   SolanaWallet,
   SweepPlan,
@@ -65,12 +64,10 @@ export function WalletDetailPanel({
   history,
   agents,
   rawKeyExportAllowed,
-  mainnetLive = null,
   vaultLocked = false,
   busy,
   copiedAddress,
   t,
-  onEnableMainnetLive,
   onCopyAddress,
   onRefreshBalance,
   onRefreshHistory,
@@ -117,12 +114,10 @@ export function WalletDetailPanel({
   history: OnchainTxRecord[];
   agents: { id: string; name: string }[];
   rawKeyExportAllowed: boolean;
-  mainnetLive?: MainnetLiveStatus | null;
   vaultLocked?: boolean;
   busy: boolean;
   copiedAddress: boolean;
   t: (key: string) => string;
-  onEnableMainnetLive?: () => Promise<void>;
   onCopyAddress: () => Promise<void>;
   onRefreshBalance: (w: SolanaWallet) => Promise<void>;
   onRefreshHistory: (walletId: string) => Promise<void>;
@@ -149,7 +144,10 @@ export function WalletDetailPanel({
   ) => Promise<WalletRemovalPreflight | null>;
   onArchiveWallet?: (target: SolanaWallet) => Promise<boolean>;
   onUnarchiveWallet?: (target: SolanaWallet) => Promise<boolean>;
-  onDeleteWallet: (ackFundedDelete?: boolean) => Promise<void>;
+  onDeleteWallet: (
+    ackFundedDelete?: boolean,
+    removalDigest?: string,
+  ) => Promise<void>;
   onExecuteReview: (rv: WalletReview) => Promise<boolean>;
   onFetchSwapQuote?: (req: {
     inputMint: string;
@@ -247,6 +245,15 @@ export function WalletDetailPanel({
     selected.role !== "watch" &&
     !selected.policy.frozen &&
     !selected.policy.archived;
+  const canSwapOrBridge =
+    canSendOrSwap && selected.role !== "mining" && selected.role !== "vault";
+  const hasSolBalance = Number(selBalance?.sol || "0") > 0;
+
+  useEffect(() => {
+    if (activeTab === "swap" && !canSwapOrBridge) {
+      setActiveTab("tokens");
+    }
+  }, [activeTab, canSwapOrBridge, setActiveTab]);
   const statusBadge = walletStatusBadge(selected, vaultLocked, {
     balance: selBalance,
   });
@@ -290,14 +297,14 @@ export function WalletDetailPanel({
     <WalletLimitsTab
       wallet={selected}
       wallets={wallets}
+      agents={agents}
       defaultRpc={defaultRpc}
       balance={selBalance}
       rawKeyExportAllowed={rawKeyExportAllowed}
-      mainnetLive={mainnetLive}
       busy={busy}
       t={t}
-      onEnableMainnetLive={onEnableMainnetLive}
       onSavePolicy={onSavePolicy}
+      onSaveConnections={onSaveConnections}
       onSaveMining={onSaveMining}
       onSaveRpc={onSaveRpc}
       onResetToDefaultRpc={onResetToDefaultRpc}
@@ -318,7 +325,7 @@ export function WalletDetailPanel({
 
   const detailTabs: { id: WalletDetailTab; label: string }[] = [
     { id: "tokens", label: t("Assets") },
-    ...(canSendOrSwap && onFetchSwapQuote && onPrepareSwap
+    ...(canSwapOrBridge && onFetchSwapQuote && onPrepareSwap
       ? [{ id: "swap" as const, label: t("Swap") }]
       : []),
     { id: "portfolio", label: t("Portfolio") },
@@ -583,7 +590,11 @@ export function WalletDetailPanel({
             <div className="wt-whero-cta">
               <button
                 type="button"
-                className="wt-btn-soft"
+                className={
+                  !hasSolBalance || !canSwapOrBridge
+                    ? "wt-btn-rose-sm"
+                    : "wt-btn-soft"
+                }
                 onClick={onOpenReceive}
               >
                 <ArrowDownLeft size={14} aria-hidden="true" />
@@ -599,25 +610,27 @@ export function WalletDetailPanel({
                     <ArrowUpRight size={14} aria-hidden="true" />
                     <span>{t("Send")}</span>
                   </button>
-                  {selected.role !== "vault" && (
-                    <button
-                      type="button"
-                      className="wt-btn-soft"
-                      onClick={() => onOpenSendModal("bridge", "", "9")}
-                    >
-                      <ArrowLeftRight size={14} aria-hidden="true" />
-                      <span>{t("Bridge")}</span>
-                    </button>
-                  )}
-                  {selected.role !== "mining" && (
-                    <button
-                      type="button"
-                      className="wt-btn-soft"
-                      onClick={() => onOpenSendModal("swap", "", "6")}
-                    >
-                      <ArrowLeftRight size={14} aria-hidden="true" />
-                      <span>{t("Swap")}</span>
-                    </button>
+                  {canSwapOrBridge && (
+                    <>
+                      <button
+                        type="button"
+                        className="wt-btn-soft"
+                        onClick={() => onOpenSendModal("bridge", "", "9")}
+                      >
+                        <Globe2 size={14} aria-hidden="true" />
+                        <span>{t("Bridge")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={
+                          hasSolBalance ? "wt-btn-rose-sm" : "wt-btn-soft"
+                        }
+                        onClick={() => onOpenSendModal("swap", "", "6")}
+                      >
+                        <ArrowLeftRight size={14} aria-hidden="true" />
+                        <span>{t("Swap")}</span>
+                      </button>
+                    </>
                   )}
                 </>
               )}

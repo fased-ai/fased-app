@@ -1231,6 +1231,7 @@ export interface MineStrategiesPageProps {
     pipeline: StrategyPipelineSpec,
     liveWeightsBps: number[],
   ) => Promise<void> | void;
+  strategyTasks?: import("../../tasks").UniversalTask[];
   onLaunchTask: (id: string, weightsBps: number[]) => void;
   onNavigateMine?: () => void;
   onRefresh?: () => void;
@@ -1254,6 +1255,7 @@ export function MineStrategiesPage({
   onUseInMine,
   onApplyPipelineSignal,
   onLaunchDynamicPipeline,
+  strategyTasks = [],
   onLaunchTask,
   onNavigateMine,
   onRefresh,
@@ -2606,6 +2608,16 @@ export function MineStrategiesPage({
                           <div>
                             <b>{item.name}</b>
                             <small title={item.subtitle}>{item.subtitle}</small>
+                            {strategyTasks
+                              .filter(
+                                (t) => t.attachments?.strategyId === item.id,
+                              )
+                              .map((t) => (
+                                <small key={t.id} title={t.lastError}>
+                                  {t.status} · {t.approvalPolicy} · {t.runCount}{" "}
+                                  runs · {t.errorCount} errors
+                                </small>
+                              ))}
                           </div>
                         </div>
                         {retDelta !== null ? (

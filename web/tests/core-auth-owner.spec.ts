@@ -499,8 +499,9 @@ test("claim, UI/CLI setup, restart and logout preserve one Local instance", asyn
     page.getByRole("button", { name: "Sign out", exact: true }),
   ).toBeVisible();
   const health = await (await page.request.get(`${url}/api/v1/health`)).json();
-  expect(health.capabilities.walletSigner).toBe(false);
-  expect(health.capabilities.financialExecution).toBe(false);
+  expect(health.capabilities.walletSigner).toBe(true);
+  expect(health.capabilities.financialExecution).toBe(true);
+  expect(health.capabilities.updater).toBe(false);
   expect(
     await page.evaluate(() =>
       Object.keys(localStorage).some((key) => key.includes("session")),
@@ -660,8 +661,9 @@ test("claim, UI/CLI setup, restart and logout preserve one Local instance", asyn
     transport: "loopback",
   });
   expect(unchangedHealth.capabilities.aiConnections).toBe(true);
-  for (const key of ["walletSigner", "financialExecution", "updater"])
-    expect(unchangedHealth.capabilities[key]).toBe(false);
+  expect(unchangedHealth.capabilities.walletSigner).toBe(true);
+  expect(unchangedHealth.capabilities.financialExecution).toBe(true);
+  expect(unchangedHealth.capabilities.updater).toBe(false);
   const duplicate = await exec(binary, [
     "serve",
     "--listen",

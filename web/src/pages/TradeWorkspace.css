@@ -6342,6 +6342,15 @@ select.trd-tif-inline {
   flex-shrink: 0;
 }
 
+.trd-dd-menu .trd-dd-item {
+  justify-content: flex-start;
+  text-align: left;
+}
+.trd-dd-menu .trd-dd-label {
+  flex: 1 1 auto;
+  text-align: left;
+}
+
 .trd-dd-label {
   overflow: hidden;
   text-overflow: ellipsis;
