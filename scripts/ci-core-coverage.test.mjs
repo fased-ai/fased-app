@@ -114,7 +114,7 @@ test("full race groups retain every package and require parallel scenarios and p
   assert.match(scenarios, /runs-on: ubuntu-24\.04\n\s+timeout-minutes: 10/);
   for (const prerequisite of [
     "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
-    "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+    "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
     'node-version: "24"',
     "npm ci",
     "actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5",
