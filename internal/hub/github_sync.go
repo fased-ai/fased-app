@@ -20,7 +20,7 @@ const (
 	DefaultGitHubHubName     = "Fased Official Hub"
 	DefaultGitHubHubRepo     = "fased-ai/fased-hub"
 	DefaultGitHubHubURL      = "https://raw.githubusercontent.com/fased-ai/fased-hub/main/index.json"
-	MaxGitHubIndexBytes      = 2 * 1024 * 1024
+	MaxGitHubIndexBytes      = 8 * 1024 * 1024
 )
 
 var (

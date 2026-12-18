@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -477,6 +478,22 @@ func (h *HTTPHandler) handleStage6Route(w http.ResponseWriter, r *http.Request, 
 			return true
 		}
 		writeJSON(w, 200, res)
+		return true
+
+	case "/api/v1/hub/wen-curves":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return true
+		}
+		curves, cErr := h.store.listInstalledHubWENCurves()
+		if cErr != nil {
+			writeError(w, 500, cErr.Error())
+			return true
+		}
+		writeJSON(w, 200, map[string]any{
+			"curves": curves,
+			"count":  len(curves),
+		})
 		return true
 
 	case "/api/v1/swarm/status":
@@ -1450,9 +1467,34 @@ func (s *Store) deployHubPackageWithOptions(ctx context.Context, pkg hub.Package
 		return "tasks", fmt.Sprintf("Installed draft visual flow %s (%s)", created.Name, created.ID), nil
 
 	case hub.KindWENCurve:
+		var parsed struct {
+			Name    string    `json:"name"`
+			Preset  string    `json:"preset"`
+			Regime  string    `json:"regime"`
+			Weights []float64 `json:"weights"`
+		}
+		if err := json.Unmarshal([]byte(pkg.Payload), &parsed); err != nil {
+			return "", "", fmt.Errorf("invalid wen_curve payload: %w", err)
+		}
+		if len(parsed.Weights) != 5 {
+			return "", "", errors.New("wen_curve payload requires exactly 5 range weights")
+		}
+		weightSum := 0.0
+		for _, w := range parsed.Weights {
+			if w < 0 || w > 100 {
+				return "", "", errors.New("wen_curve weights must be between 0 and 100")
+			}
+			weightSum += w
+		}
+		if weightSum < 99.5 || weightSum > 100.5 {
+			return "", "", errors.New("wen_curve weights must sum to 100")
+		}
 		var curve map[string]any
 		if err := json.Unmarshal([]byte(pkg.Payload), &curve); err != nil {
 			return "", "", fmt.Errorf("invalid wen_curve payload: %w", err)
+		}
+		if strings.TrimSpace(parsed.Name) == "" {
+			curve["name"] = pkg.Name
 		}
 		if s.dir != "" {
 			curvesPath := filepath.Join(s.dir, "wen-hub-curves.json")
@@ -1464,11 +1506,16 @@ func (s *Store) deployHubPackageWithOptions(ctx context.Context, pkg hub.Package
 			curve["version"] = pkg.Version
 			curve["authorPubKeyHex"] = pkg.AuthorPubKeyHex
 			existing[pkg.ID] = curve
-			if b, mErr := json.MarshalIndent(existing, "", "  "); mErr == nil {
-				tmp := curvesPath + ".tmp"
-				if os.WriteFile(tmp, b, 0o600) == nil {
-					_ = os.Rename(tmp, curvesPath)
-				}
+			b, mErr := json.MarshalIndent(existing, "", "  ")
+			if mErr != nil {
+				return "", "", fmt.Errorf("encode wen_curve store: %w", mErr)
+			}
+			tmp := curvesPath + ".tmp"
+			if wErr := os.WriteFile(tmp, b, 0o600); wErr != nil {
+				return "", "", fmt.Errorf("write wen_curve store: %w", wErr)
+			}
+			if rErr := os.Rename(tmp, curvesPath); rErr != nil {
+				return "", "", fmt.Errorf("persist wen_curve store: %w", rErr)
 			}
 		}
 		return "wen_mining", fmt.Sprintf("Installed WEN mining curve %s", pkg.Name), nil
@@ -1476,6 +1523,52 @@ func (s *Store) deployHubPackageWithOptions(ctx context.Context, pkg hub.Package
 	default:
 		return "", "", fmt.Errorf("unsupported hub package kind %q", pkg.Kind)
 	}
+}
+
+// InstalledHubWENCurve describes a WEN 5-range mining curve installed from the Community Hub.
+type InstalledHubWENCurve struct {
+	HubPackageID    string    `json:"hubPackageId"`
+	Name            string    `json:"name"`
+	Preset          string    `json:"preset,omitempty"`
+	Regime          string    `json:"regime,omitempty"`
+	Version         string    `json:"version,omitempty"`
+	AuthorPubKeyHex string    `json:"authorPubKeyHex,omitempty"`
+	Weights         []float64 `json:"weights"`
+}
+
+func (s *Store) listInstalledHubWENCurves() ([]InstalledHubWENCurve, error) {
+	curves := make([]InstalledHubWENCurve, 0)
+	if s == nil || s.dir == "" {
+		return curves, nil
+	}
+	curvesPath := filepath.Join(s.dir, "wen-hub-curves.json")
+	raw, err := os.ReadFile(curvesPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return curves, nil
+		}
+		return nil, err
+	}
+	stored := map[string]InstalledHubWENCurve{}
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		return nil, fmt.Errorf("decode installed wen curves: %w", err)
+	}
+	for id, curve := range stored {
+		if strings.TrimSpace(curve.HubPackageID) == "" {
+			curve.HubPackageID = id
+		}
+		if len(curve.Weights) != 5 {
+			continue
+		}
+		if strings.TrimSpace(curve.Name) == "" {
+			curve.Name = curve.HubPackageID
+		}
+		curves = append(curves, curve)
+	}
+	sort.Slice(curves, func(i, j int) bool {
+		return curves[i].HubPackageID < curves[j].HubPackageID
+	})
+	return curves, nil
 }
 
 const hubAuthorKeyPurpose = "fased-hub-author-key:v1"

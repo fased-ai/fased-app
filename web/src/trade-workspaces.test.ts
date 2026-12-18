@@ -3,6 +3,7 @@ import { defaultTradeWorkspaceConfig, TRADE_STORAGE_KEY } from "./market-data";
 import {
   applyTemplateAsWorkspace,
   applyTemplateToActiveWorkspace,
+  buildTradeWorkspaceConfigFromBlueprint,
   buildWorkspaceHash,
   createTradeWorkspace,
   defaultTradeWorkspaceStore,
@@ -12,6 +13,7 @@ import {
   exportWorkspaceStoreJson,
   getActiveWorkspace,
   importWorkspaceStoreJson,
+  installHubDeskBlueprintTemplate,
   loadTradeWorkspaceStore,
   pruneDeletedTradeWorkspaceScripts,
   renameTradeWorkspace,
@@ -24,6 +26,7 @@ import {
   toggleCompactTabs,
   TRADE_WORKSPACES_STORAGE_KEY,
   updateActiveWorkspaceConfig,
+  upsertBlueprintWorkspaceTemplate,
   workspaceLabelSummary,
 } from "./trade-workspaces";
 
@@ -299,5 +302,63 @@ describe("trade-workspaces", () => {
     expect(active.config.freeform).toBe(def.freeform);
     expect(active.config.linkGroup).toBe(def.linkGroup);
     expect(active.config.tiles[0].symbol).toBe(def.tiles[0].symbol);
+  });
+
+  it("hydrates Community Hub desk blueprints into Trade workspace templates idempotently", () => {
+    const storage = makeMemoryStorage();
+
+    // Multi-chart ultrawide blueprint
+    const quadCfg = buildTradeWorkspaceConfigFromBlueprint({
+      preset: "ultrawide_4chart",
+      symbol: "BTC",
+      panes: ["chart_btc", "chart_eth", "chart_sol", "chart_nvda"],
+    });
+    expect(quadCfg.layout).toBe("2x2");
+    expect(quadCfg.terminalTemplate).toBe("multi_chart");
+    expect(quadCfg.tiles.slice(0, 4).map((t) => t.symbol)).toEqual([
+      "BTC",
+      "ETH",
+      "SOL",
+      "xyz:NVDA",
+    ]);
+
+    // Solana sniper blueprint infers solana venue + concrete symbol
+    const solTpl = installHubDeskBlueprintTemplate(
+      {
+        id: "fased-desk-solana-sniper",
+        name: "Solana Memecoin & Token Sniper",
+        payload: JSON.stringify({
+          symbol: "SOL",
+          preset: "solana_sniper",
+          panes: [
+            "chart_solana_token",
+            "jupiter_swap_trigger",
+            "solana_watchlist",
+          ],
+        }),
+      },
+      storage,
+    );
+    expect(solTpl).not.toBeNull();
+    expect(solTpl?.id).toBe("hub-bp-fased-desk-solana-sniper");
+    expect(solTpl?.config.tiles[0].venue).toBe("solana");
+    expect(solTpl?.config.tiles[0].symbol).toBe("SOL");
+
+    // Re-installing updates existing template in place without duplicating
+    const reloaded = loadTradeWorkspaceStore(storage);
+    expect(reloaded.templates).toHaveLength(1);
+    const updated = upsertBlueprintWorkspaceTemplate(reloaded, {
+      id: "fased-desk-solana-sniper",
+      name: "Solana Sniper v2",
+      symbol: "SOL",
+      preset: "minimal_laptop",
+      panes: ["chart_solana_token"],
+    });
+    expect(updated.updated).toBe(true);
+    expect(updated.store.templates).toHaveLength(1);
+    expect(updated.template.name).toBe("Solana Sniper v2");
+    expect(updated.template.config.terminalTemplate).toBe("compact");
+    expect(updated.template.config.showWatchlist).toBe(false);
+    expect(updated.template.config.showOrderflow).toBe(false);
   });
 });
