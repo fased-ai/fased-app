@@ -20,11 +20,15 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/qa8"
 )
 
 // EffectiveDevnetProgramID returns FASED_WEN_DEVNET_PROGRAM_ID when set to a
 // valid Solana Base58 address, or the pinned Devnet WEN mining program ID otherwise.
 func EffectiveDevnetProgramID() string {
+	if qa8.Enabled {
+		return qa8.Program
+	}
 	if ov := strings.TrimSpace(os.Getenv("FASED_WEN_DEVNET_PROGRAM_ID")); ov != "" {
 		if _, _, err := ValidateSolanaPublicAddress(ov); err == nil {
 			return ov
@@ -36,6 +40,9 @@ func EffectiveDevnetProgramID() string {
 // EffectiveDevnetLedgerID returns FASED_WEN_DEVNET_LEDGER_ID when set to a
 // valid Solana Base58 address, or the pinned Devnet WEN mining ledger ID otherwise.
 func EffectiveDevnetLedgerID() string {
+	if qa8.Enabled {
+		return qa8.Ledger
+	}
 	if ov := strings.TrimSpace(os.Getenv("FASED_WEN_DEVNET_LEDGER_ID")); ov != "" {
 		if _, _, err := ValidateSolanaPublicAddress(ov); err == nil {
 			return ov
@@ -403,7 +410,9 @@ func NormalizeMiningPolicy(m *MiningPolicy) *MiningPolicy {
 			cp.LedgerID = EffectiveDevnetLedgerID()
 		}
 		if cp.ExpectedELFSHA256 == "" {
-			if cp.ProgramID == onchain.WENMiningDevnetQAProgramID {
+			if qa8.Enabled && cp.ProgramID == qa8.Program {
+				cp.ExpectedELFSHA256 = qa8.Digest
+			} else if cp.ProgramID == onchain.WENMiningDevnetQAProgramID {
 				cp.ExpectedELFSHA256 = onchain.WENMiningDevnetQAELFSHA256
 			} else {
 				cp.ExpectedELFSHA256 = onchain.WENMiningDevnetELFSHA256
@@ -422,6 +431,9 @@ func ValidateMiningPolicyWithManifest(m *MiningPolicy, manifest *onchain.WENMini
 		return nil
 	}
 	norm := NormalizeMiningPolicy(m)
+	if qa8.Enabled && (norm.Cluster != "devnet" || norm.ProgramID != qa8.Program || norm.LedgerID != qa8.Ledger || norm.ExpectedELFSHA256 != qa8.Digest || norm.AllowMainnet) {
+		return ErrPolicyDenied
+	}
 	switch norm.Cluster {
 	case "devnet":
 		effProg := EffectiveDevnetProgramID()
@@ -1219,7 +1231,9 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 			pinnedBtcMint = strings.TrimSpace(cl.BTCMint)
 		} else {
 			pinnedBtcMint = onchain.WENMiningDevnetBTCMint
-			if progID == onchain.WENMiningDevnetQAProgramID {
+			if qa8.Enabled && progID == qa8.Program {
+				pinnedBtcMint = qa8.BTCMint
+			} else if progID == onchain.WENMiningDevnetQAProgramID {
 				pinnedBtcMint = onchain.WENMiningDevnetQABTCMint
 			} else if vm != nil && vm.Compatible {
 				if cl, ok := vm.Payload.Clusters["devnet"]; ok && cl.Status == "active" && strings.TrimSpace(cl.ProgramID) == progID && strings.TrimSpace(cl.BTCMint) != "" {
@@ -1444,6 +1458,21 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 }
 
 func buildMiningReviewMessage(feePayer [32]byte, bh [32]byte, priorityFee uint64, op string, md preparedMiningDetails) ([]byte, error) {
+	if qa8.Enabled {
+		if !qaOperation(op) || md.Cluster != "devnet" || md.ProgramID != qa8.Program || md.LedgerID != qa8.Ledger || md.PrependOpenRound || md.ShardID != 0 {
+			return nil, ErrPolicyDenied
+		}
+		if op == MiningOpCommit && len(md.CommitItems) != 5 {
+			return nil, ErrPolicyDenied
+		}
+		return buildMiningReviewWire(feePayer, bh, priorityFee, op, md, onchain.BuildWENMiningWideCandidate)
+	}
+	return buildMiningReviewWire(feePayer, bh, priorityFee, op, md, onchain.BuildWENMiningCommitBatchMessage)
+}
+
+// The production entrypoint above fixes the encoder. An isolated test can
+// exercise a candidate without accepting an encoder or wire from a client.
+func buildMiningReviewWire(feePayer, bh [32]byte, priorityFee uint64, op string, md preparedMiningDetails, encodeBatch func(onchain.WENMiningCommitBatchParams) ([]byte, error)) ([]byte, error) {
 	switch op {
 	case MiningOpCommit:
 		ownerB58 := Base58Encode(feePayer[:])
@@ -1461,7 +1490,7 @@ func buildMiningReviewMessage(feePayer [32]byte, bh [32]byte, priorityFee uint64
 					Commitment: commit,
 				})
 			}
-			return onchain.BuildWENMiningCommitBatchMessage(onchain.WENMiningCommitBatchParams{
+			return encodeBatch(onchain.WENMiningCommitBatchParams{
 				ProgramID:            md.ProgramID,
 				LedgerID:             md.LedgerID,
 				Owner:                feePayer,

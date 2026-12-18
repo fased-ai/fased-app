@@ -17,11 +17,14 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/netguard"
 	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/qa8"
 )
 
 type clusterBinding struct {
@@ -110,7 +113,9 @@ func (e *Engine) resolveClusterBinding(ctx context.Context, cluster string) clus
 			devLedger = onchain.WENMiningDevnetQALedgerID
 		}
 		// Explicit program overrides must select the same BTC mint as custody.
-		if devProg == onchain.WENMiningDevnetQAProgramID {
+		if qa8.Enabled && devProg == qa8.Program {
+			devBTCMint = qa8.BTCMint
+		} else if devProg == onchain.WENMiningDevnetQAProgramID {
 			devBTCMint = onchain.WENMiningDevnetQABTCMint
 		}
 		devMint, _ = onchain.WENMiningMintPDA(devProg, devLedger)
@@ -167,6 +172,12 @@ func isNonKeyedCustodyRPCHost(host string) bool {
 }
 
 func (e *Engine) resolveClusterDirectRPC(cluster string) (rawURL string, host string, ok bool) {
+	if qa8.Enabled {
+		if normalizeCluster(cluster) != "devnet" {
+			return "", "", false
+		}
+		return qa8.RPC, qa8.RPC, true
+	}
 	c := normalizeCluster(cluster)
 	if e.resolveSolanaRPC != nil {
 		if raw, h, found := e.resolveSolanaRPC(c); found && strings.TrimSpace(raw) != "" {
@@ -273,6 +284,12 @@ func (e *Engine) callSolanaRPC(ctx context.Context, method string, params any) (
 	return e.callSolanaRPCForCluster(ctx, "devnet", method, params)
 }
 
+// Private receipt history uses the same fixed endpoint as the QA8 signer.
+// Keep redirect refusal and do not grant the general HTTP client local access.
+var privateHistoryClient = sync.OnceValue(func() *http.Client {
+	return netguard.NewSafeClient(8*time.Second, netguard.Options{LoopbackOnly: true})
+})
+
 func (e *Engine) callSolanaRPCForCluster(ctx context.Context, cluster, method string, params any) (json.RawMessage, error) {
 	if e.fixture {
 		return nil, errors.New("fixture mode active")
@@ -332,7 +349,11 @@ func (e *Engine) callSolanaRPCForCluster(ctx context.Context, cluster, method st
 			}
 		}
 		e.traffic.record(custody.DirectMiningUsage(rawRPC, cost, attempt > 0))
-		resp, err := e.httpClient.Do(req)
+		client := e.httpClient
+		if qa8.Enabled && (method == "getTransaction" || method == "getBlock" || method == "getSignaturesForAddress") && c == "devnet" && rawRPC == qa8.RPC {
+			client = privateHistoryClient()
+		}
+		resp, err := client.Do(req)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()

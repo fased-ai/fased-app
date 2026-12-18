@@ -336,7 +336,7 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 				NonceClosed:     r.nonceClose,
 				Exact:           exact,
 				WinningRange:    &winCopy,
-				IsBootstrap:     true,
+				IsBootstrap:     false, // This fixture pays a fixed award immediately and has no vesting clock.
 			}
 			allOut = append(allOut, item)
 			if !(r.solClaimed && r.satClaimed && r.btcClaimed && r.nonceClose) {
@@ -1308,9 +1308,7 @@ func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.Wal
 	}
 	var claimedSol, claimedSat, claimedBtc float64
 	var matchedMask uint8
-	fullyVestedRows := make(map[uint8]bool)
-	partiallyVestedRows := make(map[uint8]bool)
-	checkedSatVesting := false
+	var fixedAwardMask uint8
 	fallbackItems := preClaimItems
 	if len(fallbackItems) == 0 {
 		if items, cErr := e.ListClaimableItemsForCluster(ctx, c, req.WalletID); cErr == nil {
@@ -1330,17 +1328,16 @@ func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.Wal
 		case "claim_sol":
 			claimedSol += float64(it.SolLamports) / 1e9
 		case "claim_sat":
-			checkedSatVesting = true
 			vSat := float64(it.VestedAtoms) / 1e9
 			if vSat <= 0 {
 				vSat = float64(it.SatAtoms) / 1e9
 			}
 			claimedSat += vSat
-			// Bootstrap SAT vests linearly over 30d; only mark sat_claimed=1 once all awarded SAT is vested.
-			if it.SatAtoms <= it.VestedAtoms {
-				fullyVestedRows[it.EntryRow] = true
-			} else {
-				partiallyVestedRows[it.EntryRow] = true
+			// A local vesting preview can be ahead of the block clock.
+			// A confirmed bootstrap transfer proves payment, not completion.
+			// Leave those rows open for the ordinary page read to verify.
+			if !it.IsBootstrap && it.SatAtoms > 0 && it.SatAtoms <= it.VestedAtoms {
+				fixedAwardMask |= bit
 			}
 		case "claim_btc":
 			if e.fixture {
@@ -1390,18 +1387,16 @@ func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.Wal
 	}
 	completeMask := rowsMask
 	if kind == "claim_sat" {
+		completeMask &= fixedAwardMask
 		for row := uint8(0); row < 8; row++ {
 			if rowsMask&(1<<row) == 0 {
 				continue
 			}
 			e.deleteSettledBootstrapEntry(ctx, c, req.WalletID, req.RoundSlot, req.ShardID, req.Page, row)
-			if !fullyVestedRows[row] && (checkedSatVesting || partiallyVestedRows[row]) {
-				completeMask &^= 1 << row
-			}
 		}
 	}
 	// A submitted batch can be pending for multiple sweeps. Keep the original
-	// page and fully vested row mask, but never spend a pending receipt twice.
+	// page and fixed award mask, but never spend a pending receipt twice.
 	_, saveErr := e.insertEntry(ctx, e.db, req.WalletID, c, req.RoundSlot, req.ShardID, req.Page, req.EntryRow, 0, false, req.SolEscape, kind, nil, "", claimedSol, claimedSat, claimedBtc, "", entry.TxSignature, entry.State, claimMetadata{req.Autonomous, completeMask})
 	if saveErr != nil {
 		return rev, &entry, fmt.Errorf("claim submitted, local receipt unavailable: %w", saveErr)
@@ -1462,7 +1457,7 @@ func (e *Engine) SubmitCloseNonce(ctx context.Context, req CloseNonceRequest) (c
 	entry, execErr := e.executeNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
 	if execErr != nil {
 		if entry.TxSignature != "" {
-			e.recordEntry(ctx, req.WalletID, c, req.RoundSlot, 0, 0, 0, 0, false, false, "close_nonce", nil, "", 0, 0, 0, "", entry.TxSignature, entry.State)
+			e.recordEntry(ctx, req.WalletID, c, req.RoundSlot, 0, 0, 0, req.Nonce, false, false, "close_nonce", nil, "", 0, 0, 0, "", entry.TxSignature, entry.State)
 		}
 		return rev, nil, execErr
 	}
@@ -1480,9 +1475,9 @@ func (e *Engine) SubmitCloseNonce(ctx context.Context, req CloseNonceRequest) (c
 		return rev, &entry, fmt.Errorf("close-nonce transaction failed on-chain: %s", errMsg)
 	}
 	// On-chain CloseNonce closes an entire 64-nonce group PDA (nonce / 64). Only mark closed after confirmation.
-	if e.fixture || entry.State == custody.LedgerConfirmed {
+	if entry.State == custody.LedgerConfirmed {
 		nonceGroup := int64(req.Nonce / 64)
-		_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET nonce_closed = 1 WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND (nonce / 64) = ?`, req.WalletID, c, int64(req.RoundSlot), nonceGroup)
+		_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET nonce_closed = 1 WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind='commit' AND status='confirmed' AND nonce>0 AND (nonce / 64) = ?`, req.WalletID, c, int64(req.RoundSlot), nonceGroup)
 	}
 	e.recordEntry(ctx, req.WalletID, c, req.RoundSlot, 0, 0, 0, req.Nonce, false, false, "close_nonce", nil, "", 0, 0, 0, "", entry.TxSignature, entry.State)
 	e.advanceClusterSlotFloorFromObserved(c)

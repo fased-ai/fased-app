@@ -121,3 +121,119 @@ func TestDevnetAutomaticNonceCloseGrace2730(t *testing.T) {
 		}
 	}
 }
+
+// An installed signer can transition a broadcast to confirmed on a later
+// sweep. The whole 64-nonce account closes, even for unvested rewards.
+func TestDelayedNonceCloseReceipt(t *testing.T) {
+	ctx := t.Context()
+	cfg := Config{DataDir: t.TempDir(), FixtureMode: true}
+	e, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func(w, c string, slot, nonce uint64, kind, sig, status string) {
+		e.recordEntry(ctx, w, c, slot, 0, 0, 0, nonce, false, false, kind, nil, "", 0, 0, 0, "", sig, status)
+	}
+	for _, n := range []uint64{1, 63, 64, 65, 127, 128} {
+		add("a", "devnet", 1, n, "commit", "c", "confirmed")
+	}
+	add("b", "devnet", 1, 64, "commit", "c2", "confirmed")
+	add("a", "devnet", 2, 64, "commit", "c3", "confirmed")
+	add("a", "mainnet-beta", 1, 64, "commit", "c4", "confirmed")
+	add("a", "devnet", 1, 0, "close_nonce", "empty", "unknown")
+	add("a", "devnet", 1, 65, "close_nonce", "close", "unknown")
+	add("a", "devnet", 1, 128, "close_nonce", "failed", "broadcast")
+	if err = e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	e, err = NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	rec := custody.LedgerEntry{Operation: custody.MiningOpCloseNonce, WalletID: "a", Cluster: "devnet", State: custody.LedgerConfirmed, TxSignature: "close"}
+	apply := func(r custody.LedgerEntry) {
+		t.Helper()
+		if err := e.applyMiningReceipts(ctx, "a", []custody.LedgerEntry{r}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want int) {
+		t.Helper()
+		var all, group, other int
+		err := e.db.QueryRowContext(ctx, `SELECT sum(nonce_closed),sum(CASE WHEN wallet_id='a' AND cluster='devnet' AND round_slot=1 AND nonce BETWEEN 64 AND 127 THEN nonce_closed ELSE 0 END),sum(sol_claimed+sat_claimed+btc_claimed) FROM mining_entries WHERE kind='commit'`).Scan(&all, &group, &other)
+		if err != nil || all != want || group != want || other != 0 {
+			t.Fatalf("closed=%d scoped=%d payoutFlags=%d want=%d err=%v", all, group, other, want, err)
+		}
+	}
+	x := rec
+	x.State = custody.LedgerBroadcast
+	apply(x)
+	x = rec
+	x.TxSignature = "missing"
+	apply(x)
+	x = rec
+	x.WalletID = "b"
+	apply(x)
+	x = rec
+	x.TxSignature = "empty"
+	apply(x)
+	x = rec
+	x.TxSignature = "failed"
+	x.State = custody.LedgerFailed
+	apply(x)
+	check(0)
+	apply(rec)
+	check(3)
+	apply(rec)
+	check(3)
+	rec.TxSignature = "failed"
+	apply(rec)
+	check(3)
+}
+
+func TestPreviousConfirmedNonceGroup(t *testing.T) {
+	ctx := t.Context()
+	e, err := NewEngine(Config{DataDir: t.TempDir(), FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	for n, status := range map[uint64]string{0: "confirmed", 65: "confirmed", 128: "failed", 201: "unknown", 267: "broadcast", 320: "confirmed"} {
+		sig := "close"
+		if n == 320 {
+			sig = ""
+		}
+		e.recordEntry(ctx, "a", "devnet", 3, 0, 0, 0, n, false, false, "close_nonce", nil, "", 0, 0, 0, "", sig, status)
+	}
+	for _, tc := range []struct {
+		w, c    string
+		slot, n uint64
+		want    bool
+	}{
+		{"a", "devnet", 3, 64, true}, {"a", "devnet", 3, 127, true}, {"a", "devnet", 3, 1, false}, {"a", "devnet", 3, 128, false},
+		{"a", "devnet", 3, 201, false}, {"a", "devnet", 3, 267, false}, {"a", "devnet", 3, 321, false}, {"b", "devnet", 3, 64, false},
+		{"a", "mainnet-beta", 3, 64, false}, {"a", "devnet", 4, 64, false},
+	} {
+		if got, err := e.confirmedNonceGroup(ctx, tc.w, tc.c, tc.slot, tc.n); err != nil || got != tc.want {
+			t.Errorf("%+v got %v err=%v", tc, got, err)
+		}
+	}
+}
+
+func TestAutomaticPrincipalDuringLoadedPayout(t *testing.T) {
+	for _, tc := range []struct {
+		cluster string
+		slot    uint64
+		elapsed int64
+		want    bool
+	}{
+		{"devnet", 1, 179, true}, {"devnet", 1, 195, true}, {"devnet", 1, 221, true}, {"devnet", 1, 239, true}, {"devnet", 1, 240, false},
+		{"devnet", 1, 560, false}, {"devnet", 0, 201, false}, {"devnet", 2, 201, false}, {"mainnet-beta", 1, 201, false},
+	} {
+		r := RoundTelemetry{RoundSlot: 3, RemainingSec: 600 - tc.elapsed}
+		if got := protocolPayoutWindow(tc.cluster, r, tc.slot); got != tc.want {
+			t.Errorf("payout %+v: got %v", tc, got)
+		}
+	}
+}

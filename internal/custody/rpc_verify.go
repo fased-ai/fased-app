@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/qa8"
 )
 
 const (
@@ -110,6 +111,12 @@ func ValidateSolanaRPCURLWithOptions(raw string, allowLoopback bool) (canonicalU
 
 // ResolveClusterFromGenesis maps Solana genesis hashes to cluster names.
 func ResolveClusterFromGenesis(genesis string) string {
+	if qa8.Enabled {
+		if matchedDevnet(genesis) {
+			return "devnet"
+		}
+		return "custom"
+	}
 	switch strings.TrimSpace(genesis) {
 	case SolanaMainnetGenesis:
 		return "mainnet-beta"
@@ -208,6 +215,9 @@ func isBlockhashNotFoundPreflight(err error) bool {
 type miningReviewKey struct{}
 
 func rpcJSONCall(ctx context.Context, transport http.RoundTripper, rpcURL, method string, params any, resultOut any) (int64, error) {
+	if qa8.Enabled && rpcURL != qa8.RPC {
+		return 0, errors.New("QA8 RPC endpoint denied")
+	}
 	// Bound the entire retry loop per provider. A stalled primary must
 	// leave the caller time for its pinned backup and the remaining checks.
 	if ctx.Value(miningReviewKey{}) == true && method != "sendTransaction" {
@@ -407,6 +417,9 @@ func rpcJSONCall(ctx context.Context, transport http.RoundTripper, rpcURL, metho
 // VerifyAndPinRPC verifies genesis hash and slot freshness against an independent witness RPC
 // whenever available, refusing any cluster change or forked/stale primary.
 func VerifyAndPinRPC(ctx context.Context, transport http.RoundTripper, primaryURL, fallbackURL, expectedGenesis string, fixtureMode bool) (WalletRPCStatus, string, string, error) {
+	if qa8.Enabled && (primaryURL != qa8.RPC || fallbackURL != "" || fixtureMode) {
+		return WalletRPCStatus{}, "", "", errors.New("QA8 requires the single private RPC")
+	}
 	canonPrimary, primaryHost, err := ValidateSolanaRPCURL(primaryURL)
 	if err != nil {
 		return WalletRPCStatus{}, "", "", err
@@ -444,6 +457,9 @@ func VerifyAndPinRPC(ctx context.Context, transport http.RoundTripper, primaryUR
 		return WalletRPCStatus{}, "", "", fmt.Errorf("RPC genesis hash %s does not match wallet pinned cluster %s", genesis, expectedGenesis)
 	}
 
+	if qa8.Enabled && !matchedDevnet(genesis) {
+		return WalletRPCStatus{}, "", "", errors.New("QA8 genesis mismatch")
+	}
 	cluster := ResolveClusterFromGenesis(genesis)
 	witnessOrigin := WitnessOriginForCluster(cluster)
 	primaryLoopback := isLoopbackURL(canonPrimary)
@@ -934,6 +950,7 @@ func sendSignedRPCTx(ctx context.Context, transport http.RoundTripper, rpcURL st
 }
 
 type sigStatusResult struct {
+	Slot  uint64
 	State string
 	Err   string
 }
@@ -944,6 +961,7 @@ func checkSignatureStatusesBatchRPC(ctx context.Context, transport http.RoundTri
 	}
 	var out struct {
 		Value []*struct {
+			Slot               uint64 `json:"slot"`
 			ConfirmationStatus string `json:"confirmationStatus"`
 			Err                any    `json:"err"`
 		} `json:"value"`
@@ -970,7 +988,7 @@ func checkSignatureStatusesBatchRPC(ctx context.Context, transport http.RoundTri
 			continue
 		}
 		if out.Value[i].ConfirmationStatus == "confirmed" || out.Value[i].ConfirmationStatus == "finalized" {
-			res[i] = sigStatusResult{State: LedgerConfirmed}
+			res[i] = sigStatusResult{State: LedgerConfirmed, Slot: out.Value[i].Slot}
 			continue
 		}
 		res[i] = sigStatusResult{State: LedgerBroadcast}

@@ -112,6 +112,7 @@ type Engine struct {
 	bgSyncCancel context.CancelFunc
 	bgSyncWG     sync.WaitGroup
 	historyBusy  bool
+	claimSlots   map[string]uint64 // guarded by cacheMu, disposable on restart
 	// Protected by bgSyncMu. Coalesce claim/close events across all QA wallets.
 	historyStartedSlot uint64
 	recentHistory      historySweep

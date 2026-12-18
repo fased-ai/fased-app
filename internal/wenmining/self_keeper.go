@@ -816,6 +816,46 @@ func (e *Engine) prioritizeReveals(ctx context.Context, targets []sweepTarget) [
 	return results
 }
 
+// The signer refuses a second review while an earlier broadcast is unresolved.
+// Only wait when another page depends on it. Never resend the first signature.
+func (e *Engine) confirmRevealPage(ctx context.Context, cluster, wid string, sent *custody.LedgerEntry, jobs []groupedRevealJob) error {
+	if sent == nil || sent.ID == "" || sent.TxSignature == "" || sent.WalletID != wid || sent.Cluster != cluster || sent.Operation != custody.MiningOpReveal {
+		return custody.ErrAmbiguousState
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	defer cancel()
+	for _, delay := range []time.Duration{420 * time.Millisecond, 550 * time.Millisecond, 750 * time.Millisecond} {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+		rec, err := e.custody.ReconcileLedgerEntry(custody.WithMiningRPC(ctx, e.miningRPCGate), wid, sent.ID)
+		if err != nil {
+			return err
+		}
+		if rec.ID != sent.ID || rec.WalletID != wid || rec.TxSignature != sent.TxSignature || rec.Cluster != cluster || rec.Operation != sent.Operation {
+			return custody.ErrAmbiguousState
+		}
+		if awaitingConfirmation(&rec) {
+			continue
+		}
+		if err := e.applyMiningReceipts(ctx, wid, []custody.LedgerEntry{rec}); err != nil {
+			return err
+		}
+		if rec.State != custody.LedgerConfirmed {
+			return errors.New("preceding reveal page failed")
+		}
+		for _, job := range jobs {
+			if _, err := e.db.ExecContext(ctx, "UPDATE mining_entries SET revealed=1 WHERE id=? AND wallet_id=? AND cluster=? AND kind='commit' AND nonce=?", job.ID, wid, cluster, job.Nonce); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return custody.ErrAmbiguousState
+}
+
 func (e *Engine) revealWallet(ctx context.Context, cluster, wid string, nowSec int64, round RoundTelemetry, bind clusterBinding, res *walletSweepResult) {
 	_ = e.db.QueryRowContext(
 		ctx,
@@ -845,7 +885,10 @@ func (e *Engine) revealWallet(ctx context.Context, cluster, wid string, nowSec i
 					batchHadErr = true
 				}
 				revealedCnt := plan.AlreadyRevealed
-				for _, batch := range plan.Batches {
+				for i, batch := range plan.Batches {
+					if ctx.Err() != nil {
+						return
+					}
 					if !e.fixture && round.EndsAt-e.chainNowUnix() <= revealWindowEndRemSec {
 						res.lastErr = "reveal window closed"
 						batchHadErr = true
@@ -857,7 +900,21 @@ func (e *Engine) revealWallet(ctx context.Context, cluster, wid string, nowSec i
 					if rErr != nil {
 						res.lastErr = rErr.Error()
 						batchHadErr = true
-					} else if revLedger != nil && revLedger.State == custody.LedgerConfirmed {
+						break
+					}
+					if revLedger != nil && revLedger.State == custody.LedgerConfirmed {
+						revealedCnt += len(batch.Jobs)
+					} else if i+1 < len(plan.Batches) {
+						if !awaitingConfirmation(revLedger) {
+							batchHadErr = true
+							res.lastErr = "preceding reveal page was not confirmed"
+							break
+						}
+						if err := e.confirmRevealPage(ctx, cluster, wid, revLedger, batch.Jobs); err != nil {
+							res.lastErr = err.Error()
+							batchHadErr = true
+							break
+						}
 						revealedCnt += len(batch.Jobs)
 					}
 				}
@@ -880,6 +937,7 @@ type walletSweepResult struct {
 	postClaim      bool
 	historySlot    uint64
 	historyBinding clusterBinding
+	costWindowEnd  int64
 	revealSlot     uint64
 	summaryParts   []string
 	lastErr        string
@@ -1058,6 +1116,18 @@ func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet c
 		return res
 	}
 
+	// A new vesting claim can return early every sweep. Keep earlier
+	// finalized fees eligible even while this wallet awaits confirmation.
+	// Reveal deadlines from all wallets are still applied by historySweep.
+	if snap.Runtime != nil && snap.Runtime.Phase == 1 && !res.runtimePaused && receiptProgram(bind) && wallet.PublicKey != "" && !e.IsMiningStopping() {
+		if round.RemainingSec > 120 {
+			res.historySlot, res.historyBinding = round.RoundSlot, bind
+		} else if round.RemainingSec > 0 && round.RemainingSec <= 60 && res.activeCommits == 0 {
+			// The installation-wide pending check runs after every wallet.
+			res.historySlot, res.historyBinding, res.costWindowEnd = round.RoundSlot, bind, round.EndsAt
+		}
+	}
+
 	if pending, err := e.pendingSettlement(ctx, cluster, wid); err != nil {
 		res.lastErr = err.Error()
 		return res
@@ -1078,7 +1148,8 @@ func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet c
 			for _, b := range coalesceClaimItemsByPage(items, asset) {
 				// The protocol keeper already returns principal and full SOL
 				// fallback during Devnet cleanup. Leave token claims immediate.
-				if protocolCleanupWindow(cluster, round, b.RoundSlot) && (asset == "sol" || (asset == "btc" && b.SolEscape && !b.PartialDualEscape)) {
+				if asset == "sol" && protocolPayoutWindow(cluster, round, b.RoundSlot) ||
+					asset == "btc" && b.SolEscape && !b.PartialDualEscape && protocolCleanupWindow(cluster, round, b.RoundSlot) {
 					continue
 				}
 				opKey := fmt.Sprintf("claim:%s:%s:%s:%d:%d:%d", wid, cluster, asset, b.RoundSlot, b.ShardID, b.Page)
@@ -1132,6 +1203,12 @@ func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet c
 					closedGroups[gk] = true
 					opKey := fmt.Sprintf("closenonce:%s:%s:%s", wid, cluster, gk)
 					if e.keeperOpBackedOff(opKey, nowSec) {
+						continue
+					}
+					if closed, err := e.confirmedNonceGroup(ctx, wid, cluster, it.RoundSlot, it.Nonce); err != nil {
+						res.lastErr = err.Error()
+						continue
+					} else if closed {
 						continue
 					}
 					if review, entry, nErr := e.SubmitCloseNonce(ctx, CloseNonceRequest{
@@ -1344,7 +1421,7 @@ ORDER BY round_slot DESC LIMIT 4`,
 	}
 
 	if !res.runtimePaused && round.RemainingSec > 120 && !e.IsMiningStopping() {
-		if cluster == "devnet" && bind.Enabled && bind.ProgramID == onchain.WENMiningDevnetQAProgramID && wallet.PublicKey != "" {
+		if cluster == "devnet" && receiptProgram(bind) && wallet.PublicKey != "" {
 			// pendingClaims describes the pre-submit snapshot. Check the durable
 			// result too, including confirmations reconciled on a later sweep.
 			res.postClaim = e.recentSettlementConfirmed(ctx, cluster, wid, round.RoundSlot, nowSec)

@@ -32,18 +32,24 @@ func checkRewardOutcome(t *testing.T, outcome string) {
 		return custody.LedgerEntry{WalletID: wid, Cluster: "devnet", TxSignature: "pending2734", State: custody.LedgerUnknown, Operation: custody.MiningOpClaimSatBatch}, nil
 	}}
 	e.custody = mock
-	for i := uint8(0); i < 2; i++ {
+	for i := uint8(0); i < 3; i++ {
 		e.recordEntry(ctx, w.ID, "devnet", 2734, 0, 0, i, 1+uint64(i), true, false, "commit", &i, "wide", .01, 0, 0, "", "commit2734", custody.LedgerConfirmed)
 	}
-	_, entry, err := e.SubmitClaim(ctx, ClaimRequest{WalletID: w.ID, Cluster: "devnet", RoundSlot: 2734, Asset: "sat", Batch: true, EntriesMask: 3, Autonomous: true, preClaimItems: []ClaimableRoundItem{{RoundSlot: 2734, EntryRow: 0, SatAtoms: 12, VestedAtoms: 12}, {RoundSlot: 2734, EntryRow: 1, SatAtoms: 12, VestedAtoms: 6}}})
+	_, entry, err := e.SubmitClaim(ctx, ClaimRequest{WalletID: w.ID, Cluster: "devnet", RoundSlot: 2734, Asset: "sat", Batch: true, EntriesMask: 7, Autonomous: true, preClaimItems: []ClaimableRoundItem{
+		{RoundSlot: 2734, EntryRow: 0, SatAtoms: 12, VestedAtoms: 12},
+		{RoundSlot: 2734, EntryRow: 1, SatAtoms: 12, VestedAtoms: 6, IsBootstrap: true},
+		// At the local vesting boundary the block can still be one second
+		// early. Even a confirmed transfer cannot prove this row is paid.
+		{RoundSlot: 2734, EntryRow: 2, SatAtoms: 12, VestedAtoms: 12, IsBootstrap: true},
+	}})
 	if err != nil || entry == nil || entry.State != custody.LedgerUnknown {
 		t.Fatalf("unknown claim: %v, %v", entry, err)
 	}
 	check := func(want int) {
 		t.Helper()
 		var n int
-		if err := e.db.QueryRow("SELECT sum(sat_claimed) FROM mining_entries WHERE kind='commit'").Scan(&n); err != nil || n != want {
-			t.Fatalf("claimed %d rows, want %d: %v", n, want, err)
+		if err := e.db.QueryRow("SELECT sum(sat_claimed << entry_row) FROM mining_entries WHERE kind='commit'").Scan(&n); err != nil || n != want {
+			t.Fatalf("claimed mask %d, want %d: %v", n, want, err)
 		}
 	}
 	check(0)

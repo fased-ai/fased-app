@@ -44,8 +44,26 @@ func (e *Engine) applyMiningReceipts(ctx context.Context, wid string, receipts [
 			continue
 		}
 		if r.State == custody.LedgerConfirmed {
+			if r.Cluster == "devnet" && r.ObservedSlot != 0 && (r.Operation == custody.MiningOpClaimSatBatch || r.Operation == custody.MiningOpClaimSat) {
+				e.cacheMu.Lock()
+				if e.claimSlots == nil || len(e.claimSlots) >= 2048 {
+					e.claimSlots = make(map[string]uint64)
+				}
+				e.claimSlots[r.TxSignature] = r.ObservedSlot
+				e.cacheMu.Unlock()
+			}
 			var kind string
 			switch r.Operation {
+			case custody.MiningOpCloseNonce:
+				// Apply the group before retiring the pending row. If the
+				// process stops here, signer replay can safely finish it.
+				if err := update(r.Cluster, `UPDATE mining_entries AS m SET nonce_closed=1 FROM mining_entries AS c
+ WHERE c.wallet_id=? AND c.cluster=? AND c.kind='close_nonce' AND c.tx_signature=?
+ AND c.status IN ('broadcast','unknown','broadcasting','reserved','confirmed') AND c.nonce>0
+ AND m.wallet_id=c.wallet_id AND m.cluster=c.cluster AND m.round_slot=c.round_slot
+ AND m.kind='commit' AND m.status='confirmed' AND m.nonce>0 AND m.nonce/64=c.nonce/64 AND m.nonce_closed=0`, wid, r.Cluster, r.TxSignature); err != nil {
+					return err
+				}
 			case custody.MiningOpClaim:
 				kind = "claim_sol"
 			case custody.MiningOpClaimSat, custody.MiningOpClaimSatBatch:

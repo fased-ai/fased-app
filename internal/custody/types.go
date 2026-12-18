@@ -353,6 +353,8 @@ type WalletReview struct {
 
 // LedgerEntry records every durable pre-sign reservation and broadcast state.
 type LedgerEntry struct {
+	// A routing hint for finalized receipt reads only. Never a finality proof.
+	ObservedSlot         uint64  `json:"observedSlot,omitempty"`
 	ID                   string  `json:"id"`
 	ReviewID             string  `json:"reviewId"`
 	WalletID             string  `json:"walletId"`

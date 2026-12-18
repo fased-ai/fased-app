@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/qa8"
 )
 
 // ExecuteNativeReview signs an immutable review inside the signer after atomically reserving
@@ -169,6 +170,14 @@ func (s *Service) recheckReviewAndWalletLocked(ctx context.Context, walletID, re
 }
 
 func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID, hardwareSignedB64, actor string) (LedgerEntry, error) {
+	if qa8.Enabled {
+		if hardwareSignedB64 != "" {
+			return LedgerEntry{}, ErrPolicyDenied
+		}
+		if err := s.checkQA8Execution(ctx, walletID, reviewID); err != nil {
+			return LedgerEntry{}, err
+		}
+	}
 	s.mu.Lock()
 	if s.closed || s.db == nil {
 		s.mu.Unlock()
@@ -778,6 +787,9 @@ func (s *Service) ReconcileWalletPending(ctx context.Context, walletID string) (
 		// Reuse the batch confirmation. Only failure or an aged unknown
 		// requires the individual archive, expiry and witness checks.
 		if st.State == LedgerConfirmed {
+			if p.Cluster == "devnet" && (p.Operation == MiningOpClaimSatBatch || p.Operation == MiningOpClaimSat) {
+				p.ObservedSlot = st.Slot
+			}
 			record(s.finalizeLedgerEntryState(ctx, w, p, LedgerConfirmed, ""))
 		} else if st.State == LedgerFailed || (st.State == LedgerUnknown && nowUnix-p.CreatedAt >= 45) {
 			record(s.reconcileLedgerEntryWithHint(ctx, w, p, rpcCreds, &st))

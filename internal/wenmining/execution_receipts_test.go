@@ -248,11 +248,170 @@ func TestExternalRentReturn(t *testing.T) {
 	if n := e.recoverRentReceipt(ctx, b, w, 1810, rpc); n != 0 {
 		t.Fatal("retried too soon")
 	}
-	if e.recoverRentReceipt(ctx, b, w, 1900, rpc) != 2 || e.recoverRentReceipt(ctx, b, w, 4000, rpc) != 0 {
+	// A locally closed nonce with unpaid vesting must not burn the
+	// long page retry window. An external close becomes visible right after
+	// the final payout, even if the round closed over half an hour ago.
+	if _, err := e.db.Exec("UPDATE mining_entries SET nonce_closed=1,sat_claimed=0 WHERE kind='commit'"); err != nil {
+		t.Fatal(err)
+	}
+	e.recordEntry(ctx, w.id, b.Cluster, slot, 0, 0, 0, 1, false, false, "close_nonce", nil, "", 0, 0, 0, "", "ownclose", "confirmed")
+	if n := e.recoverRentReceipt(ctx, b, w, 4000, missed); n != 0 {
+		t.Fatalf("read locked deposit: %d", n)
+	}
+	if _, err := e.db.Exec("UPDATE mining_entries SET sat_claimed=1 WHERE kind='commit'"); err != nil {
+		t.Fatal(err)
+	}
+	e.recordEntry(ctx, w.id, b.Cluster, slot, 0, 0, 0, 0, false, false, "claim_sat", nil, "", 0, 1, 0, "", "vested", "confirmed")
+	if _, err := e.db.Exec("UPDATE mining_entries SET created_at=4001 WHERE kind='claim_sat'"); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.recoverRentReceipt(ctx, b, w, 4010, missed); n != 1 {
+		t.Fatalf("missing payout read: %d", n)
+	}
+	if n := e.recoverRentReceipt(ctx, b, w, 4020, rpc); n != 0 {
+		t.Fatalf("early retry: %d", n)
+	}
+	if e.recoverRentReceipt(ctx, b, w, 4110, rpc) != 2 || e.recoverRentReceipt(ctx, b, w, 6000, rpc) != 0 {
 		t.Fatal("refund reads repeated")
 	}
 	var stored string
 	if err = e.db.QueryRow("SELECT payload_json FROM mining_execution_receipts").Scan(&stored); err != nil || json.Unmarshal([]byte(stored), &r) != nil || r.Refund != 741600 || r.RefundProofs[keys[4]] != sig.Signature || r.Fee != 0 {
 		t.Fatal("missing refund or charged keeper fee")
+	}
+}
+
+func TestFinalizedClaimBlock(t *testing.T) {
+	ctx := t.Context()
+	e, err := NewEngine(Config{DataDir: t.TempDir(), FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	b := e.resolveClusterBinding(ctx, "devnet")
+	runtime, _ := onchain.WENMiningRuntimePDA(b.ProgramID, b.LedgerID)
+	round, _ := onchain.WENMiningRoundPDA(b.ProgramID, b.LedgerID, 5)
+	var txs []any
+	var fees []feeCandidate
+	e.claimSlots = map[string]uint64{}
+	for n := range 6 {
+		pub := onchain.Base58(bytes.Repeat([]byte{byte(n + 1)}, 32))
+		ata, _ := onchain.WENMiningAssociatedTokenAddress(pub, b.Mint)
+		sig := onchain.Base58(bytes.Repeat([]byte{byte(n + 1)}, 64))
+		token := func(amount string) []any {
+			return []any{map[string]any{"accountIndex": 4, "owner": pub, "mint": b.Mint, "uiTokenAmount": map[string]string{"amount": amount}}}
+		}
+		data := binary.LittleEndian.AppendUint64(append([]byte("LV1X\x01"), onchain.WENMiningTagClaimSatBatch), 5)
+		ix := map[string]any{"programIdIndex": 1, "accounts": []int{2, 3, 4, 0}, "data": onchain.Base58(data)}
+		tx := map[string]any{"signatures": []string{sig}, "message": map[string]any{"accountKeys": []string{pub, b.ProgramID, runtime, round, ata}, "instructions": []any{ix}}}
+		meta := map[string]any{"fee": 5000, "err": nil, "preBalances": []int{15000, 1, 1, 1, 1}, "postBalances": []int{10000, 1, 1, 1, 1}, "preTokenBalances": token("12"), "postTokenBalances": token("23")}
+		w := historyWallet{id: pub, pub: pub}
+		fees = append(fees, feeCandidate{w, ExecutionReceipt{Cluster: b.Cluster, WalletID: pub, RoundSlot: 5, Signature: sig, Kind: "claim_sat", Status: "confirmed"}})
+		e.claimSlots[sig] = 111
+		if n == 5 {
+			continue
+		} // absent signature
+		if n == 4 {
+			meta["postTokenBalances"] = token("10")
+		} // wrong transfer direction
+		txs = append(txs, map[string]any{"transaction": tx, "meta": meta})
+	}
+	txs = append(txs, txs[3]) // ambiguous evidence
+	calls := 0
+	mock := func(_ context.Context, c, method string, p any) (json.RawMessage, error) {
+		calls++
+		params := p.([]any)
+		if c != "devnet" || params[1].(map[string]any)["commitment"] != "finalized" {
+			t.Fatal("unbound reads")
+		}
+		if calls == 1 {
+			if method != "getBlock" || params[0] != uint64(111) {
+				t.Fatal(method)
+			}
+			return json.Marshal(map[string]any{"transactions": txs})
+		}
+		if method != "getTransaction" {
+			t.Fatal("fallback", method)
+		}
+		return json.RawMessage("null"), nil
+	}
+	if e.recoverFeeCandidates(ctx, b, fees, 200, mock) != 3 || calls != 1 {
+		t.Fatal("not coalesced")
+	}
+	var count, total int
+	if err := e.db.QueryRow("SELECT count(*),sum(json_extract(payload_json,'$.feeLamports')) FROM mining_execution_receipts WHERE payload_json IS NOT NULL").Scan(&count, &total); err != nil || count != 3 || total != 15000 {
+		t.Fatal(err, count, total)
+	}
+	if e.recoverFeeCandidates(ctx, b, fees[3:], 240, mock) != 1 || calls != 4 {
+		t.Fatal("retry failed")
+	}
+}
+
+func TestIdleRentBlock(t *testing.T) {
+	ctx := t.Context()
+	e, err := NewEngine(Config{DataDir: t.TempDir(), FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	b := e.resolveClusterBinding(ctx, "devnet")
+	round, _ := onchain.WENMiningRoundPDA(b.ProgramID, b.LedgerID, 5)
+	runtime, _ := onchain.WENMiningRuntimePDA(b.ProgramID, b.LedgerID)
+	var ws []historyWallet
+	var txs []any
+	var sigs []string
+	for i := range 4 {
+		pub := onchain.Base58(bytes.Repeat([]byte{byte(i + 1)}, 32))
+		w := historyWallet{id: pub, pub: pub}
+		ws = append(ws, w)
+		key, _ := onchain.WENMiningShardPagePDA(b.ProgramID, round, 0, uint32(i))
+		sig := onchain.Base58(bytes.Repeat([]byte{byte(i + 11)}, 64))
+		sigs = append(sigs, sig)
+		data := binary.LittleEndian.AppendUint64(append([]byte("LV1X\x01"), onchain.WENMiningTagCloseShardPage), 5)
+		data = binary.LittleEndian.AppendUint32(append(data, 0), uint32(i))
+		ix := map[string]any{"programIdIndex": 1, "accounts": []int{2, 3, 4, 5}, "data": onchain.Base58(data)}
+		tx := map[string]any{"signatures": []string{sig}, "message": map[string]any{"accountKeys": []string{"keeper", b.ProgramID, runtime, round, key, pub}, "instructions": []any{ix}}}
+		credit := 741600
+		if i == 2 {
+			credit--
+		}
+		meta := map[string]any{"err": nil, "preBalances": []int{5000, 1, 1, 1, 741600, 0}, "postBalances": []int{0, 1, 1, 1, 0, credit}}
+		txs = append(txs, map[string]any{"transaction": tx, "meta": meta})
+		r := ExecutionReceipt{Cluster: b.Cluster, WalletID: w.id, RoundSlot: 5, Slot: 40, Signature: "deposit" + pub, Kind: "commit", Status: "confirmed", Deposit: 741600, RentAccounts: map[string]string{key: "741600"}}
+		raw, _ := json.Marshal(r)
+		if _, err := e.db.Exec("INSERT INTO mining_execution_receipts(cluster,program_id,ledger_id,wallet_id,wallet_pubkey,signature,payload_json) VALUES(?,?,?,?,?,?,?)", b.Cluster, b.ProgramID, b.LedgerID, w.id, w.pub, r.Signature, string(raw)); err != nil {
+			t.Fatal(err)
+		}
+		e.recordEntry(ctx, w.id, b.Cluster, 5, 0, 0, 0, 0, false, false, "claim_sat", nil, "", 0, 1, 0, "", "paid"+pub, "confirmed")
+	}
+	if _, err := e.db.Exec("UPDATE mining_entries SET created_at=4001"); err != nil {
+		t.Fatal(err)
+	}
+	txs = append(txs, txs[3])
+	calls := 0
+	rpc := func(_ context.Context, cluster, method string, params any) (json.RawMessage, error) {
+		calls++
+		if cluster != b.Cluster || params.([]any)[1].(map[string]any)["commitment"] != "finalized" {
+			t.Fatal("wrong binding")
+		}
+		if method == "getSignaturesForAddress" {
+			return json.Marshal([]pageSignature{{Slot: 82, Signature: sigs[0], Err: json.RawMessage("null"), ConfirmationStatus: "finalized"}})
+		}
+		if method != "getBlock" || params.([]any)[0] != uint64(82) {
+			t.Fatal(method)
+		}
+		return json.Marshal(map[string]any{"transactions": txs})
+	}
+	if e.recoverRentReceipt(ctx, b, ws[0], 4010, rpc, ws[1:]...) != 2 || calls != 2 {
+		t.Fatal("read budget")
+	}
+	for i, w := range ws {
+		var raw string
+		var r ExecutionReceipt
+		if err := e.db.QueryRow("SELECT payload_json FROM mining_execution_receipts WHERE wallet_id=?", w.id).Scan(&raw); err != nil || json.Unmarshal([]byte(raw), &r) != nil {
+			t.Fatal(err)
+		}
+		if (i < 2 && (r.Refund != 741600 || len(r.RefundProofs) != 1)) || (i >= 2 && r.Refund != 0) {
+			t.Fatalf("wallet %d refund %d", i, r.Refund)
+		}
 	}
 }

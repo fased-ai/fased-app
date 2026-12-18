@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
 )
@@ -89,6 +90,22 @@ func (e *Engine) SubmitTaskCommit(ctx context.Context, req CommitRequest, hash s
 		}
 		req.sessionPolicyHash = hash
 		req.taskActive = active
+	}
+	if limit != nil && hash != "" && !e.fixture && mixedTaskEnabled(req.Cluster) {
+		// Wait before the fresh snapshot, reservation of a shard and signing.
+		// SubmitCommit must still check the expected round, live task and cutoff.
+		delay := mixedCommitDelay(req.WalletID, req.ExpectedRound)
+		round := e.CurrentRound(ctx, req.Cluster)
+		if round.RoundSlot != req.ExpectedRound || round.RemainingSec <= sessionEntryCutoffSec+int64(delay/time.Second)+1 {
+			return custody.WalletReview{}, nil, ErrTaskWindowClosed
+		}
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return custody.WalletReview{}, nil, ctx.Err()
+		case <-timer.C:
+		}
 	}
 	return e.SubmitCommit(ctx, req)
 }

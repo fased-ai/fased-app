@@ -15,12 +15,16 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/qa8"
 )
 
 // PrepareReview validates signer policy fail-closed, constructs a canonical unsigned Solana transaction
 // message, simulates it on the wallet's execution RPC, and persists an immutable review.
 func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (WalletReview, error) {
 	op := normalizeMiningOp(req.Operation)
+	if qa8.Enabled && (!qaOperation(op) || req.WENMining == nil) {
+		return WalletReview{}, ErrPolicyDenied
+	}
 	if op == "" {
 		op = "solana.nativeTransfer"
 	}

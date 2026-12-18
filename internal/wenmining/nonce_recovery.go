@@ -17,8 +17,19 @@ const externalCleanupGraceSec = 180
 // The entry window ends one interval after the latest race closed. This
 // grace only affects automatic Devnet cleanup, never a manual claim or close.
 func protocolCleanupWindow(cluster string, round RoundTelemetry, slot uint64) bool {
+	return inProtocolGrace(cluster, round, slot, externalCleanupGraceSec)
+}
+
+// At 5,000 entries the sponsor finished paying principal around +200s
+// and finalized around +220s. Allow the next keeper sweep to observe it.
+// This only delays automatic SOL recovery for the latest closed Devnet round.
+func protocolPayoutWindow(cluster string, round RoundTelemetry, slot uint64) bool {
+	return inProtocolGrace(cluster, round, slot, 240)
+}
+
+func inProtocolGrace(cluster string, round RoundTelemetry, slot uint64, seconds int64) bool {
 	return cluster == "devnet" && slot != 0 && slot == latestClosedRound(round.RoundSlot) &&
-		round.RemainingSec > onchain.WENMiningRoundIntervalSec-externalCleanupGraceSec && round.RemainingSec <= onchain.WENMiningRoundIntervalSec
+		round.RemainingSec > onchain.WENMiningRoundIntervalSec-seconds && round.RemainingSec <= onchain.WENMiningRoundIntervalSec
 }
 
 // A keeper outside this process can close the whole nonce group. A missing
@@ -150,4 +161,15 @@ func (e *Engine) reconcileSettledNonces(ctx context.Context, b clusterBinding, w
 		}
 	}
 	return closed
+}
+
+// A stale page snapshot or an older installation can leave the commit flag
+// unset even after this wallet has a confirmed close. Check once per group
+// before preparing a new review. This says nothing about payout or rent.
+func (e *Engine) confirmedNonceGroup(ctx context.Context, wid, cluster string, slot, nonce uint64) (bool, error) {
+	var done bool
+	err := e.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM mining_entries
+ WHERE wallet_id=? AND cluster=? AND round_slot=? AND kind='close_nonce'
+ AND status='confirmed' AND tx_signature<>'' AND nonce>0 AND nonce/64=?)`, wid, cluster, slot, nonce/64).Scan(&done)
+	return done, err
 }

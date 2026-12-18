@@ -24,6 +24,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/localinstall"
 	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/qa8"
 	"github.com/fased-ai/fased-app/internal/update"
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 	"golang.org/x/term"
@@ -31,7 +32,7 @@ import (
 
 func main() {
 	applyRestrictiveUmask()
-	err := run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
+	err := entry()
 	if err != nil {
 		if errors.Is(err, errProcessRestartRequested) {
 			os.Exit(75)
@@ -540,7 +541,7 @@ func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin
 	defer cleanupSigner()
 	server.StartBackground()
 	restartCh := make(chan string, 1)
-	if !fixture {
+	if !fixture && !qa8.Enabled {
 		configureServerSelfUpdate(server, dir, restartCh)
 	}
 	return serveStartedWithRestart(server, restartCh, cleanupSigner, out)

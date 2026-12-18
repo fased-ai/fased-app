@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"sort"
 	"strconv"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/qa8"
 )
 
 // Old snapshots may predate public fallback receipts. Only consider a single
@@ -28,8 +30,19 @@ type historyQuery interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
+// Historical reads must remain local to the selected deployment.
+func receiptProgram(b clusterBinding) bool {
+	if !b.Enabled || b.Cluster != "devnet" {
+		return false
+	}
+	if qa8.Enabled {
+		return b.ProgramID == qa8.Program && b.LedgerID == qa8.Ledger && b.Mint == qa8.Mint && b.BTCMint == qa8.BTCMint
+	}
+	return b.ProgramID == onchain.WENMiningDevnetQAProgramID && b.LedgerID == onchain.WENMiningDevnetQALedgerID
+}
+
 func loadHistoricalBatch(ctx context.Context, db historyQuery, b clusterBinding, wid, pub string, slot uint64) (h historicalBatch, ok bool) {
-	if !b.Enabled || b.Cluster != "devnet" || b.ProgramID != onchain.WENMiningDevnetQAProgramID || b.LedgerID != onchain.WENMiningDevnetQALedgerID || b.Mint != onchain.WENMiningDevnetQAMint || wid == "" || pub == "" || slot == 0 {
+	if !receiptProgram(b) || (!qa8.Enabled && b.Mint != onchain.WENMiningDevnetQAMint) || wid == "" || pub == "" || slot == 0 {
 		return
 	}
 	rows, err := db.QueryContext(ctx, `SELECT m.shard_id,m.page,m.entry_row,m.selection,m.nonce,m.tx_signature,
@@ -189,11 +202,12 @@ func (e *Engine) recentSettlementConfirmed(ctx context.Context, cluster, wid str
 // Collect deadlines even for wallets that cannot contribute a receipt.
 // An unknown deadline or a round change defers the entire batch one sweep.
 type historySweep struct {
-	binding    clusterBinding
-	current    uint64
-	wallets    []historyWallet
-	nextReveal int64
-	deferWork  bool
+	binding       clusterBinding
+	current       uint64
+	wallets       []historyWallet
+	nextReveal    int64
+	deferWork     bool
+	costWindowEnd int64
 }
 
 func (s *historySweep) add(r walletSweepResult, id, pub string) {
@@ -213,8 +227,25 @@ func (s *historySweep) add(r walletSweepResult, id, pub string) {
 		s.deferWork = true
 		return
 	}
-	s.current, s.binding = r.historySlot, b
+	if s.current != 0 && s.costWindowEnd != r.costWindowEnd {
+		s.deferWork = true
+		return
+	}
+	s.current, s.binding, s.costWindowEnd = r.historySlot, b, r.costWindowEnd
 	s.wallets = append(s.wallets, historyWallet{id: id, pub: pub, postClaim: r.postClaim})
+}
+
+// Only consider the closed entry window. Never infer idleness from the
+// subset of wallets with working RPC snapshots. Include pending signatures
+// and later rounds, and fail closed on missing or inconsistent state.
+func (e *Engine) idleCostWindow(ctx context.Context, r RoundTelemetry) bool {
+	if e.db == nil || r.RoundSlot == 0 || r.EndsAt <= 0 || r.RemainingSec <= 0 || r.RemainingSec > 60 {
+		return false
+	}
+	var pending bool
+	err := e.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM mining_pending_commits WHERE round_slot>=?)
+ OR EXISTS(SELECT 1 FROM mining_entries WHERE round_slot>=? AND kind='commit' AND revealed=0 AND COALESCE(status,'')!='failed')`, r.RoundSlot, r.RoundSlot).Scan(&pending)
+	return err == nil && !pending
 }
 
 // The longest refresh can take 50s. Keep at least 40s of headroom before
@@ -224,7 +255,11 @@ func (e *Engine) scheduleHistoricalRecovery(s historySweep, now int64) {
 		return
 	}
 	b, current, wallets := s.binding, s.current, s.wallets
-	if e.fixture || !b.Enabled || b.Cluster != "devnet" || b.ProgramID != onchain.WENMiningDevnetQAProgramID || b.LedgerID != onchain.WENMiningDevnetQALedgerID || current < 3 || len(wallets) == 0 {
+	if e.fixture || !receiptProgram(b) || current < 2 || len(wallets) == 0 {
+		return
+	}
+	costOnly := s.costWindowEnd != 0
+	if costOnly && (s.nextReveal != 0 || e.IsMiningStopping()) {
 		return
 	}
 	const key = "history:recent:devnet"
@@ -235,7 +270,7 @@ func (e *Engine) scheduleHistoricalRecovery(s historySweep, now int64) {
 	e.recentHistory = historySweep{binding: b, current: current, nextReveal: s.nextReveal, wallets: append([]historyWallet(nil), wallets...)}
 	fast := false
 	for _, w := range wallets {
-		if w.postClaim && current > e.historyStartedSlot {
+		if !costOnly && w.postClaim && current > e.historyStartedSlot {
 			fast = true
 			break
 		}
@@ -257,23 +292,68 @@ func (e *Engine) scheduleHistoricalRecovery(s historySweep, now int64) {
 		if fast {
 			timeout = 50 * time.Second
 		}
+		if costOnly {
+			remaining := s.costWindowEnd - e.chainNowUnix()
+			if !e.idleCostWindow(base, RoundTelemetry{RoundSlot: current, RemainingSec: remaining, EndsAt: s.costWindowEnd}) {
+				return
+			}
+			timeout = min(timeout, time.Duration(remaining)*time.Second)
+		}
 		ctx, cancel := context.WithTimeout(base, timeout)
 		defer cancel()
-		e.reconcileRecentReceipts(ctx, b, wallets, current, fast)
-		if !fast && s.nextReveal == 0 && ctx.Err() == nil && !e.IsMiningStopping() {
-			e.recoverOlderReceipts(ctx, b, wallets, current, now)
-			// Read finalized metadata only during idle history work. No wallet
-			// addresses are sent. Keep a shared ceiling even for large groups.
-			left := 4
+		// Finalized fees are knowable after the first reveal, before any
+		// round can settle. Settlement and rent still require a closed round.
+		if !costOnly && current >= 3 {
+			e.reconcileRecentReceipts(ctx, b, wallets, current, fast)
+		}
+		if !fast && ctx.Err() == nil && !e.IsMiningStopping() {
+			// A distant reveal can overlap several ordinary 25s sweeps.
+			// Only fetch finalized fees from earlier rounds. Leave at least
+			// 150s clear before reveal, including the whole sweep deadline.
+			var before uint64
+			if s.nextReveal != 0 {
+				if s.nextReveal-e.chainNowUnix() <= 180 {
+					return
+				}
+				before = current
+			} else if !costOnly && current >= 3 {
+				e.recoverOlderReceipts(ctx, b, wallets, current, now)
+			}
+			// Rank the whole installation before spending the shared budget.
+			// Otherwise new entries on the first wallets can starve the last.
+			var rent []historyWallet
+			var fees, lookahead []feeCandidate
 			for _, wallet := range wallets {
-				if ctx.Err() != nil || e.IsMiningStopping() || left == 0 {
+				if ctx.Err() != nil || e.IsMiningStopping() {
+					return
+				}
+				limit := 2
+				if before == 0 {
+					limit = 16
+				}
+				rows := e.executionRows(ctx, b, wallet, now, limit, before)
+				for i, row := range rows {
+					if i >= 2 {
+						if row.Kind == "claim_sat" && row.Status == "confirmed" {
+							lookahead = append(lookahead, feeCandidate{wallet, row})
+						}
+						continue
+					}
+					fees = append(fees, feeCandidate{wallet, row})
+				}
+				if before == 0 && len(rows) == 0 && current >= 3 {
+					rent = append(rent, wallet)
+				}
+			}
+			sort.SliceStable(fees, func(i, j int) bool { return fees[i].receipt.RoundSlot < fees[j].receipt.RoundSlot })
+			left := e.recoverFeeCandidates(ctx, b, fees, now, e.callSolanaRPCForCluster, lookahead...)
+			// A rent lookup can take two reads. Use only spare capacity
+			// after every wallet has had a chance to save transaction costs.
+			for _, wallet := range rent {
+				if left < 2 || ctx.Err() != nil || e.IsMiningStopping() {
 					break
 				}
-				n := e.recoverExecutionReceipts(ctx, b, wallet, now, min(left, 2), e.callSolanaRPCForCluster)
-				left -= n
-				if n == 0 && left >= 2 && ctx.Err() == nil && !e.IsMiningStopping() {
-					left -= e.recoverRentReceipt(ctx, b, wallet, now, e.callSolanaRPCForCluster)
-				}
+				left -= e.recoverRentReceipt(ctx, b, wallet, now, e.callSolanaRPCForCluster, rent...)
 			}
 		}
 	}()

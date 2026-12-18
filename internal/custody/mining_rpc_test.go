@@ -259,3 +259,13 @@ func TestMiningSignerOptionalBreakdown(t *testing.T) {
 		}
 	}
 }
+
+func TestMiningObservedSlotHint(t *testing.T) {
+	transport := miningTestTransport(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{"value":[{"slot":123,"confirmationStatus":"confirmed","err":null},{"slot":124,"confirmationStatus":"processed","err":null},{"slot":125,"confirmationStatus":"finalized","err":"failed"}]}}`))}, nil
+	})
+	got, err := checkSignatureStatusesBatchRPC(t.Context(), transport, "https://api.devnet.solana.com", []string{"a", "b", "c"}, false)
+	if err != nil || len(got) != 3 || got[0].Slot != 123 || got[1].Slot != 0 || got[2].Slot != 0 {
+		t.Fatal(got, err)
+	}
+}

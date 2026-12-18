@@ -10,6 +10,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/qa8"
 )
 
 // A signature can cover five legs. Keep its costs independent of the
@@ -97,7 +98,11 @@ func proveExecution(raw json.RawMessage, b clusterBinding, pub string, r Executi
 			return r, false
 		}
 		data, err := onchain.DecodeBase58(ix.Data)
-		if err != nil || len(data) < 6 || string(data[:5]) != "LV1X\x01" || !slices.Contains(executionTags[r.Kind], data[5]) {
+		if err != nil || len(data) < 6 || string(data[:5]) != "LV1X\x01" {
+			return r, false
+		}
+		wide := qa8.Enabled && r.Kind == "commit" && data[5] == onchain.WENMiningWideCandidateTag && receiptProgram(b)
+		if !wide && !slices.Contains(executionTags[r.Kind], data[5]) {
 			return r, false
 		}
 		var accounts []string
@@ -115,6 +120,19 @@ func proveExecution(raw json.RawMessage, b clusterBinding, pub string, r Executi
 				return r, false
 			}
 		} else if !slices.Contains(accounts, staking) || !slices.Contains(accounts, pos) {
+			return r, false
+		}
+		if wide {
+			if matched || !verifyWideCommitAccounts(data, accounts, b.ProgramID, pub, runtime, round, &r, rent, shardPrincipal) {
+				return r, false
+			}
+			matched = true
+			if failed {
+				r.Committed = 0
+			}
+			continue
+		}
+		if qa8.Enabled && r.Kind == "commit" {
 			return r, false
 		}
 		matched = true
@@ -294,9 +312,9 @@ func proveExecution(raw json.RawMessage, b clusterBinding, pub string, r Executi
 	return r, true
 }
 
-// Read the newest distinct signatures, including pending ones. A missing
+// Display newest first, but reconcile older outstanding rounds first. A missing
 // proof must stay visible rather than contributing an estimated or zero fee.
-func (e *Engine) executionRows(ctx context.Context, b clusterBinding, w historyWallet, now int64, limit int) []ExecutionReceipt {
+func (e *Engine) executionRows(ctx context.Context, b clusterBinding, w historyWallet, now int64, limit int, before uint64) []ExecutionReceipt {
 	if e.db == nil || w.id == "" || w.pub == "" || !b.Enabled {
 		return nil
 	}
@@ -307,12 +325,20 @@ func (e *Engine) executionRows(ctx context.Context, b clusterBinding, w historyW
 	if now != 0 {
 		query += ` AND x.payload_json IS NULL AND length(m.tx_signature) BETWEEN 64 AND 88 AND coalesce(x.retry_after,0)<=? AND m.status IN ('confirmed','failed')`
 	}
-	query += ` GROUP BY m.tx_signature HAVING min(m.round_slot)=max(m.round_slot) AND min(m.kind)=max(m.kind) AND min(m.status)=max(m.status)
- ORDER BY max(m.created_at) DESC,m.tx_signature LIMIT ?`
+	query += ` GROUP BY m.tx_signature HAVING min(m.round_slot)=max(m.round_slot) AND min(m.kind)=max(m.kind) AND min(m.status)=max(m.status)`
 	args := []any{b.ProgramID, b.LedgerID, w.pub, w.id, b.Cluster}
 	if now != 0 {
 		args = append(args, now)
+		// Filter after grouping so inconsistent round bindings still fail closed.
+		if before != 0 {
+			query += " AND max(m.round_slot)<?"
+			args = append(args, before)
+		}
+		query += " ORDER BY min(m.round_slot),max(m.created_at),m.tx_signature"
+	} else {
+		query += " ORDER BY max(m.created_at) DESC,m.tx_signature"
 	}
+	query += " LIMIT ?"
 	rows, err := e.db.QueryContext(ctx, query, append(args, limit)...)
 	if err != nil {
 		return nil
@@ -338,12 +364,16 @@ func (e *Engine) executionRows(ctx context.Context, b clusterBinding, w historyW
 }
 
 func (e *Engine) executionReceipts(ctx context.Context, b clusterBinding, w historyWallet) []ExecutionReceipt {
-	return e.executionRows(ctx, b, w, 0, 500)
+	return e.executionRows(ctx, b, w, 0, 500, 0)
 }
 
 func (e *Engine) recoverExecutionReceipts(ctx context.Context, b clusterBinding, w historyWallet, now int64, limit int, rpc historyRPC) int {
+	return e.saveExecutionReceipts(ctx, b, w, now, e.executionRows(ctx, b, w, now, limit, 0), rpc)
+}
+
+func (e *Engine) saveExecutionReceipts(ctx context.Context, b clusterBinding, w historyWallet, now int64, rows []ExecutionReceipt, rpc historyRPC) int {
 	calls := 0
-	for _, r := range e.executionRows(ctx, b, w, now, limit) {
+	for _, r := range rows {
 		if ctx.Err() != nil || e.IsMiningStopping() {
 			break
 		}
@@ -384,4 +414,46 @@ func (e *Engine) recoverExecutionReceipts(ctx context.Context, b clusterBinding,
 		}
 	}
 	return calls
+}
+
+// Validate every account in the isolated five-leg format. The caller checks
+// the finalized payer delta against principal, actual rent changes and fees.
+func verifyWideCommitAccounts(data []byte, a []string, program, pub, runtime, round string, r *ExecutionReceipt, rent map[string]bool, principal map[string]uint64) bool {
+	if !qa8.Enabled || program != qa8.Program || len(data) != 18+5*48 || data[14] != 0 || data[16] != 0 || data[17] != 0 {
+		return false
+	}
+	base := int(data[15])
+	pages := min(onchain.WENMiningWidePageWindow, onchain.WENMiningMaxPagesPerShard-base)
+	if pages < 1 || len(a) != 12+pages || a[0] != runtime || a[1] != round || a[3] != pub || a[4] != pub || a[5] != pub || a[6] != onchain.System {
+		return false
+	}
+	shard, err := onchain.WENMiningShardPDA(program, round, 0)
+	if err != nil || a[2] != shard {
+		return false
+	}
+	seen := make(map[uint64]bool, 5)
+	for i := range 5 {
+		leg := data[18+i*48:]
+		amount, nonce := binary.LittleEndian.Uint64(leg), binary.LittleEndian.Uint64(leg[8:])
+		if seen[nonce] || amount < onchain.WENMiningMinCommitLamports || amount > ^uint64(0)-r.Committed {
+			return false
+		}
+		nk, err := onchain.WENMiningNoncePDA(program, round, pub, nonce/64)
+		if err != nil || nk != a[7+i] {
+			return false
+		}
+		r.Committed += amount
+		seen[nonce] = true
+		rent[nk] = true
+	}
+	for i := range pages {
+		page, err := onchain.WENMiningShardPagePDA(program, round, 0, uint32(base+i))
+		if err != nil || page != a[12+i] {
+			return false
+		}
+		rent[page] = true
+	}
+	rent[shard] = true
+	principal[shard] = r.Committed
+	return true
 }
