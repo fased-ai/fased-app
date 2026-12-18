@@ -23,7 +23,7 @@ const (
 	DefaultPlatformFeePct = 15
 	MinPlatformFeePct     = 10
 	MaxPlatformFeePct     = 20
-	MaxPackagesPerIndex   = 250
+	MaxPackagesPerIndex   = 2000
 	MaxCustomHubSources   = 16
 
 	TrustTierBuiltin            = "builtin"

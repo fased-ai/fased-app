@@ -89,6 +89,7 @@ import {
   STRATEGY_WORKFLOW_TEMPLATES,
   TRADE_WORKFLOW_SEED_KEY,
 } from "./strategy-workflow-templates";
+import { installHubDeskBlueprintTemplate } from "../../trade-workspaces";
 import {
   buildStrategyTaskDraft,
   exportScriptToHub,
@@ -1052,7 +1053,7 @@ export function TradeStrategiesTab({
       if (pkg.kind === "task_flow") {
         setInstalledTaskNotice(pkg.deployedSummary || pkg.name);
         setNotice(`${t("Installed")}: ${pkg.name}`);
-      } else {
+      } else if (pkg.kind === "fasedscript") {
         setRailMode("library");
         setSelectedScriptId(pkg.id);
         setScriptIdInput(pkg.id);
@@ -1060,6 +1061,15 @@ export function TradeStrategiesTab({
         setScriptCatInput(pkg.category || "trend");
         setScriptSourceInput(pkg.payload);
         setNotice(`${t("Installed")}: ${pkg.name}`);
+      } else if (pkg.kind === "desk_blueprint") {
+        const tpl = installHubDeskBlueprintTemplate(pkg);
+        setNotice(
+          tpl
+            ? `${t("Installed")}: ${pkg.name} (${t("Templates")})`
+            : pkg.deployedSummary || `${t("Installed")}: ${pkg.name}`,
+        );
+      } else {
+        setNotice(pkg.deployedSummary || `${t("Installed")}: ${pkg.name}`);
       }
     } catch (err) {
       if (isLocalCollisionError(err) && matched && !inspectHubPkg) {

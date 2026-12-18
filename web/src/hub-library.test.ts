@@ -11,6 +11,7 @@ import {
   isIndicatorScript,
   isLocalCollisionError,
   isStrategyHubPackage,
+  listInstalledHubWenCurves,
   MAX_SCRIPT_IMPORT_BYTES,
   parseScriptBundle,
   parseTaskFlowMeta,
@@ -280,5 +281,29 @@ describe("hub-library helpers", () => {
       ),
     ).toBe(true);
     expect(isLocalCollisionError(new Error("network timeout"))).toBe(false);
+  });
+
+  it("fetches installed WEN curves from hub/wen-curves", async () => {
+    const calls: string[] = [];
+    const mockCore = {
+      request: async <T>(path: string) => {
+        calls.push(path);
+        return {
+          count: 1,
+          curves: [
+            {
+              hubPackageId: "fased-wen-volatility-curve",
+              name: "WEN Balanced Volatility Curve",
+              preset: "balanced",
+              weights: [10, 22, 36, 22, 10],
+            },
+          ],
+        } as T;
+      },
+    };
+    const res = await listInstalledHubWenCurves(mockCore);
+    expect(calls).toEqual(["hub/wen-curves"]);
+    expect(res.count).toBe(1);
+    expect(res.curves[0]?.weights).toEqual([10, 22, 36, 22, 10]);
   });
 });

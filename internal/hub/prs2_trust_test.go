@@ -325,6 +325,19 @@ func TestPRS2HubSourceGuardsURLCredentialsAndIndexLimit(t *testing.T) {
 		t.Fatalf("expected ErrSourceLimitReached above %d custom sources, got %v", MaxCustomHubSources, err)
 	}
 
+	// 500-package full catalog feed must be accepted cleanly within MaxPackagesPerIndex / MaxGitHubIndexBytes.
+	var catalogEntries []string
+	for i := 0; i < 500; i++ {
+		catalogEntries = append(catalogEntries, fmt.Sprintf(`{"id":"cat-%d","name":"Cat %d","kind":"watchlist_pack","version":"1.0.0","payload":"{}"}`, i, i))
+	}
+	catSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"packages":[` + strings.Join(catalogEntries, ",") + `]}`))
+	}))
+	defer catSrv.Close()
+	if got, err := FetchGitHubHubIndex(context.Background(), catSrv.Client(), catSrv.URL); err != nil || len(got) != 500 {
+		t.Fatalf("expected 500-package hub index accepted, got len=%d err=%v", len(got), err)
+	}
+
 	// Oversized index > MaxPackagesPerIndex must be rejected.
 	var entries []string
 	for i := 0; i < MaxPackagesPerIndex+1; i++ {
@@ -334,7 +347,8 @@ func TestPRS2HubSourceGuardsURLCredentialsAndIndexLimit(t *testing.T) {
 		_, _ = w.Write([]byte(`{"packages":[` + strings.Join(entries, ",") + `]}`))
 	}))
 	defer srv.Close()
-	if _, err := FetchGitHubHubIndex(context.Background(), srv.Client(), srv.URL); err == nil || !strings.Contains(err.Error(), "250 package limit") {
-		t.Fatalf("expected oversized hub index rejected, got %v", err)
+	wantErr := fmt.Sprintf("%d package limit", MaxPackagesPerIndex)
+	if _, err := FetchGitHubHubIndex(context.Background(), srv.Client(), srv.URL); err == nil || !strings.Contains(err.Error(), wantErr) {
+		t.Fatalf("expected oversized hub index rejected with %q, got %v", wantErr, err)
 	}
 }

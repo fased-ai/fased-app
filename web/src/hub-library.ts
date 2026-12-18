@@ -111,6 +111,16 @@ export type HubSyncResult = {
   packages: HubPackage[];
 };
 
+export type HubInstalledWENCurve = {
+  hubPackageId: string;
+  name: string;
+  preset?: string;
+  regime?: string;
+  version?: string;
+  authorPubKeyHex?: string;
+  weights: number[];
+};
+
 export type ScriptBundleV1 = {
   schema: "fased-script/1";
   id: string;
@@ -160,6 +170,14 @@ export function syncHubCatalog(
     "hub/sync",
     "POST",
     sourceUrl?.trim() ? { sourceUrl: sourceUrl.trim() } : {},
+  );
+}
+
+export function listInstalledHubWenCurves(
+  core: CoreRequester,
+): Promise<{ curves: HubInstalledWENCurve[]; count: number }> {
+  return core.request<{ curves: HubInstalledWENCurve[]; count: number }>(
+    "hub/wen-curves",
   );
 }
 
