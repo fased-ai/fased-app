@@ -428,20 +428,6 @@ func (c *SocketClient) ImportSolanaKeypairFile(ctx context.Context, absPath, nam
 	return out, err
 }
 
-func (c *SocketClient) ExportRawKeypairFile(ctx context.Context, walletID, absOutPath string, ack bool) error {
-	return c.do(ctx, http.MethodPost, "/v1/owner/export-raw", map[string]any{
-		"walletId": walletID, "outputPath": absOutPath, "acknowledgeCustodyReduction": ack,
-	}, nil)
-}
-
-func (c *SocketClient) ExportRawKeyMaterial(ctx context.Context, walletID string, ack bool) (RawKeyExport, error) {
-	var out RawKeyExport
-	err := c.do(ctx, http.MethodPost, "/v1/owner/export-raw-key", map[string]any{
-		"walletId": walletID, "acknowledgeCustodyReduction": ack,
-	}, &out)
-	return out, err
-}
-
 func (c *SocketClient) ListWallets(ctx context.Context) ([]WalletPublic, error) {
 	var out []WalletPublic
 	err := c.do(ctx, http.MethodGet, "/v1/wallets", nil, &out)
@@ -842,14 +828,6 @@ func (c *SocketClient) SubmitHardwareSignedReview(ctx context.Context, walletID,
 	return out, err
 }
 
-func (c *SocketClient) SignOwnershipProof(ctx context.Context, walletID, tier, nonce, issuer string) (OwnershipProof, error) {
-	var out OwnershipProof
-	err := c.do(ctx, http.MethodPost, "/v1/wallets/"+url.PathEscape(walletID)+"/ownership-proof", map[string]string{
-		"tier": tier, "nonce": nonce, "issuer": issuer,
-	}, &out)
-	return out, err
-}
-
 func (c *SocketClient) ReconcileLedgerEntry(ctx context.Context, walletID, entryID string) (LedgerEntry, error) {
 	var out LedgerEntry
 	err := c.do(ctx, http.MethodPost, "/v1/wallets/"+url.PathEscape(walletID)+"/ledger/"+url.PathEscape(entryID)+"/reconcile", nil, &out)
@@ -1234,14 +1212,6 @@ func (c *SocketClient) SetIdleLockMinutes(ctx context.Context, minutes int, acto
 func (c *SocketClient) SetMainnetLiveEnabled(ctx context.Context, enabled bool, actor string) (SecurityStatus, error) {
 	var out SecurityStatus
 	err := c.do(ctx, http.MethodPut, "/v1/vault/mainnet-live", map[string]any{"enabled": enabled, "actor": actor}, &out)
-	return out, err
-}
-
-func (c *SocketClient) ExportEVMRawPrivateKey(ctx context.Context, walletID string, ack bool) (EVMRawKeyExport, error) {
-	var out EVMRawKeyExport
-	err := c.do(ctx, http.MethodPost, "/v1/owner/evm-export-raw-key", map[string]any{
-		"walletId": walletID, "acknowledgeCustodyReduction": ack,
-	}, &out)
 	return out, err
 }
 

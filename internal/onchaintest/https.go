@@ -78,13 +78,6 @@ func NewHTTPS(t HTTPSTesting, origin string) *HTTPS {
 	return fixture
 }
 
-// Requests returns only credential-free method names, copied under Chain's lock.
-func (f *HTTPS) Requests() []string {
-	f.Chain.mu.Lock()
-	defer f.Chain.mu.Unlock()
-	return append([]string(nil), f.Chain.Calls...)
-}
-
 type httpsTransport struct {
 	target  *url.URL
 	next    http.RoundTripper

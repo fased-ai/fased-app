@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -924,72 +923,6 @@ func (s *Service) ImportSolanaKeypairFile(ctx context.Context, absPath, name, ro
 		return WalletPublic{}, err
 	}
 	return s.insertWalletRecord(ctx, firstStr(name, "Imported "+cleanRole), CustodyNativeSigner, cleanRole, pubB58, seed, rpcStatus, canonRPC, "", "owner-cli-import")
-}
-
-// ExportRawKeypairFile is strictly for native Local owner/CLI use (never exposed over HTTP):
-// writes an atomic O_CREATE|O_EXCL 0o600 64-byte Solana CLI keypair JSON file after explicit
-// custody-reduction acknowledgement and logs an immutable audit event.
-func (s *Service) ExportRawKeypairFile(ctx context.Context, walletID, absOutPath string, acknowledgeCustodyReduction bool) error {
-	if !acknowledgeCustodyReduction {
-		return errors.New("--acknowledge-custody-reduction is required for raw keypair export")
-	}
-	clean := strings.TrimSpace(absOutPath)
-	if !filepath.IsAbs(clean) || filepath.Clean(clean) != clean {
-		return errors.New("--output must be a clean absolute path")
-	}
-	if _, err := os.Lstat(clean); err == nil {
-		return errors.New("output file already exists; choose a new path")
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	w, err := s.getWalletLocked(ctx, walletID)
-	if err != nil {
-		return err
-	}
-	if w.Custody != CustodyNativeSigner {
-		return fmt.Errorf("%w: only native signer wallets have raw key material", ErrRoleDenied)
-	}
-	var kn, kc []byte
-	if err := s.db.QueryRowContext(ctx, `SELECT key_nonce, key_ciphertext FROM wallet_keys WHERE wallet_id = ?`, w.ID).Scan(&kn, &kc); err != nil {
-		return err
-	}
-	seed, err := s.openBytes("custody-key:"+w.ID+":"+w.PublicKey, kn, kc)
-	if err != nil {
-		return err
-	}
-	priv := ed25519.NewKeyFromSeed(seed)
-	clear(seed)
-	defer clear(priv)
-
-	nums := make([]int, len(priv))
-	for i, by := range priv {
-		nums[i] = int(by)
-	}
-	defer clear(nums)
-	rawJSON, _ := json.Marshal(nums)
-	rawJSON = append(rawJSON, '\n')
-	defer clear(rawJSON)
-
-	f, err := os.OpenFile(clean, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, wErr := f.Write(rawJSON); wErr != nil {
-		_ = f.Close()
-		_ = os.Remove(clean)
-		return wErr
-	}
-	if sErr := f.Sync(); sErr != nil {
-		_ = f.Close()
-		_ = os.Remove(clean)
-		return sErr
-	}
-	_ = f.Close()
-	s.appendAuditLocked(ctx, w.ID, "raw_keypair_exported", "owner-cli", "Exported 0600 raw Solana CLI keypair with custody-reduction ack", w.Policy.PolicyHash)
-	return nil
 }
 
 // DeleteWallet removes a wallet entry when no unresolved broadcast/unknown tx remains.

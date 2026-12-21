@@ -1,8 +1,9 @@
 package custody
 
 import (
-	"github.com/fased-ai/fased-app/internal/onchain"
 	"testing"
+
+	"github.com/fased-ai/fased-app/internal/onchain"
 )
 
 func TestTradeGrantMustMatchReview(t *testing.T) {
@@ -38,6 +39,13 @@ func TestTradeGrantMustMatchReview(t *testing.T) {
 	r.AgentID = "a"
 	check("agent:a", true)
 	check("agent:b", false)
+	for _, op := range []string{"solana.nativeTransfer", "solana.splTransferChecked", "solana.batchNativeTransfer"} {
+		r.Operation = op
+		if allowTradeAutoExecution(w, r, "agent:a") {
+			t.Errorf("trade-only grant authorized %s", op)
+		}
+	}
+	r.Operation = "jupiter.swap"
 	r.ExceedsAutoCap = true
 	check("agent:a", false)
 	r.ExceedsAutoCap = false

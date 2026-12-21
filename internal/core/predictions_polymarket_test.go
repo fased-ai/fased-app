@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/predictions"
@@ -14,17 +15,17 @@ import (
 )
 
 func TestPR6A4PolymarketPaperLiveCustodyAndSkepticVeto(t *testing.T) {
-	t.Parallel()
+	// This fixture changes the process-wide public builder code. Keep it serial.
 	s := fixtureStore(t)
 	s.providerFixture = true
 	ctx := t.Context()
 
-	if !mcpReadTools["polymarket_rule_audit"] {
+	if !agents.MCPReadTools["polymarket_rule_audit"] {
 		t.Fatalf("polymarket_rule_audit must be allowlisted in mcpReadTools")
 	}
 
 	// 1. Clean market Paper order succeeds and persists in SQLite.
-	paperRec, err := s.ExecutePolymarketOrder(ctx, predictions.OrderRequest{
+	paperRec, err := s.predictionExecution().Execute(ctx, predictions.OrderRequest{
 		MarketID:      "poly_fed_cut",
 		Slug:          "fed-cut-25bps-q3",
 		Outcome:       "YES",
@@ -40,7 +41,7 @@ func TestPR6A4PolymarketPaperLiveCustodyAndSkepticVeto(t *testing.T) {
 	}
 
 	// 2. Disputed / ambiguous market is vetoed fail-closed by skeptic rule auditor.
-	vetoRec, err := s.ExecutePolymarketOrder(ctx, predictions.OrderRequest{
+	vetoRec, err := s.predictionExecution().Execute(ctx, predictions.OrderRequest{
 		MarketID:      "poly_disputed_fixture",
 		Slug:          "disputed-fixture",
 		Outcome:       "YES",
@@ -69,7 +70,7 @@ func TestPR6A4PolymarketPaperLiveCustodyAndSkepticVeto(t *testing.T) {
 	onchain.FasedPolymarketBuilderCode = "0x0000000000000000000000000000000000000000000000000000000000fased1"
 	t.Cleanup(func() { onchain.FasedPolymarketBuilderCode = origCode })
 
-	liveRec, err := s.ExecutePolymarketOrder(ctx, predictions.OrderRequest{
+	liveRec, err := s.predictionExecution().Execute(ctx, predictions.OrderRequest{
 		MarketID:      "poly_btc_150k",
 		Slug:          "bitcoin-above-150k",
 		Outcome:       "YES",
@@ -127,7 +128,7 @@ func TestPR6A4WorkflowPolymarketOrderAndSkepticRejection(t *testing.T) {
 			},
 		},
 	}
-	outClean, err := s.executeTaskWorkflowGraph(ctx, cleanTask, tasks.RunInput{TriggerSource: "manual", RunID: "run_poly_ok"})
+	outClean, err := s.workflows().RunGraph(ctx, cleanTask, tasks.RunInput{TriggerSource: "manual", RunID: "run_poly_ok"})
 	if err != nil {
 		t.Fatalf("clean polymarket workflow failed: %v", err)
 	}
@@ -150,7 +151,7 @@ func TestPR6A4WorkflowPolymarketOrderAndSkepticRejection(t *testing.T) {
 			},
 		},
 	}
-	outVeto, err := s.executeTaskWorkflowGraph(ctx, disputedTask, tasks.RunInput{TriggerSource: "manual", RunID: "run_poly_veto"})
+	outVeto, err := s.workflows().RunGraph(ctx, disputedTask, tasks.RunInput{TriggerSource: "manual", RunID: "run_poly_veto"})
 	if err != nil {
 		t.Fatalf("disputed polymarket workflow should return clean skipped rejection, got err: %v", err)
 	}

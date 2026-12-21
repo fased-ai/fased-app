@@ -2,6 +2,7 @@ package core
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/subtle"
@@ -19,11 +20,10 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/backup"
-	"github.com/fased-ai/fased-app/internal/cex"
 	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
 	"github.com/fased-ai/fased-app/internal/sqliteutil"
-	"github.com/fased-ai/fased-app/internal/swarm"
 	"github.com/fased-ai/fased-app/internal/vault"
 )
 
@@ -159,9 +159,9 @@ func CollectPortableAppDEKs(ctx context.Context, dataDir string, src providersec
 				return nil, errors.New("unrecognized legacy data-plugins key")
 			}
 		case "cex/cex.key":
-			legacyOpen = cex.OpenLegacyMasterKey
+			legacyOpen = legacyArchiveReader("fased-cex-master-key", "fased-cex-master-v1")
 		case "swarm/swarm.key":
-			legacyOpen = swarm.OpenLegacySwarmSeed
+			legacyOpen = legacyArchiveReader("fased-swarm-seed-key", "fased-swarm-seed-v1")
 		case "hub/author.key":
 			legacyOpen = func(_ context.Context, _ providersecrets.Source, raw []byte) ([]byte, error) {
 				trimmed := strings.TrimSpace(string(raw))
@@ -259,7 +259,7 @@ func NormalizeStagedAIVaultForPortableBackup(ctx context.Context, dataDir, stage
 	if err != nil {
 		return err
 	}
-	var doc aiVaultCollection
+	var doc providers.AiVaultCollection
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return nil
 	}
@@ -286,7 +286,7 @@ func NormalizeStagedAIVaultForPortableBackup(ctx context.Context, dataDir, stage
 		return legacyOSKey
 	}
 
-	tmpStore := &Store{dir: absDir, instanceID: instanceID}
+	identity := providers.Connections{Dir: absDir, InstanceID: func() string { return instanceID }}
 	changed := false
 	ensureAIVaultDEK := func() ([]byte, error) {
 		if existing, ok := deks["ai-vault.key"]; ok && len(existing) == 32 {
@@ -300,14 +300,14 @@ func NormalizeStagedAIVaultForPortableBackup(ctx context.Context, dataDir, stage
 		return fresh, nil
 	}
 
-	upgradeEntry := func(env *aiVaultEnvelope) error {
+	upgradeEntry := func(env *providers.AiVaultEnvelope) error {
 		if env == nil || !env.OSProtected || len(env.Nonce) != 12 || len(env.Ciphertext) == 0 {
 			return nil
 		}
-		aadV2 := tmpStore.aiVaultAAD(*env)
+		aadV2 := identity.AiVaultAAD(*env)
 		if dek, ok := deks["ai-vault.key"]; ok && len(dek) == 32 {
-			derived := deriveOSVaultKey(dek, env.Salt)
-			plain, oErr := openAIGCM(derived, *env, aadV2)
+			derived := providers.DeriveOSVaultKey(dek, env.Salt)
+			plain, oErr := providers.OpenAIGCM(derived, *env, aadV2)
 			clear(derived)
 			if oErr == nil {
 				clear(plain)
@@ -318,8 +318,8 @@ func NormalizeStagedAIVaultForPortableBackup(ctx context.Context, dataDir, stage
 		if len(lk) != 32 {
 			return nil
 		}
-		legacyDerived := deriveOSVaultKey(lk, env.Salt)
-		plain, oErr := openAIGCM(legacyDerived, *env, tmpStore.aiVaultAADLegacy(*env))
+		legacyDerived := providers.DeriveOSVaultKey(lk, env.Salt)
+		plain, oErr := providers.OpenAIGCM(legacyDerived, *env, identity.AiVaultAADLegacy(*env))
 		clear(legacyDerived)
 		if oErr != nil {
 			return nil
@@ -333,7 +333,7 @@ func NormalizeStagedAIVaultForPortableBackup(ctx context.Context, dataDir, stage
 		if nErr != nil {
 			return nErr
 		}
-		newDerived := deriveOSVaultKey(dek, env.Salt)
+		newDerived := providers.DeriveOSVaultKey(dek, env.Salt)
 		ct, sErr := vault.SealAESGCM(newDerived, nonce, plain, aadV2)
 		clear(newDerived)
 		if sErr != nil {
@@ -352,7 +352,7 @@ func NormalizeStagedAIVaultForPortableBackup(ctx context.Context, dataDir, stage
 			}
 		}
 	} else {
-		var single aiVaultEnvelope
+		var single providers.AiVaultEnvelope
 		if json.Unmarshal(raw, &single) == nil && single.OSProtected {
 			if err := upgradeEntry(&single); err != nil {
 				return err
@@ -503,7 +503,7 @@ func ScrubZeroSecretsSnapshot(ctx context.Context, stageDir string) error {
 		if _, err := os.Stat(dbPath); errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		db, err := sql.Open("sqlite", sqliteFileURI(dbPath, "_pragma=busy_timeout(5000)"))
+		db, err := sql.Open("sqlite", sqliteutil.FileURI(dbPath, "_pragma=busy_timeout(5000)"))
 		if err != nil {
 			return fmt.Errorf("open staged %s for zero-secrets scrub: %w", item.relPath, err)
 		}
@@ -559,40 +559,10 @@ func (s *Store) saveBackupMetaRecord(ctx context.Context, rec BackupMetaRecord) 
 	_, _ = s.db.ExecContext(ctx, `INSERT OR REPLACE INTO instance_security_meta(k, v) VALUES(?, ?)`, backupStatusMetaKey, raw)
 }
 
-func (s *Store) countCurrentCustodyWallets(ctx context.Context) (count int, available bool, locked bool, passkeyEnabled bool) {
-	if s == nil {
-		return 0, false, false, false
-	}
-	cs, err := s.custodyBackend()
-	if err != nil || cs == nil {
-		return 0, false, false, false
-	}
-	st, sErr := cs.SecurityStatus(ctx)
-	if sErr != nil {
-		return 0, false, false, false
-	}
-	available = true
-	locked = st.VaultLocked
-	passkeyEnabled = st.PasskeyCount > 0
-	if ws, wErr := cs.ListWallets(ctx); wErr == nil {
-		count += len(ws)
-	}
-	if evms, eErr := cs.ListEVMWallets(ctx); eErr == nil {
-		count += len(evms)
-	}
-	if hls, hErr := cs.ListHyperliquidAgentKeys(ctx); hErr == nil {
-		count += len(hls)
-	}
-	if lts, lErr := cs.ListLighterAPIKeys(ctx); lErr == nil {
-		count += len(lts)
-	}
-	return count, available, locked, passkeyEnabled
-}
-
 // BuildBackupStatus computes backup freshness, wallet drift, and estimated archive size.
 func (s *Store) BuildBackupStatus(ctx context.Context) BackupStatusView {
 	view := BackupStatusView{}
-	walletCount, custodyAvail, custodyLocked, passkeyEnabled := s.countCurrentCustodyWallets(ctx)
+	walletCount, custodyAvail, custodyLocked, passkeyEnabled := s.funds.BackupInventory(ctx)
 	view.CurrentWalletCount = walletCount
 	view.CustodyAvailable = custodyAvail
 	view.CustodyLocked = custodyLocked
@@ -771,7 +741,7 @@ func (s *Store) CreateFullEncryptedBackupStream(ctx context.Context, w io.Writer
 	if manifest.CustodyMeta != nil {
 		walletCount = manifest.CustodyMeta.SolanaWallets + manifest.CustodyMeta.EVMWallets + manifest.CustodyMeta.HyperliquidKeys + manifest.CustodyMeta.LighterKeys
 	} else {
-		walletCount, _, _, _ = s.countCurrentCustodyWallets(ctx)
+		walletCount, _, _, _ = s.funds.BackupInventory(ctx)
 	}
 	s.saveBackupMetaRecord(ctx, BackupMetaRecord{
 		LastBackupAt:      s.now().UTC().UnixMilli(),
@@ -1060,114 +1030,16 @@ func (s *Store) IsFreshUnconfiguredLocal(ctx context.Context) bool {
 }
 
 func (s *Store) closeNonCustodyEnginesLocked() {
-	s.invalidateAllCachedSessions("")
-	s.lockAIConnection()
-	s.provider.mu.Lock()
-	s.provider.accounts = nil
-	s.provider.mu.Unlock()
-	evictCodexAppServerSessions()
-	s.closeCLIMCPBridge()
-
-	s.agentV2Mu.Lock()
-	v2 := s.agentV2
-	s.agentV2 = nil
-	s.agentV2Mu.Unlock()
-	if v2 != nil {
-		_ = v2.close()
-	}
-
-	s.marketDataMu.Lock()
-	md := s.marketData
-	s.marketData = nil
-	s.marketDataMu.Unlock()
-	if md != nil {
-		_ = md.Close()
-	}
-
-	s.integrationsMu.Lock()
-	mcpC := s.mcpClientSvc
-	s.mcpClientSvc = nil
-	s.integrationsMu.Unlock()
-	if mcpC != nil {
-		_ = mcpC.Close()
-	}
-
-	s.worldIntelMu.Lock()
-	wi := s.worldIntelSvc
-	s.worldIntelSvc = nil
-	s.worldIntelMu.Unlock()
-	if wi != nil {
-		_ = wi.Close()
-	}
-
-	s.predictionsMu.Lock()
-	pred := s.predictionsSvc
-	s.predictionsSvc = nil
-	s.predictionsMu.Unlock()
-	if pred != nil {
-		_ = pred.Close()
-	}
-
-	s.closeHLUserStreams()
-	s.closeLighterUserStreams()
-
-	s.automationMu.Lock()
-	auto := s.automationSvc
-	tg := s.telegramSvc
-	s.automationSvc = nil
-	s.telegramSvc = nil
-	s.automationMu.Unlock()
-	if tg != nil {
-		_ = tg.Close()
-	}
-	if auto != nil {
-		_ = auto.Close()
-	}
-
-	s.quantLabMu.Lock()
-	ql := s.quantLabSvc
-	s.quantLabSvc = nil
-	s.quantLabMu.Unlock()
-	if ql != nil {
-		_ = ql.Close()
-	}
-
-	s.deskMu.Lock()
-	dk := s.deskSvc
-	s.deskSvc = nil
-	s.deskMu.Unlock()
-	if dk != nil {
-		_ = dk.Close()
-	}
-
-	s.tradeMu.Lock()
-	tr := s.tradeSvc
-	s.tradeSvc = nil
-	s.tradeMu.Unlock()
-	if tr != nil {
-		_ = tr.Close()
-	}
-
-	s.solTokensMu.Lock()
-	st := s.solTokensSvc
-	s.solTokensSvc = nil
-	s.solTokensMu.Unlock()
-	if st != nil {
-		_ = st.Close()
-	}
-
-	s.runStoreCloseHooks()
+	_ = s.closeWorkspaceServices()
+	s.AI.Discard()
 	s.clearStage4Runtime()
 	s.closeServiceQuotas()
 
 	// Reset in-memory JSON & wallet caches so restored files load cleanly on first access.
 	s.pluginsMu.Lock()
 	s.dataPlugins = nil
-	s.venueCacheValid = false
-	s.venueCacheMissing = false
-	s.venueCacheList = nil
-	s.venueCacheByID = nil
 	s.pluginsMu.Unlock()
+	s.accounts.Invalidate()
 
 	s.quotasMu.Lock()
 	s.quotasLoaded = false
@@ -1176,14 +1048,9 @@ func (s *Store) closeNonCustodyEnginesLocked() {
 	s.quotasClosed = false
 	s.quotasMu.Unlock()
 
-	s.walletBalanceCacheMu.Lock()
-	s.walletBalanceCache = nil
-	s.walletSummaryCache = nil
-	s.walletBalanceCacheMu.Unlock()
+	s.funds.Reset()
 
-	s.mcpTokensMu.Lock()
-	s.mcpTokensReady = false
-	s.mcpTokensMu.Unlock()
+	s.Tokens.ResetSchema()
 
 	s.authMu.Lock()
 	s.sessionAutoLockLoaded = false
@@ -1313,8 +1180,8 @@ func (s *Store) ApplyEncryptedBackupRestore(ctx context.Context, src io.Reader, 
 	}
 	s.hardenSQLiteFilePermissions()
 	s.syncEndpointInstanceID(newInstanceID)
-	s.probeTaskSecrets(ctx)
-	s.restoreOSProtectedConnections(ctx)
+	s.AI.ProbeTaskSecrets(ctx)
+	s.AI.RestoreOSProtectedConnections(ctx)
 
 	return BackupRestoreResult{
 		Restored:        true,
@@ -1375,4 +1242,37 @@ func IsBackupHeaderV2(archivePath string) (bool, error) {
 		return false, nil
 	}
 	return string(magic[:]) == backup.MagicV2, nil
+}
+
+// Read-only compatibility for an existing encrypted archive. Never opens a trading service.
+func legacyArchiveReader(name, aad string) providersecrets.LegacyKeyOpener {
+	return func(ctx context.Context, src providersecrets.Source, raw []byte) ([]byte, error) {
+		if !bytes.HasPrefix(raw, []byte("FASED-SEALED-V1:")) {
+			return nil, errors.New("not a legacy sealed archive key")
+		}
+		if src == nil {
+			return nil, providersecrets.ErrUnavailable
+		}
+		osKey, err := src.Key(ctx, name, false)
+		if err != nil || len(osKey) != 32 {
+			if osKey != nil {
+				clear(osKey)
+			}
+			return nil, errors.New("sealed archive key requires OS credential store")
+		}
+		defer clear(osKey)
+		body := raw[len("FASED-SEALED-V1:"):]
+		if len(body) <= 12 {
+			return nil, errors.New("corrupted sealed archive key")
+		}
+		plain, openErr := providersecrets.Open(osKey, body[:12], body[12:], []byte(aad))
+		if openErr != nil {
+			return nil, fmt.Errorf("open sealed archive key: %w", openErr)
+		}
+		if len(plain) != 32 {
+			clear(plain)
+			return nil, errors.New("invalid sealed archive key length")
+		}
+		return plain, nil
+	}
 }

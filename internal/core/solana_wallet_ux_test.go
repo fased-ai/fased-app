@@ -571,12 +571,12 @@ func TestSolanaTradeOwnerReview(t *testing.T) {
 			req.AgentID = "a"
 			req.Quantity = 0.014
 		}
-		if _, err := s.executeLiveTradeRoute(ctx, req, 120); err != nil {
+		if _, err := s.liveRouter().Execute(ctx, req, 120); err != nil {
 			t.Fatalf("bound %s: %v", mode, err)
 		}
 		req.BotID = "unbound"
 		req.AgentID = ""
-		if _, err := s.executeLiveTradeRoute(ctx, req, 120); err == nil {
+		if _, err := s.liveRouter().Execute(ctx, req, 120); err == nil {
 			t.Fatalf("unassigned %s ran", mode)
 		}
 	}

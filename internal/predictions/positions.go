@@ -296,7 +296,9 @@ func (c *PolymarketClient) FetchUserTrades(ctx context.Context, address string, 
 		limit = 100
 	}
 	if c.fixtureMode {
-		now := c.now().UTC().Unix()
+		// The two fixed transaction hashes represent historical fills. Their
+		// execution times must survive repeated journal sync and client restart.
+		const fixtureTime = int64(1770007200)
 		return []PolymarketTradeFill{
 			{
 				ProxyWallet:     canonAddr,
@@ -305,7 +307,7 @@ func (c *PolymarketClient) FetchUserTrades(ctx context.Context, address string, 
 				ConditionID:     "0x1111111111111111111111111111111111111111111111111111111111111111",
 				Size:            100,
 				Price:           0.55,
-				Timestamp:       now - 7200,
+				Timestamp:       fixtureTime - 7200,
 				Title:           "Will the Federal Reserve cut interest rates by 25 bps at the next FOMC meeting?",
 				Slug:            "fed-cut-25bps-q3",
 				EventSlug:       "fed-cut-25bps-q3",
@@ -320,7 +322,7 @@ func (c *PolymarketClient) FetchUserTrades(ctx context.Context, address string, 
 				ConditionID:     "0x1111111111111111111111111111111111111111111111111111111111111111",
 				Size:            100,
 				Price:           0.72,
-				Timestamp:       now - 1800,
+				Timestamp:       fixtureTime - 1800,
 				Title:           "Will the Federal Reserve cut interest rates by 25 bps at the next FOMC meeting?",
 				Slug:            "fed-cut-25bps-q3",
 				EventSlug:       "fed-cut-25bps-q3",

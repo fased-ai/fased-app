@@ -2,7 +2,6 @@ package custody
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
@@ -33,9 +32,6 @@ func humanProgramName(progID string) string {
 	case SolanaMemoProgram:
 		return "SPL Memo v2"
 	default:
-		if defiName := onchain.DeFiProgramName(progID); defiName != "" {
-			return defiName
-		}
 		if len(progID) > 10 {
 			return progID[:4] + "…" + progID[len(progID)-4:]
 		}
@@ -178,47 +174,6 @@ func buildReviewSimPreview(
 		summary = fmt.Sprintf("On-chain Jupiter Trigger V1 order (%s %s)", amountHuman, firstStr(symbol, "TOKEN"))
 	case "jupiter.recurringV1":
 		summary = fmt.Sprintf("On-chain Jupiter Recurring DCA order (%s %s)", amountHuman, firstStr(symbol, "TOKEN"))
-	case DeFiOpDeposit, DeFiOpStake, DeFiOpSupply:
-		sym := firstStr(symbol, shortMintLabel(mintAddr))
-		if amountHuman != "" && amountHuman != "0" {
-			deltas = append(deltas, SimBalanceDelta{
-				Direction:   "out",
-				Symbol:      sym,
-				Mint:        mintAddr,
-				AmountHuman: amountHuman,
-				USD:         estimatedUSD,
-			})
-		}
-		if slices.Contains(programs, SolanaMemoProgram) && !slices.Contains(programs, SolanaTokenProgram) && !slices.Contains(programs, SolanaToken2022) {
-			warnings = append(warnings, "Devnet/Fixture rehearsal memo — no protocol funds moved")
-		}
-		switch op {
-		case DeFiOpStake:
-			summary = fmt.Sprintf("Stake %s %s via DeFi protocol", amountHuman, sym)
-		case DeFiOpSupply:
-			summary = fmt.Sprintf("Supply %s %s collateral", amountHuman, sym)
-		default:
-			summary = fmt.Sprintf("Deposit %s %s into LP", amountHuman, sym)
-		}
-	case DeFiOpWithdraw, DeFiOpClaim:
-		sym := firstStr(symbol, shortMintLabel(firstStr(outputMintAddr, mintAddr)))
-		if amountHuman != "" && amountHuman != "0" {
-			deltas = append(deltas, SimBalanceDelta{
-				Direction:   "in",
-				Symbol:      sym,
-				Mint:        firstStr(outputMintAddr, mintAddr),
-				AmountHuman: amountHuman,
-				USD:         estimatedUSD,
-			})
-		}
-		if slices.Contains(programs, SolanaMemoProgram) && !slices.Contains(programs, SolanaTokenProgram) && !slices.Contains(programs, SolanaToken2022) {
-			warnings = append(warnings, "Devnet/Fixture rehearsal memo — no protocol funds moved")
-		}
-		if op == DeFiOpClaim {
-			summary = fmt.Sprintf("Claim accrued DeFi yield (%s)", sym)
-		} else {
-			summary = fmt.Sprintf("Withdraw %s %s from DeFi position", amountHuman, sym)
-		}
 	default:
 		if strings.HasPrefix(op, "mining.") {
 			if amountHuman != "" && amountHuman != "0" {

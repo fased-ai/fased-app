@@ -1,6 +1,7 @@
 package custody
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -433,12 +434,12 @@ func TestSection3AFailClosedStoreAndSigningInvariants(t *testing.T) {
 		t.Fatalf("PrepareReview: %v", err)
 	}
 	svc.mu.Lock()
-	if _, err := svc.recheckReviewAndWalletLocked(ctx, w.ID, rev.ID, w.Policy.PolicyHash, ComputeConnectionsHash(w.Connections), false); err != nil {
+	if _, err := svc.recheckReviewAndWalletLocked(ctx, w.ID, rev.ID, w.Policy.PolicyHash, ComputeConnectionsHash(w.Connections)); err != nil {
 		svc.mu.Unlock()
 		t.Fatalf("expected valid review recheck to pass, got %v", err)
 	}
 	nowUnix = rev.ExpiresAt + 10
-	_, expErr := svc.recheckReviewAndWalletLocked(ctx, w.ID, rev.ID, w.Policy.PolicyHash, ComputeConnectionsHash(w.Connections), false)
+	_, expErr := svc.recheckReviewAndWalletLocked(ctx, w.ID, rev.ID, w.Policy.PolicyHash, ComputeConnectionsHash(w.Connections))
 	svc.mu.Unlock()
 	if !errors.Is(expErr, ErrPolicyDenied) {
 		t.Fatalf("expected expired review recheck to fail closed, got %v", expErr)
@@ -464,7 +465,7 @@ func TestSection3AFailClosedStoreAndSigningInvariants(t *testing.T) {
 	}
 	nowUnix = expPol.ExpiresAt + 5 // Policy expired while review (TTL >= 60s) is still un-expired
 	svc.mu.Lock()
-	_, polExpErr := svc.recheckReviewAndWalletLocked(ctx, wExp.ID, rev2.ID, wExp.Policy.PolicyHash, ComputeConnectionsHash(wExp.Connections), false)
+	_, polExpErr := svc.recheckReviewAndWalletLocked(ctx, wExp.ID, rev2.ID, wExp.Policy.PolicyHash, ComputeConnectionsHash(wExp.Connections))
 	svc.mu.Unlock()
 	if !errors.Is(polExpErr, ErrPolicyDenied) {
 		t.Fatalf("expected expired wallet policy recheck to fail closed, got %v", polExpErr)
@@ -478,7 +479,7 @@ func TestSection3AFailClosedStoreAndSigningInvariants(t *testing.T) {
 		t.Fatalf("insert unresolved ledger: %v", err)
 	}
 	svc.mu.Lock()
-	_, ambigErr := svc.recheckReviewAndWalletLocked(ctx, wExp.ID, rev2.ID, wExp.Policy.PolicyHash, ComputeConnectionsHash(wExp.Connections), false)
+	_, ambigErr := svc.recheckReviewAndWalletLocked(ctx, wExp.ID, rev2.ID, wExp.Policy.PolicyHash, ComputeConnectionsHash(wExp.Connections))
 	svc.mu.Unlock()
 	if !errors.Is(ambigErr, ErrAmbiguousState) {
 		t.Fatalf("expected unresolved broadcast recheck to fail with ErrAmbiguousState, got %v", ambigErr)
@@ -584,4 +585,54 @@ func TestSection3AKEKCreateGatingAndProbeNoWrite(t *testing.T) {
 
 	// Verify ProbeOSKEKAvailable compiles cleanly and returns cleanly with non-existent dir.
 	_ = ProbeOSKEKAvailable(ctx, filepath.Join(t.TempDir(), "nonexistent"))
+}
+
+type releasedSignerKeys struct {
+	t          *testing.T
+	instance   string
+	currentErr error
+}
+
+func (s releasedSignerKeys) Key(_ context.Context, id string, create bool) ([]byte, error) {
+	if create {
+		s.t.Fatal("existing signer must never create keys")
+	}
+	if id == providersecrets.SignerKEKName {
+		if s.currentErr != nil {
+			return nil, s.currentErr
+		}
+		return bytes.Repeat([]byte{3}, 32), nil
+	}
+	if id != s.instance || s.currentErr == providersecrets.ErrUnavailable {
+		s.t.Fatal("unexpected fallback lookup")
+	}
+	return bytes.Repeat([]byte{1}, 32), nil
+}
+
+func TestReleasedSignerReadOnlyRollback(t *testing.T) {
+	t.Setenv("CREDENTIALS_DIRECTORY", "")
+	dir := t.TempDir()
+	path := filepath.Join(dir, sealedMasterKeyName)
+	master := bytes.Repeat([]byte{2}, 32)
+	if err := sealMasterKeyEnvelope(path, KEKOSKeychain, bytes.Repeat([]byte{1}, 32), master); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []error{providersecrets.ErrMissing, nil, providersecrets.ErrUnavailable} {
+		cfg := Config{DaemonMode: true, RequireOSKEK: true, KEKSource: releasedSignerKeys{t, custodyKEKInstanceID(dir), status}}
+		got, kind, err := loadExistingMasterKeyWithKEK(t.Context(), dir, cfg)
+		if status == providersecrets.ErrUnavailable {
+			if !errors.Is(err, ErrProtectedKEKUnavailable) || got != nil {
+				t.Fatal("locked keyring must fail closed")
+			}
+		} else if err != nil || kind != KEKOSKeychain || !bytes.Equal(got, master) {
+			t.Errorf("released signer unavailable with current status %v: %v", status, err)
+		}
+		if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
+			t.Fatal("opening the vault broke released-reader rollback")
+		}
+	}
 }

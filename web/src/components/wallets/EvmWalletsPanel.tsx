@@ -2,15 +2,12 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   Activity,
   ArrowDownLeft,
-  ArrowUpRight,
   Check,
-  CircleHelp,
   Copy,
   Download,
   ExternalLink,
   Eye,
   Globe2,
-  KeyRound,
   LockKeyhole,
   Pencil,
   Plus,
@@ -24,25 +21,16 @@ import {
   Zap,
 } from "../../icons";
 import { handoffTaskDraftToTasks } from "../../tasks";
-import { CoreError } from "../../core";
-import {
-  type AddressBookEntry,
-  type CoreRequestOnly,
-  type SolanaWallet,
-} from "../../wallets";
+import { type AddressBookEntry, type CoreRequestOnly } from "../../wallets";
 import {
   backupEVMWallet,
   createEVMWallet,
   deleteEVMWallet,
-  exportEVMRawKey,
   fetchEVMBalance,
   formatEthFromWei,
   ethToWeiString,
   listEVMLedger,
-  quoteEVMPrivateSend,
   renameEVMWallet,
-  sendEVMPrivateSend,
-  sendEVMTransfer,
   setDefaultEVMRPC,
   setEVMFreeze,
   setEVMWalletRPC,
@@ -50,16 +38,12 @@ import {
   type EVMApprovalMode,
   type EVMBalanceResult,
   type EVMLedgerEntry,
-  type EVMNearIntentsChain,
-  type EVMPrivateSendQuoteResponse,
-  type EVMRawKeyExport,
   type EVMRPCStatus,
   type EVMWallet,
 } from "../../evm-wallets";
 import { Dialog } from "../shared";
 import { ServiceQuotasSection } from "../ServiceQuotasSection";
-import { EvmBridgeModal } from "./EvmBridgeModal";
-import { EvmReceiveModal } from "./EvmReceiveModal";
+import { ReceiveModal } from "./ReceiveModal";
 import { DONUT_PALETTE, WalletDonutChart } from "./WalletDonutChart";
 import {
   formatEndpointUrl,
@@ -109,10 +93,6 @@ const PUBLIC_EVM_RPC_PRESETS = [
     url: "https://polygon-bor-rpc.publicnode.com",
   },
 ] as const;
-
-function evmNativeSymbol(chainId: number): string {
-  return chainId === 137 ? "POL" : "ETH";
-}
 
 function evmExplorerBaseUrl(chainId: number): string {
   switch (chainId) {
@@ -413,9 +393,7 @@ export function EvmDefaultRpcModal({
 export function EvmWalletsPanel({
   core,
   wallets,
-  solanaWallets = [],
   defaultRpc,
-  rawKeyExportAllowed,
   addressBook,
   runWithStepUp,
   busy,
@@ -428,9 +406,7 @@ export function EvmWalletsPanel({
 }: {
   core: CoreRequestOnly;
   wallets: EVMWallet[];
-  solanaWallets?: SolanaWallet[];
   defaultRpc: EVMRPCStatus | null;
-  rawKeyExportAllowed: boolean;
   addressBook: AddressBookEntry[];
   runWithStepUp: StepUpRunner;
   busy: boolean;
@@ -481,25 +457,10 @@ export function EvmWalletsPanel({
   const [restorePass, setRestorePass] = useState("");
 
   const [receiveOpen, setReceiveOpen] = useState(false);
-  const [bridgeOpen, setBridgeOpen] = useState(false);
-  const [sendOpen, setSendOpen] = useState(false);
-  const [sendChainId, setSendChainId] = useState(1);
-  const [sendTo, setSendTo] = useState("");
-  const [sendAmount, setSendAmount] = useState("");
-  const [sendTokenContract, setSendTokenContract] = useState("");
-  const [sendTokenSymbol, setSendTokenSymbol] = useState("ETH");
-  const [sendDecimals, setSendDecimals] = useState("18");
-  const [sendPrivate, setSendPrivate] = useState(false);
-  const [sendPrivateQuote, setSendPrivateQuote] =
-    useState<EVMPrivateSendQuoteResponse | null>(null);
 
   const [backupOpen, setBackupOpen] = useState(false);
   const [backupPass, setBackupPass] = useState("");
   const [backupFp, setBackupFp] = useState("");
-
-  const [exportOpen, setExportOpen] = useState(false);
-  const [exportAck, setExportAck] = useState(false);
-  const [revealedKey, setRevealedKey] = useState<EVMRawKeyExport | null>(null);
 
   const [confirmRemove, setConfirmRemove] = useState(false);
 
@@ -839,182 +800,6 @@ export function EvmWalletsPanel({
     }
   }
 
-  function privateSendChainForId(cid: number): EVMNearIntentsChain | null {
-    switch (cid) {
-      case 1:
-        return "ethereum";
-      case 42161:
-        return "arbitrum";
-      case 8453:
-        return "base";
-      case 10:
-        return "optimism";
-      case 137:
-        return "polygon";
-      default:
-        return null;
-    }
-  }
-
-  function privateSendAssetForSelection(): "ETH" | "USDC" | null {
-    const chain = privateSendChainForId(sendChainId);
-    if (!chain) return null;
-    const tc = sendTokenContract.trim().toLowerCase();
-    if (!tc) {
-      return chain === "polygon" ? null : "ETH";
-    }
-    const chainToks = EVM_CHAIN_TOKENS[sendChainId] ?? [];
-    const usdc = chainToks.find(
-      (tk) => tk.symbol === "USDC" && tk.address.toLowerCase() === tc,
-    );
-    return usdc ? "USDC" : null;
-  }
-
-  const canEvmPrivateSend =
-    selected !== null &&
-    selected.role !== "vault" &&
-    privateSendAssetForSelection() !== null;
-
-  async function handleSendSubmit(e: FormEvent) {
-    e.preventDefault();
-    if (!selected) return;
-    setBusy(true);
-    setError("");
-    try {
-      if (sendPrivate && canEvmPrivateSend) {
-        const chain = privateSendChainForId(sendChainId);
-        const asset = privateSendAssetForSelection();
-        if (!chain || !asset) {
-          setError(t("Could not quote Private Send"));
-          return;
-        }
-        const q = await quoteEVMPrivateSend(core, {
-          sourceWalletId: selected.id,
-          chain,
-          asset,
-          amountHuman: sendAmount.trim(),
-          recipientAddress: sendTo.trim(),
-        });
-        setSendPrivateQuote(q);
-        return;
-      }
-      await runWithStepUp(
-        "evm-send",
-        selected.id,
-        async (stepUpToken) => {
-          const isToken = Boolean(sendTokenContract.trim());
-          const nativeSym = evmNativeSymbol(sendChainId);
-          const res = await sendEVMTransfer(
-            core,
-            selected.id,
-            {
-              chainId: sendChainId,
-              to: sendTo.trim(),
-              amountEth: sendAmount.trim(),
-              tokenContract: isToken ? sendTokenContract.trim() : undefined,
-              tokenSymbol: isToken
-                ? sendTokenSymbol.trim() || "ERC20"
-                : nativeSym,
-              decimals: isToken ? Number(sendDecimals) || 18 : 18,
-            },
-            stepUpToken,
-          );
-          await onReload();
-          await refreshBalance(selected);
-          setLedger((prev) => [res.entry, ...prev]);
-          setSendOpen(false);
-          setSendTo("");
-          setSendAmount("");
-          setSendPrivate(false);
-          setSendPrivateQuote(null);
-          setNotice(
-            `${t("Transaction submitted")} · ${shortAddress(res.entry.txHash, 8, 6)}`,
-          );
-        },
-        undefined,
-        undefined,
-        [
-          { label: t("From"), value: selected.name },
-          {
-            label: t("Network"),
-            value:
-              PUBLIC_EVM_RPC_PRESETS.find((c) => c.chainId === sendChainId)
-                ?.label || `Chain ${sendChainId}`,
-          },
-          { label: t("To"), value: sendTo.trim(), mono: true },
-          {
-            label: t("Amount"),
-            value: `${sendAmount.trim()} ${sendTokenContract.trim() ? sendTokenSymbol : evmNativeSymbol(sendChainId)}`,
-          },
-        ],
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("Transfer failed"));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleExecuteEvmPrivateSend() {
-    if (!selected || !sendPrivateQuote?.depositAddress) return;
-    setBusy(true);
-    setError("");
-    try {
-      await runWithStepUp(
-        "evm-send",
-        selected.id,
-        async (stepUpToken) => {
-          const res = await sendEVMPrivateSend(
-            core,
-            {
-              sourceWalletId: selected.id,
-              chain: sendPrivateQuote.chain as EVMNearIntentsChain,
-              asset: sendPrivateQuote.asset === "USDC" ? "USDC" : "ETH",
-              amountHuman: sendPrivateQuote.amountHuman,
-              recipientAddress: sendPrivateQuote.recipientAddress,
-              depositAddress: sendPrivateQuote.depositAddress!,
-            },
-            stepUpToken,
-          );
-          await onReload();
-          await refreshBalance(selected);
-          setLedger((prev) => [res.entry, ...prev]);
-          setSendOpen(false);
-          setSendTo("");
-          setSendAmount("");
-          setSendPrivate(false);
-          setSendPrivateQuote(null);
-          setNotice(
-            `${t("Transaction submitted")} · ${shortAddress(res.entry.txHash, 8, 6)}`,
-          );
-        },
-        undefined,
-        undefined,
-        [
-          { label: t("From"), value: selected.name },
-          { label: t("Route"), value: sendPrivateQuote.routeSummary },
-          {
-            label: t("Amount"),
-            value: `${sendPrivateQuote.amountHuman} ${sendPrivateQuote.asset}`,
-          },
-          {
-            label: t("Recipient"),
-            value: sendPrivateQuote.recipientAddress,
-            mono: true,
-          },
-        ],
-      );
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : t("Could not execute Private Send"),
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function handleBackupSubmit(e: FormEvent) {
     e.preventDefault();
     if (!selected) return;
@@ -1041,34 +826,6 @@ export function EvmWalletsPanel({
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Backup failed"));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleExportRawKey(e: FormEvent) {
-    e.preventDefault();
-    if (!selected || !exportAck) return;
-    setBusy(true);
-    setError("");
-    try {
-      await runWithStepUp(
-        "export-raw-key",
-        selected.id,
-        async (stepUpToken) => {
-          const res = await exportEVMRawKey(
-            core,
-            selected.id,
-            true,
-            stepUpToken,
-          );
-          setRevealedKey(res);
-        },
-      );
-    } catch (err) {
-      setError(
-        err instanceof CoreError ? err.message : t("Could not export key"),
-      );
     } finally {
       setBusy(false);
     }
@@ -1772,23 +1529,7 @@ export function EvmWalletsPanel({
                         <Download size={14} aria-hidden="true" />
                       </button>
                     )}
-                    {rawKeyExportAllowed &&
-                      selected.custody === "native_signer" && (
-                        <button
-                          type="button"
-                          className="f-icon-btn"
-                          data-tooltip={t("Export Private Key")}
-                          aria-label={t("Export Private Key")}
-                          disabled={busy}
-                          onClick={() => {
-                            setRevealedKey(null);
-                            setExportAck(false);
-                            setExportOpen(true);
-                          }}
-                        >
-                          <KeyRound size={14} aria-hidden="true" />
-                        </button>
-                      )}
+
                     <button
                       type="button"
                       className="f-icon-btn"
@@ -1886,39 +1627,7 @@ export function EvmWalletsPanel({
                       <span>{t("Receive")}</span>
                     </button>
                     {selected.custody === "native_signer" &&
-                      !selected.policy.frozen && (
-                        <>
-                          <button
-                            type="button"
-                            className="wt-btn-soft"
-                            disabled={!selected.rpc.configured}
-                            onClick={() => {
-                              const cid = selected.rpc.chainId || 1;
-                              setSendChainId(cid);
-                              setSendTokenContract("");
-                              setSendTokenSymbol(evmNativeSymbol(cid));
-                              setSendDecimals("18");
-                              setSendPrivate(false);
-                              setSendPrivateQuote(null);
-                              setSendOpen(true);
-                            }}
-                          >
-                            <ArrowUpRight size={14} aria-hidden="true" />
-                            <span>{t("Send")}</span>
-                          </button>
-                          {selected.role !== "vault" && (
-                            <button
-                              type="button"
-                              className="wt-btn-soft"
-                              disabled={!selected.rpc.configured}
-                              onClick={() => setBridgeOpen(true)}
-                            >
-                              <Globe2 size={14} aria-hidden="true" />
-                              <span>{t("Bridge")}</span>
-                            </button>
-                          )}
-                        </>
-                      )}
+                      !selected.policy.frozen && <></>}
                   </div>
                 </div>
 
@@ -2196,27 +1905,6 @@ export function EvmWalletsPanel({
                                 : "— ETH"}
                             </strong>
                           </div>
-                          {selected.custody === "native_signer" &&
-                            !selected.policy.frozen && (
-                              <button
-                                type="button"
-                                className="f-icon-btn"
-                                disabled={!selected.rpc.configured}
-                                data-tooltip={t("Send ETH")}
-                                data-tooltip-align="right"
-                                aria-label={t("Send ETH")}
-                                onClick={() => {
-                                  const cid = selected.rpc.chainId || 1;
-                                  setSendChainId(cid);
-                                  setSendTokenContract("");
-                                  setSendTokenSymbol(evmNativeSymbol(cid));
-                                  setSendDecimals("18");
-                                  setSendOpen(true);
-                                }}
-                              >
-                                <ArrowUpRight size={13} aria-hidden="true" />
-                              </button>
-                            )}
                         </div>
                       </div>
 
@@ -2273,25 +1961,6 @@ export function EvmWalletsPanel({
                                 {`${formatReadableAmount(tok.ui)} ${tok.symbol}`}
                               </strong>
                             </div>
-                            {selected.custody === "native_signer" &&
-                              !selected.policy.frozen && (
-                                <button
-                                  type="button"
-                                  className="f-icon-btn"
-                                  data-tooltip={`${t("Send")} ${tok.symbol}`}
-                                  data-tooltip-align="right"
-                                  aria-label={`${t("Send")} ${tok.symbol}`}
-                                  onClick={() => {
-                                    setSendChainId(selected.rpc.chainId || 1);
-                                    setSendTokenContract(tok.contract);
-                                    setSendTokenSymbol(tok.symbol);
-                                    setSendDecimals(String(tok.decimals));
-                                    setSendOpen(true);
-                                  }}
-                                >
-                                  <ArrowUpRight size={13} aria-hidden="true" />
-                                </button>
-                              )}
                           </div>
                         </div>
                       ))}
@@ -2549,288 +2218,12 @@ export function EvmWalletsPanel({
       )}
 
       {receiveOpen && selected && (
-        <EvmReceiveModal
-          core={core}
-          wallet={selected}
-          solanaWallets={solanaWallets}
+        <ReceiveModal
+          name={selected.name}
+          address={selected.address}
           t={t}
           onClose={() => setReceiveOpen(false)}
         />
-      )}
-
-      {bridgeOpen && selected && (
-        <EvmBridgeModal
-          core={core}
-          wallet={selected}
-          evmWallets={wallets}
-          solanaWallets={solanaWallets}
-          addressBook={addressBook}
-          runWithStepUp={runWithStepUp}
-          busy={busy}
-          setBusy={setBusy}
-          onSuccess={async (entry) => {
-            await onReload();
-            await refreshBalance(selected);
-            setLedger((prev) => [entry, ...prev]);
-            setNotice(
-              `${t("Transaction submitted")} · ${shortAddress(entry.txHash, 8, 6)}`,
-            );
-          }}
-          t={t}
-          onClose={() => setBridgeOpen(false)}
-        />
-      )}
-
-      {sendOpen && selected && (
-        <Dialog
-          title={`${t("Send")} · ${selected.name}`}
-          onClose={() => setSendOpen(false)}
-        >
-          <form
-            className="wt-form-stack"
-            onSubmit={(e) => void handleSendSubmit(e)}
-          >
-            <div className="wt-field">
-              <div className="wt-field-help-head">
-                <label htmlFor="evm-send-chain">{t("Network")}</label>
-                <span
-                  className="wt-help-tip"
-                  data-tooltip={t(
-                    "Same 0x wallet address works on Ethereum L1 and L2 rollups (Arbitrum, Base, Optimism, Polygon). Balances and ERC-20 contracts are specific to the selected network.",
-                  )}
-                >
-                  <CircleHelp size={13} aria-hidden="true" />
-                </span>
-              </div>
-              <select
-                id="evm-send-chain"
-                className="wt-wallet-select"
-                aria-label={t("Network")}
-                value={String(sendChainId)}
-                onChange={(e) => {
-                  const nextCid = Number(e.target.value) || 1;
-                  setSendChainId(nextCid);
-                  setSendTokenContract("");
-                  setSendTokenSymbol(evmNativeSymbol(nextCid));
-                  setSendDecimals("18");
-                  setSendPrivateQuote(null);
-                  if (nextCid === 137) setSendPrivate(false);
-                }}
-              >
-                {PUBLIC_EVM_RPC_PRESETS.map((c) => (
-                  <option key={c.chainId} value={String(c.chainId)}>
-                    {c.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="wt-preset-chips">
-              <button
-                type="button"
-                aria-pressed={!sendTokenContract.trim()}
-                onClick={() => {
-                  setSendTokenContract("");
-                  setSendTokenSymbol(evmNativeSymbol(sendChainId));
-                  setSendDecimals("18");
-                  setSendPrivateQuote(null);
-                  if (sendChainId === 137) setSendPrivate(false);
-                }}
-              >
-                {evmNativeSymbol(sendChainId)}
-              </button>
-              {(EVM_CHAIN_TOKENS[sendChainId] ?? []).map((tok) => (
-                <button
-                  key={`${sendChainId}-${tok.address}`}
-                  type="button"
-                  aria-pressed={
-                    sendTokenContract.trim().toLowerCase() ===
-                    tok.address.toLowerCase()
-                  }
-                  onClick={() => {
-                    setSendTokenContract(tok.address);
-                    setSendTokenSymbol(tok.symbol);
-                    setSendDecimals(String(tok.decimals));
-                    setSendPrivateQuote(null);
-                    if (tok.symbol !== "USDC") setSendPrivate(false);
-                  }}
-                >
-                  {tok.symbol}
-                </button>
-              ))}
-            </div>
-            <label className="wt-field">
-              <span>{t("To (@wallet:handle or 0x address)")}</span>
-              <input
-                value={sendTo}
-                onChange={(e) => {
-                  setSendTo(e.target.value);
-                  setSendPrivateQuote(null);
-                }}
-                placeholder="@wallet:evm-vault or 0x..."
-                spellCheck={false}
-                required
-              />
-            </label>
-            {(otherWallets.length > 0 || evmAddressBook.length > 0) && (
-              <label className="wt-field">
-                <span>{t("Saved recipient")}</span>
-                <select
-                  className="wt-wallet-select"
-                  value={sendTo}
-                  onChange={(e) => {
-                    if (e.target.value) {
-                      setSendTo(e.target.value);
-                      setSendPrivateQuote(null);
-                    }
-                  }}
-                >
-                  <option value="">
-                    {t("Select saved wallet or contact…")}
-                  </option>
-                  {otherWallets.map((w) => (
-                    <option key={w.id} value={w.handle}>
-                      {`${w.name} (${shortAddress(w.address, 6, 4)})`}
-                    </option>
-                  ))}
-                  {evmAddressBook.map((ab) => (
-                    <option key={ab.id} value={ab.address}>
-                      {`${ab.label} (${shortAddress(ab.address, 6, 4)})`}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-
-            <label className="wt-field">
-              <span>{t("Amount")}</span>
-              <input
-                value={sendAmount}
-                onChange={(e) => {
-                  setSendAmount(e.target.value);
-                  setSendPrivateQuote(null);
-                }}
-                placeholder="0.05"
-                inputMode="decimal"
-                required
-              />
-            </label>
-
-            {canEvmPrivateSend && (
-              <div className="wt-pal-box">
-                <label className="wt-toggle-row">
-                  <span className="wt-pal-label">
-                    <Shield size={13} aria-hidden="true" />
-                    <strong>{t("Private Send")}</strong>
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={sendPrivate}
-                    onChange={(e) => {
-                      setSendPrivate(e.target.checked);
-                      setSendPrivateQuote(null);
-                    }}
-                  />
-                </label>
-                {sendPrivate && (
-                  <span className="wt-wmeta-note">
-                    {t(
-                      "Solver-routed via NEAR Intents to break the direct explorer link. For zero-knowledge privacy, bridge to Zcash (Zodl/Zashi).",
-                    )}
-                  </span>
-                )}
-              </div>
-            )}
-
-            {!sendPrivate && (
-              <details
-                className="wt-wadv"
-                open={sendTokenContract ? true : undefined}
-              >
-                <summary>{t("ERC-20 token (optional)")}</summary>
-                <div className="wt-form-stack wt-wadv-body">
-                  <label className="wt-field">
-                    <span>{t("Token contract (0x...)")}</span>
-                    <input
-                      value={sendTokenContract}
-                      onChange={(e) => setSendTokenContract(e.target.value)}
-                      placeholder="0x..."
-                      spellCheck={false}
-                    />
-                  </label>
-                  <div className="wt-wform-row2">
-                    <label className="wt-field">
-                      <span>{t("Symbol")}</span>
-                      <input
-                        value={sendTokenSymbol}
-                        onChange={(e) => setSendTokenSymbol(e.target.value)}
-                        placeholder="USDC"
-                      />
-                    </label>
-                    <label className="wt-field">
-                      <span>{t("Decimals")}</span>
-                      <input
-                        type="number"
-                        min="0"
-                        max="18"
-                        value={sendDecimals}
-                        onChange={(e) => setSendDecimals(e.target.value)}
-                      />
-                    </label>
-                  </div>
-                </div>
-              </details>
-            )}
-
-            <button type="submit" className="wt-btn-rose" disabled={busy}>
-              <ArrowUpRight size={14} aria-hidden="true" />
-              <span>
-                {sendPrivate && canEvmPrivateSend
-                  ? t("Get Private Quote")
-                  : t("Sign & Broadcast")}
-              </span>
-            </button>
-
-            {sendPrivate && canEvmPrivateSend && sendPrivateQuote && (
-              <div className="wt-review-box">
-                <div className="wt-review-kv">
-                  <span>{t("Route")}</span>
-                  <span className="f-mono">
-                    {sendPrivateQuote.routeSummary}
-                  </span>
-                </div>
-                <div className="wt-review-kv">
-                  <span>{t("Receive")}</span>
-                  <strong className="f-mono">
-                    {`${sendPrivateQuote.receiveAmount} ${sendPrivateQuote.asset}`}
-                  </strong>
-                </div>
-                <div className="wt-review-kv">
-                  <span>{t("Provider + Network fee")}</span>
-                  <span className="f-mono">
-                    {`$${(sendPrivateQuote.providerFeeUsd + sendPrivateQuote.networkFeeUsd).toFixed(2)} · ~${Math.round(sendPrivateQuote.etaSeconds)}s`}
-                  </span>
-                </div>
-                {sendPrivateQuote.warning && (
-                  <div className="wt-wmeta-note">
-                    {sendPrivateQuote.warning}
-                  </div>
-                )}
-                {sendPrivateQuote.depositReady &&
-                  sendPrivateQuote.depositAddress && (
-                    <button
-                      type="button"
-                      className="wt-btn-rose"
-                      disabled={busy}
-                      onClick={() => void handleExecuteEvmPrivateSend()}
-                    >
-                      {t("Sign & Private Send")}
-                    </button>
-                  )}
-              </div>
-            )}
-          </form>
-        </Dialog>
       )}
 
       {backupOpen && selected && (
@@ -2860,62 +2253,6 @@ export function EvmWalletsPanel({
               <span>{t("Download Encrypted Backup")}</span>
             </button>
           </form>
-        </Dialog>
-      )}
-
-      {exportOpen && selected && (
-        <Dialog
-          title={`${t("Export Private Key")} · ${selected.name}`}
-          onClose={() => {
-            setRevealedKey(null);
-            setExportOpen(false);
-          }}
-        >
-          <div className="wt-form-stack">
-            {revealedKey ? (
-              <div className="wt-review-box">
-                <div className="wt-review-kv">
-                  <span>{t("Private Key")}</span>
-                  <code className="f-mono">{revealedKey.privateKeyHex}</code>
-                </div>
-                <button
-                  type="button"
-                  className="wt-btn-soft"
-                  onClick={() => void handleCopy(revealedKey.privateKeyHex)}
-                >
-                  <Copy size={13} aria-hidden="true" />
-                  <span>{t(copiedAddr ? "Copied" : "Copy key")}</span>
-                </button>
-              </div>
-            ) : (
-              <form
-                className="wt-form-stack"
-                onSubmit={(e) => void handleExportRawKey(e)}
-              >
-                <label className="wt-toggle-row">
-                  <span>
-                    {t(
-                      "I understand exporting the raw key reduces signer custody protection.",
-                    )}
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={exportAck}
-                    onChange={(e) => setExportAck(e.target.checked)}
-                    required
-                  />
-                </label>
-                <button
-                  type="submit"
-                  className="wt-btn-rose"
-                  disabled={busy || !exportAck}
-                >
-                  <KeyRound size={14} aria-hidden="true" />
-                  <span>{t("Reveal Private Key")}</span>
-                </button>
-              </form>
-            )}
-          </div>
         </Dialog>
       )}
     </>

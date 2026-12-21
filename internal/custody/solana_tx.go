@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"math/big"
@@ -432,14 +431,4 @@ func ParseHumanSOLToLamports(s string) (uint64, error) {
 // FormatLamportsToSOL renders integer lamports cleanly in decimal SOL without float rounding.
 func FormatLamportsToSOL(lamports uint64) string {
 	return FormatRawAmount(lamports, 9)
-}
-
-func shortVecLen(n int) []byte {
-	return encodeShortVec(n)
-}
-
-func u32LE(v uint32) []byte {
-	b := make([]byte, 4)
-	binary.LittleEndian.PutUint32(b, v)
-	return b
 }

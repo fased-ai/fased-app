@@ -17,93 +17,12 @@ import (
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/tradeexec"
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
+	"github.com/fased-ai/fased-app/internal/wallets"
 	"github.com/fased-ai/fased-app/internal/wenmining"
 )
 
-const (
-	walletBalanceCacheTTL = 30 * time.Second
-	walletSummaryCacheTTL = 20 * time.Second
-)
-
-type walletBalanceCacheEntry struct {
-	bal       custody.BalanceResult
-	fetchedAt time.Time
-}
-
-func (s *Store) getCachedWalletBalance(id string) (custody.BalanceResult, bool) {
-	if s == nil || strings.TrimSpace(id) == "" {
-		return custody.BalanceResult{}, false
-	}
-	now := time.Now()
-	s.walletBalanceCacheMu.Lock()
-	defer s.walletBalanceCacheMu.Unlock()
-	ent, ok := s.walletBalanceCache[id]
-	if !ok || now.Sub(ent.fetchedAt) >= walletBalanceCacheTTL {
-		return custody.BalanceResult{}, false
-	}
-	return ent.bal, true
-}
-
-func (s *Store) setCachedWalletBalance(id string, bal custody.BalanceResult) {
-	if s == nil || strings.TrimSpace(id) == "" {
-		return
-	}
-	s.walletBalanceCacheMu.Lock()
-	if s.walletBalanceCache == nil {
-		s.walletBalanceCache = make(map[string]walletBalanceCacheEntry)
-	}
-	s.walletBalanceCache[id] = walletBalanceCacheEntry{bal: bal, fetchedAt: time.Now()}
-	s.walletBalanceCacheMu.Unlock()
-}
-
-func (s *Store) getCachedWalletSummary(id string) (custody.BalanceResult, bool) {
-	if s == nil || strings.TrimSpace(id) == "" {
-		return custody.BalanceResult{}, false
-	}
-	now := time.Now()
-	s.walletBalanceCacheMu.Lock()
-	defer s.walletBalanceCacheMu.Unlock()
-	ent, ok := s.walletSummaryCache[id]
-	if !ok || now.Sub(ent.fetchedAt) >= walletSummaryCacheTTL {
-		return custody.BalanceResult{}, false
-	}
-	return ent.bal, true
-}
-
-func (s *Store) setCachedWalletSummary(id string, bal custody.BalanceResult) {
-	if s == nil || strings.TrimSpace(id) == "" {
-		return
-	}
-	s.walletBalanceCacheMu.Lock()
-	if s.walletSummaryCache == nil {
-		s.walletSummaryCache = make(map[string]walletBalanceCacheEntry)
-	}
-	s.walletSummaryCache[id] = walletBalanceCacheEntry{bal: bal, fetchedAt: time.Now()}
-	s.walletBalanceCacheMu.Unlock()
-}
-
-func (s *Store) invalidateWalletBalanceCache(id string) {
-	if s == nil {
-		return
-	}
-	s.walletBalanceCacheMu.Lock()
-	if strings.TrimSpace(id) == "" {
-		s.walletBalanceCache = nil
-		s.walletSummaryCache = nil
-	} else {
-		if s.walletBalanceCache != nil {
-			delete(s.walletBalanceCache, id)
-		}
-		if s.walletSummaryCache != nil {
-			delete(s.walletSummaryCache, id)
-		}
-	}
-	s.walletBalanceCacheMu.Unlock()
-}
-
-// ConfigureCustodySocket sets the external isolated signer Unix socket or Windows Named Pipe
-// endpoint so core never initializes an in-process signer-vault directory inside s.dir.
 func (s *Store) ConfigureCustodySocket(sockPath string) {
 	if s == nil {
 		return
@@ -281,26 +200,15 @@ func (s *Store) liveCustodyEnabled() bool {
 	return s.readSignerMainnetLiveCached()
 }
 
-func (s *Store) checkMainnetCustodyAllowed(ctx context.Context, svc custody.Backend, walletID string) error {
-	if s == nil || s.providerFixture || s.liveCustodyEnabled() {
-		return nil
-	}
-	w, err := svc.GetWallet(ctx, walletID)
-	if err != nil {
-		return nil
-	}
-	cl := strings.ToLower(strings.TrimSpace(w.RPC.Cluster))
-	if (w.Custody == custody.CustodyNativeSigner || w.Custody == custody.CustodyHardware) && cl != "devnet" && cl != "testnet" {
-		return fmt.Errorf("%w: mainnet/custom-cluster custody execution is locked (enable Live Trading on this wallet in Wallets or start with --allow-live-custody)", custody.ErrPolicyDenied)
-	}
-	return nil
-}
-
 func (s *Store) custodyBackend() (custody.Backend, error) {
 	if s == nil {
 		return nil, errors.New("workspace store unavailable")
 	}
 	s.custodyMu.Lock()
+	if s.closing.Load() {
+		s.custodyMu.Unlock()
+		return nil, errors.New("workspace store closed")
+	}
 	unavailReason := strings.TrimSpace(s.custodyUnavailableReason)
 	sockPath := strings.TrimSpace(s.custodySocketPath)
 	if sockPath == "" && unavailReason != "" {
@@ -325,7 +233,11 @@ func (s *Store) custodyBackend() (custody.Backend, error) {
 		return client, nil
 	}
 	s.custodyMu.Unlock()
-	return s.custodyService()
+	svc, err := s.custodyService()
+	if err != nil {
+		return nil, err
+	}
+	return svc, nil
 }
 
 func (s *Store) custodyOwnerBackend() (custody.Backend, error) {
@@ -333,6 +245,10 @@ func (s *Store) custodyOwnerBackend() (custody.Backend, error) {
 		return nil, errors.New("workspace store unavailable")
 	}
 	s.custodyMu.Lock()
+	if s.closing.Load() {
+		s.custodyMu.Unlock()
+		return nil, errors.New("workspace store closed")
+	}
 	sockPath := strings.TrimSpace(s.custodyOwnerSocketPath)
 	if sockPath == "" {
 		s.custodyMu.Unlock()
@@ -378,6 +294,10 @@ func (s *Store) custodyService() (*custody.Service, error) {
 	}
 	rt := s.stage4Runtime()
 	s.custodyMu.Lock()
+	if s.closing.Load() {
+		s.custodyMu.Unlock()
+		return nil, errors.New("workspace store closed")
+	}
 	defer s.custodyMu.Unlock()
 	if s.custodySvc != nil {
 		return s.custodySvc, nil
@@ -409,15 +329,6 @@ func (s *Store) custodyService() (*custody.Service, error) {
 	return svc, nil
 }
 
-func (s *Store) loadedCustodyService() *custody.Service {
-	if s == nil {
-		return nil
-	}
-	s.custodyMu.Lock()
-	defer s.custodyMu.Unlock()
-	return s.custodySvc
-}
-
 // hasNativeSigningWallet reports whether any non-watch native signing wallet exists in custody
 // without lazily initializing a new signer-vault directory when none exists yet.
 func (s *Store) hasNativeSigningWallet(ctx context.Context) bool {
@@ -442,25 +353,10 @@ func (s *Store) hasNativeSigningWallet(ctx context.Context) bool {
 		// unreachable, assume a native signing wallet exists so passwordless auto-enter stays off.
 		return true
 	}
-	wallets, err := cs.ListWallets(ctx)
-	if err != nil {
+	if s.funds.HasSigner(ctx, cs) {
 		return true
 	}
-	for _, w := range wallets {
-		if w.Custody == custody.CustodyNativeSigner {
-			return true
-		}
-	}
-	evmWallets, eErr := cs.ListEVMWallets(ctx)
-	if eErr != nil {
-		return true
-	}
-	for _, ew := range evmWallets {
-		if ew.Custody == custody.EVMCustodyNativeSigner {
-			return true
-		}
-	}
-	venues, vErr := s.ListVenueAccounts(ctx)
+	venues, vErr := s.accounts.List()
 	if vErr != nil {
 		return true
 	}
@@ -473,6 +369,7 @@ func (s *Store) hasNativeSigningWallet(ctx context.Context) bool {
 }
 
 func writeCustodyError(w http.ResponseWriter, err error) {
+	var quota wallets.QuotaError
 	switch {
 	case errors.Is(err, custody.ErrWalletNotFound), errors.Is(err, custody.ErrReviewNotFound), errors.Is(err, custody.ErrLedgerNotFound):
 		writeError(w, 404, err.Error())
@@ -486,7 +383,7 @@ func writeCustodyError(w http.ResponseWriter, err error) {
 		writeError(w, 403, err.Error())
 	case errors.Is(err, custody.ErrPolicyConflict), errors.Is(err, custody.ErrAmbiguousState):
 		writeError(w, 409, err.Error())
-	case errors.Is(err, custody.ErrRateLimited) || strings.Contains(strings.ToLower(err.Error()), "quota exceeded") || strings.Contains(strings.ToLower(err.Error()), "rate limit"):
+	case errors.As(err, &quota), errors.Is(err, custody.ErrRateLimited) || strings.Contains(strings.ToLower(err.Error()), "quota exceeded") || strings.Contains(strings.ToLower(err.Error()), "rate limit"):
 		writeError(w, 429, err.Error())
 	default:
 		writeError(w, 400, err.Error())
@@ -524,56 +421,12 @@ func (h *HTTPHandler) buildWalletRemovalPreflight(ctx context.Context, svc custo
 	}
 	pf.CanArchive = len(pf.BlockingReasons) == 0
 	pf.DeleteBlockingReasons = append([]string(nil), pf.BlockingReasons...)
-	if cur.Custody == custody.CustodyNativeSigner && cur.RPC.Configured && svc != nil {
-		if bal, err := svc.FetchBalance(custody.ForRemovalBalance(ctx), cur.ID); err == nil && bal.RemovalVerified && bal.WalletID == cur.ID && bal.PublicKey != "" && bal.PublicKey == cur.PublicKey && bal.Cluster == cur.RPC.Cluster {
-			pf.BalanceVerified = true
-			pf.RecoveryExported = bal.RecoveryExported
-			pf.RemovalDigest = bal.RemovalDigest
-			if !pf.RecoveryExported || pf.RemovalDigest == "" {
-				pf.DeleteBlockingReasons = append(pf.DeleteBlockingReasons, "Export an encrypted wallet backup before removing this key.")
-			}
-			pf.SolLamports = bal.Lamports
-			for _, tk := range bal.Tokens {
-				if tk.AmountRaw > 0 {
-					pf.TokenCount++
-				}
-			}
-			if pf.SolLamports > 50_000 || pf.TokenCount > 0 {
-				pf.DeleteBlockingReasons = append(pf.DeleteBlockingReasons, "wallet holds on-chain SOL or token balance (sweep to vault or archive instead)")
-			}
-		}
-	}
-	if cur.Custody == custody.CustodyNativeSigner && !pf.BalanceVerified {
-		pf.DeleteBlockingReasons = append(pf.DeleteBlockingReasons, "Unable to verify current SOL and token balances. Restore RPC access and refresh before removing this wallet.")
-	}
+	bal, tokens, reasons := wallets.RemovalBalance(ctx, svc, cur)
+	pf.BalanceVerified, pf.RecoveryExported, pf.RemovalDigest = bal.RemovalVerified, bal.RecoveryExported, bal.RemovalDigest
+	pf.SolLamports, pf.TokenCount = bal.Lamports, tokens
+	pf.DeleteBlockingReasons = append(pf.DeleteBlockingReasons, reasons...)
 	pf.CanDelete = len(pf.DeleteBlockingReasons) == 0
 	return pf
-}
-
-// walletsAPI exposes hardened custody lifecycle, fail-closed policy management, per-wallet
-// genesis-pinned RPC, hardware/Wallet-Standard verification, and Argon2id encrypted backup.
-// Plaintext private keys and mnemonics NEVER cross HTTP JSON in either direction.
-type rawKeyExporter interface {
-	ExportRawKeyMaterial(ctx context.Context, walletID string, ack bool) (custody.RawKeyExport, error)
-}
-
-func (h *HTTPHandler) localRawKeyExportAllowed(r *http.Request) bool {
-	if h == nil || h.instanceLocation != "local" || h.remoteIngress || h.publicHost != "" {
-		return false
-	}
-	if r != nil && r.Context().Value(remoteIdentityKey{}) != nil {
-		return false
-	}
-	if h.store != nil {
-		h.store.custodyMu.Lock()
-		hasAppSock := strings.TrimSpace(h.store.custodySocketPath) != ""
-		hasOwnerSock := strings.TrimSpace(h.store.custodyOwnerSocketPath) != ""
-		h.store.custodyMu.Unlock()
-		if hasAppSock && !hasOwnerSock {
-			return false
-		}
-	}
-	return true
 }
 
 func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token string) {
@@ -605,35 +458,13 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			writeError(w, 405, "method not allowed")
 			return
 		}
-		list, err := svc.ListWallets(ctx)
+		out, err := wallets.Discovery(ctx, svc)
 		if err != nil {
 			writeError(w, 500, "wallets unavailable")
 			return
 		}
-		sec, secErr := svc.SecurityStatus(ctx)
-		defRPC, _ := svc.GetDefaultRPC(ctx)
-		ownerPasswordSet, _ := h.store.hasPassword(ctx)
-		sockReady := secErr == nil && (sec.ProcessIsolated || sec.SocketPath != "")
-		auditCount := 0
-		auditVerified := false
-		if secErr == nil {
-			auditCount = sec.AuditCount
-			auditVerified = sec.AuditAnchorValid
-		}
-		writeJSON(w, 200, map[string]any{
-			"wallets":                list,
-			"count":                  len(list),
-			"defaultRpc":             defRPC,
-			"socketReady":            sockReady,
-			"signerPresent":          true,
-			"miningSignerCompatible": secErr == nil && sec.MiningCompatibility.Check() == nil,
-			"security":               sec,
-			"auditChainCount":        auditCount,
-			"auditChainVerified":     auditVerified,
-			"ownerPasswordSet":       ownerPasswordSet,
-			"rawKeyExportAllowed":    h.localRawKeyExportAllowed(r),
-		})
-
+		out["ownerPasswordSet"], _ = h.store.hasPassword(ctx)
+		writeJSON(w, 200, out)
 	case rel == "audit/verify":
 		if r.Method != http.MethodGet {
 			writeError(w, 405, "method not allowed")
@@ -659,9 +490,6 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 
 	case rel == "venues" || strings.HasPrefix(rel, "venues/") || rel == "bridge/hyperliquid/quote" || rel == "bridge/hyperliquid/prepare":
 		h.handleVenueAccountsAPI(w, r, token, rel)
-
-	case rel == "bridge/quote" || rel == "bridge/prepare" || rel == "private-send/quote" || rel == "private-send/prepare" || rel == "private-send/config" || rel == "private-deposit/quote" || rel == "private-deposit/status":
-		h.handleWalletBridgeAndPrivacyAPI(w, r, token, rel)
 
 	case rel == "jupiter/config":
 		switch r.Method {
@@ -690,11 +518,8 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 	case rel == "watch" || strings.HasPrefix(rel, "watch/"):
 		h.handleWalletWatchAPI(w, r, token, rel)
 
-	case strings.HasPrefix(rel, "osint/"):
-		h.handleWalletOSINTAPI(w, r, token, rel)
-
-	case rel == "export/tax-csv" || rel == "panic-evacuate":
-		h.handleTaxAndPanicAPI(w, r, token, rel)
+	case rel == "export/tax-csv":
+		h.handleTaxExport(w, r)
 
 	case rel == "vault/lock" || rel == "vault/unlock" || rel == "vault/idle-lock":
 		h.handleVaultLockAPI(w, r, token, svc, rel)
@@ -753,123 +578,10 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			return
 		}
 		force := strings.TrimSpace(r.URL.Query().Get("force")) == "1"
-		wallets, err := svc.ListWallets(ctx)
+		out, batchedCalls, err := h.store.funds.Summary(ctx, svc, force)
 		if err != nil {
 			writeCustodyError(w, err)
 			return
-		}
-		out := make(map[string]custody.BalanceResult, len(wallets))
-		batchedCalls := 0
-
-		// Resolve SOL USD price & 24h delta from universal token engine cache (0 RPC credits).
-		var solPriceUSD float64
-		var solChgPct *float64
-		if eng, eErr := h.store.solTokens(); eErr == nil && eng != nil {
-			if p, ok := eng.FetchPrices(ctx, []string{onchain.SOL})[onchain.SOL]; ok && p.USDPrice > 0 {
-				solPriceUSD = p.USDPrice
-				solChgPct = p.Change24hPct
-			}
-		}
-
-		type groupBatch struct {
-			repID   string
-			host    string
-			cluster string
-			items   []custody.WalletPublic
-		}
-		groups := map[string]*groupBatch{}
-		var groupOrder []string
-		for _, wal := range wallets {
-			if !wal.RPC.Configured {
-				continue
-			}
-			if !force {
-				if cached, ok := h.store.getCachedWalletBalance(wal.ID); ok {
-					out[wal.ID] = cached
-					continue
-				}
-				if cached, ok := h.store.getCachedWalletSummary(wal.ID); ok {
-					out[wal.ID] = cached
-					continue
-				}
-			}
-			if h.store.providerFixture {
-				if bal, bErr := svc.FetchBalance(ctx, wal.ID); bErr == nil {
-					if eng, eErr := h.store.solTokens(); eErr == nil && eng != nil {
-						bal = eng.EnrichBalance(ctx, bal, h.store.walletAccountReader(svc, wal.ID))
-					}
-					out[wal.ID] = bal
-					continue
-				}
-			}
-			gKey := wal.RPC.Cluster + "|" + wal.RPC.Host
-			g, exists := groups[gKey]
-			if !exists {
-				g = &groupBatch{repID: wal.ID, host: wal.RPC.Host, cluster: wal.RPC.Cluster}
-				groups[gKey] = g
-				groupOrder = append(groupOrder, gKey)
-			}
-			g.items = append(g.items, wal)
-		}
-
-		for _, gKey := range groupOrder {
-			g := groups[gKey]
-			for i := 0; i < len(g.items); i += 100 {
-				end := i + 100
-				if end > len(g.items) {
-					end = len(g.items)
-				}
-				chunk := g.items[i:end]
-				if strings.Contains(strings.ToLower(g.host), "helius") {
-					if qDec, qErr := h.store.CheckServiceQuotaForSource(ctx, "helius", "balance"); qErr == nil && !qDec.Allowed && (qDec.FailClosed || strings.Contains(strings.ToLower(qDec.Reason), "engine")) {
-						continue
-					}
-				}
-				addrs := make([]string, len(chunk))
-				for idx, wal := range chunk {
-					addrs[idx] = wal.PublicKey
-				}
-				tStart := time.Now()
-				res, rErr := svc.ReadWalletAccountsSlicedRPC(ctx, chunk[0].ID, addrs, 0, 1)
-				if rErr != nil || len(res.Lamports) != len(chunk) {
-					continue
-				}
-				batchedCalls++
-				latMs := time.Since(tStart).Milliseconds()
-				for idx, wal := range chunk {
-					lamps := res.Lamports[idx]
-					solVal := (float64(lamps) / 1e9) * solPriceUSD
-					totalUSD := solVal
-					var prevTokens []custody.TokenBalance
-					h.store.walletBalanceCacheMu.Lock()
-					if h.store.walletBalanceCache != nil {
-						if prevEnt, ok := h.store.walletBalanceCache[wal.ID]; ok && len(prevEnt.bal.Tokens) > 0 {
-							prevTokens = prevEnt.bal.Tokens
-							for _, tok := range prevTokens {
-								totalUSD += tok.ValueUSD
-							}
-						}
-					}
-					h.store.walletBalanceCacheMu.Unlock()
-					summaryEnt := custody.BalanceResult{
-						WalletID:        wal.ID,
-						PublicKey:       wal.PublicKey,
-						Cluster:         nonEmpty(res.Cluster, g.cluster),
-						RPCHost:         nonEmpty(res.RPCHost, g.host),
-						Lamports:        lamps,
-						SOL:             custody.FormatLamportsToSOL(lamps),
-						SOLPriceUSD:     solPriceUSD,
-						SOLValueUSD:     solVal,
-						SOLChange24hPct: solChgPct,
-						TotalUSD:        totalUSD,
-						DASUsed:         false,
-						Tokens:          prevTokens,
-						LatencyMs:       latMs,
-					}
-					h.store.setCachedWalletSummary(wal.ID, summaryEnt)
-					out[wal.ID] = summaryEnt
-				}
-			}
 		}
 		writeJSON(w, 200, map[string]any{"balances": out, "batchedCalls": batchedCalls})
 
@@ -903,7 +615,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 				return
 			}
 			h.store.syncSolanaRPCPluginFromCustody(authCtx, st.Cluster, in.PrimaryRPCURL)
-			h.store.invalidateWalletBalanceCache("")
+			h.store.funds.Invalidate("")
 			writeJSON(w, 200, map[string]any{"defaultRpc": st})
 		default:
 			writeError(w, 405, "method not allowed")
@@ -1035,15 +747,14 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 				return
 			}
 			callCtx := ctx
-			if in.Connections != nil {
-				nextPolicy := in.Policy
-				nextPolicy.Role = cur.Role
-				nextPolicy.Version = cur.Policy.Version + 1
+			if digest := custody.PolicyProof(cur, in.Policy, in.Connections); digest != "" {
 				var ok bool
-				callCtx, ok = h.requireStepUpCtxBound(w, r, token, "policy", id, custody.ComputePolicyAndConnectionsDigest(nextPolicy, *in.Connections))
+				callCtx, ok = h.requireStepUpCtxBound(w, r, token, "policy", id, digest)
 				if !ok {
 					return
 				}
+			}
+			if in.Connections != nil {
 				rec, err := svc.UpdatePolicyAndConnections(callCtx, id, in.Policy, *in.Connections, in.ConfirmLoosen, in.ExpectedPolicyHash, "owner")
 				if err != nil {
 					writeCustodyError(w, err)
@@ -1051,16 +762,6 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 				}
 				writeJSON(w, 200, map[string]any{"wallet": rec})
 				return
-			}
-			if !custody.IsPolicyTighterOrEqual(cur.Policy, in.Policy) {
-				nextPolicy := in.Policy
-				nextPolicy.Role = cur.Role
-				nextPolicy.Version = cur.Policy.Version + 1
-				var ok bool
-				callCtx, ok = h.requireStepUpCtxBound(w, r, token, "policy", id, custody.ComputePolicyHash(nextPolicy))
-				if !ok {
-					return
-				}
 			}
 			rec, err := svc.UpdatePolicy(callCtx, id, in.Policy, in.ConfirmLoosen, in.ExpectedPolicyHash, "owner")
 			if err != nil {
@@ -1194,11 +895,8 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			nextPol := cur.Policy
 			nextPol.Archived = false
 			nextPol.Draining = false
-			boundPol := nextPol
-			boundPol.Role = cur.Role
-			boundPol.Version = cur.Policy.Version + 1
 			var ok bool
-			callCtx, ok = h.requireStepUpCtxBound(w, r, token, "policy", id, custody.ComputePolicyHash(boundPol))
+			callCtx, ok = h.requireStepUpCtxBound(w, r, token, "policy", id, custody.PolicyProof(cur, nextPol, nil))
 			if !ok {
 				return
 			}
@@ -1300,7 +998,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 		if in.PrimaryRPCURL != custody.KeepWalletPrimary {
 			h.store.syncSolanaRPCPluginFromCustody(authCtx, rec.RPC.Cluster, in.PrimaryRPCURL)
 		}
-		h.store.invalidateWalletBalanceCache(id)
+		h.store.funds.Invalidate(id)
 		writeJSON(w, 200, map[string]any{"wallet": rec})
 
 	case strings.HasSuffix(rel, "/balance"):
@@ -1313,27 +1011,11 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 		}
 		id := strings.TrimSuffix(rel, "/balance")
 		force := strings.TrimSpace(r.URL.Query().Get("force")) == "1"
-		if !force {
-			if cached, ok := h.store.getCachedWalletBalance(id); ok {
-				writeJSON(w, 200, cached)
-				return
-			}
-		}
-		if wal, wErr := svc.GetWallet(ctx, id); wErr == nil && strings.Contains(strings.ToLower(wal.RPC.Host), "helius") {
-			if qDec, qErr := h.store.CheckServiceQuotaForSource(ctx, "helius", "balance"); qErr == nil && !qDec.Allowed && (qDec.FailClosed || strings.Contains(strings.ToLower(qDec.Reason), "engine")) {
-				writeError(w, 429, "Helius RPC quota exceeded: "+qDec.Reason)
-				return
-			}
-		}
-		bal, err := svc.FetchBalance(ctx, id)
+		bal, err := h.store.funds.Balance(ctx, svc, id, force)
 		if err != nil {
 			writeCustodyError(w, err)
 			return
 		}
-		if eng, eErr := h.store.solTokens(); eErr == nil && eng != nil {
-			bal = eng.EnrichBalance(ctx, bal, h.store.walletAccountReader(svc, id))
-		}
-		h.store.setCachedWalletBalance(id, bal)
 		writeJSON(w, 200, bal)
 
 	case strings.HasSuffix(rel, "/history"):
@@ -1391,61 +1073,6 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			"filename":    id + ".fased-recovery.json",
 		})
 
-	case strings.HasSuffix(rel, "/export-key"):
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.localRawKeyExportAllowed(r) {
-			writeError(w, 403, "Raw private key export is disabled on Remote instances; use Encrypted Backup or the owner CLI")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		id := strings.TrimSuffix(rel, "/export-key")
-		var in struct {
-			AcknowledgeRisk bool `json:"acknowledgeRisk"`
-		}
-		if !httpapi.DecodeStrictJSON(w, r, 4*1024, &in) {
-			return
-		}
-		if !in.AcknowledgeRisk {
-			writeError(w, 400, "Explicit risk acknowledgment is required")
-			return
-		}
-		authCtx, ok := h.requireStepUpCtx(w, r, token, "export-raw-key", id)
-		if !ok {
-			return
-		}
-		var exporter rawKeyExporter
-		if ownerSvc, oErr := h.store.custodyOwnerBackend(); oErr == nil && ownerSvc != nil {
-			if ex, okEx := ownerSvc.(rawKeyExporter); okEx {
-				exporter = ex
-			}
-		} else if h.store != nil {
-			h.store.custodyMu.Lock()
-			hasAppSock := strings.TrimSpace(h.store.custodySocketPath) != ""
-			h.store.custodyMu.Unlock()
-			if !hasAppSock {
-				if ex, okEx := svc.(rawKeyExporter); okEx {
-					exporter = ex
-				}
-			}
-		}
-		if exporter == nil {
-			writeError(w, 403, "Local owner signer socket is required for raw private key export")
-			return
-		}
-		exported, err := exporter.ExportRawKeyMaterial(authCtx, id, true)
-		if err != nil {
-			writeCustodyError(w, err)
-			return
-		}
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Pragma", "no-cache")
-		writeJSON(w, 200, exported)
-
 	case strings.HasSuffix(rel, "/sweep/plan"):
 		if r.Method != http.MethodPost {
 			writeError(w, 405, "method not allowed")
@@ -1455,7 +1082,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			return
 		}
 		id := strings.TrimSuffix(rel, "/sweep/plan")
-		plan, err := svc.PlanWalletSweep(ctx, id)
+		plan, err := h.store.funds.SweepPlan(ctx, svc, id)
 		if err != nil {
 			writeCustodyError(w, err)
 			return
@@ -1475,54 +1102,10 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			return
 		}
 		id := strings.TrimSuffix(rel, "/sweep/prepare")
-		if err := h.store.checkMainnetCustodyAllowed(ctx, svc, id); err != nil {
-			writeCustodyError(w, err)
-			return
-		}
-		plan, err := svc.PlanWalletSweep(ctx, id)
+
+		plan, reviews, err := h.store.funds.PrepareSweep(ctx, svc, id)
 		if err != nil {
 			writeCustodyError(w, err)
-			return
-		}
-		if !plan.Eligible {
-			msg := strings.TrimSpace(plan.Reason)
-			if msg == "" {
-				msg = "Wallet is not eligible for sweep"
-			}
-			writeError(w, 400, msg)
-			return
-		}
-		var reviews []custody.WalletReview
-		if plan.SweepLamports > 0 {
-			rev, rErr := svc.PrepareReview(ctx, custody.PrepareReviewRequest{
-				WalletID:    id,
-				Operation:   "solana.nativeTransfer",
-				Destination: plan.Destination,
-				AmountRaw:   plan.SweepLamports,
-			})
-			if rErr != nil {
-				writeCustodyError(w, rErr)
-				return
-			}
-			reviews = append(reviews, rev)
-		}
-		for _, tok := range plan.TokenSweeps {
-			rev, rErr := svc.PrepareReview(ctx, custody.PrepareReviewRequest{
-				WalletID:      id,
-				Operation:     "solana.splTransferChecked",
-				Destination:   plan.Destination,
-				Mint:          tok.Mint,
-				TokenProgram:  tok.TokenProgram,
-				Decimals:      tok.Decimals,
-				AmountRaw:     tok.AmountRaw,
-				CreateDestATA: true,
-			})
-			if rErr == nil {
-				reviews = append(reviews, rev)
-			}
-		}
-		if len(reviews) == 0 {
-			writeError(w, 400, "No sweep transactions could be prepared under current wallet policy")
 			return
 		}
 		writeJSON(w, 200, map[string]any{"plan": plan, "reviews": reviews})
@@ -1554,49 +1137,12 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			return
 		}
 		id := strings.TrimSuffix(rel, "/pnl")
-		pnl, pErr := h.store.BuildWalletSolanaPnL(ctx, id)
+		pnl, pErr := h.store.portfolioSource().BuildWalletSolanaPnL(ctx, id)
 		if pErr != nil {
 			writeCustodyError(w, pErr)
 			return
 		}
 		writeJSON(w, 200, pnl)
-
-	case strings.HasSuffix(rel, "/defi/positions"):
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		id := strings.TrimSuffix(rel, "/defi/positions")
-		pos, err := h.store.ListWalletDeFiPositions(ctx, id)
-		if err != nil {
-			writeCustodyError(w, err)
-			return
-		}
-		writeJSON(w, 200, map[string]any{"positions": pos, "count": len(pos)})
-
-	case strings.HasSuffix(rel, "/ownership-proof"):
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		id := strings.TrimSuffix(rel, "/ownership-proof")
-		var in struct {
-			Tier   string `json:"tier"`
-			Nonce  string `json:"nonce,omitempty"`
-			Issuer string `json:"issuer,omitempty"`
-		}
-		if !httpapi.DecodeStrictJSON(w, r, 4*1024, &in) {
-			return
-		}
-		proof, err := svc.SignOwnershipProof(ctx, id, in.Tier, in.Nonce, in.Issuer)
-		if err != nil {
-			writeCustodyError(w, err)
-			return
-		}
-		writeJSON(w, 200, proof)
 
 	case strings.HasSuffix(rel, "/reviews"):
 		if r.Method != http.MethodPost {
@@ -1611,43 +1157,12 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			return
 		}
 		id := strings.TrimSuffix(rel, "/reviews")
-		if err := h.store.checkMainnetCustodyAllowed(ctx, svc, id); err != nil {
-			writeCustodyError(w, err)
-			return
-		}
+
 		var in custody.PrepareReviewRequest
 		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
 			return
 		}
-		if in.IsBotOrAuto || in.AgentID != "" || in.SkillGrantID != "" {
-			writeError(w, 403, "manual wallet reviews cannot request automation grants")
-			return
-		}
-		in.WalletID = id
-		in.PanicEvacuate = false
-		in.AllowBridgeDeposit = false
-		in.RawUnsignedTxBase64 = ""
-		if in.EstimatedUSD <= 0 {
-			op := strings.TrimSpace(in.Operation)
-			if op == "" || op == "solana.nativeTransfer" {
-				if in.AmountRaw > 0 {
-					if px := h.store.liveSOLPriceUSD(ctx); px > 0 {
-						in.EstimatedUSD = (float64(in.AmountRaw) / 1e9) * px
-					}
-				}
-			} else if op == "solana.batchNativeTransfer" && len(in.BatchTransfers) > 0 {
-				var sumLam uint64
-				for _, leg := range in.BatchTransfers {
-					sumLam += leg.AmountRaw
-				}
-				if sumLam > 0 {
-					if px := h.store.liveSOLPriceUSD(ctx); px > 0 {
-						in.EstimatedUSD = (float64(sumLam) / 1e9) * px
-					}
-				}
-			}
-		}
-		rev, err := svc.PrepareReview(ctx, in)
+		rev, err := h.store.funds.ManualReview(ctx, svc, id, in, h.store.liveSOLPriceUSD)
 		if err != nil {
 			writeCustodyError(w, err)
 			return
@@ -1674,20 +1189,13 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			if !h.v2Mutation(w, r, token, true) {
 				return
 			}
-			if err := h.store.checkMainnetCustodyAllowed(ctx, svc, walletID); err != nil {
-				writeCustodyError(w, err)
-				return
-			}
-			rev, rErr := svc.GetReview(ctx, walletID, reviewID)
+
+			rev, autoAllowed, rErr := h.store.funds.ExecutionReview(ctx, svc, walletID, reviewID)
 			if rErr != nil {
 				writeCustodyError(w, rErr)
 				return
 			}
 			authCtx := ctx
-			autoAllowed := false
-			if wPub, wErr := svc.GetWallet(ctx, walletID); wErr == nil {
-				autoAllowed = custody.AllowInteractiveAutoExecution(wPub, rev, "owner")
-			}
 			if !autoAllowed {
 				var ok bool
 				authCtx, ok = h.requireStepUpCtxBound(w, r, token, "execute", walletID, rev.TxDigest)
@@ -1695,7 +1203,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 					return
 				}
 			}
-			entry, err := svc.ExecuteNativeReview(authCtx, walletID, reviewID, "owner")
+			entry, err := h.store.funds.Execute(authCtx, svc, walletID, reviewID, "owner")
 			if err != nil {
 				if entry.ID != "" {
 					writeJSON(w, 202, map[string]any{"entry": entry, "error": err.Error()})
@@ -1704,23 +1212,20 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 				writeCustodyError(w, err)
 				return
 			}
-			h.store.invalidateWalletBalanceCache(walletID)
+
 			writeJSON(w, 200, map[string]any{"entry": entry})
 		case "submit-signed":
 			if !h.v2Mutation(w, r, token, true) {
 				return
 			}
-			if err := h.store.checkMainnetCustodyAllowed(ctx, svc, walletID); err != nil {
-				writeCustodyError(w, err)
-				return
-			}
+
 			var in struct {
 				SignedTxBase64 string `json:"signedTxBase64"`
 			}
 			if !httpapi.DecodeStrictJSON(w, r, 32*1024, &in) {
 				return
 			}
-			entry, err := svc.SubmitHardwareSignedReview(ctx, walletID, reviewID, in.SignedTxBase64, "hardware-device")
+			entry, err := h.store.funds.Hardware(ctx, svc, walletID, reviewID, in.SignedTxBase64)
 			if err != nil {
 				if entry.ID != "" {
 					writeJSON(w, 202, map[string]any{"entry": entry, "error": err.Error()})
@@ -1729,7 +1234,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 				writeCustodyError(w, err)
 				return
 			}
-			h.store.invalidateWalletBalanceCache(walletID)
+
 			writeJSON(w, 200, map[string]any{"entry": entry})
 		default:
 			writeError(w, 404, "unknown review action")
@@ -1753,8 +1258,18 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			writeCustodyError(w, err)
 			return
 		}
+		if entry.ID == parts[2] && entry.WalletID == parts[0] {
+			if ts := h.store.loadedOrExistingTradeService(); ts != nil {
+				if err := tradeexec.ReconcileWalletEntry(ctx, ts, entry, svc.ListCachedWalletHistory); err != nil {
+					writeCustodyError(w, err)
+					return
+				}
+			}
+		}
 		writeJSON(w, 200, map[string]any{"entry": entry})
 
+	case rel == "panic-evacuate":
+		writeError(w, 404, "unknown wallets operation")
 	case !strings.Contains(rel, "/"):
 		switch r.Method {
 		case http.MethodPatch:
@@ -1810,7 +1325,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 				authCtx = custody.WithRemovalDigest(authCtx, digest)
 			}
 			ackFunded := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("ackFundedDelete")), "true")
-			if cur.Custody == custody.CustodyNativeSigner && (pf.SolLamports > 50_000 || pf.TokenCount > 0) && !ackFunded {
+			if cur.Custody == custody.CustodyNativeSigner && wallets.Funded(pf.SolLamports, pf.TokenCount) && !ackFunded {
 				writeJSON(w, http.StatusConflict, map[string]any{
 					"error":     strings.Join(pf.DeleteBlockingReasons, "; "),
 					"code":      "wallet_funded_blocked",

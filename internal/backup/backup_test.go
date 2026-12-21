@@ -47,6 +47,14 @@ func TestStreamingEncryptedArchiveRoundTripAndTamperRejection(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(stageSrc, "address-book.json"), []byte(`{"entries":[{"label":"treasury"}]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	const pending = "venue-accounts.json.pending"
+	if err := os.WriteFile(filepath.Join(stageSrc, pending), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sum, size, err := FileSHA256(filepath.Join(stageSrc, pending))
+	if err != nil {
+		t.Fatal(err)
+	}
 	coreSum, coreSize, err := FileSHA256(filepath.Join(stageSrc, "core.sqlite"))
 	if err != nil {
 		t.Fatal(err)
@@ -67,6 +75,7 @@ func TestStreamingEncryptedArchiveRoundTripAndTamperRejection(t *testing.T) {
 		Mode:                 "full",
 		CustodyVaultIncluded: true,
 		Files: map[string]FileRecord{
+			pending:             {SHA256: sum, Size: size},
 			"core.sqlite":       {SHA256: coreSum, Size: coreSize},
 			"address-book.json": {SHA256: abSum, Size: abSize},
 		},

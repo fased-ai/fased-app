@@ -495,6 +495,13 @@ func TestSprint4BPaginatedLedgerAndHistoryIPC(t *testing.T) {
 		seenIDs[e.ID] = true
 	}
 
+	if _, err := svc.db.ExecContext(t.Context(), `UPDATE ledger SET payload_json = '{' WHERE id = ?`, all[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	if page, err := client.ListLedgerEntries(t.Context(), w.ID, 25, 0, ""); err == nil || len(page) != 0 {
+		t.Errorf("corrupt ledger looked like end of history: %d rows, %v", len(page), err)
+	}
+
 	// Verify FetchWalletHistoryPage forwards beforeSig cursor cleanly over IPC.
 	p1, err := client.FetchWalletHistoryPage(t.Context(), w.ID, 2, "")
 	if err != nil || len(p1) != 2 || p1[1].Signature != "SigPage1B" {

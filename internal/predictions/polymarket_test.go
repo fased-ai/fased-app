@@ -47,7 +47,7 @@ func TestAuditResolutionRulesVetoesAndPasses(t *testing.T) {
 	}
 }
 
-func TestBuildOrderIntentAndCloudBuilderSign(t *testing.T) {
+func TestBuildOrderIntent(t *testing.T) {
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	book := fixtureMarketBook("poly_btc_150k", "bitcoin-above-150k", now)
 
@@ -72,31 +72,6 @@ func TestBuildOrderIntentAndCloudBuilderSign(t *testing.T) {
 		t.Fatalf("expected non-zero EIP-712 structHash")
 	}
 
-	// Verify FetchCloudBuilderHeaders transmits ONLY {method, path, bodySha256} and zero user secrets.
-	var sawBody map[string]string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/polymarket/builder-sign" {
-			t.Fatalf("unexpected path %s", r.URL.Path)
-		}
-		_ = json.NewDecoder(r.Body).Decode(&sawBody)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"headers": map[string]string{
-				"POLY_BUILDER_API_KEY":    "b_key",
-				"POLY_BUILDER_TIMESTAMP":  "1796920000",
-				"POLY_BUILDER_PASSPHRASE": "p",
-				"POLY_BUILDER_SIGNATURE":  "sig_hmac",
-			},
-		})
-	}))
-	defer srv.Close()
-
-	hdrs, err := FetchCloudBuilderHeaders(t.Context(), srv.Client(), srv.URL, "POST", "/order", []byte(`{"order":{}}`))
-	if err != nil {
-		t.Fatalf("FetchCloudBuilderHeaders: %v", err)
-	}
-	if hdrs["POLY_BUILDER_SIGNATURE"] != "sig_hmac" || len(sawBody) != 3 || sawBody["bodySha256"] == "" {
-		t.Fatalf("unexpected cloud builder headers=%+v body=%+v", hdrs, sawBody)
-	}
 }
 
 func TestPolymarketClientGammaCLOBAndSQLiteStore(t *testing.T) {
@@ -112,6 +87,7 @@ func TestPolymarketClientGammaCLOBAndSQLiteStore(t *testing.T) {
 				"endDateIso":       time.Now().UTC().Add(72 * time.Hour).Format(time.RFC3339),
 				"active":           true,
 				"closed":           false,
+				"outcomes":         `["Yes","No"]`,
 				"clobTokenIds":     `["11111","22222"]`,
 				"outcomePrices":    `["0.55","0.45"]`,
 				"liquidityNum":     250000,
@@ -185,6 +161,7 @@ func TestFetchGammaMarketStripsPolyHyphenAndFallsBackToSlug(t *testing.T) {
 				"active":           true,
 				"closed":           false,
 				"liquidity":        "326062.64",
+				"outcomes":         `["Yes","No"]`,
 				"clobTokenIds":     `["101","102"]`,
 				"outcomePrices":    `["0.32","0.68"]`,
 			})
@@ -226,5 +203,61 @@ func TestFetchGammaMarketStripsPolyHyphenAndFallsBackToSlug(t *testing.T) {
 	}
 	if book2.MarketID != "999001" {
 		t.Fatalf("unexpected fallback book2: %+v", book2)
+	}
+}
+
+func TestPredictionOutcomeBinding(t *testing.T) {
+	var market gammaMarketPayload
+	if err := json.Unmarshal([]byte(`{"id":"123","outcomes":["No","Yes"],"clobTokenIds":["111","222"],"outcomePrices":["0.3","0.7"]}`), &market); err != nil {
+		t.Fatal(err)
+	}
+	book := normalizeGammaMarket(market, time.Now())
+	if book.YesTokenID != "222" || book.NoTokenID != "111" || book.YesMid != 0.7 {
+		t.Errorf("wrong outcome binding %s %s %v", book.YesTokenID, book.NoTokenID, book.YesMid)
+	}
+	req := OrderRequest{MarketID: "456", LimitPrice: 0.7, NotionalUSD: 10, Outcome: "YES", Network: "polygon"}
+	if _, _, _, _, err := BuildOrderIntent(req, book, "0x1111111111111111111111111111111111111111", time.Now()); err == nil {
+		t.Error("retargeted market accepted")
+	}
+	book.NoTokenID = book.YesTokenID
+	req.MarketID = book.MarketID
+	if _, _, err := orderPrice(req, book, "YES", "buy"); err == nil {
+		t.Error("ambiguous outcome accepted")
+	}
+}
+
+func TestPredictionPendingBeyondDisplayPage(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { s.Close() }()
+	ctx := t.Context()
+	pending, err := s.SaveOrder(ctx, OrderRecord{WalletID: "target", ExecutionMode: "live", Status: "submitted_live", CreatedAt: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 201 {
+		if _, err = s.SaveOrder(ctx, OrderRecord{WalletID: "other", ExecutionMode: "live", Status: "submitted_live", CreatedAt: 2}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.PendingOrders(ctx, "target")
+	if err != nil || len(rows) != 1 || rows[0].ID != pending.ID {
+		t.Fatalf("pending order lost or mixed wallets: %d %v", len(rows), err)
+	}
+	if _, err = s.TransitionOrder(ctx, rows[0], "filled_live"); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err = s.PendingOrders(ctx, "target"); err != nil || len(rows) != 0 {
+		t.Fatalf("settled order included: %d %v", len(rows), err)
 	}
 }

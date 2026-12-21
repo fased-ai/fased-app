@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
 	"github.com/fased-ai/fased-app/internal/vault"
 )
@@ -56,8 +57,13 @@ func allowedCredDir(credDir string) bool {
 	return false
 }
 
+// Offline import and export have the same release policy as the daemon.
+func requiresProtectedKEK(cfg Config) bool {
+	return onchain.IsReleaseBuild() || cfg.RequireOSKEK || (cfg.DaemonMode && !cfg.FixtureMode && !cfg.AllowInsecureDevKEK)
+}
+
 func resolveSigningKEK(ctx context.Context, dir string, cfg Config, allowCreate bool) ([]byte, string, error) {
-	requireProtected := cfg.RequireOSKEK || (cfg.DaemonMode && !cfg.FixtureMode && !cfg.AllowInsecureDevKEK)
+	requireProtected := requiresProtectedKEK(cfg)
 	if credDir := strings.TrimSpace(os.Getenv("CREDENTIALS_DIRECTORY")); credDir != "" {
 		if !allowedCredDir(credDir) {
 			return nil, "", errors.New("CREDENTIALS_DIRECTORY outside trusted systemd credential path")
@@ -81,9 +87,7 @@ func resolveSigningKEK(ctx context.Context, dir string, cfg Config, allowCreate 
 		if src == nil {
 			src = providersecrets.Native{}
 		}
-		// Prefer the consolidated path-independent SignerKEKName ("fased-signer-kek"),
-		// falling back read-only to legacy per-dir instance IDs so existing local vaults
-		// unlock cleanly and transparently migrate on open.
+		// Released per-directory keys are read only after validating a sealed envelope.
 		key, err := src.Key(ctx, providersecrets.SignerKEKName, allowCreate)
 		if err == nil && len(key) == masterKeyBytes {
 			return key, KEKOSKeychain, nil
@@ -226,7 +230,7 @@ func sealMasterKeyEnvelope(sealedPath, protection string, kek, masterKey []byte)
 }
 
 func openSealedMasterKeyWithLegacyKEKs(ctx context.Context, dir string, cfg Config, env sealedMasterKeyEnvelope) ([]byte, bool) {
-	if cfg.FixtureMode && cfg.KEKSource == nil {
+	if strings.TrimSpace(os.Getenv("CREDENTIALS_DIRECTORY")) != "" || (cfg.FixtureMode && cfg.KEKSource == nil) {
 		return nil, false
 	}
 	src := cfg.KEKSource
@@ -286,7 +290,7 @@ func ResealMasterKey(ctx context.Context, signerDataDir string, cfg Config, rawM
 		_ = os.Remove(legacyPath)
 		return protection, nil
 	}
-	if cfg.RequireOSKEK || (cfg.DaemonMode && !cfg.FixtureMode && !cfg.AllowInsecureDevKEK) {
+	if requiresProtectedKEK(cfg) {
 		return "", ErrProtectedKEKUnavailable
 	}
 	if err := writePrivateAtomicFile(legacyPath, rawMasterKey); err != nil {
@@ -331,7 +335,7 @@ func loadMasterKeyWithKEK(ctx context.Context, dir string, cfg Config, createIfM
 	_, sealedStatErr := os.Stat(sealedPath)
 	sealedExists := sealedStatErr == nil
 	kek, protection, err := resolveSigningKEK(ctx, dir, cfg, createIfMissing && !sealedExists)
-	if err != nil {
+	if err != nil && !(sealedExists && errors.Is(err, providersecrets.ErrMissing)) {
 		return nil, "", err
 	}
 	defer func() {
@@ -357,23 +361,23 @@ func loadMasterKeyWithKEK(ctx context.Context, dir string, cfg Config, createIfM
 				return masterKey, protection, nil
 			}
 		}
-		// Transparent migration from legacy per-dir KEKs (fased-signer-<hash> / raw Linux path) -> fased-signer-kek.
+		// Keep the original envelope readable by the released signer on rollback.
 		if masterKey, ok := openSealedMasterKeyWithLegacyKEKs(ctx, dir, cfg, env); ok {
 			clear(env.Nonce)
 			clear(env.Ciphertext)
-			if kek != nil {
-				_ = sealMasterKeyEnvelope(sealedPath, protection, kek, masterKey)
-			}
 			_ = os.Chmod(sealedPath, 0o600)
 			return masterKey, KEKOSKeychain, nil
 		}
 		clear(env.Nonce)
 		clear(env.Ciphertext)
+		if err != nil {
+			return nil, "", err
+		}
 		if kek == nil {
 			return nil, "", fmt.Errorf("signer master key is sealed by %s, but KEK is unavailable", firstStr(env.KEKProtection, "protected-kek"))
 		}
 		return nil, "", errors.New("failed to unwrap sealed signer master key with current KEK")
-	} else if !errors.Is(sErr, os.ErrNotExist) {
+	} else if sealedExists || !errors.Is(sErr, os.ErrNotExist) {
 		return nil, "", sErr
 	}
 
@@ -392,7 +396,7 @@ func loadMasterKeyWithKEK(ctx context.Context, dir string, cfg Config, createIfM
 			_ = os.Remove(legacyPath)
 			return rawLegacy, protection, nil
 		}
-		if cfg.RequireOSKEK || (cfg.DaemonMode && !cfg.FixtureMode && !cfg.AllowInsecureDevKEK) {
+		if requiresProtectedKEK(cfg) {
 			clear(rawLegacy)
 			return nil, "", ErrProtectedKEKUnavailable
 		}

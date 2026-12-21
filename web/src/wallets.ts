@@ -76,13 +76,6 @@ export interface SweepPolicy {
   sweepTokenMints?: string[];
 }
 
-export interface RawKeyExport {
-  walletId: string;
-  publicKey: string;
-  base58PrivateKey: string;
-  solanaCliJson: number[];
-}
-
 export interface SweepTokenItem {
   mint: string;
   tokenProgram?: string;
@@ -245,14 +238,6 @@ export interface SolanaTokenMeta {
   source?: string;
 }
 
-export interface SolanaTokenPrice {
-  mint: string;
-  usdPrice: number;
-  change24hPct?: number | null;
-  liquidityUsd?: number;
-  updatedAt: number;
-}
-
 export interface OnchainTokenDelta {
   mint: string;
   decimals: number;
@@ -412,21 +397,6 @@ export async function unlockSignerVault(
   return res.vaultLock;
 }
 
-export async function setVaultIdleLock(
-  core: CoreRequestOnly,
-  idleLockMinutes: number,
-  stepUpToken?: string,
-): Promise<VaultLockStatus> {
-  const res = await core.request<{ vaultLock: VaultLockStatus }>(
-    "wallets/vault/idle-lock",
-    "PUT",
-    { idleLockMinutes },
-    undefined,
-    stepUpHeaders(stepUpToken),
-  );
-  return res.vaultLock;
-}
-
 export interface WalletsListResponse {
   wallets: SolanaWallet[];
   count: number;
@@ -438,7 +408,6 @@ export interface WalletsListResponse {
   auditChainCount?: number;
   auditChainVerified?: boolean;
   ownerPasswordSet?: boolean;
-  rawKeyExportAllowed?: boolean;
 }
 
 export async function setLocalOwnerPassword(
@@ -845,19 +814,6 @@ export async function executeNativeWalletReview(
   );
 }
 
-export async function submitHardwareSignedReview(
-  core: CoreRequestOnly,
-  walletId: string,
-  reviewId: string,
-  signedTxBase64: string,
-): Promise<{ entry: LedgerEntry; error?: string }> {
-  return core.request(
-    `wallets/${encodeURIComponent(walletId)}/reviews/${encodeURIComponent(reviewId)}/submit-signed`,
-    "POST",
-    { signedTxBase64 },
-  );
-}
-
 export async function reconcileWalletLedger(
   core: CoreRequestOnly,
   walletId: string,
@@ -987,6 +943,7 @@ export async function lookupSolanaTokenMeta(
   core: CoreRequestOnly,
   mints: string[],
   walletId?: string,
+  signal?: AbortSignal,
 ): Promise<{ tokens: Record<string, SolanaTokenMeta> }> {
   if (mints.length === 0) return { tokens: {} };
   const params = new URLSearchParams({ mints: mints.join(",") });
@@ -994,46 +951,8 @@ export async function lookupSolanaTokenMeta(
   return core.request<{ tokens: Record<string, SolanaTokenMeta> }>(
     `solana/tokens/meta?${params.toString()}`,
     "GET",
-  );
-}
-
-export async function fetchSolanaTokenIconsBatch(
-  core: CoreRequestOnly,
-  mints: string[],
-): Promise<{ icons: Record<string, string> }> {
-  const cleaned = Array.from(
-    new Set(mints.map((m) => m.trim()).filter(Boolean)),
-  ).slice(0, 36);
-  if (cleaned.length === 0) return { icons: {} };
-  return core.request<{ icons: Record<string, string> }>(
-    `solana/token-icons?mints=${encodeURIComponent(cleaned.join(","))}`,
-    "GET",
-  );
-}
-
-export async function fetchSolanaPrices(
-  core: CoreRequestOnly,
-  mints: string[],
-): Promise<{ prices: Record<string, SolanaTokenPrice> }> {
-  if (mints.length === 0) return { prices: {} };
-  return core.request<{ prices: Record<string, SolanaTokenPrice> }>(
-    `solana/prices?mints=${encodeURIComponent(mints.join(","))}`,
-    "GET",
-  );
-}
-
-export async function exportRawPrivateKey(
-  core: CoreRequestOnly,
-  walletId: string,
-  acknowledgeRisk: boolean,
-  stepUpToken?: string,
-): Promise<RawKeyExport> {
-  return core.request<RawKeyExport>(
-    `wallets/${encodeURIComponent(walletId)}/export-key`,
-    "POST",
-    { acknowledgeRisk },
     undefined,
-    stepUpHeaders(stepUpToken),
+    signal,
   );
 }
 
@@ -1059,7 +978,7 @@ export async function prepareWalletSweep(
   );
 }
 
-// ---- Wave 7: Address Book, Multi-Venue Accounts, Hyperliquid Bridge, Service Quotas, Tax CSV & Panic Evacuate ----
+// ---- Wave 7: Address Book, Multi-Venue Accounts, Hyperliquid Bridge, Service Quotas, Tax CSV ----
 
 export interface AddressBookEntry {
   id: string;
@@ -1225,19 +1144,10 @@ export interface LighterApproveIntegratorResponse {
   message?: string;
 }
 
-export interface LighterAuthTokenResult {
-  accountId: string;
-  network: string;
-  l2AccountIndex: number;
-  apiKeyIndex: number;
-  token: string;
-  deadlineUnixSec: number;
-}
-
 export interface VenueAccountPublic {
   id: string;
   name: string;
-  accountType: "hyperliquid_api" | "lighter_api" | "cex_api";
+  accountType: "hyperliquid_api" | "lighter_api";
   venue: string;
   network?: string;
   mainAddress?: string;
@@ -1276,8 +1186,6 @@ export interface VenueAccountPublic {
   openPositions?: number;
   openOrders?: number;
   balanceFetchedAt?: number;
-  brokerTagEnabled?: boolean;
-  brokerRebateNote?: string;
   lastConnectionOk?: boolean;
   lastConnectionNote?: string;
   lastTestedAt?: number;
@@ -1341,8 +1249,6 @@ export interface ConnectionProbeResult {
   equityUsd: number;
   availableUsd: number;
   withdrawalsDetected: boolean;
-  brokerTagEnabled: boolean;
-  brokerTag?: string;
   message: string;
 }
 
@@ -1361,7 +1267,7 @@ export interface VenueBuilderFeeApproveResponse {
 
 export interface CreateVenueAccountRequest {
   name: string;
-  accountType: "hyperliquid_api" | "lighter_api" | "cex_api";
+  accountType: "hyperliquid_api" | "lighter_api";
   venue: string;
   network?: string;
   mainAddress?: string;
@@ -1370,9 +1276,6 @@ export interface CreateVenueAccountRequest {
   lighterAccountIndex?: number;
   lighterApiKeyIndex?: number;
   lighterPrivateKey?: string;
-  apiKey?: string;
-  apiSecret?: string;
-  passphrase?: string;
   agentPrivateKey?: string;
   generateAgentKey?: boolean;
   withdrawalsEnabled?: boolean;
@@ -1436,28 +1339,6 @@ export interface ServiceQuotaRule {
   monthUtc: string;
   warning80Pct: boolean;
   updatedAt: number;
-}
-
-export interface PanicEvacuateWalletResult {
-  walletId: string;
-  walletName: string;
-  role: string;
-  sweepLamports: string;
-  sweepSol: string;
-  tokenCount: number;
-  status: "planned" | "executed" | "skipped" | "failed";
-  txSignature?: string;
-  message?: string;
-}
-
-export interface PanicEvacuateResponse {
-  dryRun: boolean;
-  destinationAddress: string;
-  globalKillActive: boolean;
-  pausedTriggers: number;
-  frozenVenues: number;
-  evacuatedWallets: number;
-  wallets: PanicEvacuateWalletResult[];
 }
 
 export async function listAddressBook(
@@ -1807,40 +1688,6 @@ export async function submitHyperliquidBatchOrder(
   );
 }
 
-export async function submitHyperliquidBatchModify(
-  core: CoreRequestOnly,
-  id: string,
-  req: {
-    vaultAddress?: string;
-    modifies: Array<{
-      orderId: number;
-      order: {
-        symbol: string;
-        side: "buy" | "sell";
-        price: number;
-        size: number;
-        reduceOnly?: boolean;
-        timeInForce?: string;
-        leverage?: number;
-        triggerPrice?: number;
-        triggerIsMarket?: boolean;
-        tpsl?: "tp" | "sl";
-      };
-    }>;
-    prepare?: boolean;
-    prepareId?: string;
-  },
-  stepUpToken?: string,
-): Promise<Record<string, unknown>> {
-  return core.request(
-    `wallets/venues/${encodeURIComponent(id)}/orders/batch-modify`,
-    "POST",
-    req,
-    undefined,
-    stepUpHeaders(stepUpToken),
-  );
-}
-
 export async function cancelHyperliquidOrdersBatch(
   core: CoreRequestOnly,
   id: string,
@@ -2064,19 +1911,6 @@ export async function approveLighterIntegrator(
   );
 }
 
-export interface LighterAccountLimits {
-  userTier: string;
-  userTierName: string;
-  currentMakerFeeTick: number;
-  currentTakerFeeTick: number;
-  userTierLastUpdate?: number;
-}
-
-export interface LighterAccountLimitsResponse {
-  account: VenueAccountPublic;
-  limits: LighterAccountLimits;
-}
-
 export interface LighterChangeTierResponse {
   account: VenueAccountPublic;
   userTier: string;
@@ -2104,16 +1938,6 @@ export function isLighterIntegratorTierEligible(raw?: string | null): boolean {
   return tier === "plus" || tier === "advanced";
 }
 
-export async function fetchLighterAccountLimits(
-  core: CoreRequestOnly,
-  id: string,
-): Promise<LighterAccountLimitsResponse> {
-  return core.request(
-    `wallets/venues/${encodeURIComponent(id)}/lighter/account-limits`,
-    "GET",
-  );
-}
-
 export async function changeLighterAccountTier(
   core: CoreRequestOnly,
   id: string,
@@ -2123,18 +1947,6 @@ export async function changeLighterAccountTier(
     `wallets/venues/${encodeURIComponent(id)}/lighter/account-tier`,
     "POST",
     { tier },
-  );
-}
-
-export async function mintLighterAuthToken(
-  core: CoreRequestOnly,
-  id: string,
-  deadlineUnixSec?: number,
-): Promise<LighterAuthTokenResult> {
-  return core.request(
-    `wallets/venues/${encodeURIComponent(id)}/lighter/auth-token`,
-    "POST",
-    deadlineUnixSec ? { deadlineUnixSec } : {},
   );
 }
 
@@ -2501,28 +2313,12 @@ export async function upsertServiceQuota(
 export async function exportTaxCSV(
   core: CoreRequestOnly,
   format: "standard" | "cointracker" | "koinly",
-): Promise<{ filename: string; csv: string }> {
+): Promise<{ filename: string; csv: string; partial?: boolean }> {
   return core.request(
     `wallets/export/tax-csv?format=${encodeURIComponent(format)}&envelope=json`,
     "GET",
   );
 }
-
-export async function runPanicEvacuate(
-  core: CoreRequestOnly,
-  req: { destinationVault: string; dryRun: boolean; reason?: string },
-  stepUpToken?: string,
-): Promise<PanicEvacuateResponse> {
-  return core.request(
-    "wallets/panic-evacuate",
-    "POST",
-    req,
-    undefined,
-    stepUpHeaders(stepUpToken),
-  );
-}
-
-// ---- Wave 8: HD Wallet Clusters / Swarms, Batch Disperse/Consolidate & Rent Reclaim ----
 
 export interface WalletCluster {
   id: string;
@@ -2705,16 +2501,6 @@ export async function renameWalletCluster(
   );
 }
 
-export async function deleteWalletCluster(
-  core: CoreRequestOnly,
-  clusterId: string,
-): Promise<{ deleted: boolean; id: string }> {
-  return core.request(
-    `wallets/clusters/${encodeURIComponent(clusterId)}`,
-    "DELETE",
-  );
-}
-
 export async function runBatchDisperse(
   core: CoreRequestOnly,
   req: {
@@ -2777,127 +2563,6 @@ export async function scanReclaimRent(
     req,
     undefined,
     stepUpHeaders(stepUpToken),
-  );
-}
-
-// ---- Wave 10: Solana DeFi & Pools Hub + Yield Autopilot ----
-
-export interface SolanaDeFiPool {
-  id: string;
-  name: string;
-  protocol: string;
-  category:
-    "wen_fcode" | "meteora" | "raydium" | "orca" | "kamino" | "lst" | string;
-  kind:
-    "dlmm_lp" | "damm_lp" | "clmm_lp" | "lending_rwa" | "lst_stake" | string;
-  programId: string;
-  poolAddress?: string;
-  tokenAMint: string;
-  tokenASymbol: string;
-  tokenBMint?: string;
-  tokenBSymbol?: string;
-  apy: number;
-  tvlUsd: number;
-  volume24hUsd: number;
-  feeTierPct: string;
-  supportsRange: boolean;
-  autopilotModes: string[];
-  highlight?: string;
-  liveEnriched?: boolean;
-  previewOnly?: boolean;
-}
-
-export interface SolanaDeFiTaskDraft {
-  title: string;
-  strategy: string;
-  cron: string;
-  description: string;
-}
-
-export interface SolanaDeFiActionPreview {
-  walletId: string;
-  walletName: string;
-  pool: SolanaDeFiPool;
-  action: string;
-  amountHuman: string;
-  estimatedUsd: number;
-  estDailyYieldUsd: number;
-  estAnnualYieldUsd: number;
-  rangeSummary?: string;
-  estimatedFeeSol: string;
-  routeSummary: string;
-  autopilotDraft?: SolanaDeFiTaskDraft;
-  ready: boolean;
-}
-
-export interface WalletDeFiPosition {
-  poolId: string;
-  poolName: string;
-  protocol: string;
-  kind: string;
-  mint: string;
-  symbol: string;
-  amountHuman: string;
-  valueUsd: number;
-  estApy: number;
-}
-
-export async function listSolanaDeFiPools(
-  core: CoreRequestOnly,
-  category = "",
-  query = "",
-): Promise<{ pools: SolanaDeFiPool[]; count: number }> {
-  const params = new URLSearchParams();
-  if (category && category !== "all") params.set("category", category);
-  if (query.trim()) params.set("q", query.trim());
-  const qs = params.toString();
-  return core.request(`solana/defi/pools${qs ? `?${qs}` : ""}`, "GET");
-}
-
-export interface SolanaDeFiActionPrepareResponse {
-  preview: SolanaDeFiActionPreview;
-  review: WalletReview;
-  executionPath:
-    "direct_defi_tx" | "jupiter_lst_swap" | "devnet_rehearsal_intent" | string;
-}
-
-export async function previewSolanaDeFiAction(
-  core: CoreRequestOnly,
-  req: {
-    walletId: string;
-    poolId: string;
-    action?: string;
-    amountHuman: string;
-    rangeWidthPct?: number;
-    autopilotStrategy?: string;
-  },
-): Promise<SolanaDeFiActionPreview> {
-  return core.request("solana/defi/action/preview", "POST", req);
-}
-
-export async function prepareSolanaDeFiAction(
-  core: CoreRequestOnly,
-  req: {
-    walletId: string;
-    poolId: string;
-    action?: string;
-    amountHuman: string;
-    rangeWidthPct?: number;
-    autopilotStrategy?: string;
-    slippageBps?: number;
-    rawUnsignedTxBase64?: string;
-  },
-): Promise<SolanaDeFiActionPrepareResponse> {
-  return core.request("solana/defi/action/prepare", "POST", req);
-}
-
-export async function listWalletDeFiPositions(
-  core: CoreRequestOnly,
-  walletId: string,
-): Promise<{ positions: WalletDeFiPosition[]; count: number }> {
-  return core.request(
-    `wallets/${encodeURIComponent(walletId)}/defi/positions`,
-    "GET",
   );
 }
 
@@ -2975,241 +2640,6 @@ export async function saveHeliusAdminCredentials(
   );
 }
 
-export type SolanaBridgeChain =
-  | "arbitrum"
-  | "base"
-  | "ethereum"
-  | "optimism"
-  | "polygon"
-  | "hypercore"
-  | "hyperevm"
-  | "zcash"
-  | "bitcoin";
-
-export interface SolanaBridgeQuoteResponse {
-  provider: string;
-  sourceChain: string;
-  sourceAsset: string;
-  amountHuman: string;
-  destinationChain: SolanaBridgeChain | string;
-  destinationAddress: string;
-  depositAddress?: string;
-  depositReady: boolean;
-  receiveAmount: string;
-  receiveSymbol: string;
-  bridgeFeeUsd: number;
-  gasFeeUsd: number;
-  platformFeeBps: number;
-  platformFeePct: string;
-  etaSeconds: number;
-  routeSummary: string;
-  estimated?: boolean;
-  fixture?: boolean;
-  warning?: string;
-}
-
-export async function quoteSolanaBridge(
-  core: CoreRequestOnly,
-  req: {
-    sourceWalletId?: string;
-    sourceAsset: "SOL" | "USDC";
-    amountHuman: string;
-    destinationChain: SolanaBridgeChain;
-    destinationAddress: string;
-    provider?: "near_intents" | "relay";
-  },
-): Promise<SolanaBridgeQuoteResponse> {
-  return core.request("wallets/bridge/quote", "POST", req);
-}
-
-export async function prepareSolanaBridge(
-  core: CoreRequestOnly,
-  req: {
-    sourceWalletId: string;
-    sourceAsset: "SOL" | "USDC";
-    amountHuman: string;
-    destinationChain: SolanaBridgeChain;
-    destinationAddress: string;
-    depositAddress: string;
-    provider?: string;
-  },
-): Promise<{ review: WalletReview }> {
-  return core.request("wallets/bridge/prepare", "POST", req);
-}
-
-export interface PrivateSendQuoteResponse {
-  provider: string;
-  layer: string;
-  asset: string;
-  amountHuman: string;
-  recipientAddress: string;
-  depositAddress?: string;
-  depositReady: boolean;
-  receiveAmount: string;
-  providerFeeUsd: number;
-  networkFeeUsd: number;
-  platformFeeBps: number;
-  etaSeconds: number;
-  routeSummary: string;
-  privacyDisclosure: string;
-  needsApiKey?: boolean;
-  estimated?: boolean;
-  fixture?: boolean;
-  warning?: string;
-}
-
-export async function quotePrivateSend(
-  core: CoreRequestOnly,
-  req: {
-    sourceWalletId?: string;
-    asset: "SOL" | "USDC";
-    amountHuman: string;
-    recipientAddress: string;
-    provider?: "near_intents" | "rocketx" | "houdini";
-  },
-): Promise<PrivateSendQuoteResponse> {
-  return core.request("wallets/private-send/quote", "POST", req);
-}
-
-export type PrivateDepositChain =
-  | "solana"
-  | "arbitrum"
-  | "base"
-  | "ethereum"
-  | "optimism"
-  | "polygon"
-  | "zcash"
-  | "bitcoin";
-
-export interface PrivateDepositQuoteRequest {
-  targetChain:
-    "solana" | "arbitrum" | "base" | "ethereum" | "optimism" | "polygon";
-  targetAsset: "SOL" | "USDC" | "ETH";
-  targetAddress: string;
-  sourceChain: PrivateDepositChain;
-  sourceAsset: "ZEC" | "BTC" | "SOL" | "USDC" | "ETH";
-  amountHuman: string;
-  refundAddress?: string;
-}
-
-export interface PrivateDepositQuoteResponse {
-  provider: string;
-  sourceChain: string;
-  sourceAsset: string;
-  targetChain: string;
-  targetAsset: string;
-  targetAddress: string;
-  depositAddress: string;
-  depositMemo?: string;
-  amountInFormatted: string;
-  amountOutEstimate: string;
-  amountInUsd?: number;
-  amountOutUsd?: number;
-  platformFeeBps: number;
-  etaSeconds: number;
-  deadline?: string;
-  routeSummary: string;
-  privacyDisclosure: string;
-  fixture?: boolean;
-}
-
-export interface NearIntentsStatusResponse {
-  provider: string;
-  depositAddress: string;
-  status:
-    | "PENDING_DEPOSIT"
-    | "KNOWN_DEPOSIT_TX"
-    | "PROCESSING"
-    | "SUCCESS"
-    | "REFUNDED"
-    | "FAILED"
-    | string;
-  amountInFormatted?: string;
-  amountOutFormatted?: string;
-  originTxHashes?: string[];
-  destinationTxHashes?: string[];
-  updatedAt?: string;
-  fixture?: boolean;
-}
-
-export async function quotePrivateDeposit(
-  core: CoreRequestOnly,
-  req: PrivateDepositQuoteRequest,
-): Promise<PrivateDepositQuoteResponse> {
-  return core.request("wallets/private-deposit/quote", "POST", req);
-}
-
-export async function fetchPrivateDepositStatus(
-  core: CoreRequestOnly,
-  depositAddress: string,
-): Promise<NearIntentsStatusResponse> {
-  return core.request(
-    `wallets/private-deposit/status?depositAddress=${encodeURIComponent(depositAddress)}`,
-    "GET",
-  );
-}
-
-export async function preparePrivateSend(
-  core: CoreRequestOnly,
-  req: {
-    sourceWalletId: string;
-    asset: "SOL" | "USDC";
-    amountHuman: string;
-    recipientAddress: string;
-    depositAddress: string;
-    provider?: string;
-  },
-): Promise<{ review: WalletReview }> {
-  return core.request("wallets/private-send/prepare", "POST", req);
-}
-
-export interface PrivateSendConfig {
-  hasApiKey: boolean;
-  source: "partner" | "user" | "env" | "none";
-  maskedApiKey?: string;
-  updatedAt?: number;
-}
-
-export async function fetchPrivateSendConfig(
-  core: CoreRequestOnly,
-): Promise<PrivateSendConfig> {
-  return core.request("wallets/private-send/config", "GET");
-}
-
-export async function savePrivateSendConfig(
-  core: CoreRequestOnly,
-  apiKey: string,
-  stepUpToken?: string,
-): Promise<PrivateSendConfig> {
-  return core.request(
-    "wallets/private-send/config",
-    "PUT",
-    { apiKey },
-    undefined,
-    stepUpToken ? { "X-Fased-Step-Up": stepUpToken } : undefined,
-  );
-}
-
-export interface JupiterConfig {
-  hasApiKey: boolean;
-  source: "user" | "plugin" | "none";
-  maskedApiKey?: string;
-  updatedAt?: number;
-}
-
-export async function fetchJupiterConfig(
-  core: CoreRequestOnly,
-): Promise<JupiterConfig> {
-  return core.request("wallets/jupiter/config", "GET");
-}
-
-export async function saveJupiterConfig(
-  core: CoreRequestOnly,
-  apiKey: string,
-): Promise<JupiterConfig> {
-  return core.request("wallets/jupiter/config", "PUT", { apiKey });
-}
-
 export interface WatchedWallet {
   id: string;
   chain: "solana" | "evm" | "hyperliquid";
@@ -3259,6 +2689,7 @@ export interface WatchedWalletCheckEvent {
 }
 
 export interface WatchedWalletCheckResult {
+  unavailable?: number;
   checked: number;
   events: WatchedWalletCheckEvent[];
   items: WatchedWallet[];
@@ -3349,184 +2780,6 @@ export async function checkWatchedWallets(
   );
 }
 
-// ---- Wave 6: On-Chain OSINT Sleuth & Token Holder Bubble Map ----
-
-export type OsintNodeCategory =
-  | "center"
-  | "funder"
-  | "inflow"
-  | "outflow"
-  | "entity"
-  | "holder"
-  | "lp"
-  | "cex"
-  | "burn";
-
-export interface OsintNode {
-  id: string;
-  address: string;
-  label: string;
-  tags?: string[];
-  category: OsintNodeCategory;
-  clusterId?: string;
-  volumeSol?: number;
-  volumeUsd?: number;
-  pctSupply?: number;
-  txCount?: number;
-  balanceHuman?: string;
-  entityType?: string;
-  fundedBy?: string;
-}
-
-export interface OsintEdge {
-  id: string;
-  source: string;
-  target: string;
-  direction: "in" | "out" | "both" | "cluster";
-  edgeType:
-    | "transfer"
-    | "funding"
-    | "same_funder"
-    | "direct_transfer"
-    | "same_block_bundle";
-  amountSol?: number;
-  amountUsd?: number;
-  txCount?: number;
-  symbol?: string;
-  label?: string;
-  sampleSig?: string;
-}
-
-export interface OsintActivityItem {
-  signature: string;
-  timestamp: number;
-  kind:
-    | "transfer_in"
-    | "transfer_out"
-    | "swap"
-    | "funding"
-    | "perp_fill"
-    | "deposit"
-    | "withdraw"
-    | "tx";
-  summary: string;
-  amountHuman?: string;
-  symbol?: string;
-  counterparty?: string;
-  counterpartyLabel?: string;
-  feeSol?: number;
-  status: "ok" | "failed";
-}
-
-export interface OsintFunderInfo {
-  address: string;
-  label?: string;
-  category?: string;
-  amountSol?: number;
-  timestamp?: number;
-  signature?: string;
-}
-
-export interface WalletSleuthResponse {
-  address: string;
-  chain: "solana" | "evm" | "hyperliquid";
-  cluster?: string;
-  label?: string;
-  entityType?: string;
-  balanceNative: string;
-  balanceSymbol: string;
-  balanceUsd?: number;
-  funder?: OsintFunderInfo;
-  nodes: OsintNode[];
-  edges: OsintEdge[];
-  activities: OsintActivityItem[];
-  totalInSol: number;
-  totalOutSol: number;
-  txCount: number;
-  creditsUsed: number;
-  cached?: boolean;
-  limitedByPlan?: boolean;
-  note?: string;
-  fetchedAt: number;
-}
-
-export interface TokenClusterGroup {
-  id: string;
-  label: string;
-  colorIndex: number;
-  totalPct: number;
-  holderCount: number;
-  reason: string;
-  sharedFunder?: string;
-  members: string[];
-}
-
-export interface TokenBubbleMapResponse {
-  mint: string;
-  cluster: string;
-  symbol: string;
-  name: string;
-  logoUri?: string;
-  decimals: number;
-  totalSupplyHuman: string;
-  mintAuthorityActive: boolean;
-  freezeAuthorityActive: boolean;
-  top10Pct: number;
-  connectedPct: number;
-  largestClusterPct: number;
-  lpBurnPct: number;
-  holderCount: number;
-  nodes: OsintNode[];
-  edges: OsintEdge[];
-  clusters: TokenClusterGroup[];
-  depth: "fast" | "deep";
-  creditsUsed: number;
-  estimatedDeepCredits: number;
-  cached?: boolean;
-  limitedByPlan?: boolean;
-  note?: string;
-  fetchedAt: number;
-}
-
-export interface OsintDetectResponse {
-  address: string;
-  kind: "solana_wallet" | "solana_mint" | "evm_wallet" | "unknown";
-  cluster?: string;
-}
-
-export async function sleuthWallet(
-  core: CoreRequestOnly,
-  req: {
-    address: string;
-    chain?: "solana" | "evm" | "hyperliquid";
-    cluster?: "mainnet-beta" | "devnet";
-    hop?: number;
-    force?: boolean;
-  },
-): Promise<WalletSleuthResponse> {
-  return core.request("wallets/osint/sleuth", "POST", req);
-}
-
-export async function fetchTokenBubbleMap(
-  core: CoreRequestOnly,
-  req: {
-    mint: string;
-    cluster?: "mainnet-beta" | "devnet";
-    depth?: "fast" | "deep";
-    force?: boolean;
-  },
-): Promise<TokenBubbleMapResponse> {
-  return core.request("wallets/osint/token-map", "POST", req);
-}
-
-export async function detectOsintTarget(
-  core: CoreRequestOnly,
-  address: string,
-  cluster?: string,
-): Promise<OsintDetectResponse> {
-  return core.request("wallets/osint/detect", "POST", { address, cluster });
-}
-
 export interface SolanaTokenSecurityRisk {
   name: string;
   level: "info" | "warn" | "danger" | string;
@@ -3581,6 +2834,8 @@ export async function fetchSolanaTokenAudit(
 }
 
 export interface SolanaHoldingPnL {
+  priceState?: "stale" | "missing" | "current";
+  priceAt?: number;
   mint: string;
   symbol?: string;
   avgEntryUsd: number;
@@ -3598,6 +2853,7 @@ export interface SolanaHoldingPnL {
 }
 
 export interface WalletSolanaPnLResponse {
+  partial?: boolean;
   walletId: string;
   holdings: SolanaHoldingPnL[];
   byMint: Record<string, SolanaHoldingPnL>;

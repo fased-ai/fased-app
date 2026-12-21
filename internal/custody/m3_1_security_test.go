@@ -356,3 +356,36 @@ func TestListenCustodyTransportPreservesGroupSharedDirOverOwnerSocket(t *testing
 		t.Fatalf("loose socket dir perm = %04o, want 0700", perm)
 	}
 }
+
+func TestReleaseOfflineSignerRestoreRequiresProtection(t *testing.T) {
+	orig := onchain.FasedReleaseBuild
+	onchain.FasedReleaseBuild = "true"
+	t.Cleanup(func() { onchain.FasedReleaseBuild = orig })
+	t.Setenv("CREDENTIALS_DIRECTORY", "")
+	ctx, dir := t.Context(), t.TempDir()
+	cfg := Config{AllowInsecureDevKEK: true, KEKSource: m31KEKSource{err: errors.New("locked keyring")}}
+	master := bytes.Repeat([]byte{5}, 32)
+	if _, err := ResealMasterKey(ctx, dir, cfg, master); !errors.Is(err, ErrProtectedKEKUnavailable) {
+		t.Errorf("unprotected restore accepted: %v", err)
+	}
+	path := filepath.Join(dir, vaultDirName, masterKeyName)
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Error("raw signer key written")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, master, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadMasterKeyFromDir(ctx, dir, cfg); !errors.Is(err, ErrProtectedKEKUnavailable) {
+		t.Errorf("unprotected backup accepted: %v", err)
+	}
+	cfg.KEKSource = m31KEKSource{key: bytes.Repeat([]byte{3}, 32)}
+	if method, err := ResealMasterKey(ctx, dir, cfg, master); err != nil || method != KEKOSKeychain {
+		t.Fatalf("protected restore: %v %s", err, method)
+	}
+	if got, _, err := LoadMasterKeyFromDir(ctx, dir, cfg); err != nil || !bytes.Equal(master, got) {
+		t.Fatalf("protected read failed: %v", err)
+	}
+}

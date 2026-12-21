@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -61,6 +63,7 @@ type SolanaPricePoint struct {
 	LiquidityUSD          float64
 	FreezeAuthorityActive bool
 	IsSus                 bool
+	WhaleAddress          string
 	WhaleTradeUSD         float64
 	WhaleTradeSide        string // buy | sell
 }
@@ -227,7 +230,8 @@ func newTriggerID() string {
 	return "strg_" + hex.EncodeToString(b[:])
 }
 
-func normalizeTriggerKind(raw string) (string, error) {
+// NormalizeTriggerKind resolves aliases before admission and validation.
+func NormalizeTriggerKind(raw string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "", TriggerKindLimit:
 		return TriggerKindLimit, nil
@@ -413,7 +417,7 @@ func (s *Service) buildValidatedSolanaTriggerLocked(ctx context.Context, req Cre
 		return SolanaTrigger{}, fmt.Errorf("%w: %s", ErrKillSwitchActive, ks.Reason)
 	}
 
-	kind, err := normalizeTriggerKind(req.Kind)
+	kind, err := NormalizeTriggerKind(req.Kind)
 	if err != nil {
 		return SolanaTrigger{}, err
 	}
@@ -567,7 +571,11 @@ func (s *Service) buildValidatedSolanaTriggerLocked(ctx context.Context, req Cre
 		if len(wAddr) < 32 || len(wAddr) > 48 {
 			return SolanaTrigger{}, errors.New("whale_copy trigger requires a valid Solana whaleAddress")
 		}
-		if req.MinWhaleTradeUSD <= 0 {
+		req.CopyAction = strings.ToLower(strings.TrimSpace(req.CopyAction))
+		if req.CopyAction != "alert_only" && req.CopyAction != "mirror_swap" {
+			return SolanaTrigger{}, errors.New("whale_copy requires explicit alert_only or mirror_swap")
+		}
+		if req.MinWhaleTradeUSD <= 0 || math.IsNaN(req.MinWhaleTradeUSD) || math.IsInf(req.MinWhaleTradeUSD, 0) {
 			return SolanaTrigger{}, errors.New("whale_copy trigger requires minWhaleTradeUsd > 0")
 		}
 		if req.CopyScalePct == 0 {
@@ -655,7 +663,7 @@ func (s *Service) buildValidatedSolanaTriggerLocked(ctx context.Context, req Cre
 		WhaleLabel:             strings.TrimSpace(req.WhaleLabel),
 		MinWhaleTradeUSD:       req.MinWhaleTradeUSD,
 		CopyScalePct:           req.CopyScalePct,
-		CopyAction:             firstTriggerStr(strings.ToLower(strings.TrimSpace(req.CopyAction)), "mirror_swap"),
+		CopyAction:             req.CopyAction,
 		OnchainOrderPubkey:     strings.TrimSpace(req.OnchainOrderPubkey),
 		SkillGrantID:           strings.TrimSpace(req.SkillGrantID),
 		ExpiresAt:              req.ExpiresAt,
@@ -683,7 +691,7 @@ func (s *Service) UpdateSolanaTrigger(ctx context.Context, id string, patch Upda
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 
-	tr, err := s.store.getSolanaTrigger(ctx, id)
+	tr, err := s.store.mutableSolanaTrigger(ctx, id)
 	if err != nil {
 		return SolanaTrigger{}, err
 	}
@@ -743,7 +751,7 @@ func (s *Service) CancelSolanaTrigger(ctx context.Context, id string) (SolanaTri
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 
-	tr, err := s.store.getSolanaTrigger(ctx, id)
+	tr, err := s.store.mutableSolanaTrigger(ctx, id)
 	if err != nil {
 		return SolanaTrigger{}, err
 	}
@@ -762,7 +770,7 @@ func (s *Service) CancelSolanaTrigger(ctx context.Context, id string) (SolanaTri
 func (s *Service) DeleteSolanaTrigger(ctx context.Context, id string) error {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
-	tr, err := s.store.getSolanaTrigger(ctx, id)
+	tr, err := s.store.mutableSolanaTrigger(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -885,6 +893,14 @@ func (s *Service) EvaluateSolanaTriggers(
 	nowSec := s.now().UTC().Unix()
 
 	for _, tr := range live {
+		original := tr
+		current, err := s.store.getSolanaTrigger(ctx, tr.ID)
+		if err != nil {
+			return sum, err
+		}
+		if !reflect.DeepEqual(original, current) {
+			continue
+		}
 		sum.Evaluated++
 		if tr.ExpiresAt > 0 && nowSec >= tr.ExpiresAt {
 			tr.Status = TriggerStatusExpired
@@ -1126,9 +1142,22 @@ func (s *Service) EvaluateSolanaTriggers(
 			}
 
 		case TriggerKindWhaleCopy:
-			if pt.WhaleTradeUSD >= tr.MinWhaleTradeUSD && (pt.WhaleTradeSide == "" || pt.WhaleTradeSide == "buy") {
+			// A mint price alone cannot identify the watched account or authorize a swap.
+			if tr.WhaleAddress == "" || pt.WhaleAddress != tr.WhaleAddress || pt.WhaleTradeSide != "buy" ||
+				!(tr.MinWhaleTradeUSD > 0 && pt.WhaleTradeUSD >= tr.MinWhaleTradeUSD) || math.IsInf(pt.WhaleTradeUSD, 0) {
+				continue
+			}
+			switch tr.CopyAction {
+			case "alert_only":
+				tr.Status, tr.TriggeredLeg, tr.UpdatedAt = TriggerStatusPaused, "whale_copy_alert_only", nowSec
+				if err := s.store.saveSolanaTrigger(ctx, tr); err != nil {
+					return sum, err
+				}
+				sum.Triggered++
+				continue
+			case "mirror_swap":
 				shouldFire = true
-				leg = "whale_copy_" + firstTriggerStr(tr.CopyAction, "mirror_swap")
+				leg = "whale_copy_mirror_swap"
 			}
 		}
 
@@ -1140,17 +1169,63 @@ func (s *Service) EvaluateSolanaTriggers(
 			continue
 		}
 
+		if (tr.Kind == TriggerKindOTOCO && leg != "entry" || tr.Kind == TriggerKindGrid && strings.HasPrefix(leg, "grid_sell_")) && execAmt == "" {
+			sum.Failed++
+			sum.Errors = append(sum.Errors, tr.ID+": measured exit quantity unavailable")
+			continue
+		}
 		if swapExec == nil {
 			continue
 		}
-		rawSig, execErr := swapExec(ctx, tr, leg, execIn, execOut, execAmt)
+		if halted, _, err := s.isKillHalted(ctx); err != nil || halted {
+			sum.Halted = halted
+			return sum, err
+		}
+		id := "trigger:" + tr.ID
+		err = s.store.riskWrite(ctx, func(tx *sql.Tx) error {
+			return claimAttempt(ctx, tx, id, tr.WalletID, "solana", tr.TrackMint, "trigger", nowSec)
+		})
+		if errors.Is(err, ErrExecutionUncertain) {
+			sum.Errors = append(sum.Errors, tr.ID+": prior execution needs reconciliation")
+			sum.Failed++
+			continue
+		}
+		if err != nil {
+			return sum, err
+		}
+		// Stop and unrelated orders must proceed during custody and provider I/O.
+		rawSig, execErr := func() (string, error) {
+			s.opMu.Unlock()
+			defer s.opMu.Lock()
+			return swapExec(ctx, tr, leg, execIn, execOut, execAmt)
+		}()
+		current, err = s.store.getSolanaTrigger(ctx, tr.ID)
+		if err != nil || !reflect.DeepEqual(original, current) {
+			return sum, errors.Join(ErrExecutionUncertain, err)
+		}
+		if execErr == nil && (tr.Kind == TriggerKindOTOCO && leg == "entry" || tr.Kind == TriggerKindGrid && strings.HasPrefix(leg, "grid_buy_")) {
+			sig, out := splitSwapExecResult(rawSig)
+			if n, ok := Decimal(out); sig == "" || !ok || n.Sign() <= 0 {
+				execErr = ErrExecutionUncertain
+			}
+		}
+		if strings.TrimSpace(rawSig) == "" && execErr == nil {
+			execErr = ErrExecutionUncertain
+		}
+
 		tr.UpdatedAt = nowSec
 		if execErr != nil {
 			tr.LastError = execErr.Error()
 			sum.Failed++
 			sum.Errors = append(sum.Errors, fmt.Sprintf("%s: %v", tr.ID, execErr))
-			// Keep trigger alive on transient execution error unless expired; record error cleanly.
-			_ = s.store.saveSolanaTrigger(ctx, tr)
+			if errors.Is(execErr, ErrExecutionUncertain) {
+				tr.Status = TriggerStatusPaused
+				tr.LastTxSignature, _ = splitSwapExecResult(rawSig)
+				tr.TriggeredLeg = leg
+			}
+			if err := s.finishTriggerAttempt(ctx, tr, id, !errors.Is(execErr, ErrExecutionUncertain)); err != nil {
+				return sum, err
+			}
 			continue
 		}
 		txSig, filledOutHuman := splitSwapExecResult(rawSig)
@@ -1162,11 +1237,7 @@ func (s *Service) EvaluateSolanaTriggers(
 		switch {
 		case tr.Kind == TriggerKindOTOCO && leg == "entry":
 			tr.Status = TriggerStatusArmedExit
-			if filledOutHuman != "" {
-				tr.FilledOutputAmountHuman = filledOutHuman
-			} else if est := estimateOutputAmountHuman(tr, prices); est != "" {
-				tr.FilledOutputAmountHuman = est
-			}
+			tr.FilledOutputAmountHuman = filledOutHuman
 		case tr.Kind == TriggerKindDCA || tr.Kind == TriggerKindTWAP:
 			tr.ExecutedSlices++
 			if tr.ExecutedSlices >= tr.TotalSlices {
@@ -1187,32 +1258,14 @@ func (s *Service) EvaluateSolanaTriggers(
 				tr.NextRunAt = nowSec + stepSec
 			}
 		case tr.Kind == TriggerKindLadder && hitRungIdx >= 0 && hitRungIdx < len(tr.LadderRungs):
-			tr.LadderRungs[hitRungIdx].Filled = true
-			tr.LadderRungs[hitRungIdx].TxSignature = txSig
-			if hitRungIdx == 0 && tr.MoveStopToBreakeven && tr.EntryPriceUSD > 0 {
-				if tr.StopLossPriceUSD < tr.EntryPriceUSD {
-					tr.StopLossPriceUSD = tr.EntryPriceUSD
-				}
-			}
-			allFilled := true
-			for _, rg := range tr.LadderRungs {
-				if !rg.Filled {
-					allFilled = false
-					break
-				}
-			}
-			if allFilled {
-				tr.Status = TriggerStatusFilled
-			}
+			tr.fillRung(hitRungIdx, txSig)
 		case tr.Kind == TriggerKindGrid:
 			tr.LastGridIndex = nextGridIdx
 			tr.ExecutedSlices++
 			if strings.HasPrefix(leg, "grid_buy_") {
-				if filledOutHuman != "" {
-					tr.FilledOutputAmountHuman = filledOutHuman
-				} else if est := estimateOutputAmountHuman(tr, prices); est != "" {
-					tr.FilledOutputAmountHuman = est
-				}
+				tr.FilledOutputAmountHuman = filledOutHuman
+			} else {
+				tr.FilledOutputAmountHuman = ""
 			}
 			if tr.TotalSlices > 0 && tr.ExecutedSlices >= tr.TotalSlices {
 				tr.Status = TriggerStatusFilled
@@ -1220,17 +1273,15 @@ func (s *Service) EvaluateSolanaTriggers(
 		default:
 			tr.Status = TriggerStatusFilled
 		}
-		_ = s.store.saveSolanaTrigger(ctx, tr)
+		if err := s.finishTriggerAttempt(ctx, tr, id, true); err != nil {
+			return sum, err
+		}
 		if s.cfg.OnAlert != nil {
 			s.cfg.OnAlert(ctx, "info", "Solana trigger executed", fmt.Sprintf("%s (%s) leg=%s tx=%s", tr.Kind, tr.WalletHandle, leg, txSig))
 		}
 	}
 
 	return sum, nil
-}
-
-func scaleHumanAmount(raw string, factor float64) string {
-	return scaleHumanAmountForDecimals(raw, factor, 6)
 }
 
 func scaleHumanAmountForDecimals(raw string, factor float64, decimals uint8) string {
@@ -1248,40 +1299,11 @@ func splitSwapExecResult(raw string) (sig string, filledOut string) {
 	return strings.TrimSpace(raw), ""
 }
 
-func estimateOutputAmountHuman(tr SolanaTrigger, prices map[string]SolanaPricePoint) string {
-	amtIn, err := strconv.ParseFloat(strings.TrimSpace(tr.AmountHuman), 64)
-	if err != nil || amtIn <= 0 {
-		return ""
+func resolveReverseLegAmount(tr SolanaTrigger, _ map[string]SolanaPricePoint) string {
+	if n, ok := Decimal(tr.FilledOutputAmountHuman); ok && n.Sign() > 0 {
+		return tr.FilledOutputAmountHuman
 	}
-	inPx := prices[tr.InputMint].PriceUSD
-	outPx := prices[tr.OutputMint].PriceUSD
-	if inPx <= 0 && (strings.EqualFold(tr.InputSymbol, "USDC") || strings.EqualFold(tr.InputSymbol, "USDT")) {
-		inPx = 1.0
-	}
-	if outPx <= 0 && tr.OutputMint == tr.TrackMint && prices[tr.TrackMint].PriceUSD > 0 {
-		outPx = prices[tr.TrackMint].PriceUSD
-	}
-	if outPx <= 0 && (strings.EqualFold(tr.OutputSymbol, "USDC") || strings.EqualFold(tr.OutputSymbol, "USDT")) {
-		outPx = 1.0
-	}
-	if inPx <= 0 || outPx <= 0 {
-		return ""
-	}
-	return formatTrimmedTriggerAmountForDecimals((amtIn*inPx)/outPx, tr.OutputDecimals)
-}
-
-func resolveReverseLegAmount(tr SolanaTrigger, prices map[string]SolanaPricePoint) string {
-	if strings.TrimSpace(tr.FilledOutputAmountHuman) != "" {
-		return strings.TrimSpace(tr.FilledOutputAmountHuman)
-	}
-	if est := estimateOutputAmountHuman(tr, prices); est != "" {
-		return est
-	}
-	return tr.AmountHuman
-}
-
-func formatTrimmedTriggerAmount(v float64) string {
-	return formatTrimmedTriggerAmountForDecimals(v, 6)
+	return ""
 }
 
 func formatTrimmedTriggerAmountForDecimals(v float64, decimals uint8) string {
@@ -1311,4 +1333,58 @@ func firstTriggerStr(a, b string) string {
 		return strings.TrimSpace(a)
 	}
 	return strings.TrimSpace(b)
+}
+
+func (s *Service) finishTriggerAttempt(ctx context.Context, tr SolanaTrigger, id string, release bool) error {
+	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if err := s.store.saveSolanaTrigger(finish, tr); err != nil {
+		return errors.Join(ErrExecutionUncertain, err)
+	}
+	if release {
+		return s.store.release(finish, id)
+	}
+	return nil
+}
+
+// A paused, uncertain trigger is the durable link to its custody receipt.
+// Editing or deleting it would make a later confirmation unmatchable.
+func (st *store) mutableSolanaTrigger(ctx context.Context, id string) (SolanaTrigger, error) {
+	tr, err := st.getSolanaTrigger(ctx, id)
+	if err != nil {
+		return SolanaTrigger{}, err
+	}
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	if st.closed {
+		return SolanaTrigger{}, errors.New("trade store closed")
+	}
+	var pending bool
+	if err = st.readerDB().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM trade_reservations WHERE id=? AND kind='trigger')", "trigger:"+tr.ID).Scan(&pending); err != nil {
+		return SolanaTrigger{}, err
+	}
+	if pending {
+		return SolanaTrigger{}, ErrExecutionUncertain
+	}
+	return tr, nil
+}
+
+func (tr *SolanaTrigger) fillRung(idx int, txSig string) {
+	tr.LadderRungs[idx].Filled = true
+	tr.LadderRungs[idx].TxSignature = txSig
+	if idx == 0 && tr.MoveStopToBreakeven && tr.EntryPriceUSD > 0 {
+		if tr.StopLossPriceUSD < tr.EntryPriceUSD {
+			tr.StopLossPriceUSD = tr.EntryPriceUSD
+		}
+	}
+	allFilled := true
+	for _, rg := range tr.LadderRungs {
+		if !rg.Filled {
+			allFilled = false
+			break
+		}
+	}
+	if allFilled {
+		tr.Status = TriggerStatusFilled
+	}
 }

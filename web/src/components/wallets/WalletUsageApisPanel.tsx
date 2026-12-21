@@ -29,7 +29,6 @@ const ENGINE_DEFS = [
   { key: "wallets", label: "Wallets & Stats" },
   { key: "trade", label: "Trading" },
   { key: "watch", label: "Watchlist" },
-  { key: "osint", label: "Investigate" },
 ] as const;
 
 export function WalletUsageApisPanel({

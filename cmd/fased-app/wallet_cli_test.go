@@ -30,6 +30,9 @@ func TestWalletCLIImportAndRawExport(t *testing.T) {
 		t.Fatalf("unexpected wallet status JSON: %s err=%v", out.String(), uErr)
 	}
 
+	if err := walletCommand([]string{"recovery", "export-raw", "--acknowledge-custody-reduction", "--data-dir", tmp, "--wallet-id", "missing"}, nil, &out, &errOut); err == nil || !strings.Contains(err.Error(), "unknown wallet recovery action") {
+		t.Fatal("raw export still dispatched")
+	}
 	// Unacknowledged raw export must fail cleanly before touching filesystem.
 	_ = os.WriteFile(keyPath, []byte("[]"), 0o600)
 	var expOut bytes.Buffer

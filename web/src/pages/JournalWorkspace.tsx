@@ -1,3 +1,4 @@
+import { portfolioAccounts } from "../components/wallets/wallet-helpers";
 import "./TradeWorkspace.css";
 import "./HubWorkspaces.css";
 import "./JournalWorkspace.css";
@@ -111,11 +112,8 @@ export function JournalWorkspace() {
         });
       }
 
-      const activeVenues = (venueRes.accounts ?? []).filter(
-        (acct) =>
-          (acct.venue === "hyperliquid" || acct.venue === "lighter") &&
-          !acct.policy?.frozen,
-      );
+      const { unique } = portfolioAccounts(venueRes.accounts ?? []);
+      const activeVenues = [...unique.values()];
       const venuePositionResults = await Promise.all(
         activeVenues.map(async (acct) => {
           try {

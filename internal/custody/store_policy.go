@@ -646,3 +646,24 @@ func findTokenCap(caps []AssetCap, mint string) (AssetCap, bool) {
 	}
 	return AssetCap{}, false
 }
+
+// PolicyProof binds host step-up and signer verification to the same role and revision.
+// A pure tightening needs no proof. Connection changes always require one.
+func PolicyProof(current WalletPublic, next WalletPolicy, conn *WalletConnections) string {
+	next.Role = current.Role
+	next.Version = current.Policy.Version + 1
+	if conn != nil {
+		return ComputePolicyAndConnectionsDigest(next, *conn)
+	}
+	if IsPolicyTighterOrEqual(current.Policy, next) {
+		return ""
+	}
+	return ComputePolicyHash(next)
+}
+func EVMPolicyProof(current EVMWalletPublic, next EVMPolicy) (string, error) {
+	norm, err := NormalizeEVMPolicy(current.Role, next)
+	if err != nil || IsEVMPolicyTighterOrEqual(current.Policy, norm) {
+		return "", err
+	}
+	return ComputeEVMPolicyHash(current.Role, norm), nil
+}

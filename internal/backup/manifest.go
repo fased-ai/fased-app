@@ -46,6 +46,7 @@ var SealedSecretJSONFiles = []string{
 	"ai-credentials.json",
 	"data-plugins.json",
 	"venue-accounts.json",
+	"venue-accounts.json.pending",
 	"rocketx-config.json",
 	"jupiter-config.json",
 	"helius-admin.json",

@@ -33,7 +33,6 @@ export function WalletLimitsTab({
   agents = [],
   defaultRpc,
   balance,
-  rawKeyExportAllowed: _rawKeyExportAllowed = false,
   busy,
   t,
   onSavePolicy,
@@ -47,7 +46,6 @@ export function WalletLimitsTab({
   onPrepareSweep,
   onToggleFreeze: _onToggleFreeze,
   onOpenBackup,
-  onOpenExportKey: _onOpenExportKey,
   onFetchRemovalPreflight,
   onDrainWallet,
   onArchiveWallet,
@@ -59,7 +57,6 @@ export function WalletLimitsTab({
   agents?: { id: string; name: string }[];
   defaultRpc?: WalletRPCStatus | null;
   balance?: WalletBalanceResult;
-  rawKeyExportAllowed?: boolean;
   busy: boolean;
   t: (key: string) => string;
   onSavePolicy: (nextPolicy: WalletPolicy) => Promise<void>;
@@ -73,7 +70,6 @@ export function WalletLimitsTab({
   onPrepareSweep?: () => Promise<void>;
   onToggleFreeze: () => Promise<void>;
   onOpenBackup: () => void;
-  onOpenExportKey?: () => void;
   onFetchRemovalPreflight?: (
     walletId: string,
   ) => Promise<WalletRemovalPreflight | null>;

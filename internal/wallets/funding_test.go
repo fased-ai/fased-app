@@ -1,0 +1,453 @@
+package wallets
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/soltokens"
+	"github.com/fased-ai/fased-app/internal/tradeexec"
+)
+
+// Reads cannot use a new chain's token values, mutate cached observations,
+// or dispatch a transfer. Unexpected calls through the embedded backend panic.
+type balancesStub struct {
+	custody.Backend
+	wallet  custody.WalletPublic
+	balance custody.BalanceResult
+}
+
+func (b balancesStub) GetWallet(context.Context, string) (custody.WalletPublic, error) {
+	return b.wallet, nil
+}
+
+func (b balancesStub) ListWallets(context.Context) ([]custody.WalletPublic, error) {
+	return []custody.WalletPublic{b.wallet}, nil
+}
+
+func (b balancesStub) FetchBalance(context.Context, string) (custody.BalanceResult, error) {
+	return b.balance, nil
+}
+
+func (b balancesStub) ReadWalletAccountsSlicedRPC(context.Context, string, []string, int, int) (custody.WalletAccountsRPCResult, error) {
+	return custody.WalletAccountsRPCResult{Cluster: b.wallet.RPC.Cluster, Lamports: []uint64{100}}, nil
+}
+
+func TestWalletSummaryScope(t *testing.T) {
+	w := custody.WalletPublic{ID: "id", PublicKey: "pk", Role: custody.RoleWatch, Custody: custody.CustodyWatch}
+	w.RPC.Configured = true
+	w.RPC.Cluster = "devnet"
+	b := balancesStub{wallet: w, balance: custody.BalanceResult{WalletID: w.ID, PublicKey: w.PublicKey, Cluster: "mainnet-beta", Tokens: []custody.TokenBalance{{Mint: "other", ValueUSD: 50}}}}
+	s := Service{Fixture: func() bool { return false }, Tokens: func() (*soltokens.Engine, error) { return nil, nil }}
+	if _, err := s.Balance(t.Context(), b, w.ID, true); !errors.Is(err, custody.ErrPolicyDenied) {
+		t.Fatal("accepted network mismatch", err)
+	}
+	s.balances.save(0, w, b.balance, false)
+	for _, force := range []bool{true, false} {
+		out, calls, err := s.Summary(t.Context(), b, force)
+		got := out[w.ID]
+		if err != nil || got.Lamports != 100 || len(got.Tokens) != 0 || got.TotalUSD != 0 || force != (calls == 1) {
+			t.Fatal("summary leaked stale valuation or ignored TTL", got, calls, err)
+		}
+	}
+	if _, ok := s.balances.get(w, false); ok {
+		t.Fatal("summary populated full balance")
+	}
+	if _, err := TriggerWallet(t.Context(), b, w.ID); !errors.Is(err, custody.ErrRoleDenied) {
+		t.Fatal("watch triggered", err)
+	}
+	w.Role = custody.RoleVault
+	w.Custody = custody.CustodyNativeSigner
+	b.wallet = w
+	if _, err := TriggerWallet(t.Context(), b, w.ID); !errors.Is(err, custody.ErrRoleDenied) {
+		t.Fatal("vault triggered", err)
+	}
+	if _, err := s.ManualReview(t.Context(), b, w.ID, custody.PrepareReviewRequest{SkillGrantID: "auto"}, nil); !errors.Is(err, custody.ErrPolicyDenied) {
+		t.Fatal(err)
+	}
+	if _, err := s.ManualReview(t.Context(), b, w.ID, custody.PrepareReviewRequest{Operation: "solana.batchNativeTransfer", BatchTransfers: []custody.BatchTransferInput{{AmountRaw: ^uint64(0)}, {AmountRaw: 1}}}, nil); err == nil {
+		t.Fatal("overflow accepted")
+	}
+}
+
+func TestWalletQuoteScope(t *testing.T) {
+	var s, other Service
+	k := quoteKey{"bridge", "devnet|pk", "SOL|relay|1", "Chain:Case", "deposit"}
+	s.quotes.record(k)
+	for _, v := range []quoteKey{{"bridge", "mainnet-beta|pk", k.terms, k.recipient, k.deposit}, {"bridge", k.source, k.terms, "Chain:case", k.deposit}, {"private", k.source, k.terms, k.recipient, k.deposit}} {
+		if s.quotes.check(v, true) {
+			t.Fatal("wrong scope authorized")
+		}
+	}
+	if other.quotes.check(k, true) {
+		t.Fatal("cross-workspace quote")
+	}
+	var wg sync.WaitGroup
+	var used atomic.Int32
+	for range 16 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if s.quotes.check(k, true) {
+				used.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if used.Load() != 1 {
+		t.Fatalf("consumed %d times", used.Load())
+	}
+	s.quotes.record(k)
+	s.Reset()
+	if s.quotes.check(k, false) {
+		t.Fatal("quote survived reset")
+	}
+	s.quotes.expiry[k] = time.Now().Add(-time.Second)
+	if s.quotes.check(k, true) {
+		t.Fatal("expired quote")
+	}
+}
+
+func TestWalletReadOnlySelection(t *testing.T) {
+	list := []custody.WalletPublic{{ID: "one", Name: "Desk"}, {ID: "two", Name: "desk"}}
+	if _, err := SelectReadOnly(list, "desk"); err == nil {
+		t.Fatal("ambiguous label")
+	}
+	if got, err := SelectReadOnly(list, "two"); err != nil || got.ID != "two" {
+		t.Fatal(got, err)
+	}
+	if _, err := SelectReadOnly(list, "missing"); err == nil {
+		t.Fatal("missing ID fell back to default")
+	}
+	if spendable(10, ^uint64(0), 1) != 0 || spendable(10, 8, 3) != 0 || spendable(10, 8, 1) != 1 {
+		t.Fatal("funding arithmetic")
+	}
+}
+
+func TestPublicScopeRetiredActorCannotSkipStop(t *testing.T) {
+
+	svc := Service{Stopped: func(context.Context) bool { return true }, Fixture: func() bool { t.Fatal("retired actor bypassed stop"); return true }}
+	if _, err := svc.Execute(t.Context(), nil, "wallet", "review", "owner-panic-evacuate"); err == nil {
+		t.Fatal("retired actor bypassed stop")
+	}
+}
+
+type evmReadStub struct {
+	custody.Backend
+	wallet custody.EVMWalletPublic
+	result custody.EVMBalanceResult
+}
+
+func (b evmReadStub) GetEVMWallet(context.Context, string) (custody.EVMWalletPublic, error) {
+	return b.wallet, nil
+}
+func (b evmReadStub) FetchEVMBalance(context.Context, string, []string) (custody.EVMBalanceResult, error) {
+	return b.result, nil
+}
+
+func TestWalletEVMBalanceScope(t *testing.T) {
+	w := custody.EVMWalletPublic{ID: "watch", Address: "0xabc", Role: custody.EVMRoleWatch, Custody: custody.EVMCustodyWatchOnly}
+	w.RPC.ChainID = 137
+	w.RPC.Configured = true
+	w.RPC.NetworkName = "Polygon"
+	good := custody.EVMBalanceResult{WalletID: w.ID, Address: "0xABC", ChainID: 137, NetworkName: "Polygon", BalanceWei: "50"}
+	s := Service{EVMQuota: func() error { return nil }, EVMUsage: func(string, string, int64) {}}
+	for _, k := range []string{"watch", "wallet", "address", "chain", "network", "unpinned"} {
+		t.Run(k, func(t *testing.T) {
+			b := evmReadStub{wallet: w, result: good}
+			switch k {
+			case "wallet":
+				b.result.WalletID = "other"
+			case "address":
+				b.result.Address = "0xdef"
+			case "chain":
+				b.result.ChainID = 1
+			case "network":
+				b.result.NetworkName = "Ethereum"
+			case "unpinned":
+				b.wallet.RPC.ChainID = 0
+			}
+			got, err := s.EVMBalance(t.Context(), b, w.ID, nil)
+			if k == "watch" {
+				if err != nil || got.BalanceWei != "50" {
+					t.Fatal(got, err)
+				}
+			} else if !errors.Is(err, custody.ErrPolicyDenied) || got.BalanceWei != "" {
+				t.Fatal("unverified wallet balance returned", err)
+			}
+		})
+	}
+}
+
+func TestWalletFundingEligibility(t *testing.T) {
+	for _, k := range []string{"trading", "vault", "watch", "archived", "frozen", "draining", "unknown", "missing-network"} {
+		t.Run(k, func(t *testing.T) {
+			w := custody.WalletPublic{ID: "src", PublicKey: "pk", Role: custody.RoleTrading, Custody: custody.CustodyNativeSigner}
+			w.RPC.Cluster = "devnet"
+			switch k {
+			case "watch":
+				w.Role = custody.RoleWatch
+			case "vault":
+				w.Role = custody.RoleVault
+			case "archived":
+				w.Policy.Archived = true
+			case "frozen":
+				w.Policy.Frozen = true
+			case "draining":
+				w.Policy.Draining = true
+			case "unknown":
+				w.Role = "other"
+			case "missing-network":
+				w.RPC.Cluster = ""
+			}
+			s := Service{Backend: func() (custody.Backend, error) { return balancesStub{wallet: w}, nil }, Stopped: func(context.Context) bool { return false }, Fixture: func() bool { return true }}
+			if _, _, err := s.bridgeSource(t.Context(), w.ID); (err == nil) != (k == "trading") {
+				t.Errorf("bridge source: %v", err)
+			}
+			if batchSource(w) != (k == "trading") {
+				t.Error("incorrect batch authority")
+			}
+		})
+	}
+}
+
+func TestWalletAgentBalanceUsesVerifiedSnapshot(t *testing.T) {
+	w := custody.WalletPublic{ID: "watch", PublicKey: "public", Role: custody.RoleWatch, Custody: custody.CustodyWatch}
+	w.RPC.Cluster = "devnet"
+	b := balancesStub{wallet: w, balance: custody.BalanceResult{WalletID: w.ID, PublicKey: w.PublicKey, Cluster: w.RPC.Cluster, Lamports: 25}}
+	s := Service{Backend: func() (custody.Backend, error) { return b, nil }, Live: func() bool { return false }, Tokens: func() (*soltokens.Engine, error) { return nil, nil }}
+	symbol := func(string) string { return "" }
+	view, err := s.AgentBalance(t.Context(), w.ID, true, symbol)
+	if err != nil || view["lamports"] != "25" {
+		t.Fatal(view, err)
+	}
+	b.balance.Cluster = "mainnet-beta"
+	if rows, _, err := s.AgentPortfolio(t.Context(), "devnet", true, symbol); err != nil || len(rows) != 1 || rows[0]["lamports"] != "25" {
+		t.Fatal(rows)
+	}
+	s.Invalidate(w.ID)
+	if _, err = s.AgentBalance(t.Context(), w.ID, true, symbol); !errors.Is(err, custody.ErrPolicyDenied) {
+		t.Fatal("foreign balance accepted after invalidation", err)
+	}
+	if rows, _, err := s.AgentPortfolio(t.Context(), "mainnet-beta", true, symbol); err != nil || len(rows) != 0 {
+		t.Fatal("ignored network filter")
+	}
+}
+
+func TestWalletTypedDataAuthority(t *testing.T) {
+	w := custody.EVMWalletPublic{ID: "w", Address: "0xabc", Custody: custody.EVMCustodyNativeSigner}
+	for _, role := range []string{custody.EVMRoleWatch, custody.EVMRoleVault, custody.EVMRoleTrading} {
+		w.Role = role
+		stops := 0
+		s := Service{Stopped: func(context.Context) bool { stops++; return stops == 2 }}
+		_, err := s.SignTypedData(t.Context(), evmReadStub{wallet: w}, w.ID, custody.EVMSignTypedDataRequest{})
+		if err == nil || (role != custody.EVMRoleTrading && !errors.Is(err, custody.ErrRoleDenied)) {
+			t.Fatal("signature authority", role, err)
+		}
+	}
+}
+
+func TestWalletRemovalFreshProof(t *testing.T) {
+	w := custody.WalletPublic{ID: "id", PublicKey: "pk", Custody: custody.CustodyNativeSigner}
+	w.RPC.Configured = true
+	w.RPC.Cluster = "devnet"
+	b := balancesStub{wallet: w, balance: custody.BalanceResult{WalletID: w.ID, PublicKey: w.PublicKey, Cluster: w.RPC.Cluster, RemovalVerified: true, Tokens: []custody.TokenBalance{{AmountRaw: 0}, {AmountRaw: 1}}}}
+	if _, n, reasons := RemovalBalance(t.Context(), b, w); n != 1 || len(reasons) != 2 {
+		t.Fatal(n, reasons)
+	}
+	b.balance.RecoveryExported = true
+	b.balance.RemovalDigest = "proof"
+	b.balance.Tokens = nil
+	if got, _, reasons := RemovalBalance(t.Context(), b, w); !got.RemovalVerified || len(reasons) != 0 {
+		t.Fatal(reasons)
+	}
+	b.balance.Cluster = "mainnet-beta"
+	if got, _, reasons := RemovalBalance(t.Context(), b, w); got.RemovalVerified || got.RemovalDigest != "" || len(reasons) == 0 {
+		t.Fatal("foreign removal proof accepted")
+	}
+}
+
+func TestWatchAddressIdentityAfterReload(t *testing.T) {
+	const a = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+	const b = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1V"
+	for _, batch := range []bool{false, true} {
+		s := Service{Dir: t.TempDir()}
+		if _, err := s.AddWatchedWallet(t.Context(), WatchedWalletInput{Address: a}); err != nil {
+			t.Fatal(err)
+		}
+		s = Service{Dir: s.Dir}
+		if batch {
+			r, err := s.BatchImportWatchedWallets(t.Context(), WatchedWalletBatchRequest{RawText: a + "\n" + b + "\n" + b})
+			if err != nil || r.Added != 1 || r.Skipped != 2 {
+				t.Errorf("batch identity: %+v %v", r, err)
+			}
+		} else if _, err := s.AddWatchedWallet(t.Context(), WatchedWalletInput{Address: b}); err != nil {
+			t.Error("distinct address rejected", err)
+		}
+	}
+}
+
+func TestWatchHexIdentityPreserved(t *testing.T) {
+	const addr = "0xabcdefabcdefabcdefabcdefabcdefabcdefabcd"
+	s := Service{Dir: t.TempDir()}
+	r, err := s.BatchImportWatchedWallets(t.Context(), WatchedWalletBatchRequest{RawText: addr + "\n0xABCDEFABCDEFABCDEFABCDEFABCDEFABCDEFABCD"})
+	if err != nil || r.Added != 1 || r.Skipped != 1 || len(r.Errors) != 0 {
+		t.Fatal(r, err)
+	}
+}
+
+type transferProbe struct {
+	balancesStub
+	sent int
+}
+
+func (b *transferProbe) ExecuteNativeReview(context.Context, string, string, string) (custody.LedgerEntry, error) {
+	b.sent++
+	return custody.LedgerEntry{}, nil
+}
+func (b *transferProbe) SubmitHardwareSignedReview(context.Context, string, string, string, string) (custody.LedgerEntry, error) {
+	b.sent++
+	return custody.LedgerEntry{}, nil
+}
+func (b *transferProbe) GetReview(context.Context, string, string) (custody.WalletReview, error) {
+	return custody.WalletReview{ID: "review", WalletID: "wrong"}, nil
+}
+func TestWalletDispatchScope(t *testing.T) {
+	ctx := t.Context()
+	w := custody.WalletPublic{ID: "a", PublicKey: "pk", Role: custody.RoleTrading, Custody: custody.CustodyNativeSigner}
+	w.RPC.Cluster = "devnet"
+	b := &transferProbe{balancesStub: balancesStub{wallet: w, balance: custody.BalanceResult{WalletID: w.ID, PublicKey: w.PublicKey, Cluster: w.RPC.Cluster, Lamports: 55}}}
+	s := Service{Fixture: func() bool { return false }, Live: func() bool { return false }, Stopped: func(context.Context) bool { return false }, Tokens: func() (*soltokens.Engine, error) { return nil, nil }}
+	if _, err := s.Balance(ctx, b, "wrong", true); err == nil {
+		t.Error("different wallet returned")
+	}
+	if _, err := s.Balance(ctx, b, "a", true); err != nil {
+		t.Fatal(err)
+	}
+	b.wallet.RPC.GenesisHash = "other"
+	b.balance.Lamports = 66
+	if got, err := s.Balance(ctx, b, "a", false); err != nil || got.Lamports != 66 {
+		t.Error("cross-genesis cache", got.Lamports, err)
+	}
+	if _, _, err := s.ExecutionReview(ctx, b, "a", "review"); err == nil {
+		t.Error("foreign review returned")
+	}
+	for _, hw := range []bool{false, true} {
+		calls := 0
+		s.Stopped = func(context.Context) bool { calls++; return calls > 1 }
+		if hw {
+			b.wallet.Custody = custody.CustodyHardware
+			_, _ = s.Hardware(ctx, b, "a", "review", "signed")
+		} else {
+			_, _ = s.Execute(ctx, b, "a", "review", "owner")
+		}
+	}
+	if b.sent != 0 {
+		t.Error("late stop reached signer", b.sent)
+	}
+}
+
+func TestWalletFundingDocumentFailClosed(t *testing.T) {
+	for _, raw := range []string{"null", "{}", `{"version":1}`, `{"entries":{}}`} {
+		s := Service{ReadPrivate: func(string) ([]byte, error) { return []byte(raw), nil }}
+		if _, err := s.PredictionFunding("w"); err == nil {
+			t.Errorf("missing funding structure accepted %s", raw)
+		}
+		if raw == "null" {
+			if _, err := s.ListAddressBook(t.Context()); err == nil {
+				t.Error("null address book accepted")
+			}
+		}
+	}
+}
+
+type sweepProbe struct {
+	custody.Backend
+	current custody.SweepPlan
+}
+
+func (b sweepProbe) PlanWalletSweep(context.Context, string) (custody.SweepPlan, error) {
+	return b.current, nil
+}
+func TestWalletSweepChangedBeforeDispatch(t *testing.T) {
+	plan := custody.SweepPlan{WalletID: "id", Eligible: true, Enabled: true, Destination: "vault", SweepLamports: 10}
+	b := sweepProbe{current: plan}
+	s := Service{Backend: func() (custody.Backend, error) { return b, nil }}
+	for _, change := range []string{"amount", "recipient", "token", "hold"} {
+		b.current = plan
+		switch change {
+		case "amount":
+			b.current.SweepLamports--
+		case "recipient":
+			b.current.Destination = "other"
+		case "token":
+			b.current.TokenSweeps = []custody.SweepTokenItem{{Mint: "other", AmountRaw: 1}}
+		case "hold":
+			b.current.Eligible = false
+		}
+		if sent, err := s.RunSweep(t.Context(), plan, "task"); !errors.Is(err, custody.ErrPolicyConflict) || len(sent) != 0 {
+			t.Error(change, sent, err)
+		}
+	}
+}
+
+func TestBatchSwapUsesExactSpendableUnits(t *testing.T) {
+	w := custody.WalletPublic{ID: "id", PublicKey: "pk", Role: custody.RoleTrading, Custody: custody.CustodyNativeSigner}
+	w.RPC.Cluster = "devnet"
+	b := balancesStub{wallet: w, balance: custody.BalanceResult{WalletID: w.ID, PublicKey: w.PublicKey, Cluster: w.RPC.Cluster}}
+	var got tradeexec.JupiterSwapQuoteRequest
+	s := Service{
+		Backend: func() (custody.Backend, error) { return b, nil },
+		QuoteSwap: func(_ context.Context, _ string, q tradeexec.JupiterSwapQuoteRequest) (tradeexec.JupiterSwapQuoteResponse, error) {
+			got = q
+			return tradeexec.JupiterSwapQuoteResponse{}, nil
+		},
+	}
+	other := custody.TokenBalance{Mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1V", Decimals: 6, AmountRaw: 999000000, AmountHuman: "999"}
+	exact := custody.TokenBalance{Mint: onchain.USDC, Decimals: 6, AmountRaw: 3000003, AmountHuman: "3.000003"}
+	for _, tc := range []struct {
+		name              string
+		tokens            []custody.TokenBalance
+		lamports, reserve uint64
+		percent           float64
+		raw               uint64
+		want              string
+	}{
+		{"wrong mint", []custody.TokenBalance{other}, 0, 0, 100, 0, ""},
+		{"duplicate proof", []custody.TokenBalance{exact, exact}, 0, 0, 100, 0, ""},
+		{"unverified display", []custody.TokenBalance{{Mint: onchain.USDC, AmountHuman: "15", Decimals: 6}}, 0, 0, 100, 0, ""},
+		{"unsupported precision", []custody.TokenBalance{{Mint: onchain.USDC, AmountRaw: 100, AmountHuman: "1", Decimals: 64}}, 0, 0, 100, 0, ""},
+		{"exact mint", []custody.TokenBalance{other, exact}, 0, 0, 100, 3000003, "3.000003"},
+		{"floor", []custody.TokenBalance{exact}, 0, 0, 50, 1500001, "1.500001"},
+		{"reserve", nil, 8000999, 8000000, 100, 999, "0.000000999"},
+		{"subunit", nil, 5000001, 0, 50, 0, ""},
+		{"decimal percent", nil, 5010000, 0, 0.29, 29, "0.000000029"},
+		{"large", nil, ^uint64(0), 0, 100, ^uint64(0) - 5000000, "18446744073.704551615"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b.wallet.Policy.MinReserveLamports = tc.reserve
+			b.balance.Lamports, b.balance.Tokens = tc.lamports, tc.tokens
+			got = tradeexec.JupiterSwapQuoteRequest{}
+			in, out := onchain.SOL, onchain.USDC
+			if tc.tokens != nil {
+				in, out = out, in
+			}
+			_, items, exec, resp, err := s.PrepareBatchSolanaSwap(t.Context(), BatchSwapRequest{WalletIDs: []string{w.ID, w.ID}, InputMint: in, OutputMint: out, AmountMode: "percent", Percent: tc.percent, DryRun: true})
+			if err != nil || len(items) != 0 || exec != nil || len(resp.Results) != 1 {
+				t.Fatalf("dry run: %+v %v", resp, err)
+			}
+			if tc.raw == 0 {
+				if resp.Skipped != 1 || got.InputMint != "" {
+					t.Fatalf("unexpected quote for %s", got.AmountHuman)
+				}
+			} else if resp.Quoted != 1 || got.AmountRaw != tc.raw || got.AmountHuman != tc.want || resp.Results[0].AmountHuman != tc.want || got.PrepareReview {
+				t.Fatalf("quoted %d / %q, want %d / %q", got.AmountRaw, got.AmountHuman, tc.raw, tc.want)
+			}
+		})
+	}
+}

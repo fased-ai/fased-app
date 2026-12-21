@@ -69,7 +69,7 @@ export function BackupModal({
           <summary>{t("Command-line recovery")}</summary>
           <div className="wt-wadv-body">
             <code className="f-mono wt-wbreak">
-              {`fased-app wallet recovery export-raw --wallet-id ${wallet.id} --output /abs/key.json --acknowledge-custody-reduction`}
+              {`fased-app wallet recovery export --wallet-id ${wallet.id} --output /abs/wallet-recovery.json`}
             </code>
           </div>
         </details>

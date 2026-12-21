@@ -181,3 +181,23 @@ func TestFetchUserPositionsTradesAndGammaSearch(t *testing.T) {
 		t.Fatal("expected error when funderAddress missing for signatureType=2")
 	}
 }
+
+func TestPolymarketFixtureFillReplay(t *testing.T) {
+	const address = "0x86c100000000000000000000000000000000fa50"
+	now := time.Unix(1797662700, 0)
+	read := func() []PolymarketTradeFill {
+		c := NewPolymarketClient(ClientConfig{FixtureMode: true, Now: func() time.Time { return now }})
+		rows, err := c.FetchUserTrades(t.Context(), address, 50)
+		if err != nil || len(rows) != 2 {
+			t.Fatalf("fills %d %v", len(rows), err)
+		}
+		return rows
+	}
+	first := read()
+	now = now.Add(24 * time.Hour)
+	for k, row := range read() {
+		if first[k].TransactionHash != row.TransactionHash || first[k].Timestamp != row.Timestamp {
+			t.Fatalf("historical fill %d moved from %d to %d", k, first[k].Timestamp, row.Timestamp)
+		}
+	}
+}

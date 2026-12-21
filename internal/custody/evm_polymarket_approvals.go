@@ -2,11 +2,14 @@ package custody
 
 import (
 	"context"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
 	"math/big"
+	"net/http"
+	"reflect"
 	"strings"
 	"time"
 )
@@ -93,6 +96,20 @@ func pinnedPolymarketApprovalsForNetwork(network string, includeNegRisk bool) (n
 		)
 	}
 	return normNet, chainID, specs, nil
+}
+
+// PolymarketApprovalPreview exposes copies of the signer's pinned targets.
+// No RPC, wallet lookup or signing is performed.
+func PolymarketApprovalPreview(network string, negRisk bool) ([]PolymarketApprovalTx, error) {
+	_, _, specs, err := pinnedPolymarketApprovalsForNetwork(network, negRisk)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]PolymarketApprovalTx, len(specs))
+	for i, p := range specs {
+		out[i] = PolymarketApprovalTx{Kind: p.kind, Contract: p.contract, Spender: p.spender, Label: p.label}
+	}
+	return out, nil
 }
 
 // EncodeERC20Approve encodes ERC-20 approve(address,uint256) calldata (selector 0x095ea7b3).
@@ -199,7 +216,7 @@ func (s *Service) ApprovePolymarketContracts(ctx context.Context, walletID strin
 		s.mu.Unlock()
 		return PolymarketApprovalResult{}, err
 	}
-	if w.Role == EVMRoleWatch || w.Role == EVMRoleVault || w.Custody != EVMCustodyNativeSigner {
+	if w.Role != EVMRoleTrading || w.Custody != EVMCustodyNativeSigner {
 		s.mu.Unlock()
 		return PolymarketApprovalResult{}, fmt.Errorf("%w: only native EVM trading wallets can approve Polymarket contracts", ErrRoleDenied)
 	}
@@ -270,6 +287,11 @@ func (s *Service) ApprovePolymarketContracts(ctx context.Context, walletID strin
 		return PolymarketApprovalResult{}, err
 	}
 
+	if !req.DryRun {
+		if err := s.checkPolygonPending(ctx, client, usedEndpt, w.ID, liveChainID); err != nil {
+			return PolymarketApprovalResult{}, err
+		}
+	}
 	// Determine approval target amount (MaxUint256 by default, or user-specified USD cap in 6-dec USDC.e atoms).
 	approveAmount := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1))
 	minRequiredAtoms := big.NewInt(100_000_000) // >= $100 USDC.e considered already approved
@@ -453,6 +475,10 @@ func (s *Service) ApprovePolymarketContracts(ctx context.Context, walletID strin
 		s.mu.Unlock()
 		return out, fErr
 	}
+	if freshW.Role != w.Role || freshW.Custody != w.Custody || freshW.Address != w.Address || !reflect.DeepEqual(freshW.Policy, w.Policy) || !reflect.DeepEqual(freshW.RPC, w.RPC) {
+		s.mu.Unlock()
+		return out, ErrPolicyDenied
+	}
 	if freshW.Policy.Frozen || freshW.Policy.Archived {
 		s.mu.Unlock()
 		return out, fmt.Errorf("%w: EVM wallet is frozen or archived", ErrPolicyDenied)
@@ -465,7 +491,7 @@ func (s *Service) ApprovePolymarketContracts(ctx context.Context, walletID strin
 			return out, fmt.Errorf("%w: approval gas (%s POL) exceeds remaining daily cap", ErrPolicyDenied, FormatBaseUnitsToDecimal(neededGasWei, 18))
 		}
 	}
-	_ = s.adjustEVMDailyUsageLocked(ctx, w.ID, liveChainID, day, neededGasWei, len(prepared))
+
 	var kn, kc []byte
 	if err := s.db.QueryRowContext(ctx, `SELECT key_nonce, key_ciphertext FROM evm_wallets WHERE id = ?`, w.ID).Scan(&kn, &kc); err != nil {
 		s.mu.Unlock()
@@ -510,47 +536,16 @@ func (s *Service) ApprovePolymarketContracts(ctx context.Context, walletID strin
 		return out, signErr
 	}
 
-	nowSec := s.now().UTC().Unix()
-	var firstBroadcastErr error
-	for _, stx := range signedList {
-		var rpcHash string
-		bErr := evmJSONRPCCall(ctx, client, usedEndpt, "eth_sendRawTransaction", []any{stx.rawHex}, &rpcHash)
+	for i, stx := range signedList {
+		gas := new(big.Int).Mul(maxFeeGas, new(big.Int).SetUint64(prepared[i].gasLimit))
 		hash := stx.txHash
-		if strings.TrimSpace(rpcHash) != "" {
-			hash = rpcHash
-		}
-		state := "broadcast"
+		state, sendErr := s.submitPolygon(ctx, client, usedEndpt, w, liveChainID, day, gas, hash, stx.rawHex, stx.spec.contract, "polymarket_approval", actor)
 		errMsg := ""
-		if bErr != nil {
-			state = "failed"
-			errMsg = bErr.Error()
-			if firstBroadcastErr == nil {
-				firstBroadcastErr = bErr
-			}
-		} else {
+		if sendErr != nil {
+			errMsg = sendErr.Error()
+		}
+		if state == "broadcast" || state == "confirmed" {
 			out.Submitted++
-			// Quick receipt check (up to 2 attempts, non-fatal if still mining).
-			for attempt := 0; attempt < 2; attempt++ {
-				if attempt > 0 {
-					select {
-					case <-ctx.Done():
-					case <-time.After(1200 * time.Millisecond):
-					}
-				}
-				var rcpt struct {
-					Status string `json:"status"`
-				}
-				if rErr := evmJSONRPCCall(ctx, client, usedEndpt, "eth_getTransactionReceipt", []any{hash}, &rcpt); rErr == nil && rcpt.Status != "" {
-					switch strings.ToLower(strings.TrimSpace(rcpt.Status)) {
-					case "0x1":
-						state = "confirmed"
-					case "0x0":
-						state = "failed"
-						errMsg = "approval transaction reverted on-chain"
-					}
-					break
-				}
-			}
 		}
 		out.Results = append(out.Results, PolymarketApprovalTx{
 			Kind:     stx.spec.kind,
@@ -562,22 +557,9 @@ func (s *Service) ApprovePolymarketContracts(ctx context.Context, walletID strin
 			Error:    errMsg,
 		})
 
-		// Record in evm_ledger + audit trail.
-		entryID, _ := randomHexID("evm_tx", 8)
-		s.mu.Lock()
-		if s.db != nil {
-			_, _ = s.db.ExecContext(ctx, `
-INSERT INTO evm_ledger (id, wallet_id, chain_id, tx_hash, to_address, asset_symbol, amount_raw, kind, state, error_msg, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				entryID, w.ID, liveChainID, hash, stx.spec.spender, "POLY", "0", "polymarket_approval", state, errMsg, nowSec,
-			)
-			_ = s.appendAuditLocked(ctx, w.ID, "polymarket_approval_"+state, firstStr(actor, "owner"),
-				fmt.Sprintf("%s %s (%s) hash=%s", state, stx.spec.label, normNet, hash), "")
+		if sendErr != nil {
+			return out, sendErr
 		}
-		s.mu.Unlock()
-	}
-	if firstBroadcastErr != nil && out.Submitted == 0 {
-		return out, firstBroadcastErr
 	}
 	return out, nil
 }
@@ -762,7 +744,7 @@ func (s *Service) RedeemPolymarketPosition(ctx context.Context, walletID string,
 		s.mu.Unlock()
 		return PolymarketRedeemResult{}, err
 	}
-	if w.Role == EVMRoleWatch || w.Role == EVMRoleVault || w.Custody != EVMCustodyNativeSigner {
+	if w.Role != EVMRoleTrading || w.Custody != EVMCustodyNativeSigner {
 		s.mu.Unlock()
 		return PolymarketRedeemResult{}, fmt.Errorf("%w: only native EVM trading wallets can redeem Polymarket positions", ErrRoleDenied)
 	}
@@ -843,6 +825,9 @@ func (s *Service) RedeemPolymarketPosition(ctx context.Context, walletID string,
 		return out, err
 	}
 
+	if err := s.checkPolygonPending(ctx, client, usedEndpt, w.ID, liveChainID); err != nil {
+		return out, err
+	}
 	// Resolve EIP-1559 fee parameters (30 gwei safe Polygon tip floor).
 	var maxPrioFee *big.Int
 	var prioHex string
@@ -927,6 +912,10 @@ func (s *Service) RedeemPolymarketPosition(ctx context.Context, walletID string,
 		s.mu.Unlock()
 		return out, fErr
 	}
+	if freshW.Role != w.Role || freshW.Custody != w.Custody || freshW.Address != w.Address || !reflect.DeepEqual(freshW.Policy, w.Policy) || !reflect.DeepEqual(freshW.RPC, w.RPC) {
+		s.mu.Unlock()
+		return out, ErrPolicyDenied
+	}
 	if freshW.Policy.Frozen || freshW.Policy.Archived {
 		s.mu.Unlock()
 		return out, fmt.Errorf("%w: EVM wallet is frozen or archived", ErrPolicyDenied)
@@ -939,7 +928,7 @@ func (s *Service) RedeemPolymarketPosition(ctx context.Context, walletID string,
 			return out, fmt.Errorf("%w: redeem gas (%s POL) exceeds remaining daily cap", ErrPolicyDenied, FormatBaseUnitsToDecimal(neededGasWei, 18))
 		}
 	}
-	_ = s.adjustEVMDailyUsageLocked(ctx, w.ID, liveChainID, day, neededGasWei, 1)
+
 	var kn, kc []byte
 	if err := s.db.QueryRowContext(ctx, `SELECT key_nonce, key_ciphertext FROM evm_wallets WHERE id = ?`, w.ID).Scan(&kn, &kc); err != nil {
 		s.mu.Unlock()
@@ -966,59 +955,159 @@ func (s *Service) RedeemPolymarketPosition(ctx context.Context, walletID string,
 		return out, signErr
 	}
 
-	var rpcHash string
-	bErr := evmJSONRPCCall(ctx, client, usedEndpt, "eth_sendRawTransaction", []any{"0x" + hex.EncodeToString(rawTx)}, &rpcHash)
-	hash := txHash
-	if strings.TrimSpace(rpcHash) != "" {
-		hash = rpcHash
+	out.TxHash = txHash
+	out.State, err = s.submitPolygon(ctx, client, usedEndpt, w, liveChainID, day, neededGasWei, txHash, "0x"+hex.EncodeToString(rawTx), targetContract, "polymarket_redeem", actor)
+	if err != nil {
+		out.Error = err.Error()
 	}
-	state := "broadcast"
-	errMsg := ""
-	if bErr != nil {
-		state = "failed"
-		errMsg = bErr.Error()
-	} else {
-		for attempt := 0; attempt < 2; attempt++ {
-			if attempt > 0 {
-				select {
-				case <-ctx.Done():
-				case <-time.After(1200 * time.Millisecond):
-				}
-			}
-			var rcpt struct {
-				Status string `json:"status"`
-			}
-			if rErr := evmJSONRPCCall(ctx, client, usedEndpt, "eth_getTransactionReceipt", []any{hash}, &rcpt); rErr == nil && rcpt.Status != "" {
-				switch strings.ToLower(strings.TrimSpace(rcpt.Status)) {
-				case "0x1":
-					state = "confirmed"
-				case "0x0":
-					state = "failed"
-					errMsg = "redeem transaction reverted on-chain"
-				}
-				break
-			}
+	return out, err
+}
+
+// A missing response is ambiguous. The local signed hash is the sole identity
+// for receipt lookup. Never replace it with an RPC-provided hash.
+func polygonReceipt(ctx context.Context, client *http.Client, endpoint, hash string) (string, error) {
+	var receipt struct {
+		Hash   string `json:"transactionHash"`
+		Status string `json:"status"`
+	}
+	if err := evmJSONRPCCall(ctx, client, endpoint, "eth_getTransactionReceipt", []any{hash}, &receipt); err != nil {
+		return "broadcast", err
+	}
+	if !strings.EqualFold(receipt.Hash, hash) {
+		return "broadcast", errors.New("missing or mismatched Polygon receipt")
+	}
+	switch receipt.Status {
+	case "0x1":
+		return "confirmed", nil
+	case "0x0":
+		return "failed", errors.New("Polygon transaction reverted")
+	}
+	return "broadcast", errors.New("pending Polygon receipt")
+}
+
+func (s *Service) finishPolygon(ctx context.Context, id, wallet, kind, hash, state, actor string, sendErr error) error {
+	commit, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.db == nil {
+		return errors.New("custody store closed")
+	}
+	msg := ""
+	if sendErr != nil {
+		msg = "Polygon receipt unresolved"
+		if state == "failed" {
+			msg = "Polygon transaction reverted"
 		}
 	}
-	out.TxHash = hash
-	out.State = state
-	out.Error = errMsg
+	result, err := s.db.ExecContext(commit, `UPDATE evm_ledger SET state=?,error_msg=? WHERE id=? AND tx_hash=? AND wallet_id=? AND state='broadcast'`, state, msg, id, hash, wallet)
+	if err != nil {
+		return err
+	}
+	if n, e := result.RowsAffected(); e != nil || n != 1 {
+		return errors.New("Polygon ledger entry changed")
+	}
+	return s.appendAuditLocked(commit, wallet, kind+"_"+state, firstStr(actor, "owner"), fmt.Sprintf("%s hash=%s", state, hash), "")
+}
 
-	nowSec := s.now().UTC().Unix()
-	entryID, _ := randomHexID("evm_tx", 8)
+// Reconcile prior interrupted work without issuing a second transfer. The
+// caller must refresh its position or allowance even after a terminal read.
+func (s *Service) checkPolygonPending(ctx context.Context, client *http.Client, endpoint, wallet string, chain uint64) error {
 	s.mu.Lock()
-	if s.db != nil {
-		_, _ = s.db.ExecContext(ctx, `
-INSERT INTO evm_ledger (id, wallet_id, chain_id, tx_hash, to_address, asset_symbol, amount_raw, kind, state, error_msg, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			entryID, w.ID, liveChainID, hash, targetContract, "USDC.e", "0", "polymarket_redeem", state, errMsg, nowSec,
-		)
-		_ = s.appendAuditLocked(ctx, w.ID, "polymarket_redeem_"+state, firstStr(actor, "owner"),
-			fmt.Sprintf("%s redeem cond=%s negRisk=%t (%s) hash=%s", state, canonCondID[:12], req.NegRisk, normNet, hash), "")
+	if s.db == nil {
+		s.mu.Unlock()
+		return errors.New("custody store closed")
 	}
+	var id, hash, kind string
+	err := s.db.QueryRowContext(ctx, `SELECT id,tx_hash,kind FROM evm_ledger WHERE wallet_id=? AND chain_id=? AND kind IN ('polymarket_approval','polymarket_redeem') AND state='broadcast' ORDER BY created_at,id LIMIT 1`, wallet, chain).Scan(&id, &hash, &kind)
 	s.mu.Unlock()
-	if bErr != nil {
-		return out, bErr
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
 	}
-	return out, nil
+	if err != nil {
+		return err
+	}
+	state, err := polygonReceipt(ctx, client, endpoint, hash)
+	if state != "broadcast" {
+		if e := s.finishPolygon(ctx, id, wallet, kind, hash, state, "reconciliation", err); e != nil {
+			return e
+		}
+	}
+	return fmt.Errorf("previous Polygon transaction %s is %s, refresh before another review", hash, state)
+}
+
+func (s *Service) submitPolygon(ctx context.Context, client *http.Client, endpoint string, w EVMWalletPublic, chain uint64, day string, gas *big.Int, hash, raw, target, kind, actor string) (string, error) {
+	id, err := randomHexID("evm_tx", 8)
+	if err != nil {
+		return "", err
+	}
+	// The gas reservation and pending identity must both survive interruption.
+	err = func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.db == nil {
+			return errors.New("custody store closed")
+		}
+		if frozen, _ := s.isGlobalFrozenLocked(ctx); frozen {
+			return ErrPolicyDenied
+		}
+		s.checkIdleLockLocked(ctx)
+		fresh, err := s.getEVMWalletLocked(ctx, w.ID)
+		if err != nil {
+			return err
+		}
+		if fresh.Address != w.Address || fresh.Role != EVMRoleTrading || fresh.Custody != EVMCustodyNativeSigner || !reflect.DeepEqual(fresh.Policy, w.Policy) || !reflect.DeepEqual(fresh.RPC, w.RPC) || s.dayUTC() != day || s.vaultLocked || !s.cfg.FixtureMode && !isEVMTestnetChainID(chain) && !s.isMainnetCustodyAllowedLocked() {
+			return ErrPolicyDenied
+		}
+		if max, err := parseBigUintOrZero(w.Policy.MaxDailyWei); err != nil {
+			return err
+		} else if max.Sign() > 0 {
+			used, _ := s.getEVMDailyUsageLocked(ctx, w.ID, chain, day)
+			if new(big.Int).Add(used, gas).Cmp(max) > 0 {
+				return ErrPolicyDenied
+			}
+		}
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		var held bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM evm_ledger WHERE wallet_id=? AND chain_id=? AND (tx_hash=? OR (kind IN ('polymarket_approval','polymarket_redeem') AND state='broadcast')))`, w.ID, chain, hash).Scan(&held); err != nil {
+			return err
+		}
+		if held {
+			return errors.New("Polygon transaction already recorded or pending")
+		}
+		if err = adjustEVMDailyUsage(ctx, tx, w.ID, chain, day, gas, 1); err != nil {
+			return err
+		}
+		asset := "POLY"
+		if kind == "polymarket_redeem" {
+			asset = "USDC.e"
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO evm_ledger(id,wallet_id,chain_id,tx_hash,to_address,asset_symbol,amount_raw,kind,state,error_msg,created_at) VALUES(?,?,?,?,?,?,'0',?,'broadcast','',?)`, id, w.ID, chain, hash, target, asset, kind, s.now().Unix()); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}()
+	if err != nil {
+		return "", err
+	}
+	var returned string
+	state := "broadcast"
+	err = evmJSONRPCCall(ctx, client, endpoint, "eth_sendRawTransaction", []any{raw}, &returned)
+	if err == nil && !strings.EqualFold(hash, returned) {
+		err = errors.New("Polygon transaction hash mismatch")
+	}
+	if err == nil {
+		state, err = polygonReceipt(ctx, client, endpoint, hash)
+	}
+	if state == "broadcast" {
+		err = errors.New("Polygon submission unresolved, check the signed transaction before retrying")
+	}
+	if e := s.finishPolygon(ctx, id, w.ID, kind, hash, state, actor, err); e != nil {
+		return "broadcast", e
+	}
+	return state, err
 }

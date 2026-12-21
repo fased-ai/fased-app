@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -143,7 +141,7 @@ type OrderRecord struct {
 	NotionalUSD       float64         `json:"notionalUsd"`
 	FeeUSD            float64         `json:"feeUsd"`
 	BuilderCode       string          `json:"builderCode,omitempty"`
-	BuilderHeaderMode string          `json:"builderHeaderMode,omitempty"` // public_code | cloud_hmac | none
+	BuilderHeaderMode string          `json:"builderHeaderMode,omitempty"` // public_code | none
 	WalletID          string          `json:"walletId,omitempty"`
 	SignerAddress     string          `json:"signerAddress,omitempty"`
 	SignatureHex      string          `json:"signatureHex,omitempty"`
@@ -429,6 +427,7 @@ type gammaMarketPayload struct {
 	UMAStatus        string `json:"umaResolutionStatus"`
 	OrderPriceMin    any    `json:"orderPriceMinTickSize"`
 	OrderMinSize     any    `json:"orderMinSize"`
+	Outcomes         any    `json:"outcomes"`
 	ClobTokenIDs     any    `json:"clobTokenIds"`
 	OutcomePrices    any    `json:"outcomePrices"`
 	Liquidity        any    `json:"liquidity"`
@@ -607,6 +606,21 @@ func complementBookDepth(yesBids, yesAsks []BookLevel) (noBids, noAsks []BookLev
 func normalizeGammaMarket(m gammaMarketPayload, now time.Time) MarketBook {
 	tokens := parseStringSliceAny(m.ClobTokenIDs)
 	prices := parseFloatSliceAny(m.OutcomePrices)
+	labels := parseStringSliceAny(m.Outcomes)
+	// Gamma arrays are aligned by index. Never infer a binary order from
+	// position alone, including markets with non-binary outcome labels.
+	reversed := len(labels) == 2 && strings.EqualFold(labels[0], "no") && strings.EqualFold(labels[1], "yes")
+	if len(tokens) != 2 || len(labels) != 2 || !reversed && !(strings.EqualFold(labels[0], "yes") && strings.EqualFold(labels[1], "no")) {
+		tokens = nil
+		prices = nil
+	} else if reversed {
+		tokens[0], tokens[1] = tokens[1], tokens[0]
+		if len(prices) == 2 {
+			prices[0], prices[1] = prices[1], prices[0]
+		} else {
+			prices = nil
+		}
+	}
 	yesMid := 0.50
 	if len(prices) > 0 && prices[0] > 0 && prices[0] < 1 {
 		yesMid = round4(prices[0])
@@ -617,6 +631,10 @@ func normalizeGammaMarket(m gammaMarketPayload, now time.Time) MarketBook {
 	}
 	bestBid := parseFloatAny(m.BestBid)
 	bestAsk := parseFloatAny(m.BestAsk)
+	if reversed {
+		// The first outcome's quote is for NO. Use the YES book when fetched.
+		bestBid, bestAsk = 0, 0
+	}
 	if bestBid <= 0 {
 		bestBid = round4(math.Max(0.01, yesMid-0.01))
 	}
@@ -814,44 +832,13 @@ func ExchangeContractForNetwork(network string, negRisk bool) (uint64, string, e
 
 // BuildOrderIntent constructs a canonical Polymarket CTF Exchange EIP-712 order intent, domain, and structHash.
 func BuildOrderIntent(req OrderRequest, book MarketBook, makerAddr string, now time.Time) (venuecrypto.PolymarketOrderIntent, venuecrypto.EIP712Domain, [32]byte, float64, error) {
-	outcome := strings.ToUpper(strings.TrimSpace(req.Outcome))
-	if outcome != "YES" && outcome != "NO" {
-		return venuecrypto.PolymarketOrderIntent{}, venuecrypto.EIP712Domain{}, [32]byte{}, 0, errors.New("outcome must be YES or NO")
+	outcome, side, err := orderSide(req)
+	if err != nil {
+		return venuecrypto.PolymarketOrderIntent{}, venuecrypto.EIP712Domain{}, [32]byte{}, 0, err
 	}
-	side := strings.ToLower(strings.TrimSpace(req.Side))
-	if side == "" {
-		side = "buy"
-	}
-	if side != "buy" && side != "sell" {
-		return venuecrypto.PolymarketOrderIntent{}, venuecrypto.EIP712Domain{}, [32]byte{}, 0, errors.New("side must be buy or sell")
-	}
-	if req.NotionalUSD <= 0 || math.IsNaN(req.NotionalUSD) || math.IsInf(req.NotionalUSD, 0) {
-		return venuecrypto.PolymarketOrderIntent{}, venuecrypto.EIP712Domain{}, [32]byte{}, 0, errors.New("notionalUsd must be positive")
-	}
-
-	limitPx := req.LimitPrice
-	if limitPx <= 0 {
-		if outcome == "YES" {
-			if side == "buy" {
-				limitPx = book.YesBestAsk
-			} else {
-				limitPx = book.YesBestBid
-			}
-		} else {
-			if side == "buy" {
-				limitPx = book.NoBestAsk
-			} else {
-				limitPx = book.NoBestBid
-			}
-		}
-	}
-	if limitPx < 0.01 || limitPx > 0.99 || math.IsNaN(limitPx) || math.IsInf(limitPx, 0) {
-		return venuecrypto.PolymarketOrderIntent{}, venuecrypto.EIP712Domain{}, [32]byte{}, 0, fmt.Errorf("limitPrice %.4f out of bounds [0.01..0.99]", limitPx)
-	}
-
-	tokenID := book.YesTokenID
-	if outcome == "NO" {
-		tokenID = book.NoTokenID
+	limitPx, tokenID, err := orderPrice(req, book, outcome, side)
+	if err != nil {
+		return venuecrypto.PolymarketOrderIntent{}, venuecrypto.EIP712Domain{}, [32]byte{}, 0, err
 	}
 	if strings.TrimSpace(tokenID) == "" {
 		return venuecrypto.PolymarketOrderIntent{}, venuecrypto.EIP712Domain{}, [32]byte{}, 0, fmt.Errorf("missing CLOB tokenId for %s outcome", outcome)
@@ -934,58 +921,8 @@ func BuildOrderIntent(req OrderRequest, book MarketBook, makerAddr string, now t
 	return intent, domain, structHash, round4(shares), nil
 }
 
-// FetchCloudBuilderHeaders calls the optional stateless fased-cloud endpoint to obtain Polymarket
-// HMAC builder attribution headers without embedding POLYMARKET_BUILDER_SECRET in the client binary.
-// Only {method, path, bodySha256} is transmitted — never user keys or signatures.
-func FetchCloudBuilderHeaders(ctx context.Context, client *http.Client, cloudBaseURL, method, path string, body []byte) (map[string]string, error) {
-	base := strings.TrimRight(strings.TrimSpace(cloudBaseURL), "/")
-	if base == "" {
-		return nil, nil
-	}
-	if client == nil {
-		client = &http.Client{Timeout: 6 * time.Second}
-	}
-	sum := sha256.Sum256(body)
-	payload, _ := json.Marshal(map[string]string{
-		"method":     strings.ToUpper(strings.TrimSpace(method)),
-		"path":       strings.TrimSpace(path),
-		"bodySha256": hex.EncodeToString(sum[:]),
-	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/polymarket/builder-sign", bytes.NewReader(payload))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("fased-cloud builder-sign HTTP %d", resp.StatusCode)
-	}
-	var out struct {
-		Headers map[string]string `json:"headers"`
-	}
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, err
-	}
-	cleaned := make(map[string]string, 4)
-	for _, k := range []string{"POLY_BUILDER_API_KEY", "POLY_BUILDER_TIMESTAMP", "POLY_BUILDER_PASSPHRASE", "POLY_BUILDER_SIGNATURE"} {
-		if v := strings.TrimSpace(out.Headers[k]); v != "" {
-			cleaned[k] = v
-		}
-	}
-	return cleaned, nil
-}
-
 // SubmitSignedOrder submits a locally EIP-712 signed order to Polymarket CLOB V2.
-func (c *PolymarketClient) SubmitSignedOrder(ctx context.Context, intent venuecrypto.PolymarketOrderIntent, sigHex, builderCode string, builderHeaders map[string]string, l2Creds *L2Credentials) (string, error) {
+func (c *PolymarketClient) SubmitSignedOrder(ctx context.Context, intent venuecrypto.PolymarketOrderIntent, sigHex, builderCode string, l2Creds *L2Credentials) (string, error) {
 	if c.fixtureMode {
 		return "poly_ord_fixture_" + intent.Salt, nil
 	}
@@ -1030,9 +967,6 @@ func (c *PolymarketClient) SubmitSignedOrder(ctx context.Context, intent venuecr
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	for k, v := range l2Headers {
-		req.Header.Set(k, v)
-	}
-	for k, v := range builderHeaders {
 		req.Header.Set(k, v)
 	}
 	resp, err := c.httpClient.Do(req)

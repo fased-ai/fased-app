@@ -17,6 +17,13 @@ func allowTradeAutoExecution(w WalletPublic, rev WalletReview, actor string) boo
 		(p.DailyLossCapUSD > 0 && rev.EstimatedUSD > p.DailyLossCapUSD) {
 		return false
 	}
+	// A trade grant cannot debit funds, even to another owned address.
+	switch rev.Operation {
+	case "solana.nativeTransfer", "solana.batchNativeTransfer", "solana.splTransferChecked":
+		if rev.AgentID != "" || rev.SkillGrantID == "" {
+			return false
+		}
+	}
 	if rev.AgentID != "" {
 		return rev.SkillGrantID == "" && actor == "agent:"+rev.AgentID && slices.Contains(w.Connections.AgentIDs, rev.AgentID)
 	}

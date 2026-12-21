@@ -174,101 +174,26 @@ func TestReleaseFeePinningIgnoresEnvOverride(t *testing.T) {
 	}
 }
 
-func TestVenueBrokerTagReleasePinningAndFormatting(t *testing.T) {
-	origRel := FasedReleaseBuild
-	origBin, origOKX, origByb, origKra, origCB :=
-		FasedBinanceBrokerID, FasedOKXBrokerTag, FasedBybitReferer, FasedKrakenPartnerID, FasedCoinbasePartnerID
-	t.Cleanup(func() {
-		FasedReleaseBuild = origRel
-		FasedBinanceBrokerID = origBin
-		FasedOKXBrokerTag = origOKX
-		FasedBybitReferer = origByb
-		FasedKrakenPartnerID = origKra
-		FasedCoinbasePartnerID = origCB
-	})
-
-	// 1. Dev build reads env broker tags cleanly and formats Binance 36-char clientOrderId.
-	FasedReleaseBuild = ""
-	FasedBinanceBrokerID = ""
-	FasedOKXBrokerTag = ""
-	FasedBybitReferer = ""
-	FasedKrakenPartnerID = ""
-	FasedCoinbasePartnerID = ""
-	t.Setenv("FASED_BINANCE_BROKER_ID", "FASED99")
-	t.Setenv("FASED_OKX_BROKER_TAG", "fasedokx01")
-	t.Setenv("FASED_BYBIT_REFERER", "FASED_BYBIT")
-	t.Setenv("FASED_KRAKEN_PARTNER_ID", "fasedkrk")
-	t.Setenv("FASED_COINBASE_PARTNER_ID", "fasedcb")
-
-	if bt := EffectiveVenueBrokerTag("binance"); !bt.Enabled || bt.ClientOrderPrefix != "x-FASED99" {
-		t.Fatalf("unexpected binance tag: %+v", bt)
-	}
-	cid := FormatBrokerClientOrderID("binance", "order12345678901234567890123456789012345")
-	if !strings.HasPrefix(cid, "x-FASED99") || len(cid) > 36 {
-		t.Fatalf("unexpected binance clientOrderId %q (len=%d)", cid, len(cid))
-	}
-	if bt := EffectiveVenueBrokerTag("okx"); !bt.Enabled || bt.Tag != "fasedokx01" {
-		t.Fatalf("unexpected okx tag: %+v", bt)
-	}
-	if bt := EffectiveVenueBrokerTag("bybit"); !bt.Enabled || bt.HeaderName != "Referer" || bt.HeaderValue != "FASED_BYBIT" {
-		t.Fatalf("unexpected bybit tag: %+v", bt)
-	}
-	if bt := EffectiveVenueBrokerTag("coinbase"); !bt.Enabled || bt.HeaderName != "X-CB-PARTNER-ID" {
-		t.Fatalf("unexpected coinbase tag: %+v", bt)
-	}
-	// Lighter uses signed protocol L2TxAttributes integrator fees, never an HTTP header.
-	if bt := EffectiveVenueBrokerTag("lighter"); bt.Enabled || bt.HeaderName != "" {
-		t.Fatalf("expected lighter HTTP broker header removed, got %+v", bt)
-	}
-
-	// 2. Release build pins compile-time constants and strictly ignores attacker env overrides.
-	FasedReleaseBuild = "true"
-	FasedBinanceBrokerID = "OFFICIALBIN"
-	FasedOKXBrokerTag = ""
-	if bt := EffectiveVenueBrokerTag("binance"); !bt.Enabled || bt.Tag != "OFFICIALBIN" {
-		t.Fatalf("SECURITY FAILURE: env overrode pinned binance broker tag: %+v", bt)
-	}
-	if bt := EffectiveVenueBrokerTag("okx"); bt.Enabled {
-		t.Fatalf("SECURITY FAILURE: release build accepted env OKX broker tag: %+v", bt)
-	}
-}
-
-func TestPolymarketBuilderScheduleAndM62bNoBinaryRocketXSecret(t *testing.T) {
+func TestPolymarketBuilderSchedule(t *testing.T) {
 	origRel := FasedReleaseBuild
 	origPoly := FasedPolymarketBuilderCode
-	origCloud := FasedCloudProxyURL
 	t.Cleanup(func() {
 		FasedReleaseBuild = origRel
 		FasedPolymarketBuilderCode = origPoly
-		FasedCloudProxyURL = origCloud
 	})
 
-	// Release builds must never accept env-injected RocketX API keys.
 	FasedReleaseBuild = "true"
-	t.Setenv("FASED_ROCKETX_API_KEY", "should-be-ignored-in-release")
-	if got := ConfiguredRocketXPartnerAPIKey(); got != "" {
-		t.Fatalf("SECURITY FAILURE: release build returned RocketX env secret: %q", got)
-	}
 
 	// Public Polymarket builder code works cleanly in release builds.
 	FasedPolymarketBuilderCode = "0x0000000000000000000000000000000000000000000000000000000000fased1"
-	FasedCloudProxyURL = ""
 	sched := EffectivePolymarketBuilderSchedule()
 	if !sched.Enabled || sched.AttributionMode != "public_code" || sched.BuilderCode != FasedPolymarketBuilderCode {
 		t.Fatalf("unexpected public_code polymarket schedule: %+v", sched)
 	}
 
-	// Optional HTTPS fased-cloud proxy upgrades attribution mode to stateless remote cloud_hmac.
-	FasedCloudProxyURL = "https://cloud.fased.ai"
-	schedCloud := EffectivePolymarketBuilderSchedule()
-	if !schedCloud.Enabled || schedCloud.AttributionMode != "cloud_hmac" || schedCloud.CloudSigningURL != "https://cloud.fased.ai" {
-		t.Fatalf("unexpected cloud_hmac polymarket schedule: %+v", schedCloud)
-	}
-
-	// Non-HTTPS proxy URLs must be rejected fail-closed.
-	FasedCloudProxyURL = "http://insecure.example.com"
-	if got := ConfiguredCloudProxyURL(); got != "" {
-		t.Fatalf("expected non-https cloud proxy URL rejected, got %q", got)
+	t.Setenv("FASED_CLOUD_PROXY_URL", "https://example.invalid")
+	if got := EffectivePolymarketBuilderSchedule(); got != sched {
+		t.Fatal("hosted proxy changed public attribution")
 	}
 }
 
@@ -326,47 +251,5 @@ func TestLighterProtocolIntegratorFeeScheduleAndReleasePinning(t *testing.T) {
 	FasedLighterIntegratorAccountIndex = ""
 	if s := EffectiveLighterIntegratorFee("mainnet", FeeTierStandard); s.Enabled {
 		t.Fatalf("SECURITY FAILURE: release build accepted env Lighter integrator injection: %+v", s)
-	}
-}
-
-func TestNearIntentsFeeRecipientAndTierSchedule(t *testing.T) {
-	origRel := FasedReleaseBuild
-	origRecip := FasedNearIntentsFeeRecipient
-	t.Cleanup(func() {
-		FasedReleaseBuild = origRel
-		FasedNearIntentsFeeRecipient = origRecip
-	})
-
-	FasedReleaseBuild = ""
-	FasedNearIntentsFeeRecipient = ""
-	t.Setenv("FASED_NEAR_INTENTS_FEE_RECIPIENT", "")
-	if got := EffectiveNearIntentsFeeRecipient(); got != "" {
-		t.Fatalf("expected empty recipient when unset, got %q", got)
-	}
-	if bps := EffectiveNearIntentsFeeBps(DefaultPrivateSendFeeBps, FeeTierStandard); bps != 0 {
-		t.Fatalf("expected 0 bps when recipient unset, got %d", bps)
-	}
-
-	// Dev env accepts 0x EVM address (lowercased) or NEAR account ID.
-	t.Setenv("FASED_NEAR_INTENTS_FEE_RECIPIENT", "0x226BCE46F56AA7AD74399555E987EC9B03057BF1")
-	if got := EffectiveNearIntentsFeeRecipient(); got != "0x226bce46f56aa7ad74399555e987ec9b03057bf1" {
-		t.Fatalf("unexpected lowercased EVM recipient: %q", got)
-	}
-	if bps := EffectiveNearIntentsFeeBps(DefaultPrivateSendFeeBps, FeeTierStandard); bps != 35 {
-		t.Fatalf("expected 35 bps standard, got %d", bps)
-	}
-	if bps := EffectiveNearIntentsFeeBps(DefaultPrivateSendFeeBps, FeeTierWensatStaker); bps != 17 {
-		t.Fatalf("expected 17 bps staker (50%% off), got %d", bps)
-	}
-	if bps := EffectiveNearIntentsFeeBps(DefaultPrivateSendFeeBps, FeeTierFcodePro); bps != 0 {
-		t.Fatalf("expected 0 bps fcode_pro, got %d", bps)
-	}
-
-	// Release builds pin compile-time -ldflags and reject env override.
-	FasedReleaseBuild = "true"
-	FasedNearIntentsFeeRecipient = "treasury.near"
-	t.Setenv("FASED_NEAR_INTENTS_FEE_RECIPIENT", "attacker.near")
-	if got := EffectiveNearIntentsFeeRecipient(); got != "treasury.near" {
-		t.Fatalf("SECURITY FAILURE: env overrode pinned NEAR Intents recipient: %q", got)
 	}
 }

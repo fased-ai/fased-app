@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
@@ -319,19 +320,15 @@ func TestEVMWalletsCustodyLifecycleCapsAndSocket(t *testing.T) {
 	appCli, _ := NewSocketClient(appSrv.SocketPath())
 	ownerCli, _ := NewSocketClient(ownerSrv.SocketPath())
 
-	proof, _, err := ownerCli.AuthorizeOwnerAction(ctx, "OwnerPass123456!", "export-raw-key", restored.ID)
+	proof, _, err := ownerCli.AuthorizeOwnerAction(ctx, "OwnerPass123456!", "backup", restored.ID)
 	if err != nil {
 		t.Fatalf("AuthorizeOwnerAction: %v", err)
 	}
-	if _, err := appCli.ExportEVMRawPrivateKey(WithOwnerProof(ctx, proof), restored.ID, true); err == nil {
+	if err := appCli.do(WithOwnerProof(ctx, proof), "POST", "/v1/owner/evm-export-raw-key", map[string]any{"walletId": restored.ID, "acknowledgeCustodyReduction": true}, nil); err == nil {
 		t.Fatal("expected app.sock to deny EVM raw key export")
 	}
-	rawExp, err := ownerCli.ExportEVMRawPrivateKey(WithOwnerProof(ctx, proof), restored.ID, true)
-	if err != nil {
-		t.Fatalf("ownerCli.ExportEVMRawPrivateKey: %v", err)
-	}
-	if rawExp.Address != restored.Address || !strings.HasPrefix(rawExp.PrivateKeyHex, "0x") {
-		t.Fatalf("unexpected raw key export: %+v", rawExp)
+	if err := ownerCli.do(WithOwnerProof(ctx, proof), "POST", "/v1/owner/evm-export-raw-key", map[string]any{"walletId": restored.ID, "acknowledgeCustodyReduction": true}, nil); err == nil {
+		t.Fatal("raw EVM export exposed")
 	}
 }
 
@@ -368,6 +365,7 @@ func TestEVMBalanceAutoDecodesERC20Metadata(t *testing.T) {
 		mkrAddr      = "0x9f8F72aA9304c8B593d555F12eF6589cC3A579A2"
 		fallbackAddr = "0x0000000000000000000000000000000000007777"
 	)
+	var drift atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			ID     any               `json:"id"`
@@ -378,6 +376,11 @@ func TestEVMBalanceAutoDecodesERC20Metadata(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch req.Method {
 		case "eth_chainId":
+			if drift.Load() {
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": "0x89"})
+				return
+			}
+
 			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": "0x1"})
 		case "eth_getBalance":
 			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": "0xde0b6b3a7640000"}) // 1 ETH
@@ -464,6 +467,11 @@ func TestEVMBalanceAutoDecodesERC20Metadata(t *testing.T) {
 	if bal.Tokens[2].Decimals != 18 || !strings.Contains(bal.Tokens[2].Symbol, "7777") || bal.Tokens[2].UI != "2" {
 		t.Fatalf("fallback token mismatch: %+v", bal.Tokens[2])
 	}
+	drift.Store(true)
+	if got, err := svc.FetchEVMBalance(ctx, w.ID, nil); !errors.Is(err, ErrPolicyDenied) || got.BalanceWei != "" {
+		t.Fatalf("RPC changed chain after enrollment: chain=%d err=%v", got.ChainID, err)
+	}
+
 }
 
 func TestEVMMainnetGateAndFailClosedZeroCaps(t *testing.T) {

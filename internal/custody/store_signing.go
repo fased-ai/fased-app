@@ -3,10 +3,9 @@ package custody
 import (
 	"context"
 	"crypto/ed25519"
-	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
-	"encoding/hex"
+
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,95 +22,6 @@ import (
 // daily cap in SQLite, then broadcasts once and records durable state.
 func (s *Service) ExecuteNativeReview(ctx context.Context, walletID, reviewID, actor string) (LedgerEntry, error) {
 	return s.executePreparedReview(ctx, walletID, reviewID, "", firstStr(actor, "owner"))
-}
-
-// SignOwnershipProof signs ONLY the strictly domain-separated Fased Cloud tier-claim message
-// ("fased-ownership-v1\naction:claim_tier\n...") using the wallet's sealed Ed25519 key inside
-// fased-signer. Arbitrary messages and Solana transaction wire formats are never accepted.
-func (s *Service) SignOwnershipProof(ctx context.Context, walletID, tier, nonce, issuer string) (OwnershipProof, error) {
-	cleanTier := strings.ToLower(strings.TrimSpace(tier))
-	if cleanTier != "wensat_staker" && cleanTier != "pro" {
-		return OwnershipProof{}, fmt.Errorf("%w: ownership proof tier must be wensat_staker or pro", ErrPolicyDenied)
-	}
-	cleanIssuer := strings.ToLower(strings.TrimSpace(issuer))
-	if cleanIssuer == "" {
-		cleanIssuer = "api.fased.ai"
-	}
-	if len(cleanIssuer) > 128 || strings.ContainsAny(cleanIssuer, " \t\r\n/\\") {
-		return OwnershipProof{}, fmt.Errorf("%w: invalid ownership proof issuer", ErrPolicyDenied)
-	}
-	cleanNonce := strings.TrimSpace(nonce)
-	if cleanNonce == "" {
-		var rnd [16]byte
-		if _, err := rand.Read(rnd[:]); err != nil {
-			return OwnershipProof{}, err
-		}
-		cleanNonce = hex.EncodeToString(rnd[:])
-	}
-	if len(cleanNonce) < 12 || len(cleanNonce) > 64 {
-		return OwnershipProof{}, fmt.Errorf("%w: ownership proof nonce must be 12..64 safe chars", ErrPolicyDenied)
-	}
-	for _, r := range cleanNonce {
-		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_') {
-			return OwnershipProof{}, fmt.Errorf("%w: ownership proof nonce contains invalid characters", ErrPolicyDenied)
-		}
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.db == nil {
-		return OwnershipProof{}, errors.New("custody store closed")
-	}
-	w, err := s.getWalletLocked(ctx, walletID)
-	if err != nil {
-		return OwnershipProof{}, err
-	}
-	if w.Custody != CustodyNativeSigner || w.Role == RoleWatch {
-		return OwnershipProof{}, fmt.Errorf("%w: ownership proof requires a native signer wallet", ErrRoleDenied)
-	}
-	if w.Policy.Archived {
-		return OwnershipProof{}, fmt.Errorf("%w: wallet is archived", ErrPolicyDenied)
-	}
-	if w.Policy.Frozen {
-		return OwnershipProof{}, fmt.Errorf("%w: wallet is frozen", ErrPolicyDenied)
-	}
-	if gFrozen, gReason := s.isGlobalFrozenLocked(ctx); gFrozen {
-		return OwnershipProof{}, fmt.Errorf("%w: global emergency freeze active: %s", ErrPolicyDenied, firstStr(gReason, "owner freeze"))
-	}
-
-	var kn, kc []byte
-	if err := s.db.QueryRowContext(ctx, `SELECT key_nonce, key_ciphertext FROM wallet_keys WHERE wallet_id = ?`, w.ID).Scan(&kn, &kc); err != nil {
-		return OwnershipProof{}, err
-	}
-	seed, oErr := s.openBytes("custody-key:"+w.ID+":"+w.PublicKey, kn, kc)
-	if oErr != nil {
-		return OwnershipProof{}, oErr
-	}
-	nowUnix := s.now().UTC().Unix()
-	canonical := fmt.Sprintf(
-		"fased-ownership-v1\naction:claim_tier\ntier:%s\nwallet:%s\nnonce:%s\nissuedAt:%d\nissuer:%s",
-		cleanTier,
-		w.PublicKey,
-		cleanNonce,
-		nowUnix,
-		cleanIssuer,
-	)
-	priv := ed25519.NewKeyFromSeed(seed)
-	clear(seed)
-	sig := ed25519.Sign(priv, []byte(canonical))
-	clear(priv)
-
-	_ = s.appendAuditLocked(ctx, w.ID, "wallet.ownership_proof", "owner", fmt.Sprintf("Signed domain-separated ownership proof for %s (%s)", cleanTier, cleanIssuer), w.Policy.PolicyHash)
-	return OwnershipProof{
-		WalletID:     w.ID,
-		WalletPubkey: w.PublicKey,
-		Tier:         cleanTier,
-		Nonce:        cleanNonce,
-		IssuedAt:     nowUnix,
-		Issuer:       cleanIssuer,
-		Message:      canonical,
-		SignatureHex: hex.EncodeToString(sig),
-	}, nil
 }
 
 // SubmitHardwareSignedReview verifies a hardware/Wallet-Standard signed transaction matches
@@ -132,14 +42,12 @@ func (rev WalletReview) matchesWallet(w WalletPublic) bool {
 		rev.ConnectionsHash == ComputeConnectionsHash(w.Connections)
 }
 
-func (s *Service) recheckReviewAndWalletLocked(ctx context.Context, walletID, reviewID, policyHash, connectionsHash string, allowGlobalFreeze bool) (int64, error) {
+func (s *Service) recheckReviewAndWalletLocked(ctx context.Context, walletID, reviewID, policyHash, connectionsHash string) (int64, error) {
 	if s.closed || s.db == nil {
 		return 0, errors.New("custody store closed")
 	}
-	if !allowGlobalFreeze {
-		if frozen, reason := s.isGlobalFrozenLocked(ctx); frozen {
-			return 0, fmt.Errorf("%w: global emergency freeze active: %s", ErrPolicyDenied, firstStr(reason, "owner freeze"))
-		}
+	if frozen, reason := s.isGlobalFrozenLocked(ctx); frozen {
+		return 0, fmt.Errorf("%w: global emergency freeze active: %s", ErrPolicyDenied, firstStr(reason, "owner freeze"))
 	}
 	if s.hasUnresolvedBroadcastLocked(ctx, walletID) {
 		return 0, ErrAmbiguousState
@@ -153,7 +61,7 @@ func (s *Service) recheckReviewAndWalletLocked(ctx context.Context, walletID, re
 		return 0, fmt.Errorf("review %s is %s, not prepared", reviewID, curRev.Status)
 	}
 	nowSec := s.now().UTC().Unix()
-	if curRev.ExpiresAt > 0 && nowSec > curRev.ExpiresAt {
+	if curRev.ExpiresAt <= nowSec {
 		return 0, fmt.Errorf("%w: review expired; re-prepare a fresh transaction", ErrPolicyDenied)
 	}
 	curW, wErr := s.getWalletLocked(ctx, walletID)
@@ -210,17 +118,19 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 		s.mu.Unlock()
 		return LedgerEntry{}, err
 	}
+	if isSolanaDeFiOp(review.Operation) {
+		s.mu.Unlock()
+		return LedgerEntry{}, fmt.Errorf("%w: unsupported operation %q", ErrPolicyDenied, review.Operation)
+	}
 	if lcErr := s.checkWalletLifecycleExecutionLocked(ctx, w, review.Operation, review.Destination); lcErr != nil {
 		s.mu.Unlock()
 		return LedgerEntry{}, lcErr
 	}
-	panicToVaultOK := false
-	if review.PanicEvacuate && !review.IsBotOrAuto && w.Role != RoleVault && (review.Operation == "solana.nativeTransfer" || review.Operation == "solana.splTransferChecked") {
-		if _, isVault := s.isOwnedWalletAddressLocked(ctx, review.Destination); isVault {
-			panicToVaultOK = true
-		}
+	if review.PanicEvacuate {
+		s.mu.Unlock()
+		return LedgerEntry{}, ErrPolicyDenied
 	}
-	if gFrozen, gReason := s.isGlobalFrozenLocked(ctx); gFrozen && !panicToVaultOK {
+	if gFrozen, gReason := s.isGlobalFrozenLocked(ctx); gFrozen {
 		s.mu.Unlock()
 		return LedgerEntry{}, fmt.Errorf("%w: global emergency freeze active: %s", ErrPolicyDenied, firstStr(gReason, "owner freeze"))
 	}
@@ -244,6 +154,24 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 	if !review.matchesWallet(w) {
 		s.mu.Unlock()
 		return LedgerEntry{}, fmt.Errorf("%w: wallet network, policy or permissions changed, prepare a new review", ErrPolicyConflict)
+	}
+	// A receiving wallet may switch its pinned network after review.
+	switch review.Operation {
+	case "solana.nativeTransfer", "solana.splTransferChecked", "solana.batchNativeTransfer":
+		recipients := review.FundingRecipients
+		if review.Operation != "solana.batchNativeTransfer" {
+			recipients = []string{review.Destination}
+		}
+		if len(recipients) == 0 {
+			s.mu.Unlock()
+			return LedgerEntry{}, ErrPolicyConflict
+		}
+		for _, to := range recipients {
+			if _, _, _, err := s.transferDestinationLocked(ctx, w, to); err != nil {
+				s.mu.Unlock()
+				return LedgerEntry{}, err
+			}
+		}
 	}
 	if !review.SimulationOK {
 		s.mu.Unlock()
@@ -279,7 +207,7 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 			}
 			s.mu.Lock()
 			var reErr error
-			nowSec, reErr = s.recheckReviewAndWalletLocked(ctx, w.ID, review.ID, review.PolicyHash, review.ConnectionsHash, panicToVaultOK)
+			nowSec, reErr = s.recheckReviewAndWalletLocked(ctx, w.ID, review.ID, review.PolicyHash, review.ConnectionsHash)
 			if reErr != nil {
 				s.mu.Unlock()
 				return LedgerEntry{}, reErr
@@ -310,7 +238,7 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 			freshBH, freshLVH, bhErr := s.fetchBlockhashOrFixture(ctx, w.ID, rpcRefresh.PrimaryURL, rpcRefresh.FallbackURL)
 			s.mu.Lock()
 			var reErr error
-			nowSec, reErr = s.recheckReviewAndWalletLocked(ctx, w.ID, review.ID, review.PolicyHash, review.ConnectionsHash, panicToVaultOK)
+			nowSec, reErr = s.recheckReviewAndWalletLocked(ctx, w.ID, review.ID, review.PolicyHash, review.ConnectionsHash)
 			if reErr != nil {
 				s.mu.Unlock()
 				return LedgerEntry{}, reErr
@@ -347,7 +275,7 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 		}
 		s.mu.Lock()
 		var reErr error
-		nowSec, reErr = s.recheckReviewAndWalletLocked(ctx, w.ID, review.ID, review.PolicyHash, review.ConnectionsHash, panicToVaultOK)
+		nowSec, reErr = s.recheckReviewAndWalletLocked(ctx, w.ID, review.ID, review.PolicyHash, review.ConnectionsHash)
 		if reErr != nil {
 			s.mu.Unlock()
 			return LedgerEntry{}, reErr
@@ -473,7 +401,7 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 		}
 	}
 	ownerCapOverrideOK := w.Policy.AllowOwnerCapOverride && !review.IsBotOrAuto && isOwnerInteractiveActor(review.Operation, actor)
-	if review.Operation != "solana.closeTokenAccount" && review.Operation != "solana.batchCloseTokenAccount" && review.Operation != "solana.burnAndCloseTokenAccount" && !panicToVaultOK && !ownerCapOverrideOK && (spent > math.MaxUint64-reserved || spent+reserved > math.MaxUint64-debitRaw || effectiveDailySOLCap == 0 || spent+reserved+debitRaw > effectiveDailySOLCap) {
+	if review.Operation != "solana.closeTokenAccount" && review.Operation != "solana.batchCloseTokenAccount" && review.Operation != "solana.burnAndCloseTokenAccount" && !ownerCapOverrideOK && (spent > math.MaxUint64-reserved || spent+reserved > math.MaxUint64-debitRaw || effectiveDailySOLCap == 0 || spent+reserved+debitRaw > effectiveDailySOLCap) {
 		_ = tx.Rollback()
 		s.mu.Unlock()
 		return LedgerEntry{}, fmt.Errorf("%w: daily cap exhausted during atomic reservation", ErrPolicyDenied)
@@ -504,7 +432,7 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 	splMint, splDebitRaw := reviewSPLDebit(review)
 	if splMint != "" && splDebitRaw > 0 {
 		tc, ok := findTokenCap(w.Policy.TokenCaps, splMint)
-		openSwapOK := (review.Operation == "jupiter.swap" || review.Operation == "jupiter.triggerV1" || review.Operation == "jupiter.recurringV1" || isSolanaDeFiOutgoingOp(review.Operation) || (!review.IsBotOrAuto && review.Operation == "solana.splTransferChecked")) && (panicToVaultOK || w.Policy.AllowAnySwapToken)
+		openSwapOK := (review.Operation == "jupiter.swap" || review.Operation == "jupiter.triggerV1" || review.Operation == "jupiter.recurringV1" || (!review.IsBotOrAuto && review.Operation == "solana.splTransferChecked")) && (w.Policy.AllowAnySwapToken)
 		sweepTokenOK := false
 		if review.Operation == "solana.splTransferChecked" && w.Policy.Sweep != nil && w.Policy.Sweep.Enabled && w.Policy.Sweep.SweepTokens && strings.TrimSpace(w.Policy.Sweep.Destination) != "" {
 			if sd, _, _, sErr := s.resolveDestinationAddressLocked(ctx, w.Policy.Sweep.Destination); sErr == nil && sd == review.Destination {
@@ -530,7 +458,7 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 			s.mu.Unlock()
 			return LedgerEntry{}, err
 		}
-		if ok && tc.MaxDailyRaw > 0 && !sweepTokenOK && !panicToVaultOK {
+		if ok && tc.MaxDailyRaw > 0 && !sweepTokenOK {
 			if splSpent > math.MaxUint64-splReserved || splSpent+splReserved > math.MaxUint64-splDebitRaw || splSpent+splReserved+splDebitRaw > tc.MaxDailyRaw {
 				_ = tx.Rollback()
 				s.mu.Unlock()
@@ -545,7 +473,7 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 	}
 	var usdReservedMicro uint64
 	hasUSDCap := w.Policy.MaxDailyUSD > 0 || w.Policy.MaxWeeklyUSD > 0 || w.Policy.DailyLossCapUSD > 0
-	if !panicToVaultOK && hasUSDCap {
+	if hasUSDCap {
 		if review.EstimatedUSD <= 0 && !internalOwnSPL && isOutgoingValueOp(review.Operation) && review.AmountRaw > 0 {
 			_ = tx.Rollback()
 			s.mu.Unlock()

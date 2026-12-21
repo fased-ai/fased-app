@@ -10,7 +10,6 @@ import {
   LockKeyhole,
   Pencil,
   Plus,
-  ShieldAlert,
   Trash2,
   Zap,
 } from "../../icons";
@@ -35,7 +34,7 @@ import {
   walletStatusBadge,
 } from "./wallet-helpers";
 
-export type BatchModalTab = "disperse" | "consolidate" | "rent" | "evacuate";
+export type BatchModalTab = "disperse" | "consolidate" | "rent";
 
 const NATIVE_SOL_MINT = "So11111111111111111111111111111111111111112";
 
@@ -356,7 +355,7 @@ export function WalletClusterDetailPanel({
                   ? formatUsdValue(stats.totalUsd)
                   : `${formatReadableAmount(String(stats.totalSol))} SOL`
               }
-              centerSub={t("Swarm")}
+              centerSub={t("Cluster")}
               size={96}
             />
           )}
@@ -391,15 +390,6 @@ export function WalletClusterDetailPanel({
             >
               <Trash2 size={13} aria-hidden="true" />
               <span>{t("Reclaim Rent")}</span>
-            </button>
-            <button
-              type="button"
-              className="wt-btn-soft"
-              disabled={busy}
-              onClick={() => onOpenBatchTab("evacuate")}
-            >
-              <ShieldAlert size={13} aria-hidden="true" />
-              <span>{t("Evacuate")}</span>
             </button>
           </div>
         </div>

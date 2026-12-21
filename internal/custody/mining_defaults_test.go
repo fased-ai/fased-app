@@ -486,8 +486,13 @@ func TestWalletRoleDefaults(t *testing.T) {
 			}
 			for _, op := range []string{"solana.nativeTransfer", "solana.splTransferChecked", "jupiter.swap", "jupiter.triggerV1", DeFiOpWithdraw} {
 				_, err := s.PrepareReview(ctx, PrepareReviewRequest{WalletID: w.ID, Operation: op, IsBotOrAuto: true, AllowBridgeDeposit: true, AmountRaw: 1, Destination: w.PublicKey})
-				if !errors.Is(err, ErrRoleDenied) {
-					t.Fatalf("%s expected mining authority denial, got %v", op, err)
+				want := ErrRoleDenied
+				// Retired operations fail the global operation allowlist before role evaluation.
+				if op == DeFiOpWithdraw {
+					want = ErrPolicyDenied
+				}
+				if !errors.Is(err, want) {
+					t.Fatalf("%s expected %v, got %v", op, want, err)
 				}
 			}
 		})

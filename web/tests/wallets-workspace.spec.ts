@@ -13,36 +13,7 @@ import {
   url,
 } from "./helpers/core-fixture.ts";
 
-installCoreFixture();
-
-const B58_ALPHABET =
-  "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-
-function decodeBase58To32(addr: string): Buffer {
-  const bytes = [0];
-  for (const ch of addr) {
-    const val = B58_ALPHABET.indexOf(ch);
-    if (val < 0) throw new Error(`Invalid base58 char: ${ch}`);
-    let carry = val;
-    for (let i = 0; i < bytes.length; i++) {
-      carry += bytes[i] * 58;
-      bytes[i] = carry & 0xff;
-      carry >>= 8;
-    }
-    while (carry > 0) {
-      bytes.push(carry & 0xff);
-      carry >>= 8;
-    }
-  }
-  for (const ch of addr) {
-    if (ch === "1") bytes.push(0);
-    else break;
-  }
-  const out = Buffer.alloc(32);
-  const raw = Buffer.from(bytes.reverse());
-  raw.copy(out, Math.max(0, 32 - raw.length));
-  return out;
-}
+installCoreFixture(false);
 
 function buildMintBase64(decimals: number): string {
   const buf = Buffer.alloc(82);
@@ -53,48 +24,8 @@ function buildMintBase64(decimals: number): string {
   return buf.toString("base64");
 }
 
-function buildTokenAccountBase64(mint: string, owner: string): string {
-  const buf = Buffer.alloc(165);
-  decodeBase58To32(mint).copy(buf, 0);
-  decodeBase58To32(owner).copy(buf, 32);
-  buf.writeUInt8(1, 108); // state = Initialized
-  return buf.toString("base64");
-}
-
-const OSINT_USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
-const OSINT_WHALE_ADDR = "7SZLdV14N5dru4A5YkVzx6szpfScfgMZT99T6G7ydFzp";
-const OSINT_BINANCE_ADDR = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9";
-const OSINT_RAYDIUM_ADDR = "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8";
-const OSINT_TRADER_ADDR = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin";
-const OSINT_BURN_ADDR = "1nc1nerator11111111111111111111111111111111";
-
-const OSINT_TOKEN_ACCOUNTS: {
-  address: string;
-  owner: string;
-  uiAmount: number;
-}[] = [
-  {
-    address: "TokenAcctRayLP111111111111111111111111111111",
-    owner: OSINT_RAYDIUM_ADDR,
-    uiAmount: 184_000_000,
-  },
-  {
-    address: "TokenAcctWhale111111111111111111111111111111",
-    owner: OSINT_WHALE_ADDR,
-    uiAmount: 68_000_000,
-  },
-  {
-    address: "TokenAcctTrader11111111111111111111111111111",
-    owner: OSINT_TRADER_ADDR,
-    uiAmount: 54_000_000,
-  },
-  {
-    address: "TokenAcctBurn1111111111111111111111111111111",
-    owner: OSINT_BURN_ADDR,
-    uiAmount: 41_000_000,
-  },
-];
-
+const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+const WATCH_ADDRESS = "7SZLdV14N5dru4A5YkVzx6szpfScfgMZT99T6G7ydFzp";
 async function startSolanaRpcStub(): Promise<{
   baseUrl: string;
   hostPort: string;
@@ -129,12 +60,12 @@ async function startSolanaRpcStub(): Promise<{
         case "getBalance":
           result = {
             context: { slot: 380000000 },
-            value: rpc.params?.[0] === OSINT_WHALE_ADDR ? 2_500_000_000 : 0,
+            value: rpc.params?.[0] === WATCH_ADDRESS ? 2_500_000_000 : 0,
           };
           break;
         case "getAccountInfo":
           result =
-            rpc.params?.[0] === OSINT_USDC_MINT
+            rpc.params?.[0] === USDC_MINT
               ? {
                   context: { slot: 380000000 },
                   value: {
@@ -147,52 +78,13 @@ async function startSolanaRpcStub(): Promise<{
                 }
               : { context: { slot: 380000000 }, value: null };
           break;
-        case "getTokenSupply":
-          result = {
-            context: { slot: 380000000 },
-            value: {
-              amount: "1000000000000000",
-              decimals: 6,
-              uiAmount: 1_000_000_000,
-              uiAmountString: "1000000000",
-            },
-          };
-          break;
-        case "getTokenLargestAccounts":
-          result = {
-            context: { slot: 380000000 },
-            value: OSINT_TOKEN_ACCOUNTS.map((ta) => ({
-              address: ta.address,
-              amount: String(ta.uiAmount * 1_000_000),
-              decimals: 6,
-              uiAmount: ta.uiAmount,
-              uiAmountString: String(ta.uiAmount),
-            })),
-          };
-          break;
         case "getMultipleAccounts": {
           const pubkeys = Array.isArray(rpc.params?.[0])
             ? (rpc.params[0] as string[])
             : [];
-          const tokenOwnerByTA = new Map(
-            OSINT_TOKEN_ACCOUNTS.map((ta) => [ta.address, ta.owner]),
-          );
           result = {
             context: { slot: 380000000 },
-            value: pubkeys.map((pk) => {
-              const owner = tokenOwnerByTA.get(pk);
-              if (owner) {
-                return {
-                  lamports: 2_039_280,
-                  owner: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
-                  data: [
-                    buildTokenAccountBase64(OSINT_USDC_MINT, owner),
-                    "base64",
-                  ],
-                  executable: false,
-                  rentEpoch: 0,
-                };
-              }
+            value: pubkeys.map(() => {
               return {
                 lamports: 2_500_000_000,
                 owner: "11111111111111111111111111111111",
@@ -220,65 +112,8 @@ async function startSolanaRpcStub(): Promise<{
           result = [];
           break;
         case "getSignaturesForAddress":
-          result =
-            rpc.params?.[0] === OSINT_WHALE_ADDR
-              ? [
-                  {
-                    signature: "5FundSig1111111111111111111111111111111111111",
-                    blockTime: 1733500000,
-                    err: null,
-                  },
-                  {
-                    signature: "5OutSig1111111111111111111111111111111111111",
-                    blockTime: 1733503600,
-                    err: null,
-                  },
-                ]
-              : [];
+          result = [];
           break;
-        case "getTransaction": {
-          const sig = String(rpc.params?.[0] || "");
-          if (sig.startsWith("5FundSig")) {
-            result = {
-              blockTime: 1733500000,
-              meta: {
-                fee: 5000,
-                preBalances: [100_000_000_000, 0],
-                postBalances: [14_999_995_000, 85_000_000_000],
-                err: null,
-              },
-              transaction: {
-                message: {
-                  accountKeys: [
-                    { pubkey: OSINT_BINANCE_ADDR, signer: true },
-                    { pubkey: OSINT_WHALE_ADDR, signer: false },
-                  ],
-                },
-              },
-            };
-          } else if (sig.startsWith("5OutSig")) {
-            result = {
-              blockTime: 1733503600,
-              meta: {
-                fee: 5000,
-                preBalances: [85_000_000_000, 0],
-                postBalances: [73_749_995_000, 11_250_000_000],
-                err: null,
-              },
-              transaction: {
-                message: {
-                  accountKeys: [
-                    { pubkey: OSINT_WHALE_ADDR, signer: true },
-                    { pubkey: OSINT_TRADER_ADDR, signer: false },
-                  ],
-                },
-              },
-            };
-          } else {
-            result = null;
-          }
-          break;
-        }
       }
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id ?? 1, result }));
@@ -301,6 +136,7 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
   page,
 }) => {
   test.setTimeout(90_000);
+  await start();
   const rpcStub = await startSolanaRpcStub();
   try {
     await page.goto(url);
@@ -323,7 +159,8 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     // Top nav highlights the Wallets workspace tab, shows the Portfolio summary pill, and exposes decoupled hubs under More.
     const walletsPill = page.locator(".shell-wallets-pill");
     await expect(walletsPill).toBeVisible();
-    await expect(walletsPill).toContainText("$");
+    // A fresh profile labels the simulated balance as Paper.
+    await expect(walletsPill).toHaveText("Paper $100.0K");
     const navWalletsLink = page.locator(
       '.shell-top-nav > a[href="#wallets/overview"]',
     );
@@ -684,37 +521,10 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await expect(confirmDialog).toBeHidden();
     await expect(controls).toContainText("Default");
 
-    // 5. Local-only gated Export Private Key modal via Hero icon button (requires risk ack + fresh step-up -> blurred Base58 + Solana CLI JSON + 30s auto-wipe).
-    await page
-      .locator(".wt-whero-actions")
-      .getByRole("button", { name: "Export Private Key", exact: true })
-      .click();
-    const exportDialog = page.getByRole("dialog", {
-      name: "Export Private Key · Mining Alpha",
-      exact: true,
-    });
-    await expect(exportDialog).toBeVisible();
-    const revealBtn = exportDialog.getByRole("button", {
-      name: "Reveal Private Key",
-      exact: true,
-    });
-    await expect(revealBtn).toBeDisabled();
-    await exportDialog.getByRole("checkbox").check();
-    await expect(revealBtn).toBeEnabled();
-    await revealBtn.click();
-    await expect(confirmDialog).toBeVisible();
-    await confirmDialog
-      .getByLabel("Owner password", { exact: true })
-      .fill(fixturePassword);
-    await confirmDialog
-      .getByRole("button", { name: "Confirm", exact: true })
-      .click();
-    await expect(confirmDialog).toBeHidden();
-    await expect(exportDialog).toContainText("Phantom / Backpack (Base58)");
-    await expect(exportDialog).toContainText("Auto-clearing in");
-    await exportDialog
-      .getByRole("button", { name: "Clear & Close", exact: true })
-      .click();
+    // No raw private-key export. The encrypted recovery round trip is checked below.
+    await expect(
+      page.getByRole("button", { name: "Export Private Key", exact: true }),
+    ).toHaveCount(0);
 
     // 6. Create a Trading wallet inheriting Default RPC automatically — born ready in 1 click (zero password popup, zero policy clutter).
     await page.getByRole("button", { name: "New", exact: true }).click();
@@ -835,7 +645,7 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       page.getByRole("button", { name: "Refresh activity", exact: true }),
     ).toBeVisible();
 
-    // Switch back to Mining Alpha: check Activity table glyphs & Drain -> Archive -> Restore lifecycle.
+    // This new wallet has no transfers or signing activity in the fixture.
     await page.locator(".wt-wlist").getByText("Mining Alpha").click();
     await expect(
       page.getByRole("heading", {
@@ -844,8 +654,11 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
         exact: true,
       }),
     ).toBeVisible();
+    await page
+      .getByRole("button", { name: "Refresh activity", exact: true })
+      .click();
     await expect(
-      overview.locator(".wt-act-table .wrx-act-ico").first(),
+      overview.getByText("No activity yet", { exact: true }),
     ).toBeVisible();
 
     await ensureControlsVisible();
@@ -902,61 +715,24 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await expect(page.locator(".wt-wlist")).toContainText("EVM Trader");
     await expect(page.locator(".wt-whero-addr-row")).toContainText(/@wallet:/);
 
-    // EVM NEAR Intents 1Click: Receive (Direct | Private Deposit), Send (Private Send toggle), and Bridge (Solana/Zcash/Bitcoin/EVM).
-    await page.getByRole("button", { name: "Receive", exact: true }).click();
-    const evmReceiveDlg = page.getByRole("dialog", { name: /^Receive · / });
-    await expect(evmReceiveDlg).toBeVisible();
-    await expect(
-      evmReceiveDlg.getByRole("tab", {
-        name: "Direct Address",
-        selected: true,
-      }),
-    ).toBeVisible();
-    await evmReceiveDlg.getByRole("tab", { name: /Private Deposit/ }).click();
-    await expect(evmReceiveDlg.getByLabel("Target Network")).toContainText(
-      "Arbitrum",
-    );
-    await expect(evmReceiveDlg.getByLabel("Fund From")).toContainText(
-      "Zcash (ZEC · Zodl / Zashi)",
-    );
-    await evmReceiveDlg
-      .getByRole("button", { name: "Close dialog", exact: true })
-      .click();
-
-    await page.getByRole("button", { name: "Send", exact: true }).click();
-    const evmSendDlg = page.getByRole("dialog", { name: /^Send · / });
-    await expect(evmSendDlg).toBeVisible();
-    await evmSendDlg.getByLabel(/Private Send/i).check();
-    await expect(evmSendDlg.locator(".wt-pal-label")).toContainText(
-      "Private Send",
-    );
-    await expect(evmSendDlg.locator(".wt-pal-label")).not.toContainText("NEAR");
-    await expect(evmSendDlg).toContainText("NEAR Intents");
-    await expect(
-      evmSendDlg.getByRole("button", {
-        name: "Get Private Quote",
-        exact: true,
-      }),
-    ).toBeVisible();
-    await evmSendDlg
-      .getByRole("button", { name: "Close dialog", exact: true })
-      .click();
-
-    await page.getByRole("button", { name: "Bridge", exact: true }).click();
-    const evmBridgeDlg = page.getByRole("dialog", { name: /^Bridge · / });
-    await expect(evmBridgeDlg).toBeVisible();
-    await expect(evmBridgeDlg.getByLabel("Destination Chain")).toContainText(
-      "Solana (SOL)",
-    );
-    await expect(evmBridgeDlg.getByLabel("Destination Chain")).toContainText(
-      "Zcash (ZEC · Zodl)",
-    );
-    await expect(evmBridgeDlg.getByLabel("Destination Chain")).toContainText(
-      "Bitcoin (BTC)",
-    );
-    await evmBridgeDlg
-      .getByRole("button", { name: "Close dialog", exact: true })
-      .click();
+    // EVM identity and receiving remain separate from execution.
+    for (const name of ["Send", "Bridge"]) {
+      await expect(page.getByRole("button", { name, exact: true })).toHaveCount(
+        0,
+      );
+    }
+    const checkDirectReceive = async () => {
+      await page.getByRole("button", { name: "Receive", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: /^Receive · / });
+      await expect(
+        dialog.getByRole("button", { name: "Copy address", exact: true }),
+      ).toBeVisible();
+      await expect(dialog).not.toContainText("Private Deposit");
+      await dialog
+        .getByRole("button", { name: "Close dialog", exact: true })
+        .click();
+    };
+    await checkDirectReceive();
 
     await walletsSubbar.getByRole("tab", { name: /^API Wallets / }).click();
     await expect(page.locator(".wt-venue-panel")).toContainText("API Wallets");
@@ -987,7 +763,9 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await expect(page.getByLabel("RPC & Usage")).toContainText(
       "Per-Engine Solana RPC Quotas",
     );
-    await expect(page.getByLabel("RPC & Usage")).toContainText("Investigate");
+    await expect(page.getByLabel("RPC & Usage")).not.toContainText(
+      "Investigate",
+    );
     await expect(page.getByLabel("RPC & Usage")).not.toContainText(
       "Chart Data Providers",
     );
@@ -1083,178 +861,23 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await page.goto(`${url}/#wallets/solana`);
     await expect(walletsSubbar).toBeVisible();
 
-    // Select Main Trader (Mining Alpha hides Bridge/Swap under strict isolation) and verify separate Bridge, Send & Receive modals.
     await page.locator(".wt-wlist").getByText("Main Trader").click();
-    await page.getByRole("button", { name: "Bridge", exact: true }).click();
-    const bridgeDlg = page.getByRole("dialog", { name: /^Bridge · / });
-    await expect(bridgeDlg).toBeVisible();
-    await expect(bridgeDlg).not.toContainText("Private Send");
-    await expect(bridgeDlg).not.toContainText("Review transfer");
-    await expect(bridgeDlg.getByLabel("Destination Chain")).toContainText(
-      "Zcash (ZEC · Zodl)",
-    );
-    await expect(bridgeDlg.getByLabel("Destination Chain")).toContainText(
-      "Bitcoin (BTC)",
-    );
-    await bridgeDlg.getByLabel("Amount").fill("0.5");
-    await bridgeDlg
-      .getByLabel("Destination 0x Address")
-      .fill("0x1111111111111111111111111111111111111111");
-    await bridgeDlg
-      .getByRole("button", { name: "Get Bridge Quote", exact: true })
-      .click();
-    await expect(bridgeDlg).toContainText("NEAR Intents", { timeout: 15_000 });
-    await expect(bridgeDlg).toContainText("Arbitrum USDC", { timeout: 15_000 });
-    await bridgeDlg
-      .getByRole("button", { name: "Close dialog", exact: true })
-      .click();
-
+    await expect(
+      page.getByRole("button", { name: "Bridge", exact: true }),
+    ).toHaveCount(0);
     await page.getByRole("button", { name: "Send", exact: true }).click();
     const sendDlg = page.getByRole("dialog", { name: /^Send · / });
     await expect(sendDlg).toBeVisible();
     await expect(sendDlg.locator("select.wt-wallet-select")).toBeVisible();
-    await sendDlg.getByLabel(/Private Send/i).check();
-    await expect(sendDlg.locator(".wt-pal-label")).toContainText(
-      "Private Send",
-    );
-    await expect(sendDlg.locator(".wt-pal-label")).not.toContainText("NEAR");
-    await expect(sendDlg).toContainText("NEAR Intents");
-    await expect(sendDlg).not.toContainText("RocketX");
+    await expect(sendDlg).not.toContainText("Private Send");
+    await sendDlg
+      .getByRole("button", { name: "Review transfer", exact: true })
+      .click();
+    await expect(sendDlg.locator("input:required:invalid")).toHaveCount(2);
     await sendDlg
       .getByRole("button", { name: "Close dialog", exact: true })
       .click();
-
-    await page.getByRole("button", { name: "Receive", exact: true }).click();
-    const receiveDlg = page.getByRole("dialog", { name: /^Receive · / });
-    await expect(receiveDlg).toBeVisible();
-    await expect(
-      receiveDlg.getByRole("tab", { name: "Direct Address", selected: true }),
-    ).toBeVisible();
-    await receiveDlg.getByRole("tab", { name: /Private Deposit/ }).click();
-    await expect(receiveDlg.getByLabel("Fund From")).toContainText(
-      "Zcash (ZEC · Zodl / Zashi)",
-    );
-    await expect(
-      receiveDlg.getByRole("button", {
-        name: "Generate Deposit Address",
-        exact: true,
-      }),
-    ).toBeVisible();
-    await receiveDlg
-      .getByRole("button", { name: "Close dialog", exact: true })
-      .click();
-
-    // Watch tab: batch .txt import (Solana + EVM), Check Now & Automate handoff to #tasks.
-    await walletsSubbar.getByRole("tab", { name: /Watch/ }).click();
-    await expect(
-      page.getByRole("tab", { name: "Watchlist", selected: true }),
-    ).toBeVisible();
-    await expect(page.getByLabel("Chain filter")).toContainText("Hyperliquid");
-    await page
-      .getByRole("button", { name: "Batch Import (.txt)", exact: true })
-      .first()
-      .click();
-    const batchWatchDlg = page.getByRole("dialog", {
-      name: "Batch Import Watchlist (.txt)",
-    });
-    await batchWatchDlg
-      .getByLabel("Addresses (one per line)")
-      .fill(
-        "7SZLdV14N5dru4A5YkVzx6szpfScfgMZT99T6G7ydFzp, Whale Sol\n0x1111111111111111111111111111111111111111 # Treasury EVM\nhyperliquid,0x2222222222222222222222222222222222222222,HL Whale",
-      );
-    await batchWatchDlg
-      .getByRole("button", { name: "Import Addresses", exact: true })
-      .click();
-    await expect(batchWatchDlg).toBeHidden();
-    await expect(page.locator(".wt-watch-table-wrap")).toContainText(
-      "Whale Sol",
-    );
-    await expect(page.locator(".wt-watch-table-wrap")).toContainText(
-      "Treasury EVM",
-    );
-    await expect(page.locator(".wt-watch-table-wrap")).toContainText(
-      "HL Whale",
-    );
-    await page
-      .getByLabel("Auto-check cadence", { exact: true })
-      .selectOption("60");
-    await page.getByRole("button", { name: "Check Now", exact: true }).click();
-    await expect(page.locator(".wt-watch-table-wrap")).toContainText("2.5000", {
-      timeout: 15_000,
-    });
-    await expect(page.locator(".wt-watch-table-wrap")).toContainText("USDC");
-    await expect(page.locator(".wt-watch-table-wrap")).toContainText(
-      /perp positions|open:/,
-    );
-    await page
-      .getByRole("button", { name: "Automate", exact: true })
-      .first()
-      .click();
-    const watchTaskDlg = page.getByRole("dialog", { name: "New Task" });
-    await expect(watchTaskDlg).toBeVisible();
-    await expect(watchTaskDlg.getByLabel("Event topic")).toHaveValue(
-      "wallet.watch.activity",
-    );
-    await watchTaskDlg
-      .getByRole("button", { name: "Close dialog", exact: true })
-      .click();
-
-    await page.evaluate(() => {
-      window.location.hash = "#wallets/watch";
-    });
-    await expect(page.locator(".wt-watch-table-wrap")).toBeVisible();
-
-    // Wave 6 OSINT: clicking a watched wallet opens Wallet Sleuth Bubble Flow & Activity,
-    // Token Bubble Map saves tokens & tags to Watchlist cleanly, and Dust filters work live.
-    await page
-      .locator(".wt-watch-table-wrap")
-      .getByRole("button", { name: "Sleuth Whale Sol", exact: true })
-      .click();
-    await expect(page.locator(".wt-osint-root")).toContainText(
-      "Binance Hot Wallet",
-    );
-    await expect(page.locator(".wt-osint-root")).toContainText(
-      "Received 85.0000 SOL",
-    );
-    await expect(
-      page.locator("svg.wt-bubble-svg circle.wt-bubble-disc").first(),
-    ).toBeVisible();
-    await expect(page.locator(".wt-osint-root")).toContainText(
-      "On-Chain Activity",
-    );
-    await expect(page.locator(".wt-osint-root")).not.toContainText("Credits");
-    await expect(page.locator(".wt-osint-root")).not.toContainText("Devnet");
-    await page
-      .getByRole("button", { name: "Hide dust (< 0.05 SOL)", exact: true })
-      .click();
-
-    await page
-      .getByLabel("Address or token mint")
-      .fill("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
-    await page.getByLabel("Scan mode").selectOption("token");
-    await page.getByRole("button", { name: "Inspect", exact: true }).click();
-    await expect(page.locator(".wt-osint-root")).toContainText("Top 10 Held");
-    await expect(page.locator(".wt-osint-root")).toContainText(
-      "Connected Clusters",
-    );
-    await expect(page.locator(".wt-osint-root")).toContainText("Raydium AMM");
-    await expect(
-      page.locator("svg.wt-bubble-svg circle.wt-bubble-disc").first(),
-    ).toBeVisible();
-    await page
-      .getByRole("button", { name: "Watch Token", exact: true })
-      .click();
-    await expect(
-      page.getByRole("button", { name: "Watching", exact: true }),
-    ).toBeVisible();
-    await page
-      .locator(".wt-osint-root")
-      .getByRole("button", { name: "Sleuth", exact: true })
-      .nth(1)
-      .click();
-    await expect(page.locator(".wt-osint-root")).toContainText(
-      "On-Chain Activity",
-    );
+    await checkDirectReceive();
 
     await page.evaluate(() => {
       window.location.hash = "#wallets/solana";
@@ -1276,10 +899,125 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
   }
 });
 
+test("Wallets watch shows provider balances and positions across reload", async ({
+  page,
+}) => {
+  // Start in provider fixture mode before opening the disposable signer store.
+  await start(true);
+  await page.goto(url);
+  const claim = JSON.parse(
+    await readFile(join(dir, "claim-code.json"), "utf8"),
+  );
+  await openOwnerSetup(page, claim.code);
+  await revealControl(page, page.getByLabel("Create owner password"), "");
+  await page.getByLabel("Create owner password").fill(fixturePassword);
+  await page.getByRole("button", { name: "Claim workspace" }).click();
+  await expect(
+    page.getByRole("button", { name: "Sign out", exact: true }),
+  ).toBeVisible();
+
+  await page.goto(url + "/#wallets/solana");
+  const exportStandard = async () => {
+    await page.getByRole("button", { name: "Wallet tools" }).click();
+    await page.getByRole("menuitem", { name: "Export CSV (Standard)" }).click();
+  };
+  const endpoint = "**/wallets/export/tax-csv?*";
+  await page.route(endpoint, (route) =>
+    route.fulfill({
+      json: {
+        filename: "fased-tax-standard-partial.csv",
+        partial: true,
+        csv: "TimestampUTC,Source",
+      },
+    }),
+  );
+  const download = page.waitForEvent("download");
+  await exportStandard();
+  expect((await download).suggestedFilename()).toContain("partial");
+  await expect(page.getByText(/Partial CSV downloaded/).first()).toBeVisible();
+  await page.unroute(endpoint);
+  const retry = page.waitForEvent("download");
+  await exportStandard();
+  expect((await retry).suggestedFilename()).not.toContain("partial");
+  await expect(page.getByText("Tax CSV downloaded").first()).toBeVisible();
+
+  await page.goto(url + "/#wallets/accounts");
+
+  const walletsSubbar = page.locator(".wt-wallets-subbar");
+  // Watch tab: batch .txt import (Solana + EVM), Check Now & Automate handoff to #tasks.
+  await walletsSubbar.getByRole("tab", { name: /Watch/ }).click();
+  await expect(
+    walletsSubbar.getByRole("tab", { name: /^Watch 0$/, selected: true }),
+  ).toBeVisible();
+  await expect(page.getByLabel("Chain filter")).toContainText("Hyperliquid");
+  await page
+    .getByRole("button", { name: "Batch Import (.txt)", exact: true })
+    .first()
+    .click();
+  const batchWatchDlg = page.getByRole("dialog", {
+    name: "Batch Import Watchlist (.txt)",
+  });
+  await batchWatchDlg
+    .getByLabel("Addresses (one per line)")
+    .fill(
+      "7SZLdV14N5dru4A5YkVzx6szpfScfgMZT99T6G7ydFzp, Whale Sol\n0x1111111111111111111111111111111111111111 # Treasury EVM\nhyperliquid,0x2222222222222222222222222222222222222222,HL Whale",
+    );
+  await batchWatchDlg
+    .getByRole("button", { name: "Import Addresses", exact: true })
+    .click();
+  await expect(batchWatchDlg).toBeHidden();
+
+  const row = page.getByRole("row", { name: /HL Whale/ });
+  const sol = page.getByRole("row", { name: /Whale Sol/ });
+  await expect(sol).toBeVisible();
+  await expect(page.getByRole("row", { name: /Treasury EVM/ })).toBeVisible();
+  await expect(row).toBeVisible();
+  await page
+    .getByLabel("Auto-check cadence", { exact: true })
+    .selectOption("60");
+  const [check] = await Promise.all([
+    page.waitForResponse(
+      (r) =>
+        r.url().endsWith("/api/v1/wallets/watch/check") &&
+        r.request().method() === "POST",
+    ),
+    page.getByRole("button", { name: "Check Now", exact: true }).click(),
+  ]);
+  expect(check.ok()).toBeTruthy();
+  expect(await check.json()).toMatchObject({ checked: 3 });
+  await expect(sol).toContainText("2.5000");
+  await expect(row).toContainText("12500.00 USDC");
+  await expect(row).toContainText("1 open position: BTC +0.50");
+  await page.reload();
+  await expect(row).toContainText("12500.00 USDC");
+  await expect(row).toContainText("1 open position: BTC +0.50");
+  await page
+    .getByRole("button", { name: "Automate", exact: true })
+    .first()
+    .click();
+  const watchTaskDlg = page.getByRole("dialog", { name: "New Task" });
+  await expect(watchTaskDlg).toBeVisible();
+  await expect(watchTaskDlg.getByLabel("Event topic")).toHaveValue(
+    "wallet.watch.activity",
+  );
+  await watchTaskDlg
+    .getByRole("button", { name: "Close dialog", exact: true })
+    .click();
+
+  await page.evaluate(() => {
+    window.location.hash = "#wallets/watch";
+  });
+  await expect(page.locator(".wt-watch-table-wrap")).toBeVisible();
+
+  await expect(page.getByRole("button", { name: /Sleuth/ })).toHaveCount(0);
+  await expect(page.getByLabel("Address or token mint")).toHaveCount(0);
+});
+
 test("M3.3 isolated daemon posture & HD SLIP-0010 cluster derive, backup, and import UI flow", async ({
   page,
 }) => {
   test.setTimeout(60_000);
+  await start();
   const rpcStub = await startSolanaRpcStub();
   try {
     await page.goto(url);
@@ -1531,6 +1269,7 @@ test("PR 5H.2 Lighter API wallet onboarding, L1 lookup, key registration, rotati
   isMobile,
 }) => {
   test.setTimeout(60_000);
+  await start();
   const consoleErrors: string[] = [];
   page.on("pageerror", (err) => consoleErrors.push(err.message));
   page.on("console", (msg) => {
@@ -1544,6 +1283,35 @@ test("PR 5H.2 Lighter API wallet onboarding, L1 lookup, key registration, rotati
 
   let registeredOnMock = false;
   let lastCreatedAccount: Record<string, unknown> | null = null;
+  // Keep the real signer and step-up flow. Only the balance read would
+  // otherwise call the public Ethereum RPC during Lighter onboarding.
+  await page.route("**/api/v1/evm/wallets/*/balance*", async (route) => {
+    const req = route.request();
+    if (req.method() !== "GET") return route.continue();
+    const target = new URL(req.url());
+    const walletId = decodeURIComponent(target.pathname.split("/").at(-2)!);
+    const list = await route.fetch({
+      url: target.origin + "/api/v1/evm/wallets",
+    });
+    const { wallets } = (await list.json()) as {
+      wallets: import("../src/evm-wallets").EVMWallet[];
+    };
+    const wallet = wallets.find((w) => w.id === walletId);
+    if (!wallet) throw new Error("Expected the registered L1 wallet");
+    await route.fulfill({
+      json: {
+        walletId,
+        address: wallet.address,
+        chainId: wallet.rpc.chainId,
+        networkName: wallet.rpc.networkName,
+        balanceWei: "0",
+        balanceEth: "0",
+        tokens: [],
+        latencyMs: 1,
+        fetchedAt: Math.floor(Date.now() / 1000),
+      },
+    });
+  });
   await page.route(
     "**/api/v1/wallets/venues/lighter/lookup*",
     async (route) => {

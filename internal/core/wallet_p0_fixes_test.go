@@ -4,10 +4,10 @@ import (
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/custody"
-	"github.com/fased-ai/fased-app/internal/onchain"
+	walletsvc "github.com/fased-ai/fased-app/internal/wallets"
 )
 
-func TestWalletP0PanicEvacuateBatchDisperseBridgeAndDeFiMints(t *testing.T) {
+func TestWalletP0BatchDisperseAndHyperliquidBridge(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
 	s.providerFixture = true
@@ -43,7 +43,7 @@ func TestWalletP0PanicEvacuateBatchDisperseBridgeAndDeFiMints(t *testing.T) {
 	}
 
 	// 1. Batch Disperse across multiple owned wallets succeeds atomically in 1 batch tx without manual Destinations allowlist.
-	disp, err := s.RunBatchDisperse(t.Context(), BatchDisperseRequest{
+	disp, err := s.funds.RunBatchDisperse(t.Context(), walletsvc.BatchDisperseRequest{
 		SourceWalletID:  hot1.ID,
 		TargetWalletIDs: []string{hot2.ID, vault.ID},
 		Mode:            "equal",
@@ -58,7 +58,7 @@ func TestWalletP0PanicEvacuateBatchDisperseBridgeAndDeFiMints(t *testing.T) {
 	}
 
 	// 2. Bridge deposit prepare succeeds for dynamic solver deposit address without pre-allowlisting Destinations or USDC TokenCaps.
-	bridgeRev, err := s.PrepareHyperliquidBridgeDeposit(t.Context(), HyperliquidBridgePrepareRequest{
+	req := walletsvc.HyperliquidBridgePrepareRequest{
 		SourceWalletID:     hot1.ID,
 		SourceAsset:        "USDC",
 		AmountHuman:        "25",
@@ -66,34 +66,14 @@ func TestWalletP0PanicEvacuateBatchDisperseBridgeAndDeFiMints(t *testing.T) {
 		DestinationAddress: "0x2222222222222222222222222222222222222222",
 		DepositAddress:     "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
 		Provider:           "lifi",
-	})
+	}
+	if _, err := s.funds.PrepareHyperliquidBridgeDeposit(t.Context(), req); err == nil {
+		t.Fatal("fixture authorized a provider rejected by the quote route")
+	}
+	req.Provider = "relay"
+	bridgeRev, err := s.funds.PrepareHyperliquidBridgeDeposit(t.Context(), req)
 	if err != nil || !bridgeRev.SimulationOK {
 		t.Fatalf("PrepareHyperliquidBridgeDeposit failed: rev=%+v err=%v", bridgeRev, err)
 	}
 
-	// 3. Live Panic Evacuate (DryRun: false) actually evacuates hot wallets (SPL + SOL) BEFORE engaging GlobalFreeze!
-	evac, err := s.RunPanicEvacuate(t.Context(), PanicEvacuateRequest{
-		DestinationVault: vault.Handle,
-		DryRun:           false,
-		Reason:           "live-panic-test",
-	})
-	if err != nil {
-		t.Fatalf("RunPanicEvacuate failed: %v", err)
-	}
-	if !evac.GlobalKillActive || evac.EvacuatedWallets != 2 {
-		t.Fatalf("expected 2 hot wallets evacuated AND global kill engaged after, got %+v", evac)
-	}
-	for _, wRes := range evac.Wallets {
-		if wRes.Status != "executed" || wRes.TxSignature == "" {
-			t.Fatalf("expected executed evacuation for %s, got %+v", wRes.WalletName, wRes)
-		}
-	}
-
-	// 4. DeFi curated pools must never duplicate onchain.SOL as TokenAMint for WENSAT/SOL or FCOD/SOL.
-	pools := curatedSolanaDeFiPools()
-	for _, p := range pools {
-		if (p.ID == "meteora-wensat-sol" || p.ID == "meteora-fcode-sol") && p.TokenAMint == onchain.SOL {
-			t.Fatalf("pool %s still uses placeholder SOL mint as TokenAMint", p.ID)
-		}
-	}
 }

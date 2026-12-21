@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/fased-ai/fased-app/internal/accounting"
 )
 
 const (
@@ -439,7 +441,19 @@ func classifyClosedOutcome(pnlUSD float64) string {
 	return OutcomeClosedFlat
 }
 
+// Preserve generated IDs for older files without scope columns.
+func csvScope(idx map[string]int, row []string) string {
+	mode := strings.ToLower(colVal(idx, row, "mode"))
+	network := strings.ToLower(colVal(idx, row, "network", "cluster"))
+	account := colVal(idx, row, "account_id", "accountid", "account", "wallet_id", "walletid")
+	if mode == "" && network == "" && account == "" {
+		return ""
+	}
+	return fmt.Sprintf("|%q|%q|%q", mode, network, account)
+}
+
 type csvRawFill struct {
+	scope       string
 	idx         int
 	venue       string
 	symbol      string
@@ -481,7 +495,7 @@ func parseCSVBatch(idx map[string]int, rows [][]string, defaultVenue, defaultSet
 	// If CSV already has explicit exit prices, outcomes, or closed_at columns, treat as lossless closed-trade rows.
 	isLosslessTable := hasAnyKey(idx, "exit_price", "exit", "avg_exit", "outcome", "closed_at", "closedat")
 	if !isLosslessTable && hasAnyKey(idx, "dir", "direction", "action", "side") {
-		// Group rows per (venue, symbol) and check if any symbol contains matching open + close fills.
+		// Group rows by account, network, mode, venue and symbol and check if any symbol contains matching open + close fills.
 		fills := make([]csvRawFill, 0, len(rows))
 		byKey := map[string][]int{}
 		for i, row := range rows {
@@ -501,7 +515,7 @@ func parseCSVBatch(idx map[string]int, rows [][]string, defaultVenue, defaultSet
 			if setup == "" {
 				setup = defaultSetup
 			}
-			f := csvRawFill{
+			f := csvRawFill{scope: csvScope(idx, row),
 				idx:         i,
 				venue:       venue,
 				symbol:      sym,
@@ -518,7 +532,7 @@ func parseCSVBatch(idx map[string]int, rows [][]string, defaultVenue, defaultSet
 				notes:       colVal(idx, row, "notes", "note", "comment", "reason"),
 				row:         row,
 			}
-			key := venue + "|" + sym
+			key := venue + "|" + sym + f.scope
 			byKey[key] = append(byKey[key], len(fills))
 			fills = append(fills, f)
 		}
@@ -598,55 +612,37 @@ func parseCSVBatch(idx map[string]int, rows [][]string, defaultVenue, defaultSet
 }
 
 func matchCSVFillsFIFO(fills []csvRawFill, nowMs int64) []JournalEntry {
-	type openLot struct {
-		side   string // "BUY" or "SELL"
-		qty    float64
-		px     float64
-		feeUSD float64
-		tsMs   int64
-		setup  string
-		tags   []string
-		notes  string
+	// Long and short imports can coexist. Accounting tracks quantities and
+	// fees while Desk retains annotations alongside the outstanding lots.
+	type inventory struct {
+		lots  accounting.Lots
+		notes []csvRawFill
 	}
-	var longLots, shortLots []openLot
+	var longLots, shortLots inventory
 	out := make([]JournalEntry, 0, len(fills)/2)
-
-	consumeLots := func(lots *[]openLot, side string, closeFill csvRawFill) {
-		rem := closeFill.qty
-		var matchedQty, entryNotional, openFee float64
-		var openTs int64
-		setup := closeFill.setup
-		tags := closeFill.tags
-		notes := closeFill.notes
-		for rem > 1e-12 && len(*lots) > 0 {
-			lot := &(*lots)[0]
-			take := math.Min(rem, lot.qty)
-			frac := 1.0
-			if lot.qty > 0 {
-				frac = take / lot.qty
-			}
-			matchedQty += take
-			entryNotional += take * lot.px
-			openFee += lot.feeUSD * frac
-			if openTs == 0 || (lot.tsMs > 0 && lot.tsMs < openTs) {
-				openTs = lot.tsMs
-			}
+	add := func(b *inventory, f csvRawFill) {
+		n := len(b.lots)
+		b.lots.Apply("BUY", f.qty, f.px, f.feeUSD, f.tsMs, false)
+		if len(b.lots) > n {
+			b.notes = append(b.notes, f)
+		}
+	}
+	consumeLots := func(b *inventory, side string, closeFill csvRawFill) {
+		match := b.lots.Apply("SELL", closeFill.qty, closeFill.px, closeFill.feeUSD, closeFill.tsMs, false)
+		setup, tags, notes := closeFill.setup, closeFill.tags, closeFill.notes
+		for _, f := range b.notes[:match.Touched] {
 			if setup == "" {
-				setup = lot.setup
+				setup = f.setup
 			}
 			if len(tags) == 0 {
-				tags = lot.tags
+				tags = f.tags
 			}
 			if notes == "" {
-				notes = lot.notes
-			}
-			lot.feeUSD -= lot.feeUSD * frac
-			lot.qty -= take
-			rem -= take
-			if lot.qty <= 1e-12 {
-				*lots = (*lots)[1:]
+				notes = f.notes
 			}
 		}
+		b.notes = b.notes[len(b.notes)-len(b.lots):]
+		matchedQty, openTs := match.Quantity, match.OpenedMS
 		if matchedQty <= 1e-12 {
 			// Unmatched close fill: record standalone.
 			entryPx := closeFill.px
@@ -654,7 +650,7 @@ func matchCSVFillsFIFO(fills []csvRawFill, nowMs int64) []JournalEntry {
 			if !closeFill.hasClosedPn {
 				netPnL = -closeFill.feeUSD
 			}
-			hashInput := fmt.Sprintf("fifo|%s|%s|%d|%s|%.8f|%.8f|%.6f|%.6f", closeFill.venue, closeFill.symbol, closeFill.tsMs, side, entryPx, closeFill.qty, netPnL, closeFill.feeUSD)
+			hashInput := fmt.Sprintf("fifo|%s|%s|%d|%s|%.8f|%.8f|%.6f|%.6f", closeFill.venue, closeFill.symbol, closeFill.tsMs, side, entryPx, closeFill.qty, netPnL, closeFill.feeUSD) + closeFill.scope
 			sum := sha256.Sum256([]byte(hashInput))
 			out = append(out, JournalEntry{
 				ID:         "csv_" + hex.EncodeToString(sum[:6]),
@@ -683,11 +679,11 @@ func matchCSVFillsFIFO(fills []csvRawFill, nowMs int64) []JournalEntry {
 			})
 			return
 		}
-		avgEntry := entryNotional / matchedQty
-		totalFee := openFee + closeFill.feeUSD
+		avgEntry := match.Entry
+		totalFee := match.Fees
 		var grossPnL float64
 		if closeFill.hasClosedPn {
-			grossPnL = closeFill.closedPnL
+			grossPnL = closeFill.closedPnL * (matchedQty / closeFill.qty)
 		} else if side == "BUY" {
 			grossPnL = (closeFill.px - avgEntry) * matchedQty
 		} else {
@@ -697,7 +693,7 @@ func matchCSVFillsFIFO(fills []csvRawFill, nowMs int64) []JournalEntry {
 		if openTs <= 0 {
 			openTs = closeFill.tsMs
 		}
-		hashInput := fmt.Sprintf("fifo|%s|%s|%d|%d|%s|%.8f|%.8f|%.8f|%.6f", closeFill.venue, closeFill.symbol, openTs, closeFill.tsMs, side, avgEntry, closeFill.px, matchedQty, netPnL)
+		hashInput := fmt.Sprintf("fifo|%s|%s|%d|%d|%s|%.8f|%.8f|%.8f|%.6f", closeFill.venue, closeFill.symbol, openTs, closeFill.tsMs, side, avgEntry, closeFill.px, matchedQty, netPnL) + closeFill.scope
 		sum := sha256.Sum256([]byte(hashInput))
 		out = append(out, JournalEntry{
 			ID:         "csv_" + hex.EncodeToString(sum[:6]),
@@ -732,11 +728,11 @@ func matchCSVFillsFIFO(fills []csvRawFill, nowMs int64) []JournalEntry {
 		}
 		switch f.kind {
 		case "open_long", "buy":
-			longLots = append(longLots, openLot{side: "BUY", qty: f.qty, px: f.px, feeUSD: f.feeUSD, tsMs: f.tsMs, setup: f.setup, tags: f.tags, notes: f.notes})
+			add(&longLots, f)
 		case "close_long", "sell":
 			consumeLots(&longLots, "BUY", f)
 		case "open_short":
-			shortLots = append(shortLots, openLot{side: "SELL", qty: f.qty, px: f.px, feeUSD: f.feeUSD, tsMs: f.tsMs, setup: f.setup, tags: f.tags, notes: f.notes})
+			add(&shortLots, f)
 		case "close_short":
 			consumeLots(&shortLots, "SELL", f)
 		}
@@ -819,7 +815,7 @@ func parseCSVTradeRow(idx map[string]int, row []string, defaultVenue, defaultSet
 
 	id := strings.TrimSpace(colVal(idx, row, "id"))
 	if id == "" || !safeSlugPattern.MatchString(id) {
-		hashInput := fmt.Sprintf("%s|%s|%d|%s|%.8f|%.8f|%.6f|%.6f", venue, sym, tsMs, side, entryPx, qty, pnlUSD, feeUSD)
+		hashInput := fmt.Sprintf("%s|%s|%d|%s|%.8f|%.8f|%.6f|%.6f", venue, sym, tsMs, side, entryPx, qty, pnlUSD, feeUSD) + csvScope(idx, row)
 		sum := sha256.Sum256([]byte(hashInput))
 		id = "csv_" + hex.EncodeToString(sum[:6])
 	}

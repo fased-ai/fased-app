@@ -280,9 +280,16 @@ func (s *Service) ListLedgerEntries(ctx context.Context, walletID string, limit 
 	for rows.Next() {
 		var r string
 		var item LedgerEntry
-		if rows.Scan(&r) == nil && json.Unmarshal([]byte(r), &item) == nil {
-			out = append(out, item)
+		if err := rows.Scan(&r); err != nil {
+			return nil, err
 		}
+		if json.Unmarshal([]byte(r), &item) != nil || item.ID == "" || item.WalletID != w.ID {
+			return nil, errors.New("invalid wallet ledger record")
+		}
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

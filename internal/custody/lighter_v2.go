@@ -244,12 +244,8 @@ ON CONFLICT(account_id) DO UPDATE SET
 	return s.getLighterKeyLocked(ctx, acctID)
 }
 
-// UpdateLighterAPIKeyPolicy atomically updates signer-enforced limits and metadata for an existing Lighter API key.
-func (s *Service) UpdateLighterAPIKeyPolicy(ctx context.Context, accountID string, req LighterKeyPolicyUpdateRequest) (LighterKeyPublic, error) {
-	acctID, err := validateLighterAccountID(accountID)
-	if err != nil {
-		return LighterKeyPublic{}, err
-	}
+// EffectiveLimits returns the same bounded policy for writes and public readback.
+func (req LighterKeyPolicyUpdateRequest) EffectiveLimits() LighterKeyPolicyUpdateRequest {
 	maxLev := req.MaxLeverage
 	if maxLev == 0 {
 		maxLev = 5
@@ -286,6 +282,21 @@ func (s *Service) UpdateLighterAPIKeyPolicy(ctx context.Context, accountID strin
 	if allowedAssets == nil {
 		allowedAssets = []string{}
 	}
+
+	req.MaxLeverage, req.MaxNotionalMicroUSD, req.MaxDailyNotionalMicroUSD = maxLev, maxNotional, maxDailyNotional
+	req.AutoApproveMaxMicroUSD, req.AllowedAssets = autoApprove, allowedAssets
+	return req
+}
+
+// UpdateLighterAPIKeyPolicy atomically updates signer-enforced limits and metadata for an existing Lighter API key.
+func (s *Service) UpdateLighterAPIKeyPolicy(ctx context.Context, accountID string, req LighterKeyPolicyUpdateRequest) (LighterKeyPublic, error) {
+	acctID, err := validateLighterAccountID(accountID)
+	if err != nil {
+		return LighterKeyPublic{}, err
+	}
+	req = req.EffectiveLimits()
+	maxLev, maxNotional, maxDailyNotional := req.MaxLeverage, req.MaxNotionalMicroUSD, req.MaxDailyNotionalMicroUSD
+	autoApprove, allowedAssets := req.AutoApproveMaxMicroUSD, req.AllowedAssets
 	allowedAssetsJSON, _ := json.Marshal(allowedAssets)
 
 	s.mu.Lock()

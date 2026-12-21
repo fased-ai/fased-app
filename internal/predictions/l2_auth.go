@@ -241,9 +241,20 @@ func (c *PolymarketClient) CancelOrder(ctx context.Context, creds L2Credentials,
 		return err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	const limit = 64 * 1024
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if readErr != nil || len(raw) > limit {
+		return errors.New("incomplete Polymarket cancel receipt")
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("polymarket cancel HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return fmt.Errorf("polymarket cancel HTTP %d", resp.StatusCode)
+	}
+	var receipt struct {
+		Canceled []string                   `json:"canceled"`
+		Rejected map[string]json.RawMessage `json:"not_canceled"`
+	}
+	if json.Unmarshal(raw, &receipt) != nil || len(receipt.Canceled) != 1 || receipt.Canceled[0] != venueOrderID || len(receipt.Rejected) != 0 {
+		return errors.New("Polymarket cancellation unconfirmed")
 	}
 	return nil
 }

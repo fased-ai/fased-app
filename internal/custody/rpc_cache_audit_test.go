@@ -52,9 +52,8 @@ func (multiEndpointMockTransport) RoundTrip(r *http.Request) (*http.Response, er
 		}
 	case "getSignaturesForAddress":
 		sig := "5AlphaSig111111111111111111111111111111111111111111111111111111111111111111111111111111"
-		if isBeta {
-			sig = "5BetaSig1111111111111111111111111111111111111111111111111111111111111111111111111111111"
-		}
+		// Return the same signature on both networks. The transaction cache
+		// must still re-read the observation from the newly bound cluster.
 		result = []map[string]any{{
 			"signature": sig,
 			"slot":      300_000_000,

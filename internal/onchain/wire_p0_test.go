@@ -77,7 +77,6 @@ func TestSprint1BAuxInstructionDrainProtection(t *testing.T) {
 	ataProg := key32(t, AssociatedToken)
 	sysProg := key32(t, System)
 	trigProg := key32(t, JupiterTriggerV1)
-	meteoraProg := key32(t, MeteoraDLMMProgram)
 
 	wsolRaw, err := deriveAssociatedTokenAccount(owner[:], solMint[:], tokProg[:], ataProg[:])
 	if err != nil {
@@ -113,21 +112,14 @@ func TestSprint1BAuxInstructionDrainProtection(t *testing.T) {
 		t.Fatalf("unexpected valid packet metadata: %+v", pkt)
 	}
 
-	// 2. Smuggled System::Transfer to attacker MUST BE REJECTED on both TriggerV1 and DeFi.
-	drainAccounts := [][32]byte{owner, attacker, sysProg, tokProg, trigProg, meteoraProg}
+	// 2. Smuggled System::Transfer to attacker MUST BE REJECTED on TriggerV1.
+	drainAccounts := [][32]byte{owner, attacker, sysProg, tokProg, trigProg}
 	drainTrigTx := buildCustomLegacyTx(t, 1, drainAccounts, []testIxSpec{
 		{progIdx: 2, accts: []byte{0, 1}, data: sysTransferData},
 		{progIdx: 4, accts: []byte{0}, data: []byte{1, 2}},
 	}, nil)
 	if _, err := ExtractAndValidateJupiterTriggerPacket(drainTrigTx, owner); err == nil || !strings.Contains(err.Error(), "non-WSOL-ATA") {
 		t.Fatalf("expected TriggerV1 System::Transfer drain rejection, got %v", err)
-	}
-	drainDeFiTx := buildCustomLegacyTx(t, 1, drainAccounts, []testIxSpec{
-		{progIdx: 2, accts: []byte{0, 1}, data: sysTransferData},
-		{progIdx: 5, accts: []byte{0}, data: []byte{1, 2}},
-	}, nil)
-	if _, err := ExtractAndValidateSolanaDeFiPacket(drainDeFiTx, owner, MeteoraDLMMProgram); err == nil || !strings.Contains(err.Error(), "non-WSOL-ATA") {
-		t.Fatalf("expected DeFi System::Transfer drain rejection, got %v", err)
 	}
 
 	// 3. Smuggled System::CreateAccount > 0.1 SOL MUST BE REJECTED.
@@ -152,9 +144,9 @@ func TestSprint1BAuxInstructionDrainProtection(t *testing.T) {
 	binary.LittleEndian.PutUint64(bigSeedCreate[44+len(seed):44+len(seed)+8], 250_000_000)
 	bigSeedTx := buildCustomLegacyTx(t, 1, drainAccounts, []testIxSpec{
 		{progIdx: 2, accts: []byte{0, 1}, data: bigSeedCreate},
-		{progIdx: 5, accts: []byte{0}, data: []byte{1}},
+		{progIdx: 4, accts: []byte{0}, data: []byte{1, 2}},
 	}, nil)
-	if _, err := ExtractAndValidateSolanaDeFiPacket(bigSeedTx, owner, MeteoraDLMMProgram); err == nil || !strings.Contains(err.Error(), "0.1 SOL") {
+	if _, err := ExtractAndValidateJupiterTriggerPacket(bigSeedTx, owner); err == nil || !strings.Contains(err.Error(), "0.1 SOL") {
 		t.Fatalf("expected CreateAccountWithSeed > 0.1 SOL rejection, got %v", err)
 	}
 
@@ -184,9 +176,9 @@ func TestSprint1BAuxInstructionDrainProtection(t *testing.T) {
 	// 7. Token::CloseAccount sending rent to attacker instead of owner MUST BE REJECTED.
 	badCloseTx := buildCustomLegacyTx(t, 1, drainAccounts, []testIxSpec{
 		{progIdx: 3, accts: []byte{0, 1, 0}, data: []byte{9}},
-		{progIdx: 5, accts: []byte{0}, data: []byte{1}},
+		{progIdx: 4, accts: []byte{0}, data: []byte{1, 2}},
 	}, nil)
-	if _, err := ExtractAndValidateSolanaDeFiPacket(badCloseTx, owner, MeteoraDLMMProgram); err == nil || !strings.Contains(err.Error(), "CloseAccount") {
+	if _, err := ExtractAndValidateJupiterTriggerPacket(badCloseTx, owner); err == nil || !strings.Contains(err.Error(), "CloseAccount") {
 		t.Fatalf("expected CloseAccount to attacker rejection, got %v", err)
 	}
 }

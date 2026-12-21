@@ -11,7 +11,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"os"
 	"strconv"
 	"sync"
 
@@ -353,16 +352,6 @@ func decodeComputeBudget(msg []byte) (uint32, uint64, bool) {
 func response(r *http.Request, v any) *http.Response {
 	b, _ := json.Marshal(v)
 	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(bytes.NewReader(b)), Request: r}
-}
-
-func (c *Chain) RecordEvidence(path string) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	b, e := json.MarshalIndent(map[string]any{"calls": c.Calls, "submissions": c.Submissions, "signatureReads": c.Reads, "externalRequests": 0}, "", "  ")
-	if e != nil {
-		return e
-	}
-	return os.WriteFile(path, b, 0600)
 }
 
 func (c *Chain) setErrorEvidence(row map[string]any, where string) {

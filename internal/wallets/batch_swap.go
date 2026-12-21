@@ -1,16 +1,18 @@
-package core
+package wallets
 
 import (
 	"context"
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
 	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/tradeexec"
 )
 
 // BatchSwapRequest executes or dry-runs a synchronized Jupiter swap across 1..20 native Solana wallets.
@@ -56,22 +58,11 @@ type BatchSwapResponse struct {
 }
 
 // RunBatchSolanaSwap fans out a Jupiter swap preview or execution ("batch-swap") across 1..20 selected Solana wallets.
-func (s *Store) RunBatchSolanaSwap(ctx context.Context, req BatchSwapRequest) (BatchSwapResponse, error) {
-	_, _, execFn, immediate, err := s.prepareBatchSolanaSwap(ctx, req)
-	if err != nil {
-		return BatchSwapResponse{}, err
-	}
-	if execFn == nil {
-		return immediate, nil
-	}
-	res, err := execFn(ctx)
-	if err != nil {
-		return BatchSwapResponse{}, err
-	}
-	return res.(BatchSwapResponse), nil
+func (s *Service) RunBatchSolanaSwap(ctx context.Context, req BatchSwapRequest) (BatchSwapResponse, error) {
+	return runBatch(ctx, req, s.PrepareBatchSolanaSwap)
 }
 
-func (s *Store) prepareBatchSolanaSwap(ctx context.Context, req BatchSwapRequest) (string, []custody.BatchManifestItem, func(context.Context) (any, error), BatchSwapResponse, error) {
+func (s *Service) PrepareBatchSolanaSwap(ctx context.Context, req BatchSwapRequest) (string, []custody.BatchManifestItem, func(context.Context) (any, error), BatchSwapResponse, error) {
 	if s == nil {
 		return "", nil, nil, BatchSwapResponse{}, errors.New("store unavailable")
 	}
@@ -86,8 +77,8 @@ func (s *Store) prepareBatchSolanaSwap(ctx context.Context, req BatchSwapRequest
 	if inMint == outMint {
 		return "", nil, nil, BatchSwapResponse{}, errors.New("inputMint and outputMint must differ")
 	}
-	if !req.DryRun && s.isGlobalKillActive(ctx) {
-		return "", nil, nil, BatchSwapResponse{}, errGlobalKillSwitchActive
+	if !req.DryRun && s.Stopped(ctx) {
+		return "", nil, nil, BatchSwapResponse{}, tradeexec.ErrGlobalKillSwitchActive
 	}
 	if len(req.WalletIDs) == 0 {
 		return "", nil, nil, BatchSwapResponse{}, errors.New("at least one walletId is required")
@@ -115,6 +106,7 @@ func (s *Store) prepareBatchSolanaSwap(ctx context.Context, req BatchSwapRequest
 	if mode != "fixed" && mode != "percent" {
 		return "", nil, nil, BatchSwapResponse{}, fmt.Errorf("unsupported amountMode %q", req.AmountMode)
 	}
+	var share big.Rat
 	if mode == "fixed" {
 		v, pErr := strconv.ParseFloat(strings.TrimSpace(req.AmountHuman), 64)
 		if pErr != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
@@ -122,9 +114,13 @@ func (s *Store) prepareBatchSolanaSwap(ctx context.Context, req BatchSwapRequest
 		}
 	} else if math.IsNaN(req.Percent) || math.IsInf(req.Percent, 0) || req.Percent <= 0 || req.Percent > 100 {
 		return "", nil, nil, BatchSwapResponse{}, errors.New("percent must be between 0 and 100")
+	} else {
+		// Preserve the requested decimal percentage, even at a whole-unit boundary.
+		share.SetString(strconv.FormatFloat(req.Percent, 'f', -1, 64))
+		share.Quo(&share, big.NewRat(100, 1))
 	}
 
-	svc, err := s.custodyBackend()
+	svc, err := s.Backend()
 	if err != nil || svc == nil {
 		return "", nil, nil, BatchSwapResponse{}, errors.New("custody service unavailable")
 	}
@@ -166,14 +162,14 @@ func (s *Store) prepareBatchSolanaSwap(ctx context.Context, req BatchSwapRequest
 			}
 			res.WalletName = w.Name
 			res.PublicKey = w.PublicKey
-			if w.Custody != custody.CustodyNativeSigner || w.Role == custody.RoleVault || w.Role == custody.RoleWatch || w.Policy.Archived || w.Policy.Frozen {
+			if !batchSource(w) {
 				res.Status = "skipped"
 				res.Error = "wallet role, custody mode, or freeze/archive status ineligible"
 				resp.Results[idx] = res
 				return
 			}
 			if !req.DryRun {
-				if mErr := s.checkMainnetCustodyAllowed(ctx, svc, wid); mErr != nil {
+				if mErr := s.CheckMainnetCustodyAllowed(ctx, svc, wid); mErr != nil {
 					res.Status = "failed"
 					res.Error = mErr.Error()
 					resp.Results[idx] = res
@@ -181,66 +177,53 @@ func (s *Store) prepareBatchSolanaSwap(ctx context.Context, req BatchSwapRequest
 				}
 			}
 
+			var amountRaw uint64
 			amtHuman := strings.TrimSpace(req.AmountHuman)
 			if mode == "percent" {
-				bal, bErr := svc.FetchBalance(ctx, wid)
+				bal, bErr := VerifiedBalance(ctx, svc, w)
 				if bErr != nil {
 					res.Status = "failed"
 					res.Error = fmt.Sprintf("balance unavailable: %v", bErr)
 					resp.Results[idx] = res
 					return
 				}
-				var availHuman float64
-				inDec := uint8(6)
-				if inMint == onchain.SOL {
-					inDec = 9
-					feeReserveLamports := w.Policy.MinReserveLamports
-					if feeReserveLamports < 5_000_000 {
-						feeReserveLamports = 5_000_000
-					}
-					if bal.Lamports > feeReserveLamports {
-						availHuman = float64(bal.Lamports-feeReserveLamports) / 1e9
-					}
-				} else {
+				available := spendable(bal.Lamports, max(w.Policy.MinReserveLamports, 5_000_000), 0)
+				decimals := uint8(9)
+				if inMint != onchain.SOL {
+					available = 0
+					found := false
 					for _, tok := range bal.Tokens {
-						if strings.EqualFold(strings.TrimSpace(tok.Mint), inMint) {
-							inDec = tok.Decimals
-							if f, fErr := strconv.ParseFloat(strings.TrimSpace(tok.AmountHuman), 64); fErr == nil && f > 0 {
-								availHuman = f
-							}
+						if tok.Mint != inMint {
+							continue
+						}
+						// Custody aggregates by exact mint. Duplicate rows are ambiguous.
+						if found || tok.Decimals > 18 {
+							available = 0
 							break
 						}
+						found, available, decimals = true, tok.AmountRaw, tok.Decimals
 					}
 				}
-				swapFloat := availHuman * (req.Percent / 100.0)
-				if swapFloat <= 0 {
+				// Floor once in base units. Never round into the fee reserve.
+				units := new(big.Int).SetUint64(available)
+				units.Mul(units, share.Num())
+				amountRaw = units.Quo(units, share.Denom()).Uint64()
+				if amountRaw == 0 {
 					res.Status = "skipped"
-					res.Error = "insufficient swappable balance"
+					res.Error = "no unambiguous spendable amount at supported precision"
 					resp.Results[idx] = res
 					return
 				}
-				prec := 6
-				if int(inDec) < prec {
-					prec = int(inDec)
-				}
-				amtHuman = strconv.FormatFloat(swapFloat, 'f', prec, 64)
-				if prec > 0 {
-					amtHuman = strings.TrimRight(strings.TrimRight(amtHuman, "0"), ".")
-				}
-				if amtHuman == "" || amtHuman == "0" {
-					res.Status = "skipped"
-					res.Error = "swap amount rounds to zero"
-					resp.Results[idx] = res
-					return
-				}
+				amtHuman = custody.FormatRawAmount(amountRaw, decimals)
 			}
 			res.AmountHuman = amtHuman
 
-			quoteRes, qErr := s.quoteJupiterSwap(ctx, wid, JupiterSwapQuoteRequest{
+			quoteRes, qErr := s.QuoteSwap(ctx, wid, tradeexec.JupiterSwapQuoteRequest{
 				WalletID:               wid,
 				InputMint:              inMint,
 				OutputMint:             outMint,
 				AmountHuman:            amtHuman,
+				AmountRaw:              amountRaw,
 				SlippageBps:            req.SlippageBps,
 				DynamicSlippage:        req.DynamicSlippage,
 				MevProtectMode:         req.MevProtectMode,
@@ -269,7 +252,7 @@ func (s *Store) prepareBatchSolanaSwap(ctx context.Context, req BatchSwapRequest
 			res.ReviewID = quoteRes.Review.ID
 			if !quoteRes.Review.SimulationOK {
 				res.Status = "failed"
-				res.Error = firstNonEmptyStr(quoteRes.Review.SimulationError, "simulation failed")
+				res.Error = nonEmpty(quoteRes.Review.SimulationError, "simulation failed")
 				resp.Results[idx] = res
 				return
 			}
@@ -325,7 +308,7 @@ func (s *Store) prepareBatchSolanaSwap(ctx context.Context, req BatchSwapRequest
 				sem <- struct{}{}
 				defer func() { <-sem }()
 				res := resp.Results[idx]
-				entry, eErr := svc.ExecuteNativeReview(execCtx, wid, revID, "batch-swap")
+				entry, eErr := s.Execute(execCtx, svc, wid, revID, "batch-swap")
 				if eErr != nil {
 					res.Status = "failed"
 					res.Error = eErr.Error()
@@ -333,7 +316,7 @@ func (s *Store) prepareBatchSolanaSwap(ctx context.Context, req BatchSwapRequest
 					return
 				}
 				res.Status = "executed"
-				res.TxSignature = firstNonEmptyStr(entry.TxSignature, entry.ID)
+				res.TxSignature = nonEmpty(entry.TxSignature, entry.ID)
 				resp.Results[idx] = res
 			}()
 		}
