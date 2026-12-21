@@ -10,6 +10,7 @@ import { defaultTradeWorkspaceConfig, TRADE_STORAGE_KEY } from "./market-data";
 import {
   applyTemplateAsWorkspace,
   applyTemplateToActiveWorkspace,
+  buildTradeWorkspaceConfigFromBlueprint,
   buildWorkspaceHash,
   createTradeWorkspace,
   defaultTradeWorkspaceStore,
@@ -19,6 +20,7 @@ import {
   exportWorkspaceStoreJson,
   getActiveWorkspace,
   importWorkspaceStoreJson,
+  installHubDeskBlueprintTemplate,
   loadTradeWorkspaceStore,
   pruneDeletedTradeWorkspaceScripts,
   renameTradeWorkspace,
@@ -31,6 +33,7 @@ import {
   toggleCompactTabs,
   TRADE_WORKSPACES_STORAGE_KEY,
   updateActiveWorkspaceConfig,
+  upsertBlueprintWorkspaceTemplate,
   workspaceLabelSummary,
 } from "./trade-workspaces";
 
@@ -307,6 +310,64 @@ describe("trade-workspaces", () => {
     expect(active.config.linkGroup).toBe(def.linkGroup);
     expect(active.config.tiles[0].symbol).toBe(def.tiles[0].symbol);
   });
+
+  it("hydrates Community Hub desk blueprints into Trade workspace templates idempotently", () => {
+    const storage = makeMemoryStorage();
+
+    // Multi-chart ultrawide blueprint
+    const quadCfg = buildTradeWorkspaceConfigFromBlueprint({
+      preset: "ultrawide_4chart",
+      symbol: "BTC",
+      panes: ["chart_btc", "chart_eth", "chart_sol", "chart_nvda"],
+    });
+    expect(quadCfg.layout).toBe("2x2");
+    expect(quadCfg.terminalTemplate).toBe("multi_chart");
+    expect(quadCfg.tiles.slice(0, 4).map((t) => t.symbol)).toEqual([
+      "BTC",
+      "ETH",
+      "SOL",
+      "xyz:NVDA",
+    ]);
+
+    // Solana sniper blueprint infers solana venue + concrete symbol
+    const solTpl = installHubDeskBlueprintTemplate(
+      {
+        id: "fased-desk-solana-sniper",
+        name: "Solana Memecoin & Token Sniper",
+        payload: JSON.stringify({
+          symbol: "SOL",
+          preset: "solana_sniper",
+          panes: [
+            "chart_solana_token",
+            "jupiter_swap_trigger",
+            "solana_watchlist",
+          ],
+        }),
+      },
+      storage,
+    );
+    expect(solTpl).not.toBeNull();
+    expect(solTpl?.id).toBe("hub-bp-fased-desk-solana-sniper");
+    expect(solTpl?.config.tiles[0].venue).toBe("solana");
+    expect(solTpl?.config.tiles[0].symbol).toBe("SOL");
+
+    // Re-installing updates existing template in place without duplicating
+    const reloaded = loadTradeWorkspaceStore(storage);
+    expect(reloaded.templates).toHaveLength(1);
+    const updated = upsertBlueprintWorkspaceTemplate(reloaded, {
+      id: "fased-desk-solana-sniper",
+      name: "Solana Sniper v2",
+      symbol: "SOL",
+      preset: "minimal_laptop",
+      panes: ["chart_solana_token"],
+    });
+    expect(updated.updated).toBe(true);
+    expect(updated.store.templates).toHaveLength(1);
+    expect(updated.template?.name).toBe("Solana Sniper v2");
+    expect(updated.template?.config.terminalTemplate).toBe("compact");
+    expect(updated.template?.config.showWatchlist).toBe(false);
+    expect(updated.template?.config.showOrderflow).toBe(false);
+  });
 });
 
 describe("execution account selection after refresh", () => {
@@ -557,7 +618,7 @@ it("resolves old routes and keeps settings separate from workspace navigation", 
   expect(settingsTabFromHash("#trade")).toBeNull();
 });
 it("does not overwrite a competing layout or report a failed save as persisted", async () => {
-  const { commitLayout } = await import("./use-workspace-layout");
+  const { commitLayout } = await import("./workspace-layout-storage");
   let raw: string | null = null;
   const save = vi.fn((value: { id: number }) => {
     raw = JSON.stringify(value);
@@ -567,4 +628,23 @@ it("does not overwrite a competing layout or report a failed save as persisted",
   expect(commitLayout(read, save, null, { id: 2 })).toBe("conflict");
   expect(save).toHaveBeenCalledTimes(1);
   expect(commitLayout(read, () => {}, raw, { id: 3 })).toBe("unavailable");
+});
+
+it("refuses failed blueprint saves and preserves a full template library", () => {
+  const pkg = { id: "new", name: "New", payload: "{}" };
+  const storage = makeMemoryStorage();
+  expect(
+    installHubDeskBlueprintTemplate(pkg, { ...storage, setItem: () => {} }),
+  ).toBeNull();
+  const store = defaultTradeWorkspaceStore();
+  store.templates = Array.from({ length: 24 }, (_, i) => ({
+    id: "local-" + i,
+    name: "Desk " + i,
+    createdAt: new Date().toISOString(),
+    config: defaultTradeWorkspaceConfig(),
+  }));
+  const raw = JSON.stringify(store);
+  storage.setItem(TRADE_WORKSPACES_STORAGE_KEY, raw);
+  expect(installHubDeskBlueprintTemplate(pkg, storage)).toBeNull();
+  expect(storage.getItem(TRADE_WORKSPACES_STORAGE_KEY)).toBe(raw);
 });

@@ -163,3 +163,78 @@ func TestCoreLifecycleHub(t *testing.T) {
 		t.Error("closed store recreated Hub")
 	}
 }
+
+func TestHubWENCurveInstallAndReadback(t *testing.T) {
+	t.Parallel()
+	dir := fixtureDir(t)
+	srv, err := StartAgentFixture(t.Context(), dir, "127.0.0.1:0", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close(context.Background())
+	token := claimFixture(t, srv.Store)
+	h := srv.HTTP.Handler.(*HTTPHandler)
+
+	// 1. Empty list before any WEN curve is installed.
+	emptyResp := stage4Req(h, "GET", srv.URL, "/api/v1/hub/wen-curves", "", token, "", "")
+	if emptyResp.Code != 200 {
+		t.Fatalf("GET /api/v1/hub/wen-curves failed (%d): %s", emptyResp.Code, emptyResp.Body.String())
+	}
+	var before struct {
+		Curves []hub.InstalledWENCurve `json:"curves"`
+		Count  int                     `json:"count"`
+	}
+	if err := json.Unmarshal(emptyResp.Body.Bytes(), &before); err != nil || before.Count != 0 || len(before.Curves) != 0 {
+		t.Fatalf("expected empty installed wen curves before install, got %+v err=%v", before, err)
+	}
+
+	// 2. Method guard rejects POST.
+	badMethod := stage4Req(h, "POST", srv.URL, "/api/v1/hub/wen-curves", `{}`, token, srv.URL, csrfToken(token))
+	if badMethod.Code != 405 {
+		t.Fatalf("expected 405 on POST /api/v1/hub/wen-curves, got %d", badMethod.Code)
+	}
+
+	// 3. Install seeded hub-wen-adaptive-curve and read back cleanly via GET /api/v1/hub/wen-curves.
+	instResp := stage4Req(h, "POST", srv.URL, "/api/v1/hub/install", `{"id":"hub-wen-adaptive-curve"}`, token, srv.URL, csrfToken(token))
+	if instResp.Code != 200 || !strings.Contains(instResp.Body.String(), `"deployedTarget":"wen_mining"`) {
+		t.Fatalf("POST /api/v1/hub/install hub-wen-adaptive-curve failed (%d): %s", instResp.Code, instResp.Body.String())
+	}
+	afterResp := stage4Req(h, "GET", srv.URL, "/api/v1/hub/wen-curves", "", token, "", "")
+	if afterResp.Code != 200 {
+		t.Fatalf("GET /api/v1/hub/wen-curves after install failed (%d): %s", afterResp.Code, afterResp.Body.String())
+	}
+	var after struct {
+		Curves []hub.InstalledWENCurve `json:"curves"`
+		Count  int                     `json:"count"`
+	}
+	if err := json.Unmarshal(afterResp.Body.Bytes(), &after); err != nil || after.Count != 1 || len(after.Curves) != 1 {
+		t.Fatalf("expected 1 installed wen curve, got %+v err=%v", after, err)
+	}
+	curve := after.Curves[0]
+	if curve.HubPackageID != "hub-wen-adaptive-curve" || curve.Preset != "wide" || len(curve.Weights) != 5 {
+		t.Fatalf("unexpected installed wen curve payload: %+v", curve)
+	}
+	if curve.Weights[0] != 12 || curve.Weights[2] != 32 || curve.Weights[4] != 12 {
+		t.Fatalf("unexpected wen curve weights: %+v", curve.Weights)
+	}
+}
+
+func TestHubCurvePreservesUnreadableStore(t *testing.T) {
+	dir := fixtureDir(t)
+	srv, err := StartAgentFixture(t.Context(), dir, "127.0.0.1:0", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close(context.Background())
+	path := filepath.Join(dir, "wen-hub-curves.json")
+	if err = os.WriteFile(path, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = srv.Store.installAndDeployHubPackageWithRequest(t.Context(), hub.InstallRequest{ID: "hub-wen-adaptive-curve"})
+	if err == nil {
+		t.Fatal("installed over corrupt curve store")
+	}
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != "{" {
+		t.Fatal("original curve store lost")
+	}
+}

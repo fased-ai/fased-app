@@ -1,9 +1,13 @@
+import { commitLayout } from "./workspace-layout-storage";
 import {
   defaultTradeWorkspaceConfig,
   layoutTileCount,
   parseTradeWorkspaceConfig,
   TRADE_STORAGE_KEY,
   type FreeformPaneId,
+  type OrderflowTab,
+  type TradeLayoutMode,
+  type TradeTerminalTemplateId,
   type TradeWorkspaceConfig,
 } from "./market-data";
 
@@ -525,6 +529,282 @@ export function deleteTemplate(
     ...store,
     templates: store.templates.filter((t) => t.id !== templateId),
   };
+}
+
+export type HubDeskBlueprintSpec = {
+  id: string;
+  name: string;
+  symbol?: string;
+  preset?: string;
+  panes?: string[];
+};
+
+const GENERIC_BLUEPRINT_SYMBOLS = new Set([
+  "",
+  "ALL",
+  "MACRO",
+  "FED-RATE",
+  "WENSAT",
+  "CRYPTO",
+  "PERPS",
+]);
+
+export function buildTradeWorkspaceConfigFromBlueprint(
+  spec: Pick<HubDeskBlueprintSpec, "symbol" | "preset" | "panes">,
+): TradeWorkspaceConfig {
+  const cfg = defaultTradeWorkspaceConfig();
+  const preset = String(spec.preset || "")
+    .trim()
+    .toLowerCase();
+  const panes = Array.isArray(spec.panes)
+    ? spec.panes
+        .map((p) =>
+          String(p || "")
+            .trim()
+            .toLowerCase(),
+        )
+        .filter(Boolean)
+    : [];
+  const joinedPanes = panes.join(" ");
+  const chartPaneCount = panes.filter((p) => p.startsWith("chart_")).length;
+
+  let layout: TradeLayoutMode = "1x1";
+  let terminalTemplate: TradeTerminalTemplateId | undefined;
+  let showWatchlist = true;
+  let showOrderflow = true;
+
+  if (preset === "minimal_laptop") {
+    layout = "1x1";
+    terminalTemplate = "compact";
+    showWatchlist = false;
+    showOrderflow = false;
+  } else if (preset === "ultrawide_4chart" || chartPaneCount >= 3) {
+    layout = "2x2";
+    terminalTemplate = "multi_chart";
+  } else if (
+    preset === "hl_multi_asset" ||
+    preset === "commodities_pit" ||
+    preset === "macro_fx_global" ||
+    preset === "swing_mtf" ||
+    chartPaneCount === 2
+  ) {
+    layout = "1x2";
+    terminalTemplate = "multi_chart";
+  } else if (
+    preset === "perp_scalper" ||
+    preset === "lighter_dom" ||
+    preset === "orderflow_inst" ||
+    preset === "pro_trader"
+  ) {
+    terminalTemplate = "scalper";
+  } else if (
+    preset === "macro_catalyst" ||
+    preset === "news_cockpit" ||
+    preset === "predictions_desk"
+  ) {
+    terminalTemplate = "macro";
+  } else if (
+    preset === "autonomous_fleet" ||
+    preset === "ai_copilot_ops" ||
+    preset === "strategy_lab"
+  ) {
+    terminalTemplate = "ai_bots";
+  }
+
+  let orderflowTab: OrderflowTab = cfg.orderflowTab;
+  if (joinedPanes.includes("heatmap")) {
+    orderflowTab = "heatmap";
+  } else if (joinedPanes.includes("dom") || joinedPanes.includes("orderbook")) {
+    orderflowTab = "dom";
+  } else if (
+    joinedPanes.includes("tape") ||
+    joinedPanes.includes("liquidation")
+  ) {
+    orderflowTab = "tape";
+  } else if (
+    joinedPanes.includes("footprint") ||
+    joinedPanes.includes("cvd") ||
+    joinedPanes.includes("delta")
+  ) {
+    orderflowTab = "footprint";
+  } else if (
+    joinedPanes.includes("news") ||
+    joinedPanes.includes("calendar") ||
+    joinedPanes.includes("macro") ||
+    joinedPanes.includes("prediction")
+  ) {
+    orderflowTab = "intel";
+  } else if (
+    joinedPanes.includes("journal") ||
+    joinedPanes.includes("playbook") ||
+    joinedPanes.includes("cro") ||
+    joinedPanes.includes("desk")
+  ) {
+    orderflowTab = "desk";
+  } else {
+    orderflowTab = "ticket";
+  }
+
+  let primaryVenue = cfg.tiles[0]?.venue ?? "hyperliquid";
+  if (preset === "solana_sniper" || joinedPanes.includes("solana")) {
+    primaryVenue = "solana";
+  } else if (preset === "lighter_dom" || joinedPanes.includes("lighter")) {
+    primaryVenue = "lighter";
+  }
+
+  const rawSymbol = String(spec.symbol || "").trim();
+  const normalizedSym = rawSymbol.toUpperCase();
+  const hasConcreteSymbol =
+    rawSymbol.length > 0 && !GENERIC_BLUEPRINT_SYMBOLS.has(normalizedSym);
+
+  const tiles = cfg.tiles.map((tile, idx) => {
+    const next = { ...tile };
+    if (idx === 0) {
+      next.venue = primaryVenue;
+      if (hasConcreteSymbol) {
+        next.symbol = rawSymbol;
+        next.label = rawSymbol;
+      }
+      if (preset === "perp_scalper" || preset === "news_cockpit") {
+        next.interval = "1m";
+      } else if (preset === "lighter_dom") {
+        next.interval = "5m";
+      } else if (preset === "commodities_pit" || preset === "funding_arb") {
+        next.interval = "1h";
+      } else if (preset === "macro_fx_global") {
+        next.interval = "4h";
+      } else if (preset === "swing_mtf") {
+        next.interval = "1d";
+      }
+    } else if (preset === "swing_mtf" && idx === 1) {
+      next.venue = primaryVenue;
+      if (hasConcreteSymbol) {
+        next.symbol = rawSymbol;
+        next.label = rawSymbol;
+      }
+      next.interval = "4h";
+    } else if (preset === "swing_mtf" && idx === 2) {
+      next.venue = primaryVenue;
+      if (hasConcreteSymbol) {
+        next.symbol = rawSymbol;
+        next.label = rawSymbol;
+      }
+      next.interval = "15m";
+    } else if (preset === "ultrawide_4chart") {
+      const quadSymbols = ["BTC", "ETH", "SOL", "xyz:NVDA"];
+      const sym = quadSymbols[idx] ?? next.symbol;
+      next.venue = "hyperliquid";
+      next.symbol = sym;
+      next.label = sym;
+    }
+    return next;
+  });
+
+  return parseTradeWorkspaceConfig(
+    JSON.stringify({
+      ...cfg,
+      layout,
+      terminalTemplate,
+      showWatchlist,
+      showOrderflow,
+      orderflowTab,
+      syncCrosshair: true,
+      syncSymbol: preset === "swing_mtf",
+      tiles,
+    }),
+  );
+}
+
+export function upsertBlueprintWorkspaceTemplate(
+  store: TradeWorkspaceStore,
+  blueprint: HubDeskBlueprintSpec,
+): {
+  store: TradeWorkspaceStore;
+  template: TradeWorkspaceTemplate | null;
+  updated: boolean;
+} {
+  const safeSlug = String(blueprint.id || "blueprint")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 56);
+  const templateId = `hub-bp-${safeSlug || "desk"}`;
+  const cleanName =
+    String(blueprint.name || blueprint.id || "Hub Desk")
+      .trim()
+      .slice(0, 48) || "Hub Desk";
+  const config = buildTradeWorkspaceConfigFromBlueprint(blueprint);
+  const template: TradeWorkspaceTemplate = {
+    id: templateId,
+    name: cleanName,
+    createdAt: new Date().toISOString(),
+    config,
+  };
+  const existingIdx = store.templates.findIndex((t) => t.id === templateId);
+  if (existingIdx >= 0) {
+    const nextTemplates = store.templates.map((t, idx) =>
+      idx === existingIdx ? template : t,
+    );
+    return {
+      store: { ...store, templates: nextTemplates },
+      template,
+      updated: true,
+    };
+  }
+  if (store.templates.length >= MAX_TEMPLATES) {
+    return { store, template: null, updated: false };
+  }
+  const nextTemplates = [...store.templates, template];
+  return {
+    store: { ...store, templates: nextTemplates },
+    template,
+    updated: false,
+  };
+}
+
+export function installHubDeskBlueprintTemplate(
+  pkg: { id: string; name: string; payload: string },
+  storage: Pick<Storage, "getItem" | "setItem"> | null = typeof window !==
+  "undefined"
+    ? window.localStorage
+    : null,
+): TradeWorkspaceTemplate | null {
+  if (!storage) return null;
+  try {
+    const raw = JSON.parse(pkg.payload);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const read = () => storage.getItem(TRADE_WORKSPACES_STORAGE_KEY);
+    const base = read();
+    if (base !== null) {
+      const stored = JSON.parse(base);
+      if (stored?.version !== 2 || !stored.workspaces?.length) return null;
+    }
+    const current = parseTradeWorkspaceStore(
+      base,
+      base === null ? storage.getItem(TRADE_STORAGE_KEY) : null,
+    );
+    const { store, template } = upsertBlueprintWorkspaceTemplate(current, {
+      id: pkg.id,
+      name: pkg.name,
+      symbol: typeof raw.symbol === "string" ? raw.symbol : undefined,
+      preset: typeof raw.preset === "string" ? raw.preset : undefined,
+      panes: Array.isArray(raw.panes)
+        ? raw.panes.filter((p: unknown) => typeof p === "string")
+        : undefined,
+    });
+    if (!template) return null;
+    return commitLayout(
+      read,
+      (value) => saveTradeWorkspaceStore(value, storage),
+      base,
+      store,
+    ) === "saved"
+      ? template
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 export function exportWorkspaceStoreJson(store: TradeWorkspaceStore): string {

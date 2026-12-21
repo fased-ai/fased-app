@@ -1,3 +1,4 @@
+import { commitLayout } from "./workspace-layout-storage";
 import { useCallback, useEffect, useState, type SetStateAction } from "react";
 import { useUI } from "./ui-preferences";
 import { useWorkspaceToast } from "./workspace";
@@ -7,23 +8,6 @@ function readLayout(key: string) {
     return window.localStorage.getItem(key);
   } catch {
     return undefined;
-  }
-}
-
-// The versioned domain writers remain responsible for serialization and legacy mirrors.
-export function commitLayout<T>(
-  read: () => string | null | undefined,
-  save: (value: T) => void,
-  base: string | null | undefined,
-  value: T,
-) {
-  if (base === undefined) return "unavailable";
-  if (read() !== base) return "conflict";
-  try {
-    save(value);
-    return read() === JSON.stringify(value) ? "saved" : "unavailable";
-  } catch {
-    return "unavailable";
   }
 }
 

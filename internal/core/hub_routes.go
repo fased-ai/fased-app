@@ -336,6 +336,24 @@ func (h *HTTPHandler) handleHubRoute(w http.ResponseWriter, r *http.Request, tok
 			return true
 		}
 
+	case "/api/v1/hub/wen-curves":
+		if r.Method != http.MethodGet {
+			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return true
+		}
+		rt, err := h.store.hubService()
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, "hub unavailable")
+			return true
+		}
+		curves, err := rt.InstalledWENCurves()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "cannot read installed curves")
+			return true
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"curves": curves, "count": len(curves)})
+		return true
+
 	case "/api/v1/hub/sync":
 		if r.Method != http.MethodPost {
 			writeError(w, 405, "method not allowed")
@@ -1104,26 +1122,12 @@ func (s *Store) deployHubPackageWithOptions(ctx context.Context, pkg hub.Package
 		return "tasks", fmt.Sprintf("Installed draft visual flow %s (%s)", created.Name, created.ID), nil
 
 	case hub.KindWENCurve:
-		var curve map[string]any
-		if err := json.Unmarshal([]byte(pkg.Payload), &curve); err != nil {
-			return "", "", fmt.Errorf("invalid wen_curve payload: %w", err)
+		rt, err := s.hubService()
+		if err != nil {
+			return "", "", err
 		}
-		if s.dir != "" {
-			curvesPath := filepath.Join(s.dir, "wen-hub-curves.json")
-			existing := map[string]any{}
-			if raw, rErr := os.ReadFile(curvesPath); rErr == nil {
-				_ = json.Unmarshal(raw, &existing)
-			}
-			curve["hubPackageId"] = pkg.ID
-			curve["version"] = pkg.Version
-			curve["authorPubKeyHex"] = pkg.AuthorPubKeyHex
-			existing[pkg.ID] = curve
-			if b, mErr := json.MarshalIndent(existing, "", "  "); mErr == nil {
-				tmp := curvesPath + ".tmp"
-				if os.WriteFile(tmp, b, 0o600) == nil {
-					_ = os.Rename(tmp, curvesPath)
-				}
-			}
+		if err = rt.SaveWENCurve(pkg); err != nil {
+			return "", "", err
 		}
 		return "wen_mining", fmt.Sprintf("Installed WEN mining curve %s", pkg.Name), nil
 
