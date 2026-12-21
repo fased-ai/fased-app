@@ -8,13 +8,16 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/fased-ai/fased-app/internal/agents"
+	"github.com/fased-ai/fased-app/internal/providers"
 )
 
 func TestCompatibleProviderDefinitions(t *testing.T) {
 	t.Parallel()
 	for id, name := range map[string]string{"moonshot": "Moonshot / Kimi", "google": "Google", "openrouter": "OpenRouter", "qwen": "Qwen", "opencode": "OpenCode Zen"} {
 		t.Run(id, func(t *testing.T) {
-			p, ok := providerDefinitionFor(id)
+			p, ok := providers.ProviderDefinitionFor(id)
 			if !ok || p.ID != id || p.Name != name {
 				t.Fatalf("missing provider definition %s: %+v", id, p)
 			}
@@ -41,7 +44,7 @@ func TestCompatibleAccountsUseReviewedModelsAndSharedChat(t *testing.T) {
 			if !m.Selectable || m.Policy == nil {
 				t.Fatal("model unavailable", m)
 			}
-			res, err := runV2TestTurn(t, s, a.Ref, m.ID, "Summarize this synthetic note", fixtureAITransport{})
+			res, err := runV2TestTurn(t, s, a.Ref, m.ID, "Summarize this synthetic note", providers.FixtureAITransport{})
 			if err != nil || res.LastMessage == nil || strings.TrimSpace(res.LastMessage.Content) == "" {
 				t.Fatalf("shared V2 completion failed: err=%v msg=%+v", err, res.LastMessage)
 			}
@@ -52,29 +55,29 @@ func TestCompatibleAccountsUseReviewedModelsAndSharedChat(t *testing.T) {
 func TestCompatibleRoutesAreFixedAndAccountScoped(t *testing.T) {
 	t.Parallel()
 	for _, id := range []string{"moonshot", "google", "openrouter", "qwen", "opencode"} {
-		p, _ := providerDefinitionFor(id)
-		for _, path := range []string{providerModelsPath(id), providerBasePath(id) + "/chat/completions"} {
+		p, _ := providers.ProviderDefinitionFor(id)
+		for _, path := range []string{providers.ProviderModelsPath(id), providers.ProviderBasePath(id) + "/chat/completions"} {
 			method := "POST"
-			if path == providerModelsPath(id) {
+			if path == providers.ProviderModelsPath(id) {
 				method = "GET"
 			}
 			target := path
 			if id == "qwen" && method == "GET" {
-				target = qwenModelsPagePath(1)
+				target = providers.QwenModelsPagePath(1)
 			}
 			r, _ := http.NewRequest(method, "https://"+p.Host+target, nil)
-			if !providerRequestAllowed(id, r) {
+			if !providers.ProviderRequestAllowed(id, r) {
 				t.Fatal("reviewed route rejected", id, path)
 			}
 			for _, target := range []string{"http://" + p.Host + path, "https://foreign.invalid" + path, "https://" + p.Host + path + "?forward=true", "https://" + p.Host + "/v1/responses", "https://" + p.Host + path + "/extra"} {
 				bad, _ := http.NewRequest(method, target, nil)
-				if providerRequestAllowed(id, bad) {
+				if providers.ProviderRequestAllowed(id, bad) {
 					t.Fatal("unreviewed route accepted", id, target)
 				}
 			}
 		}
 	}
-	if providerModelsPath("opencode") != "/inference/v1/models" || providerModelsPath("openrouter") != "/api/v1/models/user" {
+	if providers.ProviderModelsPath("opencode") != "/inference/v1/models" || providers.ProviderModelsPath("openrouter") != "/api/v1/models/user" {
 		t.Fatal("discovery drift")
 	}
 }
@@ -83,23 +86,23 @@ func TestCompatibleUsageStreamAndRoutingRefuseAmbiguity(t *testing.T) {
 	t.Parallel()
 	for _, id := range []string{"google", "openrouter", "qwen", "opencode"} {
 		t.Run(id, func(t *testing.T) {
-			m := registryForProvider(id).Models[0]
-			policy := openAIModelPolicy(m.ID)
-			wire := fmt.Sprintf(`{"model":%q,"stream":true,"messages":[{"role":"user","content":"synthetic"}]}`, providerRemoteModel(id, m.ID))
-			r, _ := http.NewRequest("POST", providerGenerationURL(&policy), strings.NewReader(wire))
-			res, err := compatibleFixtureResponse(r, id)
+			m := providers.RegistryForProvider(id).Models[0]
+			policy := providers.ModelPolicy(m.ID)
+			wire := fmt.Sprintf(`{"model":%q,"stream":true,"messages":[{"role":"user","content":"synthetic"}]}`, providers.ProviderRemoteModel(id, m.ID))
+			r, _ := http.NewRequest("POST", providers.ProviderGenerationURL(&policy), strings.NewReader(wire))
+			res, err := providers.CompatibleFixtureResponse(r, id)
 			if err != nil {
 				t.Fatal(err)
 			}
 			stream, _ := io.ReadAll(res.Body)
 			res.Body.Close()
-			parsed, err := parseCompatibleV2SSE(bytes.NewReader(stream), providerStreamCallbacks{})
+			parsed, err := providers.ParseCompatibleV2SSE(bytes.NewReader(stream), agents.Callbacks{})
 			if err != nil || strings.TrimSpace(parsed.Text) == "" {
 				t.Fatal("compatible SSE parse failed", err, parsed.Text)
 			}
 			// Truncated SSE stream missing [DONE] must fail cleanly or return incomplete stream.
 			half := stream[:len(stream)/3]
-			if truncated, tErr := parseCompatibleV2SSE(bytes.NewReader(half), providerStreamCallbacks{}); tErr == nil && truncated.Text == parsed.Text {
+			if truncated, tErr := providers.ParseCompatibleV2SSE(bytes.NewReader(half), agents.Callbacks{}); tErr == nil && truncated.Text == parsed.Text {
 				t.Fatal("truncated stream matched complete output")
 			}
 		})
@@ -110,30 +113,30 @@ func TestCompatibleVaultCapacityRestartAndBinding(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
 	original := saveTestConnection(t, s)
-	originalEnvelope, _ := s.readAIVault(original.Ref)
+	originalEnvelope, _ := s.AI.ReadAIVault(original.Ref)
 	originalBytes, _ := json.Marshal(originalEnvelope)
 	accounts := []AIConnectionView{original}
 	for i := 0; i < 15; i++ {
 		id := []string{"moonshot", "google", "openrouter", "qwen", "opencode"}[i%5]
 		accounts = append(accounts, addNativeAccount(t, s, id, false))
 	}
-	before, err := ReadPrivateFile(s.aiVaultPath())
+	before, err := ReadPrivateFile(s.AI.AiVaultPath())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if bytes.Contains(before, []byte("fased-test-")) {
 		t.Fatal("plaintext credential persisted")
 	}
-	if _, err = s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "add", Provider: "google", Key: "fased-test-rejected-capacity-key", Passphrase: testVaultPassword}); err == nil {
+	if _, err = s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "add", Provider: "google", Key: "fased-test-rejected-capacity-key", Passphrase: testVaultPassword}); err == nil {
 		t.Fatal("capacity exceeded")
 	}
-	after, _ := ReadPrivateFile(s.aiVaultPath())
+	after, _ := ReadPrivateFile(s.AI.AiVaultPath())
 	if !bytes.Equal(before, after) {
 		t.Fatal("failed addition changed vault")
 	}
-	env, _ := s.readAIVault(accounts[1].Ref)
+	env, _ := s.AI.ReadAIVault(accounts[1].Ref)
 	env.Provider = "google"
-	if raw, err := s.openAIVault(env, testVaultPassword); err == nil {
+	if raw, err := s.AI.OpenAIVault(env, testVaultPassword); err == nil {
 		clear(raw)
 		t.Fatal("provider AAD tamper accepted")
 	}
@@ -145,23 +148,23 @@ func TestCompatibleVaultCapacityRestartAndBinding(t *testing.T) {
 	}
 	defer next.Close()
 	next.providerFixture = true
-	next.provider.apiCredentials = false
-	view, err := next.AIConnection()
+	next.AI.State.ApiCredentials = false
+	view, err := next.AI.AIConnection()
 	if err != nil || len(view.Connections) != 16 {
 		t.Fatal("restart lost accounts", err)
 	}
 	for _, a := range accounts {
-		v, err := next.AIConnection(a.Ref)
+		v, err := next.AI.AIConnection(a.Ref)
 		if err != nil || v.Ref != a.Ref || !v.Locked || v.Provider != a.Provider || v.LiveCallsEnabled {
 			t.Fatal("restart identity", v.Ref, err)
 		}
 	}
-	restored, _ := next.readAIVault(original.Ref)
+	restored, _ := next.AI.ReadAIVault(original.Ref)
 	retained, _ := json.Marshal(restored)
 	if !bytes.Equal(originalBytes, retained) {
 		t.Fatal("old envelope changed")
 	}
-	if _, err = next.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "unlock", Ref: accounts[2].Ref, Passphrase: testVaultPassword}); err != nil {
+	if _, err = next.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "unlock", Ref: accounts[2].Ref, Passphrase: testVaultPassword}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -171,9 +174,9 @@ func TestCompatibleDynamicModelDiscovery(t *testing.T) {
 	s := fixtureStore(t)
 	a := addNativeAccount(t, s, "google", false)
 	discovery := aiTestTransport(func(r *http.Request) (*http.Response, error) {
-		return fixtureAdmissionResponse(r, map[string]any{"data": []map[string]string{{"id": "gemini-3.8-flash"}, {"id": "gemini-3.9-flash"}}}), nil
+		return providers.FixtureAdmissionResponse(r, map[string]any{"data": []map[string]string{{"id": "gemini-3.8-flash"}, {"id": "gemini-3.9-flash"}}}), nil
 	})
-	a, err := s.refreshProviderModels(t.Context(), a.Ref, discovery)
+	a, err := s.AI.RefreshProviderModels(t.Context(), a.Ref, discovery)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +192,7 @@ func TestCompatibleRouterDiscoveryPaginationIsFiniteAndComplete(t *testing.T) {
 	calls := 0
 	rt := aiTestTransport(func(r *http.Request) (*http.Response, error) {
 		calls++
-		if !providerRequestAllowed("openrouter", r) {
+		if !providers.ProviderRequestAllowed("openrouter", r) {
 			t.Fatal("unbounded route", r.URL)
 		}
 		rows := []map[string]any{}
@@ -202,15 +205,15 @@ func TestCompatibleRouterDiscoveryPaginationIsFiniteAndComplete(t *testing.T) {
 		} else {
 			t.Fatal("unexpected offset", r.URL)
 		}
-		return fixtureAdmissionResponse(r, map[string]any{"data": rows}), nil
+		return providers.FixtureAdmissionResponse(r, map[string]any{"data": rows}), nil
 	})
-	a, err := s.refreshProviderModels(t.Context(), a.Ref, rt)
+	a, err := s.AI.RefreshProviderModels(t.Context(), a.Ref, rt)
 	if err != nil || calls != 2 || !modelChoice(a, "google/gemini-3.8-flash").Selectable {
 		t.Fatal("later page unavailable", calls, err)
 	}
 	for _, query := range []string{"?limit=501&offset=0", "?limit=500&offset=2000", "?limit=500&offset=0&offset=500", "?offset=0&limit=500"} {
-		req, _ := http.NewRequest("GET", providerOrigin("openrouter")+providerModelsPath("openrouter")+query, nil)
-		if providerRequestAllowed("openrouter", req) {
+		req, _ := http.NewRequest("GET", providers.ProviderOrigin("openrouter")+providers.ProviderModelsPath("openrouter")+query, nil)
+		if providers.ProviderRequestAllowed("openrouter", req) {
 			t.Fatal("unbounded cursor accepted", query)
 		}
 	}

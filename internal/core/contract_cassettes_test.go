@@ -9,6 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/fased-ai/fased-app/internal/agents"
+	"github.com/fased-ai/fased-app/internal/providers"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -29,11 +32,11 @@ func TestContractCassettesPlayback(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !uniqueAIJSON(raw, 65536) {
+		if !providers.UniqueJSON(raw, 65536) {
 			t.Fatal("openai discovery cassette contains duplicate keys or invalid JSON")
 		}
 		rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			if r.URL.String() != signInIssuer+"/.well-known/openid-configuration" || r.Method != http.MethodGet {
+			if r.URL.String() != providers.SignInIssuer+"/.well-known/openid-configuration" || r.Method != http.MethodGet {
 				t.Fatalf("unexpected discovery request: %s %s", r.Method, r.URL.String())
 			}
 			return &http.Response{
@@ -43,11 +46,11 @@ func TestContractCassettesPlayback(t *testing.T) {
 				Request:    r,
 			}, nil
 		})
-		d, err := readSignInDiscovery(t.Context(), rt)
+		d, err := providers.ReadSignInDiscovery(t.Context(), rt)
 		if err != nil {
 			t.Fatalf("readSignInDiscovery rejected cassette: %v", err)
 		}
-		if d.Issuer != signInIssuer || d.JWKS != "https://auth.openai.com/.well-known/jwks.json" || d.Revoke != "https://auth.openai.com/oauth/revoke" {
+		if d.Issuer != providers.SignInIssuer || d.JWKS != "https://auth.openai.com/.well-known/jwks.json" || d.Revoke != "https://auth.openai.com/oauth/revoke" {
 			t.Fatalf("unexpected discovery fields: %+v", d)
 		}
 	})
@@ -58,8 +61,8 @@ func TestContractCassettesPlayback(t *testing.T) {
 			t.Fatal(err)
 		}
 		var deltas strings.Builder
-		turn, err := parseResponsesV2SSE(bytes.NewReader(raw), providerStreamCallbacks{
-			onTextDelta: func(d string) {
+		turn, err := providers.ParseResponsesV2SSE(bytes.NewReader(raw), agents.Callbacks{
+			OnTextDelta: func(d string) {
 				deltas.WriteString(d)
 			},
 		})
@@ -79,7 +82,7 @@ func TestContractCassettesPlayback(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !uniqueAIJSON(raw, 32768) {
+		if !providers.UniqueJSON(raw, 32768) {
 			t.Fatal("google discovery cassette invalid")
 		}
 		var doc struct {
@@ -91,7 +94,7 @@ func TestContractCassettesPlayback(t *testing.T) {
 		if err := json.Unmarshal(raw, &doc); err != nil {
 			t.Fatal(err)
 		}
-		if doc.Issuer != googleIssuer || doc.Token != googleTokenURL || doc.JWKS != googleCertsURL || doc.Revoke != googleRevokeURL {
+		if doc.Issuer != providers.GoogleIssuer || doc.Token != providers.GoogleTokenURL || doc.JWKS != providers.GoogleCertsURL || doc.Revoke != providers.GoogleRevokeURL {
 			t.Fatalf("google discovery cassette drifted from runtime constants: %+v", doc)
 		}
 	})

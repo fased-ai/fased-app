@@ -32,7 +32,11 @@ export function TaskWorkflowView({
   busyId?: string;
   onSelect: (id: string) => void;
   onNewWorkflow: () => void;
-  onSaveGraph: (taskId: string, graph: WorkflowGraph) => Promise<void>;
+  onSaveGraph: (
+    taskId: string,
+    graph: WorkflowGraph,
+    policyHash: string,
+  ) => Promise<void>;
   onRunNow: (task: UniversalTask) => Promise<void> | void;
 }) {
   const { t } = useUI();
@@ -117,8 +121,8 @@ export function TaskWorkflowView({
         />
       )}
 
-      <div className="tsk-wf-swarm-section">
-        <div className="tsk-wf-stage">{t("Swarm Steps")}</div>
+      <div className="tsk-wf-steps-section">
+        <div className="tsk-wf-stage">{t("Workflow Steps")}</div>
         <div className="tsk-wf-columns">
           {layers.map((layer, depth) => (
             <div key={depth} className="tsk-wf-col">

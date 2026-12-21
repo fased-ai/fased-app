@@ -9,6 +9,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/onchain"
+	walletsvc "github.com/fased-ai/fased-app/internal/wallets"
 )
 
 func TestWave105CloseAccountExecutionAndRelayBridgeDepositPrepare(t *testing.T) {
@@ -96,7 +97,7 @@ func TestWave105CloseAccountExecutionAndRelayBridgeDepositPrepare(t *testing.T) 
 	if qResp.StatusCode != http.StatusOK {
 		t.Fatalf("bridge quote failed: %d %s", qResp.StatusCode, rawQ)
 	}
-	var quote HyperliquidBridgeQuoteResponse
+	var quote walletsvc.HyperliquidBridgeQuoteResponse
 	if err := json.Unmarshal(rawQ, &quote); err != nil || !quote.DepositReady || quote.DepositAddress == "" {
 		t.Fatalf("expected depositReady quote with depositAddress, got %+v (%s)", quote, rawQ)
 	}

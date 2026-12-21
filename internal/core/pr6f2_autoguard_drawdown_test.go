@@ -2,15 +2,24 @@ package core
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/hyperliquid"
+	"github.com/fased-ai/fased-app/internal/lighter"
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/quantlab"
 	"github.com/fased-ai/fased-app/internal/tasks"
 	"github.com/fased-ai/fased-app/internal/trade"
+	"github.com/fased-ai/fased-app/internal/tradeexec"
 )
 
 func TestPR6F2_WalkForwardAndMonteCarloHTTPAndMCP(t *testing.T) {
@@ -97,6 +106,9 @@ func TestPR6F2_WalkForwardAndMonteCarloHTTPAndMCP(t *testing.T) {
 func TestPR6F2_MacroAutoGuard_TradingAndNewsActions(t *testing.T) {
 	var seenInput tasks.RunInput
 	eng, err := tasks.NewEngine(tasks.Config{
+		ReadPaperExposure: func(_ context.Context, id string) (tasks.PaperExposure, error) {
+			return tasks.PaperExposure{TaskID: id, AsOf: time.Date(2026, 6, 15, 12, 20, 0, 0, time.UTC), InitialCapitalUSD: 100000}, nil
+		},
 		DataDir: t.TempDir(),
 		Now:     func() time.Time { return time.Date(2026, 6, 15, 12, 20, 0, 0, time.UTC) },
 		IsMacroWindow: func(ctx context.Context, preMin, postMin int, impacts []string) (bool, string) {
@@ -245,7 +257,7 @@ func TestPR6F2_PortfolioDrawdownBreaker_AndReduceOnlyExemption(t *testing.T) {
 		t.Fatalf("open paper position status = %d", openResp.StatusCode)
 	}
 
-	// 3. Seed peak equity via GET /api/v1/trade/drawdown.
+	// 3. Check live-only equity via GET /api/v1/trade/drawdown.
 	dd1Resp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/trade/drawdown", ts.URL, token, "", "", "")
 	defer dd1Resp.Body.Close()
 	if dd1Resp.StatusCode != http.StatusOK {
@@ -255,19 +267,30 @@ func TestPR6F2_PortfolioDrawdownBreaker_AndReduceOnlyExemption(t *testing.T) {
 	if err := json.NewDecoder(dd1Resp.Body).Decode(&dd1); err != nil {
 		t.Fatalf("decode dd1: %v", err)
 	}
-	if !dd1.Enabled || dd1.Tripped || dd1.DailyPeakEquityUSD <= 0 {
-		t.Fatalf("expected enabled non-tripped breaker with peak equity, got %+v", dd1)
+	if !dd1.Enabled || dd1.Tripped || dd1.DailyPeakEquityUSD != 0 {
+		t.Fatalf("expected enabled breaker with no live equity from Paper, got %+v", dd1)
 	}
 
 	// 4. Accrue external live realized loss breaching $400 USD drawdown cap (and verify dedupe!).
-	s.recordExternalFillLossOnce(t.Context(), "hl-fill:99001", 600.0)
-	s.recordExternalFillLossOnce(t.Context(), "hl-fill:99001", 600.0) // duplicate must be ignored
+	event := trade.ExternalLoss{Venue: "hyperliquid", Network: "mainnet", Account: "fixture", Market: "BTC", FillID: 99001, OccurredMS: s.now().UnixMilli(), LossE8: 600 * 100_000_000}
+	for range 2 {
+		if err := s.execution.RecordExternalFillLossOnce(t.Context(), event); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	dd2Resp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/trade/drawdown", ts.URL, token, "", "", "")
 	defer dd2Resp.Body.Close()
 	var dd2 trade.PortfolioDrawdownStatus
 	if err := json.NewDecoder(dd2Resp.Body).Decode(&dd2); err != nil {
 		t.Fatalf("decode dd2: %v", err)
+	}
+	if dd2.Tripped || dd2.DrawdownUSD != 600 {
+		t.Fatalf("GET must report the breach without applying it: %+v", dd2)
+	}
+	dd2, evalErr := s.EvaluatePortfolioDrawdown(t.Context())
+	if evalErr != nil {
+		t.Fatal(evalErr)
 	}
 	if !dd2.Tripped || dd2.DailyRealizedLoss < 600.0 || dd2.DailyRealizedLoss > 601.0 {
 		t.Fatalf("expected tripped breaker with single deduplicated $600 loss, got %+v", dd2)
@@ -313,4 +336,312 @@ func TestPR6F2_PortfolioDrawdownBreaker_AndReduceOnlyExemption(t *testing.T) {
 	if dd3.Tripped || dd3.SizingScale != 1.0 {
 		t.Fatalf("expected reset breaker to clear tripped state, got %+v", dd3)
 	}
+}
+
+var lossTestTime = time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+
+func lossFixture(t *testing.T, dir string, now time.Time) *Store {
+	t.Helper()
+	s := reopenFixtureStore(t, dir)
+	s.providerFixture = true
+	s.now = func() time.Time { return now }
+	return s
+}
+
+func checkLoss(t *testing.T, s *Store, want float64) {
+	t.Helper()
+	ts, err := s.tradeService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := ts.GetSnapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The receipt tests count all verified losses, including fixtures on
+	// independent Testnets. Only production loss can affect live headroom.
+	total := snap.Policy.DailyLossUSD + snap.Policy.Simulation.Hyperliquid.DailyLossUSD + snap.Policy.Simulation.Lighter.DailyLossUSD
+	if total != want {
+		t.Errorf("daily loss got %v want %v", total, want)
+	}
+}
+
+func lossFill(t *testing.T, s *Store, account, network string, oid, tid int64, at time.Time, loss float64, snapshot bool) error {
+	t.Helper()
+	addr := "0x1111111111111111111111111111111111111111"
+	if account == "B" {
+		addr = "0x2222222222222222222222222222222222222222"
+	}
+	data, err := json.Marshal(map[string]any{"isSnapshot": snapshot, "fills": []hyperliquid.UserFill{{Coin: "BTC", Px: "60000", Sz: "0.01", ClosedPnl: fmt.Sprint(-loss), Time: at.UnixMilli(), Oid: uint64(oid), Tid: tid, Side: "A"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := hyperliquid.UserStreamEvent{Channel: "userEvents", Network: network, User: addr, Data: data}
+	rec := venueAccountRecord{VenueAccountPublic: VenueAccountPublic{ID: account, MainAddress: addr, Network: network, AccountType: "hyperliquid_api"}}
+	return s.hl.HandleBoundHLNotifications(ev, tradeexec.HLStreamOrderBinding(rec, addr, ev))
+}
+
+func TestExternalLossSplitReplay(t *testing.T) {
+	s := lossFixture(t, fixtureDir(t), lossTestTime)
+	replay := func() {
+		if err := lossFill(t, s, "A", "testnet", 77, 12, lossTestTime, 3, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := lossFill(t, s, "A", "testnet", 77, 11, lossTestTime.Add(-time.Second), 2, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := lossFill(t, s, "A", "testnet", 77, 11, lossTestTime.Add(-time.Second), 2, true); err != nil {
+		t.Fatal(err)
+	}
+	checkLoss(t, s, 0)
+	replay()
+	checkLoss(t, s, 5)
+	replay()
+	checkLoss(t, s, 5)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = lossFixture(t, s.dir, lossTestTime)
+	replay()
+	checkLoss(t, s, 5)
+}
+
+func TestExternalLossRestartAndDay(t *testing.T) {
+	s := lossFixture(t, fixtureDir(t), lossTestTime)
+	send := func() { lossFill(t, s, "A", "testnet", 88, 20, lossTestTime, 2, false) }
+	send()
+	checkLoss(t, s, 2)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = lossFixture(t, s.dir, lossTestTime)
+	send()
+	checkLoss(t, s, 2)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	next := lossTestTime.Add(24 * time.Hour)
+	s = lossFixture(t, s.dir, next)
+	send()
+	lossFill(t, s, "A", "testnet", 89, 21, lossTestTime, 4, false)
+	checkLoss(t, s, 0)
+	lossFill(t, s, "A", "testnet", 90, 22, next, 3, false)
+	checkLoss(t, s, 3)
+}
+
+func TestExternalLossAccountAndNetwork(t *testing.T) {
+	s := lossFixture(t, fixtureDir(t), lossTestTime)
+	for _, id := range []string{"A", "B"} {
+		for _, net := range []string{"mainnet", "testnet"} {
+			lossFill(t, s, id, net, 77, 11, lossTestTime, 2, false)
+		}
+	}
+	checkLoss(t, s, 8)
+}
+
+func TestExternalLossUnknownIdentity(t *testing.T) {
+	s := lossFixture(t, fixtureDir(t), lossTestTime)
+	lossFill(t, s, "A", "testnet", 77, 0, lossTestTime, 12, false)
+	lossFill(t, s, "", "testnet", 78, 4, lossTestTime, 7, false)
+	lossFill(t, s, "A", "testnet", 79, 5, time.UnixMilli(0), 9, false)
+	checkLoss(t, s, 0)
+}
+
+func TestExternalLossRollback(t *testing.T) {
+	s := lossFixture(t, fixtureDir(t), lossTestTime)
+	checkLoss(t, s, 0)
+	db, err := sql.Open("sqlite", filepath.Join(s.dir, "trade", "trade.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec("CREATE TRIGGER fail_loss BEFORE UPDATE ON trade_policy BEGIN SELECT RAISE(ABORT,'injected failure'); END"); err != nil {
+		t.Fatal(err)
+	}
+	send := func() error { return lossFill(t, s, "A", "testnet", 83, 11, lossTestTime, 3, false) }
+	if err := send(); err == nil || !strings.Contains(err.Error(), "injected failure") {
+		t.Fatalf("missing SQLite error: %v", err)
+	}
+	checkLoss(t, s, 0)
+	var n int
+	if err := db.QueryRow("SELECT count(*) FROM trade_loss_receipts").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("orphan receipts=%d err=%v", n, err)
+	}
+	if _, err = db.Exec("DROP TRIGGER fail_loss"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := send(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkLoss(t, s, 3)
+}
+
+func TestExternalLossLighterPositionIsNotFill(t *testing.T) {
+	s := lossFixture(t, fixtureDir(t), lossTestTime)
+	ev := lighter.UserWSEvent{Kind: "positions", Network: "testnet", AccountIndex: 5, IsSnapshot: true, Timestamp: 100, Positions: []lighter.AccountPosition{{MarketID: 1, RealizedPnL: -2}}}
+	s.lt.HandleLighterUserStreamNotifications("A", ev)
+	checkLoss(t, s, 0)
+	ev.IsSnapshot = false
+	for _, stamp := range []int64{101, 102, 100} {
+		ev.Timestamp = stamp
+		if err := s.lt.HandleLighterUserStreamNotifications("A", ev); !errors.Is(err, trade.ErrLossReconciliation) {
+			t.Fatalf("unproven position update: %v", err)
+		}
+	}
+	checkLoss(t, s, 0)
+}
+
+func TestExternalLossLegacyOpeningTotal(t *testing.T) {
+	dir := fixtureDir(t)
+	path := filepath.Join(dir, "trade")
+	if err := os.MkdirAll(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(path, "trade.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := trade.DefaultRiskPolicy()
+	policy.DailyLossDay = lossTestTime.Format(time.DateOnly)
+	policy.DailyLossUSD = 8
+	policy.DailyNotionalUSD = 1234
+	raw, err := json.Marshal(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("CREATE TABLE trade_policy(id INTEGER PRIMARY KEY,payload_json TEXT NOT NULL,updated_at INTEGER NOT NULL)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("INSERT INTO trade_policy VALUES(1,?,?)", string(raw), lossTestTime.Add(-time.Minute).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s := lossFixture(t, dir, lossTestTime)
+	checkLoss(t, s, 8)
+	// A legacy total has no per-fill receipts. Never add an older replay to it.
+	if err := lossFill(t, s, "A", "testnet", 42, 1, lossTestTime.Add(-time.Hour), 2, false); !errors.Is(err, trade.ErrLossReconciliation) {
+		t.Errorf("missing cutover warning: %v", err)
+	}
+	checkLoss(t, s, 8)
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = lossFixture(t, dir, lossTestTime.Add(time.Minute))
+	lossFill(t, s, "A", "testnet", 42, 2, lossTestTime.Add(time.Second), 3, false)
+	checkLoss(t, s, 11)
+	ts, err := s.tradeService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := ts.GetSnapshot(t.Context())
+	if err != nil || snap.Policy.DailyNotionalUSD != 1234 {
+		t.Errorf("opening notional changed: %+v %v", snap.Policy, err)
+	}
+}
+
+func TestExternalLossAccountAlias(t *testing.T) {
+	s := lossFixture(t, fixtureDir(t), lossTestTime)
+	lossFill(t, s, "A", "testnet", 1, 123, lossTestTime, 3, false)
+	lossFill(t, s, "alias", "testnet", 1, 123, lossTestTime, 3, false)
+	checkLoss(t, s, 3)
+}
+
+func TestExternalLossSmallFills(t *testing.T) {
+	s := lossFixture(t, fixtureDir(t), lossTestTime)
+	for id := int64(1); id <= 3; id++ {
+		lossFill(t, s, "A", "testnet", id, id, lossTestTime, 0.004, false)
+	}
+	checkLoss(t, s, 0.01)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = lossFixture(t, s.dir, lossTestTime)
+	lossFill(t, s, "A", "testnet", 4, 4, lossTestTime, 0.004, false)
+	checkLoss(t, s, 0.02)
+}
+
+func TestExternalLossVenueAndConcurrentReplay(t *testing.T) {
+	s := lossFixture(t, fixtureDir(t), lossTestTime)
+	// Exercise the receipt boundary with verified deltas. Position samples
+	// cannot supply a Lighter execution loss and are checked separately.
+	e := trade.ExternalLoss{Venue: "hyperliquid", Network: "testnet", Account: "5", Market: "BTC", FillID: 55, OccurredMS: lossTestTime.UnixMilli(), LossE8: 200_000_000}
+	ctx := t.Context()
+	errs := make(chan error, 16)
+	for range cap(errs) {
+		go func(ev trade.ExternalLoss) { errs <- s.execution.RecordExternalFillLossOnce(ctx, ev) }(e)
+	}
+	for range cap(errs) {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkLoss(t, s, 2)
+	e.LossE8 = 300_000_000
+	if err := s.execution.RecordExternalFillLossOnce(ctx, e); !errors.Is(err, trade.ErrLossReconciliation) {
+		t.Fatalf("conflicting evidence: %v", err)
+	}
+	e.Venue = "lighter"
+	for range 2 {
+		if err := s.execution.RecordExternalFillLossOnce(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkLoss(t, s, 5)
+}
+
+func TestExternalLossRolloverWriteFailure(t *testing.T) {
+	s := lossFixture(t, fixtureDir(t), lossTestTime)
+	if err := lossFill(t, s, "A", "mainnet", 1, 12, lossTestTime, 5, false); err != nil {
+		t.Fatal(err)
+	}
+	checkLoss(t, s, 5)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	next := lossTestTime.AddDate(0, 0, 1)
+	s = lossFixture(t, s.dir, next)
+	db, err := sql.Open("sqlite", filepath.Join(s.dir, "trade", "trade.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec("CREATE TRIGGER fail_carry BEFORE UPDATE ON trade_loss_state BEGIN SELECT RAISE(ABORT,'carry rejected'); END"); err != nil {
+		t.Fatal(err)
+	}
+	send := func() error { return lossFill(t, s, "A", "mainnet", 2, 13, next, 2, false) }
+	if err := send(); err == nil || !strings.Contains(err.Error(), "carry rejected") {
+		t.Fatalf("expected rollback: %v", err)
+	}
+	var day string
+	var amount float64
+	if err = db.QueryRow("SELECT json_extract(payload_json,'$.dailyLossDay'),json_extract(payload_json,'$.dailyLossUsd') FROM trade_policy WHERE id=1").Scan(&day, &amount); err != nil || amount != 5 || day != lossTestTime.Format(time.DateOnly) {
+		t.Fatalf("rollover leaked %s %v %v", day, amount, err)
+	}
+	if _, err = db.Exec("DROP TRIGGER fail_carry"); err != nil {
+		t.Fatal(err)
+	}
+	if err := send(); err != nil {
+		t.Fatal(err)
+	}
+	checkLoss(t, s, 2)
+}
+
+func TestExternalLossMixedBatchAndVault(t *testing.T) {
+	s := lossFixture(t, fixtureDir(t), lossTestTime)
+	const main = "0x1111111111111111111111111111111111111111"
+	const vault = "0x2222222222222222222222222222222222222222"
+	rec := venueAccountRecord{VenueAccountPublic: VenueAccountPublic{ID: "A", AccountType: "hyperliquid_api", Network: "testnet", MainAddress: main}}
+	raw := json.RawMessage(fmt.Sprintf(`{"fills":[{"coin":"BTC","tid":0,"oid":1,"time":%d,"closedPnl":"-12"},{"coin":"BTC","tid":9,"oid":1,"time":%d,"closedPnl":"-2.00"},{"coin":"BTC","tid":10,"oid":1,"time":%d,"closedPnl":"3.00"}]}`, lossTestTime.UnixMilli(), lossTestTime.UnixMilli(), lossTestTime.UnixMilli()))
+	for _, target := range []string{main, vault, main} {
+		ev := hyperliquid.UserStreamEvent{Network: "testnet", User: target, Channel: "userEvents", Data: raw}
+		if err := s.hl.HandleBoundHLNotifications(ev, tradeexec.HLStreamOrderBinding(rec, target, ev)); !errors.Is(err, trade.ErrLossReconciliation) {
+			t.Fatalf("missing unbound fill error: %v", err)
+		}
+	}
+	checkLoss(t, s, 4)
 }

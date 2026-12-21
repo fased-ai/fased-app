@@ -43,7 +43,7 @@ func TestPR5A3WorkflowRefPriceFailClosedNo100USDAndRealCalendarBlackout(t *testi
 				},
 			},
 		}
-		out, err := s.executeTaskWorkflowGraph(ctx, tsk, tasks.RunInput{TriggerSource: "manual"})
+		out, err := s.workflows().RunGraph(ctx, tsk, tasks.RunInput{TriggerSource: "manual"})
 		if err == nil || out.Status != "failed" || !strings.Contains(err.Error(), "missing reference price") {
 			t.Fatalf("%s expected fail-closed missing reference price error, got out=%+v err=%v", subtype, out, err)
 		}

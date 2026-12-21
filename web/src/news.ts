@@ -1,10 +1,13 @@
 import type { AgentV2CoreClient } from "./agents-v2";
-import type { Candle } from "./market-data";
+import {
+  type Candle,
+  isActiveTradeVenue,
+  isReferenceOnlyVenue,
+} from "./market-data";
 
 export type IntelCategory =
   | "macro"
   | "crypto"
-  | "equities"
   | "geopolitics"
   | "conflict"
   | "energy"
@@ -18,7 +21,6 @@ export type IntelCatalyst =
   | "exploit"
   | "halt"
   | "listing"
-  | "sec_8k"
   | "central_bank"
   | "macro_print"
   | "earnings"
@@ -38,22 +40,14 @@ export type IntelSource = {
     | "gdelt"
     | "usgs"
     | "polymarket"
-    | "kalshi"
     | "worldbank"
     | "conflict"
-    | "sec_form4"
-    | "sec_8k"
-    | "nasdaq_halts"
     | "treeofalpha_ws"
-    | "alpaca_news_ws"
     | "bluesky_jetstream"
     | "polymarket_ws"
-    | "kalshi_ws"
-    | "x_list"
     | "finnhub"
     | "cryptopanic"
     | "telegram_channel"
-    | "fased_cloud_news"
     | "custom_json";
   endpoint: string;
   category: IntelCategory | string;
@@ -276,7 +270,6 @@ export type PulseSnapshot = {
   catalystHeatmap: CatalystHeatCell[];
   velocityMatrix: StoryVelocityPoint[];
   predictionDeltas: PredictionDeltaItem[];
-  arbitrage?: PredictionArbitrage[];
   narrativeBreadth: CategoryBreadthItem[];
 };
 
@@ -457,42 +450,6 @@ export type NewsOutcomeCheckpoint = {
   updatedAt: number;
 };
 
-export type XBudgetSnapshot = {
-  dayKey: string;
-  monthKey: string;
-  dailyReserved: number;
-  dailySettled: number;
-  dailyLimit: number;
-  monthlyReserved: number;
-  monthlySettled: number;
-  monthlyLimit: number;
-  monthlyCostMicroUsd: number;
-};
-
-export type XListStatus = {
-  listId: string;
-  pollIntervalSec: number;
-  maxResults: number;
-  dailyPostLimit: number;
-  monthlyPostLimit: number;
-  hasBearerToken: boolean;
-  bearerMasked?: string;
-  budget: XBudgetSnapshot;
-};
-
-export type XMembershipAuditResult = {
-  listId: string;
-  listName: string;
-  private: boolean;
-  memberCount: number;
-  missingIds?: string[];
-  extraIds?: string[];
-  protectedIds?: string[];
-  handleDrift?: string[];
-  issues?: string[];
-  auditedAt: number;
-};
-
 export type CorrelatedCluster = {
   id: string;
   topic: string;
@@ -510,7 +467,7 @@ export type CorrelatedCluster = {
 
 export type PredictionMarket = {
   id: string;
-  venue: "polymarket" | "kalshi" | string;
+  venue: "polymarket" | string;
   slug: string;
   question: string;
   category: string;
@@ -528,20 +485,6 @@ export type PredictionMarket = {
   updatedAt: number;
 };
 
-export type PredictionArbitrage = {
-  id: string;
-  topic: string;
-  polymarketId: string;
-  kalshiId: string;
-  polymarketProb: number;
-  kalshiProb: number;
-  spreadPct: number;
-  similarity: number;
-  polymarketUrl: string;
-  kalshiUrl: string;
-  tickers?: string[];
-};
-
 export type IntelMapSummary = {
   events: IntelEvent[];
   clusters: CorrelatedCluster[];
@@ -552,7 +495,6 @@ export type IntelMapSummary = {
 
 export type PredictionList = {
   markets: PredictionMarket[];
-  arbitrage: PredictionArbitrage[];
   count: number;
 };
 
@@ -631,8 +573,26 @@ export function consumeTradeNewsHandoff(): TradeNewsHandoff | null {
     if (!raw) return null;
     sessionStorage.removeItem(TRADE_NEWS_HANDOFF_KEY);
     const parsed = JSON.parse(raw) as TradeNewsHandoff;
-    if (parsed && typeof parsed.symbol === "string" && parsed.symbol.trim()) {
-      return parsed;
+    const venue = parsed?.venue?.trim().toLowerCase();
+    const referenceOnly = venue !== undefined && isReferenceOnlyVenue(venue);
+    if (
+      parsed &&
+      typeof parsed.symbol === "string" &&
+      !/[\x00-\x1f\x7f]/.test(parsed.symbol) &&
+      /^\S{1,128}$/.test(parsed.symbol.trim()) &&
+      (parsed.side === undefined ||
+        parsed.side === "buy" ||
+        parsed.side === "sell") &&
+      (parsed.venue === undefined ||
+        (venue && (referenceOnly || isActiveTradeVenue(venue))))
+    ) {
+      return {
+        symbol: parsed.symbol.trim(),
+        venue,
+        side: referenceOnly ? undefined : parsed.side,
+        eventTitle:
+          typeof parsed.eventTitle === "string" ? parsed.eventTitle : undefined,
+      };
     }
   } catch {}
   return null;
@@ -644,7 +604,6 @@ export const NEWS_CATEGORIES: { id: string; label: string }[] = [
   { id: "", label: "All" },
   { id: "macro", label: "Macro" },
   { id: "crypto", label: "Crypto" },
-  { id: "equities", label: "Equities" },
   { id: "policy", label: "Policy" },
   { id: "geopolitics", label: "Geopolitics" },
   { id: "energy", label: "Energy" },
@@ -656,7 +615,6 @@ export const NEWS_CATALYST_LABELS: Record<string, string> = {
   exploit: "Exploit",
   halt: "Halt",
   listing: "Listing",
-  sec_8k: "SEC 8-K",
   central_bank: "Central Bank",
   macro_print: "Macro Print",
   earnings: "Earnings",
@@ -777,13 +735,6 @@ export function formatCompactUSD(v: number): string {
   return `$${val.toFixed(0)}`;
 }
 
-export function formatAgeSeconds(sec?: number): string {
-  if (sec === undefined || sec <= 0) return "";
-  if (sec < 60) return `${sec}s`;
-  if (sec < 3600) return `${Math.floor(sec / 60)}m`;
-  return `${Math.floor(sec / 3600)}h`;
-}
-
 export function formatRelativeTime(
   epochSec?: number,
   nowMs = Date.now(),
@@ -806,7 +757,6 @@ export function newsPriorityLabel(urgency: number): "High" | "Med" | "" {
 export function venueDisplayName(venue: string): string {
   const clean = venue.trim().toLowerCase();
   if (clean === "polymarket") return "Polymarket";
-  if (clean === "kalshi") return "Kalshi";
   if (!clean) return "";
   return clean.charAt(0).toUpperCase() + clean.slice(1);
 }
@@ -836,7 +786,6 @@ export function formatSignedPct(pct?: number): string {
 }
 
 const MACRO_CATALYSTS = new Set(["central_bank", "macro_print", "policy"]);
-const EQUITIES_CATALYSTS = new Set(["sec_8k", "earnings", "halt"]);
 const CRYPTO_CATALYSTS = new Set(["exploit", "listing"]);
 
 export function eventMatchesTopic(ev: IntelEvent, topic: string): boolean {
@@ -850,7 +799,6 @@ export function eventMatchesTopic(ev: IntelEvent, topic: string): boolean {
   }
   const cat = (ev.catalyst || "").toLowerCase();
   if (MACRO_CATALYSTS.has(cat)) set.add("macro");
-  if (EQUITIES_CATALYSTS.has(cat)) set.add("equities");
   if (CRYPTO_CATALYSTS.has(cat)) set.add("crypto");
   if (cat === "geopolitics") set.add("geopolitics");
 
@@ -859,7 +807,6 @@ export function eventMatchesTopic(ev: IntelEvent, topic: string): boolean {
       return (
         set.has("macro") ||
         set.has("crypto") ||
-        set.has("equities") ||
         set.has("energy") ||
         set.has("commodities")
       );
@@ -867,8 +814,6 @@ export function eventMatchesTopic(ev: IntelEvent, topic: string): boolean {
       return set.has("crypto");
     case "macro":
       return set.has("macro") || set.has("policy");
-    case "equities":
-      return set.has("equities");
     case "commodities":
       return set.has("commodities") || set.has("energy");
     case "geo":
@@ -1195,10 +1140,6 @@ export function saveTriageConfig(
   return core.request<Stage2TriageConfig>("intel/triage-config", "PUT", cfg);
 }
 
-export function fetchXListStatus(core: CoreRequestOnly) {
-  return core.request<XListStatus>("intel/x-list");
-}
-
 export function runNewsEventStudy(
   core: CoreRequestOnly,
   req: NewsEventStudyRequest,
@@ -1213,37 +1154,6 @@ export function runNewsEventStudy(
 export function fetchNewsOutcomes(core: CoreRequestOnly, limit = 50) {
   return core.request<{ outcomes: NewsOutcomeCheckpoint[]; count: number }>(
     `intel/outcomes?limit=${encodeURIComponent(String(limit))}`,
-  );
-}
-
-export type CuratedXAccount = {
-  handle: string;
-  accountId: string;
-  name: string;
-  topic: string;
-  region: string;
-  tier: number;
-};
-
-export function saveXListConfig(
-  core: CoreRequestOnly,
-  input: {
-    listId: string;
-    bearerToken?: string;
-    clearBearerToken?: boolean;
-    pollIntervalSec?: number;
-    maxResults?: number;
-    dailyPostLimit?: number;
-    monthlyPostLimit?: number;
-    pinnedAccounts?: { accountId: string; handle: string; tier?: number }[];
-  },
-) {
-  return core.request<XListStatus>("intel/x-list", "PUT", input);
-}
-
-export function fetchCuratedXCatalog(core: CoreRequestOnly) {
-  return core.request<{ accounts: CuratedXAccount[]; count: number }>(
-    "intel/x-list/catalog",
   );
 }
 
@@ -1287,8 +1197,6 @@ export function translateIntelItem(
 export type IntelConnectorTarget =
   | "ai_provider"
   | "local_llm"
-  | "x_list"
-  | "alpaca"
   | "finnhub"
   | "cryptopanic"
   | "marketaux"
@@ -1306,10 +1214,6 @@ export type IntelConnectorTestResult = {
   detail?: string;
   error?: string;
 };
-
-export function auditXListMembership(core: CoreRequestOnly) {
-  return core.request<XMembershipAuditResult>("intel/x-list/audit", "POST", {});
-}
 
 export function fetchMatchedMarkets(
   core: CoreRequestOnly,
@@ -1394,14 +1298,6 @@ export type DirectoryResponse = {
   tiers?: DirectoryFacet[];
 };
 
-export type LiveVideoResolution = {
-  channelId: string;
-  videoId?: string;
-  live: boolean;
-  embedUrl?: string;
-  resolvedAt: number;
-};
-
 export function fetchIntelDirectory(
   core: CoreRequestOnly,
   params: {
@@ -1474,11 +1370,4 @@ export function activateIntelPacks(
     packIds,
     sync,
   });
-}
-
-export function resolveLiveVideo(core: CoreRequestOnly, channelId: string) {
-  const q = new URLSearchParams({ channel: channelId });
-  return core.request<LiveVideoResolution>(
-    `intel/live-video/resolve?${q.toString()}`,
-  );
 }

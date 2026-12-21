@@ -14,7 +14,7 @@
 .wt .dash-topbar {
   overflow: visible;
   position: relative;
-  z-index: 60;
+  z-index: 35; /* Above dashboard panes, below the shell account picker. */
 }
 
 .wt .dash-terminal-stage {

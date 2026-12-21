@@ -34,18 +34,6 @@ export type OpenAIModelPolicy = {
   tokenSource: string;
 };
 
-export type OpenAIAdmission = {
-  state: string;
-  wireSha256: string;
-  accessAt: number;
-  countedAt: number;
-  inputTokens: number;
-  modelRecordSha256: string;
-  countPayloadSha256: string;
-  countResponseSha256: string;
-  generationAttempted: boolean;
-};
-
 export function isPlanPolicy(policy?: OpenAIModelPolicy) {
   return policy?.wireVersion === "openai-signin-v2";
 }

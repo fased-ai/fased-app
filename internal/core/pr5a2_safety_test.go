@@ -20,6 +20,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/trade"
+	"github.com/fased-ai/fased-app/internal/tradeexec"
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
@@ -84,40 +85,40 @@ func TestPR5A2TradeRouterLimitGuardSubPennyBuyAndFilledPrice(t *testing.T) {
 	}
 
 	// Calling the router directly cannot confer manual owner authority.
-	plain := trade.OrderRequest{Venue: marketdata.VenueSolana, Symbol: "SOL", Side: trade.SideSell, Quantity: 0.1, Strategy: trade.StrategyMarket, AccountID: w.Handle, Mode: trade.ModeManual}
-	if _, err := s.executeLiveTradeRoute(ctx, plain, 140); !errors.Is(err, custody.ErrRoleDenied) {
+	plain := trade.OrderRequest{Venue: marketdata.VenueSolana, Symbol: "SOL", Side: trade.SideSell, Quantity: 0.1, Strategy: trade.StrategyMarket, AccountID: w.Handle, ExecutionMode: trade.ExecutionModeLive, Mode: trade.ModeManual}
+	if _, err := s.liveRouter().Execute(ctx, plain, 140); !errors.Is(err, custody.ErrRoleDenied) {
 		t.Fatalf("missing authenticated owner context: %v", err)
 	}
-	ownerCtx := context.WithValue(ctx, manualSwapKey{}, &manualSwap{})
+	ownerCtx := tradeexec.WithManualSwap(ctx, &tradeexec.ManualSwap{})
 
 	// 1. Live Solana StrategyLimit MUST fail closed on immediate swap path.
-	if _, err := s.executeLiveTradeRoute(ownerCtx, trade.OrderRequest{
+	if _, err := s.liveRouter().Execute(ownerCtx, trade.OrderRequest{
 		Venue:     marketdata.VenueSolana,
 		Symbol:    "SOL",
 		Side:      trade.SideBuy,
 		Quantity:  1,
 		Strategy:  trade.StrategyLimit,
-		AccountID: w.Handle,
-		Mode:      trade.ModeManual,
+		AccountID: w.Handle, ExecutionMode: trade.ExecutionModeLive,
+		Mode: trade.ModeManual,
 	}, 140); err == nil || !strings.Contains(err.Error(), "triggers") {
 		t.Fatalf("expected live Solana StrategyLimit rejection, got %v", err)
 	}
 
 	// 2. Zero/non-positive reference price on Solana buy fails closed.
-	if _, err := s.executeLiveTradeRoute(ownerCtx, trade.OrderRequest{
+	if _, err := s.liveRouter().Execute(ownerCtx, trade.OrderRequest{
 		Venue:     marketdata.VenueSolana,
 		Symbol:    "BONK",
 		Side:      trade.SideBuy,
 		Quantity:  1_000_000,
 		Strategy:  trade.StrategyMarket,
-		AccountID: w.Handle,
-		Mode:      trade.ModeManual,
+		AccountID: w.Handle, ExecutionMode: trade.ExecutionModeLive,
+		Mode: trade.ModeManual,
 	}, 0); err == nil {
 		t.Fatal("expected zero reference price buy swap to fail closed")
 	}
 
 	// 3. Sub-$0.0001 buy (1_000_000 BONK @ $0.000012 = 12.00 USDC, NOT $100) executes without overpayment
-	// and computes real quote-derived FilledPrice (12 / 1_000_000 = 0.000012).
+	// Keep the reviewed bounds pending until the wallet deltas arrive.
 	bonkMint := "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"
 	srcATA, _ := onchain.TokenAccount(w.PublicKey, onchain.USDC)
 	dstATA, _ := onchain.TokenAccount(w.PublicKey, bonkMint)
@@ -172,14 +173,14 @@ func TestPR5A2TradeRouterLimitGuardSubPennyBuyAndFilledPrice(t *testing.T) {
 		}
 	})
 
-	rec, err := s.executeLiveTradeRoute(ownerCtx, trade.OrderRequest{
+	rec, err := s.liveRouter().Execute(ownerCtx, trade.OrderRequest{
 		Venue:     marketdata.VenueSolana,
 		Symbol:    "BONK",
 		Side:      trade.SideBuy,
 		Quantity:  1_000_000,
 		Strategy:  trade.StrategyMarket,
-		AccountID: w.Handle,
-		Mode:      trade.ModeManual,
+		AccountID: w.Handle, ExecutionMode: trade.ExecutionModeLive,
+		Mode: trade.ModeManual,
 	}, 0.000012)
 	if err != nil {
 		t.Fatalf("sub-$0.0001 BONK buy failed: %v", err)
@@ -187,8 +188,8 @@ func TestPR5A2TradeRouterLimitGuardSubPennyBuyAndFilledPrice(t *testing.T) {
 	if seenSwapInAmt != "12000000" {
 		t.Fatalf("expected 12000000 micro-USDC sent to Jupiter (NOT 100000000 overpayment), got %q", seenSwapInAmt)
 	}
-	if rec.FilledPrice < 0.0000119 || rec.FilledPrice > 0.0000121 {
-		t.Fatalf("expected quote-derived FilledPrice ~0.000012, got %+v", rec)
+	if rec.FilledPrice != 0 || rec.Immediate || rec.Swap == nil || rec.Swap.Amount != "12" || rec.Swap.Minimum != "995000" || rec.Swap.Output != bonkMint {
+		t.Fatalf("expected measured-fill hold and exact BONK bounds, got %+v", rec)
 	}
 }
 
@@ -205,6 +206,7 @@ func TestPR5A2JupiterTriggerV1SafetyUSDTZeroTakingAndReconcile(t *testing.T) {
 	}
 	defer s.Close()
 
+	s.marketDataTransport = devnetRPCTestTransport()
 	cs, err := s.custodyBackend()
 	if err != nil {
 		t.Fatal(err)
@@ -235,20 +237,21 @@ func TestPR5A2JupiterTriggerV1SafetyUSDTZeroTakingAndReconcile(t *testing.T) {
 	})
 
 	// 1. takingRaw == 0 MUST fail closed instead of clamping to 1 atomic unit!
-	if _, err := s.createJupiterTriggerV1Order(ctx, w, onchain.USDC, onchain.SOL, 6, 9, "0.000001", 10_000_000, 1.0, 0); err == nil || !strings.Contains(err.Error(), "takingAmount is zero") {
+	if _, err := createJupiterTriggerV1Order(t, s, ctx, w, onchain.USDC, onchain.SOL, 6, 9, "0.000001", 10_000_000, 1.0, 0); err == nil || !strings.Contains(err.Error(), "takingAmount is zero") {
 		t.Fatalf("expected takingRaw=0 fail closed, got %v", err)
 	}
 
 	// 2. Non-stable unpriceable SOL->BONK MUST fail closed (no $250 hardcode).
 	bonkMint := "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"
-	if _, err := s.createJupiterTriggerV1Order(ctx, w, onchain.SOL, bonkMint, 9, 5, "1", 0.00002, 0, 0); err == nil || !strings.Contains(err.Error(), "unable to price") {
+	if _, err := createJupiterTriggerV1Order(t, s, ctx, w, onchain.SOL, bonkMint, 9, 5, "1", 0.00002, 0, 0); err == nil || !strings.Contains(err.Error(), "unable to price") {
 		t.Fatalf("expected unpriceable non-stable Trigger V1 to fail closed without $250 hardcode, got %v", err)
 	}
 
 	// 3. USDT stablecoin leg works natively without needing external inPriceUSD.
-	ordPub, err := s.createJupiterTriggerV1Order(ctx, w, onchain.USDT, onchain.SOL, 6, 9, "100", 125.0, 0, 0)
-	if err != nil || ordPub != "OrdUSDT11111111111111111111111111111111111" {
-		t.Fatalf("expected USDT Trigger V1 order success, got ord=%q err=%v", ordPub, err)
+	ordPub, err := createJupiterTriggerV1Order(t, s, ctx, w, onchain.USDT, onchain.SOL, 6, 9, "100", 125.0, 0, 0)
+	// The quote is valid but a provider order ID without a transaction is not evidence of execution.
+	if err == nil || ordPub != "" {
+		t.Fatalf("accepted unsigned Trigger V1 order: %q, %v", ordPub, err)
 	}
 	if !strings.Contains(gotCreateBody, `"makingAmount":"100000000"`) || !strings.Contains(gotCreateBody, `"takingAmount":"800000000"`) {
 		t.Fatalf("unexpected USDT Trigger V1 create body: %s", gotCreateBody)
@@ -396,7 +399,7 @@ func TestPR5A2JupiterQuoteCUParsingTipDynamicSlippageALTsAndDecimals(t *testing.
 	})
 
 	// Disable PrepareReview when testing Jupiter response fields directly (avoids full signer routeV2 tx construction here).
-	res, err := s.quoteJupiterSwap(ctx, w.ID, JupiterSwapQuoteRequest{
+	res, err := s.solanaExecution().QuoteSwap(ctx, w.ID, JupiterSwapQuoteRequest{
 		InputMint:       onchain.SOL,
 		OutputMint:      onchain.USDT,
 		AmountHuman:     "1",
@@ -416,7 +419,7 @@ func TestPR5A2JupiterQuoteCUParsingTipDynamicSlippageALTsAndDecimals(t *testing.
 	}
 
 	// Over-max MEV tip fails closed.
-	if _, err := s.quoteJupiterSwap(ctx, w.ID, JupiterSwapQuoteRequest{
+	if _, err := s.solanaExecution().QuoteSwap(ctx, w.ID, JupiterSwapQuoteRequest{
 		InputMint:      onchain.SOL,
 		OutputMint:     onchain.USDT,
 		AmountHuman:    "1",
@@ -428,7 +431,7 @@ func TestPR5A2JupiterQuoteCUParsingTipDynamicSlippageALTsAndDecimals(t *testing.
 	}
 
 	// Unknown mint decimals in non-fixture mode MUST fail closed (never default silently to 6).
-	if _, err := s.quoteJupiterSwap(ctx, w.ID, JupiterSwapQuoteRequest{
+	if _, err := s.solanaExecution().QuoteSwap(ctx, w.ID, JupiterSwapQuoteRequest{
 		InputMint:   onchain.SOL,
 		OutputMint:  "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin", // synthetic Serum program pubkey not in token registry
 		AmountHuman: "1",
@@ -440,7 +443,7 @@ func TestPR5A2JupiterQuoteCUParsingTipDynamicSlippageALTsAndDecimals(t *testing.
 	// Verify >12 ALTs fails explicitly instead of silently truncating to 4!
 	return13ALTs = true
 	// Note: custodyBackend checks ALT & instruction verification at PrepareReview, and resolveALTsViaCustody runs right before PrepareReview.
-	if _, err := s.quoteJupiterSwap(ctx, w.ID, JupiterSwapQuoteRequest{
+	if _, err := s.solanaExecution().QuoteSwap(ctx, w.ID, JupiterSwapQuoteRequest{
 		InputMint:       onchain.SOL,
 		OutputMint:      onchain.USDT,
 		AmountHuman:     "1",
@@ -455,9 +458,27 @@ func TestPR5A2JupiterQuoteCUParsingTipDynamicSlippageALTsAndDecimals(t *testing.
 	}
 
 	// Direct unit check on extractComputeUnitLimit parsing ComputeBudget opcode 2 (425_000 CU).
-	gotCU := extractComputeUnitLimit([]onchain.Instruction{{ProgramID: onchain.Compute, Data: cuB64}})
+	gotCU := tradeexec.ExtractComputeUnitLimit([]onchain.Instruction{{ProgramID: onchain.Compute, Data: cuB64}})
 	if gotCU != 425_000 {
 		t.Fatalf("extractComputeUnitLimit = %d, want 425000", gotCU)
 	}
 	_ = httptest.NewRecorder()
+}
+
+func createJupiterTriggerV1Order(t *testing.T, s *Store,
+	ctx context.Context,
+	w custody.WalletPublic,
+	inMint, outMint string,
+	inDec, outDec uint8,
+	amountHuman string,
+	targetPriceUSD float64,
+	inPriceUSD float64,
+	expiresAt int64,
+) (string, error) {
+	t.Helper()
+	plan, err := s.solanaExecution().PrepareTrigger(ctx, w, inMint, outMint, inDec, outDec, amountHuman, targetPriceUSD, inPriceUSD, expiresAt)
+	if err != nil {
+		return "", err
+	}
+	return s.solanaExecution().ExecutePrepared(ctx, plan)
 }

@@ -1,0 +1,382 @@
+package trade
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"testing"
+	"time"
+)
+
+func TestAmendmentConcurrentAndRestart(t *testing.T) {
+	ctx := t.Context()
+	cfg := reservationConfig(t)
+	cfg.LiveExecutor = func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
+		return LiveExecReceipt{VenueOrderID: "12", ExecutionNetwork: "testnet", VenueAccountIndex: 5}, nil
+	}
+	s, e := NewService(cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	q := reservationOrder()
+	q.Venue = "lighter"
+	p, e := s.SubmitOrder(ctx, q)
+	if e != nil {
+		t.Fatal(e)
+	}
+	pol := DefaultRiskPolicy()
+	pol.MaxDailyNotionalUSD = 220
+	if _, e = s.UpdatePolicy(ctx, pol); e != nil {
+		t.Fatal(e)
+	}
+	scope := AccountScope{Network: "testnet", MaxDailyVolumeUSD: 130}
+	a := Amendment{Ref: p.VenueOrderRef("12"), Quantity: 1, Price: 125}
+	calls := 0
+	send := func(context.Context) ([]LiveExecReceipt, error) {
+		calls++
+		return []LiveExecReceipt{{TxSignature: "tx", VenueOrderID: "12"}}, nil
+	}
+	e = s.ExecuteAmendments(ctx, scope, []Amendment{a}, func(ctx context.Context) ([]LiveExecReceipt, error) {
+		if _, e := s.SubmitOrder(ctx, q); !errors.Is(e, ErrRiskRejected) {
+			t.Errorf("concurrent order %v", e)
+		}
+		return send(ctx)
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+	s.Close()
+	s, e = NewService(cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	if e = s.ExecuteAmendments(ctx, scope, []Amendment{a}, send); e == nil || calls != 1 {
+		t.Fatal("resubmitted pending amendment", calls, e)
+	}
+	v := VenueReceipt{Ref: a.Ref, Quantity: 1, Price: 120, Status: StatusActive, Side: SideBuy}
+	s.ReconcileVenueReceipt(ctx, v)
+	if n, _ := s.store.outstanding(ctx); n != 1 {
+		t.Fatal("wrong price settled")
+	}
+	v.Price = 125
+	v.ClientID = "foreign"
+	v.CreatedAt = p.CreatedAt - 1
+	s.ReconcileVenueReceipt(ctx, v)
+	if n, _ := s.store.outstanding(ctx); n != 1 {
+		t.Fatal("older receipt settled")
+	}
+	v.CreatedAt = p.CreatedAt
+	v.ClientID = ""
+	s.ReconcileVenueReceipt(ctx, v)
+	s.ReconcileVenueReceipt(ctx, v)
+	if n, _ := s.store.outstanding(ctx); n != 0 {
+		t.Fatal("not settled", n)
+	}
+	if vol, _, e := s.VenueUsage(ctx, q.AccountID, "testnet"); e != nil || vol != 125 {
+		t.Fatal(vol, e)
+	}
+	if pol, e := s.store.getPolicy(ctx); e != nil || pol.Simulation.Lighter.DailyNotionalUSD != 125 {
+		t.Fatal(pol.Simulation.Lighter.DailyNotionalUSD, e)
+	}
+}
+
+func TestAmendmentBatches(t *testing.T) {
+	ctx := t.Context()
+	cfg := reservationConfig(t)
+	seq := 0
+	cfg.LiveExecutor = func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
+		seq++
+		return LiveExecReceipt{VenueOrderID: []string{"11", "12"}[seq-1], ExecutionNetwork: "testnet"}, nil
+	}
+	s, e := NewService(cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	var a []Amendment
+	for _, id := range []string{"11", "12"} {
+		p, e := s.SubmitOrder(ctx, reservationOrder())
+		if e != nil {
+			t.Fatal(e)
+		}
+		a = append(a, Amendment{Ref: p.VenueOrderRef(id), Quantity: 1, Price: 115})
+	}
+	calls := 0
+	send := func(context.Context) ([]LiveExecReceipt, error) {
+		calls++
+		return []LiveExecReceipt{{VenueOrderID: "21"}, {Rejected: true}}, nil
+	}
+	scope := AccountScope{Network: "testnet", MaxDailyVolumeUSD: 225}
+	if err := s.ExecuteAmendments(ctx, scope, a, send); !errors.Is(err, ErrRiskRejected) || calls != 0 {
+		t.Fatal(err, calls)
+	}
+	scope.MaxDailyVolumeUSD = 230
+	if e = s.ExecuteAmendments(ctx, scope, a, send); e != nil || calls != 1 {
+		t.Fatal(e, calls)
+	}
+	if v, _, e := s.VenueUsage(ctx, "venue:one", "testnet"); e != nil || v != 215 {
+		t.Fatal(v, e)
+	}
+	if n, _ := s.store.outstanding(ctx); n != 0 {
+		t.Fatal(n)
+	}
+	if v, e := s.store.storyAllocatedUSD(ctx, "news", 0, "hyperliquid-testnet"); e != nil || v != 215 {
+		t.Fatal(v, e)
+	}
+}
+
+func TestFillReplayAcrossRestart(t *testing.T) {
+	ctx := t.Context()
+	cfg := reservationConfig(t)
+	now := time.Now().Truncate(time.Second)
+	cfg.Now = func() time.Time { return now }
+	cfg.LiveExecutor = func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
+		return LiveExecReceipt{VenueOrderID: "22", ExecutionNetwork: "testnet"}, nil
+	}
+	var delivered []string
+	cfg.OnVerifiedFill = func(_ context.Context, e Effect) bool { delivered = append(delivered, e.ID); return true }
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.SubmitOrder(ctx, reservationOrder())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := Effect{ID: "1", Ref: p.VenueOrderRef("22"), AtMS: now.UnixMilli(), Side: SideBuy, Quantity: "0.25", Price: "80"}
+	b := a
+	b.ID = "2"
+	b.Quantity = "0.75"
+	b.Price = "100"
+	b.AtMS++
+	s.ReconcileVenueReceipt(ctx, VenueReceipt{Ref: a.Ref, Status: StatusActive, Filled: .25, Quantity: 1})
+	if err = s.ReconcileFills(ctx, []Effect{a, a}); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s, err = NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.MarkVenueOrderTerminal(ctx, a.Ref, StatusFilled)
+	for range 2 {
+		if err = s.ReconcileFills(ctx, []Effect{b, a}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, e := s.store.getPlan(ctx, p.ID)
+	if e != nil || got.FilledQty != 1 || got.AvgFillPrice != 95 || len(delivered) != 2 {
+		t.Fatal(got.FilledQty, got.AvgFillPrice, delivered, e)
+	}
+	for network, want := range map[string]int{"mainnet": 0, "testnet": 2} {
+		var count int
+		if err := s.VisitFills(ctx, network, func(Effect) { count++ }); err != nil || count != want {
+			t.Fatalf("replayed %s fills %d, expected %d: %v", network, count, want, err)
+		}
+	}
+	a.Price = "110"
+	if err = s.ReconcileFills(ctx, []Effect{a}); !errors.Is(err, ErrExecutionUncertain) {
+		t.Fatal("conflict", err)
+	}
+}
+
+func TestFillBeforeAcknowledgement(t *testing.T) {
+	ctx := t.Context()
+	cfg := reservationConfig(t)
+	var s *Service
+	var err error
+	cfg.LiveExecutor = func(ctx context.Context, q OrderRequest, px float64) (LiveExecReceipt, error) {
+		ref := VenueOrderRef{Venue: q.Venue, Network: q.ExpectedNetwork, AccountID: q.AccountID, Symbol: q.Symbol, OrderID: "1"}
+		e := Effect{ID: "1", Ref: ref, Price: "99", Quantity: "1", Side: SideBuy, AtMS: s.now().UnixMilli()}
+		if err := s.ReconcileFills(ctx, []Effect{e}); err != nil {
+			t.Fatal(err)
+		}
+		return LiveExecReceipt{ExecutionNetwork: q.ExpectedNetwork, VenueOrderID: "1"}, nil
+	}
+	s, err = NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	p, err := s.SubmitOrder(ctx, reservationOrder())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotten, err := s.store.getPlan(ctx, p.ID)
+	if err != nil || gotten.Status != StatusFilled || gotten.AvgFillPrice != 99 {
+		t.Fatal(gotten.Status, gotten.AvgFillPrice, err)
+	}
+}
+
+func TestAmendmentFailedCommitRecovery(t *testing.T) {
+	ctx := t.Context()
+	cfg := reservationConfig(t)
+	cfg.LiveExecutor = func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
+		return LiveExecReceipt{VenueOrderID: "15", ExecutionNetwork: "testnet"}, nil
+	}
+	s, e := NewService(cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	p, e := s.SubmitOrder(ctx, reservationOrder())
+	if e != nil {
+		t.Fatal(e)
+	}
+	a := Amendment{Ref: p.VenueOrderRef("15"), Price: 112, Quantity: 1}
+	_, e = s.store.db.Exec(`CREATE TRIGGER fail_charge BEFORE UPDATE ON trade_policy BEGIN SELECT RAISE(FAIL,'fault'); END`)
+	if e != nil {
+		t.Fatal(e)
+	}
+	err := s.ExecuteAmendments(ctx, AccountScope{Network: "testnet"}, []Amendment{a}, func(context.Context) ([]LiveExecReceipt, error) { return []LiveExecReceipt{{VenueOrderID: "16"}}, nil })
+	if !errors.Is(err, ErrExecutionUncertain) {
+		t.Fatal(err)
+	}
+	if _, e = s.store.db.Exec("DROP TRIGGER fail_charge"); e != nil {
+		t.Fatal(e)
+	}
+	s.Close()
+	s, e = NewService(cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	got, e := s.store.getPlan(ctx, p.ID)
+	if e != nil || got.VenueOrderID != "16" || got.EntryPrice != 112 {
+		t.Fatal(got.VenueOrderID, got.EntryPrice, e)
+	}
+	if pol, e := s.store.getPolicy(ctx); e != nil || pol.Simulation.Hyperliquid.DailyNotionalUSD != 112 {
+		t.Fatal(pol.Simulation.Hyperliquid.DailyNotionalUSD, e)
+	}
+}
+
+func BenchmarkFillPageReplay(b *testing.B) {
+	s, e := NewService(Config{DataDir: b.TempDir()})
+	if e != nil {
+		b.Fatal(e)
+	}
+	defer s.Close()
+	rows := make([]Effect, 100)
+	for i := range rows {
+		id := strconv.Itoa(1 + i)
+		rows[i] = Effect{ID: id, Side: SideBuy, Price: "88.50", Quantity: "0.01", AtMS: 1700000000000, Ref: VenueOrderRef{Venue: "hyperliquid", Network: "testnet", Symbol: "BTC", AccountID: "venue:a", OrderID: id}}
+	}
+	if e := s.ReconcileFills(b.Context(), rows); e != nil {
+		b.Fatal(e)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if e := s.ReconcileFills(b.Context(), rows); e != nil {
+			b.Fatal(e)
+		}
+	}
+}
+
+func TestAmendmentAccountDayAndFillDuringReplacement(t *testing.T) {
+	ctx := t.Context()
+	cfg := reservationConfig(t)
+	now := time.Now().UTC().Truncate(24 * time.Hour)
+	cfg.Now = func() time.Time { return now }
+	cfg.LiveExecutor = func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
+		return LiveExecReceipt{VenueOrderID: "11", ExecutionNetwork: "testnet"}, nil
+	}
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	p, err := s.SubmitOrder(ctx, reservationOrder())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(25 * time.Hour)
+	a := Amendment{Ref: p.VenueOrderRef("11"), Price: 110, Quantity: 1}
+	f := Effect{Ref: p.VenueOrderRef("12"), ID: "34", Price: "101", Quantity: "0.01", Side: SideBuy, AtMS: now.UnixMilli()}
+	err = s.ExecuteAmendments(ctx, AccountScope{Network: "testnet"}, []Amendment{a}, func(context.Context) ([]LiveExecReceipt, error) {
+		if e := s.ReconcileFills(ctx, []Effect{f}); e != nil {
+			t.Fatal(e)
+		}
+		return []LiveExecReceipt{{VenueOrderID: "12"}}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, _, e := s.VenueUsage(ctx, p.AccountID, "testnet"); e != nil || v < 10 {
+		t.Error("missing incremental account risk", v, e)
+	}
+	got, e := s.store.getPlan(ctx, p.ID)
+	if e != nil || got.FilledQty != .01 {
+		t.Error("early replacement fill", got.FilledQty, e)
+	}
+	s.MarkVenueOrderTerminal(ctx, f.Ref, StatusCancelled)
+	f.ID = "35"
+	f.Quantity = "0.2"
+	if e = s.ReconcileFills(ctx, []Effect{f}); e != nil {
+		t.Fatal(e)
+	}
+	got, e = s.store.getPlan(ctx, p.ID)
+	if e != nil || got.Status != StatusCancelled || got.FilledQty != .21 {
+		t.Error("late partial on cancelled", got.Status, got.FilledQty, e)
+	}
+	f.Quantity = "0.2000"
+	if e = s.ReconcileFills(ctx, []Effect{f}); e != nil {
+		t.Error("same decimal", e)
+	}
+}
+
+func TestFillImmediateHasOneSource(t *testing.T) {
+	ctx := t.Context()
+	cfg := reservationConfig(t)
+	cfg.LiveExecutor = func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
+		return LiveExecReceipt{Immediate: true, VenueOrderID: "144", ExecutionNetwork: "testnet", FilledPrice: 99}, nil
+	}
+
+	var fills []string
+	cfg.OnVerifiedFill = func(_ context.Context, e Effect) bool { fills = append(fills, e.ID); return true }
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	p, err := s.SubmitOrder(ctx, reservationOrder())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fills) != 0 {
+		t.Fatal("acknowledgement emitted a fill")
+	}
+	f := Effect{Ref: p.VenueOrderRef("144"), Side: SideBuy, Quantity: "1", Price: "99", AtMS: s.now().UnixMilli(), ID: "15"}
+	for range 2 {
+		if err = s.ReconcileFills(ctx, []Effect{f}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(fills) != 1 || fills[0] != "15" {
+		t.Fatal("verified fills", fills)
+	}
+}
+
+func TestAmendmentIncompleteBatchHeld(t *testing.T) {
+	ctx := t.Context()
+	s, err := NewService(reservationConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ref := VenueOrderRef{Venue: "hyperliquid", AccountID: "venue:one", Network: "testnet", Symbol: "ETH", OrderID: "401"}
+	a := Amendment{Ref: ref, Price: 100, Quantity: 1, Side: SideBuy}
+	b := a
+	b.Ref.OrderID = "402"
+	calls := 0
+	send := func(context.Context) ([]LiveExecReceipt, error) { calls++; return nil, nil }
+	for range 2 {
+		err = s.ExecuteAmendments(ctx, AccountScope{Network: "testnet"}, []Amendment{a, b}, send)
+		if !errors.Is(err, ErrExecutionUncertain) {
+			t.Fatal(err)
+		}
+	}
+	if n, amount, err := s.store.scopedCapacity(ctx, "hyperliquid", "testnet", false); err != nil || n != 0 || amount != 200 || calls != 1 {
+		t.Fatal(n, amount, err, calls)
+	}
+}

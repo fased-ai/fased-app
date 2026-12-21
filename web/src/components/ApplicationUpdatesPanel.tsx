@@ -383,17 +383,18 @@ export function ApplicationUpdatesPanel() {
                             : "Up to date",
                         )}
                       </Badge>
-                      {desktopRelease.manifestVerified ? (
-                        <Badge tone="ok">{t("Verified")}</Badge>
-                      ) : (
-                        !desktopRelease.signed && <Badge>{t("Unsigned")}</Badge>
+                      {desktopRelease.manifestVerified && (
+                        <Badge tone="ok">{t("Manifest verified")}</Badge>
+                      )}
+                      {!desktopRelease.signed && (
+                        <Badge>{t("Unsigned installer")}</Badge>
                       )}
                     </div>
                   </div>
                   {desktopRelease.assets.length > 0 && (
                     <ul
                       className="desktop-release-assets"
-                      aria-label={t("Verified downloads")}
+                      aria-label={t("Release downloads")}
                     >
                       {desktopRelease.assets.map((asset) => (
                         <li key={asset.name} className="desktop-release-asset">

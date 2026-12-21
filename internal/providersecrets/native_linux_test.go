@@ -16,6 +16,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 	"golang.org/x/sys/unix"
@@ -29,6 +30,7 @@ type testDesktopSecret struct {
 type testDesktopKeyring struct {
 	mu                sync.Mutex
 	key               []byte
+	creates           int
 	locked, duplicate bool
 }
 
@@ -61,6 +63,7 @@ func (k *testDesktopKeyring) Get(string, string) (dbus.Variant, *dbus.Error) {
 func (k *testDesktopKeyring) CreateItem(_ map[string]dbus.Variant, s testDesktopSecret, _ bool) (dbus.ObjectPath, dbus.ObjectPath, *dbus.Error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	k.creates++
 	k.key = bytes.Clone(s.Value)
 	return "/org/freedesktop/secrets/item/test", "/", nil
 }
@@ -89,9 +92,11 @@ func TestNativeDesktopKeyringWithoutHostCredentials(t *testing.T) {
 	if e = cmd.Start(); e != nil {
 		t.Fatal(e)
 	}
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	stop := sync.OnceFunc(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	t.Cleanup(stop)
 	address, e := bufio.NewReader(output).ReadString('\n')
 	if e != nil {
+		stop() // Wait for the stderr copy before reading its buffer.
 		t.Fatal(e, diagnostic.String())
 	}
 	address = strings.TrimSpace(address)
@@ -121,14 +126,49 @@ func TestNativeDesktopKeyringWithoutHostCredentials(t *testing.T) {
 	t.Setenv("CREDENTIALS_DIRECTORY", "")
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", address)
 	native := Native{}
-	if _, e = native.Key(context.Background(), "disposable-instance", false); e != ErrMissing {
+	instance := t.TempDir()
+	if _, e = native.Key(context.Background(), instance, false); e != ErrMissing {
 		t.Fatal("read created a key", e)
 	}
-	first, e := native.Key(context.Background(), "disposable-instance", true)
+	// The installed sandbox cannot write to /run/user. Serialize on the
+	// private bus and fail closed when another process keeps the name.
+	sum := sha256.Sum256([]byte("fased-secret-service:" + instance))
+	name := "org.fased.SecretLock.i" + hex.EncodeToString(sum[:])
+	if reply, err := conn.RequestName(name, dbus.NameFlagDoNotQueue); err != nil || reply != dbus.RequestNameReplyPrimaryOwner {
+		t.Fatal("hold creation lock", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	if _, err := native.Key(ctx, instance, true); err != ErrUnavailable {
+		t.Fatal("key created while another process held the bus lock", err)
+	}
+	if _, err := conn.ReleaseName(name); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for range 6 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			key, err := native.Key(context.Background(), instance, true)
+			defer clear(key)
+			if err != nil || len(key) != 32 {
+				t.Errorf("concurrent creation: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	k.mu.Lock()
+	creates := k.creates
+	k.mu.Unlock()
+	if creates != 1 {
+		t.Fatalf("got %d key creations, want one", creates)
+	}
+	first, e := native.Key(context.Background(), instance, true)
 	if e != nil || len(first) != 32 {
 		t.Fatal("OS key creation", e)
 	}
-	second, e := native.Key(context.Background(), "disposable-instance", false)
+	second, e := native.Key(context.Background(), instance, false)
 	if e != nil || !bytes.Equal(first, second) {
 		t.Fatal("OS key was replaced", e)
 	}
@@ -137,14 +177,14 @@ func TestNativeDesktopKeyringWithoutHostCredentials(t *testing.T) {
 	k.mu.Lock()
 	k.locked = true
 	k.mu.Unlock()
-	if _, e = native.Key(context.Background(), "disposable-instance", true); e != ErrUnavailable {
+	if _, e = native.Key(context.Background(), instance, true); e != ErrUnavailable {
 		t.Fatal("locked keyring was bypassed", e)
 	}
 	k.mu.Lock()
 	k.locked = false
 	k.duplicate = true
 	k.mu.Unlock()
-	if _, e = native.Key(context.Background(), "disposable-instance", false); e != ErrUnavailable {
+	if _, e = native.Key(context.Background(), instance, false); e != ErrUnavailable {
 		t.Fatal("ambiguous OS identity accepted", e)
 	}
 }

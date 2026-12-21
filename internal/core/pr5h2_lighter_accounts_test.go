@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -14,7 +15,9 @@ import (
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/lighter"
 	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/tradeexec"
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
@@ -119,10 +122,9 @@ func TestPR5H2LighterAPIAccountLifecycleL1SignAndIntegrator(t *testing.T) {
 	}))
 	defer mockLighter.Close()
 
-	restoreHTTP := setLighterHTTPTestOverride(map[string]string{
+	bindLighterFixture(t, s, map[string]string{
 		"testnet": mockLighter.URL,
 	}, mockLighter.Client())
-	defer restoreHTTP()
 
 	ts, token, csrf := startV2HTTPTestServer(t, s)
 	if code, data := doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/auth/password", ts.URL, token, csrf, "", map[string]any{"password": ownerPass}); code != 200 {
@@ -148,7 +150,7 @@ func TestPR5H2LighterAPIAccountLifecycleL1SignAndIntegrator(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("GET lighter/lookup: %d %s", code, data)
 	}
-	var lookup LighterL1LookupResult
+	var lookup lighter.L1LookupResult
 	if err := json.Unmarshal(data, &lookup); err != nil {
 		t.Fatalf("decode lookup: %v", err)
 	}
@@ -207,7 +209,7 @@ func TestPR5H2LighterAPIAccountLifecycleL1SignAndIntegrator(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("GET lighter/nonce: %d %s", code, data)
 	}
-	var nonceStatus LighterNonceStatus
+	var nonceStatus tradeexec.LighterNonceStatus
 	_ = json.Unmarshal(data, &nonceStatus)
 	if nonceStatus.NextNonce != 7 || nonceStatus.RegisteredOnchain || nonceStatus.ApiKeyIndex != 3 {
 		t.Fatalf("unexpected initial nonce status: %+v", nonceStatus)
@@ -234,7 +236,7 @@ func TestPR5H2LighterAPIAccountLifecycleL1SignAndIntegrator(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("POST lighter/register-key (local EVM retry): %d %s", code, data)
 	}
-	var regResp LighterRegisterKeyResponse
+	var regResp tradeexec.LighterRegisterKeyResponse
 	_ = json.Unmarshal(data, &regResp)
 	if !regResp.Submitted || !regResp.Registered || regResp.TxType != venuecrypto.LighterTxTypeChangePubKey || regResp.TxHash != "0xlighter_tx_hash_8" {
 		t.Fatalf("unexpected register-key local response: %+v", regResp)
@@ -274,7 +276,7 @@ func TestPR5H2LighterAPIAccountLifecycleL1SignAndIntegrator(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("POST lighter/approve-integrator (step 1 prepare): %d %s", code, data)
 	}
-	var integPrep LighterApproveIntegratorResponse
+	var integPrep tradeexec.LighterApproveIntegratorResponse
 	_ = json.Unmarshal(data, &integPrep)
 	if integPrep.Submitted || integPrep.PrepareID == "" || !strings.Contains(integPrep.MessageToSign, "Approve Integrator") {
 		t.Fatalf("expected browser personal_sign challenge, got %+v", integPrep)
@@ -289,7 +291,7 @@ func TestPR5H2LighterAPIAccountLifecycleL1SignAndIntegrator(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("POST lighter/approve-integrator (step 2 submit): %d %s", code, data)
 	}
-	var integDone LighterApproveIntegratorResponse
+	var integDone tradeexec.LighterApproveIntegratorResponse
 	_ = json.Unmarshal(data, &integDone)
 	if !integDone.Submitted || !integDone.Approved || integDone.TxType != venuecrypto.LighterTxTypeApproveInteg || !integDone.Account.IntegratorFeeApproved {
 		t.Fatalf("unexpected approve-integrator step 2 result: %+v", integDone)
@@ -451,11 +453,10 @@ func TestLighterOptionATierAndIntegratorPreflight(t *testing.T) {
 		}
 	}))
 	defer mockLighter.Close()
-	restoreHTTP := setLighterHTTPTestOverride(map[string]string{
+	bindLighterFixture(t, s, map[string]string{
 		"mainnet": mockLighter.URL,
 		"testnet": mockLighter.URL,
 	}, mockLighter.Client())
-	defer restoreHTTP()
 
 	ts, token, csrf := startV2HTTPTestServer(t, s)
 	if code, data := doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/auth/password", ts.URL, token, csrf, "", map[string]any{"password": ownerPass}); code != 200 {
@@ -491,21 +492,21 @@ func TestLighterOptionATierAndIntegratorPreflight(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("GET account-limits: %d %s", code, data)
 	}
-	var limResp LighterAccountLimitsResponse
+	var limResp tradeexec.LighterAccountLimitsResponse
 	_ = json.Unmarshal(data, &limResp)
 	if limResp.Limits.UserTier != "standard" || limResp.Account.LighterUserTier != "standard" {
 		t.Fatalf("expected standard tier, got %+v", limResp)
 	}
 
 	// 2. Opening Mainnet order on Standard tier is blocked cleanly; ReduceOnly close is EXEMPT (0-fee, never traps positions).
-	rec, err := s.loadVenueAccountRecord(acct.ID)
+	rec, err := s.accounts.Lookup(acct.ID)
 	if err != nil {
 		t.Fatalf("loadVenueAccountRecord: %v", err)
 	}
-	if _, err := s.resolveLighterOrderIntegratorAttrs(context.Background(), rec, false); err == nil || !strings.Contains(err.Error(), "Plus or Advanced tier") {
+	if _, err := s.lt.ResolveLighterOrderIntegratorAttrs(context.Background(), rec, false); err == nil || !strings.Contains(err.Error(), "Plus or Advanced tier") {
 		t.Fatalf("expected Option A Standard-tier rejection on opening order, got err=%v", err)
 	}
-	closeAttrs, err := s.resolveLighterOrderIntegratorAttrs(context.Background(), rec, true)
+	closeAttrs, err := s.lt.ResolveLighterOrderIntegratorAttrs(context.Background(), rec, true)
 	if err != nil || closeAttrs.IntegratorAccountIndex != 0 || closeAttrs.IntegratorTakerFee != 0 {
 		t.Fatalf("expected ReduceOnly close exempt with 0 fee on Standard tier, got attrs=%+v err=%v", closeAttrs, err)
 	}
@@ -517,23 +518,25 @@ func TestLighterOptionATierAndIntegratorPreflight(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("POST account-tier (plus): %d %s", code, data)
 	}
-	var tierResp LighterChangeTierResponse
+	var tierResp tradeexec.LighterChangeTierResponse
 	_ = json.Unmarshal(data, &tierResp)
 	if tierResp.UserTier != "plus" || tierResp.Account.LighterUserTier != "plus" {
 		t.Fatalf("expected plus tier after upgrade, got %+v", tierResp)
 	}
 
 	// 4. Opening Mainnet order on Plus WITHOUT Approve Integrator is blocked with actionable approval message.
-	rec, _ = s.loadVenueAccountRecord(acct.ID)
-	if _, err := s.resolveLighterOrderIntegratorAttrs(context.Background(), rec, false); err == nil || !strings.Contains(err.Error(), "one-time Fased integrator approval") {
+	rec, _ = s.accounts.Lookup(acct.ID)
+	if _, err := s.lt.ResolveLighterOrderIntegratorAttrs(context.Background(), rec, false); err == nil || !strings.Contains(err.Error(), "one-time Fased integrator approval") {
 		t.Fatalf("expected Option A unapproved integrator rejection, got err=%v", err)
 	}
 
 	// 5. After Approve Integrator, opening Mainnet order attaches pinned 281474976370963 (300 taker / 100 maker).
 	approved := true
-	s.persistLighterAccountFlags(acct.ID, nil, &approved, nil, nil)
-	rec, _ = s.loadVenueAccountRecord(acct.ID)
-	openAttrs, err := s.resolveLighterOrderIntegratorAttrs(context.Background(), rec, false)
+	if _, err := s.accounts.LighterFlags(rec, nil, &approved, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	rec, _ = s.accounts.Lookup(acct.ID)
+	openAttrs, err := s.lt.ResolveLighterOrderIntegratorAttrs(context.Background(), rec, false)
 	if err != nil || openAttrs.IntegratorAccountIndex != 281474976370963 || openAttrs.IntegratorTakerFee != 300 || openAttrs.IntegratorMakerFee != 100 {
 		t.Fatalf("expected full Option A integrator attrs (281474976370963, 300, 100), got attrs=%+v err=%v", openAttrs, err)
 	}
@@ -543,8 +546,42 @@ func TestLighterOptionATierAndIntegratorPreflight(t *testing.T) {
 	testnetRec.Network = "testnet"
 	testnetRec.LighterUserTier = "standard"
 	testnetRec.IntegratorFeeApproved = false
-	tnAttrs, err := s.resolveLighterOrderIntegratorAttrs(context.Background(), testnetRec, false)
+	tnAttrs, err := s.lt.ResolveLighterOrderIntegratorAttrs(context.Background(), testnetRec, false)
 	if err != nil || tnAttrs.IntegratorAccountIndex != 0 || tnAttrs.IntegratorTakerFee != 0 {
 		t.Fatalf("expected Testnet 0-fee bypass, got attrs=%+v err=%v", tnAttrs, err)
+	}
+}
+
+type lighterTestTransport struct {
+	target *url.URL
+	base   http.RoundTripper
+}
+
+func (t lighterTestTransport) ControlledFixture() bool { return true }
+
+func (t lighterTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	u := *req.URL
+	u.Scheme = t.target.Scheme
+	u.Host = t.target.Host
+	clone.URL = &u
+	clone.Host = t.target.Host
+	rt := t.base
+	if rt == nil {
+		rt = http.DefaultTransport
+	}
+	return rt.RoundTrip(clone)
+}
+
+func bindLighterFixture(t *testing.T, s *Store, bases map[string]string, client *http.Client) {
+	t.Helper()
+	for network, base := range bases {
+		target, err := url.Parse(base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = s.venueClients.UseControlledLighter(network, lighterTestTransport{target: target, base: client.Transport}); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

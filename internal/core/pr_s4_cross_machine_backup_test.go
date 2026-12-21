@@ -21,12 +21,10 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/automation"
 	"github.com/fased-ai/fased-app/internal/backup"
-	"github.com/fased-ai/fased-app/internal/cex"
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/mcpclient"
 	"github.com/fased-ai/fased-app/internal/predictions"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
-	"github.com/fased-ai/fased-app/internal/swarm"
 	"github.com/fased-ai/fased-app/internal/wenmining"
 )
 
@@ -141,7 +139,7 @@ func TestPRS4CrossMachineDisasterRecoveryEndToEnd(t *testing.T) {
 		})
 	}))
 	t.Cleanup(localModels.Close)
-	aiAddedA, err := storeA.ChangeAIConnection(ctx, AIConnectionCommand{
+	aiAddedA, err := storeA.AI.ChangeAIConnection(ctx, AIConnectionCommand{
 		Action:         "add",
 		Provider:       "local",
 		Name:           "PRS4 Local AI",
@@ -208,7 +206,7 @@ func TestPRS4CrossMachineDisasterRecoveryEndToEnd(t *testing.T) {
 	}
 	_ = polyDB.Close()
 
-	// 4. Seed Automation KV secret (Telegram), MCP server token, CEX credential.
+	// 4. Seed Automation KV secret (Telegram), MCP server token.
 	autoSvcA, err := automation.NewService(automation.Config{DataDir: dirA, FixtureMode: true, SecretSource: keyringA})
 	if err != nil {
 		t.Fatalf("automation.NewService A: %v", err)
@@ -237,23 +235,7 @@ func TestPRS4CrossMachineDisasterRecoveryEndToEnd(t *testing.T) {
 	}
 	_ = mcpSvcA.Close()
 
-	cexSvcA, err := cex.NewService(cex.Config{DataDir: dirA, FixtureMode: true, SecretSource: keyringA})
-	if err != nil {
-		t.Fatalf("cex.NewService A: %v", err)
-	}
-	if _, err := cexSvcA.SaveCredential(ctx, cex.CredentialInput{
-		Venue:       "binance",
-		Label:       "Main",
-		Environment: "testnet",
-		APIKey:      "binance-prs4-key-4433",
-		APISecret:   "binance-prs4-secret-2211",
-		Permissions: []string{"read", "trade"},
-	}); err != nil {
-		t.Fatalf("cex SaveCredential: %v", err)
-	}
-	_ = cexSvcA.Close()
-
-	// 5. Seed WEN mining salt-master.key + mining.sqlite commit salt, Hub author.key, and Swarm swarm.key.
+	// 5. Seed WEN mining salt-master.key + mining.sqlite commit salt, Hub author.key.
 	wenEngA, err := wenmining.NewEngine(wenmining.Config{DataDir: dirA, FixtureMode: true, KEKSource: keyringA})
 	if err != nil {
 		t.Fatalf("wenmining.NewEngine A: %v", err)
@@ -269,16 +251,6 @@ func TestPRS4CrossMachineDisasterRecoveryEndToEnd(t *testing.T) {
 		t.Fatalf("localHubAuthorKey A: %v", err)
 	}
 	hubPubA := hex.EncodeToString(hubKeyA.Public().(ed25519.PublicKey))
-
-	swarmSvcA, err := swarm.NewService(swarm.Config{DataDir: dirA, FixtureMode: true, SecretSource: keyringA})
-	if err != nil {
-		t.Fatalf("swarm.NewService A: %v", err)
-	}
-	swarmStatusA, err := swarmSvcA.Status(ctx)
-	if err != nil || swarmStatusA.Config.LocalPeerID == "" {
-		t.Fatalf("swarm Status A: %v", err)
-	}
-	_ = swarmSvcA.Close()
 
 	// 6. Seed ALL 9 non-secret user JSONs.
 	for i, rel := range backup.NonSecretUserJSONFiles {
@@ -348,7 +320,7 @@ func TestPRS4CrossMachineDisasterRecoveryEndToEnd(t *testing.T) {
 
 	// Correct 24-word recovery key verifies cleanly.
 	verifyRes, err := storeB.VerifyEncryptedBackupStream(ctx, bytes.NewReader(archiveBuf.Bytes()), recoveryKey)
-	if err != nil || !verifyRes.Valid || verifyRes.AppDEKCount < 7 || !verifyRes.CustodyIncluded {
+	if err != nil || !verifyRes.Valid || verifyRes.AppDEKCount != 6 || !verifyRes.CustodyIncluded {
 		t.Fatalf("VerifyEncryptedBackupStream failed: %+v err=%v", verifyRes, err)
 	}
 
@@ -357,7 +329,7 @@ func TestPRS4CrossMachineDisasterRecoveryEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ApplyEncryptedBackupRestore: %v", err)
 	}
-	if !restoreRes.Restored || !restoreRes.CustodyRestored || restoreRes.AppDEKsResealed < 7 {
+	if !restoreRes.Restored || !restoreRes.CustodyRestored || restoreRes.AppDEKsResealed != verifyRes.AppDEKCount {
 		t.Fatalf("unexpected restore result: %+v", restoreRes)
 	}
 
@@ -411,15 +383,15 @@ func TestPRS4CrossMachineDisasterRecoveryEndToEnd(t *testing.T) {
 	}
 
 	// D. OS-protected AI credential auto-unlocked on Machine B!
-	aiViewB, err := storeB.AIConnection(aiAddedA.Ref)
+	aiViewB, err := storeB.AI.AIConnection(aiAddedA.Ref)
 	if err != nil || aiViewB.Locked || !aiViewB.OSProtected || aiViewB.Ref != aiAddedA.Ref {
 		t.Fatalf("Machine B OS-protected AI vault failed to auto-unlock: %+v err=%v", aiViewB, err)
 	}
-	envB, err := storeB.readAIVault(aiAddedA.Ref)
+	envB, err := storeB.AI.ReadAIVault(aiAddedA.Ref)
 	if err != nil {
 		t.Fatalf("Machine B readAIVault: %v", err)
 	}
-	plainAIB, err := storeB.openAIVaultWithContext(ctx, envB, "")
+	plainAIB, err := storeB.AI.OpenAIVaultWithContext(ctx, envB, "")
 	if err != nil || !strings.Contains(string(plainAIB), localModels.URL) {
 		t.Fatalf("Machine B openAIVaultWithContext mismatch: plain=%q err=%v", string(plainAIB), err)
 	}
@@ -452,7 +424,7 @@ func TestPRS4CrossMachineDisasterRecoveryEndToEnd(t *testing.T) {
 	}
 	_ = polyDBB.Close()
 
-	// F. Automation Telegram KV, MCP Client, and CEX credentials decrypt cleanly on Machine B!
+	// F. Automation Telegram KV, MCP Client decrypt cleanly on Machine B!
 	autoSvcB, err := automation.NewService(automation.Config{DataDir: dirB, FixtureMode: true, SecretSource: keyringB})
 	if err != nil {
 		t.Fatalf("automation.NewService B: %v", err)
@@ -472,15 +444,6 @@ func TestPRS4CrossMachineDisasterRecoveryEndToEnd(t *testing.T) {
 	}
 	_ = mcpSvcB.Close()
 
-	cexSvcB, err := cex.NewService(cex.Config{DataDir: dirB, FixtureMode: true, SecretSource: keyringB})
-	if err != nil {
-		t.Fatalf("cex.NewService B: %v", err)
-	}
-	if stB, sErr := cexSvcB.Status(ctx); sErr != nil || len(stB.Credentials) != 1 {
-		t.Fatalf("Machine B CEX credentials mismatch: %+v err=%v", stB, sErr)
-	}
-	_ = cexSvcB.Close()
-
 	// G. WEN salt-master.key matches byte-for-byte AND is re-sealed under keyringB (unreadable by keyringA!).
 	saltMasterB, modeB, err := providersecrets.LoadExistingSealedKeyWithLegacy(ctx, keyringB, filepath.Join(dirB, "mining", "salt-master.key"), "fased-wen-lv1x-salts:v1", nil)
 	if err != nil || modeB != "os_hkdf" || !bytes.Equal(saltMasterA, saltMasterB) {
@@ -490,7 +453,7 @@ func TestPRS4CrossMachineDisasterRecoveryEndToEnd(t *testing.T) {
 		t.Fatal("expected Machine B re-sealed salt-master.key to reject Machine A keyring")
 	}
 
-	// H. Hub author Ed25519 pubkey & Swarm PeerID match 100%!
+	// H. Hub author Ed25519 pubkey match 100%!
 	hubKeyB, err := storeB.localHubAuthorKey(ctx)
 	if err != nil {
 		t.Fatalf("localHubAuthorKey B: %v", err)
@@ -498,16 +461,6 @@ func TestPRS4CrossMachineDisasterRecoveryEndToEnd(t *testing.T) {
 	if hubPubB := hex.EncodeToString(hubKeyB.Public().(ed25519.PublicKey)); hubPubB != hubPubA {
 		t.Fatalf("Machine B Hub author pubkey mismatch: got %s want %s", hubPubB, hubPubA)
 	}
-
-	swarmSvcB, err := swarm.NewService(swarm.Config{DataDir: dirB, FixtureMode: true, SecretSource: keyringB})
-	if err != nil {
-		t.Fatalf("swarm.NewService B: %v", err)
-	}
-	swarmStatusB, err := swarmSvcB.Status(ctx)
-	if err != nil || swarmStatusB.Config.LocalPeerID != swarmStatusA.Config.LocalPeerID {
-		t.Fatalf("Machine B Swarm PeerID mismatch: got %q want %q (err=%v)", swarmStatusB.Config.LocalPeerID, swarmStatusA.Config.LocalPeerID, err)
-	}
-	_ = swarmSvcB.Close()
 
 	// I. All 9 non-secret user JSONs restored cleanly.
 	for i, rel := range backup.NonSecretUserJSONFiles {
@@ -585,7 +538,7 @@ func TestPRS4ExcludeVaultKeysAndHonestZeroSecretsExport(t *testing.T) {
 		})
 	}))
 	t.Cleanup(localModelsZS.Close)
-	if _, err := store.ChangeAIConnection(ctx, AIConnectionCommand{
+	if _, err := store.AI.ChangeAIConnection(ctx, AIConnectionCommand{
 		Action:         "add",
 		Provider:       "local",
 		Name:           "ZeroLeakAI",

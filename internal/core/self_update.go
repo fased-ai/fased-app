@@ -7,8 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/fased-ai/fased-app/internal/miningcompat"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,6 +17,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/miningcompat"
+	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/update"
 )
 
@@ -207,26 +209,36 @@ func newSelfUpdateController(store *Store, releaseCache *desktopReleaseCache, ru
 	return ctrl
 }
 
-// confirmPendingUpdateStartup cleans up retained .prev binary backups once a newly swapped
-// process has booted cleanly and registered its self-update controller.
+// VerifiedPendingUpdate binds startup cleanup and rollback to the same retained binaries.
+func VerifiedPendingUpdate(record, dir, version string) (string, map[string]string, error) {
+	var pending struct {
+		Target   string            `json:"targetVersion"`
+		Previous string            `json:"previousVersion"`
+		Pair     map[string]string `json:"previousMiningPair"`
+	}
+
+	raw, err := ReadPrivateFile(record)
+	if err != nil || json.Unmarshal(raw, &pending) != nil || pending.Target != version || strings.TrimSpace(pending.Previous) == "" {
+		return "", nil, errors.New("rollback requires a pending update for this version")
+	}
+	pair, err := update.PreviousMiningPair(dir, runtime.GOOS)
+	if err != nil || !maps.Equal(pair, pending.Pair) {
+		return "", nil, errors.New("rollback binaries do not match the pending update")
+	}
+	return pending.Previous, pair, nil
+}
+
 func (c *SelfUpdateController) confirmPendingUpdateStartup() {
-	if c == nil || strings.TrimSpace(c.cfg.DataDir) == "" {
+	if c.targetDir == "" || strings.TrimSpace(c.cfg.DataDir) == "" || (c.store != nil && c.store.miningStartupIssue.Load() != nil) {
 		return
 	}
-	sentinel := filepath.Join(strings.TrimSpace(c.cfg.DataDir), "update-pending.json")
-	if _, err := os.Lstat(sentinel); err != nil {
+	record := filepath.Join(strings.TrimSpace(c.cfg.DataDir), "update-pending.json")
+	_, pair, err := VerifiedPendingUpdate(record, c.targetDir, c.cfg.CurrentVersion)
+	if err != nil || os.Remove(record) != nil {
 		return
 	}
-	if c.store != nil && c.store.miningStartupIssue.Load() != nil {
-		return
-	}
-	_ = os.Remove(sentinel)
-	if c.exePath != "" {
-		_ = os.Remove(c.exePath + ".prev")
-	}
-	if c.targetDir != "" {
-		_ = os.Remove(filepath.Join(c.targetDir, "fased-signer.prev"))
-		_ = os.Remove(filepath.Join(c.targetDir, "fased-signer.exe.prev"))
+	for name := range pair {
+		_ = os.Remove(filepath.Join(c.targetDir, name+".prev"))
 	}
 }
 
@@ -439,14 +451,8 @@ func (c *SelfUpdateController) runApply(ctx context.Context) (SelfUpdateStatusVi
 	applyCtx, cancel := context.WithTimeout(ctx, defaultSelfUpdateApplyTimeout)
 	defer cancel()
 
-	var afterSwapHook func(context.Context, bool, string, map[string]string) error
-	if c.cfg.AfterSwap != nil {
-		afterSwapFn := c.cfg.AfterSwap
-		afterSwapHook = func(cbCtx context.Context, _ bool, newVersion string, digests map[string]string) error {
-			return afterSwapFn(cbCtx, newVersion, digests)
-		}
-	}
-
+	dataDir := strings.TrimSpace(c.cfg.DataDir)
+	record := filepath.Join(dataDir, "update-pending.json")
 	opts := update.CLISelfUpdateOptions{
 		CurrentVersion:   c.cfg.CurrentVersion,
 		TargetDir:        c.targetDir,
@@ -454,7 +460,7 @@ func (c *SelfUpdateController) runApply(ctx context.Context) (SelfUpdateStatusVi
 		ManifestPubKey:   bytes.Clone(c.pubKey),
 		HTTPClient:       c.cfg.HTTPClient,
 		AllowCustomHosts: c.cfg.AllowCustomHosts,
-		KeepPrevBackup:   strings.TrimSpace(c.cfg.DataDir) != "",
+		KeepPrevBackup:   dataDir != "",
 		BeforeSwap: func(ctx context.Context) (bool, error) {
 			if c.store != nil {
 				if c.store.HasInFlightMiningExecution() {
@@ -477,33 +483,43 @@ func (c *SelfUpdateController) runApply(ctx context.Context) (SelfUpdateStatusVi
 		VerifyNew:    c.cfg.VerifyNew,
 		DataDir:      c.cfg.DataDir,
 		VerifyStaged: c.cfg.VerifyStaged,
-		AfterSwap:    afterSwapHook,
+		AfterSwap: func(ctx context.Context, _ bool, version string, digests map[string]string) error {
+			// Persist rollback identity while a failed callback can still restore the original files.
+			if dataDir != "" {
+				pair, err := update.PreviousMiningPair(c.targetDir, runtime.GOOS)
+				if err != nil {
+					return err
+				}
+				if err = WritePrivateJSON(record, map[string]any{
+					"previousMiningPair":     pair,
+					"previousMiningContract": miningcompat.Current(),
+					"previousVersion":        c.cfg.CurrentVersion,
+					"targetVersion":          version,
+					"swappedAt":              c.cfg.Now().UTC().UnixMilli(),
+				}); err != nil {
+					return err
+				}
+			}
+			if c.cfg.AfterSwap != nil {
+				if err := c.cfg.AfterSwap(ctx, version, digests); err != nil {
+					if dataDir != "" {
+						return errors.Join(err, os.Remove(record))
+					}
+					return err
+				}
+			}
+			return nil
+		},
 	}
-
 	res, err := update.SelfUpdateCLI(applyCtx, opts)
 	nowMs := c.cfg.Now().UTC().UnixMilli()
-	if err == nil && res.Applied && strings.TrimSpace(c.cfg.DataDir) != "" {
-		pair, pairErr := update.PreviousMiningPair(c.targetDir, runtime.GOOS)
-		if pairErr != nil {
-			err = pairErr
-		} else {
-			err = WritePrivateJSON(filepath.Join(strings.TrimSpace(c.cfg.DataDir), "update-pending.json"), map[string]any{
-				"previousMiningPair":     pair,
-				"previousMiningContract": miningcompat.Current(),
-				"previousVersion":        c.cfg.CurrentVersion,
-				"targetVersion":          res.LatestVersion,
-				"swappedAt":              nowMs,
-			})
-		}
-	}
-
 	var scheduleRestart bool
 	c.mu.Lock()
 	c.inFlight = false
 	c.lastCheckedAt = nowMs
 	if err != nil {
 		c.phase = "error"
-		c.lastError = sanitizeDiagValue(err.Error(), 240)
+		c.lastError = providers.SanitizeDiagValue(err.Error(), 240)
 		c.rolledBack = res.RolledBack
 		if res.LatestVersion != "" {
 			c.targetVersion = res.LatestVersion
@@ -537,7 +553,7 @@ func (c *SelfUpdateController) runApply(ctx context.Context) (SelfUpdateStatusVi
 	if res.Applied && c.store != nil {
 		c.store.RecordSecurityAudit(c.runCtx, "updates.self_apply.succeeded", "self-update", "/api/v1/updates/apply", "ok", res.LatestVersion)
 	} else if err != nil && c.store != nil {
-		c.store.RecordSecurityAudit(c.runCtx, "updates.self_apply.failed", "self-update", "/api/v1/updates/apply", "error", sanitizeDiagValue(err.Error(), 120))
+		c.store.RecordSecurityAudit(c.runCtx, "updates.self_apply.failed", "self-update", "/api/v1/updates/apply", "error", providers.SanitizeDiagValue(err.Error(), 120))
 	}
 	if scheduleRestart {
 		delay := c.cfg.RestartDelay
@@ -564,7 +580,7 @@ func (c *SelfUpdateController) runAutoUpdateLoop(ctx context.Context) {
 	externalMode := strings.TrimSpace(c.cfg.ExternalTriggerPath) != ""
 	if externalMode {
 		if syncErr := c.SyncPolicy(ctx); syncErr != nil {
-			coreLogger.Warn("failed to sync external update policy", "err", sanitizeDiagValue(syncErr.Error(), 200))
+			coreLogger.Warn("failed to sync external update policy", "err", providers.SanitizeDiagValue(syncErr.Error(), 200))
 		}
 	}
 	wait := c.cfg.AutoInitialDelay
@@ -583,7 +599,7 @@ func (c *SelfUpdateController) runAutoUpdateLoop(ctx context.Context) {
 		}
 		if externalMode {
 			if syncErr := c.SyncPolicy(ctx); syncErr != nil {
-				coreLogger.Warn("failed to sync external update policy", "err", sanitizeDiagValue(syncErr.Error(), 200))
+				coreLogger.Warn("failed to sync external update policy", "err", providers.SanitizeDiagValue(syncErr.Error(), 200))
 			}
 			continue
 		}
@@ -609,7 +625,7 @@ func (c *SelfUpdateController) runAutoUpdateLoop(ctx context.Context) {
 
 		view, err := c.ApplySync(ctx)
 		if err != nil {
-			coreLogger.Warn("background auto-update check failed", "err", sanitizeDiagValue(err.Error(), 200))
+			coreLogger.Warn("background auto-update check failed", "err", providers.SanitizeDiagValue(err.Error(), 200))
 			wait = c.cfg.AutoErrorBackoff
 			continue
 		}

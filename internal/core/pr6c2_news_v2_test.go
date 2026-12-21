@@ -99,7 +99,6 @@ func TestPR6C2IntelMatchMarketsTelegramAndConnectorProbes(t *testing.T) {
 		`{"target":"telegram_channel","channel":"@WatcherGuru"}`,
 		`{"target":"finnhub"}`,
 		`{"target":"cryptopanic"}`,
-		`{"target":"alpaca"}`,
 	} {
 		rec = doPR6C2Req(t, baseURL, handler, http.MethodPost, "/api/v1/intel/connectors/test", token, body)
 		if rec.Code != 200 {
@@ -126,27 +125,10 @@ func TestPR6C2IntelMatchMarketsTelegramAndConnectorProbes(t *testing.T) {
 		t.Fatalf("expected non-loopback local_llm probe rejected, got %s", rec.Body.String())
 	}
 
-	// X List test returns structured error before configuring List ID, then succeeds once configured.
-	rec = doPR6C2Req(t, baseURL, handler, http.MethodPost, "/api/v1/intel/connectors/test", token, `{"target":"x_list"}`)
-	if rec.Code != 200 {
-		t.Fatalf("x_list unconfigured probe: %d %s", rec.Code, rec.Body.String())
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &badProbe); err != nil || badProbe.OK {
-		t.Fatalf("expected ok=false for unconfigured x_list, got %s", rec.Body.String())
-	}
-
-	rec = doPR6C2Req(t, baseURL, handler, http.MethodPut, "/api/v1/intel/x-list", token, `{"listId":"1900000000000000001","dailyPostLimit":500}`)
-	if rec.Code != 200 {
-		t.Fatalf("save x-list config: %d %s", rec.Code, rec.Body.String())
-	}
-	rec = doPR6C2Req(t, baseURL, handler, http.MethodPost, "/api/v1/intel/connectors/test", token, `{"target":"x_list"}`)
-	if rec.Code != 200 {
-		t.Fatalf("x_list configured probe: %d %s", rec.Code, rec.Body.String())
-	}
-	var xProbe struct {
-		OK bool `json:"ok"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &xProbe); err != nil || !xProbe.OK {
-		t.Fatalf("expected ok=true for configured x_list in fixture mode, got %s", rec.Body.String())
+	for _, target := range []string{"alpaca", "x_list"} {
+		rec = doPR6C2Req(t, baseURL, handler, http.MethodPost, "/api/v1/intel/connectors/test", token, `{"target":"`+target+`"}`)
+		if rec.Code != 404 {
+			t.Fatalf("unexpected %s probe status %d", target, rec.Code)
+		}
 	}
 }

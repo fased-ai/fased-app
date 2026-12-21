@@ -25,14 +25,6 @@ var (
 		"PEPE": true, "BONK": true, "JUP": true, "USDC": true, "USDT": true,
 		"MSTR": true, "COIN": true, "WENSAT": true, "SAT": true,
 	}
-	equitiesTopicTickers = map[string]bool{
-		"NVDA": true, "AAPL": true, "MSFT": true, "TSLA": true, "META": true,
-		"AMZN": true, "GOOGL": true, "GOOG": true, "AMD": true, "INTC": true,
-		"NFLX": true, "PLTR": true, "SPY": true, "QQQ": true, "DIA": true,
-		"IWM": true, "SPX": true, "NDQ": true, "TSM": true, "AVGO": true,
-		"ORCL": true, "CRM": true, "JPM": true, "GS": true, "BAC": true,
-		"COIN": true, "MSTR": true,
-	}
 	commoditiesTopicTickers = map[string]bool{
 		"CL": true, "WTI": true, "BRENT": true, "OIL": true, "USOIL": true,
 		"BRENTOIL": true, "NATGAS": true, "NG": true, "GOLD": true, "XAU": true,
@@ -59,14 +51,6 @@ var (
 		"ecb", "christine lagarde", "bank of japan", "boj", "bank of england",
 		"boe", "quantitative tightening", "liquidity", "debt ceiling", "deficit",
 		"imf", "world bank", "tariff", "tariffs", "stagflation", "yield curve",
-	}
-	equitiesTopicKeywords = []string{
-		"earnings", "quarterly results", "guidance", "eps", "revenue beat",
-		"revenue miss", "sec 8-k", "form 8-k", "form 4", "insider buy",
-		"insider sell", "ipo", "nasdaq", "s&p 500", "dow jones", "wall street",
-		"nvidia", "semiconductor", "ai chip", "data center", "openai", "anthropic",
-		"stock split", "buyback", "dividend", "merger", "acquisition", "m&a",
-		"trading halt", "nasdaq halt",
 	}
 	commoditiesTopicKeywords = []string{
 		"crude oil", "wti", "brent", "opec", "opec+", "natural gas", "lng",
@@ -235,7 +219,7 @@ func matchesAnyKeyword(paddedLower string, keywords []string) bool {
 }
 
 // ClassifyEventTopics assigns content-aware canonical multi-topic tags so articles from
-// general wires (e.g. Reuters, Telegram) route accurately into Crypto, Macro, Equities,
+// general wires (e.g. Reuters, Telegram) route accurately into Crypto, Macro,
 // Commodities/Energy, Geopolitics, Conflict, and Policy terminal views.
 func ClassifyEventTopics(title, summary, baseCategory, catalyst string, tickers []string) []string {
 	set := make(map[string]bool, 4)
@@ -251,11 +235,6 @@ func ClassifyEventTopics(title, summary, baseCategory, catalyst string, tickers 
 	switch catLower {
 	case CatalystCentralBank, CatalystMacroPrint:
 		set[CategoryMacro] = true
-	case CatalystSEC8K, CatalystEarnings, CatalystHalt:
-		set[CategoryEquities] = true
-		if catLower == CatalystSEC8K {
-			set[CategoryPolicy] = true
-		}
 	case CatalystExploit, CatalystListing:
 		set[CategoryCrypto] = true
 	case CatalystGeopolitics:
@@ -278,9 +257,6 @@ func ClassifyEventTopics(title, summary, baseCategory, catalyst string, tickers 
 		if cryptoTopicTickers[tk] {
 			set[CategoryCrypto] = true
 		}
-		if equitiesTopicTickers[tk] {
-			set[CategoryEquities] = true
-		}
 		if commoditiesTopicTickers[tk] {
 			set["commodities"] = true
 			set[CategoryEnergy] = true
@@ -296,9 +272,6 @@ func ClassifyEventTopics(title, summary, baseCategory, catalyst string, tickers 
 	}
 	if matchesAnyKeyword(padded, macroTopicKeywords) {
 		set[CategoryMacro] = true
-	}
-	if matchesAnyKeyword(padded, equitiesTopicKeywords) {
-		set[CategoryEquities] = true
 	}
 	if matchesAnyKeyword(padded, commoditiesTopicKeywords) {
 		set["commodities"] = true
@@ -327,7 +300,7 @@ func ClassifyEventTopics(title, summary, baseCategory, catalyst string, tickers 
 }
 
 // ClassifyPredictionCategory upgrades generic prediction-market categories ("prediction", "")
-// into actionable trading domains (crypto, macro, equities, energy, conflict, geopolitics, policy).
+// into actionable trading domains (crypto, macro, energy, conflict, geopolitics, policy).
 func ClassifyPredictionCategory(question, slug, rawCategory string, tickers []string) string {
 	norm := NormalizeCategory(rawCategory)
 	if norm != "" && norm != CategoryPrediction && norm != CategorySidecar {
@@ -337,7 +310,6 @@ func ClassifyPredictionCategory(question, slug, rawCategory string, tickers []st
 	for _, preferred := range []string{
 		CategoryCrypto,
 		CategoryMacro,
-		CategoryEquities,
 		CategoryEnergy,
 		CategoryConflict,
 		CategoryGeopolitics,

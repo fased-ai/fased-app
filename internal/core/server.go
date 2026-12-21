@@ -3,11 +3,6 @@ package core
 import (
 	"context"
 	"errors"
-	"github.com/fased-ai/fased-app/internal/automation"
-	"github.com/fased-ai/fased-app/internal/marketdata"
-	"github.com/fased-ai/fased-app/internal/providersecrets"
-	"github.com/fased-ai/fased-app/internal/tailnet"
-	"github.com/fased-ai/fased-app/internal/worldintel"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -17,6 +12,14 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/fased-ai/fased-app/internal/automation"
+	"github.com/fased-ai/fased-app/internal/httpapi"
+	"github.com/fased-ai/fased-app/internal/marketdata"
+	"github.com/fased-ai/fased-app/internal/providers"
+	"github.com/fased-ai/fased-app/internal/providersecrets"
+	"github.com/fased-ai/fased-app/internal/tailnet"
+	"github.com/fased-ai/fased-app/internal/worldintel"
 )
 
 type Server struct {
@@ -38,6 +41,8 @@ type Server struct {
 	taskCancel       context.CancelFunc
 	taskDone         chan struct{}
 	backgroundOnce   sync.Once
+	closeOnce        sync.Once
+	closeErr         error
 	deferBackground  bool
 	selfUpdateMu     sync.Mutex
 	selfUpdateCancel context.CancelFunc
@@ -65,7 +70,7 @@ func PrepareInstalled(ctx context.Context, dir, listen, publicOrigin string, ass
 func prepareServer(ctx context.Context, dir, listen, publicOrigin string, assets fs.FS, fixture bool, taskSecrets providersecrets.Source, providerOnly, deferBackground bool, custodyConfig ...string) (*Server, error) {
 
 	host, _, err := net.SplitHostPort(listen)
-	if err != nil || !isLoopbackHost(host) {
+	if err != nil || !httpapi.IsLoopbackHost(host) {
 		return nil, errors.New("listen address must be an explicit loopback IP and port")
 	}
 	if err = privateDir(dir); err != nil {
@@ -75,7 +80,7 @@ func prepareServer(ctx context.Context, dir, listen, publicOrigin string, assets
 	if err != nil {
 		return nil, err
 	}
-	store, err := openStoreWithTaskSecrets(dir, taskSecrets)
+	store, err := openStoreWithServices(dir, taskSecrets, defaultServiceFactories())
 	if err != nil {
 		lock.Close()
 		return nil, err
@@ -84,7 +89,7 @@ func prepareServer(ctx context.Context, dir, listen, publicOrigin string, assets
 	store.providerOnlyFixture = providerOnly
 	if fixture {
 		store.rpcAdmission = false
-		store.provider.apiCredentials = false
+		store.AI.Disable()
 	}
 	failed := true
 	defer func() {
@@ -174,14 +179,16 @@ func (s *Server) StartBackground() {
 	s.backgroundOnce.Do(func() {
 		s.deferBackground = false
 		ctx := s.serverCtx
+		if err := s.Store.recoverVenueAccounts(ctx, ""); err != nil {
+			slog.Warn("venue accounts awaiting signer reconciliation")
+		}
 		if !s.agentFixture {
 			s.Store.startWENMiningSelfKeeper(ctx)
 		}
 		s.startAgentTasks()
 		s.Store.startTasksEngine(ctx)
-		s.Store.startPortfolioDrawdownMonitor(ctx)
-		if !s.agentFixture {
-			s.Store.resumeMarketRecorderIfEnabled()
+		if !s.agentFixture && marketdata.RecorderEnabled(ctx, s.Store.dir) {
+			_, _ = s.Store.marketDataService()
 		}
 	})
 }
@@ -190,12 +197,14 @@ func (s *Server) startAgentTasks() {
 	s.taskCancel = cancel
 	s.taskDone = make(chan struct{})
 	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { defer wg.Done(); s.Store.runPortfolioDrawdownMonitor(ctx) }()
 	if !s.agentFixture {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			defer recoverBackgroundPanic("hl-markets-warmup")
-			s.Store.warmHyperliquidMarketsCache(ctx)
+			s.Store.hl.WarmHyperliquidMarketsCache(ctx)
 		}()
 	}
 	if !s.agentFixture {
@@ -209,16 +218,16 @@ func (s *Server) startAgentTasks() {
 			case <-ctx.Done():
 				return
 			case <-startupTimer.C:
-				s.Store.refreshStaleProviderModels(ctx)
+				s.Store.AI.RefreshStaleProviderModels(ctx)
 			}
-			ticker := time.NewTicker(providerModelCacheTTL)
+			ticker := time.NewTicker(providers.ProviderModelCacheTTL)
 			defer ticker.Stop()
 			for {
 				select {
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
-					s.Store.refreshStaleProviderModels(ctx)
+					s.Store.AI.RefreshStaleProviderModels(ctx)
 				}
 			}
 		}()
@@ -230,16 +239,13 @@ func (s *Server) startAgentTasks() {
 			defer recoverBackgroundPanic("automation-evaluator")
 
 			var (
-				mdCh                <-chan marketdata.Event
-				mdUnsub             func()
+				feeds               marketdata.EvaluatorFeeds
 				wiCh                <-chan worldintel.StreamEvent
 				wiUnsub             func()
 				mdDebounce          *time.Timer
 				mdDebCh             <-chan time.Time
 				wiDebounce          *time.Timer
 				wiDebCh             <-chan time.Time
-				alertFeedLeases     = make(map[string]func())
-				paperAllMidsLeases  = make(map[string]func())
 				alertReconcileCh    = make(chan struct{}, 1)
 				alertHookRegistered bool
 				paperHookRegistered bool
@@ -251,31 +257,15 @@ func (s *Server) startAgentTasks() {
 				if wiDebounce != nil {
 					wiDebounce.Stop()
 				}
-				if mdUnsub != nil {
-					mdUnsub()
-				}
+				feeds.Close()
 				if wiUnsub != nil {
 					wiUnsub()
-				}
-				for k, rel := range alertFeedLeases {
-					if rel != nil {
-						rel()
-					}
-					delete(alertFeedLeases, k)
-				}
-				for k, rel := range paperAllMidsLeases {
-					if rel != nil {
-						rel()
-					}
-					delete(paperAllMidsLeases, k)
 				}
 			}()
 
 			activeService := func() *automation.Service {
 				autoDB := filepath.Join(s.Store.dir, "automation", "automation.sqlite")
-				s.Store.automationMu.Lock()
-				initialized := s.Store.automationSvc != nil
-				s.Store.automationMu.Unlock()
+				initialized := s.Store.automationSvc.current.Load() != nil
 				if !initialized {
 					if _, statErr := os.Stat(autoDB); statErr != nil {
 						return nil
@@ -308,16 +298,7 @@ func (s *Server) startAgentTasks() {
 				if !isActive() {
 					return
 				}
-				if mdUnsub == nil {
-					if md := s.Store.loadedMarketDataService(); md != nil {
-						mdCh, mdUnsub = md.SubscribeMulti([]marketdata.Filter{
-							{Type: "candle"},
-							{Type: "trade"},
-							{Type: "drawing"},
-							{Type: "allmids"},
-						})
-					}
-				}
+				feeds.Attach(s.Store.loadedMarketDataService())
 				if wiUnsub == nil && activeService() != nil {
 					if wi := s.Store.loadedWorldIntelService(); wi != nil {
 						wiCh, wiUnsub = wi.Subscribe(worldintel.StreamFilter{})
@@ -353,7 +334,7 @@ func (s *Server) startAgentTasks() {
 					}
 					stop()
 					if eErr != nil && !errors.Is(eErr, context.Canceled) {
-						coreLogger.Warn("automation evaluator sweep held", "err", sanitizeDiagValue(eErr.Error(), 200))
+						coreLogger.Warn("automation evaluator sweep held", "err", providers.SanitizeDiagValue(eErr.Error(), 200))
 					}
 				}
 				if len(kinds) == 0 || len(kinds) > 2 {
@@ -362,7 +343,7 @@ func (s *Server) startAgentTasks() {
 						_, tErr := ts.EvaluateActive(evalCtx)
 						stop()
 						if tErr != nil && !errors.Is(tErr, context.Canceled) {
-							coreLogger.Warn("trade evaluator sweep held", "err", sanitizeDiagValue(tErr.Error(), 200))
+							coreLogger.Warn("trade evaluator sweep held", "err", providers.SanitizeDiagValue(tErr.Error(), 200))
 						}
 						botCtx, stopBots := context.WithTimeout(ctx, 15*time.Second)
 						s.Store.evaluateTradeBots(botCtx, ts)
@@ -398,8 +379,7 @@ func (s *Server) startAgentTasks() {
 				if s.Store.providerFixture {
 					return
 				}
-				wanted := make(map[string][2]string)
-				wantedAllMids := make(map[string]struct{})
+				var alerts, paper [][2]string
 				if svc != nil {
 					listCtx, cancelList := context.WithTimeout(ctx, 3*time.Second)
 					triggers, lErr := svc.ListTriggers(listCtx)
@@ -411,78 +391,24 @@ func (s *Server) startAgentTasks() {
 							}
 							switch tr.Kind {
 							case automation.KindPrice, automation.KindIndicator, automation.KindDrawingBreach, automation.KindFasedScript:
-								v := strings.ToLower(strings.TrimSpace(tr.Condition.Venue))
-								sym := strings.TrimSpace(tr.Condition.Symbol)
-								if v != "" && sym != "" {
-									wanted[v+"|"+strings.ToUpper(sym)] = [2]string{v, sym}
-								}
+								alerts = append(alerts, [2]string{tr.Condition.Venue, tr.Condition.Symbol})
 							}
 						}
 					}
 				}
 				if ts != nil {
 					paperCtx, cancelPaper := context.WithTimeout(ctx, 3*time.Second)
-					targets := ts.ActivePaperFeedTargets(paperCtx)
+					paper = ts.ActivePaperFeedTargets(paperCtx)
 					cancelPaper()
-					for _, pair := range targets {
-						v := strings.ToLower(strings.TrimSpace(pair[0]))
-						sym := strings.TrimSpace(pair[1])
-						if v == "" || sym == "" {
-							continue
-						}
-						wanted[v+"|"+strings.ToUpper(sym)] = [2]string{v, sym}
-						if v == marketdata.VenueHyperliquid || v == marketdata.VenueHyperliquidTestnet || v == marketdata.VenueLighter || v == marketdata.VenueLighterTestnet {
-							wantedAllMids[v] = struct{}{}
-						}
+				}
+				if len(alerts)+len(paper) > 0 {
+					md, err := s.Store.marketDataService()
+					if err != nil {
+						return
 					}
+					feeds.Attach(md)
 				}
-				for k, rel := range alertFeedLeases {
-					if _, keep := wanted[k]; !keep {
-						if rel != nil {
-							rel()
-						}
-						delete(alertFeedLeases, k)
-					}
-				}
-				for v, rel := range paperAllMidsLeases {
-					if _, keep := wantedAllMids[v]; !keep {
-						if rel != nil {
-							rel()
-						}
-						delete(paperAllMidsLeases, v)
-					}
-				}
-				if len(wanted) == 0 && len(wantedAllMids) == 0 {
-					return
-				}
-				md, mErr := s.Store.marketDataService()
-				if mErr != nil || md == nil {
-					return
-				}
-				if mdUnsub == nil {
-					mdCh, mdUnsub = md.SubscribeMulti([]marketdata.Filter{
-						{Type: "candle"},
-						{Type: "trade"},
-						{Type: "drawing"},
-						{Type: "allmids"},
-					})
-				}
-				for k, pair := range wanted {
-					if _, held := alertFeedLeases[k]; held {
-						continue
-					}
-					if rel := md.AcquireFeed(pair[0], pair[1]); rel != nil {
-						alertFeedLeases[k] = rel
-					}
-				}
-				for v := range wantedAllMids {
-					if _, held := paperAllMidsLeases[v]; held {
-						continue
-					}
-					if rel := md.AcquireAllMids(v); rel != nil {
-						paperAllMidsLeases[v] = rel
-					}
-				}
+				feeds.Reconcile(ctx, alerts, paper)
 			}
 
 			attachBuses()
@@ -501,9 +427,9 @@ func (s *Server) startAgentTasks() {
 					notifyCh = s.Store.busNotifyChannel()
 				case <-alertReconcileCh:
 					reconcileAlertFeeds()
-				case ev, ok := <-mdCh:
+				case ev, ok := <-feeds.Events:
 					if !ok {
-						mdCh = nil
+						feeds.Close()
 						continue
 					}
 					if ev.Type == "allmids" {
@@ -520,7 +446,7 @@ func (s *Server) startAgentTasks() {
 						}
 					}
 					if ev.Type == "candle" || ev.Type == "trade" {
-						if tickPx, tickTs := extractMarketEventTick(ev); tickPx > 0 {
+						if tickPx, tickTs := ev.ObservedTick(); tickPx > 0 {
 							if ts := s.Store.loadedOrExistingTradeService(); ts != nil {
 								tickCtx, stopTick := context.WithTimeout(ctx, 2*time.Second)
 								_, _ = ts.ProcessTick(tickCtx, ev.Venue, ev.Symbol, tickPx, tickTs)
@@ -564,18 +490,14 @@ func (s *Server) startAgentTasks() {
 			defer recoverBackgroundPanic("telegram-poller")
 			for {
 				autoDB := filepath.Join(s.Store.dir, "automation", "automation.sqlite")
-				s.Store.automationMu.Lock()
-				initialized := s.Store.telegramSvc != nil
-				s.Store.automationMu.Unlock()
+				initialized := s.Store.telegramSvc.current.Load() != nil
 				if !initialized {
 					if _, statErr := os.Stat(autoDB); statErr != nil {
 						notifyCh := s.Store.busNotifyChannel()
 						if _, statAgain := os.Stat(autoDB); statAgain == nil {
 							continue
 						}
-						s.Store.automationMu.Lock()
-						initializedAgain := s.Store.telegramSvc != nil
-						s.Store.automationMu.Unlock()
+						initializedAgain := s.Store.telegramSvc.current.Load() != nil
 						if initializedAgain {
 							continue
 						}
@@ -592,7 +514,7 @@ func (s *Server) startAgentTasks() {
 					if ctx.Err() != nil {
 						return
 					}
-					coreLogger.Warn("telegram poller initialization held", "err", sanitizeDiagValue(err.Error(), 200))
+					coreLogger.Warn("telegram poller initialization held", "err", providers.SanitizeDiagValue(err.Error(), 200))
 					timer := time.NewTimer(10 * time.Second)
 					select {
 					case <-ctx.Done():
@@ -613,9 +535,7 @@ func (s *Server) startAgentTasks() {
 			defer recoverBackgroundPanic("worldintel-sync")
 			intelDB := filepath.Join(s.Store.dir, "worldintel", "intel.sqlite")
 			hasIntel := func() bool {
-				s.Store.worldIntelMu.Lock()
-				ready := s.Store.worldIntelSvc != nil
-				s.Store.worldIntelMu.Unlock()
+				ready := s.Store.worldIntelSvc.current.Load() != nil
 				if ready {
 					return true
 				}
@@ -649,14 +569,14 @@ func (s *Server) startAgentTasks() {
 				}
 				svc, err := s.Store.worldIntelService()
 				if err != nil {
-					coreLogger.Warn("worldintel background service held", "err", sanitizeDiagValue(err.Error(), 200))
+					coreLogger.Warn("worldintel background service held", "err", providers.SanitizeDiagValue(err.Error(), 200))
 					return
 				}
 				syncCtx, stop := context.WithTimeout(ctx, 25*time.Second)
 				res, syncErr := svc.SyncDue(syncCtx)
 				stop()
 				if syncErr != nil && !errors.Is(syncErr, context.Canceled) {
-					coreLogger.Warn("worldintel background sync held", "err", sanitizeDiagValue(syncErr.Error(), 200))
+					coreLogger.Warn("worldintel background sync held", "err", providers.SanitizeDiagValue(syncErr.Error(), 200))
 				} else if len(res.Errors) > 0 {
 					coreLogger.Warn("worldintel background sync partial source errors", "count", len(res.Errors))
 				}
@@ -683,7 +603,7 @@ func (s *Server) startAgentTasks() {
 
 		if len(s.Store.enabledMarketPluginIDs()) > 0 {
 			if md, mErr := s.Store.marketDataService(); mErr == nil && md != nil {
-				md.StartBackgroundSync(ctx, s.Store.isMarketVenueEnabled)
+				md.StartBackgroundSync(ctx)
 			}
 		}
 	}
@@ -708,36 +628,36 @@ func (s *Server) startAgentTasks() {
 			case <-ticker.C:
 				c, stop := context.WithTimeout(ctx, 15*time.Second)
 				if err := s.Store.CheckpointWAL(c); err != nil && !errors.Is(err, context.Canceled) {
-					coreLogger.Warn("sqlite WAL checkpoint failed", "err", sanitizeDiagValue(err.Error(), 200))
+					coreLogger.Warn("sqlite WAL checkpoint failed", "err", providers.SanitizeDiagValue(err.Error(), 200))
 				}
 				stop()
 				if mdSvc := s.Store.loadedMarketDataService(); mdSvc != nil {
 					if _, pErr := mdSvc.PruneOldPartitions(365); pErr != nil {
-						coreLogger.Warn("marketdata partition prune held", "err", sanitizeDiagValue(pErr.Error(), 200))
+						coreLogger.Warn("marketdata partition prune held", "err", providers.SanitizeDiagValue(pErr.Error(), 200))
 					}
 					mc, mStop := context.WithTimeout(ctx, 10*time.Second)
 					if _, rErr := mdSvc.PruneRecorderPartitions(mc); rErr != nil && !errors.Is(rErr, context.Canceled) {
-						coreLogger.Warn("marketdata recorder partition prune held", "err", sanitizeDiagValue(rErr.Error(), 200))
+						coreLogger.Warn("marketdata recorder partition prune held", "err", providers.SanitizeDiagValue(rErr.Error(), 200))
 					}
 					mStop()
 				}
 				ac, aStop := context.WithTimeout(ctx, 10*time.Second)
 				if _, pErr := s.Store.PruneAgentHistoryByProfile(ac); pErr != nil && !errors.Is(pErr, context.Canceled) {
-					coreLogger.Warn("agent history retention prune held", "err", sanitizeDiagValue(pErr.Error(), 200))
+					coreLogger.Warn("agent history retention prune held", "err", providers.SanitizeDiagValue(pErr.Error(), 200))
 				}
 				if tEng := s.Store.loadedTasksEngine(); tEng != nil && tEng.Store() != nil {
 					if _, pErr := tEng.Store().PruneRetention(ac, 500, 50); pErr != nil && !errors.Is(pErr, context.Canceled) {
-						coreLogger.Warn("tasks retention prune held", "err", sanitizeDiagValue(pErr.Error(), 200))
+						coreLogger.Warn("tasks retention prune held", "err", providers.SanitizeDiagValue(pErr.Error(), 200))
 					}
 				}
 				if solSvc := s.Store.loadedSolTokens(); solSvc != nil {
 					if _, _, pErr := solSvc.PruneCache(ac, 10000, 2000); pErr != nil && !errors.Is(pErr, context.Canceled) {
-						coreLogger.Warn("soltokens cache prune held", "err", sanitizeDiagValue(pErr.Error(), 200))
+						coreLogger.Warn("soltokens cache prune held", "err", providers.SanitizeDiagValue(pErr.Error(), 200))
 					}
 				}
 				if wiSvc := s.Store.loadedWorldIntelService(); wiSvc != nil {
 					if pErr := wiSvc.PruneRetention(ac); pErr != nil && !errors.Is(pErr, context.Canceled) {
-						coreLogger.Warn("worldintel retention prune held", "err", sanitizeDiagValue(pErr.Error(), 200))
+						coreLogger.Warn("worldintel retention prune held", "err", providers.SanitizeDiagValue(pErr.Error(), 200))
 					}
 				}
 				aStop()
@@ -763,6 +683,15 @@ func (s *Server) Serve() error {
 	return err
 }
 func (s *Server) Close(ctx context.Context) error {
+	s.closeOnce.Do(func() {
+		// Wait for an in-progress start, or prevent a deferred start after shutdown.
+		s.backgroundOnce.Do(func() {})
+		s.closeErr = s.closeResources(ctx)
+	})
+	return s.closeErr
+}
+
+func (s *Server) closeResources(ctx context.Context) error {
 	s.selfUpdateMu.Lock()
 	suCancel := s.selfUpdateCancel
 	suDone := s.selfUpdateDone
@@ -793,12 +722,23 @@ func (s *Server) Close(ctx context.Context) error {
 		_ = s.HTTP.Close()
 		_ = s.IPCServer.Close()
 	}
+	// Shutdown only knows about listeners handed to Serve. A prepared
+	// server may be closed before Serve starts, including a failed launch.
+	for _, listener := range []net.Listener{s.Listener, s.IPC, s.Remote} {
+		if listener != nil {
+			if e := listener.Close(); e != nil && !errors.Is(e, net.ErrClosed) {
+				err = errors.Join(err, e)
+			}
+		}
+	}
 	// Keep a stale endpoint harmless: clients verify the instance ID before sending credentials.
 	_ = os.Remove(filepath.Join(s.dir, "endpoint.json"))
 	_ = os.Remove(filepath.Join(s.dir, localBootstrapNonceFile))
-	evictCodexAppServerSessions()
+	providers.EvictCodexAppServerSessions()
 	cpCtx, cpCancel := context.WithTimeout(context.Background(), 3*time.Second)
-	_ = s.Store.CheckpointWALOnShutdown(cpCtx)
+	if cpErr := s.Store.CheckpointWALOnShutdown(cpCtx); cpErr != nil {
+		coreLogger.Warn("sqlite WAL shutdown checkpoint incomplete", "err", providers.SanitizeDiagValue(cpErr.Error(), 200))
+	}
 	cpCancel()
 	return errors.Join(err, s.Store.Close(), s.Lock.Close())
 }
@@ -986,39 +926,4 @@ func (s *Server) ConfigureProxySharedSecret(secret string) {
 	if h, ok := s.HTTP.Handler.(*HTTPHandler); ok {
 		h.SetProxySharedSecret(secret)
 	}
-}
-
-func extractMarketEventTick(ev marketdata.Event) (float64, int64) {
-	ts := ev.Timestamp
-	var px float64
-	switch v := ev.Payload.(type) {
-	case marketdata.Candle:
-		px = v.Close
-		if v.Time > 0 {
-			ts = v.Time
-		}
-	case *marketdata.Candle:
-		if v != nil {
-			px = v.Close
-			if v.Time > 0 {
-				ts = v.Time
-			}
-		}
-	case marketdata.TradeTick:
-		px = v.Price
-		if v.Time > 0 {
-			ts = v.Time
-		}
-	case *marketdata.TradeTick:
-		if v != nil {
-			px = v.Price
-			if v.Time > 0 {
-				ts = v.Time
-			}
-		}
-	}
-	if ts > 1_000_000_000_000 {
-		ts /= 1000
-	}
-	return px, ts
 }

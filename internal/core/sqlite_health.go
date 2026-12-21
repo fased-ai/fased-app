@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/sqliteutil"
 )
 
@@ -45,7 +46,7 @@ func InspectSQLiteHealth(ctx context.Context, dbPath string) SQLiteHealthReport 
 	if walInfo, walErr := os.Lstat(dbPath + "-wal"); walErr == nil && walInfo.Mode().IsRegular() {
 		report.WALBytes = walInfo.Size()
 	}
-	db, err := sql.Open("sqlite", sqliteFileURI(dbPath, "mode=ro&_pragma=busy_timeout(3000)"))
+	db, err := sql.Open("sqlite", sqliteutil.FileURI(dbPath, "mode=ro&_pragma=busy_timeout(3000)"))
 	if err != nil {
 		report.QuickCheck = "open-error"
 		return report
@@ -53,7 +54,7 @@ func InspectSQLiteHealth(ctx context.Context, dbPath string) SQLiteHealthReport 
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 	if err := sqliteQuickCheck(ctx, db, report.Name); err != nil {
-		report.QuickCheck = sanitizeDiagValue(err.Error(), 120)
+		report.QuickCheck = providers.SanitizeDiagValue(err.Error(), 120)
 		return report
 	}
 	report.QuickCheck = "ok"
@@ -85,7 +86,7 @@ func SnapshotSQLite(ctx context.Context, srcPath, dstPath string) error {
 	if err := os.Remove(dstAbs); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	db, err := sql.Open("sqlite", sqliteFileURI(srcAbs, "_pragma=busy_timeout(5000)"))
+	db, err := sql.Open("sqlite", sqliteutil.FileURI(srcAbs, "_pragma=busy_timeout(5000)"))
 	if err != nil {
 		return err
 	}
@@ -113,7 +114,7 @@ func sqliteQuickCheck(ctx context.Context, db *sql.DB, name string) error {
 		return fmt.Errorf("%s integrity check failed: %w", name, err)
 	}
 	if !strings.EqualFold(strings.TrimSpace(result), "ok") {
-		return fmt.Errorf("%s integrity check failed: %s", name, sanitizeDiagValue(result, 120))
+		return fmt.Errorf("%s integrity check failed: %s", name, providers.SanitizeDiagValue(result, 120))
 	}
 	return nil
 }
@@ -134,10 +135,7 @@ func OptionalStateSQLitePaths() []string {
 		"desk/desk.sqlite",
 		"trade/trade.sqlite",
 		"hyperliquid/orders.sqlite",
-		"cex/cex.sqlite",
-		"equities/equities.sqlite",
 		"hub/hub.sqlite",
-		"swarm/swarm.sqlite",
 		"predictions/polymarket.sqlite",
 	}
 }
@@ -152,11 +150,6 @@ func isValidPartitionDigits(s string) bool {
 		}
 	}
 	return true
-}
-
-// IsMarketDataPartitionRelPath reports whether rel is a bulky marketdata candles/recorder partition SQLite DB.
-func IsMarketDataPartitionRelPath(rel string) bool {
-	return isMarketDataPartitionRelPath(rel)
 }
 
 func isMarketDataPartitionRelPath(rel string) bool {
@@ -265,7 +258,7 @@ func checkpointSQLitePath(ctx context.Context, dbPath string, forceTruncate bool
 	if walErr != nil || !walInfo.Mode().IsRegular() || walInfo.Size() == 0 {
 		return nil
 	}
-	db, err := sql.Open("sqlite", sqliteFileURI(dbPath, "_pragma=busy_timeout(3000)"))
+	db, err := sql.Open("sqlite", sqliteutil.FileURI(dbPath, "_pragma=busy_timeout(3000)"))
 	if err != nil {
 		return err
 	}
@@ -308,9 +301,7 @@ func (s *Store) checkpointWALMode(ctx context.Context, forceTruncate bool) error
 			firstErr = err
 		}
 	}
-	s.agentV2Mu.Lock()
-	v2 := s.agentV2
-	s.agentV2Mu.Unlock()
+	v2 := s.agentV2.current.Load()
 	if v2 != nil && v2.db != nil {
 		agentsPath := ""
 		if s.dir != "" {

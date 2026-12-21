@@ -18,6 +18,7 @@ var ErrStoryRiskRejected = fmt.Errorf("%w: story risk cap", ErrRiskRejected)
 // StoryRiskAllocation records an atomic notional allocation attributed to a canonical news story
 // and optional correlated macro/sector cluster key.
 type StoryRiskAllocation struct {
+	Environment string  `json:"environment"`
 	ID          string  `json:"id"`
 	StoryID     string  `json:"storyId"`
 	ClusterKey  string  `json:"clusterKey,omitempty"`
@@ -47,11 +48,22 @@ CREATE TABLE IF NOT EXISTS story_risk_allocations(
 CREATE INDEX IF NOT EXISTS idx_story_risk_story ON story_risk_allocations (story_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_story_risk_cluster ON story_risk_allocations (cluster_key, created_at DESC);
 `
-	_, err := db.ExecContext(ctx, ddl)
+	if _, err := db.ExecContext(ctx, ddl); err != nil {
+		return err
+	}
+	var exists bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_table_info('story_risk_allocations') WHERE name='environment')`).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
+	// Preserve old allocations and their conservative cap until they expire.
+	_, err := db.ExecContext(ctx, `ALTER TABLE story_risk_allocations ADD COLUMN environment TEXT NOT NULL DEFAULT ''`)
 	return err
 }
 
-func (st *store) storyAllocatedUSD(ctx context.Context, storyID string, sinceSec int64) (float64, error) {
+func (st *store) storyAllocatedUSD(ctx context.Context, storyID string, sinceSec int64, environment string) (float64, error) {
 	if strings.TrimSpace(storyID) == "" {
 		return 0, nil
 	}
@@ -63,13 +75,12 @@ func (st *store) storyAllocatedUSD(ctx context.Context, storyID string, sinceSec
 	var sum float64
 	err := st.readerDB().QueryRowContext(ctx, `
 SELECT COALESCE(SUM(notional_usd), 0)
-FROM story_risk_allocations
-WHERE story_id = ? AND created_at >= ?
-`, strings.TrimSpace(storyID), sinceSec).Scan(&sum)
+FROM (SELECT notional_usd FROM story_risk_allocations WHERE story_id = ?1 AND created_at >= ?2 AND environment IN (?3,'') UNION ALL SELECT amount FROM trade_reservations WHERE story = ?1 AND kind IN ('plan','prediction','amend') AND (`+reservationEnvironmentSQL+`) IN (?3,'','-testnet'))
+`, strings.TrimSpace(storyID), sinceSec, environment).Scan(&sum)
 	return roundUSD(sum), err
 }
 
-func (st *store) clusterAllocatedUSD(ctx context.Context, clusterKey string, sinceSec int64) (float64, error) {
+func (st *store) clusterAllocatedUSD(ctx context.Context, clusterKey string, sinceSec int64, environment string) (float64, error) {
 	if strings.TrimSpace(clusterKey) == "" {
 		return 0, nil
 	}
@@ -81,11 +92,16 @@ func (st *store) clusterAllocatedUSD(ctx context.Context, clusterKey string, sin
 	var sum float64
 	err := st.readerDB().QueryRowContext(ctx, `
 SELECT COALESCE(SUM(notional_usd), 0)
-FROM story_risk_allocations
-WHERE cluster_key = ? AND created_at >= ?
-`, strings.TrimSpace(clusterKey), sinceSec).Scan(&sum)
+FROM (SELECT notional_usd FROM story_risk_allocations WHERE cluster_key = ?1 AND created_at >= ?2 AND environment IN (?3,'') UNION ALL SELECT amount FROM trade_reservations WHERE cluster = ?1 AND kind IN ('plan','prediction','amend') AND (`+reservationEnvironmentSQL+`) IN (?3,'','-testnet'))
+`, strings.TrimSpace(clusterKey), sinceSec, environment).Scan(&sum)
 	return roundUSD(sum), err
 }
+
+const addAllocationSQL = `
+INSERT INTO story_risk_allocations
+	(id, story_id, cluster_key, task_id, plan_id, venue, symbol, side, notional_usd, created_at,environment)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`
 
 func (st *store) recordStoryAllocation(ctx context.Context, alloc StoryRiskAllocation, nowSec int64) error {
 	if strings.TrimSpace(alloc.StoryID) == "" && strings.TrimSpace(alloc.ClusterKey) == "" {
@@ -112,13 +128,9 @@ func (st *store) recordStoryAllocation(ctx context.Context, alloc StoryRiskAlloc
 	}
 	st.writeMu.Lock()
 	defer st.writeMu.Unlock()
-	_, err := st.db.ExecContext(ctx, `
-INSERT INTO story_risk_allocations
-	(id, story_id, cluster_key, task_id, plan_id, venue, symbol, side, notional_usd, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-`, alloc.ID, strings.TrimSpace(alloc.StoryID), strings.TrimSpace(alloc.ClusterKey),
+	_, err := st.db.ExecContext(ctx, addAllocationSQL, alloc.ID, strings.TrimSpace(alloc.StoryID), strings.TrimSpace(alloc.ClusterKey),
 		strings.TrimSpace(alloc.TaskID), strings.TrimSpace(alloc.PlanID),
-		alloc.Venue, alloc.Symbol, alloc.Side, roundUSD(alloc.NotionalUSD), alloc.CreatedAt)
+		alloc.Venue, alloc.Symbol, alloc.Side, roundUSD(alloc.NotionalUSD), alloc.CreatedAt, alloc.Environment)
 	if err != nil {
 		return err
 	}
@@ -148,7 +160,7 @@ func (st *store) listStoryAllocations(ctx context.Context, storyID, clusterKey s
 	}
 	args = append(args, limit)
 	rows, err := st.readerDB().QueryContext(ctx, `
-SELECT id, story_id, cluster_key, task_id, plan_id, venue, symbol, side, notional_usd, created_at
+SELECT id, story_id, cluster_key, task_id, plan_id, venue, symbol, side, notional_usd, created_at,environment
 FROM story_risk_allocations
 WHERE `+strings.Join(where, " AND ")+`
 ORDER BY created_at DESC
@@ -161,7 +173,7 @@ LIMIT ?
 	out := make([]StoryRiskAllocation, 0, 16)
 	for rows.Next() {
 		var a StoryRiskAllocation
-		if err := rows.Scan(&a.ID, &a.StoryID, &a.ClusterKey, &a.TaskID, &a.PlanID, &a.Venue, &a.Symbol, &a.Side, &a.NotionalUSD, &a.CreatedAt); err != nil {
+		if err := rows.Scan(&a.ID, &a.StoryID, &a.ClusterKey, &a.TaskID, &a.PlanID, &a.Venue, &a.Symbol, &a.Side, &a.NotionalUSD, &a.CreatedAt, &a.Environment); err != nil {
 			return nil, err
 		}
 		out = append(out, a)
@@ -171,7 +183,7 @@ LIMIT ?
 
 // checkStoryRiskLocked enforces MaxNotionalPerStoryUSD & MaxCorrelatedClusterExposureUSD atomically
 // under s.opMu. Reduce-only defensive risk actions ALWAYS bypass both caps.
-func (s *Service) checkStoryRiskLocked(ctx context.Context, pol RiskPolicy, storyID, clusterKey string, reduceOnly bool, notional float64) error {
+func (s *Service) checkStoryRiskLocked(ctx context.Context, pol RiskPolicy, environment, storyID, clusterKey string, reduceOnly bool, notional float64) error {
 	if reduceOnly || notional <= 0 {
 		return nil
 	}
@@ -182,7 +194,7 @@ func (s *Service) checkStoryRiskLocked(ctx context.Context, pol RiskPolicy, stor
 	}
 	sinceSec := s.now().UTC().Unix() - storyRiskWindowSec
 	if sid != "" && pol.MaxNotionalPerStoryUSD > 0 {
-		used, err := s.store.storyAllocatedUSD(ctx, sid, sinceSec)
+		used, err := s.store.storyAllocatedUSD(ctx, sid, sinceSec, environment)
 		if err != nil {
 			return err
 		}
@@ -192,7 +204,7 @@ func (s *Service) checkStoryRiskLocked(ctx context.Context, pol RiskPolicy, stor
 		}
 	}
 	if ck != "" && pol.MaxCorrelatedClusterExposureUSD > 0 {
-		used, err := s.store.clusterAllocatedUSD(ctx, ck, sinceSec)
+		used, err := s.store.clusterAllocatedUSD(ctx, ck, sinceSec, environment)
 		if err != nil {
 			return err
 		}
@@ -208,4 +220,16 @@ func (s *Service) checkStoryRiskLocked(ctx context.Context, pol RiskPolicy, stor
 func (s *Service) ListStoryAllocations(ctx context.Context, storyID, clusterKey string, limit int) ([]StoryRiskAllocation, error) {
 	sinceSec := s.now().UTC().Unix() - storyRiskWindowSec
 	return s.store.listStoryAllocations(ctx, storyID, clusterKey, sinceSec, limit)
+}
+
+// CheckStoryExposure applies the same rolling risk window to prediction orders.
+// It is a read check, not a reservation or a second allocation writer.
+func (s *Service) CheckStoryExposure(ctx context.Context, storyID, clusterKey string, notional float64, network string, paper bool) error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	policy, err := s.store.getPolicy(ctx)
+	if err != nil {
+		return err
+	}
+	return s.checkStoryRiskLocked(ctx, policy, riskEnvironment("polymarket", network, paper), storyID, clusterKey, false, notional)
 }

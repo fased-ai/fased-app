@@ -63,8 +63,13 @@ import {
   type CustomFeedSummary,
 } from "../../market-data";
 import { FasedScriptEditor } from "./FasedScriptEditor";
-import { getTradeAccounts, type TradeAccountOption } from "../../trade-engine";
 import {
+  getTradeAccounts,
+  selectedTradeAccount,
+  type TradeAccountOption,
+} from "../../trade-engine";
+import {
+  saveTaskDraft,
   activateUniversalTask,
   createUniversalTask,
   getTaskDetail,
@@ -89,7 +94,6 @@ import {
   STRATEGY_WORKFLOW_TEMPLATES,
   TRADE_WORKFLOW_SEED_KEY,
 } from "./strategy-workflow-templates";
-import { installHubDeskBlueprintTemplate } from "../../trade-workspaces";
 import {
   buildStrategyTaskDraft,
   exportScriptToHub,
@@ -644,14 +648,34 @@ export function TradeStrategiesTab({
   const handleSaveWorkflowGraph = async (
     taskId: string,
     graph: WorkflowGraph,
+    policyHash: string,
   ) => {
-    await saveTaskGraph(core, taskId, graph);
+    await saveTaskGraph(core, taskId, graph, policyHash);
     await loadLab();
   };
+
+  function workflowAccount(task: UniversalTask, options: TradeAccountOption[]) {
+    const binding = task.executionBinding;
+    const id = binding?.accountId || binding?.walletHandle || "paper";
+    const selected = selectedTradeAccount(
+      options,
+      id.startsWith("@venue:") ? id.slice(1) : id,
+      binding?.venue || "",
+    );
+    return { id, unavailable: id !== "paper" && !selected };
+  }
+
+  async function reviewWorkflowAccount(task: UniversalTask) {
+    const fresh = await getTradeAccounts(core);
+    setTradeAccounts(fresh);
+    if (workflowAccount(task, fresh).unavailable)
+      throw new Error(t("Account unavailable. Select an account again."));
+  }
 
   const handleRunWorkflowNow = async (task: UniversalTask) => {
     setBusy(true);
     try {
+      await reviewWorkflowAccount(task);
       const run = await runUniversalTaskNow(core, task.id);
       setWorkflowLatestRun(run);
       await loadLab();
@@ -672,6 +696,7 @@ export function TradeStrategiesTab({
         await pauseUniversalTask(core, task.id);
         setNotice(`${t("Paused")}: ${task.name}`);
       } else {
+        await reviewWorkflowAccount(task);
         await activateUniversalTask(core, task.id);
         setNotice(`${t("Active")}: ${task.name}`);
       }
@@ -688,6 +713,9 @@ export function TradeStrategiesTab({
     [tradingTasks, selectedWorkflowId],
   );
 
+  const activeBinding = activeWorkflowTask
+    ? workflowAccount(activeWorkflowTask, tradeAccounts)
+    : null;
   const workflowOrderSummary = useMemo(() => {
     if (!workflowLatestRun) return null;
     if (workflowLatestRun.status === "pending_approval") {
@@ -1053,7 +1081,7 @@ export function TradeStrategiesTab({
       if (pkg.kind === "task_flow") {
         setInstalledTaskNotice(pkg.deployedSummary || pkg.name);
         setNotice(`${t("Installed")}: ${pkg.name}`);
-      } else if (pkg.kind === "fasedscript") {
+      } else {
         setRailMode("library");
         setSelectedScriptId(pkg.id);
         setScriptIdInput(pkg.id);
@@ -1061,15 +1089,6 @@ export function TradeStrategiesTab({
         setScriptCatInput(pkg.category || "trend");
         setScriptSourceInput(pkg.payload);
         setNotice(`${t("Installed")}: ${pkg.name}`);
-      } else if (pkg.kind === "desk_blueprint") {
-        const tpl = installHubDeskBlueprintTemplate(pkg);
-        setNotice(
-          tpl
-            ? `${t("Installed")}: ${pkg.name} (${t("Templates")})`
-            : pkg.deployedSummary || `${t("Installed")}: ${pkg.name}`,
-        );
-      } else {
-        setNotice(pkg.deployedSummary || `${t("Installed")}: ${pkg.name}`);
       }
     } catch (err) {
       if (isLocalCollisionError(err) && matched && !inspectHubPkg) {
@@ -1188,7 +1207,27 @@ export function TradeStrategiesTab({
     onPlotOnChart(venue, symbol, interval, activeScript);
   }
 
-  function handleAutomateInTasks() {
+  const deployAccount = selectedTradeAccount(
+    tradeAccounts,
+    deployAccountId,
+    venue,
+  );
+  async function reviewDeployment() {
+    const fresh = await getTradeAccounts(coreRef.current);
+    setTradeAccounts(fresh);
+    const selected = selectedTradeAccount(fresh, deployAccountId, venue);
+    if (
+      !selected ||
+      !deployAccount ||
+      selected.executionMode !== deployAccount.executionMode
+    ) {
+      setError(t("Account unavailable. Select an account again."));
+      return;
+    }
+    return selected;
+  }
+
+  async function handleAutomateInTasks() {
     const activeScript =
       selectedScriptId || slugifyScriptId(scriptIdInput || scriptNameInput);
     const seed = buildStrategyTaskDraft({
@@ -1205,18 +1244,20 @@ export function TradeStrategiesTab({
       scriptId: activeScript || "ema-rsi-trend",
       scriptName: scriptNameInput.trim() || activeScript || "FasedScript",
     });
-    const selAcc = tradeAccounts.find((a) => a.id === deployAccountId);
-    const isLiveAcc = Boolean(selAcc && selAcc.executionMode === "live");
+    const selAcc = await reviewDeployment();
+    if (!selAcc) return;
+    const isLiveAcc = selAcc.executionMode === "live";
     const enrichedSeed = {
       ...seed,
-      walletHandle: isLiveAcc ? deployAccountId : undefined,
+      walletHandle: isLiveAcc
+        ? deployAccountId.startsWith("venue:")
+          ? "@" + deployAccountId
+          : deployAccountId
+        : undefined,
       workflowGraph: wfGraph,
     };
     try {
-      sessionStorage.setItem(
-        "fased.task.draft.v1",
-        JSON.stringify(enrichedSeed),
-      );
+      saveTaskDraft(enrichedSeed);
     } catch {}
     setDeployOpen(false);
     if (onOpenTasks) onOpenTasks();
@@ -1246,8 +1287,9 @@ export function TradeStrategiesTab({
         return;
       }
     }
-    const selAcc = tradeAccounts.find((a) => a.id === deployAccountId);
-    const isLiveAcc = Boolean(selAcc && selAcc.executionMode === "live");
+    const selAcc = await reviewDeployment();
+    if (!selAcc) return;
+    const isLiveAcc = selAcc.executionMode === "live";
     await deployWorkflowTemplate("wf-fasedscript-live", {
       venue,
       symbol,
@@ -1476,9 +1518,10 @@ export function TradeStrategiesTab({
                       {t(taskStatusLabel(activeWorkflowTask.status))}
                     </span>
                     <span className="trade-source-pill mono">
-                      {activeWorkflowTask.executionBinding?.accountId ||
-                        activeWorkflowTask.executionBinding?.walletHandle ||
-                        t("Paper")}
+                      {activeBinding?.unavailable && t("Unavailable") + " · "}
+                      {activeBinding?.id === "paper"
+                        ? t("Paper")
+                        : activeBinding?.id}
                     </span>
                     {workflowOrderSummary && (
                       <span
@@ -1494,7 +1537,12 @@ export function TradeStrategiesTab({
                       type="button"
                       className="trade-mini-btn"
                       data-testid="strat-wf-toggle-btn"
-                      disabled={busy || activeWorkflowTask.status === "killed"}
+                      disabled={
+                        busy ||
+                        activeWorkflowTask.status === "killed" ||
+                        (activeWorkflowTask.status !== "active" &&
+                          activeBinding?.unavailable)
+                      }
                       onClick={() =>
                         void handleToggleWorkflowTaskStatus(activeWorkflowTask)
                       }
@@ -3217,12 +3265,21 @@ export function TradeStrategiesTab({
                 value={deployAccountId}
                 onChange={(e) => setDeployAccountId(e.target.value)}
               >
-                {tradeAccounts.map((acc) => (
-                  <option key={acc.id} value={acc.id}>
-                    {acc.label}
-                    {acc.executionMode === "live" ? ` (${t("Live")})` : ""}
+                {!deployAccount && (
+                  <option disabled value={deployAccountId}>
+                    {t("Unavailable")} · {deployAccountId}
                   </option>
-                ))}
+                )}
+                {tradeAccounts
+                  .filter((acc) =>
+                    selectedTradeAccount(tradeAccounts, acc.id, venue),
+                  )
+                  .map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.label}
+                      {acc.executionMode === "live" ? ` (${t("Live")})` : ""}
+                    </option>
+                  ))}
               </select>
             </label>
             <label className="wt-field">
@@ -3257,6 +3314,7 @@ export function TradeStrategiesTab({
                 type="button"
                 className="trade-mini-btn"
                 data-testid="deploy-task-open-composer-btn"
+                disabled={!deployAccount || busy}
                 onClick={handleAutomateInTasks}
               >
                 <ExternalLink size={13} aria-hidden="true" />
@@ -3266,7 +3324,7 @@ export function TradeStrategiesTab({
                 type="button"
                 className="wt-btn-rose-sm"
                 data-testid="deploy-task-confirm-btn"
-                disabled={busy || core.mode !== "ready"}
+                disabled={!deployAccount || busy || core.mode !== "ready"}
                 onClick={() => void handleDeployScriptWorkflow()}
               >
                 <Zap size={13} aria-hidden="true" />

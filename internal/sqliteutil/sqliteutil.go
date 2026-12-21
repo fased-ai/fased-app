@@ -5,9 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -50,16 +50,13 @@ type OpenOptions struct {
 // (e.g. C:\path -> file:///C:/path) and POSIX paths containing '?' or '#'.
 func FileURI(path string, rawQuery string) string {
 	slashPath := filepath.ToSlash(path)
-	if runtime.GOOS == "windows" && !strings.HasPrefix(slashPath, "/") {
+	// Use a path instead of an authority for drive letters, UNC shares and
+	// relative files. Escape the path exactly once, leaving SQLite options intact.
+	if len(slashPath) >= 2 && slashPath[1] == ':' && ((slashPath[0] >= 'A' && slashPath[0] <= 'Z') || (slashPath[0] >= 'a' && slashPath[0] <= 'z')) {
 		slashPath = "/" + slashPath
 	}
-	escaped := strings.ReplaceAll(slashPath, "?", "%3F")
-	escaped = strings.ReplaceAll(escaped, "#", "%23")
-	base := "file://" + escaped
-	if strings.TrimSpace(rawQuery) != "" {
-		return base + "?" + rawQuery
-	}
-	return base
+	u := url.URL{Scheme: "file", Path: slashPath, RawQuery: rawQuery, OmitHost: !strings.HasPrefix(slashPath, "/")}
+	return u.String()
 }
 
 // Open initializes a SQLite database handle with standardized WAL, busy_timeout,
@@ -219,6 +216,10 @@ func Maintain(ctx context.Context, db *sql.DB, dbPath string, opts MaintainOptio
 	}
 	var busy, logPages, checkpointed int
 	err := db.QueryRowContext(ctx, "PRAGMA wal_checkpoint("+mode+")").Scan(&busy, &logPages, &checkpointed)
+	// A blocked TRUNCATE returns a result row, even when the SQL call succeeded.
+	if err == nil && mode == "TRUNCATE" && busy != 0 {
+		return fmt.Errorf("sqlite WAL truncate busy (%d of %d pages checkpointed)", checkpointed, logPages)
+	}
 	if opts.RunOptimize && err == nil {
 		_, _ = db.ExecContext(ctx, "PRAGMA optimize")
 	}
@@ -288,7 +289,7 @@ func CloseWithCheckpoint(db *sql.DB, dbPath string) error {
 	}
 	UnregisterDB(db)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	_ = Maintain(ctx, db, dbPath, MaintainOptions{ForceTruncate: true})
+	cpErr := Maintain(ctx, db, dbPath, MaintainOptions{ForceTruncate: true})
 	cancel()
-	return db.Close()
+	return errors.Join(cpErr, db.Close())
 }

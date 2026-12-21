@@ -17,7 +17,6 @@ export type NewsTopicKey =
   | "markets"
   | "crypto"
   | "macro"
-  | "equities"
   | "commodities"
   | "geo"
   | "predictions";
@@ -31,8 +30,6 @@ export type NewsPaneKind =
   | "story"
   | "watchlist"
   | "predictions"
-  | "arbitrage"
-  | "livetv"
   | "pulse"
   | "breadth"
   | "calendar"
@@ -146,7 +143,6 @@ export const MARKET_TAPE_SYMBOLS_BY_TOPIC: Readonly<
   markets: ["SP500", "NDQ100", "DXY", "TLT", "XAU", "OIL", "BTC", "ETH"],
   macro: ["DXY", "TLT", "SP500", "NDQ100", "XAU", "OIL", "BTC", "EUR"],
   crypto: ["BTC", "ETH", "SOL", "HYPE", "LINK", "ARB", "SUI", "DOGE"],
-  equities: ["NVDA", "MSFT", "AAPL", "META", "GOOGL", "AMZN", "TSLA", "COIN"],
   commodities: ["XAU", "XAG", "OIL", "NATGAS", "COPPER", "DXY", "BTC"],
   geo: ["XAU", "OIL", "DXY", "BTC"],
   predictions: ["BTC", "SP500", "XAU"],
@@ -165,7 +161,6 @@ export function topicUsesPredictionTape(topic: NewsTopicKey): boolean {
 }
 
 export const VALID_COL_SPANS: readonly PaneColSpan[] = [3, 4, 6, 8, 12];
-export const VALID_ROW_SPANS: readonly PaneRowSpan[] = [1, 2, 3];
 
 export const NEWS_TOPIC_OPTIONS: ReadonlyArray<{
   id: NewsTopicKey;
@@ -175,7 +170,6 @@ export const NEWS_TOPIC_OPTIONS: ReadonlyArray<{
   { id: "markets", label: "Markets" },
   { id: "crypto", label: "Crypto" },
   { id: "macro", label: "Macro" },
-  { id: "equities", label: "Equities & AI" },
   { id: "commodities", label: "Commodities" },
   { id: "geo", label: "Geo" },
   { id: "predictions", label: "Predictions" },
@@ -271,17 +265,6 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
     defaultH: 12,
     defaultColSpan: 4,
     defaultRowSpan: 2,
-    supportsTopicPin: false,
-  },
-  {
-    kind: "livetv",
-    label: "Global Live TV",
-    shortLabel: "Live TV",
-    group: "streams",
-    defaultW: 8,
-    defaultH: 10,
-    defaultColSpan: 4,
-    defaultRowSpan: 1,
     supportsTopicPin: false,
   },
   {
@@ -493,8 +476,7 @@ export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] = [
       tplPane("heatmap", 0, 0, 7, 13),
       tplPane("watchlist", 0, 13, 7, 11),
       tplPane("wire", 7, 0, 10, 16),
-      tplPane("scatter", 7, 16, 5, 8),
-      tplPane("livetv", 12, 16, 5, 8),
+      tplPane("scatter", 7, 16, 10, 8),
       tplPane("predictions", 17, 0, 7, 9),
       tplPane("calendar", 17, 9, 7, 8),
       tplPane("pulse", 17, 17, 7, 7),
@@ -519,7 +501,7 @@ export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] = [
     id: "macro-rates",
     name: "Macro",
     topic: "macro",
-    autoPacks: ["core-macro", "sec-filings", "prediction-odds"],
+    autoPacks: ["core-macro", "prediction-odds"],
     panes: [
       tplPane("calendar", 0, 0, 7, 13),
       tplPane("watchlist", 0, 13, 7, 11),
@@ -527,23 +509,7 @@ export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] = [
       tplPane("study", 7, 15, 5, 9),
       tplPane("breadth", 12, 15, 5, 9),
       tplPane("predictions", 17, 0, 7, 8),
-      tplPane("livetv", 17, 8, 7, 8),
-      tplPane("pulse", 17, 16, 7, 8),
-    ],
-  },
-  {
-    id: "equities-ai",
-    name: "Equities",
-    topic: "equities",
-    autoPacks: ["equities-wires", "ai-semis-tech", "sec-filings", "core-macro"],
-    panes: [
-      tplPane("heatmap", 0, 0, 7, 13),
-      tplPane("watchlist", 0, 13, 7, 11),
-      tplPane("wire", 7, 0, 10, 16),
-      tplPane("scatter", 7, 16, 10, 8),
-      tplPane("story", 17, 0, 7, 10),
-      tplPane("calendar", 17, 10, 7, 7),
-      tplPane("breadth", 17, 17, 7, 7),
+      tplPane("pulse", 17, 8, 7, 16),
     ],
   },
   {
@@ -572,8 +538,7 @@ export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] = [
       "prediction-odds",
     ],
     panes: [
-      tplPane("map", 0, 0, 8, 14),
-      tplPane("livetv", 0, 14, 8, 10),
+      tplPane("map", 0, 0, 8, 24),
       tplPane("wire", 8, 0, 9, 15),
       tplPane("story", 8, 15, 9, 9),
       tplPane("predictions", 17, 0, 7, 14),
@@ -603,8 +568,7 @@ export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] = [
     panes: [
       tplPane("wire", 0, 0, 14, 24),
       tplPane("heatmap", 14, 0, 10, 9),
-      tplPane("watchlist", 14, 9, 10, 8),
-      tplPane("livetv", 14, 17, 10, 7),
+      tplPane("watchlist", 14, 9, 10, 15),
     ],
   },
 ];
@@ -1082,6 +1046,7 @@ export function addPaneInstance(
   kind: NewsPaneKind,
   overrides: Partial<Omit<NewsPaneInstance, "instanceId" | "kind">> = {},
 ): NewsPaneInstance[] {
+  if (!CATALOG_BY_KIND.has(kind)) return panes;
   const meta = getPaneCatalogEntry(kind);
   let seq = panes.filter((p) => p.kind === kind).length + 1;
   let instanceId = `pane-${kind}-${seq}`;
@@ -1138,10 +1103,6 @@ export function filterWatchlistForTopic(
   switch (topic) {
     case "crypto":
       return items.filter((it) => it.section === "Crypto");
-    case "equities":
-      return items.filter(
-        (it) => it.section === "Stocks" || it.section === "Indices",
-      );
     case "commodities":
       return items.filter(
         (it) => it.section === "Commodities" || it.section === "Forex",

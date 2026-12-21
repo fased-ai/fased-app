@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/fased-ai/fased-app/internal/auth"
 	"github.com/fased-ai/fased-app/internal/tailnet"
 )
 
@@ -71,11 +72,11 @@ func (s *Store) remoteSession(ctx context.Context, id tailnet.Identity, code, ex
 	if id.UserID <= 0 || id.NodeID == "" || len(id.NodeID) > 128 || id.Login == "" {
 		return "", ErrUnauthorized
 	}
-	token, err := randomToken()
+	token, err := auth.RandomToken()
 	if err != nil {
 		return "", err
 	}
-	marker, err := randomToken()
+	marker, err := auth.RandomToken()
 	if err != nil {
 		return "", err
 	}
@@ -153,7 +154,7 @@ func (s *Store) remoteSession(ctx context.Context, id tailnet.Identity, code, ex
 	}
 	s.recordSessionActivity(ctx, tokenHash(token), s.now().Unix())
 	s.recordTestCSRFSecret(token)
-	s.restoreOSProtectedConnections(ctx)
+	s.AI.RestoreOSProtectedConnections(ctx)
 	return token, nil
 }
 func (h *HTTPHandler) ownerSession(r *http.Request, token string) bool {
@@ -358,19 +359,6 @@ func (h *HTTPHandler) remoteProxy(resolve tailnet.Resolver) http.Handler {
 	})
 }
 
-// Remote owner metadata participates in the existing snapshot/backup contract.
-func remoteOwnerSnapshot(ctx context.Context, tx snapshotReader, version int) (string, error) {
-	if version < RemoteOwnerStateSchema {
-		return "", nil
-	}
-	var document string
-	err := tx.QueryRowContext(ctx, "SELECT document FROM remote_owner WHERE id=1").Scan(&document)
-	if errors.Is(err, sql.ErrNoRows) {
-		err = errors.New("Remote owner metadata missing")
-	}
-	return document, err
-}
-
 func (h *HTTPHandler) remoteDevicesAPI(w http.ResponseWriter, r *http.Request) {
 	id, ok := r.Context().Value(remoteIdentityKey{}).(tailnet.Identity)
 	token := h.session(r)
@@ -415,10 +403,6 @@ func (h *HTTPHandler) remoteDevicesAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, result)
 }
-func (s *Store) changeRemoteDevices(ctx context.Context, id tailnet.Identity, action, node string) (string, error) {
-	link, _, err := s.changeRemoteDevicesWithRevoked(ctx, id, action, node)
-	return link, err
-}
 func (s *Store) changeRemoteDevicesWithRevoked(ctx context.Context, id tailnet.Identity, action, node string) (string, []string, error) {
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
@@ -441,7 +425,7 @@ func (s *Store) changeRemoteDevicesWithRevoked(ctx context.Context, id tailnet.I
 		if len(owner.Devices) >= 16 {
 			return "", nil, errors.New("Remove an unused device first")
 		}
-		proof, err = randomToken()
+		proof, err = auth.RandomToken()
 		if err != nil {
 			return "", nil, err
 		}
@@ -532,7 +516,7 @@ func (s *Store) IssueRemoteClaim(ctx context.Context, id tailnet.Identity) (Clai
 			return ClaimCode{}, ErrUnauthorized
 		}
 	}
-	code, err := randomToken()
+	code, err := auth.RandomToken()
 	if err != nil {
 		return ClaimCode{}, err
 	}

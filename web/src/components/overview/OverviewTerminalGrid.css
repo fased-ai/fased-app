@@ -193,7 +193,6 @@
   .wt .ov-tgrid-viewport .fased-tg-tile[data-pane-kind^="mine_"],
   .wt .ov-tgrid-viewport .fased-tg-tile[data-pane-kind^="trade_"],
   .wt .ov-tgrid-viewport .fased-tg-tile[data-pane-kind^="news_"],
-  .wt .ov-tgrid-viewport .fased-tg-tile[data-pane-kind="live_tv"],
   .wt .ov-tgrid-viewport .fased-tg-tile[data-pane-kind="predictions"] {
     min-height: 300px;
   }

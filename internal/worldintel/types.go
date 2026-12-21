@@ -127,20 +127,12 @@ var (
 		KindGDELT:            true,
 		KindUSGS:             true,
 		KindPolymarket:       true,
-		KindKalshi:           true,
 		KindWorldBank:        true,
 		KindConflict:         true,
-		KindSECForm4:         true,
-		KindSEC8K:            true,
-		KindNASDAQHalts:      true,
 		KindSidecar:          true,
-		KindFasedCloudNews:   true,
 		KindTreeOfAlphaWS:    true,
-		KindAlpacaNewsWS:     true,
 		KindBlueskyJetstream: true,
 		KindPolymarketWS:     true,
-		KindKalshiWS:         true,
-		KindXList:            true,
 		KindFinnhub:          true,
 		KindCryptoPanic:      true,
 		KindMarketaux:        true,
@@ -149,10 +141,8 @@ var (
 
 	wsSourceKinds = map[string]bool{
 		KindTreeOfAlphaWS:    true,
-		KindAlpacaNewsWS:     true,
 		KindBlueskyJetstream: true,
 		KindPolymarketWS:     true,
-		KindKalshiWS:         true,
 	}
 )
 
@@ -365,7 +355,7 @@ type StoryFilter struct {
 	Limit          int
 }
 
-// PredictionMarket represents a normalized public prediction contract from Polymarket or Kalshi.
+// PredictionMarket represents a normalized public prediction contract from Polymarket.
 type PredictionMarket struct {
 	ID         string   `json:"id"`
 	Venue      string   `json:"venue"`
@@ -404,21 +394,6 @@ type CorrelatedCluster struct {
 	EventIDs   []string `json:"eventIds"`
 }
 
-// PredictionArbitrage flags probability divergences between Polymarket and Kalshi contracts.
-type PredictionArbitrage struct {
-	ID             string   `json:"id"`
-	Topic          string   `json:"topic"`
-	PolymarketID   string   `json:"polymarketId"`
-	KalshiID       string   `json:"kalshiId"`
-	PolymarketProb float64  `json:"polymarketProb"`
-	KalshiProb     float64  `json:"kalshiProb"`
-	SpreadPct      float64  `json:"spreadPct"`
-	Similarity     float64  `json:"similarity"`
-	PolymarketURL  string   `json:"polymarketUrl"`
-	KalshiURL      string   `json:"kalshiUrl"`
-	Tickers        []string `json:"tickers,omitempty"`
-}
-
 // EventFilter narrows IntelEvent queries.
 type EventFilter struct {
 	Category      string
@@ -444,9 +419,8 @@ type PredictionFilter struct {
 
 // PredictionList bundles active prediction markets and detected cross-venue spreads.
 type PredictionList struct {
-	Markets   []PredictionMarket    `json:"markets"`
-	Arbitrage []PredictionArbitrage `json:"arbitrage"`
-	Count     int                   `json:"count"`
+	Markets []PredictionMarket `json:"markets"`
+	Count   int                `json:"count"`
 }
 
 // MapSummary provides geo-pinned events, multi-source clusters, and regional breakdown.
@@ -479,6 +453,8 @@ type StreamFilter struct {
 
 // StreamEvent wraps live event, story, or prediction updates published on the Bus.
 type StreamEvent struct {
+	Delivery   uint64            `json:"-"`             // Per-subscription sequence, including skipped deliveries.
+	Gap        bool              `json:"gap,omitempty"` // This subscriber lost earlier updates. Reload durable state.
 	Type       string            `json:"type"`
 	Lane       string            `json:"lane,omitempty"`
 	Timestamp  int64             `json:"timestamp"`
@@ -667,7 +643,7 @@ func ValidateSourceInput(in SourceInput) (SourceInput, error) {
 	}
 	lane := strings.ToLower(strings.TrimSpace(in.Lane))
 	if lane != LaneFast && lane != LaneBroad {
-		if wsSourceKinds[kind] || kind == KindSEC8K || kind == KindNASDAQHalts || kind == KindTelegramChannel {
+		if wsSourceKinds[kind] || kind == KindTelegramChannel {
 			lane = LaneFast
 		} else {
 			lane = LaneBroad

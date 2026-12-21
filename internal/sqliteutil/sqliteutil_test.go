@@ -80,3 +80,144 @@ func TestFileURIAndOpenIncrementalVacuumAndRegistry(t *testing.T) {
 		t.Fatalf("expected valid sqlite file on disk, err=%v", err)
 	}
 }
+
+func TestStep8CheckpointWithPinnedReader(t *testing.T) {
+	t.Run("retry", func(t *testing.T) { checkPinnedReader(t, false) })
+	t.Run("close", func(t *testing.T) { checkPinnedReader(t, true) })
+}
+
+func checkPinnedReader(t *testing.T, closePinned bool) {
+	ctx := t.Context()
+	file := filepath.Join(t.TempDir(), "prefs.sqlite")
+	db, err := Open(file, OpenOptions{BusyTimeoutMs: 25, RegisterForMaintenance: true, EnableIncrementalVacuum: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if db != nil {
+			UnregisterDB(db)
+			_ = db.Close()
+		}
+	}()
+	if _, err = db.Exec("CREATE TABLE prefs(rev INTEGER PRIMARY KEY, value TEXT); INSERT INTO prefs VALUES(1,'first')"); err != nil {
+		t.Fatal(err)
+	}
+	ro, err := Open(file, OpenOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	tx, err := ro.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var val string
+	if err = tx.QueryRow("SELECT value FROM prefs").Scan(&val); err != nil || val != "first" {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("INSERT INTO prefs VALUES(2,'later')"); err != nil {
+		t.Fatal(err)
+	}
+	if err = Maintain(ctx, db, file, MaintainOptions{}); err != nil {
+		t.Fatal("passive maintenance", err)
+	}
+	if closePinned {
+		if err = CloseWithCheckpoint(db, file); err == nil {
+			t.Error("close reported success with a pinned reader")
+		}
+		if LookupRegisteredDB(file) != nil || db.Ping() == nil {
+			t.Fatal("busy checkpoint prevented cleanup")
+		}
+		db = nil
+	} else {
+		if err = Maintain(ctx, db, file, MaintainOptions{ForceTruncate: true}); err == nil {
+			t.Error("forced checkpoint reported success with a pinned reader")
+		}
+		if LookupRegisteredDB(file) != db {
+			t.Fatal("lost registered writer")
+		}
+	}
+	var visible int
+	if err = tx.QueryRow("SELECT count(*) FROM prefs").Scan(&visible); err != nil || visible != 1 {
+		t.Fatalf("snapshot changed: %v count=%d", err, visible)
+	}
+	if err = tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err = ro.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !closePinned {
+		if err = Maintain(ctx, db, file, MaintainOptions{ForceTruncate: true}); err != nil {
+			t.Fatal(err)
+		}
+		if info, e := os.Stat(file + "-wal"); e != nil && !os.IsNotExist(e) || e == nil && info.Size() != 0 {
+			t.Fatal("retry did not drain WAL")
+		}
+		if err = CloseWithCheckpoint(db, file); err != nil {
+			t.Fatal(err)
+		}
+		db = nil
+		if LookupRegisteredDB(file) != nil {
+			t.Fatal("stale registry entry")
+		}
+	}
+	reopened, err := Open(file, OpenOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if err = reopened.QueryRow("SELECT value FROM prefs WHERE rev=2").Scan(&val); err != nil || val != "later" {
+		t.Fatal("lost committed write across checkpoint retry")
+	}
+}
+
+func TestSQLiteFileURIFromSlash(t *testing.T) {
+	const dsnQuery = "_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)"
+	cases := []struct {
+		name      string
+		slashPath string
+		rawQuery  string
+		want      string
+	}{
+		{
+			name:      "unix absolute path",
+			slashPath: "/tmp/fased/core.sqlite",
+			rawQuery:  dsnQuery,
+			want:      "file:///tmp/fased/core.sqlite?" + dsnQuery,
+		},
+		{
+			name:      "windows drive letter path",
+			slashPath: "C:/Users/runneradmin/AppData/Roaming/fased-app/core.sqlite",
+			rawQuery:  dsnQuery,
+			want:      "file:///C:/Users/runneradmin/AppData/Roaming/fased-app/core.sqlite?" + dsnQuery,
+		},
+		{
+			name:      "windows path with spaces and reserved characters",
+			slashPath: "d:/dir with spaces/100%/a#b?c/core.sqlite",
+			rawQuery:  "mode=ro&immutable=1",
+			want:      "file:///d:/dir%20with%20spaces/100%25/a%23b%3Fc/core.sqlite?mode=ro&immutable=1",
+		},
+		{
+			name:      "windows unc path",
+			slashPath: "//server/share/core.sqlite",
+			rawQuery:  "mode=rw",
+			want:      "file:////server/share/core.sqlite?mode=rw",
+		},
+		{
+			name:      "relative path",
+			slashPath: "sub/core.sqlite",
+			rawQuery:  "mode=rw",
+			want:      "file:sub/core.sqlite?mode=rw",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := FileURI(tc.slashPath, tc.rawQuery)
+			if got != tc.want {
+				t.Fatalf("FileURI(%q, %q) = %q, want %q", tc.slashPath, tc.rawQuery, got, tc.want)
+			}
+		})
+	}
+}

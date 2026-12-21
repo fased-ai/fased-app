@@ -226,11 +226,6 @@ func TestProbeConnectorsLiveAndSecurity(t *testing.T) {
 				return &http.Response{StatusCode: 401, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
 			}
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"results":[{"id":1,"title":"SOL hits high","url":"https://cryptopanic.com/1","published_at":"2026-12-10T18:00:00Z"}]}`))}, nil
-		case r.URL.Hostname() == "data.alpaca.markets":
-			if r.Header.Get("APCA-API-KEY-ID") != "AK-TEST-1" || r.Header.Get("APCA-API-SECRET-KEY") != "AS-SECRET-2" {
-				return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
-			}
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"news":[{"id":1,"headline":"AAPL launches product"}]}`))}, nil
 		case r.URL.Path == "/v1/models":
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"data":[{"id":"qwen2.5:14b"},{"id":"llama3.2:3b"}]}`))}, nil
 		default:
@@ -249,8 +244,6 @@ func TestProbeConnectorsLiveAndSecurity(t *testing.T) {
 				return "secret-fh-1234", "", true
 			case "cryptopanic":
 				return "secret-cp-9999", "", true
-			case "alpaca":
-				return "AK-TEST-1", "AS-SECRET-2", true
 			default:
 				return "", "", false
 			}
@@ -278,7 +271,7 @@ func TestProbeConnectorsLiveAndSecurity(t *testing.T) {
 	}
 
 	// 3. BYOK Finnhub, CryptoPanic, Alpaca probes.
-	for _, target := range []string{"finnhub", "cryptopanic", "alpaca"} {
+	for _, target := range []string{"finnhub", "cryptopanic"} {
 		res := svc.ProbeConnector(ctx, ConnectorProbeRequest{Target: target})
 		if !res.OK || res.SampleCount != 1 {
 			t.Fatalf("%s probe failed: %+v", target, res)
@@ -286,5 +279,37 @@ func TestProbeConnectorsLiveAndSecurity(t *testing.T) {
 		if strings.Contains(res.Detail+res.Error, "secret-") || strings.Contains(res.Detail+res.Error, "AS-SECRET") {
 			t.Fatalf("%s probe leaked secret: %+v", target, res)
 		}
+	}
+}
+
+func TestWorldIntelOutcomeVenueAndShutdown(t *testing.T) {
+	calls := 0
+	inputs := LiveInputs{Now: time.Now, Market: func(context.Context, []string) map[string]TickerMarketSnap {
+		calls++
+		return map[string]TickerMarketSnap{"BTC": {LastPrice: 123}}
+	}, Recover: func(name string) {
+		if v := recover(); v != nil {
+			t.Errorf("%s: %v", name, v)
+		}
+	}}
+	if _, ok := inputs.worldIntelCachedPriceLookup(t.Context(), "lighter", "BTC"); ok || calls != 0 {
+		t.Fatal("wrong venue fallback")
+	}
+	if px, ok := inputs.worldIntelCachedPriceLookup(t.Context(), "hyperliquid", "BTC"); !ok || px != 123 {
+		t.Fatal(px)
+	}
+	svc, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	done := make(chan struct{})
+	go func() { defer close(done); svc.RunLive(ctx, make(chan struct{}), inputs) }()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("live lanes survived cancellation")
 	}
 }

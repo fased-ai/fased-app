@@ -1,6 +1,7 @@
 import { DATA_PLUGINS_CHANGED_EVENT, fetchDataPlugins } from "./data-plugins";
-import { livePriceStore } from "./live-price-store";
+
 import {
+  createMarketReads,
   DEFAULT_WATCHLIST_ITEMS,
   fetchInstruments,
   fetchWatchlists,
@@ -177,18 +178,19 @@ export interface SharedWatchlistSnapshot {
 const SNAPSHOT_TTL_MS = 60_000;
 const WATCHLIST_TTL_MS = 30_000;
 
-let cachedSnapshot: UnifiedMarketSnapshot | null = null;
-let inflightSnapshot: Promise<UnifiedMarketSnapshot> | null = null;
-
-let cachedWatchlist: SharedWatchlistSnapshot | null = null;
-let inflightWatchlist: Promise<SharedWatchlistSnapshot> | null = null;
-
-export function invalidateUnifiedMarkets(): void {
-  cachedSnapshot = null;
+export function defaultWatchlistItems(): WatchlistItem[] {
+  return DEFAULT_WATCHLIST_ITEMS.map((item) => ({
+    ...item,
+    section: inferWatchlistSection(item.venue, item.symbol, item.section),
+  }));
 }
 
-export function invalidateUnifiedWatchlists(): void {
-  cachedWatchlist = null;
+export function watchlistKey({
+  venue,
+  symbol,
+}: Pick<WatchlistItem, "venue" | "symbol">) {
+  const v = venue.toLowerCase();
+  return v + ":" + (v === "solana" ? symbol : symbol.toUpperCase());
 }
 
 if (typeof window !== "undefined") {
@@ -203,80 +205,65 @@ if (typeof window !== "undefined") {
 /**
  * Single shared instrument loader for BOTH #trade and #news.
  * Discovers enabled exchange & reference plugins once, fetches their instrument catalogs
- * in parallel with 60s TTL + in-flight deduplication, and seeds `livePriceStore`.
+ * in parallel with 60s TTL + in-flight deduplication, with prices published only by fetchInstruments.
  */
-export async function loadUnifiedMarketSnapshot(
+const markets = createMarketReads();
+export const invalidateUnifiedMarkets = markets.invalidate;
+export function loadUnifiedMarketSnapshot(
   core: MarketRequestClient,
   opts?: { force?: boolean; signal?: AbortSignal },
-): Promise<UnifiedMarketSnapshot> {
-  const now = Date.now();
-  if (
-    !opts?.force &&
-    cachedSnapshot &&
-    now - cachedSnapshot.fetchedAt < SNAPSHOT_TTL_MS
-  ) {
-    return cachedSnapshot;
-  }
-  if (!opts?.force && inflightSnapshot) {
-    return inflightSnapshot;
-  }
-
-  const work = (async (): Promise<UnifiedMarketSnapshot> => {
-    let enabledVenues: string[] = ["hyperliquid", "lighter"];
-    try {
-      const pluginsRes = await fetchDataPlugins(core);
-      const exPlugins = (pluginsRes?.plugins ?? []).filter(
-        (p) =>
-          p.category === "exchanges" &&
-          (p.enabled || p.dataFeedEnabled) &&
-          p.supportsFeed,
-      );
-      if (exPlugins.length > 0) {
-        enabledVenues = Array.from(
-          new Set(exPlugins.map((p) => p.id.trim().toLowerCase())),
+) {
+  return markets.load<UnifiedMarketSnapshot>(
+    core,
+    "markets",
+    SNAPSHOT_TTL_MS,
+    async (signal) => {
+      let enabledVenues: string[] = ["hyperliquid", "lighter"];
+      try {
+        const pluginsRes = await fetchDataPlugins(core, signal);
+        const exPlugins = (pluginsRes?.plugins ?? []).filter(
+          (p) =>
+            p.category === "exchanges" &&
+            (p.enabled || p.dataFeedEnabled) &&
+            p.supportsFeed,
         );
+        if (exPlugins.length > 0) {
+          enabledVenues = Array.from(
+            new Set(exPlugins.map((p) => p.id.trim().toLowerCase())),
+          );
+        }
+      } catch {
+        // Fallback to primary tradable venues if plugins endpoint unavailable.
       }
-    } catch {
-      // Fallback to primary tradable venues if plugins endpoint unavailable.
-    }
 
-    const catalogVenues = enabledVenues.filter((v) =>
-      CATALOG_INSTRUMENT_VENUES.has(v),
-    );
-    if (catalogVenues.length === 0) {
-      catalogVenues.push("hyperliquid");
-    }
-
-    const perVenue = await Promise.all(
-      catalogVenues.map((venue) =>
-        fetchInstruments(core, venue, opts?.signal).catch(() => []),
-      ),
-    );
-
-    const instruments: Instrument[] = [];
-    for (const list of perVenue) {
-      if (list.length > 0) {
-        livePriceStore.seedInstruments(list);
-        instruments.push(...list);
+      signal.throwIfAborted();
+      const catalogVenues = enabledVenues.filter((v) =>
+        CATALOG_INSTRUMENT_VENUES.has(v),
+      );
+      if (catalogVenues.length === 0) {
+        catalogVenues.push("hyperliquid");
       }
-    }
 
-    const snap: UnifiedMarketSnapshot = {
-      instruments,
-      enabledVenues,
-      paperVenues: enabledVenues.filter((v) => isPaperReferenceVenue(v)),
-      fetchedAt: Date.now(),
-    };
-    if (instruments.length > 0) {
-      cachedSnapshot = snap;
-    }
-    return snap;
-  })().finally(() => {
-    inflightSnapshot = null;
-  });
+      const perVenue = await Promise.all(
+        catalogVenues.map((venue) =>
+          fetchInstruments(core, venue, signal).catch(() => []),
+        ),
+      );
 
-  inflightSnapshot = work;
-  return work;
+      signal.throwIfAborted();
+      const instruments = perVenue.flat();
+      const snap: UnifiedMarketSnapshot = {
+        instruments,
+        enabledVenues,
+        paperVenues: enabledVenues.filter((v) => isPaperReferenceVenue(v)),
+        fetchedAt: Date.now(),
+      };
+      return snap;
+    },
+    opts?.signal,
+    opts?.force,
+    (snap) => snap.instruments.length > 0,
+  );
 }
 
 /**
@@ -284,55 +271,56 @@ export async function loadUnifiedMarketSnapshot(
  * Returns strictly the user's saved #trade watchlist items when present, falling back
  * to DEFAULT_WATCHLIST_ITEMS only when no saved watchlists exist yet.
  */
-export async function loadSharedWatchlistItems(
+const watchlists = createMarketReads();
+export const invalidateUnifiedWatchlists = watchlists.invalidate;
+export function loadSharedWatchlistItems(
   core: MarketRequestClient,
   opts?: { force?: boolean; signal?: AbortSignal },
-): Promise<SharedWatchlistSnapshot> {
-  const now = Date.now();
-  if (
-    !opts?.force &&
-    cachedWatchlist &&
-    now - cachedWatchlist.fetchedAt < WATCHLIST_TTL_MS
-  ) {
-    return cachedWatchlist;
-  }
-  if (!opts?.force && inflightWatchlist) {
-    return inflightWatchlist;
-  }
-
-  const work = (async (): Promise<SharedWatchlistSnapshot> => {
-    const wls = await fetchWatchlists(core, opts?.signal).catch(() => []);
-    const allSaved: WatchlistItem[] = [];
-    const seen = new Set<string>();
-    for (const wl of wls) {
-      for (const item of wl.items ?? []) {
-        const key = `${item.venue.toLowerCase()}:${item.symbol.toUpperCase()}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        allSaved.push({
-          ...item,
-          section: inferWatchlistSection(item.venue, item.symbol, item.section),
-        });
+) {
+  return watchlists.load<SharedWatchlistSnapshot>(
+    core,
+    "watchlists",
+    WATCHLIST_TTL_MS,
+    async (signal) => {
+      const wls = await fetchWatchlists(core, signal);
+      const allSaved: WatchlistItem[] = [];
+      const seen = new Set<string>();
+      for (const wl of wls) {
+        for (const item of wl.items ?? []) {
+          const key = watchlistKey(item);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          allSaved.push({
+            ...item,
+            section: inferWatchlistSection(
+              item.venue,
+              item.symbol,
+              item.section,
+            ),
+          });
+        }
       }
-    }
-    const hasUserSaved = allSaved.length > 0;
-    const items = hasUserSaved
-      ? allSaved
-      : DEFAULT_WATCHLIST_ITEMS.map((item) => ({
-          ...item,
-          section: inferWatchlistSection(item.venue, item.symbol, item.section),
-        }));
-    const snap: SharedWatchlistSnapshot = {
-      items,
-      hasUserSaved,
-      fetchedAt: Date.now(),
-    };
-    cachedWatchlist = snap;
-    return snap;
-  })().finally(() => {
-    inflightWatchlist = null;
-  });
+      const hasUserSaved = wls.length > 0;
+      const items = hasUserSaved ? allSaved : defaultWatchlistItems();
+      const snap: SharedWatchlistSnapshot = {
+        items,
+        hasUserSaved,
+        fetchedAt: Date.now(),
+      };
+      return snap;
+    },
+    opts?.signal,
+    opts?.force,
+  );
+}
 
-  inflightWatchlist = work;
-  return work;
+export function formatPriceSmart(px?: number): string {
+  if (typeof px !== "number" || !Number.isFinite(px) || px <= 0) return "—";
+  if (px >= 1000) {
+    return `$${px.toLocaleString("en-US", { maximumFractionDigits: 1 })}`;
+  }
+  if (px >= 1) {
+    return `$${px.toLocaleString("en-US", { maximumFractionDigits: 3 })}`;
+  }
+  return `$${px.toPrecision(4)}`;
 }

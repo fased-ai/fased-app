@@ -760,3 +760,70 @@ func TestAutoUpdateLoopPollsClosedWindowFasterThanCheckInterval(t *testing.T) {
 		t.Fatal("auto-update did not wake promptly via AutoWindowPollInterval after window opened")
 	}
 }
+
+func TestSelfUpdatePendingRecovery(t *testing.T) {
+	dir, data := t.TempDir(), t.TempDir()
+	if err := os.Chmod(data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	name := "fased-app"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	exe := filepath.Join(dir, name)
+	record := filepath.Join(data, "update-pending.json")
+	old := []byte("old")
+	if err := os.WriteFile(exe, old, 0700); err != nil {
+		t.Fatal(err)
+	}
+	srv, pub := startSignedReleaseMirror(t, "0.7.7", []byte("new"))
+	defer srv.Close()
+	cfg := SelfUpdateConfig{ExecutablePath: exe, TargetDir: dir, DataDir: data, CurrentVersion: "0.7.6", ManifestURL: srv.URL + "/desktop-release-manifest.json", ManifestPubKey: pub, HTTPClient: srv.Client(), AllowCustomHosts: true,
+		VerifyNew: func(context.Context, string) error { return os.Mkdir(record, 0700) },
+		AfterSwap: func(context.Context, string, map[string]string) error {
+			t.Error("activated without recovery record")
+			return nil
+		},
+		OnRestart: func(string) { t.Error("unexpected restart") }}
+	ctrl := newSelfUpdateController(fixtureStore(t), nil, t.Context(), cfg)
+	st, err := ctrl.ApplySync(t.Context())
+	if err == nil || !st.RolledBack {
+		t.Errorf("record write failure must roll back: %+v %v", st, err)
+	}
+	if got, e := os.ReadFile(exe); e != nil || !bytes.Equal(got, old) {
+		t.Error("previous executable not restored")
+	}
+}
+
+func TestSelfUpdateStartupConfirmsOnlyMatchingBackup(t *testing.T) {
+	dir, data := t.TempDir(), t.TempDir()
+	if err := os.Chmod(data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	name := "fased-app"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	exe := filepath.Join(dir, name)
+	record := filepath.Join(data, "update-pending.json")
+	old := []byte("old")
+	for _, tc := range []struct {
+		version, digest string
+		remove          bool
+	}{
+		{"0.7.8", sha256HexBytes(old), false}, {"0.7.7", sha256HexBytes([]byte("other")), false}, {"0.7.7", sha256HexBytes(old), true},
+	} {
+		if err := os.WriteFile(exe+".prev", old, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := WritePrivateJSON(record, map[string]any{"targetVersion": tc.version, "previousVersion": "0.7.6", "previousMiningPair": map[string]string{name: tc.digest}}); err != nil {
+			t.Fatal(err)
+		}
+		newSelfUpdateController(nil, nil, t.Context(), SelfUpdateConfig{ExecutablePath: exe, TargetDir: dir, DataDir: data, CurrentVersion: "0.7.7"})
+		for _, path := range []string{record, exe + ".prev"} {
+			if _, err := os.Stat(path); os.IsNotExist(err) != tc.remove {
+				t.Errorf("version %s digest %.6s: %s removal should be %v", tc.version, tc.digest, path, tc.remove)
+			}
+		}
+	}
+}

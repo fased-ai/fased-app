@@ -2,14 +2,17 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useCore } from "../../core";
 import { useUI } from "../../ui-preferences";
 import { ChevronDown, ExternalLink, RefreshCw } from "../../icons";
-import type { CrosshairBus, FasedStreamClient } from "../../stream-store";
+import {
+  type CrosshairBus,
+  type FasedStreamClient,
+  useMarketPaneVisible,
+} from "../../stream-store";
 import {
   baseAssetFromSymbol,
   DOM_SUPPORTED_VENUES,
   effectiveHyperliquidStreamVenue,
   fetchCrossExchangeComposite,
   fetchLiquidations,
-  fetchOptionsGEX,
   fetchOrderBook,
   fetchSolanaPools,
   fetchTrades,
@@ -21,7 +24,6 @@ import {
   type Instrument,
   type Interval,
   type LiquidationEvent,
-  type OptionsGEXSnapshot,
   type OrderBookLevel,
   type OrderBookSnapshot,
   type OrderflowTab,
@@ -36,7 +38,7 @@ import type {
   VenuePosition,
 } from "../../wallets";
 import { livePriceStore, useLivePrice } from "../../live-price-store";
-import { CompositeTabView, OptionsGexTabView } from "./OrderflowAnalyticsTabs";
+import { CompositeTabView } from "./OrderflowAnalyticsTabs";
 import { SolanaTokenAuditPanel } from "./SolanaTokenAuditPanel";
 import {
   collectOrderbookOwnItems,
@@ -44,7 +46,7 @@ import {
   type OrderbookRowOwnMatch,
 } from "./trader-edge-helpers";
 
-export type LockedOrderflowView = "dom" | "tape" | "composite" | "options";
+export type LockedOrderflowView = "dom" | "tape" | "composite";
 
 function formatAgeSec(unixSec: number, nowSec: number): string {
   const sec = Math.max(0, Math.floor(nowSec - unixSec));
@@ -144,8 +146,6 @@ export const OrderflowPane = memo(function OrderflowPane({
   activePool = "",
   solanaCluster,
   onSelectPool,
-  deribitEnabled = true,
-  onEnableDeribit,
   streamClient,
   paperPositions = [],
   venuePositions = [],
@@ -171,8 +171,6 @@ export const OrderflowPane = memo(function OrderflowPane({
   activePool?: string;
   solanaCluster?: string;
   onSelectPool?: (poolAddress: string) => void;
-  deribitEnabled?: boolean;
-  onEnableDeribit?: () => void;
   syncedTime?: number | null;
   streamClient?: FasedStreamClient;
   crosshairBus?: CrosshairBus;
@@ -190,6 +188,7 @@ export const OrderflowPane = memo(function OrderflowPane({
 }) {
   const { t } = useUI();
   const core = useCore();
+  const paneVisible = useMarketPaneVisible();
   const venueNorm = venue.trim().toLowerCase();
   const isSolana = venueNorm === "solana";
   const isNativeSol = isSolana && symbol.trim() === SOL_NATIVE_MINT;
@@ -228,8 +227,6 @@ export const OrderflowPane = memo(function OrderflowPane({
     longUsd: number;
     shortUsd: number;
   }>({ longUsd: 0, shortUsd: 0 });
-  const [optionsGex, setOptionsGex] = useState<OptionsGEXSnapshot | null>(null);
-  const [optionsExpiry, setOptionsExpiry] = useState("all");
   const [paneError, setPaneError] = useState("");
   const [paneLoading, setPaneLoading] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -246,29 +243,14 @@ export const OrderflowPane = memo(function OrderflowPane({
         { id: "dom", label: t("Audit") },
         { id: "tape", label: t("Swaps") },
         { id: "composite", label: t("Pools") },
-        ...(isNativeSol
-          ? [{ id: "options" as const, label: t("Options") }]
-          : []),
       ]
     : [
         { id: "dom", label: t("Book") },
         { id: "tape", label: t("Tape") },
         { id: "composite", label: t("Market") },
-        { id: "options", label: t("Options") },
       ];
-  const rawTab: LockedOrderflowView = lockedView
-    ? lockedView
-    : tab === "dom" ||
-        tab === "tape" ||
-        tab === "composite" ||
-        tab === "options"
-      ? tab
-      : "dom";
   const effectiveTab: LockedOrderflowView =
-    !lockedView && isSolana && !isNativeSol && rawTab === "options"
-      ? "dom"
-      : rawTab;
-
+    lockedView ?? (tab === "tape" || tab === "composite" ? tab : "dom");
   const paneRootRef = useRef<HTMLElement | null>(null);
   const filterMenuRef = useRef<HTMLDivElement | null>(null);
   const [narrowToolbar, setNarrowToolbar] = useState(false);
@@ -350,7 +332,7 @@ export const OrderflowPane = memo(function OrderflowPane({
   }, [effectiveTab, domSupported]);
 
   useEffect(() => {
-    if (core.mode !== "ready") return;
+    if (!paneVisible || core.mode !== "ready") return;
     const controller = new AbortController();
     let mounted = true;
     const isHlVenue =
@@ -483,29 +465,6 @@ export const OrderflowPane = memo(function OrderflowPane({
             setPaneLoading(false);
           });
       }
-    } else if (effectiveTab === "options") {
-      if (!deribitEnabled || (isSolana && !isNativeSol)) {
-        setOptionsGex(null);
-        setPaneLoading(false);
-      } else {
-        fetchOptionsGEX(
-          core,
-          isNativeSol ? "SOL" : baseAsset,
-          optionsExpiry,
-          controller.signal,
-        )
-          .then((snap) => {
-            if (mounted) {
-              setOptionsGex(snap);
-              setPaneLoading(false);
-            }
-          })
-          .catch((err) => {
-            if (!mounted || controller.signal.aborted) return;
-            setPaneError(err instanceof Error ? err.message : t("Error"));
-            setPaneLoading(false);
-          });
-      }
     } else {
       setPaneLoading(false);
     }
@@ -517,6 +476,7 @@ export const OrderflowPane = memo(function OrderflowPane({
   }, [
     core.mode,
     core.request,
+    paneVisible,
     effectiveTab,
     venue,
     isSolana,
@@ -525,16 +485,15 @@ export const OrderflowPane = memo(function OrderflowPane({
     hlNetwork,
     symbol,
     baseAsset,
-    optionsExpiry,
     domSupported,
     tapeSupported,
-    deribitEnabled,
     reloadNonce,
     t,
   ]);
 
   useEffect(() => {
-    if (!streamClient || core.mode !== "ready" || isSolana) return;
+    if (!paneVisible || !streamClient || core.mode !== "ready" || isSolana)
+      return;
     const streamVenue = effectiveHyperliquidStreamVenue(venue, hlNetwork);
     if (effectiveTab === "dom" && domSupported) {
       return streamClient.subscribe(
@@ -669,6 +628,7 @@ export const OrderflowPane = memo(function OrderflowPane({
   }, [
     streamClient,
     core.mode,
+    paneVisible,
     effectiveTab,
     venue,
     isSolana,
@@ -1535,47 +1495,6 @@ export const OrderflowPane = memo(function OrderflowPane({
           />
         </div>
       )}
-
-      {effectiveTab === "options" &&
-        (isSolana && !isNativeSol ? (
-          <div className="trade-pane-body trd-options-disabled">
-            <p className="subtle">
-              {t("Deribit options GEX supports BTC, ETH, and SOL.")}
-            </p>
-          </div>
-        ) : !deribitEnabled ? (
-          <div
-            className="trade-pane-body trd-options-disabled"
-            data-testid="options-enable-prompt"
-          >
-            <p className="subtle">
-              {t(
-                "Enable Deribit Options in Data & APIs to view live gamma exposure, call/put walls & IV term structure.",
-              )}
-            </p>
-            {onEnableDeribit && (
-              <button
-                type="button"
-                className="trd-primary-btn"
-                data-testid="options-enable-deribit-btn"
-                onClick={onEnableDeribit}
-              >
-                {t("Enable Deribit")}
-              </button>
-            )}
-          </div>
-        ) : (
-          <OptionsGexTabView
-            t={t}
-            optionsGex={optionsGex}
-            loading={paneLoading}
-            error={paneError}
-            offline={core.mode !== "ready"}
-            optionsExpiry={optionsExpiry}
-            onSelectExpiry={setOptionsExpiry}
-            onPickPrice={onPickPrice}
-          />
-        ))}
     </aside>
   );
 });

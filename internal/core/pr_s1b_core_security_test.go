@@ -31,11 +31,6 @@ func TestPRS1BSolanaPlatformFeeATAVerificationAndExoticFallback(t *testing.T) {
 	}
 
 	// 2. Live RPC verification: detects actual on-chain Token-2022 mint owner and verifies initialized ATA!
-	// Clear shared fee ATA cache between subtests.
-	solanaFeeATACacheMu.Lock()
-	clear(solanaFeeATACache)
-	solanaFeeATACacheMu.Unlock()
-
 	usdcPub, err := onchain.Key(onchain.USDC)
 	if err != nil {
 		t.Fatal(err)
@@ -138,29 +133,27 @@ func TestPRS1BSolanaPlatformFeeATAVerificationAndExoticFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	now := s.now()
+	s.now = func() time.Time { return now }
 	// Case A: Token-2022 mint with initialized Token-2022 treasury ATA -> resolves exact Token-2022 ATA even when hint was SPL!
-	sched := s.resolveVerifiedSolanaPlatformFee(t.Context(), svc, w, custody.Base58Encode(exoticA), onchain.USDC, onchain.Token, onchain.Token, onchain.FeeTierStandard)
+	sched := s.solanaExecution().ResolveVerifiedSolanaPlatformFee(t.Context(), svc, w, custody.Base58Encode(exoticA), onchain.USDC, onchain.Token, onchain.Token, onchain.FeeTierStandard)
 	if !sched.Enabled || sched.FeeBps != 50 || sched.FeeAccount != t22USDCATA || sched.FeeOwner != treasury {
 		t.Fatalf("expected verified Token-2022 treasury ATA %s, got %+v", t22USDCATA, sched)
 	}
 
 	// Case B: Uninitialized treasury ATA -> graceful 0 bps fallback (never reverts on-chain!).
-	solanaFeeATACacheMu.Lock()
-	clear(solanaFeeATACache)
-	solanaFeeATACacheMu.Unlock()
+	now = now.Add(6 * time.Minute)
 	ataExists = false
-	schedMissing := s.resolveVerifiedSolanaPlatformFee(t.Context(), svc, w, custody.Base58Encode(exoticA), onchain.USDC, onchain.Token, onchain.Token, onchain.FeeTierStandard)
+	schedMissing := s.solanaExecution().ResolveVerifiedSolanaPlatformFee(t.Context(), svc, w, custody.Base58Encode(exoticA), onchain.USDC, onchain.Token, onchain.Token, onchain.FeeTierStandard)
 	if schedMissing.Enabled || schedMissing.FeeBps != 0 {
 		t.Fatalf("expected graceful 0 bps fallback when treasury ATA missing, got %+v", schedMissing)
 	}
 
 	// Case C: Frozen treasury ATA (state == 2) -> graceful 0 bps fallback!
-	solanaFeeATACacheMu.Lock()
-	clear(solanaFeeATACache)
-	solanaFeeATACacheMu.Unlock()
+	now = now.Add(6 * time.Minute)
 	ataExists = true
 	ataState = 2
-	schedFrozen := s.resolveVerifiedSolanaPlatformFee(t.Context(), svc, w, custody.Base58Encode(exoticA), onchain.USDC, onchain.Token, onchain.Token, onchain.FeeTierStandard)
+	schedFrozen := s.solanaExecution().ResolveVerifiedSolanaPlatformFee(t.Context(), svc, w, custody.Base58Encode(exoticA), onchain.USDC, onchain.Token, onchain.Token, onchain.FeeTierStandard)
 	if schedFrozen.Enabled || schedFrozen.FeeBps != 0 {
 		t.Fatalf("expected graceful 0 bps fallback when treasury ATA frozen, got %+v", schedFrozen)
 	}

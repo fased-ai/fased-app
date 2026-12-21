@@ -67,7 +67,6 @@ import {
   type FootprintBar,
   type LiquidationEvent,
   type MagnetMode,
-  type OptionsGEXSnapshot,
   type OrderbookHeatmap,
   type PaperOrderPreview,
   type SolanaSwapMarkersResponse,
@@ -78,7 +77,6 @@ import {
   HeatmapPrimitive,
   LiquidationOverlayPrimitive,
   MarketStructurePrimitive,
-  OptionsGexPrimitive,
   TPOProfilePrimitive,
   VolumeProfilePrimitive,
 } from "./orderflow-primitives";
@@ -676,14 +674,12 @@ export function FasedChartAdapter({
   tpoProfile = null,
   liquidations = [],
   compositeHistory = [],
-  optionsGex = null,
   showHeatmap = false,
   showTPO = false,
   showLiquidations = false,
   showCompositePane = false,
   showOiFundingPane = false,
   volumeProfileMode = "off",
-  showOptionsGex = false,
   calendarEvents = [],
   estimatedLiqMap = null,
   taskOverlays = [],
@@ -767,14 +763,12 @@ export function FasedChartAdapter({
   tpoProfile?: TPOSessionProfile | null;
   liquidations?: LiquidationEvent[];
   compositeHistory?: CompositePoint[];
-  optionsGex?: OptionsGEXSnapshot | null;
   showHeatmap?: boolean;
   showTPO?: boolean;
   showLiquidations?: boolean;
   showCompositePane?: boolean;
   showOiFundingPane?: boolean;
   volumeProfileMode?: VolumeProfileMode;
-  showOptionsGex?: boolean;
   calendarEvents?: EconomicCalendarEvent[];
   estimatedLiqMap?: EstimatedLiqMapSnapshot | null;
   taskOverlays?: ChartTaskOverlay[];
@@ -1001,7 +995,6 @@ export function FasedChartAdapter({
   const heatmapPrimitiveRef = useRef<HeatmapPrimitive | null>(null);
   const tpoPrimitiveRef = useRef<TPOProfilePrimitive | null>(null);
   const liqPrimitiveRef = useRef<LiquidationOverlayPrimitive | null>(null);
-  const gexPrimitiveRef = useRef<OptionsGexPrimitive | null>(null);
   const volumeProfilePrimitiveRef = useRef<VolumeProfilePrimitive | null>(null);
   const smcPrimitiveRef = useRef<MarketStructurePrimitive | null>(null);
   const footprintPrimitiveRef = useRef<FootprintOverlayPrimitive | null>(null);
@@ -3510,14 +3503,6 @@ export function FasedChartAdapter({
         }
         liqPrimitiveRef.current = null;
       }
-      if (gexPrimitiveRef.current) {
-        try {
-          liveDetachTarget.detachPrimitive(gexPrimitiveRef.current);
-        } catch {
-          /* ignore */
-        }
-        gexPrimitiveRef.current = null;
-      }
       if (volumeProfilePrimitiveRef.current) {
         try {
           liveDetachTarget.detachPrimitive(volumeProfilePrimitiveRef.current);
@@ -3595,7 +3580,6 @@ export function FasedChartAdapter({
       heatmapPrimitiveRef.current,
       tpoPrimitiveRef.current,
       liqPrimitiveRef.current,
-      gexPrimitiveRef.current,
       volumeProfilePrimitiveRef.current,
       smcPrimitiveRef.current,
       footprintPrimitiveRef.current,
@@ -5804,31 +5788,6 @@ export function FasedChartAdapter({
 
   useEffect(() => {
     const cSeries = candleSeriesRef.current;
-    if (!cSeries) return;
-    if (
-      showOptionsGex &&
-      optionsGex &&
-      optionsGex.supported &&
-      optionsGex.strikes.length > 0
-    ) {
-      if (!gexPrimitiveRef.current) {
-        const prim = new OptionsGexPrimitive();
-        cSeries.attachPrimitive(prim);
-        gexPrimitiveRef.current = prim;
-      }
-      gexPrimitiveRef.current.setSnapshot(optionsGex);
-    } else if (gexPrimitiveRef.current) {
-      try {
-        cSeries.detachPrimitive(gexPrimitiveRef.current);
-      } catch {
-        /* ignore */
-      }
-      gexPrimitiveRef.current = null;
-    }
-  }, [showOptionsGex, optionsGex]);
-
-  useEffect(() => {
-    const cSeries = candleSeriesRef.current;
     const chart = chartRef.current;
     if (!cSeries || !chart) return;
 
@@ -5898,7 +5857,6 @@ export function FasedChartAdapter({
       volumeProfilePrimitiveRef.current?.repaint();
       smcPrimitiveRef.current?.repaint();
       footprintPrimitiveRef.current?.repaint();
-      gexPrimitiveRef.current?.repaint();
       drawingsOverlayRef.current?.repaint();
     };
     window.addEventListener(LAYER_STYLES_CHANGED_EVENT, onLayerStyles);

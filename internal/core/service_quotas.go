@@ -129,8 +129,6 @@ func (s *Store) pruneServiceRPMLocked(sid string, nowUnix int64) []int64 {
 func solanaRPCSourceForMethod(method string) string {
 	low := strings.ToLower(strings.TrimSpace(method))
 	switch {
-	case strings.Contains(low, "osint") || strings.Contains(low, "sleuth") || strings.Contains(low, "bubble"):
-		return "osint"
 	case strings.Contains(low, "wen") || strings.Contains(low, "mining") || strings.Contains(low, "programaccounts"):
 		return "mine"
 	case strings.Contains(low, "watch"):
@@ -347,8 +345,6 @@ func defaultServiceQuotas(now time.Time) []ServiceQuotaRule {
 		{ServiceID: "helius", Category: "data_api", Label: "Solana RPC", Unit: "credits", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
 		{ServiceID: "evm_rpc", Category: "data_api", Label: "EVM RPC", Unit: "requests", FreePublic: true, DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
 		{ServiceID: "jupiter", Category: "data_api", Label: "Jupiter Swap & Tokens API", Unit: "requests", FreePublic: true, DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "near_intents", Category: "data_api", Label: "NEAR Intents 1Click (Private Send & Bridge)", Unit: "requests", FreePublic: true, DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "rocketx", Category: "data_api", Label: "RocketX PAL (Legacy)", Unit: "requests", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
 		{ServiceID: "geckoterminal", Category: "data_api", Label: "GeckoTerminal Multi-Chain DEX OHLCV", Unit: "requests", FreePublic: true, DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
 		{ServiceID: "dexscreener", Category: "data_api", Label: "DexScreener Solana Pools", Unit: "requests", FreePublic: true, DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
 		{ServiceID: "cftc_cot", Category: "data_api", Label: "CFTC COT Positioning", Unit: "requests", FreePublic: true, DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
@@ -683,12 +679,7 @@ func (s *Store) checkQuotaLocked(sid, src, bucket string, now time.Time) (Servic
 
 // RecordServiceUsage increments daily/monthly USD spend, request count, and API credit consumption.
 func (s *Store) RecordServiceUsage(ctx context.Context, serviceID string, spentUSD float64, credits int64) (ServiceQuotaRule, error) {
-	return s.RecordServiceUsageWithSource(ctx, serviceID, "", spentUSD, credits)
-}
-
-// RecordServiceUsageWithSource increments spend, request count, credits, hourly bucket, and source attribution.
-func (s *Store) RecordServiceUsageWithSource(ctx context.Context, serviceID, source string, spentUSD float64, credits int64) (ServiceQuotaRule, error) {
-	return s.RecordServiceUsageWithSourceAndHost(ctx, serviceID, source, "", spentUSD, credits)
+	return s.RecordServiceUsageWithSourceAndHost(ctx, serviceID, "", "", spentUSD, credits)
 }
 
 // RecordServiceUsageWithSourceAndHost increments spend, request count, credits, hourly bucket, source, and sanitized RPC host attribution.

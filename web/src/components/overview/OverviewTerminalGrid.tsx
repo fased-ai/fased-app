@@ -20,7 +20,6 @@ import {
   Grid2x2,
   Layers,
   List,
-  Monitor,
   Newspaper,
   Pickaxe,
   Radio,
@@ -97,8 +96,6 @@ export function OverviewPaneIcon({
       return <Grid2x2 size={size} aria-hidden="true" />;
     case "news_calendar":
       return <Calendar size={size} aria-hidden="true" />;
-    case "live_tv":
-      return <Monitor size={size} aria-hidden="true" />;
     case "news_velocity":
       return <BarChart3 size={size} aria-hidden="true" />;
     case "news_pulse":

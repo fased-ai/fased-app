@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,7 +29,7 @@ var ErrNotModified = errors.New("upstream feed not modified")
 // ErrBYOKNotConfigured indicates an opt-in BYOK feed lacks a configured API key in #data.
 var ErrBYOKNotConfigured = errors.New("BYOK credentials not configured")
 
-// BYOKCredentialFunc resolves optional sealed BYOK API credentials by provider ID ("alpaca", "finnhub", "cryptopanic").
+// BYOKCredentialFunc resolves optional sealed BYOK API credentials by provider ID ( "finnhub", "cryptopanic").
 type BYOKCredentialFunc func(provider string) (apiKey, apiSecret string, ok bool)
 
 type fetchOutcome struct {
@@ -122,7 +123,7 @@ func safeRedirectPolicy(kind string, allowLocalhost bool) func(req *http.Request
 	// Never follow redirects for authenticated BYOK or local sidecar endpoints so API keys
 	// cannot leak across redirect hops.
 	switch kind {
-	case KindFinnhub, KindCryptoPanic, KindMarketaux, KindXList, KindFasedCloudNews, KindSidecar:
+	case KindFinnhub, KindCryptoPanic, KindMarketaux, KindSidecar:
 		return netguard.RefuseRedirects
 	}
 	return func(req *http.Request, via []*http.Request) error {
@@ -160,18 +161,6 @@ func newHTTPClient(override http.RoundTripper, kind string, allowLocalhost bool)
 		Timeout:       defaultFetchTimeout,
 		CheckRedirect: safeRedirectPolicy(kind, allowLocalhost),
 	}
-}
-
-func fetchSourceBytes(ctx context.Context, client *http.Client, override http.RoundTripper, src SourceConfig) ([]byte, error) {
-	out, err := fetchSourceConditional(ctx, client, override, src, nil, time.Now())
-	if err != nil {
-		return nil, err
-	}
-	return out.Body, nil
-}
-
-func fetchSourceConditional(ctx context.Context, client *http.Client, override http.RoundTripper, src SourceConfig, breakers *hostBreakerRegistry, now time.Time) (fetchOutcome, error) {
-	return fetchSourceConditionalWithAuth(ctx, client, override, src, breakers, now, nil)
 }
 
 func fetchSourceConditionalWithAuth(ctx context.Context, client *http.Client, override http.RoundTripper, src SourceConfig, breakers *hostBreakerRegistry, now time.Time, byokFn BYOKCredentialFunc) (fetchOutcome, error) {
@@ -344,4 +333,24 @@ func isFixtureEndpoint(rawURL string) bool {
 	}
 	host := strings.ToLower(u.Hostname())
 	return strings.HasSuffix(host, ".invalid") || host == "fixture.local"
+}
+
+func parseRetryAfterDuration(retryAfter, resetEpoch string, now time.Time) time.Duration {
+	if s := strings.TrimSpace(retryAfter); s != "" {
+		if secs, err := strconv.Atoi(s); err == nil && secs > 0 {
+			return time.Duration(secs) * time.Second
+		}
+		if t, err := http.ParseTime(s); err == nil && t.After(now) {
+			return t.Sub(now)
+		}
+	}
+	if r := strings.TrimSpace(resetEpoch); r != "" {
+		if epoch, err := strconv.ParseInt(r, 10, 64); err == nil {
+			target := time.Unix(epoch, 0)
+			if target.After(now) {
+				return target.Sub(now)
+			}
+		}
+	}
+	return 0
 }

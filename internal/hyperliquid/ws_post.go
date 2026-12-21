@@ -260,8 +260,8 @@ func (t *wsPostTransport) Close() {
 }
 
 // PostAction sends a signed /exchange action over Hyperliquid WebSocket post.
-// Returns (rawPayload, exchangeResponded, err). When exchangeResponded is false,
-// the caller may transparently fall back to REST /exchange.
+// The second result means a write was attempted. A missing acknowledgement
+// after that point is uncertain and must never trigger a second submission.
 func (t *wsPostTransport) PostAction(ctx context.Context, body any) ([]byte, bool, error) {
 	conn, err := t.ensureConn(ctx)
 	if err != nil {
@@ -300,25 +300,25 @@ func (t *wsPostTransport) PostAction(ctx context.Context, body any) ([]byte, boo
 		delete(t.pending, id)
 		t.mu.Unlock()
 		t.dropConn(conn)
-		return nil, false, wErr
+		return nil, true, wErr
 	}
 
 	select {
 	case resp, ok := <-respCh:
 		if !ok {
-			return nil, false, errors.New("hyperliquid ws post disconnected before response")
+			return nil, true, errors.New("hyperliquid ws post disconnected before response")
 		}
 		if resp.isError {
 			return nil, true, fmt.Errorf("hyperliquid ws post rejected: %s", resp.errMsg)
 		}
 		if len(resp.payload) == 0 {
-			return nil, false, errors.New("hyperliquid ws post empty payload")
+			return nil, true, errors.New("hyperliquid ws post empty payload")
 		}
 		return resp.payload, true, nil
 	case <-ctx.Done():
 		t.mu.Lock()
 		delete(t.pending, id)
 		t.mu.Unlock()
-		return nil, false, ctx.Err()
+		return nil, true, ctx.Err()
 	}
 }

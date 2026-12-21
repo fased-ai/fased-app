@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/fased-ai/fased-app/internal/automation"
 	"github.com/fased-ai/fased-app/internal/marketdata"
+	"github.com/fased-ai/fased-app/internal/worldintel"
 )
 
 func TestPR5E8AllMidsEndpointAndSharedStreamFanout(t *testing.T) {
@@ -188,4 +190,109 @@ func TestPR5E8AllMidsEndpointAndSharedStreamFanout(t *testing.T) {
 	if elapsed := time.Since(startClose); elapsed > 2*time.Second {
 		t.Fatalf("server.Close exceeded 2s SLA: %v", elapsed)
 	}
+}
+
+func TestRecoveryFanoutSourceAndDrain(t *testing.T) {
+	one, two := fixtureStore(t), fixtureStore(t)
+	a, err := one.marketDataService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := two.marketDataService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const raw = "allmids:hyperliquid"
+	topic, err := marketdata.ParseTopic(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := marketdata.Event{Type: "allmids", Venue: marketdata.VenueHyperliquid, Payload: "probe"}
+	subA, err := a.SubscribeTopic(t.Context(), raw, topic, encodeMarketEvent, func([]byte) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer subA()
+	got := make(chan struct{}, 1)
+	subB, err := b.SubscribeTopic(t.Context(), raw, topic, encodeMarketEvent, func([]byte) {
+		select {
+		case got <- struct{}{}:
+		default:
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer subB()
+	deadline := time.Now().Add(time.Second)
+	for !b.BusHasSubscribers(ev) && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if !b.BusHasSubscribers(ev) {
+		t.Fatal("second service incorrectly attached to old topic")
+	}
+	subA()
+	subA()
+	if a.BusHasSubscribers(ev) {
+		t.Error("last unsubscribe did not join old feed")
+	}
+	b.Publish(ev)
+	select {
+	case <-got:
+	case <-time.After(time.Second):
+		t.Fatal("replacement service lost")
+	}
+	subB()
+	if b.BusHasSubscribers(ev) {
+		t.Error("second feed leaked")
+	}
+}
+
+func checkRecoveryGap[T any](t *testing.T, ch <-chan T, publish func(int)) {
+	t.Helper()
+	for i := 1; i <= cap(ch)*3; i++ {
+		publish(i)
+	}
+	saw := false
+	for len(ch) > 0 {
+		raw, err := json.Marshal(<-ch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var event struct {
+			Gap       bool  `json:"gap"`
+			Timestamp int64 `json:"ts"`
+		}
+		if err = json.Unmarshal(raw, &event); err != nil {
+			t.Fatal(err)
+		}
+		saw = saw || event.Gap
+	}
+	if !saw {
+		t.Error("saturated subscriber never learned of a gap")
+	}
+}
+
+func TestRecoveryStreamGaps(t *testing.T) {
+	t.Run("market", func(t *testing.T) {
+		b := marketdata.NewBus()
+		defer b.Close()
+		ch, off := b.Subscribe(marketdata.Filter{})
+		defer off()
+		checkRecoveryGap(t, ch, func(i int) { b.Publish(marketdata.Event{Type: "trade", Timestamp: int64(i)}) })
+	})
+	t.Run("intel", func(t *testing.T) {
+		b := worldintel.NewBus()
+		defer b.Close()
+		ch, off := b.Subscribe(worldintel.StreamFilter{})
+		defer off()
+		checkRecoveryGap(t, ch, func(i int) { b.Publish(worldintel.StreamEvent{Type: "event", Timestamp: int64(i)}) })
+	})
+	t.Run("automation", func(t *testing.T) {
+		b := automation.NewBus()
+		defer b.Close()
+		ch, off := b.Subscribe()
+		defer off()
+		checkRecoveryGap(t, ch, func(i int) { b.Publish(automation.StreamEvent{Type: "notification", Timestamp: int64(i)}) })
+	})
 }

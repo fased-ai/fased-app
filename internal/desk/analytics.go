@@ -2,6 +2,7 @@ package desk
 
 import (
 	"context"
+	"errors"
 	"math"
 	"sort"
 	"strings"
@@ -149,6 +150,14 @@ func (s *Service) AnalyzeJournal(ctx context.Context, filter JournalFilter) (Jou
 	entries, err := s.ListJournalFiltered(ctx, filter)
 	if err != nil {
 		return JournalAnalysis{}, err
+	}
+	if filter.Mode == "" && len(entries) > 0 {
+		mode := journalMode(entries[0].Mode)
+		for _, e := range entries[1:] {
+			if journalMode(e.Mode) != mode {
+				return JournalAnalysis{}, errors.New("choose one journal mode: live, testnet or paper")
+			}
+		}
 	}
 	lessons, _ := s.ListLessons(ctx, 20)
 

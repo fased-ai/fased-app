@@ -18,6 +18,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/backup"
 	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/providers"
 )
 
 const systemDoctorLowDiskBytes = 512 * 1024 * 1024
@@ -133,10 +134,10 @@ func (h *HTTPHandler) buildSystemDoctor(ctx context.Context) SystemDoctorView {
 		cs, err := h.store.custodyBackend()
 		if err != nil || cs == nil {
 			if err != nil {
-				rep.Signer.Error = sanitizeDiagValue(err.Error(), 160)
+				rep.Signer.Error = providers.SanitizeDiagValue(err.Error(), 160)
 			}
 		} else if st, sErr := cs.SecurityStatus(ctx); sErr != nil {
-			rep.Signer.Error = sanitizeDiagValue(sErr.Error(), 160)
+			rep.Signer.Error = providers.SanitizeDiagValue(sErr.Error(), 160)
 			rep.Warnings = append(rep.Warnings, "Custody signer daemon did not respond to status check.")
 		} else {
 			rep.Signer = SystemSignerDoctor{
@@ -195,7 +196,7 @@ func (h *HTTPHandler) systemAdminAPI(w http.ResponseWriter, r *http.Request, tok
 			Entries:      entries,
 		}
 		if chainErr != nil {
-			view.ChainError = sanitizeDiagValue(chainErr.Error(), 180)
+			view.ChainError = providers.SanitizeDiagValue(chainErr.Error(), 180)
 		}
 		writeJSON(w, http.StatusOK, view)
 		return
@@ -274,7 +275,7 @@ func (h *HTTPHandler) systemAdminAPI(w http.ResponseWriter, r *http.Request, tok
 			"recentCount":  len(recent),
 		}
 		if chainErr != nil {
-			auditSummary["chainError"] = sanitizeDiagValue(chainErr.Error(), 180)
+			auditSummary["chainError"] = providers.SanitizeDiagValue(chainErr.Error(), 180)
 		}
 		recentEvents := make([]map[string]any, 0, len(recent))
 		for _, e := range recent {
@@ -407,7 +408,7 @@ func (h *HTTPHandler) handleSystemBackupPost(w http.ResponseWriter, r *http.Requ
 			case errors.Is(err, custody.ErrOwnerAuthRequired):
 				writeAuthCodeError(w, http.StatusForbidden, "owner verification required for custody backup", "step_up_required")
 			default:
-				writeError(w, http.StatusInternalServerError, sanitizeDiagValue(err.Error(), 180))
+				writeError(w, http.StatusInternalServerError, providers.SanitizeDiagValue(err.Error(), 180))
 			}
 			return
 		}
@@ -600,10 +601,10 @@ func writeRestoreError(w http.ResponseWriter, err error) {
 	case errors.Is(err, backup.ErrInvalidPassphrase):
 		writeAuthCodeError(w, http.StatusBadRequest, "incorrect backup passphrase or recovery key", "invalid_passphrase")
 	case errors.Is(err, backup.ErrInvalidFormat), errors.Is(err, backup.ErrArchiveCorrupt):
-		writeAuthCodeError(w, http.StatusBadRequest, sanitizeDiagValue(err.Error(), 180), "invalid_backup")
+		writeAuthCodeError(w, http.StatusBadRequest, providers.SanitizeDiagValue(err.Error(), 180), "invalid_backup")
 	case errors.Is(err, custody.ErrOwnerAuthRequired):
 		writeAuthCodeError(w, http.StatusForbidden, "owner verification required to restore custody vault", "step_up_required")
 	default:
-		writeError(w, http.StatusInternalServerError, sanitizeDiagValue(err.Error(), 180))
+		writeError(w, http.StatusInternalServerError, providers.SanitizeDiagValue(err.Error(), 180))
 	}
 }

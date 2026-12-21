@@ -24,7 +24,7 @@ type DirectoryEntry struct {
 	Kind     string `json:"kind"`     // rss | telegram_channel
 	Method   string `json:"method"`   // direct | google_news | telegram
 	Lang     string `json:"lang"`     // ISO language code (en, es, ru, fr, ar, ...)
-	Category string `json:"category"` // macro | crypto | equities | geopolitics | conflict | energy | policy
+	Category string `json:"category"` // macro | crypto | geopolitics | conflict | energy | policy
 	Topic    string `json:"topic"`    // Markets & Finance | Crypto & Web3 | ...
 	Region   string `json:"region"`   // global | na | eu | mena | apac | latam | africa
 	Tier     int    `json:"tier"`

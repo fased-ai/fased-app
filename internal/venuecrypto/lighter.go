@@ -7,10 +7,6 @@ import (
 )
 
 const (
-	// LighterActivationEnabled remains false for legacy non-Custody-V2 callers.
-	// Custody V2 wallets gate Mainnet (304) strictly on fased-signer's Live Mainnet Trading policy.
-	LighterActivationEnabled = false
-
 	// LighterTestnetChainID is the Lighter L2 Testnet ZK rollup chain id.
 	LighterTestnetChainID uint32 = 300
 
@@ -400,11 +396,4 @@ func ValidateLighterNetworkAndChainCustodyV2(network string, chainID uint32, all
 	default:
 		return "", 0, errors.New("lighter network must be mainnet or testnet")
 	}
-}
-
-// ValidateLighterNetworkAndChain validates Lighter network/chain ID fail-closed
-// for legacy non-Custody-V2 callers (mainnet requires LighterActivationEnabled).
-func ValidateLighterNetworkAndChain(network string, chainID uint32) (uint32, error) {
-	_, cid, err := ValidateLighterNetworkAndChainCustodyV2(network, chainID, LighterActivationEnabled)
-	return cid, err
 }

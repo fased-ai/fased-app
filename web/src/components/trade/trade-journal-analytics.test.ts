@@ -303,7 +303,7 @@ describe("trade-journal-analytics", () => {
         mode: "manual",
         venue: "hyperliquid",
       }),
-    ).toBe("paper");
+    ).toBe("replay");
     expect(
       classifyJournalEntryMode({
         source: "hyperliquid",
@@ -324,4 +324,39 @@ describe("trade-journal-analytics", () => {
     expect(computeIdeaRiskReward(100, 90, 95, "long")).toBeNull();
     expect(computeIdeaRiskReward(100, 0, 90, "long")).toBeNull();
   });
+});
+
+it("keeps test, observed and manual journal history outside Live", () => {
+  for (const mode of ["testnet", "devnet", "amoy"]) {
+    expect(
+      classifyJournalEntryMode({ source: "lighter", mode, venue: "lighter" }),
+    ).toBe("testnet");
+  }
+  for (const mode of ["", "manual", "unknown"])
+    expect(
+      classifyJournalEntryMode({ source: "csv", mode, venue: "lighter" }),
+    ).toBe("observed");
+});
+
+it("withholds incomplete, stale and mixed Live margin totals", async () => {
+  const { liveUnrealized } = await import("./useLiveMargin");
+  const now = 1700000000000;
+  const row = { mode: "live", asOfMs: now - 60_000 };
+  const snapshot = {
+    venues: [row],
+    unrealizedPnlUsd: -4,
+  } as import("../../trade-engine").PortfolioDrawdownStatus;
+  expect(liveUnrealized(snapshot, now)).toBe(-4);
+  expect(liveUnrealized(snapshot, now + 1)).toBeUndefined();
+  expect(liveUnrealized({ ...snapshot, venues: [] }, now)).toBeUndefined();
+  for (const mode of ["paper", "testnet"])
+    expect(
+      liveUnrealized(
+        {
+          ...snapshot,
+          venues: [...snapshot.venues!, { ...snapshot.venues![0], mode }],
+        },
+        now,
+      ),
+    ).toBeUndefined();
 });

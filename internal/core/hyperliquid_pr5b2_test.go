@@ -8,6 +8,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/hyperliquid"
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/trade"
+	"github.com/fased-ai/fased-app/internal/tradeexec"
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
@@ -125,7 +126,7 @@ func TestHyperliquidPR5B2EndpointsAndTestnetParity(t *testing.T) {
 	}
 
 	// 2. Create Testnet Hyperliquid account with 50x leverage cap and verify L1 endpoints.
-	createBody, _ := json.Marshal(CreateVenueAccountRequest{
+	createBody, _ := json.Marshal(tradeexec.CreateVenueAccountRequest{
 		Name:         "HL Testnet L1",
 		AccountType:  "hyperliquid_api",
 		Venue:        "hyperliquid",
@@ -152,7 +153,7 @@ func TestHyperliquidPR5B2EndpointsAndTestnetParity(t *testing.T) {
 	acctID := created.Account.ID
 
 	// 3. Subscribe/unsubscribe hl_user stream in fixture mode cleanly without dialing upstream.
-	ch, unsub, sErr := st.subscribeHyperliquidUserStream(t.Context(), acctID, "")
+	ch, unsub, sErr := st.hl.SubscribeHyperliquidUserStream(t.Context(), acctID, "")
 	if sErr != nil || ch == nil {
 		t.Fatalf("subscribeHyperliquidUserStream failed: %v", sErr)
 	}
@@ -190,22 +191,29 @@ func TestHyperliquidPR5B2EndpointsAndTestnetParity(t *testing.T) {
 		}
 	}
 
+	for _, bad := range []string{`{"cancels":[{"symbol":"BTC","orderId":0}]}`, `{"cancels":[{"symbol":"BTC","orderId":101},{"symbol":"BTC","orderId":101}]}`} {
+		r := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/venues/"+acctID+"/orders/batch-cancel", ts.URL, token, csrf, bad, "application/json")
+		r.Body.Close()
+		if r.StatusCode != http.StatusBadRequest {
+			t.Errorf("invalid batch cancellation accepted: %d", r.StatusCode)
+		}
+	}
 	// 6. Verify leverage auto-sync cache state records changes accurately.
-	if !st.needsHyperliquidLeverageSync(acctID, "", "BTC", 20, "cross") {
+	if !st.hl.NeedsHyperliquidLeverageSync(acctID, "", "BTC", 20, "cross") {
 		t.Fatal("expected initial BTC 20x cross to need sync")
 	}
-	st.recordHyperliquidLeverageSynced(acctID, "", "BTC", 20, true)
-	if st.needsHyperliquidLeverageSync(acctID, "", "BTC", 20, "cross") {
+	st.hl.RecordHyperliquidLeverageSynced(acctID, "", "BTC", 20, true)
+	if st.hl.NeedsHyperliquidLeverageSync(acctID, "", "BTC", 20, "cross") {
 		t.Fatal("expected cached BTC 20x cross not to need re-sync")
 	}
-	if !st.needsHyperliquidLeverageSync(acctID, "", "BTC", 25, "cross") {
+	if !st.hl.NeedsHyperliquidLeverageSync(acctID, "", "BTC", 25, "cross") {
 		t.Fatal("expected BTC 25x cross to need sync after change")
 	}
 }
 
 func TestMapHyperliquidOpenOrderPreservesTriggerMetadata(t *testing.T) {
 	t.Parallel()
-	got := mapHyperliquidOpenOrder(hyperliquid.OpenOrder{
+	got := tradeexec.MapHyperliquidOpenOrder(hyperliquid.OpenOrder{
 		Symbol:           "xyz:XYZ100",
 		Side:             "A",
 		LimitPrice:       "27100",

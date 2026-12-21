@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
@@ -13,23 +12,31 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/agents"
+	"github.com/fased-ai/fased-app/internal/auth"
 	"github.com/fased-ai/fased-app/internal/automation"
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/desk"
-	"github.com/fased-ai/fased-app/internal/lighter"
+	"github.com/fased-ai/fased-app/internal/hub"
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/mcpclient"
+	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
 	"github.com/fased-ai/fased-app/internal/quantlab"
 	"github.com/fased-ai/fased-app/internal/soltokens"
 	"github.com/fased-ai/fased-app/internal/sqliteutil"
+	"github.com/fased-ai/fased-app/internal/tasks"
 	"github.com/fased-ai/fased-app/internal/telegram"
 	"github.com/fased-ai/fased-app/internal/trade"
+	"github.com/fased-ai/fased-app/internal/tradeaccounts"
+	"github.com/fased-ai/fased-app/internal/tradeexec"
 	"github.com/fased-ai/fased-app/internal/update"
+	"github.com/fased-ai/fased-app/internal/wallets"
 	"github.com/fased-ai/fased-app/internal/worldintel"
 	_ "modernc.org/sqlite"
 )
@@ -48,139 +55,124 @@ CREATE TRIGGER update_pause_instance BEFORE UPDATE OF setup,revision,password_sa
 WHEN (SELECT phase FROM update_pause WHERE id=1)='paused' BEGIN SELECT RAISE(ABORT,'core metadata paused for update'); END;`
 
 type Store struct {
+	stage4Mu    sync.RWMutex
+	stage4      *stage4Runtime
+	intelReload chan struct{} // guarded by busNotifyMu
+	funds       wallets.Service
+	factories   serviceFactories
+	catalog     serviceSlot[hub.Service]
+	taskSlot    serviceSlot[tasks.Engine]
+	closing     atomic.Bool
+	closeOnce   sync.Once
+	closeErr    error
+
 	miningStartupIssue atomic.Pointer[string]
 	installationSource atomic.Uint32 // Verified installer class, never a browser preference.
 	updatePrefsMu      sync.Mutex
 
-	providerFixture               bool
-	providerOnlyFixture           bool // Installed provider proof never grants paper/mining/signer fixture authority.
-	rpcAdmission                  bool // Disabled in ordinary constructors; tests only.
-	aiMu                          sync.Mutex
-	chatEpoch                     atomic.Uint64
-	progressMu                    sync.Mutex
-	aiProgress                    map[string]string
-	cliMCPMu                      sync.Mutex
-	cliMCPBridge                  *cliMCPBridgeServer
-	newsMu                        sync.Mutex
-	provider                      providerState
-	taskSecrets                   providersecrets.Source
-	providerVaultFault            func() error // Controlled interruption tests only; never configuration or IPC.
-	persistentTaskAccessAvailable bool
-	db                            *sql.DB
-	readDB                        *sql.DB
-	agentV2Mu                     sync.Mutex
-	agentV2MirrorMu               sync.Mutex
-	agentV2                       *agentV2Store
-	agentV2TransportOverride      http.RoundTripper // Tests only; never configuration, CLI or IPC.
-	marketDataMu                  sync.Mutex
-	marketData                    *marketdata.Service
-	marketDataTransport           http.RoundTripper // Tests only; never configuration, CLI or IPC.
-	integrationsMu                sync.Mutex
-	mcpClientSvc                  *mcpclient.Service
-	mcpClientTransport            http.RoundTripper // Tests only; never configuration, CLI or IPC.
-	worldIntelMu                  sync.Mutex
-	worldIntelSvc                 *worldintel.Service
-	worldIntelTransport           http.RoundTripper // Tests only; never configuration, CLI or IPC.
-	predictionsMu                 sync.Mutex
-	predictionsL2Mu               sync.Mutex
-	predictionsSvc                *predictionsRuntime
-	automationMu                  sync.Mutex
-	automationSvc                 *automation.Service
-	telegramSvc                   *telegram.Service
-	automationTransport           http.RoundTripper // Tests only; never configuration, CLI or IPC.
-	telegramTransport             http.RoundTripper // Tests only; never configuration, CLI or IPC.
-	quantLabMu                    sync.Mutex
-	quantLabSvc                   *quantlab.Service
-	deskMu                        sync.Mutex
-	deskSvc                       *desk.Service
-	tradeMu                       sync.Mutex
-	tradeSvc                      *trade.Service
-	solTokensMu                   sync.Mutex
-	solTokensSvc                  *soltokens.Engine
-	pluginsMu                     sync.Mutex
-	watchMu                       sync.Mutex
-	dataPlugins                   *dataPluginsDoc
-	enforceDataPlugins            bool
-	custodyMu                     sync.Mutex
-	custodySvc                    *custody.Service
-	custodySock                   *custody.SocketServer
-	custodySocketPath             string
-	custodyUnavailableReason      string
-	custodyClient                 *custody.SocketClient
-	custodyOwnerSocketPath        string
-	custodyOwnerClient            *custody.SocketClient
-	custodyBootstrapTokenFile     string
-	allowLiveCustody              bool
-	forbidLiveCustody             bool
-	signerMainnetLive             bool
-	signerMainnetCheckedAt        time.Time
-	dir                           string
-	instanceID                    string
-	pauseFault                    func(string) error // Test-only interruption injection, never configuration or IPC.
-	backupFault                   func(string) error // Test-only partial write/crash injection.
-	bootID                        string
-	csrfSecret                    []byte
-	now                           func() time.Time
-	authMu                        sync.Mutex
-	localLaunchHash               string
-	localLaunchExpires            time.Time
-	remoteSignedOut               map[string]bool
-	protectedOwnerUID             int // Verified Local OS-owner identity; never wallet authority.
-	custodyOwnerUID               int // Verified custody signer OwnerUID for loopback peer-UID auth checks; never wallet authority.
-	unconfiguredProtectedSigner   bool
-	custodyNetwork                string
-	busNotifyMu                   sync.Mutex
-	busNotifyCh                   chan struct{}
-	mcpTokensMu                   sync.Mutex
-	mcpTokensReady                bool
-	sessionCacheMu                sync.Mutex
-	sessionCacheGen               uint64
-	sessionCache                  map[string]sessionCacheEntry
-	sessionAutoLockLoaded         bool
-	sessionAutoLockMin            int
-	inFlightMiningExec            atomic.Int32
-	walletBalanceCacheMu          sync.Mutex
-	walletBalanceCache            map[string]walletBalanceCacheEntry
-	walletSummaryCache            map[string]walletBalanceCacheEntry
-	hlPreparedMu                  sync.Mutex
-	hlPrepared                    map[string]*hlPreparedAction
-	batchPreparedMu               sync.Mutex
-	batchPrepared                 map[string]*preparedCustodyPlan
-	hlUserStreamsMu               sync.Mutex
-	hlUserStreams                 map[string]*hlUserStreamRunner
-	hlAutoSyncMu                  sync.Mutex
-	hlAutoSyncTimers              map[string]*time.Timer
-	hlLevSyncMu                   sync.Mutex
-	hlLevSynced                   map[string]hlLevSyncState
-	hlPinnedVaultMu               sync.Mutex
-	hlPinnedVault                 map[string]string
-	lighterClientsMu              sync.Mutex
-	lighterClients                map[string]*lighter.Client
-	lighterAuthMu                 sync.Mutex
-	lighterAuthCache              map[string]custody.LighterAuthTokenResult
-	lighterPreparedMu             sync.Mutex
-	lighterPrepared               map[string]*lighterPreparedAction
-	lighterUserStreamsMu          sync.Mutex
-	lighterUserStreams            map[string]*lighterUserStreamRunner
-	lighterAutoSyncMu             sync.Mutex
-	lighterAutoSyncTimers         map[string]*time.Timer
-	venueCacheValid               bool
-	venueCacheMissing             bool
-	venueCacheModTime             int64
-	venueCacheSize                int64
-	venueCacheIno                 uint64
-	venueCacheList                []venueAccountRecord
-	venueCacheByID                map[string]int
-	quotasMu                      sync.Mutex
-	miningRPCReserved             int64
-	miningRequestsReserved        int64
-	quotasLoaded                  bool
-	quotasCache                   []ServiceQuotaRule
-	quotasDirty                   bool
-	quotasClosed                  bool
-	quotasTimer                   *time.Timer
-	quotasFlushDelay              time.Duration
-	quotasRPMWindow               map[string][]int64
+	providerFixture     bool
+	providerOnlyFixture bool // Installed provider proof never grants paper/mining/signer fixture authority.
+	rpcAdmission        bool // Disabled in ordinary constructors; tests only.
+	aiMu                sync.Mutex
+
+	progressMu         sync.Mutex
+	aiProgress         map[string]string
+	cliMCPMu           sync.Mutex
+	cliMCPBridge       *agents.Bridge
+	newsMu             sync.Mutex
+	AI                 *providers.Connections
+	Profiles           agents.Profiles
+	Memory             agents.Memory
+	Tokens             *agents.Tokens
+	taskSecrets        providersecrets.Source
+	providerVaultFault func() error // Controlled interruption tests only; never configuration or IPC.
+
+	db                          *sql.DB
+	readDB                      *sql.DB
+	agentV2MirrorMu             sync.Mutex
+	agentV2                     serviceSlot[agentV2Store]
+	agentV2TransportOverride    http.RoundTripper // Tests only; never configuration, CLI or IPC.
+	marketData                  serviceSlot[marketdata.Service]
+	marketDataTransport         http.RoundTripper // Tests only; never configuration, CLI or IPC.
+	mcpClientSvc                serviceSlot[mcpclient.Service]
+	mcpClientTransport          http.RoundTripper // Tests only; never configuration, CLI or IPC.
+	worldIntelSvc               serviceSlot[worldintel.Service]
+	worldIntelTransport         http.RoundTripper // Tests only; never configuration, CLI or IPC.
+	predictionsL2Mu             sync.Mutex
+	predictionsSvc              serviceSlot[predictionsRuntime]
+	automationSvc               serviceSlot[automation.Service]
+	telegramSvc                 serviceSlot[telegram.Service]
+	automationTransport         http.RoundTripper // Tests only; never configuration, CLI or IPC.
+	telegramTransport           http.RoundTripper // Tests only; never configuration, CLI or IPC.
+	quantLabSvc                 serviceSlot[quantlab.Service]
+	deskSvc                     serviceSlot[desk.Service]
+	tradeMu                     sync.Mutex
+	tradeSvc                    *trade.Service
+	solTokensSvc                serviceSlot[soltokens.Engine]
+	pluginsMu                   sync.Mutex
+	dataPlugins                 *dataPluginsDoc
+	enforceDataPlugins          bool
+	custodyMu                   sync.Mutex
+	custodySvc                  *custody.Service
+	custodySock                 *custody.SocketServer
+	custodySocketPath           string
+	custodyUnavailableReason    string
+	custodyClient               *custody.SocketClient
+	custodyOwnerSocketPath      string
+	custodyOwnerClient          *custody.SocketClient
+	custodyBootstrapTokenFile   string
+	allowLiveCustody            bool
+	forbidLiveCustody           bool
+	signerMainnetLive           bool
+	signerMainnetCheckedAt      time.Time
+	dir                         string
+	instanceID                  string
+	pauseFault                  func(string) error // Test-only interruption injection, never configuration or IPC.
+	backupFault                 func(string) error // Test-only partial write/crash injection.
+	bootID                      string
+	csrfSecret                  []byte
+	now                         func() time.Time
+	authMu                      sync.Mutex
+	localLaunchHash             string
+	localLaunchExpires          time.Time
+	remoteSignedOut             map[string]bool
+	protectedOwnerUID           int // Verified Local OS-owner identity; never wallet authority.
+	custodyOwnerUID             int // Verified custody signer OwnerUID for loopback peer-UID auth checks; never wallet authority.
+	unconfiguredProtectedSigner bool
+	custodyNetwork              string
+	taskBridge                  *taskBridgeHandle // guarded by busNotifyMu
+	busNotifyMu                 sync.Mutex
+	busNotifyCh                 chan struct{}
+
+	sessionCacheMu        sync.Mutex
+	sessionCacheGen       uint64
+	sessionCache          map[string]sessionCacheEntry
+	sessionAutoLockLoaded bool
+	sessionAutoLockMin    int
+	inFlightMiningExec    atomic.Int32
+
+	batchPreparedMu        sync.Mutex
+	batchPrepared          map[string]*preparedCustodyPlan
+	venueWork              sync.WaitGroup
+	venueCtxMu             sync.Mutex
+	venueCtx               context.Context
+	cancelVenue            context.CancelFunc
+	venueClients           tradeexec.Clients
+	reviews                tradeexec.Preparations
+	execution              *tradeexec.VenueServices
+	hl                     tradeexec.HyperliquidAdapter
+	lt                     tradeexec.LighterAdapter
+	accounts               *tradeaccounts.Book
+	quotasMu               sync.Mutex
+	miningRPCReserved      int64
+	miningRequestsReserved int64
+	quotasLoaded           bool
+	quotasCache            []ServiceQuotaRule
+	quotasDirty            bool
+	quotasClosed           bool
+	quotasTimer            *time.Timer
+	quotasFlushDelay       time.Duration
+	quotasRPMWindow        map[string][]int64
 }
 
 func (s *Store) trackMiningExecution() func() {
@@ -249,7 +241,11 @@ func OpenStore(dir string) (_ *Store, resultErr error) {
 	return openStoreWithTaskSecrets(dir, providersecrets.Native{})
 }
 
-func openStoreWithTaskSecrets(dir string, secrets providersecrets.Source) (_ *Store, resultErr error) {
+func openStoreWithTaskSecrets(dir string, secrets providersecrets.Source) (*Store, error) {
+	return openStoreWithServices(dir, secrets, defaultServiceFactories())
+}
+
+func openStoreWithServices(dir string, secrets providersecrets.Source, factories serviceFactories) (_ *Store, resultErr error) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
@@ -304,7 +300,7 @@ PRAGMA user_version=%d;`, pauseMigration, StateSchema))
 		if err != nil {
 			return nil, err
 		}
-		id, err := randomToken()
+		id, err := auth.RandomToken()
 		if err != nil {
 			return nil, err
 		}
@@ -338,10 +334,82 @@ PRAGMA user_version=%d;`, StateSchema)); e != nil {
 	if err = ensureInstanceKDFColumns(ctx, db); err != nil {
 		return nil, err
 	}
-	store := &Store{db: db, dir: dir, now: time.Now, bootID: update.NewProbe(), rpcAdmission: rpcActivationEnabled, provider: providerState{apiCredentials: providerActivationEnabled}, taskSecrets: secrets, busNotifyCh: make(chan struct{})}
+	store := &Store{accounts: tradeaccounts.OpenBook(dir), factories: factories, db: db, dir: dir, now: time.Now, bootID: update.NewProbe(), rpcAdmission: rpcActivationEnabled, taskSecrets: secrets, busNotifyCh: make(chan struct{})}
+	store.execution = &tradeexec.VenueServices{
+		TradeAccounts: store.tradeAccounts, IsGlobalKillActive: store.isGlobalKillActive,
+		Reviews: &store.reviews,
+
+		Accounts:           store.accounts,
+		VenueClients:       &store.venueClients,
+		Now:                func() time.Time { return store.now() },
+		ProviderFixture:    func() bool { return store.providerFixture },
+		Closing:            store.closing.Load,
+		BeginVenueWork:     store.beginVenueWork,
+		FinishVenueWork:    store.venueWork.Done,
+		CustodyBackend:     store.custodyBackend,
+		LiveCustodyEnabled: store.liveCustodyEnabled,
+		ActiveFeeTier:      store.ActiveFeeTier,
+
+		TradeService:                 store.tradeService,
+		LoadedOrExistingTradeService: store.loadedOrExistingTradeService,
+		RecordTradeNotification:      store.recordTradeNotification,
+		NotifyLossGap:                store.notifyLossGap,
+	}
+	store.funds = wallets.Service{
+		ReadPrivate: readPrivateFile, WritePrivate: WritePrivateJSON,
+		InvalidatePrediction: func() {
+			if rt, rErr := store.predictionsService(); rErr == nil && rt != nil {
+				rt.client.InvalidateReadinessCache("")
+				rt.client.InvalidatePositionsCache("")
+			}
+		},
+		Dir: dir, Backend: store.custodyBackend, Live: store.liveCustodyEnabled,
+		Fixture: store.execution.ProviderFixture, Now: store.execution.Now, Stopped: store.isGlobalKillActive,
+		Accounts: store.accounts, Trading: store.tradeService, Stop: store.syncGlobalKill,
+		Tokens: store.solTokens, AccountReader: store.walletAccountReader, QuoteSwap: store.solanaExecution().QuoteSwap,
+		Client: store.sharedPublicHTTPClient, CustomTransport: func() bool { return store.marketDataTransport != nil },
+		Endpoint: store.resolveWatchRPCEndpoint, PublicWatch: store.hl.PublicWatch, PublishWatch: store.publishWatch,
+		EVMQuota: store.checkEVMRPCQuota, EVMUsage: store.recordEVMRPCUsage, SolanaUsage: store.recordSolanaRPCUsage,
+		ActiveFeeTier: store.ActiveFeeTier,
+		Quota: func(ctx context.Context, service, source string) string {
+			d, err := store.CheckServiceQuotaForSource(ctx, service, source)
+			if err != nil {
+				return err.Error()
+			}
+			if !d.Allowed && (d.FailClosed || source != "" && strings.Contains(strings.ToLower(d.Reason), "engine")) {
+				return nonEmpty(d.Reason, "quota exceeded")
+			}
+			return ""
+		},
+	}
+	store.hl = tradeexec.HyperliquidAdapter{
+		VenueServices: store.execution,
+
+		LoadedMarketDataService: store.loadedMarketDataService,
+		Stage4HyperliquidClient: store.stage4HyperliquidClient,
+		Stage4MainnetCapped:     store.stage4MainnetCapped,
+
+		IsCustodyGlobalFrozen: store.isCustodyGlobalFrozen,
+		LegacySecretKey:       store.pluginSecretKey,
+		SyncHyperliquidAddressJournal: func(ctx context.Context, network, address string) error {
+			return store.journalSources().SyncHyperliquidAddressJournal(ctx, network, address)
+		},
+	}
+	store.lt = tradeexec.LighterAdapter{
+		VenueServices:                store.execution,
+		IsExternalKillActiveForTrade: store.isExternalKillActiveForTrade,
+
+		SyncJournal: func(ctx context.Context, rec tradeaccounts.Record) {
+			if svc, err := store.deskService(); err == nil && svc != nil {
+				store.journalSources().SyncLighterVenueAccountToJournal(ctx, svc, rec, store.now().UTC().UnixMilli())
+			}
+		},
+	}
+
 	if err = db.QueryRowContext(ctx, "SELECT instance_id FROM instance WHERE id=1").Scan(&store.instanceID); err != nil {
 		return nil, err
 	}
+	store.bindAI()
 	if err = store.initCSRFSecret(ctx); err != nil {
 		return nil, err
 	}
@@ -356,86 +424,43 @@ PRAGMA user_version=%d;`, StateSchema)); e != nil {
 	}); rErr == nil {
 		store.readDB = rdb
 	}
-	store.probeTaskSecrets(ctx)
-	store.restoreOSProtectedConnections(ctx)
+	store.AI.ProbeTaskSecrets(ctx)
+	store.AI.RestoreOSProtectedConnections(ctx)
 	return store, nil
 }
 func (s *Store) Close() error {
-	clearStoreSignal(s)
+	s.closeOnce.Do(func() {
+		s.closing.Store(true)
+		s.closeErr = s.closeResources()
+	})
+	return s.closeErr
+}
+
+// Stop ingress and join producers before detaching the services they call.
+// Restore uses the same dependency order while keeping custody available.
+func (s *Store) closeWorkspaceServices() error {
+	s.stopTaskEventBridge()
+	s.hl.CloseHLUserStreams()
+	s.lt.CloseLighterUserStreams()
+	s.venueCtxMu.Lock()
+	if s.cancelVenue != nil {
+		s.cancelVenue()
+		s.cancelVenue = nil
+		s.venueCtx = nil
+	}
+	s.venueCtxMu.Unlock()
+	s.venueWork.Wait()
+	s.hl.ResetAccountState()
+	s.lt.ResetAccountState()
+	s.reviews.Clear()
+	taskErr := closeService(&s.taskSlot)
 	s.invalidateAllCachedSessions("")
-	s.lockAIConnection()
-	evictCodexAppServerSessions()
+	s.AI.LockAIConnection()
+	providers.EvictCodexAppServerSessions()
 	s.closeCLIMCPBridge()
-	s.agentV2Mu.Lock()
-	v2 := s.agentV2
-	s.agentV2 = nil
-	s.agentV2Mu.Unlock()
-	var v2Err error
-	if v2 != nil {
-		v2Err = v2.close()
-	}
-	s.marketDataMu.Lock()
-	md := s.marketData
-	s.marketData = nil
-	s.marketDataMu.Unlock()
-	var mdErr error
-	if md != nil {
-		mdErr = md.Close()
-	}
-	s.integrationsMu.Lock()
-	mcpC := s.mcpClientSvc
-	s.mcpClientSvc = nil
-	s.integrationsMu.Unlock()
-	var mcpCErr error
-	if mcpC != nil {
-		mcpCErr = mcpC.Close()
-	}
-	s.worldIntelMu.Lock()
-	wi := s.worldIntelSvc
-	s.worldIntelSvc = nil
-	s.worldIntelMu.Unlock()
-	var wiErr error
-	if wi != nil {
-		wiErr = wi.Close()
-	}
-	s.predictionsMu.Lock()
-	pred := s.predictionsSvc
-	s.predictionsSvc = nil
-	s.predictionsMu.Unlock()
-	if pred != nil {
-		wiErr = errors.Join(wiErr, pred.Close())
-	}
-	s.closeHLUserStreams()
-	s.closeLighterUserStreams()
-	s.automationMu.Lock()
-	auto := s.automationSvc
-	tg := s.telegramSvc
-	s.automationSvc = nil
-	s.telegramSvc = nil
-	s.automationMu.Unlock()
-	var autoErr error
-	if tg != nil {
-		autoErr = errors.Join(autoErr, tg.Close())
-	}
-	if auto != nil {
-		autoErr = errors.Join(autoErr, auto.Close())
-	}
-	s.quantLabMu.Lock()
-	ql := s.quantLabSvc
-	s.quantLabSvc = nil
-	s.quantLabMu.Unlock()
-	var qlErr error
-	if ql != nil {
-		qlErr = ql.Close()
-	}
-	s.deskMu.Lock()
-	dk := s.deskSvc
-	s.deskSvc = nil
-	s.deskMu.Unlock()
-	var dkErr error
-	if dk != nil {
-		dkErr = dk.Close()
-	}
+	v2Err := s.agentV2.detach().close()
+	tgErr := closeService(&s.telegramSvc)
+	autoErr := closeService(&s.automationSvc)
 	s.tradeMu.Lock()
 	tr := s.tradeSvc
 	s.tradeSvc = nil
@@ -444,15 +469,19 @@ func (s *Store) Close() error {
 	if tr != nil {
 		trErr = tr.Close()
 	}
-	s.solTokensMu.Lock()
-	st := s.solTokensSvc
-	s.solTokensSvc = nil
-	s.solTokensMu.Unlock()
-	var stErr error
-	if st != nil {
-		stErr = st.Close()
-	}
+	err := errors.Join(taskErr, v2Err, tgErr, autoErr, trErr,
+		closeService(&s.quantLabSvc), closeService(&s.predictionsSvc),
+		closeService(&s.worldIntelSvc), closeService(&s.marketData),
+		closeService(&s.mcpClientSvc), closeService(&s.deskSvc), closeService(&s.solTokensSvc))
 	s.runStoreCloseHooks()
+	return err
+}
+
+func (s *Store) closeResources() error {
+	workspaceErr := s.closeWorkspaceServices()
+	s.venueClients.Close()
+
+	hubErr := s.closeHubService()
 	s.clearStage4Runtime()
 	closeSharedCoreIdleConnections()
 	s.custodyMu.Lock()
@@ -487,16 +516,12 @@ func (s *Store) Close() error {
 		rdbErr = s.readDB.Close()
 		s.readDB = nil
 	}
-	return errors.Join(v2Err, mdErr, mcpCErr, wiErr, autoErr, qlErr, dkErr, trErr, stErr, cErr, rdbErr, s.db.Close())
+	return errors.Join(hubErr, workspaceErr, cErr, rdbErr, s.db.Close())
 }
 
 var (
-	storeCloseHooksMu         sync.Mutex
-	storeCloseHooks           []func(*Store)
-	stage4LiveExecutionHook   func(*Store) bool
-	stage4MainnetCappedHook   func(*Store) (bool, uint64)
-	stage4ClearHook           func(*Store)
-	tradeGlobalKillActiveHook func(context.Context, *Store) bool
+	storeCloseHooksMu sync.Mutex
+	storeCloseHooks   []func(*Store)
 )
 
 func registerStoreCloseHook(fn func(*Store)) {
@@ -509,9 +534,6 @@ func registerStoreCloseHook(fn func(*Store)) {
 }
 
 func (s *Store) runStoreCloseHooks() {
-	if stage4ClearHook != nil {
-		stage4ClearHook(s)
-	}
 	storeCloseHooksMu.Lock()
 	hooks := make([]func(*Store), len(storeCloseHooks))
 	copy(hooks, storeCloseHooks)
@@ -519,13 +541,6 @@ func (s *Store) runStoreCloseHooks() {
 	for _, fn := range hooks {
 		fn(s)
 	}
-}
-func randomToken() (string, error) {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 func tokenHash(token string) string {
 	sum := sha256.Sum256([]byte(token))
@@ -712,4 +727,11 @@ func readPrivateFile(path string) ([]byte, error) {
 		return nil, err
 	}
 	return os.ReadFile(path)
+}
+
+func (s *Store) taskSecretSource() providersecrets.Source {
+	if s.taskSecrets != nil {
+		return s.taskSecrets
+	}
+	return providersecrets.Native{}
 }

@@ -32,7 +32,6 @@ import {
   isReferenceOnlyVenue,
   PERP_ONLY_CHART_OVERLAYS,
   saveDrawing,
-  SOL_NATIVE_MINT,
   venueDisplayName,
   type ChartDrawing,
   type ChartIndicatorEntry,
@@ -800,7 +799,6 @@ export function RightDockAlertsPanel({
 
 export function RightDockObjectsPanel({
   venue = "",
-  symbol = "",
   indicators,
   drawings,
   labScripts,
@@ -819,7 +817,6 @@ export function RightDockObjectsPanel({
   onOpenStudio,
 }: {
   venue?: string;
-  symbol?: string;
   indicators: readonly ChartIndicatorEntry[];
   drawings: readonly ChartDrawing[];
   labScripts: readonly LabScript[];
@@ -934,11 +931,7 @@ export function RightDockObjectsPanel({
 
   const isSolanaVenue = venue.trim().toLowerCase() === "solana";
   const visibleOverlayLayers = isSolanaVenue
-    ? overlayLayers.filter(
-        (layer) =>
-          !PERP_ONLY_CHART_OVERLAYS.has(layer.key) &&
-          (layer.key !== "optionsGex" || symbol.trim() === SOL_NATIVE_MINT),
-      )
+    ? overlayLayers.filter((layer) => !PERP_ONLY_CHART_OVERLAYS.has(layer.key))
     : overlayLayers;
 
   return (

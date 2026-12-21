@@ -683,7 +683,7 @@
 .mine-accounting select {
   font: inherit;
   color: inherit;
-  background: var(--wt-panel, #181a22);
+  background: var(--wt-surface);
   border: 1px solid var(--wt-border);
   border-radius: 4px;
   max-width: 100%;

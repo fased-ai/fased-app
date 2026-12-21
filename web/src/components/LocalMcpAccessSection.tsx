@@ -1,18 +1,18 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import type { AgentV2CoreClient } from "../agents-v2";
 import {
-  createCloudApiKey,
-  getCloudStatus,
-  revokeCloudApiKey,
-  type CloudStatusView,
-} from "../cloud";
+  createLocalMcpKey,
+  getLocalMcpStatus,
+  revokeLocalMcpKey,
+  type LocalMcpStatus,
+} from "../mcp-access";
 import { Check, Copy, KeyRound, Plug, Trash2 } from "../icons";
 import { useUI } from "../ui-preferences";
 import { ConnectAgentModal } from "./ConnectAgentModal";
 
 export function LocalMcpAccessSection({ core }: { core: AgentV2CoreClient }) {
   const { t } = useUI();
-  const [status, setStatus] = useState<CloudStatusView | null>(null);
+  const [status, setStatus] = useState<LocalMcpStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -28,11 +28,8 @@ export function LocalMcpAccessSection({ core }: { core: AgentV2CoreClient }) {
     setLoading(true);
     setError("");
     try {
-      const res = await getCloudStatus(core);
+      const res = await getLocalMcpStatus(core);
       setStatus(res);
-      if (res.entitlement.apiCallsPerMonth > 0) {
-        setKeyLimit(String(res.entitlement.apiCallsPerMonth));
-      }
     } catch (err) {
       setError(
         err instanceof Error ? err.message : t("Failed to load MCP keys"),
@@ -53,7 +50,7 @@ export function LocalMcpAccessSection({ core }: { core: AgentV2CoreClient }) {
     setMintedToken("");
     try {
       const scopes = keyScope === "read_draft" ? ["read", "draft"] : ["read"];
-      const res = await createCloudApiKey(core, {
+      const res = await createLocalMcpKey(core, {
         label: keyLabel.trim() || t("Developer API Key"),
         scopes,
         monthlyLimit: Number(keyLimit) || 5000,
@@ -74,7 +71,7 @@ export function LocalMcpAccessSection({ core }: { core: AgentV2CoreClient }) {
     setBusy(true);
     setError("");
     try {
-      await revokeCloudApiKey(core, id);
+      await revokeLocalMcpKey(core, id);
       await load();
     } catch (err) {
       setError(
@@ -100,7 +97,7 @@ export function LocalMcpAccessSection({ core }: { core: AgentV2CoreClient }) {
       <div className="settings-modal-row">
         <strong>{t("Local MCP Access")}</strong>
         <div className="mcp-connect-badges">
-          <span className="pill mono">{status?.apiKeys.length ?? 0}</span>
+          <span className="pill mono">{status?.tokens.length ?? 0}</span>
           <button
             type="button"
             className="secondary"
@@ -164,13 +161,13 @@ export function LocalMcpAccessSection({ core }: { core: AgentV2CoreClient }) {
         </div>
       )}
 
-      {(status?.apiKeys ?? []).length === 0 ? (
+      {(status?.tokens ?? []).length === 0 ? (
         <p className="tsk-muted-empty">
           {t("No developer API keys issued yet.")}
         </p>
       ) : (
         <div className="f-table">
-          {(status?.apiKeys ?? []).map((k) => (
+          {(status?.tokens ?? []).map((k) => (
             <div key={k.id} className="f-row cloud-key-row">
               <div className="cloud-key-main">
                 <strong>{k.label}</strong>

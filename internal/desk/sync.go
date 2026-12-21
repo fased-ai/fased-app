@@ -1,0 +1,328 @@
+package desk
+
+import (
+	"context"
+	"errors"
+	"math"
+	"strings"
+	"time"
+
+	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/hyperliquid"
+	"github.com/fased-ai/fased-app/internal/marketdata"
+	"github.com/fased-ai/fased-app/internal/predictions"
+	"github.com/fased-ai/fased-app/internal/soltokens"
+	"github.com/fased-ai/fased-app/internal/trade"
+	"github.com/fased-ai/fased-app/internal/tradeaccounts"
+	"github.com/fased-ai/fased-app/internal/tradeexec"
+	"github.com/fased-ai/fased-app/internal/wallets"
+)
+
+type Sources struct {
+	Now                    func() time.Time
+	TradeService           func() (*trade.Service, error)
+	Accounts               *tradeaccounts.Book
+	DeskService            func() (*Service, error)
+	Hl                     *tradeexec.HyperliquidAdapter
+	Lt                     *tradeexec.LighterAdapter
+	MarketDataService      func() (*marketdata.Service, error)
+	CustodyBackend         func() (custody.Backend, error)
+	SolTokens              func() (*soltokens.Engine, error)
+	PredictionTargets      func(context.Context, custody.Backend, string) ([]wallets.PredictionTarget, error)
+	FetchVenueAccountFills func(context.Context, string) ([]hyperliquid.UserFill, error)
+	Fixture                func(string) bool
+	Predictions            func() (*predictions.PolymarketClient, error)
+}
+
+func nonEmpty(s, fallback string) string {
+	if strings.TrimSpace(s) == "" {
+		return fallback
+	}
+	return s
+}
+func PaperEntry(pos trade.PaperPosition, exitPrice float64, description string, nowMs int64) JournalEntry {
+	netPnL := pos.RealizedPnLUSD - pos.FeesUSD + pos.FundingUSD
+	stopPx := pos.InitialStopPrice
+	if stopPx <= 0 {
+		stopPx = pos.StopPrice
+	}
+	initialRiskUSD := pos.InitialRiskUSD
+	if initialRiskUSD <= 0 && stopPx > 0 && pos.EntryPrice > 0 {
+		initialRiskUSD = math.Abs(pos.EntryPrice-stopPx) * pos.Quantity
+	}
+	initialRiskUSD = math.Round(initialRiskUSD*100) / 100
+	pnlR := 0.0
+	if initialRiskUSD > 0 {
+		pnlR = math.Round((netPnL/initialRiskUSD)*100) / 100
+	}
+	maeUSD, mfeUSD := trade.PaperPositionExcursionUSD(pos, pos.Quantity)
+	outcome := OutcomeClosedFlat
+	if netPnL > 0.0001 {
+		outcome = OutcomeClosedWin
+	} else if netPnL < -0.0001 {
+		outcome = OutcomeClosedLoss
+	}
+	createdMs := pos.OpenedAt
+	if createdMs > 0 && createdMs < 1_000_000_000_000 {
+		createdMs *= 1000
+	}
+	if createdMs <= 0 {
+		createdMs = nowMs
+	}
+	updatedMs := pos.ClosedAt
+	if updatedMs <= 0 {
+		updatedMs = pos.UpdatedAt
+	}
+	if updatedMs > 0 && updatedMs < 1_000_000_000_000 {
+		updatedMs *= 1000
+	}
+	if updatedMs <= 0 {
+		updatedMs = nowMs
+	}
+	venue := strings.TrimSpace(pos.Venue)
+	if venue == "" || strings.EqualFold(venue, "paper") {
+		venue = marketdata.VenueHyperliquid
+	}
+	sym := strings.TrimSpace(pos.Symbol)
+	if !strings.EqualFold(venue, marketdata.VenueSolana) {
+		sym = strings.ToUpper(sym)
+	}
+	reason := "Paper position closed"
+	if pos.Status == "liquidated" {
+		reason = "Paper position liquidated"
+	}
+	return JournalEntry{
+		ID:             "paper_" + pos.ID,
+		CycleID:        "paper_engine",
+		TicketID:       pos.ID,
+		Seat:           SeatID("paper"),
+		Source:         "paper",
+		Venue:          venue,
+		Symbol:         sym,
+		ScriptID:       "paper",
+		Side:           strings.ToUpper(pos.Side),
+		Mode:           "paper",
+		Outcome:        outcome,
+		Score:          8.0,
+		EntryPrice:     pos.EntryPrice,
+		StopPrice:      stopPx,
+		TargetPrice:    pos.TargetPrice,
+		ExitPrice:      exitPrice,
+		Quantity:       pos.Quantity,
+		InitialRiskUSD: initialRiskUSD,
+		RiskUSD:        initialRiskUSD,
+		FeeUSD:         pos.FeesUSD,
+		PnLUSD:         math.Round(netPnL*100) / 100,
+		PnLR:           pnlR,
+		MAEUSD:         maeUSD,
+		MFEUSD:         mfeUSD,
+		ExpectedAvgR:   pnlR,
+		SetupTag:       "paper",
+		Reason:         nonEmpty(description, reason),
+		CreatedAt:      createdMs,
+		ClosedAt:       updatedMs,
+		UpdatedAt:      updatedMs,
+	}
+}
+func (s *Sources) Sync(ctx context.Context, svc *Service) (map[string]any, error) {
+	if s == nil || svc == nil {
+		return nil, errors.New("journal service unavailable")
+	}
+	nowMs := s.Now().UTC().UnixMilli()
+	synced := 0
+	skipped := 0
+
+	// 1. Sync closed paper positions (up to 2500, no 100-row snapshot truncation).
+	if ts, tErr := s.TradeService(); tErr == nil && ts != nil {
+		if paperPositions, pErr := ts.ListPaperPositions(ctx, "", 2500); pErr == nil {
+			for _, pos := range paperPositions {
+				if pos.Status == "open" || pos.Quantity <= 0 {
+					continue
+				}
+				inserted, uErr := svc.UpsertExternalJournalEntry(ctx, PaperEntry(pos, pos.MarkPrice, "", nowMs))
+				if uErr == nil && inserted {
+					synced++
+				} else {
+					skipped++
+				}
+			}
+		}
+
+	}
+
+	// 2. Sync round-trip matched Hyperliquid & Lighter fills (Mainnet + Testnet, FIFO Perp + Spot, candle MAE/MFE).
+	if venues, vErr := s.Accounts.List(); vErr == nil {
+		for _, v := range venues {
+			if strings.EqualFold(v.Venue, marketdata.VenueHyperliquid) || strings.EqualFold(v.Venue, marketdata.VenueHyperliquidTestnet) {
+				hlSynced, hlSkipped := s.syncHyperliquidVenueAccountToJournal(ctx, svc, v.ID, v.Network, nowMs)
+				synced += hlSynced
+				skipped += hlSkipped
+				continue
+			}
+			if strings.EqualFold(v.Venue, marketdata.VenueLighter) || strings.EqualFold(v.Venue, marketdata.VenueLighterTestnet) || v.AccountType == "lighter_api" {
+				if rec, rErr := s.Accounts.Lookup(v.ID); rErr == nil {
+					ltSynced, ltSkipped := s.SyncLighterVenueAccountToJournal(ctx, svc, rec, nowMs)
+					synced += ltSynced
+					skipped += ltSkipped
+				}
+			}
+		}
+	}
+
+	// 3. Sync confirmed on-chain Solana DEX swaps (shared average cost and confirmed movements).
+	solEntries, solMintByID, partial := s.collectSolanaSwapJournalEntries(ctx)
+	s.enrichJournalEntriesWithCandleExcursion(ctx, solEntries, solMintByID)
+	n, missed := svc.ingest(ctx, solEntries)
+	synced += n
+	skipped += missed
+	n, missed = svc.ingest(ctx, s.collectPolymarketJournalEntries(ctx, nowMs))
+	synced += n
+	skipped += missed
+
+	items, err := svc.ListJournalFiltered(ctx, JournalFilter{Limit: 2500})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"walletHistoryPartial": partial,
+		"synced":               synced,
+		"skipped":              skipped,
+		"total":                len(items),
+		"journal":              items,
+	}, nil
+}
+
+func (s *Sources) enrichJournalEntriesWithCandleExcursion(ctx context.Context, entries []JournalEntry, symbolOverrideByID map[string]string) {
+	if s == nil || len(entries) == 0 {
+		return
+	}
+	md, err := s.MarketDataService()
+	if err != nil || md == nil {
+		return
+	}
+	type cacheKey struct {
+		venue    string
+		symbol   string
+		interval string
+		fromSec  int64
+		toSec    int64
+	}
+	candleCache := make(map[cacheKey][]marketdata.Candle, 16)
+	const maxLookups = 40
+	lookups := 0
+
+	for i := range entries {
+		e := &entries[i]
+		if e.MAEUSD > 0 || e.MFEUSD > 0 || e.EntryPrice <= 0 || e.Quantity <= 0 || e.CreatedAt <= 0 || e.ClosedAt <= e.CreatedAt {
+			continue
+		}
+		if lookups >= maxLookups {
+			break
+		}
+		venue := strings.ToLower(strings.TrimSpace(e.Venue))
+		if venue == "" || venue == "paper" {
+			venue = marketdata.VenueHyperliquid
+		}
+		sym := e.Symbol
+		if override, ok := symbolOverrideByID[e.ID]; ok && override != "" {
+			sym = override
+		}
+		openSec := e.CreatedAt / 1000
+		closeSec := e.ClosedAt / 1000
+		durSec := closeSec - openSec
+		if durSec <= 0 {
+			continue
+		}
+		interval := "1m"
+		stepSec := int64(60)
+		if durSec > 72*3600 {
+			interval = "1h"
+			stepSec = 3600
+		} else if durSec > 6*3600 {
+			interval = "15m"
+			stepSec = 900
+		}
+		fromSec := (openSec / stepSec) * stepSec
+		toSec := ((closeSec / stepSec) + 1) * stepSec
+		ck := cacheKey{venue: venue, symbol: sym, interval: interval, fromSec: fromSec, toSec: toSec}
+		bars, cached := candleCache[ck]
+		if !cached {
+			lookups++
+			qCtx, qCancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+			series, qErr := md.GetCandlesWithOptions(qCtx, marketdata.CandleQuery{
+				Venue:    venue,
+				Symbol:   sym,
+				Interval: interval,
+				Limit:    400,
+				FromSec:  fromSec,
+				ToSec:    toSec,
+			})
+			qCancel()
+			if qErr != nil || len(series.Candles) == 0 {
+				candleCache[ck] = nil
+				continue
+			}
+			bars = series.Candles
+			candleCache[ck] = bars
+		}
+		if len(bars) == 0 {
+			continue
+		}
+		maxHigh := e.EntryPrice
+		minLow := e.EntryPrice
+		if e.ExitPrice > 0 {
+			if e.ExitPrice > maxHigh {
+				maxHigh = e.ExitPrice
+			}
+			if e.ExitPrice < minLow {
+				minLow = e.ExitPrice
+			}
+		}
+		matchedBars := 0
+		for _, b := range bars {
+			if b.Time < fromSec-stepSec || b.Time > toSec+stepSec {
+				continue
+			}
+			matchedBars++
+			if b.High > maxHigh {
+				maxHigh = b.High
+			}
+			if b.Low > 0 && b.Low < minLow {
+				minLow = b.Low
+			}
+		}
+		if matchedBars == 0 {
+			continue
+		}
+		if strings.EqualFold(e.Side, "SELL") || strings.EqualFold(e.Side, "SHORT") {
+			e.MFEUSD = math.Round(math.Max(0, (e.EntryPrice-minLow)*e.Quantity)*100) / 100
+			e.MAEUSD = math.Round(math.Max(0, (maxHigh-e.EntryPrice)*e.Quantity)*100) / 100
+		} else {
+			e.MFEUSD = math.Round(math.Max(0, (maxHigh-e.EntryPrice)*e.Quantity)*100) / 100
+			e.MAEUSD = math.Round(math.Max(0, (e.EntryPrice-minLow)*e.Quantity)*100) / 100
+		}
+	}
+}
+
+func journalMode(network string) string {
+	switch strings.ToLower(strings.TrimSpace(network)) {
+	case "mainnet", "mainnet-beta", "live":
+		return "live"
+	case "testnet", "devnet":
+		return "testnet"
+	case "paper":
+		return "paper"
+	default:
+		return "unknown"
+	}
+}
+
+func (s *Service) ingest(ctx context.Context, entries []JournalEntry) (int, int) {
+	inserted := 0
+	for _, entry := range entries {
+		if ok, err := s.UpsertExternalJournalEntry(ctx, entry); err == nil && ok {
+			inserted++
+		}
+	}
+	return inserted, len(entries) - inserted
+}

@@ -1,3 +1,4 @@
+import { newsWire } from "../terminal/pane-registry";
 import type {
   Candle,
   ChartTileCalendarImpact,
@@ -28,6 +29,7 @@ export const TRADE_GRID_LAYOUTS: readonly {
 export type TradePaneGroup = "trading" | "workflow" | "news";
 
 export interface TradePaneCatalogEntry {
+  contract?: typeof newsWire;
   id: FreeformPaneId;
   /** Strictly 1-word short tab label. */
   labelKey: string;
@@ -80,12 +82,6 @@ export const TRADE_PANE_CATALOG: readonly TradePaneCatalogEntry[] = [
     flush: true,
   },
   {
-    id: "options",
-    labelKey: "Options",
-    descriptionKey: "Gamma exposure, call/put walls, max pain & IV term curve",
-    group: "trading",
-  },
-  {
     id: "watchlist",
     labelKey: "Watchlist",
     descriptionKey: "Categorized multi-venue watchlist with live quotes",
@@ -124,7 +120,8 @@ export const TRADE_PANE_CATALOG: readonly TradePaneCatalogEntry[] = [
   },
   // News & macro panes
   {
-    id: "news_wire",
+    id: newsWire.id,
+    contract: newsWire,
     labelKey: "Wire",
     descriptionKey: "Real-time breaking headlines with clickable tickers",
     group: "news",
@@ -163,12 +160,6 @@ export const TRADE_PANE_CATALOG: readonly TradePaneCatalogEntry[] = [
     group: "news",
   },
   {
-    id: "live_tv",
-    labelKey: "TV",
-    descriptionKey: "Global financial news streams (zero iframes on standby)",
-    group: "news",
-  },
-  {
     id: "news_map",
     labelKey: "Map",
     descriptionKey: "Global situation map & strategic chokepoints",
@@ -190,7 +181,6 @@ const NEWS_BRIDGE_PANE_SET = new Set<FreeformPaneId>([
   "news_velocity",
   "news_matrix",
   "news_pulse",
-  "live_tv",
   "news_map",
   "predictions",
   "journal",
@@ -223,7 +213,7 @@ export interface TradeTerminalTemplateSpec {
   id: TradeTerminalTemplateId;
   labelKey: string;
   descriptionKey: string;
-  /** True when selecting this template enters the modular Dockview cockpit. */
+  /** True when selecting this template enters the modular cockpit. */
   modular: boolean;
   columns: TradeDockColumnSpec[];
 }
@@ -274,7 +264,7 @@ export const TRADE_TERMINAL_TEMPLATES: readonly TradeTerminalTemplateSpec[] = [
         widthPct: 25,
         stacks: [
           {
-            panes: ["ticket", "orderflow", "watchlist", "options"],
+            panes: ["ticket", "orderflow", "watchlist"],
             heightPct: 100,
           },
         ],
@@ -298,7 +288,7 @@ export const TRADE_TERMINAL_TEMPLATES: readonly TradeTerminalTemplateSpec[] = [
         widthPct: 28,
         stacks: [
           { panes: ["calendar", "news_wire", "predictions"], heightPct: 52 },
-          { panes: ["news_heatmap", "news_pulse", "live_tv"], heightPct: 48 },
+          { panes: ["news_heatmap", "news_pulse"], heightPct: 48 },
         ],
       },
       {

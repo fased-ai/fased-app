@@ -242,3 +242,62 @@ func TestUpdatePreferencesHTTPClosedAuthenticatedRevisionChecked(t *testing.T) {
 		t.Fatal(ok, conflict)
 	}
 }
+
+func TestStep8PreferenceInterruptionAndRollback(t *testing.T) {
+	ctx := t.Context()
+	for _, phase := range []string{"BEFORE", "AFTER"} {
+		t.Run(phase, func(t *testing.T) {
+			s := fixtureStore(t)
+			v, err := s.UpdatePreferences(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			policy := v.Policy
+			policy.Notify = !policy.Notify
+			req := UpdatePreferencesRequest{Revision: v.Revision, Action: "policy", Policy: &policy}
+			if _, err = s.db.Exec("CREATE TEMP TRIGGER interrupt_prefs " + phase + " UPDATE OF setup ON instance BEGIN SELECT RAISE(ABORT,'stop test write'); END"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = s.ChangeUpdatePreferences(ctx, req); err == nil || !strings.Contains(err.Error(), "stop test write") {
+				t.Fatalf("interruption not reached: %v", err)
+			}
+			if err = s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			s = reopenFixtureStore(t, s.dir)
+			got, err := s.UpdatePreferences(ctx)
+			if err != nil || got.Revision != v.Revision || !reflectJSON(v.Policy, got.Policy) {
+				t.Fatal("partial write after reopen")
+			}
+			var count int
+			if err = s.db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name='preserve_update_preferences'").Scan(&count); err != nil || count != 0 {
+				t.Fatalf("guard escaped rollback: %d %v", count, err)
+			}
+			saved, err := s.ChangeUpdatePreferences(ctx, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next := policy
+			next.Pin = &UpdatePin{Sequence: "8", ManifestSHA256: strings.Repeat("b", 64)}
+			later, err := s.ChangeUpdatePreferences(ctx, UpdatePreferencesRequest{Revision: saved.Revision, Action: "policy", Policy: &next})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = s.ChangeUpdatePreferences(ctx, UpdatePreferencesRequest{Revision: saved.Revision, Action: "policy", Policy: &v.Policy}); !errors.Is(err, ErrConflict) {
+				t.Fatalf("stale rollback accepted: %v", err)
+			}
+			next.Notify = v.Policy.Notify
+			current, err := s.ChangeUpdatePreferences(ctx, UpdatePreferencesRequest{Revision: later.Revision, Action: "policy", Policy: &next})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			got, err = reopenFixtureStore(t, s.dir).UpdatePreferences(ctx)
+			if err != nil || got.Revision != current.Revision || !reflectJSON(got.Policy, next) {
+				t.Fatal("rollback discarded later pin")
+			}
+		})
+	}
+}

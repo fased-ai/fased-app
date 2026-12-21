@@ -70,6 +70,7 @@ type JournalEntry struct {
 
 // JournalFilter constrains Trade Journal ledger queries cleanly.
 type JournalFilter struct {
+	Mode    string `json:"mode,omitempty"`
 	Symbol  string `json:"symbol,omitempty"`
 	Outcome string `json:"outcome,omitempty"`
 	Source  string `json:"source,omitempty"`

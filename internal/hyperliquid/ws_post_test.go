@@ -126,3 +126,32 @@ func TestWSPostActionPrimaryAndTransparentRESTFallback(t *testing.T) {
 		t.Fatalf("unexpected fallback TransportStats: %+v", st2)
 	}
 }
+
+func TestWSPostLostReplyDoesNotReplayAction(t *testing.T) {
+	var received atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		if _, _, err = conn.Read(r.Context()); err == nil {
+			received.Add(1)
+		}
+	}))
+	defer srv.Close()
+	rt := &mockHLFallbackRT{}
+	cli, err := NewControlledClient("testnet", rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli.wsPost = newWSPostTransport("testnet")
+	cli.wsPost.wsURLOverride = "ws" + strings.TrimPrefix(srv.URL, "http")
+	defer cli.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	_, err = cli.postExchange(ctx, map[string]string{"action": "fixture"})
+	if err == nil || ctx.Err() != nil || received.Load() != 1 || rt.restCalls.Load() != 0 || cli.TransportStats().RESTFallbacks != 0 {
+		t.Fatalf("lost reply: ws=%d REST=%d err=%v", received.Load(), rt.restCalls.Load(), err)
+	}
+}

@@ -61,10 +61,12 @@ func TestPR5G5_PaperPartialCloseExcursionAndTrueRisk(t *testing.T) {
 	}
 	expectedTotalRisk := math.Abs(entryPx-80000) * 0.1
 
-	nowSec := time.Now().Unix()
-	// Simulate adverse excursion (-1.5%) then favorable excursion (+3%).
-	_, _ = ts.ProcessTick(t.Context(), marketdata.VenueHyperliquid, "BTC", entryPx*0.985, nowSec+1)
-	_, _ = ts.ProcessTick(t.Context(), marketdata.VenueHyperliquid, "BTC", entryPx*1.03, nowSec+2)
+	// Both successive observations are available at the fixture clock.
+	for _, px := range []float64{entryPx * 0.985, entryPx * 1.03} {
+		if _, err := ts.ProcessTick(t.Context(), marketdata.VenueHyperliquid, "BTC", px, store.now().Unix()); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	// Partial close 0.04 BTC and final close 0.06 BTC via ClosePaperPosition (marks at live excursion price).
 	if _, err := ts.SubmitOrder(t.Context(), trade.OrderRequest{
@@ -130,7 +132,7 @@ func TestPR5G5_HyperliquidSpotFIFOTidUniquenessAndAutoSync(t *testing.T) {
 		{Coin: "@107", Side: "A", Dir: "Sell", Px: "25", Sz: "6", Fee: "0.15", FeeToken: "USDC", ClosedPnl: "0", Time: nowMs - 60_000, Oid: 501, Tid: 9003},
 	}
 
-	entries := matchHyperliquidRoundTrips("venue_hl_spot", "mainnet", fills, spotNames, nowMs)
+	entries := desk.MatchHyperliquidRoundTrips("venue_hl_spot", "mainnet", fills, spotNames, nowMs)
 	if len(entries) != 2 {
 		t.Fatalf("expected 2 distinct Spot FIFO legs, got %d: %+v", len(entries), entries)
 	}
@@ -150,9 +152,6 @@ func TestPR5G5_HyperliquidSpotFIFOTidUniquenessAndAutoSync(t *testing.T) {
 	}
 
 	// Verify debounced hl_user auto-sync persists fills from mock HL /info userFillsByTime.
-	origDelay := hlJournalAutoSyncDelay
-	hlJournalAutoSyncDelay = 25 * time.Millisecond
-	t.Cleanup(func() { hlJournalAutoSyncDelay = origDelay })
 
 	userAddr := "0x1111111111111111111111111111111111111111"
 	rt := &pr5g5MockHLTransport{
@@ -185,25 +184,22 @@ func TestPR5G5_HyperliquidSpotFIFOTidUniquenessAndAutoSync(t *testing.T) {
 	}
 
 	store := fixtureStore(t)
+	store.hl.JournalDelay = 25 * time.Millisecond
 	store.providerFixture = false
 	cli, err := hyperliquid.NewControlledClient("testnet", rt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	stage4RuntimeMu.Lock()
-	stage4Runtimes[store] = &stage4Runtime{
+	if err := store.setStage4Runtime(t.Context(), &stage4Runtime{
 		profile:           venuecrypto.ExecutionProfileOff,
 		hyperliquidClient: cli,
+	}); err != nil {
+		t.Fatal(err)
 	}
-	stage4RuntimeMu.Unlock()
-	t.Cleanup(func() {
-		stage4RuntimeMu.Lock()
-		delete(stage4Runtimes, store)
-		stage4RuntimeMu.Unlock()
-	})
+	t.Cleanup(store.clearStage4Runtime)
 
 	// Feed a non-snapshot userEvents fill on testnet -> debounced auto-sync must persist the BTC round-trip.
-	store.handleHyperliquidUserStreamNotifications(hyperliquid.UserStreamEvent{
+	store.hl.HandleHyperliquidUserStreamNotifications(hyperliquid.UserStreamEvent{
 		Channel: "userEvents",
 		Network: "testnet",
 		User:    userAddr,

@@ -283,15 +283,17 @@ func NewControlledClient(network string, rt ControlledTransport) (*Client, error
 	}, nil
 }
 
-// NewControlledMainnetCappedClient attaches an isolated test transport for mainnet-capped Hyperliquid tests.
-func NewControlledMainnetCappedClient(rt ControlledTransport) (*Client, error) {
+// NewControlledCustodyMainnetClient exercises custody execution with a fixture transport.
+func NewControlledCustodyMainnetClient(rt ControlledTransport) (*Client, error) {
 	c, err := NewControlledClient("mainnet", rt)
 	if err != nil {
 		return nil, err
 	}
-	c.mainnetCapped = true
+	c.custodyMainnet = true
 	return c, nil
 }
+
+func (c *Client) CustodyMainnet() bool { return c != nil && c.custodyMainnet }
 
 func (c *Client) Network() string { return c.network }
 func (c *Client) Origin() string  { return c.origin }
@@ -303,18 +305,18 @@ func (c *Client) MainnetCapped() bool {
 }
 
 // postExchange sends a signed /exchange action via persistent WebSocket post when available,
-// falling back transparently to REST POST /exchange on transport or dial failure.
+// falling back to REST only before the WebSocket write starts.
 func (c *Client) postExchange(ctx context.Context, reqBody any) ([]byte, error) {
 	start := time.Now()
 	if c != nil && c.wsPost != nil {
-		raw, responded, err := c.wsPost.PostAction(ctx, reqBody)
+		raw, attempted, err := c.wsPost.PostAction(ctx, reqBody)
 		if err == nil {
 			c.wsPostCount.Add(1)
 			c.lastTransportCode.Store(1)
 			c.lastLatencyMs.Store(time.Since(start).Milliseconds())
 			return raw, nil
 		}
-		if responded || ctx.Err() != nil {
+		if attempted || ctx.Err() != nil {
 			c.wsPostCount.Add(1)
 			c.lastTransportCode.Store(1)
 			c.lastLatencyMs.Store(time.Since(start).Milliseconds())

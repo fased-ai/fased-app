@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/fased-ai/fased-app/internal/auth"
 	"github.com/fased-ai/fased-app/internal/tailnet"
 )
 
@@ -207,7 +208,7 @@ func (s *Store) IssuePairingCode(ctx context.Context, label string, ttl time.Dur
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
 
-	code, err := randomToken()
+	code, err := auth.RandomToken()
 	if err != nil {
 		return PairingCode{}, err
 	}
@@ -293,11 +294,11 @@ func (s *Store) ExchangePairingCode(ctx context.Context, code, deviceLabel, fall
 		return "", PairedDevice{}, err
 	}
 
-	token, err := randomToken()
+	token, err := auth.RandomToken()
 	if err != nil {
 		return "", PairedDevice{}, err
 	}
-	marker, err := randomToken()
+	marker, err := auth.RandomToken()
 	if err != nil {
 		return "", PairedDevice{}, err
 	}
@@ -339,7 +340,7 @@ func (s *Store) ExchangePairingCode(ctx context.Context, code, deviceLabel, fall
 		_ = os.Remove(filepath.Join(s.dir, "claim-code.json"))
 	}
 
-	s.restoreOSProtectedConnections(ctx)
+	s.AI.RestoreOSProtectedConnections(ctx)
 
 	label := sanitizePairLabel(deviceLabel)
 	if label == "" {

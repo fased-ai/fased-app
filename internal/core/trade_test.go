@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -8,8 +9,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/fased-ai/fased-app/internal/hyperliquid"
+	"github.com/fased-ai/fased-app/internal/lighter"
 	"github.com/fased-ai/fased-app/internal/trade"
+	"github.com/fased-ai/fased-app/internal/tradeexec"
 )
 
 func TestUnifiedTradeEngineHTTPKillPropagationAndMCP(t *testing.T) {
@@ -118,8 +123,8 @@ func TestUnifiedTradeEngineHTTPKillPropagationAndMCP(t *testing.T) {
 		"venue":"binance","environment":"paper","symbol":"BTCUSDT","side":"buy","orderType":"limit","quantity":0.01,"price":50000,"simulateOnly":true
 	}`, "application/json")
 	cexBlocked.Body.Close()
-	if cexBlocked.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected 403 on /api/v1/cex/orders while global kill active, got %d", cexBlocked.StatusCode)
+	if cexBlocked.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 on /api/v1/cex/orders while global kill active, got %d", cexBlocked.StatusCode)
 	}
 
 	// Verify /api/v1/trade/orders is blocked while global kill is active.
@@ -174,8 +179,8 @@ func TestTradeKillSwitchResumeRequiresStepUpAndClearsGlobalFreeze(t *testing.T) 
 	if _, err := s.custodyBackend(); err != nil {
 		t.Fatalf("custodyBackend: %v", err)
 	}
-	if err := s.SetLocalOwnerPassword(t.Context(), "strong-owner-pass-123"); err != nil {
-		t.Fatalf("SetLocalOwnerPassword: %v", err)
+	if err := s.setLocalOwnerPasswordKeeping(t.Context(), "strong-owner-pass-123", ""); err != nil {
+		t.Fatalf("setLocalOwnerPasswordKeeping: %v", err)
 	}
 
 	ts, token, csrf := startV2HTTPTestServer(t, s)
@@ -240,6 +245,13 @@ func TestTradeKillSwitchResumeRequiresStepUpAndClearsGlobalFreeze(t *testing.T) 
 	}
 	var ks trade.KillState
 	_ = json.NewDecoder(resumeResp.Body).Decode(&ks)
+	cs, err := s.custodyBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if freeze, err := cs.GetGlobalFreeze(t.Context()); err != nil || freeze.Active {
+		t.Fatalf("owned freeze retained: %+v %v", freeze, err)
+	}
 	if ks.Active {
 		t.Fatalf("expected active=false after step-up resume, got %+v", ks)
 	}
@@ -314,5 +326,250 @@ func TestUnifiedPaperAccountHTTPLedgerAndJournalSync(t *testing.T) {
 	rstResp.Body.Close()
 	if rstResp.StatusCode != http.StatusOK || !strings.Contains(string(rstRaw), `"cashUsd":50000`) {
 		t.Fatalf("POST /api/v1/trade/paper/reset failed (%d): %s", rstResp.StatusCode, rstRaw)
+	}
+}
+
+func TestBoundVenueOrderStream(t *testing.T) {
+	ctx := t.Context()
+	s := fixtureStore(t)
+	svc, err := trade.NewService(trade.Config{DataDir: t.TempDir(), LiveExecutor: func(_ context.Context, req trade.OrderRequest, _ float64) (trade.LiveExecReceipt, error) {
+		return trade.LiveExecReceipt{ExecutionNetwork: "testnet", VenueOrderID: "42", VaultAddress: req.VaultAddress}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.tradeMu.Lock()
+	s.tradeSvc = svc
+	s.tradeMu.Unlock()
+	const main = "0x1111111111111111111111111111111111111111"
+	const vault = "0x2222222222222222222222222222222222222222"
+	for _, p := range []struct{ id, vault string }{{"A", ""}, {"A", vault}, {"B", vault}} {
+		_, err := svc.SubmitOrder(ctx, trade.OrderRequest{Venue: "hyperliquid", Symbol: "BTC", AccountID: "venue:" + p.id, VaultAddress: p.vault, Side: trade.SideBuy, Strategy: trade.StrategyLimit, EntryPrice: 100, Quantity: 1, ExecutionMode: trade.ExecutionModeLive})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	event := hyperliquid.UserStreamEvent{Channel: "orderUpdates", Network: "testnet", User: vault, Data: json.RawMessage(`[{"order":{"coin":"BTC","oid":42},"status":"canceled"}]`)}
+	rec := venueAccountRecord{VenueAccountPublic: VenueAccountPublic{ID: "A", Network: "testnet", MainAddress: main, AccountType: "hyperliquid_api"}}
+	check := func(cancelled bool) {
+		t.Helper()
+		snap, err := svc.GetSnapshot(ctx)
+		if err != nil || len(snap.Plans) != 3 {
+			t.Fatalf("snapshot: %v, count %d", err, len(snap.Plans))
+		}
+		for _, p := range snap.Plans {
+			want := trade.StatusActive
+			if cancelled && p.AccountID == "venue:A" && p.VaultAddress == vault {
+				want = trade.StatusCancelled
+			}
+			if p.Status != want {
+				t.Fatalf("account %s vault %s got %s want %s", p.AccountID, p.VaultAddress, p.Status, want)
+			}
+		}
+	}
+	for _, v := range []struct{ network, user string }{{"mainnet", vault}, {"testnet", main}, {"testnet", ""}} {
+		bad := event
+		bad.Network = v.network
+		bad.User = v.user
+		s.hl.HandleBoundHLNotifications(bad, tradeexec.HLStreamOrderBinding(rec, vault, bad))
+		check(false)
+	}
+	for range 2 {
+		s.hl.HandleBoundHLNotifications(event, tradeexec.HLStreamOrderBinding(rec, vault, event))
+		check(true)
+	}
+}
+
+func TestStopUnverifiedRoute(t *testing.T) {
+	s := fixtureStore(t)
+	for _, p := range []trade.OrderPlan{{Simulated: true, VenueOrderID: "123"}, {}} {
+		if err := s.orderChanges().Cancel(t.Context(), p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, v := range []string{"unknown", "binance", "hyperliquid", "lighter"} {
+		p := trade.OrderPlan{Venue: v, VenueOrderID: "bad", ExecutionMode: trade.ExecutionModeLive}
+		if err := s.orderChanges().Cancel(t.Context(), p); err == nil {
+			t.Errorf("%s: unverified cancellation reported success", v)
+		}
+	}
+}
+
+func TestStopIndependentFreeze(t *testing.T) {
+	for _, when := range []string{"before", "after"} {
+		t.Run(when, func(t *testing.T) {
+			ctx := t.Context()
+			s := fixtureStore(t)
+			cs, err := s.custodyBackend()
+			if err != nil {
+				t.Fatal(err)
+			}
+			freeze := func() {
+				if _, err := cs.SetGlobalFreeze(ctx, true, "independent", "vault-owner"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if when == "before" {
+				freeze()
+			}
+			if _, err := s.syncGlobalKill(ctx, true, "stop", "owner"); err != nil {
+				t.Fatal(err)
+			}
+			if when == "after" {
+				freeze()
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			s = reopenFixtureStore(t, s.dir)
+			s.providerFixture = true
+			if !s.isCustodyGlobalFrozen(ctx) {
+				t.Fatal("cold independent freeze missing")
+			}
+			cs, err = s.custodyBackend()
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = s.syncGlobalKill(ctx, false, "resume", "owner")
+			state, err := cs.GetGlobalFreeze(ctx)
+			if err != nil || !state.Active || state.Reason != "independent" || state.UpdatedBy != "vault-owner" {
+				t.Fatalf("independent freeze lost: %+v %v", state, err)
+			}
+		})
+	}
+}
+
+func TestStopSignerUnavailable(t *testing.T) {
+	s := fixtureStore(t)
+	s.custodyUnavailableReason = "offline"
+	k, err := s.syncGlobalKill(t.Context(), true, "stop", "owner")
+	if err == nil || !k.Active || !s.isGlobalKillActive(t.Context()) || len(k.FailedControls) != 1 || k.FailedControls[0] != "signer" {
+		t.Errorf("missing partial error or local stop: %+v %v", k, err)
+	}
+	if _, err := s.syncGlobalKill(t.Context(), false, "resume", "owner"); err == nil {
+		t.Error("resume allowed while signer unavailable")
+	}
+}
+
+func TestStopLighterTerminalReceipt(t *testing.T) {
+	ctx := t.Context()
+	s := fixtureStore(t)
+	svc, err := trade.NewService(trade.Config{DataDir: t.TempDir(), LiveExecutor: func(context.Context, trade.OrderRequest, float64) (trade.LiveExecReceipt, error) {
+		return trade.LiveExecReceipt{ExecutionNetwork: "testnet", VenueAccountIndex: 5, VenueOrderID: "42"}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.tradeMu.Lock()
+	s.tradeSvc = svc
+	s.tradeMu.Unlock()
+	if _, err := svc.SubmitOrder(ctx, trade.OrderRequest{Venue: "lighter", Symbol: "BTC", AccountID: "venue:A", Side: trade.SideBuy, Strategy: trade.StrategyLimit, EntryPrice: 100, Quantity: 1, ExecutionMode: trade.ExecutionModeLive}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SetKillSwitch(ctx, true, "stop", "owner"); err == nil {
+		t.Fatal("expected pending venue")
+	}
+	ev := lighter.UserWSEvent{Kind: "orders", Network: "testnet", AccountIndex: 5, Orders: []lighter.ActiveOrder{{Status: "canceled", OrderIndex: 42, Symbol: "BTC"}}}
+	s.lt.HandleLighterUserStreamNotifications("B", ev)
+	ev.AccountIndex = 6
+	s.lt.HandleLighterUserStreamNotifications("A", ev)
+	ev.AccountIndex = 5
+	ev.Orders[0].Status = "cancel_pending"
+	s.lt.HandleLighterUserStreamNotifications("A", ev)
+	if _, err := svc.SetKillSwitch(ctx, false, "resume", "owner"); err == nil {
+		t.Fatal("unconfirmed event cleared stop")
+	}
+	ev.Orders[0].Status = "canceled"
+	s.lt.HandleLighterUserStreamNotifications("A", ev)
+	if _, err := svc.SetKillSwitch(ctx, false, "resume", "owner"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStopSignerOwnershipAtWrite(t *testing.T) {
+	s := fixtureStore(t)
+	cs, err := s.custodyBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	if _, err = cs.SetGlobalFreeze(ctx, true, "independent", "vault-owner"); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a stale Core decision after an independent signer mutation.
+	st, err := cs.SetGlobalFreeze(ctx, true, "stop", "trade-stop")
+	if err != nil || st.UpdatedBy != "vault-owner" {
+		t.Fatalf("ownership changed: %+v %v", st, err)
+	}
+	if _, err := cs.SetGlobalFreeze(ctx, false, "resume", "trade-stop"); err == nil {
+		t.Fatal("stale unfreeze accepted")
+	}
+	if st, err := cs.GetGlobalFreeze(ctx); err != nil || !st.Active || st.Reason != "independent" {
+		t.Errorf("lost independent freeze: %+v %v", st, err)
+	}
+}
+
+func TestOrderBoundaryDirectCancel(t *testing.T) {
+	s := fixtureStore(t)
+	s.providerFixture = true
+	rec := venueAccountRecord{VenueAccountPublic: VenueAccountPublic{ID: "one", AccountType: "hyperliquid_api", CustodyV2Managed: true, Network: "testnet", Venue: "hyperliquid"}}
+	if err := s.writeVenueFixture([]venueAccountRecord{rec}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CancelVenueAccountOrderForVault(t.Context(), "one", "ETH", "12", ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range [][2]string{{"ETH", "0"}, {"ETH", "bad"}, {"", "12"}} {
+		if err := s.CancelVenueAccountOrderForVault(t.Context(), "one", v[0], v[1], ""); err == nil {
+			t.Errorf("accepted unbound cancellation %q", v)
+		}
+	}
+}
+
+func TestOrderBoundaryLighterTrigger(t *testing.T) {
+	m := lighter.MarketMeta{Symbol: "ETH", SizeDecimals: 3, PriceDecimals: 2, MarkPrice: 100}
+	req := tradeexec.OrderTerms{Side: "sell", Quantity: 1, OrderType: "trigger", TriggerPrice: 90, TriggerIsMarket: true, TPSL: "tp"}
+	if _, err := tradeexec.ResolveLighterOrder(m, req, 100, 0); err != nil {
+		t.Fatal(err)
+	}
+	req.TPSL = "typo"
+	if _, err := tradeexec.ResolveLighterOrder(m, req, 100, 0); err == nil {
+		t.Fatal("unknown protection silently became a stop-loss")
+	}
+}
+
+func TestOrderBoundaryPreparedChange(t *testing.T) {
+	s := fixtureStore(t)
+	prep := &tradeexec.LighterAction{ID: "prepare", SessionHash: "session", AccountID: "one", Network: "testnet", Kind: tradeexec.LTPrepKindModify, RequestFingerprint: "original", BindingDigest: "digest", ExpiresAt: s.now().Add(time.Minute)}
+	s.reviews.KeepLighter(s.now(), prep)
+	for _, via := range [][2]string{{"prepare", ""}, {"", "digest"}} {
+		if _, ok := s.reviews.Lighter(s.now(), "session", "one", tradeexec.LTPrepKindModify, via[0], via[1], "different-order"); ok {
+			t.Errorf("accepted a different modification via %v", via)
+		}
+		if _, ok := s.reviews.Lighter(s.now(), "session", "one", tradeexec.LTPrepKindModify, via[0], via[1], "original"); !ok {
+			t.Fatal("lost original review")
+		}
+	}
+}
+
+func TestVenuePreparedReviewLifetime(t *testing.T) {
+	s := fixtureStore(t)
+	expiry := s.now().Add(time.Minute)
+	s.reviews.KeepHL(s.now(), &tradeexec.HyperliquidAction{ID: "hl", SessionHash: "session", AccountID: "one", Kind: tradeexec.HLPrepKindOrder, BindingDigest: "original", RequestFingerprint: "order", ExpiresAt: expiry})
+	s.reviews.KeepLighter(s.now(), &tradeexec.LighterAction{ID: "lt", SessionHash: "session", AccountID: "one", Kind: tradeexec.LTPrepKindModify, BindingDigest: "original", RequestFingerprint: "order", ExpiresAt: expiry})
+	for _, digest := range []string{"original", "changed"} {
+		_, hl := s.reviews.HL(s.now(), "session", "one", tradeexec.HLPrepKindOrder, "hl", digest, "order")
+		_, lt := s.reviews.Lighter(s.now(), "session", "one", tradeexec.LTPrepKindModify, "lt", digest, "order")
+		if hl != (digest == "original") || lt != (digest == "original") {
+			t.Error("prepare ID overrode mismatched approval digest")
+		}
+	}
+	if err := s.closeWorkspaceServices(); err != nil {
+		t.Fatal(err)
+	}
+	_, hl := s.reviews.HL(s.now(), "session", "one", tradeexec.HLPrepKindOrder, "hl", "original", "order")
+	_, lt := s.reviews.Lighter(s.now(), "session", "one", tradeexec.LTPrepKindModify, "lt", "original", "order")
+	if hl || lt {
+		t.Error("prepared action survived workspace detach")
 	}
 }

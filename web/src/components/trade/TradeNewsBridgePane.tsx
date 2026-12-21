@@ -1,3 +1,9 @@
+import { readWire } from "../terminal/pane-registry";
+import {
+  journalModes,
+  classifyJournalEntryMode,
+  type JournalScopeMode,
+} from "./trade-journal-analytics";
 import {
   lazy,
   Suspense,
@@ -5,6 +11,7 @@ import {
   useEffect,
   useMemo,
   useState,
+  useRef,
 } from "react";
 import { useCore } from "../../core";
 import { useUI } from "../../ui-preferences";
@@ -35,7 +42,9 @@ import {
 } from "../../news";
 import { listDeskJournal, type JournalEntry } from "../../quantlab-desk";
 import {
+  saveTaskDraft,
   activateUniversalTask,
+  isHubDraft,
   listUniversalTasks,
   pauseUniversalTask,
   runUniversalTaskNow,
@@ -45,7 +54,6 @@ import { MarketSentimentTreemap } from "../news/MarketSentimentTreemap";
 import { NarrativeVelocityScatter } from "../news/NarrativeVelocityScatter";
 import { AssetCatalystMatrix } from "../news/AssetCatalystMatrix";
 import { NewsRegimeGauge } from "../news/NewsRegimeGauge";
-import { NewsLiveTvPanel } from "../news/NewsLiveTvPanel";
 import { NewsCalendarView } from "../news/NewsCalendarView";
 import { NewsSituationMap } from "../news/NewsSituationMap";
 import { deduplicateHeadlines } from "../news/NewsHeadlineDedupe";
@@ -65,7 +73,6 @@ export type TradeBridgePaneKind =
   | "news_velocity"
   | "news_matrix"
   | "news_pulse"
-  | "live_tv"
   | "news_map"
   | "predictions"
   | "journal"
@@ -94,6 +101,9 @@ export function TradeNewsBridgePane({
   const { t } = useUI();
   const { navigate } = useWorkspace();
 
+  const wireRef = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
   const [wireEvents, setWireEvents] = useState<IntelEvent[]>(intelEvents);
   const [perpsMatrix, setPerpsMatrix] = useState<PerpsMatrixSnapshot | null>(
     null,
@@ -104,9 +114,7 @@ export function TradeNewsBridgePane({
   const [tradeMarket, setTradeMarket] = useState<PredictionMarket | null>(null);
   const [tradeInitialSide, setTradeInitialSide] = useState<"YES" | "NO">("YES");
   const [journalEntries, setJournalEntries] = useState<JournalEntry[]>([]);
-  const [journalFilter, setJournalFilter] = useState<"all" | "live" | "paper">(
-    "all",
-  );
+  const [journalFilter, setJournalFilter] = useState<JournalScopeMode>("all");
   const [tasks, setTasks] = useState<UniversalTask[]>([]);
   const [taskBusyId, setTaskBusyId] = useState<string>("");
   const [wireOnlySignal, setWireOnlySignal] = useState(false);
@@ -117,11 +125,49 @@ export function TradeNewsBridgePane({
     }
   }, [intelEvents]);
 
+  useEffect(() => {
+    const el = wireRef.current;
+    if (kind !== "news_wire" || !el) return;
+    let shown = typeof IntersectionObserver === "undefined";
+    const sync = () => setVisible(shown && !document.hidden);
+    const observer = shown
+      ? null
+      : new IntersectionObserver(([entry]) => {
+          shown = entry.isIntersecting;
+          sync();
+        });
+    observer?.observe(el);
+    document.addEventListener("visibilitychange", sync);
+    sync();
+    return () => {
+      observer?.disconnect();
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, [kind]);
+
+  useEffect(() => {
+    if (kind !== "news_wire") return;
+    setWireEvents(intelEvents);
+    setUnavailable(false);
+    if (core.mode !== "ready" || !visible || intelEvents.length) return;
+    let active = true;
+    void readWire(core).then(
+      (res) => {
+        if (active) setWireEvents(res.events ?? []);
+      },
+      () => {
+        if (active) setUnavailable(true);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [core, visible, kind, intelEvents]);
+
   const loadKindData = useCallback(async () => {
     if (core.mode !== "ready") return;
     try {
       if (
-        kind === "news_wire" ||
         kind === "news_heatmap" ||
         kind === "news_velocity" ||
         kind === "news_matrix" ||
@@ -192,14 +238,9 @@ export function TradeNewsBridgePane({
 
   const filteredJournal = useMemo(() => {
     if (journalFilter === "all") return journalEntries;
-    return journalEntries.filter((e) => {
-      const isPaper =
-        e.source === "paper" ||
-        e.source === "desk" ||
-        e.source === "replay" ||
-        e.venue === "paper";
-      return journalFilter === "paper" ? isPaper : !isPaper;
-    });
+    return journalEntries.filter(
+      (e) => classifyJournalEntryMode(e) === journalFilter,
+    );
   }, [journalEntries, journalFilter]);
 
   const handleOpenTicker = useCallback(
@@ -223,24 +264,21 @@ export function TradeNewsBridgePane({
               onCreateMacroBlackout(ev);
             } else {
               try {
-                window.sessionStorage.setItem(
-                  "fased.task.draft.v1",
-                  JSON.stringify({
-                    name: `${ev?.shortLabel || "Macro"} Auto-Guard`,
-                    goalDomain: "trading",
-                    goalObjective: `Protect open risk around ${ev?.title || "high-impact macro event"} (${ev?.impact || "high"} impact macro catalyst)`,
-                    scheduleKind: "interval",
-                    intervalSec: 300,
-                    macroBlackoutMin: 15,
-                    macroGuard: {
-                      enabled: true,
-                      preEventMin: 15,
-                      postEventMin: 15,
-                      impacts: [ev?.impact === "medium" ? "medium" : "high"],
-                      action: "pause",
-                    },
-                  }),
-                );
+                saveTaskDraft({
+                  name: `${ev?.shortLabel || "Macro"} Auto-Guard`,
+                  goalDomain: "trading",
+                  goalObjective: `Protect open risk around ${ev?.title || "high-impact macro event"} (${ev?.impact || "high"} impact macro catalyst)`,
+                  scheduleKind: "interval",
+                  intervalSec: 300,
+                  macroBlackoutMin: 15,
+                  macroGuard: {
+                    enabled: true,
+                    preEventMin: 15,
+                    postEventMin: 15,
+                    impacts: [ev?.impact === "medium" ? "medium" : "high"],
+                    action: "pause",
+                  },
+                });
               } catch {
                 /* ignore storage quota */
               }
@@ -370,14 +408,6 @@ export function TradeNewsBridgePane({
     );
   }
 
-  if (kind === "live_tv") {
-    return (
-      <div className="trd-bridge-pane" data-testid="trade-bridge-pane-live_tv">
-        <NewsLiveTvPanel core={core} t={t} compact />
-      </div>
-    );
-  }
-
   if (kind === "news_map") {
     return (
       <div
@@ -502,14 +532,14 @@ export function TradeNewsBridgePane({
       >
         <div className="trd-bridge-bar">
           <div className="trd-bridge-seg" role="group" aria-label={t("Filter")}>
-            {(["all", "live", "paper"] as const).map((f) => (
+            {(Object.keys(journalModes) as JournalScopeMode[]).map((f) => (
               <button
                 key={f}
                 type="button"
                 className={journalFilter === f ? "is-active" : ""}
                 onClick={() => setJournalFilter(f)}
               >
-                {f === "all" ? t("All") : f === "live" ? t("Live") : t("Paper")}
+                {t(journalModes[f])}
               </button>
             ))}
           </div>
@@ -533,11 +563,6 @@ export function TradeNewsBridgePane({
         </div>
         <div className="trd-bridge-list">
           {filteredJournal.slice(0, 20).map((entry) => {
-            const isPaper =
-              entry.source === "paper" ||
-              entry.source === "desk" ||
-              entry.source === "replay" ||
-              entry.venue === "paper";
             const pnl = entry.pnlUsd ?? 0;
             return (
               <button
@@ -560,7 +585,7 @@ export function TradeNewsBridgePane({
                     {entry.side.toUpperCase()}
                   </span>
                   <span className="trd-bridge-tag">
-                    {isPaper ? t("Paper") : t("Live")}
+                    {t(journalModes[classifyJournalEntryMode(entry)])}
                   </span>
                 </span>
                 <span className={`f-mono ${pnl >= 0 ? "wt-pos" : "wt-neg"}`}>
@@ -608,6 +633,16 @@ export function TradeNewsBridgePane({
         </div>
         <div className="trd-bridge-list">
           {tasks.slice(0, 16).map((tk) => {
+            if (isHubDraft(tk))
+              return (
+                <button
+                  key={tk.id}
+                  className="trd-bridge-row"
+                  onClick={() => navigate("tasks")}
+                >
+                  {tk.name} · {t("Review in Tasks")}
+                </button>
+              );
             const isActive = tk.status === "active";
             const busy = taskBusyId === tk.id;
             return (
@@ -688,6 +723,7 @@ export function TradeNewsBridgePane({
   return (
     <div
       className="trd-bridge-pane is-flush"
+      ref={wireRef}
       data-testid="trade-bridge-pane-news_wire"
     >
       <div className="trd-bridge-bar is-padded">
@@ -727,9 +763,16 @@ export function TradeNewsBridgePane({
           const tickers = (ev.tickers ?? []).slice(0, 3);
           return (
             <div key={ev.id} className="trd-bridge-wire-item">
-              <div className="trd-bridge-wire-title">
+              <button
+                type="button"
+                className="trd-bridge-wire-title"
+                onClick={() => {
+                  setNewsFocusEvent(ev.id);
+                  navigate("news");
+                }}
+              >
                 {cleanWireHeadline(ev.title)}
-              </div>
+              </button>
               <div className="trd-bridge-wire-meta">
                 <span className="trd-bridge-wire-meta-left subtle">
                   <span
@@ -760,7 +803,9 @@ export function TradeNewsBridgePane({
           );
         })}
         {dedupedWire.length === 0 && (
-          <p className="subtle trd-rpanel-msg">{t("No recent headlines")}</p>
+          <p className="subtle trd-rpanel-msg">
+            {unavailable ? t("News unavailable") : t("No recent headlines")}
+          </p>
         )}
       </div>
     </div>

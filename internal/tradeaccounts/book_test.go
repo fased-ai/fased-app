@@ -1,0 +1,356 @@
+package tradeaccounts
+
+import (
+	"context"
+	"errors"
+	"math"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+)
+
+func fixtureRecord() Record {
+	return Record{VenueAccountPublic: VenueAccountPublic{ID: "id", Venue: "lighter", AccountType: "lighter_api", Network: "testnet", LighterAccountIndex: 7, LighterApiKeyIndex: 2, LighterPublicKeyHex: "test", CustodyV2Managed: true, Policy: VenueAccountPolicy{AllowTasks: true, AllowAgents: true}}}
+}
+
+func TestBookRestartConcurrencyAndFailedWrite(t *testing.T) {
+	dir := t.TempDir()
+	a, b := OpenBook(dir), OpenBook(dir)
+	rec := fixtureRecord()
+	if err := a.Add(rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Add(rec); err == nil {
+		t.Fatal("duplicate inserted")
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		if _, err := a.Rename("id", "renamed"); err != nil {
+			t.Error(err)
+		}
+	})
+	wg.Go(func() {
+		if _, err := b.Freeze(); err != nil {
+			t.Error(err)
+		}
+	})
+	wg.Go(func() {
+		for range 10 {
+			a.Invalidate()
+			if _, err := a.List(); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	wg.Wait()
+	bad := rec.VenueAccountPublic
+	bad.AccountValueUSD = math.NaN()
+	if _, err := b.Balance(rec, bad); err == nil {
+		t.Fatal("invalid balance persisted")
+	}
+	for _, view := range []*Book{a, b, OpenBook(dir)} {
+		r, err := view.Lookup("venue:id")
+		if err != nil || !r.Policy.Frozen || r.Name != "renamed" || r.AccountValueUSD != 0 {
+			t.Fatal("lost update or leaked failed write", err)
+		}
+	}
+	fi, err := os.Stat(a.path)
+	if err != nil || fi.Mode().Perm()&0077 != 0 {
+		t.Fatal("account file is not private", err)
+	}
+	// Fail after the temporary file was created, not just at serialization.
+	blocked := OpenBook(t.TempDir())
+	if err := os.Mkdir(blocked.path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := blocked.commit([]Record{rec}); err == nil {
+		t.Fatal("replacement of directory succeeded")
+	}
+	files, err := os.ReadDir(filepath.Dir(blocked.path))
+	if err != nil || len(files) != 1 {
+		t.Fatal("failed write left a temporary file", err)
+	}
+}
+
+func TestConnectionProbeBinding(t *testing.T) {
+	dir := t.TempDir()
+	b := OpenBook(dir)
+	rec := fixtureRecord()
+	if err := b.Add(rec); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	auth := func(context.Context, Record, int64) error { calls++; return errors.New("no signer") }
+	balance := func(context.Context, Record) (VenueAccountPublic, error) {
+		p := rec.VenueAccountPublic
+		p.WithdrawalsEnabled = true
+		return p, nil
+	}
+	if _, err := b.List(); err != nil || calls != 0 {
+		t.Fatal("discovery side effect", err)
+	}
+	pub, probe, err := b.Probe(t.Context(), rec.ID, balance, auth)
+	if err == nil || probe.OK || calls != 1 || pub.Policy.AllowAgents || pub.Policy.AllowTasks || pub.Policy.ApprovalMode != "manual_review" {
+		t.Fatal("probe failed open")
+	}
+	if r, err := OpenBook(dir).Lookup(rec.ID); err != nil || r.LastTestedAt == 0 || r.LastConnectionOK || !r.WithdrawalsEnabled {
+		t.Fatal("lost probe on restart", err)
+	}
+	replacement := rec
+	replacement.Network = "mainnet"
+	late := func(context.Context, Record) (VenueAccountPublic, error) {
+		if err := b.commit(nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.Add(replacement); err != nil {
+			t.Fatal(err)
+		}
+		return rec.VenueAccountPublic, nil
+	}
+	if _, p, err := b.Probe(t.Context(), rec.ID, late, auth); err == nil || p.OK {
+		t.Fatal("late probe accepted")
+	}
+	if r, err := b.Lookup(rec.ID); err != nil || r.LastTestedAt != 0 || r.Network != "mainnet" {
+		t.Fatal("late result persisted to replacement")
+	}
+	if calls != 1 {
+		t.Fatal("replacement reached signer")
+	}
+}
+
+func TestBookRejectsUnboundNetworkAndStaleKey(t *testing.T) {
+	b := OpenBook(t.TempDir())
+	r := fixtureRecord()
+	if err := b.Add(r); err != nil {
+		t.Fatal(err)
+	}
+	changed := r
+	changed.LighterApiKeyIndex++
+	if _, err := b.LighterFlags(changed, new(true), nil, nil, nil); err == nil {
+		t.Error("stale key activated")
+	}
+	r.ID = "missing-network"
+	r.Network = ""
+	if err := b.Add(r); err == nil {
+		t.Fatal("invalid network saved")
+	}
+}
+
+func TestBookPolicyCannotOverwriteNewGrant(t *testing.T) {
+	b := OpenBook(t.TempDir())
+	r := fixtureRecord()
+	if err := b.Add(r); err != nil {
+		t.Fatal(err)
+	}
+	reduced := r.Policy
+	reduced.AllowAgents = false
+	if _, err := b.Policy(r, reduced, nil, nil, func(VenueAccountPolicy) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Policy(r, r.Policy, nil, nil, func(VenueAccountPolicy) error { t.Fatal("stale policy reached signer"); return nil }); err == nil {
+		t.Error("stale grant overwrote revocation")
+	}
+	got, err := b.Lookup(r.ID)
+	if err != nil || got.Policy.AllowAgents {
+		t.Fatal("lost revocation", err)
+	}
+}
+
+func TestConnectionProbeCancellationAndReplacement(t *testing.T) {
+	for _, phase := range []string{"balance", "auth", "replacement"} {
+		t.Run(phase, func(t *testing.T) {
+			b := OpenBook(t.TempDir())
+			r := fixtureRecord()
+			if err := b.Add(r); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			calls := 0
+			_, probe, err := b.Probe(ctx, r.ID, func(context.Context, Record) (VenueAccountPublic, error) {
+				if phase == "balance" {
+					cancel()
+				}
+				if phase == "replacement" {
+					if err := b.commit(nil); err != nil {
+						t.Fatal(err)
+					}
+					replacement := r
+					replacement.CreatedAt++
+					if err := b.Add(replacement); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return r.VenueAccountPublic, nil
+			}, func(context.Context, Record, int64) error { calls++; cancel(); return nil })
+			if err == nil || probe.OK || phase != "auth" && calls != 0 {
+				t.Errorf("invalid probe result err=%v ok=%t auth=%d", err, probe.OK, calls)
+			}
+			got, err := b.Lookup(r.ID)
+			if err != nil || got.LastTestedAt != 0 {
+				t.Error("invalid probe changed connection status", err)
+			}
+		})
+	}
+}
+
+func TestBookSameSizeReplacementAndSnapshot(t *testing.T) {
+	b := OpenBook(t.TempDir())
+	r := fixtureRecord()
+	r.Name = "first"
+	r.Policy.AllowedPairs = []string{"BTC"}
+	r.Policy.LiveTradingEnabled = new(true)
+	if err := b.Add(r); err != nil {
+		t.Fatal(err)
+	}
+	list, err := b.List()
+	if err != nil || len(list) != 1 {
+		t.Fatal(err)
+	}
+	list[0].Policy.AllowedPairs[0] = "ETH"
+	*list[0].Policy.LiveTradingEnabled = false
+	got, err := b.Lookup(r.ID)
+	if err != nil || got.Policy.AllowedPairs[0] != "BTC" || !*got.Policy.LiveTradingEnabled {
+		t.Fatal("shared policy", err)
+	}
+	old, err := os.Stat(b.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := OpenBook(filepath.Join(filepath.Dir(b.path), "other"))
+	if err := os.Mkdir(filepath.Dir(other.path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	r.Name = "other"
+	if err := other.Add(r); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(other.path, old.ModTime(), old.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(other.path, b.path); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = b.Lookup(r.ID); err != nil || got.Name != "other" {
+		t.Fatal("stale account cache", err)
+	}
+}
+func TestBookInvalidID(t *testing.T) {
+	b := OpenBook(t.TempDir())
+	for _, id := range []string{" id ", "venue:id"} {
+		r := fixtureRecord()
+		r.ID = id
+		if err := b.Add(r); err == nil {
+			t.Errorf("accepted ambiguous ID %q", id)
+		}
+	}
+}
+
+func TestBookConcurrentPolicyAndProbe(t *testing.T) {
+	dir := t.TempDir()
+	a, b := OpenBook(dir), OpenBook(dir)
+	r := fixtureRecord()
+	if err := a.Add(r); err != nil {
+		t.Fatal(err)
+	}
+	syncCalled := false
+	_, err := a.Policy(r, r.Policy, nil, nil, func(VenueAccountPolicy) error {
+		if _, err := b.List(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.Policy(r, r.Policy, nil, nil, func(VenueAccountPolicy) error { syncCalled = true; return nil }); err == nil || syncCalled {
+			t.Error("overlapping signer updates")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Error(err)
+	}
+	balance := func(context.Context, Record) (VenueAccountPublic, error) { return r.VenueAccountPublic, nil }
+	auth := func(context.Context, Record, int64) error { return nil }
+	_, _, err = a.Probe(t.Context(), r.ID, func(ctx context.Context, rec Record) (VenueAccountPublic, error) {
+		if _, _, err := b.Probe(ctx, "venue:"+r.ID, balance, auth); err == nil {
+			t.Error("overlapping probe accepted")
+		}
+		return rec.VenueAccountPublic, nil
+	}, auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, p, err := b.Probe(t.Context(), r.ID, balance, auth); err != nil || !p.OK {
+		t.Fatal("probe did not release", err)
+	}
+}
+
+func TestBookStaleLiveToggle(t *testing.T) {
+	b := OpenBook(t.TempDir())
+	r := fixtureRecord()
+	r.Network = "mainnet"
+	if err := b.Add(r); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.SetLive(r.VenueAccountPublic, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.SetLive(r.VenueAccountPublic, true); err == nil {
+		t.Fatal("stale toggle enabled mainnet")
+	}
+}
+
+func TestBookSignerIntentBeforeEffect(t *testing.T) {
+	dir := t.TempDir()
+	b := OpenBook(dir)
+	r := fixtureRecord()
+	if err := b.Add(r); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0700)
+	called := false
+	_, err := b.Policy(r, r.Policy, nil, nil, func(VenueAccountPolicy) error { called = true; return nil })
+	if err == nil || called {
+		t.Fatal("signer reached without durable intent")
+	}
+}
+
+func TestBookInterruptedSignerChange(t *testing.T) {
+	dir := t.TempDir()
+	b := OpenBook(dir)
+	r := fixtureRecord()
+	if err := b.Add(r); err != nil {
+		t.Fatal(err)
+	}
+	pol := r.Policy
+	pol.Frozen = true
+	_, err := b.Policy(r, pol, nil, nil, func(VenueAccountPolicy) error { return context.DeadlineExceeded })
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+	other := OpenBook(dir)
+	if _, err := other.Lookup(r.ID); err == nil {
+		t.Fatal("unknown signer result allowed after restart")
+	}
+	if _, err := other.Rename(r.ID, "bypass"); err == nil {
+		t.Fatal("pending record editable")
+	}
+	if _, err := other.SetLive(r.VenueAccountPublic, true); err == nil {
+		t.Fatal("pending record activated")
+	}
+	if _, err := other.Policy(r, pol, nil, nil, func(VenueAccountPolicy) error { t.Fatal("blind replay"); return nil }); err == nil {
+		t.Fatal("overwrote intent")
+	}
+	rows, err := other.List()
+	if err != nil || len(rows) != 1 || !rows[0].Policy.Frozen || rows[0].HasCredentials {
+		t.Fatal("pending discovery is unsafe", err)
+	}
+	r.ID = "unrelated"
+	if err := other.Add(r); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.Lookup(r.ID); err != nil {
+		t.Fatal(err)
+	}
+}

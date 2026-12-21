@@ -55,8 +55,8 @@ export function shouldSuppressOSPushForVisibleTab(
 
 export function dispatchOSNotification(
   id: string,
-  title: string,
-  body?: string,
+  _title: string,
+  _body?: string,
   force = false,
   onlyWhenHidden = false,
 ): boolean {
@@ -76,9 +76,9 @@ export function dispatchOSNotification(
     deliveredIds.add(key);
   }
   try {
-    new window.Notification(title, {
-      body: body || undefined,
-      tag: key || undefined,
+    // The OS may expose the title, body and grouping key on a locked screen.
+    new window.Notification("Fased", {
+      body: "Open Fased to review a notification.",
     });
     return true;
   } catch {

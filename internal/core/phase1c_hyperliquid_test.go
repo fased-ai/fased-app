@@ -13,6 +13,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/hyperliquid"
+	"github.com/fased-ai/fased-app/internal/tradeexec"
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
@@ -43,6 +44,16 @@ func (phase1cCoreMockHLRT) RoundTrip(r *http.Request) (*http.Response, error) {
 		_ = json.Unmarshal(bodyBytes, &q)
 		act, _ := q["action"].(map[string]any)
 		respJSON := `{"status":"ok","response":{"type":"order","data":{"statuses":[{"resting":{"oid":9191}}]}}}`
+		// IOC execution must have explicit size and price evidence. Leave limit orders resting.
+		if orders, ok := act["orders"].([]any); ok && len(orders) == 1 {
+			order, _ := orders[0].(map[string]any)
+			typ, _ := order["t"].(map[string]any)
+			limit, _ := typ["limit"].(map[string]any)
+			if limit["tif"] == "Ioc" {
+				b, _ := json.Marshal(map[string]any{"status": "ok", "response": map[string]any{"type": "order", "data": map[string]any{"statuses": []any{map[string]any{"filled": map[string]any{"oid": 9191, "totalSz": order["s"], "avgPx": order["p"]}}}}}})
+				respJSON = string(b)
+			}
+		}
 		if act["type"] == "updateLeverage" {
 			respJSON = `{"status":"ok","response":{"type":"default"}}`
 		}
@@ -57,6 +68,13 @@ func (phase1cCoreMockHLRT) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func setupPhase1CHyperliquidHTTPTest(t *testing.T, approvalMode string) (*Store, *HTTPHandler, *httptest.Server, string, string, string) {
+	t.Helper()
+	st, h, ts, token, csrf, id := setupUnapprovedHyperliquidHTTPTest(t, approvalMode)
+	approveFixtureAPIWallet(t, st, id)
+	return st, h, ts, token, csrf, id
+}
+
+func setupUnapprovedHyperliquidHTTPTest(t *testing.T, approvalMode string) (*Store, *HTTPHandler, *httptest.Server, string, string, string) {
 	t.Helper()
 	ctx := t.Context()
 	signerDir := t.TempDir()
@@ -121,7 +139,7 @@ func setupPhase1CHyperliquidHTTPTest(t *testing.T, approvalMode string) (*Store,
 	if err != nil {
 		t.Fatalf("AuthorizeOwnerAction: %v", err)
 	}
-	acct, err := st.CreateVenueAccount(custody.WithOwnerProof(ctx, regProof), CreateVenueAccountRequest{
+	acct, err := tradeexec.EnrollAccount(custody.WithOwnerProof(ctx, regProof), &st.hl, &st.lt, tradeexec.CreateVenueAccountRequest{
 		Name:            "HL Phase 1C Desk",
 		AccountType:     "hyperliquid_api",
 		Venue:           "hyperliquid",
@@ -313,6 +331,13 @@ func TestPhase1CHyperliquidLeveragePrepareModifySpotAndReverse(t *testing.T) {
 	_ = json.Unmarshal(revRaw1, &revLeg1Challenge)
 	if revLeg1ChallengeResp.StatusCode != 403 || revLeg1Challenge.BindingDigest == "" {
 		t.Fatalf("expected 403 step_up_required on /positions/reverse leg 1, got status=%d raw=%s", revLeg1ChallengeResp.StatusCode, string(revRaw1))
+	}
+	// A cached close ID cannot authorize a different second leg.
+	changed := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/venues/"+acctID+"/positions/reverse", ts.URL, token, csrf,
+		`{"symbol":"BTC","quantity":0.003,"prepareId":"`+revLeg1Challenge.PrepareID+`"}`, "application/json")
+	changed.Body.Close()
+	if changed.StatusCode != http.StatusBadRequest {
+		t.Errorf("changed reverse quantity reused approval: %d", changed.StatusCode)
 	}
 	leg1Tok := phase1CStepUpToken(t, ts.URL, token, csrf, ownerPass, "hyperliquid-sign", acctID, revLeg1Challenge.BindingDigest)
 	revLeg1Confirm := doV2JSONWithStepUp(t, http.MethodPost, ts.URL+"/api/v1/wallets/venues/"+acctID+"/positions/reverse", ts.URL, token, csrf, leg1Tok,

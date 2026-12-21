@@ -13,6 +13,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/hyperliquid"
+	"github.com/fased-ai/fased-app/internal/tradeexec"
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
@@ -101,8 +102,14 @@ func (rt *soakHLTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		act, _ := payload["action"].(map[string]any)
 		actType, _ := act["type"].(string)
 		switch actType {
-		case "order":
+		case "order", "batchModify":
 			orders, _ := act["orders"].([]any)
+			if actType == "batchModify" {
+				// Each accepted replacement needs its own receipt, independent of
+				// identifiers issued for earlier multi-order fixture responses.
+				orders, _ = act["modifies"].([]any)
+				oid += 100000
+			}
 			statuses := make([]map[string]any, 0, len(orders))
 			for i := range orders {
 				statuses = append(statuses, map[string]any{
@@ -119,7 +126,7 @@ func (rt *soakHLTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			respBody = string(b)
 		case "cancel":
 			respBody = `{"status":"ok","response":{"type":"cancel","data":{"statuses":["success"]}}}`
-		case "modify", "batchModify", "updateIsolatedMargin":
+		case "modify", "updateIsolatedMargin":
 			respBody = `{"status":"ok","response":{"type":"default"}}`
 		case "twapOrder":
 			b, _ := json.Marshal(map[string]any{
@@ -172,17 +179,17 @@ func TestPR5F3HyperliquidTestnetCustodyV2FullSoakWithoutStage4Flags(t *testing.T
 		t.Fatalf("NewControlledClient(testnet): %v", err)
 	}
 	// Inject controlled test transport without setting stage4 profile.
-	stage4RuntimeMu.Lock()
-	stage4Runtimes[s] = &stage4Runtime{
+	if err := s.setStage4Runtime(t.Context(), &stage4Runtime{
 		profile:           venuecrypto.ExecutionProfileOff,
 		hyperliquidClient: testCli,
+	}); err != nil {
+		t.Fatal(err)
 	}
-	stage4RuntimeMu.Unlock()
 	t.Cleanup(func() { s.clearStage4Runtime() })
 
 	// Create real Custody V2 Hyperliquid Testnet API account.
 	agentPrivHex := "1111111111111111111111111111111111111111111111111111111111111111"
-	acct, err := s.CreateVenueAccount(context.Background(), CreateVenueAccountRequest{
+	acct, err := tradeexec.EnrollAccount(context.Background(), &s.hl, &s.lt, tradeexec.CreateVenueAccountRequest{
 		Name:            "HL Testnet Soak",
 		Venue:           "hyperliquid",
 		AccountType:     "hyperliquid_api",
@@ -202,6 +209,7 @@ func TestPR5F3HyperliquidTestnetCustodyV2FullSoakWithoutStage4Flags(t *testing.T
 
 	ts, token, csrf := startV2HTTPTestServer(t, s)
 
+	approveFixtureAPIWallet(t, s, acct.ID)
 	// 1. Execution status reports HyperliquidTestnet ready even with --execution-profile=off.
 	status := s.executionStatus(context.Background())
 	if !status.HyperliquidTestnet {
@@ -255,7 +263,8 @@ func TestPR5F3HyperliquidTestnetCustodyV2FullSoakWithoutStage4Flags(t *testing.T
 	closeResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/venues/"+acct.ID+"/positions/close", ts.URL, token, csrf, `{"symbol":"BTC","quantity":0.01}`, "application/json")
 	rawClose, _ := io.ReadAll(closeResp.Body)
 	closeResp.Body.Close()
-	if closeResp.StatusCode != http.StatusOK {
+	// This transport always replies "resting", even for IOC. Never claim a close.
+	if closeResp.StatusCode != http.StatusAccepted || !strings.Contains(string(rawClose), `"closed":false`) || !strings.Contains(string(rawClose), `"submitted":true`) {
 		t.Fatalf("Testnet BTC position close failed: code=%d body=%s", closeResp.StatusCode, rawClose)
 	}
 
@@ -310,17 +319,17 @@ func TestPR5F3HyperliquidMainnetCustodyV2GateAndBuilderFee(t *testing.T) {
 
 	rt := &soakHLTransport{nextOID: 8000}
 	s.marketDataTransport = rt
-	// Controlled Mainnet client (custodyMainnet via NewControlledMainnetCappedClient for test transport).
-	mainCli, err := hyperliquid.NewControlledMainnetCappedClient(rt)
+	// Use the same controlled custody profile on both sides of the live grant.
+	mainCli, err := hyperliquid.NewControlledCustodyMainnetClient(rt)
 	if err != nil {
-		t.Fatalf("NewControlledMainnetCappedClient: %v", err)
+		t.Fatalf("NewControlledCustodyMainnetClient: %v", err)
 	}
-	stage4RuntimeMu.Lock()
-	stage4Runtimes[s] = &stage4Runtime{
+	if err := s.setStage4Runtime(t.Context(), &stage4Runtime{
 		profile:           venuecrypto.ExecutionProfileOff,
 		hyperliquidClient: mainCli,
+	}); err != nil {
+		t.Fatal(err)
 	}
-	stage4RuntimeMu.Unlock()
 	t.Cleanup(func() { s.clearStage4Runtime() })
 
 	// Create a local Custody V2 EVM wallet to act as the Hyperliquid MainAddress for 1-click ApproveBuilderFee.
@@ -336,7 +345,7 @@ func TestPR5F3HyperliquidMainnetCustodyV2GateAndBuilderFee(t *testing.T) {
 		t.Fatalf("CreateNativeEVMWallet: %v", err)
 	}
 
-	acct, err := s.CreateVenueAccount(context.Background(), CreateVenueAccountRequest{
+	acct, err := tradeexec.EnrollAccount(context.Background(), &s.hl, &s.lt, tradeexec.CreateVenueAccountRequest{
 		Name:            "HL Mainnet Custody V2",
 		Venue:           "hyperliquid",
 		AccountType:     "hyperliquid_api",
@@ -378,16 +387,16 @@ func TestPR5F3HyperliquidMainnetCustodyV2GateAndBuilderFee(t *testing.T) {
 
 	rtLive := &soakHLTransport{nextOID: 9000}
 	sLive.marketDataTransport = rtLive
-	mainCliLive, err := hyperliquid.NewControlledMainnetCappedClient(rtLive)
+	mainCliLive, err := hyperliquid.NewControlledCustodyMainnetClient(rtLive)
 	if err != nil {
-		t.Fatalf("NewControlledMainnetCappedClient(live): %v", err)
+		t.Fatalf("NewControlledCustodyMainnetClient(live): %v", err)
 	}
-	stage4RuntimeMu.Lock()
-	stage4Runtimes[sLive] = &stage4Runtime{
+	if err := sLive.setStage4Runtime(t.Context(), &stage4Runtime{
 		profile:           venuecrypto.ExecutionProfileOff,
 		hyperliquidClient: mainCliLive,
+	}); err != nil {
+		t.Fatal(err)
 	}
-	stage4RuntimeMu.Unlock()
 	t.Cleanup(func() { sLive.clearStage4Runtime() })
 
 	csLive, err := sLive.custodyBackend()
@@ -401,7 +410,7 @@ func TestPR5F3HyperliquidMainnetCustodyV2GateAndBuilderFee(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateNativeEVMWallet(live): %v", err)
 	}
-	acctLive, err := sLive.CreateVenueAccount(context.Background(), CreateVenueAccountRequest{
+	acctLive, err := tradeexec.EnrollAccount(context.Background(), &sLive.hl, &sLive.lt, tradeexec.CreateVenueAccountRequest{
 		Name:            "HL Mainnet Custody V2 Live",
 		Venue:           "hyperliquid",
 		AccountType:     "hyperliquid_api",
@@ -421,6 +430,13 @@ func TestPR5F3HyperliquidMainnetCustodyV2GateAndBuilderFee(t *testing.T) {
 	tsLive, tokenLive, csrfLive := startV2HTTPTestServer(t, sLive)
 
 	// 2a. 1-click ApproveBuilderFee via local Custody V2 EVM wallet signs & verifies EIP-712 covering native + HIP-3.
+	approveFixtureAPIWallet(t, sLive, acctLive.ID)
+	if acctLive.CheckLiveEnabled() == nil {
+		t.Fatal("global unlock enabled an account")
+	}
+	if _, err := sLive.accounts.SetLive(acctLive, true); err != nil {
+		t.Fatal(err)
+	}
 	approveResp := doV2JSONRequest(t, http.MethodPost, tsLive.URL+"/api/v1/wallets/venues/"+acctLive.ID+"/approve-builder-fee", tsLive.URL, tokenLive, csrfLive, `{"useLocalWallet":true}`, "application/json")
 	rawApprove, _ := io.ReadAll(approveResp.Body)
 	approveResp.Body.Close()

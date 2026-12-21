@@ -43,7 +43,7 @@ func fixtureStore(t *testing.T) *Store {
 	t.Cleanup(func() { _ = s.Close() })
 	s.providerFixture = true
 	s.rpcAdmission = false
-	s.provider.apiCredentials = false
+	s.AI.State.ApiCredentials = false
 	return s
 }
 
@@ -55,7 +55,7 @@ func reopenFixtureStore(t *testing.T, dir string) *Store {
 	}
 	t.Cleanup(func() { _ = s.Close() })
 	s.rpcAdmission = false
-	s.provider.apiCredentials = false
+	s.AI.State.ApiCredentials = false
 	return s
 }
 func claimFixture(t *testing.T, s *Store) string {

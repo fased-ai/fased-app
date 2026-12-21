@@ -246,7 +246,7 @@ WHERE story_id IN (
 	}
 	// Purge retired built-in sources (non-tradable Kalshi & legacy external sidecar) cleanly.
 	_, _ = s.db.Exec(`DELETE FROM intel_sources WHERE id IN ('kalshi-open', 'worldmonitor-local') AND built_in = 1`)
-	_, _ = s.db.Exec(`DELETE FROM intel_predictions WHERE lower(venue) = 'kalshi'`)
+	// Keep historical observations offline. Public queries select Polymarket explicitly.
 
 	// PR 6H.3 / 6H.4 / 6I.1: Heal stale built-in feed URLs, raise 429-prone poll intervals, and disable auth-walled defaults on existing DBs.
 	urlMigrations := [][3]string{
@@ -331,7 +331,9 @@ ORDER BY built_in DESC, id ASC
 		cfg.Enabled = en != 0
 		cfg.AllowLocalhost = allow != 0
 		cfg.BuiltIn = built != 0
-		out = append(out, cfg)
+		if publicSource(cfg) {
+			out = append(out, cfg)
+		}
 	}
 	return out, rows.Err()
 }
@@ -350,7 +352,7 @@ FROM intel_sources WHERE id = ?
 		&cfg.Lane, &cfg.PackID, &cfg.Tier, &cfg.SourceType, &cfg.PropagandaRisk, &cfg.PollIntervalSec,
 		&cfg.ETag, &cfg.LastModified, &cfg.ConsecutiveFailures, &cfg.NextRetryAt,
 	)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && !publicSource(cfg)) {
 		return SourceConfig{}, fmt.Errorf("intel source %q: %w", id, os.ErrNotExist)
 	}
 	if err != nil {
@@ -373,6 +375,9 @@ func (s *store) getSource(ctx context.Context, id string) (SourceConfig, error) 
 
 func (s *store) saveSource(ctx context.Context, in SourceInput) (SourceConfig, error) {
 	norm, err := ValidateSourceInput(in)
+	if err == nil && !publicSource(SourceConfig{Kind: norm.Kind, Category: norm.Category, PackID: norm.PackID}) {
+		return SourceConfig{}, errors.New("unsupported source category")
+	}
 	if err != nil {
 		return SourceConfig{}, err
 	}
@@ -741,6 +746,9 @@ ON CONFLICT(id) DO UPDATE SET
 	defer stmt.Close()
 
 	for _, m := range markets {
+		if m.Venue != VenuePolymarket {
+			continue
+		}
 		var prevBaseProb float64 = -1
 		var prevBaseAt int64
 		var prevYesProb float64
@@ -962,12 +970,11 @@ func (s *store) listPredictions(ctx context.Context, filter PredictionFilter) ([
 		limit = 100
 	}
 
-	clauses := []string{"1=1"}
-	args := []any{}
-	if v := strings.ToLower(strings.TrimSpace(filter.Venue)); v == VenuePolymarket || v == VenueKalshi {
-		clauses = append(clauses, "venue = ?")
-		args = append(args, v)
+	if v := strings.ToLower(strings.TrimSpace(filter.Venue)); v != "" && v != VenuePolymarket && v != "all" {
+		return []PredictionMarket{}, nil
 	}
+	clauses := []string{"venue = ?"}
+	args := []any{VenuePolymarket}
 	if cat := NormalizeCategory(filter.Category); cat != "" {
 		clauses = append(clauses, "category = ?")
 		args = append(args, cat)
@@ -1008,10 +1015,6 @@ LIMIT ?`
 		out = append(out, m)
 	}
 	return out, rows.Err()
-}
-
-func isNoisyPolymarketMarket(question, slug, category string) bool {
-	return IsNoisySportsOrMicroMarket(question, slug, category)
 }
 
 type polyPricePatch struct {
@@ -1060,7 +1063,7 @@ LIMIT ?`, VenuePolymarket, fetchLimit)
 		if _, dup := seen[tok]; dup {
 			continue
 		}
-		if isNoisyPolymarketMarket(question, slug, category) {
+		if IsNoisySportsOrMicroMarket(question, slug, category) {
 			continue
 		}
 		if IsExpiredOrResolvedPrediction(PredictionMarket{EndDate: endDate, YesProb: yesProb}, now) {
@@ -1154,38 +1157,6 @@ WHERE id = ?`)
 	return tx.Commit()
 }
 
-func (s *store) updatePredictionPriceByToken(ctx context.Context, assetID string, price float64, nowSec int64) (PredictionMarket, bool, error) {
-	assetID = strings.TrimSpace(assetID)
-	if assetID == "" || math.IsNaN(price) || math.IsInf(price, 0) || price <= 0 || price >= 1 {
-		return PredictionMarket{}, false, nil
-	}
-	m, baselineProb, found, err := s.lookupPredictionByToken(ctx, assetID)
-	if err != nil || !found {
-		return PredictionMarket{}, false, err
-	}
-	if m.YesTokenID == assetID {
-		m.YesProb = math.Round(clamp01(price)*10000) / 10000
-		m.NoProb = math.Round(clamp01(1-m.YesProb)*10000) / 10000
-	} else {
-		m.NoProb = math.Round(clamp01(price)*10000) / 10000
-		m.YesProb = math.Round(clamp01(1-m.NoProb)*10000) / 10000
-	}
-	if baselineProb >= 0 {
-		m.Change24h = math.Round((m.YesProb-baselineProb)*10000) / 10000
-	}
-	m.UpdatedAt = nowSec
-	if err := s.batchUpdatePredictionPrices(ctx, []polyPricePatch{{
-		ID:        m.ID,
-		YesProb:   m.YesProb,
-		NoProb:    m.NoProb,
-		Change24h: m.Change24h,
-		UpdatedAt: m.UpdatedAt,
-	}}); err != nil {
-		return PredictionMarket{}, false, err
-	}
-	return m, true, nil
-}
-
 func (s *store) countEvents(ctx context.Context) int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -1204,6 +1175,6 @@ func (s *store) countPredictions(ctx context.Context) int {
 		return 0
 	}
 	var n int
-	_ = s.reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM intel_predictions`).Scan(&n)
+	_ = s.reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM intel_predictions WHERE venue = ?`, VenuePolymarket).Scan(&n)
 	return n
 }

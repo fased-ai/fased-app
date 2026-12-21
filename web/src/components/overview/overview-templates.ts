@@ -1,3 +1,4 @@
+import { newsWire } from "../terminal/pane-registry";
 import {
   clampGridInt,
   compactGridVertically,
@@ -26,7 +27,6 @@ export type OverviewPaneKind =
   | "news_wire"
   | "news_heatmap"
   | "news_calendar"
-  | "live_tv"
   | "news_velocity"
   | "news_pulse"
   | "news_map"
@@ -36,6 +36,7 @@ export type OverviewPaneKind =
 export type OverviewPaneGroup = "command" | "mining" | "trading" | "news";
 
 export interface OverviewPaneCatalogEntry {
+  contract?: typeof newsWire;
   kind: OverviewPaneKind;
   label: string;
   shortLabel: string;
@@ -278,7 +279,8 @@ export const OVERVIEW_PANE_CATALOG: readonly OverviewPaneCatalogEntry[] = [
     flush: true,
   },
   {
-    kind: "news_wire",
+    kind: newsWire.id,
+    contract: newsWire,
     label: "Wire",
     shortLabel: "Wire",
     group: "news",
@@ -303,15 +305,6 @@ export const OVERVIEW_PANE_CATALOG: readonly OverviewPaneCatalogEntry[] = [
     defaultW: 8,
     defaultH: 10,
     flush: true,
-  },
-  {
-    kind: "live_tv",
-    label: "Live TV",
-    shortLabel: "Live TV",
-    group: "news",
-    defaultW: 8,
-    defaultH: 11,
-    bodyScroll: true,
   },
   {
     kind: "news_velocity",
@@ -397,7 +390,6 @@ export function toTradeNewsBridgeKind(
   if (
     kind === "news_wire" ||
     kind === "news_heatmap" ||
-    kind === "live_tv" ||
     kind === "news_velocity" ||
     kind === "news_pulse" ||
     kind === "news_map" ||
@@ -663,6 +655,7 @@ export function addOverviewPane(
   panes: OverviewPaneInstance[],
   kind: OverviewPaneKind,
 ): OverviewPaneInstance[] {
+  if (!OVERVIEW_CATALOG_BY_KIND.has(kind)) return panes;
   const entry = getOverviewCatalogEntry(kind);
   const slot = findFreeGridSlot(
     panes,
@@ -728,6 +721,7 @@ export function addOverviewPaneTab(
   instanceId: string,
   kind: OverviewPaneKind,
 ): OverviewPaneInstance[] {
+  if (!OVERVIEW_CATALOG_BY_KIND.has(kind)) return panes;
   return panes.map((pane) => {
     if (pane.instanceId !== instanceId) return pane;
     const tabs = getOverviewPaneTabs(pane);

@@ -39,12 +39,14 @@ import {
   normalizeLighterUserTier,
 } from "../../wallets";
 import {
+  dailyRiskUsage,
   fetchPortfolioDrawdown,
   resetPortfolioDrawdown,
   updateTradePolicy,
   type CreateSolanaTriggerRequest,
   type DrawdownAction,
   type PortfolioDrawdownStatus,
+  selectedTradeAccount,
   type TradeAccountOption,
   type TradeOrderRequest,
   type TradePaperAccount,
@@ -282,6 +284,10 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
   const [solanaTab, setSolanaTab] = useState<SolanaOrderMode>("swap");
   const [solModeMenuOpen, setSolModeMenuOpen] = useState(false);
   const [strategy, setStrategy] = useState<TradeStrategy>("market");
+  const [paperModel, setPaperModel] = useState<"standard" | "depth">(
+    "standard",
+  );
+  const [depthTif, setDepthTif] = useState<"ioc" | "fok">("ioc");
   const [side, setSide] = useState<TradeSide>("buy");
   const [qty, setQty] = useState("1");
   const [swapInMint, setSwapInMint] = useState(SOLANA_COMMON_TOKENS[0].mint);
@@ -414,7 +420,13 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
         setDdActionDraft((st.action as DrawdownAction) || "pause_all");
         setDdIncUnrealizedDraft(st.includeUnrealized);
       })
-      .catch(() => {});
+      .catch((err: unknown) => {
+        if (!active) return;
+        setDrawdownStatus(null);
+        setDdNotice(
+          err instanceof Error ? err.message : t("Live equity unavailable"),
+        );
+      });
     return () => {
       active = false;
     };
@@ -517,19 +529,6 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
     }
   }, [selectedAccountId]);
 
-  useEffect(() => {
-    if (
-      accounts.length > 0 &&
-      !accountOptions.some((a) => a.id === accountId)
-    ) {
-      const next = accountOptions[0].id;
-      setAccountId(next);
-      onAccountChange?.(next);
-    }
-  }, [accounts.length, accountOptions, accountId]);
-
-  const selectedAccount =
-    accountOptions.find((a) => a.id === accountId) ?? accountOptions[0];
   const normVenue = venue.toLowerCase();
   const isRefOnly = isReferenceOnlyVenue(normVenue);
   const crossHlMatch = isRefOnly
@@ -538,6 +537,15 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
   const activeRouteHl = Boolean(isRefOnly && crossHlMatch && routeViaHl);
   const effectiveVenue =
     activeRouteHl && crossHlMatch ? "hyperliquid" : normVenue;
+  const selectedAccount = selectedTradeAccount(
+    accountOptions,
+    selectedAccountId ?? accountId,
+    effectiveVenue,
+  );
+  const unavailable =
+    !selectedAccount ||
+    selectedAccount.id !== accountId ||
+    (isRefOnly && !activeRouteHl && selectedAccount.executionMode === "live");
   const effectiveSymbol =
     activeRouteHl && crossHlMatch ? crossHlMatch.symbol : symbol;
   const effectiveInstrument =
@@ -557,6 +565,14 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
     (!isRefOnly || activeRouteHl) && selectedAccount?.executionMode === "live"
       ? "live"
       : "paper";
+  const dailyLoss = unavailable
+    ? undefined
+    : dailyRiskUsage(
+        trade?.policy,
+        execMode,
+        effectiveVenue,
+        selectedAccount?.cluster,
+      );
   const isSolanaWallet =
     (!isRefOnly || activeRouteHl) &&
     (selectedAccount?.id.startsWith("@wallet:") ||
@@ -577,6 +593,12 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
     return Math.min(50, acctMax || instMax || 50);
   })();
   const isHlPerpTicket = !isSolanaWallet && isHlVenue && !isHlSpot;
+  const canSimulateDepth =
+    !unavailable &&
+    execMode === "paper" &&
+    isHlVenue &&
+    !isSolanaWallet &&
+    (strategy === "market" || strategy === "limit");
   const isPaperPerpTicket =
     execMode === "paper" &&
     !isSolanaWallet &&
@@ -1045,6 +1067,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
   }, [symbol, initialSolanaMint]);
 
   function submitOrderForSide(targetSide: TradeSide) {
+    if (unavailable) return;
     setSide(targetSide);
     if (isSolanaWallet || (isRefOnly && !refExpanded)) {
       return;
@@ -1242,6 +1265,16 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
       req.leverage = clampedLev;
       req.marginMode = marginMode;
     }
+    if (canSimulateDepth) {
+      req.paperModel = paperModel;
+      if (paperModel === "depth") {
+        req.venue =
+          hlNetwork === "testnet"
+            ? `${effectiveVenue}_testnet`
+            : effectiveVenue;
+        req.timeInForce = depthTif === "fok" ? "Fok" : "Ioc";
+      }
+    }
     onSubmitTrade(req);
   }
 
@@ -1274,15 +1307,17 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
               onClick={() => setAccountMenuOpen((o) => !o)}
             >
               <span className="trd-acct-trigger-name">
-                {selectedAccount.id === "paper"
-                  ? t("Paper")
-                  : selectedAccount.label
-                      .replace(
-                        /\s*[·(]\s*(testnet|mainnet|hyperliquid|lighter|perp|spot)\)?/gi,
-                        "",
-                      )
-                      .replace(/\s+(testnet|mainnet)$/i, "")
-                      .trim() || selectedAccount.label}
+                {unavailable
+                  ? t("Unavailable") + " · " + (selectedAccountId ?? accountId)
+                  : selectedAccount.id === "paper"
+                    ? t("Paper")
+                    : selectedAccount.label
+                        .replace(
+                          /\s*[·(]\s*(testnet|mainnet|hyperliquid|lighter|perp|spot)\)?/gi,
+                          "",
+                        )
+                        .replace(/\s+(testnet|mainnet)$/i, "")
+                        .trim() || selectedAccount.label}
               </span>
               {selectedVenueAccount?.policy.frozen && (
                 <span className="wt-role-chip is-danger trd-acct-mini-tag">
@@ -1295,7 +1330,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
               <div className="trade-tile-popover is-list wt-account-popover">
                 {accountOptions.map((a) => {
                   const isActiveSol =
-                    a.id === selectedAccount.id &&
+                    a.id === selectedAccount?.id &&
                     a.id.startsWith("@wallet:") &&
                     solanaBalance;
                   const vAcct = a.id.startsWith("venue:")
@@ -1624,6 +1659,49 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
       )}
 
       <div className="trd-composer-body">
+        {canSimulateDepth && (
+          <>
+            <div className="wt-field-row">
+              <label>
+                {t("Paper fills")}
+                <select
+                  data-testid="paper-model"
+                  value={paperModel}
+                  onChange={(e) =>
+                    setPaperModel(
+                      e.target.value === "depth" ? "depth" : "standard",
+                    )
+                  }
+                >
+                  <option value="standard">{t("Standard")}</option>
+                  <option value="depth">{t("Book depth")}</option>
+                </select>
+              </label>
+              {paperModel === "depth" && (
+                <label>
+                  {t("Fill policy")}
+                  <select
+                    aria-label={t("Fill policy")}
+                    value={depthTif}
+                    onChange={(e) =>
+                      setDepthTif(e.target.value === "fok" ? "fok" : "ioc")
+                    }
+                  >
+                    <option value="ioc">{t("IOC · Allow partial")}</option>
+                    <option value="fok">{t("FOK · Full size only")}</option>
+                  </select>
+                </label>
+              )}
+            </div>
+            {paperModel === "depth" && (
+              <p className="subtle">
+                {t(
+                  "One fresh snapshot per order, up to 25 levels. Immediate taker fee, no extra slippage, latency or queue. Unfilled size is cancelled.",
+                )}
+              </p>
+            )}
+          </>
+        )}
         {isRefOnly && refExpanded && (
           <div className="wt-field-row">
             {crossHlMatch ? (
@@ -1731,7 +1809,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                 selectedVenueAccount?.network === "mainnet" &&
                 (mainnetLiveForbidden ||
                   mainnetLiveEnabled === false ||
-                  selectedVenueAccount.policy.liveTradingEnabled === false)) ||
+                  selectedVenueAccount.policy.liveTradingEnabled !== true)) ||
                 (isSolanaWallet &&
                   matchedSolWallet &&
                   (() => {
@@ -2022,7 +2100,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                       matchedSolWallet?.policy?.maxSlippageBps;
                     return (
                       <SolanaSwapComposer
-                        walletId={selectedAccount.id}
+                        walletId={accountId}
                         cluster={effectiveCluster}
                         minReserveLamports={effectiveMinReserve}
                         maxSlippageBps={effectiveMaxSlippage}
@@ -2046,7 +2124,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                   })()
                 ) : (
                   <SolanaTriggersComposer
-                    walletId={selectedAccount.id}
+                    walletId={accountId}
                     mode={solanaTab}
                     balance={solanaBalance}
                     minReserveLamports={
@@ -2952,9 +3030,6 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                           : isHlVenue
                             ? `${availableUsdc.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC`
                             : formatCurrencyUSD(availableUsdc)}
-                        {selectedVenueAccount?.brokerTagEnabled
-                          ? ` · ${t("Partner")}`
-                          : ""}
                       </strong>
                     </div>
                   )}
@@ -3108,6 +3183,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                   disabled={
                     busy ||
                     submittingOrder ||
+                    unavailable ||
                     Boolean(selectedVenueAccount?.policy.frozen)
                   }
                   onMouseEnter={() => setSide("buy")}
@@ -3127,6 +3203,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                   disabled={
                     busy ||
                     submittingOrder ||
+                    unavailable ||
                     Boolean(selectedVenueAccount?.policy.frozen)
                   }
                   onMouseEnter={() => setSide("sell")}
@@ -3279,7 +3356,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                 <div>
                   <span>{t("Daily loss")}</span>
                   <strong className="mono">
-                    {`${formatCurrencyUSD(trade?.policy.dailyLossUsd ?? 0)} / ${formatCurrencyUSD(selectedVenueAccount?.policy.maxDailyLossUsd ?? trade?.policy.maxDailyLossUsd ?? 2000)}`}
+                    {`${dailyLoss === undefined ? "—" : formatCurrencyUSD(dailyLoss)} / ${formatCurrencyUSD(trade?.policy.maxDailyLossUsd ?? 2000)}`}
                   </strong>
                 </div>
                 {isHlPerpTicket && (
@@ -3401,15 +3478,17 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
               data-testid="trade-drawdown-breaker"
             >
               <div className="trd-dd-breaker-head">
-                <strong>{t("Drawdown Circuit Breaker")}</strong>
+                <strong>{t("Live drawdown circuit breaker")}</strong>
                 <span
                   className={`mono ${drawdownStatus?.tripped ? "wt-neg" : drawdownStatus?.enabled ? "wt-pos" : "subtle"}`}
                 >
-                  {drawdownStatus?.tripped
-                    ? t("Tripped")
-                    : drawdownStatus?.enabled
-                      ? `-${drawdownStatus.drawdownPct.toFixed(2)}%`
-                      : t("Off")}
+                  {!drawdownStatus
+                    ? t("Unavailable")
+                    : drawdownStatus.tripped
+                      ? t("Tripped")
+                      : drawdownStatus?.enabled
+                        ? `-${drawdownStatus.drawdownPct.toFixed(2)}%`
+                        : t("Off")}
                 </span>
               </div>
               {drawdownStatus && (
@@ -3420,11 +3499,16 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                   <span>{`-${formatCurrencyUSD(drawdownStatus.drawdownUsd)}`}</span>
                 </div>
               )}
-              {drawdownStatus?.tripped && (
+              {drawdownStatus?.tripped ||
+              (!drawdownStatus && trade?.policy.dailyPeakEquityUsd) ? (
                 <div className="trd-dd-tripped-bar">
                   <span className="wt-neg">
-                    {drawdownStatus.trippedReason ||
-                      t("Drawdown breaker tripped")}
+                    {drawdownStatus?.trippedReason ||
+                      (drawdownStatus
+                        ? t("Drawdown breaker tripped")
+                        : t(
+                            "Review connected accounts before resetting the live peak.",
+                          ))}
                   </span>
                   <button
                     type="button"
@@ -3436,7 +3520,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                     {t("Reset")}
                   </button>
                 </div>
-              )}
+              ) : null}
               <label className="trd-dd-breaker-toggle">
                 <input
                   type="checkbox"

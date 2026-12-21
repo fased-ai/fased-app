@@ -10,6 +10,7 @@ import {
 } from "../../market-data";
 import {
   buildCanonicalCsvTemplate,
+  historyChunkSize,
   parseHistoricalUploadText,
   uploadCandlesChunked,
 } from "./historical-upload";
@@ -226,6 +227,13 @@ export function HistoricalUploadModal({
                 <span className="wt-pos">
                   {`${parsed.candles.length} ${t("bars")} (${parsed.format.toUpperCase()})`}
                 </span>
+                <span className="subtle">
+                  {Math.ceil(parsed.candles.length / historyChunkSize)}{" "}
+                  {t("chunks")} ·{" "}
+                  {Math.ceil((parsed.candles.length * 512) / 1024)} KiB{" "}
+                  {t("estimated before database overhead")} ·{" "}
+                  {parsed.skippedRows} {t("skipped rows")}
+                </span>
                 {parsed.firstTime && parsed.lastTime && (
                   <span className="subtle">
                     {`${new Date(parsed.firstTime * 1000).toISOString().slice(0, 10)} → ${new Date(parsed.lastTime * 1000).toISOString().slice(0, 10)}`}
@@ -241,12 +249,22 @@ export function HistoricalUploadModal({
           </div>
         )}
 
-        {progress && busy && (
+        {progress && (busy || !!error) && (
           <div className="trd-upload-progress mono">
             {`${progress.done} / ${progress.total} ${t("bars")}`}
           </div>
         )}
 
+        {error &&
+          mergeMode === "fill_missing" &&
+          progress &&
+          progress.done > 0 && (
+            <p>
+              {t(
+                "Retry this upload to fill missing bars. Confirmed rows are preserved.",
+              )}
+            </p>
+          )}
         {error && <p className="trade-pane-error">{error}</p>}
 
         <div className="trd-upload-foot">

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/providers"
 )
 
 // Pausing an account revokes shared dispatch authority across models/refresh
@@ -21,42 +22,42 @@ func TestQuotaAPIFailurePausesSharedAccount(t *testing.T) {
 	for _, provider := range []string{"kimi-code", "ollama-cloud"} {
 		t.Run(provider, func(t *testing.T) {
 			s := fixtureStore(t)
-			s.provider.apiCredentials = true
+			s.AI.State.ApiCredentials = true
 			key := disposableAPIInput
 			if provider == "kimi-code" {
 				key = "sk-kimi-disposable-pause-regression-key"
 			}
-			account, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "add", Provider: provider, CredentialMode: provider, Key: key, Passphrase: testVaultPassword})
+			account, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "add", Provider: provider, CredentialMode: provider, Key: key, Passphrase: testVaultPassword})
 			if err != nil {
 				t.Fatal(err)
 			}
-			before, _ := ReadPrivateFile(s.aiVaultPath())
-			model := registryForProvider(provider).Models[0].ID
-			epoch := s.credentialLocked(account.Ref).epoch
+			before, _ := ReadPrivateFile(s.AI.AiVaultPath())
+			model := providers.RegistryForProvider(provider).Models[0].ID
+			epoch := s.AI.CredentialLocked(account.Ref).Epoch
 
-			if err = s.pauseSignInAccount(account.Ref, "Synthetic quota limit"); err != nil {
+			if err = s.AI.PauseSignInAccount(account.Ref, "Synthetic quota limit"); err != nil {
 				t.Fatal(err)
 			}
-			status, _ := s.AIConnection(account.Ref)
-			state := s.credentialLocked(account.Ref)
-			if !status.PlanPaused || state.epoch <= epoch || s.aiConnectionValid(account.Ref) {
-				t.Fatal("paused account retained authority", status.PlanPaused, state.epoch)
+			status, _ := s.AI.AIConnection(account.Ref)
+			state := s.AI.CredentialLocked(account.Ref)
+			if !status.PlanPaused || state.Epoch <= epoch || s.AI.AiConnectionValid(account.Ref) {
+				t.Fatal("paused account retained authority", status.PlanPaused, state.Epoch)
 			}
-			if _, err = s.refreshProviderModels(t.Context(), account.Ref, fixtureAITransport{}); err != nil {
+			if _, err = s.AI.RefreshProviderModels(t.Context(), account.Ref, providers.FixtureAITransport{}); err != nil {
 				t.Fatal(err)
 			}
-			status, _ = s.AIConnection(account.Ref)
+			status, _ = s.AI.AIConnection(account.Ref)
 			if !status.PlanPaused {
 				t.Fatal("model refresh silently resumed quota account")
 			}
-			if _, err = resolveAgentV2Provider(t.Context(), s, account.Ref, "", model, "", ""); err == nil {
+			if _, err = providers.Resolve(t.Context(), s.AI, account.Ref, "", model, "", ""); err == nil {
 				t.Fatal("paused account resolved for V2 turn")
 			}
-			status, err = s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "unlock", Ref: account.Ref, Passphrase: testVaultPassword})
+			status, err = s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "unlock", Ref: account.Ref, Passphrase: testVaultPassword})
 			if err != nil || status.PlanPaused || status.Locked {
 				t.Fatal("explicit unlock did not clear pause", err)
 			}
-			after, _ := ReadPrivateFile(s.aiVaultPath())
+			after, _ := ReadPrivateFile(s.AI.AiVaultPath())
 			if !bytes.Equal(before, after) {
 				t.Fatal("pause recovery rewrote credentials")
 			}

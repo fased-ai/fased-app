@@ -39,6 +39,7 @@ export interface TradeFastLaneTelemetry {
 }
 
 export interface TradeOrderRequest {
+  paperModel?: "standard" | "depth";
   venue: string;
   symbol: string;
   interval?: string;
@@ -124,49 +125,6 @@ export function strategyDisplayName(strategy: string): string {
   }
 }
 
-export function tradeSourceDisplayName(source: string): string {
-  switch (source.trim().toLowerCase()) {
-    case "manual":
-      return "Manual";
-    case "semi_auto":
-      return "Semi-Auto";
-    case "bot":
-      return "Bot";
-    case "ai_agent":
-      return "AI";
-    case "desk":
-    case "paper":
-      return "Paper";
-    case "trade":
-      return "Terminal";
-    default:
-      return source || "Manual";
-  }
-}
-
-export function orderStatusDisplayName(status: string): string {
-  switch (status.trim().toLowerCase()) {
-    case "active":
-      return "Active";
-    case "pending":
-      return "Pending";
-    case "queued":
-      return "Queued";
-    case "filled":
-      return "Filled";
-    case "triggered":
-      return "Triggered";
-    case "completed":
-      return "Completed";
-    case "cancelled":
-      return "Cancelled";
-    case "killed":
-      return "Stopped";
-    default:
-      return status;
-  }
-}
-
 export interface TradeOrderPlan {
   id: string;
   venue: string;
@@ -239,7 +197,43 @@ export type DrawdownAction =
   | "flatten_paper_and_pause"
   | "flatten_all_reduce_only";
 
+type SimulationNetwork =
+  | "paper"
+  | "hyperliquidTestnet"
+  | "lighterTestnet"
+  | "solanaDevnet"
+  | "solanaTestnet"
+  | "amoy";
+type DailyRisk = { dailyLossUsd: number; dailyNotionalUsd?: number };
+export function dailyRiskUsage(
+  policy: Pick<TradeRiskPolicy, "dailyLossUsd" | "simulation"> | undefined,
+  mode: string,
+  venue: string,
+  cluster: string | undefined,
+): number | undefined {
+  if (!policy) return;
+  const scopes = policy.simulation;
+  if (mode === "paper") return scopes?.paper?.dailyLossUsd;
+  if (mode !== "live") return;
+  switch (venue) {
+    case "lighter":
+    case "hyperliquid":
+      if (cluster === "mainnet") return policy.dailyLossUsd;
+      if (cluster === "testnet")
+        return (
+          venue === "lighter"
+            ? scopes?.lighterTestnet
+            : scopes?.hyperliquidTestnet
+        )?.dailyLossUsd;
+      break;
+    case "solana":
+      if (cluster === "mainnet-beta") return policy.dailyLossUsd;
+      if (cluster === "devnet") return scopes?.solanaDevnet?.dailyLossUsd;
+      if (cluster === "testnet") return scopes?.solanaTestnet?.dailyLossUsd;
+  }
+}
 export interface TradeRiskPolicy {
+  simulation?: Partial<Record<SimulationNetwork, DailyRisk>>;
   maxOrderNotionalUsd: number;
   maxDailyNotionalUsd?: number;
   maxDailyLossUsd: number;
@@ -260,6 +254,7 @@ export interface TradeRiskPolicy {
 }
 
 export interface DrawdownVenueBreakdown {
+  asOfMs?: number;
   venue: string;
   label: string;
   equityUsd: number;
@@ -440,14 +435,6 @@ export function resetPaperAccount(
   );
 }
 
-export function markPaperPositions(core: CoreRequestOnly): Promise<{
-  marked: number;
-  paperAccount?: TradePaperAccount;
-  paperPositions?: TradePaperPosition[];
-}> {
-  return core.request("trade/paper/mark", "POST", {});
-}
-
 export function closePaperPosition(
   core: CoreRequestOnly,
   idOrSymbol: string,
@@ -498,11 +485,25 @@ export async function getTradeState(
   return core.request<TradeSnapshot>("trade/state");
 }
 
+async function checkTradeBinding(
+  core: CoreRequestOnly,
+  req: Pick<TradeOrderRequest, "accountId" | "executionMode" | "venue">,
+) {
+  const selected = selectedTradeAccount(
+    await getTradeAccounts(core),
+    req.accountId ?? "",
+    req.venue,
+  );
+  if (!selected || selected.executionMode !== req.executionMode)
+    throw new Error("Account unavailable. Select an account again.");
+}
+
 export async function submitTradeOrder(
   core: CoreRequestOnly,
   req: TradeOrderRequest,
   stepUpToken?: string,
 ): Promise<TradeOrderPlan> {
+  await checkTradeBinding(core, req);
   return core.request<TradeOrderPlan>(
     "trade/orders",
     "POST",
@@ -607,6 +608,27 @@ export interface TradeAccountOption {
   builderAddress?: string;
 }
 
+// Retain a stale ID in the caller for display. Only explicit, matching routes can submit.
+export function selectedTradeAccount(
+  accounts: TradeAccountOption[],
+  id: string,
+  venue: string,
+) {
+  const account = accounts.find((a) => a.id === id);
+  if (!account) return undefined;
+  if (id === "paper")
+    return account.executionMode === "paper" ? account : undefined;
+  if (
+    account.executionMode !== "live" ||
+    !account.venue ||
+    (!id.startsWith("venue:") && !id.startsWith("@wallet:"))
+  )
+    return undefined;
+  return account.venue.toLowerCase() === venue.trim().toLowerCase()
+    ? account
+    : undefined;
+}
+
 export interface TradeBot {
   id: string;
   name: string;
@@ -655,18 +677,21 @@ export async function listTradeBots(
 
 export async function createTradeBot(
   core: CoreRequestOnly,
-  req: {
-    name: string;
-    kind: "fasedscript" | "ai_agent";
-    accountId: string;
-    venue: string;
-    symbol: string;
-    interval: string;
-    scriptId?: string;
-    agentId?: string;
-    maxNotionalUsd: number;
-  },
+  req: Pick<
+    TradeBot,
+    | "name"
+    | "kind"
+    | "accountId"
+    | "executionMode"
+    | "venue"
+    | "symbol"
+    | "interval"
+    | "scriptId"
+    | "agentId"
+    | "maxNotionalUsd"
+  >,
 ): Promise<TradeBot> {
+  await checkTradeBinding(core, req);
   return core.request<TradeBot>("trade/bots", "POST", req);
 }
 

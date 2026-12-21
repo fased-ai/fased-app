@@ -6,9 +6,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"github.com/fased-ai/fased-app/internal/auth"
-	"github.com/fased-ai/fased-app/internal/httpapi"
-	"github.com/fased-ai/fased-app/internal/tailnet"
 	"io/fs"
 	"mime"
 	"net"
@@ -21,6 +18,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/fased-ai/fased-app/internal/agents"
+	"github.com/fased-ai/fased-app/internal/auth"
+	"github.com/fased-ai/fased-app/internal/httpapi"
+	"github.com/fased-ai/fased-app/internal/tailnet"
 )
 
 const (
@@ -37,36 +39,36 @@ func privateIPCHandler(h http.Handler) http.Handler {
 }
 
 type HTTPHandler struct {
-	agentFixture         bool
-	store                *Store
-	origins              map[string]bool
-	hosts                map[string]bool
-	publicHost           string
-	remoteIngress        bool
-	remoteProxyTrust     bool
-	proxySharedSecret    string
-	remoteTransport      string
-	instanceLocation     string
-	instanceOwnerUID     int
-	instanceOwnerKind    string
-	requirePassword      bool
-	assets               fs.FS
-	authSlots            chan struct{}
-	aiSlots              chan struct{}
-	desktopRelease       desktopReleaseCache
-	selfUpdate           atomic.Pointer[SelfUpdateController]
-	limiter              auth.RateLimiter
-	unauthLimiter        auth.RateLimiter
-	authLimiter          auth.RateLimiter
-	loginBackoff         auth.GlobalBackoff
-	loopbackPeerUID      func(client, server *net.TCPAddr) (int, bool, error)
-	localNonce           string
-	streamTicketMu       sync.Mutex
-	streamTickets        map[string]streamTicketEntry
-	streamRegMu          sync.Mutex
-	streamRegNext        uint64
-	activeStreams        map[uint64]activeStreamEntry
-	streamFanout         *streamFanoutBroker
+	agentFixture      bool
+	store             *Store
+	origins           map[string]bool
+	hosts             map[string]bool
+	publicHost        string
+	remoteIngress     bool
+	remoteProxyTrust  bool
+	proxySharedSecret string
+	remoteTransport   string
+	instanceLocation  string
+	instanceOwnerUID  int
+	instanceOwnerKind string
+	requirePassword   bool
+	assets            fs.FS
+	authSlots         chan struct{}
+	aiSlots           chan struct{}
+	desktopRelease    desktopReleaseCache
+	selfUpdate        atomic.Pointer[SelfUpdateController]
+	limiter           auth.RateLimiter
+	unauthLimiter     auth.RateLimiter
+	authLimiter       auth.RateLimiter
+	loginBackoff      auth.GlobalBackoff
+	loopbackPeerUID   func(client, server *net.TCPAddr) (int, bool, error)
+	localNonce        string
+	streamTicketMu    sync.Mutex
+	streamTickets     map[string]streamTicketEntry
+	streamRegMu       sync.Mutex
+	streamRegNext     uint64
+	activeStreams     map[uint64]activeStreamEntry
+
 	stepUpMu             sync.Mutex
 	stepUpTokens         map[string]stepUpEntry
 	swapReviews          map[swapReviewKey]pendingSwap
@@ -87,10 +89,9 @@ func NewHTTPHandler(store *Store, baseURL, publicOrigin string, assets fs.FS) (*
 		aiSlots:          make(chan struct{}, 2),
 		instanceLocation: "local",
 		startedAt:        time.Now().UTC(),
-		streamFanout:     newStreamFanoutBroker(),
 	}
 	base, err := url.Parse(baseURL)
-	if err != nil || base.Scheme != "http" || !isLoopbackHost(base.Hostname()) {
+	if err != nil || base.Scheme != "http" || !httpapi.IsLoopbackHost(base.Hostname()) {
 		return nil, errors.New("core listener must use an explicit loopback address")
 	}
 	h.origins[baseURL] = true
@@ -117,7 +118,6 @@ func (h *HTTPHandler) SetRequirePassword(v bool) {
 func (h *HTTPHandler) SetProxySharedSecret(secret string) {
 	h.proxySharedSecret = strings.TrimSpace(secret)
 }
-func isLoopbackHost(host string) bool { return httpapi.IsLoopbackHost(host) }
 func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	httpapi.SetSecurityHeaders(w)
 	if h.remoteIngress && !h.legacyRemoteAccess(r.Context()) && r.Context().Value(remoteIdentityKey{}) == nil {
@@ -178,11 +178,9 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func needsExtendedWriteDeadline(path string) bool {
 	return strings.HasPrefix(path, "/api/v1/lab/") ||
 		strings.HasPrefix(path, "/api/v1/intel/") ||
-		strings.HasPrefix(path, "/api/v1/wallets/osint/") ||
 		strings.HasPrefix(path, "/api/v1/wallets/batch/") ||
 		strings.HasPrefix(path, "/api/v1/wallets/watch") ||
 		path == "/api/v1/wallets/balances/summary" ||
-		path == "/api/v1/wallets/panic-evacuate" ||
 		path == "/api/v1/wallets/export/tax-csv" ||
 		strings.HasPrefix(path, "/api/v1/system/") ||
 		strings.HasPrefix(path, "/api/v1/tasks/") ||
@@ -227,16 +225,6 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 	case "/api/v1/auth/pair":
 		h.pairExchangeAPI(w, r)
 		return
-	case "/api/v1/swarm/relay":
-		if swarmRelayHook != nil {
-			swarmRelayHook(h, w, r)
-			return
-		}
-	case "/api/v1/cloud/runner/wakeup":
-		if cloudWakeupHook != nil {
-			cloudWakeupHook(h, w, r)
-			return
-		}
 	case "/api/v1/webhooks/tradingview":
 		h.handleTradingViewWebhook(w, r)
 		return
@@ -459,23 +447,23 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/api/v1/mcp" || r.URL.Path == "/mcp" || isScopedMarketReadPath(r.Method, r.URL.Path) {
-		if rawAuth := strings.TrimSpace(r.Header.Get("Authorization")); strings.HasPrefix(rawAuth, "Bearer "+mcpTokenPrefix) {
+		if rawAuth := strings.TrimSpace(r.Header.Get("Authorization")); strings.HasPrefix(rawAuth, "Bearer "+agents.MCPTokenPrefix) {
 			mcpTok := strings.TrimSpace(strings.TrimPrefix(rawAuth, "Bearer "))
-			ok, scopes, qErr := h.store.ValidateAndMeterMCPToken(r.Context(), mcpTok)
-			if errors.Is(qErr, ErrMCPQuotaExceeded) {
+			ok, scopes, qErr := h.store.Tokens.ValidateAndMeterMCPToken(r.Context(), mcpTok)
+			if errors.Is(qErr, agents.ErrMCPQuotaExceeded) {
 				writeError(w, 429, qErr.Error())
 				return
 			}
 			if ok {
 				if r.URL.Path == "/api/v1/mcp" || r.URL.Path == "/mcp" {
-					h.mcpAPIWithScopedToken(w, r.WithContext(context.WithValue(r.Context(), mcpTokenScopesKey{}, scopes)))
+					h.mcpAPIWithScopedToken(w, r.WithContext(h.store.Tokens.BindGrant(r.Context(), mcpTok, scopes)))
 					return
 				}
 				if scopes != nil && !scopes["read"] {
 					writeError(w, 403, "MCP token lacks required 'read' scope")
 					return
 				}
-				h.marketDataAPI(w, r.WithContext(context.WithValue(r.Context(), mcpTokenScopesKey{}, scopes)), mcpScopedSessionSentinel)
+				h.marketDataAPI(w, r.WithContext(h.store.Tokens.BindGrant(r.Context(), mcpTok, scopes)), mcpScopedSessionSentinel)
 				return
 			}
 			writeError(w, 401, "invalid or expired MCP token")
@@ -669,10 +657,6 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 			h.handleServiceQuotasAPI(w, r, token)
 			return
 		}
-		if strings.HasPrefix(r.URL.Path, "/api/v1/cloud/") {
-			h.handleCloudAPI(w, r, token)
-			return
-		}
 		if r.URL.Path == "/api/v1/wallets" || strings.HasPrefix(r.URL.Path, "/api/v1/wallets/") {
 			h.walletsAPI(w, r, token)
 			return
@@ -697,10 +681,7 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 			h.wenMiningAPI(w, r, token)
 			return
 		}
-		if stage5RouteHook != nil && stage5RouteHook(h, w, r, token) {
-			return
-		}
-		if stage6RouteHook != nil && stage6RouteHook(h, w, r, token) {
+		if h.handleHubRoute(w, r, token) {
 			return
 		}
 		switch r.URL.Path {
@@ -720,13 +701,6 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "unknown API operation")
 	}
 }
-
-var (
-	stage5RouteHook func(*HTTPHandler, http.ResponseWriter, *http.Request, string) bool
-	stage6RouteHook func(*HTTPHandler, http.ResponseWriter, *http.Request, string) bool
-	swarmRelayHook  func(*HTTPHandler, http.ResponseWriter, *http.Request)
-	cloudWakeupHook func(*HTTPHandler, http.ResponseWriter, *http.Request)
-)
 
 func normalizeRateIP(raw string) string {
 	ip := net.ParseIP(strings.TrimSpace(raw))

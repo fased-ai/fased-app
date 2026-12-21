@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/quantlab"
 )
 
@@ -25,7 +26,7 @@ func TestTradeRouterAccountsBotsDeskUnificationAndKillSwitch(t *testing.T) {
 		t.Fatalf("GET /api/v1/trade/accounts failed: code=%d body=%s", accResp.StatusCode, rawAcc)
 	}
 
-	// 2. Create Solana trading wallet (via custody) + enable Hyperliquid Feed & Trading -> appear in trade/accounts.
+	// 2. Create Solana trading wallet (via custody) + enable a feed. Only the wallet is an account.
 	wResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/create", ts.URL, token, csrf, `{"name":"Desk Hot SOL","role":"trading","rpcUrl":"https://api.mainnet-beta.solana.com"}`, "application/json")
 	wResp.Body.Close()
 	if wResp.StatusCode != http.StatusOK {
@@ -37,13 +38,31 @@ func TestTradeRouterAccountsBotsDeskUnificationAndKillSwitch(t *testing.T) {
 		t.Fatalf("enable hyperliquid plugin failed: %d", hlResp.StatusCode)
 	}
 
+	// An unconnected wallet starts with zero authority. Grant manual access
+	// explicitly in this test-owned store before using it as a positive control.
+	if opts := s.tradeAccounts().List(t.Context()); len(opts) != 1 || opts[0].ID != "paper" {
+		t.Fatalf("unconnected wallet or feed listed: %+v", opts)
+	}
+	cs, err := s.custodyBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wallets, err := cs.ListWallets(t.Context())
+	if err != nil || len(wallets) != 1 {
+		t.Fatalf("wallet fixture: %d %v", len(wallets), err)
+	}
+	if _, err = cs.UpdateConnections(t.Context(), wallets[0].ID, custody.ReadyConnectionsForRole(custody.RoleTrading), "owner"); err != nil {
+		t.Fatal(err)
+	}
+	s.ConfigureLiveCustody(true)
 	accResp2 := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/trade/accounts", "", token, "", "", "application/json")
 	rawAcc2, _ := io.ReadAll(accResp2.Body)
 	accResp2.Body.Close()
-	if !strings.Contains(string(rawAcc2), `"kind":"solana"`) || !strings.Contains(string(rawAcc2), `"id":"plugin:hyperliquid"`) {
-		t.Fatalf("expected solana wallet + hyperliquid exchange in trade/accounts: %s", rawAcc2)
+	if !strings.Contains(string(rawAcc2), `"kind":"solana"`) || strings.Contains(string(rawAcc2), `"id":"plugin:hyperliquid"`) {
+		t.Fatalf("expected trading wallet without a feed-only exchange in trade/accounts: %s", rawAcc2)
 	}
 
+	s.ConfigureLiveCustody(false)
 	// 3. Live order when --execution-profile=off MUST return an explicit error (no fake paper fill).
 	liveResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/trade/orders", ts.URL, token, csrf, `{
 		"venue":"hyperliquid","symbol":"BTC","side":"buy","quantity":0.1,"strategy":"market","mode":"manual","accountId":"plugin:hyperliquid","executionMode":"live"

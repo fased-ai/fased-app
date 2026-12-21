@@ -27,7 +27,6 @@
     "test:platform-install": "node scripts/check-platform-install.mjs"
   },
   "dependencies": {
-    "dockview-react": "^8.11.1",
     "lightweight-charts": "5.4.0",
     "lucide-react": "1.91.0",
     "react": "19.3.1",

@@ -2,6 +2,7 @@ package trade
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -51,6 +52,7 @@ func TestPR5A1LiveLimitNotFilledByCandleOHLC(t *testing.T) {
 func TestPR5A1StrategyGridAlternatingLevelsNoFlatDump(t *testing.T) {
 	curCandle := marketdata.Candle{Time: 1000, Open: 100, High: 101, Low: 99, Close: 100, Volume: 10}
 	svc, err := NewService(Config{
+		Now:     func() time.Time { return time.Unix(curCandle.Time, 0) },
 		DataDir: t.TempDir(),
 		MarketReader: func(_ context.Context, _, _, _ string, _ int) ([]marketdata.Candle, error) {
 			return []marketdata.Candle{curCandle}, nil
@@ -191,5 +193,292 @@ func TestPR5A1MidFlightKillAndMultiLegCancel(t *testing.T) {
 	mu.Unlock()
 	if len(gotMulti) != 2 {
 		t.Fatalf("expected 2 legs cancelled by SetKillSwitch, got %+v", gotMulti)
+	}
+}
+
+func TestStopBoundaries(t *testing.T) {
+	for _, n := range []int{0, 1, 200, 201} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			ctx := t.Context()
+			s, err := NewService(Config{DataDir: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			for i := range n {
+				id := fmt.Sprint(i)
+				if err := s.store.savePlan(ctx, OrderPlan{ID: id, Status: StatusActive, Simulated: true}); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.store.saveBot(ctx, TradeBot{ID: id, Status: BotStatusRunning}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := s.SetKillSwitch(ctx, true, "stop", "owner"); err != nil {
+				t.Fatal(err)
+			}
+			for i := range n {
+				id := fmt.Sprint(i)
+				p, err := s.store.getPlan(ctx, id)
+				if err != nil || p.Status != StatusKilled {
+					t.Errorf("plan %s: %s %v", id, p.Status, err)
+				}
+				b, err := s.store.getBot(ctx, id)
+				if err != nil || b.Status != BotStatusPaused {
+					t.Errorf("bot %s: %s %v", id, b.Status, err)
+				}
+			}
+			if err := s.store.saveBot(ctx, TradeBot{ID: "stale", Status: BotStatusRunning}); err == nil {
+				t.Error("stale running bot write accepted during stop")
+			}
+		})
+	}
+}
+
+func stopTestPlan() OrderPlan {
+	return OrderPlan{ID: "stop-p", Venue: "hyperliquid", ExecutionNetwork: "testnet", AccountID: "venue:a", Symbol: "BTC", Status: StatusActive, ExecutionMode: ExecutionModeLive, VenueOrderID: "1", VenueOrderIDs: []string{"1", "2", "1"}}
+}
+
+func TestStopPartialRestart(t *testing.T) {
+	ctx := t.Context()
+	for _, outcome := range []string{StatusFilled, StatusCancelled} {
+		t.Run(outcome, func(t *testing.T) {
+			var s *Service
+			calls := []string{}
+			cfg := Config{DataDir: t.TempDir(), LiveCanceler: func(ctx context.Context, p OrderPlan) error {
+				if !s.IsKillSwitchActive(ctx) {
+					t.Error("remote call before local block")
+				}
+				if !s.opMu.TryLock() {
+					t.Fatal("venue I/O under operation lock")
+				}
+				s.opMu.Unlock()
+				calls = append(calls, p.VenueOrderID)
+				if p.VenueOrderID == "2" {
+					return context.DeadlineExceeded
+				}
+				return nil
+			}}
+			var err error
+			s, err = NewService(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := stopTestPlan()
+			if err = s.store.savePlan(ctx, p); err != nil {
+				t.Fatal(err)
+			}
+			if k, err := s.SetKillSwitch(ctx, true, "stop", "owner"); err == nil || !k.Active {
+				t.Errorf("partial result lost: %+v %v", k, err)
+			}
+			if err = s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			s, err = NewService(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			if _, err = s.SetKillSwitch(ctx, true, "again", "owner"); err == nil {
+				t.Error("restart forgot pending leg")
+			}
+			if fmt.Sprint(calls) != "[1 2]" {
+				t.Errorf("cancel calls %v", calls)
+			}
+			wrong := p.VenueOrderRef("2")
+			wrong.Network = "mainnet"
+			if s.MarkVenueOrderTerminal(ctx, wrong, outcome) != 0 {
+				t.Error("wrong network settled")
+			}
+			if _, err = s.SetKillSwitch(ctx, false, "resume", "owner"); err == nil || !s.IsKillSwitchActive(ctx) {
+				t.Error("premature resume")
+			}
+			ref := p.VenueOrderRef("2")
+			if s.MarkVenueOrderTerminal(ctx, ref, outcome) != 1 || s.MarkVenueOrderTerminal(ctx, ref, outcome) != 0 {
+				t.Error("delayed receipt must settle exactly once")
+			}
+			got, err := s.store.getPlan(ctx, p.ID)
+			if err != nil || got.Status != StatusKilled {
+				t.Errorf("plan reactivated: %s %v", got.Status, err)
+			}
+			if _, err = s.SetKillSwitch(ctx, false, "resume", "owner"); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestStopMissingCanceler(t *testing.T) {
+	s, err := NewService(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.store.savePlan(t.Context(), stopTestPlan()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetKillSwitch(t.Context(), true, "stop", "owner"); err == nil {
+		t.Error("missing canceler reported success")
+	}
+}
+
+func TestStopPreservesProtectionAndLateFill(t *testing.T) {
+	ctx := t.Context()
+	var s *Service
+	var calls []string
+	var err error
+	s, err = NewService(Config{DataDir: t.TempDir(), LiveCanceler: func(ctx context.Context, p OrderPlan) error {
+		calls = append(calls, p.VenueOrderID)
+		if p.VenueOrderID == "1" && s.MarkVenueOrderTerminal(ctx, p.VenueOrderRef("1"), StatusFilled) != 1 {
+			t.Error("lost receipt during cancel")
+		}
+		return context.DeadlineExceeded
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	p := stopTestPlan()
+	p.VenueOrderIDs = []string{"1", "2", "3", "4"}
+	p.StopOrderID = "2"
+	p.TakeProfitLegs = []TakeProfitLeg{{VenueOrderID: "3"}}
+	p.ReplacedOrderIDs = map[string]string{"4": "1"}
+	if err := s.store.savePlan(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetKillSwitch(ctx, true, "stop", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(calls) != "[1]" {
+		t.Errorf("unexpected cancel targets %v", calls)
+	}
+}
+
+func TestStopManualMissingCanceler(t *testing.T) {
+	s, err := NewService(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	p := stopTestPlan()
+	if err := s.store.savePlan(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CancelPlan(t.Context(), p.ID); err == nil {
+		t.Error("manual cancel reported success without a venue")
+	}
+}
+
+func TestStopMidFlightResume(t *testing.T) {
+	var s *Service
+	var err error
+	var attempted bool
+	s, err = NewService(Config{DataDir: t.TempDir(), LiveExecutor: func(ctx context.Context, _ OrderRequest, _ float64) (LiveExecReceipt, error) {
+		attempted = true
+		k, e := s.SetKillSwitch(ctx, true, "stop", "owner")
+		if !k.Active || e == nil {
+			t.Error("unsettled submission omitted from stop result")
+		}
+		if _, e := s.SetKillSwitch(ctx, false, "resume", "owner"); e == nil {
+			t.Error("resumed before venue returned")
+		}
+		return LiveExecReceipt{VenueOrderID: "52", ExecutionNetwork: "testnet"}, nil
+	}, LiveCanceler: func(context.Context, OrderPlan) error { return context.DeadlineExceeded }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	_, err = s.SubmitOrder(t.Context(), OrderRequest{Venue: "hyperliquid", Symbol: "BTC", Mode: ModeManual, ExecutionMode: ExecutionModeLive, AccountID: "venue:a", Strategy: StrategyLimit, Side: SideBuy, Quantity: 0.1, EntryPrice: 95})
+	if !attempted || err == nil {
+		t.Errorf("missing partial submission error: %v", err)
+	}
+	snap, err := s.GetSnapshot(t.Context())
+	if err != nil || snap.Stop == nil || len(snap.Stop.Pending) != 1 || snap.Stop.Pending[0].OrderID != "52" {
+		t.Errorf("missing late leg: %+v %v", snap.Stop, err)
+	}
+}
+
+func TestStopDuringIcebergDispatch(t *testing.T) {
+	var s *Service
+	var err error
+	s, err = NewService(Config{DataDir: t.TempDir(), MarketReader: func(context.Context, string, string, string, int) ([]marketdata.Candle, error) {
+		return makeTestCandles(100, []float64{100, 100}), nil
+	}, LiveExecutor: func(ctx context.Context, _ OrderRequest, _ float64) (LiveExecReceipt, error) {
+		_, _ = s.SetKillSwitch(ctx, true, "stop", "owner")
+		return LiveExecReceipt{VenueOrderID: "53", ExecutionNetwork: "testnet"}, nil
+	}, LiveCanceler: func(context.Context, OrderPlan) error { return context.DeadlineExceeded }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	p := stopTestPlan()
+	p.Strategy, p.Quantity, p.ClipSize, p.VenueOrderID, p.VenueOrderIDs = StrategyIceberg, 5, 1, "", nil
+	p.Side, p.EntryPrice = SideBuy, 100
+	if err := s.store.savePlan(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.EvaluateActive(t.Context()); err == nil {
+		t.Error("missing late cancellation error")
+	}
+	got, err := s.store.getPlan(t.Context(), p.ID)
+	if err != nil || got.Status != StatusKilled || !got.stopPending("53") {
+		t.Errorf("missing clip after stop: %s %+v %v", got.Status, got.StopLegs, err)
+	}
+}
+
+func TestStopRestartEvidence(t *testing.T) {
+	ctx := t.Context()
+	cfg := Config{DataDir: t.TempDir(), LiveCanceler: func(_ context.Context, p OrderPlan) error {
+		if p.VenueOrderID == "2" {
+			return context.DeadlineExceeded
+		}
+		return nil
+	}}
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := stopTestPlan()
+	if err := s.store.savePlan(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = s.SetKillSwitch(ctx, true, "stop", "owner")
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	snap, err := s.GetSnapshot(ctx)
+	if err != nil || snap.Stop == nil || fmt.Sprint(snap.Stop.PlanIDs) != "[stop-p]" || fmt.Sprint(snap.Stop.Pending) != "[{stop-p 2 timeout}]" {
+		t.Fatalf("stop state after restart: %+v %v", snap.Stop, err)
+	}
+	if s.MarkVenueOrderTerminal(ctx, p.VenueOrderRef("2"), StatusFilled) != 1 {
+		t.Fatal("missing receipt")
+	}
+	if _, err := s.SetKillSwitch(ctx, false, "resume", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.store.getPlan(ctx, p.ID)
+	if err != nil || got.StopOpen || got.StopLegs["1"] != StatusCancelled || got.StopLegs["2"] != StatusFilled {
+		t.Errorf("lost leg evidence: %+v %v", got.StopLegs, err)
+	}
+}
+
+func TestStopUnboundManagedOrder(t *testing.T) {
+	s, err := NewService(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	p := stopTestPlan()
+	p.VenueOrderID, p.VenueOrderIDs, p.ExchangeManaged = "", nil, true
+	if err := s.store.savePlan(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	if k, err := s.SetKillSwitch(t.Context(), true, "stop", "owner"); err == nil || len(k.Pending) != 1 {
+		t.Errorf("missing venue ID silently cleared: %+v %v", k, err)
 	}
 }

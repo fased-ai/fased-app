@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/auth"
+	"github.com/fased-ai/fased-app/internal/custody"
 )
 
 func TestWaveS7ServerKeyedCSRFAndPersistence(t *testing.T) {
@@ -154,7 +155,7 @@ func TestWaveS7SplitLimitersAuditChainAndRedaction(t *testing.T) {
 	if strings.Contains(redQN, "a1b2c3d4e5f67890a1b2c3d4e5f67890a1b2c3d4") {
 		t.Fatalf("redactedPluginEndpoint leaked QuickNode path token: %s", redQN)
 	}
-	if got := sanitizePublicURL("https://mainnet.helius-rpc.com/v2/secret123?api-key=topsecret#frag"); got != "https://mainnet.helius-rpc.com" {
-		t.Fatalf("sanitizePublicURL leaked path/query: %s", got)
+	if _, got, err := custody.ValidateSolanaRPCURLWithOptions("https://mainnet.helius-rpc.com/v2/secret123?api-key=topsecret", false); err != nil || got != "https://mainnet.helius-rpc.com" {
+		t.Fatalf("RPC host leaked path/query: %s", got)
 	}
 }

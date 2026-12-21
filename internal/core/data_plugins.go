@@ -6,13 +6,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/fased-ai/fased-app/internal/netguard"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,11 +35,7 @@ const (
 	PluginCatRPCs        = "rpcs"
 )
 
-type sealedPluginSecret struct {
-	Nonce      []byte `json:"nonce"`
-	Ciphertext []byte `json:"ciphertext"`
-	Masked     string `json:"masked,omitempty"`
-}
+type sealedPluginSecret = providersecrets.SealedValue
 
 type dataPluginRecord struct {
 	ID              string              `json:"id"`
@@ -65,8 +64,10 @@ type dataPluginRecord struct {
 }
 
 type dataPluginsDoc struct {
-	Version int                `json:"version"`
-	Plugins []dataPluginRecord `json:"plugins"`
+	// Retain retired built-ins on disk only, including sealed settings.
+	inactive []dataPluginRecord
+	Version  int                `json:"version"`
+	Plugins  []dataPluginRecord `json:"plugins"`
 }
 
 // DataPluginView is the safe HTTP-facing representation of a pluggable data/feed/RPC source.
@@ -140,12 +141,12 @@ type CustomDataPluginInput struct {
 func defaultDataPluginsCatalog() []dataPluginRecord {
 	out := []dataPluginRecord{
 		{ID: "hyperliquid", Name: "Hyperliquid", Category: PluginCatExchanges, Endpoint: "https://api.hyperliquid.xyz", SupportsFeed: true, SupportsTrading: true, BuiltIn: true},
-		{ID: "binance", Name: "Binance", Category: PluginCatExchanges, Endpoint: "https://data-api.binance.vision", SupportsFeed: true, SupportsTrading: true, BuiltIn: true},
-		{ID: "bybit", Name: "Bybit", Category: PluginCatExchanges, Endpoint: "https://api.bybit.com", SupportsFeed: true, SupportsTrading: true, BuiltIn: true},
-		{ID: "okx", Name: "OKX", Category: PluginCatExchanges, Endpoint: "https://www.okx.com", SupportsFeed: true, SupportsTrading: true, BuiltIn: true},
-		{ID: "kraken", Name: "Kraken", Category: PluginCatExchanges, Endpoint: "https://api.kraken.com", SupportsFeed: true, SupportsTrading: true, BuiltIn: true},
-		{ID: "coinbase", Name: "Coinbase", Category: PluginCatExchanges, Endpoint: "https://api.exchange.coinbase.com", SupportsFeed: true, SupportsTrading: true, BuiltIn: true},
-		{ID: "deribit", Name: "Deribit", Category: PluginCatExchanges, Endpoint: "https://www.deribit.com", SupportsFeed: true, SupportsTrading: true, BuiltIn: true},
+		{ID: "binance", Name: "Binance", Category: PluginCatExchanges, Endpoint: "https://data-api.binance.vision", SupportsFeed: true, SupportsTrading: false, BuiltIn: true},
+		{ID: "bybit", Name: "Bybit", Category: PluginCatExchanges, Endpoint: "https://api.bybit.com", SupportsFeed: true, SupportsTrading: false, BuiltIn: true},
+		{ID: "okx", Name: "OKX", Category: PluginCatExchanges, Endpoint: "https://www.okx.com", SupportsFeed: true, SupportsTrading: false, BuiltIn: true},
+		{ID: "kraken", Name: "Kraken", Category: PluginCatExchanges, Endpoint: "https://api.kraken.com", SupportsFeed: true, SupportsTrading: false, BuiltIn: true},
+		{ID: "coinbase", Name: "Coinbase", Category: PluginCatExchanges, Endpoint: "https://api.exchange.coinbase.com", SupportsFeed: true, SupportsTrading: false, BuiltIn: true},
+		{ID: "deribit", Name: "Deribit", Category: PluginCatExchanges, Endpoint: "https://www.deribit.com", SupportsFeed: true, SupportsTrading: false, BuiltIn: true},
 		{ID: "solana", Name: "Solana DEX (Jupiter / Gecko)", Category: PluginCatExchanges, Endpoint: "https://api.geckoterminal.com", SupportsFeed: true, SupportsTrading: true, BuiltIn: true},
 		{ID: "birdeye", Name: "Birdeye Solana OHLCV", Category: PluginCatExchanges, Kind: "solana_ohlcv", Endpoint: "https://public-api.birdeye.so", SupportsFeed: true, BuiltIn: true},
 		{ID: "coingecko_pro", Name: "CoinGecko Pro On-Chain", Category: PluginCatExchanges, Kind: "solana_ohlcv", Endpoint: "https://pro-api.coingecko.com", SupportsFeed: true, BuiltIn: true},
@@ -159,8 +160,8 @@ func defaultDataPluginsCatalog() []dataPluginRecord {
 		{ID: "fmp", Name: "Financial Modeling Prep", Category: PluginCatNews, Kind: "macro_news", Endpoint: "https://financialmodelingprep.com", SupportsFeed: true, BuiltIn: true},
 		{ID: "twelvedata", Name: "Twelve Data Markets", Category: PluginCatNews, Kind: "macro_news", Endpoint: "https://api.twelvedata.com", SupportsFeed: true, BuiltIn: true},
 		{ID: "massive", Name: "Massive (Polygon.io)", Category: PluginCatNews, Kind: "macro_news", Endpoint: "https://api.massive.com", SupportsFeed: true, BuiltIn: true},
-		{ID: "alpaca", Name: "Alpaca Markets", Category: PluginCatExchanges, Endpoint: "https://data.alpaca.markets", SupportsFeed: true, SupportsTrading: true, BuiltIn: true},
-		{ID: "ibkr", Name: "Interactive Brokers", Category: PluginCatExchanges, Endpoint: "https://127.0.0.1:5000", SupportsFeed: true, SupportsTrading: true, AllowLocalhost: true, BuiltIn: true},
+		{ID: "alpaca", Name: "Alpaca Markets", Category: PluginCatExchanges, Endpoint: "https://data.alpaca.markets", SupportsFeed: true, SupportsTrading: false, BuiltIn: true},
+		{ID: "ibkr", Name: "Interactive Brokers", Category: PluginCatExchanges, Endpoint: "https://127.0.0.1:5000", SupportsFeed: true, SupportsTrading: false, AllowLocalhost: true, BuiltIn: true},
 		{ID: "fred", Name: "FRED Macro Series", Category: PluginCatExchanges, Endpoint: "https://fred.stlouisfed.org", SupportsFeed: true, BuiltIn: true},
 		{ID: "sec_edgar", Name: "SEC EDGAR Filings", Category: PluginCatExchanges, Endpoint: "https://data.sec.gov", SupportsFeed: true, BuiltIn: true},
 		{ID: "lighter", Name: "Lighter", Category: PluginCatExchanges, Endpoint: "https://mainnet.zklighter.elliot.ai", SupportsFeed: true, SupportsTrading: true, BuiltIn: true},
@@ -175,14 +176,13 @@ func defaultDataPluginsCatalog() []dataPluginRecord {
 		// Chain RPC Providers (all disabled until explicitly configured/activated by user)
 		{ID: "solana-mainnet", Name: "Solana Mainnet RPC", Category: PluginCatRPCs, Kind: "solana", Cluster: "mainnet-beta", Endpoint: "https://api.mainnet-beta.solana.com", SupportsFeed: true, SupportsTrading: true, BuiltIn: true},
 		{ID: "solana-devnet", Name: "Solana Devnet RPC", Category: PluginCatRPCs, Kind: "solana", Cluster: "devnet", Endpoint: "https://api.devnet.solana.com", SupportsFeed: true, SupportsTrading: true, BuiltIn: true},
-		{ID: "evm-arbitrum", Name: "Arbitrum One RPC", Category: PluginCatRPCs, Kind: "evm", Cluster: "arbitrum", Endpoint: "https://arb1.arbitrum.io/rpc", SupportsFeed: true, SupportsTrading: true, BuiltIn: true},
-		{ID: "evm-mainnet", Name: "Ethereum Mainnet RPC", Category: PluginCatRPCs, Kind: "evm", Cluster: "ethereum", Endpoint: "https://eth.llamarpc.com", SupportsFeed: true, SupportsTrading: true, BuiltIn: true},
+		{ID: "evm-mainnet", Name: "Ethereum Mainnet RPC", Category: PluginCatRPCs, Kind: "evm", Cluster: "ethereum", Endpoint: "https://eth.llamarpc.com", SupportsFeed: true, BuiltIn: true},
 	}
 
 	for _, src := range worldintel.DefaultSources() {
 		cat := PluginCatNews
 		supportsTrading := false
-		if src.Kind == worldintel.KindPolymarket || src.Kind == worldintel.KindKalshi {
+		if src.Kind == worldintel.KindPolymarket {
 			cat = PluginCatPredictions
 			supportsTrading = true
 		}
@@ -365,6 +365,9 @@ func mergePluginDefaults(doc *dataPluginsDoc) {
 			}
 			cur.SupportsFeed = def.SupportsFeed
 			cur.SupportsTrading = def.SupportsTrading
+			if !cur.SupportsTrading {
+				cur.TradingEnabled = false
+			}
 			cur.BuiltIn = true
 			if cur.Endpoint == "" {
 				cur.Endpoint = def.Endpoint
@@ -376,9 +379,12 @@ func mergePluginDefaults(doc *dataPluginsDoc) {
 	}
 	for _, p := range doc.Plugins {
 		if !seen[p.ID] {
-			if p.ID == "worldmonitor-local" || p.ID == "kalshi-open" {
+			if p.BuiltIn || p.ID == "worldmonitor-local" || p.ID == "kalshi-open" {
+				doc.inactive = append(doc.inactive, p)
 				continue
 			}
+			p.SupportsTrading = false
+			p.TradingEnabled = false
 			merged = append(merged, p)
 		}
 	}
@@ -390,6 +396,18 @@ func (s *Store) dataPluginsPath() string {
 }
 
 func (s *Store) loadDataPluginsLocked() (*dataPluginsDoc, error) {
+	if s.dataPlugins != nil {
+		return s.dataPlugins, nil
+	}
+	doc, err := s.readDataPluginsLocked(true)
+	if err == nil {
+		s.dataPlugins = doc
+	}
+	return doc, err
+}
+
+// Account reads never persist catalog upgrades or populate the editor cache.
+func (s *Store) readDataPluginsLocked(upgrade bool) (*dataPluginsDoc, error) {
 	if s.dataPlugins != nil {
 		return s.dataPlugins, nil
 	}
@@ -406,15 +424,20 @@ func (s *Store) loadDataPluginsLocked() (*dataPluginsDoc, error) {
 	beforeCount := len(doc.Plugins)
 	hadLegacyText := hadFile && (strings.Contains(string(raw), "worldmonitor-local") || strings.Contains(string(raw), "(BYOK)"))
 	mergePluginDefaults(doc)
-	if hadFile && (hadLegacyText || len(doc.Plugins) != beforeCount) {
-		_ = WritePrivateJSON(s.dataPluginsPath(), doc)
+	if upgrade && hadFile && (hadLegacyText || len(doc.Plugins)+len(doc.inactive) != beforeCount) {
+		_ = s.writeDataPluginsLocked(doc)
 	}
-	s.dataPlugins = doc
 	return doc, nil
 }
 
+func (s *Store) writeDataPluginsLocked(doc *dataPluginsDoc) error {
+	disk := *doc
+	disk.Plugins = append(doc.Plugins[:len(doc.Plugins):len(doc.Plugins)], doc.inactive...)
+	return WritePrivateJSON(s.dataPluginsPath(), &disk)
+}
+
 func (s *Store) saveDataPluginsLocked(doc *dataPluginsDoc) error {
-	if err := WritePrivateJSON(s.dataPluginsPath(), doc); err != nil {
+	if err := s.writeDataPluginsLocked(doc); err != nil {
 		return err
 	}
 	s.dataPlugins = doc
@@ -663,7 +686,7 @@ func validatePluginEndpointURL(raw string, allowLocalhost bool) (string, error) 
 	if scheme != "https" {
 		return "", errors.New("remote endpoints must use https")
 	}
-	if ip, err := netip.ParseAddr(host); err == nil && !custody.IsPublicUnicastIP(ip) {
+	if ip, err := netip.ParseAddr(host); err == nil && !netguard.IsPublicUnicastIP(ip) {
 		return "", errors.New("private or non-public IP endpoints are blocked")
 	}
 	return u.String(), nil
@@ -681,10 +704,7 @@ func (s *Store) ListDataPlugins() (DataPluginsResponse, error) {
 	}
 	res := buildPluginsResponse(doc)
 	s.pluginsMu.Unlock()
-
-	s.marketDataMu.Lock()
-	md := s.marketData
-	s.marketDataMu.Unlock()
+	md := s.marketData.current.Load()
 	if md != nil {
 		telem := md.GetVenueTelemetry()
 		for i := range res.Plugins {
@@ -720,6 +740,10 @@ func (s *Store) UpdateDataPlugin(ctx context.Context, id string, patch DataPlugi
 		return DataPluginView{}, os.ErrNotExist
 	}
 	rec := doc.Plugins[idx]
+	if rec.Category == PluginCatExchanges && patch.APISecret != nil && strings.TrimSpace(*patch.APISecret) != "" {
+		s.pluginsMu.Unlock()
+		return DataPluginView{}, errors.New("data connections cannot store exchange signing secrets")
+	}
 	if patch.AllowLocalhost != nil {
 		rec.AllowLocalhost = *patch.AllowLocalhost
 		if !rec.AllowLocalhost && rec.Endpoint != "" && patch.Endpoint == nil {
@@ -832,6 +856,11 @@ func (s *Store) UpdateDataPlugin(ctx context.Context, id string, patch DataPlugi
 	}
 	s.pluginsMu.Unlock()
 
+	if rec.Category == PluginCatExchanges && (!rec.Enabled || !rec.DataFeedEnabled) {
+		if md := s.loadedMarketDataService(); md != nil {
+			md.RecheckRecorderSources()
+		}
+	}
 	if (rec.Category == PluginCatNews || rec.Category == PluginCatPredictions) &&
 		rec.Kind != "macro_institutional" && rec.Kind != "macro_news" && rec.Kind != "macro_calendar" {
 		s.syncPluginToWorldIntel(ctx, rec)
@@ -844,6 +873,9 @@ func (s *Store) AddCustomDataPlugin(ctx context.Context, in CustomDataPluginInpu
 		return DataPluginView{}, errors.New("workspace store unavailable")
 	}
 	cat := strings.ToLower(strings.TrimSpace(in.Category))
+	if cat == PluginCatExchanges && strings.TrimSpace(in.APISecret) != "" {
+		return DataPluginView{}, errors.New("data connections cannot store exchange signing secrets")
+	}
 	if cat != PluginCatExchanges && cat != PluginCatNews && cat != PluginCatPredictions && cat != PluginCatRPCs {
 		return DataPluginView{}, errors.New("invalid category (exchanges, news, predictions, or rpcs)")
 	}
@@ -891,7 +923,7 @@ func (s *Store) AddCustomDataPlugin(ctx context.Context, in CustomDataPluginInpu
 		Enabled:         enabled,
 		DataFeedEnabled: enabled,
 		SupportsFeed:    true,
-		SupportsTrading: cat == PluginCatRPCs || cat == PluginCatExchanges,
+		SupportsTrading: false,
 		BuiltIn:         false,
 		Custom:          true,
 		AllowLocalhost:  in.AllowLocalhost,
@@ -975,6 +1007,11 @@ func (s *Store) DeleteCustomDataPlugin(ctx context.Context, id string) (bool, er
 	}
 	s.pluginsMu.Unlock()
 
+	if removed.Category == PluginCatExchanges {
+		if md := s.loadedMarketDataService(); md != nil {
+			md.RecheckRecorderSources()
+		}
+	}
 	if removed.Category == PluginCatNews || removed.Category == PluginCatPredictions {
 		if wi := s.loadedWorldIntelService(); wi != nil {
 			_, _ = wi.DeleteSource(ctx, removed.ID)
@@ -1048,201 +1085,92 @@ func (s *Store) syncWorldIntelSourceState(id string, src worldintel.SourceConfig
 	}
 }
 
-func pluginIDsForMarketVenue(venue string) []string {
-	switch strings.ToLower(strings.TrimSpace(venue)) {
-	case marketdata.VenueHyperliquid, marketdata.VenueHyperliquidTestnet:
-		return []string{"hyperliquid"}
-	case marketdata.VenueBinance:
-		return []string{"binance"}
-	case marketdata.VenueBybit:
-		return []string{"bybit"}
-	case marketdata.VenueOKX:
-		return []string{"okx"}
-	case marketdata.VenueKraken:
-		return []string{"kraken"}
-	case marketdata.VenueCoinbase:
-		return []string{"coinbase"}
-	case marketdata.VenueDeribit:
-		return []string{"deribit"}
-	case marketdata.VenueSolana, "jupiter":
-		return []string{"solana"}
-	case marketdata.VenueAlpaca, "equities", "ibkr":
-		return []string{"alpaca", "ibkr"}
-	case marketdata.VenueFRED:
-		return []string{"fred"}
-	case marketdata.VenueSEC:
-		return []string{"sec_edgar"}
-	case marketdata.VenueLighter, marketdata.VenueLighterTestnet:
-		return []string{"lighter"}
-	case marketdata.VenueYahoo:
-		return []string{"yahoo"}
-	case marketdata.VenueDEX:
-		return []string{"geckoterminal_dex"}
-	case marketdata.VenueCustom:
-		return []string{"custom"}
-	default:
-		return []string{strings.ToLower(strings.TrimSpace(venue))}
-	}
-}
-
-func (s *Store) isMarketVenueEnabled(venue string) bool {
-	if s == nil {
-		return false
-	}
-	// Fixture tests stay compatible unless the test explicitly enables strict plugin enforcement.
-	if s.providerFixture && !s.enforceDataPlugins {
-		return true
-	}
-	if strings.TrimSpace(venue) == "" {
-		return len(s.enabledMarketPluginIDs()) > 0
+func (s *Store) enabledPluginKey(providerID string) (string, bool) {
+	id := strings.ToLower(strings.TrimSpace(providerID))
+	if id == "" {
+		return "", false
 	}
 	s.pluginsMu.Lock()
-	defer s.pluginsMu.Unlock()
 	doc, err := s.loadDataPluginsLocked()
-	if err != nil {
-		return false
-	}
-	candidates := pluginIDsForMarketVenue(venue)
-	for _, p := range doc.Plugins {
-		if p.Category != PluginCatExchanges {
-			continue
-		}
-		for _, want := range candidates {
-			if p.ID == want && p.Enabled && p.DataFeedEnabled {
-				return true
+	var (
+		enabled bool
+		sealed  *sealedPluginSecret
+	)
+	if err == nil && doc != nil {
+		for _, p := range doc.Plugins {
+			if p.ID == id {
+				enabled = p.Enabled
+				if p.SealedAPIKey != nil {
+					cp := *p.SealedAPIKey
+					sealed = &cp
+				}
+				break
 			}
 		}
 	}
-	return false
-}
-
-// CoreNewsFeedPluginIDs lists the free zero-key ticker/chart feeds activated when
-// enabling #news (or #trade), ensuring live prices, heatmaps, and Solana audits work immediately.
-var CoreNewsFeedPluginIDs = []string{
-	"hyperliquid", "lighter", "solana", "rugcheck", "binance", "okx", "coinbase", "yahoo",
-}
-
-// ProTradingIndicatorPluginIDs lists the additional free zero-key feeds required for
-// full #trade indicators & orderflow (aggregated liquidations, global OI/funding, Options GEX, FRED macro).
-var ProTradingIndicatorPluginIDs = []string{
-	"bybit", "kraken", "deribit", "fred",
-}
-
-// CoreMarketFeedPluginIDs lists the full zero-key Trading + Indicators default feed bundle.
-var CoreMarketFeedPluginIDs = []string{
-	"hyperliquid", "lighter", "solana", "rugcheck", "binance", "okx", "coinbase", "yahoo",
-	"bybit", "kraken", "deribit", "fred",
-}
-
-// BootstrapFeedsResult describes the outcome of an idempotent market feed bootstrap call.
-type BootstrapFeedsResult struct {
-	Scope               string   `json:"scope"`
-	Enabled             []string `json:"enabled"`
-	SkippedUserDisabled []string `json:"skippedUserDisabled,omitempty"`
-	Count               int      `json:"count"`
+	s.pluginsMu.Unlock()
+	if !enabled || sealed == nil {
+		return "", false
+	}
+	key, uErr := s.unsealPluginValue(id, "apiKey", sealed)
+	if uErr != nil || strings.TrimSpace(key) == "" {
+		return "", false
+	}
+	return strings.TrimSpace(key), true
 }
 
 // BootstrapMarketFeeds atomically activates data feeds for the requested scope ("news" or "trading")
 // while leaving TradingEnabled untouched and respecting manual user opt-outs unless forceReset=true.
-func (s *Store) BootstrapMarketFeeds(scope string, forceReset bool) (BootstrapFeedsResult, error) {
+func (s *Store) BootstrapMarketFeeds(scope string, forceReset bool) (marketdata.BootstrapFeedsResult, error) {
 	if s == nil {
-		return BootstrapFeedsResult{}, errors.New("workspace store unavailable")
-	}
-	normScope := strings.ToLower(strings.TrimSpace(scope))
-	if normScope != "news" {
-		normScope = "trading"
-	}
-	targetList := CoreMarketFeedPluginIDs
-	if normScope == "news" {
-		targetList = CoreNewsFeedPluginIDs
-	}
-	want := make(map[string]bool, len(targetList))
-	for _, id := range targetList {
-		want[id] = true
+		return marketdata.BootstrapFeedsResult{}, errors.New("workspace store unavailable")
 	}
 
 	s.pluginsMu.Lock()
 	doc, err := s.loadDataPluginsLocked()
 	if err != nil {
 		s.pluginsMu.Unlock()
-		return BootstrapFeedsResult{}, err
+		return marketdata.BootstrapFeedsResult{}, err
 	}
-	var enabledIDs []string
-	var skippedIDs []string
+	feeds := make([]marketdata.FeedSetting, len(doc.Plugins))
+	for i, p := range doc.Plugins {
+		feeds[i] = marketdata.FeedSetting{ID: p.ID, Kind: p.Kind, Active: p.Enabled && p.DataFeedEnabled, UserDisabled: p.UserDisabled}
+	}
+	result := marketdata.PlanBootstrap(scope, forceReset, feeds)
 	changed := false
-	// If all primary trading venues (hyperliquid, lighter, solana) were explicitly stopped
-	// (e.g. via "Stop Feeds" -> zero-feeds state) and zero target exchanges are currently active,
-	// clicking "Start Feeds" / bootstrap must recover the scope rather than staying stuck at 0 feeds.
-	anyTargetEnabled := false
-	allPrimaryUserDisabled := true
-	primaryCount := 0
 	for i := range doc.Plugins {
-		p := doc.Plugins[i]
-		if !want[p.ID] || p.Kind == "solana_security" {
+		p := &doc.Plugins[i]
+		if !slices.Contains(result.Enabled, p.ID) || (feeds[i].Active && !p.UserDisabled) {
 			continue
 		}
-		if p.Enabled && p.DataFeedEnabled {
-			anyTargetEnabled = true
+		if !feeds[i].Active && (p.LastStatus == "" || p.LastStatus == "disabled") {
+			p.LastStatus = "ready"
 		}
-		if p.ID == "hyperliquid" || p.ID == "lighter" || p.ID == "solana" {
-			primaryCount++
-			if !p.UserDisabled {
-				allPrimaryUserDisabled = false
-			}
-		}
-	}
-	effectiveReset := forceReset || (!anyTargetEnabled && primaryCount > 0 && allPrimaryUserDisabled)
-	for i := range doc.Plugins {
-		if !want[doc.Plugins[i].ID] {
-			continue
-		}
-		if doc.Plugins[i].UserDisabled && !effectiveReset {
-			skippedIDs = append(skippedIDs, doc.Plugins[i].ID)
-			continue
-		}
-		if effectiveReset && doc.Plugins[i].UserDisabled {
-			doc.Plugins[i].UserDisabled = false
-			changed = true
-		}
-		if !doc.Plugins[i].Enabled || !doc.Plugins[i].DataFeedEnabled {
-			doc.Plugins[i].Enabled = true
-			doc.Plugins[i].DataFeedEnabled = true
-			if doc.Plugins[i].LastStatus == "" || doc.Plugins[i].LastStatus == "disabled" {
-				doc.Plugins[i].LastStatus = "ready"
-			}
-			changed = true
-		}
-		enabledIDs = append(enabledIDs, doc.Plugins[i].ID)
+		p.Enabled, p.DataFeedEnabled, p.UserDisabled = true, true, false
+		changed = true
 	}
 	if changed {
 		if err := s.saveDataPluginsLocked(doc); err != nil {
 			s.pluginsMu.Unlock()
-			return BootstrapFeedsResult{}, err
+			return marketdata.BootstrapFeedsResult{}, err
 		}
 	}
 	s.pluginsMu.Unlock()
 
 	if changed {
-		s.marketDataMu.Lock()
-		md := s.marketData
-		s.marketDataMu.Unlock()
+		md := s.marketData.current.Load()
 		if md != nil {
 			md.Publish(marketdata.Event{
 				Type:      "data_plugins.changed",
 				Timestamp: s.now().UTC().UnixMilli(),
 				Payload: map[string]any{
-					"scope":   normScope,
-					"enabled": enabledIDs,
+					"scope":   result.Scope,
+					"enabled": result.Enabled,
 				},
 			})
 		}
 	}
-	return BootstrapFeedsResult{
-		Scope:               normScope,
-		Enabled:             enabledIDs,
-		SkippedUserDisabled: skippedIDs,
-		Count:               len(enabledIDs),
-	}, nil
+	return result, nil
 }
 
 // EnableCoreMarketFeeds atomically activates data feeds for the canonical Trading default bundle
@@ -1255,8 +1183,8 @@ func (s *Store) EnableCoreMarketFeeds() ([]string, error) {
 	return res.Enabled, nil
 }
 
-func (s *Store) enabledMarketPluginIDs() map[string]bool {
-	out := map[string]bool{}
+func (s *Store) enabledMarketPluginIDs() marketdata.Providers {
+	out := marketdata.Providers{}
 	if s == nil {
 		return out
 	}
@@ -1373,7 +1301,7 @@ func (s *Store) syncSolanaRPCPluginFromCustody(ctx context.Context, cluster, raw
 	}
 	en := true
 	patch := DataPluginPatch{Enabled: &en, Endpoint: &raw}
-	if !onchain.IsReleaseBuild() && os.Getenv("FASED_ALLOW_LOOPBACK_RPC") == "1" && isLoopbackOSINTURL(raw) {
+	if !onchain.IsReleaseBuild() && os.Getenv("FASED_ALLOW_LOOPBACK_RPC") == "1" && isLoopbackPluginURL(raw) {
 		allowLocal := true
 		patch.AllowLocalhost = &allowLocal
 	}
@@ -1807,4 +1735,22 @@ func (h *HTTPHandler) dataPluginsAPI(w http.ResponseWriter, r *http.Request, tok
 	default:
 		writeError(w, 404, "unknown data-plugins operation")
 	}
+}
+
+func isLoopbackPluginURL(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	host := strings.TrimSpace(u.Hostname())
+	if host == "" {
+		return false
+	}
+	if netguard.IsLoopbackHostname(host) {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
 }

@@ -287,22 +287,24 @@ func TestPR6BLiveChaseLimitIcebergAndAutoBreakeven(t *testing.T) {
 			mu.Unlock()
 			if len(req.TakeProfitLegs) > 0 {
 				return LiveExecReceipt{
-					VenueOrderID:    "5000",
-					TPOrderIDs:      []string{"5001", "5002"},
-					StopOrderID:     "5003",
-					FilledPrice:     refPrice,
-					Immediate:       true,
-					ExchangeManaged: true,
-					ExecTransport:   "ws",
-					ExecLatencyMs:   38,
+					ExecutionNetwork: "mainnet",
+					VenueOrderID:     "5000",
+					TPOrderIDs:       []string{"5001", "5002"},
+					StopOrderID:      "5003",
+					FilledPrice:      refPrice,
+					Immediate:        true,
+					ExchangeManaged:  true,
+					ExecTransport:    "ws",
+					ExecLatencyMs:    38,
 				}, nil
 			}
 			return LiveExecReceipt{
-				VenueOrderID:  string(rune('0')) + "9" + strings.Repeat("1", oid-1000),
-				FilledPrice:   refPrice,
-				Immediate:     false,
-				ExecTransport: "ws",
-				ExecLatencyMs: 41,
+				ExecutionNetwork: "mainnet",
+				VenueOrderID:     string(rune('0')) + "9" + strings.Repeat("1", oid-1000),
+				FilledPrice:      refPrice,
+				Immediate:        false,
+				ExecTransport:    "ws",
+				ExecLatencyMs:    41,
 			}, nil
 		},
 		LiveModifier: func(_ context.Context, plan OrderPlan, newPrice, newQty float64) (LiveExecReceipt, error) {
@@ -315,10 +317,11 @@ func TestPR6BLiveChaseLimitIcebergAndAutoBreakeven(t *testing.T) {
 			}{oid: plan.VenueOrderID, price: newPrice, qty: newQty, tpsl: plan.TPSL})
 			mu.Unlock()
 			return LiveExecReceipt{
-				VenueOrderID:  plan.VenueOrderID + "-m",
-				FilledPrice:   newPrice,
-				ExecTransport: "ws",
-				ExecLatencyMs: 35,
+				ExecutionNetwork: "mainnet",
+				VenueOrderID:     plan.VenueOrderID + "-m",
+				FilledPrice:      newPrice,
+				ExecTransport:    "ws",
+				ExecLatencyMs:    35,
 			}, nil
 		},
 	})
@@ -355,6 +358,11 @@ func TestPR6BLiveChaseLimitIcebergAndAutoBreakeven(t *testing.T) {
 	}
 	mu.Unlock()
 
+	latest, err := svc.store.getPlan(t.Context(), chasePlan.ID)
+	if err != nil || latest.ReplacedOrderIDs[chasePlan.VenueOrderID] != latest.VenueOrderID || len(uniquePlanVenueOrderIDs(latest)) != 1 {
+		t.Fatalf("chase replacement left stale order active: %v %v", latest.VenueOrderIDs, err)
+	}
+
 	// 2. Live Iceberg submits Clip 1 (1 ETH), advances when Clip 1 fills via MarkVenueOrderTerminal, and submits Clip 2!
 	icePlan, err := svc.SubmitOrder(t.Context(), OrderRequest{
 		Venue:         marketdata.VenueHyperliquid,
@@ -370,7 +378,7 @@ func TestPR6BLiveChaseLimitIcebergAndAutoBreakeven(t *testing.T) {
 	if err != nil {
 		t.Fatalf("live iceberg submit: %v", err)
 	}
-	if n := svc.MarkVenueOrderTerminal(t.Context(), icePlan.VenueOrderID, StatusFilled); n != 1 {
+	if n := svc.MarkVenueOrderTerminal(t.Context(), icePlan.VenueOrderRef(icePlan.VenueOrderID), StatusFilled); n != 1 {
 		t.Fatalf("expected iceberg clip 1 reconciled, got %d", n)
 	}
 	now = now.Add(5 * time.Second)
@@ -408,7 +416,7 @@ func TestPR6BLiveChaseLimitIcebergAndAutoBreakeven(t *testing.T) {
 	if mtPlan.Status != StatusActive || mtPlan.StopOrderID != "5003" {
 		t.Fatalf("expected active breakeven watch plan, got %+v", mtPlan)
 	}
-	if n := svc.MarkVenueOrderTerminal(t.Context(), "5001", StatusFilled); n != 1 {
+	if n := svc.MarkVenueOrderTerminal(t.Context(), mtPlan.VenueOrderRef("5001"), StatusFilled); n != 1 {
 		t.Fatalf("expected TP1 fill reconciled, got %d", n)
 	}
 	mu.Lock()

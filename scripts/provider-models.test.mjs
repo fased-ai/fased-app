@@ -6,7 +6,7 @@ import {
   applyReviewed,
   validateRegistry,
 } from "./provider-models.mjs";
-const raw = await readFile("internal/core/provider_models.json", "utf8"),
+const raw = await readFile("internal/providers/provider_models.json", "utf8"),
   r = JSON.parse(raw);
 const fixtures = () =>
   new Map([
@@ -97,7 +97,7 @@ test("empty or incomplete current catalogue cannot renew withdrawn models", asyn
 for (const provider of ["anthropic", "xai"]) {
   test(`${provider} uses the same reviewed update path and refuses capability/tariff drift`, async () => {
     const raw = await readFile(
-        `internal/core/provider_${provider}.json`,
+        `internal/providers/provider_${provider}.json`,
         "utf8",
       ),
       registry = JSON.parse(raw),
@@ -195,7 +195,7 @@ test("compatible providers share source review without silently renewing policy 
     "opencode",
   ]) {
     const raw = await readFile(
-      `internal/core/provider_${provider}.json`,
+      `internal/providers/provider_${provider}.json`,
       "utf8",
     );
     const registry = JSON.parse(raw);
@@ -221,7 +221,7 @@ test("compatible providers share source review without silently renewing policy 
 });
 
 test("Qwen authentication review is restricted to the official document", async () => {
-  const raw = await readFile("internal/core/provider_qwen.json", "utf8");
+  const raw = await readFile("internal/providers/provider_qwen.json", "utf8");
   const registry = JSON.parse(raw);
   const auth =
     "https://raw.githubusercontent.com/QwenLM/qwen-code/main/docs/users/configuration/auth.md";
@@ -254,7 +254,7 @@ test("Qwen authentication review is restricted to the official document", async 
 
 test("Kimi international source review preserves regional currency and cache tariff identity", async () => {
   const raw = await readFile(
-    "internal/core/provider_moonshot_intl.json",
+    "internal/providers/provider_moonshot_intl.json",
     "utf8",
   );
   const r = JSON.parse(raw);
@@ -284,7 +284,7 @@ test("Kimi international source review preserves regional currency and cache tar
 });
 
 test("Google auth source maintenance includes official API OAuth and CLI restriction", async () => {
-  const raw = await readFile("internal/core/provider_google.json", "utf8"),
+  const raw = await readFile("internal/providers/provider_google.json", "utf8"),
     r = JSON.parse(raw),
     seen = [];
   const p = await checkProviders(r, raw, {
@@ -300,7 +300,7 @@ test("Google auth source maintenance includes official API OAuth and CLI restric
 });
 
 test("xAI auth review pins official metadata and CLI/proxy scope without authorizing login", async () => {
-  const raw = await readFile("internal/core/provider_xai.json", "utf8"),
+  const raw = await readFile("internal/providers/provider_xai.json", "utf8"),
     r = JSON.parse(raw);
   validateRegistry(r);
   assert.equal(
@@ -322,7 +322,7 @@ test("xAI auth review pins official metadata and CLI/proxy scope without authori
 });
 
 test("Kimi Code source review preserves interactive membership without invented tariffs", async () => {
-  const raw = await readFile("internal/core/provider_kimi_code.json", "utf8"),
+  const raw = await readFile("internal/providers/provider_kimi_code.json", "utf8"),
     r = JSON.parse(raw);
   validateRegistry(r);
   const proposal = await checkProviders(r, raw, {
@@ -355,7 +355,7 @@ test("Kimi Code source review preserves interactive membership without invented 
 });
 
 test("Anthropic workspace and subscription sources stay reviewed without instance changes", async () => {
-  const raw = await readFile("internal/core/provider_anthropic.json", "utf8"),
+  const raw = await readFile("internal/providers/provider_anthropic.json", "utf8"),
     r = JSON.parse(raw);
   validateRegistry(r);
   assert.equal(
@@ -379,7 +379,7 @@ test("Anthropic workspace and subscription sources stay reviewed without instanc
 
 test("Ollama Cloud source review keeps quota and no-structured-output contract", async () => {
   const raw = await readFile(
-      "internal/core/provider_ollama_cloud.json",
+      "internal/providers/provider_ollama_cloud.json",
       "utf8",
     ),
     r = JSON.parse(raw);

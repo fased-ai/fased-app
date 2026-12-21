@@ -262,7 +262,6 @@ export function TradeRightDock({
         {activeTab === "objects" && (
           <RightDockObjectsPanel
             venue={activeTile?.venue}
-            symbol={activeTile?.symbol}
             indicators={activeIndicators}
             drawings={activeDrawings}
             labScripts={labScripts}

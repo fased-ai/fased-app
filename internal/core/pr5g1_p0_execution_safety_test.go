@@ -158,12 +158,12 @@ func TestPR5G1FiveEndpointHyperliquidStepUpDigestRetryAndBundledLeverage(t *test
 	if err != nil {
 		t.Fatalf("NewControlledClient(testnet): %v", err)
 	}
-	stage4RuntimeMu.Lock()
-	stage4Runtimes[s] = &stage4Runtime{
+	if err := s.setStage4Runtime(t.Context(), &stage4Runtime{
 		profile:           venuecrypto.ExecutionProfileOff,
 		hyperliquidClient: tnCli,
+	}); err != nil {
+		t.Fatal(err)
 	}
-	stage4RuntimeMu.Unlock()
 	t.Cleanup(func() { s.clearStage4Runtime() })
 
 	ts, token, csrf := startV2HTTPTestServer(t, s)
@@ -200,9 +200,10 @@ func TestPR5G1FiveEndpointHyperliquidStepUpDigestRetryAndBundledLeverage(t *test
 	if acctID == "" {
 		t.Fatalf("empty account id: %s", data)
 	}
+	approveFixtureAPIWallet(t, s, acctID)
 
 	// Verify @venue:<id> resolves cleanly (Tasks Composer binding parity).
-	if rec, _, ok := s.resolveHyperliquidCustodyV2Account(context.Background(), "@venue:"+acctID); !ok || rec == nil || rec.ID != acctID {
+	if rec, _, ok := s.hl.ResolveHyperliquidCustodyV2Account(context.Background(), "@venue:"+acctID); !ok || rec == nil || rec.ID != acctID {
 		t.Fatalf("expected @venue:%s to resolve cleanly", acctID)
 	}
 

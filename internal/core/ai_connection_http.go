@@ -3,6 +3,8 @@ package core
 import (
 	"errors"
 	"net/http"
+
+	"github.com/fased-ai/fased-app/internal/providers"
 )
 
 func (h *HTTPHandler) aiConnectionAPI(w http.ResponseWriter, r *http.Request, token string) {
@@ -11,7 +13,7 @@ func (h *HTTPHandler) aiConnectionAPI(w http.ResponseWriter, r *http.Request, to
 		return
 	}
 	if r.Method == http.MethodGet {
-		v, e := h.store.AIConnection()
+		v, e := h.store.AI.AIConnection()
 		if e != nil {
 			writeError(w, 409, e.Error())
 			return
@@ -39,13 +41,13 @@ func (h *HTTPHandler) aiConnectionAPI(w http.ResponseWriter, r *http.Request, to
 	if !decodeJSON(w, r, &c) {
 		return
 	}
-	v, e := h.store.ChangeAIConnection(r.Context(), c)
+	v, e := h.store.AI.ChangeAIConnection(r.Context(), c)
 	if e != nil {
 		status := 400
 		if errors.Is(e, ErrConflict) || errors.Is(e, ErrCorePaused) {
 			status = 409
 		}
-		logProviderDiag("http-error", map[string]any{
+		providers.LogProviderDiag("http-error", map[string]any{
 			"action":   c.Action,
 			"provider": c.Provider,
 			"remote":   c.Remote,

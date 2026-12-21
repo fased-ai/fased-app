@@ -225,8 +225,8 @@ func (s *store) upsertExternalJournal(ctx context.Context, j JournalEntry) (bool
 	}
 	// Existing external entry: refresh execution numbers without clobbering user-edited setup/tags/notes/lesson/screenshots or already-computed MAE/MFE/stop risk.
 	if _, err := s.db.ExecContext(ctx,
-		`UPDATE desk_journal SET side=?, entry_price=?, exit_price=?, stop_price=CASE WHEN ?>0 THEN ? ELSE stop_price END, target_price=CASE WHEN ?>0 THEN ? ELSE target_price END, closed_at=CASE WHEN ?>0 THEN ? ELSE closed_at END, quantity=?, initial_risk_usd=CASE WHEN ?>0 THEN ? ELSE initial_risk_usd END, risk_usd=CASE WHEN ?>0 THEN ? ELSE risk_usd END, fee_usd=?, pnl_usd=?, pnl_r=CASE WHEN ?>0 THEN ? WHEN initial_risk_usd>0 THEN ROUND(?/initial_risk_usd, 2) ELSE ? END, mae_usd=CASE WHEN ?>0 THEN ? ELSE mae_usd END, mfe_usd=CASE WHEN ?>0 THEN ? ELSE mfe_usd END, outcome=?, reason=CASE WHEN ?='' THEN reason ELSE ? END, updated_at=? WHERE id=?`,
-		j.Side, j.EntryPrice, j.ExitPrice, j.StopPrice, j.StopPrice, j.TargetPrice, j.TargetPrice, j.ClosedAt, j.ClosedAt, j.Quantity, j.InitialRiskUSD, j.InitialRiskUSD, j.RiskUSD, j.RiskUSD, j.FeeUSD, j.PnLUSD, j.InitialRiskUSD, j.PnLR, j.PnLUSD, j.PnLR, j.MAEUSD, j.MAEUSD, j.MFEUSD, j.MFEUSD, j.Outcome, j.Reason, j.Reason, j.UpdatedAt, j.ID,
+		`UPDATE desk_journal SET mode=?,side=?, entry_price=?, exit_price=?, stop_price=CASE WHEN ?>0 THEN ? ELSE stop_price END, target_price=CASE WHEN ?>0 THEN ? ELSE target_price END, closed_at=CASE WHEN ?>0 THEN ? ELSE closed_at END, quantity=?, initial_risk_usd=CASE WHEN ?>0 THEN ? ELSE initial_risk_usd END, risk_usd=CASE WHEN ?>0 THEN ? ELSE risk_usd END, fee_usd=?, pnl_usd=?, pnl_r=CASE WHEN ?>0 THEN ? WHEN initial_risk_usd>0 THEN ROUND(?/initial_risk_usd, 2) ELSE ? END, mae_usd=CASE WHEN ?>0 THEN ? ELSE mae_usd END, mfe_usd=CASE WHEN ?>0 THEN ? ELSE mfe_usd END, outcome=?, reason=CASE WHEN ?='' THEN reason ELSE ? END, updated_at=? WHERE id=?`,
+		j.Mode, j.Side, j.EntryPrice, j.ExitPrice, j.StopPrice, j.StopPrice, j.TargetPrice, j.TargetPrice, j.ClosedAt, j.ClosedAt, j.Quantity, j.InitialRiskUSD, j.InitialRiskUSD, j.RiskUSD, j.RiskUSD, j.FeeUSD, j.PnLUSD, j.InitialRiskUSD, j.PnLR, j.PnLUSD, j.PnLR, j.MAEUSD, j.MAEUSD, j.MFEUSD, j.MFEUSD, j.Outcome, j.Reason, j.Reason, j.UpdatedAt, j.ID,
 	); err != nil {
 		return false, err
 	}
@@ -414,6 +414,18 @@ func (s *store) listJournal(ctx context.Context, filter JournalFilter) ([]Journa
 	if strings.TrimSpace(filter.Outcome) != "" {
 		conds = append(conds, `UPPER(outcome)=?`)
 		args = append(args, strings.ToUpper(strings.TrimSpace(filter.Outcome)))
+	}
+	if filter.Mode != "" {
+		switch journalMode(filter.Mode) {
+		case "live":
+			conds = append(conds, "LOWER(mode) IN ('live','mainnet','mainnet-beta')")
+		case "testnet":
+			conds = append(conds, "LOWER(mode) IN ('testnet','devnet')")
+		case "paper":
+			conds = append(conds, "LOWER(mode)='paper'")
+		default:
+			return nil, errors.New("invalid journal mode")
+		}
 	}
 	if strings.TrimSpace(filter.Source) != "" {
 		conds = append(conds, `LOWER(source)=?`)

@@ -169,7 +169,7 @@ describe("Composable Home (#overview) terminal templates & grid", () => {
 
     const customPanes = addOverviewPane(
       buildOverviewTemplatePanes("trader_news"),
-      "live_tv",
+      "news_pulse",
     );
     saveOverviewWorkspaceState({
       activeTemplateId: "trader_news",
@@ -265,4 +265,38 @@ describe("Composable Home (#overview) terminal templates & grid", () => {
       "ov-custom-user-1",
     );
   });
+});
+
+it("shares a versioned read-only wire across Trade and Overview", async () => {
+  const { getTradePaneCatalogEntry } =
+    await import("../trade/trade-terminal-templates");
+  const overview = getOverviewCatalogEntry("news_wire");
+  const trade = getTradePaneCatalogEntry("news_wire");
+  expect(overview).toMatchObject({
+    contract: {
+      id: "news_wire",
+      version: 1,
+      hosts: ["overview", "trade"],
+      capabilities: ["read"],
+      lifetime: "visible",
+    },
+  });
+  expect(overview?.contract).toBe(trade?.contract);
+});
+
+it("coalesces simultaneous visible wire reads and releases the result per connection", async () => {
+  const { readWire } = await import("../terminal/pane-registry");
+  let requests = 0;
+  const core = {
+    request: async <T>() => {
+      requests++;
+      return { events: [] } as T;
+    },
+  };
+  const first = readWire(core);
+  expect(readWire(core)).toBe(first);
+  await readWire({ ...core });
+  await first;
+  await readWire(core);
+  expect(requests).toBe(3);
 });

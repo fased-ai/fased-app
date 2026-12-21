@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+
+	"github.com/fased-ai/fased-app/internal/marketdata"
 )
 
 func TestPR6CCoreFeedsStartInstitutionalRoutesAndBatchIcons(t *testing.T) {
@@ -15,7 +17,7 @@ func TestPR6CCoreFeedsStartInstitutionalRoutesAndBatchIcons(t *testing.T) {
 	ts, token, csrf := startV2HTTPTestServer(t, store)
 
 	// Before core-feeds/start, hyperliquid / binance / solana are disabled by default.
-	if store.isMarketVenueEnabled("hyperliquid") || store.isMarketVenueEnabled("binance") || store.isMarketVenueEnabled("solana") {
+	if store.enabledMarketPluginIDs().Enabled("hyperliquid") || store.enabledMarketPluginIDs().Enabled("binance") || store.enabledMarketPluginIDs().Enabled("solana") {
 		t.Fatalf("expected venues disabled by default when enforceDataPlugins=true")
 	}
 
@@ -33,11 +35,12 @@ func TestPR6CCoreFeedsStartInstitutionalRoutesAndBatchIcons(t *testing.T) {
 		t.Fatalf("decode core-feeds/start: %v", err)
 	}
 	resp.Body.Close()
-	if startDoc.Count != len(CoreMarketFeedPluginIDs) {
-		t.Fatalf("expected %d core+indicator feeds enabled, got %d (%v)", len(CoreMarketFeedPluginIDs), startDoc.Count, startDoc.Enabled)
+	_, defaults := marketdata.FeedDefaults("trading")
+	if startDoc.Count != len(defaults) {
+		t.Fatalf("expected %d core+indicator feeds enabled, got %d (%v)", len(defaults), startDoc.Count, startDoc.Enabled)
 	}
 	for _, v := range []string{"hyperliquid", "lighter", "solana", "binance", "okx", "coinbase", "bybit", "kraken", "deribit", "yahoo", "fred"} {
-		if !store.isMarketVenueEnabled(v) {
+		if !store.enabledMarketPluginIDs().Enabled(v) {
 			t.Fatalf("expected core venue %q enabled after core-feeds/start", v)
 		}
 	}
@@ -110,5 +113,32 @@ func TestPR6CCoreFeedsStartInstitutionalRoutesAndBatchIcons(t *testing.T) {
 	parsed, err := parseStreamTopic("allmids:binance")
 	if err != nil || parsed.kind != "allmids" || parsed.venue != "binance" {
 		t.Fatalf("parseStreamTopic(allmids:binance) = (%+v, %v)", parsed, err)
+	}
+}
+
+func TestMarketRecorderStopsOnProviderDisable(t *testing.T) {
+	s := fixtureStore(t)
+	s.providerFixture = true
+	s.enforceDataPlugins = true
+	if _, err := s.EnableCoreMarketFeeds(); err != nil {
+		t.Fatal(err)
+	}
+	md, err := s.marketDataService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := marketdata.DefaultRecorderConfig()
+	cfg.Enabled = true
+	cfg.Symbols = []marketdata.RecorderTarget{{Venue: marketdata.VenueHyperliquidTestnet, Symbol: "BTC"}}
+	if st, err := md.UpdateRecorderConfig(t.Context(), cfg); err != nil || !st.Running {
+		t.Fatalf("start %+v %v", st, err)
+	}
+	off := false
+	if _, err := s.UpdateDataPlugin(t.Context(), marketdata.VenueHyperliquid, DataPluginPatch{Enabled: &off}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := md.RecorderStatus(t.Context())
+	if err != nil || st.Running || !st.Enabled || st.LastError == "" {
+		t.Fatalf("revocation: running=%t enabled=%t error=%q %v", st.Running, st.Enabled, st.LastError, err)
 	}
 }

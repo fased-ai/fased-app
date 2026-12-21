@@ -4,22 +4,13 @@ import { NEWS_CATEGORIES, NEWS_REGIONS } from "../../news";
 export type TimeWindowHours = 1 | 6 | 24 | 72 | 168;
 export type SortMode = "latest" | "priority";
 export type DeskPreset =
-  | "all"
-  | "portfolio"
-  | "macro"
-  | "macro_sec"
-  | "crypto"
-  | "equities"
-  | "geo"
-  | "exploits";
+  "all" | "portfolio" | "macro" | "crypto" | "geo" | "exploits";
 
 export const DESK_PRESETS: readonly { id: DeskPreset; label: string }[] = [
   { id: "all", label: "All" },
   { id: "portfolio", label: "My Portfolio" },
   { id: "macro", label: "Macro" },
-  { id: "macro_sec", label: "Macro & SEC" },
   { id: "crypto", label: "Crypto" },
-  { id: "equities", label: "Equities" },
   { id: "geo", label: "Geo" },
   { id: "exploits", label: "Exploits" },
 ];
@@ -191,7 +182,6 @@ export function NewsFilterRail({
                 ["", "All"],
                 ["exploit", "Exploit"],
                 ["central_bank", "Central Bank"],
-                ["sec_8k", "SEC 8-K"],
                 ["earnings", "Earnings"],
                 ["listing", "Listing"],
                 ["halt", "Halt"],

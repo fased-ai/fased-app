@@ -1,9 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import {
+  createTradeBot,
+  selectedTradeAccount,
+  submitTradeOrder,
+  type TradeAccountOption,
+  type TradeOrderRequest,
+} from "./trade-engine";
 import { defaultTradeWorkspaceConfig, TRADE_STORAGE_KEY } from "./market-data";
 import {
   applyTemplateAsWorkspace,
   applyTemplateToActiveWorkspace,
-  buildTradeWorkspaceConfigFromBlueprint,
   buildWorkspaceHash,
   createTradeWorkspace,
   defaultTradeWorkspaceStore,
@@ -13,7 +19,6 @@ import {
   exportWorkspaceStoreJson,
   getActiveWorkspace,
   importWorkspaceStoreJson,
-  installHubDeskBlueprintTemplate,
   loadTradeWorkspaceStore,
   pruneDeletedTradeWorkspaceScripts,
   renameTradeWorkspace,
@@ -26,7 +31,6 @@ import {
   toggleCompactTabs,
   TRADE_WORKSPACES_STORAGE_KEY,
   updateActiveWorkspaceConfig,
-  upsertBlueprintWorkspaceTemplate,
   workspaceLabelSummary,
 } from "./trade-workspaces";
 
@@ -303,62 +307,264 @@ describe("trade-workspaces", () => {
     expect(active.config.linkGroup).toBe(def.linkGroup);
     expect(active.config.tiles[0].symbol).toBe(def.tiles[0].symbol);
   });
+});
 
-  it("hydrates Community Hub desk blueprints into Trade workspace templates idempotently", () => {
-    const storage = makeMemoryStorage();
-
-    // Multi-chart ultrawide blueprint
-    const quadCfg = buildTradeWorkspaceConfigFromBlueprint({
-      preset: "ultrawide_4chart",
-      symbol: "BTC",
-      panes: ["chart_btc", "chart_eth", "chart_sol", "chart_nvda"],
-    });
-    expect(quadCfg.layout).toBe("2x2");
-    expect(quadCfg.terminalTemplate).toBe("multi_chart");
-    expect(quadCfg.tiles.slice(0, 4).map((t) => t.symbol)).toEqual([
-      "BTC",
-      "ETH",
-      "SOL",
-      "xyz:NVDA",
-    ]);
-
-    // Solana sniper blueprint infers solana venue + concrete symbol
-    const solTpl = installHubDeskBlueprintTemplate(
-      {
-        id: "fased-desk-solana-sniper",
-        name: "Solana Memecoin & Token Sniper",
-        payload: JSON.stringify({
-          symbol: "SOL",
-          preset: "solana_sniper",
-          panes: [
-            "chart_solana_token",
-            "jupiter_swap_trigger",
-            "solana_watchlist",
-          ],
-        }),
-      },
-      storage,
-    );
-    expect(solTpl).not.toBeNull();
-    expect(solTpl?.id).toBe("hub-bp-fased-desk-solana-sniper");
-    expect(solTpl?.config.tiles[0].venue).toBe("solana");
-    expect(solTpl?.config.tiles[0].symbol).toBe("SOL");
-
-    // Re-installing updates existing template in place without duplicating
-    const reloaded = loadTradeWorkspaceStore(storage);
-    expect(reloaded.templates).toHaveLength(1);
-    const updated = upsertBlueprintWorkspaceTemplate(reloaded, {
-      id: "fased-desk-solana-sniper",
-      name: "Solana Sniper v2",
-      symbol: "SOL",
-      preset: "minimal_laptop",
-      panes: ["chart_solana_token"],
-    });
-    expect(updated.updated).toBe(true);
-    expect(updated.store.templates).toHaveLength(1);
-    expect(updated.template.name).toBe("Solana Sniper v2");
-    expect(updated.template.config.terminalTemplate).toBe("compact");
-    expect(updated.template.config.showWatchlist).toBe(false);
-    expect(updated.template.config.showOrderflow).toBe(false);
+describe("execution account selection after refresh", () => {
+  const paper: TradeAccountOption = {
+    id: "paper",
+    label: "Paper",
+    kind: "paper",
+    executionMode: "paper",
+  };
+  const live: TradeAccountOption = {
+    id: "venue:one",
+    label: "One",
+    kind: "exchange",
+    venue: "hyperliquid",
+    executionMode: "live",
+  };
+  it("keeps only exact eligible matches without replacing missing selections", () => {
+    const options = [paper, live];
+    expect(selectedTradeAccount(options, "paper", "solana")).toBe(paper);
+    expect(selectedTradeAccount(options, live.id, "hyperliquid")).toBe(live);
+    expect(selectedTradeAccount(options, live.id, "lighter")).toBeUndefined();
+    expect(
+      selectedTradeAccount(options, "venue:gone", "hyperliquid"),
+    ).toBeUndefined();
+    expect(
+      selectedTradeAccount([live], "paper", "hyperliquid"),
+    ).toBeUndefined();
+    expect(
+      selectedTradeAccount(
+        [{ ...live, id: "plugin:hyperliquid" }],
+        "plugin:hyperliquid",
+        "hyperliquid",
+      ),
+    ).toBeUndefined();
   });
+  it("requires the reviewed bot account and mode before creation", async () => {
+    const request = vi.fn().mockResolvedValue({ accounts: [live] });
+    const req = {
+      name: "Script",
+      kind: "fasedscript" as const,
+      scriptId: "test",
+      accountId: live.id,
+      executionMode: "paper" as const,
+      venue: "hyperliquid",
+      symbol: "BTC",
+      interval: "1h",
+      maxNotionalUsd: 10,
+    };
+    await expect(createTradeBot({ request }, req)).rejects.toThrow(/account/i);
+    expect(request.mock.calls.some(([path]) => path === "trade/bots")).toBe(
+      false,
+    );
+    const reviewed = { ...req, executionMode: "live" as const };
+    await createTradeBot({ request }, reviewed);
+    expect(request).toHaveBeenLastCalledWith("trade/bots", "POST", reviewed);
+  });
+
+  it("does not post a stale or mode-switched order after review", async () => {
+    const request = vi.fn().mockResolvedValue({ accounts: [paper] });
+    const req: TradeOrderRequest = {
+      accountId: live.id,
+      executionMode: "live",
+      venue: "hyperliquid",
+      symbol: "BTC",
+      interval: "1h",
+      strategy: "limit",
+      mode: "manual",
+      side: "buy",
+      quantity: 1,
+    };
+    await expect(submitTradeOrder({ request }, req)).rejects.toThrow(
+      /account/i,
+    );
+    await expect(
+      submitTradeOrder({ request }, { ...req, executionMode: "paper" }),
+    ).rejects.toThrow(/account/i);
+    expect(request.mock.calls.some(([path]) => path === "trade/orders")).toBe(
+      false,
+    );
+    request
+      .mockResolvedValueOnce({ accounts: [live] })
+      .mockResolvedValueOnce({ id: "accepted" });
+    await expect(submitTradeOrder({ request }, req)).resolves.toEqual({
+      id: "accepted",
+    });
+  });
+});
+
+vi.mock("./core", () => ({ useCore: () => ({ mode: "offline" }) }));
+vi.mock("./ui-preferences", () => ({
+  useUI: () => ({ t: (key: string) => key }),
+}));
+it("renders the missing ID and disables both sides of the shared Trade and News ticket", async () => {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { OrderExecutionWidget } =
+    await import("./components/trade/OrderExecutionWidget");
+  const render = (selectedAccountId: string) =>
+    renderToStaticMarkup(
+      createElement(OrderExecutionWidget, {
+        venue: "hyperliquid",
+        symbol: "BTC",
+        interval: "1h",
+        trade: null,
+        accounts: [
+          {
+            id: "paper",
+            label: "Paper",
+            kind: "paper",
+            executionMode: "paper",
+          },
+        ],
+        selectedAccountId,
+        onSubmitTrade: vi.fn(),
+      }),
+    );
+  const html = render("venue:removed");
+  expect(render("paper")).toContain("paper-model");
+  expect(html).not.toContain("paper-model");
+  expect(html).toContain("Unavailable · venue:removed");
+  for (const side of ["buy", "sell"]) {
+    const disabled = new RegExp(
+      'data-testid="trade-submit-' + side + '-btn"[^>]*disabled',
+    );
+    expect(html).toMatch(disabled);
+    expect(render("paper")).not.toMatch(disabled);
+  }
+});
+
+it("keeps an unavailable strategy account visible when reopening a saved task", async () => {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { TaskComposerModal } = await import("./pages/TaskComposerModal");
+  const html = renderToStaticMarkup(
+    createElement(TaskComposerModal, {
+      libraries: null,
+      onClose: vi.fn(),
+      onCreateTask: vi.fn(),
+      onCreateWorkflow: vi.fn(),
+      initialTask: {
+        id: "task",
+        name: "Grid",
+        goalDomain: "trading",
+        goalObjective: "",
+        scheduleKind: "interval",
+        scheduleSpec: { intervalSec: 60 },
+        execMode: "standalone",
+        approvalPolicy: "semi_auto",
+        executionBinding: { accountId: "venue:removed", venue: "hyperliquid" },
+        attachments: {},
+        constraints: {},
+        status: "active",
+        createdVia: "ui",
+        policyHash: "",
+        runCount: 0,
+        errorCount: 0,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    }),
+  );
+  expect(html).toContain("Unavailable · venue:removed");
+});
+
+it("selects only the bound daily loss counter", async () => {
+  const { dailyRiskUsage } = await import("./trade-engine");
+  const p = {
+    dailyLossUsd: 11,
+    simulation: {
+      paper: { dailyLossUsd: 1 },
+      hyperliquidTestnet: { dailyLossUsd: 2 },
+      lighterTestnet: { dailyLossUsd: 3 },
+      solanaDevnet: { dailyLossUsd: 4 },
+    },
+  };
+  expect(dailyRiskUsage(p, "paper", "lighter", "")).toBe(1);
+  expect(dailyRiskUsage(p, "live", "lighter", "testnet")).toBe(3);
+  expect(dailyRiskUsage(p, "live", "hyperliquid", "testnet")).toBe(2);
+  expect(dailyRiskUsage(p, "live", "solana", "devnet")).toBe(4);
+  expect(dailyRiskUsage(p, "live", "lighter", "mainnet")).toBe(11);
+  expect(dailyRiskUsage(p, "live", "lighter", "")).toBeUndefined();
+});
+
+describe("workspace ownership", () => {
+  it("keeps the Trade layout and active account out of sending workspaces", async () => {
+    const news = (await import("./pages/news/useNewsActions.tsx?raw")).default;
+    const shell = (await import("./components/ShellWalletSummary.tsx?raw"))
+      .default;
+    const handoffs = (await import("./pages/trade/useTradeHandoffs.ts?raw"))
+      .default;
+    expect.soft(handoffs).not.toMatch(/setSelectedAccountId|selectAccount\(/);
+    expect.soft(news).not.toMatch(/setItem\(TRADE_STORAGE_KEY/);
+    expect.soft(shell).not.toMatch(/setItem\(\s*SELECTED_ACCOUNT_STORAGE_KEY/);
+  });
+  it("never accepts an arbitrary news ticket side, venue or control character", async () => {
+    const { consumeTradeNewsHandoff, setTradeNewsHandoff } =
+      await import("./news");
+    const storage = new Map<string, string>();
+    vi.stubGlobal("sessionStorage", {
+      getItem: (k: string) => storage.get(k),
+      setItem: (k: string, v: string) => storage.set(k, v),
+      removeItem: (k: string) => storage.delete(k),
+    });
+    try {
+      for (const payload of [
+        { symbol: "BTC", side: "execute" },
+        { symbol: "BTC", venue: "arbitrary" },
+        { symbol: "BTC\nETH" },
+        { symbol: "BTC\n" },
+      ]) {
+        setTradeNewsHandoff(
+          payload as Parameters<typeof setTradeNewsHandoff>[0],
+        );
+        expect.soft(consumeTradeNewsHandoff()).toBeNull();
+      }
+      for (const venue of ["hyperliquid_testnet", "lighter_testnet"]) {
+        setTradeNewsHandoff({ symbol: "BTC", venue });
+        expect.soft(consumeTradeNewsHandoff()?.venue).toBe(venue);
+      }
+      setTradeNewsHandoff({ symbol: "BTC", venue: "binance", side: "buy" });
+      expect
+        .soft(consumeTradeNewsHandoff())
+        .toMatchObject({ venue: "binance", side: undefined });
+      setTradeNewsHandoff({ symbol: "BTC", venue: "hyperliquid", side: "buy" });
+      expect(consumeTradeNewsHandoff()?.symbol).toBe("BTC");
+      expect(consumeTradeNewsHandoff()).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+it("resolves old routes and keeps settings separate from workspace navigation", async () => {
+  const { workspaceRoute, settingsTabFromHash } =
+    await import("./workspace-route");
+  for (const [hash, route] of Object.entries({
+    "#dashboard": "overview",
+    "#charts?ws=abc": "trade",
+    "#agents/news": "news",
+    "#agents/tasks": "tasks",
+    "#agents/chat": "chat",
+    "#wallets": "wallets/overview",
+    "#data/custom": "data/storage",
+    "#unknown": "overview",
+  }))
+    expect(workspaceRoute(hash)).toBe(route);
+  expect(settingsTabFromHash("#settings/connection")).toBe("security");
+  expect(settingsTabFromHash("#trade")).toBeNull();
+});
+it("does not overwrite a competing layout or report a failed save as persisted", async () => {
+  const { commitLayout } = await import("./use-workspace-layout");
+  let raw: string | null = null;
+  const save = vi.fn((value: { id: number }) => {
+    raw = JSON.stringify(value);
+  });
+  const read = () => raw;
+  expect(commitLayout(read, save, null, { id: 1 })).toBe("saved");
+  expect(commitLayout(read, save, null, { id: 2 })).toBe("conflict");
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(commitLayout(read, () => {}, raw, { id: 3 })).toBe("unavailable");
 });

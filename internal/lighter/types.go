@@ -182,22 +182,24 @@ type ActiveOrder struct {
 
 // AccountTrade represents a fill from GET /api/v1/trades or account_all_trades WS.
 type AccountTrade struct {
-	TradeID      int64   `json:"tradeId"`
-	TxHash       string  `json:"txHash"`
-	MarketID     int64   `json:"marketId"`
-	Symbol       string  `json:"symbol"`
-	Size         float64 `json:"size"`
-	Price        float64 `json:"price"`
-	USDAmount    float64 `json:"usdAmount"`
-	AskAccountID int64   `json:"askAccountId"`
-	BidAccountID int64   `json:"bidAccountId"`
-	AskOrderID   int64   `json:"askOrderId"`
-	BidOrderID   int64   `json:"bidOrderId"`
-	IsMakerAsk   bool    `json:"isMakerAsk"`
-	MakerFee     float64 `json:"makerFee"`
-	TakerFee     float64 `json:"takerFee"`
-	TimestampMs  int64   `json:"timestampMs"`
-	Type         string  `json:"type,omitempty"` // trade | liquidation | deleverage
+	// Preserve provider decimals for ledger postings. The public display fields remain numeric.
+	SizeText, PriceText, USDText, MakerFeeText, TakerFeeText string  `json:"-"`
+	TradeID                                                  int64   `json:"tradeId"`
+	TxHash                                                   string  `json:"txHash"`
+	MarketID                                                 int64   `json:"marketId"`
+	Symbol                                                   string  `json:"symbol"`
+	Size                                                     float64 `json:"size"`
+	Price                                                    float64 `json:"price"`
+	USDAmount                                                float64 `json:"usdAmount"`
+	AskAccountID                                             int64   `json:"askAccountId"`
+	BidAccountID                                             int64   `json:"bidAccountId"`
+	AskOrderID                                               int64   `json:"askOrderId"`
+	BidOrderID                                               int64   `json:"bidOrderId"`
+	IsMakerAsk                                               bool    `json:"isMakerAsk"`
+	MakerFee                                                 float64 `json:"makerFee"`
+	TakerFee                                                 float64 `json:"takerFee"`
+	TimestampMs                                              int64   `json:"timestampMs"`
+	Type                                                     string  `json:"type,omitempty"` // trade | liquidation | deleverage
 }
 
 // PositionFunding represents a funding payment from GET /api/v1/positionFunding.

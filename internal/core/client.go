@@ -16,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/fased-ai/fased-app/internal/httpapi"
 )
 
 var ErrCoreUnavailable = errors.New("core temporarily unavailable")
@@ -60,7 +62,7 @@ func NewClient(ctx context.Context, dir string) (*Client, error) {
 		return nil, errors.New("invalid core endpoint; restart the engine")
 	}
 	parsed, err := url.Parse(endpoint.URL)
-	if err != nil || parsed.Scheme != "http" || !isLoopbackHost(parsed.Hostname()) || parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+	if err != nil || parsed.Scheme != "http" || !httpapi.IsLoopbackHost(parsed.Hostname()) || parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return nil, errors.New("CLI endpoint must be a verified local core")
 	}
 	if err = validateIPC(dir, endpoint); err != nil {

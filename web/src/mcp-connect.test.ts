@@ -61,7 +61,7 @@ describe("mcp-connect snippet builders", () => {
     );
 
     const rest = buildRestCurlSnippet("http://127.0.0.1:7332", "fased_mcp_abc");
-    expect(rest).toContain("/api/v1/market/options/gex?base=BTC");
+    expect(rest).not.toContain("/api/v1/market/options");
     expect(rest).toContain("/api/v1/market/points");
     expect(buildMcpSnippet("prompt", "http://127.0.0.1:7332")).toBe(
       buildOneSentenceAgentPrompt("http://127.0.0.1:7332"),

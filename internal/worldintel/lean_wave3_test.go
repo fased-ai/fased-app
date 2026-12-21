@@ -188,28 +188,28 @@ func TestWave3ParseRSSAtomAndIngestPayloads(t *testing.T) {
 	}
 	defer svc.Close()
 
-	evCount, predCount, err := svc.ingestPayload(ctx, srcRSS, rssXML, fixedNow.Unix())
+	evCount, predCount, err := svc.ingestPayloadAt(ctx, srcRSS, rssXML, fixedNow.Unix(), fixedNow.UnixMilli())
 	if err != nil || evCount != 1 || predCount != 0 {
 		t.Fatalf("ingestPayload(RSS) = (%d, %d, %v), want (1, 0, nil)", evCount, predCount, err)
 	}
-	evCount, _, err = svc.ingestPayload(ctx, SourceConfig{ID: "usgs-1", Name: "USGS", Kind: KindUSGS, Category: CategorySeismic}, usgsJSON, fixedNow.Unix())
+	evCount, _, err = svc.ingestPayloadAt(ctx, SourceConfig{ID: "usgs-1", Name: "USGS", Kind: KindUSGS, Category: CategorySeismic}, usgsJSON, fixedNow.Unix(), fixedNow.UnixMilli())
 	if err != nil || evCount != 1 {
 		t.Fatalf("ingestPayload(USGS) = (%d, %v), want (1, nil)", evCount, err)
 	}
-	_, predCount, err = svc.ingestPayload(ctx, SourceConfig{ID: "poly-1", Name: "Polymarket", Kind: KindPolymarket}, polyJSON, fixedNow.Unix())
+	_, predCount, err = svc.ingestPayloadAt(ctx, SourceConfig{ID: "poly-1", Name: "Polymarket", Kind: KindPolymarket}, polyJSON, fixedNow.Unix(), fixedNow.UnixMilli())
 	if err != nil || predCount != 1 {
 		t.Fatalf("ingestPayload(Polymarket) = (%d, %v), want (1, nil)", predCount, err)
 	}
-	_, predCount, err = svc.ingestPayload(ctx, SourceConfig{ID: "kalshi-1", Name: "Kalshi", Kind: KindKalshi}, kalshiJSON, fixedNow.Unix())
-	if err != nil || predCount != 1 {
-		t.Fatalf("ingestPayload(Kalshi) = (%d, %v), want (1, nil)", predCount, err)
+	_, predCount, err = svc.ingestPayloadAt(ctx, SourceConfig{ID: "kalshi-1", Name: "Kalshi", Kind: KindKalshi}, kalshiJSON, fixedNow.Unix(), fixedNow.UnixMilli())
+	if err == nil || predCount != 0 {
+		t.Fatalf("unexpected Kalshi ingestion (%d, %v)", predCount, err)
 	}
 
 	events, err := svc.ListEvents(ctx, EventFilter{Limit: 20})
 	if err != nil || len(events) < 2 {
 		t.Fatalf("ListEvents returned %d events (err=%v), want >=2", len(events), err)
 	}
-	if nPreds := svc.store.countPredictions(ctx); nPreds < 2 {
-		t.Fatalf("countPredictions = %d, want >=2", nPreds)
+	if nPreds := svc.store.countPredictions(ctx); nPreds != 1 {
+		t.Fatalf("countPredictions = %d, want 1", nPreds)
 	}
 }

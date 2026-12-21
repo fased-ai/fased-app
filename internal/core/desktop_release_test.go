@@ -442,7 +442,8 @@ func TestFetchPublicDesktopReleaseVerifiesDetachedSignatureWhenConfigured(t *tes
 	update.ManifestPubKeyHex = hex.EncodeToString(pub)
 	t.Cleanup(func() { update.ManifestPubKeyHex = prevKey })
 
-	manifestBytes := sampleDesktopManifestJSON(t, "0.7.0", false)
+	// The legacy aggregate flag covers macOS and Windows, not Linux installers.
+	manifestBytes := sampleDesktopManifestJSON(t, "0.7.0", true)
 	goodSig := []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(priv, manifestBytes)) + "\n")
 
 	var serveMissingSig atomic.Bool
@@ -477,6 +478,10 @@ func TestFetchPublicDesktopReleaseVerifiesDetachedSignatureWhenConfigured(t *tes
 	view, err := fetchPublicDesktopRelease(t.Context(), srv.Client().Transport, latestURL, downloadBase, "0.6.0", "linux", "amd64", now)
 	if err != nil || !view.UpdateAvailable || view.LatestVersion != "0.7.0" {
 		t.Fatalf("expected valid signed manifest to pass, view=%+v err=%v", view, err)
+	}
+
+	if !view.ManifestVerified || view.Signed {
+		t.Fatalf("expected verified manifest without Linux signing evidence: %+v", view)
 	}
 
 	serveBadSig.Store(true)

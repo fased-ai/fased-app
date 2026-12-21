@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/marketdata"
+	"github.com/fased-ai/fased-app/internal/tradeexec"
 )
 
 func TestPhase1BQuotaCreditsRecordedInCreditsTodayAndBySource(t *testing.T) {
@@ -26,9 +27,9 @@ func TestPhase1BQuotaCreditsRecordedInCreditsTodayAndBySource(t *testing.T) {
 	st.RecordServiceUsageWithSourceAndHost(t.Context(), "jupiter", "tokens", "api.jup.ag", 0, 2)
 
 	// Verify actual marketDataService and solTokens config callbacks pass credits as credits (not USD).
-	st.marketDataMu.Lock()
-	st.marketData = nil
-	st.marketDataMu.Unlock()
+	if err := closeService(&st.marketData); err != nil {
+		t.Fatal(err)
+	}
 	mdSvc, err = st.marketDataService()
 	if err != nil {
 		t.Fatalf("marketDataService reload: %v", err)
@@ -67,6 +68,10 @@ func TestPhase1BQuotaCreditsRecordedInCreditsTodayAndBySource(t *testing.T) {
 func TestPhase1BMarketDataAndSolTokensCallbacksRecordCredits(t *testing.T) {
 	st := fixtureStore(t)
 	st.providerFixture = false
+	on := true
+	if _, err := st.UpdateDataPlugin(t.Context(), marketdata.VenueSolana, DataPluginPatch{Enabled: &on, DataFeedEnabled: &on}); err != nil {
+		t.Fatal(err)
+	}
 	var mu sync.Mutex
 	seen := []string{}
 	st.marketDataTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -192,7 +197,7 @@ func TestPhase1BHyperliquidCloseAndReverseReturn403WhenKillSwitchActive(t *testi
 	st.providerFixture = true
 	ts, token, csrf := startV2HTTPTestServer(t, st)
 
-	body, _ := json.Marshal(CreateVenueAccountRequest{
+	body, _ := json.Marshal(tradeexec.CreateVenueAccountRequest{
 		Name:        "HL Kill Test",
 		AccountType: "hyperliquid_api",
 		Venue:       "hyperliquid",

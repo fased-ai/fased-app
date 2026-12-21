@@ -39,7 +39,7 @@ func (s *Service) SyncFastLane(ctx context.Context, scheduledReleaseUnix []int64
 
 	var due []SourceConfig
 	for _, src := range all {
-		if !src.Enabled || wsSourceKinds[src.Kind] || src.Kind == KindXList {
+		if !src.Enabled || wsSourceKinds[src.Kind] {
 			continue
 		}
 		isFast := strings.EqualFold(strings.TrimSpace(src.Lane), LaneFast)
@@ -142,73 +142,6 @@ func (s *Service) SyncFastLane(ctx context.Context, scheduledReleaseUnix []int64
 		s.bus.Publish(StreamEvent{Type: "sync_complete", Lane: LaneFast, Timestamp: nowSec})
 	}
 	return res, nil
-}
-
-// IngestXListEvents scores, clusters, persists, and broadcasts tweets fetched by XListPoller.
-func (s *Service) IngestXListEvents(ctx context.Context, src SourceConfig, events []IntelEvent, nowMs int64) (int, error) {
-	if s == nil || len(events) == 0 {
-		return 0, nil
-	}
-	if nowMs <= 0 {
-		nowMs = s.now().UTC().UnixMilli()
-	}
-	if src.ID == "" {
-		src.ID = "x-curated-list"
-	}
-	if src.Name == "" {
-		src.Name = "X Curated List"
-	}
-	if src.Kind == "" {
-		src.Kind = KindXList
-	}
-	if src.Lane == "" {
-		src.Lane = LaneBroad
-	}
-	if src.Tier <= 0 {
-		src.Tier = TierEstablished
-	}
-	count, _, err := s.scoreAndStoreEventsWithSource(ctx, src, events, false, "", nowMs)
-	return count, err
-}
-
-// ListRecentXPostIDs returns recent X status IDs stored from XListPoller for 24h R4 deletion audits.
-func (s *Service) ListRecentXPostIDs(ctx context.Context, limit int) ([]string, error) {
-	if s == nil || s.store == nil {
-		return nil, nil
-	}
-	if limit <= 0 || limit > 25 {
-		limit = 25
-	}
-	rows, err := s.store.readDB.QueryContext(ctx, `
-SELECT url FROM news_raw_items
-WHERE source_id = 'x-curated-list' AND url LIKE 'https://x.com/%/status/%'
-ORDER BY received_at_ms DESC
-LIMIT ?`, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	seen := map[string]bool{}
-	var out []string
-	for rows.Next() {
-		var u string
-		if err := rows.Scan(&u); err != nil {
-			continue
-		}
-		idx := strings.LastIndex(u, "/status/")
-		if idx < 0 {
-			continue
-		}
-		pid := strings.TrimSpace(u[idx+len("/status/"):])
-		if qIdx := strings.IndexByte(pid, '?'); qIdx >= 0 {
-			pid = pid[:qIdx]
-		}
-		if pid != "" && !seen[pid] {
-			seen[pid] = true
-			out = append(out, pid)
-		}
-	}
-	return out, nil
 }
 
 func (s *Service) maybeScheduleStoryFollowups(ctx context.Context, src SourceConfig, stories []CanonicalStory, nowSec int64) {

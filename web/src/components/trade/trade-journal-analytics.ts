@@ -733,7 +733,15 @@ export function buildEquityDrawdownSvg(
   };
 }
 
-export type JournalScopeMode = "all" | "live" | "paper";
+export const journalModes = {
+  all: "All",
+  live: "Live",
+  testnet: "Testnet",
+  paper: "Paper",
+  replay: "Replay",
+  observed: "Observed",
+} as const;
+export type JournalScopeMode = keyof typeof journalModes;
 
 export type UnifiedOpenPosition = {
   key: string;
@@ -754,20 +762,28 @@ export type UnifiedOpenPosition = {
 
 export function classifyJournalEntryMode(
   entry: Pick<JournalEntry, "source" | "mode" | "venue">,
-): "paper" | "live" {
+): Exclude<JournalScopeMode, "all"> {
   const src = (entry.source || "").trim().toLowerCase();
   const mode = (entry.mode || "").trim().toLowerCase();
   const venue = (entry.venue || "").trim().toLowerCase();
+  if ([src, mode].some((v) => v === "replay" || v === "backtest"))
+    return "replay";
   if (
     src === "paper" ||
-    src === "replay" ||
     mode === "paper" ||
     mode === "simulated" ||
     venue === "paper"
-  ) {
+  )
     return "paper";
-  }
-  return "live";
+  if (
+    [mode, venue, src].some((v) => /(?:^|[-_: ])(devnet|testnet|amoy)$/.test(v))
+  )
+    return "testnet";
+  if (["desk", "manual", "csv", "watch", "import", "observed"].includes(src))
+    return "observed";
+  return ["live", "mainnet", "mainnet-beta"].includes(mode)
+    ? "live"
+    : "observed";
 }
 
 export function computeIdeaRiskReward(

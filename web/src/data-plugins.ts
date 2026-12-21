@@ -94,8 +94,16 @@ export function notifyDataPluginsChanged() {
 
 export async function fetchDataPlugins(
   core: CoreRequestOnly,
+  signal?: AbortSignal,
 ): Promise<DataPluginsResponse> {
-  return core.request<DataPluginsResponse>("data-plugins");
+  return signal
+    ? core.request<DataPluginsResponse>(
+        "data-plugins",
+        "GET",
+        undefined,
+        signal,
+      )
+    : core.request<DataPluginsResponse>("data-plugins");
 }
 
 export async function updateDataPlugin(

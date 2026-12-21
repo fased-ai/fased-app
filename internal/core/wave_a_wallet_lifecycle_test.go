@@ -147,7 +147,7 @@ func TestWaveAWalletRemovalDrainArchiveGlobalStopAndAutoClaimPolicy(t *testing.T
 	}
 
 	// DELETE /api/v1/wallets/miner-b MUST fail closed with 409 wallet_removal_blocked.
-	delStep, _, err := h.issueStepUpToken(token, "delete", "miner-b", "")
+	delStep, _, err := h.issueStepUpTokenBound(token, "delete", "miner-b", "", "")
 	if err != nil {
 		t.Fatalf("issueStepUpToken delete: %v", err)
 	}
@@ -203,7 +203,7 @@ func TestWaveAWalletRemovalDrainArchiveGlobalStopAndAutoClaimPolicy(t *testing.T
 	}
 
 	failToken.Store(true)
-	badStep, _, err := h.issueStepUpToken(token, "delete", "miner-b", "")
+	badStep, _, err := h.issueStepUpTokenBound(token, "delete", "miner-b", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

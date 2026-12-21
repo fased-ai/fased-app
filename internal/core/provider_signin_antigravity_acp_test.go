@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/fased-ai/fased-app/internal/providers"
 )
 
 type fakeACPServerFunc func(ctx context.Context, stdin io.Reader, stdout io.Writer, stderr io.Writer, args []string, env []string)
@@ -133,40 +135,40 @@ func TestDiscoverAntigravityACP(t *testing.T) {
 	t.Setenv("FASED_ANTIGRAVITY_ACP_BIN", "")
 
 	// Reject path traversal in custom overrides.
-	if _, err := discoverAntigravityACP(osCLIRunner{}, "/tmp/../evil/antigravity"); err == nil {
+	if _, err := providers.DiscoverAntigravityACP(providers.OsCLIRunner{}, "/tmp/../evil/antigravity"); err == nil {
 		t.Fatal("expected traversal path to be rejected")
 	}
-	if validCLIConfigDir("../escape") || validCustomCLIBinaryPath("foo/../../bar") {
+	if providers.ValidCLIConfigDir("../escape") || providers.ValidCustomCLIBinaryPath("foo/../../bar") {
 		t.Fatal("expected relative .. segment rejection")
 	}
 
 	// Reject Electron GUI wrapper containing resources.pak / LICENSE.electron.txt.
 	guiDir := filepath.Join(t.TempDir(), "antigravity-gui")
-	guiBin := filepath.Join(guiDir, antigravityBinaryName())
+	guiBin := filepath.Join(guiDir, providers.AntigravityBinaryName())
 	writeFakeExecFile(t, guiBin)
 	if err := os.WriteFile(filepath.Join(guiDir, "resources.pak"), []byte("pak"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if !isElectronGUIAntigravity(guiBin) {
+	if !providers.IsElectronGUIAntigravity(guiBin) {
 		t.Fatal("expected Electron GUI bundle detection")
 	}
-	if _, err := discoverAntigravityACP(osCLIRunner{}, guiBin); err == nil {
+	if _, err := providers.DiscoverAntigravityACP(providers.OsCLIRunner{}, guiBin); err == nil {
 		t.Fatal("expected Electron GUI binary to be rejected as ACP binary")
 	}
 
 	// Prefer Fased-managed path over T3 path, and env override above both.
-	arch := antigravityPlatformArch()
-	binName := antigravityBinaryName()
+	arch := providers.AntigravityPlatformArch()
+	binName := providers.AntigravityBinaryName()
 	t3Bin := filepath.Join(tempHome, ".t3", "tools", "antigravity-acp", arch, "versions", "1.5.13", binName)
 	writeFakeExecFile(t, t3Bin)
-	got, err := discoverAntigravityACP(osCLIRunner{}, "")
+	got, err := providers.DiscoverAntigravityACP(providers.OsCLIRunner{}, "")
 	if err != nil || got != t3Bin {
 		t.Fatalf("expected T3 ACP path %q, got %q err=%v", t3Bin, got, err)
 	}
 
 	fasedBin := filepath.Join(tempHome, ".fased", "tools", "antigravity-acp", arch, binName)
 	writeFakeExecFile(t, fasedBin)
-	got, err = discoverAntigravityACP(osCLIRunner{}, "")
+	got, err = providers.DiscoverAntigravityACP(providers.OsCLIRunner{}, "")
 	if err != nil || got != fasedBin {
 		t.Fatalf("expected Fased ACP path %q, got %q err=%v", fasedBin, got, err)
 	}
@@ -174,7 +176,7 @@ func TestDiscoverAntigravityACP(t *testing.T) {
 	envBin := filepath.Join(t.TempDir(), "custom", binName)
 	writeFakeExecFile(t, envBin)
 	t.Setenv("FASED_ANTIGRAVITY_ACP_BIN", envBin)
-	got, err = discoverAntigravityACP(osCLIRunner{}, "")
+	got, err = providers.DiscoverAntigravityACP(providers.OsCLIRunner{}, "")
 	if err != nil || got != envBin {
 		t.Fatalf("expected env ACP path %q, got %q err=%v", envBin, got, err)
 	}
@@ -306,7 +308,7 @@ func TestAntigravityACPProbeStreamPermissionCancelAndAuth(t *testing.T) {
 							})
 							fsLine, _ := reader.ReadBytes('\n')
 							var fsResp struct {
-								Error *acpRPCError `json:"error"`
+								Error *providers.AcpRPCError `json:"error"`
 							}
 							_ = json.Unmarshal(fsLine, &fsResp)
 							mu.Lock()
@@ -360,11 +362,11 @@ func TestAntigravityACPProbeStreamPermissionCancelAndAuth(t *testing.T) {
 	}
 
 	s := fixtureStore(t)
-	s.provider.mu.Lock()
-	s.provider.cliRunner = runner
-	s.provider.mu.Unlock()
+	s.AI.State.Mu.Lock()
+	s.AI.State.CliRunner = runner
+	s.AI.State.Mu.Unlock()
 
-	view, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "cli-probe"})
+	view, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "cli-probe"})
 	if err != nil {
 		t.Fatalf("cli-probe failed: %v", err)
 	}
@@ -382,7 +384,7 @@ func TestAntigravityACPProbeStreamPermissionCancelAndAuth(t *testing.T) {
 		t.Fatalf("expected Antigravity ACP models in probe, got %v", ag.Models)
 	}
 
-	conn, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	conn, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:     "cli-connect",
 		Provider:   "google",
 		Binary:     "antigravity",
@@ -481,7 +483,7 @@ func TestProviderCLIEnabledToggleConfigDirAndAccentColor(t *testing.T) {
 	}
 	s := openLiveCLIStore(t, runner)
 
-	conn, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	conn, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:      "cli-connect",
 		Provider:    "anthropic",
 		Binary:      "claude",
@@ -522,7 +524,7 @@ func TestProviderCLIEnabledToggleConfigDirAndAccentColor(t *testing.T) {
 	}
 
 	// Disable account via set-enabled; unlock state must remain while execution/models block.
-	disabledView, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	disabledView, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:   "set-enabled",
 		Ref:      conn.Ref,
 		Disabled: boolPtr(true),
@@ -535,12 +537,12 @@ func TestProviderCLIEnabledToggleConfigDirAndAccentColor(t *testing.T) {
 			t.Fatalf("expected disabled catalog model, got %+v", m)
 		}
 	}
-	if _, err := resolveAgentV2Provider(t.Context(), s, conn.Ref, "", "", "", "news-researcher"); err == nil {
+	if _, err := providers.Resolve(t.Context(), s.AI, conn.Ref, "", "", "", "news-researcher"); err == nil {
 		t.Fatal("expected disabled provider to be rejected in resolveAgentV2Provider")
 	}
 
 	// Re-enable and verify resolution works again.
-	enabledView, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	enabledView, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:   "set-enabled",
 		Ref:      conn.Ref,
 		Disabled: boolPtr(false),
@@ -548,7 +550,7 @@ func TestProviderCLIEnabledToggleConfigDirAndAccentColor(t *testing.T) {
 	if err != nil || enabledView.Disabled {
 		t.Fatalf("re-enable failed: %+v err=%v", enabledView, err)
 	}
-	if _, err := resolveAgentV2Provider(t.Context(), s, conn.Ref, "", "", "", "news-researcher"); err != nil {
+	if _, err := providers.Resolve(t.Context(), s.AI, conn.Ref, "", "", "", "news-researcher"); err != nil {
 		t.Fatalf("expected re-enabled provider to resolve, got %v", err)
 	}
 }
@@ -621,7 +623,7 @@ func TestProviderCLIV2TurnDispatch(t *testing.T) {
 	}
 	s := openLiveCLIStore(t, runner)
 
-	conn, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	conn, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:     "cli-connect",
 		Provider:   "google",
 		Binary:     "antigravity",
@@ -637,14 +639,14 @@ func TestProviderCLIV2TurnDispatch(t *testing.T) {
 	}
 }
 
-func openLiveCLIStore(t *testing.T, runner providerCLIRunner) *Store {
+func openLiveCLIStore(t *testing.T, runner providers.CLIRunner) *Store {
 	t.Helper()
 	s := fixtureStore(t)
 	s.providerFixture = false
-	s.provider.mu.Lock()
-	s.provider.cliRunner = runner
-	s.provider.apiCredentials = true
-	s.provider.mu.Unlock()
+	s.AI.State.Mu.Lock()
+	s.AI.State.CliRunner = runner
+	s.AI.State.ApiCredentials = true
+	s.AI.State.Mu.Unlock()
 	return s
 }
 
@@ -652,7 +654,7 @@ func TestProviderAccentColorNonCLISave(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
 
-	if _, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	if _, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:      "add",
 		Provider:    "openai",
 		Name:        "Bad Color",
@@ -662,14 +664,14 @@ func TestProviderAccentColorNonCLISave(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected invalid accent color error on add")
 	}
-	if _, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	if _, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:      "lock",
 		AccentColor: "#27C5DA",
 	}); err == nil {
 		t.Fatal("expected accent color on lock to fail")
 	}
 
-	added, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	added, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:      "add",
 		Provider:    "openai",
 		Name:        "Primary API",
@@ -685,7 +687,7 @@ func TestProviderAccentColorNonCLISave(t *testing.T) {
 	}
 
 	// Replacing via save without specifying AccentColor preserves the existing swatch.
-	saved, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	saved, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:     "save",
 		Ref:        added.Ref,
 		Provider:   "openai",

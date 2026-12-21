@@ -120,7 +120,6 @@ export function NewsEventStudyPanel({
             <option value="">{t("All")}</option>
             <option value="macro">{t("Macro")}</option>
             <option value="crypto">{t("Crypto")}</option>
-            <option value="equities">{t("Equities")}</option>
             <option value="policy">{t("Policy")}</option>
             <option value="geo">{t("Geo")}</option>
           </select>
@@ -133,7 +132,6 @@ export function NewsEventStudyPanel({
           >
             <option value="">{t("All")}</option>
             <option value="exploit">{t("Exploit")}</option>
-            <option value="sec_8k">{t("SEC 8-K")}</option>
             <option value="halt">{t("Halt")}</option>
             <option value="listing">{t("Listing")}</option>
             <option value="central_bank">{t("Central Bank")}</option>

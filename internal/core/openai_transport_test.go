@@ -16,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/fased-ai/fased-app/internal/providers"
 )
 
 // Only test binaries contain endpoint/CA injection. The actual request keeps
@@ -26,11 +28,11 @@ func newOpenAIHTTPSFixture(endpoint string, roots *x509.CertPool) (http.RoundTri
 	if err != nil || u.Scheme != "https" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || roots == nil || net.ParseIP(u.Hostname()) == nil || !net.ParseIP(u.Hostname()).IsLoopback() || u.Port() == "" {
 		return nil, errors.New("explicit trusted loopback HTTPS fixture required")
 	}
-	tr := newOpenAITransport()
-	tr.enabled = true
-	tr.wire.TLSClientConfig.RootCAs = roots.Clone()
-	tr.wire.TLSClientConfig.ServerName = u.Hostname()
-	tr.wire.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+	tr := providers.NewOpenAITransport()
+	tr.Enabled = true
+	tr.Wire.TLSClientConfig.RootCAs = roots.Clone()
+	tr.Wire.TLSClientConfig.ServerName = u.Hostname()
+	tr.Wire.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 		if address != "api.openai.com:443" {
 			return nil, errors.New("unexpected origin")
 		}
@@ -39,7 +41,7 @@ func newOpenAIHTTPSFixture(endpoint string, roots *x509.CertPool) (http.RoundTri
 	return testOpenAITransport{tr}, nil
 }
 
-type testOpenAITransport struct{ next *openAITransport }
+type testOpenAITransport struct{ next *providers.OpenAITransport }
 
 func (t testOpenAITransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer fased-test-") {
@@ -50,17 +52,17 @@ func (t testOpenAITransport) RoundTrip(r *http.Request) (*http.Response, error) 
 
 func TestOpenAIProductionTransportDisabled(t *testing.T) {
 	t.Parallel()
-	tr := newOpenAITransport()
-	if tr.enabled != providerActivationEnabled {
+	tr := providers.NewOpenAITransport()
+	if tr.Enabled != providers.ActivationEnabled {
 		t.Fatal("transport activation mismatch")
 	}
-	if tr.wire.Proxy != nil || !tr.wire.ForceAttemptHTTP2 || tr.wire.TLSClientConfig.MinVersion != tls.VersionTLS12 ||
-		!reflect.DeepEqual(tr.wire.TLSClientConfig.CurvePreferences, []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384}) ||
-		tr.wire.DisableKeepAlives || tr.wire.MaxIdleConns < 1 || tr.wire.DisableCompression || tr.wire.ResponseHeaderTimeout < 60*time.Second {
+	if tr.Wire.Proxy != nil || !tr.Wire.ForceAttemptHTTP2 || tr.Wire.TLSClientConfig.MinVersion != tls.VersionTLS12 ||
+		!reflect.DeepEqual(tr.Wire.TLSClientConfig.CurvePreferences, []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384}) ||
+		tr.Wire.DisableKeepAlives || tr.Wire.MaxIdleConns < 1 || tr.Wire.DisableCompression || tr.Wire.ResponseHeaderTimeout < 60*time.Second {
 		t.Fatal("unsafe transport defaults")
 	}
-	tr.enabled = false
-	tr.wire.DialContext = func(context.Context, string, string) (net.Conn, error) {
+	tr.Enabled = false
+	tr.Wire.DialContext = func(context.Context, string, string) (net.Conn, error) {
 		t.Fatal("disabled transport dialed")
 		return nil, nil
 	}
@@ -73,9 +75,9 @@ func TestOpenAIProductionTransportDisabled(t *testing.T) {
 
 func TestOpenAITransportRejectsBeforeDial(t *testing.T) {
 	t.Parallel()
-	tr := newOpenAITransport()
-	tr.enabled = true
-	tr.wire.DialContext = func(context.Context, string, string) (net.Conn, error) {
+	tr := providers.NewOpenAITransport()
+	tr.Enabled = true
+	tr.Wire.DialContext = func(context.Context, string, string) (net.Conn, error) {
 		t.Fatal("rejected request dialed")
 		return nil, nil
 	}
@@ -111,7 +113,7 @@ func TestOpenAITransportChatCompletion(t *testing.T) {
 		u := *r.URL
 		u.Scheme, u.Host = "https", "api.openai.com"
 		canonical.URL = &u
-		response, err := (fixtureAITransport{}).RoundTrip(canonical)
+		response, err := (providers.FixtureAITransport{}).RoundTrip(canonical)
 		if err != nil {
 			t.Error(err)
 			w.WriteHeader(400)
@@ -121,12 +123,12 @@ func TestOpenAITransportChatCompletion(t *testing.T) {
 		w.Header().Set("Content-Type", response.Header.Get("Content-Type"))
 		_, _ = io.Copy(w, response.Body)
 	})
-	res, err := runV2TestTurn(t, s, connection.Ref, admittedOpenAIModel, "Summarize my reminder", rt)
+	res, err := runV2TestTurn(t, s, connection.Ref, providers.AdmittedOpenAIModel, "Summarize my reminder", rt)
 	if err != nil || res.LastMessage == nil || strings.TrimSpace(res.LastMessage.Content) == "" || calls != 1 {
 		t.Fatalf("chat completion missing: err=%v calls=%d msg=%+v", err, calls, res.LastMessage)
 	}
-	s.lockAIConnection()
-	if s.aiConnectionValid(connection.Ref) {
+	s.AI.LockAIConnection()
+	if s.AI.AiConnectionValid(connection.Ref) {
 		t.Fatal("lock did not revoke")
 	}
 }
@@ -147,12 +149,12 @@ func TestOpenAITransportLargeBearerAndGzipDecoding(t *testing.T) {
 	defer server.Close()
 	roots := x509.NewCertPool()
 	roots.AddCert(server.Certificate())
-	tr := newOpenAITransport()
-	tr.enabled = true
+	tr := providers.NewOpenAITransport()
+	tr.Enabled = true
 	target, _ := url.Parse(server.URL)
-	tr.wire.TLSClientConfig.RootCAs = roots
-	tr.wire.TLSClientConfig.ServerName = target.Hostname()
-	tr.wire.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+	tr.Wire.TLSClientConfig.RootCAs = roots
+	tr.Wire.TLSClientConfig.ServerName = target.Hostname()
+	tr.Wire.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, network, target.Host)
 	}
 	for _, length := range []int{4096, 8192} {
@@ -180,14 +182,14 @@ func TestOpenAITransportLargeBearerAndGzipDecoding(t *testing.T) {
 
 func TestNativeProviderRouterReusesTransportPerProvider(t *testing.T) {
 	t.Parallel()
-	router := newNativeProviderRouter()
-	oa1 := router.transportFor("openai")
-	oa2 := router.transportFor("openai")
-	def := router.transportFor("")
+	router := providers.NewNativeProviderRouter()
+	oa1 := router.TransportFor("openai")
+	oa2 := router.TransportFor("openai")
+	def := router.TransportFor("")
 	if oa1 == nil || oa1 != oa2 || oa1 != def {
 		t.Fatalf("expected openai and default empty provider to share cached transport, got %p, %p, %p", oa1, oa2, def)
 	}
-	anth := router.transportFor("anthropic")
+	anth := router.TransportFor("anthropic")
 	if anth == nil || anth == oa1 {
 		t.Fatalf("expected distinct cached transport for anthropic, got %p vs %p", anth, oa1)
 	}

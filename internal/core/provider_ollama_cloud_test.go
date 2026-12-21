@@ -6,16 +6,18 @@ import (
 	"io"
 	"net/http"
 	"testing"
+
+	"github.com/fased-ai/fased-app/internal/providers"
 )
 
 func TestOllamaCloudSupportedAccountContract(t *testing.T) {
 	t.Parallel()
-	p, ok := providerDefinitionFor("ollama-cloud")
+	p, ok := providers.ProviderDefinitionFor("ollama-cloud")
 	if !ok || p.Host != "ollama.com" {
 		t.Fatal("documented direct Ollama Cloud key route is missing")
 	}
-	policy := openAIModelPolicy("ollama-cloud/gemma4:31b")
-	if !unmeteredPolicy(&policy) || policy.InputMicrousdPerMillion != 0 || policy.OutputMicrousdPerMillion != 0 {
+	policy := providers.ModelPolicy("ollama-cloud/gemma4:31b")
+	if !providers.UnmeteredPolicy(&policy) || policy.InputMicrousdPerMillion != 0 || policy.OutputMicrousdPerMillion != 0 {
 		t.Fatal("cloud quota cannot become an invented API tariff")
 	}
 }
@@ -39,7 +41,7 @@ func TestOllamaCloudAccountChatTasksMemoryAndRestart(t *testing.T) {
 					}
 					r.Body = io.NopCloser(bytes.NewReader(raw))
 				}
-				p, _ := providerDefinitionFor(provider)
+				p, _ := providers.ProviderDefinitionFor(provider)
 				if r.Host != p.Host {
 					t.Error("wrong Host")
 				}
@@ -56,10 +58,10 @@ func TestOllamaCloudAccountChatTasksMemoryAndRestart(t *testing.T) {
 				copy.URL = &u
 				var res *http.Response
 				var err error
-				if compatibleProvider(provider) {
-					res, err = compatibleFixtureResponse(copy, provider)
+				if providers.CompatibleProvider(provider) {
+					res, err = providers.CompatibleFixtureResponse(copy, provider)
 				} else {
-					res, err = nativeFixtureResponse(copy, provider)
+					res, err = providers.NativeFixtureResponse(copy, provider)
 				}
 				if err != nil {
 					t.Error(err)
@@ -70,17 +72,17 @@ func TestOllamaCloudAccountChatTasksMemoryAndRestart(t *testing.T) {
 				w.Header().Set("Content-Type", res.Header.Get("Content-Type"))
 				io.Copy(w, res.Body)
 			})
-			if _, err := s.refreshProviderModels(t.Context(), a.Ref, transport); err != nil {
+			if _, err := s.AI.RefreshProviderModels(t.Context(), a.Ref, transport); err != nil {
 				t.Fatal(err)
 			}
-			a, _ = s.AIConnection(a.Ref)
-			model := registryForProvider(provider).Models[0].ID
+			a, _ = s.AI.AIConnection(a.Ref)
+			model := providers.RegistryForProvider(provider).Models[0].ID
 			res, err := runV2TestTurn(t, s, a.Ref, model, "Native HTTPS fixture", transport)
 			if err != nil || res.LastMessage == nil || calls < 2 {
 				t.Fatal("controlled ollama-cloud V2 completion failed", calls, err)
 			}
 			_ = old
-			vault, _ := ReadPrivateFile(s.aiVaultPath())
+			vault, _ := ReadPrivateFile(s.AI.AiVaultPath())
 			dir := s.dir
 			if err := s.Close(); err != nil {
 				t.Fatal(err)
@@ -90,8 +92,8 @@ func TestOllamaCloudAccountChatTasksMemoryAndRestart(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer reopened.Close()
-			locked, _ := reopened.AIConnection(a.Ref)
-			after, _ := ReadPrivateFile(reopened.aiVaultPath())
+			locked, _ := reopened.AI.AIConnection(a.Ref)
+			after, _ := ReadPrivateFile(reopened.AI.AiVaultPath())
 			if !locked.Locked || !bytes.Equal(vault, after) {
 				t.Fatal("restart lost ollama-cloud account vault", locked)
 			}
@@ -102,11 +104,11 @@ func TestOllamaCloudAccountChatTasksMemoryAndRestart(t *testing.T) {
 func TestOllamaServerCloudReusesLocalEngine(t *testing.T) {
 	t.Parallel()
 	localProviderJoinedJourney(t, "ollama", "gemma4:cloud")
-	p := localModelPolicy("gemma4:cloud")
-	if !ollamaRelayPolicy(&p) {
+	p := providers.LocalModelPolicy("gemma4:cloud")
+	if !providers.OllamaRelayPolicy(&p) {
 		t.Fatal("server cloud relay policy mismatch")
 	}
-	if !newerProviderRecordForID(p.Model, discoveredModel{ID: "gemma5:cloud"}, nil) {
+	if !providers.NewerProviderRecordForID(p.Model, providers.DiscoveredModel{ID: "gemma5:cloud"}, nil) {
 		t.Fatal("server cloud alias bypassed latest family")
 	}
 }

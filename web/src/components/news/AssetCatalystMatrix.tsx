@@ -1,3 +1,4 @@
+import { formatPriceSmart } from "../../unified-markets";
 import { memo, useMemo } from "react";
 import { CandlestickChart, Grid2x2 } from "../../icons";
 import { useLivePrice } from "../../live-price-store";
@@ -66,17 +67,6 @@ export interface AssetCatalystMatrixProps {
     markPrice?: number;
     change24hPct?: number;
   }) => void;
-}
-
-function formatPriceSmart(px?: number): string {
-  if (typeof px !== "number" || !Number.isFinite(px) || px <= 0) return "—";
-  if (px >= 1000) {
-    return `$${px.toLocaleString("en-US", { maximumFractionDigits: 1 })}`;
-  }
-  if (px >= 1) {
-    return `$${px.toLocaleString("en-US", { maximumFractionDigits: 3 })}`;
-  }
-  return `$${px.toPrecision(4)}`;
 }
 
 const DEFAULT_CORE_ASSETS = [

@@ -1,7 +1,6 @@
 package core
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -10,11 +9,8 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
+	"github.com/fased-ai/fased-app/internal/wallets"
 )
-
-type evmRawKeyExporter interface {
-	ExportEVMRawPrivateKey(ctx context.Context, walletID string, ack bool) (custody.EVMRawKeyExport, error)
-}
 
 func (h *HTTPHandler) evmWalletsAPI(w http.ResponseWriter, r *http.Request, token string) {
 	if !h.allowRate(r, "wallets", 120) {
@@ -72,17 +68,12 @@ func (h *HTTPHandler) evmWalletsAPI(w http.ResponseWriter, r *http.Request, toke
 	case rel == "wallets":
 		switch r.Method {
 		case http.MethodGet:
-			list, err := svc.ListEVMWallets(ctx)
+			out, err := wallets.EVMDiscovery(ctx, svc)
 			if err != nil {
 				writeCustodyError(w, err)
 				return
 			}
-			defRPC, _ := svc.GetDefaultEVMRPC(ctx)
-			writeJSON(w, 200, map[string]any{
-				"wallets":             list,
-				"defaultRpc":          defRPC,
-				"rawKeyExportAllowed": h.localRawKeyExportAllowed(r),
-			})
+			writeJSON(w, 200, out)
 		case http.MethodPost:
 			if !h.v2Mutation(w, r, token, true) {
 				return
@@ -137,128 +128,6 @@ func (h *HTTPHandler) evmWalletsAPI(w http.ResponseWriter, r *http.Request, toke
 		default:
 			writeError(w, 405, "method not allowed")
 		}
-
-	case rel == "bridge/quote":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, false) {
-			return
-		}
-		var in EVMBridgeQuoteRequest
-		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
-			return
-		}
-		q, err := h.store.QuoteEVMBridge(ctx, in)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, q)
-
-	case rel == "bridge/send":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		var in EVMBridgeSendRequest
-		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
-			return
-		}
-		sendReq, consume, err := h.store.BuildEVMBridgeSendRequest(ctx, in)
-		if err != nil {
-			writeCustodyError(w, err)
-			return
-		}
-		wid := strings.TrimSpace(in.SourceWalletID)
-		callCtx := ctx
-		if !sendReq.DryRun {
-			var ok bool
-			callCtx, ok = h.requireStepUpCtxBound(w, r, token, "evm-send", wid, custody.EVMSendProofDigest(wid, sendReq))
-			if !ok {
-				return
-			}
-		}
-		if !consume() {
-			writeCustodyError(w, custody.ErrPolicyDenied)
-			return
-		}
-		if qErr := h.store.checkEVMRPCQuota(); qErr != nil {
-			writeError(w, 429, qErr.Error())
-			return
-		}
-		entry, err := svc.SendEVMTransfer(callCtx, wid, sendReq, "owner")
-		if err != nil {
-			writeCustodyError(w, err)
-			return
-		}
-		h.store.recordEVMRPCUsage(entry.RPCHost, "bridge", 4)
-		writeJSON(w, 200, map[string]any{"entry": entry})
-
-	case rel == "private-send/quote":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, false) {
-			return
-		}
-		var in EVMPrivateSendQuoteRequest
-		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
-			return
-		}
-		q, err := h.store.QuoteEVMPrivateSend(ctx, in)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, q)
-
-	case rel == "private-send/send":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		var in EVMPrivateSendSendRequest
-		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
-			return
-		}
-		sendReq, consume, err := h.store.BuildEVMPrivateSendRequest(ctx, in)
-		if err != nil {
-			writeCustodyError(w, err)
-			return
-		}
-		wid := strings.TrimSpace(in.SourceWalletID)
-		callCtx := ctx
-		if !sendReq.DryRun {
-			var ok bool
-			callCtx, ok = h.requireStepUpCtxBound(w, r, token, "evm-send", wid, custody.EVMSendProofDigest(wid, sendReq))
-			if !ok {
-				return
-			}
-		}
-		if !consume() {
-			writeCustodyError(w, custody.ErrPolicyDenied)
-			return
-		}
-		if qErr := h.store.checkEVMRPCQuota(); qErr != nil {
-			writeError(w, 429, qErr.Error())
-			return
-		}
-		entry, err := svc.SendEVMTransfer(callCtx, wid, sendReq, "owner")
-		if err != nil {
-			writeCustodyError(w, err)
-			return
-		}
-		h.store.recordEVMRPCUsage(entry.RPCHost, "private-send", 4)
-		writeJSON(w, 200, map[string]any{"entry": entry})
 
 	case strings.HasPrefix(rel, "wallets/"):
 		sub := strings.TrimPrefix(rel, "wallets/")
@@ -337,16 +206,11 @@ func (h *HTTPHandler) evmWalletsAPI(w http.ResponseWriter, r *http.Request, toke
 					}
 				}
 			}
-			if qErr := h.store.checkEVMRPCQuota(); qErr != nil {
-				writeError(w, 429, qErr.Error())
-				return
-			}
-			bal, err := svc.FetchEVMBalance(ctx, id, tokens)
+			bal, err := h.store.funds.EVMBalance(ctx, svc, id, tokens)
 			if err != nil {
 				writeCustodyError(w, err)
 				return
 			}
-			h.store.recordEVMRPCUsage(bal.RPCHost, "balance", int64(1+len(tokens)*3))
 			writeJSON(w, 200, bal)
 
 		case "policy":
@@ -369,16 +233,16 @@ func (h *HTTPHandler) evmWalletsAPI(w http.ResponseWriter, r *http.Request, toke
 				writeCustodyError(w, err)
 				return
 			}
-			norm, err := custody.NormalizeEVMPolicy(cur.Role, in.Policy)
+			digest, err := custody.EVMPolicyProof(cur, in.Policy)
 			if err != nil {
 				writeError(w, 400, err.Error())
 				return
 			}
 			callCtx := ctx
 			loosen := in.ConfirmLoosen
-			if !custody.IsEVMPolicyTighterOrEqual(cur.Policy, norm) {
+			if digest != "" {
 				var ok bool
-				callCtx, ok = h.requireStepUpCtxBound(w, r, token, "policy", cur.ID, custody.ComputeEVMPolicyHash(cur.Role, norm))
+				callCtx, ok = h.requireStepUpCtxBound(w, r, token, "policy", cur.ID, digest)
 				if !ok {
 					return
 				}
@@ -447,42 +311,6 @@ func (h *HTTPHandler) evmWalletsAPI(w http.ResponseWriter, r *http.Request, toke
 			}
 			writeJSON(w, 200, map[string]any{"wallet": updated})
 
-		case "send":
-			if r.Method != http.MethodPost {
-				writeError(w, 405, "method not allowed")
-				return
-			}
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
-			if h.store.isGlobalKillActive(ctx) {
-				writeError(w, 403, "global kill switch is active")
-				return
-			}
-			var in custody.EVMSendRequest
-			if !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
-				return
-			}
-			callCtx := ctx
-			if !in.DryRun {
-				var ok bool
-				callCtx, ok = h.requireStepUpCtxBound(w, r, token, "evm-send", id, custody.EVMSendProofDigest(id, in))
-				if !ok {
-					return
-				}
-			}
-			if qErr := h.store.checkEVMRPCQuota(); qErr != nil {
-				writeError(w, 429, qErr.Error())
-				return
-			}
-			entry, err := svc.SendEVMTransfer(callCtx, id, in, "owner")
-			if err != nil {
-				writeCustodyError(w, err)
-				return
-			}
-			h.store.recordEVMRPCUsage(entry.RPCHost, "send", 4)
-			writeJSON(w, 200, map[string]any{"entry": entry})
-
 		case "sign-typed-data":
 			if r.Method != http.MethodPost {
 				writeError(w, 405, "method not allowed")
@@ -503,7 +331,7 @@ func (h *HTTPHandler) evmWalletsAPI(w http.ResponseWriter, r *http.Request, toke
 			if !ok {
 				return
 			}
-			sig, err := svc.SignEVMTypedData(authCtx, id, in, "owner")
+			sig, err := h.store.funds.SignTypedData(authCtx, svc, id, in)
 			if err != nil {
 				writeCustodyError(w, err)
 				return
@@ -557,60 +385,6 @@ func (h *HTTPHandler) evmWalletsAPI(w http.ResponseWriter, r *http.Request, toke
 				"fingerprint": fp,
 				"filename":    id + ".fased-evm-recovery.json",
 			})
-
-		case "export-key":
-			if r.Method != http.MethodPost {
-				writeError(w, 405, "method not allowed")
-				return
-			}
-			if !h.localRawKeyExportAllowed(r) {
-				writeError(w, 403, "Raw private key export is disabled on Remote instances; use Encrypted Backup or the owner CLI")
-				return
-			}
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
-			var in struct {
-				AcknowledgeRisk bool `json:"acknowledgeRisk"`
-			}
-			if !httpapi.DecodeStrictJSON(w, r, 4*1024, &in) {
-				return
-			}
-			if !in.AcknowledgeRisk {
-				writeError(w, 400, "Explicit risk acknowledgment is required")
-				return
-			}
-			authCtx, ok := h.requireStepUpCtx(w, r, token, "export-raw-key", id)
-			if !ok {
-				return
-			}
-			var exporter evmRawKeyExporter
-			if ownerSvc, oErr := h.store.custodyOwnerBackend(); oErr == nil && ownerSvc != nil {
-				if ex, okEx := ownerSvc.(evmRawKeyExporter); okEx {
-					exporter = ex
-				}
-			} else if h.store != nil {
-				h.store.custodyMu.Lock()
-				hasAppSock := strings.TrimSpace(h.store.custodySocketPath) != ""
-				h.store.custodyMu.Unlock()
-				if !hasAppSock {
-					if ex, okEx := svc.(evmRawKeyExporter); okEx {
-						exporter = ex
-					}
-				}
-			}
-			if exporter == nil {
-				writeError(w, 403, "Local owner signer socket is required for raw private key export")
-				return
-			}
-			exported, err := exporter.ExportEVMRawPrivateKey(authCtx, id, true)
-			if err != nil {
-				writeCustodyError(w, err)
-				return
-			}
-			w.Header().Set("Cache-Control", "no-store")
-			w.Header().Set("Pragma", "no-cache")
-			writeJSON(w, 200, exported)
 
 		default:
 			writeError(w, 404, "unknown EVM wallet operation")

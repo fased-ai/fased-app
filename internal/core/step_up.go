@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/auth"
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/tailnet"
@@ -37,6 +38,9 @@ type stepUpEntry struct {
 
 func normalizeStepUpScope(action, walletID string) (string, string) {
 	act := strings.ToLower(strings.TrimSpace(action))
+	if act == "panic-evacuate" || act == "export-raw-key" {
+		return "", ""
+	}
 	wid := strings.TrimPrefix(strings.TrimSpace(walletID), "@wallet:")
 	if wid == "" {
 		wid = "*"
@@ -101,10 +105,6 @@ func (h *HTTPHandler) clearAllStepUp() {
 	clear(h.stepUpTokens)
 	clear(h.swapReviews)
 	h.stepUpMu.Unlock()
-}
-
-func (h *HTTPHandler) issueStepUpToken(sessionToken, action, walletID, signerProof string) (string, time.Time, error) {
-	return h.issueStepUpTokenBound(sessionToken, action, walletID, "", signerProof)
 }
 
 func (h *HTTPHandler) issueStepUpTokenBound(sessionToken, action, walletID, bindingDigest, signerProof string) (string, time.Time, error) {
@@ -332,7 +332,7 @@ func (h *HTTPHandler) hasAnyOwnerAuth(ctx context.Context) bool {
 
 func isWalletScopedStepUpAction(act string) bool {
 	switch act {
-	case "execute", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "bot", "export-raw-key", "trigger-order", "mining-claim-all", "hyperliquid-key", "hyperliquid-sign", "lighter-key", "lighter-sign", "evm-send", "evm-sign", "polymarket-order", "polymarket-approve", "polymarket-redeem":
+	case "execute", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "bot", "trigger-order", "mining-claim-all", "hyperliquid-key", "hyperliquid-sign", "lighter-key", "lighter-sign", "evm-send", "evm-sign", "polymarket-order", "polymarket-approve", "polymarket-redeem":
 		return true
 	default:
 		return false
@@ -341,7 +341,7 @@ func isWalletScopedStepUpAction(act string) bool {
 
 func signerActionRequiresOwnerProof(act string) bool {
 	switch act {
-	case "execute", "execute-batch", "panic-evacuate", "unfreeze-cluster", "wallet-create", "trigger-order", "mining-claim-all", "export-raw-key", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "restore", "passkey-register", "passkey-delete", "vault-unlock", "vault-policy", "hyperliquid-key", "hyperliquid-sign", "lighter-key", "lighter-sign", "evm-send", "evm-sign", "default-rpc", "polymarket-approve", "polymarket-redeem", "custody-mainnet-toggle", "system-backup", "system-restore":
+	case "execute", "execute-batch", "unfreeze-cluster", "wallet-create", "trigger-order", "mining-claim-all", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "restore", "passkey-register", "passkey-delete", "vault-unlock", "vault-policy", "hyperliquid-key", "hyperliquid-sign", "lighter-key", "lighter-sign", "evm-send", "evm-sign", "default-rpc", "polymarket-approve", "polymarket-redeem", "custody-mainnet-toggle", "system-backup", "system-restore":
 		return true
 	default:
 		return false
@@ -420,7 +420,7 @@ func (h *HTTPHandler) ownerPasswordAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.instanceLocation == "remote" {
-		if !validPassword(req.Password) {
+		if !auth.ValidPassword(req.Password) {
 			writeError(w, 400, "use a password of at least 8 characters and at most 1024 bytes")
 			return
 		}
@@ -505,7 +505,7 @@ func (h *HTTPHandler) ownerPasswordChangeAPI(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if h.instanceLocation == "remote" {
-		if !validPassword(req.NewPassword) {
+		if !auth.ValidPassword(req.NewPassword) {
 			writeError(w, 400, "use a password of at least 8 characters and at most 1024 bytes")
 			return
 		}

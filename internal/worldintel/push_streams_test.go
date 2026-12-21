@@ -25,17 +25,6 @@ func TestPushStreamFrameParsers(t *testing.T) {
 		t.Fatalf("ParseTreeOfAlphaFrame unexpected: %+v err=%v", toaEvs, err)
 	}
 
-	// 2. Alpaca News WS array (skips auth/subscription frames, keeps "n").
-	alpSrc := SourceConfig{ID: "alpaca-ws", Name: "Alpaca Benzinga", Kind: KindAlpacaNewsWS, Category: CategoryEquities}
-	alpRaw := []byte(`[
-		{"T":"success","msg":"authenticated"},
-		{"T":"n","id":5001,"headline":"NVIDIA raises Q4 revenue guidance above Street estimates","summary":"Data center demand surges","source":"Benzinga","url":"https://www.benzinga.com/news/nvda","symbols":["NVDA"],"created_at":"2026-12-10T16:59:58Z"}
-	]`)
-	alpEvs, err := ParseAlpacaNewsFrame(alpRaw, alpSrc, nowMs)
-	if err != nil || len(alpEvs) != 1 || alpEvs[0].Lane != LaneFast || alpEvs[0].Catalyst != CatalystEarnings || !containsString(alpEvs[0].Tickers, "NVDA") {
-		t.Fatalf("ParseAlpacaNewsFrame unexpected: %+v err=%v", alpEvs, err)
-	}
-
 	// 3. Bluesky Jetstream DID allowlist filtering (must fail closed when wantedDIDs is empty/nil).
 	bskySrc := SourceConfig{ID: "bluesky-jetstream", Name: "Bluesky", Kind: KindBlueskyJetstream, Category: CategoryMacro}
 	if emptyEvs, err := ParseBlueskyJetstreamFrame([]byte(`{"did":"did:plc:randomuser","kind":"commit","commit":{"operation":"create","collection":"app.bsky.feed.post","rkey":"0","record":{"text":"random unfiltered firehose post"}}}`), bskySrc, nil, nowMs); err != nil || len(emptyEvs) != 0 {

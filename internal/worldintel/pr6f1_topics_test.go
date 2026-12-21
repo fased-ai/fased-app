@@ -16,7 +16,7 @@ func TestPR6F1ClassifyEventTopicsAndPredictions(t *testing.T) {
 		CatalystPolicy,
 		[]string{"BTC"},
 	)
-	for _, want := range []string{CategoryCrypto, CategoryMacro, CategoryEquities, CategoryPolicy} {
+	for _, want := range []string{CategoryCrypto, CategoryMacro, CategoryPolicy} {
 		if !slices.Contains(btcTopics, want) {
 			t.Fatalf("expected topic %q in %v", want, btcTopics)
 		}

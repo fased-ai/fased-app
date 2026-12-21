@@ -988,12 +988,53 @@ export const pageCopy = {
     "发行说明",
     "릴리스 노트",
   ],
-  Unsigned: ["Без подписи", "Sin firmar", "未签名", "서명되지 않음"],
-  "Verified downloads": [
-    "Проверенные загрузки",
-    "Descargas verificadas",
-    "已校验下载",
-    "검증된 다운로드",
+  "First session checklist": [
+    "Первые шаги",
+    "Primeros pasos",
+    "首次使用清单",
+    "첫 사용 체크리스트",
+  ],
+  "Set a password or skip this step to explore.": [
+    "Задайте пароль или пропустите этот шаг, чтобы осмотреться.",
+    "Crea una contraseña o salta este paso para explorar la aplicación.",
+    "设置密码，或跳过此步骤先体验应用。",
+    "비밀번호를 설정하거나 이 단계를 건너뛰고 둘러보세요.",
+  ],
+  "Choose Paper in Portfolio to practice with simulated funds.": [
+    "В разделе «Портфель» выберите «Бумага», чтобы потренироваться с виртуальными средствами.",
+    "En Cartera, elige Papel para practicar con fondos simulados.",
+    "在“投资组合”中选择“模拟模式”，使用虚拟资金练习。",
+    "포트폴리오에서 모의투자를 선택해 가상 자금으로 연습하세요.",
+  ],
+  "Open Data & APIs to enable market feeds when you need charts.": [
+    "Чтобы видеть графики, откройте «Данные и API» и включите потоки рыночных данных.",
+    "Cuando necesites gráficos, abre Datos y APIs y activa las fuentes de datos de mercado.",
+    "需要图表时，打开“数据与 API”并启用行情源。",
+    "차트가 필요하면 데이터 및 API에서 시세 피드를 활성화하세요.",
+  ],
+  "Add a wallet only when you’re ready. Paper works without one.": [
+    "Добавьте кошелёк, когда будете готовы. В режиме «Бумага» он не нужен.",
+    "Añade una billetera cuando quieras. El modo Papel funciona sin ella.",
+    "准备好后再添加钱包。模拟模式无需钱包。",
+    "준비가 되면 지갑을 추가하세요. 모의투자는 지갑 없이도 가능합니다.",
+  ],
+  "Unsigned installer": [
+    "Установщик без подписи",
+    "Instalador sin firmar",
+    "安装程序未签名",
+    "서명되지 않은 설치 프로그램",
+  ],
+  "Manifest verified": [
+    "Манифест проверен",
+    "Manifiesto verificado",
+    "清单已验证",
+    "매니페스트 검증 완료",
+  ],
+  "Release downloads": [
+    "Файлы выпуска",
+    "Descargas de la versión",
+    "版本下载",
+    "릴리스 다운로드",
   ],
   "Desktop release manifest is not published yet.": [
     "Манифест десктоп-релиза ещё не опубликован.",
@@ -1769,7 +1810,7 @@ export const pageCopy = {
     "筛选市场",
     "마켓 필터",
   ],
-  Swarm: ["Рой", "Enjambre", "蜂群网络", "스웜"],
+
   "Install package": [
     "Установить пакет",
     "Instalar paquete",
@@ -1827,7 +1868,7 @@ export const pageCopy = {
   Solana: ["Solana", "Solana", "Solana", "Solana"],
   Lighter: ["Lighter", "Lighter", "Lighter", "Lighter"],
   Polymarket: ["Polymarket", "Polymarket", "Polymarket", "Polymarket"],
-  Kalshi: ["Kalshi", "Kalshi", "Kalshi", "Kalshi"],
+
   Conflict: ["Конфликт", "Conflicto", "冲突动态", "분쟁"],
   Signal: ["Сигнал", "Señal", "信号", "시그널"],
   "Data & Feeds": [
@@ -3743,37 +3784,7 @@ export const pageCopy = {
     "RPC 与权限",
     "RPC 및 권한",
   ],
-  "Export Private Key": [
-    "Экспорт приватного ключа",
-    "Exportar clave privada",
-    "导出私钥",
-    "개인 키 내보내기",
-  ],
-  "Reveal Private Key": [
-    "Показать приватный ключ",
-    "Mostrar clave privada",
-    "显示私钥",
-    "개인 키 표시",
-  ],
-  "Anyone with this private key controls all funds in this wallet. Use Encrypted Backup for moving wallets between devices.":
-    [
-      "Любой, у кого есть этот приватный ключ, управляет всеми средствами кошелька. Используйте зашифрованную резервную копию для переноса между устройствами.",
-      "Cualquiera con esta clave privada controla todos los fondos. Usa la copia cifrada para mover carteras entre dispositivos.",
-      "拥有此私钥的任何人均可控制钱包内的全部资金。跨设备迁移请使用加密备份。",
-      "이 개인 키를 가진 누구나 지갑의 모든 자금을 제어할 수 있습니다. 기기 간 이동 시 암호화 백업을 사용하세요.",
-    ],
-  "I understand revealing my private key reduces custody protection": [
-    "Я понимаю, что раскрытие приватного ключа снижает уровень защиты",
-    "Entiendo que revelar mi clave privada reduce la protección de custodia",
-    "我理解显示私钥会降低托管安全性",
-    "개인 키를 표시하면 보안 보호 수준이 낮아진다는 점을 이해합니다",
-  ],
-  "Could not reveal private key": [
-    "Не удалось показать приватный ключ",
-    "No se pudo revelar la clave privada",
-    "无法显示私钥",
-    "개인 키를 표시할 수 없습니다",
-  ],
+
   "Phantom / Backpack (Base58)": [
     "Phantom / Backpack (Base58)",
     "Phantom / Backpack (Base58)",
@@ -4533,7 +4544,7 @@ export const pageCopy = {
     "批准版本",
     "버전 승인",
   ],
-  "Swarm Steps": ["Шаги сценария", "Pasos del flujo", "编排步骤", "스웜 단계"],
+
   "Cycles are not allowed in workflow graphs.": [
     "Циклы в графе сценария не допускаются.",
     "No se permiten ciclos en los grafos de flujo.",
@@ -4812,12 +4823,7 @@ export const pageCopy = {
     "已本地暂存",
     "로컬 준비됨",
   ],
-  "Cloud Runner sync failed": [
-    "Ошибка синхронизации Cloud Runner",
-    "Error al sincronizar Cloud Runner",
-    "Cloud Runner 同步失败",
-    "Cloud Runner 동기화 실패",
-  ],
+
   "Signed entitlement activated.": [
     "Подписанный тариф активирован.",
     "Suscripción firmada activada.",
@@ -4914,19 +4920,9 @@ export const pageCopy = {
     "验证并激活",
     "검증 및 활성화",
   ],
-  "Cloud Runner & Managed Feeds": [
-    "Cloud Runner и управляемые потоки",
-    "Cloud Runner y flujos gestionados",
-    "Cloud Runner 与托管数据流",
-    "Cloud Runner 및 관리형 피드",
-  ],
+
   "Zero secrets": ["Без ключей", "Sin secretos", "零密钥导出", "시크릿 미포함"],
-  "Cloud Runner (24/7 relay)": [
-    "Cloud Runner (ретранслятор 24/7)",
-    "Cloud Runner (retransmisión 24/7)",
-    "Cloud Runner（24/7 云端执行）",
-    "Cloud Runner (24/7 릴레이)",
-  ],
+
   "Managed Fast-Lane RPC": [
     "Управляемый быстрый RPC",
     "RPC rápido gestionado",
@@ -4958,12 +4954,7 @@ export const pageCopy = {
     "云区域",
     "클라우드 리전",
   ],
-  "Sync tasks to Cloud Runner": [
-    "Синхронизировать с Cloud Runner",
-    "Sincronizar tareas con Cloud Runner",
-    "同步任务至 Cloud Runner",
-    "Cloud Runner에 작업 동기화",
-  ],
+
   "Developer REST & Hosted MCP Keys": [
     "Ключи REST и облачного MCP API",
     "Claves REST y MCP alojado",
@@ -5130,33 +5121,14 @@ export const pageCopy = {
     "爆仓数据流",
     "청산 피드",
   ],
-  "Deposit LP": ["Внести LP", "Depositar LP", "存入 LP", "LP 예치"],
-  "Withdraw LP": ["Вывести LP", "Retirar LP", "提取 LP", "LP 출금"],
+
   "Claim Fees": [
     "Забрать комиссии",
     "Reclamar comisiones",
     "领取手续费",
     "수수료 수령",
   ],
-  "Stake LST": ["Стейкинг LST", "Staking LST", "质押 LST", "LST 스테이킹"],
-  "Supply Collateral": [
-    "Внести залог",
-    "Aportar colateral",
-    "存入抵押品",
-    "담보 예치",
-  ],
-  "Hide unsigned tx": [
-    "Скрыть неподписанную tx",
-    "Ocultar tx sin firmar",
-    "隐藏未签名交易",
-    "미서명 tx 숨기기",
-  ],
-  "Protocol unsigned tx (base64)": [
-    "Неподписанная tx протокола (base64)",
-    "Tx sin firmar del protocolo (base64)",
-    "协议未签名交易 (base64)",
-    "프로토콜 미서명 tx (base64)",
-  ],
+
   "Unsigned tx (base64)": [
     "Неподписанная tx (base64)",
     "Tx sin firmar (base64)",
@@ -5175,12 +5147,7 @@ export const pageCopy = {
     "签名并广播",
     "서명 및 브로드캐스트",
   ],
-  "Cloud Runner Wake-Up Alerts": [
-    "Уведомления Cloud Runner",
-    "Alertas de Cloud Runner",
-    "Cloud Runner 唤醒通知",
-    "Cloud Runner 웨이크업 알림",
-  ],
+
   "Signed Webhook": [
     "Подписанный вебхук",
     "Webhook firmado",
@@ -5533,13 +5500,7 @@ export const pageCopy = {
       "粘贴到 Claude Code、Cursor、Codex 或任意 MCP 客户端。100% 本地运行，绝对零遥测。",
       "Claude Code, Cursor, Codex 또는 MCP 클라이언트에 붙여넣으세요. 텔레메트리 제로로 100% 로컬에서 실행됩니다.",
     ],
-  "Options GEX": ["Опционы GEX", "Opciones GEX", "期权 GEX", "옵션 GEX"],
-  "Deribit options GEX supports BTC, ETH, and SOL.": [
-    "Опционы Deribit GEX поддерживают BTC, ETH и SOL.",
-    "Las opciones Deribit GEX admiten BTC, ETH y SOL.",
-    "Deribit 公开期权 GEX 支持 BTC、ETH 与 SOL。",
-    "Deribit 옵션 GEX는 BTC, ETH, SOL을 지원합니다.",
-  ],
+
   "Call Wall": ["Call Wall", "Muro Call", "看涨墙", "콜 월"],
   "Put Wall": ["Put Wall", "Muro Put", "看跌墙", "풋 월"],
   "Gamma Flip": ["Gamma Flip", "Giro Gamma", "Gamma 翻转位", "감마 플립"],
@@ -5556,7 +5517,7 @@ export const pageCopy = {
     "隐含波动幅度",
     "내재 변동폭",
   ],
-  "Net GEX": ["Чистый GEX", "GEX neto", "净 GEX", "순 GEX"],
+
   "Prefill limit price in ticket": [
     "Подставить лимитную цену в тикет",
     "Rellenar precio límite en la boleta",
@@ -6093,12 +6054,7 @@ export const pageCopy = {
       "단일 복구 시드에서 파생된 연결된 HD 지갑 그룹을 생성하거나 가져옵니다.",
     ],
   Evacuate: ["Эвакуировать", "Evacuar", "紧急撤离", "긴급 회수"],
-  "Evacuate to Vault": [
-    "Эвакуировать в Vault",
-    "Evacuar a bóveda",
-    "撤离至金库",
-    "볼트로 대피",
-  ],
+
   "Freeze active non-vault wallets and sweep all available SOL & SPL balances into a designated Vault wallet.":
     [
       "Заморозить активные не-Vault кошельки и перевести все доступные балансы SOL и SPL в выбранный Vault.",
@@ -6351,12 +6307,7 @@ export const pageCopy = {
     "下载加密备份",
     "암호화 백업 다운로드",
   ],
-  "I understand exporting the raw key reduces signer custody protection.": [
-    "Я понимаю, что экспорт ключа снижает защиту хранилища.",
-    "Entiendo que exportar la clave sin cifrar reduce la protección de custodia.",
-    "我理解导出明文私钥会降低签名器托管安全性。",
-    "원본 키를 내보내면 서명자 보관 보호 수준이 낮아짐을 이해합니다.",
-  ],
+
   "Could not create EVM wallet": [
     "Не удалось создать EVM-кошелёк",
     "No se pudo crear la billetera EVM",
@@ -6690,57 +6641,17 @@ export const pageCopy = {
     "주소 가져오기",
   ],
   "Importing...": ["Импорт...", "Importando...", "导入中...", "가져오는 중..."],
-  "Private Send": [
-    "Приватная отправка",
-    "Envío privado",
-    "隐私发送",
-    "프라이빗 전송",
-  ],
-  "Get Private Quote": [
-    "Запросить приватный маршрут",
-    "Cotizar envío privado",
-    "获取隐私报价",
-    "프라이빗 견적 조회",
-  ],
-  "Review Private Send": [
-    "Проверить приватную отправку",
-    "Revisar envío privado",
-    "审核隐私发送",
-    "프라이빗 전송 검토",
-  ],
-  "Breaks the direct on-chain link between sender and recipient via RocketX PAL. Amount and token remain visible on-chain.":
-    [
-      "Разрывает прямую ончейн-связь отправителя и получателя через RocketX PAL. Сумма и токен остаются видимыми в сети.",
-      "Rompe el vínculo directo on-chain entre emisor y receptor mediante RocketX PAL. El monto y el token siguen visibles.",
-      "通过 RocketX PAL 断开发送方与接收方的链上直接关联。金额和代币在链上仍可见。",
-      "RocketX PAL을 통해 송수신자 간 직접 온체인 연결을 분리합니다. 금액과 토큰은 온체인에 표시됩니다.",
-    ],
+
   "Source Asset": ["Исходный актив", "Activo origen", "源资产", "출발 자산"],
   "Destination Chain": ["Целевая сеть", "Red destino", "目标链", "도착 체인"],
-  "Bridge Router": [
-    "Маршрутизатор моста",
-    "Enrutador puente",
-    "跨链路由",
-    "브리지 라우터",
-  ],
+
   "Destination 0x Address": [
     "0x-адрес назначения",
     "Dirección 0x destino",
     "目标 0x 地址",
     "도착 0x 주소",
   ],
-  "Get Bridge Quote": [
-    "Получить котировку моста",
-    "Cotizar puente",
-    "获取跨链报价",
-    "브리지 견적 조회",
-  ],
-  "Review Bridge": [
-    "Проверить перевод",
-    "Revisar puente",
-    "审核跨链",
-    "브리지 검토",
-  ],
+
   Bridge: ["Мост", "Puente", "跨链桥", "브리지"],
   "Wallet Cluster": [
     "Кластер кошельков",
@@ -6877,198 +6788,26 @@ export const pageCopy = {
   invalid: ["неверно", "inválidos", "无效", "유효하지 않음"],
   wallets: ["кошельков", "wallets", "个钱包", "지갑"],
   "API & Usage": ["API и лимиты", "API y uso", "API 与用量", "API 및 사용량"],
-  "RocketX PAL (Private Send)": [
-    "RocketX PAL (Приватная отправка)",
-    "RocketX PAL (Envío privado)",
-    "RocketX PAL（隐私发送）",
-    "RocketX PAL (프라이빗 전송)",
-  ],
+
   "RPC & Routing Quotas": [
     "Квоты RPC и маршрутизации",
     "Cuotas de RPC y rutas",
     "RPC 与路由配额",
     "RPC 및 라우팅 할당량",
   ],
-  "RocketX API key": [
-    "API-ключ RocketX",
-    "Clave API de RocketX",
-    "RocketX API 密钥",
-    "RocketX API 키",
-  ],
-  "Paste RocketX x-api-key…": [
-    "Вставьте RocketX x-api-key…",
-    "Pega RocketX x-api-key…",
-    "粘贴 RocketX x-api-key…",
-    "RocketX x-api-key 붙여넣기…",
-  ],
-  "RocketX API key saved": [
-    "API-ключ RocketX сохранён",
-    "Clave API de RocketX guardada",
-    "RocketX API 密钥已保存",
-    "RocketX API 키가 저장되었습니다",
-  ],
-  "RocketX API key cleared": [
-    "API-ключ RocketX очищен",
-    "Clave API de RocketX eliminada",
-    "RocketX API 密钥已清除",
-    "RocketX API 키가 삭제되었습니다",
-  ],
-  "Could not save RocketX key": [
-    "Не удалось сохранить ключ RocketX",
-    "No se pudo guardar la clave de RocketX",
-    "无法保存 RocketX 密钥",
-    "RocketX 키를 저장하지 못했습니다",
-  ],
-  "Could not clear RocketX key": [
-    "Не удалось очистить ключ RocketX",
-    "No se pudo borrar la clave de RocketX",
-    "无法清除 RocketX 密钥",
-    "RocketX 키를 삭제하지 못했습니다",
-  ],
-  "Estimated routes only until a key is set": [
-    "Пока ключ не задан, показываются расчётные маршруты",
-    "Solo rutas estimadas hasta configurar una clave",
-    "未配置密钥前仅显示估算路由",
-    "키가 설정될 때까지 예상 경로만 표시됩니다",
-  ],
-  "Encrypted locally for live Private Send deposit quotes.": [
-    "Хранится зашифрованным локально для живых котировок Private Send.",
-    "Cifrado localmente para cotizaciones en vivo de envío privado.",
-    "本地加密存储，用于实时隐私发送存款报价。",
-    "실시간 프라이빗 전송 입금 견적을 위해 로컬에 암호화되어 저장됩니다.",
-  ],
+
   "Get key": ["Получить ключ", "Obtener clave", "获取密钥", "키 발급"],
-  "Add RocketX API key": [
-    "Добавить API-ключ RocketX",
-    "Añadir clave API RocketX",
-    "添加 RocketX API 密钥",
-    "RocketX API 키 추가",
-  ],
-  "Solver-routed via NEAR Intents to break the direct explorer link. For zero-knowledge privacy, bridge to Zcash (Zodl/Zashi).":
-    [
-      "Маршрутизация через солверы NEAR Intents разрывает прямую связь в обозревателе. Для приватности с нулевым разглашением используйте мост в Zcash (Zodl/Zashi).",
-      "Enrutado mediante solvers de NEAR Intents para romper el vínculo directo en el explorador. Para privacidad con conocimiento cero, haz puente a Zcash (Zodl/Zashi).",
-      "通过 NEAR Intents 求解器路由以断开浏览器中的直接链上关联。如需零知识隐私，请跨链至 Zcash（Zodl/Zashi）。",
-      "NEAR Intents 솔버 라우팅으로 탐색기 상의 직접 연결을 분리합니다. 영지식 프라이버시가 필요하면 Zcash(Zodl/Zashi)로 브리지하세요.",
-    ],
-  "Zcash Destination Address": [
-    "Адрес получателя Zcash",
-    "Dirección de destino Zcash",
-    "Zcash 目标地址",
-    "Zcash 수신 주소",
-  ],
-  "Bitcoin Destination Address": [
-    "Адрес получателя Bitcoin",
-    "Dirección de destino Bitcoin",
-    "Bitcoin 目标地址",
-    "Bitcoin 수신 주소",
-  ],
-  "Enter a valid Zcash address": [
-    "Введите корректный адрес Zcash",
-    "Introduce una dirección Zcash válida",
-    "请输入有效的 Zcash 地址",
-    "유효한 Zcash 주소를 입력하세요",
-  ],
-  "Enter a valid Bitcoin address": [
-    "Введите корректный адрес Bitcoin",
-    "Introduce una dirección Bitcoin válida",
-    "请输入有效的 Bitcoin 地址",
-    "유효한 Bitcoin 주소를 입력하세요",
-  ],
-  "Direct Address": [
-    "Прямой адрес",
-    "Dirección directa",
-    "直接地址",
-    "직접 주소",
-  ],
-  "Private Deposit": [
-    "Приватный депозит",
-    "Depósito privado",
-    "隐私充值",
-    "프라이빗 입금",
-  ],
+
   "Receive Asset": [
     "Получаемый актив",
     "Activo a recibir",
     "接收资产",
     "수신 자산",
   ],
-  "Fund From": ["Пополнить из", "Fondear desde", "充值来源", "입금 출처"],
-  "Refund Address": [
-    "Адрес возврата",
-    "Dirección de reembolso",
-    "退款地址",
-    "환불 주소",
-  ],
-  "Generate Deposit Address": [
-    "Создать адрес депозита",
-    "Generar dirección de depósito",
-    "生成充值地址",
-    "입금 주소 생성",
-  ],
-  "One-Time Deposit Address": [
-    "Одноразовый адрес депозита",
-    "Dirección de depósito de un solo uso",
-    "一次性充值地址",
-    "일회용 입금 주소",
-  ],
-  "Copy deposit address": [
-    "Копировать адрес депозита",
-    "Copiar dirección de depósito",
-    "复制充值地址",
-    "입금 주소 복사",
-  ],
-  "Deposit Memo": [
-    "Мемо депозита",
-    "Memo de depósito",
-    "充值备注",
-    "입금 메모",
-  ],
-  "Settlement Status": [
-    "Статус расчёта",
-    "Estado de liquidación",
-    "结算状态",
-    "정산 상태",
-  ],
-  "New Deposit Quote": [
-    "Новая котировка",
-    "Nueva cotización",
-    "重新报价",
-    "새 입금 견적",
-  ],
-  "Could not generate deposit address": [
-    "Не удалось создать адрес депозита",
-    "No se pudo generar la dirección de depósito",
-    "无法生成充值地址",
-    "입금 주소를 생성하지 못했습니다",
-  ],
-  "Waiting for deposit": [
-    "Ожидание депозита",
-    "Esperando depósito",
-    "等待充值",
-    "입금 대기 중",
-  ],
-  "Deposit detected": [
-    "Депозит обнаружен",
-    "Depósito detectado",
-    "已检测到充值",
-    "입금 감지됨",
-  ],
+
   Settling: ["Расчёт…", "Liquidando…", "结算中…", "정산 중…"],
   Refunded: ["Возвращено", "Reembolsado", "已退款", "환불됨"],
-  "Fund this wallet from Zcash (Zodl/Zashi), Bitcoin, EVM, or external Solana via NEAR Intents. No API key required.":
-    [
-      "Пополните этот кошелёк из Zcash (Zodl/Zashi), Bitcoin, EVM или внешнего Solana через NEAR Intents. API-ключ не требуется.",
-      "Fondea esta cartera desde Zcash (Zodl/Zashi), Bitcoin, EVM o Solana externa mediante NEAR Intents. No requiere clave API.",
-      "通过 NEAR Intents 从 Zcash（Zodl/Zashi）、Bitcoin、EVM 或外部 Solana 为此钱包充值，无需 API 密钥。",
-      "NEAR Intents를 통해 Zcash(Zodl/Zashi), Bitcoin, EVM 또는 외부 Solana에서 이 지갑으로 입금하세요. API 키가 필요하지 않습니다.",
-    ],
-  "Enter a refund address on the source chain": [
-    "Введите адрес возврата в исходной сети",
-    "Introduce una dirección de reembolso en la red de origen",
-    "请输入源链上的退款地址",
-    "출발 체인의 환불 주소를 입력하세요",
-  ],
+
   "Optional (defaults to this wallet)": [
     "Необязательно (по умолчанию этот кошелёк)",
     "Opcional (por defecto esta cartera)",
@@ -7087,12 +6826,7 @@ export const pageCopy = {
     "源网络",
     "출발 네트워크",
   ],
-  "Solana Destination Address": [
-    "Адрес получателя Solana",
-    "Dirección de destino Solana",
-    "Solana 目标地址",
-    "Solana 수신 주소",
-  ],
+
   "Enter a valid Solana address": [
     "Введите корректный адрес Solana",
     "Introduce una dirección Solana válida",
@@ -7105,24 +6839,14 @@ export const pageCopy = {
     "签名并跨链",
     "서명 및 브리지",
   ],
-  "Sign & Private Send": [
-    "Подписать и отправить приватно",
-    "Firmar y enviar en privado",
-    "签名并隐私发送",
-    "서명 및 프라이빗 전송",
-  ],
+
   "Could not send bridge transfer": [
     "Не удалось отправить мост-перевод",
     "No se pudo enviar la transferencia del puente",
     "无法发送跨链转账",
     "브리지 전송을 실행하지 못했습니다",
   ],
-  "Could not execute Private Send": [
-    "Не удалось выполнить приватную отправку",
-    "No se pudo ejecutar el envío privado",
-    "无法执行隐私发送",
-    "프라이빗 전송을 실행하지 못했습니다",
-  ],
+
   "My Solana Wallets": [
     "Мои кошельки Solana",
     "Mis carteras Solana",
@@ -7309,6 +7033,18 @@ export const pageCopy = {
     "클러스터 이름이 변경됨",
   ],
   Audit: ["Аудит", "Auditoría", "审计", "감사"],
+  "Workflow Steps": [
+    "Этапы сценария",
+    "Pasos del flujo",
+    "工作流步骤",
+    "워크플로 단계",
+  ],
+  "Trading Cluster": [
+    "Группа торговых кошельков",
+    "Grupo de trading",
+    "交易钱包组",
+    "거래 지갑 그룹",
+  ],
   Cluster: ["Кластер", "Clúster", "集群", "클러스터"],
   "Cluster Recovery Backup": [
     "Резервная копия кластера",
@@ -7360,12 +7096,7 @@ export const pageCopy = {
     "分析持币分布",
     "보유자 분석",
   ],
-  "OSINT / Sleuth": [
-    "OSINT / Следопыт",
-    "OSINT / Investigación",
-    "OSINT / 链上追踪",
-    "OSINT / 추적",
-  ],
+
   "Wallet Flow": [
     "Потоки кошелька",
     "Flujo de cartera",
@@ -7415,12 +7146,7 @@ export const pageCopy = {
     "追踪该集群",
     "클러스터 감시",
   ],
-  "Sleuth wallet": [
-    "Изучить кошелёк",
-    "Investigar cartera",
-    "追踪钱包",
-    "지갑 추적",
-  ],
+
   "Mint Renounced": [
     "Минт отозван",
     "Mint renunciado",
@@ -10270,18 +9996,7 @@ export const pageCopy = {
     "保存筛选配置失败",
     "분류 설정 저장 실패",
   ],
-  "X List configuration saved": [
-    "Настройки X List сохранены",
-    "Configuración de X List guardada",
-    "X List 配置已保存",
-    "X 리스트 설정이 저장되었습니다",
-  ],
-  "Failed to save X List": [
-    "Не удалось сохранить X List",
-    "Error al guardar X List",
-    "保存 X List 失败",
-    "X 리스트 저장 실패",
-  ],
+
   members: ["участников", "miembros", "成员", "멤버"],
   "Audit failed": [
     "Ошибка аудита",
@@ -10332,12 +10047,7 @@ export const pageCopy = {
     "升级至云端",
     "클라우드 에스컬레이션",
   ],
-  "X API v2 Single-List": [
-    "X API v2 (один список)",
-    "X API v2 Lista única",
-    "X API v2 单列表轮询",
-    "X API v2 단일 리스트",
-  ],
+
   "List ID": ["ID списка", "ID de lista", "列表 ID", "리스트 ID"],
   "Bearer Token": [
     "Bearer-токен",
@@ -10733,7 +10443,7 @@ export const pageCopy = {
     "尚未记录延迟结果检查点。",
     "아직 기록된 지연 결과 체크포인트가 없습니다.",
   ],
-  "SEC 8-K": ["SEC 8-K", "SEC 8-K", "SEC 8-K", "SEC 8-K"],
+
   Halt: ["Остановка торгов", "Pausa", "停牌", "거래정지"],
   Listing: ["Листинг", "Listado", "上币/上市", "상장"],
   "Central Bank": ["Центробанк", "Banco Central", "央行", "중앙은행"],
@@ -11253,18 +10963,7 @@ export const pageCopy = {
     "Polymarket 规则审计价差守护",
     "Polymarket 규칙 감사 스프레드 가드",
   ],
-  "SEC 8-K / Earnings PEAD Drift": [
-    "SEC 8-K / Дрейф отчётности PEAD",
-    "SEC 8-K / Deriva PEAD de resultados",
-    "SEC 8-K / 财报 PEAD 漂移",
-    "SEC 8-K / 실적 PEAD 드리프트",
-  ],
-  "CEX Listing Momentum + Orderflow": [
-    "Импульс листинга CEX + поток ордеров",
-    "Impulso de listado CEX + flujo de órdenes",
-    "CEX 上币动量 + 订单流确认",
-    "CEX 상장 모멘텀 + 오더플로우",
-  ],
+
   "Macro Blackout Regime Sizer": [
     "Сайзер режима макро-блэкаута",
     "Ajuste de tamaño en bloqueo macro",
@@ -11318,12 +11017,7 @@ export const pageCopy = {
   ],
   "All languages": ["Все языки", "Todos los idiomas", "所有语言", "모든 언어"],
   "All topics": ["Все темы", "Todos los temas", "所有主题", "모든 주제"],
-  "Global Live TV": [
-    "Глобальное Live TV",
-    "TV en vivo global",
-    "全球新闻直播",
-    "글로벌 라이브 TV",
-  ],
+
   Wire: ["Лента", "Cable", "快讯", "와이어"],
   "Command Terminal": [
     "Командный терминал",
@@ -12117,7 +11811,7 @@ export const pageCopy = {
   ],
   Matrix: ["Матрица", "Matriz", "矩阵", "매트릭스"],
   Map: ["Карта", "Mapa", "地图", "지도"],
-  "Live TV": ["ТВ Эфир", "TV en vivo", "直播", "라이브 TV"],
+
   Study: ["Исследование", "Estudio", "研究", "분석"],
   Arb: ["Арбитраж", "Arb", "套利", "차익"],
   Season: ["Сезон", "Estación", "季节", "계절"],
@@ -12225,7 +11919,7 @@ export const pageCopy = {
   ],
   List: ["Список", "Lista", "列表", "목록"],
   Previous: ["Назад", "Anterior", "上一页", "이전"],
-  "Macro & SEC": ["Макро и SEC", "Macro y SEC", "宏观与SEC", "매크로 및 SEC"],
+
   "FRED Macro": ["Макро FRED", "Macro FRED", "FRED 宏观", "FRED 매크로"],
   "Active & Packs": [
     "Активные и пакеты",
@@ -14613,12 +14307,7 @@ export const pageCopy = {
     "在每轮限额内自动揭示、自动领取并可选归集至金库",
     "라운드 한도 내 자동 공개, 자동 청구 및 볼트 스윕",
   ],
-  "1-click swaps, limit & DCA orders, DeFi, transfers & private send": [
-    "Свопы в 1 клик, лимитные и DCA-ордера, DeFi, переводы и приватная отправка",
-    "Swaps en 1 clic, órdenes límite y DCA, DeFi, envíos y envío privado",
-    "一键兑换、限价与定投订单、DeFi、转账与隐私发送",
-    "원클릭 스왑, 지정가·DCA 주문, DeFi, 전송 및 프라이빗 전송",
-  ],
+
   "Autonomous AI & Tasks swaps under caps · External transfers off": [
     "Автономные свопы ИИ и задач в пределах лимитов · Внешние переводы выкл.",
     "Swaps autónomos de IA y tareas bajo límites · Transferencias externas desactivadas",
@@ -14728,12 +14417,7 @@ export const pageCopy = {
     "钱包工具",
     "지갑 도구",
   ],
-  "Emergency Evacuate": [
-    "Экстренная эвакуация",
-    "Evacuación de emergencia",
-    "紧急撤离",
-    "긴급 대피",
-  ],
+
   "Spend Caps": [
     "Лимиты расходов",
     "Límites de gasto",

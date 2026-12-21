@@ -4,7 +4,7 @@ import {
   type AgentV2CoreClient,
   type MCPDiscovery,
 } from "../agents-v2";
-import { createCloudApiKey, revokeCloudApiKey } from "../cloud";
+import { createLocalMcpKey, revokeLocalMcpKey } from "../mcp-access";
 import { Check, Copy, KeyRound, Plug, RefreshCw, ShieldCheck } from "../icons";
 import {
   buildMcpSnippet,
@@ -87,16 +87,16 @@ export function ConnectAgentModal({
         scope === "read_draft"
           ? "External Agent (Read+Draft)"
           : "External Agent (Read)";
-      const res = await createCloudApiKey(core, {
+      const res = await createLocalMcpKey(core, {
         label,
         scopes: scope === "read_draft" ? ["read", "draft"] : ["read"],
         monthlyLimit: 0,
       });
       if (prevKeyId) {
-        await revokeCloudApiKey(core, prevKeyId).catch(() => {});
+        await revokeLocalMcpKey(core, prevKeyId).catch(() => {});
       }
       setMintedToken(res.token);
-      setMintedKeyId(res.apiKey?.id ?? "");
+      setMintedKeyId(res.meta?.id ?? "");
       onTokenCreated?.();
     } catch (err) {
       setError(

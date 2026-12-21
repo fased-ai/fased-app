@@ -1,3 +1,4 @@
+import { portfolioHoldings } from "./wallets/wallet-helpers";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, ChevronDown, RefreshCw, Wallet } from "../icons";
 import { useWorkspace } from "../workspace";
@@ -38,20 +39,6 @@ type HydratedVenueDetail = {
   subaccounts: HyperliquidSubAccountSummary[];
 };
 
-const SELECTED_ACCOUNT_STORAGE_KEY = "fased.trade.selectedAccount.v1";
-
-function readSelectedAccountId(): string {
-  try {
-    const saved =
-      typeof window !== "undefined"
-        ? window.localStorage.getItem(SELECTED_ACCOUNT_STORAGE_KEY)
-        : null;
-    return saved && saved.trim() ? saved.trim() : "paper";
-  } catch {
-    return "paper";
-  }
-}
-
 function compactUsd(val: number): string {
   if (!Number.isFinite(val)) return "$0";
   const abs = Math.abs(val);
@@ -87,10 +74,11 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
   const open = hoverOpen || pinned;
 
   const [loading, setLoading] = useState(false);
-  const [selectedAccountId, setSelectedAccountId] = useState<string>(() =>
-    readSelectedAccountId(),
-  );
-  const [selectedVaultAddress, setSelectedVaultAddress] = useState<string>("");
+  const {
+    selectedAccountId,
+    activeHlVault: selectedVaultAddress,
+    selectAccount,
+  } = useWorkspace().tradeSelection;
   const [paperAccount, setPaperAccount] = useState<TradePaperAccount | null>(
     null,
   );
@@ -152,7 +140,6 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
     if (!coreReady) return;
     const reqCore = coreRef.current;
     lastSummaryMsRef.current = Date.now();
-    setSelectedAccountId(readSelectedAccountId());
     const [tradeRes, venueRes, solRes, solBalRes, evmRes] = await Promise.all([
       getTradeState(reqCore).catch(() => null),
       listVenueAccounts(reqCore).catch(() => null),
@@ -326,7 +313,6 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
   // Hydrate full live venue positions & open orders whenever popover opens.
   useEffect(() => {
     if (!open || !coreReady) return;
-    setSelectedAccountId(readSelectedAccountId());
     void hydrateDetails(false);
   }, [open, coreReady, hydrateDetails]);
 
@@ -358,19 +344,15 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
   );
 
   const summary = useMemo(() => {
-    let connectedMainnetUsd = 0;
-    let connectedTestnetUsd = 0;
-    let totalPositions = openPaperPositions.length;
-    let totalOrders = paperActivePlans.length;
-    let totalUpnl = paperAccount?.unrealizedPnlUsd ?? 0;
-
-    for (const acct of venueAccounts) {
-      const eq = acct.accountValueUsd ?? 0;
-      if (acct.network?.toLowerCase() === "testnet") {
-        connectedTestnetUsd += eq;
-      } else {
-        connectedMainnetUsd += eq;
-      }
+    const holdings = portfolioHoldings(
+      venueAccounts,
+      solanaWallets,
+      solBalances,
+    );
+    let totalPositions = 0,
+      totalOrders = 0,
+      totalUpnl = 0;
+    for (const acct of holdings.accounts) {
       const det = hydratedByVenue[acct.id];
       const posCount = det ? det.positions.length : (acct.openPositions ?? 0);
       const ordCount = det ? det.orders.length : (acct.openOrders ?? 0);
@@ -383,25 +365,9 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
       }
     }
 
-    for (const w of solanaWallets) {
-      if (w.policy?.archived) continue;
-      const b = solBalances[w.id];
-      const usd = b?.totalUsd ?? b?.solValueUsd ?? 0;
-      const cl = (w.rpc?.cluster || "").toLowerCase();
-      if (cl === "devnet" || cl === "testnet") {
-        connectedTestnetUsd += usd;
-      } else {
-        connectedMainnetUsd += usd;
-      }
-    }
-
-    const paperEquityUsd = paperAccount?.equityUsd ?? 0;
-    const connectedTotalUsd = connectedMainnetUsd + connectedTestnetUsd;
     return {
-      connectedMainnetUsd,
-      connectedTestnetUsd,
-      connectedTotalUsd,
-      paperEquityUsd,
+      ...holdings,
+      paperEquityUsd: paperAccount?.equityUsd,
       totalPositions,
       totalOrders,
       totalUpnl,
@@ -412,8 +378,6 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
     solanaWallets,
     solBalances,
     paperAccount,
-    openPaperPositions.length,
-    paperActivePlans.length,
   ]);
 
   const allOpenPositions = useMemo(() => {
@@ -429,21 +393,7 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
       uPnl: number;
     }> = [];
 
-    for (const p of openPaperPositions) {
-      list.push({
-        key: `paper-${p.id}`,
-        accountId: "paper",
-        accountLabel: t("Paper"),
-        venue: p.venue,
-        symbol: p.symbol,
-        side: p.side === "sell" ? "sell" : "buy",
-        size: p.quantity,
-        entry: p.entryPrice,
-        uPnl: p.unrealizedPnlUsd,
-      });
-    }
-
-    for (const acct of venueAccounts) {
+    for (const acct of summary.accounts) {
       const det = hydratedByVenue[acct.id];
       if (!det?.positions?.length) continue;
       for (let i = 0; i < det.positions.length; i++) {
@@ -463,7 +413,7 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
     }
 
     return list;
-  }, [openPaperPositions, venueAccounts, hydratedByVenue, t]);
+  }, [summary.accounts, hydratedByVenue]);
 
   const allOpenOrders = useMemo(() => {
     const list: Array<{
@@ -477,20 +427,7 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
       size: number;
     }> = [];
 
-    for (const pl of paperActivePlans) {
-      list.push({
-        key: `paper-ord-${pl.id}`,
-        accountId: "paper",
-        accountLabel: t("Paper"),
-        venue: pl.venue,
-        symbol: pl.symbol,
-        side: pl.side === "sell" ? "sell" : "buy",
-        price: pl.entryPrice || pl.triggerPrice || 0,
-        size: pl.quantity,
-      });
-    }
-
-    for (const acct of venueAccounts) {
+    for (const acct of summary.accounts) {
       const det = hydratedByVenue[acct.id];
       if (!det?.orders?.length) continue;
       for (const ord of det.orders) {
@@ -511,7 +448,7 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
     }
 
     return list;
-  }, [paperActivePlans, venueAccounts, hydratedByVenue, t]);
+  }, [summary.accounts, hydratedByVenue]);
 
   const activeSolanaWallets = useMemo(
     () =>
@@ -528,17 +465,7 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
     accountId: string,
     vaultAddress?: string,
   ) => {
-    const cleanVault = (vaultAddress ?? "").trim();
-    setSelectedAccountId(accountId);
-    setSelectedVaultAddress(cleanVault);
-    try {
-      window.localStorage.setItem(SELECTED_ACCOUNT_STORAGE_KEY, accountId);
-    } catch {}
-    stageTradeChartHandoff({
-      kind: "select_account",
-      accountId,
-      ...(cleanVault ? { vaultAddress: cleanVault } : {}),
-    });
+    selectAccount(accountId, vaultAddress);
     closePopover();
     if (!route.startsWith("trade")) {
       navigate("trade");
@@ -550,13 +477,6 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
     venue: string;
     symbol: string;
   }) => {
-    setSelectedAccountId(target.accountId);
-    try {
-      window.localStorage.setItem(
-        SELECTED_ACCOUNT_STORAGE_KEY,
-        target.accountId,
-      );
-    } catch {}
     stageTradeChartHandoff({
       kind: "open_position",
       accountId: target.accountId,
@@ -610,12 +530,12 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
     return null;
   }
 
-  const primaryEquityText =
-    summary.connectedTotalUsd > 0
-      ? compactUsd(summary.connectedTotalUsd)
-      : summary.paperEquityUsd > 0
-        ? compactUsd(summary.paperEquityUsd)
-        : "$0";
+  const [label, equity] = summary.hasLive
+    ? [t("Live"), summary.live]
+    : summary.hasTest
+      ? [t("Testnet"), summary.test]
+      : [t("Paper"), summary.paperEquityUsd];
+  const primaryEquityText = `${label} ${equity === undefined ? "—" : compactUsd(equity)}`;
 
   return (
     <div
@@ -633,7 +553,7 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-label={t("Portfolio")}
-        title={t("Portfolio")}
+        title={open ? undefined : t("Portfolio")}
         onClick={() => {
           setNoticesOpen(false);
           clearHoverTimers();
@@ -719,24 +639,36 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
             </div>
 
             <div className="shell-wallet-kpi-grid mono">
-              {summary.connectedMainnetUsd > 0 && (
+              {summary.hasLive && (
                 <div className="shell-wallet-kpi">
                   <span className="subtle">{t("Mainnet")}</span>
-                  <strong>{compactUsd(summary.connectedMainnetUsd)}</strong>
+                  <strong>
+                    {summary.live === undefined
+                      ? "—"
+                      : compactUsd(summary.live)}
+                  </strong>
                 </div>
               )}
-              {summary.connectedTestnetUsd > 0 && (
+              {summary.hasTest && (
                 <div className="shell-wallet-kpi">
                   <span className="subtle">{t("Testnet")}</span>
-                  <strong>{compactUsd(summary.connectedTestnetUsd)}</strong>
+                  <strong>
+                    {summary.test === undefined
+                      ? "—"
+                      : compactUsd(summary.test)}
+                  </strong>
                 </div>
               )}
               <div className="shell-wallet-kpi">
                 <span className="subtle">{t("Paper")}</span>
-                <strong>{compactUsd(summary.paperEquityUsd)}</strong>
+                <strong>
+                  {summary.paperEquityUsd === undefined
+                    ? "—"
+                    : compactUsd(summary.paperEquityUsd)}
+                </strong>
               </div>
               <div className="shell-wallet-kpi">
-                <span className="subtle">{t("Open")}</span>
+                <span className="subtle">{t("Live open")}</span>
                 <strong>{`${summary.totalPositions} ${t("Pos")} · ${summary.totalOrders} ${t("Ord")}`}</strong>
               </div>
             </div>
@@ -755,7 +687,11 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
                     <span className="shell-wallet-tag">{t("Paper")}</span>
                   </span>
                   <span className="shell-wallet-row-vals mono">
-                    <span>{compactUsd(summary.paperEquityUsd)}</span>
+                    <span>
+                      {summary.paperEquityUsd === undefined
+                        ? "—"
+                        : compactUsd(summary.paperEquityUsd)}
+                    </span>
                     <span className="subtle">
                       {`${openPaperPositions.length}P · ${paperActivePlans.length}O`}
                     </span>
@@ -897,7 +833,7 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
             {allOpenPositions.length > 0 && (
               <div className="shell-wallet-section">
                 <div className="shell-wallet-sec-title">
-                  {`${t("Positions")} (${allOpenPositions.length})`}
+                  {`${t("Live")} ${t("Positions")} (${allOpenPositions.length})`}
                 </div>
                 <div className="shell-wallet-list">
                   {allOpenPositions.map((pos, idx) => (
@@ -942,7 +878,7 @@ export const ShellWalletSummary = memo(function ShellWalletSummary() {
             {allOpenOrders.length > 0 && (
               <div className="shell-wallet-section">
                 <div className="shell-wallet-sec-title">
-                  {`${t("Open Orders")} (${allOpenOrders.length})`}
+                  {`${t("Live")} ${t("Open Orders")} (${allOpenOrders.length})`}
                 </div>
                 <div className="shell-wallet-list">
                   {allOpenOrders.slice(0, 12).map((ord, idx) => (

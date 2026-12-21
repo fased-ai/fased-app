@@ -268,7 +268,7 @@ func TestRemoteReenrollmentCannotResurrectRevokedToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	invite, err := s.changeRemoteDevices(t.Context(), first, "invite", "")
+	invite, _, err := s.changeRemoteDevicesWithRevoked(t.Context(), first, "invite", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,13 +279,13 @@ func TestRemoteReenrollmentCannotResurrectRevokedToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.changeRemoteDevices(t.Context(), first, "revoke", second.NodeID); err != nil {
+	if _, _, err = s.changeRemoteDevicesWithRevoked(t.Context(), first, "revoke", second.NodeID); err != nil {
 		t.Fatal(err)
 	}
 	if s.Session(t.Context(), two) || !s.Session(t.Context(), one) {
 		t.Fatal("revocation did not invalidate only its node")
 	}
-	invite, err = s.changeRemoteDevices(t.Context(), first, "invite", "")
+	invite, _, err = s.changeRemoteDevicesWithRevoked(t.Context(), first, "invite", "")
 	if err != nil {
 		t.Fatal(err)
 	}

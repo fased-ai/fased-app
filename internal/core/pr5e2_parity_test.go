@@ -7,25 +7,26 @@ import (
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/marketdata"
+	"github.com/fased-ai/fased-app/internal/tradeexec"
 )
 
 func TestPR5E2ResolveRecorderVenueTestnet(t *testing.T) {
-	check, eff := resolveRecorderVenue("hyperliquid", "testnet")
+	check, eff := marketdata.RecorderVenue("hyperliquid", "testnet")
 	if check != marketdata.VenueHyperliquid || eff != marketdata.VenueHyperliquidTestnet {
 		t.Fatalf("expected (hyperliquid, hyperliquid-testnet), got (%q, %q)", check, eff)
 	}
-	check, eff = resolveRecorderVenue("hyperliquid", "mainnet")
+	check, eff = marketdata.RecorderVenue("hyperliquid", "mainnet")
 	if check != marketdata.VenueHyperliquid || eff != marketdata.VenueHyperliquid {
 		t.Fatalf("expected (hyperliquid, hyperliquid), got (%q, %q)", check, eff)
 	}
-	check, eff = resolveRecorderVenue("binance", "testnet")
+	check, eff = marketdata.RecorderVenue("binance", "testnet")
 	if check != "binance" || eff != "binance" {
 		t.Fatalf("expected (binance, binance), got (%q, %q)", check, eff)
 	}
 }
 
 func TestPR5E2VaultAddressIncludedInHLFingerprints(t *testing.T) {
-	reqA := HyperliquidOrderPrepareRequest{
+	reqA := tradeexec.OrderTerms{
 		Symbol:       "BTC",
 		Side:         "buy",
 		Quantity:     0.1,
@@ -35,13 +36,13 @@ func TestPR5E2VaultAddressIncludedInHLFingerprints(t *testing.T) {
 	}
 	reqB := reqA
 	reqB.VaultAddress = "0x2222222222222222222222222222222222222222"
-	fpA := hlOrderRequestFingerprint("acct-1", hlPrepKindOrder, 0, reqA)
-	fpB := hlOrderRequestFingerprint("acct-1", hlPrepKindOrder, 0, reqB)
+	fpA := tradeexec.HLOrderRequestFingerprint("acct-1", tradeexec.HLPrepKindOrder, 0, reqA)
+	fpB := tradeexec.HLOrderRequestFingerprint("acct-1", tradeexec.HLPrepKindOrder, 0, reqB)
 	if fpA == fpB {
 		t.Fatalf("expected distinct order fingerprints for different subaccount vault addresses")
 	}
 
-	levA := HyperliquidLeverageRequest{
+	levA := tradeexec.HyperliquidLeverageRequest{
 		Symbol:       "BTC",
 		Leverage:     10,
 		MarginMode:   "cross",
@@ -49,19 +50,26 @@ func TestPR5E2VaultAddressIncludedInHLFingerprints(t *testing.T) {
 	}
 	levB := levA
 	levB.VaultAddress = "0x2222222222222222222222222222222222222222"
-	if hlLeverageRequestFingerprint("acct-1", levA, "isolated") == hlLeverageRequestFingerprint("acct-1", levB, "isolated") {
+	if tradeexec.HLLeverageRequestFingerprint("acct-1", levA, "isolated") == tradeexec.HLLeverageRequestFingerprint("acct-1", levB, "isolated") {
 		t.Fatalf("expected distinct leverage fingerprints for different subaccount vault addresses")
 	}
 }
 
 func TestPR5E2TradeMarketVenueContextAndTestnetRecorderHTTP(t *testing.T) {
 	ctx := context.Background()
-	if got := tradeMarketVenueFromCtx(ctx, marketdata.VenueHyperliquid); got != marketdata.VenueHyperliquid {
+	if got := marketdata.TradeMarketVenue(ctx, marketdata.VenueHyperliquid); got != marketdata.VenueHyperliquid {
 		t.Fatalf("expected fallback hyperliquid, got %q", got)
 	}
-	tCtx := withTradeMarketVenue(ctx, marketdata.VenueHyperliquidTestnet)
-	if got := tradeMarketVenueFromCtx(tCtx, marketdata.VenueHyperliquid); got != marketdata.VenueHyperliquidTestnet {
+	tCtx := marketdata.WithTradeMarketVenue(ctx, marketdata.VenueHyperliquidTestnet)
+	if got := marketdata.TradeMarketVenue(tCtx, marketdata.VenueHyperliquid); got != marketdata.VenueHyperliquidTestnet {
 		t.Fatalf("expected hyperliquid-testnet from ctx, got %q", got)
+	}
+
+	if got := marketdata.TradeMarketVenue(tCtx, marketdata.VenueLighter); got != marketdata.VenueLighter {
+		t.Errorf("cross-provider override %q", got)
+	}
+	if got := marketdata.TradeMarketVenue(marketdata.WithTradeMarketVenue(ctx, marketdata.VenueLighter), marketdata.VenueLighterTestnet); got != marketdata.VenueLighterTestnet {
+		t.Errorf("testnet overridden %q", got)
 	}
 
 	st := fixtureStore(t)

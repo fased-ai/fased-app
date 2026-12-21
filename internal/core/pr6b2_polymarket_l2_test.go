@@ -41,6 +41,7 @@ func TestPR6B2PolymarketL2AuthSealedFailClosedCancelAndSync(t *testing.T) {
 				"endDateIso":       time.Now().UTC().Add(72 * time.Hour).Format(time.RFC3339),
 				"active":           true,
 				"closed":           false,
+				"outcomes":         `["Yes","No"]`,
 				"clobTokenIds":     `["999001","999002"]`,
 				"outcomePrices":    `["0.52","0.48"]`,
 				"liquidityNum":     320000,
@@ -67,13 +68,21 @@ func TestPR6B2PolymarketL2AuthSealedFailClosedCancelAndSync(t *testing.T) {
 			if r.Header.Get("POLY_API_KEY") == apiKeyPlain && r.Header.Get("POLY_SIGNATURE") != "" && strings.Contains(string(raw), apiKeyPlain) {
 				sawL2Submit.Store(true)
 			}
-			_ = json.NewEncoder(w).Encode(map[string]string{"orderID": "clob_live_ord_42"})
+			id := "clob_live_ord_42"
+			if sawL2Cancel.Load() {
+				id = "clob_live_ord_43"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"orderID": id})
 		case r.Method == http.MethodGet && r.URL.Path == "/data/orders":
 			if r.Header.Get("POLY_API_KEY") == apiKeyPlain && r.Header.Get("POLY_SIGNATURE") != "" {
 				sawL2Open.Store(true)
 			}
 			if openPhase.Load() == 0 {
 				_ = json.NewEncoder(w).Encode([]predictions.LiveOpenOrder{{ID: "clob_live_ord_42", Status: "LIVE"}})
+			} else if openPhase.Load() == 2 {
+				_ = json.NewEncoder(w).Encode([]predictions.LiveOpenOrder{{ID: "clob_live_ord_43", Status: "MATCHED", AssetID: "999001", Side: "BUY", OrigSize: "20", SizeMatched: "5"}})
+			} else if openPhase.Load() == 3 {
+				_ = json.NewEncoder(w).Encode([]predictions.LiveOpenOrder{{ID: "clob_live_ord_43", Status: "FILLED", AssetID: "999001", Side: "BUY"}})
 			} else {
 				_ = json.NewEncoder(w).Encode([]predictions.LiveOpenOrder{})
 			}
@@ -121,7 +130,7 @@ func TestPR6B2PolymarketL2AuthSealedFailClosedCancelAndSync(t *testing.T) {
 	}
 
 	// 2. Live order BEFORE L2 derivation must fail closed with ErrL2CredentialsRequired.
-	_, err = s.ExecutePolymarketOrder(ctx, predictions.OrderRequest{
+	_, err = s.predictionExecution().Execute(ctx, predictions.OrderRequest{
 		MarketID:      "m_live_6b2",
 		Outcome:       "YES",
 		Side:          "buy",
@@ -168,7 +177,7 @@ func TestPR6B2PolymarketL2AuthSealedFailClosedCancelAndSync(t *testing.T) {
 	}
 
 	// 4. Live order AFTER L2 derivation succeeds with L2 HMAC headers.
-	rec, err := s.ExecutePolymarketOrder(ctx, predictions.OrderRequest{
+	rec, err := s.predictionExecution().Execute(ctx, predictions.OrderRequest{
 		MarketID:      "m_live_6b2",
 		Outcome:       "YES",
 		Side:          "buy",
@@ -186,7 +195,7 @@ func TestPR6B2PolymarketL2AuthSealedFailClosedCancelAndSync(t *testing.T) {
 	}
 
 	// 5. Sync open orders while still resting -> stays submitted_live.
-	sync1, err := s.SyncPolymarketOpenOrders(ctx, ew.ID, "polygon")
+	sync1, err := s.predictionExecution().Sync(ctx, ew.ID, "polygon")
 	if err != nil || !sawL2Open.Load() || sync1.OpenCount != 1 || sync1.UpdatedCount != 0 {
 		t.Fatalf("unexpected sync1: %+v err=%v", sync1, err)
 	}
@@ -197,8 +206,8 @@ func TestPR6B2PolymarketL2AuthSealedFailClosedCancelAndSync(t *testing.T) {
 		t.Fatalf("CancelPolymarketOrder failed: rec=%+v sawCancel=%v err=%v", cancelled, sawL2Cancel.Load(), err)
 	}
 
-	// 7. Submit a second live order and simulate it disappearing from CLOB open book -> Sync marks closed_live.
-	rec2, err := s.ExecutePolymarketOrder(ctx, predictions.OrderRequest{
+	// 7. Submit a second live order and require terminal evidence even when a page omits the order.
+	rec2, err := s.predictionExecution().Execute(ctx, predictions.OrderRequest{
 		MarketID:      "m_live_6b2",
 		Outcome:       "YES",
 		Side:          "buy",
@@ -208,18 +217,24 @@ func TestPR6B2PolymarketL2AuthSealedFailClosedCancelAndSync(t *testing.T) {
 		WalletID:      ew.ID,
 		Network:       "polygon",
 	})
-	if err != nil {
-		t.Fatalf("second live order: %v", err)
+	if err != nil || rec2.VenueOrderID != "clob_live_ord_43" {
+		t.Fatalf("second live order %q: %v", rec2.VenueOrderID, err)
 	}
-	openPhase.Store(1)
-	sync2, err := s.SyncPolymarketOpenOrders(ctx, ew.ID, "polygon")
-	if err != nil || sync2.OpenCount != 0 || sync2.UpdatedCount != 1 {
-		t.Fatalf("expected sync2 to reconcile 1 closed order, got %+v err=%v", sync2, err)
+	for _, tc := range []struct {
+		phase   int32
+		updated int
+		status  string
+	}{
+		{1, 0, "submitted_live"}, {2, 0, "submitted_live"}, {3, 1, "filled_live"}, {3, 0, "filled_live"}, {1, 0, "filled_live"},
+	} {
+		openPhase.Store(tc.phase)
+		got, e := s.predictionExecution().Sync(ctx, ew.ID, "polygon")
+		reconciled, found, readErr := rt.store.GetOrder(ctx, rec2.ID)
+		if e != nil || readErr != nil || !found || got.UpdatedCount != tc.updated || reconciled.Status != tc.status {
+			t.Errorf("phase %d updated %d state %s: %v %v", tc.phase, got.UpdatedCount, reconciled.Status, e, readErr)
+		}
 	}
-	reconciled, found, err := rt.store.GetOrder(ctx, rec2.ID)
-	if err != nil || !found || reconciled.Status != "closed_live" {
-		t.Fatalf("expected closed_live after sync2, got found=%v rec=%+v err=%v", found, reconciled, err)
-	}
+
 }
 
 func TestPR6B2PolymarketL2HTTPRoutesAndStepUp(t *testing.T) {
@@ -352,5 +367,31 @@ func TestPR6B2PolymarketL2HTTPRoutesAndStepUp(t *testing.T) {
 	code, rBody2 := doPR5G1Req(t, http.MethodGet, ts.URL+"/api/v1/predictions/polymarket/readiness?walletId="+ew.ID+"&network=polygon&negRisk=true&force=true", ts.URL, token, csrf, "", nil)
 	if code != 200 || !strings.Contains(string(rBody2), `"ready":true`) || !strings.Contains(string(rBody2), `"missingApprovals":0`) {
 		t.Fatalf("expected 200 ready=true missingApprovals=0, got %d %s", code, rBody2)
+	}
+}
+
+func TestOrderBoundaryPredictionCancellation(t *testing.T) {
+	s := fixtureStore(t)
+	s.providerFixture = true
+	rt, err := s.predictionsService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rec := range []predictions.OrderRecord{
+		{ExecutionMode: "live", Status: "submitted_live", WalletID: "w", Network: "polygon"},
+		{ExecutionMode: "live", Status: "closed_live", WalletID: "w", Network: "polygon", VenueOrderID: "closed"},
+		{ExecutionMode: "unknown", Status: "submitted_live", WalletID: "w", Network: "polygon", VenueOrderID: "wrong"},
+	} {
+		saved, err := rt.store.SaveOrder(t.Context(), rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.CancelPolymarketOrder(t.Context(), saved.ID); err == nil {
+			t.Errorf("cancelled %s %s without live evidence", rec.ExecutionMode, rec.Status)
+		}
+		got, found, err := rt.store.GetOrder(t.Context(), saved.ID)
+		if err != nil || !found || got.Status != rec.Status {
+			t.Errorf("status changed to %s (%v)", got.Status, err)
+		}
 	}
 }

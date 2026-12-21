@@ -47,7 +47,7 @@ describe("PR 6D modular trade terminal templates & overlays", () => {
       expect(getTradePaneCatalogEntry(entry.id)?.id).toBe(entry.id);
     }
     expect(isNewsBridgePaneId("news_wire")).toBe(true);
-    expect(isNewsBridgePaneId("live_tv")).toBe(true);
+    expect(isNewsBridgePaneId("live_tv" as never)).toBe(false);
     expect(isNewsBridgePaneId("orderbook")).toBe(false);
   });
 

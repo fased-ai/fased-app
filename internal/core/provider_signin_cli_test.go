@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/fased-ai/fased-app/internal/providers"
 )
 
 type fakeCLIStartResult struct {
@@ -162,11 +164,11 @@ func TestProviderCLIProbeAndConnectAllVendors(t *testing.T) {
 			}
 		},
 	}
-	s.provider.mu.Lock()
-	s.provider.cliRunner = runner
-	s.provider.mu.Unlock()
+	s.AI.State.Mu.Lock()
+	s.AI.State.CliRunner = runner
+	s.AI.State.Mu.Unlock()
 
-	view, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "cli-probe"})
+	view, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "cli-probe"})
 	if err != nil {
 		t.Fatalf("cli-probe failed: %v", err)
 	}
@@ -203,16 +205,16 @@ func TestProviderCLIProbeAndConnectAllVendors(t *testing.T) {
 	}
 
 	// Verify xai and anthropic OAuth sign-in-start remain refused.
-	if _, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "sign-in-start", Provider: "xai"}); err == nil {
+	if _, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "sign-in-start", Provider: "xai"}); err == nil {
 		t.Fatal("expected xai sign-in-start to stay refused")
 	}
-	if _, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "sign-in-start", Provider: "anthropic"}); err == nil {
+	if _, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "sign-in-start", Provider: "anthropic"}); err == nil {
 		t.Fatal("expected anthropic sign-in-start to stay refused")
 	}
 
 	refs := map[string]string{}
 	for _, p := range []string{"openai", "anthropic", "google", "xai"} {
-		conn, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+		conn, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 			Action:     "cli-connect",
 			Provider:   p,
 			Name:       strings.ToUpper(p) + " CLI",
@@ -241,7 +243,7 @@ func TestProviderCLIProbeAndConnectAllVendors(t *testing.T) {
 	}
 
 	// Inspect encrypted v8 vault on disk and verify zero vendor secrets & AAD tamper resistance.
-	col, err := s.readAIVaultCollection()
+	col, err := s.AI.ReadAIVaultCollection()
 	if err != nil {
 		t.Fatalf("readAIVaultCollection failed: %v", err)
 	}
@@ -252,14 +254,14 @@ func TestProviderCLIProbeAndConnectAllVendors(t *testing.T) {
 		if env.Version != 8 || env.Mode != "cli" {
 			t.Fatalf("expected Version=8 Mode=cli, got %+v", env)
 		}
-		plain, err := s.openAIVaultWithContext(t.Context(), env, testPassword)
+		plain, err := s.AI.OpenAIVaultWithContext(t.Context(), env, testPassword)
 		if err != nil {
 			t.Fatalf("openAIVault %s failed: %v", env.Provider, err)
 		}
 		if strings.Contains(string(plain), "owner@example.com") || strings.Contains(string(plain), "sk-") {
 			t.Fatalf("vault payload must not store raw vendor tokens/emails: %s", string(plain))
 		}
-		cred, ok := parseCLIProviderCredential(plain)
+		cred, ok := providers.ParseCLIProviderCredential(plain)
 		if !ok || cred.Provider != env.Provider {
 			t.Fatalf("unexpected v8 credential payload: %s", string(plain))
 		}
@@ -269,19 +271,19 @@ func TestProviderCLIProbeAndConnectAllVendors(t *testing.T) {
 		if tampered.Provider == env.Provider {
 			tampered.Provider = "anthropic"
 		}
-		if _, err := s.openAIVaultWithContext(t.Context(), tampered, testPassword); err == nil {
+		if _, err := s.AI.OpenAIVaultWithContext(t.Context(), tampered, testPassword); err == nil {
 			t.Fatalf("expected AAD tamper rejection when mutating Provider for %s", env.Ref)
 		}
 		// Mutate Ref AAD
 		tamperedRef := env
 		tamperedRef.Ref = env.Ref + "-tamper"
-		if _, err := s.openAIVaultWithContext(t.Context(), tamperedRef, testPassword); err == nil {
+		if _, err := s.AI.OpenAIVaultWithContext(t.Context(), tamperedRef, testPassword); err == nil {
 			t.Fatalf("expected AAD tamper rejection when mutating Ref for %s", env.Ref)
 		}
 	}
 
 	// Verify save-over-CLI is refused.
-	if _, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	if _, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:         "save",
 		Ref:            refs["openai"],
 		Provider:       "openai",
@@ -294,7 +296,7 @@ func TestProviderCLIProbeAndConnectAllVendors(t *testing.T) {
 
 	// Verify models-refresh forces a host CLI re-probe and preserves ready catalog.
 	beforeRuns := runner.runCount()
-	refreshed, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	refreshed, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action: "models-refresh",
 		Ref:    refs["openai"],
 	})
@@ -309,11 +311,11 @@ func TestProviderCLIProbeAndConnectAllVendors(t *testing.T) {
 	}
 
 	// Lock -> Unlock -> Remove lifecycle.
-	locked, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "lock", Ref: refs["anthropic"]})
+	locked, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "lock", Ref: refs["anthropic"]})
 	if err != nil || !locked.Locked {
 		t.Fatalf("lock failed: v=%+v err=%v", locked, err)
 	}
-	unlocked, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	unlocked, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:     "unlock",
 		Ref:        refs["anthropic"],
 		Passphrase: testPassword,
@@ -321,14 +323,14 @@ func TestProviderCLIProbeAndConnectAllVendors(t *testing.T) {
 	if err != nil || unlocked.Locked || unlocked.AuthMethod != "cli" {
 		t.Fatalf("unlock failed: v=%+v err=%v", unlocked, err)
 	}
-	if _, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	if _, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:     "remove",
 		Ref:        refs["anthropic"],
 		Passphrase: testPassword,
 	}); err != nil {
 		t.Fatalf("remove failed: %v", err)
 	}
-	afterRemove, err := s.AIConnection()
+	afterRemove, err := s.AI.AIConnection()
 	if err != nil {
 		t.Fatalf("AIConnection after remove failed: %v", err)
 	}
@@ -341,7 +343,7 @@ func TestProviderCLIAuthDeviceCodeAndCancel(t *testing.T) {
 	t.Parallel()
 
 	// 1. ANSI stripping & trailing punctuation cleanup
-	vURL, code := parseDeviceAuthLine("\x1b[1;36mOpen https://auth.openai.com/codex/device).\x1b[0m Code: \x1b[33mABCD-1234\x1b[0m")
+	vURL, code := providers.ParseDeviceAuthLine("\x1b[1;36mOpen https://auth.openai.com/codex/device).\x1b[0m Code: \x1b[33mABCD-1234\x1b[0m")
 	if vURL != "https://auth.openai.com/codex/device" {
 		t.Fatalf("unexpected verificationUrl: %q", vURL)
 	}
@@ -380,12 +382,12 @@ func TestProviderCLIAuthDeviceCodeAndCancel(t *testing.T) {
 			}
 		},
 	}
-	s.provider.mu.Lock()
-	s.provider.cliRunner = runner
-	s.provider.mu.Unlock()
+	s.AI.State.Mu.Lock()
+	s.AI.State.CliRunner = runner
+	s.AI.State.Mu.Unlock()
 
 	// Google CLI interactive terminal error
-	if _, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	if _, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:   "cli-auth-start",
 		Provider: "google",
 	}); err == nil || !strings.Contains(err.Error(), "interactive terminal") {
@@ -393,7 +395,7 @@ func TestProviderCLIAuthDeviceCodeAndCancel(t *testing.T) {
 	}
 
 	// Start pending device-code auth and cancel it
-	started, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	started, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:   "cli-auth-start",
 		Provider: "openai",
 	})
@@ -404,7 +406,7 @@ func TestProviderCLIAuthDeviceCodeAndCancel(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	var cur AIConnectionView
 	for time.Now().Before(deadline) {
-		cur, err = s.AIConnection()
+		cur, err = s.AI.AIConnection()
 		if err == nil && cur.CLIAuth != nil && cur.CLIAuth.State == "awaiting-code" {
 			break
 		}
@@ -414,7 +416,7 @@ func TestProviderCLIAuthDeviceCodeAndCancel(t *testing.T) {
 		t.Fatalf("expected awaiting-code with URL+code, got %+v", cur.CLIAuth)
 	}
 
-	afterCancel, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	afterCancel, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:   "cli-auth-cancel",
 		SignInID: cur.CLIAuth.ID,
 	})
@@ -433,7 +435,7 @@ func TestProviderCLIAuthDeviceCodeAndCancel(t *testing.T) {
 	holdMode = false
 	authed = true
 	mu.Unlock()
-	if _, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	if _, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:   "cli-auth-start",
 		Provider: "openai",
 	}); err != nil {
@@ -441,7 +443,7 @@ func TestProviderCLIAuthDeviceCodeAndCancel(t *testing.T) {
 	}
 	deadline = time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		cur, err = s.AIConnection()
+		cur, err = s.AI.AIConnection()
 		if err == nil && cur.CLIAuth != nil && cur.CLIAuth.State == "authenticated" {
 			break
 		}
@@ -518,9 +520,9 @@ func TestProviderCLIStreamingAgentV2(t *testing.T) {
 			}
 		},
 	}
-	s.provider.mu.Lock()
-	s.provider.cliRunner = runner
-	s.provider.mu.Unlock()
+	s.AI.State.Mu.Lock()
+	s.AI.State.CliRunner = runner
+	s.AI.State.Mu.Unlock()
 
 	type expectation struct {
 		provider   string
@@ -559,7 +561,7 @@ func TestProviderCLIStreamingAgentV2(t *testing.T) {
 
 	var anthropicRef string
 	for _, tc := range cases {
-		conn, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+		conn, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 			Action:     "cli-connect",
 			Provider:   tc.provider,
 			Name:       tc.provider + " sub",
@@ -615,7 +617,7 @@ func TestSanitizedCLIEnvUsesAllowlist(t *testing.T) {
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "must-strip-aws")
 	t.Setenv("OPENAI_API_KEY", "sk-must-strip-parent")
 
-	env := sanitizedCLIEnv()
+	env := providers.SanitizedCLIEnv()
 	joined := strings.Join(env, "\n")
 	for _, forbidden := range []string{"FASED_SECRET_TEST", "AWS_SECRET_ACCESS_KEY", "OPENAI_API_KEY", "must-strip"} {
 		if strings.Contains(joined, forbidden) {
