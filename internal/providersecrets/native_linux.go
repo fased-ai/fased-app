@@ -82,28 +82,21 @@ func (Native) Key(ctx context.Context, instance string, create bool) ([]byte, er
 		if err = conn.Object("org.freedesktop.secrets", collection).CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0, "org.freedesktop.Secret.Collection", "Locked").Store(&property); err != nil {
 			return nil, ErrUnavailable
 		}
-		locked, ok := property.Value().(bool)
-		if !ok || locked {
+		collectionLocked, ok := property.Value().(bool)
+		if !ok || collectionLocked {
 			return nil, ErrUnavailable
 		}
 		if !create {
 			return nil, ErrMissing
 		}
-		// Serialize concurrent Secret Service first-time creation with a per-instance lockfile
-		// and re-check SearchItems so parallel startups never create duplicate keyring items.
-		lockBase := fmt.Sprintf("/run/user/%d", os.Geteuid())
-		if st, sErr := os.Stat(lockBase); sErr != nil || !st.IsDir() {
-			lockBase = os.TempDir()
+		// The desktop sandbox mounts /run/user read-only. Hold a name on
+		// the same bus as the collection until this private connection closes.
+		// Recheck under the lock in case another startup created the item.
+		if !acquireSecretServiceLock(ctx, conn, instance) {
+			return nil, ErrUnavailable
 		}
-		sum := sha256.Sum256([]byte("fased-secret-service:" + instance))
-		unlock, lErr := acquireKeyFileLock(filepath.Join(lockBase, "fased-secret-"+hex.EncodeToString(sum[:8])+".lock"))
-		if lErr == nil {
-			defer unlock()
-			var reUnlocked, reLocked []dbus.ObjectPath
-			if err = service.CallWithContext(ctx, "org.freedesktop.Secret.Service.SearchItems", 0, attrs).Store(&reUnlocked, &reLocked); err != nil || len(reLocked) > 0 || len(reUnlocked) > 1 {
-				return nil, ErrUnavailable
-			}
-			unlocked = reUnlocked
+		if err = service.CallWithContext(ctx, "org.freedesktop.Secret.Service.SearchItems", 0, attrs).Store(&unlocked, &locked); err != nil || len(locked) > 0 || len(unlocked) > 1 {
+			return nil, ErrUnavailable
 		}
 	}
 	var output dbus.Variant
@@ -181,4 +174,21 @@ func exactServiceACL(acl []byte, uid uint32) bool {
 		}
 	}
 	return true
+}
+
+func acquireSecretServiceLock(ctx context.Context, conn *dbus.Conn, instance string) bool {
+	sum := sha256.Sum256([]byte("fased-secret-service:" + instance))
+	name := "org.fased.SecretLock.i" + hex.EncodeToString(sum[:])
+	for {
+		var reply uint32
+		err := conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.RequestName", 0, name, uint32(dbus.NameFlagDoNotQueue)).Store(&reply)
+		if err != nil || reply != uint32(dbus.RequestNameReplyExists) {
+			return err == nil && reply == uint32(dbus.RequestNameReplyPrimaryOwner)
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
 }

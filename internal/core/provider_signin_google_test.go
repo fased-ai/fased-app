@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/fased-ai/fased-app/internal/providers"
 )
 
 func googleStartCommand(t *testing.T, remote bool) AIConnectionCommand {
@@ -26,9 +28,9 @@ func TestGoogleAPIOAuthUsesSharedAccountAndModels(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
 	old := addNativeAccount(t, s, "google", false)
-	env, _ := s.readAIVault(old.Ref)
+	env, _ := s.AI.ReadAIVault(old.Ref)
 	before, _ := json.Marshal(env)
-	v, err := s.ChangeAIConnection(t.Context(), googleStartCommand(t, false))
+	v, err := s.AI.ChangeAIConnection(t.Context(), googleStartCommand(t, false))
 	if err != nil || v.SignIn == nil || v.SignIn.Provider != "google" {
 		t.Fatal("Google API OAuth unavailable", err)
 	}
@@ -40,14 +42,14 @@ func TestGoogleAPIOAuthUsesSharedAccountAndModels(t *testing.T) {
 	if res.StatusCode != 200 {
 		t.Fatal("callback", res.StatusCode)
 	}
-	a, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "sign-in-complete", SignInID: v.SignIn.ID, Passphrase: testVaultPassword})
+	a, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "sign-in-complete", SignInID: v.SignIn.ID, Passphrase: testVaultPassword})
 	if err != nil || a.Provider != "google" || a.AuthMethod != "oauth" || a.PlanUse || a.Catalog.State != "ready" || a.LiveCallsEnabled {
 		t.Fatal("Google API account incomplete", err, a.AuthMethod)
 	}
 	if !modelChoice(a, "gemini-3.8-flash").Selectable {
 		t.Fatal("signed-in account model missing")
 	}
-	retained, _ := s.readAIVault(old.Ref)
+	retained, _ := s.AI.ReadAIVault(old.Ref)
 	after, _ := json.Marshal(retained)
 	if !bytes.Equal(before, after) {
 		t.Fatal("API key account changed")
@@ -60,13 +62,13 @@ func TestGoogleAPIOAuthUsesSharedAccountAndModels(t *testing.T) {
 
 func connectGoogleFixture(t *testing.T, s *Store, remote bool) AIConnectionView {
 	t.Helper()
-	v, err := s.ChangeAIConnection(t.Context(), googleStartCommand(t, remote))
+	v, err := s.AI.ChangeAIConnection(t.Context(), googleStartCommand(t, remote))
 	if err != nil {
 		t.Fatal(err)
 	}
 	command := AIConnectionCommand{Action: "sign-in-complete", SignInID: v.SignIn.ID, Passphrase: testVaultPassword}
 	if remote {
-		if s.provider.signIn == nil || s.provider.signIn.server != nil {
+		if s.AI.State.SignIn == nil || s.AI.State.SignIn.Server != nil {
 			t.Fatal("remote Google sign-in opened a VPS loopback listener")
 		}
 		command.Callback = v.SignIn.URL
@@ -80,7 +82,7 @@ func connectGoogleFixture(t *testing.T, s *Store, remote bool) AIConnectionView 
 			t.Fatal("private loopback callback failed", response.StatusCode)
 		}
 	}
-	a, err := s.ChangeAIConnection(t.Context(), command)
+	a, err := s.AI.ChangeAIConnection(t.Context(), command)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +92,7 @@ func TestGoogleOAuthChatRefreshAndRestart(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
 	account := connectGoogleFixture(t, s, true)
-	s.provider.apiCredentials = true
+	s.AI.State.ApiCredentials = true
 	posts := 0
 	transport := nativeHTTPSFixture(t, "google", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer fased-fixture-google-access-token" || r.Header.Get("X-Goog-User-Project") != "fased-fixture-project" || r.Header.Get("X-Api-Key") != "" {
@@ -99,7 +101,7 @@ func TestGoogleOAuthChatRefreshAndRestart(t *testing.T) {
 		if r.Method == "POST" {
 			posts++
 		}
-		response, err := compatibleFixtureResponse(r, "google")
+		response, err := providers.CompatibleFixtureResponse(r, "google")
 		if err != nil {
 			t.Error(err)
 			w.WriteHeader(400)
@@ -122,7 +124,7 @@ func TestGoogleOAuthChatRefreshAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.Close()
-	a, _ := reopened.AIConnection(account.Ref)
+	a, _ := reopened.AI.AIConnection(account.Ref)
 	if !a.Locked || a.AuthMethod != "oauth" {
 		t.Fatal("restart granted OAuth authority")
 	}
@@ -131,39 +133,39 @@ func TestGoogleOAuthRefreshDisconnectAndEncryptedBinding(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
 	a := connectGoogleFixture(t, s, false)
-	env, _ := s.readAIVault(a.Ref)
-	plain, err := s.openAIVault(env, testVaultPassword)
+	env, _ := s.AI.ReadAIVault(a.Ref)
+	plain, err := s.AI.OpenAIVault(env, testVaultPassword)
 	if err != nil {
 		t.Fatal(err)
 	}
-	credential, ok := parseGoogleCredential(plain)
+	credential, ok := providers.ParseGoogleCredential(plain)
 	clear(plain)
 	if !ok {
 		t.Fatal("invalid encrypted Google credential")
 	}
-	for _, mutate := range []func(*aiVaultEnvelope){func(e *aiVaultEnvelope) { e.Provider = "openai" }, func(e *aiVaultEnvelope) { e.Mode = "openai-signin" }, func(e *aiVaultEnvelope) { e.TestOnly = false }} {
+	for _, mutate := range []func(*providers.AiVaultEnvelope){func(e *providers.AiVaultEnvelope) { e.Provider = "openai" }, func(e *providers.AiVaultEnvelope) { e.Mode = "openai-signin" }, func(e *providers.AiVaultEnvelope) { e.TestOnly = false }} {
 		bad := env
 		mutate(&bad)
-		if _, err = s.openAIVault(bad, testVaultPassword); err == nil {
+		if _, err = s.AI.OpenAIVault(bad, testVaultPassword); err == nil {
 			t.Fatal("OAuth AAD/credential class tamper accepted")
 		}
 	}
-	refreshed, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "sign-in-refresh", Ref: a.Ref, Passphrase: testVaultPassword})
+	refreshed, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "sign-in-refresh", Ref: a.Ref, Passphrase: testVaultPassword})
 	if err != nil || refreshed.Ref != a.Ref || refreshed.GoogleProject != credential.Project || refreshed.PlanUse {
 		t.Fatal("protected Google refresh failed", err)
 	}
-	disconnected, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "sign-in-disconnect", Ref: a.Ref, Passphrase: testVaultPassword})
+	disconnected, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "sign-in-disconnect", Ref: a.Ref, Passphrase: testVaultPassword})
 	if err != nil || !disconnected.Locked {
 		t.Fatal("Google revocation failed", err)
 	}
-	env, _ = s.readAIVault(a.Ref)
-	plain, err = s.openAIVault(env, testVaultPassword)
-	signedOut, ok := parseGoogleCredential(plain)
+	env, _ = s.AI.ReadAIVault(a.Ref)
+	plain, err = s.AI.OpenAIVault(env, testVaultPassword)
+	signedOut, ok := providers.ParseGoogleCredential(plain)
 	clear(plain)
 	if err != nil || !ok || !signedOut.SignedOut {
 		t.Fatal("revocation not retained")
 	}
-	if _, err = s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "save", Ref: a.Ref, Provider: "google", Key: "fased-test-no-api-fallback", Passphrase: testVaultPassword}); err == nil {
+	if _, err = s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "save", Ref: a.Ref, Provider: "google", Key: "fased-test-no-api-fallback", Passphrase: testVaultPassword}); err == nil {
 		t.Fatal("OAuth silently replaced by API key")
 	}
 }
@@ -171,16 +173,16 @@ func TestGoogleOAuthReconnectAndExpiredAccessNeedsPermission(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
 	a := connectGoogleFixture(t, s, false)
-	_, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "sign-in-disconnect", Ref: a.Ref, Passphrase: testVaultPassword})
+	_, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "sign-in-disconnect", Ref: a.Ref, Passphrase: testVaultPassword})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "unlock", Ref: a.Ref, Passphrase: testVaultPassword}); err != nil {
+	if _, err = s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "unlock", Ref: a.Ref, Passphrase: testVaultPassword}); err != nil {
 		t.Fatal(err)
 	}
 	c := googleStartCommand(t, false)
 	c.Ref = a.Ref
-	start, err := s.ChangeAIConnection(t.Context(), c)
+	start, err := s.AI.ChangeAIConnection(t.Context(), c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,16 +191,16 @@ func TestGoogleOAuthReconnectAndExpiredAccessNeedsPermission(t *testing.T) {
 		t.Fatal(err)
 	}
 	response.Body.Close()
-	reconnected, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "sign-in-complete", SignInID: start.SignIn.ID, Passphrase: testVaultPassword})
+	reconnected, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "sign-in-complete", SignInID: start.SignIn.ID, Passphrase: testVaultPassword})
 	if err != nil || reconnected.Ref != a.Ref || reconnected.GoogleProject != "fased-fixture-project" {
 		t.Fatal("protected reconnect lost account identity", err)
 	}
 	later := s.now().Add(61 * time.Minute)
 	s.now = func() time.Time { return later }
 	called := false
-	s.provider.signInTransport = aiTestTransport(func(*http.Request) (*http.Response, error) { called = true; return nil, nil })
-	rt := authenticatedAITransport{store: s, ref: a.Ref, next: fixtureAITransport{}, modelsOnly: true}
-	request, _ := http.NewRequest("GET", providerOrigin("google")+providerModelsPath("google"), nil)
+	s.AI.State.SignInTransport = aiTestTransport(func(*http.Request) (*http.Response, error) { called = true; return nil, nil })
+	rt := providers.AuthenticatedAITransport{Store: s.AI, Ref: a.Ref, Next: providers.FixtureAITransport{}, ModelsOnly: true}
+	request, _ := http.NewRequest("GET", providers.ProviderOrigin("google")+providers.ProviderModelsPath("google"), nil)
 	if _, err = rt.RoundTrip(request); err == nil || called {
 		t.Fatal("expired account refreshed without unlock or current grant")
 	}
@@ -210,8 +212,8 @@ func TestGoogleOAuthCallbackOriginScopeAndCancellation(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			s := fixtureStore(t)
 			old := addNativeAccount(t, s, "google", false)
-			before, _ := ReadPrivateFile(s.aiVaultPath())
-			v, err := s.ChangeAIConnection(t.Context(), googleStartCommand(t, true))
+			before, _ := ReadPrivateFile(s.AI.AiVaultPath())
+			v, err := s.AI.ChangeAIConnection(t.Context(), googleStartCommand(t, true))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -226,7 +228,7 @@ func TestGoogleOAuthCallbackOriginScopeAndCancellation(t *testing.T) {
 			case "raw-code":
 				callback = "fixture-google-code"
 			case "cancel":
-				_, err = s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "sign-in-cancel", SignInID: v.SignIn.ID})
+				_, err = s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "sign-in-cancel", SignInID: v.SignIn.ID})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -234,27 +236,27 @@ func TestGoogleOAuthCallbackOriginScopeAndCancellation(t *testing.T) {
 				later := s.now().Add(6 * time.Minute)
 				s.now = func() time.Time { return later }
 			}
-			_, err = s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "sign-in-complete", SignInID: v.SignIn.ID, Callback: callback, Passphrase: testVaultPassword})
+			_, err = s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "sign-in-complete", SignInID: v.SignIn.ID, Callback: callback, Passphrase: testVaultPassword})
 			if err == nil {
 				t.Fatal("invalid OAuth completion accepted")
 			}
-			after, _ := ReadPrivateFile(s.aiVaultPath())
+			after, _ := ReadPrivateFile(s.AI.AiVaultPath())
 			if !bytes.Equal(before, after) {
 				t.Fatal("refused callback changed prior account", old.Ref)
 			}
 		})
 	}
 	s := fixtureStore(t)
-	pending, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "sign-in-start", Provider: "openrouter"})
+	pending, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "sign-in-start", Provider: "openrouter"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	bad := googleStartCommand(t, false)
 	bad.GoogleProject = "invalid/project"
-	if _, err = s.ChangeAIConnection(t.Context(), bad); err == nil {
+	if _, err = s.AI.ChangeAIConnection(t.Context(), bad); err == nil {
 		t.Fatal("invalid project accepted")
 	}
-	if s.provider.signIn == nil || s.provider.signIn.view.ID != pending.SignIn.ID {
+	if s.AI.State.SignIn == nil || s.AI.State.SignIn.View.ID != pending.SignIn.ID {
 		t.Fatal("Google altered unrelated login")
 	}
 }
@@ -262,16 +264,16 @@ func TestGoogleOAuthCallbackOriginScopeAndCancellation(t *testing.T) {
 func TestGoogleOAuthCallbackAcceptsIssAndWorkspaceHdAndRejectsWrongIssuer(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
-	start, err := s.ChangeAIConnection(t.Context(), googleStartCommand(t, true))
+	start, err := s.AI.ChangeAIConnection(t.Context(), googleStartCommand(t, true))
 	if err != nil {
 		t.Fatal(err)
 	}
 	u, _ := url.Parse(start.SignIn.URL)
 	q := u.Query()
-	q.Set("iss", googleIssuer)
+	q.Set("iss", providers.GoogleIssuer)
 	q.Set("hd", "example.com")
 	u.RawQuery = q.Encode()
-	a, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	a, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:     "sign-in-complete",
 		SignInID:   start.SignIn.ID,
 		Callback:   " " + u.String() + "\n",
@@ -281,7 +283,7 @@ func TestGoogleOAuthCallbackAcceptsIssAndWorkspaceHdAndRejectsWrongIssuer(t *tes
 		t.Fatal("Google callback with iss and hd refused", err)
 	}
 
-	start2, err := s.ChangeAIConnection(t.Context(), googleStartCommand(t, true))
+	start2, err := s.AI.ChangeAIConnection(t.Context(), googleStartCommand(t, true))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +291,7 @@ func TestGoogleOAuthCallbackAcceptsIssAndWorkspaceHdAndRejectsWrongIssuer(t *tes
 	q2 := u2.Query()
 	q2.Set("iss", "https://evil.invalid")
 	u2.RawQuery = q2.Encode()
-	if _, err = s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	if _, err = s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:     "sign-in-complete",
 		SignInID:   start2.SignIn.ID,
 		Callback:   u2.String(),
@@ -302,13 +304,13 @@ func TestGoogleOAuthCallbackAcceptsIssAndWorkspaceHdAndRejectsWrongIssuer(t *tes
 func TestGoogleOAuthHardeningFragmentNoCancelOnTypoAndOSVaultRotation(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
-	start, err := s.ChangeAIConnection(t.Context(), googleStartCommand(t, true))
+	start, err := s.AI.ChangeAIConnection(t.Context(), googleStartCommand(t, true))
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	// Paste typo must fail without cancelling pending attempt, allowing immediate retry.
-	if _, err = s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	if _, err = s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:     "sign-in-complete",
 		SignInID:   start.SignIn.ID,
 		Callback:   "not-a-valid-callback",
@@ -316,18 +318,18 @@ func TestGoogleOAuthHardeningFragmentNoCancelOnTypoAndOSVaultRotation(t *testing
 	}); err == nil {
 		t.Fatal("invalid callback accepted")
 	}
-	if s.provider.signIn == nil || s.provider.signIn.view.ID != start.SignIn.ID {
+	if s.AI.State.SignIn == nil || s.AI.State.SignIn.View.ID != start.SignIn.ID {
 		t.Fatal("callback typo destroyed pending Google sign-in attempt")
 	}
 
 	// Valid callback with trailing slash on iss and hash fragment completes cleanly.
 	u, _ := url.Parse(start.SignIn.URL)
 	q := u.Query()
-	q.Set("iss", googleIssuer+"/")
+	q.Set("iss", providers.GoogleIssuer+"/")
 	q.Set("g_csrf_token", "harmless-extra")
 	u.RawQuery = q.Encode()
 	u.Fragment = "section=done"
-	completed, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	completed, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:     "sign-in-complete",
 		SignInID:   start.SignIn.ID,
 		Callback:   u.String(),
@@ -348,11 +350,11 @@ func TestGoogleOAuthHardeningFragmentNoCancelOnTypoAndOSVaultRotation(t *testing
 	defer osStore.Close()
 	osStore.providerFixture = true
 
-	osStart, err := osStore.ChangeAIConnection(t.Context(), googleStartCommand(t, true))
+	osStart, err := osStore.AI.ChangeAIConnection(t.Context(), googleStartCommand(t, true))
 	if err != nil {
 		t.Fatal(err)
 	}
-	osAcc, err := osStore.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	osAcc, err := osStore.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:   "sign-in-complete",
 		SignInID: osStart.SignIn.ID,
 		Callback: osStart.SignIn.URL,
@@ -362,45 +364,45 @@ func TestGoogleOAuthHardeningFragmentNoCancelOnTypoAndOSVaultRotation(t *testing
 	}
 
 	// Expire access token and inject rotated refresh token response.
-	osStore.provider.mu.Lock()
-	cred, ok := parseGoogleCredential(osStore.provider.accounts[osAcc.Ref].key)
+	osStore.AI.State.Mu.Lock()
+	cred, ok := providers.ParseGoogleCredential(osStore.AI.State.Accounts[osAcc.Ref].Key)
 	if !ok {
-		osStore.provider.mu.Unlock()
+		osStore.AI.State.Mu.Unlock()
 		t.Fatal("missing stored Google OS credential")
 	}
-	baseFix, err := newGoogleOAuthFixture(cred, "", "", osStore.now)
-	if err != nil {
-		osStore.provider.mu.Unlock()
-		t.Fatal(err)
+	baseFix := providers.StartGoogleSignInFixture(cred, "", "", osStore.now)
+	if baseFix == nil {
+		osStore.AI.State.Mu.Unlock()
+		t.Fatal("Google sign-in fixture unavailable")
 	}
 	cred.ExpiresAt = osStore.now().Add(-5 * time.Minute).Unix()
-	osStore.provider.accounts[osAcc.Ref].key, _ = json.Marshal(cred)
-	osStore.provider.signInTransport = aiTestTransport(func(r *http.Request) (*http.Response, error) {
-		if r.URL.String() == googleTokenURL {
-			return fixtureAdmissionResponse(r, map[string]any{
+	osStore.AI.State.Accounts[osAcc.Ref].Key, _ = json.Marshal(cred)
+	osStore.AI.State.SignInTransport = aiTestTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() == providers.GoogleTokenURL {
+			return providers.FixtureAdmissionResponse(r, map[string]any{
 				"access_token":  "fased-rotated-google-access",
 				"refresh_token": "fased-rotated-google-refresh",
 				"token_type":    "Bearer",
 				"expires_in":    3600,
-				"scope":         googleScope,
+				"scope":         providers.GoogleScope,
 			}), nil
 		}
 		return baseFix.RoundTrip(r)
 	})
-	osStore.provider.mu.Unlock()
+	osStore.AI.State.Mu.Unlock()
 
-	rt := authenticatedAITransport{
-		store:      osStore,
-		ref:        osAcc.Ref,
-		modelsOnly: true,
-		next: aiTestTransport(func(r *http.Request) (*http.Response, error) {
+	rt := providers.AuthenticatedAITransport{
+		Store:      osStore.AI,
+		Ref:        osAcc.Ref,
+		ModelsOnly: true,
+		Next: aiTestTransport(func(r *http.Request) (*http.Response, error) {
 			if r.Header.Get("Authorization") != "Bearer fased-rotated-google-access" {
 				return nil, http.ErrNotSupported
 			}
-			return compatibleFixtureResponse(r, "google")
+			return providers.CompatibleFixtureResponse(r, "google")
 		}),
 	}
-	req, _ := http.NewRequest("GET", providerOrigin("google")+providerModelsPath("google"), nil)
+	req, _ := http.NewRequest("GET", providers.ProviderOrigin("google")+providers.ProviderModelsPath("google"), nil)
 	res, err := rt.RoundTrip(req)
 	if err != nil || res.StatusCode != 200 {
 		t.Fatalf("OS-protected Google refresh rotation failed: err=%v", err)
@@ -408,15 +410,15 @@ func TestGoogleOAuthHardeningFragmentNoCancelOnTypoAndOSVaultRotation(t *testing
 	res.Body.Close()
 
 	// Verify rotated refresh token persisted to the OS-protected vault across lock+restore.
-	osStore.lockAIConnection()
-	osStore.restoreOSProtectedConnections(t.Context())
-	restored, _ := osStore.AIConnection(osAcc.Ref)
+	osStore.AI.LockAIConnection()
+	osStore.AI.RestoreOSProtectedConnections(t.Context())
+	restored, _ := osStore.AI.AIConnection(osAcc.Ref)
 	if restored.Locked {
 		t.Fatal("OS-protected Google connection failed to restore after rotation")
 	}
-	osStore.provider.mu.Lock()
-	afterCred, ok := parseGoogleCredential(osStore.provider.accounts[osAcc.Ref].key)
-	osStore.provider.mu.Unlock()
+	osStore.AI.State.Mu.Lock()
+	afterCred, ok := providers.ParseGoogleCredential(osStore.AI.State.Accounts[osAcc.Ref].Key)
+	osStore.AI.State.Mu.Unlock()
 	if !ok || afterCred.RefreshToken != "fased-rotated-google-refresh" {
 		t.Fatalf("rotated Google refresh token not persisted: %+v", afterCred)
 	}

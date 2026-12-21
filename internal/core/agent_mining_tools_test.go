@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+
+	"github.com/fased-ai/fased-app/internal/agents"
 )
 
 func TestWENMiningAgentToolsReadAndPreview(t *testing.T) {
@@ -30,7 +32,7 @@ func TestWENMiningAgentToolsReadAndPreview(t *testing.T) {
 		if !ok {
 			t.Fatalf("missing agent v2 tool %q", name)
 		}
-		if ent.spec.Tier != toolTierRead {
+		if ent.spec.Tier != agents.ToolTierRead {
 			t.Fatalf("expected tool %q to be read tier, got %s", name, ent.spec.Tier)
 		}
 	}

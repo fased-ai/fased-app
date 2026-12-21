@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/marketdata"
+	"github.com/fased-ai/fased-app/internal/portfolio"
 	"github.com/fased-ai/fased-app/internal/quantlab"
 )
 
@@ -211,7 +212,7 @@ func TestMarketDataHTTPAndAgentMCPIntegration(t *testing.T) {
 	}
 
 	// Default boot starts with 0 auto-seeded watchlists; SeedDefaultWatchlists works when invoked explicitly.
-	if err := s.marketData.SeedDefaultWatchlists(t.Context()); err != nil {
+	if err := s.marketData.current.Load().SeedDefaultWatchlists(t.Context()); err != nil {
 		t.Fatalf("SeedDefaultWatchlists: %v", err)
 	}
 	resResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/mcp", ts.URL, token, csrf, `{"jsonrpc":"2.0","id":11,"method":"resources/read","params":{"uri":"fased://market/watchlists"}}`, "application/json")
@@ -365,9 +366,9 @@ func TestStage1To3SSEMultiplexAndShutdown(t *testing.T) {
 
 func TestParseStreamSubsParamCompositeAndLiquidation(t *testing.T) {
 	t.Parallel()
-	filters, err := parseStreamSubsParam("liquidation:btc,composite:eth-perp,hyperliquid:BTC-PERP:1h:standard")
+	filters, err := marketdata.ParseStreamTuples("liquidation:btc,composite:eth-perp,hyperliquid:BTC-PERP:1h:standard")
 	if err != nil {
-		t.Fatalf("parseStreamSubsParam failed: %v", err)
+		t.Fatalf("marketdata.ParseStreamTuples failed: %v", err)
 	}
 	if len(filters) != 3 {
 		t.Fatalf("expected 3 filters, got %d (%+v)", len(filters), filters)
@@ -393,7 +394,7 @@ func TestSolanaSwapMarkersCategoriesAndFootprintTickMult(t *testing.T) {
 	if markersResp.StatusCode != http.StatusOK {
 		t.Fatalf("GET solana/markers = %d", markersResp.StatusCode)
 	}
-	var parsed SolanaSwapMarkersResponse
+	var parsed portfolio.SolanaSwapMarkersResponse
 	if err := json.NewDecoder(markersResp.Body).Decode(&parsed); err != nil {
 		markersResp.Body.Close()
 		t.Fatalf("decode solana markers: %v", err)

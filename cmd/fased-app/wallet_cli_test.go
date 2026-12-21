@@ -30,6 +30,9 @@ func TestWalletCLIImportAndRawExport(t *testing.T) {
 		t.Fatalf("unexpected wallet status JSON: %s err=%v", out.String(), uErr)
 	}
 
+	if err := walletCommand([]string{"recovery", "export-raw", "--acknowledge-custody-reduction", "--data-dir", tmp, "--wallet-id", "missing"}, nil, &out, &errOut); err == nil || !strings.Contains(err.Error(), "unknown wallet recovery action") {
+		t.Fatal("raw export still dispatched")
+	}
 	// Unacknowledged raw export must fail cleanly before touching filesystem.
 	_ = os.WriteFile(keyPath, []byte("[]"), 0o600)
 	var expOut bytes.Buffer
@@ -89,7 +92,7 @@ func TestWalletCLIClusterSLIP10RoundTrip(t *testing.T) {
 
 	var out, errOut bytes.Buffer
 	const testRPC = "https://api.devnet.solana.com"
-	if err := walletCommand([]string{"cluster", "create", "--socket", ownerSock1, "--name", "CLISwarm", "--count", "2", "--role", "trading", "--rpc-url", testRPC}, nil, &out, &errOut); err != nil {
+	if err := walletCommand([]string{"cluster", "create", "--socket", ownerSock1, "--count", "2", "--role", "trading", "--rpc-url", testRPC}, nil, &out, &errOut); err != nil {
 		t.Fatalf("wallet cluster create: %v stderr=%s", err, errOut.String())
 	}
 	var createRes struct {
@@ -98,6 +101,10 @@ func TestWalletCLIClusterSLIP10RoundTrip(t *testing.T) {
 	}
 	if uErr := json.Unmarshal(out.Bytes(), &createRes); uErr != nil || createRes.RootID == "" || len(createRes.Wallets) != 2 {
 		t.Fatalf("unexpected create output: %s err=%v", out.String(), uErr)
+	}
+
+	if createRes.Wallets[0].Name != "Trading Cluster #1" {
+		t.Errorf("unexpected default cluster name %q", createRes.Wallets[0].Name)
 	}
 
 	out.Reset()

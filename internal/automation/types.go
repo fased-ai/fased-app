@@ -37,10 +37,9 @@ const (
 
 	ActionNotify      = "notify"
 	ActionAITriage    = "ai_triage"
-	ActionJevTriage   = "jev_triage" // Legacy alias normalized to ActionAITriage on save.
+	ActionJevTriage   = "jev_triage" // Compatibility input only, never dispatched.
 	ActionAgentPrompt = "agent_prompt"
 	ActionPaperAlert  = "paper_alert"
-	ActionDeskCycle   = "desk_cycle"
 
 	SeverityInfo     = "info"
 	SeverityWarn     = "warn"
@@ -115,10 +114,8 @@ var (
 	validActions = map[string]bool{
 		ActionNotify:      true,
 		ActionAITriage:    true,
-		ActionJevTriage:   true,
 		ActionAgentPrompt: true,
 		ActionPaperAlert:  true,
-		ActionDeskCycle:   true,
 	}
 
 	validSeverities = map[string]bool{
@@ -172,6 +169,7 @@ type TriggerCondition struct {
 	Interval     string  `json:"interval,omitempty"`
 	Indicator    string  `json:"indicator,omitempty"`
 	ScriptID     string  `json:"scriptId,omitempty"`
+	ScriptDigest string  `json:"scriptDigest,omitempty"`
 	DrawingID    string  `json:"drawingId,omitempty"`
 	Comparator   string  `json:"comparator,omitempty"`
 	Threshold    float64 `json:"threshold,omitempty"`
@@ -189,30 +187,37 @@ type TriggerCondition struct {
 type TriggerAction struct {
 	Type           string `json:"type"`
 	PromptTemplate string `json:"promptTemplate,omitempty"`
-	DeskMode       string `json:"deskMode,omitempty"`
-	ScriptID       string `json:"scriptId,omitempty"`
 	SendTelegram   bool   `json:"sendTelegram,omitempty"`
 	SendWebhook    bool   `json:"sendWebhook,omitempty"`
 	Severity       string `json:"severity,omitempty"`
 }
 
+// Only the known alias is portable. Unknown or malformed saved actions stay disabled.
+func canonicalAction(kind string) string {
+	if kind == ActionJevTriage {
+		return ActionAITriage
+	}
+	return kind
+}
+
 // Trigger describes a persistent event-driven automation rule.
 type Trigger struct {
-	ID              string           `json:"id"`
-	Name            string           `json:"name"`
-	Kind            string           `json:"kind"`
-	Enabled         bool             `json:"enabled"`
-	OneShot         bool             `json:"oneShot,omitempty"`
-	CooldownSeconds int              `json:"cooldownSeconds"`
-	Condition       TriggerCondition `json:"condition"`
-	Action          TriggerAction    `json:"action"`
-	LastEvaluatedAt int64            `json:"lastEvaluatedAt,omitempty"`
-	LastFiredAt     int64            `json:"lastFiredAt,omitempty"`
-	LastValue       float64          `json:"lastValue,omitempty"`
-	LastFingerprint string           `json:"lastFingerprint,omitempty"`
-	FireCount       int              `json:"fireCount"`
-	CreatedAt       int64            `json:"createdAt"`
-	UpdatedAt       int64            `json:"updatedAt"`
+	UnsupportedAction bool             `json:"unsupportedAction,omitempty"`
+	ID                string           `json:"id"`
+	Name              string           `json:"name"`
+	Kind              string           `json:"kind"`
+	Enabled           bool             `json:"enabled"`
+	OneShot           bool             `json:"oneShot,omitempty"`
+	CooldownSeconds   int              `json:"cooldownSeconds"`
+	Condition         TriggerCondition `json:"condition"`
+	Action            TriggerAction    `json:"action"`
+	LastEvaluatedAt   int64            `json:"lastEvaluatedAt,omitempty"`
+	LastFiredAt       int64            `json:"lastFiredAt,omitempty"`
+	LastValue         float64          `json:"lastValue,omitempty"`
+	LastFingerprint   string           `json:"lastFingerprint,omitempty"`
+	FireCount         int              `json:"fireCount"`
+	CreatedAt         int64            `json:"createdAt"`
+	UpdatedAt         int64            `json:"updatedAt"`
 }
 
 // TriggerInput creates or updates a Trigger cleanly.
@@ -289,11 +294,6 @@ type NotificationPreferences struct {
 	DismissPreset        string                            `json:"dismissPreset"`
 	OSPushOnlyWhenHidden bool                              `json:"osPushOnlyWhenHidden"`
 	Engines              map[string]EngineNotificationPref `json:"engines"`
-}
-
-// IsValidNotificationSource reports whether raw matches a canonical notification engine source.
-func IsValidNotificationSource(raw string) bool {
-	return validSources[strings.ToLower(strings.TrimSpace(raw))]
 }
 
 // InferNotificationSource resolves a canonical notification source from an explicit source or kind.
@@ -575,6 +575,7 @@ type SweepResult struct {
 
 // StreamEvent broadcasts automation state and notification updates over SSE.
 type StreamEvent struct {
+	Gap          bool          `json:"gap,omitempty"` // This subscriber lost earlier updates. Reload durable state.
 	Type         string        `json:"type"`
 	Timestamp    int64         `json:"timestamp"`
 	Source       string        `json:"source,omitempty"`
@@ -775,9 +776,7 @@ func NormalizeTriggerInput(in TriggerInput) (Trigger, error) {
 	if actType == "" {
 		actType = ActionNotify
 	}
-	if actType == ActionJevTriage {
-		actType = ActionAITriage
-	}
+	actType = canonicalAction(actType)
 	if !validActions[actType] {
 		return Trigger{}, fmt.Errorf("unsupported action type %q", act.Type)
 	}
@@ -786,28 +785,6 @@ func NormalizeTriggerInput(in TriggerInput) (Trigger, error) {
 	}
 	act.Type = actType
 	act.PromptTemplate = strings.TrimSpace(act.PromptTemplate)
-	if actType == ActionDeskCycle {
-		dm := strings.ToLower(strings.TrimSpace(act.DeskMode))
-		if dm == "" {
-			dm = "shadow"
-		}
-		if dm != "shadow" && dm != "paper" {
-			return Trigger{}, fmt.Errorf("unsupported deskMode %q (shadow or paper only)", act.DeskMode)
-		}
-		act.DeskMode = dm
-		if strings.TrimSpace(act.ScriptID) != "" {
-			sid, sErr := ValidateSafeID(act.ScriptID)
-			if sErr != nil {
-				return Trigger{}, sErr
-			}
-			act.ScriptID = sid
-		} else {
-			act.ScriptID = ""
-		}
-	} else {
-		act.DeskMode = ""
-		act.ScriptID = ""
-	}
 	sev := strings.ToLower(strings.TrimSpace(act.Severity))
 	if sev == "" {
 		if kind == KindNews && cond.MinUrgency >= 0.75 {

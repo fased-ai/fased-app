@@ -232,6 +232,12 @@ func (c *SocketClient) do(ctx context.Context, method, path string, reqBody, out
 			}
 			if finish != nil {
 				usage = MiningRPCUsage{Credits: cr, HeliusCredits: helius, Attempts: attempts}
+				// Optional diagnostics from newer signers never alter quota accounting.
+				h, hErr := strconv.ParseInt(resp.Header.Get("X-Fased-RPC-Helius-Attempts"), 10, 64)
+				retries, rErr := strconv.ParseInt(resp.Header.Get("X-Fased-RPC-Retries"), 10, 64)
+				if hErr == nil && rErr == nil && h >= 0 && h <= attempts && h <= helius && attempts-h <= cr-helius && retries >= 0 && retries < attempts {
+					usage.HeliusAttempts, usage.Retries, usage.BreakdownKnown = h, retries, true
+				}
 			} else if fn != nil {
 				if helius > 0 {
 					fn("https://helius-rpc.com", path, helius)
@@ -418,20 +424,6 @@ func (c *SocketClient) ImportSolanaKeypairFile(ctx context.Context, absPath, nam
 	var out WalletPublic
 	err := c.do(ctx, http.MethodPost, "/v1/owner/import-raw", map[string]string{
 		"filePath": absPath, "name": name, "role": role, "primaryRpcUrl": primaryRPCURL,
-	}, &out)
-	return out, err
-}
-
-func (c *SocketClient) ExportRawKeypairFile(ctx context.Context, walletID, absOutPath string, ack bool) error {
-	return c.do(ctx, http.MethodPost, "/v1/owner/export-raw", map[string]any{
-		"walletId": walletID, "outputPath": absOutPath, "acknowledgeCustodyReduction": ack,
-	}, nil)
-}
-
-func (c *SocketClient) ExportRawKeyMaterial(ctx context.Context, walletID string, ack bool) (RawKeyExport, error) {
-	var out RawKeyExport
-	err := c.do(ctx, http.MethodPost, "/v1/owner/export-raw-key", map[string]any{
-		"walletId": walletID, "acknowledgeCustodyReduction": ack,
 	}, &out)
 	return out, err
 }
@@ -836,14 +828,6 @@ func (c *SocketClient) SubmitHardwareSignedReview(ctx context.Context, walletID,
 	return out, err
 }
 
-func (c *SocketClient) SignOwnershipProof(ctx context.Context, walletID, tier, nonce, issuer string) (OwnershipProof, error) {
-	var out OwnershipProof
-	err := c.do(ctx, http.MethodPost, "/v1/wallets/"+url.PathEscape(walletID)+"/ownership-proof", map[string]string{
-		"tier": tier, "nonce": nonce, "issuer": issuer,
-	}, &out)
-	return out, err
-}
-
 func (c *SocketClient) ReconcileLedgerEntry(ctx context.Context, walletID, entryID string) (LedgerEntry, error) {
 	var out LedgerEntry
 	err := c.do(ctx, http.MethodPost, "/v1/wallets/"+url.PathEscape(walletID)+"/ledger/"+url.PathEscape(entryID)+"/reconcile", nil, &out)
@@ -1228,14 +1212,6 @@ func (c *SocketClient) SetIdleLockMinutes(ctx context.Context, minutes int, acto
 func (c *SocketClient) SetMainnetLiveEnabled(ctx context.Context, enabled bool, actor string) (SecurityStatus, error) {
 	var out SecurityStatus
 	err := c.do(ctx, http.MethodPut, "/v1/vault/mainnet-live", map[string]any{"enabled": enabled, "actor": actor}, &out)
-	return out, err
-}
-
-func (c *SocketClient) ExportEVMRawPrivateKey(ctx context.Context, walletID string, ack bool) (EVMRawKeyExport, error) {
-	var out EVMRawKeyExport
-	err := c.do(ctx, http.MethodPost, "/v1/owner/evm-export-raw-key", map[string]any{
-		"walletId": walletID, "acknowledgeCustodyReduction": ack,
-	}, &out)
 	return out, err
 }
 

@@ -196,7 +196,7 @@ func TestGoalMiningStrategiesAndIdempotentSlotGuard(t *testing.T) {
 	}
 
 	// A task must not trigger reconciliation for unrelated wallets.
-	yOut, err := s.runTaskDomain(ctx, tasks.Task{
+	yOut, err := s.workflows().Run(ctx, tasks.Task{
 		ID:          "tsk-yield-1",
 		GoalDomain:  tasks.GoalMining,
 		Attachments: tasks.TaskAttachments{StrategyID: "yield-sweep"},
@@ -214,11 +214,11 @@ func TestGoalMiningStrategiesAndIdempotentSlotGuard(t *testing.T) {
 		Attachments:      tasks.TaskAttachments{StrategyID: "det-band"},
 		ExecutionBinding: tasks.ExecutionBinding{Cluster: "devnet", WalletHandle: "@wallet:" + w.ID},
 	}
-	d1, err := s.runTaskDomain(ctx, detTask, tasks.RunInput{TriggerSource: "event:mining.round.opened"})
+	d1, err := s.workflows().Run(ctx, detTask, tasks.RunInput{TriggerSource: "event:mining.round.opened"})
 	if err != nil || d1.ActionTaken != "mining_auto_commit" {
 		t.Fatalf("det-band first commit failed: out=%+v err=%v", d1, err)
 	}
-	d2, err := s.runTaskDomain(ctx, detTask, tasks.RunInput{TriggerSource: "event:mining.round.opened"})
+	d2, err := s.workflows().Run(ctx, detTask, tasks.RunInput{TriggerSource: "event:mining.round.opened"})
 	if err != nil || d2.ActionTaken != "mining_slot_already_committed" {
 		t.Fatalf("expected idempotent slot guard on duplicate run, got out=%+v err=%v", d2, err)
 	}
@@ -228,7 +228,18 @@ func TestGoalMiningStrategiesAndIdempotentSlotGuard(t *testing.T) {
 	duplicate.ID = "second-task"
 	duplicate.Attachments = tasks.TaskAttachments{StrategyID: "wide", MiningMode: "fixed", MiningWeights: []uint16{2000, 2000, 2000, 2000, 2000}}
 	duplicate.Constraints.MaxSpendLamports = 60000000
-	if _, err := s.runTaskDomain(ctx, duplicate, tasks.RunInput{TriggerSource: "schedule"}); err == nil || !strings.Contains(err.Error(), "already has") {
+	// A rejected submission releases its slot only for a persisted task.
+	// Without this record, the next policy check would be skipped as a duplicate.
+	engine, err := s.tasksEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	duplicate.Name = "Fixed allocation policy check"
+	duplicate, err = engine.Store().CreateTask(ctx, duplicate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.workflows().Run(ctx, duplicate, tasks.RunInput{TriggerSource: "schedule"}); err == nil || !strings.Contains(err.Error(), "already has") {
 		t.Fatalf("second task not held: %v", err)
 	}
 	// 3. contrarian-ev selects the +EV bucket (>= 1.15x) from fixture crowd skew.
@@ -240,7 +251,7 @@ func TestGoalMiningStrategiesAndIdempotentSlotGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cOut, err := s.runTaskDomain(ctx, tasks.Task{
+	cOut, err := s.workflows().Run(ctx, tasks.Task{
 		ID:               "tsk-ev-1",
 		GoalDomain:       tasks.GoalMining,
 		ApprovalPolicy:   tasks.ApprovalAuto,
@@ -260,11 +271,11 @@ func TestGoalMiningStrategiesAndIdempotentSlotGuard(t *testing.T) {
 	}
 	duplicate.ExecutionBinding.WalletHandle = third.Handle
 	duplicate.Attachments.MiningWeights = []uint16{0, 2000, 6000, 2000, 0}
-	if _, err := s.runTaskDomain(ctx, duplicate, tasks.RunInput{TriggerSource: "schedule"}); err == nil || !strings.Contains(err.Error(), "custom") {
-		t.Fatalf("edited Wide bypassed policy: %v", err)
+	if result, err := s.workflows().Run(ctx, duplicate, tasks.RunInput{TriggerSource: "schedule"}); err == nil || !strings.Contains(err.Error(), "custom") {
+		t.Fatalf("expected custom allocation rejection, got action=%q err=%v", result.ActionTaken, err)
 	}
 	duplicate.Attachments.MiningWeights = []uint16{2000, 2000, 2000, 2000, 2000}
-	out, err := s.runTaskDomain(ctx, duplicate, tasks.RunInput{TriggerSource: "schedule"})
+	out, err := s.workflows().Run(ctx, duplicate, tasks.RunInput{TriggerSource: "schedule"})
 	if err != nil || out.ActionTaken != "mining_auto_commit" {
 		t.Fatalf("fixed task retry: %v %s", err, out.ActionTaken)
 	}

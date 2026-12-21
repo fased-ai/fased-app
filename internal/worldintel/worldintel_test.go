@@ -76,17 +76,6 @@ func TestAllConnectorsAndParsers(t *testing.T) {
 		t.Fatalf("unexpected Polymarket parse result: %+v err=%v", polyMkts, err)
 	}
 
-	kalshiRaw := []byte(`{"markets":[{"ticker":"KXFED-CUT","title":"Will Fed cut rates 25bps in Washington?","yes_bid":49,"yes_ask":51,"volume_24h":90000,"liquidity":20000}]}`)
-	kalshiMkts, err := ParseKalshiJSON(kalshiRaw, now)
-	if err != nil || len(kalshiMkts) != 1 || kalshiMkts[0].YesProb != 0.5 || kalshiMkts[0].Venue != VenueKalshi {
-		t.Fatalf("unexpected Kalshi parse result: %+v err=%v", kalshiMkts, err)
-	}
-
-	arbs := FindPredictionArbitrage(append(polyMkts, kalshiMkts...))
-	if len(arbs) != 1 || arbs[0].SpreadPct != 14 {
-		t.Fatalf("expected 14%% arbitrage spread, got %+v", arbs)
-	}
-
 	rssRaw := []byte(`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Fed</title><item><title>Federal Reserve updates Bitcoin and Treasury collateral note</title><link>https://www.federalreserve.gov/press/2026.htm?src=rss</link><pubDate>Tue, 24 Nov 2026 01:00:00 GMT</pubDate></item></channel></rss>`)
 	rssEvents, err := ParseRSSOrAtom(rssRaw, DefaultSources()[4], now)
 	if err != nil || len(rssEvents) != 1 || len(rssEvents[0].Tickers) == 0 {
@@ -216,11 +205,6 @@ func TestServiceFixtureModeAndMockSyncAndBus(t *testing.T) {
 		t.Fatal("timed out waiting for filtered WorldIntel bus event")
 	}
 
-	// Verify Kalshi 1-cent probability parsing, sidecar ms scaling, InferLocation word boundaries, and sync_complete event.
-	kalshiOneCent, err := ParseKalshiJSON([]byte(`{"markets":[{"ticker":"KX-1C","title":"Tail risk","yes_bid":1,"yes_ask":1,"last_price":1}]}`), 1760000000)
-	if err != nil || len(kalshiOneCent) != 1 || kalshiOneCent[0].YesProb != 0.01 {
-		t.Fatalf("expected Kalshi 1c -> 0.01 prob, got %+v err=%v", kalshiOneCent, err)
-	}
 	customSrcMs := SourceConfig{ID: "custom-json-ms", Name: "Custom JSON Feed", Kind: KindSidecar, Category: CategoryMacro, Region: RegionGlobal}
 	sidecarMs, err := ParseCustomJSONFeed([]byte(`{"events":[{"id":"ms1","title":"Indiana factory update and aspirant policy","publishedAt":1759990000000}]}`), customSrcMs, 1760000000)
 	if err != nil || len(sidecarMs) != 1 || sidecarMs[0].PublishedAt != 1759990000 {
@@ -252,7 +236,7 @@ func TestServiceFixtureModeAndMockSyncAndBus(t *testing.T) {
 	}
 }
 
-func TestWorldBankConflictAndSECForm4ParsersAndFreshnessSLO(t *testing.T) {
+func TestWorldBankConflictParsersAndFreshnessSLO(t *testing.T) {
 	t.Parallel()
 	now := int64(1760000000)
 
@@ -285,13 +269,6 @@ func TestWorldBankConflictAndSECForm4ParsersAndFreshnessSLO(t *testing.T) {
 		t.Fatalf("ParseConflictJSON(ACLED) failed: %+v err=%v", acledEvents, err)
 	}
 
-	form4Raw := []byte(`<?xml version="1.0"?><ownershipDocument><issuer><issuerName>Coinbase Global</issuerName><issuerTradingSymbol>COIN</issuerTradingSymbol></issuer><reportingOwner><reportingOwnerId><rptOwnerName>Armstrong Brian</rptOwnerName></reportingOwnerId></reportingOwner><nonDerivativeTable><nonDerivativeTransaction><transactionDate><value>2026-11-20</value></transactionDate><transactionCoding><transactionCode>S</transactionCode></transactionCoding><transactionAmounts><transactionShares><value>2500</value></transactionShares><transactionPricePerShare><value>310</value></transactionPricePerShare></transactionAmounts></nonDerivativeTransaction></nonDerivativeTable></ownershipDocument>`)
-	f4Src := findDefault("sec-form4-insiders")
-	f4Events, err := ParseSECForm4Feed(form4Raw, f4Src, now)
-	if err != nil || len(f4Events) != 1 || len(f4Events[0].Tickers) == 0 || f4Events[0].Tickers[0] != "COIN" {
-		t.Fatalf("ParseSECForm4Feed failed: %+v err=%v", f4Events, err)
-	}
-
 	cur := time.Unix(now, 0)
 	svc, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true, Now: func() time.Time { return cur }})
 	if err != nil {
@@ -312,17 +289,17 @@ func TestWorldBankConflictAndSECForm4ParsersAndFreshnessSLO(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListSources: %v", err)
 	}
-	var gotFresh, gotDisabled bool
+	var gotFresh bool
 	for _, item := range list1 {
 		if item.ID == "worldbank-gdp" && item.FreshnessStatus == "fresh" {
 			gotFresh = true
 		}
 		if item.ID == "sec-form4-insiders" && item.FreshnessStatus == "disabled" {
-			gotDisabled = true
+			t.Fatal("retired source returned")
 		}
 	}
-	if !gotFresh || !gotDisabled {
-		t.Fatalf("expected fresh worldbank-gdp and disabled sec-form4-insiders, got %+v", list1)
+	if !gotFresh {
+		t.Fatalf("expected fresh worldbank-gdp, got %+v", list1)
 	}
 	cur = cur.Add(2 * time.Hour)
 	list2, _ := svc.ListSources(context.Background())
@@ -363,16 +340,7 @@ func TestWave11BExpandedTickersCashtagsConflictUrgencyAndPredictionDeltas(t *tes
 		t.Fatalf("expected pre-computed conflict urgency >= 0.90 to be preserved, got %v", scored.Urgency)
 	}
 
-	// 3. Kalshi previous_price computes immediate Change24h AND SQLite baseline_prob tracks multi-poll deltas.
-	kalshiRaw := []byte(`{"markets":[{"ticker":"FED-2026","title":"Will Fed cut rates?","yes_bid":62,"yes_ask":66,"previous_price":58,"volume_24h":50000},{"ticker":"BTC-150K","title":"Bitcoin above 150k?","last_price":40,"volume_24h":90000}]}`)
-	parsed, err := ParseKalshiJSON(kalshiRaw, 1700000000)
-	if err != nil || len(parsed) != 2 {
-		t.Fatalf("ParseKalshiJSON: len=%d err=%v", len(parsed), err)
-	}
-	if parsed[0].Change24h <= 0.05 || parsed[0].Change24h >= 0.07 {
-		t.Fatalf("expected Kalshi previous_price delta ~0.06, got %v", parsed[0].Change24h)
-	}
-
+	parsed := []PredictionMarket{{ID: "btc", Slug: "BTC-150K", Venue: VenuePolymarket, Question: "Will Bitcoin reach 150K?", YesProb: 0.40, NoProb: 0.60, UpdatedAt: 1700000000}}
 	st, err := openStore(t.TempDir())
 	if err != nil {
 		t.Fatalf("openStore: %v", err)
@@ -382,7 +350,7 @@ func TestWave11BExpandedTickersCashtagsConflictUrgencyAndPredictionDeltas(t *tes
 		t.Fatalf("upsertPredictions(1): %v", err)
 	}
 	// Second poll 1h later: BTC-150K rises from 0.40 -> 0.48 with no upstream change_24h.
-	poll2 := []PredictionMarket{parsed[1]}
+	poll2 := []PredictionMarket{parsed[0]}
 	poll2[0].YesProb = 0.48
 	poll2[0].NoProb = 0.52
 	poll2[0].Change24h = 0
@@ -390,7 +358,7 @@ func TestWave11BExpandedTickersCashtagsConflictUrgencyAndPredictionDeltas(t *tes
 	if err := st.upsertPredictions(context.Background(), poll2); err != nil {
 		t.Fatalf("upsertPredictions(2): %v", err)
 	}
-	listed, err := st.listPredictions(context.Background(), PredictionFilter{Venue: VenueKalshi, Limit: 10})
+	listed, err := st.listPredictions(context.Background(), PredictionFilter{Venue: VenuePolymarket, Limit: 10})
 	if err != nil {
 		t.Fatalf("listPredictions: %v", err)
 	}
@@ -405,107 +373,8 @@ func TestWave11BExpandedTickersCashtagsConflictUrgencyAndPredictionDeltas(t *tes
 	}
 }
 
-func TestFasedCuratedNewsOptInParser(t *testing.T) {
-	found := false
-	for _, s := range DefaultSources() {
-		if s.ID == "fased-curated-news" {
-			found = true
-			if s.Enabled {
-				t.Fatal("fased-curated-news must default to disabled (opt-in)")
-			}
-			if s.Kind != KindFasedCloudNews {
-				t.Fatalf("unexpected kind %q", s.Kind)
-			}
-		}
-	}
-	if !found {
-		t.Fatal("missing built-in fased-curated-news source")
-	}
-	raw := []byte(`{"service":"fased-curated-news","count":1,"items":[{"id":"fed_123","source":"Federal Reserve","category":"central_bank","title":"FOMC holds benchmark rate steady","url":"https://www.federalreserve.gov/newsevents/pressreleases/monetary2026.htm","tickers":["FED","BTC"],"urgency":0.92,"sentiment":"neutral","publishedAt":1760000000}]}`)
-	events, err := ParseFasedCloudNewsJSON(raw, SourceConfig{ID: "fased-curated-news", Name: "Fased Curated News", Region: RegionGlobal}, 1760000100)
-	if err != nil || len(events) != 1 {
-		t.Fatalf("ParseFasedCloudNewsJSON: len=%d err=%v", len(events), err)
-	}
-	if events[0].Category != CategoryPolicy || !events[0].Untrusted || events[0].Urgency < 0.9 {
-		t.Fatalf("unexpected parsed event: %+v", events[0])
-	}
-}
-
-func TestParseKalshiV2EventsDollarsAndMVEFilter(t *testing.T) {
-	raw := []byte(`{
-		"events": [
-			{
-				"event_ticker": "KXFED-27JAN",
-				"title": "Fed January 2027 rate decision",
-				"category": "Economics",
-				"markets": [
-					{
-						"ticker": "KXFED-27JAN-HOLD",
-						"title": "Will the Fed hold rates unchanged in Jan 2027?",
-						"yes_bid_dollars": "0.3100",
-						"yes_ask_dollars": "0.3300",
-						"previous_price_dollars": "0.3000",
-						"volume_24h_fp": "185400.50",
-						"open_interest_fp": "512000.00",
-						"close_time": "2027-01-28T04:59:00Z"
-					},
-					{
-						"ticker": "KXMVECROSSCATEGORY-SKIP",
-						"title": "Zero-vol sports parlay",
-						"mve_collection_ticker": "KXMVECROSSCATEGORY-R",
-						"yes_bid_dollars": "0.1000",
-						"yes_ask_dollars": "0.9000",
-						"volume_24h_fp": "0.00"
-					}
-				]
-			}
-		]
-	}`)
-	mkts, err := ParseKalshiJSON(raw, 1796900000)
-	if err != nil {
-		t.Fatalf("ParseKalshiJSON v2 events: %v", err)
-	}
-	if len(mkts) != 1 {
-		t.Fatalf("expected 1 non-MVE Kalshi market, got %d: %+v", len(mkts), mkts)
-	}
-	m := mkts[0]
-	if m.Venue != VenueKalshi || m.YesProb != 0.32 || m.Volume24h != 185400.5 || m.Liquidity != 512000 || m.Change24h != 0.02 {
-		t.Fatalf("unexpected Kalshi v2 parsed market: %+v", m)
-	}
-}
-
-func TestParseSEC8KISO88591AndBISRDF10(t *testing.T) {
+func TestParseBISRDF10(t *testing.T) {
 	now := int64(1797015000)
-
-	secRaw := []byte("<?xml version=\"1.0\" encoding=\"ISO-8859-1\" ?>\n" +
-		"<feed xmlns=\"http://www.w3.org/2005/Atom\">\n" +
-		"<title>Latest Filings</title>\n" +
-		"<entry>\n" +
-		"<title>8-K - ACME CORP (0001234567) (Filer)</title>\n" +
-		"<link rel=\"alternate\" type=\"text/html\" href=\"https://www.sec.gov/Archives/edgar/data/1234567/index.htm\"/>\n" +
-		"<summary type=\"html\">&lt;b&gt;Filed:&lt;/b&gt; 2026-12-11 Item 2.02 Results of Operations (ACME) caf\xe9</summary>\n" +
-		"<updated>2026-12-11T13:20:00-05:00</updated>\n" +
-		"<category scheme=\"https://www.sec.gov/\" label=\"form type\" term=\"8-K\"/>\n" +
-		"<id>urn:tag:sec.gov,2008:accession-number=0001234567-26-000001</id>\n" +
-		"</entry>\n" +
-		"</feed>")
-	secSrc := SourceConfig{
-		ID:       "sec-8k-filings",
-		Name:     "SEC EDGAR Form 8-K",
-		Endpoint: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=8-K&count=40&output=atom",
-		Category: CategoryEquities,
-		Region:   RegionNA,
-	}
-	secEvents, err := ParseSEC8KFeed(secRaw, secSrc, now)
-	if err != nil {
-		t.Fatalf("ParseSEC8KFeed ISO-8859-1 failed: %v", err)
-	}
-	if len(secEvents) != 1 {
-		t.Fatalf("expected 1 SEC 8-K event, got %d", len(secEvents))
-	}
-	if secEvents[0].Catalyst != CatalystEarnings || secEvents[0].Urgency < 0.80 {
-		t.Fatalf("unexpected SEC 8-K catalyst/urgency: %+v", secEvents[0])
-	}
 
 	bisRaw := []byte(`<?xml version="1.0" encoding="utf-8"?>
 <rdf:RDF xmlns="http://purl.org/rss/1.0/" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/">
@@ -612,5 +481,42 @@ func TestSelfHealingAdaptiveBackoffAndRetrySource(t *testing.T) {
 	}
 	if recovered.HealthState != "healthy" || recovered.ConsecutiveFailures != 0 || recovered.LastError != "" || recovered.NextRetryAt != 0 {
 		t.Fatalf("expected healthy recovery after RetrySource, got %+v", recovered)
+	}
+}
+
+func TestStoryPageEvidenceAndRecovery(t *testing.T) {
+	ctx := t.Context()
+	cfg := Config{DataDir: t.TempDir(), FixtureMode: true, Now: time.Now}
+	svc, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	if _, err := svc.ListStories(ctx, StoryFilter{}); err != nil {
+		t.Fatal(err)
+	}
+	story := CanonicalStory{StoryID: "known", Title: "Unique evidence forecast", LastSeenMs: time.Now().UnixMilli()}
+	svc.ring.seed([]CanonicalStory{story})
+	if err := svc.SaveAnalysis(ctx, NewsAnalysis{StoryID: story.StoryID}); err != nil {
+		t.Fatal(err)
+	}
+	f := StoryFilter{Query: "Unique evidence forecast"}
+	page, err := svc.StoryPage(ctx, f)
+	if err != nil || page.Count != 1 || page.Analyses[story.StoryID].StoryID != story.StoryID {
+		t.Fatal(page.Count, err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := svc.StoryPage(cancelled, f); err == nil {
+		t.Error("cancelled analysis looked successful")
+	}
+	if _, err := svc.StreamSnapshot(cancelled, StreamFilter{}); err == nil {
+		t.Error("cancelled snapshot looked successful")
+	}
+	if _, err := svc.Headlines(cancelled, "", 5); err == nil {
+		t.Error("cancelled source lookup looked successful")
+	}
+	if page, err := svc.StoryPage(ctx, f); err != nil || page.Count != 1 {
+		t.Fatal("retry", err)
 	}
 }

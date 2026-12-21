@@ -674,6 +674,31 @@ export function CoreGate({ children }: { children: ReactNode }) {
                 <Upload size={14} aria-hidden="true" />
                 <span>{uiText("Restore from backup")}</span>
               </button>
+              {needsLocalPasswordOnboarding && (
+                <details className="field-note">
+                  <summary>{uiText("First session checklist")}</summary>
+                  <ol>
+                    <li>
+                      {uiText("Set a password or skip this step to explore.")}
+                    </li>
+                    <li>
+                      {uiText(
+                        "Choose Paper in Portfolio to practice with simulated funds.",
+                      )}
+                    </li>
+                    <li>
+                      {uiText(
+                        "Open Data & APIs to enable market feeds when you need charts.",
+                      )}
+                    </li>
+                    <li>
+                      {uiText(
+                        "Add a wallet only when you’re ready. Paper works without one.",
+                      )}
+                    </li>
+                  </ol>
+                </details>
+              )}
             </div>
           </form>
         ) : passkeyPrompt ? (

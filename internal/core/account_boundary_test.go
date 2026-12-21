@@ -1,0 +1,253 @@
+package core
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+
+	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/predictions"
+	"github.com/fased-ai/fased-app/internal/tasks"
+	"github.com/fased-ai/fased-app/internal/trade"
+	"github.com/fased-ai/fased-app/internal/tradeexec"
+	walletsvc "github.com/fased-ai/fased-app/internal/wallets"
+)
+
+func TestAccountBoundaryDiscoveryOnly(t *testing.T) {
+	s := fixtureStore(t)
+	const origin = "http://127.0.0.1:7331"
+	h, err := NewHTTPHandler(s, origin, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := claimFixture(t, s)
+	if err = os.WriteFile(s.dataPluginsPath(), []byte(`{"version":1,"plugins":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		r := stage4Req(h, "GET", origin, "/api/v1/trade/accounts", "", token, "", "")
+		var out struct {
+			Accounts []TradeAccountOption
+			Count    int
+		}
+		if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &out) != nil || out.Count != 1 || len(out.Accounts) != 1 || out.Accounts[0].ID != "paper" {
+			t.Fatalf("paper discovery: %d", r.Code)
+		}
+	}
+	if s.tradeSvc != nil {
+		t.Error("discovery started trading engine")
+	}
+	if s.custodySvc != nil {
+		t.Error("created custody service on empty profile")
+	}
+	if _, err := os.Stat(filepath.Join(s.dir, "signer-vault", "custody.sqlite")); !os.IsNotExist(err) {
+		t.Error("discovery created custody database")
+	}
+	if b, err := os.ReadFile(s.dataPluginsPath()); err != nil || string(b) != `{"version":1,"plugins":[]}` {
+		t.Error("account read rewrote provider settings")
+	}
+}
+
+func TestExecutionBoundaryPolymarketApprovalNetwork(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	cs, err := s.custodyBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := cs.CreateNativeEVMWallet(ctx, custody.EVMCreateWalletRequest{Name: "Prediction", Role: custody.EVMRoleTrading})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, _, err := s.ApprovePolymarketContracts(ctx, w.ID, "amoy", nil, 0, true)
+	if err != nil || len(res.Results) != 6 || res.Results[0].Contract != predictions.AmoyUSDC || res.Results[0].Spender != predictions.AmoyCTFExchange || res.Submitted != 0 {
+		t.Errorf("invalid Amoy approval preview: %+v %v", res, err)
+	}
+}
+
+func TestExecutionBoundaryPolymarketStopAfterReview(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	cs, err := s.custodyBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := cs.CreateNativeEVMWallet(ctx, custody.EVMCreateWalletRequest{Name: "Prediction", Role: custody.EVMRoleTrading})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, execute, err := s.prepareDerivePolymarketL2Credentials(ctx, w.ID, "polygon")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.syncGlobalKill(ctx, true, "stop", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = execute(ctx); !errors.Is(err, tradeexec.ErrGlobalKillSwitchActive) {
+		t.Fatalf("expected stop before credential signing, got %v", err)
+	}
+}
+
+func TestAccountBoundaryPolymarketRechecksIdentity(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	cs, err := s.custodyBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := cs.CreateNativeEVMWallet(ctx, custody.EVMCreateWalletRequest{Name: "Prediction", Role: custody.EVMRoleTrading})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := predictions.OrderRequest{MarketID: "poly_btc_150k", Slug: "bitcoin-above-150k", Outcome: "YES", Side: "buy", NotionalUSD: 75, LimitPrice: 0.45, ExecutionMode: "live", WalletID: w.ID, Network: "polygon"}
+	_, _, submit, err := s.predictionExecution().PrepareLive(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.funds.SavePolymarketWalletConfig(walletsvc.PolymarketWalletConfig{WalletID: w.ID, SignatureType: 1, FunderAddress: "0x2222222222222222222222222222222222222222"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = submit(ctx); err == nil {
+		t.Fatal("dispatched after funding identity changed")
+	}
+}
+
+func TestAccountBoundaryConcurrentReadAndClose(t *testing.T) {
+	s := fixtureStore(t)
+	eligibilityFeed(t, s, true)
+	eligibilityVenue(t, s, true)
+	accounts := s.tradeAccounts()
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			opts := accounts.List(t.Context())
+			if len(opts) != 2 || opts[1].ID != "venue:hl-main" {
+				t.Error("inconsistent account read")
+			}
+		})
+	}
+	wg.Wait()
+	cs, err := s.custodyBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = cs.SetGlobalFreeze(t.Context(), true, "test", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if len(accounts.List(t.Context())) != 1 {
+		t.Error("global signer freeze not reflected")
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if len(accounts.List(t.Context())) != 1 || s.custodySvc != nil || s.tradeSvc != nil {
+		t.Error("closed store reopened services")
+	}
+}
+
+// All callers review the same account, with automation grants explicitly
+// enabled. A provider's data feed by itself never confers trading rights.
+func TestAccountBoundaryCallerParity(t *testing.T) {
+	for _, tc := range []string{"read-only", "eligible", "disabled", "wrong-network"} {
+		t.Run(tc, func(t *testing.T) {
+			s := fixtureStore(t)
+			ctx := t.Context()
+			const origin = "http://127.0.0.1:7331"
+			h, err := NewHTTPHandler(s, origin, "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			token := claimFixture(t, s)
+			eligibilityFeed(t, s, tc != "disabled")
+			eligibilityVenue(t, s, tc != "read-only")
+			enableFixtureAgent(t, s)
+			if tc == "wrong-network" {
+
+				records, e := s.readVenueFixture()
+				if e == nil && len(records) == 1 {
+					records[0].Network = "mainnet"
+					e = s.writeVenueFixture(records)
+				}
+
+				if e != nil || len(records) != 1 {
+					t.Fatalf("network fixture: %v", e)
+				}
+			}
+			want := tc == "eligible"
+			r := stage4Req(h, "GET", origin, "/api/v1/trade/accounts", "", token, "", "")
+			var out struct{ Accounts []TradeAccountOption }
+			if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &out) != nil || len(out.Accounts) == 0 || len(out.Accounts) > 2 || out.Accounts[0].ID != "paper" || (len(out.Accounts) == 2 && out.Accounts[1].ID == "venue:hl-main") != want {
+				t.Fatalf("HTTP discovery %d %+v", r.Code, out.Accounts)
+			}
+			tool, ok := lookupAgentV2Tool("draft_live_trade_order")
+			if !ok {
+				t.Fatal("missing CLI/MCP tool")
+			}
+			_, err = tool.preview(ctx, s, "", json.RawMessage(`{"venue":"hyperliquid","accountId":"venue:hl-main","symbol":"BTC","side":"buy","quantity":0.01,"entryPrice":65000}`))
+			if (err == nil) != want {
+				t.Errorf("CLI/MCP tool review: %v", err)
+			}
+			req := trade.OrderRequest{Mode: trade.ModeBot, ExecutionMode: trade.ExecutionModeLive, Venue: "hyperliquid", AccountID: "venue:hl-main", Symbol: "BTC", Side: "buy", Strategy: trade.StrategyLimit, Quantity: 0.01, EntryPrice: 65000}
+			eng, e := s.tasksEngine()
+			if e != nil {
+				t.Fatal(e)
+			}
+			task, e := eng.CreateTask(ctx, tasks.Task{Name: "Review", GoalDomain: tasks.GoalTrading, Status: tasks.StatusActive, ApprovalPolicy: tasks.ApprovalManual, ExecutionBinding: tasks.ExecutionBinding{Venue: req.Venue, AccountID: req.AccountID}})
+			if e != nil {
+				t.Fatal(e)
+			}
+			_, err = s.workflows().QueueOrder(ctx, task, "run", "node", req)
+			if (err == nil) != want {
+				t.Errorf("task review: %v", err)
+			}
+			if s.loadedTradeService() != nil {
+				t.Error("discovery or review started execution")
+			}
+		})
+	}
+}
+
+func enableFixtureAgent(t *testing.T, s *Store) {
+	t.Helper()
+	records, err := s.readVenueFixture()
+	if err != nil || len(records) != 1 {
+		t.Fatalf("expected one fixture account: %v", err)
+	}
+	records[0].Policy.AllowAgents = true
+	if err := s.writeVenueFixture(records); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func approveFixtureAPIWallet(t *testing.T, s *Store, id string) {
+	t.Helper()
+	records, err := s.readVenueFixture()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range records {
+		if records[i].ID != id {
+			continue
+		}
+		fixtureVenuePermission(t, s, records[i].Venue, true)
+		switch records[i].Venue {
+		case "hyperliquid":
+			records[i].AgentApproved = true
+		case "lighter":
+			records[i].LighterKeyRegistered = true
+		default:
+			t.Fatal("unsupported API wallet fixture")
+		}
+		if err := s.writeVenueFixture(records); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	t.Fatal("missing API wallet fixture")
+}

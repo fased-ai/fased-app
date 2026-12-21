@@ -142,7 +142,7 @@ func TestHyperliquidCatalogPerpsAndSpotParsing(t *testing.T) {
 		t.Fatalf("catalog fields mismatch: %+v", items)
 	}
 
-	if gotCoin := svc.resolveHyperliquidCoin(t.Context(), "kpepe"); gotCoin != "kPEPE" {
+	if gotCoin := svc.resolveHyperliquidCoinForVenue(t.Context(), VenueHyperliquid, "kpepe"); gotCoin != "kPEPE" {
 		t.Fatalf("expected kpepe -> kPEPE, got %q", gotCoin)
 	}
 	if _, err := svc.GetCandles(t.Context(), VenueHyperliquid, "HYPE/USDC", "1h", TransformOptions{Style: StyleStandard}, 10); err != nil {

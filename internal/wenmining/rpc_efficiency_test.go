@@ -445,6 +445,8 @@ func TestReadGlobalSnapshotPrefetchesExtraShardsSingleBatch(t *testing.T) {
 	liveBytes := buildTestRoundFrame(ledgerID, 5, epoch+4*600, 0, 0, 0, 0, 0, 0, 0)
 	liveBytes[12+bodyLen-29] = 2
 	liveLeg := buildShard(1, liveAddr, 5)
+	recentAddr, _ := onchain.WENMiningRoundPDA(progID, ledgerID, 4)
+	var checkedRecent atomic.Bool
 
 	var multiCalls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -474,6 +476,8 @@ func TestReadGlobalSnapshotPrefetchesExtraShardsSingleBatch(t *testing.T) {
 					acct = buildTestStakingFrame(ledgerID)
 				case trAddr:
 					acct = buildTestTreasuryFrame(ledgerID, 55_000, 12_500_000_000)
+				case recentAddr:
+					checkedRecent.Store(true)
 				case liveAddr:
 					acct = liveBytes
 				case liveShard:
@@ -556,6 +560,20 @@ VALUES ('devnet', ?, ?, ?, 3, ?, ?, '{}', ?)`, progID, ledgerID, sl, epoch, epoc
 	curNow.Add(60)
 	snap2 := eng.readGlobalSnapshot(ctx, "devnet", "", bind)
 	checkLive(snap2)
+	if !checkedRecent.Load() {
+		t.Fatal("recent discovery still requires a separate read per wallet")
+	}
+	now := curNow.Load()
+	if !snap2.skipEmptyProbe(2, now, 555) || snap2.skipEmptyProbe(1, now, 555) || snap2.skipEmptyProbe(2, now+30, 555) || snap2.skipEmptyProbe(2, now, 556) || snap1.skipEmptyProbe(2, now, 0) {
+		t.Fatal("empty round hint must be current and exclude present, cold or stale accounts")
+	}
+	for _, source := range []string{"cached", "mainnet-rpc"} {
+		stale := snap2
+		stale.Source = source
+		if stale.skipEmptyProbe(2, now, 0) {
+			t.Fatal("accepted stale or foreign evidence")
+		}
+	}
 	if len(snap2.Shards) != 2 {
 		t.Fatalf("expected 2 shards on second read, got %d", len(snap2.Shards))
 	}
@@ -815,6 +833,15 @@ func TestReadGlobalOnlySnapshotSkipsWalletOverlay(t *testing.T) {
 	if walletAddrFetches.Load() == 0 {
 		t.Fatalf("expected explicit readSnapshot(walletID) to read wallet overlay")
 	}
+	before := walletAddrFetches.Load()
+	ov, err := eng.StakingOverview(ctx, "devnet", w.ID)
+	if err != nil || ov.WalletID != w.ID || ov.UserActiveSatAtoms != "0" || ov.UserPendingSatAtoms != "0" || ov.ClaimableBtcAtoms != "0" {
+		t.Fatal("a confirmed absent stake position must return exact zeros")
+	}
+	if walletAddrFetches.Load() != before {
+		t.Fatal("stake position should reuse the existing wallet read")
+	}
+
 }
 
 func TestListRoundItemsReusesLiveRaceRoundAndCachesBootstrapVesting(t *testing.T) {

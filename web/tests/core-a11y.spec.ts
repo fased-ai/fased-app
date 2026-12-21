@@ -15,7 +15,7 @@ test("WCAG 2.1 AA, ARIA landmarks, contrast, and keyboard Escape focus return ho
 }) => {
   test.setTimeout(150000);
   await stop();
-  await start(true, "127.0.0.1:0", "local", false);
+  await start(false, "127.0.0.1:0", "local", false);
 
   const routes = [
     { hash: "#overview", name: "Dashboard" },
@@ -31,6 +31,8 @@ test("WCAG 2.1 AA, ARIA landmarks, contrast, and keyboard Escape focus return ho
   ];
 
   await page.goto(`${url}/#overview`);
+  await page.getByRole("button", { name: "Skip for now", exact: true }).click();
+  await expect(page.locator("#main-content")).toBeVisible();
   for (const theme of ["dark", "light"] as const) {
     await page.evaluate((chosenTheme) => {
       localStorage.setItem(
@@ -192,4 +194,135 @@ test("WCAG 2.1 AA, ARIA landmarks, contrast, and keyboard Escape focus return ho
   await page.keyboard.press("Escape");
   await expect(settingsDialog).toHaveCount(0);
   await expect(trigger).toBeFocused();
+});
+
+test("Step 3.10 aliases preserve layouts and account choice across workspace switches", async ({
+  page,
+}) => {
+  await stop();
+  await start(true, "127.0.0.1:0", "local", false);
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.goto(url + "/#dashboard");
+  const templates = page.getByTestId("overview-templates-btn");
+  await templates.focus();
+  await page.keyboard.press("Enter");
+  await page.getByTestId("overview-template-trader_news").click();
+  const key = "fased.overview.terminal.v1";
+  const selection = "fased.trade.selectedAccount.v1";
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (k) => JSON.parse(localStorage.getItem(k) || "{}").activeTemplateId,
+        key,
+      ),
+    )
+    .toBe("trader_news");
+  const saved = await page.evaluate((k) => localStorage.getItem(k), key);
+  await page.evaluate((k) => localStorage.setItem(k, "paper"), selection);
+  for (const [hash, name] of [
+    ["charts", "Trade"],
+    ["agents/news", "News"],
+    ["agents/tasks", "Tasks"],
+    ["wallets", "Wallets"],
+    ["agents/chat", "Chat"],
+    ["dashboard", "Dashboard"],
+  ]) {
+    await page.goto(url + "/#" + hash);
+    await expect(
+      page.getByRole("heading", { name, level: 1, exact: true }),
+    ).toBeVisible();
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth + 1,
+      ),
+      hash,
+    ).toBe(true);
+  }
+  await expect(page.getByTestId("trade-bridge-pane-news_wire")).toBeVisible();
+  expect(await page.evaluate((k) => localStorage.getItem(k), key)).toBe(saved);
+  expect(await page.evaluate((k) => localStorage.getItem(k), selection)).toBe(
+    "paper",
+  );
+  expect(errors).toEqual([]);
+});
+
+test("Step 3.10 competing windows keep the newest saved layout and flag a pending draft", async ({
+  page,
+  context,
+}) => {
+  await stop();
+  await start(true, "127.0.0.1:0", "local", false);
+  const key = "fased.overview.terminal.v1";
+  const other = await context.newPage();
+  await other.goto(url + "/#overview");
+  await page.goto(url + "/#overview");
+  await page.getByTestId("overview-templates-btn").click();
+  const hold = () =>
+    page.evaluate(
+      (k) =>
+        new Promise<void>((ready) => {
+          void navigator.locks.request(
+            k,
+            () =>
+              new Promise<void>((release) => {
+                window.addEventListener("release-layout", () => release(), {
+                  once: true,
+                });
+                ready();
+              }),
+          );
+        }),
+      key,
+    );
+  await hold();
+  await page.getByTestId("overview-template-trader_news").click();
+  await expect(page.getByTestId("trade-bridge-pane-news_wire")).toBeVisible();
+  await page.getByTestId("overview-templates-btn").click();
+  await page.getByTestId("overview-template-overview").click();
+  await expect(page.getByTestId("trade-bridge-pane-news_wire")).toHaveCount(0);
+  const writes = await page.evaluate(async (k) => {
+    const original = Storage.prototype.setItem;
+    const ids: string[] = [];
+    Storage.prototype.setItem = function (key, value) {
+      if (key === k) ids.push(JSON.parse(value).activeTemplateId);
+      return original.call(this, key, value);
+    };
+    window.dispatchEvent(new Event("release-layout"));
+    await navigator.locks.request(k, () => {});
+    Storage.prototype.setItem = original;
+    return ids;
+  }, key);
+  expect(writes).toEqual(["overview"]);
+  await page.getByTestId("overview-templates-btn").click();
+  await hold();
+  await page.getByTestId("overview-template-trader_news").click();
+  await expect
+    .poll(() =>
+      other.evaluate(
+        async (k) =>
+          (await navigator.locks.query()).pending?.some(
+            (lock) => lock.name === k,
+          ),
+        key,
+      ),
+    )
+    .toBe(true);
+  const newest = await other.evaluate((k) => {
+    const saved = JSON.stringify({
+      activeTemplateId: "overview",
+      revisionMarker: 2,
+      panesByTemplate: {},
+      customTemplates: [],
+    });
+    localStorage.setItem(k, saved);
+    return saved;
+  }, key);
+  await page.evaluate(() => window.dispatchEvent(new Event("release-layout")));
+  await expect(
+    page.getByRole("status").filter({ hasText: "Local edits are unsaved" }),
+  ).toBeVisible();
+  await expect(page.getByTestId("trade-bridge-pane-news_wire")).toBeVisible();
+  expect(await page.evaluate((k) => localStorage.getItem(k), key)).toBe(newest);
+  await other.close();
 });

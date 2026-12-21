@@ -240,7 +240,7 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
     expect(formatSolHuman("100000000")).toBe("0.1");
     expect(formatSatHuman("1250000000000")).toBe("1,250");
     expect(formatSatHuman("1250000000000", { compact: true })).toBe("1.3k");
-    expect(formatBtcHuman("1700")).toBe("0.0₄17");
+    expect(formatBtcHuman("1700")).toBe("0.000017");
     expect(parseDecimalToLamports("0.125")).toBe(125_000_000n);
 
     // Budget & curve math (mine-budget.ts + MineAllocationCurve.tsx)

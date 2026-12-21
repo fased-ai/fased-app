@@ -109,16 +109,7 @@ func TestServiceTriggersControlsCooldownDedupAndWebhook(t *testing.T) {
 		},
 	}
 	preds := worldintel.PredictionList{
-		Arbitrage: []worldintel.PredictionArbitrage{
-			{
-				ID:             "arb-fed",
-				Topic:          "Fed 25bps cut",
-				PolymarketProb: 0.62,
-				KalshiProb:     0.48,
-				SpreadPct:      14.0,
-				Tickers:        []string{"DXY"},
-			},
-		},
+		Markets: []worldintel.PredictionMarket{{ID: "fed", Venue: worldintel.VenuePolymarket, Question: "Fed 25bps cut", YesProb: 0.62, Change24h: 0.14, Tickers: []string{"DXY"}}},
 	}
 
 	svc, err := NewService(Config{
@@ -216,8 +207,8 @@ func TestServiceTriggersControlsCooldownDedupAndWebhook(t *testing.T) {
 			Action:          TriggerAction{Type: ActionAgentPrompt, PromptTemplate: "Assess crude oil contagion.", Severity: SeverityCritical},
 		},
 		{
-			ID:              "pred-arb",
-			Name:            "Fed Odds Divergence",
+			ID:              "pred-shift",
+			Name:            "Fed Odds Shift",
 			Kind:            KindPrediction,
 			CooldownSeconds: 300,
 			Condition:       TriggerCondition{MinSpreadPct: 8.0},
@@ -372,14 +363,13 @@ func TestCVDRealBuySellAndUTCVWAPReset(t *testing.T) {
 	}
 }
 
-func TestFasedScriptTriggerDeskCycleAndPermanentDedup(t *testing.T) {
+func TestFasedScriptTriggerNotificationAndPermanentDedup(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	mu := sync.Mutex{}
 	now := time.Date(2026, 11, 24, 14, 0, 0, 0, time.UTC)
 
 	candles := sampleRisingCandles(40, 50000)
-	var deskCalls []string
 	publishedSec := time.Date(2026, 11, 24, 13, 55, 0, 0, time.UTC).Unix()
 	newsEvents := []worldintel.IntelEvent{
 		{
@@ -412,27 +402,11 @@ func TestFasedScriptTriggerDeskCycleAndPermanentDedup(t *testing.T) {
 		ScriptReader: func(_ context.Context, scriptID string) (string, error) {
 			return "strategy({ long: close > 0, stopLossPct: 2.0 });", nil
 		},
-		OnDeskCycle: func(_ context.Context, _ Trigger, venue, symbol, interval, scriptID, mode string) (string, error) {
-			deskCalls = append(deskCalls, venue+":"+symbol+":"+interval+":"+scriptID+":"+mode)
-			return "Desk cycle cyc-1 (" + mode + "): SHADOW", nil
-		},
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
 	defer svc.Close()
-
-	// ActionDeskCycle strictly rejects live deskMode.
-	if _, err := svc.SaveTrigger(t.Context(), TriggerInput{
-		ID:              "bad-live-desk",
-		Name:            "Reject live",
-		Kind:            KindFasedScript,
-		CooldownSeconds: 30,
-		Condition:       TriggerCondition{ScriptID: "always-long", Symbol: "BTC"},
-		Action:          TriggerAction{Type: ActionDeskCycle, DeskMode: "live"},
-	}); err == nil {
-		t.Fatal("expected deskMode=live rejection")
-	}
 
 	if _, err := svc.SaveTrigger(t.Context(), TriggerInput{
 		ID:              "script-desk",
@@ -440,7 +414,7 @@ func TestFasedScriptTriggerDeskCycleAndPermanentDedup(t *testing.T) {
 		Kind:            KindFasedScript,
 		CooldownSeconds: 15,
 		Condition:       TriggerCondition{ScriptID: "always-long", Venue: "hyperliquid", Symbol: "BTC", Interval: "1h"},
-		Action:          TriggerAction{Type: ActionDeskCycle, DeskMode: "shadow", Severity: SeverityWarn},
+		Action:          TriggerAction{Type: ActionNotify, Severity: SeverityWarn},
 	}); err != nil {
 		t.Fatalf("SaveTrigger script-desk: %v", err)
 	}
@@ -471,9 +445,6 @@ func TestFasedScriptTriggerDeskCycleAndPermanentDedup(t *testing.T) {
 	if err != nil || sweep1.Fired != 3 {
 		t.Fatalf("expected 3 fired on initial sweep, got %+v err=%v", sweep1, err)
 	}
-	if len(deskCalls) != 1 || deskCalls[0] != "hyperliquid:BTC:1h:always-long:shadow" {
-		t.Fatalf("unexpected OnDeskCycle invocation: %v", deskCalls)
-	}
 	var scriptRes *EvalResult
 	for i := range sweep1.Results {
 		if sweep1.Results[i].TriggerID == "script-desk" {
@@ -481,8 +452,8 @@ func TestFasedScriptTriggerDeskCycleAndPermanentDedup(t *testing.T) {
 			break
 		}
 	}
-	if scriptRes == nil || scriptRes.Notification == nil || !strings.Contains(scriptRes.Notification.Body, "Desk cycle cyc-1") {
-		t.Fatalf("expected Desk cycle summary in script-desk notification body, got %+v", scriptRes)
+	if scriptRes == nil || scriptRes.Notification == nil || !scriptRes.Fired {
+		t.Fatalf("expected FasedScript notification, got %+v", scriptRes)
 	}
 
 	// Advance 25s (< 60s minute bucket, > 2x 10s cron cooldown, > 15s script/news cooldown) -> cron STILL duplicates!
@@ -790,5 +761,500 @@ func TestNotificationPreferencesDedupeSourceAndClear(t *testing.T) {
 	}
 	if remaining.Total != 1 || remaining.Notifications[0].Source != SourceTrade {
 		t.Fatalf("expected 1 trade notification remaining, got %+v", remaining)
+	}
+}
+
+func TestStep6OutboundTrust(t *testing.T) {
+	s, err := NewService(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	calls := 0
+	s.SetNotifyHook(func(context.Context, Notification) string { calls++; return "delivered" })
+	s.dispatchOutbound(t.Context(), Notification{Untrusted: true}, true, true)
+	if calls != 0 {
+		t.Error("untrusted feed sent to Telegram")
+	}
+}
+
+func TestStep6RetryAfterRestart(t *testing.T) {
+	ctx := t.Context()
+	attempts, telegram := 0, 0
+	cfg := Config{DataDir: t.TempDir(), HTTPTransport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		attempts++
+		code := 200
+		if attempts == 1 {
+			code = 429
+		}
+		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader("")), Header: http.Header{}}, nil
+	}), OnNotify: func(context.Context, Notification) string { telegram++; return "sent" }}
+	grants := []string{"telegram", "webhook"}
+	cfg.RunNoticeChannels = func(_ context.Context, id string) []string {
+		if id != "run:1" {
+			t.Fatalf("wrong run %q", id)
+		}
+		return grants
+	}
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.SaveWebhookConfig(ctx, WebhookInput{Enabled: true, Endpoint: "https://hooks.example.invalid/fased"}); err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.RecordNotification(ctx, Notification{Source: SourceTasks, Kind: "task", Title: "Run failed", EventKey: "failures", DedupeKey: "task-run:run:1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if !strings.Contains(n.DeliveryStatus, "webhook-rate-limited") {
+		t.Fatalf("missing retry state %s", n.DeliveryStatus)
+	}
+	s, err = NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	a, b := s.GetNotificationPreferences(ctx)
+	if b != nil {
+		t.Fatal(b)
+	}
+	if _, err = s.SetState(ctx, StateActionPause, "paused", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if c := s.allowedChannels(ctx, n, nil); c.Telegram || c.Webhook {
+		t.Error("task delivery allowed while paused")
+	}
+	if _, err = s.SetState(ctx, StateActionResume, "", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	a.DND = true
+	if _, err = s.SaveNotificationPreferences(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.RetryWebhook(ctx, n.ID); err == nil {
+		t.Fatal("bypassed DND")
+	}
+	a.DND = false
+	if _, err = s.SaveNotificationPreferences(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	grants = []string{"telegram"}
+	if _, err = s.RetryWebhook(ctx, n.ID); err == nil || attempts != 1 {
+		t.Fatal("retry ignored revoked webhook grant")
+	}
+	grants = []string{"webhook"}
+	if _, err = s.RetryWebhook(ctx, n.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.RetryWebhook(ctx, n.ID); err == nil {
+		t.Fatal("duplicate delivery")
+	}
+	list, err := s.ListNotifications(ctx, NotificationFilter{})
+	if err != nil || len(list.Notifications) != 1 || attempts != 2 || telegram != 1 || !strings.Contains(list.Notifications[0].DeliveryStatus, "webhook-delivered") {
+		t.Fatalf("webhook attempts=%d telegram=%d status=%v", attempts, telegram, err)
+	}
+}
+
+func TestInboundAlertLifetime(t *testing.T) {
+	now := time.Unix(1900000000, 0)
+	cfg := Config{DataDir: t.TempDir(), Now: func() time.Time { return now }}
+	for _, step := range []int64{0, 300, 301} {
+		now = time.Unix(1900000000+step, 0)
+		s, err := NewService(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ok, err := s.claimInboundAlert(t.Context(), "same")
+		s.Close()
+		if err != nil || ok != (step != 300) {
+			t.Fatalf("age %d allowed=%v err=%v", step, ok, err)
+		}
+	}
+}
+
+func TestStep311LegacyTriageHasOneDispatchName(t *testing.T) {
+	ctx := t.Context()
+	cfg := Config{DataDir: t.TempDir()}
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	in := TriggerInput{ID: "history", Name: "Existing triage", Kind: KindPrice, CooldownSeconds: 60, Condition: TriggerCondition{Venue: "hyperliquid", Symbol: "BTC", Comparator: CompAbove, Threshold: 100}, Action: TriggerAction{Type: ActionAITriage}}
+	if _, err = s.SaveTrigger(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	const raw = `{"type":"jev_triage","severity":"warn","promptTemplate":"review"}`
+	if _, err = s.store.db.ExecContext(ctx, "UPDATE triggers SET action_json=?,enabled=1 WHERE id=?", raw, in.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	list, err := reopened.ListTriggers(ctx)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list: %v %v", list, err)
+	}
+	one, ok, err := reopened.store.getTrigger(ctx, in.ID)
+	if err != nil || !ok {
+		t.Fatalf("get: %v %v", ok, err)
+	}
+	for _, tr := range []Trigger{list[0], one} {
+		if !tr.Enabled || tr.UnsupportedAction || tr.Action.Type != ActionAITriage || tr.Action.PromptTemplate != "review" || tr.Action.Severity != SeverityWarn {
+			t.Errorf("noncanonical saved action: %+v", tr.Action)
+		}
+	}
+	if validActions[ActionJevTriage] {
+		t.Error("legacy spelling remains a dispatch target")
+	}
+	var stored string
+	if err = reopened.store.db.QueryRowContext(ctx, "SELECT action_json FROM triggers WHERE id=?", in.ID).Scan(&stored); err != nil || stored != raw {
+		t.Fatalf("read changed saved action: %q %v", stored, err)
+	}
+}
+
+func TestStep311SavedTriggerQuarantine(t *testing.T) {
+	ctx := t.Context()
+	cfg := Config{DataDir: t.TempDir()}
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	in := TriggerInput{ID: "retired", Name: "Historical alert", Kind: KindPrice, CooldownSeconds: 60, Condition: TriggerCondition{Venue: "hyperliquid", Symbol: "BTC", Comparator: CompAbove, Threshold: 100}, Action: TriggerAction{Type: "desk_cycle"}}
+	if _, err = s.SaveTrigger(ctx, in); err == nil {
+		t.Error("accepted retired action")
+	}
+	in.Action.Type = ActionNotify
+	if _, err = s.SaveTrigger(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	const original = `{"type":"desk_cycle","deskMode":"shadow","scriptId":"old","sendWebhook":true}`
+	if _, err = s.store.db.ExecContext(ctx, "UPDATE triggers SET action_json=?,enabled=1 WHERE id=?", original, in.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	list, err := reopened.ListTriggers(ctx)
+	if err != nil || len(list) != 1 || list[0].Enabled || list[0].Action.Type != "desk_cycle" {
+		t.Errorf("retired record must remain visible and inactive: %+v %v", list, err)
+	}
+	if _, err = reopened.EvaluateTrigger(ctx, in.ID, false, true); err == nil || !strings.Contains(err.Error(), "unsupported action") {
+		t.Errorf("manual dispatch: %v", err)
+	}
+	if sweep, e := reopened.EvaluateNow(ctx); e != nil || len(sweep.Results) != 0 {
+		t.Errorf("background dispatch: %+v %v", sweep, e)
+	}
+	if n, e := reopened.EvaluateTick(ctx, "hyperliquid", "BTC", 200, time.Now()); e != nil || n != 0 {
+		t.Errorf("tick fired %d: %v", n, e)
+	}
+	var raw string
+	var enabled, fired, last int
+	if e := reopened.store.db.QueryRowContext(ctx, "SELECT action_json,enabled,fire_count,last_evaluated_at FROM triggers WHERE id=?", in.ID).Scan(&raw, &enabled, &fired, &last); e != nil || raw != original || enabled != 1 || fired != 0 || last != 0 {
+		t.Errorf("saved trigger mutated: %v %d %d %d %v", raw, enabled, fired, last, e)
+	}
+	in.Action.Type = ActionJevTriage
+	if tr, e := reopened.SaveTrigger(ctx, in); e != nil || tr.Action.Type != ActionAITriage || !tr.Enabled {
+		t.Fatalf("explicit supported replacement: %+v %v", tr, e)
+	}
+}
+
+func TestStep312InboxSnapshot(t *testing.T) {
+	s, err := NewService(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	stop := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		for ctx.Err() == nil {
+			select {
+			case <-stop:
+				done <- nil
+				return
+			default:
+			}
+			if _, err := s.RecoverNotification(ctx, Notification{Source: SourceTasks, Kind: "task", Severity: SeverityInfo, Title: "Recovered", Body: "Ready"}); err != nil {
+				done <- err
+				return
+			}
+			if _, err := s.ClearNotifications(ctx, SourceTasks); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	defer func() {
+		close(stop)
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	for range 100 {
+		page, err := s.ListNotifications(ctx, NotificationFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if page.Total != len(page.Notifications) || page.UnreadCount != page.Total {
+			t.Fatalf("mixed snapshots: rows=%d total=%d unread=%d", len(page.Notifications), page.Total, page.UnreadCount)
+		}
+	}
+}
+
+func TestStep6TriggerChannelGrants(t *testing.T) {
+	ctx := t.Context()
+	var telegram, webhook int
+	s, err := NewService(Config{DataDir: t.TempDir(), OnNotify: func(context.Context, Notification) string { telegram++; return "sent" }, HTTPTransport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		webhook++
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("")), Header: http.Header{}}, nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err = s.SaveWebhookConfig(ctx, WebhookInput{Enabled: true, Endpoint: "https://hooks.example.invalid/fased"}); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := s.SaveTrigger(ctx, TriggerInput{ID: "price", Name: "BTC", Kind: KindPrice, Condition: TriggerCondition{Venue: "hyperliquid", Symbol: "BTC", Comparator: CompAbove, Threshold: 100}, Action: TriggerAction{Type: ActionNotify, SendTelegram: true, SendWebhook: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		tg, wh int
+	}{{"telegram", 1, 0}, {"webhook", 0, 1}, {"dnd", 0, 0}, {"off", 0, 0}, {"muted", 0, 0}, {"disabled", 0, 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			telegram, webhook = 0, 0
+			prefs := DefaultNotificationPreferences()
+			p := prefs.Engines[SourceTrade]
+			p.Channels.Telegram = tc.name != "webhook"
+			p.Channels.Webhook = tc.name != "telegram"
+			p.Events["triggers"] = tc.name != "muted"
+			p.Enabled = tc.name != "disabled"
+			if tc.name == "off" {
+				p.Style = StyleOff
+			}
+			prefs.Engines[SourceTrade] = p
+			prefs.DND = tc.name == "dnd"
+			if _, err := s.SaveNotificationPreferences(ctx, prefs); err != nil {
+				t.Fatal(err)
+			}
+			current, ok, err := s.store.getTrigger(ctx, tr.ID)
+			if err != nil || !ok {
+				t.Fatal("missing rule", err)
+			}
+			r, err := s.finalizeTriggerMatch(ctx, current, conditionEval{matched: true, title: "BTC", body: "above"}, false, true)
+			if err != nil || !r.Fired || r.Notification == nil || r.Notification.ID == "" {
+				t.Fatalf("missing local incident: %+v %v", r, err)
+			}
+			if telegram != tc.tg || webhook != tc.wh {
+				t.Fatalf("telegram=%d webhook=%d", telegram, webhook)
+			}
+		})
+	}
+}
+
+func TestAutomationPinsScript(t *testing.T) {
+	ctx := t.Context()
+	source := "strategy({ long: close > 0 });"
+	cfg := Config{DataDir: t.TempDir(), ScriptReader: func(context.Context, string) (string, error) { return source, nil }, MarketReader: func(context.Context, string, string, string, int) ([]marketdata.Candle, error) {
+		return sampleRisingCandles(40, 100), nil
+	}}
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := TriggerInput{ID: "pin", Name: "Pinned", Kind: KindFasedScript, Condition: TriggerCondition{ScriptID: "test", Venue: "hyperliquid", Symbol: "BTC", Interval: "1h"}, Action: TriggerAction{Type: ActionNotify, Severity: SeverityWarn}}
+	if _, err = s.SaveTrigger(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	source = "strategy({ short: close > 0 });"
+	s, err = NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err = s.EvaluateTrigger(ctx, in.ID, true, true); err == nil {
+		t.Error("edited script evaluated after restart")
+	}
+	if _, err = s.SaveTrigger(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.EvaluateTrigger(ctx, in.ID, true, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStep6TriggerCommit(t *testing.T) {
+	for _, scenario := range []string{"disabled", "edited", "paused", "stale-tick", "duplicate", "failed-write", "failed-inbox"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := t.Context()
+			cfg := Config{DataDir: t.TempDir(), Now: func() time.Time { return time.Unix(1700000000, 0) }}
+			s, err := NewService(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { s.Close() })
+			calls := 0
+			s.SetAgentPromptHook(func(context.Context, Trigger, string, bool) { calls++ })
+			in := TriggerInput{ID: "rule", Name: "Watch", Kind: KindPrice, OneShot: scenario == "duplicate", Condition: TriggerCondition{Venue: "hyperliquid", Symbol: "BTC", Interval: "1h", Comparator: CompAbove, Threshold: 100}, Action: TriggerAction{Type: ActionAgentPrompt, Severity: SeverityInfo}}
+			tr, err := s.SaveTrigger(ctx, in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ev := conditionEval{matched: true, metric: 101, title: "BTC", body: "above"}
+			want := 0
+			switch scenario {
+			case "disabled", "edited", "stale-tick":
+				enabled := scenario == "edited"
+				in.Enabled = &enabled
+				in.Condition.Threshold = 200
+				if _, err = s.SaveTrigger(ctx, in); err != nil {
+					t.Fatal(err)
+				}
+				ev.matched = scenario != "stale-tick"
+			case "paused":
+				if _, err = s.SetState(ctx, StateActionPause, "test", "owner"); err != nil {
+					t.Fatal(err)
+				}
+			case "duplicate":
+				want = 1
+				if r, err := s.finalizeTriggerMatch(ctx, tr, ev, false, false); err != nil || !r.Fired {
+					t.Fatal(r, err)
+				}
+			case "failed-inbox":
+				if _, err = s.store.db.ExecContext(ctx, "CREATE TRIGGER fail_insert BEFORE INSERT ON notifications BEGIN SELECT RAISE(ABORT,'write failure'); END"); err != nil {
+					t.Fatal(err)
+				}
+			case "failed-write":
+				if _, err = s.store.db.ExecContext(ctx, "CREATE TRIGGER fail_update BEFORE UPDATE ON triggers BEGIN SELECT RAISE(ABORT,'write failure'); END"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r, err := s.finalizeTriggerMatch(ctx, tr, ev, false, true)
+			if strings.HasPrefix(scenario, "failed-") && err == nil {
+				t.Fatal("missing failure")
+			}
+			if r.Fired || calls != want {
+				t.Errorf("stale action fired=%v prompts=%d", r.Fired, calls)
+			}
+			s.Close()
+			s, err = NewService(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, ok, err := s.store.getTrigger(ctx, tr.ID)
+			if err != nil || !ok || got.FireCount != want || want == 0 && got.LastValue != 0 || got.Enabled != (scenario != "disabled" && scenario != "duplicate" && scenario != "stale-tick") {
+				t.Errorf("persisted enabled=%v fired=%d value=%v err=%v", got.Enabled, got.FireCount, got.LastValue, err)
+			}
+			list, err := s.ListNotifications(ctx, NotificationFilter{})
+			if err != nil || list.Total != want {
+				t.Errorf("incidents after restart=%d err=%v", list.Total, err)
+			}
+		})
+	}
+}
+
+func TestStep6OneShotDelivery(t *testing.T) {
+	for _, pause := range []bool{false, true} {
+		ctx := t.Context()
+		calls := 0
+		s, err := NewService(Config{DataDir: t.TempDir(), OnNotify: func(context.Context, Notification) string { calls++; return "sent" }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		prefs := DefaultNotificationPreferences()
+		p := prefs.Engines[SourceTrade]
+		p.Channels.Telegram = true
+		prefs.Engines[SourceTrade] = p
+		if _, err = s.SaveNotificationPreferences(ctx, prefs); err != nil {
+			t.Fatal(err)
+		}
+		tr, err := s.SaveTrigger(ctx, TriggerInput{ID: "once", Name: "BTC", Kind: KindPrice, OneShot: true, Condition: TriggerCondition{Venue: "hyperliquid", Symbol: "BTC", Comparator: CompAbove, Threshold: 100}, Action: TriggerAction{Type: ActionNotify, SendTelegram: true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pause {
+			s.SetTriggersChangedHook(func() {
+				if _, err := s.SetState(ctx, StateActionPause, "test", "owner"); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+		ch, unsub := s.Subscribe()
+		r, err := s.finalizeTriggerMatch(ctx, tr, conditionEval{matched: true, title: "BTC"}, false, false)
+		if err != nil || !r.Fired {
+			t.Fatal(err)
+		}
+		if pause && calls != 0 || !pause && calls != 1 {
+			t.Errorf("pause=%v deliveries=%d", pause, calls)
+		}
+		select {
+		case ev := <-ch:
+			if ev.Notification == nil || ev.Notification.DeliveryStatus != "" {
+				t.Error("published incident changed after enqueue")
+			}
+		default:
+			t.Fatal("missing incident")
+		}
+		unsub()
+	}
+}
+
+func TestStep6OverlappingEvaluations(t *testing.T) {
+	ctx := t.Context()
+	ready := make(chan struct{}, 2)
+	release := make(chan struct{})
+	s, err := NewService(Config{DataDir: t.TempDir(), MarketReader: func(context.Context, string, string, string, int) ([]marketdata.Candle, error) {
+		ready <- struct{}{}
+		<-release
+		return sampleRisingCandles(25, 90000), nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	tr, err := s.SaveTrigger(ctx, TriggerInput{ID: "race", Name: "BTC", Kind: KindPrice, OneShot: true, Condition: TriggerCondition{Venue: "hyperliquid", Symbol: "BTC", Comparator: CompAbove, Threshold: 100}, Action: TriggerAction{Type: ActionNotify}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	results := make(chan bool, 2)
+	for range 2 {
+		go func() { r, _ := s.EvaluateTrigger(ctx, tr.ID, false, false); results <- r.Fired }()
+	}
+	for range 2 {
+		select {
+		case <-ready:
+		case <-time.After(5 * time.Second):
+			close(release)
+			t.Fatal("readers did not overlap")
+		}
+	}
+	close(release)
+	if first, second := <-results, <-results; first == second {
+		t.Fatal("expected exactly one firing", first, second)
+	}
+	list, err := s.ListNotifications(ctx, NotificationFilter{})
+	if err != nil || list.Total != 1 {
+		t.Fatal(list.Total, err)
 	}
 }

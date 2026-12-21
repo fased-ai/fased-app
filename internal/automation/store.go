@@ -123,6 +123,8 @@ func openStore(dataDir string, nowFn func() time.Time, src providersecrets.Sourc
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	const schemaSQL = `
+CREATE TABLE IF NOT EXISTS inbound_alerts(id TEXT PRIMARY KEY, claimed_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS inbound_alert_expiry ON inbound_alerts(claimed_at);
 CREATE TABLE IF NOT EXISTS control_state(
 	id INTEGER PRIMARY KEY CHECK(id=1),
 	paused INTEGER NOT NULL DEFAULT 0,
@@ -358,20 +360,10 @@ func (st *store) listTriggers(ctx context.Context) ([]Trigger, error) {
 
 	out := []Trigger{}
 	for rows.Next() {
-		var tr Trigger
-		var enabledInt, oneShotInt int
-		var condJSON, actJSON string
-		if err := rows.Scan(
-			&tr.ID, &tr.Name, &tr.Kind, &enabledInt, &oneShotInt, &tr.CooldownSeconds,
-			&condJSON, &actJSON, &tr.LastEvaluatedAt, &tr.LastFiredAt,
-			&tr.LastValue, &tr.LastFingerprint, &tr.FireCount, &tr.CreatedAt, &tr.UpdatedAt,
-		); err != nil {
+		tr, err := scanTrigger(rows)
+		if err != nil {
 			return nil, err
 		}
-		tr.Enabled = enabledInt != 0
-		tr.OneShot = oneShotInt != 0
-		_ = json.Unmarshal([]byte(condJSON), &tr.Condition)
-		_ = json.Unmarshal([]byte(actJSON), &tr.Action)
 		out = append(out, tr)
 	}
 	return out, rows.Err()
@@ -382,37 +374,35 @@ func (st *store) getTrigger(ctx context.Context, id string) (Trigger, bool, erro
 	if err != nil {
 		return Trigger{}, false, err
 	}
-	var tr Trigger
-	var enabledInt, oneShotInt int
-	var condJSON, actJSON string
-	err = st.db.QueryRowContext(ctx,
+	tr, err := scanTrigger(st.db.QueryRowContext(ctx,
 		`SELECT id, name, kind, enabled, one_shot, cooldown_seconds, condition_json, action_json,
 		        last_evaluated_at, last_fired_at, last_value, last_fingerprint, fire_count, created_at, updated_at
-		 FROM triggers WHERE id=?`, safeID,
-	).Scan(
-		&tr.ID, &tr.Name, &tr.Kind, &enabledInt, &oneShotInt, &tr.CooldownSeconds,
-		&condJSON, &actJSON, &tr.LastEvaluatedAt, &tr.LastFiredAt,
-		&tr.LastValue, &tr.LastFingerprint, &tr.FireCount, &tr.CreatedAt, &tr.UpdatedAt,
-	)
+		 FROM triggers WHERE id=?`, safeID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Trigger{}, false, nil
 	}
-	if err != nil {
-		return Trigger{}, false, err
-	}
-	tr.Enabled = enabledInt != 0
-	tr.OneShot = oneShotInt != 0
-	_ = json.Unmarshal([]byte(condJSON), &tr.Condition)
-	_ = json.Unmarshal([]byte(actJSON), &tr.Action)
-	return tr, true, nil
+	return tr, err == nil, err
 }
 
-func (st *store) saveTrigger(ctx context.Context, in TriggerInput) (Trigger, error) {
-	tr, err := NormalizeTriggerInput(in)
-	if err != nil {
+// Read obsolete or malformed actions without activating or rewriting their saved rows.
+func scanTrigger(row interface{ Scan(...any) error }) (Trigger, error) {
+	var tr Trigger
+	var enabled, oneShot int
+	var cond, action string
+	if err := row.Scan(&tr.ID, &tr.Name, &tr.Kind, &enabled, &oneShot, &tr.CooldownSeconds, &cond, &action, &tr.LastEvaluatedAt, &tr.LastFiredAt, &tr.LastValue, &tr.LastFingerprint, &tr.FireCount, &tr.CreatedAt, &tr.UpdatedAt); err != nil {
 		return Trigger{}, err
 	}
+	tr.OneShot = oneShot != 0
+	_ = json.Unmarshal([]byte(cond), &tr.Condition)
+	decodeErr := json.Unmarshal([]byte(action), &tr.Action)
+	tr.Action.Type = canonicalAction(tr.Action.Type)
+	tr.UnsupportedAction = decodeErr != nil || !validActions[tr.Action.Type]
+	tr.Enabled = enabled != 0 && !tr.UnsupportedAction
+	return tr, nil
+}
 
+func (st *store) saveTrigger(ctx context.Context, tr Trigger) (Trigger, error) {
+	var err error
 	st.mu.Lock()
 	defer st.mu.Unlock()
 
@@ -498,14 +488,50 @@ func (st *store) saveTrigger(ctx context.Context, in TriggerInput) (Trigger, err
 	return tr, nil
 }
 
-func (st *store) updateTriggerRuntime(ctx context.Context, tr Trigger) error {
+// Compare the full snapshot because edits can share the same timestamp.
+// The caller holds st.mu across the check and the write.
+func (st *store) currentTrigger(ctx context.Context, expected Trigger) bool {
+	cur, ok, err := st.getTrigger(ctx, expected.ID)
+	if err != nil || !ok || cur != expected || cur.UnsupportedAction {
+		return false
+	}
+	state, err := st.getState(ctx)
+	return err == nil && !state.Paused && !state.KillSwitchActive
+}
+
+func (st *store) observeTrigger(ctx context.Context, tr Trigger, at int64, value float64) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	_, err := st.db.ExecContext(ctx,
+	if tr.Enabled && st.currentTrigger(ctx, tr) {
+		_, _ = st.db.ExecContext(ctx, "UPDATE triggers SET last_evaluated_at=?,last_value=? WHERE id=?", at, value, tr.ID)
+	}
+}
+
+// A firing and its incident must survive restart together. No hook runs
+// while the store lock or transaction is held.
+func (st *store) fireTrigger(ctx context.Context, before, tr Trigger, n Notification) (Notification, error) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if !before.Enabled || !st.currentTrigger(ctx, before) {
+		return Notification{}, errors.New("trigger changed or automation stopped")
+	}
+	tx, err := st.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Notification{}, err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx,
 		`UPDATE triggers SET enabled=?, last_evaluated_at=?, last_fired_at=?, last_value=?, last_fingerprint=?, fire_count=? WHERE id=?`,
 		boolToInt(tr.Enabled), tr.LastEvaluatedAt, tr.LastFiredAt, tr.LastValue, tr.LastFingerprint, tr.FireCount, tr.ID,
 	)
-	return err
+	if err != nil {
+		return Notification{}, err
+	}
+	saved, _, err := st.writeNotification(ctx, tx, n)
+	if err != nil {
+		return Notification{}, err
+	}
+	return saved, tx.Commit()
 }
 
 func (st *store) deleteTrigger(ctx context.Context, id string) (bool, error) {
@@ -556,6 +582,13 @@ func (st *store) insertNotification(ctx context.Context, n Notification) (Notifi
 	st.mu.Lock()
 	defer st.mu.Unlock()
 
+	return st.writeNotification(ctx, st.db, n)
+}
+
+func (st *store) writeNotification(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, n Notification) (Notification, bool, error) {
 	if n.ID == "" {
 		buf := make([]byte, 8)
 		_, _ = rand.Read(buf)
@@ -591,10 +624,10 @@ func (st *store) insertNotification(ctx context.Context, n Notification) (Notifi
 
 	if n.DedupeKey != "" {
 		cutoff := n.CreatedAt - 120
-		if strings.HasPrefix(n.DedupeKey, "system:update:") {
+		if strings.HasPrefix(n.DedupeKey, "system:update:") || strings.HasPrefix(n.DedupeKey, "task-run:") || strings.HasPrefix(n.DedupeKey, "mine:reveal:") || strings.HasPrefix(n.DedupeKey, "mine:settled:") || strings.HasPrefix(n.DedupeKey, "news:") {
 			cutoff = 0
 		}
-		row := st.db.QueryRowContext(ctx,
+		row := db.QueryRowContext(ctx,
 			fmt.Sprintf(`SELECT %s FROM notifications WHERE dedupe_key=? AND created_at >= ? ORDER BY created_at DESC LIMIT 1`, notificationColumnsSQL),
 			n.DedupeKey, cutoff,
 		)
@@ -603,7 +636,7 @@ func (st *store) insertNotification(ctx context.Context, n Notification) (Notifi
 		}
 	}
 
-	_, err := st.db.ExecContext(ctx,
+	_, err := db.ExecContext(ctx,
 		`INSERT INTO notifications(id, trigger_id, trigger_name, source, category, kind, severity, tone, sound, event_key, title, body, ticker, venue, tx_signature, action_route, action_label, dedupe_key, urgency, is_read, untrusted, metadata_json, delivery_status, created_at)
 		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		n.ID, n.TriggerID, n.TriggerName, n.Source, n.Category, n.Kind, n.Severity, n.Tone,
@@ -614,7 +647,7 @@ func (st *store) insertNotification(ctx context.Context, n Notification) (Notifi
 	if err != nil {
 		return Notification{}, false, err
 	}
-	_, _ = st.db.ExecContext(ctx,
+	_, _ = db.ExecContext(ctx,
 		`DELETE FROM notifications WHERE id NOT IN (SELECT id FROM notifications ORDER BY created_at DESC, id DESC LIMIT ?)`,
 		maxNotificationsRetained,
 	)
@@ -664,7 +697,14 @@ func (st *store) listNotifications(ctx context.Context, filter NotificationFilte
 		notificationColumnsSQL, whereClause,
 	)
 	args = append(args, limit)
-	rows, err := st.db.QueryContext(ctx, query, args...)
+	// A gap recovery can publish between the list and badge queries.
+	// Hold one read snapshot for the filtered page and global counts.
+	tx, err := st.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return NotificationList{}, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return NotificationList{}, err
 	}
@@ -683,8 +723,9 @@ func (st *store) listNotifications(ctx context.Context, filter NotificationFilte
 	}
 
 	var unread, total int
-	_ = st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM notifications WHERE is_read=0`).Scan(&unread)
-	_ = st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM notifications`).Scan(&total)
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*),COUNT(CASE WHEN is_read=0 THEN 1 END) FROM notifications`).Scan(&total, &unread); err != nil {
+		return NotificationList{}, err
+	}
 	return NotificationList{
 		Notifications: items,
 		UnreadCount:   unread,

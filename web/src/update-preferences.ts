@@ -39,11 +39,6 @@ export type UpdatePreferencesView = {
   automaticUpdates: false;
   financialExecution: false;
 };
-export type UpdatePreferencesRequest = { revision: number } & (
-  | { action: "policy"; policy: UpdatePolicy }
-  | { action: "propose"; candidate: UpdateCandidate }
-  | { action: "review" | "dismiss" | "remove"; digest: string }
-);
 const digestOK = (s: unknown) =>
   typeof s === "string" && /^[a-f0-9]{64}$/.test(s);
 const sequenceOK = (s: unknown) =>

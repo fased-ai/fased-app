@@ -101,6 +101,18 @@ export function computeRemainingSec(
   return Math.max(0, Math.floor(endsAtSec - nowMs / 1000));
 }
 
+// Apply the 30-second scheduling lead only to a session, never to a direct entry.
+export function entryBaseSlot(
+  slot: number,
+  stage: Pick<RoundPhaseStage, "pastCommitCutoff" | "withinCommitLead30s">,
+  session: boolean,
+) {
+  return slot > 0
+    ? slot +
+        Number(stage.pastCommitCutoff || (session && stage.withinCommitLead30s))
+    : 0;
+}
+
 export function resolveRoundPhaseStage(
   rawPhase: string | null | undefined,
   remainingSec: number,

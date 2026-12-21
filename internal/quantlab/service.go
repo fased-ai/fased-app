@@ -2,7 +2,10 @@ package quantlab
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"sort"
@@ -126,6 +129,16 @@ func (s *Service) resolveProgram(ctx context.Context, scriptID, inlineSource str
 }
 
 func (s *Service) fetchCandles(ctx context.Context, venue, symbol, interval string, limit int, fromSec, toSec int64) ([]marketdata.Candle, error) {
+	asOf := s.now().Unix()
+	if toSec > 0 && toSec < asOf {
+		asOf = toSec
+	}
+	// A trailing window can include one still-open bar. Fetch one extra
+	// before filtering, but preserve explicit range requests as supplied.
+	pageSize := limit
+	if fromSec == 0 {
+		pageSize++
+	}
 	var candles []marketdata.Candle
 	var err error
 	if s.cfg.CandleReader != nil {
@@ -133,16 +146,20 @@ func (s *Service) fetchCandles(ctx context.Context, venue, symbol, interval stri
 			Venue:    venue,
 			Symbol:   symbol,
 			Interval: interval,
-			Limit:    limit,
+			Limit:    pageSize,
 			FromSec:  fromSec,
-			ToSec:    toSec,
+			ToSec:    asOf,
 			Options:  marketdata.TransformOptions{Style: marketdata.StyleStandard},
 		})
 	} else if s.cfg.MarketReader != nil {
-		candles, err = s.cfg.MarketReader(ctx, venue, symbol, interval, limit)
+		candles, err = s.cfg.MarketReader(ctx, venue, symbol, interval, pageSize)
 	} else {
 		return nil, errors.New("market data reader unavailable")
 	}
+	if err != nil {
+		return nil, err
+	}
+	candles, err = marketdata.DecisionCandles(candles, interval, fromSec, asOf, limit, true)
 	if err != nil {
 		return nil, err
 	}
@@ -181,8 +198,12 @@ func (s *Service) EvaluateIndicator(ctx context.Context, req EvalIndicatorReques
 		if len(candles) < 30 || len(candles) > 320 || req.FromSec != 0 || req.ToSec != 0 {
 			return EvalIndicatorResult{}, errors.New("chart evaluation requires 30 to 320 displayed bars")
 		}
+		now := s.now().Unix()
 		var prev int64
 		for _, b := range candles {
+			if b.Time > now || b.AvailableAt > now || b.AvailableAt != 0 && b.AvailableAt < b.Time {
+				return EvalIndicatorResult{}, errors.New("invalid chart observation time")
+			}
 			if b.Time <= prev || b.Low <= 0 || b.High < max(b.Open, b.Close) || b.Low > min(b.Open, b.Close) || b.Volume < 0 || math.IsNaN(b.Open+b.High+b.Low+b.Close+b.Volume) || math.IsInf(b.Open+b.High+b.Low+b.Close+b.Volume, 0) || b.BuyVolume != 0 || b.SellVolume != 0 || b.Trades != 0 {
 				return EvalIndicatorResult{}, errors.New("invalid chart candle")
 			}
@@ -237,15 +258,26 @@ func (s *Service) RunBacktest(ctx context.Context, req BacktestRequest) (Backtes
 		return BacktestResult{}, err
 	}
 	metrics, trades, equity := Simulate(candles, ev.Strategy, cfg)
+	input := sha256.New()
+	if err := json.NewEncoder(input).Encode([]string{cfg.Venue, cfg.Symbol, cfg.Interval}); err != nil {
+		return BacktestResult{}, err
+	}
+	if err := json.NewEncoder(input).Encode(candles); err != nil {
+		return BacktestResult{}, err
+	}
+	step, _ := marketdata.IntervalSeconds(cfg.Interval)
 	return BacktestResult{
-		ScriptID: scriptID,
-		Config:   cfg,
-		Metrics:  metrics,
-		Trades:   trades,
-		Equity:   equity,
-		Plots:    ev.Plots,
-		Params:   ev.Params,
-		BarCount: len(candles),
+		DatasetID: fmt.Sprintf("%x", input.Sum(nil)), StrategyID: fmt.Sprintf("%x", sha256.Sum256([]byte(prog.Source))),
+		DecisionTime: candles[len(candles)-1].Time + step,
+		Assumptions:  "Closed bars, next open, stop before target on ambiguous bars. Configured fees, funding and slippage. No depth or queue model.",
+		ScriptID:     scriptID,
+		Config:       cfg,
+		Metrics:      metrics,
+		Trades:       trades,
+		Equity:       equity,
+		Plots:        ev.Plots,
+		Params:       ev.Params,
+		BarCount:     len(candles),
 	}, nil
 }
 

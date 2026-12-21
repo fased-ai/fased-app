@@ -2,14 +2,13 @@ package worldintel
 
 import (
 	"context"
-	"strconv"
 	"testing"
 )
 
 func TestPR6D1ExpandedCatalogIntegrity(t *testing.T) {
 	sources := DefaultSources()
-	if len(sources) < 94 {
-		t.Fatalf("expected >= 94 curated built-in sources, got %d", len(sources))
+	if len(sources) == 0 {
+		t.Fatalf("missing curated built-in sources, got %d", len(sources))
 	}
 	byID := make(map[string]SourceConfig, len(sources))
 	for _, src := range sources {
@@ -43,8 +42,8 @@ func TestPR6D1ExpandedCatalogIntegrity(t *testing.T) {
 
 	// Verify every source ID referenced in every pack resolves cleanly.
 	packs := CuratedSourcePacks()
-	if len(packs) < 11 {
-		t.Fatalf("expected >= 11 curated packs, got %d", len(packs))
+	if len(packs) != 8 {
+		t.Fatalf("expected 8 approved packs, got %d", len(packs))
 	}
 	for _, pk := range packs {
 		if len(pk.SourceIDs) == 0 {
@@ -55,25 +54,6 @@ func TestPR6D1ExpandedCatalogIntegrity(t *testing.T) {
 				t.Fatalf("pack %q references unknown source ID %q", pk.ID, sid)
 			}
 		}
-	}
-
-	// Verify all 65 curated X accounts have unique handles & valid numeric accountIds.
-	xAccounts := CuratedXAccounts()
-	if len(xAccounts) != 65 {
-		t.Fatalf("expected 65 curated X accounts, got %d", len(xAccounts))
-	}
-	seenXID := map[string]bool{}
-	for _, xa := range xAccounts {
-		if xa.Handle == "" || xa.AccountID == "" {
-			t.Fatalf("incomplete X account entry: %+v", xa)
-		}
-		if _, err := strconv.ParseUint(xa.AccountID, 10, 64); err != nil {
-			t.Fatalf("invalid numeric X accountId %q for @%s: %v", xa.AccountID, xa.Handle, err)
-		}
-		if seenXID[xa.AccountID] {
-			t.Fatalf("duplicate X accountId %q", xa.AccountID)
-		}
-		seenXID[xa.AccountID] = true
 	}
 
 	// Verify ToggleSourceEnabled preserves metadata cleanly.

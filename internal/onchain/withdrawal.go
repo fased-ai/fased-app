@@ -711,25 +711,6 @@ type BurnAndCloseTokenAccountLeg struct {
 	TokenProgramID string
 }
 
-// BuildBurnAndCloseTokenAccountMessage builds a single-leg atomic BurnChecked + CloseAccount legacy message.
-func BuildBurnAndCloseTokenAccountMessage(
-	feePayer, destOwner, recentBlockhash, mint [32]byte,
-	amountRaw uint64,
-	decimals uint8,
-	tokenProgramID string,
-	cuLimit uint32,
-	cuPriceMicroLamports uint64,
-) ([]byte, error) {
-	return BuildBatchBurnAndCloseTokenAccountMessage(feePayer, destOwner, recentBlockhash, []BurnAndCloseTokenAccountLeg{
-		{
-			Mint:           mint,
-			AmountRaw:      amountRaw,
-			Decimals:       decimals,
-			TokenProgramID: tokenProgramID,
-		},
-	}, cuLimit, cuPriceMicroLamports)
-}
-
 // BuildBatchBurnAndCloseTokenAccountMessage packs 1..8 atomic (BurnChecked opcode 15 + CloseAccount opcode 9)
 // pairs for dust SPL & Token-2022 accounts into a single legacy Solana transaction.
 func BuildBatchBurnAndCloseTokenAccountMessage(

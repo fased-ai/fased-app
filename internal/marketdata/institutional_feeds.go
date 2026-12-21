@@ -77,6 +77,9 @@ func ParseDEXSymbol(symbol string) (chain, pool string, ok bool) {
 
 // ListMultiChainDEXPools returns trending or search-matched pools on Base, Arbitrum, Ethereum, BSC, Polygon, Optimism, or Avax.
 func (s *Service) ListMultiChainDEXPools(ctx context.Context, rawChain, query string) ([]MultiChainDEXPool, error) {
+	if !s.sourceEnabled(VenueDEX) {
+		return nil, ErrDisabled
+	}
 	chain, ok := NormalizeGeckoChain(rawChain)
 	if !ok {
 		chain = "base"
@@ -104,13 +107,13 @@ func (s *Service) ListMultiChainDEXPools(ctx context.Context, rawChain, query st
 			return hit, nil
 		}
 	}
-	val, err := s.flight.Do(cacheKey, func() (any, error) {
+	val, err := s.flight.Do(ctx, cacheKey, func(ctx context.Context) (any, error) {
 		if s.cfg.QuotaCheckFunc != nil {
 			if qErr := s.cfg.QuotaCheckFunc("geckoterminal", "dex_pools"); qErr != nil {
 				return nil, qErr
 			}
 		}
-		fCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		fCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		u := fmt.Sprintf("https://api.geckoterminal.com/api/v2/networks/%s/trending_pools?page=1", url.PathEscape(chain))
 		if q != "" {
@@ -360,13 +363,13 @@ func (s *Service) GetCFTCCOT(ctx context.Context) (CFTCCOTSnapshot, error) {
 			return hit, nil
 		}
 	}
-	val, err := s.flight.Do("cftc:cot", func() (any, error) {
+	val, err := s.flight.Do(ctx, "cftc:cot", func(ctx context.Context) (any, error) {
 		if s.cfg.QuotaCheckFunc != nil {
 			if qErr := s.cfg.QuotaCheckFunc("cftc_cot", "intel"); qErr != nil {
 				return nil, qErr
 			}
 		}
-		fCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
+		fCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 		defer cancel()
 		var tffRaw, legRaw []byte
 		var tffErr, legErr error
@@ -542,13 +545,13 @@ func (s *Service) GetTreasuryYieldCurve(ctx context.Context, days int) (Treasury
 			return hit, nil
 		}
 	}
-	val, err := s.flight.Do(cacheKey, func() (any, error) {
+	val, err := s.flight.Do(ctx, cacheKey, func(ctx context.Context) (any, error) {
 		if s.cfg.QuotaCheckFunc != nil {
 			if qErr := s.cfg.QuotaCheckFunc("us_treasury", "intel"); qErr != nil {
 				return nil, qErr
 			}
 		}
-		fCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
+		fCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 		defer cancel()
 		year := now.Year()
 		fetchYear := func(y int) ([]TreasuryYieldPoint, error) {
@@ -825,13 +828,13 @@ func (s *Service) GetSpotETFFlows(ctx context.Context) (SpotETFFlowsSnapshot, er
 			return hit, nil
 		}
 	}
-	val, err := s.flight.Do("etf:flows", func() (any, error) {
+	val, err := s.flight.Do(ctx, "etf:flows", func(ctx context.Context) (any, error) {
 		if s.cfg.QuotaCheckFunc != nil {
 			if qErr := s.cfg.QuotaCheckFunc("etf_flows", "intel"); qErr != nil {
 				return nil, qErr
 			}
 		}
-		fCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
+		fCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 		defer cancel()
 		var btcSeries, ethSeries *SpotETFFlowSeries
 		var btcErr, ethErr error
@@ -1045,13 +1048,13 @@ func (s *Service) GetBTCOnchainStats(ctx context.Context) (BTCOnchainStatsSnapsh
 			return hit, nil
 		}
 	}
-	val, err := s.flight.Do("btc:onchain", func() (any, error) {
+	val, err := s.flight.Do(ctx, "btc:onchain", func(ctx context.Context) (any, error) {
 		if s.cfg.QuotaCheckFunc != nil {
 			if qErr := s.cfg.QuotaCheckFunc("btc_onchain", "intel"); qErr != nil {
 				return nil, qErr
 			}
 		}
-		fCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		fCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		var (
 			feesRaw, diffRaw, memRaw, hashRaw, bcRaw []byte

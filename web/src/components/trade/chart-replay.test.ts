@@ -10,6 +10,7 @@ import {
   placeReplayPendingOrder,
   replayIntervalMs,
   sliceReplayCandles,
+  pinReplayHistory,
   sliceReplayCandlesByTime,
   sliceReplayScriptData,
   stepReplayBar,
@@ -178,4 +179,156 @@ describe("chart-replay", () => {
     ).toBeGreaterThanOrEqual(0);
     expect(sliceReplayCandlesByTime(BARS, 450)).toHaveLength(4);
   });
+});
+
+it("shows no candle before history starts or when replay time is invalid", () => {
+  expect(sliceReplayCandlesByTime(BARS, 99)).toEqual([]);
+  expect(sliceReplayCandlesByTime(BARS, Number.NaN)).toEqual([]);
+  expect(sliceReplayCandles(BARS, -1)).toEqual([]);
+});
+
+it("binds replay orders to the decision clock and ignores repeated bars", () => {
+  const input = {
+    side: "buy" as const,
+    orderType: "limit" as const,
+    qty: 1,
+    price: 110,
+    time: 200,
+  };
+  const state = placeReplayPendingOrder(createReplaySimState(1000), input);
+  expect(state.pendingOrders[0].id).toBe("rord-200-1");
+  expect(stepReplayBar(state, BARS[1]).position).toBeNull();
+  const filled = stepReplayBar(state, BARS[2]);
+  expect(filled.position?.entryTime).toBe(300);
+  expect(stepReplayBar(filled, BARS[2])).toEqual(filled);
+});
+
+it("withholds a higher timeframe close and late observations", () => {
+  const bars = [BARS[0], { ...BARS[1], availableAt: 500 }];
+  expect(sliceReplayCandlesByTime(bars, 199, 100)).toEqual([]);
+  expect(sliceReplayCandlesByTime(bars, 300, 100)).toEqual([BARS[0]]);
+  expect(sliceReplayCandlesByTime(bars, 500, 100)).toEqual(bars);
+});
+
+it("rejects discontinuous history and bars unavailable at the simulated close", () => {
+  expect(sliceReplayCandlesByTime([BARS[0], BARS[2]], 500, 100)).toEqual([]);
+  expect(
+    pinReplayHistory([{ ...BARS[0], availableAt: 201 }], 500, 100),
+  ).toEqual([]);
+});
+
+it("keeps one replay clock through sibling reconnects and renders closed bars only", async () => {
+  const { advanceReplayClock, ReplayFreshness } =
+    await import("./chart-replay");
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const clock = advanceReplayClock(null, "left", 400);
+  expect(advanceReplayClock(clock, "right", 800)).toEqual(clock);
+  expect(advanceReplayClock(clock, "right", null)).toEqual(clock);
+  expect(advanceReplayClock(clock, "left", null)).toBeNull();
+  if (!clock) throw new Error("missing clock");
+  const pinned = pinReplayHistory(BARS, 1100, 100);
+  const live = BARS.map((b) => ({ ...b, close: 900 }));
+  expect(pinned[2].close).not.toBe(live[2].close);
+  const render = (bars: Candle[], duration: number) =>
+    renderToStaticMarkup(
+      createElement(ReplayFreshness, {
+        decisionTime: clock.cutoff,
+        barTime: sliceReplayCandlesByTime(bars, clock.cutoff, duration).at(-1)
+          ?.time,
+        duration,
+      }),
+    );
+  expect(render(pinned, 100)).toContain("00:06:40");
+  expect(render([BARS[1], BARS[3]], 200)).toContain("00:03:20");
+  expect(render([BARS[4]], 100)).toContain("No closed bars");
+  expect(render([BARS[0]], 100)).toContain("Stale");
+});
+
+it("rejects backdated orders, invalid decision clocks and malformed pinned bars", () => {
+  const sim = stepReplayBar(createReplaySimState(), BARS[2]);
+  for (const time of [200, 0, Number.NaN, Number.POSITIVE_INFINITY]) {
+    expect(executeReplayTrade(sim, "buy", 1, 100, time)).toBe(sim);
+    expect(
+      placeReplayPendingOrder(sim, {
+        time,
+        side: "buy",
+        orderType: "limit",
+        price: 100,
+        qty: 1,
+      }),
+    ).toBe(sim);
+  }
+  expect(executeReplayTrade(sim, "buy", 1, 100, 300).position?.entryTime).toBe(
+    300,
+  );
+  for (const fields of [
+    { low: 110 },
+    { high: 0 },
+    { close: Number.NaN },
+    { volume: -1 },
+  ])
+    expect(pinReplayHistory([{ ...BARS[0], ...fields }], 200, 100)).toEqual([]);
+});
+
+it("keeps the decision clock after adding, flattening and canceling", () => {
+  const open = executeReplayTrade(createReplaySimState(), "buy", 1, 100, 100);
+  const added = executeReplayTrade(open, "buy", 1, 101, 300);
+  const flat = flattenReplayPosition(added, 102, 400);
+  const pending = placeReplayPendingOrder(flat, {
+    time: 500,
+    side: "buy",
+    price: 99,
+    qty: 1,
+    orderType: "limit",
+  });
+  const canceled = cancelReplayPendingOrder(
+    pending,
+    pending.pendingOrders[0].id,
+  );
+  for (const state of [added, flat, pending, canceled]) {
+    expect(executeReplayTrade(state, "sell", 1, 102, 200)).toBe(state);
+    expect(stepReplayBar(state, BARS[1])).toBe(state);
+  }
+});
+
+it("does not book a target that could have preceded an intrabar entry", () => {
+  for (const side of ["buy", "sell"] as const) {
+    const long = side === "buy";
+    const waiting = placeReplayPendingOrder(createReplaySimState(), {
+      time: 100,
+      side,
+      price: 100,
+      qty: 1,
+      orderType: "limit",
+      takeProfit: long ? 110 : 90,
+    });
+    const bar = {
+      time: 200,
+      open: long ? 115 : 85,
+      high: 116,
+      low: 84,
+      close: 101,
+      volume: 10,
+    };
+    const held = stepReplayBar(waiting, bar);
+    expect(held.trades).toEqual([]);
+    expect(held.position?.entryPrice).toBe(100);
+    const confirmed = stepReplayBar(waiting, {
+      ...bar,
+      close: long ? 112 : 88,
+    });
+    expect(confirmed.trades[0].exitPrice).toBe(long ? 110 : 90);
+  }
+});
+
+it("rejects malformed bars before changing the simulation clock", () => {
+  const state = createReplaySimState();
+  for (const bad of [
+    { time: 1.5 },
+    { low: 120 },
+    { volume: -1 },
+    { high: NaN },
+  ])
+    expect(stepReplayBar(state, { ...BARS[0], ...bad })).toBe(state);
 });

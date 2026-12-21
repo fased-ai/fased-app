@@ -8,14 +8,6 @@ export interface ApiProviderGuide {
 }
 
 export const API_PROVIDER_GUIDES: Record<string, ApiProviderGuide> = {
-  x_list: {
-    id: "x_list",
-    label: "X (Twitter) List",
-    docsUrl: "https://developer.x.com/en/portal/dashboard",
-    help: "Polls one curated X List via X API v2 with strict daily/monthly spend caps and free $0 membership audits.",
-    tier: "Paid",
-    capabilities: ["News", "Social"],
-  },
   finnhub: {
     id: "finnhub",
     label: "Finnhub Macro & News",
@@ -71,14 +63,6 @@ export const API_PROVIDER_GUIDES: Record<string, ApiProviderGuide> = {
     help: "Optional paid economic calendar feed supplementing the free built-in ForexFactory macro calendar.",
     tier: "Paid",
     capabilities: ["Calendar", "Macro"],
-  },
-  alpaca: {
-    id: "alpaca",
-    label: "Alpaca Markets News",
-    docsUrl: "https://app.alpaca.markets/signup",
-    help: "Real-time Benzinga breaking news WebSocket and US stock market data. Free paper API keys supported.",
-    tier: "Free tier",
-    capabilities: ["News", "Stocks"],
   },
   birdeye: {
     id: "birdeye",
@@ -183,7 +167,6 @@ export function getApiProviderGuide(id: string): ApiProviderGuide | undefined {
   const key = id.trim().toLowerCase();
   if (API_PROVIDER_GUIDES[key]) return API_PROVIDER_GUIDES[key];
   if (key === "finnhub-news") return API_PROVIDER_GUIDES.finnhub;
-  if (key === "alpaca-news-ws") return API_PROVIDER_GUIDES.alpaca;
   if (key === "marketaux-news") return API_PROVIDER_GUIDES.marketaux;
   return undefined;
 }

@@ -20,11 +20,15 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/qa8"
 )
 
 // EffectiveDevnetProgramID returns FASED_WEN_DEVNET_PROGRAM_ID when set to a
 // valid Solana Base58 address, or the pinned Devnet WEN mining program ID otherwise.
 func EffectiveDevnetProgramID() string {
+	if qa8.Enabled {
+		return qa8.Program
+	}
 	if ov := strings.TrimSpace(os.Getenv("FASED_WEN_DEVNET_PROGRAM_ID")); ov != "" {
 		if _, _, err := ValidateSolanaPublicAddress(ov); err == nil {
 			return ov
@@ -36,6 +40,9 @@ func EffectiveDevnetProgramID() string {
 // EffectiveDevnetLedgerID returns FASED_WEN_DEVNET_LEDGER_ID when set to a
 // valid Solana Base58 address, or the pinned Devnet WEN mining ledger ID otherwise.
 func EffectiveDevnetLedgerID() string {
+	if qa8.Enabled {
+		return qa8.Ledger
+	}
 	if ov := strings.TrimSpace(os.Getenv("FASED_WEN_DEVNET_LEDGER_ID")); ov != "" {
 		if _, _, err := ValidateSolanaPublicAddress(ov); err == nil {
 			return ov
@@ -188,6 +195,10 @@ func normalizeMiningOps(ops []string) []string {
 
 // MiningFeeEstimateLamports is the signer reservation estimate for mining transactions.
 const MiningFeeEstimateLamports uint64 = 10_000
+
+// MiningTaskFeeReserveLamports adds headroom for a full 1.4M compute
+// units at the default priority cap. This is a preflight allowance only.
+const MiningTaskFeeReserveLamports = MiningFeeEstimateLamports + (1_400_000*maxPriorityFeeMicroLamport+999_999)/1_000_000
 
 // MiningPolicy bounds WEN mining authority on RoleMining wallets.
 // Devnet uses the pinned WEN mining program/ledger by default; Mainnet stays strictly
@@ -399,7 +410,9 @@ func NormalizeMiningPolicy(m *MiningPolicy) *MiningPolicy {
 			cp.LedgerID = EffectiveDevnetLedgerID()
 		}
 		if cp.ExpectedELFSHA256 == "" {
-			if cp.ProgramID == onchain.WENMiningDevnetQAProgramID {
+			if qa8.Enabled && cp.ProgramID == qa8.Program {
+				cp.ExpectedELFSHA256 = qa8.Digest
+			} else if cp.ProgramID == onchain.WENMiningDevnetQAProgramID {
 				cp.ExpectedELFSHA256 = onchain.WENMiningDevnetQAELFSHA256
 			} else {
 				cp.ExpectedELFSHA256 = onchain.WENMiningDevnetELFSHA256
@@ -418,6 +431,9 @@ func ValidateMiningPolicyWithManifest(m *MiningPolicy, manifest *onchain.WENMini
 		return nil
 	}
 	norm := NormalizeMiningPolicy(m)
+	if qa8.Enabled && (norm.Cluster != "devnet" || norm.ProgramID != qa8.Program || norm.LedgerID != qa8.Ledger || norm.ExpectedELFSHA256 != qa8.Digest || norm.AllowMainnet) {
+		return ErrPolicyDenied
+	}
 	switch norm.Cluster {
 	case "devnet":
 		effProg := EffectiveDevnetProgramID()
@@ -755,20 +771,14 @@ func (s *Service) reserveMiningRoundTxLocked(ctx context.Context, tx *sql.Tx, wa
 }
 
 func (s *Service) settleMiningRoundTxLocked(ctx context.Context, tx *sql.Tx, walletID, cluster string, roundSlot uint64, amountLamports uint64, confirmed bool) error {
+	var spend uint64
 	if confirmed {
-		_, err := tx.ExecContext(
-			ctx,
-			`UPDATE mining_round_usage SET reserved_lamports = MAX(0, reserved_lamports - ?), spent_lamports = spent_lamports + ? WHERE wallet_id = ? AND cluster = ? AND round_slot = ?`,
-			amountLamports, amountLamports, walletID, cluster, int64(roundSlot),
-		)
-		return err
+		spend = amountLamports
 	}
-	_, err := tx.ExecContext(
-		ctx,
-		`UPDATE mining_round_usage SET reserved_lamports = MAX(0, reserved_lamports - ?) WHERE wallet_id = ? AND cluster = ? AND round_slot = ?`,
-		amountLamports, walletID, cluster, int64(roundSlot),
-	)
-	return err
+	return requireReservation(tx.ExecContext(ctx,
+		`UPDATE mining_round_usage SET reserved_lamports=reserved_lamports-?, spent_lamports=spent_lamports+?
+ WHERE wallet_id=? AND cluster=? AND round_slot=? AND reserved_lamports>=?`,
+		amountLamports, spend, walletID, cluster, int64(roundSlot), amountLamports))
 }
 
 type preparedMiningCommitItem struct {
@@ -1221,7 +1231,9 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 			pinnedBtcMint = strings.TrimSpace(cl.BTCMint)
 		} else {
 			pinnedBtcMint = onchain.WENMiningDevnetBTCMint
-			if progID == onchain.WENMiningDevnetQAProgramID {
+			if qa8.Enabled && progID == qa8.Program {
+				pinnedBtcMint = qa8.BTCMint
+			} else if progID == onchain.WENMiningDevnetQAProgramID {
 				pinnedBtcMint = onchain.WENMiningDevnetQABTCMint
 			} else if vm != nil && vm.Compatible {
 				if cl, ok := vm.Payload.Clusters["devnet"]; ok && cl.Status == "active" && strings.TrimSpace(cl.ProgramID) == progID && strings.TrimSpace(cl.BTCMint) != "" {
@@ -1446,6 +1458,21 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 }
 
 func buildMiningReviewMessage(feePayer [32]byte, bh [32]byte, priorityFee uint64, op string, md preparedMiningDetails) ([]byte, error) {
+	if qa8.Enabled {
+		if !qaOperation(op) || md.Cluster != "devnet" || md.ProgramID != qa8.Program || md.LedgerID != qa8.Ledger || md.PrependOpenRound || md.ShardID != 0 {
+			return nil, ErrPolicyDenied
+		}
+		if op == MiningOpCommit && len(md.CommitItems) != 5 {
+			return nil, ErrPolicyDenied
+		}
+		return buildMiningReviewWire(feePayer, bh, priorityFee, op, md, onchain.BuildWENMiningWideCandidate)
+	}
+	return buildMiningReviewWire(feePayer, bh, priorityFee, op, md, onchain.BuildWENMiningCommitBatchMessage)
+}
+
+// The production entrypoint above fixes the encoder. An isolated test can
+// exercise a candidate without accepting an encoder or wire from a client.
+func buildMiningReviewWire(feePayer, bh [32]byte, priorityFee uint64, op string, md preparedMiningDetails, encodeBatch func(onchain.WENMiningCommitBatchParams) ([]byte, error)) ([]byte, error) {
 	switch op {
 	case MiningOpCommit:
 		ownerB58 := Base58Encode(feePayer[:])
@@ -1463,7 +1490,7 @@ func buildMiningReviewMessage(feePayer [32]byte, bh [32]byte, priorityFee uint64
 					Commitment: commit,
 				})
 			}
-			return onchain.BuildWENMiningCommitBatchMessage(onchain.WENMiningCommitBatchParams{
+			return encodeBatch(onchain.WENMiningCommitBatchParams{
 				ProgramID:            md.ProgramID,
 				LedgerID:             md.LedgerID,
 				Owner:                feePayer,
@@ -1868,20 +1895,14 @@ func (s *Service) reserveFallbackGasTxLocked(ctx context.Context, tx *sql.Tx, wa
 }
 
 func (s *Service) settleFallbackGasTxLocked(ctx context.Context, tx *sql.Tx, walletID, dayUTC string, gasLamports uint64, confirmed bool) error {
+	var spend uint64
 	if confirmed {
-		_, err := tx.ExecContext(
-			ctx,
-			`UPDATE mining_fallback_gas SET reserved_lamports = MAX(0, reserved_lamports - ?), spent_lamports = spent_lamports + ? WHERE wallet_id = ? AND day_utc = ?`,
-			gasLamports, gasLamports, walletID, dayUTC,
-		)
-		return err
+		spend = gasLamports
 	}
-	_, err := tx.ExecContext(
-		ctx,
-		`UPDATE mining_fallback_gas SET reserved_lamports = MAX(0, reserved_lamports - ?) WHERE wallet_id = ? AND day_utc = ?`,
-		gasLamports, walletID, dayUTC,
-	)
-	return err
+	return requireReservation(tx.ExecContext(ctx,
+		`UPDATE mining_fallback_gas SET reserved_lamports=reserved_lamports-?, spent_lamports=spent_lamports+?
+ WHERE wallet_id=? AND day_utc=? AND reserved_lamports>=?`,
+		gasLamports, spend, walletID, dayUTC, gasLamports))
 }
 
 func (s *Service) getVerifiedMiningManifestLocked(ctx context.Context) (*onchain.WENMiningVerifiedManifest, error) {
@@ -2308,16 +2329,24 @@ func fetchMultipleAccountsSlicedWithSlotExecRPC(ctx context.Context, tr http.Rou
 	if _, err := rpcJSONCall(ctx, tr, rpcURL, "getMultipleAccounts", []any{addrs, opts}, &rpcOut); err != nil {
 		return nil, nil, nil, nil, 0, err
 	}
+	// Only an explicit null represents a missing account. Never pad a
+	// truncated provider reply with apparent zero balances.
+	if len(rpcOut.Value) != len(addrs) {
+		return nil, nil, nil, nil, 0, errors.New("incomplete Solana account batch")
+	}
 	accts := make([][]byte, len(addrs))
 	owners := make([]string, len(addrs))
 	lamps := make([]uint64, len(addrs))
 	execs := make([]bool, len(addrs))
 	for i := range addrs {
-		if i >= len(rpcOut.Value) || rpcOut.Value[i] == nil {
+		if rpcOut.Value[i] == nil {
 			continue
 		}
 		v := rpcOut.Value[i]
 		owners[i] = strings.TrimSpace(v.Owner)
+		if owners[i] == "" {
+			return nil, nil, nil, nil, 0, errors.New("missing Solana account owner")
+		}
 		lamps[i] = v.Lamports
 		execs[i] = v.Executable
 		if len(v.Data) > 0 && v.Data[0] != "" {

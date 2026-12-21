@@ -16,23 +16,17 @@ func (s *Store) mcpClientService() (*mcpclient.Service, error) {
 	if s == nil {
 		return nil, errors.New("workspace store unavailable")
 	}
-	s.integrationsMu.Lock()
-	defer s.integrationsMu.Unlock()
-	if s.mcpClientSvc != nil {
-		return s.mcpClientSvc, nil
-	}
-	svc, err := mcpclient.NewService(mcpclient.Config{
-		DataDir:       s.dir,
-		FixtureMode:   s.providerFixture,
-		Now:           s.now,
+	return s.mcpClientSvc.get(s, s.openMcpClientService)
+}
+
+func (s *Store) openMcpClientService(in serviceInputs) (*mcpclient.Service, error) {
+	return mcpclient.NewService(mcpclient.Config{
+		DataDir:       in.dir,
+		FixtureMode:   in.fixture,
+		Now:           in.now,
 		SecretSource:  s.taskSecrets,
 		HTTPTransport: s.mcpClientTransport,
 	})
-	if err != nil {
-		return nil, err
-	}
-	s.mcpClientSvc = svc
-	return svc, nil
 }
 
 func (h *HTTPHandler) mcpClientsAPI(w http.ResponseWriter, r *http.Request, token string) {
@@ -191,5 +185,5 @@ func toolCallExternalMCP(ctx context.Context, s *Store, _ string, rawArgs json.R
 	if err != nil {
 		return nil, err
 	}
-	return svc.CallTool(ctx, args.ServerID, args.Tool, args.Arguments)
+	return svc.CallReadTool(ctx, args.ServerID, args.Tool, args.Arguments)
 }

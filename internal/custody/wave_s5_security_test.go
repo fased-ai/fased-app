@@ -1,11 +1,18 @@
 package custody
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestWaveS5GlobalFreezeAndSkillGrantAndBoundedAutoEnforcement(t *testing.T) {
@@ -294,5 +301,217 @@ func TestAutoConfirmManualBoundedExecutionAndVaultGuards(t *testing.T) {
 	vLed, err := client.ExecuteNativeReview(WithOwnerProof(ctx, vProof), vault.ID, vRev.ID, "owner")
 	if err != nil || vLed.State != LedgerConfirmed {
 		t.Fatalf("expected software vault execute with owner proof to succeed, got state=%s err=%v", vLed.State, err)
+	}
+}
+
+func TestStep8ReviewDuringIO(t *testing.T) {
+	for _, change := range []string{"unchanged", "freeze", "policy", "expired", "vault"} {
+		t.Run(change, func(t *testing.T) {
+			ctx := t.Context()
+			entered, release := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			unblock := sync.OnceFunc(func() { close(release) })
+			defer unblock()
+			fake := mockSolanaRPCTransport(SolanaDevnetGenesis, Base58Encode(bytes.Repeat([]byte{7}, 32)), 5_000_000_000, true)
+			rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				data, err := io.ReadAll(req.Body)
+				if err != nil {
+					return nil, err
+				}
+				req.Body = io.NopCloser(bytes.NewReader(data))
+				var rpc struct{ Method string }
+				if err = json.Unmarshal(data, &rpc); err != nil {
+					return nil, err
+				}
+				if rpc.Method == "sendTransaction" {
+					return nil, errors.New("unexpected broadcast")
+				}
+				if rpc.Method == "simulateTransaction" {
+					once.Do(func() { close(entered) })
+					select {
+					case <-release:
+					case <-req.Context().Done():
+						return nil, req.Context().Err()
+					}
+				}
+				return fake.RoundTrip(req)
+			})
+			var clock atomic.Int64
+			clock.Store(time.Now().Unix())
+			svc, err := NewService(Config{DataDir: t.TempDir(), FastKDF: true, FixtureMode: true, RPCTransport: rt, Now: func() time.Time { return time.Unix(clock.Load(), 0) }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer svc.Close()
+			w, err := svc.CreateNativeWallet(ctx, "review", RoleTrading, "https://api.devnet.solana.com")
+			if err != nil {
+				t.Fatal(err)
+			}
+			dst := Base58Encode(bytes.Repeat([]byte{4}, 32))
+			if change == "vault" {
+				vault, err := svc.CreateNativeWallet(ctx, "emergency", RoleVault, "https://api.devnet.solana.com")
+				if err != nil {
+					t.Fatal(err)
+				}
+				dst = vault.PublicKey
+			}
+			p := w.Policy
+			p.Operations = []string{"solana.nativeTransfer"}
+			p.Programs = []string{SolanaSystemProgram, SolanaComputeBudget}
+			p.Destinations = []string{dst}
+			p.SOLCap.MaxPerTxRaw = 50_000_000
+			p.SOLCap.MaxDailyRaw = 100_000_000
+			if change == "expired" {
+				p.ExpiresAt = clock.Load() + 60
+			}
+			w, err = svc.UpdatePolicy(ctx, w.ID, p, true, w.Policy.PolicyHash, "owner")
+			if err != nil {
+				t.Fatal(err)
+			}
+			type outcome struct {
+				review WalletReview
+				err    error
+			}
+			result := make(chan outcome, 1)
+			go func() {
+				r, e := svc.PrepareReview(ctx, PrepareReviewRequest{WalletID: w.ID, Operation: "solana.nativeTransfer", Destination: dst, AmountHuman: "0.01"})
+				result <- outcome{r, e}
+			}()
+			select {
+			case <-entered:
+			case r := <-result:
+				t.Fatalf("did not reach mock simulation: %v", r.err)
+			case <-time.After(5 * time.Second):
+				unblock()
+				t.Fatal("simulation not reached")
+			}
+			writes := make(chan error, 1)
+			go func() {
+				var e error
+				switch change {
+				case "freeze", "vault":
+					_, e = svc.SetGlobalFreeze(ctx, true, "offline check", "owner")
+				case "policy":
+					pol := w.Policy
+					pol.SOLCap.MaxPerTxRaw = 20_000_000
+					_, e = svc.UpdatePolicy(ctx, w.ID, pol, false, w.Policy.PolicyHash, "owner")
+				case "expired":
+					clock.Add(61)
+				default:
+					_, e = svc.SecurityStatus(ctx)
+				}
+				writes <- e
+			}()
+			select {
+			case err = <-writes:
+			case <-time.After(3 * time.Second):
+				unblock()
+				t.Fatal("policy or status operation waited for RPC")
+			}
+			unblock()
+			r := <-result
+			if err != nil {
+				t.Fatal(err)
+			}
+			var count int
+			if err = svc.db.QueryRow("SELECT count(*) FROM reviews WHERE wallet_id=?", w.ID).Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			if change == "unchanged" {
+				if r.err != nil || r.review.Status != ReviewStatusPrepared || !r.review.SimulationOK || count != 1 {
+					t.Fatalf("valid unsigned review missing: %v, persisted=%d", r.err, count)
+				}
+				svc.mu.Lock()
+				_, err = svc.recheckReviewAndWalletLocked(ctx, w.ID, r.review.ID, r.review.PolicyHash, r.review.ConnectionsHash)
+				svc.mu.Unlock()
+				if err != nil {
+					t.Fatal(err)
+				}
+				// The second check must enforce the same deadline as admission.
+				clock.Store(r.review.ExpiresAt)
+				svc.mu.Lock()
+				_, err = svc.recheckReviewAndWalletLocked(ctx, w.ID, r.review.ID, r.review.PolicyHash, r.review.ConnectionsHash)
+				svc.mu.Unlock()
+				if !errors.Is(err, ErrPolicyDenied) {
+					t.Errorf("expired review survived reacquisition at deadline: %v", err)
+				}
+				return
+			}
+			expected := ErrPolicyDenied
+			if change == "policy" {
+				expected = ErrPolicyConflict
+			}
+			if !errors.Is(r.err, expected) || r.review.ID != "" || count != 0 {
+				t.Errorf("review published across %s: err=%v persisted=%d", change, r.err, count)
+			}
+		})
+	}
+}
+
+func TestStep8CompetingReservations(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	cfg := Config{DataDir: dir, FixtureMode: true, FastKDF: true}
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	w, err := s.CreateNativeWallet(ctx, "reservation", RoleMining, "https://api.devnet.solana.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reserve := func(commit bool) error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		tx, e := s.db.BeginTx(ctx, nil)
+		if e != nil {
+			return e
+		}
+		defer tx.Rollback()
+		if e = s.reserveMiningRoundTxLocked(ctx, tx, w.ID, "devnet", 42, 60, 100); e != nil {
+			return e
+		}
+		if !commit {
+			return tx.Rollback()
+		}
+		return tx.Commit()
+	}
+	if err = reserve(false); err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		go func() { <-start; results <- reserve(true) }()
+	}
+	close(start)
+	allowed, denied := 0, 0
+	for i := 0; i < 2; i++ {
+		switch e := <-results; {
+		case e == nil:
+			allowed++
+		case errors.Is(e, ErrPolicyDenied):
+			denied++
+		default:
+			t.Fatal(e)
+		}
+	}
+	if allowed != 1 || denied != 1 {
+		t.Fatalf("allowed=%d denied=%d", allowed, denied)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = reserve(true); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("lost cap on restart: %v", err)
+	}
+	var spent, reserved int64
+	if err = s.db.QueryRow("SELECT spent_lamports,reserved_lamports FROM mining_round_usage WHERE wallet_id=? AND cluster='devnet' AND round_slot=42", w.ID).Scan(&spent, &reserved); err != nil || reserved != 60 || spent != 0 {
+		t.Fatalf("spent=%d reserved=%d err=%v", spent, reserved, err)
 	}
 }

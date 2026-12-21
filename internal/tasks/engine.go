@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,6 +14,13 @@ import (
 
 // RunInput provides execution context to DomainRunner and AIGovernor.
 type RunInput struct {
+	fillRunID           string
+	fillRevision        int
+	queuedPolicy        string
+	queuedAt            int64
+	reviewedPolicy      string
+	parentPolicy        string
+	edgeID              string
 	RunID               string  `json:"runId,omitempty"`
 	TriggerSource       string  `json:"triggerSource"`
 	ParentRunID         string  `json:"parentRunId,omitempty"`
@@ -59,38 +67,47 @@ type NotifyHook func(ctx context.Context, task Task, run TaskRun)
 // ReflectHook triggers periodic self-learning reflection evaluation after every CadenceRuns.
 type ReflectHook func(ctx context.Context, task Task, run TaskRun)
 
+// PaperExposure is a complete task-scoped observation or the reader returns an error.
+type PaperExposure struct {
+	TaskID                         string
+	AsOf                           time.Time
+	OpenLossUSD, InitialCapitalUSD float64
+}
+type ExposureReader func(context.Context, string) (PaperExposure, error)
+
 // Config configures an authoritative Universal Task Engine instance.
 type Config struct {
-	DataDir         string
-	Now             func() time.Time
-	DomainRunner    DomainRunner
-	AIGovernor      AIGovernor
-	NotifyHook      NotifyHook
-	ReflectHook     ReflectHook
-	IsKillActive    func(ctx context.Context) bool
-	IsMacroBlackout func(ctx context.Context, windowMin int) (bool, string)
-	IsMacroWindow   func(ctx context.Context, preMin, postMin int, impacts []string) (bool, string)
-	RiskChecker     func(ctx context.Context, task Task) (bool, string)
+	ScriptSource      func(context.Context, string) (string, error)
+	DataDir           string
+	Now               func() time.Time
+	DomainRunner      DomainRunner
+	AIGovernor        AIGovernor
+	NotifyHook        NotifyHook
+	ReflectHook       ReflectHook
+	IsKillActive      func(ctx context.Context) bool
+	IsMacroWindow     func(ctx context.Context, preMin, postMin int, impacts []string) (bool, string)
+	ReadPaperExposure ExposureReader
 }
 
 // Engine schedules, executes, chains, and monitors tasks across all Fased domains.
 type Engine struct {
-	store           *Store
-	now             func() time.Time
-	domainRunner    DomainRunner
-	aiGovernor      AIGovernor
-	notifyHook      NotifyHook
-	reflectHook     ReflectHook
-	isKillActive    func(ctx context.Context) bool
-	isMacroBlackout func(ctx context.Context, windowMin int) (bool, string)
-	isMacroWindow   func(ctx context.Context, preMin, postMin int, impacts []string) (bool, string)
-	riskChecker     func(ctx context.Context, task Task) (bool, string)
+	attachedMS        atomic.Int64
+	store             *Store
+	now               func() time.Time
+	domainRunner      DomainRunner
+	aiGovernor        AIGovernor
+	notifyHook        NotifyHook
+	reflectHook       ReflectHook
+	isKillActive      func(ctx context.Context) bool
+	isMacroWindow     func(ctx context.Context, preMin, postMin int, impacts []string) (bool, string)
+	readPaperExposure ExposureReader
 
 	killed atomic.Bool
 
-	subMu sync.Mutex
-	subs  map[uint64]chan TaskEvent
-	subID uint64
+	subMu             sync.Mutex
+	subscribersClosed bool
+	subs              map[uint64]chan TaskEvent
+	subID             uint64
 
 	runMu      sync.Mutex
 	inFlight   map[string]context.CancelFunc
@@ -103,13 +120,17 @@ type Engine struct {
 	activeEventCount atomic.Int32
 	mutationSeq      atomic.Uint64
 
-	loopMu     sync.Mutex
-	stopped    bool
-	baseCtx    context.Context
-	baseCancel context.CancelFunc
-	loopCancel context.CancelFunc
-	wakeCh     chan struct{}
-	wg         sync.WaitGroup
+	lifecycleMu sync.Mutex
+	closed      bool
+	closeErr    error
+	loopMu      sync.Mutex
+	stopped     bool
+	baseCtx     context.Context
+	baseCancel  context.CancelFunc
+	loopCancel  context.CancelFunc
+	loopCtx     context.Context
+	wakeCh      chan struct{}
+	wg          sync.WaitGroup
 }
 
 func (e *Engine) signalWake() {
@@ -122,18 +143,25 @@ func (e *Engine) signalWake() {
 	}
 }
 
-func (e *Engine) spawnTracked(fn func(context.Context)) bool {
+func (e *Engine) stoppedLocked() bool { return e.stopped || e.loopCtx != nil && e.loopCtx.Err() != nil }
+
+// Serialize admission with Stop and Close. Manual runs need the same
+// drain guarantee as queued work, including their final durable write.
+func (e *Engine) beginWork() (context.Context, bool) {
 	e.loopMu.Lock()
-	if e.stopped {
-		e.loopMu.Unlock()
-		return false
-	}
-	parent := e.baseCtx
-	if parent == nil {
-		parent = context.Background()
+	defer e.loopMu.Unlock()
+	if e.stoppedLocked() {
+		return nil, false
 	}
 	e.wg.Add(1)
-	e.loopMu.Unlock()
+	return e.baseCtx, true
+}
+
+func (e *Engine) spawnTracked(fn func(context.Context)) bool {
+	parent, ok := e.beginWork()
+	if !ok {
+		return false
+	}
 	go func() {
 		defer e.wg.Done()
 		fn(parent)
@@ -150,25 +178,25 @@ func NewEngine(cfg Config) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
+	store.scriptSource = cfg.ScriptSource
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	eng := &Engine{
-		store:           store,
-		now:             cfg.Now,
-		domainRunner:    cfg.DomainRunner,
-		aiGovernor:      cfg.AIGovernor,
-		notifyHook:      cfg.NotifyHook,
-		reflectHook:     cfg.ReflectHook,
-		isKillActive:    cfg.IsKillActive,
-		isMacroBlackout: cfg.IsMacroBlackout,
-		isMacroWindow:   cfg.IsMacroWindow,
-		riskChecker:     cfg.RiskChecker,
-		subs:            make(map[uint64]chan TaskEvent),
-		inFlight:        make(map[string]context.CancelFunc),
-		lastEmit:        make(map[string]time.Time),
-		reflecting:      make(map[string]bool),
-		baseCtx:         baseCtx,
-		baseCancel:      baseCancel,
-		wakeCh:          make(chan struct{}, 1),
+		store:             store,
+		now:               cfg.Now,
+		domainRunner:      cfg.DomainRunner,
+		aiGovernor:        cfg.AIGovernor,
+		notifyHook:        cfg.NotifyHook,
+		reflectHook:       cfg.ReflectHook,
+		isKillActive:      cfg.IsKillActive,
+		isMacroWindow:     cfg.IsMacroWindow,
+		readPaperExposure: cfg.ReadPaperExposure,
+		subs:              make(map[uint64]chan TaskEvent),
+		inFlight:          make(map[string]context.CancelFunc),
+		lastEmit:          make(map[string]time.Time),
+		reflecting:        make(map[string]bool),
+		baseCtx:           baseCtx,
+		baseCancel:        baseCancel,
+		wakeCh:            make(chan struct{}, 1),
 	}
 	eng.activeCacheDirty.Store(true)
 	store.SetMutationHook(func(deletedTaskID string) {
@@ -181,6 +209,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 			eng.runMu.Unlock()
 		}
 	})
+	eng.attachedMS.Store(cfg.Now().UnixMilli())
 	return eng, nil
 }
 
@@ -231,29 +260,53 @@ func (e *Engine) Close() error {
 	if e == nil {
 		return nil
 	}
-	e.Stop()
+	e.lifecycleMu.Lock()
+	defer e.lifecycleMu.Unlock()
+	if e.closed {
+		return e.closeErr
+	}
+	e.closed = true
+	e.stopLocked()
+	e.subMu.Lock()
+	e.subscribersClosed = true
+	for id, ch := range e.subs {
+		delete(e.subs, id)
+		close(ch)
+	}
+	e.subMu.Unlock()
 	e.runMu.Lock()
 	clear(e.lastEmit)
 	e.runMu.Unlock()
 	if e.store != nil {
-		return e.store.Close()
+		e.closeErr = e.store.Close()
 	}
-	return nil
+	return e.closeErr
 }
 
 // Start launches the 1s scheduler tick loop until Stop() or ctx cancellation.
 func (e *Engine) Start(ctx context.Context) {
-	e.loopMu.Lock()
-	if e.loopCancel != nil {
-		e.loopMu.Unlock()
+	e.lifecycleMu.Lock()
+	defer e.lifecycleMu.Unlock()
+	if e.closed || ctx.Err() != nil {
 		return
 	}
+	// Join a canceled generation before reusing the scheduler or its wait group.
+	if e.loopCtx != nil {
+		if e.loopCtx.Err() == nil {
+			return
+		}
+		e.stopLocked()
+	}
+	e.loopMu.Lock()
 	if e.stopped {
+		e.attachedMS.Store(e.now().UnixMilli())
 		e.stopped = false
 		e.baseCtx, e.baseCancel = context.WithCancel(context.Background())
 	}
 	lCtx, cancel := context.WithCancel(ctx)
-	e.loopCancel = cancel
+	e.loopCtx, e.loopCancel = lCtx, cancel
+	// Include tracked work admitted before Start. Capture this generation only.
+	context.AfterFunc(lCtx, e.baseCancel)
 	e.wg.Add(1)
 	e.loopMu.Unlock()
 
@@ -292,10 +345,21 @@ func (e *Engine) Start(ctx context.Context) {
 
 // Stop stops the scheduler loop and cancels any active runs cleanly.
 func (e *Engine) Stop() {
+	e.lifecycleMu.Lock()
+	defer e.lifecycleMu.Unlock()
+	if !e.closed {
+		e.stopLocked()
+	}
+}
+
+// Serialize the entire drain with Start so a new generation cannot add
+// workers to the wait group while the previous one is stopping.
+func (e *Engine) stopLocked() {
 	e.loopMu.Lock()
 	e.stopped = true
 	cancel := e.loopCancel
 	e.loopCancel = nil
+	e.loopCtx = nil
 	baseCancel := e.baseCancel
 	e.loopMu.Unlock()
 	if cancel != nil {
@@ -317,6 +381,11 @@ func (e *Engine) Stop() {
 func (e *Engine) Subscribe() (<-chan TaskEvent, func()) {
 	ch := make(chan TaskEvent, 64)
 	e.subMu.Lock()
+	if e.subscribersClosed {
+		close(ch)
+		e.subMu.Unlock()
+		return ch, func() {}
+	}
 	e.subID++
 	id := e.subID
 	e.subs[id] = ch
@@ -329,13 +398,6 @@ func (e *Engine) Subscribe() (<-chan TaskEvent, func()) {
 		}
 		e.subMu.Unlock()
 	}
-}
-
-// SetRiskChecker configures a dynamic risk/drawdown check evaluated before every task execution.
-func (e *Engine) SetRiskChecker(fn func(ctx context.Context, task Task) (bool, string)) {
-	e.loopMu.Lock()
-	e.riskChecker = fn
-	e.loopMu.Unlock()
 }
 
 // PublishEvent broadcasts a live TaskEvent to all active stream subscribers.
@@ -352,6 +414,16 @@ func (e *Engine) publish(ev TaskEvent) {
 		select {
 		case ch <- ev:
 		default:
+			latest := ev
+			select {
+			case <-ch:
+				latest.Gap = true
+			default:
+			}
+			select {
+			case ch <- latest:
+			default:
+			}
 		}
 	}
 	e.subMu.Unlock()
@@ -375,13 +447,14 @@ func (e *Engine) killBlocked(ctx context.Context) bool {
 
 // CreateTask creates a validated task (always Draft if createdVia is chat or mcp).
 func (e *Engine) CreateTask(ctx context.Context, in Task) (Task, error) {
+	if (in.CreatedVia == "chat" || in.CreatedVia == "mcp") && in.GoalDomain != GoalMining {
+		in.ApprovalPolicy = ApprovalManual
+		in.ExecutionBinding.AccountID = ""
+		in.ExecutionBinding.WalletHandle = ""
+		in.ExecutionBinding.NotificationChannels = nil
+	}
 	if in.CreatedVia == "chat" || in.CreatedVia == "mcp" || in.CreatedVia == "telegram" {
-		if in.HasLiveWalletBinding() || in.ApprovalPolicy == ApprovalAuto {
-			in.Status = StatusDraft
-		}
-		if in.CreatedVia == "chat" || in.CreatedVia == "mcp" {
-			in.Status = StatusDraft
-		}
+		in.Status = StatusDraft
 	}
 	t, err := e.store.CreateTask(ctx, in)
 	if err != nil {
@@ -393,6 +466,15 @@ func (e *Engine) CreateTask(ctx context.Context, in Task) (Task, error) {
 
 // InstantiateTemplate creates a task from a seeded or user-defined template ID.
 func (e *Engine) InstantiateTemplate(ctx context.Context, templateID string, overrides Task) (Task, error) {
+	def, err := e.PrepareTemplate(ctx, templateID, overrides)
+	if err != nil {
+		return Task{}, err
+	}
+	return e.CreateTask(ctx, def)
+}
+
+// PrepareTemplate produces the exact definition used for owner authentication and creation.
+func (e *Engine) PrepareTemplate(ctx context.Context, templateID string, overrides Task) (Task, error) {
 	tpl, err := e.store.GetTemplate(ctx, templateID)
 	if err != nil {
 		return Task{}, err
@@ -452,50 +534,47 @@ func (e *Engine) InstantiateTemplate(ctx context.Context, templateID string, ove
 	} else {
 		def.Status = StatusDraft
 	}
-	return e.CreateTask(ctx, def)
+	return def, nil
 }
 
 // Activate transitions a task to active unless kill switch is asserted.
 func (e *Engine) Activate(ctx context.Context, id string) (Task, error) {
-	if e.killBlocked(ctx) {
+	return e.transition(ctx, id, StatusActive, "", nil)
+}
+
+func (e *Engine) Pause(ctx context.Context, id, reason string) (Task, error) {
+	return e.transition(ctx, id, StatusPaused, reason, nil)
+}
+
+func (e *Engine) StopTask(ctx context.Context, id, reason string) (Task, error) {
+	return e.transition(ctx, id, StatusStopped, reason, nil)
+}
+
+// Persist the checked transition before cancellation so a stale review
+// cannot interrupt a replacement deployment.
+func (e *Engine) transition(ctx context.Context, id string, status TaskStatus, reason string, reviewed *Control) (Task, error) {
+	if status == StatusActive && e.killBlocked(ctx) {
 		return Task{}, errors.New("kill switch active; cannot activate task")
 	}
-	t, err := e.store.SetTaskStatus(ctx, id, StatusActive, "")
+	t, err := e.store.setTaskStatus(ctx, id, status, reason, reviewed)
 	if err != nil {
 		return Task{}, err
 	}
-	_, _ = e.store.AppendLog(ctx, TaskLog{TaskID: t.ID, Level: "info", Stage: "lifecycle", Message: "Task activated"})
-	e.publish(TaskEvent{Event: "task.updated", TaskID: t.ID, Task: &t})
-	return t, nil
-}
-
-// Pause pauses an active task cleanly.
-func (e *Engine) Pause(ctx context.Context, id, reason string) (Task, error) {
-	e.cancelTaskRuns(id)
-	t, err := e.store.SetTaskStatus(ctx, id, StatusPaused, reason)
-	if err != nil {
-		return Task{}, err
+	level, msg := "info", "Task activated"
+	if status != StatusActive {
+		e.cancelTaskRuns(id)
+		msg = "Task paused"
+		if strings.TrimSpace(reason) != "" {
+			msg += ": " + strings.TrimSpace(reason)
+		}
+		if status == StatusStopped {
+			e.runMu.Lock()
+			delete(e.lastEmit, id)
+			e.runMu.Unlock()
+			level, msg = "warn", "Task stopped"
+		}
 	}
-	msg := "Task paused"
-	if strings.TrimSpace(reason) != "" {
-		msg += ": " + strings.TrimSpace(reason)
-	}
-	_, _ = e.store.AppendLog(ctx, TaskLog{TaskID: t.ID, Level: "info", Stage: "lifecycle", Message: msg})
-	e.publish(TaskEvent{Event: "task.updated", TaskID: t.ID, Task: &t})
-	return t, nil
-}
-
-// StopTask marks a task stopped and cancels any in-flight run.
-func (e *Engine) StopTask(ctx context.Context, id, reason string) (Task, error) {
-	e.cancelTaskRuns(id)
-	e.runMu.Lock()
-	delete(e.lastEmit, id)
-	e.runMu.Unlock()
-	t, err := e.store.SetTaskStatus(ctx, id, StatusStopped, reason)
-	if err != nil {
-		return Task{}, err
-	}
-	_, _ = e.store.AppendLog(ctx, TaskLog{TaskID: t.ID, Level: "warn", Stage: "lifecycle", Message: "Task stopped"})
+	_, _ = e.store.AppendLog(ctx, TaskLog{TaskID: t.ID, Level: level, Stage: "lifecycle", Message: msg})
 	e.publish(TaskEvent{Event: "task.updated", TaskID: t.ID, Task: &t})
 	return t, nil
 }
@@ -520,7 +599,7 @@ func (e *Engine) KillAll(ctx context.Context, reason, actor string) ([]string, e
 	for _, id := range ids {
 		_, _ = e.store.AppendLog(ctx, TaskLog{TaskID: id, Level: "error", Stage: "kill_switch", Message: "Killed: " + reason})
 	}
-	e.publish(TaskEvent{Event: "tasks.killed", Reason: reason})
+	e.publish(TaskEvent{Event: TasksKilled, Reason: reason})
 	return ids, nil
 }
 
@@ -535,11 +614,38 @@ func (e *Engine) cancelTaskRuns(taskID string) {
 	e.runMu.Unlock()
 }
 
+// A clean, empty cache needs no generation context. Count refresh, policy
+// checks and queue admission must all finish before Stop can return.
+func (e *Engine) beginAdmission(ctx context.Context, eventOnly bool) (context.Context, func()) {
+	if e == nil || ctx.Err() != nil {
+		return nil, nil
+	}
+	count := &e.activeCount
+	if eventOnly {
+		count = &e.activeEventCount
+	}
+	if !e.activeCacheDirty.Load() && count.Load() == 0 {
+		return nil, nil
+	}
+	ctx, done, err := e.workContext(ctx)
+	if err != nil {
+		return nil, nil
+	}
+	total, events := e.ensureActiveCounts(ctx)
+	if total == 0 || eventOnly && events == 0 || ctx.Err() != nil || e.killBlocked(ctx) || ctx.Err() != nil {
+		done()
+		return nil, nil
+	}
+	return ctx, done
+}
+
 // Tick advances scheduled due tasks and enforces expiry constraints.
 func (e *Engine) Tick(ctx context.Context) {
-	if e == nil || !e.HasActiveTasks(ctx) || e.killBlocked(ctx) {
+	ctx, done := e.beginAdmission(ctx, false)
+	if done == nil {
 		return
 	}
+	defer done()
 	tasks, err := e.store.scheduledTasks(ctx)
 	if err != nil {
 		return
@@ -568,7 +674,7 @@ func (e *Engine) Tick(ctx context.Context) {
 					delete(e.inFlight, taskCopy.ID)
 					e.runMu.Unlock()
 				}()
-				_, _ = e.RunTaskNow(runCtx, taskCopy.ID, RunInput{TriggerSource: "scheduler"})
+				_, _ = e.RunTaskNow(runCtx, taskCopy.ID, RunInput{TriggerSource: "scheduler", queuedAt: taskCopy.NextRunAt, queuedPolicy: ComputeTaskPolicyHash(taskCopy)})
 			}) {
 				e.runMu.Lock()
 				delete(e.inFlight, taskCopy.ID)
@@ -591,13 +697,50 @@ func (e *Engine) hasInFlightLocked(taskID string) bool {
 // EmitEvent evaluates active event-scheduled and event-filtered continuous tasks matching topic,
 // enforces in-flight and cooldown deduplication, and returns the count of dispatched async runs.
 func (e *Engine) EmitEvent(ctx context.Context, topic, payloadJSON string) int {
-	if e == nil || !e.HasActiveEventTasks(ctx) || e.killBlocked(ctx) {
+	// Only these local adapters accept raw payloads. Market and Intel use
+	// Observe, while execution evidence must enter through the fill receiver.
+	topic = strings.TrimSpace(topic)
+	if topic != "wallet.watch.activity" && topic != "webhook.tradingview" && !strings.HasPrefix(topic, "mining.") {
 		return 0
 	}
-	cleanTopic := strings.TrimSpace(topic)
-	if cleanTopic == "" {
+	if topic == "mining.round.opened" {
+		var ev struct {
+			Event, Cluster, ProgramID, LedgerID string
+			RoundSlot                           int64
+		}
+		if json.Unmarshal([]byte(payloadJSON), &ev) != nil || ev.RoundSlot <= 0 || (ev.Event != "" && ev.Event != "round.opened") {
+			return 0
+		}
+		// A round may be observed by many wallets. Each task has its own
+		// binding and its own durable claim, independent of the event timestamp.
+		return e.emit(ctx, topic, payloadJSON, "round:"+ev.Cluster+":"+ev.ProgramID+":"+ev.LedgerID, ev.RoundSlot)
+	}
+	return e.emit(ctx, topic, payloadJSON, "", 0)
+}
+
+// Observation identifies one source delivery, shared by all of its topic aliases.
+// Observations cannot stand in for verified fills or privileged commands.
+type Observation struct {
+	Topic, Source string
+	Timestamp     int64
+	Payload       json.RawMessage
+}
+
+func (e *Engine) Observe(ctx context.Context, ev Observation) int {
+	market := strings.HasPrefix(ev.Topic, "market.") && strings.HasPrefix(ev.Source, "market:")
+	intel := (ev.Topic == "prediction.odds_shift" || ev.Topic == "world.prediction" || ev.Topic == "world.urgent" || ev.Topic == "news.fast") && strings.HasPrefix(ev.Source, "intel:")
+	if (!market && !intel) || ev.Timestamp <= 0 || strings.HasSuffix(ev.Source, ":") || !json.Valid(ev.Payload) {
 		return 0
 	}
+	return e.emit(ctx, ev.Topic, string(ev.Payload), ev.Source, ev.Timestamp)
+}
+
+func (e *Engine) emit(ctx context.Context, topic, payloadJSON, source string, stamp int64) int {
+	ctx, done := e.beginAdmission(ctx, true)
+	if done == nil {
+		return 0
+	}
+	defer done()
 	tasks, err := e.store.scheduledTasks(ctx)
 	if err != nil {
 		return 0
@@ -606,18 +749,16 @@ func (e *Engine) EmitEvent(ctx context.Context, topic, payloadJSON string) int {
 	nowUnix := nowTime.Unix()
 	dispatched := 0
 	for _, t := range tasks {
-		if t.ScheduleKind != ScheduleEvent && !(t.ScheduleKind == ScheduleContinuous && strings.TrimSpace(t.ScheduleSpec.EventFilter) != "") {
+		if !t.subscribesTo(topic) {
 			continue
 		}
 		if t.Constraints.MaxRuns > 0 && t.RunCount >= t.Constraints.MaxRuns {
 			continue
 		}
-		if t.Constraints.ExpiresAt > 0 && nowUnix > t.Constraints.ExpiresAt {
+		if t.Constraints.ExpiresAt > 0 && nowUnix >= t.Constraints.ExpiresAt {
 			continue
 		}
-		if !matchesEventFilter(t.ScheduleSpec.EventFilter, cleanTopic) {
-			continue
-		}
+
 		e.runMu.Lock()
 		if e.hasInFlightLocked(t.ID) {
 			e.runMu.Unlock()
@@ -625,7 +766,7 @@ func (e *Engine) EmitEvent(ctx context.Context, topic, payloadJSON string) int {
 		}
 		cooldownSec := t.Constraints.CooldownSec
 		// Guard high-frequency market.tick event tasks from firing continuously when CooldownSec is unset.
-		if cooldownSec <= 0 && cleanTopic == "market.tick" {
+		if cooldownSec <= 0 && topic == "market.tick" {
 			cooldownSec = 15
 		}
 		if cooldownSec > 0 {
@@ -639,6 +780,23 @@ func (e *Engine) EmitEvent(ctx context.Context, topic, payloadJSON string) int {
 				continue
 			}
 		}
+		if source != "" {
+			// Store mutations may call back into runMu. Never hold it during I/O.
+			e.runMu.Unlock()
+			claimed, err := e.store.ClaimTaskSignal(ctx, t.ID, "@source:"+source, stamp, "event")
+			if err != nil || !claimed {
+				continue
+			}
+			e.runMu.Lock()
+			if e.hasInFlightLocked(t.ID) {
+				e.runMu.Unlock()
+				continue
+			}
+			if prev, ok := e.lastEmit[t.ID]; ok && cooldownSec > 0 && nowTime.Sub(prev) < time.Duration(cooldownSec)*time.Second {
+				e.runMu.Unlock()
+				continue
+			}
+		}
 		if e.lastEmit == nil {
 			e.lastEmit = make(map[string]time.Time)
 		}
@@ -646,10 +804,12 @@ func (e *Engine) EmitEvent(ctx context.Context, topic, payloadJSON string) int {
 		e.runMu.Unlock()
 
 		taskID := t.ID
+		queuedPolicy := ComputeTaskPolicyHash(t)
 		if e.spawnTracked(func(runCtx context.Context) {
 			_, _ = e.RunTaskNow(runCtx, taskID, RunInput{
-				TriggerSource:    "event:" + cleanTopic,
-				EventTopic:       cleanTopic,
+				TriggerSource:    "event:" + topic,
+				queuedPolicy:     queuedPolicy,
+				EventTopic:       topic,
 				EventPayloadJSON: payloadJSON,
 			})
 		}) {
@@ -659,14 +819,82 @@ func (e *Engine) EmitEvent(ctx context.Context, topic, payloadJSON string) int {
 	return dispatched
 }
 
-// RunTaskNow executes a task synchronously through its configured ExecMode (standalone / ai / hybrid),
-// persists immutable run + structured telemetry logs, and triggers matching DAG child edges.
+// Bind synchronous work to both caller cancellation and the current engine generation.
+func (e *Engine) workContext(ctx context.Context) (context.Context, func(), error) {
+	parent, ok := e.beginWork()
+	if !ok {
+		return nil, nil, errors.New("tasks stopped")
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	detach := context.AfterFunc(parent, cancel)
+	return ctx, func() { detach(); cancel(); e.wg.Done() }, nil
+}
+
+// RunTaskNow executes a task synchronously and persists its run and telemetry.
 func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (TaskRun, error) {
+	ctx, done, err := e.workContext(ctx)
+	if err != nil {
+		return TaskRun{}, err
+	}
+	defer done()
+	if err := ctx.Err(); err != nil {
+		return TaskRun{}, err
+	}
 	if e.killBlocked(ctx) {
 		return TaskRun{}, errors.New("kill switch active; execution refused")
 	}
 	t, err := e.store.GetTask(ctx, id)
 	if err != nil {
+		return TaskRun{}, err
+	}
+	if t.GoalDomain != GoalMining {
+		if t.Status == StatusActive && t.runLimitReached() {
+			return TaskRun{}, errors.New("task run limit reached")
+		}
+		if t.HasLiveWalletBinding() && (t.Status != StatusActive || t.Attachments.GrantID == "") {
+			return TaskRun{}, errors.New("live task requires an active grant")
+		}
+		if err := e.CheckDeployment(ctx, t); err != nil {
+			return TaskRun{}, err
+		}
+		if input.TriggerSource == "scheduler" || strings.HasPrefix(input.TriggerSource, "event:") || strings.HasPrefix(input.TriggerSource, "webhook:") {
+			if t.Status != StatusActive || input.queuedPolicy != ComputeTaskPolicyHash(t) || t.Attachments.GrantID == "" {
+				return TaskRun{}, errors.New("scheduled task changed or is no longer active")
+			}
+		}
+		if strings.HasPrefix(input.TriggerSource, "webhook:") && !t.subscribesTo(input.EventTopic) {
+			return TaskRun{}, errors.New("task is not subscribed to this webhook")
+		}
+
+	}
+	if input.TriggerSource == "agent_approved" && (t.Status != StatusActive || t.HasLiveWalletBinding() || t.NeedsOwnerStepUpToActivate() || input.queuedPolicy == "" || input.queuedPolicy != ComputeTaskPolicyHash(t)) {
+		return TaskRun{}, errors.New("task changed or requires owner step-up in the Tasks panel")
+	}
+	if t.Imported() && (input.reviewedPolicy == "" || input.reviewedPolicy != ComputeTaskPolicyHash(t) || t.Status != StatusDraft || t.HasLiveWalletBinding() || t.ApprovalPolicy != ApprovalManual) {
+		return TaskRun{}, errors.New("review and replay the current imported draft before running Paper")
+	}
+	if strings.HasPrefix(input.TriggerSource, "dag:") {
+		parentID := strings.TrimPrefix(input.TriggerSource, "dag:")
+		parent, err := e.store.GetTask(ctx, parentID)
+		if err != nil || parent.Status != StatusActive || t.Status != StatusActive || e.CheckDeployment(ctx, parent) != nil || input.queuedPolicy != ComputeTaskPolicyHash(t) || input.parentPolicy != ComputeTaskPolicyHash(parent) || CheckChildPrivilege(parent, t) != nil || parent.Tainted && !t.Tainted {
+			return TaskRun{}, errors.New("linked task permission changed")
+		}
+		edges, err := e.store.ListEdges(ctx, parentID)
+		found := false
+		for _, edge := range edges {
+			if edge.ID == input.edgeID && edge.ChildTaskID == t.ID && edge.ParentTaskID == parentID {
+				found = true
+				break
+			}
+		}
+		if err != nil || !found {
+			return TaskRun{}, errors.New("task link no longer authorized")
+		}
+	}
+	if input.fillRunID != "" && (t.Status != StatusActive || t.ActiveRevision != input.fillRevision || !matchesEventFilter(t.ScheduleSpec.EventFilter, "trade.fill")) {
+		return TaskRun{}, errors.New("fill subscription changed before execution")
+	}
+	if err := t.validateExecutionTarget(); err != nil {
 		return TaskRun{}, err
 	}
 	if t.Status == StatusKilled {
@@ -684,7 +912,27 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 	}
 
 	// Enforce DailyLossCapUSD and cumulative MaxSpendUSD fail-closed before executing.
+	pauseRisk := func(reason string) error {
+		_, _ = e.Pause(ctx, t.ID, reason)
+		_, _ = e.store.AddLesson(ctx, TaskLesson{TaskID: t.ID, Category: "risk", Severity: "critical", Lesson: "Auto-paused: " + reason, RevisionVersion: t.ActiveRevision})
+		return errors.New(reason)
+	}
 	nowTime := e.now().UTC()
+	var exposure PaperExposure
+	if t.GoalDomain == GoalTrading && (t.Constraints.DailyLossCapUSD > 0 || t.ReflectionPolicy.MaxDrawdownPct > 0) {
+		if e.readPaperExposure == nil {
+			return TaskRun{}, errors.New("paper exposure unavailable: missing reader")
+		}
+		exposure, err = e.readPaperExposure(ctx, t.ID)
+		if err != nil {
+			return TaskRun{}, fmt.Errorf("paper exposure unavailable: %w", err)
+		}
+		if exposure.TaskID != t.ID || exposure.AsOf.Before(nowTime) || exposure.AsOf.After(e.now()) ||
+			!(exposure.OpenLossUSD >= 0) || math.IsInf(exposure.OpenLossUSD, 0) ||
+			!(exposure.InitialCapitalUSD > 0) || math.IsInf(exposure.InitialCapitalUSD, 0) {
+			return TaskRun{}, errors.New("paper exposure unavailable: invalid observation")
+		}
+	}
 	if t.Constraints.DailyLossCapUSD > 0 {
 		dayStart := time.Date(nowTime.Year(), nowTime.Month(), nowTime.Day(), 0, 0, 0, 0, time.UTC).Unix()
 		dailyLossMicro, lErr := e.store.DailyLossMicroUSD(ctx, t.ID, dayStart)
@@ -692,17 +940,12 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 			return TaskRun{}, fmt.Errorf("daily loss cap verification failed (fail-closed): %w", lErr)
 		}
 		capMicro := int64(t.Constraints.DailyLossCapUSD * 1_000_000)
-		if dailyLossMicro >= capMicro {
+		if dailyLossMicro >= capMicro || exposure.OpenLossUSD >= float64(capMicro-dailyLossMicro)/1e6 {
 			reason := fmt.Sprintf("daily loss cap reached ($%.2f / $%.2f)", float64(dailyLossMicro)/1e6, t.Constraints.DailyLossCapUSD)
-			_, _ = e.Pause(ctx, t.ID, reason)
-			_, _ = e.store.AddLesson(ctx, TaskLesson{
-				TaskID:          t.ID,
-				Category:        "risk",
-				Severity:        "critical",
-				Lesson:          "Auto-paused: " + reason,
-				RevisionVersion: t.ActiveRevision,
-			})
-			return TaskRun{}, errors.New(reason)
+			if exposure.OpenLossUSD > 0 {
+				reason = fmt.Sprintf("realized+unrealized loss $%.2f reached daily cap $%.2f", float64(dailyLossMicro)/1e6+exposure.OpenLossUSD, t.Constraints.DailyLossCapUSD)
+			}
+			return TaskRun{}, pauseRisk(reason)
 		}
 	}
 	if t.Constraints.MaxSpendUSD > 0 {
@@ -713,35 +956,14 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 		capMicro := int64(t.Constraints.MaxSpendUSD * 1_000_000)
 		if spentMicro >= capMicro {
 			reason := fmt.Sprintf("max spend cap reached ($%.2f / $%.2f)", float64(spentMicro)/1e6, t.Constraints.MaxSpendUSD)
-			_, _ = e.Pause(ctx, t.ID, reason)
-			_, _ = e.store.AddLesson(ctx, TaskLesson{
-				TaskID:          t.ID,
-				Category:        "risk",
-				Severity:        "critical",
-				Lesson:          "Auto-paused: " + reason,
-				RevisionVersion: t.ActiveRevision,
-			})
-			return TaskRun{}, errors.New(reason)
+			return TaskRun{}, pauseRisk(reason)
 		}
 	}
 
-	e.loopMu.Lock()
-	rc := e.riskChecker
-	e.loopMu.Unlock()
-	if rc != nil {
-		if blocked, reason := rc(ctx, t); blocked {
-			if strings.TrimSpace(reason) == "" {
-				reason = "risk drawdown breaker triggered"
-			}
-			_, _ = e.Pause(ctx, t.ID, reason)
-			_, _ = e.store.AddLesson(ctx, TaskLesson{
-				TaskID:          t.ID,
-				Category:        "risk",
-				Severity:        "critical",
-				Lesson:          "Auto-paused: " + reason,
-				RevisionVersion: t.ActiveRevision,
-			})
-			return TaskRun{}, errors.New(reason)
+	if limit := t.ReflectionPolicy.MaxDrawdownPct; limit > 0 && exposure.InitialCapitalUSD > 0 {
+		if dd := 100 * exposure.OpenLossUSD / exposure.InitialCapitalUSD; dd >= limit {
+			reason := fmt.Sprintf("open drawdown %.2f%% reached limit %.2f%%", dd, limit)
+			return TaskRun{}, pauseRisk(reason)
 		}
 	}
 
@@ -749,16 +971,25 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 		input.TriggerSource = "manual"
 	}
 
-	if (t.GoalDomain == GoalTrading || t.GoalDomain == GoalNews) && (e.isMacroWindow != nil || e.isMacroBlackout != nil) {
+	runID := input.fillRunID
+	if t.GoalDomain != GoalMining && input.TriggerSource == "scheduler" {
+
+		runID, err = e.store.admitTrigger(ctx, t, "schedule:"+input.queuedPolicy, input.queuedAt, "", true)
+		if err != nil {
+			return TaskRun{}, err
+		}
+		if runID == "" {
+			return TaskRun{}, errors.New("scheduled interval already claimed")
+		}
+	}
+	admitted := runID != ""
+	if runID == "" {
+		runID = randomHexID("run_")
+	}
+	if (t.GoalDomain == GoalTrading || t.GoalDomain == GoalNews) && e.isMacroWindow != nil {
 		mg := t.Constraints.EffectiveMacroGuard()
 		if mg.Enabled {
-			var blocked bool
-			var detail string
-			if e.isMacroWindow != nil {
-				blocked, detail = e.isMacroWindow(ctx, mg.PreEventMin, mg.PostEventMin, mg.Impacts)
-			} else if e.isMacroBlackout != nil {
-				blocked, detail = e.isMacroBlackout(ctx, mg.PreEventMin)
-			}
+			blocked, detail := e.isMacroWindow(ctx, mg.PreEventMin, mg.PostEventMin, mg.Impacts)
 			if blocked {
 				cleanDetail := strings.TrimSpace(detail)
 				switch mg.Action {
@@ -773,7 +1004,6 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 					input.MacroRegimeOverride = mg.RegimeTarget
 					input.MacroEventDetail = cleanDetail
 				default: // "pause"
-					runID := randomHexID("run_")
 					nowSec := nowTime.Unix()
 					summary := "Macro Auto-Guard paused execution"
 					if cleanDetail != "" {
@@ -795,10 +1025,15 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 						ActionTaken:     "macro_risk_gate",
 						DecisionSummary: summary,
 					}
-					updatedTask, recErr := e.store.RecordRun(context.Background(), run, 0)
-					if recErr == nil {
-						e.publish(TaskEvent{Event: "task.run.completed", TaskID: t.ID, Task: &updatedTask, Run: &run})
+					updatedTask, recErr := e.store.recordRun(context.Background(), run, 0, admitted, &t)
+					if errors.Is(recErr, errRunReplaced) {
+						return run, recErr
 					}
+					if recErr != nil {
+						run.Status = "uncertain"
+						return run, recErr
+					}
+					e.publish(TaskEvent{Event: RunCompleted, TaskID: t.ID, Task: &updatedTask, Run: &run})
 					logEntry, _ := e.store.AppendLog(context.Background(), TaskLog{
 						TaskID:  t.ID,
 						RunID:   runID,
@@ -817,7 +1052,6 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 		}
 	}
 
-	runID := randomHexID("run_")
 	flightKey := t.ID + ":" + runID
 	runCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	e.runMu.Lock()
@@ -830,6 +1064,17 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 		e.runMu.Unlock()
 	}()
 
+	// Risk and macro reads may have blocked while the owner revoked the task.
+	if t.GoalDomain != GoalMining && t.Status == StatusActive {
+		if _, err = e.ActiveGrant(runCtx, t.ID, ComputeTaskPolicyHash(t)); err != nil {
+			if !admitted {
+				return TaskRun{}, err
+			}
+			run := TaskRun{ID: runID, TaskID: t.ID, TriggerSource: input.TriggerSource, ExecMode: t.ExecMode, Status: "skipped", RevisionVersion: t.ActiveRevision, StartedAt: nowTime.Unix(), FinishedAt: e.now().Unix(), DecisionSummary: err.Error()}
+			_, saveErr := e.store.recordRun(context.WithoutCancel(ctx), run, 0, true, &t)
+			return run, errors.Join(err, saveErr)
+		}
+	}
 	started := e.now()
 	input.RunID = runID
 	e.publish(TaskEvent{Event: "task.run.started", TaskID: t.ID, Task: &t, Reason: input.TriggerSource})
@@ -917,6 +1162,9 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 	errStr := ""
 	if runErr != nil {
 		runStatus = "failed"
+		if out.Status == "uncertain" {
+			runStatus = "uncertain"
+		}
 		errStr = runErr.Error()
 	} else if out.Status != "" {
 		runStatus = out.Status
@@ -949,48 +1197,54 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 		Error:           errStr,
 	}
 
-	updatedTask, recErr := e.store.RecordRun(context.Background(), run, updatedHybridAt)
-	if recErr == nil {
-		if out.RecommendPause && t.Constraints.StopOnReversal {
-			updatedTask, _ = e.Pause(context.Background(), t.ID, out.PauseReason)
+	updatedTask, recErr := e.store.recordRun(context.Background(), run, updatedHybridAt, admitted, &t)
+	if errors.Is(recErr, errRunReplaced) {
+		return run, recErr
+	}
+	if recErr != nil {
+		run.Status = "uncertain"
+		run.Error = "run outcome could not be committed, reconcile before retry"
+		return run, fmt.Errorf("%s: %w", run.Error, recErr)
+	}
+	if out.RecommendPause && t.Constraints.StopOnReversal {
+		updatedTask, _ = e.Pause(context.Background(), t.ID, out.PauseReason)
+	}
+	e.publish(TaskEvent{Event: RunCompleted, TaskID: t.ID, Task: &updatedTask, Run: &run})
+	if !t.Imported() && e.notifyHook != nil && len(updatedTask.ExecutionBinding.NotificationChannels) > 0 && (run.SignalEmitted || run.ThresholdHit || run.Status == "failed") {
+		taskSnap, runSnap := updatedTask, run
+		e.spawnTracked(func(parentCtx context.Context) {
+			nCtx, nCancel := context.WithTimeout(parentCtx, 10*time.Second)
+			defer nCancel()
+			e.notifyHook(nCtx, taskSnap, runSnap)
+		})
+	}
+	if !t.Imported() && e.reflectHook != nil && updatedTask.ReflectionPolicy.Enabled && run.Status == "completed" {
+		cadence := int64(updatedTask.ReflectionPolicy.CadenceRuns)
+		if cadence < 3 {
+			cadence = 5
 		}
-		e.publish(TaskEvent{Event: "task.run.completed", TaskID: t.ID, Task: &updatedTask, Run: &run})
-		if e.notifyHook != nil && len(updatedTask.ExecutionBinding.NotificationChannels) > 0 && (run.SignalEmitted || run.ThresholdHit || run.Status == "failed") {
-			taskSnap, runSnap := updatedTask, run
-			e.spawnTracked(func(parentCtx context.Context) {
-				nCtx, nCancel := context.WithTimeout(parentCtx, 10*time.Second)
-				defer nCancel()
-				e.notifyHook(nCtx, taskSnap, runSnap)
-			})
-		}
-		if e.reflectHook != nil && updatedTask.ReflectionPolicy.Enabled && run.Status == "completed" {
-			cadence := int64(updatedTask.ReflectionPolicy.CadenceRuns)
-			if cadence < 3 {
-				cadence = 5
+		if updatedTask.RunCount > 0 && updatedTask.RunCount%cadence == 0 {
+			e.runMu.Lock()
+			already := e.reflecting[updatedTask.ID]
+			if !already {
+				e.reflecting[updatedTask.ID] = true
 			}
-			if updatedTask.RunCount > 0 && updatedTask.RunCount%cadence == 0 {
-				e.runMu.Lock()
-				already := e.reflecting[updatedTask.ID]
-				if !already {
-					e.reflecting[updatedTask.ID] = true
-				}
-				e.runMu.Unlock()
-				if !already {
-					taskSnap, runSnap := updatedTask, run
-					if !e.spawnTracked(func(parentCtx context.Context) {
-						defer func() {
-							e.runMu.Lock()
-							delete(e.reflecting, taskSnap.ID)
-							e.runMu.Unlock()
-						}()
-						rCtx, rCancel := context.WithTimeout(parentCtx, 60*time.Second)
-						defer rCancel()
-						e.reflectHook(rCtx, taskSnap, runSnap)
-					}) {
+			e.runMu.Unlock()
+			if !already {
+				taskSnap, runSnap := updatedTask, run
+				if !e.spawnTracked(func(parentCtx context.Context) {
+					defer func() {
 						e.runMu.Lock()
 						delete(e.reflecting, taskSnap.ID)
 						e.runMu.Unlock()
-					}
+					}()
+					rCtx, rCancel := context.WithTimeout(parentCtx, 60*time.Second)
+					defer rCancel()
+					e.reflectHook(rCtx, taskSnap, runSnap)
+				}) {
+					e.runMu.Lock()
+					delete(e.reflecting, taskSnap.ID)
+					e.runMu.Unlock()
 				}
 			}
 		}
@@ -1009,7 +1263,7 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 	})
 	e.publish(TaskEvent{Event: "task.log", TaskID: t.ID, Log: &logEntry})
 
-	if input.Depth < MaxDAGDepth {
+	if run.Status != "uncertain" && run.Status != "pending_approval" && !t.Imported() && input.Depth < MaxDAGDepth {
 		e.dispatchChildren(ctx, t, run, out, input.Depth+1)
 	}
 	return run, runErr
@@ -1089,7 +1343,7 @@ func (e *Engine) dispatchChildren(ctx context.Context, parent Task, run TaskRun,
 			continue
 		}
 		child, cErr := e.store.GetTask(ctx, edge.ChildTaskID)
-		if cErr != nil || child.Status == StatusKilled || child.Status == StatusStopped {
+		if cErr != nil || parent.Status != StatusActive || child.Status != StatusActive || CheckChildPrivilege(parent, child) != nil {
 			continue
 		}
 		childID := child.ID
@@ -1101,7 +1355,7 @@ func (e *Engine) dispatchChildren(ctx context.Context, parent Task, run TaskRun,
 		mappedPayload := EvalPayloadMap(edge.PayloadMapJSON, parentResult)
 		e.spawnTracked(func(childCtx context.Context) {
 			_, _ = e.RunTaskNow(childCtx, childID, RunInput{
-				TriggerSource:    "dag:" + parent.ID,
+				TriggerSource: "dag:" + parent.ID, queuedPolicy: ComputeTaskPolicyHash(child), parentPolicy: ComputeTaskPolicyHash(parent), edgeID: edge.ID,
 				ParentRunID:      run.ID,
 				ParentOutputJSON: mappedPayload,
 				Depth:            nextDepth,
@@ -1110,10 +1364,10 @@ func (e *Engine) dispatchChildren(ctx context.Context, parent Task, run TaskRun,
 	}
 }
 
-// CreateSwarm builds a root coordinator task and linked worker child DAG cleanly.
-func (e *Engine) CreateSwarm(ctx context.Context, req SwarmRequest) (SwarmResponse, error) {
+// CreateWorkflow builds a root coordinator task and linked worker child DAG cleanly.
+func (e *Engine) CreateWorkflow(ctx context.Context, req WorkflowRequest) (WorkflowResponse, error) {
 	if len(req.Children) == 0 || len(req.Children) > MaxDAGFanOut {
-		return SwarmResponse{}, fmt.Errorf("swarm children must be 1..%d", MaxDAGFanOut)
+		return WorkflowResponse{}, fmt.Errorf("workflow children must be 1..%d", MaxDAGFanOut)
 	}
 	groupID := randomHexID("swm_")
 	rootTask, err := e.CreateTask(ctx, Task{
@@ -1131,7 +1385,7 @@ func (e *Engine) CreateSwarm(ctx context.Context, req SwarmRequest) (SwarmRespon
 		CreatedVia:       req.CreatedVia,
 	})
 	if err != nil {
-		return SwarmResponse{}, err
+		return WorkflowResponse{}, err
 	}
 
 	children := make([]Task, 0, len(req.Children))
@@ -1161,7 +1415,7 @@ func (e *Engine) CreateSwarm(ctx context.Context, req SwarmRequest) (SwarmRespon
 			ParentTaskID:     rootTask.ID,
 			SwarmGroupID:     groupID,
 			TemplateID:       ch.TemplateID,
-			CreatedVia:       "swarm",
+			CreatedVia:       "workflow",
 		}
 		if childIn.GoalObjective == "" {
 			childIn.GoalObjective = rootTask.GoalObjective
@@ -1172,7 +1426,7 @@ func (e *Engine) CreateSwarm(ctx context.Context, req SwarmRequest) (SwarmRespon
 			for _, prev := range children {
 				_ = e.store.DeleteTask(ctx, prev.ID)
 			}
-			return SwarmResponse{}, fmt.Errorf("swarm child[%d] failed: %w", i, cErr)
+			return WorkflowResponse{}, fmt.Errorf("workflow child[%d] failed: %w", i, cErr)
 		}
 		children = append(children, createdChild)
 	}
@@ -1190,14 +1444,14 @@ func (e *Engine) CreateSwarm(ctx context.Context, req SwarmRequest) (SwarmRespon
 				Condition:    cond,
 			})
 			if eErr != nil {
-				return SwarmResponse{}, eErr
+				return WorkflowResponse{}, eErr
 			}
 			edges = append(edges, ed)
 			continue
 		}
 		for _, pidIdx := range parents {
 			if pidIdx < 0 || pidIdx >= i || pidIdx >= len(children) {
-				return SwarmResponse{}, fmt.Errorf("invalid dependsOn index %d on child %d", pidIdx, i)
+				return WorkflowResponse{}, fmt.Errorf("invalid dependsOn index %d on child %d", pidIdx, i)
 			}
 			ed, eErr := e.store.AddEdge(ctx, TaskEdge{
 				ParentTaskID: children[pidIdx].ID,
@@ -1205,16 +1459,72 @@ func (e *Engine) CreateSwarm(ctx context.Context, req SwarmRequest) (SwarmRespon
 				Condition:    cond,
 			})
 			if eErr != nil {
-				return SwarmResponse{}, eErr
+				return WorkflowResponse{}, eErr
 			}
 			edges = append(edges, ed)
 		}
 	}
 
-	return SwarmResponse{
+	return WorkflowResponse{
 		SwarmGroupID: groupID,
 		RootTask:     rootTask,
 		Children:     children,
 		Edges:        edges,
 	}, nil
+}
+
+// ActiveGrant reloads authority at the point of use, including after a wait.
+func (e *Engine) ActiveGrant(ctx context.Context, id, policy string) (Task, error) {
+	if err := ctx.Err(); err != nil {
+		return Task{}, err
+	}
+	t, err := e.store.GetTask(ctx, id)
+	if err != nil {
+		return Task{}, err
+	}
+	if e.killBlocked(ctx) || t.Status != StatusActive || t.GoalDomain != GoalMining && t.Attachments.GrantID == "" || policy != ComputeTaskPolicyHash(t) {
+		return Task{}, errors.New("task grant changed or revoked")
+	}
+	if err = e.CheckDeployment(ctx, t); err != nil {
+		return Task{}, err
+	}
+	// Script resolution may block on another service. Never return a grant
+	// read before that wait without rechecking its deployment.
+	if len(t.Attachments.ScriptDigests) > 0 {
+		t, err = e.store.GetTask(ctx, id)
+		if err != nil {
+			return Task{}, err
+		}
+		if e.killBlocked(ctx) || t.Status != StatusActive || t.expired(e.now().Unix()) || ComputeTaskPolicyHash(t) != policy {
+			return Task{}, errors.New("task changed during strategy validation")
+		}
+	}
+	return t, ctx.Err()
+}
+
+func (t Task) subscribesTo(topic string) bool {
+	return (t.ScheduleKind == ScheduleEvent || t.ScheduleKind == ScheduleContinuous && strings.TrimSpace(t.ScheduleSpec.EventFilter) != "") && matchesEventFilter(t.ScheduleSpec.EventFilter, topic)
+}
+
+var ErrWebhookInactive = errors.New("target task must be active")
+
+// DispatchWebhook keeps explicit targeting distinct from a broadcast.
+// Failure of a selected task must never fall through to other subscriptions.
+func (e *Engine) DispatchWebhook(ctx context.Context, id, payload string) (TaskRun, int, error) {
+	if id == "" {
+		return TaskRun{}, e.EmitEvent(ctx, "webhook.tradingview", payload), nil
+	}
+	t, err := e.store.GetTask(ctx, id)
+	if err != nil {
+		return TaskRun{}, 0, err
+	}
+	if t.Status != StatusActive {
+		return TaskRun{}, 0, fmt.Errorf("%w (currently %s)", ErrWebhookInactive, t.Status)
+	}
+
+	if t.GoalDomain == GoalMining || !t.subscribesTo("webhook.tradingview") {
+		return TaskRun{}, 0, errors.New("task does not accept TradingView alerts")
+	}
+	run, err := e.RunTaskNow(ctx, t.ID, RunInput{TriggerSource: "webhook:tradingview", EventTopic: "webhook.tradingview", EventPayloadJSON: payload, queuedPolicy: ComputeTaskPolicyHash(t)})
+	return run, 0, err
 }

@@ -129,9 +129,11 @@ type symbolBuffer struct {
 	lastTradeWriteMs int64
 	book             *OrderBookSnapshot
 	bookUpdatedMs    int64
+	bookGeneration   uint64
 	candles          map[string]*ringBuf[Candle]
 	candlesUpdatedMs map[string]int64
 	activeIntervals  map[string]int64
+	intervalRefs     map[string]int
 }
 
 type shardKey struct {
@@ -222,6 +224,14 @@ func (fc *FeedCache) evictIdleShardsLocked(nowMs int64, maxIdle time.Duration) i
 	for k, sb := range fc.shards {
 		if sb == nil || sb.lastAccessMs.Load() < cutoff {
 			if sb != nil {
+				sb.mu.RLock()
+				active := len(sb.intervalRefs) > 0
+				sb.mu.RUnlock()
+				if active {
+					continue
+				}
+			}
+			if sb != nil {
 				evictedSet[sb] = struct{}{}
 			}
 			delete(fc.shards, k)
@@ -257,24 +267,29 @@ func (fc *FeedCache) ShardCount() int {
 	return len(seen)
 }
 
-// MarkIntervalActive registers an interval to be rolled incrementally on every live trade tick.
-// Inactive higher timeframes are computed lazily from 1m bars on GetCandles.
-func (fc *FeedCache) MarkIntervalActive(venue, symbol, interval string) {
-	if fc == nil {
-		return
-	}
-	iv := strings.TrimSpace(interval)
-	stepSec, ok := validIntervals[iv]
-	if !ok {
-		return
+// Higher timeframes run only while subscribed. The base minute is always active.
+func (fc *FeedCache) acquireInterval(venue, symbol, iv string) func() {
+	step, ok := validIntervals[iv]
+	if !ok || iv == "1m" {
+		return func() {}
 	}
 	sb := fc.shard(venue, symbol, true)
 	sb.mu.Lock()
-	if sb.activeIntervals == nil {
-		sb.activeIntervals = map[string]int64{"1m": 60}
+	if sb.intervalRefs == nil {
+		sb.intervalRefs = make(map[string]int)
 	}
-	sb.activeIntervals[iv] = stepSec
+	sb.intervalRefs[iv]++
+	sb.activeIntervals[iv] = step
 	sb.mu.Unlock()
+	return func() {
+		sb.mu.Lock()
+		defer sb.mu.Unlock()
+		sb.intervalRefs[iv]--
+		if sb.intervalRefs[iv] == 0 {
+			delete(sb.intervalRefs, iv)
+			delete(sb.activeIntervals, iv)
+		}
+	}
 }
 
 func isDuplicateTailTrade(trades *ringBuf[TradeTick], t TradeTick) bool {
@@ -317,7 +332,7 @@ func applyTradeToCandleRing(bars *ringBuf[Candle], stepSec int64, t TradeTick) (
 			c.Volume += t.Size
 			if t.Side == "buy" {
 				c.BuyVolume += t.Size
-			} else {
+			} else if t.Side == "sell" {
 				c.SellVolume += t.Size
 			}
 			c.Trades++
@@ -334,7 +349,7 @@ func applyTradeToCandleRing(bars *ringBuf[Candle], stepSec int64, t TradeTick) (
 					c.Volume += t.Size
 					if t.Side == "buy" {
 						c.BuyVolume += t.Size
-					} else {
+					} else if t.Side == "sell" {
 						c.SellVolume += t.Size
 					}
 					c.Trades++
@@ -356,7 +371,7 @@ func applyTradeToCandleRing(bars *ringBuf[Candle], stepSec int64, t TradeTick) (
 	}
 	if t.Side == "buy" {
 		c.BuyVolume = t.Size
-	} else {
+	} else if t.Side == "sell" {
 		c.SellVolume = t.Size
 	}
 	bars.push(c)
@@ -561,6 +576,21 @@ func (fc *FeedCache) TradesInRange(venue, symbol string, startMs, endMs int64) [
 // SetOrderBook stores an immutable L2 snapshot in the symbol shard with zero slice cloning.
 // Producers must treat Bids/Asks as immutable after calling SetOrderBook.
 func (fc *FeedCache) SetOrderBook(venue, symbol string, snap OrderBookSnapshot) {
+	fc.setBook(venue, symbol, snap, nil)
+}
+
+func (fc *FeedCache) bookEpoch(venue, symbol string) uint64 {
+	sb := fc.shard(venue, symbol, false)
+	if sb == nil {
+		return 0
+	}
+	sb.mu.RLock()
+	defer sb.mu.RUnlock()
+	return sb.bookGeneration
+}
+
+// A gap invalidates cached REST responses and any read started before it.
+func (fc *FeedCache) setBook(venue, symbol string, snap OrderBookSnapshot, expected *uint64) bool {
 	sb := fc.shard(venue, symbol, true)
 	nowMs := fc.now().UTC().UnixMilli()
 	// Cap slice capacities to their lengths so downstream append cannot alias shared backing arrays.
@@ -568,9 +598,17 @@ func (fc *FeedCache) SetOrderBook(venue, symbol string, snap OrderBookSnapshot) 
 	snap.Asks = snap.Asks[:len(snap.Asks):len(snap.Asks)]
 	stored := snap
 	sb.mu.Lock()
+	if expected != nil && sb.bookGeneration != *expected {
+		sb.mu.Unlock()
+		return false
+	}
+	if snap.Source == "sequence-gap" {
+		sb.bookGeneration++
+	}
 	sb.book = &stored
 	sb.bookUpdatedMs = nowMs
 	sb.mu.Unlock()
+	return true
 }
 
 // GetOrderBook returns a zero-copy view of the immutable cached L2 book and last update time in ms.
@@ -582,7 +620,7 @@ func (fc *FeedCache) GetOrderBook(venue, symbol string, limit int) (OrderBookSna
 	}
 	sb.mu.RLock()
 	defer sb.mu.RUnlock()
-	if sb.book == nil {
+	if sb.book == nil || sb.book.Source == "sequence-gap" {
 		return OrderBookSnapshot{}, 0, false
 	}
 	snap := *sb.book
@@ -597,7 +635,7 @@ func (fc *FeedCache) GetOrderBook(venue, symbol string, limit int) (OrderBookSna
 	return snap, sb.bookUpdatedMs, true
 }
 
-// UpsertCandles merges REST/historical bars with any live WS-rolled tip bars and marks interval active.
+// UpsertCandles merges REST/historical bars with any live WS-rolled tip bars without subscribing to live updates.
 func (fc *FeedCache) UpsertCandles(venue, symbol, interval string, bars []Candle) []Candle {
 	if len(bars) == 0 {
 		return nil
@@ -607,12 +645,6 @@ func (fc *FeedCache) UpsertCandles(venue, symbol, interval string, bars []Candle
 
 	sb.mu.Lock()
 	defer sb.mu.Unlock()
-	if stepSec, ok := validIntervals[interval]; ok {
-		if sb.activeIntervals == nil {
-			sb.activeIntervals = map[string]int64{"1m": 60}
-		}
-		sb.activeIntervals[interval] = stepSec
-	}
 	existingRing := sb.candles[interval]
 	existingLen := existingRing.len()
 	var lastExistingTime int64
@@ -666,29 +698,10 @@ func aggregateCandlesFromRing(base *ringBuf[Candle], stepSec int64) []Candle {
 	if n == 0 || stepSec <= 0 {
 		return nil
 	}
-	out := make([]Candle, 0, n/2+1)
+	out := make([]Candle, 0, rollupCapacity(base.at(0).Time, base.at(n-1).Time, stepSec, n))
 	for i := 0; i < n; i++ {
 		b := base.at(i)
-		bucket := (b.Time / stepSec) * stepSec
-		if bucket <= 0 {
-			bucket = stepSec
-		}
-		m := len(out)
-		if m > 0 && out[m-1].Time == bucket {
-			cur := out[m-1]
-			cur.High = math.Max(cur.High, b.High)
-			cur.Low = math.Min(cur.Low, b.Low)
-			cur.Close = b.Close
-			cur.Volume += b.Volume
-			cur.BuyVolume += b.BuyVolume
-			cur.SellVolume += b.SellVolume
-			cur.Trades += b.Trades
-			out[m-1] = cur
-		} else {
-			cur := b
-			cur.Time = bucket
-			out = append(out, cur)
-		}
+		out = appendRollup(out, b, max(stepSec, b.Time/stepSec*stepSec))
 	}
 	return out
 }

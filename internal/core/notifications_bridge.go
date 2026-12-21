@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/fased-ai/fased-app/internal/automation"
 	"github.com/fased-ai/fased-app/internal/tasks"
@@ -17,68 +18,108 @@ func (s *Store) runNotificationsBridge(ctx context.Context) {
 	if s == nil {
 		return
 	}
+
+	var wi *worldintel.Service
+	var eng *tasks.Engine
+	var mine *wenmining.Engine
 	var wiCh <-chan worldintel.StreamEvent
-	var wiUnsub func()
-	var tasksCh <-chan tasks.TaskEvent
-	var tasksUnsub func()
-	var miningCh <-chan wenmining.MiningEvent
-	var miningUnsub func()
-
-	defer func() {
-		if wiUnsub != nil {
-			wiUnsub()
+	var taskCh <-chan tasks.TaskEvent
+	var mineCh <-chan wenmining.MiningEvent
+	noop := func() {}
+	offWi, offTasks, offMine := noop, noop, noop
+	defer func() { offWi(); offTasks(); offMine() }()
+	var retry <-chan time.Time
+	attempts := 0
+	deliver := func(hint *tasks.TaskEvent) {
+		if eng == nil {
+			return
 		}
-		if tasksUnsub != nil {
-			tasksUnsub()
+		if err := eng.DeliverNotices(ctx, hint, s.workflows().ProjectRunNotice); err != nil {
+			if attempts < 3 && retry == nil {
+				attempts++
+				retry = time.After(time.Duration(attempts) * time.Second)
+			}
+		} else if hint == nil {
+			attempts = 0
 		}
-		if miningUnsub != nil {
-			miningUnsub()
-		}
-	}()
-
+	}
 	attach := func() {
-		if wiCh == nil {
-			if wi := s.loadedWorldIntelService(); wi != nil {
-				wiCh, wiUnsub = wi.Subscribe(worldintel.StreamFilter{})
+		if next := s.loadedWorldIntelService(); next != wi {
+			offWi()
+			wi, wiCh, offWi = next, nil, noop
+			if wi != nil {
+				wiCh, offWi = wi.Subscribe(worldintel.StreamFilter{})
 			}
 		}
-		if tasksCh == nil {
-			if eng := s.loadedTasksEngine(); eng != nil {
-				tasksCh, tasksUnsub = eng.Subscribe()
+		if next := s.loadedTasksEngine(); next != eng {
+			offTasks()
+			eng, taskCh, offTasks = next, nil, noop
+			retry = nil
+			attempts = 0
+			if eng != nil {
+				taskCh, offTasks = eng.Subscribe()
+				deliver(nil)
 			}
 		}
-		if miningCh == nil {
-			if mEng := s.loadedWENMiningEngine(); mEng != nil {
-				miningCh, miningUnsub = mEng.Subscribe()
+		if next := s.loadedWENMiningEngine(); next != mine {
+			offMine()
+			mine, mineCh, offMine = next, nil, noop
+			if mine != nil {
+				mineCh, offMine = mine.Subscribe()
 			}
 		}
 	}
-
-	busCh := s.busNotifyChannel()
+	bus := s.busNotifyChannel()
 	attach()
-
-	for {
+	for ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
 			return
-		case <-busCh:
-			busCh = s.busNotifyChannel()
+		case <-bus:
+			bus = s.busNotifyChannel()
 			attach()
+		case <-retry:
+			retry = nil
+			deliver(nil)
 		case ev, ok := <-wiCh:
 			if !ok {
 				wiCh = nil
+				attach()
+				continue
+			}
+			if wi != s.loadedWorldIntelService() {
+				attach()
 				continue
 			}
 			s.handleWorldIntelNotificationEvent(ctx, ev)
-		case ev, ok := <-tasksCh:
+		case ev, ok := <-taskCh:
 			if !ok {
-				tasksCh = nil
+				taskCh = nil
+				attach()
 				continue
 			}
-			s.handleTaskNotificationEvent(ctx, ev)
-		case ev, ok := <-miningCh:
+			if eng != s.loadedTasksEngine() {
+				attach()
+				continue
+			}
+			if ev.Gap {
+				deliver(nil)
+			}
+			if ev.Event == tasks.RunCompleted {
+				if !ev.Gap {
+					deliver(&ev)
+				}
+			} else {
+				s.handleTaskNotificationEvent(ctx, ev)
+			}
+		case ev, ok := <-mineCh:
 			if !ok {
-				miningCh = nil
+				mineCh = nil
+				attach()
+				continue
+			}
+			if mine != s.loadedWENMiningEngine() {
+				attach()
 				continue
 			}
 			s.handleMiningNotificationEvent(ctx, ev)
@@ -139,52 +180,7 @@ func (s *Store) handleWorldIntelNotificationEvent(ctx context.Context, ev worldi
 
 func (s *Store) handleTaskNotificationEvent(ctx context.Context, ev tasks.TaskEvent) {
 	switch ev.Event {
-	case "task.run.completed":
-		if ev.Task == nil || ev.Run == nil {
-			return
-		}
-		autoSvc, err := s.automationService()
-		if err != nil || autoSvc == nil {
-			return
-		}
-		sev := automation.SeverityInfo
-		tone := "success"
-		eventKey := "runs"
-		category := "task_run"
-		urgency := 0.55
-		sound := ""
-		if ev.Run.Status == "failed" {
-			sev = automation.SeverityCritical
-			tone = "error"
-			eventKey = "failures"
-			category = "task_error"
-			urgency = 0.90
-			sound = "error"
-		}
-		body := strings.TrimSpace(ev.Run.DecisionSummary)
-		if body == "" {
-			body = strings.TrimSpace(ev.Run.Error)
-		}
-		if body == "" {
-			body = fmt.Sprintf("Task %s finished (%s)", ev.Task.Name, ev.Run.Status)
-		}
-		_, _ = autoSvc.RecordNotification(ctx, automation.Notification{
-			Source:      automation.SourceTasks,
-			Category:    category,
-			EventKey:    eventKey,
-			Kind:        "task",
-			Severity:    sev,
-			Tone:        tone,
-			Sound:       sound,
-			Title:       fmt.Sprintf("[%s] %s", strings.ToUpper(string(ev.Task.GoalDomain)), ev.Task.Name),
-			Body:        body,
-			ActionRoute: "tasks",
-			ActionLabel: "View",
-			DedupeKey:   "task-run:" + ev.Run.ID,
-			Urgency:     urgency,
-			Untrusted:   ev.Task.Tainted,
-		})
-	case "tasks.killed":
+	case tasks.TasksKilled:
 		autoSvc, err := s.automationService()
 		if err != nil || autoSvc == nil {
 			return
@@ -193,7 +189,7 @@ func (s *Store) handleTaskNotificationEvent(ctx context.Context, ev tasks.TaskEv
 		if reason == "" {
 			reason = "Emergency tasks kill switch activated"
 		}
-		bucket := ev.Timestamp / 10000
+		bucket := ev.Timestamp / 10
 		_, _ = autoSvc.RecordNotification(ctx, automation.Notification{
 			Source:      automation.SourceTasks,
 			Category:    "security",

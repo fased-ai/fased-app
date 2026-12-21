@@ -188,9 +188,7 @@ export function EventTriggersPanel({
           : "8",
       );
       setCronExpr(tr.condition.cronExpr || "*/15 * * * *");
-      setScriptId(
-        tr.condition.scriptId || tr.action.scriptId || "ema-rsi-trend",
-      );
+      setScriptId(tr.condition.scriptId || "ema-rsi-trend");
       setDrawingId(tr.condition.drawingId || "");
       setActionType(tr.action.type || "notify");
       setSeverity(tr.action.severity || "warn");
@@ -612,7 +610,8 @@ export function EventTriggersPanel({
                         </span>
                       </div>
                       <span className="f-pill f-mono">
-                        {tr.fireCount}x · {tr.kind}
+                        {tr.fireCount}x · {tr.kind}{" "}
+                        {tr.unsupportedAction && `· ${tr.action.type}`}
                       </span>
                     </div>
                     <div className="auto-item-meta">
@@ -622,7 +621,7 @@ export function EventTriggersPanel({
                       <button
                         type="button"
                         className="wt-btn-soft"
-                        disabled={busy}
+                        disabled={busy || tr.unsupportedAction}
                         onClick={() => {
                           setBusy(true);
                           void saveEventTrigger(core, {
@@ -643,7 +642,7 @@ export function EventTriggersPanel({
                       <button
                         type="button"
                         className="wt-btn-soft"
-                        disabled={busy}
+                        disabled={busy || tr.unsupportedAction}
                         onClick={() => {
                           setBusy(true);
                           void testEventTrigger(core, tr.id, true)

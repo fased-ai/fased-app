@@ -21,7 +21,7 @@ export function CreateClusterModal({
   }) => Promise<boolean>;
   onClose: () => void;
 }) {
-  const [name, setName] = useState("Trading Swarm");
+  const [name, setName] = useState("Trading Cluster");
   const [count, setCount] = useState("5");
   const [role, setRole] = useState<WalletRole>("trading");
   const [maxPerTxSol, setMaxPerTxSol] = useState("0.5");
@@ -64,7 +64,7 @@ export function CreateClusterModal({
               <input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="Sniper Swarm"
+                placeholder="Trading Cluster"
                 required
               />
             </label>

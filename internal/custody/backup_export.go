@@ -357,16 +357,6 @@ func VerifyCustodySnapshotWithMasterKey(ctx context.Context, dbPath string, rawM
 	return meta, err
 }
 
-// CountCustodySnapshotMeta returns wallet/key counts from an offline custody.sqlite snapshot.
-func CountCustodySnapshotMeta(ctx context.Context, dbPath string) CustodyBackupMeta {
-	db, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		return CustodyBackupMeta{}
-	}
-	defer db.Close()
-	return countCustodyMeta(ctx, db, false)
-}
-
 func (c *SocketClient) ExportCustodyBackup(ctx context.Context, dstSQLite io.Writer, opts CustodyBackupOptions, actor string) (CustodyBackupBundle, error) {
 	if dstSQLite == nil {
 		return CustodyBackupBundle{}, errors.New("destination writer required")

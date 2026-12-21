@@ -76,5 +76,58 @@ func TestUpdateDefersOnDurableObligations(t *testing.T) {
 			t.Fatal(err)
 		}
 		check(true)
+		if store == "tasks" {
+			exec("CREATE TABLE mining_group_members(pending_slot); INSERT INTO mining_group_members VALUES(20)")
+			if err := MarkSchema(db, TaskSchema); err != nil {
+				t.Fatal(err)
+			}
+			if err := MarkSchema(db, 1); err == nil {
+				t.Fatal("downgrade accepted")
+			}
+			check(false)
+			exec("UPDATE mining_group_members SET pending_slot=0")
+			check(true)
+		}
+	}
+}
+
+func TestStep8BusyUpdateAndLaterCommit(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "tasks"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dir, "tasks", "tasks.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err = db.Exec("PRAGMA journal_mode=DELETE;CREATE TABLE tasks(goal_domain,status);INSERT INTO tasks VALUES ('mining','completed')"); err != nil {
+		t.Fatal(err)
+	}
+	if err = CheckIdle(ctx, dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("BEGIN EXCLUSIVE; UPDATE tasks SET status='active'"); err != nil {
+		t.Fatal(err)
+	}
+	if err = CheckIdle(ctx, dir); err == nil {
+		t.Error("busy store treated as idle")
+	}
+	if _, err = db.Exec("ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+	if err = CheckIdle(ctx, dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("UPDATE tasks SET status='active'"); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = CheckIdle(ctx, dir); err == nil {
+		t.Fatal("accepted later commitment after reopening")
 	}
 }

@@ -452,7 +452,6 @@ export function exportScriptToHub(
     description?: string;
     version?: string;
     category?: string;
-    publishRemote?: boolean;
   },
 ): Promise<HubPackage> {
   return core.request<HubPackage>("hub/export-script", "POST", input);
@@ -465,7 +464,6 @@ export function exportTaskToHub(
     authorName?: string;
     description?: string;
     version?: string;
-    publishRemote?: boolean;
     includePaperProof?: boolean;
     proofWindowDays?: number;
     forkedFrom?: ForkOrigin;
@@ -493,7 +491,7 @@ export function isIndicatorHubPackage(
 export function isStrategyHubPackage(
   pkg: Pick<HubPackage, "kind" | "category" | "payload">,
 ): boolean {
-  if (pkg.kind === "task_flow") return true;
+  if (pkg.kind === "task_flow" || pkg.kind === "desk_blueprint") return true;
   if (pkg.kind === "fasedscript") {
     return !isIndicatorHubPackage(pkg);
   }
@@ -661,4 +659,35 @@ export function buildStrategyTaskDraft(args: {
     execMode: "hybrid",
     approvalPolicy: "semi_auto",
   };
+}
+
+export function hubKindLabel(kind: HubPackage["kind"]): string {
+  switch ((kind || "").toLowerCase().trim()) {
+    case "task_flow":
+      return "Visual Flow";
+    case "wen_curve":
+      return "WEN Curve";
+    case "fasedscript":
+      return "FasedScript";
+    case "watchlist_pack":
+      return "Watchlist";
+    case "desk_blueprint":
+      return "Blueprint";
+    case "skill":
+      return "Skill";
+    default:
+      return kind;
+  }
+}
+
+export function formatHubPrice(
+  pkg: Pick<HubPackage, "priceMonthlyUsd" | "priceMonthlyFcod">,
+): string {
+  const usd = pkg.priceMonthlyUsd ?? 0;
+  const fcod = pkg.priceMonthlyFcod ?? 0;
+  if (usd <= 0 && fcod <= 0) return "Free";
+  const parts: string[] = [];
+  if (usd > 0) parts.push(`$${usd.toFixed(0)}/mo`);
+  if (fcod > 0) parts.push(`${fcod.toFixed(0)} FCOD`);
+  return parts.join(" · ");
 }

@@ -2,6 +2,8 @@ package custody
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -65,7 +67,7 @@ func TestSignerP1HardeningFlockDaemonLockSDNotifyAndDeFiPolicy(t *testing.T) {
 		t.Fatal("expected DaemonMode without --socket/--require-owner-auth to still block Mainnet transfer when AllowMainnetCustody=false")
 	}
 
-	// 3. Interactive DeFi MUST enforce w.Policy.Programs allowlist AND cumulative daily USD cap in PrepareReview.
+	// 3. Neither imported grants nor saved reviews can enable unsupported actions.
 	defiDir := t.TempDir()
 	defiSvc, err := NewService(Config{DataDir: defiDir, FastKDF: true, FixtureMode: true})
 	if err != nil {
@@ -81,7 +83,7 @@ func TestSignerP1HardeningFlockDaemonLockSDNotifyAndDeFiPolicy(t *testing.T) {
 		Role:         RoleTrading,
 		ApprovalMode: ApprovalManualReview,
 		Operations:   []string{"solana.nativeTransfer", "jupiter.swap", DeFiOpDeposit, DeFiOpClaim},
-		Programs:     []string{SolanaSystemProgram, SolanaComputeBudget, SolanaTokenProgram, SolanaATAProgram, onchain.MeteoraDLMMProgram},
+		Programs:     []string{SolanaSystemProgram, SolanaComputeBudget, SolanaTokenProgram, SolanaATAProgram, "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo"},
 		SOLCap: AssetCap{
 			Asset:       "solana:native",
 			Symbol:      "SOL",
@@ -95,54 +97,37 @@ func TestSignerP1HardeningFlockDaemonLockSDNotifyAndDeFiPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UpdatePolicy: %v", err)
 	}
-	// Interactive call targeting Raydium CLMM (not in w.Policy.Programs) MUST be denied!
-	if _, err := defiSvc.PrepareReview(ctx, PrepareReviewRequest{
-		WalletID:      w.ID,
-		Operation:     DeFiOpDeposit,
-		Destination:   onchain.RaydiumCLMMProgram,
-		DeFiProgramID: onchain.RaydiumCLMMProgram,
-		DeFiPoolID:    "raydium-sol-usdc-clmm",
-		Mint:          onchain.USDC,
-		Decimals:      6,
-		AmountHuman:   "50",
-		EstimatedUSD:  50,
-		IsBotOrAuto:   false,
-	}); err == nil || !strings.Contains(err.Error(), "allowlisted in wallet policy") {
-		t.Fatalf("expected interactive DeFi policy program rejection, got %v", err)
+	for _, op := range ReadyPolicyForRole(RoleTrading, "devnet", 0, 0).Operations {
+		if isSolanaDeFiOp(op) {
+			t.Errorf("default trading policy offers %s", op)
+		}
 	}
-	// First $60 Meteora deposit executes cleanly -> uses $60 of $100 daily USD cap.
-	rev1, err := defiSvc.PrepareReview(ctx, PrepareReviewRequest{
-		WalletID:      w.ID,
-		Operation:     DeFiOpDeposit,
-		Destination:   onchain.MeteoraDLMMProgram,
-		DeFiProgramID: onchain.MeteoraDLMMProgram,
-		DeFiPoolID:    "meteora-sol-usdc-dlmm",
-		Mint:          onchain.USDC,
-		Decimals:      6,
-		AmountHuman:   "60",
-		EstimatedUSD:  60,
-	})
+	for _, op := range []string{DeFiOpDeposit, DeFiOpClaim, DeFiOpWithdraw, DeFiOpStake, DeFiOpSupply} {
+		_, err := defiSvc.PrepareReview(ctx, PrepareReviewRequest{WalletID: w.ID, Operation: op, Destination: "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo", Mint: onchain.USDC, Decimals: 6, AmountHuman: "60", EstimatedUSD: 60})
+		if !errors.Is(err, ErrPolicyDenied) {
+			t.Errorf("prepared %s: %v", op, err)
+		}
+	}
+	// A pre-existing review must fail on its operation before any signing or retry.
+	legacy := WalletReview{Status: ReviewStatusPrepared, ExpiresAt: time.Now().Add(time.Hour).Unix(), ID: "saved-lp-review", WalletID: w.ID, Operation: DeFiOpDeposit}
+	payload, err := json.Marshal(legacy)
 	if err != nil {
-		t.Fatalf("first DeFi PrepareReview ($60): %v", err)
+		t.Fatal(err)
 	}
-	if _, err := defiSvc.ExecuteNativeReview(ctx, w.ID, rev1.ID, "owner"); err != nil {
-		t.Fatalf("first DeFi ExecuteNativeReview: %v", err)
+	if _, err = defiSvc.db.ExecContext(ctx, "INSERT INTO reviews (id,wallet_id,status,payload_json,expires_at,created_at) VALUES (?,?,?,?,?,?)", legacy.ID, w.ID, "prepared", string(payload), time.Now().Add(time.Hour).UnixMilli(), time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
 	}
-	// Second $50 Meteora deposit ($60 + $50 = $110 > $100 daily cap) MUST be rejected upfront in PrepareReview!
-	if _, err := defiSvc.PrepareReview(ctx, PrepareReviewRequest{
-		WalletID:      w.ID,
-		Operation:     DeFiOpDeposit,
-		Destination:   onchain.MeteoraDLMMProgram,
-		DeFiProgramID: onchain.MeteoraDLMMProgram,
-		DeFiPoolID:    "meteora-sol-usdc-dlmm",
-		Mint:          onchain.USDC,
-		Decimals:      6,
-		AmountHuman:   "50",
-		EstimatedUSD:  50,
-	}); err == nil || !strings.Contains(err.Error(), "exceeds max daily USD cap") {
-		t.Fatalf("expected cumulative daily USD cap rejection in PrepareReview, got %v", err)
+	if err = defiSvc.Close(); err != nil {
+		t.Fatal(err)
 	}
-
+	reopened, err := NewService(Config{DataDir: defiDir, FastKDF: true, FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if _, err = reopened.ExecuteNativeReview(ctx, w.ID, legacy.ID, "owner"); !errors.Is(err, ErrPolicyDenied) || !strings.Contains(err.Error(), "unsupported operation") {
+		t.Errorf("saved review: %v", err)
+	}
 	// 4. sdNotifyReady delivers READY=1 over NOTIFY_SOCKET unixgram on Unix.
 	if runtime.GOOS != "windows" {
 		sockPath := filepath.Join(t.TempDir(), "notify.sock")

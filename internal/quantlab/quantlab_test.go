@@ -72,8 +72,8 @@ func TestNextBarOpenCausalSimulationAndRiskStops(t *testing.T) {
 
 func TestServiceScriptCRUDValidationReproducibilityAndPersistence(t *testing.T) {
 	dir := t.TempDir()
-	now := time.Date(2026, 11, 24, 14, 0, 0, 0, time.UTC)
 	candles := syntheticCandles(320)
+	now := time.Unix(candles[len(candles)-1].Time+3600, 0).UTC()
 
 	svc, err := NewService(Config{
 		DataDir:     dir,

@@ -52,8 +52,7 @@ export type PolymarketRuleAudit = {
 export type PolymarketBuilderSchedule = {
   enabled: boolean;
   builderCode?: string;
-  cloudSigningUrl?: string;
-  attributionMode: "cloud_hmac" | "public_code" | "none" | string;
+  attributionMode: "public_code" | "none" | string;
 };
 
 export type PolymarketSignerWallet = {

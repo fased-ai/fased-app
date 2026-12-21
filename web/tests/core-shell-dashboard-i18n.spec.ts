@@ -133,8 +133,11 @@ test("Dashboard loads live command overview, recovers from outage, and enforces 
 
   await page.getByTestId("overview-add-pane-btn").click();
   await expect(page.getByTestId("overview-add-pane-drawer")).toBeVisible();
-  await page.getByTestId("overview-add-pane-live_tv").click();
-  await expect(page.getByTestId("trade-bridge-pane-live_tv")).toBeVisible();
+  await expect(page.getByTestId("overview-add-pane-live_tv")).toHaveCount(0);
+  await page.getByTestId("overview-add-pane-news_heatmap").click();
+  await expect(
+    page.getByTestId("trade-bridge-pane-news_heatmap"),
+  ).toBeVisible();
   await expect(page.locator("iframe")).toHaveCount(0);
 
   await page.getByTestId("overview-templates-btn").click();
@@ -145,7 +148,9 @@ test("Dashboard loads live command overview, recovers from outage, and enforces 
     page.getByTestId("overview-custom-templates-list"),
   ).toContainText("Home Desk");
   await page.getByTestId("overview-reset-layout-btn").click();
-  await expect(page.getByTestId("trade-bridge-pane-live_tv")).toHaveCount(0);
+  await expect(page.getByTestId("trade-bridge-pane-news_heatmap")).toHaveCount(
+    0,
+  );
 
   // Verify Miner + Markets template mounts live modular #mine panes inside #overview.
   await page.getByTestId("overview-templates-btn").click();
@@ -345,4 +350,64 @@ test("unified bottom-left Settings modal switches tabs cleanly without overflow"
 
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
+});
+
+test("Step 6 hidden News wire waits for visibility and recovers on return", async ({
+  page,
+}) => {
+  let reads = 0;
+  await page.route("**/api/v1/intel/events?*", async (route) => {
+    const wire =
+      new URL(route.request().url()).searchParams.get("limit") === "80";
+    if (wire) reads++;
+    await route.fulfill({
+      json: {
+        events: wire
+          ? [
+              {
+                id: "source-local",
+                title: "Local visibility test",
+                sourceName: "Fixture",
+                publishedAt: 1700000000,
+                tickers: [],
+              },
+            ]
+          : [],
+        count: wire ? 1 : 0,
+      },
+    });
+  });
+  await page.goto(url + "/#overview");
+  const claim = JSON.parse(
+    await readFile(join(dir, "claim-code.json"), "utf8"),
+  );
+  await openOwnerSetup(page, claim.code);
+  await page.getByLabel("Create owner password").fill(fixturePassword);
+  await page
+    .getByRole("button", { name: "Claim workspace", exact: true })
+    .click();
+  await page.getByTestId("overview-templates-btn").click();
+  const visibility = async (hidden: boolean) =>
+    page.evaluate((h) => {
+      Object.defineProperty(document, "hidden", {
+        configurable: true,
+        value: h,
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+  await visibility(true);
+  await page.getByTestId("overview-template-trader_news").click();
+  const wire = page.getByTestId("trade-bridge-pane-news_wire");
+  await expect(wire).toBeVisible();
+  await wire.getByRole("button", { name: "All", exact: true }).click();
+  expect(reads).toBe(0);
+  await visibility(false);
+  await expect(wire.getByText("Local visibility test")).toBeVisible();
+  const first = reads;
+  await visibility(true);
+  await expect(wire.getByText("Local visibility test")).toHaveCount(0);
+  expect(reads).toBe(first);
+  await visibility(false);
+  await expect(wire.getByText("Local visibility test")).toBeVisible();
+  expect(reads).toBe(first + 1);
 });

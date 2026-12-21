@@ -17,11 +17,14 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/netguard"
 	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/qa8"
 )
 
 type clusterBinding struct {
@@ -34,7 +37,24 @@ type clusterBinding struct {
 	Manifest  *onchain.WENMiningVerifiedManifest
 }
 
+// Negative evidence is useful only for speculative discovery. Never apply it
+// to a recorded entry, ledger hit, index hit or an execution-time check.
+type recentEmptyRounds struct {
+	slots       [4]uint64
+	at          int64
+	contextSlot uint64
+}
+
+func (s rpcSnapshot) skipEmptyProbe(back uint64, now int64, floor uint64) bool {
+	r := s.recentEmpty
+	return back >= 1 && back <= uint64(len(r.slots)) && s.RoundSlot > back &&
+		s.Source == "devnet-rpc" && r.contextSlot > 0 && r.contextSlot >= floor &&
+		now >= r.at && now-r.at < roundItemsCacheTTLSec &&
+		r.slots[back-1] == s.RoundSlot-back && (back != 1 || s.LiveRaceRound == nil)
+}
+
 type rpcSnapshot struct {
+	recentEmpty           recentEmptyRounds
 	Source                string
 	ProgramID             string
 	LedgerID              string
@@ -52,6 +72,8 @@ type rpcSnapshot struct {
 	Staking               *onchain.WENMiningStakingStateAccount
 	Treasury              *onchain.WENMiningTreasuryStateAccount
 	StakePos              *onchain.WENMiningStakePositionAccount
+	StakeAbsent           bool
+	BalancesReady         bool
 	WalletSol             float64
 	WalletSat             float64
 	WalletBtc             float64
@@ -89,6 +111,11 @@ func (e *Engine) resolveClusterBinding(ctx context.Context, cluster string) clus
 		if !explicitDevOverride && e.DevnetProfile() == DevnetProfileQA {
 			devProg = onchain.WENMiningDevnetQAProgramID
 			devLedger = onchain.WENMiningDevnetQALedgerID
+		}
+		// Explicit program overrides must select the same BTC mint as custody.
+		if qa8.Enabled && devProg == qa8.Program {
+			devBTCMint = qa8.BTCMint
+		} else if devProg == onchain.WENMiningDevnetQAProgramID {
 			devBTCMint = onchain.WENMiningDevnetQABTCMint
 		}
 		devMint, _ = onchain.WENMiningMintPDA(devProg, devLedger)
@@ -145,6 +172,12 @@ func isNonKeyedCustodyRPCHost(host string) bool {
 }
 
 func (e *Engine) resolveClusterDirectRPC(cluster string) (rawURL string, host string, ok bool) {
+	if qa8.Enabled {
+		if normalizeCluster(cluster) != "devnet" {
+			return "", "", false
+		}
+		return qa8.RPC, qa8.RPC, true
+	}
 	c := normalizeCluster(cluster)
 	if e.resolveSolanaRPC != nil {
 		if raw, h, found := e.resolveSolanaRPC(c); found && strings.TrimSpace(raw) != "" {
@@ -251,6 +284,12 @@ func (e *Engine) callSolanaRPC(ctx context.Context, method string, params any) (
 	return e.callSolanaRPCForCluster(ctx, "devnet", method, params)
 }
 
+// Private receipt history uses the same fixed endpoint as the QA8 signer.
+// Keep redirect refusal and do not grant the general HTTP client local access.
+var privateHistoryClient = sync.OnceValue(func() *http.Client {
+	return netguard.NewSafeClient(8*time.Second, netguard.Options{LoopbackOnly: true})
+})
+
 func (e *Engine) callSolanaRPCForCluster(ctx context.Context, cluster, method string, params any) (json.RawMessage, error) {
 	if e.fixture {
 		return nil, errors.New("fixture mode active")
@@ -309,7 +348,12 @@ func (e *Engine) callSolanaRPCForCluster(ctx context.Context, cluster, method st
 				e.onRPCUsage(rpcHost, method, cost)
 			}
 		}
-		resp, err := e.httpClient.Do(req)
+		e.traffic.record(custody.DirectMiningUsage(rawRPC, cost, attempt > 0))
+		client := e.httpClient
+		if qa8.Enabled && (method == "getTransaction" || method == "getBlock" || method == "getSignaturesForAddress") && c == "devnet" && rawRPC == qa8.RPC {
+			client = privateHistoryClient()
+		}
+		resp, err := client.Do(req)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -406,11 +450,17 @@ func (e *Engine) getMultipleAccountsSlicedRawWithSlot(ctx context.Context, clust
 	out := make([][]byte, len(addrs))
 	owners := make([]string, len(addrs))
 	lamps := make([]uint64, len(addrs))
-	for i := 0; i < len(addrs) && i < len(res.Value); i++ {
+	if len(res.Value) != len(addrs) {
+		return nil, nil, nil, 0, errors.New("incomplete Solana account batch")
+	}
+	for i := range addrs {
 		if res.Value[i] == nil {
 			continue
 		}
 		owners[i] = strings.TrimSpace(res.Value[i].Owner)
+		if owners[i] == "" {
+			return nil, nil, nil, 0, errors.New("missing Solana account owner")
+		}
 		lamps[i] = res.Value[i].Lamports
 		if res.Value[i].Data[0] != "" {
 			if b, dErr := base64.StdEncoding.DecodeString(res.Value[i].Data[0]); dErr == nil {
@@ -508,11 +558,6 @@ func (e *Engine) ResolveDefaultMiningWalletID(ctx context.Context, cluster strin
 func (e *Engine) fetchAccounts(ctx context.Context, cluster, walletID string, addrs []string) ([][]byte, []uint64, string, error) {
 	accts, _, lamps, _, src, err := e.fetchAccountsSlicedWithOwnersAndSlot(ctx, cluster, walletID, addrs, -1, 0)
 	return accts, lamps, src, err
-}
-
-func (e *Engine) fetchAccountsWithSlot(ctx context.Context, cluster, walletID string, addrs []string) ([][]byte, []uint64, uint64, string, error) {
-	accts, _, lamps, ctxSlot, src, err := e.fetchAccountsSlicedWithOwnersAndSlot(ctx, cluster, walletID, addrs, -1, 0)
-	return accts, lamps, ctxSlot, src, err
 }
 
 // fetchAccountsChunked fetches arbitrary-length address lists in <=100-address batches
@@ -732,25 +777,33 @@ func (e *Engine) readTxBalanceDeltas(ctx context.Context, cluster, walletID, txS
 // parseVerifiedSPLTokenAmount validates a 165-byte SPL Token Account owned by the SPL Token
 // program and confirms mint, owner, and initialized/frozen account state before reading amount.
 func parseVerifiedSPLTokenAmount(data []byte, accountOwner, expectedMint, expectedOwner string) uint64 {
+	amount, _ := verifiedTokenBalance(data, accountOwner, expectedMint, expectedOwner)
+	return amount
+}
+
+func verifiedTokenBalance(data []byte, accountOwner, expectedMint, expectedOwner string) (uint64, bool) {
+	if accountOwner == "" && data == nil {
+		return 0, true
+	}
 	if len(data) != 165 {
-		return 0
+		return 0, false
 	}
 	if strings.TrimSpace(accountOwner) != custody.SolanaTokenProgram {
-		return 0
+		return 0, false
 	}
 	_, mintBytes, mErr := custody.ValidateSolanaPublicAddress(expectedMint)
 	if mErr != nil || !bytes.Equal(data[0:32], mintBytes[:]) {
-		return 0
+		return 0, false
 	}
 	_, ownerBytes, oErr := custody.ValidateSolanaPublicAddress(expectedOwner)
 	if oErr != nil || !bytes.Equal(data[32:64], ownerBytes[:]) {
-		return 0
+		return 0, false
 	}
 	// SPL Token AccountState at offset 108: 0=Uninitialized, 1=Initialized, 2=Frozen.
 	if data[108] != 1 && data[108] != 2 {
-		return 0
+		return 0, false
 	}
-	return binary.LittleEndian.Uint64(data[64:72])
+	return binary.LittleEndian.Uint64(data[64:72]), true
 }
 
 func (e *Engine) fetchWalletBalances(ctx context.Context, cluster, walletID, owner, satMint, btcMint string) (sol float64, sat float64, btc float64, solLamps uint64, satAtoms uint64, btcAtoms uint64) {
@@ -1589,9 +1642,20 @@ func (e *Engine) readGlobalSnapshot(ctx context.Context, c, walletID string, bin
 			}
 		}
 
+		// Piggyback the past window on the public round batch. Always give
+		// current shards priority within the provider's 100-account cap.
+		recentIdx := [4]int{prefetchedLRIdx, -1, -1, -1}
+		if c == "devnet" && prefetchedRKIdx >= 0 {
+			for i := 1; i < len(recentIdx) && prefetchedSlot > uint64(i+1) && len(addrs) < 100; i++ {
+				if addr, err := onchain.WENMiningRoundPDA(prog, ledger, prefetchedSlot-uint64(i+1)); err == nil && addr != "" {
+					recentIdx[i] = len(addrs)
+					addrs = append(addrs, addr)
+				}
+			}
+		}
 		rCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		raws, _, ctxSlot, rpcSource, err := e.fetchAccountsWithSlot(rCtx, c, walletID, addrs)
+		raws, owners, lamps, ctxSlot, rpcSource, err := e.fetchAccountsSlicedWithOwnersAndSlot(rCtx, c, walletID, addrs, -1, 0)
 		if err != nil {
 			if hasCache {
 				out := cached.data
@@ -1695,6 +1759,14 @@ func (e *Engine) readGlobalSnapshot(ctx context.Context, c, walletID string, bin
 		var rkAddrForShards string
 		if prefetchedRKIdx >= 0 && slot == prefetchedSlot && prefetchedRKIdx < len(raws) {
 			rkAddrForShards = prefetchedRKAddr
+			if c == "devnet" && ctxSlot > 0 && out.Runtime != nil && len(raws) == len(addrs) && len(owners) == len(raws) && len(lamps) == len(raws) {
+				out.recentEmpty = recentEmptyRounds{at: nowInner, contextSlot: ctxSlot}
+				for i, idx := range recentIdx {
+					if idx >= 0 && owners[idx] == "" && lamps[idx] == 0 && len(raws[idx]) == 0 {
+						out.recentEmpty.slots[i] = slot - uint64(i+1)
+					}
+				}
+			}
 			if len(raws[prefetchedRKIdx]) == onchain.WENMiningSpaceRound {
 				if rk, dErr := onchain.DecodeWENMiningRound(raws[prefetchedRKIdx]); dErr == nil {
 					out.Round = &rk
@@ -1922,19 +1994,28 @@ func (e *Engine) readWalletOverlay(ctx context.Context, c, walletID, walletPub s
 		defer cancel()
 		out := cachedWalletOverlay{fetchedAt: nowInner, cluster: c, walletID: walletID}
 		accts, owners, lamps, _, err := e.fetchAccountsWithOwners(rCtx, c, walletID, addrs)
-		if err == nil && len(lamps) > 0 {
+		if err == nil && len(lamps) == len(addrs) && len(owners) == len(addrs) && len(accts) == len(addrs) {
+			out.balancesReady = satIdx > 0 && btcIdx > 0
 			out.walletSolLamports = lamps[0]
 			out.walletSol = float64(out.walletSolLamports) / 1e9
 			if satIdx > 0 && satIdx < len(accts) && satIdx < len(owners) {
-				out.walletSatAtoms = parseVerifiedSPLTokenAmount(accts[satIdx], owners[satIdx], satMint, walletPub)
+				var ok bool
+				out.walletSatAtoms, ok = verifiedTokenBalance(accts[satIdx], owners[satIdx], satMint, walletPub)
+				out.balancesReady = out.balancesReady && ok
 				out.walletSat = float64(out.walletSatAtoms) / 1e9
 			}
 			if btcIdx > 0 && btcIdx < len(accts) && btcIdx < len(owners) {
-				out.walletBtcAtoms = parseVerifiedSPLTokenAmount(accts[btcIdx], owners[btcIdx], btcMint, walletPub)
+				var ok bool
+				out.walletBtcAtoms, ok = verifiedTokenBalance(accts[btcIdx], owners[btcIdx], btcMint, walletPub)
+				out.balancesReady = out.balancesReady && ok
 				out.walletBtc = float64(out.walletBtcAtoms) / 1e8
 			}
-			if posIdx > 0 && posIdx < len(accts) && len(accts[posIdx]) == onchain.WENMiningSpaceStakePosition {
-				if pos, dErr := onchain.DecodeWENMiningStakePosition(accts[posIdx]); dErr == nil {
+			// A null position and an unresolved position are different. Do not
+			// manufacture a position that might be consumed by the self-keeper.
+			if posIdx > 0 && owners[posIdx] == "" && lamps[posIdx] == 0 && accts[posIdx] == nil {
+				out.stakeAbsent = true
+			} else if posIdx > 0 && owners[posIdx] == prog && len(accts[posIdx]) == onchain.WENMiningSpaceStakePosition {
+				if pos, dErr := onchain.DecodeWENMiningStakePosition(accts[posIdx]); dErr == nil && pos.Owner == walletPub && pos.Ledger == ledger {
 					out.stakePos = &pos
 				}
 			}
@@ -2016,6 +2097,8 @@ func (e *Engine) readSnapshotWithOverlay(ctx context.Context, cluster, walletID 
 		snap.WalletSatAtoms = ov.walletSatAtoms
 		snap.WalletBtcAtoms = ov.walletBtcAtoms
 		snap.StakePos = ov.stakePos
+		snap.StakeAbsent = ov.stakeAbsent
+		snap.BalancesReady = ov.balancesReady
 	}
 	return snap
 }

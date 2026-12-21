@@ -15,6 +15,8 @@ import (
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/trade"
+	"github.com/fased-ai/fased-app/internal/tradeexec"
+	walletsvc "github.com/fased-ai/fased-app/internal/wallets"
 )
 
 func TestSprint6BCustodyV2HyperliquidMigrationClustersAndGuards(t *testing.T) {
@@ -33,7 +35,7 @@ func TestSprint6BCustodyV2HyperliquidMigrationClustersAndGuards(t *testing.T) {
 
 	// 1. Hyperliquid CreateVenueAccount seals AgentPrivateKey inside fased-signer (ZERO key in venue-accounts.json).
 	hlPrivHex := "0x2222222222222222222222222222222222222222222222222222222222222222"
-	created, err := st.CreateVenueAccount(ctx, CreateVenueAccountRequest{
+	created, err := tradeexec.EnrollAccount(ctx, &st.hl, &st.lt, tradeexec.CreateVenueAccountRequest{
 		Name:            "HL Custody V2 Testnet",
 		AccountType:     "hyperliquid_api",
 		Venue:           "hyperliquid",
@@ -51,7 +53,7 @@ func TestSprint6BCustodyV2HyperliquidMigrationClustersAndGuards(t *testing.T) {
 	if !created.CustodyV2Managed || !created.HasCredentials || !strings.HasPrefix(created.AgentAddress, "0x") {
 		t.Fatalf("expected CustodyV2Managed Hyperliquid account, got %+v", created)
 	}
-	rawJSON, err := os.ReadFile(st.venueAccountsPath())
+	rawJSON, err := os.ReadFile(st.venueFixturePath())
 	if err != nil {
 		t.Fatalf("read venue-accounts.json: %v", err)
 	}
@@ -73,8 +75,8 @@ func TestSprint6BCustodyV2HyperliquidMigrationClustersAndGuards(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sealPluginValue: %v", err)
 	}
-	venueAccountsMu.Lock()
-	list, _ := st.loadVenueAccountsLocked()
+
+	list, _ := st.readVenueFixture()
 	list = append(list, venueAccountRecord{
 		VenueAccountPublic: VenueAccountPublic{
 			ID: "ven_legacy_hl", Name: "Legacy HL", AccountType: "hyperliquid_api", Venue: "hyperliquid", Network: "testnet",
@@ -82,14 +84,13 @@ func TestSprint6BCustodyV2HyperliquidMigrationClustersAndGuards(t *testing.T) {
 		},
 		SealedAgentKey: sealedLegacy,
 	})
-	_ = st.saveVenueAccountsLocked(list)
-	venueAccountsMu.Unlock()
+	_ = st.writeVenueFixture(list)
 
-	migrated, err := st.MigrateLegacyHyperliquidAgentKeys(ctx)
+	migrated, err := st.hl.MigrateLegacyHyperliquidAgentKeys(ctx)
 	if err != nil || migrated != 1 {
 		t.Fatalf("MigrateLegacyHyperliquidAgentKeys: migrated=%d err=%v", migrated, err)
 	}
-	rawAfterMig, _ := os.ReadFile(st.venueAccountsPath())
+	rawAfterMig, _ := os.ReadFile(st.venueFixturePath())
 	if bytes.Contains(rawAfterMig, []byte("sealedAgentKey")) {
 		t.Fatalf("expected sealedAgentKey scrubbed after migration, got %s", string(rawAfterMig))
 	}
@@ -130,7 +131,7 @@ func TestSprint6BCustodyV2HyperliquidMigrationClustersAndGuards(t *testing.T) {
 		h.ServeHTTP(rr, req)
 		return rr
 	}
-	cluster, wallets, err := st.CreateWalletCluster(ctx, CreateWalletClusterRequest{
+	cluster, wallets, err := st.funds.CreateWalletCluster(ctx, walletsvc.CreateWalletClusterRequest{
 		Name: "Sprint6B", Count: 2, Role: custody.RoleTrading, RPCURL: "https://api.devnet.solana.com",
 	})
 	if err != nil || len(wallets) != 2 {
@@ -145,8 +146,8 @@ func TestSprint6BCustodyV2HyperliquidMigrationClustersAndGuards(t *testing.T) {
 		t.Fatalf("cluster derive status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	var deriveOut struct {
-		Cluster WalletCluster        `json:"cluster"`
-		Wallet  custody.WalletPublic `json:"wallet"`
+		Cluster walletsvc.WalletCluster `json:"cluster"`
+		Wallet  custody.WalletPublic    `json:"wallet"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &deriveOut)
 	if len(deriveOut.Cluster.WalletIDs) != 3 || deriveOut.Wallet.DerivationPath != "m/44'/501'/2'/0'" {

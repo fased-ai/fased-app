@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"context"
+	"errors"
 	"testing"
 )
 
@@ -136,6 +137,18 @@ func TestMiningGroupAtomicRestart(t *testing.T) {
 		t.Fatal("overlapping automation")
 	}
 }
+func TestMiningGroupIntervalMatchesSlotGrid(t *testing.T) {
+	g := groupFixture()
+	g.Schedule = ScheduleInterval
+	for sec, want := range map[int64]int64{300: 300, 600: 600, 900: 1200, 1200: 1200, 86400: 86400} {
+		g.Interval = sec
+		members, err := g.Tasks()
+		if err != nil || computeNextRunAt(members[0], 100, false) != 100+want {
+			t.Fatalf("interval %d: %v", sec, err)
+		}
+	}
+}
+
 func TestMiningGroupRejectsInvalidPlans(t *testing.T) {
 	for i, invalid := range []func(*MiningGroup){
 		func(g *MiningGroup) { g.MaxRounds = 0 }, func(g *MiningGroup) { g.BudgetLamports = g.Total - 1 }, func(g *MiningGroup) { g.BudgetLamports = 1 << 53 }, func(g *MiningGroup) { g.Total-- }, func(g *MiningGroup) { g.Weights[2]++ }, func(g *MiningGroup) { g.Members[0].PolicyHash = "" },
@@ -247,10 +260,10 @@ func TestMiningGroupBudgetAndCompletionSurviveReopen(t *testing.T) {
 					t.Fatal("limit rounded up")
 				}
 			}
-			if done, err := e.Store().SyncMiningRounds(ctx, a, 1); done || err != nil {
+			if _, done, err := e.Store().ReconcileMining(ctx, a, []uint64{100}, 0, 0); done || err != nil {
 				t.Fatal(done, err)
 			}
-			if _, err = e.Store().SyncMiningRounds(ctx, a, 0); err == nil {
+			if _, _, err = e.Store().ReconcileMining(ctx, a, []uint64{}, 0, 0); err == nil {
 				t.Fatal("lost history reopened allowance")
 			}
 			if err = e.Close(); err != nil {
@@ -261,13 +274,13 @@ func TestMiningGroupBudgetAndCompletionSurviveReopen(t *testing.T) {
 			if err != nil || a.MiningRounds != 1 {
 				t.Fatal("missing count", err)
 			}
-			if done, err := e.Store().SyncMiningRounds(ctx, a, 2); !done || err != nil {
+			if _, done, err := e.Store().ReconcileMining(ctx, a, []uint64{100, 101}, 0, 0); !done || err != nil {
 				t.Fatal(err)
 			}
 			if _, err = e.Activate(ctx, a.ID); err == nil {
 				t.Fatal("reactivated completed member")
 			}
-			if _, err = e.Store().SyncMiningRounds(ctx, a, 3); err == nil {
+			if _, _, err = e.Store().ReconcileMining(ctx, a, []uint64{100, 101, 102}, 0, 0); err == nil {
 				t.Fatal("over limit")
 			}
 			if err = e.Close(); err != nil {
@@ -283,12 +296,245 @@ func TestMiningGroupBudgetAndCompletionSurviveReopen(t *testing.T) {
 			if _, err = e.CreateMiningGroup(ctx, g); err == nil {
 				t.Fatal("review changed budget")
 			}
-			if done, err := e.Store().SyncMiningRounds(ctx, b, 2); !done || err != nil {
+			if _, done, err := e.Store().ReconcileMining(ctx, b, []uint64{100, 101}, 0, 0); !done || err != nil {
 				t.Fatal(err)
 			}
 			if e.HasActiveTasks(ctx) {
 				t.Fatal("group continued after last wallet")
 			}
 		})
+	}
+}
+
+func TestMiningGroupThreeWalletPendingAndCancellation(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	open := func() *Engine {
+		e, err := NewEngine(Config{DataDir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	e := open()
+	g := groupFixture()
+	g.Members = append(g.Members, MiningMember{"three", "pk3", "policy3", 50000000})
+	g.Total = 180000000
+	g.BudgetLamports = 360000000
+	members, err := e.CreateMiningGroupAt(ctx, g, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := e.CreateMiningGroupAt(ctx, g, 101)
+	if err != nil || again[0].ID != members[0].ID {
+		t.Fatal("request replay shifted the window", err)
+	}
+	a, b, c := members[0], members[1], members[2]
+	reserve := func(task Task, slot uint64, want bool) {
+		t.Helper()
+		if ok, err := e.Store().ReserveMiningRun(ctx, task, slot); err != nil || ok != want {
+			t.Fatalf("reserve slot %d got %v, %v", slot, ok, err)
+		}
+	}
+	progress := func() MiningProgress {
+		t.Helper()
+		p, err := e.Store().MiningGroupProgress(ctx, a.SwarmGroupID)
+		if err != nil || len(p) != 3 {
+			t.Fatal(err)
+		}
+		return p[a.ID]
+	}
+	reserve(a, 100, true)
+	if err = e.Store().MarkMiningDispatch(ctx, a, 100); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = e.Store().ReconcileMining(ctx, a, nil, 100, 0); err != nil {
+		t.Fatal(err)
+	}
+	reserve(b, 100, true)
+	if _, _, err = e.Store().ReconcileMining(ctx, b, []uint64{100}, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	reserve(c, 100, true)
+	if _, err = e.StopTask(ctx, c.ID, "owner cancelled"); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Store().MarkMiningDispatch(ctx, c, 100); err == nil {
+		t.Fatal("cancelled preflight reached the signer")
+	}
+	if err = e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	e = open()
+	defer e.Close()
+	if err = e.Store().RecoverMiningPreflights(ctx); err != nil {
+		t.Fatal(err)
+	}
+	p := progress()
+	if p.Pending != 60000000 || p.Confirmed != 70000000 || p.Remaining != 230000000 || p.Available != 130000000 || p.State != "reconciling" || p.First != 100 || p.Last != 101 {
+		t.Fatalf("bad restart: %+v", p)
+	}
+	reserve(a, 101, false)
+	if _, err = e.StopTask(ctx, a.ID, "owner cancelled"); err != nil {
+		t.Fatal(err)
+	}
+	other := Task{Name: "Replacement", GoalDomain: GoalMining, ExecutionBinding: a.ExecutionBinding, ApprovalPolicy: ApprovalAuto, Status: StatusActive}
+	if _, err = e.CreateTask(ctx, other); err == nil {
+		t.Fatal("replacement reused unresolved wallet")
+	}
+	if w, done, err := e.Store().ReconcileMining(ctx, a, nil, 0, 0); err != nil || !w.Awaiting || done {
+		t.Fatal("missing submission evidence released reservation", w, err)
+	}
+	reserve(b, 101, true)
+	if _, done, err := e.Store().ReconcileMining(ctx, b, []uint64{100, 101}, 0, 0); err != nil || !done {
+		t.Fatal("healthy member blocked", err)
+	}
+	if p = progress(); p.State != "reconciling" || p.Pending != 60000000 || p.Confirmed != 140000000 || p.Available != 0 {
+		t.Fatal("reported complete with pending funds", p)
+	}
+	if _, _, err = e.Store().ReconcileMining(ctx, a, []uint64{100}, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if p = progress(); p.State != "stopped" || p.Pending != 0 || p.Confirmed != 200000000 || p.Expired != 160000000 || p.Reason != "owner cancelled" {
+		t.Fatalf("late receipt lost: %+v", p)
+	}
+	if _, err = e.Activate(ctx, a.ID); err == nil {
+		t.Fatal("cancelled allocation resumed")
+	}
+	if _, err = e.CreateTask(ctx, other); err != nil {
+		t.Fatal("reconciled wallet remains blocked", err)
+	}
+}
+
+func TestMiningGroupAtomicCompetitionAndExpiredSlots(t *testing.T) {
+	ctx := t.Context()
+	e, err := NewEngine(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	g := groupFixture()
+	members, err := e.CreateMiningGroupAt(ctx, g, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := members[0], members[1]
+	results := make(chan bool, 8)
+	for range 8 {
+		go func() {
+			ok, err := e.Store().ReserveMiningRun(ctx, a, 50)
+			if err != nil {
+				t.Error(err)
+			}
+			results <- ok
+		}()
+	}
+	wins := 0
+	for range 8 {
+		if <-results {
+			wins++
+		}
+	}
+	if wins != 1 {
+		t.Fatal("duplicate reservation", wins)
+	}
+	if err = e.Store().FinishUnsentMining(ctx, a.ID, "devnet", 50, "Low SOL"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := e.Store().ReserveMiningRun(ctx, a, 50); ok || err != nil {
+		t.Fatal("reused skip", err)
+	}
+	if ok, err := e.Store().ReserveMiningRun(ctx, b, 52); ok || !errors.Is(err, ErrMiningExpired) {
+		t.Fatal("late start after outage", err)
+	}
+	if _, _, err = e.Store().ReconcileMining(ctx, a, []uint64{52}, 0, 0); err == nil {
+		t.Fatal("accepted out-of-window receipt")
+	}
+	if _, err = e.Store().db.Exec("UPDATE mining_group_members SET policy_hash='changed' WHERE task_id=?", b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := e.Store().ReserveMiningRun(ctx, a, 51); ok || !errors.Is(err, ErrMiningAccounting) {
+		t.Fatal("changed group authorized a peer", err)
+	}
+}
+
+func TestMiningGroupLegacyAndTerminalGuards(t *testing.T) {
+	ctx := t.Context()
+	for _, kind := range []string{"legacy", "failed", "cancelled"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			e, err := NewEngine(Config{DataDir: dir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if e != nil {
+					e.Close()
+				}
+			}()
+			members, err := e.CreateMiningGroupAt(ctx, groupFixture(), 100)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := members[0]
+			switch kind {
+			case "legacy":
+				if _, err = e.Store().db.Exec("DROP TABLE mining_group_members; DROP TABLE mining_groups; PRAGMA user_version=1"); err != nil {
+					t.Fatal(err)
+				}
+				if err = e.Close(); err != nil {
+					t.Fatal(err)
+				}
+				e, err = NewEngine(Config{DataDir: dir})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if v, err := e.Store().GetTask(ctx, a.ID); err != nil || v.Status != StatusPaused || v.NextRunAt != 0 || v.LastError == "" {
+					t.Fatal("legacy task was lost or scheduled", err)
+				}
+			case "failed":
+				if _, _, err = e.Store().ReconcileMining(ctx, a, nil, 0, 100); err != nil {
+					t.Fatal(err)
+				}
+			case "cancelled":
+				if _, err = e.StopTask(ctx, a.ID, "cancelled"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = e.Pause(ctx, a.ID, "pause"); err == nil {
+					t.Error("late pause overwrote cancellation")
+				}
+			}
+			if _, err = e.Activate(ctx, a.ID); err == nil {
+				t.Error("activation reopened an invalid authorization")
+			}
+		})
+	}
+}
+
+func TestMiningGroupClosedWindowDoesNotSleepThroughNextRound(t *testing.T) {
+	e, err := NewEngine(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	g := groupFixture()
+	g.Schedule, g.Interval = ScheduleInterval, 3600
+	members, err := e.CreateMiningGroupAt(t.Context(), g, 101)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := e.Store().RecordRun(t.Context(), TaskRun{TaskID: members[0].ID, Status: "skipped", ActionTaken: "mining_window_closed"}, 0)
+	if err != nil || v.NextRunAt > v.UpdatedAt+60 {
+		t.Fatalf("missed first eligible slot: delay %d, err %v", v.NextRunAt-v.UpdatedAt, err)
+	}
+	if err := e.Store().ExpireMiningWindow(t.Context(), v, 107); err == nil {
+		t.Fatal("expired a live window")
+	}
+	if err := e.Store().ExpireMiningWindow(t.Context(), v, 108); err != nil {
+		t.Fatal(err)
+	}
+	p, err := e.Store().MiningGroupProgress(t.Context(), v.SwarmGroupID)
+	if err != nil || p[v.ID].Skipped != 2 || p[v.ID].Expired != 120000000 || p[v.ID].Available != 140000000 {
+		t.Fatal("expiry charged or moved principal", err, p)
 	}
 }

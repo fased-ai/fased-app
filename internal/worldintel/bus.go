@@ -11,9 +11,11 @@ const (
 )
 
 type subscriber struct {
-	id     uint64
-	filter StreamFilter
-	ch     chan StreamEvent
+	deliveryMu sync.Mutex
+	sequence   uint64
+	id         uint64
+	filter     StreamFilter
+	ch         chan StreamEvent
 }
 
 // Bus provides a two-lane in-process pub/sub channel with bounded per-subscriber buffers
@@ -155,18 +157,24 @@ func (b *Bus) Publish(evt StreamEvent) {
 		if !matchesStreamFilter(sub.filter, evt) {
 			continue
 		}
+		sub.deliveryMu.Lock()
+		sub.sequence++
+		evt.Delivery = sub.sequence
 		select {
 		case sub.ch <- evt:
 		default:
+			latest := evt
 			select {
 			case <-sub.ch:
+				latest.Gap = true
 			default:
 			}
 			select {
-			case sub.ch <- evt:
+			case sub.ch <- latest:
 			default:
 			}
 		}
+		sub.deliveryMu.Unlock()
 	}
 }
 

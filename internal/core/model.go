@@ -2,6 +2,7 @@ package core
 
 import (
 	"errors"
+
 	"os"
 	"path/filepath"
 	"time"
@@ -82,32 +83,24 @@ type Health struct {
 	InFlightMining     bool            `json:"inFlightMining,omitempty"`
 }
 
-func (s *Store) aiConnectionsCapability() bool {
-	s.provider.mu.Lock()
-	defer s.provider.mu.Unlock()
-	return providerActivationEnabled && s.provider.apiCredentials
-}
-
-var stage4CapabilitiesHook func(*Store) (walletSigner, financialExecution, updater bool)
-
 func (s *Store) Health() Health {
-	walletSigner, financialExecution, updater := false, false, false
-	if stage4CapabilitiesHook != nil {
-		walletSigner, financialExecution, updater = stage4CapabilitiesHook(s)
-	}
+	enabled := s.executionEnabled()
 	issue := ""
 	if p := s.miningStartupIssue.Load(); p != nil {
 		issue = *p
 	}
-	return Health{Status: "ok", MiningStartupIssue: issue, APIVersion: APIVersion, Version: Version, InstanceID: s.instanceID, InFlightMining: s.HasInFlightMiningExecution(), Capabilities: map[string]bool{
+	health := Health{Status: "ok", MiningStartupIssue: issue, APIVersion: APIVersion, Version: Version, InstanceID: s.instanceID, InFlightMining: s.HasInFlightMiningExecution(), Capabilities: map[string]bool{
 		"persistentSetup":     true,
 		"ownerAuthentication": true,
-		"walletSigner":        walletSigner,
-		"financialExecution":  financialExecution,
-		"aiConnections":       s.aiConnectionsCapability(),
-		"updater":             updater,
-		"aiFixture":           s.providerFixture,
+		"walletSigner":        enabled,
+		"financialExecution":  enabled,
+		"aiConnections":       s.AI.Available(),
+		"updater":             false,
 	}}
+	if s.providerFixture {
+		health.Capabilities["aiFixture"] = true
+	}
+	return health
 }
 
 type Endpoint struct {

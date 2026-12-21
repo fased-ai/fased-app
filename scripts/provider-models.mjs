@@ -599,18 +599,18 @@ export async function applyReviewed(proposal, raw) {
   return JSON.stringify(proposal.candidateRegistry, null, 2) + "\n";
 }
 const registryPaths = {
-  openai: "internal/core/provider_models.json",
-  anthropic: "internal/core/provider_anthropic.json",
-  xai: "internal/core/provider_xai.json",
-  local: "internal/core/provider_local.json",
-  moonshot: "internal/core/provider_moonshot.json",
-  "moonshot-intl": "internal/core/provider_moonshot_intl.json",
-  "kimi-code": "internal/core/provider_kimi_code.json",
-  "ollama-cloud": "internal/core/provider_ollama_cloud.json",
-  google: "internal/core/provider_google.json",
-  openrouter: "internal/core/provider_openrouter.json",
-  qwen: "internal/core/provider_qwen.json",
-  opencode: "internal/core/provider_opencode.json",
+  openai: "internal/providers/provider_models.json",
+  anthropic: "internal/providers/provider_anthropic.json",
+  xai: "internal/providers/provider_xai.json",
+  local: "internal/providers/provider_local.json",
+  moonshot: "internal/providers/provider_moonshot.json",
+  "moonshot-intl": "internal/providers/provider_moonshot_intl.json",
+  "kimi-code": "internal/providers/provider_kimi_code.json",
+  "ollama-cloud": "internal/providers/provider_ollama_cloud.json",
+  google: "internal/providers/provider_google.json",
+  openrouter: "internal/providers/provider_openrouter.json",
+  qwen: "internal/providers/provider_qwen.json",
+  opencode: "internal/providers/provider_opencode.json",
 };
 async function main() {
   const records = await Promise.all(

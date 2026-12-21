@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -74,11 +75,42 @@ CREATE TABLE IF NOT EXISTS trade_plans(
 	updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_trade_plans_status ON trade_plans (status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_trade_plans_client ON trade_plans (
+ venue, json_extract(payload_json,'$.accountId'), json_extract(payload_json,'$.executionNetwork'), json_extract(payload_json,'$.clientOrderId')
+) WHERE json_valid(payload_json) AND json_extract(payload_json,'$.clientOrderId') IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS trade_effects(
+ effect_id TEXT PRIMARY KEY, order_key TEXT NOT NULL, payload_json TEXT NOT NULL, occurred_ms INTEGER NOT NULL,
+ delivered INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_trade_effects_order ON trade_effects(order_key,occurred_ms);
+
+CREATE TABLE IF NOT EXISTS trade_client_ids(
+ account TEXT NOT NULL, network TEXT NOT NULL, client TEXT NOT NULL,
+ PRIMARY KEY(account,network,client)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS trade_reservations(
+ id TEXT PRIMARY KEY, account TEXT NOT NULL, network TEXT NOT NULL, symbol TEXT NOT NULL,
+ story TEXT NOT NULL, cluster TEXT NOT NULL, amount REAL NOT NULL,
+ kind TEXT NOT NULL, created_at INTEGER NOT NULL, receipt TEXT NOT NULL DEFAULT ''
+);
 
 CREATE TABLE IF NOT EXISTS trade_policy(
 	id INTEGER PRIMARY KEY CHECK(id=1),
 	payload_json TEXT NOT NULL,
 	updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS trade_loss_receipts(
+ venue TEXT NOT NULL, network TEXT NOT NULL, account TEXT NOT NULL, market TEXT NOT NULL,
+ fill_id INTEGER NOT NULL, occurred_ms INTEGER NOT NULL, loss_e8 INTEGER NOT NULL CHECK(loss_e8>0),
+ PRIMARY KEY(venue,network,account,market,fill_id)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS trade_loss_state(
+ id INTEGER PRIMARY KEY CHECK(id=1), cutover_ms INTEGER NOT NULL,
+ carry_day TEXT NOT NULL, carry_e8 INTEGER NOT NULL CHECK(carry_e8>=-500000 AND carry_e8<500000)
 );
 
 CREATE TABLE IF NOT EXISTS trade_kill(
@@ -212,6 +244,17 @@ CREATE INDEX IF NOT EXISTS idx_paper_fills_created ON paper_fills (created_at DE
 		_ = db.Close()
 		return nil, err
 	}
+	var hasAttempt int
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM pragma_table_info('trade_reservations') WHERE name='attempt'").Scan(&hasAttempt); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if hasAttempt == 0 {
+		if _, err := db.ExecContext(ctx, "ALTER TABLE trade_reservations ADD COLUMN attempt TEXT NOT NULL DEFAULT ''"); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
 	if err := initStoryRiskSchema(ctx, db); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -232,7 +275,18 @@ CREATE INDEX IF NOT EXISTS idx_paper_fills_created ON paper_fills (created_at DE
 		_ = db.Close()
 		return nil, err
 	}
-	nowSec := nowFn().UTC().Unix()
+	now := nowFn().UTC()
+	nowSec := now.Unix()
+	// Mark a nonempty legacy opening balance exactly once, before seeding a
+	// fresh policy. A restart must never advance this reconciliation boundary.
+	if _, err := db.ExecContext(ctx, `INSERT OR IGNORE INTO trade_loss_state(id,cutover_ms,carry_day,carry_e8)
+ SELECT 1,CASE WHEN EXISTS(SELECT 1 FROM trade_policy WHERE id=1 AND
+ json_extract(payload_json,'$.dailyLossDay')=? AND json_extract(payload_json,'$.dailyLossUsd')>0)
+ THEN ? ELSE 0 END,'',0`, now.Format(time.DateOnly), now.UnixMilli()); err != nil {
+		sqliteutil.UnregisterDB(db)
+		_ = db.Close()
+		return nil, err
+	}
 	defPolicyBytes, _ := json.Marshal(DefaultRiskPolicy())
 	if _, err := db.ExecContext(ctx,
 		`INSERT OR IGNORE INTO trade_policy(id, payload_json, updated_at) VALUES(1, ?, ?)`,
@@ -297,6 +351,15 @@ func (s *store) close() error {
 	return errors.Join(rErr, wErr)
 }
 
+const savePlanSQL = `
+INSERT INTO trade_plans (id, venue, symbol, interval, side, mode, strategy, status, payload_json, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+	status = excluded.status,
+	payload_json = excluded.payload_json,
+	updated_at = excluded.updated_at
+`
+
 func (s *store) savePlan(ctx context.Context, p OrderPlan) error {
 	raw, err := json.Marshal(p)
 	if err != nil {
@@ -308,14 +371,7 @@ func (s *store) savePlan(ctx context.Context, p OrderPlan) error {
 		return errors.New("trade store closed")
 	}
 	s.writeMu.Lock()
-	_, err = s.db.ExecContext(ctx, `
-INSERT INTO trade_plans (id, venue, symbol, interval, side, mode, strategy, status, payload_json, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(id) DO UPDATE SET
-	status = excluded.status,
-	payload_json = excluded.payload_json,
-	updated_at = excluded.updated_at
-`, p.ID, p.Venue, p.Symbol, p.Interval, p.Side, p.Mode, p.Strategy, p.Status, string(raw), p.CreatedAt, p.UpdatedAt)
+	_, err = s.db.ExecContext(ctx, savePlanSQL, p.ID, p.Venue, p.Symbol, p.Interval, p.Side, p.Mode, p.Strategy, p.Status, string(raw), p.CreatedAt, p.UpdatedAt)
 	s.writeMu.Unlock()
 	s.mu.RUnlock()
 	if err == nil {
@@ -343,6 +399,128 @@ func (s *store) getPlan(ctx context.Context, id string) (OrderPlan, error) {
 		return OrderPlan{}, err
 	}
 	return p, nil
+}
+
+// VenueOrderRef identifies a live order within the account that received the event.
+// Network and subaccount come from the execution account, never the chart feed.
+type VenueOrderRef struct {
+	Venue, Network, AccountID, VaultAddress, Symbol, OrderID string
+	AccountIndex                                             int64
+}
+
+func (p OrderPlan) VenueOrderRef(oid string) VenueOrderRef {
+	return VenueOrderRef{Venue: p.Venue, Network: p.ExecutionNetwork, AccountID: p.AccountID,
+		VaultAddress: p.VaultAddress, AccountIndex: p.VenueAccountIndex, Symbol: p.Symbol, OrderID: oid}
+}
+
+func (r VenueOrderRef) normalized() VenueOrderRef {
+	r.Venue = strings.ToLower(strings.TrimSpace(r.Venue))
+	r.Network = strings.ToLower(strings.TrimSpace(r.Network))
+	r.AccountID = strings.TrimPrefix(strings.TrimSpace(r.AccountID), "@")
+	r.VaultAddress = strings.ToLower(strings.TrimSpace(r.VaultAddress))
+	r.Symbol = strings.ToUpper(strings.TrimSpace(r.Symbol))
+	if r.Venue == "hyperliquid" {
+		r.Symbol = strings.TrimSuffix(r.Symbol, "-PERP")
+	}
+	r.OrderID = strings.TrimSpace(r.OrderID)
+	return r
+}
+
+func (r VenueOrderRef) valid() bool {
+	return (r.Venue == "hyperliquid" || r.Venue == "lighter") &&
+		(r.Network == "mainnet" || r.Network == "testnet") && strings.HasPrefix(r.AccountID, "venue:") &&
+		strings.TrimSpace(strings.TrimPrefix(r.AccountID, "venue:")) != "" && r.Symbol != "" && r.OrderID != "" && r.OrderID != "0"
+}
+
+// activeVenuePlan scans all active rows for this venue, independent of UI pagination.
+// The caller holds opMu. A second matching leg, even on the same plan, is ambiguous.
+func (s *store) activeVenuePlan(ctx context.Context, ref VenueOrderRef) (OrderPlan, error) {
+	return s.venuePlan(ctx, ref, false)
+}
+
+func (s *store) venuePlan(ctx context.Context, ref VenueOrderRef, terminal bool) (OrderPlan, error) {
+	ref = ref.normalized()
+	if !ref.valid() {
+		return OrderPlan{}, ErrPlanNotFound
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.readerDB() == nil {
+		return OrderPlan{}, errors.New("trade store closed")
+	}
+	// Avoid decoding every plan for each snapshot row. This is only a
+	// prefilter. Identity, replacement history and uniqueness are checked below.
+	needle, err := json.Marshal(ref.OrderID)
+	if err != nil {
+		return OrderPlan{}, err
+	}
+	rows, err := s.readerDB().QueryContext(ctx, `SELECT payload_json FROM trade_plans WHERE venue=? AND (status=? OR (? AND status=? AND json_extract(payload_json,'$.stopOpen')=1))
+ AND instr(payload_json,?)>0`, ref.Venue, StatusActive, terminal, StatusKilled, string(needle[1:len(needle)-1]))
+	if err != nil {
+		return OrderPlan{}, err
+	}
+	defer rows.Close()
+	var match OrderPlan
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return OrderPlan{}, err
+		}
+		var p OrderPlan
+		if err := json.Unmarshal([]byte(raw), &p); err != nil {
+			return OrderPlan{}, err
+		}
+		if p.Simulated || p.ExecutionMode != ExecutionModeLive ||
+			p.VenueOrderRef(ref.OrderID).normalized() != ref {
+			continue
+		}
+		n := p.activeLegCount(ref.OrderID)
+		if p.Status == StatusKilled {
+			if !terminal || !p.StopOpen || !p.stopPending(ref.OrderID) {
+				continue
+			}
+			n = 1
+		}
+		if n == 0 {
+			continue
+		}
+		if n != 1 || match.ID != "" {
+			return OrderPlan{}, errors.New("ambiguous active venue order")
+		}
+		match = p
+	}
+	if err := rows.Err(); err != nil {
+		return OrderPlan{}, err
+	}
+	if match.ID == "" {
+		return OrderPlan{}, ErrPlanNotFound
+	}
+	return match, nil
+}
+
+func (p OrderPlan) activeLegCount(oid string) int {
+	if _, retired := p.ReplacedOrderIDs[oid]; retired {
+		return 0
+	}
+	n := 0
+	if strings.TrimSpace(p.StopOrderID) == oid {
+		n++
+	}
+	child := n > 0
+	for _, leg := range p.TakeProfitLegs {
+		if strings.TrimSpace(leg.VenueOrderID) == oid {
+			child = true
+			if !leg.Triggered {
+				n++
+			}
+		}
+	}
+	// Older plans mirrored the most recently recorded child in VenueOrderID.
+	// VenueOrderIDs is history and may include filled clips or replaced orders.
+	if !child && strings.TrimSpace(p.VenueOrderID) == oid {
+		n++
+	}
+	return n
 }
 
 func (s *store) listPlans(ctx context.Context, status string, limit int) ([]OrderPlan, error) {
@@ -396,17 +574,124 @@ func (s *store) getPolicy(ctx context.Context) (RiskPolicy, error) {
 	}
 	var raw string
 	err := s.readerDB().QueryRowContext(ctx, `SELECT payload_json FROM trade_policy WHERE id = 1`).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return DefaultRiskPolicy(), nil
-	}
 	if err != nil {
 		return RiskPolicy{}, err
 	}
 	var p RiskPolicy
 	if err := json.Unmarshal([]byte(raw), &p); err != nil {
-		return DefaultRiskPolicy(), nil
+		return RiskPolicy{}, fmt.Errorf("read trade risk policy: %w", err)
 	}
 	return p, nil
+}
+
+// applyExternalLoss commits the receipt, fractional-cent carry and existing
+// risk policy together. A failed write cannot consume the venue's fill ID.
+func (s *store) applyExternalLoss(ctx context.Context, event ExternalLoss, now time.Time) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.db == nil {
+		return errors.New("trade store closed")
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `INSERT INTO trade_loss_receipts
+ (venue,network,account,market,fill_id,occurred_ms,loss_e8)
+ VALUES (?,?,?,?,?,?,?) ON CONFLICT(venue,network,account,market,fill_id) DO NOTHING`,
+		event.Venue, event.Network, event.Account, event.Market, event.FillID, event.OccurredMS, event.LossE8)
+	if err != nil {
+		return err
+	}
+	inserted, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if inserted == 0 {
+		var occurred, loss int64
+		err = tx.QueryRowContext(ctx, `SELECT occurred_ms,loss_e8 FROM trade_loss_receipts
+ WHERE venue=? AND network=? AND account=? AND market=? AND fill_id=?`,
+			event.Venue, event.Network, event.Account, event.Market, event.FillID).Scan(&occurred, &loss)
+		if err != nil {
+			return err
+		}
+		if occurred != event.OccurredMS || loss != event.LossE8 {
+			return ErrLossReconciliation
+		}
+		return nil
+	}
+
+	var cutover, carry int64
+	var carryDay string
+	if err = tx.QueryRowContext(ctx, `SELECT cutover_ms,carry_day,carry_e8 FROM trade_loss_state WHERE id=1`).Scan(&cutover, &carryDay, &carry); err != nil {
+		return err
+	}
+	// A pre-upgrade aggregate cannot prove which old fills it includes.
+	if event.OccurredMS <= cutover {
+		return ErrLossReconciliation
+	}
+	today := now.UTC().Format(time.DateOnly)
+	if time.UnixMilli(event.OccurredMS).UTC().Format(time.DateOnly) != today {
+		return ErrLossReconciliation
+	}
+	var raw string
+	if err = tx.QueryRowContext(ctx, `SELECT payload_json FROM trade_policy WHERE id=1`).Scan(&raw); err != nil {
+		return err
+	}
+	var policy RiskPolicy
+	if err = json.Unmarshal([]byte(raw), &policy); err != nil {
+		return err
+	}
+	rollPolicyDay(&policy, today)
+	if carryDay != today {
+		carry = 0
+	}
+
+	// Risk policy exposes cents. Carry the signed rounding remainder so
+	// splitting a fill into many small executions cannot hide or inflate loss.
+	sandbox := policy.sandbox(event.Venue, event.Network, false)
+	if sandbox != nil {
+		carry = sandbox.CarryE8
+	}
+	const cent int64 = 1_000_000
+	cents := event.LossE8 / cent
+	remainder := event.LossE8%cent + carry
+	if remainder >= cent/2 {
+		cents++
+		remainder -= cent
+	}
+	if sandbox != nil {
+		sandbox.DailyLossUSD = roundUSD(sandbox.DailyLossUSD + float64(cents)/100)
+		sandbox.CarryE8 = remainder
+	} else {
+		policy.DailyLossUSD = roundUSD(policy.DailyLossUSD + float64(cents)/100)
+	}
+	encoded, err := json.Marshal(policy)
+	if err != nil {
+		return err
+	}
+	result, err = tx.ExecContext(ctx, `UPDATE trade_policy SET payload_json=?,updated_at=? WHERE id=1`, string(encoded), now.Unix())
+	if err != nil {
+		return err
+	}
+	if n, e := result.RowsAffected(); e != nil || n != 1 {
+		return errors.Join(errors.New("external loss policy update failed"), e)
+	}
+	if sandbox != nil {
+		return tx.Commit()
+	}
+	result, err = tx.ExecContext(ctx, `UPDATE trade_loss_state SET carry_day=?,carry_e8=? WHERE id=1`, today, remainder)
+	if err != nil {
+		return err
+	}
+	if n, e := result.RowsAffected(); e != nil || n != 1 {
+		return errors.Join(errors.New("external loss carry update failed"), e)
+	}
+	return tx.Commit()
 }
 
 func (s *store) savePolicy(ctx context.Context, p RiskPolicy) error {
@@ -426,6 +711,39 @@ func (s *store) savePolicy(ctx context.Context, p RiskPolicy) error {
 		string(raw), s.now().UTC().Unix(),
 	)
 	return err
+}
+
+// Snapshot IDs before changing statuses. Never page through a shrinking set.
+func (s *store) stopIDs(ctx context.Context) (plans, bots, stopped []string, err error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.readerDB() == nil {
+		return nil, nil, nil, errors.New("trade store closed")
+	}
+	rows, err := s.readerDB().QueryContext(ctx, `
+ SELECT id, 'plan' FROM trade_plans WHERE status=?
+ UNION ALL SELECT id,'bot' FROM trade_bots WHERE status=?
+ UNION ALL SELECT id,'stopped' FROM trade_plans WHERE status=? AND json_extract(payload_json,'$.stopOpen')=1
+ ORDER BY id`, StatusActive, BotStatusRunning, StatusKilled)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, kind string
+		if err = rows.Scan(&id, &kind); err != nil {
+			return nil, nil, nil, err
+		}
+		switch kind {
+		case "plan":
+			plans = append(plans, id)
+		case "bot":
+			bots = append(bots, id)
+		case "stopped":
+			stopped = append(stopped, id)
+		}
+	}
+	return plans, bots, stopped, rows.Err()
 }
 
 func (s *store) getKill(ctx context.Context) (KillState, error) {
@@ -460,10 +778,25 @@ func (s *store) setKill(ctx context.Context, k KillState) error {
 	if k.Active {
 		activeInt = 1
 	}
-	_, err := s.db.ExecContext(ctx,
-		`UPDATE trade_kill SET active = ?, reason = ?, updated_by = ?, updated_at = ? WHERE id = 1`,
-		activeInt, k.Reason, k.UpdatedBy, k.UpdatedAt,
-	)
+	err := func() error {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if !k.Active {
+			if _, err = tx.ExecContext(ctx, `UPDATE trade_plans SET payload_json=json_remove(payload_json,'$.stopOpen') WHERE status=? AND json_extract(payload_json,'$.stopOpen')=1`, StatusKilled); err != nil {
+				return err
+			}
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE trade_kill SET active = ?, reason = ?, updated_by = ?, updated_at = ? WHERE id = 1`,
+			activeInt, k.Reason, k.UpdatedBy, k.UpdatedAt,
+		)
+		if err != nil {
+			return err
+		}
+		return tx.Commit()
+	}()
 	s.writeMu.Unlock()
 	s.mu.RUnlock()
 	if err == nil {
@@ -757,29 +1090,6 @@ func (s *store) getPaperPosition(ctx context.Context, id string) (PaperPosition,
 	return pos, true, nil
 }
 
-func (s *store) getOpenPaperPositionByKey(ctx context.Context, venue, symbol string) (PaperPosition, bool, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.closed || s.readerDB() == nil {
-		return PaperPosition{}, false, errors.New("trade store closed")
-	}
-	row := s.readerDB().QueryRowContext(ctx, `
-		SELECT `+paperPositionSelectCols+`
-		FROM paper_positions
-		WHERE status = 'open' AND LOWER(venue) = LOWER(?) AND UPPER(symbol) = UPPER(?)
-		ORDER BY updated_at DESC LIMIT 1`,
-		strings.TrimSpace(venue), strings.TrimSpace(symbol),
-	)
-	pos, err := scanPaperPosition(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return PaperPosition{}, false, nil
-	}
-	if err != nil {
-		return PaperPosition{}, false, err
-	}
-	return pos, true, nil
-}
-
 func (s *store) listPaperPositions(ctx context.Context, status string, limit int) ([]PaperPosition, error) {
 	if limit <= 0 {
 		limit = 200
@@ -823,18 +1133,6 @@ func (s *store) listPaperPositions(ctx context.Context, status string, limit int
 		out = append(out, pos)
 	}
 	return out, rows.Err()
-}
-
-func (s *store) deleteAllOpenPaperPositions(ctx context.Context) error {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.closed || s.db == nil {
-		return errors.New("trade store closed")
-	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	_, err := s.db.ExecContext(ctx, `DELETE FROM paper_positions WHERE status = 'open'`)
-	return err
 }
 
 func (s *store) appendPaperFill(ctx context.Context, f PaperFill) error {

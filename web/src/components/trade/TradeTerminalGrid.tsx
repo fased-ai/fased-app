@@ -1,3 +1,4 @@
+import { advanceReplayClock, type ReplayClock } from "./chart-replay";
 import {
   Suspense,
   useCallback,
@@ -112,8 +113,6 @@ export function TradeTerminalGrid({
   onOpenAddPane,
   onResetFreeform,
   onSelectTerminalTemplate,
-  deribitEnabled = true,
-  onEnableDeribit,
   onReplayJournalEntry,
   popoutPane = null,
   popoutTileId = null,
@@ -290,8 +289,6 @@ export function TradeTerminalGrid({
   onOpenAddPane?: () => void;
   onResetFreeform?: () => void;
   onSelectTerminalTemplate?: (tpl: TradeTerminalTemplateId) => void;
-  deribitEnabled?: boolean;
-  onEnableDeribit?: () => void;
   onReplayJournalEntry?: (entry: JournalEntry) => void;
   popoutPane?: FreeformPaneId | null;
   popoutTileId?: string | null;
@@ -579,7 +576,18 @@ export function TradeTerminalGrid({
   const [expandedTileId, setExpandedTileId] = useState<string | null>(null);
   const [drawingsLocked, setDrawingsLocked] = useState(false);
   const [drawingsHidden, setDrawingsHidden] = useState(false);
-  const [replayCutoffTime, setReplayCutoffTime] = useState<number | null>(null);
+  const [clock, setClock] = useState<ReplayClock | null>(null);
+  const setReplayCutoffTime = useCallback(
+    (owner: string, cutoff: number | null) => {
+      setClock((current) => advanceReplayClock(current, owner, cutoff));
+    },
+    [],
+  );
+  useEffect(() => {
+    if (clock && !visibleTiles.some((t) => t.id === clock.owner))
+      setReplayCutoffTime(clock.owner, null);
+  }, [clock, visibleTiles, setReplayCutoffTime]);
+  const replayCutoffTime = clock?.cutoff ?? null;
   const [mobileView, setMobileView] = useState<
     "chart" | "ticket" | "positions" | "flow" | "more"
   >("chart");
@@ -748,8 +756,6 @@ export function TradeTerminalGrid({
         venuePositions={scopedVenuePositions}
         venueOrders={scopedVenueOrders}
         venueFills={scopedVenueFills}
-        deribitEnabled={deribitEnabled}
-        onEnableDeribit={onEnableDeribit}
         solanaTriggers={scopedSolanaTriggers}
         tradingTasks={tradingTasks}
         intelEvents={intelEvents}
@@ -1008,8 +1014,6 @@ export function TradeTerminalGrid({
       activePool={activeTile.pool}
       solanaCluster={solanaBalance?.cluster}
       onSelectPool={handleSelectSolanaPool}
-      deribitEnabled={deribitEnabled}
-      onEnableDeribit={onEnableDeribit}
       streamClient={streamClient}
       crosshairBus={crosshairBus}
       syncCrosshair={config.syncCrosshair}
@@ -1033,9 +1037,7 @@ export function TradeTerminalGrid({
     />
   ) : null;
 
-  const makeSplitOrderflow = (
-    lockedView: "dom" | "tape" | "composite" | "options",
-  ) =>
+  const makeSplitOrderflow = (lockedView: "dom" | "tape" | "composite") =>
     activeTile ? (
       <OrderflowPane
         venue={activeTile.venue}
@@ -1052,8 +1054,6 @@ export function TradeTerminalGrid({
         activePool={activeTile.pool}
         solanaCluster={solanaBalance?.cluster}
         onSelectPool={handleSelectSolanaPool}
-        deribitEnabled={deribitEnabled}
-        onEnableDeribit={onEnableDeribit}
         streamClient={streamClient}
         crosshairBus={crosshairBus}
         syncCrosshair={config.syncCrosshair}
@@ -1085,7 +1085,6 @@ export function TradeTerminalGrid({
       | "news_velocity"
       | "news_matrix"
       | "news_pulse"
-      | "live_tv"
       | "news_map"
       | "predictions"
       | "journal"
@@ -1126,7 +1125,6 @@ export function TradeTerminalGrid({
       orderbook: isSolanaActive ? t("Audit") : t("Orderbook"),
       tape: isSolanaActive ? t("Swaps") : t("Tape"),
       orderflow: isSolanaActive ? t("Pools") : t("Market"),
-      options: t("Options"),
       watchlist: t("Watchlist"),
       alerts: t("Alerts"),
       copilot: t("Copilot"),
@@ -1139,7 +1137,6 @@ export function TradeTerminalGrid({
       news_velocity: t("Velocity"),
       news_matrix: t("Matrix"),
       news_pulse: t("Pulse"),
-      live_tv: t("TV"),
       news_map: t("Map"),
       predictions: t("Predictions"),
       intel: t("News"),
@@ -1300,7 +1297,6 @@ export function TradeTerminalGrid({
   const objectsNode = (
     <RightDockObjectsPanel
       venue={activeTile?.venue}
-      symbol={activeTile?.symbol}
       indicators={activeIndicators}
       drawings={activeDrawings}
       labScripts={labScripts}
@@ -1380,7 +1376,6 @@ export function TradeTerminalGrid({
     orderbook: makeSplitOrderflow("dom"),
     tape: makeSplitOrderflow("tape"),
     orderflow: makeSplitOrderflow("composite"),
-    options: makeSplitOrderflow("options"),
     watchlist: watchlistNode,
     alerts: alertsNode,
     copilot: copilotNode,
@@ -1393,7 +1388,6 @@ export function TradeTerminalGrid({
     news_velocity: makeNewsBridgePane("news_velocity"),
     news_matrix: makeNewsBridgePane("news_matrix"),
     news_pulse: makeNewsBridgePane("news_pulse"),
-    live_tv: makeNewsBridgePane("live_tv"),
     news_map: makeNewsBridgePane("news_map"),
     predictions: makeNewsBridgePane("predictions"),
     intel: intelNode,

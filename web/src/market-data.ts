@@ -82,6 +82,7 @@ export type Instrument = {
 };
 
 export type Candle = {
+  availableAt?: number;
   time: number;
   open: number;
   high: number;
@@ -213,6 +214,9 @@ export type OrderBookLevel = {
 };
 
 export type OrderBookSnapshot = {
+  availableAtMs?: number;
+  sequence?: number;
+  quality?: string;
   venue: string;
   symbol: string;
   time: number;
@@ -225,6 +229,7 @@ export type OrderBookSnapshot = {
 };
 
 export type FootprintLevel = {
+  unknownVol?: number;
   price: number;
   bidVol: number;
   askVol: number;
@@ -603,7 +608,6 @@ export type OrderflowTab =
   | "tape"
   | "heatmap"
   | "composite"
-  | "options"
   | "intel"
   | "desk";
 export type TradeLinkGroup = "none" | "red" | "blue" | "green";
@@ -735,7 +739,6 @@ export type ChartTileOverlays = {
   tpo?: boolean;
   liquidations?: boolean;
   compositePane?: boolean;
-  optionsGex?: boolean;
   volumeProfile?: "off" | "visible" | "session";
   oiFundingPane?: boolean;
   crossVenueOrders?: boolean;
@@ -1091,63 +1094,6 @@ export type SeasonalitySnapshot = {
   updatedAt: number;
 };
 
-export type OptionsGEXStrike = {
-  strike: number;
-  callGexUsd: number;
-  putGexUsd: number;
-  netGexUsd: number;
-  cumulativeGexUsd: number;
-  callOi: number;
-  putOi: number;
-  callIv: number;
-  putIv: number;
-  volumeUsd: number;
-};
-
-export type OptionsExpirySummary = {
-  expiry: string;
-  expiryTime: number;
-  dte: number;
-  atmIv: number;
-  skew25d: number;
-  expectedMovePct: number;
-  totalCallOi: number;
-  totalPutOi: number;
-  putCallRatio: number;
-  netGexUsd: number;
-  maxPain: number;
-};
-
-export type OptionsGEXSnapshot = {
-  base: string;
-  venue: string;
-  supported: boolean;
-  message?: string;
-  expiryFilter: string;
-  spot: number;
-  callWall: number;
-  putWall: number;
-  gammaFlip: number;
-  maxPain: number;
-  totalNetGexUsd: number;
-  totalCallGexUsd: number;
-  totalPutGexUsd: number;
-  totalCallOi: number;
-  totalPutOi: number;
-  putCallRatio: number;
-  atmIv: number;
-  skew25d: number;
-  expectedMove1dPct: number;
-  expectedMove7dPct: number;
-  contractCount: number;
-  expiries: string[];
-  strikes: OptionsGEXStrike[];
-  termStructure: OptionsExpirySummary[];
-  source: string;
-  fixture?: boolean;
-  updatedAt: number;
-};
-
 export type ChartCompareOverlay = {
   venue: string;
   symbol: string;
@@ -1195,7 +1141,6 @@ export type FreeformPaneId =
   | "orderbook"
   | "tape"
   | "orderflow"
-  | "options"
   | "watchlist"
   | "alerts"
   | "copilot"
@@ -1208,7 +1153,6 @@ export type FreeformPaneId =
   | "news_velocity"
   | "news_matrix"
   | "news_pulse"
-  | "live_tv"
   | "news_map"
   | "predictions"
   | "intel"
@@ -1241,23 +1185,6 @@ export type CrosshairSyncPoint = {
 };
 
 export const TRADE_STORAGE_KEY = "fased.trade.workspace.v1";
-
-export const CHART_VENUES: readonly Venue[] = [
-  "hyperliquid",
-  "lighter",
-  "yahoo",
-  "binance",
-  "bybit",
-  "okx",
-  "coinbase",
-  "kraken",
-  "deribit",
-  "solana",
-  "bitstamp",
-  "gemini",
-  "alpaca",
-  "custom",
-];
 
 export const ACTIVE_TRADE_VENUES: readonly Venue[] = [
   "hyperliquid",
@@ -1368,17 +1295,6 @@ export const PRIMARY_CHART_INTERVALS: readonly Interval[] = [
   "1h",
   "4h",
   "1d",
-];
-
-export const EXTRA_CHART_INTERVALS: readonly Interval[] = [
-  "10s",
-  "3m",
-  "10m",
-  "30m",
-  "2h",
-  "8h",
-  "12h",
-  "1w",
 ];
 
 export const CHART_INTERVALS: readonly Interval[] = [
@@ -1789,7 +1705,6 @@ export function parseTradeWorkspaceConfig(
         "tape",
         "heatmap",
         "composite",
-        "options",
         "intel",
         "desk",
       ] as const
@@ -1984,7 +1899,6 @@ export function parseTradeWorkspaceConfig(
                 tpo: Boolean(item.overlays.tpo),
                 liquidations: Boolean(item.overlays.liquidations),
                 compositePane: Boolean(item.overlays.compositePane),
-                optionsGex: Boolean(item.overlays.optionsGex),
                 ...(item.overlays.volumeProfile === "visible" ||
                 item.overlays.volumeProfile === "session" ||
                 item.overlays.volumeProfile === "off"
@@ -2181,86 +2095,114 @@ const INSTRUMENTS_CACHE_TTL_MS = 15_000;
 import { livePriceStore } from "./live-price-store";
 
 const SHORT_TTL_CACHE_MAX = 96;
-const shortTTLCache = new Map<string, { value: unknown; fetchedAt: number }>();
-const shortTTLInflight = new Map<string, Promise<unknown>>();
-
-export function clearShortTTLCaches(): void {
-  shortTTLCache.clear();
-  shortTTLInflight.clear();
-}
-
-function raceWithSignal<T>(
-  promise: Promise<T>,
-  signal?: AbortSignal,
-): Promise<T> {
-  if (!signal) return promise;
-  if (signal.aborted) {
-    return Promise.reject(
-      signal.reason ?? new DOMException("Aborted", "AbortError"),
-    );
+// One current display request per client and route. Consumers can leave
+// independently. The last departure cancels work even during a rapid remount.
+export function createMarketReads() {
+  type Entry = {
+    controller: AbortController;
+    pending: Promise<unknown>;
+    observers: number;
+    expires?: number;
+  };
+  let clients = new WeakMap<MarketRequestClient, Map<string, Entry>>();
+  const active = new Set<AbortController>();
+  function invalidate() {
+    clients = new WeakMap();
+    for (const controller of active) controller.abort();
+    active.clear();
   }
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () =>
-      reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
-    signal.addEventListener("abort", onAbort, { once: true });
-    promise.then(
-      (v) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(v);
-      },
-      (err) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(err);
-      },
-    );
-  });
-}
-
-function cachedShortTTL<T>(
-  key: string,
-  ttlMs: number,
-  fetcher: () => Promise<T>,
-  signal?: AbortSignal,
-  force?: boolean,
-): Promise<T> {
-  if (!force) {
-    const hit = shortTTLCache.get(key);
-    if (hit && Date.now() - hit.fetchedAt < ttlMs) {
-      shortTTLCache.delete(key);
-      shortTTLCache.set(key, hit);
-      return Promise.resolve(hit.value as T);
+  async function load<T>(
+    client: MarketRequestClient,
+    key: string,
+    ttl: number,
+    read: (signal: AbortSignal) => Promise<T>,
+    signal?: AbortSignal,
+    force?: boolean,
+    cacheable: (value: T) => boolean = () => true,
+  ): Promise<T> {
+    signal?.throwIfAborted();
+    let entries = clients.get(client);
+    if (!entries) {
+      entries = new Map();
+      clients.set(client, entries);
     }
-    const inflight = shortTTLInflight.get(key) as Promise<T> | undefined;
-    if (inflight) {
-      return raceWithSignal(inflight, signal);
+    let entry = entries.get(key);
+    if (entry?.expires && Date.now() >= entry.expires) entry = undefined;
+    if (!entry || force || entry.controller.signal.aborted) {
+      entry?.controller.abort();
+      const controller = new AbortController();
+      active.add(controller);
+      const current: Entry = {
+        controller,
+        observers: 0,
+        pending: read(controller.signal)
+          .then((value) => {
+            controller.signal.throwIfAborted();
+            if (cacheable(value)) current.expires = Date.now() + ttl;
+            return value;
+          })
+          .finally(() => {
+            active.delete(controller);
+            if (entries.get(key) !== current) return;
+            if (!current.expires) entries.delete(key);
+            if (entries.size > SHORT_TTL_CACHE_MAX) {
+              for (const [k, v] of entries) {
+                if (v.expires) entries.delete(k);
+                if (entries.size <= SHORT_TTL_CACHE_MAX) break;
+              }
+            }
+          }),
+      };
+      entries.set(key, current);
+      entry = current;
     }
-  }
-  const p = fetcher()
-    .then((val) => {
-      shortTTLCache.delete(key);
-      shortTTLCache.set(key, { value: val, fetchedAt: Date.now() });
-      while (shortTTLCache.size > SHORT_TTL_CACHE_MAX) {
-        const oldest = shortTTLCache.keys().next().value;
-        if (oldest !== undefined) shortTTLCache.delete(oldest);
-        else break;
+    const owner = entry;
+    if (owner.expires) {
+      entries.delete(key);
+      entries.set(key, owner);
+      return owner.pending as Promise<T>;
+    }
+    owner.observers++;
+    return new Promise<T>((resolve, reject) => {
+      let attached = true;
+      function detach() {
+        if (!attached) return;
+        attached = false;
+        signal?.removeEventListener("abort", cancel);
+        owner.observers--;
+        if (!owner.observers && !owner.expires) owner.controller.abort();
       }
-      return val;
-    })
-    .finally(() => {
-      shortTTLInflight.delete(key);
+      function cancel() {
+        detach();
+        reject(signal?.reason);
+      }
+      signal?.addEventListener("abort", cancel, { once: true });
+      (owner.pending as Promise<T>).then(resolve, reject).finally(detach);
     });
-  shortTTLInflight.set(key, p);
-  return raceWithSignal(p, signal);
+  }
+
+  return { load, invalidate };
 }
-
-const instrumentsCache = new Map<
-  string,
-  { items: Instrument[]; fetchedAt: number }
->();
-const instrumentsInflight = new Map<string, Promise<Instrument[]>>();
-
+const { load: cachedShortTTL, invalidate: clearShortTTLCaches } =
+  createMarketReads();
+function readMarketSnapshot<T>(
+  client: MarketRequestClient,
+  route: string,
+  ttl: number,
+  signal?: AbortSignal,
+) {
+  return cachedShortTTL(
+    client,
+    route,
+    ttl,
+    (shared) => client.request<T>(route, "GET", undefined, shared),
+    signal,
+  );
+}
+export { clearShortTTLCaches };
+const catalogs = createMarketReads();
 export function clearInstrumentsCache() {
-  instrumentsCache.clear();
+  catalogs.invalidate();
   clearShortTTLCaches();
 }
 
@@ -2323,13 +2265,17 @@ export async function fetchAllMids(
   const q = new URLSearchParams({ venue });
   if (opts?.network === "testnet") q.set("network", "testnet");
   return cachedShortTTL(
+    client,
     `mids:${q.toString()}`,
     2500,
-    async () => {
+    async (sharedSignal) => {
       const snap = await client.request<AllMidsSnapshot>(
         `market/mids?${q.toString()}`,
         "GET",
+        undefined,
+        sharedSignal,
       );
+      sharedSignal.throwIfAborted();
       if (snap?.mids) {
         livePriceStore.applyAllMids(
           snap.venue || venue,
@@ -2355,40 +2301,30 @@ export async function fetchInstruments(
   const baseKey = (venue ?? "").trim().toLowerCase() || "__all__";
   const netKey = opts?.network === "testnet" ? "testnet" : "";
   const key = netKey ? `${baseKey}:${netKey}` : baseKey;
-  if (!opts?.force) {
-    const cached = instrumentsCache.get(key);
-    if (cached && Date.now() - cached.fetchedAt < INSTRUMENTS_CACHE_TTL_MS) {
-      return cached.items;
-    }
-    const pending = instrumentsInflight.get(key);
-    if (pending) return pending;
-  }
   const q = new URLSearchParams();
   if (baseKey !== "__all__") q.set("venue", baseKey);
   if (netKey) q.set("network", netKey);
   const route = q.toString()
     ? `market/instruments?${q.toString()}`
     : "market/instruments";
-  const p = client
-    .request<{ instruments?: Instrument[]; disabled?: boolean }>(
-      route,
-      "GET",
-      undefined,
-      signal,
-    )
-    .then((res) => {
-      const items = res.instruments ?? [];
-      if (!res.disabled && items.length > 0) {
-        instrumentsCache.set(key, { items, fetchedAt: Date.now() });
-        livePriceStore.seedInstruments(items, opts?.network);
-      }
+  return catalogs.load(
+    client,
+    key,
+    INSTRUMENTS_CACHE_TTL_MS,
+    async (sharedSignal) => {
+      const res = await client.request<{
+        instruments?: Instrument[];
+        disabled?: boolean;
+      }>(route, "GET", undefined, sharedSignal);
+      sharedSignal.throwIfAborted();
+      const items = res.disabled ? [] : (res.instruments ?? []);
+      if (items.length) livePriceStore.seedInstruments(items, opts?.network);
       return items;
-    })
-    .finally(() => {
-      instrumentsInflight.delete(key);
-    });
-  instrumentsInflight.set(key, p);
-  return p;
+    },
+    signal,
+    opts?.force,
+    (items) => items.length > 0,
+  );
 }
 
 const SOLANA_POOLS_CACHE_TTL_MS = 5 * 60_000;
@@ -2397,10 +2333,6 @@ const solanaPoolsCache = new Map<
   string,
   { pools: SolanaPoolInfo[]; fetchedAt: number }
 >();
-
-export function clearSolanaPoolsCache() {
-  solanaPoolsCache.clear();
-}
 
 export async function fetchSolanaPools(
   client: MarketRequestClient,
@@ -2652,9 +2584,11 @@ export async function fetchOrderBook(
   if (opts?.network === "testnet") q.set("network", "testnet");
   const route = `market/orderbook?${q.toString()}`;
   return cachedShortTTL(
+    client,
     route,
     2500,
-    () => client.request<OrderBookSnapshot>(route, "GET"),
+    (sharedSignal) =>
+      client.request<OrderBookSnapshot>(route, "GET", undefined, sharedSignal),
     signal,
     opts?.force,
   );
@@ -2674,10 +2608,16 @@ export async function fetchTrades(
   if (opts?.pool?.trim()) q.set("pool", opts.pool.trim());
   const route = `market/trades?${q.toString()}`;
   return cachedShortTTL(
+    client,
     route,
     3000,
-    async () => {
-      const res = await client.request<{ trades: TradeTick[] }>(route, "GET");
+    async (sharedSignal) => {
+      const res = await client.request<{ trades: TradeTick[] }>(
+        route,
+        "GET",
+        undefined,
+        sharedSignal,
+      );
       return res.trades ?? [];
     },
     signal,
@@ -2727,9 +2667,11 @@ export async function fetchFootprint(
   }
   const route = `market/footprint?${q.toString()}`;
   return cachedShortTTL(
+    client,
     route,
     6000,
-    () => client.request<FootprintSeries>(route, "GET"),
+    (sharedSignal) =>
+      client.request<FootprintSeries>(route, "GET", undefined, sharedSignal),
     signal,
     opts?.force,
   );
@@ -2755,14 +2697,6 @@ export async function saveWatchlist(
 ): Promise<Watchlist> {
   if (client.mode !== "ready") return watchlist;
   return client.request<Watchlist>("market/watchlists", "PUT", watchlist);
-}
-
-export async function deleteWatchlist(
-  client: MarketRequestClient,
-  id: string,
-): Promise<void> {
-  if (client.mode !== "ready") return;
-  await client.request(`market/watchlists/${encodeURIComponent(id)}`, "DELETE");
 }
 
 export async function fetchDrawings(
@@ -2804,6 +2738,10 @@ export async function deleteDrawing(
 }
 
 export type CustomFeedSummary = {
+  verified?: boolean;
+  requestedSymbol?: string;
+  insertedCount?: number;
+  skippedCount?: number;
   venue?: string;
   symbol: string;
   interval: string;
@@ -2829,6 +2767,7 @@ export async function fetchCustomFeeds(
 export async function ingestCustomCandles(
   client: MarketRequestClient,
   req: {
+    verify?: boolean;
     venue?: string;
     symbol: string;
     interval?: string;
@@ -3150,6 +3089,14 @@ export type RecorderConfig = {
 };
 
 export type RecorderStatus = {
+  gaps?: {
+    venue: string;
+    symbol: string;
+    stream: string;
+    reason: string;
+    first: number;
+    last: number;
+  }[];
   enabled: boolean;
   running: boolean;
   startedAt?: number;
@@ -3239,6 +3186,12 @@ export type HeatmapLevel = {
 
 export type HeatmapSlice = {
   time: number;
+  timeMs?: number;
+  availableAtMs?: number;
+  source?: string;
+  quality?: string;
+  sequence?: number;
+  fixture?: boolean;
   mid: number;
   levels: HeatmapLevel[];
 };
@@ -3297,31 +3250,6 @@ export type LiquidationEvent = {
   price: number;
   size: number;
   notionalUsd: number;
-};
-
-export type MarketPoint = {
-  time: number;
-  dataset: string;
-  venue: string;
-  symbol: string;
-  price?: number;
-  value?: number;
-  secondary?: number;
-  side?: string;
-  meta?: Record<string, unknown>;
-};
-
-export type MarketPointsResponse = {
-  dataset: string;
-  venue?: string;
-  symbol?: string;
-  base?: string;
-  interval?: string;
-  count: number;
-  points: MarketPoint[];
-  source: string;
-  fixture?: boolean;
-  updatedAt: number;
 };
 
 export function baseAssetFromSymbol(raw: string): string {
@@ -3410,12 +3338,7 @@ export async function fetchCrossExchangeComposite(
     };
   }
   const route = `market/composite?base=${encodeURIComponent(cleanBase)}&windowSec=${windowSec}`;
-  return cachedShortTTL(
-    route,
-    10_000,
-    () => client.request<CompositeSnapshot>(route, "GET"),
-    signal,
-  );
+  return readMarketSnapshot<CompositeSnapshot>(client, route, 10_000, signal);
 }
 
 export async function fetchOrderbookHeatmap(
@@ -3424,7 +3347,7 @@ export async function fetchOrderbookHeatmap(
   symbol: string,
   limit = 48,
   signal?: AbortSignal,
-  opts?: { network?: "mainnet" | "testnet"; force?: boolean },
+  opts?: { network?: "mainnet" | "testnet"; force?: boolean; to?: number },
 ): Promise<OrderbookHeatmap> {
   if (client.mode !== "ready") {
     return {
@@ -3441,11 +3364,14 @@ export async function fetchOrderbookHeatmap(
   }
   const q = new URLSearchParams({ venue, symbol, limit: String(limit) });
   if (opts?.network === "testnet") q.set("network", "testnet");
+  if (opts?.to !== undefined) q.set("to", String(opts.to));
   const route = `market/heatmap?${q.toString()}`;
   return cachedShortTTL(
+    client,
     route,
     6000,
-    () => client.request<OrderbookHeatmap>(route, "GET"),
+    (sharedSignal) =>
+      client.request<OrderbookHeatmap>(route, "GET", undefined, sharedSignal),
     signal,
     opts?.force,
   );
@@ -3489,9 +3415,11 @@ export async function fetchTPOProfile(
   if (opts?.network === "testnet") q.set("network", "testnet");
   const route = `market/tpo?${q.toString()}`;
   return cachedShortTTL(
+    client,
     route,
     20_000,
-    () => client.request<TPOSessionProfile>(route, "GET"),
+    (sharedSignal) =>
+      client.request<TPOSessionProfile>(route, "GET", undefined, sharedSignal),
     signal,
     opts?.force,
   );
@@ -3510,88 +3438,18 @@ export async function fetchLiquidations(
   if (venue) qs.set("venue", venue);
   const route = `market/liquidations?${qs.toString()}`;
   return cachedShortTTL(
+    client,
     route,
     10_000,
-    async () => {
+    async (sharedSignal) => {
       const res = await client.request<{ liquidations?: LiquidationEvent[] }>(
         route,
         "GET",
+        undefined,
+        sharedSignal,
       );
       return res.liquidations ?? [];
     },
-    signal,
-  );
-}
-
-export async function fetchOptionsGEX(
-  client: MarketRequestClient,
-  base = "BTC",
-  expiry = "all",
-  signal?: AbortSignal,
-): Promise<OptionsGEXSnapshot> {
-  const cleanBase = baseAssetFromSymbol(base);
-  const cleanExp = expiry.trim() || "all";
-  if (client.mode !== "ready") {
-    return {
-      base: cleanBase,
-      venue: "deribit",
-      supported: false,
-      expiryFilter: cleanExp,
-      spot: 0,
-      callWall: 0,
-      putWall: 0,
-      gammaFlip: 0,
-      maxPain: 0,
-      totalNetGexUsd: 0,
-      totalCallGexUsd: 0,
-      totalPutGexUsd: 0,
-      totalCallOi: 0,
-      totalPutOi: 0,
-      putCallRatio: 0,
-      atmIv: 0,
-      skew25d: 0,
-      expectedMove1dPct: 0,
-      expectedMove7dPct: 0,
-      contractCount: 0,
-      expiries: [],
-      strikes: [],
-      termStructure: [],
-      source: "offline",
-      updatedAt: 0,
-    };
-  }
-  const qs = new URLSearchParams({ base: cleanBase, expiry: cleanExp });
-  const route = `market/options/gex?${qs.toString()}`;
-  return cachedShortTTL(
-    route,
-    45_000,
-    () => client.request<OptionsGEXSnapshot>(route, "GET"),
-    signal,
-  );
-}
-
-export async function fetchMarketPoints(
-  client: MarketRequestClient,
-  params: {
-    dataset: string;
-    venue?: string;
-    symbol?: string;
-    base?: string;
-    interval?: string;
-    limit?: number;
-  },
-  signal?: AbortSignal,
-): Promise<MarketPointsResponse> {
-  const qs = new URLSearchParams({ dataset: params.dataset });
-  if (params.venue) qs.set("venue", params.venue);
-  if (params.symbol) qs.set("symbol", params.symbol);
-  if (params.base) qs.set("base", params.base);
-  if (params.interval) qs.set("interval", params.interval);
-  if (params.limit) qs.set("limit", String(params.limit));
-  return client.request<MarketPointsResponse>(
-    `market/points?${qs.toString()}`,
-    "GET",
-    undefined,
     signal,
   );
 }
@@ -3681,24 +3539,6 @@ export async function updateRecorderConfig(
   return res;
 }
 
-export async function pruneRecorder(
-  client: MarketRequestClient,
-): Promise<{ removed: number; status: RecorderStatus }> {
-  const res = await client.request<{ removed: number; status: RecorderStatus }>(
-    "market/recorder/prune",
-    "POST",
-    {},
-  );
-  if (res.status) {
-    recorderStatusCache = {
-      value: res.status,
-      expiresAt: Date.now() + RECORDER_STATUS_TTL_MS,
-    };
-    notifyRecorderStatusChanged(res.status);
-  }
-  return res;
-}
-
 export async function fetchHyperliquidIntel(
   client: MarketRequestClient,
   window: "day" | "week" | "month" | "allTime" = "week",
@@ -3722,10 +3562,10 @@ export async function fetchHyperliquidIntel(
   }
   const qs = new URLSearchParams({ window });
   const route = `market/intel/hyperliquid?${qs.toString()}`;
-  return cachedShortTTL(
+  return readMarketSnapshot<HyperliquidIntelSnapshot>(
+    client,
     route,
     45_000,
-    () => client.request<HyperliquidIntelSnapshot>(route, "GET"),
     signal,
   );
 }
@@ -3745,11 +3585,10 @@ export async function fetchDeFiLlamaIntel(
       updatedAt: 0,
     };
   }
-  return cachedShortTTL(
+  return readMarketSnapshot<DeFiLlamaIntelSnapshot>(
+    client,
     "market/intel/defillama",
     60_000,
-    () =>
-      client.request<DeFiLlamaIntelSnapshot>("market/intel/defillama", "GET"),
     signal,
   );
 }
@@ -3764,10 +3603,10 @@ export async function fetchEconomicCalendar(
   }
   const qs = new URLSearchParams({ days: String(days) });
   const route = `market/intel/calendar?${qs.toString()}`;
-  return cachedShortTTL(
+  return readMarketSnapshot<EconomicCalendarSnapshot>(
+    client,
     route,
     90_000,
-    () => client.request<EconomicCalendarSnapshot>(route, "GET"),
     signal,
   );
 }
@@ -3789,12 +3628,7 @@ export async function fetchPerpsMatrix(
   }
   const qs = new URLSearchParams({ limit: String(limit) });
   const route = `market/intel/perps-matrix?${qs.toString()}`;
-  return cachedShortTTL(
-    route,
-    20_000,
-    () => client.request<PerpsMatrixSnapshot>(route, "GET"),
-    signal,
-  );
+  return readMarketSnapshot<PerpsMatrixSnapshot>(client, route, 20_000, signal);
 }
 
 export async function fetchScreenerHeatmap(
@@ -3809,11 +3643,10 @@ export async function fetchScreenerHeatmap(
       updatedAt: 0,
     };
   }
-  return cachedShortTTL(
+  return readMarketSnapshot<ScreenerHeatmapSnapshot>(
+    client,
     "market/intel/screener",
     20_000,
-    () =>
-      client.request<ScreenerHeatmapSnapshot>("market/intel/screener", "GET"),
     signal,
   );
 }
@@ -3840,10 +3673,10 @@ export async function fetchEstimatedLiqMap(
   }
   const qs = new URLSearchParams({ venue, symbol });
   const route = `market/intel/liqmap?${qs.toString()}`;
-  return cachedShortTTL(
+  return readMarketSnapshot<EstimatedLiqMapSnapshot>(
+    client,
     route,
     20_000,
-    () => client.request<EstimatedLiqMapSnapshot>(route, "GET"),
     signal,
   );
 }
@@ -3866,28 +3699,11 @@ export async function fetchSeasonality(
   }
   const qs = new URLSearchParams({ venue, symbol });
   const route = `market/intel/seasonality?${qs.toString()}`;
-  return cachedShortTTL(
+  return readMarketSnapshot<SeasonalitySnapshot>(
+    client,
     route,
     120_000,
-    () => client.request<SeasonalitySnapshot>(route, "GET"),
     signal,
-  );
-}
-
-export async function deleteCustomMarketFeed(
-  client: MarketRequestClient,
-  venue: string,
-  symbol: string,
-  interval: string,
-): Promise<{ deleted: boolean }> {
-  const qs = new URLSearchParams({
-    venue: venue.trim() || "custom",
-    symbol: symbol.trim(),
-    interval: interval.trim(),
-  });
-  return client.request<{ deleted: boolean }>(
-    `market/custom-feeds?${qs.toString()}`,
-    "DELETE",
   );
 }
 
@@ -3902,12 +3718,15 @@ export async function fetchMultiChainDEXPools(
   if (q.trim()) qs.set("q", q.trim());
   const route = `market/dex/pools?${qs.toString()}`;
   return cachedShortTTL(
+    client,
     route,
     60_000,
-    async () => {
+    async (sharedSignal) => {
       const res = await client.request<{ pools?: MultiChainDEXPool[] }>(
         route,
         "GET",
+        undefined,
+        sharedSignal,
       );
       return res?.pools ?? [];
     },
@@ -3922,10 +3741,10 @@ export async function fetchCFTCCOT(
   if (client.mode !== "ready") {
     return { contracts: [], source: "offline", updatedAt: 0 };
   }
-  return cachedShortTTL(
+  return readMarketSnapshot<CFTCCOTSnapshot>(
+    client,
     "market/intel/cot",
     180_000,
-    () => client.request<CFTCCOTSnapshot>("market/intel/cot", "GET"),
     signal,
   );
 }
@@ -3944,10 +3763,10 @@ export async function fetchTreasuryYieldCurve(
     };
   }
   const route = `market/intel/treasury-yields?days=${encodeURIComponent(String(days))}`;
-  return cachedShortTTL(
+  return readMarketSnapshot<TreasuryYieldCurveSnapshot>(
+    client,
     route,
     180_000,
-    () => client.request<TreasuryYieldCurveSnapshot>(route, "GET"),
     signal,
   );
 }
@@ -3959,10 +3778,10 @@ export async function fetchSpotETFFlows(
   if (client.mode !== "ready") {
     return { source: "offline", updatedAt: 0 };
   }
-  return cachedShortTTL(
+  return readMarketSnapshot<SpotETFFlowsSnapshot>(
+    client,
     "market/intel/etf-flows",
     120_000,
-    () => client.request<SpotETFFlowsSnapshot>("market/intel/etf-flows", "GET"),
     signal,
   );
 }
@@ -3987,14 +3806,10 @@ export async function fetchBTCOnchainStats(
       updatedAt: 0,
     };
   }
-  return cachedShortTTL(
+  return readMarketSnapshot<BTCOnchainStatsSnapshot>(
+    client,
     "market/intel/btc-onchain",
     60_000,
-    () =>
-      client.request<BTCOnchainStatsSnapshot>(
-        "market/intel/btc-onchain",
-        "GET",
-      ),
     signal,
   );
 }

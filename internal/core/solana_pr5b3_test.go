@@ -8,7 +8,9 @@ import (
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/portfolio"
 	"github.com/fased-ai/fased-app/internal/trade"
+	walletsvc "github.com/fased-ai/fased-app/internal/wallets"
 )
 
 func TestSolanaPR5B3AuditPnLBatchSwapRecurringAndDataHub(t *testing.T) {
@@ -72,6 +74,10 @@ func TestSolanaPR5B3AuditPnLBatchSwapRecurringAndDataHub(t *testing.T) {
 			},
 		},
 	}
+	if got := computeConfirmedSolanaMarkers(jupMint, "w1", 6, ledger, cached, 50); got.Count != 0 {
+		t.Fatal("unscoped swap contributed to cost basis")
+	}
+	ledger[0].Cluster, cached[0].Cluster = "devnet", "devnet"
 	markers := computeConfirmedSolanaMarkers(jupMint, "w1", 6, ledger, cached, 50)
 	if !markers.ConfirmedOnly || markers.Count != 1 || markers.TotalBought != 100 || markers.CostBasisUSD != 1.0 {
 		t.Fatalf("confirmed cost basis mismatch: %+v", markers)
@@ -79,7 +85,7 @@ func TestSolanaPR5B3AuditPnLBatchSwapRecurringAndDataHub(t *testing.T) {
 
 	// Wallet PnL HTTP endpoint in fixture mode.
 	pnlResp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/wallets/w1/pnl", "", token, "", "", "application/json")
-	var pnlOut WalletSolanaPnLResponse
+	var pnlOut portfolio.WalletSolanaPnLResponse
 	_ = json.NewDecoder(pnlResp.Body).Decode(&pnlOut)
 	pnlResp.Body.Close()
 	if pnlResp.StatusCode != 200 || !pnlOut.Fixture || len(pnlOut.Holdings) == 0 {
@@ -114,24 +120,37 @@ func TestSolanaPR5B3AuditPnLBatchSwapRecurringAndDataHub(t *testing.T) {
 		*wl = updated
 	}
 
-	dryBody, _ := json.Marshal(BatchSwapRequest{
-		WalletIDs:   []string{w1.ID, w2.ID},
-		InputMint:   onchain.SOL,
-		OutputMint:  onchain.USDC,
-		AmountMode:  "fixed",
-		AmountHuman: "0.25",
-		SlippageBps: 50,
-		DryRun:      true,
-	})
-	dryResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/batch/swap", ts.URL, token, csrf, string(dryBody), "application/json")
-	var dryOut BatchSwapResponse
-	_ = json.NewDecoder(dryResp.Body).Decode(&dryOut)
-	dryResp.Body.Close()
-	if dryResp.StatusCode != 200 || dryOut.Quoted != 2 || dryOut.Failed != 0 {
-		t.Fatalf("batch/swap dryRun failed: status=%d out=%+v", dryResp.StatusCode, dryOut)
+	// The fixture holds 250 USDC. Keep fixed amounts and percentage quotes on the same route.
+	for _, tc := range []struct{ mode, amount, input, output, want string }{
+		{"fixed", "0.25", onchain.SOL, onchain.USDC, "0.25"},
+		{"percent", "", onchain.USDC, onchain.SOL, "0.725"},
+	} {
+		dryBody, _ := json.Marshal(walletsvc.BatchSwapRequest{
+			WalletIDs:   []string{w1.ID, w2.ID},
+			InputMint:   tc.input,
+			OutputMint:  tc.output,
+			AmountMode:  tc.mode,
+			Percent:     0.29,
+			AmountHuman: tc.amount,
+			SlippageBps: 50,
+			DryRun:      true,
+		})
+		dryResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/batch/swap", ts.URL, token, csrf, string(dryBody), "application/json")
+		var dryOut walletsvc.BatchSwapResponse
+		_ = json.NewDecoder(dryResp.Body).Decode(&dryOut)
+		dryResp.Body.Close()
+		if dryResp.StatusCode != 200 || dryOut.Quoted != 2 || dryOut.Failed != 0 || len(dryOut.Results) != 2 {
+			t.Fatalf("batch/swap dryRun failed: status=%d out=%+v", dryResp.StatusCode, dryOut)
+		}
+
+		for _, result := range dryOut.Results {
+			if result.AmountHuman != tc.want || result.ReviewID != "" {
+				t.Fatalf("%s preview: %+v", tc.mode, result)
+			}
+		}
 	}
 
-	execBody, _ := json.Marshal(BatchSwapRequest{
+	execBody, _ := json.Marshal(walletsvc.BatchSwapRequest{
 		WalletIDs:   []string{w1.ID, w2.ID},
 		InputMint:   onchain.SOL,
 		OutputMint:  onchain.USDC,
@@ -141,7 +160,7 @@ func TestSolanaPR5B3AuditPnLBatchSwapRecurringAndDataHub(t *testing.T) {
 		DryRun:      false,
 	})
 	execResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/batch/swap", ts.URL, token, csrf, string(execBody), "application/json")
-	var execOut BatchSwapResponse
+	var execOut walletsvc.BatchSwapResponse
 	_ = json.NewDecoder(execResp.Body).Decode(&execOut)
 	execResp.Body.Close()
 	if execResp.StatusCode != 200 || execOut.Executed != 2 || execOut.Failed != 0 {

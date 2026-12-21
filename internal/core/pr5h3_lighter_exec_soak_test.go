@@ -169,6 +169,23 @@ func TestPR5H3LighterTestnetExecSoakPrivateWSAndJournalFIFO(t *testing.T) {
 					}},
 				}},
 			})
+		case "/api/v1/accountInactiveOrders":
+			if r.URL.Query().Get("account_index") != "141" || r.Header.Get("Authorization") == "" {
+				w.WriteHeader(401)
+				return
+			}
+			mockMu.Lock()
+			var history []map[string]any
+			for k, tx := range sentTxs {
+				if tx.TxType != venuecrypto.LighterTxTypeCreateOrder {
+					continue
+				}
+				info := tx.TxInfo
+				base, _ := info["BaseAmount"].(float64)
+				history = append(history, map[string]any{"order_index": 10000 + k, "market_index": info["MarketIndex"], "client_order_index": info["ClientOrderIndex"], "is_ask": info["IsAsk"] == float64(1), "reduce_only": info["ReduceOnly"] == float64(1), "initial_base_amount": base / 1000, "filled_base_amount": base / 1000, "remaining_base_amount": 0, "status": "filled"})
+			}
+			mockMu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "orders": history})
 		case "/api/v1/accountActiveOrders":
 			if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
 				w.WriteHeader(401)
@@ -320,13 +337,11 @@ func TestPR5H3LighterTestnetExecSoakPrivateWSAndJournalFIFO(t *testing.T) {
 	wsURL := "ws" + strings.TrimPrefix(mockLighter.URL, "http") + "/stream"
 	mockParsedURL, _ := url.Parse(mockLighter.URL)
 	s.marketDataTransport = lighterTestTransport{target: mockParsedURL, base: mockLighter.Client().Transport}
-	restoreHTTP := setLighterHTTPTestOverride(map[string]string{
+	bindLighterFixture(t, s, map[string]string{
 		"testnet": mockLighter.URL,
 		"mainnet": mockLighter.URL,
 	}, mockLighter.Client())
-	defer restoreHTTP()
-	restoreWS := setLighterUserWSTestOverride(map[string]string{"testnet": wsURL})
-	defer restoreWS()
+	s.lt.ControlledWS = map[string]string{"testnet": wsURL}
 
 	ts, token, csrf := startV2HTTPTestServer(t, s)
 	if code, data := doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/auth/password", ts.URL, token, csrf, "", map[string]any{"password": ownerPass}); code != 200 {
@@ -365,6 +380,7 @@ func TestPR5H3LighterTestnetExecSoakPrivateWSAndJournalFIFO(t *testing.T) {
 	if acctID == "" || !created.Account.CustodyV2Managed || created.Account.LighterAccountIndex != 141 {
 		t.Fatalf("unexpected Lighter account: %+v", created.Account)
 	}
+	approveFixtureAPIWallet(t, s, acctID)
 
 	// Helper: POST with automatic 403 lighter-sign bound step-up retry.
 	postWithLighterStepUp := func(path string, body map[string]any) (int, []byte) {
@@ -530,8 +546,8 @@ func TestPR5H3LighterTestnetExecSoakPrivateWSAndJournalFIFO(t *testing.T) {
 	}
 
 	// 8. Risk-reducing actions (ZERO step-up): Cancel single order (Tx 15), Batch Cancel, Schedule Cancel (Tx 16).
-	if code, data = doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/wallets/venues/"+acctID+"/orders/9001/cancel", ts.URL, token, csrf, "", map[string]any{"symbol": "SOL"}); code != 200 {
-		t.Fatalf("Lighter single cancel failed: %d %s", code, data)
+	if code, data = doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/wallets/venues/"+acctID+"/orders/9001/cancel", ts.URL, token, csrf, "", map[string]any{"symbol": "SOL"}); code != http.StatusBadRequest || !strings.Contains(string(data), "Lighter cancellation awaiting venue confirmation") {
+		t.Fatalf("an accepted transaction alone must not confirm cancellation: %d %s", code, data)
 	}
 	if code, data = doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/wallets/venues/"+acctID+"/orders/batch-cancel", ts.URL, token, csrf, "", map[string]any{
 		"cancels": []map[string]any{{"symbol": "SOL", "orderId": 9001}, {"symbol": "SOL", "orderId": 9002}},
@@ -631,7 +647,26 @@ func TestPR5H3LighterTestnetExecSoakPrivateWSAndJournalFIFO(t *testing.T) {
 	var mainCreated struct {
 		Account VenueAccountPublic `json:"account"`
 	}
-	_ = json.Unmarshal(data, &mainCreated)
+	if err := json.Unmarshal(data, &mainCreated); err != nil {
+		t.Fatal(err)
+	}
+	approveFixtureAPIWallet(t, s, mainCreated.Account.ID)
+	check := s.tradeAccounts()
+	selector := trade.OrderRequest{Mode: trade.ModeManual, ExecutionMode: trade.ExecutionModeLive, Venue: "lighter", AccountID: "venue:" + mainCreated.Account.ID, ExpectedNetwork: "mainnet"}
+	if check.Check(t.Context(), selector) == nil {
+		t.Fatal("locked Mainnet account eligible")
+	}
+	// Only override the read-only eligibility query, never the actual store or signer.
+	check.LiveCustody = func() bool { return true }
+	if check.Check(t.Context(), selector) == nil {
+		t.Fatal("global unlock should not activate Lighter")
+	}
+	if _, err := s.accounts.SetLive(mainCreated.Account, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := check.Check(t.Context(), selector); err != nil {
+		t.Fatalf("fixture must otherwise be eligible: %v", err)
+	}
 	code, data = doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/trade/orders", ts.URL, token, csrf, "", map[string]any{
 		"accountId":     "venue:" + mainCreated.Account.ID,
 		"executionMode": "live",
@@ -641,14 +676,14 @@ func TestPR5H3LighterTestnetExecSoakPrivateWSAndJournalFIFO(t *testing.T) {
 		"strategy":      "market",
 		"quantity":      0.5,
 	})
-	if code != 403 || !strings.Contains(strings.ToLower(string(data)), "mainnet") {
+	if code != 403 || !strings.Contains(string(data), "unavailable for lighter") {
 		t.Fatalf("expected 403 mainnet custody lock for Mainnet Lighter order, got %d %s", code, data)
 	}
 
 	// 12. Verify private lighter_user:<id> WS stream receives live account & trade push events.
 	wsCtx, wsCancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer wsCancel()
-	evCh, unsub, err := s.subscribeLighterUserStream(wsCtx, acctID)
+	evCh, unsub, err := s.lt.SubscribeLighterUserStream(wsCtx, acctID)
 	if err != nil {
 		t.Fatalf("subscribeLighterUserStream: %v", err)
 	}
@@ -740,13 +775,13 @@ func TestReduceOnlyPolicyAndTradeToastNoAction(t *testing.T) {
 	}
 
 	// Non-ReduceOnly exceeding MaxLeverage or MaxOrderUSD must be blocked.
-	if err := validateVenueAccountOrderPolicy(rec, trade.OrderRequest{
+	if err := rec.ValidateOrder(trade.OrderRequest{
 		Mode: trade.ModeManual, Venue: "lighter", Symbol: "ETH", Side: trade.SideBuy,
 		Quantity: 1, Leverage: 20, ReduceOnly: false,
 	}, 200); err == nil {
 		t.Fatal("expected non-reduce-only 20x order blocked when MaxLeverage=5")
 	}
-	if err := validateVenueAccountOrderPolicy(rec, trade.OrderRequest{
+	if err := rec.ValidateOrder(trade.OrderRequest{
 		Mode: trade.ModeManual, Venue: "lighter", Symbol: "ETH", Side: trade.SideBuy,
 		Quantity: 1, Leverage: 2, ReduceOnly: false,
 	}, 800); err == nil {
@@ -754,7 +789,7 @@ func TestReduceOnlyPolicyAndTradeToastNoAction(t *testing.T) {
 	}
 
 	// ReduceOnly exit must bypass MaxLeverage & MaxOrderUSD so open positions are never trapped.
-	if err := validateVenueAccountOrderPolicy(rec, trade.OrderRequest{
+	if err := rec.ValidateOrder(trade.OrderRequest{
 		Mode: trade.ModeManual, Venue: "lighter", Symbol: "ETH", Side: trade.SideSell,
 		Quantity: 1, Leverage: 20, ReduceOnly: true,
 	}, 800); err != nil {

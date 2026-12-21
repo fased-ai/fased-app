@@ -12,10 +12,9 @@ import { useCore } from "../../core";
 import { useUI } from "../../ui-preferences";
 import { useWorkspace } from "../../workspace";
 import { ExternalLink } from "../../icons";
-import { livePriceStore, useLivePrice } from "../../live-price-store";
-import { buildAllMidsTopic } from "../../stream-store";
+import { useLivePrice } from "../../live-price-store";
+import { useMarketMids } from "../../use-market-mids";
 import {
-  fetchAllMids,
   fetchCandles,
   fetchInstruments,
   formatMarketPrice,
@@ -34,6 +33,7 @@ import {
   reversePaperPosition,
   submitTradeOrder,
   updatePaperAccount,
+  selectedTradeAccount,
   type TradeAccountOption,
   type TradeOrderRequest,
   type TradePaperAccountUpdate,
@@ -241,7 +241,8 @@ export function NewsTradeBridgeProvider({
     propInstruments.length > 0 ? propInstruments : fetchedInstruments;
 
   const selectedVenueAccount = useMemo(
-    () => venueAccounts.find((a) => a.id === selectedAccountId) ?? null,
+    () =>
+      venueAccounts.find((a) => "venue:" + a.id === selectedAccountId) ?? null,
     [venueAccounts, selectedAccountId],
   );
 
@@ -329,66 +330,7 @@ export function NewsTradeBridgeProvider({
     void loadVenueState();
   }, [loadVenueState]);
 
-  // Keep live prices synced across bridged Chart, Ticket, Positions, Watchlist & Orderflow.
-  useEffect(() => {
-    if (core.mode !== "ready") return;
-    let alive = true;
-    const ctrl = new AbortController();
-    const targets: ReadonlyArray<{
-      venue: "hyperliquid" | "lighter" | "binance";
-      network: "mainnet" | "testnet";
-    }> = [
-      { venue: "hyperliquid", network: hlNetwork },
-      { venue: "lighter", network: "mainnet" },
-      { venue: "binance", network: "mainnet" },
-    ];
-    for (const item of targets) {
-      void fetchAllMids(
-        core,
-        { venue: item.venue, network: item.network },
-        ctrl.signal,
-      )
-        .then((res) => {
-          if (!alive || !res?.mids) return;
-          livePriceStore.applyAllMids(
-            item.venue,
-            res.mids,
-            res.timestamp,
-            item.network,
-          );
-        })
-        .catch(() => {});
-    }
-    if (!streamClient) {
-      return () => {
-        alive = false;
-        ctrl.abort();
-      };
-    }
-    const unsubs = targets.map((item) =>
-      streamClient.subscribe(
-        buildAllMidsTopic(item.network, item.venue),
-        (frame) => {
-          const payload = frame.payload as
-            { mids?: Record<string, number>; timestamp?: number } | undefined;
-          if (payload?.mids) {
-            livePriceStore.applyAllMids(
-              item.venue,
-              payload.mids,
-              payload.timestamp,
-              item.network,
-            );
-          }
-        },
-      ),
-    );
-    return () => {
-      alive = false;
-      ctrl.abort();
-      for (const unsub of unsubs) unsub();
-    };
-  }, [core, streamClient, hlNetwork]);
-
+  useMarketMids(core, streamClient, { hyperliquid: hlNetwork });
   useEffect(() => {
     if (core.mode !== "ready" || !symbol) return;
     const ac = new AbortController();
@@ -453,19 +395,29 @@ export function NewsTradeBridgeProvider({
   const handleSubmitTrade = useCallback(
     (req: TradeOrderRequest) => {
       if (core.mode !== "ready" || submitting) return;
+      const selected = selectedTradeAccount(
+        accounts,
+        selectedAccountId,
+        req.venue,
+      );
+      if (
+        !selected ||
+        req.accountId !== selected.id ||
+        req.executionMode !== selected.executionMode
+      ) {
+        setError(t("Account unavailable. Select an account again."));
+        return;
+      }
       setSubmitting(true);
       setError("");
       setNotice("");
-      const payload: TradeOrderRequest = {
-        ...req,
-        accountId: selectedAccountId || "paper",
-      };
+      const payload = req;
       void stepUp
         .runWithStepUp(
           selectedVenueAccount?.venue === "lighter"
             ? "lighter-sign"
             : "hyperliquid-sign",
-          selectedAccountId || "paper",
+          selectedAccountId,
           async (token) => {
             await submitTradeOrder(core, payload, token);
             setNotice(t("Order submitted"));
@@ -488,6 +440,7 @@ export function NewsTradeBridgeProvider({
     [
       core,
       submitting,
+      accounts,
       selectedAccountId,
       selectedVenueAccount?.venue,
       stepUp,

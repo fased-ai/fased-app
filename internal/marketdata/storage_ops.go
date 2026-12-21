@@ -111,6 +111,12 @@ type GapRepairResult struct {
 // InsertMissingCandles writes candles into their UTC monthly partitions using INSERT OR IGNORE
 // so existing historical or user-uploaded bars are strictly preserved intact.
 func (s *Store) InsertMissingCandles(ctx context.Context, venue, symbol, interval string, candles []Candle) (int, error) {
+	return s.insertCandles(ctx, venue, symbol, interval, candles, false, false)
+}
+
+// A verified chunk may cross months. A retry checks already committed
+// partitions and only adds absent rows in fill-missing mode.
+func (s *Store) insertCandles(ctx context.Context, venue, symbol, interval string, candles []Candle, verify, overwrite bool) (int, error) {
 	if len(candles) == 0 {
 		return 0, nil
 	}
@@ -134,24 +140,46 @@ func (s *Store) InsertMissingCandles(ctx context.Context, venue, symbol, interva
 		if err != nil {
 			return 0, err
 		}
-		stmt, err := tx.PrepareContext(ctx, `
-INSERT OR IGNORE INTO candles (venue, symbol, interval, ts_sec, open, high, low, close, volume, buy_volume, sell_volume, trades)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-`)
+		query := `
+INSERT INTO candles (venue, symbol, interval, ts_sec, open, high, low, close, volume, buy_volume, sell_volume, trades, available_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`
+		if overwrite {
+			query = query + ` ON CONFLICT(venue,symbol,interval,ts_sec) DO UPDATE SET open=excluded.open,high=excluded.high,low=excluded.low,close=excluded.close,volume=excluded.volume,buy_volume=excluded.buy_volume,sell_volume=excluded.sell_volume,trades=excluded.trades,available_at=excluded.available_at`
+		} else {
+			query += " ON CONFLICT(venue,symbol,interval,ts_sec) DO NOTHING"
+		}
+		stmt, err := tx.PrepareContext(ctx, query)
 		if err != nil {
 			_ = tx.Rollback()
 			return 0, err
 		}
 		inserted := 0
 		for _, c := range batch {
-			res, execErr := stmt.ExecContext(ctx, venue, symbol, interval, c.Time, c.Open, c.High, c.Low, c.Close, c.Volume, c.BuyVolume, c.SellVolume, c.Trades)
+			res, execErr := stmt.ExecContext(ctx, venue, symbol, interval, c.Time, c.Open, c.High, c.Low, c.Close, c.Volume, c.BuyVolume, c.SellVolume, c.Trades, c.AvailableAt)
 			if execErr != nil {
 				_ = stmt.Close()
 				_ = tx.Rollback()
 				return 0, execErr
 			}
-			if n, rErr := res.RowsAffected(); rErr == nil && n > 0 {
-				inserted += int(n)
+			n, rErr := res.RowsAffected()
+			if rErr != nil {
+				_ = stmt.Close()
+				_ = tx.Rollback()
+				return 0, rErr
+			}
+			inserted += int(n)
+			if verify {
+				var got Candle
+				err := tx.QueryRowContext(ctx, `SELECT ts_sec,open,high,low,close,volume,buy_volume,sell_volume,trades,available_at FROM candles WHERE venue=? AND symbol=? AND interval=? AND ts_sec=?`, venue, symbol, interval, c.Time).Scan(&got.Time, &got.Open, &got.High, &got.Low, &got.Close, &got.Volume, &got.BuyVolume, &got.SellVolume, &got.Trades, &got.AvailableAt)
+				if err != nil || got != c {
+					_ = stmt.Close()
+					_ = tx.Rollback()
+					if err != nil {
+						return 0, err
+					}
+					return 0, fmt.Errorf("conflicting historical candle at %d, existing observation preserved", c.Time)
+				}
 			}
 		}
 		if err := stmt.Close(); err != nil {
@@ -413,14 +441,14 @@ func (s *Store) StreamExportCandles(ctx context.Context, venue, symbol, interval
 		var qErr error
 		if toSec > 0 {
 			rows, qErr = h.reader().QueryContext(ctx, `
-SELECT ts_sec, open, high, low, close, volume, buy_volume, sell_volume, trades
+SELECT ts_sec, open, high, low, close, volume, buy_volume, sell_volume, trades, available_at
 FROM candles
 WHERE venue = ? AND symbol = ? AND interval = ? AND ts_sec >= ? AND ts_sec <= ?
 ORDER BY ts_sec ASC
 `, venue, symbol, interval, fromSec, toSec)
 		} else {
 			rows, qErr = h.reader().QueryContext(ctx, `
-SELECT ts_sec, open, high, low, close, volume, buy_volume, sell_volume, trades
+SELECT ts_sec, open, high, low, close, volume, buy_volume, sell_volume, trades, available_at
 FROM candles
 WHERE venue = ? AND symbol = ? AND interval = ? AND ts_sec >= ?
 ORDER BY ts_sec ASC
@@ -433,7 +461,7 @@ ORDER BY ts_sec ASC
 		var cbErr error
 		for rows.Next() {
 			var c Candle
-			if scanErr := rows.Scan(&c.Time, &c.Open, &c.High, &c.Low, &c.Close, &c.Volume, &c.BuyVolume, &c.SellVolume, &c.Trades); scanErr != nil {
+			if scanErr := rows.Scan(&c.Time, &c.Open, &c.High, &c.Low, &c.Close, &c.Volume, &c.BuyVolume, &c.SellVolume, &c.Trades, &c.AvailableAt); scanErr != nil {
 				cbErr = scanErr
 				break
 			}

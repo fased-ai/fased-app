@@ -658,15 +658,16 @@ func TestWalletsListFastAnchorAndAuditVerifyEndpoint(t *testing.T) {
 			t.Fatalf("GET /wallets iter %d: %d %s", i, resp.StatusCode, raw)
 		}
 		var out struct {
-			Count              int  `json:"count"`
-			SocketReady        bool `json:"socketReady"`
-			AuditChainCount    int  `json:"auditChainCount"`
-			AuditChainVerified bool `json:"auditChainVerified"`
+			Count                  int  `json:"count"`
+			SocketReady            bool `json:"socketReady"`
+			MiningSignerCompatible bool `json:"miningSignerCompatible"`
+			AuditChainCount        int  `json:"auditChainCount"`
+			AuditChainVerified     bool `json:"auditChainVerified"`
 		}
 		if uErr := json.Unmarshal(raw, &out); uErr != nil {
 			t.Fatalf("unmarshal GET /wallets: %v", uErr)
 		}
-		if out.Count != 20 || !out.SocketReady || !out.AuditChainVerified || out.AuditChainCount < 20 {
+		if out.Count != 20 || !out.MiningSignerCompatible || !out.SocketReady || !out.AuditChainVerified || out.AuditChainCount < 20 {
 			t.Fatalf("unexpected GET /wallets response: %+v", out)
 		}
 	}
@@ -707,8 +708,8 @@ func TestStepUpHeaderAndScopeContract(t *testing.T) {
 		t.Fatalf("stepUpHeaderName = %q, want X-Fased-Step-Up", stepUpHeaderName)
 	}
 	for _, act := range []string{
-		"execute", "execute-batch", "panic-evacuate", "unfreeze-cluster",
-		"wallet-create", "trigger-order", "mining-claim-all", "export-raw-key",
+		"execute", "execute-batch", "unfreeze-cluster",
+		"wallet-create", "trigger-order", "mining-claim-all",
 		"policy", "unfreeze", "connections", "rpc", "backup", "delete",
 		"restore", "passkey-register", "passkey-delete", "vault-unlock",
 		"vault-policy", "hyperliquid-key", "hyperliquid-sign",
@@ -780,7 +781,7 @@ func TestWalletBalancesSummarySingleCreditAndNonClobberingCache(t *testing.T) {
 			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":100}`))}, nil
 		case "getMultipleAccounts":
 			batchCalls++
-			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{"value":[{"lamports":2000000000}]}}`))}, nil
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{"value":[{"owner":"11111111111111111111111111111111","lamports":2000000000}]}}`))}, nil
 		default:
 			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{}}`))}, nil
 		}
@@ -794,16 +795,8 @@ func TestWalletBalancesSummarySingleCreditAndNonClobberingCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Seed full DAS cache for w.ID with a token so balances/summary must not clobber walletBalanceCache.
-	s.setCachedWalletBalance(w.ID, custody.BalanceResult{
-		WalletID: w.ID,
-		DASUsed:  true,
-		Tokens:   []custody.TokenBalance{{Mint: onchain.USDC, Symbol: "USDC", AmountHuman: "10"}},
-	})
 	ts, token, _ := startV2HTTPTestServer(t, s)
 
-	// Expire DAS cache? First test when DAS cache absent:
-	s.invalidateWalletBalanceCache(w.ID)
 	r1 := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/wallets/balances/summary", ts.URL, token, "", "", "application/json")
 	r1.Body.Close()
 	if r1.StatusCode != http.StatusOK || batchCalls != 1 {
@@ -829,8 +822,16 @@ func TestWalletBalancesSummarySingleCreditAndNonClobberingCache(t *testing.T) {
 	if heliusCr != 1 {
 		t.Fatalf("expected exactly 1 Helius credit for single balances/summary batch (no double count), got %d", heliusCr)
 	}
-	// Full DAS cache remains separate from summary cache.
-	if _, ok := s.getCachedWalletBalance(w.ID); ok {
-		t.Fatal("expected balances/summary NOT to populate full DAS walletBalanceCache")
+	for _, suffix := range []string{"?force=1", ""} {
+		r := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/wallets/balances/summary"+suffix, ts.URL, token, "", "", "application/json")
+		var payload struct {
+			Balances map[string]custody.BalanceResult `json:"balances"`
+		}
+		err := json.NewDecoder(r.Body).Decode(&payload)
+		r.Body.Close()
+		got := payload.Balances[w.ID]
+		if err != nil || got.Cluster != w.RPC.Cluster || got.Lamports != 2_000_000_000 || len(got.Tokens) != 0 {
+			t.Errorf("summary %q reused foreign balance or tokens, cluster=%q tokens=%d err=%v", suffix, got.Cluster, len(got.Tokens), err)
+		}
 	}
 }

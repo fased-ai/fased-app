@@ -1,7 +1,6 @@
 export type ChartLayerStyleId =
   | "estimatedLiqMap"
   | "volumeProfile"
-  | "optionsGex"
   | "smcStructure"
   | "fvgZones"
   | "sessionSweeps"

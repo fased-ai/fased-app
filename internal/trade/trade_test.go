@@ -46,10 +46,10 @@ func minFloat(a, b float64) float64 {
 }
 
 func TestUnifiedTradeEngineStrategiesAndRisk(t *testing.T) {
-	now := time.Date(2026, 11, 25, 22, 0, 0, 0, time.UTC)
 	candles := makeTestCandles(100, []float64{
 		100, 101, 102, 101, 103, 104, 102, 105, 106, 107, 106, 108, 109, 110, 112,
 	})
+	now := time.Unix(candles[len(candles)-1].Time+3600, 0).UTC()
 	svc, err := NewService(Config{
 		DataDir: t.TempDir(),
 		Now:     func() time.Time { return now },
@@ -98,14 +98,15 @@ func TestUnifiedTradeEngineStrategiesAndRisk(t *testing.T) {
 		t.Fatalf("bracket submit failed: %+v err=%v", br, err)
 	}
 	// Simulate price drop hitting stop loss (105).
-	candles = append(candles, marketdata.Candle{Time: 1764060000, Open: 112, High: 113, Low: 104, Close: 105, Volume: 200})
+	now = now.Add(time.Hour)
+	candles = append(candles, marketdata.Candle{Time: now.Unix(), Open: 112, High: 113, Low: 104, Close: 105, Volume: 200})
 	sw1, err := svc.EvaluateActive(t.Context())
 	if err != nil || sw1.Triggered != 1 {
 		t.Fatalf("bracket SL sweep failed: %+v err=%v", sw1, err)
 	}
 	snap1, _ := svc.GetSnapshot(t.Context())
-	if snap1.Policy.DailyLossUSD != 70 { // (112 - 105) * 10 = 70
-		t.Fatalf("expected DailyLossUSD=70, got %.2f", snap1.Policy.DailyLossUSD)
+	if snap1.Policy.Simulation.Paper.DailyLossUSD != 70 { // (112 - 105) * 10 = 70
+		t.Fatalf("expected DailyLossUSD=70, got %.2f", snap1.Policy.Simulation.Paper.DailyLossUSD)
 	}
 
 	// 3. Trailing ATR ratchet upward then breach.
@@ -126,14 +127,16 @@ func TestUnifiedTradeEngineStrategiesAndRisk(t *testing.T) {
 	}
 	initialStop := tr.TrailingStopPrice
 	// Price rallies to 220 -> stop must ratchet strictly upward.
-	candles = append(candles, marketdata.Candle{Time: 1764070000, Open: 210, High: 221, Low: 209, Close: 220, Volume: 150})
+	now = now.Add(time.Hour)
+	candles = append(candles, marketdata.Candle{Time: now.Unix(), Open: 210, High: 221, Low: 209, Close: 220, Volume: 150})
 	_, _ = svc.EvaluateActive(t.Context())
 	trAfterUp, _ := svc.store.getPlan(t.Context(), tr.ID)
 	if trAfterUp.TrailingStopPrice <= initialStop {
 		t.Fatalf("expected trailing stop ratchet above %.4f, got %.4f", initialStop, trAfterUp.TrailingStopPrice)
 	}
 	// Price dumps below trailing stop -> triggers exit.
-	candles = append(candles, marketdata.Candle{Time: 1764073600, Open: 220, High: 220, Low: trAfterUp.TrailingStopPrice - 1, Close: trAfterUp.TrailingStopPrice - 1, Volume: 300})
+	now = now.Add(time.Hour)
+	candles = append(candles, marketdata.Candle{Time: now.Unix(), Open: 220, High: 220, Low: trAfterUp.TrailingStopPrice - 1, Close: trAfterUp.TrailingStopPrice - 1, Volume: 300})
 	swTrail, _ := svc.EvaluateActive(t.Context())
 	if swTrail.Triggered != 1 {
 		t.Fatalf("expected trailing_atr trigger on breach, got %+v", swTrail)
@@ -254,7 +257,7 @@ func TestLiveExecutionRoutingAndPersistentBots(t *testing.T) {
 		Symbol:        "BTC",
 		Side:          SideBuy,
 		Quantity:      0.5,
-		AccountID:     "plugin:hyperliquid",
+		AccountID:     "venue:hl_1",
 		ExecutionMode: ExecutionModeLive,
 	}); err == nil {
 		t.Fatalf("expected error when live router is unconfigured")
@@ -274,6 +277,7 @@ func TestLiveExecutionRoutingAndPersistentBots(t *testing.T) {
 				Immediate:    true,
 			}, nil
 		},
+		ScriptRevision: func(context.Context, string) (string, error) { return "fixture", nil },
 		ScriptEvaluator: func(_ context.Context, bot TradeBot, _ []marketdata.Candle) (string, string, string, error) {
 			evalCalls++
 			return "enter_long", SideBuy, "fasedscript trigger " + bot.ScriptID, nil
@@ -289,7 +293,7 @@ func TestLiveExecutionRoutingAndPersistentBots(t *testing.T) {
 		Symbol:        "BTC",
 		Side:          SideBuy,
 		Quantity:      0.25,
-		AccountID:     "plugin:hyperliquid",
+		AccountID:     "venue:hl_1",
 		ExecutionMode: ExecutionModeLive,
 	})
 	if err != nil || livePlan.Simulated || livePlan.VenueOrderID != "hl-ord-42" || livePlan.ExecutionMode != ExecutionModeLive {
@@ -649,5 +653,164 @@ func TestUpdatePlanPricesAllStrategies(t *testing.T) {
 	trailUpd, err := svc.UpdatePlanPrices(ctx, trail.ID, PlanPriceUpdate{TrailingStopPrice: fp(96.5)})
 	if err != nil || trailUpd.TrailingStopPrice != 96.5 || trailUpd.TrailPercent <= 0 {
 		t.Fatalf("update trailing_pct failed: %+v err=%v", trailUpd, err)
+	}
+}
+
+func TestEligibilityRestoredBot(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewService(Config{DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	b := TradeBot{ID: "legacy", Kind: BotKindFasedScript, Venue: "hyperliquid", Symbol: "BTC", AccountID: "plugin:hyperliquid", ExecutionMode: ExecutionModeLive, Status: BotStatusPaused}
+	if err = s.store.saveBot(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = NewService(Config{DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err = s.SetBotStatus(ctx, b.ID, "start"); err == nil {
+		t.Error("stale bot restarted")
+	}
+	got, err := s.store.getBot(ctx, b.ID)
+	if err != nil || got.AccountID != b.AccountID || got.Status != BotStatusPaused {
+		t.Errorf("lost original binding: %+v %v", got, err)
+	}
+	b.Status = BotStatusRunning
+	if err = s.store.saveBot(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.EvaluateBots(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.store.getBot(ctx, b.ID)
+	if err != nil || got.Status != BotStatusPaused || got.LastError == "" || got.AccountID != b.AccountID {
+		t.Errorf("restored running bot did not pause: %+v %v", got, err)
+	}
+}
+
+func TestEligibilityNoModeSubstitution(t *testing.T) {
+	s, err := NewService(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	req := OrderRequest{Venue: "hyperliquid", Symbol: "BTC", Side: SideBuy, Strategy: StrategyLimit, Quantity: 1, EntryPrice: 100, ExecutionMode: ExecutionModePaper}
+	for _, id := range []string{"venue:old", "plugin:hyperliquid", "@wallet:missing"} {
+		req.AccountID = id
+		if _, e := s.SubmitOrder(t.Context(), req); e == nil {
+			t.Errorf("accepted %s as paper", id)
+		}
+	}
+	req.AccountID = "paper"
+	if p, e := s.SubmitOrder(t.Context(), req); e != nil || !p.Simulated {
+		t.Fatalf("explicit paper failed: %+v %v", p, e)
+	}
+}
+
+func TestEligibilityRestoredOrder(t *testing.T) {
+	dir := t.TempDir()
+	ctx := t.Context()
+	s, err := NewService(Config{DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := OrderPlan{ID: "legacy", AccountID: "plugin:kraken", Venue: "kraken", Symbol: "BTC", Strategy: StrategyLimit, ExecutionMode: ExecutionModeLive, Status: StatusActive, VenueOrderID: "remote-42"}
+	if err = s.store.savePlan(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = NewService(Config{DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err = s.CancelPlan(ctx, p.ID); err == nil {
+		t.Error("unverified cancellation")
+	}
+	got, err := s.store.getPlan(ctx, p.ID)
+	if err != nil || got.AccountID != p.AccountID || got.VenueOrderID != p.VenueOrderID || got.Status != StatusActive {
+		t.Errorf("order identity lost: %+v %v", got, err)
+	}
+}
+
+func TestEligibilityRestoredClip(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewService(Config{DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := stopTestPlan()
+	p.Strategy, p.Quantity, p.ClipSize, p.VenueOrderID, p.VenueOrderIDs = StrategyIceberg, 5, 1, "", nil
+	p.Side, p.EntryPrice = SideBuy, 100
+	if err = s.store.savePlan(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var checked, sent int
+	s, err = NewService(Config{DataDir: dir, MarketReader: func(context.Context, string, string, string, int) ([]marketdata.Candle, error) {
+		return makeTestCandles(100, []float64{100, 100}), nil
+	}, BindAccount: func(_ context.Context, req OrderRequest) (AccountScope, error) {
+		checked++
+		if req.AccountID != p.AccountID || req.Venue != p.Venue {
+			t.Error("original identity missing")
+		}
+		return AccountScope{}, errors.New("account disconnected")
+	}, LiveExecutor: func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
+		sent++
+		return LiveExecReceipt{}, errors.New("unexpected dispatch")
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err = s.EvaluateActive(t.Context()); err == nil {
+		t.Error("missing reconciliation error")
+	}
+	got, err := s.store.getPlan(t.Context(), p.ID)
+	if err != nil || checked == 0 || sent != 0 || got.AccountID != p.AccountID || got.Status != StatusActive {
+		t.Errorf("restore check=%d dispatch=%d status=%s err=%v", checked, sent, got.Status, err)
+	}
+}
+
+func TestBotExplicitDeploymentAndPause(t *testing.T) {
+	ctx := t.Context()
+	var svc *Service
+	candles := makeTestCandles(100, []float64{100, 102, 105, 108})
+	s, err := NewService(Config{DataDir: t.TempDir(), MarketReader: func(context.Context, string, string, string, int) ([]marketdata.Candle, error) { return candles, nil }, AgentEvaluator: func(ctx context.Context, b TradeBot, _ []marketdata.Candle) (string, string, string, error) {
+		_, err := svc.SetBotStatus(ctx, b.ID, "pause")
+		return "enter_long", SideBuy, "late", err
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc = s
+	defer svc.Close()
+	req := CreateBotRequest{Name: "Pause", Kind: BotKindAIAgent, Venue: "hyperliquid", Symbol: "BTC", Interval: "1h", AgentID: "agent", AccountID: "venue:hl_1", MaxNotionalUSD: 10}
+	if b, err := svc.CreateBot(ctx, req); err == nil && b.ExecutionMode == ExecutionModeLive {
+		t.Error("implicit live mode")
+	}
+	req.AccountID = "paper"
+	b, err := svc.CreateBot(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.SetBotStatus(ctx, b.ID, "start"); err != nil {
+		t.Fatal(err)
+	}
+	sum, err := svc.EvaluateBots(ctx)
+	got, getErr := svc.store.getBot(ctx, b.ID)
+	if err != nil || getErr != nil || sum.Submitted != 0 || got.Status != BotStatusPaused {
+		t.Fatalf("late decision after pause: %s submissions %d: %v %v", got.Status, sum.Submitted, err, getErr)
 	}
 }

@@ -22,11 +22,12 @@ func TestRPCJSONCallReplicaLagRetries(t *testing.T) {
 		var res struct {
 			Value uint64 `json:"value"`
 		}
-		_, err := rpcJSONCall(t.Context(), rt, "https://primary.rpc.example", "getFeeForMessage", []any{"msg", map[string]any{"commitment": "finalized", "minContextSlot": 500}}, &res)
+		ctx, scope := withRPCRuntime(t.Context(), nil)
+		_, err := rpcJSONCall(ctx, rt, "https://primary.rpc.example", "getFeeForMessage", []any{"msg", map[string]any{"commitment": "finalized", "minContextSlot": 500}}, &res)
 		if err != nil {
 			t.Fatalf("expected -32016 retry to recover, got err=%v", err)
 		}
-		if res.Value != 5000 || calls.Load() != 3 {
+		if scope.retries.Load() != 2 || res.Value != 5000 || calls.Load() != 3 {
 			t.Fatalf("expected value=5000 after 3 calls, got value=%d calls=%d", res.Value, calls.Load())
 		}
 	})

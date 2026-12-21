@@ -47,7 +47,7 @@ func TestPR6B1OutcomesEndpointBYOKAndReflectCheckpoint(t *testing.T) {
 		"sentiment": "bullish",
 		"yesProb":   0.65,
 	}
-	msg := srv.Store.evalNewsReflectNode(t.Context(), nil, tasks.Task{
+	msg := srv.Store.workflows().ReflectNews(t.Context(), nil, tasks.Task{
 		ExecutionBinding: tasks.ExecutionBinding{Venue: "hyperliquid", Symbol: "BTC"},
 	}, gc)
 	if msg == "" {

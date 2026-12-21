@@ -716,3 +716,24 @@ export function useAgentsV2(core: AgentV2CoreClient, profileId: string) {
 }
 
 export { parseChatSlashCommand };
+
+// Preserve unavailable pins so that sending fails closed pending an explicit choice.
+export function chatRoute(
+  accounts: ReadonlyArray<{
+    ref: string;
+    provider?: string;
+    locked?: boolean;
+    disabled?: boolean;
+    planPaused?: boolean;
+  }>,
+  selected?: string,
+) {
+  return (
+    selected ||
+    accounts.find(
+      (a) =>
+        a.provider === "local" && !a.locked && !a.disabled && !a.planPaused,
+    )?.ref ||
+    ""
+  );
+}

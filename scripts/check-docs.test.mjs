@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { validateFoundation, validateDocumentation } from "./check-docs.mjs";
@@ -259,4 +260,77 @@ test("anti-drift checks reject stale PM1 math, missing Mainnet gate, deleted wen
       "# Design\n\nWEN Muted Pro `#0A0C10` canvas and `#E5476A` accent.\n",
   });
   assert.deepEqual(validateDocumentation(validDesign), []);
+});
+
+test("distribution guides distinguish signed installers and active update status from preferences", () => {
+  const guide = readFileSync(
+    new URL("../docs/install.md", import.meta.url),
+    "utf8",
+  );
+  const updates = readFileSync(
+    new URL("../docs/updates.md", import.meta.url),
+    "utf8",
+  );
+  for (const name of ["README.md", "PRIVACY.md"]) {
+    const page = readFileSync(new URL(`../${name}`, import.meta.url), "utf8");
+    assert.doesNotMatch(
+      page,
+      /turns? on automatic signed updates|signed updates.{0,16}enabled by default/i,
+      name,
+    );
+    assert.match(page, /Automatic updates active/, name);
+    assert.doesNotMatch(
+      page,
+      /exchanges\/brokers|Alpaca|IBKR|Cloud Runner|Managed Fast-Lane|Hosted MCP API|internal\/cloud\//i,
+      name,
+    );
+    assert.match(page, /remote model/i, name);
+  }
+  assert.doesNotMatch(guide, /run anyway|automatic signed updates \*\*ON/i);
+  assert.match(guide, /SHA256SUMS\.txt/);
+  assert.match(guide, /Mainnet custody is off by default/);
+  assert.match(updates, /Automatic updates active/);
+  assert.doesNotMatch(
+    updates,
+    /every release is cryptographically verified|ON by default/i,
+  );
+});
+
+test("server entry points warn hardened 0.7.6 users before the installer command", () => {
+  for (const file of ["README.md", "docs/install.md"]) {
+    const page = readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
+    const command = page.indexOf("--server");
+    assert.ok(command > 0, file);
+    const prefix = file === "README.md" ? "docs/" : "";
+    const link = `(${prefix}updates.md#hardened-linux-upgrade-from-076)`;
+    const warning = page
+      .slice(0, command)
+      .split("\n")
+      .find((line) => line.includes(link));
+    assert.ok(warning, file);
+    assert.match(
+      warning,
+      /hardened Linux.*0\.7\.6.*stage the corrected updater/i,
+    );
+  }
+  const updates = readFileSync(
+    new URL("../docs/updates.md", import.meta.url),
+    "utf8",
+  );
+  assert.match(updates, /^### Hardened Linux upgrade from 0\.7\.6$/m);
+});
+
+test("installation guide supplies the required archive flags", () => {
+  const guide = readFileSync(
+    new URL("../docs/install.md", import.meta.url),
+    "utf8",
+  );
+  const commands = guide
+    .split("\n")
+    .filter((line) => /^(?:sudo )?fased (backup|restore)\b/.test(line));
+  for (const line of commands) {
+    const needsInput = /fased (backup verify|restore)\b/.test(line);
+    assert.match(line, needsInput ? / --from \S+/ : / --out \S+/);
+  }
+  assert.ok(commands.some((line) => line.startsWith("fased backup verify ")));
 });

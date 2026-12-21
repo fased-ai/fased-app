@@ -34,17 +34,12 @@ func FuzzWorldIntelParsers(f *testing.F) {
 				}
 			}
 		}
-		_, _ = ParseKalshiJSON(data, now)
 		_, _ = ParseRSSOrAtom(data, src, now)
 		_, _ = ParseWorldBankJSON(data, src, now)
 		_, _ = ParseConflictJSON(data, src, now)
-		_, _ = ParseSECForm4Feed(data, src, now)
-		_, _ = ParseSEC8KFeed(data, src, now)
-		_, _ = ParseNASDAQHaltsRSS(data, src, now)
 		_, _ = ParseFinnhubNewsJSON(data, src, now)
 		_, _ = ParseCryptoPanicJSON(data, src, now)
 		_, _ = ParseTreeOfAlphaFrame(data, src, now*1000)
-		_, _ = ParseAlpacaNewsFrame(data, src, now*1000)
 		_, _ = ParseBlueskyJetstreamFrame(data, src, nil, now*1000)
 		_, _ = ParseCustomJSONFeed(data, src, now)
 

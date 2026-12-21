@@ -15,7 +15,6 @@ describe("PR 6G.2 Solana venue-adaptive non-destructive gating", () => {
       oiFundingPane: true,
       estimatedLiqMap: true,
       onCandleFootprint: true,
-      optionsGex: true,
       smcStructure: true,
       fvgZones: true,
       sessionSweeps: true,

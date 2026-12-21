@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/tasks"
@@ -38,7 +39,7 @@ func TestWave3MCPExposesAllWENMiningReadTools(t *testing.T) {
 		"wen_mining_preview",
 		"wen_mining_simulate",
 	}
-	defs := mcpToolDefinitions()
+	defs := agents.ToolDefinitions(t.Context(), agentV2ToolSpecs())
 	seen := make(map[string]bool, len(defs))
 	for _, d := range defs {
 		if name, _ := d["name"].(string); name != "" {
@@ -51,7 +52,7 @@ func TestWave3MCPExposesAllWENMiningReadTools(t *testing.T) {
 		}
 	}
 
-	rawTok, _, err := srv.Store.CreateMCPTokenWithPlan(t.Context(), "Wave3 Reader", 24*time.Hour, []string{"read"}, "free", 50)
+	rawTok, _, err := srv.Store.Tokens.CreateMCPTokenWithPlan(t.Context(), "Wave3 Reader", 24*time.Hour, []string{"read"}, "free", 50)
 	if err != nil {
 		t.Fatalf("CreateMCPTokenWithPlan: %v", err)
 	}
@@ -222,7 +223,7 @@ func TestWave3MiningVaultSweepExecutesCustodySweep(t *testing.T) {
 	}
 
 	// 1. Manual approval previews custody vault sweep without moving funds.
-	manualOut, err := srv.Store.runTaskDomain(ctx, tasks.Task{
+	manualOut, err := srv.Store.workflows().Run(ctx, tasks.Task{
 		ID:             "tsk-mine-sweep-manual",
 		TemplateID:     "tpl-mining-vault-sweep",
 		Name:           "Mining Vault Sweep Preview",
@@ -248,7 +249,7 @@ func TestWave3MiningVaultSweepExecutesCustodySweep(t *testing.T) {
 	}
 
 	// 2. Auto approval executes the bound wallet’s custody sweep only.
-	autoOut, err := srv.Store.runTaskDomain(ctx, tasks.Task{
+	autoOut, err := srv.Store.workflows().Run(ctx, tasks.Task{
 		ID:             "tsk-mine-sweep-auto",
 		TemplateID:     "tpl-mining-vault-sweep",
 		Name:           "Mining Vault Sweep Auto",
@@ -342,13 +343,13 @@ func TestWave3MiningRoundPhaseAndMultiBucketPresetCommit(t *testing.T) {
 	}
 
 	// 1. Scheduled trigger mismatches round phase and skips cleanly without committing.
-	skipOut, err := s.runTaskDomain(ctx, phaseTask, tasks.RunInput{TriggerSource: "schedule"})
+	skipOut, err := s.workflows().Run(ctx, phaseTask, tasks.RunInput{TriggerSource: "schedule"})
 	if err != nil || skipOut.ActionTaken != "mining_phase_skip" {
 		t.Fatalf("expected mining_phase_skip on phase mismatch (%s vs %s), got out=%+v err=%v", mismatchedPhase, curRound.Phase, skipOut, err)
 	}
 
 	// 2. Manual trigger overrides phase guard and commits multi-bucket preset curve.
-	commitOut, err := s.runTaskDomain(ctx, phaseTask, tasks.RunInput{TriggerSource: "manual"})
+	commitOut, err := s.workflows().Run(ctx, phaseTask, tasks.RunInput{TriggerSource: "manual"})
 	if err != nil || commitOut.ActionTaken != "mining_auto_commit" {
 		t.Fatalf("expected mining_auto_commit on manual run, got out=%+v err=%v", commitOut, err)
 	}
@@ -371,7 +372,7 @@ func TestUnfundedMiningDraftNeverCommits(t *testing.T) {
 	s := fixtureStore(t)
 	task := tasks.Task{ID: "draft-only", GoalDomain: tasks.GoalMining, ApprovalPolicy: tasks.ApprovalManual, Attachments: tasks.TaskAttachments{StrategyID: "wide"}}
 	run := func() (tasks.RunOutput, error) {
-		return s.runTaskDomainCore(t.Context(), task, tasks.RunInput{TriggerSource: "manual"})
+		return s.workflows().Run(t.Context(), task, tasks.RunInput{TriggerSource: "manual"})
 	}
 	for _, policy := range []tasks.ApprovalPolicy{tasks.ApprovalManual, tasks.ApprovalSemiAuto} {
 		task.ApprovalPolicy = policy

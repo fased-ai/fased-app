@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/fased-ai/fased-app/internal/fillevent"
 	"github.com/fased-ai/fased-app/internal/marketdata"
 )
 
@@ -108,8 +109,19 @@ type FastLaneTelemetry struct {
 	RESTFallbacks int64  `json:"restFallbacks,omitempty"`
 }
 
+// AccountScope records the server-side eligibility result before market reads.
+type AccountScope struct {
+	MaxDailyVolumeUSD, MaxDailyLossUSD float64
+	Network                            string
+	PolicyID                           string
+}
+
 // OrderRequest defines a unified multi-strategy order request across paper and gated live accounts.
 type OrderRequest struct {
+	PaperModel string `json:"paperModel,omitempty"`
+	// Bound by the server before market reads. HTTP cannot supply either field.
+	ExpectedPolicy  string          `json:"-"`
+	ExpectedNetwork string          `json:"-"`
 	Venue           string          `json:"venue"`
 	MarketVenue     string          `json:"marketVenue,omitempty"`
 	Symbol          string          `json:"symbol"`
@@ -156,78 +168,104 @@ type OrderRequest struct {
 
 // OrderPlan persists a unified trade plan managed deterministically in SQLite.
 type OrderPlan struct {
-	ID                string          `json:"id"`
-	Venue             string          `json:"venue"`
-	MarketVenue       string          `json:"marketVenue,omitempty"`
-	ExchangeManaged   bool            `json:"exchangeManaged,omitempty"`
-	Symbol            string          `json:"symbol"`
-	Interval          string          `json:"interval"`
-	Mode              string          `json:"mode"`
-	Strategy          string          `json:"strategy"`
-	Side              string          `json:"side"`
-	Status            string          `json:"status"`
-	Simulated         bool            `json:"simulated"`
-	AccountID         string          `json:"accountId,omitempty"`
-	ExecutionMode     string          `json:"executionMode,omitempty"`
-	Source            string          `json:"source,omitempty"`
-	BotID             string          `json:"botId,omitempty"`
-	AgentID           string          `json:"agentId,omitempty"`
-	VenueOrderID      string          `json:"venueOrderId,omitempty"`
-	VenueOrderIDs     []string        `json:"venueOrderIds,omitempty"`
-	TxSignature       string          `json:"txSignature,omitempty"`
-	Leverage          uint32          `json:"leverage,omitempty"`
-	MarginMode        string          `json:"marginMode,omitempty"`
-	TimeInForce       string          `json:"timeInForce,omitempty"`
-	ReduceOnly        bool            `json:"reduceOnly,omitempty"`
-	TriggerPrice      float64         `json:"triggerPrice,omitempty"`
-	TriggerIsMarket   bool            `json:"triggerIsMarket,omitempty"`
-	TPSL              string          `json:"tpsl,omitempty"`
-	Grouping          string          `json:"grouping,omitempty"`
-	VaultAddress      string          `json:"vaultAddress,omitempty"`
-	Quantity          float64         `json:"quantity"`
-	FilledQty         float64         `json:"filledQty"`
-	AvgFillPrice      float64         `json:"avgFillPrice,omitempty"`
-	EntryPrice        float64         `json:"entryPrice,omitempty"`
-	StopPrice         float64         `json:"stopPrice,omitempty"`
-	TargetPrice       float64         `json:"targetPrice,omitempty"`
-	TakeProfitLegs    []TakeProfitLeg `json:"takeProfitLegs,omitempty"`
-	BreakevenOnTP1    bool            `json:"breakevenOnTp1,omitempty"`
-	BreakevenMoved    bool            `json:"breakevenMoved,omitempty"`
-	StopOrderID       string          `json:"stopOrderId,omitempty"`
-	ChaseOffsetBps    float64         `json:"chaseOffsetBps,omitempty"`
-	ChaseMaxPrice     float64         `json:"chaseMaxPrice,omitempty"`
-	ChaseReprices     int             `json:"chaseReprices,omitempty"`
-	ClipSize          float64         `json:"clipSize,omitempty"`
-	ClipsFilled       int             `json:"clipsFilled,omitempty"`
-	ActiveClipQty     float64         `json:"activeClipQty,omitempty"`
-	ExecTransport     string          `json:"execTransport,omitempty"`
-	ExecLatencyMs     int64           `json:"execLatencyMs,omitempty"`
-	TrailingStopPrice float64         `json:"trailingStopPrice,omitempty"`
-	TrailPercent      float64         `json:"trailPercent,omitempty"`
-	TrailPeakPrice    float64         `json:"trailPeakPrice,omitempty"`
-	StopTriggered     bool            `json:"stopTriggered,omitempty"`
-	ATRMultiplier     float64         `json:"atrMultiplier,omitempty"`
-	GridLower         float64         `json:"gridLower,omitempty"`
-	GridUpper         float64         `json:"gridUpper,omitempty"`
-	GridLevels        int             `json:"gridLevels,omitempty"`
-	GridFills         int             `json:"gridFills,omitempty"`
-	GridLevelPrices   []float64       `json:"gridLevelPrices,omitempty"`
-	GridLevelSides    []string        `json:"gridLevelSides,omitempty"`
-	GridLevelFilled   []bool          `json:"gridLevelFilled,omitempty"`
-	Slices            int             `json:"slices,omitempty"`
-	SlicesFilled      int             `json:"slicesFilled,omitempty"`
-	IntervalSeconds   int             `json:"intervalSeconds,omitempty"`
-	MarkPrice         float64         `json:"markPrice,omitempty"`
-	FeeUSD            float64         `json:"feeUsd,omitempty"`
-	UnrealizedPnLUSD  float64         `json:"unrealizedPnlUsd"`
-	RealizedPnLUSD    float64         `json:"realizedPnlUsd"`
-	StoryID           string          `json:"storyId,omitempty"`
-	ClusterKey        string          `json:"clusterKey,omitempty"`
-	AgentNote         string          `json:"agentNote,omitempty"`
-	LastError         string          `json:"lastError,omitempty"`
-	CreatedAt         int64           `json:"createdAt"`
-	UpdatedAt         int64           `json:"updatedAt"`
-	LastEvaluatedAt   int64           `json:"lastEvaluatedAt,omitempty"`
+	Swap       *SwapBounds        `json:"swap,omitempty"`
+	PaperModel string             `json:"paperModel,omitempty"`
+	Depth      *PaperDepthReceipt `json:"depth,omitempty"`
+	// StopOpen identifies this halt's plans until authorized resume. Keep leg
+	// outcomes after resume for audit. Never treat a transport ACK as terminal.
+	StopOpen bool              `json:"stopOpen,omitempty"`
+	StopLegs map[string]string `json:"stopLegs,omitempty"`
+	// Only the live execution receipt can bind a plan to a network and
+	// subaccount. A display feed alone cannot identify historical orders.
+	ExecutionNetwork  string            `json:"executionNetwork,omitempty"`
+	SubmittedAt       int64             `json:"submittedAt,omitempty"`
+	AmendmentDay      int64             `json:"amendmentDay,omitempty"`
+	AmendmentVolume   float64           `json:"amendmentVolume,omitempty"`
+	ReceiptDay        int64             `json:"receiptDay,omitempty"`
+	ReservedPrice     float64           `json:"reservedPrice,omitempty"`
+	ReceiptVolume     float64           `json:"receiptVolume,omitempty"`
+	ClientOrderID     string            `json:"clientOrderId,omitempty"`
+	PendingQty        float64           `json:"pendingQty,omitempty"`
+	PendingFilled     float64           `json:"pendingFilled,omitempty"`
+	PendingGrid       int               `json:"pendingGrid,omitempty"`
+	PendingSide       string            `json:"pendingSide,omitempty"`
+	PendingExit       bool              `json:"pendingExit,omitempty"`
+	VenueAccountIndex int64             `json:"venueAccountIndex,omitempty"`
+	ReplacedOrderIDs  map[string]string `json:"replacedOrderIds,omitempty"`
+
+	ID                string                `json:"id"`
+	Venue             string                `json:"venue"`
+	MarketVenue       string                `json:"marketVenue,omitempty"`
+	ExchangeManaged   bool                  `json:"exchangeManaged,omitempty"`
+	Symbol            string                `json:"symbol"`
+	Interval          string                `json:"interval"`
+	Mode              string                `json:"mode"`
+	Strategy          string                `json:"strategy"`
+	Side              string                `json:"side"`
+	Status            string                `json:"status"`
+	Simulated         bool                  `json:"simulated"`
+	AccountID         string                `json:"accountId,omitempty"`
+	ExecutionMode     string                `json:"executionMode,omitempty"`
+	Source            string                `json:"source,omitempty"`
+	BotID             string                `json:"botId,omitempty"`
+	AgentID           string                `json:"agentId,omitempty"`
+	VenueOrderID      string                `json:"venueOrderId,omitempty"`
+	SettledLegs       map[string]SettledLeg `json:"settledLegs,omitempty"`
+	VenueOrderIDs     []string              `json:"venueOrderIds,omitempty"`
+	TxSignature       string                `json:"txSignature,omitempty"`
+	Leverage          uint32                `json:"leverage,omitempty"`
+	MarginMode        string                `json:"marginMode,omitempty"`
+	TimeInForce       string                `json:"timeInForce,omitempty"`
+	ReduceOnly        bool                  `json:"reduceOnly,omitempty"`
+	TriggerPrice      float64               `json:"triggerPrice,omitempty"`
+	TriggerIsMarket   bool                  `json:"triggerIsMarket,omitempty"`
+	TPSL              string                `json:"tpsl,omitempty"`
+	Grouping          string                `json:"grouping,omitempty"`
+	VaultAddress      string                `json:"vaultAddress,omitempty"`
+	Quantity          float64               `json:"quantity"`
+	FilledQty         float64               `json:"filledQty"`
+	AvgFillPrice      float64               `json:"avgFillPrice,omitempty"`
+	EntryPrice        float64               `json:"entryPrice,omitempty"`
+	StopPrice         float64               `json:"stopPrice,omitempty"`
+	TargetPrice       float64               `json:"targetPrice,omitempty"`
+	TakeProfitLegs    []TakeProfitLeg       `json:"takeProfitLegs,omitempty"`
+	BreakevenOnTP1    bool                  `json:"breakevenOnTp1,omitempty"`
+	BreakevenMoved    bool                  `json:"breakevenMoved,omitempty"`
+	StopOrderID       string                `json:"stopOrderId,omitempty"`
+	ChaseOffsetBps    float64               `json:"chaseOffsetBps,omitempty"`
+	ChaseMaxPrice     float64               `json:"chaseMaxPrice,omitempty"`
+	ChaseReprices     int                   `json:"chaseReprices,omitempty"`
+	ClipSize          float64               `json:"clipSize,omitempty"`
+	ClipsFilled       int                   `json:"clipsFilled,omitempty"`
+	ActiveClipQty     float64               `json:"activeClipQty,omitempty"`
+	ExecTransport     string                `json:"execTransport,omitempty"`
+	ExecLatencyMs     int64                 `json:"execLatencyMs,omitempty"`
+	TrailingStopPrice float64               `json:"trailingStopPrice,omitempty"`
+	TrailPercent      float64               `json:"trailPercent,omitempty"`
+	TrailPeakPrice    float64               `json:"trailPeakPrice,omitempty"`
+	StopTriggered     bool                  `json:"stopTriggered,omitempty"`
+	ATRMultiplier     float64               `json:"atrMultiplier,omitempty"`
+	GridLower         float64               `json:"gridLower,omitempty"`
+	GridUpper         float64               `json:"gridUpper,omitempty"`
+	GridLevels        int                   `json:"gridLevels,omitempty"`
+	GridFills         int                   `json:"gridFills,omitempty"`
+	GridLevelPrices   []float64             `json:"gridLevelPrices,omitempty"`
+	GridLevelSides    []string              `json:"gridLevelSides,omitempty"`
+	GridLevelFilled   []bool                `json:"gridLevelFilled,omitempty"`
+	Slices            int                   `json:"slices,omitempty"`
+	SlicesFilled      int                   `json:"slicesFilled,omitempty"`
+	IntervalSeconds   int                   `json:"intervalSeconds,omitempty"`
+	MarkPrice         float64               `json:"markPrice,omitempty"`
+	FeeUSD            float64               `json:"feeUsd,omitempty"`
+	UnrealizedPnLUSD  float64               `json:"unrealizedPnlUsd"`
+	RealizedPnLUSD    float64               `json:"realizedPnlUsd"`
+	StoryID           string                `json:"storyId,omitempty"`
+	ClusterKey        string                `json:"clusterKey,omitempty"`
+	AgentNote         string                `json:"agentNote,omitempty"`
+	LastError         string                `json:"lastError,omitempty"`
+	CreatedAt         int64                 `json:"createdAt"`
+	UpdatedAt         int64                 `json:"updatedAt"`
+	LastEvaluatedAt   int64                 `json:"lastEvaluatedAt,omitempty"`
 }
 
 const (
@@ -237,31 +275,92 @@ const (
 	DrawdownActionFlattenAllReduceOnly = "flatten_all_reduce_only"
 )
 
+// DailyUsage is a separate UTC budget for one non-production environment.
+// The production counters retain their existing JSON fields and opening totals.
+type DailyUsage struct {
+	DailyNotionalUSD float64 `json:"dailyNotionalUsd"`
+	DailyLossUSD     float64 `json:"dailyLossUsd"`
+	CarryE8          int64   `json:"carryE8,omitempty"`
+}
+type SimulationUsage struct {
+	Paper       DailyUsage `json:"paper"`
+	Hyperliquid DailyUsage `json:"hyperliquidTestnet"`
+	Lighter     DailyUsage `json:"lighterTestnet"`
+	Devnet      DailyUsage `json:"solanaDevnet"`
+	Solana      DailyUsage `json:"solanaTestnet"`
+	Amoy        DailyUsage `json:"amoy"`
+}
+
+func riskEnvironment(venue, network string, paper bool) string {
+	if paper {
+		return "paper"
+	}
+	switch network {
+	case "testnet":
+		return venue + "-testnet"
+	case "devnet":
+		return "solana-devnet"
+	case "80002":
+		return "amoy"
+	default:
+		return "live"
+	}
+}
+
+func (p *RiskPolicy) sandbox(venue, network string, paper bool) *DailyUsage {
+	switch riskEnvironment(venue, network, paper) {
+	case "paper":
+		return &p.Simulation.Paper
+	case "lighter-testnet":
+		return &p.Simulation.Lighter
+	case "solana-testnet":
+		return &p.Simulation.Solana
+	case "hyperliquid-testnet":
+		return &p.Simulation.Hyperliquid
+	case "solana-devnet":
+		return &p.Simulation.Devnet
+	case "amoy":
+		return &p.Simulation.Amoy
+	}
+	return nil
+}
+
+func (p *RiskPolicy) usage(venue, network string, paper bool) DailyUsage {
+	if u := p.sandbox(venue, network, paper); u != nil {
+		return *u
+	}
+	return DailyUsage{DailyNotionalUSD: p.DailyNotionalUSD, DailyLossUSD: p.DailyLossUSD}
+}
+
 // RiskPolicy enforces hard Go pre-trade bounds, daily loss/notional ceilings, and Portfolio Drawdown Circuit Breaker.
 type RiskPolicy struct {
-	MaxOrderNotionalUSD             float64 `json:"maxOrderNotionalUsd"`
-	MaxDailyNotionalUSD             float64 `json:"maxDailyNotionalUsd,omitempty"`
-	MaxDailyLossUSD                 float64 `json:"maxDailyLossUsd"`
-	MaxOpenPlans                    int     `json:"maxOpenPlans"`
-	MaxNotionalPerStoryUSD          float64 `json:"maxNotionalPerStoryUsd,omitempty"`
-	MaxCorrelatedClusterExposureUSD float64 `json:"maxCorrelatedClusterExposureUsd,omitempty"`
-	DailyNotionalUSD                float64 `json:"dailyNotionalUsd,omitempty"`
-	DailyLossUSD                    float64 `json:"dailyLossUsd"`
-	DailyLossDay                    string  `json:"dailyLossDay,omitempty"`
-	DrawdownBreakerEnabled          bool    `json:"drawdownBreakerEnabled,omitempty"`
-	MaxDailyDrawdownPct             float64 `json:"maxDailyDrawdownPct,omitempty"`
-	MaxDailyDrawdownUSD             float64 `json:"maxDailyDrawdownUsd,omitempty"`
-	DrawdownAction                  string  `json:"drawdownAction,omitempty"`
-	DrawdownIncludeUnrealized       bool    `json:"drawdownIncludeUnrealized,omitempty"`
-	DailyPeakEquityUSD              float64 `json:"dailyPeakEquityUsd,omitempty"`
-	DrawdownTripped                 bool    `json:"drawdownTripped,omitempty"`
-	DrawdownTrippedAt               int64   `json:"drawdownTrippedAt,omitempty"`
-	DrawdownTrippedReason           string  `json:"drawdownTrippedReason,omitempty"`
-	DrawdownSizingScale             float64 `json:"drawdownSizingScale,omitempty"`
+	DrawdownMembership              string          `json:"drawdownMembership,omitempty"`
+	Simulation                      SimulationUsage `json:"simulation"`
+	MaxOrderNotionalUSD             float64         `json:"maxOrderNotionalUsd"`
+	MaxDailyNotionalUSD             float64         `json:"maxDailyNotionalUsd,omitempty"`
+	MaxDailyLossUSD                 float64         `json:"maxDailyLossUsd"`
+	MaxOpenPlans                    int             `json:"maxOpenPlans"`
+	MaxNotionalPerStoryUSD          float64         `json:"maxNotionalPerStoryUsd,omitempty"`
+	MaxCorrelatedClusterExposureUSD float64         `json:"maxCorrelatedClusterExposureUsd,omitempty"`
+	DailyNotionalUSD                float64         `json:"dailyNotionalUsd,omitempty"`
+	DailyLossUSD                    float64         `json:"dailyLossUsd"`
+	DailyLossDay                    string          `json:"dailyLossDay,omitempty"`
+	DrawdownBreakerEnabled          bool            `json:"drawdownBreakerEnabled,omitempty"`
+	MaxDailyDrawdownPct             float64         `json:"maxDailyDrawdownPct,omitempty"`
+	MaxDailyDrawdownUSD             float64         `json:"maxDailyDrawdownUsd,omitempty"`
+	DrawdownAction                  string          `json:"drawdownAction,omitempty"`
+	DrawdownIncludeUnrealized       bool            `json:"drawdownIncludeUnrealized,omitempty"`
+	DailyPeakEquityUSD              float64         `json:"dailyPeakEquityUsd,omitempty"`
+	DrawdownTripped                 bool            `json:"drawdownTripped,omitempty"`
+	DrawdownTrippedAt               int64           `json:"drawdownTrippedAt,omitempty"`
+	DrawdownTrippedReason           string          `json:"drawdownTrippedReason,omitempty"`
+	DrawdownSizingScale             float64         `json:"drawdownSizingScale,omitempty"`
 }
 
 // DrawdownVenueBreakdown reports per-venue equity & unrealized PnL contributing to the portfolio breaker.
 type DrawdownVenueBreakdown struct {
+	Identity      string  `json:"-"`
+	AsOfMS        int64   `json:"asOfMs,omitempty"`
 	Venue         string  `json:"venue"`
 	Label         string  `json:"label"`
 	EquityUSD     float64 `json:"equityUsd"`
@@ -291,12 +390,22 @@ type PortfolioDrawdownStatus struct {
 	Venues              []DrawdownVenueBreakdown `json:"venues,omitempty"`
 }
 
+type PendingCancel struct {
+	PlanID  string `json:"planId"`
+	OrderID string `json:"orderId"`
+	State   string `json:"state"`
+}
+
 // KillState tracks the persistent trade engine halt state.
 type KillState struct {
-	Active    bool   `json:"active"`
-	Reason    string `json:"reason,omitempty"`
-	UpdatedBy string `json:"updatedBy,omitempty"`
-	UpdatedAt int64  `json:"updatedAt"`
+	FailedControls []string        `json:"failedControls,omitempty"`
+	InFlight       int64           `json:"inFlight,omitempty"`
+	PlanIDs        []string        `json:"planIds,omitempty"`
+	Pending        []PendingCancel `json:"pending,omitempty"`
+	Active         bool            `json:"active"`
+	Reason         string          `json:"reason,omitempty"`
+	UpdatedBy      string          `json:"updatedBy,omitempty"`
+	UpdatedAt      int64           `json:"updatedAt"`
 }
 
 // PaperAccount stores unified multi-venue paper trading balances, margin metrics, and execution assumptions.
@@ -464,28 +573,13 @@ type PaperFundingPayment struct {
 	CreatedAt   int64   `json:"createdAt"`
 }
 
-// PaperFill records an executed paper fill in the ledger.
-type PaperFill struct {
-	ID             string  `json:"id"`
-	PlanID         string  `json:"planId,omitempty"`
-	PositionID     string  `json:"positionId,omitempty"`
-	Venue          string  `json:"venue"`
-	Symbol         string  `json:"symbol"`
-	Side           string  `json:"side"`
-	Strategy       string  `json:"strategy"`
-	Liquidity      string  `json:"liquidity"`
-	Quantity       float64 `json:"quantity"`
-	Price          float64 `json:"price"`
-	NotionalUSD    float64 `json:"notionalUsd"`
-	FeeUSD         float64 `json:"feeUsd"`
-	RealizedPnLUSD float64 `json:"realizedPnlUsd"`
-	ReduceOnly     bool    `json:"reduceOnly,omitempty"`
-	Note           string  `json:"note,omitempty"`
-	CreatedAt      int64   `json:"createdAt"`
-}
+// PaperFill uses the same fields for the ledger and the task event.
+type PaperFill fillevent.PaperFill
 
 // Snapshot summarizes current trade engine controls, policy, and recent plans.
 type Snapshot struct {
+	SignerFreeze      string                `json:"signerFreeze,omitempty"`
+	Stop              *KillState            `json:"stop,omitempty"`
 	ExecutionProfile  string                `json:"executionProfile"`
 	Simulated         bool                  `json:"simulated"`
 	KillSwitchActive  bool                  `json:"killSwitchActive"`
@@ -672,6 +766,26 @@ func NormalizeOrderRequest(req OrderRequest) (OrderRequest, error) {
 	if tif != "" && tif != "gtc" && tif != "ioc" && tif != "fok" && tif != "alo" {
 		return OrderRequest{}, fmt.Errorf("unsupported timeInForce %q (want gtc, ioc, fok, or alo)", req.TimeInForce)
 	}
+	model := strings.ToLower(strings.TrimSpace(req.PaperModel))
+	if model != "" && (execMode != ExecutionModePaper || model != "standard" && model != "depth") {
+		return OrderRequest{}, errors.New("invalid Paper simulation model")
+	}
+	if model == "depth" {
+		switch venue {
+		case marketdata.VenueHyperliquid, marketdata.VenueHyperliquidTestnet, marketdata.VenueLighter, marketdata.VenueLighterTestnet:
+		default:
+			return OrderRequest{}, errors.New("depth Paper requires a supported order book")
+		}
+		if accountID != ExecutionModePaper || req.MarketVenue != "" && !strings.EqualFold(req.MarketVenue, venue) {
+			return OrderRequest{}, errors.New("depth market and paper account mismatch")
+		}
+		if strategy == StrategyMarket && tif == "" {
+			tif = "ioc"
+		}
+		if (strategy != StrategyMarket && strategy != StrategyLimit) || (tif != "ioc" && tif != "fok") || strategy == StrategyLimit && !isFinitePositive(req.EntryPrice) {
+			return OrderRequest{}, errors.New("depth Paper supports market and immediate IOC or FOK limits only")
+		}
+	}
 	marginMode := strings.ToLower(strings.TrimSpace(req.MarginMode))
 	if marginMode != "" && marginMode != "isolated" && marginMode != "cross" {
 		return OrderRequest{}, fmt.Errorf("unsupported marginMode %q (want isolated or cross)", req.MarginMode)
@@ -704,16 +818,17 @@ func NormalizeOrderRequest(req OrderRequest) (OrderRequest, error) {
 	}
 
 	out := OrderRequest{
-		Venue:           venue,
-		MarketVenue:     strings.ToLower(strings.TrimSpace(req.MarketVenue)),
-		Symbol:          symbol,
-		Interval:        iv,
-		Mode:            mode,
-		Strategy:        strategy,
-		Side:            side,
-		Quantity:        req.Quantity,
-		AccountID:       accountID,
-		ExecutionMode:   execMode,
+		ExpectedNetwork: req.ExpectedNetwork, ExpectedPolicy: req.ExpectedPolicy,
+		Venue:         venue,
+		MarketVenue:   strings.ToLower(strings.TrimSpace(req.MarketVenue)),
+		Symbol:        symbol,
+		Interval:      iv,
+		Mode:          mode,
+		Strategy:      strategy,
+		Side:          side,
+		Quantity:      req.Quantity,
+		AccountID:     accountID,
+		ExecutionMode: execMode, PaperModel: model,
 		Source:          source,
 		BotID:           strings.TrimSpace(req.BotID),
 		AgentID:         strings.TrimSpace(req.AgentID),

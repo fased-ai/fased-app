@@ -670,3 +670,7 @@ func TestPR5C1HonestCompositeCVDAndHistoricalOIFunding(t *testing.T) {
 		t.Fatalf("expected authentic non-linear peak-then-drop OI shape in history: %+v", snap.History)
 	}
 }
+
+func newVenueAdapter(venue string, nowFn func() time.Time) wsVenueAdapter {
+	return (&FeedHub{now: nowFn}).newSessionAdapter(context.Background(), venue, "", false)
+}

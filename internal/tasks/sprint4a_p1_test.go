@@ -74,7 +74,7 @@ func TestSprint4AStopCancelsNotifyHookAndGuardsConcurrentEmit(t *testing.T) {
 	}
 
 	// Emitting events after Stop() must not spawn goroutines or panic WaitGroup.
-	if got := eng.EmitEvent(t.Context(), "world.urgent", `{}`); got != 0 {
+	if got := eng.Observe(t.Context(), Observation{Topic: "world.urgent", Source: "intel:fixture", Timestamp: 100, Payload: []byte("{}")}); got != 0 {
 		t.Fatalf("expected 0 dispatched after Stop(), got %d", got)
 	}
 	_ = eng.Close()

@@ -61,12 +61,14 @@ func (b *Bus) Publish(evt StreamEvent) {
 		select {
 		case sub.ch <- evt:
 		default:
+			latest := evt
 			select {
 			case <-sub.ch:
+				latest.Gap = true
 			default:
 			}
 			select {
-			case sub.ch <- evt:
+			case sub.ch <- latest:
 			default:
 			}
 		}

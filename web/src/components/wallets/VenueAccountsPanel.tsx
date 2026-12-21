@@ -1,3 +1,4 @@
+import { portfolioHoldings } from "./wallet-helpers";
 import {
   useCallback,
   useEffect,
@@ -1528,17 +1529,18 @@ export function VenueAccountsPanel({
     }
   }
 
-  const totalEquityUsd = useMemo(
-    () => hlAccounts.reduce((acc, a) => acc + (a.accountValueUsd || 0), 0),
+  const holdings = useMemo(
+    () => portfolioHoldings(hlAccounts, [], {}),
     [hlAccounts],
   );
-  const totalAvailUsd = useMemo(
-    () => hlAccounts.reduce((acc, a) => acc + (a.withdrawableUsd || 0), 0),
-    [hlAccounts],
+  const totalEquityUsd = holdings.live;
+  const totalAvailUsd = holdings.accounts.reduce(
+    (acc, a) => acc + (a.withdrawableUsd ?? NaN),
+    0,
   );
-  const totalPositionsCount = useMemo(
-    () => hlAccounts.reduce((acc, a) => acc + (a.openPositions || 0), 0),
-    [hlAccounts],
+  const totalPositionsCount = holdings.accounts.reduce(
+    (acc, a) => acc + (a.openPositions ?? 0),
+    0,
   );
 
   const curAnalytics = selected ? detailCache[selected.id] : undefined;
@@ -1625,7 +1627,7 @@ export function VenueAccountsPanel({
     selected.network === "mainnet" &&
     !mainnetLive?.mainnetLiveForbidden &&
     mainnetLive?.mainnetLiveEnabled &&
-    selected.policy.liveTradingEnabled !== false,
+    selected.policy.liveTradingEnabled === true,
   );
 
   const inspectorElement = selected ? (
@@ -1996,7 +1998,11 @@ export function VenueAccountsPanel({
                       <span className="f-pill f-mono">{hlAccounts.length}</span>
                     </span>
                     <strong className="wt-wrow-bal f-mono">
-                      {formatUsdValue(totalEquityUsd) || "$0.00"}
+                      {t("Live") +
+                        " " +
+                        (totalEquityUsd === undefined
+                          ? "—"
+                          : formatUsdValue(totalEquityUsd))}
                     </strong>
                   </div>
                 </button>
@@ -2113,17 +2119,23 @@ export function VenueAccountsPanel({
                 <div className="wt-wkpi">
                   <span>{t("Total Equity")}</span>
                   <strong className="f-mono">
-                    {formatUsdValue(totalEquityUsd) || "$0.00"}
+                    {t("Live") +
+                      " " +
+                      (totalEquityUsd === undefined
+                        ? "—"
+                        : formatUsdValue(totalEquityUsd))}
                   </strong>
                 </div>
                 <div className="wt-wkpi">
-                  <span>{t("Withdrawable")}</span>
+                  <span>{t("Live withdrawable")}</span>
                   <strong className="f-mono">
-                    {formatUsdValue(totalAvailUsd) || "$0.00"}
+                    {holdings.hasLive && Number.isFinite(totalAvailUsd)
+                      ? formatUsdValue(totalAvailUsd)
+                      : "—"}
                   </strong>
                 </div>
                 <div className="wt-wkpi">
-                  <span>{t("Open Positions")}</span>
+                  <span>{t("Live open positions")}</span>
                   <strong className="f-mono">{totalPositionsCount}</strong>
                 </div>
                 <div className="wt-wkpi">
@@ -2131,21 +2143,25 @@ export function VenueAccountsPanel({
                   <strong className="f-mono">{hlAccounts.length}</strong>
                 </div>
               </div>
-              {totalEquityUsd > 0 && (
-                <WalletDonutChart
-                  slices={hlAccounts
-                    .filter((a) => (a.accountValueUsd || 0) > 0)
-                    .slice(0, 5)
-                    .map((a, idx) => ({
-                      label: a.name,
-                      pct: ((a.accountValueUsd || 0) / totalEquityUsd) * 100,
-                      display: formatUsdValue(a.accountValueUsd || 0),
-                      color: DONUT_PALETTE[idx % DONUT_PALETTE.length],
-                    }))}
-                  centerTop={formatUsdValue(totalEquityUsd)}
-                  centerSub="Hyperliquid"
-                />
-              )}
+              {totalEquityUsd !== undefined &&
+                totalEquityUsd > 0 &&
+                holdings.accounts.every(
+                  (a) => (a.accountValueUsd ?? 0) >= 0,
+                ) && (
+                  <WalletDonutChart
+                    slices={holdings.accounts
+                      .filter((a) => (a.accountValueUsd || 0) > 0)
+                      .slice(0, 5)
+                      .map((a, idx) => ({
+                        label: a.name,
+                        pct: ((a.accountValueUsd || 0) / totalEquityUsd) * 100,
+                        display: formatUsdValue(a.accountValueUsd || 0),
+                        color: DONUT_PALETTE[idx % DONUT_PALETTE.length],
+                      }))}
+                    centerTop={formatUsdValue(totalEquityUsd)}
+                    centerSub={t("Mainnet")}
+                  />
+                )}
               <div className="wt-hairline-table">
                 {hlAccounts.map((acct) => (
                   <div key={acct.id} className="wt-hairline-row wt-tok-row">

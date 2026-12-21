@@ -2,6 +2,7 @@ package trade
 
 import (
 	"context"
+	"errors"
 	"math"
 	"strings"
 	"time"
@@ -39,6 +40,67 @@ func (s *Service) mtmFlushInterval() time.Duration {
 		return s.paperMTMFlushInterval
 	}
 	return defaultPaperMTMFlushInterval
+}
+
+// TaskExposure reads every open position for one task. Overlay unflushed
+// marks without mutating the watch, rolling policy or loading display history.
+// A non-nil error invalidates both amounts, including a partial scan.
+func (s *Service) TaskExposure(ctx context.Context, taskID string) (lossUSD, capitalUSD float64, err error) {
+	if taskID == "" {
+		return 0, 0, errors.New("missing task identity")
+	}
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	account, err := s.store.getPaperAccount(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	var marks map[string]float64
+	s.watchMu.Lock()
+	if idx := s.watch; idx != nil && idx.loaded && idx.dirtyCount > 0 {
+		marks = make(map[string]float64)
+		for _, p := range idx.positions {
+			if p.dirty && p.pos.TaskID == taskID {
+				marks[p.pos.ID] = p.pos.UnrealizedPnLUSD
+			}
+		}
+	}
+	s.watchMu.Unlock()
+	st := s.store
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	if st.closed {
+		return 0, 0, errors.New("trade store closed")
+	}
+	rows, err := st.readerDB().QueryContext(ctx, `SELECT id,unrealized_pnl_usd FROM paper_positions WHERE status='open' AND task_id=?`, taskID)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var pnl float64
+		if err := rows.Scan(&id, &pnl); err != nil {
+			return 0, 0, err
+		}
+		if v, ok := marks[id]; ok {
+			pnl = v
+			delete(marks, id)
+		}
+		if math.IsNaN(pnl) || math.IsInf(pnl, 0) {
+			return 0, 0, errors.New("invalid task mark")
+		}
+		if pnl < 0 {
+			lossUSD -= pnl
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, 0, err
+	}
+	if len(marks) > 0 {
+		return 0, 0, errors.New("unmatched task marks")
+	}
+	return lossUSD, account.InitialCapitalUSD, nil
 }
 
 // PaperHotPathStats exposes lightweight counters for diagnostics and regression tests.
@@ -564,6 +626,9 @@ func (s *Service) fastProcessTick(ctx context.Context, normVenue, normSym string
 			return false, nil
 		}
 		p := &idx.positions[pi].pos
+		if tsSec < max(p.OpenedAt, p.UpdatedAt) {
+			continue
+		}
 		if paperPosThresholdCrossed(*p, price) {
 			s.watchMu.Unlock()
 			return false, nil
@@ -701,6 +766,9 @@ func (s *Service) fastProcessAllMids(ctx context.Context, normVenue string, mids
 			return false, nil
 		}
 		p := &idx.positions[pi].pos
+		if tsSec < max(p.OpenedAt, p.UpdatedAt) {
+			continue
+		}
 		if paperPosThresholdCrossed(*p, px) {
 			s.watchMu.Unlock()
 			return false, nil

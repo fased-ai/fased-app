@@ -1,6 +1,59 @@
 // Turkish (tr) UI copy for Fased Core catalog keys.
 // Product UI copy only; never translate user records, model outputs, or receipts.
 export const trCopy: Record<string, string> = {
+  "Bar replay assumes full fills with no fees, queue or latency. Stops take priority. Intrabar entries require a confirming close for profit targets.":
+    "Mum tekrarı, komisyon, sıra veya gecikme olmadan tam gerçekleşme varsayar. Zarar durdurma önceliklidir. Mum içi girişlerde kâr almak için kapanış teyidi gerekir.",
+  "Layout could not be saved. Changes remain in this window.":
+    "Düzen kaydedilemedi. Değişiklikler bu pencerede kaldı.",
+  "Layout changed in another window. Local edits are unsaved.":
+    "Düzen başka bir pencerede değişti. Yerel değişiklikler kaydedilmedi.",
+  "Local only · choose a provider": "Yalnızca yerel · sağlayıcı seçin",
+  "Account unavailable. Select an account again.":
+    "Hesap kullanılamıyor. Yeniden bir hesap seçin.",
+  "Imported draft": "İçe aktarılan taslak",
+  "Review and replay": "İncele ve yeniden oynat",
+  "Failed to rename cluster": "Küme adı değiştirilemedi",
+  accounts: "hesap",
+  "Reclaim rent failed": "Kira geri alınamadı",
+  "Unlock Vault": "Kasanın kilidini aç",
+  "Lock signer vault": "İmzalayanın kasasını kilitle",
+  "Batch Ops & Rent Reclaim": "Toplu işlemler ve kira iadesi",
+  "Address Book": "Adres defteri",
+  "Export CSV (Standard)": "CSV dışa aktar (Standart)",
+  "Export CSV (Koinly)": "CSV dışa aktar (Koinly)",
+  "Export CSV (CoinTracker)": "CSV dışa aktar (CoinTracker)",
+  "Signer vault locked.": "İmzalayanın kasası kilitlendi.",
+  "Failed to lock vault": "Kasa kilitlenemedi",
+  "Live open": "Gerçek işlemde açık",
+  "Review imported workflow": "İçe aktarılan iş akışını incele",
+  "Paper uses fresh market data. This review expires in five minutes and allows one run.":
+    "Simülasyon güncel piyasa verilerini kullanır. Bu inceleme beş dakika geçerlidir ve tek çalıştırmaya izin verir.",
+  "Replay uses closed candles. It cannot place orders, contact a model or activate a schedule.":
+    "Tekrar kapalı mumları kullanır. Emir veremez, modele ulaşamaz veya zamanlamayı etkinleştiremez.",
+  "Run once in Paper": "Simülasyonda bir kez çalıştır",
+  "Replay draft": "Taslağı yeniden oynat",
+  "Saved. Review the new revision before running.":
+    "Kaydedildi. Çalıştırmadan önce yeni sürümü inceleyin.",
+  chunks: "parça",
+  "estimated before database overhead": "veritabanı ek yükü hariç tahmin",
+  "skipped rows": "atlanan satırlar",
+  "Retry this upload to fill missing bars. Confirmed rows are preserved.":
+    "Eksik mumları tamamlamak için yüklemeyi yeniden deneyin. Onaylanan satırlar korunur.",
+  "Live equity unavailable": "Gerçek hesap özkaynağı alınamadı",
+  "Paper fills": "Simüle işlemler",
+  "Book depth": "Emir defteri derinliği",
+  "Fill policy": "Gerçekleşme kuralı",
+  "IOC · Allow partial": "IOC · Kısmi gerçekleşmeye izin ver",
+  "FOK · Full size only": "FOK · Yalnızca tam miktar",
+  "One fresh snapshot per order, up to 25 levels. Immediate taker fee, no extra slippage, latency or queue. Unfilled size is cancelled.":
+    "Her emir için en fazla 25 seviyeli tek güncel görüntü kullanılır. Alıcı ücreti anında uygulanır, ek kayma, gecikme veya sıra yoktur. Kalan miktar iptal edilir.",
+  "Live drawdown circuit breaker": "Gerçek işlem düşüş kesicisi",
+  "Review connected accounts before resetting the live peak.":
+    "Gerçek hesap zirvesini sıfırlamadan önce bağlı hesapları inceleyin.",
+  "Refresh the selected wallet before claiming.":
+    "Talep etmeden önce seçilen cüzdanı yenileyin.",
+  "SOL before fees": "Ücretlerden önce SOL",
+  Scatter: "Dağılım",
   Amount: "Tutar",
   History: "Geçmiş",
   Minimum: "Minimum",
@@ -563,8 +616,18 @@ export const trCopy: Record<string, string> = {
   "Check desktop release": "Masaüstü sürümünü kontrol et",
   "Latest release": "Son sürüm",
   "Release notes": "Sürüm notları",
-  Unsigned: "İmzasız",
-  "Verified downloads": "Doğrulanmış indirmeler",
+  "First session checklist": "İlk oturum kontrol listesi",
+  "Set a password or skip this step to explore.":
+    "Parola belirleyin veya uygulamayı keşfetmek için bu adımı atlayın.",
+  "Choose Paper in Portfolio to practice with simulated funds.":
+    "Sanal parayla pratik yapmak için Portföy bölümünde Deneme’yi seçin.",
+  "Open Data & APIs to enable market feeds when you need charts.":
+    "Grafiklere ihtiyaç duyduğunuzda Veri ve API'ler bölümünden piyasa verisi akışlarını etkinleştirin.",
+  "Add a wallet only when you’re ready. Paper works without one.":
+    "Hazır olduğunuzda cüzdan ekleyin. Deneme modu cüzdansız da çalışır.",
+  "Unsigned installer": "İmzasız yükleyici",
+  "Manifest verified": "Bildirim dosyası doğrulandı",
+  "Release downloads": "Sürüm indirmeleri",
   "Desktop release manifest is not published yet.":
     "Masaüstü sürüm manifesti henüz yayınlanmadı.",
   "Could not check desktop release feed.":
@@ -812,7 +875,7 @@ export const trCopy: Record<string, string> = {
   "Create trigger": "Tetikleyici oluştur",
   "Save lesson": "Dersi kaydet",
   "Filter markets": "Piyasaları filtrele",
-  Swarm: "Sürü",
+
   "Install package": "Paketi kur",
   Direction: "Yön",
   Confidence: "Güven",
@@ -843,7 +906,7 @@ export const trCopy: Record<string, string> = {
   Solana: "Solana",
   Lighter: "Lighter",
   Polymarket: "Polymarket",
-  Kalshi: "Kalshi",
+
   Conflict: "Çatışma",
   Signal: "Sinyal",
   "Data & Feeds": "Veri ve Akışlar",
@@ -1277,13 +1340,7 @@ export const trCopy: Record<string, string> = {
   "Test network": "Test ağı",
   "Wallet actions": "Cüzdan eylemleri",
   "RPC & Permissions": "RPC ve İzinler",
-  "Export Private Key": "Özel Anahtarı Dışa Aktar",
-  "Reveal Private Key": "Özel Anahtarı Göster",
-  "Anyone with this private key controls all funds in this wallet. Use Encrypted Backup for moving wallets between devices.":
-    "Bu özel anahtara sahip herkes bu cüzdandaki tüm fonları kontrol eder. Cüzdanları cihazlar arasında taşımak için Şifreli Yedek kullanın.",
-  "I understand revealing my private key reduces custody protection":
-    "Özel anahtarımı göstermenin saklama korumasını azalttığını anlıyorum",
-  "Could not reveal private key": "Özel anahtar gösterilemedi",
+
   "Phantom / Backpack (Base58)": "Phantom / Backpack (Base58)",
   "Solana CLI (JSON)": "Solana CLI (JSON)",
   Unmask: "Maskeyi kaldır",
@@ -1466,7 +1523,7 @@ export const trCopy: Record<string, string> = {
   "Failed to reject revision": "Revizyon reddedilemedi",
   "Failed to rollback revision": "Revizyon geri alınamadı",
   "Approve revision": "Revizyonu onayla",
-  "Swarm Steps": "Sürü Adımları",
+
   "Cycles are not allowed in workflow graphs.":
     "İş akışı grafiklerinde döngülere izin verilmez.",
   "Failed to save workflow graph": "İş akışı grafiği kaydedilemedi",
@@ -1540,7 +1597,7 @@ export const trCopy: Record<string, string> = {
   "Failed to save cloud settings": "Bulut ayarları kaydedilemedi",
   "tasks synced": "görev eşitlendi",
   "Staged locally": "Yerelde hazırlandı",
-  "Cloud Runner sync failed": "Bulut Çalıştırıcı eşitlemesi başarısız",
+
   "Signed entitlement activated.": "İmzalı hak etkinleştirildi.",
   "Invalid entitlement token": "Geçersiz hak tokeni",
   "Reverted to Free Self-Hosted.": "Ücretsiz Kendi Barındırmaya döndürüldü.",
@@ -1557,16 +1614,16 @@ export const trCopy: Record<string, string> = {
   "Revert to Free": "Ücretsiz'e dön",
   "Signed entitlement JSON": "İmzalı hak JSON'u",
   "Verify & activate": "Doğrula ve etkinleştir",
-  "Cloud Runner & Managed Feeds": "Bulut Çalıştırıcı ve Yönetilen Akışlar",
+
   "Zero secrets": "Sıfır gizli veri",
-  "Cloud Runner (24/7 relay)": "Bulut Çalıştırıcı (7/24 aktarım)",
+
   "Managed Fast-Lane RPC": "Yönetilen Hızlı Hat RPC",
   "Curated News Stream": "Seçilmiş Haber Akışı",
   "Hosted MCP API": "Barındırılan MCP API",
   "API endpoint": "API uç noktası",
   "MEV relay": "MEV aktarıcısı",
   "Cloud region": "Bulut bölgesi",
-  "Sync tasks to Cloud Runner": "Görevleri Bulut Çalıştırıcı'ya eşitle",
+
   "Developer REST & Hosted MCP Keys":
     "Geliştirici REST ve Barındırılan MCP Anahtarları",
   "API key label": "API anahtarı etiketi",
@@ -1620,17 +1677,13 @@ export const trCopy: Record<string, string> = {
   "Local API": "Yerel API",
   "Cross-Exchange Composite": "Borsalar Arası Bileşik",
   "Liquidation Feed": "Tasfiye Akışı",
-  "Deposit LP": "LP Yatır",
-  "Withdraw LP": "LP Çek",
+
   "Claim Fees": "Ücretleri Talep Et",
-  "Stake LST": "LST Stake Et",
-  "Supply Collateral": "Teminat Sağla",
-  "Hide unsigned tx": "İmzasız işlemi gizle",
-  "Protocol unsigned tx (base64)": "Protokol imzasız işlem (base64)",
+
   "Unsigned tx (base64)": "İmzasız işlem (base64)",
   "Prepare & Sign": "Hazırla ve İmzala",
   "Sign & Broadcast": "İmzala ve Yayınla",
-  "Cloud Runner Wake-Up Alerts": "Bulut Çalıştırıcı Uyandırma Uyarıları",
+
   "Signed Webhook": "İmzalı Webhook",
   "Telegram Chat ID": "Telegram Sohbet Kimliği",
   "Min News Urgency (%)": "Min. Haber Aciliyeti (%)",
@@ -1708,16 +1761,14 @@ export const trCopy: Record<string, string> = {
   "Copy snippet": "Parçacığı kopyala",
   "Paste into Claude Code, Cursor, Codex, or any MCP client. Runs 100% locally with zero telemetry.":
     "Claude Code, Cursor, Codex veya herhangi bir MCP istemcisine yapıştırın. Sıfır telemetri ile %100 yerel çalışır.",
-  "Options GEX": "Opsiyon GEX",
-  "Deribit options GEX supports BTC, ETH, and SOL.":
-    "Deribit opsiyon GEX'i BTC, ETH ve SOL'ü destekler.",
+
   "Call Wall": "Alım Duvarı",
   "Put Wall": "Satım Duvarı",
   "Gamma Flip": "Gamma Dönüşü",
   "Max Pain": "Maks. Acı",
   "ATM IV / Skew": "ATM IV / Çarpıklık",
   "Implied Move": "Zımni Hareket",
-  "Net GEX": "Net GEX",
+
   "Prefill limit price in ticket": "Bilette limit fiyatını otomatik doldur",
   "IV Term Structure": "IV Vade Yapısı",
   Devices: "Cihazlar",
@@ -1939,7 +1990,7 @@ export const trCopy: Record<string, string> = {
   "Create or import a linked HD wallet fleet derived from a single recovery seed.":
     "Tek bir kurtarma tohumundan türetilen bağlantılı HD cüzdan grubu oluşturun veya içe aktarın.",
   Evacuate: "Boşalt",
-  "Evacuate to Vault": "Kasaya Aktar",
+
   "Freeze active non-vault wallets and sweep all available SOL & SPL balances into a designated Vault wallet.":
     "Kasa dışı etkin cüzdanları dondurun ve tüm SOL ile SPL bakiyelerini belirlenen Kasaya aktarın.",
   "Automatic (Policy-Capped)": "Otomatik (Limitli)",
@@ -1990,8 +2041,7 @@ export const trCopy: Record<string, string> = {
   "Transfer failed": "Transfer başarısız",
   "Backup passphrase (min 12 chars)": "Yedek parolası (en az 12 karakter)",
   "Download Encrypted Backup": "Şifreli Yedeği İndir",
-  "I understand exporting the raw key reduces signer custody protection.":
-    "Ham anahtarı dışa aktarmanın imzalayıcı korumasını azaltacağını anlıyorum.",
+
   "Could not create EVM wallet": "EVM cüzdanı oluşturulamadı",
   "Could not update EVM policy": "EVM politikası güncellenemedi",
   "Could not update default RPC": "Varsayılan RPC güncellenemedi",
@@ -2066,17 +2116,12 @@ export const trCopy: Record<string, string> = {
   lines: "satır",
   "Import Addresses": "Adresleri İçe Aktar",
   "Importing...": "İçe aktarılıyor...",
-  "Private Send": "Gizli Gönderim",
-  "Get Private Quote": "Gizli Teklif Al",
-  "Review Private Send": "Gizli Gönderimi İncele",
-  "Breaks the direct on-chain link between sender and recipient via RocketX PAL. Amount and token remain visible on-chain.":
-    "RocketX PAL aracılığıyla gönderen ve alıcı arasındaki doğrudan zincir üstü bağlantıyı koparır. Tutar ve token zincir üstünde görünür kalır.",
+
   "Source Asset": "Kaynak Varlık",
   "Destination Chain": "Hedef Ağ",
-  "Bridge Router": "Köprü Yönlendiricisi",
+
   "Destination 0x Address": "Hedef 0x Adresi",
-  "Get Bridge Quote": "Köprü Teklifi Al",
-  "Review Bridge": "Köprüyü İncele",
+
   Bridge: "Köprü",
   "Wallet Cluster": "Cüzdan Kümesi",
   "Backup HD": "HD Yedekle",
@@ -2108,55 +2153,25 @@ export const trCopy: Record<string, string> = {
   invalid: "geçersiz",
   wallets: "cüzdan",
   "API & Usage": "API ve Kullanım",
-  "RocketX PAL (Private Send)": "RocketX PAL (Özel Gönderim)",
+
   "RPC & Routing Quotas": "RPC ve Yönlendirme Kotaları",
-  "RocketX API key": "RocketX API anahtarı",
-  "Paste RocketX x-api-key…": "RocketX x-api-key yapıştır…",
-  "RocketX API key saved": "RocketX API anahtarı kaydedildi",
-  "RocketX API key cleared": "RocketX API anahtarı temizlendi",
-  "Could not save RocketX key": "RocketX anahtarı kaydedilemedi",
-  "Could not clear RocketX key": "RocketX anahtarı temizlenemedi",
-  "Estimated routes only until a key is set":
-    "Anahtar ayarlanana kadar yalnızca tahmini rotalar gösterilir",
-  "Encrypted locally for live Private Send deposit quotes.":
-    "Canlı Özel Gönderim yatırım teklifleri için yerel olarak şifrelenir.",
+
   "Get key": "Anahtar al",
-  "Add RocketX API key": "RocketX API anahtarı ekle",
-  "Solver-routed via NEAR Intents to break the direct explorer link. For zero-knowledge privacy, bridge to Zcash (Zodl/Zashi).":
-    "Gezgindeki doğrudan bağlantıyı koparmak için NEAR Intents çözücüleri üzerinden yönlendirilir. Sıfır bilgi gizliliği için Zcash'e (Zodl/Zashi) köprüleyin.",
-  "Zcash Destination Address": "Zcash Hedef Adresi",
-  "Bitcoin Destination Address": "Bitcoin Hedef Adresi",
-  "Enter a valid Zcash address": "Geçerli bir Zcash adresi girin",
-  "Enter a valid Bitcoin address": "Geçerli bir Bitcoin adresi girin",
-  "Direct Address": "Doğrudan Adres",
-  "Private Deposit": "Özel Yatırma",
+
   "Receive Asset": "Alınacak Varlık",
-  "Fund From": "Kaynak Ağ",
-  "Refund Address": "İade Adresi",
-  "Generate Deposit Address": "Yatırma Adresi Oluştur",
-  "One-Time Deposit Address": "Tek Kullanımlık Yatırma Adresi",
-  "Copy deposit address": "Yatırma adresini kopyala",
-  "Deposit Memo": "Yatırma Notu",
-  "Settlement Status": "Takas Durumu",
-  "New Deposit Quote": "Yeni Yatırma Teklifi",
-  "Could not generate deposit address": "Yatırma adresi oluşturulamadı",
-  "Waiting for deposit": "Yatırma bekleniyor",
-  "Deposit detected": "Yatırma algılandı",
+
   Settling: "Takas ediliyor",
   Refunded: "İade edildi",
-  "Fund this wallet from Zcash (Zodl/Zashi), Bitcoin, EVM, or external Solana via NEAR Intents. No API key required.":
-    "Bu cüzdanı NEAR Intents aracılığıyla Zcash (Zodl/Zashi), Bitcoin, EVM veya harici Solana'dan fonlayın. API anahtarı gerekmez.",
-  "Enter a refund address on the source chain":
-    "Kaynak ağda bir iade adresi girin",
+
   "Optional (defaults to this wallet)": "İsteğe bağlı (varsayılan bu cüzdan)",
   "Target Network": "Hedef Ağ",
   "Source Network": "Kaynak Ağ",
-  "Solana Destination Address": "Solana Hedef Adresi",
+
   "Enter a valid Solana address": "Geçerli bir Solana adresi girin",
   "Sign & Bridge": "İmzala ve Köprüle",
-  "Sign & Private Send": "İmzala ve Özel Gönder",
+
   "Could not send bridge transfer": "Köprü transferi gönderilemedi",
-  "Could not execute Private Send": "Özel Gönderim yürütülemedi",
+
   "My Solana Wallets": "Solana Cüzdanlarım",
   "Rename wallet": "Cüzdanı yeniden adlandır",
   "Save name": "Adı kaydet",
@@ -2195,6 +2210,8 @@ export const trCopy: Record<string, string> = {
   "Rename cluster": "Kümeyi yeniden adlandır",
   "Cluster renamed": "Küme yeniden adlandırıldı",
   Audit: "Denetim",
+  "Workflow Steps": "İş akışı adımları",
+  "Trading Cluster": "İşlem kümesi",
   Cluster: "Küme",
   "Cluster Recovery Backup": "Küme Kurtarma Yedeği",
   "Import Cluster": "Kümeyi İçe Aktar",
@@ -2206,7 +2223,7 @@ export const trCopy: Record<string, string> = {
   "Lite / Unkeyed": "Lite / Anahtarsız",
   Investigate: "İncele",
   "Inspect holders": "Sahipleri incele",
-  "OSINT / Sleuth": "OSINT / Zincir Analizi",
+
   "Wallet Flow": "Cüzdan Akışı",
   "Token Bubble Map": "Token Baloncuk Haritası",
   "Connected Clusters": "Bağlı Kümeler",
@@ -2216,7 +2233,7 @@ export const trCopy: Record<string, string> = {
   "Origin Funder": "İlk Fonlayan",
   "Pivot 1-Hop": "1 Adım İlerle",
   "Watch cluster": "Kümeyi izle",
-  "Sleuth wallet": "Cüzdanı incele",
+
   "Mint Renounced": "Basım İptal Edildi",
   "Mint Auth Active": "Basım Yetkisi Aktif",
   "Freeze Renounced": "Dondurma İptal Edildi",
@@ -2954,8 +2971,7 @@ export const trCopy: Record<string, string> = {
   "Pack update failed": "Paket güncellenemedi",
   "Stage-2 triage saved": "Stage-2 eleme ayarları kaydedildi",
   "Failed to save triage settings": "Eleme ayarları kaydedilemedi",
-  "X List configuration saved": "X Listesi yapılandırması kaydedildi",
-  "Failed to save X List": "X Listesi kaydedilemedi",
+
   members: "üye",
   "Audit failed": "Denetim başarısız",
   "Curated Source Packs": "Seçili Kaynak Paketleri",
@@ -2966,7 +2982,7 @@ export const trCopy: Record<string, string> = {
   "Loopback Endpoint": "Yerel Uç Nokta",
   "Cloud Escalate ≥": "Buluta Yükselt ≥",
   "Cloud escalate": "Buluta yükselt",
-  "X API v2 Single-List": "X API v2 Tek Liste",
+
   "List ID": "Liste Kimliği",
   "Bearer Token": "Bearer Anahtarı",
   "Audit ($0)": "Denetle ($0)",
@@ -3085,7 +3101,7 @@ export const trCopy: Record<string, string> = {
   "Live Delayed Outcome Checkpoints": "Canlı Gecikmeli Sonuç Kontrolleri",
   "No delayed outcome checkpoints recorded yet.":
     "Henüz gecikmeli sonuç kontrol noktası kaydedilmedi.",
-  "SEC 8-K": "SEC 8-K",
+
   Halt: "İşlem Durdurma",
   Listing: "Listeleme",
   "Central Bank": "Merkez Bankası",
@@ -3210,8 +3226,7 @@ export const trCopy: Record<string, string> = {
   "Exploit / Depeg Circuit Breaker": "Exploit / Depeg Devre Kesici",
   "Polymarket Rule-Audited Spread Guard":
     "Polymarket Kural Denetimli Makas Koruması",
-  "SEC 8-K / Earnings PEAD Drift": "SEC 8-K / Bilanço PEAD Sürüklenmesi",
-  "CEX Listing Momentum + Orderflow": "CEX Listeleme Momentumu + Emir Akışı",
+
   "Macro Blackout Regime Sizer": "Makro Kara Liste Pozisyon Ölçekleyici",
   "Global Feed Directory": "Küresel Akış Dizini",
   Topic: "Konu",
@@ -3225,7 +3240,7 @@ export const trCopy: Record<string, string> = {
   "Stream offline or embed disabled": "Yayın çevrimdışı veya gömme devre dışı",
   "All languages": "Tüm diller",
   "All topics": "Tüm konular",
-  "Global Live TV": "Küresel Canlı TV",
+
   Wire: "Akış",
   "Command Terminal": "Komuta Terminali",
   "Desk Lens": "Masa Odağı",
@@ -3422,7 +3437,7 @@ export const trCopy: Record<string, string> = {
   "Agent Unapproved": "Ajan Onaysız",
   Matrix: "Matris",
   Map: "Harita",
-  "Live TV": "Canlı TV",
+
   Study: "Etüt",
   Arb: "Arb",
   Season: "Sezon",
@@ -3455,7 +3470,7 @@ export const trCopy: Record<string, string> = {
   "Main Wallet": "Ana Cüzdan",
   List: "Liste",
   Previous: "Önceki",
-  "Macro & SEC": "Makro ve SEC",
+
   "FRED Macro": "FRED Makro",
   "Active & Packs": "Aktif ve Paketler",
   Directory: "Dizin",
@@ -4079,8 +4094,7 @@ export const trCopy: Record<string, string> = {
   "Cancel order": "Emri iptal et",
   "Auto-reveal, auto-claim & optional Vault sweep within round caps":
     "Tur limitleri dahilinde otomatik açma, talep ve isteğe bağlı kasa aktarımı",
-  "1-click swaps, limit & DCA orders, DeFi, transfers & private send":
-    "Tek tıkla takas, limit ve DCA emirleri, DeFi, transfer ve gizli gönderim",
+
   "Autonomous AI & Tasks swaps under caps · External transfers off":
     "Limitler dahilinde otonom YZ ve görev takasları · Dış transferler kapalı",
   "Cold storage · Manual owner approval for every withdrawal":
@@ -4106,7 +4120,7 @@ export const trCopy: Record<string, string> = {
   "Set Default RPC (Helius recommended)":
     "Varsayılan RPC'yi ayarla (Helius önerilir)",
   "Wallet tools": "Cüzdan araçları",
-  "Emergency Evacuate": "Acil Tahliye",
+
   "Spend Caps": "Harcama Limitleri",
   "Permissions & Guardrails": "İzinler ve Korumalar",
   "RPC Endpoint": "RPC Uç Noktası",

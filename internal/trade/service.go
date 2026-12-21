@@ -2,9 +2,12 @@ package trade
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,18 +32,23 @@ type TradeNotification struct {
 
 // Config wires injected market data, external kill check, live execution router, and alert callback for Service.
 type Config struct {
-	DataDir               string
-	FixtureMode           bool
-	Now                   func() time.Time
-	MarketReader          func(ctx context.Context, venue, symbol, interval string, limit int) ([]marketdata.Candle, error)
-	BookReader            func(ctx context.Context, venue, symbol string) (bestBid, bestAsk float64, ok bool)
-	FundingRateReader     func(ctx context.Context, venue, symbol string) (rate8hBps float64, ok bool)
-	FastLaneReader        func() *FastLaneTelemetry
-	ExternalKillActive    func(ctx context.Context) bool
-	ExecutionProfile      func() string
+	DataDir            string
+	FixtureMode        bool
+	Now                func() time.Time
+	DepthReader        func(context.Context, string, string) (marketdata.Instrument, marketdata.OrderBookSnapshot, error)
+	MarketReader       func(ctx context.Context, venue, symbol, interval string, limit int) ([]marketdata.Candle, error)
+	BookReader         func(ctx context.Context, venue, symbol string) (bestBid, bestAsk float64, ok bool)
+	FundingRateReader  func(ctx context.Context, venue, symbol string) (rate8hBps float64, ok bool)
+	FastLaneReader     func() *FastLaneTelemetry
+	ExternalKillActive func(ctx context.Context) bool
+	ExecutionProfile   func() string
+	BindAccount        func(context.Context, OrderRequest) (AccountScope, error)
+	OnVerifiedFill     func(context.Context, Effect) bool
+
 	LiveExecutor          func(ctx context.Context, req OrderRequest, refPrice float64) (LiveExecReceipt, error)
 	LiveModifier          func(ctx context.Context, plan OrderPlan, newPrice, newQty float64) (LiveExecReceipt, error)
 	LiveCanceler          func(ctx context.Context, plan OrderPlan) error
+	ScriptRevision        func(context.Context, string) (string, error)
 	ScriptEvaluator       func(ctx context.Context, bot TradeBot, candles []marketdata.Candle) (signal string, side string, note string, err error)
 	AgentEvaluator        func(ctx context.Context, bot TradeBot, candles []marketdata.Candle) (signal string, side string, note string, err error)
 	OnAlert               func(ctx context.Context, severity, title, body string)
@@ -56,6 +64,8 @@ type Service struct {
 	cfg                       Config
 	store                     *store
 	now                       func() time.Time
+	stopMu                    sync.Mutex
+	liveInFlight              atomic.Int64
 	opMu                      sync.Mutex
 	watchMu                   sync.RWMutex
 	watch                     *paperWatchIndex
@@ -107,6 +117,14 @@ func NewService(cfg Config) (*Service, error) {
 		paperMTMFlushInterval: defaultPaperMTMFlushInterval,
 	}
 	st.onMutate = svc.invalidatePaperWatch
+	if err := svc.recoverReservations(context.Background()); err != nil {
+		_ = st.close()
+		return nil, err
+	}
+	if err := svc.RecoverPendingFills(context.Background()); err != nil && !errors.Is(err, ErrExecutionUncertain) {
+		_ = st.close()
+		return nil, err
+	}
 	return svc, nil
 }
 
@@ -150,32 +168,52 @@ func (s *Service) refreshPolicyDay(ctx context.Context) (RiskPolicy, error) {
 	if err != nil {
 		return RiskPolicy{}, err
 	}
+	if rollPolicyDay(&pol, s.now().UTC().Format(time.DateOnly)) {
+		if err := s.store.savePolicy(ctx, pol); err != nil {
+			return RiskPolicy{}, err
+		}
+	}
+	return pol, nil
+}
+
+// rollPolicyDay is shared by the ordinary refresh and the loss transaction.
+func rollPolicyDay(pol *RiskPolicy, today string) bool {
 	if strings.TrimSpace(pol.DrawdownAction) == "" {
 		pol.DrawdownAction = DrawdownActionPauseAll
 	}
 	if pol.DrawdownSizingScale <= 0 {
-		pol.DrawdownSizingScale = 1.0
+		pol.DrawdownSizingScale = 1
 	}
-	today := s.now().UTC().Format("2006-01-02")
-	if pol.DailyLossDay != today {
-		pol.DailyLossDay = today
-		pol.DailyLossUSD = 0
-		pol.DailyNotionalUSD = 0
-		pol.DailyPeakEquityUSD = 0
-		pol.DrawdownTripped = false
-		pol.DrawdownTrippedAt = 0
-		pol.DrawdownTrippedReason = ""
-		pol.DrawdownSizingScale = 1.0
-		_ = s.store.savePolicy(ctx, pol)
+	if pol.DailyLossDay == today {
+		return false
 	}
-	return pol, nil
+	pol.DailyLossDay = today
+	pol.Simulation = SimulationUsage{}
+	pol.DailyLossUSD = 0
+	pol.DailyNotionalUSD = 0
+	pol.DailyPeakEquityUSD = 0
+	pol.DrawdownMembership = ""
+	pol.DrawdownTripped = false
+	pol.DrawdownTrippedAt = 0
+	pol.DrawdownTrippedReason = ""
+	pol.DrawdownSizingScale = 1
+	return true
 }
 
 func (s *Service) readCandles(ctx context.Context, venue, symbol, interval string, limit int) ([]marketdata.Candle, error) {
 	if s.cfg.MarketReader == nil {
 		return nil, errors.New("market reader unavailable")
 	}
-	return s.cfg.MarketReader(ctx, venue, symbol, interval, limit)
+	asOf := s.now().Unix()
+	rows, err := s.cfg.MarketReader(ctx, venue, symbol, interval, limit)
+	if err != nil {
+		return nil, err
+	}
+	bars, err := marketdata.ForwardCandles(rows, interval, asOf, s.now().Unix(), limit)
+	if err == nil && len(rows) > 0 && len(bars) == 0 {
+		return nil, errors.New("no observation available at decision time")
+	}
+	return bars, err
 }
 
 func roundUSD(v float64) float64 {
@@ -216,6 +254,7 @@ func (s *Service) execLiveLeg(ctx context.Context, p OrderPlan, side string, qty
 		Side:            side,
 		Quantity:        qty,
 		AccountID:       p.AccountID,
+		ExpectedNetwork: p.ExecutionNetwork,
 		ExecutionMode:   ExecutionModeLive,
 		Source:          p.Source,
 		BotID:           p.BotID,
@@ -239,6 +278,13 @@ func recordVenueOrderID(plan *OrderPlan, oid string) {
 		return
 	}
 	plan.VenueOrderID = clean
+	rememberOrderID(plan, clean)
+}
+
+func rememberOrderID(plan *OrderPlan, clean string) {
+	if clean == "" {
+		return
+	}
 	for _, existing := range plan.VenueOrderIDs {
 		if existing == clean {
 			return
@@ -253,6 +299,12 @@ func uniquePlanVenueOrderIDs(plan OrderPlan) []string {
 	for _, id := range plan.VenueOrderIDs {
 		clean := strings.TrimSpace(id)
 		if clean == "" {
+			continue
+		}
+		if (plan.Strategy == StrategyIceberg || plan.Strategy == StrategyTWAP || plan.Strategy == StrategyDCA || plan.Strategy == StrategyGrid) && clean != plan.VenueOrderID {
+			continue
+		}
+		if _, replaced := plan.ReplacedOrderIDs[clean]; replaced {
 			continue
 		}
 		if _, ok := seen[clean]; ok {
@@ -270,10 +322,16 @@ func uniquePlanVenueOrderIDs(plan OrderPlan) []string {
 }
 
 func (s *Service) cancelAllLiveLegs(ctx context.Context, p OrderPlan) error {
-	if p.Simulated || s.cfg.LiveCanceler == nil {
+	if p.Simulated {
 		return nil
 	}
 	oids := uniquePlanVenueOrderIDs(p)
+	if len(oids) == 0 && p.ExchangeManaged {
+		return errors.New("managed order has no verified order ID")
+	}
+	if len(oids) > 0 && s.cfg.LiveCanceler == nil {
+		return errors.New("live canceler unavailable")
+	}
 	if len(oids) == 0 {
 		return nil
 	}
@@ -338,27 +396,64 @@ func calcRealizedPnL(side string, qty, entry, exitPrice float64) float64 {
 }
 
 type submitOrderPreflight struct {
-	req       OrderRequest
-	candles   []marketdata.Candle
-	markPrice float64
-	refPrice  float64
-	riskPrice float64
-	notional  float64
-	atr       float64
-	hasATR    bool
+	depth      *paperDepth
+	batchSlots int
+	batchUSD   float64
+	scope      AccountScope
+	req        OrderRequest
+	candles    []marketdata.Candle
+	markPrice  float64
+	refPrice   float64
+	riskPrice  float64
+	notional   float64
+	atr        float64
+	hasATR     bool
+}
+
+// Reject obsolete selectors before reading prices or creating deferred plans.
+// Core supplies the current venue, signer and permission checks.
+func (s *Service) bindAccount(ctx context.Context, req OrderRequest) (AccountScope, error) {
+	if strings.HasPrefix(req.AccountID, "plugin:") || (req.ExecutionMode == ExecutionModePaper && req.AccountID != ExecutionModePaper) {
+		return AccountScope{}, errors.New("execution account unavailable; select an account again")
+	}
+	if s.cfg.BindAccount == nil {
+		return AccountScope{}, nil
+	}
+	scope, err := s.cfg.BindAccount(ctx, req)
+	if err != nil {
+		return AccountScope{}, err
+	}
+	if req.ExecutionMode == ExecutionModeLive && (scope.Network == "" || scope.PolicyID == "" || req.ExpectedNetwork != "" && scope.Network != req.ExpectedNetwork) {
+		return AccountScope{}, errors.New("unverified account environment")
+	}
+	return scope, nil
 }
 
 // SubmitOrder validates risk limits and kill switch, initializes the strategy plan,
 // and stores it in trade.sqlite. Execution remains strictly paper/simulated unless explicitly gated.
 func (s *Service) SubmitOrder(ctx context.Context, rawReq OrderRequest) (OrderPlan, error) {
 	req, err := NormalizeOrderRequest(rawReq)
+	var scope AccountScope
+	if err == nil {
+		scope, err = s.bindAccount(ctx, req)
+		if err == nil && s.cfg.BindAccount != nil && req.ExecutionMode == ExecutionModeLive {
+			req.ExpectedNetwork, req.ExpectedPolicy = scope.Network, scope.PolicyID
+		}
+	}
 	if err != nil {
 		return OrderPlan{}, err
 	}
 
 	var candles []marketdata.Candle
 	var markPrice float64
-	if s.cfg.MarketReader != nil {
+	var depth *paperDepth
+	if req.PaperModel == "depth" {
+		depth, err = s.paperBook(ctx, req)
+		if err != nil {
+			return OrderPlan{}, err
+		}
+		markPrice = (depth.book.Bids[0].Price + depth.book.Asks[0].Price) / 2
+	} else if s.cfg.MarketReader != nil {
 		readVenue := strings.TrimSpace(req.MarketVenue)
 		if readVenue == "" {
 			readVenue = req.Venue
@@ -394,7 +489,10 @@ func (s *Service) SubmitOrder(ctx context.Context, rawReq OrderRequest) (OrderPl
 		refPrice = markPrice
 	}
 
-	pre := submitOrderPreflight{
+	if depth != nil {
+		riskPrice = depth.riskPrice(req)
+	}
+	pre := submitOrderPreflight{depth: depth, scope: scope,
 		req:       req,
 		candles:   candles,
 		markPrice: markPrice,
@@ -425,7 +523,16 @@ func (s *Service) SubmitOrder(ctx context.Context, rawReq OrderRequest) (OrderPl
 		return OrderPlan{}, err
 	}
 	if needsLiveExec {
+		ctx = s.dispatchContext(ctx, plan, plan.ID)
+		defer s.liveInFlight.Add(-1)
 		receipt, liveErr := s.cfg.LiveExecutor(ctx, execReq, execRef)
+		commitCtx, finish := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer finish()
+		if liveErr != nil && !errors.Is(liveErr, ErrExecutionUncertain) {
+			if err := s.store.release(commitCtx, plan.ID); err != nil {
+				return OrderPlan{}, errors.Join(liveErr, err)
+			}
+		}
 		if errors.Is(liveErr, ErrReviewRequired) {
 			return OrderPlan{}, liveErr
 		}
@@ -443,13 +550,19 @@ func (s *Service) SubmitOrder(ctx context.Context, rawReq OrderRequest) (OrderPl
 			})
 			return OrderPlan{}, liveErr
 		}
+		if err := validateReceipt(plan, receipt); err != nil {
+			return OrderPlan{}, err
+		}
+		pre.req.Quantity = plan.Quantity
+		plan.UpdatedAt = s.now().Unix()
 		applyLiveSubmitReceipt(&plan, pre, receipt)
-		savedPlan, cErr := s.commitSubmittedOrder(ctx, plan, pre.notional)
+		savedPlan, cErr := s.commitSubmittedOrder(commitCtx, plan)
 		if cErr != nil {
 			return OrderPlan{}, cErr
 		}
+
 		statusWord := "submitted"
-		if savedPlan.Status == StatusFilled || savedPlan.Status == StatusCompleted || savedPlan.FilledQty > 0 {
+		if receipt.Immediate {
 			statusWord = "filled"
 		}
 		px := savedPlan.AvgFillPrice
@@ -491,9 +604,7 @@ func (s *Service) SubmitOrder(ctx context.Context, rawReq OrderRequest) (OrderPl
 	return savedPlan, nil
 }
 
-func (s *Service) prepareSubmitOrder(ctx context.Context, pre submitOrderPreflight) (OrderPlan, RiskPolicy, OrderRequest, float64, bool, error) {
-	s.opMu.Lock()
-	defer s.opMu.Unlock()
+func (s *Service) prepareSubmitOrderLocked(ctx context.Context, pre submitOrderPreflight) (OrderPlan, RiskPolicy, OrderRequest, float64, bool, error) {
 
 	halted, ks, err := s.isKillHalted(ctx)
 	if err != nil {
@@ -508,6 +619,7 @@ func (s *Service) prepareSubmitOrder(ctx context.Context, pre submitOrderPreflig
 	if err != nil {
 		return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, err
 	}
+	usage := pol.usage(req.Venue, pre.scope.Network, req.ExecutionMode == ExecutionModePaper)
 	if !req.ReduceOnly {
 		if pol.DrawdownBreakerEnabled && pol.DrawdownTripped {
 			if strings.EqualFold(pol.DrawdownAction, DrawdownActionHalveSizing) {
@@ -516,7 +628,7 @@ func (s *Service) prepareSubmitOrder(ctx context.Context, pre submitOrderPreflig
 					scale = 0.5
 				}
 				req.Quantity = math.Round(req.Quantity*scale*1e8) / 1e8
-				pre.notional = roundUSD(pre.notional * scale)
+				pre.notional = req.Quantity * pre.riskPrice
 			} else {
 				reason := strings.TrimSpace(pol.DrawdownTrippedReason)
 				if reason == "" {
@@ -525,24 +637,28 @@ func (s *Service) prepareSubmitOrder(ctx context.Context, pre submitOrderPreflig
 				return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("%w: %s (reduceOnly closes still allowed)", ErrRiskRejected, reason)
 			}
 		}
-		if pol.DailyLossUSD >= pol.MaxDailyLossUSD {
-			return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("%w: daily loss limit ($%.2f / $%.2f) reached", ErrRiskRejected, pol.DailyLossUSD, pol.MaxDailyLossUSD)
+		if usage.DailyLossUSD >= pol.MaxDailyLossUSD {
+			return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("%w: daily loss limit ($%.2f / $%.2f) reached", ErrRiskRejected, usage.DailyLossUSD, pol.MaxDailyLossUSD)
 		}
-		activePlans, err := s.store.listPlans(ctx, StatusActive, 200)
+		slots, pending, err := s.store.scopedCapacity(ctx, req.Venue, pre.scope.Network, req.ExecutionMode == ExecutionModePaper)
 		if err != nil {
 			return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, err
 		}
-		if len(activePlans) >= pol.MaxOpenPlans {
+		activePlans, err := s.store.activeCount(ctx, riskEnvironment(req.Venue, pre.scope.Network, req.ExecutionMode == ExecutionModePaper))
+		if err != nil {
+			return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, err
+		}
+		if activePlans+slots+pre.batchSlots >= pol.MaxOpenPlans {
 			return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("%w: max open plans (%d) reached", ErrRiskRejected, pol.MaxOpenPlans)
 		}
 		if pre.notional > pol.MaxOrderNotionalUSD {
 			return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("%w: order notional $%.2f exceeds max $%.2f", ErrRiskRejected, pre.notional, pol.MaxOrderNotionalUSD)
 		}
-		if pol.MaxDailyNotionalUSD > 0 && pol.DailyNotionalUSD+pre.notional > pol.MaxDailyNotionalUSD {
-			return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("%w: cumulative daily notional $%.2f + $%.2f exceeds max $%.2f", ErrRiskRejected, pol.DailyNotionalUSD, pre.notional, pol.MaxDailyNotionalUSD)
+		if pol.MaxDailyNotionalUSD > 0 && usage.DailyNotionalUSD+pending+pre.batchUSD+pre.notional > pol.MaxDailyNotionalUSD {
+			return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("%w: cumulative daily notional $%.2f + $%.2f exceeds max $%.2f", ErrRiskRejected, usage.DailyNotionalUSD, pre.notional, pol.MaxDailyNotionalUSD)
 		}
 	}
-	if err := s.checkStoryRiskLocked(ctx, pol, req.StoryID, req.ClusterKey, req.ReduceOnly, pre.notional); err != nil {
+	if err := s.checkStoryRiskLocked(ctx, pol, riskEnvironment(req.Venue, pre.scope.Network, req.ExecutionMode == ExecutionModePaper), req.StoryID, req.ClusterKey, req.ReduceOnly, pre.notional); err != nil {
 		return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, err
 	}
 	if req.Strategy == StrategyBracket {
@@ -556,53 +672,54 @@ func (s *Service) prepareSubmitOrder(ctx context.Context, pre submitOrderPreflig
 		return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, err
 	}
 	nowSec := s.now().UTC().Unix()
-	plan := OrderPlan{
-		ID:              id,
-		Venue:           req.Venue,
-		MarketVenue:     strings.TrimSpace(req.MarketVenue),
-		Symbol:          req.Symbol,
-		Interval:        req.Interval,
-		Mode:            req.Mode,
-		Strategy:        req.Strategy,
-		Side:            req.Side,
-		Status:          StatusActive,
-		Simulated:       req.ExecutionMode != ExecutionModeLive,
-		AccountID:       req.AccountID,
-		ExecutionMode:   req.ExecutionMode,
-		Source:          req.Source,
-		BotID:           req.BotID,
-		AgentID:         req.AgentID,
-		Leverage:        req.Leverage,
-		MarginMode:      req.MarginMode,
-		TimeInForce:     req.TimeInForce,
-		ReduceOnly:      req.ReduceOnly,
-		TriggerPrice:    req.TriggerPrice,
-		TriggerIsMarket: req.TriggerIsMarket,
-		TPSL:            req.TPSL,
-		Grouping:        req.Grouping,
-		VaultAddress:    req.VaultAddress,
-		Quantity:        req.Quantity,
-		EntryPrice:      req.EntryPrice,
-		StopPrice:       req.StopPrice,
-		TargetPrice:     req.TargetPrice,
-		TakeProfitLegs:  append([]TakeProfitLeg(nil), req.TakeProfitLegs...),
-		BreakevenOnTP1:  req.BreakevenOnTP1,
-		ChaseOffsetBps:  req.ChaseOffsetBps,
-		ChaseMaxPrice:   req.ChaseMaxPrice,
-		ClipSize:        req.ClipSize,
-		TrailPercent:    req.TrailPercent,
-		ATRMultiplier:   req.ATRMultiplier,
-		GridLower:       req.GridLower,
-		GridUpper:       req.GridUpper,
-		GridLevels:      req.GridLevels,
-		Slices:          req.Slices,
-		IntervalSeconds: req.IntervalSeconds,
-		MarkPrice:       pre.markPrice,
-		StoryID:         req.StoryID,
-		ClusterKey:      req.ClusterKey,
-		AgentNote:       req.AgentNote,
-		CreatedAt:       nowSec,
-		UpdatedAt:       nowSec,
+	plan := OrderPlan{PaperModel: req.PaperModel,
+		ID:               id,
+		Venue:            req.Venue,
+		MarketVenue:      strings.TrimSpace(req.MarketVenue),
+		Symbol:           req.Symbol,
+		Interval:         req.Interval,
+		Mode:             req.Mode,
+		Strategy:         req.Strategy,
+		Side:             req.Side,
+		Status:           StatusActive,
+		Simulated:        req.ExecutionMode != ExecutionModeLive,
+		AccountID:        req.AccountID,
+		ExecutionNetwork: req.ExpectedNetwork,
+		ExecutionMode:    req.ExecutionMode,
+		Source:           req.Source,
+		BotID:            req.BotID,
+		AgentID:          req.AgentID,
+		Leverage:         req.Leverage,
+		MarginMode:       req.MarginMode,
+		TimeInForce:      req.TimeInForce,
+		ReduceOnly:       req.ReduceOnly,
+		TriggerPrice:     req.TriggerPrice,
+		TriggerIsMarket:  req.TriggerIsMarket,
+		TPSL:             req.TPSL,
+		Grouping:         req.Grouping,
+		VaultAddress:     req.VaultAddress,
+		Quantity:         req.Quantity,
+		EntryPrice:       req.EntryPrice,
+		StopPrice:        req.StopPrice,
+		TargetPrice:      req.TargetPrice,
+		TakeProfitLegs:   append([]TakeProfitLeg(nil), req.TakeProfitLegs...),
+		BreakevenOnTP1:   req.BreakevenOnTP1,
+		ChaseOffsetBps:   req.ChaseOffsetBps,
+		ChaseMaxPrice:    req.ChaseMaxPrice,
+		ClipSize:         req.ClipSize,
+		TrailPercent:     req.TrailPercent,
+		ATRMultiplier:    req.ATRMultiplier,
+		GridLower:        req.GridLower,
+		GridUpper:        req.GridUpper,
+		GridLevels:       req.GridLevels,
+		Slices:           req.Slices,
+		IntervalSeconds:  req.IntervalSeconds,
+		MarkPrice:        pre.markPrice,
+		StoryID:          req.StoryID,
+		ClusterKey:       req.ClusterKey,
+		AgentNote:        req.AgentNote,
+		CreatedAt:        nowSec,
+		UpdatedAt:        nowSec,
 	}
 
 	if req.ExecutionMode == ExecutionModeLive {
@@ -707,21 +824,44 @@ func (s *Service) prepareSubmitOrder(ctx context.Context, pre submitOrderPreflig
 	return plan, pol, OrderRequest{}, 0, false, nil
 }
 
+func bindExecution(plan *OrderPlan, receipt LiveExecReceipt) {
+	if receipt.ExecutionNetwork != "" {
+		plan.ExecutionNetwork = receipt.ExecutionNetwork
+		plan.VaultAddress = receipt.VaultAddress
+		plan.VenueAccountIndex = receipt.VenueAccountIndex
+	}
+}
+
+// Single orders retain the provider order ID after an immediate response.
+// Use individual executions as their one event source when available.
+func (p OrderPlan) tracksIndividualFills() bool {
+	if !p.VenueOrderRef(p.VenueOrderID).normalized().valid() {
+		return false
+	}
+	switch p.Strategy {
+	case StrategyMarket, StrategyLimit, StrategyChaseLimit:
+		return true
+	}
+	return false
+}
+
 func applyLiveSubmitReceipt(plan *OrderPlan, pre submitOrderPreflight, receipt LiveExecReceipt) {
 	req := pre.req
+	plan.SubmittedAt = plan.UpdatedAt
 	refPrice := pre.refPrice
+	bindExecution(plan, receipt)
 	recordVenueOrderID(plan, receipt.VenueOrderID)
 	for _, extraID := range receipt.ExtraOrderIDs {
-		recordVenueOrderID(plan, extraID)
+		rememberOrderID(plan, strings.TrimSpace(extraID))
 	}
 	if strings.TrimSpace(receipt.StopOrderID) != "" {
 		plan.StopOrderID = strings.TrimSpace(receipt.StopOrderID)
-		recordVenueOrderID(plan, receipt.StopOrderID)
+		rememberOrderID(plan, plan.StopOrderID)
 	}
 	for i, tpOID := range receipt.TPOrderIDs {
 		if i < len(plan.TakeProfitLegs) && strings.TrimSpace(tpOID) != "" {
 			plan.TakeProfitLegs[i].VenueOrderID = strings.TrimSpace(tpOID)
-			recordVenueOrderID(plan, tpOID)
+			rememberOrderID(plan, plan.TakeProfitLegs[i].VenueOrderID)
 		}
 	}
 	if strings.TrimSpace(receipt.ExecTransport) != "" {
@@ -729,8 +869,37 @@ func applyLiveSubmitReceipt(plan *OrderPlan, pre submitOrderPreflight, receipt L
 		plan.ExecLatencyMs = receipt.ExecLatencyMs
 	}
 	plan.TxSignature = receipt.TxSignature
+	plan.Swap = receipt.Swap
+	qty := plan.Quantity
+	switch plan.Strategy {
+	case StrategyTWAP, StrategyDCA:
+		qty /= float64(plan.Slices)
+	case StrategyIceberg:
+		qty = plan.ActiveClipQty
+	}
+	switch {
+	case !receipt.Immediate:
+		plan.beginPending(receipt, qty, plan.Side, false)
+	case plan.tracksIndividualFills():
+		plan.PendingQty, plan.PendingFilled, plan.PendingSide = qty, qty, plan.Side
+	default:
+		plan.settleLeg(receipt.VenueOrderID, plan.Side, qty)
+	}
 	if receipt.FilledPrice > 0 {
 		refPrice = receipt.FilledPrice
+	}
+	if receipt.PartialQty > 0 {
+		plan.FilledQty = receipt.PartialQty
+		plan.AvgFillPrice = refPrice
+		plan.Status = StatusActive
+		plan.ExchangeManaged = true
+		return
+	}
+	if !receipt.Immediate && req.Strategy != StrategyLimit && req.Strategy != StrategyIceberg && req.Strategy != StrategyChaseLimit {
+		plan.Status = StatusActive
+		plan.EntryPrice = refPrice
+		plan.ExchangeManaged = true
+		return
 	}
 	nowSec := plan.UpdatedAt
 	hasLiveBreakevenWatch := plan.BreakevenOnTP1 && plan.StopOrderID != "" && len(plan.TakeProfitLegs) > 0 && plan.TakeProfitLegs[0].VenueOrderID != ""
@@ -800,7 +969,7 @@ func applyLiveSubmitReceipt(plan *OrderPlan, pre submitOrderPreflight, receipt L
 			// Native exchange TP/SL batch (e.g. Hyperliquid normalTpsl) manages exit legs on L1;
 			// mark ExchangeManaged so local EvaluateActive never fires a duplicate close order.
 			plan.ExchangeManaged = true
-			if receipt.Immediate || req.EntryPrice == 0 {
+			if receipt.Immediate {
 				plan.FilledQty = req.Quantity
 				plan.AvgFillPrice = refPrice
 				plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, req.Quantity, refPrice, pre.markPrice)
@@ -847,7 +1016,7 @@ func applyLiveSubmitReceipt(plan *OrderPlan, pre submitOrderPreflight, receipt L
 }
 
 func (s *Service) commitPreparedOrder(ctx context.Context, plan OrderPlan, pol RiskPolicy, pre submitOrderPreflight) (OrderPlan, error) {
-	notional := pre.notional
+	notional := plan.Quantity * pre.riskPrice
 	var paperRes paperFillResult
 
 	s.opMu.Lock()
@@ -863,6 +1032,7 @@ func (s *Service) commitPreparedOrder(ctx context.Context, plan OrderPlan, pol R
 		s.opMu.Unlock()
 		return OrderPlan{}, err
 	}
+	usage := freshPol.usage(plan.Venue, plan.ExecutionNetwork, plan.Simulated)
 	if !plan.ReduceOnly {
 		if freshPol.DrawdownBreakerEnabled && freshPol.DrawdownTripped && !strings.EqualFold(freshPol.DrawdownAction, DrawdownActionHalveSizing) {
 			s.opMu.Unlock()
@@ -872,29 +1042,42 @@ func (s *Service) commitPreparedOrder(ctx context.Context, plan OrderPlan, pol R
 			}
 			return OrderPlan{}, fmt.Errorf("%w: %s (reduceOnly closes still allowed)", ErrRiskRejected, reason)
 		}
-		if freshPol.DailyLossUSD >= freshPol.MaxDailyLossUSD {
+		if usage.DailyLossUSD >= freshPol.MaxDailyLossUSD {
 			s.opMu.Unlock()
-			return OrderPlan{}, fmt.Errorf("%w: daily loss limit ($%.2f / $%.2f) reached", ErrRiskRejected, freshPol.DailyLossUSD, freshPol.MaxDailyLossUSD)
+			return OrderPlan{}, fmt.Errorf("%w: daily loss limit ($%.2f / $%.2f) reached", ErrRiskRejected, usage.DailyLossUSD, freshPol.MaxDailyLossUSD)
+		}
+		slots, pending, err := s.store.scopedCapacity(ctx, plan.Venue, plan.ExecutionNetwork, plan.Simulated)
+		if err != nil {
+			s.opMu.Unlock()
+			return OrderPlan{}, err
 		}
 		if plan.Status == StatusActive {
-			if activePlans, lErr := s.store.listPlans(ctx, StatusActive, 200); lErr != nil {
+			if activePlans, lErr := s.store.activeCount(ctx, riskEnvironment(plan.Venue, plan.ExecutionNetwork, plan.Simulated)); lErr != nil {
 				s.opMu.Unlock()
 				return OrderPlan{}, lErr
-			} else if len(activePlans) >= freshPol.MaxOpenPlans {
+			} else if activePlans+slots+pre.batchSlots >= freshPol.MaxOpenPlans {
 				s.opMu.Unlock()
 				return OrderPlan{}, fmt.Errorf("%w: max open plans (%d) reached", ErrRiskRejected, freshPol.MaxOpenPlans)
 			}
 		}
-		if freshPol.MaxDailyNotionalUSD > 0 && freshPol.DailyNotionalUSD+notional > freshPol.MaxDailyNotionalUSD {
+		if freshPol.MaxDailyNotionalUSD > 0 && usage.DailyNotionalUSD+pending+notional > freshPol.MaxDailyNotionalUSD {
 			s.opMu.Unlock()
-			return OrderPlan{}, fmt.Errorf("%w: cumulative daily notional $%.2f + $%.2f exceeds max $%.2f", ErrRiskRejected, freshPol.DailyNotionalUSD, notional, freshPol.MaxDailyNotionalUSD)
+			return OrderPlan{}, fmt.Errorf("%w: cumulative daily notional $%.2f + $%.2f exceeds max $%.2f", ErrRiskRejected, usage.DailyNotionalUSD, notional, freshPol.MaxDailyNotionalUSD)
 		}
 	}
-	if err := s.checkStoryRiskLocked(ctx, freshPol, plan.StoryID, plan.ClusterKey, plan.ReduceOnly, notional); err != nil {
+	if err := s.checkStoryRiskLocked(ctx, freshPol, riskEnvironment(plan.Venue, plan.ExecutionNetwork, plan.Simulated), plan.StoryID, plan.ClusterKey, plan.ReduceOnly, notional); err != nil {
 		s.opMu.Unlock()
 		return OrderPlan{}, err
 	}
 	if plan.Simulated {
+		if plan.PaperModel == "depth" {
+			receipt, e := pre.depth.quote(plan, s.now().UnixMilli())
+			if e != nil {
+				s.opMu.Unlock()
+				return OrderPlan{}, e
+			}
+			plan.Depth = &receipt
+		}
 		var pErr error
 		paperRes, pErr = s.commitPaperPlanOnSubmitLocked(ctx, &plan, pre.candles, pre.markPrice, pre.refPrice, pre.atr, plan.UpdatedAt)
 		if pErr != nil {
@@ -906,8 +1089,12 @@ func (s *Service) commitPreparedOrder(ctx context.Context, plan OrderPlan, pol R
 		s.opMu.Unlock()
 		return OrderPlan{}, err
 	}
-	if !plan.ReduceOnly && (plan.StoryID != "" || plan.ClusterKey != "") {
+	if plan.Depth != nil {
+		notional = plan.FilledQty * plan.AvgFillPrice
+	}
+	if !plan.ReduceOnly && notional > 0 && (plan.StoryID != "" || plan.ClusterKey != "") {
 		_ = s.store.recordStoryAllocation(ctx, StoryRiskAllocation{
+			Environment: riskEnvironment(plan.Venue, plan.ExecutionNetwork, plan.Simulated),
 			StoryID:     plan.StoryID,
 			ClusterKey:  plan.ClusterKey,
 			TaskID:      plan.BotID,
@@ -918,11 +1105,16 @@ func (s *Service) commitPreparedOrder(ctx context.Context, plan OrderPlan, pol R
 			NotionalUSD: notional,
 		}, plan.UpdatedAt)
 	}
-	freshPol.DailyNotionalUSD = roundUSD(freshPol.DailyNotionalUSD + notional)
-	if paperRes.LossDelta > 0 {
-		freshPol.DailyLossUSD = roundUSD(freshPol.DailyLossUSD + paperRes.LossDelta)
+	if u := freshPol.sandbox(plan.Venue, plan.ExecutionNetwork, plan.Simulated); u != nil {
+		u.DailyNotionalUSD = roundUSD(u.DailyNotionalUSD + notional)
+		u.DailyLossUSD = roundUSD(u.DailyLossUSD + paperRes.LossDelta)
+	} else {
+		freshPol.DailyNotionalUSD = roundUSD(freshPol.DailyNotionalUSD + notional)
 	}
-	_ = s.store.savePolicy(ctx, freshPol)
+	if err := s.store.savePolicy(ctx, freshPol); err != nil {
+		s.opMu.Unlock()
+		return OrderPlan{}, err
+	}
 	s.opMu.Unlock()
 
 	if len(paperRes.ClosedPositions) > 0 || len(paperRes.Alerts) > 0 || len(paperRes.Fills) > 0 {
@@ -934,65 +1126,68 @@ func (s *Service) commitPreparedOrder(ctx context.Context, plan OrderPlan, pol R
 	return plan, nil
 }
 
-// RecordExternalDailyLoss accrues a realized loss from an external/live execution against DailyLossUSD.
-func (s *Service) RecordExternalDailyLoss(ctx context.Context, lossUSD float64) error {
-	if lossUSD <= 0 || math.IsNaN(lossUSD) || math.IsInf(lossUSD, 0) {
-		return nil
+// ExternalLoss identifies one verified execution, independent of local
+// connection aliases, delivery time, order ID and notification deduplication.
+// Account is the executing address or venue subaccount index. LossE8 is a
+// positive realized loss in hundred-millionths of a dollar.
+type ExternalLoss struct {
+	Venue, Network, Account, Market string
+	FillID, OccurredMS, LossE8      int64
+}
+
+var ErrLossReconciliation = errors.New("external loss requires venue reconciliation")
+
+func (s *Service) RecordExternalDailyLoss(ctx context.Context, event ExternalLoss) error {
+	event.Venue = strings.ToLower(strings.TrimSpace(event.Venue))
+	event.Network = strings.ToLower(strings.TrimSpace(event.Network))
+	event.Account = strings.ToLower(strings.TrimSpace(event.Account))
+	event.Market = strings.ToUpper(strings.TrimSpace(event.Market))
+	if (event.Venue != marketdata.VenueHyperliquid && event.Venue != marketdata.VenueLighter) ||
+		(event.Network != "mainnet" && event.Network != "testnet") || event.Account == "" || event.Market == "" ||
+		event.FillID <= 0 || event.OccurredMS <= 0 || event.LossE8 <= 0 {
+		return ErrLossReconciliation
 	}
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
-	pol, err := s.refreshPolicyDay(ctx)
-	if err != nil {
-		return err
-	}
-	pol.DailyLossUSD = roundUSD(pol.DailyLossUSD + lossUSD)
-	return s.store.savePolicy(ctx, pol)
+	return s.store.applyExternalLoss(ctx, event, s.now())
 }
 
-func (s *Service) commitSubmittedOrder(ctx context.Context, plan OrderPlan, notional float64) (OrderPlan, error) {
+func (s *Service) commitSubmittedOrder(ctx context.Context, plan OrderPlan) (OrderPlan, error) {
 	s.opMu.Lock()
-	pol, err := s.refreshPolicyDay(ctx)
-	if err != nil {
+	var targets []string
+	if halted, ks, e := s.isKillHalted(ctx); e != nil {
 		s.opMu.Unlock()
-		return OrderPlan{}, err
+		return OrderPlan{}, e
+	} else if halted && (plan.Status == StatusActive || plan.Status == StatusFilled) {
+		targets = plan.prepareStop(ks)
 	}
-	haltedMidFlight := false
-	if halted, ks, kErr := s.isKillHalted(ctx); kErr == nil && halted {
-		haltedMidFlight = true
-		if plan.Status == StatusActive || plan.Status == StatusFilled {
-			plan.Status = StatusKilled
-			plan.LastError = ks.Reason
-		}
-	}
-	if err := s.store.savePlan(ctx, plan); err != nil {
-		s.opMu.Unlock()
-		return OrderPlan{}, err
-	}
-	if !plan.ReduceOnly && (plan.StoryID != "" || plan.ClusterKey != "") {
-		_ = s.store.recordStoryAllocation(ctx, StoryRiskAllocation{
-			StoryID:     plan.StoryID,
-			ClusterKey:  plan.ClusterKey,
-			TaskID:      plan.BotID,
-			PlanID:      plan.ID,
-			Venue:       plan.Venue,
-			Symbol:      plan.Symbol,
-			Side:        plan.Side,
-			NotionalUSD: notional,
-		}, plan.UpdatedAt)
-	}
-	pol.DailyNotionalUSD = roundUSD(pol.DailyNotionalUSD + notional)
-	_ = s.store.savePolicy(ctx, pol)
+	err := s.store.commitReceipt(ctx, plan)
 	s.opMu.Unlock()
+	if err != nil {
+		return OrderPlan{}, errors.Join(ErrExecutionUncertain, err)
+	}
+	s.store.notifyMutated()
 
-	if haltedMidFlight && !plan.Simulated {
-		if cErr := s.cancelAllLiveLegs(ctx, plan); cErr != nil {
-			s.opMu.Lock()
-			if cur, gErr := s.store.getPlan(ctx, plan.ID); gErr == nil {
-				cur.LastError = fmt.Sprintf("%s (mid-flight cancel err: %v)", cur.LastError, cErr)
-				_ = s.store.savePlan(ctx, cur)
-				plan = cur
+	if len(targets) > 0 {
+		if err := s.cancelStopped(ctx, stopWork{plan.ID, targets}); err != nil {
+			return plan, err
+		}
+		cur, e := s.store.getPlan(ctx, plan.ID)
+		if e != nil {
+			return plan, e
+		}
+		for _, oid := range targets {
+			if cur.stopPending(oid) {
+				return cur, errors.New("mid-flight cancellation unresolved")
 			}
-			s.opMu.Unlock()
+		}
+		return cur, nil
+	}
+	if (plan.Status == StatusActive || plan.Status == StatusFilled && plan.tracksIndividualFills()) && plan.VenueOrderID != "" {
+		if changed, e := s.replayBoundFills(ctx, plan.VenueOrderRef(plan.VenueOrderID)); e != nil {
+			return plan, errors.Join(ErrExecutionUncertain, e)
+		} else if changed {
+			return s.store.getPlan(ctx, plan.ID)
 		}
 	}
 	return plan, nil
@@ -1093,25 +1288,12 @@ func (s *Service) EvaluateActive(ctx context.Context) (EvaluateSummary, error) {
 	nowSec := s.now().UTC().Unix()
 	if halted {
 		sum.Halted = true
-		for _, p := range active {
-			lastErr := ks.Reason
-			if !p.Simulated {
-				if cErr := s.cancelAllLiveLegs(ctx, p); cErr != nil {
-					lastErr = fmt.Sprintf("%s (cancel err: %v)", ks.Reason, cErr)
-				}
-			}
-			s.opMu.Lock()
-			if cur, gErr := s.store.getPlan(ctx, p.ID); gErr == nil && cur.Status == StatusActive {
-				cur.Status = StatusKilled
-				cur.LastError = lastErr
-				cur.UpdatedAt = nowSec
-				if s.store.savePlan(ctx, cur) == nil {
-					sum.Killed++
-				}
-			}
-			s.opMu.Unlock()
+		if len(active) == 0 {
+			return sum, nil
 		}
-		return sum, nil
+		state, err := s.SetKillSwitch(ctx, true, ks.Reason, ks.UpdatedBy)
+		sum.Killed = len(state.PlanIDs)
+		return sum, err
 	}
 
 	candleCache := s.fetchCandlesMap(ctx, active)
@@ -1119,6 +1301,7 @@ func (s *Service) EvaluateActive(ctx context.Context) (EvaluateSummary, error) {
 	var pendingAlerts []tradeAlert
 	var pendingCloses []paperCloseEvent
 	var pendingFills []PaperFill
+	var held error
 
 	for _, orig := range active {
 		if orig.ExchangeManaged {
@@ -1138,7 +1321,7 @@ func (s *Service) EvaluateActive(ctx context.Context) (EvaluateSummary, error) {
 			s.opMu.Lock()
 			cur, gErr := s.store.getPlan(ctx, orig.ID)
 			killedNow := s.IsKillSwitchActive(ctx)
-			if gErr != nil || cur.Status != StatusActive || killedNow {
+			if gErr != nil || cur.Status != StatusActive || cur.ExchangeManaged || killedNow {
 				s.opMu.Unlock()
 				continue
 			}
@@ -1175,13 +1358,32 @@ func (s *Service) EvaluateActive(ctx context.Context) (EvaluateSummary, error) {
 		s.opMu.Lock()
 		cur, gErr := s.store.getPlan(ctx, orig.ID)
 		killedNow := s.IsKillSwitchActive(ctx)
-		s.opMu.Unlock()
-		if gErr != nil || cur.Status != StatusActive || killedNow {
+		if gErr != nil || cur.Status != StatusActive || cur.ExchangeManaged || killedNow {
+			s.opMu.Unlock()
 			continue
 		}
+		s.liveInFlight.Add(1)
+		s.opMu.Unlock()
 
-		p, changed, lossDelta, completed, triggered, alert := s.stepPlanUnlocked(ctx, cur, candles, nowSec)
+		// Recovered plans can predate account checks. Leave unverified legs intact
+		// for reconciliation and keep evaluating independent plans.
+		if _, err := s.bindAccount(ctx, OrderRequest{AccountID: cur.AccountID, ExecutionMode: cur.ExecutionMode, Venue: cur.Venue, Symbol: cur.Symbol, Mode: cur.Mode, AgentID: cur.AgentID, ReduceOnly: cur.ReduceOnly, ExpectedNetwork: cur.ExecutionNetwork}); err != nil || (s.cfg.BindAccount != nil && cur.ExecutionNetwork == "") {
+			if err == nil {
+				err = errors.New("missing recorded execution network")
+			}
+			s.liveInFlight.Add(-1)
+			held = errors.Join(held, fmt.Errorf("plan %s held for reconciliation: %w", cur.ID, err))
+			continue
+		}
+		var attempt legAttempt
+		p, changed, lossDelta, completed, triggered, alert := s.stepPlanUnlocked(ctx, cur, candles, nowSec, &attempt)
+		if attempt.unresolved != nil {
+			s.liveInFlight.Add(-1)
+			held = errors.Join(held, attempt.unresolved)
+			continue
+		}
 		if !changed {
+			s.liveInFlight.Add(-1)
 			continue
 		}
 
@@ -1191,9 +1393,60 @@ func (s *Service) EvaluateActive(ctx context.Context) (EvaluateSummary, error) {
 		}
 
 		s.opMu.Lock()
+		s.liveInFlight.Add(-1)
 		latestCur, lErr := s.store.getPlan(ctx, p.ID)
-		saved := lErr == nil && latestCur.Status == StatusActive && s.store.savePlan(ctx, p) == nil
+		if lErr != nil {
+			s.opMu.Unlock()
+			return sum, lErr
+		}
+		if latestCur.StopOpen && p.VenueOrderID != "" && p.VenueOrderID != cur.VenueOrderID {
+			// A clip or replacement reached the venue after the stop snapshot.
+			// Merge just its binding and new ID. Never restore a stale active plan.
+			if newID := p.ReplacedOrderIDs[cur.VenueOrderID]; newID == p.VenueOrderID {
+				latestCur.replaceOrderID(cur.VenueOrderID, newID)
+				if latestCur.stopPending(cur.VenueOrderID) {
+					latestCur.StopLegs[cur.VenueOrderID] = "replaced"
+				}
+			} else {
+				recordVenueOrderID(&latestCur, p.VenueOrderID)
+			}
+			latestCur.ExecutionNetwork, latestCur.VaultAddress, latestCur.VenueAccountIndex = p.ExecutionNetwork, p.VaultAddress, p.VenueAccountIndex
+			ids := latestCur.prepareStop(KillState{Reason: latestCur.LastError, UpdatedAt: nowSec})
+			saveErr := attempt.save(ctx, s.store, latestCur)
+			s.opMu.Unlock()
+			if saveErr != nil {
+				return sum, saveErr
+			}
+			if err := s.cancelStopped(ctx, stopWork{p.ID, ids}); err != nil {
+				return sum, err
+			}
+			s.opMu.Lock()
+			_, stopErr := s.checkStop(ctx)
+			s.opMu.Unlock()
+			if stopErr != nil {
+				return sum, stopErr
+			}
+			continue
+		}
+		// A terminal event or another replacement may have arrived during venue I/O.
+		sameOrder := latestCur.VenueOrderID == cur.VenueOrderID || latestCur.VenueOrderID == p.VenueOrderID
+		saved := false
+		if latestCur.Status == StatusActive && sameOrder && latestCur.FilledQty == cur.FilledQty && latestCur.PendingFilled == cur.PendingFilled && latestCur.SlicesFilled == cur.SlicesFilled && latestCur.ClipsFilled == cur.ClipsFilled && latestCur.GridFills == cur.GridFills {
+			if err := attempt.save(ctx, s.store, p); err != nil {
+				held = errors.Join(held, err)
+			} else {
+				saved = true
+			}
+		} else if attempt.id != "" {
+			held = errors.Join(held, ErrExecutionUncertain)
+		}
 		s.opMu.Unlock()
+		if saved && attempt.id != "" && attempt.receipt.VenueOrderID != "" {
+			if _, e := s.replayBoundFills(ctx, p.VenueOrderRef(attempt.receipt.VenueOrderID)); e != nil {
+				held = errors.Join(held, ErrExecutionUncertain, e)
+			}
+		}
+
 		if saved {
 			sum.Updated++
 			if completed {
@@ -1214,10 +1467,29 @@ func (s *Service) EvaluateActive(ctx context.Context) (EvaluateSummary, error) {
 	if sum.Completed > 0 || len(pendingCloses) > 0 {
 		s.notifyPaperStateChanged()
 	}
-	return sum, nil
+	return sum, held
 }
 
-func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []marketdata.Candle, nowSec int64) (OrderPlan, bool, float64, bool, bool, *tradeAlert) {
+func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []marketdata.Candle, nowSec int64, attempt *legAttempt) (OrderPlan, bool, float64, bool, bool, *tradeAlert) {
+	liveLeg := func(side string, qty, price float64, reduce bool) (LiveExecReceipt, error) {
+
+		r, err := attempt.dispatch(ctx, s, p, func() (LiveExecReceipt, error) {
+			return s.execLiveLeg(s.dispatchContext(ctx, p, "leg:"+p.ID), p, side, qty, price, reduce)
+		})
+		if err == nil && r.Immediate {
+			bindExecution(&p, r)
+			p.settleLeg(r.VenueOrderID, side, qty)
+		}
+		if err == nil && !r.Immediate {
+			bindExecution(&p, r)
+			recordVenueOrderID(&p, r.VenueOrderID)
+			p.TxSignature = r.TxSignature
+			p.beginPending(r, qty, side, reduce)
+			p.ExchangeManaged = true
+			return r, ErrExecutionUncertain
+		}
+		return r, err
+	}
 	latest := candles[len(candles)-1]
 	p.MarkPrice = latest.Close
 	changed := false
@@ -1267,7 +1539,14 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 		if remQty <= 1e-12 {
 			break
 		}
-		receipt, mErr := s.cfg.LiveModifier(ctx, p, targetPx, remQty)
+		// Do not reprice an ambiguous or superseded live leg.
+		s.opMu.Lock()
+		bound, bindErr := s.store.activeVenuePlan(ctx, p.VenueOrderRef(p.VenueOrderID))
+		s.opMu.Unlock()
+		if bindErr != nil || bound.ID != p.ID || bound.VenueOrderID != p.VenueOrderID {
+			break
+		}
+		receipt, mErr := attempt.dispatch(ctx, s, p, func() (LiveExecReceipt, error) { return s.cfg.LiveModifier(ctx, p, targetPx, remQty) })
 		if mErr != nil {
 			p.LastError = fmt.Sprintf("chase reprice failed: %v", mErr)
 			p.LastEvaluatedAt = nowSec
@@ -1275,13 +1554,19 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 			break
 		}
 		if receipt.VenueOrderID != "" {
-			recordVenueOrderID(&p, receipt.VenueOrderID)
+			p.replaceOrderID(p.VenueOrderID, strings.TrimSpace(receipt.VenueOrderID))
 		}
 		if receipt.ExecTransport != "" {
 			p.ExecTransport = receipt.ExecTransport
 			p.ExecLatencyMs = receipt.ExecLatencyMs
 		}
+		// A provider-backed modifier may already have committed a replacement
+		// or received fills. Preserve its risk and progress during the chase save.
+		if updated, e := s.store.getPlan(ctx, p.ID); e == nil && updated.VenueOrderID == receipt.VenueOrderID && updated.EntryPrice == targetPx {
+			p = updated
+		}
 		p.EntryPrice = targetPx
+		p.ReservedPrice = math.Max(p.ReservedPrice, targetPx)
 		p.ChaseReprices++
 		p.LastError = ""
 		p.LastEvaluatedAt = nowSec
@@ -1316,27 +1601,31 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 			clipQty = remQty
 		}
 		clipReq := OrderRequest{
-			Venue:         p.Venue,
-			MarketVenue:   p.MarketVenue,
-			Symbol:        p.Symbol,
-			Interval:      p.Interval,
-			Mode:          p.Mode,
-			Strategy:      StrategyLimit,
-			Side:          p.Side,
-			Quantity:      clipQty,
-			AccountID:     p.AccountID,
-			ExecutionMode: ExecutionModeLive,
-			Source:        p.Source,
-			BotID:         p.BotID,
-			AgentID:       p.AgentID,
-			EntryPrice:    p.EntryPrice,
-			Leverage:      p.Leverage,
-			MarginMode:    p.MarginMode,
-			TimeInForce:   p.TimeInForce,
-			ReduceOnly:    p.ReduceOnly,
-			VaultAddress:  p.VaultAddress,
+			Venue:           p.Venue,
+			MarketVenue:     p.MarketVenue,
+			Symbol:          p.Symbol,
+			Interval:        p.Interval,
+			Mode:            p.Mode,
+			Strategy:        StrategyLimit,
+			Side:            p.Side,
+			Quantity:        clipQty,
+			AccountID:       p.AccountID,
+			ExpectedNetwork: p.ExecutionNetwork,
+			ExecutionMode:   ExecutionModeLive,
+			Source:          p.Source,
+			BotID:           p.BotID,
+			AgentID:         p.AgentID,
+			EntryPrice:      p.EntryPrice,
+			Leverage:        p.Leverage,
+			MarginMode:      p.MarginMode,
+			TimeInForce:     p.TimeInForce,
+			ReduceOnly:      p.ReduceOnly,
+			VaultAddress:    p.VaultAddress,
 		}
-		receipt, lErr := s.cfg.LiveExecutor(ctx, clipReq, p.EntryPrice)
+		receipt, lErr := attempt.dispatch(ctx, s, p, func() (LiveExecReceipt, error) {
+
+			return s.cfg.LiveExecutor(s.dispatchContext(ctx, p, "leg:"+p.ID), clipReq, p.EntryPrice)
+		})
 		if lErr != nil {
 			p.LastError = fmt.Sprintf("iceberg next clip failed: %v", lErr)
 			changed = true
@@ -1353,6 +1642,8 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 			if fillPx <= 0 {
 				fillPx = p.EntryPrice
 			}
+			bindExecution(&p, receipt)
+			p.settleLeg(receipt.VenueOrderID, p.Side, clipQty)
 			prevNotional := p.FilledQty * p.AvgFillPrice
 			p.ClipsFilled++
 			p.FilledQty += clipQty
@@ -1365,7 +1656,10 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 				completed = true
 			}
 		} else if receipt.VenueOrderID != "" {
+			bindExecution(&p, receipt)
 			recordVenueOrderID(&p, receipt.VenueOrderID)
+			p.TxSignature = receipt.TxSignature
+			p.beginPending(receipt, clipQty, p.Side, false)
 		}
 		p.LastEvaluatedAt = nowSec
 		changed = true
@@ -1375,7 +1669,7 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 			if (p.Side == SideBuy && latest.Low <= p.EntryPrice) || (p.Side == SideSell && latest.High >= p.EntryPrice) {
 				fillPx := p.EntryPrice
 				if !p.Simulated {
-					receipt, lErr := s.execLiveLeg(ctx, p, p.Side, p.Quantity, p.EntryPrice, false)
+					receipt, lErr := liveLeg(p.Side, p.Quantity, p.EntryPrice, false)
 					if lErr != nil {
 						p.LastError = lErr.Error()
 						changed = true
@@ -1396,6 +1690,7 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 						fillPx = receipt.FilledPrice
 					}
 					if receipt.VenueOrderID != "" {
+						bindExecution(&p, receipt)
 						recordVenueOrderID(&p, receipt.VenueOrderID)
 					}
 					if receipt.TxSignature != "" {
@@ -1441,7 +1736,7 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 			}
 			if hitReason != "" {
 				if !p.Simulated {
-					receipt, lErr := s.execLiveLeg(ctx, p, oppositeSide(p.Side), p.FilledQty, exitPrice, true)
+					receipt, lErr := liveLeg(oppositeSide(p.Side), p.FilledQty, exitPrice, true)
 					if lErr != nil {
 						p.LastError = fmt.Sprintf("%s live exit failed: %v", hitReason, lErr)
 						changed = true
@@ -1451,6 +1746,7 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 						exitPrice = receipt.FilledPrice
 					}
 					if receipt.VenueOrderID != "" {
+						bindExecution(&p, receipt)
 						recordVenueOrderID(&p, receipt.VenueOrderID)
 					}
 					if receipt.TxSignature != "" {
@@ -1502,7 +1798,7 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 				if latest.Low <= p.TrailingStopPrice {
 					exitPrice := p.TrailingStopPrice
 					if !p.Simulated {
-						receipt, lErr := s.execLiveLeg(ctx, p, oppositeSide(p.Side), p.FilledQty, exitPrice, true)
+						receipt, lErr := liveLeg(oppositeSide(p.Side), p.FilledQty, exitPrice, true)
 						if lErr != nil {
 							p.LastError = fmt.Sprintf("trailing stop live exit failed: %v", lErr)
 							changed = true
@@ -1512,6 +1808,7 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 							exitPrice = receipt.FilledPrice
 						}
 						if receipt.VenueOrderID != "" {
+							bindExecution(&p, receipt)
 							recordVenueOrderID(&p, receipt.VenueOrderID)
 						}
 						if receipt.TxSignature != "" {
@@ -1555,7 +1852,7 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 				if latest.High >= p.TrailingStopPrice {
 					exitPrice := p.TrailingStopPrice
 					if !p.Simulated {
-						receipt, lErr := s.execLiveLeg(ctx, p, oppositeSide(p.Side), p.FilledQty, exitPrice, true)
+						receipt, lErr := liveLeg(oppositeSide(p.Side), p.FilledQty, exitPrice, true)
 						if lErr != nil {
 							p.LastError = fmt.Sprintf("trailing stop live exit failed: %v", lErr)
 							changed = true
@@ -1565,6 +1862,7 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 							exitPrice = receipt.FilledPrice
 						}
 						if receipt.VenueOrderID != "" {
+							bindExecution(&p, receipt)
 							recordVenueOrderID(&p, receipt.VenueOrderID)
 						}
 						if receipt.TxSignature != "" {
@@ -1642,7 +1940,11 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 					reduceOnly = true
 				}
 				if !p.Simulated {
-					receipt, lErr := s.execLiveLeg(ctx, p, fillSide, sliceQty, fillPx, reduceOnly)
+					p.PendingGrid = filledIdx + 1
+					receipt, lErr := liveLeg(fillSide, sliceQty, fillPx, reduceOnly)
+					if !p.ExchangeManaged {
+						p.PendingGrid = 0
+					}
 					if lErr != nil {
 						p.LastError = fmt.Sprintf("grid live fill failed: %v", lErr)
 						changed = true
@@ -1652,6 +1954,7 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 						fillPx = receipt.FilledPrice
 					}
 					if receipt.VenueOrderID != "" {
+						bindExecution(&p, receipt)
 						recordVenueOrderID(&p, receipt.VenueOrderID)
 					}
 					if receipt.TxSignature != "" {
@@ -1727,7 +2030,7 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 			}
 			fillPx := latest.Close
 			if !p.Simulated && execQty > 0 {
-				receipt, lErr := s.execLiveLeg(ctx, p, p.Side, execQty, latest.Close, false)
+				receipt, lErr := liveLeg(p.Side, execQty, latest.Close, false)
 				if lErr != nil {
 					p.LastError = fmt.Sprintf("%s live slice failed: %v", p.Strategy, lErr)
 					changed = true
@@ -1737,6 +2040,7 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 					fillPx = receipt.FilledPrice
 				}
 				if receipt.VenueOrderID != "" {
+					bindExecution(&p, receipt)
 					recordVenueOrderID(&p, receipt.VenueOrderID)
 				}
 				if receipt.TxSignature != "" {
@@ -1792,7 +2096,7 @@ func (s *Service) CancelPlan(ctx context.Context, id string) (OrderPlan, error) 
 	}
 	s.opMu.Unlock()
 
-	if !p.Simulated && s.cfg.LiveCanceler != nil {
+	if !p.Simulated {
 		if cErr := s.cancelAllLiveLegs(ctx, p); cErr != nil {
 			return OrderPlan{}, fmt.Errorf("live venue cancel failed: %w", cErr)
 		}
@@ -1989,299 +2293,400 @@ func isSingleLegVenueStrategy(strategy string) bool {
 	}
 }
 
-func planMatchesVenueOrderID(p OrderPlan, oid string) bool {
-	if strings.TrimSpace(p.VenueOrderID) == oid {
-		return true
+// MarkVenueOrderTerminal updates at most one currently bound leg.
+func (s *Service) MarkVenueOrderTerminal(ctx context.Context, ref VenueOrderRef, status string) int {
+	if s == nil || (status != StatusCancelled && status != StatusFilled) {
+		return 0
 	}
-	for _, existing := range p.VenueOrderIDs {
-		if strings.TrimSpace(existing) == oid {
-			return true
-		}
-	}
-	return false
+	return s.ReconcileVenueReceipt(ctx, VenueReceipt{Ref: ref, Status: status})
 }
 
-// MarkVenueOrderTerminal reconciles an active live order plan in trade.sqlite
-// when its authoritative exchange order is cancelled, rejected, or filled on-venue.
-// Handles Iceberg clip advancement and Multi-TP Auto-Breakeven SL migration cleanly.
-func (s *Service) MarkVenueOrderTerminal(ctx context.Context, venueOrderID, status string) int {
-	cleanOID := strings.TrimSpace(venueOrderID)
-	if s == nil || cleanOID == "" {
-		return 0
-	}
-	targetStatus := strings.TrimSpace(status)
-	if targetStatus == "" {
-		targetStatus = StatusCancelled
-	}
-
-	type breakevenTask struct {
-		plan OrderPlan
-	}
-	var beTasks []breakevenTask
-
-	s.opMu.Lock()
-	activePlans, err := s.store.listPlans(ctx, StatusActive, 200)
-	if err != nil {
-		s.opMu.Unlock()
-		return 0
-	}
-	nowSec := s.now().UTC().Unix()
-	updated := 0
-	for _, p := range activePlans {
-		if p.Simulated || !planMatchesVenueOrderID(p, cleanOID) {
+func applyTerminalLeg(p *OrderPlan, oid, status string) (moveStop, changed bool) {
+	for i, leg := range p.TakeProfitLegs {
+		if leg.VenueOrderID != oid {
 			continue
 		}
-		// Live Iceberg: when active clip fills, advance clip counters & clear VenueOrderID so next clip submits.
-		if p.Strategy == StrategyIceberg {
-			if targetStatus == StatusFilled && strings.TrimSpace(p.VenueOrderID) == cleanOID {
-				clipQty := p.ActiveClipQty
-				if clipQty <= 0 {
-					clipQty = math.Min(p.ClipSize, math.Max(0, p.Quantity-p.FilledQty))
-				}
-				prevNotional := p.FilledQty * p.AvgFillPrice
-				p.ClipsFilled++
-				p.FilledQty = math.Min(p.Quantity, p.FilledQty+clipQty)
-				if p.FilledQty > 0 && p.EntryPrice > 0 {
-					p.AvgFillPrice = (prevNotional + clipQty*p.EntryPrice) / p.FilledQty
-				}
+		if status == StatusCancelled {
+			// A cancelled take-profit is not a fill and cannot move the stop.
+			p.TakeProfitLegs[i].VenueOrderID = ""
+			if p.VenueOrderID == oid {
 				p.VenueOrderID = ""
-				rem := math.Max(0, p.Quantity-p.FilledQty)
-				p.ActiveClipQty = math.Min(p.ClipSize, rem)
-				if rem <= 1e-9 {
-					p.Status = StatusCompleted
-				}
-				p.UpdatedAt = nowSec
-				if s.store.savePlan(ctx, p) == nil {
-					updated++
-				}
-			} else if targetStatus == StatusCancelled {
-				p.Status = StatusCancelled
-				p.UpdatedAt = nowSec
-				if s.store.savePlan(ctx, p) == nil {
-					updated++
-				}
 			}
-			continue
+			return false, true
 		}
+		p.TakeProfitLegs[i].Triggered = true
+		for _, other := range p.TakeProfitLegs {
+			if !other.Triggered {
+				return i == 0 && p.BreakevenOnTP1 && !p.BreakevenMoved && p.StopOrderID != "" && p.EntryPrice > 0, true
+			}
+		}
+		p.Status = StatusTriggered
+		return false, true
+	}
+	// A parent fill cannot close the watch on still-open protective legs.
+	if p.StopOrderID != oid && p.Strategy != StrategyIceberg && (!isSingleLegVenueStrategy(p.Strategy) || (len(p.TakeProfitLegs) > 0 && status == StatusFilled)) {
+		return false, false
+	}
+	p.Status = status
+	return false, true
+}
 
-		// Live Multi-TP + Auto-Breakeven watch: check if a TP leg or SL leg just became terminal.
-		if len(p.TakeProfitLegs) > 0 {
-			matchedTPLeg := -1
-			for idx, leg := range p.TakeProfitLegs {
-				if strings.TrimSpace(leg.VenueOrderID) == cleanOID {
-					matchedTPLeg = idx
-					break
-				}
-			}
-			if matchedTPLeg >= 0 {
-				if targetStatus == StatusFilled {
-					p.TakeProfitLegs[matchedTPLeg].Triggered = true
-					allDone := true
-					for _, leg := range p.TakeProfitLegs {
-						if !leg.Triggered {
-							allDone = false
-							break
-						}
-					}
-					if allDone {
-						p.Status = StatusTriggered
-					} else if p.BreakevenOnTP1 && !p.BreakevenMoved && p.StopOrderID != "" && p.EntryPrice > 0 {
-						beTasks = append(beTasks, breakevenTask{plan: p})
-					}
-					p.UpdatedAt = nowSec
-					if s.store.savePlan(ctx, p) == nil {
-						updated++
-					}
-				}
-				continue
-			}
-			if strings.TrimSpace(p.StopOrderID) == cleanOID {
-				p.Status = targetStatus
-				p.UpdatedAt = nowSec
-				if s.store.savePlan(ctx, p) == nil {
-					updated++
-				}
-				continue
-			}
+// Never perform venue I/O under opMu. Recheck both the plan and stop binding
+// before dispatch and reconcile only the same stop when the receipt returns.
+func (s *Service) moveBreakevenStop(ctx context.Context, p OrderPlan) {
+	ref := p.VenueOrderRef(p.StopOrderID)
+	s.opMu.Lock()
+	current, err := s.store.activeVenuePlan(ctx, ref)
+	s.opMu.Unlock()
+	if err != nil || current.ID != p.ID || current.StopOrderID != p.StopOrderID || current.BreakevenMoved || s.IsKillSwitchActive(ctx) {
+		return
+	}
+	p = current
+	slPlan := p
+	slPlan.VenueOrderID = p.StopOrderID
+	slPlan.Side = oppositeSide(p.Side)
+	slPlan.ReduceOnly = true
+	slPlan.TriggerPrice = p.EntryPrice
+	slPlan.TriggerIsMarket = true
+	slPlan.TPSL = "sl"
+	remPct := 100.0
+	for _, leg := range p.TakeProfitLegs {
+		if leg.Triggered {
+			remPct -= leg.SizePct
 		}
+	}
+	if remPct <= 0 {
+		return
+	}
+	remQty := p.Quantity * (remPct / 100.0)
 
-		if !isSingleLegVenueStrategy(p.Strategy) {
-			continue
+	receipt, err := s.cfg.LiveModifier(ctx, slPlan, p.EntryPrice, remQty)
+	if err != nil {
+		return
+	}
+	s.opMu.Lock()
+	cur, err := s.store.getPlan(ctx, p.ID)
+	if err == nil && cur.Status == StatusActive && cur.VenueOrderRef("") == p.VenueOrderRef("") && (cur.StopOrderID == p.StopOrderID || cur.StopOrderID == receipt.VenueOrderID) {
+		if cur.StopOrderID == p.StopOrderID && receipt.VenueOrderID != "" {
+			cur.replaceOrderID(p.StopOrderID, receipt.VenueOrderID)
 		}
-		p.Status = targetStatus
-		p.UpdatedAt = nowSec
-		if s.store.savePlan(ctx, p) == nil {
-			updated++
-		}
+		cur.BreakevenMoved = true
+		cur.StopPrice = cur.EntryPrice
+		cur.UpdatedAt = s.now().UTC().Unix()
+		err = s.store.savePlan(ctx, cur)
+	} else {
+		s.opMu.Unlock()
+		return
 	}
 	s.opMu.Unlock()
-
-	// Execute live Auto-Breakeven SL modification outside opMu so network I/O never stalls lock holders.
-	if s.cfg.LiveModifier != nil {
-		for _, task := range beTasks {
-			slPlan := task.plan
-			slPlan.VenueOrderID = task.plan.StopOrderID
-			slPlan.Side = oppositeSide(task.plan.Side)
-			slPlan.ReduceOnly = true
-			slPlan.TriggerPrice = task.plan.EntryPrice
-			slPlan.TriggerIsMarket = true
-			slPlan.TPSL = "sl"
-			remPct := 100.0
-			for _, leg := range task.plan.TakeProfitLegs {
-				if leg.Triggered {
-					remPct -= leg.SizePct
-				}
-			}
-			if remPct <= 0 {
-				continue
-			}
-			remQty := task.plan.Quantity * (remPct / 100.0)
-			if receipt, mErr := s.cfg.LiveModifier(ctx, slPlan, task.plan.EntryPrice, remQty); mErr == nil {
-				s.opMu.Lock()
-				if cur, gErr := s.store.getPlan(ctx, task.plan.ID); gErr == nil {
-					cur.BreakevenMoved = true
-					cur.StopPrice = cur.EntryPrice
-					if strings.TrimSpace(receipt.VenueOrderID) != "" {
-						cur.StopOrderID = strings.TrimSpace(receipt.VenueOrderID)
-						recordVenueOrderID(&cur, receipt.VenueOrderID)
-					}
-					cur.UpdatedAt = s.now().UTC().Unix()
-					_ = s.store.savePlan(ctx, cur)
-				}
-				s.opMu.Unlock()
-				s.emitTradeAlert(ctx, tradeAlert{
-					severity: "info",
-					tone:     "info",
-					category: "stop",
-					eventKey: "stops",
-					sound:    "fill",
-					venue:    task.plan.Venue,
-					symbol:   task.plan.Symbol,
-					title:    fmt.Sprintf("Auto-breakeven moved: %s", task.plan.Symbol),
-					body:     fmt.Sprintf("TP1 filled · SL moved to entry %.4f", task.plan.EntryPrice),
-				})
-			}
-		}
+	if err != nil {
+		return
 	}
-	return updated
+	s.emitTradeAlert(ctx, tradeAlert{
+		severity: "info",
+		tone:     "info",
+		category: "stop",
+		eventKey: "stops",
+		sound:    "fill",
+		venue:    p.Venue,
+		symbol:   p.Symbol,
+		title:    fmt.Sprintf("Auto-breakeven moved: %s", p.Symbol),
+		body:     fmt.Sprintf("TP1 filled · SL moved to entry %.4f", p.EntryPrice),
+	})
 }
 
-// SyncVenueOrderModified updates a matching active live plan's venue order ID / price / quantity
-// after a native on-venue modify replaces the resting order ID.
-func (s *Service) SyncVenueOrderModified(ctx context.Context, oldOrderID, newOrderID string, newPrice, newQty float64) int {
-	cleanOld := strings.TrimSpace(oldOrderID)
-	if s == nil || cleanOld == "" {
+func (p *OrderPlan) replaceOrderID(oldID, newID string) {
+	if oldID == newID || newID == "" {
+		return
+	}
+	if p.ReplacedOrderIDs == nil {
+		p.ReplacedOrderIDs = make(map[string]string)
+	}
+	p.ReplacedOrderIDs[oldID] = newID
+	rememberOrderID(p, oldID)
+	rememberOrderID(p, newID)
+	if p.VenueOrderID == oldID {
+		p.VenueOrderID = newID
+	}
+	if p.StopOrderID == oldID {
+		p.StopOrderID = newID
+	}
+	for i := range p.TakeProfitLegs {
+		if p.TakeProfitLegs[i].VenueOrderID == oldID {
+			p.TakeProfitLegs[i].VenueOrderID = newID
+		}
+	}
+}
+
+// SyncVenueOrderModified preserves replacement history without treating it as active.
+func (s *Service) SyncVenueOrderModified(ctx context.Context, ref VenueOrderRef, newID string, price, qty float64) int {
+	ref = ref.normalized()
+	newID = strings.TrimSpace(newID)
+	if s == nil || newID == "" || newID == "0" {
 		return 0
 	}
-	cleanNew := strings.TrimSpace(newOrderID)
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
-	activePlans, err := s.store.listPlans(ctx, StatusActive, 200)
+	p, err := s.store.activeVenuePlan(ctx, ref)
 	if err != nil {
 		return 0
 	}
-	nowSec := s.now().UTC().Unix()
-	updated := 0
-	for _, p := range activePlans {
-		if p.Simulated || !planMatchesVenueOrderID(p, cleanOld) {
-			continue
-		}
-		if cleanNew != "" && cleanNew != cleanOld {
-			if strings.TrimSpace(p.VenueOrderID) == cleanOld {
-				p.VenueOrderID = cleanNew
-			}
-			for i, existing := range p.VenueOrderIDs {
-				if strings.TrimSpace(existing) == cleanOld {
-					p.VenueOrderIDs[i] = cleanNew
-				}
+	if newID != ref.OrderID {
+		for _, old := range p.VenueOrderIDs {
+			if old == newID {
+				return 0
 			}
 		}
-		if newPrice > 0 {
-			p.EntryPrice = newPrice
-		}
-		if newQty > 0 {
-			p.Quantity = newQty
-		}
-		p.UpdatedAt = nowSec
-		if s.store.savePlan(ctx, p) == nil {
-			updated++
+		next := ref
+		next.OrderID = newID
+		if _, err := s.store.activeVenuePlan(ctx, next); !errors.Is(err, ErrPlanNotFound) {
+			return 0
 		}
 	}
-	return updated
+	applyAmendment(&p, ref, newID, price, qty)
+	p.UpdatedAt = s.now().UTC().Unix()
+	if s.store.savePlan(ctx, p) != nil {
+		return 0
+	}
+	return 1
 }
 
-// SetKillSwitch activates or clears the trade engine kill switch and halts all active plans immediately
-// before dispatching remote venue cancellations outside opMu.
-func (s *Service) SetKillSwitch(ctx context.Context, active bool, reason, actor string) (KillState, error) {
-	s.opMu.Lock()
-	nowSec := s.now().UTC().Unix()
-	cleanReason := strings.TrimSpace(reason)
-	if active && cleanReason == "" {
-		cleanReason = "Owner emergency kill switch"
+// A stop cancels working entries, never flattens positions or removes their protection.
+func (p *OrderPlan) prepareStop(k KillState) []string {
+	p.Status, p.StopOpen, p.LastError, p.UpdatedAt = StatusKilled, true, k.Reason, k.UpdatedAt
+	if p.Simulated || p.ReduceOnly {
+		return nil
 	}
-	cleanActor := strings.TrimSpace(actor)
-	if cleanActor == "" {
-		cleanActor = "owner"
+	protected := map[string]bool{strings.TrimSpace(p.StopOrderID): true}
+	for _, leg := range p.TakeProfitLegs {
+		protected[strings.TrimSpace(leg.VenueOrderID)] = true
 	}
-	ks := KillState{
-		Active:    active,
-		Reason:    cleanReason,
-		UpdatedBy: cleanActor,
-		UpdatedAt: nowSec,
+	ids := uniquePlanVenueOrderIDs(*p)
+	if p.ExchangeManaged && len(ids) == 0 && p.StopOrderID == "" && len(p.TakeProfitLegs) == 0 {
+		// Do not dispatch an unbound cancellation or silently close this plan.
+		p.StopLegs = map[string]string{"": "missing_order_id"}
+		return nil
 	}
-	if err := s.store.setKill(ctx, ks); err != nil {
-		s.opMu.Unlock()
-		return KillState{}, err
-	}
-	var toCancel []OrderPlan
-	if active {
-		if activePlans, err := s.store.listPlans(ctx, StatusActive, 200); err == nil {
-			for _, p := range activePlans {
-				p.LastError = cleanReason
-				p.Status = StatusKilled
-				p.UpdatedAt = nowSec
-				if s.store.savePlan(ctx, p) == nil && !p.Simulated && len(uniquePlanVenueOrderIDs(p)) > 0 && s.cfg.LiveCanceler != nil {
-					toCancel = append(toCancel, p)
-				}
-			}
+	var targets []string
+	for _, oid := range ids {
+		if _, retired := p.ReplacedOrderIDs[oid]; retired || protected[oid] || p.StopLegs[oid] != "" {
+			continue
 		}
-		if bots, bErr := s.store.listBots(ctx, BotStatusRunning, 200); bErr == nil {
-			for _, b := range bots {
-				if b.Status == BotStatusRunning {
-					b.Status = BotStatusPaused
-					b.LastError = cleanReason
-					b.UpdatedAt = nowSec
-					_ = s.store.saveBot(ctx, b)
-				}
-			}
+		if p.Strategy == StrategyIceberg && oid != p.VenueOrderID {
+			continue
 		}
+		if p.StopLegs == nil {
+			p.StopLegs = make(map[string]string)
+		}
+		p.StopLegs[oid] = "pending"
+		targets = append(targets, oid)
 	}
-	s.opMu.Unlock()
+	return targets
+}
 
-	for _, p := range toCancel {
-		if cErr := s.cancelAllLiveLegs(ctx, p); cErr != nil {
-			s.opMu.Lock()
-			if cur, gErr := s.store.getPlan(ctx, p.ID); gErr == nil {
-				cur.LastError = fmt.Sprintf("%s (cancel err: %v)", cleanReason, cErr)
-				_ = s.store.savePlan(ctx, cur)
+func (p OrderPlan) stopPending(oid string) bool {
+	state, ok := p.StopLegs[oid]
+	return ok && state != StatusFilled && state != StatusCancelled && state != "replaced"
+}
+
+type stopWork struct {
+	planID   string
+	orderIDs []string
+}
+
+// Called under opMu. Commit the local latch before taking the complete ID snapshot.
+// A failed write leaves a survivor that blocks resume and can be stopped again.
+func (s *Service) stopLocal(ctx context.Context, k KillState) ([]stopWork, error) {
+	if err := s.store.setKill(ctx, k); err != nil {
+		return nil, err
+	}
+	plans, bots, _, err := s.store.stopIDs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var work []stopWork
+	var errs []error
+	for _, id := range plans {
+		p, e := s.store.getPlan(ctx, id)
+		if e == nil {
+			ids := p.prepareStop(k)
+			e = s.store.savePlan(ctx, p)
+			if e == nil && len(ids) > 0 {
+				work = append(work, stopWork{id, ids})
 			}
-			s.opMu.Unlock()
+		}
+		if e != nil {
+			errs = append(errs, fmt.Errorf("halt plan %s: %w", id, e))
 		}
 	}
-	if active {
-		s.notifyPaperStateChanged()
-		s.emitTradeAlert(ctx, tradeAlert{
-			severity:  "critical",
-			tone:      "error",
-			category:  "kill_switch",
-			eventKey:  "kill_switch",
-			sound:     "error",
-			title:     "Trading kill switch activated",
-			body:      fmt.Sprintf("Halted by %s: %s", cleanActor, cleanReason),
-			dedupeKey: fmt.Sprintf("trade-kill:%d", nowSec/60),
-		})
+	for _, id := range bots {
+		b, e := s.store.getBot(ctx, id)
+		if e == nil {
+			b.Status, b.LastError, b.UpdatedAt = BotStatusPaused, k.Reason, k.UpdatedAt
+			e = s.store.saveBot(ctx, b)
+		}
+		if e != nil {
+			errs = append(errs, fmt.Errorf("pause bot %s: %w", id, e))
+		}
 	}
-	return ks, nil
+	return work, errors.Join(errs...)
+}
+
+// Read the durable work list under opMu. Never replay an uncertain cancellation.
+func (s *Service) stopState(ctx context.Context) (KillState, error) {
+	k, err := s.store.getKill(ctx)
+	if err != nil || !k.Active {
+		return k, err
+	}
+	plans, bots, ids, err := s.store.stopIDs(ctx)
+	if err != nil {
+		return k, err
+	}
+	k.PlanIDs = ids
+	slots, err := s.store.outstanding(ctx)
+	if err != nil {
+		return k, err
+	}
+	k.InFlight = max(s.liveInFlight.Load(), slots)
+	for _, id := range ids {
+		p, err := s.store.getPlan(ctx, id)
+		if err != nil {
+			return k, err
+		}
+		for _, oid := range slices.Sorted(maps.Keys(p.StopLegs)) {
+			if p.stopPending(oid) {
+				k.Pending = append(k.Pending, PendingCancel{id, oid, p.StopLegs[oid]})
+			}
+		}
+	}
+	if len(plans)+len(bots) > 0 {
+		return k, errors.New("local stop incomplete")
+	}
+	return k, nil
+}
+
+func (s *Service) checkStop(ctx context.Context) (KillState, error) {
+	k, err := s.stopState(ctx)
+	if err == nil && k.InFlight > 0 {
+		return k, errors.New("venue dispatch still in flight")
+	}
+	if err == nil && len(k.Pending) > 0 {
+		err = fmt.Errorf("%d venue cancellations unresolved", len(k.Pending))
+	}
+	return k, err
+}
+
+// No service lock crosses venue I/O. A concurrent terminal receipt wins over
+// a timeout or acknowledgement. Context expiry leaves durable pending evidence.
+func (s *Service) cancelStopped(ctx context.Context, work stopWork) error {
+	for _, oid := range work.orderIDs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		s.opMu.Lock()
+		p, err := s.store.getPlan(ctx, work.planID)
+		s.opMu.Unlock()
+		if err != nil {
+			return err
+		}
+		if !p.StopOpen || !p.stopPending(oid) {
+			continue
+		}
+		p.VenueOrderID = oid
+		state := "unverified"
+		if s.cfg.LiveCanceler != nil {
+			legCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			err = s.cfg.LiveCanceler(legCtx, p)
+			cancel()
+			switch {
+			case err == nil:
+				state = StatusCancelled
+			case errors.Is(err, context.DeadlineExceeded):
+				state = "timeout"
+			case errors.Is(err, context.Canceled):
+				state = "pending"
+			}
+		}
+		s.opMu.Lock()
+		cur, e := s.store.getPlan(ctx, work.planID)
+		if e == nil && cur.StopOpen && cur.stopPending(oid) {
+			cur.StopLegs[oid] = state
+			cur.UpdatedAt = s.now().UTC().Unix()
+			e = s.store.savePlan(ctx, cur)
+		}
+		s.opMu.Unlock()
+		if e != nil {
+			return e
+		}
+	}
+	return nil
+}
+
+// SetKillSwitch is the trade-only entry point.
+func (s *Service) SetKillSwitch(ctx context.Context, active bool, reason, actor string) (KillState, error) {
+	return s.ChangeStop(ctx, active, reason, actor, nil)
+}
+
+// ChangeStop coordinates the other local controls after latching and before
+// dispatch. On resume verify reconciliation before releasing any controls.
+func (s *Service) ChangeStop(ctx context.Context, active bool, reason, actor string, controls func() error) (KillState, error) {
+	k := KillState{Active: active, Reason: strings.TrimSpace(reason), UpdatedBy: strings.TrimSpace(actor), UpdatedAt: s.now().UTC().Unix()}
+	if k.UpdatedBy == "" {
+		k.UpdatedBy = "owner"
+	}
+	if active && k.Reason == "" {
+		k.Reason = "Owner emergency kill switch"
+	}
+	s.stopMu.Lock()
+	s.opMu.Lock()
+	if !active {
+		defer s.stopMu.Unlock()
+		cur, err := s.checkStop(ctx)
+		s.opMu.Unlock()
+		if err != nil {
+			return cur, err
+		}
+		if controls != nil {
+			if err = controls(); err != nil {
+				return cur, err
+			}
+		}
+		s.opMu.Lock()
+		defer s.opMu.Unlock()
+		if cur, err = s.checkStop(ctx); err != nil {
+			return cur, err
+		}
+		if err = s.store.setKill(ctx, k); err != nil {
+			return cur, err
+		}
+		return k, nil
+	}
+	work, localErr := s.stopLocal(ctx, k)
+	s.opMu.Unlock()
+	var controlErr error
+	if controls != nil {
+		controlErr = controls()
+	}
+	s.stopMu.Unlock()
+	var errs []error
+	for _, item := range work {
+		if err := s.cancelStopped(ctx, item); err != nil {
+			errs = append(errs, err)
+			if ctx.Err() != nil {
+				break
+			}
+		}
+	}
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	s.opMu.Lock()
+	state, err := s.checkStop(readCtx)
+	s.opMu.Unlock()
+	if state.Active {
+		s.notifyPaperStateChanged()
+		s.emitTradeAlert(ctx, tradeAlert{severity: "critical", tone: "error", category: "kill_switch", eventKey: "kill_switch", sound: "error", title: "Trading kill switch activated", body: fmt.Sprintf("Halted by %s: %s", k.UpdatedBy, k.Reason), dedupeKey: fmt.Sprintf("trade-kill:%d", k.UpdatedAt/60)})
+	}
+	return state, errors.Join(localErr, controlErr, errors.Join(errs...), err)
 }
 
 // SyncExternalKill halts all active trade plans when an external kill switch fires.
@@ -2299,10 +2704,12 @@ func (s *Service) UpdatePolicy(ctx context.Context, in RiskPolicy) (RiskPolicy, 
 	if err != nil {
 		return RiskPolicy{}, err
 	}
+	in.Simulation = cur.Simulation
 	in.DailyLossUSD = cur.DailyLossUSD
 	in.DailyNotionalUSD = cur.DailyNotionalUSD
 	in.DailyLossDay = cur.DailyLossDay
 	in.DailyPeakEquityUSD = cur.DailyPeakEquityUSD
+	in.DrawdownMembership = cur.DrawdownMembership
 	if strings.TrimSpace(in.DrawdownAction) == "" {
 		in.DrawdownAction = cur.DrawdownAction
 		if strings.TrimSpace(in.DrawdownAction) == "" {
@@ -2334,31 +2741,64 @@ func (s *Service) UpdatePolicy(ctx context.Context, in RiskPolicy) (RiskPolicy, 
 	return in, nil
 }
 
+// Core provides sorted canonical identities. A change in membership cannot
+// establish a gain or loss against the previous set of accounts.
+func drawdownMembership(rows []DrawdownVenueBreakdown) string {
+	if len(rows) == 0 {
+		return ""
+	}
+	h := sha256.New()
+	for _, r := range rows {
+		fmt.Fprintln(h, r.Identity)
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
 // EvaluateDrawdown updates the daily equity high-water mark, computes portfolio drawdown,
 // and trips the Portfolio Drawdown Circuit Breaker when enabled thresholds are breached.
 // Returns (status, newlyTripped, error).
 func (s *Service) EvaluateDrawdown(ctx context.Context, totalEquityUSD, unrealizedPnLUSD float64, venues []DrawdownVenueBreakdown) (PortfolioDrawdownStatus, bool, error) {
+	return s.drawdown(ctx, totalEquityUSD, unrealizedPnLUSD, venues, true)
+}
+
+// ReadDrawdown projects a snapshot without rolling persisted policy or invoking any breaker.
+func (s *Service) ReadDrawdown(ctx context.Context, total, unrealized float64, venues []DrawdownVenueBreakdown) (PortfolioDrawdownStatus, error) {
+	status, _, err := s.drawdown(ctx, total, unrealized, venues, false)
+	return status, err
+}
+
+func (s *Service) drawdown(ctx context.Context, totalEquityUSD, unrealizedPnLUSD float64, venues []DrawdownVenueBreakdown, apply bool) (PortfolioDrawdownStatus, bool, error) {
 	s.opMu.Lock()
-	pol, err := s.refreshPolicyDay(ctx)
+	var pol RiskPolicy
+	var err error
+	if apply {
+		pol, err = s.refreshPolicyDay(ctx)
+	} else {
+		pol, err = s.store.getPolicy(ctx)
+		rollPolicyDay(&pol, s.now().UTC().Format(time.DateOnly))
+	}
 	if err != nil {
 		s.opMu.Unlock()
 		return PortfolioDrawdownStatus{}, false, err
 	}
 
-	if math.IsNaN(totalEquityUSD) || math.IsInf(totalEquityUSD, 0) || totalEquityUSD < 0 {
-		totalEquityUSD = 0
+	if math.IsNaN(totalEquityUSD) || math.IsInf(totalEquityUSD, 0) || math.IsNaN(unrealizedPnLUSD) || math.IsInf(unrealizedPnLUSD, 0) {
+		s.opMu.Unlock()
+		return PortfolioDrawdownStatus{}, false, errors.New("invalid portfolio valuation")
 	}
-	if math.IsNaN(unrealizedPnLUSD) || math.IsInf(unrealizedPnLUSD, 0) {
-		unrealizedPnLUSD = 0
+	membership := drawdownMembership(venues)
+	if pol.DailyPeakEquityUSD > 0 && pol.DrawdownMembership != membership {
+		s.opMu.Unlock()
+		return PortfolioDrawdownStatus{}, false, errors.New("portfolio membership changed, review and reset the daily peak")
 	}
-
 	effectiveEquity := totalEquityUSD
-	if !pol.DrawdownIncludeUnrealized && unrealizedPnLUSD < 0 {
+	if !pol.DrawdownIncludeUnrealized {
 		effectiveEquity = totalEquityUSD - unrealizedPnLUSD
 	}
 
 	dirty := false
 	if effectiveEquity > pol.DailyPeakEquityUSD {
+		pol.DrawdownMembership = membership
 		pol.DailyPeakEquityUSD = roundUSD(effectiveEquity)
 		dirty = true
 	}
@@ -2376,7 +2816,7 @@ func (s *Service) EvaluateDrawdown(ctx context.Context, totalEquityUSD, unrealiz
 	}
 
 	newlyTripped := false
-	if pol.DrawdownBreakerEnabled && !pol.DrawdownTripped {
+	if apply && pol.DrawdownBreakerEnabled && !pol.DrawdownTripped {
 		var reason string
 		if pol.MaxDailyDrawdownPct > 0 && ddPct >= pol.MaxDailyDrawdownPct {
 			reason = fmt.Sprintf("Portfolio daily drawdown %.2f%% breached %.2f%% cap ($%.2f off $%.2f peak)", ddPct, pol.MaxDailyDrawdownPct, ddUSD, pol.DailyPeakEquityUSD)
@@ -2397,8 +2837,11 @@ func (s *Service) EvaluateDrawdown(ctx context.Context, totalEquityUSD, unrealiz
 		}
 	}
 
-	if dirty {
-		_ = s.store.savePolicy(ctx, pol)
+	if apply && dirty {
+		if err := s.store.savePolicy(ctx, pol); err != nil {
+			s.opMu.Unlock()
+			return PortfolioDrawdownStatus{}, false, err
+		}
 	}
 	nowSec := s.now().UTC().Unix()
 	status := PortfolioDrawdownStatus{
@@ -2440,7 +2883,7 @@ func (s *Service) EvaluateDrawdown(ctx context.Context, totalEquityUSD, unrealiz
 
 // ResetDrawdownBreaker clears a tripped Portfolio Drawdown Circuit Breaker and re-anchors
 // the daily peak watermark to currentEquityUSD.
-func (s *Service) ResetDrawdownBreaker(ctx context.Context, currentEquityUSD float64) (PortfolioDrawdownStatus, error) {
+func (s *Service) ResetDrawdownBreaker(ctx context.Context, currentEquityUSD float64, venues ...DrawdownVenueBreakdown) (PortfolioDrawdownStatus, error) {
 	s.opMu.Lock()
 	pol, err := s.refreshPolicyDay(ctx)
 	if err != nil {
@@ -2448,13 +2891,15 @@ func (s *Service) ResetDrawdownBreaker(ctx context.Context, currentEquityUSD flo
 		return PortfolioDrawdownStatus{}, err
 	}
 	if math.IsNaN(currentEquityUSD) || math.IsInf(currentEquityUSD, 0) || currentEquityUSD < 0 {
-		currentEquityUSD = 0
+		s.opMu.Unlock()
+		return PortfolioDrawdownStatus{}, errors.New("cannot reset breaker without non-negative equity")
 	}
 	pol.DrawdownTripped = false
 	pol.DrawdownTrippedAt = 0
 	pol.DrawdownTrippedReason = ""
 	pol.DrawdownSizingScale = 1.0
 	pol.DailyPeakEquityUSD = roundUSD(currentEquityUSD)
+	pol.DrawdownMembership = drawdownMembership(venues)
 	if err := s.store.savePolicy(ctx, pol); err != nil {
 		s.opMu.Unlock()
 		return PortfolioDrawdownStatus{}, err
@@ -2538,6 +2983,14 @@ func (s *Service) GetSnapshot(ctx context.Context) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
+	var stop *KillState
+	if halted {
+		state, e := s.stopState(ctx)
+		if e != nil {
+			return Snapshot{}, e
+		}
+		stop = &state
+	}
 	plans, err := s.store.listPlans(ctx, "", 100)
 	if err != nil {
 		return Snapshot{}, err
@@ -2581,6 +3034,7 @@ func (s *Service) GetSnapshot(ctx context.Context) (Snapshot, error) {
 	return Snapshot{
 		ExecutionProfile:  profile,
 		Simulated:         profile == "off",
+		Stop:              stop,
 		KillSwitchActive:  halted,
 		KillReason:        ks.Reason,
 		Policy:            pol,
@@ -2643,4 +3097,42 @@ func (s *Service) ActivePaperFeedTargets(ctx context.Context) [][2]string {
 		add(v, pl.Symbol)
 	}
 	return out
+}
+
+func applyAmendment(p *OrderPlan, ref VenueOrderRef, newID string, price, qty float64) {
+	switch {
+	case p.StopOrderID == ref.OrderID:
+		if price > 0 {
+			p.StopPrice = price
+		}
+	default:
+		child := false
+		for i := range p.TakeProfitLegs {
+			leg := &p.TakeProfitLegs[i]
+			if leg.VenueOrderID == ref.OrderID {
+				child = true
+				if price > 0 {
+					leg.Price = price
+				}
+				if qty > 0 && p.Quantity > 0 {
+					leg.SizePct = 100 * qty / p.Quantity
+				}
+			}
+		}
+		if !child {
+			if price > 0 {
+				p.EntryPrice = price
+			}
+			if qty > 0 {
+				if p.Strategy == StrategyIceberg {
+					p.ActiveClipQty = qty
+					p.PendingQty = qty
+				} else {
+					p.PendingQty = qty
+					p.Quantity = qty
+				}
+			}
+		}
+	}
+	p.replaceOrderID(ref.OrderID, newID)
 }

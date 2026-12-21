@@ -3,6 +3,7 @@ package wenmining
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/custody"
@@ -303,4 +304,69 @@ func TestLegacyWalletSettlement475(t *testing.T) {
 	if len(rows) != 1 || rows[0].ReturnedLamports != "46123844" || rows[0].SatAwarded != .285162945 || rows[0].ExactStakeSOL != .01 || rows[0].RangeStakeLamports[4] != "10000000" || rows[0].FallbackPaidLamports != "" {
 		t.Fatalf("wrong legacy totals %+v", rows)
 	}
+}
+
+// The keeper can learn a terminal result while the original commit call
+// is still waiting for the signer, including across a process restart.
+func TestCommitReceiptOrdering(t *testing.T) {
+	ctx := t.Context()
+	cfg := Config{DataDir: t.TempDir(), FixtureMode: true}
+	e, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if e != nil {
+			e.Close()
+		}
+	}()
+	legs := make([]pendingLegRecord, 5)
+	for i := range legs {
+		nonce := 64 + uint64(i)
+		salt, err := e.sealSalt("one", "devnet", 2339, nonce, strings.Repeat("ab", 32))
+		if err != nil {
+			t.Fatal(err)
+		}
+		legs[i] = pendingLegRecord{EntryIndex: uint32(i), Nonce: nonce, Selection: uint8(i), AmountSOL: 0.012, SaltSealed: salt}
+	}
+	ids, err := e.persistCommitBatch(ctx, "one", "devnet", 2339, 2, "wide", "rev", 60_000_000, legs, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, last := ids[0], ids[4]
+	if err := e.finalizeWriteAheadEntries(ctx, []string{first, "missing"}, "partial", custody.LedgerConfirmed); err == nil {
+		t.Fatal("partial batch accepted")
+	}
+	if err := e.finalizeWriteAheadEntries(ctx, []string{first}, "batch", custody.LedgerReserved); err != nil {
+		t.Fatal(err)
+	}
+	e.Close()
+	e, err = NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := custody.LedgerEntry{WalletID: "one", Cluster: "devnet", Operation: custody.MiningOpCommit, ReviewID: "rev", TxSignature: "batch", State: custody.LedgerConfirmed}
+	if err := e.applyMiningReceipts(ctx, "one", []custody.LedgerEntry{rec}); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		var count int
+		if err := e.db.QueryRow("SELECT count(*) FROM mining_entries WHERE status='confirmed' AND tx_signature='batch'").Scan(&count); err != nil || count != 5 {
+			t.Fatalf("got %d of 5 confirmed entries: %v", count, err)
+		}
+	}
+	check()
+	if err := e.finalizeWriteAheadEntries(ctx, []string{first, last}, "batch", custody.LedgerBroadcast); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	if err := e.finalizeWriteAheadEntries(ctx, []string{first, last}, "other", custody.LedgerFailed); err == nil {
+		t.Fatal("conflicting signature accepted")
+	}
+	check()
+	if err := e.finalizeWriteAheadEntries(ctx, []string{first, last}, "batch", custody.LedgerFailed); err == nil {
+		t.Fatal("conflicting terminal state accepted")
+	}
+	check()
 }

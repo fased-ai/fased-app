@@ -376,22 +376,28 @@ type LeaderboardMiner struct {
 
 // RoundMinerEntry captures one miner's settled performance inside a specific round.
 type RoundMinerEntry struct {
-	FallbackPaidLamports string     `json:"fallbackPaidLamports,omitempty"`
-	Address              string     `json:"address"`
-	ShortAddress         string     `json:"shortAddress"`
-	Entries              int        `json:"entries"`
-	ExactHits            int        `json:"exactHits"`
-	CommittedSOL         float64    `json:"committedSol"`
-	ReturnedSOL          float64    `json:"returnedSol"`
-	ExactStakeSOL        float64    `json:"exactStakeSol,omitempty"`
-	NetSOL               float64    `json:"netSol"`
-	ForfeitedSOL         float64    `json:"forfeitedSol,omitempty"`
-	ROIBps               int        `json:"roiBps"`
-	EarnedSAT            float64    `json:"earnedSat"`
-	EarnedBTC            float64    `json:"earnedBtc"`
-	FavoriteRange        *uint8     `json:"favoriteRange,omitempty"`
-	RangeCounts          [5]int     `json:"rangeCounts,omitempty"`
-	RangeStakeSOL        [5]float64 `json:"rangeStakeSol,omitempty"`
+	ReturnedLamports         string     `json:"returnedLamports,omitempty"`
+	StakeLamports            string     `json:"stakeLamports,omitempty"`
+	RangeStakeLamports       []string   `json:"rangeStakeLamports,omitempty"`
+	SatAtoms                 string     `json:"satAtoms,omitempty"`
+	BtcAtoms                 string     `json:"btcAtoms,omitempty"`
+	ReturnedIncludesFallback bool       `json:"returnedIncludesFallback,omitempty"`
+	FallbackPaidLamports     string     `json:"fallbackPaidLamports,omitempty"`
+	Address                  string     `json:"address"`
+	ShortAddress             string     `json:"shortAddress"`
+	Entries                  int        `json:"entries"`
+	ExactHits                int        `json:"exactHits"`
+	CommittedSOL             float64    `json:"committedSol"`
+	ReturnedSOL              float64    `json:"returnedSol"`
+	ExactStakeSOL            float64    `json:"exactStakeSol,omitempty"`
+	NetSOL                   float64    `json:"netSol"`
+	ForfeitedSOL             float64    `json:"forfeitedSol,omitempty"`
+	ROIBps                   int        `json:"roiBps"`
+	EarnedSAT                float64    `json:"earnedSat"`
+	EarnedBTC                float64    `json:"earnedBtc"`
+	FavoriteRange            *uint8     `json:"favoriteRange,omitempty"`
+	RangeCounts              [5]int     `json:"rangeCounts,omitempty"`
+	RangeStakeSOL            [5]float64 `json:"rangeStakeSol,omitempty"`
 }
 
 // LeaderboardRound captures one historical protocol round row.
@@ -531,19 +537,21 @@ type ClaimableRoundItem struct {
 
 // EntryHistoryItem records one commit/claim/stake action in local mining history.
 type EntryHistoryItem struct {
-	ID          string  `json:"id"`
-	WalletID    string  `json:"walletId"`
-	Cluster     string  `json:"cluster"`
-	RoundSlot   uint64  `json:"roundSlot"`
-	Kind        string  `json:"kind"` // commit | reveal | claim_sol | claim_sat | claim_btc | stake | unstake | claim_staking
-	Selection   *uint8  `json:"selection,omitempty"`
-	StrategyID  string  `json:"strategyId,omitempty"`
-	AmountSOL   float64 `json:"amountSol,omitempty"`
-	AmountSAT   float64 `json:"amountSat,omitempty"`
-	AmountBTC   float64 `json:"amountBtc,omitempty"`
-	TxSignature string  `json:"txSignature,omitempty"`
-	Status      string  `json:"status"`
-	CreatedAt   int64   `json:"createdAt"`
+	AutoClaim    bool    `json:"autoClaim,omitempty"`
+	MiningTaskID string  `json:"miningTaskId,omitempty"`
+	ID           string  `json:"id"`
+	WalletID     string  `json:"walletId"`
+	Cluster      string  `json:"cluster"`
+	RoundSlot    uint64  `json:"roundSlot"`
+	Kind         string  `json:"kind"` // commit | reveal | claim_sol | claim_sat | claim_btc | stake | unstake | claim_staking
+	Selection    *uint8  `json:"selection,omitempty"`
+	StrategyID   string  `json:"strategyId,omitempty"`
+	AmountSOL    float64 `json:"amountSol,omitempty"`
+	AmountSAT    float64 `json:"amountSat,omitempty"`
+	AmountBTC    float64 `json:"amountBtc,omitempty"`
+	TxSignature  string  `json:"txSignature,omitempty"`
+	Status       string  `json:"status"`
+	CreatedAt    int64   `json:"createdAt"`
 }
 
 // ReceiptTiming uses local clock readings after checking the public response
@@ -557,29 +565,33 @@ type ReceiptTiming struct {
 // ArchivedWalletRound mirrors one settled wallet round row returned by WEN's
 // wen-wallet-ledger/1 endpoint and durably cached in SQLite mining_wallet_ledger.
 type ArchivedWalletRound struct {
-	Timing               *ReceiptTiming `json:"receiptTiming,omitempty"`
-	CompletePrincipal    bool           `json:"completePrincipal"`
-	StakeLamports        string         `json:"stakeLamports,omitempty"`
-	ReturnedLamports     string         `json:"returnedLamports,omitempty"`
-	FallbackPaidLamports string         `json:"fallbackPaidLamports,omitempty"`
-	RangeStakeLamports   []string       `json:"rangeStakeLamports,omitempty"`
-	RoundSlot            uint64         `json:"roundSlot"`
-	Start                int64          `json:"start"`
-	Phase                string         `json:"phase,omitempty"`
-	WinningRange         *uint8         `json:"winningRange,omitempty"`
-	WinningLetter        string         `json:"winningLetter,omitempty"`
-	MoveBps              int            `json:"moveBps"`
-	RangeInnerBps        int            `json:"rangeInnerBps"`
-	RangeOuterBps        int            `json:"rangeOuterBps"`
-	StakeSOL             float64        `json:"stakeSol"`
-	ReturnedSOL          float64        `json:"returnedSol"`
-	ExactStakeSOL        float64        `json:"exactStakeSol,omitempty"`
-	SatAwarded           float64        `json:"satAwarded"`
-	BtcAwarded           float64        `json:"btcAwarded"`
-	Entries              int            `json:"entries"`
-	ExactHits            int            `json:"exactHits"`
-	FavoriteRange        *uint8         `json:"favoriteRange,omitempty"`
-	RangeStakeSOL        [5]float64     `json:"rangeStakeSol,omitempty"`
+	ReturnComplete           bool           `json:"returnComplete,omitempty"`
+	SatAtoms                 string         `json:"satAtoms,omitempty"`
+	BtcAtoms                 string         `json:"btcAtoms,omitempty"`
+	ReturnedIncludesFallback bool           `json:"returnedIncludesFallback,omitempty"`
+	Timing                   *ReceiptTiming `json:"receiptTiming,omitempty"`
+	CompletePrincipal        bool           `json:"completePrincipal"`
+	StakeLamports            string         `json:"stakeLamports,omitempty"`
+	ReturnedLamports         string         `json:"returnedLamports,omitempty"`
+	FallbackPaidLamports     string         `json:"fallbackPaidLamports,omitempty"`
+	RangeStakeLamports       []string       `json:"rangeStakeLamports,omitempty"`
+	RoundSlot                uint64         `json:"roundSlot"`
+	Start                    int64          `json:"start"`
+	Phase                    string         `json:"phase,omitempty"`
+	WinningRange             *uint8         `json:"winningRange,omitempty"`
+	WinningLetter            string         `json:"winningLetter,omitempty"`
+	MoveBps                  int            `json:"moveBps"`
+	RangeInnerBps            int            `json:"rangeInnerBps"`
+	RangeOuterBps            int            `json:"rangeOuterBps"`
+	StakeSOL                 float64        `json:"stakeSol"`
+	ReturnedSOL              float64        `json:"returnedSol"`
+	ExactStakeSOL            float64        `json:"exactStakeSol,omitempty"`
+	SatAwarded               float64        `json:"satAwarded"`
+	BtcAwarded               float64        `json:"btcAwarded"`
+	Entries                  int            `json:"entries"`
+	ExactHits                int            `json:"exactHits"`
+	FavoriteRange            *uint8         `json:"favoriteRange,omitempty"`
+	RangeStakeSOL            [5]float64     `json:"rangeStakeSol,omitempty"`
 }
 
 // JournalNoteRecord stores a user's persistent round note and setup tags in SQLite.
@@ -592,15 +604,17 @@ type JournalNoteRecord struct {
 
 // PortfolioResponse aggregates claimable assets, vesting, balances, history, sessions, and policy.
 type PortfolioResponse struct {
+	Executions           []ExecutionReceipt           `json:"executions,omitempty"`
 	Cluster              string                       `json:"cluster"`
 	WalletID             string                       `json:"walletId"`
 	WalletPublicKey      string                       `json:"walletPublicKey"`
 	SolBalanceSOL        float64                      `json:"solBalanceSol"`
 	SatBalance           float64                      `json:"satBalance"`
 	BtcBalance           float64                      `json:"btcBalance"`
-	SolBalanceLamports   uint64                       `json:"solBalanceLamports,string,omitempty"`
-	SatBalanceAtoms      uint64                       `json:"satBalanceAtoms,string,omitempty"`
-	BtcBalanceAtoms      uint64                       `json:"btcBalanceAtoms,string,omitempty"`
+	BalancesReady        bool                         `json:"balancesReady"`
+	SolBalanceLamports   uint64                       `json:"solBalanceLamports,string"`
+	SatBalanceAtoms      uint64                       `json:"satBalanceAtoms,string"`
+	BtcBalanceAtoms      uint64                       `json:"btcBalanceAtoms,string"`
 	ClaimableSOL         float64                      `json:"claimableSol"`
 	ClaimableSAT         float64                      `json:"claimableSat"`
 	VestedSAT            float64                      `json:"vestedSat"`
@@ -623,6 +637,7 @@ type PortfolioResponse struct {
 
 // StakingOverviewResponse aggregates protocol WEN mining staking + user StakePosition.
 type StakingOverviewResponse struct {
+	WalletID                 string  `json:"walletId,omitempty"`
 	Cluster                  string  `json:"cluster"`
 	StakingAddress           string  `json:"stakingAddress"`
 	PositionAddress          string  `json:"positionAddress,omitempty"`
@@ -902,6 +917,8 @@ type ManifestStatus struct {
 
 // SelfKeeperStatus reports live state for Fased's autonomous personal WEN mining Self-Keeper.
 type SelfKeeperStatus struct {
+	Traffic MiningTraffic `json:"traffic"`
+
 	Running                 bool   `json:"running"`
 	Cluster                 string `json:"cluster"`
 	WalletID                string `json:"walletId,omitempty"`

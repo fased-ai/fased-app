@@ -16,7 +16,6 @@ import {
   Layers,
   LayoutGrid,
   List,
-  Monitor,
   Newspaper,
   Radio,
   ShieldAlert,
@@ -59,7 +58,6 @@ const KNOWN_SOURCE_ABBREVS: ReadonlyArray<readonly [RegExp, string]> = [
   [/bank\s*of\s*japan|\bboj\b/i, "BOJ"],
   [/telegram|t\.me/i, "TG"],
   [/polymarket/i, "PM"],
-  [/kalshi/i, "KL"],
   [/al\s*jazeera/i, "AJ"],
   [/\bbbc\b/i, "BBC"],
   [/associated\s*press|\bap\s+news\b/i, "AP"],
@@ -71,7 +69,6 @@ const KNOWN_SOURCE_ABBREVS: ReadonlyArray<readonly [RegExp, string]> = [
   [/hyperliquid/i, "HL"],
   [/solana/i, "SOL"],
   [/bluesky|jetstream/i, "BSK"],
-  [/alpaca/i, "ALP"],
   [/finnhub/i, "FH"],
   [/cryptopanic/i, "CP"],
   [/benzinga/i, "BZ"],
@@ -149,7 +146,6 @@ const CATEGORY_LABELS: Record<string, string> = {
   crypto: "Crypto",
   macro: "Macro",
   policy: "Policy",
-  equities: "Equities",
   earnings: "Earnings",
   energy: "Energy",
   commodities: "Commodities",
@@ -186,8 +182,6 @@ export function NewsCategoryIcon({
   } else if (c === "macro" || c === "policy" || c === "rates") {
     tone = "is-cat-macro";
     icon = <Landmark size={size} aria-hidden="true" />;
-  } else if (c === "equities" || c === "earnings" || c === "stocks") {
-    tone = "is-cat-equities";
     icon = <TrendingUp size={size} aria-hidden="true" />;
   } else if (c === "energy" || c === "commodities") {
     tone = "is-cat-energy";
@@ -247,16 +241,12 @@ export function PaneKindIcon({
       return <Newspaper size={size} aria-hidden="true" />;
     case "story":
       return <BookOpen size={size} aria-hidden="true" />;
-    case "livetv":
-      return <Monitor size={size} aria-hidden="true" />;
     case "study":
       return <History size={size} aria-hidden="true" />;
     case "watchlist":
       return <Star size={size} aria-hidden="true" />;
     case "predictions":
       return <TrendingUp size={size} aria-hidden="true" />;
-    case "arbitrage":
-      return <ArrowLeftRight size={size} aria-hidden="true" />;
     case "calendar":
     case "seasonality":
       return <Calendar size={size} aria-hidden="true" />;

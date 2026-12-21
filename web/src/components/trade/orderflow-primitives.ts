@@ -8,13 +8,11 @@ import type {
   UTCTimestamp,
 } from "lightweight-charts";
 import {
-  formatMarketPrice,
   type Candle,
   type FootprintBar,
   type HeatmapLevel,
   type HeatmapSlice,
   type LiquidationEvent,
-  type OptionsGEXSnapshot,
   type OrderBookSnapshot,
   type OrderbookHeatmap,
   type TPOSessionProfile,
@@ -81,6 +79,19 @@ export function mergeBookSnapshotIntoHeatmap(
     snap.time > 1_000_000_000_000
       ? Math.floor(snap.time / 1000)
       : Math.floor(snap.time || Date.now() / 1000);
+  if (snap.source === "sequence-gap") {
+    return {
+      venue,
+      symbol,
+      from: sec,
+      to: sec,
+      stepSize: 0,
+      maxNotionalUsd: 0,
+      slices: [],
+      source: snap.source,
+      updatedAt: sec,
+    };
+  }
   const levels: HeatmapLevel[] = [];
   let maxNotional = prev?.maxNotionalUsd ?? 0;
   for (const b of snap.bids.slice(0, 16)) {
@@ -523,231 +534,6 @@ export class LiquidationOverlayPrimitive implements ISeriesPrimitive<Time> {
   }
 }
 
-/**
- * Renders Deribit Options Net GEX bars per strike alongside Call Wall, Put Wall,
- * Gamma Flip, and Max Pain price markers directly on the chart.
- */
-export class OptionsGexPrimitive implements ISeriesPrimitive<Time> {
-  private _attached: SeriesAttachedParameter<Time> | null = null;
-  private snapshot: OptionsGEXSnapshot | null = null;
-  private readonly view: IPrimitivePaneView;
-
-  constructor() {
-    const self = this;
-    const renderer: IPrimitivePaneRenderer = {
-      draw(target) {
-        const param = self._attached;
-        const snap = self.snapshot;
-        if (!param || !snap || !snap.supported) {
-          return;
-        }
-        const hasAnyLevel =
-          snap.callWall > 0 ||
-          snap.putWall > 0 ||
-          snap.gammaFlip > 0 ||
-          snap.maxPain > 0;
-        if (snap.strikes.length === 0 && !hasAnyLevel) {
-          return;
-        }
-
-        const colors = readPrimitiveTheme();
-        const layerStyle = getLayerStyle("optionsGex");
-        const opacity = layerStyle.opacity;
-        const customColor = layerStyle.color;
-        const series = param.series;
-
-        target.useMediaCoordinateSpace(({ context, mediaSize }) => {
-          const w = mediaSize.width;
-          const h = mediaSize.height;
-          if (w <= 90 || h <= 40) return;
-
-          let maxAbsGex = 1;
-          for (const st of snap.strikes) {
-            maxAbsGex = Math.max(maxAbsGex, Math.abs(st.netGexUsd));
-          }
-          const barMaxW = Math.min(88, w * 0.18);
-          const leftPad = 6;
-          const rightPad = 8;
-
-          context.save();
-
-          // Horizontal Net GEX bars anchored along the left edge.
-          for (const st of snap.strikes) {
-            const y = series.priceToCoordinate(st.strike);
-            if (y === null || y < -6 || y > h + 6) continue;
-            const bw = Math.max(
-              2,
-              (Math.abs(st.netGexUsd) / maxAbsGex) * barMaxW,
-            );
-            context.fillStyle =
-              customColor || (st.netGexUsd >= 0 ? colors.ok : colors.danger);
-            context.globalAlpha = 0.24 * opacity;
-            context.fillRect(leftPad, y - 3, bw, 6);
-          }
-
-          // Key structural options levels: Call Wall, Put Wall, Gamma Flip, Max Pain.
-          const levels: {
-            price: number;
-            label: string;
-            color: string;
-            dash: number[];
-          }[] = [];
-          if (snap.callWall > 0) {
-            levels.push({
-              price: snap.callWall,
-              label: `CALL WALL ${formatMarketPrice(snap.callWall)}`,
-              color: customColor || colors.ok,
-              dash: [5, 3],
-            });
-          }
-          if (snap.putWall > 0) {
-            levels.push({
-              price: snap.putWall,
-              label: `PUT WALL ${formatMarketPrice(snap.putWall)}`,
-              color: customColor || colors.danger,
-              dash: [5, 3],
-            });
-          }
-          if (snap.gammaFlip > 0) {
-            levels.push({
-              price: snap.gammaFlip,
-              label: `GAMMA FLIP ${formatMarketPrice(snap.gammaFlip)}`,
-              color: customColor || colors.accent,
-              dash: [3, 2],
-            });
-          }
-          if (snap.maxPain > 0) {
-            levels.push({
-              price: snap.maxPain,
-              label: `MAX PAIN ${formatMarketPrice(snap.maxPain)}`,
-              color: customColor || colors.warn,
-              dash: [2, 4],
-            });
-          }
-
-          context.font = "600 10px ui-monospace, SFMono-Regular, monospace";
-          const usedYs: number[] = [];
-          const offscreenTop: typeof levels = [];
-          const offscreenBottom: typeof levels = [];
-          for (const lv of levels) {
-            const y = series.priceToCoordinate(lv.price);
-            if (y === null) continue;
-            if (y < 8) {
-              offscreenTop.push(lv);
-              continue;
-            }
-            if (y > h - 8) {
-              offscreenBottom.push(lv);
-              continue;
-            }
-            context.strokeStyle = lv.color;
-            context.globalAlpha = 0.85 * opacity;
-            context.lineWidth = 1.2;
-            context.setLineDash(lv.dash);
-            context.beginPath();
-            context.moveTo(leftPad, y);
-            context.lineTo(w - rightPad, y);
-            context.stroke();
-            context.setLineDash([]);
-
-            if (!layerStyle.showLabels) continue;
-            let labelY = Math.max(14, Math.min(h - 6, y - 4));
-            for (const prevY of usedYs) {
-              if (Math.abs(labelY - prevY) < 14) {
-                labelY = Math.min(h - 6, prevY + 14);
-              }
-            }
-            usedYs.push(labelY);
-            const tw = context.measureText(lv.label).width;
-            const pillW = tw + 10;
-            const pillX = Math.max(leftPad + 4, w - rightPad - pillW);
-            context.fillStyle = colors.surface;
-            context.globalAlpha = Math.min(0.92, 0.84 * opacity + 0.08);
-            context.fillRect(pillX, labelY - 10, pillW, 13);
-            context.fillStyle = lv.color;
-            context.globalAlpha = Math.min(1, 0.96 * opacity + 0.04);
-            context.fillText(lv.label, pillX + 5, labelY);
-          }
-
-          // When zoomed into lower timeframes (e.g. 5m), show compact directional
-          // edge markers for options levels currently above/below the visible range.
-          if (layerStyle.showLabels) {
-            offscreenTop.sort((a, b) => b.price - a.price);
-            let topY = 16;
-            for (const lv of offscreenTop) {
-              if (topY > h * 0.35) break;
-              const text = `↑ ${lv.label}`;
-              const tw = context.measureText(text).width;
-              const pillW = tw + 10;
-              const pillX = Math.max(leftPad + 4, w - rightPad - pillW);
-              context.fillStyle = colors.surface;
-              context.globalAlpha = Math.min(0.86, 0.74 * opacity + 0.08);
-              context.fillRect(pillX, topY - 10, pillW, 13);
-              context.fillStyle = lv.color;
-              context.globalAlpha = Math.min(0.92, 0.82 * opacity + 0.06);
-              context.fillText(text, pillX + 5, topY);
-              topY += 15;
-            }
-            offscreenBottom.sort((a, b) => a.price - b.price);
-            let botY = h - 10;
-            for (const lv of offscreenBottom) {
-              if (botY < h * 0.65) break;
-              const text = `↓ ${lv.label}`;
-              const tw = context.measureText(text).width;
-              const pillW = tw + 10;
-              const pillX = Math.max(leftPad + 4, w - rightPad - pillW);
-              context.fillStyle = colors.surface;
-              context.globalAlpha = Math.min(0.86, 0.74 * opacity + 0.08);
-              context.fillRect(pillX, botY - 10, pillW, 13);
-              context.fillStyle = lv.color;
-              context.globalAlpha = Math.min(0.92, 0.82 * opacity + 0.06);
-              context.fillText(text, pillX + 5, botY);
-              botY -= 15;
-            }
-          }
-
-          context.restore();
-        });
-      },
-    };
-
-    this.view = {
-      zOrder(): PrimitivePaneViewZOrder {
-        return "top";
-      },
-      renderer() {
-        return renderer;
-      },
-    };
-  }
-
-  attached(param: SeriesAttachedParameter<Time>) {
-    this._attached = param;
-  }
-
-  detached() {
-    this._attached = null;
-  }
-
-  setSnapshot(snapshot: OptionsGEXSnapshot | null) {
-    this.snapshot = snapshot;
-    this._attached?.requestUpdate();
-  }
-
-  repaint() {
-    this._attached?.requestUpdate();
-  }
-
-  updateAllViews() {}
-
-  paneViews(): readonly IPrimitivePaneView[] {
-    return [this.view];
-  }
-}
-
-/**
- * Renders Visible-Range or Session Volume Profile (POC, 70% VAH/VAL, Buy/Sell split bars, HVN/LVN markers).
- */
 export class VolumeProfilePrimitive implements ISeriesPrimitive<Time> {
   private _attached: SeriesAttachedParameter<Time> | null = null;
   private profile: VolumeProfileResult | null = null;

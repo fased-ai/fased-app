@@ -86,6 +86,7 @@ func hostCommand(args []string, out, errOut io.Writer) error {
 	if *upgrade && (command != "install" || *vps) {
 		return errors.New("--upgrade is only supported for Local installation")
 	}
+	readyTimeout := coreReadyTimeout(runtime.GOOS, runtime.GOARCH, command)
 	budget := 30 * time.Second
 	if command == "install" {
 		budget = 15 * time.Minute
@@ -201,7 +202,7 @@ func hostCommand(args []string, out, errOut io.Writer) error {
 		}
 		url := ""
 		if *start {
-			url, err = waitForCore(ctx, *data)
+			url, err = waitForCore(ctx, *data, readyTimeout)
 			if err != nil {
 				return err
 			}
@@ -267,7 +268,7 @@ func hostCommand(args []string, out, errOut io.Writer) error {
 			if err = localinstall.Start(ctx, paths); err != nil {
 				return err
 			}
-			url, err := waitForCore(ctx, *data)
+			url, err := waitForCore(ctx, *data, readyTimeout)
 			if err != nil {
 				return err
 			}
@@ -287,7 +288,7 @@ func hostCommand(args []string, out, errOut io.Writer) error {
 			if err = localinstall.Start(ctx, paths); err != nil {
 				return err
 			}
-			url, err := waitForCore(ctx, *data)
+			url, err := waitForCore(ctx, *data, readyTimeout)
 			if err != nil {
 				return err
 			}
@@ -299,7 +300,7 @@ func hostCommand(args []string, out, errOut io.Writer) error {
 				return err
 			}
 			if state.Active {
-				state.URL, _ = waitForCore(ctx, *data)
+				state.URL, _ = waitForCore(ctx, *data, readyTimeout)
 			}
 			return json.NewEncoder(out).Encode(state)
 		default:
@@ -309,7 +310,7 @@ func hostCommand(args []string, out, errOut io.Writer) error {
 		if err = localinstall.Start(ctx, paths); err != nil {
 			return err
 		}
-		url, err := waitForCore(ctx, *data)
+		url, err := waitForCore(ctx, *data, readyTimeout)
 		if err != nil {
 			return err
 		}
@@ -415,14 +416,22 @@ func installationCommand(args ...string) string {
 	}
 	return command
 }
-func waitForCore(ctx context.Context, dir string) (string, error) {
-	wait := 8 * time.Second
-	switch runtime.GOOS {
-	case "darwin":
-		wait = 15 * time.Second
-	case "windows":
-		wait = 20 * time.Second
+func coreReadyTimeout(goos, arch, command string) time.Duration {
+	switch {
+	case goos == "linux" && arch == "arm64" && command == "install":
+		// A cold install can still be initializing after the normal service deadline.
+		// Return immediately on verified IPC readiness, even on the first start.
+		return time.Minute
+	case goos == "darwin":
+		return 15 * time.Second
+	case goos == "windows" || goos == "linux" && arch == "arm64":
+		return 20 * time.Second
+	default:
+		return 8 * time.Second
 	}
+}
+
+func waitForCore(ctx context.Context, dir string, wait time.Duration) (string, error) {
 	deadline, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	ticker := time.NewTicker(100 * time.Millisecond)

@@ -17,6 +17,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/onchain"
+	walletsvc "github.com/fased-ai/fased-app/internal/wallets"
 )
 
 type bridgeQuoteMockTransport struct {
@@ -85,7 +86,7 @@ func TestSprint1BBridgeQuoteVerificationAndMainnetCoreGuards(t *testing.T) {
 	quotedAddr := custody.Base58Encode(quotedPub)
 	destEVM := "0x2222222222222222222222222222222222222222"
 
-	if _, err := s.PrepareHyperliquidBridgeDeposit(ctx, HyperliquidBridgePrepareRequest{
+	if _, err := s.funds.PrepareHyperliquidBridgeDeposit(ctx, walletsvc.HyperliquidBridgePrepareRequest{
 		SourceWalletID:     devTrader.ID,
 		SourceAsset:        "USDC",
 		AmountHuman:        "25",
@@ -98,7 +99,7 @@ func TestSprint1BBridgeQuoteVerificationAndMainnetCoreGuards(t *testing.T) {
 	}
 
 	// Vault MUST ALWAYS be rejected for bridge deposits.
-	if _, err := s.PrepareHyperliquidBridgeDeposit(ctx, HyperliquidBridgePrepareRequest{
+	if _, err := s.funds.PrepareHyperliquidBridgeDeposit(ctx, walletsvc.HyperliquidBridgePrepareRequest{
 		SourceWalletID:     devVault.ID,
 		SourceAsset:        "SOL",
 		AmountHuman:        "0.1",
@@ -112,7 +113,7 @@ func TestSprint1BBridgeQuoteVerificationAndMainnetCoreGuards(t *testing.T) {
 
 	// Once QuoteHyperliquidBridge returns quotedAddr from Relay, PrepareHyperliquidBridgeDeposit accepts it!
 	s.marketDataTransport = bridgeQuoteMockTransport{depositAddr: quotedAddr}
-	qRes, err := s.QuoteHyperliquidBridge(ctx, HyperliquidBridgeQuoteRequest{
+	qRes, err := s.funds.QuoteHyperliquidBridge(ctx, walletsvc.HyperliquidBridgeQuoteRequest{
 		SourceWalletID:     devTrader.ID,
 		SourceAsset:        "USDC",
 		AmountHuman:        "25",
@@ -123,7 +124,7 @@ func TestSprint1BBridgeQuoteVerificationAndMainnetCoreGuards(t *testing.T) {
 	if err != nil || qRes.DepositAddress != quotedAddr {
 		t.Fatalf("QuoteHyperliquidBridge failed: res=%+v err=%v", qRes, err)
 	}
-	bRev, err := s.PrepareHyperliquidBridgeDeposit(ctx, HyperliquidBridgePrepareRequest{
+	bRev, err := s.funds.PrepareHyperliquidBridgeDeposit(ctx, walletsvc.HyperliquidBridgePrepareRequest{
 		SourceWalletID:     devTrader.ID,
 		SourceAsset:        "USDC",
 		AmountHuman:        "25",
@@ -137,7 +138,7 @@ func TestSprint1BBridgeQuoteVerificationAndMainnetCoreGuards(t *testing.T) {
 	}
 
 	// 2. P0 #8: ALL previously missing Core write paths MUST enforce checkMainnetCustodyAllowed on Mainnet!
-	if _, err := s.RunBatchDisperse(ctx, BatchDisperseRequest{
+	if _, err := s.funds.RunBatchDisperse(ctx, walletsvc.BatchDisperseRequest{
 		SourceWalletID:  mainTrader.ID,
 		TargetWalletIDs: []string{mainPeer.ID},
 		Mode:            "equal",
@@ -146,28 +147,20 @@ func TestSprint1BBridgeQuoteVerificationAndMainnetCoreGuards(t *testing.T) {
 	}); !errors.Is(err, custody.ErrPolicyDenied) {
 		t.Fatalf("expected RunBatchDisperse blocked on Mainnet without --allow-live-custody, got %v", err)
 	}
-	if _, err := s.RunBatchConsolidate(ctx, BatchConsolidateRequest{
+	if _, err := s.funds.RunBatchConsolidate(ctx, walletsvc.BatchConsolidateRequest{
 		SourceWalletIDs:  []string{mainTrader.ID},
 		DestinationVault: mainPeer.PublicKey,
 		DryRun:           false,
 	}); !errors.Is(err, custody.ErrPolicyDenied) {
 		t.Fatalf("expected RunBatchConsolidate blocked on Mainnet without --allow-live-custody, got %v", err)
 	}
-	if _, err := s.ScanReclaimRent(ctx, RentReclaimRequest{
+	if _, err := s.funds.ScanReclaimRent(ctx, walletsvc.RentReclaimRequest{
 		WalletIDs: []string{mainTrader.ID},
 		Execute:   true,
 	}); !errors.Is(err, custody.ErrPolicyDenied) {
 		t.Fatalf("expected ScanReclaimRent(Execute:true) blocked on Mainnet without --allow-live-custody, got %v", err)
 	}
-	if _, err := s.PrepareSolanaDeFiAction(ctx, SolanaDeFiActionPrepareRequest{
-		WalletID:    mainTrader.ID,
-		PoolID:      "meteora-sol-usdc-dlmm",
-		Action:      "deposit_lp",
-		AmountHuman: "0.1",
-	}); !errors.Is(err, custody.ErrPolicyDenied) {
-		t.Fatalf("expected PrepareSolanaDeFiAction blocked on Mainnet without --allow-live-custody, got %v", err)
-	}
-	if _, err := s.PrepareHyperliquidBridgeDeposit(ctx, HyperliquidBridgePrepareRequest{
+	if _, err := s.funds.PrepareHyperliquidBridgeDeposit(ctx, walletsvc.HyperliquidBridgePrepareRequest{
 		SourceWalletID:     mainTrader.ID,
 		SourceAsset:        "SOL",
 		AmountHuman:        "0.1",
@@ -178,7 +171,7 @@ func TestSprint1BBridgeQuoteVerificationAndMainnetCoreGuards(t *testing.T) {
 	}); !errors.Is(err, custody.ErrPolicyDenied) {
 		t.Fatalf("expected PrepareHyperliquidBridgeDeposit blocked on Mainnet without --allow-live-custody, got %v", err)
 	}
-	if _, err := s.createJupiterTriggerV1Order(ctx, mainTrader, onchain.SOL, onchain.USDC, 9, 6, "0.1", 200, 150, 0); !errors.Is(err, custody.ErrPolicyDenied) {
+	if _, err := createJupiterTriggerV1Order(t, s, ctx, mainTrader, onchain.SOL, onchain.USDC, 9, 6, "0.1", 200, 150, 0); !errors.Is(err, custody.ErrPolicyDenied) {
 		t.Fatalf("expected createJupiterTriggerV1Order blocked on Mainnet without --allow-live-custody, got %v", err)
 	}
 }
@@ -305,11 +298,11 @@ func TestSprint1BHTTPStepUpAuthCtxPropagationOverOwnerAuthenticatedSigner(t *tes
 		return getStepUpBound(action, walletID, "")
 	}
 
-	// 1. P0 #6: export-raw-key via HTTP step-up succeeds over owner.sock!
-	exportStepUp := getStepUp("export-raw-key", hot1.ID)
+	// 1. P0 #6: Owner authorization cannot restore the disabled raw export route.
+	exportStepUp := getStepUp("backup", hot1.ID)
 	expRec := doReq(http.MethodPost, "/api/v1/wallets/"+hot1.ID+"/export-key", `{"acknowledgeRisk":true}`, exportStepUp)
-	if expRec.Code != 200 || !strings.Contains(expRec.Body.String(), "base58PrivateKey") {
-		t.Fatalf("expected export-raw-key 200 with base58PrivateKey, got %d: %s", expRec.Code, expRec.Body.String())
+	if expRec.Code != 404 || strings.Contains(expRec.Body.String(), "base58PrivateKey") {
+		t.Fatalf("expected 404 without private material, got %d", expRec.Code)
 	}
 
 	// 2. P0 #4 + PR S1a: batch/disperse via HTTP step-up requires manifest-bound "execute-batch" digest!
@@ -335,7 +328,7 @@ func TestSprint1BHTTPStepUpAuthCtxPropagationOverOwnerAuthenticatedSigner(t *tes
 	if dispRec.Code != 200 {
 		t.Fatalf("batch/disperse failed (%d): %s", dispRec.Code, dispRec.Body.String())
 	}
-	var dispOut BatchDisperseResponse
+	var dispOut walletsvc.BatchDisperseResponse
 	_ = json.Unmarshal(dispRec.Body.Bytes(), &dispOut)
 	if dispOut.ExecutedCount != 2 {
 		t.Fatalf("expected batch/disperse ExecutedCount=2 under RequireOwnerAuth, got %+v", dispOut)
@@ -363,24 +356,19 @@ func TestSprint1BHTTPStepUpAuthCtxPropagationOverOwnerAuthenticatedSigner(t *tes
 	if consRec.Code != 200 {
 		t.Fatalf("batch/consolidate failed (%d): %s", consRec.Code, consRec.Body.String())
 	}
-	var consOut BatchConsolidateResponse
+	var consOut walletsvc.BatchConsolidateResponse
 	_ = json.Unmarshal(consRec.Body.Bytes(), &consOut)
 	if consOut.ExecutedCount != 2 {
 		t.Fatalf("expected batch/consolidate ExecutedCount=2 under RequireOwnerAuth, got %+v", consOut)
 	}
 
-	// 4. P0 #4: panic-evacuate via HTTP step-up ("panic-evacuate", "*") passes authCtx across hot1 + hot2!
-	panicStepUp := getStepUp("panic-evacuate", "*")
+	// Backup authorization cannot enable the retired evacuation action.
+	panicStepUp := getStepUp("backup", hot1.ID)
 	panicRec := doReq(http.MethodPost, "/api/v1/wallets/panic-evacuate", fmt.Sprintf(
 		`{"destinationVault":%q,"dryRun":false,"reason":"sprint1b-test"}`,
 		vault.Handle,
 	), panicStepUp)
-	if panicRec.Code != 200 {
-		t.Fatalf("panic-evacuate failed (%d): %s", panicRec.Code, panicRec.Body.String())
-	}
-	var panicOut PanicEvacuateResponse
-	_ = json.Unmarshal(panicRec.Body.Bytes(), &panicOut)
-	if panicOut.EvacuatedWallets != 2 || !panicOut.GlobalKillActive {
-		t.Fatalf("expected panic-evacuate EvacuatedWallets=2 + GlobalKillActive under RequireOwnerAuth, got %+v", panicOut)
+	if panicRec.Code != 404 {
+		t.Fatal("emergency evacuation reachable")
 	}
 }

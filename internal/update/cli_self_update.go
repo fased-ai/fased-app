@@ -317,7 +317,8 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 		removeTmp  bool
 		targetDir  string
 	)
-	if localArchive := strings.TrimSpace(opts.FromArchivePath); localArchive != "" {
+	localArchive := strings.TrimSpace(opts.FromArchivePath)
+	if localArchive != "" {
 		wantSHA := strings.ToLower(strings.TrimSpace(opts.FromArchiveSHA256))
 		if len(wantSHA) != 64 {
 			return CLISelfUpdateResult{}, errors.New("--from-archive requires a 64-hex --archive-sha256 checksum")
@@ -325,24 +326,10 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 		if _, err := hex.DecodeString(wantSHA); err != nil {
 			return CLISelfUpdateResult{}, errors.New("--archive-sha256 must be valid 64-hex SHA-256")
 		}
-		info, err := os.Stat(localArchive)
+		gotSHA, err := boundedFileHash(localArchive)
 		if err != nil {
-			return CLISelfUpdateResult{}, fmt.Errorf("read local archive: %w", err)
+			return res, fmt.Errorf("read local archive: %w", err)
 		}
-		if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > MaxArtifact {
-			return CLISelfUpdateResult{}, fmt.Errorf("local archive size %d out of bounds", info.Size())
-		}
-		f, err := os.Open(localArchive)
-		if err != nil {
-			return CLISelfUpdateResult{}, fmt.Errorf("open local archive: %w", err)
-		}
-		h := sha256.New()
-		_, copyErr := io.Copy(h, io.LimitReader(f, MaxArtifact+1))
-		_ = f.Close()
-		if copyErr != nil {
-			return CLISelfUpdateResult{}, fmt.Errorf("hash local archive: %w", copyErr)
-		}
-		gotSHA := hex.EncodeToString(h.Sum(nil))
 		if !strings.EqualFold(gotSHA, wantSHA) {
 			return CLISelfUpdateResult{}, errors.New("local CLI archive SHA-256 verification failed; aborting update")
 		}
@@ -356,15 +343,14 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 			AssetName:       assetName,
 			AssetSHA256:     gotSHA,
 		}
-		if opts.CheckOnly {
-			return res, nil
-		}
 		targetDir = strings.TrimSpace(opts.TargetDir)
 		if targetDir == "" {
 			return res, errors.New("target directory is required for CLI self-update")
 		}
-		if err := os.MkdirAll(targetDir, 0o755); err != nil {
-			return res, err
+		if !opts.CheckOnly {
+			if err := os.MkdirAll(targetDir, 0o755); err != nil {
+				return res, err
+			}
 		}
 	} else {
 		pubKey := opts.ManifestPubKey
@@ -513,13 +499,25 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 		cliBinaryName("fased-app", goos):    true,
 		cliBinaryName("fased-signer", goos): true,
 	}
+	stageDir := targetDir
+	if localArchive != "" {
+		// Check-only must not create or displace files in the installation.
+		if opts.CheckOnly {
+			stageDir = ""
+		}
+		stageDir, err = os.MkdirTemp(stageDir, ".fased-offline-*")
+		if err != nil {
+			return res, err
+		}
+		defer os.RemoveAll(stageDir)
+	}
 	var stagedNew map[string]string
 	var binaryDigests map[string]string
 	switch {
 	case strings.HasSuffix(strings.ToLower(assetName), ".zip"):
-		stagedNew, binaryDigests, err = streamExtractBinariesFromZip(archiveTmp, targetDir, wantBins)
+		stagedNew, binaryDigests, err = streamExtractBinariesFromZip(archiveTmp, stageDir, wantBins)
 	case strings.HasSuffix(strings.ToLower(assetName), ".tar.gz"), strings.HasSuffix(strings.ToLower(assetName), ".tgz"):
-		stagedNew, binaryDigests, err = streamExtractBinariesFromTarGz(archiveTmp, targetDir, wantBins)
+		stagedNew, binaryDigests, err = streamExtractBinariesFromTarGz(archiveTmp, stageDir, wantBins)
 	default:
 		return res, fmt.Errorf("unsupported CLI archive format %q", assetName)
 	}
@@ -543,10 +541,35 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 		}
 	}
 
-	if err := checkMiningUpdate(ctx, opts, res.SignatureOK || strings.TrimSpace(opts.FromArchivePath) != "", targetDir, goos, stagedNew); err != nil {
+	// Offline archives have no trusted version. Compare every shipped executable
+	// before stopping services or replacing the retained rollback generation.
+	if localArchive != "" {
+		res.UpdateAvailable = false
+		for name, want := range binaryDigests {
+			if got, err := boundedFileHash(filepath.Join(targetDir, name)); err != nil || got != want {
+				res.UpdateAvailable = true
+				break
+			}
+		}
+		if !res.UpdateAvailable {
+			res.LatestVersion = res.CurrentVersion
+		}
+		if opts.CheckOnly || !res.UpdateAvailable {
+			return res, nil
+		}
+	}
+
+	if err := checkMiningUpdate(ctx, opts, res.SignatureOK || localArchive != "", targetDir, goos, stagedNew); err != nil {
 		res.PreflightError = err.Error()
 		cleanupStaged()
 		return res, err
+	}
+	// CLI and in-app swaps share the same retained rollback generation.
+	if data := strings.TrimSpace(opts.DataDir); data != "" {
+		if _, err := os.Lstat(filepath.Join(data, "update-pending.json")); !errors.Is(err, os.ErrNotExist) {
+			cleanupStaged()
+			return res, errors.New("resolve the pending update before replacing binaries")
+		}
 	}
 	var wasRunning bool
 	if opts.BeforeSwap != nil {
@@ -582,13 +605,13 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 				rbErrs = append(rbErrs, fmt.Errorf("restore %s: %w", filepath.Base(entry.dst), err))
 			}
 		}
-		if opts.AfterRollback != nil {
+		if len(rbErrs) == 0 && opts.AfterRollback != nil {
 			if arErr := opts.AfterRollback(ctx, wasRunning); arErr != nil {
 				rbErrs = append(rbErrs, fmt.Errorf("after-rollback hook: %w", arErr))
 			}
 		}
 		res.Applied = false
-		res.RolledBack = true
+		res.RolledBack = len(rbErrs) == 0
 		res.RollbackReason = origErr.Error()
 		res.UpdatedBinaries = nil
 		if len(rbErrs) > 0 {
@@ -811,6 +834,30 @@ func rewriteAssetURLToBase(manifestURL, filename string) string {
 		return filename
 	}
 	return manifestURL[:idx+1] + filename
+}
+
+func boundedFileHash(path string) (string, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > MaxArtifact {
+		return "", errors.New("expected bounded regular file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(f, MaxArtifact+1))
+	if err != nil {
+		return "", err
+	}
+	if n != info.Size() {
+		return "", errors.New("file changed size during verification")
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func sha256HexEqual(raw []byte, expectedHex string) bool {

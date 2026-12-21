@@ -87,10 +87,6 @@ func ensureInstanceKDFColumns(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
-func validPassword(password string) bool {
-	return auth.ValidPassword(password)
-}
-
 func validLocalPassword(password string) bool {
 	return utf8.ValidString(password) && utf8.RuneCountInString(strings.TrimSpace(password)) >= 6 && len(password) <= 1024
 }
@@ -107,7 +103,7 @@ func (s *Store) compareAndSetUnclaimedCode(ctx context.Context, previous, next s
 func (s *Store) IssueClaimCode(ctx context.Context) (ClaimCode, error) {
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
-	code, err := randomToken()
+	code, err := auth.RandomToken()
 	if err != nil {
 		return ClaimCode{}, err
 	}
@@ -147,7 +143,7 @@ func (s *Store) IssueClaimCode(ctx context.Context) (ClaimCode, error) {
 	return result, nil
 }
 func (s *Store) Claim(ctx context.Context, code, password string) (string, error) {
-	if !validPassword(password) {
+	if !auth.ValidPassword(password) {
 		return "", errors.New("use a password of at least 8 characters and at most 1024 bytes")
 	}
 	s.authMu.Lock()
@@ -232,12 +228,6 @@ func (s *Store) VerifyOwnerPassword(ctx context.Context, password string) error 
 	return nil
 }
 
-// SetLocalOwnerPassword upgrades a passwordless Local instance to an Argon2id owner password,
-// disabling future passwordless local browser auto-entry and revoking prior sessions.
-func (s *Store) SetLocalOwnerPassword(ctx context.Context, password string) error {
-	return s.setLocalOwnerPasswordKeeping(ctx, password, "")
-}
-
 func (s *Store) setLocalOwnerPasswordKeeping(ctx context.Context, password, keepTokenHash string) error {
 	if !validLocalPassword(password) {
 		return errors.New("use a password of at least 6 characters and at most 1024 bytes")
@@ -286,7 +276,7 @@ func (s *Store) setLocalOwnerPasswordKeeping(ctx context.Context, password, keep
 // newPassword, and revokes all other active sessions except keepTokenHash.
 func (s *Store) ChangeOwnerPasswordKeeping(ctx context.Context, currentPassword, newPassword, keepTokenHash string, remote bool) (int64, error) {
 	if remote {
-		if !validPassword(newPassword) {
+		if !auth.ValidPassword(newPassword) {
 			return 0, errors.New("use a password of at least 8 characters and at most 1024 bytes")
 		}
 	} else if !validLocalPassword(newPassword) {
@@ -453,7 +443,7 @@ func (s *Store) invalidateAllCachedSessions(keepHash string) {
 }
 
 func (s *Store) NewSession(ctx context.Context) (string, error) {
-	token, err := randomToken()
+	token, err := auth.RandomToken()
 	if err != nil {
 		return "", err
 	}
@@ -483,7 +473,7 @@ func (s *Store) NewSession(ctx context.Context) (string, error) {
 	s.recordSessionActivity(ctx, th, nowUnix)
 	s.cacheSession(th, expiresAt, nowUnix, nowUnix)
 	s.recordTestCSRFSecret(token)
-	s.restoreOSProtectedConnections(ctx)
+	s.AI.RestoreOSProtectedConnections(ctx)
 	return token, nil
 }
 func (s *Store) SessionAutoLockMinutes(ctx context.Context) int {
@@ -664,7 +654,7 @@ func (s *Store) Session(ctx context.Context, token string) bool {
 	return true
 }
 func (s *Store) Logout(ctx context.Context, token string) error {
-	s.logoutAIConnections()
+	s.AI.LogoutAIConnections()
 	th := tokenHash(token)
 	_, err := s.db.ExecContext(ctx, "DELETE FROM sessions WHERE token_hash=?", th)
 	_, _ = s.db.ExecContext(ctx, "DELETE FROM session_activity WHERE token_hash=?", th)

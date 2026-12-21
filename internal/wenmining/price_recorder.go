@@ -3,6 +3,8 @@ package wenmining
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"log/slog"
 	"math"
 	"net/http"
 	"os"
@@ -92,45 +94,96 @@ CREATE INDEX IF NOT EXISTS idx_mining_price_bars_lookup
 		subs:         make(map[chan marketdata.USDQuoteTick]struct{}),
 		lastMaxBarTs: make(map[string]int64, 6),
 	}
-	rec.migrateLegacyBarsOnce(context.Background(), legacyDB)
+	if err := rec.migrateLegacyBarsOnce(context.Background(), legacyDB); err != nil {
+		// Price history must never prevent recovery of an outstanding reveal.
+		slog.Warn("Legacy price migration deferred; source retained", "error", err)
+	}
 	rec.pruneExpired(context.Background())
 	rec.refreshBarsCountLocked(context.Background())
 	return rec, nil
 }
 
-func (r *MiningPriceRecorder) migrateLegacyBarsOnce(ctx context.Context, legacyDB *sql.DB) {
+// The two databases commit separately. Copy first, then compare the committed
+// rows to the same source snapshot before retiring it. A crash can leave both
+// copies, so a retry must neither overwrite a conflict nor skip missing rows.
+func (r *MiningPriceRecorder) migrateLegacyBarsOnce(ctx context.Context, legacyDB *sql.DB) error {
 	if r == nil || r.db == nil || legacyDB == nil {
-		return
+		return nil
 	}
-	var tableName string
-	if legacyDB.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'mining_btc_bars'`).Scan(&tableName) != nil || tableName == "" {
-		return
+	src, err := legacyDB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
-	var count int64
-	if r.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM mining_price_bars`).Scan(&count) == nil && count == 0 {
-		if rows, err := legacyDB.QueryContext(ctx, `SELECT interval, ts_sec, open, high, low, close, volume, source, updated_at FROM mining_btc_bars`); err == nil {
-			if tx, txErr := r.db.BeginTx(ctx, nil); txErr == nil {
-				if stmt, sErr := tx.PrepareContext(ctx, `INSERT OR IGNORE INTO mining_price_bars (interval, ts_sec, open, high, low, close, volume, source, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`); sErr == nil {
-					for rows.Next() {
-						var iv, src string
-						var ts, upd int64
-						var o, h, l, c, v float64
-						if rows.Scan(&iv, &ts, &o, &h, &l, &c, &v, &src, &upd) == nil {
-							_, _ = stmt.ExecContext(ctx, iv, ts, o, h, l, c, v, src, upd)
-						}
-					}
-					_ = stmt.Close()
-					_ = tx.Commit()
-				} else {
-					_ = tx.Rollback()
-				}
-			}
-			_ = rows.Close()
+	defer src.Rollback()
+	var exists bool
+	if err = src.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='mining_btc_bars')`).Scan(&exists); err != nil || !exists {
+		return err
+	}
+	const cols = "interval,ts_sec,open,high,low,close,volume,source,updated_at"
+	visit := func(stmt *sql.Stmt, verify bool) error {
+		rows, err := src.QueryContext(ctx, `SELECT `+cols+` FROM mining_btc_bars`)
+		if err != nil {
+			return err
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var iv, source string
+			var ts, updated int64
+			var o, h, l, c, v float64
+			if err := rows.Scan(&iv, &ts, &o, &h, &l, &c, &v, &source, &updated); err != nil {
+				return err
+			}
+			args := []any{iv, ts, o, h, l, c, v, source, updated}
+			if verify {
+				var matches bool
+				if err := stmt.QueryRowContext(ctx, args...).Scan(&matches); err != nil {
+					return err
+				}
+				if !matches {
+					return errors.New("price history conflict")
+				}
+			} else if _, err := stmt.ExecContext(ctx, args...); err != nil {
+				return err
+			}
+		}
+		return rows.Err()
 	}
-	// Legacy mining_btc_bars has been migrated into mining/prices.sqlite; drop it from mining.sqlite.
-	_, _ = legacyDB.ExecContext(ctx, `DROP INDEX IF EXISTS idx_mining_btc_bars_lookup`)
-	_, _ = legacyDB.ExecContext(ctx, `DROP TABLE IF EXISTS mining_btc_bars`)
+	dst, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer dst.Rollback()
+	insert, err := dst.PrepareContext(ctx, `INSERT INTO mining_price_bars (`+cols+`) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(interval,ts_sec) DO NOTHING`)
+	if err != nil {
+		return err
+	}
+	if err = visit(insert, false); err != nil {
+		return err
+	}
+	if err = dst.Commit(); err != nil {
+		return err
+	}
+
+	// Hold off destination writers through the source commit, including in WAL mode.
+	check, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer check.Rollback()
+	if _, err = check.ExecContext(ctx, `UPDATE mining_price_bars SET close=close WHERE 0`); err != nil {
+		return err
+	}
+	match, err := check.PrepareContext(ctx, `SELECT EXISTS(SELECT 1 FROM mining_price_bars WHERE (`+cols+`)=(?,?,?,?,?,?,?,?,?))`)
+	if err != nil {
+		return err
+	}
+	if err = visit(match, true); err != nil {
+		return err
+	}
+	if _, err = src.ExecContext(ctx, `DROP TABLE mining_btc_bars`); err != nil {
+		return err
+	}
+	return src.Commit()
 }
 
 func (r *MiningPriceRecorder) pruneExpired(ctx context.Context) {
@@ -292,6 +345,15 @@ func (r *MiningPriceRecorder) broadcastTick(tick marketdata.USDQuoteTick) {
 		select {
 		case ch <- tick:
 		default:
+			latest := tick
+			select {
+			case <-ch:
+			default:
+			}
+			select {
+			case ch <- latest:
+			default:
+			}
 		}
 	}
 }

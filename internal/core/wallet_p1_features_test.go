@@ -13,6 +13,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/tradeexec"
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
@@ -38,7 +39,7 @@ func TestHyperliquidEIP712ApproveBuilderFeeLiveBalanceAndTradeAccounts(t *testin
 	}
 
 	// 1. Create a Hyperliquid API account via HTTP API.
-	createBody, _ := json.Marshal(CreateVenueAccountRequest{
+	createBody, _ := json.Marshal(tradeexec.CreateVenueAccountRequest{
 		Name:        "HL Main Perps",
 		AccountType: "hyperliquid_api",
 		Venue:       "hyperliquid",
@@ -63,7 +64,7 @@ func TestHyperliquidEIP712ApproveBuilderFeeLiveBalanceAndTradeAccounts(t *testin
 	_ = json.NewDecoder(resp.Body).Decode(&created)
 	_ = resp.Body.Close()
 
-	// 2. Verify the connected Hyperliquid account immediately surfaces in GET /api/v1/trade/accounts!
+	// 2. A newly added account has no execution grant.
 	accResp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/trade/accounts", ts.URL, token, csrf, "", "application/json")
 	if accResp.StatusCode != 200 {
 		t.Fatalf("GET /api/v1/trade/accounts status=%d", accResp.StatusCode)
@@ -80,8 +81,8 @@ func TestHyperliquidEIP712ApproveBuilderFeeLiveBalanceAndTradeAccounts(t *testin
 			break
 		}
 	}
-	if !foundInTrade {
-		t.Fatalf("expected connected Hyperliquid venue account in /api/v1/trade/accounts, got %+v", accList.Accounts)
+	if foundInTrade {
+		t.Fatalf("unapproved Hyperliquid account exposed in /api/v1/trade/accounts, got %+v", accList.Accounts)
 	}
 
 	// 3. Fetch live/fixture Hyperliquid balance for the venue account.
@@ -103,7 +104,7 @@ func TestHyperliquidEIP712ApproveBuilderFeeLiveBalanceAndTradeAccounts(t *testin
 	if prepResp.StatusCode != 200 {
 		t.Fatalf("prepare approve-builder-fee status=%d", prepResp.StatusCode)
 	}
-	var prepOut VenueBuilderFeeApproveResponse
+	var prepOut tradeexec.VenueBuilderFeeApproveResponse
 	_ = json.NewDecoder(prepResp.Body).Decode(&prepOut)
 	_ = prepResp.Body.Close()
 	if prepOut.Nonce == 0 || prepOut.BuilderAddress == "" || prepOut.TypedData == nil {
@@ -111,7 +112,7 @@ func TestHyperliquidEIP712ApproveBuilderFeeLiveBalanceAndTradeAccounts(t *testin
 	}
 
 	// Tampered signature must fail cryptographic verification.
-	badBody, _ := json.Marshal(VenueBuilderFeeApproveRequest{
+	badBody, _ := json.Marshal(tradeexec.VenueBuilderFeeApproveRequest{
 		Nonce:      prepOut.Nonce,
 		SignatureR: "0x" + strings.Repeat("11", 32),
 		SignatureS: "0x" + strings.Repeat("22", 32),
@@ -128,7 +129,7 @@ func TestHyperliquidEIP712ApproveBuilderFeeLiveBalanceAndTradeAccounts(t *testin
 	if err != nil || recovered != mainAddr {
 		t.Fatalf("SignHyperliquidApproveBuilderFeeWithKey failed: addr=%s want=%s err=%v", recovered, mainAddr, err)
 	}
-	goodBody, _ := json.Marshal(VenueBuilderFeeApproveRequest{
+	goodBody, _ := json.Marshal(tradeexec.VenueBuilderFeeApproveRequest{
 		Nonce:      prepOut.Nonce,
 		SignatureR: rHex,
 		SignatureS: sHex,
@@ -138,7 +139,7 @@ func TestHyperliquidEIP712ApproveBuilderFeeLiveBalanceAndTradeAccounts(t *testin
 	if goodResp.StatusCode != 200 {
 		t.Fatalf("expected verified EIP-712 signature to succeed, status=%d", goodResp.StatusCode)
 	}
-	var goodOut VenueBuilderFeeApproveResponse
+	var goodOut tradeexec.VenueBuilderFeeApproveResponse
 	_ = json.NewDecoder(goodResp.Body).Decode(&goodOut)
 	_ = goodResp.Body.Close()
 	if !goodOut.Approved || !goodOut.Submitted || !goodOut.Account.BuilderFeeApproved {
@@ -178,7 +179,7 @@ func TestTaxCSVAccuracyAndServiceQuotasRuntimeEnforcement(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rawStd, _, err := s.BuildTaxExportCSV(ctx, "standard")
+	rawStd, _, err := s.journalSources().BuildTaxExportCSV(ctx, "standard", "devnet")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +191,7 @@ func TestTaxCSVAccuracyAndServiceQuotasRuntimeEnforcement(t *testing.T) {
 		t.Fatalf("expected rent reclaim classified as receive in standard CSV:\n%s", stdStr)
 	}
 
-	rawKoinly, _, err := s.BuildTaxExportCSV(ctx, "koinly")
+	rawKoinly, _, err := s.journalSources().BuildTaxExportCSV(ctx, "koinly", "devnet")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,14 +241,14 @@ func TestTaxCSVNeverFabricatesHistoricalVolatileSpotUSD(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w, err := svc.CreateNativeWallet(t.Context(), "TaxSpot", custody.RoleTrading, custody.OfficialDevnetRPC)
+	_, err = svc.CreateNativeWallet(t.Context(), "TaxSpot", custody.RoleTrading, custody.OfficialDevnetRPC)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// In FixtureMode, FetchBalance returns solPriceUSD=150 while FetchWalletHistoryPage
 	// returns a historical 0.5 SOL incoming transfer (5FixtureReceiveTx...).
 	// SpotUSD for historical volatile SOL MUST stay blank ("") rather than multiplying by live $150!
-	rawCSV, _, err := s.BuildTaxExportCSV(t.Context(), "standard")
+	rawCSV, _, err := s.journalSources().BuildTaxExportCSV(t.Context(), "standard", "devnet")
 	if err != nil {
 		t.Fatalf("BuildTaxExportCSV: %v", err)
 	}
@@ -267,14 +268,4 @@ func TestTaxCSVNeverFabricatesHistoricalVolatileSpotUSD(t *testing.T) {
 		}
 	}
 
-	// Orca deposit_lp MUST fail closed cleanly instead of silently building a rehearsal placeholder.
-	_, err = s.PrepareSolanaDeFiAction(t.Context(), SolanaDeFiActionPrepareRequest{
-		WalletID:    w.ID,
-		PoolID:      "orca-sol-usdc-whirlpool",
-		Action:      "deposit_lp",
-		AmountHuman: "1",
-	})
-	if err == nil || !strings.Contains(err.Error(), "Orca Whirlpool deposit_lp is not yet supported") {
-		t.Fatalf("expected Orca deposit_lp rejection, got %v", err)
-	}
 }

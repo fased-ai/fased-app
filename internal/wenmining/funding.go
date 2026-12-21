@@ -54,11 +54,11 @@ func (q FundingQuote) check(amount uint64) error {
 }
 
 type fundingPlan struct {
-	slot, nonce          uint64
-	index                uint32
-	shard                uint8
-	legs, rounds         int
-	open, autoClaim, btc bool
+	slot, nonce                       uint64
+	index                             uint32
+	shard                             uint8
+	legs, rounds                      int
+	open, autoClaim, btc, boundedTask bool
 }
 type fundingAccount struct {
 	address, owner string
@@ -160,7 +160,11 @@ func (p fundingPlan) quote(ac []fundingAccount, data [][]byte, owners []string, 
 	// each time, with no rent refunds or winnings available to fund the schedule.
 	later := uint64(p.rounds - 1)
 	q.Rent += later * (onchain.WENMiningSpaceRoundShard + onchain.WENMiningSpacePage + onchain.WENMiningSpaceNonce + 3*128) * perByte
-	q.Fees = (ops + later*(2+perPage)) * custody.MiningFeeEstimateLamports
+	perTx := custody.MiningFeeEstimateLamports
+	if p.boundedTask {
+		perTx = custody.MiningTaskFeeReserveLamports
+	}
+	q.Fees = (ops + later*(2+perPage)) * perTx
 	return q, nil
 }
 
@@ -174,17 +178,29 @@ func (e *Engine) Funding(ctx context.Context, c, wid string, slot uint64, legs, 
 	return e.fundingQuote(ctx, c, wid, fundingPlan{slot: slot, legs: legs, rounds: rounds}, false)
 }
 
-func (e *Engine) checkCommitFunding(ctx context.Context, c, wid string, p fundingPlan, amount uint64) error {
+var ErrTaskCostLimit = errors.New("mining fee or rent allowance exceeded")
+
+func (e *Engine) checkCommitFunding(ctx context.Context, c, wid string, p fundingPlan, amount uint64, limits ...*TaskLimit) error {
+	var q FundingQuote
 	if e.fixture {
-		if e.fixtureFunding != nil {
-			return e.fixtureFunding(wid).check(amount)
+		if e.fixtureFunding == nil {
+			return nil
 		}
-		return nil
+		q = e.fixtureFunding(wid)
+	} else {
+		p.rounds = 1
+		p.boundedTask = len(limits) > 0 && limits[0] != nil && limits[0].FeeLimit != 0
+		var err error
+		q, err = e.fundingQuote(ctx, c, wid, p, true)
+		if err != nil {
+			return fmt.Errorf("%w: %w", errFunding, err)
+		}
 	}
-	p.rounds = 1
-	q, err := e.fundingQuote(ctx, c, wid, p, true)
-	if err != nil {
-		return fmt.Errorf("%w: %w", errFunding, err)
+	if len(limits) > 0 && limits[0] != nil {
+		l := limits[0]
+		if l.FeeLimit != 0 && q.Fees > l.FeeLimit || l.RentLimit != 0 && q.Rent > l.RentLimit {
+			return ErrTaskCostLimit
+		}
 	}
 	return q.check(amount)
 }

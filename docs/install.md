@@ -1,6 +1,8 @@
 # Installation & setup
 
-Download verified official binaries from [GitHub Releases](https://github.com/fased-ai/fased-app/releases/latest) with zero Go, Node, or Git dependencies.
+Use [GitHub Releases](https://github.com/fased-ai/fased-app/releases/latest) to check which builds are available. Prebuilt packages do not require Go, Node or Git. Use one release for the installer, package, manifest and checksums.
+
+Mainnet custody is off by default for native transfers. The app and signer each require explicit authorization. Check both service configurations after an upgrade. Pairing a signer or selecting a wallet does not grant permission to move funds. Paper works without a signer.
 
 ## Choose your install
 
@@ -15,9 +17,8 @@ Download verified official binaries from [GitHub Releases](https://github.com/fa
 ## 1. Desktop App
 
 1. Download your OS package from [GitHub Releases](https://github.com/fased-ai/fased-app/releases/latest).
-2. Early desktop packages are self-hosted builds:
-   - **macOS:** Drag to Applications, Control-click, and choose **Open** (or allow in **System Settings → Privacy & Security**).
-   - **Windows:** Click **More info → Run anyway** on the prompt.
+2. Match the exact filename, architecture and SHA-256 digest against the trusted release inventory and `SHA256SUMS.txt`. A checksum alone cannot identify the publisher. Check the macOS signature and notarization, Windows publisher signature or Linux build provenance as applicable. Stop if the identity is missing, the package is marked unsigned or the operating system warns that it cannot verify the publisher.
+   For RPMs, compare the full fingerprint of `fased-rpm-signing-key.asc` with one obtained from an independent trusted Fased channel before trusting the key. The certificate in the download alone cannot establish publisher identity. With the verified key trusted, run `rpmkeys --checksig --verbose ./PACKAGE.rpm` using your downloaded filename. Require a valid signature from that key and successful digest checks. Stop if the fingerprint is unavailable, the signature is missing or the key is unknown. Keep system verification enabled.
 3. Launch Fased to run locally, or click **Connect to Remote** to pair with a Linux VPS.
 
 ---
@@ -46,13 +47,21 @@ Optional flags (`-NoOpen`, `-Upgrade`):
 
 What happens automatically:
 
-- Installs Fased for your user (no `sudo` required) with automatic signed updates **ON**.
+- Installs Fased for your user (no `sudo` required) and records an update preference. Check **Settings → Updates** for the active updater and its status.
 - Starts the background service on `127.0.0.1:7331`.
 - Opens your browser to set an optional **Owner Password** (`6+` chars) and **Passkey**.
+
+### Linux Local signer recovery
+
+Core can remain available while the isolated signer is offline. If the login keyring was locked or unavailable at startup, unlock the original keyring in your desktop session. Confirm the collection is unlocked. If needed, save your work and sign back in to the same account.
+
+When the instance is idle, run `fased service restart` as the installing user. If systemd reports too many start attempts, wait for its retry interval before restarting again. Check the original instance and signer status before resuming wallet operations. If the signer remains unavailable, preserve the original keyring and Fased data directory. Do not reset the keyring or replace the sealed key as a recovery step.
 
 ---
 
 ## 3. Remote Linux VPS (24/7)
+
+**Already running hardened Linux 0.7.6?** [Stage the corrected updater first](updates.md#hardened-linux-upgrade-from-076). The old updater can report a rollback while the rejected signer is still running. Pause automatic updates until you verify both services.
 
 SSH into your server (`ssh root@<VPS_IP>` or a `sudo` user) and run:
 
@@ -77,7 +86,7 @@ Pass `--keep-public-ssh` (`... | sudo bash -s -- --server --keep-public-ssh`) on
 
 ## Security defaults
 
-- **Key isolation:** Wallet signing runs in an isolated process separate from the web UI and requires your owner authorization and spending caps.
+- **Key isolation** — The signer runs separately from the web UI. Mainnet signing requires explicit authorization. If protected key storage is unavailable, custody remains unavailable. You can still explore without funding a wallet.
 - **Private VPS access:** After setup, Fased serves only over private Tailscale HTTPS (`:443`), enables automatic OS security patches, disables public SSH passwords, and drops unsolicited public inbound ports (`sudo fased server firewall --reset` re-opens public access anytime).
 - **Local checklist:** Keep full-disk encryption and an OS lock screen enabled, set an **Owner Password**, enroll a **Passkey**, and save an offline wallet backup.
 
@@ -85,13 +94,18 @@ Pass `--keep-public-ssh` (`... | sudo bash -s -- --server --keep-public-ssh`) on
 
 ## Backup, restore & uninstall
 
+Keep the encrypted archive outside the application directory. Save the passphrase separately. Confirm the archive covers the intended data and signer before relying on it. Market recordings require `--include-marketdata`.
+
 ```bash
-# Create & restore a backup
-fased backup
-fased restore <archive>
+# Create an encrypted backup and check it with the same passphrase
+fased backup --full --out "$HOME/fased.fasedbackup"
+fased backup verify --from "$HOME/fased.fasedbackup"
+
+# Restore into an empty, private directory with the writer stopped
+fased restore --from "$HOME/fased.fasedbackup" --data-dir "$HOME/fased-restored"
 
 # Hardened Linux VPS backup
-sudo fased backup --data-dir /var/lib/fased-app
+sudo fased backup --data-dir /var/lib/fased-app --full --out /root/fased.fasedbackup
 
 # Uninstall (keeps wallets & data by default)
 fased uninstall

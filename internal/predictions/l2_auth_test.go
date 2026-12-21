@@ -128,11 +128,11 @@ func TestDeriveCancelAndSyncL2LiveHTTP(t *testing.T) {
 	}
 
 	// Missing L2 creds must fail closed on live SubmitSignedOrder.
-	if _, err := cli.SubmitSignedOrder(t.Context(), fixtureIntent(), "0xsig", "", nil, nil); err == nil {
+	if _, err := cli.SubmitSignedOrder(t.Context(), fixtureIntent(), "0xsig", "", nil); err == nil {
 		t.Fatal("expected fail-closed error when L2 creds missing on live submit")
 	}
 
-	ordID, err := cli.SubmitSignedOrder(t.Context(), fixtureIntent(), "0xsig", "", nil, &creds)
+	ordID, err := cli.SubmitSignedOrder(t.Context(), fixtureIntent(), "0xsig", "", &creds)
 	if err != nil || ordID != "clob_ord_99" || !sawSubmitL2 {
 		t.Fatalf("SubmitSignedOrder with L2 failed: ordID=%q sawSubmitL2=%v err=%v", ordID, sawSubmitL2, err)
 	}
@@ -158,6 +158,7 @@ func TestDeriveCancelAndSyncL2LiveHTTP(t *testing.T) {
 		ExecutionMode: "live",
 		Network:       "polygon",
 		Status:        "submitted_live",
+		WalletID:      "wallet",
 		VenueOrderID:  "clob_ord_99",
 		LimitPrice:    0.5,
 		NotionalUSD:   50,
@@ -180,5 +181,79 @@ func TestDeriveCancelAndSyncL2LiveHTTP(t *testing.T) {
 	byPrefixed, err := st.ListOrders(t.Context(), "poly-m1", 10)
 	if err != nil || len(byPrefixed) != 1 || byPrefixed[0].ID != saved.ID {
 		t.Fatalf("ListOrders(poly-m1) should match m1: %+v err=%v", byPrefixed, err)
+	}
+}
+
+func TestOrderBoundaryCancelReceipt(t *testing.T) {
+	creds := L2Credentials{APIKey: "key", Secret: base64.URLEncoding.EncodeToString([]byte("fixture-secret")), Passphrase: "pass", Address: fixtureIntent().Signer, ChainID: 137}
+	for _, body := range []string{`{}`, `{"not_canceled":{"ord":"already matched"}}`, `{"canceled":["other"]}`, `{"canceled":["ord"],"not_canceled":{"ord":"rejected"}}`, `{"canceled":["ord"]} junk`} {
+		t.Run(body, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, body) }))
+			defer ts.Close()
+			c := NewPolymarketClient(ClientConfig{CLOBBase: ts.URL, HTTPClient: ts.Client()})
+			if err := c.CancelOrder(t.Context(), creds, "ord"); err == nil {
+				t.Fatal("unconfirmed cancellation accepted")
+			}
+		})
+	}
+}
+
+func TestOrderBoundaryConcurrentFill(t *testing.T) {
+	st, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := t.Context()
+	rec, err := st.SaveOrder(ctx, OrderRecord{Status: "submitted_live", Network: "polygon", ExecutionMode: "live", VenueOrderID: "order", WalletID: "wallet", SignerAddress: fixtureIntent().Signer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli := NewPolymarketClient(ClientConfig{FixtureMode: true})
+	load := func(wallet string, chain uint64) (*L2Credentials, error) {
+		if chain != 137 || wallet != "wallet" {
+			t.Fatal("lost binding")
+		}
+		_, err := st.TransitionOrder(ctx, rec, "filled_live")
+		return nil, err
+	}
+	if _, err := st.CancelOrder(ctx, rec.ID, cli, load); err == nil {
+		t.Fatal("overwrote fill")
+	}
+	got, ok, err := st.GetOrder(ctx, rec.ID)
+	if err != nil || !ok || got.Status != "filled_live" {
+		t.Fatal(got.Status, err)
+	}
+}
+
+func TestOrderBoundaryCredentialMatch(t *testing.T) {
+	st, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := t.Context()
+	rec, err := st.SaveOrder(ctx, OrderRecord{Status: "submitted_live", Network: "polygon", ExecutionMode: "live", VenueOrderID: "order", WalletID: "wallet", SignerAddress: fixtureIntent().Signer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli := NewPolymarketClient(ClientConfig{FixtureMode: true})
+	for _, cred := range []L2Credentials{{ChainID: 137, Address: "other"}, {ChainID: 80002, Address: rec.SignerAddress}} {
+		if _, err := st.CancelOrder(ctx, rec.ID, cli, func(string, uint64) (*L2Credentials, error) { return &cred, nil }); err == nil {
+			t.Fatal("mismatched credentials")
+		}
+	}
+	calls := 0
+	for range 2 {
+		got, err := st.CancelOrder(ctx, rec.ID, cli, func(string, uint64) (*L2Credentials, error) {
+			calls++
+			return &L2Credentials{ChainID: 137, Address: rec.SignerAddress}, nil
+		})
+		if err != nil || got.Status != "cancelled" {
+			t.Fatal(got.Status, err)
+		}
+	}
+	if calls != 1 {
+		t.Fatal("duplicated cancellation")
 	}
 }

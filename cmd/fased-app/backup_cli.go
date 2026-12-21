@@ -521,7 +521,7 @@ func runFullEncryptedCLIBackup(opts fullCLIBackupOpts, out, errOut io.Writer) er
 	custodyPath := locateCustodySQLite(opts.absData, opts.explicitSignerDir, opts.srvCfg)
 	if opts.wantCustody && custodyPath != "" {
 		signerRoot := signerRootFromCustodyPath(custodyPath)
-		masterKey, _, mkErr := custody.LoadMasterKeyFromDir(ctx, signerRoot, custody.Config{AllowInsecureDevKEK: true})
+		masterKey, _, mkErr := custody.LoadMasterKeyFromDir(ctx, signerRoot, custody.Config{})
 		if mkErr != nil {
 			return fmt.Errorf("load signer master key from %s: %w", signerRoot, mkErr)
 		}
@@ -814,15 +814,6 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 			defer releaseSignerLock()
 		}
 
-		for _, dbName := range dbNames {
-			target, _, _, tErr := resolveRestoreTarget(dbName, signerRoot)
-			if tErr != nil {
-				return tErr
-			}
-			_ = os.Remove(target + "-wal")
-			_ = os.Remove(target + "-shm")
-		}
-
 		deksResealed := 0
 		if verified.Keybag != nil && len(verified.Keybag.AppDEKs) > 0 {
 			n, rErr := core.ResealPortableAppDEKs(ctx, absData, providersecrets.Native{}, verified.Keybag.AppDEKs, preserveUID, preserveGID)
@@ -833,9 +824,18 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 		}
 
 		if verified.Manifest.CustodyVaultIncluded && verified.Keybag != nil && len(verified.Keybag.SignerMasterKey) == 32 {
-			if _, rErr := custody.ResealMasterKey(ctx, signerRoot, custody.Config{AllowInsecureDevKEK: true}, verified.Keybag.SignerMasterKey); rErr != nil {
+			if _, rErr := custody.ResealMasterKey(ctx, signerRoot, custody.Config{}, verified.Keybag.SignerMasterKey); rErr != nil {
 				return fmt.Errorf("re-seal signer master key into %s: %w", signerRoot, rErr)
 			}
+		}
+
+		for _, dbName := range dbNames {
+			target, _, _, tErr := resolveRestoreTarget(dbName, signerRoot)
+			if tErr != nil {
+				return tErr
+			}
+			_ = os.Remove(target + "-wal")
+			_ = os.Remove(target + "-shm")
 		}
 
 		restored := make([]string, 0, len(verified.Manifest.Files))
@@ -881,8 +881,11 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 	defer gz.Close()
 	tr := tar.NewReader(gz)
 
+	// Schema 1 backups may include this retired store. Verify it in staging
+	// only, preserving the original archive and any existing target files.
+	const retiredDecisionStore = "integrations/decision.sqlite"
 	isAllowedArchiveEntry := func(rel string) bool {
-		return rel == "backup-manifest.json" || core.IsAllowedBackupStatePath(rel)
+		return rel == "backup-manifest.json" || rel == retiredDecisionStore || core.IsAllowedBackupStatePath(rel)
 	}
 	isSQLiteArchiveEntry := func(rel string) bool {
 		return rel == "core.sqlite" || rel == "agents.sqlite" || rel == custodyBackupArchiveEntry || core.IsAllowedOptionalStateSQLitePath(rel)
@@ -938,6 +941,12 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 	if err := json.Unmarshal(manifestRaw, &manifest); err != nil || manifest.Schema != 1 || manifest.Files["core.sqlite"] == "" {
 		return errors.New("invalid backup-manifest.json")
 	}
+	_, hasRetiredStore := extracted[retiredDecisionStore]
+	if hasRetiredStore {
+		if _, listed := manifest.Files[retiredDecisionStore]; !listed {
+			return fmt.Errorf("%s missing from backup manifest", retiredDecisionStore)
+		}
+	}
 	var dbNames []string
 	hasCustody := false
 	for name, wantSum := range manifest.Files {
@@ -948,7 +957,7 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 		if !ok || gotSum != wantSum {
 			return fmt.Errorf("checksum mismatch for %s in backup archive", name)
 		}
-		if isSQLiteArchiveEntry(name) {
+		if name == retiredDecisionStore || isSQLiteArchiveEntry(name) {
 			dbNames = append(dbNames, name)
 		}
 		if name == custodyBackupArchiveEntry {
@@ -975,6 +984,9 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 	}
 
 	for _, dbName := range dbNames {
+		if dbName == retiredDecisionStore {
+			continue
+		}
 		target, _, _, tErr := resolveRestoreTarget(dbName, signerRoot)
 		if tErr != nil {
 			return tErr
@@ -985,6 +997,9 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 
 	restored := make([]string, 0, len(manifest.Files))
 	for name := range manifest.Files {
+		if name == retiredDecisionStore {
+			continue
+		}
 		src := filepath.Join(stageDir, filepath.FromSlash(name))
 		dst, uid, gid, tErr := resolveRestoreTarget(name, signerRoot)
 		if tErr != nil {
@@ -1002,9 +1017,15 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 		"files":    restored,
 		"version":  manifest.Version,
 	}
+	if hasRetiredStore {
+		res["skippedFiles"] = []string{retiredDecisionStore}
+	}
 	if *jsonOut {
 		return json.NewEncoder(out).Encode(res)
 	}
 	fmt.Fprintf(out, "Restored %d file(s) into %s\n", len(restored), absData)
+	if hasRetiredStore {
+		fmt.Fprintf(out, "Skipped retired database %s (verified and retained in the original archive)\n", retiredDecisionStore)
+	}
 	return nil
 }

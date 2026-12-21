@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
 )
 
@@ -25,7 +26,7 @@ func TestInstalledProviderFixtureNativeFailClosed(t *testing.T) {
 	if _, ok := s.Store.taskSecrets.(providersecrets.Native); !ok || !s.agentFixture || !s.Store.providerOnlyFixture {
 		t.Fatal("installed fixture replaced the Native source or selected a general fixture")
 	}
-	if s.Store.provider.apiCredentials || s.Store.probeTaskSecrets(t.Context()) {
+	if s.Store.AI.State.ApiCredentials || s.Store.AI.ProbeTaskSecrets(t.Context()) {
 		t.Fatal("provider fixture widened permission or fell back to a test key")
 	}
 	connection := saveTestConnection(t, s.Store)
@@ -72,20 +73,20 @@ func installedProviderCredentialJourney(t *testing.T, start func(string) (*Serve
 	}
 	s := restart()
 	connection := saveTestConnection(t, s.Store)
-	res, err := runV2TestTurn(t, s.Store, connection.Ref, admittedOpenAIModel, "Installed provider turn", fixtureAITransport{})
+	res, err := runV2TestTurn(t, s.Store, connection.Ref, providers.AdmittedOpenAIModel, "Installed provider turn", providers.FixtureAITransport{})
 	if err != nil || res.LastMessage == nil {
 		t.Fatalf("installed provider V2 turn failed: %v", err)
 	}
-	s.Store.logoutAIConnections()
+	s.Store.AI.LogoutAIConnections()
 	s = restart()
-	view, err := s.Store.AIConnection(connection.Ref)
-	if err != nil || !view.Locked || s.Store.aiConnectionValid(connection.Ref) {
+	view, err := s.Store.AI.AIConnection(connection.Ref)
+	if err != nil || !view.Locked || s.Store.AI.AiConnectionValid(connection.Ref) {
 		t.Fatal("restart unlocked credential after logout", err)
 	}
-	if _, err = s.Store.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "unlock", Ref: connection.Ref, Passphrase: testVaultPassword}); err != nil {
+	if _, err = s.Store.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "unlock", Ref: connection.Ref, Passphrase: testVaultPassword}); err != nil {
 		t.Fatal(err)
 	}
-	if s.Store.provider.apiCredentials {
+	if s.Store.AI.State.ApiCredentials {
 		t.Fatal("installed provider fixture enabled non-test API credentials")
 	}
 	_ = time.Second

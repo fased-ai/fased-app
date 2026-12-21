@@ -834,6 +834,10 @@ func (s *Service) GetGlobalFreeze(ctx context.Context) (GlobalFreezeState, error
 	return st, nil
 }
 
+// TradeStopActor identifies the signer latch managed by the trade stop.
+// Authorization to clear it still comes from the normal owner proof.
+const TradeStopActor = "trade-stop"
+
 // SetGlobalFreeze latches or clears the signer-authoritative global emergency freeze.
 func (s *Service) SetGlobalFreeze(ctx context.Context, active bool, reason, actor string) (GlobalFreezeState, error) {
 	s.mu.Lock()
@@ -847,6 +851,20 @@ func (s *Service) SetGlobalFreeze(ctx context.Context, active bool, reason, acto
 		cleanReason = "Global emergency freeze"
 	}
 	cleanActor := firstStr(actor, "owner")
+	// Recheck ownership under the signer lock. An independent freeze may
+	// have arrived between Core reading the state and this mutation.
+	if cleanActor == TradeStopActor {
+		var current GlobalFreezeState
+		if err := s.db.QueryRowContext(ctx, "SELECT global_freeze,global_freeze_reason,global_freeze_by,global_freeze_at FROM signer_meta WHERE id=1").Scan(&current.Active, &current.Reason, &current.UpdatedBy, &current.UpdatedAt); err != nil {
+			return GlobalFreezeState{}, err
+		}
+		if current.Active && current.UpdatedBy != TradeStopActor {
+			if active {
+				return current, nil
+			}
+			return current, errors.New("independent signer freeze")
+		}
+	}
 	flag := 0
 	if active {
 		flag = 1

@@ -108,21 +108,10 @@ export const STRATEGY_WORKFLOW_TEMPLATES: readonly StrategyWorkflowTemplate[] =
       execMode: "hybrid",
     },
     {
-      id: "wf-news-sec-8k-pead-drift",
-      name: "SEC 8-K / Earnings PEAD Drift",
-      description:
-        "Catches SEC EDGAR 8-K & earnings catalysts, confirms orderflow agreement, and tracks post-announcement drift with +15m/+4h/+24h evaluation.",
-      category: "news",
-      eventFilter: "news.fast",
-      scheduleKind: "event",
-      intervalSec: 60,
-      execMode: "hybrid",
-    },
-    {
       id: "wf-news-cex-listing-orderflow",
-      name: "CEX Listing Momentum + Orderflow",
+      name: "Listing Momentum + Orderflow",
       description:
-        "Guards against priced-in listing spikes, requires live CVD orderflow alignment, and routes fast momentum entries under per-story risk caps.",
+        "Guards against priced-in listing spikes, requires live CVD orderflow alignment, and limits entries to approved wallet routes under per-story risk caps.",
       category: "news",
       eventFilter: "news.fast",
       scheduleKind: "event",
@@ -797,102 +786,6 @@ export function buildStrategyWorkflowGraph(
         ],
       };
 
-    case "wf-news-sec-8k-pead-drift":
-      return {
-        version: 1,
-        viewport: { x: 0, y: 0, zoom: 1 },
-        nodes: [
-          {
-            id: "trig",
-            kind: "trigger",
-            subtype: "news_event",
-            label: "SEC 8-K / Earnings",
-            x: 40,
-            y: 90,
-            config: { catalyst: "sec_8k", minImportance: 70 },
-          },
-          {
-            id: "gate",
-            kind: "condition",
-            subtype: "news_gate",
-            label: "Filing Verification",
-            x: 260,
-            y: 90,
-            config: { minCredibility: 80, maxAgeSec: 300 },
-          },
-          {
-            id: "flow",
-            kind: "condition",
-            subtype: "orderflow_confirm",
-            label: "Orderflow Confirm",
-            x: 480,
-            y: 90,
-            config: { symbol: cleanSym, requireCvdAlignment: true },
-          },
-          {
-            id: "thesis",
-            kind: "ai_governor",
-            subtype: "news_thesis",
-            label: "PEAD Drift Thesis",
-            x: 700,
-            y: 90,
-            config: {
-              persona: "news_sentinel",
-              failClosed: true,
-              prompt: `Assess post-filing earnings surprise and drift horizon for ${cleanSym}.`,
-            },
-          },
-          {
-            id: "act",
-            kind: "action",
-            subtype: "trade_order",
-            label: `Route ${cleanSym} Order`,
-            x: 920,
-            y: 90,
-            config: {
-              venue: cleanVenue,
-              symbol: cleanSym,
-              orderType: "limit",
-              notionalUsd: 250,
-            },
-          },
-          {
-            id: "eval",
-            kind: "reflect",
-            subtype: "news_outcome_eval",
-            label: "PEAD Outcome Study",
-            x: 1140,
-            y: 90,
-            config: { horizons: ["15m", "4h", "24h"] },
-          },
-        ],
-        edges: [
-          { id: "e1", source: "trig", target: "gate", condition: "always" },
-          {
-            id: "e2",
-            source: "gate",
-            target: "flow",
-            condition: "on_signal",
-            sourcePort: "true",
-          },
-          {
-            id: "e3",
-            source: "flow",
-            target: "thesis",
-            condition: "on_signal",
-            sourcePort: "true",
-          },
-          {
-            id: "e4",
-            source: "thesis",
-            target: "act",
-            condition: "on_signal",
-            sourcePort: "true",
-          },
-          { id: "e5", source: "act", target: "eval", condition: "on_success" },
-        ],
-      };
-
     case "wf-news-cex-listing-orderflow":
       return {
         version: 1,
@@ -1049,6 +942,8 @@ export function buildStrategyWorkflowGraph(
         ],
       };
 
+    case "wf-news-sec-8k-pead-drift":
+      throw new Error("This news strategy is unavailable");
     default:
       return {
         version: 1,

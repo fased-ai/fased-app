@@ -48,6 +48,7 @@ func TestSchemaDriftPersistsAcrossRepeatedSyncUntilApprovedAndBlocksUnlisted(t *
 
 	if _, err := svc.SaveServer(t.Context(), ServerInput{
 		ID:             "drift-srv",
+		AllowedTools:   []string{"quote_lookup"},
 		Name:           "Drift Server",
 		Endpoint:       srv.URL,
 		AllowLocalhost: true,

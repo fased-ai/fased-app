@@ -7,7 +7,10 @@ if (versions.length > 1 || args.some((a) => !a.startsWith("--version="))) {
   throw Error("Invalid core build option");
 }
 const version = versions[0]?.slice("--version=".length);
-if (version && !/^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$/.test(version)) {
+if (
+  version !== undefined &&
+  !/^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$/.test(version)
+) {
   throw Error("Invalid release version");
 }
 const manifestPubKeyHex = (process.env.FASED_MANIFEST_PUBKEY_HEX || "").trim();
@@ -59,23 +62,10 @@ function resolveReleaseFeeLdflags(env) {
     "Lighter maker fee ticks (0..1000)",
   );
   add(
-    "FASED_NEAR_INTENTS_FEE_RECIPIENT",
-    "FasedNearIntentsFeeRecipient",
-    /^(?:0x[0-9a-fA-F]{40}|[a-z0-9][a-z0-9._-]{1,63})$/,
-    "0x EVM address or NEAR account ID",
-    (v) => v.toLowerCase(),
-  );
-  add(
     "FASED_POLYMARKET_BUILDER_CODE",
     "FasedPolymarketBuilderCode",
     /^[0-9a-zA-Z_-]{1,80}$/,
     "Polymarket builder code",
-  );
-  add(
-    "FASED_CLOUD_PROXY_URL",
-    "FasedCloudProxyURL",
-    /^https:\/\/[a-zA-Z0-9.-]+(?::[0-9]{1,5})?(?:\/[a-zA-Z0-9._~/-]*)?$/,
-    "HTTPS cloud proxy URL",
   );
   return out;
 }

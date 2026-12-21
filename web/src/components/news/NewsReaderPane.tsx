@@ -26,7 +26,6 @@ import {
   type IntelEvent,
   type MatchedPredictionMarket,
   type NewsAnalysis,
-  type PredictionArbitrage,
   type PredictionList,
   type PredictionMarket,
   type TapeTickerPulse,
@@ -74,7 +73,6 @@ export interface NewsReaderPaneProps {
   onAnalyzeEvent: (ev: IntelEvent) => void;
   onTranslateEvent?: (ev: IntelEvent) => void;
   onCreateAlertFromEvent: (ev: IntelEvent) => void;
-  onCreateTaskFromArbitrage: (arb: PredictionArbitrage) => void;
   onTradeMarket?: (
     market: PredictionMarket,
     initialOutcome?: "YES" | "NO",
@@ -105,7 +103,6 @@ export function NewsReaderPane({
   onAnalyzeEvent,
   onTranslateEvent,
   onCreateAlertFromEvent,
-  onCreateTaskFromArbitrage: _onCreateTaskFromArbitrage,
   onTradeMarket,
 }: NewsReaderPaneProps) {
   const [readerView, setReaderView] = useState<"summary" | "graph">("summary");

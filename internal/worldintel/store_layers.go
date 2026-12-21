@@ -118,22 +118,6 @@ CREATE TABLE IF NOT EXISTS news_source_stats (
 	updated_at INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS x_post_budget (
-	period_key TEXT PRIMARY KEY,
-	period_type TEXT NOT NULL,
-	reserved_posts INTEGER NOT NULL,
-	settled_posts INTEGER NOT NULL,
-	cost_micro_usd INTEGER NOT NULL,
-	updated_at INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS x_tombstones (
-	post_id TEXT PRIMARY KEY,
-	deleted_at_ms INTEGER NOT NULL,
-	expires_at_ms INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_x_tombstones_exp ON x_tombstones(expires_at_ms);
-
 CREATE TABLE IF NOT EXISTS news_engine_settings (
 	key TEXT PRIMARY KEY,
 	value_json TEXT NOT NULL,
@@ -705,26 +689,6 @@ ON CONFLICT(source_id) DO UPDATE SET
 		}
 	}
 	return nil
-}
-
-func (s *store) recordSourceStats(ctx context.Context, deltas []sourceStatDelta, nowSec int64) error {
-	if len(deltas) == 0 {
-		return nil
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.closed || s.db == nil {
-		return errors.New("worldintel store closed")
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err := recordSourceStatsTx(ctx, tx, deltas, nowSec); err != nil {
-		return err
-	}
-	return tx.Commit()
 }
 
 func (s *store) listSourceScorecards(ctx context.Context) ([]SourceScorecard, error) {

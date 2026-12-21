@@ -308,7 +308,7 @@ func TestPR5H1LighterRESTOrderbookTradesAndSymbolAliases(t *testing.T) {
 			{"price":"3782.00","remaining_base_amount":"0.8"}
 		]
 	}`)
-	book, err := ParseLighterOrderBook(bookRaw, "GOLD", 10, 1770007200000)
+	book, err := ParseLighterOrderBookForVenue(bookRaw, VenueLighter, "GOLD", 10, 1770007200000)
 	if err != nil {
 		t.Fatalf("ParseLighterOrderBook: %v", err)
 	}

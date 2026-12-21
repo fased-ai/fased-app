@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildCanonicalCsvTemplate,
+  uploadCandlesChunked,
   parseHistoricalUploadText,
 } from "./historical-upload";
 
@@ -40,4 +41,86 @@ describe("historical-upload parser", () => {
     const reparsed = parseHistoricalUploadText(tpl);
     expect(reparsed.candles).toHaveLength(2);
   });
+});
+
+it("retains publication time and verifies every receipt before advancing", async () => {
+  const parsed = parseHistoricalUploadText(
+    '[{"time":1800000000,"availableAt":1800000090,"open":10,"high":10,"low":10,"close":10,"volume":2}]',
+  );
+  expect(parsed.candles[0].availableAt).toBe(1800000090);
+});
+it("stops on incorrect chunk receipts and counts confirmed rows across chunks", async () => {
+  const candles = Array.from({ length: 110 }, (_, i) => ({
+    time: 1800000000 + i * 60,
+    open: 10,
+    high: 10,
+    low: 10,
+    close: 10,
+    volume: 2,
+  }));
+  const params = {
+    candles,
+    venue: "custom",
+    symbol: "TEST",
+    interval: "1m",
+    chunkSize: 100,
+  };
+  let invalid = true;
+  let calls = 0;
+  const client = {
+    mode: "ready",
+    request: async (_: string, _method: string, r: typeof params) => {
+      calls++;
+      return {
+        venue: r.venue,
+        symbol: r.symbol,
+        requestedSymbol: r.symbol,
+        verified: true,
+        interval: r.interval,
+        barCount: r.candles.length,
+        insertedCount: r.candles.length,
+        lastTime: invalid ? 1 : r.candles.at(-1)?.time,
+        updatedAt: 1,
+      };
+    },
+  } as unknown as Parameters<typeof uploadCandlesChunked>[0];
+  await expect(uploadCandlesChunked(client, params)).rejects.toThrow();
+  expect(calls).toBe(1);
+  invalid = false;
+  expect((await uploadCandlesChunked(client, params)).barCount).toBe(110);
+});
+
+it("refuses to checkpoint an unverified or misdirected receipt", async () => {
+  const candles = [
+    { time: 1800000000, open: 10, low: 10, high: 10, close: 10, volume: 4 },
+  ];
+  const params = { venue: "custom", symbol: "BTC", interval: "1m", candles };
+  for (const [requestedSymbol, verified] of [
+    ["ETH", true],
+    ["BTC", false],
+  ]) {
+    const client = {
+      mode: "ready",
+      request: async () => ({
+        ...params,
+        requestedSymbol,
+        verified,
+        barCount: 1,
+        lastTime: candles[0].time,
+        insertedCount: 1,
+      }),
+    } as unknown as Parameters<typeof uploadCandlesChunked>[0];
+    await expect(uploadCandlesChunked(client, params)).rejects.toThrow();
+  }
+});
+
+it("stops conflicting duplicate times before the upload parser discards them", () => {
+  const row = "1800000000,10,10,10,10,1";
+  expect(parseHistoricalUploadText([row, row].join("\n")).candles).toHaveLength(
+    1,
+  );
+  expect(
+    parseHistoricalUploadText([row, "1800000000,10,10,10,10,2"].join("\n"))
+      .error,
+  ).toMatch(/conflicting/i);
 });

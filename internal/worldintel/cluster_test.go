@@ -189,59 +189,9 @@ func TestDualViewClusteringAndScoring(t *testing.T) {
 	}
 }
 
-func TestCatalystParsersSEC8KNASDAQFinnhubCryptoPanic(t *testing.T) {
+func TestCatalystParsersFinnhubCryptoPanic(t *testing.T) {
 	t.Parallel()
 	now := int64(1765000000)
-
-	// SEC 8-K Item 4.02 (restatement -> 0.92 urgency) + Item 2.02 (earnings).
-	secSrc := SourceConfig{ID: "sec-8k-filings", Name: "SEC EDGAR 8-K", Kind: KindSEC8K, Endpoint: "https://www.sec.gov/cgi-bin/browse-edgar?type=8-K"}
-	secRaw := []byte(`<?xml version="1.0" encoding="UTF-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom">
-  <entry>
-    <id>urn:tag:sec.gov,2026:0001</id>
-    <title>8-K - Super Micro Computer (SMCI) (0001375365)</title>
-    <summary>Item 4.02 Non-Reliance on Previously Issued Financial Statements</summary>
-    <category term="8-K" label="form type"/>
-    <link rel="alternate" href="https://www.sec.gov/Archives/edgar/data/1375365/0001.htm"/>
-    <updated>2026-12-10T10:00:00-05:00</updated>
-  </entry>
-  <entry>
-    <id>urn:tag:sec.gov,2026:0002</id>
-    <title>8-K - NVIDIA Corp (NVDA)</title>
-    <summary>Item 2.02 Results of Operations and Financial Condition</summary>
-    <category term="8-K" label="form type"/>
-    <link rel="alternate" href="https://www.sec.gov/Archives/edgar/data/1045810/0002.htm"/>
-    <updated>2026-12-10T10:05:00-05:00</updated>
-  </entry>
-</feed>`)
-	secEvs, err := ParseSEC8KFeed(secRaw, secSrc, now)
-	if err != nil || len(secEvs) != 2 {
-		t.Fatalf("ParseSEC8KFeed failed: len=%d err=%v", len(secEvs), err)
-	}
-	if secEvs[0].Urgency < 0.90 || secEvs[0].Lane != LaneFast || !containsString(secEvs[0].Tickers, "SMCI") {
-		t.Fatalf("unexpected Item 4.02 event: %+v", secEvs[0])
-	}
-	if secEvs[1].Catalyst != CatalystEarnings || !containsString(secEvs[1].Tickers, "NVDA") {
-		t.Fatalf("unexpected Item 2.02 event: %+v", secEvs[1])
-	}
-
-	// NASDAQ Halts RSS (T1 News Pending).
-	haltSrc := SourceConfig{ID: "nasdaq-halts", Name: "NASDAQ Halts", Kind: KindNASDAQHalts, Endpoint: "https://www.nasdaqtrader.com/rss.aspx?feed=tradehalts"}
-	haltRaw := []byte(`<?xml version="1.0"?><rss version="2.0"><channel>
-  <item>
-    <title>MSTR</title>
-    <link>https://www.nasdaqtrader.com/trader.aspx?id=TradeHalts</link>
-    <IssueSymbol>MSTR</IssueSymbol>
-    <IssueName>MicroStrategy Incorporated</IssueName>
-    <ReasonCode>T1</ReasonCode>
-    <HaltDate>12/10/2026</HaltDate>
-    <HaltTime>09:42:11</HaltTime>
-  </item>
-</channel></rss>`)
-	haltEvs, err := ParseNASDAQHaltsRSS(haltRaw, haltSrc, now)
-	if err != nil || len(haltEvs) != 1 || haltEvs[0].Catalyst != CatalystHalt || haltEvs[0].Urgency < 0.89 || !containsString(haltEvs[0].Tickers, "MSTR") {
-		t.Fatalf("ParseNASDAQHaltsRSS failed: %+v err=%v", haltEvs, err)
-	}
 
 	// Finnhub JSON.
 	fhSrc := SourceConfig{ID: "finnhub-byok", Name: "Finnhub", Kind: KindFinnhub, Endpoint: "https://finnhub.io/api/v1/news"}

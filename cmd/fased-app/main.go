@@ -24,6 +24,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/localinstall"
 	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/qa8"
 	"github.com/fased-ai/fased-app/internal/update"
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 	"golang.org/x/term"
@@ -31,7 +32,7 @@ import (
 
 func main() {
 	applyRestrictiveUmask()
-	err := run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
+	err := entry()
 	if err != nil {
 		if errors.Is(err, errProcessRestartRequested) {
 			os.Exit(75)
@@ -148,9 +149,9 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 	custodyOwnerSocket := flags.String("custody-owner-socket", "", "optional Local-only owner Unix socket path of fased-signer for initial local owner auth enrollment")
 	custodyBootstrapTokenFile := flags.String("custody-bootstrap-token-file", "", "optional 0600 one-time bootstrap token file for initial remote signer owner auth enrollment")
 	proxySecretFile := flags.String("proxy-secret-file", strings.TrimSpace(os.Getenv("FASED_PROXY_SECRET_FILE")), "optional file containing shared X-Fased-Proxy-Secret for trusted loopback reverse proxy")
-	allowLiveCustody := flags.Bool("allow-live-custody", true, "enable Mainnet-Beta native Custody V2 signing & broadcast (default true; disable with --forbid-live-custody)")
+	allowLiveCustody := flags.Bool("allow-live-custody", false, "opt in to Mainnet-Beta native custody signing and broadcast (overridden by --forbid-live-custody)")
 	forbidLiveCustody := flags.Bool("forbid-live-custody", false, "hard-lock Mainnet native Custody V2 signing off (overrides vault toggle and --allow-live-custody)")
-	allowLoopbackRPC := flags.Bool("allow-loopback-rpc", strings.TrimSpace(os.Getenv("FASED_ALLOW_LOOPBACK_RPC")) == "1", "development/CI-only flag allowing loopback http://127.0.0.1 Solana RPC URLs")
+	allowLoopbackRPC := flags.Bool("allow-loopback-rpc", !onchain.IsReleaseBuild() && strings.TrimSpace(os.Getenv("FASED_ALLOW_LOOPBACK_RPC")) == "1", "development/CI-only flag allowing loopback http://127.0.0.1 Solana RPC URLs")
 	defaultInsecureDevKEK := !onchain.IsReleaseBuild() && strings.TrimSpace(os.Getenv("FASED_ALLOW_INSECURE_DEV_KEK")) == "1"
 	allowInsecureDevKEK := flags.Bool("allow-insecure-dev-kek", defaultInsecureDevKEK, "development/CI-only flag allowing local signer-daemon plaintext KEK fallback when OS keychain is unavailable")
 	passwordStdin := flags.Bool("password-stdin", false, "read password from stdin instead of a terminal")
@@ -168,6 +169,12 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 	mainnetMaxDailyMicroUSD := flags.Uint64("mainnet-max-daily-micro-usd", 0, "daily spend ceiling in micro-USD (<= 1000000000 = $1000) for mainnet-capped")
 	if err = flags.Parse(args[1:]); err != nil {
 		return err
+	}
+	if onchain.IsReleaseBuild() && *allowLoopbackRPC {
+		return errors.New("--allow-loopback-rpc is disabled in release builds")
+	}
+	if onchain.IsReleaseBuild() && *aiFixture {
+		return errors.New("--ai-fixture is disabled in release builds")
 	}
 	if onchain.IsReleaseBuild() && *allowInsecureDevKEK {
 		return errors.New("--allow-insecure-dev-kek is disabled in release builds")
@@ -458,10 +465,6 @@ func loadProxySharedSecretFile(path string) (string, error) {
 	return secret, nil
 }
 
-func serve(dir, listen, publicOrigin string, out io.Writer) error {
-	return serveInstalledRuntimeWithStage4("", dir, listen, publicOrigin, "local", "", "", 0, false, false, false, false, false, false, "", "", "", "", out, core.TestnetExecutionConfig{})
-}
-
 func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin, location, remoteTransport, source string, ownerUID int, fixture, requirePassword, allowLiveCustody, forbidLiveCustody, allowLoopbackRPC, allowInsecureDevKEK bool, custodySocket, custodyOwnerSocket, custodyBootstrapTokenFile, proxySecret string, out io.Writer, stage4Cfg core.TestnetExecutionConfig) error {
 	start := core.PrepareInstalled
 	if fixture {
@@ -540,7 +543,7 @@ func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin
 	defer cleanupSigner()
 	server.StartBackground()
 	restartCh := make(chan string, 1)
-	if !fixture {
+	if !fixture && !qa8.Enabled {
 		configureServerSelfUpdate(server, dir, restartCh)
 	}
 	return serveStartedWithRestart(server, restartCh, cleanupSigner, out)

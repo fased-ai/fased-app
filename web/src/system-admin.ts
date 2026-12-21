@@ -51,15 +51,6 @@ export interface SystemAuditLogView {
   entries: SystemAuditEntry[];
 }
 
-export interface SystemBackupEnvelope {
-  filename: string;
-  contentType: string;
-  bytes: number;
-  contentBase64: string;
-  custodyVaultIncluded: boolean;
-  zeroSecrets?: boolean;
-}
-
 export interface SystemBackupStatus {
   lastBackupAt?: number;
   lastBackupMode?: string;
@@ -210,15 +201,6 @@ export async function generateRecoveryKey(
   );
 }
 
-export async function requestSystemBackup(
-  core: SystemRequestClient,
-): Promise<SystemBackupEnvelope> {
-  return core.request<SystemBackupEnvelope>(
-    "system/backup?envelope=json",
-    "POST",
-  );
-}
-
 export async function downloadEncryptedBackup(
   core: SystemRequestClient,
   opts: FullBackupRequest,
@@ -340,15 +322,6 @@ export async function fetchSupportBundle(
   core: SystemRequestClient,
 ): Promise<Record<string, unknown>> {
   return core.request<Record<string, unknown>>("system/support-bundle", "GET");
-}
-
-export function decodeBase64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
-  const binary = atob(b64);
-  const bytes = new Uint8Array(new ArrayBuffer(binary.length));
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes;
 }
 
 export function triggerBrowserDownload(blob: Blob, filename: string): void {

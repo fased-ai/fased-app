@@ -21,7 +21,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/netguard"
 	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/qa8"
 )
 
 const (
@@ -90,7 +92,7 @@ func ValidateSolanaRPCURLWithOptions(raw string, allowLoopback bool) (canonicalU
 		return "", "", errors.New("RPC URL must not contain fragments")
 	}
 	hostname := strings.ToLower(parsed.Hostname())
-	isLoopback := isLoopbackHostname(hostname)
+	isLoopback := netguard.IsLoopbackHostname(hostname)
 	if isLoopback && !allowLoopback {
 		return "", "", errors.New("loopback Solana RPC URLs are disabled in production (enable --allow-loopback-rpc for localnet)")
 	}
@@ -99,7 +101,7 @@ func ValidateSolanaRPCURLWithOptions(raw string, allowLoopback bool) (canonicalU
 		return "", "", errors.New("Solana RPC URL must use HTTPS (or loopback HTTP for localnet)")
 	}
 	if ip, ipErr := netip.ParseAddr(hostname); ipErr == nil {
-		if !isLoopback && !IsPublicUnicastIP(ip) {
+		if !isLoopback && !netguard.IsPublicUnicastIP(ip) {
 			return "", "", errors.New("RPC URL cannot target private, CGNAT, link-local, multicast, or unspecified IPs")
 		}
 	}
@@ -110,6 +112,12 @@ func ValidateSolanaRPCURLWithOptions(raw string, allowLoopback bool) (canonicalU
 
 // ResolveClusterFromGenesis maps Solana genesis hashes to cluster names.
 func ResolveClusterFromGenesis(genesis string) string {
+	if qa8.Enabled {
+		if matchedDevnet(genesis) {
+			return "devnet"
+		}
+		return "custom"
+	}
 	switch strings.TrimSpace(genesis) {
 	case SolanaMainnetGenesis:
 		return "mainnet-beta"
@@ -208,6 +216,9 @@ func isBlockhashNotFoundPreflight(err error) bool {
 type miningReviewKey struct{}
 
 func rpcJSONCall(ctx context.Context, transport http.RoundTripper, rpcURL, method string, params any, resultOut any) (int64, error) {
+	if qa8.Enabled && rpcURL != qa8.RPC {
+		return 0, errors.New("QA8 RPC endpoint denied")
+	}
 	// Bound the entire retry loop per provider. A stalled primary must
 	// leave the caller time for its pinned backup and the remaining checks.
 	if ctx.Value(miningReviewKey{}) == true && method != "sendTransaction" {
@@ -277,6 +288,9 @@ func rpcJSONCall(ctx context.Context, transport http.RoundTripper, rpcURL, metho
 		req.Header.Set("Content-Type", "application/json")
 		if err := recordRPCUsageFromContext(ctx, rpcURL, method, params); err != nil {
 			return 0, err
+		}
+		if sc != nil && (attempt > 0 || replicaLagRetries > 0) {
+			sc.retries.Add(1)
 		}
 		start := time.Now()
 		resp, doErr := client.Do(req)
@@ -404,6 +418,9 @@ func rpcJSONCall(ctx context.Context, transport http.RoundTripper, rpcURL, metho
 // VerifyAndPinRPC verifies genesis hash and slot freshness against an independent witness RPC
 // whenever available, refusing any cluster change or forked/stale primary.
 func VerifyAndPinRPC(ctx context.Context, transport http.RoundTripper, primaryURL, fallbackURL, expectedGenesis string, fixtureMode bool) (WalletRPCStatus, string, string, error) {
+	if qa8.Enabled && (primaryURL != qa8.RPC || fallbackURL != "" || fixtureMode) {
+		return WalletRPCStatus{}, "", "", errors.New("QA8 requires the single private RPC")
+	}
 	canonPrimary, primaryHost, err := ValidateSolanaRPCURL(primaryURL)
 	if err != nil {
 		return WalletRPCStatus{}, "", "", err
@@ -441,6 +458,9 @@ func VerifyAndPinRPC(ctx context.Context, transport http.RoundTripper, primaryUR
 		return WalletRPCStatus{}, "", "", fmt.Errorf("RPC genesis hash %s does not match wallet pinned cluster %s", genesis, expectedGenesis)
 	}
 
+	if qa8.Enabled && !matchedDevnet(genesis) {
+		return WalletRPCStatus{}, "", "", errors.New("QA8 genesis mismatch")
+	}
 	cluster := ResolveClusterFromGenesis(genesis)
 	witnessOrigin := WitnessOriginForCluster(cluster)
 	primaryLoopback := isLoopbackURL(canonPrimary)
@@ -931,6 +951,7 @@ func sendSignedRPCTx(ctx context.Context, transport http.RoundTripper, rpcURL st
 }
 
 type sigStatusResult struct {
+	Slot  uint64
 	State string
 	Err   string
 }
@@ -941,6 +962,7 @@ func checkSignatureStatusesBatchRPC(ctx context.Context, transport http.RoundTri
 	}
 	var out struct {
 		Value []*struct {
+			Slot               uint64 `json:"slot"`
 			ConfirmationStatus string `json:"confirmationStatus"`
 			Err                any    `json:"err"`
 		} `json:"value"`
@@ -967,7 +989,7 @@ func checkSignatureStatusesBatchRPC(ctx context.Context, transport http.RoundTri
 			continue
 		}
 		if out.Value[i].ConfirmationStatus == "confirmed" || out.Value[i].ConfirmationStatus == "finalized" {
-			res[i] = sigStatusResult{State: LedgerConfirmed}
+			res[i] = sigStatusResult{State: LedgerConfirmed, Slot: out.Value[i].Slot}
 			continue
 		}
 		res[i] = sigStatusResult{State: LedgerBroadcast}
@@ -984,10 +1006,6 @@ func checkSignatureStatusWithHistoryRPC(ctx context.Context, transport http.Roun
 		return LedgerUnknown, "transaction not yet observed on chain", nil
 	}
 	return batch[0].State, batch[0].Err, nil
-}
-
-func checkSignatureStatusRPC(ctx context.Context, transport http.RoundTripper, rpcURL, sig string) (string, string, error) {
-	return checkSignatureStatusWithHistoryRPC(ctx, transport, rpcURL, sig, false)
 }
 
 // checkBlockhashExpiredRPC returns true only when finalized block height has passed
@@ -1314,10 +1332,6 @@ func verifyMintNoFreezeAuthorityRPC(ctx context.Context, transport http.RoundTri
 	}
 	freezeOptionTag := binary.LittleEndian.Uint32(raw[46:50])
 	return freezeOptionTag != 0, nil
-}
-
-func clampCongestedPriorityFee(raw uint64) uint64 {
-	return clampCongestedPriorityFeeWithCap(raw, maxPriorityFeeMicroLamport)
 }
 
 func clampCongestedPriorityFeeWithCap(raw, capMicro uint64) uint64 {
@@ -1807,7 +1821,7 @@ func fetchWalletHistoryCursorWithSkipRPC(ctx context.Context, transport http.Rou
 			}
 		}
 		if rt != nil {
-			if cachedRec, ok := rt.getCachedTx(ownerPubkey, sigInfo.Signature); ok {
+			if cachedRec, ok := rt.getCachedTx(ownerPubkey, sigInfo.Signature); ok && cachedRec.Cluster == cluster && cachedRec.Signature == sigInfo.Signature {
 				records[idx] = cachedRec
 				continue
 			}
@@ -1880,6 +1894,9 @@ func fetchWalletHistoryCursorWithSkipRPC(ctx context.Context, transport http.Rou
 					"maxSupportedTransactionVersion": 0,
 				},
 			}, &tx); err != nil || tx.Meta == nil {
+				if records[idx].Error == "" {
+					records[idx].Error = "transaction details unavailable"
+				}
 				return
 			}
 			rec := records[idx]
@@ -1924,6 +1941,9 @@ func fetchWalletHistoryCursorWithSkipRPC(ctx context.Context, transport http.Rou
 				}
 			}
 			if ownerIdx >= 0 && ownerIdx < len(tx.Meta.PreBalances) && ownerIdx < len(tx.Meta.PostBalances) {
+				rec.OpeningSOL = FormatRawAmount(tx.Meta.PreBalances[ownerIdx], 9)
+				rec.ClosingSOL = FormatRawAmount(tx.Meta.PostBalances[ownerIdx], 9)
+				rec.OwnerPaidFee = ownerIdx == 0
 				rec.SOLDeltaLamports = int64(tx.Meta.PostBalances[ownerIdx]) - int64(tx.Meta.PreBalances[ownerIdx])
 			}
 			// Find a counterparty (first non-owner account with opposite SOL change, excluding fee-only).
@@ -1942,23 +1962,29 @@ func fetchWalletHistoryCursorWithSkipRPC(ctx context.Context, transport http.Rou
 			}
 			// Compute net token deltas for ownerPubkey.
 			type tokAcc struct {
-				pre      int64
-				post     int64
+				pre      uint64
+				post     uint64
 				decimals uint8
 			}
+			invalid := map[string]bool{}
 			tokMap := make(map[string]*tokAcc)
 			for _, pt := range tx.Meta.PreToken {
 				if pt.Owner != ownerPubkey || pt.Mint == "" {
 					continue
 				}
-				amt, pErr := strconv.ParseInt(strings.TrimSpace(pt.UITokenAmount.Amount), 10, 64)
+				amt, pErr := strconv.ParseUint(strings.TrimSpace(pt.UITokenAmount.Amount), 10, 64)
 				if pErr != nil {
+					invalid[pt.Mint] = true
 					continue
 				}
 				acc := tokMap[pt.Mint]
 				if acc == nil {
 					acc = &tokAcc{decimals: pt.UITokenAmount.Decimals}
 					tokMap[pt.Mint] = acc
+				}
+				if acc.decimals != pt.UITokenAmount.Decimals || amt > ^uint64(0)-acc.pre {
+					invalid[pt.Mint] = true
+					continue
 				}
 				acc.pre += amt
 			}
@@ -1966,8 +1992,9 @@ func fetchWalletHistoryCursorWithSkipRPC(ctx context.Context, transport http.Rou
 				if pt.Owner != ownerPubkey || pt.Mint == "" {
 					continue
 				}
-				amt, pErr := strconv.ParseInt(strings.TrimSpace(pt.UITokenAmount.Amount), 10, 64)
+				amt, pErr := strconv.ParseUint(strings.TrimSpace(pt.UITokenAmount.Amount), 10, 64)
 				if pErr != nil {
+					invalid[pt.Mint] = true
 					continue
 				}
 				acc := tokMap[pt.Mint]
@@ -1975,19 +2002,22 @@ func fetchWalletHistoryCursorWithSkipRPC(ctx context.Context, transport http.Rou
 					acc = &tokAcc{decimals: pt.UITokenAmount.Decimals}
 					tokMap[pt.Mint] = acc
 				}
+				if acc.decimals != pt.UITokenAmount.Decimals || amt > ^uint64(0)-acc.post {
+					invalid[pt.Mint] = true
+					continue
+				}
 				acc.post += amt
 			}
 			hasPosTok, hasNegTok := false, false
 			for mint, acc := range tokMap {
-				diff := acc.post - acc.pre
-				if diff == 0 {
+				if invalid[mint] || acc.pre == acc.post {
 					continue
 				}
 				sign := "+"
-				abs := uint64(diff)
-				if diff < 0 {
+				abs := acc.post - acc.pre
+				if acc.pre > acc.post {
 					sign = "-"
-					abs = uint64(-diff)
+					abs = acc.pre - acc.post
 					hasNegTok = true
 				} else {
 					hasPosTok = true
@@ -1996,6 +2026,8 @@ func fetchWalletHistoryCursorWithSkipRPC(ctx context.Context, transport http.Rou
 					Mint:       mint,
 					Decimals:   acc.decimals,
 					DeltaHuman: sign + FormatRawAmount(abs, acc.decimals),
+					Opening:    FormatRawAmount(uint64(acc.pre), acc.decimals),
+					Closing:    FormatRawAmount(uint64(acc.post), acc.decimals),
 				})
 			}
 			slices.SortFunc(rec.TokenDeltas, func(a, b OnchainTokenDelta) int {

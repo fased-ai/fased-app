@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { checkProviders, applyReviewed } from "./provider-models.mjs";
-const raw = await readFile("internal/core/provider_local.json", "utf8");
+const raw = await readFile("internal/providers/provider_local.json", "utf8");
 const fullRegistry = JSON.parse(raw);
 // Retained Ollama-only policy path; named-server formats require explicit review.
 const registry = {

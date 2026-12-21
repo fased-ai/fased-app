@@ -97,8 +97,8 @@ describe("PR 6I.1 Trade 24x24 fluid terminal grid", () => {
       ).paneId,
     ).toBe("orderbook");
 
-    panes = addTradeGridPane(panes, "live_tv");
-    expect(panes.some((p) => p.paneId === "live_tv")).toBe(true);
+    panes = addTradeGridPane(panes, "live_tv" as never);
+    expect(panes.some((p) => String(p.paneId) === "live_tv")).toBe(false);
 
     const serialized = serializeTradeFluidGridLayout(panes);
     const parsed = parseTradeFluidGridLayout(

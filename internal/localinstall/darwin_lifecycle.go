@@ -2,6 +2,7 @@ package localinstall
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -34,26 +35,31 @@ func darwinStop(
 	bootoutFn func(context.Context) error,
 	sleepFn func(context.Context, time.Duration) error,
 ) error {
-	ok, err := loadedFn(ctx)
-	if err != nil || !ok {
-		return err
-	}
-	if err := bootoutFn(ctx); err != nil {
-		return err
-	}
-	for i := 0; i < darwinStopPollLimit; i++ {
-		ok, err := loadedFn(ctx)
+	for i := 0; ; i++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		loaded, err := loadedFn(ctx)
 		if err != nil {
 			return err
 		}
-		if !ok && !aliveFn(ctx) {
-			return nil
+		// The job may already be gone while its engine is still exiting.
+		if !loaded && !aliveFn(ctx) {
+			return ctx.Err()
+		}
+		if i == 0 && loaded {
+			if err := bootoutFn(ctx); err != nil {
+				return err
+			}
+			continue
+		}
+		if i >= darwinStopPollLimit {
+			return errors.New("timed out waiting for the launch agent and engine to stop")
 		}
 		if err := sleepFn(ctx, darwinStopPollInterval); err != nil {
 			return err
 		}
 	}
-	return ctx.Err()
 }
 
 // darwinStart starts the launch agent reliably even if launchd is still
@@ -66,42 +72,46 @@ func darwinStart(
 	bootstrapFn func(context.Context) error,
 	sleepFn func(context.Context, time.Duration) error,
 ) error {
-	ok, err := loadedFn(ctx)
-	if err != nil {
-		return err
-	}
-	if ok {
-		if aliveFn(ctx) {
-			return nil
-		}
-		if err := kickstartFn(ctx); err == nil {
-			return nil
-		}
-		// Unload likely completed mid-call; pause briefly before bootstrapping.
-		if err := sleepFn(ctx, darwinKickstartWait); err != nil {
+	var lastErr error
+	for attempts := 0; ; attempts++ {
+		// Recheck ownership after each failed bootstrap. A different job may
+		// have claimed this label while launchd was unloading the previous one.
+		loaded, err := loadedFn(ctx)
+		if err != nil {
 			return err
 		}
-	}
-	var lastErr error
-	for i := 0; i < darwinBootstrapTries; i++ {
-		if err := bootstrapFn(ctx); err == nil {
-			return nil
-		} else {
-			lastErr = err
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		if loadedNow, loadErr := loadedFn(ctx); loadErr == nil && loadedNow {
+		if loaded {
 			if aliveFn(ctx) {
-				return nil
+				return ctx.Err()
+			}
+			if err := ctx.Err(); err != nil {
+				return err
 			}
 			if err := kickstartFn(ctx); err == nil {
 				return nil
 			}
 		}
-		if i+1 < darwinBootstrapTries {
-			if err := sleepFn(ctx, darwinBootstrapBackoff); err != nil {
+		if attempts == darwinBootstrapTries {
+			return lastErr
+		}
+		if attempts > 0 || loaded {
+			wait := darwinBootstrapBackoff
+			if attempts == 0 {
+				wait = darwinKickstartWait
+			}
+			if err := sleepFn(ctx, wait); err != nil {
 				return err
 			}
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		lastErr = bootstrapFn(ctx)
+		if lastErr == nil {
+			return nil
+		}
 	}
-	return lastErr
 }

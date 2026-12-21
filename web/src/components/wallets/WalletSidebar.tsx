@@ -17,7 +17,6 @@ import {
 import { WalletRoleIcon } from "./WalletRoleIcon";
 
 export const ALL_WALLETS_ID = "__all__";
-export const VENUES_VIEW_ID = "__venues__";
 
 export function WalletSidebar({
   wallets,

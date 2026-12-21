@@ -3,10 +3,9 @@ package custody
 import (
 	"context"
 	"crypto/ed25519"
-	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
-	"encoding/hex"
+
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,101 +15,13 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/qa8"
 )
 
 // ExecuteNativeReview signs an immutable review inside the signer after atomically reserving
 // daily cap in SQLite, then broadcasts once and records durable state.
 func (s *Service) ExecuteNativeReview(ctx context.Context, walletID, reviewID, actor string) (LedgerEntry, error) {
 	return s.executePreparedReview(ctx, walletID, reviewID, "", firstStr(actor, "owner"))
-}
-
-// SignOwnershipProof signs ONLY the strictly domain-separated Fased Cloud tier-claim message
-// ("fased-ownership-v1\naction:claim_tier\n...") using the wallet's sealed Ed25519 key inside
-// fased-signer. Arbitrary messages and Solana transaction wire formats are never accepted.
-func (s *Service) SignOwnershipProof(ctx context.Context, walletID, tier, nonce, issuer string) (OwnershipProof, error) {
-	cleanTier := strings.ToLower(strings.TrimSpace(tier))
-	if cleanTier != "wensat_staker" && cleanTier != "pro" {
-		return OwnershipProof{}, fmt.Errorf("%w: ownership proof tier must be wensat_staker or pro", ErrPolicyDenied)
-	}
-	cleanIssuer := strings.ToLower(strings.TrimSpace(issuer))
-	if cleanIssuer == "" {
-		cleanIssuer = "api.fased.ai"
-	}
-	if len(cleanIssuer) > 128 || strings.ContainsAny(cleanIssuer, " \t\r\n/\\") {
-		return OwnershipProof{}, fmt.Errorf("%w: invalid ownership proof issuer", ErrPolicyDenied)
-	}
-	cleanNonce := strings.TrimSpace(nonce)
-	if cleanNonce == "" {
-		var rnd [16]byte
-		if _, err := rand.Read(rnd[:]); err != nil {
-			return OwnershipProof{}, err
-		}
-		cleanNonce = hex.EncodeToString(rnd[:])
-	}
-	if len(cleanNonce) < 12 || len(cleanNonce) > 64 {
-		return OwnershipProof{}, fmt.Errorf("%w: ownership proof nonce must be 12..64 safe chars", ErrPolicyDenied)
-	}
-	for _, r := range cleanNonce {
-		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_') {
-			return OwnershipProof{}, fmt.Errorf("%w: ownership proof nonce contains invalid characters", ErrPolicyDenied)
-		}
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.db == nil {
-		return OwnershipProof{}, errors.New("custody store closed")
-	}
-	w, err := s.getWalletLocked(ctx, walletID)
-	if err != nil {
-		return OwnershipProof{}, err
-	}
-	if w.Custody != CustodyNativeSigner || w.Role == RoleWatch {
-		return OwnershipProof{}, fmt.Errorf("%w: ownership proof requires a native signer wallet", ErrRoleDenied)
-	}
-	if w.Policy.Archived {
-		return OwnershipProof{}, fmt.Errorf("%w: wallet is archived", ErrPolicyDenied)
-	}
-	if w.Policy.Frozen {
-		return OwnershipProof{}, fmt.Errorf("%w: wallet is frozen", ErrPolicyDenied)
-	}
-	if gFrozen, gReason := s.isGlobalFrozenLocked(ctx); gFrozen {
-		return OwnershipProof{}, fmt.Errorf("%w: global emergency freeze active: %s", ErrPolicyDenied, firstStr(gReason, "owner freeze"))
-	}
-
-	var kn, kc []byte
-	if err := s.db.QueryRowContext(ctx, `SELECT key_nonce, key_ciphertext FROM wallet_keys WHERE wallet_id = ?`, w.ID).Scan(&kn, &kc); err != nil {
-		return OwnershipProof{}, err
-	}
-	seed, oErr := s.openBytes("custody-key:"+w.ID+":"+w.PublicKey, kn, kc)
-	if oErr != nil {
-		return OwnershipProof{}, oErr
-	}
-	nowUnix := s.now().UTC().Unix()
-	canonical := fmt.Sprintf(
-		"fased-ownership-v1\naction:claim_tier\ntier:%s\nwallet:%s\nnonce:%s\nissuedAt:%d\nissuer:%s",
-		cleanTier,
-		w.PublicKey,
-		cleanNonce,
-		nowUnix,
-		cleanIssuer,
-	)
-	priv := ed25519.NewKeyFromSeed(seed)
-	clear(seed)
-	sig := ed25519.Sign(priv, []byte(canonical))
-	clear(priv)
-
-	_ = s.appendAuditLocked(ctx, w.ID, "wallet.ownership_proof", "owner", fmt.Sprintf("Signed domain-separated ownership proof for %s (%s)", cleanTier, cleanIssuer), w.Policy.PolicyHash)
-	return OwnershipProof{
-		WalletID:     w.ID,
-		WalletPubkey: w.PublicKey,
-		Tier:         cleanTier,
-		Nonce:        cleanNonce,
-		IssuedAt:     nowUnix,
-		Issuer:       cleanIssuer,
-		Message:      canonical,
-		SignatureHex: hex.EncodeToString(sig),
-	}, nil
 }
 
 // SubmitHardwareSignedReview verifies a hardware/Wallet-Standard signed transaction matches
@@ -131,14 +42,12 @@ func (rev WalletReview) matchesWallet(w WalletPublic) bool {
 		rev.ConnectionsHash == ComputeConnectionsHash(w.Connections)
 }
 
-func (s *Service) recheckReviewAndWalletLocked(ctx context.Context, walletID, reviewID, policyHash, connectionsHash string, allowGlobalFreeze bool) (int64, error) {
+func (s *Service) recheckReviewAndWalletLocked(ctx context.Context, walletID, reviewID, policyHash, connectionsHash string) (int64, error) {
 	if s.closed || s.db == nil {
 		return 0, errors.New("custody store closed")
 	}
-	if !allowGlobalFreeze {
-		if frozen, reason := s.isGlobalFrozenLocked(ctx); frozen {
-			return 0, fmt.Errorf("%w: global emergency freeze active: %s", ErrPolicyDenied, firstStr(reason, "owner freeze"))
-		}
+	if frozen, reason := s.isGlobalFrozenLocked(ctx); frozen {
+		return 0, fmt.Errorf("%w: global emergency freeze active: %s", ErrPolicyDenied, firstStr(reason, "owner freeze"))
 	}
 	if s.hasUnresolvedBroadcastLocked(ctx, walletID) {
 		return 0, ErrAmbiguousState
@@ -152,7 +61,7 @@ func (s *Service) recheckReviewAndWalletLocked(ctx context.Context, walletID, re
 		return 0, fmt.Errorf("review %s is %s, not prepared", reviewID, curRev.Status)
 	}
 	nowSec := s.now().UTC().Unix()
-	if curRev.ExpiresAt > 0 && nowSec > curRev.ExpiresAt {
+	if curRev.ExpiresAt <= nowSec {
 		return 0, fmt.Errorf("%w: review expired; re-prepare a fresh transaction", ErrPolicyDenied)
 	}
 	curW, wErr := s.getWalletLocked(ctx, walletID)
@@ -169,6 +78,14 @@ func (s *Service) recheckReviewAndWalletLocked(ctx context.Context, walletID, re
 }
 
 func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID, hardwareSignedB64, actor string) (LedgerEntry, error) {
+	if qa8.Enabled {
+		if hardwareSignedB64 != "" {
+			return LedgerEntry{}, ErrPolicyDenied
+		}
+		if err := s.checkQA8Execution(ctx, walletID, reviewID); err != nil {
+			return LedgerEntry{}, err
+		}
+	}
 	s.mu.Lock()
 	if s.closed || s.db == nil {
 		s.mu.Unlock()
@@ -201,17 +118,19 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 		s.mu.Unlock()
 		return LedgerEntry{}, err
 	}
+	if isSolanaDeFiOp(review.Operation) {
+		s.mu.Unlock()
+		return LedgerEntry{}, fmt.Errorf("%w: unsupported operation %q", ErrPolicyDenied, review.Operation)
+	}
 	if lcErr := s.checkWalletLifecycleExecutionLocked(ctx, w, review.Operation, review.Destination); lcErr != nil {
 		s.mu.Unlock()
 		return LedgerEntry{}, lcErr
 	}
-	panicToVaultOK := false
-	if review.PanicEvacuate && !review.IsBotOrAuto && w.Role != RoleVault && (review.Operation == "solana.nativeTransfer" || review.Operation == "solana.splTransferChecked") {
-		if _, isVault := s.isOwnedWalletAddressLocked(ctx, review.Destination); isVault {
-			panicToVaultOK = true
-		}
+	if review.PanicEvacuate {
+		s.mu.Unlock()
+		return LedgerEntry{}, ErrPolicyDenied
 	}
-	if gFrozen, gReason := s.isGlobalFrozenLocked(ctx); gFrozen && !panicToVaultOK {
+	if gFrozen, gReason := s.isGlobalFrozenLocked(ctx); gFrozen {
 		s.mu.Unlock()
 		return LedgerEntry{}, fmt.Errorf("%w: global emergency freeze active: %s", ErrPolicyDenied, firstStr(gReason, "owner freeze"))
 	}
@@ -235,6 +154,24 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 	if !review.matchesWallet(w) {
 		s.mu.Unlock()
 		return LedgerEntry{}, fmt.Errorf("%w: wallet network, policy or permissions changed, prepare a new review", ErrPolicyConflict)
+	}
+	// A receiving wallet may switch its pinned network after review.
+	switch review.Operation {
+	case "solana.nativeTransfer", "solana.splTransferChecked", "solana.batchNativeTransfer":
+		recipients := review.FundingRecipients
+		if review.Operation != "solana.batchNativeTransfer" {
+			recipients = []string{review.Destination}
+		}
+		if len(recipients) == 0 {
+			s.mu.Unlock()
+			return LedgerEntry{}, ErrPolicyConflict
+		}
+		for _, to := range recipients {
+			if _, _, _, err := s.transferDestinationLocked(ctx, w, to); err != nil {
+				s.mu.Unlock()
+				return LedgerEntry{}, err
+			}
+		}
 	}
 	if !review.SimulationOK {
 		s.mu.Unlock()
@@ -270,7 +207,7 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 			}
 			s.mu.Lock()
 			var reErr error
-			nowSec, reErr = s.recheckReviewAndWalletLocked(ctx, w.ID, review.ID, review.PolicyHash, review.ConnectionsHash, panicToVaultOK)
+			nowSec, reErr = s.recheckReviewAndWalletLocked(ctx, w.ID, review.ID, review.PolicyHash, review.ConnectionsHash)
 			if reErr != nil {
 				s.mu.Unlock()
 				return LedgerEntry{}, reErr
@@ -301,7 +238,7 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 			freshBH, freshLVH, bhErr := s.fetchBlockhashOrFixture(ctx, w.ID, rpcRefresh.PrimaryURL, rpcRefresh.FallbackURL)
 			s.mu.Lock()
 			var reErr error
-			nowSec, reErr = s.recheckReviewAndWalletLocked(ctx, w.ID, review.ID, review.PolicyHash, review.ConnectionsHash, panicToVaultOK)
+			nowSec, reErr = s.recheckReviewAndWalletLocked(ctx, w.ID, review.ID, review.PolicyHash, review.ConnectionsHash)
 			if reErr != nil {
 				s.mu.Unlock()
 				return LedgerEntry{}, reErr
@@ -338,7 +275,7 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 		}
 		s.mu.Lock()
 		var reErr error
-		nowSec, reErr = s.recheckReviewAndWalletLocked(ctx, w.ID, review.ID, review.PolicyHash, review.ConnectionsHash, panicToVaultOK)
+		nowSec, reErr = s.recheckReviewAndWalletLocked(ctx, w.ID, review.ID, review.PolicyHash, review.ConnectionsHash)
 		if reErr != nil {
 			s.mu.Unlock()
 			return LedgerEntry{}, reErr
@@ -464,7 +401,7 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 		}
 	}
 	ownerCapOverrideOK := w.Policy.AllowOwnerCapOverride && !review.IsBotOrAuto && isOwnerInteractiveActor(review.Operation, actor)
-	if review.Operation != "solana.closeTokenAccount" && review.Operation != "solana.batchCloseTokenAccount" && review.Operation != "solana.burnAndCloseTokenAccount" && !panicToVaultOK && !ownerCapOverrideOK && (spent > math.MaxUint64-reserved || spent+reserved > math.MaxUint64-debitRaw || effectiveDailySOLCap == 0 || spent+reserved+debitRaw > effectiveDailySOLCap) {
+	if review.Operation != "solana.closeTokenAccount" && review.Operation != "solana.batchCloseTokenAccount" && review.Operation != "solana.burnAndCloseTokenAccount" && !ownerCapOverrideOK && (spent > math.MaxUint64-reserved || spent+reserved > math.MaxUint64-debitRaw || effectiveDailySOLCap == 0 || spent+reserved+debitRaw > effectiveDailySOLCap) {
 		_ = tx.Rollback()
 		s.mu.Unlock()
 		return LedgerEntry{}, fmt.Errorf("%w: daily cap exhausted during atomic reservation", ErrPolicyDenied)
@@ -495,7 +432,7 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 	splMint, splDebitRaw := reviewSPLDebit(review)
 	if splMint != "" && splDebitRaw > 0 {
 		tc, ok := findTokenCap(w.Policy.TokenCaps, splMint)
-		openSwapOK := (review.Operation == "jupiter.swap" || review.Operation == "jupiter.triggerV1" || review.Operation == "jupiter.recurringV1" || isSolanaDeFiOutgoingOp(review.Operation) || (!review.IsBotOrAuto && review.Operation == "solana.splTransferChecked")) && (panicToVaultOK || w.Policy.AllowAnySwapToken)
+		openSwapOK := (review.Operation == "jupiter.swap" || review.Operation == "jupiter.triggerV1" || review.Operation == "jupiter.recurringV1" || (!review.IsBotOrAuto && review.Operation == "solana.splTransferChecked")) && (w.Policy.AllowAnySwapToken)
 		sweepTokenOK := false
 		if review.Operation == "solana.splTransferChecked" && w.Policy.Sweep != nil && w.Policy.Sweep.Enabled && w.Policy.Sweep.SweepTokens && strings.TrimSpace(w.Policy.Sweep.Destination) != "" {
 			if sd, _, _, sErr := s.resolveDestinationAddressLocked(ctx, w.Policy.Sweep.Destination); sErr == nil && sd == review.Destination {
@@ -521,7 +458,7 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 			s.mu.Unlock()
 			return LedgerEntry{}, err
 		}
-		if ok && tc.MaxDailyRaw > 0 && !sweepTokenOK && !panicToVaultOK {
+		if ok && tc.MaxDailyRaw > 0 && !sweepTokenOK {
 			if splSpent > math.MaxUint64-splReserved || splSpent+splReserved > math.MaxUint64-splDebitRaw || splSpent+splReserved+splDebitRaw > tc.MaxDailyRaw {
 				_ = tx.Rollback()
 				s.mu.Unlock()
@@ -536,7 +473,7 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 	}
 	var usdReservedMicro uint64
 	hasUSDCap := w.Policy.MaxDailyUSD > 0 || w.Policy.MaxWeeklyUSD > 0 || w.Policy.DailyLossCapUSD > 0
-	if !panicToVaultOK && hasUSDCap {
+	if hasUSDCap {
 		if review.EstimatedUSD <= 0 && !internalOwnSPL && isOutgoingValueOp(review.Operation) && review.AmountRaw > 0 {
 			_ = tx.Rollback()
 			s.mu.Unlock()
@@ -604,13 +541,23 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 		}
 	}
 	review.Status = ReviewStatusExecuted
-	revBytes, _ := json.Marshal(review)
+	revBytes, err := json.Marshal(executedReview{WalletReview: review, ReservedUSDMicro: &usdReservedMicro})
+	if err != nil {
+		_ = tx.Rollback()
+		s.mu.Unlock()
+		return LedgerEntry{}, err
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE reviews SET status = ?, payload_json = ? WHERE id = ?`, review.Status, string(revBytes), review.ID); err != nil {
 		_ = tx.Rollback()
 		s.mu.Unlock()
 		return LedgerEntry{}, err
 	}
-	ledBytes, _ := json.Marshal(entry)
+	ledBytes, err := json.Marshal(entry)
+	if err != nil {
+		_ = tx.Rollback()
+		s.mu.Unlock()
+		return LedgerEntry{}, err
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO ledger (id, review_id, wallet_id, cluster, state, payload_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		entry.ID, entry.ReviewID, entry.WalletID, entryCluster, entry.State, string(ledBytes), entry.CreatedAt, entry.UpdatedAt,
 	); err != nil {
@@ -664,94 +611,30 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 		}
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.db == nil {
-		return entry, errors.New("custody store closed")
-	}
-	entry.State = nextState
 	entry.TxSignature = sigStr
-	entry.UpdatedAt = s.now().UTC().Unix()
-	if sendErr != nil {
-		entry.Error = sendErr.Error()
-	}
-	postTx, pErr := s.db.BeginTx(ctx, nil)
-	if pErr != nil {
-		return entry, pErr
-	}
-	defer func() { _ = postTx.Rollback() }()
-	switch nextState {
-	case LedgerConfirmed:
-		if _, err := postTx.ExecContext(ctx, `UPDATE daily_usage SET reserved_raw = MAX(0, reserved_raw - ?), spent_raw = spent_raw + ? WHERE wallet_id = ? AND cluster = ? AND day_utc = ?`, debitRaw, debitRaw, w.ID, entryCluster, day); err != nil {
-			return entry, err
-		}
-		if splMint != "" && splDebitRaw > 0 {
-			if _, err := postTx.ExecContext(ctx, `UPDATE daily_asset_usage SET reserved_raw = MAX(0, reserved_raw - ?), spent_raw = spent_raw + ? WHERE wallet_id = ? AND cluster = ? AND asset_key = ? AND day_utc = ?`, splDebitRaw, splDebitRaw, w.ID, entryCluster, "spl:"+splMint, day); err != nil {
-				return entry, err
-			}
-		}
-		if usdReservedMicro > 0 {
-			if _, err := postTx.ExecContext(ctx, `UPDATE daily_asset_usage SET reserved_raw = MAX(0, reserved_raw - ?), spent_raw = spent_raw + ? WHERE wallet_id = ? AND cluster = ? AND asset_key = 'usd:daily' AND day_utc = ?`, usdReservedMicro, usdReservedMicro, w.ID, entryCluster, day); err != nil {
-				return entry, err
-			}
-		}
-	case LedgerFailed:
-		if _, err := postTx.ExecContext(ctx, `UPDATE daily_usage SET reserved_raw = MAX(0, reserved_raw - ?) WHERE wallet_id = ? AND cluster = ? AND day_utc = ?`, debitRaw, w.ID, entryCluster, day); err != nil {
-			return entry, err
-		}
-		if splMint != "" && splDebitRaw > 0 {
-			if _, err := postTx.ExecContext(ctx, `UPDATE daily_asset_usage SET reserved_raw = MAX(0, reserved_raw - ?) WHERE wallet_id = ? AND cluster = ? AND asset_key = ? AND day_utc = ?`, splDebitRaw, w.ID, entryCluster, "spl:"+splMint, day); err != nil {
-				return entry, err
-			}
-		}
-		if usdReservedMicro > 0 {
-			if _, err := postTx.ExecContext(ctx, `UPDATE daily_asset_usage SET reserved_raw = MAX(0, reserved_raw - ?) WHERE wallet_id = ? AND cluster = ? AND asset_key = 'usd:daily' AND day_utc = ?`, usdReservedMicro, w.ID, entryCluster, day); err != nil {
-				return entry, err
-			}
-		}
-	}
-	if review.Operation == MiningOpCommit && review.AmountRaw > 0 && (nextState == LedgerConfirmed || nextState == LedgerFailed) {
-		cluster := firstStr(review.MiningCluster, "devnet")
-		if err := s.settleMiningRoundTxLocked(ctx, postTx, w.ID, cluster, review.MiningRoundSlot, review.AmountRaw, nextState == LedgerConfirmed); err != nil {
-			return entry, err
-		}
-	}
-	if isMiningKeeperGasOp(review.Operation) && (nextState == LedgerConfirmed || nextState == LedgerFailed) {
-		gasFee := review.EstimatedFeeLamports
-		if gasFee == 0 {
-			gasFee = 10_000
-		}
-		if err := s.settleFallbackGasTxLocked(ctx, postTx, w.ID, day, gasFee, nextState == LedgerConfirmed); err != nil {
-			return entry, err
-		}
-	}
-	updatedBytes, _ := json.Marshal(entry)
-	if _, err := postTx.ExecContext(ctx, `UPDATE ledger SET state = ?, payload_json = ?, updated_at = ? WHERE id = ?`, entry.State, string(updatedBytes), entry.UpdatedAt, entry.ID); err != nil {
-		return entry, err
-	}
+	var statusErr string
 	auditSummary := fmt.Sprintf("%s %s %s -> %s sig=%s", review.ID, review.AmountHuman, review.Symbol, review.Destination, entry.TxSignature)
 	if sendErr != nil {
-		errTxt := scrubRPCSecrets(sendErr.Error())
+		statusErr = scrubRPCSecrets(sendErr.Error())
+		errTxt := statusErr
 		if len(errTxt) > 220 {
 			errTxt = errTxt[:220] + "…"
 		}
 		auditSummary += " err=" + errTxt
 	}
-	if err := s.appendAuditExecLocked(ctx, postTx, w.ID, "tx_"+nextState, actor, auditSummary, review.PolicyHash); err != nil {
+	saved, err := s.storeLedgerOutcome(ctx, w, entry, nextState, statusErr, "tx_"+nextState, actor, auditSummary)
+	if err != nil {
 		return entry, err
 	}
-	if err := postTx.Commit(); err != nil {
-		return entry, err
+	if saved.State == LedgerConfirmed {
+		return saved, nil
 	}
-	if s.rpcRT != nil {
-		s.rpcRT.invalidateWallet(w.ID)
-	}
-	return entry, sendErr
+	return saved, sendErr
 }
 
-// ReconcileWalletPending batches all pending (broadcast/unknown) ledger entries for walletID
-// into ONE getSignatureStatuses RPC call (up to 256 signatures for 1 Helius credit) and only
-// falls back to single-entry archival/witness reconciliation for entries that changed or aged >60s.
+// ReconcileWalletPending checks up to 64 signatures in one RPC call.
+// A signed reservation can survive a crash on either side of sendTransaction.
+// Look up its original signature without submitting the transaction again.
 func (s *Service) ReconcileWalletPending(ctx context.Context, walletID string) ([]LedgerEntry, error) {
 	ctx, _ = withRPCRuntime(ctx, s.rpcRT)
 	s.mu.Lock()
@@ -760,7 +643,10 @@ func (s *Service) ReconcileWalletPending(ctx context.Context, walletID string) (
 		s.mu.Unlock()
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT payload_json FROM ledger WHERE wallet_id = ? AND state IN (?, ?) ORDER BY created_at DESC LIMIT 64`, w.ID, LedgerBroadcast, LedgerUnknown)
+	cluster := firstStr(w.RPC.Cluster, "mainnet-beta")
+	rows, err := s.db.QueryContext(ctx, `SELECT payload_json FROM ledger
+ WHERE wallet_id = ? AND cluster IN (?, '') AND state IN (?, ?, ?)
+ ORDER BY created_at DESC LIMIT 64`, w.ID, cluster, LedgerReserved, LedgerBroadcast, LedgerUnknown)
 	if err != nil {
 		s.mu.Unlock()
 		return nil, err
@@ -768,14 +654,24 @@ func (s *Service) ReconcileWalletPending(ctx context.Context, walletID string) (
 	var pending []LedgerEntry
 	for rows.Next() {
 		var raw string
-		if rows.Scan(&raw) == nil {
-			var e LedgerEntry
-			if json.Unmarshal([]byte(raw), &e) == nil && strings.TrimSpace(e.TxSignature) != "" {
-				pending = append(pending, e)
-			}
+		if err = rows.Scan(&raw); err != nil {
+			break
 		}
+		var entry LedgerEntry
+		if err = json.Unmarshal([]byte(raw), &entry); err != nil {
+			break
+		}
+		if entry.WalletID != w.ID || strings.TrimSpace(entry.TxSignature) == "" || (entry.Cluster != "" && entry.Cluster != cluster) {
+			err = errors.New("invalid pending ledger identity")
+			break
+		}
+		pending = append(pending, entry)
 	}
-	_ = rows.Close()
+	err = errors.Join(err, rows.Err(), rows.Close())
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
 	if len(pending) == 0 {
 		s.mu.Unlock()
 		return nil, nil
@@ -785,14 +681,20 @@ func (s *Service) ReconcileWalletPending(ctx context.Context, walletID string) (
 	if err != nil {
 		return nil, err
 	}
-	if s.cfg.FixtureMode && s.cfg.RPCTransport == nil {
-		out := make([]LedgerEntry, 0, len(pending))
-		for _, p := range pending {
-			if rec, rErr := s.ReconcileLedgerEntry(ctx, w.ID, p.ID); rErr == nil {
-				out = append(out, rec)
-			}
+	updated := make([]LedgerEntry, 0, len(pending))
+	var reconcileErr error
+	record := func(rec LedgerEntry, err error) {
+		if err != nil {
+			reconcileErr = errors.Join(reconcileErr, err)
+			return
 		}
-		return out, nil
+		updated = append(updated, rec)
+	}
+	if s.cfg.FixtureMode && s.cfg.RPCTransport == nil {
+		for _, p := range pending {
+			record(s.ReconcileLedgerEntry(ctx, w.ID, p.ID))
+		}
+		return updated, reconcileErr
 	}
 	sigs := make([]string, len(pending))
 	for i, p := range pending {
@@ -808,31 +710,24 @@ func (s *Service) ReconcileWalletPending(ctx context.Context, walletID string) (
 		return nil, bErr
 	}
 	nowUnix := s.now().UTC().Unix()
-	updated := make([]LedgerEntry, 0, len(pending))
 	for i, p := range pending {
 		st := batchRes[i]
-		// If confirmed directly in the 1-credit batch check, commit immediately without re-querying RPC.
+		// Reuse the batch confirmation. Only failure or an aged unknown
+		// requires the individual archive, expiry and witness checks.
 		if st.State == LedgerConfirmed {
-			if rec, cErr := s.finalizeLedgerEntryState(ctx, w, p, LedgerConfirmed, ""); cErr == nil {
-				updated = append(updated, rec)
+			if p.Cluster == "devnet" && (p.Operation == MiningOpClaimSatBatch || p.Operation == MiningOpClaimSat) {
+				p.ObservedSlot = st.Slot
 			}
-			continue
-		}
-		// Only perform single-entry archival/expiry/witness checks on explicit failure or entries older than 45s.
-		if st.State == LedgerFailed || (st.State == LedgerUnknown && nowUnix-p.CreatedAt >= 45) {
-			if rec, rErr := s.reconcileLedgerEntryWithHint(ctx, w, p, rpcCreds, &st); rErr == nil {
-				updated = append(updated, rec)
-			}
+			record(s.finalizeLedgerEntryState(ctx, w, p, LedgerConfirmed, ""))
+		} else if st.State == LedgerFailed || (st.State == LedgerUnknown && nowUnix-p.CreatedAt >= 45) {
+			record(s.reconcileLedgerEntryWithHint(ctx, w, p, rpcCreds, &st))
 		}
 	}
-	if len(updated) > 0 && s.rpcRT != nil {
-		s.rpcRT.invalidateWallet(w.ID)
-	}
-	return updated, nil
+	return updated, reconcileErr
 }
 
 // ReconcileLedgerEntry checks getSignatureStatuses on the signer execution RPC and transitions
-// broadcast/unknown entries cleanly without rebroadcasting.
+// pending entries without rebroadcasting.
 func (s *Service) ReconcileLedgerEntry(ctx context.Context, walletID, entryID string) (LedgerEntry, error) {
 	ctx, _ = withRPCRuntime(ctx, s.rpcRT)
 	s.mu.Lock()
@@ -857,6 +752,10 @@ func (s *Service) ReconcileLedgerEntry(ctx context.Context, walletID, entryID st
 	if entry.State == LedgerConfirmed || entry.State == LedgerFailed {
 		s.mu.Unlock()
 		return entry, nil
+	}
+	if entry.Cluster != "" && entry.Cluster != firstStr(w.RPC.Cluster, "mainnet-beta") {
+		s.mu.Unlock()
+		return entry, errors.New("ledger entry does not match wallet RPC cluster")
 	}
 	if entry.Blockhash == "" || entry.LastValidBlockHeight == 0 {
 		var revRaw string
@@ -952,117 +851,4 @@ func (s *Service) reconcileLedgerEntryWithHint(ctx context.Context, w WalletPubl
 		}
 	}
 	return s.finalizeLedgerEntryState(ctx, w, entry, nextState, statusErr)
-}
-
-func (s *Service) finalizeLedgerEntryState(ctx context.Context, w WalletPublic, entry LedgerEntry, nextState, statusErr string) (LedgerEntry, error) {
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.db == nil {
-		return entry, errors.New("custody store closed")
-	}
-	reservedAmount := uint64(5_000)
-	var splMint string
-	var splReservedAmount uint64
-	var usdReservedMicro uint64
-	var revPayloadRaw string
-	if s.db.QueryRowContext(ctx, `SELECT payload_json FROM reviews WHERE id = ? AND wallet_id = ?`, entry.ReviewID, w.ID).Scan(&revPayloadRaw) == nil {
-		var rev WalletReview
-		if json.Unmarshal([]byte(revPayloadRaw), &rev) == nil {
-			if amt, err := reviewSOLDebit(rev); err == nil {
-				reservedAmount = amt
-			}
-			splMint, splReservedAmount = reviewSPLDebit(rev)
-			if rev.EstimatedUSD > 0 {
-				usdReservedMicro = uint64(math.Round(rev.EstimatedUSD * 1_000_000))
-			}
-		}
-	} else if entry.Operation == "solana.nativeTransfer" && entry.AmountRaw <= math.MaxUint64-5_000 {
-		reservedAmount = entry.AmountRaw + 5_000
-	}
-	day := time.Unix(entry.CreatedAt, 0).UTC().Format("2006-01-02")
-	tx, txErr := s.db.BeginTx(ctx, nil)
-	if txErr != nil {
-		return entry, txErr
-	}
-	defer func() { _ = tx.Rollback() }()
-	entry.State = nextState
-	entry.Error = statusErr
-	entry.UpdatedAt = s.now().UTC().Unix()
-	b, _ := json.Marshal(entry)
-	updRes, err := tx.ExecContext(ctx, `UPDATE ledger SET state = ?, payload_json = ?, updated_at = ? WHERE id = ? AND state NOT IN (?, ?)`, entry.State, string(b), entry.UpdatedAt, entry.ID, LedgerConfirmed, LedgerFailed)
-	if err != nil {
-		return entry, err
-	}
-	affected, _ := updRes.RowsAffected()
-	if affected == 0 {
-		// Another concurrent reconcile already finalized this entry; return its committed state without double-adjusting caps.
-		var curRaw string
-		if sErr := tx.QueryRowContext(ctx, `SELECT payload_json FROM ledger WHERE id = ? AND wallet_id = ?`, entry.ID, w.ID).Scan(&curRaw); sErr == nil {
-			var curEntry LedgerEntry
-			if json.Unmarshal([]byte(curRaw), &curEntry) == nil {
-				return curEntry, nil
-			}
-		}
-		return entry, nil
-	}
-	entryCluster := firstStr(firstStr(entry.Cluster, w.RPC.Cluster), "mainnet-beta")
-	switch nextState {
-	case LedgerConfirmed:
-		if _, err := tx.ExecContext(ctx, `UPDATE daily_usage SET reserved_raw = MAX(0, reserved_raw - ?), spent_raw = spent_raw + ? WHERE wallet_id = ? AND cluster = ? AND day_utc = ?`, reservedAmount, reservedAmount, w.ID, entryCluster, day); err != nil {
-			return entry, err
-		}
-		if splMint != "" && splReservedAmount > 0 {
-			if _, err := tx.ExecContext(ctx, `UPDATE daily_asset_usage SET reserved_raw = MAX(0, reserved_raw - ?), spent_raw = spent_raw + ? WHERE wallet_id = ? AND cluster = ? AND asset_key = ? AND day_utc = ?`, splReservedAmount, splReservedAmount, w.ID, entryCluster, "spl:"+splMint, day); err != nil {
-				return entry, err
-			}
-		}
-		if usdReservedMicro > 0 {
-			if _, err := tx.ExecContext(ctx, `UPDATE daily_asset_usage SET reserved_raw = MAX(0, reserved_raw - ?), spent_raw = spent_raw + ? WHERE wallet_id = ? AND cluster = ? AND asset_key = 'usd:daily' AND day_utc = ?`, usdReservedMicro, usdReservedMicro, w.ID, entryCluster, day); err != nil {
-				return entry, err
-			}
-		}
-	case LedgerFailed:
-		if _, err := tx.ExecContext(ctx, `UPDATE daily_usage SET reserved_raw = MAX(0, reserved_raw - ?) WHERE wallet_id = ? AND cluster = ? AND day_utc = ?`, reservedAmount, w.ID, entryCluster, day); err != nil {
-			return entry, err
-		}
-		if splMint != "" && splReservedAmount > 0 {
-			if _, err := tx.ExecContext(ctx, `UPDATE daily_asset_usage SET reserved_raw = MAX(0, reserved_raw - ?) WHERE wallet_id = ? AND cluster = ? AND asset_key = ? AND day_utc = ?`, splReservedAmount, w.ID, entryCluster, "spl:"+splMint, day); err != nil {
-				return entry, err
-			}
-		}
-		if usdReservedMicro > 0 {
-			if _, err := tx.ExecContext(ctx, `UPDATE daily_asset_usage SET reserved_raw = MAX(0, reserved_raw - ?) WHERE wallet_id = ? AND cluster = ? AND asset_key = 'usd:daily' AND day_utc = ?`, usdReservedMicro, w.ID, entryCluster, day); err != nil {
-				return entry, err
-			}
-		}
-	}
-	if entry.Operation == MiningOpCommit && (nextState == LedgerConfirmed || nextState == LedgerFailed) && revPayloadRaw != "" {
-		var rev WalletReview
-		if json.Unmarshal([]byte(revPayloadRaw), &rev) == nil && rev.AmountRaw > 0 {
-			cluster := firstStr(rev.MiningCluster, "devnet")
-			if err := s.settleMiningRoundTxLocked(ctx, tx, w.ID, cluster, rev.MiningRoundSlot, rev.AmountRaw, nextState == LedgerConfirmed); err != nil {
-				return entry, err
-			}
-		}
-	}
-	if isMiningKeeperGasOp(entry.Operation) && (nextState == LedgerConfirmed || nextState == LedgerFailed) {
-		var fallbackGas uint64 = 10_000
-		if revPayloadRaw != "" {
-			var rev WalletReview
-			if json.Unmarshal([]byte(revPayloadRaw), &rev) == nil && rev.EstimatedFeeLamports > 0 {
-				fallbackGas = rev.EstimatedFeeLamports
-			}
-		}
-		if err := s.settleFallbackGasTxLocked(ctx, tx, w.ID, day, fallbackGas, nextState == LedgerConfirmed); err != nil {
-			return entry, err
-		}
-	}
-	if err := s.appendAuditExecLocked(ctx, tx, w.ID, "tx_reconciled", "owner", fmt.Sprintf("Reconciled %s -> %s", entry.ID, entry.State), entry.PolicyHash); err != nil {
-		return entry, err
-	}
-	if err := tx.Commit(); err != nil {
-		return entry, err
-	}
-	return entry, nil
 }

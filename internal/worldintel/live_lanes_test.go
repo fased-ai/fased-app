@@ -78,13 +78,13 @@ func (b *blockingPushReader) Close() error { return nil }
 
 func TestSyncFastLaneBYOKAuthAndBurst(t *testing.T) {
 	now := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
-	var sawFinnhubToken atomic.Bool
+	var sawToken, configured atomic.Bool
 	var sawFedPoll atomic.Bool
 
 	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Host == "finnhub.io" && r.Header.Get("X-Finnhub-Token") == "fh-secret-123" {
-			sawFinnhubToken.Store(true)
-			body := `[{"id":101,"headline":"AAPL announces record guidance raise","summary":"Apple beats EPS","url":"https://finnhub.io/news/101","source":"Finnhub","datetime":1796911100,"related":"AAPL"}]`
+		if r.URL.Host == "cryptopanic.com" && r.URL.Query().Get("auth_token") == "fixture-key" {
+			sawToken.Store(true)
+			body := `{"results":[{"id":101,"title":"Bitcoin ETF reports inflows","url":"https://cryptopanic.com/news/101","published_at":"2026-12-10T14:00:00Z","source":{"title":"CryptoPanic"}}]}`
 			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
 		}
 		if r.URL.Host == "www.federalreserve.gov" {
@@ -101,8 +101,8 @@ func TestSyncFastLaneBYOKAuthAndBurst(t *testing.T) {
 		Now:           func() time.Time { return now },
 		HTTPTransport: transport,
 		BYOKCredentials: func(provider string) (string, string, bool) {
-			if provider == "finnhub" {
-				return "fh-secret-123", "", true
+			if provider == "cryptopanic" && configured.Load() {
+				return "fixture-key", "", true
 			}
 			return "", "", false
 		},
@@ -112,9 +112,9 @@ func TestSyncFastLaneBYOKAuthAndBurst(t *testing.T) {
 	}
 	defer svc.Close()
 
-	// Enable finnhub-news (configured), cryptopanic (unconfigured BYOK -> must skip silently), and fed-press (central bank burst).
+	// Exercise both states of the supported keyed source, with a separate macro burst.
 	enTrue := true
-	for _, id := range []string{"finnhub-news", "cryptopanic", "fed-press"} {
+	for _, id := range []string{"cryptopanic", "fed-press"} {
 		src, gErr := svc.store.getSource(t.Context(), id)
 		if gErr != nil {
 			t.Fatalf("missing default source %s: %v", id, gErr)
@@ -133,19 +133,23 @@ func TestSyncFastLaneBYOKAuthAndBurst(t *testing.T) {
 		}
 	}
 
+	if r, e := svc.SyncFastLane(t.Context(), nil); e != nil || len(r.Errors) != 0 || sawToken.Load() || r.EventCount != 0 {
+		t.Fatalf("unconfigured source: %+v %v", r, e)
+	}
+	configured.Store(true)
 	releaseUnix := []int64{now.Add(30 * time.Second).Unix()} // Inside ±2m central-bank burst window!
 	res, err := svc.SyncFastLane(t.Context(), releaseUnix)
 	if err != nil {
 		t.Fatalf("SyncFastLane: %v", err)
 	}
-	if !sawFinnhubToken.Load() {
-		t.Fatalf("expected X-Finnhub-Token header injected for finnhub-news")
+	if !sawToken.Load() {
+		t.Fatalf("expected configured CryptoPanic authentication")
 	}
 	if !sawFedPoll.Load() {
 		t.Fatalf("expected fed-press polled during ±2m central-bank burst window")
 	}
 	if len(res.Errors) > 0 {
-		t.Fatalf("expected unconfigured cryptopanic to skip silently without error, got errors=%v", res.Errors)
+		t.Fatalf("configured fast lane failed, got errors=%v", res.Errors)
 	}
 	if res.EventCount < 2 {
 		t.Fatalf("expected >= 2 fast-lane events ingested, got %+v", res)

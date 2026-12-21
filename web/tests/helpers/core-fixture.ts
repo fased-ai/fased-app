@@ -19,52 +19,6 @@ export async function openProviders(page: import("@playwright/test").Page) {
   await expect(providers).toBeVisible();
 }
 
-export async function openNewsSources(
-  page: import("@playwright/test").Page,
-  add = false,
-) {
-  const dialog = page.getByRole("dialog", { name: "Sources", exact: true });
-  if (!(await dialog.isVisible()))
-    await page.getByRole("button", { name: "Sources", exact: true }).click();
-  if (
-    add &&
-    !(await dialog.getByLabel("Feed URL", { exact: true }).isVisible())
-  )
-    await dialog
-      .getByRole("button", { name: "Add source", exact: true })
-      .click();
-}
-export async function closeNewsSources(page: import("@playwright/test").Page) {
-  const dialog = page.getByRole("dialog", { name: "Sources", exact: true });
-  if (await dialog.isVisible())
-    await dialog
-      .getByRole("button", { name: "Close dialog", exact: true })
-      .click();
-}
-export async function newsFetchControl(
-  page: import("@playwright/test").Page,
-  enabled: boolean,
-) {
-  await openNewsSources(page);
-  const control = page
-    .getByRole("dialog", { name: "Sources", exact: true })
-    .getByRole("button", { name: "Fetch", exact: true })
-    .first();
-  if (enabled) await expect(control).toBeEnabled();
-  else await expect(control).toBeDisabled();
-  await closeNewsSources(page);
-}
-
-export async function exactReplyReview(page: import("@playwright/test").Page) {
-  const control = page.getByRole("checkbox", {
-    name: "Review each reply",
-    exact: true,
-    includeHidden: true,
-  });
-  await revealControl(page, control, "Options");
-  await control.check();
-}
-
 export async function openConversationList(
   page: import("@playwright/test").Page,
 ) {
@@ -165,15 +119,6 @@ export async function revealControl(
   await expect(control).toBeVisible();
 }
 
-export async function openEvidence(page: import("@playwright/test").Page) {
-  const options = page.locator(".message-options");
-  if ((await options.getAttribute("open")) === null)
-    await options.locator(":scope > summary").click();
-  const evidence = page.locator(".chat-evidence");
-  if ((await evidence.getAttribute("open")) === null)
-    await evidence.locator(":scope > summary").click();
-}
-
 export async function openUpdateSettings(
   page: import("@playwright/test").Page,
 ) {
@@ -196,13 +141,6 @@ export async function openUpdateSettings(
   }
   const panel = dialog.getByRole("region", { name: "Updates & recovery" });
   await expect(panel).toBeVisible();
-}
-
-export async function openAISchedules(page: import("@playwright/test").Page) {
-  const pane = page.locator(".scheduled-ai-disclosure");
-  await expect(pane).toBeAttached();
-  if ((await pane.getAttribute("open")) === null)
-    await pane.locator(":scope > summary").click();
 }
 
 export const exec = promisify(execFile);
@@ -293,26 +231,6 @@ export async function privateCLI(args: string[], input?: unknown) {
   if (code !== 0) throw new Error(error);
   return JSON.parse(output);
 }
-// Explicit fixture setup; never normalize production/negative request payloads.
-export async function fixtureProviderSelection(
-  provider: "openai" | "anthropic" | "xai",
-) {
-  const account = await privateCLI(["ai-connection", "--request-stdin"], {
-    action: "add",
-    provider,
-    name: "Preference fixture",
-    key: `fased-test-${provider}-browser-preference-key`,
-    passphrase: "disposable-browser-preference-vault",
-  });
-  const model = account.catalog.models.find(
-    (m: { recommended: boolean; provider: string }) =>
-      m.recommended && m.provider === provider,
-  );
-  expect(model).toBeTruthy();
-  expect(account.testOnly).toBe(true);
-  return { provider, model: model.id, accountRef: account.ref };
-}
-
 export async function captureScreenshot(
   page: Page,
   options?: Parameters<Page["screenshot"]>[0],

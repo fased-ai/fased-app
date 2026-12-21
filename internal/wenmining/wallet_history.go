@@ -43,15 +43,49 @@ func (e *Engine) applyMiningReceipts(ctx context.Context, wid string, receipts [
 			(r.State != custody.LedgerConfirmed && r.State != custody.LedgerFailed) {
 			continue
 		}
+		if r.State == custody.LedgerConfirmed {
+			if r.Cluster == "devnet" && r.ObservedSlot != 0 && (r.Operation == custody.MiningOpClaimSatBatch || r.Operation == custody.MiningOpClaimSat) {
+				e.cacheMu.Lock()
+				if e.claimSlots == nil || len(e.claimSlots) >= 2048 {
+					e.claimSlots = make(map[string]uint64)
+				}
+				e.claimSlots[r.TxSignature] = r.ObservedSlot
+				e.cacheMu.Unlock()
+			}
+			var kind string
+			switch r.Operation {
+			case custody.MiningOpCloseNonce:
+				// Apply the group before retiring the pending row. If the
+				// process stops here, signer replay can safely finish it.
+				if err := update(r.Cluster, `UPDATE mining_entries AS m SET nonce_closed=1 FROM mining_entries AS c
+ WHERE c.wallet_id=? AND c.cluster=? AND c.kind='close_nonce' AND c.tx_signature=?
+ AND c.status IN ('broadcast','unknown','broadcasting','reserved','confirmed') AND c.nonce>0
+ AND m.wallet_id=c.wallet_id AND m.cluster=c.cluster AND m.round_slot=c.round_slot
+ AND m.kind='commit' AND m.status='confirmed' AND m.nonce>0 AND m.nonce/64=c.nonce/64 AND m.nonce_closed=0`, wid, r.Cluster, r.TxSignature); err != nil {
+					return err
+				}
+			case custody.MiningOpClaim:
+				kind = "claim_sol"
+			case custody.MiningOpClaimSat, custody.MiningOpClaimSatBatch:
+				kind = "claim_sat"
+			case custody.MiningOpClaimBtc, custody.MiningOpClaimBtcBatch:
+				kind = "claim_btc"
+			}
+			if kind != "" {
+				if err := e.completeClaimRows(ctx, wid, r.Cluster, kind, r.TxSignature); err != nil {
+					return err
+				}
+			}
+		}
 		if r.Operation == custody.MiningOpCommit && r.ReviewID != "" {
 			// The signer may have persisted a receipt before the app recorded its signature.
 			if err := update(r.Cluster, `UPDATE mining_entries SET status=?,tx_signature=?
-                WHERE wallet_id=? AND cluster=? AND kind='commit' AND review_id=? AND tx_signature='' AND status IN ('broadcasting','unknown','broadcast')`, r.State, r.TxSignature, wid, r.Cluster, r.ReviewID); err != nil {
+                WHERE wallet_id=? AND cluster=? AND kind='commit' AND review_id=? AND tx_signature='' AND status IN ('broadcast','unknown','broadcasting','reserved')`, r.State, r.TxSignature, wid, r.Cluster, r.ReviewID); err != nil {
 				return err
 			}
 		}
 		if err := update(r.Cluster, `UPDATE mining_entries SET status=?
-   WHERE wallet_id=? AND cluster=? AND tx_signature=? AND tx_signature<>'' AND status IN ('broadcast','unknown','broadcasting')`, r.State, wid, r.Cluster, r.TxSignature); err != nil {
+   WHERE wallet_id=? AND cluster=? AND tx_signature=? AND tx_signature<>'' AND status IN ('broadcast','unknown','broadcasting','reserved')`, r.State, wid, r.Cluster, r.TxSignature); err != nil {
 			return err
 		}
 	}
@@ -76,7 +110,7 @@ func (e *Engine) recoverMiningReceipts(ctx context.Context, wid string) {
 	e.receiptReplayAt[wid] = now
 	e.cacheMu.Unlock()
 	var pending int
-	if err := e.db.QueryRowContext(ctx, `SELECT 1 FROM mining_entries WHERE wallet_id=? AND status IN ('broadcast','unknown','broadcasting') AND (tx_signature<>'' OR review_id<>'') LIMIT 1`, wid).Scan(&pending); err != nil {
+	if err := e.db.QueryRowContext(ctx, `SELECT 1 FROM mining_entries WHERE wallet_id=? AND status IN ('broadcast','unknown','broadcasting','reserved') AND (tx_signature<>'' OR review_id<>'') LIMIT 1`, wid).Scan(&pending); err != nil {
 		return
 	}
 	recent, err := e.custody.ListLedgerEntries(ctx, wid, 128, 0, "")
@@ -158,6 +192,19 @@ func (e *Engine) archiveSettlementRange(ctx context.Context, c string, bind clus
 			if miner.Address != pub || miner.Entries != count || miner.ReturnedSOL < 0 || miner.ReturnedSOL > miner.CommittedSOL || miner.EarnedSAT < 0 || miner.EarnedBTC < 0 || math.Round(miner.CommittedSOL*1e9) != float64(stake) || stake > 1<<53 {
 				continue
 			}
+			// New indexer rows carry integer amounts. Use the float adapter
+			// only for older snapshots that predate those fields.
+			if miner.StakeLamports != "" && miner.StakeLamports != strconv.FormatUint(stake, 10) {
+				continue
+			}
+			returned := uint64(math.Round(miner.ReturnedSOL * 1e9))
+			if miner.ReturnedLamports != "" {
+				n, parseErr := strconv.ParseUint(miner.ReturnedLamports, 10, 64)
+				if parseErr != nil || n > stake {
+					continue
+				}
+				returned = n
+			}
 			// Older snapshots contain exact wallet totals but no A–E amounts.
 			// Recover only the split from confirmed, distinct reveals. Never use
 			// stake proportions to estimate an award or overwrite a partial split.
@@ -180,6 +227,25 @@ func (e *Engine) archiveSettlementRange(ctx context.Context, c string, bind clus
 				v := uint64(math.Round(value * 1e9))
 				sum += v
 				ranges = append(ranges, strconv.FormatUint(v, 10))
+			}
+			if len(miner.RangeStakeLamports) > 0 {
+				if len(miner.RangeStakeLamports) != 5 {
+					continue
+				}
+				left := stake
+				for _, amount := range miner.RangeStakeLamports {
+					n, err := strconv.ParseUint(amount, 10, 64)
+					if err != nil || n > left {
+						left = ^uint64(0)
+						break
+					}
+					left -= n
+				}
+				if left != 0 {
+					continue
+				}
+				ranges = miner.RangeStakeLamports
+				sum = stake
 			}
 			if len(ranges) != 5 || sum != stake {
 				continue
@@ -212,12 +278,17 @@ func (e *Engine) archiveSettlementRange(ctx context.Context, c string, bind clus
 			if payment.slot == 0 && round.PayoutObservedAtMs > 0 && paid > 0 && parseErr == nil {
 				timing = &ReceiptTiming{ObservedAtMs: round.PayoutObservedAtMs}
 			}
+			if miner.ReturnedIncludesFallback && (parseErr != nil || paid == 0 || paid > returned) {
+				continue
+			}
 			ready = append(ready, ArchivedWalletRound{
+				SatAtoms: miner.SatAtoms, BtcAtoms: miner.BtcAtoms, ReturnedIncludesFallback: miner.ReturnedIncludesFallback,
+				ReturnComplete:       paid > 0 || round.MinerBtcSolSOL == 0 || round.MinerBtcTotal > 0,
 				Timing:               timing,
 				FallbackPaidLamports: miner.FallbackPaidLamports,
 				CompletePrincipal:    true, RoundSlot: slot, Entries: count, Start: round.Start, Phase: round.Phase, WinningRange: round.WinningRange, WinningLetter: round.Code, MoveBps: round.MoveBps,
 				RangeInnerBps: round.InnerBps, RangeOuterBps: round.OuterBps, RangeStakeSOL: miner.RangeStakeSOL, RangeStakeLamports: ranges, ExactHits: miner.ExactHits, FavoriteRange: miner.FavoriteRange,
-				StakeSOL: miner.CommittedSOL, StakeLamports: strconv.FormatUint(stake, 10), ReturnedSOL: miner.ReturnedSOL, ReturnedLamports: strconv.FormatUint(uint64(math.Round(miner.ReturnedSOL*1e9)), 10),
+				StakeSOL: miner.CommittedSOL, StakeLamports: strconv.FormatUint(stake, 10), ReturnedSOL: miner.ReturnedSOL, ReturnedLamports: strconv.FormatUint(returned, 10),
 				ExactStakeSOL: miner.ExactStakeSOL, SatAwarded: miner.EarnedSAT, BtcAwarded: miner.EarnedBTC})
 			break
 		}
@@ -261,11 +332,12 @@ func (e *Engine) archiveSettlementRange(ctx context.Context, c string, bind clus
  VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(cluster,program_id,ledger_id,wallet_pubkey,round_slot)
  DO UPDATE SET payload_json=CASE WHEN json_extract(mining_wallet_ledger.payload_json,'$.completePrincipal')=1
  THEN json_set(mining_wallet_ledger.payload_json,'$.fallbackPaidLamports',json_extract(excluded.payload_json,'$.fallbackPaidLamports'),
- '$.receiptTiming',json_extract(excluded.payload_json,'$.receiptTiming'))
+ '$.returnComplete',json('true'),'$.receiptTiming',json_extract(excluded.payload_json,'$.receiptTiming'))
  ELSE excluded.payload_json END,updated_at=excluded.updated_at,start_sec=excluded.start_sec
  WHERE coalesce(json_extract(mining_wallet_ledger.payload_json,'$.fallbackPaidLamports'),'0')='0'
  AND (coalesce(json_extract(mining_wallet_ledger.payload_json,'$.completePrincipal'),0)=0 OR
  (json_extract(excluded.payload_json,'$.fallbackPaidLamports') IS NOT NULL
+ AND coalesce(json_extract(mining_wallet_ledger.payload_json,'$.returnedIncludesFallback'),0)=coalesce(json_extract(excluded.payload_json,'$.returnedIncludesFallback'),0)
  AND mining_wallet_ledger.start_sec=excluded.start_sec
  AND json_extract(mining_wallet_ledger.payload_json,'$.btcAwarded')=0
  AND json_extract(mining_wallet_ledger.payload_json,'$.winningRange')=json_extract(excluded.payload_json,'$.winningRange')
@@ -363,7 +435,7 @@ func (p *wenWalletLedgerPayload) validateRounds() error {
 		}
 		fallback, _ := strconv.ParseUint(r.FallbackPaidLamports, 10, 64)
 		btc, _ := strconv.ParseUint(r.BtcAtoms, 10, 64)
-		if fallback > 0 && btc > 0 {
+		if fallback > 0 && btc > 0 || r.ReturnedIncludesFallback && (fallback == 0 || fallback > returned) {
 			return fmt.Errorf("invalid receipt for round #%d", r.RoundSlot)
 		}
 		if len(r.RangeStakeLamports) == 0 && !r.CompletePrincipal {
@@ -385,4 +457,29 @@ func (p *wenWalletLedgerPayload) validateRounds() error {
 		}
 	}
 	return nil
+}
+
+// Use the original wallet, page and proven completed subset on both immediate
+// and delayed confirmation. Old receipts have a zero mask and prove no rows.
+func (e *Engine) completeClaimRows(ctx context.Context, wid, cluster, kind, sig string) error {
+	if sig == "" {
+		return nil
+	}
+	var column string
+	switch kind {
+	case "claim_sol":
+		column = "sol_claimed"
+	case "claim_sat":
+		column = "sat_claimed"
+	case "claim_btc":
+		column = "btc_claimed"
+	default:
+		return nil
+	}
+	_, err := e.db.ExecContext(ctx, `UPDATE mining_entries AS m SET `+column+`=1 FROM mining_entries AS c
+ WHERE c.wallet_id=? AND c.cluster=? AND c.kind=? AND c.tx_signature=? AND c.status!='failed'
+ AND m.kind='commit' AND m.status='confirmed' AND m.wallet_id=c.wallet_id AND m.cluster=c.cluster
+ AND m.round_slot=c.round_slot AND m.shard_id=c.shard_id AND m.page=c.page AND m.entry_row BETWEEN 0 AND 7
+ AND (c.claim_complete_mask & (1 << m.entry_row)) != 0 AND m.`+column+`=0`, wid, cluster, kind, sig)
+	return err
 }

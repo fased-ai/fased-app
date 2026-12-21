@@ -112,3 +112,30 @@ describe("unified notifications engine helpers", () => {
     expect(shouldSuppressOSPushForVisibleTab(true)).toBe(false);
   });
 });
+
+it("keeps account details and order amounts off the lock screen", async () => {
+  const { dispatchOSNotification } = await import("./os-notifications");
+  const shown: unknown[] = [];
+  class FakeNotification {
+    static permission = "granted";
+    constructor(title: string, options: unknown) {
+      shown.push({ title, options });
+    }
+  }
+  vi.stubGlobal("window", { Notification: FakeNotification });
+  try {
+    expect(
+      dispatchOSNotification(
+        "wallet-A",
+        "Withdraw 200 USDC",
+        "Secret account detail",
+        true,
+      ),
+    ).toBe(true);
+    expect(JSON.stringify(shown)).not.toMatch(
+      /200 USDC|Secret account|wallet-A/,
+    );
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

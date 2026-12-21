@@ -45,7 +45,7 @@ func TestExternalMCPClientIntegrationAndRetiredJevRoutes(t *testing.T) {
 	}
 
 	// External MCP Client CRUD + sync + call (fixture endpoint -> zero outbound network).
-	putClient := doV2JSONRequest(t, http.MethodPut, ts.URL+"/api/v1/mcp/clients", ts.URL, token, csrf, `{"id":"ext-py","name":"Python Lab","endpoint":"https://lab.mcp.invalid/mcp","authToken":"ext-tok-1"}`, "application/json")
+	putClient := doV2JSONRequest(t, http.MethodPut, ts.URL+"/api/v1/mcp/clients", ts.URL, token, csrf, `{"id":"ext-py","name":"Python Lab","allowedTools":["fixture_quote_lookup"],"endpoint":"https://lab.mcp.invalid/mcp","authToken":"ext-tok-1"}`, "application/json")
 	if putClient.StatusCode != http.StatusOK {
 		putClient.Body.Close()
 		t.Fatalf("PUT /api/v1/mcp/clients expected 200, got %d", putClient.StatusCode)

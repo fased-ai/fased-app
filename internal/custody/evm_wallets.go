@@ -37,16 +37,6 @@ const (
 	defaultPublicEVMHost = "ethereum-rpc.publicnode.com"
 )
 
-// ValidEVMRole reports whether an EVM wallet role is supported.
-func ValidEVMRole(role string) bool {
-	switch strings.ToLower(strings.TrimSpace(role)) {
-	case EVMRoleTrading, EVMRoleVault, EVMRoleWatch:
-		return true
-	default:
-		return false
-	}
-}
-
 // EVMAssetCap configures per-transaction and daily raw-unit caps for an ERC-20 token contract.
 type EVMAssetCap struct {
 	Contract    string `json:"contract"`
@@ -179,13 +169,6 @@ func evmRPCHostLabel(rawURL string) string {
 		return strings.ToLower(u.Hostname())
 	}
 	return ""
-}
-
-// EVMRawKeyExport holds sensitive secp256k1 private key hex for local owner backup only.
-type EVMRawKeyExport struct {
-	WalletID      string `json:"walletId"`
-	Address       string `json:"address"`
-	PrivateKeyHex string `json:"privateKeyHex"`
 }
 
 // EVMRecoveryPackage stores an Argon2id+AES-GCM encrypted EVM private key backup.
@@ -425,23 +408,6 @@ func parseBigUintOrZero(raw string) (*big.Int, error) {
 	return v, nil
 }
 
-func evmApprovalRank(mode string) int {
-	switch mode {
-	case ApprovalManualReview:
-		return 0
-	case ApprovalSemiAuto:
-		return 1
-	case ApprovalBoundedAuto:
-		return 2
-	default:
-		return 0
-	}
-}
-
-func normalizeEVMPolicy(role string, pol EVMPolicy) (EVMPolicy, error) {
-	return NormalizeEVMPolicy(role, pol)
-}
-
 // NormalizeEVMPolicy validates and canonicalizes an EVMPolicy for a wallet role.
 func NormalizeEVMPolicy(role string, pol EVMPolicy) (EVMPolicy, error) {
 	out := pol
@@ -576,7 +542,7 @@ func isEVMPolicyTighterOrEqual(prev, next EVMPolicy) bool {
 
 // IsEVMPolicyTighterOrEqual reports whether next never weakens caps or permissions relative to prev.
 func IsEVMPolicyTighterOrEqual(prev, next EVMPolicy) bool {
-	if evmApprovalRank(next.ApprovalMode) > evmApprovalRank(prev.ApprovalMode) {
+	if approvalRank(next.ApprovalMode) > approvalRank(prev.ApprovalMode) {
 		return false
 	}
 	if next.AllowAgents && !prev.AllowAgents {
@@ -1091,11 +1057,21 @@ func (s *Service) adjustEVMDailyUsageLocked(ctx context.Context, walletID string
 	if s.db == nil {
 		return errors.New("custody store closed")
 	}
+	return adjustEVMDailyUsage(ctx, s.db, walletID, chainID, day, deltaWei, deltaTx)
+}
+
+func adjustEVMDailyUsage(ctx context.Context, q sqlExecQuerier, walletID string, chainID uint64, day string, deltaWei *big.Int, deltaTx int) error {
 	var curStr string
 	var curCnt int
-	_ = s.db.QueryRowContext(ctx, `SELECT spent_wei, tx_count FROM evm_daily_usage WHERE wallet_id = ? AND chain_id = ? AND day_utc = ?`,
+	err := q.QueryRowContext(ctx, `SELECT spent_wei, tx_count FROM evm_daily_usage WHERE wallet_id = ? AND chain_id = ? AND day_utc = ?`,
 		walletID, chainID, day).Scan(&curStr, &curCnt)
-	curWei, _ := parseBigUintOrZero(curStr)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	curWei, err := parseBigUintOrZero(curStr)
+	if err != nil {
+		return err
+	}
 	nextWei := new(big.Int).Add(curWei, deltaWei)
 	if nextWei.Sign() < 0 {
 		nextWei = big.NewInt(0)
@@ -1104,7 +1080,7 @@ func (s *Service) adjustEVMDailyUsageLocked(ctx context.Context, walletID string
 	if nextCnt < 0 {
 		nextCnt = 0
 	}
-	_, err := s.db.ExecContext(ctx, `
+	_, err = q.ExecContext(ctx, `
 INSERT INTO evm_daily_usage (wallet_id, chain_id, day_utc, spent_wei, tx_count)
 VALUES (?, ?, ?, ?, ?)
 ON CONFLICT(wallet_id, chain_id, day_utc) DO UPDATE SET
@@ -1570,7 +1546,7 @@ func (s *Service) UpdateEVMPolicy(ctx context.Context, walletID string, next EVM
 	if err != nil {
 		return EVMWalletPublic{}, err
 	}
-	norm, err := normalizeEVMPolicy(cur.Role, next)
+	norm, err := NormalizeEVMPolicy(cur.Role, next)
 	if err != nil {
 		return EVMWalletPublic{}, err
 	}
@@ -1702,6 +1678,9 @@ func (s *Service) FetchEVMBalance(ctx context.Context, walletID string, tokenCon
 		cid, _, pErr := probeEVMRPC(ctx, client, ep)
 		if pErr != nil {
 			return pErr
+		}
+		if cid == 0 || cid != w.RPC.ChainID {
+			return fmt.Errorf("%w: wallet RPC chain changed", ErrPolicyDenied)
 		}
 		if bErr := evmJSONRPCCall(ctx, client, ep, "eth_getBalance", []any{w.Address, "latest"}, &balWeiHex); bErr != nil {
 			return bErr
@@ -2639,40 +2618,4 @@ func (s *Service) ImportEVMEncryptedRecovery(ctx context.Context, archiveRaw []b
 	}
 	targetName := firstStr(strings.TrimSpace(name), "Restored EVM "+targetRole)
 	return s.insertEVMWalletRecord(ctx, targetName, EVMCustodyNativeSigner, targetRole, addr, privKey, nil, rpcStatus, canonRPC, "owner-restore")
-}
-
-// ExportEVMRawPrivateKey exports the 0x hex secp256k1 private key strictly on owner.sock.
-func (s *Service) ExportEVMRawPrivateKey(ctx context.Context, walletID string, ack bool) (EVMRawKeyExport, error) {
-	if !ack {
-		return EVMRawKeyExport{}, errors.New("explicit acknowledgement required before exporting raw private key")
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.db == nil {
-		return EVMRawKeyExport{}, errors.New("custody store closed")
-	}
-	w, err := s.getEVMWalletLocked(ctx, walletID)
-	if err != nil {
-		return EVMRawKeyExport{}, err
-	}
-	if w.Custody != EVMCustodyNativeSigner {
-		return EVMRawKeyExport{}, fmt.Errorf("%w: only native EVM wallets have an exportable key", ErrRoleDenied)
-	}
-	var kn, kc []byte
-	if err := s.db.QueryRowContext(ctx, `SELECT key_nonce, key_ciphertext FROM evm_wallets WHERE id = ?`, w.ID).Scan(&kn, &kc); err != nil {
-		return EVMRawKeyExport{}, err
-	}
-	privKey, err := s.openBytes("custody-evm:"+w.ID+":"+w.Address, kn, kc)
-	if err != nil {
-		return EVMRawKeyExport{}, err
-	}
-	defer clear(privKey)
-	outHex := "0x" + hex.EncodeToString(privKey)
-	_ = s.appendAuditLocked(ctx, w.ID, "evm_raw_key_exported", "owner-local",
-		"Exported raw secp256k1 private key (custody reduced)", "")
-	return EVMRawKeyExport{
-		WalletID:      w.ID,
-		Address:       w.Address,
-		PrivateKeyHex: outHex,
-	}, nil
 }

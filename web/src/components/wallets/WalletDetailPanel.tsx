@@ -8,7 +8,6 @@ import {
   Download,
   ExternalLink,
   Globe2,
-  KeyRound,
   LockKeyhole,
   Pencil,
   RefreshCw,
@@ -63,7 +62,6 @@ export function WalletDetailPanel({
   audit,
   history,
   agents,
-  rawKeyExportAllowed,
   vaultLocked = false,
   busy,
   copiedAddress,
@@ -73,7 +71,6 @@ export function WalletDetailPanel({
   onRefreshHistory,
   onToggleFreeze,
   onOpenBackup,
-  onOpenExportKey,
   onOpenReceive,
   onOpenSendModal,
   onOpenGlobalRpc,
@@ -113,7 +110,6 @@ export function WalletDetailPanel({
   audit: AuditEntry[];
   history: OnchainTxRecord[];
   agents: { id: string; name: string }[];
-  rawKeyExportAllowed: boolean;
   vaultLocked?: boolean;
   busy: boolean;
   copiedAddress: boolean;
@@ -123,7 +119,6 @@ export function WalletDetailPanel({
   onRefreshHistory: (walletId: string) => Promise<void>;
   onToggleFreeze: () => Promise<void>;
   onOpenBackup: () => void;
-  onOpenExportKey: () => void;
   onOpenReceive: () => void;
   onOpenSendModal: (mode: SendSwapMode, mint: string, decimals: string) => void;
   onOpenGlobalRpc: () => void;
@@ -300,7 +295,6 @@ export function WalletDetailPanel({
       agents={agents}
       defaultRpc={defaultRpc}
       balance={selBalance}
-      rawKeyExportAllowed={rawKeyExportAllowed}
       busy={busy}
       t={t}
       onSavePolicy={onSavePolicy}
@@ -314,7 +308,6 @@ export function WalletDetailPanel({
       onPrepareSweep={onPrepareSweep}
       onToggleFreeze={onToggleFreeze}
       onOpenBackup={onOpenBackup}
-      onOpenExportKey={onOpenExportKey}
       onFetchRemovalPreflight={onFetchRemovalPreflight}
       onDrainWallet={onDrainWallet}
       onArchiveWallet={onArchiveWallet}
@@ -495,18 +488,7 @@ export function WalletDetailPanel({
                   <Download size={14} aria-hidden="true" />
                 </button>
               )}
-              {rawKeyExportAllowed && selected.custody === "native_signer" && (
-                <button
-                  type="button"
-                  className="f-icon-btn"
-                  aria-label={t("Export Private Key")}
-                  data-tooltip={t("Export Private Key")}
-                  disabled={busy}
-                  onClick={onOpenExportKey}
-                >
-                  <KeyRound size={14} aria-hidden="true" />
-                </button>
-              )}
+
               <button
                 type="button"
                 className="f-icon-btn"
@@ -612,14 +594,6 @@ export function WalletDetailPanel({
                   </button>
                   {canSwapOrBridge && (
                     <>
-                      <button
-                        type="button"
-                        className="wt-btn-soft"
-                        onClick={() => onOpenSendModal("bridge", "", "9")}
-                      >
-                        <Globe2 size={14} aria-hidden="true" />
-                        <span>{t("Bridge")}</span>
-                      </button>
                       <button
                         type="button"
                         className={

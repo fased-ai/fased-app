@@ -45,9 +45,6 @@ func buildTestTarGzArchive(t *testing.T, binName string, content []byte) (string
 
 func TestSelfUpdateOfflineArchiveKeepPrevAndRollback(t *testing.T) {
 	t.Parallel()
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX tar.gz archive swap test")
-	}
 	targetDir := t.TempDir()
 	binName := cliBinaryName("fased-app", runtime.GOOS)
 	dst := filepath.Join(targetDir, binName)
@@ -57,7 +54,19 @@ func TestSelfUpdateOfflineArchiveKeepPrevAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	archivePath, archiveSHA := buildTestTarGzArchive(t, binName, newBytes)
+	archive := func(content []byte) (string, string) {
+		t.Helper()
+		if runtime.GOOS != "windows" {
+			return buildTestTarGzArchive(t, binName, content)
+		}
+		data := buildTestZip(t, map[string][]byte{"fased-app-windows-" + runtime.GOARCH + "/" + binName: content})
+		path := filepath.Join(t.TempDir(), "fased-app-windows-"+runtime.GOARCH+".zip")
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path, shaHex(data)
+	}
+	archivePath, archiveSHA := archive(newBytes)
 
 	// 1. Wrong checksum fails closed without modifying binary.
 	if _, err := SelfUpdateCLI(context.Background(), CLISelfUpdateOptions{
@@ -93,6 +102,41 @@ func TestSelfUpdateOfflineArchiveKeepPrevAndRollback(t *testing.T) {
 	}
 	if _, err := os.Stat(dst + ".prev"); err != nil {
 		t.Fatalf("expected retained .prev backup when KeepPrevBackup=true: %v", err)
+	}
+
+	// A repeat must not stop the running app or overwrite the last good generation.
+	original, err := os.Stat(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range []bool{true, false} {
+		res, err = SelfUpdateCLI(context.Background(), CLISelfUpdateOptions{
+			CurrentVersion: "0.7.7", TargetDir: targetDir, CheckOnly: check,
+			FromArchivePath: archivePath, FromArchiveSHA256: archiveSHA,
+			BeforeSwap: func(context.Context) (bool, error) {
+				t.Fatal("repeat stopped the running app")
+				return false, nil
+			},
+		})
+		current, statErr := os.Stat(dst)
+		if err != nil || statErr != nil || res.UpdateAvailable || res.Applied || !os.SameFile(original, current) {
+			t.Errorf("repeat check=%v: %+v, %v, %v", check, res, err, statErr)
+		}
+	}
+
+	// A different archive must not overwrite an unresolved in-app rollback.
+	data := t.TempDir()
+	if err := os.WriteFile(filepath.Join(data, "update-pending.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	next, digest := archive([]byte("other candidate"))
+	if _, err := SelfUpdateCLI(t.Context(), CLISelfUpdateOptions{CurrentVersion: "0.7.7", TargetDir: targetDir, DataDir: data, FromArchivePath: next, FromArchiveSHA256: digest,
+		BeforeSwap: func(context.Context) (bool, error) {
+			t.Fatal("stopped service with rollback pending")
+			return false, nil
+		},
+	}); err == nil {
+		t.Fatal("update overwrote a pending rollback")
 	}
 
 	// 3. RollbackCLIBinaries restores the previous binary cleanly.

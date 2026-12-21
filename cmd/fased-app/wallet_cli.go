@@ -233,7 +233,7 @@ func walletCommand(args []string, in *os.File, out, errOut io.Writer) error {
 			fs.SetOutput(errOut)
 			dir := fs.String("data-dir", defDir, "state directory")
 			sock := fs.String("socket", "", "optional fased-signer owner socket path")
-			name := fs.String("name", "Trading Swarm", "cluster name")
+			name := fs.String("name", "", "cluster name (defaults to the wallet role and Cluster)")
 			count := fs.Int("count", 2, "number of derived wallets (1..25)")
 			role := fs.String("role", custody.RoleTrading, "wallet role (agent|trading|vault|mining)")
 			rpcURL := fs.String("rpc-url", "", "Solana RPC URL (defaults to workspace default RPC)")
@@ -380,7 +380,7 @@ func walletCommand(args []string, in *os.File, out, errOut io.Writer) error {
 
 	case "recovery":
 		if len(rest) == 0 {
-			return errors.New("usage: fased-app wallet recovery export|import|export-raw [options]")
+			return errors.New("usage: fased-app wallet recovery export|import [options]")
 		}
 		action := rest[0]
 		subRest := rest[1:]
@@ -458,44 +458,6 @@ func walletCommand(args []string, in *os.File, out, errOut io.Writer) error {
 				return err
 			}
 			return json.NewEncoder(out).Encode(w)
-
-		case "export-raw":
-			fs := flag.NewFlagSet("wallet recovery export-raw", flag.ContinueOnError)
-			fs.SetOutput(errOut)
-			dir := fs.String("data-dir", defDir, "state directory")
-			sock := fs.String("socket", "", "optional fased-signer owner Unix socket path")
-			walletID := fs.String("wallet-id", "", "wallet id")
-			output := fs.String("output", "", "new clean absolute output path")
-			ack := fs.Bool("acknowledge-custody-reduction", false, "explicitly acknowledge raw key export outside signer custody")
-			ownerPassFile := fs.String("owner-password-file", "", "optional file containing custody owner password when exporting over owner socket")
-			if err := fs.Parse(subRest); err != nil {
-				return err
-			}
-			if !*ack {
-				return errors.New("raw private keypair export reduces custody protection; pass --acknowledge-custody-reduction to confirm")
-			}
-			be, sc, svc, err := openCLIWalletBackend(ctx, *dir, *sock)
-			if err != nil {
-				return err
-			}
-			defer be.Close()
-			if sc != nil {
-				pass, pErr := readCLIOwnerPassword(in, errOut, *ownerPassFile)
-				if pErr != nil {
-					return pErr
-				}
-				proof, _, aErr := sc.AuthorizeOwnerAction(ctx, pass, "export-raw-key", *walletID)
-				if aErr != nil {
-					return aErr
-				}
-				err = sc.ExportRawKeypairFile(custody.WithOwnerProof(ctx, proof), *walletID, *output, *ack)
-			} else {
-				err = svc.ExportRawKeypairFile(ctx, *walletID, *output, *ack)
-			}
-			if err != nil {
-				return err
-			}
-			return json.NewEncoder(out).Encode(map[string]any{"output": *output, "custodyReduced": true})
 
 		default:
 			return fmt.Errorf("unknown wallet recovery action %q", action)

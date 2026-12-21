@@ -6,11 +6,11 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/hyperliquid"
 	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/tradeexec"
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
@@ -91,7 +91,6 @@ type SolanaMainnetExecuteRequest struct {
 }
 
 type stage4Runtime struct {
-	mu                sync.Mutex
 	profile           string
 	mainnetPolicy     venuecrypto.MainnetCappedPolicy
 	agentVaultID      string
@@ -102,52 +101,25 @@ type stage4Runtime struct {
 	hyperliquidClient *hyperliquid.Client
 }
 
-var (
-	stage4RuntimeMu sync.RWMutex
-	stage4Runtimes  = map[*Store]*stage4Runtime{}
-)
-
-func init() {
-	stage4CapabilitiesHook = func(s *Store) (bool, bool, bool) {
-		if s != nil && s.liveCustodyEnabled() {
-			return true, true, false
-		}
-		rt := s.stage4Runtime()
-		if rt != nil && (rt.profile == venuecrypto.ExecutionProfileTestnet || rt.profile == venuecrypto.ExecutionProfileMainnetCapped) {
-			return true, true, false
-		}
-		return false, false, false
-	}
-	stage4LiveExecutionHook = func(s *Store) bool {
-		rt := s.stage4Runtime()
-		return rt != nil && (rt.profile == venuecrypto.ExecutionProfileTestnet || rt.profile == venuecrypto.ExecutionProfileMainnetCapped) && !hyperliquidActivationEnabled && !venuecrypto.HyperliquidActivationEnabled
-	}
-	stage4MainnetCappedHook = func(s *Store) (bool, uint64) {
-		rt := s.stage4Runtime()
-		if rt != nil && rt.profile == venuecrypto.ExecutionProfileMainnetCapped {
-			return true, rt.mainnetPolicy.MaxOrderMicroUSD
-		}
-		return false, 0
-	}
-	stage4ClearHook = func(s *Store) {
-		s.clearStage4Runtime()
-	}
+func (s *Store) executionEnabled() bool {
+	rt := s.stage4Runtime()
+	return s.liveCustodyEnabled() || rt != nil && (rt.profile == venuecrypto.ExecutionProfileTestnet || rt.profile == venuecrypto.ExecutionProfileMainnetCapped)
 }
 
 func (s *Store) stage4MainnetCapped() (bool, uint64) {
-	if stage4MainnetCappedHook != nil {
-		return stage4MainnetCappedHook(s)
+	if rt := s.stage4Runtime(); rt != nil && rt.profile == venuecrypto.ExecutionProfileMainnetCapped {
+		return true, rt.mainnetPolicy.MaxOrderMicroUSD
 	}
 	return false, 0
 }
 
 func (s *Store) stage4Runtime() *stage4Runtime {
-	if s == nil {
+	if s == nil || s.closing.Load() {
 		return nil
 	}
-	stage4RuntimeMu.RLock()
-	defer stage4RuntimeMu.RUnlock()
-	return stage4Runtimes[s]
+	s.stage4Mu.RLock()
+	defer s.stage4Mu.RUnlock()
+	return s.stage4
 }
 
 func (s *Store) stage4HyperliquidClient(netName string) *hyperliquid.Client {
@@ -158,21 +130,29 @@ func (s *Store) stage4HyperliquidClient(netName string) *hyperliquid.Client {
 	return nil
 }
 
-func (s *Store) clearStage4Runtime() {
-	if s == nil {
-		return
-	}
-	stage4RuntimeMu.Lock()
-	rt := stage4Runtimes[s]
-	delete(stage4Runtimes, s)
-	stage4RuntimeMu.Unlock()
-	if rt != nil {
-		rt.mu.Lock()
-		hl := rt.hyperliquidClient
-		rt.mu.Unlock()
-		if hl != nil {
-			hl.CloseIdleConnections()
+// Publish immutable configuration only while this instance accepts work.
+// A replacement retires the previous client's idle connections outside the lock.
+func (s *Store) setStage4Runtime(ctx context.Context, next *stage4Runtime) error {
+	s.stage4Mu.Lock()
+	if next != nil && (s.closing.Load() || ctx.Err() != nil) {
+		s.stage4Mu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return err
 		}
+		return venuecrypto.ErrUnavailable
+	}
+	old := s.stage4
+	s.stage4 = next
+	s.stage4Mu.Unlock()
+	if old != nil && old.hyperliquidClient != nil && (next == nil || next.hyperliquidClient != old.hyperliquidClient) {
+		old.hyperliquidClient.CloseIdleConnections()
+	}
+	return nil
+}
+
+func (s *Store) clearStage4Runtime() {
+	if s != nil {
+		_ = s.setStage4Runtime(context.Background(), nil)
 	}
 }
 
@@ -185,6 +165,12 @@ func (s *Store) ConfigureTestnetExecution(ctx context.Context, cfg TestnetExecut
 	if cfg.Profile == "" || cfg.Profile == venuecrypto.ExecutionProfileOff {
 		s.clearStage4Runtime()
 		return nil
+	}
+	if s.closing.Load() {
+		return venuecrypto.ErrUnavailable
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if cfg.Profile == venuecrypto.ExecutionProfileMainnetCapped {
 		return s.configureMainnetCappedExecution(ctx, cfg)
@@ -206,26 +192,20 @@ func (s *Store) ConfigureTestnetExecution(ctx context.Context, cfg TestnetExecut
 		devnetHost = devnetExec.SanitizedHost()
 	}
 
-	hlClient := cfg.HyperliquidClient
-	if hlClient == nil {
-		hlClient, err = hyperliquid.NewTestnetExecutionClient()
-		if err != nil {
-			return err
-		}
+	hlClient, err := tradeexec.ProfileClient(venuecrypto.ExecutionProfileTestnet, cfg.HyperliquidClient)
+	if err != nil {
+		return err
 	}
-	stage4RuntimeMu.Lock()
-	stage4Runtimes[s] = &stage4Runtime{
+	return s.setStage4Runtime(ctx, &stage4Runtime{
 		profile:           venuecrypto.ExecutionProfileTestnet,
 		agentVaultID:      strings.TrimSpace(cfg.AgentVaultID),
 		devnetExecutor:    devnetExec,
 		devnetHost:        devnetHost,
 		hyperliquidClient: hlClient,
-	}
-	stage4RuntimeMu.Unlock()
-	return nil
+	})
 }
 
-func (s *Store) configureMainnetCappedExecution(_ context.Context, cfg TestnetExecutionConfig) error {
+func (s *Store) configureMainnetCappedExecution(ctx context.Context, cfg TestnetExecutionConfig) error {
 	if err := cfg.MainnetPolicy.Validate(); err != nil {
 		return err
 	}
@@ -242,35 +222,18 @@ func (s *Store) configureMainnetCappedExecution(_ context.Context, cfg TestnetEx
 		mainnetHost = mainnetExec.SanitizedHost()
 	}
 
-	hlClient := cfg.HyperliquidClient
-	if hlClient != nil {
-		if !hlClient.Controlled() || !hlClient.MainnetCapped() || hlClient.Network() != "mainnet" {
-			return venuecrypto.ErrUnavailable
-		}
-	} else {
-		hlClient, err = hyperliquid.NewMainnetCappedExecutionClient()
-		if err != nil {
-			return err
-		}
-	}
-
-	if err := s.configureStage5MainnetCapped(cfg.MainnetPolicy.MaxOrderMicroUSD); err != nil {
+	hlClient, err := tradeexec.ProfileClient(venuecrypto.ExecutionProfileMainnetCapped, cfg.HyperliquidClient)
+	if err != nil {
 		return err
 	}
-	if err := s.configureStage6MainnetCapped(cfg.MainnetPolicy.MaxOrderMicroUSD); err != nil {
-		return err
-	}
-	stage4RuntimeMu.Lock()
-	stage4Runtimes[s] = &stage4Runtime{
+	return s.setStage4Runtime(ctx, &stage4Runtime{
 		profile:           venuecrypto.ExecutionProfileMainnetCapped,
 		mainnetPolicy:     cfg.MainnetPolicy,
 		agentVaultID:      strings.TrimSpace(cfg.AgentVaultID),
 		mainnetExecutor:   mainnetExec,
 		mainnetHost:       mainnetHost,
 		hyperliquidClient: hlClient,
-	}
-	stage4RuntimeMu.Unlock()
-	return nil
+	})
 }
 
 // ConfigureTestnetExecution enables opt-in Stage 4 execution on Server.
@@ -281,33 +244,6 @@ func (server *Server) ConfigureTestnetExecution(ctx context.Context, cfg Testnet
 	return server.Store.ConfigureTestnetExecution(ctx, cfg)
 }
 
-func (s *Store) hyperliquidRequiresStepUp() bool {
-	if hyperliquidActivationEnabled || venuecrypto.HyperliquidActivationEnabled {
-		return true
-	}
-	rt := s.stage4Runtime()
-	return rt != nil && rt.profile == venuecrypto.ExecutionProfileMainnetCapped
-}
-
-func (s *Store) custodyHyperliquidReady(ctx context.Context, network string) bool {
-	cs, err := s.custodyBackend()
-	if err != nil || cs == nil {
-		return false
-	}
-	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	keys, err := cs.ListHyperliquidAgentKeys(probeCtx)
-	if err != nil {
-		return false
-	}
-	for _, k := range keys {
-		if network == "" || strings.EqualFold(k.Network, network) {
-			return true
-		}
-	}
-	return false
-}
-
 func (s *Store) executionStatus(ctx context.Context) ExecutionStatusView {
 	view := ExecutionStatusView{
 		Profile:       venuecrypto.ExecutionProfileOff,
@@ -315,38 +251,36 @@ func (s *Store) executionStatus(ctx context.Context) ExecutionStatusView {
 		WENHeld:       !miningActivationEnabled,
 	}
 	rt := s.stage4Runtime()
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	testReady, liveReady := s.tradeAccounts().Readiness(probeCtx)
 	if rt == nil || (rt.profile != venuecrypto.ExecutionProfileTestnet && rt.profile != venuecrypto.ExecutionProfileMainnetCapped) {
-		view.HyperliquidTestnet = s.custodyHyperliquidReady(ctx, "testnet")
+		view.HyperliquidTestnet = testReady.Hyperliquid
 		if s.liveCustodyEnabled() {
+			ready := liveReady
 			view.Available = true
-			view.WalletSigner = true
-			view.FinancialExecution = true
-			view.MainnetLocked = false
-			view.HyperliquidMainnet = s.custodyHyperliquidReady(ctx, "mainnet")
+			view.HyperliquidMainnet = ready.Hyperliquid
+			view.WalletSigner = ready.Solana.ID != "" || ready.Hyperliquid || ready.Lighter
+			view.FinancialExecution = view.WalletSigner
+			view.MainnetLocked = !view.FinancialExecution
 		}
 		return view
 	}
 	view.Profile = rt.profile
 	view.Available = true
-	wantHLNet := "testnet"
-	if rt.profile == venuecrypto.ExecutionProfileMainnetCapped {
-		wantHLNet = "mainnet"
+	mainnet := rt.profile == venuecrypto.ExecutionProfileMainnetCapped
+	ready := testReady
+	if mainnet {
+		ready = liveReady
 	}
-	hlReady := s.custodyHyperliquidReady(ctx, wantHLNet)
-	hasCustody := false
-	if cs, err := s.custodyBackend(); err == nil && cs != nil {
-		hasCustody = true
-		probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		if ws, wErr := cs.ListWallets(probeCtx); wErr == nil && len(ws) > 0 {
-			view.SignerPublicKey = ws[0].PublicKey
-			view.SignerNetwork = ws[0].RPC.Cluster
-		}
-		cancel()
-	}
-	hasLiveStage4Venue := hasCustody || rt.devnetExecutor != nil || rt.mainnetExecutor != nil || hlReady
+	view.SignerPublicKey = ready.Solana.Address
+	view.SignerNetwork = ready.Solana.Cluster
+	hasCustody := ready.Solana.ID != ""
+	hlReady := ready.Hyperliquid
+	hasLiveStage4Venue := hasCustody || rt.devnetExecutor != nil || rt.mainnetExecutor != nil || hlReady || ready.Lighter
 	view.WalletSigner = hasLiveStage4Venue
 	view.FinancialExecution = hasLiveStage4Venue
-	view.SignerTestnetActive = hasCustody
+	view.SignerTestnetActive = hasCustody && !mainnet
 	if rt.profile == venuecrypto.ExecutionProfileMainnetCapped {
 		view.MainnetLocked = !hasLiveStage4Venue
 		view.MainnetCapped = true

@@ -164,32 +164,35 @@ export function alignReferenceSeries(
   primary: readonly Candle[],
   reference: readonly Candle[],
   referenceVenue: string,
+  barSeconds = 0,
 ): AlignedReferenceResult | null {
   if (primary.length === 0 || reference.length === 0) return null;
-  const sortedRef = [...reference]
+  const isFred = referenceVenue.trim().toLowerCase() === "fred";
+  // A macro observation date alone does not imply intraday availability.
+  const duration = isFred ? 86400 : barSeconds;
+  const released = (c: Candle) => c.availableAt ?? c.time + duration;
+  const sortedRef = reference
     .filter(
       (c) =>
-        Number.isFinite(c.time) && Number.isFinite(c.close) && c.close !== 0,
+        Number.isSafeInteger(c.time) &&
+        Number.isSafeInteger(released(c)) &&
+        released(c) >= c.time &&
+        Number.isFinite(c.close) &&
+        c.close !== 0,
     )
-    .sort((a, b) => a.time - b.time);
-  if (sortedRef.length === 0) return null;
-
-  const isFred = referenceVenue.trim().toLowerCase() === "fred";
+    .sort((a, b) => released(a) - released(b));
   const matched: { time: number; pClose: number; rClose: number }[] = [];
   let j = 0;
-
+  let refBar: Candle | undefined;
   for (const p of primary) {
     if (!Number.isFinite(p.time) || !Number.isFinite(p.close) || p.close <= 0) {
       continue;
     }
-    while (j + 1 < sortedRef.length && sortedRef[j + 1].time <= p.time) {
-      j += 1;
-    }
-    let refBar: Candle | null = null;
-    if (sortedRef[j].time <= p.time) {
-      refBar = sortedRef[j];
-    } else if (isFred) {
-      refBar = sortedRef[0];
+    const cutoff = p.time + barSeconds;
+    while (j < sortedRef.length && released(sortedRef[j]) <= cutoff) {
+      const next = sortedRef[j++];
+      // A delayed older observation cannot displace a newer one.
+      if (!refBar || next.time >= refBar.time) refBar = next;
     }
     if (!refBar) continue;
     matched.push({ time: p.time, pClose: p.close, rClose: refBar.close });

@@ -122,71 +122,6 @@ func ParseTreeOfAlphaFrame(raw []byte, src SourceConfig, nowMs int64) ([]IntelEv
 	}}, nil
 }
 
-// ParseAlpacaNewsFrame decodes a JSON array frame from wss://stream.data.alpaca.markets/v1beta1/news.
-func ParseAlpacaNewsFrame(raw []byte, src SourceConfig, nowMs int64) ([]IntelEvent, error) {
-	var frames []struct {
-		T         string   `json:"T"`
-		ID        int64    `json:"id"`
-		Headline  string   `json:"headline"`
-		Summary   string   `json:"summary"`
-		Source    string   `json:"source"`
-		URL       string   `json:"url"`
-		Symbols   []string `json:"symbols"`
-		CreatedAt string   `json:"created_at"`
-	}
-	if err := json.Unmarshal(raw, &frames); err != nil {
-		return nil, err
-	}
-	nowSec := nowMs / 1000
-	out := make([]IntelEvent, 0, len(frames))
-	for _, f := range frames {
-		if f.T != "n" {
-			continue // Skip auth/subscription status frames ("success", "subscription").
-		}
-		title := StripUntrustedMarkup(f.Headline, 280)
-		if title == "" {
-			continue
-		}
-		summary := StripUntrustedMarkup(f.Summary, 400)
-		safeURL := ValidateEventURL(f.URL)
-		tickers := ExtractTickers(title + " " + summary)
-		for _, sym := range f.Symbols {
-			if tk := NormalizeTicker(sym); tk != "" {
-				tickers = append(tickers, tk)
-			}
-		}
-		tickers = uniqueSortedStrings(filterNoisyTickers(tickers))
-		pubAt := parseFlexibleTimestamp(f.CreatedAt, nowSec)
-		reg, cc, lat, lon := InferLocation(title+" "+summary, RegionNA)
-		srcName := StripUntrustedMarkup(f.Source, 60)
-		if srcName == "" {
-			srcName = "Benzinga (Alpaca)"
-		}
-		out = append(out, IntelEvent{
-			ID:           makeEventID(src.ID, fmt.Sprintf("alp:%d", f.ID), title),
-			SourceID:     src.ID,
-			SourceName:   srcName,
-			Category:     CategoryEquities,
-			Title:        title,
-			Summary:      summary,
-			URL:          safeURL,
-			LinkVerified: safeURL != "",
-			Region:       reg,
-			CountryCode:  cc,
-			Lat:          lat,
-			Lon:          lon,
-			Tickers:      tickers,
-			PublishedAt:  pubAt,
-			IngestedAt:   nowSec,
-			ReceivedAtMs: nowMs,
-			Lane:         LaneFast,
-			Catalyst:     DetectCatalyst(title, summary, KindAlpacaNewsWS),
-			Untrusted:    true,
-		})
-	}
-	return out, nil
-}
-
 // ExtractBlueskyWantedDIDs parses explicit wantedDids query parameters from a Bluesky Jetstream endpoint.
 func ExtractBlueskyWantedDIDs(endpoint string) map[string]bool {
 	u, err := url.Parse(strings.TrimSpace(endpoint))
@@ -416,7 +351,7 @@ type oddsObservation struct {
 	tsMs int64
 }
 
-// OddsVelocityTracker monitors Polymarket/Kalshi probability updates and emits fast-lane
+// OddsVelocityTracker monitors Polymarket probability updates and emits fast-lane
 // synthetic shift events when |Δprob| >= threshold within the sliding window (default 10% in 15m).
 type OddsVelocityTracker struct {
 	mu          sync.Mutex
@@ -616,7 +551,7 @@ func (r *wsConnReader) Close() error {
 	return r.conn.Close(websocket.StatusNormalClosure, "shutdown")
 }
 
-// PushEngine runs reconnectable fast-lane WebSocket listeners (Tree of Alpha, Alpaca News, Bluesky Jetstream)
+// PushEngine runs reconnectable fast-lane WebSocket listeners (Tree of Alpha, Bluesky Jetstream)
 // and funnels parsed events straight into Service's 3-layer ingest + clustering pipeline.
 type PushEngine struct {
 	svc        *Service
@@ -658,17 +593,6 @@ func defaultWSPushDialer(svc *Service) PushDialer {
 		if src.Kind == KindBlueskyJetstream && len(ExtractBlueskyWantedDIDs(src.Endpoint)) == 0 {
 			return nil, fmt.Errorf("%w: bluesky-jetstream requires wantedDids", ErrBYOKNotConfigured)
 		}
-		var alpacaKey, alpacaSecret string
-		if src.Kind == KindAlpacaNewsWS {
-			if svc == nil || svc.byokCreds == nil {
-				return nil, fmt.Errorf("%w: alpaca", ErrBYOKNotConfigured)
-			}
-			var ok bool
-			alpacaKey, alpacaSecret, ok = svc.byokCreds("alpaca")
-			if !ok || strings.TrimSpace(alpacaKey) == "" || strings.TrimSpace(alpacaSecret) == "" {
-				return nil, fmt.Errorf("%w: alpaca", ErrBYOKNotConfigured)
-			}
-		}
 		var polyTokenIDs []string
 		if src.Kind == KindPolymarketWS {
 			if svc != nil {
@@ -691,25 +615,7 @@ func defaultWSPushDialer(svc *Service) PushDialer {
 			return nil, err
 		}
 		conn.SetReadLimit(pushWSReadLimitBytes)
-		if src.Kind == KindAlpacaNewsWS {
-			authMsg, _ := json.Marshal(map[string]string{
-				"action": "auth",
-				"key":    strings.TrimSpace(alpacaKey),
-				"secret": strings.TrimSpace(alpacaSecret),
-			})
-			if wErr := conn.Write(ctx, websocket.MessageText, authMsg); wErr != nil {
-				_ = conn.Close(websocket.StatusInternalError, "auth write failed")
-				return nil, wErr
-			}
-			subMsg, _ := json.Marshal(map[string]any{
-				"action": "subscribe",
-				"news":   []string{"*"},
-			})
-			if wErr := conn.Write(ctx, websocket.MessageText, subMsg); wErr != nil {
-				_ = conn.Close(websocket.StatusInternalError, "subscribe write failed")
-				return nil, wErr
-			}
-		} else if src.Kind == KindPolymarketWS {
+		if src.Kind == KindPolymarketWS {
 			subMsg, _ := json.Marshal(map[string]any{
 				"assets_ids": polyTokenIDs,
 				"type":       "market",
@@ -893,8 +799,6 @@ func (e *PushEngine) runSourceLoop(ctx context.Context, src SourceConfig) {
 			switch src.Kind {
 			case KindTreeOfAlphaWS:
 				evs, pErr = ParseTreeOfAlphaFrame(frame, src, nowMs)
-			case KindAlpacaNewsWS:
-				evs, pErr = ParseAlpacaNewsFrame(frame, src, nowMs)
 			case KindBlueskyJetstream:
 				dids := e.wantedDIDs
 				if epDIDs := ExtractBlueskyWantedDIDs(src.Endpoint); len(epDIDs) > 0 {

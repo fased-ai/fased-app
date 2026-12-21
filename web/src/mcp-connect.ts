@@ -35,7 +35,7 @@ export function buildOneSentenceAgentPrompt(
 ): string {
   const ep = resolveLocalMcpEndpoints(origin);
   const tok = tokenOrPlaceholder(token);
-  return `Connect to my local Fased MCP server at ${ep.mcpUrl} using header "Authorization: Bearer ${tok}" and read ${ep.llmsTxtUrl} so you can query my local market data, orderflow, Deribit options GEX, news, and tasks.`;
+  return `Connect to my local Fased MCP server at ${ep.mcpUrl} using header "Authorization: Bearer ${tok}" and read ${ep.llmsTxtUrl} so you can query my local market data, orderflow, news, and tasks.`;
 }
 
 export function buildClaudeCodeCommand(origin: string, token?: string): string {
@@ -75,9 +75,6 @@ export function buildRestCurlSnippet(origin: string, token?: string): string {
   return [
     `# Discover local endpoints & schemas`,
     `curl -s "${ep.llmsTxtUrl}"`,
-    ``,
-    `# Query live BTC Deribit Options GEX / IV / Max Pain`,
-    `curl -s -H "Authorization: Bearer ${tok}" "${ep.origin}/api/v1/market/options/gex?base=BTC"`,
     ``,
     `# Query unified market points (JSON / NDJSON / CSV)`,
     `curl -s -H "Authorization: Bearer ${tok}" "${ep.pointsUrl}?dataset=composite&base=BTC&limit=50"`,

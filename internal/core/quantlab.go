@@ -19,43 +19,17 @@ func (s *Store) quantLabService() (*quantlab.Service, error) {
 	if s == nil {
 		return nil, errors.New("workspace store unavailable")
 	}
-	s.quantLabMu.Lock()
-	defer s.quantLabMu.Unlock()
-	if s.quantLabSvc != nil {
-		return s.quantLabSvc, nil
-	}
-	svc, err := quantlab.NewService(quantlab.Config{
-		DataDir:     s.dir,
-		FixtureMode: s.providerFixture,
-		Now:         s.now,
-		MarketReader: func(ctx context.Context, venue, symbol, interval string, limit int) ([]marketdata.Candle, error) {
-			md, mErr := s.marketDataService()
-			if mErr != nil {
-				return nil, mErr
-			}
-			series, cErr := md.GetCandles(ctx, venue, symbol, interval, marketdata.TransformOptions{Style: marketdata.StyleStandard}, limit)
-			if cErr != nil {
-				return nil, cErr
-			}
-			return series.Candles, nil
-		},
-		CandleReader: func(ctx context.Context, q marketdata.CandleQuery) ([]marketdata.Candle, error) {
-			md, mErr := s.marketDataService()
-			if mErr != nil {
-				return nil, mErr
-			}
-			series, cErr := md.GetCandlesWithOptions(ctx, q)
-			if cErr != nil {
-				return nil, cErr
-			}
-			return series.Candles, nil
-		},
+	return s.quantLabSvc.get(s, s.openQuantLabService)
+}
+
+func (s *Store) openQuantLabService(in serviceInputs) (*quantlab.Service, error) {
+	return quantlab.NewService(quantlab.Config{
+		DataDir:      in.dir,
+		FixtureMode:  in.fixture,
+		Now:          in.now,
+		MarketReader: marketdata.HistoryReader(s.marketDataService).Standard,
+		CandleReader: marketdata.HistoryReader(s.marketDataService).Read,
 	})
-	if err != nil {
-		return nil, err
-	}
-	s.quantLabSvc = svc
-	return svc, nil
 }
 
 func (h *HTTPHandler) quantLabAPI(w http.ResponseWriter, r *http.Request, token string) {

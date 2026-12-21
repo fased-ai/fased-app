@@ -170,6 +170,10 @@ func TestMiningGroupTwoIsolatedSigners(t *testing.T) {
 		t.Fatal(err)
 	}
 	restarted.recoverMiningGroups(ctx, again.Store())
+	totals, err := again.Store().MiningGroupProgress(ctx, first.SwarmGroupID)
+	if err != nil || totals[first.ID].Confirmed != 240000000 || totals[first.ID].Pending != 0 || totals[first.ID].Available != 0 || totals[first.ID].State != "completed" {
+		t.Fatal("four receipts did not reconcile", totals, err)
+	}
 	for _, task := range members {
 		v, err := again.Store().GetTask(ctx, task.ID)
 		if err != nil || v.MiningRounds != 2 || v.Status != tasks.StatusCompleted || v.NextRunAt != 0 {
@@ -268,6 +272,14 @@ func TestMiningGroupPasswordlessActivation(t *testing.T) {
 		t.Fatal(err)
 	}
 	post(first+"/activate", struct{}{}, csrf, http.StatusBadRequest)
+	// The immutable plan cannot be replayed with a newly revoked grant,
+	// even if a delayed scheduler run still holds the old active task.
+	if _, err := validateMiningMember(t.Context(), m, reply.Tasks[0]); err == nil {
+		t.Fatal("revoked policy still matched the task")
+	}
+	if granted, err := validateMiningMember(t.Context(), m, reply.Tasks[1]); err != nil || !granted {
+		t.Fatal("unaffected wallet lost its permission", err)
+	}
 }
 
 func TestMiningGroupOwnerApprovalBindsAmounts(t *testing.T) {
@@ -313,7 +325,11 @@ func TestMiningGroupScheduledRecovery(t *testing.T) {
 			if short && task.ExecutionBinding.WalletHandle == "@wallet:b" {
 				return miningTaskCommitFailure(ctx, e.Store(), task.ID, "devnet", slot, nil, &wenmining.FundingShortfall{Required: 66000000, Short: 6000000})
 			}
-			if _, err = e.Store().SyncMiningRounds(ctx, task, task.MiningRounds+1); err != nil {
+			confirmed := []uint64{slot}
+			if task.MiningRounds == 1 {
+				confirmed = []uint64{101, slot}
+			}
+			if _, _, err = e.Store().ReconcileMining(ctx, task, confirmed, 0, 0); err != nil {
 				return tasks.RunOutput{}, err
 			}
 			return tasks.RunOutput{Status: "completed", ActionTaken: "sent"}, nil
@@ -356,7 +372,7 @@ func TestMiningGroupScheduledRecovery(t *testing.T) {
 		}
 	}
 	tick(61, true, 101, "sent", "mining_low_sol")
-	tick(122, false, 101, "duplicate", "sent")
+	tick(122, false, 101, "duplicate", "duplicate")
 	tick(183, false, 102, "sent", "sent")
 	after := open(start.Add(244*time.Second), false, 103)
 	defer after.Close()
@@ -364,9 +380,9 @@ func TestMiningGroupScheduledRecovery(t *testing.T) {
 	if after.HasActiveTasks(ctx) {
 		t.Fatal("budget was reset")
 	}
-	for _, member := range members {
+	for i, member := range members {
 		task, err := after.Store().GetTask(ctx, member.ID)
-		if err != nil || task.RunCount != 3 || task.MiningRounds != 2 || task.Status != tasks.StatusCompleted || task.NextRunAt != 0 {
+		if err != nil || task.RunCount != 3 || task.MiningRounds != uint64(2-i) || task.Status != tasks.StatusCompleted || task.NextRunAt != 0 {
 			t.Fatalf("wrong scheduled completion: %d %d %s %v", task.RunCount, task.MiningRounds, task.Status, err)
 		}
 	}
@@ -454,5 +470,124 @@ func TestMiningGroupFailedReceiptRecovery(t *testing.T) {
 		if err != nil || v.NextRunAt != 0 || (i == 0 && (v.Status != tasks.StatusPaused || v.MiningRounds != 1 || v.LastError == "")) || (i == 1 && (v.Status != tasks.StatusCompleted || v.MiningRounds != 2)) {
 			t.Fatalf("member %d: status %s funded %d next %d error %v", i, v.Status, v.MiningRounds, v.NextRunAt, err)
 		}
+	}
+}
+
+func TestMiningGroupLowSOLExpiresAfterRestart(t *testing.T) { runMiningPair(t, true) }
+func TestMiningGroupFourReceiptsAfterRestart(t *testing.T)  { runMiningPair(t, false) }
+
+func runMiningPair(t *testing.T, short bool) {
+	ctx := t.Context()
+	s := fixtureStore(t)
+	dir := s.dir
+	plan := miningGroupFixture(t, s, [2]bool{true, true})
+	plan.StrategyID = "trend-up"
+	plan.Weights = []uint16{1667, 1667, 1667, 3214, 1785}
+	var clock atomic.Int64
+	clock.Store(1800000100)
+	var low atomic.Bool
+	open := func(s *Store) *tasks.Engine {
+		cust, err := s.custodyBackend()
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := wenmining.NewEngine(wenmining.Config{DataDir: dir, Custody: cust, KEKSource: s.taskSecretSource(), FixtureMode: true, DefaultDevnetProfile: wenmining.DevnetProfileRelease, Now: func() time.Time { return time.Unix(clock.Load(), 0) }, FixtureFunding: func(id string) wenmining.FundingQuote {
+			if low.Load() && id == plan.Members[0].WalletID {
+				return wenmining.FundingQuote{Balance: 1}
+			}
+			return wenmining.FundingQuote{Balance: 1_000_000_000}
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wenMiningMu.Lock()
+		wenMiningEngines[s] = m
+		wenMiningMu.Unlock()
+		eng, err := s.tasksEngine()
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.recoverMiningGroups(ctx, eng.Store())
+		return eng
+	}
+	eng := open(s)
+	members, err := eng.CreateMiningGroup(ctx, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(i int, want string) {
+		t.Helper()
+		r, err := eng.RunTaskNow(ctx, members[i].ID, tasks.RunInput{TriggerSource: "scheduler"})
+		if err != nil || r.ActionTaken != want {
+			t.Fatalf("wallet %d got %s %s, expected %s, %v", i, r.ActionTaken, r.DecisionSummary, want, err)
+		}
+	}
+	run(0, "mining_auto_commit")
+	run(1, "mining_auto_commit")
+	clock.Add(600)
+	var missed uint64
+	low.Store(short)
+	if short {
+		missed = 1
+		run(0, "mining_low_sol")
+	} else {
+		run(0, "mining_auto_commit")
+	}
+	run(1, "mining_auto_commit")
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	clock.Add(600)
+	low.Store(false)
+	s = reopenFixtureStore(t, dir)
+	eng = open(s)
+	progress, err := eng.Store().MiningGroupProgress(ctx, members[0].SwarmGroupID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := progress[members[0].ID]
+	if p.Confirmed != (4-missed)*60000000 || p.Pending != 0 || p.Skipped != missed || p.Expired != missed*60000000 || p.Available != 0 || p.State != "completed" || progress[members[1].ID].Skipped != 0 {
+		t.Fatalf("unexpected totals: %+v", p)
+	}
+	for i, task := range members {
+		if r, err := eng.RunTaskNow(ctx, task.ID, tasks.RunInput{TriggerSource: "scheduler"}); err == nil && r.ActionTaken == "mining_auto_commit" {
+			t.Fatalf("wallet %d spent expired principal in round three", i)
+		}
+		mining, err := s.wenMiningEngine()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := mining.ListEntriesForCluster(ctx, "devnet", plan.Members[i].WalletID, 100)
+		if err != nil || len(rows) == 0 {
+			t.Fatalf("wallet %d history: %v", i, err)
+		}
+		for _, row := range rows {
+			if row.Kind == "commit" && row.MiningTaskID != task.ID {
+				t.Fatalf("wallet %d lost task attribution", i)
+			}
+		}
+		current, err := eng.Store().GetTask(ctx, task.ID)
+		want := uint64(2)
+		if i == 0 {
+			want -= missed
+		}
+		if err != nil || current.MiningRounds != want || current.Status != tasks.StatusCompleted || current.NextRunAt != 0 {
+			t.Fatalf("wallet %d: %v %d %s", i, err, current.MiningRounds, current.Status)
+		}
+	}
+
+	db, err := sql.Open("sqlite", sqliteDSN(filepath.Join(dir, "mining", "mining.sqlite")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var legs, positions, receipts, attributed uint64
+	err = db.QueryRow(`SELECT count(*), count(DISTINCT printf('%d:%d:%d:%d',round_slot,shard_id,page,entry_row)),
+	count(DISTINCT NULLIF(review_id,'')), count(DISTINCT wallet_id||':'||round_slot)
+	FROM mining_entries WHERE kind='commit' AND status='confirmed' AND tx_signature<>'' AND
+	((wallet_id=? AND mining_task_id=?) OR (wallet_id=? AND mining_task_id=?))`,
+		plan.Members[0].WalletID, members[0].ID, plan.Members[1].WalletID, members[1].ID).Scan(&legs, &positions, &receipts, &attributed)
+	if err != nil || legs != 5*(4-missed) || positions != legs || receipts != 4-missed || attributed != receipts {
+		t.Fatalf("receipt evidence: %d legs, %d unique positions, %d reviews, %d wallet-rounds, err=%v", legs, positions, receipts, attributed, err)
 	}
 }

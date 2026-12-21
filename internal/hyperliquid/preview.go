@@ -53,13 +53,6 @@ func validatePricePrecision(normPrice string, szDecimals int, isSpot bool) error
 	return nil
 }
 
-// PreviewOrder validates an operator OrderDraft against live/cached market metadata
-// and signer policy, returning a deterministic EIP-712 review preview without touching
-// private key material.
-func PreviewOrder(snapshot MarketSnapshot, policy venuecrypto.HyperliquidPolicy, req OrderDraft, lastNonce, nextNonce uint64, now int64) (OrderPreview, venuecrypto.HyperliquidOrderIntent, error) {
-	return PreviewOrderForProfile(snapshot, policy, req, lastNonce, nextNonce, now, false, 0)
-}
-
 // PreviewOrderForCustodyV2 validates an operator OrderDraft under Custody V2 wallet policy
 // bounds (allowing mainnet when authorized by Custody V2 + owner step-up).
 func PreviewOrderForCustodyV2(snapshot MarketSnapshot, policy venuecrypto.HyperliquidPolicy, req OrderDraft, lastNonce, nextNonce uint64, now int64) (OrderPreview, venuecrypto.HyperliquidOrderIntent, error) {

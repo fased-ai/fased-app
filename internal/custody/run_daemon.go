@@ -39,7 +39,7 @@ func RunDaemon(args []string, defaultDataDir string, out, errOut io.Writer) erro
 	ownerBootstrapTokenFile := flags.String("owner-bootstrap-token-file", "", "optional 0600 one-time bootstrap token file permitting initial owner enrollment over app.sock while unenrolled")
 	minOwnerPassword := flags.Int("min-owner-password", ownerMinPassChars, "minimum owner password length (6..8 allowed in single-UID local mode; multi-UID remote always enforces 8)")
 	allowLoopbackRPC := flags.Bool("allow-loopback-rpc", false, "allow loopback http://127.0.0.1 RPC endpoints for localnet development")
-	allowMainnetCustody := flags.Bool("allow-mainnet-custody", true, "enable non-WEN Mainnet native custody signing inside fased-signer (default true; override with --forbid-mainnet-custody)")
+	allowMainnetCustody := flags.Bool("allow-mainnet-custody", false, "opt in to non-WEN Mainnet custody signing (overridden by --forbid-mainnet-custody)")
 	forbidMainnetCustody := flags.Bool("forbid-mainnet-custody", false, "hard-lock non-WEN Mainnet native custody signing off inside fased-signer (overrides vault toggle)")
 	fixtureRPC := flags.Bool("fixture-rpc", false, "development-only fixture RPC mode for isolated local testing")
 	parentPID := flags.Int("parent-pid", 0, "optional supervising parent PID; daemon exits cleanly if parent terminates")
@@ -58,6 +58,9 @@ func RunDaemon(args []string, defaultDataDir string, out, errOut io.Writer) erro
 	isRelease := onchain.IsReleaseBuild()
 	if isRelease && *allowInsecureDevKEK {
 		return errors.New("--allow-insecure-dev-kek is disabled in release builds")
+	}
+	if isRelease && *allowLoopbackRPC {
+		return errors.New("--allow-loopback-rpc is disabled in release builds")
 	}
 	if isRelease && *fixtureRPC {
 		return errors.New("--fixture-rpc is disabled in release builds")

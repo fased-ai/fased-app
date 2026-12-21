@@ -112,29 +112,6 @@ func (s *OrderStore) Close() error {
 	return s.db.Close()
 }
 
-// PruneOldOrders caps hyperliquid_orders to the newest keepLimit terminal records.
-func (s *OrderStore) PruneOldOrders(ctx context.Context, keepLimit int) (int64, error) {
-	if s == nil || keepLimit <= 0 {
-		return 0, nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.db == nil {
-		return 0, nil
-	}
-	res, err := s.db.ExecContext(ctx, `
-DELETE FROM hyperliquid_orders
-WHERE state NOT IN ('open', 'pending', 'resting', 'submitted')
-  AND id NOT IN (
-	SELECT id FROM hyperliquid_orders ORDER BY updated_at DESC, nonce DESC LIMIT ?
-  )`, keepLimit)
-	if err != nil {
-		return 0, err
-	}
-	n, _ := res.RowsAffected()
-	return n, nil
-}
-
 // LoadState returns up to `limit` most recent orders (ordered oldest-to-newest
 // for chronological appending) alongside the highest persisted signer nonce.
 func (s *OrderStore) LoadState(ctx context.Context, limit int) ([]OrderRecord, uint64, error) {

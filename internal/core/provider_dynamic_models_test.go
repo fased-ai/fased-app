@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/fased-ai/fased-app/internal/providers"
 )
 
 func dynamicSSEEvent(w http.ResponseWriter, event string, payload any) {
@@ -61,7 +63,7 @@ func TestDynamicDiscoveryOpenAISignInFormatsAndChatAdmission(t *testing.T) {
 				},
 			})
 		})
-		v, err := s.refreshProviderModels(t.Context(), account.Ref, rt)
+		v, err := s.AI.RefreshProviderModels(t.Context(), account.Ref, rt)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -69,13 +71,13 @@ func TestDynamicDiscoveryOpenAISignInFormatsAndChatAdmission(t *testing.T) {
 			t.Fatalf("catalog not ready: %+v", v.Catalog)
 		}
 		m := modelChoice(v, discoveredModelID)
-		if !m.Selectable || m.Name != "GPT-5.4" || m.Policy == nil || m.Policy.WireVersion != planSignInWire || m.Policy.ExpiresAt != 0 || !isDiscoveredPolicy(m.Policy) {
+		if !m.Selectable || m.Name != "GPT-5.4" || m.Policy == nil || m.Policy.WireVersion != providers.PlanSignInWire || m.Policy.ExpiresAt != 0 || !providers.IsDiscoveredPolicy(m.Policy) {
 			t.Fatalf("discovered sign-in model metadata mismatch: %+v", m)
 		}
 		if hidden := modelChoice(v, "hidden-internal"); hidden.ID != "" {
 			t.Fatalf("hidden model exposed in catalog: %+v", hidden)
 		}
-		if _, err := s.UpdateAgentProfile(t.Context(), "news-researcher", AgentProfileInput{Name: "Researcher", Persona: "Research persona", Provider: "openai", ConnectionRef: &account.Ref, Model: discoveredModelID}); err != nil {
+		if _, err := s.Profiles.UpdateAgentProfile(t.Context(), "news-researcher", AgentProfileInput{Name: "Researcher", Persona: "Research persona", Provider: "openai", ConnectionRef: &account.Ref, Model: discoveredModelID}); err != nil {
 			t.Fatal("failed updating V2 profile to discovered model:", err)
 		}
 		done, err := runV2TestTurn(t, s, account.Ref, discoveredModelID, "Ping dynamic model", rt)
@@ -97,20 +99,20 @@ func TestDynamicDiscoveryOpenAISignInFormatsAndChatAdmission(t *testing.T) {
 				},
 			})
 		})
-		v, err := s.refreshProviderModels(t.Context(), account.Ref, rt)
+		v, err := s.AI.RefreshProviderModels(t.Context(), account.Ref, rt)
 		if err != nil || v.Catalog.State != "ready" {
 			t.Fatal("sign-in data[] fallback failed", err, v.Catalog)
 		}
 		m := modelChoice(v, discoveredModelID)
-		if !m.Selectable || m.Policy == nil || m.Policy.WireVersion != planSignInWire || m.Policy.ExpiresAt != 0 {
+		if !m.Selectable || m.Policy == nil || m.Policy.WireVersion != providers.PlanSignInWire || m.Policy.ExpiresAt != 0 {
 			t.Fatalf("sign-in data[] model not selectable: %+v", m)
 		}
 
 		moonshot := addNativeAccount(t, s, "moonshot", false)
 		moonshotRT := aiTestTransport(func(r *http.Request) (*http.Response, error) {
-			return fixtureAdmissionResponse(r, map[string]any{"data": []map[string]any{{"id": "kimi-k9-cny", "created": 1740000000}}}), nil
+			return providers.FixtureAdmissionResponse(r, map[string]any{"data": []map[string]any{{"id": "kimi-k9-cny", "created": 1740000000}}}), nil
 		})
-		mv, err := s.refreshProviderModels(t.Context(), moonshot.Ref, moonshotRT)
+		mv, err := s.AI.RefreshProviderModels(t.Context(), moonshot.Ref, moonshotRT)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -130,26 +132,26 @@ func TestDynamicDiscoveryOpenRouterAndLocalNewModels(t *testing.T) {
 	const retiredModel = "anthropic/claude-1-retired"
 	routerRT := aiTestTransport(func(r *http.Request) (*http.Response, error) {
 		if r.Method == "GET" {
-			return fixtureAdmissionResponse(r, map[string]any{
+			return providers.FixtureAdmissionResponse(r, map[string]any{
 				"data": []map[string]any{
 					{"id": routerModel, "created": 1740000000},
 					{"id": retiredModel, "created": 1740000000, "shutdown_date": "2026-10-01"},
 				},
 			}), nil
 		}
-		return (fixtureAITransport{}).RoundTrip(r)
+		return (providers.FixtureAITransport{}).RoundTrip(r)
 	})
-	rv, err := s.refreshProviderModels(t.Context(), router.Ref, routerRT)
+	rv, err := s.AI.RefreshProviderModels(t.Context(), router.Ref, routerRT)
 	if err != nil || rv.Catalog.State != "ready" {
 		t.Fatal("openrouter discovery failed", err, rv.Catalog)
 	}
-	if m := modelChoice(rv, routerModel); !m.Selectable || m.Policy == nil || !isDiscoveredPolicy(m.Policy) {
+	if m := modelChoice(rv, routerModel); !m.Selectable || m.Policy == nil || !providers.IsDiscoveredPolicy(m.Policy) {
 		t.Fatalf("openrouter dynamic model not selectable: %+v", m)
 	}
 	if m := modelChoice(rv, retiredModel); m.Selectable || m.Availability != "retired" {
 		t.Fatalf("openrouter retired model selectable: %+v", m)
 	}
-	if _, err := s.UpdateAgentProfile(t.Context(), "news-researcher", AgentProfileInput{Name: "Researcher", Persona: "Research persona", Provider: "openrouter", ConnectionRef: &router.Ref, Model: routerModel}); err != nil {
+	if _, err := s.Profiles.UpdateAgentProfile(t.Context(), "news-researcher", AgentProfileInput{Name: "Researcher", Persona: "Research persona", Provider: "openrouter", ConnectionRef: &router.Ref, Model: routerModel}); err != nil {
 		t.Fatal("failed updating profile with discovered OpenRouter model:", err)
 	}
 
@@ -158,7 +160,7 @@ func TestDynamicDiscoveryOpenRouterAndLocalNewModels(t *testing.T) {
 	const localNewModel = "qwen3:32b"
 	localRT := aiTestTransport(func(r *http.Request) (*http.Response, error) {
 		if r.Method == "GET" && r.URL.Path == "/v1/models" {
-			return fixtureAdmissionResponse(r, map[string]any{
+			return providers.FixtureAdmissionResponse(r, map[string]any{
 				"object": "list",
 				"data": []map[string]any{
 					{"id": localNewModel, "object": "model", "owned_by": "library", "created": 1},
@@ -180,11 +182,11 @@ func TestDynamicDiscoveryOpenRouterAndLocalNewModels(t *testing.T) {
 					"content": []any{map[string]any{"type": "output_text", "text": answer}},
 				}},
 			})
-			return fixtureAIStream(r, body, []byte(answer)), nil
+			return providers.FixtureAIStream(r, body, []byte(answer)), nil
 		}
 		return nil, http.ErrNotSupported
 	})
-	lv, err := s.refreshProviderModels(t.Context(), localAcc.Ref, localRT)
+	lv, err := s.AI.RefreshProviderModels(t.Context(), localAcc.Ref, localRT)
 	if err != nil || !modelChoice(lv, localNewModel).Selectable {
 		t.Fatalf("local dynamic model not selectable: %v %+v", err, lv.Catalog)
 	}
@@ -201,7 +203,7 @@ func TestDynamicDiscoveryAnthropicGoogleOpenRouterAndLocalNames(t *testing.T) {
 	// 1. Anthropic pagination preserves display_name on dynamically discovered models.
 	ant := addNativeAccount(t, s, "anthropic", false)
 	antRT := aiTestTransport(func(r *http.Request) (*http.Response, error) {
-		return fixtureAdmissionResponse(r, map[string]any{
+		return providers.FixtureAdmissionResponse(r, map[string]any{
 			"data": []map[string]any{
 				{
 					"id":           "claude-sonnet-6-0",
@@ -216,59 +218,59 @@ func TestDynamicDiscoveryAnthropicGoogleOpenRouterAndLocalNames(t *testing.T) {
 			"last_id":  "claude-sonnet-6-0",
 		}), nil
 	})
-	antView, err := s.refreshProviderModels(t.Context(), ant.Ref, antRT)
+	antView, err := s.AI.RefreshProviderModels(t.Context(), ant.Ref, antRT)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m := modelChoice(antView, "claude-sonnet-6-0"); !m.Selectable || m.Name != "Claude Sonnet 6.0" || !isDiscoveredPolicy(m.Policy) {
+	if m := modelChoice(antView, "claude-sonnet-6-0"); !m.Selectable || m.Name != "Claude Sonnet 6.0" || !providers.IsDiscoveredPolicy(m.Policy) {
 		t.Fatalf("anthropic display_name discovery mismatch: %+v", m)
 	}
 
 	// 2. Google strips models/ prefix and preserves display_name / name.
 	goo := addNativeAccount(t, s, "google", false)
 	gooRT := aiTestTransport(func(r *http.Request) (*http.Response, error) {
-		return fixtureAdmissionResponse(r, map[string]any{
+		return providers.FixtureAdmissionResponse(r, map[string]any{
 			"object": "list",
 			"data": []map[string]any{
 				{"id": "models/gemini-4.0-pro", "display_name": "Gemini 4.0 Pro", "created": 1744588800},
 			},
 		}), nil
 	})
-	gooView, err := s.refreshProviderModels(t.Context(), goo.Ref, gooRT)
+	gooView, err := s.AI.RefreshProviderModels(t.Context(), goo.Ref, gooRT)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m := modelChoice(gooView, "gemini-4.0-pro"); !m.Selectable || m.Name != "Gemini 4.0 Pro" || !isDiscoveredPolicy(m.Policy) {
+	if m := modelChoice(gooView, "gemini-4.0-pro"); !m.Selectable || m.Name != "Gemini 4.0 Pro" || !providers.IsDiscoveredPolicy(m.Policy) {
 		t.Fatalf("google display_name discovery mismatch: %+v", m)
 	}
 
 	// 3. OpenRouter preserves model name.
 	or := addNativeAccount(t, s, "openrouter", false)
 	orRT := aiTestTransport(func(r *http.Request) (*http.Response, error) {
-		return fixtureAdmissionResponse(r, map[string]any{
+		return providers.FixtureAdmissionResponse(r, map[string]any{
 			"data": []map[string]any{
 				{"id": "anthropic/claude-9-opus", "name": "Anthropic: Claude 9 Opus", "created": 1744588800},
 			},
 		}), nil
 	})
-	orView, err := s.refreshProviderModels(t.Context(), or.Ref, orRT)
+	orView, err := s.AI.RefreshProviderModels(t.Context(), or.Ref, orRT)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m := modelChoice(orView, "anthropic/claude-9-opus"); !m.Selectable || m.Name != "Anthropic: Claude 9 Opus" || !isDiscoveredPolicy(m.Policy) {
+	if m := modelChoice(orView, "anthropic/claude-9-opus"); !m.Selectable || m.Name != "Anthropic: Claude 9 Opus" || !providers.IsDiscoveredPolicy(m.Policy) {
 		t.Fatalf("openrouter name discovery mismatch: %+v", m)
 	}
 
 	// 4. Local Ollama accepts omitted "object" field and preserves display name, while rejecting invalid "object".
 	loc := addLocalFixtureAccount(t, s)
 	locRT := aiTestTransport(func(r *http.Request) (*http.Response, error) {
-		return fixtureAdmissionResponse(r, map[string]any{
+		return providers.FixtureAdmissionResponse(r, map[string]any{
 			"data": []map[string]any{
 				{"id": "qwen3:32b", "name": "Qwen 3 32B", "owned_by": "library", "created": 1},
 			},
 		}), nil
 	})
-	locView, err := s.refreshProviderModels(t.Context(), loc.Ref, locRT)
+	locView, err := s.AI.RefreshProviderModels(t.Context(), loc.Ref, locRT)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,12 +279,12 @@ func TestDynamicDiscoveryAnthropicGoogleOpenRouterAndLocalNames(t *testing.T) {
 	}
 
 	badLocRT := aiTestTransport(func(r *http.Request) (*http.Response, error) {
-		return fixtureAdmissionResponse(r, map[string]any{
+		return providers.FixtureAdmissionResponse(r, map[string]any{
 			"object": "response",
 			"data":   []map[string]any{{"id": "qwen3:32b", "object": "model", "owned_by": "local"}},
 		}), nil
 	})
-	badLocView, err := s.refreshProviderModels(t.Context(), loc.Ref, badLocRT)
+	badLocView, err := s.AI.RefreshProviderModels(t.Context(), loc.Ref, badLocRT)
 	if err != nil || badLocView.Catalog.State != "failed" || modelChoice(badLocView, "qwen3:32b").Selectable {
 		t.Fatalf("invalid local object field accepted: err=%v catalog=%+v", err, badLocView.Catalog)
 	}
@@ -291,14 +293,14 @@ func TestDynamicDiscoveryAnthropicGoogleOpenRouterAndLocalNames(t *testing.T) {
 func TestCanonicalProviderOrderPlacesTopFourFirstAndLocalLast(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
-	s.provider.apiCredentials = true
-	v, err := s.AIConnection()
+	s.AI.State.ApiCredentials = true
+	v, err := s.AI.AIConnection()
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantPrefix := []string{"openai", "anthropic", "google", "xai", "openrouter"}
-	if len(v.Catalog.Providers) != len(canonicalProviderOrder) {
-		t.Fatalf("provider count = %d, want %d", len(v.Catalog.Providers), len(canonicalProviderOrder))
+	if len(v.Catalog.Providers) != len(providers.CanonicalProviderOrder) {
+		t.Fatalf("provider count = %d, want %d", len(v.Catalog.Providers), len(providers.CanonicalProviderOrder))
 	}
 	for i, id := range wantPrefix {
 		if v.Catalog.Providers[i].ID != id {
@@ -309,7 +311,7 @@ func TestCanonicalProviderOrderPlacesTopFourFirstAndLocalLast(t *testing.T) {
 	if last.ID != "local" {
 		t.Fatalf("last provider = %q, want local", last.ID)
 	}
-	for i, id := range canonicalProviderOrder {
+	for i, id := range providers.CanonicalProviderOrder {
 		if v.Catalog.Providers[i].ID != id || v.CredentialModes[i] != id {
 			t.Fatalf("order mismatch at %d: catalog=%q mode=%q want=%q", i, v.Catalog.Providers[i].ID, v.CredentialModes[i], id)
 		}
@@ -322,7 +324,7 @@ func TestPersistentProviderModelCacheSurvivesRestart(t *testing.T) {
 	dir := s.dir
 	acc := addNativeAccount(t, s, "anthropic", true)
 	rt := aiTestTransport(func(r *http.Request) (*http.Response, error) {
-		return fixtureAdmissionResponse(r, map[string]any{
+		return providers.FixtureAdmissionResponse(r, map[string]any{
 			"data": []map[string]any{
 				{
 					"id":           "claude-sonnet-6-5",
@@ -337,7 +339,7 @@ func TestPersistentProviderModelCacheSurvivesRestart(t *testing.T) {
 			"last_id":  "claude-sonnet-6-5",
 		}), nil
 	})
-	refreshed, err := s.refreshProviderModels(t.Context(), acc.Ref, rt)
+	refreshed, err := s.AI.RefreshProviderModels(t.Context(), acc.Ref, rt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,8 +351,8 @@ func TestPersistentProviderModelCacheSurvivesRestart(t *testing.T) {
 	}
 
 	reopened := reopenFixtureStore(t, dir)
-	reopened.provider.apiCredentials = true
-	unlocked, err := reopened.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	reopened.AI.State.ApiCredentials = true
+	unlocked, err := reopened.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:     "unlock",
 		Ref:        acc.Ref,
 		Passphrase: testVaultPassword,
@@ -358,7 +360,7 @@ func TestPersistentProviderModelCacheSurvivesRestart(t *testing.T) {
 	if err != nil || unlocked.Locked {
 		t.Fatalf("unlock reopened store failed: view=%+v err=%v", unlocked, err)
 	}
-	afterRestart, err := reopened.AIConnection(acc.Ref)
+	afterRestart, err := reopened.AI.AIConnection(acc.Ref)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -369,14 +371,14 @@ func TestPersistentProviderModelCacheSurvivesRestart(t *testing.T) {
 		t.Fatalf("cached dynamic model did not survive restart: %+v", m)
 	}
 
-	if _, err := reopened.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	if _, err := reopened.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:     "remove",
 		Ref:        acc.Ref,
 		Passphrase: testVaultPassword,
 	}); err != nil {
 		t.Fatalf("remove account failed: %v", err)
 	}
-	if cacheMap := reopened.loadProviderModelCacheMap(t.Context()); len(cacheMap) != 0 {
+	if cacheMap := reopened.AI.LoadProviderModelCacheMap(t.Context()); len(cacheMap) != 0 {
 		t.Fatalf("cache entry survived remove: %+v", cacheMap)
 	}
 }
@@ -384,11 +386,11 @@ func TestPersistentProviderModelCacheSurvivesRestart(t *testing.T) {
 func TestDynamicDiscoveryFiltersNonChatModelsAndRoutesGoogleSignIn(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(1774000000, 0)
-	openaiDisc := modelDiscovery{
+	openaiDisc := providers.ModelDiscovery{
 		State:     "ready",
 		FetchedAt: now.Unix(),
-		ExpiresAt: now.Add(providerModelCacheTTL).Unix(),
-		Models: []discoveredModel{
+		ExpiresAt: now.Add(providers.ProviderModelCacheTTL).Unix(),
+		Models: []providers.DiscoveredModel{
 			{ID: "gpt-5.4", Object: "model", OwnedBy: "openai", Created: now.Unix()},
 			{ID: "gpt-5.4-chat", Name: "GPT-5.4 Chat", Object: "model", OwnedBy: "openai", Created: now.Unix()},
 			{ID: "text-embedding-3-large", Object: "model", OwnedBy: "openai", Created: now.Unix()},
@@ -402,7 +404,7 @@ func TestDynamicDiscoveryFiltersNonChatModelsAndRoutesGoogleSignIn(t *testing.T)
 		},
 	}
 	openAIView := AIConnectionView{Ref: "acc_openai", Provider: "openai", AuthMethod: "api-key"}
-	cat := discoveredProviderCatalog(openAIView, openaiDisc, now.Unix())
+	cat := providers.DiscoveredProviderCatalog(openAIView, openaiDisc, now.Unix())
 	seen := map[string]bool{}
 	for _, m := range cat.Models {
 		seen[m.ID] = true
@@ -416,11 +418,11 @@ func TestDynamicDiscoveryFiltersNonChatModelsAndRoutesGoogleSignIn(t *testing.T)
 		}
 	}
 
-	googleDisc := modelDiscovery{
+	googleDisc := providers.ModelDiscovery{
 		State:     "ready",
 		FetchedAt: now.Unix(),
-		ExpiresAt: now.Add(providerModelCacheTTL).Unix(),
-		Models: []discoveredModel{
+		ExpiresAt: now.Add(providers.ProviderModelCacheTTL).Unix(),
+		Models: []providers.DiscoveredModel{
 			{ID: "gemini-4.0-pro", Name: "Gemini 4.0 Pro", Object: "model", OwnedBy: "google", Created: now.Unix()},
 			{ID: "imagen-4", Object: "model", OwnedBy: "google", Created: now.Unix()},
 			{ID: "veo-3", Object: "model", OwnedBy: "google", Created: now.Unix()},
@@ -428,7 +430,7 @@ func TestDynamicDiscoveryFiltersNonChatModelsAndRoutesGoogleSignIn(t *testing.T)
 		},
 	}
 	googleView := AIConnectionView{Ref: "acc_google", Provider: "google", AuthMethod: "oauth"}
-	gCat := discoveredProviderCatalog(googleView, googleDisc, now.Unix())
+	gCat := providers.DiscoveredProviderCatalog(googleView, googleDisc, now.Unix())
 	gSeen := map[string]bool{}
 	for _, m := range gCat.Models {
 		gSeen[m.ID] = true
@@ -443,14 +445,14 @@ func TestDynamicDiscoveryFiltersNonChatModelsAndRoutesGoogleSignIn(t *testing.T)
 	}
 
 	googleSignInRT := aiTestTransport(func(r *http.Request) (*http.Response, error) {
-		return fixtureAdmissionResponse(r, map[string]any{
+		return providers.FixtureAdmissionResponse(r, map[string]any{
 			"object": "list",
 			"data": []map[string]any{
 				{"id": "models/gemini-4.0-pro", "display_name": "Gemini 4.0 Pro", "created": 1744588800},
 			},
 		}), nil
 	})
-	disc := fetchProviderModelList(t.Context(), &http.Client{Transport: googleSignInRT}, "google", now, "sign-in")
+	disc := providers.FetchProviderModelList(t.Context(), &http.Client{Transport: googleSignInRT}, "google", now, "sign-in")
 	if disc.State != "ready" || len(disc.Models) != 1 || disc.Models[0].ID != "gemini-4.0-pro" {
 		t.Fatalf("google sign-in model discovery routed incorrectly: %+v", disc)
 	}

@@ -3,7 +3,16 @@ import {
   fundingStatus,
   type FundingStatus,
 } from "../../pages/mine/mine-funding";
-import { parseDecimalToLamports } from "../../pages/mine/mine-budget";
+import { sessionWalletBinding } from "../../pages/mine/MineWalletBatch";
+import {
+  walletClaimMode,
+  type ClaimMode,
+} from "../../pages/mine/mine-claim-state";
+import { claimSummary } from "../../pages/mine/mine-round-history";
+import {
+  computeMiningBudget,
+  parseDecimalToLamports,
+} from "../../pages/mine/mine-budget";
 import {
   createContext,
   Suspense,
@@ -11,6 +20,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -31,7 +41,10 @@ import {
   fetchMiningProtocolStats,
   fetchMiningStaking,
   fetchMiningStatus,
+  fetchSelfKeeperStatus,
+  type SelfKeeperStatus,
   filterRoleMiningWallets,
+  preferredMiningWallet,
   stopMiningSession,
   submitFcodStakeDeposit,
   submitFcodStakeRedeem,
@@ -68,6 +81,8 @@ import {
 import {
   resolveEffectiveEndsAtSec,
   useRoundPhaseStage,
+  entryBaseSlot,
+  type RoundPhaseStage,
 } from "../../pages/mine/RoundCountdown";
 import { MineJournalPane } from "../../pages/mine/MineJournalPane";
 import { StepUpModal } from "../wallets/StepUpModal";
@@ -98,6 +113,13 @@ export type OverviewMineBridgeKind =
 
 interface OverviewMineBridgeContextValue {
   funding: FundingStatus;
+  claimMode: ClaimMode;
+  startMode: "now" | "next" | "plus2";
+  setStartMode: (mode: "now" | "next" | "plus2") => void;
+  entrySlot: number;
+  endsAtSec: number;
+  roundPhaseStage: RoundPhaseStage;
+  selectWallet: (id: string) => void;
   cluster: "devnet" | "mainnet-beta";
   wallets: SolanaWallet[];
   selectedWalletId: string;
@@ -171,7 +193,11 @@ export function OverviewMineBridgeProvider({
 
   const [cluster] = useState<"devnet" | "mainnet-beta">("devnet");
   const [wallets, setWallets] = useState<SolanaWallet[]>([]);
-  const [selectedWalletId, setSelectedWalletId] = useState("");
+  const [preferredWalletId, setSelectedWalletId] = useState("");
+  const [startMode, setStartMode] = useState<"now" | "next" | "plus2">("now");
+  const [keeper, setKeeper] = useState<SelfKeeperStatus | null>(null);
+  const [signerReady, setSignerReady] = useState(false);
+  const loadSeq = useRef(0);
   const [status, setStatus] = useState<MiningStatus | null>(null);
   const [protoStats, setProtoStats] = useState<ProtocolStats | null>(null);
   const [portfolio, setPortfolio] = useState<PortfolioResponse | null>(null);
@@ -202,50 +228,100 @@ export function OverviewMineBridgeProvider({
   const [error, setError] = useState("");
 
   const currentWallet = useMemo(
-    () => wallets.find((w) => w.id === selectedWalletId) ?? null,
-    [wallets, selectedWalletId],
+    () => wallets.find((w) => w.id === preferredWalletId) ?? null,
+    [wallets, preferredWalletId],
   );
+  // Retain the draft's identity through a failed read, but disable all actions.
+  const selectedWalletId = currentWallet?.id ?? "";
 
   const presets = useMemo<StrategyPreset[]>(
     () => status?.presets ?? DEFAULT_PRESETS,
     [status?.presets],
   );
 
+  const selectWallet = useCallback((id: string) => {
+    loadSeq.current++;
+    setPortfolio(null);
+    setStaking(null);
+    setFcodState(null);
+    setStatus(null);
+    setError("");
+    setNotice("");
+    setSelectedWalletId(id);
+  }, []);
   const loadAll = useCallback(async () => {
     if (core.mode !== "ready") return;
-    try {
-      const wRes = await listWallets(core).catch(() => ({ wallets: [] }));
-      const mineWallets = filterRoleMiningWallets(wRes.wallets ?? []);
-      setWallets(mineWallets);
-      const activeId =
-        selectedWalletId && mineWallets.some((w) => w.id === selectedWalletId)
-          ? selectedWalletId
-          : (mineWallets[0]?.id ?? "");
-      if (activeId !== selectedWalletId) setSelectedWalletId(activeId);
-
-      const [st, ps, lb, pf, stk] = await Promise.all([
-        fetchMiningStatus(core, cluster, activeId).catch(() => null),
-        fetchMiningProtocolStats(core, cluster).catch(() => null),
-        fetchMiningLeaderboard(core, cluster, "all").catch(() => null),
-        activeId
-          ? fetchMiningPortfolio(core, cluster, activeId).catch(() => null)
-          : Promise.resolve(null),
-        activeId
-          ? fetchMiningStaking(core, cluster, activeId).catch(() => null)
-          : Promise.resolve(null),
-      ]);
-      if (st) setStatus(st);
-      if (ps) setProtoStats(ps);
-      if (lb) setLeaderboard(lb);
-      if (pf) setPortfolio(pf);
-      if (stk) setStaking(stk);
-    } catch {
-      /* keep bridge silent on transient errors */
+    const seq = ++loadSeq.current;
+    const wRes = await listWallets(core).catch(() => null);
+    if (seq !== loadSeq.current) return;
+    setSignerReady(!!wRes?.socketReady && !!wRes.miningSignerCompatible);
+    if (!wRes) {
+      setWallets([]);
+      setFcodState(null);
+      setPortfolio(null);
+      setStaking(null);
+      setStatus(null);
+      setKeeper(null);
+      return;
     }
-  }, [core, cluster, selectedWalletId]);
+    const mineWallets = filterRoleMiningWallets(wRes.wallets ?? [], cluster);
+    setWallets(mineWallets);
+    // Only auto-select at initial load. Removal must not move an existing draft.
+    const activeId = preferredMiningWallet(
+      mineWallets,
+      cluster,
+      "",
+      preferredWalletId,
+    );
+    if (!preferredWalletId && activeId) {
+      selectWallet(activeId);
+      return;
+    }
+    if (!activeId) {
+      setPortfolio(null);
+      setStaking(null);
+      setKeeper(null);
+      setFcodState(null);
+    }
+    const [st, ps, lb, pf, stk, sk] = await Promise.all([
+      fetchMiningStatus(core, cluster, activeId).catch(() => null),
+      fetchMiningProtocolStats(core, cluster).catch(() => null),
+      fetchMiningLeaderboard(core, cluster, "all").catch(() => null),
+      activeId
+        ? fetchMiningPortfolio(core, cluster, activeId).catch(() => null)
+        : null,
+      activeId
+        ? fetchMiningStaking(core, cluster, activeId).catch(() => null)
+        : null,
+      activeId ? fetchSelfKeeperStatus(core).catch(() => null) : null,
+    ]);
+    if (seq !== loadSeq.current) return;
+    setStatus(st?.cluster === cluster ? st : null);
+    if (ps) setProtoStats(ps);
+    if (lb) setLeaderboard(lb);
+    setPortfolio(
+      activeId && pf?.walletId === activeId && pf.cluster === cluster
+        ? pf
+        : null,
+    );
+    setStaking(
+      activeId && stk?.walletId === activeId && stk.cluster === cluster
+        ? stk
+        : null,
+    );
+    setKeeper(sk);
+  }, [core, cluster, preferredWalletId, selectWallet]);
 
   useEffect(() => {
     void loadAll();
+    const onVisible = () => {
+      if (!document.hidden) void loadAll();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      loadSeq.current++;
+    };
   }, [loadAll]);
 
   useEffect(() => {
@@ -254,7 +330,7 @@ export function OverviewMineBridgeProvider({
     let alive = true;
     void fetchFcodStakingState(core, cluster, selectedWalletId)
       .then((res) => {
-        if (alive && res) setFcodState(res);
+        if (alive) setFcodState(res?.cluster === cluster ? res : null);
       })
       .catch(() => {});
     return () => {
@@ -320,11 +396,43 @@ export function OverviewMineBridgeProvider({
     setWeightsBps((prev) => rebalanceBucketsBps(prev, idx, nextBps));
   }, []);
 
+  const endsAtSec = useMemo(
+    () =>
+      resolveEffectiveEndsAtSec(
+        status?.round?.endsAt,
+        status?.round?.remainingSec,
+      ),
+    [status?.round],
+  );
+  const roundPhaseStage = useRoundPhaseStage(status?.round?.phase, endsAtSec);
+  const scheduled = roundsCount > 1 || startMode !== "now";
+  const entrySlot = entryBaseSlot(
+    status?.round?.roundSlot ?? 0,
+    roundPhaseStage,
+    scheduled,
+  );
+  const targetSlot = entrySlot
+    ? entrySlot + (startMode === "now" ? 0 : startMode === "next" ? 1 : 2)
+    : 0;
+  const claimMode = walletClaimMode(
+    currentWallet,
+    portfolio,
+    selectedWalletId,
+    cluster,
+    signerReady,
+    keeper,
+    Math.floor(Date.now() / 1000),
+  );
   const estimates = useFunding(
     core,
     cluster,
-    core.mode === "ready" && composerTab === "mine" ? [selectedWalletId] : [],
-    status?.round?.roundSlot ?? 0,
+    core.mode === "ready" &&
+      composerTab === "mine" &&
+      currentWallet?.policy.mining?.cluster === cluster &&
+      signerReady
+      ? [currentWallet.id]
+      : [],
+    targetSlot,
     weightsBps.filter((w) => w > 0).length,
     roundsCount,
   );
@@ -336,10 +444,45 @@ export function OverviewMineBridgeProvider({
       ),
     [estimates, selectedWalletId, amountStr],
   );
+  const reviewKey = JSON.stringify([
+    cluster,
+    selectedWalletId,
+    currentWallet?.policy.policyHash,
+    currentWallet?.handle,
+    currentWallet?.policy.frozen,
+    currentWallet?.policy.draining,
+    signerReady,
+    startMode,
+    targetSlot,
+    roundsCount,
+    amountStr,
+    weightsBps,
+    presetId,
+    funding.blocked,
+  ]);
+  const currentReview = useRef(reviewKey);
+  currentReview.current = reviewKey;
   const submitPrimary = useCallback(() => {
-    if (funding.blocked) return;
+    if (
+      funding.blocked ||
+      !targetSlot ||
+      !currentWallet ||
+      !signerReady ||
+      currentWallet.policy.frozen ||
+      currentWallet.policy.draining
+    )
+      return;
     if (core.mode !== "ready" || !selectedWalletId || busy) return;
-    const sol = Number.parseFloat(amountStr);
+    const budget = computeMiningBudget({
+      depositInput: amountStr,
+      weightsBps,
+      roundsCount,
+    });
+    if (!budget.valid) {
+      setError(budget.error || "Review allocation.");
+      return;
+    }
+    const sol = Number(budget.depositLamports) / 1e9;
     if (!Number.isFinite(sol) || sol <= 0) {
       setError("Enter a valid SOL amount");
       return;
@@ -349,13 +492,22 @@ export function OverviewMineBridgeProvider({
     setNotice("");
     const curve80 = weightsBpsToCurve80(weightsBps);
     const run = async (token?: string) => {
-      if (roundsCount > 1) {
+      if (currentReview.current !== reviewKey)
+        throw Error("Mining details changed. Review again.");
+      if (scheduled) {
         await createMiningSession(
           core,
           {
-            walletId: selectedWalletId,
-            cluster,
+            ...sessionWalletBinding(currentWallet, cluster),
             strategyId: presetId,
+            selectedSlots: Array.from(
+              { length: roundsCount },
+              (_, i) => targetSlot + i,
+            ),
+            startMode,
+            mode: "auto",
+            scheduleMode: "every",
+            perRoundSol: Number(budget.perRoundLamports) / 1e9,
             depositSol: sol,
             roundsCount,
             curve: curve80,
@@ -369,6 +521,7 @@ export function OverviewMineBridgeProvider({
           {
             walletId: selectedWalletId,
             cluster,
+            expectedRound: targetSlot,
             amountSol: sol,
             strategyId: presetId,
             bucketWeightsBps: weightsBps,
@@ -381,7 +534,11 @@ export function OverviewMineBridgeProvider({
       await loadAll();
     };
     void stepUp
-      .runWithStepUp("mining-commit", selectedWalletId, run)
+      .runWithStepUp(
+        scheduled ? "mining-session" : "execute",
+        selectedWalletId,
+        run,
+      )
       .catch((err) =>
         setError(err instanceof Error ? err.message : "Mining action failed"),
       )
@@ -391,6 +548,12 @@ export function OverviewMineBridgeProvider({
     selectedWalletId,
     busy,
     funding.blocked,
+    reviewKey,
+    currentWallet,
+    signerReady,
+    startMode,
+    targetSlot,
+    scheduled,
     amountStr,
     weightsBps,
     roundsCount,
@@ -439,7 +602,7 @@ export function OverviewMineBridgeProvider({
       setError("");
       void stepUp
         .runWithStepUp("mining-claim", selectedWalletId, async (token) => {
-          await submitMiningClaimAll(
+          const result = await submitMiningClaimAll(
             core,
             selectedWalletId,
             cluster,
@@ -447,7 +610,14 @@ export function OverviewMineBridgeProvider({
             token,
             { roundSlot: slot, includeStaking },
           );
-          setNotice("Claimed rewards.");
+          setNotice(
+            result.ledgers?.length &&
+              result.ledgers.every(
+                (r) => (r as { state?: string })?.state === "confirmed",
+              )
+              ? "Claimed rewards."
+              : "Claim submitted.",
+          );
           await loadAll();
         })
         .catch((err) =>
@@ -579,7 +749,7 @@ export function OverviewMineBridgeProvider({
             cluster,
             selectedWalletId,
           ).catch(() => null);
-          if (st) setFcodState(st);
+          setFcodState(st?.cluster === cluster ? st : null);
           setNotice("FCOD staking updated.");
         })
         .catch((err) =>
@@ -632,7 +802,14 @@ export function OverviewMineBridgeProvider({
 
   const value = useMemo<OverviewMineBridgeContextValue>(
     () => ({
+      setStartMode,
       cluster,
+      claimMode,
+      startMode,
+      entrySlot,
+      endsAtSec,
+      roundPhaseStage,
+      selectWallet,
       funding,
       wallets,
       selectedWalletId,
@@ -679,6 +856,12 @@ export function OverviewMineBridgeProvider({
     }),
     [
       cluster,
+      claimMode,
+      startMode,
+      entrySlot,
+      endsAtSec,
+      roundPhaseStage,
+      selectWallet,
       funding,
       wallets,
       selectedWalletId,
@@ -757,23 +940,17 @@ export function OverviewMineBridgePane({
   const ctx = useContext(OverviewMineBridgeContext);
   const { navigate } = useWorkspace();
   const round = ctx?.status?.round;
-  const endsAtSec = resolveEffectiveEndsAtSec(
-    round?.endsAt,
-    round?.remainingSec,
-  );
-  const roundPhaseStage = useRoundPhaseStage(round?.phase, endsAtSec);
-
   if (!ctx) return null;
+  const { endsAtSec, roundPhaseStage, claimMode } = ctx;
 
   const mainnetLocked =
     ctx.cluster === "mainnet-beta" && !ctx.status?.mainnetEnabled;
 
-  const claimBadgeCount = (ctx.portfolio?.claimItems ?? []).filter(
-    (c) =>
-      (!c.solClaimed && Number(c.solLamports || 0) > 0) ||
-      (!c.btcClaimed && Number(c.btcAtoms || 0) > 0) ||
-      Number(c.vestedSatAtoms || 0) > 0,
-  ).length;
+  const claimBadgeCount =
+    claimMode === "manual"
+      ? claimSummary(ctx.portfolio?.claimItems ?? [], ctx.staking?.claimableBtc)
+          .count
+      : 0;
 
   const activeSessionsCount = (ctx.status?.sessions ?? []).filter(
     (s) => s.status === "running" || s.status === "active",
@@ -839,8 +1016,35 @@ export function OverviewMineBridgePane({
           round={round}
           stats={ctx.protoStats}
           roundsCount={ctx.roundsCount}
-          startMode="now"
-          onStartModeChange={() => {}}
+          startMode={ctx.startMode}
+          onStartModeChange={ctx.setStartMode}
+          effectiveEntrySlot={ctx.entrySlot}
+          walletName={ctx.currentWallet?.name}
+          walletSelector={
+            ctx.wallets.length > 1 ||
+            (!ctx.currentWallet && ctx.wallets.length > 0) ? (
+              <select
+                aria-label="Mining wallet"
+                className="mine-modal-input"
+                disabled={ctx.busy}
+                value={ctx.currentWallet?.id ?? ""}
+                onChange={(e) => ctx.selectWallet(e.target.value)}
+              >
+                {!ctx.currentWallet && (
+                  <option value="" disabled>
+                    Select wallet
+                  </option>
+                )}
+                {ctx.wallets.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name} · {w.publicKey.slice(-5)}
+                  </option>
+                ))}
+              </select>
+            ) : undefined
+          }
+          claimMode={claimMode}
+          walletFrozen={!!ctx.currentWallet?.policy.frozen}
           onQuickRounds={ctx.setRoundsCount}
           onOpenScheduleGrid={() => navigate("mine")}
           amountStr={ctx.amountStr}
@@ -923,6 +1127,7 @@ export function OverviewMineBridgePane({
       >
         <Suspense fallback={<div className="ov-bridge-loading">Loading…</div>}>
           <MineStakePage
+            claimMode={claimMode}
             staking={ctx.staking}
             fcodState={ctx.fcodState}
             activeAsset={ctx.activeStakeAsset}
@@ -978,6 +1183,7 @@ export function OverviewMineBridgePane({
       >
         <Suspense fallback={<div className="ov-bridge-loading">Loading…</div>}>
           <MinePortfolioPage
+            claimMode={claimMode}
             portfolio={ctx.portfolio}
             staking={ctx.staking}
             stats={ctx.protoStats}

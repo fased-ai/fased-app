@@ -491,24 +491,34 @@ func isCanonicalSolanaQuote(sym string) bool {
 	}
 }
 
+// Use the same mint identity for live prices, history and pool discovery.
+func (s *Service) resolveMarketMint(ctx context.Context, raw string) (string, bool) {
+	symbol := strings.TrimSpace(raw)
+	valid := func(m string) bool { return len(m) >= 32 && len(m) <= 44 && !strings.ContainsAny(m, "/-:") }
+	if valid(symbol) {
+		return symbol, true
+	}
+	if s.cfg.SolanaMintResolverFunc != nil {
+		if mint, ok := s.cfg.SolanaMintResolverFunc(ctx, symbol); ok && valid(mint) {
+			return mint, true
+		}
+	}
+	return symbol, false
+}
+
 func (s *Service) ListSolanaPools(ctx context.Context, mintOrQuery string) ([]SolanaPoolInfo, error) {
 	return s.ListSolanaPoolsWithOptions(ctx, mintOrQuery, false)
 }
 
 func (s *Service) ListSolanaPoolsWithOptions(ctx context.Context, mintOrQuery string, fresh bool) ([]SolanaPoolInfo, error) {
+	if !s.sourceEnabled(VenueSolana) {
+		return nil, ErrDisabled
+	}
 	cleaned := strings.TrimSpace(mintOrQuery)
 	if cleaned == "" {
 		return nil, errors.New("mint or query required")
 	}
-	// Resolve ticker symbols (e.g. "SOL", "NVDAx", "JUP") to canonical Base58 mints so DexScreener
-	// text search cannot hijack them with fake-$2B-liquidity scam pools.
-	isAddr := len(cleaned) >= 32 && len(cleaned) <= 44 && !strings.ContainsAny(cleaned, "/-:")
-	if !isAddr && s.cfg.SolanaMintResolverFunc != nil {
-		if resolved, ok := s.cfg.SolanaMintResolverFunc(ctx, cleaned); ok && len(resolved) >= 32 && len(resolved) <= 44 {
-			cleaned = resolved
-			isAddr = true
-		}
-	}
+	cleaned, isAddr := s.resolveMarketMint(ctx, cleaned)
 	if s.fixtureMode {
 		return []SolanaPoolInfo{
 			{
@@ -567,15 +577,15 @@ func (s *Service) ListSolanaPoolsWithOptions(ctx context.Context, mintOrQuery st
 	if fresh {
 		flightKey = cacheKey + ":fresh"
 	}
-	res, err := s.flight.Do(flightKey, func() (any, error) {
+	res, err := s.flight.Do(ctx, flightKey, func(ctx context.Context) (any, error) {
 		if !fresh && s.poolListCache != nil {
 			if hit, ok := s.poolListCache.get(cacheKey); ok && len(hit) > 0 {
 				return hit, nil
 			}
 		}
-		fCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		fCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		isAddr := len(cleaned) >= 32 && len(cleaned) <= 44 && !strings.ContainsAny(cleaned, "/-:")
+
 		u := fmt.Sprintf("https://api.dexscreener.com/latest/dex/search?q=%s", url.QueryEscape(cleaned))
 		if isAddr {
 			u = fmt.Sprintf("https://api.dexscreener.com/latest/dex/tokens/%s", url.PathEscape(cleaned))

@@ -11,7 +11,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/fased-ai/fased-app/internal/agents"
+	"github.com/fased-ai/fased-app/internal/desk"
 	"github.com/fased-ai/fased-app/internal/hyperliquid"
+	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/tasks"
 	"github.com/fased-ai/fased-app/internal/trade"
 )
@@ -36,7 +39,7 @@ func TestPR5D4_HyperliquidRoundTripsAndCloseShortNetPnL(t *testing.T) {
 		{Coin: "SOL", Side: "B", Dir: "Close Short", Px: "165", Sz: "1.0", Fee: "0.20", ClosedPnl: "-5.0", Time: 1735000040000, Oid: 203},
 	}
 
-	entries := matchHyperliquidRoundTrips("venue_hl_1", "mainnet", fills, nil, nowMs)
+	entries := desk.MatchHyperliquidRoundTrips("venue_hl_1", "mainnet", fills, nil, nowMs)
 	if len(entries) != 3 {
 		t.Fatalf("expected 3 closed round-trips (no open-only rows), got %d: %+v", len(entries), entries)
 	}
@@ -87,26 +90,26 @@ func TestPR5D4_ToolRegistryAndSecurityInvariants(t *testing.T) {
 	}
 	for _, name := range expectedRead {
 		e, ok := lookupAgentV2Tool(name)
-		if !ok || e.spec.Tier != toolTierRead {
+		if !ok || e.spec.Tier != agents.ToolTierRead {
 			t.Fatalf("expected read tool %s in registry, ok=%v tier=%q", name, ok, e.spec.Tier)
 		}
-		if !mcpReadTools[name] {
+		if !agents.MCPReadTools[name] {
 			t.Fatalf("expected %s in mcpReadTools", name)
 		}
 	}
 	for _, name := range expectedAction {
 		e, ok := lookupAgentV2Tool(name)
-		if !ok || e.spec.Tier != toolTierAction || e.preview == nil || e.execute == nil {
+		if !ok || e.spec.Tier != agents.ToolTierAction || e.preview == nil || e.execute == nil {
 			t.Fatalf("expected action tool %s with preview+execute, ok=%v tier=%q", name, ok, e.spec.Tier)
 		}
-		if !mcpDraftTools[name] {
+		if !agents.MCPDraftTools[name] {
 			t.Fatalf("expected %s in mcpDraftTools", name)
 		}
-		if allowTelegramButtonsForApproval(name, `{}`, false) {
+		if agents.AllowTelegramButtonsForApproval(name, `{}`, false) {
 			t.Fatalf("expected allowTelegramButtonsForApproval(%q)=false (no 1-tap Telegram shortcut)", name)
 		}
 	}
-	if !isUntrustedExternalTool("get_sol_token_safety") {
+	if !agents.IsUntrustedExternalTool("get_sol_token_safety") {
 		t.Fatal("expected get_sol_token_safety to mark turns tainted via isUntrustedExternalTool")
 	}
 
@@ -148,7 +151,10 @@ func TestPR5D4_ToolRegistryAndSecurityInvariants(t *testing.T) {
 	if _, err := liveEntry.preview(t.Context(), s, "", json.RawMessage(`{"venue":"hyperliquid","accountId":"paper","symbol":"BTC","side":"buy","quantity":0.01}`)); err == nil {
 		t.Fatal("expected draft_live_trade_order to reject paper accountId")
 	}
-	if _, err := liveEntry.preview(t.Context(), s, "", json.RawMessage(`{"venue":"hyperliquid","accountId":"venue:acct_1","symbol":"BTC","side":"buy","quantity":0.01,"entryPrice":65000}`)); err != nil {
+	eligibilityFeed(t, s, true)
+	eligibilityVenue(t, s, true)
+	enableFixtureAgent(t, s)
+	if _, err := liveEntry.preview(t.Context(), s, "", json.RawMessage(`{"venue":"hyperliquid","accountId":"venue:hl-main","symbol":"BTC","side":"buy","quantity":0.01,"entryPrice":65000}`)); err != nil {
 		t.Fatalf("draft_live_trade_order preview failed: %v", err)
 	}
 
@@ -243,7 +249,7 @@ func TestPR5D4_AgentV2VisionValidationAndProviders(t *testing.T) {
 			Body:       io.NopCloser(strings.NewReader(sse)),
 		}, nil
 	})}
-	prompt := providerV2Prompt{
+	prompt := agents.Prompt{
 		Instructions: "Analyze chart.",
 		Messages: []AgentV2Message{
 			{Role: "user", Content: "First question"},
@@ -252,7 +258,7 @@ func TestPR5D4_AgentV2VisionValidationAndProviders(t *testing.T) {
 		},
 		CurrentTurnImages: imgs,
 	}
-	if _, err := callResponsesV2(t.Context(), respClient, resolvedAgentProvider{Provider: "openai", Model: "gpt-4.1"}, prompt, providerStreamCallbacks{}); err != nil {
+	if _, err := providers.CallResponsesV2(t.Context(), respClient, providers.Route{Provider: "openai", Model: "gpt-4.1"}, prompt, agents.Callbacks{}); err != nil {
 		t.Fatalf("callResponsesV2 failed: %v", err)
 	}
 	rawResp, _ := json.Marshal(respPayload)
@@ -272,7 +278,7 @@ func TestPR5D4_AgentV2VisionValidationAndProviders(t *testing.T) {
 			Body:       io.NopCloser(strings.NewReader(sse)),
 		}, nil
 	})}
-	if _, err := callAnthropicV2(t.Context(), antClient, resolvedAgentProvider{Provider: "anthropic", Model: "claude-sonnet-4-5"}, prompt, providerStreamCallbacks{}); err != nil {
+	if _, err := providers.CallAnthropicV2(t.Context(), antClient, providers.Route{Provider: "anthropic", Model: "claude-sonnet-4-5"}, prompt, agents.Callbacks{}); err != nil {
 		t.Fatalf("callAnthropicV2 failed: %v", err)
 	}
 	rawAnt, _ := json.Marshal(antPayload)
@@ -292,7 +298,7 @@ func TestPR5D4_AgentV2VisionValidationAndProviders(t *testing.T) {
 			Body:       io.NopCloser(strings.NewReader(sse)),
 		}, nil
 	})}
-	if _, err := callCompatibleV2(t.Context(), compatClient, resolvedAgentProvider{Provider: "xai", Model: "grok-3"}, prompt, providerStreamCallbacks{}); err != nil {
+	if _, err := providers.CallCompatibleV2(t.Context(), compatClient, providers.Route{Provider: "xai", Model: "grok-3"}, prompt, agents.Callbacks{}); err != nil {
 		t.Fatalf("callCompatibleV2 failed: %v", err)
 	}
 	rawCompat, _ := json.Marshal(compatPayload)
@@ -301,7 +307,7 @@ func TestPR5D4_AgentV2VisionValidationAndProviders(t *testing.T) {
 	}
 
 	// Verify CLI prompt degrades gracefully with vision note.
-	_, cliConv := formatCLIPrompt(prompt)
+	_, cliConv := providers.FormatCLIPrompt(prompt)
 	if !strings.Contains(cliConv, "Vision note: 1 chart screenshot(s)") {
 		t.Fatalf("expected CLI vision fallback note, got %q", cliConv)
 	}

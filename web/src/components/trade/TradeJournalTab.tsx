@@ -1,3 +1,4 @@
+import { useLiveMargin } from "./useLiveMargin";
 import {
   Fragment,
   useCallback,
@@ -50,6 +51,7 @@ import {
   buildEquityDrawdownSvg,
   buildMonthCalendar,
   classifyJournalEntryMode,
+  journalModes,
   computeTradeJournalAnalytics,
   downloadJournalCsv,
   downloadJournalCsvTemplate,
@@ -181,7 +183,7 @@ export function TradeJournalTab({
   const [entries, setEntries] = useState<JournalEntry[]>([]);
   const [lessons, setLessons] = useState<LessonRecord[]>([]);
   const [ideas, setIdeas] = useState<IdeaRecord[]>([]);
-  const [scopeMode, setScopeMode] = useState<JournalScopeMode>("all");
+  const [scopeMode, setScopeMode] = useState<JournalScopeMode>("live");
   const [symbolFilter, setSymbolFilter] = useState("");
   const [outcomeFilter, setOutcomeFilter] = useState("ALL");
   const [sourceFilter, setSourceFilter] = useState("ALL");
@@ -294,25 +296,24 @@ export function TradeJournalTab({
   const scopedPositions = useMemo(() => {
     const q = symbolFilter.trim().toLowerCase();
     return livePositions.filter((pos) => {
-      if (scopeMode === "paper" && pos.mode !== "paper") return false;
-      if (scopeMode === "live" && pos.mode === "paper") return false;
+      if (pos.mode !== scopeMode) return false;
       if (q && !pos.symbol.toLowerCase().includes(q)) return false;
       return true;
     });
   }, [livePositions, scopeMode, symbolFilter]);
 
-  const totalUnrealizedUsd = useMemo(
-    () =>
-      scopedPositions.reduce(
-        (acc, p) =>
-          acc + (Number.isFinite(p.unrealizedPnlUsd) ? p.unrealizedPnlUsd : 0),
-        0,
-      ),
-    [scopedPositions],
-  );
+  const liveMargin = useLiveMargin();
+  const totalUnrealizedUsd =
+    scopeMode === "live" && !symbolFilter.trim()
+      ? liveMargin
+      : scopedPositions.reduce(
+          (acc, p) =>
+            acc +
+            (Number.isFinite(p.unrealizedPnlUsd) ? p.unrealizedPnlUsd : 0),
+          0,
+        );
 
   const scopedEntries = useMemo(() => {
-    if (scopeMode === "all") return entries;
     return entries.filter(
       (entry) => classifyJournalEntryMode(entry) === scopeMode,
     );
@@ -323,9 +324,11 @@ export function TradeJournalTab({
       computeTradeJournalAnalytics(
         scopedEntries,
         Date.now(),
-        startingEquityUsd && startingEquityUsd > 0 ? startingEquityUsd : 10000,
+        scopeMode === "paper" && startingEquityUsd && startingEquityUsd > 0
+          ? startingEquityUsd
+          : 10000,
       ),
-    [scopedEntries, startingEquityUsd],
+    [scopeMode, scopedEntries, startingEquityUsd],
   );
   const equitySvg = useMemo(
     () => buildEquityDrawdownSvg(analytics.equityCurve, 560, 176),
@@ -811,7 +814,7 @@ export function TradeJournalTab({
 
   return (
     <div className="jrn-container" ref={rootRef}>
-      {/* Top Bar: All | Live | Paper Scope + Inline Filters + Actions */}
+      {/* Top Bar: Ledger scope + Inline Filters + Actions */}
       <div className="jrn-topbar">
         <div className="jrn-topbar-left">
           <div
@@ -821,9 +824,11 @@ export function TradeJournalTab({
           >
             {(
               [
-                ["all", t("All")],
                 ["live", t("Live")],
                 ["paper", t("Paper")],
+                ["testnet", t("Testnet")],
+                ["replay", t("Replay")],
+                ["observed", t("Observed")],
               ] as const
             ).map(([modeId, label]) => (
               <button
@@ -959,7 +964,7 @@ export function TradeJournalTab({
           </strong>
           <span className="jrn-kpi-sub mono">
             {scopedPositions.length > 0
-              ? `${t("Open")}: ${fmtUsdSigned(totalUnrealizedUsd)}`
+              ? `${t("Open")}: ${totalUnrealizedUsd == null ? "—" : fmtUsdSigned(totalUnrealizedUsd)}`
               : `${analytics.summary.closedCount} ${t("closed")}`}
           </span>
         </div>
@@ -1035,9 +1040,11 @@ export function TradeJournalTab({
             </span>
             {scopedPositions.length > 0 && (
               <span
-                className={`mono ${totalUnrealizedUsd >= 0 ? "wt-pos" : "wt-neg"}`}
+                className={`mono ${(totalUnrealizedUsd ?? 0) >= 0 ? "wt-pos" : "wt-neg"}`}
               >
-                {fmtUsdSigned(totalUnrealizedUsd)}
+                {totalUnrealizedUsd == null
+                  ? "—"
+                  : fmtUsdSigned(totalUnrealizedUsd)}
               </span>
             )}
           </div>
@@ -1369,7 +1376,7 @@ export function TradeJournalTab({
                         </td>
                         <td>
                           <span className={`jrn-mode-badge is-${modeKind}`}>
-                            {modeKind === "paper" ? t("Paper") : t("Live")}
+                            {t(journalModes[modeKind])}
                           </span>
                         </td>
                         <td>
@@ -1947,9 +1954,7 @@ export function TradeJournalTab({
                 <span
                   className={`jrn-mode-badge is-${classifyJournalEntryMode(detailEntry)}`}
                 >
-                  {classifyJournalEntryMode(detailEntry) === "paper"
-                    ? t("Paper")
-                    : t("Live")}
+                  {t(journalModes[classifyJournalEntryMode(detailEntry)])}
                 </span>
               </div>
               <button

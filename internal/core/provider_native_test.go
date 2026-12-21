@@ -15,6 +15,9 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/fased-ai/fased-app/internal/agents"
+	"github.com/fased-ai/fased-app/internal/providers"
 )
 
 func addNativeAccount(t *testing.T, s *Store, provider string, api bool) AIConnectionView {
@@ -22,12 +25,12 @@ func addNativeAccount(t *testing.T, s *Store, provider string, api bool) AIConne
 	mode := "test"
 	key := "fased-test-" + provider + "-disposable-account"
 	if api {
-		s.provider.apiCredentials = true
+		s.AI.State.ApiCredentials = true
 		mode = provider
 		key = disposableAPIInput
 	}
-	v, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "add", Provider: provider, Name: provider, CredentialMode: mode, Key: key, Passphrase: testVaultPassword})
-	if err != nil || v.Provider != provider || v.Locked || v.LiveCallsEnabled != s.provider.apiCredentials {
+	v, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "add", Provider: provider, Name: provider, CredentialMode: mode, Key: key, Passphrase: testVaultPassword})
+	if err != nil || v.Provider != provider || v.Locked || v.LiveCallsEnabled != s.AI.State.ApiCredentials {
 		t.Fatal("native account", v.Provider, err)
 	}
 	return v
@@ -56,7 +59,7 @@ func TestProviderSetupNeverQueuesGeneration(t *testing.T) {
 				if action == "save" {
 					c.Provider, c.Key = provider, "fased-test-reconnected-disposable-key"
 				}
-				next, err := s.ChangeAIConnection(t.Context(), c)
+				next, err := s.AI.ChangeAIConnection(t.Context(), c)
 				if err != nil {
 					t.Fatal(action, err)
 				}
@@ -72,19 +75,19 @@ func TestProviderSetupNeverQueuesGeneration(t *testing.T) {
 
 // The production constructor never accepts an endpoint or trust override. This
 // test-only dialer preserves the official URL, Host, headers and TLS validation.
-func nativeHTTPSFixture(t *testing.T, provider string, h http.HandlerFunc) *openAITransport {
+func nativeHTTPSFixture(t *testing.T, provider string, h http.HandlerFunc) *providers.OpenAITransport {
 	t.Helper()
 	server := httptest.NewTLSServer(h)
 	t.Cleanup(server.Close)
 	roots := x509.NewCertPool()
 	roots.AddCert(server.Certificate())
 	u, _ := url.Parse(server.URL)
-	p, _ := providerDefinitionFor(provider)
-	tr := newNativeProviderTransport(provider)
-	tr.enabled = true
-	tr.wire.TLSClientConfig.RootCAs = roots
-	tr.wire.TLSClientConfig.ServerName = u.Hostname()
-	tr.wire.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+	p, _ := providers.ProviderDefinitionFor(provider)
+	tr := providers.NewNativeProviderTransport(provider)
+	tr.Enabled = true
+	tr.Wire.TLSClientConfig.RootCAs = roots
+	tr.Wire.TLSClientConfig.ServerName = u.Hostname()
+	tr.Wire.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 		if address != p.Host+":443" {
 			return nil, errors.New("unexpected test origin")
 		}
@@ -95,14 +98,14 @@ func nativeHTTPSFixture(t *testing.T, provider string, h http.HandlerFunc) *open
 func TestNativeProvidersEveryCurrentModelUsesSharedChat(t *testing.T) {
 	t.Parallel()
 	for _, provider := range []string{"anthropic", "xai"} {
-		for _, model := range registryForProvider(provider).Models {
+		for _, model := range providers.RegistryForProvider(provider).Models {
 			t.Run(model.ID, func(t *testing.T) {
 				s := fixtureStore(t)
 				a := addNativeAccount(t, s, provider, false)
 				if !modelChoice(a, model.ID).Selectable || len(a.Catalog.Providers) != 12 {
 					t.Fatal("native discovery absent", a.Catalog)
 				}
-				res, err := runV2TestTurn(t, s, a.Ref, model.ID, "Summarize my saved fixture note", fixtureAITransport{})
+				res, err := runV2TestTurn(t, s, a.Ref, model.ID, "Summarize my saved fixture note", providers.FixtureAITransport{})
 				if err != nil || res.LastMessage == nil || strings.TrimSpace(res.LastMessage.Content) == "" {
 					t.Fatal("native V2 turn failed", err, res.LastMessage)
 				}
@@ -123,7 +126,7 @@ func TestNativeProvidersControlledHTTPS(t *testing.T) {
 			calls := 0
 			transport := nativeHTTPSFixture(t, provider, func(w http.ResponseWriter, r *http.Request) {
 				calls++
-				p, _ := providerDefinitionFor(provider)
+				p, _ := providers.ProviderDefinitionFor(provider)
 				if r.Host != p.Host {
 					t.Error("wrong Host")
 				}
@@ -140,10 +143,10 @@ func TestNativeProvidersControlledHTTPS(t *testing.T) {
 				copy.URL = &u
 				var res *http.Response
 				var err error
-				if compatibleProvider(provider) {
-					res, err = compatibleFixtureResponse(copy, provider)
+				if providers.CompatibleProvider(provider) {
+					res, err = providers.CompatibleFixtureResponse(copy, provider)
 				} else {
-					res, err = nativeFixtureResponse(copy, provider)
+					res, err = providers.NativeFixtureResponse(copy, provider)
 				}
 				if err != nil {
 					t.Error(err)
@@ -154,17 +157,17 @@ func TestNativeProvidersControlledHTTPS(t *testing.T) {
 				w.Header().Set("Content-Type", res.Header.Get("Content-Type"))
 				io.Copy(w, res.Body)
 			})
-			if _, err := s.refreshProviderModels(t.Context(), a.Ref, transport); err != nil {
+			if _, err := s.AI.RefreshProviderModels(t.Context(), a.Ref, transport); err != nil {
 				t.Fatal(err)
 			}
-			a, _ = s.AIConnection(a.Ref)
-			model := registryForProvider(provider).Models[0].ID
+			a, _ = s.AI.AIConnection(a.Ref)
+			model := providers.RegistryForProvider(provider).Models[0].ID
 			res, err := runV2TestTurn(t, s, a.Ref, model, "Native HTTPS fixture", transport)
 			if err != nil || res.LastMessage == nil || calls < 2 {
 				t.Fatal("controlled native V2 completion failed", calls, err)
 			}
 			if provider == "moonshot-intl" {
-				vault, _ := ReadPrivateFile(s.aiVaultPath())
+				vault, _ := ReadPrivateFile(s.AI.AiVaultPath())
 				dir := s.dir
 				if err := s.Close(); err != nil {
 					t.Fatal(err)
@@ -174,8 +177,8 @@ func TestNativeProvidersControlledHTTPS(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer reopened.Close()
-				locked, _ := reopened.AIConnection(a.Ref)
-				after, _ := ReadPrivateFile(reopened.aiVaultPath())
+				locked, _ := reopened.AI.AIConnection(a.Ref)
+				after, _ := ReadPrivateFile(reopened.AI.AiVaultPath())
 				if !locked.Locked || !bytes.Equal(vault, after) {
 					t.Fatal("restart lost regional account vault", locked)
 				}
@@ -187,51 +190,51 @@ func TestNativeProvidersVaultBindingRestartAndClosedGate(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
 	legacy := saveTestConnection(t, s)
-	before, _ := s.readAIVault(legacy.Ref)
+	before, _ := s.AI.ReadAIVault(legacy.Ref)
 	beforeJSON, _ := json.Marshal(before)
 	a := addNativeAccount(t, s, "anthropic", false)
 	b := addNativeAccount(t, s, "xai", false)
 	for _, account := range []AIConnectionView{a, b} {
-		env, err := s.readAIVault(account.Ref)
+		env, err := s.AI.ReadAIVault(account.Ref)
 		if err != nil || env.Version != 4 || env.Provider != account.Provider || env.Mode != "test" {
 			t.Fatal("native envelope", err)
 		}
-		for _, mutate := range []func(*aiVaultEnvelope){func(v *aiVaultEnvelope) { v.Provider = "openai" }, func(v *aiVaultEnvelope) {
+		for _, mutate := range []func(*providers.AiVaultEnvelope){func(v *providers.AiVaultEnvelope) { v.Provider = "openai" }, func(v *providers.AiVaultEnvelope) {
 			if v.Provider == "xai" {
 				v.Provider = "anthropic"
 			} else {
 				v.Provider = "xai"
 			}
-		}, func(v *aiVaultEnvelope) { v.Mode = v.Provider }, func(v *aiVaultEnvelope) { v.Ref = legacy.Ref }} {
+		}, func(v *providers.AiVaultEnvelope) { v.Mode = v.Provider }, func(v *providers.AiVaultEnvelope) { v.Ref = legacy.Ref }} {
 			bad := env
 			mutate(&bad)
-			if plain, err := s.openAIVault(bad, testVaultPassword); err == nil {
+			if plain, err := s.AI.OpenAIVault(bad, testVaultPassword); err == nil {
 				clear(plain)
 				t.Fatal("native AAD tamper accepted")
 			}
 		}
-		if _, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "save", Ref: account.Ref, Provider: "openai", Key: testAPIKey, Passphrase: testVaultPassword}); err == nil {
+		if _, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "save", Ref: account.Ref, Provider: "openai", Key: testAPIKey, Passphrase: testVaultPassword}); err == nil {
 			t.Fatal("account provider changed")
 		}
-		if _, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "add", Provider: account.Provider, CredentialMode: account.Provider, Key: disposableAPIInput, Passphrase: testVaultPassword}); err == nil {
+		if _, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "add", Provider: account.Provider, CredentialMode: account.Provider, Key: disposableAPIInput, Passphrase: testVaultPassword}); err == nil {
 			t.Fatal("ordinary runtime admitted live key")
 		}
-		tr := newNativeProviderTransport(account.Provider)
-		tr.wire.DialContext = func(context.Context, string, string) (net.Conn, error) {
+		tr := providers.NewNativeProviderTransport(account.Provider)
+		tr.Wire.DialContext = func(context.Context, string, string) (net.Conn, error) {
 			t.Fatal("disabled transport dialed")
 			return nil, nil
 		}
-		req, _ := http.NewRequest("POST", providerGenerationURL(&account.AdmissionPolicy), nil)
+		req, _ := http.NewRequest("POST", providers.ProviderGenerationURL(&account.AdmissionPolicy), nil)
 		if _, err := tr.RoundTrip(req); err == nil {
 			t.Fatal("native production dispatch enabled")
 		}
 	}
-	after, _ := s.readAIVault(legacy.Ref)
+	after, _ := s.AI.ReadAIVault(legacy.Ref)
 	afterJSON, _ := json.Marshal(after)
 	if !bytes.Equal(beforeJSON, afterJSON) {
 		t.Fatal("legacy encrypted bytes changed")
 	}
-	raw, _ := os.ReadFile(s.aiVaultPath())
+	raw, _ := os.ReadFile(s.AI.AiVaultPath())
 	dir := s.dir
 	s.Close()
 	reopened, err := OpenStore(dir)
@@ -239,24 +242,24 @@ func TestNativeProvidersVaultBindingRestartAndClosedGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.Close()
-	retained, _ := os.ReadFile(reopened.aiVaultPath())
+	retained, _ := os.ReadFile(reopened.AI.AiVaultPath())
 	if !bytes.Equal(raw, retained) {
 		t.Fatal("restart rewrote keys")
 	}
-	locked, _ := reopened.AIConnection(a.Ref)
+	locked, _ := reopened.AI.AIConnection(a.Ref)
 	if !locked.Locked || locked.Provider != "anthropic" {
 		t.Fatal("restart identity")
 	}
 }
 func nativeStreamBytes(t *testing.T, provider, model string) []byte {
 	t.Helper()
-	p := openAIModelPolicy(model)
-	wire := fmt.Sprintf(`{"model":%q,"stream":true,"messages":[{"role":"user","content":"synthetic"}]}`, providerRemoteModel(provider, model))
+	p := providers.ModelPolicy(model)
+	wire := fmt.Sprintf(`{"model":%q,"stream":true,"messages":[{"role":"user","content":"synthetic"}]}`, providers.ProviderRemoteModel(provider, model))
 	if provider == "xai" {
 		wire = fmt.Sprintf(`{"model":%q,"stream":true,"input":[{"role":"user","content":"synthetic"}]}`, model)
 	}
-	req, _ := http.NewRequest("POST", providerGenerationURL(&p), strings.NewReader(wire))
-	res, err := nativeFixtureResponse(req, provider)
+	req, _ := http.NewRequest("POST", providers.ProviderGenerationURL(&p), strings.NewReader(wire))
+	res, err := providers.NativeFixtureResponse(req, provider)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,13 +270,13 @@ func nativeStreamBytes(t *testing.T, provider, model string) []byte {
 func TestNativeProvidersUsageAndStreamRefusals(t *testing.T) {
 	t.Parallel()
 	for _, provider := range []string{"anthropic", "xai"} {
-		model := registryForProvider(provider).Models[0].ID
+		model := providers.RegistryForProvider(provider).Models[0].ID
 		stream := nativeStreamBytes(t, provider, model)
-		parse := func(data []byte) (providerTurnResult, error) {
+		parse := func(data []byte) (providers.Result, error) {
 			if provider == "anthropic" {
-				return parseAnthropicV2SSE(bytes.NewReader(data), providerStreamCallbacks{})
+				return providers.ParseAnthropicV2SSE(bytes.NewReader(data), agents.Callbacks{})
 			}
-			return parseResponsesV2SSE(bytes.NewReader(data), providerStreamCallbacks{})
+			return providers.ParseResponsesV2SSE(bytes.NewReader(data), agents.Callbacks{})
 		}
 		res, err := parse(stream)
 		if err != nil || strings.TrimSpace(res.Text) == "" {
@@ -302,26 +305,26 @@ func TestNativeProvidersDiscoveryPaginationAndSupersession(t *testing.T) {
 		if r.Header.Get("X-Api-Key") != "fased-test-anthropic-disposable-account" {
 			t.Error("wrong paged credential")
 		}
-		return fixtureAdmissionResponse(r, map[string]any{"data": []any{row}, "has_more": more, "last_id": row["id"]}), nil
+		return providers.FixtureAdmissionResponse(r, map[string]any{"data": []any{row}, "has_more": more, "last_id": row["id"]}), nil
 	})
-	got, err := s.refreshProviderModels(t.Context(), a.Ref, rt)
+	got, err := s.AI.RefreshProviderModels(t.Context(), a.Ref, rt)
 	if err != nil || pages != 2 || got.Catalog.State != "ready" || !modelChoice(got, "claude-sonnet-5-5").Selectable || !modelChoice(got, "claude-sonnet-6-0").Selectable || modelChoice(got, "claude-sonnet-6-0").Policy == nil {
 		t.Fatal("pagination/dynamic discovery", pages, err, got.Catalog)
 	}
 	failed := aiTestTransport(func(r *http.Request) (*http.Response, error) { return nil, errors.New("unavailable") })
-	got, err = s.refreshProviderModels(t.Context(), a.Ref, failed)
+	got, err = s.AI.RefreshProviderModels(t.Context(), a.Ref, failed)
 	if err != nil || got.Catalog.State != "failed" || modelChoice(got, "claude-sonnet-5-5").Selectable || modelChoice(got, "claude-sonnet-6-0").Selectable {
 		t.Fatal("failed refresh left models selectable", err, got.Catalog)
 	}
 	// Partial/repeating pages, missing lifecycle and a response of the wrong media type fail closed.
 	for _, bad := range []string{`{"data":[],"has_more":true,"last_id":"cursor"}`, `{"data":[{"id":"m","type":"model","created_at":"2026-10-07T00:00:00Z"}],"has_more":false}`} {
-		if _, _, err := parseAnthropicModelPage([]byte(bad)); err == nil {
+		if _, _, err := providers.ParseAnthropicModelPage([]byte(bad)); err == nil {
 			t.Fatal("incomplete page accepted")
 		}
 	}
 	b := addNativeAccount(t, s, "xai", false)
-	got, err = s.refreshProviderModels(t.Context(), b.Ref, aiTestTransport(func(r *http.Request) (*http.Response, error) {
-		return fixtureAdmissionResponse(r, map[string]any{"data": []any{map[string]any{"id": "grok-4.7", "created": 1744588800}, map[string]any{"id": "grok-5.0", "created": 1744588801}}}), nil
+	got, err = s.AI.RefreshProviderModels(t.Context(), b.Ref, aiTestTransport(func(r *http.Request) (*http.Response, error) {
+		return providers.FixtureAdmissionResponse(r, map[string]any{"data": []any{map[string]any{"id": "grok-4.7", "created": 1744588800}, map[string]any{"id": "grok-5.0", "created": 1744588801}}}), nil
 	}))
 	if err != nil || !modelChoice(got, "grok-4.7").Selectable || !modelChoice(got, "grok-5.0").Selectable || modelChoice(got, "grok-5.0").Policy == nil {
 		t.Fatal("Grok dynamic discovery", err, got.Catalog)
@@ -335,7 +338,7 @@ func TestNativeProvidersCrossProviderOriginBlocked(t *testing.T) {
 			a := addNativeAccount(t, s, provider, false)
 			attempted := false
 			wrong, _ := http.NewRequest("GET", "https://api.openai.com/v1/models", nil)
-			if _, err := (authenticatedAITransport{store: s, ref: a.Ref, modelsOnly: true, next: aiTestTransport(func(*http.Request) (*http.Response, error) { attempted = true; return nil, nil })}).RoundTrip(wrong); err == nil || attempted {
+			if _, err := (providers.AuthenticatedAITransport{Store: s.AI, Ref: a.Ref, ModelsOnly: true, Next: aiTestTransport(func(*http.Request) (*http.Response, error) { attempted = true; return nil, nil })}).RoundTrip(wrong); err == nil || attempted {
 				t.Fatal("cross-provider credential sent")
 			}
 		})
@@ -345,7 +348,7 @@ func TestNativeProvidersCrossProviderOriginBlocked(t *testing.T) {
 func TestNativeProvidersAnthropicStreamParse(t *testing.T) {
 	t.Parallel()
 	stream := nativeStreamBytes(t, "anthropic", "claude-sonnet-5-5")
-	res, err := parseAnthropicV2SSE(bytes.NewReader(stream), providerStreamCallbacks{})
+	res, err := providers.ParseAnthropicV2SSE(bytes.NewReader(stream), agents.Callbacks{})
 	if err != nil || strings.TrimSpace(res.Text) == "" {
 		t.Fatal("parseAnthropicV2SSE failed", err, res.Text)
 	}
@@ -359,14 +362,14 @@ func TestNativeProvidersNoImplicitTransport(t *testing.T) {
 		return nil, errors.New("unreviewed default transport")
 	})
 	defer func() { http.DefaultTransport = original }()
-	if _, err := providerJSON(t.Context(), nil, "xai", "GET", "/v1/models", nil, new(any), 8192); err == nil || called {
+	if _, err := providers.ProviderJSON(t.Context(), nil, "xai", "GET", "/v1/models", nil, new(any), 8192); err == nil || called {
 		t.Fatal("native admission used implicit network transport")
 	}
 }
 
 func TestCompatibleStreamEmitsDeltas(t *testing.T) {
 	t.Parallel()
-	remoteModel := providerRemoteModel("qwen", registryForProvider("qwen").Models[0].ID)
+	remoteModel := providers.ProviderRemoteModel("qwen", providers.RegistryForProvider("qwen").Models[0].ID)
 	stream := strings.Join([]string{
 		`data: {"id":"c1","object":"chat.completion.chunk","model":"` + remoteModel + `","choices":[{"index":0,"delta":{"role":"assistant","content":"Hello"}}]}`,
 		`data: {"id":"c1","object":"chat.completion.chunk","model":"` + remoteModel + `","choices":[{"index":0,"delta":{"content":" trader"}}]}`,
@@ -375,8 +378,8 @@ func TestCompatibleStreamEmitsDeltas(t *testing.T) {
 		`data: [DONE]`,
 	}, "\n\n") + "\n\n"
 	var deltas []string
-	res, err := parseCompatibleV2SSE(strings.NewReader(stream), providerStreamCallbacks{
-		onTextDelta: func(d string) { deltas = append(deltas, d) },
+	res, err := providers.ParseCompatibleV2SSE(strings.NewReader(stream), agents.Callbacks{
+		OnTextDelta: func(d string) { deltas = append(deltas, d) },
 	})
 	if err != nil || res.Text != "Hello trader" || len(deltas) != 2 {
 		t.Fatalf("parseCompatibleV2SSE failed: err=%v text=%q deltas=%v", err, res.Text, deltas)

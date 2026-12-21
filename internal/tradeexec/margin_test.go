@@ -1,0 +1,79 @@
+package tradeexec
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/fased-ai/fased-app/internal/hyperliquid"
+	"github.com/fased-ai/fased-app/internal/lighter"
+	"github.com/fased-ai/fased-app/internal/portfolio/margin"
+	"github.com/fased-ai/fased-app/internal/trade"
+	"github.com/fased-ai/fased-app/internal/tradeaccounts"
+)
+
+func TestPortfolioScope(t *testing.T) {
+	hl, lt := new(HyperliquidAdapter), new(LighterAdapter)
+	const now = int64(1800000000000)
+	const addr = "0x1111111111111111111111111111111111111111"
+	const watch = "0x2222222222222222222222222222222222222222"
+	accounts := []tradeaccounts.VenueAccountPublic{}
+	hl.hlUserStreams = map[string]*hlUserStreamRunner{}
+	add := func(id, net, target string) {
+		accounts = append(accounts, tradeaccounts.VenueAccountPublic{ID: id, AccountType: "hyperliquid_api", Venue: "hyperliquid", Network: net, MainAddress: addr, HasCredentials: true})
+		key := id + "|" + net + "|" + target
+		hl.hlUserStreams[key] = &hlUserStreamRunner{key: key, network: net, address: target, lastWebData2: &hyperliquid.UserStreamEvent{Network: net, User: target, Timestamp: now, Data: []byte(`{"clearinghouseState":{"marginSummary":{"accountValue":"100"},"assetPositions":[{"position":{"unrealizedPnl":"4"}}]}}`)}}
+	}
+	add("a", "mainnet", addr)
+	add("alias", "mainnet", addr)
+	add("other", "testnet", addr)
+	add("override", "mainnet", watch)
+	accounts = append(accounts, tradeaccounts.VenueAccountPublic{ID: "b", AccountType: "lighter_api", Venue: "lighter", Network: "mainnet", LighterAccountIndex: 7, HasCredentials: true})
+	key := "b|mainnet|7"
+	ev := &lighter.UserWSEvent{Channel: "account_all/7", Kind: "account", AccountIndex: 7, Network: "mainnet", Timestamp: now, Collateral: 3, Positions: []lighter.AccountPosition{{UnrealizedPnL: -8}}, Raw: []byte(`{"collateral":"3","positions":{"1":{"position":"1","unrealized_pnl":"-8"}}}`)}
+	lt.lighterUserStreams = map[string]*lighterUserStreamRunner{key: {accountID: "b", accountIndex: 7, network: "mainnet", lastAccountAll: ev}}
+
+	eq, up, rows, err := margin.Live(accounts, now, hl, lt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if eq != 95 || up != -4 || len(rows) != 2 {
+		t.Errorf("live equity %v, uPnL %v rows %+v", eq, up, rows)
+	}
+	bad := append([]tradeaccounts.VenueAccountPublic(nil), accounts...)
+	bad[len(bad)-1].Venue = "hyperliquid"
+	if _, _, _, err := margin.Live(bad, now, hl, lt); err == nil {
+		t.Error("wrong venue identity valued")
+	}
+	ev.AccountIndex = 8
+	if _, _, _, err := margin.Live(accounts, now, hl, lt); err == nil {
+		t.Error("wrong Lighter account accepted")
+	}
+	ev.AccountIndex = 7
+	ev.Timestamp -= 600000
+	if _, _, _, err := margin.Live(accounts, now, hl, lt); err == nil {
+		t.Error("stale account allowed a valuation")
+	}
+}
+
+func TestExternalLossPositionDoesNotPostponeReconciliation(t *testing.T) {
+	s := &LighterAdapter{VenueServices: &VenueServices{Closing: func() bool { return false }, NotifyLossGap: func(context.Context, string, string, error) {}}}
+	s.JournalDelay = time.Hour
+	defer s.stop()
+	// Frequent position updates must not keep resetting the trade history timer.
+	s.ScheduleLighterJournalAutoSync("A")
+	pending := func() *time.Timer {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.timers["A"]
+	}
+	before := pending()
+	ev := lighter.UserWSEvent{Network: "testnet", AccountIndex: 5, Kind: "account", Positions: []lighter.AccountPosition{{MarketID: 1, RealizedPnL: -4}}}
+	if err := s.HandleLighterUserStreamNotifications("A", ev); !errors.Is(err, trade.ErrLossReconciliation) {
+		t.Fatalf("position: %v", err)
+	}
+	if before == nil || pending() != before {
+		t.Error("position postponed an existing trade history reconciliation")
+	}
+}

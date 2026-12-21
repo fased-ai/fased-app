@@ -131,11 +131,6 @@ func instanceClient() (*http.Client, func()) {
 
 // A claimed instance needs only its normal sign-in URL. Do not execute an
 // installed setup-proof helper merely to reopen it; older releases lack it.
-func ClaimedOwnerURL(ctx context.Context, value, expected string) (string, bool, error) {
-	client, close := instanceClient()
-	defer close()
-	return claimedOwnerURL(ctx, value, expected, client)
-}
 func claimedOwnerURL(ctx context.Context, value, expected string, client *http.Client) (string, bool, error) {
 	if expected == "" {
 		return "", false, errors.New("expected owner instance required")

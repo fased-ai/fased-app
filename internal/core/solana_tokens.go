@@ -9,25 +9,26 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/soltokens"
+	"github.com/fased-ai/fased-app/internal/wallets"
 )
 
 func (s *Store) loadedSolTokens() *soltokens.Engine {
-	s.solTokensMu.Lock()
-	defer s.solTokensMu.Unlock()
-	return s.solTokensSvc
+	return s.solTokensSvc.current.Load()
 }
 
 func (s *Store) solTokens() (*soltokens.Engine, error) {
-	s.solTokensMu.Lock()
-	defer s.solTokensMu.Unlock()
-	if s.solTokensSvc != nil {
-		return s.solTokensSvc, nil
+	if s == nil {
+		return nil, errors.New("workspace store unavailable")
 	}
-	eng, err := soltokens.NewEngine(soltokens.Config{
-		DataDir:          s.dir,
+	return s.solTokensSvc.get(s, s.openSolTokens)
+}
+
+func (s *Store) openSolTokens(in serviceInputs) (*soltokens.Engine, error) {
+	return soltokens.NewEngine(soltokens.Config{
+		DataDir:          in.dir,
 		HTTPTransport:    s.marketDataTransport,
 		APIKeyFunc:       s.jupiterAPIKey,
-		GoPlusAPIKeyFunc: func() string { k, _ := s.marketDataProviderKey("goplus"); return k },
+		GoPlusAPIKeyFunc: func() string { k, _ := s.enabledPluginKey("goplus"); return k },
 		QuotaCheck: func(source string) error {
 			dec, qErr := s.CheckServiceQuotaForSource(context.Background(), "jupiter", source)
 			if qErr == nil && !dec.Allowed && (dec.FailClosed || strings.Contains(strings.ToLower(dec.Reason), "paused")) {
@@ -38,14 +39,9 @@ func (s *Store) solTokens() (*soltokens.Engine, error) {
 		QuotaRecord: func(source, host string, count int) {
 			s.RecordServiceUsageWithSourceAndHost(context.Background(), "jupiter", source, host, 0, int64(count))
 		},
-		FixtureMode: s.providerFixture,
-		Now:         s.now,
+		FixtureMode: in.fixture,
+		Now:         in.now,
 	})
-	if err != nil {
-		return nil, err
-	}
-	s.solTokensSvc = eng
-	return eng, nil
 }
 
 func (s *Store) walletAccountReader(svc custody.Backend, walletID string) soltokens.AccountReader {
@@ -60,11 +56,7 @@ func (s *Store) walletAccountReader(svc custody.Backend, walletID string) soltok
 
 func (h *HTTPHandler) solanaTokensAPI(w http.ResponseWriter, r *http.Request, token string) {
 	if strings.HasPrefix(r.URL.Path, "/api/v1/solana/defi/") {
-		if !h.allowRate(r, "solana-defi", 120) {
-			writeError(w, 429, ErrRateLimited.Error())
-			return
-		}
-		h.handleSolanaDeFiAPI(w, r, token)
+		writeError(w, 404, "unknown Solana endpoint")
 		return
 	}
 	if r.Method != http.MethodGet {
@@ -144,17 +136,7 @@ func (h *HTTPHandler) solanaTokensAPI(w http.ResponseWriter, r *http.Request, to
 		if svc, sErr := h.store.custodyBackend(); sErr == nil && svc != nil {
 			wid := strings.TrimSpace(r.URL.Query().Get("walletId"))
 			if wid == "" {
-				if wallets, wErr := svc.ListWallets(ctx); wErr == nil {
-					for _, wItem := range wallets {
-						if !wItem.Policy.Archived && strings.EqualFold(wItem.RPC.Cluster, "mainnet-beta") {
-							wid = wItem.ID
-							break
-						}
-					}
-					if wid == "" && len(wallets) > 0 {
-						wid = wallets[0].ID
-					}
-				}
+				wid = wallets.TokenReaderID(ctx, svc)
 			}
 			if wid != "" {
 				reader = h.store.walletAccountReader(svc, wid)

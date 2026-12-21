@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/wenmining"
 )
 
@@ -14,7 +15,7 @@ func wenMiningAgentToolEntries() []agentToolEntry {
 		{
 			spec: AgentToolSpec{
 				Name:        "wen_mining_status",
-				Tier:        toolTierRead,
+				Tier:        agents.ToolTierRead,
 				Description: "Inspect native WEN/SAT mining lifecycle stage, cluster profile, active mining wallet, sanitized RPC host, and Self-Keeper state.",
 				Parameters: map[string]any{
 					"type": "object",
@@ -29,7 +30,7 @@ func wenMiningAgentToolEntries() []agentToolEntry {
 		{
 			spec: AgentToolSpec{
 				Name:        "wen_mining_round",
-				Tier:        toolTierRead,
+				Tier:        agents.ToolTierRead,
 				Description: "Inspect current 10-minute WEN mining round slot, phase countdown, pool SOL, A-E bounds, and oracle quorum votes.",
 				Parameters: map[string]any{
 					"type": "object",
@@ -43,7 +44,7 @@ func wenMiningAgentToolEntries() []agentToolEntry {
 		{
 			spec: AgentToolSpec{
 				Name:        "wen_mining_oracle_status",
-				Tier:        toolTierRead,
+				Tier:        agents.ToolTierRead,
 				Description: "Inspect standalone WEN oracle verifier cluster health, agreeing endpoints (oracle0..2), latency, and latest verified window slots.",
 				Parameters: map[string]any{
 					"type": "object",
@@ -57,7 +58,7 @@ func wenMiningAgentToolEntries() []agentToolEntry {
 		{
 			spec: AgentToolSpec{
 				Name:        "wen_mining_portfolio",
-				Tier:        toolTierRead,
+				Tier:        agents.ToolTierRead,
 				Description: "Inspect WEN mining portfolio balances, claimable rounds, active sessions, and WENSAT/BTC staking overview.",
 				Parameters: map[string]any{
 					"type": "object",
@@ -72,7 +73,7 @@ func wenMiningAgentToolEntries() []agentToolEntry {
 		{
 			spec: AgentToolSpec{
 				Name:        "wen_mining_preview",
-				Tier:        toolTierRead,
+				Tier:        agents.ToolTierRead,
 				Description: "Dry-run preview of a WEN mining commit distribution across buckets A-E and expected WENSAT/SOL exposure without signing or submitting.",
 				Parameters: map[string]any{
 					"type": "object",
@@ -92,7 +93,7 @@ func wenMiningAgentToolEntries() []agentToolEntry {
 		{
 			spec: AgentToolSpec{
 				Name:        "wen_mining_simulate",
-				Tier:        toolTierRead,
+				Tier:        agents.ToolTierRead,
 				Description: "Simulate a WEN curve allocation strategy with zero lookahead against recent settled rounds.",
 				Parameters: map[string]any{
 					"type": "object",

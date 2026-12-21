@@ -422,3 +422,89 @@ it("requires matching removal evidence even after acknowledging a balance", () =
     ),
   ).toBe(true);
 });
+
+it("counts a production account once and separates test, watch and partial balances", async () => {
+  const { portfolioHoldings } = await import("./wallet-helpers");
+  const h = {
+    id: "a",
+    venue: "hyperliquid",
+    mainAddress: "0xabc",
+    network: "mainnet",
+    accountValueUsd: 100,
+    balanceFetchedAt: Date.now(),
+    hasCredentials: true,
+  };
+  const w = {
+    id: "sol",
+    role: "trading",
+    publicKey: "Key",
+    rpc: { cluster: "mainnet-beta" },
+  };
+  const bal = {
+    walletId: "sol",
+    publicKey: "Key",
+    cluster: "mainnet-beta",
+    totalUsd: 10,
+    lamports: "1",
+    solPriceUsd: 100,
+  };
+  const s = portfolioHoldings(
+    [
+      h,
+      { ...h, id: "alias", mainAddress: "0xABC" },
+      { ...h, id: "t", network: "testnet" },
+      { ...h, id: "watch", hasCredentials: false, mainAddress: "0xdef" },
+      {
+        ...h,
+        venue: "lighter",
+        id: "b",
+        lighterAccountIndex: 7,
+        accountValueUsd: -5,
+      },
+    ],
+    [w, { ...w, id: "watch", role: "watch" }, { ...w, id: "alias" }],
+    { sol: bal },
+  );
+  expect(s.live).toBe(105);
+  expect(s.liveSol).toBe(1e-9);
+  expect(s.liveWalletCount).toBe(1);
+  expect(portfolioHoldings([], [w], {}).liveSol).toBeUndefined();
+  expect(
+    portfolioHoldings([{ ...h, balanceFetchedAt: undefined }], [], {}).live,
+  ).toBeUndefined();
+  const old = { ...h, balanceFetchedAt: Math.floor(Date.now() / 1000) - 3600 };
+  expect(portfolioHoldings([old], [], {}).live).toBeUndefined();
+  expect(
+    portfolioHoldings([{ ...h, network: "testnet" }], [], {}).live,
+  ).toBeUndefined();
+  expect(
+    portfolioHoldings([], [w], {
+      sol: {
+        ...bal,
+        totalUsd: undefined,
+        solValueUsd: 10,
+        tokens: [
+          {
+            mint: "USDC",
+            amountHuman: "1",
+            amountRaw: "1000000",
+            decimals: 6,
+            valueUsd: 2,
+          },
+        ],
+      },
+    }).live,
+  ).toBe(12);
+  expect(s.test).toBe(100);
+  expect(s.accounts.map((a) => a.id)).toEqual(["a", "b"]);
+  expect(
+    portfolioHoldings([], [w], { sol: { ...bal, cluster: "devnet" } }).live,
+  ).toBeUndefined();
+  expect(
+    portfolioHoldings(
+      [h, { ...h, id: "b", mainAddress: "0xdef", accountValueUsd: undefined }],
+      [],
+      {},
+    ).live,
+  ).toBeUndefined();
+});

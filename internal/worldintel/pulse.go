@@ -116,7 +116,6 @@ type PulseSnapshot struct {
 	CatalystHeatmap  []CatalystHeatCell    `json:"catalystHeatmap"`
 	VelocityMatrix   []StoryVelocityPoint  `json:"velocityMatrix"`
 	PredictionDeltas []PredictionDeltaItem `json:"predictionDeltas"`
-	Arbitrage        []PredictionArbitrage `json:"arbitrage,omitempty"`
 	NarrativeBreadth []CategoryBreadthItem `json:"narrativeBreadth"`
 }
 
@@ -163,7 +162,6 @@ func BuildPulseSnapshot(
 		CatalystHeatmap:  []CatalystHeatCell{},
 		VelocityMatrix:   []StoryVelocityPoint{},
 		PredictionDeltas: []PredictionDeltaItem{},
-		Arbitrage:        preds.Arbitrage,
 		NarrativeBreadth: []CategoryBreadthItem{},
 	}
 

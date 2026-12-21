@@ -178,7 +178,7 @@ export function buildTradeGridFromTemplate(
       makeGridPane("tg-tape", ["tape"], 13, 13, 5, 11),
       makeGridPane(
         "tg-ticket",
-        ["ticket", "orderflow", "watchlist", "options"],
+        ["ticket", "orderflow", "watchlist"],
         18,
         0,
         6,
@@ -199,14 +199,7 @@ export function buildTradeGridFromTemplate(
         6,
         13,
       ),
-      makeGridPane(
-        "tg-heatmap",
-        ["news_heatmap", "news_pulse", "live_tv"],
-        12,
-        13,
-        6,
-        11,
-      ),
+      makeGridPane("tg-heatmap", ["news_heatmap", "news_pulse"], 12, 13, 6, 11),
       makeGridPane("tg-ticket", ["ticket", "watchlist"], 18, 0, 6, 24),
     ];
   }
@@ -298,6 +291,7 @@ export function addTradeGridPane(
   paneId: FreeformPaneId,
   chartTileId?: string,
 ): TradeGridPane[] {
+  if (!isValidPaneId(paneId)) return panes;
   const baseId = chartTileId ? `tg-chart-${chartTileId}` : `tg-${paneId}`;
   let instanceId = baseId;
   let seq = 2;
@@ -325,6 +319,7 @@ export function addTabToTradeGridPane(
   paneId: FreeformPaneId,
   chartTileId?: string,
 ): TradeGridPane[] {
+  if (!isValidPaneId(paneId)) return panes;
   return panes.map((p) => {
     if (p.instanceId !== instanceId) return p;
     const existing = getTradePaneTabs(p);

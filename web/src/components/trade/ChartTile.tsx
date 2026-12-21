@@ -59,7 +59,11 @@ import {
 } from "./ChartSettingsModal";
 import { MineTechnicalsView } from "../../pages/mine/MineTechnicalsView";
 import { TradeChartIcon, type TradeChartIconKind } from "./trade-chart-icons";
-import type { CrosshairBus, FasedStreamClient } from "../../stream-store";
+import {
+  type CrosshairBus,
+  type FasedStreamClient,
+  useMarketPaneVisible,
+} from "../../stream-store";
 import {
   alignReferenceSeries,
   referenceOverlayPresetsFor,
@@ -87,6 +91,7 @@ import {
 } from "./drawing-catalog";
 import {
   DRAWING_SWATCH_TOKENS,
+  intervalSeconds,
   getDrawingStyle,
   setDrawingStyle,
 } from "./drawing-styles";
@@ -113,6 +118,8 @@ import {
   placeReplayPendingOrder,
   replayIntervalMs,
   sliceReplayCandles,
+  ReplayFreshness,
+  pinReplayHistory,
   sliceReplayCandlesByTime,
   sliceReplayScriptData,
   stepReplayBar,
@@ -155,7 +162,6 @@ import {
   fetchEstimatedLiqMap,
   fetchFootprint,
   fetchLiquidations,
-  fetchOptionsGEX,
   fetchOrderbookHeatmap,
   fetchRecorderStatus,
   fetchSolanaPools,
@@ -197,7 +203,6 @@ import {
   type Instrument,
   type LiquidationEvent,
   type MagnetMode,
-  type OptionsGEXSnapshot,
   type OrderBookSnapshot,
   type OrderbookHeatmap,
   type PaperOrderPreview,
@@ -307,8 +312,6 @@ export const ChartTile = memo(function ChartTile({
   venuePositions = [],
   venueOrders = [],
   venueFills = [],
-  deribitEnabled = true,
-  onEnableDeribit,
   solanaTriggers = [],
   tradingTasks = [],
   intelEvents = [],
@@ -403,8 +406,6 @@ export const ChartTile = memo(function ChartTile({
   venuePositions?: VenuePosition[];
   venueOrders?: VenueOpenOrder[];
   venueFills?: VenueUserFill[];
-  deribitEnabled?: boolean;
-  onEnableDeribit?: () => void;
   solanaTriggers?: SolanaTrigger[];
   tradingTasks?: UniversalTask[];
   intelEvents?: IntelEvent[];
@@ -486,7 +487,7 @@ export const ChartTile = memo(function ChartTile({
     interval: string;
   }) => void;
   replayCutoffTime?: number | null;
-  onReplayCutoffChange?: (cutoffSec: number | null) => void;
+  onReplayCutoffChange?: (owner: string, cutoffSec: number | null) => void;
   backtestOverlay?: {
     scriptId?: string;
     scriptName?: string;
@@ -513,7 +514,10 @@ export const ChartTile = memo(function ChartTile({
   const countdownTextRef = useRef<HTMLSpanElement | null>(null);
   const core = useCore();
   const [venueCandles, setCandles] = useState<Candle[]>([]);
-  const candles = marketSeries?.candles ?? venueCandles;
+  const [pinnedHistory, setPinnedHistory] = useState<Candle[] | null>(null);
+  const liveCandles = marketSeries?.candles ?? venueCandles;
+  const candles = pinnedHistory ?? liveCandles;
+  const barSeconds = intervalSeconds(tile.interval) ?? 0;
   const externalSeries = Boolean(marketSeries);
   const miningModes = marketSeries?.miningModes;
   const [seriesMeta, setSeriesMeta] = useState<Omit<
@@ -571,7 +575,6 @@ export const ChartTile = memo(function ChartTile({
   const [compositeHistory, setCompositeHistory] = useState<CompositePoint[]>(
     [],
   );
-  const [optionsGex, setOptionsGex] = useState<OptionsGEXSnapshot | null>(null);
   const [solanaPools, setSolanaPools] = useState<SolanaPoolInfo[]>([]);
   const [solanaMarkers, setSolanaMarkers] =
     useState<SolanaSwapMarkersResponse | null>(null);
@@ -714,10 +717,6 @@ export const ChartTile = memo(function ChartTile({
     tile.overlays?.volumeProfile === "session"
       ? tile.overlays.volumeProfile
       : "off";
-  const showOptionsGex =
-    (!isSolanaVenue || isNativeSolMint) &&
-    !miningModes &&
-    Boolean(tile.overlays?.optionsGex);
   const activeLayerCount =
     (showHeatmap ? 1 : 0) +
     (showTPO ? 1 : 0) +
@@ -725,7 +724,6 @@ export const ChartTile = memo(function ChartTile({
     (showCompositePane ? 1 : 0) +
     (showOiFundingPane ? 1 : 0) +
     (volumeProfileMode !== "off" ? 1 : 0) +
-    (showOptionsGex ? 1 : 0) +
     (showEconomicCalendar ? 1 : 0) +
     (showEstimatedLiqMap ? 1 : 0) +
     (showOnCandleFootprint ? 1 : 0) +
@@ -788,16 +786,63 @@ export const ChartTile = memo(function ChartTile({
     !miningModes && !isSolanaVenue && tile.style === "footprint";
   const activeDrawings = drawings ?? tile.drawings;
   const activeOrders = paperOrders ?? tile.paperOrders;
+  // A follower keeps the same observations even if its provider reconnects or revises history.
+  useEffect(() => {
+    if (replayActive) return;
+    if (replayCutoffTime == null) {
+      if (pinnedHistory) setPinnedHistory(null);
+      return;
+    }
+    if (!pinnedHistory && liveCandles.length)
+      setPinnedHistory(
+        pinReplayHistory(
+          liveCandles,
+          Math.floor(Date.now() / 1000),
+          barSeconds,
+        ),
+      );
+  }, [replayActive, replayCutoffTime, liveCandles, pinnedHistory, barSeconds]);
   const displayCandles = useMemo(() => {
-    if (isFootprint) return candles;
     if (replayActive) {
       return sliceReplayCandles(candles, replayIndex);
     }
     if (replayCutoffTime !== null && replayCutoffTime !== undefined) {
-      return sliceReplayCandlesByTime(candles, replayCutoffTime);
+      return sliceReplayCandlesByTime(
+        pinnedHistory ?? [],
+        replayCutoffTime,
+        barSeconds,
+      );
     }
     return candles;
-  }, [candles, isFootprint, replayActive, replayIndex, replayCutoffTime]);
+  }, [
+    candles,
+    pinnedHistory,
+    barSeconds,
+    replayActive,
+    replayIndex,
+    replayCutoffTime,
+  ]);
+  const effectiveReplayView = replayActive || replayCutoffTime != null;
+  const decisionTime = replayActive
+    ? (displayCandles.at(-1)?.time ?? 0) + barSeconds
+    : replayCutoffTime;
+  const visibleFootprint = useMemo(() => {
+    const bars = footprint?.bars ?? [];
+    return decisionTime == null
+      ? bars
+      : bars.filter(
+          (b) =>
+            b.time + barSeconds <= decisionTime &&
+            b.sourceKind !== "ohlcv_estimated",
+        );
+  }, [footprint, decisionTime, barSeconds]);
+  const visibleHeatmap =
+    decisionTime == null
+      ? heatmap
+      : heatmap?.source === "recorder-sqlite" && heatmap.to === decisionTime
+        ? heatmap
+        : null;
+
   const activeIndicators: ChartIndicatorEntry[] = useMemo(() => {
     if (tile.indicators && tile.indicators.length > 0) {
       return tile.indicators.slice(0, 6);
@@ -829,10 +874,10 @@ export const ChartTile = memo(function ChartTile({
   // Key server-side /lab/eval strictly on bar count + latest bar open time (plus throttled major intra-bar delta),
   // avoiding a 1.5s full-2000-bar POST storm on every candle price tick.
   const candlesEvalKey = useMemo(() => {
-    if (candles.length === 0) return "0";
-    const last = candles[candles.length - 1];
-    return `${candles.length}:${last.time}:${intraBarEvalTick}`;
-  }, [candles, intraBarEvalTick]);
+    if (displayCandles.length === 0) return "0";
+    const last = displayCandles[displayCandles.length - 1];
+    return `${displayCandles.length}:${last.time}:${effectiveReplayView ? "replay" : intraBarEvalTick}`;
+  }, [displayCandles, effectiveReplayView, intraBarEvalTick]);
 
   function setTileIndicators(
     next: ChartIndicatorEntry[],
@@ -921,21 +966,15 @@ export const ChartTile = memo(function ChartTile({
     seriesMeta?.supply,
   ]);
 
-  const effectiveReplayView =
-    replayActive ||
-    (!isFootprint &&
-      replayCutoffTime !== null &&
-      replayCutoffTime !== undefined);
-
   const displayScript = useMemo(() => {
-    if (!effectiveReplayView || isFootprint || displayCandles.length === 0) {
+    if (!effectiveReplayView) {
       return {
         times: scriptTimes,
         plots: scriptPlots,
         signals: scriptSignals,
       };
     }
-    const cutoff = displayCandles[displayCandles.length - 1].time;
+    const cutoff = displayCandles.at(-1)?.time ?? Number.NEGATIVE_INFINITY;
     return sliceReplayScriptData(
       scriptTimes,
       scriptPlots,
@@ -952,7 +991,8 @@ export const ChartTile = memo(function ChartTile({
     scriptTimes,
   ]);
   const displayOrders = useMemo(() => {
-    if (!replayActive || !replaySim.position) return activeOrders;
+    if (!effectiveReplayView) return activeOrders;
+    if (!replayActive || !replaySim.position) return [];
     const replayPreview: PaperOrderPreview = {
       id: `replay-pos-${tile.id}`,
       side: replaySim.position.side === "long" ? "buy" : "sell",
@@ -960,8 +1000,14 @@ export const ChartTile = memo(function ChartTile({
       size: replaySim.position.qty,
       label: `REPLAY ${replaySim.position.side.toUpperCase()}`,
     };
-    return [...activeOrders, replayPreview];
-  }, [activeOrders, replayActive, replaySim.position, tile.id]);
+    return [replayPreview];
+  }, [
+    activeOrders,
+    effectiveReplayView,
+    replayActive,
+    replaySim.position,
+    tile.id,
+  ]);
   const safeCoinId = effectiveHyperliquidTileCoinId(tile);
 
   const tileLivePos = useMemo(() => {
@@ -1226,7 +1272,10 @@ export const ChartTile = memo(function ChartTile({
   }, []);
 
   const effectiveActive =
-    !isSoloHidden && (!isMini || inViewport || isExpanded);
+    useMarketPaneVisible() &&
+    !isSoloHidden &&
+    (!isMini || inViewport || isExpanded);
+  const liveActive = effectiveActive && !effectiveReplayView;
 
   const handleDeleteSingleDrawing = (drawingId: string) => {
     if (onDeleteDrawing) {
@@ -1584,6 +1633,7 @@ export const ChartTile = memo(function ChartTile({
   ]);
 
   useEffect(() => {
+    if (!effectiveActive) return;
     setFootprint(null);
     setError("");
     if (externalSeries && !isFootprint) {
@@ -1742,10 +1792,11 @@ export const ChartTile = memo(function ChartTile({
     tile.symbol,
     tile.venue,
     visibilityNonce,
+    effectiveActive,
   ]);
 
   useEffect(() => {
-    if (!streamClient || core.mode !== "ready" || !effectiveActive) return;
+    if (!streamClient || core.mode !== "ready" || !liveActive) return;
     const streamVenue = effectiveHyperliquidStreamVenue(tile.venue, hlNetwork);
     const streamSymbol = safeCoinId || tile.symbol;
     if (isFootprint) {
@@ -1891,14 +1942,14 @@ export const ChartTile = memo(function ChartTile({
     tile.interval,
     tile.style,
     isFootprint,
-    effectiveActive,
+    liveActive,
   ]);
 
   useEffect(() => {
     const ids = activeScriptIdsKey ? activeScriptIdsKey.split("|") : [];
     if (
       ids.length === 0 ||
-      (externalSeries && candlesRef.current.length < 30) ||
+      ((externalSeries || effectiveReplayView) && displayCandles.length < 30) ||
       core.mode !== "ready" ||
       isFootprint ||
       tile.venue.trim().toLowerCase() === "fred"
@@ -1911,18 +1962,20 @@ export const ChartTile = memo(function ChartTile({
     const evalLimit = Math.min(2000, Math.max(300, candlesRef.current.length));
     // Evaluate the recorder's own OHLCV sequence. Strip ledger metadata and never
     // fall back to the auxiliary venue behind order flow tools.
-    const chartBars = externalSeries
-      ? candlesRef.current
-          .slice(-300)
-          .map(({ time, open, high, low, close, volume }) => ({
-            time,
-            open,
-            high,
-            low,
-            close,
-            volume,
-          }))
-      : undefined;
+    const chartBars =
+      externalSeries || effectiveReplayView
+        ? displayCandles
+            .slice(-300)
+            .map(({ time, availableAt, open, high, low, close, volume }) => ({
+              time,
+              availableAt,
+              open,
+              high,
+              low,
+              close,
+              volume,
+            }))
+        : undefined;
     const evalVenue = effectiveHyperliquidStreamVenue(tile.venue, hlNetwork);
     const evalSymbol = safeCoinId || tile.symbol;
     const timer = window.setTimeout(() => {
@@ -1969,6 +2022,7 @@ export const ChartTile = memo(function ChartTile({
     activeScriptIdsKey,
     activeIndicatorsParamsKey,
     externalSeries,
+    effectiveReplayView,
     candlesEvalKey,
     core.mode,
     core.request,
@@ -2002,6 +2056,7 @@ export const ChartTile = memo(function ChartTile({
       controller.signal,
       {
         network: isHl ? hlNetwork : undefined,
+        to: decisionTime ?? undefined,
       },
     )
       .then((res) => {
@@ -2019,6 +2074,7 @@ export const ChartTile = memo(function ChartTile({
     core.request,
     hlNetwork,
     showHeatmap,
+    decisionTime,
     isFootprint,
     tile.venue,
     tile.symbol,
@@ -2027,6 +2083,7 @@ export const ChartTile = memo(function ChartTile({
 
   useEffect(() => {
     if (
+      effectiveReplayView ||
       !streamClient ||
       core.mode !== "ready" ||
       !showHeatmap ||
@@ -2042,9 +2099,15 @@ export const ChartTile = memo(function ChartTile({
       `heatmap:${streamVenue}:${streamSymbol}`,
       (msg) => {
         const snap = msg.payload as OrderBookSnapshot | undefined;
-        if (!snap || !Array.isArray(snap.bids) || !Array.isArray(snap.asks)) {
+        if (snap?.source === "sequence-gap") {
+          lastHmWsAt = 0;
+          setHeatmap(
+            mergeBookSnapshotIntoHeatmap(null, snap, tile.venue, tile.symbol),
+          );
           return;
         }
+        if (!snap || !Array.isArray(snap.bids) || !Array.isArray(snap.asks))
+          return;
         const now = Date.now();
         if (now - lastHmWsAt < 1000) return;
         lastHmWsAt = now;
@@ -2055,6 +2118,7 @@ export const ChartTile = memo(function ChartTile({
     );
   }, [
     streamClient,
+    effectiveReplayView,
     core.mode,
     showHeatmap,
     isFootprint,
@@ -2066,7 +2130,7 @@ export const ChartTile = memo(function ChartTile({
   ]);
 
   useEffect(() => {
-    if (core.mode !== "ready" || !showTPO || isFootprint || !effectiveActive) {
+    if (core.mode !== "ready" || !showTPO || isFootprint || !liveActive) {
       setTpoProfile(null);
       return;
     }
@@ -2099,7 +2163,7 @@ export const ChartTile = memo(function ChartTile({
     core.request,
     showTPO,
     isFootprint,
-    effectiveActive,
+    liveActive,
     tile.venue,
     tile.symbol,
     safeCoinId,
@@ -2111,7 +2175,7 @@ export const ChartTile = memo(function ChartTile({
       !showLiquidations ||
       isFootprint ||
       core.mode !== "ready" ||
-      !effectiveActive
+      !liveActive
     ) {
       setLiquidations([]);
       return;
@@ -2159,7 +2223,7 @@ export const ChartTile = memo(function ChartTile({
     streamClient,
     showLiquidations,
     isFootprint,
-    effectiveActive,
+    liveActive,
     baseAsset,
   ]);
 
@@ -2168,7 +2232,7 @@ export const ChartTile = memo(function ChartTile({
       core.mode !== "ready" ||
       !showEconomicCalendar ||
       isFootprint ||
-      !effectiveActive
+      !liveActive
     ) {
       setCalendarEvents([]);
       return;
@@ -2186,13 +2250,7 @@ export const ChartTile = memo(function ChartTile({
       mounted = false;
       controller.abort();
     };
-  }, [
-    core.mode,
-    core.request,
-    showEconomicCalendar,
-    isFootprint,
-    effectiveActive,
-  ]);
+  }, [core.mode, core.request, showEconomicCalendar, isFootprint, liveActive]);
 
   // Fetch & stream On-Candle Delta Footprint bars when overlay is enabled on the main candlestick chart.
   useEffect(() => {
@@ -2225,7 +2283,7 @@ export const ChartTile = memo(function ChartTile({
         if (mounted) setFootprint(null);
       });
     let unsub: (() => void) | undefined;
-    if (streamClient && core.mode === "ready") {
+    if (liveActive && streamClient && core.mode === "ready") {
       const streamVenue = effectiveHyperliquidStreamVenue(
         tile.venue,
         hlNetwork,
@@ -2269,6 +2327,7 @@ export const ChartTile = memo(function ChartTile({
     streamClient,
     isFootprint,
     showOnCandleFootprint,
+    liveActive,
     effectiveActive,
     tile.venue,
     tile.symbol,
@@ -2282,7 +2341,7 @@ export const ChartTile = memo(function ChartTile({
       core.mode !== "ready" ||
       !showEstimatedLiqMap ||
       isFootprint ||
-      !effectiveActive
+      !liveActive
     ) {
       setEstimatedLiqMap(null);
       return;
@@ -2312,7 +2371,7 @@ export const ChartTile = memo(function ChartTile({
     core.request,
     showEstimatedLiqMap,
     isFootprint,
-    effectiveActive,
+    liveActive,
     tile.venue,
     tile.symbol,
   ]);
@@ -2397,7 +2456,7 @@ export const ChartTile = memo(function ChartTile({
       core.mode !== "ready" ||
       (!showCompositePane && !showOiFundingPane) ||
       isFootprint ||
-      !effectiveActive
+      !liveActive
     ) {
       setCompositeHistory([]);
       return;
@@ -2447,46 +2506,15 @@ export const ChartTile = memo(function ChartTile({
     showCompositePane,
     showOiFundingPane,
     isFootprint,
-    effectiveActive,
+    liveActive,
     baseAsset,
     tile.interval,
   ]);
 
   useEffect(() => {
-    if (
-      core.mode !== "ready" ||
-      !showOptionsGex ||
-      !deribitEnabled ||
-      isFootprint
-    ) {
-      setOptionsGex(null);
-      return;
-    }
-    const controller = new AbortController();
-    let mounted = true;
-    fetchOptionsGEX(core, baseAsset, "all", controller.signal)
-      .then((snap) => {
-        if (mounted) setOptionsGex(snap);
-      })
-      .catch(() => {
-        if (mounted) setOptionsGex(null);
-      });
-    return () => {
-      mounted = false;
-      controller.abort();
-    };
-  }, [
-    core.mode,
-    core.request,
-    deribitEnabled,
-    showOptionsGex,
-    isFootprint,
-    baseAsset,
-  ]);
-
-  useEffect(() => {
     const overlay = tile.compareOverlay;
     if (
+      effectiveReplayView ||
       !overlay ||
       !overlay.venue ||
       !overlay.symbol ||
@@ -2523,20 +2551,24 @@ export const ChartTile = memo(function ChartTile({
     core.mode,
     core.request,
     isFootprint,
+    effectiveReplayView,
     tile.compareOverlay,
     tile.interval,
   ]);
 
   useEffect(() => {
+    setPinnedHistory(null);
     setReplayActive(false);
     setReplayPlaying(false);
     setReplayIndex(0);
     setReplaySim(createReplaySimState(accountEquityUsdRef.current));
-    onReplayCutoffChange?.(null);
+    if (replayActiveRef.current) onReplayCutoffChange?.(tile.id, null);
   }, [
     tile.venue,
     tile.symbol,
     tile.interval,
+    tile.style,
+    hlNetwork,
     isFootprint,
     onReplayCutoffChange,
   ]);
@@ -2562,7 +2594,7 @@ export const ChartTile = memo(function ChartTile({
       setReplayIndex(next);
       if (nextBar) {
         setReplaySim((prev) => stepReplayBar(prev, nextBar));
-        onReplayCutoffChange?.(nextBar.time);
+        onReplayCutoffChange?.(tile.id, nextBar.time + barSeconds);
       }
     }, replayIntervalMs(replaySpeed));
     return () => window.clearInterval(id);
@@ -2570,6 +2602,7 @@ export const ChartTile = memo(function ChartTile({
     replayActive,
     replayPlaying,
     replaySpeed,
+    barSeconds,
     isFootprint,
     candles,
     onReplayCutoffChange,
@@ -2585,7 +2618,6 @@ export const ChartTile = memo(function ChartTile({
       | "liquidations"
       | "compositePane"
       | "oiFundingPane"
-      | "optionsGex"
       | "economicCalendar"
       | "estimatedLiqMap"
       | "onCandleFootprint"
@@ -2596,9 +2628,6 @@ export const ChartTile = memo(function ChartTile({
     const latestTile = tileLatestRef.current;
     const cur = latestTile.overlays ?? {};
     const nextVal = !cur[key];
-    if (key === "optionsGex" && nextVal && !deribitEnabled) {
-      onEnableDeribit?.();
-    }
     onChangeTile({
       ...latestTile,
       overlays: {
@@ -2748,9 +2777,10 @@ export const ChartTile = memo(function ChartTile({
 
   const latest = useMemo(() => {
     if (isFootprint) {
-      const bar = footprint?.bars?.[footprint.bars.length - 1];
+      const bar = visibleFootprint.at(-1);
       return bar
         ? {
+            time: bar.time,
             open: bar.open,
             high: bar.high,
             low: bar.low,
@@ -2760,7 +2790,7 @@ export const ChartTile = memo(function ChartTile({
         : null;
     }
     return displayCandles[displayCandles.length - 1] ?? null;
-  }, [displayCandles, footprint, isFootprint]);
+  }, [displayCandles, visibleFootprint, isFootprint]);
 
   const replayMarkPrice = latest?.close ?? 0;
   const taskOverlays = useMemo(
@@ -2785,33 +2815,60 @@ export const ChartTile = memo(function ChartTile({
   );
   const alignedCompare = useMemo(
     () =>
-      tile.compareOverlay && !isFootprint
+      tile.compareOverlay && !isFootprint && !effectiveReplayView
         ? alignReferenceSeries(
             displayCandles,
             compareCandles,
             tile.compareOverlay.venue,
+            barSeconds,
           )
         : null,
-    [compareCandles, displayCandles, isFootprint, tile.compareOverlay],
+    [
+      barSeconds,
+      compareCandles,
+      displayCandles,
+      effectiveReplayView,
+      isFootprint,
+      tile.compareOverlay,
+    ],
   );
 
   function toggleReplayMode() {
-    if (isFootprint || candles.length === 0) return;
+    if (
+      isFootprint ||
+      candles.length === 0 ||
+      (!replayActive && replayCutoffTime != null)
+    )
+      return;
     setOpenMenu(null);
     if (replayActive) {
       setReplayPlaying(false);
+      setPinnedHistory(null);
       setReplayActive(false);
-      onReplayCutoffChange?.(null);
+      onReplayCutoffChange?.(tile.id, null);
       return;
     }
-    const startIdx = defaultReplayStartIndex(candles.length);
+    const history = pinReplayHistory(
+      candles,
+      Math.floor(Date.now() / 1000),
+      barSeconds,
+    );
+    if (!history.length) {
+      setError(
+        "Replay needs continuous, closed bars available at each decision.",
+      );
+      return;
+    }
+    setError("");
+    setPinnedHistory(history);
+    const startIdx = defaultReplayStartIndex(history.length);
     setReplayPlaying(false);
     replayIndexRef.current = startIdx;
     setReplayIndex(startIdx);
     setReplaySim(createReplaySimState(accountEquityUsd));
     setReplayActive(true);
-    if (candles[startIdx]) {
-      onReplayCutoffChange?.(candles[startIdx].time);
+    if (history[startIdx]) {
+      onReplayCutoffChange?.(tile.id, history[startIdx].time + barSeconds);
     }
   }
 
@@ -2826,7 +2883,7 @@ export const ChartTile = memo(function ChartTile({
     setReplayIndex(next);
     setReplaySim((prev) => stepReplayBars(prev, steppedBars));
     if (candles[next]) {
-      onReplayCutoffChange?.(candles[next].time);
+      onReplayCutoffChange?.(tile.id, candles[next].time + barSeconds);
     }
   }
 
@@ -2837,7 +2894,7 @@ export const ChartTile = memo(function ChartTile({
     setReplayIndex(startIdx);
     setReplaySim(createReplaySimState(accountEquityUsd));
     if (candles[startIdx]) {
-      onReplayCutoffChange?.(candles[startIdx].time);
+      onReplayCutoffChange?.(tile.id, candles[startIdx].time + barSeconds);
     }
   }
 
@@ -3383,6 +3440,7 @@ export const ChartTile = memo(function ChartTile({
     if (
       !el ||
       !hasLatestBar ||
+      effectiveReplayView ||
       !chartAppearance.scales.showCountdown ||
       isFootprint ||
       showTechnicals
@@ -3448,6 +3506,7 @@ export const ChartTile = memo(function ChartTile({
     return () => window.clearInterval(timer);
   }, [
     chartAppearance.scales.showCountdown,
+    effectiveReplayView,
     hasLatestBar,
     isFootprint,
     showTechnicals,
@@ -3455,7 +3514,7 @@ export const ChartTile = memo(function ChartTile({
   ]);
 
   function handleLoadMoreHistory(earliestTimeSec: number) {
-    if (externalSeries) return;
+    if (externalSeries || effectiveReplayView) return;
     if (
       core.mode !== "ready" ||
       isFootprint ||
@@ -3589,7 +3648,9 @@ export const ChartTile = memo(function ChartTile({
       : 0;
 
   const crossHlLive = useLivePrice(
-    isReadOnlyVenue && crossVenueHlMatch ? "hyperliquid" : undefined,
+    !effectiveReplayView && isReadOnlyVenue && crossVenueHlMatch
+      ? "hyperliquid"
+      : undefined,
     crossVenueHlMatch?.symbol,
     { coinId: crossVenueHlMatch?.coinId, network: hlNetwork },
   );
@@ -3598,6 +3659,7 @@ export const ChartTile = memo(function ChartTile({
       ? crossHlLive.price
       : (crossVenueHlMatch?.markPrice ?? 0);
   const crossBasisBps =
+    !effectiveReplayView &&
     isReadOnlyVenue &&
     crossVenueHlMatch &&
     crossHlMark > 0 &&
@@ -4475,13 +4537,6 @@ export const ChartTile = memo(function ChartTile({
                       styleId: null as ChartLayerStyleId | null,
                     },
                     {
-                      key: "optionsGex",
-                      label: "Options Levels",
-                      active: showOptionsGex,
-                      tid: `chart-layers-gex-${tile.id}`,
-                      styleId: "optionsGex" as ChartLayerStyleId | null,
-                    },
-                    {
                       key: "smcStructure",
                       label: "Structure (SMC)",
                       active: showSmcStructure,
@@ -4513,8 +4568,7 @@ export const ChartTile = memo(function ChartTile({
                           "tpo",
                         ].includes(item.key)
                       : !isSolanaVenue ||
-                        (!PERP_ONLY_CHART_OVERLAYS.has(item.key) &&
-                          (item.key !== "optionsGex" || isNativeSolMint)),
+                        !PERP_ONLY_CHART_OVERLAYS.has(item.key),
                   )
                   .map((item) => (
                     <div key={item.key}>
@@ -4865,7 +4919,10 @@ export const ChartTile = memo(function ChartTile({
                     aria-label={t("Bar Replay")}
                     aria-pressed={replayActive}
                     title={t("Bar Replay")}
-                    disabled={candles.length < 2}
+                    disabled={
+                      candles.length < 2 ||
+                      (!replayActive && replayCutoffTime != null)
+                    }
                     onClick={toggleReplayMode}
                   >
                     <History size={14} aria-hidden="true" />
@@ -5110,7 +5167,10 @@ export const ChartTile = memo(function ChartTile({
                   });
                 }
                 if (candles[next]) {
-                  onReplayCutoffChange?.(candles[next].time);
+                  onReplayCutoffChange?.(
+                    tile.id,
+                    candles[next].time + barSeconds,
+                  );
                 }
               }}
             />
@@ -5235,6 +5295,9 @@ export const ChartTile = memo(function ChartTile({
             )}
             <span
               className={`mono trd-replay-stats ${replayStats.totalPnlUsd >= 0 ? "wt-pos" : "wt-neg"}`}
+              title={t(
+                "Bar replay assumes full fills with no fees, queue or latency. Stops take priority. Intrabar entries require a confirming close for profit targets.",
+              )}
               data-testid={`chart-replay-stats-${tile.id}`}
             >
               {`${replayStats.totalPnlUsd >= 0 ? "+" : "-"}$${Math.abs(replayStats.totalPnlUsd).toFixed(2)} · ${replayStats.tradeCount}T`}
@@ -6326,6 +6389,43 @@ export const ChartTile = memo(function ChartTile({
                       />
                     </span>
                   )}
+                  {!miningModes && (
+                    <span
+                      className="trade-source-pill"
+                      data-testid={`chart-coverage-${tile.id}`}
+                    >
+                      <ReplayFreshness
+                        decisionTime={decisionTime}
+                        barTime={latest?.time}
+                        duration={barSeconds}
+                      />
+                      {error && <span role="status"> · {error}</span>}
+                      {showHeatmap &&
+                        (!visibleHeatmap?.slices.length
+                          ? " · Missing depth"
+                          : visibleHeatmap.source === "recorder-sqlite"
+                            ? " · Sampled depth"
+                            : " · Snapshot")}
+                      {(showOnCandleFootprint || isFootprint) &&
+                        visibleFootprint.some(
+                          (b) => b.sourceKind === "ohlcv_estimated",
+                        ) &&
+                        " · Estimated volume"}
+                      {(showOnCandleFootprint || isFootprint) &&
+                        !visibleFootprint.length &&
+                        " · Missing trades"}
+                      {(showOnCandleFootprint || isFootprint) &&
+                        visibleFootprint.some(
+                          (b) => b.sourceKind === "partial_ticks",
+                        ) &&
+                        " · Partial trades"}
+                      {recorder?.gaps?.some(
+                        (g) =>
+                          (!g.venue || g.venue === tile.venue) &&
+                          (!g.symbol || g.symbol === tile.symbol),
+                      ) && " · Recording gaps"}
+                    </span>
+                  )}
                   {(sourceLabel === "loading" || sourceLabel === "offline") && (
                     <span className="trade-source-pill">{sourceLabel}</span>
                   )}
@@ -6454,12 +6554,6 @@ export const ChartTile = memo(function ChartTile({
                   {showLiquidations && liquidations.length > 0 && (
                     <span className="trade-source-pill mono">
                       {t("Liquidations")} {liquidations.length}
-                    </span>
-                  )}
-                  {showOptionsGex && optionsGex?.supported && (
-                    <span className="trade-source-pill mono">
-                      GEX {formatMarketPrice(optionsGex.gammaFlip)} · IV{" "}
-                      {optionsGex.atmIv.toFixed(1)}%
                     </span>
                   )}
                   {overlayCount > 0 && (
@@ -7182,7 +7276,7 @@ export const ChartTile = memo(function ChartTile({
           ) : isFootprint ? (
             <Suspense fallback={<div className="trd-pane-loading" />}>
               <FootprintCanvas
-                bars={footprint?.bars ?? []}
+                bars={visibleFootprint}
                 stepSize={footprint?.stepSize}
                 tickMult={fpTickMult}
                 displayMode={fpDisplayMode}
@@ -7233,47 +7327,54 @@ export const ChartTile = memo(function ChartTile({
               showFvgZones={showFvgZones}
               showSessionSweeps={showSessionSweeps}
               showOnCandleFootprint={showOnCandleFootprint}
-              footprintBars={footprint?.bars ?? []}
+              footprintBars={visibleFootprint}
               drawings={effectiveDrawingsHidden ? [] : activeDrawings}
               paperOrders={displayOrders}
               scriptTimes={displayScript.times}
               scriptPlots={displayScript.plots}
               scriptSignals={displayScript.signals}
               backtestTrades={
+                !effectiveReplayView &&
                 backtestOverlay &&
                 backtestOverlay.venue === tile.venue &&
                 backtestOverlay.symbol === tile.symbol
                   ? backtestOverlay.trades
                   : []
               }
-              journalReplayTrade={journalOverlayMatch}
-              comparePoints={alignedCompare?.points}
+              journalReplayTrade={
+                effectiveReplayView ? null : journalOverlayMatch
+              }
+              comparePoints={
+                effectiveReplayView ? undefined : alignedCompare?.points
+              }
               compareLabel={tile.compareOverlay?.label}
-              paperPositions={paperPositions}
-              paperFills={paperFills}
-              tradePlans={tradePlans}
-              venuePositions={venuePositions}
-              venueOrders={venueOrders}
-              venueFills={venueFills}
-              solanaTriggers={solanaTriggers}
-              solanaMarkers={solanaMarkers}
+              paperPositions={effectiveReplayView ? [] : paperPositions}
+              paperFills={effectiveReplayView ? [] : paperFills}
+              tradePlans={effectiveReplayView ? [] : tradePlans}
+              venuePositions={effectiveReplayView ? [] : venuePositions}
+              venueOrders={effectiveReplayView ? [] : venueOrders}
+              venueFills={effectiveReplayView ? [] : venueFills}
+              solanaTriggers={effectiveReplayView ? [] : solanaTriggers}
+              solanaMarkers={effectiveReplayView ? null : solanaMarkers}
               showSwapMarkers={showSwapMarkers}
-              eventPins={matchedPins}
-              heatmap={heatmap}
-              tpoProfile={tpoProfile}
-              liquidations={liquidations}
-              compositeHistory={compositeHistory}
-              optionsGex={optionsGex}
+              eventPins={effectiveReplayView ? [] : matchedPins}
+              heatmap={visibleHeatmap}
+              tpoProfile={effectiveReplayView ? null : tpoProfile}
+              liquidations={effectiveReplayView ? [] : liquidations}
+              compositeHistory={effectiveReplayView ? [] : compositeHistory}
               showHeatmap={showHeatmap}
               showTPO={showTPO}
               showLiquidations={showLiquidations}
               showCompositePane={showCompositePane}
               showOiFundingPane={showOiFundingPane}
               volumeProfileMode={volumeProfileMode}
-              showOptionsGex={showOptionsGex && deribitEnabled}
-              calendarEvents={filteredCalendarEvents}
-              estimatedLiqMap={showEstimatedLiqMap ? estimatedLiqMap : null}
-              taskOverlays={taskOverlays}
+              calendarEvents={effectiveReplayView ? [] : filteredCalendarEvents}
+              estimatedLiqMap={
+                !effectiveReplayView && showEstimatedLiqMap
+                  ? estimatedLiqMap
+                  : null
+              }
+              taskOverlays={effectiveReplayView ? [] : taskOverlays}
               marketLayer={
                 marketSeries && !replayActive && replayCutoffTime == null
                   ? {
@@ -7629,18 +7730,20 @@ export const ChartTile = memo(function ChartTile({
                 )}
 
               {/* Bar close countdown pill */}
-              {chartAppearance.scales.showCountdown && latest && (
-                <span
-                  ref={countdownTextRef}
-                  className={`trd-bar-countdown mono ${
-                    chartAppearance.scales.placement === "left"
-                      ? "is-left"
-                      : "is-right"
-                  }`}
-                  data-testid={`chart-bar-countdown-${tile.id}`}
-                  title={t("Countdown to bar close")}
-                />
-              )}
+              {!effectiveReplayView &&
+                chartAppearance.scales.showCountdown &&
+                latest && (
+                  <span
+                    ref={countdownTextRef}
+                    className={`trd-bar-countdown mono ${
+                      chartAppearance.scales.placement === "left"
+                        ? "is-left"
+                        : "is-right"
+                    }`}
+                    data-testid={`chart-bar-countdown-${tile.id}`}
+                    title={t("Countdown to bar close")}
+                  />
+                )}
 
               {/* Price-axis hover '+' quick alert / order button */}
               {chartAppearance.scales.showPlusButton && (

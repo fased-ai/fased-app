@@ -3,137 +3,26 @@ package core
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
+	"github.com/fased-ai/fased-app/internal/agents"
+	"github.com/fased-ai/fased-app/internal/auth"
+	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/sqliteutil"
 )
 
 const (
-	agentV2SchemaVersion    = 4
-	agentV2MaxPromptBytes   = 32 * 1024
+	agentV2SchemaVersion    = 5
 	agentV2CompactMsgLimit  = 24
 	agentV2CompactCharLimit = 48000
 	agentV2KeepRecentMsgs   = 12
 	agentV2SummaryMaxChars  = 4000
 )
-
-func init() {
-	openAgentV2DBHook = func(s *Store) *sql.DB {
-		if s == nil {
-			return nil
-		}
-		s.agentV2Mu.Lock()
-		v2 := s.agentV2
-		s.agentV2Mu.Unlock()
-		if v2 == nil {
-			return nil
-		}
-		return v2.db
-	}
-}
-
-type AgentThread struct {
-	ID               string `json:"id"`
-	ProfileID        string `json:"profileId"`
-	Title            string `json:"title"`
-	ConnectionRef    string `json:"connectionRef,omitempty"`
-	Model            string `json:"model,omitempty"`
-	Summary          string `json:"summary,omitempty"`
-	SourceKind       string `json:"sourceKind,omitempty"`
-	SourceRef        string `json:"sourceRef,omitempty"`
-	Archived         bool   `json:"archived"`
-	TaintedAt        int64  `json:"taintedAt,omitempty"`
-	TaintReason      string `json:"taintReason,omitempty"`
-	CreatedAt        int64  `json:"createdAt"`
-	UpdatedAt        int64  `json:"updatedAt"`
-	MessageCount     int    `json:"messageCount,omitempty"`
-	PendingApprovals int    `json:"pendingApprovals,omitempty"`
-}
-
-type TaskThreadLinks struct {
-	ByTask map[string]string `json:"byTask"`
-	ByRun  map[string]string `json:"byRun"`
-}
-
-type AgentV2Message struct {
-	ID           string          `json:"id"`
-	ThreadID     string          `json:"threadId"`
-	Seq          int             `json:"seq"`
-	Role         string          `json:"role"`
-	Content      string          `json:"content"`
-	Reasoning    string          `json:"reasoning,omitempty"`
-	Status       string          `json:"status"`
-	Model        string          `json:"model,omitempty"`
-	Provider     string          `json:"provider,omitempty"`
-	CallID       string          `json:"callId,omitempty"`
-	ToolName     string          `json:"toolName,omitempty"`
-	InputTokens  int64           `json:"inputTokens,omitempty"`
-	OutputTokens int64           `json:"outputTokens,omitempty"`
-	CachedTokens int64           `json:"cachedTokens,omitempty"`
-	ErrorText    string          `json:"errorText,omitempty"`
-	CreatedAt    int64           `json:"createdAt"`
-	ToolCalls    []AgentToolCall `json:"toolCalls,omitempty"`
-	Approvals    []AgentApproval `json:"approvals,omitempty"`
-}
-
-type AgentToolCall struct {
-	ID          string `json:"id"`
-	ThreadID    string `json:"threadId"`
-	MessageID   string `json:"messageId"`
-	CallID      string `json:"callId"`
-	ToolName    string `json:"toolName"`
-	Tier        string `json:"tier"`
-	ArgsJSON    string `json:"argsJson"`
-	Status      string `json:"status"`
-	ResultJSON  string `json:"resultJson,omitempty"`
-	ErrorText   string `json:"errorText,omitempty"`
-	CreatedAt   int64  `json:"createdAt"`
-	CompletedAt int64  `json:"completedAt,omitempty"`
-}
-
-type AgentApproval struct {
-	ID           string `json:"id"`
-	ThreadID     string `json:"threadId"`
-	MessageID    string `json:"messageId"`
-	ToolCallID   string `json:"toolCallId"`
-	ToolName     string `json:"toolName"`
-	Title        string `json:"title"`
-	Summary      string `json:"summary"`
-	PayloadJSON  string `json:"payloadJson"`
-	Status       string `json:"status"`
-	Tainted      bool   `json:"tainted,omitempty"`
-	DecisionNote string `json:"decisionNote,omitempty"`
-	CreatedAt    int64  `json:"createdAt"`
-	DecidedAt    int64  `json:"decidedAt,omitempty"`
-}
-
-type AgentV2Memory struct {
-	ID        string `json:"id"`
-	ProfileID string `json:"profileId,omitempty"`
-	Scope     string `json:"scope"`
-	Title     string `json:"title,omitempty"`
-	Content   string `json:"content"`
-	Tags      string `json:"tags,omitempty"`
-	Pinned    bool   `json:"pinned"`
-	Source    string `json:"source"`
-	CreatedAt int64  `json:"createdAt"`
-	UpdatedAt int64  `json:"updatedAt"`
-}
-
-type AgentThreadDetail struct {
-	Thread           AgentThread      `json:"thread"`
-	Messages         []AgentV2Message `json:"messages"`
-	PendingApprovals []AgentApproval  `json:"pendingApprovals"`
-	HasMore          bool             `json:"hasMore,omitempty"`
-	NextBeforeSeq    int              `json:"nextBeforeSeq,omitempty"`
-}
 
 type agentV2Store struct {
 	db     *sql.DB
@@ -157,22 +46,22 @@ func (a *agentV2Store) close() error {
 	var err error
 	if a.readDB != nil {
 		err = errors.Join(err, a.readDB.Close())
-		a.readDB = nil
 	}
 	if a.db != nil {
 		sqliteutil.UnregisterDB(a.db)
 		err = errors.Join(err, a.db.Close())
-		a.db = nil
 	}
 	return err
 }
 
 func (s *Store) ensureAgentV2(ctx context.Context) (*agentV2Store, error) {
-	s.agentV2Mu.Lock()
-	defer s.agentV2Mu.Unlock()
-	if s.agentV2 != nil {
-		return s.agentV2, nil
+	if s == nil {
+		return nil, errors.New("workspace store unavailable")
 	}
+	return s.agentV2.get(s, func(serviceInputs) (*agentV2Store, error) { return s.openAgentV2(ctx) })
+}
+
+func (s *Store) openAgentV2(ctx context.Context) (*agentV2Store, error) {
 	if s.dir == "" {
 		return nil, errors.New("agent store requires an initialized state directory")
 	}
@@ -403,14 +292,28 @@ PRAGMA user_version=3;
 			return nil, err
 		}
 		defer tx.Rollback()
-		if _, err := tx.ExecContext(ctx, agentProfilesSchemaSQL); err != nil {
+		if _, err := tx.ExecContext(ctx, agents.ProfilesSchemaSQL); err != nil {
 			return nil, fmt.Errorf("upgrade agents.sqlite schema v3->v4 profiles: %w", err)
 		}
-		if err := seedDefaultAgentProfilesLocked(ctx, tx, s.now().Unix()); err != nil {
+		if err := agents.SeedDefaultAgentProfiles(ctx, tx, s.now().Unix()); err != nil {
 			return nil, fmt.Errorf("seed default agent profiles: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, `PRAGMA user_version=4`); err != nil {
 			return nil, err
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		version = 4
+	}
+	if version == 4 {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE memories ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0; PRAGMA user_version=5;`); err != nil {
+			return nil, fmt.Errorf("upgrade agents.sqlite v4->v5 memory expiry: %w", err)
 		}
 		if err := tx.Commit(); err != nil {
 			return nil, err
@@ -441,7 +344,6 @@ CREATE INDEX IF NOT EXISTS idx_messages_role_created ON messages(role, created_a
 	}); rErr == nil {
 		v2.readDB = rdb
 	}
-	s.agentV2 = v2
 	cleanup = false
 	return v2, nil
 }
@@ -449,9 +351,7 @@ CREATE INDEX IF NOT EXISTS idx_messages_role_created ON messages(role, created_a
 // PruneAgentHistoryByProfile enforces profiles.history_days retention by removing
 // expired non-archived threads (with zero pending approvals) and their cascaded rows.
 func (s *Store) PruneAgentHistoryByProfile(ctx context.Context) (int64, error) {
-	s.agentV2Mu.Lock()
-	v2 := s.agentV2
-	s.agentV2Mu.Unlock()
+	v2 := s.agentV2.current.Load()
 	if v2 == nil || v2.db == nil {
 		return 0, nil
 	}
@@ -529,15 +429,6 @@ func (s *Store) GetThreadTaint(ctx context.Context, threadID string) (int64, str
 	return ts, reason
 }
 
-// MarkApprovalTainted records that an approval was proposed in a tainted context.
-func (s *Store) MarkApprovalTainted(ctx context.Context, approvalID string) {
-	v2, err := s.ensureAgentV2(ctx)
-	if err != nil || strings.TrimSpace(approvalID) == "" {
-		return
-	}
-	_, _ = v2.db.ExecContext(ctx, `INSERT OR REPLACE INTO approval_taint(approval_id, tainted) VALUES(?, 1)`, approvalID)
-}
-
 // IsApprovalTainted reports whether approvalID or its parent thread is tainted.
 func (s *Store) IsApprovalTainted(ctx context.Context, approvalID string) bool {
 	v2, err := s.ensureAgentV2(ctx)
@@ -559,56 +450,9 @@ WHERE a.id = ?`, approvalID).Scan(&threadTainted); err == nil && threadTainted >
 	return false
 }
 
-func sanitizeV2Title(title, fallback string) string {
-	t := strings.TrimSpace(title)
-	t = strings.Join(strings.Fields(t), " ")
-	if t == "" {
-		t = fallback
-	}
-	if len(t) > 80 {
-		// Trim cleanly on UTF-8 rune boundary.
-		runes := []rune(t)
-		if len(runes) > 80 {
-			t = strings.TrimSpace(string(runes[:77])) + "..."
-		}
-	}
-	return t
-}
-
-func isV2DraftScope(scope string) bool {
-	return strings.HasSuffix(strings.TrimSpace(scope), "_draft")
-}
-
-func sanitizeV2MemorySnippet(content string, maxRunes int) string {
-	t := strings.Join(strings.Fields(strings.TrimSpace(content)), " ")
-	if t == "" || maxRunes <= 0 {
-		return t
-	}
-	runes := []rune(t)
-	if len(runes) > maxRunes {
-		if maxRunes <= 3 {
-			return string(runes[:maxRunes])
-		}
-		return strings.TrimSpace(string(runes[:maxRunes-3])) + "..."
-	}
-	return t
-}
-
-func validV2ID(id string) bool {
-	if len(id) < 6 || len(id) > 128 {
-		return false
-	}
-	for _, r := range id {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-') {
-			return false
-		}
-	}
-	return true
-}
-
 func (s *Store) validProfileOrDefault(ctx context.Context, profileID string) string {
 	profileID = strings.TrimSpace(profileID)
-	profiles, err := s.ListAgentProfiles(ctx)
+	profiles, err := s.Profiles.ListAgentProfiles(ctx)
 	if err == nil && len(profiles) > 0 {
 		for _, p := range profiles {
 			if p.ID == profileID {
@@ -619,7 +463,7 @@ func (s *Store) validProfileOrDefault(ctx context.Context, profileID string) str
 			return profiles[0].ID
 		}
 	}
-	if profileID != "" && validV2ID(profileID) {
+	if profileID != "" && agents.ValidID(profileID) {
 		return profileID
 	}
 	return "wen-operator"
@@ -631,14 +475,11 @@ func (s *Store) CreateThread(ctx context.Context, profileID, title, connectionRe
 		return AgentThread{}, err
 	}
 	profileID = s.validProfileOrDefault(ctx, profileID)
-	title = sanitizeV2Title(title, "New chat")
-	if connectionRef != "" && !validConnectionRef(connectionRef) {
-		return AgentThread{}, errors.New("invalid AI connection reference")
+	title = agents.SanitizeTitle(title, "New chat")
+	if err := providers.ValidateChatRoute(connectionRef, model); err != nil {
+		return AgentThread{}, err
 	}
-	if model != "" && !validProviderModelID(model) {
-		return AgentThread{}, errors.New("invalid model identifier")
-	}
-	id, err := randomToken()
+	id, err := auth.RandomToken()
 	if err != nil {
 		return AgentThread{}, err
 	}
@@ -707,9 +548,7 @@ func (s *Store) ListTaskThreadLinks(ctx context.Context, profileID string) (Task
 	if s == nil {
 		return out, nil
 	}
-	s.agentV2Mu.Lock()
-	v2 := s.agentV2
-	s.agentV2Mu.Unlock()
+	v2 := s.agentV2.current.Load()
 	if v2 == nil {
 		if s.dir == "" {
 			return out, nil
@@ -750,7 +589,7 @@ LIMIT 500`, profileID, profileID)
 }
 
 func (s *Store) getThreadRow(ctx context.Context, v2 *agentV2Store, id string) (AgentThread, error) {
-	if !validV2ID(id) {
+	if !agents.ValidID(id) {
 		return AgentThread{}, ErrThreadNotFound
 	}
 	var t AgentThread
@@ -776,7 +615,7 @@ func (s *Store) getThreadRow(ctx context.Context, v2 *agentV2Store, id string) (
 var (
 	ErrThreadNotFound   = errors.New("thread not found")
 	ErrApprovalNotFound = errors.New("approval not found")
-	ErrMemoryNotFound   = errors.New("memory not found")
+	ErrMemoryNotFound   = agents.ErrMemoryNotFound
 )
 
 func (s *Store) GetThread(ctx context.Context, id string) (AgentThreadDetail, error) {
@@ -946,7 +785,7 @@ func (s *Store) UpdateThread(ctx context.Context, id string, patch ThreadUpdateI
 		return AgentThread{}, err
 	}
 	if patch.Title != nil {
-		title := sanitizeV2Title(*patch.Title, "")
+		title := agents.SanitizeTitle(*patch.Title, "")
 		if title == "" {
 			return AgentThread{}, errors.New("thread title cannot be empty")
 		}
@@ -956,16 +795,15 @@ func (s *Store) UpdateThread(ctx context.Context, id string, patch ThreadUpdateI
 		t.Archived = *patch.Archived
 	}
 	if patch.ConnectionRef != nil {
-		if *patch.ConnectionRef != "" && !validConnectionRef(*patch.ConnectionRef) {
-			return AgentThread{}, errors.New("invalid AI connection reference")
-		}
 		t.ConnectionRef = *patch.ConnectionRef
 	}
 	if patch.Model != nil {
-		if *patch.Model != "" && !validProviderModelID(*patch.Model) {
-			return AgentThread{}, errors.New("invalid model identifier")
-		}
 		t.Model = *patch.Model
+	}
+	if patch.ConnectionRef != nil || patch.Model != nil {
+		if err := providers.ValidateChatRoute(t.ConnectionRef, t.Model); err != nil {
+			return AgentThread{}, err
+		}
 	}
 	t.UpdatedAt = s.now().Unix()
 	arch := 0
@@ -986,7 +824,7 @@ func (s *Store) UpdateThread(ctx context.Context, id string, patch ThreadUpdateI
 }
 
 func (s *Store) DeleteThread(ctx context.Context, id string) error {
-	if !validV2ID(id) {
+	if !agents.ValidID(id) {
 		return ErrThreadNotFound
 	}
 	v2, err := s.ensureAgentV2(ctx)
@@ -1010,7 +848,7 @@ func (s *Store) AppendMessage(ctx context.Context, m AgentV2Message) (AgentV2Mes
 		return AgentV2Message{}, err
 	}
 	if m.ID == "" {
-		id, err := randomToken()
+		id, err := auth.RandomToken()
 		if err != nil {
 			return AgentV2Message{}, err
 		}
@@ -1081,7 +919,7 @@ func (s *Store) CreateToolCall(ctx context.Context, tc AgentToolCall) (AgentTool
 		return AgentToolCall{}, err
 	}
 	if tc.ID == "" {
-		id, err := randomToken()
+		id, err := auth.RandomToken()
 		if err != nil {
 			return AgentToolCall{}, err
 		}
@@ -1128,7 +966,7 @@ func (s *Store) CreateApproval(ctx context.Context, ap AgentApproval) (AgentAppr
 		return AgentApproval{}, err
 	}
 	if ap.ID == "" {
-		id, err := randomToken()
+		id, err := auth.RandomToken()
 		if err != nil {
 			return AgentApproval{}, err
 		}
@@ -1140,7 +978,12 @@ func (s *Store) CreateApproval(ctx context.Context, ap AgentApproval) (AgentAppr
 	if ap.CreatedAt == 0 {
 		ap.CreatedAt = s.now().Unix()
 	}
-	_, err = v2.db.ExecContext(ctx,
+	tx, err := v2.db.BeginTx(ctx, nil)
+	if err != nil {
+		return AgentApproval{}, err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx,
 		`INSERT INTO approvals(id,thread_id,message_id,tool_call_id,tool_name,title,summary,payload_json,status,decision_note,created_at,decided_at)
 		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
 		ap.ID, ap.ThreadID, ap.MessageID, ap.ToolCallID, ap.ToolName, ap.Title, ap.Summary, ap.PayloadJSON, ap.Status, ap.DecisionNote, ap.CreatedAt, ap.DecidedAt,
@@ -1149,13 +992,18 @@ func (s *Store) CreateApproval(ctx context.Context, ap AgentApproval) (AgentAppr
 		return AgentApproval{}, err
 	}
 	if ap.Tainted {
-		_, _ = v2.db.ExecContext(ctx, `INSERT OR REPLACE INTO approval_taint(approval_id, tainted) VALUES(?, 1)`, ap.ID)
+		if _, err = tx.ExecContext(ctx, `INSERT INTO approval_taint(approval_id, tainted) VALUES(?, 1)`, ap.ID); err != nil {
+			return AgentApproval{}, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return AgentApproval{}, err
 	}
 	return ap, nil
 }
 
 func (s *Store) GetApproval(ctx context.Context, id string) (AgentApproval, error) {
-	if !validV2ID(id) {
+	if !agents.ValidID(id) {
 		return AgentApproval{}, ErrApprovalNotFound
 	}
 	v2, err := s.ensureAgentV2(ctx)
@@ -1180,7 +1028,7 @@ func (s *Store) DecideApproval(ctx context.Context, id, newStatus, note string) 
 	if newStatus != "approved" && newStatus != "rejected" {
 		return AgentApproval{}, errors.New("invalid approval status")
 	}
-	if !validV2ID(id) {
+	if !agents.ValidID(id) {
 		return AgentApproval{}, ErrApprovalNotFound
 	}
 	if len(note) > 1000 || !utf8.ValidString(note) {
@@ -1249,420 +1097,6 @@ func (s *Store) ListPendingApprovals(ctx context.Context, limit int) ([]AgentApp
 	return out, rows.Err()
 }
 
-type MemoryInput struct {
-	ProfileID string `json:"profileId,omitempty"`
-	Scope     string `json:"scope,omitempty"`
-	Title     string `json:"title,omitempty"`
-	Content   string `json:"content"`
-	Tags      string `json:"tags,omitempty"`
-	Pinned    bool   `json:"pinned,omitempty"`
-	Source    string `json:"source,omitempty"`
-}
-
-type MemoryUpdateInput struct {
-	Title   *string `json:"title,omitempty"`
-	Content *string `json:"content,omitempty"`
-	Tags    *string `json:"tags,omitempty"`
-	Pinned  *bool   `json:"pinned,omitempty"`
-	Scope   *string `json:"scope,omitempty"`
-}
-
-func (s *Store) CreateMemory(ctx context.Context, in MemoryInput) (AgentV2Memory, error) {
-	content := strings.TrimSpace(in.Content)
-	if content == "" || len(content) > 16384 || !utf8.ValidString(content) {
-		return AgentV2Memory{}, errors.New("memory content must be 1 to 16384 UTF-8 bytes")
-	}
-	title := sanitizeV2Title(in.Title, sanitizeV2Title(content, "Memory"))
-	scope := strings.TrimSpace(in.Scope)
-	if scope == "" {
-		scope = "workspace"
-	}
-	if len(scope) > 40 || !validAgentText(scope, 40, true) {
-		return AgentV2Memory{}, errors.New("invalid memory scope")
-	}
-	tags := strings.TrimSpace(in.Tags)
-	if len(tags) > 256 || !utf8.ValidString(tags) {
-		return AgentV2Memory{}, errors.New("invalid memory tags")
-	}
-	source := strings.TrimSpace(in.Source)
-	if source == "" {
-		source = "user"
-	}
-	if !oneOf(source, "user", "agent", "system", "legacy") {
-		source = "user"
-	}
-	profileID := strings.TrimSpace(in.ProfileID)
-	if profileID != "" && !validV2ID(profileID) {
-		return AgentV2Memory{}, errors.New("invalid profile id")
-	}
-	v2, err := s.ensureAgentV2(ctx)
-	if err != nil {
-		return AgentV2Memory{}, err
-	}
-	id, err := randomToken()
-	if err != nil {
-		return AgentV2Memory{}, err
-	}
-	now := s.now().Unix()
-	m := AgentV2Memory{
-		ID:        id,
-		ProfileID: profileID,
-		Scope:     scope,
-		Title:     title,
-		Content:   content,
-		Tags:      tags,
-		Pinned:    in.Pinned,
-		Source:    source,
-		CreatedAt: now,
-		UpdatedAt: now,
-	}
-	pinnedInt := 0
-	if m.Pinned {
-		pinnedInt = 1
-	}
-	tx, err := v2.db.BeginTx(ctx, nil)
-	if err != nil {
-		return AgentV2Memory{}, err
-	}
-	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx,
-		`INSERT INTO memories(id,profile_id,scope,title,content,tags,pinned,source,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
-		m.ID, m.ProfileID, m.Scope, m.Title, m.Content, m.Tags, pinnedInt, m.Source, m.CreatedAt, m.UpdatedAt,
-	)
-	if err != nil {
-		return AgentV2Memory{}, err
-	}
-	_, err = tx.ExecContext(ctx,
-		`INSERT INTO memories_fts(memory_id,profile_id,title,content,tags) VALUES(?,?,?,?,?)`,
-		m.ID, m.ProfileID, m.Title, m.Content, m.Tags,
-	)
-	if err != nil {
-		return AgentV2Memory{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return AgentV2Memory{}, err
-	}
-	return m, nil
-}
-
-func (s *Store) DeleteMemory(ctx context.Context, id string) error {
-	if !validV2ID(id) {
-		return ErrMemoryNotFound
-	}
-	v2, err := s.ensureAgentV2(ctx)
-	if err != nil {
-		return err
-	}
-	tx, err := v2.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `DELETE FROM memories WHERE id=?`, id)
-	if err != nil {
-		return err
-	}
-	n, _ := res.RowsAffected()
-	if n != 1 {
-		return ErrMemoryNotFound
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM memories_fts WHERE memory_id=?`, id); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-func (s *Store) UpdateMemory(ctx context.Context, id string, patch MemoryUpdateInput) (AgentV2Memory, error) {
-	if !validV2ID(id) {
-		return AgentV2Memory{}, ErrMemoryNotFound
-	}
-	v2, err := s.ensureAgentV2(ctx)
-	if err != nil {
-		return AgentV2Memory{}, err
-	}
-	var m AgentV2Memory
-	var pinnedInt int
-	err = v2.db.QueryRowContext(ctx,
-		`SELECT id,profile_id,scope,title,content,tags,pinned,source,created_at,updated_at
-		 FROM memories WHERE id=?`, id,
-	).Scan(&m.ID, &m.ProfileID, &m.Scope, &m.Title, &m.Content, &m.Tags, &pinnedInt, &m.Source, &m.CreatedAt, &m.UpdatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return AgentV2Memory{}, ErrMemoryNotFound
-	}
-	if err != nil {
-		return AgentV2Memory{}, err
-	}
-	m.Pinned = pinnedInt != 0
-
-	if patch.Content != nil {
-		content := strings.TrimSpace(*patch.Content)
-		if content == "" || len(content) > 16384 || !utf8.ValidString(content) {
-			return AgentV2Memory{}, errors.New("memory content must be 1 to 16384 UTF-8 bytes")
-		}
-		m.Content = content
-	}
-	if patch.Title != nil {
-		m.Title = sanitizeV2Title(*patch.Title, m.Title)
-	}
-	if patch.Scope != nil {
-		scope := strings.TrimSpace(*patch.Scope)
-		if scope == "" || len(scope) > 40 || !validAgentText(scope, 40, true) {
-			return AgentV2Memory{}, errors.New("invalid memory scope")
-		}
-		m.Scope = scope
-	}
-	if patch.Tags != nil {
-		tags := strings.TrimSpace(*patch.Tags)
-		if len(tags) > 256 || !utf8.ValidString(tags) {
-			return AgentV2Memory{}, errors.New("invalid memory tags")
-		}
-		m.Tags = tags
-	}
-	if patch.Pinned != nil {
-		m.Pinned = *patch.Pinned
-	}
-	m.UpdatedAt = s.now().Unix()
-	nextPinned := 0
-	if m.Pinned {
-		nextPinned = 1
-	}
-
-	tx, err := v2.db.BeginTx(ctx, nil)
-	if err != nil {
-		return AgentV2Memory{}, err
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE memories SET scope=?, title=?, content=?, tags=?, pinned=?, updated_at=? WHERE id=?`,
-		m.Scope, m.Title, m.Content, m.Tags, nextPinned, m.UpdatedAt, m.ID,
-	); err != nil {
-		return AgentV2Memory{}, err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM memories_fts WHERE memory_id=?`, m.ID); err != nil {
-		return AgentV2Memory{}, err
-	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO memories_fts(memory_id,profile_id,title,content,tags) VALUES(?,?,?,?,?)`,
-		m.ID, m.ProfileID, m.Title, m.Content, m.Tags,
-	); err != nil {
-		return AgentV2Memory{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return AgentV2Memory{}, err
-	}
-	return m, nil
-}
-
-func (s *Store) ListPinnedMemories(ctx context.Context, profileID string, excludeDrafts bool, limit int) ([]AgentV2Memory, error) {
-	v2, err := s.ensureAgentV2(ctx)
-	if err != nil {
-		return nil, err
-	}
-	profileID = strings.TrimSpace(profileID)
-	if limit <= 0 {
-		limit = 6
-	}
-	if limit > 50 {
-		limit = 50
-	}
-	draftFilter := ""
-	if excludeDrafts {
-		draftFilter = " AND NOT (length(scope) >= 6 AND substr(scope, length(scope) - 5) = '_draft')"
-	}
-	rows, err := v2.reader().QueryContext(ctx,
-		`SELECT id,profile_id,scope,title,content,tags,pinned,source,created_at,updated_at
-		 FROM memories
-		 WHERE pinned = 1 AND (? = '' OR profile_id = '' OR profile_id = ?)`+draftFilter+`
-		 ORDER BY updated_at DESC LIMIT ?`,
-		profileID, profileID, limit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	out := []AgentV2Memory{}
-	for rows.Next() {
-		var m AgentV2Memory
-		var p int
-		if err := rows.Scan(&m.ID, &m.ProfileID, &m.Scope, &m.Title, &m.Content, &m.Tags, &p, &m.Source, &m.CreatedAt, &m.UpdatedAt); err != nil {
-			return nil, err
-		}
-		m.Pinned = p != 0
-		out = append(out, m)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func sanitizeFTSQuery(raw string) string {
-	cleaned := strings.Map(func(r rune) rune {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			return unicode.ToLower(r)
-		}
-		return ' '
-	}, raw)
-	fields := strings.Fields(cleaned)
-	if len(fields) == 0 {
-		return ""
-	}
-	seen := map[string]bool{}
-	parts := make([]string, 0, min(len(fields), 8))
-	for _, tok := range fields {
-		if seen[tok] {
-			continue
-		}
-		seen[tok] = true
-		parts = append(parts, `"`+tok+`"*`)
-		if len(parts) >= 8 {
-			break
-		}
-	}
-	return strings.Join(parts, " ")
-}
-
-func (s *Store) ListMemoriesByScope(ctx context.Context, profileID, scope string, limit int) ([]AgentV2Memory, error) {
-	scope = strings.TrimSpace(scope)
-	if scope == "" {
-		return s.SearchMemories(ctx, profileID, "", limit)
-	}
-	v2, err := s.ensureAgentV2(ctx)
-	if err != nil {
-		return nil, err
-	}
-	profileID = strings.TrimSpace(profileID)
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 100 {
-		limit = 100
-	}
-	rows, err := v2.reader().QueryContext(ctx,
-		`SELECT id,profile_id,scope,title,content,tags,pinned,source,created_at,updated_at
-		 FROM memories
-		 WHERE scope = ? AND (? = '' OR profile_id = '' OR profile_id = ?)
-		 ORDER BY pinned DESC, updated_at DESC LIMIT ?`,
-		scope, profileID, profileID, limit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	out := []AgentV2Memory{}
-	for rows.Next() {
-		var m AgentV2Memory
-		var p int
-		if err := rows.Scan(&m.ID, &m.ProfileID, &m.Scope, &m.Title, &m.Content, &m.Tags, &p, &m.Source, &m.CreatedAt, &m.UpdatedAt); err != nil {
-			return nil, err
-		}
-		m.Pinned = p != 0
-		out = append(out, m)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (s *Store) SearchMemories(ctx context.Context, profileID, query string, limit int) ([]AgentV2Memory, error) {
-	v2, err := s.ensureAgentV2(ctx)
-	if err != nil {
-		return nil, err
-	}
-	profileID = strings.TrimSpace(profileID)
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 100 {
-		limit = 100
-	}
-	qTrim := strings.TrimSpace(query)
-	out := []AgentV2Memory{}
-	seenID := map[string]bool{}
-	appendRow := func(m AgentV2Memory) {
-		if seenID[m.ID] || len(out) >= limit {
-			return
-		}
-		seenID[m.ID] = true
-		out = append(out, m)
-	}
-
-	if qTrim == "" {
-		rows, err := v2.reader().QueryContext(ctx,
-			`SELECT id,profile_id,scope,title,content,tags,pinned,source,created_at,updated_at
-			 FROM memories WHERE (? = '' OR profile_id = '' OR profile_id = ?)
-			 ORDER BY pinned DESC, updated_at DESC LIMIT ?`,
-			profileID, profileID, limit,
-		)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var m AgentV2Memory
-			var p int
-			if err := rows.Scan(&m.ID, &m.ProfileID, &m.Scope, &m.Title, &m.Content, &m.Tags, &p, &m.Source, &m.CreatedAt, &m.UpdatedAt); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			m.Pinned = p != 0
-			appendRow(m)
-		}
-		rows.Close()
-	} else if fts := sanitizeFTSQuery(qTrim); fts != "" {
-		rows, err := v2.reader().QueryContext(ctx,
-			`SELECT m.id,m.profile_id,m.scope,m.title,m.content,m.tags,m.pinned,m.source,m.created_at,m.updated_at
-			 FROM memories_fts f
-			 JOIN memories m ON m.id = f.memory_id
-			 WHERE memories_fts MATCH ? AND (? = '' OR m.profile_id = '' OR m.profile_id = ?)
-			 ORDER BY m.pinned DESC, bm25(memories_fts) ASC, m.updated_at DESC
-			 LIMIT ?`,
-			fts, profileID, profileID, limit,
-		)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var m AgentV2Memory
-			var p int
-			if err := rows.Scan(&m.ID, &m.ProfileID, &m.Scope, &m.Title, &m.Content, &m.Tags, &p, &m.Source, &m.CreatedAt, &m.UpdatedAt); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			m.Pinned = p != 0
-			appendRow(m)
-		}
-		rows.Close()
-	} else {
-		likePattern := "%" + qTrim + "%"
-		rows, err := v2.reader().QueryContext(ctx,
-			`SELECT id,profile_id,scope,title,content,tags,pinned,source,created_at,updated_at
-			 FROM memories
-			 WHERE (? = '' OR profile_id = '' OR profile_id = ?)
-			   AND (title LIKE ? OR content LIKE ? OR tags LIKE ?)
-			 ORDER BY pinned DESC, updated_at DESC LIMIT ?`,
-			profileID, profileID, likePattern, likePattern, likePattern, limit,
-		)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var m AgentV2Memory
-			var p int
-			if err := rows.Scan(&m.ID, &m.ProfileID, &m.Scope, &m.Title, &m.Content, &m.Tags, &p, &m.Source, &m.CreatedAt, &m.UpdatedAt); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			m.Pinned = p != 0
-			appendRow(m)
-		}
-		rows.Close()
-	}
-	return out, nil
-}
-
 type AgentCompactResult struct {
 	Thread        AgentThread `json:"thread"`
 	Compacted     bool        `json:"compacted"`
@@ -1678,7 +1112,7 @@ func summarizeV2Messages(existingSummary string, older []AgentV2Message, maxChar
 	var olderSB strings.Builder
 	for _, m := range older {
 		if m.Role == "user" || m.Role == "assistant" {
-			line := sanitizeV2Title(m.Content, "")
+			line := agents.SanitizeTitle(m.Content, "")
 			if line == "" && len(m.ToolCalls) > 0 {
 				var names []string
 				for _, tc := range m.ToolCalls {
@@ -1806,13 +1240,6 @@ func (s *Store) CompactThread(ctx context.Context, threadID string, keepRecent i
 	}, nil
 }
 
-// buildContextWindow returns an updated rolling summary (persisted on the thread if
-// compaction occurred) plus the recent suffix of messages for provider submission.
-// Historical rows in `messages` are never deleted.
-func (s *Store) buildContextWindow(ctx context.Context, detail AgentThreadDetail) (string, []AgentV2Message, error) {
-	return s.contextWindowForModel(ctx, detail, detail.Thread.Model, true)
-}
-
 func (s *Store) contextWindowForModel(ctx context.Context, detail AgentThreadDetail, modelID string, persist bool) (string, []AgentV2Message, error) {
 	msgs := detail.Messages
 	totalChars := 0
@@ -1822,21 +1249,7 @@ func (s *Store) contextWindowForModel(ctx context.Context, detail AgentThreadDet
 			totalChars += len(tc.ArgsJSON) + len(tc.ResultJSON)
 		}
 	}
-	charLimit := agentV2CompactCharLimit
-	trimmedModel := strings.TrimSpace(modelID)
-	modelMeta, modelOK := s.resolveManifestModel("", trimmedModel)
-	if !modelOK {
-		modelMeta, modelOK = currentProviderModel(trimmedModel)
-	}
-	if modelOK && modelMeta.ContextTokens > 0 {
-		budget := int(modelMeta.ContextTokens * 2)
-		if budget < 8000 {
-			budget = 8000
-		}
-		if budget < charLimit {
-			charLimit = budget
-		}
-	}
+	charLimit := s.AI.ContextCharLimit(modelID, agentV2CompactCharLimit)
 	summary := detail.Thread.Summary
 	if len(msgs) <= agentV2CompactMsgLimit && totalChars <= charLimit {
 		return summary, msgs, nil
@@ -1865,18 +1278,3 @@ func (s *Store) contextWindowForModel(ctx context.Context, detail AgentThreadDet
 }
 
 // buildToolResultJSON encodes a tool response within the bounded output limit.
-func encodeToolResultJSON(v any) string {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return `{"error":"result encoding failed"}`
-	}
-	const maxBytes = 12 * 1024
-	if len(b) <= maxBytes {
-		return string(b)
-	}
-	truncated, _ := json.Marshal(map[string]any{
-		"truncated": true,
-		"preview":   string(b[:maxBytes-256]),
-	})
-	return string(truncated)
-}

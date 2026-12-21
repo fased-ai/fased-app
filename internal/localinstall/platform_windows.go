@@ -71,6 +71,12 @@ func definition(p Paths, o Options) ([]byte, error) {
 }
 
 type taskXML struct {
+	Triggers struct {
+		Logon []struct {
+			Enabled string
+			UserID  string `xml:"UserId"`
+		} `xml:"LogonTrigger"`
+	}
 	Principals struct {
 		Principal struct {
 			UserID    string `xml:"UserId"`
@@ -83,6 +89,17 @@ type taskXML struct {
 	}
 }
 
+func (t *taskXML) normalize() {
+	if t.Principals.Principal.RunLevel == "" {
+		t.Principals.Principal.RunLevel = "LeastPrivilege"
+	}
+	for i := range t.Triggers.Logon {
+		if t.Triggers.Logon[i].Enabled == "" {
+			t.Triggers.Logon[i].Enabled = "true"
+		}
+	}
+}
+
 func scheduler(ctx context.Context, args ...string) ([]byte, error) {
 	b, e := exec.CommandContext(ctx, "schtasks.exe", args...).CombinedOutput()
 	if e != nil {
@@ -90,58 +107,59 @@ func scheduler(ctx context.Context, args ...string) ([]byte, error) {
 	}
 	return b, nil
 }
-func taskOwnedByUs(ctx context.Context, m Manifest) (exists bool, exactMatch bool, owned bool, err error) {
+
+type taskMatch struct {
+	owned, command, logon bool
+}
+
+func taskOwnedByUs(ctx context.Context, m Manifest) (taskMatch, error) {
 	b, e := scheduler(ctx, "/Query", "/TN", taskName(), "/XML")
 	if e != nil {
-		return false, false, false, nil
+		return taskMatch{}, nil
 	}
 	want, e := os.ReadFile(filepath.Join(m.Root, definitionName))
 	if e != nil {
-		return true, false, false, e
+		return taskMatch{}, e
 	}
 	var a, w taskXML
 	b = decodeTaskXML(b)
 	want = decodeTaskXML(want)
 	if err := xml.Unmarshal(b, &a); err != nil {
-		return true, false, false, fmt.Errorf("cannot decode observed task XML (prefix %.32x): %w", b, err)
+		return taskMatch{}, fmt.Errorf("cannot decode observed task XML (prefix %.32x): %w", b, err)
 	}
 	if err := xml.Unmarshal(want, &w); err != nil {
-		return true, false, false, fmt.Errorf("cannot decode installed task XML: %w", err)
+		return taskMatch{}, fmt.Errorf("cannot decode installed task XML: %w", err)
 	}
-	if a.Principals.Principal.RunLevel == "" {
-		a.Principals.Principal.RunLevel = "LeastPrivilege"
-	}
-	if w.Principals.Principal.RunLevel == "" {
-		w.Principals.Principal.RunLevel = "LeastPrivilege"
-	}
-	if reflect.DeepEqual(a, w) {
-		return true, true, true, nil
+	return compareTasks(a, w)
+}
+
+func compareTasks(a, w taskXML) (taskMatch, error) {
+	a.normalize()
+	w.normalize()
+	// A changed trigger requires re-registration, but must not prevent
+	// stopping or removing an otherwise identical command.
+	if a.Principals == w.Principals && reflect.DeepEqual(a.Actions, w.Actions) {
+		return taskMatch{owned: true, command: true, logon: reflect.DeepEqual(a.Triggers, w.Triggers)}, nil
 	}
 	samePrincipal := a.Principals.Principal == w.Principals.Principal
 	sameCmd := len(a.Actions.Exec) == 1 && len(w.Actions.Exec) == 1 && strings.EqualFold(filepath.Clean(a.Actions.Exec[0].Command), filepath.Clean(w.Actions.Exec[0].Command))
 	if samePrincipal && sameCmd {
-		return true, false, true, nil
+		return taskMatch{owned: true}, nil
 	}
-	return true, false, false, fmt.Errorf("scheduled task identity differs: expected principal=%+v actions=%+v; observed principal=%+v actions=%+v", w.Principals, w.Actions, a.Principals, a.Actions)
+	return taskMatch{}, fmt.Errorf("scheduled task identity differs: expected principal=%+v actions=%+v; observed principal=%+v actions=%+v", w.Principals, w.Actions, a.Principals, a.Actions)
 }
 
 func taskExists(ctx context.Context, m Manifest) (bool, error) {
-	exists, exact, _, err := taskOwnedByUs(ctx, m)
-	if err != nil {
-		return false, err
-	}
-	return exists && exact, nil
+	match, err := taskOwnedByUs(ctx, m)
+	return match.command, err
 }
 
 func register(ctx context.Context, m Manifest) error {
-	exists, exact, owned, e := taskOwnedByUs(ctx, m)
-	if e != nil {
+	match, e := taskOwnedByUs(ctx, m)
+	if e != nil || (match.command && match.logon) {
 		return e
 	}
-	if exists && exact {
-		return nil
-	}
-	if exists && owned {
+	if match.owned {
 		_, e = scheduler(ctx, "/Create", "/TN", taskName(), "/XML", filepath.Join(m.Root, definitionName), "/F")
 		return e
 	}
@@ -233,11 +251,11 @@ func stop(ctx context.Context, m Manifest) error {
 	return errors.New("background engine has not stopped")
 }
 func status(ctx context.Context, m Manifest) (State, error) {
-	ok, e := taskExists(ctx, m)
+	match, e := taskOwnedByUs(ctx, m)
 	if e != nil {
 		return State{}, e
 	}
-	return State{Installed: true, Active: ok && coreAlive(ctx, m.Data), Autostart: m.Autostart}, nil
+	return State{Installed: true, Active: match.command && coreAlive(ctx, m.Data), Autostart: match.command && match.logon && m.Autostart}, nil
 }
 func unregister(ctx context.Context, m Manifest) error {
 	ok, e := taskExists(ctx, m)

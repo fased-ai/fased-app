@@ -181,7 +181,7 @@ func TestToken2022ManualSendBatchOpsAndPanicEvacuateToVault(t *testing.T) {
 		t.Fatalf("batchCloseTokenAccount execute failed: %v", err)
 	}
 
-	// 4. PanicEvacuate succeeds even when GlobalFreeze is active ONLY for owned RoleVault destinations!
+	// A global freeze applies even to an owned vault destination.
 	if _, err := svc.SetGlobalFreeze(t.Context(), true, "test panic freeze", "owner"); err != nil {
 		t.Fatal(err)
 	}
@@ -194,18 +194,15 @@ func TestToken2022ManualSendBatchOpsAndPanicEvacuateToVault(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected PanicEvacuate to non-Vault wallet under global freeze to be denied")
 	}
-	panicRev, err := svc.PrepareReview(t.Context(), PrepareReviewRequest{
+	_, err = svc.PrepareReview(t.Context(), PrepareReviewRequest{
 		WalletID:      trader.ID,
 		Operation:     "solana.nativeTransfer",
 		Destination:   vault.PublicKey, // Owned RoleVault!
-		AmountRaw:     10_000_000_000,  // Exceeds normal hot cap, allowed for panic-to-vault!
+		AmountRaw:     10_000_000_000,
 		PanicEvacuate: true,
 	})
-	if err != nil || !panicRev.PanicEvacuate {
-		t.Fatalf("expected PanicEvacuate to owned Vault under global freeze to succeed: rev=%+v err=%v", panicRev, err)
-	}
-	if _, err := svc.ExecuteNativeReview(t.Context(), trader.ID, panicRev.ID, "owner-panic"); err != nil {
-		t.Fatalf("expected PanicEvacuate execution to owned Vault to succeed: %v", err)
+	if err == nil {
+		t.Fatal("retired evacuation bypassed global freeze")
 	}
 }
 
@@ -373,6 +370,13 @@ func TestCustodyRPCBudgetCachesBatchReconcileFeeAnd429(t *testing.T) {
 			TxSignature: "5BatchSig" + string(rune('1'+i)) + strings.Repeat("A", 78),
 			CreatedAt:   nowSec.Load() - 5,
 			UpdatedAt:   nowSec.Load() - 5,
+		}
+		// Model pre-upgrade reviews without a separate USD reservation field.
+		rev := WalletReview{ID: entry.ReviewID, WalletID: w.ID, Operation: entry.Operation, Status: ReviewStatusExecuted}
+		raw, _ := json.Marshal(rev)
+		if _, err := svc.db.ExecContext(ctx, `INSERT INTO reviews (id,wallet_id,status,payload_json,expires_at,created_at) VALUES (?,?,?,?,?,?)`,
+			rev.ID, w.ID, rev.Status, string(raw), entry.CreatedAt+60, entry.CreatedAt); err != nil {
+			t.Fatal(err)
 		}
 		b, _ := json.Marshal(entry)
 		if _, err := svc.db.ExecContext(ctx, `INSERT INTO ledger (id, wallet_id, review_id, state, payload_json, created_at, updated_at, cluster) VALUES (?, ?, ?, ?, ?, ?, ?, 'devnet')`,

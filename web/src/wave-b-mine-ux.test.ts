@@ -116,7 +116,12 @@ describe("Wave B: #mine wallet UX and multi-wallet safety contracts", () => {
     expect(mineSrc).not.toContain("Enable Mainnet mining");
     expect(mineSrc).toContain('approvalMode: "bounded_auto"');
     expect(mineSrc).toContain("autoConfirmManual: true");
-    expect(mineSrc).toContain("autoClaim: true");
+    // Editing limits or auto-stake must preserve the wallet's explicit opt-out.
+    expect(mineSrc).not.toContain("autoClaim: true");
+    expect(mineSrc).toContain(
+      "autoClaim: activeWallet?.policy.mining?.autoClaim ?? true",
+    );
+    expect(mineSrc).toContain("autoClaim: mp?.autoClaim ?? true");
     expect(mineSrc).toContain('fetchMiningStopPreflight(core, cluster, "")');
     expect(stakeSrc).toContain("Auto-stake claimed WENSAT");
   });
@@ -332,6 +337,13 @@ it("keeps an explicit mining wallet per network and avoids a draining default", 
   expect(preferredMiningWallet(wallets, "devnet", "third")).toBe("third");
   expect(preferredMiningWallet(wallets, "devnet", "old")).toBe("old");
   expect(preferredMiningWallet(wallets, "devnet", "removed")).toBe("second");
+  // A stale saved preference may fall back on startup, an open draft may not.
+  expect(preferredMiningWallet(wallets, "devnet", "second", "removed")).toBe(
+    "",
+  );
+  expect(preferredMiningWallet(wallets, "devnet", "second", "third")).toBe(
+    "third",
+  );
   expect(preferredMiningWallet([old], "devnet", "")).toBe("old");
   expect(
     preferredMiningWallet(

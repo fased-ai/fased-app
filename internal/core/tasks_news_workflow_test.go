@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/tasks"
 	"github.com/fased-ai/fased-app/internal/trade"
 	"github.com/fased-ai/fased-app/internal/worldintel"
@@ -109,7 +110,7 @@ func TestPR6A3NewsWorkflowPipelineAndStoryRiskCap(t *testing.T) {
 	}
 
 	// Run 1: $300 <= $400 per-story cap -> must execute cleanly.
-	out1, err := s.executeTaskWorkflowGraph(ctx, t1, tasks.RunInput{TriggerSource: "manual", RunID: "run_1"})
+	out1, err := s.workflows().RunGraph(ctx, t1, tasks.RunInput{TriggerSource: "manual", RunID: "run_1"})
 	if err != nil {
 		t.Fatalf("Run 1 failed: %v", err)
 	}
@@ -118,7 +119,7 @@ func TestPR6A3NewsWorkflowPipelineAndStoryRiskCap(t *testing.T) {
 	}
 
 	// Run 2 on same story ($300 + $300 = $600 > $400) -> deterministic skipped rejection with story_risk_cap.
-	out2, err := s.executeTaskWorkflowGraph(ctx, t1, tasks.RunInput{TriggerSource: "manual", RunID: "run_2"})
+	out2, err := s.workflows().RunGraph(ctx, t1, tasks.RunInput{TriggerSource: "manual", RunID: "run_2"})
 	if err != nil {
 		t.Fatalf("Run 2 should return clean skipped rejection, got error: %v", err)
 	}
@@ -155,7 +156,7 @@ func TestPR6A3NewsWorkflowPipelineAndStoryRiskCap(t *testing.T) {
 			},
 		},
 	}
-	outFlat, err := s.executeTaskWorkflowGraph(ctx, flattenTask, tasks.RunInput{TriggerSource: "manual", RunID: "run_flat"})
+	outFlat, err := s.workflows().RunGraph(ctx, flattenTask, tasks.RunInput{TriggerSource: "manual", RunID: "run_flat"})
 	if err != nil {
 		t.Fatalf("flatten risk_action failed: %v", err)
 	}
@@ -170,7 +171,7 @@ func TestPR6A3DeterministicRejectionTraceAndMCPTool(t *testing.T) {
 	s.providerFixture = true
 	ctx := t.Context()
 
-	if !mcpReadTools["tasks_rejection_trace"] {
+	if !agents.MCPReadTools["tasks_rejection_trace"] {
 		t.Fatalf("tasks_rejection_trace must be allowlisted in mcpReadTools")
 	}
 
@@ -205,7 +206,7 @@ func TestPR6A3DeterministicRejectionTraceAndMCPTool(t *testing.T) {
 		t.Fatalf("CreateTask: %v", err)
 	}
 	// Run via ExecuteEvent or manual executeTaskWorkflowGraph + persist run.
-	runOut, err := s.executeTaskWorkflowGraph(ctx, created, tasks.RunInput{
+	runOut, err := s.workflows().RunGraph(ctx, created, tasks.RunInput{
 		TriggerSource:    "event",
 		RunID:            "run_priced_1",
 		EventPayloadJSON: `{"yesProb":0.94,"oddsDelta24h":0.18}`,
@@ -284,7 +285,7 @@ func TestPR6A3RiskActionPauseBots(t *testing.T) {
 			},
 		},
 	}
-	out, err := s.executeTaskWorkflowGraph(ctx, breaker, tasks.RunInput{TriggerSource: "event", RunID: "run_pause_1"})
+	out, err := s.workflows().RunGraph(ctx, breaker, tasks.RunInput{TriggerSource: "event", RunID: "run_pause_1"})
 	if err != nil {
 		t.Fatalf("pause_bots failed: %v", err)
 	}

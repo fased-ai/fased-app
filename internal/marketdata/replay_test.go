@@ -1,0 +1,637 @@
+package marketdata
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestReplayMissingDepth(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	svc, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	h, err := svc.GetOrderbookHeatmap(t.Context(), VenueHyperliquid, "BTC", now.Unix()-86400, now.Unix()-86300, 40)
+	if err != nil || len(h.Slices) != 0 || h.Source != "missing-depth" {
+		t.Fatalf("unrecorded window returned %d slices from %q: %v", len(h.Slices), h.Source, err)
+	}
+}
+func TestReplayUnknownSide(t *testing.T) {
+	bars, e := ComputeFootprintAndProfile([]Candle{{Time: 60, Open: 10, High: 10, Low: 10, Close: 10, Volume: 5}}, []TradeTick{{Time: 61000, Price: 10, Size: 5, Side: "unknown"}}, 1)
+	if e != nil || len(bars) != 1 || bars[0].Delta != 0 || bars[0].Volume != 5 {
+		t.Fatalf("unknown direction changed delta: %+v %v", bars, e)
+	}
+}
+func TestReplayTickIdentity(t *testing.T) {
+	a := TradeTick{Time: 60000, Price: 10, Size: 2, Side: "buy", ID: "a"}
+	b := a
+	b.ID = "b"
+	got := mergeUniqueTrades([]TradeTick{b, a, a}, nil)
+	if len(got) != 2 || got[0].ID != "a" {
+		t.Fatalf("unstable or duplicate ticks: %+v", got)
+	}
+}
+func TestReplayRecordedIdentity(t *testing.T) {
+	svc, e := NewService(Config{DataDir: t.TempDir(), FixtureMode: true})
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer svc.Close()
+	row := RecordedTrade{Venue: VenueHyperliquid, Symbol: "BTC", Base: "BTC", TimeMs: 1800000000000, TradeID: "a", Price: 10, Size: 2, Side: "buy"}
+	if e = svc.store.InsertRecordedTrades(t.Context(), []RecordedTrade{row}); e != nil {
+		t.Fatal(e)
+	}
+	other := row
+	other.TradeID = "b"
+	row.Size = 5
+	if e = svc.store.InsertRecordedTrades(t.Context(), []RecordedTrade{row, other}); e == nil {
+		t.Error("accepted contradictory tape")
+	}
+	rows, e := svc.store.QueryRecordedTrades(t.Context(), row.Venue, row.Symbol, "", 0, 0, 20)
+	if e != nil || len(rows) != 2 || rows[0].Size != 2 || rows[1].TradeID != "b" {
+		t.Fatalf("replaced evidence: %+v %v", rows, e)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := svc.store.QueryRecordedTrades(ctx, row.Venue, row.Symbol, "", 0, 0, 20); err == nil {
+		t.Fatal("read failure misreported as missing history")
+	}
+}
+
+func TestReplayDepthContinuity(t *testing.T) {
+	a := &lighterWSAdapter{now: time.Now, idToSym: map[int]string{92: "ETH"}}
+	var prices []float64
+	send := func(kind string, offset, prior, nonce int) {
+		a.handleFrame([]byte(fmt.Sprintf(`{"type":"%s/order_book","channel":"order_book:92","order_book":{"nonce":%d,"begin_nonce":%d,"offset":%d,"bids":[{"price":"10","size":"1"}],"asks":[{"price":"11","size":"2"}]}}`, kind, nonce, prior, offset)), nil, func(_ string, b OrderBookSnapshot) {
+			if len(b.Bids) > 0 {
+				prices = append(prices, b.Bids[0].Price)
+			}
+		}, nil)
+	}
+	send("subscribed", 10, 0, 10)
+	send("update", 11, 10, 11)
+	send("update", 11, 10, 11)
+	send("update", 18, 17, 18)
+	send("update", 19, 18, 19)
+	if len(prices) != 2 {
+		t.Errorf("expected only snapshot and one connected update, got %d", len(prices))
+	}
+	send("subscribed", 21, 0, 21)
+	if len(prices) != 3 {
+		t.Error("depth did not resynchronize")
+	}
+}
+func TestReplayRecorderGapSurvivesRestart(t *testing.T) {
+	dir := t.TempDir()
+	open := func() *Service {
+		svc, e := NewService(Config{DataDir: dir, FixtureMode: true})
+		if e != nil {
+			t.Fatal(e)
+		}
+		return svc
+	}
+	s := open()
+	cfg := RecorderConfig{Enabled: true, RecordTrades: true, Symbols: []RecorderTarget{{Venue: VenueHyperliquid, Symbol: "BTC"}}}
+	if _, e := s.UpdateRecorderConfig(t.Context(), cfg); e != nil {
+		t.Fatal(e)
+	}
+	s.Publish(Event{Venue: VenueHyperliquid, Symbol: "BTC", Type: "trade", Gap: true, Payload: TradeTick{ID: "42", Price: 10, Size: 1, Time: time.Now().UnixMilli()}})
+	s.StopRecorder()
+	if e := s.Close(); e != nil {
+		t.Fatal(e)
+	}
+	s = open()
+	defer s.Close()
+	st, e := s.RecorderStatus(t.Context())
+	data, _ := json.Marshal(st)
+	var status struct{ Gaps []struct{ Reason string } }
+	if e != nil || st.TotalTrades != 1 || json.Unmarshal(data, &status) != nil || len(status.Gaps) == 0 {
+		t.Errorf("shutdown lost accepted observation or durable gap, trades=%d, gaps=%d: %v", st.TotalTrades, len(status.Gaps), e)
+	}
+}
+
+func TestReplayHistoricalPoints(t *testing.T) {
+	const start int64 = 1800000000
+	s, e := NewService(Config{DataDir: t.TempDir(), FixtureMode: true, Now: func() time.Time { return time.Unix(start+86400, 0) }})
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	q := MarketPointsQuery{Venue: VenueHyperliquid, Symbol: "BTC", Interval: "1m", From: start, To: start + 90}
+	q.Dataset = "options_gex"
+	if got, err := s.QueryMarketPoints(ctx, q); err == nil || !strings.Contains(err.Error(), "unsupported dataset") || got.Count != 0 {
+		t.Fatalf("replay accepted retired dataset: count=%d err=%v", got.Count, err)
+	}
+	for _, d := range []string{"candles", "trades", "funding", "oi", "liquidations", "composite", "orderbook"} {
+		q.Dataset = d
+		got, err := s.QueryMarketPoints(ctx, q)
+		if err != nil || got.Count != 0 || (got.Source != "missing-coverage" && got.Source != "missing-depth") {
+			t.Errorf("%s leaked %d from %s: %v", d, got.Count, got.Source, err)
+		}
+	}
+	q.Dataset = "candles"
+	rows := []Candle{{Time: start, Open: 10, High: 10, Low: 10, Close: 10, Volume: 2}, {Time: start + 60, Open: 12, High: 12, Low: 12, Close: 12, Volume: 3}}
+	if err := s.store.UpsertCandles(ctx, q.Venue, q.Symbol, q.Interval, rows); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.QueryMarketPoints(ctx, q)
+	if err != nil || got.Count != 1 || got.Points[0].Price != 10 {
+		t.Errorf("closed history missing: %+v %v", got, err)
+	}
+	ch, cancel := s.Subscribe(Filter{Type: "candle"})
+	defer cancel()
+	_, err = s.GetCandlesWithOptions(ctx, CandleQuery{Venue: q.Venue, Symbol: q.Symbol, Interval: q.Interval, ToSec: q.To, Limit: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ch:
+		t.Error("historical request published a live candle")
+	default:
+	}
+}
+
+func TestReplayEstimatedVolumeOnly(t *testing.T) {
+	bars, err := ComputeFootprintAndProfile([]Candle{{Time: 60, Open: 10, Low: 10, High: 13, Close: 13, Volume: 30, BuyVolume: 30}}, nil, 1)
+	if err != nil || len(bars) != 1 || bars[0].Delta != 0 || bars[0].Volume <= 0 || len(bars[0].StackedImbalances) != 0 {
+		t.Fatalf("estimated directional flow: %+v %v", bars, err)
+	}
+}
+
+func BenchmarkDecisionCandles(b *testing.B) {
+	for _, dup := range []bool{false, true} {
+		rows := make([]Candle, 0, 2200)
+		for i := 1; i <= 2000; i++ {
+			bar := Candle{Time: int64(i * 60), Open: 10, High: 10, Low: 10, Close: 10}
+			rows = append(rows, bar)
+			if dup && i%10 == 0 {
+				rows = append(rows, bar)
+			}
+		}
+		b.Run(fmt.Sprintf("duplicates=%t", dup), func(b *testing.B) {
+			for b.Loop() {
+				out, e := DecisionCandles(rows, "1m", 0, 2001*60, 2000, true)
+				if e != nil || len(out) != 2000 {
+					b.Fatal(e)
+				}
+			}
+		})
+	}
+}
+
+func TestReplayImportClockAndIsolation(t *testing.T) {
+	const start int64 = 1800000000
+	dir := t.TempDir()
+	open := func() *Service {
+		s, e := NewService(Config{DataDir: dir, FixtureMode: true, Now: func() time.Time { return time.Unix(start+300, 0) }})
+		if e != nil {
+			t.Fatal(e)
+		}
+		return s
+	}
+	s := open()
+	ch, cancel := s.Subscribe(Filter{Type: "candle"})
+	row := Candle{Time: start, AvailableAt: start + 90, Open: 12, High: 12, Low: 12, Close: 12, Volume: 10}
+	req := IngestCandlesRequest{Symbol: "ABC", Interval: "1m", Candles: []Candle{row}}
+	ctx := t.Context()
+	if _, err := s.IngestCustomCandles(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ch:
+		t.Error("history import published to live stream")
+	default:
+	}
+	cancel()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = open()
+	defer s.Close()
+	rows, err := s.store.QueryCandles(ctx, VenueCustom, "ABC", "1m", 0, 0, 5)
+	if err != nil || len(rows) != 1 || rows[0].AvailableAt != row.AvailableAt {
+		t.Errorf("availability lost on restart: %+v %v", rows, err)
+	}
+	points, err := s.QueryMarketPoints(ctx, MarketPointsQuery{Dataset: "candles", Venue: VenueCustom, Symbol: "ABC", Interval: "1m", From: start, To: start + 60})
+	if err != nil || points.Count != 0 {
+		t.Errorf("late close visible: %+v %v", points, err)
+	}
+	if got, e := s.IngestCustomCandles(ctx, req); e != nil || got.InsertedCount != 0 || got.SkippedCount != 1 {
+		t.Fatalf("repeated chunk: %+v %v", got, e)
+	}
+}
+
+func TestReplayRecoverySpace(t *testing.T) {
+	s, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.cfg.CanWriteHistory = func(uint64) bool { return false }
+	if _, err = s.IngestCustomCandles(t.Context(), IngestCandlesRequest{Symbol: "ABC", Interval: "1m", Candles: []Candle{{Time: 1800000000, Open: 12, High: 12, Low: 12, Close: 12}}}); err == nil {
+		t.Fatal("wrote through recovery reserve")
+	}
+	if _, err = s.BackfillCandles(t.Context(), BackfillRequest{Targets: []BackfillTarget{{Venue: VenueHyperliquid, Symbol: "BTC"}}}); err == nil {
+		t.Fatal("warmed through recovery reserve")
+	}
+}
+
+func TestReplayPublicationTimeAcrossPartitions(t *testing.T) {
+	const ts int64 = 1800000000
+	dir := t.TempDir()
+	store, e := NewStore(dir, time.Now)
+	if e != nil {
+		t.Fatal(e)
+	}
+	ctx := t.Context()
+	rows := []Candle{{Time: ts, Open: 1, High: 1, Low: 1, Close: 1}}
+	if e = store.UpsertCandles(ctx, VenueCustom, "ABC", "1m", rows); e != nil {
+		t.Fatal(e)
+	}
+	h, e := store.borrowPartitionDB(partitionKeyForTime(ts), false)
+	if e != nil || h == nil {
+		t.Fatal(e)
+	}
+	_, e = h.db.Exec("ALTER TABLE candles DROP COLUMN available_at")
+	store.releasePartitionDB(h)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = store.Close(); e != nil {
+		t.Fatal(e)
+	}
+	store, e = NewStore(dir, time.Now)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer store.Close()
+	got, e := store.QueryCandles(ctx, VenueCustom, "ABC", "1m", 0, 0, 10)
+	if e != nil || len(got) != 1 || got[0] != rows[0] {
+		t.Fatalf("existing partition: %v %v", got, e)
+	}
+	newer := rows[0]
+	newer.Time += 60
+	newer.AvailableAt = ts + 135
+	if merged := resampleCandles(append(rows, newer), 120); len(merged) != 1 || merged[0].AvailableAt != newer.AvailableAt {
+		t.Errorf("lost late publication during resampling: %+v", merged)
+	}
+}
+
+func TestReplayResumeVerifiedChunks(t *testing.T) {
+	dir := t.TempDir()
+	open := func() *Service {
+		s, e := NewService(Config{DataDir: dir, FixtureMode: true})
+		if e != nil {
+			t.Fatal(e)
+		}
+		return s
+	}
+	s := open()
+	ctx := t.Context()
+	var req IngestCandlesRequest
+	if e := json.Unmarshal([]byte(`{"verify":true,"symbol":"ABC","venue":"custom","interval":"1m","candles":[{"time":1800000000,"open":10,"high":10,"low":10,"close":10,"volume":6}]}`), &req); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := s.IngestCustomCandles(ctx, req); e != nil {
+		t.Fatal(e)
+	}
+	if e := s.Close(); e != nil {
+		t.Fatal(e)
+	}
+	s = open()
+	defer s.Close()
+	row := req.Candles[0]
+	row.Time += 60
+	req.Candles = append(req.Candles, row)
+	req.Candles[0].Volume++
+	if _, e := s.IngestCustomCandles(ctx, req); e == nil {
+		t.Error("verified a different chunk with identical timestamps")
+	}
+	req.Candles[0].Volume--
+	got, e := s.IngestCustomCandles(ctx, req)
+	if e != nil || got.InsertedCount != 1 || got.SkippedCount != 1 {
+		t.Errorf("restart lost resume boundary: %+v %v", got, e)
+	}
+	req.Candles = append(req.Candles, row)
+	req.Candles[2].Volume++
+	if _, e := s.IngestCustomCandles(ctx, req); e == nil {
+		t.Error("accepted conflicting duplicates")
+	}
+}
+
+func TestReplayDepthWatermarks(t *testing.T) {
+	a := &lighterWSAdapter{now: time.Now, idToSym: map[int]string{92: "ETH"}}
+	var snapshots []OrderBookSnapshot
+	send := func(kind, sequence string) {
+		a.handleFrame([]byte(fmt.Sprintf(`{"type":"%s/order_book","channel":"order_book:92","order_book":{%s"bids":[{"price":"10","size":"1"}],"asks":[{"price":"11","size":"2"}]}}`, kind, sequence)), nil, func(_ string, b OrderBookSnapshot) { snapshots = append(snapshots, b) }, nil)
+	}
+	send("subscribed", `"offset":1,`)
+	send("update", `"offset":77,`)
+	if len(snapshots) != 2 {
+		t.Fatal("offset-only updates are sampled")
+	}
+	data, _ := json.Marshal(snapshots[1])
+	var meta struct {
+		Sequence int64
+		Quality  string
+	}
+	_ = json.Unmarshal(data, &meta)
+	if meta.Sequence != 77 || meta.Quality != "sampled" {
+		t.Errorf("missing sampled provenance: %s", data)
+	}
+	send("update", "")
+	if len(snapshots) != 3 || snapshots[2].Source != "sequence-gap" {
+		t.Error("lost sequence accepted")
+	}
+}
+
+func TestReplayProviderPrecision(t *testing.T) {
+	for _, tc := range []struct {
+		fields    string
+		tick, lot float64
+	}{
+		{`,"price_decimals":0,"size_decimals":0`, 1, 1},
+		{`,"supported_price_decimals":2,"supported_size_decimals":4`, .01, .0001},
+		{`,"price_decimals":-1,"size_decimals":30`, 0, 0},
+		{"", 0, 0},
+	} {
+		items, _, e := ParseLighterOrderBookDetailsForVenue([]byte(`{"code":200,"order_book_details":[{"symbol":"BTC","status":"active","market_id":1`+tc.fields+`}]}`), VenueLighterTestnet, 1800000000)
+		if e != nil || len(items) != 1 || items[0].Venue != VenueLighterTestnet || items[0].TickSize != tc.tick || items[0].LotSize != tc.lot {
+			t.Errorf("precision %q: %+v %v", tc.fields, items, e)
+		}
+	}
+}
+
+func TestReplayMinuteLayoutEquivalence(t *testing.T) {
+	bars := []Candle{{Time: 1800000000, Open: 10, High: 11, Low: 9, Close: 10, Volume: 2}, {Time: 1800000001, Open: 10, High: 13, Low: 10, Close: 12, Volume: 5, AvailableAt: 1800000062}, {Time: 1800000120, Open: 13, High: 13, Low: 13, Close: 13, Volume: 1}}
+	ring := newRingBuf[Candle](len(bars))
+	for _, b := range bars {
+		ring.push(b)
+	}
+	a, b := resampleCandles(bars, 60), aggregateCandlesFromRing(ring, 60)
+	if len(a) != 2 || len(b) != 2 || a[0] != b[0] || a[1] != b[1] || a[0].AvailableAt != 1800000062 {
+		t.Fatalf("minute layouts diverged across gap: %+v %+v", a, b)
+	}
+}
+
+func BenchmarkMinuteLayouts(b *testing.B) {
+	for _, cfg := range []struct {
+		name         string
+		count        int
+		stride, step int64
+	}{{"second-to-minute", 86400, 1, 60}, {"minute-to-15m", 1440, 60, 900}} {
+		bars := make([]Candle, cfg.count)
+		ring := newRingBuf[Candle](len(bars))
+		for i := range bars {
+			bars[i] = Candle{Time: 1800000000 + int64(i)*cfg.stride, Open: 10, High: 11, Low: 8, Close: 9, Volume: 2, Trades: 1}
+			ring.push(bars[i])
+		}
+		for _, layout := range []string{"slice", "ring"} {
+			b.Run(cfg.name+"/"+layout, func(b *testing.B) {
+				for b.Loop() {
+					var out []Candle
+					if layout == "slice" {
+						out = resampleCandles(bars, cfg.step)
+					} else {
+						out = aggregateCandlesFromRing(ring, cfg.step)
+					}
+					if int64(len(out)) != int64(cfg.count)*cfg.stride/cfg.step || out[0].Trades != cfg.step/cfg.stride {
+						b.Fatal("incorrect rollup")
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestReplayDepthNoCacheFallbackOnGap(t *testing.T) {
+	s, err := NewService(Config{DataDir: t.TempDir(), HTTPTransport: stubRoundTripper(func(*http.Request) (*http.Response, error) { return nil, fmt.Errorf("offline") })})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	const venue = VenueLighter
+	first := OrderBookSnapshot{Venue: venue, Symbol: "BTC", Source: venue, Time: time.Now().UnixMilli()}
+	s.bookCache.set("book:lighter:BTC:25", first, time.Minute)
+	if _, e := s.GetOrderBook(t.Context(), venue, "BTC", 25); e != nil {
+		t.Fatal("fixture cache miss", e)
+	}
+	s.cache.SetOrderBook(venue, "BTC", OrderBookSnapshot{Source: "sequence-gap", Venue: venue, Symbol: "BTC", Time: first.Time})
+	if _, e := s.GetOrderBook(t.Context(), venue, "BTC", 25); e == nil {
+		t.Fatal("pre-gap book returned from REST cache")
+	}
+	epoch := uint64(0)
+	if s.cache.setBook(venue, "BTC", first, &epoch) {
+		t.Fatal("in-flight response revived invalid depth")
+	}
+	first.Time++
+	s.cache.SetOrderBook(venue, "BTC", first)
+	if got, e := s.GetOrderBook(t.Context(), venue, "BTC", 25); e != nil || got.Time != first.Time {
+		t.Fatalf("fresh snapshot unavailable after gap: %v", e)
+	}
+}
+
+func TestReplayProviderUnknownAggressor(t *testing.T) {
+	a := &hyperliquidWSAdapter{now: time.Now}
+	var sides []string
+	a.handleFrame([]byte(`{"channel":"trades","data":[{"coin":"BTC","px":"100","sz":"1","side":"?"},{"coin":"BTC","px":"100","sz":"1","side":"A"}]}`), func(_ string, tr TradeTick) { sides = append(sides, tr.Side) }, nil, nil)
+	if len(sides) != 2 || sides[0] != "unknown" || sides[1] != "sell" {
+		t.Errorf("Hyperliquid: %v", sides)
+	}
+	rows, e := ParseLighterTrades([]byte(`{"trades":[{"price":"10","size":"1","timestamp":1800000000},{"price":"10","size":"2","timestamp":1800000001,"is_maker_ask":false}]}`))
+	if e != nil || len(rows) != 2 || rows[0].Side != "unknown" || rows[1].Side != "sell" {
+		t.Errorf("Lighter: %+v %v", rows, e)
+	}
+}
+
+func TestReplayDepthSampleIdentity(t *testing.T) {
+	const sec = int64(1800000000)
+	dir := t.TempDir()
+	open := func() *Service {
+		s, err := NewService(Config{DataDir: dir, FixtureMode: true, Now: func() time.Time { return time.Unix(sec+5, 0) }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	ctx := t.Context()
+	s := open()
+	a := buildOrderBookSnapshot(VenueLighter, "BTC", sec*1000+15, []OrderBookLevel{{Price: 99, Size: 1}}, []OrderBookLevel{{Price: 101, Size: 1}}, VenueLighter)
+	a.Quality, a.Sequence = "sequence-verified", 42
+	b := a
+	b.Time, b.Sequence = a.Time+100, 43
+	if err := s.store.InsertRecordedBookSnapshots(ctx, []OrderBookSnapshot{b, a, b}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = open()
+	defer s.Close()
+	h, err := s.GetOrderbookHeatmap(ctx, a.Venue, a.Symbol, sec-5, sec, 8)
+	if err != nil || h.Source != "missing-depth" || len(h.Slices) != 0 {
+		t.Errorf("subsecond future depth visible: %+v, %v", h, err)
+	}
+	points, err := s.QueryMarketPoints(ctx, MarketPointsQuery{Venue: a.Venue, Symbol: a.Symbol, Dataset: "orderbook", From: sec, To: sec + 1, Limit: 8})
+	if err != nil || len(points.Points) != 2 || points.Points[0].Meta["timeMs"] != a.Time || points.Points[1].Meta["sequence"] != b.Sequence || points.Points[0].Meta["quality"] != a.Quality {
+		t.Errorf("research lost observation identity: %v, %v", points.Points, err)
+	}
+	got, err := s.store.QueryRecordedBookSnapshots(ctx, a.Venue, a.Symbol, sec, sec+1, 8)
+	if err != nil || len(got) != 2 || got[0].Time != a.Time || got[1].Time != b.Time || got[0].Source != a.Source || got[0].Quality != a.Quality || got[1].Sequence != 43 {
+		t.Errorf("lost depth observations: %+v, %v", got, err)
+	}
+}
+
+func TestReplayOnlyObservedPricesReachPaper(t *testing.T) {
+	const now = int64(1800000030)
+	bar := Candle{Time: now - 30, AvailableAt: now, Close: 110}
+	e := Event{Type: "candle", Style: StyleStandard, Interval: "1m", Timestamp: now * 1000, Payload: bar}
+	if px, ts := e.ObservedTick(); px != 110 || ts != now {
+		t.Errorf("expected observation time, got %v at %v", px, ts)
+	}
+	e.Style = "renko"
+	if px, _ := e.ObservedTick(); px != 0 {
+		t.Error("derived brick price reached Paper")
+	}
+	e.Style = StyleStandard
+	bar.AvailableAt = now + 1
+	e.Payload = &bar
+	if px, _ := e.ObservedTick(); px != 0 {
+		t.Error("unpublished price reached Paper")
+	}
+}
+
+func TestReplayLegacyDepthAndLateArrival(t *testing.T) {
+	const sec = int64(1800000000)
+	ctx := t.Context()
+	allow := false
+	svc, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true, CanWriteHistory: func(n uint64) bool {
+		return allow || n <= 1<<20
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	st := svc.store
+	day := recorderDayKeyForUnixSec(sec)
+	h, err := st.borrowRecorderPartitionDB(day, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.releasePartitionDB(h)
+	_, err = h.db.ExecContext(ctx, `DROP TABLE rec_book_snapshots;
+	CREATE TABLE rec_book_snapshots (venue TEXT,symbol TEXT,ts_sec INTEGER,mid REAL,spread REAL,bids_blob BLOB,asks_blob BLOB,PRIMARY KEY(venue,symbol,ts_sec));
+	INSERT INTO rec_book_snapshots VALUES('lighter','BTC',1800000000,100,2,x'',x'');`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(to int64, n int) []OrderBookSnapshot {
+		t.Helper()
+		rows, err := st.QueryRecordedBookSnapshots(ctx, VenueLighter, "BTC", sec, to, 5)
+		if err != nil || len(rows) != n || n > 0 && (rows[0].Quality != "legacy-seconds" || rows[0].MidPrice != 100 || rows[0].AvailableAtMs != (sec+1)*1000) {
+			t.Fatalf("depth by %d: %v %v", to, rows, err)
+		}
+		return rows
+	}
+	check(sec, 0)
+	check(sec+1, 1)
+	a := buildOrderBookSnapshot(VenueLighter, "BTC", sec*1000+250, []OrderBookLevel{{Price: 99, Size: 1}}, []OrderBookLevel{{Price: 101, Size: 1}}, VenueLighter)
+	a.AvailableAtMs = (sec + 2) * 1000
+	if err := st.InsertRecordedBookSnapshot(ctx, a); err != errHistorySpace {
+		t.Fatalf("legacy rewrite without disk headroom: %v", err)
+	}
+	check(sec+3, 1)
+	allow = true
+	b := a
+	b.MidPrice = 105
+	if err := st.InsertRecordedBookSnapshots(ctx, []OrderBookSnapshot{a, b}); err == nil {
+		t.Fatal("conflicting observation replaced original")
+	}
+	var old bool
+	if err := h.db.QueryRowContext(ctx, hasSecondBooks).Scan(&old); err != nil || !old {
+		t.Fatalf("migration not rolled back: %v", err)
+	}
+	check(sec+3, 1)
+	if err := st.InsertRecordedBookSnapshot(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	check(sec+1, 1)
+	if got := check(sec+2, 2); got[1].Time != a.Time || got[1].AvailableAtMs != a.AvailableAtMs {
+		t.Fatal(got)
+	}
+}
+
+func TestRecorderStopFinishesCapturedDepth(t *testing.T) {
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	s, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true, CanWriteHistory: func(uint64) bool {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release
+		return true
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.startRecorderLoop(RecorderConfig{RecordOrderbook: true, SnapshotIntervalSec: 60, Symbols: []RecorderTarget{{Venue: VenueHyperliquid, Symbol: "BTC"}}})
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		close(release)
+		t.Fatal("snapshot not captured")
+	}
+	// Stop after the provider returned a book but before SQLite accepts it.
+	s.rec.mu.Lock()
+	s.rec.cancel()
+	s.rec.mu.Unlock()
+	close(release)
+	s.StopRecorder()
+	status, err := s.RecorderStatus(t.Context())
+	if err != nil || status.TotalSnapshots != 1 || len(status.Gaps) != 0 {
+		t.Fatalf("snapshots=%d gaps=%+v err=%v", status.TotalSnapshots, status.Gaps, err)
+	}
+}
+
+func TestReplayDuplicateObservationClock(t *testing.T) {
+	early := Candle{Time: 60, Open: 10, High: 11, Low: 9, Close: 10, AvailableAt: 120}
+	late := early
+	late.High, late.AvailableAt = 25, 150
+	for _, input := range [][]Candle{{late, early}, {early, late}} {
+		if _, err := normalizeCandleSlice(input); err == nil {
+			t.Error("conflicting import silently chose one revision")
+		}
+		merged, err := sanitizeCandles(input)
+		if err != nil || len(merged) != 1 || merged[0].High != 25 || merged[0].AvailableAt != 150 {
+			t.Errorf("merged wick lost publication clock: %+v %v", merged, err)
+		}
+		if visible, err := DecisionCandles(merged, "1m", 0, 120, 1, true); err != nil || len(visible) != 0 {
+			t.Errorf("late high leaked into earlier decision: %+v %v", visible, err)
+		}
+	}
+	if rows, err := normalizeCandleSlice([]Candle{early, early}); err != nil || len(rows) != 1 {
+		t.Fatalf("identical retry: %+v %v", rows, err)
+	}
+}
+
+func TestReplayMalformedDecisionBars(t *testing.T) {
+	for _, closed := range []bool{false, true} {
+		for _, bar := range []Candle{
+			{Time: 60, Open: 10, High: 11, Low: 12, Close: 10},
+			{Time: 60, Open: 10, High: 11, Low: 9, Close: 10, Volume: -1},
+			{Time: 60, Open: 10, High: 11, Low: 9, Close: 10, BuyVolume: -1},
+		} {
+			if _, err := DecisionCandles([]Candle{bar}, "1m", 0, 120, 1, closed); err == nil {
+				t.Errorf("invalid bar accepted closed=%t: %+v", closed, bar)
+			}
+		}
+	}
+}

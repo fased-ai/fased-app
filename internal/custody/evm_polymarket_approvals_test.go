@@ -136,7 +136,12 @@ func mockPolygonApprovalRPC(t *testing.T, balWei **big.Int, approvedSpenders map
 			mu.Unlock()
 			result = "0x" + hex.EncodeToString(txHash[:])
 		case "eth_getTransactionReceipt":
-			result = map[string]string{"status": "0x1"}
+			var hash string
+			_ = json.Unmarshal(req.Params[0], &hash)
+			if approvedSpenders["wrong_receipt"] {
+				hash = "0x" + strings.Repeat("e", 64)
+			}
+			result = map[string]string{"status": "0x1", "transactionHash": hash}
 		default:
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -382,5 +387,45 @@ func TestPolymarketRedeemEncodingAndEndToEnd(t *testing.T) {
 	ledger, err := svc.ListEVMLedger(ctx, trader.ID, 10)
 	if err != nil || len(ledger) != 2 || ledger[0].Kind != "polymarket_redeem" {
 		t.Fatalf("expected 2 polymarket_redeem ledger entries, got %+v err=%v", ledger, err)
+	}
+}
+
+func TestPolymarketReceiptIdentityRestart(t *testing.T) {
+	ctx := t.Context()
+	bal := big.NewInt(2000000000000000000)
+	rpc, sent := mockPolygonApprovalRPC(t, &bal, map[string]bool{"wrong_receipt": true})
+	cfg := Config{DataDir: t.TempDir(), FastKDF: true, AllowLoopbackRPC: true, AllowMainnetCustody: true}
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err = s.SetDefaultEVMRPC(ctx, rpc.URL, "", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	w, err := s.CreateNativeEVMWallet(ctx, EVMCreateWalletRequest{Name: "Test", Role: EVMRoleTrading})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := PolymarketRedeemRequest{Network: "polygon", ConditionID: "0x" + strings.Repeat("1", 64)}
+	result, err := s.RedeemPolymarketPosition(ctx, w.ID, req, "owner")
+	if len(*sent) != 1 {
+		t.Fatalf("expected initial dispatch, got %d %v", len(*sent), err)
+	}
+	if result.State == "confirmed" || result.State == "failed" {
+		t.Errorf("unrelated receipt treated as terminal: %s", result.State)
+	}
+	s.Close()
+	s, err = NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err = s.RedeemPolymarketPosition(ctx, w.ID, req, "owner"); err == nil || len(*sent) != 1 {
+		t.Errorf("unresolved redemption repeated: %d %v", len(*sent), err)
+	}
+	rows, err := s.ListEVMLedger(ctx, w.ID, 10)
+	if err != nil || len(rows) != 1 || rows[0].TxHash != result.TxHash || rows[0].State != "broadcast" {
+		t.Errorf("missing durable pending receipt: %+v %v", rows, err)
 	}
 }

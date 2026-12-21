@@ -88,8 +88,8 @@ func paceDurationForVenue(venue string) time.Duration {
 }
 
 type syncWorker struct {
-	svc            *Service
-	isVenueEnabled func(string) bool
+	svc           *Service
+	startupCancel context.CancelFunc
 
 	mu              sync.Mutex
 	started         bool
@@ -120,7 +120,7 @@ func newSyncWorker(svc *Service) *syncWorker {
 	}
 }
 
-func (w *syncWorker) start(ctx context.Context, isVenueEnabled func(string) bool) {
+func (w *syncWorker) start(ctx context.Context) {
 	if w == nil {
 		return
 	}
@@ -129,9 +129,6 @@ func (w *syncWorker) start(ctx context.Context, isVenueEnabled func(string) bool
 		w.mu.Unlock()
 		return
 	}
-	if isVenueEnabled != nil {
-		w.isVenueEnabled = isVenueEnabled
-	}
 	if w.started {
 		w.mu.Unlock()
 		return
@@ -139,9 +136,8 @@ func (w *syncWorker) start(ctx context.Context, isVenueEnabled func(string) bool
 	w.started = true
 	runCtx, cancel := context.WithCancel(ctx)
 	w.cancel = cancel
-	w.mu.Unlock()
-
 	w.wg.Add(1)
+	w.mu.Unlock()
 	go func() {
 		defer w.wg.Done()
 		w.loop(runCtx)
@@ -154,6 +150,9 @@ func (w *syncWorker) stop() {
 	}
 	w.mu.Lock()
 	w.closed = true
+	if w.startupCancel != nil {
+		w.startupCancel()
+	}
 	cancel := w.cancel
 	w.mu.Unlock()
 	if cancel != nil {
@@ -175,6 +174,7 @@ func (w *syncWorker) enqueue(jobs []SyncJob) int {
 	if w == nil || len(jobs) == 0 {
 		return 0
 	}
+	enabled := w.svc.providerPolicy()
 	w.mu.Lock()
 	if w.closed {
 		w.mu.Unlock()
@@ -187,7 +187,7 @@ func (w *syncWorker) enqueue(jobs []SyncJob) int {
 			break
 		}
 		v, vErr := NormalizeVenue(job.Venue)
-		if vErr != nil || v == VenueCustom || v == VenueFRED || v == VenueSEC {
+		if vErr != nil || !enabled(v) || v == VenueCustom || v == VenueFRED || v == VenueSEC {
 			continue
 		}
 		sym, sErr := NormalizeSymbol(job.Symbol)
@@ -211,7 +211,7 @@ func (w *syncWorker) enqueue(jobs []SyncJob) int {
 	w.mu.Unlock()
 
 	if needsStart {
-		w.start(context.Background(), nil)
+		w.start(context.Background())
 	}
 	if added > 0 {
 		select {
@@ -288,11 +288,10 @@ func (w *syncWorker) loop(ctx context.Context) {
 
 func (w *syncWorker) runJob(ctx context.Context, job SyncJob) {
 	w.mu.Lock()
-	enabledFn := w.isVenueEnabled
 	include1m := w.include1m
 	w.mu.Unlock()
 
-	if enabledFn != nil && !enabledFn(job.Venue) {
+	if !w.svc.sourceEnabled(job.Venue) {
 		return
 	}
 
@@ -525,14 +524,23 @@ func (s *Service) GetSyncStatus() SyncStatus {
 	return s.syncer.status()
 }
 
-// StartBackgroundSync binds the venue-enable checker and runs a gentle startup pass
+// StartBackgroundSync runs a gentle startup pass
 // over saved Watchlist + Recorder symbols to heal offline gaps after restarts/sleep.
-func (s *Service) StartBackgroundSync(ctx context.Context, isVenueEnabled func(string) bool) {
+func (s *Service) StartBackgroundSync(ctx context.Context) {
 	if s == nil || s.syncer == nil || s.fixtureMode {
 		return
 	}
-	s.syncer.start(ctx, isVenueEnabled)
+	w := s.syncer
+	w.start(ctx)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed || w.startupCancel != nil {
+		return
+	}
+	ctx, w.startupCancel = context.WithCancel(ctx)
+	w.wg.Add(1)
 	go func() {
+		defer w.wg.Done()
 		select {
 		case <-ctx.Done():
 			return
@@ -541,19 +549,11 @@ func (s *Service) StartBackgroundSync(ctx context.Context, isVenueEnabled func(s
 		var items []WatchlistItem
 		if wls, err := s.ListWatchlists(ctx); err == nil {
 			for _, wl := range wls {
-				for _, it := range wl.Items {
-					if isVenueEnabled != nil && !isVenueEnabled(it.Venue) {
-						continue
-					}
-					items = append(items, it)
-				}
+				items = append(items, wl.Items...)
 			}
 		}
 		if rCfg, err := s.store.GetRecorderConfig(ctx); err == nil && rCfg.Enabled {
 			for _, sym := range rCfg.Symbols {
-				if isVenueEnabled != nil && !isVenueEnabled(sym.Venue) {
-					continue
-				}
 				items = append(items, WatchlistItem{Venue: sym.Venue, Symbol: sym.Symbol})
 			}
 		}

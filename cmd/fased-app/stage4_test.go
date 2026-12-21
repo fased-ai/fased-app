@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/fased-ai/fased-app/internal/onchain"
 )
 
 func TestServeStage4FlagsValidation(t *testing.T) {
@@ -67,5 +69,37 @@ func TestServeStage4FlagsValidation(t *testing.T) {
 				t.Fatalf("args=%v: got err=%v, want substring %q", tc.args, err, tc.want)
 			}
 		})
+	}
+}
+
+func TestDistributionCustodyRequiresExplicitOptIn(t *testing.T) {
+	for cmd, option := range map[string]string{"serve": "allow-live-custody", "signer-daemon": "allow-mainnet-custody"} {
+		var out bytes.Buffer
+		_ = run([]string{cmd, "--help"}, nil, &out, &out)
+		_, tail, ok := strings.Cut(out.String(), "  -"+option+"\n")
+		line, _, _ := strings.Cut(tail, "\n")
+		if !ok || strings.Contains(line, "(default true)") {
+			t.Errorf("%s must default %s off: %s", cmd, option, line)
+		}
+	}
+}
+func TestDistributionReleaseRejectsDevelopmentFlags(t *testing.T) {
+	prev := onchain.FasedReleaseBuild
+	onchain.FasedReleaseBuild = "true"
+	t.Cleanup(func() { onchain.FasedReleaseBuild = prev })
+	t.Setenv("FASED_ALLOW_LOOPBACK_RPC", "")
+	for _, tc := range [][]string{{"serve", "--allow-loopback-rpc", "--execution-profile=invalid"}, {"serve", "--ai-fixture", "--execution-profile=invalid"}, {"signer-daemon", "--allow-loopback-rpc", "--fixture-rpc", "--data-dir", t.TempDir()}} {
+		var out bytes.Buffer
+		if err := run(tc, nil, &out, &out); err == nil || !strings.Contains(err.Error(), tc[1]+" is disabled in release builds") {
+			t.Errorf("%s %s: %v", tc[0], tc[1], err)
+		}
+	}
+	t.Setenv("FASED_ALLOW_LOOPBACK_RPC", "1")
+	var out bytes.Buffer
+	_ = run([]string{"serve", "--help"}, nil, &out, &out)
+	_, tail, ok := strings.Cut(out.String(), "  -allow-loopback-rpc\n")
+	line, _, _ := strings.Cut(tail, "\n")
+	if !ok || strings.Contains(line, "(default true)") {
+		t.Error("release inherited a development RPC setting")
 	}
 }

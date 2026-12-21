@@ -10,24 +10,9 @@ import (
 	"github.com/fased-ai/fased-app/internal/localinstall"
 	"github.com/fased-ai/fased-app/internal/privateaccess"
 	"io"
-	"os"
-	"os/exec"
-	"runtime"
-	"strconv"
-	"strings"
 	"time"
 )
 
-func checkLinger(ctx context.Context) error {
-	if runtime.GOOS != "linux" {
-		return errors.New("always-on VPS requires Linux")
-	}
-	b, e := exec.CommandContext(ctx, "loginctl", "show-user", strconv.Itoa(os.Getuid()), "--property=Linger", "--value").Output()
-	if e != nil || strings.TrimSpace(string(b)) != "yes" {
-		return errors.New("VPS background execution is not ready: ask the host administrator to enable linger for this OS account with loginctl enable-linger; Fased does not change login, SSH or firewall policy")
-	}
-	return nil
-}
 func accessCommand(args []string, out, errOut io.Writer) error {
 	if len(args) < 1 {
 		return errors.New("usage: fased-app access plan|enable|remove [options]")

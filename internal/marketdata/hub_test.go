@@ -129,7 +129,7 @@ func TestFeedHubMockExchangeWebSocketsAndLazyLifecycle(t *testing.T) {
 	svc, err := NewService(Config{
 		DataDir:       t.TempDir(),
 		FixtureMode:   false,
-		Now:           func() time.Time { return time.UnixMilli(nowMs).UTC() },
+		Now:           func() time.Time { return time.UnixMilli(nowMs + 300).UTC() },
 		HTTPTransport: mockHTTP,
 		WSEndpoints: map[string]string{
 			VenueHyperliquid: wsURLFromHTTP(hlSrv),

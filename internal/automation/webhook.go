@@ -23,6 +23,7 @@ const (
 )
 
 type persistedWebhookConfig struct {
+	Revision   string `json:"revision,omitempty"`
 	Enabled    bool   `json:"enabled"`
 	Endpoint   string `json:"endpoint"`
 	LastStatus string `json:"lastStatus,omitempty"`
@@ -62,6 +63,9 @@ func (s *Service) deliverWebhook(ctx context.Context, n Notification) string {
 	if err != nil || !found || !cfg.Enabled || strings.TrimSpace(cfg.Endpoint) == "" {
 		return ""
 	}
+	return s.sendNotice(ctx, cfg, n)
+}
+func (s *Service) sendNotice(ctx context.Context, cfg persistedWebhookConfig, n Notification) string {
 	_, status, _ := s.sendWebhookPayload(ctx, cfg, map[string]any{
 		"source":       "fased-automation",
 		"notification": n,
@@ -94,7 +98,7 @@ func (s *Service) sendWebhookPayload(ctx context.Context, cfg persistedWebhookCo
 	if err != nil {
 		cfg.LastStatus = "invalid-endpoint"
 		cfg.LastError = err.Error()
-		_ = s.SetJSONValue(ctx, webhookConfigKey, cfg)
+		s.saveDeliveryResult(ctx, cfg)
 		return cfg, "webhook-error", err
 	}
 
@@ -103,7 +107,7 @@ func (s *Service) sendWebhookPayload(ctx context.Context, cfg persistedWebhookCo
 		cfg.LastStatus = "fixture-delivered"
 		cfg.LastError = ""
 		cfg.LastSentAt = nowSec
-		_ = s.SetJSONValue(ctx, webhookConfigKey, cfg)
+		s.saveDeliveryResult(ctx, cfg)
 		return cfg, "fixture-delivered", nil
 	}
 
@@ -127,7 +131,7 @@ func (s *Service) sendWebhookPayload(ctx context.Context, cfg persistedWebhookCo
 		cfg.LastStatus = "error"
 		cfg.LastError = err.Error()
 		cfg.LastSentAt = nowSec
-		_ = s.SetJSONValue(ctx, webhookConfigKey, cfg)
+		s.saveDeliveryResult(ctx, cfg)
 		return cfg, "webhook-error", err
 	}
 	defer resp.Body.Close()
@@ -138,7 +142,7 @@ func (s *Service) sendWebhookPayload(ctx context.Context, cfg persistedWebhookCo
 		cfg.LastStatus = "error"
 		cfg.LastError = redirectErr.Error()
 		cfg.LastSentAt = nowSec
-		_ = s.SetJSONValue(ctx, webhookConfigKey, cfg)
+		s.saveDeliveryResult(ctx, cfg)
 		return cfg, "webhook-error", redirectErr
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -146,13 +150,78 @@ func (s *Service) sendWebhookPayload(ctx context.Context, cfg persistedWebhookCo
 		cfg.LastStatus = fmt.Sprintf("http-%d", resp.StatusCode)
 		cfg.LastError = httpErr.Error()
 		cfg.LastSentAt = nowSec
-		_ = s.SetJSONValue(ctx, webhookConfigKey, cfg)
+		s.saveDeliveryResult(ctx, cfg)
+		if resp.StatusCode == http.StatusTooManyRequests && cfg.Revision != "" {
+			return cfg, "webhook-rate-limited:" + cfg.Revision, httpErr
+		}
 		return cfg, "webhook-error", httpErr
 	}
 
 	cfg.LastStatus = "delivered"
 	cfg.LastError = ""
 	cfg.LastSentAt = nowSec
-	_ = s.SetJSONValue(ctx, webhookConfigKey, cfg)
+	s.saveDeliveryResult(ctx, cfg)
 	return cfg, "webhook-delivered", nil
+}
+
+// A delayed response must not restore a revoked endpoint or signing settings.
+func (s *Service) saveDeliveryResult(ctx context.Context, cfg persistedWebhookConfig) {
+	s.webhookMu.Lock()
+	defer s.webhookMu.Unlock()
+	var current persistedWebhookConfig
+	if ok, err := s.GetJSONValue(ctx, webhookConfigKey, &current); err == nil && ok && current.Revision == cfg.Revision && current.Endpoint == cfg.Endpoint {
+		_ = s.SetJSONValue(ctx, webhookConfigKey, cfg)
+	}
+}
+
+// RetryWebhook is an owner action on a previously rejected delivery, never a
+// trigger replay. Keep all other channel outcomes and the original incident ID.
+func (s *Service) RetryWebhook(ctx context.Context, id string) (string, error) {
+	st := s.store
+	st.mu.Lock()
+	n, err := scanNotificationRow(st.db.QueryRowContext(ctx, "SELECT "+notificationColumnsSQL+" FROM notifications WHERE id=?", id))
+	st.mu.Unlock()
+	if err != nil {
+		return "", err
+	}
+	if n.Untrusted || !s.allowedChannels(ctx, n, nil).Webhook {
+		return "", errors.New("webhook delivery is not permitted")
+	}
+	var cfg persistedWebhookConfig
+	found, err := s.GetJSONValue(ctx, webhookConfigKey, &cfg)
+	if err != nil || !found || !cfg.Enabled || cfg.Revision == "" {
+		return "", errors.New("webhook unavailable")
+	}
+	key := "webhook-rate-limited:" + cfg.Revision
+	parts := strings.Split(n.DeliveryStatus, ",")
+	idx := -1
+	for i, p := range parts {
+		if p == key {
+			idx = i
+		}
+	}
+	if idx < 0 {
+		return "", errors.New("delivery not retryable or destination changed")
+	}
+	parts[idx] = "webhook-unknown"
+	pending := strings.Join(parts, ",")
+	st.mu.Lock()
+	res, err := st.db.ExecContext(ctx, "UPDATE notifications SET delivery_status=? WHERE id=? AND delivery_status=?", pending, id, n.DeliveryStatus)
+	st.mu.Unlock()
+	if err != nil {
+		return "", err
+	}
+	if count, err := res.RowsAffected(); err != nil || count != 1 {
+		return "", errors.New("another review claimed this delivery")
+	}
+	n.DeliveryStatus = ""
+	parts[idx] = s.sendNotice(ctx, cfg, n)
+	if parts[idx] == key {
+		parts[idx] = "webhook-rate-limited-again"
+	}
+	status := strings.Join(parts, ",")
+	if err := st.updateNotificationDelivery(ctx, id, status); err != nil {
+		return pending, err
+	}
+	return status, nil
 }

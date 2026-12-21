@@ -680,6 +680,7 @@ interface MineAssetsPageProps {
   windowChoice: WindowChoice;
   onWindowChange: (w: WindowChoice) => void;
   onNavigateMine: () => void;
+  onOpenWallets?: () => void;
   onNavigateStake: () => void;
   onUseCurve: (weightsBps: number[]) => void;
 }
@@ -697,6 +698,7 @@ export function MineAssetsPage({
   windowChoice,
   onWindowChange,
   onNavigateMine,
+  onOpenWallets,
   onNavigateStake,
   onUseCurve,
 }: MineAssetsPageProps) {
@@ -2098,6 +2100,15 @@ export function MineAssetsPage({
           className="mine-assets-left wrx-assets-left"
           aria-label="Asset metrics"
         >
+          {onOpenWallets && (
+            <button
+              type="button"
+              className="wt-btn-soft"
+              onClick={onOpenWallets}
+            >
+              Wallet balances &amp; returns
+            </button>
+          )}
           {/* Supply Card */}
           <article className="wrx-card wrx-asset-left-card">
             <div className="wrx-card-head">

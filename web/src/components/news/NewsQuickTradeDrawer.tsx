@@ -6,6 +6,7 @@ import { baseTickerFromSymbol, formatSignedDeltaPct } from "../../news";
 import {
   getTradeAccounts,
   submitTradeOrder,
+  selectedTradeAccount,
   type TradeAccountOption,
   type TradeOrderPlan,
   type TradeOrderRequest,
@@ -100,7 +101,6 @@ export function NewsQuickTradeDrawer({
     setStopPrice("");
     setTargetPrice("");
     setLeverage(2);
-    setAccountId("paper");
     setError("");
     setSubmittedPlan(null);
   }, [target]);
@@ -184,17 +184,15 @@ export function NewsQuickTradeDrawer({
     });
   }, [accounts, venue]);
 
-  const selectedAccount = filteredAccounts.find((a) => a.id === accountId) ??
-    filteredAccounts[0] ?? {
-      id: "paper",
-      label: "Paper",
-      kind: "paper",
-      executionMode: "paper" as const,
-    };
+  const selectedAccount = selectedTradeAccount(
+    filteredAccounts,
+    accountId,
+    venue,
+  );
 
   if (!target) return null;
 
-  const isLive = selectedAccount.executionMode === "live";
+  const isLive = selectedAccount?.executionMode === "live";
   const parsedUsd = Number.parseFloat(usdSize);
   const parsedLimit = Number.parseFloat(limitPrice);
   const parsedStop = Number.parseFloat(stopPrice);
@@ -210,7 +208,8 @@ export function NewsQuickTradeDrawer({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!target || submitting || core.mode !== "ready") return;
+    if (!target || !selectedAccount || submitting || core.mode !== "ready")
+      return;
     if (!Number.isFinite(parsedUsd) || parsedUsd <= 0 || estQty <= 0) {
       setError(t("Enter a valid USD size"));
       return;
@@ -327,7 +326,11 @@ export function NewsQuickTradeDrawer({
                 <strong>{target.label || effectiveSymbol}</strong>
                 <span className="f-pill f-mono">{venue.toUpperCase()}</span>
                 <span className={`f-pill f-mono ${isLive ? "is-danger" : ""}`}>
-                  {isLive ? t("Live") : t("Paper")}
+                  {!selectedAccount
+                    ? t("Unavailable")
+                    : isLive
+                      ? t("Live")
+                      : t("Paper")}
                 </span>
               </div>
               <div className="nws-qt-px-row f-mono">
@@ -382,7 +385,6 @@ export function NewsQuickTradeDrawer({
                   onChange={(e) => {
                     const next = normalizeVenue(e.target.value);
                     setVenue(next);
-                    setAccountId("paper");
                   }}
                 >
                   <option value="hyperliquid">Hyperliquid</option>
@@ -394,10 +396,15 @@ export function NewsQuickTradeDrawer({
               <label className="nws-qt-field">
                 <span>{t("Account")}</span>
                 <select
-                  value={selectedAccount.id}
+                  value={accountId}
                   data-testid="quick-trade-account"
                   onChange={(e) => setAccountId(e.target.value)}
                 >
+                  {!selectedAccount && (
+                    <option value={accountId} disabled>
+                      {t("Unavailable")} · {accountId}
+                    </option>
+                  )}
                   {filteredAccounts.map((a) => (
                     <option key={a.id} value={a.id}>
                       {a.executionMode === "paper"
@@ -559,13 +566,20 @@ export function NewsQuickTradeDrawer({
                 type="submit"
                 className="primary nws-qt-submit"
                 data-testid="quick-trade-submit-btn"
-                disabled={submitting || core.mode !== "ready" || estQty <= 0}
+                disabled={
+                  !selectedAccount ||
+                  submitting ||
+                  core.mode !== "ready" ||
+                  estQty <= 0
+                }
               >
-                {submitting
-                  ? t("Submitting…")
-                  : refPrice <= 0
-                    ? t("Loading…")
-                    : `${t(side === "buy" ? "Buy / Long" : "Sell / Short")} ${baseTickerFromSymbol(effectiveSymbol)} · ${isLive ? t("Live") : t("Paper")}`}
+                {!selectedAccount
+                  ? t("Select an account")
+                  : submitting
+                    ? t("Submitting…")
+                    : refPrice <= 0
+                      ? t("Loading…")
+                      : `${t(side === "buy" ? "Buy / Long" : "Sell / Short")} ${baseTickerFromSymbol(effectiveSymbol)} · ${!selectedAccount ? t("Unavailable") : isLive ? t("Live") : t("Paper")}`}
               </button>
 
               <div className="nws-qt-foot-links">

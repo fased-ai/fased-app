@@ -20,10 +20,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/netguard"
 	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/tasks"
+	"github.com/fased-ai/fased-app/internal/tradeexec"
 )
 
 const (
@@ -96,13 +96,13 @@ func lookupKnownMarketToken(raw string) (marketTokenMeta, bool) {
 	return marketTokenMeta{}, false
 }
 
-func lookupKnownMarketTokenByMint(mint string) (marketTokenMeta, bool) {
+func knownMintSymbol(mint string) string {
 	for _, m := range knownMarketTokens {
 		if m.Mint != "" && m.Mint == mint {
-			return m, true
+			return m.Symbol
 		}
 	}
-	return marketTokenMeta{}, false
+	return ""
 }
 
 // formatAtomicUnits converts a non-negative integer atomic amount into an exact decimal string.
@@ -134,54 +134,6 @@ func formatAtomicUnits(atomicStr string, decimals int) string {
 		return intPart
 	}
 	return intPart + "." + frac
-}
-
-// parseDecimalToAtomic parses a positive decimal string into an exact atomic integer string.
-func parseDecimalToAtomic(amountStr string, decimals int) (string, error) {
-	trimmed := strings.TrimSpace(amountStr)
-	if trimmed == "" || decimals < 0 || decimals > 18 {
-		return "", errors.New("invalid token amount or decimals")
-	}
-	if strings.ContainsAny(trimmed, "+-eE \t\r\n") {
-		return "", errors.New("amount must be a plain positive decimal string")
-	}
-	parts := strings.Split(trimmed, ".")
-	if len(parts) > 2 {
-		return "", errors.New("invalid decimal format")
-	}
-	intPart := parts[0]
-	fracPart := ""
-	if len(parts) == 2 {
-		fracPart = parts[1]
-	}
-	if intPart == "" && fracPart == "" {
-		return "", errors.New("amount is required")
-	}
-	for _, r := range intPart {
-		if r < '0' || r > '9' {
-			return "", errors.New("invalid integer digits in amount")
-		}
-	}
-	for _, r := range fracPart {
-		if r < '0' || r > '9' {
-			return "", errors.New("invalid fractional digits in amount")
-		}
-	}
-	if len(intPart) > 18 {
-		return "", errors.New("amount integer part is too large")
-	}
-	if len(fracPart) > decimals {
-		return "", fmt.Errorf("amount exceeds token precision (%d decimals)", decimals)
-	}
-	if intPart == "" {
-		intPart = "0"
-	}
-	fracPadded := fracPart + strings.Repeat("0", decimals-len(fracPart))
-	combined := strings.TrimLeft(intPart+fracPadded, "0")
-	if combined == "" {
-		return "", errors.New("amount must be greater than zero")
-	}
-	return combined, nil
 }
 
 type publicMarketRoundTripper struct {
@@ -285,81 +237,6 @@ func fetchMarketJSON(ctx context.Context, client *http.Client, targetURL string,
 	return errors.New("market request retry exhausted")
 }
 
-func readCustodyWalletBalanceSnapshot(ctx context.Context, s *Store, cs custody.Backend, chosen custody.WalletPublic, maxTokens int) (map[string]any, error) {
-	if !s.rpcAdmission {
-		return map[string]any{
-			"accountId":           chosen.ID,
-			"name":                chosen.Name,
-			"network":             chosen.RPC.Cluster,
-			"address":             chosen.PublicKey,
-			"status":              "fixture_mode",
-			"fixtureOnly":         true,
-			"sol":                 "0",
-			"lamports":            "0",
-			"tokens":              []any{},
-			"recentActivityCount": 0,
-			"signingEnabled":      s.liveCustodyEnabled(),
-		}, nil
-	}
-	bal, err := cs.FetchBalance(ctx, chosen.ID)
-	if err != nil {
-		return nil, err
-	}
-	knownTokens := make([]map[string]any, 0, len(bal.Tokens))
-	unknownTokens := make([]map[string]any, 0, len(bal.Tokens))
-	for _, tok := range bal.Tokens {
-		if tok.AmountRaw == 0 {
-			continue
-		}
-		sym := tok.Symbol
-		known := false
-		if meta, ok := lookupKnownMarketTokenByMint(tok.Mint); ok {
-			sym = meta.Symbol
-			known = true
-		}
-		if sym == "" {
-			sym = tok.Mint
-			if len(sym) > 10 {
-				sym = sym[:4] + "..." + sym[len(sym)-4:]
-			}
-		}
-		row := map[string]any{
-			"mint":     tok.Mint,
-			"symbol":   sym,
-			"amount":   strconv.FormatUint(tok.AmountRaw, 10),
-			"uiAmount": tok.AmountHuman,
-			"decimals": tok.Decimals,
-			"program":  tok.TokenProgram,
-		}
-		if known {
-			knownTokens = append(knownTokens, row)
-		} else {
-			unknownTokens = append(unknownTokens, row)
-		}
-	}
-	tokens := append(knownTokens, unknownTokens...)
-	totalNonZero := len(tokens)
-	if maxTokens > 0 && len(tokens) > maxTokens {
-		tokens = tokens[:maxTokens]
-	}
-	return map[string]any{
-		"accountId":           chosen.ID,
-		"name":                chosen.Name,
-		"network":             bal.Cluster,
-		"address":             bal.PublicKey,
-		"endpoint":            bal.RPCHost,
-		"lamports":            strconv.FormatUint(bal.Lamports, 10),
-		"sol":                 bal.SOL,
-		"tokens":              tokens,
-		"tokenCount":          totalNonZero,
-		"tokensTruncated":     totalNonZero > len(tokens),
-		"recentActivityCount": 0,
-		"liveRPC":             true,
-		"fixtureOnly":         false,
-		"signingEnabled":      s.liveCustodyEnabled(),
-	}, nil
-}
-
 func toolGetWalletBalances(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
 	var args struct {
 		AccountID string `json:"accountId"`
@@ -367,119 +244,20 @@ func toolGetWalletBalances(ctx context.Context, s *Store, _ string, rawArgs json
 	if err := decodeToolArgs(rawArgs, &args); err != nil {
 		return nil, err
 	}
-	cs, err := s.custodyBackend()
-	if err != nil || cs == nil {
-		return map[string]any{
-			"accounts":       []any{},
-			"count":          0,
-			"signingEnabled": false,
-			"message":        "No wallets configured. Create or watch a wallet in Wallets.",
-		}, nil
-	}
-	ws, err := cs.ListWallets(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if len(ws) == 0 {
-		return map[string]any{
-			"accounts":       []any{},
-			"count":          0,
-			"signingEnabled": s.liveCustodyEnabled(),
-			"message":        "No wallets configured. Create or watch a wallet in Wallets.",
-		}, nil
-	}
-
-	targetQuery := strings.TrimSpace(args.AccountID)
-	chosenIdx := -1
-	for i := range ws {
-		w := ws[i]
-		if targetQuery != "" {
-			if w.ID == targetQuery || strings.EqualFold(w.Name, targetQuery) || strings.EqualFold(w.Handle, targetQuery) {
-				chosenIdx = i
-				break
-			}
-			continue
-		}
-		if w.RPC.Host != "" {
-			chosenIdx = i
-			break
-		}
-	}
-	if chosenIdx < 0 {
-		if targetQuery != "" {
-			return nil, fmt.Errorf("wallet account %q not found", targetQuery)
-		}
-		chosenIdx = 0
-	}
-	return readCustodyWalletBalanceSnapshot(ctx, s, cs, ws[chosenIdx], 25)
+	return s.funds.AgentBalance(ctx, args.AccountID, s.rpcAdmission, knownMintSymbol)
 }
 
-func toolGetPortfolioSummary(ctx context.Context, s *Store, profileID string, rawArgs json.RawMessage) (any, error) {
+func toolGetPortfolioSummary(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
 	var args struct {
 		Network string `json:"network"`
 	}
 	if err := decodeToolArgs(rawArgs, &args); err != nil {
 		return nil, err
 	}
-	netFilter := strings.ToLower(strings.TrimSpace(args.Network))
-	cs, cErr := s.custodyBackend()
-	var ws []custody.WalletPublic
-	if cErr == nil && cs != nil {
-		ws, _ = cs.ListWallets(ctx)
+	summary, err := s.portfolioSource().Summary(ctx, args.Network, &s.funds, s.rpcAdmission, knownMintSymbol)
+	if err != nil {
+		return nil, err
 	}
-
-	wallets := make([]map[string]any, 0, len(ws))
-	priceQueries := []string{"SOL"}
-	seenToken := map[string]bool{"SOL": true}
-	for _, w := range ws {
-		if netFilter != "" && strings.ToLower(strings.TrimSpace(w.RPC.Cluster)) != netFilter {
-			continue
-		}
-		if len(wallets) >= 10 {
-			break
-		}
-		snap, readErr := readCustodyWalletBalanceSnapshot(ctx, s, cs, w, 10)
-		if readErr != nil {
-			wallets = append(wallets, map[string]any{
-				"accountId": w.ID,
-				"name":      w.Name,
-				"network":   w.RPC.Cluster,
-				"status":    "locked_or_unavailable",
-				"error":     readErr.Error(),
-			})
-			continue
-		}
-		if toks, ok := snap["tokens"].([]map[string]any); ok {
-			for _, tok := range toks {
-				sym, _ := tok["symbol"].(string)
-				if sym != "" && !seenToken[sym] && len(priceQueries) < 10 {
-					if _, known := lookupKnownMarketToken(sym); known {
-						seenToken[sym] = true
-						priceQueries = append(priceQueries, sym)
-					}
-				}
-			}
-		}
-		wallets = append(wallets, snap)
-	}
-
-	usdPrices := map[string]float64{}
-	if !s.providerFixture || s.marketDataTransport != nil {
-		rawToks, _ := json.Marshal(map[string]any{"tokens": priceQueries})
-		if res, pErr := toolGetTokenPrice(ctx, s, profileID, rawToks); pErr == nil {
-			if m, ok := res.(map[string]any); ok {
-				if rows, ok := m["prices"].([]map[string]any); ok {
-					for _, row := range rows {
-						sym, _ := row["symbol"].(string)
-						if usd, ok := row["usdPrice"].(float64); ok && sym != "" {
-							usdPrices[sym] = usd
-						}
-					}
-				}
-			}
-		}
-	}
-
 	activeTasks, pendingApprovals, strategiesCount := 0, 0, 0
 	if eng, tErr := s.tasksEngine(); tErr == nil && eng != nil {
 		if list, lErr := eng.Store().ListTasks(ctx, tasks.TaskFilter{}); lErr == nil {
@@ -495,23 +273,15 @@ func toolGetPortfolioSummary(ctx context.Context, s *Store, profileID string, ra
 			strategiesCount = len(scripts)
 		}
 	}
-	s.agentV2Mu.Lock()
-	v2 := s.agentV2
-	s.agentV2Mu.Unlock()
+	v2 := s.agentV2.current.Load()
 	if v2 != nil && v2.db != nil {
 		_ = v2.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM approvals WHERE status = 'pending'`).Scan(&pendingApprovals)
 	}
 
-	return map[string]any{
-		"networkFilter":    netFilter,
-		"walletCount":      len(wallets),
-		"wallets":          wallets,
-		"usdPrices":        usdPrices,
-		"activeTasks":      activeTasks,
-		"pendingApprovals": pendingApprovals,
-		"strategiesCount":  strategiesCount,
-		"signingEnabled":   false,
-	}, nil
+	summary["activeTasks"] = activeTasks
+	summary["pendingApprovals"] = pendingApprovals
+	summary["strategiesCount"] = strategiesCount
+	return summary, nil
 }
 
 const (
@@ -716,19 +486,6 @@ func toolFetchWebPage(ctx context.Context, s *Store, _ string, rawArgs json.RawM
 		"bytes":       len(body),
 		"untrusted":   true,
 	}, nil
-}
-
-func isZeroAtomic(raw string) bool {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return true
-	}
-	for i := 0; i < len(trimmed); i++ {
-		if trimmed[i] != '0' {
-			return false
-		}
-	}
-	return true
 }
 
 type jupiterPriceEntry struct {
@@ -983,7 +740,7 @@ func toolGetSwapQuote(ctx context.Context, s *Store, _ string, rawArgs json.RawM
 		return nil, errors.New("fromToken and toToken must be different")
 	}
 
-	atomicIn, err := parseDecimalToAtomic(amountStr, fromMeta.Decimals)
+	atomicIn, err := tradeexec.ParseDecimalToAtomic(amountStr, fromMeta.Decimals)
 	if err != nil {
 		return nil, err
 	}

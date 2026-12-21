@@ -40,11 +40,6 @@ function safeWriteMap(map: Record<string, DrawingStyleConfig>) {
   }
 }
 
-export function loadAllDrawingStyles(): Record<string, DrawingStyleConfig> {
-  if (typeof window === "undefined") return {};
-  return { ...safeReadMap() };
-}
-
 export function getDrawingStyle(id: string): DrawingStyleConfig {
   if (typeof window === "undefined" || !id) return {};
   return safeReadMap()[id] ?? {};

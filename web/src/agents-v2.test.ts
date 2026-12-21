@@ -702,3 +702,14 @@ describe("Phase 8B-3 secret cards, model manifest, and MCP helpers", () => {
     expect(paperPrompt).toContain("not current state");
   });
 });
+
+it("keeps unbound Chat local and preserves an explicit provider choice", async () => {
+  const { chatRoute } = await import("./agents-v2");
+  const cloud = { ref: "c", provider: "openai" },
+    local = { ref: "l", provider: "local" };
+  expect(chatRoute([cloud])).toBe("");
+  expect(chatRoute([cloud, local])).toBe("l");
+  expect(chatRoute([cloud, { ...local, locked: true }])).toBe("");
+  expect(chatRoute([cloud, local], "c")).toBe("c");
+  expect(chatRoute([cloud], "revoked")).toBe("revoked");
+});

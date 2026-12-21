@@ -43,7 +43,6 @@ const FLUSH_PANE_KINDS = new Set<NewsPaneKind>([
 
 const BODY_SCROLL_PANE_KINDS = new Set<NewsPaneKind>([
   "pulse",
-  "livetv",
   "breadth",
   "defi",
   "seasonality",

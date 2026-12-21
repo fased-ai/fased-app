@@ -25,3 +25,27 @@ func TestWindowsTaskEncodingAndQueryIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowsTaskLogonTriggerIdentity(t *testing.T) {
+	parse := func(trigger string) taskXML {
+		t.Helper()
+		var task taskXML
+		if err := xml.Unmarshal([]byte("<Task><Triggers>"+trigger+"</Triggers></Task>"), &task); err != nil {
+			t.Fatal(err)
+		}
+		return task
+	}
+	want := parse("<LogonTrigger><Enabled>true</Enabled><UserId>S-1-5-21-1</UserId></LogonTrigger>")
+	if match, err := compareTasks(parse("<LogonTrigger><UserId>S-1-5-21-1</UserId></LogonTrigger>"), want); err != nil || !match.logon {
+		t.Fatal("omitted Enabled must use the scheduler default")
+	}
+	for name, trigger := range map[string]string{
+		"absent":         "",
+		"disabled":       "<LogonTrigger><Enabled>false</Enabled><UserId>S-1-5-21-1</UserId></LogonTrigger>",
+		"different user": "<LogonTrigger><Enabled>true</Enabled><UserId>S-1-5-21-2</UserId></LogonTrigger>",
+	} {
+		if match, err := compareTasks(parse(trigger), want); err != nil || !match.command || !match.owned || match.logon {
+			t.Errorf("logon trigger %s incorrectly matched", name)
+		}
+	}
+}

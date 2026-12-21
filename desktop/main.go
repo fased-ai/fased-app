@@ -152,20 +152,14 @@ func main() {
 				wailsruntime.Quit(ctx)
 				return
 			}
-			ready := false
-			wait := 8 * time.Second
-			if terminal {
-				wait = 10 * time.Minute
-			}
-			for deadline := time.Now().Add(wait); time.Now().Before(deadline) && ctx.Err() == nil; {
+			ready := waitForInstalledCore(ctx, terminal, func() bool {
 				c, err := core.NewClient(ctx, paths.Data)
-				if err == nil {
-					c.Close()
-					ready = true
-					break
+				if err != nil {
+					return false
 				}
-				time.Sleep(100 * time.Millisecond)
-			}
+				c.Close()
+				return true
+			})
 			if !ready {
 				_, _ = wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{Type: wailsruntime.ErrorDialog, Title: "Core needs attention", Message: "The background service did not become ready. Check fased-app service status from this OS account."})
 				wailsruntime.Quit(ctx)
@@ -179,4 +173,19 @@ func main() {
 		reportDesktopStartupError(*state, "Desktop window unavailable", err)
 		os.Exit(1)
 	}
+}
+
+func waitForInstalledCore(ctx context.Context, terminal bool, ready func() bool) bool {
+	// Cold user services may still be creating the profile and unlocking the keyring.
+	wait := time.Minute
+	if terminal {
+		wait = 10 * time.Minute
+	}
+	for deadline := time.Now().Add(wait); time.Now().Before(deadline) && ctx.Err() == nil; {
+		if ready() {
+			return true
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return false
 }

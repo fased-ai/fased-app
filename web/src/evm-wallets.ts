@@ -78,24 +78,11 @@ export interface EVMLedgerEntry {
   createdAt: number;
 }
 
-export interface EVMRawKeyExport {
-  walletId: string;
-  address: string;
-  privateKeyHex: string;
-}
-
 export async function listEVMWallets(core: CoreRequestOnly): Promise<{
   wallets: EVMWallet[];
   defaultRpc?: EVMRPCStatus;
-  rawKeyExportAllowed?: boolean;
 }> {
   return core.request("evm/wallets");
-}
-
-export async function getDefaultEVMRPC(
-  core: CoreRequestOnly,
-): Promise<{ defaultRpc: EVMRPCStatus }> {
-  return core.request("evm/rpc/default");
 }
 
 export async function setDefaultEVMRPC(
@@ -205,29 +192,6 @@ export async function setEVMWalletRPC(
   );
 }
 
-export async function sendEVMTransfer(
-  core: CoreRequestOnly,
-  walletId: string,
-  req: {
-    chainId?: number;
-    to: string;
-    amountEth?: string;
-    tokenContract?: string;
-    tokenSymbol?: string;
-    decimals?: number;
-    dryRun?: boolean;
-  },
-  stepUpToken?: string,
-): Promise<{ entry: EVMLedgerEntry }> {
-  return core.request(
-    `evm/wallets/${encodeURIComponent(walletId)}/send`,
-    "POST",
-    req,
-    undefined,
-    stepUpHeaders(stepUpToken),
-  );
-}
-
 export async function listEVMLedger(
   core: CoreRequestOnly,
   walletId: string,
@@ -245,21 +209,6 @@ export async function backupEVMWallet(
     `evm/wallets/${encodeURIComponent(walletId)}/backup`,
     "POST",
     { passphrase },
-    undefined,
-    stepUpHeaders(stepUpToken),
-  );
-}
-
-export async function exportEVMRawKey(
-  core: CoreRequestOnly,
-  walletId: string,
-  acknowledgeRisk: boolean,
-  stepUpToken?: string,
-): Promise<EVMRawKeyExport> {
-  return core.request(
-    `evm/wallets/${encodeURIComponent(walletId)}/export-key`,
-    "POST",
-    { acknowledgeRisk },
     undefined,
     stepUpHeaders(stepUpToken),
   );
@@ -296,148 +245,4 @@ export function ethToWeiString(ethRaw: string): string {
   const normFrac = frac.slice(0, 18).padEnd(18, "0");
   const combined = `${whole}${normFrac}`.replace(/^0+/, "") || "0";
   return combined;
-}
-
-export type EVMNearIntentsChain =
-  "ethereum" | "arbitrum" | "base" | "optimism" | "polygon";
-
-export type EVMBridgeDestChain =
-  | "solana"
-  | "arbitrum"
-  | "base"
-  | "ethereum"
-  | "optimism"
-  | "polygon"
-  | "hypercore"
-  | "zcash"
-  | "bitcoin";
-
-export interface EVMBridgeQuoteResponse {
-  provider: string;
-  sourceChain: string;
-  sourceChainId: number;
-  sourceAsset: string;
-  tokenContract?: string;
-  tokenDecimals: number;
-  amountHuman: string;
-  destinationChain: string;
-  destinationAsset: string;
-  destinationAddress: string;
-  depositAddress?: string;
-  depositReady: boolean;
-  receiveAmount: string;
-  receiveSymbol: string;
-  bridgeFeeUsd: number;
-  gasFeeUsd: number;
-  platformFeeBps: number;
-  platformFeePct: string;
-  etaSeconds: number;
-  routeSummary: string;
-  privacyDisclosure?: string;
-  estimated?: boolean;
-  fixture?: boolean;
-  warning?: string;
-}
-
-export interface EVMPrivateSendQuoteResponse {
-  provider: string;
-  layer: string;
-  chain: string;
-  chainId: number;
-  asset: string;
-  tokenContract?: string;
-  tokenDecimals: number;
-  amountHuman: string;
-  recipientAddress: string;
-  depositAddress?: string;
-  depositReady: boolean;
-  receiveAmount: string;
-  providerFeeUsd: number;
-  networkFeeUsd: number;
-  platformFeeBps: number;
-  platformFeePct: string;
-  etaSeconds: number;
-  routeSummary: string;
-  privacyDisclosure: string;
-  estimated?: boolean;
-  fixture?: boolean;
-  warning?: string;
-}
-
-export async function quoteEVMBridge(
-  core: CoreRequestOnly,
-  req: {
-    sourceWalletId: string;
-    sourceChain?: EVMNearIntentsChain;
-    sourceChainId?: number;
-    sourceAsset: "ETH" | "USDC";
-    amountHuman: string;
-    destinationChain: EVMBridgeDestChain;
-    destinationAsset?: "SOL" | "USDC" | "ETH" | "ZEC" | "BTC";
-    destinationAddress: string;
-  },
-): Promise<EVMBridgeQuoteResponse> {
-  return core.request("evm/bridge/quote", "POST", req);
-}
-
-export async function sendEVMBridge(
-  core: CoreRequestOnly,
-  req: {
-    sourceWalletId: string;
-    sourceChain?: EVMNearIntentsChain;
-    sourceChainId?: number;
-    sourceAsset: "ETH" | "USDC";
-    amountHuman: string;
-    destinationChain: EVMBridgeDestChain;
-    destinationAsset?: string;
-    destinationAddress: string;
-    depositAddress: string;
-    dryRun?: boolean;
-  },
-  stepUpToken?: string,
-): Promise<{ entry: EVMLedgerEntry }> {
-  return core.request(
-    "evm/bridge/send",
-    "POST",
-    req,
-    undefined,
-    stepUpHeaders(stepUpToken),
-  );
-}
-
-export async function quoteEVMPrivateSend(
-  core: CoreRequestOnly,
-  req: {
-    sourceWalletId: string;
-    chain?: EVMNearIntentsChain;
-    chainId?: number;
-    asset: "ETH" | "USDC";
-    amountHuman: string;
-    recipientAddress: string;
-  },
-): Promise<EVMPrivateSendQuoteResponse> {
-  return core.request("evm/private-send/quote", "POST", req);
-}
-
-export async function sendEVMPrivateSend(
-  core: CoreRequestOnly,
-  req: {
-    sourceWalletId: string;
-    chain?: EVMNearIntentsChain;
-    chainId?: number;
-    asset: "ETH" | "USDC";
-    amountHuman: string;
-    recipientAddress: string;
-    depositAddress: string;
-    dryRun?: boolean;
-  },
-  stepUpToken?: string,
-): Promise<{ entry: EVMLedgerEntry }> {
-  return core.request(
-    "evm/private-send/send",
-    "POST",
-    req,
-    undefined,
-    stepUpHeaders(stepUpToken),
-  );
 }

@@ -201,6 +201,13 @@ func (h *FeedHub) AcquireLiquidations(rawBase string) func() {
 // Acquire reference-counts a live WebSocket or price-tick subscription for (venue, symbol).
 // It never dials anything in FixtureMode or when idle before the first caller acquires.
 func (h *FeedHub) Acquire(venue, symbol string) func() {
+	if h == nil {
+		return func() {}
+	}
+	return h.acquire(h.rootCtx, venue, symbol)
+}
+
+func (h *FeedHub) acquire(ctx context.Context, venue, symbol string) func() {
 	if h == nil || h.fixtureMode {
 		return func() {}
 	}
@@ -218,7 +225,7 @@ func (h *FeedHub) Acquire(venue, symbol string) func() {
 	displaySym := venueQuerySymbol(v, sym)
 	canon := displaySym
 	if (v == VenueHyperliquid || v == VenueHyperliquidTestnet) && h.hlCoinFn != nil {
-		if resolved := h.hlCoinFn(h.rootCtx, v, sym); resolved != "" {
+		if resolved := h.hlCoinFn(ctx, v, sym); resolved != "" {
 			canon = resolved
 		}
 	}
@@ -726,6 +733,20 @@ func (h *FeedHub) ingestOrderBook(venue, canonSym string, snap OrderBookSnapshot
 }
 
 func (h *FeedHub) ingestOrderBookForSymbol(venue, canonSym string, snap OrderBookSnapshot) {
+	if snap.Source == "sequence-gap" {
+		h.mu.Lock()
+		key := vKey(venue, canonSym)
+		if pb := h.bookPending[key]; pb != nil && pb.timer != nil {
+			pb.timer.Stop()
+		}
+		delete(h.bookPending, key)
+		h.mu.Unlock()
+		h.cache.SetOrderBook(venue, canonSym, snap)
+		if h.bus != nil {
+			h.bus.Publish(Event{Type: "orderbook", Venue: venue, Symbol: canonSym, Timestamp: snap.Time, Gap: true, Payload: snap})
+		}
+		return
+	}
 	h.cache.SetOrderBook(venue, canonSym, snap)
 	if h.bus == nil {
 		return

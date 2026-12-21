@@ -112,10 +112,6 @@ func runSystemctlUser(ctx context.Context, args ...string) error {
 	return nil
 }
 
-func defaultUserSystemdDir() (string, error) {
-	return defaultServerServiceDirForOS("linux")
-}
-
 func defaultServerPrefix() (string, error) {
 	return defaultServerPrefixForOS(runtime.GOOS)
 }
@@ -277,10 +273,6 @@ func validateLoopbackListen(listen string) (string, int, error) {
 		return "", 0, errors.New("listen port must be between 1024 and 65535")
 	}
 	return net.JoinHostPort(ip.String(), portStr), port, nil
-}
-
-func buildServerInitPlan(transport, domain, listen, dataDir, binPath string) (serverInitPlan, error) {
-	return buildServerInitPlanForManager(transport, domain, listen, dataDir, binPath, defaultServerServiceManager())
 }
 
 func buildServerInitPlanForManager(transport, domain, listen, dataDir, binPath, serviceManager string) (serverInitPlan, error) {

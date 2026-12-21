@@ -8,6 +8,12 @@ import {
   type PortfolioResponse,
 } from "../../wen-mining";
 import { claimSummary, walletRoundHistory } from "./mine-round-history";
+import {
+  combineStatements,
+  comparisonStatement,
+  units,
+  type ComparisonStatement,
+} from "./mine-accounting";
 import { formatRetailAmount } from "./mine-format";
 
 // Sum per wallet first. The same slot in two wallets represents two positions.
@@ -32,12 +38,16 @@ export function recordedTotals(p: PortfolioResponse, beforeSlot: number) {
     );
 }
 type OverviewRow = {
+  statement?: ComparisonStatement;
+  satBalance?: bigint | null;
+  btcBalance?: bigint | null;
   history: ReturnType<typeof recordedTotals>;
   wallet: SolanaWallet;
   balance: bigint;
   claims: ReturnType<typeof claimSummary>;
 };
 export function MineWalletOverview({
+  replay,
   beforeSlot,
   wallets,
   cluster,
@@ -49,12 +59,19 @@ export function MineWalletOverview({
   wallets: SolanaWallet[];
   cluster: string;
   beforeSlot: number;
+  replay?: { label: string; rates: ReadonlyMap<number, number> };
   core: Parameters<typeof fetchMiningPortfolio>[0];
   tasks: UniversalTask[];
   onSelect: (id: string) => void;
   onClose: () => void;
 }) {
-  const [snapshot] = useState(() => ({ wallets, cluster, core, beforeSlot }));
+  const [snapshot] = useState(() => ({
+    wallets,
+    cluster,
+    core,
+    beforeSlot,
+    replay,
+  }));
   const [rows, setRows] = useState<OverviewRow[]>([]);
   const [checked, setChecked] = useState(0);
   useEffect(() => {
@@ -75,15 +92,24 @@ export function MineWalletOverview({
             p.walletId !== w.id ||
             p.cluster !== snapshot.cluster ||
             p.walletPublicKey !== w.publicKey ||
-            !p.solBalanceLamports ||
-            !/^\d+$/.test(p.solBalanceLamports)
+            p.balancesReady === false ||
+            p.source === "gated" ||
+            p.source === "stopped" ||
+            units(p.solBalanceLamports) === null
           )
             continue;
           seen.add(w.publicKey);
           const row = {
             history: recordedTotals(p, snapshot.beforeSlot),
             wallet: w,
-            balance: BigInt(p.solBalanceLamports),
+            balance: units(p.solBalanceLamports)!,
+            satBalance: units(p.satBalanceAtoms),
+            btcBalance: units(p.btcBalanceAtoms),
+            statement: comparisonStatement(
+              p,
+              snapshot.beforeSlot,
+              snapshot.replay?.rates,
+            ),
             claims: claimSummary(p.claimItems ?? []),
           };
           setRows((prev) => [...prev, row]);
@@ -101,7 +127,7 @@ export function MineWalletOverview({
   }, [snapshot]);
   return (
     <Dialog
-      title="Mining wallets"
+      title={snapshot.replay ? "Backtest vs wallet results" : "Mining wallets"}
       wide
       className="mine-dialog"
       onClose={onClose}
@@ -116,7 +142,14 @@ export function MineWalletOverview({
               ? "Snapshot"
               : "Partial totals"}
         </div>
+        {snapshot.replay && (
+          <small>
+            {snapshot.replay.label} · {snapshot.replay.rates.size} simulated
+            rounds
+          </small>
+        )}
         <WalletComparison
+          comparing={!!snapshot.replay}
           rows={rows}
           members={snapshot.wallets}
           checked={checked}
@@ -143,6 +176,7 @@ function change(history: Amounts["history"]) {
 }
 
 export function WalletComparison({
+  comparing = false,
   rows,
   members,
   wallets,
@@ -151,6 +185,7 @@ export function WalletComparison({
   checked,
   onSelect,
 }: {
+  comparing?: boolean;
   rows: OverviewRow[];
   members: SolanaWallet[];
   wallets: SolanaWallet[];
@@ -164,6 +199,14 @@ export function WalletComparison({
     history: { count: 0, stake: 0n, returned: 0n, sat: 0n, btc: 0n },
     claims: { sol: 0n, sat: 0n, btc: 0n },
   };
+  const statements = rows.flatMap((r) => (r.statement ? [r.statement] : []));
+  if (statements.length === rows.length)
+    total.statement = combineStatements(statements);
+  for (const k of ["satBalance", "btcBalance"] as const) {
+    total[k] = rows.every((r) => r[k] != null)
+      ? rows.reduce((a, r) => a + r[k]!, 0n)
+      : null;
+  }
   const byId = new Map(rows.map((r) => [r.wallet.id, r]));
   for (const r of rows) {
     total.balance += r.balance;
@@ -175,6 +218,8 @@ export function WalletComparison({
   }
   const metrics: [string, (r: Amounts) => string | number | null][] = [
     ["Balance · SOL", (r) => formatRetailAmount(r.balance, 9)],
+    ["Balance · WENSAT", (r) => formatRetailAmount(r.satBalance, 9) ?? "—"],
+    ["Balance · BTC", (r) => formatRetailAmount(r.btcBalance, 8) ?? "—"],
     ["Positions", (r) => r.history.count],
     ["Allocated · SOL", (r) => formatRetailAmount(r.history.stake, 9)],
     ["Returned · SOL", (r) => formatRetailAmount(r.history.returned, 9)],
@@ -193,6 +238,47 @@ export function WalletComparison({
         asset + " claimable",
         (r) => formatRetailAmount(r.claims[k], decimals),
       ]);
+  }
+  if (comparing) metrics.length = 0;
+  if (statements.length) {
+    const amount = (n: bigint | undefined, d = 9) =>
+      n === undefined
+        ? "—"
+        : (n < 0n ? "−" : "") + formatRetailAmount(n < 0n ? -n : n, d);
+    metrics.push(
+      ["Verified positions", (r) => r.statement?.matched ?? "—"],
+      ["Unresolved rounds", (r) => r.statement?.unresolved ?? "—"],
+      ["Failed transactions", (r) => r.statement?.failed ?? "—"],
+    );
+    if (comparing) {
+      for (const [i, letter] of [..."ABCDE"].entries())
+        metrics.push([
+          "Actual " + letter + " · SOL",
+          (r) => amount(r.statement?.allocations[i]),
+        ]);
+      metrics.push([
+        "Simulated return · SOL",
+        (r) =>
+          r.statement?.matched ? "≈ " + amount(r.statement.estimated) : "—",
+      ]);
+    }
+    metrics.push(
+      ["Verified stake · SOL", (r) => amount(r.statement?.principal)],
+      ["Verified return · SOL", (r) => amount(r.statement?.returned)],
+      ["Included fallback · SOL", (r) => amount(r.statement?.fallback)],
+      ["Network fees · SOL", (r) => amount(r.statement?.fees)],
+      [
+        "Net after fees · SOL",
+        (r) =>
+          r.statement && (r.statement.matched || r.statement.failed)
+            ? amount(r.statement.net)
+            : "—",
+      ],
+      ["Rent deposited · SOL", (r) => amount(r.statement?.deposited)],
+      ["Rent refunded · SOL", (r) => amount(r.statement?.refunded)],
+      ["WENSAT credited", (r) => amount(r.statement?.sat)],
+      ["BTC credited", (r) => amount(r.statement?.btc, 8)],
+    );
   }
   return (
     <>
@@ -266,8 +352,13 @@ export function WalletComparison({
         </table>
       </div>
       <small>
-        Change includes paid fallback and excludes fees and account rent.
-        {!pending &&
+        {comparing
+          ? "Only rounds entered by the simulation are compared. Estimated returns use each wallet’s actual stake before fees. Actual allocations may differ."
+          : "Recorded change includes paid fallback before fees."}{" "}
+        Verified figures exclude unresolved rounds. Net includes failed
+        transaction fees and excludes rent.
+        {!comparing &&
+          !pending &&
           rows.length > 0 &&
           rows.length === members.length &&
           " No pending mining claims."}

@@ -1,3 +1,4 @@
+import { formatSatFloat, formatSolFloat } from "./mine-format";
 import { useMemo, useState, type CSSProperties } from "react";
 import { useUI } from "../../ui-preferences";
 import { RANGE_SPECTRUM_COLORS } from "./MineMarketChart";
@@ -22,19 +23,11 @@ export interface MineTradingJournalProps {
 
 function fmtSol(v: number, signed = false): string {
   if (!Number.isFinite(v)) return "—";
-  const abs = Math.abs(v);
-  const s =
-    abs >= 10 ? abs.toFixed(2) : abs >= 1 ? abs.toFixed(3) : abs.toFixed(4);
-  if (!signed) return `${s} SOL`;
-  if (abs < 1e-6) return "0 SOL";
-  return `${v > 0 ? "+" : "−"}${s} SOL`;
+  const value = formatSolFloat(v);
+  return (signed && v > 0 && value !== "0" ? "+" : "") + value + " SOL";
 }
 
-function fmtWensat(v: number): string {
-  if (!Number.isFinite(v) || v <= 0) return "0";
-  if (v >= 1000) return `${(v / 1000).toFixed(2)}k`;
-  return v >= 10 ? v.toFixed(1) : v.toFixed(2);
-}
+const fmtWensat = (v: number) => formatSatFloat(v);
 
 const PRESET_LABELS: Record<string, string> = {
   wide: "Wide",
@@ -199,6 +192,9 @@ export function MineTradingJournal({
 
   return (
     <section className="wrx-journal" aria-label="Trading Insights">
+      <small className="wrx-muted-line">
+        Strategy returns before network fees and rent
+      </small>
       {/* 0. Timeframe (7d / 30d / All) + Archive Sync */}
       <div className="wrx-journal-filter-bar">
         <div

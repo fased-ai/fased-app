@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { catalog, trCatalog } from "./ui-language-catalog";
 
@@ -104,6 +104,23 @@ describe("UI translation catalog hygiene", () => {
   it("has zero missing translation keys across active Core UI components", () => {
     const activeCoreFiles = [
       "App.tsx",
+      "use-workspace-layout.ts",
+      "components/chat/ChatToolbar.tsx",
+      "components/chat/useChatComposer.tsx",
+      "components/chat/useChatSession.tsx",
+      ...[
+        "overview",
+        "trade",
+        "tasks",
+        "news",
+        "wallets",
+        "ai-connection",
+      ].flatMap((area) => {
+        const dir = "pages/" + area + "/";
+        return readdirSync(new URL(dir, import.meta.url))
+          .filter((name) => /\.tsx?$/.test(name) && !name.includes(".test."))
+          .map((name) => dir + name);
+      }),
       "components/AddProviderWizard.tsx",
       "components/AgentVisualBlock.tsx",
       "components/chat/ChatApprovalCard.tsx",
@@ -130,6 +147,8 @@ describe("UI translation catalog hygiene", () => {
       "components/automation/TriggerEditorModal.tsx",
       "pages/Overview.tsx",
       "pages/TaskComposerModal.tsx",
+      "pages/tasks/useTaskComposer.ts",
+      "pages/tasks/ComposerExecution.tsx",
       "pages/TaskLibraryModal.tsx",
       "pages/TaskRunInspector.tsx",
       "pages/TasksWorkspace.tsx",
@@ -138,12 +157,19 @@ describe("UI translation catalog hygiene", () => {
       "components/tasks/VisualFlowCanvas.tsx",
       "components/tasks/ReflectionPanel.tsx",
       "pages/TradeWorkspace.tsx",
+      "pages/trade/TradeTelemetry.tsx",
+      "pages/trade/TradePanes.tsx",
+      "pages/trade/useTradeWorkspace.ts",
       "pages/StrategiesWorkspace.tsx",
       "pages/JournalWorkspace.tsx",
       "pages/NewsWorkspace.tsx",
       "components/news/NewsFilterRail.tsx",
       "components/news/NewsReaderPane.tsx",
-      "components/news/NewsPulseBoard.tsx",
+      "components/news/NewsCommandTerminal.tsx",
+      "components/news/NewsWatchlistPane.tsx",
+      "components/news/NewsWirePane.tsx",
+      "components/news/useNewsDesk.tsx",
+      "components/news/useNewsMarkets.tsx",
       "components/news/NewsDataHubExtras.tsx",
       "components/trade/ChartCopilotPanel.tsx",
       "components/trade/ChartDrawingRail.tsx",

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -16,6 +15,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/fased-ai/fased-app/internal/agents"
+	"github.com/fased-ai/fased-app/internal/providers"
 )
 
 type failingReader struct {
@@ -46,7 +48,7 @@ func TestNetworkChaosSSEAndHTTPGuards(t *testing.T) {
 		prefix := "event: response.created\ndata: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_chaos\",\"model\":\"gpt-5.4\"}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"sequence_number\":1,\"output_index\":0,\"content_index\":0,\"delta\":\"partial"
 		for _, streamErr := range []error{io.EOF, io.ErrUnexpectedEOF, errors.New("connection reset by peer")} {
 			r := &failingReader{chunks: [][]byte{[]byte(prefix)}, err: streamErr}
-			_, err := parseResponsesV2SSE(r, providerStreamCallbacks{})
+			_, err := providers.ParseResponsesV2SSE(r, agents.Callbacks{})
 			if err == nil {
 				t.Fatalf("expected error on truncated stream (%v), got nil", streamErr)
 			}
@@ -94,13 +96,13 @@ func TestNetworkChaosSSEAndHTTPGuards(t *testing.T) {
 
 		for m := int32(0); m < 4; m++ {
 			mode.Store(m)
-			var dst signInDiscovery
-			err := signInHTTP(t.Context(), rt, http.MethodGet, signInIssuer+"/.well-known/openid-configuration", nil, &dst)
+			var dst providers.SignInDiscovery
+			err := providers.SignInHTTP(t.Context(), rt, http.MethodGet, providers.SignInIssuer+"/.well-known/openid-configuration", nil, &dst)
 			if err == nil || strings.Contains(err.Error(), "turnstile-secret") {
 				t.Fatalf("signInHTTP mode=%d unexpected result err=%v", m, err)
 			}
 			var gdst map[string]any
-			gerr := googleOAuthHTTP(t.Context(), rt, http.MethodGet, googleCertsURL, nil, &gdst)
+			gerr := providers.GoogleOAuthHTTP(t.Context(), rt, http.MethodGet, providers.GoogleCertsURL, nil, &gdst)
 			if gerr == nil || strings.Contains(gerr.Error(), "turnstile-secret") {
 				t.Fatalf("googleOAuthHTTP mode=%d unexpected result err=%v", m, gerr)
 			}
@@ -109,7 +111,7 @@ func TestNetworkChaosSSEAndHTTPGuards(t *testing.T) {
 		// Google endpoint also rejects POST redirects on token exchange cleanly.
 		mode.Store(2)
 		var tok map[string]any
-		if err := googleOAuthHTTP(t.Context(), rt, http.MethodPost, googleTokenURL, url.Values{"grant_type": {"refresh_token"}}, &tok); err == nil {
+		if err := providers.GoogleOAuthHTTP(t.Context(), rt, http.MethodPost, providers.GoogleTokenURL, url.Values{"grant_type": {"refresh_token"}}, &tok); err == nil {
 			t.Fatal("expected Google OAuth token POST redirect refusal")
 		}
 	})
@@ -118,12 +120,12 @@ func TestNetworkChaosSSEAndHTTPGuards(t *testing.T) {
 func TestNetworkChaosSolanaRPCAndDialFallback(t *testing.T) {
 	t.Parallel()
 
-	t.Run("dialPublicRPC blackhole ipv6 fallback and concurrent cancellation race check", func(t *testing.T) {
+	t.Run("dialPublicDesktopRelease blackhole ipv6 fallback and concurrent cancellation race check", func(t *testing.T) {
 		c1, c2 := net.Pipe()
 		defer c1.Close()
 		defer c2.Close()
 
-		conn, err := dialPublicRPC(t.Context(), "tcp", "example.com:443",
+		conn, err := dialPublicDesktopRelease(t.Context(), "tcp", "github.com:443",
 			func(context.Context, string, string) ([]netip.Addr, error) {
 				return []netip.Addr{
 					netip.MustParseAddr("2606:4700:4700::1111"),
@@ -145,7 +147,7 @@ func TestNetworkChaosSolanaRPCAndDialFallback(t *testing.T) {
 		}
 
 		// SSRF contamination: mixed public + metadata IP must fail before dialing anything.
-		if _, err := dialPublicRPC(t.Context(), "tcp", "example.com:443",
+		if _, err := dialPublicDesktopRelease(t.Context(), "tcp", "github.com:443",
 			func(context.Context, string, string) ([]netip.Addr, error) {
 				return []netip.Addr{
 					netip.MustParseAddr("1.1.1.1"),
@@ -168,7 +170,7 @@ func TestNetworkChaosSolanaRPCAndDialFallback(t *testing.T) {
 				defer wg.Done()
 				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
 				defer cancel()
-				_, _ = dialPublicRPC(ctx, "tcp", "example.com:443",
+				_, _ = dialPublicDesktopRelease(ctx, "tcp", "github.com:443",
 					func(context.Context, string, string) ([]netip.Addr, error) {
 						return []netip.Addr{netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("1.1.1.1")}, nil
 					},
@@ -184,12 +186,4 @@ func TestNetworkChaosSolanaRPCAndDialFallback(t *testing.T) {
 		}
 		wg.Wait()
 	})
-}
-
-func jsonDecoderDecode(r io.Reader, dst any) error {
-	b, err := io.ReadAll(io.LimitReader(r, 8192))
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(b, dst)
 }

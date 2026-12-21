@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/trade"
+	"github.com/fased-ai/fased-app/internal/tradeaccounts"
+	"github.com/fased-ai/fased-app/internal/tradeexec"
 )
 
 // TestPR6APerWalletMainnetLiveActivationAndOrderHistory verifies:
@@ -37,9 +39,9 @@ func TestPR6APerWalletMainnetLiveActivationAndOrderHistory(t *testing.T) {
 			MarginMode:        "isolated",
 		}
 		if explicitDisabled {
-			pol.LiveTradingEnabled = venueBoolPtr(false)
+			pol.LiveTradingEnabled = new(false)
 		}
-		acct, err := s.CreateVenueAccount(context.Background(), CreateVenueAccountRequest{
+		acct, err := tradeexec.EnrollAccount(context.Background(), &s.hl, &s.lt, tradeexec.CreateVenueAccountRequest{
 			Name:        name,
 			AccountType: "hyperliquid_api",
 			Venue:       "hyperliquid",
@@ -80,30 +82,34 @@ func TestPR6APerWalletMainnetLiveActivationAndOrderHistory(t *testing.T) {
 	}
 
 	// Verify sibling Wallet B was pinned to false so enabling A did NOT silently unlock B.
-	recB, err := s.loadVenueAccountRecord(acctB.ID)
+	recB, err := s.accounts.Lookup(acctB.ID)
 	if err != nil {
 		t.Fatalf("load acctB: %v", err)
 	}
 	if recB.Policy.LiveTradingEnabled == nil || *recB.Policy.LiveTradingEnabled {
 		t.Fatalf("expected sibling Wallet B pinned to liveTradingEnabled=false, got %+v", recB.Policy.LiveTradingEnabled)
 	}
-	if err := s.checkVenueAccountMainnetLiveEnabled(recB); err == nil {
+	if err := recB.CheckLiveEnabled(); err == nil {
 		t.Fatalf("expected Wallet B mainnet guard to reject disabled wallet")
 	}
-	if err := validateVenueAccountOrderPolicy(recB, trade.OrderRequest{Venue: "hyperliquid", Symbol: "BTC", Quantity: 0.001, Leverage: 2}, 50); err == nil || !strings.Contains(strings.ToLower(err.Error()), "live trading is disabled") {
+	if err := recB.ValidateOrder(trade.OrderRequest{Venue: "hyperliquid", Symbol: "BTC", Quantity: 0.001, Leverage: 2}, 50); err == nil || !strings.Contains(strings.ToLower(err.Error()), "live trading is disabled") {
 		t.Fatalf("expected order policy to block Wallet B when liveTradingEnabled=false, got %v", err)
 	}
 
 	// 3. Updating general limits on Wallet B MUST preserve liveTradingEnabled=false.
-	updatedB, err := s.UpdateVenueAccountPolicy(context.Background(), acctB.ID, VenueAccountPolicy{
+	policyTarget, lookupErr := s.accounts.Lookup(acctB.ID)
+	if lookupErr != nil {
+		t.Fatal(lookupErr)
+	}
+	updatedB, err := s.UpdateVenueAccountPolicy(context.Background(), policyTarget, VenueAccountPolicy{
 		ApprovalMode:       "bounded_auto",
 		MaxOrderUSD:        300,
 		MaxDailyVolumeUSD:  1500,
 		MaxDailyLossUSD:    500,
 		MaxLeverage:        5,
 		MarginMode:         "isolated",
-		LiveTradingEnabled: venueBoolPtr(true), // caller attempt via general policy update must be ignored
-	}, nil)
+		LiveTradingEnabled: new(true), // caller attempt via general policy update must be ignored
+	}, nil, nil)
 	if err != nil {
 		t.Fatalf("UpdateVenueAccountPolicy: %v", err)
 	}
@@ -116,8 +122,8 @@ func TestPR6APerWalletMainnetLiveActivationAndOrderHistory(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("PUT live-trading pause failed: %d %s", code, data)
 	}
-	recA, _ := s.loadVenueAccountRecord(acctA.ID)
-	if err := s.checkVenueAccountMainnetLiveEnabled(recA); err == nil {
+	recA, _ := s.accounts.Lookup(acctA.ID)
+	if err := recA.CheckLiveEnabled(); err == nil {
 		t.Fatalf("expected Wallet A guard to reject after pause")
 	}
 
@@ -149,9 +155,9 @@ func TestPR6APerWalletMainnetLiveActivationAndOrderHistory(t *testing.T) {
 
 func TestVenueNetworkRequired(t *testing.T) {
 	s := fixtureStore(t)
-	for _, venue := range []string{"hyperliquid", "lighter", "binance"} {
+	for _, venue := range []string{"hyperliquid", "lighter"} {
 		for _, net := range []string{"", "testent", "development"} {
-			_, err := s.CreateVenueAccount(t.Context(), CreateVenueAccountRequest{Name: "No implicit environment", Venue: venue, Network: net, AccountType: "cex_api"})
+			_, err := tradeexec.EnrollAccount(t.Context(), &s.hl, &s.lt, tradeexec.CreateVenueAccountRequest{Name: "No implicit environment", Venue: venue, Network: net, AccountType: venue + "_api"})
 			if err == nil || !strings.Contains(err.Error(), "network") {
 				t.Errorf("%s %q must fail on network before key handling, got %v", venue, net, err)
 			}
@@ -165,27 +171,27 @@ func TestVenueAutomationRolesAndCaps(t *testing.T) {
 	rec.Policy = VenueAccountPolicy{ApprovalMode: "bounded_auto", MaxOrderUSD: 50, MaxDailyVolumeUSD: 100, AllowTasks: true}
 	bot := trade.OrderRequest{Mode: trade.ModeBot}
 	agent := trade.OrderRequest{Mode: trade.ModeAIAgent}
-	if err := validateVenueAccountOrderPolicy(rec, bot, 50); err != nil {
+	if err := rec.ValidateOrder(bot, 50); err != nil {
 		t.Fatal(err)
 	}
-	if validateVenueAccountOrderPolicy(rec, agent, 50) == nil || validateVenueAccountOrderPolicy(rec, bot, 0) == nil || validateVenueAccountOrderPolicy(rec, bot, 51) == nil {
+	if rec.ValidateOrder(agent, 50) == nil || rec.ValidateOrder(bot, 0) == nil || rec.ValidateOrder(bot, 51) == nil {
 		t.Fatal("crossed role or order limits")
 	}
 	rec.Policy.AllowTasks = false
 	rec.Policy.AllowAgents = true
-	if validateVenueAccountOrderPolicy(rec, agent, 50) != nil || validateVenueAccountOrderPolicy(rec, bot, 50) == nil {
+	if rec.ValidateOrder(agent, 50) != nil || rec.ValidateOrder(bot, 50) == nil {
 		t.Fatal("wrong agent authority")
 	}
 	rec.Policy.MaxDailyVolumeUSD = 0
-	if _, err := normalizeVenuePolicy(rec.Policy, false); err == nil {
+	if _, err := tradeaccounts.NormalizePolicy(rec.Policy, false); err == nil {
 		t.Fatal("zero daily limit became a grant")
 	}
-	if validateVenueAccountOrderPolicy(rec, agent, 1) == nil {
+	if rec.ValidateOrder(agent, 1) == nil {
 		t.Fatal("zero daily limit accepted")
 	}
 	rec.Policy.MaxDailyVolumeUSD = 100
 	rec.Policy.ApprovalMode = "manual_review"
-	if validateVenueAccountOrderPolicy(rec, agent, 1) == nil {
+	if rec.ValidateOrder(agent, 1) == nil {
 		t.Fatal("manual-only account executed unattended")
 	}
 }

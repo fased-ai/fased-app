@@ -2,6 +2,72 @@ import { useSyncExternalStore } from "react";
 import type { SSEFrame } from "./lib/sse";
 import type { CrosshairSyncPoint } from "./market-data";
 
+// Display subscriptions are independent of account and automation streams.
+export const marketPaneVisibility = {
+  visible: () =>
+    typeof document === "undefined" || document.visibilityState !== "hidden",
+  subscribe(notify: () => void) {
+    if (typeof document === "undefined") return () => {};
+    document.addEventListener("visibilitychange", notify);
+    return () => document.removeEventListener("visibilitychange", notify);
+  },
+};
+
+export function useMarketPaneVisible(): boolean {
+  return useSyncExternalStore(
+    marketPaneVisibility.subscribe,
+    marketPaneVisibility.visible,
+    marketPaneVisibility.visible,
+  );
+}
+
+// Display-only observers have a shorter lifetime than the jobs they display.
+export function observeVisiblePane(start: (resumed: boolean) => () => void) {
+  let stop: (() => void) | undefined;
+  function sync(resumed: boolean) {
+    if (!marketPaneVisibility.visible()) {
+      stop?.();
+      stop = undefined;
+    } else if (!stop) stop = start(resumed);
+  }
+  sync(false);
+  const remove = marketPaneVisibility.subscribe(() => sync(true));
+  return () => {
+    remove();
+    stop?.();
+  };
+}
+
+export function subscribeWorkspaceRefresh(
+  client: Pick<FasedStreamClient, "subscribe"> | undefined,
+  topics: string[],
+  delay: number,
+  reload: (full: boolean) => void,
+) {
+  return observeVisiblePane((resumed) => {
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const refresh = () => {
+      clearTimeout(timer);
+      reload(true);
+    };
+    const schedule = () => {
+      if (!active) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => reload(false), delay);
+    };
+    const stops = topics.map((topic) => client?.subscribe(topic, schedule));
+    window.addEventListener("fased:workspace-refresh", refresh);
+    if (resumed) refresh();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      window.removeEventListener("fased:workspace-refresh", refresh);
+      for (const stop of stops) stop?.();
+    };
+  });
+}
+
 export type StreamStatus =
   "idle" | "connecting" | "ws" | "sse" | "reconnecting";
 
@@ -10,6 +76,7 @@ export type StreamEnvelope<T = unknown> = {
   topic?: string;
   event?: string;
   ts?: number;
+  gap?: boolean;
   payload?: T;
   error?: string;
 };
@@ -105,7 +172,6 @@ export class FasedStreamClient {
   };
   private topics = new Map<string, Set<StreamListener>>();
   private status: StreamStatus = "idle";
-  private statusListeners = new Set<() => void>();
 
   private ws: WebSocketLike | null = null;
   private sseStreams = new Map<
@@ -118,6 +184,7 @@ export class FasedStreamClient {
   private wsFailCount = 0;
   private retryAttempt = 0;
   private disposed = false;
+  private gapRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 
   private pendingLatest = new Map<string, StreamEnvelope>();
   private pendingTrades = new Map<string, StreamEnvelope[]>();
@@ -148,34 +215,20 @@ export class FasedStreamClient {
     this.createWebSocket = options.createWebSocket ?? defaultCreateWS;
     this.isWails = options.isWails ?? defaultIsWails;
     this.resolveWSURL = options.resolveWSURL ?? defaultResolveWSURL;
+  }
+
+  getStatus = (): StreamStatus => this.status;
+
+  setCore(next: StreamCoreBinding): void {
+    if (this.disposed) return;
     if (
+      !this.visibilityListenerAttached &&
       typeof document !== "undefined" &&
       typeof document.addEventListener === "function"
     ) {
       document.addEventListener("visibilitychange", this.onVisibilityChange);
       this.visibilityListenerAttached = true;
     }
-  }
-
-  getStatus = (): StreamStatus => this.status;
-
-  subscribeStatus = (listener: () => void): (() => void) => {
-    this.statusListeners.add(listener);
-    return () => {
-      this.statusListeners.delete(listener);
-    };
-  };
-
-  private setStatus(next: StreamStatus): void {
-    if (this.status === next) return;
-    this.status = next;
-    for (const listener of this.statusListeners) {
-      listener();
-    }
-  }
-
-  setCore(next: StreamCoreBinding): void {
-    if (this.disposed) return;
     const prevMode = this.binding.mode;
     const handlesChanged =
       this.binding.request !== next.request ||
@@ -274,6 +327,10 @@ export class FasedStreamClient {
 
   private teardownTransport(): void {
     this.runGeneration++;
+    if (this.gapRefreshTimer !== null) {
+      clearTimeout(this.gapRefreshTimer);
+      this.gapRefreshTimer = null;
+    }
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -301,7 +358,7 @@ export class FasedStreamClient {
         /* ignore close errors */
       }
     }
-    this.setStatus("idle");
+    this.status = "idle";
   }
 
   private shouldUseSSE(): boolean {
@@ -346,7 +403,7 @@ export class FasedStreamClient {
     ) {
       return;
     }
-    this.setStatus("reconnecting");
+    this.status = "reconnecting";
     const delay =
       RETRY_DELAYS_MS[Math.min(this.retryAttempt, RETRY_DELAYS_MS.length - 1)];
     this.retryAttempt++;
@@ -360,7 +417,7 @@ export class FasedStreamClient {
 
   private async startWebSocket(): Promise<void> {
     const gen = ++this.runGeneration;
-    this.setStatus("connecting");
+    this.status = "connecting";
     try {
       const tok = await this.binding.request<{ ticket: string }>(
         "stream/ticket",
@@ -391,7 +448,7 @@ export class FasedStreamClient {
         opened = true;
         this.wsFailCount = 0;
         this.retryAttempt = 0;
-        this.setStatus("ws");
+        this.status = "ws";
         const active = [...this.topics.keys()];
         if (active.length > 0) {
           this.safeSend({ op: "sub", topics: active });
@@ -402,17 +459,7 @@ export class FasedStreamClient {
         if (gen !== this.runGeneration || this.ws !== sock) return;
         try {
           const parsed = JSON.parse(ev.data) as StreamEnvelope;
-          if (
-            !parsed ||
-            parsed.type === "ready" ||
-            parsed.type === "pong" ||
-            parsed.type === "ack"
-          ) {
-            return;
-          }
-          if (parsed.topic && parsed.type === "event") {
-            this.enqueueFrame(parsed.topic, parsed);
-          }
+          if (parsed) this.receiveFrame(parsed);
         } catch {
           /* ignore malformed frames */
         }
@@ -431,7 +478,7 @@ export class FasedStreamClient {
           this.wsFailCount++;
         }
         if (this.topics.size === 0 || this.binding.mode !== "ready") {
-          this.setStatus("idle");
+          this.status = "idle";
           return;
         }
         if (this.shouldUseSSE()) {
@@ -446,7 +493,7 @@ export class FasedStreamClient {
       this.ws = null;
       this.wsFailCount++;
       if (this.topics.size === 0 || this.binding.mode !== "ready") {
-        this.setStatus("idle");
+        this.status = "idle";
         return;
       }
       if (this.shouldUseSSE()) {
@@ -496,11 +543,11 @@ export class FasedStreamClient {
       }
     }
     if (desired.size === 0) {
-      this.setStatus("idle");
+      this.status = "idle";
       return;
     }
     const gen = this.runGeneration;
-    this.setStatus("sse");
+    this.status = "sse";
     for (const [key, route] of desired.entries()) {
       if (this.sseStreams.has(key)) continue;
       this.startSingleSSEStream(gen, key, route);
@@ -523,9 +570,7 @@ export class FasedStreamClient {
       }
       try {
         const msg = JSON.parse(frame.data) as StreamEnvelope;
-        if (msg.type === "event" && msg.topic && this.topics.has(msg.topic)) {
-          this.enqueueFrame(msg.topic, msg);
-        }
+        if (msg) this.receiveFrame(msg);
       } catch {
         /* ignore malformed SSE payload */
       }
@@ -569,6 +614,32 @@ export class FasedStreamClient {
     );
   }
 
+  private receiveFrame(msg: StreamEnvelope): void {
+    const topic = msg.topic;
+    const isEvent = msg.type === "event" && topic && this.topics.has(topic);
+    if (!isEvent && msg.type !== "gap") return;
+
+    if (msg.gap === true || msg.type === "gap") this.refreshAfterGap();
+    if (isEvent && topic) this.enqueueFrame(topic, msg);
+  }
+
+  private refreshAfterGap(): void {
+    // A dropped frame invalidates cached views. Refresh once per burst and
+    // still deliver the current event without fabricating missing payloads.
+    if (this.gapRefreshTimer === null && typeof window !== "undefined") {
+      this.gapRefreshTimer = setTimeout(() => {
+        this.gapRefreshTimer = null;
+        if (
+          !this.disposed &&
+          this.binding.mode === "ready" &&
+          this.topics.size > 0
+        ) {
+          window.dispatchEvent(new Event("fased:workspace-refresh"));
+        }
+      }, 200);
+    }
+  }
+
   private enqueueFrame(topic: string, msg: StreamEnvelope): void {
     if (!this.topics.has(topic)) return;
     if (this.isOrderedTopic(topic)) {
@@ -581,6 +652,8 @@ export class FasedStreamClient {
       const cap = topic.startsWith("trade:") ? MAX_TRADE_BATCH_PER_FRAME : 256;
       if (list.length > cap) {
         list.splice(0, list.length - cap);
+        list[0] = { ...list[0], gap: true };
+        this.refreshAfterGap();
       }
     } else if (topic.startsWith("allmids:")) {
       const prev = this.pendingLatest.get(topic);
@@ -750,12 +823,4 @@ export function buildAllMidsTopic(
   return network === "testnet"
     ? "allmids:hyperliquid_testnet"
     : "allmids:hyperliquid";
-}
-
-export function useStreamStatus(client: FasedStreamClient): StreamStatus {
-  return useSyncExternalStore(
-    client.subscribeStatus,
-    client.getStatus,
-    client.getStatus,
-  );
 }

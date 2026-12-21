@@ -3,8 +3,10 @@ package core
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,7 +15,10 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/fased-ai/fased-app/internal/automation"
 	"github.com/fased-ai/fased-app/internal/marketdata"
+	"github.com/fased-ai/fased-app/internal/tasks"
+	"github.com/fased-ai/fased-app/internal/wenmining"
 )
 
 func httpToWSURL(raw string) string {
@@ -293,4 +298,266 @@ func TestMarketDataSSEDerivedHeikinAshiStyleTransform(t *testing.T) {
 	if !sawHA {
 		t.Fatalf("expected SSE heikin_ashi transformed candle event")
 	}
+}
+
+func TestRecoveryTasksWakeAndCatchup(t *testing.T) {
+	ctx := t.Context()
+	s := fixtureStore(t)
+	wait := s.busNotifyChannel()
+	e, err := s.tasksEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-wait:
+	default:
+		t.Error("tasks loaded without waking listeners")
+	}
+	tk, err := e.CreateTask(ctx, tasks.Task{Name: "observe", GoalDomain: tasks.GoalTrading, GoalObjective: "observe", ScheduleKind: tasks.ScheduleEvent, ScheduleSpec: tasks.ScheduleSpec{EventFilter: "market.tick"}, ExecMode: tasks.ExecStandalone, ApprovalPolicy: tasks.ApprovalSemiAuto, Status: tasks.StatusActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	run := tasks.TaskRun{ID: "offline-failure", TaskID: tk.ID, StartedAt: now, FinishedAt: now, Status: "failed", Error: "offline", RevisionVersion: 1}
+	if _, err = e.Store().RecordRun(ctx, run, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		s = reopenFixtureStore(t, s.dir)
+		s.providerFixture = true
+		e, err = s.tasksEngine()
+		if err != nil {
+			t.Fatal(err)
+		}
+		auto, err := s.automationService()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sub, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); s.runNotificationsBridge(sub) }()
+		deadline := time.Now().Add(2 * time.Second)
+		var list automation.NotificationList
+		for time.Now().Before(deadline) {
+			list, err = auto.ListNotifications(ctx, automation.NotificationFilter{Source: automation.SourceTasks})
+			if err != nil || list.Total > 0 {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if err != nil || list.Total != 1 || len(list.Notifications) != 1 || list.Notifications[0].DedupeKey != "task-run:"+run.ID {
+			t.Errorf("missed durable task after reconnect: %d %v", list.Total, err)
+		}
+		for n := 0; n < 150; n++ {
+			e.PublishEvent(tasks.TaskEvent{Event: "task.run.completed", TaskID: tk.ID, Task: &tk, Run: &run})
+		}
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("bridge did not drain")
+		}
+		runs, err := e.Store().ListRuns(ctx, tk.ID, 5)
+		if err != nil || len(runs) != 1 {
+			t.Fatal("recovery reran task")
+		}
+		if err = s.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestRecoveryTaskNotificationDelayedReplay(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	auto, err := s.automationService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := tasks.TaskEvent{Event: "task.run.completed", Task: &tasks.Task{ID: "t", Name: "A"}, Run: &tasks.TaskRun{ID: "real", TaskID: "t", Status: "failed"}}
+	if err := s.workflows().ProjectRunNotice(ctx, ev, false); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(3 * time.Minute)
+	if err := s.workflows().ProjectRunNotice(ctx, ev, false); err != nil {
+		t.Fatal(err)
+	}
+	ev.Run.ID = "second"
+	if err := s.workflows().ProjectRunNotice(ctx, ev, false); err != nil {
+		t.Fatal(err)
+	}
+	list, err := auto.ListNotifications(ctx, automation.NotificationFilter{Source: automation.SourceTasks})
+	if err != nil || list.Total != 2 {
+		t.Fatalf("want two distinct failure notices, got %d %v", list.Total, err)
+	}
+}
+
+func TestRecoveryAttachRebuildsReceipts(t *testing.T) {
+	ctx := t.Context()
+	s := fixtureStore(t)
+	e, err := s.tasksEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := pairedPlan()
+	members, err := e.CreateMiningGroup(ctx, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.wenMiningEngine(); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", sqliteDSN(filepath.Join(s.dir, "mining", "mining.sqlite")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for i, tk := range members {
+		for slot := 1; slot <= 2; slot++ {
+			for leg := 0; leg < 5; leg++ {
+				status := "confirmed"
+				if i == 1 && slot == 2 {
+					status = "failed"
+				}
+				id := fmt.Sprintf("%d-%d-%d", i, slot, leg)
+				_, err = db.Exec(`INSERT INTO mining_entries(id,wallet_id,cluster,round_slot,kind,amount_sol,status,tx_signature,review_id,mining_task_id,created_at)
+VALUES(?,?,'devnet',?,'commit',0.012,?,?,?,?,1)`, id, plan.Members[i].WalletID, slot, status, fmt.Sprintf("sig%d-%d", i, slot), fmt.Sprintf("review%d-%d", i, slot), tk.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = reopenFixtureStore(t, s.dir)
+	s.providerFixture = true
+	e, err = s.tasksEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, cancel := context.WithCancel(ctx)
+	defer cancel()
+	s.startTaskEventBridge(sub, e)
+	s.startTaskEventBridge(sub, e)
+	s.busNotifyMu.Lock()
+	handle := s.taskBridge
+	s.busNotifyMu.Unlock()
+	if _, err = s.wenMiningEngine(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		a, _ := e.Store().GetTask(ctx, members[0].ID)
+		b, _ := e.Store().GetTask(ctx, members[1].ID)
+		if a.MiningRounds == 2 && b.Status == tasks.StatusPaused {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-handle.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("bridge did not stop")
+	}
+	for i, tk := range members {
+		got, err := e.Store().GetTask(ctx, tk.ID)
+		if err != nil || got.RunCount != 0 || (i == 0 && (got.MiningRounds != 2 || got.Status != tasks.StatusCompleted)) || (i == 1 && (got.MiningRounds != 1 || got.Status != tasks.StatusPaused)) {
+			t.Errorf("incorrect durable member %d rounds=%d status=%s runs=%d err=%v", i, got.MiningRounds, got.Status, got.RunCount, err)
+		}
+	}
+}
+
+func TestRecoveryOutboundAndTriggerGuards(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	q := make(chan []byte, streamOutboundBufferSize)
+	put := streamWriterQueue(ctx, q)
+	for i := 0; i < cap(q); i++ {
+		put([]byte("old"))
+	}
+	put([]byte("latest"))
+	var last string
+	gap := false
+	for len(q) > 0 {
+		last = string(<-q)
+		gap = gap || strings.Contains(last, `"gap":true`)
+	}
+	if !gap || last != "latest" {
+		t.Fatal("last frame or gap missing")
+	}
+	cancel()
+	put([]byte("after"))
+	if len(q) != 0 {
+		t.Fatal("enqueued after close")
+	}
+	ev := wenmining.MiningEvent{Event: "round.opened", Cluster: "devnet", RoundSlot: 23}
+	round := wenmining.RoundTelemetry{Cluster: "devnet", ProgramID: "program", LedgerID: "ledger", RoundSlot: 23, Phase: "commit", RemainingSec: 200, Source: "devnet-rpc"}
+	if !validTaskOpening(ev, round, false) {
+		t.Fatal("verified round not admitted")
+	}
+	for _, change := range []func(*wenmining.MiningEvent, *wenmining.RoundTelemetry){
+		func(e *wenmining.MiningEvent, r *wenmining.RoundTelemetry) { e.Event = "round.updated" },
+		func(e *wenmining.MiningEvent, r *wenmining.RoundTelemetry) { r.Phase = "reveal" },
+		func(e *wenmining.MiningEvent, r *wenmining.RoundTelemetry) { e.RoundSlot++ },
+		func(e *wenmining.MiningEvent, r *wenmining.RoundTelemetry) { r.Source = "simulation" },
+		func(e *wenmining.MiningEvent, r *wenmining.RoundTelemetry) { e.Gap = true },
+	} {
+		copyEv, copyRound := ev, round
+		change(&copyEv, &copyRound)
+		if validTaskOpening(copyEv, copyRound, false) {
+			t.Fatal("unproven opening admitted")
+		}
+	}
+}
+
+func TestRecoveryRejectsUncommittedNotice(t *testing.T) {
+	s := fixtureStore(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	e, err := s.tasksEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	auto, err := s.automationService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); s.runNotificationsBridge(ctx) }()
+	defer func() { cancel(); <-done }()
+	// A valid-looking hint cannot replace a committed task run. Send a kill
+	// notice after it as an ordered barrier for this single subscriber.
+	fake := tasks.TaskEvent{Event: "task.run.completed", TaskID: "missing", Task: &tasks.Task{ID: "missing", Name: "unknown"}, Run: &tasks.TaskRun{TaskID: "missing", ID: "uncommitted", Status: "failed"}}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		e.PublishEvent(fake)
+		e.PublishEvent(tasks.TaskEvent{Event: "tasks.killed", Timestamp: 100000})
+		list, err := auto.ListNotifications(ctx, automation.NotificationFilter{Source: automation.SourceTasks})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ready := false
+		for _, n := range list.Notifications {
+			if n.DedupeKey == "task-run:uncommitted" {
+				t.Fatal("published an uncommitted task notification")
+			}
+			if n.Kind == "kill_switch" {
+				ready = true
+			}
+		}
+		if ready {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("bridge did not consume barrier")
 }

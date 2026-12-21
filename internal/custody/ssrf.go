@@ -12,21 +12,12 @@ import (
 	"github.com/fased-ai/fased-app/internal/netguard"
 )
 
-// IsPublicUnicastIP delegates to the unified netguard IP classifier.
-func IsPublicUnicastIP(raw netip.Addr) bool {
-	return netguard.IsPublicUnicastIP(raw)
-}
-
-func isLoopbackHostname(host string) bool {
-	return netguard.IsLoopbackHostname(host)
-}
-
 func isLoopbackURL(raw string) bool {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
 		return false
 	}
-	return isLoopbackHostname(u.Hostname())
+	return netguard.IsLoopbackHostname(u.Hostname())
 }
 
 // NewSafeTransport constructs an HTTP transport backed by internal/netguard.

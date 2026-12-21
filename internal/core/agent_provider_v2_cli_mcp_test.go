@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/fased-ai/fased-app/internal/agents"
+	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/tasks"
 )
 
@@ -116,7 +118,7 @@ func postCLIMCPRPC(t *testing.T, url, bearer, body string) (int, map[string]any)
 }
 
 func TestCLIMCPBridgeEndToEnd(t *testing.T) {
-	t.Cleanup(evictCodexAppServerSessions)
+	t.Cleanup(providers.EvictCodexAppServerSessions)
 	s := fixtureStore(t)
 
 	eng, err := s.tasksEngine()
@@ -134,9 +136,9 @@ func TestCLIMCPBridgeEndToEnd(t *testing.T) {
 		t.Fatalf("CreateTask: %v", err)
 	}
 
-	var claudeSawToolCount int
-	var codexSawToolCount int
-	var geminiSawToolCount int
+	var claudeSawTools bool
+	var codexSawTools bool
+	var geminiSawTools bool
 	var gotDraftTaskApprovalID string
 	var gotKillApprovalID string
 
@@ -197,11 +199,11 @@ func TestCLIMCPBridgeEndToEnd(t *testing.T) {
 				if err := json.Unmarshal(rawCfg, &cfg); err != nil {
 					t.Fatal(err)
 				}
-				srvCfg := cfg.MCPServers[cliMCPServerName]
-				if srvCfg.Type != "http" || srvCfg.URL == "" || !strings.Contains(srvCfg.Headers["Authorization"], "${"+cliMCPBearerEnvVar+"}") {
+				srvCfg := cfg.MCPServers[agents.CLIMCPServerName]
+				if srvCfg.Type != "http" || srvCfg.URL == "" || !strings.Contains(srvCfg.Headers["Authorization"], "${"+agents.CLIMCPBearerEnvVar+"}") {
 					t.Fatalf("unexpected claude mcp config: %+v", srvCfg)
 				}
-				tok := envLookup(env, cliMCPBearerEnvVar)
+				tok := envLookup(env, agents.CLIMCPBearerEnvVar)
 				if tok == "" {
 					t.Fatal("missing FASED_MCP_BRIDGE_TOKEN in claude env")
 				}
@@ -224,8 +226,15 @@ func TestCLIMCPBridgeEndToEnd(t *testing.T) {
 					t.Fatalf("claude tools/list returned %d", codeList)
 				}
 				toolsSlice, _ := listRes["result"].(map[string]any)["tools"].([]any)
-				claudeSawToolCount = len(toolsSlice)
+				checkOwnerMCPTools(t, toolsSlice)
+				claudeSawTools = true
 
+				// The CLI bridge uses the same account boundary as ordinary tools.
+				_, refusal := postCLIMCPRPC(t, srvCfg.URL, tok, `{"jsonrpc":"2.0","id":55,"method":"tools/call","params":{"name":"draft_live_trade_order","arguments":{"accountId":"venue:missing","venue":"hyperliquid","symbol":"BTC","side":"buy","quantity":1,"strategy":"limit","entryPrice":100}}}`)
+				result, _ := refusal["result"].(map[string]any)
+				if result["isError"] != true && refusal["error"] == nil {
+					t.Fatal("CLI accepted a live order draft for a missing account")
+				}
 				// Call Read tools: tasks_list & tasks_runs.
 				_, runsRPC := postCLIMCPRPC(t, srvCfg.URL, tok, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"tasks_runs","arguments":{"taskId":"`+taskObj.ID+`","limit":5}}}`)
 				if errFlag, _ := runsRPC["result"].(map[string]any)["isError"].(bool); errFlag {
@@ -277,13 +286,14 @@ func TestCLIMCPBridgeEndToEnd(t *testing.T) {
 						_ = json.Unmarshal([]byte(strings.TrimPrefix(a, "mcp_servers.fased.url=")), &baseURL)
 					}
 				}
-				tok := envLookup(env, cliMCPBearerEnvVar)
+				tok := envLookup(env, agents.CLIMCPBearerEnvVar)
 				if baseURL == "" || tok == "" {
 					t.Fatalf("missing codex baseURL=%q or token", baseURL)
 				}
 				_, listRes := postCLIMCPRPC(t, baseURL, tok, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
 				toolsSlice, _ := listRes["result"].(map[string]any)["tools"].([]any)
-				codexSawToolCount = len(toolsSlice)
+				checkOwnerMCPTools(t, toolsSlice)
+				codexSawTools = true
 
 				// Draft kill switch via codex MCP bridge.
 				_, ksRPC := postCLIMCPRPC(t, baseURL, tok, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"draft_kill_switch","arguments":{"engaged":true,"reason":"drawdown cap"}}}`)
@@ -320,14 +330,15 @@ func TestCLIMCPBridgeEndToEnd(t *testing.T) {
 				if err := json.Unmarshal(rawCfg, &cfg); err != nil {
 					t.Fatal(err)
 				}
-				gSrv := cfg.MCPServers[cliMCPServerName]
+				gSrv := cfg.MCPServers[agents.CLIMCPServerName]
 				if gSrv.HTTPURL == "" || !gSrv.Trust || !strings.HasPrefix(gSrv.Headers["Authorization"], "Bearer ") {
 					t.Fatalf("unexpected gemini settings: %+v", gSrv)
 				}
 				tok := strings.TrimPrefix(gSrv.Headers["Authorization"], "Bearer ")
 				_, listRes := postCLIMCPRPC(t, gSrv.HTTPURL, tok, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
 				toolsSlice, _ := listRes["result"].(map[string]any)["tools"].([]any)
-				geminiSawToolCount = len(toolsSlice)
+				checkOwnerMCPTools(t, toolsSlice)
+				geminiSawTools = true
 
 				return fakeCLIStartResult{
 					lines: []string{
@@ -339,22 +350,22 @@ func TestCLIMCPBridgeEndToEnd(t *testing.T) {
 		},
 	}
 
-	s.provider.mu.Lock()
-	s.provider.cliRunner = runner
-	s.provider.mu.Unlock()
+	s.AI.State.Mu.Lock()
+	s.AI.State.CliRunner = runner
+	s.AI.State.Mu.Unlock()
 
-	claudeConn, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "cli-connect", Provider: "anthropic", Binary: "claude", Passphrase: testPassword})
+	claudeConn, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "cli-connect", Provider: "anthropic", Binary: "claude", Passphrase: testPassword})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !claudeConn.MCPBridgeEnabled {
 		t.Fatal("expected MCPBridgeEnabled=true on CLI connection view")
 	}
-	codexConn, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "cli-connect", Provider: "openai", Binary: "codex", Passphrase: testPassword})
+	codexConn, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "cli-connect", Provider: "openai", Binary: "codex", Passphrase: testPassword})
 	if err != nil {
 		t.Fatal(err)
 	}
-	geminiConn, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "cli-connect", Provider: "google", Binary: "gemini", Passphrase: testPassword})
+	geminiConn, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "cli-connect", Provider: "google", Binary: "gemini", Passphrase: testPassword})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,8 +382,8 @@ func TestCLIMCPBridgeEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Claude RunAgentV2Turn: %v", err)
 	}
-	if claudeSawToolCount != 84 {
-		t.Fatalf("expected claude to see 84 MCP tools, got %d", claudeSawToolCount)
+	if !claudeSawTools {
+		t.Fatal("claude did not list MCP tools")
 	}
 	if !claudeRes.AwaitingApproval || gotDraftTaskApprovalID == "" {
 		t.Fatalf("expected awaiting approval & draftTaskApprovalID, got awaiting=%v id=%q", claudeRes.AwaitingApproval, gotDraftTaskApprovalID)
@@ -380,7 +391,7 @@ func TestCLIMCPBridgeEndToEnd(t *testing.T) {
 	if !strings.Contains(strings.Join(claudeEvents, ","), "approval_required") {
 		t.Fatalf("expected approval_required SSE event, got %v", claudeEvents)
 	}
-	if _, err := s.ResolveAgentV2Approval(t.Context(), gotDraftTaskApprovalID, "approve", "confirm pause", false, nil); err != nil {
+	if _, err := s.ResolveAgentV2ApprovalWithSecret(t.Context(), gotDraftTaskApprovalID, "approve", "confirm pause", nil, false, nil); err != nil {
 		t.Fatalf("ResolveAgentV2Approval pause failed: %v", err)
 	}
 	pausedTask, err := eng.Store().GetTask(t.Context(), taskObj.ID)
@@ -397,10 +408,10 @@ func TestCLIMCPBridgeEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Codex RunAgentV2Turn: %v", err)
 	}
-	if codexSawToolCount != 84 || !codexRes.AwaitingApproval || gotKillApprovalID == "" {
-		t.Fatalf("unexpected codex MCP result: tools=%d awaiting=%v killID=%q", codexSawToolCount, codexRes.AwaitingApproval, gotKillApprovalID)
+	if !codexSawTools || !codexRes.AwaitingApproval || gotKillApprovalID == "" {
+		t.Fatalf("unexpected codex MCP result: tools=%v awaiting=%v killID=%q", codexSawTools, codexRes.AwaitingApproval, gotKillApprovalID)
 	}
-	if _, err := s.ResolveAgentV2Approval(t.Context(), gotKillApprovalID, "approve", "halt now", false, nil); err != nil {
+	if _, err := s.ResolveAgentV2ApprovalWithSecret(t.Context(), gotKillApprovalID, "approve", "halt now", nil, false, nil); err != nil {
 		t.Fatalf("ResolveAgentV2Approval kill failed: %v", err)
 	}
 	if !s.isGlobalKillActive(t.Context()) {
@@ -415,8 +426,8 @@ func TestCLIMCPBridgeEndToEnd(t *testing.T) {
 	if _, err := s.RunAgentV2Turn(t.Context(), geminiThread.ID, AgentV2PromptInput{Content: "Check workspace"}, nil); err != nil {
 		t.Fatalf("Gemini RunAgentV2Turn: %v", err)
 	}
-	if geminiSawToolCount != 84 {
-		t.Fatalf("expected gemini to see 84 MCP tools, got %d", geminiSawToolCount)
+	if !geminiSawTools {
+		t.Fatal("gemini did not list MCP tools")
 	}
 
 	// 4. Side question (Tools: nil) must NOT receive Codex MCP flags.
@@ -478,11 +489,11 @@ func TestProviderCLIAutoInstallAndManagedPath(t *testing.T) {
 		},
 	}
 
-	s.provider.mu.Lock()
-	s.provider.cliRunner = dynRunner
-	s.provider.mu.Unlock()
+	s.AI.State.Mu.Lock()
+	s.AI.State.CliRunner = dynRunner
+	s.AI.State.Mu.Unlock()
 
-	probe, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "cli-probe"})
+	probe, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "cli-probe"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -499,7 +510,7 @@ func TestProviderCLIAutoInstallAndManagedPath(t *testing.T) {
 		t.Fatalf("expected claude !Installed && CanAutoInstall, got %+v", claudeBefore)
 	}
 
-	if _, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	if _, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:   "cli-install",
 		Provider: "google",
 		Binary:   "antigravity",
@@ -507,7 +518,7 @@ func TestProviderCLIAutoInstallAndManagedPath(t *testing.T) {
 		t.Fatal("expected antigravity cli-install to be refused")
 	}
 
-	afterInstall, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	afterInstall, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:   "cli-install",
 		Provider: "anthropic",
 		Binary:   "claude",
@@ -540,12 +551,12 @@ func TestProviderCLIAutoInstallAndManagedPath(t *testing.T) {
 	if err := os.WriteFile(fakeGemini, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got := findCLIInManagedDirs("gemini"); got != fakeGemini {
+	if got := providers.FindCLIInManagedDirs("gemini"); got != fakeGemini {
 		t.Fatalf("findCLIInManagedDirs(gemini) = %q, want %q", got, fakeGemini)
 	}
 
 	// Verify writeCLIMCPTempConfig enforces 0600 file and 0700 dir.
-	dir, cfgFile, err := writeCLIMCPTempConfig("settings.json", map[string]any{"ok": true})
+	dir, cfgFile, err := providers.WriteCLIMCPTempConfig("settings.json", map[string]any{"ok": true})
 	if err != nil {
 		t.Fatal(err)
 	}

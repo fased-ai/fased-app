@@ -705,7 +705,7 @@ func waitForHardenedHealth(ctx context.Context, listen string, timeout time.Dura
 	}
 	deadline, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	client := &http.Client{Timeout: 2 * time.Second}
+	client := &http.Client{Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	healthURL := "http://" + normListen + "/api/v1/health"
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
@@ -714,9 +714,11 @@ func waitForHardenedHealth(ctx context.Context, listen string, timeout time.Dura
 		if err == nil {
 			resp, dErr := client.Do(req)
 			if dErr == nil {
-				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+				raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 				_ = resp.Body.Close()
-				if resp.StatusCode == http.StatusOK {
+				var health core.Health
+				if resp.StatusCode == http.StatusOK && readErr == nil && json.Unmarshal(raw, &health) == nil &&
+					health.Status == "ok" && health.Version != "" && health.InstanceID != "" {
 					return nil
 				}
 			}
@@ -789,7 +791,7 @@ func restoreOrRemoveFile(path string, content []byte, existed bool, mode os.File
 		}
 		return nil
 	}
-	return os.WriteFile(path, content, mode)
+	return writeHardenedFileAtomic(path, content, mode, -1, -1)
 }
 
 func installHardenedServer(
@@ -850,37 +852,46 @@ func installHardenedServer(
 		ProxySecretFile: plan.ProxySecretFile,
 	}
 
-	prevSignerUnit, hadSignerUnit, err := readFileIfExists(signerUnitPath)
-	if err != nil {
-		return err
+	// Keep the app, signer and all updater definitions in one rollback set.
+	units := []struct {
+		path, body string
+		prior      []byte
+		existed    bool
+	}{
+		{path: signerUnitPath, body: plan.SignerServiceUnit},
+		{path: appUnitPath, body: plan.ServiceUnit},
+		{path: updaterSvcPath, body: buildHardenedUpdaterServiceUnit(unitSpec)},
+		{path: updaterPathUnitPath, body: buildHardenedUpdaterPathUnit(unitSpec)},
+		{path: updaterTimerPath, body: buildHardenedUpdaterTimerUnit()},
 	}
-	prevAppUnit, hadAppUnit, err := readFileIfExists(appUnitPath)
-	if err != nil {
-		return err
+	isUpgrade := false
+	for i := range units {
+		u := &units[i]
+		u.prior, u.existed, err = readFileIfExists(u.path)
+		if err != nil {
+			return err
+		}
+		isUpgrade = isUpgrade || u.existed
 	}
 	prevCfg, hadCfg, err := readFileIfExists(cfgPath)
 	if err != nil {
 		return err
 	}
-	prevBinBackup := resolvedBin + ".prev"
-	hadPrevBin := false
+	// The updater owns .prev. Installer recovery must not overwrite it.
+	var prevBinBackup string
 	if installBinary {
 		if _, statErr := os.Stat(resolvedBin); statErr == nil {
-			_ = os.Remove(prevBinBackup)
-			if cErr := copyHardenedFileSynced(resolvedBin, prevBinBackup, 0755); cErr != nil {
-				return cErr
+			prevBinBackup, err = saveHardenedBinary(resolvedBin)
+			if err != nil {
+				return err
 			}
-			hadPrevBin = true
+			isUpgrade = true
 		} else if !errors.Is(statErr, os.ErrNotExist) {
 			return statErr
 		}
 	}
-	isUpgrade := hadSignerUnit || hadAppUnit || hadPrevBin
 
 	rollbackUpgrade := func(cause error) error {
-		if hadPrevBin {
-			defer os.Remove(prevBinBackup)
-		}
 		if !isUpgrade {
 			return cause
 		}
@@ -892,33 +903,39 @@ func installHardenedServer(
 				rbErrs = append(rbErrs, sErr)
 			}
 		}
-		if hadPrevBin {
-			_ = os.Chmod(prevBinBackup, 0755)
+		if prevBinBackup != "" {
 			if rErr := os.Rename(prevBinBackup, resolvedBin); rErr != nil {
-				if cErr := copyHardenedFileSynced(prevBinBackup, resolvedBin, 0755); cErr != nil {
-					rbErrs = append(rbErrs, fmt.Errorf("restore binary: %w", rErr))
-				}
+				rbErrs = append(rbErrs, fmt.Errorf("restore binary (saved at %s): %w", prevBinBackup, rErr))
 			}
 		}
-		if rErr := restoreOrRemoveFile(signerUnitPath, prevSignerUnit, hadSignerUnit, 0644); rErr != nil {
-			rbErrs = append(rbErrs, rErr)
+		for _, u := range units {
+			if rErr := restoreOrRemoveFile(u.path, u.prior, u.existed, 0644); rErr != nil {
+				rbErrs = append(rbErrs, rErr)
+			}
 		}
-		if rErr := restoreOrRemoveFile(appUnitPath, prevAppUnit, hadAppUnit, 0644); rErr != nil {
-			rbErrs = append(rbErrs, rErr)
+		cfgMode := os.FileMode(0600)
+		if cfgPath != legacyCfgPath {
+			cfgMode = 0644
 		}
-		if rErr := restoreOrRemoveFile(cfgPath, prevCfg, hadCfg, 0600); rErr != nil {
+		if rErr := restoreOrRemoveFile(cfgPath, prevCfg, hadCfg, cfgMode); rErr != nil {
 			rbErrs = append(rbErrs, rErr)
 		} else if hadCfg {
 			if oErr := serverHardenedOwnershipFix(rbCtx, cfgPath, ""); oErr != nil {
 				rbErrs = append(rbErrs, oErr)
 			}
 		}
-		if shouldStart {
+		if shouldStart && len(rbErrs) == 0 {
 			if dErr := serverSystemctlSystem(rbCtx, "daemon-reload"); dErr != nil {
 				rbErrs = append(rbErrs, dErr)
-			}
-			if cErr := controlHardenedServerService(rbCtx, "start"); cErr != nil {
+			} else if cErr := controlHardenedServerService(rbCtx, "start"); cErr != nil {
 				rbErrs = append(rbErrs, cErr)
+			} else {
+				var prior serverConfig
+				if !hadCfg || json.Unmarshal(prevCfg, &prior) != nil || prior.Listen == "" {
+					rbErrs = append(rbErrs, errors.New("cannot verify restored server without prior listener"))
+				} else if probeErr := serverHardenedHealthProbe(rbCtx, prior.Listen, serverHardenedHealthTimeout); probeErr != nil {
+					rbErrs = append(rbErrs, fmt.Errorf("restored server health: %w", probeErr))
+				}
 			}
 		}
 		if len(rbErrs) > 0 {
@@ -971,20 +988,10 @@ func installHardenedServer(
 		}
 		plan.CompanionBody = strings.ReplaceAll(plan.CompanionBody, proxySecretPlaceholder, secret)
 	}
-	if err = os.WriteFile(signerUnitPath, []byte(plan.SignerServiceUnit), 0644); err != nil {
-		return rollbackUpgrade(err)
-	}
-	if err = os.WriteFile(appUnitPath, []byte(plan.ServiceUnit), 0644); err != nil {
-		return rollbackUpgrade(err)
-	}
-	if err = os.WriteFile(updaterSvcPath, []byte(buildHardenedUpdaterServiceUnit(unitSpec)), 0644); err != nil {
-		return rollbackUpgrade(err)
-	}
-	if err = os.WriteFile(updaterPathUnitPath, []byte(buildHardenedUpdaterPathUnit(unitSpec)), 0644); err != nil {
-		return rollbackUpgrade(err)
-	}
-	if err = os.WriteFile(updaterTimerPath, []byte(buildHardenedUpdaterTimerUnit()), 0644); err != nil {
-		return rollbackUpgrade(err)
+	for _, u := range units {
+		if err = writeHardenedFileAtomic(u.path, []byte(u.body), 0644, -1, -1); err != nil {
+			return rollbackUpgrade(err)
+		}
 	}
 
 	companionPath := ""
@@ -1028,7 +1035,6 @@ func installHardenedServer(
 		if err = writeHardenedFileAtomic(cfgPath, rawCfg, 0o644, 0, 0); err != nil {
 			return rollbackUpgrade(err)
 		}
-		_ = os.Remove(legacyCfgPath)
 		if err = serverHardenedOwnershipFix(osCtx, cfgPath, companionPath); err != nil {
 			return rollbackUpgrade(err)
 		}
@@ -1043,7 +1049,10 @@ func installHardenedServer(
 
 	started := false
 	if shouldStart {
-		sCtx, sCancel := context.WithTimeout(context.Background(), 35*time.Second)
+		// First boot may initialize a new database and protected signer. Reserve
+		// separate time for systemd setup and enabling updater triggers.
+		const installHealthTimeout = time.Minute
+		sCtx, sCancel := context.WithTimeout(context.Background(), installHealthTimeout+35*time.Second)
 		defer sCancel()
 		if err = serverSystemctlSystem(sCtx, "daemon-reload"); err != nil {
 			return rollbackUpgrade(err)
@@ -1066,7 +1075,7 @@ func installHardenedServer(
 				return rollbackUpgrade(err)
 			}
 		}
-		if err = serverHardenedHealthProbe(sCtx, plan.Listen, serverHardenedHealthTimeout); err != nil {
+		if err = serverHardenedHealthProbe(sCtx, plan.Listen, installHealthTimeout); err != nil {
 			return rollbackUpgrade(err)
 		}
 		if err = serverSystemctlSystem(sCtx, "enable", "--now", hardenedUpdaterPathUnit); err != nil {
@@ -1078,7 +1087,10 @@ func installHardenedServer(
 		started = true
 	}
 
-	if hadPrevBin {
+	if cfgPath != legacyCfgPath {
+		_ = os.Remove(legacyCfgPath)
+	}
+	if prevBinBackup != "" {
 		_ = os.Remove(prevBinBackup)
 	}
 	_ = noQR
@@ -1234,41 +1246,27 @@ func uninstallHardenedServer(ctx context.Context, cfg *serverConfig, absData, ab
 	return nil
 }
 
-func copyHardenedFileSynced(srcPath, dstPath string, mode os.FileMode) error {
-	src, err := os.Open(srcPath)
+func saveHardenedBinary(path string) (string, error) {
+	src, err := os.Open(path)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer src.Close()
-	tmpFile, err := os.CreateTemp(filepath.Dir(dstPath), ".fased-copy-*")
+	f, err := os.CreateTemp(filepath.Dir(path), ".fased-rollback-*")
 	if err != nil {
-		return err
+		return "", err
 	}
-	tmpPath := tmpFile.Name()
-	keep := false
-	defer func() {
-		if !keep {
-			_ = tmpFile.Close()
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if _, err := io.Copy(tmpFile, src); err != nil {
-		return err
+	if _, err = io.Copy(f, src); err == nil {
+		err = f.Chmod(0755)
 	}
-	if err := tmpFile.Sync(); err != nil {
-		return err
+	if err == nil {
+		err = f.Sync()
 	}
-	if err := tmpFile.Chmod(mode); err != nil {
-		return err
+	if err = errors.Join(err, f.Close()); err != nil {
+		_ = os.Remove(f.Name())
+		return "", err
 	}
-	if err := tmpFile.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, dstPath); err != nil {
-		return err
-	}
-	keep = true
-	return nil
+	return f.Name(), nil
 }
 
 // ensureHardenedPrivateDir checks private directory invariants without requiring root to own service-user state.

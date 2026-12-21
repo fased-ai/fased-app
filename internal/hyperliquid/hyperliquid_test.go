@@ -352,7 +352,7 @@ func TestControlledHyperliquidEndToEndFlow(t *testing.T) {
 		t.Fatalf("SubmitSignedUpdateLeverage got %+v, err=%v", levRes, err)
 	}
 
-	preview, intent, err := PreviewOrder(snap, policy, OrderDraft{
+	preview, intent, err := PreviewOrderForProfile(snap, policy, OrderDraft{
 		Asset:         "ETH",
 		IsBuy:         true,
 		LimitPrice:    "3200.50",
@@ -360,7 +360,7 @@ func TestControlledHyperliquidEndToEndFlow(t *testing.T) {
 		Leverage:      5,
 		TimeInForce:   "Gtc",
 		ClientOrderID: "0x11111111111111111111111111111111",
-	}, 1000, 1001, now)
+	}, 1000, 1001, now, false, 0)
 	if err != nil {
 		t.Fatalf("PreviewOrder: %v", err)
 	}
@@ -438,7 +438,7 @@ func TestPreviewOrderMarginModeAndOnlyIsolated(t *testing.T) {
 		ExpiresAt:                 now + 3600,
 	}
 	trueVal := true
-	_, crossIntent, err := PreviewOrder(snap, policy, OrderDraft{
+	_, crossIntent, err := PreviewOrderForProfile(snap, policy, OrderDraft{
 		Asset:       "ETH",
 		IsBuy:       true,
 		IsCross:     &trueVal,
@@ -446,12 +446,12 @@ func TestPreviewOrderMarginModeAndOnlyIsolated(t *testing.T) {
 		Size:        "0.5",
 		Leverage:    5,
 		TimeInForce: "Gtc",
-	}, 0, 100, now)
+	}, 0, 100, now, false, 0)
 	if err != nil || !crossIntent.IsCross {
 		t.Fatalf("expected IsCross=true on non-onlyIsolated market, got isCross=%v err=%v", crossIntent.IsCross, err)
 	}
 
-	if _, _, err := PreviewOrder(snap, policy, OrderDraft{
+	if _, _, err := PreviewOrderForProfile(snap, policy, OrderDraft{
 		Asset:       "MEME",
 		IsBuy:       true,
 		IsCross:     &trueVal,
@@ -459,7 +459,7 @@ func TestPreviewOrderMarginModeAndOnlyIsolated(t *testing.T) {
 		Size:        "10",
 		Leverage:    5,
 		TimeInForce: "Gtc",
-	}, 0, 101, now); err == nil {
+	}, 0, 101, now, false, 0); err == nil {
 		t.Fatal("accepted cross margin order on onlyIsolated market")
 	}
 }
@@ -603,14 +603,14 @@ func TestPreviewOrderPerpPricePrecision(t *testing.T) {
 		{name: "exceeds max decimals rejected", asset: "BTC", price: "99999.12", size: "0.01", wantErr: "decimal places"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, _, err := PreviewOrder(snap, policy, OrderDraft{
+			_, _, err := PreviewOrderForProfile(snap, policy, OrderDraft{
 				Asset:       tc.asset,
 				IsBuy:       true,
 				LimitPrice:  tc.price,
 				Size:        tc.size,
 				Leverage:    5,
 				TimeInForce: "Gtc",
-			}, 0, 100, now)
+			}, 0, 100, now, false, 0)
 			if tc.wantErr == "" && err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -640,16 +640,16 @@ func TestWave6HyperliquidBuilderCodesAndApprovePayload(t *testing.T) {
 		ExpiresAt:                 now + 3600,
 	}
 	builderAddr := "0x111122223333444455556666777788889999aaaa"
-	prevBase, _, err := PreviewOrder(snap, policy, OrderDraft{
+	prevBase, _, err := PreviewOrderForProfile(snap, policy, OrderDraft{
 		Asset: "BTC", IsBuy: true, LimitPrice: "100000", Size: "0.01", Leverage: 5, TimeInForce: "Gtc",
-	}, 0, 100, now)
+	}, 0, 100, now, false, 0)
 	if err != nil {
 		t.Fatalf("PreviewOrder(base): %v", err)
 	}
-	prevBuilder, intentBuilder, err := PreviewOrder(snap, policy, OrderDraft{
+	prevBuilder, intentBuilder, err := PreviewOrderForProfile(snap, policy, OrderDraft{
 		Asset: "BTC", IsBuy: true, LimitPrice: "100000", Size: "0.01", Leverage: 5, TimeInForce: "Gtc",
 		BuilderAddress: builderAddr, BuilderFeeTenthsBps: 30,
-	}, 0, 100, now)
+	}, 0, 100, now, false, 0)
 	if err != nil {
 		t.Fatalf("PreviewOrder(builder): %v", err)
 	}
@@ -660,10 +660,10 @@ func TestWave6HyperliquidBuilderCodesAndApprovePayload(t *testing.T) {
 		t.Fatal("expected builder code to change EIP-712 ConnectionID deterministically")
 	}
 	// Exceeding Hyperliquid 0.10% perp cap (100 tenths-of-bps) must fail closed.
-	if _, _, err := PreviewOrder(snap, policy, OrderDraft{
+	if _, _, err := PreviewOrderForProfile(snap, policy, OrderDraft{
 		Asset: "BTC", IsBuy: true, LimitPrice: "100000", Size: "0.01", Leverage: 5, TimeInForce: "Gtc",
 		BuilderAddress: builderAddr, BuilderFeeTenthsBps: 101,
-	}, 0, 100, now); err == nil {
+	}, 0, 100, now, false, 0); err == nil {
 		t.Fatal("expected >0.10% builder fee cap rejection")
 	}
 	wireBody, err := BuildOrderWirePayload(intentBuilder, &venuecrypto.HyperliquidSignedAction{

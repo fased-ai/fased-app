@@ -53,7 +53,7 @@ func (s *Service) GetCrossExchangeComposite(ctx context.Context, rawBase string,
 		return hit, nil
 	}
 
-	raw, err := s.flight.Do(cacheKey, func() (any, error) {
+	raw, err := s.flight.Do(ctx, cacheKey, func(ctx context.Context) (any, error) {
 		nowSec := s.now().UTC().Unix()
 		if s.fixtureMode {
 			snap := buildFixtureComposite(base, windowSec, nowSec)
@@ -108,7 +108,7 @@ func (s *Service) GetCrossExchangeComposite(ctx context.Context, rawBase string,
 			}
 			if strings.EqualFold(tr.Side, "buy") {
 				buyByVenue[vmKey] += ntl
-			} else {
+			} else if strings.EqualFold(tr.Side, "sell") {
 				sellByVenue[vmKey] += ntl
 			}
 		}
@@ -140,7 +140,7 @@ func (s *Service) GetCrossExchangeComposite(ctx context.Context, rawBase string,
 					}
 					if strings.EqualFold(t.Side, "buy") {
 						buyByVenue[vmKey] += ntl
-					} else {
+					} else if strings.EqualFold(t.Side, "sell") {
 						sellByVenue[vmKey] += ntl
 					}
 					cachedAllTrades = append(cachedAllTrades, RecordedTrade{
@@ -690,7 +690,7 @@ func (s *Service) fetchKrakenFuturesLeg(ctx context.Context, base string) VenueC
 		tickers, hasCached = s.krakenTickersCache.get("all")
 	}
 	if !hasCached {
-		raw, err := s.flight.Do("kraken-futures-tickers", func() (any, error) {
+		raw, err := s.flight.Do(ctx, "kraken-futures-tickers", func(ctx context.Context) (any, error) {
 			tCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 			defer cancel()
 			code, body, err := s.getRawUpstream(tCtx, "https://futures.kraken.com/derivatives/api/v3/tickers")
@@ -736,7 +736,7 @@ func (s *Service) fetchLighterFundingRates(ctx context.Context) map[string]float
 			return hit
 		}
 	}
-	raw, err := s.flight.Do("lighter-funding-rates", func() (any, error) {
+	raw, err := s.flight.Do(ctx, "lighter-funding-rates", func(ctx context.Context) (any, error) {
 		tCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		defer cancel()
 		code, body, err := s.getRawUpstream(tCtx, "https://mainnet.zklighter.elliot.ai/api/v1/funding-rates")
@@ -1233,8 +1233,10 @@ func (s *Service) buildCompositeHistory(
 		if delta <= 0 {
 			delta = tr.Price * tr.Size
 		}
-		if !strings.EqualFold(tr.Side, "buy") {
+		if strings.EqualFold(tr.Side, "sell") {
 			delta = -delta
+		} else if !strings.EqualFold(tr.Side, "buy") {
+			continue
 		}
 		if inferTradeMarketType(tr.Venue, tr.Symbol) == "spot" {
 			spotDeltaByBucket[bk] += delta

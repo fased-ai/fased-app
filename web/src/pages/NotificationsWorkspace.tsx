@@ -1,7 +1,7 @@
 import "../components/settings-modal.css";
 import "../components/notifications.css";
 import "./HubWorkspaces.css";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bell,
   BellOff,
@@ -61,6 +61,7 @@ export function NotificationsWorkspace() {
   const { core, tab, navigate, openSettingsModal } = useWorkspace();
   const {
     liveNotices,
+    refreshLiveNotices,
     unread,
     markAllLiveNoticesRead,
     markLiveNoticeRead,
@@ -73,6 +74,34 @@ export function NotificationsWorkspace() {
   } = useNotifications();
 
   const activeTab = resolveNotifTab(tab);
+  const [retryId, setRetryId] = useState("");
+  const [deliveryNote, setDeliveryNote] = useState("");
+  useEffect(() => {
+    if (activeTab === "inbox") void refreshLiveNotices();
+  }, [activeTab, refreshLiveNotices]);
+  async function retryWebhook(id: string) {
+    setRetryId(id);
+    setDeliveryNote("");
+    try {
+      const r = await core.request<{ deliveryStatus: string }>(
+        "automation/notifications/retry-webhook",
+        "POST",
+        { id },
+      );
+      setDeliveryNote(
+        r.deliveryStatus.includes("webhook-delivered")
+          ? t("Webhook delivered")
+          : t("Delivery unconfirmed. Check notification history."),
+      );
+    } catch (err) {
+      setDeliveryNote(
+        err instanceof Error ? err.message : t("Webhook retry failed"),
+      );
+    } finally {
+      await refreshLiveNotices();
+      setRetryId("");
+    }
+  }
   const bodyRef = useRef<HTMLDivElement>(null);
   const [filter, setFilter] = useState<"all" | NotificationSource>("all");
   const [unreadOnly, setUnreadOnly] = useState(false);
@@ -299,6 +328,7 @@ export function NotificationsWorkspace() {
                   className="ntf-inbox-list"
                   data-testid="notifications-inbox-list"
                 >
+                  {deliveryNote && <p role="status">{deliveryNote}</p>}
                   {filtered.map((n) => {
                     const src = resolveNotificationSource(n.source, n.kind);
                     const tone = resolveNotificationTone(n.tone, n.severity);
@@ -314,54 +344,77 @@ export function NotificationsWorkspace() {
                     const atMs =
                       n.createdAt > 1e12 ? n.createdAt : n.createdAt * 1000;
                     return (
-                      <button
-                        key={n.id}
-                        type="button"
-                        className={`ntf-inbox-row${n.read ? "" : " is-unread"}`}
-                        onClick={() => {
-                          if (!n.read) void markLiveNoticeRead(n.id);
-                          if (n.actionRoute) {
-                            navigate(n.actionRoute);
-                          }
-                        }}
-                      >
-                        <span
-                          className={`f-inbox-item-icon is-${tone}`}
-                          aria-hidden="true"
+                      <Fragment key={n.id}>
+                        <button
+                          type="button"
+                          className={`ntf-inbox-row${n.read ? "" : " is-unread"}`}
+                          onClick={() => {
+                            if (!n.read) void markLiveNoticeRead(n.id);
+                            if (n.actionRoute) {
+                              navigate(n.actionRoute);
+                            }
+                          }}
                         >
-                          <ActionGlyph kind={visual.icon} size={13} />
-                        </span>
-                        <span className="ntf-inbox-row-main">
-                          <span className="ntf-inbox-row-head">
-                            <span className="ntf-inbox-row-title">
-                              {n.title}
+                          <span
+                            className={`f-inbox-item-icon is-${tone}`}
+                            aria-hidden="true"
+                          >
+                            <ActionGlyph kind={visual.icon} size={13} />
+                          </span>
+                          <span className="ntf-inbox-row-main">
+                            <span className="ntf-inbox-row-head">
+                              <span className="ntf-inbox-row-title">
+                                {n.title}
+                              </span>
+                              <span className="f-inbox-src-tag">
+                                {t(notificationSourceLabel(src))}
+                              </span>
+                              {n.ticker && (
+                                <span className="pill mono">{n.ticker}</span>
+                              )}
                             </span>
-                            <span className="f-inbox-src-tag">
-                              {t(notificationSourceLabel(src))}
-                            </span>
-                            {n.ticker && (
-                              <span className="pill mono">{n.ticker}</span>
+                            {n.body && (
+                              <span className="ntf-inbox-row-body">
+                                {n.body}
+                              </span>
                             )}
                           </span>
-                          {n.body && (
-                            <span className="ntf-inbox-row-body">{n.body}</span>
-                          )}
-                        </span>
-                        <span className="ntf-inbox-row-meta mono">
-                          {txHref && (
-                            <a
-                              href={txHref}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="f-inbox-tx-link"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              {`${n.txSignature!.slice(0, 6)}…${n.txSignature!.slice(-4)}`}
-                            </a>
-                          )}
-                          <span>{atMs > 0 ? formatAlertAge(atMs) : ""}</span>
-                        </span>
-                      </button>
+                          <span className="ntf-inbox-row-meta mono">
+                            {txHref && (
+                              <a
+                                href={txHref}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="f-inbox-tx-link"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                {`${n.txSignature!.slice(0, 6)}…${n.txSignature!.slice(-4)}`}
+                              </a>
+                            )}
+                            {n.deliveryStatus && (
+                              <span>
+                                {n.deliveryStatus.replace(
+                                  /webhook-rate-limited:[^,]+/g,
+                                  t("Webhook rate limited"),
+                                )}
+                              </span>
+                            )}
+                            <span>{atMs > 0 ? formatAlertAge(atMs) : ""}</span>
+                          </span>
+                        </button>
+                        {n.deliveryStatus?.includes(
+                          "webhook-rate-limited:",
+                        ) && (
+                          <button
+                            type="button"
+                            className="wt-btn-soft"
+                            disabled={!!retryId}
+                            onClick={() => void retryWebhook(n.id)}
+                          >
+                            {t("Retry webhook")} · {n.title}
+                          </button>
+                        )}
+                      </Fragment>
                     );
                   })}
                 </div>

@@ -3,13 +3,11 @@ package core
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
-	"strings"
 	"time"
 
-	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/trade"
+	"github.com/fased-ai/fased-app/internal/tradeexec"
 )
 
 // Owner confirmation spans two HTTP requests. Keep only the signer review
@@ -18,13 +16,7 @@ type swapReviewKey struct{ sessionHash, wallet, digest string }
 type pendingSwap struct {
 	orderHash string
 	expires   time.Time
-	quantity  float64
-	quote     JupiterSwapQuoteResponse
-}
-type manualSwapKey struct{}
-type manualSwap struct {
-	pending *pendingSwap
-	retry   bool
+	review    tradeexec.ManualSwap
 }
 
 func swapOrderHash(order trade.OrderRequest) string {
@@ -36,7 +28,7 @@ func swapOrderHash(order trade.OrderRequest) string {
 }
 
 func (h *HTTPHandler) manualSwapContext(w http.ResponseWriter, r *http.Request, token, wallet string, order trade.OrderRequest) (context.Context, bool) {
-	m := &manualSwap{}
+	m := &tradeexec.ManualSwap{}
 	ctx := r.Context()
 	if r.Header.Get(stepUpHeaderName) != "" {
 		digest := h.presentedStepUpDigest(r, token, "execute", wallet)
@@ -58,19 +50,19 @@ func (h *HTTPHandler) manualSwapContext(w http.ResponseWriter, r *http.Request, 
 			writeError(w, 409, "swap changed or expired; request a new review")
 			return nil, false
 		}
-		m.pending = &p
-		m.retry = true
+		*m = p.review
+		m.Retry = true
 	}
-	return context.WithValue(ctx, manualSwapKey{}, m), true
+	return tradeexec.WithManualSwap(ctx, m), true
 }
 
-func (h *HTTPHandler) requestSwapApproval(w http.ResponseWriter, r *http.Request, token string, order trade.OrderRequest, m *manualSwap) {
-	if m == nil || m.retry || m.pending == nil {
+func (h *HTTPHandler) requestSwapApproval(w http.ResponseWriter, r *http.Request, token string, order trade.OrderRequest, m *tradeexec.ManualSwap) {
+	if m == nil || m.Retry || m.Quote.Review == nil {
 		writeError(w, 409, "missing swap review")
 		return
 	}
-	p := *m.pending
-	rev := p.quote.Review
+	p := pendingSwap{review: *m}
+	rev := m.Quote.Review
 	p.orderHash = swapOrderHash(order)
 	if rev == nil || rev.TxDigest == "" || p.orderHash == "" || rev.WalletID == "" {
 		writeError(w, 409, "invalid swap review")
@@ -97,35 +89,4 @@ func (h *HTTPHandler) requestSwapApproval(w http.ResponseWriter, r *http.Request
 	h.swapReviews[key] = p
 	h.stepUpMu.Unlock()
 	h.requireStepUpCtxBound(w, r, token, "execute", rev.WalletID, rev.TxDigest)
-}
-
-// Resolve identity from the authenticated manual route or an internal
-// scheduler assignment. The signer separately checks the wallet grant.
-func swapAuthority(ctx context.Context, req trade.OrderRequest) (string, string, error) {
-	if req.Mode == trade.ModeBot || req.Mode == trade.ModeAIAgent {
-		if id := strings.TrimSpace(req.AgentID); id != "" {
-			return "agent:" + id, "", nil
-		}
-		if id := strings.TrimSpace(req.BotID); req.Mode == trade.ModeBot && id != "" {
-			return "skill:" + id, id, nil
-		}
-	} else if req.Mode == trade.ModeManual && ctx.Value(manualSwapKey{}) != nil && req.AgentID == "" && req.BotID == "" {
-		return "owner", "", nil
-	}
-	return "", "", custody.ErrRoleDenied
-}
-
-func (m *manualSwap) review(w custody.WalletPublic, quantity float64, q JupiterSwapQuoteResponse) error {
-	rev := q.Review
-	if rev == nil || rev.ID == "" || rev.TxDigest == "" || rev.WalletID != w.ID || rev.Operation != "jupiter.swap" || rev.IsBotOrAuto || !rev.SimulationOK {
-		return errors.New("invalid manual swap review")
-	}
-	if custody.AllowInteractiveAutoExecution(w, *rev, "owner") {
-		return nil
-	}
-	m.pending = &pendingSwap{quantity: quantity, quote: JupiterSwapQuoteResponse{
-		WalletID: w.ID, InputMint: q.InputMint, OutputMint: q.OutputMint, AmountHuman: q.AmountHuman, OutAmountHuman: q.OutAmountHuman, InputValueUSD: q.InputValueUSD, OutputValueUSD: q.OutputValueUSD,
-		Review: &custody.WalletReview{ID: rev.ID, WalletID: w.ID, TxDigest: rev.TxDigest, SimulationOK: true},
-	}}
-	return trade.ErrReviewRequired
 }

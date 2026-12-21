@@ -191,15 +191,18 @@ type Instrument struct {
 
 // Candle represents a single OHLCV or transformed price bar.
 type Candle struct {
-	Time       int64   `json:"time"`
-	Open       float64 `json:"open"`
-	High       float64 `json:"high"`
-	Low        float64 `json:"low"`
-	Close      float64 `json:"close"`
-	Volume     float64 `json:"volume"`
-	BuyVolume  float64 `json:"buyVolume,omitempty"`
-	SellVolume float64 `json:"sellVolume,omitempty"`
-	Trades     int64   `json:"trades,omitempty"`
+	// Time is the opening second. AvailableAt records a known publication
+	// time. Historical bars without this field become usable at bar close.
+	AvailableAt int64   `json:"availableAt,omitempty"`
+	Time        int64   `json:"time"`
+	Open        float64 `json:"open"`
+	High        float64 `json:"high"`
+	Low         float64 `json:"low"`
+	Close       float64 `json:"close"`
+	Volume      float64 `json:"volume"`
+	BuyVolume   float64 `json:"buyVolume,omitempty"`
+	SellVolume  float64 `json:"sellVolume,omitempty"`
+	Trades      int64   `json:"trades,omitempty"`
 }
 
 // TransformOptions parameterizes candle transformations and tick/volume aggregation.
@@ -256,7 +259,7 @@ type TradeTick struct {
 	Time        int64   `json:"time"` // Unix milliseconds.
 	Price       float64 `json:"price"`
 	Size        float64 `json:"size"`
-	Side        string  `json:"side"` // "buy" or "sell"
+	Side        string  `json:"side"` // "buy", "sell", or unknown
 	TxHash      string  `json:"txHash,omitempty"`
 	Maker       string  `json:"maker,omitempty"`
 	ValueUSD    float64 `json:"valueUsd,omitempty"`
@@ -272,15 +275,18 @@ type OrderBookLevel struct {
 
 // OrderBookSnapshot captures L2 bid/ask depth and derived top-of-book metrics.
 type OrderBookSnapshot struct {
-	Venue    string           `json:"venue"`
-	Symbol   string           `json:"symbol"`
-	Time     int64            `json:"time"` // Unix milliseconds.
-	Bids     []OrderBookLevel `json:"bids"`
-	Asks     []OrderBookLevel `json:"asks"`
-	Spread   float64          `json:"spread"`
-	MidPrice float64          `json:"midPrice"`
-	Source   string           `json:"source"`
-	Fixture  bool             `json:"fixture,omitempty"`
+	AvailableAtMs int64            `json:"availableAtMs,omitempty"`
+	Sequence      int64            `json:"sequence,omitempty"`
+	Quality       string           `json:"quality,omitempty"`
+	Venue         string           `json:"venue"`
+	Symbol        string           `json:"symbol"`
+	Time          int64            `json:"time"` // Unix milliseconds.
+	Bids          []OrderBookLevel `json:"bids"`
+	Asks          []OrderBookLevel `json:"asks"`
+	Spread        float64          `json:"spread"`
+	MidPrice      float64          `json:"midPrice"`
+	Source        string           `json:"source"`
+	Fixture       bool             `json:"fixture,omitempty"`
 }
 
 // AllMidsPayload carries a full snapshot or coalesced diff of mid prices for a venue.
@@ -293,6 +299,7 @@ type AllMidsPayload struct {
 
 // FootprintLevel aggregates bid/ask volume at a discrete price step within a bar.
 type FootprintLevel struct {
+	UnknownVol    float64 `json:"unknownVol,omitempty"`
 	Price         float64 `json:"price"`
 	BidVol        float64 `json:"bidVol"`
 	AskVol        float64 `json:"askVol"`
@@ -411,6 +418,8 @@ type Watchlist struct {
 
 // Event is pushed over the in-process Bus to SSE subscribers.
 type Event struct {
+	Delivery  uint64 `json:"-"`             // Per-subscription sequence, including skipped deliveries.
+	Gap       bool   `json:"gap,omitempty"` // This subscriber lost earlier updates. Reload durable state.
 	Type      string `json:"type"`
 	Venue     string `json:"venue,omitempty"`
 	Symbol    string `json:"symbol,omitempty"`
@@ -994,19 +1003,22 @@ func EvaluateDrawingPrice(d ChartDrawing, atTime int64) (float64, bool) {
 
 // CustomFeedSummary describes a user-ingested OHLCV venue+symbol+interval feed.
 type CustomFeedSummary struct {
-	Venue         string `json:"venue,omitempty"`
-	Symbol        string `json:"symbol"`
-	Interval      string `json:"interval"`
-	BarCount      int    `json:"barCount"`
-	InsertedCount int    `json:"insertedCount,omitempty"`
-	SkippedCount  int    `json:"skippedCount,omitempty"`
-	MergeMode     string `json:"mergeMode,omitempty"`
-	LastTime      int64  `json:"lastTime"`
-	UpdatedAt     int64  `json:"updatedAt"`
+	Verified        bool   `json:"verified,omitempty"`
+	RequestedSymbol string `json:"requestedSymbol,omitempty"`
+	Venue           string `json:"venue,omitempty"`
+	Symbol          string `json:"symbol"`
+	Interval        string `json:"interval"`
+	BarCount        int    `json:"barCount"`
+	InsertedCount   int    `json:"insertedCount,omitempty"`
+	SkippedCount    int    `json:"skippedCount,omitempty"`
+	MergeMode       string `json:"mergeMode,omitempty"`
+	LastTime        int64  `json:"lastTime"`
+	UpdatedAt       int64  `json:"updatedAt"`
 }
 
 // IngestCandlesRequest imports CSV, JSON, or NDJSON OHLCV bars into SQLite for any venue (defaults to "custom").
 type IngestCandlesRequest struct {
+	Verify    bool     `json:"verify,omitempty"`
 	Venue     string   `json:"venue,omitempty"`
 	Symbol    string   `json:"symbol"`
 	Interval  string   `json:"interval,omitempty"`
@@ -1326,7 +1338,14 @@ func decodeFlexibleCandleItem(raw json.RawMessage) (Candle, error) {
 		sellVol, _ := flexJSONFloat(sv)
 		trv, _ := pick("trades", "count")
 		trFloat, _ := flexJSONFloat(trv)
-		return Candle{
+		var availableAt int64
+		if at, ok := pick("availableAt", "available_at"); ok {
+			availableAt, err = flexJSONTime(at)
+			if err != nil {
+				return Candle{}, err
+			}
+		}
+		return Candle{AvailableAt: availableAt,
 			Time: ts, Open: o, High: h, Low: l, Close: c,
 			Volume: vol, BuyVolume: buyVol, SellVolume: sellVol, Trades: int64(trFloat),
 		}, nil
@@ -1394,23 +1413,43 @@ func normalizeCandleSlice(in []Candle) ([]Candle, error) {
 		if ts >= 1_000_000_000_000 {
 			ts /= 1000
 		}
-		if ts <= 0 || !isFinitePositive(c.Open) || !isFinitePositive(c.High) || !isFinitePositive(c.Low) || !isFinitePositive(c.Close) || !isFiniteNonNeg(c.Volume) {
+		if ts <= 0 || !c.validOHLCV() {
 			return nil, fmt.Errorf("candle %d: invalid timestamp or OHLCV values", i)
 		}
-		if c.Low > c.Open || c.Low > c.Close || c.High < c.Open || c.High < c.Close || c.Low > c.High {
-			return nil, fmt.Errorf("candle %d: inconsistent high/low bounds", i)
-		}
 		c.Time = ts
+		if c.AvailableAt >= 1_000_000_000_000 {
+			c.AvailableAt /= 1000
+		}
+		if c.AvailableAt != 0 && c.AvailableAt < ts {
+			return nil, fmt.Errorf("candle %d: invalid availability", i)
+		}
 		cleaned = append(cleaned, c)
 	}
-	sort.Slice(cleaned, func(i, j int) bool { return cleaned[i].Time < cleaned[j].Time })
-	deduped := make([]Candle, 0, len(cleaned))
-	for _, c := range cleaned {
-		if len(deduped) > 0 && deduped[len(deduped)-1].Time == c.Time {
-			deduped[len(deduped)-1] = c
-		} else {
-			deduped = append(deduped, c)
-		}
+	return uniqueCandles(cleaned)
+}
+
+func (c Candle) validOHLCV() bool {
+	return isFinitePositive(c.Low) && isFinitePositive(c.High) &&
+		c.Low <= c.Open && c.Open <= c.High && c.Low <= c.Close && c.Close <= c.High &&
+		isFiniteNonNeg(c.Volume) && isFiniteNonNeg(c.BuyVolume) && isFiniteNonNeg(c.SellVolume) && c.Trades >= 0
+}
+
+// Both import and replay own their input slice. Never resolve conflicting
+// revisions by whichever row happened to arrive last.
+func uniqueCandles(out []Candle) ([]Candle, error) {
+	if !sort.SliceIsSorted(out, func(i, j int) bool { return out[i].Time < out[j].Time }) {
+		sort.Slice(out, func(i, j int) bool { return out[i].Time < out[j].Time })
 	}
-	return deduped, nil
+	n := 0
+	for _, b := range out {
+		if n > 0 && out[n-1].Time == b.Time {
+			if out[n-1] != b {
+				return nil, fmt.Errorf("conflicting candle at %d", b.Time)
+			}
+			continue
+		}
+		out[n] = b
+		n++
+	}
+	return out[:n], nil
 }

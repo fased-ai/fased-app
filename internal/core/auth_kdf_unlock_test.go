@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"sync"
 	"testing"
+
+	"github.com/fased-ai/fased-app/internal/providers"
 )
 
 func TestPreDerivedKDFMatchesPasswordHashAndClears(t *testing.T) {
@@ -11,37 +13,37 @@ func TestPreDerivedKDFMatchesPasswordHashAndClears(t *testing.T) {
 	salt := []byte("0123456789abcdef")
 	otherSalt := []byte("fedcba9876543210")
 
-	if empty := derivePasswordKeyForSalt("short", salt); len(empty.key) != 0 || len(empty.salt) != 0 {
+	if empty := providers.DerivePasswordKeyForSalt("short", salt); len(empty.Key) != 0 || len(empty.Salt) != 0 {
 		t.Fatal("invalid short passphrase must not pre-derive key")
 	}
 
-	pre := derivePasswordKeyForSalt(testVaultPassword, salt)
+	pre := providers.DerivePasswordKeyForSalt(testVaultPassword, salt)
 	want := passwordHash(testVaultPassword, salt)
-	if !bytes.Equal(pre.keyFor(testVaultPassword, salt), want) {
+	if !bytes.Equal(pre.KeyFor(testVaultPassword, salt), want) {
 		t.Fatal("pre-derived key did not match direct passwordHash")
 	}
 	wantOther := passwordHash(testVaultPassword, otherSalt)
-	if !bytes.Equal(pre.keyFor(testVaultPassword, otherSalt), wantOther) {
+	if !bytes.Equal(pre.KeyFor(testVaultPassword, otherSalt), wantOther) {
 		t.Fatal("mismatched salt must fall back to computing passwordHash")
 	}
 
-	raw := pre.key
-	pre.clear()
+	raw := pre.Key
+	pre.Clear()
 	for i, b := range raw {
 		if b != 0 {
 			t.Fatalf("expected cleared byte at %d, got %d", i, b)
 		}
 	}
-	if len(pre.key) != 0 || len(pre.salt) != 0 {
+	if len(pre.Key) != 0 || len(pre.Salt) != 0 {
 		t.Fatal("clear must reset key and salt slices")
 	}
 
-	fresh, err := deriveNewPasswordKey(testVaultPassword)
+	fresh, err := providers.DeriveNewPasswordKey(testVaultPassword)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer fresh.clear()
-	if len(fresh.salt) != 16 || !bytes.Equal(fresh.keyFor(testVaultPassword, fresh.salt), passwordHash(testVaultPassword, fresh.salt)) {
+	defer fresh.Clear()
+	if len(fresh.Salt) != 16 || !bytes.Equal(fresh.KeyFor(testVaultPassword, fresh.Salt), passwordHash(testVaultPassword, fresh.Salt)) {
 		t.Fatal("deriveNewPasswordKey did not produce valid 16-byte salt and matching key")
 	}
 }
@@ -88,7 +90,7 @@ func TestConcurrentClaimWithUnlockedKDF(t *testing.T) {
 func TestAIConnectionAddUnlockRemoveWithPreDerivedKDF(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
-	added, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	added, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:     "add",
 		Name:       "Primary",
 		Key:        "fased-test-disposable-key-01",
@@ -97,13 +99,13 @@ func TestAIConnectionAddUnlockRemoveWithPreDerivedKDF(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	if _, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action: "lock",
 		Ref:    added.Ref,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	unlocked, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	unlocked, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:     "unlock",
 		Ref:        added.Ref,
 		Passphrase: testVaultPassword,
@@ -111,7 +113,7 @@ func TestAIConnectionAddUnlockRemoveWithPreDerivedKDF(t *testing.T) {
 	if err != nil || unlocked.Locked {
 		t.Fatalf("expected unlock success, got locked=%v err=%v", unlocked.Locked, err)
 	}
-	removed, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	removed, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:     "remove",
 		Ref:        added.Ref,
 		Passphrase: testVaultPassword,

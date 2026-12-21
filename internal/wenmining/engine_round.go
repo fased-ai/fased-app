@@ -16,6 +16,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/qa8"
 )
 
 func (e *Engine) CurrentRound(ctx context.Context, cluster string) RoundTelemetry {
@@ -136,7 +137,9 @@ func (e *Engine) roundTelemetryFromSnapshot(ctx context.Context, cluster string,
 
 	bpfVerified := snap.ProgramLive && c == "devnet"
 	deployedSHA := onchain.WENMiningDevnetELFSHA256
-	if prog == onchain.WENMiningDevnetQAProgramID {
+	if qa8.Enabled && prog == qa8.Program {
+		deployedSHA = qa8.Digest
+	} else if prog == onchain.WENMiningDevnetQAProgramID {
 		bpfVerified = c == "devnet" && snap.qaVerified(e.now().UTC().Unix())
 		deployedSHA = ""
 		if bpfVerified {
@@ -664,6 +667,9 @@ func (e *Engine) reserveTaskShard(ctx context.Context, cluster string, slot uint
 	} else if busy[onchain.WENMiningUnshardedShardID] {
 		return 0, 0, nil, ErrTaskShardBusy
 	}
+	if mixedTaskEnabled(cluster) {
+		busy = mixedTaskBusy(rk, busy)
+	}
 	id, idx, err := selectAvailableCommitShard(rk, shards, 0, false, legs, busy)
 	if err != nil {
 		return 0, 0, nil, err
@@ -682,6 +688,13 @@ func selectBestCommitShard(rk *onchain.WENMiningRoundAccount, shards map[uint8]*
 }
 
 func selectAvailableCommitShard(rk *onchain.WENMiningRoundAccount, shards map[uint8]*onchain.WENMiningRoundShardAccount, reqShard uint8, explicit bool, legCount int, busy map[uint8]bool) (uint8, uint32, error) {
+	if qa8.Enabled {
+		if rk == nil || rk.ShardCount != 8 || rk.Ledger != qa8.Ledger || reqShard != 0 || legCount != 5 || busy[0] {
+			return 0, 0, ErrTaskShardBusy
+		}
+		// Private benchmark reserves shard zero for the independent clients.
+		explicit = true
+	}
 	if rk == nil {
 		return reqShard, 0, nil
 	}
@@ -699,7 +712,7 @@ func selectAvailableCommitShard(rk *onchain.WENMiningRoundAccount, shards map[ui
 		if sh := shards[sid]; sh != nil {
 			cnt = sh.Count
 		}
-		if cnt+uint32(legCount) <= maxShardEntries {
+		if legCount > 0 && cnt <= maxShardEntries && legCount <= int(maxShardEntries-cnt) {
 			return sid, cnt, nil
 		}
 		if explicit {
@@ -724,7 +737,7 @@ func selectAvailableCommitShard(rk *onchain.WENMiningRoundAccount, shards map[ui
 		if sh := shards[sid]; sh != nil {
 			cnt = sh.Count
 		}
-		if cnt+uint32(legCount) > maxShardEntries {
+		if legCount <= 0 || cnt > maxShardEntries || legCount > int(maxShardEntries-cnt) {
 			continue
 		}
 		remOnPage := int(onchain.WENMiningPageEntries) - int(cnt%uint32(onchain.WENMiningPageEntries))
@@ -832,7 +845,7 @@ func (e *Engine) persistCommitBatch(ctx context.Context, walletID, cluster strin
 		if err != nil {
 			return nil, err
 		}
-		if cluster != "devnet" || amount != limit.Amount || used >= limit.Rounds || pending {
+		if cluster != "devnet" || amount != limit.Amount || !limit.permits(slot) || used >= limit.Rounds || pending {
 			return nil, errors.New("mining task budget exhausted or awaiting confirmation")
 		}
 		taskID = limit.ID
@@ -860,7 +873,7 @@ func (e *Engine) persistCommitBatch(ctx context.Context, walletID, cluster strin
 		if err != nil || plain == "" {
 			return nil, errors.New("mining reveal record unavailable")
 		}
-		id, err := e.insertEntry(ctx, tx, walletID, cluster, slot, shard, leg.EntryIndex/onchain.WENMiningPageEntries, uint8(leg.EntryIndex%onchain.WENMiningPageEntries), leg.Nonce, false, false, "commit", &leg.Selection, strategy, leg.AmountSOL, 0, 0, leg.SaltSealed, "", "broadcasting")
+		id, err := e.insertEntry(ctx, tx, walletID, cluster, slot, shard, leg.EntryIndex/onchain.WENMiningPageEntries, uint8(leg.EntryIndex%onchain.WENMiningPageEntries), leg.Nonce, false, false, "commit", &leg.Selection, strategy, leg.AmountSOL, 0, 0, leg.SaltSealed, "", "broadcasting", claimMetadata{})
 		if err != nil {
 			return nil, fmt.Errorf("save mining reveal record: %w", err)
 		}
@@ -1023,7 +1036,12 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 	var shardID uint8
 	var baseEntryIndex uint32
 	var shardErr error
-	if req.taskLimit != nil && !e.fixture {
+	if req.taskLimit != nil {
+		// The offline signer has no RPC snapshot. Model a sharded round
+		// while running the same capacity and stale-read checks as live.
+		if e.fixture && rk == nil {
+			rk = &onchain.WENMiningRoundAccount{ShardCount: 8}
+		}
 		var release func()
 		shardID, baseEntryIndex, release, shardErr = e.reserveTaskShard(ctx, c, round.RoundSlot, rk, shards, len(legs))
 		if shardErr == nil {
@@ -1091,7 +1109,7 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 
 	prepareAndExecBatch := func(curBaseIdx uint32) (custody.WalletReview, *custody.LedgerEntry, error) {
 		plan := fundingPlan{slot: round.RoundSlot, shard: shardID, index: curBaseIdx, nonce: baseNonce, legs: len(prepLegs), open: prependOpenRound}
-		if err := e.checkCommitFunding(ctx, c, req.WalletID, plan, totalLamports); err != nil {
+		if err := e.checkCommitFunding(ctx, c, req.WalletID, plan, totalLamports, req.taskLimit); err != nil {
 			return custody.WalletReview{}, nil, err
 		}
 		wmReq := &custody.WENMiningRequest{
@@ -1278,18 +1296,30 @@ func (e *Engine) finalizeWriteAheadEntries(ctx context.Context, ids []string, si
 	}
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	args := []any{sig, status}
+	// Recovery may have committed the receipt before the send reply arrived.
+	// Accept an identical replay, but never replace a signature or roll a
+	// terminal state back. A missing or conflicting leg aborts the whole batch.
+	tx, err := e.db.BeginTx(saveCtx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	args := []any{sig, status, sig, status, status}
 	for _, id := range ids {
 		args = append(args, id)
 	}
-	result, err := e.db.ExecContext(saveCtx, `UPDATE mining_entries SET tx_signature=?,status=? WHERE id IN (?`+strings.Repeat(",?", len(ids)-1)+")", args...)
+	result, err := tx.ExecContext(saveCtx, `UPDATE mining_entries
+ SET tx_signature=?, status=CASE WHEN status IN ('confirmed','failed') THEN status ELSE ? END
+ WHERE (tx_signature='' OR tx_signature=?)
+ AND (status NOT IN ('confirmed','failed') OR ? NOT IN ('confirmed','failed') OR status=?)
+ AND id IN (?`+strings.Repeat(",?", len(ids)-1)+")", args...)
 	if err != nil {
 		return err
 	}
 	if n, err := result.RowsAffected(); err != nil || n != int64(len(ids)) {
-		return errors.New("incomplete mining receipt")
+		return errors.New("incomplete or conflicting mining receipt")
 	}
-	return nil
+	return tx.Commit()
 }
 
 type groupedRevealJob struct {
@@ -1311,6 +1341,22 @@ type groupedRevealPlan struct {
 	Batches         []groupedRevealBatch
 	AlreadyRevealed int
 	UnsealErr       error
+}
+
+func revealCandidatePages(first uint32) []uint32 {
+	if !qa8.Enabled {
+		return []uint32{first, first + 1}
+	}
+	if first >= onchain.WENMiningMaxPagesPerShard {
+		return nil
+	}
+	// The validator may append anywhere within the signed contiguous page window.
+	count := min(uint32(onchain.WENMiningWidePageWindow), onchain.WENMiningMaxPagesPerShard-first)
+	pages := make([]uint32, count)
+	for i := range pages {
+		pages[i] = first + uint32(i)
+	}
+	return pages
 }
 
 // buildGroupedRevealRequests loads unrevealed commit rows for a round, reconciles page/row coordinates
@@ -1361,7 +1407,7 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 			var addrs []string
 			seenPK := make(map[pageKey]bool)
 			for _, j := range jobs {
-				for _, pgCand := range []uint32{j.Page, j.Page + 1} {
+				for _, pgCand := range revealCandidatePages(j.Page) {
 					pk := pageKey{shard: j.ShardID, page: pgCand}
 					if seenPK[pk] {
 						continue
@@ -1381,10 +1427,21 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 				}
 			}
 			if len(addrs) > 0 {
-				if raws, _, _, fErr := e.fetchAccountsChunked(ctx, c, walletID, addrs); fErr == nil {
+				var raws [][]byte
+				var owners []string
+				var fErr error
+				if qa8.Enabled {
+					raws, owners, _, _, fErr = e.fetchAccountsWithOwners(ctx, c, walletID, addrs)
+				} else {
+					raws, _, _, fErr = e.fetchAccountsChunked(ctx, c, walletID, addrs)
+				}
+				if fErr == nil {
 					for idx, raw := range raws {
 						if idx < len(keys) && len(raw) == onchain.WENMiningSpacePage {
 							if dec, dErr := onchain.DecodeWENMiningPage(raw); dErr == nil {
+								if qa8.Enabled && (idx >= len(owners) || owners[idx] != bind.ProgramID || dec.Ledger != bind.LedgerID || dec.Slot != roundSlot || keys[idx].shard != 0 || dec.Index != keys[idx].page) {
+									continue
+								}
 								cp := dec
 								onchainPages[keys[idx]] = &cp
 							}
@@ -1398,14 +1455,15 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 	grouped := make(map[pageKey][]groupedRevealJob)
 	var groupOrder []pageKey
 	for _, j := range jobs {
-		matchedRevealed := false
-		for _, pgCand := range []uint32{j.Page, j.Page + 1} {
+		matchedRevealed, found := false, false
+		for _, pgCand := range revealCandidatePages(j.Page) {
 			pgAcc := onchainPages[pageKey{shard: j.ShardID, page: pgCand}]
 			if pgAcc == nil {
 				continue
 			}
 			for rIdx, row := range pgAcc.Rows {
 				if row.Owner == walletPubkey && row.Nonce == j.Nonce {
+					found = true
 					j.Page = pgCand
 					j.EntryRow = uint8(rIdx)
 					if row.Selection != nil {
@@ -1414,9 +1472,12 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 					break
 				}
 			}
-			if matchedRevealed {
+			if matchedRevealed || (qa8.Enabled && found) {
 				break
 			}
+		}
+		if qa8.Enabled && !found {
+			return groupedRevealPlan{}, errors.New("QA8 committed nonce absent from the signed page window")
 		}
 		if matchedRevealed {
 			_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET revealed = 1, page = ?, entry_row = ? WHERE id = ?`, int(j.Page), int(j.EntryRow), j.ID)

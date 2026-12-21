@@ -3,6 +3,8 @@ package core
 import (
 	"fmt"
 	"net/http"
+
+	"github.com/fased-ai/fased-app/internal/agents"
 )
 
 // llmsTxtAPI serves GET /llms.txt so local AI harnesses, editors, and user scripts
@@ -24,16 +26,15 @@ func (h *HTTPHandler) llmsTxtAPI(w http.ResponseWriter, r *http.Request) {
 > All recorded SQLite partitions, credentials, and trade plans stay on the owner's machine.
 
 ## Authentication
-- Create a read-scoped token (prefix: fased_mcp_...) in Settings -> Cloud & API -> External MCP / API Keys.
+- Create a read-scoped token (prefix: fased_mcp_...) in Settings -> Local MCP Access.
 - Pass: Authorization: Bearer fased_mcp_<token>
 - Read-scoped tokens can query read-only market endpoints and read-only MCP tools/resources.
 - Mutations, recorder configuration, and custody signing require an authenticated owner session.
 
 ## Unified Market Data REST API
-- GET /api/v1/market/points?dataset=<candles|trades|orderbook|funding|oi|liquidations|composite|options_gex>&venue=hyperliquid&symbol=BTC&base=BTC&interval=15m&from=0&to=0&limit=200&format=<json|ndjson|csv>
+- GET /api/v1/market/points?dataset=<candles|trades|orderbook|funding|oi|liquidations|composite>&venue=hyperliquid&symbol=BTC&base=BTC&interval=15m&from=0&to=0&limit=200&format=<json|ndjson|csv>
 - GET /api/v1/market/composite?base=BTC&windowSec=3600
   Cross-exchange USD-normalized CVD, OI-weighted funding, Open Interest, and liquidations across Binance Futures, Bybit Linear, OKX Swap, Hyperliquid, and Deribit Perp.
-- GET /api/v1/market/options/gex?base=BTC&expiry=all
   Free public Deribit options Gamma Exposure (GEX), Call Wall, Put Wall, Gamma Flip, Max Pain, ATM IV, 25-delta Skew, 1D/7D implied move, and expiry term structure for BTC, ETH, and SOL.
 - GET /api/v1/market/heatmap?venue=hyperliquid&symbol=BTC&from=0&to=0&limit=48
   Historical L2 resting liquidity heatmap slices from the opt-in local recorder (falls back gracefully to live L2 when recorder is off).
@@ -60,7 +61,6 @@ func (h *HTTPHandler) llmsTxtAPI(w http.ResponseWriter, r *http.Request) {
 - Market & Orderflow read tools:
   - get_market_points
   - get_cross_exchange_composite
-  - get_options_gex
   - get_orderbook_heatmap
   - get_tpo_profile
   - get_recorder_status
@@ -68,10 +68,9 @@ func (h *HTTPHandler) llmsTxtAPI(w http.ResponseWriter, r *http.Request) {
 - MCP resources:
   - fased://market/recorder
   - fased://market/composite
-  - fased://market/options
   - fased://market/watchlists
   - fased://workspace/status
-`, Version, mcpProtocolVersion)
+`, Version, agents.MCPProtocolVersion)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(body))
 }

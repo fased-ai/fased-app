@@ -214,13 +214,13 @@ func (s *Service) listBinanceInstruments(ctx context.Context) ([]Instrument, err
 			return hit, nil
 		}
 	}
-	val, err := s.flight.Do("binance:catalog", func() (any, error) {
+	val, err := s.flight.Do(ctx, "binance:catalog", func(ctx context.Context) (any, error) {
 		if s.binanceCatalogCache != nil {
 			if hit, ok := s.binanceCatalogCache.get("binance:catalog"); ok && len(hit) > 0 {
 				return hit, nil
 			}
 		}
-		fCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		fCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 
 		var (

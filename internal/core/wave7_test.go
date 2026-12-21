@@ -11,6 +11,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/trade"
+	walletsvc "github.com/fased-ai/fased-app/internal/wallets"
 )
 
 func genSolanaPubBase58(t *testing.T) string {
@@ -42,7 +43,7 @@ func TestWave7AddressBookAndAntiPoisoningSpoofDetection(t *testing.T) {
 		t.Fatalf("POST address-book solana failed: %d %s", resp.StatusCode, raw)
 	}
 	var saved struct {
-		Entry AddressBookEntry `json:"entry"`
+		Entry walletsvc.AddressBookEntry `json:"entry"`
 	}
 	if err := json.Unmarshal(raw, &saved); err != nil || saved.Entry.ID == "" {
 		t.Fatalf("unexpected address-book response: %s", raw)
@@ -64,7 +65,7 @@ func TestWave7AddressBookAndAntiPoisoningSpoofDetection(t *testing.T) {
 	)
 	rawCK, _ := io.ReadAll(checkKnown.Body)
 	checkKnown.Body.Close()
-	var ck AddressPoisoningCheck
+	var ck walletsvc.AddressPoisoningCheck
 	if err := json.Unmarshal(rawCK, &ck); err != nil || !ck.Known || ck.KnownLabel != "@ledger-vault" || ck.IsSpoof {
 		t.Fatalf("expected known match, got %+v (%s)", ck, rawCK)
 	}
@@ -76,7 +77,7 @@ func TestWave7AddressBookAndAntiPoisoningSpoofDetection(t *testing.T) {
 	)
 	rawCS, _ := io.ReadAll(checkSpoof.Body)
 	checkSpoof.Body.Close()
-	var cs AddressPoisoningCheck
+	var cs walletsvc.AddressPoisoningCheck
 	if err := json.Unmarshal(rawCS, &cs); err != nil || !cs.IsSpoof || cs.SpoofMatchedLabel != "@ledger-vault" || cs.Warning == "" {
 		t.Fatalf("expected Solana address-poisoning spoof detection, got %+v (%s)", cs, rawCS)
 	}
@@ -87,7 +88,7 @@ func TestWave7AddressBookAndAntiPoisoningSpoofDetection(t *testing.T) {
 	)
 	rawES, _ := io.ReadAll(checkEVMSpoof.Body)
 	checkEVMSpoof.Body.Close()
-	var es AddressPoisoningCheck
+	var es walletsvc.AddressPoisoningCheck
 	if err := json.Unmarshal(rawES, &es); err != nil || !es.IsSpoof || es.SpoofMatchedLabel != "@hl-main" {
 		t.Fatalf("expected EVM address-poisoning spoof detection, got %+v (%s)", es, rawES)
 	}
@@ -99,7 +100,7 @@ func TestWave7AddressBookAndAntiPoisoningSpoofDetection(t *testing.T) {
 	)
 	rawCF, _ := io.ReadAll(checkFresh.Body)
 	checkFresh.Body.Close()
-	var cf AddressPoisoningCheck
+	var cf walletsvc.AddressPoisoningCheck
 	if err := json.Unmarshal(rawCF, &cf); err != nil || cf.Known || !cf.FirstTimeExternal || cf.IsSpoof {
 		t.Fatalf("expected clean first-time external result, got %+v (%s)", cf, rawCF)
 	}
@@ -161,11 +162,11 @@ func TestWave7MultiVenueAccountsWithdrawalGuardAndHyperliquidBridge(t *testing.T
 	}`, "application/json")
 	rawBad, _ := io.ReadAll(badCEX.Body)
 	badCEX.Body.Close()
-	if badCEX.StatusCode != http.StatusBadRequest || !strings.Contains(string(rawBad), "withdrawals") {
+	if badCEX.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected 400 rejecting withdrawals-enabled autonomous CEX key, got %d %s", badCEX.StatusCode, rawBad)
 	}
 
-	// 3. Safe CEX API key (withdrawalsEnabled=false) succeeds and seals secrets cleanly.
+	// A retired credential is rejected even when withdrawals are disabled.
 	goodCEX := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/venues", ts.URL, token, csrf, `{
 		"name": "Kraken Spot",
 		"accountType": "cex_api",
@@ -178,8 +179,8 @@ func TestWave7MultiVenueAccountsWithdrawalGuardAndHyperliquidBridge(t *testing.T
 	}`, "application/json")
 	rawGood, _ := io.ReadAll(goodCEX.Body)
 	goodCEX.Body.Close()
-	if goodCEX.StatusCode != http.StatusCreated {
-		t.Fatalf("expected 201 for safe CEX account, got %d %s", goodCEX.StatusCode, rawGood)
+	if goodCEX.StatusCode != http.StatusBadRequest {
+		t.Fatalf("retired account accepted: %d", goodCEX.StatusCode)
 	}
 	if strings.Contains(string(rawGood), "krk_super_secret_never_return") || strings.Contains(string(rawGood), "krk_public_abcd9876") {
 		t.Fatalf("SECURITY FAILURE: raw CEX credentials leaked in response: %s", rawGood)
@@ -213,7 +214,7 @@ func TestWave7MultiVenueAccountsWithdrawalGuardAndHyperliquidBridge(t *testing.T
 	if bridgeOK.StatusCode != http.StatusOK {
 		t.Fatalf("POST bridge quote failed: %d %s", bridgeOK.StatusCode, rawBridge)
 	}
-	var bq HyperliquidBridgeQuoteResponse
+	var bq walletsvc.HyperliquidBridgeQuoteResponse
 	if err := json.Unmarshal(rawBridge, &bq); err != nil || bq.ReceiveUSDC == "" || bq.MinDepositUSDC != 5.0 || bq.BuilderFeeRatePct != "0.03%" {
 		t.Fatalf("unexpected bridge quote response: %+v (%s)", bq, rawBridge)
 	}
@@ -304,15 +305,7 @@ func TestWave7TaxExportCSVAndPanicEvacuate(t *testing.T) {
 	}
 	_ = json.Unmarshal(rawHot, &hotWrap)
 
-	_, err := s.CreateVenueAccount(t.Context(), CreateVenueAccountRequest{
-		Name: "Binance Active", AccountType: "cex_api", Venue: "binance", Network: "mainnet",
-		APIKey: "bn_key_1234567890", APISecret: "bn_secret_1234567890",
-		Policy: VenueAccountPolicy{ApprovalMode: "semi_auto", MaxOrderUSD: 500, AllowTasks: true},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
+	eligibilityVenue(t, s, true)
 	trSvc, err := s.tradeService()
 	if err != nil {
 		t.Fatal(err)
@@ -352,35 +345,7 @@ func TestWave7TaxExportCSVAndPanicEvacuate(t *testing.T) {
 	)
 	rawDry, _ := io.ReadAll(dryResp.Body)
 	dryResp.Body.Close()
-	if dryResp.StatusCode != http.StatusOK {
-		t.Fatalf("panic-evacuate dryRun failed: %d %s", dryResp.StatusCode, rawDry)
-	}
-	var dryOut PanicEvacuateResponse
-	if err := json.Unmarshal(rawDry, &dryOut); err != nil || !dryOut.DryRun || dryOut.GlobalKillActive || dryOut.PausedTriggers < 1 || dryOut.FrozenVenues < 1 {
-		t.Fatalf("unexpected dryRun panic response: %+v (%s)", dryOut, rawDry)
-	}
-
-	// 3. Panic Evacuate LIVE freezes global kill switch, venues, and active Solana triggers!
-	liveResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/panic-evacuate", ts.URL, token, csrf,
-		`{"destinationVault":"@wallet:`+vaultWrap.Wallet.ID+`","dryRun":false,"reason":"emergency"}`, "application/json",
-	)
-	rawLive, _ := io.ReadAll(liveResp.Body)
-	liveResp.Body.Close()
-	if liveResp.StatusCode != http.StatusOK {
-		t.Fatalf("panic-evacuate live failed: %d %s", liveResp.StatusCode, rawLive)
-	}
-	var liveOut PanicEvacuateResponse
-	if err := json.Unmarshal(rawLive, &liveOut); err != nil || liveOut.DryRun || !liveOut.GlobalKillActive || liveOut.PausedTriggers < 1 || liveOut.FrozenVenues < 1 {
-		t.Fatalf("unexpected live panic response: %+v (%s)", liveOut, rawLive)
-	}
-
-	// Verify venues are actually frozen and trigger is paused.
-	venues, _ := s.ListVenueAccounts(t.Context())
-	if len(venues) == 0 || !venues[0].Policy.Frozen {
-		t.Fatalf("expected venue frozen after panic evacuate, got %+v", venues)
-	}
-	trigs, _ := trSvc.ListSolanaTriggers(t.Context(), hotWrap.Wallet.ID, "")
-	if len(trigs) == 0 || trigs[0].Status != "paused" {
-		t.Fatalf("expected Solana trigger paused after panic evacuate, got %+v", trigs)
+	if dryResp.StatusCode != 404 || s.isGlobalKillActive(t.Context()) {
+		t.Fatalf("panic preview %d: %s", dryResp.StatusCode, rawDry)
 	}
 }

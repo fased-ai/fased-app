@@ -35,7 +35,7 @@ type ConnectorProbeResult struct {
 }
 
 // ProbeConnector executes a bounded, non-mutating live diagnostic against a configured
-// local LLM, public Telegram channel, or BYOK news provider (finnhub, cryptopanic, alpaca).
+// local LLM, public Telegram channel, or BYOK news provider (finnhub, cryptopanic).
 func (s *Service) ProbeConnector(ctx context.Context, req ConnectorProbeRequest) ConnectorProbeResult {
 	target := strings.ToLower(strings.TrimSpace(req.Target))
 	start := time.Now()
@@ -83,7 +83,7 @@ func (s *Service) ProbeConnector(ctx context.Context, req ConnectorProbeRequest)
 				SampleCount: 5,
 				Detail:      fmt.Sprintf("@%s reachable (fixture)", handle),
 			})
-		case "finnhub", "cryptopanic", "alpaca", "marketaux", "fmp", "twelvedata", "massive":
+		case "finnhub", "cryptopanic", "marketaux", "fmp", "twelvedata", "massive":
 			return done(ConnectorProbeResult{
 				OK:          true,
 				StatusCode:  200,
@@ -220,59 +220,6 @@ func (s *Service) ProbeConnector(ctx context.Context, req ConnectorProbeRequest)
 			StatusCode:  200,
 			SampleCount: len(events),
 			Detail:      fmt.Sprintf("CryptoPanic wire active (%d items)", len(events)),
-		})
-
-	case "alpaca":
-		if s.byokCreds == nil {
-			return done(ConnectorProbeResult{OK: false, Error: "Alpaca API credentials not configured"})
-		}
-		apiKey, apiSecret, ok := s.byokCreds("alpaca")
-		if !ok || strings.TrimSpace(apiKey) == "" || strings.TrimSpace(apiSecret) == "" {
-			return done(ConnectorProbeResult{OK: false, Error: "Alpaca API key & secret not configured in Data & APIs"})
-		}
-		u := "https://data.alpaca.markets/v1beta1/news?limit=3"
-		if _, err := url.Parse(u); err != nil {
-			return done(ConnectorProbeResult{OK: false, Error: "invalid Alpaca URL"})
-		}
-		httpReq, err := http.NewRequestWithContext(probeCtx, http.MethodGet, u, nil)
-		if err != nil {
-			return done(ConnectorProbeResult{OK: false, Error: sanitizeProbeErr(err, apiKey, apiSecret)})
-		}
-		httpReq.Header.Set("APCA-API-KEY-ID", strings.TrimSpace(apiKey))
-		httpReq.Header.Set("APCA-API-SECRET-KEY", strings.TrimSpace(apiSecret))
-		httpReq.Header.Set("Accept", "application/json")
-		httpReq.Header.Set("User-Agent", "fased-worldintel/1.0")
-		client := s.publicClient
-		if client == nil {
-			client = newHTTPClient(s.httpTransport, KindRSS, false)
-		}
-		resp, err := client.Do(httpReq)
-		if err != nil {
-			return done(ConnectorProbeResult{OK: false, Error: sanitizeProbeErr(err, apiKey, apiSecret)})
-		}
-		defer resp.Body.Close()
-		raw, rErr := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
-		if rErr != nil {
-			return done(ConnectorProbeResult{OK: false, StatusCode: resp.StatusCode, Error: sanitizeProbeErr(rErr, apiKey, apiSecret)})
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return done(ConnectorProbeResult{
-				OK:         false,
-				StatusCode: resp.StatusCode,
-				Error:      fmt.Sprintf("Alpaca returned HTTP %d", resp.StatusCode),
-			})
-		}
-		var doc struct {
-			News []json.RawMessage `json:"news"`
-		}
-		if err := json.Unmarshal(raw, &doc); err != nil {
-			return done(ConnectorProbeResult{OK: false, StatusCode: resp.StatusCode, Error: "unexpected Alpaca news response"})
-		}
-		return done(ConnectorProbeResult{
-			OK:          true,
-			StatusCode:  resp.StatusCode,
-			SampleCount: len(doc.News),
-			Detail:      fmt.Sprintf("Alpaca Benzinga credentials verified (%d items)", len(doc.News)),
 		})
 
 	case "marketaux":

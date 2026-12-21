@@ -343,7 +343,17 @@ it("enforces Wave 0-5 Mine-Pages Style Standard guardrails across all workspaces
     "pages/NotificationsWorkspace.tsx",
   ]) {
     const raw = readFileSync(join(srcRoot, wsFile), "utf8");
-    expect(raw).toContain("WorkspaceTelemetry");
+    if (wsFile === "pages/TradeWorkspace.tsx") {
+      expect(raw).toContain(
+        'import { TradeTelemetry } from "./trade/TradeTelemetry"',
+      );
+      expect(raw).toContain("<TradeTelemetry ");
+      expect(
+        readFileSync(join(srcRoot, "pages/trade/TradeTelemetry.tsx"), "utf8"),
+      ).toContain("<WorkspaceTelemetry");
+    } else {
+      expect(raw).toContain("WorkspaceTelemetry");
+    }
   }
 
   for (const subbarHost of [
@@ -359,9 +369,14 @@ it("enforces Wave 0-5 Mine-Pages Style Standard guardrails across all workspaces
     "pages/NotificationsWorkspace.tsx",
   ]) {
     const raw = readFileSync(join(srcRoot, subbarHost), "utf8");
-    expect(raw).toContain("wt-subbar");
+    const toolbar = raw.match(/from "(\.\/[^"]+Toolbar)"/)?.[1];
+    const source = toolbar
+      ? raw +
+        readFileSync(join(srcRoot, subbarHost, "..", toolbar + ".tsx"), "utf8")
+      : raw;
+    expect(source).toContain("wt-subbar");
     expect(raw).toContain('<h1 className="sr-only">');
-    expect(raw).not.toContain("wt-tabs-underline");
+    expect(source).not.toContain("wt-tabs-underline");
   }
 
   expect(settingsCss).toMatch(

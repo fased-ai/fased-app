@@ -2,6 +2,8 @@ import type {
   ApprovalMode,
   CustodyMode,
   SolanaWallet,
+  VenueAccountPublic,
+  WalletBalanceResult,
   WalletConnections,
   WalletPolicy,
   WalletRole,
@@ -20,25 +22,6 @@ export const TOKEN_2022_PROGRAM_ID =
 export const ATA_PROGRAM_ID = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
 export const JUPITER_V6_PROGRAM_ID =
   "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
-export const METEORA_DLMM_PROGRAM_ID =
-  "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo";
-export const METEORA_DAMM_PROGRAM_ID =
-  "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG";
-export const RAYDIUM_CLMM_PROGRAM_ID =
-  "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK";
-export const ORCA_WHIRLPOOL_PROGRAM_ID =
-  "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc";
-export const KAMINO_LEND_PROGRAM_ID =
-  "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
-
-export const DEFI_SOLANA_PROGRAMS = [
-  METEORA_DLMM_PROGRAM_ID,
-  METEORA_DAMM_PROGRAM_ID,
-  RAYDIUM_CLMM_PROGRAM_ID,
-  ORCA_WHIRLPOOL_PROGRAM_ID,
-  KAMINO_LEND_PROGRAM_ID,
-] as const;
-
 export const CORE_SOLANA_PROGRAMS = [
   SYSTEM_PROGRAM_ID,
   COMPUTE_PROGRAM_ID,
@@ -55,11 +38,6 @@ export const TRADING_DEFAULT_OPERATIONS = [
   "jupiter.triggerV1",
   "jupiter.recurringV1",
   "trade.order",
-  "solana.defi.deposit",
-  "solana.defi.withdraw",
-  "solana.defi.claim",
-  "solana.defi.stake",
-  "solana.defi.supply",
 ] as const;
 
 export const AGENT_DEFAULT_OPERATIONS = [
@@ -73,17 +51,12 @@ export const AGENT_DEFAULT_OPERATIONS = [
 export const TRADING_DEFAULT_PROGRAMS = [
   ...CORE_SOLANA_PROGRAMS,
   JUPITER_V6_PROGRAM_ID,
-  ...DEFI_SOLANA_PROGRAMS,
 ] as const;
 
 export const AGENT_DEFAULT_PROGRAMS = [
   ...CORE_SOLANA_PROGRAMS,
   JUPITER_V6_PROGRAM_ID,
 ] as const;
-
-export const TRADING_VENUES: readonly { id: string; label: string }[] = [
-  { id: "solana", label: "Solana" },
-];
 
 export function defaultLimitsForRole(role: WalletRole): {
   perTxSol: string;
@@ -372,21 +345,6 @@ export function custodyLabel(custody: CustodyMode): string {
   }
 }
 
-export function networkLabel(cluster?: string): string {
-  const c = (cluster ?? "").toLowerCase().trim();
-  if (c === "devnet") return "Solana Devnet";
-  if (c === "mainnet-beta" || c === "mainnet") return "Solana Mainnet";
-  if (!c) return "Unverified";
-  return c;
-}
-
-export function networkShortLabel(cluster?: string): string {
-  const c = (cluster ?? "").toLowerCase().trim();
-  if (c === "devnet") return "Devnet";
-  if (c === "mainnet-beta" || c === "mainnet") return "Mainnet";
-  return c || "Custom";
-}
-
 export function rpcProviderLabel(host?: string): string {
   const clean = (host ?? "").trim();
   if (!clean) return "Not configured";
@@ -406,31 +364,6 @@ export function formatEndpointUrl(host?: string): string {
     raw,
   );
   return `${isLoopback ? "http" : "https"}://${raw}`;
-}
-
-export function evmNetworkLabel(
-  chainId?: number,
-  networkName?: string,
-): string {
-  if (networkName && networkName.trim()) return networkName.trim();
-  switch (chainId) {
-    case 1:
-      return "Ethereum";
-    case 42161:
-      return "Arbitrum";
-    case 8453:
-      return "Base";
-    case 10:
-      return "Optimism";
-    case 999:
-      return "HyperEVM";
-    case 11155111:
-      return "Sepolia";
-    case 421614:
-      return "Arbitrum Sepolia";
-    default:
-      return chainId && chainId > 0 ? `Chain #${chainId}` : "Unverified";
-  }
 }
 
 export function approvalModeLabel(
@@ -1060,4 +993,151 @@ export function canRemoveWallet(
     ack.backupConfirmed &&
     (check.canDelete || ack.ackFundedDelete),
   );
+}
+
+type HoldingAccount = Pick<
+  VenueAccountPublic,
+  | "id"
+  | "network"
+  | "venue"
+  | "hasCredentials"
+  | "vaultAddress"
+  | "mainAddress"
+  | "lighterAccountIndex"
+  | "accountValueUsd"
+  | "balanceFetchedAt"
+  | "lastConnectionOk"
+  | "lastTestedAt"
+>;
+type HoldingWallet = Pick<SolanaWallet, "id" | "publicKey"> & {
+  role: string;
+  rpc?: { cluster?: string };
+  policy?: { archived?: boolean };
+};
+type HoldingBalance = Pick<
+  WalletBalanceResult,
+  | "walletId"
+  | "publicKey"
+  | "cluster"
+  | "totalUsd"
+  | "solValueUsd"
+  | "solPriceUsd"
+  | "lamports"
+  | "tokens"
+>;
+
+export function portfolioAccounts<T extends HoldingAccount>(venues: T[]) {
+  const missing: string[] = [];
+  const unique = new Map<string, T>();
+  for (const a of venues) {
+    if (
+      !a.hasCredentials ||
+      (a.network !== "mainnet" && a.network !== "testnet")
+    )
+      continue;
+    const ref =
+      a.venue === "hyperliquid"
+        ? (a.vaultAddress || a.mainAddress)?.trim().toLowerCase()
+        : a.venue === "lighter" &&
+            Number.isSafeInteger(a.lighterAccountIndex) &&
+            Number(a.lighterAccountIndex) > 0
+          ? String(a.lighterAccountIndex)
+          : undefined;
+    if (!ref) {
+      missing.push(a.network);
+      continue;
+    }
+    const key = [a.venue, a.network, ref].join("|");
+    const prev = unique.get(key);
+    if (!prev || (a.balanceFetchedAt ?? 0) > (prev.balanceFetchedAt ?? 0))
+      unique.set(key, a);
+  }
+  return { unique, missing };
+}
+
+// Reporting identities never merge grants. Choose one observation per account
+// and keep unknown valuations visible instead of presenting a partial NAV.
+export function portfolioHoldings<T extends HoldingAccount>(
+  venues: T[],
+  wallets: HoldingWallet[],
+  balances: Record<string, HoldingBalance | undefined>,
+) {
+  const live: number[] = [];
+  const test: number[] = [];
+  const accounts: T[] = [];
+  const { unique, missing } = portfolioAccounts(venues);
+  for (const network of missing)
+    (network === "mainnet" ? live : test).push(NaN);
+  const now = Date.now();
+  for (const a of unique.values()) {
+    const at = a.balanceFetchedAt;
+    const age = at == null ? NaN : now - (at < 1e12 ? at * 1000 : at);
+    const value =
+      !Number.isFinite(age) ||
+      age < 0 ||
+      age > 120_000 ||
+      (a.lastTestedAt && a.lastConnectionOk === false)
+        ? NaN
+        : (a.accountValueUsd ?? NaN);
+    if (a.network === "mainnet") {
+      live.push(value);
+      accounts.push(a);
+    } else test.push(value);
+  }
+  const native = new Map<string, number>();
+  const sol = new Map<string, { live: boolean; value: number }>();
+  for (const w of wallets) {
+    const cluster = w.rpc?.cluster;
+    if (
+      w.policy?.archived ||
+      w.role === "watch" ||
+      !w.publicKey ||
+      !cluster ||
+      !["mainnet-beta", "devnet", "testnet"].includes(cluster)
+    )
+      continue;
+    const key = cluster + "|" + w.publicKey;
+    const b = balances[w.id];
+    const matches =
+      b &&
+      b.cluster === cluster &&
+      b.walletId === w.id &&
+      b.publicKey === w.publicKey;
+    if (cluster === "mainnet-beta") {
+      const amount =
+        matches && /^\d+$/.test(b.lamports) ? Number(b.lamports) / 1e9 : NaN;
+      if (!native.has(key) || Number.isFinite(amount)) native.set(key, amount);
+    }
+    const priced =
+      matches &&
+      (!b.lamports || b.lamports === "0" || (b.solPriceUsd ?? 0) > 0) &&
+      !b.tokens?.some(
+        (tok) => Number(tok.amountHuman) > 0 && !(Number(tok.valueUsd) > 0),
+      );
+    const value = priced
+      ? (b.totalUsd ??
+        (b.solValueUsd ?? (b.lamports === "0" ? 0 : NaN)) +
+          (b.tokens ?? []).reduce(
+            (total, token) => total + (token.valueUsd ?? 0),
+            0,
+          ))
+      : NaN;
+    if (!sol.has(key) || Number.isFinite(value))
+      sol.set(key, { live: cluster === "mainnet-beta", value });
+  }
+  for (const v of sol.values()) (v.live ? live : test).push(v.value);
+  function sum(rows: number[]) {
+    return rows.length && rows.every(Number.isFinite)
+      ? rows.reduce((x, y) => x + y, 0)
+      : undefined;
+  }
+  return {
+    live: sum(live),
+    liveSol: sum([...native.values()]),
+    liveWalletCount: native.size,
+    test: sum(test),
+    accounts,
+    hasLive: live.length > 0,
+    hasTest: test.length > 0,
+  };
 }

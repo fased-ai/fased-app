@@ -800,15 +800,6 @@ func VerifyHyperliquidUsdClassTransferSignature(expectedSigner, network, amount 
 	return verifyECDSAHexSignature(expectedSigner, digest, rHex, sHex, v)
 }
 
-// SignHyperliquidUsdClassTransferWithKey signs UsdClassTransfer using a hex secp256k1 key and zeroizes it.
-func SignHyperliquidUsdClassTransferWithKey(privKeyHex, network, amount string, toPerp bool, nonce uint64) (string, string, uint8, string, error) {
-	digest, err := HyperliquidUsdClassTransferDigest(network, amount, toPerp, nonce)
-	if err != nil {
-		return "", "", 0, "", err
-	}
-	return signECDSADigestHexWithKey(privKeyHex, digest)
-}
-
 // HyperliquidApproveAgentStructHash computes the EIP-712 struct hash for HyperliquidTransaction:ApproveAgent.
 func HyperliquidApproveAgentStructHash(network, agentAddress, agentName string, nonce uint64) (EIP712Domain, [32]byte, error) {
 	if nonce == 0 {
@@ -859,15 +850,6 @@ func VerifyHyperliquidApproveAgentSignature(expectedSigner, network, agentAddres
 		return err
 	}
 	return verifyECDSAHexSignature(expectedSigner, digest, rHex, sHex, v)
-}
-
-// SignHyperliquidApproveAgentWithKey signs ApproveAgent using a hex secp256k1 key and zeroizes it.
-func SignHyperliquidApproveAgentWithKey(privKeyHex, network, agentAddress, agentName string, nonce uint64) (string, string, uint8, string, error) {
-	digest, err := HyperliquidApproveAgentDigest(network, agentAddress, agentName, nonce)
-	if err != nil {
-		return "", "", 0, "", err
-	}
-	return signECDSADigestHexWithKey(privKeyHex, digest)
 }
 
 // HyperliquidWithdrawStructHash computes the EIP-712 struct hash for HyperliquidTransaction:Withdraw (withdraw3).

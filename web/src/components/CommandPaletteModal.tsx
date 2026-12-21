@@ -174,7 +174,7 @@ export function CommandPaletteModal() {
         id: "nav-wallets-watch",
         group: "Workspaces",
         label: `${t("Wallets")} · ${t("Watchlist")}`,
-        keywords: "osint investigate bubble map",
+        keywords: "watch addresses activity",
         icon: Wallet,
         run: () => go("wallets/watch"),
       },

@@ -10,7 +10,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
+
+	"github.com/fased-ai/fased-app/internal/agents"
+	"github.com/fased-ai/fased-app/internal/providers"
 )
 
 const agentV2TurnTimeout = 5 * time.Minute
@@ -129,7 +131,7 @@ func (h *HTTPHandler) agentsV2API(w http.ResponseWriter, r *http.Request, token 
 			}
 			days = d
 		}
-		summary, err := h.store.GetAgentV2Usage(r.Context(), q.Get("profileId"), days)
+		summary, err := h.store.AI.GetAgentV2Usage(r.Context(), q.Get("profileId"), days)
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
@@ -151,7 +153,7 @@ func (h *HTTPHandler) agentsV2API(w http.ResponseWriter, r *http.Request, token 
 	case rel == "/profiles":
 		switch r.Method {
 		case http.MethodGet:
-			profiles, err := h.store.ListAgentProfiles(r.Context())
+			profiles, err := h.store.Profiles.ListAgentProfiles(r.Context())
 			if err != nil {
 				writeError(w, 500, "profiles unavailable")
 				return
@@ -165,7 +167,7 @@ func (h *HTTPHandler) agentsV2API(w http.ResponseWriter, r *http.Request, token 
 			if !decodeV2JSON(w, r, &req, 16*1024) {
 				return
 			}
-			p, err := h.store.CreateAgentProfile(r.Context(), req)
+			p, err := h.store.Profiles.CreateAgentProfile(r.Context(), req)
 			if err != nil {
 				writeError(w, 400, err.Error())
 				return
@@ -177,14 +179,14 @@ func (h *HTTPHandler) agentsV2API(w http.ResponseWriter, r *http.Request, token 
 
 	case strings.HasPrefix(rel, "/profiles/"):
 		profileID := strings.TrimPrefix(rel, "/profiles/")
-		if strings.Contains(profileID, "/") || !validV2ID(profileID) {
+		if strings.Contains(profileID, "/") || !agents.ValidID(profileID) {
 			writeError(w, 404, "profile not found")
 			return
 		}
 		switch r.Method {
 		case http.MethodGet:
-			p, err := h.store.GetAgentProfile(r.Context(), profileID)
-			if errors.Is(err, ErrProfileNotFound) {
+			p, err := h.store.Profiles.GetAgentProfile(r.Context(), profileID)
+			if errors.Is(err, agents.ErrProfileNotFound) {
 				writeError(w, 404, err.Error())
 				return
 			}
@@ -201,8 +203,8 @@ func (h *HTTPHandler) agentsV2API(w http.ResponseWriter, r *http.Request, token 
 			if !decodeV2JSON(w, r, &req, 16*1024) {
 				return
 			}
-			p, err := h.store.UpdateAgentProfile(r.Context(), profileID, req)
-			if errors.Is(err, ErrProfileNotFound) {
+			p, err := h.store.Profiles.UpdateAgentProfile(r.Context(), profileID, req)
+			if errors.Is(err, agents.ErrProfileNotFound) {
 				writeError(w, 404, err.Error())
 				return
 			}
@@ -215,8 +217,8 @@ func (h *HTTPHandler) agentsV2API(w http.ResponseWriter, r *http.Request, token 
 			if !h.v2Mutation(w, r, token, false) {
 				return
 			}
-			err := h.store.DeleteAgentProfile(r.Context(), profileID)
-			if errors.Is(err, ErrProfileNotFound) {
+			err := h.store.Profiles.DeleteAgentProfile(r.Context(), profileID)
+			if errors.Is(err, agents.ErrProfileNotFound) {
 				writeError(w, 404, err.Error())
 				return
 			}
@@ -232,7 +234,7 @@ func (h *HTTPHandler) agentsV2API(w http.ResponseWriter, r *http.Request, token 
 	case rel == "/model-manifest":
 		switch r.Method {
 		case http.MethodGet:
-			writeJSON(w, 200, h.store.ModelManifestStatus(r.Context()))
+			writeJSON(w, 200, h.store.AI.ModelManifestStatus(r.Context()))
 		case http.MethodPut:
 			if !h.v2Mutation(w, r, token, true) {
 				return
@@ -253,9 +255,9 @@ func (h *HTTPHandler) agentsV2API(w http.ResponseWriter, r *http.Request, token 
 			hasManifest := len(strings.TrimSpace(string(req.Manifest))) > 0 && string(req.Manifest) != "null"
 			switch {
 			case hasURL && !hasManifest:
-				status, err = h.store.FetchAndSaveModelManifest(r.Context(), req.URL)
+				status, err = h.store.AI.FetchAndSaveModelManifest(r.Context(), req.URL)
 			case hasManifest && !hasURL:
-				status, err = h.store.SaveModelManifest(r.Context(), req.Manifest, req.Source)
+				status, err = h.store.AI.SaveModelManifest(r.Context(), req.Manifest, req.Source)
 			default:
 				writeError(w, 400, "provide either url or manifest")
 				return
@@ -273,7 +275,7 @@ func (h *HTTPHandler) agentsV2API(w http.ResponseWriter, r *http.Request, token 
 			if !h.v2Mutation(w, r, token, false) {
 				return
 			}
-			status, err := h.store.ClearModelManifest(r.Context())
+			status, err := h.store.AI.ClearModelManifest(r.Context())
 			if errors.Is(err, ErrCorePaused) {
 				writeError(w, 409, err.Error())
 				return
@@ -462,41 +464,7 @@ func (h *HTTPHandler) agentsV2API(w http.ResponseWriter, r *http.Request, token 
 			qStr := strings.TrimSpace(q.Get("q"))
 			scope := strings.TrimSpace(q.Get("scope"))
 			excludeDrafts := q.Get("excludeDrafts") == "1" || q.Get("excludeDrafts") == "true"
-			fetchLimit := limit
-			if excludeDrafts && scope == "" {
-				fetchLimit = 100
-			}
-			var (
-				mems []AgentV2Memory
-				err  error
-			)
-			if scope != "" && qStr == "" {
-				mems, err = h.store.ListMemoriesByScope(r.Context(), q.Get("profileId"), scope, fetchLimit)
-			} else {
-				mems, err = h.store.SearchMemories(r.Context(), q.Get("profileId"), qStr, fetchLimit)
-				if err == nil && scope != "" {
-					filtered := make([]AgentV2Memory, 0, len(mems))
-					for _, m := range mems {
-						if m.Scope == scope {
-							filtered = append(filtered, m)
-						}
-					}
-					mems = filtered
-				}
-			}
-			if err == nil && excludeDrafts && scope == "" {
-				filtered := make([]AgentV2Memory, 0, min(len(mems), limit))
-				for _, m := range mems {
-					if isV2DraftScope(m.Scope) {
-						continue
-					}
-					filtered = append(filtered, m)
-					if len(filtered) >= limit {
-						break
-					}
-				}
-				mems = filtered
-			}
+			mems, err := h.store.Memory.Inspect(r.Context(), q.Get("profileId"), qStr, scope, excludeDrafts, limit)
 			if err != nil {
 				writeError(w, 500, "memories unavailable")
 				return
@@ -510,7 +478,7 @@ func (h *HTTPHandler) agentsV2API(w http.ResponseWriter, r *http.Request, token 
 			if !decodeV2JSON(w, r, &in, 32*1024) {
 				return
 			}
-			m, err := h.store.CreateMemory(r.Context(), in)
+			m, err := h.store.Memory.CreateMemory(r.Context(), in)
 			if err != nil {
 				writeError(w, 400, err.Error())
 				return
@@ -535,7 +503,7 @@ func (h *HTTPHandler) agentsV2API(w http.ResponseWriter, r *http.Request, token 
 			if !decodeV2JSON(w, r, &in, 32*1024) {
 				return
 			}
-			m, err := h.store.UpdateMemory(r.Context(), memID, in)
+			m, err := h.store.Memory.UpdateMemory(r.Context(), memID, in)
 			if errors.Is(err, ErrMemoryNotFound) {
 				writeError(w, 404, err.Error())
 				return
@@ -549,7 +517,7 @@ func (h *HTTPHandler) agentsV2API(w http.ResponseWriter, r *http.Request, token 
 			if !h.v2Mutation(w, r, token, false) {
 				return
 			}
-			err := h.store.DeleteMemory(r.Context(), memID)
+			err := h.store.Memory.DeleteMemory(r.Context(), memID)
 			if errors.Is(err, ErrMemoryNotFound) {
 				writeError(w, 404, err.Error())
 				return
@@ -580,17 +548,18 @@ func (h *HTTPHandler) agentV2MessagesAPI(w http.ResponseWriter, r *http.Request,
 	if !decodeV2JSON(w, r, &in, 3*1024*1024) {
 		return
 	}
-	content := strings.TrimSpace(in.Content)
-	if content == "" || len(content) > agentV2MaxPromptBytes || !utf8.ValidString(content) {
-		writeError(w, 400, "prompt content must be non-empty UTF-8 within 32 KiB")
+	h.serveAgentPrompt(w, r, token, threadID, in.Content, in.ConnectionRef, in.Model, func(ctx context.Context, emit func(AgentStreamEvent)) (any, error) {
+		return h.store.RunAgentV2Turn(ctx, threadID, in, emit)
+	})
+}
+
+func (h *HTTPHandler) serveAgentPrompt(w http.ResponseWriter, r *http.Request, token, threadID, raw, ref, model string, run func(context.Context, func(AgentStreamEvent)) (any, error)) {
+	if _, err := agents.PromptContent(raw); err != nil {
+		writeError(w, 400, err.Error())
 		return
 	}
-	if in.ConnectionRef != "" && !validConnectionRef(in.ConnectionRef) {
-		writeError(w, 400, "invalid AI connection reference")
-		return
-	}
-	if in.Model != "" && !validProviderModelID(in.Model) {
-		writeError(w, 400, "invalid model identifier")
+	if err := providers.ValidateChatRoute(ref, model); err != nil {
+		writeError(w, 400, err.Error())
 		return
 	}
 	detail, err := h.store.GetThread(r.Context(), threadID)
@@ -602,7 +571,7 @@ func (h *HTTPHandler) agentV2MessagesAPI(w http.ResponseWriter, r *http.Request,
 		writeError(w, 500, "thread unavailable")
 		return
 	}
-	if _, err := resolveAgentV2Provider(r.Context(), h.store, in.ConnectionRef, detail.Thread.ConnectionRef, in.Model, detail.Thread.Model, detail.Thread.ProfileID); err != nil {
+	if _, err := providers.Resolve(r.Context(), h.store.AI, ref, detail.Thread.ConnectionRef, model, detail.Thread.Model, detail.Thread.ProfileID); err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}
@@ -619,7 +588,7 @@ func (h *HTTPHandler) agentV2MessagesAPI(w http.ResponseWriter, r *http.Request,
 
 	if !v2WantsSSE(r) {
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
-		res, err := h.store.RunAgentV2Turn(turnCtx, threadID, in, nil)
+		res, err := run(turnCtx, nil)
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
@@ -629,7 +598,7 @@ func (h *HTTPHandler) agentV2MessagesAPI(w http.ResponseWriter, r *http.Request,
 	}
 
 	emit, _ := startV2SSE(w)
-	_, err = h.store.RunAgentV2Turn(turnCtx, threadID, in, emit)
+	_, err = run(turnCtx, emit)
 	if err != nil && turnCtx.Err() == nil {
 		emit(AgentStreamEvent{
 			Type:     "error",
@@ -701,63 +670,9 @@ func (h *HTTPHandler) agentV2SideAPI(w http.ResponseWriter, r *http.Request, tok
 	if !decodeV2JSON(w, r, &in, 48*1024) {
 		return
 	}
-	content := strings.TrimSpace(in.Content)
-	if content == "" || len(content) > agentV2MaxPromptBytes || !utf8.ValidString(content) {
-		writeError(w, 400, "prompt content must be non-empty UTF-8 within 32 KiB")
-		return
-	}
-	if in.ConnectionRef != "" && !validConnectionRef(in.ConnectionRef) {
-		writeError(w, 400, "invalid AI connection reference")
-		return
-	}
-	if in.Model != "" && !validProviderModelID(in.Model) {
-		writeError(w, 400, "invalid model identifier")
-		return
-	}
-	detail, err := h.store.GetThread(r.Context(), threadID)
-	if errors.Is(err, ErrThreadNotFound) {
-		writeError(w, 404, err.Error())
-		return
-	}
-	if err != nil {
-		writeError(w, 500, "thread unavailable")
-		return
-	}
-	if _, err := resolveAgentV2Provider(r.Context(), h.store, in.ConnectionRef, detail.Thread.ConnectionRef, in.Model, detail.Thread.Model, detail.Thread.ProfileID); err != nil {
-		writeError(w, 400, err.Error())
-		return
-	}
-	release, ok := h.acquireAgentV2Turn(w, r)
-	if !ok {
-		return
-	}
-	defer release()
-
-	turnCtx, turnCancel := context.WithTimeout(r.Context(), agentV2TurnTimeout)
-	defer turnCancel()
-	unreg := h.registerSessionStream(tokenHash(token), turnCancel)
-	defer unreg()
-
-	if !v2WantsSSE(r) {
-		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
-		res, err := h.store.RunAgentV2SideQuestion(turnCtx, threadID, in, nil)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, res)
-		return
-	}
-
-	emit, _ := startV2SSE(w)
-	_, err = h.store.RunAgentV2SideQuestion(turnCtx, threadID, in, emit)
-	if err != nil && turnCtx.Err() == nil {
-		emit(AgentStreamEvent{
-			Type:     "error",
-			ThreadID: threadID,
-			Error:    err.Error(),
-		})
-	}
+	h.serveAgentPrompt(w, r, token, threadID, in.Content, in.ConnectionRef, in.Model, func(ctx context.Context, emit func(AgentStreamEvent)) (any, error) {
+		return h.store.RunAgentV2SideQuestion(ctx, threadID, in, emit)
+	})
 }
 
 func (h *HTTPHandler) agentV2ApprovalAPI(w http.ResponseWriter, r *http.Request, token, approvalID string) {

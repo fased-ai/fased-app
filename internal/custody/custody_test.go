@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/netguard"
 	"github.com/fased-ai/fased-app/internal/onchain"
 )
 
@@ -234,31 +235,10 @@ func TestCustodyPoliciesRolesAtomicCapsRecoveryAndHardwareSigning(t *testing.T) 
 		t.Fatalf("SubmitHardwareSignedReview failed: %+v err=%v", hwEntry, err)
 	}
 
-	// 10. Encrypted recovery export/import + CLI raw 0600 export & audit.
+	// 10. Encrypted recovery export/import.
 	archive, fp, err := svc.ExportEncryptedRecovery(ctx, agentW.ID, "recover-pass-123", "owner")
 	if err != nil || fp == "" || strings.Contains(string(archive), "private") {
 		t.Fatalf("ExportEncryptedRecovery failed: err=%v fp=%q", err, fp)
-	}
-	rawOut := filepath.Join(tmpDir, "raw-agent-key.json")
-	if err := svc.ExportRawKeypairFile(ctx, agentW.ID, rawOut, false); err == nil {
-		t.Fatalf("expected raw export refusal without acknowledge flag")
-	}
-	if err := svc.ExportRawKeypairFile(ctx, agentW.ID, rawOut, true); err != nil {
-		t.Fatalf("ExportRawKeypairFile: %v", err)
-	}
-	info, _ := os.Stat(rawOut)
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("expected 0o600 permissions on raw export, got %o", info.Mode().Perm())
-	}
-	_, _, audits, _ := svc.ListActivity(ctx, agentW.ID)
-	sawRawAudit := false
-	for _, a := range audits {
-		if a.Action == "raw_keypair_exported" {
-			sawRawAudit = true
-		}
-	}
-	if !sawRawAudit {
-		t.Fatalf("expected raw_keypair_exported in immutable audit log")
 	}
 }
 
@@ -274,7 +254,7 @@ func TestCustodyHardeningSSRFWitnessKDFSimAuditAndFile(t *testing.T) {
 	// 1. SSRF private/RFC1918/CGNAT/link-local/loopback IP rejection.
 	for _, blocked := range []string{"169.254.169.254", "10.0.0.1", "192.168.1.5", "100.64.0.10", "127.0.0.1"} {
 		ip := netip.MustParseAddr(blocked)
-		if IsPublicUnicastIP(ip) {
+		if netguard.IsPublicUnicastIP(ip) {
 			t.Fatalf("expected IsPublicUnicastIP(%s)=false", blocked)
 		}
 		if blocked != "127.0.0.1" {
@@ -283,7 +263,7 @@ func TestCustodyHardeningSSRFWitnessKDFSimAuditAndFile(t *testing.T) {
 			}
 		}
 	}
-	if !IsPublicUnicastIP(netip.MustParseAddr("8.8.8.8")) {
+	if !netguard.IsPublicUnicastIP(netip.MustParseAddr("8.8.8.8")) {
 		t.Fatalf("expected public IP 8.8.8.8 admitted")
 	}
 
@@ -668,6 +648,15 @@ func TestGlobalRPCInheritanceClusterScopedCapsAndMidFlightGuard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UpdatePolicy: %v", err)
 	}
+	// A matching address never overrides a different network, even on the allowlist.
+	for _, recipient := range []string{dest.Handle, dest.PublicKey} {
+		if _, err := svc.PrepareReview(ctx, PrepareReviewRequest{WalletID: wOverride2.ID, Operation: "solana.nativeTransfer", Destination: recipient, AmountHuman: "0.2"}); !errors.Is(err, ErrPolicyDenied) {
+			t.Fatalf("cross-network recipient: %v", err)
+		}
+	}
+	if _, err := svc.SetWalletRPC(ctx, dest.ID, OfficialDevnetRPC, "", "owner"); err != nil {
+		t.Fatal(err)
+	}
 	rev, err := svc.PrepareReview(ctx, PrepareReviewRequest{
 		WalletID:    wOverride2.ID,
 		Operation:   "solana.nativeTransfer",
@@ -823,6 +812,15 @@ func TestFetchBalanceHeliusDASAndDualToken2022FallbackAndHistory(t *testing.T) {
 	if len(txs) != 1 || txs[0].Direction != "in" || txs[0].SOLDeltaLamports != 500_000_000 || len(txs[0].TokenDeltas) != 1 || txs[0].TokenDeltas[0].DeltaHuman != "+50" {
 		t.Fatalf("unexpected parsed on-chain history: %+v", txs)
 	}
+	data, err := json.Marshal(txs[0])
+	var snap struct {
+		OpeningSOL  string `json:"openingSol"`
+		ClosingSOL  string `json:"closingSol"`
+		TokenDeltas []struct{ Opening, Closing string }
+	}
+	if err != nil || json.Unmarshal(data, &snap) != nil || snap.OpeningSOL != "1" || snap.ClosingSOL != "1.5" || len(snap.TokenDeltas) != 1 || snap.TokenDeltas[0].Opening != "0" || snap.TokenDeltas[0].Closing != "50" {
+		t.Fatal("missing measured opening and closing balances", snap)
+	}
 }
 
 func TestPhase3SmartQuotasAutoSweepAndOwnerSocketOnlyKeyExport(t *testing.T) {
@@ -880,29 +878,19 @@ func TestPhase3SmartQuotasAutoSweepAndOwnerSocketOnlyKeyExport(t *testing.T) {
 
 	// 1. Raw key export MUST be rejected on app.sock (even with valid owner proof!),
 	// rejected on owner.sock without owner proof, and succeed on owner.sock with valid proof + ack!
-	proof, _, err := svc.AuthorizeOwnerAction(ctx, "phase3-owner-secret", "export-raw-key", wHot.ID)
+	proof, _, err := svc.AuthorizeOwnerAction(ctx, "phase3-owner-secret", "backup", wHot.ID)
 	if err != nil {
 		t.Fatalf("AuthorizeOwnerAction: %v", err)
 	}
 	proofCtx := WithOwnerProof(ctx, proof)
-	if _, err := appCli.ExportRawKeyMaterial(proofCtx, wHot.ID, true); err == nil {
+	if err := appCli.do(proofCtx, "POST", "/v1/owner/export-raw-key", map[string]any{"walletId": wHot.ID, "acknowledgeCustodyReduction": true}, nil); err == nil {
 		t.Fatalf("expected app.sock to reject /v1/owner/export-raw-key")
 	}
-	if _, err := ownerCli.ExportRawKeyMaterial(ctx, wHot.ID, true); !errors.Is(err, ErrOwnerAuthRequired) {
-		t.Fatalf("expected owner.sock without owner proof to return ErrOwnerAuthRequired, got %v", err)
+	for _, auth := range []context.Context{ctx, proofCtx} {
+		if err := ownerCli.do(auth, "POST", "/v1/owner/export-raw-key", map[string]any{"walletId": wHot.ID, "acknowledgeCustodyReduction": true}, nil); err == nil {
+			t.Fatal("raw export exposed on owner socket")
+		}
 	}
-	exported, err := ownerCli.ExportRawKeyMaterial(proofCtx, wHot.ID, true)
-	if err != nil {
-		t.Fatalf("ownerCli.ExportRawKeyMaterial: %v", err)
-	}
-	if exported.PublicKey != wHot.PublicKey || len(exported.SolanaCLIJSON) != 64 || exported.Base58PrivateKey == "" {
-		t.Fatalf("unexpected raw key export payload: pub=%s len=%d", exported.PublicKey, len(exported.SolanaCLIJSON))
-	}
-	rawBytes, bErr := Base58Decode(exported.Base58PrivateKey)
-	if bErr != nil || len(rawBytes) != 64 || Base58Encode(rawBytes[32:]) != wHot.PublicKey {
-		t.Fatalf("exported Base58 private key does not match wallet public key")
-	}
-
 	// 2. Smart Quotas & Auto-Sweep Policy enforcement.
 	pol := wHot.Policy
 	pol.Operations = []string{"solana.nativeTransfer", "solana.splTransferChecked"}

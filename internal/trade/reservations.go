@@ -1,0 +1,732 @@
+package trade
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// Uncertain means the provider may have accepted the request. Do not retry it.
+var ErrExecutionUncertain = errors.New("execution needs reconciliation")
+
+type reservationContext struct{}
+
+// dispatchBinding is local to one outbound request. It holds no credentials.
+type dispatchBinding struct {
+	store *store
+	plan  OrderPlan
+	key   string
+}
+
+func (s *Service) dispatchContext(ctx context.Context, p OrderPlan, key string) context.Context {
+	return context.WithValue(ctx, reservationContext{}, dispatchBinding{s.store, p, key})
+}
+
+// BindSubmission saves the final client reference before signer I/O. Native
+// commands have already stored this identity in their batch reservation.
+func BindSubmission(ctx context.Context, n NativeOrder) error {
+	b, ok := ctx.Value(reservationContext{}).(dispatchBinding)
+	if !ok || n.ClientID == "" || n.ClientID == "0" {
+		return nil
+	}
+	p, q := b.plan, n.Request
+	if p.AccountID != q.AccountID || p.ExecutionNetwork != q.ExpectedNetwork || p.Venue != q.Venue {
+		return ErrRiskRejected
+	}
+	p.ClientOrderID = n.ClientID
+	p.VenueAccountIndex = n.AccountIndex
+	p.VaultAddress = q.VaultAddress
+	p.PendingQty, p.PendingSide = q.Quantity, q.Side
+	p.PendingExit = b.key != p.ID && q.ReduceOnly
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	return b.store.riskWrite(ctx, func(tx *sql.Tx) error {
+		// No send has occurred for this new reservation. Release only this
+		// hold on a collision, leaving the earlier attempt untouched.
+		if strings.TrimSpace(n.ClientID) != n.ClientID {
+			return ErrRiskRejected
+		}
+		if err := claimClientID(ctx, tx, p); err != nil {
+			if errors.Is(err, ErrExecutionUncertain) {
+				return ErrRiskRejected
+			}
+			return err
+		}
+		r, err := tx.ExecContext(ctx, "UPDATE trade_reservations SET attempt=? WHERE id=? AND account=? AND network=? AND receipt=''", string(raw), b.key, p.AccountID, p.ExecutionNetwork)
+		if err != nil {
+			return err
+		}
+		if count, e := r.RowsAffected(); e != nil || count != 1 {
+			return errors.Join(ErrExecutionUncertain, e)
+		}
+		return nil
+	})
+}
+
+func (st *store) riskWrite(ctx context.Context, fn func(*sql.Tx) error) error {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	if st.closed || st.db == nil {
+		return errors.New("trade store closed")
+	}
+	st.writeMu.Lock()
+	defer st.writeMu.Unlock()
+	tx, err := st.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Use the same environment for unacknowledged attempts, including edits.
+// Unknown pre-binding evidence conservatively remains in the live budget.
+const reservationEnvironmentSQL = `CASE network
+ WHEN 'testnet' THEN CASE WHEN json_valid(attempt) THEN coalesce(json_extract(attempt,'$.venue'),json_extract(attempt,'$.Ref.Venue'),'')||'-testnet' ELSE '' END
+ WHEN 'devnet' THEN 'solana-devnet' WHEN '80002' THEN 'amoy' ELSE 'live' END`
+
+func (st *store) scopedCapacity(ctx context.Context, venue, network string, paper bool) (int, float64, error) {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	if st.closed {
+		return 0, 0, errors.New("trade store closed")
+	}
+	var slots int
+	var amount float64
+	err := st.readerDB().QueryRowContext(ctx, `SELECT COUNT(CASE WHEN kind IN ('plan','reduce') THEN 1 END),coalesce(sum(amount),0)
+ FROM trade_reservations WHERE kind IN ('plan','reduce','amend','prediction') AND (`+reservationEnvironmentSQL+`) IN (?,'','-testnet')`, riskEnvironment(venue, network, paper)).Scan(&slots, &amount)
+	return slots, amount, err
+}
+
+func (st *store) activeCount(ctx context.Context, environment string) (int, error) {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	if st.closed {
+		return 0, errors.New("trade store closed")
+	}
+	var n int
+	err := st.readerDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM trade_plans WHERE status=? AND
+ CASE WHEN json_extract(payload_json,'$.simulated') THEN 'paper'
+ ELSE CASE json_extract(payload_json,'$.executionNetwork') WHEN 'testnet' THEN venue||'-testnet' WHEN 'devnet' THEN 'solana-devnet' WHEN '80002' THEN 'amoy' ELSE 'live' END END=?`, StatusActive, environment).Scan(&n)
+	return n, err
+}
+
+func (st *store) reserve(ctx context.Context, p OrderPlan, amount float64, kind string) error {
+	return st.reserveAll(ctx, []reservation{{p, amount, kind}})
+}
+
+type reservation struct {
+	plan   OrderPlan
+	amount float64
+	kind   string
+}
+
+// Each client ID is single-use, including after a leg rotates or its hold
+// is released. Check pre-existing plans and holds from before the ID index.
+// A failed reservation rolls the claim back with the rest of the batch.
+func claimClientID(ctx context.Context, tx *sql.Tx, p OrderPlan) error {
+	var used bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT 1 FROM trade_plans WHERE venue=? AND json_valid(payload_json)
+ AND json_extract(payload_json,'$.clientOrderId') IS NOT NULL
+ AND json_extract(payload_json,'$.accountId')=? AND json_extract(payload_json,'$.executionNetwork')=?
+ AND json_extract(payload_json,'$.clientOrderId')=?
+ UNION ALL SELECT 1 FROM trade_reservations WHERE account=? AND network=? AND kind IN ('plan','reduce','leg')
+ AND json_extract(NULLIF(attempt,''),'$.clientOrderId')=?)`, p.Venue, p.AccountID, p.ExecutionNetwork, p.ClientOrderID, p.AccountID, p.ExecutionNetwork, p.ClientOrderID).Scan(&used)
+	if err != nil {
+		return err
+	}
+	if used {
+		return ErrExecutionUncertain
+	}
+	return claimIdentity(ctx, tx, p, p.ClientOrderID)
+}
+
+func claimIdentity(ctx context.Context, tx *sql.Tx, p OrderPlan, key string) error {
+	result, err := tx.ExecContext(ctx, "INSERT INTO trade_client_ids(account,network,client) VALUES(?,?,?) ON CONFLICT DO NOTHING", p.AccountID, p.ExecutionNetwork, key)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return errors.Join(ErrExecutionUncertain, err)
+	}
+	return nil
+}
+
+// Check the entire batch against earlier attempts before inserting siblings.
+// Several signed legs in the same batch can share an instrument.
+func (st *store) reserveAll(ctx context.Context, batch []reservation) error {
+	return st.riskWrite(ctx, func(tx *sql.Tx) error {
+		for _, r := range batch {
+			p := r.plan
+			if !isFinitePositive(r.amount) {
+				return ErrRiskRejected
+			}
+			if p.ClientOrderID != "" && (r.kind == "plan" || r.kind == "reduce") {
+				if err := claimClientID(ctx, tx, p); err != nil {
+					return err
+				}
+			}
+			var exists bool
+			if r.kind == "prediction" {
+				// Check before dispatch. Only a durable receipt consumes the intent,
+				// so a definite provider rejection can still be retried.
+				if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM trade_client_ids WHERE account=? AND network=? AND client=?)", p.AccountID, p.ExecutionNetwork, "prediction:intent:"+p.ID).Scan(&exists); err != nil {
+					return err
+				}
+				if exists {
+					return ErrExecutionUncertain
+				}
+			}
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM trade_reservations WHERE account=? AND network=? AND symbol=? AND kind=?)", p.AccountID, p.ExecutionNetwork, p.Symbol, r.kind).Scan(&exists); err != nil {
+				return err
+			}
+			if exists {
+				return ErrExecutionUncertain
+			}
+		}
+		for _, r := range batch {
+			p := r.plan
+			story, cluster := strings.TrimSpace(p.StoryID), strings.TrimSpace(p.ClusterKey)
+			if p.ReduceOnly {
+				story, cluster = "", ""
+			}
+			raw, err := json.Marshal(p)
+			if err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(ctx, `INSERT INTO trade_reservations(id,account,network,symbol,story,cluster,amount,kind,created_at,attempt) VALUES(?,?,?,?,?,?,?,?,?,?)`, p.ID, p.AccountID, p.ExecutionNetwork, p.Symbol, story, cluster, r.amount, r.kind, p.CreatedAt, string(raw)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (st *store) release(ctx context.Context, id string) error {
+	return st.riskWrite(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "DELETE FROM trade_reservations WHERE id=? AND receipt=''", id)
+		return err
+	})
+}
+
+func (st *store) commitReceipt(ctx context.Context, p OrderPlan) error {
+	if err := st.retainReceipt(ctx, p); err != nil {
+		return err
+	}
+	return st.settle(ctx, p)
+}
+
+// Save evidence independently of the final accounting transaction. A failed
+// charge can then be completed on reopen without another external request.
+func (st *store) retainReceipt(ctx context.Context, p OrderPlan) error {
+	b, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	return st.riskWrite(ctx, func(tx *sql.Tx) error {
+		// An executor without a pre-bound network can supply it once. A
+		// pre-bound hold must match, including during restart settlement.
+		r, err := tx.ExecContext(ctx, `UPDATE trade_reservations SET receipt=?, network=?
+ WHERE id=? AND account=? AND (network=? OR network='') AND symbol=? AND receipt=''`,
+			string(b), p.ExecutionNetwork, p.ID, p.AccountID, p.ExecutionNetwork, p.Symbol)
+		if err != nil {
+			return err
+		}
+		if n, e := r.RowsAffected(); e != nil || n != 1 {
+			return errors.Join(ErrExecutionUncertain, e)
+		}
+		if p.Venue == "polymarket" {
+			if err := claimIdentity(ctx, tx, p, "prediction:intent:"+p.ID); err != nil {
+				return err
+			}
+			return claimIdentity(ctx, tx, p, "prediction:receipt:"+p.VenueOrderID)
+		}
+		return nil
+	})
+}
+
+func (st *store) settle(ctx context.Context, p OrderPlan) error {
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	return st.riskWrite(ctx, func(tx *sql.Tx) error {
+		var amount float64
+		var kind, story, cluster string
+		if err := tx.QueryRowContext(ctx, `DELETE FROM trade_reservations WHERE id=? AND account=? AND network=? AND symbol=? AND receipt<>'' RETURNING amount,kind,story,cluster`, p.ID, p.AccountID, p.ExecutionNetwork, p.Symbol).Scan(&amount, &kind, &story, &cluster); err != nil {
+			return err
+		}
+		return st.commitRiskTx(ctx, tx, p, raw, p.ID, kind, story, cluster, amount)
+	})
+}
+
+func (st *store) commitRiskTx(ctx context.Context, tx *sql.Tx, p OrderPlan, raw []byte, allocationID, kind, story, cluster string, amount float64) error {
+	if kind == "plan" || kind == "reduce" || kind == "amend" {
+		if _, err := tx.ExecContext(ctx, savePlanSQL, p.ID, p.Venue, p.Symbol, p.Interval, p.Side, p.Mode, p.Strategy, p.Status, string(raw), p.CreatedAt, p.UpdatedAt); err != nil {
+			return err
+		}
+	}
+	if kind == "plan" || kind == "reduce" || kind == "amend" || kind == "prediction" {
+		var policyJSON string
+		if err := tx.QueryRowContext(ctx, "SELECT payload_json FROM trade_policy WHERE id=1").Scan(&policyJSON); err != nil {
+			return err
+		}
+		var pol RiskPolicy
+		if err := json.Unmarshal([]byte(policyJSON), &pol); err != nil {
+			return err
+		}
+		rollPolicyDay(&pol, st.now().UTC().Format(time.DateOnly))
+		if time.Unix(p.UpdatedAt, 0).UTC().Format(time.DateOnly) == pol.DailyLossDay {
+			if u := pol.sandbox(p.Venue, p.ExecutionNetwork, p.Simulated); u != nil {
+				u.DailyNotionalUSD = roundUSD(u.DailyNotionalUSD + amount)
+			} else {
+				pol.DailyNotionalUSD = roundUSD(pol.DailyNotionalUSD + amount)
+			}
+		}
+		data, err := json.Marshal(pol)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE trade_policy SET payload_json=?,updated_at=? WHERE id=1", string(data), st.now().Unix()); err != nil {
+			return err
+		}
+	}
+	if story != "" || cluster != "" {
+		if _, err := tx.ExecContext(ctx, addAllocationSQL, "sra_"+allocationID, story, cluster, p.BotID, p.ID, p.Venue, p.Symbol, p.Side, roundUSD(amount), p.UpdatedAt, riskEnvironment(p.Venue, p.ExecutionNetwork, p.Simulated)); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM story_risk_allocations WHERE created_at < ?", st.now().Unix()-7*24*3600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Only locally recorded receipts can be settled automatically. A missing
+// receipt is ambiguous and continues to reserve capacity across restart.
+func (s *Service) recoverReservations(ctx context.Context) error {
+	rows, err := s.store.db.QueryContext(ctx, "SELECT id,receipt FROM trade_reservations WHERE receipt<>'' AND kind NOT IN ('amend','trigger')")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var pending []OrderPlan
+	for rows.Next() {
+		var id, raw string
+		if err := rows.Scan(&id, &raw); err != nil {
+			return err
+		}
+		var p OrderPlan
+		if err := json.Unmarshal([]byte(raw), &p); err != nil || p.ID != id {
+			return errors.Join(ErrExecutionUncertain, err)
+		}
+		pending = append(pending, p)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, p := range pending {
+		if err := s.store.settle(ctx, p); err != nil {
+			return err
+		}
+	}
+	if err := s.recoverChanges(ctx); err != nil {
+		return err
+	}
+	return s.recoverLinkedReceipts(ctx)
+}
+
+func (s *Service) prepareSubmitOrder(ctx context.Context, pre submitOrderPreflight) (OrderPlan, RiskPolicy, OrderRequest, float64, bool, error) {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	p, pol, r, ref, live, err := s.prepareSubmitOrderLocked(ctx, pre)
+	if err != nil || !live {
+		return p, pol, r, ref, live, err
+	}
+	amount := p.Quantity * pre.riskPrice
+	if err := s.checkAccountUsage(ctx, p, pre.scope, amount); err != nil {
+		return OrderPlan{}, pol, r, ref, false, err
+	}
+	kind := "plan"
+	if p.ReduceOnly {
+		kind = "reduce"
+	}
+	if err := s.store.reserve(ctx, p, amount, kind); err != nil {
+		return OrderPlan{}, pol, r, ref, false, err
+	}
+	s.liveInFlight.Add(1)
+	return p, pol, r, ref, true, nil
+}
+
+// VenueUsage reads the complete day, independent of display pagination.
+func (s *Service) VenueUsage(ctx context.Context, account, network string) (float64, float64, error) {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	return s.venueUsageLocked(ctx, account, network)
+}
+func (s *Service) venueUsageLocked(ctx context.Context, account, network string) (float64, float64, error) {
+	st := s.store
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	if st.closed {
+		return 0, 0, errors.New("trade store closed")
+	}
+	since := s.now().UTC().Truncate(24 * time.Hour).Unix()
+	rows, err := st.readerDB().QueryContext(ctx, "SELECT payload_json FROM trade_plans WHERE created_at>=? OR updated_at>=?", since, since)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer rows.Close()
+	var volume, loss float64
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return 0, 0, err
+		}
+		var p OrderPlan
+		if err := json.Unmarshal([]byte(raw), &p); err != nil {
+			return 0, 0, err
+		}
+		if p.Simulated || !strings.EqualFold(p.AccountID, account) || (p.ExecutionNetwork != "" && p.ExecutionNetwork != network) {
+			continue
+		}
+		volume += p.accountVolume(since)
+		if p.SubmittedAt != 0 && p.SubmittedAt < since || p.SubmittedAt == 0 && p.CreatedAt < since {
+			continue
+		}
+		if p.RealizedPnLUSD < 0 {
+			loss -= p.RealizedPnLUSD
+		}
+	}
+	if err = rows.Err(); err != nil {
+		return 0, 0, err
+	}
+	binding, _ := ctx.Value(reservationContext{}).(dispatchBinding)
+	own := binding.key
+	var pending float64
+	err = st.readerDB().QueryRowContext(ctx, "SELECT COALESCE(SUM(amount),0) FROM trade_reservations WHERE account=? AND network=? AND kind IN ('plan','reduce','amend') AND id<>?", account, network, own).Scan(&pending)
+	return volume + pending, loss, err
+}
+
+func validateReceipt(p OrderPlan, r LiveExecReceipt) error {
+	id := strings.TrimSpace(r.VenueOrderID)
+	if id != r.VenueOrderID || strings.TrimSpace(r.TxSignature) != r.TxSignature || (id == "" && r.TxSignature == "") || id == "0" || r.Rejected ||
+		(r.ExecutionNetwork != "" && p.ExecutionNetwork != "" && r.ExecutionNetwork != p.ExecutionNetwork) ||
+		(p.VaultAddress != "" && !strings.EqualFold(p.VaultAddress, r.VaultAddress)) ||
+		(r.PartialQty != 0 && (!isFinitePositive(r.PartialQty) || r.PartialQty > p.Quantity || r.Immediate)) || (r.FilledPrice != 0 && !isFinitePositive(r.FilledPrice)) {
+		return fmt.Errorf("%w: invalid execution receipt", ErrExecutionUncertain)
+	}
+	return nil
+}
+
+// PredictionRisk carries correlation and exposure only. Predictions owns the
+// signed order and its provider receipt. No wallet secrets enter Trade.
+type PredictionRisk struct {
+	ID, Account, Network, Market, Side, Story, Cluster, Task string
+	Amount                                                   float64
+}
+
+func validPredictionID(id string) bool { return id != "" && id != "0" && strings.TrimSpace(id) == id }
+
+func (s *Service) ExecutePrediction(ctx context.Context, r PredictionRisk, send func(context.Context) (string, error)) error {
+	if !validPredictionID(r.ID) || !validPredictionID(r.Account) || (r.Network != "137" && r.Network != "80002") || r.Market == "" || send == nil {
+		return ErrRiskRejected
+	}
+	p := OrderPlan{ID: r.ID, AccountID: r.Account, ExecutionNetwork: r.Network, Venue: "polymarket", Symbol: r.Market, Side: r.Side, StoryID: r.Story, ClusterKey: r.Cluster, BotID: r.Task, CreatedAt: s.now().Unix()}
+	s.opMu.Lock()
+	err := s.reservePredictionLocked(ctx, p, r.Amount)
+	s.opMu.Unlock()
+	if err != nil {
+		return err
+	}
+	defer s.liveInFlight.Add(-1)
+	id, err := send(ctx)
+	commit, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if err != nil {
+		if errors.Is(err, ErrExecutionUncertain) {
+			return err
+		}
+		return errors.Join(err, s.store.release(commit, p.ID))
+	}
+	if !validPredictionID(id) {
+		return ErrExecutionUncertain
+	}
+	p.VenueOrderID = id
+	p.UpdatedAt = s.now().Unix()
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	err = s.store.commitReceipt(commit, p)
+	if err != nil {
+		return errors.Join(ErrExecutionUncertain, err)
+	}
+	return nil
+}
+
+func (s *Service) reservePredictionLocked(ctx context.Context, p OrderPlan, amount float64) error {
+	halted, _, err := s.isKillHalted(ctx)
+	if err != nil {
+		return err
+	}
+	if halted {
+		return ErrKillSwitchActive
+	}
+	pol, err := s.refreshPolicyDay(ctx)
+	if err != nil {
+		return err
+	}
+	usage := pol.usage(p.Venue, p.ExecutionNetwork, false)
+	_, pending, err := s.store.scopedCapacity(ctx, p.Venue, p.ExecutionNetwork, false)
+	if err != nil {
+		return err
+	}
+	if !isFinitePositive(amount) || pol.DrawdownBreakerEnabled && pol.DrawdownTripped || usage.DailyLossUSD >= pol.MaxDailyLossUSD || amount > pol.MaxOrderNotionalUSD || pol.MaxDailyNotionalUSD > 0 && usage.DailyNotionalUSD+pending+amount > pol.MaxDailyNotionalUSD {
+		return ErrRiskRejected
+	}
+	if err = s.checkStoryRiskLocked(ctx, pol, riskEnvironment(p.Venue, p.ExecutionNetwork, false), p.StoryID, p.ClusterKey, false, amount); err != nil {
+		return err
+	}
+	if err = s.store.reserve(ctx, p, amount, "prediction"); err != nil {
+		return err
+	}
+	s.liveInFlight.Add(1)
+	return nil
+}
+
+// Later legs already have a budget in their parent plan. Claim one durable
+// dispatch slot, with zero extra notional, only when a leg is about to send.
+type legAttempt struct {
+	id         string
+	receipt    LiveExecReceipt
+	unresolved error
+}
+
+func (a *legAttempt) dispatch(ctx context.Context, s *Service, p OrderPlan, send func() (LiveExecReceipt, error)) (LiveExecReceipt, error) {
+	var zero LiveExecReceipt
+	id := "leg:" + p.ID
+	s.opMu.Lock()
+	halted, _, err := s.isKillHalted(ctx)
+	if err == nil && halted {
+		err = ErrKillSwitchActive
+	}
+	if err == nil {
+		err = s.store.riskWrite(ctx, func(tx *sql.Tx) error {
+			var raw string
+			if err := tx.QueryRowContext(ctx, "SELECT payload_json FROM trade_plans WHERE id=? AND status=?", p.ID, StatusActive).Scan(&raw); err != nil {
+				return err
+			}
+			var latest OrderPlan
+			if err := json.Unmarshal([]byte(raw), &latest); err != nil {
+				return err
+			}
+			if latest.FilledQty != p.FilledQty || latest.PendingFilled != p.PendingFilled || latest.UpdatedAt != p.UpdatedAt || latest.VenueOrderID != p.VenueOrderID || latest.SlicesFilled != p.SlicesFilled || latest.GridFills != p.GridFills || latest.ClipsFilled != p.ClipsFilled {
+				return ErrExecutionUncertain
+			}
+			return claimAttempt(ctx, tx, id, p.AccountID, p.ExecutionNetwork, p.Symbol, "leg", s.now().Unix())
+		})
+	}
+	s.opMu.Unlock()
+	if err != nil {
+		a.unresolved = err
+		return zero, err
+	}
+	a.id = id
+	r, err := send()
+	if err == nil {
+		err = validateReceipt(p, r)
+	}
+	if err != nil {
+		if errors.Is(err, ErrExecutionUncertain) {
+			a.unresolved = err
+			return zero, err
+		}
+		finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		a.unresolved = s.store.release(finish, id)
+		a.id = ""
+		return zero, errors.Join(err, a.unresolved)
+	}
+	a.receipt = r
+	return r, nil
+}
+func claimAttempt(ctx context.Context, tx *sql.Tx, id, account, network, symbol, kind string, now int64) error {
+	result, err := tx.ExecContext(ctx, `INSERT INTO trade_reservations(id,account,network,symbol,story,cluster,amount,kind,created_at)
+ VALUES (?,?,?,?,'','',0,?,?) ON CONFLICT(id) DO NOTHING`, id, account, network, symbol, kind, now)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return errors.Join(ErrExecutionUncertain, err)
+	}
+	return nil
+}
+
+func (a *legAttempt) save(ctx context.Context, st *store, p OrderPlan) error {
+	if a.id == "" {
+		return st.savePlan(ctx, p)
+	}
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	err = st.riskWrite(ctx, func(tx *sql.Tx) error {
+		r, err := tx.ExecContext(ctx, "DELETE FROM trade_reservations WHERE id=? AND kind='leg'", a.id)
+		if err != nil {
+			return err
+		}
+		if n, e := r.RowsAffected(); e != nil || n != 1 {
+			return errors.Join(ErrExecutionUncertain, e)
+		}
+		_, err = tx.ExecContext(ctx, savePlanSQL, p.ID, p.Venue, p.Symbol, p.Interval, p.Side, p.Mode, p.Strategy, p.Status, string(raw), p.CreatedAt, p.UpdatedAt)
+		return err
+	})
+	if err == nil {
+		st.notifyMutated()
+	}
+	return err
+}
+
+func (st *store) outstanding(ctx context.Context) (int64, error) {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	if st.closed {
+		return 0, errors.New("trade store closed")
+	}
+	var n int64
+	err := st.readerDB().QueryRowContext(ctx, "SELECT COUNT(*) FROM trade_reservations").Scan(&n)
+	return n, err
+}
+
+func (s *Service) checkAccountUsage(ctx context.Context, p OrderPlan, scope AccountScope, amount float64) error {
+	if !p.ReduceOnly && (scope.MaxDailyVolumeUSD > 0 || scope.MaxDailyLossUSD > 0) {
+		vol, loss, err := s.venueUsageLocked(ctx, p.AccountID, p.ExecutionNetwork)
+		if err != nil {
+			return err
+		}
+		if (scope.MaxDailyVolumeUSD > 0 && vol+amount > scope.MaxDailyVolumeUSD) || (scope.MaxDailyLossUSD > 0 && loss >= scope.MaxDailyLossUSD) {
+			return fmt.Errorf("%w: venue daily limit reached", ErrRiskRejected)
+		}
+	}
+	return nil
+}
+
+// RecoverPredictions reads by exact order digest, independent of history
+// pagination. Only the original reserved risk projection enters Trade.
+func (s *Service) RecoverPredictions(ctx context.Context, lookup func(context.Context, string) (PredictionRisk, string, bool, error)) error {
+	st := s.store
+	st.mu.RLock()
+	if st.closed {
+		st.mu.RUnlock()
+		return errors.New("trade store closed")
+	}
+	var ids []string
+	rows, err := st.readerDB().QueryContext(ctx, "SELECT id FROM trade_reservations WHERE kind='prediction' AND receipt=''")
+	if err == nil {
+		for rows.Next() {
+			var id string
+			if err = rows.Scan(&id); err != nil {
+				break
+			}
+			ids = append(ids, id)
+		}
+		err = errors.Join(err, rows.Err(), rows.Close())
+	}
+	st.mu.RUnlock()
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		r, venue, ok, err := lookup(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !ok || r.ID != id {
+			continue
+		}
+		if err = s.ReconcilePrediction(ctx, r, venue); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) ReconcilePrediction(ctx context.Context, r PredictionRisk, venue string) error {
+	if !validPredictionID(venue) {
+		return ErrExecutionUncertain
+	}
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	if s.liveInFlight.Load() != 0 {
+		return nil
+	}
+	var p OrderPlan
+	err := s.store.riskWrite(ctx, func(tx *sql.Tx) error {
+		var raw string
+		err := tx.QueryRowContext(ctx, `SELECT attempt FROM trade_reservations WHERE id=? AND account=? AND network=? AND symbol=? AND story=? AND cluster=? AND amount=? AND kind='prediction' AND receipt=''`, r.ID, r.Account, r.Network, r.Market, r.Story, r.Cluster, r.Amount).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && raw == "" {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err = json.Unmarshal([]byte(raw), &p); err != nil {
+			return err
+		}
+		if p.ID != r.ID || p.AccountID != r.Account || p.ExecutionNetwork != r.Network || p.Symbol != r.Market || p.Side != r.Side || p.BotID != r.Task || p.Venue != "polymarket" {
+			p = OrderPlan{}
+		}
+		return nil
+	})
+	if err != nil || p.ID == "" {
+		return err
+	}
+	p.VenueOrderID = venue
+	p.UpdatedAt = p.CreatedAt
+	return s.store.commitReceipt(ctx, p)
+}
+
+// A reduction cannot refund amendment capacity already consumed that UTC day.
+// Use the larger of measured usage and the committed floor, never their sum.
+func (p OrderPlan) accountVolume(since int64) float64 {
+	v := p.submissionVolume(since)
+	if p.AmendmentDay == since && p.AmendmentVolume > v {
+		return p.AmendmentVolume
+	}
+	return v
+}
+func (p OrderPlan) submissionVolume(since int64) float64 {
+	submitted := p.SubmittedAt
+	if submitted == 0 {
+		submitted = p.CreatedAt
+	}
+	if submitted < since {
+		if p.ReceiptDay == since {
+			return p.ReceiptVolume
+		}
+		return 0
+	}
+	px, qty := p.AvgFillPrice, p.FilledQty
+	if px <= 0 {
+		px = p.EntryPrice
+	}
+	if p.Status == StatusActive && p.Quantity > qty {
+		qty = p.Quantity
+		if p.ReservedPrice > px {
+			px = p.ReservedPrice
+		}
+	}
+	if qty > 0 && px > 0 {
+		return qty * px
+	}
+	return 0
+}

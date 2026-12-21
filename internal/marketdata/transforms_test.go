@@ -238,7 +238,7 @@ func TestParseGeckoTerminalTrades(t *testing.T) {
 		{"id":"tx2","attributes":{"block_timestamp":"2026-12-08T10:01:00Z","tx_hash":"sig2","kind":"sell","from_token_amount":"12.5","price_from_in_usd":"182.4"}},
 		{"id":"tx1","attributes":{"block_timestamp":"2026-12-08T10:00:00Z","tx_hash":"sig1","kind":"buy","to_token_amount":"8.0","price_to_in_usd":"181.2"}}
 	]}`)
-	ticks, err := ParseGeckoTerminalTrades(payload, 10)
+	ticks, err := ParseGeckoTerminalTradesForSide(payload, "", "base", 10)
 	if err != nil {
 		t.Fatalf("ParseGeckoTerminalTrades failed: %v", err)
 	}

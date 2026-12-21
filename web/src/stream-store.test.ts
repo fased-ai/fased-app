@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SSEFrame } from "./agents-v2";
-import { CrosshairBus, FasedStreamClient } from "./stream-store";
+import {
+  CrosshairBus,
+  FasedStreamClient,
+  marketPaneVisibility,
+} from "./stream-store";
 
 class MockWebSocket {
   static instances: MockWebSocket[] = [];
@@ -52,7 +56,182 @@ describe("FasedStreamClient and CrosshairBus", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
+
+  it("cancels queued workspace refreshes on hide and reloads once on resume", async () => {
+    const { subscribeWorkspaceRefresh } = await import("./stream-store");
+    const doc = Object.assign(new EventTarget(), {
+      visibilityState: "visible",
+    });
+    vi.stubGlobal("document", doc);
+    vi.stubGlobal("window", new EventTarget());
+    const release = vi.fn(),
+      reload = vi.fn();
+    const subscribe = vi.fn<FasedStreamClient["subscribe"]>(() => release);
+    const dispose = subscribeWorkspaceRefresh(
+      { subscribe },
+      ["tasks", "automation"],
+      200,
+      reload,
+    );
+    const first = subscribe.mock.calls[0][1];
+    first({ type: "data" });
+    doc.visibilityState = "hidden";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    expect(release).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(reload).not.toHaveBeenCalled();
+    doc.visibilityState = "visible";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    expect(reload).toHaveBeenCalledExactlyOnceWith(true);
+    first({ type: "data" });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(reload).toHaveBeenCalledTimes(1);
+    subscribe.mock.calls[2][1]({ type: "data" });
+    subscribe.mock.calls[3][1]({ type: "data" });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(reload).toHaveBeenCalledTimes(2);
+    expect(reload).toHaveBeenLastCalledWith(false);
+    dispose();
+    window.dispatchEvent(new Event("fased:workspace-refresh"));
+    expect(release).toHaveBeenCalledTimes(4);
+    expect(reload).toHaveBeenCalledTimes(2);
+  });
+
+  it("detaches a hidden pane and keeps other owners subscribed", async () => {
+    const doc = Object.assign(new EventTarget(), {
+      visibilityState: "visible",
+    });
+    vi.stubGlobal("document", doc);
+    const client = new FasedStreamClient({
+      createWebSocket: (url, protocols) => new MockWebSocket(url, protocols),
+      isWails: () => false,
+      resolveWSURL: () => "ws://127.0.0.1:8080/api/v1/stream",
+    });
+    client.setCore({
+      mode: "ready",
+      request: vi.fn().mockResolvedValue({ ticket: "local" }),
+      streamGet: vi.fn(),
+    });
+    const topic = "trade:hyperliquid:BTC";
+    const owner = vi.fn();
+    const pane = vi.fn();
+    const release = client.subscribe(topic, owner);
+    let stop: (() => void) | undefined;
+    const sync = () => {
+      stop?.();
+      if (marketPaneVisibility.visible()) stop = client.subscribe(topic, pane);
+    };
+    sync();
+    const dispose = marketPaneVisibility.subscribe(sync);
+    await vi.advanceTimersByTimeAsync(250);
+    const socket = MockWebSocket.instances[0];
+    socket.triggerOpen();
+    doc.visibilityState = "hidden";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    expect(socket.closed).toBe(false);
+    release();
+    expect(socket.closed).toBe(true);
+    doc.visibilityState = "visible";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(250);
+    expect(MockWebSocket.instances).toHaveLength(2);
+    dispose();
+    stop?.();
+    client.dispose();
+  });
+
+  it("marks an ordered market queue overflow and refreshes once", async () => {
+    const target = new EventTarget();
+    vi.stubGlobal("window", target);
+    const refresh = vi.fn();
+    target.addEventListener("fased:workspace-refresh", refresh);
+    const client = new FasedStreamClient({
+      createWebSocket: (url, protocols) => new MockWebSocket(url, protocols),
+      isWails: () => false,
+      resolveWSURL: () => "ws://127.0.0.1:8080/api/v1/stream",
+    });
+    client.setCore({
+      mode: "ready",
+      request: vi.fn().mockResolvedValue({ ticket: "local" }),
+      streamGet: vi.fn(),
+    });
+    const topic = "trade:hyperliquid:BTC";
+    const seen = vi.fn();
+    client.subscribe(topic, seen);
+    await vi.advanceTimersByTimeAsync(250);
+    const socket = MockWebSocket.instances[0];
+    socket.triggerOpen();
+    for (let n = 0; n < 105; n++)
+      socket.triggerMessage({ type: "event", topic, payload: n });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(seen).toHaveBeenCalledTimes(100);
+    expect(seen.mock.calls[0][0]).toMatchObject({ gap: true, payload: 5 });
+    expect(refresh).toHaveBeenCalledTimes(1);
+    client.dispose();
+  });
+
+  it.each(["ws", "sse"])(
+    "coalesces %s gaps into one workspace refresh without replay",
+    async (mode) => {
+      const target = new EventTarget();
+      vi.stubGlobal("window", target);
+      const refresh = vi.fn();
+      target.addEventListener("fased:workspace-refresh", refresh);
+      let send: (data: unknown) => void = () => {
+        throw Error("not connected");
+      };
+      const client = new FasedStreamClient({
+        createWebSocket: (url, protocols) => new MockWebSocket(url, protocols),
+        isWails: () => mode === "sse",
+        resolveWSURL: () => "ws://127.0.0.1:8080/api/v1/stream",
+      });
+      client.setCore({
+        mode: "ready",
+        request: vi.fn().mockResolvedValue({ ticket: "local" }),
+        streamGet: async (_, opts) =>
+          new Promise<void>((resolve) => {
+            send = (data) =>
+              opts.onEvent({ event: "message", data: JSON.stringify(data) });
+            opts.signal?.addEventListener("abort", () => resolve(), {
+              once: true,
+            });
+          }),
+      });
+      const seen = vi.fn();
+      const unsubscribe = client.subscribe("intel", seen);
+      await vi.advanceTimersByTimeAsync(250);
+      if (mode === "ws") {
+        const sock = MockWebSocket.instances[0];
+        sock.triggerOpen();
+        send = (data) => sock.triggerMessage(data);
+      }
+      send({ type: "event", topic: "inactive", gap: true });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(refresh).not.toHaveBeenCalled();
+      send({ type: "gap", gap: true });
+      send({ type: "gap", gap: true });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(seen).not.toHaveBeenCalled();
+      send({
+        type: "event",
+        topic: "intel",
+        event: "prediction",
+        gap: true,
+        payload: { id: "current" },
+      });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(refresh).toHaveBeenCalledTimes(2);
+      expect(seen).toHaveBeenCalledTimes(1);
+      send({ type: "gap", gap: true });
+      unsubscribe();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(refresh).toHaveBeenCalledTimes(2);
+      client.dispose();
+    },
+  );
 
   it("ref-counts subscriptions, coalesces 16ms candle ticks, and preserves trades in order", async () => {
     const request = vi.fn().mockResolvedValue({ ticket: "tk-123" });
@@ -727,4 +906,69 @@ describe("FasedStreamClient and CrosshairBus", () => {
     uComp();
     wailsClient.dispose();
   });
+});
+
+it("does not leak visibility listeners from a discarded workspace render", () => {
+  const addEventListener = vi.fn(),
+    removeEventListener = vi.fn();
+  vi.stubGlobal("document", { addEventListener, removeEventListener });
+  try {
+    new FasedStreamClient();
+    expect(addEventListener).not.toHaveBeenCalled();
+    const client = new FasedStreamClient();
+    const binding = {
+      mode: "ready" as const,
+      request: vi.fn(),
+      streamGet: vi.fn(),
+    };
+    client.setCore(binding);
+    client.setCore(binding);
+    expect(addEventListener).toHaveBeenCalledTimes(1);
+    client.dispose();
+    expect(removeEventListener).toHaveBeenCalledWith(
+      "visibilitychange",
+      addEventListener.mock.calls[0][1],
+    );
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("shares a price publisher per stream and network until the last pane leaves", async () => {
+  const { subscribeMids } = await import("./use-market-mids");
+  const { livePriceStore } = await import("./live-price-store");
+  const stop = vi.fn();
+  const subscribe = vi.fn<FasedStreamClient["subscribe"]>(() => stop);
+  const client = { subscribe };
+  const apply = vi
+    .spyOn(livePriceStore, "applyAllMids")
+    .mockImplementation(() => {});
+  try {
+    const close = subscribeMids(client, "lighter", "testnet");
+    const closeBridge = subscribeMids(client, "lighter", "testnet");
+    const closeMain = subscribeMids(client, "lighter", "mainnet");
+    expect(subscribe).toHaveBeenCalledTimes(2);
+    const [topic, receive] = subscribe.mock.calls[0];
+    expect(topic).toBe("allmids:lighter_testnet");
+    receive({ type: "data", payload: { mids: { BTC: 10 }, timestamp: 12 } });
+    expect(apply).toHaveBeenCalledExactlyOnceWith(
+      "lighter",
+      { BTC: 10 },
+      12,
+      "testnet",
+    );
+    close();
+    close();
+    expect(stop).not.toHaveBeenCalled();
+    closeBridge();
+    const reopened = subscribeMids(client, "lighter", "testnet");
+    receive({ type: "data", payload: { mids: { BTC: 99 }, timestamp: 15 } });
+    expect(apply).toHaveBeenCalledTimes(1);
+    reopened();
+    expect(stop).toHaveBeenCalledTimes(2);
+    closeMain();
+    expect(stop).toHaveBeenCalledTimes(3);
+  } finally {
+    apply.mockRestore();
+  }
 });

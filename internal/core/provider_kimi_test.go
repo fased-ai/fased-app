@@ -7,29 +7,31 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/fased-ai/fased-app/internal/providers"
 )
 
 func TestKimiInternationalPolicyAndRegionIsolation(t *testing.T) {
 	t.Parallel()
-	p, ok := providerDefinitionFor("moonshot-intl")
+	p, ok := providers.ProviderDefinitionFor("moonshot-intl")
 	if !ok || p.Host != "api.moonshot.ai" {
 		t.Fatal("missing explicit international API identity")
 	}
-	m := registryForProvider(p.ID).Models[0]
-	policy := openAIModelPolicy(m.ID)
+	m := providers.RegistryForProvider(p.ID).Models[0]
+	policy := providers.ModelPolicy(m.ID)
 	if m.ID != "moonshot-intl/kimi-k3.1-pro" || m.Currency != "USD" || policy.Provider != p.ID || policy.InputMicrousdPerMillion != 2000000 || policy.CachedMicrousdPerMillion != 200000 || policy.OutputMicrousdPerMillion != 10000000 || policy.CacheMode != "kimi-implicit-5m" {
 		t.Fatal("USD tariff/identity missing", m, policy)
 	}
-	if old := openAIModelPolicy("kimi-k3.1-pro"); old.Model != "" {
+	if old := providers.ModelPolicy("kimi-k3.1-pro"); old.Model != "" {
 		t.Fatal("mainland CNY tariff was relabelled as USD")
 	}
 	for _, method := range []string{"GET", "POST"} {
-		path := providerModelsPath(p.ID)
+		path := providers.ProviderModelsPath(p.ID)
 		if method == "POST" {
 			path = "/v1/chat/completions"
 		}
 		r, _ := http.NewRequest(method, "https://api.moonshot.ai"+path, nil)
-		if !providerRequestAllowed(p.ID, r) || providerRequestAllowed("moonshot", r) {
+		if !providers.ProviderRequestAllowed(p.ID, r) || providers.ProviderRequestAllowed("moonshot", r) {
 			t.Fatal("region route crossed account identity")
 		}
 	}
@@ -39,15 +41,15 @@ func TestKimiInternationalCatalogPreservesMainlandAccount(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
 	old := addNativeAccount(t, s, "moonshot", false)
-	before, _ := s.readAIVault(old.Ref)
+	before, _ := s.AI.ReadAIVault(old.Ref)
 	beforeBytes, _ := json.Marshal(before)
 	current := addNativeAccount(t, s, "moonshot-intl", false)
 	if len(current.Catalog.Models) != 1 || !current.Catalog.Models[0].Selectable || current.Provider == old.Provider {
 		t.Fatal("international account unavailable or region conflated")
 	}
-	after, _ := s.readAIVault(old.Ref)
+	after, _ := s.AI.ReadAIVault(old.Ref)
 	afterBytes, _ := json.Marshal(after)
-	legacy, _ := s.AIConnection(old.Ref)
+	legacy, _ := s.AI.AIConnection(old.Ref)
 	if !bytes.Equal(beforeBytes, afterBytes) || legacy.Catalog.Models[0].Selectable || legacy.Catalog.Models[0].Availability != "currency-unsupported" {
 		t.Fatal("legacy CNY state changed")
 	}
@@ -56,10 +58,10 @@ func TestKimiInternationalCatalogPreservesMainlandAccount(t *testing.T) {
 	}
 	bad := before
 	bad.Provider = "moonshot-intl"
-	if _, err := s.openAIVault(bad, testVaultPassword); err == nil {
+	if _, err := s.AI.OpenAIVault(bad, testVaultPassword); err == nil {
 		t.Fatal("region alteration bypassed encrypted account binding")
 	}
-	_, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "save", Ref: old.Ref, Provider: "moonshot-intl", Key: "fased-test-no-region-retarget", Passphrase: testVaultPassword})
+	_, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "save", Ref: old.Ref, Provider: "moonshot-intl", Key: "fased-test-no-region-retarget", Passphrase: testVaultPassword})
 	if err == nil {
 		t.Fatal("existing mainland account silently changed region")
 	}
@@ -68,8 +70,8 @@ func TestKimiInternationalCatalogPreservesMainlandAccount(t *testing.T) {
 
 func TestKimiLatestGenerationNamespace(t *testing.T) {
 	t.Parallel()
-	policy := openAIModelPolicy("moonshot-intl/kimi-k3.1-pro")
-	if !newerCompatibleGeneration("moonshot-intl/kimi-k3.2-pro", policy.Model) || newerCompatibleGeneration("moonshot-intl/kimi-k2.6", policy.Model) {
+	policy := providers.ModelPolicy("moonshot-intl/kimi-k3.1-pro")
+	if !providers.NewerCompatibleGeneration("moonshot-intl/kimi-k3.2-pro", policy.Model) || providers.NewerCompatibleGeneration("moonshot-intl/kimi-k2.6", policy.Model) {
 		t.Fatal("namespace bypassed latest-only check")
 	}
 }
@@ -89,7 +91,7 @@ func TestKimiHTTPErrorFailsClosedAndPreservesVault(t *testing.T) {
 			_, _ = io.WriteString(w, `{"error":{"message":"upstream failure"}}`)
 			return
 		}
-		res, err := compatibleFixtureResponse(r, "moonshot-intl")
+		res, err := providers.CompatibleFixtureResponse(r, "moonshot-intl")
 		if err != nil {
 			w.WriteHeader(400)
 			return
@@ -101,7 +103,7 @@ func TestKimiHTTPErrorFailsClosedAndPreservesVault(t *testing.T) {
 	if _, err := runV2TestTurn(t, s, a.Ref, "moonshot-intl/kimi-k3.1-pro", "Synthetic interrupted receipt", rt); err == nil || posts != 1 {
 		t.Fatalf("expected HTTP 500 turn failure with 1 post, got posts=%d err=%v", posts, err)
 	}
-	vault, _ := ReadPrivateFile(s.aiVaultPath())
+	vault, _ := ReadPrivateFile(s.AI.AiVaultPath())
 	dir := s.dir
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
@@ -111,7 +113,7 @@ func TestKimiHTTPErrorFailsClosedAndPreservesVault(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.Close()
-	after, _ := ReadPrivateFile(reopened.aiVaultPath())
+	after, _ := ReadPrivateFile(reopened.AI.AiVaultPath())
 	if !bytes.Equal(vault, after) {
 		t.Fatal("restart changed vault after failure")
 	}

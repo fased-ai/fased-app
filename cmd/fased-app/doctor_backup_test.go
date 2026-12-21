@@ -1,15 +1,185 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/core"
+	"github.com/fased-ai/fased-app/internal/trade"
 )
+
+// TestLegacyRestoreDecisionStore models a schema 1 backup from v0.7.6.
+// The retired database belongs in the original archive only.
+func TestLegacyRestoreDecisionStore(t *testing.T) {
+	const retired = "integrations/decision.sqlite"
+	const tradeDB = "trade/trade.sqlite"
+	if core.IsAllowedBackupStatePath(retired) || core.IsAllowedOptionalStateSQLitePath(retired) {
+		t.Fatal("retired store must stay outside current backup and SQLite allowlists")
+	}
+	checkFor := func(t *testing.T) func(error) {
+		return func(err error) {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	check := checkFor(t)
+	src := filepath.Join(t.TempDir(), "source")
+	st, err := core.OpenStore(src)
+	check(err)
+	thread, err := st.CreateThread(t.Context(), "wen-operator", "legacy recovery", "", "")
+	check(errors.Join(err, st.Close()))
+	svc, err := trade.NewService(trade.Config{DataDir: src})
+	check(err)
+	_, err = svc.SetKillSwitch(t.Context(), true, "preserve halt", "owner")
+	check(errors.Join(err, svc.Close()))
+	old := filepath.Join(src, retired)
+	check(os.MkdirAll(filepath.Dir(old), 0o700))
+	db, err := sql.Open("sqlite", old)
+	check(err)
+	_, err = db.Exec("CREATE TABLE jev_config(id INTEGER PRIMARY KEY, model TEXT NOT NULL, key_ciphertext BLOB NOT NULL, updated_at INTEGER NOT NULL)")
+	check(errors.Join(err, db.Close()))
+
+	for _, tc := range []struct {
+		name, entry, wantErr string
+	}{
+		{"with retired store", retired, ""},
+		{"without retired store", "", ""},
+		{"unknown", "integrations/other.sqlite", "unexpected archive entry"},
+		{"noncanonical", "integrations/./decision.sqlite", "unexpected archive entry"},
+		{"backslash", `integrations\decision.sqlite`, "unexpected archive entry"},
+		{"unlisted", retired, "missing from backup manifest"},
+		{"missing", retired, "checksum mismatch"},
+		{"corrupt digest", retired, "checksum mismatch"},
+		{"invalid SQLite", retired, "failed integrity check"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			check := checkFor(t)
+			dir := t.TempDir()
+			archive := filepath.Join(dir, "legacy.tar.gz")
+			f, err := os.Create(archive)
+			check(err)
+			gz := gzip.NewWriter(f)
+			tw := tar.NewWriter(gz)
+			m := stateBackupManifest{Schema: 1, Version: "0.7.6", Files: map[string]string{}}
+			for _, name := range []string{"core.sqlite", "agents.sqlite", tradeDB, tc.entry} {
+				if name == "" {
+					continue
+				}
+				srcPath := filepath.Join(src, name)
+				if name == tc.entry {
+					srcPath = old
+					if tc.name == "invalid SQLite" {
+						srcPath = filepath.Join(dir, "broken")
+						check(os.WriteFile(srcPath, []byte("invalid SQLite"), 0o600))
+					}
+				}
+				sum, _, err := fileSHA256(srcPath)
+				check(err)
+				m.Files[name] = sum
+				if name == retired {
+					switch tc.name {
+					case "unlisted":
+						delete(m.Files, name)
+					case "missing":
+						continue
+					case "corrupt digest":
+						m.Files[name] = strings.Repeat("0", 64)
+					}
+				}
+				check(writeTarFile(tw, name, srcPath))
+			}
+			raw, err := json.Marshal(m)
+			check(err)
+			manifest := filepath.Join(dir, "backup-manifest.json")
+			check(os.WriteFile(manifest, raw, 0o600))
+			check(writeTarFile(tw, "backup-manifest.json", manifest))
+			check(errors.Join(tw.Close(), gz.Close(), f.Close()))
+			before, _, err := fileSHA256(archive)
+			check(err)
+
+			dst := filepath.Join(dir, "target")
+			check(os.MkdirAll(filepath.Join(dst, "integrations"), 0o700))
+			for _, suffix := range []string{"-wal", "-shm"} {
+				check(os.WriteFile(filepath.Join(dst, retired)+suffix, []byte("keep"), 0o600))
+			}
+			args := []string{"restore", "--from", archive, "--data-dir", dst}
+			var out bytes.Buffer
+			restoreErr := run(append(args, "--json"), nil, &out, io.Discard)
+			after, _, err := fileSHA256(archive)
+			check(err)
+			if before != after {
+				t.Fatal("original archive changed")
+			}
+			for _, suffix := range []string{"-wal", "-shm"} {
+				got, err := os.ReadFile(filepath.Join(dst, retired) + suffix)
+				check(err)
+				if string(got) != "keep" {
+					t.Fatal("retired sidecar changed")
+				}
+			}
+			if _, err := os.Lstat(filepath.Join(dst, retired)); !os.IsNotExist(err) {
+				t.Fatalf("retired database installed or inaccessible: %v", err)
+			}
+			if tc.wantErr != "" {
+				if restoreErr == nil || !strings.Contains(restoreErr.Error(), tc.wantErr) {
+					t.Fatalf("expected %q, got %v", tc.wantErr, restoreErr)
+				}
+				for _, name := range []string{"core.sqlite", "agents.sqlite", tradeDB} {
+					if _, err := os.Lstat(filepath.Join(dst, name)); !os.IsNotExist(err) {
+						t.Fatalf("partial restore of %s: %v", name, err)
+					}
+				}
+				return
+			}
+			check(restoreErr)
+			var result struct {
+				Files, SkippedFiles []string
+			}
+			check(json.Unmarshal(out.Bytes(), &result))
+			var wantSkipped []string
+			if tc.entry != "" {
+				wantSkipped = []string{tc.entry}
+			}
+			if !slices.Equal(result.Files, []string{"agents.sqlite", "core.sqlite", tradeDB}) ||
+				!slices.Equal(result.SkippedFiles, wantSkipped) {
+				t.Fatalf("unexpected restore report: %s", out.String())
+			}
+			if err := run(args, nil, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "already contains core.sqlite") {
+				t.Fatalf("overwrite protection: %v", err)
+			}
+			restored, err := core.OpenStore(dst)
+			check(err)
+			got, err := restored.GetThread(t.Context(), thread.ID)
+			check(errors.Join(err, restored.Close()))
+			trader, err := trade.NewService(trade.Config{DataDir: dst})
+			check(err)
+			snapshot, err := trader.GetSnapshot(t.Context())
+			check(errors.Join(err, trader.Close()))
+			if got.Thread.Title != "legacy recovery" || !snapshot.KillSwitchActive || snapshot.KillReason != "preserve halt" {
+				t.Fatal("lost Core thread or trade halt")
+			}
+			if tc.entry == retired {
+				out.Reset()
+				check(run(append(args, "--force"), nil, &out, io.Discard))
+				if !strings.Contains(out.String(), retired) {
+					t.Fatalf("missing retired database notice: %s", out.String())
+				}
+			}
+		})
+	}
+}
 
 func TestDoctorAndBackupRestoreLifecycle(t *testing.T) {
 	tmp := t.TempDir()

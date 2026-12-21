@@ -36,6 +36,7 @@ const postWriteFloorTTLSec = int64(15)
 // Engine manages WEN mining round telemetry, streak history, local/managed sessions,
 // staking, saved strategies, candles, autonomous Self-Keeper, and Custody RoleMining execution.
 type Engine struct {
+	traffic              trafficMeter
 	sweepCursor          uint64 // protected by keeperSweepMu
 	dir                  string
 	db                   *sql.DB
@@ -111,8 +112,10 @@ type Engine struct {
 	bgSyncCancel context.CancelFunc
 	bgSyncWG     sync.WaitGroup
 	historyBusy  bool
+	claimSlots   map[string]uint64 // guarded by cacheMu, disposable on restart
 	// Protected by bgSyncMu. Coalesce claim/close events across all QA wallets.
 	historyStartedSlot uint64
+	recentHistory      historySweep
 
 	keeperSweepMu       sync.Mutex
 	keeperMu            sync.Mutex
@@ -129,6 +132,7 @@ type Engine struct {
 	lastSweepCheckAt    map[string]int64
 	keeperErrStreak     int
 	keeperRuntimePaused bool
+	keeperNeedsCadence  bool
 	keeperFailBackoff   map[string]keeperOpBackoff
 	keeperVolState      map[string]VolatilityRegimeState
 
@@ -182,7 +186,8 @@ type wsWatcherHandle struct {
 
 // MiningEvent is fanned out to WebSocket "mining" listeners and the Tasks Engine event bus.
 type MiningEvent struct {
-	Event        string `json:"event"` // round.opened | round.reveal_window | round.settled | stake.matured | manifest.updated | round.updated | commit.submitted | reveal.submitted | claim.submitted | stake.updated | session.updated
+	Gap          bool   `json:"gap,omitempty"` // This subscriber lost earlier updates. Reload durable state.
+	Event        string `json:"event"`         // round.opened | round.reveal_window | round.settled | stake.matured | manifest.updated | round.updated | commit.submitted | reveal.submitted | claim.submitted | stake.updated | session.updated
 	Cluster      string `json:"cluster"`
 	RoundSlot    uint64 `json:"roundSlot,omitempty"`
 	SessionID    string `json:"sessionId,omitempty"`
@@ -235,6 +240,12 @@ func NewEngine(cfg Config) (*Engine, error) {
 		return nil, err
 	}
 	schema := `
+CREATE TABLE IF NOT EXISTS mining_execution_receipts (
+ cluster TEXT NOT NULL, program_id TEXT NOT NULL, ledger_id TEXT NOT NULL,
+ wallet_id TEXT NOT NULL, wallet_pubkey TEXT NOT NULL, signature TEXT NOT NULL,
+ payload_json TEXT, retry_after INTEGER NOT NULL DEFAULT 0, last_account TEXT NOT NULL DEFAULT '',
+ PRIMARY KEY(cluster,program_id,ledger_id,wallet_id,wallet_pubkey,signature)
+);
 CREATE TABLE IF NOT EXISTS mining_sessions (
 	id TEXT PRIMARY KEY,
 	wallet_id TEXT NOT NULL,
@@ -418,6 +429,8 @@ CREATE TABLE IF NOT EXISTS mining_settings (
 		`ALTER TABLE mining_entries ADD COLUMN mining_task_id TEXT NOT NULL DEFAULT ''`,
 		`CREATE INDEX IF NOT EXISTS idx_mining_task_commits ON mining_entries(mining_task_id,round_slot) WHERE mining_task_id<>''`,
 		`ALTER TABLE mining_entries ADD COLUMN review_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE mining_entries ADD COLUMN claim_complete_mask INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE mining_entries ADD COLUMN auto_claim INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE mining_entries ADD COLUMN nonce INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE mining_entries ADD COLUMN revealed INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE mining_entries ADD COLUMN nonce_closed INTEGER NOT NULL DEFAULT 0`,
@@ -523,7 +536,6 @@ CREATE TABLE IF NOT EXISTS mining_settings (
 		requireActivation:    cfg.RequireActivation,
 		defaultDevnetProfile: defaultProfile,
 		priceRecorder:        pr,
-		miningRPCGate:        cfg.MiningRPCGate,
 		onRPCUsage:           cfg.OnRPCUsage,
 		checkRPCQuota:        cfg.CheckRPCQuota,
 		resolveSolanaRPC:     cfg.ResolveSolanaRPC,
@@ -564,6 +576,8 @@ CREATE TABLE IF NOT EXISTS mining_settings (
 		settingsCache:        make(map[string]string),
 		subs:                 make(map[chan MiningEvent]struct{}),
 	}
+	eng.traffic.counts.Since = nowFn().Unix()
+	eng.miningRPCGate = eng.traffic.observeSigner(cfg.MiningRPCGate)
 	eng.bgSyncCtx, eng.bgSyncCancel = context.WithCancel(context.Background())
 	initEnabled := !cfg.RequireActivation
 	if cfg.RequireActivation && !cfg.FixtureMode {
@@ -653,6 +667,16 @@ func (e *Engine) publish(ev MiningEvent) {
 		select {
 		case ch <- ev:
 		default:
+			latest := ev
+			select {
+			case <-ch:
+				latest.Gap = true
+			default:
+			}
+			select {
+			case ch <- latest:
+			default:
+			}
 		}
 	}
 }

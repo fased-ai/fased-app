@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/marketdata"
 )
 
@@ -207,9 +208,21 @@ func TestAutomationTelegramAndMCPIntegration(t *testing.T) {
 		t.Fatalf("DELETE trigger expected 200, got %d", delResp.StatusCode)
 	}
 
-	// FasedScript trigger + ActionDeskCycle + NotifyOnApproval integration.
+	// Reject the retired action before saving, while FasedScript notifications still work.
 	scriptTrigBody := `{"id":"lab-desk-trig","name":"Lab Script Desk","kind":"fasedscript","cooldownSeconds":60,"condition":{"venue":"hyperliquid","symbol":"BTC","interval":"1h","scriptId":"ema-rsi-trend"},"action":{"type":"desk_cycle","deskMode":"shadow","severity":"info"}}`
+	if _, err := previewDraftEventTrigger(t.Context(), s, "", json.RawMessage(scriptTrigBody)); err == nil {
+		t.Fatal("retired action previewed")
+	}
+	if _, err := executeDraftEventTrigger(t.Context(), s, "", json.RawMessage(scriptTrigBody)); err == nil {
+		t.Fatal("retired saved approval dispatched")
+	}
 	stPut := doV2JSONRequest(t, http.MethodPut, ts.URL+"/api/v1/automation/triggers", ts.URL, token, csrf, scriptTrigBody, "application/json")
+	if stPut.StatusCode != http.StatusBadRequest {
+		t.Errorf("retired desk action status %d", stPut.StatusCode)
+	}
+	stPut.Body.Close()
+	scriptTrigBody = strings.Replace(scriptTrigBody, `"type":"desk_cycle","deskMode":"shadow"`, `"type":"notify"`, 1)
+	stPut = doV2JSONRequest(t, http.MethodPut, ts.URL+"/api/v1/automation/triggers", ts.URL, token, csrf, scriptTrigBody, "application/json")
 	if stPut.StatusCode != http.StatusOK {
 		raw, _ := io.ReadAll(stPut.Body)
 		stPut.Body.Close()
@@ -400,5 +413,37 @@ func TestAutomationNotificationsPreferencesCreateAndClear(t *testing.T) {
 	delMine.Body.Close()
 	if delMine.StatusCode != http.StatusOK || !strings.Contains(string(delRaw), `"deleted":1`) {
 		t.Fatalf("DELETE notifications?source=mine = %d: %s", delMine.StatusCode, delRaw)
+	}
+}
+
+func TestTriggerApprovalDispatch(t *testing.T) {
+	const prefix = `{"id":"rule","name":"Price","kind":"price","cooldownSeconds":60,"condition":{"venue":"hyperliquid","symbol":"BTC","interval":"1h","comparator":"above","threshold":10},"action":`
+	for _, tc := range []struct {
+		action  string
+		buttons bool
+	}{
+		{`{"type":"notify"}`, true},
+		{`{"type":"ai_triage"}`, true},
+		{`{"type":"jev_triage"}`, true},
+		{`{"type":"notify","sendWebhook":true}`, false},
+		{`{"type":"agent_prompt"}`, false},
+		{`{"type":" AGENT_PROMPT "}`, false},
+		{`{"type":"paper_alert"}`, false},
+	} {
+		draft, err := previewDraftEventTrigger(t.Context(), nil, "", json.RawMessage(prefix+tc.action+"}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(draft.PayloadJSON, "jev_triage") {
+			t.Error("new approval retained retired spelling")
+		}
+		if agents.AllowTelegramButtonsForApproval("draft_event_trigger", draft.PayloadJSON, false) != tc.buttons {
+			t.Errorf("incorrect Telegram approval for %s", tc.action)
+		}
+	}
+	for _, saved := range []string{`{"action":{"type":"desk_cycle"}}`, `{"action":{"type":"unknown"}}`, `{}`, `{`} {
+		if agents.AllowTelegramButtonsForApproval("draft_event_trigger", saved, false) {
+			t.Errorf("unsafe saved trigger offered buttons: %s", saved)
+		}
 	}
 }

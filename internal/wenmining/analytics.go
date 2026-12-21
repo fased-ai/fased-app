@@ -569,6 +569,7 @@ func (e *Engine) Portfolio(ctx context.Context, cluster, walletID string) (Portf
 		SolBalanceSOL:        math.Round(snap.WalletSol*1e6) / 1e6,
 		SatBalance:           math.Round(snap.WalletSat*1e6) / 1e6,
 		BtcBalance:           math.Round(snap.WalletBtc*1e8) / 1e8,
+		BalancesReady:        snap.BalancesReady,
 		SolBalanceLamports:   snap.WalletSolLamports,
 		SatBalanceAtoms:      snap.WalletSatAtoms,
 		BtcBalanceAtoms:      snap.WalletBtcAtoms,
@@ -585,6 +586,7 @@ func (e *Engine) Portfolio(ctx context.Context, cluster, walletID string) (Portf
 		ClaimItems:           claimItems,
 		SettledItems:         settledItems,
 		ArchivedRounds:       archivedRounds,
+		Executions:           e.executionReceipts(ctx, e.resolveClusterBinding(ctx, c), historyWallet{id: walletID, pub: pub}),
 		JournalNotes:         journalNotes,
 		History:              history,
 		Sessions:             sessions,
@@ -608,6 +610,7 @@ func (e *Engine) StakingOverview(ctx context.Context, cluster, walletID string) 
 	}
 
 	out := StakingOverviewResponse{
+		WalletID:         walletID,
 		Cluster:          c,
 		StakingAddress:   stAddr,
 		PositionAddress:  posAddr,
@@ -662,6 +665,11 @@ func (e *Engine) StakingOverview(ctx context.Context, cluster, walletID string) 
 		out.TreasuryLpBurned = float64(snap.Treasury.TotalLpBurned) / 1e9
 		out.TreasuryBtcBought = snap.Treasury.TotalBtcBought
 	}
+	if snap.StakeAbsent {
+		out.UserActiveSatAtoms = "0"
+		out.UserPendingSatAtoms = "0"
+		out.ClaimableBtcAtoms = "0"
+	}
 	if snap.StakePos != nil {
 		claimAtoms := computeClaimableStakingBtcAtomsForPhase(snap.Staking, snap.StakePos, nowSec, rtPhase)
 		out.UserActiveSat = float64(snap.StakePos.ActiveStake) / 1e9
@@ -671,7 +679,9 @@ func (e *Engine) StakingOverview(ctx context.Context, cluster, walletID string) 
 		out.PendingMatureAt = snap.StakePos.PendingMatureAt
 		out.CanActivate = snap.StakePos.PendingStake > 0 && nowSec >= snap.StakePos.PendingMatureAt
 		out.ClaimableBtc = float64(claimAtoms) / 1e8
-		out.ClaimableBtcAtoms = strconv.FormatUint(claimAtoms, 10)
+		if snap.Staking != nil && snap.Runtime != nil {
+			out.ClaimableBtcAtoms = strconv.FormatUint(claimAtoms, 10)
+		}
 	}
 	if out.TotalActiveSat > 0 && out.UserActiveSat > 0 {
 		out.SharePct = math.Round((out.UserActiveSat/out.TotalActiveSat)*10000) / 100.0

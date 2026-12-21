@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/news"
 	"github.com/fased-ai/fased-app/internal/update"
 )
 
@@ -355,7 +356,8 @@ func fetchPublicDesktopRelease(
 		return DesktopReleaseCheckView{}, err
 	}
 	assets := selectDesktopReleaseAssets(manifest, targetOS, targetArch)
-	signedForPlatform := manifest.Signed
+	// The aggregate flag only covers macOS and Windows in legacy manifests.
+	signedForPlatform := manifest.Signed && (targetOS == "darwin" || targetOS == "windows")
 	if ps, ok := manifest.SigningByPlatform[targetOS]; ok {
 		signedForPlatform = ps.Signed
 	}
@@ -463,7 +465,7 @@ func dialPublicDesktopRelease(ctx context.Context, network, address string, look
 		return nil, errors.New("desktop release DNS unavailable")
 	}
 	for _, ip := range ips {
-		if !newsPublicIP(ip) {
+		if !news.PublicIP(ip) {
 			return nil, errors.New("desktop release destination refused")
 		}
 	}

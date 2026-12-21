@@ -2,25 +2,17 @@ package worldintel
 
 import (
 	"context"
-	"io"
-	"net/http"
 	"strings"
 	"testing"
 )
-
-type stubRoundTripper func(*http.Request) (*http.Response, error)
-
-func (f stubRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
-	return f(r)
-}
 
 func TestEmbeddedFeedDirectoryIntegrityAndFilters(t *testing.T) {
 	dir := loadDirectory()
 	if dir.parseErr != nil {
 		t.Fatalf("failed to load embedded directory: %v", dir.parseErr)
 	}
-	if len(dir.entries) < 1400 {
-		t.Fatalf("expected >= 1400 directory feeds, got %d", len(dir.entries))
+	if len(dir.entries) != 1256 {
+		t.Fatalf("expected 1256 approved directory feeds, got %d", len(dir.entries))
 	}
 	if len(dir.langs) < 40 {
 		t.Fatalf("expected >= 40 languages in directory, got %d", len(dir.langs))
@@ -101,61 +93,5 @@ func TestEmbeddedFeedDirectoryIntegrityAndFilters(t *testing.T) {
 	}
 	if _, err := svc.BulkToggleDirectory(ctx, tooMany, true); err == nil {
 		t.Fatalf("expected error for >25 bulk toggle")
-	}
-}
-
-func TestResolveLiveVideoExtractionAndValidation(t *testing.T) {
-	liveHTML := `<html><head><link rel="canonical" href="https://www.youtube.com/watch?v=gCNeDWCI0vo"></head><body>{"isLive":true,"videoId":"gCNeDWCI0vo"}</body></html>`
-	hits := 0
-	svc, err := NewService(Config{
-		DataDir:     t.TempDir(),
-		FixtureMode: false,
-		HTTPTransport: stubRoundTripper(func(r *http.Request) (*http.Response, error) {
-			hits++
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Body:       io.NopCloser(strings.NewReader(liveHTML)),
-				Header:     make(http.Header),
-			}, nil
-		}),
-	})
-	if err != nil {
-		t.Fatalf("NewService: %v", err)
-	}
-	defer svc.Close()
-
-	// Reset cache before test.
-	liveVideoCacheMu.Lock()
-	liveVideoCache = make(map[string]cachedLiveVideo)
-	liveVideoCacheMu.Unlock()
-
-	if _, err := svc.ResolveLiveVideo(context.Background(), "not-a-channel"); err == nil {
-		t.Fatalf("expected invalid channel id error")
-	}
-
-	res1, err := svc.ResolveLiveVideo(context.Background(), "UCNye-wNBqNL5ZzHSJj3l8Bg")
-	if err != nil {
-		t.Fatalf("ResolveLiveVideo: %v", err)
-	}
-	if !res1.Live || res1.VideoID != "gCNeDWCI0vo" || !strings.HasPrefix(res1.EmbedURL, "https://www.youtube-nocookie.com/embed/gCNeDWCI0vo") {
-		t.Fatalf("unexpected live video resolution: %+v", res1)
-	}
-	// Second call must hit in-memory cache.
-	res2, err := svc.ResolveLiveVideo(context.Background(), "UCNye-wNBqNL5ZzHSJj3l8Bg")
-	if err != nil || res2.VideoID != "gCNeDWCI0vo" || hits != 1 {
-		t.Fatalf("expected cached hit count=1, got hits=%d res=%+v err=%v", hits, res2, err)
-	}
-
-	if _, ok := ExtractLiveYouTubeVideoID(`<html><link rel="canonical" href="https://www.youtube.com/watch?v=abc12345678"></html>`); ok {
-		t.Fatalf("expected non-live HTML to return ok=false")
-	}
-
-	// Regression: YouTube /live pages place canonical/isLive around ~900 KiB; verify 2 MiB reader captures it.
-	if liveVideoMaxBytes < 2*1024*1024 {
-		t.Fatalf("expected liveVideoMaxBytes >= 2 MiB, got %d", liveVideoMaxBytes)
-	}
-	bigHTML := strings.Repeat("x", 920*1024) + liveHTML
-	if vid, ok := ExtractLiveYouTubeVideoID(bigHTML); !ok || vid != "gCNeDWCI0vo" {
-		t.Fatalf("expected >900 KiB YouTube live HTML to extract videoId, got ok=%v vid=%q", ok, vid)
 	}
 }

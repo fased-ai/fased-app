@@ -27,30 +27,6 @@ func CuratedSourcePacks() []SourcePack {
 			},
 		},
 		{
-			ID:          "sec-filings",
-			Name:        "SEC Filings & Halts",
-			Category:    CategoryPolicy,
-			Description: "SEC EDGAR 8-K item stream, S-3/13D, SEC Press Releases, and NASDAQ trade halts.",
-			SourceIDs:   []string{"sec-8k-filings", "sec-s3-13d", "sec-press-releases", "nasdaq-halts"},
-		},
-		{
-			ID:          "equities-wires",
-			Name:        "Equities & Corporate Wires",
-			Category:    CategoryEquities,
-			Description: "Business Wire, PR Newswire, Seeking Alpha, Fox Business, Business Insider, Marketaux, Finnhub & Alpaca News WS.",
-			SourceIDs: []string{
-				"businesswire-finance", "alpaca-news-ws", "finnhub-news", "marketaux-news",
-				"prnewswire-releases", "seekingalpha-currents", "foxbusiness-latest", "businessinsider-rss",
-			},
-		},
-		{
-			ID:          "ai-semis-tech",
-			Name:        "AI, Semis & Tech Policy",
-			Category:    CategoryEquities,
-			Description: "TechCrunch AI, The Verge AI, MIT Tech Review, Politico Tech, InfoQ, and The New Stack.",
-			SourceIDs:   []string{"techcrunch-ai", "theverge-ai", "mit-techreview-ai", "politico-tech", "infoq-tech", "thenewstack-infra"},
-		},
-		{
 			ID:          "geo-energy",
 			Name:        "Geopolitics, Defense & Maritime",
 			Category:    CategoryGeopolitics,

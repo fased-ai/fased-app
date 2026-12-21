@@ -7,9 +7,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"io/fs"
-	"net/http"
 	"runtime"
-	"time"
 
 	"github.com/fased-ai/fased-app/internal/providersecrets"
 )
@@ -43,32 +41,4 @@ func (fixtureTaskSecrets) Key(_ context.Context, instance string, _ bool) ([]byt
 func (s *Store) isFixtureTaskSecrets() bool {
 	_, ok := s.taskSecrets.(fixtureTaskSecrets)
 	return ok
-}
-
-func fixtureSignInModelTransport() http.RoundTripper {
-	return providerSignInModelFixture{}
-}
-
-func fixtureSignInModelRoundTrip(r *http.Request) (*http.Response, error) {
-	return (providerSignInModelFixture{}).RoundTrip(r)
-}
-
-func startProviderSignInFixture(a *providerSignInAttempt, now func() time.Time) (http.RoundTripper, string, error) {
-	f, err := newProviderSignInFixture(a, now)
-	if err != nil {
-		return nil, "", err
-	}
-	return f, f.clientID, nil
-}
-
-func startProviderSignInRenewFixture(c providerSignInCredential, now func() time.Time) (http.RoundTripper, error) {
-	return newProviderSignInRenewFixture(c, now)
-}
-
-func startGoogleSignInFixture(c googleOAuthCredential, nonce, verifier string, now func() time.Time) http.RoundTripper {
-	f, err := newGoogleOAuthFixture(c, nonce, verifier, now)
-	if err != nil {
-		return nil
-	}
-	return f
 }

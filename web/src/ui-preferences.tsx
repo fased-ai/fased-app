@@ -28,15 +28,6 @@ export type ShortcutScope =
   "global" | "mine" | "trade" | "news" | "tasks" | "chat";
 export type ShortcutScopes = Record<ShortcutScope, boolean>;
 
-export const SHORTCUT_SCOPES: readonly ShortcutScope[] = [
-  "global",
-  "mine",
-  "trade",
-  "news",
-  "tasks",
-  "chat",
-];
-
 export const defaultShortcutScopes: ShortcutScopes = {
   global: true,
   mine: true,

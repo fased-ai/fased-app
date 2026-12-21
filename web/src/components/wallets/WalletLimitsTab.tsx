@@ -33,7 +33,6 @@ export function WalletLimitsTab({
   agents = [],
   defaultRpc,
   balance,
-  rawKeyExportAllowed: _rawKeyExportAllowed = false,
   busy,
   t,
   onSavePolicy,
@@ -47,7 +46,6 @@ export function WalletLimitsTab({
   onPrepareSweep,
   onToggleFreeze: _onToggleFreeze,
   onOpenBackup,
-  onOpenExportKey: _onOpenExportKey,
   onFetchRemovalPreflight,
   onDrainWallet,
   onArchiveWallet,
@@ -59,7 +57,6 @@ export function WalletLimitsTab({
   agents?: { id: string; name: string }[];
   defaultRpc?: WalletRPCStatus | null;
   balance?: WalletBalanceResult;
-  rawKeyExportAllowed?: boolean;
   busy: boolean;
   t: (key: string) => string;
   onSavePolicy: (nextPolicy: WalletPolicy) => Promise<void>;
@@ -73,7 +70,6 @@ export function WalletLimitsTab({
   onPrepareSweep?: () => Promise<void>;
   onToggleFreeze: () => Promise<void>;
   onOpenBackup: () => void;
-  onOpenExportKey?: () => void;
   onFetchRemovalPreflight?: (
     walletId: string,
   ) => Promise<WalletRemovalPreflight | null>;
@@ -369,17 +365,10 @@ export function WalletLimitsTab({
                 {mining?.cluster === "devnet" &&
                   wallet.custody === "native_signer" && (
                     <label className="wt-toggle-row">
-                      <span>
-                        {t("Passwordless mining schedules")}
-                        <small style={{ display: "block" }}>
-                          {t(
-                            "Devnet only. Start schedules within saved limits. Changing the policy stops future entries in these schedules.",
-                          )}
-                        </small>
-                      </span>
+                      <span>{t("Allow scheduled mining within limits")}</span>
                       <input
                         type="checkbox"
-                        aria-label={t("Passwordless mining schedules")}
+                        aria-label={t("Allow scheduled mining within limits")}
                         checked={passwordless}
                         disabled={
                           busy ||

@@ -146,6 +146,7 @@ export function formatSolHuman(
   const neg = v < 0n;
   const abs = neg ? -v : v;
   const sign = neg ? "−" : "";
+  if (!opts.compact) return sign + formatRetailAmount(abs, 9);
   if (opts.compact) {
     const suff = formatCompactSuffix(abs, 9);
     if (suff) return sign + suff;
@@ -178,6 +179,7 @@ export function formatSatHuman(
   const neg = v < 0n;
   const abs = neg ? -v : v;
   const sign = neg ? "−" : "";
+  if (!opts.compact) return sign + formatRetailAmount(abs, 9);
   if (opts.compact) {
     const suff = formatCompactSuffix(abs, 9);
     if (suff) return sign + suff;
@@ -209,12 +211,7 @@ export function formatBtcHuman(
   const neg = v < 0n;
   const abs = neg ? -v : v;
   const sign = neg ? "−" : "";
-  if (abs < 100_000n) {
-    const sub = formatSubscriptSmall(abs, 8, 2);
-    if (sub) return sign + sub;
-  }
-  const dp = abs >= 100_000_000n ? 2 : abs >= 1_000_000n ? 3 : 4;
-  return sign + (formatFixedHuman(abs.toString(), 8, dp) ?? "0");
+  return sign + formatRetailAmount(abs, 8);
 }
 
 export function formatBtcFloat(btc: number | null | undefined): string {
@@ -246,12 +243,8 @@ export function exactFloatTip(
 }
 
 export function formatSolChip(lamports: bigint): string {
-  const exact = formatRetailAmount(lamports.toString(), 9) ?? "0";
-  const num = Number(lamports) / 1e9;
-  if (num >= 10) return num.toFixed(1).replace(/\.?0+$/, "");
-  if (num >= 1) return num.toFixed(2).replace(/\.?0+$/, "");
-  if (num >= 0.01) return num.toFixed(3).replace(/\.?0+$/, "");
-  return exact;
+  // Buttons feed decimal strings directly back to the deposit input.
+  return formatRetailAmount(lamports, 9)?.replaceAll(",", "") ?? "0";
 }
 
 // Only a fresh sample from the observed race can price a position.
@@ -322,6 +315,7 @@ type ArchiveAmounts = Pick<
   | "stakeLamports"
   | "returnedLamports"
   | "fallbackPaidLamports"
+  | "returnedIncludesFallback"
   | "rangeStakeLamports"
 >;
 export function archiveAmounts(row: ArchiveAmounts) {
@@ -346,8 +340,11 @@ export function archiveAmounts(row: ArchiveAmounts) {
   )
     return null;
   const stake = BigInt(row.stakeLamports);
-  const principal = BigInt(row.returnedLamports);
+  const raw = BigInt(row.returnedLamports);
   const fallback = BigInt(paid);
+  if (row.returnedIncludesFallback && (fallback === 0n || fallback > raw))
+    return null;
+  const principal = row.returnedIncludesFallback ? raw - fallback : raw;
   return { stake, principal, fallback, total: principal + fallback, stakes };
 }
 export function archivePosition(row: ArchiveAmounts) {
@@ -376,12 +373,12 @@ export function positionStage(
   if (slot === liveSlot && endSec && nowSec < endSec) return "live";
   return "settling";
 }
-export function miningTaskBudget(value: string) {
+export function miningTaskBudget(value: string, minimum = 10000000) {
   const match = /^(0|[1-9]\d{0,6})(?:\.(\d{1,9}))?$/.exec(value.trim());
   if (!match) return null;
   const lamports =
     Number(match[1]) * 1e9 + Number((match[2] ?? "").padEnd(9, "0"));
-  return Number.isSafeInteger(lamports) && lamports >= 10000000
+  return Number.isSafeInteger(lamports) && lamports >= minimum
     ? lamports
     : null;
 }

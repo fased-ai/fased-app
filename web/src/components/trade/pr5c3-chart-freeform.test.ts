@@ -103,3 +103,12 @@ describe("PR 5C.3 chart & freeform helpers", () => {
     });
   });
 });
+
+it("invalidates previous heatmap data on a sequence gap without bid or ask arrays", () => {
+  const gap = JSON.parse(
+    '{"time":1800000000000,"venue":"lighter","symbol":"BTC","source":"sequence-gap","bids":null,"asks":null}',
+  );
+  const cleared = mergeBookSnapshotIntoHeatmap(null, gap, "lighter", "BTC");
+  expect(cleared.slices).toEqual([]);
+  expect(cleared.source).toBe("sequence-gap");
+});

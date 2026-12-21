@@ -1,4 +1,5 @@
 import { openOwnerSetup } from "../../scripts/fixture-owner-setup.mjs";
+import { auditPageAccessibility } from "./helpers/a11y-audit.ts";
 import { expect, test } from "@playwright/test";
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -24,6 +25,81 @@ import {
 
 installCoreFixture();
 
+test("Public distribution starts without trading authority and excludes retired routes", async ({
+  page,
+}) => {
+  const outside = new Set<string>();
+  page.on("request", (req) => {
+    const target = new URL(req.url());
+    if (
+      /^https?:$/.test(target.protocol) &&
+      !ownedFixtureOrigins.has(target.origin)
+    )
+      outside.add(target.origin);
+  });
+  await page.goto(url);
+  const claim = JSON.parse(
+    await readFile(join(dir, "claim-code.json"), "utf8"),
+  );
+  await openOwnerSetup(page, claim.code);
+  await revealControl(page, page.getByLabel("Create owner password"), "");
+  await page.getByLabel("Create owner password").fill(fixturePassword);
+  await page
+    .getByRole("button", { name: "Claim workspace", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Dashboard", exact: true }),
+  ).toBeVisible();
+  const health = await (await page.request.get(url + "/api/v1/health")).json();
+  expect(health.capabilities).toMatchObject({
+    walletSigner: false,
+    financialExecution: false,
+  });
+  expect(health.capabilities).not.toHaveProperty("aiFixture");
+  const routes = await page.evaluate(async () => {
+    const headers = {
+      Authorization:
+        "Bearer " + sessionStorage.getItem("fased.core.session.v1"),
+    };
+    const read = async (path: string) =>
+      (await fetch("/api/v1/" + path, { headers })).status;
+    const state = await fetch("/api/v1/auth/state", { headers });
+    const { csrfToken } = await state.json();
+    const get = await Promise.all(
+      [
+        "cex/status",
+        "cex/credentials",
+        "equities/orders",
+        "equities/options",
+        "swarm/status",
+        "cloud/status",
+      ].map(read),
+    );
+    const post = await Promise.all(
+      ["cex/orders", "cex/credentials", "equities/orders", "swarm/signals"].map(
+        async (path) =>
+          (
+            await fetch("/api/v1/" + path, {
+              method: "POST",
+              headers: {
+                ...headers,
+                "Content-Type": "application/json",
+                "X-CSRF-Token": csrfToken,
+              },
+              body: "{}",
+            })
+          ).status,
+      ),
+    );
+    return [state.status, await read("setup"), ...get, ...post];
+  });
+  expect(routes).toEqual([200, 200, ...Array(10).fill(404)]);
+  const audit = await auditPageAccessibility(page);
+  expect(audit.checkedElements).toBeGreaterThan(3);
+  expect(audit.violations).toEqual([]);
+  expect([...outside]).toEqual([]);
+});
+
 test("Local owner setup opens without a password and keeps logout final", async ({
   page,
   isMobile,
@@ -37,6 +113,10 @@ test("Local owner setup opens without a password and keeps logout final", async 
   await expect(
     page.getByRole("button", { name: "Skip for now", exact: true }),
   ).toBeVisible();
+  const guide = page.getByText("First session checklist", { exact: true });
+  await guide.click();
+  await expect(page.getByText(/Choose Paper in Portfolio/)).toBeVisible();
+  await guide.click();
   await page.getByRole("button", { name: "Skip for now", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "Sign out", exact: true }),
@@ -499,8 +579,8 @@ test("claim, UI/CLI setup, restart and logout preserve one Local instance", asyn
     page.getByRole("button", { name: "Sign out", exact: true }),
   ).toBeVisible();
   const health = await (await page.request.get(`${url}/api/v1/health`)).json();
-  expect(health.capabilities.walletSigner).toBe(true);
-  expect(health.capabilities.financialExecution).toBe(true);
+  expect(health.capabilities.walletSigner).toBe(false);
+  expect(health.capabilities.financialExecution).toBe(false);
   expect(health.capabilities.updater).toBe(false);
   expect(
     await page.evaluate(() =>
@@ -661,8 +741,8 @@ test("claim, UI/CLI setup, restart and logout preserve one Local instance", asyn
     transport: "loopback",
   });
   expect(unchangedHealth.capabilities.aiConnections).toBe(true);
-  expect(unchangedHealth.capabilities.walletSigner).toBe(true);
-  expect(unchangedHealth.capabilities.financialExecution).toBe(true);
+  expect(unchangedHealth.capabilities.walletSigner).toBe(false);
+  expect(unchangedHealth.capabilities.financialExecution).toBe(false);
   expect(unchangedHealth.capabilities.updater).toBe(false);
   const duplicate = await exec(binary, [
     "serve",
@@ -682,6 +762,8 @@ test("claim, UI/CLI setup, restart and logout preserve one Local instance", asyn
     (await exec(binary, ["status", "--data-dir", dir])).stdout,
   );
   expect(restarted.instanceId).toBe(health.instanceId);
+  expect(restarted.capabilities.walletSigner).toBe(false);
+  expect(restarted.capabilities.financialExecution).toBe(false);
   expect(
     JSON.parse((await exec(binary, ["setup", "--data-dir", dir])).stdout)
       .settings.walletMode,

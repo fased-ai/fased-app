@@ -90,10 +90,10 @@ test("full race groups retain every package and require parallel scenarios and p
     run[1],
     "skip/run expressions must cover disjoint exhaustive groups",
   );
-  assert.equal(run[1], "^Test(SwapRecovery|VenueCredential|.*WEN)");
+  assert.equal(run[1], "^Test(SwapRecovery|.*WEN)");
   assert.equal(
     workflow.split(
-      "go test -race ./internal/core -run '^Test(SwapRecovery|VenueCredential|.*WEN)'",
+      "go test -race ./internal/core -run '^Test(SwapRecovery|.*WEN)'",
     ).length - 1,
     1,
     "the complementary partition must execute exactly once",
@@ -240,7 +240,7 @@ test("static vet, fuzz seed regression, and release assembler tests stay wired i
   assert.match(checks, /- run: go -C desktop test -race \.\/\.\.\./);
   assert.match(
     checks,
-    /go test -run='\^Fuzz' \.\/internal\/core \.\/internal\/custody \.\/internal\/onchain \.\/internal\/auth \.\/internal\/decision \.\/internal\/marketdata \.\/internal\/mcpclient \.\/internal\/update \.\/internal\/worldintel \.\/internal\/automation \.\/internal\/telegram \.\/internal\/fasedscript \.\/internal\/quantlab \.\/internal\/desk \.\/internal\/cex \.\/internal\/equities \.\/internal\/hub \.\/internal\/swarm \.\/internal\/tasks \.\/internal\/trade \.\/internal\/venuecrypto/,
+    /go test -run='\^Fuzz' \.\/internal\/core \.\/internal\/custody \.\/internal\/onchain \.\/internal\/auth \.\/internal\/decision \.\/internal\/marketdata \.\/internal\/mcpclient \.\/internal\/update \.\/internal\/worldintel \.\/internal\/automation \.\/internal\/telegram \.\/internal\/fasedscript \.\/internal\/quantlab \.\/internal\/desk \.\/internal\/hub \.\/internal\/tasks \.\/internal\/trade \.\/internal\/venuecrypto/,
   );
   assert.match(desktop, /- run: go -C desktop vet \.\/\.\.\./);
   assert.match(audit, /govulncheck/);

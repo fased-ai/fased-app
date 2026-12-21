@@ -640,7 +640,6 @@ export function DataPluginsPanel({
                 "massive",
                 "cryptopanic",
                 "tradingeconomics",
-                "alpaca",
                 "fred",
                 "sec_edgar",
                 "cftc_cot",

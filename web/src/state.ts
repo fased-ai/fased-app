@@ -73,9 +73,3 @@ export const providerNames: Record<Provider, string> = {
   opencode: "OpenCode Zen",
   local: "Local server",
 };
-export const walletNames: Record<WalletMode, string> = {
-  watch: "Watch-only",
-  external: "External wallet",
-  automation: "Automation wallet",
-  skip: "Set up later",
-};

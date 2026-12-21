@@ -31,6 +31,7 @@ func sanitizeCandles(in []Candle) ([]Candle, error) {
 	for _, c := range out {
 		n := len(deduped)
 		if n > 0 && deduped[n-1].Time == c.Time {
+			c.AvailableAt = max(deduped[n-1].AvailableAt, c.AvailableAt)
 			c.High = math.Max(deduped[n-1].High, c.High)
 			c.Low = math.Min(deduped[n-1].Low, c.Low)
 			deduped[n-1] = c
@@ -45,39 +46,38 @@ func errorsInvalidCandle(c Candle) error {
 	return fmt.Errorf("non-finite or non-positive OHLC values at time %d", c.Time)
 }
 
+// Size by time span but never reserve more buckets than observations.
+func rollupCapacity(first, last, step int64, n int) int {
+	if first < 0 || last < first || step <= 0 {
+		return 0
+	}
+	return int(min(int64(n-1), last/step-first/step)) + 1
+}
+
+func appendRollup(out []Candle, b Candle, bucket int64) []Candle {
+	if len(out) == 0 || out[len(out)-1].Time != bucket {
+		b.Time = bucket
+		return append(out, b)
+	}
+	cur := &out[len(out)-1]
+	cur.High = max(cur.High, b.High)
+	cur.Low = min(cur.Low, b.Low)
+	cur.AvailableAt = max(cur.AvailableAt, b.AvailableAt)
+	cur.Close = b.Close
+	cur.Volume += b.Volume
+	cur.BuyVolume += b.BuyVolume
+	cur.SellVolume += b.SellVolume
+	cur.Trades += b.Trades
+	return out
+}
+
 func resampleCandles(bars []Candle, stepSec int64) []Candle {
 	if len(bars) == 0 || stepSec <= 0 {
 		return bars
 	}
-	out := make([]Candle, 0, len(bars))
-	var cur *Candle
-	var curBucket int64
+	out := make([]Candle, 0, rollupCapacity(bars[0].Time, bars[len(bars)-1].Time, stepSec, len(bars)))
 	for _, b := range bars {
-		bucket := (b.Time / stepSec) * stepSec
-		if cur == nil || bucket != curBucket {
-			if cur != nil {
-				out = append(out, *cur)
-			}
-			cp := b
-			cp.Time = bucket
-			cur = &cp
-			curBucket = bucket
-			continue
-		}
-		if b.High > cur.High {
-			cur.High = b.High
-		}
-		if b.Low < cur.Low {
-			cur.Low = b.Low
-		}
-		cur.Close = b.Close
-		cur.Volume += b.Volume
-		cur.BuyVolume += b.BuyVolume
-		cur.SellVolume += b.SellVolume
-		cur.Trades += b.Trades
-	}
-	if cur != nil {
-		out = append(out, *cur)
+		out = appendRollup(out, b, b.Time/stepSec*stepSec)
 	}
 	return out
 }
@@ -189,15 +189,16 @@ func transformHeikinAshi(in []Candle) []Candle {
 		haHigh := math.Max(c.High, math.Max(haOpen, haClose))
 		haLow := math.Min(c.Low, math.Min(haOpen, haClose))
 		out[i] = Candle{
-			Time:       c.Time,
-			Open:       haOpen,
-			High:       haHigh,
-			Low:        haLow,
-			Close:      haClose,
-			Volume:     c.Volume,
-			BuyVolume:  c.BuyVolume,
-			SellVolume: c.SellVolume,
-			Trades:     c.Trades,
+			Time:        c.Time,
+			AvailableAt: c.AvailableAt,
+			Open:        haOpen,
+			High:        haHigh,
+			Low:         haLow,
+			Close:       haClose,
+			Volume:      c.Volume,
+			BuyVolume:   c.BuyVolume,
+			SellVolume:  c.SellVolume,
+			Trades:      c.Trades,
 		}
 	}
 	return out
@@ -665,7 +666,7 @@ func AggregateTicksToCandles(ticks []TradeTick, opts TransformOptions) ([]Candle
 		cur.Volume += t.Size
 		if t.Side == "buy" {
 			cur.BuyVolume += t.Size
-		} else {
+		} else if t.Side == "sell" {
 			cur.SellVolume += t.Size
 		}
 		cur.Trades++
@@ -717,6 +718,9 @@ func distributeEstimatedCandleBuckets(buckets map[int64]*FootprintLevel, stepSiz
 // ComputeFootprintAndProfile bins trades (or candle volume estimates) into FootprintBar
 // levels with Delta, running CVD, VPOC, and 70% Value Area bounds (VAL/VAH).
 func ComputeFootprintAndProfile(candles []Candle, ticks []TradeTick, stepSize float64) ([]FootprintBar, error) {
+	return computeFootprint(candles, ticks, stepSize, 0)
+}
+func computeFootprint(candles []Candle, ticks []TradeTick, stepSize float64, stepSec int64) ([]FootprintBar, error) {
 	clean, err := sanitizeCandles(candles)
 	if err != nil {
 		return nil, err
@@ -750,6 +754,9 @@ func ComputeFootprintAndProfile(candles []Candle, ticks []TradeTick, stepSize fl
 		if i+1 < len(clean) {
 			endMs = clean[i+1].Time * 1000
 		}
+		if stepSec > 0 {
+			endMs = min(endMs, startMs+stepSec*1000)
+		}
 		for tickIdx < len(sortedTicks) && sortedTicks[tickIdx].Time < startMs {
 			tickIdx++
 		}
@@ -763,6 +770,14 @@ func ComputeFootprintAndProfile(candles []Candle, ticks []TradeTick, stepSize fl
 			tickIdx++
 			barMatchedTicks = true
 			matchedVol += t.Size
+			if t.Side != "buy" && t.Side != "sell" {
+				idx := int64(math.Round(t.Price / stepSize))
+				if buckets[idx] == nil {
+					buckets[idx] = &FootprintLevel{Price: float64(idx) * stepSize}
+				}
+				buckets[idx].UnknownVol += t.Size
+				continue
+			}
 			isBuy := t.Side == "buy"
 			if isBuy {
 				intraDelta += t.Size
@@ -785,23 +800,27 @@ func ComputeFootprintAndProfile(candles []Candle, ticks []TradeTick, stepSize fl
 		levels := make([]FootprintLevel, 0, len(buckets))
 		var barDelta, barVol float64
 		for _, lv := range buckets {
-			lv.Delta = lv.AskVol - lv.BidVol
-			lv.TotalVol = lv.AskVol + lv.BidVol
-			barDelta += lv.Delta
-			barVol += lv.TotalVol
+			if barMatchedTicks {
+				lv.Delta = lv.AskVol - lv.BidVol
+			}
+			lv.TotalVol = lv.AskVol + lv.BidVol + lv.UnknownVol
+
 			levels = append(levels, *lv)
 		}
 		sort.Slice(levels, func(a, b int) bool {
 			return levels[a].Price < levels[b].Price
 		})
-		if !barMatchedTicks {
-			maxDelta = math.Max(0, barDelta)
-			minDelta = math.Min(0, barDelta)
+		for _, lv := range levels {
+			barDelta += lv.Delta
+			barVol += lv.TotalVol
 		}
 
 		// Compute 300%+ diagonal imbalances and >= 3 stacked imbalance zones.
 		minImbVol := math.Max(barVol*0.01, 1e-8)
 		for idx := range levels {
+			if !barMatchedTicks {
+				break
+			}
 			if idx >= 1 {
 				diagBid := levels[idx-1].BidVol
 				if levels[idx].AskVol >= minImbVol && ((diagBid == 0 && levels[idx].AskVol >= minImbVol*3) || (diagBid > 0 && levels[idx].AskVol >= 3.0*diagBid)) {
@@ -818,13 +837,15 @@ func ComputeFootprintAndProfile(candles []Candle, ticks []TradeTick, stepSize fl
 		stacked := detectStackedImbalanceZones(levels)
 		unfinishedLow := false
 		unfinishedHigh := false
-		if len(levels) >= 2 {
+		if barMatchedTicks && len(levels) >= 2 {
 			unfinishedLow = levels[0].BidVol > 0 && levels[0].AskVol > 0
 			lastLv := levels[len(levels)-1]
 			unfinishedHigh = lastLv.BidVol > 0 && lastLv.AskVol > 0
 		}
 
-		cvd += barDelta
+		if barMatchedTicks {
+			cvd += barDelta
+		}
 		vpoc, vah, val := computeValueArea(levels, c.Close)
 		sourceKind := "ohlcv_estimated"
 		var tickCoverage float64

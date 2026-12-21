@@ -8,10 +8,12 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/onchain"
+	walletsvc "github.com/fased-ai/fased-app/internal/wallets"
 )
 
 type coreSprint4BRT func(*http.Request) (*http.Response, error)
@@ -36,7 +38,7 @@ func TestSprint4BWalletClusterUsesRealSLIP10HD(t *testing.T) {
 	defer srv.Close(context.Background())
 	srv.Store.providerFixture = true
 
-	cluster, wallets, err := srv.Store.CreateWalletCluster(t.Context(), CreateWalletClusterRequest{
+	cluster, wallets, err := srv.Store.funds.CreateWalletCluster(t.Context(), walletsvc.CreateWalletClusterRequest{
 		Name:   "Alpha HD",
 		Count:  3,
 		Role:   custody.RoleTrading,
@@ -113,7 +115,7 @@ func TestSprint4BTokenIncineratorCatchesUnpricedSpamDustAndProtectsVerified(t *t
 	}
 
 	// Without ConfirmBurnMints, unpriced tokens (even unverified) must NEVER be auto-targeted as dust_token.
-	resFailClosed, err := srv.Store.ScanReclaimRent(t.Context(), RentReclaimRequest{
+	resFailClosed, err := srv.Store.funds.ScanReclaimRent(t.Context(), walletsvc.RentReclaimRequest{
 		WalletIDs:   []string{w.ID},
 		IncludeDust: true,
 		Execute:     false,
@@ -139,7 +141,7 @@ func TestSprint4BTokenIncineratorCatchesUnpricedSpamDustAndProtectsVerified(t *t
 	}
 
 	// With explicit ConfirmBurnMints, the confirmed spam mint is planned while USDC and unconfirmed JUP remain protected.
-	res, err := srv.Store.ScanReclaimRent(t.Context(), RentReclaimRequest{
+	res, err := srv.Store.funds.ScanReclaimRent(t.Context(), walletsvc.RentReclaimRequest{
 		WalletIDs:        []string{w.ID},
 		IncludeDust:      true,
 		ConfirmBurnMints: []string{spamMint, usdcMint},
@@ -170,6 +172,8 @@ func TestSprint4BTaxCSVPaginatesPastOld20TxCap(t *testing.T) {
 	t.Parallel()
 
 	var wPubkey string
+	var missing atomic.Bool
+	missing.Store(true)
 	rt := coreSprint4BRT(func(r *http.Request) (*http.Response, error) {
 		raw, _ := io.ReadAll(r.Body)
 		var req struct {
@@ -216,6 +220,9 @@ func TestSprint4BTaxCSVPaginatesPastOld20TxCap(t *testing.T) {
 			b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "result": sigs})
 			return coreJSONResp(http.StatusOK, string(b)), nil
 		case "getTransaction":
+			if string(req.Params[0]) == `"Page2Sig024"` && missing.Load() {
+				return coreJSONResp(http.StatusOK, `{"jsonrpc":"2.0","id":1,"result":null}`), nil
+			}
 			body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"result":{"slot":1900,"blockTime":1700001900,"meta":{"err":null,"fee":5000,"preBalances":[1000000000,500000000],"postBalances":[900000000,600000000],"preTokenBalances":[],"postTokenBalances":[]},"transaction":{"message":{"accountKeys":["11111111111111111111111111111112","%s"]}}}}`, wPubkey)
 			return coreJSONResp(http.StatusOK, body), nil
 		default:
@@ -241,7 +248,11 @@ func TestSprint4BTaxCSVPaginatesPastOld20TxCap(t *testing.T) {
 	}
 	wPubkey = w.PublicKey
 
-	rawCSV, _, err := srv.Store.BuildTaxExportCSV(t.Context(), "standard")
+	if data, _, err := srv.Store.journalSources().BuildTaxExportCSV(t.Context(), "standard", "devnet"); err == nil || len(data) != 0 {
+		t.Errorf("exported incomplete transaction history: %d bytes, %v", len(data), err)
+	}
+	missing.Store(false)
+	rawCSV, _, err := srv.Store.journalSources().BuildTaxExportCSV(t.Context(), "standard", "devnet")
 	if err != nil {
 		t.Fatalf("BuildTaxExportCSV failed: %v", err)
 	}
@@ -331,5 +342,11 @@ func TestSprint4BTaxCSVSeenSigsPreFilterSkipsGetTransaction(t *testing.T) {
 	}
 	if fetchedTxs[localSig] != 0 || fetchedTxs[unknownSig] != 1 {
 		t.Fatalf("expected 0 getTransaction calls for skipped localSig and 1 for unknownSig, got %+v", fetchedTxs)
+	}
+}
+
+func TestStep6UnavailableCustodyBackend(t *testing.T) {
+	if backend, err := (&Store{}).custodyBackend(); err == nil || backend != nil {
+		t.Fatalf("failed custody initialization exposed a backend: present=%t err=%v", backend != nil, err)
 	}
 }

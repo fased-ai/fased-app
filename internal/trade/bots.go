@@ -20,11 +20,18 @@ var (
 
 // LiveExecReceipt records a verified live execution result returned by Core's Stage 4 router.
 type LiveExecReceipt struct {
+	Swap              *SwapBounds
+	Rejected          bool // explicit refusal of one leg in a native batch
+	ExecutionNetwork  string
+	VaultAddress      string
+	VenueAccountIndex int64
+
 	VenueOrderID    string
 	ExtraOrderIDs   []string
 	StopOrderID     string
 	TPOrderIDs      []string
 	TxSignature     string
+	PartialQty      float64 `json:",omitempty"`
 	FilledPrice     float64
 	Immediate       bool
 	ExchangeManaged bool
@@ -43,6 +50,8 @@ type TradeBot struct {
 	Symbol         string  `json:"symbol"`
 	Interval       string  `json:"interval"`
 	ScriptID       string  `json:"scriptId,omitempty"`
+	ScriptDigest   string  `json:"scriptDigest,omitempty"`
+	DeploymentID   string  `json:"deploymentId,omitempty"`
 	AgentID        string  `json:"agentId,omitempty"`
 	MaxNotionalUSD float64 `json:"maxNotionalUsd"`
 	Status         string  `json:"status"` // running | paused | stopped
@@ -98,6 +107,17 @@ func (s *store) saveBot(ctx context.Context, bot TradeBot) error {
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	// Serialize the final check with setKill. A worker can finish a tick
+	// after the stop snapshot and must never restore a running bot.
+	if bot.Status == BotStatusRunning {
+		var active bool
+		if err := s.db.QueryRowContext(ctx, "SELECT active FROM trade_kill WHERE id=1").Scan(&active); err != nil {
+			return err
+		}
+		if active {
+			return errors.New("trade kill switch active")
+		}
+	}
 	_, err = s.db.ExecContext(ctx, `
 INSERT INTO trade_bots (id, kind, status, payload_json, created_at, updated_at)
 VALUES (?, ?, ?, ?, ?, ?)
@@ -107,6 +127,23 @@ ON CONFLICT(id) DO UPDATE SET
 	payload_json = excluded.payload_json,
 	updated_at = excluded.updated_at
 `, bot.ID, bot.Kind, bot.Status, string(raw), bot.CreatedAt, bot.UpdatedAt)
+	return err
+}
+
+// A late evaluation must not recreate a deleted bot or overwrite a newer activation.
+func (s *store) saveBotTick(ctx context.Context, bot TradeBot) error {
+	raw, err := json.Marshal(bot)
+	if err != nil {
+		return err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.db == nil {
+		return errors.New("trade store closed")
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err = s.db.ExecContext(ctx, `UPDATE trade_bots SET status=?,payload_json=?,updated_at=? WHERE id=? AND status=? AND coalesce(json_extract(payload_json,'$.deploymentId'),'')=?`, bot.Status, string(raw), bot.UpdatedAt, bot.ID, BotStatusRunning, bot.DeploymentID)
 	return err
 }
 
@@ -190,6 +227,18 @@ func (s *store) deleteBot(ctx context.Context, id string) (bool, error) {
 	return n > 0, err
 }
 
+func (s *Service) checkBotAccount(ctx context.Context, bot TradeBot) error {
+	mode := ModeBot
+	if bot.Kind == BotKindAIAgent {
+		mode = ModeAIAgent
+	}
+	if bot.AccountID == "" || (bot.ExecutionMode != ExecutionModePaper && bot.ExecutionMode != ExecutionModeLive) || (bot.ExecutionMode == ExecutionModeLive && bot.AccountID == ExecutionModePaper) {
+		return errors.New("bot account unavailable; select an account again")
+	}
+	_, err := s.bindAccount(ctx, OrderRequest{Venue: bot.Venue, Symbol: bot.Symbol, AccountID: bot.AccountID, ExecutionMode: bot.ExecutionMode, Mode: mode, AgentID: bot.AgentID})
+	return err
+}
+
 // CreateBot registers a persistent automated FasedScript or AI Agent trading bot.
 func (s *Service) CreateBot(ctx context.Context, raw CreateBotRequest) (TradeBot, error) {
 	name := strings.TrimSpace(raw.Name)
@@ -225,11 +274,10 @@ func (s *Service) CreateBot(ctx context.Context, raw CreateBotRequest) (TradeBot
 	}
 	execMode := strings.ToLower(strings.TrimSpace(raw.ExecutionMode))
 	if execMode == "" {
-		if accountID == ExecutionModePaper {
-			execMode = ExecutionModePaper
-		} else {
-			execMode = ExecutionModeLive
+		if accountID != ExecutionModePaper {
+			return TradeBot{}, errors.New("explicit execution mode required for a bound bot")
 		}
+		execMode = ExecutionModePaper
 	}
 	if execMode != ExecutionModePaper && execMode != ExecutionModeLive {
 		return TradeBot{}, fmt.Errorf("unsupported executionMode %q", raw.ExecutionMode)
@@ -265,6 +313,9 @@ func (s *Service) CreateBot(ctx context.Context, raw CreateBotRequest) (TradeBot
 		Status:         BotStatusPaused,
 		CreatedAt:      nowSec,
 		UpdatedAt:      nowSec,
+	}
+	if err := s.checkBotAccount(ctx, bot); err != nil {
+		return TradeBot{}, err
 	}
 	if err := s.store.saveBot(ctx, bot); err != nil {
 		return TradeBot{}, err
@@ -304,7 +355,28 @@ func (s *Service) SetBotStatus(ctx context.Context, id, action string) (TradeBot
 	}
 	bot.Status = nextStatus
 	if nextStatus == BotStatusRunning {
+		if err := s.checkBotAccount(ctx, bot); err != nil {
+			return TradeBot{}, err
+		}
+		if bot.Kind == BotKindFasedScript {
+			if s.cfg.ScriptRevision == nil {
+				return TradeBot{}, errors.New("script reader unavailable")
+			}
+			bot.ScriptDigest, err = s.cfg.ScriptRevision(ctx, bot.ScriptID)
+			if err != nil {
+				return TradeBot{}, err
+			}
+			if bot.ScriptDigest == "" {
+				return TradeBot{}, errors.New("missing script revision")
+			}
+		}
+		bot.DeploymentID, err = newBotID()
+		if err != nil {
+			return TradeBot{}, err
+		}
 		bot.LastError = ""
+	} else {
+		bot.DeploymentID = ""
 	}
 	bot.UpdatedAt = s.now().UTC().Unix()
 	if err := s.store.saveBot(ctx, bot); err != nil {
@@ -375,7 +447,7 @@ func (s *Service) EvaluateBots(ctx context.Context) (BotEvaluateSummary, error) 
 			bot.LastError = firstNonEmpty(ks.Reason, "Paused by global kill switch")
 			bot.LastTickAt = nowSec
 			bot.UpdatedAt = nowSec
-			if s.store.saveBot(ctx, bot) == nil {
+			if s.store.saveBotTick(ctx, bot) == nil {
 				sum.Paused++
 			}
 		}
@@ -386,6 +458,19 @@ func (s *Service) EvaluateBots(ctx context.Context) (BotEvaluateSummary, error) 
 		sum.Evaluated++
 		bot.LastTickAt = nowSec
 		bot.UpdatedAt = nowSec
+		err := s.checkBotAccount(ctx, bot)
+		if err == nil && bot.DeploymentID == "" {
+			err = errors.New("review and restart bot before execution")
+		}
+		if err != nil {
+			bot.Status = BotStatusPaused
+			bot.LastError = err.Error()
+			if saveErr := s.store.saveBotTick(ctx, bot); saveErr != nil {
+				return sum, saveErr
+			}
+			sum.Paused++
+			continue
+		}
 
 		var candles []marketdata.Candle
 		if s.cfg.MarketReader != nil {
@@ -393,19 +478,19 @@ func (s *Service) EvaluateBots(ctx context.Context) (BotEvaluateSummary, error) 
 			if cErr != nil {
 				bot.LastError = cErr.Error()
 				sum.Errors++
-				_ = s.store.saveBot(ctx, bot)
+				_ = s.store.saveBotTick(ctx, bot)
 				continue
 			}
 			candles = c
 		}
 		if len(candles) == 0 {
 			bot.LastSignal = "no_candles"
-			_ = s.store.saveBot(ctx, bot)
+			_ = s.store.saveBotTick(ctx, bot)
 			continue
 		}
 		lastCandle := candles[len(candles)-1]
 		if bot.LastBarTime == lastCandle.Time && lastCandle.Time > 0 {
-			_ = s.store.saveBot(ctx, bot)
+			_ = s.store.saveBotTick(ctx, bot)
 			continue
 		}
 
@@ -429,10 +514,14 @@ func (s *Service) EvaluateBots(ctx context.Context) (BotEvaluateSummary, error) 
 				sig, side, note, eErr = s.cfg.AgentEvaluator(ctx, bot, candles)
 			}
 		}
+		current, readErr := s.store.getBot(ctx, bot.ID)
+		if readErr != nil || current.Status != BotStatusRunning || current.DeploymentID != bot.DeploymentID {
+			continue
+		}
 		if eErr != nil {
 			bot.LastError = eErr.Error()
 			sum.Errors++
-			_ = s.store.saveBot(ctx, bot)
+			_ = s.store.saveBotTick(ctx, bot)
 			continue
 		}
 		bot.LastSignal = firstNonEmpty(sig, "hold")
@@ -475,7 +564,7 @@ func (s *Service) EvaluateBots(ctx context.Context) (BotEvaluateSummary, error) 
 		} else {
 			bot.LastBarTime = lastCandle.Time
 		}
-		_ = s.store.saveBot(ctx, bot)
+		_ = s.store.saveBotTick(ctx, bot)
 	}
 	return sum, nil
 }

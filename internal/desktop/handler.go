@@ -680,7 +680,7 @@ func RequestBodyLimit(route string) int64 {
 		return 512 * 1024
 	case route == "/api/v1/wallets/watch/batch" || strings.HasPrefix(route, "/api/v1/agents/v2/") || strings.HasPrefix(route, "/api/v1/tasks") || strings.HasPrefix(route, "/api/v1/mining"):
 		return 256 * 1024
-	case route == "/api/v1/mcp" || strings.HasPrefix(route, "/api/v1/mcp/clients") || strings.HasPrefix(route, "/api/v1/market/") || strings.HasPrefix(route, "/api/v1/intel/") || strings.HasPrefix(route, "/api/v1/predictions/") || strings.HasPrefix(route, "/api/v1/automation/") || strings.HasPrefix(route, "/api/v1/lab/") || strings.HasPrefix(route, "/api/v1/desk/") || strings.HasPrefix(route, "/api/v1/trade/") || strings.HasPrefix(route, "/api/v1/cex/") || strings.HasPrefix(route, "/api/v1/equities/") || strings.HasPrefix(route, "/api/v1/data-plugins") || strings.HasPrefix(route, "/api/v1/wallets") || strings.HasPrefix(route, "/api/v1/evm/") || strings.HasPrefix(route, "/api/v1/solana/") || route == "/api/v1/settings/service-quotas" || strings.HasPrefix(route, "/api/v1/cloud/"):
+	case route == "/api/v1/mcp" || strings.HasPrefix(route, "/api/v1/mcp/clients") || strings.HasPrefix(route, "/api/v1/market/") || strings.HasPrefix(route, "/api/v1/intel/") || strings.HasPrefix(route, "/api/v1/predictions/") || strings.HasPrefix(route, "/api/v1/automation/") || strings.HasPrefix(route, "/api/v1/lab/") || strings.HasPrefix(route, "/api/v1/desk/") || strings.HasPrefix(route, "/api/v1/trade/") || strings.HasPrefix(route, "/api/v1/data-plugins") || strings.HasPrefix(route, "/api/v1/wallets") || strings.HasPrefix(route, "/api/v1/evm/") || strings.HasPrefix(route, "/api/v1/solana/") || route == "/api/v1/settings/service-quotas":
 		return 64 * 1024
 	default:
 		return 16 * 1024
@@ -864,7 +864,7 @@ func allowed(method, route string) bool {
 		if rel == "libraries" || rel == "edges" || rel == "stream" || rel == "pulses" {
 			return method == http.MethodGet
 		}
-		if rel == "from-template" || rel == "swarm" || rel == "kill-all" {
+		if rel == "from-template" || rel == "workflow" || rel == "kill-all" {
 			return method == http.MethodPost
 		}
 		parts := strings.Split(rel, "/")
@@ -924,28 +924,6 @@ func allowed(method, route string) bool {
 	if route == "/api/v1/settings/service-quotas" {
 		return method == http.MethodGet || method == http.MethodPut
 	}
-	if strings.HasPrefix(route, "/api/v1/cloud/") {
-		rel := strings.TrimPrefix(route, "/api/v1/cloud/")
-		switch rel {
-		case "status", "runner/status", "remote-status":
-			return method == http.MethodGet
-		case "config":
-			return method == http.MethodPut
-		case "entitlement":
-			return method == http.MethodPost || method == http.MethodDelete
-		case "runner/sync", "runner/alerts/test", "checkout/stripe", "claim/crypto", "claim/wallet":
-			return method == http.MethodPost
-		case "runner/alerts":
-			return method == http.MethodGet || method == http.MethodPost
-		case "api-keys":
-			return method == http.MethodGet || method == http.MethodPost
-		default:
-			if strings.HasPrefix(rel, "api-keys/") {
-				return method == http.MethodDelete && validPathSegment(strings.TrimPrefix(rel, "api-keys/"))
-			}
-			return false
-		}
-	}
 	if strings.HasPrefix(route, "/api/v1/evm/") {
 		rel := strings.TrimPrefix(route, "/api/v1/evm/")
 		switch rel {
@@ -953,8 +931,6 @@ func allowed(method, route string) bool {
 			return method == http.MethodGet || method == http.MethodPut
 		case "wallets":
 			return method == http.MethodGet || method == http.MethodPost
-		case "bridge/quote", "bridge/send", "private-send/quote", "private-send/send":
-			return method == http.MethodPost
 		}
 		if strings.HasPrefix(rel, "wallets/") {
 			parts := strings.Split(strings.TrimPrefix(rel, "wallets/"), "/")
@@ -967,7 +943,7 @@ func allowed(method, route string) bool {
 					return method == http.MethodGet
 				case "policy", "rpc":
 					return method == http.MethodPut
-				case "freeze", "send", "sign-typed-data", "backup", "export-key":
+				case "freeze", "sign-typed-data", "backup":
 					return method == http.MethodPost
 				}
 			}
@@ -977,17 +953,19 @@ func allowed(method, route string) bool {
 	if strings.HasPrefix(route, "/api/v1/wallets/") {
 		rel := strings.TrimPrefix(route, "/api/v1/wallets/")
 		switch rel {
-		case "create", "attach", "restore", "panic-evacuate", "address-book/check", "bridge/hyperliquid/quote", "bridge/hyperliquid/prepare", "bridge/quote", "bridge/prepare", "private-send/quote", "private-send/prepare", "private-deposit/quote", "clusters/create", "clusters/import-recovery", "batch/disperse", "batch/consolidate", "batch/reclaim-rent", "batch/swap", "vault/unlock", "watch/batch", "watch/check", "osint/detect", "osint/sleuth", "osint/token-map":
+		case "panic-evacuate":
+			return false
+		case "create", "attach", "restore", "address-book/check", "bridge/hyperliquid/quote", "bridge/hyperliquid/prepare", "clusters/create", "clusters/import-recovery", "batch/disperse", "batch/consolidate", "batch/reclaim-rent", "batch/swap", "vault/unlock", "watch/batch", "watch/check":
 			return method == http.MethodPost
 		case "vault/lock", "balances/summary", "watch":
 			return method == http.MethodGet || method == http.MethodPost
 		case "vault/idle-lock":
 			return method == http.MethodPut
-		case "rpc/default", "rpc/helius-usage", "jupiter/config", "private-send/config":
+		case "rpc/default", "rpc/helius-usage", "jupiter/config":
 			return method == http.MethodGet || method == http.MethodPut
 		case "address-book", "venues":
 			return method == http.MethodGet || method == http.MethodPost
-		case "export/tax-csv", "clusters", "audit/verify", "private-deposit/status":
+		case "export/tax-csv", "clusters", "audit/verify":
 			return method == http.MethodGet
 		}
 		if strings.HasPrefix(rel, "watch/") {
@@ -1070,7 +1048,7 @@ func allowed(method, route string) bool {
 				return method == http.MethodPut
 			case "activity", "history", "removal-preflight", "pnl":
 				return method == http.MethodGet
-			case "freeze", "balance", "backup", "export-key", "reviews", "ownership-proof", "drain", "archive", "unarchive":
+			case "freeze", "balance", "backup", "reviews", "drain", "archive", "unarchive":
 				return method == http.MethodPost
 			default:
 				return false
@@ -1081,9 +1059,6 @@ func allowed(method, route string) bool {
 			}
 			if validPathSegment(parts[0]) && parts[1] == "sweep" && (parts[2] == "plan" || parts[2] == "prepare") {
 				return method == http.MethodPost
-			}
-			if validPathSegment(parts[0]) && parts[1] == "defi" && parts[2] == "positions" {
-				return method == http.MethodGet
 			}
 			return false
 		case 4:
@@ -1176,7 +1151,7 @@ func allowed(method, route string) bool {
 	case "/llms.txt":
 		return method == http.MethodGet || method == http.MethodHead
 	case "/api/v1/market/instruments", "/api/v1/market/mids", "/api/v1/market/icon", "/api/v1/market/icons", "/api/v1/market/candles", "/api/v1/market/orderbook", "/api/v1/market/trades", "/api/v1/market/footprint", "/api/v1/market/macro", "/api/v1/market/sec", "/api/v1/market/cohorts", "/api/v1/market/stream",
-		"/api/v1/market/points", "/api/v1/market/composite", "/api/v1/market/heatmap", "/api/v1/market/tpo", "/api/v1/market/liquidations", "/api/v1/market/options/gex", "/api/v1/market/recorder/status",
+		"/api/v1/market/points", "/api/v1/market/composite", "/api/v1/market/heatmap", "/api/v1/market/tpo", "/api/v1/market/liquidations", "/api/v1/market/recorder/status",
 		"/api/v1/market/solana/pools", "/api/v1/market/solana/markers", "/api/v1/market/dex/pools",
 		"/api/v1/market/intel/hyperliquid", "/api/v1/market/intel/defillama", "/api/v1/market/intel/calendar",
 		"/api/v1/market/intel/perps-matrix", "/api/v1/market/intel/screener", "/api/v1/market/intel/liqmap", "/api/v1/market/intel/seasonality",
@@ -1202,11 +1177,11 @@ func allowed(method, route string) bool {
 		return method == http.MethodGet || method == http.MethodPut
 	case "/api/v1/mcp/clients":
 		return method == http.MethodGet || method == http.MethodPut
-	case "/api/v1/intel/events", "/api/v1/intel/stories", "/api/v1/intel/pulse", "/api/v1/intel/packs", "/api/v1/intel/scorecards", "/api/v1/intel/outcomes", "/api/v1/intel/map", "/api/v1/intel/predictions", "/api/v1/intel/match-markets", "/api/v1/intel/x-list/catalog", "/api/v1/intel/directory", "/api/v1/intel/live-video/resolve", "/api/v1/intel/stream":
+	case "/api/v1/intel/events", "/api/v1/intel/stories", "/api/v1/intel/pulse", "/api/v1/intel/packs", "/api/v1/intel/scorecards", "/api/v1/intel/outcomes", "/api/v1/intel/map", "/api/v1/intel/predictions", "/api/v1/intel/match-markets", "/api/v1/intel/directory", "/api/v1/intel/stream":
 		return method == http.MethodGet
-	case "/api/v1/intel/sources", "/api/v1/intel/triage-config", "/api/v1/intel/x-list":
+	case "/api/v1/intel/sources", "/api/v1/intel/triage-config":
 		return method == http.MethodGet || method == http.MethodPut
-	case "/api/v1/intel/sync", "/api/v1/intel/packs/activate", "/api/v1/intel/x-list/audit", "/api/v1/intel/connectors/test", "/api/v1/intel/directory/toggle", "/api/v1/intel/directory/bulk", "/api/v1/intel/translate":
+	case "/api/v1/intel/sync", "/api/v1/intel/packs/activate", "/api/v1/intel/connectors/test", "/api/v1/intel/directory/toggle", "/api/v1/intel/directory/bulk", "/api/v1/intel/translate":
 		return method == http.MethodPost
 	case "/api/v1/predictions/polymarket/book", "/api/v1/predictions/polymarket/orders", "/api/v1/predictions/polymarket/l2-status", "/api/v1/predictions/polymarket/readiness", "/api/v1/predictions/polymarket/positions", "/api/v1/predictions/polymarket/search":
 		return method == http.MethodGet
@@ -1240,26 +1215,14 @@ func allowed(method, route string) bool {
 		return method == http.MethodGet
 	case "/api/v1/execution/solana-devnet/rehearse", "/api/v1/execution/solana-mainnet/execute":
 		return method == http.MethodPost
-	case "/api/v1/cex/status", "/api/v1/cex/venues", "/api/v1/equities/status", "/api/v1/equities/quotes", "/api/v1/equities/options":
-		return method == http.MethodGet
-	case "/api/v1/cex/credentials":
-		return method == http.MethodPost || method == http.MethodDelete
-	case "/api/v1/cex/orders", "/api/v1/equities/orders":
-		return method == http.MethodPost
-	case "/api/v1/hub/packages", "/api/v1/hub/versions", "/api/v1/hub/diff", "/api/v1/swarm/status":
+	case "/api/v1/hub/packages", "/api/v1/hub/versions", "/api/v1/hub/diff":
 		return method == http.MethodGet
 	case "/api/v1/hub/sources":
 		return method == http.MethodGet || method == http.MethodPost || method == http.MethodDelete
 	case "/api/v1/hub/publish", "/api/v1/hub/install", "/api/v1/hub/fork", "/api/v1/hub/export-task", "/api/v1/hub/export-script", "/api/v1/hub/sync":
 		return method == http.MethodPost
-	case "/api/v1/swarm/config":
-		return method == http.MethodPut
-	case "/api/v1/swarm/peers", "/api/v1/swarm/signals":
-		return method == http.MethodGet || method == http.MethodPost
-	case "/api/v1/solana/tokens/search", "/api/v1/solana/tokens/discover", "/api/v1/solana/tokens/meta", "/api/v1/solana/tokens/audit", "/api/v1/solana/prices", "/api/v1/solana/token-icon", "/api/v1/solana/token-icons", "/api/v1/solana/defi/pools":
+	case "/api/v1/solana/tokens/search", "/api/v1/solana/tokens/discover", "/api/v1/solana/tokens/meta", "/api/v1/solana/tokens/audit", "/api/v1/solana/prices", "/api/v1/solana/token-icon", "/api/v1/solana/token-icons":
 		return method == http.MethodGet
-	case "/api/v1/solana/defi/action/preview", "/api/v1/solana/defi/action/prepare":
-		return method == http.MethodPost
 	case "/api/v1/trade/state", "/api/v1/trade/accounts", "/api/v1/trade/paper/funding", "/api/v1/trade/drawdown":
 		return method == http.MethodGet
 	case "/api/v1/trade/bots", "/api/v1/trade/solana/triggers":
@@ -1351,10 +1314,8 @@ func needsExtendedTimeout(path string) bool {
 		strings.HasPrefix(path, "/api/v1/predictions/") ||
 		strings.HasPrefix(path, "/api/v1/tasks/") ||
 		strings.HasPrefix(path, "/api/v1/wallets/watch") ||
-		strings.HasPrefix(path, "/api/v1/wallets/osint/") ||
 		strings.HasPrefix(path, "/api/v1/wallets/batch/") ||
 		path == "/api/v1/wallets/balances/summary" ||
-		path == "/api/v1/wallets/panic-evacuate" ||
 		path == "/api/v1/wallets/export/tax-csv" ||
 		path == "/api/v1/market/backfill" ||
 		path == "/api/v1/market/storage/scan-gaps" ||
@@ -1410,7 +1371,7 @@ func responseLimit(route string) int64 {
 	if strings.HasPrefix(route, "/api/v1/lab/") || route == "/api/v1/system/support-bundle" {
 		return 2 * 1024 * 1024
 	}
-	if route == "/api/v1/mcp" || strings.HasPrefix(route, "/api/v1/mcp/clients") || strings.HasPrefix(route, "/api/v1/market/") || strings.HasPrefix(route, "/api/v1/intel/") || strings.HasPrefix(route, "/api/v1/predictions/") || strings.HasPrefix(route, "/api/v1/automation/") || strings.HasPrefix(route, "/api/v1/desk/") || strings.HasPrefix(route, "/api/v1/trade/") || strings.HasPrefix(route, "/api/v1/cex/") || strings.HasPrefix(route, "/api/v1/equities/") || strings.HasPrefix(route, "/api/v1/hub/") || strings.HasPrefix(route, "/api/v1/swarm/") || strings.HasPrefix(route, "/api/v1/tasks") || strings.HasPrefix(route, "/api/v1/mining") || strings.HasPrefix(route, "/api/v1/wallets") || strings.HasPrefix(route, "/api/v1/evm/") || strings.HasPrefix(route, "/api/v1/solana/") || route == "/api/v1/data-plugins" || strings.HasPrefix(route, "/api/v1/data-plugins/") || route == "/api/v1/settings/service-quotas" || strings.HasPrefix(route, "/api/v1/cloud/") || strings.HasPrefix(route, "/api/v1/system/") {
+	if route == "/api/v1/mcp" || strings.HasPrefix(route, "/api/v1/mcp/clients") || strings.HasPrefix(route, "/api/v1/market/") || strings.HasPrefix(route, "/api/v1/intel/") || strings.HasPrefix(route, "/api/v1/predictions/") || strings.HasPrefix(route, "/api/v1/automation/") || strings.HasPrefix(route, "/api/v1/desk/") || strings.HasPrefix(route, "/api/v1/trade/") || strings.HasPrefix(route, "/api/v1/hub/") || strings.HasPrefix(route, "/api/v1/tasks") || strings.HasPrefix(route, "/api/v1/mining") || strings.HasPrefix(route, "/api/v1/wallets") || strings.HasPrefix(route, "/api/v1/evm/") || strings.HasPrefix(route, "/api/v1/solana/") || route == "/api/v1/data-plugins" || strings.HasPrefix(route, "/api/v1/data-plugins/") || route == "/api/v1/settings/service-quotas" || strings.HasPrefix(route, "/api/v1/system/") {
 		return 1 * 1024 * 1024
 	}
 	if route == "/api/v1/updates/desktop-release" || route == "/llms.txt" {
@@ -1444,13 +1405,6 @@ func allowedQuery(r *http.Request) bool {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/stream/sse":
 		for key := range q {
 			if key != "topics" {
-				return false
-			}
-		}
-		return true
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/wallets/private-deposit/status":
-		for key := range q {
-			if key != "depositAddress" {
 				return false
 			}
 		}
@@ -1650,13 +1604,6 @@ func allowedQuery(r *http.Request) bool {
 			}
 		}
 		return true
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/market/options/gex":
-		for key := range q {
-			if key != "base" && key != "expiry" {
-				return false
-			}
-		}
-		return true
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/market/heatmap":
 		for key := range q {
 			if key != "venue" && key != "network" && key != "symbol" && key != "from" && key != "to" && key != "limit" {
@@ -1772,13 +1719,6 @@ func allowedQuery(r *http.Request) bool {
 			}
 		}
 		return true
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/intel/live-video/resolve":
-		for key := range q {
-			if key != "channel" {
-				return false
-			}
-		}
-		return true
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/predictions/polymarket/book":
 		for key := range q {
 			if key != "marketId" && key != "slug" {
@@ -1873,27 +1813,6 @@ func allowedQuery(r *http.Request) bool {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/trade/solana/triggers":
 		for key := range q {
 			if key != "walletId" && key != "status" {
-				return false
-			}
-		}
-		return true
-	case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/cex/credentials":
-		for key := range q {
-			if key != "venue" {
-				return false
-			}
-		}
-		return true
-	case r.Method == http.MethodGet && (r.URL.Path == "/api/v1/equities/quotes" || r.URL.Path == "/api/v1/equities/options"):
-		for key := range q {
-			if key != "symbol" {
-				return false
-			}
-		}
-		return true
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/swarm/signals":
-		for key := range q {
-			if key != "limit" {
 				return false
 			}
 		}
@@ -2095,13 +2014,6 @@ func allowedQuery(r *http.Request) bool {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/solana/token-icon":
 		for key := range q {
 			if key != "mint" && key != "format" {
-				return false
-			}
-		}
-		return true
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/solana/defi/pools":
-		for key := range q {
-			if key != "category" && key != "q" {
 				return false
 			}
 		}

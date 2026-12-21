@@ -97,8 +97,8 @@ func toolWebSearch(ctx context.Context, s *Store, _ string, rawArgs json.RawMess
 		}
 		seenURLs[canon] = true
 		domain := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-		cleanTitle := sanitizeV2Title(title, domain)
-		cleanSnippet := sanitizeV2MemorySnippet(snippet, 240)
+		cleanTitle := agents.SanitizeTitle(title, domain)
+		cleanSnippet := agents.MemorySnippet(snippet, 240)
 		results = append(results, agentWebSearchResult{
 			Index:   len(results) + 1,
 			Title:   cleanTitle,

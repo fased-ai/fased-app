@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/core"
+	"github.com/fased-ai/fased-app/internal/localinstall"
 	"github.com/fased-ai/fased-app/internal/update"
 )
 
@@ -232,9 +234,31 @@ func TestHardenedFallbackDiscoveryForSudoSelfUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	before, after, rollback := buildSelfUpdateLifecycleHooks(sudoRootDir, binDir)
+	before, after, rollback := buildSelfUpdateLifecycleHooks(sudoRootDir, binDir, false)
 	if before == nil || after == nil || rollback == nil {
 		t.Fatalf("expected sudo data-dir fallback to find hardened server-config.json in %s", fallbackDir)
+	}
+
+	// A failed app activation can leave the candidate signer running.
+	oldCtl, oldProbe := serverSystemctlSystem, serverHardenedHealthProbe
+	t.Cleanup(func() { serverSystemctlSystem, serverHardenedHealthProbe = oldCtl, oldProbe })
+	var calls []string
+	serverSystemctlSystem = func(_ context.Context, args ...string) error {
+		calls = append(calls, strings.Join(args, " "))
+		return nil
+	}
+	serverHardenedHealthProbe = func(context.Context, string, time.Duration) error {
+		calls = append(calls, "health")
+		return nil
+	}
+	if err := rollback(t.Context(), false); err != nil || len(calls) != 0 {
+		t.Fatalf("stopped server changed during recovery: %v %v", calls, err)
+	}
+	if err := rollback(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(calls, ","); got != "stop fased-app.service,stop fased-signer.service,start fased-signer.service,start fased-app.service,health" {
+		t.Fatalf("rollback must replace both running processes before readiness: %s", got)
 	}
 
 	// Symlinked targetDir resolves to BinaryPath dir; validHardenedConfigStats allows 0750/0640 and rejects world/group-write.
@@ -242,7 +266,7 @@ func TestHardenedFallbackDiscoveryForSudoSelfUpdate(t *testing.T) {
 	if err := os.Symlink(binDir, symlinkBinDir); err != nil {
 		t.Fatal(err)
 	}
-	before2, after2, rollback2 := buildSelfUpdateLifecycleHooks(sudoRootDir, symlinkBinDir)
+	before2, after2, rollback2 := buildSelfUpdateLifecycleHooks(sudoRootDir, symlinkBinDir, false)
 	if before2 == nil || after2 == nil || rollback2 == nil {
 		t.Fatalf("expected symlink targetDir to discover hardened server-config.json")
 	}
@@ -353,5 +377,89 @@ func TestHardenedSecurityBoundedReadsTriggerUnlinkAndMiningWait(t *testing.T) {
 	})
 	if externalAutoCheckRecentlyChecked(statusOut, now) {
 		t.Fatal("expected error status not to suppress next retry")
+	}
+}
+
+func TestDistributionRollbackBindsPendingGeneration(t *testing.T) {
+	for _, mode := range []string{"missing", "modified", "wrong-version", "verified"} {
+		t.Run(mode, func(t *testing.T) {
+			dir, data := t.TempDir(), t.TempDir()
+			if err := os.Chmod(data, 0700); err != nil {
+				t.Fatal(err)
+			}
+			name := "fased-app"
+			if runtime.GOOS == "windows" {
+				name += ".exe"
+			}
+			dst := filepath.Join(dir, name)
+			write := func(file, body string) {
+				if err := os.WriteFile(file, []byte(body), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(dst, "current")
+			write(dst+".prev", "old")
+			version := core.Version
+			if mode == "wrong-version" {
+				version += "-unrelated"
+			}
+			digest := sha256.Sum256([]byte("old"))
+			record := filepath.Join(data, "update-pending.json")
+			if mode != "missing" {
+				raw, _ := json.Marshal(map[string]any{"targetVersion": version, "previousVersion": "0.1.0", "previousMiningPair": map[string]string{name: hex.EncodeToString(digest[:])}})
+				write(record, string(raw))
+			}
+			if mode == "modified" {
+				write(dst+".prev", "other")
+			}
+			var out bytes.Buffer
+			err := rollbackCLICommand([]string{"--data-dir", data, "--target-dir", dir, "--no-restart"}, &out, &out)
+			got, readErr := os.ReadFile(dst)
+			if mode == "verified" {
+				if err != nil || readErr != nil || string(got) != "old" {
+					t.Fatalf("valid rollback failed: %v %v", err, readErr)
+				}
+			} else if err == nil || readErr != nil || string(got) != "current" {
+				t.Errorf("unverified rollback replaced current binary: %v %v", err, readErr)
+			}
+		})
+	}
+}
+
+func TestManagedUpdateRejectsUnknownService(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux user service manager")
+	}
+	root, data := t.TempDir(), t.TempDir()
+	if err := os.Chmod(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path="+filepath.Join(t.TempDir(), "absent"))
+	files := map[string]string{}
+	for _, name := range []string{"fased-app", "fased-app.service"} {
+		body := []byte("test-" + name)
+		if err := os.WriteFile(filepath.Join(root, name), body, 0700); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(body)
+		files[name] = hex.EncodeToString(sum[:])
+	}
+	receipt := filepath.Join(root, "install.json")
+	m := localinstall.Manifest{Schema: 1, Root: root, Data: data, Phase: "ready", Version: "0.7.4", Files: files}
+	for _, phase := range []string{"ready", "removing", "invalid"} {
+		t.Run(phase, func(t *testing.T) {
+			m.Phase = phase
+			if err := core.WritePrivateJSON(receipt, m); err != nil {
+				t.Fatal(err)
+			}
+			before, _, _ := buildSelfUpdateLifecycleHooks(data, root, false)
+			if before == nil {
+				t.Fatal("managed target treated as unmanaged")
+			}
+			if running, err := before(t.Context()); err == nil || running {
+				t.Fatalf("swap allowed while status unknown: %v, %v", running, err)
+			}
+		})
 	}
 }

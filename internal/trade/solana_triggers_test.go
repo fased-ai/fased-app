@@ -85,6 +85,9 @@ func TestSolanaSovereignTriggersLimitTrailingOCOOTOCODCAAndKillSwitch(t *testing
 	var fired []string
 	execFn := func(_ context.Context, trig SolanaTrigger, leg, inMint, outMint, amt string) (string, error) {
 		fired = append(fired, trig.Kind+":"+leg+":"+inMint+"->"+outMint)
+		if trig.Kind == TriggerKindOTOCO && leg == "entry" {
+			return "sig_" + trig.ID + "_" + leg + "|out=0.625", nil
+		}
 		return "sig_" + trig.ID + "_" + leg, nil
 	}
 
@@ -165,6 +168,9 @@ func TestWave6ProSolanaOrderTypesLadderTWAPGridRatioGateAndEjector(t *testing.T)
 	var execs []string
 	execFn := func(_ context.Context, tr SolanaTrigger, leg, inMint, outMint, amt string) (string, error) {
 		execs = append(execs, tr.Kind+":"+leg+":"+amt)
+		if tr.Kind == TriggerKindGrid && strings.HasPrefix(leg, "grid_buy_") {
+			return "sig-" + tr.Kind + "-" + leg + "|out=0.4", nil
+		}
 		return "sig-" + tr.Kind + "-" + leg, nil
 	}
 

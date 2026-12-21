@@ -7,8 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
-	"sync"
 )
 
 const (
@@ -67,11 +67,6 @@ type persistedInboundWebhookConfig struct {
 	LastSummary    string   `json:"lastSummary,omitempty"`
 	ReceivedCount  int64    `json:"receivedCount"`
 }
-
-var (
-	inboundReplayMu   sync.Mutex
-	inboundReplaySeen = map[string]int64{}
-)
 
 func generateInboundWebhookSecret() (string, error) {
 	var raw [24]byte
@@ -346,24 +341,77 @@ func ParseTradingViewWebhookPayload(raw []byte, defaultVenue string) (TradingVie
 	return alert, secret, norm, nil
 }
 
-// CheckInboundWebhookReplay returns false when the same alertId repeats inside 5 minutes.
-func CheckInboundWebhookReplay(scopeKey, alertID string, nowSec int64) bool {
-	if strings.TrimSpace(alertID) == "" {
-		return true
+// AcceptTradingView authenticates before spending an alert ID. A claim
+// belongs to this automation database and survives a process restart.
+func (s *Service) AcceptTradingView(ctx context.Context, raw []byte, secret, signature string) (TradingViewAlert, []byte, int, error) {
+	var empty TradingViewAlert
+	cfg, err := s.GetInboundWebhookConfig(ctx)
+	if err != nil {
+		return empty, nil, 500, errors.New("inbound webhook configuration unavailable")
 	}
-	k := scopeKey + ":" + strings.TrimSpace(alertID)
-	inboundReplayMu.Lock()
-	defer inboundReplayMu.Unlock()
-	for id, ts := range inboundReplaySeen {
-		if nowSec-ts > 300 {
-			delete(inboundReplaySeen, id)
+	if !cfg.Enabled || !cfg.HasSecret {
+		return empty, nil, 403, errors.New("inbound TradingView webhook is disabled")
+	}
+	alert, bodySecret, norm, err := ParseTradingViewWebhookPayload(raw, cfg.DefaultVenue)
+	if err != nil {
+		return empty, nil, 400, err
+	}
+	cfg, err = s.VerifyInboundWebhookRequest(ctx, secret, signature, bodySecret, raw)
+	if err != nil {
+		return empty, nil, 403, err
+	}
+	alert.Secret = ""
+	allowed := len(cfg.AllowedSymbols) == 0
+	for _, sym := range cfg.AllowedSymbols {
+		if strings.EqualFold(strings.TrimSpace(sym), alert.Symbol) {
+			allowed = true
+			break
 		}
 	}
-	if ts, exists := inboundReplaySeen[k]; exists && nowSec-ts <= 300 {
-		return false
+	if !allowed {
+		return empty, nil, 403, errors.New("symbol not allowed by inbound webhook policy")
 	}
-	inboundReplaySeen[k] = nowSec
-	return true
+	st, err := s.GetState(ctx)
+	if err != nil || st.KillSwitchActive || st.Paused {
+		return empty, nil, 409, errors.New("automation unavailable, paused or kill switch active")
+	}
+	if alert.AlertID != "" {
+		ok, err := s.claimInboundAlert(ctx, alert.AlertID)
+		if err != nil {
+			return empty, nil, 500, errors.New("cannot record alert")
+		}
+		if !ok {
+			return empty, nil, 409, errors.New("duplicate alertId ignored")
+		}
+	}
+	payload, err := json.Marshal(norm)
+	if err != nil {
+		return empty, nil, 400, err
+	}
+	s.RecordInboundWebhookDelivery(ctx, fmt.Sprintf("%s %s %s", strings.ToUpper(alert.Side), alert.Symbol, alert.Venue))
+	s.PublishStream(StreamEvent{Type: "inbound_webhook", Timestamp: s.now().UnixMilli()})
+	return alert, payload, 200, nil
+}
+
+func (s *Service) claimInboundAlert(ctx context.Context, id string) (bool, error) {
+	now := s.now().Unix()
+	tx, err := s.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `DELETE FROM inbound_alerts WHERE claimed_at<?`, now-300); err != nil {
+		return false, err
+	}
+	r, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO inbound_alerts(id,claimed_at) VALUES(?,?)`, id, now)
+	if err != nil {
+		return false, err
+	}
+	n, err := r.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n == 1, tx.Commit()
 }
 
 func firstNonEmpty(a, b string) string {

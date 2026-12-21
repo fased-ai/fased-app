@@ -389,7 +389,7 @@ func TestSelfUpdateFailClosedSignatureAndAutomaticRollback(t *testing.T) {
 
 	// AfterSwap failure also rolls back cleanly.
 	afterRollbackCalled := false
-	res2, err2 := SelfUpdateCLI(ctx, CLISelfUpdateOptions{
+	failureOpts := CLISelfUpdateOptions{
 		CurrentVersion:      "0.6.0",
 		TargetDir:           targetDir,
 		GOOS:                "linux",
@@ -406,13 +406,20 @@ func TestSelfUpdateFailClosedSignatureAndAutomaticRollback(t *testing.T) {
 			afterRollbackCalled = true
 			return nil
 		},
-	})
+	}
+	res2, err2 := SelfUpdateCLI(ctx, failureOpts)
 	if err2 == nil || !res2.RolledBack || !afterRollbackCalled || !strings.Contains(res2.RollbackReason, "health check timed out") {
 		t.Fatalf("expected AfterSwap rollback, res=%+v err=%v", res2, err2)
 	}
 	gotApp2, _ := os.ReadFile(appPath)
 	if !bytes.Equal(gotApp2, priorApp) {
 		t.Fatalf("prior app binary not restored after AfterSwap failure: %q", gotApp2)
+	}
+
+	failureOpts.AfterRollback = func(context.Context, bool) error { return errors.New("restored signer failed") }
+	res3, err3 := SelfUpdateCLI(ctx, failureOpts)
+	if err3 == nil || !strings.Contains(err3.Error(), "restored signer failed") || res3.RolledBack || res3.Applied {
+		t.Fatalf("failed recovery reported as successful: %+v %v", res3, err3)
 	}
 
 	// AllowLoopbackMirror rejects non-loopback hosts and mismatched CA certs.

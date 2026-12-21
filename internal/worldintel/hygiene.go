@@ -62,7 +62,6 @@ var (
 	reCatExploit     = regexp.MustCompile(`(?i)\b(exploit|hacked|hack|drained|rug\s*pull|flash\s+loan\s+attack|bridge\s+compromise|private\s+key\s+leak|depeg|depegged|smart\s+contract\s+vulnerability|peckshield|zachxbt|certik|slowmist|rekt)\b`)
 	reCatHalt        = regexp.MustCompile(`(?i)\b(trading\s+halt|halted\s+for\s+news|luld\s+pause|circuit\s+breaker\s+triggered|nasdaq\s+halt|nyse\s+halt|code\s+t1)\b`)
 	reCatListing     = regexp.MustCompile(`(?i)\b(will\s+list|lists?\s+perpetual|new\s+listing|delist(ing|ed)?|roadmap\s+addition|binance\s+lists?|coinbase\s+adds?|upbit\s+lists?)\b`)
-	reCatSEC8K       = regexp.MustCompile(`(?i)\b(form\s+8-k|8-k\s+filing|item\s+1\.01|item\s+2\.02|item\s+4\.02|item\s+5\.02|schedule\s+13d|form\s+s-3|424b5|form\s+4|insider\s+(buy|sale)|secondary\s+offering|shelf\s+registration|restatement)\b`)
 	reCatCentralBank = regexp.MustCompile(`(?i)\b(federal\s+reserve|fomc|jerome\s+powell|ecb|christine\s+lagarde|bank\s+of\s+england|bank\s+of\s+japan|pboc|rate\s+decision|basis\s+points?|bps\s+(cut|hike)|quantitative\s+(easing|tightening)|balance\s+sheet)\b`)
 	reCatMacroPrint  = regexp.MustCompile(`(?i)\b(cpi|core\s+cpi|pce|nonfarm\s+payrolls?|nfp|gdp\s+(growth|print|beats|misses)|unemployment\s+rate|ppi|ism\s+manufacturing|retail\s+sales|jobless\s+claims|eia\s+crude\s+inventories)\b`)
 	reCatEarnings    = regexp.MustCompile(`(?i)\b(q[1-4]\s+earnings|eps\s+(beats?|misses?)|revenue\s+(beats?|misses?)|(raises?|cuts?|lowers?|lifts?|reaffirms?)\s+(?:[a-z0-9-]+\s+){0,3}guidance|quarterly\s+results|earnings\s+call)\b`)
@@ -226,7 +225,7 @@ func canonicalDomainFamily(host string) string {
 
 func isAggregatorKindOrHost(kind, endpoint string) bool {
 	switch kind {
-	case KindGDELT, KindSidecar, KindFasedCloudNews, KindTreeOfAlphaWS, KindAlpacaNewsWS, KindBlueskyJetstream, KindPolymarketWS, KindKalshiWS, KindXList, KindFinnhub, KindCryptoPanic, KindMarketaux:
+	case KindGDELT, KindSidecar, KindTreeOfAlphaWS, KindBlueskyJetstream, KindPolymarketWS, KindFinnhub, KindCryptoPanic, KindMarketaux:
 		return true
 	}
 	u, err := url.Parse(strings.TrimSpace(endpoint))
@@ -355,12 +354,6 @@ func CanonicalPublisherFamily(sourceName, endpoint string) string {
 
 // DetectCatalyst classifies a headline + summary into a canonical trading catalyst.
 func DetectCatalyst(title, summary, sourceKind string) string {
-	if sourceKind == KindNASDAQHalts {
-		return CatalystHalt
-	}
-	if sourceKind == KindSEC8K || sourceKind == KindSECForm4 {
-		return CatalystSEC8K
-	}
 	combined := strings.TrimSpace(title + " " + summary)
 	switch {
 	case reCatExploit.MatchString(combined):
@@ -369,8 +362,6 @@ func DetectCatalyst(title, summary, sourceKind string) string {
 		return CatalystHalt
 	case reCatListing.MatchString(combined):
 		return CatalystListing
-	case reCatSEC8K.MatchString(combined):
-		return CatalystSEC8K
 	case reCatCentralBank.MatchString(combined):
 		return CatalystCentralBank
 	case reCatMacroPrint.MatchString(combined):

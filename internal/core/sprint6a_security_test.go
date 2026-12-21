@@ -21,6 +21,7 @@ func TestSprint6AStepUpHardeningAndWorkflowGraphVeto(t *testing.T) {
 	}
 	defer srv.Close(context.Background())
 
+	srv.Store.marketDataTransport = devnetRPCTestTransport()
 	token := claimFixture(t, srv.Store)
 	h := srv.HTTP.Handler.(*HTTPHandler)
 	csrf := csrfToken(token)
@@ -140,7 +141,7 @@ func TestSprint6AStepUpHardeningAndWorkflowGraphVeto(t *testing.T) {
 			},
 		},
 	}
-	out, gErr := srv.Store.executeTaskWorkflowGraph(t.Context(), graphTask, tasks.RunInput{TriggerSource: "manual"})
+	out, gErr := srv.Store.workflows().RunGraph(t.Context(), graphTask, tasks.RunInput{TriggerSource: "manual"})
 	if gErr != nil {
 		t.Fatalf("executeTaskWorkflowGraph: %v", gErr)
 	}

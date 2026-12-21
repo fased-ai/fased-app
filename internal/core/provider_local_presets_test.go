@@ -1,19 +1,21 @@
 package core
 
 import (
-	"github.com/fased-ai/fased-app/internal/localprovider"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"testing"
+
+	"github.com/fased-ai/fased-app/internal/localprovider"
+	"github.com/fased-ai/fased-app/internal/providers"
 )
 
 func TestLocalNamedServerReviewedModels(t *testing.T) {
 	t.Parallel()
 	for _, id := range []string{"google/gemma-4-e2b", "google/gemma-4-e4b", "google/gemma-4-E2B-it", "google/gemma-4-E4B-it"} {
-		p := localModelPolicy(id)
-		if p.Model != id || p.Provider != "local" || p.WireVersion != localWire || p.InputMicrousdPerMillion != 0 {
+		p := providers.LocalModelPolicy(id)
+		if p.Model != id || p.Provider != "local" || p.WireVersion != providers.LocalWire || p.InputMicrousdPerMillion != 0 {
 			t.Fatalf("named server model is unavailable: %s", id)
 		}
 	}
@@ -23,11 +25,11 @@ func TestLocalNamedServerSetupAndScopes(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
 	original := saveTestConnection(t, s)
-	before, _ := s.readAIVault(original.Ref)
-	if len(localServerPresets()) != 3 {
+	before, _ := s.AI.ReadAIVault(original.Ref)
+	if len(providers.LocalServerPresets()) != 3 {
 		t.Fatal("missing server choices")
 	}
-	root, _ := s.AIConnection()
+	root, _ := s.AI.AIConnection()
 	found := false
 	for _, p := range root.Catalog.Providers {
 		if p.ID == "local" {
@@ -37,13 +39,13 @@ func TestLocalNamedServerSetupAndScopes(t *testing.T) {
 	if !found {
 		t.Fatal("UI/CLI catalog missing named local choices")
 	}
-	for _, server := range localServerPresets() {
-		account, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "add", Provider: "local", Server: server.ID, Passphrase: testVaultPassword})
+	for _, server := range providers.LocalServerPresets() {
+		account, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "add", Provider: "local", Server: server.ID, Passphrase: testVaultPassword})
 		if err != nil || account.Endpoint != server.Endpoint || account.Name != server.Name || account.Provider != "local" || account.LiveCallsEnabled {
 			t.Fatal("setup failed", server.ID, err)
 		}
 	}
-	after, _ := s.readAIVault(original.Ref)
+	after, _ := s.AI.ReadAIVault(original.Ref)
 	if !reflect.DeepEqual(before, after) {
 		t.Fatal("original credentials changed")
 	}
@@ -54,7 +56,7 @@ func TestLocalNamedServerSetupAndScopes(t *testing.T) {
 		{Action: "add", Provider: "local", Server: "unknown"},
 		{Action: "add", Provider: "local", Server: "vllm", Endpoint: "http://0.0.0.0:8000/v1", Passphrase: testVaultPassword},
 	} {
-		if _, err := s.ChangeAIConnection(t.Context(), command); err == nil {
+		if _, err := s.AI.ChangeAIConnection(t.Context(), command); err == nil {
 			t.Fatal("preset bypassed setup scope", command.Action)
 		}
 	}
@@ -62,8 +64,8 @@ func TestLocalNamedServerSetupAndScopes(t *testing.T) {
 		t.Fatal("setup generated work", len(threads), err)
 	}
 	for _, model := range []string{"gemma4:e2b", "google/gemma-4-e2b", "google/gemma-4-E2B-it"} {
-		m, _ := currentProviderModel(model)
-		if !newerProviderRecord(m, discoveredModel{ID: "google/gemma-5-E2B-it"}, nil) || newerProviderRecord(m, discoveredModel{ID: "google/gemma-3-E2B-it"}, nil) {
+		m, _ := providers.CurrentProviderModel(model)
+		if !providers.NewerProviderRecord(m, providers.DiscoveredModel{ID: "google/gemma-5-E2B-it"}, nil) || providers.NewerProviderRecord(m, providers.DiscoveredModel{ID: "google/gemma-3-E2B-it"}, nil) {
 			t.Fatal("local latest-family mismatch", model)
 		}
 	}
@@ -100,7 +102,7 @@ func TestLocalNamedServersControlledHTTP(t *testing.T) {
 				u := *r.URL
 				u.Scheme, u.Host = "https", "local.fased.invalid"
 				copy.URL = &u
-				res, err := localFixtureResponse(copy)
+				res, err := providers.LocalFixtureResponse(copy)
 				if err != nil {
 					t.Error(err)
 					w.WriteHeader(400)
@@ -111,7 +113,7 @@ func TestLocalNamedServersControlledHTTP(t *testing.T) {
 				io.Copy(w, res.Body)
 			}))
 			defer endpoint.Close()
-			a, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "add", Provider: "local", Server: server, Endpoint: endpoint.URL + "/v1", Key: key, Passphrase: testVaultPassword})
+			a, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "add", Provider: "local", Server: server, Endpoint: endpoint.URL + "/v1", Key: key, Passphrase: testVaultPassword})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -119,7 +121,7 @@ func TestLocalNamedServersControlledHTTP(t *testing.T) {
 			wire.Proxy = nil
 			defer wire.CloseIdleConnections()
 			transport := &localprovider.Transport{Enabled: true, Wire: wire}
-			a, err = s.refreshProviderModels(t.Context(), a.Ref, transport)
+			a, err = s.AI.RefreshProviderModels(t.Context(), a.Ref, transport)
 			if err != nil || !modelChoice(a, entry.model).Selectable {
 				t.Fatal("server-native model unavailable", err)
 			}

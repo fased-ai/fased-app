@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/fased-ai/fased-app/internal/miningcompat"
 	"io"
 	"net"
 	"net/http"
@@ -18,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/miningcompat"
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
@@ -105,9 +105,6 @@ func startSocketServer(svc *Service, sockPath string, allowedPeerUID int, mode o
 	mux.HandleFunc("/v1/owner/custody-restore", ss.handleOwnerCustodyRestore)
 	if isOwnerSocket {
 		mux.HandleFunc("/v1/owner/import-raw", ss.handleOwnerImportRaw)
-		mux.HandleFunc("/v1/owner/export-raw", ss.handleOwnerExportRaw)
-		mux.HandleFunc("/v1/owner/export-raw-key", ss.handleOwnerExportRawKey)
-		mux.HandleFunc("/v1/owner/evm-export-raw-key", ss.handleOwnerEVMExportRawKey)
 	}
 	mux.HandleFunc("/v1/wallets", ss.handleWallets)
 	mux.HandleFunc("/v1/rpc/default", ss.handleDefaultRPC)
@@ -830,101 +827,6 @@ func (s *SocketServer) handleOwnerImportRaw(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeSockJSON(w, http.StatusOK, wallet)
-}
-
-func (s *SocketServer) handleOwnerExportRaw(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	if !s.isOwnerSocket {
-		writeSockErr(w, fmt.Errorf("%w: raw keypair file export requires Local owner socket", ErrOwnerAuthRequired))
-		return
-	}
-	var req struct {
-		WalletID                    string `json:"walletId"`
-		OutputPath                  string `json:"outputPath"`
-		AcknowledgeCustodyReduction bool   `json:"acknowledgeCustodyReduction"`
-	}
-	if err := decodeSockBody(r, &req); err != nil {
-		writeSockErr(w, err)
-		return
-	}
-	proof := strings.TrimSpace(r.Header.Get(ownerProofHeader))
-	if err := s.svc.ConsumeOwnerProofBound("export-raw-key", req.WalletID, "", proof); err != nil {
-		writeSockErr(w, err)
-		return
-	}
-	if err := s.svc.ExportRawKeypairFile(r.Context(), req.WalletID, req.OutputPath, req.AcknowledgeCustodyReduction); err != nil {
-		writeSockErr(w, err)
-		return
-	}
-	writeSockJSON(w, http.StatusOK, map[string]any{"output": req.OutputPath, "custodyReduced": true})
-}
-
-func (s *SocketServer) handleOwnerExportRawKey(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	if !s.isOwnerSocket {
-		writeSockErr(w, fmt.Errorf("%w: raw key export requires Local owner socket", ErrOwnerAuthRequired))
-		return
-	}
-	var req struct {
-		WalletID                    string `json:"walletId"`
-		AcknowledgeCustodyReduction bool   `json:"acknowledgeCustodyReduction"`
-	}
-	if err := decodeSockBody(r, &req); err != nil {
-		writeSockErr(w, err)
-		return
-	}
-	// ALWAYS verify an interactive single-use owner proof for raw key reveal even over owner.sock,
-	// so a compromised local core process cannot silently export private keys without owner step-up.
-	proof := strings.TrimSpace(r.Header.Get(ownerProofHeader))
-	if err := s.svc.ConsumeOwnerProofBound("export-raw-key", req.WalletID, "", proof); err != nil {
-		writeSockErr(w, err)
-		return
-	}
-	out, err := s.svc.ExportRawKeyMaterial(r.Context(), req.WalletID, req.AcknowledgeCustodyReduction)
-	if err != nil {
-		writeSockErr(w, err)
-		return
-	}
-	defer clear(out.SolanaCLIJSON)
-	w.Header().Set("Cache-Control", "no-store")
-	writeSockJSON(w, http.StatusOK, out)
-}
-
-func (s *SocketServer) handleOwnerEVMExportRawKey(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	if !s.isOwnerSocket {
-		writeSockErr(w, fmt.Errorf("%w: raw key export requires Local owner socket", ErrOwnerAuthRequired))
-		return
-	}
-	var req struct {
-		WalletID                    string `json:"walletId"`
-		AcknowledgeCustodyReduction bool   `json:"acknowledgeCustodyReduction"`
-	}
-	if err := decodeSockBody(r, &req); err != nil {
-		writeSockErr(w, err)
-		return
-	}
-	proof := strings.TrimSpace(r.Header.Get(ownerProofHeader))
-	if err := s.svc.ConsumeOwnerProofBound("export-raw-key", req.WalletID, "", proof); err != nil {
-		writeSockErr(w, err)
-		return
-	}
-	out, err := s.svc.ExportEVMRawPrivateKey(r.Context(), req.WalletID, req.AcknowledgeCustodyReduction)
-	if err != nil {
-		writeSockErr(w, err)
-		return
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	writeSockJSON(w, http.StatusOK, out)
 }
 
 func (s *SocketServer) handleVerifyAudit(w http.ResponseWriter, r *http.Request) {
@@ -1690,13 +1592,10 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 			writeSockErr(w, gErr)
 			return
 		}
+		if digest := PolicyProof(cur, req.Policy, req.Connections); digest != "" && !s.requireOwnerProofBound(w, r, "policy", walletID, digest) {
+			return
+		}
 		if req.Connections != nil {
-			nextPolicy := req.Policy
-			nextPolicy.Role = cur.Role
-			nextPolicy.Version = cur.Policy.Version + 1
-			if !s.requireOwnerProofBound(w, r, "policy", walletID, ComputePolicyAndConnectionsDigest(nextPolicy, *req.Connections)) {
-				return
-			}
 			wp, err := s.svc.UpdatePolicyAndConnections(r.Context(), walletID, req.Policy, *req.Connections, loosen, req.ExpectedPolicyHash, req.Actor)
 			if err != nil {
 				writeSockErr(w, err)
@@ -1704,14 +1603,6 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 			}
 			writeSockJSON(w, http.StatusOK, wp)
 			return
-		}
-		if !IsPolicyTighterOrEqual(cur.Policy, req.Policy) {
-			nextPolicy := req.Policy
-			nextPolicy.Role = cur.Role
-			nextPolicy.Version = cur.Policy.Version + 1
-			if !s.requireOwnerProofBound(w, r, "policy", walletID, ComputePolicyHash(nextPolicy)) {
-				return
-			}
 		}
 		wp, err := s.svc.UpdatePolicy(r.Context(), walletID, req.Policy, loosen, req.ExpectedPolicyHash, req.Actor)
 		if err != nil {
@@ -1991,26 +1882,6 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		writeSockJSON(w, http.StatusOK, map[string]any{"archive": json.RawMessage(archive), "fingerprint": fp})
-	case "ownership-proof":
-		if r.Method != http.MethodPost {
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-		var req struct {
-			Tier   string `json:"tier"`
-			Nonce  string `json:"nonce"`
-			Issuer string `json:"issuer"`
-		}
-		if err := decodeSockBody(r, &req); err != nil {
-			writeSockErr(w, err)
-			return
-		}
-		proof, err := s.svc.SignOwnershipProof(r.Context(), walletID, req.Tier, req.Nonce, req.Issuer)
-		if err != nil {
-			writeSockErr(w, err)
-			return
-		}
-		writeSockJSON(w, http.StatusOK, proof)
 	case "reviews":
 		if len(parts) == 3 && parts[2] == "prepare" && r.Method == http.MethodPost {
 			var req PrepareReviewRequest
@@ -2102,8 +1973,6 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 								(loadedWallet != nil && slices.Contains(loadedWallet.Policy.Destinations, dest))
 						}
 						switch {
-						case loadedRev.PanicEvacuate && actorClean == "owner-panic-evacuate":
-							altProofOK = s.svc.VerifyReusableOwnerProof("panic-evacuate", "*", proof) == nil
 						case actorClean == "batch-disperse" && loadedRev.Operation == "solana.batchNativeTransfer":
 							altProofOK = !loadedRev.AllowBridgeDeposit && !loadedRev.PanicEvacuate &&
 								s.svc.ConsumeBatchManifestOwnerProof(proof, actorClean, walletID, revID, loadedRev.Operation, txDigest) == nil
@@ -2368,6 +2237,8 @@ func (rw *rpcMeterResponseWriter) stampHeaders() {
 	if c := rw.scope.credits.Load(); c > 0 {
 		rw.Header().Set("X-Fased-RPC-Credits", strconv.FormatInt(c, 10))
 		rw.Header().Set("X-Fased-RPC-Attempts", strconv.FormatInt(rw.scope.attempts.Load(), 10))
+		rw.Header().Set("X-Fased-RPC-Helius-Attempts", strconv.FormatInt(rw.scope.heliusAttempts.Load(), 10))
+		rw.Header().Set("X-Fased-RPC-Retries", strconv.FormatInt(rw.scope.retries.Load(), 10))
 		helius := rw.scope.helius.Load()
 		rw.Header().Set("X-Fased-RPC-Helius-Credits", strconv.FormatInt(helius, 10))
 		if helius > 0 {

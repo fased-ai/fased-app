@@ -248,3 +248,34 @@ describe("Wave 2 Stake + Strategies parity fixes", () => {
     expect(noStartRes.roundsTested).toBe(1);
   });
 });
+
+import { replayWindowRounds } from "./MineStrategiesPage";
+it("never substitutes all history for an empty backtest window or includes future rounds", () => {
+  const now = 2000000,
+    old = makeRound(1, now - 8 * 86400, 1, 10),
+    future = makeRound(2, now + 10, 1, 10),
+    recent = makeRound(3, now - 600, 1, 10);
+  expect(replayWindowRounds([old, future], "24h", now)).toEqual([]);
+  expect(replayWindowRounds([old, recent, future], "7d", now)).toEqual([
+    recent,
+  ]);
+  const many = Array.from({ length: 40 }, (_, i) =>
+    makeRound(i + 1, now - 600 * (40 - i), 2, 0),
+  );
+  const sim = simulateStrategyOnRounds(
+    [2000, 2000, 2000, 2000, 2000],
+    0.06,
+    many,
+    { cadence: 2 },
+  );
+  expect(sim.outcomes.map((o) => o.slot)).toEqual(
+    many
+      .filter((_, i) => i % 2 === 0)
+      .reverse()
+      .map((r) => String(r.roundSlot)),
+  );
+  expect(
+    simulateStrategyOnRounds([2000, 2000, 2000, 2000, 2000], 0.06, many)
+      .outcomes,
+  ).toHaveLength(40);
+});

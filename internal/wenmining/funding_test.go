@@ -27,6 +27,11 @@ func TestFunding2456(t *testing.T) {
 	if err != nil || q.Rent != 6_509_600 || q.Fees < 25_000 || q.check(60_000_000) == nil {
 		t.Fatalf("underfunded %+v %v", q, err)
 	}
+	p.boundedTask = true
+	if task, err := quote(); err != nil || task.Fees != 5*custody.MiningTaskFeeReserveLamports || task.Rent != q.Rent {
+		t.Fatalf("task reserve %+v %v", task, err)
+	}
+	p.boundedTask = false
 	balances[0] = 60_000_000 + q.Rent + q.Fees + 1_000_000
 	q, err = quote()
 	if err != nil || q.check(60_000_000) != nil || q.check(60_000_001) == nil || q.check(math.MaxUint64) == nil {

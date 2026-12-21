@@ -44,17 +44,17 @@ func TestPR5E6NotificationTestEndpointAndHLUserStreamBridge(t *testing.T) {
 	}
 
 	// 2. HL User WS orderUpdates + userEvents (fill + liquidation, skipping snapshots).
-	server.Store.handleHyperliquidUserStreamNotifications(hyperliquid.UserStreamEvent{
+	server.Store.hl.HandleHyperliquidUserStreamNotifications(hyperliquid.UserStreamEvent{
 		Channel: "userEvents",
 		Network: "mainnet",
 		Data:    json.RawMessage(`{"isSnapshot":true,"fills":[{"coin":"BTC","px":"50000","sz":"0.1","side":"B","oid":1,"tid":1}]}`),
 	})
-	server.Store.handleHyperliquidUserStreamNotifications(hyperliquid.UserStreamEvent{
+	server.Store.hl.HandleHyperliquidUserStreamNotifications(hyperliquid.UserStreamEvent{
 		Channel: "userEvents",
 		Network: "mainnet",
 		Data:    json.RawMessage(`{"fills":[{"coin":"ETH","px":"2500","sz":"1.5","side":"B","closedPnl":"42.5","oid":101,"tid":202}],"liquidation":{"lid":9,"liquidated_ntl_pos":"12000","liquidated_account_value":"150"}}`),
 	})
-	server.Store.handleHyperliquidUserStreamNotifications(hyperliquid.UserStreamEvent{
+	server.Store.hl.HandleHyperliquidUserStreamNotifications(hyperliquid.UserStreamEvent{
 		Channel: "orderUpdates",
 		Network: "testnet",
 		Data:    json.RawMessage(`[{"order":{"coin":"SOL","side":"A","limitPx":"150","sz":"2","oid":303},"status":"rejected"}]`),

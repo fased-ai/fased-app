@@ -267,7 +267,7 @@ func TestPRS1AOutOfProcessSignerStepUpCSRFEVMTriggerAndCustomCluster(t *testing.
 			RPC:     custody.WalletRPCStatus{Cluster: "custom"},
 		},
 	}
-	if err := lockedStore.checkMainnetCustodyAllowed(ctx, customBackend, "custom-wallet"); !errors.Is(err, custody.ErrPolicyDenied) {
+	if err := lockedStore.funds.CheckMainnetCustodyAllowed(ctx, customBackend, "custom-wallet"); !errors.Is(err, custody.ErrPolicyDenied) {
 		t.Fatalf("expected custom cluster wallet blocked by checkMainnetCustodyAllowed, got %v", err)
 	}
 }

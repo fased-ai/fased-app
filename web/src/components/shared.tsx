@@ -1,7 +1,6 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { useUI } from "../ui-preferences";
 import { ChevronDown, X } from "../icons";
-import { type Profile } from "../state";
 export function Badge({
   children,
   tone = "muted",
@@ -11,41 +10,7 @@ export function Badge({
 }) {
   return <span className={`badge ${tone}`}>{children}</span>;
 }
-export function Avatar({
-  profile,
-  small = false,
-}: {
-  profile: Profile;
-  small?: boolean;
-}) {
-  return (
-    <span className={`avatar ${profile.color} ${small ? "small" : ""}`}>
-      {profile.initials}
-    </span>
-  );
-}
-export function SectionHead({
-  eyebrow,
-  title,
-  description,
-  action,
-}: {
-  eyebrow?: string;
-  title: string;
-  description?: string;
-  action?: ReactNode;
-}) {
-  return (
-    <div className="section-head">
-      <div>
-        {eyebrow && <p className="eyebrow">{eyebrow}</p>}
-        <h1>{title}</h1>
-        {description && <p className="subtle">{description}</p>}
-      </div>
-      {action}
-    </div>
-  );
-}
+
 export function Empty({
   icon,
   title,

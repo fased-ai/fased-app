@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/fased-ai/fased-app/internal/providers"
 )
 
 const testAPIKey = "fased-test-disposable-openai-connection-key"
@@ -22,7 +24,7 @@ const testVaultPassword = "disposable-vault-password"
 func TestAIConnectionEncryptedStorage(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
-	v, e := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "save", Key: testAPIKey, Passphrase: testVaultPassword})
+	v, e := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "save", Key: testAPIKey, Passphrase: testVaultPassword})
 	if e != nil || v.Ref == "" || v.Locked || v.LiveCallsEnabled {
 		t.Fatal("save", v, e)
 	}
@@ -30,11 +32,11 @@ func TestAIConnectionEncryptedStorage(t *testing.T) {
 	if e != nil || strings.Contains(string(b), testAPIKey) || strings.Contains(string(b), testVaultPassword) {
 		t.Fatal("plaintext credential")
 	}
-	s.lockAIConnection()
-	if _, e = s.ChangeAIConnection(context.Background(), AIConnectionCommand{Action: "unlock", Ref: v.Ref, Passphrase: "wrong-password"}); e == nil {
+	s.AI.LockAIConnection()
+	if _, e = s.AI.ChangeAIConnection(context.Background(), AIConnectionCommand{Action: "unlock", Ref: v.Ref, Passphrase: "wrong-password"}); e == nil {
 		t.Fatal("wrong password unlocked vault")
 	}
-	if _, e = s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "unlock", Ref: v.Ref, Passphrase: testVaultPassword}); e != nil {
+	if _, e = s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "unlock", Ref: v.Ref, Passphrase: testVaultPassword}); e != nil {
 		t.Fatal(e)
 	}
 	token, e := s.NewSession(t.Context())
@@ -44,14 +46,14 @@ func TestAIConnectionEncryptedStorage(t *testing.T) {
 	if e = s.Logout(t.Context(), token); e != nil {
 		t.Fatal(e)
 	}
-	if s.aiConnectionValid(v.Ref) {
+	if s.AI.AiConnectionValid(v.Ref) {
 		t.Fatal("logout left credentials unlocked")
 	}
 }
 
 func saveTestConnection(t *testing.T, s *Store) AIConnectionView {
 	t.Helper()
-	v, e := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "save", Key: testAPIKey, Passphrase: testVaultPassword})
+	v, e := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "save", Key: testAPIKey, Passphrase: testVaultPassword})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -74,17 +76,17 @@ func TestAIConnectionRestartExpiryRotationAndRemoval(t *testing.T) {
 	s := fixtureStore(t)
 	v := saveTestConnection(t, s)
 	if runtime.GOOS != "windows" {
-		info, _ := os.Stat(s.aiVaultPath())
+		info, _ := os.Stat(s.AI.AiVaultPath())
 		if info.Mode().Perm() != 0600 {
 			t.Fatal("vault permissions")
 		}
 	}
-	if _, e := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "save", Ref: v.Ref, Key: "sk-not-a-real-key", Passphrase: testVaultPassword}); e == nil {
+	if _, e := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "save", Ref: v.Ref, Key: "sk-not-a-real-key", Passphrase: testVaultPassword}); e == nil {
 		t.Fatal("nonfixture key admitted")
 	}
 	old := s.now
 	s.now = func() time.Time { return old().Add(16 * time.Minute) }
-	if s.aiConnectionValid(v.Ref) {
+	if s.AI.AiConnectionValid(v.Ref) {
 		t.Fatal("unlock never expires")
 	}
 	s.now = old
@@ -96,24 +98,24 @@ func TestAIConnectionRestartExpiryRotationAndRemoval(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer n.Close()
-	got, e := n.AIConnection()
+	got, e := n.AI.AIConnection()
 	if e != nil || !got.Locked || got.Ref != v.Ref {
 		t.Fatal("restart unlocked", e)
 	}
-	if _, e = n.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "unlock", Ref: v.Ref, Passphrase: testVaultPassword}); e != nil {
+	if _, e = n.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "unlock", Ref: v.Ref, Passphrase: testVaultPassword}); e != nil {
 		t.Fatal(e)
 	}
-	rotated, e := n.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "save", Ref: v.Ref, Key: testAPIKey + "-replacement", Passphrase: testVaultPassword})
-	if e != nil || rotated.Ref == v.Ref || n.aiConnectionValid(v.Ref) {
+	rotated, e := n.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "save", Ref: v.Ref, Key: testAPIKey + "-replacement", Passphrase: testVaultPassword})
+	if e != nil || rotated.Ref == v.Ref || n.AI.AiConnectionValid(v.Ref) {
 		t.Fatal("rotation", e)
 	}
-	if _, e = n.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "remove", Ref: rotated.Ref, Passphrase: "wrong-password"}); e == nil {
+	if _, e = n.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "remove", Ref: rotated.Ref, Passphrase: "wrong-password"}); e == nil {
 		t.Fatal("removed without unlock")
 	}
-	if _, e = n.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "remove", Ref: rotated.Ref, Passphrase: testVaultPassword}); e != nil {
+	if _, e = n.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "remove", Ref: rotated.Ref, Passphrase: testVaultPassword}); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = os.Stat(n.aiVaultPath()); !os.IsNotExist(e) {
+	if _, e = os.Stat(n.AI.AiVaultPath()); !os.IsNotExist(e) {
 		t.Fatal("vault remains")
 	}
 }
@@ -121,34 +123,34 @@ func TestAIConnectionTamperInstanceAndPause(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
 	v := saveTestConnection(t, s)
-	original, _ := os.ReadFile(s.aiVaultPath())
-	var env aiVaultEnvelope
+	original, _ := os.ReadFile(s.AI.AiVaultPath())
+	var env providers.AiVaultEnvelope
 	_ = json.Unmarshal(original, &env)
 	env.Ciphertext[0] ^= 1
-	if e := WritePrivateJSON(s.aiVaultPath(), env); e != nil {
+	if e := WritePrivateJSON(s.AI.AiVaultPath(), env); e != nil {
 		t.Fatal(e)
 	}
-	if s.aiConnectionValid(v.Ref) {
+	if s.AI.AiConnectionValid(v.Ref) {
 		t.Fatal("changed ciphertext remains unlocked")
 	}
-	if _, e := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "unlock", Ref: v.Ref, Passphrase: testVaultPassword}); e == nil {
+	if _, e := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "unlock", Ref: v.Ref, Passphrase: testVaultPassword}); e == nil {
 		t.Fatal("tamper decrypted")
 	}
-	if e := os.WriteFile(s.aiVaultPath(), original, 0600); e != nil {
+	if e := os.WriteFile(s.AI.AiVaultPath(), original, 0600); e != nil {
 		t.Fatal(e)
 	}
 	other := fixtureStore(t)
-	if e := os.WriteFile(other.aiVaultPath(), original, 0600); e != nil {
+	if e := os.WriteFile(other.AI.AiVaultPath(), original, 0600); e != nil {
 		t.Fatal(e)
 	}
-	if _, e := other.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "unlock", Ref: v.Ref, Passphrase: testVaultPassword}); e == nil {
+	if _, e := other.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "unlock", Ref: v.Ref, Passphrase: testVaultPassword}); e == nil {
 		t.Fatal("instance binding missing")
 	}
 	_, _ = s.db.Exec("UPDATE update_pause SET phase='paused'")
-	if _, e := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "save", Ref: v.Ref, Key: testAPIKey, Passphrase: testVaultPassword}); e == nil {
+	if _, e := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "save", Ref: v.Ref, Key: testAPIKey, Passphrase: testVaultPassword}); e == nil {
 		t.Fatal("vault changed during pause")
 	}
-	after, _ := os.ReadFile(s.aiVaultPath())
+	after, _ := os.ReadFile(s.AI.AiVaultPath())
 	if string(after) != string(original) {
 		t.Fatal("paused write touched vault")
 	}
@@ -167,7 +169,7 @@ func TestAIConnectionHTTPSConsentAndNoReplay(t *testing.T) {
 		target := *r.URL
 		target.Scheme, target.Host = "https", "api.openai.com"
 		canonical.URL = &target
-		res, e := (fixtureAITransport{}).RoundTrip(canonical)
+		res, e := (providers.FixtureAITransport{}).RoundTrip(canonical)
 		if e != nil {
 			t.Error(e)
 			return
@@ -175,7 +177,7 @@ func TestAIConnectionHTTPSConsentAndNoReplay(t *testing.T) {
 		defer res.Body.Close()
 		_, _ = io.Copy(w, res.Body)
 	})
-	res, err := runV2TestTurn(t, s, connection.Ref, admittedOpenAIModel, "Connected paper analysis", rt)
+	res, err := runV2TestTurn(t, s, connection.Ref, providers.AdmittedOpenAIModel, "Connected paper analysis", rt)
 	if err != nil || res.LastMessage == nil || calls.Load() != 1 {
 		t.Fatal("HTTPS completion", err, calls.Load())
 	}
@@ -190,20 +192,20 @@ func TestAIConnectionStaleAndLockedConsent(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
 	connection := saveTestConnection(t, s)
-	s.lockAIConnection()
-	if _, e := runV2TestTurn(t, s, connection.Ref, admittedOpenAIModel, "Must fail while locked", nil); e == nil {
+	s.AI.LockAIConnection()
+	if _, e := runV2TestTurn(t, s, connection.Ref, providers.AdmittedOpenAIModel, "Must fail while locked", nil); e == nil {
 		t.Fatal("locked credential resolved")
 	}
-	if _, e := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "unlock", Ref: connection.Ref, Passphrase: testVaultPassword}); e != nil {
+	if _, e := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "unlock", Ref: connection.Ref, Passphrase: testVaultPassword}); e != nil {
 		t.Fatal(e)
 	}
-	if _, e := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "save", Ref: connection.Ref, Key: testAPIKey + "-replacement", Passphrase: testVaultPassword}); e != nil {
+	if _, e := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "save", Ref: connection.Ref, Key: testAPIKey + "-replacement", Passphrase: testVaultPassword}); e != nil {
 		t.Fatal(e)
 	}
 	calls := 0
-	if _, e := runV2TestTurn(t, s, connection.Ref, admittedOpenAIModel, "Must not use rotated ref", aiTestTransport(func(r *http.Request) (*http.Response, error) {
+	if _, e := runV2TestTurn(t, s, connection.Ref, providers.AdmittedOpenAIModel, "Must not use rotated ref", aiTestTransport(func(r *http.Request) (*http.Response, error) {
 		calls++
-		return (fixtureAITransport{}).RoundTrip(r)
+		return (providers.FixtureAITransport{}).RoundTrip(r)
 	})); e == nil || calls != 0 {
 		t.Fatal("rotated ref dispatched", calls, e)
 	}
@@ -230,14 +232,14 @@ func TestAIConnectionHTTPSFailuresHoldAndDoNotLeak(t *testing.T) {
 				case "echo":
 					_, _ = io.WriteString(w, testAPIKey)
 				case "lock":
-					s.lockAIConnection()
+					s.AI.LockAIConnection()
 					_, _ = io.WriteString(w, `{}`)
 				}
 			})
-			_, err := runV2TestTurn(t, s, connection.Ref, admittedOpenAIModel, "Failure handling check", rt)
+			_, err := runV2TestTurn(t, s, connection.Ref, providers.AdmittedOpenAIModel, "Failure handling check", rt)
 			if mode == "lock" {
 				// Active request already held valid credential before lock; verify subsequent call fails.
-				if _, e2 := runV2TestTurn(t, s, connection.Ref, admittedOpenAIModel, "After lock", rt); e2 == nil {
+				if _, e2 := runV2TestTurn(t, s, connection.Ref, providers.AdmittedOpenAIModel, "After lock", rt); e2 == nil {
 					t.Fatal("locked credential accepted after lock")
 				}
 			} else if err == nil {
@@ -314,7 +316,7 @@ func TestAIConnectionActiveCancellation(t *testing.T) {
 		case <-time.After(2 * time.Second):
 		}
 	})
-	th, err := s.CreateThread(t.Context(), "news-researcher", "Cancel test", connection.Ref, admittedOpenAIModel)
+	th, err := s.CreateThread(t.Context(), "news-researcher", "Cancel test", connection.Ref, providers.AdmittedOpenAIModel)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,7 +329,7 @@ func TestAIConnectionActiveCancellation(t *testing.T) {
 		_, turnErr := s.RunAgentV2Turn(ctx, th.ID, AgentV2PromptInput{
 			Content:       "Trigger slow HTTPS call",
 			ConnectionRef: connection.Ref,
-			Model:         admittedOpenAIModel,
+			Model:         providers.AdmittedOpenAIModel,
 			ToolsEnabled:  &toolsDisabled,
 		}, nil)
 		done <- turnErr

@@ -94,6 +94,9 @@ func hashOwnerProof(proof string) string {
 
 func normalizeOwnerScope(action, walletID string) (string, string) {
 	act := strings.ToLower(strings.TrimSpace(action))
+	if act == "panic-evacuate" || act == "export-raw-key" {
+		return "", ""
+	}
 	wid := strings.TrimPrefix(strings.TrimSpace(walletID), "@wallet:")
 	if wid == "" {
 		wid = "*"
@@ -803,7 +806,7 @@ func (s *Service) ConsumeBatchManifestOwnerProof(proof, actor, walletID, reviewI
 }
 
 // VerifyReusableOwnerProof validates (without consuming) an owner proof strictly for
-// short-lived (90s) multi-wallet orchestration ceremonies ("panic-evacuate",
+// short-lived (90s) multi-wallet orchestration ceremonies (
 // "unfreeze-cluster", "mining-claim-all") that must authorize multiple wallet calls within one interactive step-up.
 func (s *Service) VerifyReusableOwnerProof(action, walletID, proof string) error {
 	clean := strings.TrimSpace(proof)
@@ -812,7 +815,7 @@ func (s *Service) VerifyReusableOwnerProof(action, walletID, proof string) error
 	}
 	act, wid := normalizeOwnerScope(action, walletID)
 	switch act {
-	case "panic-evacuate", "unfreeze-cluster", "mining-claim-all":
+	case "unfreeze-cluster", "mining-claim-all":
 	default:
 		return fmt.Errorf("%w: action %q does not allow reusable owner proofs", ErrOwnerAuthRequired, act)
 	}
@@ -841,7 +844,7 @@ func (s *Service) VerifyReusableOwnerProof(action, walletID, proof string) error
 
 func isWildcardAllowedOwnerAction(act string) bool {
 	switch act {
-	case "restore", "auth-login", "passkey-register", "passkey-delete", "execute-batch", "panic-evacuate", "unfreeze-cluster", "wallet-create", "vault-unlock", "vault-policy", "default-rpc", "custody-mainnet-toggle", "system-backup", "system-restore":
+	case "restore", "auth-login", "passkey-register", "passkey-delete", "execute-batch", "unfreeze-cluster", "wallet-create", "vault-unlock", "vault-policy", "default-rpc", "custody-mainnet-toggle", "system-backup", "system-restore":
 		return true
 	default:
 		return false
@@ -850,7 +853,7 @@ func isWildcardAllowedOwnerAction(act string) bool {
 
 func isWalletScopedOwnerAction(act string) bool {
 	switch act {
-	case "execute", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "bot", "export-raw-key", "trigger-order", "mining-claim-all", "hyperliquid-key", "hyperliquid-sign", "lighter-key", "lighter-sign", "evm-send", "evm-sign", "polymarket-approve", "polymarket-redeem":
+	case "execute", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "bot", "trigger-order", "mining-claim-all", "hyperliquid-key", "hyperliquid-sign", "lighter-key", "lighter-sign", "evm-send", "evm-sign", "polymarket-approve", "polymarket-redeem":
 		return true
 	default:
 		return false

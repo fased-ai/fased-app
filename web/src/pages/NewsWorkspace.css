@@ -650,10 +650,6 @@
   background: var(--wt-range-e);
 }
 
-.nws-prob-fill.is-kalshi {
-  background: var(--wt-range-c);
-}
-
 /* Prediction Markets */
 .nws-markets {
   display: flex;
@@ -865,196 +861,12 @@
   color: var(--wt-muted);
 }
 
-.nws-pulse-view {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  flex: 1 1 auto;
-  min-height: 0;
-  min-width: 0;
-  overflow-y: auto;
-  padding-right: 2px;
-}
-
-.nws-pulse-loading {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex: 1 1 auto;
-  color: var(--wt-muted);
-}
-
-.nws-4d-strip {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 10px;
-  padding: 10px 14px;
-  flex-shrink: 0;
-}
-
-.nws-4d-cell {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-
-.nws-4d-val {
-  font-size: 15px;
-  font-weight: 700;
-  color: var(--wt-text);
-}
-
-.nws-4d-val.is-bull,
-.nws-board-chg.is-bull {
-  color: var(--wt-ok);
-}
-
-.nws-4d-val.is-bear,
-.nws-board-chg.is-bear {
-  color: var(--wt-danger);
-}
-
-.nws-4d-val.is-neutral,
-.nws-board-chg.is-neutral {
-  color: var(--wt-muted);
-}
-
-.nws-4d-split-nums {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  font-size: 11.5px;
-  color: var(--wt-text-2);
-}
-
-.nws-pulse-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  flex: 1 1 auto;
-  min-height: 0;
-}
-
-.nws-board {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 11px 14px;
-  min-height: 220px;
-  min-width: 0;
-  overflow: hidden;
-}
-
-.nws-board-wide {
-  grid-column: 1 / -1;
-}
-
-.nws-board-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.nws-board-head .nws-card-heading {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.nws-board-scroll {
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 auto;
-  min-height: 0;
-  max-height: 290px;
-  overflow-y: auto;
-  padding-right: 2px;
-}
-
-.nws-board-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 4px;
-  font-size: 12px;
-}
-
-.nws-board-price,
-.nws-board-chg {
-  font-size: 11.5px;
-}
-
-:root.wt button.nws-heat-btn {
-  width: 100%;
-  border: 0;
-  background: transparent;
-  color: var(--wt-text);
-  text-align: left;
-  cursor: pointer;
-}
-
-:root.wt button.nws-heat-btn:hover {
-  background: var(--wt-raised);
-}
-
-.nws-heat-name {
-  min-width: 96px;
-  font-weight: 600;
-  color: var(--wt-text);
-}
-
-.nws-heat-bar {
-  display: flex;
-  flex: 1 1 auto;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--wt-raised-2);
-  overflow: hidden;
-}
-
-.nws-heat-bull {
-  height: 100%;
-  background: var(--wt-ok);
-}
-
-.nws-heat-bear {
-  height: 100%;
-  background: var(--wt-danger);
-}
-
 .nws-vel-row {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 7px 4px;
   font-size: 12px;
-}
-
-:root.wt button.nws-vel-title {
-  flex: 1 1 auto;
-  min-width: 0;
-  border: 0;
-  background: transparent;
-  color: var(--wt-text);
-  font-size: 12.5px;
-  font-weight: 600;
-  text-align: left;
-  cursor: pointer;
-  white-space: normal;
-  word-break: break-word;
-}
-
-:root.wt button.nws-vel-title:hover {
-  color: var(--shell-accent-text);
-}
-
-.nws-vel-stat {
-  font-size: 11px;
-  color: var(--wt-text-2);
-  flex-shrink: 0;
 }
 
 .nws-pred-full {
@@ -1696,16 +1508,6 @@
 
 @media (max-width: 980px) {
   .nws-map-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@media (max-width: 1120px) {
-  .nws-4d-strip {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
-  .nws-pulse-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -3870,7 +3672,7 @@
   padding: 6px 0;
 }
 
-/* PR 6E.3 — Inline News Quick-Trade Drawer & Opt-In Dockview Freeform Layout */
+/* PR 6E.3 — Inline News Quick-Trade Drawer & Opt-In Freeform Layout */
 
 .nws-cmd-root.is-cockpit {
   overflow: hidden;
@@ -5547,10 +5349,6 @@
   color: var(--shell-accent-text);
 }
 
-.nws-cat-ico.is-cat-equities {
-  color: var(--wt-ok);
-}
-
 .nws-cat-ico.is-cat-energy,
 .nws-cat-ico.is-cat-exploit,
 .nws-cat-ico.is-cat-geo {
@@ -5908,12 +5706,7 @@
     overflow: visible;
   }
 
-  .nws-4d-strip {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .nws-vel-row,
-  .nws-board-row {
+  .nws-vel-row {
     flex-wrap: wrap;
   }
 }

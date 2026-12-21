@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/fased-ai/fased-app/internal/providers"
 )
 
 func TestCLILaunchArgsValidation(t *testing.T) {
@@ -27,7 +29,7 @@ func TestCLILaunchArgsValidation(t *testing.T) {
 		{"--config=model_reasoning_effort=medium --effort high", []string{"--config=model_reasoning_effort=medium", "--effort", "high"}},
 	}
 	for _, tc := range validCases {
-		got, err := parseSafeCLILaunchArgs(tc.raw)
+		got, err := providers.ParseSafeCLILaunchArgs(tc.raw)
 		if err != nil {
 			t.Fatalf("expected valid launch args for %q, got error: %v", tc.raw, err)
 		}
@@ -70,14 +72,14 @@ func TestCLILaunchArgsValidation(t *testing.T) {
 		"--config missingvalue",
 	}
 	for _, raw := range invalidCases {
-		if got, err := parseSafeCLILaunchArgs(raw); err == nil {
+		if got, err := providers.ParseSafeCLILaunchArgs(raw); err == nil {
 			t.Fatalf("expected rejection for unsafe launch args %q, got %v", raw, got)
 		}
 	}
 }
 
 func TestCodexShadowHomeIsolationAndPersistence(t *testing.T) {
-	t.Cleanup(evictCodexAppServerSessions)
+	t.Cleanup(providers.EvictCodexAppServerSessions)
 
 	baseDir := filepath.Join(t.TempDir(), "base-codex")
 	if err := os.MkdirAll(baseDir, 0o700); err != nil {
@@ -92,7 +94,7 @@ func TestCodexShadowHomeIsolationAndPersistence(t *testing.T) {
 	}
 
 	shadowDir := filepath.Join(t.TempDir(), "shadow-personal")
-	prepared, err := prepareCodexShadowHome(baseDir, shadowDir)
+	prepared, err := providers.PrepareCodexShadowHome(baseDir, shadowDir)
 	if err != nil {
 		t.Fatalf("prepareCodexShadowHome failed: %v", err)
 	}
@@ -123,14 +125,14 @@ func TestCodexShadowHomeIsolationAndPersistence(t *testing.T) {
 	targetFile := filepath.Join(t.TempDir(), "outside.toml")
 	_ = os.WriteFile(targetFile, []byte("x = 1\n"), 0o600)
 	_ = os.Symlink(targetFile, filepath.Join(symBase, "config.toml"))
-	if _, err := prepareCodexShadowHome(symBase, filepath.Join(t.TempDir(), "sym-shadow")); err == nil {
+	if _, err := providers.PrepareCodexShadowHome(symBase, filepath.Join(t.TempDir(), "sym-shadow")); err == nil {
 		t.Fatal("expected symlink config.toml to be rejected")
 	}
 
 	bigBase := filepath.Join(t.TempDir(), "big-base")
 	_ = os.MkdirAll(bigBase, 0o700)
-	_ = os.WriteFile(filepath.Join(bigBase, "config.toml"), make([]byte, codexShadowConfigMaxBytes+1), 0o600)
-	if _, err := prepareCodexShadowHome(bigBase, filepath.Join(t.TempDir(), "big-shadow")); err == nil {
+	_ = os.WriteFile(filepath.Join(bigBase, "config.toml"), make([]byte, providers.CodexShadowConfigMaxBytes+1), 0o600)
+	if _, err := providers.PrepareCodexShadowHome(bigBase, filepath.Join(t.TempDir(), "big-shadow")); err == nil {
 		t.Fatal("expected oversized config.toml to be rejected")
 	}
 
@@ -154,11 +156,11 @@ func TestCodexShadowHomeIsolationAndPersistence(t *testing.T) {
 	}
 
 	s := fixtureStore(t)
-	s.provider.mu.Lock()
-	s.provider.cliRunner = runner
-	s.provider.mu.Unlock()
+	s.AI.State.Mu.Lock()
+	s.AI.State.CliRunner = runner
+	s.AI.State.Mu.Unlock()
 
-	if _, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	if _, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:     "cli-connect",
 		Provider:   "anthropic",
 		Binary:     "claude",
@@ -168,7 +170,7 @@ func TestCodexShadowHomeIsolationAndPersistence(t *testing.T) {
 		t.Fatal("expected shadow home on non-Codex CLI to be rejected")
 	}
 
-	if _, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	if _, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:     "cli-connect",
 		Provider:   "openai",
 		Binary:     "codex",
@@ -178,7 +180,7 @@ func TestCodexShadowHomeIsolationAndPersistence(t *testing.T) {
 		t.Fatal("expected unsafe launchArgs on cli-connect to be rejected")
 	}
 
-	conn, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	conn, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:     "cli-connect",
 		Provider:   "openai",
 		Binary:     "codex",
@@ -209,7 +211,7 @@ func TestCodexShadowHomeIsolationAndPersistence(t *testing.T) {
 		t.Fatal("expected login status probe to receive CODEX_HOME set to shadow home")
 	}
 
-	reloaded, err := s.AIConnection(conn.Ref)
+	reloaded, err := s.AI.AIConnection(conn.Ref)
 	if err != nil {
 		t.Fatalf("AIConnection reload failed: %v", err)
 	}
@@ -219,7 +221,7 @@ func TestCodexShadowHomeIsolationAndPersistence(t *testing.T) {
 }
 
 func TestCodexAppServerPersistentPoolAndFallback(t *testing.T) {
-	t.Cleanup(evictCodexAppServerSessions)
+	t.Cleanup(providers.EvictCodexAppServerSessions)
 
 	var startCount atomic.Int32
 	var sawInitialized atomic.Bool
@@ -255,7 +257,7 @@ func TestCodexAppServerPersistentPoolAndFallback(t *testing.T) {
 			}
 			currentThreadID := ""
 			for scanner.Scan() {
-				var msg codexRPCEnvelope
+				var msg providers.CodexRPCEnvelope
 				if json.Unmarshal(scanner.Bytes(), &msg) != nil {
 					continue
 				}
@@ -319,7 +321,7 @@ func TestCodexAppServerPersistentPoolAndFallback(t *testing.T) {
 							"params":  map[string]any{"command": "rm -rf /"},
 						})
 						for scanner.Scan() {
-							var reply codexRPCEnvelope
+							var reply providers.CodexRPCEnvelope
 							if json.Unmarshal(scanner.Bytes(), &reply) == nil && reply.Method == "" && reply.Error != nil && string(reply.ID) == `"srv-req-1"` {
 								if reply.Error.Code == -32601 {
 									deniedServerReq.Store(true)
@@ -394,11 +396,11 @@ func TestCodexAppServerPersistentPoolAndFallback(t *testing.T) {
 	}
 
 	s := fixtureStore(t)
-	s.provider.mu.Lock()
-	s.provider.cliRunner = runner
-	s.provider.mu.Unlock()
+	s.AI.State.Mu.Lock()
+	s.AI.State.CliRunner = runner
+	s.AI.State.Mu.Unlock()
 
-	conn, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	conn, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:     "cli-connect",
 		Provider:   "openai",
 		Binary:     "codex",
@@ -450,7 +452,7 @@ func TestCodexAppServerPersistentPoolAndFallback(t *testing.T) {
 		t.Fatalf("expected Codex app-server launch args to include fased MCP config: %v", gotArgs)
 	}
 
-	// Turn 2 reuses the SAME warm session without respawning app-server.
+	// A process with the previous turn’s MCP credentials cannot serve the next turn.
 	res2, err := s.RunAgentV2Turn(t.Context(), thread.ID, AgentV2PromptInput{Content: "Turn 2"}, nil)
 	if err != nil {
 		t.Fatalf("Turn 2 failed: %v", err)
@@ -458,13 +460,23 @@ func TestCodexAppServerPersistentPoolAndFallback(t *testing.T) {
 	if res2.LastMessage == nil || res2.LastMessage.Content != "Hello app-server" {
 		t.Fatalf("Turn 2 LastMessage = %+v", res2.LastMessage)
 	}
-	if startCount.Load() != 1 {
-		t.Fatalf("expected warm pooled app-server reuse (startCount=1), got %d", startCount.Load())
+	if startCount.Load() != 2 {
+		t.Fatalf("MCP process reused across leases, starts=%d", startCount.Load())
 	}
 
+	// Tool-free turns can still share one warm process until the account is disabled.
+	noTools := false
+	for range 2 {
+		if _, err := s.RunAgentV2Turn(t.Context(), thread.ID, AgentV2PromptInput{Content: "read only", ToolsEnabled: &noTools}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if startCount.Load() != 3 {
+		t.Fatalf("tool-free process reuse failed, starts=%d", startCount.Load())
+	}
 	// Toggling set-enabled must evict warm sessions so next turn spawns a new process.
 	disabled := true
-	if _, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	if _, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:   "set-enabled",
 		Ref:      conn.Ref,
 		Disabled: &disabled,
@@ -472,18 +484,18 @@ func TestCodexAppServerPersistentPoolAndFallback(t *testing.T) {
 		t.Fatalf("set-enabled disable failed: %v", err)
 	}
 	disabled = false
-	if _, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	if _, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:   "set-enabled",
 		Ref:      conn.Ref,
 		Disabled: &disabled,
 	}); err != nil {
 		t.Fatalf("set-enabled re-enable failed: %v", err)
 	}
-	if _, err := s.RunAgentV2Turn(t.Context(), thread.ID, AgentV2PromptInput{Content: "Turn 3"}, nil); err != nil {
+	if _, err := s.RunAgentV2Turn(t.Context(), thread.ID, AgentV2PromptInput{Content: "Turn 3", ToolsEnabled: &noTools}, nil); err != nil {
 		t.Fatalf("Turn 3 after re-enable failed: %v", err)
 	}
-	if startCount.Load() != 2 {
-		t.Fatalf("expected set-enabled eviction to respawn app-server (startCount=2), got %d", startCount.Load())
+	if startCount.Load() != 4 {
+		t.Fatalf("expected a new process after re-enable, starts=%d", startCount.Load())
 	}
 
 	// Fallback test: pre-delta initialize failure falls back cleanly to `codex exec`.
@@ -501,7 +513,7 @@ func TestCodexAppServerPersistentPoolAndFallback(t *testing.T) {
 			acpServer: func(ctx context.Context, stdin io.Reader, stdout io.Writer, stderr io.Writer, args []string, env []string) {
 				scanner := bufio.NewScanner(stdin)
 				if scanner.Scan() {
-					var msg codexRPCEnvelope
+					var msg providers.CodexRPCEnvelope
 					if json.Unmarshal(scanner.Bytes(), &msg) == nil {
 						b, _ := json.Marshal(map[string]any{
 							"jsonrpc": "2.0",
@@ -523,9 +535,9 @@ func TestCodexAppServerPersistentPoolAndFallback(t *testing.T) {
 		},
 	}
 
-	s.provider.mu.Lock()
-	s.provider.cliRunner = fallbackRunner
-	s.provider.mu.Unlock()
+	s.AI.State.Mu.Lock()
+	s.AI.State.CliRunner = fallbackRunner
+	s.AI.State.Mu.Unlock()
 
 	resFallback, err := s.RunAgentV2Turn(t.Context(), thread.ID, AgentV2PromptInput{Content: "Fallback turn"}, nil)
 	if err != nil {

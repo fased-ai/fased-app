@@ -405,25 +405,8 @@ func verifyPackageInternal(pkg *Package, allowLegacyV2 bool) error {
 		}
 	}
 	if pkg.Kind == KindWENCurve {
-		var curve struct {
-			Name    string    `json:"name"`
-			Weights []float64 `json:"weights"`
-		}
-		if err := json.Unmarshal([]byte(pkg.Payload), &curve); err != nil {
-			return fmt.Errorf("wen_curve JSON verification failed: %w", err)
-		}
-		if len(curve.Weights) != 5 {
-			return errors.New("wen_curve payload requires exactly 5 bucket weights")
-		}
-		sum := 0.0
-		for _, w := range curve.Weights {
-			if w < 0 || w > 100 {
-				return errors.New("wen_curve weights must be 0..100")
-			}
-			sum += w
-		}
-		if sum < 99.5 || sum > 100.5 {
-			return errors.New("wen_curve weights must sum to 100")
+		if _, err := parseCurve([]byte(pkg.Payload)); err != nil {
+			return err
 		}
 	}
 	pkg.Verified = true

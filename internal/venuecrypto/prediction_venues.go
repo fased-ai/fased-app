@@ -2,26 +2,16 @@ package venuecrypto
 
 import (
 	"bytes"
-	"crypto"
-	"crypto/rsa"
-	"crypto/sha256"
-	"crypto/x509"
-	"encoding/base64"
 	"encoding/hex"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"math/big"
-	"strconv"
 	"strings"
 )
 
 const (
 	// PolymarketActivationEnabled remains false until explicit owner Live Mainnet authorization.
 	PolymarketActivationEnabled = false
-
-	// KalshiActivationEnabled remains false until explicit owner Live Production authorization.
-	KalshiActivationEnabled = false
 
 	// PolymarketAmoyChainID identifies Polygon Amoy Testnet for Stage 4 rehearsal.
 	PolymarketAmoyChainID uint64 = 80002
@@ -88,51 +78,6 @@ type PolymarketSignedOrder struct {
 	SignatureHex      string `json:"signatureHex"`
 	NotionalMicroUSD  uint64 `json:"notionalMicroUsd"`
 	OperationID       string `json:"operationId"`
-}
-
-// KalshiStatus reports non-secret Kalshi Demo RSA-PSS signing readiness.
-type KalshiStatus struct {
-	Enabled         bool   `json:"enabled"`
-	Environment     string `json:"environment"`
-	Configured      bool   `json:"configured"`
-	KeyID           string `json:"keyId,omitempty"`
-	PublicKeyPEM    string `json:"publicKeyPem,omitempty"`
-	PublicKeySHA256 string `json:"publicKeySha256,omitempty"`
-	MainnetLocked   bool   `json:"mainnetLocked"`
-}
-
-// KalshiKeyProvision installs an owner-supplied RSA-2048+ private key PEM sealed under custody.
-type KalshiKeyProvision struct {
-	Environment   string `json:"environment"`
-	KeyID         string `json:"keyId"`
-	PrivateKeyPEM []byte `json:"privateKeyPem"`
-}
-
-// KalshiSignIntent describes a bounded Kalshi Demo Trade API v2 request to sign via RSA-PSS SHA-256.
-type KalshiSignIntent struct {
-	Environment       string `json:"environment"`
-	Method            string `json:"method"`
-	Path              string `json:"path"`
-	TimestampMs       int64  `json:"timestampMs"`
-	Ticker            string `json:"ticker,omitempty"`
-	Asset             string `json:"asset,omitempty"`
-	OperationID       string `json:"operationId"`
-	EstimatedMicroUSD uint64 `json:"estimatedMicroUsd,omitempty"`
-	ReduceOnly        bool   `json:"reduceOnly,omitempty"`
-	ExpiresAt         int64  `json:"expiresAt"`
-}
-
-// KalshiSignedRequest returns canonical RSA-PSS signature metadata (never private key material).
-type KalshiSignedRequest struct {
-	Environment       string `json:"environment"`
-	KeyID             string `json:"keyId"`
-	TimestampMs       int64  `json:"timestampMs"`
-	Method            string `json:"method"`
-	Path              string `json:"path"`
-	SignatureBase64   string `json:"signatureBase64"`
-	PublicKeySHA256   string `json:"publicKeySha256"`
-	OperationID       string `json:"operationId"`
-	EstimatedMicroUSD uint64 `json:"estimatedMicroUsd,omitempty"`
 }
 
 func parseUint256Decimal(raw string) (*big.Int, error) {
@@ -286,27 +231,4 @@ func PolymarketOrderDigest(intent PolymarketOrderIntent) ([32]byte, [32]byte, [3
 	}
 	digest := EIP712Digest(domainSep, structHash)
 	return domainSep, structHash, digest, canonContract, nil
-}
-
-// VerifyKalshiPSSSignature verifies a Kalshi V2 RSA-PSS SHA-256 request signature against a SPKI PEM public key.
-func VerifyKalshiPSSSignature(pubKeyPEM string, timestampMs int64, method, path, sigBase64 string) error {
-	block, _ := pem.Decode([]byte(pubKeyPEM))
-	if block == nil {
-		return errors.New("invalid public key PEM")
-	}
-	pubAny, err := x509.ParsePKIXPublicKey(block.Bytes)
-	if err != nil {
-		return err
-	}
-	rsaPub, ok := pubAny.(*rsa.PublicKey)
-	if !ok {
-		return errors.New("public key is not RSA")
-	}
-	sig, err := base64.StdEncoding.DecodeString(strings.TrimSpace(sigBase64))
-	if err != nil {
-		return err
-	}
-	preSign := strconv.FormatInt(timestampMs, 10) + strings.ToUpper(strings.TrimSpace(method)) + strings.TrimSpace(path)
-	digest := sha256.Sum256([]byte(preSign))
-	return rsa.VerifyPSS(rsaPub, crypto.SHA256, digest[:], sig, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash})
 }

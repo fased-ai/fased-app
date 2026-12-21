@@ -7,17 +7,21 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/marketdata"
-	"github.com/fased-ai/fased-app/internal/quantlab"
+	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/tasks"
+	"github.com/fased-ai/fased-app/internal/trade"
 	"github.com/fased-ai/fased-app/internal/wenmining"
+	"github.com/fased-ai/fased-app/internal/workflows"
 	"github.com/fased-ai/fased-app/internal/worldintel"
 )
 
@@ -26,148 +30,65 @@ type taskBridgeHandle struct {
 	done   chan struct{}
 }
 
-var (
-	tasksEngineMu sync.RWMutex
-	tasksEngines  = map[*Store]*tasks.Engine{}
-	taskBridges   = map[*Store]*taskBridgeHandle{}
-)
-
-func init() {
-	registerStoreCloseHook(func(s *Store) {
-		tasksEngineMu.Lock()
-		eng := tasksEngines[s]
-		delete(tasksEngines, s)
-		bridge := taskBridges[s]
-		delete(taskBridges, s)
-		tasksEngineMu.Unlock()
-		if bridge != nil {
-			bridge.cancel()
-			<-bridge.done
-		}
-		if eng != nil {
-			_ = eng.Close()
-		}
-	})
-}
-
 func (s *Store) loadedTasksEngine() *tasks.Engine {
-	if s == nil {
+	if s == nil || s.closing.Load() {
 		return nil
 	}
-	tasksEngineMu.RLock()
-	eng := tasksEngines[s]
-	tasksEngineMu.RUnlock()
-	return eng
-}
-
-func (s *Store) currentTasksEngine() *tasks.Engine {
-	tasksEngineMu.Lock()
-	defer tasksEngineMu.Unlock()
-	return tasksEngines[s]
+	return s.taskSlot.current.Load()
 }
 
 func (s *Store) tasksEngine() (*tasks.Engine, error) {
 	if s == nil {
 		return nil, errors.New("workspace store unavailable")
 	}
-	if existing := s.loadedTasksEngine(); existing != nil {
-		return existing, nil
+	return s.taskSlot.load(s, s.openTasksEngine, func() {
+		s.notifyReactiveBus()
+		// Trade's constructor replays pending fills when it opens second.
+		// If Trade opened first (or is still opening), join its publication
+		// before replay. The receiver is already visible to verified fill delivery.
+		recoverTaskFills(context.Background(), s.loadedTradeService())
+	})
+}
+
+func recoverTaskFills(ctx context.Context, svc *trade.Service) {
+	if svc == nil {
+		return
 	}
-	tasksEngineMu.Lock()
-	defer tasksEngineMu.Unlock()
-	if existing := tasksEngines[s]; existing != nil {
-		return existing, nil
+	if err := svc.RecoverPendingFills(ctx); err != nil {
+		coreLogger.Warn("pending fills require reconciliation", "err", providers.SanitizeDiagValue(err.Error(), 200))
 	}
-	eng, err := tasks.NewEngine(tasks.Config{
-		DataDir:      s.dir,
-		Now:          s.now,
-		IsKillActive: s.isGlobalKillActive,
-		IsMacroBlackout: func(bCtx context.Context, windowMin int) (bool, string) {
-			md, err := s.marketDataService()
-			if err != nil || md == nil {
-				return false, ""
-			}
-			blocked, ev := md.ActiveMacroBlackout(bCtx, windowMin)
-			if !blocked {
-				return false, ""
-			}
-			return true, fmt.Sprintf("%s (%s) at %s", ev.Title, ev.ShortLabel, time.Unix(ev.Time, 0).UTC().Format("15:04 UTC"))
-		},
-		IsMacroWindow: func(bCtx context.Context, preMin, postMin int, impacts []string) (bool, string) {
-			md, err := s.marketDataService()
-			if err != nil || md == nil {
-				return false, ""
-			}
-			blocked, ev, minTo := md.ActiveMacroWindow(bCtx, preMin, postMin, impacts)
-			if !blocked {
-				return false, ""
-			}
-			timing := fmt.Sprintf("T-%dm", minTo)
-			if minTo < 0 {
-				timing = fmt.Sprintf("T+%dm", -minTo)
-			} else if minTo == 0 {
-				timing = "LIVE"
-			}
-			return true, fmt.Sprintf("%s (%s, %s) at %s", ev.Title, ev.ShortLabel, timing, time.Unix(ev.Time, 0).UTC().Format("15:04 UTC"))
-		},
-		DomainRunner: s.runTaskDomain,
-		AIGovernor:   s.runTaskAIGovernor,
-		NotifyHook:   s.dispatchTaskNotifications,
+}
+
+func (s *Store) openTasksEngine(in serviceInputs) (*tasks.Engine, error) {
+	wf := s.workflows()
+	return tasks.NewEngine(tasks.Config{
+		DataDir:       in.dir,
+		Now:           in.now,
+		IsKillActive:  s.isGlobalKillActive,
+		IsMacroWindow: wf.MacroWindow,
+		ScriptSource:  wf.ScriptSource,
+		DomainRunner:  wf.Run,
+		AIGovernor:    wf.Govern,
+		NotifyHook:    wf.Notify,
 		ReflectHook: func(rCtx context.Context, task tasks.Task, _ tasks.TaskRun) {
-			_, _ = s.EvaluateTaskReflection(rCtx, task.ID)
+			_, _ = wf.Reflect(rCtx, task.ID)
 		},
-		RiskChecker: func(rCtx context.Context, task tasks.Task) (bool, string) {
-			if task.GoalDomain != tasks.GoalTrading || (task.Constraints.DailyLossCapUSD <= 0 && task.ReflectionPolicy.MaxDrawdownPct <= 0) {
-				return false, ""
-			}
-			ts, err := s.tradeService()
-			if err != nil || ts == nil {
-				return false, ""
-			}
-			snap, err := ts.GetSnapshot(rCtx)
+		ReadPaperExposure: func(ctx context.Context, id string) (tasks.PaperExposure, error) {
+			svc, err := s.tradeService()
 			if err != nil {
-				return false, ""
+				return tasks.PaperExposure{}, err
 			}
-			var openDrawdownUSD float64
-			for _, pos := range snap.PaperPositions {
-				if pos.Status == "open" && pos.TaskID == task.ID && pos.UnrealizedPnLUSD < 0 {
-					openDrawdownUSD += -pos.UnrealizedPnLUSD
-				}
-			}
-			if task.Constraints.DailyLossCapUSD > 0 {
-				nowUTC := s.now().UTC()
-				dayStart := time.Date(nowUTC.Year(), nowUTC.Month(), nowUTC.Day(), 0, 0, 0, 0, time.UTC).Unix()
-				realizedLossUSD := float64(0)
-				if curEng := s.currentTasksEngine(); curEng != nil {
-					if m, mErr := curEng.Store().DailyLossMicroUSD(rCtx, task.ID, dayStart); mErr == nil {
-						realizedLossUSD = float64(m) / 1e6
-					}
-				}
-				if realizedLossUSD+openDrawdownUSD >= task.Constraints.DailyLossCapUSD {
-					return true, fmt.Sprintf("realized+unrealized loss $%.2f reached daily cap $%.2f", realizedLossUSD+openDrawdownUSD, task.Constraints.DailyLossCapUSD)
-				}
-			}
-			if task.ReflectionPolicy.MaxDrawdownPct > 0 && snap.PaperAccount != nil && snap.PaperAccount.InitialCapitalUSD > 0 {
-				ddUSD := math.Max(0, openDrawdownUSD)
-				ddPct := (ddUSD / snap.PaperAccount.InitialCapitalUSD) * 100
-				if ddPct >= task.ReflectionPolicy.MaxDrawdownPct {
-					return true, fmt.Sprintf("open drawdown %.2f%% reached limit %.2f%%", ddPct, task.ReflectionPolicy.MaxDrawdownPct)
-				}
-			}
-			return false, ""
+			loss, capital, err := svc.TaskExposure(ctx, id)
+			return tasks.PaperExposure{TaskID: id, AsOf: s.now(), OpenLossUSD: loss, InitialCapitalUSD: capital}, err
 		},
 	})
-	if err != nil {
-		return nil, err
-	}
-	tasksEngines[s] = eng
-	return eng, nil
 }
 
 func (s *Store) startTasksEngine(ctx context.Context) {
 	if s == nil || s.dir == "" {
 		return
 	}
+	prepared := s.loadedTasksEngine() != nil
 	eng, err := s.tasksEngine()
 	if err != nil {
 		reason := "Task database unavailable or incompatible. Check the installed version before resuming automation."
@@ -176,8 +97,32 @@ func (s *Store) startTasksEngine(ctx context.Context) {
 	}
 	if eng != nil {
 		s.recoverMiningGroups(ctx, eng.Store())
+		// Either constructor recovers cold starts. A prepared or stopped
+		// receiver could have declined a fill since then. Revisit only
+		// undelivered evidence once the engine can accept it again.
+		svc := s.loadedOrExistingTradeService()
 		eng.Start(ctx)
+		if prepared {
+			recoverTaskFills(ctx, svc)
+		}
 		s.startTaskEventBridge(ctx, eng)
+	}
+}
+
+func validTaskOpening(ev wenmining.MiningEvent, r wenmining.RoundTelemetry, fixture bool) bool {
+	return ev.Event == "round.opened" && !ev.Gap && ev.RoundSlot > 0 && ev.RoundSlot == r.RoundSlot &&
+		ev.Cluster == "devnet" && r.Cluster == ev.Cluster && r.ProgramID != "" && r.LedgerID != "" &&
+		r.Phase == "commit" && r.RemainingSec > 60 && (r.Source == "devnet-rpc" || fixture && r.Source == "simulation")
+}
+
+// Stop the reader before any subscribed service is torn down.
+func (s *Store) stopTaskEventBridge() {
+	s.busNotifyMu.Lock()
+	bridge := s.taskBridge
+	s.busNotifyMu.Unlock()
+	if bridge != nil {
+		bridge.cancel()
+		<-bridge.done
 	}
 }
 
@@ -190,22 +135,22 @@ func (s *Store) startTaskEventBridge(ctx context.Context, eng *tasks.Engine) {
 		cancel: bridgeCancel,
 		done:   make(chan struct{}),
 	}
-	tasksEngineMu.Lock()
-	if _, exists := taskBridges[s]; exists {
-		tasksEngineMu.Unlock()
+	s.busNotifyMu.Lock()
+	if s.taskBridge != nil || s.closing.Load() || ctx.Err() != nil {
+		s.busNotifyMu.Unlock()
 		bridgeCancel()
 		return
 	}
-	taskBridges[s] = handle
-	tasksEngineMu.Unlock()
+	s.taskBridge = handle
+	s.busNotifyMu.Unlock()
 	go func() {
 		defer close(handle.done)
 		defer func() {
-			tasksEngineMu.Lock()
-			if taskBridges[s] == handle {
-				delete(taskBridges, s)
+			s.busNotifyMu.Lock()
+			if s.taskBridge == handle {
+				s.taskBridge = nil
 			}
-			tasksEngineMu.Unlock()
+			s.busNotifyMu.Unlock()
 		}()
 
 		var mdCh <-chan marketdata.Event
@@ -227,9 +172,18 @@ func (s *Store) startTaskEventBridge(ctx context.Context, eng *tasks.Engine) {
 			}
 		}()
 
+		var md *marketdata.Service
+		var wi *worldintel.Service
+		var mine *wenmining.Engine
+		var mdFeed, wiFeed workflows.Feed
 		attach := func() {
-			if mdCh == nil {
-				if md := s.loadedMarketDataService(); md != nil {
+			if next := s.loadedMarketDataService(); next != md {
+				if mdUnsub != nil {
+					mdUnsub()
+				}
+				md, mdCh, mdUnsub = next, nil, nil
+				mdFeed = workflows.NewFeed(s.now().Unix())
+				if md != nil {
 					mdCh, mdUnsub = md.SubscribeMulti([]marketdata.Filter{
 						{Type: "candle"},
 						{Type: "trade"},
@@ -240,14 +194,26 @@ func (s *Store) startTaskEventBridge(ctx context.Context, eng *tasks.Engine) {
 					})
 				}
 			}
-			if wiCh == nil {
-				if wi := s.loadedWorldIntelService(); wi != nil {
+			if next := s.loadedWorldIntelService(); next != wi {
+				if wiUnsub != nil {
+					wiUnsub()
+				}
+				wi, wiCh, wiUnsub = next, nil, nil
+				wiFeed = workflows.NewFeed(s.now().Unix())
+				if wi != nil {
 					wiCh, wiUnsub = wi.Subscribe(worldintel.StreamFilter{})
 				}
 			}
-			if miningCh == nil {
-				if lv := s.loadedWENMiningEngine(); lv != nil {
-					miningCh, miningUnsub = lv.Subscribe()
+			if next := s.loadedWENMiningEngine(); next != mine {
+				if miningUnsub != nil {
+					miningUnsub()
+				}
+				mine, miningCh, miningUnsub = next, nil, nil
+				if mine != nil {
+					// Subscribe first. A concurrent confirmation will be re-read, never
+					// counted by incrementing a counter from an unreliable event.
+					miningCh, miningUnsub = mine.Subscribe()
+					s.recoverMiningGroups(bridgeCtx, eng.Store())
 				}
 			}
 		}
@@ -265,106 +231,69 @@ func (s *Store) startTaskEventBridge(ctx context.Context, eng *tasks.Engine) {
 			case ev, ok := <-mdCh:
 				if !ok {
 					mdCh = nil
+					attach()
 					continue
 				}
-				if !eng.HasActiveEventTasks(bridgeCtx) {
+				if md != s.loadedMarketDataService() {
+					attach()
 					continue
 				}
-				rawType := strings.ToLower(strings.TrimSpace(ev.Type))
-				if rawType == "" {
-					rawType = "tick"
-				}
-				topic := "market." + rawType
-				evMap := map[string]any{
-					"type":      ev.Type,
-					"venue":     ev.Venue,
-					"symbol":    ev.Symbol,
-					"interval":  ev.Interval,
-					"timestamp": ev.Timestamp,
-				}
-				if ev.Payload != nil && (rawType == "liquidation" || rawType == "funding_spike" || rawType == "composite") {
-					if pb, pErr := json.Marshal(ev.Payload); pErr == nil && len(pb) <= 2048 {
-						evMap["payload"] = json.RawMessage(pb)
-					}
-				}
-				if b, err := json.Marshal(evMap); err == nil {
-					eng.EmitEvent(bridgeCtx, topic, string(b))
-					if rawType != "tick" {
-						eng.EmitEvent(bridgeCtx, "market.tick", string(b))
-					}
-				}
+				mdFeed.Market(bridgeCtx, eng, ev, s.now().Unix())
 			case ev, ok := <-wiCh:
 				if !ok {
 					wiCh = nil
+					attach()
 					continue
 				}
-				if !eng.HasActiveEventTasks(bridgeCtx) {
+				if wi != s.loadedWorldIntelService() {
+					attach()
 					continue
 				}
-				if ev.Type == "odds_shift" && ev.Prediction != nil {
-					if b, err := json.Marshal(map[string]any{
-						"id":       ev.Prediction.ID,
-						"marketId": ev.Prediction.ID,
-						"venue":    ev.Prediction.Venue,
-						"slug":     ev.Prediction.Slug,
-						"title":    ev.Prediction.Question,
-						"yesProb":  ev.Prediction.YesProb,
-						"noProb":   ev.Prediction.NoProb,
-						"deltaPct": ev.Prediction.Change24h,
-					}); err == nil {
-						eng.EmitEvent(bridgeCtx, "prediction.odds_shift", string(b))
-						eng.EmitEvent(bridgeCtx, "world.prediction", string(b))
-					}
-				} else if ev.Story != nil && (ev.Lane == worldintel.LaneFast || ev.Story.Importance >= 65) {
-					if b, err := json.Marshal(map[string]any{
-						"storyId":      ev.Story.StoryID,
-						"title":        ev.Story.Title,
-						"category":     ev.Story.Category,
-						"catalyst":     ev.Story.Catalyst,
-						"importance":   ev.Story.Importance,
-						"credibility":  ev.Story.Credibility,
-						"sentiment":    ev.Story.Sentiment,
-						"tickers":      ev.Story.Tickers,
-						"lane":         ev.Story.Lane,
-						"receivedAtMs": ev.Story.ReceivedAtMs,
-					}); err == nil {
-						eng.EmitEvent(bridgeCtx, "news.fast", string(b))
-					}
-				}
-				if ev.Event != nil && ev.Event.Urgency >= 0.7 {
-					if b, err := json.Marshal(map[string]any{
-						"id":        ev.Event.ID,
-						"sourceId":  ev.Event.SourceID,
-						"category":  ev.Event.Category,
-						"urgency":   ev.Event.Urgency,
-						"sentiment": ev.Event.Sentiment,
-						"tickers":   ev.Event.Tickers,
-					}); err == nil {
-						eng.EmitEvent(bridgeCtx, "world.urgent", string(b))
-					}
-				} else if ev.Prediction != nil && ev.Type != "odds_shift" {
-					if b, err := json.Marshal(map[string]any{
-						"id":    ev.Prediction.ID,
-						"venue": ev.Prediction.Venue,
-						"slug":  ev.Prediction.Slug,
-					}); err == nil {
-						eng.EmitEvent(bridgeCtx, "world.prediction", string(b))
-					}
-				}
+				wiFeed.Intel(bridgeCtx, eng, ev, s.now().Unix())
 			case ev, ok := <-miningCh:
 				if !ok {
 					miningCh = nil
+					attach()
+					continue
+				}
+				if mine != s.loadedWENMiningEngine() {
+					attach()
+					continue
+				}
+				if ev.Gap {
+					s.recoverMiningGroups(bridgeCtx, eng.Store())
+					continue
+				}
+				if ev.Event == "receipt.updated" {
+					s.syncMiningGroups(bridgeCtx, eng.Store(), true)
+					continue
+				}
+				if ev.Event == "round.updated" || ev.Event == "" {
 					continue
 				}
 				if !eng.HasActiveEventTasks(bridgeCtx) {
 					continue
 				}
-				if b, err := json.Marshal(ev); err == nil {
-					rawEvent := strings.ToLower(strings.TrimSpace(ev.Event))
-					if rawEvent == "round.updated" {
-						eng.EmitEvent(bridgeCtx, "mining.round.opened", string(b))
-					} else if rawEvent != "" {
-						eng.EmitEvent(bridgeCtx, "mining."+rawEvent, string(b))
+				raw := strings.ToLower(strings.TrimSpace(ev.Event))
+				if raw == "round.opened" {
+					if ev.RoundSlot == 0 || ev.Cluster != "devnet" {
+						continue
+					}
+					current := mine.CurrentRound(bridgeCtx, ev.Cluster)
+					if !validTaskOpening(ev, current, s.providerFixture) {
+						continue
+					}
+					payload, err := json.Marshal(struct {
+						wenmining.MiningEvent
+						ProgramID string `json:"programId"`
+						LedgerID  string `json:"ledgerId"`
+					}{ev, current.ProgramID, current.LedgerID})
+					if err == nil {
+						eng.EmitEvent(bridgeCtx, "mining.round.opened", string(payload))
+					}
+				} else if raw != "" && raw != "round.updated" {
+					if b, err := json.Marshal(ev); err == nil {
+						eng.EmitEvent(bridgeCtx, "mining."+raw, string(b))
 					}
 				}
 			}
@@ -372,90 +301,33 @@ func (s *Store) startTaskEventBridge(ctx context.Context, eng *tasks.Engine) {
 	}()
 }
 
-func (s *Store) syncTasksKill(ctx context.Context, active bool, reason, actor string) {
+func (s *Store) syncTasksKill(ctx context.Context, active bool, reason, actor string) ([]string, error) {
 	eng := s.loadedTasksEngine()
 	if eng == nil {
-		return
+		if _, err := os.Stat(filepath.Join(s.dir, "tasks", "tasks.sqlite")); errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		} else if err != nil {
+			return nil, err
+		}
+		// Open durable state without starting a scheduler or creating a fresh workspace.
+		var err error
+		eng, err = s.tasksEngine()
+		if err != nil {
+			return nil, err
+		}
 	}
 	if active {
-		_, _ = eng.KillAll(ctx, reason, actor)
-		return
+		return eng.KillAll(ctx, reason, actor)
+	}
+	count, _, err := eng.Store().CountActiveTasks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if count > 0 {
+		return nil, errors.New("active tasks remain after stop")
 	}
 	eng.ClearKill()
-}
-
-func (s *Store) runTaskDomain(ctx context.Context, task tasks.Task, input tasks.RunInput) (tasks.RunOutput, error) {
-	if task.WorkflowGraph != nil && len(task.WorkflowGraph.Nodes) > 0 {
-		return s.executeTaskWorkflowGraph(ctx, task, input)
-	}
-	return s.runTaskDomainCore(ctx, task, input)
-}
-
-func (s *Store) runTaskTradingCore(ctx context.Context, task tasks.Task) (tasks.RunOutput, error) {
-	walletID := strings.TrimPrefix(strings.TrimSpace(task.ExecutionBinding.WalletHandle), "@wallet:")
-	strategyID := strings.ToLower(strings.TrimSpace(task.Attachments.StrategyID))
-	if walletID != "" && strategyID == "auto-sweep" {
-		return s.runWalletAutoSweepTask(ctx, walletID, task)
-	}
-	if task.Attachments.ScriptID != "" {
-		ql, err := s.quantLabService()
-		if err == nil {
-			if rec, ok, gErr := ql.GetScript(ctx, task.Attachments.ScriptID); gErr == nil && ok {
-				bt, bErr := ql.RunBacktest(ctx, quantlab.BacktestRequest{
-					ScriptID: rec.ID,
-					Source:   rec.Source,
-					Config: quantlab.BacktestConfig{
-						Venue:    nonEmpty(task.ExecutionBinding.Venue, "hyperliquid"),
-						Symbol:   nonEmpty(task.ExecutionBinding.Symbol, "BTC"),
-						Interval: "15m",
-					},
-				})
-				if bErr == nil {
-					// Historical QuantLab backtests are strictly analytical simulations;
-					// never report simulated backtest returns as realized PnLMicroUSD
-					// (which governs real DailyLossCapUSD risk breakers).
-					b, _ := json.Marshal(map[string]any{
-						"simulated":          true,
-						"scriptId":           rec.ID,
-						"walletId":           walletID,
-						"trades":             bt.Metrics.TradeCount,
-						"winRate":            bt.Metrics.WinRatePct,
-						"totalReturnPct":     bt.Metrics.TotalReturnPct,
-						"simulatedReturnPct": bt.Metrics.TotalReturnPct,
-						"sharpe":             bt.Metrics.AnnualizedSharpe,
-					})
-					return tasks.RunOutput{
-						Status:          "completed",
-						ActionTaken:     "fasedscript_eval",
-						DecisionSummary: fmt.Sprintf("Simulated backtest %s (%d trades, %.1f%% win, %.2f%% ret)", rec.Name, bt.Metrics.TradeCount, bt.Metrics.WinRatePct, bt.Metrics.TotalReturnPct),
-						PnLMicroUSD:     0,
-						OutcomeKind:     "neutral",
-						SignalEmitted:   bt.Metrics.TradeCount > 0,
-						ResultJSON:      string(b),
-					}, nil
-				}
-			}
-		}
-	}
-	if walletID != "" {
-		if ts, tErr := s.tradeService(); tErr == nil && ts != nil {
-			if sum, eErr := s.evaluateSolanaTriggers(ctx, ts); eErr == nil {
-				b, _ := json.Marshal(map[string]any{"walletId": walletID, "triggersEvaluated": sum.Evaluated, "triggered": sum.Triggered, "halted": sum.Halted})
-				return tasks.RunOutput{
-					Status:          "completed",
-					ActionTaken:     "solana_triggers_check",
-					DecisionSummary: fmt.Sprintf("Checked wallet %s (%d triggers evaluated, %d executed)", task.ExecutionBinding.WalletHandle, sum.Evaluated, sum.Triggered),
-					SignalEmitted:   sum.Triggered > 0,
-					ResultJSON:      string(b),
-				}, nil
-			}
-		}
-	}
-	return tasks.RunOutput{
-		Status:          "completed",
-		ActionTaken:     "trading_monitor",
-		DecisionSummary: fmt.Sprintf("Checked %s %s strategy rules", nonEmpty(task.ExecutionBinding.Venue, "paper"), nonEmpty(task.ExecutionBinding.Symbol, "SOL/USDC")),
-	}, nil
+	return nil, nil
 }
 
 func miningTaskPlan(a tasks.TaskAttachments, id string, saved wenmining.SavedStrategy, found bool) (*[5]uint16, error) {
@@ -501,9 +373,22 @@ func miningTaskCommitFailure(ctx context.Context, store *tasks.Store, taskID, cl
 	// SubmitCommit returns a receipt on broadcast or uncertainty, even for a
 	// failed ledger state. Only a known unsent attempt may release its round.
 	if led == nil {
-		if releaseErr := store.ReleaseMiningTaskSlot(ctx, taskID, cluster, slot); releaseErr != nil {
+		reason := ""
+		var short *wenmining.FundingShortfall
+		switch {
+		case errors.As(err, &short):
+			reason = "Low SOL"
+		case errors.Is(err, wenmining.ErrTaskWindowClosed):
+			reason = "Entry window closed"
+		case errors.Is(err, wenmining.ErrTaskCostLimit):
+			reason = "Fee or rent allowance exceeded"
+		}
+		if releaseErr := store.FinishUnsentMining(ctx, taskID, cluster, slot, reason); releaseErr != nil {
 			err = errors.Join(err, releaseErr)
 		} else {
+			if errors.Is(err, wenmining.ErrTaskCostLimit) {
+				return tasks.RunOutput{Status: "skipped", ActionTaken: "mining_cost_limit", DecisionSummary: reason}, nil
+			}
 			if errors.Is(err, wenmining.ErrTaskShardBusy) {
 				return tasks.RunOutput{Status: "skipped", ActionTaken: "mining_shard_busy", DecisionSummary: "Waiting for earlier mining entries to confirm"}, nil
 			}
@@ -522,661 +407,454 @@ func miningTaskCommitFailure(ctx context.Context, store *tasks.Store, taskID, cl
 	return tasks.RunOutput{Status: "failed", DecisionSummary: err.Error()}, err
 }
 
-func (s *Store) runTaskDomainCore(ctx context.Context, task tasks.Task, input tasks.RunInput) (tasks.RunOutput, error) {
-	switch task.GoalDomain {
-	case tasks.GoalNews:
-		wi, err := s.worldIntelService()
+func (s *Store) runMiningTask(ctx context.Context, task tasks.Task, input tasks.RunInput) (tasks.RunOutput, error) {
+	mEng, err := s.wenMiningEngine()
+	if err != nil {
+		return tasks.RunOutput{Status: "failed", DecisionSummary: err.Error()}, err
+	}
+	cluster := nonEmpty(task.ExecutionBinding.Cluster, "devnet")
+	walletID := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(task.ExecutionBinding.WalletHandle), "@wallet:"))
+	strategyID := strings.TrimSpace(task.Attachments.StrategyID)
+	fail := func(err error) (tasks.RunOutput, error) {
+		return tasks.RunOutput{Status: "failed", DecisionSummary: err.Error()}, err
+	}
+	var limit *wenmining.TaskLimit
+	if task.Constraints.HasMiningLimits() {
+		engine, err := s.tasksEngine()
 		if err != nil {
-			return tasks.RunOutput{Status: "completed", ActionTaken: "news_skip", DecisionSummary: "News feed engine uninitialized"}, nil
+			return fail(err)
 		}
-		events, err := wi.ListEvents(ctx, worldintel.EventFilter{Limit: 25})
+		var done, pending bool
+		limit, done, pending, err = syncMiningUsage(ctx, engine.Store(), mEng, task)
 		if err != nil {
-			return tasks.RunOutput{}, err
+			return fail(err)
 		}
-		highCount := 0
-		for _, ev := range events {
-			if ev.Urgency >= 0.7 {
-				highCount++
-			}
+		if done {
+			return tasks.RunOutput{Status: "completed", ActionTaken: "mining_limit_reached", DecisionSummary: "Approved mining allocation completed"}, nil
 		}
-		b, _ := json.Marshal(map[string]any{"events": len(events), "highUrgency": highCount})
-		return tasks.RunOutput{
-			Status:          "completed",
-			ActionTaken:     "news_scan",
-			DecisionSummary: fmt.Sprintf("Scanned %d news events (%d high urgency)", len(events), highCount),
-			SignalEmitted:   highCount > 0,
-			ThresholdHit:    highCount > 0,
-			ResultJSON:      string(b),
-		}, nil
+		if pending {
+			return tasks.RunOutput{Status: "skipped", ActionTaken: "mining_awaiting_confirmation", DecisionSummary: "Waiting for the previous allocation to reconcile"}, nil
+		}
+	}
+	if cluster != "devnet" && cluster != "mainnet-beta" {
+		return fail(errors.New("invalid mining network"))
+	}
+	if task.ApprovalPolicy == tasks.ApprovalAuto || strategyID == "auto-claim" || strategyID == "yield-sweep" || strategyID == "auto-sweep" {
+		if walletID == "" || task.ExecutionBinding.Cluster == "" {
+			return fail(errors.New("explicit mining wallet and network required"))
+		}
+		if err := mEng.CheckTaskWallet(ctx, cluster, walletID); err != nil {
+			return fail(err)
+		}
+	}
+	round := mEng.CurrentRound(ctx, cluster)
+	if task.Attachments.MiningMode != "" && (strategyID == "yield-sweep" || strategyID == "auto-sweep" || strategyID == "auto-claim") {
+		return fail(errors.New("invalid mining strategy binding"))
+	}
+	if strategyID == "yield-sweep" || strategyID == "auto-sweep" {
+		if task.ApprovalPolicy != tasks.ApprovalAuto {
+			task.ApprovalPolicy = tasks.ApprovalManual
+		}
+		out, err := s.workflows().Sweep(ctx, walletID, task)
+		if err != nil {
+			return fail(err)
+		}
+		payload, _ := json.Marshal(map[string]any{"vaultSweep": out})
+		out.ActionTaken = "mining_yield_sweep"
+		out.ResultJSON = string(payload)
+		return out, nil
+	}
+	if strategyID == "auto-claim" {
+		if task.ApprovalPolicy != tasks.ApprovalAuto {
+			return tasks.RunOutput{Status: "completed", ActionTaken: "mining_auto_claim_check", DecisionSummary: "Claim requires automatic approval"}, nil
+		}
+		claimed, err := mEng.SubmitClaimAll(ctx, wenmining.ClaimAllRequest{WalletID: walletID, Cluster: cluster, Assets: []string{"sol", "sat", "btc"}, Autonomous: true, TaskID: task.ID})
+		if err != nil {
+			return fail(err)
+		}
+		if len(claimed) == 0 {
+			return tasks.RunOutput{Status: "completed", ActionTaken: "mining_auto_claim_check", DecisionSummary: "No claims submitted"}, nil
+		}
+		return tasks.RunOutput{Status: "completed", ActionTaken: "mining_auto_claim", DecisionSummary: fmt.Sprintf("Submitted %d claim transactions", len(claimed)), SignalEmitted: true}, nil
+	}
 
-	case tasks.GoalTrading:
-		return s.runTaskTradingCore(ctx, task)
-
-	case tasks.GoalMining:
-		mEng, err := s.wenMiningEngine()
-		if err != nil {
-			return tasks.RunOutput{Status: "failed", DecisionSummary: err.Error()}, err
-		}
-		cluster := nonEmpty(task.ExecutionBinding.Cluster, "devnet")
-		walletID := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(task.ExecutionBinding.WalletHandle), "@wallet:"))
-		strategyID := strings.TrimSpace(task.Attachments.StrategyID)
-		fail := func(err error) (tasks.RunOutput, error) {
-			return tasks.RunOutput{Status: "failed", DecisionSummary: err.Error()}, err
-		}
-		var limit *wenmining.TaskLimit
-		if task.Constraints.HasMiningLimits() {
+	if limit != nil && limit.First != 0 && round.RoundSlot != 0 {
+		last := limit.First + (limit.Rounds-1)*limit.Step
+		if round.RoundSlot > last {
 			engine, err := s.tasksEngine()
 			if err != nil {
 				return fail(err)
 			}
-			var done, pending bool
-			limit, done, pending, err = syncMiningUsage(ctx, engine.Store(), mEng, task)
-			if err != nil {
+			if err = engine.Store().ExpireMiningWindow(ctx, task, round.RoundSlot); err != nil {
 				return fail(err)
 			}
-			if done {
-				return tasks.RunOutput{Status: "completed", ActionTaken: "mining_limit_reached", DecisionSummary: "Approved mining allocation completed"}, nil
-			}
-			if pending {
-				return tasks.RunOutput{Status: "skipped", ActionTaken: "mining_awaiting_confirmation", DecisionSummary: "Waiting for the previous allocation to reconcile"}, nil
-			}
+			return tasks.RunOutput{Status: "completed", ActionTaken: "mining_limit_reached", DecisionSummary: "Scheduled mining rounds ended"}, nil
 		}
-		if cluster != "devnet" && cluster != "mainnet-beta" {
-			return fail(errors.New("invalid mining network"))
+		if round.RoundSlot < limit.First || (round.RoundSlot-limit.First)%limit.Step != 0 {
+			return tasks.RunOutput{Status: "skipped", ActionTaken: "mining_off_schedule", DecisionSummary: "Waiting for the next scheduled round"}, nil
 		}
-		if task.ApprovalPolicy == tasks.ApprovalAuto || strategyID == "auto-claim" || strategyID == "yield-sweep" || strategyID == "auto-sweep" {
-			if walletID == "" || task.ExecutionBinding.Cluster == "" {
-				return fail(errors.New("explicit mining wallet and network required"))
-			}
-			if err := mEng.CheckTaskWallet(ctx, cluster, walletID); err != nil {
-				return fail(err)
-			}
-		}
-		round := mEng.CurrentRound(ctx, cluster)
-		if task.Attachments.MiningMode != "" && (strategyID == "yield-sweep" || strategyID == "auto-sweep" || strategyID == "auto-claim") {
-			return fail(errors.New("invalid mining strategy binding"))
-		}
-		if strategyID == "yield-sweep" || strategyID == "auto-sweep" {
-			if task.ApprovalPolicy != tasks.ApprovalAuto {
-				task.ApprovalPolicy = tasks.ApprovalManual
-			}
-			out, err := s.runWalletAutoSweepTask(ctx, walletID, task)
-			if err != nil {
-				return fail(err)
-			}
-			payload, _ := json.Marshal(map[string]any{"vaultSweep": out})
-			out.ActionTaken = "mining_yield_sweep"
-			out.ResultJSON = string(payload)
-			return out, nil
-		}
-		if strategyID == "auto-claim" {
-			if task.ApprovalPolicy != tasks.ApprovalAuto {
-				return tasks.RunOutput{Status: "completed", ActionTaken: "mining_auto_claim_check", DecisionSummary: "Claim requires automatic approval"}, nil
-			}
-			claimed, err := mEng.SubmitClaimAll(ctx, wenmining.ClaimAllRequest{WalletID: walletID, Cluster: cluster, Assets: []string{"sol", "sat", "btc"}, Autonomous: true, TaskID: task.ID})
-			if err != nil {
-				return fail(err)
-			}
-			if len(claimed) == 0 {
-				return tasks.RunOutput{Status: "completed", ActionTaken: "mining_auto_claim_check", DecisionSummary: "No claims submitted"}, nil
-			}
-			return tasks.RunOutput{Status: "completed", ActionTaken: "mining_auto_claim", DecisionSummary: fmt.Sprintf("Submitted %d claim transactions", len(claimed)), SignalEmitted: true}, nil
-		}
+	}
+	if limit != nil && round.TaskWindowClosed() {
+		return skippedMiningWindow(round.RoundSlot), nil
+	}
+	if wantedPhase := strings.TrimSpace(task.ScheduleSpec.RoundPhase); wantedPhase != "" && input.TriggerSource != "manual" && !matchesMiningRoundPhase(wantedPhase, round.Phase) {
+		return tasks.RunOutput{
+			Status:          "completed",
+			ActionTaken:     "mining_phase_skip",
+			DecisionSummary: fmt.Sprintf("Skipped slot %d (%s): round phase %q != required %q", round.RoundSlot, cluster, round.Phase, wantedPhase),
+		}, nil
+	}
 
-		if limit != nil && round.TaskWindowClosed() {
-			return skippedMiningWindow(round.RoundSlot), nil
-		}
-		if wantedPhase := strings.TrimSpace(task.ScheduleSpec.RoundPhase); wantedPhase != "" && input.TriggerSource != "manual" && !matchesMiningRoundPhase(wantedPhase, round.Phase) {
-			return tasks.RunOutput{
-				Status:          "completed",
-				ActionTaken:     "mining_phase_skip",
-				DecisionSummary: fmt.Sprintf("Skipped slot %d (%s): round phase %q != required %q", round.RoundSlot, cluster, round.Phase, wantedPhase),
-			}, nil
-		}
-
-		// Estimate realized 10m BTC volatility in bps from recent candles, and
-		// fail closed on live nodes if the BTC/USD feed is stale or unavailable.
-		volBps := 10
-		cResp, cErr := mEng.GetCandles(ctx, "10m", 12)
-		isFixture := !s.rpcAdmission
-		if !isFixture && (cErr != nil || cResp.Stale || len(cResp.Candles) == 0 || round.OpenPriceUSD <= 0 || round.MarkPriceUSD <= 0) {
-			return tasks.RunOutput{
-				Status:          "completed",
-				ActionTaken:     "mining_stale_feed_skip",
-				DecisionSummary: fmt.Sprintf("Skipped round #%d (%s): BTC/USD price feed is stale or unavailable (%s)", round.RoundSlot, cluster, nonEmpty(cResp.ActiveFeed, "unavailable")),
-			}, nil
-		}
-		if cErr == nil && len(cResp.Candles) >= 3 {
-			var sumAbs float64
-			for _, bar := range cResp.Candles {
-				if bar.Open > 0 {
-					sumAbs += math.Abs((bar.Close - bar.Open) / bar.Open * 10000.0)
-				}
-			}
-			if avg := int(math.Round(sumAbs / float64(len(cResp.Candles)))); avg > 0 {
-				volBps = avg
+	// Estimate realized 10m BTC volatility in bps from recent candles, and
+	// fail closed on live nodes if the BTC/USD feed is stale or unavailable.
+	volBps := 10
+	cResp, cErr := mEng.GetCandles(ctx, "10m", 12)
+	isFixture := !s.rpcAdmission
+	if !isFixture && (cErr != nil || cResp.Stale || len(cResp.Candles) == 0 || round.OpenPriceUSD <= 0 || round.MarkPriceUSD <= 0) {
+		return tasks.RunOutput{
+			Status:          "completed",
+			ActionTaken:     "mining_stale_feed_skip",
+			DecisionSummary: fmt.Sprintf("Skipped round #%d (%s): BTC/USD price feed is stale or unavailable (%s)", round.RoundSlot, cluster, nonEmpty(cResp.ActiveFeed, "unavailable")),
+		}, nil
+	}
+	if cErr == nil && len(cResp.Candles) >= 3 {
+		var sumAbs float64
+		for _, bar := range cResp.Candles {
+			if bar.Open > 0 {
+				sumAbs += math.Abs((bar.Close - bar.Open) / bar.Open * 10000.0)
 			}
 		}
+		if avg := int(math.Round(sumAbs / float64(len(cResp.Candles)))); avg > 0 {
+			volBps = avg
+		}
+	}
 
-		// Macro/News risk veto via WorldIntel when running adaptive strategies.
-		if strategyID == "adaptive-trend" || strategyID == "fasedscript-miner" {
-			if wi, wErr := s.worldIntelService(); wErr == nil && wi != nil {
-				if evs, lErr := wi.ListEvents(ctx, worldintel.EventFilter{MinUrgency: 0.85, Limit: 6}); lErr == nil {
-					for _, ev := range evs {
-						sent := strings.ToLower(strings.TrimSpace(ev.Sentiment))
-						if (sent == "bearish" || sent == "negative" || sent == "risk_off") && task.Constraints.StopOnReversal {
-							return tasks.RunOutput{
-								Status:          "completed",
-								ActionTaken:     "mining_risk_veto",
-								DecisionSummary: fmt.Sprintf("WorldIntel risk veto active (%s, urgency=%.2f, sentiment=%s)", ev.Title, ev.Urgency, ev.Sentiment),
-								SignalEmitted:   true,
-								ThresholdHit:    true,
-							}, nil
-						}
+	// Macro/News risk veto via WorldIntel when running adaptive strategies.
+	if strategyID == "adaptive-trend" || strategyID == "fasedscript-miner" {
+		if wi, wErr := s.worldIntelService(); wErr == nil && wi != nil {
+			if evs, lErr := wi.ListEvents(ctx, worldintel.EventFilter{MinUrgency: 0.85, Limit: 6}); lErr == nil {
+				for _, ev := range evs {
+					sent := strings.ToLower(strings.TrimSpace(ev.Sentiment))
+					if (sent == "bearish" || sent == "negative" || sent == "risk_off") && task.Constraints.StopOnReversal {
+						return tasks.RunOutput{
+							Status:          "completed",
+							ActionTaken:     "mining_risk_veto",
+							DecisionSummary: fmt.Sprintf("WorldIntel risk veto active (%s, urgency=%.2f, sentiment=%s)", ev.Title, ev.Urgency, ev.Sentiment),
+							SignalEmitted:   true,
+							ThresholdHit:    true,
+						}, nil
 					}
 				}
 			}
 		}
+	}
 
-		baseSOL := 0.02
-		if task.Constraints.MaxSpendLamports > 0 {
-			baseSOL = float64(task.Constraints.MaxSpendLamports) / 1e9
-			if baseSOL < 0.01 || task.Constraints.MaxSpendLamports > 1<<53 || uint64(math.Round(baseSOL*1e9)) != task.Constraints.MaxSpendLamports {
-				return fail(errors.New("invalid mining amount in lamports"))
-			}
-		} else if task.ApprovalPolicy == tasks.ApprovalAuto {
-			return fail(errors.New("autonomous mining needs an explicit SOL amount"))
-		} else if task.Constraints.MaxSpendUSD > 0 {
-			baseSOL = math.Max(0.01, task.Constraints.MaxSpendUSD/250.0)
+	baseSOL := 0.02
+	if task.Constraints.MaxSpendLamports > 0 {
+		baseSOL = float64(task.Constraints.MaxSpendLamports) / 1e9
+		if baseSOL < 0.01 || task.Constraints.MaxSpendLamports > 1<<53 || uint64(math.Round(baseSOL*1e9)) != task.Constraints.MaxSpendLamports {
+			return fail(errors.New("invalid mining amount in lamports"))
 		}
+	} else if task.ApprovalPolicy == tasks.ApprovalAuto {
+		return fail(errors.New("autonomous mining needs an explicit SOL amount"))
+	} else if task.Constraints.MaxSpendUSD > 0 {
+		baseSOL = math.Max(0.01, task.Constraints.MaxSpendUSD/250.0)
+	}
 
-		var dec wenmining.TrendDecision
-		var savedCommitWeights *[5]uint16
-		var savedCommitCurve []float64
-		var savedCommitID string
-		saved, found := mEng.GetSavedStrategy(ctx, strategyID)
-		fixed, err := miningTaskPlan(task.Attachments, strategyID, saved, found)
-		if err != nil {
+	var dec wenmining.TrendDecision
+	var savedCommitWeights *[5]uint16
+	var savedCommitCurve []float64
+	var savedCommitID string
+	saved, found := mEng.GetSavedStrategy(ctx, strategyID)
+	fixed, err := miningTaskPlan(task.Attachments, strategyID, saved, found)
+	if err != nil {
+		return fail(err)
+	}
+	if fixed != nil {
+		if err := wenmining.ValidateFixedAllocation(uint64(math.Round(baseSOL*1e9)), *fixed); err != nil {
+			// The Tasks editor can run an unbound draft. Its implicit
+			// preview size is not an approved amount. Never increase it to fit.
+			if (task.ApprovalPolicy == tasks.ApprovalManual || task.ApprovalPolicy == tasks.ApprovalSemiAuto) &&
+				walletID == "" && task.Attachments.MiningMode == "" &&
+				task.Constraints.MaxSpendLamports == 0 && task.Constraints.MaxSpendUSD == 0 {
+				return tasks.RunOutput{Status: "skipped", ActionTaken: "mining_allocation_required", DecisionSummary: "Set a mining allocation before running this strategy. No funds were committed."}, nil
+			}
 			return fail(err)
 		}
-		if fixed != nil {
-			if err := wenmining.ValidateFixedAllocation(uint64(math.Round(baseSOL*1e9)), *fixed); err != nil {
-				// The Tasks editor can run an unbound draft. Its implicit
-				// preview size is not an approved amount. Never increase it to fit.
-				if (task.ApprovalPolicy == tasks.ApprovalManual || task.ApprovalPolicy == tasks.ApprovalSemiAuto) &&
-					walletID == "" && task.Attachments.MiningMode == "" &&
-					task.Constraints.MaxSpendLamports == 0 && task.Constraints.MaxSpendUSD == 0 {
-					return tasks.RunOutput{Status: "skipped", ActionTaken: "mining_allocation_required", DecisionSummary: "Set a mining allocation before running this strategy. No funds were committed."}, nil
+		savedCommitWeights = fixed
+		savedCommitCurve = wenmining.CurveFromBuckets(*fixed)
+		// A snapshot can have a curated label or edited preset weights.
+		// Do not send the signer a built-in policy label for a different allocation.
+		savedCommitID = fixedTaskStrategy(strategyID, *fixed)
+		dec = wenmining.EvaluateTrendDecision(strategyID, task.Constraints.StopOnReversal, round.MoveBps, volBps, round, baseSOL)
+		if dec.Action != "pause" {
+			dec.SelectedPreset = savedCommitID
+			dec.SignalTriggered = true
+			dec.RecommendedSOL = baseSOL
+			dec.SelectedBucket = wenmining.DominantBucket(*fixed)
+			dec.Reason = fmt.Sprintf("Fixed %s, A–E bps %v", strategyID, *fixed)
+		}
+	} else if found {
+		roundStart := int64(0)
+		if round.EndsAt > 600 {
+			roundStart = round.EndsAt - 600
+		} else if round.LiveRaceStartSec > 0 {
+			roundStart = round.LiveRaceStartSec
+		}
+		if !wenmining.IsInUTCWindows(roundStart, saved.UTCWindows) {
+			return tasks.RunOutput{
+				Status:          "completed",
+				ActionTaken:     "mining_strategy_skip",
+				DecisionSummary: fmt.Sprintf("Saved strategy %s skipped slot %d (outside UTC window)", saved.Name, round.RoundSlot),
+			}, nil
+		}
+		var priorMoves []float64
+		if streak, sErr := mEng.ListStreak(ctx, 24); sErr != nil && (len(saved.Rules) > 0 || len(saved.Conditions) > 0) {
+			return fail(sErr)
+		} else {
+			for _, sr := range streak {
+				priorMoves = append(priorMoves, float64(sr.MoveBps))
+			}
+		}
+		if !wenmining.EvalStrategyConditions(saved.Conditions, priorMoves) {
+			return tasks.RunOutput{
+				Status:          "completed",
+				ActionTaken:     "mining_strategy_skip",
+				DecisionSummary: fmt.Sprintf("Saved strategy %s skipped slot %d (conditions not met)", saved.Name, round.RoundSlot),
+			}, nil
+		}
+		resolved := wenmining.ResolveStrategyBuckets(saved.Buckets, saved.Rules, priorMoves)
+		savedCommitWeights = &resolved
+		savedCommitCurve = wenmining.CurveFromBuckets(resolved)
+		savedCommitID = saved.ID
+		domBucket := wenmining.DominantBucket(resolved)
+		dec = wenmining.TrendDecision{
+			Action:          "commit",
+			SelectedPreset:  saved.ID,
+			SelectedBucket:  domBucket,
+			TrendRegime:     saved.Mode,
+			Reason:          fmt.Sprintf("Saved strategy %s (%s) active on slot %d", saved.Name, wenmining.BucketCodes[domBucket], round.RoundSlot),
+			RecommendedSOL:  baseSOL,
+			SignalTriggered: true,
+		}
+	} else {
+		switch strategyID {
+		case "contrarian-ev":
+			bestIdx := uint8(2)
+			bestEV := 0.0
+			evSource := "round"
+			if !round.CrowdHidden {
+				for _, bk := range round.Buckets {
+					if bk.EVMultiple > bestEV {
+						bestEV = bk.EVMultiple
+						bestIdx = bk.Index
+					}
 				}
-				return fail(err)
+			} else if lb, lErr := mEng.Leaderboard(ctx, cluster, "24h"); lErr == nil && len(lb.Rounds) >= 6 {
+				// On live pre-reveal rounds, bucket commitments are cryptographically hidden on-chain.
+				// Derive contrarian edge from real historical settled hit-rate vs crowd stake share.
+				var winCounts [5]float64
+				var crowdSum [5]float64
+				var validRounds float64
+				for _, sr := range lb.Rounds {
+					if sr.WinningRange == nil || *sr.WinningRange > 4 {
+						continue
+					}
+					validRounds++
+					winCounts[*sr.WinningRange]++
+					for i := range 5 {
+						if i < len(sr.CrowdShares) {
+							crowdSum[i] += sr.CrowdShares[i]
+						}
+					}
+				}
+				if validRounds >= 6 {
+					evSource = "settled-24h"
+					for i := range 5 {
+						histHit := winCounts[i] / validRounds
+						histCrowd := crowdSum[i] / validRounds
+						if histCrowd >= 0.05 {
+							edge := histHit / histCrowd
+							if edge > bestEV {
+								bestEV = edge
+								bestIdx = uint8(i)
+							}
+						}
+					}
+				}
 			}
-			savedCommitWeights = fixed
-			savedCommitCurve = wenmining.CurveFromBuckets(*fixed)
-			// A snapshot can have a curated label or edited preset weights.
-			// Do not send the signer a built-in policy label for a different allocation.
-			savedCommitID = fixedTaskStrategy(strategyID, *fixed)
-			dec = wenmining.EvaluateTrendDecision(strategyID, task.Constraints.StopOnReversal, round.MoveBps, volBps, round, baseSOL)
-			if dec.Action != "pause" {
-				dec.SelectedPreset = savedCommitID
-				dec.SignalTriggered = true
-				dec.RecommendedSOL = baseSOL
-				dec.SelectedBucket = wenmining.DominantBucket(*fixed)
-				dec.Reason = fmt.Sprintf("Fixed %s, A–E bps %v", strategyID, *fixed)
-			}
-		} else if found {
-			roundStart := int64(0)
-			if round.EndsAt > 600 {
-				roundStart = round.EndsAt - 600
-			} else if round.LiveRaceStartSec > 0 {
-				roundStart = round.LiveRaceStartSec
-			}
-			if !wenmining.IsInUTCWindows(roundStart, saved.UTCWindows) {
+			if bestEV < 1.15 {
 				return tasks.RunOutput{
 					Status:          "completed",
-					ActionTaken:     "mining_strategy_skip",
-					DecisionSummary: fmt.Sprintf("Saved strategy %s skipped slot %d (outside UTC window)", saved.Name, round.RoundSlot),
+					ActionTaken:     "mining_ev_skip",
+					DecisionSummary: fmt.Sprintf("Contrarian-EV skipped slot %d (%s max EV=%.2fx < 1.15x)", round.RoundSlot, evSource, bestEV),
 				}, nil
 			}
-			var priorMoves []float64
-			if streak, sErr := mEng.ListStreak(ctx, 24); sErr != nil && (len(saved.Rules) > 0 || len(saved.Conditions) > 0) {
-				return fail(sErr)
-			} else {
-				for _, sr := range streak {
-					priorMoves = append(priorMoves, float64(sr.MoveBps))
-				}
-			}
-			if !wenmining.EvalStrategyConditions(saved.Conditions, priorMoves) {
-				return tasks.RunOutput{
-					Status:          "completed",
-					ActionTaken:     "mining_strategy_skip",
-					DecisionSummary: fmt.Sprintf("Saved strategy %s skipped slot %d (conditions not met)", saved.Name, round.RoundSlot),
-				}, nil
-			}
-			resolved := wenmining.ResolveStrategyBuckets(saved.Buckets, saved.Rules, priorMoves)
-			savedCommitWeights = &resolved
-			savedCommitCurve = wenmining.CurveFromBuckets(resolved)
-			savedCommitID = saved.ID
-			domBucket := wenmining.DominantBucket(resolved)
 			dec = wenmining.TrendDecision{
 				Action:          "commit",
-				SelectedPreset:  saved.ID,
-				SelectedBucket:  domBucket,
-				TrendRegime:     saved.Mode,
-				Reason:          fmt.Sprintf("Saved strategy %s (%s) active on slot %d", saved.Name, wenmining.BucketCodes[domBucket], round.RoundSlot),
+				SelectedPreset:  "wide",
+				SelectedBucket:  bestIdx,
+				TrendRegime:     "contrarian",
+				Reason:          fmt.Sprintf("Contrarian-EV selected bucket %s (%s EV=%.2fx)", wenmining.BucketCodes[bestIdx], evSource, bestEV),
 				RecommendedSOL:  baseSOL,
 				SignalTriggered: true,
 			}
-		} else {
-			switch strategyID {
-			case "contrarian-ev":
-				bestIdx := uint8(2)
-				bestEV := 0.0
-				evSource := "round"
-				if !round.CrowdHidden {
-					for _, bk := range round.Buckets {
-						if bk.EVMultiple > bestEV {
-							bestEV = bk.EVMultiple
-							bestIdx = bk.Index
-						}
-					}
-				} else if lb, lErr := mEng.Leaderboard(ctx, cluster, "24h"); lErr == nil && len(lb.Rounds) >= 6 {
-					// On live pre-reveal rounds, bucket commitments are cryptographically hidden on-chain.
-					// Derive contrarian edge from real historical settled hit-rate vs crowd stake share.
-					var winCounts [5]float64
-					var crowdSum [5]float64
-					var validRounds float64
-					for _, sr := range lb.Rounds {
-						if sr.WinningRange == nil || *sr.WinningRange > 4 {
-							continue
-						}
-						validRounds++
-						winCounts[*sr.WinningRange]++
-						for i := range 5 {
-							if i < len(sr.CrowdShares) {
-								crowdSum[i] += sr.CrowdShares[i]
-							}
-						}
-					}
-					if validRounds >= 6 {
-						evSource = "settled-24h"
-						for i := range 5 {
-							histHit := winCounts[i] / validRounds
-							histCrowd := crowdSum[i] / validRounds
-							if histCrowd >= 0.05 {
-								edge := histHit / histCrowd
-								if edge > bestEV {
-									bestEV = edge
-									bestIdx = uint8(i)
-								}
-							}
-						}
-					}
-				}
-				if bestEV < 1.15 {
-					return tasks.RunOutput{
-						Status:          "completed",
-						ActionTaken:     "mining_ev_skip",
-						DecisionSummary: fmt.Sprintf("Contrarian-EV skipped slot %d (%s max EV=%.2fx < 1.15x)", round.RoundSlot, evSource, bestEV),
-					}, nil
-				}
-				dec = wenmining.TrendDecision{
-					Action:          "commit",
-					SelectedPreset:  "wide",
-					SelectedBucket:  bestIdx,
-					TrendRegime:     "contrarian",
-					Reason:          fmt.Sprintf("Contrarian-EV selected bucket %s (%s EV=%.2fx)", wenmining.BucketCodes[bestIdx], evSource, bestEV),
-					RecommendedSOL:  baseSOL,
-					SignalTriggered: true,
-				}
-			case "det-band":
-				preset := "wide"
-				bucket := uint8(2)
-				innerThresh := max(5, round.InnerBps)
-				outerThresh := max(20, round.OuterBps)
-				trendThresh := max(innerThresh*2, 10)
-				switch {
-				case volBps <= innerThresh+3 && round.MoveBps > -trendThresh && round.MoveBps < trendThresh:
-					preset = "center"
-					bucket = 2
-				case round.MoveBps >= trendThresh:
-					preset = "trend-up"
-					bucket = 3
-				case round.MoveBps <= -trendThresh:
-					preset = "trend-down"
-					bucket = 1
-				case volBps >= outerThresh+8:
-					preset = "tails"
-					bucket = 0
-				}
-				dec = wenmining.TrendDecision{
-					Action:          "commit",
-					SelectedPreset:  preset,
-					SelectedBucket:  bucket,
-					TrendRegime:     fmt.Sprintf("det-band(vol=%dbps)", volBps),
-					Reason:          fmt.Sprintf("Det-Band chose %s (move=%dbps, vol=%dbps)", preset, round.MoveBps, volBps),
-					RecommendedSOL:  baseSOL,
-					SignalTriggered: true,
-				}
-			default:
-				evalStrat := strategyID
-				if strategyID == "adaptive-trend" || strategyID == "fasedscript-miner" {
-					evalStrat = "wide"
-				}
-				dec = wenmining.EvaluateTrendDecision(evalStrat, task.Constraints.StopOnReversal, round.MoveBps, volBps, round, baseSOL)
+		case "det-band":
+			preset := "wide"
+			bucket := uint8(2)
+			innerThresh := max(5, round.InnerBps)
+			outerThresh := max(20, round.OuterBps)
+			trendThresh := max(innerThresh*2, 10)
+			switch {
+			case volBps <= innerThresh+3 && round.MoveBps > -trendThresh && round.MoveBps < trendThresh:
+				preset = "center"
+				bucket = 2
+			case round.MoveBps >= trendThresh:
+				preset = "trend-up"
+				bucket = 3
+			case round.MoveBps <= -trendThresh:
+				preset = "trend-down"
+				bucket = 1
+			case volBps >= outerThresh+8:
+				preset = "tails"
+				bucket = 0
 			}
+			dec = wenmining.TrendDecision{
+				Action:          "commit",
+				SelectedPreset:  preset,
+				SelectedBucket:  bucket,
+				TrendRegime:     fmt.Sprintf("det-band(vol=%dbps)", volBps),
+				Reason:          fmt.Sprintf("Det-Band chose %s (move=%dbps, vol=%dbps)", preset, round.MoveBps, volBps),
+				RecommendedSOL:  baseSOL,
+				SignalTriggered: true,
+			}
+		default:
+			evalStrat := strategyID
+			if strategyID == "adaptive-trend" || strategyID == "fasedscript-miner" {
+				evalStrat = "wide"
+			}
+			dec = wenmining.EvaluateTrendDecision(evalStrat, task.Constraints.StopOnReversal, round.MoveBps, volBps, round, baseSOL)
 		}
+	}
 
-		if dec.Action == "pause" {
-			b, _ := json.Marshal(dec)
-			return tasks.RunOutput{
-				Status:          "completed",
-				ActionTaken:     "mining_reversal_pause",
-				DecisionSummary: dec.Reason,
-				SignalEmitted:   true,
-				ThresholdHit:    true,
-				ResultJSON:      string(b),
-			}, nil
-		}
-		if walletID != "" && task.ApprovalPolicy == tasks.ApprovalAuto {
-			tEng, err := s.tasksEngine()
-			if err != nil || tEng == nil || tEng.Store() == nil || round.RoundSlot == 0 {
-				return fail(errors.New("mining task reservation unavailable"))
-			}
-			hash := task.Attachments.MiningPolicyHash
-			var claimed bool
-			if hash != "" {
-				if cluster != "devnet" || savedCommitWeights == nil || task.Status != tasks.StatusActive {
-					return fail(errors.New("invalid mining group member"))
-				}
-				if len(task.Attachments.MiningWeights) != 5 || [5]uint16(task.Attachments.MiningWeights) != *savedCommitWeights {
-					return fail(errors.New("reviewed mining allocation changed"))
-				}
-				if err := wenmining.ValidateFixedAllocation(task.Constraints.MaxSpendLamports, *savedCommitWeights); err != nil {
-					return fail(err)
-				}
-				if _, err := mEng.CheckTaskBinding(ctx, walletID, task.Attachments.MiningPublicKey, hash, savedCommitID, task.Constraints.MaxSpendLamports); err != nil {
-					return fail(err)
-				}
-				claimed, err = tEng.Store().ReserveMiningRun(ctx, task, round.RoundSlot)
-			} else {
-				claimed, err = tEng.Store().ClaimMiningTaskSlot(ctx, task.ID, cluster, round.RoundSlot)
-			}
-			if err != nil {
-				return fail(fmt.Errorf("reserve mining round: %w", err))
-			}
-			if !claimed {
-				return tasks.RunOutput{
-					Status:          "completed",
-					ActionTaken:     "mining_slot_already_committed",
-					DecisionSummary: fmt.Sprintf("Skipped duplicate commit for slot %d (%s)", round.RoundSlot, cluster),
-				}, nil
-			}
-			var selPtr *uint8
-			if savedCommitWeights == nil && (strategyID == "contrarian-ev" || dec.SelectedPreset == "") {
-				selCopy := dec.SelectedBucket
-				selPtr = &selCopy
-			}
-			commitStratID := dec.SelectedPreset
-			if savedCommitID != "" {
-				commitStratID = savedCommitID
-			}
-			_, led, cErr := mEng.SubmitTaskCommit(ctx, wenmining.CommitRequest{
-				ExpectedRound: round.RoundSlot,
-				WalletID:      walletID,
-				Cluster:       cluster,
-				AmountSOL:     dec.RecommendedSOL,
-				Selection:     selPtr,
-				BucketWeights: savedCommitWeights,
-				Curve:         savedCommitCurve,
-				StrategyID:    commitStratID,
-				Autonomous:    true,
-				TaskID:        task.ID,
-			}, hash, limit, func() error {
-				return tEng.CheckMiningRun(ctx, task)
-			})
-			if limit != nil && led != nil && (led.State == custody.LedgerConfirmed || led.State == custody.LedgerFailed) {
-				saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-				defer cancel()
-				if _, _, _, err := syncMiningUsage(saveCtx, tEng.Store(), mEng, task); err != nil {
-					if errors.Is(err, wenmining.ErrTaskCommitFailed) {
-						return fail(err)
-					}
-					return fail(fmt.Errorf("mining submitted, reconcile receipt: %w", err))
-				}
-			}
-			if cErr != nil || led == nil {
-				return miningTaskCommitFailure(ctx, tEng.Store(), task.ID, cluster, round.RoundSlot, led, cErr)
-			} else if led.State != custody.LedgerConfirmed {
-				return tasks.RunOutput{Status: "completed", ActionTaken: "mining_awaiting_confirmation", DecisionSummary: fmt.Sprintf("Round #%d submitted, awaiting confirmation", round.RoundSlot)}, nil
-			} else {
-				b, _ := json.Marshal(dec)
-				targetDesc := fmt.Sprintf("preset %s", dec.SelectedPreset)
-				if selPtr != nil {
-					targetDesc = fmt.Sprintf("bucket %d", *selPtr)
-				}
-				return tasks.RunOutput{
-					Status:          "completed",
-					ActionTaken:     "mining_auto_commit",
-					DecisionSummary: fmt.Sprintf("%s -> committed %.9f SOL (%s)", dec.Reason, dec.RecommendedSOL, targetDesc),
-					SignalEmitted:   dec.SignalTriggered,
-					ResultJSON:      string(b),
-				}, nil
-			}
-		}
+	if dec.Action == "pause" {
 		b, _ := json.Marshal(dec)
 		return tasks.RunOutput{
 			Status:          "completed",
-			ActionTaken:     "mining_check",
+			ActionTaken:     "mining_reversal_pause",
 			DecisionSummary: dec.Reason,
-			SignalEmitted:   dec.SignalTriggered,
-			ResultJSON:      string(b),
-		}, nil
-
-	case tasks.GoalMonitoring, tasks.GoalNotifications, tasks.GoalPortfolio:
-		walletID := strings.TrimPrefix(strings.TrimSpace(task.ExecutionBinding.WalletHandle), "@wallet:")
-		if task.GoalDomain == tasks.GoalPortfolio && walletID != "" && strings.EqualFold(strings.TrimSpace(task.Attachments.StrategyID), "auto-sweep") {
-			return s.runWalletAutoSweepTask(ctx, walletID, task)
-		}
-		if task.TemplateID == "tpl-macro-risk-guard" {
-			mg := task.Constraints.EffectiveMacroGuard()
-			preMin := mg.PreEventMin
-			postMin := mg.PostEventMin
-			impacts := mg.Impacts
-			if !mg.Enabled {
-				preMin = 15
-				postMin = 15
-				impacts = []string{"high"}
-			}
-			if md, mErr := s.marketDataService(); mErr == nil && md != nil {
-				if active, ev, minTo := md.ActiveMacroWindow(ctx, preMin, postMin, impacts); active {
-					pausedCount := 0
-					if eng := s.loadedTasksEngine(); eng != nil {
-						if list, lErr := eng.Store().ListTasks(ctx, tasks.TaskFilter{GoalDomain: tasks.GoalTrading, Status: tasks.StatusActive, Limit: 50}); lErr == nil {
-							for _, tk := range list {
-								if tk.ID == task.ID {
-									continue
-								}
-								_, _ = eng.Pause(ctx, tk.ID, fmt.Sprintf("Macro Risk Guard: %s (%s)", ev.Title, ev.ShortLabel))
-								pausedCount++
-							}
-						}
-					}
-					b, _ := json.Marshal(map[string]any{"event": ev.Title, "shortLabel": ev.ShortLabel, "minutesToEvent": minTo, "pausedTasks": pausedCount})
-					return tasks.RunOutput{
-						Status:          "completed",
-						ActionTaken:     "macro_risk_guard_triggered",
-						DecisionSummary: fmt.Sprintf("Macro catalyst %s (%s) in window (%dm); paused %d active trading task(s)", ev.Title, ev.ShortLabel, minTo, pausedCount),
-						SignalEmitted:   true,
-						ThresholdHit:    true,
-						ResultJSON:      string(b),
-					}, nil
-				}
-			}
-			return tasks.RunOutput{
-				Status:          "completed",
-				ActionTaken:     "macro_risk_guard_clear",
-				DecisionSummary: fmt.Sprintf("Macro Risk Guard clear (no %s catalysts within -%dm/+%dm)", strings.Join(impacts, "/"), preMin, postMin),
-			}, nil
-		}
-		if task.TemplateID == "tpl-drawdown-breaker" {
-			st, dErr := s.EvaluatePortfolioDrawdown(ctx)
-			if dErr != nil {
-				return tasks.RunOutput{Status: "completed", ActionTaken: "drawdown_check_unavailable", DecisionSummary: dErr.Error()}, nil
-			}
-			b, _ := json.Marshal(st)
-			summary := fmt.Sprintf("Portfolio equity $%.2f (peak $%.2f, DD %.2f%% / $%.2f)", st.TotalEquityUSD, st.DailyPeakEquityUSD, st.DrawdownPct, st.DrawdownUSD)
-			if st.Tripped {
-				summary = "TRIPPED: " + nonEmpty(st.TrippedReason, summary)
-			}
-			return tasks.RunOutput{
-				Status:          "completed",
-				ActionTaken:     "drawdown_breaker_audit",
-				DecisionSummary: summary,
-				SignalEmitted:   st.Tripped,
-				ThresholdHit:    st.Tripped,
-				ResultJSON:      string(b),
-			}, nil
-		}
-		killed := s.isGlobalKillActive(ctx)
-		return tasks.RunOutput{
-			Status:          "completed",
-			ActionTaken:     "watchdog_ok",
-			DecisionSummary: fmt.Sprintf("Watchdog check complete (globalKill=%v)", killed),
-			ThresholdHit:    killed,
-		}, nil
-
-	default:
-		return tasks.RunOutput{
-			Status:          "completed",
-			ActionTaken:     "task_executed",
-			DecisionSummary: fmt.Sprintf("Executed %s (%s)", task.Name, input.TriggerSource),
-		}, nil
-	}
-}
-
-func (s *Store) runWalletAutoSweepTask(ctx context.Context, walletID string, task tasks.Task) (tasks.RunOutput, error) {
-	if s.isGlobalKillActive(ctx) {
-		return tasks.RunOutput{
-			Status:          "completed",
-			ActionTaken:     "wallet_auto_sweep_killed",
-			DecisionSummary: "Auto-sweep skipped while global kill switch is active",
-			ThresholdHit:    true,
-		}, nil
-	}
-	svc, err := s.custodyBackend()
-	if err != nil {
-		return tasks.RunOutput{Status: "failed", DecisionSummary: err.Error()}, err
-	}
-	if err := s.checkMainnetCustodyAllowed(ctx, svc, walletID); err != nil {
-		return tasks.RunOutput{Status: "failed", DecisionSummary: err.Error()}, err
-	}
-	plan, err := svc.PlanWalletSweep(ctx, walletID)
-	if err != nil {
-		return tasks.RunOutput{Status: "failed", DecisionSummary: err.Error()}, err
-	}
-	if !plan.Eligible || plan.Destination == "" {
-		b, _ := json.Marshal(plan)
-		return tasks.RunOutput{
-			Status:          "completed",
-			ActionTaken:     "wallet_auto_sweep_idle",
-			DecisionSummary: nonEmpty(plan.Reason, "No excess balance eligible to sweep"),
-			ResultJSON:      string(b),
-		}, nil
-	}
-	destLabel := nonEmpty(plan.DestinationLabel, plan.Destination)
-	if task.ApprovalPolicy == tasks.ApprovalManual {
-		b, _ := json.Marshal(plan)
-		return tasks.RunOutput{
-			Status:          "completed",
-			ActionTaken:     "wallet_auto_sweep_preview",
-			DecisionSummary: fmt.Sprintf("Sweep ready -> %s (%s SOL, %d tokens; manual approval required)", destLabel, nonEmpty(plan.SweepSOL, "0"), len(plan.TokenSweeps)),
 			SignalEmitted:   true,
 			ThresholdHit:    true,
 			ResultJSON:      string(b),
 		}, nil
 	}
-
-	actor := "task:" + task.ID
-	var executed []string
-	var lastErr error
-	if plan.SweepLamports > 0 {
-		rev, rErr := svc.PrepareReview(ctx, custody.PrepareReviewRequest{
-			WalletID:    walletID,
-			Operation:   "solana.nativeTransfer",
-			Destination: plan.Destination,
-			AmountRaw:   plan.SweepLamports,
-			IsBotOrAuto: true,
-		})
-		if rErr != nil {
-			lastErr = rErr
-		} else if !rev.SimulationOK {
-			lastErr = fmt.Errorf("SOL sweep simulation failed: %s", nonEmpty(rev.SimulationError, "rejected"))
-		} else if led, eErr := svc.ExecuteNativeReview(ctx, walletID, rev.ID, actor); eErr != nil {
-			lastErr = eErr
-		} else {
-			executed = append(executed, nonEmpty(led.TxSignature, rev.ID))
-			if len(plan.TokenSweeps) > 0 {
-				waitCustodyLedgerTerminal(ctx, svc, walletID, led, 20*time.Second)
+	if walletID != "" && task.ApprovalPolicy == tasks.ApprovalAuto {
+		tEng, err := s.tasksEngine()
+		if err != nil || tEng == nil || tEng.Store() == nil || round.RoundSlot == 0 {
+			return fail(errors.New("mining task reservation unavailable"))
+		}
+		hash := task.Attachments.MiningPolicyHash
+		var claimed bool
+		if hash != "" {
+			if cluster != "devnet" || savedCommitWeights == nil || task.Status != tasks.StatusActive {
+				return fail(errors.New("invalid mining group member"))
 			}
+			if len(task.Attachments.MiningWeights) != 5 || [5]uint16(task.Attachments.MiningWeights) != *savedCommitWeights {
+				return fail(errors.New("reviewed mining allocation changed"))
+			}
+			if err := wenmining.ValidateFixedAllocation(task.Constraints.MaxSpendLamports, *savedCommitWeights); err != nil {
+				return fail(err)
+			}
+			if _, err := mEng.CheckTaskBinding(ctx, walletID, task.Attachments.MiningPublicKey, hash, savedCommitID, task.Constraints.MaxSpendLamports); err != nil {
+				return fail(err)
+			}
+			claimed, err = tEng.Store().ReserveMiningRun(ctx, task, round.RoundSlot)
+		} else {
+			claimed, err = tEng.Store().ClaimMiningTaskSlot(ctx, task.ID, cluster, round.RoundSlot)
 		}
-	}
-	for idx, tok := range plan.TokenSweeps {
-		if tok.AmountRaw == 0 {
-			continue
+		if err != nil {
+			if errors.Is(err, tasks.ErrMiningExpired) {
+				return tasks.RunOutput{Status: "completed", ActionTaken: "mining_limit_reached", DecisionSummary: err.Error()}, nil
+			}
+			return fail(fmt.Errorf("reserve mining round: %w", err))
 		}
-		rev, rErr := svc.PrepareReview(ctx, custody.PrepareReviewRequest{
+		if !claimed {
+			return tasks.RunOutput{
+				Status:          "completed",
+				ActionTaken:     "mining_slot_already_committed",
+				DecisionSummary: fmt.Sprintf("Skipped duplicate commit for slot %d (%s)", round.RoundSlot, cluster),
+			}, nil
+		}
+		var selPtr *uint8
+		if savedCommitWeights == nil && (strategyID == "contrarian-ev" || dec.SelectedPreset == "") {
+			selCopy := dec.SelectedBucket
+			selPtr = &selCopy
+		}
+		commitStratID := dec.SelectedPreset
+		if savedCommitID != "" {
+			commitStratID = savedCommitID
+		}
+		_, led, cErr := mEng.SubmitTaskCommit(ctx, wenmining.CommitRequest{
+			ExpectedRound: round.RoundSlot,
 			WalletID:      walletID,
-			Operation:     "solana.splTransferChecked",
-			Destination:   plan.Destination,
-			Mint:          tok.Mint,
-			TokenProgram:  tok.TokenProgram,
-			Decimals:      tok.Decimals,
-			AmountRaw:     tok.AmountRaw,
-			CreateDestATA: true,
-			IsBotOrAuto:   true,
+			Cluster:       cluster,
+			AmountSOL:     dec.RecommendedSOL,
+			Selection:     selPtr,
+			BucketWeights: savedCommitWeights,
+			Curve:         savedCommitCurve,
+			StrategyID:    commitStratID,
+			Autonomous:    true,
+			TaskID:        task.ID,
+		}, hash, limit, func() error {
+			if err := tEng.CheckMiningRun(ctx, task); err != nil {
+				return err
+			}
+			if limit != nil {
+				return tEng.Store().MarkMiningDispatch(ctx, task, round.RoundSlot)
+			}
+			return nil
 		})
-		if rErr != nil {
-			lastErr = rErr
-			continue
-		}
-		if !rev.SimulationOK {
-			lastErr = fmt.Errorf("%s sweep simulation failed: %s", nonEmpty(tok.Symbol, tok.Mint), nonEmpty(rev.SimulationError, "rejected"))
-			continue
-		}
-		if led, eErr := svc.ExecuteNativeReview(ctx, walletID, rev.ID, actor); eErr != nil {
-			lastErr = eErr
-		} else {
-			executed = append(executed, nonEmpty(led.TxSignature, rev.ID))
-			if idx+1 < len(plan.TokenSweeps) {
-				waitCustodyLedgerTerminal(ctx, svc, walletID, led, 20*time.Second)
+		if limit != nil && led != nil && (led.State == custody.LedgerConfirmed || led.State == custody.LedgerFailed) {
+			saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if _, _, _, err := syncMiningUsage(saveCtx, tEng.Store(), mEng, task); err != nil {
+				if errors.Is(err, wenmining.ErrTaskCommitFailed) {
+					return fail(err)
+				}
+				return fail(fmt.Errorf("mining submitted, reconcile receipt: %w", err))
 			}
 		}
+		if cErr != nil || led == nil {
+			saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			return miningTaskCommitFailure(saveCtx, tEng.Store(), task.ID, cluster, round.RoundSlot, led, cErr)
+		} else if led.State != custody.LedgerConfirmed {
+			return tasks.RunOutput{Status: "completed", ActionTaken: "mining_awaiting_confirmation", DecisionSummary: fmt.Sprintf("Round #%d submitted, awaiting confirmation", round.RoundSlot)}, nil
+		} else {
+			b, _ := json.Marshal(dec)
+			targetDesc := fmt.Sprintf("preset %s", dec.SelectedPreset)
+			if selPtr != nil {
+				targetDesc = fmt.Sprintf("bucket %d", *selPtr)
+			}
+			return tasks.RunOutput{
+				Status:          "completed",
+				ActionTaken:     "mining_auto_commit",
+				DecisionSummary: fmt.Sprintf("%s -> committed %.9f SOL (%s)", dec.Reason, dec.RecommendedSOL, targetDesc),
+				SignalEmitted:   dec.SignalTriggered,
+				ResultJSON:      string(b),
+			}, nil
+		}
 	}
-
-	if len(executed) == 0 && lastErr != nil {
-		return tasks.RunOutput{Status: "failed", DecisionSummary: lastErr.Error()}, lastErr
-	}
-	b, _ := json.Marshal(map[string]any{
-		"walletId":    walletID,
-		"destination": plan.Destination,
-		"executed":    executed,
-		"sweepSol":    plan.SweepSOL,
-		"tokens":      len(plan.TokenSweeps),
-	})
+	b, _ := json.Marshal(dec)
 	return tasks.RunOutput{
 		Status:          "completed",
-		ActionTaken:     "wallet_auto_sweep",
-		DecisionSummary: fmt.Sprintf("Swept %d transfer(s) to %s", len(executed), destLabel),
-		SignalEmitted:   len(executed) > 0,
-		ThresholdHit:    len(executed) > 0,
+		ActionTaken:     "mining_check",
+		DecisionSummary: dec.Reason,
+		SignalEmitted:   dec.SignalTriggered,
 		ResultJSON:      string(b),
 	}, nil
-}
 
-func (s *Store) runTaskAIGovernor(ctx context.Context, task tasks.Task, personas []tasks.TaskPersona, skills []tasks.TaskSkill, domainOut tasks.RunOutput, input tasks.RunInput) (tasks.RunOutput, error) {
-	return s.runTaskAIGovernorLive(ctx, task, personas, skills, domainOut, input)
 }
-
 func nonEmpty(v, fallback string) string {
 	if strings.TrimSpace(v) != "" {
 		return strings.TrimSpace(v)
@@ -1206,6 +884,22 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 
+	authorize := func(t tasks.Task, key string) bool {
+		if !t.NeedsOwnerStepUpToActivate() {
+			return true
+		}
+		configured, err := h.ownerAuthConfigured(ctx)
+		if err != nil {
+			writeError(w, 500, "owner authentication unavailable")
+			return false
+		}
+		if !configured {
+			return true
+		}
+		_, ok := h.requireStepUpCtx(w, r, token, "task-activate", key)
+		return ok
+	}
+
 	switch {
 	case rel == "":
 		switch r.Method {
@@ -1222,6 +916,7 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 				writeError(w, 500, "failed to list tasks")
 				return
 			}
+			eng.Store().AttachMiningProgress(ctx, list)
 			writeJSON(w, 200, map[string]any{"tasks": list})
 		case http.MethodPost:
 			if !h.v2Mutation(w, r, token, true) {
@@ -1231,12 +926,8 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 			if !httpapi.DecodeStrictJSON(w, r, 128*1024, &in) {
 				return
 			}
-			if in.Status == tasks.StatusActive && in.NeedsOwnerStepUpToActivate() {
-				if hasPW, _ := h.store.hasPassword(ctx); hasPW {
-					if _, ok := h.requireStepUpCtx(w, r, token, "task-activate", in.Name); !ok {
-						return
-					}
-				}
+			if in.Status == tasks.StatusActive && !authorize(in, in.Name) {
+				return
 			}
 			created, err := eng.CreateTask(ctx, in)
 			if err != nil {
@@ -1304,44 +995,22 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 			return
 		}
 		tplID := strings.TrimSpace(in.TemplateID)
-		// Compute effective merged task from stored/seeded template + overrides BEFORE checking owner step-up.
-		effectiveTask := in.Overrides
-		if tpl, tErr := eng.Store().GetTemplate(ctx, tplID); tErr == nil {
-			merged := tpl.DefaultTask
-			if in.Overrides.Name != "" {
-				merged.Name = in.Overrides.Name
-			}
-			if in.Overrides.GoalDomain != "" {
-				merged.GoalDomain = in.Overrides.GoalDomain
-			}
-			if in.Overrides.ApprovalPolicy != "" {
-				merged.ApprovalPolicy = in.Overrides.ApprovalPolicy
-			}
-			if in.Overrides.ExecutionBinding.WalletHandle != "" || in.Overrides.ExecutionBinding.AccountID != "" || in.Overrides.ExecutionBinding.Venue != "" || in.Overrides.ExecutionBinding.Symbol != "" {
-				merged.ExecutionBinding = in.Overrides.ExecutionBinding
-			}
-			if in.Overrides.Status != "" {
-				merged.Status = in.Overrides.Status
-			} else {
-				merged.Status = tasks.StatusDraft
-			}
-			effectiveTask = merged
+		def, err := eng.PrepareTemplate(ctx, tplID, in.Overrides)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
 		}
-		if effectiveTask.Status == tasks.StatusActive && effectiveTask.NeedsOwnerStepUpToActivate() {
-			if hasPW, _ := h.store.hasPassword(ctx); hasPW {
-				if _, ok := h.requireStepUpCtx(w, r, token, "task-activate", tplID); !ok {
-					return
-				}
-			}
+		if def.Status == tasks.StatusActive && !authorize(def, tplID) {
+			return
 		}
-		created, err := eng.InstantiateTemplate(ctx, tplID, in.Overrides)
+		created, err := eng.CreateTask(ctx, def)
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
 		}
 		writeJSON(w, 201, map[string]any{"task": created})
 
-	case rel == "swarm":
+	case rel == "workflow":
 		if r.Method != http.MethodPost {
 			writeError(w, 405, "method not allowed")
 			return
@@ -1349,11 +1018,11 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 		if !h.v2Mutation(w, r, token, true) {
 			return
 		}
-		var req tasks.SwarmRequest
+		var req tasks.WorkflowRequest
 		if !httpapi.DecodeStrictJSON(w, r, 256*1024, &req) {
 			return
 		}
-		res, err := eng.CreateSwarm(ctx, req)
+		res, err := eng.CreateWorkflow(ctx, req)
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
@@ -1377,12 +1046,11 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 			}
 		}
 		reason := nonEmpty(in.Reason, "Manual task engine emergency kill")
-		ids, err := eng.KillAll(ctx, reason, "owner")
+		state, ids, err := h.store.changeGlobalStop(ctx, true, reason, "owner")
 		if err != nil {
-			writeError(w, 500, err.Error())
+			writeStopError(w, state, ids)
 			return
 		}
-		_, _ = h.store.syncGlobalKill(ctx, true, reason, "owner")
 		writeJSON(w, 200, map[string]any{"killedIds": ids})
 
 	default:
@@ -1424,30 +1092,15 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 					return
 				}
 				in.ID = taskID
-				// Evaluate effective post-merge task state (inheriting cur.Status & cur.Tainted) BEFORE enforcing step-up.
-				effectivePatch := in
-				if curTask, gErr := eng.Store().GetTask(ctx, taskID); gErr == nil {
-					if effectivePatch.Status == "" {
-						effectivePatch.Status = curTask.Status
-					}
-					if effectivePatch.GoalDomain == "" {
-						effectivePatch.GoalDomain = curTask.GoalDomain
-					}
-					if effectivePatch.ApprovalPolicy == "" {
-						effectivePatch.ApprovalPolicy = curTask.ApprovalPolicy
-					}
-					if curTask.Tainted {
-						effectivePatch.Tainted = true
-					}
+				edit, err := eng.PrepareEdit(ctx, in)
+				if err != nil {
+					writeError(w, 400, err.Error())
+					return
 				}
-				if effectivePatch.Status == tasks.StatusActive && effectivePatch.NeedsOwnerStepUpToActivate() {
-					if hasPW, _ := h.store.hasPassword(ctx); hasPW {
-						if _, ok := h.requireStepUpCtx(w, r, token, "task-activate", taskID); !ok {
-							return
-						}
-					}
+				if edit.Status == tasks.StatusActive && !authorize(edit, taskID) {
+					return
 				}
-				updated, err := eng.Store().UpdateTask(ctx, in)
+				updated, err := eng.SaveEdit(ctx, edit)
 				if err != nil {
 					writeError(w, 400, err.Error())
 					return
@@ -1474,7 +1127,7 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 			if r.Method != http.MethodPost || !h.v2Mutation(w, r, token, true) {
 				return
 			}
-			cur, err := eng.Store().GetTask(ctx, taskID)
+			review, cur, err := eng.ReviewControl(ctx, tasks.Control{TaskID: taskID, Action: "activate"})
 			if err != nil {
 				writeError(w, 404, "task not found")
 				return
@@ -1506,14 +1159,10 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 						return
 					}
 				}
-			} else if cur.NeedsOwnerStepUpToActivate() {
-				if hasPW, _ := h.store.hasPassword(ctx); hasPW {
-					if _, ok := h.requireStepUpCtx(w, r, token, "task-activate", taskID); !ok {
-						return
-					}
-				}
+			} else if !authorize(cur, taskID) {
+				return
 			}
-			t, err := eng.Activate(ctx, taskID)
+			t, err := eng.ActivateReviewed(ctx, review)
 			if err != nil {
 				writeError(w, 400, err.Error())
 				return
@@ -1548,6 +1197,32 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 			}
 			writeJSON(w, 200, map[string]any{"task": t})
 
+		case len(parts) == 2 && (action == "replay" || action == "paper"):
+			if r.Method != http.MethodPost {
+				writeError(w, 405, "method not allowed")
+				return
+			}
+			if !h.v2Mutation(w, r, token, true) {
+				return
+			}
+			var input struct {
+				Policy string `json:"policyHash"`
+				Review string `json:"reviewId"`
+			}
+			if !httpapi.DecodeStrictJSON(w, r, 4096, &input) {
+				return
+			}
+			task, err := eng.Store().GetTask(ctx, taskID)
+			if err != nil {
+				writeError(w, 404, "task not found")
+				return
+			}
+			res, err := h.store.workflows().ReviewHubTask(ctx, eng, task, action == "replay", input.Policy, input.Review)
+			if err != nil {
+				writeError(w, 409, err.Error())
+				return
+			}
+			writeJSON(w, 200, res)
 		case len(parts) == 2 && action == "run":
 			if r.Method != http.MethodPost || !h.v2Mutation(w, r, token, true) {
 				return
@@ -1636,12 +1311,13 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 			}
 			if r.Method == http.MethodPut && h.v2Mutation(w, r, token, true) {
 				var in struct {
-					Graph tasks.WorkflowGraph `json:"graph"`
+					Graph      tasks.WorkflowGraph `json:"graph"`
+					PolicyHash string              `json:"policyHash,omitempty"`
 				}
 				if !httpapi.DecodeStrictJSON(w, r, 256*1024, &in) {
 					return
 				}
-				updated, err := eng.Store().SaveWorkflowGraph(ctx, taskID, in.Graph)
+				updated, err := eng.Store().SaveWorkflowGraph(ctx, taskID, in.Graph, in.PolicyHash)
 				if err != nil {
 					writeError(w, 400, err.Error())
 					return
@@ -1657,7 +1333,7 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 			}
 			refCtx, refCancel := context.WithTimeout(r.Context(), 90*time.Second)
 			defer refCancel()
-			res, err := h.store.EvaluateTaskReflection(refCtx, taskID)
+			res, err := h.store.workflows().Reflect(refCtx, taskID)
 			if err != nil {
 				writeError(w, 400, err.Error())
 				return
@@ -1690,22 +1366,14 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 					writeError(w, 404, "task not found")
 					return
 				}
-				if cur.NeedsOwnerStepUpToActivate() {
-					if hasPW, _ := h.store.hasPassword(ctx); hasPW {
-						if _, ok := h.requireStepUpCtx(w, r, token, "task-activate", taskID); !ok {
-							return
-						}
-					}
+				if !authorize(cur, taskID) {
+					return
 				}
-				updated, rev, err := eng.Store().PromoteRevision(ctx, taskID, revID)
+				updated, rev, err := eng.SelectRevision(ctx, taskID, revID, false)
 				if err != nil {
 					writeError(w, 400, err.Error())
 					return
 				}
-				_, _ = eng.Store().AppendLog(ctx, tasks.TaskLog{
-					TaskID: taskID, Level: "info", Stage: "reflection",
-					Message: fmt.Sprintf("Owner promoted revision v%d (%s)", rev.Version, rev.Summary),
-				})
 				writeJSON(w, 200, map[string]any{"task": updated, "revision": rev})
 			case "reject":
 				rev, err := eng.Store().RejectRevision(ctx, taskID, revID)
@@ -1715,18 +1383,11 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 				}
 				writeJSON(w, 200, map[string]any{"revision": rev})
 			case "rollback":
-				updated, rev, err := eng.Store().RollbackRevision(ctx, taskID, revID)
+				updated, rev, err := eng.SelectRevision(ctx, taskID, revID, true)
 				if err != nil {
 					writeError(w, 400, err.Error())
 					return
 				}
-				_, _ = eng.Store().AddLesson(ctx, tasks.TaskLesson{
-					TaskID:          taskID,
-					Category:        "rollback",
-					Severity:        "warn",
-					Lesson:          fmt.Sprintf("Owner rolled back task to v%d", rev.Version),
-					RevisionVersion: rev.Version,
-				})
 				writeJSON(w, 200, map[string]any{"task": updated, "revision": rev})
 			default:
 				writeError(w, 404, "not found")
@@ -1781,50 +1442,13 @@ func toolTasksLibraries(ctx context.Context, s *Store, _ string, _ json.RawMessa
 	return eng.Store().ListLibraries(ctx)
 }
 
-type draftTaskV2Args struct {
-	Name           string               `json:"name"`
-	GoalDomain     string               `json:"goalDomain"`
-	GoalObjective  string               `json:"goalObjective"`
-	TemplateID     string               `json:"templateId"`
-	ScheduleKind   string               `json:"scheduleKind"`
-	IntervalSec    int64                `json:"intervalSec"`
-	ExecMode       string               `json:"execMode"`
-	ApprovalPolicy string               `json:"approvalPolicy"`
-	PersonaID      string               `json:"personaId"`
-	StrategyID     string               `json:"strategyId"`
-	ScriptID       string               `json:"scriptId"`
-	Venue          string               `json:"venue"`
-	Symbol         string               `json:"symbol"`
-	AccountID      string               `json:"accountId"`
-	AIProvider     string               `json:"aiProvider"`
-	AIModel        string               `json:"aiModel"`
-	WorkflowGraph  *tasks.WorkflowGraph `json:"workflowGraph,omitempty"`
-}
-
-func parseDraftTaskV2Args(raw json.RawMessage) (draftTaskV2Args, error) {
-	var a draftTaskV2Args
-	if err := json.Unmarshal(raw, &a); err != nil {
-		return a, err
-	}
-	a.Name = strings.TrimSpace(a.Name)
-	if a.Name == "" {
-		return a, errors.New("task name is required")
-	}
-	if a.WorkflowGraph != nil {
-		if err := tasks.ValidateWorkflowGraph(a.WorkflowGraph); err != nil {
-			return a, err
-		}
-	}
-	return a, nil
-}
-
-func previewDraftTaskV2(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (approvalDraft, error) {
-	a, err := parseDraftTaskV2Args(rawArgs)
+func previewDraftTaskV2(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
+	a, err := tasks.ParseDraft(rawArgs)
 	if err != nil {
-		return approvalDraft{}, err
+		return agents.Draft{}, err
 	}
 	payload, _ := json.Marshal(a)
-	return approvalDraft{
+	return agents.Draft{
 		Title:       "Draft Task: " + a.Name,
 		Summary:     fmt.Sprintf("%s · %s (%s) — saved as draft for owner review", a.GoalDomain, nonEmpty(a.ExecMode, "standalone"), nonEmpty(a.ScheduleKind, "interval")),
 		PayloadJSON: string(payload),
@@ -1832,7 +1456,7 @@ func previewDraftTaskV2(_ context.Context, _ *Store, _ string, rawArgs json.RawM
 }
 
 func executeDraftTaskV2(ctx context.Context, s *Store, profileOrThreadID string, rawArgs json.RawMessage) (any, error) {
-	a, err := parseDraftTaskV2Args(rawArgs)
+	a, err := tasks.ParseDraft(rawArgs)
 	if err != nil {
 		return nil, err
 	}
@@ -1840,8 +1464,8 @@ func executeDraftTaskV2(ctx context.Context, s *Store, profileOrThreadID string,
 	if err != nil {
 		return nil, err
 	}
-	tainted := IsContextTainted(ctx)
-	lookupThreadID := agentThreadIDFromCtx(ctx)
+	tainted := agents.IsContextTainted(ctx)
+	lookupThreadID := agents.AgentThreadIDFromCtx(ctx)
 	if lookupThreadID == "" {
 		lookupThreadID = strings.TrimSpace(profileOrThreadID)
 	}
@@ -1850,41 +1474,7 @@ func executeDraftTaskV2(ctx context.Context, s *Store, profileOrThreadID string,
 			tainted = true
 		}
 	}
-	approvalPolicy := tasks.ApprovalPolicy(strings.TrimSpace(a.ApprovalPolicy))
-	if tainted {
-		approvalPolicy = tasks.ApprovalManual
-	}
-	overrides := tasks.Task{
-		Name:           a.Name,
-		GoalDomain:     tasks.GoalDomain(strings.TrimSpace(a.GoalDomain)),
-		GoalObjective:  a.GoalObjective,
-		ScheduleKind:   tasks.ScheduleKind(strings.TrimSpace(a.ScheduleKind)),
-		ScheduleSpec:   tasks.ScheduleSpec{IntervalSec: a.IntervalSec},
-		ExecMode:       tasks.ExecMode(strings.TrimSpace(a.ExecMode)),
-		ApprovalPolicy: approvalPolicy,
-		ExecutionBinding: tasks.ExecutionBinding{
-			Venue:     strings.TrimSpace(a.Venue),
-			Symbol:    strings.ToUpper(strings.TrimSpace(a.Symbol)),
-			AccountID: strings.TrimSpace(a.AccountID),
-		},
-		Attachments: tasks.TaskAttachments{
-			PersonaID:  a.PersonaID,
-			StrategyID: a.StrategyID,
-			ScriptID:   strings.TrimSpace(a.ScriptID),
-			AIProvider: strings.TrimSpace(a.AIProvider),
-			AIModel:    strings.TrimSpace(a.AIModel),
-		},
-		WorkflowGraph: a.WorkflowGraph,
-		Status:        tasks.StatusDraft,
-		Tainted:       tainted,
-		CreatedVia:    "chat",
-	}
-	var created tasks.Task
-	if strings.TrimSpace(a.TemplateID) != "" {
-		created, err = eng.InstantiateTemplate(ctx, strings.TrimSpace(a.TemplateID), overrides)
-	} else {
-		created, err = eng.CreateTask(ctx, overrides)
-	}
+	created, err := eng.SaveDraft(ctx, a, tainted)
 	if err != nil {
 		return nil, err
 	}
@@ -1921,50 +1511,25 @@ func toolTasksRuns(ctx context.Context, s *Store, _ string, rawArgs json.RawMess
 	return map[string]any{"taskId": taskID, "runs": runs, "count": len(runs)}, nil
 }
 
-type draftTaskControlArgs struct {
-	TaskID string `json:"taskId"`
-	Action string `json:"action"`
-	Reason string `json:"reason"`
-}
-
-func parseDraftTaskControlArgs(raw json.RawMessage) (draftTaskControlArgs, error) {
-	var a draftTaskControlArgs
-	if err := decodeToolArgs(raw, &a); err != nil {
-		return a, err
-	}
-	a.TaskID = strings.TrimSpace(a.TaskID)
-	a.Action = strings.ToLower(strings.TrimSpace(a.Action))
-	a.Reason = strings.TrimSpace(a.Reason)
-	if a.TaskID == "" {
-		return a, errors.New("taskId is required")
-	}
-	switch a.Action {
-	case "activate", "pause", "stop", "run_now":
-	default:
-		return a, errors.New("action must be activate, pause, stop, or run_now")
-	}
-	return a, nil
-}
-
-func previewDraftTaskControl(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (approvalDraft, error) {
-	a, err := parseDraftTaskControlArgs(rawArgs)
-	if err != nil {
-		return approvalDraft{}, err
+func previewDraftTaskControl(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
+	var a tasks.Control
+	if err := decodeToolArgs(rawArgs, &a); err != nil {
+		return agents.Draft{}, err
 	}
 	eng, err := s.tasksEngine()
 	if err != nil {
-		return approvalDraft{}, err
+		return agents.Draft{}, err
 	}
-	tk, err := eng.Store().GetTask(ctx, a.TaskID)
+	a, tk, err := eng.ReviewControl(ctx, a)
 	if err != nil {
-		return approvalDraft{}, err
+		return agents.Draft{}, err
 	}
 	payload, _ := json.Marshal(a)
 	summary := fmt.Sprintf("%s task %q (%s)", strings.ToUpper(a.Action), tk.Name, tk.ID)
 	if a.Reason != "" {
 		summary += " — " + a.Reason
 	}
-	return approvalDraft{
+	return agents.Draft{
 		Title:       "Task Control: " + tk.Name,
 		Summary:     summary,
 		PayloadJSON: string(payload),
@@ -1972,55 +1537,15 @@ func previewDraftTaskControl(ctx context.Context, s *Store, _ string, rawArgs js
 }
 
 func executeDraftTaskControl(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	a, err := parseDraftTaskControlArgs(rawArgs)
-	if err != nil {
+	var a tasks.Control
+	if err := decodeToolArgs(rawArgs, &a); err != nil {
 		return nil, err
 	}
 	eng, err := s.tasksEngine()
 	if err != nil {
 		return nil, err
 	}
-	why := nonEmpty(a.Reason, "agent approved action")
-	switch a.Action {
-	case "activate":
-		cur, gErr := eng.Store().GetTask(ctx, a.TaskID)
-		if gErr != nil {
-			return nil, gErr
-		}
-		if cur.NeedsOwnerStepUpToActivate() || IsContextTainted(ctx) {
-			return nil, errors.New("task activation requires explicit owner step-up in the Tasks panel")
-		}
-		tk, err := eng.Activate(ctx, a.TaskID)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"status": "activated", "task": tk}, nil
-	case "pause":
-		tk, err := eng.Pause(ctx, a.TaskID, why)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"status": "paused", "task": tk}, nil
-	case "stop":
-		tk, err := eng.StopTask(ctx, a.TaskID, why)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"status": "stopped", "task": tk}, nil
-	case "run_now":
-		if IsContextTainted(ctx) {
-			if cur, gErr := eng.Store().GetTask(ctx, a.TaskID); gErr == nil && cur.NeedsOwnerStepUpToActivate() {
-				return nil, errors.New("tainted context cannot directly execute live or tainted tasks")
-			}
-		}
-		run, err := eng.RunTaskNow(ctx, a.TaskID, tasks.RunInput{TriggerSource: "agent_approved"})
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"status": "triggered", "run": run}, nil
-	default:
-		return nil, errors.New("unsupported task action")
-	}
+	return eng.ApplyControl(ctx, a, agents.IsContextTainted(ctx))
 }
 
 type draftKillSwitchArgs struct {
@@ -2028,23 +1553,22 @@ type draftKillSwitchArgs struct {
 	Reason  string `json:"reason"`
 }
 
-func previewDraftKillSwitch(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (approvalDraft, error) {
+func previewDraftKillSwitch(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
 	var a draftKillSwitchArgs
 	if err := decodeToolArgs(rawArgs, &a); err != nil {
-		return approvalDraft{}, err
+		return agents.Draft{}, err
 	}
 	a.Reason = strings.TrimSpace(a.Reason)
 	payload, _ := json.Marshal(a)
 	title := "Engage Emergency Stop"
 	summary := "Halt trading orders, tasks, and automated strategies immediately"
 	if !a.Engaged {
-		title = "Clear Emergency Stop"
-		summary = "Re-enable Trade and Task execution kill switch"
+		return agents.Draft{}, errors.New("resume requires owner step-up in the local UI")
 	}
 	if a.Reason != "" {
 		summary += " — " + a.Reason
 	}
-	return approvalDraft{
+	return agents.Draft{
 		Title:       title,
 		Summary:     summary,
 		PayloadJSON: string(payload),
@@ -2055,6 +1579,9 @@ func executeDraftKillSwitch(ctx context.Context, s *Store, _ string, rawArgs jso
 	var a draftKillSwitchArgs
 	if err := decodeToolArgs(rawArgs, &a); err != nil {
 		return nil, err
+	}
+	if !a.Engaged {
+		return nil, errors.New("resume requires owner step-up in the local UI")
 	}
 	why := nonEmpty(strings.TrimSpace(a.Reason), "agent_approved")
 	ks, err := s.syncGlobalKill(ctx, a.Engaged, why, "agent_approved")
@@ -2114,7 +1641,7 @@ func (h *HTTPHandler) tasksStreamSSE(w http.ResponseWriter, r *http.Request, tok
 			if !ok {
 				return
 			}
-			evtName := evt.Event
+			evtName := string(evt.Event)
 			if evtName == "" {
 				evtName = "event"
 			}

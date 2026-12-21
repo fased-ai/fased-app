@@ -72,7 +72,8 @@ func TestEngineStopCancelsLongRunningReflectHookImmediately(t *testing.T) {
 func TestRunTaskNowFailsClosedOnRiskCapDBError(t *testing.T) {
 	t.Parallel()
 	eng, err := NewEngine(Config{
-		DataDir: t.TempDir(),
+		ReadPaperExposure: flatPaperExposure(time.Now),
+		DataDir:           t.TempDir(),
 		DomainRunner: func(_ context.Context, _ Task, _ RunInput) (RunOutput, error) {
 			t.Error("DomainRunner must NOT execute when risk cap check fails")
 			return RunOutput{Status: "completed"}, nil

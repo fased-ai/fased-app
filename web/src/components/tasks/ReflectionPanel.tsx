@@ -89,7 +89,9 @@ export function ReflectionPanel({
     enabled: Boolean(task.reflectionPolicy?.enabled),
     cadenceRuns: task.reflectionPolicy?.cadenceRuns || 5,
     minRunsForEval: task.reflectionPolicy?.minRunsForEval || 3,
-    autoPromote: Boolean(task.reflectionPolicy?.autoPromote),
+    autoPromote:
+      task.goalDomain === "mining" &&
+      Boolean(task.reflectionPolicy?.autoPromote),
     maxDrawdownPct: task.reflectionPolicy?.maxDrawdownPct || 15,
     validationMode:
       task.reflectionPolicy?.validationMode ||
@@ -133,24 +135,26 @@ export function ReflectionPanel({
             </select>
           </label>
 
-          <label
-            className="tsk-check"
-            title={
-              autoPromoteAllowed
-                ? t("Auto-promote")
-                : t(
-                    "Auto-promote requires Automatic approval on untainted tasks",
-                  )
-            }
-          >
-            <input
-              type="checkbox"
-              checked={policy.autoPromote && autoPromoteAllowed}
-              disabled={busy || !autoPromoteAllowed}
-              onChange={(e) => patchPolicy({ autoPromote: e.target.checked })}
-            />
-            <span>{t("Auto-promote")}</span>
-          </label>
+          {task.goalDomain === "mining" && (
+            <label
+              className="tsk-check"
+              title={
+                autoPromoteAllowed
+                  ? t("Auto-promote")
+                  : t(
+                      "Auto-promote requires Automatic approval on untainted tasks",
+                    )
+              }
+            >
+              <input
+                type="checkbox"
+                checked={policy.autoPromote && autoPromoteAllowed}
+                disabled={busy || !autoPromoteAllowed}
+                onChange={(e) => patchPolicy({ autoPromote: e.target.checked })}
+              />
+              <span>{t("Auto-promote")}</span>
+            </label>
+          )}
         </div>
 
         <button

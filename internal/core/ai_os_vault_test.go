@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/tailnet"
 )
 
@@ -38,13 +39,13 @@ func TestOSProtectedVaultLifecycleAndRestartUnseal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v, err := s.AIConnection()
+	v, err := s.AI.AIConnection()
 	if err != nil || !v.OSVaultAvailable || !v.PersistentTaskAccessAvailable || !v.LiveCallsEnabled {
 		_ = s.Close()
 		t.Fatalf("unexpected OS vault view: %+v err=%v", v, err)
 	}
 	// Passwordless save when OS protection is available.
-	added, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	added, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:         "add",
 		Provider:       "local",
 		Name:           "Passwordless Local",
@@ -55,29 +56,32 @@ func TestOSProtectedVaultLifecycleAndRestartUnseal(t *testing.T) {
 		_ = s.Close()
 		t.Fatalf("passwordless save failed: %+v err=%v", added, err)
 	}
-	raw, err := ReadPrivateFile(s.aiVaultPath())
+	raw, err := ReadPrivateFile(s.AI.AiVaultPath())
 	if err != nil || bytes.Contains(raw, []byte(localModels.URL)) {
 		_ = s.Close()
 		t.Fatal("plaintext leaked in vault", err)
 	}
-	env, err := s.readAIVault(added.Ref)
+	env, err := s.AI.ReadAIVault(added.Ref)
 	if err != nil || !env.OSProtected {
 		_ = s.Close()
 		t.Fatal("envelope missing osProtected", err)
 	}
-	if _, err = s.openAIVault(env, testVaultPassword); err == nil {
+	if _, err = s.AI.OpenAIVault(env, testVaultPassword); err == nil {
 		_ = s.Close()
 		t.Fatal("OS-protected envelope accepted explicit passphrase")
 	}
 	// Verify tampering with AAD fields fails closed.
-	for _, mutate := range []func(*aiVaultEnvelope){
-		func(e *aiVaultEnvelope) { e.OSProtected = false },
-		func(e *aiVaultEnvelope) { e.Provider = "openai" },
-		func(e *aiVaultEnvelope) { e.Ciphertext = append([]byte(nil), e.Ciphertext...); e.Ciphertext[0] ^= 1 },
+	for _, mutate := range []func(*providers.AiVaultEnvelope){
+		func(e *providers.AiVaultEnvelope) { e.OSProtected = false },
+		func(e *providers.AiVaultEnvelope) { e.Provider = "openai" },
+		func(e *providers.AiVaultEnvelope) {
+			e.Ciphertext = append([]byte(nil), e.Ciphertext...)
+			e.Ciphertext[0] ^= 1
+		},
 	} {
 		bad := env
 		mutate(&bad)
-		if plain, err := s.openAIVault(bad, ""); err == nil {
+		if plain, err := s.AI.OpenAIVault(bad, ""); err == nil {
 			clear(plain)
 			_ = s.Close()
 			t.Fatal("tampered OS-protected envelope decrypted")
@@ -88,7 +92,7 @@ func TestOSProtectedVaultLifecycleAndRestartUnseal(t *testing.T) {
 		_ = s.Close()
 		t.Fatal(err)
 	}
-	if locked, err := wrongKeyStore.AIConnection(added.Ref); err != nil || !locked.Locked {
+	if locked, err := wrongKeyStore.AI.AIConnection(added.Ref); err != nil || !locked.Locked {
 		_ = wrongKeyStore.Close()
 		_ = s.Close()
 		t.Fatal("wrong OS key unlocked account", locked, err)
@@ -98,7 +102,7 @@ func TestOSProtectedVaultLifecycleAndRestartUnseal(t *testing.T) {
 	// Time past 15m does NOT re-lock OS-protected interactive access.
 	origNow := s.now
 	s.now = func() time.Time { return origNow().Add(2 * time.Hour) }
-	if !s.aiConnectionValid(added.Ref) {
+	if !s.AI.AiConnectionValid(added.Ref) {
 		_ = s.Close()
 		t.Fatal("OS-protected account expired after 15m")
 	}
@@ -113,43 +117,43 @@ func TestOSProtectedVaultLifecycleAndRestartUnseal(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = n.Close() })
-	restored, err := n.AIConnection(added.Ref)
-	if err != nil || restored.Locked || !restored.OSProtected || !n.aiConnectionValid(added.Ref) {
+	restored, err := n.AI.AIConnection(added.Ref)
+	if err != nil || restored.Locked || !restored.OSProtected || !n.AI.AiConnectionValid(added.Ref) {
 		t.Fatalf("restart did not auto-unseal OS-protected account: %+v err=%v", restored, err)
 	}
 
 	// Explicit lock holds across NewSession; 1-click passwordless unlock restores.
-	if locked, err := n.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "lock", Ref: added.Ref}); err != nil || !locked.Locked {
+	if locked, err := n.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "lock", Ref: added.Ref}); err != nil || !locked.Locked {
 		t.Fatal("explicit lock failed", err)
 	}
 	token, err := n.NewSession(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if locked, err := n.AIConnection(added.Ref); err != nil || !locked.Locked {
+	if locked, err := n.AI.AIConnection(added.Ref); err != nil || !locked.Locked {
 		t.Fatal("NewSession bypassed explicit manual lock", err)
 	}
-	if unlocked, err := n.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "unlock", Ref: added.Ref}); err != nil || unlocked.Locked {
+	if unlocked, err := n.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "unlock", Ref: added.Ref}); err != nil || unlocked.Locked {
 		t.Fatal("passwordless unlock failed", err)
 	}
 	// Logout revokes interactive access while signed out; NewSession auto-restores.
 	if err = n.Logout(t.Context(), token); err != nil {
 		t.Fatal(err)
 	}
-	if afterLogout, err := n.AIConnection(added.Ref); err != nil || !afterLogout.Locked {
+	if afterLogout, err := n.AI.AIConnection(added.Ref); err != nil || !afterLogout.Locked {
 		t.Fatal("logout failed to lock OS-protected account", err)
 	}
 	if _, err = n.NewSession(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if afterLogin, err := n.AIConnection(added.Ref); err != nil || afterLogin.Locked {
+	if afterLogin, err := n.AI.AIConnection(added.Ref); err != nil || afterLogin.Locked {
 		t.Fatal("NewSession failed to restore OS-protected account after logout", afterLogin, err)
 	}
 	// Passwordless remove clears the account completely.
-	if _, err = n.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "remove", Ref: added.Ref}); err != nil {
+	if _, err = n.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "remove", Ref: added.Ref}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = os.Stat(n.aiVaultPath()); !os.IsNotExist(err) {
+	if _, err = os.Stat(n.AI.AiVaultPath()); !os.IsNotExist(err) {
 		t.Fatal("remove left credential vault")
 	}
 }
@@ -168,7 +172,7 @@ func TestOSProtectedVaultSignInOAuthAndTaskAccessWithoutPassphrase(t *testing.T)
 			if provider == "google" {
 				startCmd = googleStartCommand(t, false)
 			}
-			v, err := s.ChangeAIConnection(t.Context(), startCmd)
+			v, err := s.AI.ChangeAIConnection(t.Context(), startCmd)
 			if err != nil || v.SignIn == nil || !v.OSVaultAvailable {
 				t.Fatalf("sign-in start failed: %+v err=%v", v, err)
 			}
@@ -180,7 +184,7 @@ func TestOSProtectedVaultSignInOAuthAndTaskAccessWithoutPassphrase(t *testing.T)
 			if resp.StatusCode != 200 {
 				t.Fatal("callback status", resp.StatusCode)
 			}
-			account, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+			account, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 				Action:   "sign-in-complete",
 				SignInID: v.SignIn.ID,
 			})
@@ -188,20 +192,20 @@ func TestOSProtectedVaultSignInOAuthAndTaskAccessWithoutPassphrase(t *testing.T)
 				t.Fatalf("passwordless sign-in-complete failed: %+v err=%v", account, err)
 			}
 			if provider == "openai" || provider == "google" {
-				refreshed, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "sign-in-refresh", Ref: account.Ref})
+				refreshed, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "sign-in-refresh", Ref: account.Ref})
 				if err != nil || refreshed.Locked || !refreshed.OSProtected {
 					t.Fatalf("passwordless sign-in-refresh failed: %+v err=%v", refreshed, err)
 				}
-				disconnected, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "sign-in-disconnect", Ref: account.Ref})
+				disconnected, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "sign-in-disconnect", Ref: account.Ref})
 				if err != nil || !disconnected.Locked {
 					t.Fatalf("passwordless sign-in-disconnect failed: %+v err=%v", disconnected, err)
 				}
 				// Reopening must keep signed-out OAuth accounts locked.
-				s.provider.mu.Lock()
-				s.provider.accounts = map[string]*providerCredential{}
-				s.provider.mu.Unlock()
-				s.restoreOSProtectedConnections(t.Context())
-				stillLocked, err := s.AIConnection(account.Ref)
+				s.AI.State.Mu.Lock()
+				s.AI.State.Accounts = map[string]*providers.ProviderCredential{}
+				s.AI.State.Mu.Unlock()
+				s.AI.RestoreOSProtectedConnections(t.Context())
+				stillLocked, err := s.AI.AIConnection(account.Ref)
 				if err != nil || !stillLocked.Locked {
 					t.Fatalf("signed-out OS account auto-unlocked: %+v err=%v", stillLocked, err)
 				}
@@ -211,10 +215,10 @@ func TestOSProtectedVaultSignInOAuthAndTaskAccessWithoutPassphrase(t *testing.T)
 			if account.AuthMethod != "api_key" && account.CredentialMode == "" {
 				t.Fatalf("unexpected openrouter account metadata: %+v", account)
 			}
-			if _, err = s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "lock", Ref: account.Ref}); err != nil {
+			if _, err = s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "lock", Ref: account.Ref}); err != nil {
 				t.Fatal(err)
 			}
-			if restored, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "unlock", Ref: account.Ref}); err != nil || restored.Locked || !restored.OSProtected {
+			if restored, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "unlock", Ref: account.Ref}); err != nil || restored.Locked || !restored.OSProtected {
 				t.Fatalf("passwordless openrouter unlock failed: %+v err=%v", restored, err)
 			}
 		})
@@ -232,11 +236,11 @@ func TestOSProtectedVaultRefusesWithoutOSSecretsAndPreventsLegacyDowngrade(t *te
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
-	v, err := s.AIConnection()
+	v, err := s.AI.AIConnection()
 	if err != nil || v.OSVaultAvailable {
 		t.Fatalf("expected unavailable OS vault, got %+v err=%v", v, err)
 	}
-	if _, err = s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	if _, err = s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:         "add",
 		Provider:       "openai",
 		Name:           "Should refuse",
@@ -248,7 +252,7 @@ func TestOSProtectedVaultRefusesWithoutOSSecretsAndPreventsLegacyDowngrade(t *te
 
 	// Now inject OS secrets, save a legacy passphrase account explicitly, and confirm empty passphrase is refused on unlock/remove.
 	s.taskSecrets = &testTaskSecrets{key: bytes.Repeat([]byte{94}, 32)}
-	legacy, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	legacy, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:         "add",
 		Provider:       "local",
 		Name:           "Legacy passphrase",
@@ -259,9 +263,9 @@ func TestOSProtectedVaultRefusesWithoutOSSecretsAndPreventsLegacyDowngrade(t *te
 	if err != nil || legacy.OSProtected {
 		t.Fatalf("explicit passphrase unexpectedly marked osProtected: %+v err=%v", legacy, err)
 	}
-	s.lockAIConnection()
+	s.AI.LockAIConnection()
 	for _, action := range []string{"unlock", "remove"} {
-		if _, err = s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: action, Ref: legacy.Ref}); err == nil {
+		if _, err = s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: action, Ref: legacy.Ref}); err == nil {
 			t.Fatalf("legacy passphrase account accepted empty passphrase for %s", action)
 		}
 	}
@@ -270,9 +274,9 @@ func TestOSProtectedVaultRefusesWithoutOSSecretsAndPreventsLegacyDowngrade(t *te
 func TestNativeProviderRouterAndLongDeadline(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
-	s.provider.apiCredentials = true
+	s.AI.State.ApiCredentials = true
 	// OpenAI transport must respect caller deadline > 5s instead of killing streams at 5s.
-	tr := newOpenAITransport()
+	tr := providers.NewOpenAITransport()
 	var seenHeader string
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seenHeader = r.Header.Get("Authorization")
@@ -280,26 +284,26 @@ func TestNativeProviderRouterAndLongDeadline(t *testing.T) {
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 	t.Cleanup(server.Close)
-	router := s.providerRuntimeTransport()
-	if _, ok := router.(nativeProviderRouter); !ok {
+	router := s.AI.ProviderRuntimeTransport()
+	if _, ok := router.(providers.NativeProviderRouter); !ok {
 		t.Fatalf("expected nativeProviderRouter, got %T", router)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
-	ctx = context.WithValue(ctx, providerNameContextKey{}, "openai")
+	ctx = context.WithValue(ctx, providers.ProviderNameContextKey{}, "openai")
 	req, _ := http.NewRequestWithContext(ctx, "POST", "https://api.openai.com/v1/responses", strings.NewReader(`{}`))
 	req.Header.Set("Authorization", "Bearer "+disposableAPIInput)
 	var (
 		seenDeadline    time.Time
 		seenHasDeadline bool
 	)
-	tr.wire.TLSClientConfig.RootCAs = server.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
-	tr.wire.TLSClientConfig.InsecureSkipVerify = true
-	tr.wire.Proxy = func(pr *http.Request) (*url.URL, error) {
+	tr.Wire.TLSClientConfig.RootCAs = server.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+	tr.Wire.TLSClientConfig.InsecureSkipVerify = true
+	tr.Wire.Proxy = func(pr *http.Request) (*url.URL, error) {
 		seenDeadline, seenHasDeadline = pr.Context().Deadline()
 		return nil, nil
 	}
-	tr.wire.DialContext = func(c context.Context, netw, addr string) (net.Conn, error) {
+	tr.Wire.DialContext = func(c context.Context, netw, addr string) (net.Conn, error) {
 		if addr != "api.openai.com:443" {
 			return nil, errors.New("unexpected origin: " + addr)
 		}
@@ -310,14 +314,14 @@ func TestNativeProviderRouterAndLongDeadline(t *testing.T) {
 		t.Fatalf("long-deadline RoundTrip failed: %v", err)
 	}
 	res.Body.Close()
-	if !seenHasDeadline || time.Until(seenDeadline) < 40*time.Second || tr.wire.ResponseHeaderTimeout < 60*time.Second {
-		t.Fatalf("request deadline truncated or timeout unsafe: has=%v until=%v headerTimeout=%v", seenHasDeadline, time.Until(seenDeadline), tr.wire.ResponseHeaderTimeout)
+	if !seenHasDeadline || time.Until(seenDeadline) < 40*time.Second || tr.Wire.ResponseHeaderTimeout < 60*time.Second {
+		t.Fatalf("request deadline truncated or timeout unsafe: has=%v until=%v headerTimeout=%v", seenHasDeadline, time.Until(seenDeadline), tr.Wire.ResponseHeaderTimeout)
 	}
 	if res.StatusCode != http.StatusOK || seenHeader != "Bearer "+disposableAPIInput {
 		t.Fatalf("unexpected response/header: status=%d auth=%q", res.StatusCode, seenHeader)
 	}
 	// Verify nativeProviderRouter rejects mismatched provider/origin before any network dial.
-	badReq, _ := http.NewRequestWithContext(context.WithValue(t.Context(), providerNameContextKey{}, "anthropic"), "POST", "https://api.openai.com/v1/responses", strings.NewReader(`{}`))
+	badReq, _ := http.NewRequestWithContext(context.WithValue(t.Context(), providers.ProviderNameContextKey{}, "anthropic"), "POST", "https://api.openai.com/v1/responses", strings.NewReader(`{}`))
 	badReq.Header.Set("x-api-key", disposableAPIInput)
 	badReq.Header.Set("anthropic-version", "2026-10-21")
 	if _, err = router.RoundTrip(badReq); err == nil {
@@ -325,7 +329,7 @@ func TestNativeProviderRouterAndLongDeadline(t *testing.T) {
 	}
 	// A testOnly credential must never acquire a live provider transport even on an enabled store.
 	s.providerFixture = false
-	testConn, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	testConn, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:         "add",
 		Provider:       "openai",
 		Name:           "Test-only guard",
@@ -336,7 +340,7 @@ func TestNativeProviderRouterAndLongDeadline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rt := s.providerModelTransport(testConn.Ref); rt != nil {
+	if rt := s.AI.ProviderModelTransport(testConn.Ref); rt != nil {
 		t.Fatalf("expected nil providerModelTransport for TestOnly account, got %T", rt)
 	}
 }
@@ -353,7 +357,7 @@ func TestOSProtectedConnectionsRestoreOnLocalAndRemoteRelogin(t *testing.T) {
 	}
 	defer s.Close()
 	s.providerFixture = true
-	added, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+	added, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 		Action:         "add",
 		Provider:       "openai",
 		Name:           "OS Relogin Fixture",
@@ -365,8 +369,8 @@ func TestOSProtectedConnectionsRestoreOnLocalAndRemoteRelogin(t *testing.T) {
 	}
 	// Locking clears in-memory decrypted secrets; passwordless Local & Remote
 	// session issuance must restore them identically to password login.
-	s.lockAIConnection()
-	locked, _ := s.AIConnection(added.Ref)
+	s.AI.LockAIConnection()
+	locked, _ := s.AI.AIConnection(added.Ref)
 	if !locked.Locked {
 		t.Fatal("lock did not lock OS-protected account")
 	}
@@ -374,7 +378,7 @@ func TestOSProtectedConnectionsRestoreOnLocalAndRemoteRelogin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("localOwnerSession failed: %v", err)
 	}
-	restoredLocal, _ := s.AIConnection(added.Ref)
+	restoredLocal, _ := s.AI.AIConnection(added.Ref)
 	if restoredLocal.Locked {
 		t.Fatal("localOwnerSession did not restore OS-protected AI connection")
 	}
@@ -384,11 +388,11 @@ func TestOSProtectedConnectionsRestoreOnLocalAndRemoteRelogin(t *testing.T) {
 	if _, err = s.remoteSession(t.Context(), device, "", localToken); err != nil {
 		t.Fatalf("remoteSession initial enrollment failed: %v", err)
 	}
-	s.lockAIConnection()
+	s.AI.LockAIConnection()
 	if _, err = s.remoteSession(t.Context(), device, "", ""); err != nil {
 		t.Fatalf("remoteSession re-login failed: %v", err)
 	}
-	restoredRemote, _ := s.AIConnection(added.Ref)
+	restoredRemote, _ := s.AI.AIConnection(added.Ref)
 	if restoredRemote.Locked {
 		t.Fatal("remoteSession did not restore OS-protected AI connection")
 	}

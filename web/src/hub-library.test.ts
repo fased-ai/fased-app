@@ -307,3 +307,12 @@ describe("hub-library helpers", () => {
     expect(res.curves[0]?.weights).toEqual([10, 22, 36, 22, 10]);
   });
 });
+
+it("includes desk blueprints only in the strategy Hub alongside flows and strategies", () => {
+  const desk = { kind: "desk_blueprint", payload: "{}" } as const;
+  expect(isStrategyHubPackage(desk)).toBe(true);
+  expect(isIndicatorHubPackage(desk)).toBe(false);
+  for (const kind of ["watchlist_pack", "wen_curve", "skill"] as const) {
+    expect(isStrategyHubPackage({ ...desk, kind })).toBe(false);
+  }
+});

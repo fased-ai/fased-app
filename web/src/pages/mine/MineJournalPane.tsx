@@ -1,3 +1,4 @@
+import { MineAccounting } from "./MineAccounting";
 import { Suspense, useMemo, useState } from "react";
 import { lazyWithRetry } from "../../lib/chunk-recovery";
 import type {
@@ -103,6 +104,7 @@ export function MineJournalPane({
   return (
     <div className="mine-round-journal-wrap">
       <Suspense fallback={<p className="wrx-muted-line">Loading…</p>}>
+        <MineAccounting portfolio={portfolio} walletId={selectedWalletId} />
         <MineTradingJournal
           onWalletOverview={onWalletOverview}
           rounds={journalRounds}

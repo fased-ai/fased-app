@@ -1,12 +1,7 @@
 import type { Dispatch, SetStateAction } from "react";
-import type { EVMWallet } from "../../evm-wallets";
 import {
   checkAddressPoisoning,
-  preparePrivateSend,
-  prepareSolanaBridge,
   prepareWalletReview,
-  quotePrivateSend,
-  quoteSolanaBridge,
   quoteWalletJupiterSwap,
   scanReclaimRent,
   type AddressBookEntry,
@@ -14,10 +9,7 @@ import {
   type BatchConsolidateResponse,
   type BatchDisperseResponse,
   type CoreRequestOnly,
-  type PanicEvacuateResponse,
-  type RawKeyExport,
   type RentReclaimResponse,
-  type SolanaBridgeChain,
   type SolanaWallet,
   type VenueAccountPublic,
   type WalletBalanceResult,
@@ -35,8 +27,6 @@ import { ClusterRecoveryModal } from "./ClusterRecoveryModal";
 import { CreateClusterModal } from "./CreateClusterModal";
 import { CreateWalletModal, type CreateModalTab } from "./CreateWalletModal";
 import type { RpcClusterChoice } from "./wallet-helpers";
-import { EvacuateVaultModal } from "./EvacuateVaultModal";
-import { ExportPrivateKeyModal } from "./ExportPrivateKeyModal";
 import { GlobalRpcModal } from "./GlobalRpcModal";
 import { HyperliquidBridgeModal } from "./HyperliquidBridgeModal";
 import { ReceiveModal } from "./ReceiveModal";
@@ -48,7 +38,6 @@ import type { useWalletStepUp } from "./useWalletStepUp";
 export function WalletModals({
   core,
   wallets,
-  evmWallets = [],
   clusters,
   selected,
   selBalance,
@@ -56,7 +45,6 @@ export function WalletModals({
   setAddressBook,
   defaultRpc,
   securityPosture,
-  rawKeyExportAllowed,
   busy,
   setBusy,
   setError,
@@ -69,10 +57,6 @@ export function WalletModals({
   setReceiveOpen,
   sendModal,
   setSendModal,
-  exportKeyOpen,
-  setExportKeyOpen,
-  revealedKey,
-  setRevealedKey,
   backupOpen,
   setBackupOpen,
   backupResult,
@@ -80,8 +64,6 @@ export function WalletModals({
   setAddressBookOpen,
   bridgeModal,
   setBridgeModal,
-  panicOpen,
-  setPanicOpen,
   createClusterOpen,
   setCreateClusterOpen,
   clusterRecoveryModal,
@@ -102,9 +84,7 @@ export function WalletModals({
   onActivateMining,
   onActivateTrading,
   onExecuteReview,
-  onRevealPrivateKey,
   onExportBackup,
-  onRunPanic,
   onCreateCluster,
   onExportClusterRecovery,
   onImportClusterRecovery,
@@ -113,7 +93,6 @@ export function WalletModals({
 }: {
   core: CoreRequestOnly;
   wallets: SolanaWallet[];
-  evmWallets?: EVMWallet[];
   clusters: WalletCluster[];
   selected: SolanaWallet | null;
   selBalance?: WalletBalanceResult;
@@ -121,7 +100,6 @@ export function WalletModals({
   setAddressBook: Dispatch<SetStateAction<AddressBookEntry[]>>;
   defaultRpc: WalletRPCStatus | null;
   securityPosture: WalletSecurityPosture | null;
-  rawKeyExportAllowed: boolean;
   busy: boolean;
   setBusy: (v: boolean) => void;
   setError: (v: string) => void;
@@ -151,8 +129,6 @@ export function WalletModals({
     mode: SendSwapMode;
     mint: string;
     decimals: string;
-    bridgeChain?: SolanaBridgeChain;
-    bridgeDest?: string;
   };
   setSendModal: Dispatch<
     SetStateAction<{
@@ -160,14 +136,8 @@ export function WalletModals({
       mode: SendSwapMode;
       mint: string;
       decimals: string;
-      bridgeChain?: SolanaBridgeChain;
-      bridgeDest?: string;
     }>
   >;
-  exportKeyOpen: boolean;
-  setExportKeyOpen: (v: boolean) => void;
-  revealedKey: RawKeyExport | null;
-  setRevealedKey: (v: RawKeyExport | null) => void;
   backupOpen: boolean;
   setBackupOpen: (v: boolean) => void;
   backupResult: { fingerprint: string; filename: string } | null;
@@ -177,8 +147,6 @@ export function WalletModals({
   setBridgeModal: Dispatch<
     SetStateAction<{ open: boolean; account?: VenueAccountPublic | null }>
   >;
-  panicOpen: boolean;
-  setPanicOpen: (v: boolean) => void;
   createClusterOpen: boolean;
   setCreateClusterOpen: (v: boolean) => void;
   clusterRecoveryModal: {
@@ -241,13 +209,7 @@ export function WalletModals({
   onActivateMining: (target: SolanaWallet) => Promise<void>;
   onActivateTrading: (target: SolanaWallet) => Promise<void>;
   onExecuteReview: (rev: WalletReview) => Promise<boolean>;
-  onRevealPrivateKey: () => Promise<void>;
   onExportBackup: (passphrase: string) => Promise<void>;
-  onRunPanic: (req: {
-    destinationVault: string;
-    dryRun: boolean;
-    reason?: string;
-  }) => Promise<PanicEvacuateResponse | null>;
   onCreateCluster: (req: {
     name: string;
     count: number;
@@ -335,9 +297,8 @@ export function WalletModals({
 
       {receiveOpen && selected && (
         <ReceiveModal
-          core={core}
-          wallet={selected}
-          evmWallets={evmWallets}
+          name={selected.name}
+          address={selected.publicKey}
           t={t}
           onClose={() => setReceiveOpen(false)}
         />
@@ -347,14 +308,11 @@ export function WalletModals({
         <SendSwapModal
           wallet={selected}
           wallets={wallets}
-          evmWallets={evmWallets}
           addressBook={addressBook}
           balance={selBalance}
           initialMode={sendModal.mode}
           initialMint={sendModal.mint}
           initialDecimals={sendModal.decimals}
-          initialBridgeChain={sendModal.bridgeChain}
-          initialBridgeDest={sendModal.bridgeDest}
           busy={busy}
           t={t}
           onClose={() => setSendModal((p) => ({ ...p, open: false }))}
@@ -364,58 +322,6 @@ export function WalletModals({
             setError("");
             try {
               const res = await prepareWalletReview(core, selected.id, req);
-              await loadActivity(selected.id);
-              return res.review;
-            } finally {
-              setBusy(false);
-            }
-          }}
-          onQuotePrivateSend={async (req) => {
-            setBusy(true);
-            setError("");
-            try {
-              return await quotePrivateSend(core, {
-                sourceWalletId: selected.id,
-                ...req,
-              });
-            } finally {
-              setBusy(false);
-            }
-          }}
-          onPreparePrivateSend={async (req) => {
-            setBusy(true);
-            setError("");
-            try {
-              const res = await preparePrivateSend(core, {
-                sourceWalletId: selected.id,
-                ...req,
-              });
-              await loadActivity(selected.id);
-              return res.review;
-            } finally {
-              setBusy(false);
-            }
-          }}
-          onQuoteBridge={async (req) => {
-            setBusy(true);
-            setError("");
-            try {
-              return await quoteSolanaBridge(core, {
-                sourceWalletId: selected.id,
-                ...req,
-              });
-            } finally {
-              setBusy(false);
-            }
-          }}
-          onPrepareBridge={async (req) => {
-            setBusy(true);
-            setError("");
-            try {
-              const res = await prepareSolanaBridge(core, {
-                sourceWalletId: selected.id,
-                ...req,
-              });
               await loadActivity(selected.id);
               return res.review;
             } finally {
@@ -449,20 +355,6 @@ export function WalletModals({
             }
           }}
           onExecuteReview={onExecuteReview}
-        />
-      )}
-
-      {exportKeyOpen && selected && rawKeyExportAllowed && (
-        <ExportPrivateKeyModal
-          wallet={selected}
-          revealed={revealedKey}
-          busy={busy}
-          t={t}
-          onRequestReveal={onRevealPrivateKey}
-          onClose={() => {
-            setRevealedKey(null);
-            setExportKeyOpen(false);
-          }}
         />
       )}
 
@@ -506,16 +398,6 @@ export function WalletModals({
           t={t}
           onExecuteReview={onExecuteReview}
           onClose={() => setBridgeModal({ open: false, account: null })}
-        />
-      )}
-
-      {panicOpen && (
-        <EvacuateVaultModal
-          wallets={wallets}
-          busy={busy}
-          t={t}
-          onRunPanic={onRunPanic}
-          onClose={() => setPanicOpen(false)}
         />
       )}
 
@@ -589,7 +471,7 @@ export function WalletModals({
               setBusy(false);
             }
           }}
-          onOpenEvacuate={() => setPanicOpen(true)}
+
           onClose={() => setBatchOpsOpen(false)}
         />
       )}

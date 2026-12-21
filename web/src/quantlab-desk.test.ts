@@ -159,31 +159,21 @@ describe("quantlab-desk helpers", () => {
       symbol: "BTC",
     });
 
-    stageTradeChartHandoff(
-      {
-        kind: "select_account",
-        accountId: "venue:hl-1",
-      },
-      memStorage,
-    );
-    expect(consumeTradeChartHandoff(memStorage)).toEqual({
-      kind: "select_account",
-      accountId: "venue:hl-1",
-    });
-
-    stageTradeChartHandoff(
-      {
-        kind: "select_account",
-        accountId: "venue:hl-1",
-        vaultAddress: "0x1111111111111111111111111111111111111111",
-      },
-      memStorage,
-    );
-    expect(consumeTradeChartHandoff(memStorage)).toEqual({
-      kind: "select_account",
-      accountId: "venue:hl-1",
-      vaultAddress: "0x1111111111111111111111111111111111111111",
-    });
+    for (const vaultAddress of [
+      undefined,
+      "0x1111111111111111111111111111111111111111",
+    ]) {
+      memStorage.setItem(
+        TRADE_CHART_HANDOFF_KEY,
+        JSON.stringify({
+          kind: "select_account",
+          accountId: "venue:hl-1",
+          vaultAddress,
+        }),
+      );
+      expect.soft(consumeTradeChartHandoff(memStorage)).toBeNull();
+      expect(memStorage.getItem(TRADE_CHART_HANDOFF_KEY)).toBeNull();
+    }
 
     stageTradeChartHandoff(
       {

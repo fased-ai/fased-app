@@ -219,22 +219,8 @@ func TestWorldIntelHTTPAndAgentMCPIntegration(t *testing.T) {
 	goodTriageCfg.Body.Close()
 
 	putX := doV2JSONRequest(t, http.MethodPut, ts.URL+"/api/v1/intel/x-list", ts.URL, token, csrf, `{"listId":"190012345","bearerToken":"x-secret-bearer-do-not-echo","dailyPostLimit":500}`, "application/json")
-	if putX.StatusCode != http.StatusOK {
-		putX.Body.Close()
-		t.Fatalf("PUT /api/v1/intel/x-list expected 200, got %d", putX.StatusCode)
-	}
-	var xBody map[string]any
-	_ = json.NewDecoder(putX.Body).Decode(&xBody)
 	putX.Body.Close()
-	rawX, _ := json.Marshal(xBody)
-	if strings.Contains(string(rawX), "x-secret-bearer-do-not-echo") || xBody["hasBearerToken"] != true {
-		t.Fatalf("x-list response leaked secret or missing hasBearerToken: %s", string(rawX))
+	if putX.StatusCode != 404 {
+		t.Fatal("stored X credentials accepted")
 	}
-
-	auditX := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/intel/x-list/audit", ts.URL, token, csrf, `{}`, "application/json")
-	if auditX.StatusCode != http.StatusOK {
-		auditX.Body.Close()
-		t.Fatalf("POST /api/v1/intel/x-list/audit expected 200, got %d", auditX.StatusCode)
-	}
-	auditX.Body.Close()
 }

@@ -15,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/fased-ai/fased-app/internal/netguard"
 )
 
 func TestWaveS1OwnerAuthNoAutoEnrollNoAppConfigureAndRateLimit(t *testing.T) {
@@ -171,7 +173,7 @@ func TestWaveS1ActorBypassBlockedForManualReview(t *testing.T) {
 		t.Fatalf("expected ErrRoleDenied for unbound AgentID, got %v", err)
 	}
 
-	// Legitimate bound agent prepared with IsBotOrAuto:true succeeds with matching actor="agent:agent-ok".
+	// A matching agent may prepare a review, but trade authority cannot authorize transfers.
 	botRev, err := client.PrepareReview(ctx, PrepareReviewRequest{
 		WalletID:    w.ID,
 		Operation:   "solana.nativeTransfer",
@@ -187,8 +189,8 @@ func TestWaveS1ActorBypassBlockedForManualReview(t *testing.T) {
 	if _, err := client.ExecuteNativeReview(ctx, w.ID, botRev.ID, "trade-bot"); !errors.Is(err, ErrOwnerAuthRequired) {
 		t.Fatalf("expected ErrOwnerAuthRequired when actor mismatches rev.AgentID, got %v", err)
 	}
-	if _, err := client.ExecuteNativeReview(ctx, w.ID, botRev.ID, "agent:agent-ok"); err != nil {
-		t.Fatalf("expected bound agent bounded-auto execution to succeed, got %v", err)
+	if _, err := client.ExecuteNativeReview(ctx, w.ID, botRev.ID, "agent:agent-ok"); !errors.Is(err, ErrOwnerAuthRequired) {
+		t.Fatalf("expected owner authorization for a bound agent transfer, got %v", err)
 	}
 }
 
@@ -297,7 +299,7 @@ func TestWaveS1ConcurrentReconcileSingleCapRelease(t *testing.T) {
 func TestWaveS1SSRFHardeningAndMultiIPCDN(t *testing.T) {
 	// H3: Reserved/NAT64 ranges must be rejected.
 	for _, raw := range []string{"0.1.2.3", "192.0.2.1", "198.18.0.1", "64:ff9b::1", "2001:db8::1"} {
-		if IsPublicUnicastIP(netip.MustParseAddr(raw)) {
+		if netguard.IsPublicUnicastIP(netip.MustParseAddr(raw)) {
 			t.Fatalf("expected non-public IP %s rejected", raw)
 		}
 	}

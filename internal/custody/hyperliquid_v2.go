@@ -313,12 +313,8 @@ type HyperliquidKeyPolicyUpdateRequest struct {
 	Frozen                   bool              `json:"frozen,omitempty"`
 }
 
-// UpdateHyperliquidAgentKeyPolicy atomically updates signer-enforced limits for an existing Hyperliquid API key.
-func (s *Service) UpdateHyperliquidAgentKeyPolicy(ctx context.Context, accountID string, req HyperliquidKeyPolicyUpdateRequest) (HyperliquidKeyPublic, error) {
-	acctID, err := validateHyperliquidAccountID(accountID)
-	if err != nil {
-		return HyperliquidKeyPublic{}, err
-	}
+// EffectiveLimits returns the same bounded policy for writes and public readback.
+func (req HyperliquidKeyPolicyUpdateRequest) EffectiveLimits() HyperliquidKeyPolicyUpdateRequest {
 	maxLev := req.MaxLeverage
 	if maxLev == 0 {
 		maxLev = 5
@@ -355,6 +351,21 @@ func (s *Service) UpdateHyperliquidAgentKeyPolicy(ctx context.Context, accountID
 	if allowedAssets == nil {
 		allowedAssets = []string{}
 	}
+
+	req.MaxLeverage, req.MaxNotionalMicroUSD, req.MaxDailyNotionalMicroUSD = maxLev, maxNotional, maxDailyNotional
+	req.AutoApproveMaxMicroUSD, req.AllowedAssets = autoApprove, allowedAssets
+	return req
+}
+
+// UpdateHyperliquidAgentKeyPolicy atomically updates signer-enforced limits for an existing Hyperliquid API key.
+func (s *Service) UpdateHyperliquidAgentKeyPolicy(ctx context.Context, accountID string, req HyperliquidKeyPolicyUpdateRequest) (HyperliquidKeyPublic, error) {
+	acctID, err := validateHyperliquidAccountID(accountID)
+	if err != nil {
+		return HyperliquidKeyPublic{}, err
+	}
+	req = req.EffectiveLimits()
+	maxLev, maxNotional, maxDailyNotional := req.MaxLeverage, req.MaxNotionalMicroUSD, req.MaxDailyNotionalMicroUSD
+	autoApprove, allowedAssets := req.AutoApproveMaxMicroUSD, req.AllowedAssets
 	allowedAssetsJSON, _ := json.Marshal(allowedAssets)
 
 	s.mu.Lock()
@@ -1114,11 +1125,6 @@ func HyperliquidLeverageProofDigest(accountID string, intent venuecrypto.Hyperli
 	return hex.EncodeToString(sum[:])
 }
 
-// HyperliquidBatchOrderProofDigest returns the deterministic SHA-256 owner step-up binding digest for batch orders.
-func HyperliquidBatchOrderProofDigest(accountID string, intent venuecrypto.HyperliquidBatchOrderIntent, policy venuecrypto.HyperliquidPolicy) string {
-	return HyperliquidBatchOrderProofDigestWithLeverageSync(accountID, intent, policy, nil)
-}
-
 // HyperliquidBatchOrderProofDigestWithLeverageSync binds all batch legs, builder fields,
 // margin-mode, reference marks, expiry, and optional bundled leverage sync.
 func HyperliquidBatchOrderProofDigestWithLeverageSync(accountID string, intent venuecrypto.HyperliquidBatchOrderIntent, policy venuecrypto.HyperliquidPolicy, syncLev *venuecrypto.HyperliquidUpdateLeverageIntent) string {
@@ -1196,11 +1202,6 @@ func HyperliquidIsolatedMarginProofDigest(accountID string, intent venuecrypto.H
 	)
 	sum := sha256.Sum256([]byte(canonical))
 	return hex.EncodeToString(sum[:])
-}
-
-// HyperliquidTwapOrderProofDigest returns the SHA-256 binding digest for twapOrder requests.
-func HyperliquidTwapOrderProofDigest(accountID string, intent venuecrypto.HyperliquidTwapOrderIntent, policy venuecrypto.HyperliquidPolicy) string {
-	return HyperliquidTwapOrderProofDigestWithLeverageSync(accountID, intent, policy, nil)
 }
 
 // HyperliquidTwapOrderProofDigestWithLeverageSync binds all TWAP, reference-mark, leverage,

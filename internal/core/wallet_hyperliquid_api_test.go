@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/tradeexec"
+	walletsvc "github.com/fased-ai/fased-app/internal/wallets"
 )
 
 func TestHyperliquidMultiAccountsAndFillsFundingPortfolio(t *testing.T) {
@@ -27,7 +29,7 @@ func TestHyperliquidMultiAccountsAndFillsFundingPortfolio(t *testing.T) {
 		{"HL Alpha", "0x1111111111111111111111111111111111111111"},
 		{"HL Trend", "0x2222222222222222222222222222222222222222"},
 	} {
-		body, _ := json.Marshal(CreateVenueAccountRequest{
+		body, _ := json.Marshal(tradeexec.CreateVenueAccountRequest{
 			Name:        tc.name,
 			AccountType: "hyperliquid_api",
 			Venue:       "hyperliquid",
@@ -49,7 +51,7 @@ func TestHyperliquidMultiAccountsAndFillsFundingPortfolio(t *testing.T) {
 		}
 	}
 
-	accts, err := st.ListVenueAccounts(ctx)
+	accts, err := st.accounts.List()
 	if err != nil || len(accts) != 2 {
 		t.Fatalf("expected 2 HL accounts, got %d (err=%v)", len(accts), err)
 	}
@@ -155,7 +157,7 @@ func TestP3HyperliquidPolicySyncToSignerDaemon(t *testing.T) {
 	ts, token, csrf := startV2HTTPTestServer(t, st)
 	ctx := t.Context()
 
-	created, err := st.CreateVenueAccount(ctx, CreateVenueAccountRequest{
+	created, err := tradeexec.EnrollAccount(ctx, &st.hl, &st.lt, tradeexec.CreateVenueAccountRequest{
 		Name:            "HL Sync Guard",
 		AccountType:     "hyperliquid_api",
 		Venue:           "hyperliquid",
@@ -208,12 +210,16 @@ func TestP3HyperliquidPolicySyncToSignerDaemon(t *testing.T) {
 	if _, err := cs.DeleteHyperliquidAgentKey(ctx, created.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.UpdateVenueAccountPolicy(ctx, created.ID, VenueAccountPolicy{
+	policyTarget, lookupErr := st.accounts.Lookup(created.ID)
+	if lookupErr != nil {
+		t.Fatal(lookupErr)
+	}
+	if _, err := st.UpdateVenueAccountPolicy(ctx, policyTarget, VenueAccountPolicy{
 		ApprovalMode: "bounded_auto", MaxOrderUSD: 900, MaxDailyVolumeUSD: 5000, MaxLeverage: 15,
-	}, nil); err == nil {
+	}, nil, nil); err == nil {
 		t.Fatal("expected fail-closed error when signer Hyperliquid key is missing")
 	}
-	accts, _ := st.ListVenueAccounts(ctx)
+	accts, _ := st.accounts.List()
 	if accts[0].Policy.MaxOrderUSD == 900 {
 		t.Fatal("venue-accounts.json mutated despite failed signer sync!")
 	}
@@ -256,7 +262,7 @@ func TestP4HyperliquidBridgeRejectsLiFiAndBindsAmountProvider(t *testing.T) {
 		{"+Inf", "relay"},
 		{"25", "lifi"},
 	} {
-		if _, qErr := st.QuoteHyperliquidBridge(ctx, HyperliquidBridgeQuoteRequest{
+		if _, qErr := st.funds.QuoteHyperliquidBridge(ctx, walletsvc.HyperliquidBridgeQuoteRequest{
 			SourceWalletID:     devTrader.ID,
 			SourceAsset:        "USDC",
 			AmountHuman:        tc.amt,
@@ -269,11 +275,37 @@ func TestP4HyperliquidBridgeRejectsLiFiAndBindsAmountProvider(t *testing.T) {
 	}
 
 	// 2. Relay quote binds (amount, provider, destination) and is single-use.
+	var relayAmounts []string
 	st.marketDataTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Hostname() != "api.relay.link" {
+			return marketJSONResponse(http.StatusOK, "{}"), nil
+		}
+		var input struct{ Amount string }
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			t.Fatal(err)
+		}
+		relayAmounts = append(relayAmounts, input.Amount)
 		body := `{"steps":[{"items":[{"data":{"depositAddress":"` + quotedAddr + `"}}]}],"details":{"currencyOut":{"amountFormatted":"24.92"},"timeEstimate":18},"fees":{"relayer":{"amountUsd":"0.05"},"gas":{"amountUsd":"0.03"}}}`
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})
-	qRes, err := st.QuoteHyperliquidBridge(ctx, HyperliquidBridgeQuoteRequest{
+	probe := walletsvc.HyperliquidBridgeQuoteRequest{SourceWalletID: "missing", SourceAsset: "USDC", AmountHuman: "8.000001", DestinationAddress: destEVM}
+	if _, err = st.funds.QuoteHyperliquidBridge(ctx, probe); err == nil || len(relayAmounts) != 0 {
+		t.Error("missing wallet fell back to a different quote source")
+	}
+	probe.SourceWalletID = ""
+	if estimate, err := st.funds.QuoteHyperliquidBridge(ctx, probe); err != nil || !estimate.Estimated || estimate.DepositReady || len(relayAmounts) != 0 {
+		t.Error("unbound estimate authorized a deposit")
+	}
+	probe.SourceWalletID = devTrader.ID
+	probe.AmountHuman = "8.0000001"
+	if _, err = st.funds.QuoteHyperliquidBridge(ctx, probe); err == nil || len(relayAmounts) != 0 {
+		t.Error("sub-atomic amount reached relay")
+	}
+	probe.AmountHuman = "8.000001"
+	if _, err = st.funds.QuoteHyperliquidBridge(ctx, probe); err != nil || len(relayAmounts) != 1 || relayAmounts[0] != "8000001" {
+		t.Errorf("wrong relay atomic amount %v %v", relayAmounts, err)
+	}
+	qRes, err := st.funds.QuoteHyperliquidBridge(ctx, walletsvc.HyperliquidBridgeQuoteRequest{
 		SourceWalletID:     devTrader.ID,
 		SourceAsset:        "USDC",
 		AmountHuman:        "25",
@@ -285,7 +317,7 @@ func TestP4HyperliquidBridgeRejectsLiFiAndBindsAmountProvider(t *testing.T) {
 		t.Fatalf("expected valid Relay quote, got %+v err=%v", qRes, err)
 	}
 	// Wrong amount ("26" != "25") MUST be rejected without consuming the "25" quote!
-	if _, mErr := st.PrepareHyperliquidBridgeDeposit(ctx, HyperliquidBridgePrepareRequest{
+	if _, mErr := st.funds.PrepareHyperliquidBridgeDeposit(ctx, walletsvc.HyperliquidBridgePrepareRequest{
 		SourceWalletID:     devTrader.ID,
 		SourceAsset:        "USDC",
 		AmountHuman:        "26",
@@ -296,7 +328,7 @@ func TestP4HyperliquidBridgeRejectsLiFiAndBindsAmountProvider(t *testing.T) {
 	}); !errors.Is(mErr, custody.ErrPolicyDenied) {
 		t.Fatalf("expected mismatched amount rejected with ErrPolicyDenied, got %v", mErr)
 	}
-	if _, okErr := st.PrepareHyperliquidBridgeDeposit(ctx, HyperliquidBridgePrepareRequest{
+	if _, okErr := st.funds.PrepareHyperliquidBridgeDeposit(ctx, walletsvc.HyperliquidBridgePrepareRequest{
 		SourceWalletID:     devTrader.ID,
 		SourceAsset:        "USDC",
 		AmountHuman:        "25",
@@ -308,7 +340,7 @@ func TestP4HyperliquidBridgeRejectsLiFiAndBindsAmountProvider(t *testing.T) {
 		t.Fatalf("expected bound amount prepare to succeed, got %v", okErr)
 	}
 	// Replay must fail closed.
-	if _, repErr := st.PrepareHyperliquidBridgeDeposit(ctx, HyperliquidBridgePrepareRequest{
+	if _, repErr := st.funds.PrepareHyperliquidBridgeDeposit(ctx, walletsvc.HyperliquidBridgePrepareRequest{
 		SourceWalletID:     devTrader.ID,
 		SourceAsset:        "USDC",
 		AmountHuman:        "25",
@@ -325,7 +357,7 @@ func TestP4DeleteVenueAccountFailsClosedOnSignerError(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	st := fixtureStore(t)
-	created, err := st.CreateVenueAccount(ctx, CreateVenueAccountRequest{
+	created, err := tradeexec.EnrollAccount(ctx, &st.hl, &st.lt, tradeexec.CreateVenueAccountRequest{
 		Name:            "HL Delete Guard",
 		AccountType:     "hyperliquid_api",
 		Venue:           "hyperliquid",
@@ -344,8 +376,28 @@ func TestP4DeleteVenueAccountFailsClosedOnSignerError(t *testing.T) {
 	if dErr := st.DeleteVenueAccount(ctx, created.ID); dErr == nil {
 		t.Fatal("expected DeleteVenueAccount to fail closed when signer store is closed")
 	}
-	accts, err := st.ListVenueAccounts(ctx)
+	accts, err := st.accounts.List()
 	if err != nil || len(accts) != 1 || accts[0].ID != created.ID {
 		t.Fatalf("expected venue-accounts.json untouched on signer failure, got %+v err=%v", accts, err)
+	}
+}
+
+func TestVenueFrozenEnrollmentDoesNotGrantAutoApproval(t *testing.T) {
+	s := fixtureStore(t)
+	s.providerFixture = true
+	_, err := tradeexec.EnrollAccount(t.Context(), &s.hl, &s.lt, tradeexec.CreateVenueAccountRequest{Name: "frozen", Venue: "hyperliquid", Network: "testnet", MainAddress: "0x3333333333333333333333333333333333333333", GenerateAgentKey: true, Policy: VenueAccountPolicy{Frozen: true, ApprovalMode: "bounded_auto", MaxOrderUSD: 10, MaxDailyVolumeUSD: 20}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := s.custodyBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := cs.ListHyperliquidAgentKeys(t.Context())
+	if err != nil || len(keys) != 1 {
+		t.Fatal("missing account", err)
+	}
+	if keys[0].AutoApproveMaxMicroUSD != 0 {
+		t.Fatal("frozen account provisioned automatic signer allowance")
 	}
 }

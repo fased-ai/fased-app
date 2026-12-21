@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { formatHubPrice, hubKindLabel, type HubPackage } from "../cloud";
+import { formatHubPrice, hubKindLabel, type HubPackage } from "../hub-library";
 import { Dialog } from "../components/shared";
 import { parseTaskFlowMeta } from "../hub-library";
 import {

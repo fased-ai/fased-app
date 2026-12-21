@@ -10,6 +10,13 @@ import (
 	"errors"
 )
 
+// SealedValue is the shared on-disk envelope for encrypted provider fields.
+type SealedValue struct {
+	Nonce      []byte `json:"nonce"`
+	Ciphertext []byte `json:"ciphertext"`
+	Masked     string `json:"masked,omitempty"`
+}
+
 var ErrUnavailable = errors.New("protected credential storage unavailable")
 var ErrMissing = errors.New("protected credential key not created")
 

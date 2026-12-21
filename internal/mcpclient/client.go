@@ -153,10 +153,6 @@ func readSSERPCResultStream(r io.Reader, expectedID int64) (json.RawMessage, err
 	return nil, errors.New("empty MCP SSE response")
 }
 
-func parseSSERPCResult(raw []byte) (json.RawMessage, error) {
-	return readSSERPCResultStream(bytes.NewReader(raw), 0)
-}
-
 func callRPC(ctx context.Context, client *http.Client, cfg ServerConfig, bearer, sessionID string, id int64, method string, params any, notification bool) (json.RawMessage, string, int, error) {
 	ep, err := ValidateEndpoint(cfg.Endpoint, cfg.AllowLocalhost)
 	if err != nil {

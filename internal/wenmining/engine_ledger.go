@@ -29,12 +29,17 @@ func actorForAutonomous(auto bool, taskID string) string {
 }
 
 func (e *Engine) recordEntry(ctx context.Context, walletID, cluster string, slot uint64, shardID uint8, page uint32, row uint8, nonce uint64, revealed, solEscape bool, kind string, sel *uint8, strat string, sol, sat, btc float64, saltHex, sig, status string) {
-	_, _ = e.insertEntry(ctx, e.db, walletID, cluster, slot, shardID, page, row, nonce, revealed, solEscape, kind, sel, strat, sol, sat, btc, saltHex, sig, status)
+	_, _ = e.insertEntry(ctx, e.db, walletID, cluster, slot, shardID, page, row, nonce, revealed, solEscape, kind, sel, strat, sol, sat, btc, saltHex, sig, status, claimMetadata{})
+}
+
+type claimMetadata struct {
+	automatic    bool
+	completeMask uint8
 }
 
 func (e *Engine) insertEntry(ctx context.Context, db interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
-}, walletID, cluster string, slot uint64, shardID uint8, page uint32, row uint8, nonce uint64, revealed, solEscape bool, kind string, sel *uint8, strat string, sol, sat, btc float64, saltHex, sig, status string) (string, error) {
+}, walletID, cluster string, slot uint64, shardID uint8, page uint32, row uint8, nonce uint64, revealed, solEscape bool, kind string, sel *uint8, strat string, sol, sat, btc float64, saltHex, sig, status string, claim claimMetadata) (string, error) {
 	var b [6]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", err
@@ -65,9 +70,9 @@ func (e *Engine) insertEntry(ctx context.Context, db interface {
 		escInt = 1
 	}
 	result, err := db.ExecContext(ctx, `
-INSERT INTO mining_entries(id, wallet_id, cluster, round_slot, shard_id, page, entry_row, nonce, revealed, sol_escape, kind, selection, strategy_id, amount_sol, amount_sat, amount_btc, salt_hex, tx_signature, status, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, walletID, cluster, int64(slot), int(shardID), int(page), int(row), int64(nonce), revInt, escInt, kind, selVal, strat, sol, sat, btc, sealedSalt, sig, status, nowSec,
+INSERT INTO mining_entries(id, wallet_id, cluster, round_slot, shard_id, page, entry_row, nonce, revealed, sol_escape, kind, selection, strategy_id, amount_sol, amount_sat, amount_btc, salt_hex, tx_signature, status, created_at, auto_claim, claim_complete_mask)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, walletID, cluster, int64(slot), int(shardID), int(page), int(row), int64(nonce), revInt, escInt, kind, selVal, strat, sol, sat, btc, sealedSalt, sig, status, nowSec, claim.automatic, claim.completeMask,
 	)
 	if err != nil {
 		return "", err
@@ -95,7 +100,7 @@ func (e *Engine) listEntriesFiltered(ctx context.Context, cluster, walletID stri
 	if !e.fixture {
 		e.recoverMiningReceipts(ctx, strings.TrimSpace(walletID))
 	}
-	query := `SELECT id, wallet_id, cluster, round_slot, kind, selection, strategy_id, amount_sol, amount_sat, amount_btc, tx_signature, status, created_at FROM mining_entries`
+	query := `SELECT id, wallet_id, cluster, round_slot, kind, selection, strategy_id, amount_sol, amount_sat, amount_btc, tx_signature, status, created_at, mining_task_id, auto_claim FROM mining_entries`
 	var clauses []string
 	var args []any
 	if clean := strings.TrimSpace(walletID); clean != "" {
@@ -120,7 +125,7 @@ func (e *Engine) listEntriesFiltered(ctx context.Context, cluster, walletID stri
 	for rows.Next() {
 		var item EntryHistoryItem
 		var sel sql.NullInt64
-		if err := rows.Scan(&item.ID, &item.WalletID, &item.Cluster, &item.RoundSlot, &item.Kind, &sel, &item.StrategyID, &item.AmountSOL, &item.AmountSAT, &item.AmountBTC, &item.TxSignature, &item.Status, &item.CreatedAt); err != nil {
+		if err := rows.Scan(&item.ID, &item.WalletID, &item.Cluster, &item.RoundSlot, &item.Kind, &sel, &item.StrategyID, &item.AmountSOL, &item.AmountSAT, &item.AmountBTC, &item.TxSignature, &item.Status, &item.CreatedAt, &item.MiningTaskID, &item.AutoClaim); err != nil {
 			return nil, err
 		}
 		if sel.Valid && sel.Int64 >= 0 && sel.Int64 <= 4 {

@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   activateIntelPacks,
-  auditXListMembership,
   baseTickerFromSymbol,
   buildChartEventPins,
   buildIntelChatPrompt,
@@ -11,7 +10,6 @@ import {
   cleanWireHeadline,
   displayEventTitle,
   eventMatchesTopic,
-  fetchCuratedXCatalog,
   fetchIntelDirectory,
   fetchIntelEvents,
   fetchIntelMap,
@@ -24,7 +22,6 @@ import {
   fetchPredictions,
   fetchSourceScorecards,
   fetchTriageConfig,
-  fetchXListStatus,
   formatCatalystLabel,
   formatCompactUSD,
   formatProbPct,
@@ -36,11 +33,9 @@ import {
   NEWS_CATEGORIES,
   NEWS_REGIONS,
   newsPriorityLabel,
-  resolveLiveVideo,
   runNewsEventStudy,
   saveIntelSource,
   saveTriageConfig,
-  saveXListConfig,
   syncIntelSources,
   testIntelConnector,
   toggleDirectoryEntry,
@@ -57,7 +52,6 @@ import {
   resolveAssetBadgeMeta,
 } from "./components/news/NewsVisualAtoms";
 import { computeChokepointStatuses } from "./components/news/world-map-geo";
-import { CURATED_LIVE_STREAMS } from "./components/news/NewsLiveStreamsModal";
 import { playSquawkChime } from "./components/news/NewsMarketTape";
 import { deduplicateHeadlines } from "./components/news/NewsHeadlineDedupe";
 import { layoutTreemapTiles } from "./components/news/MarketSentimentTreemap";
@@ -270,10 +264,9 @@ describe("news helpers and API wrappers", () => {
     ]);
   });
 
-  it("formats catalyst labels and calls PR 6A.2 stories, pulse, triage, packs, scorecards, and x-list APIs", async () => {
-    expect(formatCatalystLabel("sec_8k")).toBe("SEC 8-K");
+  it("formats catalyst labels and calls PR 6A.2 stories, pulse, triage, packs and scorecards", async () => {
     expect(formatCatalystLabel("central_bank")).toBe("Central Bank");
-    expect(NEWS_CATEGORIES.map((c) => c.id)).toContain("equities");
+    expect(NEWS_CATEGORIES.map((c) => c.id)).not.toContain("equities");
 
     const request = vi.fn(
       async (_path: string, _method?: string, _body?: unknown) => ({}) as never,
@@ -301,9 +294,6 @@ describe("news helpers and API wrappers", () => {
       stage1MinImportance: 55,
       stage1MinCredibility: 45,
     });
-    await fetchXListStatus(core);
-    await saveXListConfig(core, { listId: "1900", dailyPostLimit: 500 });
-    await auditXListMembership(core);
     await runNewsEventStudy(core, {
       venue: "hyperliquid",
       symbol: "BTC",
@@ -324,9 +314,6 @@ describe("news helpers and API wrappers", () => {
       ["intel/scorecards", "GET"],
       ["intel/triage-config", "GET"],
       ["intel/triage-config", "PUT"],
-      ["intel/x-list", "GET"],
-      ["intel/x-list", "PUT"],
-      ["intel/x-list/audit", "POST"],
       ["lab/news-event-study", "POST"],
       ["intel/outcomes?limit=25", "GET"],
     ]);
@@ -503,10 +490,8 @@ describe("news helpers and API wrappers", () => {
       async (_path: string, _method?: string, _body?: unknown) => ({}) as never,
     );
     const core = { request };
-    await fetchCuratedXCatalog(core);
     await toggleIntelSource(core, "oilprice-main", true);
     expect(request.mock.calls).toEqual([
-      ["intel/x-list/catalog"],
       ["intel/sources/oilprice-main/toggle", "POST", { enabled: true }],
     ]);
 
@@ -562,7 +547,7 @@ describe("news helpers and API wrappers", () => {
     const newsTemplates = STRATEGY_WORKFLOW_TEMPLATES.filter(
       (t) => t.category === "news",
     );
-    expect(newsTemplates.length).toBe(6);
+    expect(newsTemplates.length).toBe(5);
 
     for (const tpl of newsTemplates) {
       const g = buildStrategyWorkflowGraph(tpl.id, {
@@ -603,18 +588,10 @@ describe("news helpers and API wrappers", () => {
       true,
     );
 
-    expect(CURATED_LIVE_STREAMS.length).toBeGreaterThanOrEqual(20);
-    for (const s of CURATED_LIVE_STREAMS) {
-      expect(s.watchUrl.startsWith("https://")).toBe(true);
-      expect(s.embedUrl.startsWith("https://www.youtube-nocookie.com/")).toBe(
-        true,
-      );
-    }
-
     expect(() => playSquawkChime()).not.toThrow();
   });
 
-  it("calls PR 6E.1 directory and live-video resolver endpoints cleanly", async () => {
+  it("calls PR 6E.1 directory endpoints cleanly", async () => {
     const calls: Array<[string, string | undefined, unknown]> = [];
     const client = {
       request: vi.fn(async (route: string, method?: string, body?: unknown) => {
@@ -637,7 +614,6 @@ describe("news helpers and API wrappers", () => {
       ["wm-rss-bbc-world", "wm-tg-bnonews"],
       true,
     );
-    await resolveLiveVideo(client, "UCNye-wNBqNL5ZzHSJj3l8Bg");
 
     expect(calls).toEqual([
       [
@@ -654,11 +630,6 @@ describe("news helpers and API wrappers", () => {
         "intel/directory/bulk",
         "POST",
         { ids: ["wm-rss-bbc-world", "wm-tg-bnonews"], enabled: true },
-      ],
-      [
-        "intel/live-video/resolve?channel=UCNye-wNBqNL5ZzHSJj3l8Bg",
-        undefined,
-        undefined,
       ],
     ]);
   });
@@ -800,8 +771,8 @@ describe("news helpers and API wrappers", () => {
     expect(classifyDivergenceSignal(1.0, 0.0, 0)).toBe("quiet");
   });
 
-  it("manages 8 desk templates, Bento reorder/resize, multi-instance addPane, and Hybrid Follow Desk / Pin Filter sync (PR 6F.2)", () => {
-    expect(NEWS_DESK_TEMPLATES).toHaveLength(8);
+  it("manages 7 desk templates, Bento reorder/resize, multi-instance addPane, and Hybrid Follow Desk / Pin Filter sync (PR 6F.2)", () => {
+    expect(NEWS_DESK_TEMPLATES).toHaveLength(7);
     expect(NEWS_PANE_CATALOG.length).toBeGreaterThanOrEqual(16);
 
     const store = createDefaultDeskStore();
@@ -873,9 +844,6 @@ describe("news helpers and API wrappers", () => {
     expect(
       filterWatchlistForTopic(sampleWl, "crypto").map((i) => i.symbol),
     ).toEqual(["BTC"]);
-    expect(
-      filterWatchlistForTopic(sampleWl, "equities").map((i) => i.symbol),
-    ).toEqual(["NVDA", "SPX"]);
     expect(
       filterWatchlistForTopic(sampleWl, "commodities").map((i) => i.symbol),
     ).toEqual(["GOLD", "EURUSD"]);
@@ -1113,7 +1081,6 @@ describe("news helpers and API wrappers", () => {
     }
 
     expect(getMarketTapeSymbolsForTopic("crypto")).toContain("SOL");
-    expect(getMarketTapeSymbolsForTopic("equities")).toContain("NVDA");
     expect(getMarketTapeSymbolsForTopic("commodities")).toContain("XAU");
     expect(topicUsesPredictionTape("predictions")).toBe(true);
     expect(topicUsesPredictionTape("geo")).toBe(true);

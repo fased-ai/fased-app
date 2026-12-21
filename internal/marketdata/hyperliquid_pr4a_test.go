@@ -10,7 +10,7 @@ func TestHyperliquidPR4AParsingAndCatalog(t *testing.T) {
 
 	t.Run("core perps compute 8h funding rate and strict category", func(t *testing.T) {
 		raw := `[{"universe":[{"name":"BTC","szDecimals":5,"maxLeverage":40},{"name":"ETH","szDecimals":4,"maxLeverage":25}]},[{"funding":"0.0000125","openInterest":"22770","prevDayPx":"95000","dayNtlVlm":"2878118636","oraclePx":"96000","markPx":"96290"},{"funding":"0.00001","openInterest":"1000","prevDayPx":"3300","dayNtlVlm":"710000000","oraclePx":"3400","markPx":"3420"}]]`
-		items, err := parseHyperliquidMetaAndAssetCtxs([]byte(raw), nowSec)
+		items, err := parseHyperliquidMetaAndAssetCtxsForVenue(VenueHyperliquid, []byte(raw), nowSec)
 		if err != nil {
 			t.Fatalf("parseHyperliquidMetaAndAssetCtxs: %v", err)
 		}
@@ -38,7 +38,7 @@ func TestHyperliquidPR4AParsingAndCatalog(t *testing.T) {
 		}
 
 		xyzRaw := `[{"universe":[{"name":"xyz:XYZ100","szDecimals":4,"maxLeverage":30},{"name":"xyz:NVDA","szDecimals":3,"maxLeverage":10}]},[{"funding":"0.00000625","openInterest":"12853","prevDayPx":"26464","dayNtlVlm":"372294254","oraclePx":"26655","markPx":"26659"},{"funding":"0.000040375","openInterest":"3000600","prevDayPx":"130.5","dayNtlVlm":"278769129","oraclePx":"130.7","markPx":"130.75"}]]`
-		items, err := parseHyperliquidHip3MetaAndAssetCtxs("xyz", 1, []byte(xyzRaw), nowSec)
+		items, err := parseHyperliquidHip3MetaAndAssetCtxsForVenue(VenueHyperliquid, "xyz", 1, []byte(xyzRaw), nowSec)
 		if err != nil {
 			t.Fatalf("parseHyperliquidHip3MetaAndAssetCtxs: %v", err)
 		}

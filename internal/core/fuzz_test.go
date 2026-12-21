@@ -18,7 +18,10 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
+
+	"github.com/fased-ai/fased-app/internal/agents"
+	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/providers"
 )
 
 var (
@@ -72,8 +75,8 @@ func FuzzUniqueAIJSON(f *testing.F) {
 		f.Add([]byte(s))
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
-		okFull := uniqueAIJSON(data)
-		okSmall := uniqueAIJSON(data, 64)
+		okFull := providers.UniqueJSON(data)
+		okSmall := providers.UniqueJSON(data, 64)
 		if okFull && len(bytes.TrimSpace(data)) == 0 {
 			t.Fatal("uniqueAIJSON accepted whitespace-only input")
 		}
@@ -112,8 +115,8 @@ func FuzzProviderV2SSEStream(f *testing.F) {
 		f.Add([]byte(s))
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
-		_, _ = parseResponsesV2SSE(bytes.NewReader(data), providerStreamCallbacks{
-			onTextDelta: func(delta string) {
+		_, _ = providers.ParseResponsesV2SSE(bytes.NewReader(data), agents.Callbacks{
+			OnTextDelta: func(delta string) {
 				_ = len(delta)
 			},
 		})
@@ -136,46 +139,46 @@ func FuzzProviderSignInCallbacks(f *testing.F) {
 	for _, s := range seeds {
 		f.Add(s)
 	}
-	openaiAttempt := &providerSignInAttempt{
-		view:     ProviderSignInView{Provider: "openai", Remote: false},
-		state:    "state_fuzz",
-		redirect: "http://127.0.0.1:1455/auth/callback",
-		client:   "dynamic_agent_client",
+	openaiAttempt := &providers.ProviderSignInAttempt{
+		View:     ProviderSignInView{Provider: "openai", Remote: false},
+		State:    "state_fuzz",
+		Redirect: "http://127.0.0.1:1455/auth/callback",
+		Client:   "dynamic_agent_client",
 	}
-	googleAttempt := &providerSignInAttempt{
-		view:     ProviderSignInView{Provider: "google", Remote: false},
-		state:    "state_fuzz",
-		redirect: "http://127.0.0.1:1455/oauth2callback",
-		client:   "123-fuzz.apps.googleusercontent.com",
+	googleAttempt := &providers.ProviderSignInAttempt{
+		View:     ProviderSignInView{Provider: "google", Remote: false},
+		State:    "state_fuzz",
+		Redirect: "http://127.0.0.1:1455/oauth2callback",
+		Client:   "123-fuzz.apps.googleusercontent.com",
 	}
-	routerLocal := &providerSignInAttempt{
-		view:     ProviderSignInView{Provider: "openrouter", Remote: false},
-		state:    "state_fuzz",
-		redirect: "http://127.0.0.1:3000/",
+	routerLocal := &providers.ProviderSignInAttempt{
+		View:     ProviderSignInView{Provider: "openrouter", Remote: false},
+		State:    "state_fuzz",
+		Redirect: "http://127.0.0.1:3000/",
 	}
-	routerRemote := &providerSignInAttempt{
-		view:     ProviderSignInView{Provider: "openrouter", Remote: true},
-		state:    "state_fuzz",
-		redirect: "http://127.0.0.1:3000/",
+	routerRemote := &providers.ProviderSignInAttempt{
+		View:     ProviderSignInView{Provider: "openrouter", Remote: true},
+		State:    "state_fuzz",
+		Redirect: "http://127.0.0.1:3000/",
 	}
 	f.Fuzz(func(t *testing.T, callback string) {
-		if code, client, _, err := providerSignInCallbackWithScope(openaiAttempt, callback); err == nil {
-			if !validSignInValue(code, 2048) || !validSignInValue(client, 256) || client == "dynamic_agent_client" {
+		if code, client, _, err := providers.ProviderSignInCallbackWithScope(openaiAttempt, callback); err == nil {
+			if !providers.ValidSignInValue(code, 2048) || !providers.ValidSignInValue(client, 256) || client == "dynamic_agent_client" {
 				t.Fatalf("openai callback returned invalid output code=%q client=%q", code, client)
 			}
 		}
-		if code, err := googleSignInCallback(googleAttempt, callback); err == nil {
-			if !validSignInValue(code, 2048) {
+		if code, err := providers.GoogleSignInCallback(googleAttempt, callback); err == nil {
+			if !providers.ValidSignInValue(code, 2048) {
 				t.Fatalf("google callback returned invalid code=%q", code)
 			}
 		}
-		if code, err := routerSignInCallback(routerLocal, callback); err == nil {
-			if !validSignInValue(code, 2048) {
+		if code, err := providers.RouterSignInCallback(routerLocal, callback); err == nil {
+			if !providers.ValidSignInValue(code, 2048) {
 				t.Fatalf("router local callback returned invalid code=%q", code)
 			}
 		}
-		if code, err := routerSignInCallback(routerRemote, callback); err == nil {
-			if !validSignInValue(code, 2048) {
+		if code, err := providers.RouterSignInCallback(routerRemote, callback); err == nil {
+			if !providers.ValidSignInValue(code, 2048) {
 				t.Fatalf("router remote callback returned invalid code=%q", code)
 			}
 		}
@@ -196,14 +199,14 @@ func FuzzValidateOIDCIDToken(f *testing.F) {
 			if useValidJWKS {
 				raw = fuzzRSAJWKS
 			}
-			if len(raw) > 65536 || !uniqueAIJSON(raw, 65536) {
+			if len(raw) > 65536 || !providers.UniqueJSON(raw, 65536) {
 				return errors.New("invalid jwks")
 			}
 			return json.Unmarshal(raw, target)
 		}
-		sub, err := validateOIDCIDToken(context.Background(), nil, "https://auth.openai.com/.well-known/jwks.json", token, client, nonce, fuzzJWTNow, "https://auth.openai.com", fetch)
+		sub, err := providers.ValidateOIDCIDToken(context.Background(), nil, "https://auth.openai.com/.well-known/jwks.json", token, client, nonce, fuzzJWTNow, "https://auth.openai.com", fetch)
 		if err == nil {
-			if !validSignInValue(sub, 512) || strings.Count(token, ".") != 2 {
+			if !providers.ValidSignInValue(sub, 512) || strings.Count(token, ".") != 2 {
 				t.Fatalf("validateOIDCIDToken accepted invalid subject=%q or token=%q", sub, token)
 			}
 		}
@@ -216,40 +219,41 @@ func FuzzVaultCiphertextBoundAndFormats(f *testing.F) {
 	f.Add(byte(7), false, []byte(`{"version":1,"purpose":"jupiter","ref":"test-ref","binding":"`+strings.Repeat("a", 64)+`"}`))
 	f.Add(byte(6), true, []byte(`not-json`))
 	f.Fuzz(func(t *testing.T, version byte, testOnly bool, data []byte) {
-		bound := aiVaultCiphertextBound(aiVaultEnvelope{Version: int(version), TestOnly: testOnly})
+		bound := providers.AiVaultCiphertextBound(providers.AiVaultEnvelope{Version: int(version), TestOnly: testOnly})
 		if bound <= 0 {
 			t.Fatalf("non-positive ciphertext bound %d", bound)
 		}
-		if c, ok := parseProviderSignInCredential(data); ok {
-			if c.Version != 1 || c.Issuer != signInIssuer {
+		if c, ok := providers.ParseProviderSignInCredential(data); ok {
+			if c.Version != 1 || c.Issuer != providers.SignInIssuer {
 				t.Fatalf("invalid parsed openai credential: %+v", c)
 			}
 		}
-		if gc, ok := parseGoogleCredential(data); ok {
-			if gc.Version != 1 || gc.Issuer != googleIssuer {
+		if gc, ok := providers.ParseGoogleCredential(data); ok {
+			if gc.Version != 1 || gc.Issuer != providers.GoogleIssuer {
 				t.Fatalf("invalid parsed google credential: %+v", gc)
 			}
 		}
-		var col aiVaultCollection
+		var col providers.AiVaultCollection
 		if json.Unmarshal(data, &col) == nil {
-			_ = validateAIVaultCollection(col)
+			_ = providers.ValidateAIVaultCollection(col)
 		}
 	})
 }
 
 func FuzzPublicRPCDestinationAndTargetOrdering(f *testing.F) {
-	f.Add("mainnet-beta", "https://api.mainnet-beta.solana.com", "example.com:443", []byte{8, 8, 8, 8, 127, 0, 0, 1})
-	f.Add("devnet", "https://api.devnet.solana.com/", "127.0.0.1:443", []byte{10, 0, 0, 1})
+	f.Add(custody.SolanaMainnetGenesis, "https://api.mainnet-beta.solana.com", "github.com:443", []byte{8, 8, 8, 8, 127, 0, 0, 1})
+	f.Add(custody.SolanaDevnetGenesis, "https://api.devnet.solana.com/", "127.0.0.1:443", []byte{10, 0, 0, 1})
 	f.Add("testnet", "http://169.254.169.254/latest", "host.local:443", []byte{169, 254, 169, 254})
 	f.Add("", "https://example.com:8443/path?x=1", "[::1]:443", []byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1})
-	f.Fuzz(func(t *testing.T, network, rawURL, address string, ipBytes []byte) {
-		g := solanaGenesis(network)
-		if g != "" && network != "mainnet-beta" && network != "devnet" {
-			t.Fatalf("unexpected genesis for unknown network %q: %q", network, g)
+	f.Fuzz(func(t *testing.T, genesis, rawURL, address string, ipBytes []byte) {
+		cluster := custody.ResolveClusterFromGenesis(genesis)
+		if cluster != "custom" && cluster != "mainnet-beta" && cluster != "devnet" && cluster != "testnet" {
+			t.Fatalf("unexpected cluster for genesis %q: %q", genesis, cluster)
 		}
-		if parsed, err := publicRPCURL(rawURL); err == nil {
-			if parsed.Scheme != "https" || !utf8.ValidString(parsed.String()) {
-				t.Fatalf("publicRPCURL admitted unsafe URL %q", parsed.String())
+		if canonical, host, err := custody.ValidateSolanaRPCURLWithOptions(rawURL, false); err == nil {
+			parsed, e := url.Parse(canonical)
+			if e != nil || parsed.Scheme != "https" || host != "https://"+parsed.Host || parsed.User != nil || parsed.Fragment != "" {
+				t.Fatalf("invalid RPC projection %q", host)
 			}
 		}
 		var ips []netip.Addr
@@ -269,7 +273,7 @@ func FuzzPublicRPCDestinationAndTargetOrdering(f *testing.F) {
 		_ = orderPublicRPCTargets(ips)
 		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		defer cancel()
-		_, _ = dialPublicRPC(ctx, "tcp", address, func(context.Context, string, string) ([]netip.Addr, error) {
+		_, _ = dialPublicDesktopRelease(ctx, "tcp", address, func(context.Context, string, string) ([]netip.Addr, error) {
 			if len(ips) == 0 {
 				return nil, io.EOF
 			}

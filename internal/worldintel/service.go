@@ -945,11 +945,6 @@ func (s *Service) GetStory(ctx context.Context, storyID string) (CanonicalStory,
 	return st, ok, nil
 }
 
-// ListAnalysesForStories fetches persisted Layer-3 NewsAnalyses for a batch of story IDs.
-func (s *Service) ListAnalysesForStories(ctx context.Context, storyIDs []string) (map[string]NewsAnalysis, error) {
-	return s.store.listAnalysesForStories(ctx, storyIDs)
-}
-
 // TriageStory runs the Stage-1 deterministic filter -> optional Stage-2 loopback LLM (via
 // internal/localprovider at $0/token) -> optional cloud escalation (>= EscalateThreshold)
 // and persists the resulting Layer-3 NewsAnalysis.
@@ -1095,11 +1090,6 @@ func (s *Service) SaveEngineSetting(ctx context.Context, key string, val any) er
 	return s.store.saveSetting(ctx, key, val, s.now().UTC().Unix())
 }
 
-// NewXListPoller returns an official X API v2 single-List poller backed by this Service's SQLite budget store.
-func (s *Service) NewXListPoller(cfg XListConfig) (*XListPoller, error) {
-	return NewXListPoller(s.store, cfg, s.httpTransport, s.now)
-}
-
 // NewPushEngine creates a reconnectable fast-lane WebSocket runner bound to this Service.
 func (s *Service) NewPushEngine(dialer PushDialer, wantedDIDs []string) *PushEngine {
 	return NewPushEngine(s, dialer, wantedDIDs)
@@ -1198,7 +1188,7 @@ func (s *Service) GetMapSummaryFiltered(ctx context.Context, category string, mi
 	}, nil
 }
 
-// ListPredictions queries active prediction markets and computes Polymarket vs Kalshi spreads.
+// ListPredictions queries active Polymarket observations.
 func (s *Service) ListPredictions(ctx context.Context, filter PredictionFilter) (PredictionList, error) {
 	if err := s.ensureFixtureSeed(ctx); err != nil {
 		return PredictionList{}, err
@@ -1235,30 +1225,9 @@ func (s *Service) ListPredictions(ctx context.Context, filter PredictionFilter) 
 			break
 		}
 	}
-	allForArb := markets
-	if strings.TrimSpace(filter.Venue) != "" {
-		if all, aErr := s.store.listPredictions(ctx, PredictionFilter{Category: filter.Category, Query: filter.Query, Limit: 250}); aErr == nil {
-			filteredArb := make([]PredictionMarket, 0, len(all))
-			for _, m := range all {
-				if IsExpiredOrResolvedPrediction(m, nowTime) {
-					continue
-				}
-				if !s.fixtureMode && m.UpdatedAt > 0 && m.UpdatedAt < staleCutoff {
-					continue
-				}
-				if !filter.IncludeSports && IsNoisySportsOrMicroMarket(m.Question, m.Slug, m.Category) {
-					continue
-				}
-				m.Category = ClassifyPredictionCategory(m.Question, m.Slug, m.Category, m.Tickers)
-				filteredArb = append(filteredArb, m)
-			}
-			allForArb = filteredArb
-		}
-	}
 	return PredictionList{
-		Markets:   markets,
-		Arbitrage: FindPredictionArbitrage(allForArb),
-		Count:     len(markets),
+		Markets: markets,
+		Count:   len(markets),
 	}, nil
 }
 
@@ -1298,9 +1267,7 @@ func (s *Service) syncInternal(ctx context.Context, sourceID string, force bool)
 			if !src.Enabled {
 				continue
 			}
-			// Bulk REST sync skips persistent WebSocket streams and X API v2 list pollers
-			// (owned by PushEngine and XListPoller respectively).
-			if !s.fixtureMode && (wsSourceKinds[src.Kind] || src.Kind == KindXList) {
+			if !s.fixtureMode && wsSourceKinds[src.Kind] {
 				continue
 			}
 			// Scheduled SyncDue respects adaptive self-healing backoff and per-source PollIntervalSec.
@@ -1360,8 +1327,6 @@ func (s *Service) syncInternal(ctx context.Context, sourceID string, force bool)
 					evCount, predCount, err = s.syncFixtureSource(srcCtx, src, nowSec, nowMs)
 				} else if wsSourceKinds[src.Kind] {
 					err = fmt.Errorf("source %q uses WebSocket push transport; run PushEngine", src.ID)
-				} else if src.Kind == KindXList {
-					err = fmt.Errorf("source %q uses authenticated XListPoller", src.ID)
 				} else {
 					client := s.publicClient
 					if src.Kind == KindSidecar && src.AllowLocalhost {
@@ -1414,7 +1379,7 @@ func (s *Service) syncInternal(ctx context.Context, sourceID string, force bool)
 
 func (s *Service) syncFixtureSource(ctx context.Context, src SourceConfig, nowSec, nowMs int64) (int, int, error) {
 	switch src.Kind {
-	case KindPolymarket, KindKalshi:
+	case KindPolymarket:
 		preds, err := s.store.listPredictions(ctx, PredictionFilter{Venue: src.Kind, Limit: 20})
 		if err != nil {
 			return 0, 0, err
@@ -1448,10 +1413,6 @@ func (s *Service) syncFixtureSource(ctx context.Context, src SourceConfig, nowSe
 		ev.Tickers = ExtractTickers(ev.Title)
 		return s.scoreAndStoreEventsWithSource(ctx, src, []IntelEvent{ev}, src.BuiltIn, "", nowMs)
 	}
-}
-
-func (s *Service) ingestPayload(ctx context.Context, src SourceConfig, raw []byte, nowSec int64) (int, int, error) {
-	return s.ingestPayloadAt(ctx, src, raw, nowSec, nowSec*1000)
 }
 
 // ActivePolymarketTokenIDs returns the top Polymarket CLOB YES asset IDs currently cached in SQLite
@@ -1720,39 +1681,6 @@ func (s *Service) ingestPayloadAt(ctx context.Context, src SourceConfig, raw []b
 		}
 		return evCount, len(preds), nil
 
-	case KindKalshi:
-		preds, err := ParseKalshiJSON(raw, nowSec)
-		if err != nil {
-			return 0, 0, err
-		}
-		if err := s.store.upsertPredictions(ctx, preds); err != nil {
-			return 0, 0, err
-		}
-		s.invalidatePolyTokenCache(preds)
-		var shifts []IntelEvent
-		for i := range preds {
-			copyPred := preds[i]
-			s.bus.Publish(StreamEvent{Type: "prediction", Timestamp: nowSec, Prediction: &copyPred})
-			if shiftEv, ok := s.oddsTracker.Observe(copyPred, nowMs); ok && shiftEv != nil {
-				shiftCopy := *shiftEv
-				s.bus.Publish(StreamEvent{Type: "odds_shift", Lane: LaneFast, Timestamp: nowSec, Event: &shiftCopy, Prediction: &copyPred})
-				shifts = append(shifts, shiftCopy)
-			}
-		}
-		evCount := 0
-		if len(shifts) > 0 {
-			evCount, _ = s.IngestFastLaneEvents(ctx, SourceConfig{
-				ID:             "kalshi-ws",
-				Name:           "Kalshi Odds Velocity",
-				Category:       CategoryPrediction,
-				Lane:           LaneFast,
-				Tier:           TierWire,
-				PropagandaRisk: RiskLow,
-				BuiltIn:        true,
-			}, shifts, nowMs)
-		}
-		return evCount, len(preds), nil
-
 	case KindGDELT:
 		events, err := ParseGDELTJSON(raw, src, nowSec)
 		if err != nil {
@@ -1788,27 +1716,6 @@ func (s *Service) ingestPayloadAt(ctx context.Context, src SourceConfig, raw []b
 		}
 		return s.scoreAndStoreEventsWithSource(ctx, src, events, src.BuiltIn, bodySHA, nowMs)
 
-	case KindSECForm4:
-		events, err := ParseSECForm4Feed(raw, src, nowSec)
-		if err != nil {
-			return 0, 0, err
-		}
-		return s.scoreAndStoreEventsWithSource(ctx, src, events, src.BuiltIn, bodySHA, nowMs)
-
-	case KindSEC8K:
-		events, err := ParseSEC8KFeed(raw, src, nowSec)
-		if err != nil {
-			return 0, 0, err
-		}
-		return s.scoreAndStoreEventsWithSource(ctx, src, events, true, bodySHA, nowMs)
-
-	case KindNASDAQHalts:
-		events, err := ParseNASDAQHaltsRSS(raw, src, nowSec)
-		if err != nil {
-			return 0, 0, err
-		}
-		return s.scoreAndStoreEventsWithSource(ctx, src, events, true, bodySHA, nowMs)
-
 	case KindFinnhub:
 		events, err := ParseFinnhubNewsJSON(raw, src, nowSec)
 		if err != nil {
@@ -1843,13 +1750,6 @@ func (s *Service) ingestPayloadAt(ctx context.Context, src SourceConfig, raw []b
 			return 0, 0, err
 		}
 		return s.scoreAndStoreEventsWithSource(ctx, src, events, false, bodySHA, nowMs)
-
-	case KindFasedCloudNews:
-		events, err := ParseFasedCloudNewsJSON(raw, src, nowSec)
-		if err != nil {
-			return 0, 0, err
-		}
-		return s.scoreAndStoreEventsWithSource(ctx, src, events, true, bodySHA, nowMs)
 
 	default:
 		return 0, 0, fmt.Errorf("unsupported source kind %q", src.Kind)

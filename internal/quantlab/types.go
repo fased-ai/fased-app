@@ -218,14 +218,18 @@ type BacktestRequest struct {
 
 // BacktestResult bundles deterministic simulation metrics, trades, equity, and plots.
 type BacktestResult struct {
-	ScriptID string                   `json:"scriptId,omitempty"`
-	Config   BacktestConfig           `json:"config"`
-	Metrics  BacktestMetrics          `json:"metrics"`
-	Trades   []TradeFill              `json:"trades"`
-	Equity   []EquityPoint            `json:"equity"`
-	Plots    []fasedscript.PlotSeries `json:"plots"`
-	Params   map[string]float64       `json:"params"`
-	BarCount int                      `json:"barCount"`
+	DatasetID    string                   `json:"datasetId"`
+	StrategyID   string                   `json:"strategyId"`
+	DecisionTime int64                    `json:"decisionTime"`
+	Assumptions  string                   `json:"assumptions"`
+	ScriptID     string                   `json:"scriptId,omitempty"`
+	Config       BacktestConfig           `json:"config"`
+	Metrics      BacktestMetrics          `json:"metrics"`
+	Trades       []TradeFill              `json:"trades"`
+	Equity       []EquityPoint            `json:"equity"`
+	Plots        []fasedscript.PlotSeries `json:"plots"`
+	Params       map[string]float64       `json:"params"`
+	BarCount     int                      `json:"barCount"`
 }
 
 // ValidateRequest triggers full 4-Gate statistical validation for a stored or inline script.

@@ -12,7 +12,6 @@ import {
   executeNativeWalletReview,
   exportClusterRecovery,
   exportEncryptedBackup,
-  exportRawPrivateKey,
   exportTaxCSV,
   fetchWalletRemovalPreflight,
   importClusterRecovery,
@@ -22,7 +21,6 @@ import {
   restoreEncryptedBackup,
   runBatchConsolidate,
   runBatchDisperse,
-  runPanicEvacuate,
   setWalletClusterFreeze,
   setWalletFreeze,
   unarchiveWallet,
@@ -35,8 +33,6 @@ import {
   type BatchDisperseResponse,
   type CoreRequestOnly,
   type LedgerEntry,
-  type PanicEvacuateResponse,
-  type RawKeyExport,
   type SolanaWallet,
   type SweepPlan,
   type WalletCluster,
@@ -88,7 +84,6 @@ export function useWalletActions({
   setDefaultRpc,
   setGlobalRpcOpen,
   setBackupResult,
-  setRevealedKey,
   setClusters,
   setCreateClusterOpen,
   setClusterRecoveryModal,
@@ -121,7 +116,6 @@ export function useWalletActions({
   setBackupResult: (
     v: { fingerprint: string; filename: string } | null,
   ) => void;
-  setRevealedKey: (v: RawKeyExport | null) => void;
   setClusters: Dispatch<SetStateAction<WalletCluster[]>>;
   setCreateClusterOpen: (v: boolean) => void;
   setClusterRecoveryModal: Dispatch<
@@ -783,36 +777,6 @@ export function useWalletActions({
     }
   }
 
-  async function handleRevealPrivateKey(): Promise<void> {
-    if (!selected) return;
-    setBusy(true);
-    setError("");
-    try {
-      await runWithStepUp(
-        "export-raw-key",
-        selected.id,
-        async (stepUp) => {
-          const out = await exportRawPrivateKey(
-            core,
-            selected.id,
-            true,
-            stepUp,
-          );
-          setRevealedKey(out);
-          await loadActivity(selected.id);
-        },
-        undefined,
-        undefined,
-        [
-          { label: t("Wallet"), value: selected.name },
-          { label: t("Action"), value: t("Reveal Private Key") },
-        ],
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function handlePlanSweep(): Promise<SweepPlan | null> {
     if (!selected) return null;
     setBusy(true);
@@ -1212,47 +1176,15 @@ export function useWalletActions({
       a.download = res.filename || `fased-tax-${format}.csv`;
       a.click();
       URL.revokeObjectURL(url);
-      setNotice(t("Tax CSV downloaded"));
+      setNotice(
+        res.partial
+          ? t(
+              "Partial CSV downloaded. Older wallet records exceed the export limit.",
+            )
+          : t("Tax CSV downloaded"),
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not export tax CSV");
-    }
-  }
-
-  async function handlePanicEvacuate(req: {
-    destinationVault: string;
-    dryRun: boolean;
-    reason?: string;
-  }): Promise<PanicEvacuateResponse | null> {
-    if (req.dryRun) {
-      setBusy(true);
-      setError("");
-      try {
-        return await runPanicEvacuate(core, req);
-      } finally {
-        setBusy(false);
-      }
-    }
-    setBusy(true);
-    setError("");
-    let result: PanicEvacuateResponse | null = null;
-    try {
-      await runWithStepUp(
-        "panic-evacuate",
-        "*",
-        async (stepUp) => {
-          result = await runPanicEvacuate(core, req, stepUp);
-          await loadWallets();
-        },
-        undefined,
-        undefined,
-        [
-          { label: t("Action"), value: t("Evacuate to Vault") },
-          { label: t("Destination"), value: req.destinationVault },
-        ],
-      );
-      return result;
-    } finally {
-      setBusy(false);
     }
   }
 
@@ -1289,7 +1221,6 @@ export function useWalletActions({
     handleUnarchiveWallet,
     handleDeleteWallet,
     handleExportBackup,
-    handleRevealPrivateKey,
     handlePlanSweep,
     handlePrepareSweep,
     handleExecuteReview,
@@ -1302,7 +1233,6 @@ export function useWalletActions({
     handleRunBatchDisperse,
     handleRunBatchConsolidate,
     handleExportTaxCsv,
-    handlePanicEvacuate,
     copyAddress,
   };
 }

@@ -464,6 +464,8 @@ export interface ClaimableRoundItem {
 }
 
 export interface EntryHistoryItem {
+  autoClaim?: boolean;
+  miningTaskId?: string;
   id: string;
   walletId: string;
   cluster: string;
@@ -479,7 +481,26 @@ export interface EntryHistoryItem {
   createdAt: number;
 }
 
+export interface ExecutionReceipt {
+  walletId: string;
+  cluster: string;
+  signature: string;
+  roundSlot: number;
+  kind: string;
+  status: string;
+  slot?: number;
+  feeLamports: string;
+  rentDepositedLamports: string;
+  rentRefundedLamports: string;
+  committedLamports: string;
+  satDeltaAtoms?: string;
+  btcDeltaAtoms?: string;
+}
 export interface ArchivedWalletRound {
+  satAtoms?: string;
+  btcAtoms?: string;
+  returnedIncludesFallback?: boolean;
+  returnComplete?: boolean;
   receiptTiming?: { observedAtMs: number; writeAtMs: number } | null;
   completePrincipal?: boolean;
   stakeLamports?: string;
@@ -609,6 +630,8 @@ export interface PipelineBacktestResult {
 }
 
 export interface PortfolioResponse {
+  balancesReady?: boolean;
+  executions?: ExecutionReceipt[];
   cluster: string;
   walletId: string;
   walletPublicKey: string;
@@ -639,6 +662,7 @@ export interface PortfolioResponse {
 }
 
 export interface StakingOverviewResponse {
+  walletId?: string;
   cluster: string;
   stakingAddress: string;
   positionAddress?: string;
@@ -816,6 +840,19 @@ export interface ManifestStatus {
 }
 
 export interface SelfKeeperStatus {
+  traffic?: {
+    since: number;
+    attempts: number;
+    heliusAttempts: number;
+    unattributed: number;
+    retries: number;
+    credits: number;
+    heliusCredits: number;
+    wsIn: number;
+    wsOut: number;
+    wsBytesIn: number;
+    wsBytesOut: number;
+  };
   running: boolean;
   cluster: string;
   walletId?: string;
@@ -1461,8 +1498,11 @@ export function preferredMiningWallet(
   wallets: SolanaWallet[],
   cluster: string,
   preferred: string,
+  activeId = "",
 ) {
   const eligible = filterRoleMiningWallets(wallets, cluster);
+  // Only initial selection may fall back. Losing a draft's wallet blocks it.
+  if (activeId) return eligible.find((w) => w.id === activeId)?.id ?? "";
   return (
     (
       eligible.find((w) => w.id === preferred) ??

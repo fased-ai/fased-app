@@ -2,54 +2,12 @@ package custody
 
 import (
 	"context"
-	"crypto/ed25519"
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 )
-
-// ExportRawKeyMaterial returns the wallet's private key in Base58 (Phantom/Backpack) and
-// Solana CLI [u8;64] JSON format. MUST ONLY be exposed over Local owner.sock behind fresh
-// owner step-up auth and explicit custody-reduction acknowledgment (NEVER on app.sock or Remote VPS).
-func (s *Service) ExportRawKeyMaterial(ctx context.Context, walletID string, acknowledgeCustodyReduction bool) (RawKeyExport, error) {
-	if !acknowledgeCustodyReduction {
-		return RawKeyExport{}, errors.New("explicit custody-reduction acknowledgment is required")
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	w, err := s.getWalletLocked(ctx, walletID)
-	if err != nil {
-		return RawKeyExport{}, err
-	}
-	if w.Custody != CustodyNativeSigner {
-		return RawKeyExport{}, fmt.Errorf("%w: only native signer wallets have exportable private keys", ErrRoleDenied)
-	}
-	var kn, kc []byte
-	if err := s.db.QueryRowContext(ctx, `SELECT key_nonce, key_ciphertext FROM wallet_keys WHERE wallet_id = ?`, w.ID).Scan(&kn, &kc); err != nil {
-		return RawKeyExport{}, err
-	}
-	seed, err := s.openBytes("custody-key:"+w.ID+":"+w.PublicKey, kn, kc)
-	if err != nil {
-		return RawKeyExport{}, err
-	}
-	priv := ed25519.NewKeyFromSeed(seed)
-	clear(seed)
-	defer clear(priv)
-
-	cliArr := make([]int, len(priv))
-	for i, b := range priv {
-		cliArr[i] = int(b)
-	}
-	b58 := Base58Encode(priv)
-	s.appendAuditLocked(ctx, w.ID, "raw_key_revealed", "owner-local-ui", "Revealed private key in Local workstation UI with explicit risk acknowledgment", w.Policy.PolicyHash)
-	return RawKeyExport{
-		WalletID:         w.ID,
-		PublicKey:        w.PublicKey,
-		Base58PrivateKey: b58,
-		SolanaCLIJSON:    cliArr,
-	}, nil
-}
 
 // PlanWalletSweep evaluates a wallet's SweepPolicy against its live SOL and SPL/Token-2022 balances.
 func (s *Service) PlanWalletSweep(ctx context.Context, walletID string) (SweepPlan, error) {
@@ -64,8 +22,18 @@ func (s *Service) PlanWalletSweep(ctx context.Context, walletID string) (SweepPl
 	if w.Policy.Sweep != nil {
 		sp = NormalizeSweepPolicy(*w.Policy.Sweep)
 	}
+	if sp.Enabled {
+		if w.Role == RoleWatch || w.Role == RoleVault || w.Custody != CustodyNativeSigner || w.Policy.Frozen || w.Policy.Archived || w.Policy.Draining {
+			s.mu.Unlock()
+			return SweepPlan{WalletID: w.ID, Enabled: true, Reason: "Wallet cannot be swept"}, nil
+		}
+		if s.hasUnresolvedBroadcastLocked(ctx, w.ID) {
+			s.mu.Unlock()
+			return SweepPlan{WalletID: w.ID, Enabled: true, Reason: "Reconcile the outstanding wallet transfer first"}, nil
+		}
+	}
 	if sp.Destination != "" {
-		resolved, _, handleForm, rErr := s.resolveDestinationAddressLocked(ctx, sp.Destination)
+		resolved, _, handleForm, rErr := s.transferDestinationLocked(ctx, w, sp.Destination)
 		if rErr != nil {
 			s.mu.Unlock()
 			return SweepPlan{
@@ -116,24 +84,28 @@ func (s *Service) PlanWalletSweep(ctx context.Context, walletID string) (SweepPl
 		return SweepPlan{}, err
 	}
 
+	if bal.WalletID != w.ID || bal.PublicKey != w.PublicKey || bal.Cluster != w.RPC.Cluster {
+		return SweepPlan{}, fmt.Errorf("%w: sweep balance scope changed", ErrPolicyDenied)
+	}
 	reserve := sp.KeepReserveLamports
 	if w.Policy.MinReserveLamports > reserve {
 		reserve = w.Policy.MinReserveLamports
 	}
 	const feeBuffer uint64 = 5_000
-	trigger := sp.TriggerAboveLamports
-	if trigger < reserve+feeBuffer {
-		trigger = reserve + feeBuffer
+	// Compare before subtracting so even a maximum uint64 reserve fails closed.
+	// A token-only sweep must also leave the SOL fee buffer intact.
+	if bal.Lamports <= reserve || bal.Lamports-reserve <= feeBuffer {
+		return SweepPlan{WalletID: w.ID, Enabled: true, Destination: destAddr, Reason: "Balance does not cover reserve and fee buffer"}, nil
 	}
-
+	trigger := max(sp.TriggerAboveLamports, reserve+feeBuffer)
+	pct := uint64(sp.SweepPercent)
+	if pct == 0 || pct > 100 {
+		pct = 100
+	}
+	portion := func(amount uint64) uint64 { return (amount/100)*pct + (amount%100)*pct/100 }
 	var sweepLamports uint64
-	if bal.Lamports > trigger && bal.Lamports > reserve+feeBuffer {
-		excess := bal.Lamports - reserve - feeBuffer
-		pct := uint64(sp.SweepPercent)
-		if pct == 0 || pct > 100 {
-			pct = 100
-		}
-		sweepLamports = (excess * pct) / 100
+	if bal.Lamports > trigger {
+		sweepLamports = portion(bal.Lamports - reserve - feeBuffer)
 	}
 
 	var tokenSweeps []SweepTokenItem
@@ -145,11 +117,7 @@ func (s *Service) PlanWalletSweep(ctx context.Context, walletID string) (SweepPl
 			if len(sp.SweepTokenMints) > 0 && !slices.Contains(sp.SweepTokenMints, tok.Mint) {
 				continue
 			}
-			pct := uint64(sp.SweepPercent)
-			if pct == 0 || pct > 100 {
-				pct = 100
-			}
-			amt := (tok.AmountRaw * pct) / 100
+			amt := portion(tok.AmountRaw)
 			if amt == 0 {
 				continue
 			}
@@ -164,6 +132,18 @@ func (s *Service) PlanWalletSweep(ctx context.Context, walletID string) (SweepPl
 		}
 	}
 
+	// Each additional SPL transaction must also fit, including a potential destination account.
+	if len(tokenSweeps) > 0 {
+		const tokenAccountRent = 2_039_280
+		fees := uint64(len(tokenSweeps)) * (feeBuffer + tokenAccountRent)
+		room := bal.Lamports - reserve - feeBuffer
+		if room < fees {
+			return SweepPlan{WalletID: w.ID, Enabled: true, Reason: "Insufficient fee and rent reserve for token sweeps"}, nil
+		}
+		if sweepLamports > 0 {
+			sweepLamports = portion(room - fees)
+		}
+	}
 	eligible := sweepLamports > 0 || len(tokenSweeps) > 0
 	reason := ""
 	if !eligible {
@@ -182,4 +162,34 @@ func (s *Service) PlanWalletSweep(ctx context.Context, walletID string) (SweepPl
 		SweepSOL:         FormatLamportsToSOL(sweepLamports),
 		TokenSweeps:      tokenSweeps,
 	}, nil
+}
+
+// SameWalletNetwork compares the networks pinned by the signer, independent of RPC host.
+func SameWalletNetwork(a, b WalletPublic) bool {
+	return a.RPC.Cluster != "" && a.RPC.GenesisHash != "" && a.RPC.Cluster == b.RPC.Cluster && a.RPC.GenesisHash == b.RPC.GenesisHash
+}
+
+// Resolve both a handle and its literal public key against the same signer scope.
+// An unknown public address still requires the ordinary destination policy.
+func (s *Service) transferDestinationLocked(ctx context.Context, source WalletPublic, raw string) (string, [32]byte, string, error) {
+	addr, key, handle, err := s.resolveDestinationAddressLocked(ctx, raw)
+	if err != nil {
+		return "", key, "", err
+	}
+	var id string
+	err = s.db.QueryRowContext(ctx, "SELECT id FROM wallets WHERE public_key = ?", addr).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return addr, key, handle, nil
+	}
+	if err != nil {
+		return "", key, "", err
+	}
+	target, err := s.getWalletLocked(ctx, id)
+	if err != nil {
+		return "", key, "", err
+	}
+	if source.ID != target.ID && !SameWalletNetwork(source, target) {
+		return "", key, "", fmt.Errorf("%w: wallet network mismatch", ErrPolicyDenied)
+	}
+	return addr, key, handle, nil
 }

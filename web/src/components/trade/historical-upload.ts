@@ -34,7 +34,7 @@ export function parseUploadTimestampSec(raw: unknown): number | null {
   return Math.floor(parsed / 1000);
 }
 
-function normalizeParsedCandles(raw: Candle[]): Candle[] {
+function normalizeParsedCandles(raw: Candle[]): Candle[] | null {
   const byTs = new Map<number, Candle>();
   for (const c of raw) {
     if (
@@ -56,6 +56,20 @@ function normalizeParsedCandles(raw: Candle[]): Candle[] {
     ) {
       continue;
     }
+    const old = byTs.get(c.time);
+    if (
+      old &&
+      (old.open !== c.open ||
+        old.close !== c.close ||
+        old.low !== c.low ||
+        old.high !== c.high ||
+        old.volume !== c.volume ||
+        old.buyVolume !== c.buyVolume ||
+        old.sellVolume !== c.sellVolume ||
+        old.trades !== c.trades ||
+        old.availableAt !== c.availableAt)
+    )
+      return null;
     byTs.set(c.time, {
       ...c,
       volume: Number.isFinite(c.volume) && c.volume >= 0 ? c.volume : 0,
@@ -97,6 +111,10 @@ function parseCandleObjectOrTuple(item: unknown): Candle | null {
     const buyVol = Number(rec.buyVolume ?? rec.buy_volume);
     const sellVol = Number(rec.sellVolume ?? rec.sell_volume);
     const trades = Number(rec.trades ?? rec.count);
+    const published = rec.availableAt ?? rec.available_at;
+    const availableAt = parseUploadTimestampSec(published);
+    if (published != null && (availableAt == null || availableAt < t))
+      return null;
     return {
       time: t,
       open: o,
@@ -104,6 +122,7 @@ function parseCandleObjectOrTuple(item: unknown): Candle | null {
       low: l,
       close: c,
       volume: Number.isFinite(v) && v >= 0 ? v : 0,
+      ...(availableAt != null ? { availableAt } : {}),
       ...(Number.isFinite(buyVol) && buyVol >= 0 ? { buyVolume: buyVol } : {}),
       ...(Number.isFinite(sellVol) && sellVol >= 0
         ? { sellVolume: sellVol }
@@ -150,6 +169,16 @@ export function parseHistoricalUploadText(
         else skipped++;
       }
       const candles = normalizeParsedCandles(raw);
+      if (!candles)
+        return {
+          format: "json",
+          candles: [],
+          skippedRows: skipped,
+          firstTime: null,
+          lastTime: null,
+          error:
+            "Conflicting candles have the same time. Resolve duplicates before import.",
+        };
       return {
         format: "json",
         candles,
@@ -194,6 +223,16 @@ export function parseHistoricalUploadText(
       }
     }
     const candles = normalizeParsedCandles(raw);
+    if (!candles)
+      return {
+        format: "ndjson",
+        candles: [],
+        skippedRows: skipped,
+        firstTime: null,
+        lastTime: null,
+        error:
+          "Conflicting candles have the same time. Resolve duplicates before import.",
+      };
     return {
       format: "ndjson",
       candles,
@@ -299,6 +338,16 @@ export function parseHistoricalUploadText(
     });
   }
   const candles = normalizeParsedCandles(raw);
+  if (!candles)
+    return {
+      format: "csv",
+      candles: [],
+      skippedRows: skipped,
+      firstTime: null,
+      lastTime: null,
+      error:
+        "Conflicting candles have the same time. Resolve duplicates before import.",
+    };
   return {
     format: "csv",
     candles,
@@ -321,6 +370,7 @@ export function buildCanonicalCsvTemplate(symbol = "BTC"): string {
   ].join("\n");
 }
 
+export const historyChunkSize = 1000;
 export async function uploadCandlesChunked(
   client: MarketRequestClient,
   params: {
@@ -333,7 +383,11 @@ export async function uploadCandlesChunked(
     onProgress?: (uploadedBars: number, totalBars: number) => void;
   },
 ): Promise<CustomFeedSummary> {
-  const size = Math.max(100, Math.min(params.chunkSize ?? 1500, 2000));
+  const size = Number.isFinite(params.chunkSize)
+    ? Math.max(100, Math.min(Math.floor(params.chunkSize!), historyChunkSize))
+    : historyChunkSize;
+  let insertedCount = 0,
+    skippedCount = 0;
   let uploaded = 0;
   let lastSummary: CustomFeedSummary | null = null;
   for (let i = 0; i < params.candles.length; i += size) {
@@ -345,12 +399,34 @@ export async function uploadCandlesChunked(
       format: "json",
       mergeMode: params.mergeMode ?? "fill_missing",
       candles: slice,
+      verify: true,
     });
+    const inserted = lastSummary.insertedCount ?? 0;
+    const skipped = lastSummary.skippedCount ?? 0;
+    if (
+      lastSummary.verified !== true ||
+      lastSummary.requestedSymbol !== params.symbol.trim() ||
+      lastSummary.venue !== params.venue ||
+      lastSummary.interval !== params.interval ||
+      lastSummary.barCount !== slice.length ||
+      lastSummary.lastTime !== slice.at(-1)?.time ||
+      !Number.isSafeInteger(inserted) ||
+      !Number.isSafeInteger(skipped) ||
+      inserted < 0 ||
+      skipped < 0 ||
+      inserted + skipped !== slice.length
+    ) {
+      throw new Error(
+        `Import stopped after ${uploaded} verified bars. Chunk receipt did not match.`,
+      );
+    }
+    insertedCount += inserted;
+    skippedCount += skipped;
     uploaded += slice.length;
     params.onProgress?.(uploaded, params.candles.length);
   }
   if (!lastSummary) {
     throw new Error("No candles to upload.");
   }
-  return lastSummary;
+  return { ...lastSummary, barCount: uploaded, insertedCount, skippedCount };
 }

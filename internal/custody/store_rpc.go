@@ -40,7 +40,7 @@ func (s *Service) resolveWalletCreateRPC(ctx context.Context, primaryRPCURL stri
 }
 
 func supportedMiningRPC(rpc WalletRPCStatus) bool {
-	return (rpc.Cluster == "devnet" && rpc.GenesisHash == SolanaDevnetGenesis) ||
+	return (rpc.Cluster == "devnet" && matchedDevnet(rpc.GenesisHash)) ||
 		(rpc.Cluster == "mainnet-beta" && rpc.GenesisHash == SolanaMainnetGenesis)
 }
 

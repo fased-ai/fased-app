@@ -13,100 +13,45 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/automation"
+	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/desk"
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/trade"
+	"github.com/fased-ai/fased-app/internal/tradeexec"
 )
 
-var errGlobalKillSwitchActive = errors.New("global kill switch is active")
-
-type tradeMarketVenueKey struct{}
-
-func withTradeMarketVenue(ctx context.Context, venue string) context.Context {
-	if strings.TrimSpace(venue) == "" {
-		return ctx
-	}
-	return context.WithValue(ctx, tradeMarketVenueKey{}, strings.TrimSpace(venue))
-}
-
-func tradeMarketVenueFromCtx(ctx context.Context, fallback string) string {
-	if ctx != nil {
-		if v, ok := ctx.Value(tradeMarketVenueKey{}).(string); ok && strings.TrimSpace(v) != "" {
-			return v
-		}
-	}
-	return fallback
-}
-
-func init() {
-	tradeGlobalKillActiveHook = func(ctx context.Context, s *Store) bool {
-		return s.isGlobalKillActive(ctx)
-	}
-}
+var errGlobalKillSwitchActive = tradeexec.ErrGlobalKillSwitchActive
 
 func (s *Store) tradeService() (*trade.Service, error) {
 	if s == nil {
 		return nil, errors.New("workspace store unavailable")
 	}
 	s.tradeMu.Lock()
+	if s.closing.Load() {
+		s.tradeMu.Unlock()
+		return nil, errors.New("workspace store closed")
+	}
 	if s.tradeSvc != nil {
 		svc := s.tradeSvc
 		s.tradeMu.Unlock()
 		return svc, nil
 	}
+	changes := s.orderChanges()
+	wf := s.workflows()
+	history := marketdata.HistoryReader(s.marketDataService)
+	live := marketdata.LoadedFeed(s.loadedMarketDataService)
 	svc, err := trade.NewService(trade.Config{
-		DataDir:     s.dir,
-		FixtureMode: s.providerFixture,
-		Now:         s.now,
-		MarketReader: func(ctx context.Context, venue, symbol, interval string, limit int) ([]marketdata.Candle, error) {
-			md, mErr := s.marketDataService()
-			if mErr != nil {
-				return nil, mErr
-			}
-			effVenue := venue
-			if strings.EqualFold(venue, marketdata.VenueHyperliquid) || strings.EqualFold(venue, marketdata.VenueLighter) {
-				effVenue = tradeMarketVenueFromCtx(ctx, venue)
-			}
-			series, cErr := md.GetCandles(ctx, effVenue, symbol, interval, marketdata.TransformOptions{Style: marketdata.StyleStandard}, limit)
-			if cErr != nil {
-				return nil, cErr
-			}
-			return series.Candles, nil
-		},
-		BookReader:     s.readTopOfBookForTrade,
-		FastLaneReader: s.hyperliquidFastLaneTelemetry,
-		FundingRateReader: func(ctx context.Context, venue, symbol string) (float64, bool) {
-			md := s.loadedMarketDataService()
-			if md == nil {
-				return 0, false
-			}
-			effVenue := venue
-			if strings.EqualFold(venue, marketdata.VenueHyperliquid) || strings.EqualFold(venue, marketdata.VenueLighter) {
-				effVenue = tradeMarketVenueFromCtx(ctx, venue)
-			}
-			instruments, iErr := md.ListInstruments(ctx, effVenue)
-			if iErr != nil || len(instruments) == 0 {
-				return 0, false
-			}
-			want := strings.ToUpper(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(symbol), "-PERP"), "-USD"), "-USDC"))
-			for _, inst := range instruments {
-				cand := strings.ToUpper(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(inst.Symbol), "-PERP"), "-USD"), "-USDC"))
-				base := strings.ToUpper(strings.TrimSpace(inst.Base))
-				if cand == want || base == want || strings.EqualFold(inst.Symbol, symbol) {
-					rate8h := inst.Funding8hRate
-					if rate8h == 0 && inst.FundingRate != 0 {
-						rate8h = inst.FundingRate * 8.0
-					}
-					if !math.IsNaN(rate8h) && !math.IsInf(rate8h, 0) && rate8h != 0 {
-						return rate8h * 10000.0, true
-					}
-					return 0, false
-				}
-			}
-			return 0, false
-		},
+		DataDir:            s.dir,
+		FixtureMode:        s.providerFixture,
+		Now:                s.now,
+		MarketReader:       history.Standard,
+		DepthReader:        history.Depth,
+		BookReader:         live.Top,
+		FastLaneReader:     s.hl.HyperliquidFastLaneTelemetry,
+		FundingRateReader:  live.FundingBPS,
 		ExternalKillActive: s.isExternalKillActiveForTrade,
 		ExecutionProfile: func() string {
 			if rt := s.stage4Runtime(); rt != nil {
@@ -114,11 +59,15 @@ func (s *Store) tradeService() (*trade.Service, error) {
 			}
 			return "off"
 		},
-		LiveExecutor:    s.executeLiveTradeRoute,
-		LiveModifier:    s.modifyLiveTradeRoute,
-		LiveCanceler:    s.cancelLiveTradeRoute,
-		ScriptEvaluator: s.evaluateFasedScriptBot,
-		AgentEvaluator:  s.evaluateAIAgentBot,
+		BindAccount:  s.tradeAccounts().OrderScope,
+		LiveExecutor: s.liveRouter().Execute,
+
+		OnVerifiedFill:  func(ctx context.Context, e trade.Effect) bool { return e.Deliver(ctx, s.loadedTasksEngine()) },
+		LiveModifier:    changes.Modify,
+		LiveCanceler:    changes.Cancel,
+		ScriptRevision:  wf.BotRevision,
+		ScriptEvaluator: wf.ScriptBot,
+		AgentEvaluator:  wf.AgentBot,
 		OnAlert: func(ctx context.Context, severity, title, body string) {
 			s.recordTradeNotification(ctx, trade.TradeNotification{
 				Severity: severity,
@@ -138,27 +87,9 @@ func (s *Store) tradeService() (*trade.Service, error) {
 		},
 		OnPaperFill: func(ctx context.Context, fill trade.PaperFill) {
 			if tEng, tErr := s.tasksEngine(); tErr == nil && tEng != nil {
-				payload, _ := json.Marshal(map[string]any{
-					"fillId":         fill.ID,
-					"planId":         fill.PlanID,
-					"positionId":     fill.PositionID,
-					"venue":          fill.Venue,
-					"symbol":         fill.Symbol,
-					"side":           fill.Side,
-					"strategy":       fill.Strategy,
-					"liquidity":      fill.Liquidity,
-					"quantity":       fill.Quantity,
-					"price":          fill.Price,
-					"notionalUsd":    fill.NotionalUSD,
-					"feeUsd":         fill.FeeUSD,
-					"realizedPnlUsd": fill.RealizedPnLUSD,
-					"reduceOnly":     fill.ReduceOnly,
-					"note":           fill.Note,
-					"simulated":      true,
-					"executionMode":  trade.ExecutionModePaper,
-					"createdAt":      fill.CreatedAt,
-				})
-				_ = tEng.EmitEvent(ctx, "trade.fill", string(payload))
+				if err := fill.Deliver(ctx, tEng); err != nil {
+					coreLogger.Warn("paper fill requires review", "fill", fill.ID)
+				}
 			}
 		},
 		OnPaperPositionClosed: func(ctx context.Context, pos trade.PaperPosition, exitPrice float64, reason string) {
@@ -172,95 +103,27 @@ func (s *Store) tradeService() (*trade.Service, error) {
 			if dErr != nil || ds == nil {
 				return
 			}
-			qty := pos.Quantity
-			if qty <= 0 {
-				qty = 0
-			}
-			initialRiskUSD := pos.InitialRiskUSD
-			stopPx := pos.InitialStopPrice
-			if stopPx <= 0 {
-				stopPx = pos.StopPrice
-			}
-			if initialRiskUSD <= 0 && stopPx > 0 && pos.EntryPrice > 0 && qty > 0 {
-				initialRiskUSD = math.Abs(pos.EntryPrice-stopPx) * qty
-			}
-			initialRiskUSD = math.Round(initialRiskUSD*100) / 100
-			pnlR := 0.0
-			if initialRiskUSD > 0 {
-				pnlR = math.Round((netPnL/initialRiskUSD)*100) / 100
-			}
-			maeUSD, mfeUSD := trade.PaperPositionExcursionUSD(pos, qty)
-			outcome := desk.OutcomeClosedFlat
-			if netPnL > 0.0001 {
-				outcome = desk.OutcomeClosedWin
-			} else if netPnL < -0.0001 {
-				outcome = desk.OutcomeClosedLoss
-			}
-			createdMs := pos.OpenedAt
-			if createdMs > 0 && createdMs < 1_000_000_000_000 {
-				createdMs *= 1000
-			}
-			updatedMs := pos.ClosedAt
-			if updatedMs <= 0 {
-				updatedMs = pos.UpdatedAt
-			}
-			if updatedMs > 0 && updatedMs < 1_000_000_000_000 {
-				updatedMs *= 1000
-			}
-			venue := strings.TrimSpace(pos.Venue)
-			if venue == "" || strings.EqualFold(venue, "paper") {
-				venue = marketdata.VenueHyperliquid
-			}
-			sym := strings.TrimSpace(pos.Symbol)
-			if !strings.EqualFold(venue, marketdata.VenueSolana) {
-				sym = strings.ToUpper(sym)
-			}
-			defaultReason := "Paper position closed"
-			if pos.Status == "partial" {
-				defaultReason = "Paper partial close"
-			} else if pos.Status == "liquidated" {
-				defaultReason = "Paper position liquidated"
-			}
-			_, _ = ds.UpsertExternalJournalEntry(ctx, desk.JournalEntry{
-				ID:             "paper_" + pos.ID,
-				CycleID:        "paper_engine",
-				TicketID:       pos.ID,
-				Seat:           desk.SeatID("paper"),
-				Source:         "paper",
-				Venue:          venue,
-				Symbol:         sym,
-				ScriptID:       "paper",
-				Side:           strings.ToUpper(pos.Side),
-				Mode:           "paper",
-				Outcome:        outcome,
-				Score:          8.0,
-				EntryPrice:     pos.EntryPrice,
-				StopPrice:      stopPx,
-				TargetPrice:    pos.TargetPrice,
-				ExitPrice:      exitPrice,
-				Quantity:       qty,
-				InitialRiskUSD: initialRiskUSD,
-				RiskUSD:        initialRiskUSD,
-				FeeUSD:         pos.FeesUSD,
-				PnLUSD:         math.Round(netPnL*100) / 100,
-				PnLR:           pnlR,
-				MAEUSD:         maeUSD,
-				MFEUSD:         mfeUSD,
-				ExpectedAvgR:   pnlR,
-				SetupTag:       "paper",
-				Reason:         nonEmpty(reason, defaultReason),
-				CreatedAt:      createdMs,
-				ClosedAt:       updatedMs,
-				UpdatedAt:      updatedMs,
-			})
+			_, _ = ds.UpsertExternalJournalEntry(ctx, desk.PaperEntry(pos, exitPrice, reason, s.now().UnixMilli()))
 		},
 	})
 	if err != nil {
 		s.tradeMu.Unlock()
 		return nil, err
 	}
+	// Only open Predictions for an outstanding digest. No signer or venue I/O.
+	recoverCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err = svc.RecoverPredictions(recoverCtx, s.predictionExecution().Lookup)
+	if err != nil {
+		svc.Close()
+		s.tradeMu.Unlock()
+		return nil, err
+	}
 	s.tradeSvc = svc
 	s.tradeMu.Unlock()
+	if s.closing.Load() {
+		return nil, errors.New("workspace store closed")
+	}
 	s.notifyReactiveBus()
 	return svc, nil
 }
@@ -374,11 +237,8 @@ func (s *Store) loadedOrExistingAutomationService() *automation.Service {
 	if s == nil {
 		return nil
 	}
-	s.automationMu.Lock()
-	initialized := s.automationSvc != nil
-	existing := s.automationSvc
-	s.automationMu.Unlock()
-	if initialized {
+
+	if existing := s.automationSvc.current.Load(); existing != nil {
 		return existing
 	}
 	if s.dir == "" {
@@ -410,19 +270,8 @@ func (s *Store) isCustodyGlobalFrozen(ctx context.Context) bool {
 	if s == nil {
 		return false
 	}
-	s.custodyMu.Lock()
-	sockPath := strings.TrimSpace(s.custodySocketPath)
-	loaded := s.custodySvc != nil || s.custodyClient != nil
-	s.custodyMu.Unlock()
-	if !loaded && sockPath == "" {
-		return false
-	}
-	cs, err := s.custodyBackend()
-	if err != nil || cs == nil {
-		return false
-	}
-	gf, err := cs.GetGlobalFreeze(ctx)
-	return err == nil && gf.Active
+	_, st, err := s.stopSigner(ctx)
+	return err != nil || st.Active
 }
 
 func (s *Store) isGlobalKillActive(ctx context.Context) bool {
@@ -443,67 +292,79 @@ func (s *Store) isGlobalKillActive(ctx context.Context) bool {
 	return false
 }
 
-func (s *Store) syncCustodyGlobalFreeze(ctx context.Context, active bool, reason, actor string) error {
-	if s == nil {
-		return nil
-	}
+// A workspace with no signer has no freeze to change. An existing, cold or
+// unavailable signer must be accounted for even after a process restart.
+func (s *Store) stopSigner(ctx context.Context) (custody.Backend, custody.GlobalFreezeState, error) {
 	s.custodyMu.Lock()
-	sockPath := strings.TrimSpace(s.custodySocketPath)
-	loaded := s.custodySvc != nil || s.custodyClient != nil
+	configured := s.custodySvc != nil || s.custodyClient != nil || s.custodySocketPath != "" || s.custodyUnavailableReason != ""
 	s.custodyMu.Unlock()
-	if !loaded && sockPath == "" {
-		return nil
+	if !configured {
+		if _, err := os.Stat(filepath.Join(s.dir, "signer-vault", "custody.sqlite")); errors.Is(err, os.ErrNotExist) {
+			return nil, custody.GlobalFreezeState{}, nil
+		} else if err != nil {
+			return nil, custody.GlobalFreezeState{}, err
+		}
 	}
 	cs, err := s.custodyBackend()
 	if err != nil || cs == nil {
-		if !active {
-			return errors.New("custody signer unavailable; cannot clear global freeze")
-		}
-		return nil
+		return nil, custody.GlobalFreezeState{}, errors.New("custody signer unavailable")
 	}
-	_, err = cs.SetGlobalFreeze(ctx, active, reason, actor)
-	return err
-}
-
-func (s *Store) syncTradeKill(ctx context.Context, active bool, reason, actor string) {
-	if s == nil {
-		return
-	}
-	if !active && s.loadedOrExistingTradeService() == nil {
-		return
-	}
-	ts, err := s.tradeService()
-	if err != nil || ts == nil {
-		return
-	}
-	if active {
-		_ = ts.SyncExternalKill(ctx, reason, actor)
-		return
-	}
-	_, _ = ts.SetKillSwitch(ctx, false, reason, actor)
+	st, err := cs.GetGlobalFreeze(ctx)
+	return cs, st, err
 }
 
 func (s *Store) syncGlobalKill(ctx context.Context, active bool, reason, actor string) (trade.KillState, error) {
+	state, _, err := s.changeGlobalStop(ctx, active, reason, actor)
+	return state, err
+}
+
+func (s *Store) changeGlobalStop(ctx context.Context, active bool, reason, actor string) (trade.KillState, []string, error) {
 	ts, err := s.tradeService()
 	if err != nil {
-		return trade.KillState{}, err
+		return trade.KillState{}, nil, err
 	}
-	if active {
-		_ = s.syncCustodyGlobalFreeze(ctx, true, reason, actor)
-		s.syncTasksKill(ctx, true, reason, actor)
-		if autoSvc, aErr := s.automationService(); aErr == nil {
-			_, _ = autoSvc.SetState(ctx, automation.StateActionKill, reason, actor)
+	var ids, failed []string
+	state, err := ts.ChangeStop(ctx, active, reason, actor, func() error {
+		if active {
+			var taskErr error
+			ids, taskErr = s.syncTasksKill(ctx, true, reason, actor)
+			signerErr := tradeexec.SyncTradeFreeze(ctx, s.stopSigner, true, reason)
+			auto, autoErr := s.automationService()
+			if autoErr == nil {
+				_, autoErr = auto.SetState(ctx, automation.StateActionKill, reason, actor)
+			}
+			if taskErr != nil {
+				failed = append(failed, "tasks")
+			}
+			if signerErr != nil {
+				failed = append(failed, "signer")
+			}
+			if autoErr != nil {
+				failed = append(failed, "automation")
+			}
+			return errors.Join(taskErr, signerErr, autoErr)
 		}
-		return ts.SetKillSwitch(ctx, true, reason, actor)
-	}
-	if err := s.syncCustodyGlobalFreeze(ctx, false, reason, actor); err != nil {
-		return trade.KillState{}, err
-	}
-	s.syncTasksKill(ctx, false, reason, actor)
-	if autoSvc := s.loadedOrExistingAutomationService(); autoSvc != nil {
-		_, _ = autoSvc.SetState(ctx, automation.StateActionUnkill, reason, actor)
-	}
-	return ts.SetKillSwitch(ctx, false, reason, actor)
+		// Do not release any control until the trade service has checked each leg.
+		auto, err := s.automationService()
+		if err != nil {
+			return err
+		}
+		// The persisted trade latch still blocks task scheduling throughout resume.
+		if _, err = s.syncTasksKill(ctx, false, reason, actor); err != nil {
+			return err
+		}
+		if err = tradeexec.SyncTradeFreeze(ctx, s.stopSigner, false, reason); err != nil {
+			return err
+		}
+		_, err = auto.SetState(ctx, automation.StateActionUnkill, reason, actor)
+		return err
+	})
+	state.FailedControls = failed
+	return state, ids, err
+}
+
+func writeStopError(w http.ResponseWriter, k trade.KillState, ids []string) {
+	writeJSON(w, http.StatusConflict, map[string]any{"code": "stop_incomplete", "error": "Stop or resume incomplete. Check local controls and reconcile outstanding orders.", "killSwitch": k, "killedIds": ids})
 }
 
 func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token string) {
@@ -511,15 +372,24 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 		writeError(w, 429, ErrRateLimited.Error())
 		return
 	}
+	rel := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/trade/"), "/")
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+
+	if rel == "accounts" {
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		accounts := h.store.tradeAccounts().List(ctx)
+		writeJSON(w, 200, map[string]any{"accounts": accounts, "count": len(accounts)})
+		return
+	}
 	svc, err := h.store.tradeService()
 	if err != nil {
 		writeError(w, 500, "trade engine unavailable")
 		return
 	}
-	rel := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/trade/"), "/")
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-	defer cancel()
-
 	switch {
 	case rel == "state":
 		if r.Method != http.MethodGet {
@@ -531,15 +401,21 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 			writeError(w, 500, "trade state unavailable")
 			return
 		}
-		h.store.custodyMu.Lock()
-		custodyActive := h.store.custodySvc != nil || h.store.custodyClient != nil || strings.TrimSpace(h.store.custodySocketPath) != ""
-		h.store.custodyMu.Unlock()
-		if custodyActive {
-			if cs, cErr := h.store.custodyBackend(); cErr == nil && cs != nil {
-				if gf, gErr := cs.GetGlobalFreeze(ctx); gErr == nil && gf.Active {
-					snap.KillSwitchActive = true
-				}
-			}
+		cs, freeze, signerErr := h.store.stopSigner(ctx)
+		switch {
+		case signerErr != nil:
+			snap.SignerFreeze = "unavailable"
+		case cs == nil:
+			snap.SignerFreeze = "not_configured"
+		case !freeze.Active:
+			snap.SignerFreeze = "clear"
+		case freeze.UpdatedBy == custody.TradeStopActor:
+			snap.SignerFreeze = "trade_stop"
+		default:
+			snap.SignerFreeze = "independent"
+		}
+		if signerErr != nil || freeze.Active {
+			snap.KillSwitchActive = true
 		}
 		writeJSON(w, 200, snap)
 
@@ -560,6 +436,11 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 			writeError(w, 400, normErr.Error())
 			return
 		}
+		policyID, bindErr := h.store.tradeAccounts().Review(ctx, norm)
+		if bindErr != nil {
+			writeError(w, 403, bindErr.Error())
+			return
+		}
 		orderCtx := ctx
 		if norm.ExecutionMode == trade.ExecutionModeLive {
 			// Human HTTP live orders can NEVER claim bot/ai_agent mode to skip step-up confirmation.
@@ -568,380 +449,17 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 				return
 			}
 			req.Mode = trade.ModeManual
-			if strings.EqualFold(norm.Venue, marketdata.VenueLighter) && strings.HasPrefix(strings.ToLower(strings.TrimPrefix(strings.TrimSpace(norm.AccountID), "@")), "venue:") {
-				if vRec, _, ok := h.store.resolveLighterCustodyV2Account(ctx, norm.AccountID); ok && vRec != nil {
-					if _, gErr := h.store.checkLighterAccountTradingGuard(ctx, vRec.ID); gErr != nil {
-						writeHyperliquidExecError(w, gErr)
-						return
-					}
-					if strings.EqualFold(vRec.Network, "testnet") {
-						orderCtx = withTradeMarketVenue(orderCtx, marketdata.VenueLighterTestnet)
-						req.MarketVenue = marketdata.VenueLighterTestnet
-					}
-					needsImmediateLive := norm.Strategy == trade.StrategyMarket ||
-						norm.Strategy == trade.StrategyLimit ||
-						norm.Strategy == trade.StrategyStopMarket ||
-						norm.Strategy == trade.StrategyStopLimit ||
-						norm.Strategy == trade.StrategyTrailingATR ||
-						norm.Strategy == trade.StrategyDCA ||
-						norm.Strategy == trade.StrategyTWAP ||
-						norm.Strategy == trade.StrategyBracket ||
-						norm.Strategy == trade.StrategyChaseLimit ||
-						norm.Strategy == trade.StrategyIceberg
-					if needsImmediateLive {
-						hasOwner := h.hasAnyOwnerAuth(ctx)
-						sessHash := tokenHash(token)
-						presented := h.presentedStepUpDigest(r, token, "lighter-sign", vRec.ID)
-						prepQty := norm.Quantity
-						prepStrategy := norm.Strategy
-						prepTIF := norm.TimeInForce
-						prepTriggerPrice := norm.TriggerPrice
-						prepTriggerIsMarket := norm.TriggerIsMarket
-						prepTPSL := norm.TPSL
-						prepPrice := norm.EntryPrice
-						if norm.Strategy == trade.StrategyDCA || norm.Strategy == trade.StrategyTWAP {
-							slices := norm.Slices
-							if slices <= 0 {
-								slices = 1
-							}
-							prepQty = norm.Quantity / float64(slices)
-							prepStrategy = trade.StrategyMarket
-						} else if norm.Strategy == trade.StrategyIceberg {
-							prepQty = math.Min(norm.ClipSize, norm.Quantity)
-							prepStrategy = trade.StrategyLimit
-							if prepTIF == "" {
-								prepTIF = "gtc"
-							}
-						} else if norm.Strategy == trade.StrategyChaseLimit {
-							prepStrategy = trade.StrategyLimit
-							prepTIF = "alo"
-							bid, ask, _ := h.store.readTopOfBookForTrade(orderCtx, marketdata.VenueLighter, norm.Symbol)
-							markFallback := prepPrice
-							if bid <= 0 && ask <= 0 && markFallback <= 0 {
-								if md, mErr := h.store.marketDataService(); mErr == nil && md != nil {
-									readV := tradeMarketVenueFromCtx(orderCtx, marketdata.VenueLighter)
-									if ser, cErr := md.GetCandles(orderCtx, readV, norm.Symbol, norm.Interval, marketdata.TransformOptions{Style: marketdata.StyleStandard}, 4); cErr == nil && len(ser.Candles) > 0 {
-										markFallback = ser.Candles[len(ser.Candles)-1].Close
-									}
-								}
-							}
-							if chasePx := trade.ComputeChaseLimitPrice(norm.Side, bid, ask, markFallback, norm.ChaseOffsetBps, norm.ChaseMaxPrice); chasePx > 0 {
-								prepPrice = chasePx
-							}
-						} else if norm.Strategy == trade.StrategyTrailingATR || (norm.Strategy == trade.StrategyBracket && norm.EntryPrice == 0) {
-							prepStrategy = trade.StrategyMarket
-						} else if norm.Strategy == trade.StrategyBracket && norm.EntryPrice > 0 {
-							prepStrategy = trade.StrategyLimit
-						} else if norm.Strategy == trade.StrategyStopMarket || norm.Strategy == trade.StrategyStopLimit {
-							prepStrategy = "trigger"
-							if prepTriggerPrice <= 0 && norm.StopPrice > 0 {
-								prepTriggerPrice = norm.StopPrice
-							}
-							prepTriggerIsMarket = norm.Strategy == trade.StrategyStopMarket
-							if strings.TrimSpace(prepTPSL) == "" {
-								prepTPSL = "sl"
-							}
-						}
-						if prepStrategy == trade.StrategyMarket && norm.Strategy != trade.StrategyMarket {
-							prepPrice = 0
-						}
-						if prepStrategy == "trigger" && prepTriggerIsMarket {
-							prepPrice = 0
-						}
-						hasAttachedTPSL := (norm.TargetPrice > 0 || norm.StopPrice > 0 || len(norm.TakeProfitLegs) > 0) && prepTPSL == "" && norm.Strategy != trade.StrategyStopMarket && norm.Strategy != trade.StrategyStopLimit
-						if hasAttachedTPSL {
-							batchReq := buildTPSLBatchRequest(norm, prepQty, prepPrice, prepStrategy, prepTIF, "")
-							batchKind := ltPrepKindGrouped
-							if strings.EqualFold(batchReq.Grouping, "na") {
-								batchKind = ltPrepKindBatchOrder
-							}
-							var (
-								prep *lighterPreparedAction
-								pOK  bool
-							)
-							if strings.TrimSpace(norm.PrepareID) != "" || presented != "" {
-								prep, pOK = h.store.lookupLighterPrepared(sessHash, vRec.ID, batchKind, norm.PrepareID, presented, "")
-							}
-							if !pOK {
-								if strings.TrimSpace(norm.PrepareID) != "" {
-									writeError(w, 400, "prepared action missing or expired; prepare again")
-									return
-								}
-								var bErr error
-								prep, bErr = h.store.prepareLighterBatchOrderAction(ctx, sessHash, vRec.ID, batchReq, hasOwner)
-								if bErr != nil {
-									writeHyperliquidExecError(w, bErr)
-									return
-								}
-								h.store.storeLighterPrepared(prep)
-							}
-							if prep.RequiresStepUp || (hasOwner && presented != "") {
-								if presented == "" {
-									writeLighterStepUpRequired(w, vRec.ID, prep.BindingDigest, prep.ID, prep.ExpiresAt.Unix())
-									return
-								}
-								var stepOK bool
-								orderCtx, stepOK = h.requireStepUpCtxBound(w, r, token, "lighter-sign", vRec.ID, prep.BindingDigest)
-								if !stepOK {
-									return
-								}
-							}
-							h.store.consumeLighterPrepared(prep.ID)
-							orderCtx = withPreparedLighterOrder(orderCtx, prep)
-						} else {
-							prepReq := HyperliquidOrderPrepareRequest{
-								Symbol:          norm.Symbol,
-								Side:            norm.Side,
-								Quantity:        prepQty,
-								Price:           prepPrice,
-								OrderType:       prepStrategy,
-								Strategy:        prepStrategy,
-								Leverage:        norm.Leverage,
-								MarginMode:      norm.MarginMode,
-								ReduceOnly:      norm.ReduceOnly,
-								TimeInForce:     prepTIF,
-								TriggerPrice:    prepTriggerPrice,
-								TriggerIsMarket: prepTriggerIsMarket,
-								TPSL:            prepTPSL,
-							}
-							prep, pOK := h.store.lookupLighterPrepared(sessHash, vRec.ID, ltPrepKindOrder, norm.PrepareID, presented, "")
-							if !pOK {
-								if strings.TrimSpace(norm.PrepareID) != "" {
-									writeError(w, 400, "prepared action missing or expired; prepare again")
-									return
-								}
-								var pErr error
-								prep, pErr = h.store.prepareLighterOrderAction(ctx, sessHash, vRec.ID, prepReq, ltPrepKindOrder, hasOwner, 0, nil)
-								if pErr != nil {
-									writeHyperliquidExecError(w, pErr)
-									return
-								}
-								h.store.storeLighterPrepared(prep)
-							}
-							if prep.RequiresStepUp || (hasOwner && presented != "") {
-								if presented == "" {
-									writeLighterStepUpRequired(w, vRec.ID, prep.BindingDigest, prep.ID, prep.ExpiresAt.Unix())
-									return
-								}
-								var stepOK bool
-								orderCtx, stepOK = h.requireStepUpCtxBound(w, r, token, "lighter-sign", vRec.ID, prep.BindingDigest)
-								if !stepOK {
-									return
-								}
-							}
-							h.store.consumeLighterPrepared(prep.ID)
-							orderCtx = withPreparedLighterOrder(orderCtx, prep)
-						}
-					} else {
-						estPx := norm.EntryPrice
-						if estPx <= 0 && norm.GridUpper > 0 && norm.GridLower > 0 {
-							estPx = (norm.GridLower + norm.GridUpper) / 2
-						}
-						if pErr := h.store.validateVenueAccountOrderPolicy(ctx, *vRec, norm, norm.Quantity*estPx); pErr != nil {
-							writeHyperliquidExecError(w, fmt.Errorf("%w: %v", trade.ErrRiskRejected, pErr))
-							return
-						}
-						var stepOK bool
-						orderCtx, stepOK = h.requireStepUpCtx(w, r, token, "lighter-sign", vRec.ID)
-						if !stepOK {
-							return
-						}
-					}
-				} else {
-					stepTarget := "trade:" + norm.Venue
-					var ok bool
-					orderCtx, ok = h.requireStepUpCtx(w, r, token, "execute", stepTarget)
-					if !ok {
-						return
-					}
-				}
-			} else if strings.EqualFold(norm.Venue, marketdata.VenueHyperliquid) && strings.HasPrefix(strings.ToLower(strings.TrimPrefix(strings.TrimSpace(norm.AccountID), "@")), "venue:") {
-				if vRec, _, ok := h.store.resolveHyperliquidCustodyV2Account(ctx, norm.AccountID); ok && vRec != nil {
-					if _, gErr := h.store.checkHyperliquidAccountTradingGuard(ctx, vRec.ID); gErr != nil {
-						writeHyperliquidExecError(w, gErr)
-						return
-					}
-					if strings.EqualFold(vRec.Network, "testnet") {
-						orderCtx = withTradeMarketVenue(orderCtx, marketdata.VenueHyperliquidTestnet)
-						req.MarketVenue = marketdata.VenueHyperliquidTestnet
-					}
-					needsImmediateLive := norm.Strategy == trade.StrategyMarket ||
-						norm.Strategy == trade.StrategyLimit ||
-						norm.Strategy == trade.StrategyStopMarket ||
-						norm.Strategy == trade.StrategyStopLimit ||
-						norm.Strategy == trade.StrategyTrailingATR ||
-						norm.Strategy == trade.StrategyDCA ||
-						norm.Strategy == trade.StrategyTWAP ||
-						norm.Strategy == trade.StrategyBracket ||
-						norm.Strategy == trade.StrategyChaseLimit ||
-						norm.Strategy == trade.StrategyIceberg
-					if needsImmediateLive {
-						hasOwner := h.hasAnyOwnerAuth(ctx)
-						sessHash := tokenHash(token)
-						presented := h.presentedStepUpDigest(r, token, "hyperliquid-sign", vRec.ID)
-						prepQty := norm.Quantity
-						prepStrategy := norm.Strategy
-						prepTIF := norm.TimeInForce
-						prepTriggerPrice := norm.TriggerPrice
-						prepTriggerIsMarket := norm.TriggerIsMarket
-						prepTPSL := norm.TPSL
-						prepPrice := norm.EntryPrice
-						if norm.Strategy == trade.StrategyDCA || norm.Strategy == trade.StrategyTWAP {
-							slices := norm.Slices
-							if slices <= 0 {
-								slices = 1
-							}
-							prepQty = norm.Quantity / float64(slices)
-							prepStrategy = trade.StrategyMarket
-						} else if norm.Strategy == trade.StrategyIceberg {
-							prepQty = math.Min(norm.ClipSize, norm.Quantity)
-							prepStrategy = trade.StrategyLimit
-							if prepTIF == "" {
-								prepTIF = "gtc"
-							}
-						} else if norm.Strategy == trade.StrategyChaseLimit {
-							prepStrategy = trade.StrategyLimit
-							prepTIF = "alo"
-							bid, ask, _ := h.store.readTopOfBookForTrade(orderCtx, marketdata.VenueHyperliquid, norm.Symbol)
-							markFallback := prepPrice
-							if bid <= 0 && ask <= 0 && markFallback <= 0 {
-								if md, mErr := h.store.marketDataService(); mErr == nil && md != nil {
-									readV := tradeMarketVenueFromCtx(orderCtx, marketdata.VenueHyperliquid)
-									if ser, cErr := md.GetCandles(orderCtx, readV, norm.Symbol, norm.Interval, marketdata.TransformOptions{Style: marketdata.StyleStandard}, 4); cErr == nil && len(ser.Candles) > 0 {
-										markFallback = ser.Candles[len(ser.Candles)-1].Close
-									}
-								}
-							}
-							if chasePx := trade.ComputeChaseLimitPrice(norm.Side, bid, ask, markFallback, norm.ChaseOffsetBps, norm.ChaseMaxPrice); chasePx > 0 {
-								prepPrice = chasePx
-							}
-						} else if norm.Strategy == trade.StrategyTrailingATR || (norm.Strategy == trade.StrategyBracket && norm.EntryPrice == 0) {
-							prepStrategy = trade.StrategyMarket
-						} else if norm.Strategy == trade.StrategyBracket && norm.EntryPrice > 0 {
-							prepStrategy = trade.StrategyLimit
-						} else if norm.Strategy == trade.StrategyStopMarket || norm.Strategy == trade.StrategyStopLimit {
-							prepStrategy = "trigger"
-							if prepTriggerPrice <= 0 && norm.StopPrice > 0 {
-								prepTriggerPrice = norm.StopPrice
-							}
-							prepTriggerIsMarket = norm.Strategy == trade.StrategyStopMarket
-							if strings.TrimSpace(prepTPSL) == "" {
-								prepTPSL = "sl"
-							}
-						}
-						if prepStrategy == trade.StrategyMarket && norm.Strategy != trade.StrategyMarket {
-							prepPrice = 0
-						}
-						if prepStrategy == "trigger" && prepTriggerIsMarket {
-							// Leave prepPrice = 0 so prepareHLOrderAction applies the ±1.5% slippage cushion
-							// around prepTriggerPrice so fast-moving market triggers cross the book reliably.
-							prepPrice = 0
-						}
-						hasAttachedTPSL := (norm.TargetPrice > 0 || norm.StopPrice > 0 || len(norm.TakeProfitLegs) > 0) && prepTPSL == "" && norm.Strategy != trade.StrategyStopMarket && norm.Strategy != trade.StrategyStopLimit
-						if hasAttachedTPSL {
-							batchReq := buildTPSLBatchRequest(norm, prepQty, prepPrice, prepStrategy, prepTIF, norm.VaultAddress)
-							var (
-								prep *hlPreparedAction
-								pOK  bool
-							)
-							if strings.TrimSpace(norm.PrepareID) != "" || presented != "" {
-								prep, pOK = h.store.lookupHLPrepared(sessHash, vRec.ID, hlPrepKindBatchOrder, norm.PrepareID, presented, "")
-							}
-							if !pOK {
-								if strings.TrimSpace(norm.PrepareID) != "" {
-									writeError(w, 400, "prepared action missing or expired; prepare again")
-									return
-								}
-								var bErr error
-								prep, _, bErr = h.store.prepareHLBatchOrderAction(ctx, sessHash, vRec.ID, batchReq, hasOwner)
-								if bErr != nil {
-									writeHyperliquidExecError(w, bErr)
-									return
-								}
-								h.store.storeHLPrepared(prep)
-							}
-							if prep.RequiresStepUp || (hasOwner && presented != "") {
-								if presented == "" {
-									writeHyperliquidStepUpRequired(w, vRec.ID, prep.BindingDigest, prep.ID, prep.ExpiresAt.Unix())
-									return
-								}
-								var stepOK bool
-								orderCtx, stepOK = h.requireStepUpCtxBound(w, r, token, "hyperliquid-sign", vRec.ID, prep.BindingDigest)
-								if !stepOK {
-									return
-								}
-							}
-							h.store.consumeHLPrepared(prep.ID)
-							orderCtx = withPreparedHLOrder(orderCtx, prep)
-						} else {
-							prepReq := HyperliquidOrderPrepareRequest{
-								Symbol:          norm.Symbol,
-								Side:            norm.Side,
-								Quantity:        prepQty,
-								Price:           prepPrice,
-								OrderType:       prepStrategy,
-								Strategy:        prepStrategy,
-								Leverage:        norm.Leverage,
-								MarginMode:      norm.MarginMode,
-								ReduceOnly:      norm.ReduceOnly,
-								TimeInForce:     prepTIF,
-								TriggerPrice:    prepTriggerPrice,
-								TriggerIsMarket: prepTriggerIsMarket,
-								TPSL:            prepTPSL,
-								Grouping:        norm.Grouping,
-								VaultAddress:    norm.VaultAddress,
-							}
-							wantFP := hlOrderRequestFingerprint(vRec.ID, hlPrepKindOrder, 0, prepReq)
-							prep, pOK := h.store.lookupHLPrepared(sessHash, vRec.ID, hlPrepKindOrder, norm.PrepareID, presented, wantFP)
-							if !pOK {
-								if strings.TrimSpace(norm.PrepareID) != "" {
-									writeError(w, 400, "prepared action missing or expired; prepare again")
-									return
-								}
-								var pErr error
-								prep, _, pErr = h.store.prepareHLOrderAction(ctx, sessHash, vRec.ID, prepReq, hlPrepKindOrder, 0, hasOwner, nil)
-								if pErr != nil {
-									writeHyperliquidExecError(w, pErr)
-									return
-								}
-								h.store.storeHLPrepared(prep)
-							}
-							if prep.RequiresStepUp || (hasOwner && presented != "") {
-								if presented == "" {
-									writeHyperliquidStepUpRequired(w, vRec.ID, prep.BindingDigest, prep.ID, prep.ExpiresAt.Unix())
-									return
-								}
-								var stepOK bool
-								orderCtx, stepOK = h.requireStepUpCtxBound(w, r, token, "hyperliquid-sign", vRec.ID, prep.BindingDigest)
-								if !stepOK {
-									return
-								}
-							}
-							h.store.consumeHLPrepared(prep.ID)
-							orderCtx = withPreparedHLOrder(orderCtx, prep)
-						}
-					} else {
-						estPx := norm.EntryPrice
-						if estPx <= 0 && norm.GridUpper > 0 && norm.GridLower > 0 {
-							estPx = (norm.GridLower + norm.GridUpper) / 2
-						}
-						if pErr := h.store.validateVenueAccountOrderPolicy(ctx, *vRec, norm, norm.Quantity*estPx); pErr != nil {
-							writeHyperliquidExecError(w, fmt.Errorf("%w: %v", trade.ErrRiskRejected, pErr))
-							return
-						}
-						var stepOK bool
-						orderCtx, stepOK = h.requireStepUpCtx(w, r, token, "hyperliquid-sign", vRec.ID)
-						if !stepOK {
-							return
-						}
-					}
-				} else {
-					stepTarget := "trade:" + norm.Venue
-					var ok bool
-					orderCtx, ok = h.requireStepUpCtx(w, r, token, "execute", stepTarget)
-					if !ok {
-						return
-					}
+			req.ExpectedPolicy = policyID
+			reviewKey, keyErr := tradeexec.ReviewKey(norm, policyID)
+			if keyErr != nil {
+				writeError(w, 400, "invalid order review terms")
+				return
+			}
+			if (norm.Venue == marketdata.VenueLighter || norm.Venue == marketdata.VenueHyperliquid) && strings.HasPrefix(strings.ToLower(strings.TrimPrefix(strings.TrimSpace(norm.AccountID), "@")), "venue:") {
+				var ok bool
+				orderCtx, req.MarketVenue, ok = h.reviewVenueOrder(w, r, token, norm, reviewKey, req.MarketVenue)
+				if !ok {
+					return
 				}
 			} else if (norm.Venue == marketdata.VenueSolana || norm.Venue == "onchain") && (strings.HasPrefix(norm.AccountID, "@wallet:") || strings.HasPrefix(norm.AccountID, "wallet:")) {
 				if norm.Strategy != trade.StrategyMarket {
@@ -968,7 +486,7 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 		}
 		plan, err := svc.SubmitOrder(orderCtx, req)
 		if errors.Is(err, trade.ErrReviewRequired) {
-			m, _ := orderCtx.Value(manualSwapKey{}).(*manualSwap)
+			m := tradeexec.ManualSwapFrom(orderCtx)
 			h.requestSwapApproval(w, r, token, norm, m)
 			return
 		}
@@ -1061,7 +579,12 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 			writeError(w, 405, "method not allowed")
 			return
 		}
-		status, err := h.store.EvaluatePortfolioDrawdown(ctx)
+		total, unrealized, venues, err := h.store.ComputePortfolioEquitySnapshot(ctx)
+		if err != nil {
+			writeError(w, 500, err.Error())
+			return
+		}
+		status, err := svc.ReadDrawdown(ctx, total, unrealized, venues)
 		if err != nil {
 			writeError(w, 500, err.Error())
 			return
@@ -1111,18 +634,10 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 		}
 		ks, err := h.store.syncGlobalKill(killCtx, in.Active, in.Reason, "owner")
 		if err != nil {
-			writeCustodyError(w, err)
+			writeStopError(w, ks, nil)
 			return
 		}
 		writeJSON(w, 200, ks)
-
-	case rel == "accounts":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		accounts := h.store.tradeAccountsView(ctx)
-		writeJSON(w, 200, map[string]any{"accounts": accounts, "count": len(accounts)})
 
 	case rel == "jupiter/quote":
 		h.handleJupiterQuoteAPI(w, r, token, "")
@@ -1415,6 +930,7 @@ func toolGetKillSwitchStatus(ctx context.Context, s *Store, _ string, rawArgs js
 	if ts := s.loadedOrExistingTradeService(); ts != nil {
 		if snap, err := ts.GetSnapshot(ctx); err == nil {
 			tradeKill = map[string]any{
+				"stop":   snap.Stop,
 				"active": snap.KillSwitchActive,
 				"reason": snap.KillReason,
 			}
@@ -1479,17 +995,20 @@ func (a draftPaperTradeOrderArgs) toPaperOrderRequest() trade.OrderRequest {
 	}
 }
 
-func previewDraftTradeOrder(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (approvalDraft, error) {
+func previewDraftTradeOrder(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
 	var args draftPaperTradeOrderArgs
 	if err := decodeToolArgs(rawArgs, &args); err != nil {
-		return approvalDraft{}, err
+		return agents.Draft{}, err
 	}
 	norm, err := trade.NormalizeOrderRequest(args.toPaperOrderRequest())
 	if err != nil {
-		return approvalDraft{}, err
+		return agents.Draft{}, err
+	}
+	if err := s.tradeAccounts().Check(ctx, norm); err != nil {
+		return agents.Draft{}, err
 	}
 	payload, _ := json.Marshal(norm)
-	return approvalDraft{
+	return agents.Draft{
 		Title:       fmt.Sprintf("Draft Trade Order (%s %s %.6g %s)", norm.Venue, norm.Strategy, norm.Quantity, norm.Symbol),
 		Summary:     fmt.Sprintf("%s %s (account=%s execution=%s mode=%s)", strings.ToUpper(norm.Side), norm.Symbol, norm.AccountID, norm.ExecutionMode, norm.Mode),
 		PayloadJSON: string(payload),
@@ -1507,4 +1026,32 @@ func executeDraftTradeOrder(ctx context.Context, s *Store, _ string, rawArgs jso
 		return nil, err
 	}
 	return svc.SubmitOrder(ctx, req)
+}
+
+// reviewVenueOrder keeps HTTP authentication here. The selected adapter builds
+// and consumes the exact order that was presented to the account owner.
+func (h *HTTPHandler) reviewVenueOrder(w http.ResponseWriter, r *http.Request, token string, norm trade.OrderRequest, key, market string) (context.Context, string, bool) {
+	ctx := r.Context()
+	route, err := tradeexec.ResolveOrderRoute(ctx, &h.store.hl, &h.store.lt, norm)
+	if err != nil {
+		writeHyperliquidExecError(w, err)
+		return ctx, market, false
+	}
+	rec, action, market := route.Account, route.Action, route.Market
+	ctx = marketdata.WithTradeMarketVenue(ctx, market)
+	presented := h.presentedStepUpDigest(r, token, action, rec.ID)
+	owner := h.hasAnyOwnerAuth(ctx)
+	review, err := h.store.execution.ReviewStrategy(ctx, rec, norm, tradeexec.ManualOrder{Session: tokenHash(token), Account: rec.ID, Key: key, PrepareID: norm.PrepareID, Presented: presented, Owner: owner}, route.Prepare, func() (float64, float64, float64) {
+		return marketdata.LoadedFeed(h.store.loadedMarketDataService).ReviewQuote(ctx, marketdata.HistoryReader(h.store.marketDataService), norm.Venue, norm.Symbol, norm.Interval, norm.EntryPrice)
+	})
+	if err != nil {
+		writeHyperliquidExecError(w, err)
+		return ctx, market, false
+	}
+	if review == nil {
+		auth, ok := h.requireStepUpCtx(w, r, token, action, rec.ID)
+		return auth, market, ok
+	}
+	auth, ok := h.confirmVenueReview(w, r, ctx, token, action, rec.ID, presented, owner && presented != "", *review)
+	return auth, market, ok
 }

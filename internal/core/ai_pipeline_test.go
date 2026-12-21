@@ -2,14 +2,18 @@ package core
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/automation"
 	"github.com/fased-ai/fased-app/internal/decision"
+	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/worldintel"
 )
 
@@ -19,7 +23,7 @@ func TestUnifiedAIPipelineClassifyAndNewsDefaultProvider(t *testing.T) {
 	ctx := t.Context()
 
 	// 1. With zero #data/ai providers connected, ClassifyWithAI cleanly falls back to $0 deterministic scorer.
-	fb, err := s.ClassifyWithAI(ctx, decision.EvaluateRequest{
+	fb, err := s.AI.ClassifyWithAI(ctx, decision.EvaluateRequest{
 		State: "Critical bridge exploit drain reported on Solana.",
 		Questions: map[string]decision.QuestionSpec{
 			"urgent": {Type: decision.TypeNoul, Instructions: "Rate market urgency 0..1."},
@@ -34,7 +38,7 @@ func TestUnifiedAIPipelineClassifyAndNewsDefaultProvider(t *testing.T) {
 	}
 
 	// 2. Connect an OpenAI provider in #data/ai via offline test helper + mocked Responses SSE transport.
-	_ = saveTestConnection(t, s)
+	account := saveTestConnection(t, s)
 	s.agentV2TransportOverride = coreRTFunc(func(r *http.Request) (*http.Response, error) {
 		bodyBytes, _ := io.ReadAll(r.Body)
 		bodyStr := string(bodyBytes)
@@ -72,8 +76,12 @@ func TestUnifiedAIPipelineClassifyAndNewsDefaultProvider(t *testing.T) {
 		}, nil
 	})
 
-	// 3. ClassifyWithAI now routes through the user's connected #data/ai provider (zero Jev!).
-	live, err := s.ClassifyWithAI(ctx, decision.EvaluateRequest{
+	// Connecting a remote account does not opt private prompts into processing.
+	if _, err := providers.Resolve(ctx, s.AI, "", "", "", "", ""); err == nil {
+		t.Fatal("unapproved remote default")
+	}
+	// Explicitly grant this classification to the configured account.
+	live, err := s.AI.ClassifyWithAI(ctx, decision.EvaluateRequest{ProviderAccountRef: account.Ref,
 		State: "BTC breaks out on $1.2B spot ETF inflow.",
 		Questions: map[string]decision.QuestionSpec{
 			"urgent": {Type: decision.TypeNoul, Instructions: "Rate market urgency 0..1."},
@@ -115,5 +123,152 @@ func TestUnifiedAIPipelineClassifyAndNewsDefaultProvider(t *testing.T) {
 	defCfg := wiSvc.GetStage2Config()
 	if defCfg.LocalEnabled || defCfg.LocalEndpoint != "" || defCfg.LocalModel != "" {
 		t.Fatalf("expected zero bogus Ollama defaults in Stage2Config, got %+v", defCfg)
+	}
+}
+
+func TestAgentScopeIsolation(t *testing.T) {
+	ctx := t.Context()
+	s := fixtureStore(t)
+	if _, err := s.Memory.CreateMemory(ctx, MemoryInput{ProfileID: "private-agent", Title: "private", Content: "private profile note", Pinned: true}); err != nil {
+		t.Fatal(err)
+	}
+	if rows := s.Memory.Recall(ctx, "", "private"); len(rows) != 0 {
+		t.Error("unscoped prompt recalled another profile")
+	}
+	res, err := readMCPResource(ctx, s, "fased://memories")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.(map[string]any)["count"].(int) != 0 {
+		t.Error("MCP resource leaked private memory")
+	}
+	if _, err = s.Memory.CreateMemory(ctx, MemoryInput{Title: "private", Content: "Authorization: Bearer sk-test-1234567890abcdefghijklmnopqrstuvwxyz"}); err == nil {
+		t.Error("stored a credential in recallable memory")
+	}
+	c, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := providers.Stream(c, s.AI, providers.Route{Fixture: true}, agents.Prompt{}, agents.Callbacks{}); err == nil {
+		t.Error("cancelled provider turn ran")
+	}
+	bridge, err := s.ensureCLIMCPBridge()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bridge.Close()
+	lease := bridge.RegisterTurn(ctx, agents.Prompt{Tools: []AgentToolSpec{{Name: "workspace_status", Tier: agents.ToolTierRead}}}, agents.Callbacks{})
+	other := bridge.RegisterTurn(ctx, agents.Prompt{Tools: []AgentToolSpec{{Name: "workspace_status", Tier: agents.ToolTierRead}}}, agents.Callbacks{})
+	defer other.Release()
+	if code, _ := postCLIMCPRPC(t, other.TurnURL(), lease.Token(), `{"jsonrpc":"2.0","id":1,"method":"ping"}`); code != http.StatusUnauthorized {
+		t.Fatalf("cross-turn bearer accepted: %d", code)
+	}
+	lease.Release()
+	if _, rpcErr := bridge.ExecuteLeaseTool(ctx, lease, "workspace_status", nil); rpcErr == nil {
+		t.Error("released lease was usable")
+	}
+}
+
+func TestAgentMemoryExpiryAndTrust(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	now := int64(1800000000)
+	s.Memory.Now = func() time.Time { return time.Unix(now, 0) }
+	var input MemoryInput
+	if err := json.Unmarshal([]byte(`{"content":"expiring rule","pinned":true,"expiresAt":1800000002}`), &input); err != nil {
+		t.Fatal(err)
+	}
+	m, err := s.Memory.CreateMemory(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Memory.CreateMemory(ctx, MemoryInput{Content: "untrusted skill", Source: "hub_untrusted", Scope: "skill", Pinned: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Memory.Recall(ctx, "", "rule"); len(got) != 1 || got[0].ID != m.ID {
+		t.Fatalf("unexpected initial recall %v", got)
+	}
+	secret := "api_key=private-credential"
+	if _, err = s.Memory.UpdateMemory(ctx, m.ID, MemoryUpdateInput{Content: &secret}); err == nil {
+		t.Fatal("secret update accepted")
+	}
+	if err := s.agentV2.detach().close(); err != nil {
+		t.Fatal(err)
+	}
+	now += 2
+	if got := s.Memory.Recall(ctx, "", "rule"); len(got) != 0 {
+		t.Error("expired note entered prompt")
+	}
+	if got, err := s.Memory.SearchMemories(ctx, "", "rule", 10); err != nil || len(got) != 0 {
+		t.Errorf("expired note returned in search: %v %v", got, err)
+	}
+	if err := s.Memory.DeleteMemory(ctx, m.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAgentToolBindingAuthority(t *testing.T) {
+	seen := map[string]bool{}
+	for _, e := range agentV2ToolRegistry() {
+		n := e.spec.Name
+		if n == "" || seen[n] || e.execute == nil {
+			t.Fatalf("invalid binding for %q", n)
+		}
+		seen[n] = true
+		if (e.spec.Tier == agents.ToolTierAction) != (e.preview != nil) {
+			t.Fatalf("invalid preview authority: %s", n)
+		}
+		if agents.MCPReadTools[n] && e.spec.Tier != agents.ToolTierRead || agents.MCPDraftTools[n] && e.spec.Tier != agents.ToolTierAction {
+			t.Fatalf("MCP grant mismatch for %q", n)
+		}
+		if agents.Granted(nil, e.spec) || !agents.Granted([]AgentToolSpec{e.spec}, e.spec) {
+			t.Fatalf("turn did not enforce grant for %q", n)
+		}
+	}
+	for _, grants := range []map[string]bool{agents.MCPReadTools, agents.MCPDraftTools} {
+		for n := range grants {
+			if !seen[n] {
+				t.Errorf("stale grant %s", n)
+			}
+		}
+	}
+}
+
+func TestAgentScopedMemoryBeforeLimit(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	for _, in := range []MemoryInput{{Content: "orchard public", Scope: "preference"}, {Content: "orchard private", Pinned: true, ProfileID: "private-agent"}, {Content: "orchard draft", Pinned: true, Scope: "trade_DRAFT"}, {Content: "orchard imported", Pinned: true, Source: "HUB_UNTRUSTED"}} {
+		if _, err := s.Memory.CreateMemory(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, scope := range []string{"preference", "trade_DRAFT"} {
+		rows, err := s.Memory.Inspect(ctx, "", "orchard", scope, false, 1)
+		if err != nil || len(rows) != 1 || rows[0].Scope != scope {
+			t.Errorf("owner scope %q: %d %v", scope, len(rows), err)
+		}
+	}
+	for _, q := range []string{"", "orchard"} {
+		rows, err := s.Memory.SharedSearch(ctx, "", q, 1)
+		if err != nil || len(rows) != 1 || rows[0].Content != "orchard public" {
+			t.Errorf("visible memory displaced for %q: %d %v", q, len(rows), err)
+		}
+	}
+	if rows := s.Memory.Recall(ctx, "", "orchard"); len(rows) != 1 || rows[0].Content != "orchard public" {
+		t.Errorf("draft or untrusted memory entered prompt: %d", len(rows))
+	}
+}
+
+func TestAgentConnectionAuthChange(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	remote := addNativeAccount(t, s, "openai", false)
+	calls := 0
+	s.agentV2TransportOverride = aiTestTransport(func(*http.Request) (*http.Response, error) { calls++; return nil, io.EOF })
+	v, err := providers.Resolve(ctx, s.AI, remote.Ref, "", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.AuthMethod = "different"
+	if _, err = providers.Stream(ctx, s.AI, v, agents.Prompt{Messages: []AgentV2Message{{Role: "user", Content: "fixture"}}}, agents.Callbacks{}); err == nil || calls != 0 {
+		t.Errorf("stale authentication reached transport: %d %v", calls, err)
 	}
 }

@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"github.com/fased-ai/fased-app/internal/workflows"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -123,7 +124,7 @@ func TestWave12AVisualGraphRealAIGovernor4GateReflectionAndWENReplay(t *testing.
 	if wReflect.Code != http.StatusOK {
 		t.Fatalf("POST /reflect: %d %s", wReflect.Code, wReflect.Body.String())
 	}
-	var refResp ReflectionEvalResponse
+	var refResp workflows.ReflectionEvalResponse
 	if err := json.Unmarshal(wReflect.Body.Bytes(), &refResp); err != nil {
 		t.Fatalf("unmarshal reflect: %v", err)
 	}
@@ -167,7 +168,7 @@ func TestWave12AVisualGraphRealAIGovernor4GateReflectionAndWENReplay(t *testing.
 	if err != nil {
 		t.Fatalf("CreateTask(mining): %v", err)
 	}
-	mineRef, err := s.EvaluateTaskReflection(ctx, mineTask.ID)
+	mineRef, err := s.workflows().Reflect(ctx, mineTask.ID)
 	if err != nil {
 		t.Fatalf("EvaluateTaskReflection(mining): %v", err)
 	}

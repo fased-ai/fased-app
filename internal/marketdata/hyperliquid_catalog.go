@@ -87,14 +87,6 @@ func hlCatalogCacheKey(venue string) string {
 	return "hl:catalog"
 }
 
-func parseHyperliquidMetaAndAssetCtxs(raw []byte, nowSec int64) ([]Instrument, error) {
-	return parseHyperliquidPerpUniverseAndCtxsForVenue(VenueHyperliquid, raw, nowSec, "", 0)
-}
-
-func parseHyperliquidHip3MetaAndAssetCtxs(dex string, dexIndex int, raw []byte, nowSec int64) ([]Instrument, error) {
-	return parseHyperliquidPerpUniverseAndCtxsForVenue(VenueHyperliquid, raw, nowSec, strings.TrimSpace(dex), dexIndex)
-}
-
 func parseHyperliquidMetaAndAssetCtxsForVenue(venue string, raw []byte, nowSec int64) ([]Instrument, error) {
 	return parseHyperliquidPerpUniverseAndCtxsForVenue(venue, raw, nowSec, "", 0)
 }
@@ -210,10 +202,6 @@ func parseHyperliquidPerpUniverseAndCtxsForVenue(venue string, raw []byte, nowSe
 		})
 	}
 	return out, nil
-}
-
-func parseHyperliquidSpotMetaAndAssetCtxs(raw []byte, nowSec int64) ([]Instrument, error) {
-	return parseHyperliquidSpotMetaAndAssetCtxsForVenue(VenueHyperliquid, raw, nowSec)
 }
 
 func parseHyperliquidSpotMetaAndAssetCtxsForVenue(venue string, raw []byte, nowSec int64) ([]Instrument, error) {
@@ -343,10 +331,6 @@ func fixtureHyperliquidCatalog(nowSec int64) []Instrument {
 	}
 }
 
-func (s *Service) listHyperliquidInstruments(ctx context.Context) ([]Instrument, error) {
-	return s.listHyperliquidInstrumentsForVenue(ctx, VenueHyperliquid)
-}
-
 func (s *Service) listHyperliquidInstrumentsForVenue(ctx context.Context, venue string) ([]Instrument, error) {
 	if venue != VenueHyperliquidTestnet {
 		venue = VenueHyperliquid
@@ -368,13 +352,13 @@ func (s *Service) listHyperliquidInstrumentsForVenue(ctx context.Context, venue 
 			return hit, nil
 		}
 	}
-	res, err := s.flight.Do(cacheKey, func() (any, error) {
+	res, err := s.flight.Do(ctx, cacheKey, func(ctx context.Context) (any, error) {
 		if s.hlCatalogCache != nil {
 			if hit, ok := s.hlCatalogCache.get(cacheKey); ok && len(hit) > 0 {
 				return hit, nil
 			}
 		}
-		fCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		fCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		rawPerp, pErr := s.client.postJSON(fCtx, infoURL, []byte(`{"type":"metaAndAssetCtxs"}`))
 		if pErr != nil {
@@ -475,12 +459,6 @@ func matchHyperliquidInstrumentCoin(items []Instrument, clean string) (string, b
 		}
 	}
 	return "", false
-}
-
-// resolveHyperliquidCoin maps user inputs ("kpepe", "BTC-PERP", "BTC-USDC", "HYPE/USDC", "@107", "xyz:XYZ100")
-// to the exact Hyperliquid upstream coin key ("kPEPE", "BTC", "@107", "xyz:XYZ100").
-func (s *Service) resolveHyperliquidCoin(ctx context.Context, symbol string) string {
-	return s.resolveHyperliquidCoinForVenue(ctx, VenueHyperliquid, symbol)
 }
 
 func (s *Service) resolveHyperliquidCoinForVenue(ctx context.Context, venue, symbol string) string {

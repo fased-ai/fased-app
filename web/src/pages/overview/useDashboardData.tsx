@@ -1,0 +1,336 @@
+import { subscribeWorkspaceRefresh } from "../../stream-store";
+import type { DashboardSession } from "./useDashboardSession";
+import type { OverviewLayout } from "./useOverviewLayout";
+import { portfolioHoldings } from "../../components/wallets/wallet-helpers";
+import { useLiveMargin } from "../../components/trade/useLiveMargin";
+import { useCallback, useEffect, useMemo } from "react";
+import { mapWithConcurrency } from "../../lib/rpc-pace";
+import { fetchInstruments } from "../../market-data";
+import {
+  fetchWalletBalance,
+  listWallets,
+  type SolanaWallet,
+  type WalletBalanceResult,
+} from "../../wallets";
+import { fetchMiningPortfolio, fetchMiningStatus } from "../../wen-mining";
+import {
+  getTradeState,
+  listTradeBots,
+  setGlobalKillSwitch,
+} from "../../trade-engine";
+import { listUniversalTasks } from "../../tasks";
+import {
+  automationStateLabel,
+  getAutomationState,
+  listNotifications,
+  setAutomationState,
+} from "../../automation";
+import { fetchIntelEvents } from "../../news";
+export function useDashboardData(
+  session: DashboardSession,
+  overviewLayout: OverviewLayout,
+) {
+  const reload = useCallback(() => {
+    session.setRefreshTick((v) => v + 1);
+  }, []);
+
+  useEffect(() => {
+    if (!session.isReady) return;
+    return subscribeWorkspaceRefresh(
+      session.streamClient,
+      ["mining", "tasks", "automation", "intel", "notifications"],
+      300,
+      (full) => {
+        if (full) session.lastBalanceFetchRef.current = 0;
+        reload();
+      },
+    );
+  }, [session.isReady, session.streamClient, reload]);
+
+  useEffect(() => {
+    const clean = session.loadError.trim();
+    if (!clean) return;
+    session.pushNotification({
+      source: "system",
+      tone: "error",
+      styleOverride: "toast",
+      title: session.t(clean),
+      actionLabel: session.t("Reload"),
+      onAction: reload,
+      dedupeKey: `overview-err:${clean}`,
+      durationMs: 6000,
+    });
+  }, [session.loadError, session.pushNotification, reload, session.t]);
+
+  const reqCore = useMemo(
+    () => ({
+      mode: session.core.mode,
+      instanceId: session.core.instanceId,
+      request: session.core.request,
+      stream: session.core.stream,
+      streamGet: session.core.streamGet,
+    }),
+    [
+      session.core.mode,
+      session.core.instanceId,
+      session.core.request,
+      session.core.stream,
+      session.core.streamGet,
+    ],
+  );
+
+  // Hydrate shared instruments ONLY when a bridged Trading or News pane is mounted on #overview.
+  useEffect(() => {
+    if (
+      !session.isReady ||
+      (!overviewLayout.hasTradeBridgePanes &&
+        !overviewLayout.hasNewsBridgePanes)
+    )
+      return;
+    if (overviewLayout.hlInstruments.length > 0) return;
+    let alive = true;
+    void fetchInstruments(reqCore, "hyperliquid")
+      .then((list) => {
+        if (alive && Array.isArray(list) && list.length > 0) {
+          overviewLayout.setHlInstruments(list);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [
+    session.isReady,
+    overviewLayout.hasTradeBridgePanes,
+    overviewLayout.hasNewsBridgePanes,
+    overviewLayout.hlInstruments.length,
+    reqCore,
+  ]);
+
+  useEffect(() => {
+    if (!session.isReady) {
+      session.setWallets([]);
+      session.setBalances({});
+      session.setMining(null);
+      session.setMiningPortfolio(null);
+      session.setTradeSnap(null);
+      session.setTradeBots([]);
+      session.setTasks([]);
+      session.setAutoState(null);
+      session.setUnreadAlerts(0);
+      session.setHeadlines([]);
+      session.setLoadError("");
+      return;
+    }
+
+    let cancelled = false;
+    session.setLoadError("");
+
+    async function loadDashboard() {
+      // Wave 1 (max 4 concurrent — leaves HTTP/1.1 sockets free for user actions)
+      const [walletsRes, tasksRes, autoRes, ntfRes] = await Promise.allSettled([
+        listWallets(reqCore),
+        listUniversalTasks(reqCore, { limit: 12 }),
+        getAutomationState(reqCore),
+        listNotifications(reqCore, { limit: 5 }),
+      ]);
+      if (cancelled) return;
+
+      let walletList: SolanaWallet[] = [];
+      let hadCriticalFailure = false;
+
+      if (walletsRes.status === "fulfilled") {
+        walletList = walletsRes.value.wallets ?? [];
+        session.setWallets(walletList);
+      } else {
+        hadCriticalFailure = true;
+      }
+
+      if (tasksRes.status === "fulfilled") {
+        session.setTasks(tasksRes.value ?? []);
+      } else {
+        hadCriticalFailure = true;
+      }
+
+      if (autoRes.status === "fulfilled") session.setAutoState(autoRes.value);
+      if (ntfRes.status === "fulfilled")
+        session.setUnreadAlerts(ntfRes.value.unreadCount ?? 0);
+
+      if (hadCriticalFailure && walletList.length === 0) {
+        session.setLoadError("Dashboard data unavailable");
+      }
+
+      // Wave 2 (Trading & News)
+      const [tradeRes, intelRes] = await Promise.allSettled([
+        getTradeState(reqCore),
+        fetchIntelEvents(reqCore, { limit: 8 }),
+      ]);
+      if (cancelled) return;
+
+      if (tradeRes.status === "fulfilled") session.setTradeSnap(tradeRes.value);
+      if (intelRes.status === "fulfilled")
+        session.setHeadlines(intelRes.value.events ?? []);
+
+      // Wave 3 (Mining & Bots telemetry)
+      const [miningRes, botsRes] = await Promise.allSettled([
+        fetchMiningStatus(reqCore),
+        listTradeBots(reqCore),
+      ]);
+      if (cancelled) return;
+
+      if (miningRes.status === "fulfilled") session.setMining(miningRes.value);
+      if (botsRes.status === "fulfilled")
+        session.setTradeBots(botsRes.value ?? []);
+
+      if (
+        walletList.length > 0 &&
+        !cancelled &&
+        (session.refreshTick === 0 ||
+          Date.now() - session.lastBalanceFetchRef.current > 30_000)
+      ) {
+        session.lastBalanceFetchRef.current = Date.now();
+        const balanceTargets = walletList.filter(
+          (w) =>
+            w.rpc?.cluster === "mainnet-beta" &&
+            !w.policy?.archived &&
+            w.role !== "watch",
+        );
+        const balResults = await mapWithConcurrency(
+          balanceTargets,
+          2,
+          (w) => fetchWalletBalance(reqCore, w.id),
+          { minWaveDelayMs: 550, isCancelled: () => cancelled },
+        );
+        if (!cancelled) {
+          const nextBalances: Record<string, WalletBalanceResult> = {};
+          balResults.forEach((res, idx) => {
+            if (res && res.status === "fulfilled") {
+              nextBalances[balanceTargets[idx].id] = res.value;
+            }
+          });
+          session.setBalances(nextBalances);
+        }
+
+        const miningWallet =
+          walletList.find((w) => w.role === "mining") ?? walletList[0];
+        if (miningWallet && !cancelled) {
+          try {
+            const miningCluster =
+              miningWallet.rpc.cluster === "mainnet-beta"
+                ? "mainnet-beta"
+                : "devnet";
+            const port = await fetchMiningPortfolio(
+              reqCore,
+              miningCluster,
+              miningWallet.id,
+            );
+            if (!cancelled) session.setMiningPortfolio(port);
+          } catch {
+            // Optional portfolio telemetry
+          }
+        }
+      }
+    }
+
+    void loadDashboard();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [session.isReady, session.core.instanceId, reqCore, session.refreshTick]);
+
+  const { liveSol: totalSol, liveWalletCount } = useMemo(
+    () => portfolioHoldings([], session.wallets, session.balances),
+    [session.balances, session.wallets],
+  );
+  const activeTasksCount = useMemo(
+    () => session.tasks.filter((item) => item.status === "active").length,
+    [session.tasks],
+  );
+
+  const runningBotsCount = useMemo(
+    () => session.tradeBots.filter((b) => b.status === "running").length,
+    [session.tradeBots],
+  );
+
+  const activePlans = useMemo(
+    () =>
+      (session.tradeSnap?.plans ?? []).filter(
+        (p) =>
+          p.status !== "cancelled" &&
+          p.status !== "canceled" &&
+          p.status !== "rejected" &&
+          p.status !== "completed" &&
+          p.status !== "filled",
+      ),
+    [session.tradeSnap],
+  );
+
+  const totalUnrealizedPnl = useLiveMargin();
+  const emergencyTripped = Boolean(
+    session.autoState?.killSwitchActive || session.tradeSnap?.killSwitchActive,
+  );
+
+  async function toggleAutomationState() {
+    if (!session.isReady || session.controlBusy) return;
+    session.setControlBusy(true);
+    session.setLoadError("");
+    try {
+      if (emergencyTripped) {
+        if (session.autoState?.killSwitchActive) {
+          session.setAutoState(
+            await setAutomationState(session.core, "unkill"),
+          );
+        }
+        if (session.tradeSnap?.killSwitchActive) {
+          await setGlobalKillSwitch(
+            session.core,
+            false,
+            "Cleared from Dashboard",
+          );
+          session.setTradeSnap(await getTradeState(session.core));
+        }
+      } else {
+        const action = session.autoState?.paused ? "resume" : "pause";
+        const next = await setAutomationState(session.core, action);
+        session.setAutoState(next);
+      }
+    } catch (err) {
+      session.setLoadError(
+        err instanceof Error ? err.message : "Failed to update control state",
+      );
+    } finally {
+      session.setControlBusy(false);
+    }
+  }
+
+  const handleBridgeSelectSymbol = useCallback(
+    (venue: string, symbol: string) => {
+      if (overviewLayout.hasTradeBridgePanes) {
+        overviewLayout.setBridgeSymbolReq({ venue, symbol, nonce: Date.now() });
+      } else {
+        session.navigate("trade");
+      }
+    },
+    [overviewLayout.hasTradeBridgePanes, session.navigate],
+  );
+
+  const round = session.mining?.round;
+  const automationLabel = automationStateLabel(session.autoState);
+
+  return {
+    toggleAutomationState,
+    reload,
+    totalSol,
+    liveWalletCount,
+    activeTasksCount,
+    runningBotsCount,
+    activePlans,
+    totalUnrealizedPnl,
+    emergencyTripped,
+    handleBridgeSelectSymbol,
+    round,
+    automationLabel,
+  };
+}
+export type DashboardData = ReturnType<typeof useDashboardData>;

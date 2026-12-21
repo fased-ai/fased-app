@@ -1,5 +1,7 @@
 import {
+  GroupBudget,
   reviewTaskGroup,
+  projectedMembers,
   memberSummary,
   taskRoundProgress,
 } from "./MineTaskGroup";
@@ -22,6 +24,7 @@ import {
   sessionExecutionStatus,
   checkWalletBatch,
   sessionPolicyHash,
+  sessionWalletBinding,
   planWallets,
   reviewedBatchWeights,
 } from "./MineWalletBatch";
@@ -212,7 +215,7 @@ it("checks all six owners without signing and stops on the first unverified wall
   const seen: string[] = [];
   const core = {
     request: async (path: string, method?: string) => {
-      if (method) throw Error("Unexpected write");
+      if (method && method !== "GET") throw Error("Unexpected write");
       if (path === "wallets") return { wallets };
       if (path.startsWith("tasks?")) return { tasks: [] };
       const walletId = path.split("walletId=")[1];
@@ -814,4 +817,135 @@ it("caps every member at the smaller of whole group rounds and the exact shared 
       },
     } as UniversalTask),
   ).toBe("1/2 funded");
+});
+
+it("keeps expired principal out of spendable amounts and shows pending before completion", () => {
+  const t = {
+    status: "completed",
+    constraints: { miningBudgetLamports: 240000000 },
+    miningProgress: {
+      firstRound: 1,
+      lastRound: 2,
+      confirmedLamports: 180000000,
+      pendingLamports: 0,
+      remainingLamports: 60000000,
+      expiredLamports: 60000000,
+      availableLamports: 0,
+      state: "completed",
+      skippedRounds: 1,
+      reason: "Low SOL",
+    },
+  } as UniversalTask;
+  const html = renderToStaticMarkup(createElement(GroupBudget, { task: t }));
+  expect(html).toContain("0.18 SOL");
+  expect(html).toContain("Expired or unused</dt><dd>0.06 SOL");
+  expect(html).toContain("Available for scheduled entries</dt><dd>0 SOL");
+  expect(memberSummary(t, [])).toContain("Low SOL");
+  t.miningProgress!.pendingRound = 2;
+  expect(memberSummary(t, [])).toContain("Awaiting confirmation");
+});
+it("treats group fees and rent as separate exact limits", () => {
+  const draft = {
+    requestId: "c".repeat(32),
+    maxRounds: "2",
+    amounts: { 0: "0.06", 1: "0.06" },
+    feeLimit: "0.000100001",
+    rentLimit: "0.008000002",
+  };
+  expect(reviewTaskGroup(draft, wallets, wide)).toMatchObject({
+    valid: true,
+    feeLimit: 100001,
+    rentLimit: 8000002,
+    spend: 240000000n,
+  });
+  for (const value of ["-1", "0", "1e-3", "0.1000000001"])
+    expect(
+      reviewTaskGroup({ ...draft, feeLimit: value }, wallets, wide).valid,
+    ).toBe(false);
+});
+
+it("sums wallet-level lamports over whole funded rounds, including adjusted Trend Up", () => {
+  const weights = [1667, 1667, 1667, 3214, 1785];
+  const review = reviewTaskGroup(
+    {
+      requestId: "b".repeat(32),
+      maxRounds: "2",
+      amounts: { 0: "0.06", 1: "0.06" },
+      budget: "0.24",
+    },
+    wallets,
+    weights,
+  );
+  const { members, all } = projectedMembers(review, weights, {
+    innerBps: 5,
+    outerBps: 20,
+  });
+  expect(members).toHaveLength(2);
+  expect(all).toHaveLength(5);
+  for (const s of all)
+    expect(
+      Math.round(Number(s.back) * 1e9) + Math.round(Number(s.deduction) * 1e9),
+    ).toBe(240000000);
+  expect(Number(all[2].back)).toBe(2 * Number(members[0].flat?.back));
+});
+
+it("requires a fresh review when the target changes during wallet selection", () => {
+  const html = renderToStaticMarkup(
+    createElement(MineWalletBatch, {
+      core: { request: vi.fn() },
+      wallets,
+      initial: wallets[0].id,
+      amount: "0.06",
+      weights: wide,
+      slots: [2740],
+      consecutive: false,
+      onClose: vi.fn(),
+      onSchedule: vi.fn(),
+      busy: false,
+      results: {},
+      reviewChanged: true,
+    }),
+  );
+  expect(html).toContain("Review expired");
+  expect(html).not.toContain("Schedule 1 wallet");
+});
+
+it("binds Overview, single and batch sessions to the selected wallet without promoting its policy", () => {
+  const w = wallets[0];
+  const enabled = {
+    ...w,
+    handle: "handle",
+    policy: {
+      ...w.policy,
+      mining: {
+        ...w.policy.mining!,
+        allowPasswordlessSessions: true,
+        autoClaim: false,
+      },
+    },
+  };
+  expect(sessionWalletBinding(enabled, "devnet")).toEqual({
+    walletId: w.id,
+    walletHandle: "handle",
+    cluster: "devnet",
+    sessionPolicyHash: "v1",
+    autoClaim: false,
+  });
+  expect(
+    sessionWalletBinding(wallets[1], "devnet").sessionPolicyHash,
+  ).toBeUndefined();
+  for (const wrong of [
+    undefined,
+    { ...enabled, rpc: { ...enabled.rpc!, cluster: "mainnet-beta" } },
+    { ...enabled, rpc: { ...enabled.rpc!, configured: false } },
+    { ...enabled, policy: { ...enabled.policy, mining: undefined } },
+    { ...enabled, policy: { ...enabled.policy, frozen: true } },
+    { ...enabled, policy: { ...enabled.policy, draining: true } },
+    { ...enabled, policy: { ...enabled.policy, archived: true } },
+  ]) {
+    expect(() => sessionWalletBinding(wrong, "devnet")).toThrow(
+      /wallet changed/,
+    );
+  }
+  expect(() => sessionWalletBinding(enabled, "mainnet-beta")).toThrow();
 });

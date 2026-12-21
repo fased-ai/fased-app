@@ -69,9 +69,6 @@ type Client struct {
 // NewClient creates a production SSRF-safe Lighter REST client pinned to Mainnet (304) or Testnet (300).
 func NewClient(network string) (*Client, error) {
 	netNorm := strings.ToLower(strings.TrimSpace(network))
-	if netNorm == "" {
-		netNorm = "mainnet"
-	}
 	baseURL, err := venuecrypto.LighterBaseURL(netNorm)
 	if err != nil {
 		return nil, err
@@ -114,9 +111,6 @@ func NewControlledClient(network string, rt ControlledTransport) (*Client, error
 		return nil, errors.New("controlled Lighter client requires ControlledTransport fixture")
 	}
 	netNorm := strings.ToLower(strings.TrimSpace(network))
-	if netNorm == "" {
-		netNorm = "testnet"
-	}
 	baseURL, err := venuecrypto.LighterBaseURL(netNorm)
 	if err != nil {
 		return nil, err
@@ -143,7 +137,6 @@ func NewControlledClient(network string, rt ControlledTransport) (*Client, error
 }
 
 func (c *Client) Network() string { return c.network }
-func (c *Client) BaseURL() string { return c.baseURL }
 func (c *Client) WSURL() string   { return c.wsURL }
 
 func (c *Client) now() time.Time {
@@ -1268,21 +1261,21 @@ func decodeRawOrder(ro rawLighterOrder, snap MarketSnapshot) ActiveOrder {
 }
 
 type rawLighterTrade struct {
-	TradeID      int64  `json:"trade_id"`
-	TxHash       string `json:"tx_hash"`
-	MarketID     int64  `json:"market_id"`
-	Size         any    `json:"size"`
-	Price        any    `json:"price"`
-	USDAmount    any    `json:"usd_amount"`
-	AskAccountID int64  `json:"ask_account_id"`
-	BidAccountID int64  `json:"bid_account_id"`
-	AskOrderID   int64  `json:"ask_id"`
-	BidOrderID   int64  `json:"bid_id"`
-	IsMakerAsk   bool   `json:"is_maker_ask"`
-	MakerFee     any    `json:"maker_fee"`
-	TakerFee     any    `json:"taker_fee"`
-	Timestamp    int64  `json:"timestamp"`
-	Type         string `json:"type"`
+	TradeID      int64       `json:"trade_id"`
+	TxHash       string      `json:"tx_hash"`
+	MarketID     int64       `json:"market_id"`
+	Size         json.Number `json:"size"`
+	Price        json.Number `json:"price"`
+	USDAmount    json.Number `json:"usd_amount"`
+	AskAccountID int64       `json:"ask_account_id"`
+	BidAccountID int64       `json:"bid_account_id"`
+	AskOrderID   int64       `json:"ask_id"`
+	BidOrderID   int64       `json:"bid_id"`
+	IsMakerAsk   bool        `json:"is_maker_ask"`
+	MakerFee     json.Number `json:"maker_fee"`
+	TakerFee     json.Number `json:"taker_fee"`
+	Timestamp    int64       `json:"timestamp"`
+	Type         string      `json:"type"`
 }
 
 func decodeRawTrade(rt rawLighterTrade, snap MarketSnapshot) AccountTrade {
@@ -1294,13 +1287,15 @@ func decodeRawTrade(rt rawLighterTrade, snap MarketSnapshot) AccountTrade {
 	if ts > 0 && ts < 1_000_000_000_000 {
 		ts *= 1000
 	}
-	sz := parseFlexibleFloat(rt.Size)
-	px := parseFlexibleFloat(rt.Price)
-	usd := parseFlexibleFloat(rt.USDAmount)
+	sz := parseFlexibleFloat(rt.Size.String())
+	px := parseFlexibleFloat(rt.Price.String())
+	usd := parseFlexibleFloat(rt.USDAmount.String())
 	if usd == 0 && sz > 0 && px > 0 {
 		usd = sz * px
 	}
 	return AccountTrade{
+		SizeText: rt.Size.String(), PriceText: rt.Price.String(), USDText: rt.USDAmount.String(),
+		MakerFeeText: rt.MakerFee.String(), TakerFeeText: rt.TakerFee.String(),
 		TradeID:      rt.TradeID,
 		TxHash:       strings.TrimSpace(rt.TxHash),
 		MarketID:     rt.MarketID,
@@ -1313,9 +1308,12 @@ func decodeRawTrade(rt rawLighterTrade, snap MarketSnapshot) AccountTrade {
 		AskOrderID:   rt.AskOrderID,
 		BidOrderID:   rt.BidOrderID,
 		IsMakerAsk:   rt.IsMakerAsk,
-		MakerFee:     parseFlexibleFloat(rt.MakerFee),
-		TakerFee:     parseFlexibleFloat(rt.TakerFee),
+		MakerFee:     parseFlexibleFloat(rt.MakerFee.String()),
+		TakerFee:     parseFlexibleFloat(rt.TakerFee.String()),
 		TimestampMs:  ts,
 		Type:         strings.ToLower(strings.TrimSpace(rt.Type)),
 	}
 }
+
+func (c *Client) CloseIdleConnections() { c.http.CloseIdleConnections() }
+func (c *Client) Controlled() bool      { return c.controlled }

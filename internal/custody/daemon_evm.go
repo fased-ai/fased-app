@@ -214,13 +214,13 @@ func (s *SocketServer) handleEVMWalletSubroute(w http.ResponseWriter, r *http.Re
 			writeSockErr(w, gErr)
 			return
 		}
-		norm, nErr := normalizeEVMPolicy(cur.Role, req.Policy)
+		digest, nErr := EVMPolicyProof(cur, req.Policy)
 		if nErr != nil {
 			writeSockErr(w, nErr)
 			return
 		}
-		if !isEVMPolicyTighterOrEqual(cur.Policy, norm) {
-			if !s.requireOwnerProofBound(w, r, "policy", cur.ID, ComputeEVMPolicyHash(cur.Role, norm)) {
+		if digest != "" {
+			if !s.requireOwnerProofBound(w, r, "policy", cur.ID, digest) {
 				return
 			}
 			req.ConfirmLoosen = true

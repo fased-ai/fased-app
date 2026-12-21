@@ -13,7 +13,7 @@ on:
         default: false
         type: boolean
       require_signed:
-        description: Fail closed if macOS or Windows signing/notarization secrets are missing (default false)
+        description: Require RPM and Windows signing plus macOS signing and notarization
         required: false
         default: false
         type: boolean
@@ -52,7 +52,7 @@ jobs:
       - name: Validate install entry scripts
         run: |
           /bin/bash -n install.sh
-          node --test scripts/install-entry.test.mjs scripts/linux-desktop-package.test.mjs scripts/build-dual-track-cli.test.mjs scripts/signing-helpers.test.mjs scripts/smoke-dual-track-installers.test.mjs scripts/assemble-dual-track-release.test.mjs
+          node --test scripts/install-entry.test.mjs scripts/linux-desktop-package.test.mjs scripts/build-dual-track-cli.test.mjs scripts/signing-helpers.test.mjs scripts/smoke-dual-track-installers.test.mjs scripts/assemble-dual-track-release.test.mjs scripts/check-release-tag.test.mjs scripts/check-signing-readiness.test.mjs scripts/build-core.test.mjs
       - name: Cross-build headless CLI archives and installers
         env:
           FASED_RELEASE_VERSION: ${{ inputs.release_version }}
@@ -64,7 +64,6 @@ jobs:
           FASED_LIGHTER_INTEGRATOR_MAKER_FEE: ${{ vars.FASED_LIGHTER_INTEGRATOR_MAKER_FEE }}
           FASED_NEAR_INTENTS_FEE_RECIPIENT: ${{ vars.FASED_NEAR_INTENTS_FEE_RECIPIENT }}
           FASED_POLYMARKET_BUILDER_CODE: ${{ vars.FASED_POLYMARKET_BUILDER_CODE }}
-          FASED_CLOUD_PROXY_URL: ${{ vars.FASED_CLOUD_PROXY_URL }}
         run: |
           if [ -z "${FASED_MANIFEST_PUBKEY_HEX:-}" ]; then
             echo "FASED_MANIFEST_PUBKEY_HEX secret is required" >&2
@@ -77,6 +76,9 @@ jobs:
           subject-path: |
             .evidence/dual-track-cli/fased-app-*.tar.gz
             .evidence/dual-track-cli/fased-app-*.zip
+            .evidence/dual-track-cli/install.sh
+            .evidence/dual-track-cli/install.ps1
+            .evidence/dual-track-cli/desktop-release-manifest.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fased-cli-archives
@@ -163,7 +165,6 @@ jobs:
           FASED_LIGHTER_INTEGRATOR_MAKER_FEE: ${{ vars.FASED_LIGHTER_INTEGRATOR_MAKER_FEE }}
           FASED_NEAR_INTENTS_FEE_RECIPIENT: ${{ vars.FASED_NEAR_INTENTS_FEE_RECIPIENT }}
           FASED_POLYMARKET_BUILDER_CODE: ${{ vars.FASED_POLYMARKET_BUILDER_CODE }}
-          FASED_CLOUD_PROXY_URL: ${{ vars.FASED_CLOUD_PROXY_URL }}
         run: |
           if [ -z "${FASED_MANIFEST_PUBKEY_HEX:-}" ]; then
             echo "FASED_MANIFEST_PUBKEY_HEX secret is required" >&2
@@ -179,7 +180,6 @@ jobs:
           APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
           APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_NOTARY_KEYCHAIN_PROFILE: ${{ secrets.APPLE_NOTARY_KEYCHAIN_PROFILE }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
@@ -193,8 +193,8 @@ jobs:
             echo "::error::Set both APPLE_CERT_P12_BASE64 and APPLE_CERT_PASSWORD." >&2
             exit 1
           fi
-          if (( has_p12 == 1 && has_id == 0 )); then
-            echo "::error::APPLE_CERT_P12_BASE64 requires APPLE_SIGNING_IDENTITY." >&2
+          if (( has_p12 != has_id )); then
+            echo "::error::Hosted signing requires the Apple certificate bundle and identity together." >&2
             exit 1
           fi
           notary_parts=0
@@ -205,7 +205,7 @@ jobs:
             echo "::error::Set APPLE_ID, APPLE_TEAM_ID, and APPLE_APP_PASSWORD together." >&2
             exit 1
           fi
-          if (( (notary_parts == 3 || ${#APPLE_NOTARY_KEYCHAIN_PROFILE} > 0) && has_id == 0 )); then
+          if (( notary_parts == 3 && has_id == 0 )); then
             echo "::error::Apple notarization requires APPLE_SIGNING_IDENTITY." >&2
             exit 1
           fi
@@ -222,7 +222,7 @@ jobs:
             security import "$P12_PATH" -k "$KEYCHAIN_PATH" -P "$APPLE_CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
             security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PW" "$KEYCHAIN_PATH"
             echo "APPLE_NOTARY_KEYCHAIN=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
-            if (( notary_parts == 3 )) && [[ -z "${APPLE_NOTARY_KEYCHAIN_PROFILE:-}" ]]; then
+            if (( notary_parts == 3 )); then
               xcrun notarytool store-credentials "fased-notary" \
                 --apple-id "$APPLE_ID" \
                 --team-id "$APPLE_TEAM_ID" \
@@ -250,18 +250,10 @@ jobs:
           }
       - name: Build native installer packages (optional signing hooks)
         env:
-          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
-          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_NOTARY_KEYCHAIN_PROFILE: ${{ secrets.APPLE_NOTARY_KEYCHAIN_PROFILE || env.APPLE_NOTARY_KEYCHAIN_PROFILE }}
-          APPLE_NOTARY_KEYCHAIN: ${{ env.APPLE_NOTARY_KEYCHAIN }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-          WINDOWS_SIGN_CERT_PFX_PATH: ${{ secrets.WINDOWS_SIGN_CERT_PFX_PATH || env.WINDOWS_SIGN_CERT_PFX_PATH }}
-          WINDOWS_SIGN_CERT_PFX_BASE64: ${{ secrets.WINDOWS_SIGN_CERT_PFX_BASE64 }}
-          WINDOWS_SIGN_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGN_CERT_PASSWORD }}
-          WINDOWS_SIGN_TIMESTAMP_URL: ${{ secrets.WINDOWS_SIGN_TIMESTAMP_URL }}
+          # The platform setup steps export only the temporary keychain/profile or PFX path.
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          WINDOWS_SIGN_CERT_PASSWORD: ${{ runner.os == 'Windows' && secrets.WINDOWS_SIGN_CERT_PASSWORD || '' }}
+          WINDOWS_SIGN_TIMESTAMP_URL: ${{ runner.os == 'Windows' && secrets.WINDOWS_SIGN_TIMESTAMP_URL || '' }}
           FASED_REQUIRE_SIGNED: ${{ inputs.require_signed }}
         run: npm run package:native
       - name: Clean up ephemeral Apple signing credentials
@@ -286,6 +278,7 @@ jobs:
             .evidence/packages/*.deb
             .evidence/packages/*.rpm
             .evidence/packages/*.AppImage
+            .evidence/native-package-result.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fased-desktop-${{ matrix.os }}
@@ -330,13 +323,13 @@ jobs:
           node scripts/ci-ubuntu-mirror.mjs
           sudo install -m 0644 .evidence/ubuntu.sources /etc/apt/sources.list.d/ubuntu.sources
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bubblewrap dpkg rpm openssl
+          sudo apt-get install -y --no-install-recommends bubblewrap dpkg rpm openssl libwebkit2gtk-4.1-0
           sudo loginctl enable-linger "$(id -un)"
           sudo systemctl start "user@$(id -u).service"
           echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
       - name: Run real-host installer & package smoke verification
-        run: node scripts/smoke-dual-track-installers.mjs
+        run: node scripts/smoke-dual-track-installers.mjs --require-desktop
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -382,8 +375,31 @@ jobs:
         with:
           name: fased-desktop-windows-2025
           path: .evidence/desktop-artifacts/windows-2025
+      - name: Install RPM signing tools
+        if: inputs.require_signed
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends rpm gnupg
+      - name: Test signing with disposable RPM fixtures
+        if: inputs.require_signed
+        run: FASED_TEST_RPM_SIGNING=1 node --test --test-name-pattern="RPM signatures bind" scripts/assemble-dual-track-release.test.mjs
+      - name: Verify build provenance before signing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          find .evidence/dual-track-cli .evidence/desktop-artifacts -type f ! -name SHA256SUMS.txt -print0 > "$RUNNER_TEMP/fased-inputs"
+          test -s "$RUNNER_TEMP/fased-inputs"
+          while IFS= read -r -d '' file; do
+            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/dual-track-package.yml" \
+              --source-digest "$GITHUB_SHA" --source-ref "$GITHUB_REF"
+          done < "$RUNNER_TEMP/fased-inputs"
       - name: Assemble unified dual-track release directory
         env:
+          FASED_PROVENANCE_VERIFIED: "true"
+          FASED_RPM_PRIVATE_KEY: ${{ inputs.require_signed && secrets.FASED_RPM_PRIVATE_KEY || '' }}
+          FASED_RPM_FINGERPRINT: ${{ inputs.require_signed && secrets.FASED_RPM_FINGERPRINT || '' }}
+          FASED_REQUIRE_SIGNED: ${{ inputs.require_signed }}
+          FASED_MANIFEST_PUBKEY_HEX: ${{ secrets.FASED_MANIFEST_PUBKEY_HEX }}
           FASED_MANIFEST_ED25519_PRIVATE_KEY: ${{ secrets.FASED_MANIFEST_ED25519_PRIVATE_KEY }}
         run: |
           node scripts/assemble-dual-track-release.mjs \
@@ -392,6 +408,13 @@ jobs:
             --out-dir .evidence/dual-track-release \
             --require-sig
           (cd .evidence/dual-track-release && sha256sum --check SHA256SUMS.txt)
+      - name: Attest signed RPMs and public certificate
+        if: inputs.require_signed
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            .evidence/dual-track-release/*.rpm
+            .evidence/dual-track-release/fased-rpm-signing-key.asc
       - name: Attest dual-track release manifest and checksums
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
@@ -405,13 +428,16 @@ jobs:
           retention-days: 14
 
   publish-prerelease:
-    if: inputs.publish_prerelease == true && github.ref == 'refs/heads/main' && github.repository == 'fased-ai/fased-app' && github.repository_id == '1426211857' && github.repository_owner_id == '279582504'
+    if: inputs.publish_prerelease == true && inputs.require_signed == true && github.ref == 'refs/heads/main' && github.repository == 'fased-ai/fased-app' && github.repository_id == '1426211857' && github.repository_owner_id == '279582504'
     needs: [assemble-release]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: fased-dual-track-release
@@ -425,7 +451,8 @@ jobs:
           sha256sum --check SHA256SUMS.txt
           TAG=$(node -e 'const m = JSON.parse(require("node:fs").readFileSync("desktop-release-manifest.json","utf8")); console.log(m.releaseTag);')
           VER=$(node -e 'const m = JSON.parse(require("node:fs").readFileSync("desktop-release-manifest.json","utf8")); console.log(m.version);')
-          gh release create "$TAG" ./* \
+          (cd "$GITHUB_WORKSPACE" && node scripts/check-release-tag.mjs --tag "$TAG" --commit "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY")
+          gh release create "$TAG" --verify-tag ./* \
             --repo "${{ github.repository }}" \
             --title "Fased ${VER}" \
             --notes "Assembled cross-platform CLI archives, native desktop installers, rendered install.sh / install.ps1, desktop-release-manifest.json, and SHA256SUMS.txt." \

@@ -905,7 +905,7 @@
   color: var(--wt-text-2);
 }
 
-.tsk-wf-swarm-section {
+.tsk-wf-steps-section {
   display: flex;
   flex-direction: column;
   gap: 8px;

@@ -482,23 +482,21 @@ func TestSprint1BSocketOwnerAuthBatchEvacuateExportTriggerAndSovereign(t *testin
 		*w = updated
 	}
 
-	// 1. P0 #6: export-raw-key over owner.sock succeeds with wallet-scoped proof & rejects mismatched wallet!
-	badKeyProof, _, err := svc.AuthorizeOwnerAction(ctx, ownerPass, "export-raw-key", w2.ID)
+	// 1. P0 #6: public owner socket excludes raw export even with a valid proof & rejects mismatched wallet!
+	badKeyProof, _, err := svc.AuthorizeOwnerAction(ctx, ownerPass, "backup", w2.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ownerClient.ExportRawKeyMaterial(WithOwnerProof(ctx, badKeyProof), w1.ID, true); !errors.Is(err, ErrOwnerAuthRequired) {
+	if err := ownerClient.do(WithOwnerProof(ctx, badKeyProof), "POST", "/v1/owner/export-raw-key", map[string]any{"walletId": w1.ID, "acknowledgeCustodyReduction": true}, nil); err == nil {
 		t.Fatalf("expected export-raw-key wallet mismatch rejection, got %v", err)
 	}
-	goodKeyProof, _, err := svc.AuthorizeOwnerAction(ctx, ownerPass, "export-raw-key", w1.ID)
+	goodKeyProof, _, err := svc.AuthorizeOwnerAction(ctx, ownerPass, "backup", w1.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rawExport, err := ownerClient.ExportRawKeyMaterial(WithOwnerProof(ctx, goodKeyProof), w1.ID, true)
-	if err != nil || rawExport.Base58PrivateKey == "" {
-		t.Fatalf("expected export-raw-key over owner.sock to succeed, got %+v err=%v", rawExport, err)
+	if err := ownerClient.do(WithOwnerProof(ctx, goodKeyProof), "POST", "/v1/owner/export-raw-key", map[string]any{"walletId": w1.ID, "acknowledgeCustodyReduction": true}, nil); err == nil {
+		t.Fatal("public socket exposed raw export")
 	}
-
 	// 2. P0 #4 + PR S1a: execute-batch MUST be manifest-bound (unbound wildcard rejected), authorizes
 	//    the exact registered [r1, r2] batch-consolidate reviews, and NEVER authorizes normal "owner" or extra reviews!
 	r1, err := appClient.PrepareReview(ctx, PrepareReviewRequest{
@@ -563,26 +561,9 @@ func TestSprint1BSocketOwnerAuthBatchEvacuateExportTriggerAndSovereign(t *testin
 		t.Fatalf("expected exhausted manifest-bound execute-batch proof rejected on extra review, got %v", err)
 	}
 
-	// 3. P0 #4: panic-evacuate reusable proof authorizes owner-panic-evacuate across w1 AND w2.
-	panicProof, _, err := svc.AuthorizeOwnerAction(ctx, ownerPass, "panic-evacuate", "*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	panicCtx := WithOwnerProof(ctx, panicProof)
-	for _, wid := range []string{w1.ID, w2.ID} {
-		pr, err := appClient.PrepareReview(panicCtx, PrepareReviewRequest{
-			WalletID:      wid,
-			Operation:     "solana.nativeTransfer",
-			Destination:   vault.PublicKey,
-			AmountHuman:   "0.05",
-			PanicEvacuate: true,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := appClient.ExecuteNativeReview(panicCtx, wid, pr.ID, "owner-panic-evacuate"); err != nil {
-			t.Fatalf("expected panic-evacuate on %s to succeed, got %v", wid, err)
-		}
+	// Retired flags must not grant a transfer exemption, even to an owned vault.
+	if _, err := appClient.PrepareReview(ctx, PrepareReviewRequest{WalletID: w1.ID, Operation: "solana.nativeTransfer", Destination: vault.PublicKey, AmountHuman: "0.05", PanicEvacuate: true}); err == nil {
+		t.Fatal("retired evacuation flag accepted")
 	}
 
 	// 4. P0 #4: unfreeze-cluster reusable proof unfreezes both w1 and w2 with actor="owner-cluster".
@@ -691,7 +672,7 @@ func TestSprint1BSocketOwnerAuthBatchEvacuateExportTriggerAndSovereign(t *testin
 		t.Fatalf("PrepareReview ungranted sovereign-trigger swap: %v", err)
 	}
 	if _, err := appClient.ExecuteNativeReview(ctx, w1.ID, sovRev.ID, "sovereign-trigger:trig-123"); !errors.Is(err, ErrOwnerAuthRequired) {
-		t.Fatalf("expected ungranted sovereign-trigger swap without owner proof to fail with ErrOwnerAuthRequired, got %v", err)
+		t.Fatalf("expected ungranted sovereign-trigger swap without owner proof to fail, got %v", err)
 	}
 
 	sovGrantedRev, err := appClient.PrepareReview(ctx, PrepareReviewRequest{
@@ -712,16 +693,24 @@ func TestSprint1BSocketOwnerAuthBatchEvacuateExportTriggerAndSovereign(t *testin
 		t.Fatalf("expected granted sovereign-trigger bounded-auto swap to succeed without owner proof, got state=%s err=%v", led.State, err)
 	}
 
-	// 7. M5.7a: /v1/owner/export-raw MUST reject missing owner proof even over owner.sock, and accept export-raw-key proof!
+	// Raw export stays unavailable even on the owner socket.
 	rawOutPath := filepath.Join(t.TempDir(), "raw-export.json")
-	if err := ownerClient.ExportRawKeypairFile(ctx, w1.ID, rawOutPath, true); !errors.Is(err, ErrOwnerAuthRequired) {
+	if err := ownerClient.do(ctx, "POST", "/v1/owner/export-raw", map[string]any{"walletId": w1.ID, "outputPath": rawOutPath, "acknowledgeCustodyReduction": true}, nil); err == nil {
 		t.Fatalf("expected owner.sock ExportRawKeypairFile without owner proof to fail with ErrOwnerAuthRequired, got %v", err)
 	}
-	rawProof, _, err := svc.AuthorizeOwnerAction(ctx, ownerPass, "export-raw-key", w1.ID)
+	rawProof, _, err := svc.AuthorizeOwnerAction(ctx, ownerPass, "backup", w1.ID)
 	if err != nil {
 		t.Fatalf("AuthorizeOwnerAction export-raw-key: %v", err)
 	}
-	if err := ownerClient.ExportRawKeypairFile(WithOwnerProof(ctx, rawProof), w1.ID, rawOutPath, true); err != nil {
-		t.Fatalf("expected owner.sock ExportRawKeypairFile with owner proof to succeed, got %v", err)
+	if err := ownerClient.do(WithOwnerProof(ctx, rawProof), "POST", "/v1/owner/export-raw", map[string]any{"walletId": w1.ID, "outputPath": rawOutPath, "acknowledgeCustodyReduction": true}, nil); err == nil {
+		t.Fatal("proof granted raw export")
+	}
+}
+
+func TestPublicScopeNoRetiredOwnerAction(t *testing.T) {
+	for _, action := range []string{"panic-evacuate", "export-raw-key"} {
+		if act, _ := normalizeOwnerScope(action, "fixture"); act != "" {
+			t.Errorf("retired owner action still available: %s", action)
+		}
 	}
 }

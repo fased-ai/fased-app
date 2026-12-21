@@ -263,10 +263,6 @@ func (h *FeedHub) dialVenue(ctx context.Context, venue string) (*websocket.Conn,
 	return nil, "", isOverride, lastErr
 }
 
-func newVenueAdapter(venue string, nowFn func() time.Time) wsVenueAdapter {
-	return (&FeedHub{now: nowFn}).newSessionAdapter(context.Background(), venue, "", false)
-}
-
 func (h *FeedHub) newSessionAdapter(
 	sessCtx context.Context,
 	venue string,
@@ -582,6 +578,10 @@ func (h *FeedHub) runVenueSession(ctx context.Context, vr *venueRunner, isReconn
 			continue
 		}
 		adapter.handleFrame(raw, emitTrade, emitBook, emitLiq)
+		if lt, ok := adapter.(*lighterWSAdapter); ok && lt.depthGap {
+			readErr = errors.New("depth sequence gap, fresh snapshot required")
+			break
+		}
 	}
 
 	sessCancel()
@@ -717,10 +717,7 @@ func (a *hyperliquidWSAdapter) handleFrame(
 			if !okP || !okS || px <= 0 || strings.TrimSpace(r.Coin) == "" {
 				continue
 			}
-			side := "sell"
-			if strings.EqualFold(r.Side, "B") || strings.EqualFold(r.Side, "buy") {
-				side = "buy"
-			}
+			side := hyperliquidTradeSide(r.Side)
 			ts := r.Time
 			if ts <= 0 {
 				ts = a.now().UTC().UnixMilli()
@@ -786,6 +783,9 @@ type l2BookState struct {
 	asks        map[float64]float64
 	initialized bool
 	lastSeq     int64
+	verified    bool
+	nonceBased  bool
+	snapshotSeq int64
 }
 
 func newL2BookState() *l2BookState {
@@ -801,6 +801,7 @@ func (b *l2BookState) reset() {
 	clear(b.asks)
 	b.initialized = false
 	b.lastSeq = 0
+	b.verified = false
 	b.mu.Unlock()
 }
 
@@ -810,6 +811,7 @@ func (b *l2BookState) resetSnapshot(seq int64) {
 	clear(b.asks)
 	b.initialized = true
 	b.lastSeq = seq
+	b.verified = false
 	b.mu.Unlock()
 }
 
@@ -845,6 +847,7 @@ func (b *l2BookState) seedSnapshotLevels(bids, asks []OrderBookLevel, seq int64)
 	clear(b.asks)
 	b.initialized = true
 	b.lastSeq = seq
+	b.verified = false
 	for _, lv := range bids {
 		if lv.Price > 0 && lv.Size > 0 {
 			b.bids[lv.Price] = lv.Size
@@ -866,6 +869,11 @@ func (b *l2BookState) seedSnapshotLevels(bids, asks []OrderBookLevel, seq int64)
 
 func (b *l2BookState) applyPairs(bidsPairs, asksPairs [][2]float64) {
 	b.mu.Lock()
+	b.applyPairsLocked(bidsPairs, asksPairs)
+	b.mu.Unlock()
+}
+
+func (b *l2BookState) applyPairsLocked(bidsPairs, asksPairs [][2]float64) {
 	for _, lv := range bidsPairs {
 		if lv[0] <= 0 {
 			continue
@@ -893,7 +901,7 @@ func (b *l2BookState) applyPairs(bidsPairs, asksPairs [][2]float64) {
 	if len(b.asks) > maxL2BookLevels*2 {
 		b.pruneSideLocked(b.asks, maxL2BookLevels, false)
 	}
-	b.mu.Unlock()
+
 }
 
 func (b *l2BookState) snapshot(venue, symbol string, tsMs int64, maxLevels int) OrderBookSnapshot {
@@ -912,6 +920,10 @@ func (b *l2BookState) snapshot(venue, symbol string, tsMs int64, maxLevels int) 
 		if sz > 0 {
 			asks = append(asks, OrderBookLevel{Price: px, Size: sz})
 		}
+	}
+	seq, verified := int64(0), false
+	if venue == VenueLighter || venue == VenueLighterTestnet {
+		seq, verified = b.lastSeq, b.verified
 	}
 	b.mu.Unlock()
 
@@ -935,7 +947,12 @@ func (b *l2BookState) snapshot(venue, symbol string, tsMs int64, maxLevels int) 
 		asks[i].Total = runAsk
 	}
 
-	return buildOrderBookSnapshot(venue, symbol, tsMs, bids, asks, venue)
+	book := buildOrderBookSnapshot(venue, symbol, tsMs, bids, asks, venue)
+	book.Sequence = seq
+	if verified {
+		book.Quality = "sequence-verified"
+	}
+	return book
 }
 
 func parseStringLevelPairs(pairs [][]string) [][2]float64 {
@@ -2370,6 +2387,8 @@ func (a *coinbaseWSAdapter) handleFrame(
 // --- Lighter adapter (order_book/{id}, trade/{id}, market_stats/{id}, market_stats/all) ---
 
 type lighterWSAdapter struct {
+	// Consumed by the same session reader, never by the writer.
+	depthGap      bool
 	venue         string
 	ctx           context.Context
 	now           func() time.Time
@@ -2558,8 +2577,10 @@ func (a *lighterWSAdapter) handleFrame(
 		Channel   string `json:"channel"`
 		Timestamp int64  `json:"timestamp"`
 		OrderBook struct {
-			Offset        int64 `json:"offset"`
-			LastUpdatedAt int64 `json:"last_updated_at"`
+			Offset        int64  `json:"offset"`
+			Nonce         int64  `json:"nonce"`
+			BeginNonce    *int64 `json:"begin_nonce"`
+			LastUpdatedAt int64  `json:"last_updated_at"`
 			Asks          []struct {
 				Price any `json:"price"`
 				Size  any `json:"size"`
@@ -2577,7 +2598,7 @@ func (a *lighterWSAdapter) handleFrame(
 			MarketSymbol string `json:"market_symbol"`
 			Size         any    `json:"size"`
 			Price        any    `json:"price"`
-			IsMakerAsk   bool   `json:"is_maker_ask"`
+			IsMakerAsk   *bool  `json:"is_maker_ask"`
 			Timestamp    int64  `json:"timestamp"`
 		} `json:"trades"`
 		LiquidationTrades []struct {
@@ -2618,12 +2639,22 @@ func (a *lighterWSAdapter) handleFrame(
 			a.books[canon] = state
 		}
 		isSnap := msg.Type == "subscribed/order_book"
-		if isSnap {
-			state.resetSnapshot(msg.OrderBook.Offset)
-		} else if !state.initialized {
+		// An offset alone is a watermark, not proof of contiguous
+		// deltas. Only check a predecessor when the feed supplies one.
+		seq := msg.OrderBook.Nonce
+		if seq == 0 {
+			seq = msg.OrderBook.Offset
+		}
+		nonceBased := msg.OrderBook.Nonce > 0
+		prior := msg.OrderBook.BeginNonce
+		if !isSnap && !state.initialized {
+			a.mu.Unlock()
+			return
+		} else if !isSnap && seq > 0 && state.nonceBased == nonceBased && seq <= state.lastSeq {
 			a.mu.Unlock()
 			return
 		}
+		invalid := seq < 0 || !isSnap && (seq == 0 || nonceBased != state.nonceBased || prior != nil && (!nonceBased || *prior != state.lastSeq))
 		bids := make([][2]float64, 0, len(msg.OrderBook.Bids))
 		for _, lv := range msg.OrderBook.Bids {
 			px, okP := parseFloatStrict(lv.Price)
@@ -2642,7 +2673,31 @@ func (a *lighterWSAdapter) handleFrame(
 			}
 			asks = append(asks, [2]float64{px, sz})
 		}
-		state.applyPairs(bids, asks)
+		if invalid || len(bids) != len(msg.OrderBook.Bids) || len(asks) != len(msg.OrderBook.Asks) {
+			state.reset()
+			a.depthGap = true
+			a.mu.Unlock()
+			if emitBook != nil {
+				emitBook(canon, OrderBookSnapshot{Venue: a.effectiveVenue(), Symbol: canon, Source: "sequence-gap", Time: a.now().UnixMilli()})
+			}
+			return
+		}
+		// Publish watermark and levels in one critical section for lazy book readers.
+		state.mu.Lock()
+		if isSnap {
+			clear(state.bids)
+			clear(state.asks)
+			state.initialized = true
+			state.nonceBased = nonceBased
+			a.depthGap = false
+		}
+		state.verified = !isSnap && nonceBased && prior != nil && state.lastSeq > 0 && (state.verified || state.lastSeq == state.snapshotSeq)
+		state.lastSeq = seq
+		if isSnap {
+			state.snapshotSeq = seq
+		}
+		state.applyPairsLocked(bids, asks)
+		state.mu.Unlock()
 		tsRaw := msg.OrderBook.LastUpdatedAt
 		if tsRaw <= 0 {
 			tsRaw = msg.Timestamp
@@ -2678,10 +2733,7 @@ func (a *lighterWSAdapter) handleFrame(
 			if canon == "" {
 				continue
 			}
-			side := "sell"
-			if t.IsMakerAsk {
-				side = "buy"
-			}
+			side := lighterTradeSide(t.IsMakerAsk)
 			tsMs := normalizeLighterTimestampMs(t.Timestamp, a.now)
 			tid := strings.TrimSpace(t.TradeIDStr)
 			if tid == "" && t.TradeID > 0 {
@@ -2697,7 +2749,7 @@ func (a *lighterWSAdapter) handleFrame(
 				Size:  sz,
 				Side:  side,
 			})
-			if strings.EqualFold(t.Type, "liquidation") && emitLiq != nil {
+			if side != "unknown" && strings.EqualFold(t.Type, "liquidation") && emitLiq != nil {
 				seenLiq[tid] = struct{}{}
 				liqSide := "long"
 				if side == "buy" {

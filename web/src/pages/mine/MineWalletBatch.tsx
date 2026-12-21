@@ -19,6 +19,7 @@ import { listWallets } from "../../wallets";
 import { listUniversalTasks } from "../../tasks";
 import { networkWallets } from "./mine-network";
 import {
+  filterRoleMiningWallets,
   fetchMiningPortfolio,
   fetchMiningStatus,
   miningTaskScope,
@@ -48,6 +49,30 @@ export function sessionPolicyHash(
     !p.archived
     ? p.policyHash || undefined
     : undefined;
+}
+
+// A missing grant must never become an automatic session on a different wallet.
+export function sessionWalletBinding(
+  w: SolanaWallet | undefined,
+  cluster: string,
+) {
+  if (
+    !w ||
+    !w.id ||
+    !cluster ||
+    !filterRoleMiningWallets([w], cluster).length ||
+    w.policy?.mining?.cluster !== cluster ||
+    w.policy.frozen ||
+    w.policy.draining
+  )
+    throw Error("Mining wallet changed. Review the wallet and network again.");
+  return {
+    walletId: w.id,
+    walletHandle: w.handle,
+    cluster,
+    sessionPolicyHash: sessionPolicyHash(w, cluster),
+    autoClaim: !!w.policy.mining.autoClaim,
+  };
 }
 
 export type BatchMember = {
@@ -185,6 +210,7 @@ export function MineWalletBatch({
   onClose,
   onSchedule,
   continuation,
+  reviewChanged = false,
   busy,
   results,
 }: {
@@ -203,6 +229,7 @@ export function MineWalletBatch({
     index?: number,
   ) => void;
   continuation?: ReturnType<typeof remainingBatch>;
+  reviewChanged?: boolean;
   busy: boolean;
   results: Record<string, string>;
 }) {
@@ -229,7 +256,7 @@ export function MineWalletBatch({
   const estimates = useFunding(
     core,
     "devnet",
-    selected.map((w) => w.id),
+    reviewChanged ? [] : selected.map((w) => w.id),
     slots[0],
     weights.filter((w) => w > 0).length,
     slots.length,
@@ -260,7 +287,18 @@ export function MineWalletBatch({
         )
       : [];
   const flat = scenarios.find((s) => s.bp === 0);
-  const locked = busy || Object.keys(results).length > 0;
+  const costs = rows.map((r) => estimates[r.id]);
+  const totalCost = (field: "fees" | "rent") =>
+    costs.every((q) => typeof q === "object")
+      ? formatRetailAmount(
+          costs.reduce(
+            (sum, q) => sum + (typeof q === "object" ? q[field] : 0n),
+            0n,
+          ),
+          9,
+        )
+      : null;
+  const locked = reviewChanged || busy || Object.keys(results).length > 0;
   const ordered = useMemo(
     () => [...wallets].sort((a, b) => a.name.localeCompare(b.name)),
     [wallets],
@@ -367,6 +405,27 @@ export function MineWalletBatch({
             <summary>
               Flat BTC · {flat.back} SOL returned · −{flat.deduction} SOL
             </summary>
+            {rows.map((row) => {
+              const member = combinedScenarios(
+                [row],
+                weights,
+                slots.length,
+                round?.innerBps ?? 5,
+                round?.outerBps ?? 20,
+              ).find((s) => s.bp === 0);
+              return (
+                member && (
+                  <div key={row.id}>
+                    {selected.find((w) => w.id === row.id)?.name} ·{" "}
+                    {member.back} SOL returned · −{member.deduction} SOL
+                  </div>
+                )
+              );
+            })}
+            <div>
+              Estimated fees {totalCost("fees") ?? "—"} SOL · Rent{" "}
+              {totalCost("rent") ?? "—"} SOL
+            </div>
             <OutcomeTable rows={scenarios} />
             <small>
               All {rows.length} wallets across {slots.length} rounds, assuming
@@ -381,24 +440,31 @@ export function MineWalletBatch({
         {rows.length !== ids.length && (
           <p role="alert">Wallet selection changed. Reopen the review.</p>
         )}
-        <button
-          type="button"
-          className="wrx-primary"
-          disabled={
-            locked ||
-            rows.length < 2 ||
-            rows.length !== ids.length ||
-            !slots.length ||
-            rows.some(
-              (r) =>
-                !!r.error || fundingStatus(estimates[r.id], r.deposit).blocked,
-            )
-          }
-          onClick={() => onSchedule(rows, override)}
-        >
-          Schedule {summary}
-        </button>
-        {continuation && (
+        {reviewChanged ? (
+          <p role="alert">
+            Review expired. Check Active before reopening the schedule.
+          </p>
+        ) : (
+          <button
+            type="button"
+            className="wrx-primary"
+            disabled={
+              locked ||
+              rows.length < 2 ||
+              rows.length !== ids.length ||
+              !slots.length ||
+              rows.some(
+                (r) =>
+                  !!r.error ||
+                  fundingStatus(estimates[r.id], r.deposit).blocked,
+              )
+            }
+            onClick={() => onSchedule(rows, override)}
+          >
+            Schedule {summary}
+          </button>
+        )}
+        {!reviewChanged && continuation && (
           <button
             type="button"
             className="wrx-primary"

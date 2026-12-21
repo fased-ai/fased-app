@@ -59,7 +59,7 @@ function hostOsArch(platform = process.platform, arch = process.arch) {
 }
 
 /** Verifies every entry in SHA256SUMS.txt and desktop-release-manifest.json against files in cliDir. */
-export function verifyChecksumsAndManifest(cliDir) {
+export function verifyChecksumsAndManifest(cliDir, requiredArchive) {
   const sumsPath = path.join(cliDir, "SHA256SUMS.txt");
   const manifestPath = path.join(cliDir, "desktop-release-manifest.json");
   const sumsRaw = readFileSync(sumsPath, "utf8");
@@ -75,6 +75,10 @@ export function verifyChecksumsAndManifest(cliDir) {
     assert.ok(m, `Malformed SHA256SUMS line: ${line}`);
     const [, expectedDigest, filename] = m;
     assert.equal(path.basename(filename), filename, `Unsafe name: ${filename}`);
+    assert.ok(
+      !actualDigests.has(filename),
+      `Duplicate checksum inventory entry: ${filename}`,
+    );
     const filePath = path.join(cliDir, filename);
     const bytes = readFileSync(filePath);
     const gotDigest = sha256Hex(bytes);
@@ -93,24 +97,39 @@ export function verifyChecksumsAndManifest(cliDir) {
     Object.keys(assets).length > 0,
     "Manifest assets must not be empty",
   );
-  for (const [name, meta] of Object.entries(assets)) {
-    const filePath = path.join(cliDir, name);
-    assert.ok(existsSync(filePath), `Missing manifest asset: ${name}`);
-    const bytes = readFileSync(filePath);
-    const gotDigest = sha256Hex(bytes);
+  const expected = Object.keys(assets);
+  const manifestName = path.basename(manifestPath);
+  const signatureName = manifestName + ".sig";
+  if (existsSync(manifestPath + ".sig")) expected.push(signatureName);
+  expected.push(manifestName);
+  assert.deepEqual(
+    [...actualDigests.keys()].sort(),
+    expected.sort(),
+    "Checksum inventory does not match manifest",
+  );
+  if (requiredArchive) {
     assert.equal(
-      gotDigest,
+      assets[requiredArchive]?.kind,
+      "cli",
+      `Missing CLI archive: ${requiredArchive}`,
+    );
+  }
+  for (const [name, meta] of Object.entries(assets)) {
+    const actual = actualDigests.get(name);
+    assert.equal(
+      actual.sha256,
       meta.sha256,
       `Manifest sha256 mismatch for ${name}`,
     );
     assert.equal(
-      bytes.length,
+      actual.bytes,
       meta.bytes,
       `Manifest byte size mismatch for ${name}`,
     );
   }
 
   return {
+    source: manifest.source,
     version: manifest.version,
     releaseTag: manifest.releaseTag,
     verifiedSumsCount: actualDigests.size,
@@ -499,7 +518,66 @@ async function pollHealthOk(port, timeoutMs = 20000) {
   throw new Error(`Timed out waiting for ${url}: ${lastErr}`);
 }
 
-export function verifyDesktopPackages({ packagesDir, workDir, cliDir, arch }) {
+// Limit smoke execution to the exact host artifacts from the paired build.
+export function verifyNativeInventory(
+  dir,
+  files,
+  meta,
+  manifest,
+  platform,
+  arch,
+) {
+  assert.ok(meta, "Missing native-package-result.json");
+  assert.equal(meta.platform, platform, "Desktop platform mismatch");
+  for (const key of ["version", "source"]) {
+    assert.ok(
+      manifest[key] && meta[key] === manifest[key],
+      "Desktop " + key + " mismatch",
+    );
+  }
+  const suffix = meta.signed ? "" : "-unsigned";
+  const required = {
+    linux: ["deb", "rpm", "AppImage"].map(
+      (ext) => `fased-app-linux-${arch}.${ext}`,
+    ),
+    darwin: [`fased-app-macos${suffix}.dmg`],
+    win32: [
+      `fased-app-windows-setup${suffix}.exe`,
+      `fased-app-windows-${arch}.zip`,
+    ],
+  }[platform];
+  for (const name of required) {
+    assert.ok(files.includes(name), "Missing desktop package " + name);
+    const entry = meta.files?.[name];
+    assert.ok(entry, "Unlisted desktop package " + name);
+    const bytes = readFileSync(path.join(dir, name));
+    assert.equal(bytes.length, entry.bytes, "Size mismatch for " + name);
+    assert.equal(sha256Hex(bytes), entry.sha256, "Digest mismatch for " + name);
+  }
+  return required;
+}
+
+function verifyDesktopVersions(engineBin, desktopBin, expected) {
+  const opts = { encoding: "utf8", timeout: 10000 };
+  const version = JSON.parse(
+    execFileSync(engineBin, ["version", "--json"], opts),
+  ).version;
+  assert.ok(version, "Empty engine version");
+  if (expected) assert.equal(version, expected, "Engine version mismatch");
+  assert.equal(
+    execFileSync(desktopBin, ["--version"], opts).trim(),
+    version,
+    "Desktop version mismatch",
+  );
+}
+
+export function verifyDesktopPackages({
+  packagesDir,
+  workDir,
+  cliDir,
+  arch,
+  requiredManifest,
+}) {
   const out = {
     checked: [],
     cliOnly: true,
@@ -508,16 +586,29 @@ export function verifyDesktopPackages({ packagesDir, workDir, cliDir, arch }) {
     desktopBinaryVerified: false,
   };
   if (!packagesDir || !existsSync(packagesDir)) {
+    assert.ok(!requiredManifest, "Missing desktop packages directory");
     return out;
   }
-  const files = readdirSync(packagesDir);
+  let files = readdirSync(packagesDir);
   const nativeResultPath = path.join(packagesDir, "native-package-result.json");
-  const rootNativeResult = path.resolve(".evidence/native-package-result.json");
+  const rootNativeResult = path.resolve(
+    packagesDir,
+    "../native-package-result.json",
+  );
   const nativeMeta = existsSync(nativeResultPath)
     ? JSON.parse(readFileSync(nativeResultPath, "utf8"))
     : existsSync(rootNativeResult)
       ? JSON.parse(readFileSync(rootNativeResult, "utf8"))
       : null;
+  if (requiredManifest)
+    files = verifyNativeInventory(
+      packagesDir,
+      files,
+      nativeMeta,
+      requiredManifest,
+      process.platform,
+      arch,
+    );
   if (nativeMeta) {
     out.signed = Boolean(nativeMeta.signed);
     out.notarized = Boolean(nativeMeta.notarized);
@@ -538,7 +629,11 @@ export function verifyDesktopPackages({ packagesDir, workDir, cliDir, arch }) {
     );
     if (debName) {
       const debPath = path.join(packagesDir, debName);
-      execFileSync("dpkg-deb", ["-I", debPath], { timeout: 20000 });
+      const depends = execFileSync("dpkg-deb", ["-f", debPath, "Depends"], {
+        encoding: "utf8",
+        timeout: 20000,
+      });
+      assert.match(depends, /(?:^|,\s*)libwebkit2gtk-4\.1-0(?:,|$)/m);
       const listing = execFileSync("dpkg-deb", ["-c", debPath], {
         encoding: "utf8",
         timeout: 20000,
@@ -605,46 +700,12 @@ export function verifyDesktopPackages({ packagesDir, workDir, cliDir, arch }) {
           "lib",
           "fased-app",
         );
-        const extractedBin = path.join(libDir, "fased-app");
-        const versionJson = execFileSync(extractedBin, ["version", "--json"], {
-          encoding: "utf8",
-          timeout: 10000,
-        });
-        assert.ok(JSON.parse(versionJson).version);
-        const desktopBin = path.join(libDir, "fased-desktop");
-        assert.ok(
-          existsSync(desktopBin),
-          "Extracted AppImage missing fased-desktop",
+        verifyDesktopVersions(
+          path.join(libDir, "fased-app"),
+          path.join(libDir, "fased-desktop"),
+          requiredManifest?.version,
         );
-        accessSync(desktopBin, fsConstants.X_OK);
-        const desktopProbe = spawnSync(desktopBin, ["--version"], {
-          encoding: "utf8",
-          timeout: 10000,
-        });
-        if (desktopProbe.status === 0) {
-          assert.ok(
-            String(desktopProbe.stdout || "").trim().length > 0,
-            "fased-desktop --version returned empty stdout",
-          );
-          out.desktopBinaryVerified = true;
-        } else if (
-          /error while loading shared libraries:\s*lib(?:webkit2gtk|gtk-3)/i.test(
-            String(desktopProbe.stderr || ""),
-          )
-        ) {
-          // Minimal headless CI runners may omit GTK/WebKit libs for the smoke job; verify valid ELF payload.
-          assert.ok(
-            readFileSync(desktopBin)
-              .subarray(0, 4)
-              .equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])),
-          );
-        } else {
-          assert.equal(
-            desktopProbe.status,
-            0,
-            `fased-desktop --version failed (status=${desktopProbe.status}): ${desktopProbe.stderr}`,
-          );
-        }
+        out.desktopBinaryVerified = true;
         out.checked.push(appImageName);
       } finally {
         rmSync(extractRoot, { recursive: true, force: true });
@@ -678,21 +739,10 @@ export function verifyDesktopPackages({ packagesDir, workDir, cliDir, arch }) {
           { timeout: 10000, stdio: "pipe" },
         );
         const macosDir = path.join(appPath, "Contents", "MacOS");
-        const engineBin = path.join(macosDir, "fased-app");
-        const versionJson = execFileSync(engineBin, ["version", "--json"], {
-          encoding: "utf8",
-          timeout: 10000,
-        });
-        assert.ok(JSON.parse(versionJson).version);
-        const desktopBin = path.join(macosDir, "fased-desktop");
-        assert.ok(existsSync(desktopBin), "Mounted .dmg missing fased-desktop");
-        const desktopVersion = execFileSync(desktopBin, ["--version"], {
-          encoding: "utf8",
-          timeout: 10000,
-        });
-        assert.ok(
-          desktopVersion.trim().length > 0,
-          "macOS fased-desktop --version returned empty stdout",
+        verifyDesktopVersions(
+          path.join(macosDir, "fased-app"),
+          path.join(macosDir, "fased-desktop"),
+          requiredManifest?.version,
         );
         out.desktopBinaryVerified = true;
         if (nativeMeta?.signed) {
@@ -745,7 +795,7 @@ export function verifyDesktopPackages({ packagesDir, workDir, cliDir, arch }) {
       const setupPath = path.join(packagesDir, setupName);
       const st = statSync(setupPath);
       assert.ok(st.size > 0, "Windows installer exe must not be empty");
-      if (nativeMeta?.files?.[setupName]) {
+      if (!requiredManifest && nativeMeta?.files?.[setupName]) {
         assert.equal(
           sha256Hex(readFileSync(setupPath)),
           nativeMeta.files[setupName].sha256,
@@ -793,13 +843,10 @@ export function verifyDesktopPackages({ packagesDir, workDir, cliDir, arch }) {
           desktopBin,
           `Portable zip ${portableZipName} missing fased-desktop.exe`,
         );
-        const desktopVersion = execFileSync(desktopBin, ["--version"], {
-          encoding: "utf8",
-          timeout: 10000,
-        });
-        assert.ok(
-          desktopVersion.trim().length > 0,
-          "Windows fased-desktop.exe --version returned empty stdout",
+        verifyDesktopVersions(
+          path.join(path.dirname(desktopBin), "fased-app.exe"),
+          desktopBin,
+          requiredManifest?.version,
         );
         out.desktopBinaryVerified = true;
         out.checked.push(portableZipName);
@@ -809,17 +856,24 @@ export function verifyDesktopPackages({ packagesDir, workDir, cliDir, arch }) {
     }
   }
   assert.ok(arch === "amd64" || arch === "arm64");
+  if (requiredManifest) {
+    assert.equal(out.checked.length, files.length, "Incomplete desktop smoke");
+    assert.ok(out.desktopBinaryVerified, "Desktop version probe required");
+  }
   out.cliOnly = out.checked.length === 0;
   return out;
 }
 
-/** Parses optional --cli-dir, --desktop-dir, and --output flags for host smoke execution. */
+/** Require native artifacts only on the desktop matrix. CLI hosts may omit them. */
 export function parseSmokeArgs(argv = process.argv.slice(2)) {
   const opts = {};
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === "--cli-dir" && argv[i + 1]) {
+    if (arg === "--require-desktop") opts.requireDesktop = true;
+    else if (arg === "--cli-dir" && argv[i + 1]) {
       opts.cliDir = path.resolve(argv[++i]);
+    } else if (arg === "--upgrade-cli-dir" && argv[i + 1]) {
+      opts.upgradeCliDir = path.resolve(argv[++i]);
     } else if (
       (arg === "--desktop-dir" || arg === "--packages-dir") &&
       argv[i + 1]
@@ -1030,7 +1084,57 @@ function collectWindowsInstallDiagnostic({ binaryPath, workDir }) {
   return parts.join("\n---\n");
 }
 
+// Exercise a launch failure separately from rejection of an invalid archive.
+// Use the installed binary's capabilities and quote the JSON as literal data.
+export function buildFailingServiceFixture(info, dir) {
+  if (process.platform === "win32") {
+    // Windows services require a PE file. Compile only the disposable test
+    // program, passing the probe response as data rather than source.
+    const output = path.join(dir, "fail-service.exe");
+    execFileSync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `
+$ErrorActionPreference = "Stop"
+$source = @'
+public class FailedService {
+  public static int Main(string[] args) {
+    if (args.Length != 2 || args[0] != "version" || args[1] != "--json") return 2;
+    System.Console.WriteLine(System.Text.Encoding.UTF8.GetString(System.Convert.FromBase64String("CAPABILITIES")));
+    return 0;
+  }
+}
+'@
+Add-Type -TypeDefinition ($source.Replace("CAPABILITIES",$env:PROBE_DATA)) -OutputAssembly $env:PROBE_EXE -OutputType ConsoleApplication
+`,
+      ],
+      {
+        timeout: 30000,
+        env: {
+          ...process.env,
+          PROBE_EXE: output,
+          PROBE_DATA: Buffer.from(JSON.stringify(info)).toString("base64"),
+        },
+      },
+    );
+    return readFileSync(output);
+  }
+  const metadata = JSON.stringify(info).replaceAll("'", "'\\''");
+  return Buffer.from(`#!/bin/sh
+if [ "$1" = version ] && [ "$2" = --json ]; then
+  printf '%s\\n' '${metadata}'
+  exit 0
+fi
+exit 2
+`);
+}
+
 export async function runHostSmoke({
+  requireDesktop = false,
+  upgradeCliDir,
   cliDir = path.resolve(
     process.env.FASED_SMOKE_CLI_DIR || ".evidence/dual-track-cli",
   ),
@@ -1040,12 +1144,18 @@ export async function runHostSmoke({
   outputPath = "",
 } = {}) {
   const { os: targetOS, arch: targetArch } = hostOsArch();
-  const manifestSummary = verifyChecksumsAndManifest(cliDir);
   const archiveExt = targetOS === "linux" ? "tar.gz" : "zip";
   const archiveName = `fased-app-${targetOS}-${targetArch}.${archiveExt}`;
+  const manifestSummary = verifyChecksumsAndManifest(cliDir, archiveName);
   const archivePath = path.join(cliDir, archiveName);
   const archiveBytes = readFileSync(archivePath);
   const releaseVersion = manifestSummary.version;
+  const next =
+    upgradeCliDir && verifyChecksumsAndManifest(upgradeCliDir, archiveName);
+  const upgradeBytes = next
+    ? readFileSync(path.join(upgradeCliDir, archiveName))
+    : archiveBytes;
+  const upgradeVersion = next ? next.version : "9.9.8";
 
   const workDir = mkdtempSync(path.join(os.tmpdir(), "fased-dual-smoke-"));
   const installedPaths = resolveInstalledPaths();
@@ -1062,6 +1172,7 @@ export async function runHostSmoke({
       workDir,
       cliDir,
       arch: targetArch,
+      requiredManifest: requireDesktop ? manifestSummary : undefined,
     });
     const tls = createLoopbackFixtureTLS(workDir);
     server = await startLoopbackArchiveServer({
@@ -1232,16 +1343,14 @@ export async function runHostSmoke({
       accessSync(installedPaths.signer, fsConstants.X_OK);
     }
 
-    const versionOut = execFileSync(
-      installedPaths.binary,
-      ["version", "--json"],
-      {
-        encoding: "utf8",
-        timeout: 10000,
-      },
-    );
-    const parsedVersion = JSON.parse(versionOut);
-    assert.equal(parsedVersion.version, manifestSummary.version);
+    const installedVersion = () =>
+      JSON.parse(
+        execFileSync(installedPaths.binary, ["version", "--json"], {
+          encoding: "utf8",
+          timeout: 10000,
+        }),
+      );
+    assert.equal(installedVersion().version, manifestSummary.version);
     const originalBinarySha = sha256Hex(readFileSync(installedPaths.binary));
 
     // 3. Verify identical unified CLI interface across Linux, macOS, and Windows via installed shim.
@@ -1366,57 +1475,62 @@ export async function runHostSmoke({
     );
     await pollHealthOk(listenPort);
 
-    // 5. Real signed upgrade (vN -> v9.9.8), wrong-key rejection, and fault-injected auto-rollback (v9.9.9).
+    // A single archive tests the swap. A second inventory also proves a version transition.
     const goodKey = createEphemeralEd25519Keypair();
     const wrongKey = createEphemeralEd25519Keypair();
-    const goodFixture = buildSignedUpdateReleaseFixture({
-      version: "9.9.8",
-      targetOS,
-      targetArch,
-      archiveName,
-      archiveBytes,
-      privateKey: goodKey.privateKey,
-    });
-    server.setRoute(
-      "/update-good/desktop-release-manifest.json",
-      goodFixture.manifestBytes,
-      "application/json",
-    );
-    server.setRoute(
-      "/update-good/desktop-release-manifest.json.sig",
-      goodFixture.sigBytes,
-      "text/plain",
-    );
-    server.setRoute(
-      "/update-good/SHA256SUMS.txt",
-      goodFixture.sumsBytes,
-      "text/plain",
-    );
-    server.setRoute(
-      `/update-good/${archiveName}`,
-      goodFixture.archiveBytes,
-      "application/octet-stream",
-    );
+    const runUpdate = (version, payload, key = goodKey) => {
+      const fixture = buildSignedUpdateReleaseFixture({
+        version,
+        targetOS,
+        targetArch,
+        archiveName,
+        archiveBytes: payload,
+        privateKey: goodKey.privateKey,
+      });
+      const root = `/update-${version}`;
+      const manifest = `${root}/desktop-release-manifest.json`;
+      server.setRoute(manifest, fixture.manifestBytes, "application/json");
+      server.setRoute(`${manifest}.sig`, fixture.sigBytes, "text/plain");
+      server.setRoute(
+        `${root}/SHA256SUMS.txt`,
+        fixture.sumsBytes,
+        "text/plain",
+      );
+      server.setRoute(
+        `${root}/${archiveName}`,
+        fixture.archiveBytes,
+        "application/octet-stream",
+      );
+      return invokeShim(
+        installedPaths,
+        [
+          "update",
+          "self",
+          "--manifest-url",
+          `https://127.0.0.1:${server.port}${manifest}`,
+          "--allow-loopback-mirror",
+          "--ca-cert",
+          tls.certPath,
+          "--pubkey-hex",
+          key.publicKeyHex,
+          "--json",
+        ],
+        { timeoutMs: 90000 },
+      );
+    };
+    const initial = JSON.parse(healthBody);
+    assert.ok(initial.instanceId);
+    const verifyRecovery = async (expectedVersion, digest) => {
+      const health = JSON.parse(await pollHealthOk(listenPort));
+      assert.equal(health.status, "ok");
+      assert.equal(health.instanceId, initial.instanceId);
+      assert.equal(health.version, expectedVersion);
+      assert.equal(health.capabilities.financialExecution, false);
+      assert.equal(health.capabilities.walletSigner, false);
+      assert.equal(sha256Hex(readFileSync(installedPaths.binary)), digest);
+    };
 
-    const goodManifestUrl = `https://127.0.0.1:${server.port}/update-good/desktop-release-manifest.json`;
-
-    // 5a. Wrong Ed25519 public key MUST fail closed without modifying the binary.
-    const wrongKeyRun = await invokeShim(
-      installedPaths,
-      [
-        "update",
-        "self",
-        "--manifest-url",
-        goodManifestUrl,
-        "--allow-loopback-mirror",
-        "--ca-cert",
-        tls.certPath,
-        "--pubkey-hex",
-        wrongKey.publicKeyHex,
-        "--json",
-      ],
-      { timeoutMs: 60000 },
-    );
+    const wrongKeyRun = await runUpdate(upgradeVersion, upgradeBytes, wrongKey);
     assert.notEqual(
       wrongKeyRun.status,
       0,
@@ -1433,22 +1547,7 @@ export async function runHostSmoke({
     );
 
     // 5b. Authentic signed upgrade MUST apply atomically, verify Ed25519, and keep service healthy.
-    const goodUpgradeRun = await invokeShim(
-      installedPaths,
-      [
-        "update",
-        "self",
-        "--manifest-url",
-        goodManifestUrl,
-        "--allow-loopback-mirror",
-        "--ca-cert",
-        tls.certPath,
-        "--pubkey-hex",
-        goodKey.publicKeyHex,
-        "--json",
-      ],
-      { timeoutMs: 90000 },
-    );
+    const goodUpgradeRun = await runUpdate(upgradeVersion, upgradeBytes);
     assert.equal(
       goodUpgradeRun.status,
       0,
@@ -1457,74 +1556,63 @@ export async function runHostSmoke({
     const goodUpgradeRes = JSON.parse(goodUpgradeRun.stdout);
     assert.equal(goodUpgradeRes.applied, true);
     assert.equal(goodUpgradeRes.signatureVerified, true);
-    assert.equal(goodUpgradeRes.latestVersion, "9.9.8");
+    assert.equal(goodUpgradeRes.latestVersion, upgradeVersion);
     assert.ok(!goodUpgradeRes.rolledBack);
-    await pollHealthOk(listenPort);
+    const currentSha = sha256Hex(readFileSync(installedPaths.binary));
+    const currentVersion = next ? next.version : releaseVersion;
+    if (next) {
+      assert.notEqual(currentSha, originalBinarySha);
+      assert.notEqual(currentVersion, initial.version);
+    } else {
+      assert.equal(currentSha, originalBinarySha);
+    }
+    await verifyRecovery(currentVersion, currentSha);
+    const repeat = await runUpdate(currentVersion, upgradeBytes);
+    assert.equal(repeat.status, 0, repeat.stderr);
+    const current = JSON.parse(repeat.stdout);
+    assert.equal(current.signatureVerified, true);
+    assert.equal(current.updateAvailable, false);
+    assert.equal(current.applied, false);
+    await verifyRecovery(currentVersion, currentSha);
 
-    // 5c. Fault-injected broken candidate (v9.9.9) MUST trigger automatic rollback & healthy service recovery.
-    const brokenBinaryBytes =
-      process.platform === "win32"
-        ? Buffer.from("NOT_A_VALID_PE_EXECUTABLE_FOR_FASED_ROLLBACK_TEST\r\n")
-        : Buffer.from("#!/bin/sh\nexit 2\n");
-    const brokenBinName =
+    const binName =
       process.platform === "win32" ? "fased-app.exe" : "fased-app";
-    const brokenEntry = `fased-app-${targetOS}-${targetArch}/${brokenBinName}`;
-    const badArchiveBytes =
+    const entry = `fased-app-${targetOS}-${targetArch}/${binName}`;
+    const pack = (body) =>
       archiveExt === "tar.gz"
-        ? buildSingleFileTarGz(brokenEntry, brokenBinaryBytes, 0o755)
-        : buildSingleFileZip(brokenEntry, brokenBinaryBytes);
-    const badFixture = buildSignedUpdateReleaseFixture({
-      version: "9.9.9",
-      targetOS,
-      targetArch,
-      archiveName,
-      archiveBytes: badArchiveBytes,
-      privateKey: goodKey.privateKey,
-    });
-    server.setRoute(
-      "/update-bad/desktop-release-manifest.json",
-      badFixture.manifestBytes,
-      "application/json",
+        ? buildSingleFileTarGz(entry, body, 0o755)
+        : buildSingleFileZip(entry, body);
+    const invalid = await runUpdate(
+      "9.9.9",
+      pack(Buffer.from("invalid executable\n")),
     );
-    server.setRoute(
-      "/update-bad/desktop-release-manifest.json.sig",
-      badFixture.sigBytes,
-      "text/plain",
-    );
-    server.setRoute(
-      "/update-bad/SHA256SUMS.txt",
-      badFixture.sumsBytes,
-      "text/plain",
-    );
-    server.setRoute(
-      `/update-bad/${archiveName}`,
-      badFixture.archiveBytes,
-      "application/octet-stream",
-    );
+    assert.notEqual(invalid.status, 0);
+    const denied = JSON.parse(invalid.stdout);
+    assert.equal(denied.signatureVerified, true);
+    assert.match(denied.preflightError, /blocked before service stop/);
+    assert.equal(denied.applied, false);
+    assert.ok(!denied.rolledBack);
+    await verifyRecovery(currentVersion, currentSha);
 
-    const rollbackRun = await invokeShim(
-      installedPaths,
-      [
-        "update",
-        "self",
-        "--manifest-url",
-        `https://127.0.0.1:${server.port}/update-bad/desktop-release-manifest.json`,
-        "--allow-loopback-mirror",
-        "--ca-cert",
-        tls.certPath,
-        "--pubkey-hex",
-        goodKey.publicKeyHex,
-        "--json",
-      ],
-      { timeoutMs: 90000 },
+    // The upgrade may have changed the capability contract. Fail at launch,
+    // after the installed updater accepts the current binary's probe response.
+    const currentInfo = installedVersion();
+    assert.equal(currentInfo.version, currentVersion);
+    const failure = buildFailingServiceFixture(
+      {
+        ...currentInfo,
+        version: "9.9.10",
+      },
+      workDir,
     );
+    const rollbackRun = await runUpdate("9.9.10", pack(failure));
     assert.notEqual(
       rollbackRun.status,
       0,
       "Fault-injected update self unexpectedly exited 0",
     );
     const rollbackRes = JSON.parse(rollbackRun.stdout);
-    assert.equal(rollbackRes.rolledBack, true);
+    assert.equal(rollbackRes.rolledBack, true, rollbackRun.stderr);
     assert.equal(rollbackRes.applied, false);
     assert.ok(
       typeof rollbackRes.rollbackReason === "string" &&
@@ -1536,13 +1624,10 @@ export async function runHostSmoke({
       /rollback encountered errors/i,
       `Rollback hit recovery errors:\nstdout: ${rollbackRun.stdout}\nstderr: ${rollbackRun.stderr}`,
     );
-    assert.equal(
-      sha256Hex(readFileSync(installedPaths.binary)),
-      originalBinarySha,
-      "Installed binary was not restored to exact pre-rollback SHA-256",
-    );
+    assert.equal(rollbackRes.signatureVerified, true);
+    assert.match(rollbackRes.rollbackReason, /post-swap activation/);
     try {
-      await pollHealthOk(listenPort);
+      await verifyRecovery(currentVersion, currentSha);
     } catch (err) {
       const diag =
         process.platform === "win32"
@@ -1601,19 +1686,22 @@ export async function runHostSmoke({
       shimVerified: true,
       serviceLifecycleVerified: true,
       wrongKeyRejected: true,
-      signedUpgradeVerified: true,
+      signedUpgradeVerified: Boolean(next),
+      signedSwapVerified: true,
+      installedVersion: currentVersion,
+      repeatVerified: true,
+      preflightRejected: true,
+      instancePreserved: true,
       autoRollbackVerified: true,
       desktopBinaryVerified: desktopCheck.desktopBinaryVerified,
       statusVerified: true,
       uninstallVerified: true,
       timestamp: new Date().toISOString(),
     };
-    const evidenceDir = path.resolve(".evidence");
-    mkdirSync(evidenceDir, { recursive: true });
     const receiptPath =
       outputPath ||
-      path.join(
-        evidenceDir,
+      path.resolve(
+        ".evidence",
         `dual-track-host-smoke-${process.platform}-${process.arch}.json`,
       );
     mkdirSync(path.dirname(receiptPath), { recursive: true });

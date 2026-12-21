@@ -336,7 +336,7 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 				NonceClosed:     r.nonceClose,
 				Exact:           exact,
 				WinningRange:    &winCopy,
-				IsBootstrap:     true,
+				IsBootstrap:     false, // This fixture pays a fixed award immediately and has no vesting clock.
 			}
 			allOut = append(allOut, item)
 			if !(r.solClaimed && r.satClaimed && r.btcClaimed && r.nonceClose) {
@@ -468,7 +468,11 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 			}
 		}
 		// 3. Last 4 settled window slots so commits placed in WEN web show up immediately.
+		floor := e.clusterSlotFloorValue(c)
 		for back := uint64(1); back <= 4 && snap.RoundSlot > back; back++ {
+			if c == "devnet" && snap.ProgramID == bind.ProgramID && snap.LedgerID == bind.LedgerID && snap.skipEmptyProbe(back, nowSec, floor) {
+				continue
+			}
 			addCand(snap.RoundSlot - back)
 		}
 
@@ -1273,6 +1277,9 @@ func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.Wal
 	}
 	entry, execErr := e.executeNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
 	if execErr != nil {
+		if entry.TxSignature != "" {
+			e.recordEntry(ctx, req.WalletID, c, req.RoundSlot, 0, 0, 0, 0, false, false, kind, nil, "", 0, 0, 0, "", entry.TxSignature, entry.State)
+		}
 		return rev, nil, execErr
 	}
 	if !e.fixture && entry.State == custody.LedgerBroadcast {
@@ -1301,9 +1308,7 @@ func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.Wal
 	}
 	var claimedSol, claimedSat, claimedBtc float64
 	var matchedMask uint8
-	fullyVestedRows := make(map[uint8]bool)
-	partiallyVestedRows := make(map[uint8]bool)
-	checkedSatVesting := false
+	var fixedAwardMask uint8
 	fallbackItems := preClaimItems
 	if len(fallbackItems) == 0 {
 		if items, cErr := e.ListClaimableItemsForCluster(ctx, c, req.WalletID); cErr == nil {
@@ -1323,17 +1328,16 @@ func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.Wal
 		case "claim_sol":
 			claimedSol += float64(it.SolLamports) / 1e9
 		case "claim_sat":
-			checkedSatVesting = true
 			vSat := float64(it.VestedAtoms) / 1e9
 			if vSat <= 0 {
 				vSat = float64(it.SatAtoms) / 1e9
 			}
 			claimedSat += vSat
-			// Bootstrap SAT vests linearly over 30d; only mark sat_claimed=1 once all awarded SAT is vested.
-			if it.SatAtoms <= it.VestedAtoms {
-				fullyVestedRows[it.EntryRow] = true
-			} else {
-				partiallyVestedRows[it.EntryRow] = true
+			// A local vesting preview can be ahead of the block clock.
+			// A confirmed bootstrap transfer proves payment, not completion.
+			// Leave those rows open for the ordinary page read to verify.
+			if !it.IsBootstrap && it.SatAtoms > 0 && it.SatAtoms <= it.VestedAtoms {
+				fixedAwardMask |= bit
 			}
 		case "claim_btc":
 			if e.fixture {
@@ -1381,23 +1385,27 @@ func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.Wal
 			}
 		}
 	}
-	for row := uint8(0); row < 8; row++ {
-		if rowsMask&(1<<row) == 0 {
-			continue
-		}
-		switch kind {
-		case "claim_sol":
-			_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET sol_claimed = 1 WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND shard_id = ? AND page = ? AND entry_row = ?`, req.WalletID, c, int64(req.RoundSlot), int(req.ShardID), int(req.Page), int(row))
-		case "claim_sat":
-			e.deleteSettledBootstrapEntry(ctx, c, req.WalletID, req.RoundSlot, req.ShardID, req.Page, row)
-			if (!checkedSatVesting && !partiallyVestedRows[row]) || fullyVestedRows[row] {
-				_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET sat_claimed = 1 WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND shard_id = ? AND page = ? AND entry_row = ?`, req.WalletID, c, int64(req.RoundSlot), int(req.ShardID), int(req.Page), int(row))
+	completeMask := rowsMask
+	if kind == "claim_sat" {
+		completeMask &= fixedAwardMask
+		for row := uint8(0); row < 8; row++ {
+			if rowsMask&(1<<row) == 0 {
+				continue
 			}
-		case "claim_btc":
-			_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET btc_claimed = 1 WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND shard_id = ? AND page = ? AND entry_row = ?`, req.WalletID, c, int64(req.RoundSlot), int(req.ShardID), int(req.Page), int(row))
+			e.deleteSettledBootstrapEntry(ctx, c, req.WalletID, req.RoundSlot, req.ShardID, req.Page, row)
 		}
 	}
-	e.recordEntry(ctx, req.WalletID, c, req.RoundSlot, req.ShardID, req.Page, req.EntryRow, 0, false, req.SolEscape, kind, nil, "", claimedSol, claimedSat, claimedBtc, "", entry.TxSignature, entry.State)
+	// A submitted batch can be pending for multiple sweeps. Keep the original
+	// page and fixed award mask, but never spend a pending receipt twice.
+	_, saveErr := e.insertEntry(ctx, e.db, req.WalletID, c, req.RoundSlot, req.ShardID, req.Page, req.EntryRow, 0, false, req.SolEscape, kind, nil, "", claimedSol, claimedSat, claimedBtc, "", entry.TxSignature, entry.State, claimMetadata{req.Autonomous, completeMask})
+	if saveErr != nil {
+		return rev, &entry, fmt.Errorf("claim submitted, local receipt unavailable: %w", saveErr)
+	}
+	if entry.State == custody.LedgerConfirmed {
+		if err := e.completeClaimRows(ctx, req.WalletID, c, kind, entry.TxSignature); err != nil {
+			return rev, &entry, err
+		}
+	}
 	if paidFallback > 0 && req.SolEscape && !req.PartialDualEscape {
 		// The transaction has already succeeded. Missing settlement evidence
 		// must never cause the keeper to resubmit it.
@@ -1448,6 +1456,9 @@ func (e *Engine) SubmitCloseNonce(ctx context.Context, req CloseNonceRequest) (c
 	}
 	entry, execErr := e.executeNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
 	if execErr != nil {
+		if entry.TxSignature != "" {
+			e.recordEntry(ctx, req.WalletID, c, req.RoundSlot, 0, 0, 0, req.Nonce, false, false, "close_nonce", nil, "", 0, 0, 0, "", entry.TxSignature, entry.State)
+		}
 		return rev, nil, execErr
 	}
 	if !e.fixture && entry.State == custody.LedgerBroadcast {
@@ -1464,9 +1475,9 @@ func (e *Engine) SubmitCloseNonce(ctx context.Context, req CloseNonceRequest) (c
 		return rev, &entry, fmt.Errorf("close-nonce transaction failed on-chain: %s", errMsg)
 	}
 	// On-chain CloseNonce closes an entire 64-nonce group PDA (nonce / 64). Only mark closed after confirmation.
-	if e.fixture || entry.State == custody.LedgerConfirmed {
+	if entry.State == custody.LedgerConfirmed {
 		nonceGroup := int64(req.Nonce / 64)
-		_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET nonce_closed = 1 WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND (nonce / 64) = ?`, req.WalletID, c, int64(req.RoundSlot), nonceGroup)
+		_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET nonce_closed = 1 WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind='commit' AND status='confirmed' AND nonce>0 AND (nonce / 64) = ?`, req.WalletID, c, int64(req.RoundSlot), nonceGroup)
 	}
 	e.recordEntry(ctx, req.WalletID, c, req.RoundSlot, 0, 0, 0, req.Nonce, false, false, "close_nonce", nil, "", 0, 0, 0, "", entry.TxSignature, entry.State)
 	e.advanceClusterSlotFloorFromObserved(c)
@@ -1616,6 +1627,9 @@ func (e *Engine) SubmitReclaimRent(ctx context.Context, req ReclaimRentRequest) 
 		return custody.WalletReview{}, nil, err
 	}
 	entry, execErr := e.executeNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
+	if entry.TxSignature != "" {
+		e.recordEntry(ctx, req.WalletID, c, req.RoundSlot, req.ShardID, 0, 0, 0, false, false, "reclaim_rent", nil, "", 0, 0, 0, "", entry.TxSignature, entry.State)
+	}
 	if execErr != nil {
 		return rev, nil, execErr
 	}
@@ -1851,6 +1865,10 @@ func (e *Engine) SubmitClaimAll(ctx context.Context, req ClaimAllRequest) ([]cus
 			}
 			if led != nil {
 				out = append(out, *led)
+				if awaitingConfirmation(led) {
+					e.invalidateRPCCacheScoped(c, req.WalletID, !req.Autonomous)
+					return out, errors.Join(errs...)
+				}
 			}
 		}
 	}
@@ -1952,9 +1970,20 @@ func (e *Engine) submitStakingOpWithAuth(ctx context.Context, req StakeActionReq
 	}
 	entry, execErr := e.executeNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(autonomous, taskID))
 	if execErr != nil {
+		if entry.TxSignature != "" {
+			e.recordEntry(ctx, req.WalletID, c, 0, 0, 0, 0, 0, false, false, kind, nil, "", 0, 0, 0, "", entry.TxSignature, entry.State)
+		}
 		return rev, nil, execErr
 	}
+	if autonomous && !e.fixture && entry.State == custody.LedgerBroadcast {
+		if rec, err := e.custody.ReconcileLedgerEntry(custody.WithMiningRPC(ctx, e.miningRPCGate), req.WalletID, entry.ID); err == nil {
+			entry = rec
+		}
+	}
 	e.recordEntry(ctx, req.WalletID, c, 0, 0, 0, 0, 0, false, false, kind, nil, "", 0, req.AmountSAT, 0, "", entry.TxSignature, entry.State)
+	if entry.State == custody.LedgerFailed {
+		return rev, &entry, fmt.Errorf("staking transaction failed on-chain: %s", entry.Error)
+	}
 	e.advanceClusterSlotFloorFromObserved(c)
 	e.invalidateRPCCacheScoped(c, req.WalletID, !autonomous)
 	e.publish(MiningEvent{Event: "stake.updated", Cluster: c})

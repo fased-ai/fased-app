@@ -1,3 +1,4 @@
+import { type ClaimMode } from "./mine-claim-state";
 import { MineAllocationFit, draftAllocationPreset } from "./MineAllocationFit";
 import { FundingLine, fundingSOL, type FundingStatus } from "./mine-funding";
 import { MineOutcome } from "./MineOutcome";
@@ -39,6 +40,7 @@ import {
   resolveRoundPhaseCountdown,
   RoundCountdown,
   type RoundPhaseStage,
+  entryBaseSlot,
 } from "./RoundCountdown";
 import { MineClaimsPanel } from "./MineRecordsPanel";
 
@@ -131,6 +133,7 @@ export interface MineComposerProps {
   roundsCount: number;
   schedulePatternLabel?: string | null;
   isCustomSchedule?: boolean;
+  scheduledNow?: boolean;
   selectedSlotOffsets?: readonly number[];
   startMode: "now" | "next" | "plus2";
   onStartModeChange: (m: "now" | "next" | "plus2") => void;
@@ -140,6 +143,7 @@ export interface MineComposerProps {
   onAmountChange: (v: string) => void;
   funding: FundingStatus;
   walletName?: string;
+  walletSelector?: React.ReactNode;
   onBatch?: () => void;
   selectedWalletId: string;
   onSelectPreset: (p: StrategyPreset) => void;
@@ -176,6 +180,7 @@ export interface MineComposerProps {
   countdownSec?: number;
   roundEndsAtSec?: number;
   roundPhaseStage?: RoundPhaseStage;
+  effectiveEntrySlot?: number;
   cluster: string;
   mainnetLocked: boolean;
   mainnetGateNote?: string;
@@ -189,6 +194,7 @@ export interface MineComposerProps {
   busy: boolean;
   notice: string;
   error: string;
+  claimMode?: ClaimMode;
   claimProgress?: { current: number; total: number } | null;
   pulseHitRates?: number[];
   pinnedRoundSlot?: number | null;
@@ -214,6 +220,7 @@ export function MineComposer({
   roundsCount,
   schedulePatternLabel = null,
   isCustomSchedule = false,
+  scheduledNow,
   selectedSlotOffsets,
   startMode,
   onStartModeChange,
@@ -223,6 +230,7 @@ export function MineComposer({
   onAmountChange,
   funding,
   walletName,
+  walletSelector,
   onBatch,
   selectedWalletId,
   onSelectPreset,
@@ -251,6 +259,7 @@ export function MineComposer({
   countdownSec,
   roundEndsAtSec,
   roundPhaseStage,
+  effectiveEntrySlot,
   cluster,
   mainnetLocked,
   mainnetGateNote,
@@ -261,6 +270,7 @@ export function MineComposer({
   lpTvlUsd = null,
   busy,
   error,
+  claimMode = "manual",
   claimProgress = null,
   pulseHitRates: _pulseHitRates = [],
   pinnedRoundSlot = null,
@@ -359,13 +369,23 @@ export function MineComposer({
   const pastCommitCutoff = fallbackPhase
     ? phaseUpper !== "COMMIT"
     : roundPhaseStage!.pastCommitCutoff;
-  const isSessionSchedule = effectiveRounds > 1 || isCustomSchedule;
-  const rolledSessionCutoff =
-    isSessionSchedule &&
-    (fallbackPhase
-      ? phaseUpper === "COMMIT" && fallbackPhase.phaseSec <= 30
-      : roundPhaseStage!.withinCommitLead30s);
-  const effectivePastCutoff = pastCommitCutoff || rolledSessionCutoff;
+  const requiresSession =
+    scheduledNow ?? (effectiveRounds > 1 || isCustomSchedule);
+  const isSessionSchedule = requiresSession || startMode !== "now";
+  const stage = roundPhaseStage ?? {
+    pastCommitCutoff,
+    withinCommitLead30s:
+      phaseUpper === "COMMIT" && (fallbackPhase?.phaseSec ?? Infinity) <= 30,
+  };
+  const immediateSlot = entryBaseSlot(
+    round?.roundSlot ?? 0,
+    stage,
+    requiresSession,
+  );
+  const scheduledSlot = entryBaseSlot(round?.roundSlot ?? 0, stage, true);
+  const liveEntrySlot =
+    effectiveEntrySlot ?? (isSessionSchedule ? scheduledSlot : immediateSlot);
+  const effectivePastCutoff = liveEntrySlot > (round?.roundSlot ?? 0);
   const resolvedEndsAtSec =
     typeof roundEndsAtSec === "number" && roundEndsAtSec > 0
       ? roundEndsAtSec
@@ -379,16 +399,13 @@ export function MineComposer({
     round.source !== "stopped",
   );
   const baseFloorMs = Math.floor(nowMs / roundPeriodMs) * roundPeriodMs;
-  const effectiveNowFloorMs = effectivePastCutoff
-    ? baseFloorMs + roundPeriodMs
-    : baseFloorMs;
   const startOffset = startMode === "now" ? 0 : startMode === "next" ? 1 : 2;
   // Exact 10-minute BTC race observation window (start -> end):
   // Entry closes at T-60s (with 30s lead roll for sessions); observation always runs [T, T+10m].
   const liveEndsAtMs =
     round?.endsAt && round.endsAt > 0
       ? round.endsAt * 1000
-      : effectiveNowFloorMs + roundPeriodMs;
+      : baseFloorMs + roundPeriodMs;
   const baseRaceStartMs = effectivePastCutoff
     ? liveEndsAtMs + roundPeriodMs
     : liveEndsAtMs;
@@ -403,12 +420,6 @@ export function MineComposer({
     new Date(schedStartMs).toDateString() ===
     new Date(schedEndMs).toDateString();
 
-  const liveEntrySlot =
-    round?.roundSlot && round.roundSlot > 0
-      ? effectivePastCutoff
-        ? round.roundSlot + 1
-        : round.roundSlot
-      : 0;
   const targetFirstSlot = liveEntrySlot > 0 ? liveEntrySlot + startOffset : 0;
   const targetLastSlot =
     targetFirstSlot > 0 ? targetFirstSlot + lastSlotOffset : 0;
@@ -637,7 +648,8 @@ export function MineComposer({
             )}
             {/* 6. Deposit input, quick chips, rolling budget & 2.005x skip-risk */}
             <div className="mine-deposit-sec">
-              {(walletName ||
+              {(walletSelector ||
+                walletName ||
                 (effectiveRounds > 1 && budget.perRoundLamports > 0n) ||
                 balanceLamports > 0n) && (
                 <div
@@ -656,7 +668,7 @@ export function MineComposer({
                         {walletName} · Wallets
                       </button>
                     ) : (
-                      walletName
+                      (walletSelector ?? walletName)
                     )}
                     {effectiveRounds > 1 && budget.perRoundLamports > 0n ? (
                       <em className="wrx-deposit-split">
@@ -950,12 +962,7 @@ export function MineComposer({
                 const bucketLamports = budget.allocationsLamports
                   ? budget.allocationsLamports[i]
                   : null;
-                const bucketSolShort =
-                  bucketLamports !== null
-                    ? (Number(bucketLamports) / 1e9)
-                        .toFixed(3)
-                        .replace(/\.?0+$/, "") || "0"
-                    : "—";
+                const bucketSol = formatRetailAmount(bucketLamports, 9) ?? "—";
                 const bucketSolTip =
                   bucketLamports !== null
                     ? exactTip(bucketLamports.toString(), 9, "SOL")
@@ -972,7 +979,7 @@ export function MineComposer({
                     onFocus={() => setHoveredRange(i)}
                     onBlur={() => setHoveredRange(null)}
                     onClick={() => onOpenAllocationModal(i)}
-                    aria-label={`${code} ${RANGE_NAMES[i]} ${pctText}`}
+                    aria-label={`${code} ${RANGE_NAMES[i]} ${pctText} · ${bucketSolTip}`}
                   >
                     <span className="mine-bucket-code">
                       {code}
@@ -982,7 +989,7 @@ export function MineComposer({
                     </span>
                     <strong className="mine-bucket-pct">{pctText}</strong>
                     <small className="mine-bucket-sol" title={bucketSolTip}>
-                      <span>{bucketSolShort}</span>
+                      <span>{bucketSol}</span>
                     </small>
                   </button>
                 );
@@ -1055,15 +1062,15 @@ export function MineComposer({
                     [
                       [
                         "now",
-                        liveEntrySlot > 0 ? `#${liveEntrySlot}` : t("Now"),
+                        immediateSlot > 0 ? `#${immediateSlot}` : t("Now"),
                       ],
                       [
                         "next",
-                        liveEntrySlot > 0 ? `#${liveEntrySlot + 1}` : t("Next"),
+                        scheduledSlot > 0 ? `#${scheduledSlot + 1}` : t("Next"),
                       ],
                       [
                         "plus2",
-                        liveEntrySlot > 0 ? `#${liveEntrySlot + 2}` : "+2",
+                        scheduledSlot > 0 ? `#${scheduledSlot + 2}` : "+2",
                       ],
                     ] as const
                   ).map(([k, lbl]) => (
@@ -1177,6 +1184,7 @@ export function MineComposer({
               </div>
             )}
           <MineClaimsPanel
+            claimMode={claimMode}
             portfolio={portfolio}
             staking={staking}
             stats={stats}

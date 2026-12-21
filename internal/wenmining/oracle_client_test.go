@@ -189,7 +189,7 @@ func TestOracleClientFetchInfoAndVerifiedQuorum(t *testing.T) {
 	}
 	// History inspects every recorder even with a warm quorum or missing close.
 	rows := oc.inspectWindows(t.Context(), progK, ledgerK, pubs, eps, 900)
-	for i, want := range []string{"valid", "valid", "unverified", "unavailable", "unavailable", "unavailable"} {
+	for i, want := range []string{"valid", "valid", "invalid", "missing", "missing", "missing"} {
 		if rows[i].Status != want || rows[i].Phase != uint8(i/3) || rows[i].Recorder != uint8(i%3) || (rows[i].MedianP2 != 0) != (want == "valid") {
 			t.Fatalf("historical report %d: %+v", i, rows[i])
 		}
@@ -256,5 +256,57 @@ func TestOracleClientRejectsUnsyncedClockWideBoundAndIndexMismatch(t *testing.T)
 	}
 	if st2.Nodes[1].Healthy || !strings.Contains(st2.Nodes[1].Error, "recorder index mismatch") {
 		t.Fatalf("expected recorder index mismatch on node 1, got %+v", st2.Nodes[1])
+	}
+}
+
+func TestOracleHistoryEvidence(t *testing.T) {
+	var program, ledger [32]byte
+	program[0], ledger[0] = 7, 9
+	var keys [3][32]byte
+	var endpoints []string
+	for i := range keys {
+		pub, private, err := ed25519.GenerateKey(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		copy(keys[i][:], pub)
+		open := buildSignedOracleTestPayload(t, private, program, ledger, 900, 0, uint8(i), 9200123)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/oracle/report/900/0" {
+				_ = json.NewEncoder(w).Encode(open)
+				return
+			}
+			switch i {
+			case 0:
+				http.Error(w, "busy", 503)
+			case 1:
+				_, _ = w.Write([]byte("{"))
+			case 2:
+				_ = json.NewEncoder(w).Encode(open)
+			}
+		}))
+		defer server.Close()
+		endpoints = append(endpoints, server.URL)
+	}
+	client := NewOracleClient(&http.Client{Timeout: 2 * time.Second}, true, time.Now)
+	proofs := client.inspectWindows(t.Context(), program, ledger, keys, endpoints, 900)
+	for i, want := range []string{"valid", "valid", "valid", "unavailable", "invalid", "invalid"} {
+		if proofs[i].Status != want {
+			t.Errorf("row %d = %s, want %s", i, proofs[i].Status, want)
+		}
+	}
+	for _, change := range []string{"program", "ledger", "recorders"} {
+		p, l, k := program, ledger, keys
+		switch change {
+		case "program":
+			p[0]++
+		case "ledger":
+			l[0]++
+		case "recorders":
+			k[0][0]++
+		}
+		if row := client.inspectWindows(t.Context(), p, l, k, endpoints, 900)[0]; row.Status != "invalid" || row.MedianP2 != 0 {
+			t.Errorf("incorrect %s: %+v", change, row)
+		}
 	}
 }

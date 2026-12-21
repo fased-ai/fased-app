@@ -322,6 +322,23 @@ export function summarizePortfolioRounds(
   })).sort((a, b) => b.roundSlot - a.roundSlot);
 }
 
+// Older archives had only display numbers. Do not infer precision beyond
+// the safe integer range when one of those rows is encountered.
+export function archiveRewards(ar: ArchivedWalletRound) {
+  function amount(raw: string | undefined, human: number, scale: number) {
+    if (raw !== undefined)
+      return /^(0|[1-9]\d{0,19})$/.test(raw) && BigInt(raw) < 1n << 64n
+        ? BigInt(raw)
+        : null;
+    const units = Math.round(human * scale);
+    return Number.isSafeInteger(units) && units >= 0 ? BigInt(units) : null;
+  }
+  return {
+    sat: amount(ar.satAtoms, ar.satAwarded, 1e9),
+    btc: amount(ar.btcAtoms, ar.btcAwarded, 1e8),
+  };
+}
+
 // A later fallback may enrich the exact same receipt. Conflicting payments
 // or differing principal evidence are ambiguous, regardless of input order.
 export function verifiedArchives(
@@ -348,13 +365,13 @@ export function verifiedArchives(
         prev.start !== row.start ||
         prev.entries !== row.entries ||
         prev.stakeLamports !== row.stakeLamports ||
-        prev.returnedLamports !== row.returnedLamports ||
+        archiveAmounts(prev)!.principal !== archiveAmounts(row)!.principal ||
         prev.winningRange !== row.winningRange ||
         prev.rangeStakeLamports!.some(
           (v, i) => v !== row.rangeStakeLamports![i],
         ) ||
-        prev.satAwarded !== row.satAwarded ||
-        prev.btcAwarded !== row.btcAwarded ||
+        archiveRewards(prev).sat !== archiveRewards(row).sat ||
+        archiveRewards(prev).btc !== archiveRewards(row).btc ||
         (oldPaid > 0n && newPaid > 0n && oldPaid !== newPaid)
       ) {
         conflicts.add(slot);
@@ -376,6 +393,8 @@ export function mergePortfolioArchive(
   const bySlot = new Map(base.map((r) => [r.roundSlot, r]));
   for (const ar of verifiedArchives(archived, currentSlot)) {
     const existing = bySlot.get(ar.roundSlot);
+    const { sat, btc } = archiveRewards(ar);
+    if (sat === null || btc === null) continue;
     const { stake, principal, total, stakes } = archiveAmounts(ar)!;
     if (existing && existing.committedLamports > stake) continue;
 
@@ -386,8 +405,7 @@ export function mergePortfolioArchive(
       entries.length === ar.entries &&
       entries.reduce((n, e) => n + e.committedLamports, 0n) === stake &&
       entries.reduce((n, e) => n + e.returnedLamports, 0n) === principal &&
-      entries.reduce((n, e) => n + e.satAwardedAtoms, 0n) ===
-        satToAtomsBig(ar.satAwarded) &&
+      entries.reduce((n, e) => n + e.satAwardedAtoms, 0n) === sat &&
       entries.every((e) => e.returnedLamports > 0n);
     const bps = rangeWeights(stakes.map(BigInt));
     bySlot.set(ar.roundSlot, {
@@ -406,11 +424,11 @@ export function mergePortfolioArchive(
       solUnclaimedLamports: existing?.solUnclaimedLamports ?? 0n,
       // Auto-paid SOL fallback belongs to the return, not the user's claim total.
       solClaimedLamports: existing?.solClaimedLamports ?? 0n,
-      satAwardedAtoms: satToAtomsBig(ar.satAwarded),
+      satAwardedAtoms: sat,
       satVestedAtoms: existing?.satVestedAtoms ?? 0n,
       satClaimedAtoms: existing?.satClaimedAtoms ?? 0n,
       satUnclaimedAtoms: existing?.satUnclaimedAtoms ?? 0n,
-      btcAcquiredAtoms: btcToAtomsBig(ar.btcAwarded),
+      btcAcquiredAtoms: btc,
       btcUnclaimedAtoms: existing?.btcUnclaimedAtoms ?? 0n,
       btcClaimedAtoms: existing?.btcClaimedAtoms ?? 0n,
       btcEscapeLamports: existing?.btcEscapeLamports ?? 0n,

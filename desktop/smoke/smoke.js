@@ -10,6 +10,14 @@
     throw new Error("Native UI did not reach the expected state");
   };
   try {
+    const skip = await wait(() => {
+      const form = document.getElementById("first-run-owner-password")?.form;
+      return [...(form?.querySelectorAll("button:enabled") ?? [])].find(
+        (button) => button.textContent.trim() === "Skip for now",
+      );
+    });
+    skip.click();
+    phase = "Local entry after optional password setup";
     await wait(
       () =>
         document.querySelector("main#main-content") &&
@@ -22,6 +30,32 @@
       throw new Error(
         "Local native entry must not require a code or app password",
       );
+    phase = "fresh portfolio and Paper entry";
+    const byTest = (id) => document.querySelector(`[data-testid="${id}"]`);
+    await wait(() => document.querySelector(".dash-topbar"));
+    const portfolio = await wait(() => byTest("trade-portfolio-pill"));
+    portfolio.click();
+    const paper = await wait(() => byTest("portfolio-account-row-paper"));
+    await wait(() => paper.textContent.includes("$"));
+    const menu = byTest("trade-portfolio-popover");
+    const rect = menu.getBoundingClientRect();
+    const bar = document.querySelector(".dash-topbar")?.getBoundingClientRect();
+    if (
+      bar &&
+      bar.top < rect.bottom &&
+      bar.bottom > rect.top &&
+      !menu.contains(
+        document.elementFromPoint(
+          rect.left + rect.width / 2,
+          (bar.top + bar.bottom) / 2,
+        ),
+      )
+    )
+      throw new Error("Overview toolbar obscures the portfolio menu");
+    if (!portfolio.textContent.includes("Paper"))
+      throw new Error("A Paper-only portfolio must identify Paper");
+    paper.click();
+    await wait(() => byTest("trade-market-picker-btn"));
     phase = "authenticated setup";
     const token = sessionStorage.getItem("fased.core.session.v1");
     if (!token) throw new Error("Native bearer session missing");
@@ -46,28 +80,15 @@
     const provider = await fetch("/api/v1/ai/connection", { headers });
     if (provider.status !== 200)
       throw new Error(`Provider read: ${provider.status}`);
-    const agents = await fetch("/api/v1/agents?profile=news-researcher", {
-      headers,
-    });
-    const view = await agents.json();
-    if (agents.status !== 200 || view.profileId !== "news-researcher")
-      throw new Error("Native profile query was rejected or dropped");
-    const conversation = await fetch("/api/v1/agents", {
-      method: "POST",
-      headers: {
-        ...headers,
-        "Content-Type": "application/json",
-        "X-CSRF-Token": auth.csrfToken,
+    const profileResp = await fetch(
+      "/api/v1/agents/v2/profiles/news-researcher",
+      {
+        headers,
       },
-      body: JSON.stringify({
-        action: "session-create",
-        revision: view.revision,
-        profileId: view.profileId,
-        name: "Native smoke",
-      }),
-    });
-    if (conversation.status !== 200)
-      throw new Error(`Conversation write: ${conversation.status}`);
+    );
+    const { profile } = await profileResp.json();
+    if (profileResp.status !== 200 || profile?.id !== "news-researcher")
+      throw new Error("Native V2 profile query was rejected or dropped");
     phase = "Agent V2 threads, memories and MCP";
     const jsonHeaders = {
       ...headers,
@@ -91,7 +112,7 @@
       method: "POST",
       headers: jsonHeaders,
       body: JSON.stringify({
-        profileId: view.profileId,
+        profileId: profile.id,
         title: "Native V2 smoke",
       }),
     });
@@ -123,7 +144,7 @@
       method: "POST",
       headers: jsonHeaders,
       body: JSON.stringify({
-        profileId: view.profileId,
+        profileId: profile.id,
         scope: "chat",
         title: "Native rule",
         content: "Keep responses concise.",
@@ -135,7 +156,7 @@
       throw new Error(`Agent V2 memory create: ${createdMemoryResp.status}`);
     const memId = createdMemory.memory.id;
     const listMemResp = await fetch(
-      `/api/v1/agents/v2/memories?profileId=${encodeURIComponent(view.profileId)}&excludeDrafts=1&limit=10`,
+      `/api/v1/agents/v2/memories?profileId=${encodeURIComponent(profile.id)}&excludeDrafts=1&limit=10`,
       { headers },
     );
     if (listMemResp.status !== 200)
@@ -188,6 +209,7 @@
           "shared production UI",
           "Local OS owner entry without app password",
           "bearer and CSRF",
+          "Paper-only portfolio and unobstructed account picker",
           "private IPC setup",
           "provider read",
           "profile query and conversation write",

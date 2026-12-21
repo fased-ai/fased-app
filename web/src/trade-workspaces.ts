@@ -1,3 +1,4 @@
+import { commitLayout } from "./workspace-layout-storage";
 import {
   defaultTradeWorkspaceConfig,
   layoutTileCount,
@@ -9,6 +10,16 @@ import {
   type TradeTerminalTemplateId,
   type TradeWorkspaceConfig,
 } from "./market-data";
+
+const HUB_FULL_ID_PREFIX = "hub-bp:";
+
+function storedTemplateId(value: string) {
+  const id = value.trim();
+  return id.slice(
+    0,
+    id.startsWith(HUB_FULL_ID_PREFIX) ? HUB_FULL_ID_PREFIX.length + 64 : 64,
+  );
+}
 
 export const TRADE_WORKSPACES_STORAGE_KEY = "fased.trade.workspaces.v2";
 
@@ -156,7 +167,7 @@ export function parseTradeWorkspaceStore(
         if (!tpl || typeof tpl !== "object") continue;
         const id =
           typeof tpl.id === "string" && tpl.id.trim()
-            ? tpl.id.trim().slice(0, 64)
+            ? storedTemplateId(tpl.id)
             : makeId("tpl");
         if (seenTplIds.has(id)) continue;
         seenTplIds.add(id);
@@ -210,7 +221,6 @@ const VALID_POPOUT_PANES = new Set<FreeformPaneId>([
   "orderbook",
   "tape",
   "orderflow",
-  "options",
   "watchlist",
   "alerts",
   "copilot",
@@ -222,7 +232,6 @@ const VALID_POPOUT_PANES = new Set<FreeformPaneId>([
   "news_heatmap",
   "news_matrix",
   "news_pulse",
-  "live_tv",
   "news_map",
   "predictions",
   "intel",
@@ -601,9 +610,7 @@ export function buildTradeWorkspaceConfigFromBlueprint(
   } else if (
     preset === "macro_catalyst" ||
     preset === "news_cockpit" ||
-    preset === "predictions_desk" ||
-    preset === "equities_commodities" ||
-    preset === "us_equities_open"
+    preset === "predictions_desk"
   ) {
     terminalTemplate = "macro";
   } else if (
@@ -615,9 +622,7 @@ export function buildTradeWorkspaceConfigFromBlueprint(
   }
 
   let orderflowTab: OrderflowTab = cfg.orderflowTab;
-  if (joinedPanes.includes("options") || joinedPanes.includes("gamma")) {
-    orderflowTab = "options";
-  } else if (joinedPanes.includes("heatmap")) {
+  if (joinedPanes.includes("heatmap")) {
     orderflowTab = "heatmap";
   } else if (joinedPanes.includes("dom") || joinedPanes.includes("orderbook")) {
     orderflowTab = "dom";
@@ -725,16 +730,17 @@ export function upsertBlueprintWorkspaceTemplate(
   blueprint: HubDeskBlueprintSpec,
 ): {
   store: TradeWorkspaceStore;
-  template: TradeWorkspaceTemplate;
+  template: TradeWorkspaceTemplate | null;
   updated: boolean;
 } {
-  const safeSlug = String(blueprint.id || "blueprint")
+  const id = String(blueprint.id ?? "")
     .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 56);
-  const templateId = `hub-bp-${safeSlug || "desk"}`;
+    .toLowerCase();
+  if (!/^[a-z0-9][a-z0-9-]{2,63}$/.test(id))
+    return { store, template: null, updated: false };
+  // A legacy 56-character slug may belong to any longer package with
+  // that prefix. Keep those templates separate until ownership is known.
+  const templateId = id.length >= 56 ? HUB_FULL_ID_PREFIX + id : `hub-bp-${id}`;
   const cleanName =
     String(blueprint.name || blueprint.id || "Hub Desk")
       .trim()
@@ -757,10 +763,10 @@ export function upsertBlueprintWorkspaceTemplate(
       updated: true,
     };
   }
-  const nextTemplates =
-    store.templates.length >= MAX_TEMPLATES
-      ? [...store.templates.slice(1), template]
-      : [...store.templates, template];
+  if (store.templates.length >= MAX_TEMPLATES) {
+    return { store, template: null, updated: false };
+  }
+  const nextTemplates = [...store.templates, template];
   return {
     store: { ...store, templates: nextTemplates },
     template,
@@ -776,31 +782,40 @@ export function installHubDeskBlueprintTemplate(
     : null,
 ): TradeWorkspaceTemplate | null {
   if (!storage) return null;
-  let parsed: { symbol?: string; preset?: string; panes?: string[] } = {};
   try {
-    const raw = JSON.parse(pkg.payload) as Record<string, unknown>;
-    if (raw && typeof raw === "object") {
-      parsed = {
-        symbol: typeof raw.symbol === "string" ? raw.symbol : undefined,
-        preset: typeof raw.preset === "string" ? raw.preset : undefined,
-        panes: Array.isArray(raw.panes)
-          ? raw.panes.filter((p): p is string => typeof p === "string")
-          : undefined,
-      };
+    const raw = JSON.parse(pkg.payload);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const read = () => storage.getItem(TRADE_WORKSPACES_STORAGE_KEY);
+    const base = read();
+    if (base !== null) {
+      const stored = JSON.parse(base);
+      if (stored?.version !== 2 || !stored.workspaces?.length) return null;
     }
+    const current = parseTradeWorkspaceStore(
+      base,
+      base === null ? storage.getItem(TRADE_STORAGE_KEY) : null,
+    );
+    const { store, template } = upsertBlueprintWorkspaceTemplate(current, {
+      id: pkg.id,
+      name: pkg.name,
+      symbol: typeof raw.symbol === "string" ? raw.symbol : undefined,
+      preset: typeof raw.preset === "string" ? raw.preset : undefined,
+      panes: Array.isArray(raw.panes)
+        ? raw.panes.filter((p: unknown) => typeof p === "string")
+        : undefined,
+    });
+    if (!template) return null;
+    return commitLayout(
+      read,
+      (value) => saveTradeWorkspaceStore(value, storage),
+      base,
+      store,
+    ) === "saved"
+      ? template
+      : null;
   } catch {
-    // Keep defaults if payload isn't JSON
+    return null;
   }
-  const current = loadTradeWorkspaceStore(storage);
-  const { store: next, template } = upsertBlueprintWorkspaceTemplate(current, {
-    id: pkg.id,
-    name: pkg.name,
-    symbol: parsed.symbol,
-    preset: parsed.preset,
-    panes: parsed.panes,
-  });
-  saveTradeWorkspaceStore(next, storage);
-  return template;
 }
 
 export function exportWorkspaceStoreJson(store: TradeWorkspaceStore): string {

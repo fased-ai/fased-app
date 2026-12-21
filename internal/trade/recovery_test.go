@@ -1,0 +1,203 @@
+package trade
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strconv"
+	"testing"
+)
+
+func TestLinkedTriggerRecovery(t *testing.T) {
+	for _, tc := range []struct{ kind, leg string }{
+		{TriggerKindOTOCO, "entry"}, {TriggerKindLadder, "ladder_rung_1_of_2"}, {TriggerKindGrid, "grid_buy_L1"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			ctx := t.Context()
+			cfg := reservationConfig(t)
+			svc, err := NewService(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tr := SolanaTrigger{ID: "tr", Kind: tc.kind, Engine: TriggerEngineLocal, WalletID: "w", Cluster: "devnet", LastTxSignature: "sig", Status: TriggerStatusPaused, TriggeredLeg: tc.leg, InputMint: "A", OutputMint: "B", AmountHuman: "10", InputDecimals: 6, OutputDecimals: 6, LastGridIndex: 2, GridLevels: 4, LadderRungs: []TriggerRung{{AllocationPct: 50}, {AllocationPct: 50}}}
+			if err = svc.store.saveSolanaTrigger(ctx, tr); err != nil {
+				t.Fatal(err)
+			}
+			if err = svc.store.riskWrite(ctx, func(tx *sql.Tx) error { return claimAttempt(ctx, tx, "trigger:tr", "w", "solana", "B", "trigger", 1) }); err != nil {
+				t.Fatal(err)
+			}
+			proof := CustodyReceipt{Wallet: "w", Cluster: "devnet", Entry: "entry", Signature: "sig", Status: StatusFilled}
+			if err = svc.ReconcileCustody(ctx, proof); !errors.Is(err, ErrExecutionUncertain) {
+				t.Fatal("accepted finality alone", err)
+			}
+			amt := "10"
+			if tc.kind == TriggerKindLadder {
+				amt = "5"
+			}
+			effect := Effect{Ref: VenueOrderRef{Venue: "solana", AccountID: "wallet:w", OrderID: "sig", Network: "devnet"}, ID: "sig", AtMS: 1700000000000, Postings: []Posting{{Asset: "A", Units: amt, From: "wallet:w", To: "chain"}, {Asset: "B", Units: "0.123456", From: "chain", To: "wallet:w"}}}
+			wrong := effect
+			wrong.Ref.Network = "mainnet-beta"
+			if err = svc.RecordEffects(ctx, []Effect{wrong}); err != nil {
+				t.Fatal(err)
+			}
+			if err = svc.ReconcileCustody(ctx, proof); !errors.Is(err, ErrExecutionUncertain) {
+				t.Fatal("used wrong network", err)
+			}
+			bad := proof
+			bad.Status = StatusCancelled
+			if err = svc.ReconcileCustody(ctx, bad); !errors.Is(err, ErrExecutionUncertain) {
+				t.Fatal("contradictory receipt released the hold", err)
+			}
+			// Interrupt the transaction between recording the balance evidence and
+			// updating the trigger. Restart must use both saved facts without another RPC.
+			if _, err = svc.store.db.Exec(`CREATE TRIGGER interrupt BEFORE UPDATE ON solana_triggers BEGIN SELECT RAISE(ABORT,'interrupted');END`); err != nil {
+				t.Fatal(err)
+			}
+			if err = svc.RecordEffects(ctx, []Effect{effect}); err == nil {
+				t.Fatal("fault did not interrupt settlement")
+			}
+			if _, err = svc.store.db.Exec("DROP TRIGGER interrupt"); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := svc.store.outstanding(ctx); err != nil || n != 1 {
+				t.Fatal("hold missing after write fault", n, err)
+			}
+			svc.Close()
+			svc, err = NewService(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer svc.Close()
+			if n, err := svc.store.outstanding(ctx); err != nil || n != 0 {
+				t.Errorf("restart did not finish saved terminal evidence %d %v", n, err)
+			}
+			for range 2 {
+				if err = svc.ReconcileCustody(ctx, proof); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := svc.GetSolanaTrigger(ctx, "tr")
+			if err != nil || got.Status != TriggerStatusPaused {
+				t.Fatal("auto-rearmed", got.Status, err)
+			}
+			switch tc.kind {
+			case TriggerKindLadder:
+				if !got.LadderRungs[0].Filled || got.LadderRungs[1].Filled || got.LadderRungs[0].TxSignature != "sig" {
+					t.Fatal(got.LadderRungs)
+				}
+			case TriggerKindGrid:
+				if got.LastGridIndex != 1 || got.ExecutedSlices != 1 || got.FilledOutputAmountHuman != "0.123456" {
+					t.Fatal(got)
+				}
+			case TriggerKindOTOCO:
+				if got.FilledOutputAmountHuman != "0.123456" {
+					t.Fatal(got)
+				}
+			}
+			if n, err := svc.store.outstanding(ctx); err != nil || n != 0 {
+				t.Fatal("reservation", n, err)
+			}
+			if tc.kind == TriggerKindOTOCO {
+				st := TriggerStatusActive
+				got, err = svc.UpdateSolanaTrigger(ctx, "tr", UpdateSolanaTriggerRequest{Status: &st})
+				if err != nil || got.Status != TriggerStatusArmedExit {
+					t.Fatal(got.Status, err)
+				}
+			}
+		})
+	}
+}
+
+func TestLinkedPartialExitRecovery(t *testing.T) {
+	ctx := t.Context()
+	cfg := reservationConfig(t)
+	var seen []string
+	cfg.OnVerifiedFill = func(_ context.Context, e Effect) bool { seen = append(seen, e.ID); return true }
+	svc, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := OrderPlan{ID: "p", Venue: "hyperliquid", Symbol: "BTC", AccountID: "venue:w", ExecutionNetwork: "testnet", ExecutionMode: ExecutionModeLive, Strategy: StrategyBracket, Status: StatusActive, Side: SideBuy, VenueOrderID: "10", StopOrderID: "11", Quantity: 2, FilledQty: 2, TakeProfitLegs: []TakeProfitLeg{{SizePct: 50, VenueOrderID: "12"}, {SizePct: 50, VenueOrderID: "13"}}}
+	if err = svc.store.savePlan(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	fill := Effect{Ref: p.VenueOrderRef("12"), ID: "a", Side: SideSell, Quantity: "0.4", Price: "91", AtMS: 1700000000000}
+	if err = svc.ReconcileFills(ctx, []Effect{fill}); err != nil {
+		t.Fatal(err)
+	}
+	svc.Close()
+	svc, err = NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	other := fill
+	other.ID = "b"
+	other.Quantity = "0.6"
+	other.AtMS++
+	for range 2 {
+		if err = svc.ReconcileFills(ctx, []Effect{fill, other}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := svc.store.getPlan(ctx, p.ID)
+	if err != nil || got.Status != StatusActive || !got.TakeProfitLegs[0].Triggered || got.TakeProfitLegs[1].Triggered || got.FilledQty != 2 || len(seen) != 2 {
+		t.Fatal(got.Status, got.TakeProfitLegs, got.FilledQty, seen, err)
+	}
+}
+
+func TestFillDowntimeReplay(t *testing.T) {
+	ctx := t.Context()
+	cfg := reservationConfig(t)
+	cfg.LiveExecutor = func(context.Context, OrderRequest, float64) (LiveExecReceipt, error) {
+		return LiveExecReceipt{VenueOrderID: "12", ExecutionNetwork: "testnet"}, nil
+	}
+	cfg.OnVerifiedFill = func(context.Context, Effect) bool { return false }
+	svc, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := svc.SubmitOrder(ctx, reservationOrder())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := Effect{ID: "a", Ref: p.VenueOrderRef("12"), Side: SideBuy, Price: "100", Quantity: "1", AtMS: svc.now().UnixMilli()}
+	if err = svc.ReconcileFills(ctx, []Effect{f}); err != nil {
+		t.Fatal(err)
+	}
+	svc.Close()
+	var seen int
+	cfg.OnVerifiedFill = func(context.Context, Effect) bool { seen++; return true }
+	for range 2 {
+		svc, err = NewService(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc.Close()
+	}
+	if seen != 1 {
+		t.Fatal("pending delivery count", seen)
+	}
+}
+
+func BenchmarkPendingFillRestartPage(b *testing.B) {
+	svc, err := NewService(Config{DataDir: b.TempDir()})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer svc.Close()
+	var events []Effect
+	for i := 1; i <= 100; i++ {
+		ref := VenueOrderRef{Venue: "hyperliquid", Network: "testnet", Symbol: "BTC", OrderID: strconv.Itoa(i), AccountID: "venue:one"}
+		events = append(events, Effect{Ref: ref, ID: ref.OrderID, Side: SideBuy, Price: "99", Quantity: "1", AtMS: 1700000000000})
+	}
+	if err = svc.RecordEffects(b.Context(), events); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := svc.RecoverPendingFills(b.Context()); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

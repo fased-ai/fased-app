@@ -341,22 +341,20 @@ func TestPR6J1MarketauxHonestUAProbesAndDirectoryTier(t *testing.T) {
 		t.Fatalf("expected Marketaux api_token query injection, got %q", seenMarketauxToken)
 	}
 
-	// 3. Curated packs reflect TechCrunch AI swap and GDELT/Form4 removal.
+	// Retired news packs are unavailable.
 	packs := CuratedSourcePacks()
 	packMap := make(map[string]SourcePack, len(packs))
 	for _, pk := range packs {
 		packMap[pk.ID] = pk
 	}
-	if !containsString(packMap["ai-semis-tech"].SourceIDs, "techcrunch-ai") || containsString(packMap["ai-semis-tech"].SourceIDs, "venturebeat-ai") {
-		t.Fatalf("expected ai-semis-tech pack to use techcrunch-ai instead of venturebeat-ai: %+v", packMap["ai-semis-tech"].SourceIDs)
+	for _, id := range []string{"ai-semis-tech", "sec-filings", "equities-wires"} {
+		if _, ok := packMap[id]; ok {
+			t.Errorf("retired pack: %s", id)
+		}
 	}
 	if containsString(packMap["geo-energy"].SourceIDs, "gdelt-global") {
 		t.Fatalf("expected gdelt-global removed from geo-energy pack")
 	}
-	if containsString(packMap["sec-filings"].SourceIDs, "sec-form4-insiders") {
-		t.Fatalf("expected sec-form4-insiders removed from sec-filings pack")
-	}
-
 	// 4. Directory Tier filter works accurately.
 	dirRes, err := svc.ListDirectory(ctx, DirectoryFilter{Tier: TierWire, Limit: 25})
 	if err != nil {

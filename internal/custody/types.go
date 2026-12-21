@@ -6,11 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/fased-ai/fased-app/internal/miningcompat"
 	"math"
 	"slices"
 	"strings"
 
+	"github.com/fased-ai/fased-app/internal/miningcompat"
 	"github.com/fased-ai/fased-app/internal/onchain"
 )
 
@@ -51,15 +51,6 @@ const (
 func isSolanaDeFiOp(op string) bool {
 	switch op {
 	case DeFiOpDeposit, DeFiOpWithdraw, DeFiOpClaim, DeFiOpStake, DeFiOpSupply:
-		return true
-	default:
-		return false
-	}
-}
-
-func isSolanaDeFiOutgoingOp(op string) bool {
-	switch op {
-	case DeFiOpDeposit, DeFiOpStake, DeFiOpSupply:
 		return true
 	default:
 		return false
@@ -112,28 +103,6 @@ type SweepPolicy struct {
 	SweepPercent         uint8    `json:"sweepPercent,omitempty"` // 1..100 (default 100)
 	SweepTokens          bool     `json:"sweepTokens,omitempty"`
 	SweepTokenMints      []string `json:"sweepTokenMints,omitempty"` // empty = all non-zero tokens
-}
-
-// RawKeyExport holds strictly Local-only owner-revealed private key material (never exposed on Remote VPS or app.sock).
-type RawKeyExport struct {
-	WalletID         string `json:"walletId"`
-	PublicKey        string `json:"publicKey"`
-	Base58PrivateKey string `json:"base58PrivateKey"`
-	SolanaCLIJSON    []int  `json:"solanaCliJson"`
-}
-
-// OwnershipProof is a strictly domain-separated Ed25519 signature proving control of a Solana
-// wallet for Fased Cloud tier claims ("fased-ownership-v1\naction:claim_tier\n..."). It can
-// never sign arbitrary text or Solana transaction wire bytes.
-type OwnershipProof struct {
-	WalletID     string `json:"walletId"`
-	WalletPubkey string `json:"walletPubkey"`
-	Tier         string `json:"tier"`
-	Nonce        string `json:"nonce"`
-	IssuedAt     int64  `json:"issuedAt"`
-	Issuer       string `json:"issuer"`
-	Message      string `json:"message"`
-	SignatureHex string `json:"signatureHex"`
 }
 
 // SweepTokenItem represents one token balance eligible for sweeping to a Vault/cold address.
@@ -307,6 +276,7 @@ type WalletReview struct {
 	Custody              string      `json:"custody"`
 	Operation            string      `json:"operation"`
 	Programs             []string    `json:"programs"`
+	FundingRecipients    []string    `json:"fundingRecipients,omitempty"`
 	Destination          string      `json:"destination"`
 	Mint                 string      `json:"mint,omitempty"`
 	OutputMint           string      `json:"outputMint,omitempty"`
@@ -353,6 +323,8 @@ type WalletReview struct {
 
 // LedgerEntry records every durable pre-sign reservation and broadcast state.
 type LedgerEntry struct {
+	// A routing hint for finalized receipt reads only. Never a finality proof.
+	ObservedSlot         uint64  `json:"observedSlot,omitempty"`
 	ID                   string  `json:"id"`
 	ReviewID             string  `json:"reviewId"`
 	WalletID             string  `json:"walletId"`
@@ -518,9 +490,6 @@ type PrepareReviewRequest struct {
 	BatchCloseAccounts     []BatchCloseInput     `json:"batchCloseAccounts,omitempty"`
 	BatchBurnCloseAccounts []BatchBurnCloseInput `json:"batchBurnCloseAccounts,omitempty"`
 	WENMining              *WENMiningRequest     `json:"wenMining,omitempty"`
-	DeFiProgramID          string                `json:"defiProgramId,omitempty"`
-	DeFiPoolID             string                `json:"defiPoolId,omitempty"`
-	DeFiPoolName           string                `json:"defiPoolName,omitempty"`
 	Symbol                 string                `json:"symbol,omitempty"`
 }
 
@@ -566,6 +535,9 @@ type BalanceResult struct {
 
 // OnchainTokenDelta describes a net SPL/Token-2022 balance change in a confirmed on-chain transaction.
 type OnchainTokenDelta struct {
+	// Only the owner's token accounts present in this transaction.
+	Opening    string `json:"opening,omitempty"`
+	Closing    string `json:"closing,omitempty"`
 	Mint       string `json:"mint"`
 	Decimals   uint8  `json:"decimals"`
 	DeltaHuman string `json:"deltaHuman"`
@@ -575,6 +547,9 @@ type OnchainTokenDelta struct {
 
 // OnchainTxRecord represents a live on-chain transaction parsed via the wallet's signer-sealed RPC.
 type OnchainTxRecord struct {
+	OpeningSOL       string              `json:"openingSol,omitempty"`
+	ClosingSOL       string              `json:"closingSol,omitempty"`
+	OwnerPaidFee     bool                `json:"ownerPaidFee,omitempty"`
 	Signature        string              `json:"signature"`
 	Slot             uint64              `json:"slot"`
 	BlockTime        int64               `json:"blockTime"`
@@ -608,16 +583,6 @@ type RecoveryPackage struct {
 func ValidRole(role string) bool {
 	switch strings.ToLower(strings.TrimSpace(role)) {
 	case RoleVault, RoleTrading, RoleAgent, RoleMining, RoleWatch:
-		return true
-	default:
-		return false
-	}
-}
-
-// ValidCustody returns true for supported custody backends.
-func ValidCustody(c string) bool {
-	switch strings.ToLower(strings.TrimSpace(c)) {
-	case CustodyNativeSigner, CustodyHardware, CustodyWatch:
 		return true
 	default:
 		return false
@@ -688,16 +653,6 @@ func ReadyPolicyForRole(role, cluster string, maxPerTxLamports, maxDailyLamports
 		onchain.JupiterTriggerV1,
 		onchain.JupiterRecurringV1,
 	}
-	defiProgs := []string{
-		onchain.MeteoraDLMMProgram,
-		onchain.MeteoraDAMMProgram,
-		onchain.RaydiumCLMMProgram,
-		onchain.OrcaWhirlpoolProgram,
-		onchain.KaminoLendProgram,
-		onchain.JitoStakePoolProgram,
-		onchain.MarinadeFinanceProgram,
-		onchain.SanctumRouterProgram,
-	}
 
 	switch cleanRole {
 	case RoleTrading:
@@ -724,13 +679,8 @@ func ReadyPolicyForRole(role, cluster string, maxPerTxLamports, maxDailyLamports
 			"jupiter.swap",
 			"jupiter.triggerV1",
 			"jupiter.recurringV1",
-			DeFiOpDeposit,
-			DeFiOpWithdraw,
-			DeFiOpClaim,
-			DeFiOpStake,
-			DeFiOpSupply,
 		}
-		p.Programs = append(append(append([]string(nil), baseProgs...), jupiterProgs...), defiProgs...)
+		p.Programs = append(append([]string(nil), baseProgs...), jupiterProgs...)
 
 	case RoleAgent:
 		perTx := maxPerTxLamports
@@ -1216,7 +1166,7 @@ func AllowInteractiveAutoExecution(w WalletPublic, rev WalletReview, actor strin
 	}
 	// Enforce AutoApproveMaxUSD when configured (or on legacy policies without AllowOwnerCapOverride).
 	// Clean ready policies (AllowOwnerCapOverride=true, AutoApproveMaxUSD=0) use SOLCap directly via !rev.ExceedsAutoCap.
-	isZeroValueClaim := rev.AmountRaw == 0 && (isMiningOperation(rev.Operation) || rev.Operation == "solana.closeTokenAccount" || rev.Operation == "solana.batchCloseTokenAccount" || rev.Operation == DeFiOpClaim || rev.Operation == DeFiOpWithdraw || isJupiterOrderOp)
+	isZeroValueClaim := rev.AmountRaw == 0 && (isMiningOperation(rev.Operation) || rev.Operation == "solana.closeTokenAccount" || rev.Operation == "solana.batchCloseTokenAccount" || isJupiterOrderOp)
 	if !isZeroValueClaim {
 		if w.Policy.AutoApproveMaxUSD > 0 {
 			if rev.EstimatedUSD <= 0 || rev.EstimatedUSD > w.Policy.AutoApproveMaxUSD {

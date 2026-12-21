@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/auth"
 	"github.com/fased-ai/fased-app/internal/custody"
 )
 
@@ -36,7 +37,7 @@ func (h *HTTPHandler) initLocalBootstrapNonce(dir string) error {
 	if dir == "" {
 		return nil
 	}
-	nonce, err := randomToken()
+	nonce, err := auth.RandomToken()
 	if err != nil {
 		return err
 	}
@@ -96,7 +97,7 @@ func (h *HTTPHandler) localClaimCodeAPI(w http.ResponseWriter, r *http.Request) 
 func (s *Store) issueLocalLaunch(_ context.Context) (string, error) {
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
-	code, err := randomToken()
+	code, err := auth.RandomToken()
 	if err != nil {
 		return "", err
 	}
@@ -132,11 +133,11 @@ func (s *Store) hasPassword(ctx context.Context) (bool, error) {
 }
 
 func (s *Store) localOwnerSessionLocked(ctx context.Context) (string, error) {
-	token, err := randomToken()
+	token, err := auth.RandomToken()
 	if err != nil {
 		return "", err
 	}
-	marker, err := randomToken()
+	marker, err := auth.RandomToken()
 	if err != nil {
 		return "", err
 	}
@@ -181,7 +182,7 @@ func (s *Store) localOwnerSessionLocked(ctx context.Context) (string, error) {
 	s.recordSessionActivity(ctx, th, nowUnix)
 	s.cacheSession(th, expiresAt, nowUnix, nowUnix)
 	s.recordTestCSRFSecret(token)
-	s.restoreOSProtectedConnections(ctx)
+	s.AI.RestoreOSProtectedConnections(ctx)
 	return token, nil
 }
 

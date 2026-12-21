@@ -19,6 +19,8 @@ async function startRemoteSigner(rootDir: string) {
   await writeFile(appBootstrap, token, { mode: 0o600 });
   await chmod(appBootstrap, 0o600);
 
+  // Release acceptance supplies a disposable, unlocked OS keyring.
+  const protectedSigner = process.env.FASED_TEST_PROTECTED_SIGNER === "1";
   let signerOut = "";
   const signer = spawn(
     binary,
@@ -31,15 +33,25 @@ async function startRemoteSigner(rootDir: string) {
       "--require-owner-auth",
       "--owner-bootstrap-token-file",
       signerBootstrap,
-      "--allow-insecure-dev-kek",
+      protectedSigner ? "--require-os-kek" : "--allow-insecure-dev-kek",
     ],
-    { env: { ...process.env, FASED_ALLOW_INSECURE_DEV_KEK: "1" } },
+    { env: process.env },
   );
   signer.stdout.on("data", (d) => (signerOut += String(d)));
   signer.stderr.on("data", (d) => (signerOut += String(d)));
-  await expect
-    .poll(() => signerOut.includes('"status":"listening"'))
-    .toBe(true);
+  try {
+    await expect
+      .poll(() => signerOut.includes('"status":"listening"'))
+      .toBe(true);
+  } catch (error) {
+    if (signer.exitCode === null) {
+      const exited = once(signer, "exit");
+      signer.kill("SIGTERM");
+      await exited;
+    }
+    await rm(rootDir, { recursive: true, force: true });
+    throw error;
+  }
 
   return {
     sockPath,
@@ -79,7 +91,7 @@ test("Remote SSH pairing flow, device management, revocation, and logout stay cl
       "--data-dir",
       remoteDir,
     ],
-    { env: { ...process.env, FASED_ALLOW_INSECURE_DEV_KEK: "1" } },
+    { env: process.env },
   );
   daemon.stdout.on("data", (d) => (daemonOut += String(d)));
   daemon.stderr.on("data", (d) => (daemonOut += String(d)));
@@ -274,7 +286,7 @@ test("Tailscale #pair= URL exchanges pairing code cleanly without racing /api/v1
       "--data-dir",
       remoteDir,
     ],
-    { env: { ...process.env, FASED_ALLOW_INSECURE_DEV_KEK: "1" } },
+    { env: process.env },
   );
   daemon.stdout.on("data", (d) => (daemonOut += String(d)));
   daemon.stderr.on("data", (d) => (daemonOut += String(d)));

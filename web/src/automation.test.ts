@@ -68,7 +68,7 @@ describe("automation helpers", () => {
           interval: "15m",
           scriptId: "ema-rsi-trend",
         },
-        action: { type: "desk_cycle", deskMode: "shadow" },
+        action: { type: "notify" },
         fireCount: 0,
         createdAt: 1,
         updatedAt: 1,

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
 import {
+  chmod,
   lstat,
   mkdir,
   mkdtemp,
@@ -61,12 +62,14 @@ test("linuxArch, rpmArch, debianVersion, and rpmVersion normalize platform ident
 
 test("stageLinuxAppDir and stageLinuxDebTree create complete desktop bundles", async () => {
   const root = await mkdtemp(join(tmpdir(), "fased-linux-pkg-"));
+  const mask = process.umask(0o077);
   try {
     const payload = join(root, "payload");
     const appDir = join(root, "AppDir");
     const debRoot = join(root, "deb");
     await makeFixturePayload(payload);
 
+    await chmod(join(payload, "bundle.json"), 0o700);
     await stageLinuxAppDir({ payloadDir: payload, appDir });
     const appRunInfo = await stat(join(appDir, "AppRun"));
     assert.equal(appRunInfo.mode & 0o111, 0o111);
@@ -105,11 +108,23 @@ test("stageLinuxAppDir and stageLinuxDebTree create complete desktop bundles", a
       version: "v0.1.34-rc.1",
       arch: "x64",
     });
+    for (const path of [
+      join(appDir, "usr/lib"),
+      join(debRoot, "DEBIAN"),
+      join(debRoot, "opt/fased-app"),
+      join(debRoot, "usr/share/icons/hicolor"),
+    ]) {
+      assert.equal((await stat(path)).mode & 0o777, 0o755, path);
+    }
+    assert.equal(
+      (await stat(join(debRoot, "DEBIAN/control"))).mode & 0o777,
+      0o644,
+    );
     assert.equal(deb.debArch, "amd64");
     assert.equal(deb.debVer, "0.1.34~rc.1");
     assert.match(deb.control, /^Package: fased-app$/m);
     assert.match(deb.control, /^Architecture: amd64$/m);
-    assert.match(deb.control, /^Depends:.*libwebkit2gtk-4\.1-0.*bubblewrap/m);
+    assert.match(deb.control, /^Depends: libwebkit2gtk-4\.1-0, .*bubblewrap/m);
     assert.equal(
       (await lstat(join(debRoot, "usr/bin/fased-app"))).isSymbolicLink(),
       true,
@@ -136,6 +151,10 @@ test("stageLinuxAppDir and stageLinuxDebTree create complete desktop bundles", a
       });
       assert.equal(rpmStaged.rpmArch, wantRpmArch);
       assert.equal(rpmStaged.rpmVer, "0.7.1~rc.1");
+      assert.equal(
+        (await stat(join(rpmTopDir, "SOURCES/payload"))).mode & 0o777,
+        0o755,
+      );
       const specText = await readFile(rpmStaged.specPath, "utf8");
       assert.match(specText, /^Name: fased-app$/m);
       assert.match(specText, /^Version: 0\.7\.1~rc\.1$/m);
@@ -147,6 +166,7 @@ test("stageLinuxAppDir and stageLinuxDebTree create complete desktop bundles", a
       assert.doesNotMatch(specText, /^\/usr\/bin$/m);
     }
   } finally {
+    process.umask(mask);
     await rm(root, { recursive: true, force: true });
   }
 });
@@ -197,5 +217,15 @@ test("buildLinuxDesktopPackages honors tool availability and fails cleanly when 
     }
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("AppImage packaging rejects a changed runtime before appimagetool runs", async () => {
+  const { verifyAppImageRuntime } = await import("./linux-desktop-package.mjs");
+  for (const arch of ["amd64", "arm64"]) {
+    assert.throws(
+      () => verifyAppImageRuntime(arch, Buffer.from("changed")),
+      /runtime digest mismatch/i,
+    );
   }
 });

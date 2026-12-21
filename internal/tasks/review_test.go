@@ -1,0 +1,723 @@
+package tasks
+
+import (
+	"context"
+	"testing"
+	"time"
+)
+
+func TestStep6Delegation(t *testing.T) {
+	p := Task{GoalDomain: GoalTrading, ApprovalPolicy: ApprovalManual, ExecutionBinding: ExecutionBinding{AccountID: "venue:a", Venue: "lighter", Cluster: "testnet"}, Constraints: TaskConstraints{DailyLossCapUSD: 10, ExpiresAt: 100}}
+	for label, mutate := range map[string]func(*Task){
+		"account":  func(c *Task) { c.ExecutionBinding.AccountID = "venue:b" },
+		"network":  func(c *Task) { c.ExecutionBinding.Cluster = "mainnet" },
+		"expiry":   func(c *Task) { c.Constraints.ExpiresAt = 0 },
+		"loss":     func(c *Task) { c.Constraints.DailyLossCapUSD = 100 },
+		"outbound": func(c *Task) { c.ExecutionBinding.NotificationChannels = []string{"telegram"} },
+		"remote":   func(c *Task) { c.Attachments.AIProvider = "cloud" },
+	} {
+		c := p
+		mutate(&c)
+		if CheckChildPrivilege(p, c) == nil {
+			t.Errorf("accepted %s escalation", label)
+		}
+	}
+	if err := CheckChildPrivilege(p, p); err != nil {
+		t.Fatal(err)
+	}
+	if !(Task{ExecutionBinding: ExecutionBinding{WalletHandle: "@evm:account"}}).HasLiveWalletBinding() {
+		t.Error("unclassified prediction wallet")
+	}
+}
+func TestStep6Revision(t *testing.T) {
+	ctx := t.Context()
+	e, err := NewEngine(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	a, err := e.CreateTask(ctx, Task{Name: "test", GoalDomain: GoalTrading, GoalObjective: "demo", Status: StatusActive, ScheduleKind: ScheduleInterval, ScheduleSpec: ScheduleSpec{IntervalSec: 300}, ExecMode: ExecStandalone, WorkflowGraph: &WorkflowGraph{Nodes: []WorkflowNode{{ID: "start", Kind: NodeKindTrigger, Subtype: "interval"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := a
+	a.WorkflowGraph.Nodes[0].Config = map[string]any{"threshold": 55.0}
+	if ComputeTaskPolicyHash(a) == old.PolicyHash {
+		t.Error("edited graph reuses approval")
+	}
+	changed, err := e.Store().UpdateTask(ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed.Status != StatusDraft || changed.ActiveRevision != old.ActiveRevision+1 {
+		t.Error("edit silently changed deployed revision")
+	}
+	if _, err = e.Store().UpdateTask(ctx, old); err == nil {
+		t.Error("stale editor replaced revision")
+	}
+}
+
+func TestStep6QueuedPause(t *testing.T) {
+	ctx := t.Context()
+	e, err := NewEngine(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	a, err := e.CreateTask(ctx, Task{Name: "Paused", GoalDomain: GoalTrading, Status: StatusDraft, ScheduleKind: ScheduleInterval, ScheduleSpec: ScheduleSpec{IntervalSec: 300}, ExecMode: ExecStandalone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.Activate(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.RunTaskNow(ctx, a.ID, RunInput{TriggerSource: "scheduler", queuedPolicy: "replaced"}); err == nil {
+		t.Fatal("stale schedule executed")
+	}
+	if _, err = e.Pause(ctx, a.ID, "owner pause"); err != nil {
+		t.Fatal(err)
+	}
+	for _, src := range []string{"scheduler", "event:price", "agent_approved"} {
+		if _, err = e.RunTaskNow(ctx, a.ID, RunInput{TriggerSource: src}); err == nil {
+			t.Errorf("paused task ran via %s", src)
+		}
+	}
+}
+func TestStep6ReviewRestart(t *testing.T) {
+	ctx := t.Context()
+	now := time.Unix(1780000000, 0)
+	cfg := Config{ReadPaperExposure: flatPaperExposure(func() time.Time { return now }), DataDir: t.TempDir(), Now: func() time.Time { return now }}
+	open := func() *Engine {
+		e, err := NewEngine(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	e := open()
+	a, err := e.CreateTask(ctx, Task{Name: "Local", CreatedVia: "hub", GoalDomain: GoalTrading, Status: StatusDraft, ScheduleKind: ScheduleInterval, ScheduleSpec: ScheduleSpec{IntervalSec: 300}, ExecMode: ExecStandalone, ApprovalPolicy: ApprovalManual})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := func() PaperReview {
+		r, err := e.Store().RecordPaperReview(ctx, a, PaperReview{AsOf: now.Unix(), Sources: "v1", Summary: "simulation"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	for _, delta := range []int64{-300, 1} {
+		bad, err := e.Store().RecordPaperReview(ctx, a, PaperReview{AsOf: now.Unix() + delta, Sources: "v1", Summary: "simulation"})
+		if err == nil {
+			if _, err = e.RunReviewedPaper(ctx, a, bad.ID, "v1"); err == nil {
+				t.Errorf("accepted replay decision clock offset %d", delta)
+			}
+		}
+	}
+	old := record()
+	r := record()
+	if _, err = e.RunReviewedPaper(ctx, a, old.ID, "v1"); err == nil {
+		t.Error("accepted superseded review")
+	}
+	e.Close()
+	e = open()
+	if _, err = e.RunReviewedPaper(ctx, a, r.ID, "v2"); err == nil {
+		t.Fatal("changed source")
+	}
+	if _, err = e.RunReviewedPaper(ctx, a, r.ID, "v1"); err != nil {
+		t.Fatal(err)
+	}
+	e.Close()
+	e = open()
+	defer e.Close()
+	if _, err = e.RunReviewedPaper(ctx, a, r.ID, "v1"); err == nil {
+		t.Fatal("duplicated after restart")
+	}
+	r = record()
+	now = now.Add(300 * time.Second)
+	if _, err = e.RunReviewedPaper(ctx, a, r.ID, "v1"); err == nil {
+		t.Fatal("expired review")
+	}
+}
+
+func TestStep6NoSelfPromotion(t *testing.T) {
+	p := ReflectionPolicy{AutoPromote: true}
+	NormalizeReflectionPolicy(&p, GoalTrading)
+	if p.AutoPromote {
+		t.Error("trading strategy can promote itself")
+	}
+}
+
+func TestDeploymentGrant(t *testing.T) {
+	ctx := t.Context()
+	e, err := NewEngine(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	draft := Task{Name: "Grant", GoalDomain: GoalTrading, Status: StatusDraft, ScheduleKind: ScheduleInterval, ScheduleSpec: ScheduleSpec{IntervalSec: 300}, ExecMode: ExecStandalone}
+	a, err := e.CreateTask(ctx, draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Status = StatusActive
+	if b, err := e.Store().UpdateTask(ctx, a); err == nil && b.Status == StatusActive {
+		t.Error("draft activated by edit")
+	}
+	a, err = e.Activate(ctx, a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := ComputeTaskPolicyHash(a)
+	pause, _, err := e.ReviewControl(ctx, Control{TaskID: a.ID, Action: "pause"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.Pause(ctx, a.ID, "revoked"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.Activate(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.RunTaskNow(ctx, a.ID, RunInput{TriggerSource: "scheduler", queuedPolicy: old}); err == nil {
+		t.Error("old grant survived pause and resume")
+	}
+	if _, err = e.ApplyControl(ctx, pause, false); err == nil {
+		t.Error("old review paused replacement deployment")
+	}
+	draft.Constraints.ExpiresAt = time.Now().Unix() - 10
+	b, err := e.CreateTask(ctx, draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.Activate(ctx, b.ID); err == nil {
+		t.Error("expired grant activated")
+	}
+	if _, err = e.RunTaskNow(ctx, b.ID, RunInput{}); err == nil {
+		t.Error("expired grant ran manually")
+	}
+}
+
+func TestDeploymentRevisionAndApproval(t *testing.T) {
+	ctx := t.Context()
+	source := "version one"
+	cfg := Config{ReadPaperExposure: flatPaperExposure(time.Now), DataDir: t.TempDir(), ScriptSource: func(context.Context, string) (string, error) { return source, nil }}
+	e, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := e.CreateTask(ctx, Task{Name: "Strategy", GoalDomain: GoalTrading, Status: StatusActive, ScheduleKind: ScheduleInterval, ScheduleSpec: ScheduleSpec{IntervalSec: 300}, ExecMode: ExecStandalone, Attachments: TaskAttachments{ScriptID: "test", GrantID: "forged"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Attachments.GrantID == "" || a.Attachments.GrantID == "forged" {
+		t.Fatal("grant was not issued by Tasks")
+	}
+	if err = e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	e, err = NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	saved, err := e.Store().GetTask(ctx, a.ID)
+	if err != nil || ComputeTaskPolicyHash(saved) != a.PolicyHash {
+		t.Fatal("lost grant", err)
+	}
+	source = "unreviewed"
+	if _, err = e.RunTaskNow(ctx, a.ID, RunInput{}); err == nil {
+		t.Fatal("changed source ran after restart")
+	}
+	source = "version one"
+	run, err := e.RunTaskNow(ctx, a.ID, RunInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = e.ResolveOrder(ctx, a.ID, run.ID, "old", "rejected", "late")
+	runs, err := e.Store().ListRuns(ctx, a.ID, 10)
+	if err != nil || len(runs) != 1 || runs[0].Status != "completed" {
+		t.Error("late approval replaced terminal result", err)
+	}
+	rev, err := e.Store().CreateRevision(ctx, TaskRevision{TaskID: a.ID, Summary: "proposed", ValidationPassed: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, _, err := e.Store().PromoteRevision(ctx, a.ID, rev.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status != StatusDraft || updated.NextRunAt != 0 {
+		t.Error("revision reused grant")
+	}
+	back, _, err := e.Store().RollbackRevision(ctx, a.ID, "")
+	if err != nil || back.Status != StatusDraft || back.Attachments.GrantID != "" {
+		t.Error("rollback restored authority", err)
+	}
+}
+func TestDeploymentScheduleRecovery(t *testing.T) {
+	ctx := t.Context()
+	now := time.Unix(1900000000, 0)
+	calls := 0
+	cfg := Config{ReadPaperExposure: flatPaperExposure(func() time.Time { return now }), DataDir: t.TempDir(), Now: func() time.Time { return now }}
+	cfg.DomainRunner = func(ctx context.Context, a Task, in RunInput) (RunOutput, error) {
+		calls++
+		return RunOutput{Status: "completed"}, nil
+	}
+	e, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := e.CreateTask(ctx, Task{Name: "Offline", GoalDomain: GoalTrading, Status: StatusActive, ScheduleKind: ScheduleInterval, ScheduleSpec: ScheduleSpec{IntervalSec: 300}, ExecMode: ExecStandalone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(24 * time.Hour)
+	e, err = NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	in := RunInput{TriggerSource: "scheduler", queuedAt: a.NextRunAt, queuedPolicy: a.PolicyHash}
+	if _, err = e.RunTaskNow(ctx, a.ID, in); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.RunTaskNow(ctx, a.ID, in); err == nil || calls != 1 {
+		t.Error("due interval dispatched twice")
+	}
+}
+
+func TestDeploymentWebhookRequiresSubscription(t *testing.T) {
+	ctx := t.Context()
+	e, err := NewEngine(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	a, err := e.CreateTask(ctx, Task{Name: "Offline", GoalDomain: GoalTrading, Status: StatusActive, ScheduleKind: ScheduleInterval, ScheduleSpec: ScheduleSpec{IntervalSec: 300}, ExecMode: ExecStandalone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = e.DispatchWebhook(ctx, a.ID, "{}"); err == nil {
+		t.Error("target ran without webhook subscription")
+	}
+}
+
+func TestDeploymentInterruptedSchedule(t *testing.T) {
+	ctx := t.Context()
+	now := time.Unix(1900000000, 0)
+	calls := 0
+	cfg := Config{ReadPaperExposure: flatPaperExposure(func() time.Time { return now }), DataDir: t.TempDir(), Now: func() time.Time { return now }, DomainRunner: func(context.Context, Task, RunInput) (RunOutput, error) {
+		calls++
+		return RunOutput{Status: "completed"}, nil
+	}}
+	e, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := e.CreateTask(ctx, Task{Name: "Interrupted", GoalDomain: GoalTrading, Status: StatusActive, ScheduleKind: ScheduleInterval, ScheduleSpec: ScheduleSpec{IntervalSec: 300}, ExecMode: ExecStandalone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Hour)
+	if _, err = e.Store().db.Exec(`CREATE TRIGGER fault BEFORE INSERT ON task_runs WHEN NEW.status='completed' BEGIN SELECT RAISE(ABORT,'fault'); END`); err != nil {
+		t.Fatal(err)
+	}
+	in := RunInput{TriggerSource: "scheduler", queuedPolicy: a.PolicyHash, queuedAt: a.NextRunAt}
+	if r, err := e.RunTaskNow(ctx, a.ID, in); err == nil || r.Status != "uncertain" {
+		t.Error("reported success despite failed commit", r.Status, err)
+	}
+	if err = e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	e, err = NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	a, err = e.Store().GetTask(ctx, a.ID)
+	if err != nil || a.NextRunAt != 0 {
+		t.Fatal("lost recovery hold", err)
+	}
+	runs, err := e.Store().ListRuns(ctx, a.ID, 10)
+	if err != nil || len(runs) != 1 || runs[0].Status != "uncertain" {
+		t.Fatal("missing admission", err)
+	}
+	if _, err = e.RunTaskNow(ctx, a.ID, in); err == nil || calls != 1 {
+		t.Fatal("retried uncertain action")
+	}
+}
+
+func TestDeploymentApprovalClaimRestart(t *testing.T) {
+	ctx := t.Context()
+	cfg := Config{DataDir: t.TempDir()}
+	e, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := e.CreateTask(ctx, Task{Name: "Waiting", GoalDomain: GoalTrading, Status: StatusActive, ScheduleKind: ScheduleInterval, ScheduleSpec: ScheduleSpec{IntervalSec: 300}, ExecMode: ExecStandalone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := TaskRun{TaskID: a.ID, ID: "run", Status: "pending_approval", ResultJSON: `{"context":{"pendingOrder":{"approvalId":"a"}}}`}
+	if _, err = e.Store().RecordRun(ctx, run, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.ClaimOrder(ctx, a.ID, run.ID, "a", a.PolicyHash, e.now().Unix()-300); err == nil {
+		t.Fatal("expired review claimed")
+	}
+	claims := make(chan error, 2)
+	claim := func(engine *Engine) error {
+		return engine.ClaimOrder(ctx, a.ID, run.ID, "a", a.PolicyHash, engine.now().Unix())
+	}
+	for range 2 {
+		go func() { claims <- claim(e) }()
+	}
+	first, second := <-claims, <-claims
+	if (first == nil) == (second == nil) {
+		t.Fatal("expected exactly one claim", first, second)
+	}
+	if err = e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	e, err = NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	if claim(e) == nil {
+		t.Fatal("replayed ambiguous dispatch after restart")
+	}
+	if err = e.ResolveOrder(ctx, a.ID, run.ID, "a", "completed", "reconciled"); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.ResolveOrder(ctx, a.ID, run.ID, "a", "rejected", "late"); err == nil {
+		t.Fatal("replaced terminal decision")
+	}
+}
+
+func TestDeploymentRevokedApproval(t *testing.T) {
+	ctx := t.Context()
+	e, err := NewEngine(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	a, err := e.CreateTask(ctx, Task{Name: "pending", GoalDomain: GoalTrading, Status: StatusActive, ApprovalPolicy: ApprovalManual})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := TaskRun{TaskID: a.ID, ID: "run", Status: "pending_approval", ResultJSON: `{"context":{"pendingOrder":{"approvalId":"a"}}}`}
+	if _, err = e.Store().RecordRun(ctx, run, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.Pause(ctx, a.ID, "revoked"); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.ClaimOrder(ctx, a.ID, run.ID, "a", a.PolicyHash, e.now().Unix()); err == nil {
+		t.Error("claimed after revocation")
+	}
+}
+
+func TestDeploymentGrantDuringGuard(t *testing.T) {
+	ctx := t.Context()
+	var eng *Engine
+	var id string
+	calls := 0
+	e, err := NewEngine(Config{DataDir: t.TempDir(), ReadPaperExposure: flatPaperExposure(time.Now), IsMacroWindow: func(context.Context, int, int, []string) (bool, string) {
+		if _, err := eng.Pause(ctx, id, "revoked during guard"); err != nil {
+			t.Fatal(err)
+		}
+		return false, ""
+	}, DomainRunner: func(context.Context, Task, RunInput) (RunOutput, error) {
+		calls++
+		return RunOutput{Status: "completed"}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng = e
+	defer e.Close()
+	task, err := e.CreateTask(ctx, Task{Name: "binding", GoalDomain: GoalTrading, Status: StatusActive, Constraints: TaskConstraints{MacroBlackoutMin: 30}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id = task.ID
+	if _, err = e.RunTaskNow(ctx, id, RunInput{TriggerSource: "agent_approved", queuedPolicy: task.PolicyHash}); err == nil || calls != 0 {
+		t.Errorf("ran after revocation, calls=%d err=%v", calls, err)
+	}
+}
+
+func TestDeploymentActivationScriptReview(t *testing.T) {
+	ctx := t.Context()
+	source := "original"
+	e, err := NewEngine(Config{DataDir: t.TempDir(), ScriptSource: func(context.Context, string) (string, error) { return source, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	a, err := e.CreateTask(ctx, Task{Name: "script", GoalDomain: GoalTrading, Status: StatusDraft, Attachments: TaskAttachments{ScriptID: "sample"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	activate := Control{TaskID: a.ID, Action: "activate"}
+	saved, _, err := e.ReviewControl(ctx, activate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source = "edited"
+	if _, err = e.ApplyControl(ctx, saved, false); err == nil {
+		t.Fatal("activated edited script")
+	}
+	fresh, _, err := e.ReviewControl(ctx, activate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := e.ApplyControl(ctx, fresh, false)
+	if err != nil || out.Task.Status != StatusActive || out.Task.CheckSource("sample", source) != nil {
+		t.Fatal("fresh review failed", err)
+	}
+}
+
+func TestDeploymentLateResultIsolation(t *testing.T) {
+	ctx := t.Context()
+	var eng *Engine
+	var replacement Task
+	e, err := NewEngine(Config{DataDir: t.TempDir(), ReadPaperExposure: flatPaperExposure(time.Now), DomainRunner: func(_ context.Context, a Task, _ RunInput) (RunOutput, error) {
+		if _, err := eng.Pause(ctx, a.ID, "revoked"); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		replacement, err = eng.Activate(ctx, a.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return RunOutput{Status: "completed", RecommendPause: true, PauseReason: "old grant"}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng = e
+	defer e.Close()
+	task, err := e.CreateTask(ctx, Task{Name: "old", GoalDomain: GoalTrading, Status: StatusActive, Constraints: TaskConstraints{StopOnReversal: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, _ := e.RunTaskNow(ctx, task.ID, RunInput{TriggerSource: "manual"})
+	current, err := e.Store().GetTask(ctx, task.ID)
+	if err != nil || current.Status != StatusActive || current.RunCount != replacement.RunCount || current.PolicyHash != replacement.PolicyHash {
+		t.Errorf("late result mutated new deployment: %s runs=%d %v", current.Status, current.RunCount, err)
+	}
+	runs, err := e.Store().ListRuns(ctx, task.ID, 10)
+	if err != nil || len(runs) != 1 || runs[0].ID != run.ID {
+		t.Error("lost original run evidence", err)
+	}
+}
+
+func TestDeploymentRecheckAfterScriptRead(t *testing.T) {
+	for _, change := range []string{"pause", "expire", "kill"} {
+		t.Run(change, func(t *testing.T) {
+			ctx := t.Context()
+			now := time.Unix(1800000000, 0)
+			var hook func()
+			killed := false
+			e, err := NewEngine(Config{DataDir: t.TempDir(), Now: func() time.Time { return now }, IsKillActive: func(context.Context) bool { return killed }, ScriptSource: func(context.Context, string) (string, error) {
+				if hook != nil {
+					hook()
+				}
+				return "strategy", nil
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer e.Close()
+			a, err := e.CreateTask(ctx, Task{Name: "delayed", GoalDomain: GoalTrading, Status: StatusActive, Attachments: TaskAttachments{ScriptID: "s"}, Constraints: TaskConstraints{ExpiresAt: now.Unix() + 10}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = e.ActiveGrant(ctx, a.ID, a.PolicyHash); err != nil {
+				t.Fatal(err)
+			}
+			hook = func() {
+				switch change {
+				case "pause":
+					if _, err := e.Pause(ctx, a.ID, "stop"); err != nil {
+						t.Fatal(err)
+					}
+				case "expire":
+					now = now.Add(10 * time.Second)
+				case "kill":
+					killed = true
+				}
+			}
+			if _, err = e.ActiveGrant(ctx, a.ID, a.PolicyHash); err == nil {
+				t.Error("stale grant returned after script read")
+			}
+		})
+	}
+}
+
+func TestDeploymentStaleEditAndOutboundRevocation(t *testing.T) {
+	ctx := t.Context()
+	e, err := NewEngine(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	a, err := e.CreateTask(ctx, Task{Name: "alert", GoalDomain: GoalNotifications, Status: StatusActive, ScheduleKind: ScheduleInterval, ScheduleSpec: ScheduleSpec{IntervalSec: 300}, ExecutionBinding: ExecutionBinding{NotificationChannels: []string{"telegram"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.Store().RecordRun(ctx, TaskRun{ID: "prior", TaskID: a.ID, Status: "completed", RevisionVersion: a.ActiveRevision, StartedAt: time.Now().Unix(), FinishedAt: time.Now().Unix()}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.Store().RunNoticeChannels(ctx, "prior")) != 1 {
+		t.Fatal("missing valid channel")
+	}
+	if _, err = e.Pause(ctx, a.ID, "revoke"); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.Store().RunNoticeChannels(ctx, "prior")) != 0 {
+		t.Error("paused task retained outbound authority")
+	}
+	if _, err = e.Activate(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.Store().RunNoticeChannels(ctx, "prior")) != 0 {
+		t.Error("new grant adopted previous notice")
+	}
+	a.GoalObjective = "stale"
+	if _, err = e.Store().UpdateTask(ctx, a); err == nil {
+		t.Error("edit from old grant replaced resumed deployment")
+	}
+}
+
+func TestDeploymentOwnerReviewAndNoticeUpgrade(t *testing.T) {
+	ctx := t.Context()
+	source := "v1"
+	cfg := Config{DataDir: t.TempDir(), ScriptSource: func(context.Context, string) (string, error) { return source, nil }}
+	e, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if e != nil {
+			e.Close()
+		}
+	}()
+	a, err := e.CreateTask(ctx, Task{Name: "owner", GoalDomain: GoalTrading, ApprovalPolicy: ApprovalAuto, ScheduleKind: ScheduleInterval, ScheduleSpec: ScheduleSpec{IntervalSec: 300}, Attachments: TaskAttachments{ScriptID: "signal"}, ExecutionBinding: ExecutionBinding{NotificationChannels: []string{"telegram"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepare := func() Control {
+		c, _, err := e.ReviewControl(ctx, Control{Action: "activate", TaskID: a.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	c := prepare()
+	if _, err = e.ApplyControl(ctx, c, false); err == nil {
+		t.Fatal("delegated activation of owner task")
+	}
+	source = "v2"
+	if _, err = e.ActivateReviewed(ctx, c); err == nil {
+		t.Fatal("activated changed script")
+	}
+	a, err = e.ActivateReviewed(ctx, prepare())
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := func(id string) {
+		if _, err = e.Store().RecordRun(ctx, TaskRun{ID: id, TaskID: a.ID, Status: "completed", RevisionVersion: a.ActiveRevision, StartedAt: time.Now().Unix(), FinishedAt: time.Now().Unix()}, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record("legacy")
+	if _, err = e.Store().db.ExecContext(ctx, "ALTER TABLE task_runs DROP COLUMN deployment_policy"); err != nil {
+		t.Fatal(err)
+	}
+	restart := func() {
+		if err = e.Close(); err != nil {
+			t.Fatal(err)
+		}
+		e, err = NewEngine(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	restart()
+	if len(e.Store().RunNoticeChannels(ctx, "legacy")) != 0 {
+		t.Fatal("old run inherited authority")
+	}
+	record("current")
+	restart()
+	if list, err := e.Store().ListRuns(ctx, a.ID, 10); err != nil || len(list) != 2 || len(e.Store().RunNoticeChannels(ctx, "current")) != 1 {
+		t.Fatalf("runs after upgrade: %d %v", len(list), err)
+	}
+}
+
+func TestDeploymentFinalRunWaitsForApproval(t *testing.T) {
+	for _, schedule := range []ScheduleKind{ScheduleOnce, ScheduleInterval} {
+		t.Run(string(schedule), func(t *testing.T) {
+			ctx := t.Context()
+			cfg := Config{DataDir: t.TempDir()}
+			e, err := NewEngine(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if e != nil {
+					e.Close()
+				}
+			}()
+			a, err := e.CreateTask(ctx, Task{Name: "final", GoalDomain: GoalTrading, Status: StatusActive, ScheduleKind: schedule, ScheduleSpec: ScheduleSpec{IntervalSec: 300}, Constraints: TaskConstraints{MaxRuns: 1}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := TaskRun{TaskID: a.ID, ID: "run", Status: "pending_approval", ResultJSON: `{"context":{"pendingOrder":{"approvalId":"a"}}}`}
+			if _, err = e.Store().RecordRun(ctx, run, 0); err != nil {
+				t.Fatal(err)
+			}
+			if err = e.Close(); err != nil {
+				t.Fatal(err)
+			}
+			e, err = NewEngine(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pending, err := e.Store().GetTask(ctx, a.ID)
+			if err != nil || pending.Status != StatusActive || pending.NextRunAt != 0 {
+				t.Fatalf("waiting status %s next %d %v", pending.Status, pending.NextRunAt, err)
+			}
+			if _, err = e.RunTaskNow(ctx, a.ID, RunInput{TriggerSource: "manual"}); err == nil {
+				t.Fatal("repeated waiting run")
+			}
+			if err = e.ClaimOrder(ctx, a.ID, run.ID, "a", a.PolicyHash, e.now().Unix()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = e.Store().db.ExecContext(ctx, "CREATE TRIGGER fail_finish BEFORE UPDATE OF status ON tasks WHEN NEW.status='completed' BEGIN SELECT RAISE(ABORT,'fault'); END"); err != nil {
+				t.Fatal(err)
+			}
+			if err = e.ResolveOrder(ctx, a.ID, run.ID, "a", "completed", "done"); err == nil {
+				t.Fatal("missed completion fault")
+			}
+			if _, err = e.Store().db.ExecContext(ctx, "DROP TRIGGER fail_finish"); err != nil {
+				t.Fatal(err)
+			}
+			if err = e.ClaimOrder(ctx, a.ID, run.ID, "a", a.PolicyHash, e.now().Unix()); err == nil {
+				t.Fatal("duplicate dispatch after failed completion")
+			}
+			if err = e.ResolveOrder(ctx, a.ID, run.ID, "a", "completed", "done"); err != nil {
+				t.Fatal(err)
+			}
+			done, err := e.Store().GetTask(ctx, a.ID)
+			if err != nil || done.Status != StatusCompleted || done.RunCount != 1 {
+				t.Fatalf("status %s runs %d %v", done.Status, done.RunCount, err)
+			}
+		})
+	}
+}

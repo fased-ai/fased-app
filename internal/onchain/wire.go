@@ -566,15 +566,10 @@ type JupiterAuxSpec struct {
 	EnforceCaps   bool
 }
 
-// validateAuxSolanaInstruction inspects System, Token, Token2022, and AssociatedToken instructions
-// inside externally-supplied Jupiter Trigger V1 or Solana DeFi transactions so a malicious upstream
+// validateAuxSolanaInstructionWithBudget inspects System, Token, Token2022, and AssociatedToken instructions
+// inside externally-supplied Jupiter Trigger V1 transactions so a malicious upstream
 // cannot smuggle arbitrary System::Transfer drains, Token::Transfer drains, Approve delegations,
 // Burn instructions, SetAuthority takeovers, ATA rent griefing, or ALT-obscured account mutations.
-func validateAuxSolanaInstruction(progID string, ixAccounts []byte, ixData []byte, staticAccounts [][32]byte, expectedOwner [32]byte) error {
-	var totalCreate uint64
-	return validateAuxSolanaInstructionWithBudget(progID, ixAccounts, ixData, staticAccounts, expectedOwner, true, 0, &totalCreate)
-}
-
 func validateAuxSolanaInstructionWithBudget(
 	progID string,
 	ixAccounts []byte,

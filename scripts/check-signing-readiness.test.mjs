@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { evaluateSigningSecrets } from "./check-signing-readiness.mjs";
@@ -11,21 +12,21 @@ test("evaluateSigningSecrets reports exact missing sets when empty", () => {
     "WINDOWS_SIGN_CERT_PFX_BASE64",
     "WINDOWS_SIGN_CERT_PASSWORD",
   ]);
-  assert.equal(res.missingMacos.length, 4);
+  assert.equal(res.missingMacos.length, 6);
 });
 
-test("evaluateSigningSecrets accepts keychain profile or Apple ID notarization", () => {
+test("hosted notarization needs credentials to populate a fresh keychain", () => {
   const keychainRes = evaluateSigningSecrets([
     "APPLE_CERT_P12_BASE64",
     "APPLE_CERT_PASSWORD",
     "APPLE_SIGNING_IDENTITY",
     "APPLE_NOTARY_KEYCHAIN_PROFILE",
   ]);
-  assert.equal(keychainRes.macosReady, true);
+  assert.equal(keychainRes.macosReady, false);
   assert.equal(keychainRes.windowsReady, false);
   assert.equal(keychainRes.allSignedReady, false);
 
-  const fullRes = evaluateSigningSecrets([
+  const native = [
     "APPLE_CERT_P12_BASE64",
     "APPLE_CERT_PASSWORD",
     "APPLE_SIGNING_IDENTITY",
@@ -34,15 +35,108 @@ test("evaluateSigningSecrets accepts keychain profile or Apple ID notarization",
     "APPLE_APP_PASSWORD",
     "WINDOWS_SIGN_CERT_PFX_BASE64",
     "WINDOWS_SIGN_CERT_PASSWORD",
-  ]);
+  ];
+  const keys = [
+    "FASED_MANIFEST_PUBKEY_HEX",
+    "FASED_MANIFEST_ED25519_PRIVATE_KEY",
+  ];
+  for (const provided of [[], [keys[0]], [keys[1]]]) {
+    const status = evaluateSigningSecrets([...native, ...provided]);
+    assert.equal(status.allSignedReady, false);
+    assert.equal(status.manifestReady, false);
+    assert.deepEqual(
+      status.missingManifest,
+      keys.filter((key) => !provided.includes(key)),
+    );
+  }
+  const rpm = ["FASED_RPM_PRIVATE_KEY", "FASED_RPM_FINGERPRINT"];
+  const missing = evaluateSigningSecrets([...native, ...keys]);
+  assert.equal(missing.allSignedReady, false);
+  assert.deepEqual(missing.missingRpm, rpm);
+  assert.equal(
+    evaluateSigningSecrets([...native, ...keys], [rpm[0]]).rpmReady,
+    false,
+  );
+  const fullRes = evaluateSigningSecrets(
+    [...native, ...keys].map((name) => ({ name })),
+    rpm,
+  );
   assert.deepEqual(fullRes, {
+    manifestReady: true,
+    missingManifest: [],
     macosReady: true,
     windowsReady: true,
     allSignedReady: true,
+    rpmReady: true,
+    missingRpm: [],
     linuxDesktopSigned: false,
     linuxSigningNote:
-      "Linux desktop/CLI uses GitHub Sigstore provenance attestation (no GPG/APT repo signing yet)",
+      "RPM signing is separate from Linux artifact provenance. DEB and AppImage use attestations.",
     missingMacos: [],
     missingWindows: [],
   });
+});
+
+test("release-only secrets count for assembly but never for builds", () => {
+  const pub = "FASED_MANIFEST_PUBKEY_HEX";
+  const priv = "FASED_MANIFEST_ED25519_PRIVATE_KEY";
+  const scoped = evaluateSigningSecrets(
+    [pub],
+    [
+      { name: priv },
+      "WINDOWS_SIGN_CERT_PFX_BASE64",
+      "WINDOWS_SIGN_CERT_PASSWORD",
+    ],
+  );
+  assert.equal(scoped.manifestReady, true);
+  assert.equal(scoped.windowsReady, false);
+  assert.deepEqual(evaluateSigningSecrets([], [pub, priv]).missingManifest, [
+    pub,
+  ]);
+});
+
+test("hosted packaging uses only credentials provisioned for its own platform", () => {
+  const workflow = readFileSync(
+    new URL("../.github/workflows/dual-track-package.yml", import.meta.url),
+    "utf8",
+  );
+  assert.match(workflow, /assemble-release:[^]*?environment: release/);
+  assert.doesNotMatch(
+    workflow,
+    /secrets\.APPLE_NOTARY_KEYCHAIN_PROFILE|secrets\.WINDOWS_SIGN_CERT_PFX_PATH/,
+  );
+  const env = workflow
+    .split("- name: Build native installer packages")[1]
+    .split("run: npm run package:native")[0];
+  assert.doesNotMatch(
+    env,
+    /APPLE_CERT_PASSWORD|APPLE_APP_PASSWORD|PFX_BASE64|P12_BASE64/,
+  );
+  assert.match(env, /runner.os == 'macOS' && secrets.APPLE_SIGNING_IDENTITY/);
+  assert.match(
+    env,
+    /runner.os == 'Windows' && secrets.WINDOWS_SIGN_CERT_PASSWORD/,
+  );
+});
+
+test("RPM signing is confined to signed release assembly and final RPMs are attested", () => {
+  const workflow = readFileSync(
+    new URL("../.github/workflows/dual-track-package.yml", import.meta.url),
+    "utf8",
+  );
+  const [build, release] = workflow.split("  assemble-release:");
+  assert.doesNotMatch(build, /FASED_RPM_PRIVATE_KEY/);
+  assert.match(
+    release,
+    /inputs.require_signed && secrets.FASED_RPM_PRIVATE_KEY/,
+  );
+  assert.match(
+    release,
+    /inputs.require_signed && secrets.FASED_RPM_FINGERPRINT/,
+  );
+  assert.ok(
+    release.indexOf("gh attestation verify") <
+      release.indexOf("secrets.FASED_RPM_PRIVATE_KEY"),
+  );
+  assert.match(release, /\.evidence\/dual-track-release\/\*\.rpm/);
 });

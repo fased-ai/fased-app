@@ -491,9 +491,7 @@ test("T3Code slash /side, manual /compact persistence across reload, and Setting
   await expect(usagePanel).toContainText("fixture-v2");
 });
 
-test("T3Code web_search citations, multi-agent delegation, and voice input", async ({
-  page,
-}) => {
+test("T3Code web_search citations and voice input", async ({ page }) => {
   test.setTimeout(60000);
   await stop();
   await start(true, "127.0.0.1:0", "local", false);
@@ -570,27 +568,7 @@ test("T3Code web_search citations, multi-agent delegation, and voice input", asy
   await expect(sources).toBeVisible({ timeout: 12000 });
   await expect(sources).toContainText("docs.solana.invalid");
 
-  // Multi-agent delegation invokes delegate_to_agent -> Trading Analyst specialist synthesis.
-  await composer.fill("Delegate analysis to trading analyst");
-  await page.getByRole("button", { name: "Send", exact: true }).click();
-  const delegateRow = page
-    .locator("details.cht-tool-call")
-    .filter({ hasText: "Delegate" })
-    .first();
-  await expect(delegateRow.locator("summary")).toContainText(
-    "Trading Analyst",
-    {
-      timeout: 12000,
-    },
-  );
-  await delegateRow.locator("summary").click();
-  await expect(delegateRow.locator(".cht-delegate-summary")).toContainText(
-    "Delegated to Trading Analyst",
-  );
-  await expect(page.locator(".cht-markdown").last()).toContainText(
-    "Specialist analysis: SOL volatility remains moderate",
-    { timeout: 12000 },
-  );
+  await expect(page.locator(".cht-delegate-summary")).toHaveCount(0);
 });
 
 test("Phase 8B-3 in-thread secret request cards, sandboxed visual replies, and Settings Diagnostics MCP/manifest controls work end-to-end", async ({

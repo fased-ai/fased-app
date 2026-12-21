@@ -100,14 +100,8 @@ func TestSprint4ALocalClaimCodeRequiresPrivateIPC(t *testing.T) {
 
 func TestSprint4AGoalTradingBacktestReportsZeroRealizedPnL(t *testing.T) {
 	t.Parallel()
-	dir := fixtureDir(t)
-	srv, err := Start(t.Context(), dir, "127.0.0.1:0", "", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer srv.Close(context.Background())
-
-	ql, err := srv.Store.quantLabService()
+	store := fixtureStore(t)
+	ql, err := store.quantLabService()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,13 +113,13 @@ func TestSprint4AGoalTradingBacktestReportsZeroRealizedPnL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := srv.Store.runTaskTradingCore(t.Context(), tasks.Task{
+	out, err := store.workflows().Run(t.Context(), tasks.Task{
 		ID:         "tsk_bt_1",
 		GoalDomain: tasks.GoalTrading,
 		Attachments: tasks.TaskAttachments{
 			ScriptID: rec.ID,
 		},
-	})
+	}, tasks.RunInput{})
 	if err != nil {
 		t.Fatal(err)
 	}

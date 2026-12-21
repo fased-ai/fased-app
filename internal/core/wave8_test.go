@@ -10,6 +10,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/trade"
+	walletsvc "github.com/fased-ai/fased-app/internal/wallets"
 )
 
 func TestWave8HDWalletClustersCreateAndOneClickFreeze(t *testing.T) {
@@ -46,7 +47,7 @@ func TestWave8HDWalletClustersCreateAndOneClickFreeze(t *testing.T) {
 		t.Fatalf("SECURITY FAILURE: RPC key leaked in cluster create response")
 	}
 	var out struct {
-		Cluster WalletCluster `json:"cluster"`
+		Cluster walletsvc.WalletCluster `json:"cluster"`
 		Wallets []struct {
 			ID     string `json:"id"`
 			Name   string `json:"name"`
@@ -132,7 +133,7 @@ func TestWave8BatchDisperseSmartTopUpConsolidateAndRentReclaim(t *testing.T) {
 	rawClu, _ := io.ReadAll(cluResp.Body)
 	cluResp.Body.Close()
 	var cluWrap struct {
-		Cluster WalletCluster `json:"cluster"`
+		Cluster walletsvc.WalletCluster `json:"cluster"`
 	}
 	_ = json.Unmarshal(rawClu, &cluWrap)
 
@@ -149,7 +150,7 @@ func TestWave8BatchDisperseSmartTopUpConsolidateAndRentReclaim(t *testing.T) {
 	if dispResp.StatusCode != http.StatusOK {
 		t.Fatalf("batch disperse equal failed: %d %s", dispResp.StatusCode, rawDisp)
 	}
-	var dispOut BatchDisperseResponse
+	var dispOut walletsvc.BatchDisperseResponse
 	if err := json.Unmarshal(rawDisp, &dispOut); err != nil || len(dispOut.Items) != 2 || dispOut.TotalSol != "1" {
 		t.Fatalf("unexpected disperse equal result: %+v (%s)", dispOut, rawDisp)
 	}
@@ -183,7 +184,7 @@ func TestWave8BatchDisperseSmartTopUpConsolidateAndRentReclaim(t *testing.T) {
 	if consResp.StatusCode != http.StatusOK {
 		t.Fatalf("batch consolidate failed: %d %s", consResp.StatusCode, rawCons)
 	}
-	var consOut BatchConsolidateResponse
+	var consOut walletsvc.BatchConsolidateResponse
 	if err := json.Unmarshal(rawCons, &consOut); err != nil || len(consOut.Items) != 2 {
 		t.Fatalf("unexpected consolidate response: %+v (%s)", consOut, rawCons)
 	}
@@ -199,7 +200,7 @@ func TestWave8BatchDisperseSmartTopUpConsolidateAndRentReclaim(t *testing.T) {
 	if rentResp.StatusCode != http.StatusOK {
 		t.Fatalf("batch reclaim-rent failed: %d %s", rentResp.StatusCode, rawRent)
 	}
-	var rentOut RentReclaimResponse
+	var rentOut walletsvc.RentReclaimResponse
 	if err := json.Unmarshal(rawRent, &rentOut); err != nil || rentOut.ScannedWallets != 2 {
 		t.Fatalf("unexpected reclaim-rent response: %+v (%s)", rentOut, rawRent)
 	}
@@ -250,7 +251,7 @@ func TestWave8WhaleCopyTriggerValidationAndExecution(t *testing.T) {
 	sum1, err := trSvc.EvaluateSolanaTriggers(t.Context(),
 		func(_ context.Context, _ []string) map[string]trade.SolanaPricePoint {
 			return map[string]trade.SolanaPricePoint{
-				onchain.SOL: {PriceUSD: 150, WhaleTradeUSD: 10000, WhaleTradeSide: "buy"},
+				onchain.SOL: {WhaleAddress: tr.WhaleAddress, PriceUSD: 150, WhaleTradeUSD: 10000, WhaleTradeSide: "buy"},
 			}
 		},
 		func(_ context.Context, _ trade.SolanaTrigger, _ string, _, _, _ string) (string, error) {
@@ -267,7 +268,7 @@ func TestWave8WhaleCopyTriggerValidationAndExecution(t *testing.T) {
 	sum2, err := trSvc.EvaluateSolanaTriggers(t.Context(),
 		func(_ context.Context, _ []string) map[string]trade.SolanaPricePoint {
 			return map[string]trade.SolanaPricePoint{
-				onchain.SOL: {PriceUSD: 150, WhaleTradeUSD: 75000, WhaleTradeSide: "buy"},
+				onchain.SOL: {WhaleAddress: tr.WhaleAddress, PriceUSD: 150, WhaleTradeUSD: 75000, WhaleTradeSide: "buy"},
 			}
 		},
 		func(_ context.Context, _ trade.SolanaTrigger, leg, _, _, _ string) (string, error) {
@@ -278,5 +279,65 @@ func TestWave8WhaleCopyTriggerValidationAndExecution(t *testing.T) {
 	)
 	if err != nil || sum2.Triggered != 1 || fired != 1 || gotLeg != "whale_copy_mirror_swap" {
 		t.Fatalf("expected whale_copy trigger fire, got sum=%+v fired=%d leg=%q err=%v", sum2, fired, gotLeg, err)
+	}
+}
+
+func TestStep6CopyAuthority(t *testing.T) {
+	s := fixtureStore(t)
+	s.providerFixture = true
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+	for _, kind := range []string{"whale_copy", " COPY_TRADE "} {
+		payload, _ := json.Marshal(trade.CreateSolanaTriggerRequest{Kind: kind})
+		resp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/trade/solana/triggers", ts.URL, token, csrf, string(payload), "application/json")
+		data, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != 400 || !strings.Contains(string(data), "whale_copy") {
+			t.Errorf("%q bypassed watcher guard: %d", kind, resp.StatusCode)
+		}
+	}
+	svc, err := s.tradeService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	req := trade.CreateSolanaTriggerRequest{Kind: trade.TriggerKindWhaleCopy, WalletID: "w_1", InputMint: onchain.USDC, OutputMint: onchain.SOL, AmountHuman: "50", WhaleAddress: onchain.SOL, MinWhaleTradeUSD: 100}
+	for _, action := range []string{"", "unknown"} {
+		req.CopyAction = action
+		if err := svc.ValidateSolanaTriggerRequest(ctx, req); err == nil {
+			t.Errorf("granted implicit action %q", action)
+		}
+	}
+	req.CopyAction = "alert_only"
+	alert, err := svc.CreateSolanaTrigger(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.CopyAction = "mirror_swap"
+	if _, err = svc.CreateSolanaTrigger(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		address, side string
+		want          int
+	}{
+		{"", "buy", 0}, {onchain.USDC, "buy", 0}, {onchain.SOL, "", 0}, {onchain.SOL, "sell", 0}, {onchain.SOL, "buy", 1}, {onchain.SOL, "buy", 0},
+	} {
+		calls := 0
+		_, err = svc.EvaluateSolanaTriggers(ctx, func(context.Context, []string) map[string]trade.SolanaPricePoint {
+			return map[string]trade.SolanaPricePoint{onchain.SOL: {PriceUSD: 150, WhaleAddress: tc.address, WhaleTradeUSD: 200, WhaleTradeSide: tc.side}}
+		}, func(_ context.Context, tr trade.SolanaTrigger, _, _, _, _ string) (string, error) {
+			calls++
+			if tr.CopyAction != "mirror_swap" {
+				t.Error("alert dispatched swap")
+			}
+			return "fixture", nil
+		})
+		if err != nil || calls != tc.want {
+			t.Fatalf("%+v dispatches=%d err=%v", tc, calls, err)
+		}
+	}
+	saved, err := svc.GetSolanaTrigger(ctx, alert.ID)
+	if err != nil || saved.TriggeredLeg != "whale_copy_alert_only" || saved.Status != trade.TriggerStatusPaused || saved.LastTxSignature != "" {
+		t.Fatalf("missing alert or fabricated fill: %+v %v", saved, err)
 	}
 }

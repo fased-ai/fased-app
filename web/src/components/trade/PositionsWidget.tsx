@@ -1074,10 +1074,10 @@ export function PositionsWidget({
         (acc, tok) => acc + (Number(tok.valueUsd || "0") || 0),
         0,
       );
-      const totalUpnl = Object.values(solanaPnL?.byMint ?? {}).reduce(
-        (acc, row) => acc + (row.unrealizedPnlUsd || 0),
-        0,
-      );
+      const totalUpnl =
+        solanaPnL && !solanaPnL.partial
+          ? solanaPnL.unrealizedPnlUsd
+          : undefined;
       return {
         mode: "solana" as const,
         equity: solUsd + tokUsd,
@@ -1290,7 +1290,9 @@ export function PositionsWidget({
             "Solana",
             tok.amountHuman,
             tok.valueUsd || "",
-            solanaPnL?.byMint?.[tok.mint]?.unrealizedPnlUsd ?? "",
+            solanaPnL?.byMint?.[tok.mint]?.priceState === "current"
+              ? solanaPnL.byMint[tok.mint].unrealizedPnlUsd
+              : "",
           ]);
         }
       }
@@ -1612,9 +1614,11 @@ export function PositionsWidget({
           <span className="trd-dock-stat">
             <span className="subtle">{t("uPnL")}</span>
             <strong
-              className={`mono ${accountStats.uPnl >= 0 ? "wt-pos" : "wt-neg"}`}
+              className={`mono ${accountStats.uPnl == null ? "subtle" : accountStats.uPnl >= 0 ? "wt-pos" : "wt-neg"}`}
             >
-              {formatCurrencyUSD(accountStats.uPnl)}
+              {accountStats.uPnl == null
+                ? "—"
+                : formatCurrencyUSD(accountStats.uPnl)}
             </strong>
           </span>
           {accountStats.mode !== "solana" && (
@@ -3102,14 +3106,20 @@ export function PositionsWidget({
                         </td>
                         <td
                           className={`is-num mono ${
-                            solPnl && solPnl.avgEntryUsd > 0
+                            solPnl &&
+                            (solPnl.priceState === "current" ||
+                              solanaPnL?.fixture) &&
+                            solPnl.avgEntryUsd > 0
                               ? solPnl.unrealizedPnlUsd >= 0
                                 ? "wt-pos"
                                 : "wt-neg"
                               : "subtle"
                           }`}
                         >
-                          {solPnl && solPnl.avgEntryUsd > 0 ? (
+                          {solPnl &&
+                          (solPnl.priceState === "current" ||
+                            solanaPnL?.fixture) &&
+                          solPnl.avgEntryUsd > 0 ? (
                             <span data-testid={`sol-pnl-${solMint}`}>
                               {formatCurrencyUSD(solPnl.unrealizedPnlUsd)}
                             </span>
@@ -3172,7 +3182,10 @@ export function PositionsWidget({
                         )}
                       </td>
                       <td className="is-num mono">
-                        {pnlRow && pnlRow.avgEntryUsd > 0 ? (
+                        {pnlRow &&
+                        (pnlRow.priceState === "current" ||
+                          solanaPnL?.fixture) &&
+                        pnlRow.avgEntryUsd > 0 ? (
                           <span
                             className={
                               pnlRow.unrealizedPnlUsd >= 0 ? "wt-pos" : "wt-neg"

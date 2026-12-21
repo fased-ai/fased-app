@@ -515,6 +515,11 @@ func (c *OracleClient) putCachedReport(programID, ledgerID string, rep onchain.W
 	}
 }
 
+var (
+	errReportMissing = errors.New("oracle HTTP 404")
+	errReportInvalid = errors.New("invalid oracle report")
+)
+
 func (c *OracleClient) fetchReportPayload(ctx context.Context, rawURL string, acceptLatestWrapper bool) (onchain.WENMiningOracleReportPayload, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -524,13 +529,20 @@ func (c *OracleClient) fetchReportPayload(ctx context.Context, rawURL string, ac
 	if err != nil {
 		return onchain.WENMiningOracleReportPayload{}, err
 	}
-	body, rErr := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	const maxReportSize = 64 * 1024
+	body, rErr := io.ReadAll(io.LimitReader(resp.Body, maxReportSize+1))
 	_ = resp.Body.Close()
 	if rErr != nil {
 		return onchain.WENMiningOracleReportPayload{}, rErr
 	}
+	if resp.StatusCode == http.StatusNotFound {
+		return onchain.WENMiningOracleReportPayload{}, errReportMissing
+	}
 	if resp.StatusCode != http.StatusOK {
 		return onchain.WENMiningOracleReportPayload{}, fmt.Errorf("oracle HTTP %d", resp.StatusCode)
+	}
+	if len(body) > maxReportSize {
+		return onchain.WENMiningOracleReportPayload{}, errReportInvalid
 	}
 	if acceptLatestWrapper {
 		var wrap struct {
@@ -557,7 +569,7 @@ func (c *OracleClient) fetchReportPayload(ctx context.Context, rawURL string, ac
 	}
 	var payload onchain.WENMiningOracleReportPayload
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return onchain.WENMiningOracleReportPayload{}, err
+		return onchain.WENMiningOracleReportPayload{}, fmt.Errorf("%w: %v", errReportInvalid, err)
 	}
 	return validateReportPayloadSchema(payload)
 }
@@ -583,7 +595,7 @@ func pickLatestOracleReportPayload(reports []onchain.WENMiningOracleReportPayloa
 
 func validateReportPayloadSchema(p onchain.WENMiningOracleReportPayload) (onchain.WENMiningOracleReportPayload, error) {
 	if p.Schema != "" && p.Schema != "wen-lean-recorder-report/1" {
-		return onchain.WENMiningOracleReportPayload{}, fmt.Errorf("unexpected report schema %q", p.Schema)
+		return onchain.WENMiningOracleReportPayload{}, fmt.Errorf("%w: unexpected report schema %q", errReportInvalid, p.Schema)
 	}
 	return p, nil
 }
@@ -634,9 +646,15 @@ func (c *OracleClient) inspectWindows(ctx context.Context, program, ledger [32]b
 			*row = OracleWindowProof{Recorder: idx, Phase: phase, Status: "unavailable"}
 			payload, err := c.fetchReportPayload(ctx, fmt.Sprintf("%s/v1/oracle/report/%d/%d", eps[idx], slot, phase), false)
 			if err != nil {
+				switch {
+				case errors.Is(err, errReportMissing):
+					row.Status = "missing"
+				case errors.Is(err, errReportInvalid):
+					row.Status = "invalid"
+				}
 				return
 			}
-			row.Status = "unverified"
+			row.Status = "invalid"
 			if payload.RecorderIndex != idx || payload.Report.Recorder != idx || payload.Report.Phase != phase || payload.Report.Slot != strconv.FormatUint(slot, 10) {
 				return
 			}
@@ -664,7 +682,7 @@ func (e *Engine) OracleHistory(ctx context.Context, cluster string, slot uint64)
 		return empty, unavailable
 	}
 	snap := e.readGlobalOnlySnapshot(ctx, cluster)
-	if snap.Runtime == nil || !snap.ProgramLive || snap.ProgramID != b.ProgramID || snap.LedgerID != b.LedgerID || slot >= snap.RoundSlot {
+	if snap.Runtime == nil || !snap.ProgramLive || snap.ProgramID != b.ProgramID || snap.LedgerID != b.LedgerID || slot == 0 || slot > latestClosedRound(snap.RoundSlot) {
 		return empty, unavailable
 	}
 	var keys [3][32]byte

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/hyperliquid"
+	"github.com/fased-ai/fased-app/internal/tradeexec"
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
@@ -113,12 +114,12 @@ func TestPR5G2GenerateAgentKeyWithdraw3AndArbitrumBridge2Deposit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewControlledClient(testnet): %v", err)
 	}
-	stage4RuntimeMu.Lock()
-	stage4Runtimes[s] = &stage4Runtime{
+	if err := s.setStage4Runtime(t.Context(), &stage4Runtime{
 		profile:           venuecrypto.ExecutionProfileOff,
 		hyperliquidClient: tnCli,
+	}); err != nil {
+		t.Fatal(err)
 	}
-	stage4RuntimeMu.Unlock()
 	t.Cleanup(func() { s.clearStage4Runtime() })
 
 	ts, token, csrf := startV2HTTPTestServer(t, s)
@@ -252,7 +253,7 @@ func TestPR5G2GenerateAgentKeyWithdraw3AndArbitrumBridge2Deposit(t *testing.T) {
 		Calldata       string `json:"calldata"`
 	}
 	_ = json.Unmarshal(data, &depOut)
-	if depOut.ChainID != 421614 || !strings.EqualFold(depOut.BridgeContract, hyperliquidTestnetBridge2Contract) || !strings.EqualFold(depOut.UsdcContract, hyperliquidTestnetArbUSDCContract) || depOut.AmountAtomic != "50000000" || !strings.HasPrefix(depOut.Calldata, "0xa9059cbb") {
+	if depOut.ChainID != 421614 || !strings.EqualFold(depOut.BridgeContract, tradeexec.HyperliquidTestnetBridge2Contract) || !strings.EqualFold(depOut.UsdcContract, tradeexec.HyperliquidTestnetArbUSDCContract) || depOut.AmountAtomic != "50000000" || !strings.HasPrefix(depOut.Calldata, "0xa9059cbb") {
 		t.Fatalf("unexpected Bridge2 deposit params: %+v", depOut)
 	}
 	_ = time.Second
