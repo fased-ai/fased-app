@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { auditPageAccessibility } from "./helpers/a11y-audit.ts";
 import {
   installCoreFixture,
@@ -253,11 +253,13 @@ test("Tasks Command Center (#tasks): templates, create/edit/run/link/delete, wor
   expect(errors, "zero console/page errors").toEqual([]);
 });
 
-test("Step 6 owner reviews a local Hub replay before one Paper run across navigation", async ({
-  page,
-}) => {
-  await start(true, "127.0.0.1:0", "local", false);
+async function replayImportedDraft(page: Page, withFixtureData: boolean) {
+  await start(withFixtureData, "127.0.0.1:0", "local", false);
   await page.goto(url + "/#tasks");
+  if (!withFixtureData)
+    await page
+      .getByRole("button", { name: "Skip for now", exact: true })
+      .click();
   await expect(
     page.getByRole("heading", { name: "Tasks", level: 1, exact: true }),
   ).toBeVisible();
@@ -326,6 +328,26 @@ test("Step 6 owner reviews a local Hub replay before one Paper run across naviga
   const review = page.getByRole("dialog", { name: "Review imported workflow" });
   await expect(review).toContainText("Buy BTC");
   await review.getByRole("button", { name: "Replay draft" }).click();
+  return review;
+}
+
+test("Public distribution keeps Paper unavailable when Hub replay lacks market data", async ({
+  page,
+}) => {
+  const review = await replayImportedDraft(page, false);
+  await expect(review).toContainText("data source disabled");
+  await expect(
+    review.getByRole("button", { name: "Run once in Paper" }),
+  ).toHaveCount(0);
+  await expect(
+    review.getByRole("button", { name: "Replay draft" }),
+  ).toBeEnabled();
+});
+
+test("Step 6 owner reviews a local Hub replay before one Paper run across navigation", async ({
+  page,
+}) => {
+  const review = await replayImportedDraft(page, true);
   await expect(review).toContainText("Replay · v");
   const response = page.waitForResponse(
     (r) => r.url().endsWith("/paper") && r.request().method() === "POST",

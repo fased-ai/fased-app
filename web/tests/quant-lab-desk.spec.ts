@@ -585,8 +585,9 @@ test("Hub desk blueprints install separately and survive Trade reload", async ({
   page,
 }) => {
   test.setTimeout(90000);
-  await start(true, "127.0.0.1:0", "local", false);
+  await start(false, "127.0.0.1:0", "local", false);
   await page.goto(url + "/#strategies");
+  await page.getByRole("button", { name: "Skip for now", exact: true }).click();
   await expect(page.getByTestId("strat-mode-hub")).toBeVisible();
   // Publish to this test's loopback registry through the real v3 verifier.
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
