@@ -354,6 +354,15 @@ func lookupDotPath(src map[string]any, path string) (any, bool) {
 	return cur, true
 }
 
+// GraphOrDefault uses a saved graph as-is and synthesizes a starter only for an unconfigured task.
+func (t Task) GraphOrDefault() *WorkflowGraph {
+	if t.WorkflowGraph != nil {
+		return t.WorkflowGraph
+	}
+	graph := DefaultWorkflowGraphForTask(t)
+	return &graph
+}
+
 // DefaultWorkflowGraphForTask synthesizes a clean n8n-style starter node graph from a task definition.
 func DefaultWorkflowGraphForTask(t Task) WorkflowGraph {
 	trigSubtype := "interval"

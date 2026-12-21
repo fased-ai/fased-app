@@ -328,7 +328,7 @@ func TestStep312Ownership(t *testing.T) {
 		"solana_tokens.go":        {"strings.Split(rawMints"},
 		"worldintel_runners.go":   {"map[*Store]"},
 		"execution_stage4.go":     {"map[*Store]"},
-		"tasks_http.go":           {"writeSSE :=", "taskBridges", "GetSnapshot(", "DailyLossMicroUSD("},
+		"tasks_http.go":           {"writeSSE :=", "taskBridges", ".ListRevisions(", ".ListReflections(", "DefaultWorkflowGraphForTask(", "GetSnapshot(", "DailyLossMicroUSD("},
 		"notifications_bridge.go": {"eng.Store()"},
 		"agent_tools.go":          {"eng.Store()", "fasedscript.Compile(", "len(in.Rule) > 400"},
 		"agent_market_tools.go":   {"eng.Store().ListTasks(", "JupiterPrice", "https://lite-api.jup.ag/"},

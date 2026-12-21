@@ -69,6 +69,7 @@ export function TaskRunInspector({
   wallets,
   personas,
   detail,
+  detailFailed,
   busyId,
   reflectBusyId = "",
   onActivate,
@@ -93,6 +94,7 @@ export function TaskRunInspector({
   wallets: SolanaWallet[];
   personas: TaskPersona[];
   detail: TaskDetail | null;
+  detailFailed: boolean;
   busyId: string;
   reflectBusyId?: string;
   onActivate: (task: UniversalTask) => void;
@@ -136,15 +138,26 @@ export function TaskRunInspector({
     setExpandedRunId("");
   }, [task?.id]);
 
-  if (!task) {
+  if (!task || detailFailed) {
     return (
       <section
         className="f-panel tsk-detail tsk-detail-empty"
         aria-label={t("Task details")}
       >
-        <p>
-          {t("Select a task to view details, run history, and activity logs.")}
-        </p>
+        {detailFailed ? (
+          <>
+            <p role="alert">{t("Task details unavailable")}</p>
+            <button type="button" className="wt-btn-soft" onClick={onRefresh}>
+              {t("Retry")}
+            </button>
+          </>
+        ) : (
+          <p>
+            {t(
+              "Select a task to view details, run history, and activity logs.",
+            )}
+          </p>
+        )}
       </section>
     );
   }

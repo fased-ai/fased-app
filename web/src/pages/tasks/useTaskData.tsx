@@ -11,6 +11,7 @@ import { listHubPackages } from "../../hub-library";
 import { mapWithConcurrency } from "../../lib/rpc-pace";
 import {
   getTaskDetail,
+  type TaskDetail,
   listAllTaskEdges,
   listTaskLibraries,
   listUniversalTasks,
@@ -139,20 +140,24 @@ export function useTaskData(session: TaskSession) {
     };
   }, [session.reqCore, loadAutomationMeta, loadChatDrafts]);
 
+  const detailReqRef = useRef(0);
+  const [detailResult, setDetailResult] = useState<{
+    id: string;
+    detail: TaskDetail | null;
+  } | null>(null);
+  const selectedResult =
+    detailResult?.id === session.selectedId ? detailResult : null;
+  const detail = selectedResult?.detail ?? null;
   const loadSelectedDetail = useCallback(async () => {
-    const epoch = ++session.detailReqRef.current;
-    if (session.reqCore.mode !== "ready" || !session.selectedId) {
-      session.setDetail(null);
+    const epoch = ++detailReqRef.current;
+    const id = session.selectedId;
+    if (session.reqCore.mode !== "ready" || !id) {
+      setDetailResult(null);
       return;
     }
-    try {
-      const res = await getTaskDetail(session.reqCore, session.selectedId);
-      if (!session.mountedRef.current || epoch !== session.detailReqRef.current)
-        return;
-      session.setDetail(res);
-    } catch {
-      // Task may have been deleted; list reload resolves cleanly.
-    }
+    const result = await getTaskDetail(session.reqCore, id).catch(() => null);
+    if (!session.mountedRef.current || epoch !== detailReqRef.current) return;
+    setDetailResult({ id, detail: result?.task?.id === id ? result : null });
   }, [session.reqCore, session.selectedId]);
 
   const loadAllEdges = useCallback(async () => {
@@ -264,9 +269,9 @@ export function useTaskData(session: TaskSession) {
   const selectedTask = useMemo(
     () =>
       session.tasks.find((item) => item.id === session.selectedId) ??
-      session.detail?.task ??
+      detail?.task ??
       null,
-    [session.tasks, session.selectedId, session.detail],
+    [session.tasks, session.selectedId, detail],
   );
 
   const metrics = useMemo(() => {
@@ -286,6 +291,8 @@ export function useTaskData(session: TaskSession) {
     internalWallets,
     walletBalances,
     selectedTask,
+    detail,
+    detailFailed: selectedResult?.detail === null,
     metrics,
   };
 }

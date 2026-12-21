@@ -254,10 +254,14 @@ INSERT INTO task_revisions (
 func (s *Store) ListRevisions(ctx context.Context, taskID string, limit int) ([]TaskRevision, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return listRevisions(ctx, s.db, taskID, limit)
+}
+
+func listRevisions(ctx context.Context, q taskQuery, taskID string, limit int) ([]TaskRevision, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 30
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := q.QueryContext(ctx, `
 SELECT id, task_id, version, status, proposed_by, summary, diff_json, snapshot_json,
   validation_kind, validation_passed, validation_summary, validation_report_json,
   created_at, promoted_at, rolled_back_at
@@ -516,10 +520,14 @@ INSERT INTO task_reflections (
 func (s *Store) ListReflections(ctx context.Context, taskID string, limit int) ([]TaskReflection, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return listReflections(ctx, s.db, taskID, limit)
+}
+
+func listReflections(ctx context.Context, q taskQuery, taskID string, limit int) ([]TaskReflection, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := q.QueryContext(ctx, `
 SELECT id, task_id, revision_version, runs_evaluated, win_rate_pct, net_pnl_microusd, avg_slippage_bps,
   diagnosis, recommendation, proposed_revision_id, auto_promoted, rolled_back, created_at
 FROM task_reflections WHERE task_id=? ORDER BY created_at DESC LIMIT ?`, taskID, limit)
@@ -584,10 +592,14 @@ DELETE FROM task_lessons WHERE task_id=? AND id NOT IN (
 func (s *Store) ListLessons(ctx context.Context, taskID string, limit int) ([]TaskLesson, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return listLessons(ctx, s.db, taskID, limit)
+}
+
+func listLessons(ctx context.Context, q taskQuery, taskID string, limit int) ([]TaskLesson, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := q.QueryContext(ctx, `
 SELECT id, task_id, category, severity, lesson, source_run_id, revision_version, created_at
 FROM task_lessons WHERE task_id=? ORDER BY created_at DESC LIMIT ?`, taskID, limit)
 	if err != nil {

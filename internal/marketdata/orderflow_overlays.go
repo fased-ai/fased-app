@@ -1084,7 +1084,7 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 
 	case "trades":
 		fromMs, toMs := q.From*1000, q.To*1000
-		rec, err := s.store.QueryRecordedTrades(ctx, venue, symbol, base, fromMs, toMs, limit)
+		rec, err := s.store.queryRecordedTrades(ctx, venue, symbol, base, fromMs, toMs, toMs, limit)
 		if err != nil {
 			return res, err
 		}
@@ -1100,7 +1100,7 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 					Value:     tr.NotionalUSD,
 					Secondary: tr.Size,
 					Side:      tr.Side,
-					Meta:      map[string]any{"timeMs": tr.TimeMs, "tradeId": tr.TradeID},
+					Meta:      map[string]any{"timeMs": tr.TimeMs, "availableAtMs": tr.AvailableAtMs, "tradeId": tr.TradeID},
 				})
 			}
 		} else if !historical {

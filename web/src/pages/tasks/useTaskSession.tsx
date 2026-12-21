@@ -11,7 +11,6 @@ import {
   type TaskComposerDraftSeed,
   type PaperReview,
   type GoalDomain,
-  type TaskDetail,
   type TaskEdge,
   type TaskLibraries,
   type TaskRevision,
@@ -100,7 +99,6 @@ export function useTaskSession() {
   const [securityPosture, setSecurityPosture] =
     useState<WalletSecurityPosture | null>(null);
   const [selectedId, setSelectedId] = useState("");
-  const [detail, setDetail] = useState<TaskDetail | null>(null);
   const [automationState, setAutomationStateLocal] =
     useState<AutomationControlState | null>(null);
   const [unreadAlerts, setUnreadAlerts] = useState(0);
@@ -183,7 +181,6 @@ export function useTaskSession() {
   const tasksReqRef = useRef(0);
   const autoMetaReqRef = useRef(0);
   const draftsReqRef = useRef(0);
-  const detailReqRef = useRef(0);
   const edgesReqRef = useRef(0);
   useEffect(() => {
     mountedRef.current = true;
@@ -230,8 +227,6 @@ export function useTaskSession() {
     setSecurityPosture,
     selectedId,
     setSelectedId,
-    detail,
-    setDetail,
     automationState,
     setAutomationStateLocal,
     unreadAlerts,
@@ -274,7 +269,6 @@ export function useTaskSession() {
     tasksReqRef,
     autoMetaReqRef,
     draftsReqRef,
-    detailReqRef,
     edgesReqRef,
   };
 }

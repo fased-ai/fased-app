@@ -41,85 +41,158 @@ type RunSummary struct {
 	At      int64  `json:"at"`
 }
 
-func (e *Engine) ReadOverview(ctx context.Context) (*TaskOverview, error) {
+// Keep report reads in the engine lifecycle and hold one SQLite snapshot.
+// The callback uses the transaction directly, without re-locking the store.
+func (e *Engine) readSnapshot(ctx context.Context, read func(context.Context, *sql.Tx) error) error {
 	ctx, done, err := e.workContext(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer done()
-	// Project only the tool fields. Both pages must describe the same commit.
 	e.store.mu.RLock()
 	defer e.store.mu.RUnlock()
 	tx, err := e.store.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer tx.Rollback()
+	if err := read(ctx, tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (e *Engine) ReadOverview(ctx context.Context) (*TaskOverview, error) {
 	out := &TaskOverview{Tasks: []TaskSummary{}, RecentRuns: []RunSummary{}}
-	tasks, err := tx.QueryContext(ctx, `SELECT id,name,exec_mode,status,schedule_kind,run_count,updated_at
- FROM tasks ORDER BY updated_at DESC,created_at DESC,id LIMIT 200`)
+	err := e.readSnapshot(ctx, out.load)
 	if err != nil {
-		return nil, err
-	}
-	defer tasks.Close()
-	for tasks.Next() {
-		var t TaskSummary
-		if err := tasks.Scan(&t.ID, &t.Name, &t.Mode, &t.State, &t.Schedule, &t.Runs, &t.UpdatedAt); err != nil {
-			return nil, err
-		}
-		out.Tasks = append(out.Tasks, t)
-	}
-	if err := tasks.Err(); err != nil {
-		return nil, err
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT r.id,r.task_id,r.status,r.decision_summary,r.started_at
- FROM task_runs r JOIN tasks t ON t.id=r.task_id ORDER BY r.started_at DESC,r.id DESC LIMIT 10`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var r RunSummary
-		if err := rows.Scan(&r.ID, &r.TaskID, &r.Outcome, &r.Summary, &r.At); err != nil {
-			return nil, err
-		}
-		out.RecentRuns = append(out.RecentRuns, r)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	out.ReportMeta = e.reportMeta()
 	return out, nil
 }
 
-type ReflectionsReport struct {
-	ReportMeta
-	TaskID      string           `json:"taskId"`
-	Reflections []TaskReflection `json:"reflections"`
-	Revisions   []TaskRevision   `json:"revisions"`
+func (out *TaskOverview) load(ctx context.Context, tx *sql.Tx) error {
+	tasks, err := tx.QueryContext(ctx, `SELECT id,name,exec_mode,status,schedule_kind,run_count,updated_at
+ FROM tasks ORDER BY updated_at DESC,created_at DESC,id LIMIT 200`)
+	if err != nil {
+		return err
+	}
+	defer tasks.Close()
+	for tasks.Next() {
+		var t TaskSummary
+		if err := tasks.Scan(&t.ID, &t.Name, &t.Mode, &t.State, &t.Schedule, &t.Runs, &t.UpdatedAt); err != nil {
+			return err
+		}
+		out.Tasks = append(out.Tasks, t)
+	}
+	if err := tasks.Err(); err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT r.id,r.task_id,r.status,r.decision_summary,r.started_at
+ FROM task_runs r JOIN tasks t ON t.id=r.task_id ORDER BY r.started_at DESC,r.id DESC LIMIT 10`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var r RunSummary
+		if err := rows.Scan(&r.ID, &r.TaskID, &r.Outcome, &r.Summary, &r.At); err != nil {
+			return err
+		}
+		out.RecentRuns = append(out.RecentRuns, r)
+	}
+	return rows.Err()
 }
 
-func (e *Engine) ReadReflections(ctx context.Context, id string, limit int) (*ReflectionsReport, error) {
+type RevisionHistory struct {
+	Revisions   []TaskRevision   `json:"revisions"`
+	Reflections []TaskReflection `json:"reflections"`
+}
+
+type TaskDetail struct {
+	Task  Task       `json:"task"`
+	Edges []TaskEdge `json:"edges"`
+	Runs  []TaskRun  `json:"runs"`
+	Logs  []TaskLog  `json:"logs"`
+	RevisionHistory
+	Lessons []TaskLesson `json:"lessons"`
+}
+
+// ReadDetail returns all sections from the same commit or no detail at all.
+func (e *Engine) ReadDetail(ctx context.Context, id string) (*TaskDetail, error) {
+	var out TaskDetail
+	err := e.readSnapshot(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		var err error
+		out.Task, err = scanTaskRow(tx.QueryRowContext(ctx, taskByID, id))
+		if err != nil {
+			return err
+		}
+		if out.Edges, err = listEdges(ctx, tx, id); err != nil {
+			return err
+		}
+		if out.Runs, err = listRuns(ctx, tx, id, 30); err != nil {
+			return err
+		}
+		if out.Logs, err = listLogs(ctx, tx, id, 100); err != nil {
+			return err
+		}
+		if out.RevisionHistory, err = revisionHistory(ctx, tx, id, 20, 20); err != nil {
+			return err
+		}
+		out.Lessons, err = listLessons(ctx, tx, id, 30)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func revisionHistory(ctx context.Context, tx *sql.Tx, id string, revisionLimit, reflectionLimit int) (RevisionHistory, error) {
+	revs, err := listRevisions(ctx, tx, id, revisionLimit)
+	if err != nil {
+		return RevisionHistory{}, err
+	}
+	refs, err := listReflections(ctx, tx, id, reflectionLimit)
+	if err != nil {
+		return RevisionHistory{}, err
+	}
+	return RevisionHistory{Revisions: revs, Reflections: refs}, nil
+}
+
+func (e *Engine) ReadRevisionHistory(ctx context.Context, id string) (*RevisionHistory, error) {
+	return e.readHistory(ctx, id, 30, 20)
+}
+
+func (e *Engine) readHistory(ctx context.Context, id string, revisionLimit, reflectionLimit int) (*RevisionHistory, error) {
 	if id == "" {
 		return nil, errors.New("taskId is required")
 	}
-	ctx, done, err := e.workContext(ctx)
+	var out RevisionHistory
+	err := e.readSnapshot(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		var err error
+		out, err = revisionHistory(ctx, tx, id, revisionLimit, reflectionLimit)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer done()
-	refs, err := e.store.ListReflections(ctx, id, limit)
+	return &out, nil
+}
+
+type ReflectionsReport struct {
+	ReportMeta
+	TaskID string `json:"taskId"`
+	RevisionHistory
+}
+
+func (e *Engine) ReadReflections(ctx context.Context, id string, limit int) (*ReflectionsReport, error) {
+	history, err := e.readHistory(ctx, id, limit, limit)
 	if err != nil {
 		return nil, err
 	}
-	revs, err := e.store.ListRevisions(ctx, id, limit)
-	if err != nil {
-		return nil, err
-	}
-	return &ReflectionsReport{e.reportMeta(), id, refs, revs}, nil
+	return &ReflectionsReport{e.reportMeta(), id, *history}, nil
 }
 
 type LessonsReport struct {

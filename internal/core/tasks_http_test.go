@@ -3,10 +3,13 @@ package core
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +19,95 @@ import (
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/tasks"
 )
+
+func TestTaskDetailReadFailures(t *testing.T) {
+	s := fixtureStore(t)
+	e, err := s.tasksEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	task, err := e.Store().CreateTask(ctx, tasks.Task{Name: "News review", GoalDomain: tasks.GoalNews})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, token, csrf := startV2HTTPTestServer(t, s)
+	get := func(t *testing.T, id string, status int) map[string]json.RawMessage {
+		t.Helper()
+		resp := stage4Req(server.Config.Handler, http.MethodGet, server.URL, "/api/v1/tasks/"+id, "", token, "", "")
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(resp.Body.Bytes(), &fields); err != nil || resp.Code != status {
+			t.Errorf("GET %s: got %d, want %d (decode %v)", id, resp.Code, status, err)
+		} else if status >= 400 && (len(fields) != 1 || len(fields["error"]) == 0 || strings.Contains(resp.Body.String(), "SQL") || strings.Contains(resp.Body.String(), "task_")) {
+			t.Errorf("partial response or exposed internal error for %s", id)
+		}
+		return fields
+	}
+	checkLookup := func(t *testing.T, id string, status int) {
+		t.Helper()
+		get(t, id, status)
+		get(t, id+"/graph", status)
+		for _, action := range []string{"replay", "paper", "revisions/unknown/approve"} {
+			resp := stage4Req(server.Config.Handler, http.MethodPost, server.URL, "/api/v1/tasks/"+id+"/"+action, "{}", token, server.URL, csrf)
+			if resp.Code != status || strings.Contains(resp.Body.String(), "SQL") {
+				t.Errorf("%s lookup: status %d, want %d", action, resp.Code, status)
+			}
+		}
+	}
+	checkLookup(t, "absent", 404)
+	if graph := get(t, task.ID+"/graph", 200); len(graph["graph"]) == 0 || string(graph["taskId"]) != strconv.Quote(task.ID) {
+		t.Fatal("missing default workflow graph")
+	}
+	empty := get(t, task.ID, 200)
+	for _, key := range []string{"edges", "logs", "lessons", "runs", "reflections", "revisions"} {
+		if got := string(empty[key]); got != "[]" {
+			t.Errorf("%s: expected empty array, got %s", key, got)
+		}
+	}
+	for i := 1; i <= 32; i++ {
+		if _, err := e.Store().CreateRevision(ctx, tasks.TaskRevision{TaskID: task.ID, Version: i}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.Store().RecordReflection(ctx, tasks.TaskReflection{TaskID: task.ID, RevisionVersion: i}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	history := task.ID + "/revisions"
+	check := func(t *testing.T, id string, fields, revisions int) {
+		t.Helper()
+		body := get(t, id, 200)
+		var revs []tasks.TaskRevision
+		var refs []tasks.TaskReflection
+		if len(body) != fields || json.Unmarshal(body["revisions"], &revs) != nil || len(revs) != revisions || revs[0].Version != 32 || json.Unmarshal(body["reflections"], &refs) != nil || len(refs) != 20 {
+			t.Errorf("%s: wrong shape, order or limits (%d fields, %d revisions, %d reflections)", id, len(body), len(revs), len(refs))
+		}
+	}
+	db, err := sql.Open("sqlite", sqliteDSN(filepath.Join(s.dir, "tasks", "tasks.sqlite")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, table := range []string{"tasks", "task_edges", "task_runs", "task_logs", "task_revisions", "task_reflections", "task_lessons"} {
+		t.Run(table, func(t *testing.T) {
+			if _, err := db.ExecContext(ctx, "ALTER TABLE "+table+" RENAME TO unavailable"); err != nil {
+				t.Fatal(err)
+			}
+			if table == "tasks" {
+				checkLookup(t, task.ID, 500)
+			} else {
+				get(t, task.ID, 500)
+			}
+			if table == "task_revisions" || table == "task_reflections" {
+				get(t, history, 500)
+			}
+			if _, err := db.ExecContext(ctx, "ALTER TABLE unavailable RENAME TO "+table); err != nil {
+				t.Fatal(err)
+			}
+			check(t, task.ID, 7, 20)
+			check(t, history, 2, 30)
+		})
+	}
+}
 
 func TestUniversalTaskEngineCoreRoutesWSKillAndAgentDraft(t *testing.T) {
 	t.Parallel()

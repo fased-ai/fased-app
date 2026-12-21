@@ -186,11 +186,6 @@ func SanitizeWorkflowGraphForExport(g *tasks.WorkflowGraph) *tasks.WorkflowGraph
 }
 
 func serializeTaskNonCustodialPayload(t tasks.Task) TaskFlowPayload {
-	graph := t.WorkflowGraph
-	if graph == nil {
-		def := tasks.DefaultWorkflowGraphForTask(t)
-		graph = &def
-	}
 	spec := t.ScheduleSpec
 	spec.RunAt = 0
 	var attPtr *tasks.TaskAttachments
@@ -212,7 +207,7 @@ func serializeTaskNonCustodialPayload(t tasks.Task) TaskFlowPayload {
 		cp := t.ReflectionPolicy
 		refPtr = &cp
 	}
-	cleanGraph := SanitizeWorkflowGraphForExport(graph)
+	cleanGraph := SanitizeWorkflowGraphForExport(t.GraphOrDefault())
 	slots, caps := ExtractWorkflowMetadata(string(t.ExecMode), t.ExecutionBinding.Venue, t.Attachments.ScriptID, cleanGraph)
 	return TaskFlowPayload{
 		SchemaVersion: 3,

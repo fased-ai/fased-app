@@ -270,6 +270,7 @@ export type FootprintBar = {
 };
 
 export type FootprintSeries = {
+  to?: number;
   venue: string;
   symbol: string;
   interval: string;
@@ -2633,6 +2634,7 @@ export async function fetchFootprint(
   limit = 24,
   signal?: AbortSignal,
   opts?: {
+    to?: number;
     stepSize?: number;
     tickMult?: number;
     network?: "mainnet" | "testnet";
@@ -2656,6 +2658,7 @@ export async function fetchFootprint(
     interval,
     limit: String(limit),
   });
+  if (opts?.to != null) q.set("to", String(opts.to));
   if (opts?.stepSize && opts.stepSize > 0) {
     q.set("stepSize", String(opts.stepSize));
   }

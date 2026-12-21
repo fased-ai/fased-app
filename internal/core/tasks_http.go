@@ -866,6 +866,14 @@ func nonEmpty(v, fallback string) string {
 	return fallback
 }
 
+func writeTaskReadError(w http.ResponseWriter, err error) {
+	if errors.Is(err, tasks.ErrTaskNotFound) {
+		writeError(w, 404, "task not found")
+		return
+	}
+	writeError(w, 500, "failed to load task details")
+}
+
 func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token string) {
 	if !h.allowRate(r, "tasks", 240) {
 		writeError(w, 429, ErrRateLimited.Error())
@@ -1067,26 +1075,12 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 		if len(parts) == 1 {
 			switch r.Method {
 			case http.MethodGet:
-				t, err := eng.Store().GetTask(ctx, taskID)
+				detail, err := eng.ReadDetail(ctx, taskID)
 				if err != nil {
-					writeError(w, 404, "task not found")
+					writeTaskReadError(w, err)
 					return
 				}
-				edges, _ := eng.Store().ListEdges(ctx, taskID)
-				runs, _ := eng.Store().ListRuns(ctx, taskID, 30)
-				logs, _ := eng.Store().ListLogs(ctx, taskID, 100)
-				revisions, _ := eng.Store().ListRevisions(ctx, taskID, 20)
-				reflections, _ := eng.Store().ListReflections(ctx, taskID, 20)
-				lessons, _ := eng.Store().ListLessons(ctx, taskID, 30)
-				writeJSON(w, 200, map[string]any{
-					"task":        t,
-					"edges":       edges,
-					"runs":        runs,
-					"logs":        logs,
-					"revisions":   revisions,
-					"reflections": reflections,
-					"lessons":     lessons,
-				})
+				writeJSON(w, 200, detail)
 			case http.MethodPatch:
 				if !h.v2Mutation(w, r, token, true) {
 					return
@@ -1218,7 +1212,7 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 			}
 			task, err := eng.Store().GetTask(ctx, taskID)
 			if err != nil {
-				writeError(w, 404, "task not found")
+				writeTaskReadError(w, err)
 				return
 			}
 			res, err := h.store.workflows().ReviewHubTask(ctx, eng, task, action == "replay", input.Policy, input.Review)
@@ -1303,14 +1297,10 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 			if r.Method == http.MethodGet {
 				t, err := eng.Store().GetTask(ctx, taskID)
 				if err != nil {
-					writeError(w, 404, "task not found")
+					writeTaskReadError(w, err)
 					return
 				}
-				graph := tasks.DefaultWorkflowGraphForTask(t)
-				if t.WorkflowGraph != nil {
-					graph = *t.WorkflowGraph
-				}
-				writeJSON(w, 200, map[string]any{"graph": graph, "taskId": taskID})
+				writeJSON(w, 200, map[string]any{"graph": t.GraphOrDefault(), "taskId": taskID})
 				return
 			}
 			if r.Method == http.MethodPut && h.v2Mutation(w, r, token, true) {
@@ -1349,13 +1339,12 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 				writeError(w, 405, "method not allowed")
 				return
 			}
-			revs, err := eng.Store().ListRevisions(ctx, taskID, 30)
+			history, err := eng.ReadRevisionHistory(ctx, taskID)
 			if err != nil {
 				writeError(w, 500, "failed to list revisions")
 				return
 			}
-			refs, _ := eng.Store().ListReflections(ctx, taskID, 20)
-			writeJSON(w, 200, map[string]any{"revisions": revs, "reflections": refs})
+			writeJSON(w, 200, history)
 
 		case len(parts) == 4 && action == "revisions" && r.Method == http.MethodPost:
 			if !h.v2Mutation(w, r, token, true) {
@@ -1367,7 +1356,7 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 			case "approve":
 				cur, err := eng.Store().GetTask(ctx, taskID)
 				if err != nil {
-					writeError(w, 404, "task not found")
+					writeTaskReadError(w, err)
 					return
 				}
 				if !authorize(cur, taskID) {

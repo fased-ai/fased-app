@@ -500,7 +500,17 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 				tickMult = m
 			}
 		}
-		fp, err := svc.GetFootprintWithTickMult(ctx, venueParam, q.Get("symbol"), q.Get("interval"), stepSize, tickMult, limit)
+		var fp marketdata.FootprintSeries
+		if q.Has("to") {
+			to, parseErr := strconv.ParseInt(q.Get("to"), 10, 64)
+			if parseErr != nil || to <= 0 || len(q["to"]) != 1 {
+				writeError(w, 400, "expected a single positive footprint cutoff")
+				return
+			}
+			fp, err = svc.RecordedFootprint(ctx, venueParam, q.Get("symbol"), q.Get("interval"), stepSize, tickMult, limit, to)
+		} else {
+			fp, err = svc.GetFootprintWithTickMult(ctx, venueParam, q.Get("symbol"), q.Get("interval"), stepSize, tickMult, limit)
+		}
 		if err != nil {
 			writeMarketError(w, err)
 			return
