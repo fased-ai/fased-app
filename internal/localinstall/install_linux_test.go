@@ -344,6 +344,11 @@ func TestUpgradeReplacesVerifiedFilesAndPreservesState(t *testing.T) {
 		t.Fatal("default Upgrade=false unexpectedly allowed in-place replacement")
 	}
 
+	// Same inventory, different bytes must point to the verified upgrade path.
+	if _, err = Install(t.Context(), p, Options{Engine: engine, EngineSHA256: v2EngineHash, Desktop: desktopPath, DesktopSHA256: v1DesktopHash, Location: "local"}); err == nil || !strings.Contains(err.Error(), "--upgrade") {
+		t.Fatalf("expected verified upgrade guidance for changed binaries, got %v", err)
+	}
+
 	// Mismatched location must be refused even with Upgrade=true.
 	if _, err = Install(t.Context(), p, Options{Engine: engine, EngineSHA256: v2EngineHash, Location: "remote", Upgrade: true}); err == nil {
 		t.Fatal("Upgrade=true allowed location switch")

@@ -86,7 +86,7 @@ func hostCommand(args []string, out, errOut io.Writer) error {
 	if *upgrade && (command != "install" || *vps) {
 		return errors.New("--upgrade is only supported for Local installation")
 	}
-	readyTimeout := coreReadyTimeout(runtime.GOOS, runtime.GOARCH, command)
+	readyTimeout := coreReadyTimeout(runtime.GOOS, command)
 	budget := 30 * time.Second
 	if command == "install" {
 		budget = 15 * time.Minute
@@ -416,15 +416,15 @@ func installationCommand(args ...string) string {
 	}
 	return command
 }
-func coreReadyTimeout(goos, arch, command string) time.Duration {
+func coreReadyTimeout(goos, command string) time.Duration {
 	switch {
-	case goos == "linux" && arch == "arm64" && command == "install":
+	case goos == "linux" && command == "install":
 		// A cold install can still be initializing after the normal service deadline.
 		// Return immediately on verified IPC readiness, even on the first start.
 		return time.Minute
 	case goos == "darwin":
 		return 15 * time.Second
-	case goos == "windows" || goos == "linux" && arch == "arm64":
+	case goos == "windows" || goos == "linux":
 		return 20 * time.Second
 	default:
 		return 8 * time.Second

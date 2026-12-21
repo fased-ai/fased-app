@@ -229,3 +229,48 @@ test("AppImage packaging rejects a changed runtime before appimagetool runs", as
     );
   }
 });
+
+test(
+  "RPM helper errors prevent accepting a package even on exit zero",
+  {
+    skip: process.platform !== "linux",
+  },
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), "fased-rpm-helper-"));
+    const path = process.env.PATH;
+    try {
+      const payloadDir = join(root, "payload");
+      await makeFixturePayload(payloadDir);
+      await writeFile(join(root, "which"), '#!/bin/sh\n[ "$1" = rpmbuild ]\n', {
+        mode: 0o700,
+      });
+      await writeFile(
+        join(root, "rpmbuild"),
+        [
+          "#!/bin/sh",
+          'out="${3#_topdir }/RPMS/$5"',
+          '/bin/mkdir -p "$out"',
+          'echo "error: Could not exec check-files" >&2',
+          'echo incomplete > "$out/fixture.rpm"',
+        ].join("\n"),
+        { mode: 0o700 },
+      );
+      process.env.PATH = root;
+      await assert.rejects(
+        buildLinuxDesktopPackages({
+          payloadDir,
+          outputDir: root,
+          arch: "amd64",
+          requireTools: false,
+        }),
+        /rpmbuild.*check-files/i,
+      );
+      await assert.rejects(stat(join(root, "fased-app-linux-amd64.rpm")), {
+        code: "ENOENT",
+      });
+    } finally {
+      process.env.PATH = path;
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);

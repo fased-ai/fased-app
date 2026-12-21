@@ -311,10 +311,7 @@ func Install(ctx context.Context, paths Paths, options Options) (Manifest, error
 		filesMatch := sameFiles(m.Files, files)
 		if !filesMatch {
 			if !options.Upgrade {
-				if len(files) != len(m.Files) {
-					return m, errors.New("installation differs; a verified update or explicit uninstall is required")
-				}
-				return m, errors.New("installation differs; updates are not implemented yet")
+				return m, errors.New("installation differs; use --upgrade with a verified bundle to replace the existing installation")
 			}
 			if m.Phase != "ready" {
 				return m, errors.New("existing installation is not ready; resolve it before upgrading")
