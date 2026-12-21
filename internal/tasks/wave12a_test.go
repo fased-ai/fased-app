@@ -85,8 +85,9 @@ func TestWave12ADailyLossCapMaxSpendAndRevisionRollbackSafety(t *testing.T) {
 	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
 	runLoss := int64(-30_000_000) // -$30 per run
 	eng, err := NewEngine(Config{
-		DataDir: t.TempDir(),
-		Now:     func() time.Time { return now },
+		ReadPaperExposure: flatPaperExposure(func() time.Time { return now }),
+		DataDir:           t.TempDir(),
+		Now:               func() time.Time { return now },
 		DomainRunner: func(_ context.Context, _ Task, _ RunInput) (RunOutput, error) {
 			return RunOutput{
 				Status:          "completed",

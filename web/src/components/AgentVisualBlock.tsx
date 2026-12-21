@@ -1,3 +1,4 @@
+import { saveTaskDraft } from "../tasks";
 import { createElement, Fragment, useState, type ReactNode } from "react";
 import {
   parseFasedVisualSpec,
@@ -57,18 +58,15 @@ function runVisualAction(action: VisualActionItem) {
       return;
     }
     if (action.kind === "create_task") {
-      sessionStorage.setItem(
-        "fased.task.draft.v1",
-        JSON.stringify({
-          name: action.taskName || action.label,
-          goalDomain: "trading",
-          goalObjective: action.goalObjective || action.label,
-          scheduleKind: action.cronExpr ? "cron" : "interval",
-          cronExpr: action.cronExpr,
-          venue: action.venue || "hyperliquid",
-          symbol: action.symbol || "BTC",
-        }),
-      );
+      saveTaskDraft({
+        name: action.taskName || action.label,
+        goalDomain: "trading",
+        goalObjective: action.goalObjective || action.label,
+        scheduleKind: action.cronExpr ? "cron" : "interval",
+        cronExpr: action.cronExpr,
+        venue: action.venue || "hyperliquid",
+        symbol: action.symbol || "BTC",
+      });
       window.location.hash = "#tasks";
       window.dispatchEvent(new HashChangeEvent("hashchange"));
       return;

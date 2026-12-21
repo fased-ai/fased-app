@@ -178,6 +178,10 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     "Hyperliquid",
   );
 
+  // Renko bricks are irregular. Restore time bars for the replay checks below.
+  await tile1.getByRole("button", { name: "Style", exact: true }).click();
+  await tile1.getByRole("button", { name: "Standard", exact: true }).click();
+
   // Searchable Hyperliquid catalog picker: verify BTC-USDC, HIP-3 XYZ100-USDC, tabs, Strict toggle, Spot HYPE/USDC & kPEPE exact case.
   await page.getByTestId("trade-market-picker-btn").click();
   const marketPicker = page.getByTestId("market-picker-popover");
@@ -747,29 +751,34 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
 
   // Solana Swap v2 & Sovereign Local Triggers E2E: create a Trading wallet via API, reload #trade,
   // select it, verify shared SolanaSwapComposer + arm a Local Sovereign Limit trigger -> Triggers dock.
-  const createdWalletId = await page.evaluate(async () => {
-    const token = sessionStorage.getItem("fased.core.session.v1") || "";
-    const csrfRes = await fetch("/api/v1/auth/state", {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    const csrfJson = (await csrfRes.json()) as { csrfToken?: string };
-    const resp = await fetch("/api/v1/wallets/create", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-        "X-CSRF-Token": csrfJson.csrfToken || "",
-      },
-      body: JSON.stringify({
-        name: "Solana Trade Desk",
-        role: "trading",
-        rpcUrl: "https://api.mainnet-beta.solana.com",
-      }),
-    });
-    const data = (await resp.json()) as { wallet?: { id: string } };
-    return data.wallet?.id || "";
-  });
-  expect(createdWalletId).toBeTruthy();
+  // The role alone grants no manual execution rights. Only the explicitly
+  // configured fixture should appear in the ticket after a reload.
+  for (const readyDefaults of [false, true]) {
+    const createdWalletId = await page.evaluate(async (readyDefaults) => {
+      const token = sessionStorage.getItem("fased.core.session.v1") || "";
+      const csrfRes = await fetch("/api/v1/auth/state", {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const csrfJson = (await csrfRes.json()) as { csrfToken?: string };
+      const resp = await fetch("/api/v1/wallets/create", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+          "X-CSRF-Token": csrfJson.csrfToken || "",
+        },
+        body: JSON.stringify({
+          name: readyDefaults ? "Solana Trade Desk" : "Unconnected Desk",
+          readyDefaults,
+          role: "trading",
+          rpcUrl: "https://api.devnet.solana.com",
+        }),
+      });
+      const data = (await resp.json()) as { wallet?: { id: string } };
+      return data.wallet?.id || "";
+    }, readyDefaults);
+    expect(createdWalletId).toBeTruthy();
+  }
 
   await page.reload();
   if (isMobile) {
@@ -779,6 +788,12 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await ticketAfter
     .getByRole("button", { name: "Account", exact: true })
     .click();
+  await ticketAfter
+    .getByRole("button", { name: /Solana Trade Desk/ })
+    .waitFor({ state: "visible" });
+  await expect(
+    ticketAfter.getByRole("button", { name: /Unconnected Desk/ }),
+  ).toHaveCount(0);
   await ticketAfter.getByRole("button", { name: /Solana Trade Desk/ }).click();
   await expect(page.getByTestId("solana-swap-composer")).toBeVisible();
   await ticketAfter.getByRole("tab", { name: "Limit", exact: true }).click();
@@ -963,7 +978,7 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     await expect(page.getByTestId("trade-pro-rail")).toBeVisible();
   }
 
-  // Opt-in Modular Dockview layout (dockview-react lazy chunk) via Templates popover + reset + restore Compact.
+  // Opt-in modular layout via Templates popover + reset + restore Compact.
   await page.getByTestId("trade-template-trigger").click();
   await page.getByTestId("trade-template-btn-scalper").click();
   await expect(page.getByTestId("trade-freeform-dock")).toBeVisible({
@@ -1137,7 +1152,15 @@ test("Hyperliquid Testnet, Subaccount/Spot & L1 Controls parity (PR 5B.2)", asyn
   await connectDlg
     .getByLabel("API / Agent 0x address")
     .fill("0x3333333333333333333333333333333333333333");
+  const created = page.waitForResponse(
+    (res) =>
+      res.url().endsWith("/api/v1/wallets/venues") &&
+      res.request().method() === "POST",
+  );
   await connectDlg.getByRole("button", { name: "Connect API wallet" }).click();
+  const { account } = await (await created).json();
+  expect(account.network).toBe("testnet");
+  expect(account.hasCredentials).toBeFalsy();
   await expect(connectDlg).toBeHidden();
 
   await expect(page.getByTestId("hl-perp-spot-btn")).toBeVisible();
@@ -1160,6 +1183,31 @@ test("Hyperliquid Testnet, Subaccount/Spot & L1 Controls parity (PR 5B.2)", asyn
   await page.getByRole("button", { name: "Close", exact: true }).click();
   await expect(page.getByTestId("hl-funding-form")).toBeHidden();
 
+  // The imported address has no signer key. Verify actual discovery excludes
+  // it before supplying a separate authorized account response for the UI.
+  const discovery = page.waitForResponse("**/api/v1/trade/accounts");
+  await page.goto(`${url}/#trade`);
+  await page.reload();
+  const { accounts } = await (await discovery).json();
+  expect(accounts.map((row: { id: string }) => row.id)).toEqual(["paper"]);
+  await page.route("**/api/v1/trade/accounts", (route) =>
+    route.fulfill({
+      json: {
+        accounts: [
+          ...accounts,
+          {
+            id: "venue:" + account.id,
+            label: account.name,
+            cluster: "testnet",
+            kind: "exchange",
+            venue: "hyperliquid",
+            executionMode: "live",
+          },
+        ],
+      },
+    }),
+  );
+  await page.reload();
   // Switch to #trade and select the Testnet account.
   await page.goto(`${url}/#trade`);
   await expect(page.getByTestId("hl-tab-outcome")).toHaveCount(0);
@@ -1324,7 +1372,7 @@ test("Solana DEX parity, Confirmed Cost Basis, Fan-out & Unified Data & APIs Hub
       body: JSON.stringify({
         walletId: wid,
         publicKey: "7SZLdV14N5dru4A5YkVzx6szpfScfgMZT99T6G7ydFzp",
-        cluster: "mainnet-beta",
+        cluster: "devnet",
         rpcHost: "fixture-rpc",
         lamports: "2500000000",
         sol: "2.50",
@@ -1363,6 +1411,7 @@ test("Solana DEX parity, Confirmed Cost Basis, Fan-out & Unified Data & APIs Hub
       totalSold: 0,
       netPosition: 10000,
       currentPriceUsd: 0.025,
+      priceState: "current",
       currentValueUsd: 250.0,
       unrealizedPnlUsd: 50.0,
       unrealizedPnlPct: 25.0,
@@ -1421,7 +1470,7 @@ test("Solana DEX parity, Confirmed Cost Basis, Fan-out & Unified Data & APIs Hub
   const ticket = page.getByTestId("trade-ticket-pane");
   await expect(ticket).toBeVisible();
 
-  // Create two Solana wallets so multi-wallet fan-out renders.
+  // Create two Devnet wallets under the local custody policy so multi-wallet fan-out renders.
   const createdIds = await page.evaluate(async () => {
     const token = sessionStorage.getItem("fased.core.session.v1") || "";
     const csrfRes = await fetch("/api/v1/auth/state", {
@@ -1439,7 +1488,8 @@ test("Solana DEX parity, Confirmed Cost Basis, Fan-out & Unified Data & APIs Hub
         body: JSON.stringify({
           name,
           role: "trading",
-          rpcUrl: "https://api.mainnet-beta.solana.com",
+          readyDefaults: true,
+          rpcUrl: "https://api.devnet.solana.com",
         }),
       });
       const data = (await resp.json()) as { wallet?: { id: string } };
@@ -1450,7 +1500,12 @@ test("Solana DEX parity, Confirmed Cost Basis, Fan-out & Unified Data & APIs Hub
   expect(createdIds[0]).toBeTruthy();
   expect(createdIds[1]).toBeTruthy();
 
+  const discovery = page.waitForResponse("**/api/v1/trade/accounts");
   await page.reload();
+  const { accounts } = await (await discovery).json();
+  expect(accounts.map((a: { label: string }) => a.label)).toContain(
+    "Solana Alpha",
+  );
   if (isMobile) {
     await page.getByTestId("trade-mobile-tab-ticket").click();
   }
@@ -1595,7 +1650,7 @@ test("Solana DEX parity, Confirmed Cost Basis, Fan-out & Unified Data & APIs Hub
     page.getByTestId(`solana-pool-row-${poolSecondary}`),
   ).toHaveClass(/is-selected/);
 
-  // PR 6G.2: Desktop Scalper Dockview tabs adapt non-destructively (Audit/Swaps/Pools on Solana -> Orderbook/Tape/Market on HL).
+  // PR 6G.2: Desktop Scalper tabs adapt non-destructively (Audit/Swaps/Pools on Solana -> Orderbook/Tape/Market on HL).
   if (!isMobile) {
     await page.getByTestId("trade-template-trigger").click();
     await page.getByTestId("trade-template-btn-scalper").click();
@@ -1824,7 +1879,7 @@ test("PR 5C.2: Above-the-fold 7-tab Bottom Dock, Right Dock Strip, #trade/intel,
   expect(errors).toEqual([]);
 });
 
-test("PR 5C.3: Smooth Drawing Engine, Live Indicators & Settings, Scales, DOM Vertical Ladder, Heatmap Tab, Replay v2 & Freeform v2 Popout", async ({
+test("PR 5C.3: Smooth Drawing Engine, Live Indicators & Settings, Scales, DOM Vertical Ladder, Composite Flow, Replay v2 & Freeform v2 Popout", async ({
   page,
   isMobile,
 }) => {
@@ -2038,7 +2093,7 @@ test("PR 5C.3: Smooth Drawing Engine, Live Indicators & Settings, Scales, DOM Ve
     await tile1.getByTestId("draw-clear-menu-tile-1").click();
     await page.getByTestId("chart-clear-indicators-tile-1").click();
 
-    // 4. Vertical DOM Ladder + Tape + Options in OrderflowPane (heatmap lives on chart)
+    // 4. Vertical DOM Ladder + Tape + Composite in OrderflowPane (heatmap lives on chart)
     await page.getByTestId("right-dock-tab-orderflow").click();
     const orderflowPanel = page.getByTestId("trade-right-panel-orderflow");
     await expect(orderflowPanel).toBeVisible();
@@ -2051,7 +2106,13 @@ test("PR 5C.3: Smooth Drawing Engine, Live Indicators & Settings, Scales, DOM Ve
     ).toHaveCount(0);
     await orderflowPanel.getByTestId("orderflow-tab-tape").click();
     await expect(orderflowPanel.getByTestId("tape-trades-liqs")).toBeVisible();
-    await orderflowPanel.getByTestId("orderflow-tab-options").click();
+    await expect(
+      orderflowPanel.getByTestId("orderflow-tab-options"),
+    ).toHaveCount(0);
+    await orderflowPanel.getByTestId("orderflow-tab-composite").click();
+    await expect(
+      orderflowPanel.getByTestId("orderflow-flow-pane"),
+    ).toBeVisible();
 
     // 4b. PR 5G.4 — Dock account stats + CSV export + Object Tree layers + Watchlist sort + Clearable alert input
     await expect(page.getByTestId("dock-account-stats")).toBeVisible();
@@ -2464,6 +2525,7 @@ test("PR 6A: top-bar Portfolio pill, Order History dock tab, and per-wallet Main
     custodyV2Managed: true,
     withdrawalsEnabled: false,
     accountValueUsd: 1250.5,
+    balanceFetchedAt: Date.now(),
     withdrawableUsd: 1100.0,
     openPositions: 1,
     openOrders: 1,
@@ -2709,7 +2771,7 @@ test("PR 6A: top-bar Portfolio pill, Order History dock tab, and per-wallet Main
   await expect(popover).toContainText("HL Mainnet Desk");
   await expect(popover).toContainText("Paper");
   await expect(popover.getByTestId("shell-wallet-open-wallets")).toBeVisible();
-  // Clicking the HL Mainnet position jumps straight to that wallet + ETH symbol!
+  // A position opens its chart without changing the selected execution account.
   await popover.getByTestId("portfolio-pos-row-0").click();
   await expect(popover).toHaveCount(0);
   await expect(page.getByTestId("trade-market-picker-btn")).toHaveAttribute(
@@ -2721,6 +2783,11 @@ test("PR 6A: top-bar Portfolio pill, Order History dock tab, and per-wallet Main
   if (isMobile) {
     await page.getByTestId("trade-mobile-tab-ticket").click();
   }
+  const ticket = page.getByTestId("trade-ticket-pane");
+  const account = ticket.getByRole("button", { name: "Account", exact: true });
+  await expect(account).toContainText("Paper");
+  await account.click();
+  await ticket.getByRole("button", { name: /HL Mainnet Desk/ }).click();
   await expect(page.getByTestId("trade-enable-wallet-live-bar")).toBeVisible();
   await expect(page.getByTestId("trade-enable-wallet-live-btn")).toBeVisible();
 
@@ -2864,7 +2931,7 @@ test("Order Ticket v2 + Execution Edge: segmented sliders, Risk Position Sizer, 
   expect(errors).toEqual([]);
 });
 
-test("PR 6D: modular 18-column terminal templates, split Orderbook/Tape/Options, News bridge panes & chart overlay controls", async ({
+test("PR 6D: modular 18-column terminal templates, split Orderbook/Tape/Predictions, News bridge panes & chart overlay controls", async ({
   page,
   isMobile,
 }) => {
@@ -2948,17 +3015,15 @@ test("PR 6D: modular 18-column terminal templates, split Orderbook/Tape/Options,
     await page.getByTestId("trade-group-add-pane-alerts").click();
     await expect(dock.getByTestId("trade-dock-pane-alerts")).toBeVisible();
 
-    // Add TV pane (confirm 0 iframes on standby) + Options pane (zero 412 errors).
+    // Check the open catalog before adding a supported prediction pane.
     await page.getByTestId("trade-add-pane-trigger").click();
-    await page.getByTestId("trade-add-pane-live_tv").click();
-    await expect(dock.getByTestId("trade-bridge-pane-live_tv")).toBeVisible();
+    await expect(page.getByTestId("trade-add-pane-predictions")).toBeVisible();
+    await expect(page.getByTestId("trade-add-pane-live_tv")).toHaveCount(0);
+    await expect(page.getByTestId("trade-add-pane-options")).toHaveCount(0);
+    await page.getByTestId("trade-add-pane-predictions").click();
     await expect(
-      dock.getByTestId("trade-bridge-pane-live_tv").locator("iframe"),
-    ).toHaveCount(0);
-
-    await page.getByTestId("trade-add-pane-trigger").click();
-    await page.getByTestId("trade-add-pane-options").click();
-    await expect(dock.getByTestId("orderflow-pane-options")).toBeVisible();
+      dock.getByTestId("trade-bridge-pane-predictions"),
+    ).toBeVisible();
 
     // Switch to Macro template (Calendar + Heatmap + Ticket).
     await page.getByTestId("trade-template-trigger").click();
@@ -3052,7 +3117,7 @@ test("PR 6D: modular 18-column terminal templates, split Orderbook/Tape/Options,
   expect(errors).toEqual([]);
 });
 
-test("Trader Edge polish: Orderbook own-order cancel, 1-click BE, Options Levels layer, and Portfolio subaccounts", async ({
+test("Trader Edge polish: Orderbook own-order cancel, 1-click BE, volume profile styling, and Portfolio subaccounts", async ({
   page,
   isMobile,
 }) => {
@@ -3332,6 +3397,16 @@ test("Trader Edge polish: Orderbook own-order cancel, 1-click BE, Options Levels
     await route.continue();
   });
 
+  const history = page.waitForResponse((response) => {
+    const endpoint = new URL(response.url());
+    return (
+      endpoint.pathname === "/api/v1/market/candles" &&
+      endpoint.searchParams.get("symbol") === "BTC" &&
+      endpoint.searchParams.get("interval") === "1h" &&
+      !endpoint.searchParams.has("to") &&
+      response.ok()
+    );
+  });
   await page.goto(`${url}/#trade`);
   await expect(page.getByTestId("trade-market-picker-btn")).toBeVisible();
 
@@ -3376,10 +3451,15 @@ test("Trader Edge polish: Orderbook own-order cancel, 1-click BE, Options Levels
         .textContent()
         .catch(() => "")) || "";
     const latestCandleClose = Number(displayedPriceRaw.replace(/[^0-9.]/g, ""));
-    const refPx =
-      latestCandleClose > 0 && liveMid > 0
-        ? Math.min(liveMid, latestCandleClose)
-        : latestCandleClose || liveMid;
+    // The fixture book can advance before the last closed candle used by Paper.
+    const { candles } = await (await history).json();
+    const closed = Number(candles.at(-1)?.close);
+    expect(closed).toBeGreaterThan(0);
+    const refPx = Math.min(
+      closed,
+      latestCandleClose || closed,
+      liveMid || closed,
+    );
     let usedDomBidPrice = true;
     if (
       Number.isFinite(refPx) &&
@@ -3460,22 +3540,15 @@ test("Trader Edge polish: Orderbook own-order cancel, 1-click BE, Options Levels
       ),
     ).toBe(true);
 
-    // 4. Layers -> Options Levels auto-enables Deribit, fetches real /options/gex (200 OK),
-    //    and opens the style customizer (⚙) cleanly.
-    const gexRespPromise = page.waitForResponse(
-      (r) =>
-        r.url().includes("/api/v1/market/options/gex") && r.status() === 200,
-    );
     const tile1 = page.getByTestId("chart-tile-tile-1");
     await tile1.getByTestId("chart-layers-btn-tile-1").click();
-    const optBtn = page.getByTestId("chart-layers-gex-tile-1");
-    await expect(optBtn).toBeVisible();
-    await expect(optBtn).toContainText("Options Levels");
-    await optBtn.click();
-    expect((await gexRespPromise).status()).toBe(200);
-    const optStyleBtn = page.getByTestId("layer-style-btn-optionsGex");
-    await expect(optStyleBtn).toBeVisible();
-    await optStyleBtn.click();
+    const layers = tile1.getByTestId("chart-layers-menu-tile-1");
+    await expect(layers).toBeVisible();
+    await expect(layers.getByTestId("chart-layers-gex-tile-1")).toHaveCount(0);
+    await layers.getByTestId("layer-style-btn-volumeProfile").click();
+    await expect(
+      page.getByTestId("layer-style-editor-volumeProfile"),
+    ).toBeVisible();
   }
 
   const overflow = await page.evaluate(
@@ -3483,4 +3556,145 @@ test("Trader Edge polish: Orderbook own-order cancel, 1-click BE, Options Levels
   );
   expect(overflow).toBeLessThanOrEqual(1);
   expect(errors).toEqual([]);
+});
+
+test("Step 4 synchronized replay holds the decision clock through market stream reconnect", async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, "Desktop grid");
+  test.setTimeout(65000);
+  await start(true, "127.0.0.1:0", "local", false);
+  await page.setViewportSize({ width: 1810, height: 1000 });
+  const mutations: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() === "POST" && /\/trade\/orders/.test(r.url()))
+      mutations.push(r.url());
+  });
+  await page.addInitScript(() => {
+    const w = window as Window & {
+      marketSocket?: WebSocket;
+      marketOpens?: number;
+    };
+    const Native = window.WebSocket;
+    window.WebSocket = class extends Native {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        if (new URL(url).pathname === "/api/v1/stream")
+          this.addEventListener("open", () => {
+            w.marketSocket = this;
+            w.marketOpens = (w.marketOpens ?? 0) + 1;
+          });
+      }
+    };
+  });
+  await page.goto(url + "/#trade");
+  await page.getByTestId("trade-ws-trigger").click();
+  await page
+    .getByTestId("trade-ws-popover")
+    .getByRole("button", { name: "2×1", exact: true })
+    .click();
+  await page.keyboard.press("Escape");
+  const left = page.getByTestId("chart-coverage-tile-1");
+  const right = page.getByTestId("chart-coverage-tile-2");
+  for (const tile of [left, right]) {
+    await expect(tile).toBeVisible();
+    await expect(tile).toContainText("Bar ·");
+  }
+  await page.getByTestId("chart-layers-btn-tile-1").click();
+  await page
+    .getByTestId("chart-compare-section-tile-1")
+    .getByRole("button", { name: /^Coinbase / })
+    .click();
+  const comparison = page.getByTestId("chart-compare-pill-tile-1");
+  await expect(comparison).toContainText(" · ");
+  const play = page.getByTestId("chart-replay-btn-tile-1");
+  if (!(await play.isVisible()))
+    await page.getByTestId("chart-tools-overflow-btn-tile-1").click();
+  await play.click();
+  await expect(left).toContainText("Replay ·");
+  await expect(comparison).not.toContainText(" · ");
+  const stamp = async () => (await left.innerText()).split(" UTC")[0];
+  const before = await stamp();
+  await expect(right).toContainText(before);
+  const count = await page.evaluate(() => {
+    const w = window as Window & {
+      marketSocket?: WebSocket;
+      marketOpens?: number;
+    };
+    if (!w.marketSocket) throw new Error("missing fixture stream");
+    w.marketSocket.close();
+    return w.marketOpens ?? 0;
+  });
+  await page.waitForFunction(
+    (n) => ((window as Window & { marketOpens?: number }).marketOpens ?? 0) > n,
+    count,
+    { timeout: 18000 },
+  );
+  await expect(right).toContainText(before);
+  await page.getByTestId("chart-replay-step-tile-1").click();
+  await expect.poll(stamp).not.toBe(before);
+  await expect(right).toContainText(await stamp());
+  await page.getByTestId("chart-replay-exit-tile-1").click();
+  for (const tile of [left, right])
+    await expect(tile).not.toContainText("Replay ·");
+  await expect(comparison).toContainText(" · ");
+  expect(mutations).toEqual([]);
+});
+
+test("Step 4 depth Paper ticket records an isolated simulated receipt", async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, "Desktop ticket");
+  await start(true, "127.0.0.1:0", "local", false);
+  await page.goto(url + "/#trade");
+  const ticket = page.getByTestId("trade-ticket-pane");
+  const selector = ticket.getByTestId("paper-model");
+  await expect(selector).toHaveValue("standard");
+  await selector.selectOption("depth");
+  await ticket.getByTestId("trade-qty-base-input").fill("0.001");
+  const response = page.waitForResponse(
+    (r) =>
+      r.url() === url + "/api/v1/trade/orders" &&
+      r.request().method() === "POST",
+    { timeout: 10000 },
+  );
+  await ticket.getByTestId("trade-submit-buy-btn").click();
+  const result = await response;
+  const plan = await result.json();
+  expect(plan).toMatchObject({
+    paperModel: "depth",
+    simulated: true,
+    executionMode: "paper",
+    status: "filled",
+    depth: { source: "fixture", levels: 1 },
+  });
+  expect(plan.filledQty).toBeGreaterThan(0);
+});
+
+test("Step 4 refuses gaps visibly before opening chart replay", async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, "Desktop chart controls");
+  await start(true, "127.0.0.1:0", "local", false);
+  await page.setViewportSize({ width: 1810, height: 1000 });
+  let removed = false;
+  await page.route("**/api/v1/market/candles?*", async (route) => {
+    const response = await route.fetch();
+    const series = await response.json();
+    if (series.candles?.length > 10) {
+      series.candles.splice(5, 1);
+      removed = true;
+    }
+    await route.fulfill({ response, json: series });
+  });
+  await page.goto(url + "/#trade");
+  const coverage = page.getByTestId("chart-coverage-tile-1");
+  await expect(coverage).toContainText("Bar ·");
+  expect(removed).toBe(true);
+  await page.getByTestId("chart-replay-btn-tile-1").click();
+  await expect(page.getByTestId("chart-replay-bar-tile-1")).toHaveCount(0);
+  await expect(coverage).toContainText("Replay needs continuous, closed bars");
 });

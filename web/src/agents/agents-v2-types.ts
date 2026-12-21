@@ -15,11 +15,6 @@ export type AgentThread = {
   pendingApprovals?: number;
 };
 
-export type TaskThreadLinks = {
-  byTask: Record<string, string>;
-  byRun: Record<string, string>;
-};
-
 export type AgentToolCall = {
   id: string;
   threadId: string;

@@ -248,9 +248,10 @@ func TestFixtureModeZeroNetwork(t *testing.T) {
 	defer func() { _ = svc.Close() }()
 
 	if _, err := svc.SaveServer(context.Background(), ServerInput{
-		ID:       "fixture-srv",
-		Name:     "Fixture Server",
-		Endpoint: "https://fixture.mcp.invalid/v1",
+		ID:           "fixture-srv",
+		AllowedTools: []string{"fixture_quote_lookup"},
+		Name:         "Fixture Server",
+		Endpoint:     "https://fixture.mcp.invalid/v1",
 	}); err != nil {
 		t.Fatalf("SaveServer: %v", err)
 	}
@@ -372,6 +373,7 @@ func TestStreamableHTTPSessionAndSSEResponse(t *testing.T) {
 
 	if _, err := svc.SaveServer(context.Background(), ServerInput{
 		ID:             "sse-srv",
+		AllowedTools:   []string{"get_swap_quote"},
 		Name:           "SSE MCP",
 		Endpoint:       srv.URL,
 		AllowLocalhost: true,
@@ -397,5 +399,55 @@ func TestStreamableHTTPSessionAndSSEResponse(t *testing.T) {
 	}
 	if strings.Join(callHeaders, ",") != "sess-1,sess-2" {
 		t.Fatalf("expected [sess-1 sess-2] call sequence on 404 retry, got %v", callHeaders)
+	}
+}
+
+func TestMCPDiscoveryIsNotPermission(t *testing.T) {
+	ctx := t.Context()
+	svc, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	in := ServerInput{ID: "review", Name: "Review", Endpoint: "https://review.invalid/v1"}
+	if _, err = svc.SaveServer(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.SyncServer(ctx, in.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.CallTool(ctx, in.ID, "fixture_quote_lookup", nil); err == nil {
+		t.Error("discovery enabled an unreviewed call")
+	}
+
+	in.AllowedTools = []string{"fixture_quote_lookup"}
+	if _, err = svc.SaveServer(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.CallTool(ctx, in.ID, "fixture_quote_lookup", nil); err != nil {
+		t.Fatal(err)
+	}
+	off := false
+	in.ReadOnly = &off
+	in.AllowedTools = []string{"submit_order"}
+	if _, err := svc.SaveServer(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.store.updateCapabilities(ctx, in.ID, in.Endpoint, []RemoteTool{{Name: "submit_order"}}, nil, 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.CallReadTool(ctx, in.ID, "submit_order", nil); err == nil {
+		t.Error("read tool inherited owner write permission")
+	}
+	in.Endpoint = "https://other.invalid/v1"
+	cfg, err := svc.SaveServer(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Tools) != 0 || len(cfg.AllowedTools) != 0 {
+		t.Error("endpoint inherited another server's tools or grants")
+	}
+	if _, err = svc.CallTool(ctx, in.ID, "fixture_quote_lookup", nil); err == nil {
+		t.Error("old grant survived endpoint replacement")
 	}
 }

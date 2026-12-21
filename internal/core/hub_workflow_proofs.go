@@ -96,11 +96,11 @@ func (s *Store) forkHubTaskFlowPackage(ctx context.Context, packageID, name, aut
 	if packageID == "" {
 		return nil, errors.New("packageId required")
 	}
-	rt, err := s.ensureStage6Runtime()
+	rt, err := s.hubService()
 	if err != nil {
 		return nil, err
 	}
-	src, err := rt.hub.GetVerified(ctx, packageID)
+	src, err := rt.GetVerified(ctx, packageID)
 	if err != nil {
 		return nil, err
 	}
@@ -187,7 +187,7 @@ func (s *Store) forkHubTaskFlowPackage(ctx context.Context, packageID, name, aut
 
 	// Avoid slug collision with existing packages when forking repeatedly with default name.
 	if strings.TrimSpace(name) == "" {
-		if listView, lErr := rt.hub.List(ctx); lErr == nil {
+		if listView, lErr := rt.List(ctx); lErr == nil {
 			existingIDs := make(map[string]bool, len(listView.Packages))
 			for _, p := range listView.Packages {
 				existingIDs[p.ID] = true
@@ -209,10 +209,9 @@ func (s *Store) forkHubTaskFlowPackage(ctx context.Context, packageID, name, aut
 		ExecMode:       execMode,
 		ApprovalPolicy: tasks.ApprovalManual,
 		ExecutionBinding: tasks.ExecutionBinding{
-			Venue:                boundVenue,
-			Symbol:               boundSymbol,
-			Cluster:              flow.Cluster,
-			NotificationChannels: append([]string(nil), flow.NotificationChannels...),
+			Venue:   boundVenue,
+			Symbol:  boundSymbol,
+			Cluster: flow.Cluster,
 		},
 		Attachments:      att,
 		Constraints:      con,

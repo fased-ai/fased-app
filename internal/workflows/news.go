@@ -1,4 +1,4 @@
-package core
+package workflows
 
 import (
 	"context"
@@ -44,10 +44,6 @@ func isNewsConditionSubtype(sub string) bool {
 
 func isNewsAIGovernorSubtype(sub string) bool {
 	return strings.EqualFold(strings.TrimSpace(sub), tasks.SubtypeNewsThesis)
-}
-
-func isNewsActionSubtype(sub string) bool {
-	return strings.EqualFold(strings.TrimSpace(sub), tasks.SubtypeRiskAction)
 }
 
 func isNewsReflectSubtype(sub string) bool {
@@ -165,9 +161,9 @@ func applyStoryToGraphContext(graphContext map[string]any, st worldintel.Canonic
 	}
 }
 
-func (s *Store) evalNewsTriggerNode(ctx context.Context, node tasks.WorkflowNode, cfg map[string]any, task tasks.Task, input tasks.RunInput, graphContext map[string]any) (sigEmitted bool, thrHit bool, summary string) {
+func (s Runtime) evalNewsTriggerNode(ctx context.Context, node tasks.WorkflowNode, cfg map[string]any, task tasks.Task, input tasks.RunInput, graphContext map[string]any) (sigEmitted bool, thrHit bool, summary string) {
 	sub := strings.ToLower(strings.TrimSpace(node.Subtype))
-	nowMs := s.now().UTC().UnixMilli()
+	nowMs := s.Now().UTC().UnixMilli()
 
 	// Merge any news-specific event payload fields passed via EventPayloadJSON.
 	if strings.TrimSpace(input.EventPayloadJSON) != "" {
@@ -181,7 +177,7 @@ func (s *Store) evalNewsTriggerNode(ctx context.Context, node tasks.WorkflowNode
 		}
 	}
 
-	wi, wErr := s.worldIntelService()
+	wi, wErr := s.Intel()
 
 	switch sub {
 	case tasks.SubtypeNewsEvent:
@@ -267,13 +263,13 @@ func (s *Store) evalNewsTriggerNode(ctx context.Context, node tasks.WorkflowNode
 	return true, false, fmt.Sprintf("Triggered via %s", nonEmpty(input.TriggerSource, string(task.ScheduleKind)))
 }
 
-func (s *Store) evalNewsDataNode(ctx context.Context, node tasks.WorkflowNode, cfg map[string]any, task tasks.Task, graphContext map[string]any) (thrHit bool, summary string) {
+func (s Runtime) evalNewsDataNode(ctx context.Context, node tasks.WorkflowNode, cfg map[string]any, task tasks.Task, graphContext map[string]any) (thrHit bool, summary string) {
 	sub := strings.ToLower(strings.TrimSpace(node.Subtype))
-	nowMs := s.now().UTC().UnixMilli()
+	nowMs := s.Now().UTC().UnixMilli()
 
 	switch sub {
 	case tasks.SubtypeStoryCluster:
-		wi, err := s.worldIntelService()
+		wi, err := s.Intel()
 		if err != nil || wi == nil {
 			return false, "WorldIntel offline for story_cluster"
 		}
@@ -301,7 +297,7 @@ func (s *Store) evalNewsDataNode(ctx context.Context, node tasks.WorkflowNode, c
 			fmt.Sprintf("Cluster %s: %d publishers, velocity %.2f (%s), phase=%s", st.StoryID, st.UniquePublishers, st.Velocity, st.VelocityTrend, st.Phase)
 
 	case tasks.SubtypePredictionBook:
-		wi, err := s.worldIntelService()
+		wi, err := s.Intel()
 		if err != nil || wi == nil {
 			return false, "WorldIntel offline for prediction_book"
 		}
@@ -335,19 +331,11 @@ func (s *Store) evalNewsDataNode(ctx context.Context, node tasks.WorkflowNode, c
 		graphContext["predictionVolume24h"] = picked.Volume24h
 		graphContext["predictionEndDate"] = picked.EndDate
 		graphContext["predictionSlug"] = picked.Slug
-		spreadPct := 0.0
-		for _, arb := range list.Arbitrage {
-			if arb.PolymarketID == picked.ID || arb.KalshiID == picked.ID {
-				spreadPct = arb.SpreadPct
-				graphContext["predictionSpreadPct"] = arb.SpreadPct
-				break
-			}
-		}
 		// Hydrate verbatim Polymarket resolution rules + skeptic audit whenever Polymarket is selected.
 		if strings.EqualFold(picked.Venue, worldintel.VenuePolymarket) {
-			if prt, pErr := s.predictionsService(); pErr == nil && prt != nil {
-				if book, bErr := prt.client.FetchMarketBook(ctx, picked.ID, picked.Slug); bErr == nil {
-					audit := predictions.AuditResolutionRules(book, predictions.RuleAuditOptions{}, s.now().UTC())
+			if s.Book != nil {
+				if book, bErr := s.Book(ctx, picked.ID, picked.Slug); bErr == nil {
+					audit := predictions.AuditResolutionRules(book, predictions.RuleAuditOptions{}, s.Now().UTC())
 					graphContext["rulesPrimary"] = book.RulesPrimary
 					graphContext["resolutionSource"] = book.ResolutionSource
 					graphContext["endDateIso"] = book.EndDateISO
@@ -361,10 +349,10 @@ func (s *Store) evalNewsDataNode(ctx context.Context, node tasks.WorkflowNode, c
 				}
 			}
 		}
-		return spreadPct >= 0.05, fmt.Sprintf("Prediction book [%s]: Yes=%.1f%% No=%.1f%% liq=$%.0f", picked.Venue, picked.YesProb*100, picked.NoProb*100, picked.Liquidity)
+		return false, fmt.Sprintf("Prediction book [%s]: Yes=%.1f%% No=%.1f%% liq=$%.0f", picked.Venue, picked.YesProb*100, picked.NoProb*100, picked.Liquidity)
 
 	case tasks.SubtypePortfolioExposure:
-		ts, err := s.tradeService()
+		ts, err := s.Trade()
 		if err != nil || ts == nil {
 			return false, "Trade engine offline for portfolio_exposure"
 		}
@@ -417,7 +405,7 @@ func (s *Store) evalNewsDataNode(ctx context.Context, node tasks.WorkflowNode, c
 	return false, "News data node skipped"
 }
 
-func (s *Store) evalNewsConditionNode(ctx context.Context, node tasks.WorkflowNode, cfg map[string]any, task tasks.Task, graphContext map[string]any) (passed bool, rejectCode string, summary string) {
+func (s Runtime) evalNewsConditionNode(ctx context.Context, node tasks.WorkflowNode, cfg map[string]any, task tasks.Task, graphContext map[string]any) (passed bool, rejectCode string, summary string) {
 	sub := strings.ToLower(strings.TrimSpace(node.Subtype))
 	switch sub {
 	case tasks.SubtypeNewsGate:
@@ -449,7 +437,7 @@ func (s *Store) evalNewsConditionNode(ctx context.Context, node tasks.WorkflowNo
 			sym := nonEmpty(configString(cfg, "symbol"), nonEmpty(contextString(graphContext, "symbol"), task.ExecutionBinding.Symbol))
 			iv := nonEmpty(configString(cfg, "interval"), "15m")
 			if sym != "" {
-				if md, mErr := s.marketDataService(); mErr == nil && md != nil {
+				if md, mErr := s.Market(); mErr == nil && md != nil {
 					if cs, cErr := md.GetCandles(ctx, venue, sym, iv, marketdata.TransformOptions{Style: marketdata.StyleStandard}, 24); cErr == nil && len(cs.Candles) >= 3 {
 						n := len(cs.Candles)
 						var trSum float64
@@ -491,7 +479,7 @@ func (s *Store) evalNewsConditionNode(ctx context.Context, node tasks.WorkflowNo
 		if !hasCVD {
 			base := marketdata.NormalizeBaseAsset(nonEmpty(configString(cfg, "base"), nonEmpty(contextString(graphContext, "symbol"), nonEmpty(task.ExecutionBinding.Symbol, "BTC"))))
 			winSec := int64(configFloat(cfg, "windowSec", 3600))
-			if md, mErr := s.marketDataService(); mErr == nil && md != nil {
+			if md, mErr := s.Market(); mErr == nil && md != nil {
 				if comp, cErr := md.GetCrossExchangeComposite(ctx, base, winSec); cErr == nil {
 					cvd = comp.CompositeCVDUSD
 					hasCVD = true
@@ -507,12 +495,12 @@ func (s *Store) evalNewsConditionNode(ctx context.Context, node tasks.WorkflowNo
 	return true, "", "News condition passed"
 }
 
-func (s *Store) evalNewsAIGovernorNode(ctx context.Context, node tasks.WorkflowNode, cfg map[string]any, task tasks.Task, graphContext map[string]any) (approved bool, rejectCode string, summary string, analysis worldintel.NewsAnalysis, err error) {
+func (s Runtime) evalNewsAIGovernorNode(ctx context.Context, node tasks.WorkflowNode, cfg map[string]any, task tasks.Task, graphContext map[string]any) (approved bool, rejectCode string, summary string, analysis worldintel.NewsAnalysis, err error) {
 	sid := nonEmpty(configString(cfg, "storyId"), contextString(graphContext, "storyId"))
 	if sid == "" {
 		return false, tasks.RejectNewsNoStory, tasks.FormatRejection(tasks.RejectNewsNoStory, "news_thesis requires an upstream storyId"), worldintel.NewsAnalysis{}, nil
 	}
-	wi, wErr := s.worldIntelService()
+	wi, wErr := s.Intel()
 	if wErr != nil || wi == nil {
 		return false, tasks.RejectAIThesisVeto, tasks.FormatRejection(tasks.RejectAIThesisVeto, "worldintel service unavailable"), worldintel.NewsAnalysis{}, nil
 	}
@@ -596,17 +584,33 @@ func (s *Store) evalNewsAIGovernorNode(ctx context.Context, node tasks.WorkflowN
 	return true, "", sum, an, nil
 }
 
-func (s *Store) evalNewsRiskActionNode(ctx context.Context, node tasks.WorkflowNode, cfg map[string]any, task tasks.Task, input tasks.RunInput, graphContext map[string]any) (actionTaken string, rejectCode string, summary string, err error) {
+func (s Runtime) NewsRiskAction(ctx context.Context, node tasks.WorkflowNode, cfg map[string]any, task tasks.Task, input tasks.RunInput, graphContext map[string]any) (actionTaken string, rejectCode string, summary string, err error) {
 	mode := strings.ToLower(strings.TrimSpace(nonEmpty(configString(cfg, "riskMode"), nonEmpty(configString(cfg, "mode"), "flatten_symbol"))))
+	b := task.ExecutionBinding
+	paper := func(v tasks.ExecutionBinding) bool {
+		return v.WalletHandle == "" && (v.AccountID == "" || v.AccountID == "paper")
+	}
+	// Only paper positions are available in this snapshot. Never apply them to a funded account.
+	if task.Tainted || (!paper(b) && (mode != "pause_bots" || task.Status != tasks.StatusActive || task.ApprovalPolicy != tasks.ApprovalAuto || b.AccountID == "" || b.Venue == "" || b.Cluster == "")) {
+		return "", tasks.RejectRuleAudit, "risk action outside approved account scope", nil
+	}
+	if !paper(b) {
+		if err := s.requireGrant(ctx, task); err != nil {
+			return "", tasks.RejectRuleAudit, err.Error(), err
+		}
+	}
+	filterSym := strings.ToUpper(strings.TrimSpace(nonEmpty(configString(cfg, "symbol"), nonEmpty(contextString(graphContext, "symbol"), b.Symbol))))
+	if filterSym == "*" || filterSym == "ALL" {
+		filterSym = ""
+	}
+	if b.Symbol != "" && !strings.EqualFold(b.Symbol, filterSym) {
+		return "", tasks.RejectRuleAudit, "risk action outside approved market", nil
+	}
 	switch mode {
 	case "pause_bots":
-		eng, eErr := s.tasksEngine()
+		eng, eErr := s.Tasks()
 		if eErr != nil || eng == nil {
 			return "", "", "", errors.New("tasks engine unavailable for pause_bots")
-		}
-		filterSym := strings.ToUpper(strings.TrimSpace(configString(cfg, "symbol")))
-		if filterSym == "*" || strings.EqualFold(filterSym, "ALL") {
-			filterSym = ""
 		}
 		allTasks, lErr := eng.Store().ListTasks(ctx, tasks.TaskFilter{
 			GoalDomain: tasks.GoalTrading,
@@ -619,6 +623,13 @@ func (s *Store) evalNewsRiskActionNode(ctx context.Context, node tasks.WorkflowN
 		reason := fmt.Sprintf("News circuit breaker (%s: %s)", task.Name, nonEmpty(contextString(graphContext, "storyId"), "risk_action"))
 		paused := make([]string, 0, len(allTasks))
 		for _, t := range allTasks {
+			target := t.ExecutionBinding
+			if paper(b) != paper(target) || (b.Venue != "" && b.Venue != target.Venue) || (b.Cluster != "" && b.Cluster != target.Cluster) {
+				continue
+			}
+			if !paper(b) && (b.AccountID != target.AccountID || b.WalletHandle != target.WalletHandle) {
+				continue
+			}
 			if t.ID == task.ID {
 				continue
 			}
@@ -633,7 +644,7 @@ func (s *Store) evalNewsRiskActionNode(ctx context.Context, node tasks.WorkflowN
 		return "risk_action_pause_bots", "", fmt.Sprintf("Paused %d active trading bot(s) (scope=%s)", len(paused), nonEmpty(filterSym, "ALL")), nil
 
 	case "tighten_stops":
-		ts, tErr := s.tradeService()
+		ts, tErr := s.Trade()
 		if tErr != nil || ts == nil {
 			return "", "", "", errors.New("trade service unavailable for tighten_stops")
 		}
@@ -641,17 +652,13 @@ func (s *Store) evalNewsRiskActionNode(ctx context.Context, node tasks.WorkflowN
 		if sErr != nil {
 			return "", "", "", sErr
 		}
-		filterSym := strings.ToUpper(strings.TrimSpace(nonEmpty(configString(cfg, "symbol"), nonEmpty(contextString(graphContext, "symbol"), task.ExecutionBinding.Symbol))))
-		if filterSym == "*" || strings.EqualFold(filterSym, "ALL") {
-			filterSym = ""
-		}
 		stopPct := configFloat(cfg, "stopPct", 1.0)
 		if stopPct <= 0 || stopPct > 25 {
 			stopPct = 1.0
 		}
 		tightened := 0
 		for _, pos := range snap.PaperPositions {
-			if pos.Status != "open" || pos.Quantity <= 0 {
+			if (b.Venue != "" && b.Venue != pos.Venue) || pos.Status != "open" || pos.Quantity <= 0 {
 				continue
 			}
 			if filterSym != "" && !strings.EqualFold(pos.Symbol, filterSym) {
@@ -671,7 +678,7 @@ func (s *Store) evalNewsRiskActionNode(ctx context.Context, node tasks.WorkflowN
 				stopPx = px * (1 + stopPct/100.0)
 			}
 			// Always ReduceOnly=true so defensive stop tightening bypasses story/cluster risk caps.
-			if _, _, _, rErr := s.routeWorkflowOrderWithApproval(ctx, task, input.RunID, node.ID, trade.OrderRequest{
+			if _, _, _, rErr := s.RouteOrder(ctx, task, input.RunID, node.ID, trade.OrderRequest{
 				Venue:        pos.Venue,
 				Symbol:       pos.Symbol,
 				Interval:     "15m",
@@ -695,8 +702,10 @@ func (s *Store) evalNewsRiskActionNode(ctx context.Context, node tasks.WorkflowN
 		graphContext["tightenedStopsCount"] = tightened
 		return "risk_action_tighten_stops", "", fmt.Sprintf("Tightened reduce-only stops (%.2f%%) on %d position(s)", stopPct, tightened), nil
 
-	default: // flatten_symbol
-		ts, tErr := s.tradeService()
+	default:
+		return "", tasks.RejectRuleAudit, "unknown risk action", nil
+	case "flatten_symbol":
+		ts, tErr := s.Trade()
 		if tErr != nil || ts == nil {
 			return "", "", "", errors.New("trade service unavailable for flatten_symbol")
 		}
@@ -704,13 +713,9 @@ func (s *Store) evalNewsRiskActionNode(ctx context.Context, node tasks.WorkflowN
 		if sErr != nil {
 			return "", "", "", sErr
 		}
-		filterSym := strings.ToUpper(strings.TrimSpace(nonEmpty(configString(cfg, "symbol"), nonEmpty(contextString(graphContext, "symbol"), task.ExecutionBinding.Symbol))))
-		if filterSym == "*" || strings.EqualFold(filterSym, "ALL") {
-			filterSym = ""
-		}
 		flattened := make([]string, 0, 4)
 		for _, pos := range snap.PaperPositions {
-			if pos.Status != "open" || pos.Quantity <= 0 {
+			if (b.Venue != "" && b.Venue != pos.Venue) || pos.Status != "open" || pos.Quantity <= 0 {
 				continue
 			}
 			if filterSym != "" && !strings.EqualFold(pos.Symbol, filterSym) {
@@ -721,7 +726,7 @@ func (s *Store) evalNewsRiskActionNode(ctx context.Context, node tasks.WorkflowN
 				closeSide = trade.SideBuy
 			}
 			// Submit defensive ReduceOnly market order so story/cluster risk caps are explicitly bypassed.
-			plan, _, _, rErr := s.routeWorkflowOrderWithApproval(ctx, task, input.RunID, node.ID, trade.OrderRequest{
+			plan, _, _, rErr := s.RouteOrder(ctx, task, input.RunID, node.ID, trade.OrderRequest{
 				Venue:      pos.Venue,
 				Symbol:     pos.Symbol,
 				Interval:   "15m",
@@ -734,11 +739,7 @@ func (s *Store) evalNewsRiskActionNode(ctx context.Context, node tasks.WorkflowN
 				AgentNote:  "News risk_action flatten_symbol (reduce-only)",
 			})
 			if rErr != nil {
-				// Fallback to direct paper close if plan submission returned an error.
-				if _, cErr := ts.ClosePaperPosition(ctx, pos.ID, 0); cErr != nil {
-					return "", "", "", rErr
-				}
-				flattened = append(flattened, pos.Symbol)
+				return "", "", "", rErr
 			} else if plan != nil {
 				flattened = append(flattened, pos.Symbol)
 			}
@@ -751,7 +752,7 @@ func (s *Store) evalNewsRiskActionNode(ctx context.Context, node tasks.WorkflowN
 	}
 }
 
-func (s *Store) evalPolymarketOrderNode(ctx context.Context, node tasks.WorkflowNode, cfg map[string]any, task tasks.Task, input tasks.RunInput, graphContext map[string]any) (actionTaken string, rejectCode string, summary string, err error) {
+func (s Runtime) evalPolymarketOrderNode(ctx context.Context, node tasks.WorkflowNode, cfg map[string]any, task tasks.Task, input tasks.RunInput, graphContext map[string]any) (actionTaken string, rejectCode string, summary string, err error) {
 	marketID := nonEmpty(configString(cfg, "marketId"), contextString(graphContext, "predictionMarketId"))
 	slug := nonEmpty(configString(cfg, "slug"), contextString(graphContext, "predictionSlug"))
 	if marketID == "" && slug == "" {
@@ -772,22 +773,29 @@ func (s *Store) evalPolymarketOrderNode(ctx context.Context, node tasks.Workflow
 	limitPx := configFloat(cfg, "limitPrice", 0)
 	maxSpread := configFloat(cfg, "maxSpreadPct", 8.0)
 
-	// Fail-safe Paper-first default; live execution requires explicit EVM wallet binding AND auto approval (non-tainted).
+	// A news node may narrow an approved action, never select its own wallet.
 	execMode := strings.ToLower(strings.TrimSpace(configString(cfg, "executionMode")))
-	walletID := nonEmpty(configString(cfg, "walletId"), strings.TrimPrefix(strings.TrimSpace(task.ExecutionBinding.WalletHandle), "@evm:"))
 	if execMode == "" {
-		if walletID != "" && strings.HasPrefix(strings.TrimSpace(task.ExecutionBinding.WalletHandle), "@evm:") && !task.Tainted && task.ApprovalPolicy == tasks.ApprovalAuto {
-			execMode = "live"
-		} else {
-			execMode = "paper"
-		}
+		execMode = "paper"
 	}
-	if execMode == "live" && (task.Tainted || task.ApprovalPolicy != tasks.ApprovalAuto) {
-		return "", tasks.RejectRuleAudit, tasks.FormatRejection(tasks.RejectRuleAudit, "live polymarket_order requires non-tainted auto approval policy; switch to paper or approve manually"), nil
+	walletID := ""
+	if execMode == "live" {
+		b := task.ExecutionBinding
+		walletID = strings.TrimPrefix(strings.TrimSpace(b.WalletHandle), "@evm:")
+		nodeWallet := strings.TrimSpace(configString(cfg, "walletId"))
+		network := nonEmpty(configString(cfg, "network"), "polygon")
+		if task.Tainted || task.ApprovalPolicy != tasks.ApprovalAuto || task.Status != tasks.StatusActive || !strings.HasPrefix(b.WalletHandle, "@evm:") || walletID == "" || nodeWallet != "" && nodeWallet != walletID || b.Venue != "polymarket" || b.Cluster != network {
+			return "", tasks.RejectRuleAudit, tasks.FormatRejection(tasks.RejectRuleAudit, "live Polymarket action requires the active approved account and network"), nil
+		}
+		if err := s.requireGrant(ctx, task); err != nil {
+			return "", tasks.RejectRuleAudit, err.Error(), err
+		}
+	} else if execMode != "paper" {
+		return "", tasks.RejectRuleAudit, "unsupported prediction execution mode", nil
 	}
 
 	reqAudit := true
-	rec, oErr := s.ExecutePolymarketOrder(ctx, predictions.OrderRequest{
+	rec, oErr := s.Predict(ctx, predictions.OrderRequest{
 		MarketID:         marketID,
 		Slug:             slug,
 		Question:         contextString(graphContext, "predictionQuestion"),
@@ -806,7 +814,7 @@ func (s *Store) evalPolymarketOrderNode(ctx context.Context, node tasks.Workflow
 		AllowSubjective:  configBoolDefault(cfg, "allowSubjective", false),
 	})
 	if oErr != nil {
-		if errors.Is(oErr, ErrPolymarketRuleVeto) {
+		if errors.Is(oErr, predictions.ErrRuleVeto) {
 			return "", tasks.RejectRuleAudit, tasks.FormatRejection(tasks.RejectRuleAudit, rec.RuleAudit.Summary), nil
 		}
 		if errors.Is(oErr, trade.ErrStoryRiskRejected) {
@@ -820,7 +828,7 @@ func (s *Store) evalPolymarketOrderNode(ctx context.Context, node tasks.Workflow
 	return "polymarket_order_" + rec.Status, "", fmt.Sprintf("Polymarket %s %s $%.2f @ %.2f (%s: %s)", strings.ToUpper(side), outcome, rec.NotionalUSD, rec.LimitPrice, rec.ExecutionMode, rec.ID), nil
 }
 
-func (s *Store) evalNewsReflectNode(ctx context.Context, cfg map[string]any, task tasks.Task, graphContext map[string]any) string {
+func (s Runtime) ReflectNews(ctx context.Context, cfg map[string]any, task tasks.Task, graphContext map[string]any) string {
 	storyID := contextString(graphContext, "storyId")
 	sym := nonEmpty(configString(cfg, "symbol"), nonEmpty(contextString(graphContext, "symbol"), task.ExecutionBinding.Symbol))
 	venue := nonEmpty(configString(cfg, "venue"), nonEmpty(contextString(graphContext, "venue"), nonEmpty(task.ExecutionBinding.Venue, "hyperliquid")))
@@ -832,7 +840,7 @@ func (s *Store) evalNewsReflectNode(ctx context.Context, cfg map[string]any, tas
 		"windows": []string{"+15m", "+4h", "+24h"},
 	}
 	if sym != "" {
-		if md, mErr := s.marketDataService(); mErr == nil && md != nil {
+		if md, mErr := s.Market(); mErr == nil && md != nil {
 			if cs, cErr := md.GetCandles(ctx, venue, sym, "15m", marketdata.TransformOptions{Style: marketdata.StyleStandard}, 4); cErr == nil && len(cs.Candles) > 0 {
 				curPx := cs.Candles[len(cs.Candles)-1].Close
 				eval["currentPrice"] = curPx
@@ -858,7 +866,7 @@ func (s *Store) evalNewsReflectNode(ctx context.Context, cfg map[string]any, tas
 			}
 		}
 		if px > 0 {
-			if wi, wErr := s.worldIntelService(); wErr == nil && wi != nil {
+			if wi, wErr := s.Intel(); wErr == nil && wi != nil {
 				dir := 1
 				if strings.EqualFold(contextString(graphContext, "sentiment"), "bearish") {
 					dir = -1
@@ -872,7 +880,7 @@ func (s *Store) evalNewsReflectNode(ctx context.Context, cfg map[string]any, tas
 					Direction:    dir,
 					EntryPrice:   px,
 					EntryYesProb: yp,
-					EntryAt:      s.now().UTC().Unix(),
+					EntryAt:      s.Now().UTC().Unix(),
 				})
 				eval["delayedCheckpointScheduled"] = true
 			}
@@ -903,102 +911,4 @@ func truncateSummary(s string, maxLen int) string {
 		return s
 	}
 	return s[:maxLen-1] + "…"
-}
-
-func toolTasksRejectionTrace(ctx context.Context, s *Store, _ string, args json.RawMessage) (any, error) {
-	var in struct {
-		TaskID string `json:"taskId"`
-		Limit  int    `json:"limit"`
-	}
-	_ = json.Unmarshal(args, &in)
-	limit := in.Limit
-	if limit <= 0 || limit > 30 {
-		limit = 10
-	}
-	eng, err := s.tasksEngine()
-	if err != nil || eng == nil {
-		return nil, errors.New("tasks engine unavailable")
-	}
-
-	type traceEntry struct {
-		TaskID          string                   `json:"taskId"`
-		TaskName        string                   `json:"taskName"`
-		RunID           string                   `json:"runId"`
-		Status          string                   `json:"status"`
-		ActionTaken     string                   `json:"actionTaken,omitempty"`
-		DecisionSummary string                   `json:"decisionSummary,omitempty"`
-		FinishedAt      int64                    `json:"finishedAt"`
-		Rejection       *tasks.WorkflowRejection `json:"rejection,omitempty"`
-		NodeTraces      []tasks.NodeTrace        `json:"nodeTraces,omitempty"`
-		Error           string                   `json:"error,omitempty"`
-	}
-
-	var targetTasks []tasks.Task
-	if tid := strings.TrimSpace(in.TaskID); tid != "" {
-		t, gErr := eng.Store().GetTask(ctx, tid)
-		if gErr != nil {
-			return nil, gErr
-		}
-		targetTasks = []tasks.Task{t}
-	} else {
-		list, lErr := eng.Store().ListTasks(ctx, tasks.TaskFilter{Limit: 30})
-		if lErr != nil {
-			return nil, lErr
-		}
-		targetTasks = list
-	}
-
-	out := make([]traceEntry, 0, limit)
-	for _, t := range targetTasks {
-		runs, rErr := eng.Store().ListRuns(ctx, t.ID, limit)
-		if rErr != nil {
-			continue
-		}
-		for _, r := range runs {
-			rej := tasks.ParseRunRejection(r.ResultJSON)
-			if rej == nil && r.Status != "skipped" && r.Status != "failed" && r.Status != "rejected" {
-				continue
-			}
-			var parsed struct {
-				NodeTraces []tasks.NodeTrace `json:"nodeTraces,omitempty"`
-			}
-			_ = json.Unmarshal([]byte(r.ResultJSON), &parsed)
-			out = append(out, traceEntry{
-				TaskID:          t.ID,
-				TaskName:        t.Name,
-				RunID:           r.ID,
-				Status:          r.Status,
-				ActionTaken:     r.ActionTaken,
-				DecisionSummary: r.DecisionSummary,
-				FinishedAt:      r.FinishedAt,
-				Rejection:       rej,
-				NodeTraces:      parsed.NodeTraces,
-				Error:           r.Error,
-			})
-			if len(out) >= limit {
-				break
-			}
-		}
-		if len(out) >= limit {
-			break
-		}
-	}
-
-	var recentLogs []tasks.TaskLog
-	if tid := strings.TrimSpace(in.TaskID); tid != "" {
-		if logs, lErr := eng.Store().ListLogs(ctx, tid, 20); lErr == nil {
-			for _, lg := range logs {
-				if lg.Stage == "rejection" || lg.Level == "warn" || lg.Level == "error" {
-					recentLogs = append(recentLogs, lg)
-				}
-			}
-		}
-	}
-
-	return map[string]any{
-		"count":          len(out),
-		"rejections":     out,
-		"rejectionLogs":  recentLogs,
-		"filteredTaskId": strings.TrimSpace(in.TaskID),
-	}, nil
 }

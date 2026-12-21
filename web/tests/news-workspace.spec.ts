@@ -20,15 +20,10 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
   await start(true, "127.0.0.1:0", "local", false);
 
   const external: string[] = [];
-  let allowStubbedLiveTvFrame = false;
+
   page.on("request", (r) => {
     const parsed = new URL(r.url());
-    if (
-      allowStubbedLiveTvFrame &&
-      parsed.origin === "https://www.youtube-nocookie.com"
-    ) {
-      return;
-    }
+
     if (
       (parsed.protocol === "http:" || parsed.protocol === "https:") &&
       !ownedFixtureOrigins.has(parsed.origin)
@@ -69,14 +64,11 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
   await page.getByTestId("wire-mode-all").click();
 
   if (!isMobile) {
-    // All 8 independent panes of Markets (including clean modal-first Global Live TV) are visible simultaneously with ZERO colored header dots or strip bars.
-    await expect(page.locator(".nws-grid-tile")).toHaveCount(8);
+    // The approved Markets template contains seven panes and no embedded TV.
+    await expect(page.locator(".nws-grid-tile")).toHaveCount(7);
     await expect(page.getByTestId("terminal-panel-heatmap")).toBeVisible();
     await expect(page.getByTestId("heatmap-breadth-strip")).toHaveCount(0);
-    await expect(page.getByTestId("terminal-panel-livetv")).toBeVisible();
-    await expect(
-      page.getByTestId("terminal-panel-livetv").locator("iframe"),
-    ).toHaveCount(0);
+    await expect(page.getByTestId("terminal-panel-livetv")).toHaveCount(0);
     await expect(page.getByTestId("news-situation-map")).toHaveCount(0);
     await expect(page.getByTestId("terminal-panel-watchlist")).toBeVisible();
     await expect(page.getByTestId("terminal-panel-scatter")).toBeVisible();
@@ -123,7 +115,7 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
       page.getByTestId(`grid-add-tab-pop-${wireTileId}`),
     ).toBeVisible();
     await page.getByTestId("grid-add-tab-kind-story").click();
-    await expect(page.locator(".nws-grid-tile")).toHaveCount(8);
+    await expect(page.locator(".nws-grid-tile")).toHaveCount(7);
     await expect(
       page.locator(`[data-testid^="grid-tab-${wireTileId}-"]`),
     ).toHaveCount(2);
@@ -160,14 +152,12 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
     await page.getByTestId("terminal-topic-btn").click();
     await page.getByTestId("terminal-lens-all").click();
 
-    // 1a. Switchable zero-tab Desk Templates (Geo War Room shows Map + Live TV with zero iframes).
+    // 1a. Switchable zero-tab Desk Templates (Geo War Room shows Map without Live TV).
     await page.getByTestId("terminal-templates-btn").click();
     await expect(page.getByTestId("terminal-templates-modal")).toBeVisible();
     await page.getByTestId("template-card-geo-war-room").click();
     await expect(page.getByTestId("news-situation-map")).toBeVisible();
-    const liveTvPanel = page.getByTestId("terminal-panel-livetv");
-    await expect(liveTvPanel).toBeVisible();
-    await expect(liveTvPanel.locator("iframe")).toHaveCount(0);
+    await expect(page.getByTestId("terminal-panel-livetv")).toHaveCount(0);
     await page.getByTestId("terminal-templates-btn").click();
     await page.getByTestId("template-card-markets-command").click();
     await expect(page.getByTestId("terminal-panel-heatmap")).toBeVisible();
@@ -183,6 +173,16 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
     const addedTile = page
       .locator('[data-testid^="grid-tile-pane-wire-"]')
       .last();
+    const addedSignal = addedTile.getByRole("button", {
+      name: "Signal",
+      exact: true,
+    });
+    await addedSignal.click();
+    await expect(addedSignal).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByTestId("wire-mode-all")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
     const addedId = (
       (await addedTile.getAttribute("data-testid")) || ""
     ).replace("grid-tile-", "");
@@ -266,9 +266,9 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
   await sortGroup.getByRole("button", { name: "Latest", exact: true }).click();
   await regionGroup.getByRole("button", { name: /^All/ }).click();
 
-  // 3. Streamlined 4-tab #news bar (Terminal | Wire | Calendar | Predictions): verify Macro & SEC preset, Calendar Grid default + List toggle + FRED Macro strip, Predictions, and Data & APIs.
+  // 3. Streamlined 4-tab #news bar (Terminal | Wire | Calendar | Predictions): verify Macro preset, Calendar Grid default + List toggle + FRED Macro strip, Predictions, and Data & APIs.
   await expect(page.locator(".nws-subbar [role='tab']")).toHaveCount(4);
-  await page.getByTestId("news-preset-macro_sec").click();
+  await page.getByTestId("news-preset-macro").click();
   await expect(page.getByTestId("intel-events-list")).toContainText(
     "Federal Reserve",
   );
@@ -330,7 +330,7 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
     .getByTestId("news-stage2-triage-form")
     .getByRole("button", { name: "Save", exact: true })
     .click();
-  await expect(dataHub.getByTestId("news-xlist-form")).toBeVisible();
+  await expect(dataHub.getByTestId("news-xlist-form")).toHaveCount(0);
   await expect(dataHub.getByTestId("news-api-row-marketaux")).toBeVisible();
   await expect(dataHub.getByTestId("news-api-row-fmp")).toBeVisible();
   await expect(dataHub.getByTestId("news-api-row-twelvedata")).toBeVisible();
@@ -364,7 +364,7 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
     .getByTestId("news-translation-toggle")
     .click();
 
-  // 3b. Verify Theme-Aware Live Market Tape + Audio Squawk toggle (muted by default), opt-in Live Streams modal (zero background iframes), and Story Impact Graph toggle.
+  // 3b. Verify Theme-Aware Live Market Tape + Audio Squawk toggle (muted by default), no background iframes, and Story Impact Graph toggle.
   await expect(page.getByTestId("news-market-tape")).toBeVisible();
   const squawkBtn = page.getByTestId("news-squawk-toggle");
   await expect(squawkBtn).toHaveAttribute("aria-pressed", "false");
@@ -375,38 +375,8 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
 
   await expect(page.getByTestId("terminal-ai-brief-btn")).toHaveCount(0);
   expect(external).toEqual([]);
-  await page.route("https://www.youtube-nocookie.com/**", (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: "text/html",
-      body: "<!doctype html><html><body>Fixture Live Stream</body></html>",
-    }),
-  );
-  allowStubbedLiveTvFrame = true;
-  await page.getByTestId("livetv-channels-btn").click();
-  const streamsModal = page.getByTestId("news-live-streams-modal");
-  await expect(streamsModal).toBeVisible();
-  await expect(streamsModal.locator("iframe")).toHaveCount(0);
-  await streamsModal.getByTestId("stream-embed-bloomberg").click();
-  await expect(streamsModal).toHaveCount(0);
-  await expect(page.getByTestId("inline-tv-stage")).toBeVisible();
-  await expect(
-    page.getByTestId("inline-tv-stage").locator("iframe"),
-  ).toHaveCount(1);
-  await page.getByTestId("livetv-expand-modal-btn").click();
-  await expect(streamsModal).toBeVisible();
-  await expect(
-    streamsModal.getByTestId("news-live-stream-player"),
-  ).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(streamsModal).toHaveCount(0);
-  await page
-    .getByTestId("inline-tv-stage")
-    .getByRole("button", { name: "Hide embedded player" })
-    .click();
-  await expect(page.getByTestId("inline-tv-standby")).toBeVisible();
-  allowStubbedLiveTvFrame = false;
-  await page.unroute("https://www.youtube-nocookie.com/**");
+  await expect(page.getByTestId("livetv-channels-btn")).toHaveCount(0);
+  await expect(page.locator("iframe")).toHaveCount(0);
 
   await page.getByTestId("reader-view-graph").click();
   await expect(page.getByTestId("story-impact-graph")).toBeVisible();
@@ -528,4 +498,89 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
 
   expect(external).toEqual([]);
   expect(errors).toEqual([]);
+});
+
+test("News desk adopts clean edits, protects pending edits and suspends hidden market reads", async ({
+  page,
+  context,
+}) => {
+  test.setTimeout(60000);
+  await stop();
+  await start(true, "127.0.0.1:0", "local", false);
+  const key = "fased.news.terminal.grid.v5";
+  const other = await context.newPage();
+  await other.goto(url + "/#news");
+  await page.goto(url + "/#news");
+  const choose = async (topic: string) => {
+    await page.getByTestId("terminal-topic-btn").click();
+    await page.getByTestId("terminal-lens-" + topic).click();
+  };
+  const button = other.getByTestId("terminal-topic-btn");
+  await expect(button).toBeVisible();
+  await choose("macro");
+  await expect(button).toContainText("Macro");
+  await page.evaluate(
+    (k) =>
+      new Promise<void>((ready) => {
+        void navigator.locks.request(
+          k,
+          () =>
+            new Promise<void>((release) => {
+              window.addEventListener("unlock-news", () => release(), {
+                once: true,
+              });
+              ready();
+            }),
+        );
+      }),
+    key,
+  );
+  await choose("crypto");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        async (k) =>
+          (await navigator.locks.query()).pending?.some(
+            (item) => item.name === k,
+          ),
+        key,
+      ),
+    )
+    .toBe(true);
+  const saved = await other.evaluate((k) => {
+    const store = JSON.parse(localStorage.getItem(k)!);
+    store.desks[store.activeDeskId].topic = "geo";
+    const raw = JSON.stringify(store);
+    localStorage.setItem(k, raw);
+    return raw;
+  }, key);
+  await page.evaluate(() => window.dispatchEvent(new Event("unlock-news")));
+  await expect(
+    page.getByRole("status").filter({ hasText: "Local edits are unsaved" }),
+  ).toBeVisible();
+  await expect(page.getByTestId("terminal-topic-btn")).toContainText("Crypto");
+  expect(await page.evaluate((k) => localStorage.getItem(k), key)).toBe(saved);
+  await other.close();
+  const visibility = async (hidden: boolean) =>
+    page.evaluate((h) => {
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        value: h ? "hidden" : "visible",
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+  await visibility(true);
+  let reads = 0;
+  page.on("request", (req) => {
+    if (new URL(req.url()).pathname.endsWith("/market/watchlists")) reads++;
+  });
+  await page.evaluate(async () => {
+    window.dispatchEvent(new Event("fased:watchlists-updated"));
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
+  });
+  expect(reads).toBe(0);
+  await visibility(false);
+  await expect.poll(() => reads).toBe(1);
 });

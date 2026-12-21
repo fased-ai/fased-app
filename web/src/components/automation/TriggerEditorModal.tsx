@@ -173,7 +173,7 @@ export function TriggerEditorModal({
             <select
               id="auto-trig-action"
               aria-label={t("Action")}
-              value={actionType === "jev_triage" ? "ai_triage" : actionType}
+              value={actionType}
               onChange={(e) =>
                 setActionType(e.target.value as TriggerActionType)
               }

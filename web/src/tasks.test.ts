@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  handoffTaskDraftToTasks,
+  consumeTaskDraft,
   autoLayoutWorkflowGraph,
   computeBezierPath,
   defaultDefaultsForDomain,
@@ -162,4 +164,32 @@ describe("tasks formatters and defaults", () => {
       expect(subtypes.has(required)).toBe(true);
     }
   });
+});
+
+it("hands a composer draft across workspaces once and discards malformed input", () => {
+  const store = new Map<string, string>();
+  vi.stubGlobal("sessionStorage", {
+    setItem: (k: string, v: string) => store.set(k, v),
+    getItem: (k: string) => store.get(k),
+    removeItem: (k: string) => store.delete(k),
+  });
+  vi.stubGlobal("window", { location: { hash: "" } });
+  try {
+    const draft = {
+      name: "Catalyst",
+      approvalPolicy: "manual" as const,
+      macroBlackoutMin: 30,
+    };
+    handoffTaskDraftToTasks(draft);
+    expect(window.location.hash).toBe("#tasks");
+    expect(consumeTaskDraft()).toEqual(draft);
+    expect(consumeTaskDraft()).toBeNull();
+    for (const raw of ["[1]", "{", "null"]) {
+      sessionStorage.setItem("fased.task.draft.v1", raw);
+      expect(consumeTaskDraft()).toBeNull();
+      expect(store.size).toBe(0);
+    }
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

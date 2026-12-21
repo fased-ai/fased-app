@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/tradeexec"
 )
 
 func marketJSONResponse(status int, body string) *http.Response {
@@ -58,12 +59,12 @@ func TestAtomicAmountHelpers(t *testing.T) {
 		{"12345678901234567890", 6, "", true},
 	}
 	for _, tc := range parseCases {
-		got, err := parseDecimalToAtomic(tc.amount, tc.decimals)
+		got, err := tradeexec.ParseDecimalToAtomic(tc.amount, tc.decimals)
 		if (err != nil) != tc.wantErr {
-			t.Fatalf("parseDecimalToAtomic(%q, %d) err = %v, wantErr=%v", tc.amount, tc.decimals, err, tc.wantErr)
+			t.Fatalf("tradeexec.ParseDecimalToAtomic(%q, %d) err = %v, wantErr=%v", tc.amount, tc.decimals, err, tc.wantErr)
 		}
 		if !tc.wantErr && got != tc.want {
-			t.Fatalf("parseDecimalToAtomic(%q, %d) = %q, want %q", tc.amount, tc.decimals, got, tc.want)
+			t.Fatalf("tradeexec.ParseDecimalToAtomic(%q, %d) = %q, want %q", tc.amount, tc.decimals, got, tc.want)
 		}
 	}
 }

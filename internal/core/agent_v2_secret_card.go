@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+
+	"github.com/fased-ai/fased-app/internal/agents"
+	"github.com/fased-ai/fased-app/internal/providers"
 )
 
 const (
@@ -47,37 +50,37 @@ func supportedSecretCardProvider(raw string) (string, string, bool) {
 	if id == "" || id == "local" || id == "test" {
 		return "", "", false
 	}
-	def, ok := providerDefinitionFor(id)
+	def, ok := providers.ProviderDefinitionFor(id)
 	if !ok {
 		return "", "", false
 	}
 	return id, def.Name, true
 }
 
-func previewRequestSecret(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (approvalDraft, error) {
+func previewRequestSecret(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
 	var a requestSecretArgs
 	if err := decodeToolArgs(rawArgs, &a); err != nil {
-		return approvalDraft{}, err
+		return agents.Draft{}, err
 	}
 	kind := strings.TrimSpace(a.Kind)
 	reason := strings.TrimSpace(a.Reason)
 	if len(reason) > 280 {
-		reason = sanitizeV2MemorySnippet(reason, 280)
+		reason = agents.MemorySnippet(reason, 280)
 	}
-	osVault := s != nil && s.osVaultSecretsAvailable(ctx)
+	osVault := s != nil && s.AI.OsVaultSecretsAvailable(ctx)
 
 	switch kind {
 	case secretCardKindProviderAPIKey:
 		providerID, displayName, ok := supportedSecretCardProvider(a.Provider)
 		if !ok {
-			return approvalDraft{}, errors.New("request_secret provider_api_key requires a supported cloud provider")
+			return agents.Draft{}, errors.New("request_secret provider_api_key requires a supported cloud provider")
 		}
 		label := strings.TrimSpace(a.Label)
 		if label == "" {
 			label = displayName + " API key"
 		}
 		if len(label) > 80 {
-			label = sanitizeV2Title(label, displayName+" API key")
+			label = agents.SanitizeTitle(label, displayName+" API key")
 		}
 		summary := "Enter " + displayName + " API key to save encrypted in vault"
 		if reason != "" {
@@ -90,14 +93,14 @@ func previewRequestSecret(ctx context.Context, s *Store, _ string, rawArgs json.
 			Reason:           reason,
 			OSVaultAvailable: osVault,
 		})
-		return approvalDraft{
+		return agents.Draft{
 			Title:       "Secret request: " + displayName + " API key",
-			Summary:     sanitizeV2Title(summary, displayName+" API key"),
+			Summary:     agents.SanitizeTitle(summary, displayName+" API key"),
 			PayloadJSON: string(payload),
 		}, nil
 
 	default:
-		return approvalDraft{}, errors.New("request_secret kind must be provider_api_key")
+		return agents.Draft{}, errors.New("request_secret kind must be provider_api_key")
 	}
 }
 
@@ -135,13 +138,10 @@ func executeRequestSecretWithInput(ctx context.Context, s *Store, ap AgentApprov
 		if !ok {
 			return nil, errors.New("unsupported provider for secret request")
 		}
-		s.provider.mu.Lock()
-		apiCreds := s.provider.apiCredentials
+		apiCreds := s.AI.Available()
 		fixture := s.providerFixture
-		s.provider.mu.Unlock()
-
 		mode := providerID
-		if !apiCreds || (fixture && testAICredential(val)) {
+		if !apiCreds || (fixture && providers.TestAICredential(val)) {
 			mode = "test"
 		}
 		name := strings.TrimSpace(secret.Name)
@@ -149,9 +149,9 @@ func executeRequestSecretWithInput(ctx context.Context, s *Store, ap AgentApprov
 			name = displayName
 		}
 		if len(name) > 80 {
-			name = sanitizeV2Title(name, displayName)
+			name = agents.SanitizeTitle(name, displayName)
 		}
-		view, err := s.ChangeAIConnection(ctx, AIConnectionCommand{
+		view, err := s.AI.ChangeAIConnection(ctx, AIConnectionCommand{
 			Action:         "add",
 			Provider:       providerID,
 			CredentialMode: mode,

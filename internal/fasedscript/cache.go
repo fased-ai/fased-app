@@ -3,6 +3,7 @@ package fasedscript
 import (
 	"container/list"
 	"crypto/sha256"
+	"encoding/hex"
 	"strings"
 	"sync"
 )
@@ -100,4 +101,10 @@ var defaultProgramCache = NewProgramCache(defaultProgramCacheCap)
 // keyed by (scriptID, sha256(source)).
 func CompileCached(scriptID, source string) (*Program, error) {
 	return defaultProgramCache.Compile(scriptID, source)
+}
+
+// SourceDigest binds a saved deployment to the exact program bytes.
+func SourceDigest(source string) string {
+	sum := sha256.Sum256([]byte(source))
+	return hex.EncodeToString(sum[:])
 }

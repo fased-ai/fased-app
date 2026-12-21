@@ -353,7 +353,7 @@ export type TaskDetail = {
   lessons?: TaskLesson[];
 };
 
-export type SwarmChildSpec = {
+export type TaskWorkflowChildSpec = {
   name: string;
   templateId?: string;
   goalDomain?: GoalDomain;
@@ -365,7 +365,7 @@ export type SwarmChildSpec = {
   dependsOn?: number[];
 };
 
-export type SwarmRequest = {
+export type TaskWorkflowRequest = {
   name: string;
   goalDomain: GoalDomain;
   goalObjective: string;
@@ -375,10 +375,10 @@ export type SwarmRequest = {
   executionBinding?: ExecutionBinding;
   constraints?: TaskConstraints;
   createdVia?: string;
-  children: SwarmChildSpec[];
+  children: TaskWorkflowChildSpec[];
 };
 
-export type SwarmResponse = {
+export type TaskWorkflowResponse = {
   swarmGroupId: string;
   rootTask: UniversalTask;
   children: UniversalTask[];
@@ -409,7 +409,7 @@ export const TASK_EVENT_TOPICS: Array<{ value: string; label: string }> = [
   { value: "world.prediction", label: "Prediction odds" },
 ];
 
-export function handoffTaskDraftToTasks(draft: {
+export type TaskComposerDraftSeed = {
   name?: string;
   goalDomain?: GoalDomain;
   goalObjective?: string;
@@ -420,10 +420,40 @@ export function handoffTaskDraftToTasks(draft: {
   walletHandle?: string;
   venue?: string;
   symbol?: string;
+  scriptId?: string;
+  strategyId?: string;
+  execMode?: ExecMode;
+  approvalPolicy?: ApprovalPolicy;
+  macroBlackoutMin?: number;
+  macroGuard?: MacroGuardConfig;
+  dailyLossCapUsd?: number;
   workflowGraph?: WorkflowGraph;
-}): void {
+};
+
+const TASK_DRAFT_KEY = "fased.task.draft.v1";
+
+export function saveTaskDraft(draft: TaskComposerDraftSeed) {
+  sessionStorage.setItem(TASK_DRAFT_KEY, JSON.stringify(draft));
+}
+
+// This is a single-use composer suggestion. It never activates a task.
+export function consumeTaskDraft(): TaskComposerDraftSeed | null {
   try {
-    sessionStorage.setItem("fased.task.draft.v1", JSON.stringify(draft));
+    const raw = sessionStorage.getItem(TASK_DRAFT_KEY);
+    if (raw === null) return null;
+    sessionStorage.removeItem(TASK_DRAFT_KEY);
+    const draft = JSON.parse(raw);
+    return draft && typeof draft === "object" && !Array.isArray(draft)
+      ? draft
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function handoffTaskDraftToTasks(draft: TaskComposerDraftSeed): void {
+  try {
+    saveTaskDraft(draft);
   } catch {
     // ignore storage errors
   }
@@ -649,6 +679,7 @@ export function needsStepUpToActivate(
 export async function listUniversalTasks(
   core: AgentV2CoreClient,
   filter: { goal?: string; status?: string; q?: string; limit?: number } = {},
+  signal?: AbortSignal,
 ): Promise<UniversalTask[]> {
   const params = new URLSearchParams();
   if (filter.goal) params.set("goal", filter.goal);
@@ -656,7 +687,12 @@ export async function listUniversalTasks(
   if (filter.q) params.set("q", filter.q);
   if (filter.limit) params.set("limit", String(filter.limit));
   const suffix = params.toString() ? `?${params.toString()}` : "";
-  const res = await core.request<{ tasks: UniversalTask[] }>(`tasks${suffix}`);
+  const res = await core.request<{ tasks: UniversalTask[] }>(
+    `tasks${suffix}`,
+    "GET",
+    undefined,
+    signal,
+  );
   return res.tasks ?? [];
 }
 
@@ -781,11 +817,11 @@ export async function instantiateTaskTemplate(
   return res.task;
 }
 
-export async function createTaskSwarm(
+export async function createTaskWorkflow(
   core: AgentV2CoreClient,
-  req: SwarmRequest,
-): Promise<SwarmResponse> {
-  return core.request<SwarmResponse>("tasks/swarm", "POST", req);
+  req: TaskWorkflowRequest,
+): Promise<TaskWorkflowResponse> {
+  return core.request<TaskWorkflowResponse>("tasks/workflow", "POST", req);
 }
 
 export async function activateUniversalTask(
@@ -833,6 +869,43 @@ export async function deleteUniversalTask(
   id: string,
 ): Promise<void> {
   await core.request(`tasks/${encodeURIComponent(id)}`, "DELETE");
+}
+
+export function isHubDraft(task: UniversalTask) {
+  return task.createdVia === "hub" || task.createdVia === "hub_fork";
+}
+export type PaperReview = {
+  reviewId: string;
+  revision: number;
+  policyHash: string;
+  bars: number;
+  summary: string;
+  asOf: number;
+  evidence: {
+    venue: string;
+    symbol: string;
+    interval: string;
+    first: number;
+    last: number;
+  };
+};
+export function replayDraft(core: AgentV2CoreClient, task: UniversalTask) {
+  return core.request<PaperReview>(
+    `tasks/${encodeURIComponent(task.id)}/replay`,
+    "POST",
+    { policyHash: task.policyHash },
+  );
+}
+export function runReviewedPaper(
+  core: AgentV2CoreClient,
+  id: string,
+  reviewId: string,
+) {
+  return core.request<{ run: TaskRun }>(
+    `tasks/${encodeURIComponent(id)}/paper`,
+    "POST",
+    { reviewId },
+  );
 }
 
 export async function runUniversalTaskNow(
@@ -1252,26 +1325,16 @@ export function parseRunRejection(
   return null;
 }
 
-export async function getTaskGraph(
-  core: AgentV2CoreClient,
-  taskId: string,
-): Promise<WorkflowGraph> {
-  const res = await core.request<{ graph: WorkflowGraph }>(
-    `tasks/${encodeURIComponent(taskId)}/graph`,
-    "GET",
-  );
-  return res.graph;
-}
-
 export async function saveTaskGraph(
   core: AgentV2CoreClient,
   taskId: string,
   graph: WorkflowGraph,
+  policyHash?: string,
 ): Promise<{ task: UniversalTask; graph: WorkflowGraph }> {
   return core.request<{ task: UniversalTask; graph: WorkflowGraph }>(
     `tasks/${encodeURIComponent(taskId)}/graph`,
     "PUT",
-    { graph },
+    { graph, policyHash },
   );
 }
 

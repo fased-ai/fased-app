@@ -117,7 +117,6 @@ func TestPR5D3LosslessWorkflowExportVersionsAndDiffHTTP(t *testing.T) {
 		ExecutionBinding: tasks.ExecutionBinding{
 			WalletHandle:         "@wallet:wlt_secret_custody",
 			AccountID:            "acct-private-99",
-			Broker:               "secret-broker",
 			Venue:                "hyperliquid",
 			Symbol:               "BTC",
 			Cluster:              "mainnet-beta",
@@ -168,7 +167,7 @@ func TestPR5D3LosslessWorkflowExportVersionsAndDiffHTTP(t *testing.T) {
 	}
 
 	// Export task as Hub package and verify all non-custodial fields exported while custody fields are stripped.
-	pkg, err := srv.Store.exportTaskAsHubPackage(t.Context(), origTask.ID, "Builder", "Lossless workflow test", "1.0.0", 0, 0)
+	pkg, err := srv.Store.exportTaskAsHubPackageWithOptions(t.Context(), origTask.ID, "Builder", "Lossless workflow test", "1.0.0", 0, 0, nil, false, 0)
 	if err != nil {
 		t.Fatalf("exportTaskAsHubPackage failed: %v", err)
 	}
@@ -205,7 +204,7 @@ func TestPR5D3LosslessWorkflowExportVersionsAndDiffHTTP(t *testing.T) {
 	if restored.ScheduleSpec.EventFilter != "price:BTC:pct>=1.5" || restored.ScheduleSpec.RoundPhase != "settle" ||
 		restored.Attachments.PersonaID != "prs_quant_pro" || restored.Attachments.ScriptID != "ema-rsi-trend" ||
 		restored.Constraints.DailyLossCapUSD != 75 || restored.Constraints.MacroBlackoutMin != 30 ||
-		restored.ReflectionPolicy.ValidationMode != "quantlab_4gate" || restored.ReflectionPolicy.CadenceRuns != 10 || len(restored.ExecutionBinding.NotificationChannels) != 2 {
+		restored.ReflectionPolicy.ValidationMode != "quantlab_4gate" || restored.ReflectionPolicy.CadenceRuns != 10 || len(restored.ExecutionBinding.NotificationChannels) != 0 {
 		t.Fatalf("lossless fields dropped during export/install: %+v", restored)
 	}
 

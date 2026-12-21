@@ -11,7 +11,6 @@ import type {
   MCPDiscovery,
   ModelManifestStatus,
   SSEFrame,
-  TaskThreadLinks,
 } from "./agents-v2-types";
 
 export function listThreadsV2(
@@ -24,17 +23,6 @@ export function listThreadsV2(
   if (includeArchived) qs.set("archived", "1");
   return core.request<{ threads: AgentThread[] }>(
     `agents/v2/threads?${qs.toString()}`,
-  );
-}
-
-export function listTaskThreadsV2(
-  core: Pick<AgentV2CoreClient, "request">,
-  profileId: string,
-) {
-  const qs = new URLSearchParams();
-  if (profileId) qs.set("profileId", profileId);
-  return core.request<TaskThreadLinks>(
-    `agents/v2/task-threads?${qs.toString()}`,
   );
 }
 

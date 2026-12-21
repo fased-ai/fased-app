@@ -1,4 +1,4 @@
-package core
+package agents
 
 import (
 	"context"
@@ -10,7 +10,12 @@ import (
 	"strings"
 )
 
-const agentProfilesSchemaSQL = `
+type Profiles struct {
+	Memory        *Memory
+	ValidateRoute func(AgentProfile) error
+}
+
+const ProfilesSchemaSQL = `
 CREATE TABLE IF NOT EXISTS profiles(
 	id TEXT PRIMARY KEY,
 	name TEXT NOT NULL,
@@ -68,7 +73,7 @@ func defaultAgentProfiles() []AgentProfile {
 	}
 }
 
-func seedDefaultAgentProfilesLocked(ctx context.Context, tx *sql.Tx, nowUnix int64) error {
+func SeedDefaultAgentProfiles(ctx context.Context, tx *sql.Tx, nowUnix int64) error {
 	var count int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM profiles`).Scan(&count); err != nil {
 		return err
@@ -92,13 +97,13 @@ func validHistoryDays(days int) bool {
 	return days >= 0 && days <= 3650
 }
 
-func (s *Store) validateAgentProfileInput(in AgentProfileInput) (AgentProfile, error) {
+func (s *Profiles) validateAgentProfileInput(in AgentProfileInput) (AgentProfile, error) {
 	name := strings.TrimSpace(in.Name)
-	if !validAgentText(name, 80, true) {
+	if !ValidText(name, 80, true) {
 		return AgentProfile{}, errors.New("profile name must be 1-80 characters")
 	}
 	persona := strings.TrimSpace(in.Persona)
-	if !validAgentText(persona, 2000, false) {
+	if !ValidText(persona, 2000, false) {
 		return AgentProfile{}, errors.New("persona exceeds 2000 characters")
 	}
 	if !validHistoryDays(in.HistoryDays) {
@@ -127,28 +132,7 @@ func (s *Store) validateAgentProfileInput(in AgentProfileInput) (AgentProfile, e
 		}
 		return p, nil
 	}
-	if !validConnectionRef(p.ConnectionRef) || p.Model == "" || p.Model == fixtureAIModel {
-		return AgentProfile{}, errors.New("select an account and current model")
-	}
-	conn, err := s.AIConnection(p.ConnectionRef)
-	if err != nil || conn.Ref == "" || conn.Locked || conn.Disabled || conn.Provider != p.Provider {
-		return AgentProfile{}, errors.New("unlock the selected connection first")
-	}
-	policy := dynamicModelPolicy(conn.Provider, p.Model, conn.AuthMethod)
-	if policy == nil || s.now().Unix() < policy.ReviewedAt || policyProvider(policy) != p.Provider {
-		return AgentProfile{}, errors.New("agent model unavailable")
-	}
-	available := false
-	for _, m := range conn.Catalog.Models {
-		if m.ID == p.Model && m.Selectable {
-			available = true
-			break
-		}
-	}
-	if !available {
-		return AgentProfile{}, errors.New("refresh this account and select an available current model")
-	}
-	return p, nil
+	return p, s.ValidateRoute(p)
 }
 
 func newProfileID(name string) (string, error) {
@@ -178,12 +162,12 @@ func newProfileID(name string) (string, error) {
 	return fmt.Sprintf("%s-%s", slug, hex.EncodeToString(b[:])), nil
 }
 
-func (s *Store) ListAgentProfiles(ctx context.Context) ([]AgentProfile, error) {
-	v2, err := s.ensureAgentV2(ctx)
+func (s *Profiles) ListAgentProfiles(ctx context.Context) ([]AgentProfile, error) {
+	db, err := s.Memory.Open(ctx, false)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := v2.db.QueryContext(
+	rows, err := db.QueryContext(
 		ctx,
 		`SELECT id, name, persona, provider, model, connection_ref, history_days FROM profiles ORDER BY sort_order ASC, id ASC`,
 	)
@@ -202,17 +186,17 @@ func (s *Store) ListAgentProfiles(ctx context.Context) ([]AgentProfile, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) GetAgentProfile(ctx context.Context, id string) (AgentProfile, error) {
+func (s *Profiles) GetAgentProfile(ctx context.Context, id string) (AgentProfile, error) {
 	id = strings.TrimSpace(id)
-	if !validV2ID(id) {
+	if !ValidID(id) {
 		return AgentProfile{}, ErrProfileNotFound
 	}
-	v2, err := s.ensureAgentV2(ctx)
+	db, err := s.Memory.Open(ctx, false)
 	if err != nil {
 		return AgentProfile{}, err
 	}
 	var p AgentProfile
-	err = v2.db.QueryRowContext(
+	err = db.QueryRowContext(
 		ctx,
 		`SELECT id, name, persona, provider, model, connection_ref, history_days FROM profiles WHERE id = ?`,
 		id,
@@ -226,8 +210,8 @@ func (s *Store) GetAgentProfile(ctx context.Context, id string) (AgentProfile, e
 	return p, nil
 }
 
-func (s *Store) CreateAgentProfile(ctx context.Context, in AgentProfileInput) (AgentProfile, error) {
-	v2, err := s.ensureAgentV2(ctx)
+func (s *Profiles) CreateAgentProfile(ctx context.Context, in AgentProfileInput) (AgentProfile, error) {
+	db, err := s.Memory.Open(ctx, false)
 	if err != nil {
 		return AgentProfile{}, err
 	}
@@ -241,9 +225,9 @@ func (s *Store) CreateAgentProfile(ctx context.Context, in AgentProfileInput) (A
 	}
 	p.ID = id
 	var nextSort int
-	_ = v2.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(sort_order), 0) + 1 FROM profiles`).Scan(&nextSort)
-	now := s.now().Unix()
-	if _, err := v2.db.ExecContext(
+	_ = db.QueryRowContext(ctx, `SELECT COALESCE(MAX(sort_order), 0) + 1 FROM profiles`).Scan(&nextSort)
+	now := s.Memory.Now().Unix()
+	if _, err := db.ExecContext(
 		ctx,
 		`INSERT INTO profiles(id,name,persona,provider,model,connection_ref,history_days,sort_order,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`,
 		p.ID, p.Name, p.Persona, p.Provider, p.Model, p.ConnectionRef, p.HistoryDays, nextSort, now,
@@ -253,12 +237,12 @@ func (s *Store) CreateAgentProfile(ctx context.Context, in AgentProfileInput) (A
 	return p, nil
 }
 
-func (s *Store) UpdateAgentProfile(ctx context.Context, id string, in AgentProfileInput) (AgentProfile, error) {
+func (s *Profiles) UpdateAgentProfile(ctx context.Context, id string, in AgentProfileInput) (AgentProfile, error) {
 	id = strings.TrimSpace(id)
-	if !validV2ID(id) {
+	if !ValidID(id) {
 		return AgentProfile{}, ErrProfileNotFound
 	}
-	v2, err := s.ensureAgentV2(ctx)
+	db, err := s.Memory.Open(ctx, false)
 	if err != nil {
 		return AgentProfile{}, err
 	}
@@ -290,8 +274,8 @@ func (s *Store) UpdateAgentProfile(ctx context.Context, id string, in AgentProfi
 		return AgentProfile{}, err
 	}
 	p.ID = id
-	now := s.now().Unix()
-	if _, err := v2.db.ExecContext(
+	now := s.Memory.Now().Unix()
+	if _, err := db.ExecContext(
 		ctx,
 		`UPDATE profiles SET name=?, persona=?, provider=?, model=?, connection_ref=?, history_days=?, updated_at=? WHERE id=?`,
 		p.Name, p.Persona, p.Provider, p.Model, p.ConnectionRef, p.HistoryDays, now, id,
@@ -301,23 +285,23 @@ func (s *Store) UpdateAgentProfile(ctx context.Context, id string, in AgentProfi
 	return p, nil
 }
 
-func (s *Store) DeleteAgentProfile(ctx context.Context, id string) error {
+func (s *Profiles) DeleteAgentProfile(ctx context.Context, id string) error {
 	id = strings.TrimSpace(id)
-	if !validV2ID(id) {
+	if !ValidID(id) {
 		return ErrProfileNotFound
 	}
-	v2, err := s.ensureAgentV2(ctx)
+	db, err := s.Memory.Open(ctx, false)
 	if err != nil {
 		return err
 	}
 	var count int
-	if err := v2.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM profiles`).Scan(&count); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM profiles`).Scan(&count); err != nil {
 		return err
 	}
 	if count <= 1 {
 		return errors.New("at least one agent profile is required")
 	}
-	res, err := v2.db.ExecContext(ctx, `DELETE FROM profiles WHERE id = ?`, id)
+	res, err := db.ExecContext(ctx, `DELETE FROM profiles WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
@@ -326,4 +310,19 @@ func (s *Store) DeleteAgentProfile(ctx context.Context, id string) error {
 		return ErrProfileNotFound
 	}
 	return nil
+}
+
+func (s *Profiles) DefaultProfileID(ctx context.Context) string {
+	if s == nil {
+		return "operator"
+	}
+	if profiles, err := s.ListAgentProfiles(ctx); err == nil && len(profiles) > 0 {
+		for _, p := range profiles {
+			if p.ID == "operator" {
+				return p.ID
+			}
+		}
+		return profiles[0].ID
+	}
+	return "operator"
 }

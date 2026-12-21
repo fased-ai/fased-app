@@ -16,12 +16,7 @@ export type TriggerIndicator =
   "rsi_14" | "ema_cross" | "vwap_cross" | "volume_spike" | "cvd_delta";
 
 export type TriggerActionType =
-  | "notify"
-  | "ai_triage"
-  | "jev_triage"
-  | "agent_prompt"
-  | "paper_alert"
-  | "desk_cycle";
+  "notify" | "ai_triage" | "agent_prompt" | "paper_alert";
 
 export type NotificationSeverity = "info" | "warn" | "critical";
 
@@ -47,8 +42,6 @@ export type TriggerCondition = {
 export type TriggerAction = {
   type: TriggerActionType;
   promptTemplate?: string;
-  deskMode?: "shadow" | "paper";
-  scriptId?: string;
   sendTelegram?: boolean;
   sendWebhook?: boolean;
   severity?: NotificationSeverity;
@@ -70,6 +63,7 @@ export type TriggerDraftSeed = {
 };
 
 export type EventTrigger = {
+  unsupportedAction?: boolean;
   id: string;
   name: string;
   kind: TriggerKind;

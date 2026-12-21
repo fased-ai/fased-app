@@ -252,3 +252,100 @@ test("Tasks Command Center (#tasks): templates, create/edit/run/link/delete, wor
   expect(external, "zero external network requests").toEqual([]);
   expect(errors, "zero console/page errors").toEqual([]);
 });
+
+test("Step 6 owner reviews a local Hub replay before one Paper run across navigation", async ({
+  page,
+}) => {
+  await start(true, "127.0.0.1:0", "local", false);
+  await page.goto(url + "/#tasks");
+  await expect(
+    page.getByRole("heading", { name: "Tasks", level: 1, exact: true }),
+  ).toBeVisible();
+  await page.evaluate(async () => {
+    const token = sessionStorage.getItem("fased.core.session.v1") || "";
+    const auth = { Authorization: "Bearer " + token };
+    const { csrfToken } = await (
+      await fetch("/api/v1/auth/state", { headers: auth })
+    ).json();
+    async function post(path: string, payload: unknown) {
+      const r = await fetch("/api/v1/" + path, {
+        method: "POST",
+        headers: {
+          ...auth,
+          "X-CSRF-Token": csrfToken,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+      });
+      if (!r.ok) throw Error(path + " " + r.status);
+      return r.json();
+    }
+    const { task } = await post("tasks", {
+      name: "BTC manual",
+      goalDomain: "trading",
+      goalObjective: "Review a simulated BTC order",
+      scheduleKind: "interval",
+      scheduleSpec: { intervalSec: 300 },
+      execMode: "standalone",
+      executionBinding: { venue: "hyperliquid", symbol: "BTC" },
+      workflowGraph: {
+        version: 1,
+        nodes: [
+          { id: "t", kind: "trigger", subtype: "interval", label: "Clock" },
+          {
+            id: "a",
+            kind: "action",
+            subtype: "trade_order",
+            label: "Buy BTC",
+            config: { side: "buy", notionalUsd: 100 },
+          },
+        ],
+        edges: [{ id: "e", source: "t", target: "a", condition: "always" }],
+      },
+    });
+    const pkg = await post("hub/export-task", {
+      taskId: task.id,
+      authorName: "Local Tester",
+      version: "1.0.0",
+    });
+    await post("hub/install", {
+      id: pkg.id,
+      version: pkg.version,
+      payloadSha256: pkg.payloadSha256,
+    });
+  });
+  await page.reload();
+  const imported = page
+    .getByRole("listitem")
+    .filter({ hasText: "Imported draft" });
+  await expect(imported).toHaveCount(1);
+  await imported.click();
+  await page
+    .getByRole("button", { name: "Review and replay" })
+    .click({ timeout: 5000 });
+  const review = page.getByRole("dialog", { name: "Review imported workflow" });
+  await expect(review).toContainText("Buy BTC");
+  await review.getByRole("button", { name: "Replay draft" }).click();
+  await expect(review).toContainText("Replay · v");
+  const response = page.waitForResponse(
+    (r) => r.url().endsWith("/paper") && r.request().method() === "POST",
+  );
+  await review.getByRole("button", { name: "Run once in Paper" }).click();
+  const { run } = await (await response).json();
+  expect(run.status).toBe("completed");
+  await page.goto(url + "/#journal");
+  await expect(review).toHaveCount(0);
+  await page.goto(url + "/#tasks");
+  await page.reload();
+  const runs = await page.evaluate(async (id) => {
+    const token = sessionStorage.getItem("fased.core.session.v1");
+    return (
+      await (
+        await fetch("/api/v1/tasks/" + id + "/runs", {
+          headers: { Authorization: "Bearer " + token },
+        })
+      ).json()
+    ).runs;
+  }, run.taskId);
+  expect(runs.map((r: { id: string }) => r.id)).toEqual([run.id]);
+});

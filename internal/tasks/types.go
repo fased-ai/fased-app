@@ -1,12 +1,14 @@
 package tasks
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/scheduler"
@@ -89,7 +91,7 @@ type ScheduleSpec struct {
 	RoundPhase  string `json:"roundPhase,omitempty"` // commit | reveal | settle
 }
 
-// ExecutionBinding links a task to a wallet, exchange/broker venue, or alert channel.
+// ExecutionBinding links a task to a wallet, supported execution target or alert channel.
 type ExecutionBinding struct {
 	WalletHandle         string   `json:"walletHandle,omitempty"` // e.g. @wallet:wlt_...
 	Venue                string   `json:"venue,omitempty"`
@@ -102,19 +104,22 @@ type ExecutionBinding struct {
 
 // TaskAttachments binds composable persona, skills, strategy, script, and AI model overrides.
 type TaskAttachments struct {
-	MiningPolicyHash string   `json:"miningPolicyHash,omitempty"`
-	MiningPublicKey  string   `json:"miningPublicKey,omitempty"`
-	MiningWeights    []uint16 `json:"miningWeightsBps,omitempty"`
-	MiningMode       string   `json:"miningMode,omitempty"`
-	MiningVersion    int64    `json:"miningVersion,omitempty"`
-	PersonaID        string   `json:"personaId,omitempty"`
-	SkillIDs         []string `json:"skillIds,omitempty"`
-	StrategyID       string   `json:"strategyId,omitempty"`
-	ScriptID         string   `json:"scriptId,omitempty"`
-	AIProvider       string   `json:"aiProvider,omitempty"`
-	AIModel          string   `json:"aiModel,omitempty"`
-	HybridCadenceSec int64    `json:"hybridCadenceSec,omitempty"`
-	PromptTemplate   string   `json:"promptTemplate,omitempty"`
+	// Issued by Tasks at activation. Both fields participate in the policy hash.
+	GrantID          string            `json:"grantId,omitempty"`
+	ScriptDigests    map[string]string `json:"scriptDigests,omitempty"`
+	MiningPolicyHash string            `json:"miningPolicyHash,omitempty"`
+	MiningPublicKey  string            `json:"miningPublicKey,omitempty"`
+	MiningWeights    []uint16          `json:"miningWeightsBps,omitempty"`
+	MiningMode       string            `json:"miningMode,omitempty"`
+	MiningVersion    int64             `json:"miningVersion,omitempty"`
+	PersonaID        string            `json:"personaId,omitempty"`
+	SkillIDs         []string          `json:"skillIds,omitempty"`
+	StrategyID       string            `json:"strategyId,omitempty"`
+	ScriptID         string            `json:"scriptId,omitempty"`
+	AIProvider       string            `json:"aiProvider,omitempty"`
+	AIModel          string            `json:"aiModel,omitempty"`
+	HybridCadenceSec int64             `json:"hybridCadenceSec,omitempty"`
+	PromptTemplate   string            `json:"promptTemplate,omitempty"`
 }
 
 // MacroGuardConfig governs automated macro-calendar risk protection for a task.
@@ -334,9 +339,17 @@ type TaskLibraries struct {
 	Templates []TaskTemplate `json:"templates"`
 }
 
+type EventKind string
+
+const (
+	RunCompleted EventKind = "task.run.completed"
+	TasksKilled  EventKind = "tasks.killed"
+)
+
 // TaskEvent is published to live WebSocket listeners on changes or run progress.
 type TaskEvent struct {
-	Event      string     `json:"event"` // task.updated | task.deleted | task.run.started | task.node.completed | task.run.completed | task.approval.created | task.approval.resolved | task.log | tasks.killed
+	Gap        bool       `json:"gap,omitempty"` // This subscriber lost earlier updates. Reload durable state.
+	Event      EventKind  `json:"event"`         // task.updated | task.deleted | task.run.started | task.node.completed | task.run.completed | task.approval.created | task.approval.resolved | task.log | tasks.killed
 	TaskID     string     `json:"taskId,omitempty"`
 	Task       *Task      `json:"task,omitempty"`
 	Run        *TaskRun   `json:"run,omitempty"`
@@ -366,8 +379,8 @@ type TaskFilter struct {
 	Limit      int        `json:"limit,omitempty"`
 }
 
-// SwarmChildSpec configures one child worker in a DAG swarm instantiation.
-type SwarmChildSpec struct {
+// WorkflowChildSpec configures one child worker in a local workflow.
+type WorkflowChildSpec struct {
 	Name       string        `json:"name"`
 	TemplateID string        `json:"templateId,omitempty"`
 	GoalDomain GoalDomain    `json:"goalDomain,omitempty"`
@@ -379,22 +392,22 @@ type SwarmChildSpec struct {
 	DependsOn  []int         `json:"dependsOn,omitempty"` // zero-based indices into Children; default parent root
 }
 
-// SwarmRequest spawns a coordinated DAG task hierarchy from one root request.
-type SwarmRequest struct {
-	Name             string           `json:"name"`
-	GoalDomain       GoalDomain       `json:"goalDomain"`
-	GoalObjective    string           `json:"goalObjective"`
-	ScheduleKind     ScheduleKind     `json:"scheduleKind,omitempty"`
-	ScheduleSpec     ScheduleSpec     `json:"scheduleSpec,omitempty"`
-	ApprovalPolicy   ApprovalPolicy   `json:"approvalPolicy,omitempty"`
-	ExecutionBinding ExecutionBinding `json:"executionBinding,omitempty"`
-	Constraints      TaskConstraints  `json:"constraints,omitempty"`
-	CreatedVia       string           `json:"createdVia,omitempty"`
-	Children         []SwarmChildSpec `json:"children"`
+// WorkflowRequest spawns a coordinated DAG task hierarchy from one root request.
+type WorkflowRequest struct {
+	Name             string              `json:"name"`
+	GoalDomain       GoalDomain          `json:"goalDomain"`
+	GoalObjective    string              `json:"goalObjective"`
+	ScheduleKind     ScheduleKind        `json:"scheduleKind,omitempty"`
+	ScheduleSpec     ScheduleSpec        `json:"scheduleSpec,omitempty"`
+	ApprovalPolicy   ApprovalPolicy      `json:"approvalPolicy,omitempty"`
+	ExecutionBinding ExecutionBinding    `json:"executionBinding,omitempty"`
+	Constraints      TaskConstraints     `json:"constraints,omitempty"`
+	CreatedVia       string              `json:"createdVia,omitempty"`
+	Children         []WorkflowChildSpec `json:"children"`
 }
 
-// SwarmResponse returns the created root task, child tasks, and DAG edges.
-type SwarmResponse struct {
+// WorkflowResponse returns the created root task, child tasks, and DAG edges.
+type WorkflowResponse struct {
 	SwarmGroupID string     `json:"swarmGroupId"`
 	RootTask     Task       `json:"rootTask"`
 	Children     []Task     `json:"children"`
@@ -463,7 +476,7 @@ func ValidEdgeCondition(c EdgeCondition) bool {
 
 // HasLiveWalletBinding reports whether the task targets a live custody wallet reference.
 func (t Task) HasLiveWalletBinding() bool {
-	return strings.HasPrefix(strings.TrimSpace(t.ExecutionBinding.WalletHandle), "@wallet:") ||
+	return strings.TrimSpace(t.ExecutionBinding.WalletHandle) != "" ||
 		strings.TrimSpace(t.ExecutionBinding.AccountID) != ""
 }
 
@@ -505,15 +518,90 @@ func ComputeTaskPolicyHash(t Task) string {
 		ParentTaskID:     strings.TrimSpace(t.ParentTaskID),
 		Tainted:          t.Tainted,
 	}
-	b, _ := json.Marshal(canonical)
+	// Keep existing signer policy identities for mining. Bind all other
+	// reviews to the exact graph, revision and reflection controls.
+	var payload any = canonical
+	if t.GoalDomain != GoalMining {
+		payload = struct {
+			Policy     any
+			Graph      *WorkflowGraph
+			Revision   int
+			Reflection ReflectionPolicy
+		}{canonical, t.WorkflowGraph, t.ActiveRevision, t.ReflectionPolicy}
+	}
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return ""
+	}
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
+}
+
+// Execution targets are independent of watchlists and read-only data sources.
+// Validate saved tasks again on activation and dispatch, including after restart.
+func validateExecutionBinding(b ExecutionBinding) error {
+	if strings.TrimSpace(b.Broker) != "" {
+		return errors.New("unsupported execution broker")
+	}
+	for _, handle := range []string{b.AccountID, b.WalletHandle} {
+		if strings.HasPrefix(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(handle)), "@"), "plugin:") {
+			return errors.New("unsupported execution account")
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(b.Venue)) {
+	case "", "hyperliquid", "lighter", "solana", "onchain", "polymarket", "paper":
+		return nil
+	default:
+		return errors.New("unsupported task execution venue")
+	}
+}
+
+// ValidateOrderTarget checks action configuration both at import and after
+// edge payload mapping. Market data nodes may use independent public feeds.
+func (n WorkflowNode) ValidateOrderTarget(config map[string]any) error {
+	if n.Kind != NodeKindAction {
+		return nil
+	}
+	switch strings.ToLower(strings.TrimSpace(n.Subtype)) {
+	case "trade_order", "twap_order", "grid_ladder", "dca_buy", SubtypePolymarketOrder:
+		var b ExecutionBinding
+		for key, dst := range map[string]*string{"venue": &b.Venue, "accountId": &b.AccountID, "walletHandle": &b.WalletHandle, "broker": &b.Broker} {
+			if v, ok := config[key]; ok && v != nil {
+				text, ok := v.(string)
+				if !ok {
+					return fmt.Errorf("invalid order target field %s", key)
+				}
+				*dst = text
+			}
+		}
+		return validateExecutionBinding(b)
+	}
+	return nil
+}
+
+func (t Task) validateExecutionTarget() error {
+	if t.GoalDomain != GoalMining {
+		if err := validateExecutionBinding(t.ExecutionBinding); err != nil {
+			return err
+		}
+	}
+	if t.WorkflowGraph != nil {
+		for _, n := range t.WorkflowGraph.Nodes {
+			if err := n.ValidateOrderTarget(n.Config); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // NormalizeAndValidate validates task structure and fills defaults safely.
 func NormalizeAndValidate(t *Task) error {
 	if t == nil {
 		return errors.New("task is nil")
+	}
+	if err := t.validateExecutionTarget(); err != nil {
+		return err
 	}
 	t.Name = strings.TrimSpace(t.Name)
 	if t.Name == "" || len(t.Name) > maxTaskNameBytes {
@@ -626,6 +714,22 @@ func CheckChildPrivilege(parent, child Task) error {
 	if approvalRank(child.ApprovalPolicy) > approvalRank(parent.ApprovalPolicy) {
 		return errors.New("child task cannot loosen approvalPolicy beyond parent")
 	}
+	p, c := parent.ExecutionBinding, child.ExecutionBinding
+	if child.HasLiveWalletBinding() && (p.AccountID != c.AccountID || p.WalletHandle != c.WalletHandle || p.Cluster != c.Cluster || p.Venue != c.Venue || p.Symbol != "" && p.Symbol != c.Symbol) {
+		return errors.New("child cannot change execution account, venue, instrument or network")
+	}
+	for _, channel := range c.NotificationChannels {
+		if !slices.Contains(p.NotificationChannels, channel) {
+			return errors.New("child cannot add notification destinations")
+		}
+	}
+	if child.Attachments.AIProvider != "" && child.Attachments.AIProvider != parent.Attachments.AIProvider || child.Attachments.AIModel != "" && child.Attachments.AIModel != parent.Attachments.AIModel {
+		return errors.New("child cannot change the approved model route")
+	}
+	a, b := parent.Constraints, child.Constraints
+	if a.ExpiresAt > 0 && (b.ExpiresAt <= 0 || b.ExpiresAt > a.ExpiresAt) || a.DailyLossCapUSD > 0 && (b.DailyLossCapUSD <= 0 || b.DailyLossCapUSD > a.DailyLossCapUSD) || a.MaxRuns > 0 && (b.MaxRuns <= 0 || b.MaxRuns > a.MaxRuns) || b.CooldownSec < a.CooldownSec {
+		return errors.New("child cannot expand duration, frequency or loss limits")
+	}
 	if child.HasLiveWalletBinding() {
 		if !parent.HasLiveWalletBinding() {
 			return errors.New("child task cannot bind a live wallet when parent has no live wallet")
@@ -648,6 +752,100 @@ func CheckChildPrivilege(parent, child Task) error {
 	}
 	if parent.Constraints.MaxSpendLamports > 0 && (child.Constraints.MaxSpendLamports == 0 || child.Constraints.MaxSpendLamports > parent.Constraints.MaxSpendLamports) {
 		return errors.New("child maxSpendLamports exceeds parent cap")
+	}
+	return nil
+}
+
+// Imported definitions are inert even when restored from an older profile.
+func (t Task) Imported() bool { return t.CreatedVia == "hub" || t.CreatedVia == "hub_fork" }
+
+func (t *Task) clearGrant() {
+	t.Attachments.GrantID = ""
+	t.Attachments.ScriptDigests = nil
+}
+func (t Task) expired(at int64) bool {
+	return t.Constraints.ExpiresAt > 0 && at >= t.Constraints.ExpiresAt
+}
+func sourceHash(source string) string {
+	sum := sha256.Sum256([]byte(source))
+	return hex.EncodeToString(sum[:])
+}
+
+// Compare the actual bytes consumed by the evaluator too, in case an edit
+// races with admission. Replay of an undeployed draft has its own input frame.
+func (t Task) CheckSource(id, source string) error {
+	if (t.Attachments.GrantID != "" || t.Status == StatusActive) && t.Attachments.ScriptDigests[id] != sourceHash(source) {
+		return errors.New("strategy changed, review and reactivate the task")
+	}
+	return nil
+}
+func (t Task) scripts() map[string]string {
+	ids := map[string]string{}
+	add := func(id string) {
+		if id = strings.TrimSpace(id); id != "" {
+			ids[id] = ""
+		}
+	}
+	add(t.Attachments.ScriptID)
+	if t.WorkflowGraph != nil {
+		for _, node := range t.WorkflowGraph.Nodes {
+			if id, ok := node.Config["scriptId"].(string); ok {
+				add(id)
+			}
+		}
+	}
+	return ids
+}
+func (s *Store) issueGrant(ctx context.Context, t *Task) error {
+	if t.GoalDomain == GoalMining {
+		return nil
+	}
+	if t.expired(s.now().Unix()) {
+		return errors.New("task expired")
+	}
+	if err := s.pinScripts(ctx, t); err != nil {
+		return err
+	}
+	t.Attachments.GrantID = randomHexID("grant_")
+	t.PolicyHash = ComputeTaskPolicyHash(*t)
+	return nil
+}
+func (s *Store) pinScripts(ctx context.Context, t *Task) error {
+	ids := t.scripts()
+	for id := range ids {
+		if s.scriptSource == nil {
+			return errors.New("strategy source unavailable")
+		}
+		src, err := s.scriptSource(ctx, id)
+		if err != nil {
+			return err
+		}
+		ids[id] = sourceHash(src)
+	}
+	t.Attachments.ScriptDigests = ids
+	return nil
+}
+func (e *Engine) CheckDeployment(ctx context.Context, t Task) error {
+	if t.GoalDomain == GoalMining {
+		return nil
+	}
+	if t.expired(e.now().Unix()) {
+		return errors.New("task expired")
+	}
+	if t.Status != StatusActive {
+		return nil
+	}
+	for id := range t.scripts() {
+		if e.store.scriptSource == nil {
+			return errors.New("strategy source unavailable")
+		}
+		src, err := e.store.scriptSource(ctx, id)
+		if err != nil {
+			return err
+		}
+		if err = t.CheckSource(id, src); err != nil {
+			return err
+		}
 	}
 	return nil
 }

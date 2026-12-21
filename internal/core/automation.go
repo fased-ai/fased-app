@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,12 +13,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/automation"
-	"github.com/fased-ai/fased-app/internal/decision"
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/marketdata"
+	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/tasks"
 	"github.com/fased-ai/fased-app/internal/telegram"
+	"github.com/fased-ai/fased-app/internal/tradeexec"
 	"github.com/fased-ai/fased-app/internal/worldintel"
 )
 
@@ -25,29 +28,24 @@ func (s *Store) automationService() (*automation.Service, error) {
 	if s == nil {
 		return nil, errors.New("workspace store unavailable")
 	}
-	s.automationMu.Lock()
-	if s.automationSvc != nil {
-		svc := s.automationSvc
-		s.automationMu.Unlock()
-		return svc, nil
-	}
+	return s.automationSvc.load(s, s.openAutomationService, s.notifyReactiveBus)
+}
+
+func (s *Store) openAutomationService(in serviceInputs) (*automation.Service, error) {
 	svc, err := automation.NewService(automation.Config{
-		DataDir:       s.dir,
-		FixtureMode:   s.providerFixture,
-		Now:           s.now,
+		DataDir:       in.dir,
+		FixtureMode:   in.fixture,
+		Now:           in.now,
 		SecretSource:  s.taskSecrets,
 		HTTPTransport: s.automationTransport,
-		MarketReader: func(ctx context.Context, venue, symbol, interval string, limit int) ([]marketdata.Candle, error) {
-			md, mErr := s.marketDataService()
-			if mErr != nil {
-				return nil, mErr
+		RunNoticeChannels: func(ctx context.Context, id string) []string {
+			eng, err := s.tasksEngine()
+			if err != nil {
+				return nil
 			}
-			series, cErr := md.GetCandles(ctx, venue, symbol, interval, marketdata.TransformOptions{Style: marketdata.StyleStandard}, limit)
-			if cErr != nil {
-				return nil, cErr
-			}
-			return series.Candles, nil
+			return eng.Store().RunNoticeChannels(ctx, id)
 		},
+		MarketReader: marketdata.HistoryReader(s.marketDataService).Standard,
 		DrawingReader: func(ctx context.Context, id string) (marketdata.ChartDrawing, bool, error) {
 			md, mErr := s.marketDataService()
 			if mErr != nil {
@@ -69,32 +67,11 @@ func (s *Store) automationService() (*automation.Service, error) {
 			}
 			return wi.ListPredictions(ctx, filter)
 		},
-		Scorer: func(ctx context.Context, req decision.EvaluateRequest) (decision.EvaluateResponse, error) {
-			return s.ClassifyWithAI(ctx, req)
-		},
-		ScriptReader: func(ctx context.Context, scriptID string) (string, error) {
-			ql, qErr := s.quantLabService()
-			if qErr != nil {
-				return "", qErr
-			}
-			rec, found, err := ql.GetScript(ctx, scriptID)
-			if err != nil {
-				return "", err
-			}
-			if !found {
-				return "", os.ErrNotExist
-			}
-			return rec.Source, nil
-		},
-		OnDeskCycle: func(_ context.Context, _ automation.Trigger, _, _, _, _, _ string) (string, error) {
-			return "", errors.New("paper desk cycles are retired; deploy a Strategy to Tasks")
-		},
-		OnAgentPrompt: func(ctx context.Context, tr automation.Trigger, prompt string, untrusted bool) {
-			s.dispatchAutomationAgentPrompt(ctx, tr, prompt, untrusted)
-		},
+		Scorer:        s.AI.ClassifyWithAI,
+		ScriptReader:  s.workflows().ScriptSource,
+		OnAgentPrompt: s.dispatchAutomationAgentPrompt,
 	})
 	if err != nil {
-		s.automationMu.Unlock()
 		return nil, err
 	}
 	svc.SetNotifyHook(func(ctx context.Context, n automation.Notification) string {
@@ -104,9 +81,6 @@ func (s *Store) automationService() (*automation.Service, error) {
 		}
 		return tg.SendNotification(ctx, n)
 	})
-	s.automationSvc = svc
-	s.automationMu.Unlock()
-	s.notifyReactiveBus()
 	return svc, nil
 }
 
@@ -114,28 +88,21 @@ func (s *Store) telegramService() (*telegram.Service, error) {
 	if s == nil {
 		return nil, errors.New("workspace store unavailable")
 	}
+	return s.telegramSvc.load(s, s.openTelegramService, s.notifyReactiveBus)
+}
+
+func (s *Store) openTelegramService(in serviceInputs) (*telegram.Service, error) {
 	autoSvc, err := s.automationService()
 	if err != nil {
 		return nil, err
 	}
-	s.automationMu.Lock()
-	defer s.automationMu.Unlock()
-	if s.telegramSvc != nil {
-		return s.telegramSvc, nil
-	}
-	tg, err := telegram.NewService(telegram.Config{
+	return telegram.NewService(telegram.Config{
 		Secrets:       autoSvc,
 		Hooks:         &coreTelegramHooks{store: s, autoSvc: autoSvc},
-		FixtureMode:   s.providerFixture,
-		Now:           s.now,
+		FixtureMode:   in.fixture,
+		Now:           in.now,
 		HTTPTransport: s.telegramTransport,
 	})
-	if err != nil {
-		return nil, err
-	}
-	s.telegramSvc = tg
-	s.notifyReactiveBus()
-	return tg, nil
 }
 
 func (s *Store) dispatchAutomationAgentPrompt(ctx context.Context, tr automation.Trigger, prompt string, untrusted bool) {
@@ -171,17 +138,17 @@ func (s *Store) dispatchAutomationAgentPrompt(ctx context.Context, tr automation
 	toolsOff := false
 	framedPrompt := prompt
 	if untrusted {
-		framedPrompt = wrapUntrustedContextBlock("untrusted_trigger_event", prompt)
+		framedPrompt = agents.WrapUntrustedContextBlock("untrusted_trigger_event", prompt)
 	}
 	var fallbackMsg string
-	if _, pErr := resolveAgentV2Provider(ctx, s, "", "", "", "", profileID); pErr == nil {
+	if _, pErr := providers.Resolve(ctx, s.AI, "", "", "", "", profileID); pErr == nil {
 		turnCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		_, tErr := s.RunAgentV2Turn(turnCtx, targetID, AgentV2PromptInput{Content: framedPrompt, ToolsEnabled: &toolsOff}, nil)
 		if tErr == nil {
 			return
 		}
-		fallbackMsg = "Trigger recorded. Autonomous AI triage failed: " + sanitizeDiagValue(tErr.Error(), 160)
+		fallbackMsg = "Trigger recorded. Autonomous AI triage failed: " + providers.SanitizeDiagValue(tErr.Error(), 160)
 	} else {
 		fallbackMsg = "Trigger recorded. Connect an AI provider in Settings to run autonomous triage."
 	}
@@ -203,9 +170,7 @@ func (s *Store) notifyApprovalRequired(ctx context.Context, approvalID, title, s
 	if s == nil {
 		return
 	}
-	s.automationMu.Lock()
-	initialized := s.automationSvc != nil
-	s.automationMu.Unlock()
+	initialized := s.automationSvc.current.Load() != nil
 	if !initialized {
 		if _, err := os.Stat(filepath.Join(s.dir, "automation", "automation.sqlite")); err != nil {
 			return
@@ -253,7 +218,7 @@ func (h *coreTelegramHooks) StatusSummary(ctx context.Context) (telegram.StatusS
 	}
 	pendingCount := len(approvals)
 	financialLive := false
-	if accs, aErr := h.store.ListVenueAccounts(ctx); aErr == nil {
+	if accs, aErr := h.store.accounts.List(); aErr == nil {
 		for _, acc := range accs {
 			if !acc.Policy.Frozen && (acc.HasCredentials || acc.CustodyV2Managed) {
 				financialLive = true
@@ -292,7 +257,7 @@ func (h *coreTelegramHooks) ListPendingApprovals(ctx context.Context) ([]telegra
 			ToolName:     ap.ToolName,
 			Title:        ap.Title,
 			Summary:      ap.Summary,
-			AllowButtons: allowTelegramButtonsForApproval(ap.ToolName, ap.PayloadJSON, apTainted),
+			AllowButtons: agents.AllowTelegramButtonsForApproval(ap.ToolName, ap.PayloadJSON, apTainted),
 		})
 	}
 	return out, nil
@@ -313,11 +278,11 @@ func (h *coreTelegramHooks) ResolveApproval(ctx context.Context, id, decisionArg
 		}
 		if decisionArg == "approve" {
 			apTainted := h.store.IsApprovalTainted(ctx, id)
-			if !allowTelegramButtonsForApproval(ap.ToolName, ap.PayloadJSON, apTainted) {
+			if !agents.AllowTelegramButtonsForApproval(ap.ToolName, ap.PayloadJSON, apTainted) {
 				return "", errors.New("high-risk or tainted approvals cannot be approved over Telegram; review and confirm inside Fased UI")
 			}
 		}
-		res, rErr := h.store.ResolveAgentV2Approval(ctx, id, decisionArg, note, false, nil)
+		res, rErr := h.store.ResolveAgentV2ApprovalWithSecret(ctx, id, decisionArg, note, nil, false, nil)
 		if rErr != nil {
 			return "", rErr
 		}
@@ -366,12 +331,12 @@ func (h *coreTelegramHooks) PositionsSummary(ctx context.Context) (string, error
 			}
 		}
 	}
-	if accs, err := h.store.ListVenueAccounts(ctx); err == nil {
+	if accs, err := h.store.accounts.List(); err == nil {
 		for _, acc := range accs {
 			if acc.Venue != "hyperliquid" || acc.Policy.Frozen {
 				continue
 			}
-			hlPos, pErr := h.store.FetchVenueAccountPositions(ctx, acc.ID)
+			hlPos, pErr := tradeexec.ReadPositions(ctx, &h.store.hl, &h.store.lt, acc.ID, "")
 			if pErr != nil {
 				continue
 			}
@@ -410,18 +375,18 @@ func (h *coreTelegramHooks) PnLSummary(ctx context.Context) (string, error) {
 			))
 		}
 	}
-	if accs, err := h.store.ListVenueAccounts(ctx); err == nil {
+	if accs, err := h.store.accounts.List(); err == nil {
 		for _, acc := range accs {
 			if acc.Venue != "hyperliquid" {
 				continue
 			}
-			balAcc, bErr := h.store.FetchVenueAccountBalance(ctx, acc.ID)
+			balAcc, bErr := tradeexec.ReadBalance(ctx, &h.store.hl, &h.store.lt, acc.ID, "")
 			if bErr == nil {
 				acc = balAcc
 			}
 			var uPnL float64
 			openCount := acc.OpenPositions
-			if hlPos, pErr := h.store.FetchVenueAccountPositions(ctx, acc.ID); pErr == nil {
+			if hlPos, pErr := tradeexec.ReadPositions(ctx, &h.store.hl, &h.store.lt, acc.ID, ""); pErr == nil {
 				openCount = len(hlPos)
 				for _, p := range hlPos {
 					uPnL += p.UnrealizedPnL
@@ -433,7 +398,7 @@ func (h *coreTelegramHooks) PnLSummary(ctx context.Context) (string, error) {
 			))
 		}
 	}
-	if eng := h.store.currentTasksEngine(); eng != nil {
+	if eng := h.store.loadedTasksEngine(); eng != nil {
 		if list, err := eng.Store().ListTasks(ctx, tasks.TaskFilter{GoalDomain: tasks.GoalTrading, Limit: 20}); err == nil && len(list) > 0 {
 			nowUTC := h.store.now().UTC()
 			dayStart := time.Date(nowUTC.Year(), nowUTC.Month(), nowUTC.Day(), 0, 0, 0, 0, time.UTC).Unix()
@@ -478,7 +443,7 @@ func (h *coreTelegramHooks) ClosePosition(ctx context.Context, symbol, scope str
 		if isAll && !confirmed {
 			return "", errors.New("closing all live positions requires CONFIRM: /close all live CONFIRM")
 		}
-		accs, err := h.store.ListVenueAccounts(ctx)
+		accs, err := h.store.accounts.List()
 		if err != nil {
 			return "", err
 		}
@@ -487,7 +452,7 @@ func (h *coreTelegramHooks) ClosePosition(ctx context.Context, symbol, scope str
 			if acc.Venue != "hyperliquid" || acc.Policy.Frozen {
 				continue
 			}
-			hlPos, pErr := h.store.FetchVenueAccountPositions(ctx, acc.ID)
+			hlPos, pErr := tradeexec.ReadPositions(ctx, &h.store.hl, &h.store.lt, acc.ID, "")
 			if pErr != nil {
 				continue
 			}
@@ -498,7 +463,7 @@ func (h *coreTelegramHooks) ClosePosition(ctx context.Context, symbol, scope str
 				if !isAll && normalizeTelegramSymbol(pos.Symbol) != normSym && !strings.EqualFold(pos.Symbol, rawSym) {
 					continue
 				}
-				receipt, cErr := h.store.CloseHyperliquidPosition(ctx, acc.ID, HyperliquidPositionActionRequest{Symbol: pos.Symbol})
+				receipt, cErr := h.store.hl.CloseHyperliquidPosition(ctx, acc.ID, tradeexec.HyperliquidPositionActionRequest{Symbol: pos.Symbol})
 				if cErr != nil {
 					return "", cErr
 				}
@@ -544,11 +509,13 @@ func (h *coreTelegramHooks) SetAutomationState(ctx context.Context, action, reas
 	if act == automation.StateActionUnkill {
 		return automation.ControlState{}, errors.New("clearing global emergency kill switch requires owner step-up in the local UI")
 	}
-	st, err := h.autoSvc.SetState(ctx, action, reason, actor)
-	if err == nil && act == automation.StateActionKill {
-		_, _ = h.store.syncGlobalKill(ctx, true, reason, actor)
+	if act == automation.StateActionKill {
+		if _, err := h.store.syncGlobalKill(ctx, true, reason, actor); err != nil {
+			return automation.ControlState{}, err
+		}
+		return h.autoSvc.GetState(ctx)
 	}
-	return st, err
+	return h.autoSvc.SetState(ctx, action, reason, actor)
 }
 
 func (h *coreTelegramHooks) ListTasksSummary(ctx context.Context) (string, error) {
@@ -576,29 +543,18 @@ func (h *coreTelegramHooks) ControlTask(ctx context.Context, action, id, reason,
 	if err != nil {
 		return "", err
 	}
-	switch action {
-	case "pause":
-		t, err := eng.Pause(ctx, id, reason)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("Task %s paused (%s).", t.Name, t.ID), nil
-	case "activate":
-		cur, err := eng.Store().GetTask(ctx, id)
-		if err != nil {
-			return "", err
-		}
-		if cur.NeedsOwnerStepUpToActivate() {
-			return "", errors.New("activating live/autonomous or tainted tasks requires owner confirmation in local UI")
-		}
-		t, err := eng.Activate(ctx, id)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("Task %s activated (%s).", t.Name, t.ID), nil
-	default:
+	if action != "activate" && action != "pause" {
 		return "", fmt.Errorf("unsupported task action %q", action)
 	}
+	control, _, err := eng.ReviewControl(ctx, tasks.Control{Action: action, TaskID: id, Reason: reason})
+	if err != nil {
+		return "", err
+	}
+	result, err := eng.ApplyControl(ctx, control, false)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("Task %s %s (%s).", result.Task.Name, result.Status, result.Task.ID), nil
 }
 
 func (h *coreTelegramHooks) TaskLogsSummary(ctx context.Context, id string) (string, error) {
@@ -681,7 +637,7 @@ func (h *HTTPHandler) automationAPI(w http.ResponseWriter, r *http.Request, toke
 			act := strings.ToLower(strings.TrimSpace(in.Action))
 			autoCtx := ctx
 			if act == automation.StateActionUnkill {
-				if hasPW, _ := h.store.hasPassword(ctx); hasPW {
+				if h.hasAnyOwnerAuth(ctx) {
 					var ok bool
 					autoCtx, ok = h.requireStepUpCtx(w, r, token, "unfreeze", "global")
 					if !ok {
@@ -689,15 +645,20 @@ func (h *HTTPHandler) automationAPI(w http.ResponseWriter, r *http.Request, toke
 					}
 				}
 			}
-			st, err := autoSvc.SetState(autoCtx, in.Action, in.Reason, "owner")
+			var st automation.ControlState
+			if act == automation.StateActionKill || act == automation.StateActionUnkill {
+				state, stopErr := h.store.syncGlobalKill(autoCtx, act == automation.StateActionKill, in.Reason, "owner")
+				if stopErr != nil {
+					writeStopError(w, state, nil)
+					return
+				}
+				st, err = autoSvc.GetState(autoCtx)
+			} else {
+				st, err = autoSvc.SetState(autoCtx, in.Action, in.Reason, "owner")
+			}
 			if err != nil {
 				writeError(w, 400, err.Error())
 				return
-			}
-			if act == automation.StateActionKill {
-				_, _ = h.store.syncGlobalKill(autoCtx, true, in.Reason, "owner")
-			} else if act == automation.StateActionUnkill {
-				_, _ = h.store.syncGlobalKill(autoCtx, false, in.Reason, "owner")
 			}
 			writeJSON(w, 200, st)
 		default:
@@ -907,6 +868,26 @@ func (h *HTTPHandler) automationAPI(w http.ResponseWriter, r *http.Request, toke
 			writeError(w, 405, "method not allowed")
 		}
 
+	case rel == "notifications/retry-webhook":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var input struct {
+			ID string `json:"id"`
+		}
+		if !httpapi.DecodeStrictJSON(w, r, 4096, &input) {
+			return
+		}
+		status, err := autoSvc.RetryWebhook(ctx, input.ID)
+		if err != nil {
+			writeError(w, 409, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]string{"deliveryStatus": status})
 	case rel == "notifications/read":
 		if r.Method != http.MethodPost {
 			writeError(w, 405, "method not allowed")
@@ -1194,81 +1175,27 @@ func (h *HTTPHandler) handleTradingViewWebhook(w http.ResponseWriter, r *http.Re
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 
-	cfg, err := autoSvc.GetInboundWebhookConfig(ctx)
+	alert, normJSON, status, err := autoSvc.AcceptTradingView(ctx, raw, r.Header.Get("X-Fased-Webhook-Secret"), r.Header.Get("X-Fased-Signature-256"))
 	if err != nil {
-		writeError(w, 500, "inbound webhook configuration unavailable")
+		writeError(w, status, err.Error())
 		return
 	}
-	if !cfg.Enabled || !cfg.HasSecret {
-		writeError(w, 403, "inbound TradingView webhook is disabled")
-		return
-	}
-	alert, bodySecret, norm, pErr := automation.ParseTradingViewWebhookPayload(raw, cfg.DefaultVenue)
-	if pErr != nil {
-		writeError(w, 400, pErr.Error())
-		return
-	}
-	if _, vErr := autoSvc.VerifyInboundWebhookRequest(
-		ctx,
-		r.Header.Get("X-Fased-Webhook-Secret"),
-		r.Header.Get("X-Fased-Signature-256"),
-		bodySecret,
-		raw,
-	); vErr != nil {
-		writeError(w, 403, vErr.Error())
-		return
-	}
-	if len(cfg.AllowedSymbols) > 0 {
-		allowed := false
-		for _, sym := range cfg.AllowedSymbols {
-			if strings.EqualFold(strings.TrimSpace(sym), alert.Symbol) {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			writeError(w, 403, "symbol not allowed by inbound webhook policy")
-			return
-		}
-	}
-	if !automation.CheckInboundWebhookReplay(h.store.instanceID, alert.AlertID, h.store.now().Unix()) {
-		writeError(w, 409, "duplicate alertId ignored")
-		return
-	}
-	st, err := autoSvc.GetState(ctx)
-	if err == nil && (st.KillSwitchActive || st.Paused) {
-		writeError(w, 409, "automation is paused or kill switch is active")
-		return
-	}
-	normJSON, _ := json.Marshal(norm)
-	autoSvc.RecordInboundWebhookDelivery(ctx, fmt.Sprintf("%s %s %s", strings.ToUpper(alert.Side), alert.Symbol, alert.Venue))
-	autoSvc.PublishStream(automation.StreamEvent{
-		Type:      "inbound_webhook",
-		Timestamp: h.store.now().UTC().UnixMilli(),
-	})
-
 	eng, err := h.store.tasksEngine()
 	if err != nil {
 		writeError(w, 500, "tasks engine unavailable")
 		return
 	}
+	run, dispatched, err := eng.DispatchWebhook(ctx, alert.TaskID, string(normJSON))
 	if alert.TaskID != "" {
-		t, gErr := eng.Store().GetTask(ctx, alert.TaskID)
-		if gErr != nil {
-			writeError(w, 404, "target task not found")
-			return
-		}
-		if t.Status != tasks.StatusActive {
-			writeError(w, 409, fmt.Sprintf("target task is %s (must be active)", t.Status))
-			return
-		}
-		run, rErr := eng.RunTaskNow(ctx, alert.TaskID, tasks.RunInput{
-			TriggerSource:    "webhook:tradingview",
-			EventTopic:       "webhook.tradingview",
-			EventPayloadJSON: string(normJSON),
-		})
-		if rErr != nil {
-			writeError(w, 400, rErr.Error())
+		if err != nil {
+			switch {
+			case errors.Is(err, sql.ErrNoRows):
+				writeError(w, 404, "target task not found")
+			case errors.Is(err, tasks.ErrWebhookInactive):
+				writeError(w, 409, err.Error())
+			default:
+				writeError(w, 400, err.Error())
+			}
 			return
 		}
 		writeJSON(w, 200, map[string]any{
@@ -1280,7 +1207,7 @@ func (h *HTTPHandler) handleTradingViewWebhook(w http.ResponseWriter, r *http.Re
 		})
 		return
 	}
-	dispatched := eng.EmitEvent(ctx, "webhook.tradingview", string(normJSON))
+
 	writeJSON(w, 200, map[string]any{
 		"ok":             true,
 		"alert":          alert,

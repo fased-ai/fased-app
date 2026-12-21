@@ -18,7 +18,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/providers"
 )
 
 func sseHTTPResponse(lines ...string) *http.Response {
@@ -170,7 +172,7 @@ func TestAgentV2StoreSchemaAndFTS5(t *testing.T) {
 		MessageID: aMsg.ID,
 		CallID:    "call_1",
 		ToolName:  "draft_swap",
-		Tier:      toolTierAction,
+		Tier:      agents.ToolTierAction,
 		ArgsJSON:  `{"fromToken":"USDC","toToken":"SOL","amount":"15","network":"solana-mainnet","rationale":"rebalance"}`,
 		Status:    "awaiting_approval",
 	})
@@ -191,7 +193,7 @@ func TestAgentV2StoreSchemaAndFTS5(t *testing.T) {
 	}
 
 	// Create FTS5 memories and test BM25 + tricky punctuation sanitization.
-	mPinned, err := s.CreateMemory(t.Context(), MemoryInput{
+	mPinned, err := s.Memory.CreateMemory(t.Context(), MemoryInput{
 		ProfileID: "trading-analyst",
 		Title:     "Slippage Limit",
 		Content:   "Always cap Solana SOL/USDC swap slippage at 50 bps.",
@@ -201,7 +203,7 @@ func TestAgentV2StoreSchemaAndFTS5(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CreateMemory(t.Context(), MemoryInput{
+	if _, err := s.Memory.CreateMemory(t.Context(), MemoryInput{
 		ProfileID: "trading-analyst",
 		Title:     "ETH thesis",
 		Content:   "Monitor Ethereum staking yield trends weekly.",
@@ -211,7 +213,7 @@ func TestAgentV2StoreSchemaAndFTS5(t *testing.T) {
 	}
 
 	for _, query := range []string{"SOL/USDC", `"slippage" / (solana)`, "solana"} {
-		hits, err := s.SearchMemories(t.Context(), "trading-analyst", query, 10)
+		hits, err := s.Memory.SearchMemories(t.Context(), "trading-analyst", query, 10)
 		if err != nil {
 			t.Fatalf("SearchMemories(%q) failed: %v", query, err)
 		}
@@ -219,16 +221,16 @@ func TestAgentV2StoreSchemaAndFTS5(t *testing.T) {
 			t.Fatalf("SearchMemories(%q) = %+v, expected pinned FTS match first", query, hits)
 		}
 	}
-	if _, err := s.SearchMemories(t.Context(), "trading-analyst", `"bad" -query NOT OR *:`, 10); err != nil {
+	if _, err := s.Memory.SearchMemories(t.Context(), "trading-analyst", `"bad" -query NOT OR *:`, 10); err != nil {
 		t.Fatalf("operator-heavy FTS query failed: %v", err)
 	}
-	allSolana, err := s.SearchMemories(t.Context(), "trading-analyst", "solana", 10)
+	allSolana, err := s.Memory.SearchMemories(t.Context(), "trading-analyst", "solana", 10)
 	if err != nil || len(allSolana) != 1 || allSolana[0].ID != mPinned.ID {
 		t.Fatalf("expected FTS5 memory for 'solana', got %+v err=%v", allSolana, err)
 	}
 
 	// Empty punctuation-only search should fall back cleanly without FTS5 syntax error.
-	if _, err := s.SearchMemories(t.Context(), "trading-analyst", "??!///", 10); err != nil {
+	if _, err := s.Memory.SearchMemories(t.Context(), "trading-analyst", "??!///", 10); err != nil {
 		t.Fatalf("punctuation fallback failed: %v", err)
 	}
 
@@ -250,7 +252,7 @@ func TestAgentV2ScopedMemoriesHTTP(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
 
-	if _, err := s.CreateMemory(t.Context(), MemoryInput{
+	if _, err := s.Memory.CreateMemory(t.Context(), MemoryInput{
 		ProfileID: "operator",
 		Scope:     "workspace",
 		Title:     "General note",
@@ -259,7 +261,7 @@ func TestAgentV2ScopedMemoriesHTTP(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CreateMemory(t.Context(), MemoryInput{
+	if _, err := s.Memory.CreateMemory(t.Context(), MemoryInput{
 		ProfileID: "operator",
 		Scope:     "swap_draft",
 		Title:     "Swap draft: 1 SOL -> USDC",
@@ -268,7 +270,7 @@ func TestAgentV2ScopedMemoriesHTTP(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	taskMem, err := s.CreateMemory(t.Context(), MemoryInput{
+	taskMem, err := s.Memory.CreateMemory(t.Context(), MemoryInput{
 		ProfileID: "operator",
 		Scope:     "task_draft",
 		Title:     "Task draft: SOL Volatility Watch",
@@ -384,7 +386,7 @@ func TestAgentV2WireAdaptersAllFamilies(t *testing.T) {
 		}
 
 		// Locked connection must fail closed before calling upstream transport.
-		s.lockAIConnection()
+		s.AI.LockAIConnection()
 		calledWhenLocked := false
 		s.agentV2TransportOverride = aiTestTransport(func(*http.Request) (*http.Response, error) {
 			calledWhenLocked = true
@@ -418,7 +420,7 @@ func TestAgentV2WireAdaptersAllFamilies(t *testing.T) {
 			), nil
 		})
 
-		thread, err := s.CreateThread(t.Context(), "wen-operator", "SignIn", signIn.Ref, admittedOpenAIModel)
+		thread, err := s.CreateThread(t.Context(), "wen-operator", "SignIn", signIn.Ref, providers.AdmittedOpenAIModel)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -443,7 +445,7 @@ func TestAgentV2WireAdaptersAllFamilies(t *testing.T) {
 		t.Parallel()
 		s := fixtureStore(t)
 		antKey := "fased-test-disposable-anthropic-connection-key"
-		conn, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+		conn, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 			Action:     "add",
 			Provider:   "anthropic",
 			Key:        antKey,
@@ -534,7 +536,7 @@ func TestAgentV2WireAdaptersAllFamilies(t *testing.T) {
 		t.Parallel()
 		s := fixtureStore(t)
 		orKey := "fased-test-disposable-openrouter-key"
-		conn, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
+		conn, err := s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{
 			Action:     "add",
 			Provider:   "openrouter",
 			Key:        orKey,
@@ -690,8 +692,20 @@ func TestAgentV2SSEToolLoopAndApprovals(t *testing.T) {
 		t.Fatal(err)
 	}
 	toolsResp.Body.Close()
-	if len(toolsBody.Tools) != 87 {
-		t.Fatalf("expected 87 registered tools, got %d", len(toolsBody.Tools))
+	if len(toolsBody.Tools) != 76 {
+		t.Fatalf("expected 76 registered tools, got %d", len(toolsBody.Tools))
+	}
+	for _, name := range []string{"tasks_runs", "draft_task_control", "draft_task_v2"} {
+		found := false
+		for _, spec := range toolsBody.Tools {
+			if spec.Name == name {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("missing task tool %s", name)
+		}
 	}
 
 	// Create thread -> 201.
@@ -747,7 +761,7 @@ func TestAgentV2SSEToolLoopAndApprovals(t *testing.T) {
 		t.Fatalf("expected approval_required event, got %+v", events2)
 	}
 	// Before approval, zero swap_draft memories exist.
-	beforeSwapMems, err := s.SearchMemories(t.Context(), "trading-analyst", "Swap draft", 10)
+	beforeSwapMems, err := s.Memory.SearchMemories(t.Context(), "trading-analyst", "Swap draft", 10)
 	if err != nil || len(beforeSwapMems) != 0 {
 		t.Fatalf("swap draft executed before owner approval: %+v err=%v", beforeSwapMems, err)
 	}
@@ -796,7 +810,7 @@ func TestAgentV2SSEToolLoopAndApprovals(t *testing.T) {
 	if !sawSwapExecuted || !sawResumedText {
 		t.Fatalf("expected swap execution & resumed reply, got %+v", apEvents)
 	}
-	afterSwapMems, err := s.SearchMemories(t.Context(), "trading-analyst", "USDC SOL", 10)
+	afterSwapMems, err := s.Memory.SearchMemories(t.Context(), "trading-analyst", "USDC SOL", 10)
 	if err != nil || len(afterSwapMems) != 1 || afterSwapMems[0].Scope != "swap_draft" {
 		t.Fatalf("expected persisted swap_draft memory after approve, got %+v err=%v", afterSwapMems, err)
 	}
@@ -830,7 +844,7 @@ func TestAgentV2SSEToolLoopAndApprovals(t *testing.T) {
 	if rejRes.ToolCall.Status != "rejected" || rejRes.ResumedMessage == nil || !strings.Contains(rejRes.ResumedMessage.Content, "discarded") {
 		t.Fatalf("unexpected reject outcome: %+v", rejRes)
 	}
-	stratMems, _ := s.SearchMemories(t.Context(), "trading-analyst", "SOL Grid", 10)
+	stratMems, _ := s.Memory.SearchMemories(t.Context(), "trading-analyst", "SOL Grid", 10)
 	if len(stratMems) != 0 {
 		t.Fatalf("rejected strategy still created memory: %+v", stratMems)
 	}
@@ -862,7 +876,7 @@ func TestAgentV2CompactionAndDisconnectCancel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	summary, window, err := s.buildContextWindow(t.Context(), detail)
+	summary, window, err := s.contextWindowForModel(t.Context(), detail, detail.Thread.Model, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -986,8 +1000,8 @@ func TestAgentV2MultiProviderParity(t *testing.T) {
 		t.Parallel()
 		s := fixtureStore(t)
 		ant := addNativeAccount(t, s, "anthropic", false)
-		v, err := s.refreshProviderModels(t.Context(), ant.Ref, aiTestTransport(func(r *http.Request) (*http.Response, error) {
-			return fixtureAdmissionResponse(r, map[string]any{
+		v, err := s.AI.RefreshProviderModels(t.Context(), ant.Ref, aiTestTransport(func(r *http.Request) (*http.Response, error) {
+			return providers.FixtureAdmissionResponse(r, map[string]any{
 				"data": []map[string]any{{
 					"id":           "claude-sonnet-6-0",
 					"type":         "model",
@@ -1124,8 +1138,8 @@ func TestAgentV2MultiProviderParity(t *testing.T) {
 		s := fixtureStore(t)
 		oc := addNativeAccount(t, s, "ollama-cloud", false)
 		or := addNativeAccount(t, s, "openrouter", false)
-		if _, err := s.refreshProviderModels(t.Context(), or.Ref, aiTestTransport(func(r *http.Request) (*http.Response, error) {
-			return fixtureAdmissionResponse(r, map[string]any{
+		if _, err := s.AI.RefreshProviderModels(t.Context(), or.Ref, aiTestTransport(func(r *http.Request) (*http.Response, error) {
+			return providers.FixtureAdmissionResponse(r, map[string]any{
 				"data": []map[string]any{{"id": "anthropic/claude-9-opus", "name": "Anthropic: Claude 9 Opus", "created": 1744588800}},
 			}), nil
 		})); err != nil {
@@ -1167,8 +1181,8 @@ func TestAgentV2MultiProviderParity(t *testing.T) {
 		t.Parallel()
 		s := fixtureStore(t)
 		loc := addLocalFixtureAccount(t, s)
-		if _, err := s.refreshProviderModels(t.Context(), loc.Ref, aiTestTransport(func(r *http.Request) (*http.Response, error) {
-			return fixtureAdmissionResponse(r, map[string]any{
+		if _, err := s.AI.RefreshProviderModels(t.Context(), loc.Ref, aiTestTransport(func(r *http.Request) (*http.Response, error) {
+			return providers.FixtureAdmissionResponse(r, map[string]any{
 				"data": []map[string]any{{"id": "qwen3:32b", "name": "Qwen 3 32B", "owned_by": "library", "created": 1}},
 			}), nil
 		})); err != nil {
@@ -1176,7 +1190,7 @@ func TestAgentV2MultiProviderParity(t *testing.T) {
 		}
 
 		// When curated gemma4:e2b is absent, resolver picks live discovered qwen3:32b automatically.
-		resolved, err := resolveAgentV2Provider(t.Context(), s, loc.Ref, "", "", "", "wen-operator")
+		resolved, err := providers.Resolve(t.Context(), s.AI, loc.Ref, "", "", "", "wen-operator")
 		if err != nil || resolved.Model != "qwen3:32b" {
 			t.Fatalf("expected live discovered qwen3:32b, got %+v err=%v", resolved, err)
 		}
@@ -1308,7 +1322,7 @@ func TestAgentV2ToolGetPortfolioSummary(t *testing.T) {
 	}
 
 	entry, ok := lookupAgentV2Tool("get_portfolio_summary")
-	if !ok || entry.spec.Tier != toolTierRead {
+	if !ok || entry.spec.Tier != agents.ToolTierRead {
 		t.Fatalf("get_portfolio_summary tool missing or wrong tier: ok=%v spec=%+v", ok, entry.spec)
 	}
 	resAny, err := entry.execute(t.Context(), s, "trading-analyst", json.RawMessage(`{"network":"mainnet-beta"}`))
@@ -1347,7 +1361,7 @@ func TestAgentV2ToolFetchWebPageAndSSRFGuards(t *testing.T) {
 	})
 
 	entry, ok := lookupAgentV2Tool("fetch_web_page")
-	if !ok || entry.spec.Tier != toolTierRead {
+	if !ok || entry.spec.Tier != agents.ToolTierRead {
 		t.Fatalf("fetch_web_page tool missing or wrong tier: ok=%v spec=%+v", ok, entry.spec)
 	}
 	resAny, err := entry.execute(t.Context(), s, "", json.RawMessage(`{"url":"https://docs.fased.invalid/guide","maxChars":500}`))
@@ -1388,7 +1402,7 @@ func TestAgentV2MemoryUpdatePinnedPromptAndDraftFiltering(t *testing.T) {
 		t.Fatalf("test setup expected >220 chars, got %d", utf8.RuneCountInString(longRule))
 	}
 
-	pinnedMem, err := s.CreateMemory(t.Context(), MemoryInput{
+	pinnedMem, err := s.Memory.CreateMemory(t.Context(), MemoryInput{
 		ProfileID: "trading-analyst",
 		Scope:     "workspace",
 		Title:     "Risk Cap",
@@ -1399,7 +1413,7 @@ func TestAgentV2MemoryUpdatePinnedPromptAndDraftFiltering(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	editableMem, err := s.CreateMemory(t.Context(), MemoryInput{
+	editableMem, err := s.Memory.CreateMemory(t.Context(), MemoryInput{
 		ProfileID: "trading-analyst",
 		Scope:     "workspace",
 		Title:     "Venue Note",
@@ -1411,7 +1425,7 @@ func TestAgentV2MemoryUpdatePinnedPromptAndDraftFiltering(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, scope := range []string{"swap_draft", "task_draft", "strategy_draft"} {
-		if _, err := s.CreateMemory(t.Context(), MemoryInput{
+		if _, err := s.Memory.CreateMemory(t.Context(), MemoryInput{
 			ProfileID: "trading-analyst",
 			Scope:     scope,
 			Title:     "Draft: " + scope,
@@ -1423,9 +1437,9 @@ func TestAgentV2MemoryUpdatePinnedPromptAndDraftFiltering(t *testing.T) {
 		}
 	}
 
-	// buildAgentV2Instructions injects pinned rules unconditionally on unrelated queries,
+	// Instructions injects pinned rules unconditionally on unrelated queries,
 	// preserves >80 chars up to 500 runes, and excludes *_draft rows.
-	instructions := buildAgentV2Instructions(t.Context(), s, "trading-analyst", "", "hello weather forecast today")
+	instructions, _ := s.Profiles.Instructions(t.Context(), "trading-analyst", "", "hello weather forecast today")
 	if !strings.Contains(instructions, "Pinned · Risk Cap") || !strings.Contains(instructions, "UNIQUE_END_MARKER_260") {
 		t.Fatalf("expected full >220 char pinned rule in instructions on unrelated query, got:\n%s", instructions)
 	}
@@ -1464,14 +1478,14 @@ func TestAgentV2MemoryUpdatePinnedPromptAndDraftFiltering(t *testing.T) {
 		t.Fatalf("PATCH unknown memory expected 404, got %d", missingResp.StatusCode)
 	}
 
-	oldHits, err := s.SearchMemories(t.Context(), "trading-analyst", "alphaanchor", 10)
+	oldHits, err := s.Memory.SearchMemories(t.Context(), "trading-analyst", "alphaanchor", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(oldHits) != 0 {
 		t.Fatalf("expected old term alphaanchor removed from FTS5 after PATCH, got %+v", oldHits)
 	}
-	newHits, err := s.SearchMemories(t.Context(), "trading-analyst", "betalimit", 10)
+	newHits, err := s.Memory.SearchMemories(t.Context(), "trading-analyst", "betalimit", 10)
 	if err != nil || len(newHits) != 1 || newHits[0].ID != editableMem.ID {
 		t.Fatalf("expected updated term betalimit in FTS5, got %+v err=%v", newHits, err)
 	}
@@ -1497,7 +1511,7 @@ func TestAgentV2MemoryUpdatePinnedPromptAndDraftFiltering(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, m := range noDraftBody.Memories {
-		if isV2DraftScope(m.Scope) {
+		if agents.IsDraftScope(m.Scope) {
 			t.Fatalf("excludeDrafts=1 leaked draft row: %+v", m)
 		}
 	}
@@ -1720,7 +1734,7 @@ PRAGMA user_version=2;
 	if len(threads) != 1 || threads[0].ID != "seed_thread_v2" || threads[0].SourceKind != "" {
 		t.Fatalf("unexpected upgraded threads: %+v", threads)
 	}
-	mems, err := s.SearchMemories(t.Context(), "trading-analyst", "seeded", 10)
+	mems, err := s.Memory.SearchMemories(t.Context(), "trading-analyst", "seeded", 10)
 	if err != nil || len(mems) != 1 || mems[0].ID != "seed_mem_v2" {
 		t.Fatalf("unexpected upgraded memories: %+v err=%v", mems, err)
 	}
@@ -1730,7 +1744,7 @@ PRAGMA user_version=2;
 	}
 
 	var uv int
-	if err := s.agentV2.db.QueryRowContext(t.Context(), `PRAGMA user_version`).Scan(&uv); err != nil {
+	if err := s.agentV2.current.Load().db.QueryRowContext(t.Context(), `PRAGMA user_version`).Scan(&uv); err != nil {
 		t.Fatal(err)
 	}
 	if uv != agentV2SchemaVersion {
@@ -2043,7 +2057,7 @@ func TestAgentV2UsageAggregationAndPricing(t *testing.T) {
 
 	// Fresh store must not create agents.sqlite eagerly on usage query.
 	agentsDBPath := filepath.Join(s.dir, "agents.sqlite")
-	emptyUsage, err := s.GetAgentV2Usage(t.Context(), "trading-analyst", 30)
+	emptyUsage, err := s.AI.GetAgentV2Usage(t.Context(), "trading-analyst", 30)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2228,95 +2242,6 @@ func TestAgentV2WebSearchAndCitations(t *testing.T) {
 	}
 	if _, err := toolWebSearch(t.Context(), s, "operator", json.RawMessage(`{"query":"   "}`)); err == nil {
 		t.Fatal("expected blank query to be rejected")
-	}
-}
-
-func TestAgentV2DelegateToAgentAndRecursionGuard(t *testing.T) {
-	t.Parallel()
-	s := fixtureStore(t)
-	conn := saveTestConnection(t, s)
-
-	var seenInstructions string
-	var seenToolNames []string
-	round := 0
-	s.agentV2TransportOverride = aiTestTransport(func(r *http.Request) (*http.Response, error) {
-		raw, _ := io.ReadAll(r.Body)
-		var payload map[string]any
-		if err := json.Unmarshal(raw, &payload); err != nil {
-			return nil, err
-		}
-		if round == 0 {
-			seenInstructions, _ = payload["instructions"].(string)
-			if tools, ok := payload["tools"].([]any); ok {
-				for _, item := range tools {
-					if m, ok := item.(map[string]any); ok {
-						if name, ok := m["name"].(string); ok {
-							seenToolNames = append(seenToolNames, name)
-						}
-					}
-				}
-			}
-			round++
-			return sseHTTPResponse(
-				`event: response.created`,
-				`data: {"type":"response.created","response":{"id":"del_r1"}}`,
-				``,
-				`event: response.output_item.added`,
-				`data: {"type":"response.output_item.added","item":{"type":"function_call","id":"fc_1","call_id":"call_del_ws","name":"workspace_status","arguments":"{}"}}`,
-				``,
-				`event: response.function_call_arguments.done`,
-				`data: {"type":"response.function_call_arguments.done","item_id":"fc_1","call_id":"call_del_ws","name":"workspace_status","arguments":"{}"}`,
-				``,
-				`event: response.completed`,
-				`data: {"type":"response.completed","response":{"id":"del_r1","status":"completed","usage":{"input_tokens":40,"output_tokens":10}}}`,
-			), nil
-		}
-		round++
-		return sseHTTPResponse(
-			`event: response.created`,
-			`data: {"type":"response.created","response":{"id":"del_r2"}}`,
-			``,
-			`event: response.output_text.delta`,
-			`data: {"type":"response.output_text.delta","delta":"Analyst view: volatility is moderate."}`,
-			``,
-			`event: response.completed`,
-			`data: {"type":"response.completed","response":{"id":"del_r2","status":"completed","usage":{"input_tokens":55,"output_tokens":14,"input_tokens_details":{"cached_tokens":5}}}}`,
-		), nil
-	})
-
-	// Update operator default connection? Not required since saveTestConnection returns unlocked default conn!
-	_ = conn
-	res, err := toolDelegateToAgent(t.Context(), s, "wen-operator", json.RawMessage(`{"agent":"trading-analyst","task":"Assess SOL volatility","context":"Watch wallet holds SOL."}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	out := res.(map[string]any)
-	if out["agentId"] != "trading-analyst" || out["summary"] != "Analyst view: volatility is moderate." {
-		t.Fatalf("unexpected delegation output: %+v", out)
-	}
-	if out["inputTokens"] != int64(95) || out["outputTokens"] != int64(24) || out["cachedTokens"] != int64(5) {
-		t.Fatalf("unexpected delegation token totals: %+v", out)
-	}
-	if !strings.Contains(seenInstructions, "Delegation mode:") {
-		t.Fatalf("expected delegation mode instruction, got %q", seenInstructions)
-	}
-	for _, forbidden := range []string{"delegate_to_agent", "save_memory", "draft_task", "draft_swap", "draft_strategy", "draft_lab_script", "draft_event_trigger", "save_desk_lesson", "sync_world_intel"} {
-		for _, got := range seenToolNames {
-			if got == forbidden {
-				t.Fatalf("delegated tool list must exclude %q, got %v", forbidden, seenToolNames)
-			}
-		}
-	}
-
-	// Self-delegation refused.
-	if _, err := toolDelegateToAgent(t.Context(), s, "trading-analyst", json.RawMessage(`{"agent":"trading-analyst","task":"Loop self"}`)); err == nil {
-		t.Fatal("expected self-delegation to be rejected")
-	}
-
-	// Nested delegation (depth >= 1) refused.
-	nestedCtx := context.WithValue(t.Context(), delegateDepthContextKey{}, 1)
-	if _, err := toolDelegateToAgent(nestedCtx, s, "wen-operator", json.RawMessage(`{"agent":"trading-analyst","task":"Nested call"}`)); err == nil {
-		t.Fatal("expected nested delegation to be rejected")
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/quantlab"
 	"github.com/fased-ai/fased-app/internal/tasks"
@@ -62,7 +63,7 @@ func TestPR5D2EdgeBranchingAndPayloadMap(t *testing.T) {
 		},
 	}
 
-	out, err := s.executeTaskWorkflowGraph(ctx, task, tasks.RunInput{TriggerSource: "manual"})
+	out, err := s.workflows().RunGraph(ctx, task, tasks.RunInput{TriggerSource: "manual"})
 	if err != nil {
 		t.Fatalf("executeTaskWorkflowGraph failed: %v", err)
 	}
@@ -126,7 +127,7 @@ func TestPR5D2AIGovernorContextAndFailClosed(t *testing.T) {
 		},
 	}
 
-	outFail, _ := s.executeTaskWorkflowGraph(ctx, task, tasks.RunInput{TriggerSource: "scheduler"})
+	outFail, _ := s.workflows().RunGraph(ctx, task, tasks.RunInput{TriggerSource: "scheduler"})
 	if !outFail.RecommendPause {
 		t.Fatalf("expected failClosed AI governor without provider to set RecommendPause=true, got %+v", outFail)
 	}
@@ -136,7 +137,7 @@ func TestPR5D2AIGovernorContextAndFailClosed(t *testing.T) {
 
 	// 2. With fixture provider active, AI governor approves and receives workflow context cleanly.
 	s.providerFixture = true
-	outOK, err := s.executeTaskWorkflowGraph(ctx, task, tasks.RunInput{TriggerSource: "manual"})
+	outOK, err := s.workflows().RunGraph(ctx, task, tasks.RunInput{TriggerSource: "manual"})
 	if err != nil {
 		t.Fatalf("fixture governor run failed: %v", err)
 	}
@@ -221,12 +222,12 @@ func TestPR5D2FasedScriptBarCloseAndDedupe(t *testing.T) {
 	}
 
 	// Scheduler tick 1 fires on the closed bar.
-	out1, err := s.executeTaskWorkflowGraph(ctx, created, tasks.RunInput{TriggerSource: "scheduler"})
+	out1, err := s.workflows().RunGraph(ctx, created, tasks.RunInput{TriggerSource: "scheduler"})
 	if err != nil || !out1.SignalEmitted {
 		t.Fatalf("first bar_close execution should emit signal, got %+v err=%v", out1, err)
 	}
 	// Scheduler tick 2 on the same closed bar MUST be deduped via SQLite task_signal_dedupe.
-	out2, err := s.executeTaskWorkflowGraph(ctx, created, tasks.RunInput{TriggerSource: "scheduler"})
+	out2, err := s.workflows().RunGraph(ctx, created, tasks.RunInput{TriggerSource: "scheduler"})
 	if err != nil || out2.SignalEmitted {
 		t.Fatalf("second bar_close execution on same bar must dedupe SignalEmitted=false, got %+v err=%v", out2, err)
 	}
@@ -248,6 +249,8 @@ func TestPR5D2WorkflowPendingApprovalPulsesAndTelegramApprove(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	eligibilityFeed(t, s, true)
+	eligibilityVenue(t, s, true)
 	liveTask, err := eng.CreateTask(ctx, tasks.Task{
 		Name:           "Live Approval Workflow",
 		GoalDomain:     tasks.GoalTrading,
@@ -259,7 +262,7 @@ func TestPR5D2WorkflowPendingApprovalPulsesAndTelegramApprove(t *testing.T) {
 		ExecutionBinding: tasks.ExecutionBinding{
 			Venue:     "hyperliquid",
 			Symbol:    "BTC",
-			AccountID: "venue:hl-live",
+			AccountID: "venue:hl-main",
 		},
 		WorkflowGraph: &tasks.WorkflowGraph{
 			Version: 1,
@@ -303,8 +306,8 @@ func TestPR5D2WorkflowPendingApprovalPulsesAndTelegramApprove(t *testing.T) {
 		t.Fatalf("GET /api/v1/tasks/pulses missing task (%d): %s", pulsesResp.Code, pulsesResp.Body.String())
 	}
 
-	// 3. Telegram /approvals exposes inline buttons for non-tainted workflow_trade_order, while draft_trade_order remains disallowed.
-	if allowTelegramButtonsForApproval("draft_trade_order", `{}`, false) {
+	// 3. Financial decisions stay with the authenticated owner.
+	if agents.AllowTelegramButtonsForApproval("draft_trade_order", `{}`, false) {
 		t.Fatalf("draft_trade_order must never allow telegram inline buttons")
 	}
 	tgSvc, err := s.telegramService()
@@ -315,8 +318,8 @@ func TestPR5D2WorkflowPendingApprovalPulsesAndTelegramApprove(t *testing.T) {
 		t.Fatal(err)
 	}
 	tgAp, err := tgSvc.SimulateCommand(ctx, 88001, "/approvals")
-	if err != nil || len(tgAp.Buttons) == 0 || !strings.Contains(tgAp.Text, wfAp.ID) {
-		t.Fatalf("expected telegram inline buttons for workflow_trade_order, got %+v err=%v", tgAp, err)
+	if err != nil || len(tgAp.Buttons) != 0 || !strings.Contains(tgAp.Text, wfAp.ID) {
+		t.Fatalf("expected no telegram inline buttons for workflow_trade_order, got %+v err=%v", tgAp, err)
 	}
 
 	// 4. Reject via UI approval endpoint cleanly resolves run to skipped/rejected.
@@ -411,7 +414,7 @@ func TestPR5D2DailyLossCapBreakerAndPositionPnLSync(t *testing.T) {
 	}
 
 	// Next RunTaskNow MUST hit DailyLossCapUSD breaker and auto-pause the task.
-	_, runErr := eng.RunTaskNow(ctx, task.ID, tasks.RunInput{TriggerSource: "scheduler"})
+	_, runErr := eng.RunTaskNow(ctx, task.ID, tasks.RunInput{TriggerSource: "manual"})
 	if runErr == nil || !strings.Contains(strings.ToLower(runErr.Error()), "loss cap") {
 		t.Fatalf("expected daily loss cap error on RunTaskNow, got %v", runErr)
 	}
@@ -522,6 +525,20 @@ func TestPR5D2InboundTradingViewWebhook(t *testing.T) {
 	h.ServeHTTP(w, r)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"ok":true`) {
 		t.Fatalf("HMAC signed webhook expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = reopenFixtureStore(t, s.dir)
+	s.providerFixture = true
+	h, err = NewHTTPHandler(s, "http://127.0.0.1:7331", "", fstest.MapFS{"index.html": {Data: []byte("fixture")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := stage4Req(h, http.MethodPost, "http://127.0.0.1:7331", "/api/v1/webhooks/tradingview", okBody, "", "", "")
+	if again.Code != http.StatusConflict {
+		t.Errorf("duplicate alert after restart returned %d", again.Code)
 	}
 }
 

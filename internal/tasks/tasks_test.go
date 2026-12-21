@@ -3,9 +3,12 @@ package tasks
 import (
 	"context"
 	"path/filepath"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 )
 
 func TestTasksCRUDLibrariesDAGAndPrivilegeGuards(t *testing.T) {
@@ -108,7 +111,7 @@ func TestTasksCRUDLibrariesDAGAndPrivilegeGuards(t *testing.T) {
 	}
 }
 
-func TestTasksStandaloneHybridKillAndSwarm(t *testing.T) {
+func TestTasksStandaloneHybridKillAndWorkflow(t *testing.T) {
 	ctx := context.Background()
 	var aiCalls atomic.Int64
 	var domainCalls atomic.Int64
@@ -177,25 +180,25 @@ func TestTasksStandaloneHybridKillAndSwarm(t *testing.T) {
 	}
 
 	// Swarm creation + DAG chaining + KillAll.
-	swarm, err := eng.CreateSwarm(ctx, SwarmRequest{
+	workflow, err := eng.CreateWorkflow(ctx, WorkflowRequest{
 		Name:          "Research Swarm",
 		GoalDomain:    GoalResearch,
 		GoalObjective: "Analyze SOL catalyst",
 		ScheduleKind:  ScheduleOnce,
-		Children: []SwarmChildSpec{
+		Children: []WorkflowChildSpec{
 			{Name: "News Scout", PersonaID: "news_sentinel", ExecMode: ExecAI},
 			{Name: "Skeptic Review", PersonaID: "skeptic", ExecMode: ExecAI, DependsOn: []int{0}},
 		},
 	})
 	if err != nil {
-		t.Fatalf("CreateSwarm: %v", err)
+		t.Fatalf("CreateWorkflow: %v", err)
 	}
-	if len(swarm.Children) != 2 || len(swarm.Edges) != 2 {
-		t.Fatalf("expected 2 children & 2 edges, got %d/%d", len(swarm.Children), len(swarm.Edges))
+	if len(workflow.Children) != 2 || len(workflow.Edges) != 2 {
+		t.Fatalf("expected 2 children & 2 edges, got %d/%d", len(workflow.Children), len(workflow.Edges))
 	}
 
-	if _, err := eng.Activate(ctx, swarm.RootTask.ID); err != nil {
-		t.Fatalf("Activate swarm root: %v", err)
+	if _, err := eng.Activate(ctx, workflow.RootTask.ID); err != nil {
+		t.Fatalf("Activate workflow root: %v", err)
 	}
 	killed, err := eng.KillAll(ctx, "test emergency stop", "owner")
 	if err != nil {
@@ -204,7 +207,7 @@ func TestTasksStandaloneHybridKillAndSwarm(t *testing.T) {
 	if len(killed) == 0 {
 		t.Fatal("expected at least 1 active/paused task killed")
 	}
-	if _, err := eng.Activate(ctx, swarm.RootTask.ID); err == nil {
+	if _, err := eng.Activate(ctx, workflow.RootTask.ID); err == nil {
 		t.Fatal("expected Activate to fail while kill switch active")
 	}
 }
@@ -214,8 +217,8 @@ func TestEmitEventSubSecondPushCooldownAndKillSwitch(t *testing.T) {
 	var triggered atomic.Int64
 	doneCh := make(chan string, 8)
 	eng, err := NewEngine(Config{
-		DataDir: t.TempDir(),
-		Now:     time.Now,
+		ReadPaperExposure: flatPaperExposure(time.Now), DataDir: t.TempDir(),
+		Now: time.Now,
 		DomainRunner: func(_ context.Context, tk Task, in RunInput) (RunOutput, error) {
 			triggered.Add(1)
 			select {
@@ -279,7 +282,7 @@ func TestEmitEventSubSecondPushCooldownAndKillSwitch(t *testing.T) {
 	}
 
 	// Sub-second dispatch for ScheduleContinuous with EventFilter
-	if n := eng.EmitEvent(ctx, "trade.fill", `{"venue":"kraken"}`); n != 1 {
+	if n, err := eng.AcceptFill(ctx, verifiedReceipt("fixture", time.Now().UnixMilli())); err != nil || n != 1 {
 		t.Fatalf("expected 1 dispatched continuous task for trade.fill, got %d", n)
 	}
 	select {
@@ -295,7 +298,7 @@ func TestEmitEventSubSecondPushCooldownAndKillSwitch(t *testing.T) {
 	if _, err := eng.KillAll(ctx, "stop push", "owner"); err != nil {
 		t.Fatalf("KillAll: %v", err)
 	}
-	if n := eng.EmitEvent(ctx, "market.tick", `{}`); n != 0 {
+	if n := eng.Observe(ctx, Observation{Topic: "market.tick", Source: "market:fixture", Timestamp: 100, Payload: []byte("{}")}); n != 0 {
 		t.Fatalf("expected 0 dispatches while killed, got %d", n)
 	}
 	eng.ClearKill()
@@ -319,8 +322,8 @@ func TestTasksSQLiteFileURIAndSpecialCharDataDir(t *testing.T) {
 		},
 	}
 	for _, tc := range cases {
-		if got := sqliteFileURIFromSlash(tc.slashPath, tc.rawQuery); got != tc.want {
-			t.Fatalf("sqliteFileURIFromSlash(%q, %q) = %q, want %q", tc.slashPath, tc.rawQuery, got, tc.want)
+		if got := sqliteutil.FileURI(tc.slashPath, tc.rawQuery); got != tc.want {
+			t.Fatalf("sqliteutil.FileURI(%q, %q) = %q, want %q", tc.slashPath, tc.rawQuery, got, tc.want)
 		}
 	}
 
@@ -354,7 +357,10 @@ func TestTasksIdleTickAndEmitEventSkipKillProbeAndReactivateOnStoreMutation(t *t
 	defer func() { _ = eng.Close() }()
 
 	eng.Tick(ctx)
-	if n := eng.EmitEvent(ctx, "market.tick", `{}`); n != 0 {
+	if n := testing.AllocsPerRun(100, func() { eng.Tick(ctx) }); n != 0 {
+		t.Errorf("idle tick allocated %.0f objects", n)
+	}
+	if n := eng.Observe(ctx, Observation{Topic: "market.tick", Source: "market:fixture", Timestamp: 100, Payload: []byte("{}")}); n != 0 {
 		t.Fatalf("expected 0 dispatches with 0 tasks, got %d", n)
 	}
 	if got := killCalls.Load(); got != 0 {
@@ -373,7 +379,7 @@ func TestTasksIdleTickAndEmitEventSkipKillProbeAndReactivateOnStoreMutation(t *t
 		t.Fatalf("CreateTask draft: %v", err)
 	}
 	eng.Tick(ctx)
-	eng.EmitEvent(ctx, "market.tick", `{}`)
+	eng.Observe(ctx, Observation{Topic: "market.tick", Source: "market:fixture", Timestamp: 100, Payload: []byte("{}")})
 	if got := killCalls.Load(); got != 0 {
 		t.Fatalf("expected 0 IsKillActive calls for draft task, got %d", got)
 	}
@@ -385,7 +391,7 @@ func TestTasksIdleTickAndEmitEventSkipKillProbeAndReactivateOnStoreMutation(t *t
 	if !eng.HasActiveTasks(ctx) || eng.HasActiveEventTasks(ctx) {
 		t.Fatalf("expected HasActiveTasks=true, HasActiveEventTasks=false")
 	}
-	eng.EmitEvent(ctx, "market.tick", `{}`)
+	eng.Observe(ctx, Observation{Topic: "market.tick", Source: "market:fixture", Timestamp: 100, Payload: []byte("{}")})
 	if got := killCalls.Load(); got != 0 {
 		t.Fatalf("expected EmitEvent to skip kill probe with 0 event tasks, got %d", got)
 	}
@@ -409,7 +415,7 @@ func TestTasksIdleTickAndEmitEventSkipKillProbeAndReactivateOnStoreMutation(t *t
 	if !eng.HasActiveEventTasks(ctx) {
 		t.Fatal("expected HasActiveEventTasks=true after direct Store.CreateTask")
 	}
-	if n := eng.EmitEvent(ctx, "market.candle", `{}`); n != 1 {
+	if n := eng.Observe(ctx, Observation{Topic: "market.candle", Source: "market:fixture", Timestamp: 100, Payload: []byte("{}")}); n != 1 {
 		t.Fatalf("expected EmitEvent dispatch=1, got %d", n)
 	}
 	if killCalls.Load() <= beforeKill {
@@ -426,7 +432,7 @@ func TestTasksIdleTickAndEmitEventSkipKillProbeAndReactivateOnStoreMutation(t *t
 	}
 	killAfterDelete := killCalls.Load()
 	eng.Tick(ctx)
-	eng.EmitEvent(ctx, "market.tick", `{}`)
+	eng.Observe(ctx, Observation{Topic: "market.tick", Source: "market:fixture", Timestamp: 100, Payload: []byte("{}")})
 	if killCalls.Load() != killAfterDelete {
 		t.Fatalf("expected 0 IsKillActive calls after deleting tasks, got %d vs %d", killCalls.Load(), killAfterDelete)
 	}
@@ -485,11 +491,14 @@ func TestMacroBlackoutRiskGateSkipsTradingTask(t *testing.T) {
 	defer cancel()
 
 	blackoutActive := true
+	now := time.Unix(1900000000, 0)
+	clock := func() time.Time { return now }
 	var domainCalls int
 	eng, err := NewEngine(Config{
-		DataDir: t.TempDir(),
-		Now:     time.Now,
-		IsMacroBlackout: func(_ context.Context, windowMin int) (bool, string) {
+		DataDir:           t.TempDir(),
+		Now:               clock,
+		ReadPaperExposure: flatPaperExposure(clock),
+		IsMacroWindow: func(_ context.Context, windowMin int, _ int, _ []string) (bool, string) {
 			if blackoutActive && windowMin >= 30 {
 				return true, "US CPI at 18:00 UTC"
 			}
@@ -518,7 +527,12 @@ func TestMacroBlackoutRiskGateSkipsTradingTask(t *testing.T) {
 		t.Fatalf("CreateTask: %v", err)
 	}
 
-	run, err := eng.RunTaskNow(ctx, task.ID, RunInput{TriggerSource: "scheduler"})
+	now = time.Unix(task.NextRunAt, 0)
+	slot := RunInput{TriggerSource: "scheduler", queuedAt: task.NextRunAt, queuedPolicy: task.PolicyHash}
+	if _, err := eng.RunTaskNow(ctx, task.ID, RunInput{TriggerSource: "scheduler"}); err == nil {
+		t.Error("scheduler bypassed grant and due slot")
+	}
+	run, err := eng.RunTaskNow(ctx, task.ID, slot)
 	if err != nil {
 		t.Fatalf("RunTaskNow during blackout returned err: %v", err)
 	}
@@ -530,7 +544,16 @@ func TestMacroBlackoutRiskGateSkipsTradingTask(t *testing.T) {
 	}
 
 	blackoutActive = false
-	run2, err := eng.RunTaskNow(ctx, task.ID, RunInput{TriggerSource: "scheduler"})
+	if _, err := eng.RunTaskNow(ctx, task.ID, slot); err == nil {
+		t.Error("skipped slot replayed")
+	}
+	updated, err := eng.Store().GetTask(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = time.Unix(updated.NextRunAt, 0)
+	slot.queuedAt = updated.NextRunAt
+	run2, err := eng.RunTaskNow(ctx, task.ID, slot)
 	if err != nil || run2.Status != "completed" || domainCalls != 1 {
 		t.Fatalf("expected normal execution after blackout cleared, got run=%+v domainCalls=%d err=%v", run2, domainCalls, err)
 	}
@@ -588,5 +611,233 @@ func TestMiningAllocationPolicyRoundTrip(t *testing.T) {
 	saved.Attachments.MiningWeights[3]--
 	if saved.PolicyHash == ComputeTaskPolicyHash(saved) {
 		t.Fatal("allocation not bound to approval")
+	}
+}
+
+func TestRecoveryTaskOverflowAndClose(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	e, err := NewEngine(Config{DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, off := e.Subscribe()
+	defer off()
+	tk, err := e.CreateTask(ctx, Task{Name: "history", GoalDomain: GoalTrading, GoalObjective: "observe", ScheduleKind: ScheduleEvent, ScheduleSpec: ScheduleSpec{EventFilter: "market.tick"}, ExecMode: ExecStandalone, ApprovalPolicy: ApprovalSemiAuto, Status: StatusActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < cap(sub); i++ {
+		e.PublishEvent(TaskEvent{Event: "task.log"})
+	}
+	run := TaskRun{ID: "kept", TaskID: tk.ID, Status: "failed", StartedAt: time.Now().Unix(), FinishedAt: time.Now().Unix()}
+	if _, err = e.Store().RecordRun(ctx, run, 0); err != nil {
+		t.Fatal(err)
+	}
+	e.PublishEvent(TaskEvent{Event: "task.run.completed", TaskID: tk.ID, Run: &run})
+	saw := false
+	for len(sub) > 0 {
+		ev := <-sub
+		if ev.Event == "task.run.completed" || ev.Event == "tasks.resync" {
+			saw = true
+		}
+	}
+	if !saw {
+		t.Error("full queue lost final run without rescan")
+	}
+	if err = e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	checkClosed := func(ch <-chan TaskEvent) {
+		select {
+		case _, ok := <-ch:
+			if ok {
+				t.Error("event after close")
+			}
+		default:
+			t.Error("subscriber left open")
+		}
+	}
+	checkClosed(sub)
+	late, stop := e.Subscribe()
+	defer stop()
+	checkClosed(late)
+	again, err := NewEngine(Config{DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	runs, err := again.Store().ListRuns(ctx, tk.ID, 10)
+	if err != nil || len(runs) != 1 || runs[0].ID != run.ID {
+		t.Fatalf("run recovery %v %v", runs, err)
+	}
+}
+
+func TestRecoveryRoundIdentity(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	var calls atomic.Int32
+	cfg := Config{DataDir: dir, DomainRunner: func(context.Context, Task, RunInput) (RunOutput, error) {
+		calls.Add(1)
+		return RunOutput{Status: "completed"}, nil
+	}}
+	e, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tk, err := e.CreateTask(ctx, Task{Name: "open observer", GoalDomain: GoalMining, GoalObjective: "observe", ScheduleKind: ScheduleEvent, ScheduleSpec: ScheduleSpec{EventFilter: "mining.round.opened"}, ExecMode: ExecStandalone, ApprovalPolicy: ApprovalSemiAuto, Status: StatusActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const raw = `{"event":"round.opened","cluster":"devnet","roundSlot":91}`
+	if e.EmitEvent(ctx, "mining.round.opened", raw) != 1 {
+		t.Fatal("missing initial opening")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		runs, _ := e.Store().ListRuns(ctx, tk.ID, 2)
+		if len(runs) == 1 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err = e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Fatal("missing action")
+	}
+	e, err = NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	if e.EmitEvent(ctx, "mining.round.opened", raw) != 0 {
+		t.Error("replayed opening dispatched after restart")
+	}
+	if e.EmitEvent(ctx, "mining.round.opened", `{"event":"round.updated","cluster":"devnet","roundSlot":92}`) != 0 {
+		t.Error("generic update accepted as opening")
+	}
+}
+
+func TestRecoveryInboxTransactionAndPages(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	e, err := NewEngine(Config{DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	tk, err := e.CreateTask(ctx, Task{Name: "observer", GoalDomain: GoalTrading, GoalObjective: "observe", ScheduleKind: ScheduleEvent, ScheduleSpec: ScheduleSpec{EventFilter: "market.tick"}, ExecMode: ExecStandalone, ApprovalPolicy: ApprovalSemiAuto, Status: StatusActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := e.Store()
+	if _, err = s.db.Exec("CREATE TRIGGER reject_notice BEFORE INSERT ON task_signal_dedupe BEGIN SELECT RAISE(ABORT,'reject inbox'); END"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	run := TaskRun{ID: "atomic", TaskID: tk.ID, Status: "failed", StartedAt: now, FinishedAt: now, RevisionVersion: 2, Error: "failure"}
+	if _, err = s.RecordRun(ctx, run, 0); err == nil {
+		t.Fatal("failed inbox insert allowed partial run")
+	}
+	current, err := s.GetTask(ctx, tk.ID)
+	if err != nil || current.RunCount != 0 {
+		t.Fatal("task counters escaped rollback")
+	}
+	if _, err = s.db.Exec("DROP TRIGGER reject_notice"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 67; i++ {
+		run.ID = "atomic" + strconv.Itoa(i)
+		if _, err = s.RecordRun(ctx, run, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if pruned, err := s.PruneRetention(ctx, 1, 0); err != nil || pruned != 0 {
+		t.Fatalf("pruned a pending notice: %d %v", pruned, err)
+	}
+	// A delivery failure must leave the whole unread page for the next attachment.
+	if err = e.DeliverNotices(ctx, nil, func(_ context.Context, ev TaskEvent, recovery bool) error {
+		if !recovery || ev.Event != RunCompleted {
+			t.Fatal("not a recovered completion")
+		}
+		return context.Canceled
+	}); err != context.Canceled {
+		t.Fatal("failed projection acknowledged", err)
+	}
+	seen := map[string]bool{}
+	for _, want := range []int{64, 3, 0} {
+		page, err := s.pendingNotices(ctx, "", "")
+		if err != nil || len(page) != want {
+			t.Fatalf("pending page %d want %d %v", len(page), want, err)
+		}
+		for _, ev := range page {
+			if seen[ev.Run.ID] || ev.Run.Error != run.Error || ev.Run.RevisionVersion != 2 || ev.Task.ID != tk.ID {
+				t.Fatal("lost or duplicated decision")
+			}
+			seen[ev.Run.ID] = true
+			if err = s.acknowledgeNotice(ctx, ev.TaskID, ev.Run.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if pruned, err := s.PruneRetention(ctx, 1, 0); err != nil || pruned != 66 {
+		t.Fatalf("acknowledged history was not pruned: %d %v", pruned, err)
+	}
+	if len(seen) != 67 {
+		t.Fatal("missing run")
+	}
+}
+
+func TestRecoverySourceAliases(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	var calls atomic.Int32
+	cfg := Config{ReadPaperExposure: flatPaperExposure(time.Now), DataDir: dir, DomainRunner: func(context.Context, Task, RunInput) (RunOutput, error) {
+		calls.Add(1)
+		return RunOutput{Status: "completed"}, nil
+	}}
+	e, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tk, err := e.CreateTask(ctx, Task{Name: "source", GoalDomain: GoalTrading, GoalObjective: "observe", ScheduleKind: ScheduleEvent, ScheduleSpec: ScheduleSpec{EventFilter: "market.trade,market.tick"}, ExecMode: ExecStandalone, ApprovalPolicy: ApprovalSemiAuto, Status: StatusActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Observe(ctx, Observation{Topic: "market.tick", Payload: []byte("{}"), Source: "market:a", Timestamp: 100}) != 1 {
+		t.Fatal("fresh event refused")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		runs, _ := e.Store().ListRuns(ctx, tk.ID, 2)
+		if len(runs) == 1 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err = e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Fatal("missing action")
+	}
+	e, err = NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	if e.Observe(ctx, Observation{Topic: "market.trade", Payload: []byte("{}"), Source: "market:a", Timestamp: 100}) != 0 {
+		t.Error("alias bypassed claim")
+	}
+	if e.Observe(ctx, Observation{Topic: "market.trade", Payload: []byte("{}"), Source: "market:b", Timestamp: 100}) != 1 {
+		t.Error("distinct source collapsed")
+	}
+}
+
+func flatPaperExposure(now func() time.Time) ExposureReader {
+	return func(_ context.Context, id string) (PaperExposure, error) {
+		return PaperExposure{TaskID: id, AsOf: now(), InitialCapitalUSD: 100000}, nil
 	}
 }

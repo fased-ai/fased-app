@@ -235,10 +235,11 @@ func (s *store) saveServer(ctx context.Context, in ServerInput) (ServerConfig, e
 	}
 
 	var prevToken []byte
+	var prevEndpoint string
 	var prevTools, prevRes, prevErr string
 	var prevSync int64
-	rowErr := s.db.QueryRowContext(ctx, `SELECT token_ciphertext, tools_json, resources_json, last_sync_at, last_error FROM mcp_servers WHERE id = ?`, norm.ID).
-		Scan(&prevToken, &prevTools, &prevRes, &prevSync, &prevErr)
+	rowErr := s.db.QueryRowContext(ctx, `SELECT endpoint, token_ciphertext, tools_json, resources_json, last_sync_at, last_error FROM mcp_servers WHERE id = ?`, norm.ID).
+		Scan(&prevEndpoint, &prevToken, &prevTools, &prevRes, &prevSync, &prevErr)
 	if errors.Is(rowErr, sql.ErrNoRows) {
 		prevTools = "[]"
 		prevRes = "[]"
@@ -246,6 +247,11 @@ func (s *store) saveServer(ctx context.Context, in ServerInput) (ServerConfig, e
 		return ServerConfig{}, rowErr
 	}
 
+	if prevEndpoint != "" && prevEndpoint != norm.Endpoint {
+		prevToken = nil
+		norm.AllowedTools = nil
+		prevTools, prevRes, prevErr, prevSync = "[]", "[]", "", 0
+	}
 	tokenBlob := prevToken
 	if norm.ClearAuthToken {
 		tokenBlob = []byte{}
@@ -270,7 +276,11 @@ ON CONFLICT(id) DO UPDATE SET
 	enabled = excluded.enabled,
 	read_only = excluded.read_only,
 	token_ciphertext = excluded.token_ciphertext,
-	allowed_tools_json = excluded.allowed_tools_json
+	allowed_tools_json = excluded.allowed_tools_json,
+ tools_json=CASE WHEN endpoint=excluded.endpoint THEN tools_json ELSE '[]' END,
+ resources_json=CASE WHEN endpoint=excluded.endpoint THEN resources_json ELSE '[]' END,
+ last_sync_at=CASE WHEN endpoint=excluded.endpoint THEN last_sync_at ELSE 0 END,
+ last_error=CASE WHEN endpoint=excluded.endpoint THEN last_error ELSE '' END
 `, norm.ID, norm.Name, norm.Endpoint, boolInt(norm.AllowLocalhost), boolInt(*norm.Enabled), boolInt(*norm.ReadOnly), tokenBlob, string(allowedBytes), prevTools, prevRes, prevSync, prevErr)
 	if err != nil {
 		return ServerConfig{}, err
@@ -279,7 +289,7 @@ ON CONFLICT(id) DO UPDATE SET
 	return cfg, err
 }
 
-func (s *store) updateCapabilities(ctx context.Context, id string, tools []RemoteTool, resources []RemoteResource, syncAt int64, syncErr string) (ServerConfig, error) {
+func (s *store) updateCapabilities(ctx context.Context, id, endpoint string, tools []RemoteTool, resources []RemoteResource, syncAt int64, syncErr string) (ServerConfig, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.closed || s.db == nil {
@@ -290,8 +300,8 @@ func (s *store) updateCapabilities(ctx context.Context, id string, tools []Remot
 	_, err := s.db.ExecContext(ctx, `
 UPDATE mcp_servers
 SET tools_json = ?, resources_json = ?, last_sync_at = ?, last_error = ?
-WHERE id = ?
-`, string(toolsBytes), string(resBytes), syncAt, syncErr, id)
+WHERE id = ? AND endpoint=?
+`, string(toolsBytes), string(resBytes), syncAt, syncErr, id, endpoint)
 	if err != nil {
 		return ServerConfig{}, err
 	}

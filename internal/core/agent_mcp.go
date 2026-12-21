@@ -5,281 +5,35 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"io"
 	"mime"
 	"net/http"
 	"strings"
-	"time"
+
+	"github.com/fased-ai/fased-app/internal/agents"
+	"github.com/fased-ai/fased-app/internal/auth"
 )
-
-const (
-	mcpProtocolVersion = "2025-03-26"
-	mcpMaxRequestBytes = 64 * 1024
-)
-
-var mcpReadTools = map[string]bool{
-	"workspace_status":             true,
-	"list_wallets":                 true,
-	"get_wallet_balances":          true,
-	"get_portfolio_summary":        true,
-	"web_search":                   true,
-	"fetch_web_page":               true,
-	"get_token_price":              true,
-	"get_swap_quote":               true,
-	"list_tasks":                   true,
-	"tasks_list":                   true,
-	"tasks_runs":                   true,
-	"tasks_rejection_trace":        true,
-	"polymarket_rule_audit":        true,
-	"run_news_event_study":         true,
-	"tasks_libraries":              true,
-	"tasks_reflections":            true,
-	"tasks_lessons":                true,
-	"search_memories":              true,
-	"search_news":                  true,
-	"list_strategies":              true,
-	"get_market_candles":           true,
-	"get_orderbook":                true,
-	"get_footprint":                true,
-	"get_macro_or_sec":             true,
-	"get_market_points":            true,
-	"get_cross_exchange_composite": true,
-	"get_orderbook_heatmap":        true,
-	"get_tpo_profile":              true,
-	"get_options_gex":              true,
-	"get_recorder_status":          true,
-	"call_external_mcp_tool":       true,
-	"get_world_intel":              true,
-	"get_prediction_markets":       true,
-	"list_event_triggers":          true,
-	"list_notifications":           true,
-	"list_lab_scripts":             true,
-	"run_fasedscript_backtest":     true,
-	"run_four_gate_validation":     true,
-	"run_walk_forward":             true,
-	"run_monte_carlo":              true,
-	"optimize_strategy":            true,
-	"list_desk_journal":            true,
-	"analyze_journal":              true,
-	"list_desk_lessons":            true,
-	"get_sol_token_safety":         true,
-	"get_execution_status":         true,
-	"list_agent_vaults":            true,
-	"get_cex_status":               true,
-	"get_equities_status":          true,
-	"get_options_chain":            true,
-	"list_hub_packages":            true,
-	"get_swarm_status":             true,
-	"list_swarm_signals":           true,
-	"cloud_status":                 true,
-	"get_trade_state":              true,
-	"list_watchlists":              true,
-	"get_kill_switch_status":       true,
-	"wen_mining_status":            true,
-	"wen_mining_round":             true,
-	"wen_mining_oracle_status":     true,
-	"wen_mining_portfolio":         true,
-	"wen_mining_preview":           true,
-	"wen_mining_simulate":          true,
-}
-
-var mcpDraftTools = map[string]bool{
-	"draft_task":             true,
-	"draft_task_v2":          true,
-	"draft_task_control":     true,
-	"draft_kill_switch":      true,
-	"draft_swap":             true,
-	"draft_strategy":         true,
-	"draft_lab_script":       true,
-	"draft_event_trigger":    true,
-	"save_desk_lesson":       true,
-	"sync_world_intel":       true,
-	"draft_cex_order":        true,
-	"draft_equities_order":   true,
-	"draft_hub_install":      true,
-	"draft_swarm_signal":     true,
-	"draft_trade_order":      true,
-	"draft_live_trade_order": true,
-	"draft_trade_modify":     true,
-	"draft_trade_cancel":     true,
-	"draft_position_close":   true,
-	"draft_hl_leverage":      true,
-	"edit_workflow_graph":    true,
-}
-
-type mcpResourceDescriptor struct {
-	URI         string `json:"uri"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	MimeType    string `json:"mimeType"`
-}
-
-var mcpResources = []mcpResourceDescriptor{
-	{
-		URI:         "fased://workspace/status",
-		Name:        "Workspace status",
-		Description: "Deployment mode, connected AI providers, agent profiles, and non-custodial capability flags.",
-		MimeType:    "application/json",
-	},
-	{
-		URI:         "fased://wallets",
-		Name:        "Public wallets",
-		Description: "Configured watch wallets, public addresses, networks, and RPC endpoints.",
-		MimeType:    "application/json",
-	},
-	{
-		URI:         "fased://tasks",
-		Name:        "Scheduled tasks",
-		Description: "Configured agent tasks and recent bounded run outcomes.",
-		MimeType:    "application/json",
-	},
-	{
-		URI:         "fased://memories",
-		Name:        "Workspace memories",
-		Description: "Non-draft durable workspace rules and factual memories.",
-		MimeType:    "application/json",
-	},
-	{
-		URI:         "fased://strategies",
-		Name:        "Trading strategies",
-		Description: "Saved non-custodial strategies and paper trading definitions.",
-		MimeType:    "application/json",
-	},
-	{
-		URI:         "fased://market/watchlists",
-		Name:        "Market watchlists",
-		Description: "Saved market data watchlists and tracked instruments.",
-		MimeType:    "application/json",
-	},
-	{
-		URI:         "fased://market/recorder",
-		Name:        "Perp Data Archiver",
-		Description: "Opt-in 24/7 local SQLite perp market archiver status, tracked symbols, daily partitions, row counts, and disk usage.",
-		MimeType:    "application/json",
-	},
-	{
-		URI:         "fased://market/composite",
-		Name:        "Cross-exchange orderflow composite",
-		Description: "Live USD-normalized BTC composite CVD, OI-weighted funding rate, total Open Interest, and forced liquidations across venues.",
-		MimeType:    "application/json",
-	},
-	{
-		URI:         "fased://market/options",
-		Name:        "Deribit options GEX and IV",
-		Description: "Live free-public BTC Deribit options Call Wall, Put Wall, Gamma Flip, Max Pain, ATM IV, 25-delta Skew, and expiry term structure.",
-		MimeType:    "application/json",
-	},
-	{
-		URI:         "fased://mcp/clients",
-		Name:        "External MCP clients",
-		Description: "Configured external MCP client servers, read-only policy flags, and discovered tool schemas.",
-		MimeType:    "application/json",
-	},
-	{
-		URI:         "fased://intel/events",
-		Name:        "World intelligence events",
-		Description: "Recent geo-tagged global news, macro, seismic, and prediction-market intelligence (tagged untrusted=true).",
-		MimeType:    "application/json",
-	},
-	{
-		URI:         "fased://automation/triggers",
-		Name:        "Automation triggers",
-		Description: "Configured event-driven triggers and current pause/kill-switch state.",
-		MimeType:    "application/json",
-	},
-	{
-		URI:         "fased://lab/scripts",
-		Name:        "FasedScript library",
-		Description: "Built-in and custom FasedScript indicator/strategy definitions and tunable input bounds.",
-		MimeType:    "application/json",
-	},
-	{
-		URI:         "fased://cex/status",
-		Name:        "Stage 5 CEX router status",
-		Description: "Compile-time mainnet lock, supported CEX venues, non-secret trade-only credentials, and paper/sandbox orders.",
-		MimeType:    "application/json",
-	},
-	{
-		URI:         "fased://equities/status",
-		Name:        "Stage 5 Equities router status",
-		Description: "Compile-time live lock, Alpaca Paper / IBKR DU* Paper origins, and paper/OCC option order log.",
-		MimeType:    "application/json",
-	},
-	{
-		URI:         "fased://hub/packages",
-		Name:        "Community Hub packages",
-		Description: "Ed25519-verified Community Hub artifacts and declarative WEN SAT hold metadata.",
-		MimeType:    "application/json",
-	},
-	{
-		URI:         "fased://swarm/status",
-		Name:        "Swarm network status",
-		Description: "Opt-in Fased Network Swarm configuration, peers, and verified A2A signals.",
-		MimeType:    "application/json",
-	},
-	{
-		URI:         "fased://trade/state",
-		Name:        "Unified trade engine state",
-		Description: "Active multi-strategy trade plans (Bracket, Trailing ATR, Grid, DCA, TWAP), global kill switch, and risk policy.",
-		MimeType:    "application/json",
-	},
-}
-
-type mcpRPCRequest struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      any             `json:"id,omitempty"`
-	Method  string          `json:"method"`
-	Params  json.RawMessage `json:"params,omitempty"`
-}
-
-func mcpToolDefinitions() []map[string]any {
-	entries := agentV2ToolRegistry()
-	out := make([]map[string]any, 0, len(mcpReadTools)+len(mcpDraftTools))
-	for _, entry := range entries {
-		name := entry.spec.Name
-		if !mcpReadTools[name] && !mcpDraftTools[name] {
-			continue
-		}
-		out = append(out, map[string]any{
-			"name":        name,
-			"description": entry.spec.Description,
-			"inputSchema": entry.spec.Parameters,
-		})
-	}
-	return out
-}
-
-func writeMCPRPCResult(w http.ResponseWriter, id any, result any) {
-	writeJSON(w, http.StatusOK, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      id,
-		"result":  result,
-	})
-}
-
-func writeMCPRPCError(w http.ResponseWriter, id any, code int, msg string) {
-	writeJSON(w, http.StatusOK, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      id,
-		"error": map[string]any{
-			"code":    code,
-			"message": msg,
-		},
-	})
-}
 
 func (h *HTTPHandler) mcpAPI(w http.ResponseWriter, r *http.Request, token string) {
 	switch r.Method {
 	case http.MethodGet:
-		tools := mcpToolDefinitions()
+		tools := agents.ToolDefinitions(r.Context(), agentV2ToolSpecs())
+		var scopes []string
+		count := 0
+		if agents.HasScope(r.Context(), "read") {
+			scopes = append(scopes, "read")
+			count = len(agents.Resources)
+		}
+		if agents.HasScope(r.Context(), "draft") {
+			scopes = append(scopes, "draft")
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"name":            "fased-mcp",
 			"version":         Version,
-			"protocolVersion": mcpProtocolVersion,
-			"scopes":          []string{"read", "draft"},
+			"protocolVersion": agents.MCPProtocolVersion,
+			"scopes":          scopes,
 			"endpoint":        "/api/v1/mcp",
 			"toolCount":       len(tools),
-			"resourceCount":   len(mcpResources),
+			"resourceCount":   count,
 		})
 		return
 
@@ -322,182 +76,7 @@ func (h *HTTPHandler) mcpAPI(w http.ResponseWriter, r *http.Request, token strin
 			}
 		}
 
-		r.Body = http.MaxBytesReader(w, r.Body, mcpMaxRequestBytes)
-		defer r.Body.Close()
-		rawBody, err := io.ReadAll(r.Body)
-		if err != nil {
-			writeMCPRPCError(w, nil, -32700, "invalid JSON-RPC payload")
-			return
-		}
-		var req mcpRPCRequest
-		if err := json.Unmarshal(rawBody, &req); err != nil {
-			writeMCPRPCError(w, nil, -32700, "parse error")
-			return
-		}
-		if req.JSONRPC != "2.0" || strings.TrimSpace(req.Method) == "" {
-			writeMCPRPCError(w, req.ID, -32600, "invalid JSON-RPC 2.0 request")
-			return
-		}
-
-		switch req.Method {
-		case "notifications/initialized":
-			w.WriteHeader(http.StatusAccepted)
-			return
-
-		case "ping":
-			writeMCPRPCResult(w, req.ID, map[string]any{})
-			return
-
-		case "initialize":
-			writeMCPRPCResult(w, req.ID, map[string]any{
-				"protocolVersion": mcpProtocolVersion,
-				"capabilities": map[string]any{
-					"tools":     map[string]any{"listChanged": false},
-					"resources": map[string]any{"listChanged": false},
-				},
-				"serverInfo": map[string]any{
-					"name":    "fased-mcp",
-					"version": Version,
-				},
-			})
-			return
-
-		case "tools/list":
-			writeMCPRPCResult(w, req.ID, map[string]any{
-				"tools": mcpToolDefinitions(),
-			})
-			return
-
-		case "tools/call":
-			var params struct {
-				Name      string          `json:"name"`
-				Arguments json.RawMessage `json:"arguments"`
-			}
-			if len(req.Params) == 0 || json.Unmarshal(req.Params, &params) != nil || strings.TrimSpace(params.Name) == "" {
-				writeMCPRPCError(w, req.ID, -32602, "tools/call requires a valid tool name")
-				return
-			}
-			isRead := mcpReadTools[params.Name]
-			isDraft := mcpDraftTools[params.Name]
-			if !isRead && !isDraft {
-				writeMCPRPCError(w, req.ID, -32602, "tool not exposed over scoped MCP")
-				return
-			}
-			if isDraft {
-				if scopes := mcpScopesFromContext(r.Context()); scopes != nil && !scopes["draft"] {
-					writeMCPRPCError(w, req.ID, -32001, "MCP token lacks required 'draft' scope")
-					return
-				}
-			}
-			entry, known := lookupAgentV2Tool(params.Name)
-			if !known || entry.execute == nil {
-				writeMCPRPCError(w, req.ID, -32602, "tool unavailable")
-				return
-			}
-			args := params.Arguments
-			if len(args) == 0 {
-				args = json.RawMessage(`{}`)
-			}
-			profileID := defaultMCPProfileID(r.Context(), h.store)
-			callCtx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-			defer cancel()
-			if isDraft {
-				if entry.preview == nil {
-					writeMCPRPCError(w, req.ID, -32602, "draft tool requires approval handler")
-					return
-				}
-				draft, prevErr := entry.preview(callCtx, h.store, profileID, args)
-				if prevErr != nil {
-					writeMCPRPCResult(w, req.ID, map[string]any{
-						"isError": true,
-						"content": []map[string]any{
-							{"type": "text", "text": encodeToolResultJSON(map[string]any{"error": prevErr.Error()})},
-						},
-					})
-					return
-				}
-				ap, thread, apErr := queueMCPToolApproval(callCtx, h.store, profileID, params.Name, args, draft)
-				if apErr != nil {
-					writeMCPRPCError(w, req.ID, -32603, "failed to queue approval: "+apErr.Error())
-					return
-				}
-				// Always treat external MCP drafts as tainted: never emit 1-click Telegram approve buttons.
-				h.store.MarkApprovalTainted(callCtx, ap.ID)
-				h.store.notifyApprovalRequired(callCtx, ap.ID, "Approval required: "+ap.Title, ap.Summary, allowTelegramButtonsForApproval(ap.ToolName, ap.PayloadJSON, true))
-				res := map[string]any{
-					"status":     "awaiting_approval",
-					"executed":   false,
-					"approvalId": ap.ID,
-					"threadId":   thread.ID,
-					"toolName":   params.Name,
-					"title":      ap.Title,
-					"summary":    ap.Summary,
-				}
-				writeMCPRPCResult(w, req.ID, map[string]any{
-					"isError": false,
-					"content": []map[string]any{
-						{"type": "text", "text": encodeToolResultJSON(res)},
-					},
-				})
-				return
-			}
-			res, execErr := entry.execute(callCtx, h.store, profileID, args)
-			if execErr != nil {
-				writeMCPRPCResult(w, req.ID, map[string]any{
-					"isError": true,
-					"content": []map[string]any{
-						{"type": "text", "text": encodeToolResultJSON(map[string]any{"error": execErr.Error()})},
-					},
-				})
-				return
-			}
-			writeMCPRPCResult(w, req.ID, map[string]any{
-				"isError": false,
-				"content": []map[string]any{
-					{"type": "text", "text": encodeToolResultJSON(res)},
-				},
-			})
-			return
-
-		case "resources/list":
-			writeMCPRPCResult(w, req.ID, map[string]any{
-				"resources": mcpResources,
-			})
-			return
-
-		case "resources/read":
-			var params struct {
-				URI string `json:"uri"`
-			}
-			if len(req.Params) == 0 || json.Unmarshal(req.Params, &params) != nil || strings.TrimSpace(params.URI) == "" {
-				writeMCPRPCError(w, req.ID, -32602, "resources/read requires a valid uri")
-				return
-			}
-			payload, err := readMCPResource(r.Context(), h.store, strings.TrimSpace(params.URI))
-			if err != nil {
-				writeMCPRPCError(w, req.ID, -32602, err.Error())
-				return
-			}
-			encoded, err := json.Marshal(payload)
-			if err != nil {
-				writeMCPRPCError(w, req.ID, -32603, "resource encoding failed")
-				return
-			}
-			writeMCPRPCResult(w, req.ID, map[string]any{
-				"contents": []map[string]any{
-					{
-						"uri":      strings.TrimSpace(params.URI),
-						"mimeType": "application/json",
-						"text":     string(encoded),
-					},
-				},
-			})
-			return
-
-		default:
-			writeMCPRPCError(w, req.ID, -32601, "unsupported MCP method")
-			return
-		}
+		h.store.mcpHost().ServeMCP(w, r)
 
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -533,7 +112,7 @@ ORDER BY updated_at DESC LIMIT 1`, profileID).Scan(&existingID)
 	return th, nil
 }
 
-func queueMCPToolApproval(ctx context.Context, s *Store, profileID, toolName string, rawArgs json.RawMessage, draft approvalDraft) (AgentApproval, AgentThread, error) {
+func queueMCPToolApproval(ctx context.Context, s *Store, profileID, toolName string, rawArgs json.RawMessage, draft agents.Draft) (AgentApproval, AgentThread, error) {
 	th, err := ensureMCPApprovalThread(ctx, s, profileID)
 	if err != nil {
 		return AgentApproval{}, AgentThread{}, err
@@ -553,7 +132,7 @@ func queueMCPToolApproval(ctx context.Context, s *Store, profileID, toolName str
 	if err != nil {
 		return AgentApproval{}, AgentThread{}, err
 	}
-	callID, err := randomToken()
+	callID, err := auth.RandomToken()
 	if err != nil {
 		return AgentApproval{}, AgentThread{}, err
 	}
@@ -562,7 +141,7 @@ func queueMCPToolApproval(ctx context.Context, s *Store, profileID, toolName str
 		MessageID: msg.ID,
 		CallID:    "mcp_" + callID,
 		ToolName:  toolName,
-		Tier:      toolTierAction,
+		Tier:      agents.ToolTierAction,
 		ArgsJSON:  string(rawArgs),
 		Status:    "awaiting_approval",
 	})
@@ -570,6 +149,7 @@ func queueMCPToolApproval(ctx context.Context, s *Store, profileID, toolName str
 		return AgentApproval{}, AgentThread{}, err
 	}
 	ap, err := s.CreateApproval(ctx, AgentApproval{
+		Tainted:     true,
 		ThreadID:    th.ID,
 		MessageID:   msg.ID,
 		ToolCallID:  tc.ID,
@@ -585,38 +165,6 @@ func queueMCPToolApproval(ctx context.Context, s *Store, profileID, toolName str
 	return ap, th, nil
 }
 
-func defaultMCPProfileID(ctx context.Context, s *Store) string {
-	if s == nil {
-		return "operator"
-	}
-	if profiles, err := s.ListAgentProfiles(ctx); err == nil && len(profiles) > 0 {
-		for _, p := range profiles {
-			if p.ID == "operator" {
-				return p.ID
-			}
-		}
-		return profiles[0].ID
-	}
-	return "operator"
-}
-
-func isUntrustedMCPResource(uri string) bool {
-	switch strings.TrimSpace(uri) {
-	case "fased://intel/events",
-		"fased://hub/packages",
-		"fased://tasks",
-		"fased://memories",
-		"fased://strategies",
-		"fased://lab/scripts",
-		"fased://market/watchlists",
-		"fased://automation/triggers",
-		"fased://swarm/status":
-		return true
-	default:
-		return false
-	}
-}
-
 func readMCPResource(ctx context.Context, s *Store, uri string) (any, error) {
 	if s == nil {
 		return nil, errors.New("workspace store unavailable")
@@ -629,18 +177,11 @@ func readMCPResource(ctx context.Context, s *Store, uri string) (any, error) {
 	case "fased://tasks":
 		return toolListTasks(ctx, s, "", json.RawMessage(`{}`))
 	case "fased://memories":
-		rows, err := s.SearchMemories(ctx, "", "", 50)
+		rows, err := s.Memory.SharedSearch(ctx, "", "", 50)
 		if err != nil {
 			return nil, err
 		}
-		filtered := make([]AgentV2Memory, 0, len(rows))
-		for _, m := range rows {
-			if isV2DraftScope(m.Scope) {
-				continue
-			}
-			filtered = append(filtered, m)
-		}
-		return map[string]any{"memories": filtered, "count": len(filtered)}, nil
+		return map[string]any{"memories": rows, "count": len(rows)}, nil
 	case "fased://strategies":
 		return toolListStrategies(ctx, s, "", json.RawMessage(`{}`))
 	case "fased://market/watchlists":
@@ -657,8 +198,6 @@ func readMCPResource(ctx context.Context, s *Store, uri string) (any, error) {
 		return toolGetRecorderStatus(ctx, s, "", []byte(`{}`))
 	case "fased://market/composite":
 		return toolGetCrossExchangeComposite(ctx, s, "", []byte(`{"base":"BTC","windowSec":3600}`))
-	case "fased://market/options":
-		return toolGetOptionsGEX(ctx, s, "", []byte(`{"base":"BTC","expiry":"all"}`))
 	case "fased://mcp/clients":
 		svc, err := s.mcpClientService()
 		if err != nil {
@@ -683,14 +222,8 @@ func readMCPResource(ctx context.Context, s *Store, uri string) (any, error) {
 		return toolListEventTriggers(ctx, s, "", []byte(`{}`))
 	case "fased://lab/scripts":
 		return toolListLabScripts(ctx, s, "", []byte(`{}`))
-	case "fased://cex/status":
-		return toolGetCEXStatus(ctx, s, "", []byte(`{}`))
-	case "fased://equities/status":
-		return toolGetEquitiesStatus(ctx, s, "", []byte(`{}`))
 	case "fased://hub/packages":
 		return toolListHubPackages(ctx, s, "", []byte(`{}`))
-	case "fased://swarm/status":
-		return toolGetSwarmStatus(ctx, s, "", []byte(`{}`))
 	case "fased://trade/state":
 		return toolGetTradeState(ctx, s, "", []byte(`{}`))
 	default:

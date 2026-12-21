@@ -2,6 +2,7 @@ package automation
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -24,21 +26,22 @@ import (
 
 // Config parameterizes the event-driven automation and notification Service.
 type Config struct {
-	DataDir           string
-	FixtureMode       bool
-	Now               func() time.Time
-	SecretSource      providersecrets.Source
-	HTTPTransport     http.RoundTripper // Tests only.
-	MarketReader      func(ctx context.Context, venue, symbol, interval string, limit int) ([]marketdata.Candle, error)
-	DrawingReader     func(ctx context.Context, id string) (marketdata.ChartDrawing, bool, error)
-	IntelEvents       func(ctx context.Context, filter worldintel.EventFilter) ([]worldintel.IntelEvent, error)
-	IntelPredictions  func(ctx context.Context, filter worldintel.PredictionFilter) (worldintel.PredictionList, error)
-	Scorer            func(ctx context.Context, req decision.EvaluateRequest) (decision.EvaluateResponse, error)
-	ScriptReader      func(ctx context.Context, scriptID string) (string, error)
-	OnDeskCycle       func(ctx context.Context, tr Trigger, venue, symbol, interval, scriptID, mode string) (string, error)
+	DataDir          string
+	FixtureMode      bool
+	Now              func() time.Time
+	SecretSource     providersecrets.Source
+	HTTPTransport    http.RoundTripper // Tests only.
+	MarketReader     func(ctx context.Context, venue, symbol, interval string, limit int) ([]marketdata.Candle, error)
+	DrawingReader    func(ctx context.Context, id string) (marketdata.ChartDrawing, bool, error)
+	IntelEvents      func(ctx context.Context, filter worldintel.EventFilter) ([]worldintel.IntelEvent, error)
+	IntelPredictions func(ctx context.Context, filter worldintel.PredictionFilter) (worldintel.PredictionList, error)
+	Scorer           func(ctx context.Context, req decision.EvaluateRequest) (decision.EvaluateResponse, error)
+	ScriptReader     func(ctx context.Context, scriptID string) (string, error)
+
 	OnAgentPrompt     func(ctx context.Context, tr Trigger, prompt string, untrusted bool)
 	OnNotify          func(ctx context.Context, n Notification) string
 	OnTriggersChanged func()
+	RunNoticeChannels func(context.Context, string) []string
 }
 
 const notificationPrefsKey = "notification_preferences_v1"
@@ -52,6 +55,7 @@ type Service struct {
 	fixtureMode       bool
 	now               func() time.Time
 	cfg               Config
+	webhookMu         sync.Mutex
 	notifyMu          sync.RWMutex
 	onNotify          func(ctx context.Context, n Notification) string
 	prefsMu           sync.RWMutex
@@ -208,7 +212,7 @@ func (s *Service) SetState(ctx context.Context, action, reason, actor string) (C
 			Untrusted:   false,
 		})
 		if rErr == nil && ntf.ID != "" {
-			s.dispatchOutbound(ctx, ntf, true, true)
+			s.deliverNotification(ctx, &ntf, true, true, nil)
 		}
 	}
 	return state, nil
@@ -221,7 +225,22 @@ func (s *Service) ListTriggers(ctx context.Context) ([]Trigger, error) {
 
 // SaveTrigger validates and upserts an event-driven trigger.
 func (s *Service) SaveTrigger(ctx context.Context, in TriggerInput) (Trigger, error) {
-	saved, err := s.store.saveTrigger(ctx, in)
+	tr, err := NormalizeTriggerInput(in)
+	if err != nil {
+		return Trigger{}, err
+	}
+	tr.Condition.ScriptDigest = ""
+	if tr.Kind == KindFasedScript && tr.Enabled {
+		if s.cfg.ScriptReader == nil {
+			return Trigger{}, errors.New("script reader unavailable")
+		}
+		src, err := s.cfg.ScriptReader(ctx, tr.Condition.ScriptID)
+		if err != nil {
+			return Trigger{}, err
+		}
+		tr.Condition.ScriptDigest = fasedscript.SourceDigest(src)
+	}
+	saved, err := s.store.saveTrigger(ctx, tr)
 	if err != nil {
 		return Trigger{}, err
 	}
@@ -322,13 +341,36 @@ func (s *Service) SaveNotificationPreferences(ctx context.Context, in Notificati
 	return norm, nil
 }
 
+// Publish a snapshot. Delivery updates the caller's status after enqueue.
+func (s *Service) publishNotification(saved Notification) {
+	s.bus.Publish(StreamEvent{
+		Type:         "notification",
+		Timestamp:    s.now().UTC().UnixMilli(),
+		Notification: &saved,
+	})
+}
+
 // RecordNotification persists an alert, honors engine preferences & dedupe rules, and broadcasts via stream.
 func (s *Service) RecordNotification(ctx context.Context, n Notification) (Notification, error) {
+	return s.recordNotification(ctx, n, true)
+}
+
+// RecoverNotification rebuilds the local inbox only. Delivery before a crash
+// may have succeeded even if its acknowledgement was lost.
+func (s *Service) RecoverNotification(ctx context.Context, n Notification) (Notification, error) {
+	n.DeliveryStatus = "unknown"
+	return s.recordNotification(ctx, n, false)
+}
+
+func (s *Service) recordNotification(ctx context.Context, n Notification, outbound bool) (Notification, error) {
 	n.Source = InferNotificationSource(n.Source, n.Kind)
 	n.Tone = NormalizeNotificationTone(n.Tone, n.Severity)
 	n.Sound = InferNotificationSound(n.Sound, n.Severity, n.Tone, n.Kind, n.Category)
 
 	prefs, pErr := s.GetNotificationPreferences(ctx)
+	if pErr != nil && n.Source == SourceTasks && n.Kind == "task" {
+		return Notification{}, pErr
+	}
 	enginePref, hasEnginePref := prefs.Engines[n.Source]
 	// Explicit automation rules (TriggerID != "") always record when fired; ambient engine events respect user filters.
 	if pErr == nil && hasEnginePref && strings.TrimSpace(n.TriggerID) == "" && n.Kind != "kill_switch" {
@@ -350,19 +392,10 @@ func (s *Service) RecordNotification(ctx context.Context, n Notification) (Notif
 		return saved, nil
 	}
 
-	s.bus.Publish(StreamEvent{
-		Type:         "notification",
-		Timestamp:    s.now().UTC().UnixMilli(),
-		Notification: &saved,
-	})
+	s.publishNotification(saved)
 
-	if pErr == nil && hasEnginePref && strings.TrimSpace(n.TriggerID) == "" && n.Kind != "kill_switch" && n.Kind != "approval" && !prefs.DND {
-		if enginePref.Channels.Telegram || enginePref.Channels.Webhook {
-			if status := s.dispatchOutbound(ctx, saved, enginePref.Channels.Telegram, enginePref.Channels.Webhook); status != "" {
-				saved.DeliveryStatus = status
-				_ = s.store.updateNotificationDelivery(ctx, saved.ID, status)
-			}
-		}
+	if outbound && pErr == nil && saved.TriggerID == "" && saved.Kind != "kill_switch" && saved.Kind != "approval" {
+		s.deliverNotification(ctx, &saved, true, true, nil)
 	}
 	return saved, nil
 }
@@ -388,11 +421,7 @@ func (s *Service) RecordTestNotification(ctx context.Context, n Notification) (N
 	if err != nil {
 		return Notification{}, err
 	}
-	s.bus.Publish(StreamEvent{
-		Type:         "notification",
-		Timestamp:    s.now().UTC().UnixMilli(),
-		Notification: &saved,
-	})
+	s.publishNotification(saved)
 	if prefs, pErr := s.GetNotificationPreferences(ctx); pErr == nil {
 		if enginePref, ok := prefs.Engines[n.Source]; ok && (enginePref.Channels.Telegram || enginePref.Channels.Webhook) {
 			if status := s.dispatchOutbound(ctx, saved, enginePref.Channels.Telegram, enginePref.Channels.Webhook); status != "" {
@@ -433,10 +462,7 @@ func (s *Service) NotifyApproval(ctx context.Context, title, body, metadataJSON 
 		return Notification{}, err
 	}
 	if ntf.ID != "" {
-		if status := s.dispatchOutbound(ctx, ntf, true, false); status != "" {
-			ntf.DeliveryStatus = status
-			_ = s.store.updateNotificationDelivery(ctx, ntf.ID, status)
-		}
+		s.deliverNotification(ctx, &ntf, true, false, nil)
 	}
 	return ntf, nil
 }
@@ -459,6 +485,11 @@ func (s *Service) GetWebhookConfig(ctx context.Context) (WebhookConfig, error) {
 
 // SaveWebhookConfig updates outbound HTTPS webhook endpoint and encrypted signing secret.
 func (s *Service) SaveWebhookConfig(ctx context.Context, in WebhookInput) (WebhookConfig, error) {
+	s.webhookMu.Lock()
+	defer s.webhookMu.Unlock()
+	if len(strings.TrimSpace(in.Secret)) > 512 {
+		return WebhookConfig{}, errors.New("webhook secret exceeds 512 characters")
+	}
 	var cur persistedWebhookConfig
 	_, _ = s.GetJSONValue(ctx, webhookConfigKey, &cur)
 
@@ -471,6 +502,7 @@ func (s *Service) SaveWebhookConfig(ctx context.Context, in WebhookInput) (Webho
 		endpoint = validated
 	}
 	cur.Enabled = in.Enabled
+	cur.Revision = rand.Text()
 	cur.Endpoint = endpoint
 	if err := s.SetJSONValue(ctx, webhookConfigKey, cur); err != nil {
 		return WebhookConfig{}, err
@@ -536,6 +568,9 @@ func (s *Service) EvaluateTrigger(ctx context.Context, id string, dryRun, ignore
 	}
 	if !found {
 		return EvalResult{}, os.ErrNotExist
+	}
+	if tr.UnsupportedAction {
+		return EvalResult{}, fmt.Errorf("unsupported action type %q", tr.Action.Type)
 	}
 	return s.evaluateTrigger(ctx, tr, dryRun, ignoreCooldown)
 }
@@ -686,9 +721,7 @@ func (s *Service) EvaluateTick(ctx context.Context, venue, symbol string, price 
 		isCrossingComp := tr.Condition.Comparator == CompCrossAbove || tr.Condition.Comparator == CompCrossBelow || tr.Condition.Comparator == CompPctChangeGTE
 		if !hasPrev && isCrossingComp {
 			// Seed baseline price on first live tick so the next crossing tick fires cleanly.
-			tr.LastEvaluatedAt = nowSec
-			tr.LastValue = price
-			_ = s.store.updateTriggerRuntime(ctx, tr)
+			s.store.observeTrigger(ctx, tr, nowSec, price)
 			continue
 		}
 		if !hasPrev {
@@ -697,9 +730,7 @@ func (s *Service) EvaluateTick(ctx context.Context, venue, symbol string, price 
 
 		matched := CompareMetric(tr.Condition.Comparator, price, prevVal, threshold)
 		if !matched {
-			tr.LastEvaluatedAt = nowSec
-			tr.LastValue = price
-			_ = s.store.updateTriggerRuntime(ctx, tr)
+			s.store.observeTrigger(ctx, tr, nowSec, price)
 			continue
 		}
 
@@ -774,9 +805,7 @@ func (s *Service) finalizeTriggerMatch(ctx context.Context, tr Trigger, ev condi
 	if !ev.matched {
 		res.Summary = fmt.Sprintf("%s condition not met", tr.Name)
 		if !dryRun {
-			tr.LastEvaluatedAt = s.now().UTC().Unix()
-			tr.LastValue = ev.metric
-			_ = s.store.updateTriggerRuntime(ctx, tr)
+			s.store.observeTrigger(ctx, tr, s.now().UTC().Unix(), ev.metric)
 		}
 		return res, nil
 	}
@@ -786,20 +815,21 @@ func (s *Service) finalizeTriggerMatch(ctx context.Context, tr Trigger, ev condi
 		return res, nil
 	}
 
+	before := tr
 	tr.LastEvaluatedAt = nowSec
 	tr.LastValue = ev.metric
 
 	if !ignoreCooldown {
 		if tr.LastFiredAt > 0 && nowSec-tr.LastFiredAt < int64(tr.CooldownSeconds) {
 			res.Suppressed = "cooldown"
-			_ = s.store.updateTriggerRuntime(ctx, tr)
+			s.store.observeTrigger(ctx, before, nowSec, ev.metric)
 			return res, nil
 		}
 		if ev.fingerprint != "" && ev.fingerprint == tr.LastFingerprint && tr.LastFiredAt > 0 {
 			permanentDedup := tr.Kind == KindNews || tr.Kind == KindCron || tr.Kind == KindFasedScript
 			if permanentDedup || nowSec-tr.LastFiredAt < int64(tr.CooldownSeconds)*2 {
 				res.Suppressed = "duplicate"
-				_ = s.store.updateTriggerRuntime(ctx, tr)
+				s.store.observeTrigger(ctx, before, nowSec, ev.metric)
 				return res, nil
 			}
 		}
@@ -808,7 +838,10 @@ func (s *Service) finalizeTriggerMatch(ctx context.Context, tr Trigger, ev condi
 	title := ev.title
 	body := ev.body
 	urgency := ev.urgency
-	if (tr.Action.Type == ActionAITriage || tr.Action.Type == ActionJevTriage) && s.cfg.Scorer != nil {
+	if tr.Action.Type == ActionAITriage && s.cfg.Scorer != nil {
+		if !before.Enabled || !s.store.currentTrigger(ctx, before) {
+			return res, errors.New("trigger changed or automation stopped")
+		}
 		if scoredSummary, scoredUrgency := s.scoreWithAI(ctx, title+" — "+body); scoredSummary != "" {
 			body = body + "\n" + scoredSummary
 			if scoredUrgency > urgency {
@@ -816,43 +849,6 @@ func (s *Service) finalizeTriggerMatch(ctx context.Context, tr Trigger, ev condi
 			}
 		}
 	}
-	if tr.Action.Type == ActionDeskCycle && s.cfg.OnDeskCycle != nil {
-		venue := tr.Condition.Venue
-		if venue == "" {
-			venue = marketdata.VenueHyperliquid
-		}
-		symbol := tr.Condition.Symbol
-		if symbol == "" {
-			symbol = tr.Condition.Ticker
-		}
-		if symbol == "" {
-			symbol = ev.ticker
-		}
-		if symbol == "" {
-			symbol = "BTC"
-		}
-		interval := tr.Condition.Interval
-		if interval == "" {
-			interval = "1h"
-		}
-		scriptID := tr.Action.ScriptID
-		if scriptID == "" {
-			scriptID = tr.Condition.ScriptID
-		}
-		if scriptID == "" {
-			scriptID = "ema-rsi-trend"
-		}
-		mode := "shadow"
-		if strings.EqualFold(tr.Action.DeskMode, "paper") {
-			mode = "paper"
-		}
-		if summary, dErr := s.cfg.OnDeskCycle(ctx, tr, venue, symbol, interval, scriptID, mode); dErr != nil {
-			body = body + "\nDesk cycle error: " + dErr.Error()
-		} else if strings.TrimSpace(summary) != "" {
-			body = body + "\n" + strings.TrimSpace(summary)
-		}
-	}
-
 	trigSource := InferNotificationSource("", tr.Kind)
 	trigRoute := "tasks"
 	switch trigSource {
@@ -866,7 +862,13 @@ func (s *Service) finalizeTriggerMatch(ctx context.Context, tr Trigger, ev condi
 		trigSound = "error"
 	}
 	metaBytes, _ := json.Marshal(ev.meta)
-	ntf, err := s.RecordNotification(ctx, Notification{
+	tr.LastFiredAt = nowSec
+	tr.LastFingerprint = ev.fingerprint
+	tr.FireCount++
+	if tr.OneShot {
+		tr.Enabled = false
+	}
+	ntf, err := s.store.fireTrigger(ctx, before, tr, Notification{
 		TriggerID:    tr.ID,
 		TriggerName:  tr.Name,
 		Source:       trigSource,
@@ -889,35 +891,18 @@ func (s *Service) finalizeTriggerMatch(ctx context.Context, tr Trigger, ev condi
 		return res, err
 	}
 
-	status := s.dispatchOutbound(ctx, ntf, tr.Action.SendTelegram, tr.Action.SendWebhook)
-	if status != "" {
-		ntf.DeliveryStatus = status
-		_ = s.store.updateNotificationDelivery(ctx, ntf.ID, status)
-	}
-
-	// Persist LastFiredAt/FireCount (and auto-disable one-shot triggers) before running
-	// synchronous LLM triage so a slow or timed-out prompt cannot re-fire every sweep.
-	tr.LastFiredAt = nowSec
-	tr.LastFingerprint = ev.fingerprint
-	tr.FireCount++
-	disabledByOneShot := false
+	s.publishNotification(ntf)
 	if tr.OneShot {
-		tr.Enabled = false
-		disabledByOneShot = true
-	}
-	if err := s.store.updateTriggerRuntime(ctx, tr); err != nil {
-		return res, err
-	}
-	if disabledByOneShot {
 		s.notifyTriggersChanged()
 	}
+	s.deliverNotification(ctx, &ntf, tr.Action.SendTelegram, tr.Action.SendWebhook, &tr)
 
 	if tr.Action.Type == ActionAgentPrompt || tr.Action.Type == ActionPaperAlert {
 		prompt := s.buildAgentPrompt(tr, ntf)
 		s.promptMu.RLock()
 		promptHook := s.onAgentPrompt
 		s.promptMu.RUnlock()
-		if promptHook != nil {
+		if promptHook != nil && s.store.currentTrigger(ctx, tr) {
 			canRun := s.acquireAgentPromptSlot()
 			if canRun {
 				promptCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
@@ -939,8 +924,68 @@ func (s *Service) finalizeTriggerMatch(ctx context.Context, tr Trigger, ev condi
 	return res, nil
 }
 
+// Delivery and manual retries share the same current grants. An explicit
+// channel test uses dispatchOutbound directly and never resends an incident.
+func (s *Service) allowedChannels(ctx context.Context, n Notification, fired *Trigger) EngineNotificationChannels {
+	prefs, err := s.GetNotificationPreferences(ctx)
+	p := prefs.Engines[n.Source]
+	allowed, known := p.Events[n.EventKey]
+	if err != nil || prefs.DND || !p.Enabled || p.Style == StyleOff || known && !allowed {
+		return EngineNotificationChannels{}
+	}
+	c := p.Channels
+	if n.Kind == "approval" {
+		c.Webhook = false
+	}
+	runID, taskRun := strings.CutPrefix(n.DedupeKey, "task-run:")
+	if n.TriggerID != "" || taskRun {
+		state, err := s.store.getState(ctx)
+		if err != nil || state.Paused || state.KillSwitchActive {
+			return EngineNotificationChannels{}
+		}
+	}
+	if n.TriggerID != "" {
+		tr, ok, err := s.store.getTrigger(ctx, n.TriggerID)
+		// Only the firing that consumed a one-shot may use its original grant.
+		if err != nil || !ok || tr.UnsupportedAction || (fired == nil && !tr.Enabled) || (fired != nil && tr != *fired) {
+			return EngineNotificationChannels{}
+		}
+		c.Telegram = c.Telegram && tr.Action.SendTelegram
+		c.Webhook = c.Webhook && tr.Action.SendWebhook
+	}
+	if taskRun {
+		var grants []string
+		if s.cfg.RunNoticeChannels != nil {
+			grants = s.cfg.RunNoticeChannels(ctx, runID)
+		}
+		c.Telegram = c.Telegram && slices.Contains(grants, "telegram")
+		c.Webhook = c.Webhook && slices.Contains(grants, "webhook")
+	}
+	return c
+}
+
+func (s *Service) deliverNotification(ctx context.Context, n *Notification, telegram, webhook bool, fired *Trigger) {
+	if !telegram && !webhook {
+		return
+	}
+	c := s.allowedChannels(ctx, *n, fired)
+	if status := s.dispatchOutbound(ctx, *n, telegram && c.Telegram, webhook && c.Webhook); status != "" {
+		n.DeliveryStatus = status
+		_ = s.store.updateNotificationDelivery(ctx, n.ID, status)
+	}
+}
+
 func (s *Service) dispatchOutbound(ctx context.Context, ntf Notification, wantTelegram, wantWebhook bool) string {
 	var parts []string
+	if ntf.Untrusted {
+		if wantTelegram {
+			parts = append(parts, "telegram:blocked-untrusted")
+		}
+		if wantWebhook {
+			parts = append(parts, "webhook-blocked-untrusted")
+		}
+		return strings.Join(parts, ",")
+	}
 	if wantTelegram {
 		s.notifyMu.RLock()
 		hook := s.onNotify
@@ -1259,40 +1304,6 @@ func (s *Service) evaluateCondition(ctx context.Context, tr Trigger, dryRun, ign
 		if err != nil {
 			return conditionEval{}, err
 		}
-		var bestArb *worldintel.PredictionArbitrage
-		for i := range list.Arbitrage {
-			arb := list.Arbitrage[i]
-			if arb.SpreadPct+1e-9 < cond.MinSpreadPct {
-				continue
-			}
-			if bestArb == nil || arb.SpreadPct > bestArb.SpreadPct {
-				copyArb := arb
-				bestArb = &copyArb
-			}
-		}
-		if bestArb != nil {
-			ticker := ""
-			if len(bestArb.Tickers) > 0 {
-				ticker = bestArb.Tickers[0]
-			}
-			return conditionEval{
-				matched:     true,
-				metric:      bestArb.SpreadPct,
-				fingerprint: hashFingerprint(fmt.Sprintf("pred:%s:%.1f", bestArb.ID, math.Round(bestArb.SpreadPct*2))),
-				title:       fmt.Sprintf("%s: %.1f%% odds spread", tr.Name, bestArb.SpreadPct),
-				body:        fmt.Sprintf("%s · Polymarket %.0f%%", bestArb.Topic, bestArb.PolymarketProb*100),
-				ticker:      ticker,
-				venue:       "prediction",
-				urgency:     math.Min(1.0, math.Max(0.55, bestArb.SpreadPct/25.0)),
-				untrusted:   true,
-				meta: map[string]any{
-					"arbitrageId":    bestArb.ID,
-					"polymarketProb": bestArb.PolymarketProb,
-					"spreadPct":      bestArb.SpreadPct,
-				},
-			}, nil
-		}
-		// Single-venue Polymarket 24h odds shift evaluation (primary path after retiring Kalshi).
 		var bestMkt *worldintel.PredictionMarket
 		var bestShiftPct float64
 		for i := range list.Markets {
@@ -1374,13 +1385,10 @@ func (s *Service) evaluateCondition(ctx context.Context, tr Trigger, dryRun, ign
 		if err != nil {
 			return conditionEval{}, err
 		}
-		prog, err := fasedscript.CompileCached(cond.ScriptID, src)
-		if err != nil {
-			return conditionEval{}, fmt.Errorf("compile script %q: %w", cond.ScriptID, err)
+		if cond.ScriptDigest != fasedscript.SourceDigest(src) {
+			return conditionEval{}, errors.New("script changed, review and save the trigger again")
 		}
-		evalCtx, cancelEval := context.WithTimeout(ctx, fasedscript.DefaultEvalTimeout)
-		ev, err := prog.EvalContext(evalCtx, candles, nil)
-		cancelEval()
+		ev, err := fasedscript.EvaluateSource(ctx, cond.ScriptID, src, candles)
 		if err != nil {
 			return conditionEval{}, fmt.Errorf("evaluate script %q: %w", cond.ScriptID, err)
 		}

@@ -2,6 +2,7 @@ import { Search, X } from "../../icons";
 import type { ParsedTaskDraft } from "../../agents-v2";
 import {
   formatTaskSchedule,
+  isHubDraft,
   statusPillTone,
   TASK_GOAL_FILTERS,
   taskDomainLabel,
@@ -181,7 +182,9 @@ export function TaskListSidebar({
                       <span>{task.name}</span>
                     </span>
                     <span className="tsk-row-tag">
-                      {t(taskDomainLabel(task.goalDomain))}
+                      {isHubDraft(task)
+                        ? t("Imported draft")
+                        : t(taskDomainLabel(task.goalDomain))}
                     </span>
                   </div>
                   <div className="tsk-row-meta f-mono">

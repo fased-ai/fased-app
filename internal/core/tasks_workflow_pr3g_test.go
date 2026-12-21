@@ -39,7 +39,7 @@ func TestPR3GWorkflowGridDCATWAPAndGrokNodes(t *testing.T) {
 		},
 	}
 
-	out, err := s.executeTaskWorkflowGraph(ctx, gridTask, tasks.RunInput{TriggerSource: "manual"})
+	out, err := s.workflows().RunGraph(ctx, gridTask, tasks.RunInput{TriggerSource: "manual"})
 	if err != nil {
 		t.Fatalf("executeTaskWorkflowGraph(grid_ladder) failed: %v", err)
 	}
@@ -96,7 +96,7 @@ func TestPR3GWorkflowGridDCATWAPAndGrokNodes(t *testing.T) {
 			},
 		},
 	}
-	multiOut, err := s.executeTaskWorkflowGraph(ctx, multiTask, tasks.RunInput{TriggerSource: "manual"})
+	multiOut, err := s.workflows().RunGraph(ctx, multiTask, tasks.RunInput{TriggerSource: "manual"})
 	if err != nil {
 		t.Fatalf("executeTaskWorkflowGraph(multi) failed: %v", err)
 	}

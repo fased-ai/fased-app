@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/tasks"
 )
@@ -80,7 +81,7 @@ func TestUniversalTaskEngineCoreRoutesWSKillAndAgentDraft(t *testing.T) {
 	// 4. Swarm DAG creation builds parent->child edge.
 	swarmResp := stage4Req(
 		h, http.MethodPost, srv.URL,
-		"/api/v1/tasks/swarm",
+		"/api/v1/tasks/workflow",
 		`{
 			"name":"News Macro Trigger",
 			"goalDomain":"news",
@@ -93,7 +94,7 @@ func TestUniversalTaskEngineCoreRoutesWSKillAndAgentDraft(t *testing.T) {
 		token, srv.URL, csrf,
 	)
 	if swarmResp.Code != http.StatusCreated || !strings.Contains(swarmResp.Body.String(), "Downstream Notify") {
-		t.Fatalf("POST /api/v1/tasks/swarm failed (%d): %s", swarmResp.Code, swarmResp.Body.String())
+		t.Fatalf("POST /api/v1/tasks/workflow failed (%d): %s", swarmResp.Code, swarmResp.Body.String())
 	}
 	edgesResp := stage4Req(h, http.MethodGet, srv.URL, "/api/v1/tasks/edges", "", token, "", "")
 	if edgesResp.Code != http.StatusOK || !strings.Contains(edgesResp.Body.String(), `"condition":"on_signal"`) {
@@ -234,7 +235,7 @@ func TestUniversalTaskEngineCoreRoutesWSKillAndAgentDraft(t *testing.T) {
 	srv.Store.syncGlobalKill(t.Context(), false, "clear", "tester")
 
 	// 8. Agent V2 draft_task_v2 preserves taint and always saves in draft status.
-	taintedCtx := WithTaintState(t.Context(), true)
+	taintedCtx := agents.WithTaintState(t.Context(), true)
 	res, err := executeDraftTaskV2(taintedCtx, srv.Store, "thread-1", json.RawMessage(`{"name":"Agent Drafted Scan","goalDomain":"news","scheduleKind":"interval","intervalSec":300,"execMode":"ai","approvalPolicy":"auto"}`))
 	if err != nil {
 		t.Fatalf("executeDraftTaskV2: %v", err)
@@ -292,7 +293,7 @@ func TestPhase5TasksAutoSweepAndDefaultMiningWallet(t *testing.T) {
 	}
 
 	// 1. Portfolio auto-sweep task in manual mode returns preview without executing.
-	previewOut, err := srv.Store.runTaskDomain(ctx, tasks.Task{
+	previewOut, err := srv.Store.workflows().Run(ctx, tasks.Task{
 		ID:             "tsk-sweep-preview",
 		Name:           "Sweep Preview",
 		GoalDomain:     tasks.GoalPortfolio,
@@ -307,7 +308,11 @@ func TestPhase5TasksAutoSweepAndDefaultMiningWallet(t *testing.T) {
 	}
 
 	// 2. Portfolio auto-sweep task in auto mode executes SOL sweep to configured Vault.
-	autoOut, err := srv.Store.runTaskDomain(ctx, tasks.Task{
+	sweepEngine, err := srv.Store.tasksEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sweep, err := sweepEngine.CreateTask(ctx, tasks.Task{Status: tasks.StatusActive,
 		ID:             "tsk-sweep-auto",
 		Name:           "Vault Profit Sweep",
 		GoalDomain:     tasks.GoalPortfolio,
@@ -316,7 +321,11 @@ func TestPhase5TasksAutoSweepAndDefaultMiningWallet(t *testing.T) {
 			WalletHandle: wTrade.Handle,
 		},
 		Attachments: tasks.TaskAttachments{StrategyID: "auto-sweep"},
-	}, tasks.RunInput{TriggerSource: "schedule"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	autoOut, err := srv.Store.workflows().Run(ctx, sweep, tasks.RunInput{TriggerSource: "schedule"})
 	if err != nil || autoOut.ActionTaken != "wallet_auto_sweep" || !autoOut.SignalEmitted {
 		t.Fatalf("expected wallet_auto_sweep execution, got out=%+v err=%v", autoOut, err)
 	}
@@ -385,5 +394,81 @@ func TestTasksStreamSSEEmitsReadyEvent(t *testing.T) {
 	}
 	if eventName != "ready" || !strings.Contains(dataLine, `"ok":true`) {
 		t.Fatalf("expected ready event with ok:true, got event=%q data=%q", eventName, dataLine)
+	}
+}
+
+func TestStopColdTasks(t *testing.T) {
+	ctx := t.Context()
+	s := fixtureStore(t)
+	st, err := tasks.NewStore(s.dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := st.CreateTask(ctx, tasks.Task{Name: "cold", GoalDomain: tasks.GoalNews})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SetTaskStatus(ctx, task.ID, tasks.StatusActive, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if s.loadedTasksEngine() != nil {
+		t.Fatal("expected cold engine")
+	}
+	if _, err := s.syncGlobalKill(ctx, true, "stop", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	e, err := s.tasksEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.Store().GetTask(ctx, task.ID)
+	if err != nil || got.Status != tasks.StatusKilled {
+		t.Errorf("cold task: %s %v", got.Status, err)
+	}
+}
+
+func TestStopDraftCannotResume(t *testing.T) {
+	s := fixtureStore(t)
+	if _, err := s.syncGlobalKill(t.Context(), true, "stop", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeDraftKillSwitch(t.Context(), s, "", json.RawMessage(`{"engaged":false}`)); err == nil || !s.isGlobalKillActive(t.Context()) {
+		t.Error("agent draft bypassed owner resume")
+	}
+}
+
+func TestStopPartialTaskHTTP(t *testing.T) {
+	s := fixtureStore(t)
+	s.custodyUnavailableReason = "offline"
+	server, token, csrf := startV2HTTPTestServer(t, s)
+	resp := doV2JSONRequest(t, http.MethodPost, server.URL+"/api/v1/tasks/kill-all", server.URL, token, csrf, `{"reason":"stop"}`, "application/json")
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict || !s.isGlobalKillActive(t.Context()) {
+		t.Errorf("partial task stop status %d", resp.StatusCode)
+	}
+}
+
+func TestStopTaskSurvivorBlocksResume(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	e, err := s.tasksEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := e.Store().CreateTask(ctx, tasks.Task{Name: "racing task", GoalDomain: tasks.GoalNews})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.syncGlobalKill(ctx, true, "stop", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Store().SetTaskStatus(ctx, task.ID, tasks.StatusActive, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.syncGlobalKill(ctx, false, "resume", "owner"); err == nil || !s.isGlobalKillActive(ctx) {
+		t.Error("resumed before local task reconciliation")
 	}
 }

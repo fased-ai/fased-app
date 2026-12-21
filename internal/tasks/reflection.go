@@ -24,6 +24,9 @@ func NormalizeReflectionPolicy(p *ReflectionPolicy, domain GoalDomain) {
 	if p == nil {
 		return
 	}
+	if domain != GoalMining {
+		p.AutoPromote = false
+	}
 	if p.CadenceRuns <= 0 {
 		p.CadenceRuns = 5
 	}
@@ -163,27 +166,19 @@ type TaskLesson struct {
 }
 
 // SaveWorkflowGraph validates and persists the visual workflow graph for a task.
-func (s *Store) SaveWorkflowGraph(ctx context.Context, taskID string, graph WorkflowGraph) (Task, error) {
+func (s *Store) SaveWorkflowGraph(ctx context.Context, taskID string, graph WorkflowGraph, expected ...string) (Task, error) {
 	if err := ValidateWorkflowGraph(&graph); err != nil {
 		return Task{}, err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	t, err := s.getTaskLocked(ctx, taskID)
+	t, err := s.GetTask(ctx, taskID)
 	if err != nil {
 		return Task{}, err
 	}
-	gCopy := graph
-	t.WorkflowGraph = &gCopy
-	t.UpdatedAt = s.now().Unix()
-	rawB, err := json.Marshal(t.WorkflowGraph)
-	if err != nil {
-		return Task{}, err
+	if len(expected) > 0 && expected[0] != "" && t.PolicyHash != expected[0] {
+		return Task{}, errors.New("workflow changed, reload before saving")
 	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE tasks SET workflow_graph_json=?, updated_at=? WHERE id=?`, string(rawB), t.UpdatedAt, t.ID); err != nil {
-		return Task{}, err
-	}
-	return t, nil
+	t.WorkflowGraph = &graph
+	return s.UpdateTask(ctx, t)
 }
 
 // DailyLossMicroUSD returns the sum of negative PnL (returned as a positive loss magnitude in micro-USD) since sinceUnix.
@@ -225,6 +220,9 @@ func (s *Store) CreateRevision(ctx context.Context, rev TaskRevision) (TaskRevis
 	if rev.Version <= 0 {
 		var maxVer int
 		_ = s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 1) FROM task_revisions WHERE task_id=?`, rev.TaskID).Scan(&maxVer)
+		if task, err := s.getTaskLocked(ctx, rev.TaskID); err == nil && task.ActiveRevision > maxVer {
+			maxVer = task.ActiveRevision
+		}
 		rev.Version = maxVer + 1
 	}
 	if rev.Status == "" {
@@ -337,19 +335,28 @@ FROM task_revisions WHERE task_id=? AND id=?`, taskID, revID).Scan(
 		return Task{}, TaskRevision{}, errors.New("cannot promote a rejected revision")
 	}
 
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Task{}, TaskRevision{}, err
+	}
+	defer tx.Rollback()
 	nowUnix := s.now().Unix()
 	// Ensure version 1 baseline exists so rollback always has a known-good target.
 	var baseCount int
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM task_revisions WHERE task_id=? AND version=1`, taskID).Scan(&baseCount)
+	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM task_revisions WHERE task_id=? AND version=1`, taskID).Scan(&baseCount); err != nil {
+		return Task{}, TaskRevision{}, err
+	}
 	if baseCount == 0 {
 		baseSnap, _ := json.Marshal(BuildSafeRevisionSnapshot(t))
-		_, _ = s.db.ExecContext(ctx, `
+		if _, err = tx.ExecContext(ctx, `
 INSERT INTO task_revisions (
   id, task_id, version, status, proposed_by, summary, diff_json, snapshot_json,
   validation_kind, validation_passed, validation_summary, validation_report_json,
   created_at, promoted_at, rolled_back_at
 ) VALUES (?, ?, 1, 'superseded', 'owner', 'Initial baseline revision', '{}', ?, 'baseline', 1, 'Initial configuration', '', ?, ?, 0)`,
-			randomHexID("rev_"), taskID, string(baseSnap), t.CreatedAt, t.CreatedAt)
+			randomHexID("rev_"), taskID, string(baseSnap), t.CreatedAt, t.CreatedAt); err != nil {
+			return Task{}, TaskRevision{}, err
+		}
 	}
 
 	var snap SafeTaskRevisionSnapshot
@@ -361,27 +368,18 @@ INSERT INTO task_revisions (
 	}
 	t.ActiveRevision = rev.Version
 	t.UpdatedAt = nowUnix
-	t.PolicyHash = ComputeTaskPolicyHash(t)
-
-	schedB, _ := json.Marshal(t.ScheduleSpec)
-	attB, _ := json.Marshal(t.Attachments)
-	conB, _ := json.Marshal(t.Constraints)
-	var graphStr string
-	if t.WorkflowGraph != nil {
-		gb, _ := json.Marshal(t.WorkflowGraph)
-		graphStr = string(gb)
-	}
-
-	_, _ = s.db.ExecContext(ctx, `UPDATE task_revisions SET status='superseded' WHERE task_id=? AND status='active'`, taskID)
-	rev.Status = "active"
-	rev.PromotedAt = nowUnix
-	if _, err := s.db.ExecContext(ctx, `UPDATE task_revisions SET status='active', promoted_at=? WHERE id=?`, nowUnix, rev.ID); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE task_revisions SET status='superseded' WHERE task_id=? AND status='active'`, taskID); err != nil {
 		return Task{}, TaskRevision{}, err
 	}
-	if _, err := s.db.ExecContext(ctx, `
-UPDATE tasks SET schedule_spec_json=?, attachments_json=?, constraints_json=?, workflow_graph_json=?, active_revision=?, policy_hash=?, updated_at=?
-WHERE id=?`,
-		string(schedB), string(attB), string(conB), graphStr, t.ActiveRevision, t.PolicyHash, t.UpdatedAt, t.ID); err != nil {
+	rev.Status = "active"
+	rev.PromotedAt = nowUnix
+	if _, err := tx.ExecContext(ctx, `UPDATE task_revisions SET status='active', promoted_at=? WHERE id=?`, nowUnix, rev.ID); err != nil {
+		return Task{}, TaskRevision{}, err
+	}
+	if err := saveRevision(ctx, tx, &t); err != nil {
+		return Task{}, TaskRevision{}, err
+	}
+	if err := tx.Commit(); err != nil {
 		return Task{}, TaskRevision{}, err
 	}
 	return t, rev, nil
@@ -455,6 +453,11 @@ ORDER BY version DESC LIMIT 1`, taskID, t.ActiveRevision).Scan(
 		return Task{}, TaskRevision{}, errors.New("no prior revision available for rollback")
 	}
 	target.ValidationPassed = vp != 0
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Task{}, TaskRevision{}, err
+	}
+	defer tx.Rollback()
 	nowUnix := s.now().Unix()
 
 	if strings.TrimSpace(target.SnapshotJSON) != "" {
@@ -465,25 +468,18 @@ ORDER BY version DESC LIMIT 1`, taskID, t.ActiveRevision).Scan(
 	}
 	t.ActiveRevision = target.Version
 	t.UpdatedAt = nowUnix
-	t.PolicyHash = ComputeTaskPolicyHash(t)
-
-	schedB, _ := json.Marshal(t.ScheduleSpec)
-	attB, _ := json.Marshal(t.Attachments)
-	conB, _ := json.Marshal(t.Constraints)
-	var graphStr string
-	if t.WorkflowGraph != nil {
-		gb, _ := json.Marshal(t.WorkflowGraph)
-		graphStr = string(gb)
+	if _, err = tx.ExecContext(ctx, `UPDATE task_revisions SET status='rolled_back', rolled_back_at=? WHERE task_id=? AND status='active'`, nowUnix, taskID); err != nil {
+		return Task{}, TaskRevision{}, err
 	}
-
-	_, _ = s.db.ExecContext(ctx, `UPDATE task_revisions SET status='rolled_back', rolled_back_at=? WHERE task_id=? AND status='active'`, nowUnix, taskID)
 	target.Status = "active"
 	target.PromotedAt = nowUnix
-	_, _ = s.db.ExecContext(ctx, `UPDATE task_revisions SET status='active', promoted_at=? WHERE id=?`, nowUnix, target.ID)
-	if _, err := s.db.ExecContext(ctx, `
-UPDATE tasks SET schedule_spec_json=?, attachments_json=?, constraints_json=?, workflow_graph_json=?, active_revision=?, policy_hash=?, updated_at=?
-WHERE id=?`,
-		string(schedB), string(attB), string(conB), graphStr, t.ActiveRevision, t.PolicyHash, t.UpdatedAt, t.ID); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE task_revisions SET status='active', promoted_at=? WHERE id=?`, nowUnix, target.ID); err != nil {
+		return Task{}, TaskRevision{}, err
+	}
+	if err := saveRevision(ctx, tx, &t); err != nil {
+		return Task{}, TaskRevision{}, err
+	}
+	if err := tx.Commit(); err != nil {
 		return Task{}, TaskRevision{}, err
 	}
 	return t, target, nil
@@ -607,4 +603,54 @@ FROM task_lessons WHERE task_id=? ORDER BY created_at DESC LIMIT ?`, taskID, lim
 		out = append(out, l)
 	}
 	return out, rows.Err()
+}
+
+// A selected revision is a draft until explicitly deployed. Commit its
+// snapshot and the revision history in the same transaction.
+func saveRevision(ctx context.Context, tx *sql.Tx, t *Task) error {
+	if t.GoalDomain != GoalMining {
+		t.clearGrant()
+		t.Status = StatusDraft
+		t.NextRunAt = 0
+	}
+	t.PolicyHash = ComputeTaskPolicyHash(*t)
+
+	schedB, _ := json.Marshal(t.ScheduleSpec)
+	attB, _ := json.Marshal(t.Attachments)
+	conB, _ := json.Marshal(t.Constraints)
+	var graphStr string
+	if t.WorkflowGraph != nil {
+		gb, _ := json.Marshal(t.WorkflowGraph)
+		graphStr = string(gb)
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+UPDATE tasks SET status=?,next_run_at=?,schedule_spec_json=?, attachments_json=?, constraints_json=?, workflow_graph_json=?, active_revision=?, policy_hash=?, updated_at=?
+WHERE id=?`,
+		t.Status, t.NextRunAt, string(schedB), string(attB), string(conB), graphStr, t.ActiveRevision, t.PolicyHash, t.UpdatedAt, t.ID); err != nil {
+		return err
+	}
+	return nil
+}
+
+// SelectRevision changes the reviewed draft and invalidates running work.
+func (e *Engine) SelectRevision(ctx context.Context, taskID, revID string, rollback bool) (Task, TaskRevision, error) {
+	selectRev := e.store.PromoteRevision
+	if rollback {
+		selectRev = e.store.RollbackRevision
+	}
+	updated, rev, err := selectRev(ctx, taskID, revID)
+	if err != nil {
+		return Task{}, TaskRevision{}, err
+	}
+	if updated.GoalDomain != GoalMining {
+		e.cancelTaskRuns(taskID)
+	}
+	if rollback {
+		_, _ = e.store.AddLesson(ctx, TaskLesson{TaskID: taskID, Category: "rollback", Severity: "warn", Lesson: fmt.Sprintf("Owner rolled back task to v%d", rev.Version), RevisionVersion: rev.Version})
+	} else {
+		_, _ = e.store.AppendLog(ctx, TaskLog{TaskID: taskID, Level: "info", Stage: "reflection", Message: fmt.Sprintf("Owner promoted revision v%d (%s)", rev.Version, rev.Summary)})
+	}
+	e.publish(TaskEvent{Event: "task.updated", TaskID: taskID, Task: &updated})
+	return updated, rev, nil
 }

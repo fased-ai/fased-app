@@ -232,7 +232,11 @@ export function VisualFlowCanvas({
   task: UniversalTask;
   latestRun?: TaskRun | null;
   busy?: boolean;
-  onSaveGraph: (taskId: string, graph: WorkflowGraph) => Promise<void>;
+  onSaveGraph: (
+    taskId: string,
+    graph: WorkflowGraph,
+    policyHash: string,
+  ) => Promise<void>;
   onRunNow: (task: UniversalTask) => Promise<void> | void;
 }) {
   const { t } = useUI();
@@ -255,10 +259,12 @@ export function VisualFlowCanvas({
   const taskSyncKey = `${task.id}:${task.updatedAt}:${task.workflowGraph?.nodes?.length ?? 0}`;
   const lastTaskIdRef = useRef(task.id);
 
+  const basePolicy = useRef(task.policyHash);
   useEffect(() => {
     const taskChanged = lastTaskIdRef.current !== task.id;
     lastTaskIdRef.current = task.id;
     if (taskChanged || !dirty) {
+      basePolicy.current = task.policyHash;
       setGraph(resolveInitialGraph(task));
       setDirty(false);
       setCanvasNotice("");
@@ -447,7 +453,7 @@ export function VisualFlowCanvas({
     setSaving(true);
     setCanvasNotice("");
     try {
-      await onSaveGraph(task.id, graph);
+      await onSaveGraph(task.id, graph, basePolicy.current);
       setDirty(false);
       setSavedPulse(true);
       return true;
@@ -465,6 +471,8 @@ export function VisualFlowCanvas({
     if (dirty) {
       const ok = await handleSave();
       if (!ok) return;
+      setCanvasNotice(t("Saved. Review the new revision before running."));
+      return;
     }
     await onRunNow(task);
   }
@@ -999,7 +1007,7 @@ export function VisualFlowCanvas({
                     <span>{t("Category")}</span>
                     <input
                       type="text"
-                      placeholder="macro, crypto, equities"
+                      placeholder="macro, crypto, policy"
                       value={String(selectedNode.config?.category ?? "")}
                       onChange={(e) =>
                         updateSelectedNodeConfig("category", e.target.value)

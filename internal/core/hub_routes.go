@@ -14,135 +14,31 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
-	"strconv"
 	"strings"
-	"sync"
 
-	"github.com/fased-ai/fased-app/internal/cloud"
+	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/desk"
 	"github.com/fased-ai/fased-app/internal/fasedscript"
 	"github.com/fased-ai/fased-app/internal/hub"
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
 	"github.com/fased-ai/fased-app/internal/quantlab"
-	"github.com/fased-ai/fased-app/internal/swarm"
 	"github.com/fased-ai/fased-app/internal/tasks"
-	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
-type stage6Runtime struct {
-	hub   *hub.Service
-	swarm *swarm.Service
-}
-
-var (
-	stage6RuntimeMu sync.RWMutex
-	stage6Runtimes  = map[*Store]*stage6Runtime{}
-)
-
-func init() {
-	registerStoreCloseHook(func(s *Store) {
-		_ = s.closeStage6Runtime()
-	})
-	stage6RouteHook = func(h *HTTPHandler, w http.ResponseWriter, r *http.Request, token string) bool {
-		return h.handleStage6Route(w, r, token)
-	}
-	swarmRelayHook = func(h *HTTPHandler, w http.ResponseWriter, r *http.Request) {
-		h.handleSwarmRelay(w, r)
-	}
-}
-
-func (s *Store) ensureStage6Runtime() (*stage6Runtime, error) {
-	if s == nil {
-		return nil, venuecrypto.ErrUnavailable
-	}
-	stage6RuntimeMu.RLock()
-	rt := stage6Runtimes[s]
-	stage6RuntimeMu.RUnlock()
-	if rt != nil {
-		return rt, nil
-	}
-	stage6RuntimeMu.Lock()
-	defer stage6RuntimeMu.Unlock()
-	if rt := stage6Runtimes[s]; rt != nil {
-		return rt, nil
-	}
-	hubSvc, err := hub.NewService(hub.Config{
-		DataDir:     s.dir,
-		FixtureMode: s.providerFixture || s.dir == "",
-		Now:         s.now,
-	})
-	if err != nil {
-		return nil, err
-	}
-	swarmSvc, err := swarm.NewService(swarm.Config{
-		DataDir:      s.dir,
-		FixtureMode:  s.providerFixture || s.dir == "",
-		Now:          s.now,
-		SecretSource: s.taskSecrets,
-	})
-	if err != nil {
-		_ = hubSvc.Close()
-		return nil, err
-	}
-	rt = &stage6Runtime{hub: hubSvc, swarm: swarmSvc}
-	stage6Runtimes[s] = rt
-	return rt, nil
-}
-
-func (s *Store) swarmService() (*swarm.Service, error) {
-	rt, err := s.ensureStage6Runtime()
-	if err != nil {
-		return nil, err
-	}
-	return rt.swarm, nil
-}
-
-func (s *Store) configureStage6MainnetCapped(maxOrderMicroUSD uint64) error {
-	rt, err := s.ensureStage6Runtime()
-	if err != nil {
-		return err
-	}
-	return rt.swarm.ConfigureMainnetCapped(maxOrderMicroUSD)
-}
-
-func (s *Store) closeStage6Runtime() error {
-	if s == nil {
-		return nil
-	}
-	stage6RuntimeMu.Lock()
-	rt := stage6Runtimes[s]
-	delete(stage6Runtimes, s)
-	stage6RuntimeMu.Unlock()
-	if rt == nil {
-		return nil
-	}
-	var firstErr error
-	if rt.hub != nil {
-		firstErr = rt.hub.Close()
-	}
-	if rt.swarm != nil {
-		if err := rt.swarm.Close(); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-	return firstErr
-}
-
-func (h *HTTPHandler) handleStage6Route(w http.ResponseWriter, r *http.Request, token string) bool {
+func (h *HTTPHandler) handleHubRoute(w http.ResponseWriter, r *http.Request, token string) bool {
 	switch r.URL.Path {
 	case "/api/v1/hub/packages":
 		if r.Method != http.MethodGet {
 			writeError(w, 405, "method not allowed")
 			return true
 		}
-		rt, err := h.store.ensureStage6Runtime()
+		rt, err := h.store.hubService()
 		if err != nil {
 			writeError(w, 500, err.Error())
 			return true
 		}
-		view, err := rt.hub.List(r.Context())
+		view, err := rt.List(r.Context())
 		if err != nil {
 			writeError(w, 500, err.Error())
 			return true
@@ -158,7 +54,7 @@ func (h *HTTPHandler) handleStage6Route(w http.ResponseWriter, r *http.Request, 
 		if !h.mutation(w, r) || !h.csrf(w, r, token) {
 			return true
 		}
-		rt, err := h.store.ensureStage6Runtime()
+		rt, err := h.store.hubService()
 		if err != nil {
 			writeError(w, 500, err.Error())
 			return true
@@ -167,7 +63,7 @@ func (h *HTTPHandler) handleStage6Route(w http.ResponseWriter, r *http.Request, 
 		if !decodeJSON(w, r, &req) {
 			return true
 		}
-		pkg, pubErr := rt.hub.Publish(r.Context(), req)
+		pkg, pubErr := rt.Publish(r.Context(), req)
 		if pubErr != nil {
 			code := 400
 			if errors.Is(pubErr, hub.ErrSignatureInvalid) || errors.Is(pubErr, hub.ErrMaintainerSignatureInvalid) || errors.Is(pubErr, hub.ErrLegacyManifestRejected) || errors.Is(pubErr, hub.ErrBuiltinImmutable) || errors.Is(pubErr, hub.ErrOfficialSourceProtected) {
@@ -193,12 +89,12 @@ func (h *HTTPHandler) handleStage6Route(w http.ResponseWriter, r *http.Request, 
 			writeError(w, 400, "id query parameter required")
 			return true
 		}
-		rt, err := h.store.ensureStage6Runtime()
+		rt, err := h.store.hubService()
 		if err != nil {
 			writeError(w, 500, err.Error())
 			return true
 		}
-		pkg, gErr := rt.hub.GetVerified(r.Context(), pkgID)
+		pkg, gErr := rt.GetVerified(r.Context(), pkgID)
 		if gErr != nil {
 			code := 400
 			if errors.Is(gErr, hub.ErrPackageNotFound) {
@@ -207,7 +103,7 @@ func (h *HTTPHandler) handleStage6Route(w http.ResponseWriter, r *http.Request, 
 			writeError(w, code, gErr.Error())
 			return true
 		}
-		versions, vErr := rt.hub.ListVersions(r.Context(), pkgID)
+		versions, vErr := rt.ListVersions(r.Context(), pkgID)
 		if vErr != nil {
 			writeError(w, 500, vErr.Error())
 			return true
@@ -321,7 +217,6 @@ func (h *HTTPHandler) handleStage6Route(w http.ResponseWriter, r *http.Request, 
 			Version           string          `json:"version,omitempty"`
 			PriceMonthlyUSD   float64         `json:"priceMonthlyUsd,omitempty"`
 			PriceMonthlyFCOD  float64         `json:"priceMonthlyFcod,omitempty"`
-			PublishRemote     bool            `json:"publishRemote,omitempty"`
 			IncludePaperProof bool            `json:"includePaperProof,omitempty"`
 			ProofWindowDays   int             `json:"proofWindowDays,omitempty"`
 			ForkedFrom        *hub.ForkOrigin `json:"forkedFrom,omitempty"`
@@ -333,12 +228,6 @@ func (h *HTTPHandler) handleStage6Route(w http.ResponseWriter, r *http.Request, 
 		if expErr != nil {
 			writeError(w, 400, expErr.Error())
 			return true
-		}
-		if req.PublishRemote {
-			if err := h.store.publishHubPackageRemote(r.Context(), pkg); err != nil {
-				writeError(w, 502, fmt.Sprintf("saved locally but remote publish failed: %v", err))
-				return true
-			}
 		}
 		writeJSON(w, 200, pkg)
 		return true
@@ -352,12 +241,11 @@ func (h *HTTPHandler) handleStage6Route(w http.ResponseWriter, r *http.Request, 
 			return true
 		}
 		var req struct {
-			ScriptID      string `json:"scriptId"`
-			AuthorName    string `json:"authorName,omitempty"`
-			Description   string `json:"description,omitempty"`
-			Version       string `json:"version,omitempty"`
-			Category      string `json:"category,omitempty"`
-			PublishRemote bool   `json:"publishRemote,omitempty"`
+			ScriptID    string `json:"scriptId"`
+			AuthorName  string `json:"authorName,omitempty"`
+			Description string `json:"description,omitempty"`
+			Version     string `json:"version,omitempty"`
+			Category    string `json:"category,omitempty"`
 		}
 		if !decodeJSON(w, r, &req) {
 			return true
@@ -371,24 +259,18 @@ func (h *HTTPHandler) handleStage6Route(w http.ResponseWriter, r *http.Request, 
 			writeError(w, code, expErr.Error())
 			return true
 		}
-		if req.PublishRemote {
-			if err := h.store.publishHubPackageRemote(r.Context(), pkg); err != nil {
-				writeError(w, 502, fmt.Sprintf("saved locally but remote publish failed: %v", err))
-				return true
-			}
-		}
 		writeJSON(w, 200, pkg)
 		return true
 
 	case "/api/v1/hub/sources":
-		rt, err := h.store.ensureStage6Runtime()
+		rt, err := h.store.hubService()
 		if err != nil {
 			writeError(w, 500, err.Error())
 			return true
 		}
 		switch r.Method {
 		case http.MethodGet:
-			sources, err := rt.hub.ListSources(r.Context())
+			sources, err := rt.ListSources(r.Context())
 			if err != nil {
 				writeError(w, 500, err.Error())
 				return true
@@ -412,10 +294,8 @@ func (h *HTTPHandler) handleStage6Route(w http.ResponseWriter, r *http.Request, 
 			if req.Enabled != nil {
 				enabled = *req.Enabled
 			}
-			cloudStateMu.Lock()
-			allowLoopback := h.store.providerFixture || cloudAllowLoopbackForTest[h.store]
-			cloudStateMu.Unlock()
-			src, sErr := rt.hub.UpsertSource(r.Context(), req.ID, req.Name, req.IndexURL, enabled, allowLoopback)
+			allowLoopback := h.store.hubLoopbackAllowed()
+			src, sErr := rt.UpsertSource(r.Context(), req.ID, req.Name, req.IndexURL, enabled, allowLoopback)
 			if sErr != nil {
 				code := 400
 				if errors.Is(sErr, hub.ErrBuiltInSourceLocked) {
@@ -441,7 +321,7 @@ func (h *HTTPHandler) handleStage6Route(w http.ResponseWriter, r *http.Request, 
 					sourceID = strings.TrimSpace(body.ID)
 				}
 			}
-			if delErr := rt.hub.DeleteSource(r.Context(), sourceID); delErr != nil {
+			if delErr := rt.DeleteSource(r.Context(), sourceID); delErr != nil {
 				code := 400
 				if errors.Is(delErr, hub.ErrPackageNotFound) {
 					code = 404
@@ -480,172 +360,6 @@ func (h *HTTPHandler) handleStage6Route(w http.ResponseWriter, r *http.Request, 
 		writeJSON(w, 200, res)
 		return true
 
-	case "/api/v1/hub/wen-curves":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return true
-		}
-		curves, cErr := h.store.listInstalledHubWENCurves()
-		if cErr != nil {
-			writeError(w, 500, cErr.Error())
-			return true
-		}
-		writeJSON(w, 200, map[string]any{
-			"curves": curves,
-			"count":  len(curves),
-		})
-		return true
-
-	case "/api/v1/swarm/status":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return true
-		}
-		rt, err := h.store.ensureStage6Runtime()
-		if err != nil {
-			writeError(w, 500, err.Error())
-			return true
-		}
-		st, err := rt.swarm.Status(r.Context())
-		if err != nil {
-			writeError(w, 500, err.Error())
-			return true
-		}
-		writeJSON(w, 200, st)
-		return true
-
-	case "/api/v1/swarm/config":
-		if r.Method != http.MethodPut {
-			writeError(w, 405, "method not allowed")
-			return true
-		}
-		if !h.mutation(w, r) || !h.csrf(w, r, token) {
-			return true
-		}
-		rt, err := h.store.ensureStage6Runtime()
-		if err != nil {
-			writeError(w, 500, err.Error())
-			return true
-		}
-		var patch swarm.ConfigPatch
-		if !decodeJSON(w, r, &patch) {
-			return true
-		}
-		cfg, cfgErr := rt.swarm.SetConfig(r.Context(), patch)
-		if cfgErr != nil {
-			code := 400
-			if errors.Is(cfgErr, swarm.ErrLiveCopyDisabled) {
-				code = 403
-			}
-			writeError(w, code, cfgErr.Error())
-			return true
-		}
-		writeJSON(w, 200, cfg)
-		return true
-
-	case "/api/v1/swarm/peers":
-		rt, err := h.store.ensureStage6Runtime()
-		if err != nil {
-			writeError(w, 500, err.Error())
-			return true
-		}
-		switch r.Method {
-		case http.MethodGet:
-			peers, err := rt.swarm.ListPeers(r.Context())
-			if err != nil {
-				writeError(w, 500, err.Error())
-				return true
-			}
-			writeJSON(w, 200, map[string]any{"peers": peers, "count": len(peers)})
-			return true
-		case http.MethodPost:
-			if !h.mutation(w, r) || !h.csrf(w, r, token) {
-				return true
-			}
-			var in swarm.PeerInput
-			if !decodeJSON(w, r, &in) {
-				return true
-			}
-			peer, err := rt.swarm.AddPeer(r.Context(), in)
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return true
-			}
-			writeJSON(w, 200, peer)
-			return true
-		default:
-			writeError(w, 405, "method not allowed")
-			return true
-		}
-
-	case "/api/v1/swarm/signals":
-		rt, err := h.store.ensureStage6Runtime()
-		if err != nil {
-			writeError(w, 500, err.Error())
-			return true
-		}
-		switch r.Method {
-		case http.MethodGet:
-			limit := 25
-			if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
-				if v, pErr := strconv.Atoi(raw); pErr == nil && v > 0 && v <= 200 {
-					limit = v
-				}
-			}
-			signals, err := rt.swarm.ListSignals(r.Context(), limit)
-			if err != nil {
-				writeError(w, 500, err.Error())
-				return true
-			}
-			writeJSON(w, 200, map[string]any{"signals": signals, "count": len(signals), "untrusted": true})
-			return true
-		case http.MethodPost:
-			if !h.mutation(w, r) || !h.csrf(w, r, token) {
-				return true
-			}
-			var raw map[string]any
-			if !decodeJSON(w, r, &raw) {
-				return true
-			}
-			reEncoded, _ := json.Marshal(raw)
-			if _, hasSig := raw["signatureHex"]; hasSig {
-				var env swarm.Envelope
-				if err := json.Unmarshal(reEncoded, &env); err != nil {
-					writeError(w, 400, err.Error())
-					return true
-				}
-				ing, err := rt.swarm.IngestEnvelope(r.Context(), env)
-				if err != nil {
-					code := 400
-					if errors.Is(err, swarm.ErrSwarmDisabled) || errors.Is(err, swarm.ErrInvalidSignature) || errors.Is(err, swarm.ErrReplayDetected) || errors.Is(err, swarm.ErrTimestampSkew) || errors.Is(err, swarm.ErrUnknownPeer) {
-						code = 403
-					}
-					writeError(w, code, err.Error())
-					return true
-				}
-				writeJSON(w, 200, ing)
-				return true
-			}
-			var in swarm.SignalInput
-			if err := json.Unmarshal(reEncoded, &in); err != nil {
-				writeError(w, 400, err.Error())
-				return true
-			}
-			env, err := rt.swarm.BroadcastSignal(r.Context(), in)
-			if err != nil {
-				code := 400
-				if errors.Is(err, swarm.ErrSwarmDisabled) {
-					code = 403
-				}
-				writeError(w, code, err.Error())
-				return true
-			}
-			writeJSON(w, 200, env)
-			return true
-		default:
-			writeError(w, 405, "method not allowed")
-			return true
-		}
 	}
 	return false
 }
@@ -655,60 +369,32 @@ func toolListHubPackages(ctx context.Context, s *Store, _ string, rawArgs json.R
 	if err := decodeToolArgs(rawArgs, &empty); err != nil {
 		return nil, err
 	}
-	rt, err := s.ensureStage6Runtime()
+	rt, err := s.hubService()
 	if err != nil {
 		return nil, err
 	}
-	return rt.hub.List(ctx)
+	return rt.List(ctx)
 }
 
-func toolGetSwarmStatus(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var empty struct{}
-	if err := decodeToolArgs(rawArgs, &empty); err != nil {
-		return nil, err
-	}
-	rt, err := s.ensureStage6Runtime()
-	if err != nil {
-		return nil, err
-	}
-	return rt.swarm.Status(ctx)
-}
-
-func toolListSwarmSignals(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var empty struct{}
-	if err := decodeToolArgs(rawArgs, &empty); err != nil {
-		return nil, err
-	}
-	rt, err := s.ensureStage6Runtime()
-	if err != nil {
-		return nil, err
-	}
-	signals, err := rt.swarm.ListSignals(ctx, 25)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"signals": signals, "count": len(signals), "untrusted": true}, nil
-}
-
-func previewDraftHubInstall(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (approvalDraft, error) {
+func previewDraftHubInstall(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
 	var req hub.InstallRequest
 	if err := decodeToolArgs(rawArgs, &req); err != nil {
-		return approvalDraft{}, err
+		return agents.Draft{}, err
 	}
 	req.ID = strings.ToLower(strings.TrimSpace(req.ID))
 	if req.ID == "" {
-		return approvalDraft{}, errors.New("hub package id required")
+		return agents.Draft{}, errors.New("hub package id required")
 	}
 	if s == nil {
-		return approvalDraft{}, errors.New("hub store unavailable")
+		return agents.Draft{}, errors.New("hub store unavailable")
 	}
-	rt, err := s.ensureStage6Runtime()
-	if err != nil || rt == nil || rt.hub == nil {
-		return approvalDraft{}, errors.New("hub runtime unavailable")
+	rt, err := s.hubService()
+	if err != nil || rt == nil {
+		return agents.Draft{}, errors.New("hub runtime unavailable")
 	}
-	pkg, err := rt.hub.GetVersion(ctx, req.ID, strings.TrimSpace(req.Version))
+	pkg, err := rt.GetVersion(ctx, req.ID, strings.TrimSpace(req.Version))
 	if err != nil {
-		return approvalDraft{}, err
+		return agents.Draft{}, err
 	}
 	sum := sha256.Sum256([]byte(pkg.Payload))
 	fullHash := hex.EncodeToString(sum[:])
@@ -732,7 +418,7 @@ func previewDraftHubInstall(ctx context.Context, s *Store, _ string, rawArgs jso
 		"payloadPreview":  snippet,
 	}
 	payload, _ := json.Marshal(payloadObj)
-	return approvalDraft{
+	return agents.Draft{
 		Title:       fmt.Sprintf("Install Community Hub Package (%s)", pkg.ID),
 		Summary:     summary,
 		PayloadJSON: string(payload),
@@ -760,11 +446,11 @@ func executeDraftHubInstall(ctx context.Context, s *Store, _ string, rawArgs jso
 	if req.ID == "" || req.PayloadSHA256 == "" || req.AuthorPubKeyHex == "" {
 		return nil, errors.New("hub install approval requires pinned id, authorPubKeyHex, and payloadSha256 (TOCTOU blocked)")
 	}
-	rt, err := s.ensureStage6Runtime()
+	rt, err := s.hubService()
 	if err != nil {
 		return nil, err
 	}
-	verifiedPkg, err := rt.hub.GetVersion(ctx, req.ID, strings.TrimSpace(req.Version))
+	verifiedPkg, err := rt.GetVersion(ctx, req.ID, strings.TrimSpace(req.Version))
 	if err != nil {
 		return nil, err
 	}
@@ -784,44 +470,8 @@ func executeDraftHubInstall(ctx context.Context, s *Store, _ string, rawArgs jso
 	})
 }
 
-func previewDraftSwarmSignal(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (approvalDraft, error) {
-	var in swarm.SignalInput
-	if err := decodeToolArgs(rawArgs, &in); err != nil {
-		return approvalDraft{}, err
-	}
-	if strings.TrimSpace(in.Symbol) == "" || strings.TrimSpace(in.Thesis) == "" {
-		return approvalDraft{}, errors.New("swarm signal symbol and thesis required")
-	}
-	payload, _ := json.Marshal(in)
-	return approvalDraft{
-		Title:       fmt.Sprintf("Draft Swarm Signal (%s %s)", strings.ToUpper(strings.TrimSpace(in.Direction)), strings.ToUpper(strings.TrimSpace(in.Symbol))),
-		Summary:     "Broadcast signed advisory signal (untrusted=true, shadow/paper only).",
-		PayloadJSON: string(payload),
-	}, nil
-}
-
-func executeDraftSwarmSignal(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var in swarm.SignalInput
-	if err := decodeToolArgs(rawArgs, &in); err != nil {
-		return nil, err
-	}
-	rt, err := s.ensureStage6Runtime()
-	if err != nil {
-		return nil, err
-	}
-	return rt.swarm.BroadcastSignal(ctx, in)
-}
-
-func (s *Store) installAndDeployHubPackage(ctx context.Context, packageID string) (hub.Package, error) {
-	return s.installAndDeployHubPackageWithRequest(ctx, hub.InstallRequest{ID: packageID})
-}
-
-func (s *Store) installAndDeployHubPackageWithBindings(ctx context.Context, packageID string, bindings *hub.InstallBindings) (hub.Package, error) {
-	return s.installAndDeployHubPackageWithRequest(ctx, hub.InstallRequest{ID: packageID, Bindings: bindings})
-}
-
 func (s *Store) installAndDeployHubPackageWithRequest(ctx context.Context, req hub.InstallRequest) (hub.Package, error) {
-	rt, err := s.ensureStage6Runtime()
+	rt, err := s.hubService()
 	if err != nil {
 		return hub.Package{}, err
 	}
@@ -829,9 +479,9 @@ func (s *Store) installAndDeployHubPackageWithRequest(ctx context.Context, req h
 	cleanVer := strings.TrimSpace(req.Version)
 	var verifiedPkg hub.Package
 	if cleanVer != "" {
-		verifiedPkg, err = rt.hub.GetVersion(ctx, cleanID, cleanVer)
+		verifiedPkg, err = rt.GetVersion(ctx, cleanID, cleanVer)
 	} else {
-		verifiedPkg, err = rt.hub.GetVerified(ctx, cleanID)
+		verifiedPkg, err = rt.GetVerified(ctx, cleanID)
 	}
 	if err != nil {
 		return hub.Package{}, err
@@ -845,7 +495,7 @@ func (s *Store) installAndDeployHubPackageWithRequest(ctx context.Context, req h
 	if err != nil {
 		return hub.Package{}, err
 	}
-	pkg, err := rt.hub.Install(ctx, cleanID)
+	pkg, err := rt.Install(ctx, cleanID)
 	if err != nil {
 		return hub.Package{}, err
 	}
@@ -1005,32 +655,28 @@ func serializeTaskNonCustodialPayload(t tasks.Task) hubTaskFlowPayload {
 		cp := t.ReflectionPolicy
 		refPtr = &cp
 	}
-	var notify []string
-	if len(t.ExecutionBinding.NotificationChannels) > 0 {
-		notify = append([]string(nil), t.ExecutionBinding.NotificationChannels...)
-	}
 	cleanGraph := sanitizeWorkflowGraphForExport(graph)
 	slots, caps := hub.ExtractWorkflowMetadata(string(t.ExecMode), t.ExecutionBinding.Venue, t.Attachments.ScriptID, cleanGraph)
 	return hubTaskFlowPayload{
-		SchemaVersion:        3,
-		Name:                 sanitizeTextForExport(t.Name),
-		GoalDomain:           string(t.GoalDomain),
-		GoalObjective:        sanitizeTextForExport(t.GoalObjective),
-		ScheduleKind:         string(t.ScheduleKind),
-		IntervalSec:          spec.IntervalSec,
-		CronExpr:             spec.CronExpr,
-		ScheduleSpec:         &spec,
-		ExecMode:             string(t.ExecMode),
-		Venue:                t.ExecutionBinding.Venue,
-		Symbol:               t.ExecutionBinding.Symbol,
-		Cluster:              t.ExecutionBinding.Cluster,
-		NotificationChannels: notify,
-		Attachments:          attPtr,
-		Constraints:          conPtr,
-		ReflectionPolicy:     refPtr,
-		WorkflowGraph:        cleanGraph,
-		Requires:             &slots,
-		Capabilities:         &caps,
+		SchemaVersion: 3,
+		Name:          sanitizeTextForExport(t.Name),
+		GoalDomain:    string(t.GoalDomain),
+		GoalObjective: sanitizeTextForExport(t.GoalObjective),
+		ScheduleKind:  string(t.ScheduleKind),
+		IntervalSec:   spec.IntervalSec,
+		CronExpr:      spec.CronExpr,
+		ScheduleSpec:  &spec,
+		ExecMode:      string(t.ExecMode),
+		Venue:         t.ExecutionBinding.Venue,
+		Symbol:        t.ExecutionBinding.Symbol,
+		Cluster:       t.ExecutionBinding.Cluster,
+
+		Attachments:      attPtr,
+		Constraints:      conPtr,
+		ReflectionPolicy: refPtr,
+		WorkflowGraph:    cleanGraph,
+		Requires:         &slots,
+		Capabilities:     &caps,
 	}
 }
 
@@ -1047,11 +693,11 @@ func prettyFormatHubPayload(kind, payload string) string {
 }
 
 func (s *Store) buildHubPackageDiff(ctx context.Context, pkgID, version, against string) (hub.PackageDiff, error) {
-	rt, err := s.ensureStage6Runtime()
+	rt, err := s.hubService()
 	if err != nil {
 		return hub.PackageDiff{}, err
 	}
-	targetPkg, err := rt.hub.GetVersion(ctx, pkgID, version)
+	targetPkg, err := rt.GetVersion(ctx, pkgID, version)
 	if err != nil {
 		return hub.PackageDiff{}, err
 	}
@@ -1093,10 +739,10 @@ func (s *Store) buildHubPackageDiff(ctx context.Context, pkgID, version, against
 	}
 
 	if baseLabel == "" {
-		if vers, vErr := rt.hub.ListVersions(ctx, targetPkg.ID); vErr == nil {
+		if vers, vErr := rt.ListVersions(ctx, targetPkg.ID); vErr == nil {
 			for _, v := range vers {
 				if v.Version != targetPkg.Version {
-					if prevPkg, gErr := rt.hub.GetVersion(ctx, targetPkg.ID, v.Version); gErr == nil {
+					if prevPkg, gErr := rt.GetVersion(ctx, targetPkg.ID, v.Version); gErr == nil {
 						basePayload = prettyFormatHubPayload(prevPkg.Kind, prevPkg.Payload)
 						baseLabel = fmt.Sprintf("Hub v%s", prevPkg.Version)
 						mode = "previous"
@@ -1173,14 +819,6 @@ func (s *Store) pauseAndTaintTasksUsingScript(ctx context.Context, scriptID stri
 		}
 		_, _ = eng.Store().UpdateTask(ctx, updated)
 	}
-}
-
-func (s *Store) deployHubPackage(ctx context.Context, pkg hub.Package) (string, string, error) {
-	return s.deployHubPackageWithOptions(ctx, pkg, hub.InstallRequest{ID: pkg.ID})
-}
-
-func (s *Store) deployHubPackageWithBindings(ctx context.Context, pkg hub.Package, bindings *hub.InstallBindings) (string, string, error) {
-	return s.deployHubPackageWithOptions(ctx, pkg, hub.InstallRequest{ID: pkg.ID, Bindings: bindings})
 }
 
 func (s *Store) deployHubPackageWithOptions(ctx context.Context, pkg hub.Package, req hub.InstallRequest) (string, string, error) {
@@ -1356,7 +994,7 @@ func (s *Store) deployHubPackageWithOptions(ctx context.Context, pkg hub.Package
 			content = content[:16384]
 		}
 		// Never promote third-party self-signed Hub skill packages into pinned global system prompts.
-		if _, err := s.CreateMemory(ctx, MemoryInput{
+		if _, err := s.Memory.CreateMemory(ctx, MemoryInput{
 			Scope:   "skill",
 			Title:   pkg.Name,
 			Content: content,
@@ -1447,10 +1085,9 @@ func (s *Store) deployHubPackageWithOptions(ctx context.Context, pkg hub.Package
 			ExecMode:       execMode,
 			ApprovalPolicy: tasks.ApprovalManual,
 			ExecutionBinding: tasks.ExecutionBinding{
-				Venue:                boundVenue,
-				Symbol:               boundSymbol,
-				Cluster:              flow.Cluster,
-				NotificationChannels: append([]string(nil), flow.NotificationChannels...),
+				Venue:   boundVenue,
+				Symbol:  boundSymbol,
+				Cluster: flow.Cluster,
 			},
 			Attachments:      att,
 			Constraints:      con,
@@ -1467,34 +1104,9 @@ func (s *Store) deployHubPackageWithOptions(ctx context.Context, pkg hub.Package
 		return "tasks", fmt.Sprintf("Installed draft visual flow %s (%s)", created.Name, created.ID), nil
 
 	case hub.KindWENCurve:
-		var parsed struct {
-			Name    string    `json:"name"`
-			Preset  string    `json:"preset"`
-			Regime  string    `json:"regime"`
-			Weights []float64 `json:"weights"`
-		}
-		if err := json.Unmarshal([]byte(pkg.Payload), &parsed); err != nil {
-			return "", "", fmt.Errorf("invalid wen_curve payload: %w", err)
-		}
-		if len(parsed.Weights) != 5 {
-			return "", "", errors.New("wen_curve payload requires exactly 5 range weights")
-		}
-		weightSum := 0.0
-		for _, w := range parsed.Weights {
-			if w < 0 || w > 100 {
-				return "", "", errors.New("wen_curve weights must be between 0 and 100")
-			}
-			weightSum += w
-		}
-		if weightSum < 99.5 || weightSum > 100.5 {
-			return "", "", errors.New("wen_curve weights must sum to 100")
-		}
 		var curve map[string]any
 		if err := json.Unmarshal([]byte(pkg.Payload), &curve); err != nil {
 			return "", "", fmt.Errorf("invalid wen_curve payload: %w", err)
-		}
-		if strings.TrimSpace(parsed.Name) == "" {
-			curve["name"] = pkg.Name
 		}
 		if s.dir != "" {
 			curvesPath := filepath.Join(s.dir, "wen-hub-curves.json")
@@ -1506,16 +1118,11 @@ func (s *Store) deployHubPackageWithOptions(ctx context.Context, pkg hub.Package
 			curve["version"] = pkg.Version
 			curve["authorPubKeyHex"] = pkg.AuthorPubKeyHex
 			existing[pkg.ID] = curve
-			b, mErr := json.MarshalIndent(existing, "", "  ")
-			if mErr != nil {
-				return "", "", fmt.Errorf("encode wen_curve store: %w", mErr)
-			}
-			tmp := curvesPath + ".tmp"
-			if wErr := os.WriteFile(tmp, b, 0o600); wErr != nil {
-				return "", "", fmt.Errorf("write wen_curve store: %w", wErr)
-			}
-			if rErr := os.Rename(tmp, curvesPath); rErr != nil {
-				return "", "", fmt.Errorf("persist wen_curve store: %w", rErr)
+			if b, mErr := json.MarshalIndent(existing, "", "  "); mErr == nil {
+				tmp := curvesPath + ".tmp"
+				if os.WriteFile(tmp, b, 0o600) == nil {
+					_ = os.Rename(tmp, curvesPath)
+				}
 			}
 		}
 		return "wen_mining", fmt.Sprintf("Installed WEN mining curve %s", pkg.Name), nil
@@ -1523,52 +1130,6 @@ func (s *Store) deployHubPackageWithOptions(ctx context.Context, pkg hub.Package
 	default:
 		return "", "", fmt.Errorf("unsupported hub package kind %q", pkg.Kind)
 	}
-}
-
-// InstalledHubWENCurve describes a WEN 5-range mining curve installed from the Community Hub.
-type InstalledHubWENCurve struct {
-	HubPackageID    string    `json:"hubPackageId"`
-	Name            string    `json:"name"`
-	Preset          string    `json:"preset,omitempty"`
-	Regime          string    `json:"regime,omitempty"`
-	Version         string    `json:"version,omitempty"`
-	AuthorPubKeyHex string    `json:"authorPubKeyHex,omitempty"`
-	Weights         []float64 `json:"weights"`
-}
-
-func (s *Store) listInstalledHubWENCurves() ([]InstalledHubWENCurve, error) {
-	curves := make([]InstalledHubWENCurve, 0)
-	if s == nil || s.dir == "" {
-		return curves, nil
-	}
-	curvesPath := filepath.Join(s.dir, "wen-hub-curves.json")
-	raw, err := os.ReadFile(curvesPath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return curves, nil
-		}
-		return nil, err
-	}
-	stored := map[string]InstalledHubWENCurve{}
-	if err := json.Unmarshal(raw, &stored); err != nil {
-		return nil, fmt.Errorf("decode installed wen curves: %w", err)
-	}
-	for id, curve := range stored {
-		if strings.TrimSpace(curve.HubPackageID) == "" {
-			curve.HubPackageID = id
-		}
-		if len(curve.Weights) != 5 {
-			continue
-		}
-		if strings.TrimSpace(curve.Name) == "" {
-			curve.Name = curve.HubPackageID
-		}
-		curves = append(curves, curve)
-	}
-	sort.Slice(curves, func(i, j int) bool {
-		return curves[i].HubPackageID < curves[j].HubPackageID
-	})
-	return curves, nil
 }
 
 const hubAuthorKeyPurpose = "fased-hub-author-key:v1"
@@ -1607,10 +1168,6 @@ func (s *Store) localHubAuthorKey(ctx context.Context) (ed25519.PrivateKey, erro
 		return nil, errors.New("invalid hub author seed length")
 	}
 	return ed25519.NewKeyFromSeed(seed), nil
-}
-
-func (s *Store) exportTaskAsHubPackage(ctx context.Context, taskID, authorName, description, version string, priceUSD, priceFCOD float64) (hub.Package, error) {
-	return s.exportTaskAsHubPackageWithOptions(ctx, taskID, authorName, description, version, priceUSD, priceFCOD, nil, false, 0)
 }
 
 func (s *Store) exportTaskAsHubPackageWithOptions(ctx context.Context, taskID, authorName, description, version string, priceUSD, priceFCOD float64, forkedFrom *hub.ForkOrigin, includePaperProof bool, proofWindowDays int) (hub.Package, error) {
@@ -1711,12 +1268,12 @@ func (s *Store) exportTaskAsHubPackageWithOptions(ctx context.Context, taskID, a
 	if err := hub.SignPackage(priv, &pkg); err != nil {
 		return hub.Package{}, err
 	}
-	rt, err := s.ensureStage6Runtime()
+	rt, err := s.hubService()
 	if err != nil {
 		return hub.Package{}, err
 	}
-	rt.hub.SetLocalAuthorPubKeyHex(pkg.AuthorPubKeyHex)
-	return rt.hub.Publish(ctx, hub.PublishRequest{
+	rt.SetLocalAuthorPubKeyHex(pkg.AuthorPubKeyHex)
+	return rt.Publish(ctx, hub.PublishRequest{
 		ID:               pkg.ID,
 		Name:             pkg.Name,
 		Kind:             pkg.Kind,
@@ -1814,12 +1371,12 @@ func (s *Store) exportScriptAsHubPackage(ctx context.Context, scriptID, authorNa
 	if err := hub.SignPackage(priv, &pkg); err != nil {
 		return hub.Package{}, err
 	}
-	rt, err := s.ensureStage6Runtime()
+	rt, err := s.hubService()
 	if err != nil {
 		return hub.Package{}, err
 	}
-	rt.hub.SetLocalAuthorPubKeyHex(pkg.AuthorPubKeyHex)
-	return rt.hub.Publish(ctx, hub.PublishRequest{
+	rt.SetLocalAuthorPubKeyHex(pkg.AuthorPubKeyHex)
+	return rt.Publish(ctx, hub.PublishRequest{
 		ID:              pkg.ID,
 		Name:            pkg.Name,
 		Kind:            pkg.Kind,
@@ -1831,256 +1388,5 @@ func (s *Store) exportScriptAsHubPackage(ctx context.Context, scriptID, authorNa
 		Verified4Gate:   pkg.Verified4Gate,
 		Payload:         pkg.Payload,
 		SignatureHex:    pkg.SignatureHex,
-	})
-}
-
-type HubSyncResult struct {
-	Endpoint string        `json:"endpoint"`
-	Mode     string        `json:"mode"` // remote | github | github_offline | local_fixture
-	Total    int           `json:"total"`
-	Synced   int           `json:"synced"`
-	Skipped  int           `json:"skipped"`
-	Rejected int           `json:"rejected"`
-	Warning  string        `json:"warning,omitempty"`
-	Sources  []hub.Source  `json:"sources,omitempty"`
-	Packages []hub.Package `json:"packages"`
-}
-
-func (s *Store) publishHubPackageRemote(ctx context.Context, pkg hub.Package) error {
-	cloudStateMu.Lock()
-	st := s.loadCloudStateLocked()
-	useRemote := s.cloudUseRemoteLocked()
-	cloudStateMu.Unlock()
-	if !useRemote {
-		return nil
-	}
-	return cloud.PublishRemoteHubPackage(ctx, s.cloudHTTPClient(), st.Config.APIBaseURL, cloud.RemoteHubPackage{
-		ID:               pkg.ID,
-		Kind:             pkg.Kind,
-		Name:             pkg.Name,
-		Version:          pkg.Version,
-		AuthorName:       pkg.AuthorName,
-		Description:      pkg.Description,
-		Category:         pkg.Category,
-		PriceMonthlyUSD:  pkg.PriceMonthlyUSD,
-		PriceMonthlyFCOD: pkg.PriceMonthlyFCOD,
-		PlatformFeePct:   pkg.PlatformFeePct,
-		Verified4Gate:    pkg.Verified4Gate,
-		AuthorPubKeyHex:  pkg.AuthorPubKeyHex,
-		SignatureHex:     pkg.SignatureHex,
-		Payload:          pkg.Payload,
-		PayloadSHA256:    pkg.PayloadSHA256,
-		CreatedAt:        pkg.CreatedAt,
-	})
-}
-
-func (s *Store) importHubRequests(ctx context.Context, rt *stage6Runtime, sourceID string, reqs []hub.PublishRequest) (synced, skipped, rejected int) {
-	cleanSource := strings.ToLower(strings.TrimSpace(sourceID))
-	for _, rp := range reqs {
-		if cleanSource != "" {
-			rp.SourceID = cleanSource
-		}
-		_, pubErr := rt.hub.Publish(ctx, rp)
-		if pubErr == nil {
-			synced++
-		} else if errors.Is(pubErr, hub.ErrAuthorMismatch) || errors.Is(pubErr, hub.ErrOfficialSourceProtected) || errors.Is(pubErr, hub.ErrBuiltinImmutable) {
-			// Respect local TOFU author-key pinning & official/built-in protection without failing the sync batch.
-			skipped++
-		} else {
-			rejected++
-		}
-	}
-	return synced, skipped, rejected
-}
-
-func (s *Store) syncRemoteHubCatalog(ctx context.Context, customSourceURL string) (HubSyncResult, error) {
-	rt, err := s.ensureStage6Runtime()
-	if err != nil {
-		return HubSyncResult{}, err
-	}
-	cloudStateMu.Lock()
-	st := s.loadCloudStateLocked()
-	useRemote := s.cloudUseRemoteLocked()
-	testRemote := cloudAllowLoopbackForTest[s]
-	cloudStateMu.Unlock()
-	httpClient := s.cloudHTTPClient()
-	allowLoopback := s.providerFixture || testRemote
-
-	cleanCustom := strings.TrimSpace(customSourceURL)
-	if cleanCustom != "" {
-		repo, idxURL, normErr := hub.NormalizeHubSourceURL(cleanCustom, allowLoopback)
-		if normErr != nil {
-			return HubSyncResult{}, normErr
-		}
-		pkgs, fetchErr := hub.FetchGitHubHubIndex(ctx, httpClient, idxURL)
-		if fetchErr != nil {
-			return HubSyncResult{}, fetchErr
-		}
-		synced, skipped, rejected := s.importHubRequests(ctx, rt, "custom-sync", pkgs)
-		if repo != "" {
-			if savedSrc, uErr := rt.hub.UpsertSource(ctx, "", repo, cleanCustom, true, allowLoopback); uErr == nil {
-				rt.hub.RecordSourceSync(ctx, savedSrc.ID, "ok", synced)
-			}
-		}
-		view, lErr := rt.hub.List(ctx)
-		if lErr != nil {
-			return HubSyncResult{}, lErr
-		}
-		sources, _ := rt.hub.ListSources(ctx)
-		return HubSyncResult{
-			Endpoint: idxURL,
-			Mode:     "github",
-			Total:    len(pkgs),
-			Synced:   synced,
-			Skipped:  skipped,
-			Rejected: rejected,
-			Sources:  sources,
-			Packages: view.Packages,
-		}, nil
-	}
-
-	if testRemote && useRemote {
-		remotePkgs, rErr := cloud.FetchRemoteHubCatalog(ctx, httpClient, st.Config.APIBaseURL)
-		if rErr != nil {
-			return HubSyncResult{}, rErr
-		}
-		reqs := make([]hub.PublishRequest, 0, len(remotePkgs))
-		for _, rp := range remotePkgs {
-			reqs = append(reqs, hub.PublishRequest{
-				ID:               rp.ID,
-				Name:             rp.Name,
-				Kind:             rp.Kind,
-				Version:          rp.Version,
-				AuthorPubKeyHex:  rp.AuthorPubKeyHex,
-				AuthorName:       rp.AuthorName,
-				Description:      rp.Description,
-				Category:         rp.Category,
-				PriceMonthlyUSD:  rp.PriceMonthlyUSD,
-				PriceMonthlyFCOD: rp.PriceMonthlyFCOD,
-				PlatformFeePct:   rp.PlatformFeePct,
-				Verified4Gate:    rp.Verified4Gate,
-				Payload:          rp.Payload,
-				SignatureHex:     rp.SignatureHex,
-			})
-		}
-		synced, skipped, rejected := s.importHubRequests(ctx, rt, "remote-cloud", reqs)
-		view, lErr := rt.hub.List(ctx)
-		if lErr != nil {
-			return HubSyncResult{}, lErr
-		}
-		sources, _ := rt.hub.ListSources(ctx)
-		return HubSyncResult{
-			Endpoint: st.Config.APIBaseURL,
-			Mode:     "remote",
-			Total:    len(remotePkgs),
-			Synced:   synced,
-			Skipped:  skipped,
-			Rejected: rejected,
-			Sources:  sources,
-			Packages: view.Packages,
-		}, nil
-	}
-
-	// Sync configured GitHub/HTTPS signed registries (starting with built-in fased-ai/fased-hub first).
-	sources, _ := rt.hub.ListSources(ctx)
-	var (
-		totalFetched int
-		synced       int
-		skipped      int
-		rejected     int
-		okSources    int
-		warnings     []string
-		lastEndpoint = hub.DefaultGitHubHubURL
-	)
-	for _, src := range sources {
-		if !src.Enabled {
-			continue
-		}
-		lastEndpoint = src.IndexURL
-		pkgs, fErr := hub.FetchGitHubHubIndex(ctx, httpClient, src.IndexURL)
-		if fErr != nil {
-			rt.hub.RecordSourceSync(ctx, src.ID, sanitizeDiagValue(fErr.Error(), 120), 0)
-			warnings = append(warnings, fmt.Sprintf("%s: %v", src.Name, fErr))
-			continue
-		}
-		okSources++
-		totalFetched += len(pkgs)
-		sy, sk, rj := s.importHubRequests(ctx, rt, src.ID, pkgs)
-		synced += sy
-		skipped += sk
-		rejected += rj
-		rt.hub.RecordSourceSync(ctx, src.ID, "ok", sy)
-	}
-	view, lErr := rt.hub.List(ctx)
-	if lErr != nil {
-		return HubSyncResult{}, lErr
-	}
-	sources, _ = rt.hub.ListSources(ctx)
-	mode := "github"
-	if okSources == 0 {
-		mode = "github_offline"
-		if totalFetched == 0 {
-			totalFetched = len(view.Packages)
-			skipped = len(view.Packages)
-		}
-	}
-	return HubSyncResult{
-		Endpoint: lastEndpoint,
-		Mode:     mode,
-		Total:    totalFetched,
-		Synced:   synced,
-		Skipped:  skipped,
-		Rejected: rejected,
-		Warning:  strings.Join(warnings, "; "),
-		Sources:  sources,
-		Packages: view.Packages,
-	}, nil
-}
-
-// handleSwarmRelay admits unauthenticated peer-to-peer HTTP POSTs authenticated solely by
-// Ed25519 signature against the local opt-in trusted swarm_peers allowlist + replay nonce checks.
-func (h *HTTPHandler) handleSwarmRelay(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeError(w, 405, "method not allowed")
-		return
-	}
-	if !h.allowRate(r, "swarm-relay", 30) {
-		writeError(w, 429, ErrRateLimited.Error())
-		return
-	}
-	if ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))); !strings.HasPrefix(ct, "application/json") {
-		writeError(w, 415, "JSON content type required")
-		return
-	}
-	if h.store.dir != "" {
-		if _, statErr := os.Stat(filepath.Join(h.store.dir, "swarm", "swarm.sqlite")); statErr != nil {
-			writeError(w, 403, swarm.ErrSwarmDisabled.Error())
-			return
-		}
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
-	var env swarm.Envelope
-	if !decodeJSON(w, r, &env) {
-		return
-	}
-	rt, err := h.store.ensureStage6Runtime()
-	if err != nil {
-		writeError(w, 500, err.Error())
-		return
-	}
-	ing, ingErr := rt.swarm.IngestEnvelope(r.Context(), env)
-	if ingErr != nil {
-		code := 400
-		if errors.Is(ingErr, swarm.ErrSwarmDisabled) || errors.Is(ingErr, swarm.ErrInvalidSignature) || errors.Is(ingErr, swarm.ErrReplayDetected) || errors.Is(ingErr, swarm.ErrTimestampSkew) || errors.Is(ingErr, swarm.ErrUnknownPeer) {
-			code = 403
-		}
-		writeError(w, code, ingErr.Error())
-		return
-	}
-	writeJSON(w, 200, map[string]any{
-		"accepted":   true,
-		"envelopeId": ing.EnvelopeID,
-		"kind":       ing.Kind,
-		"untrusted":  true,
 	})
 }

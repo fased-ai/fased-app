@@ -10,6 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/fased-ai/fased-app/internal/agents"
+	"github.com/fased-ai/fased-app/internal/providers"
 )
 
 func createPendingApprovalFixture(t *testing.T, s *Store, threadID, toolName string, rawArgs json.RawMessage) AgentApproval {
@@ -36,7 +39,7 @@ func createPendingApprovalFixture(t *testing.T, s *Store, threadID, toolName str
 		MessageID: msg.ID,
 		CallID:    "call_" + toolName,
 		ToolName:  toolName,
-		Tier:      toolTierAction,
+		Tier:      agents.ToolTierAction,
 		ArgsJSON:  string(rawArgs),
 		Status:    "awaiting_approval",
 	})
@@ -153,7 +156,7 @@ func TestSecretCardProviderAndRPCFlow(t *testing.T) {
 		}
 
 		// Verify encrypted provider connection was added to Store vault.
-		connView, err := s.AIConnection()
+		connView, err := s.AI.AIConnection()
 		if err != nil || len(connView.Connections) != 1 || connView.Connections[0].Provider != "anthropic" || connView.Connections[0].Name != "Anthropic Workspace Key" {
 			t.Fatalf("expected saved anthropic connection in vault, got %+v err=%v", connView, err)
 		}
@@ -218,7 +221,7 @@ func TestModelManifestValidationAndOverlay(t *testing.T) {
 		`{"version":1,"updatedAt":1795000000,"models":[{"provider":"openai","id":"gpt-5.4","capabilities":["exec"]}]}`,
 	}
 	for _, raw := range invalidManifests {
-		if _, err := ParseAndValidateModelManifest([]byte(raw)); err == nil {
+		if _, err := providers.ParseAndValidateModelManifest([]byte(raw)); err == nil {
 			t.Fatalf("expected ParseAndValidateModelManifest to fail on %s", raw)
 		}
 	}
@@ -244,7 +247,7 @@ func TestModelManifestValidationAndOverlay(t *testing.T) {
 	}
 
 	// Before manifest: custom model pricing is unknown, local remains unpriced.
-	beforeUsage, err := s.GetAgentV2Usage(t.Context(), "operator", 30)
+	beforeUsage, err := s.AI.GetAgentV2Usage(t.Context(), "operator", 30)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +307,7 @@ func TestModelManifestValidationAndOverlay(t *testing.T) {
 	}
 
 	// Usage calculation picks up overlay USD pricing ($2 + $8 = $10 = 10_000_000 microUSD).
-	afterUsage, err := s.GetAgentV2Usage(t.Context(), "operator", 30)
+	afterUsage, err := s.AI.GetAgentV2Usage(t.Context(), "operator", 30)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +316,7 @@ func TestModelManifestValidationAndOverlay(t *testing.T) {
 	}
 
 	// Catalog hook includes and enriches the manifest model.
-	connAfter, err := s.AIConnection(conn.Ref)
+	connAfter, err := s.AI.AIConnection(conn.Ref)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +334,7 @@ func TestModelManifestValidationAndOverlay(t *testing.T) {
 	}
 
 	// Local models never receive fabricated costs even if a manifest exists.
-	if cost, known := estimateV2ModelCostMicroUSDForDir(s.dir, "local", "gpt-5.4-preview", 1000, 0, 1000); known || cost != 0 {
+	if cost, known := s.AI.EstimateCost("local", "gpt-5.4-preview", 1000, 0, 1000); known || cost != 0 {
 		t.Fatalf("expected local model to stay unpriced, got %d %v", cost, known)
 	}
 
@@ -341,7 +344,7 @@ func TestModelManifestValidationAndOverlay(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s2.Close()
-	if !s2.ModelManifestStatus(t.Context()).Loaded {
+	if !s2.AI.ModelManifestStatus(t.Context()).Loaded {
 		t.Fatal("expected persisted model-manifest.json on reopened Store")
 	}
 
@@ -351,9 +354,30 @@ func TestModelManifestValidationAndOverlay(t *testing.T) {
 	if delResp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 on manifest delete, got %d", delResp.StatusCode)
 	}
-	if s.ModelManifestStatus(t.Context()).Loaded {
+	if s.AI.ModelManifestStatus(t.Context()).Loaded {
 		t.Fatal("expected manifest cleared after DELETE")
 	}
+}
+
+func checkOwnerMCPTools(t *testing.T, tools []any) map[string]bool {
+	t.Helper()
+	seen := make(map[string]bool, len(tools))
+	for _, item := range tools {
+		name := item.(map[string]any)["name"].(string)
+		if seen[name] || agents.MCPReadTools[name] == agents.MCPDraftTools[name] {
+			t.Fatalf("duplicate or unscoped MCP tool %q", name)
+		}
+		seen[name] = true
+	}
+	if len(seen) != len(agents.MCPReadTools)+len(agents.MCPDraftTools) {
+		t.Fatalf("incomplete MCP tool set (%d)", len(seen))
+	}
+	for _, name := range []string{"draft_trade_order", "draft_live_trade_order", "draft_trade_modify", "draft_trade_cancel", "draft_kill_switch"} {
+		if !seen[name] || !agents.MCPDraftTools[name] {
+			t.Fatalf("missing draft scope for %q", name)
+		}
+	}
+	return seen
 }
 
 func TestMCPSecurityToolsAndResources(t *testing.T) {
@@ -385,7 +409,7 @@ func TestMCPSecurityToolsAndResources(t *testing.T) {
 	if err := json.NewDecoder(discResp.Body).Decode(&disc); err != nil {
 		t.Fatal(err)
 	}
-	if disc.Name != "fased-mcp" || disc.ProtocolVersion != mcpProtocolVersion || disc.ToolCount != 84 || disc.ResourceCount != 18 {
+	if disc.Name != "fased-mcp" || disc.ProtocolVersion != agents.MCPProtocolVersion || disc.ToolCount != 74 || disc.ResourceCount != 14 || disc.ResourceCount != len(agents.Resources) {
 		t.Fatalf("unexpected MCP discovery payload: %+v", disc)
 	}
 
@@ -419,16 +443,16 @@ func TestMCPSecurityToolsAndResources(t *testing.T) {
 	_, listRPC := callRPC(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
 	listResult := listRPC["result"].(map[string]any)
 	rawTools := listResult["tools"].([]any)
-	toolNames := map[string]bool{}
-	for _, item := range rawTools {
-		toolNames[item.(map[string]any)["name"].(string)] = true
+	toolNames := checkOwnerMCPTools(t, rawTools)
+	if len(toolNames) != disc.ToolCount {
+		t.Fatal("discovery differs from tools/list")
 	}
 	for _, disallowed := range []string{"request_secret", "save_memory", "delegate_to_agent", "jev_evaluate"} {
 		if toolNames[disallowed] {
 			t.Fatalf("disallowed tool %s exposed by MCP tools/list", disallowed)
 		}
 	}
-	for _, allowed := range []string{"workspace_status", "list_wallets", "draft_task", "draft_swap", "draft_strategy", "draft_lab_script", "draft_event_trigger", "save_desk_lesson", "sync_world_intel", "get_market_candles", "get_orderbook", "get_footprint", "get_macro_or_sec", "call_external_mcp_tool", "get_world_intel", "get_prediction_markets", "list_event_triggers", "list_notifications", "list_lab_scripts", "run_fasedscript_backtest", "run_four_gate_validation", "run_walk_forward", "run_monte_carlo", "list_desk_journal", "list_desk_lessons", "get_execution_status", "list_agent_vaults", "get_cex_status", "get_equities_status", "get_options_chain", "draft_cex_order", "draft_equities_order", "list_hub_packages", "get_swarm_status", "list_swarm_signals", "draft_hub_install", "draft_swarm_signal", "get_trade_state", "list_watchlists", "get_kill_switch_status", "draft_trade_order"} {
+	for _, allowed := range []string{"workspace_status", "list_wallets", "draft_task", "draft_swap", "draft_strategy", "draft_lab_script", "draft_event_trigger", "save_desk_lesson", "sync_world_intel", "get_market_candles", "get_orderbook", "get_footprint", "get_macro_or_sec", "call_external_mcp_tool", "get_world_intel", "get_prediction_markets", "list_event_triggers", "list_notifications", "list_lab_scripts", "run_fasedscript_backtest", "run_four_gate_validation", "run_walk_forward", "run_monte_carlo", "list_desk_journal", "list_desk_lessons", "get_execution_status", "list_agent_vaults", "list_hub_packages", "draft_hub_install", "get_trade_state", "list_watchlists", "get_kill_switch_status", "draft_trade_order"} {
 		if !toolNames[allowed] {
 			t.Fatalf("expected tool %s missing from MCP tools/list", allowed)
 		}
@@ -507,11 +531,11 @@ func TestMCPSecurityToolsAndResources(t *testing.T) {
 		}
 	}
 
-	if _, err := s.ResolveAgentV2Approval(t.Context(), lessonApprovalID, "approve", "", false, nil); err != nil {
-		t.Fatalf("ResolveAgentV2Approval(save_desk_lesson) failed: %v", err)
+	if _, err := s.ResolveAgentV2ApprovalWithSecret(t.Context(), lessonApprovalID, "approve", "", nil, false, nil); err != nil {
+		t.Fatalf("ResolveAgentV2ApprovalWithSecret(save_desk_lesson) failed: %v", err)
 	}
-	if _, err := s.ResolveAgentV2Approval(t.Context(), labApprovalID, "approve", "", false, nil); err != nil {
-		t.Fatalf("ResolveAgentV2Approval(draft_lab_script) failed: %v", err)
+	if _, err := s.ResolveAgentV2ApprovalWithSecret(t.Context(), labApprovalID, "approve", "", nil, false, nil); err != nil {
+		t.Fatalf("ResolveAgentV2ApprovalWithSecret(draft_lab_script) failed: %v", err)
 	}
 	deskSvc, err := s.deskService()
 	if err != nil {
@@ -551,12 +575,11 @@ func TestMCPSecurityToolsAndResources(t *testing.T) {
 	}
 
 	// Seed a workspace memory + check fased://memories returns only non-draft memories!
-	if _, err := s.CreateMemory(t.Context(), MemoryInput{
-		ProfileID: "operator",
-		Scope:     "workspace",
-		Title:     "MCP Visible Rule",
-		Content:   "Always keep 30% stablecoins.",
-		Source:    "user",
+	if _, err := s.Memory.CreateMemory(t.Context(), MemoryInput{
+		Scope:   "workspace",
+		Title:   "MCP Visible Rule",
+		Content: "Always keep 30% stablecoins.",
+		Source:  "user",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -643,7 +666,7 @@ func TestAgentV2GetThreadPaginationAndRemoteMCPBearer(t *testing.T) {
 	}
 
 	// Dedicated scoped fased_mcp_* token succeeds on remote HTTPS /api/v1/mcp.
-	mcpRawTok, _, err := s.CreateMCPToken(t.Context(), "remote-mcp-client", 0)
+	mcpRawTok, _, err := s.Tokens.CreateMCPToken(t.Context(), "remote-mcp-client", 0)
 	if err != nil {
 		t.Fatalf("CreateMCPToken: %v", err)
 	}

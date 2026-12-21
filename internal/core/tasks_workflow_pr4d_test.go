@@ -7,9 +7,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/fased-ai/fased-app/internal/hub"
+	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/quantlab"
 	"github.com/fased-ai/fased-app/internal/tasks"
 	"github.com/fased-ai/fased-app/internal/trade"
@@ -52,7 +55,7 @@ func TestPR4DWorkflowRealOrderRoutingIdempotencyAndLiveApprovalGate(t *testing.T
 		},
 	}
 
-	out1, err := s.executeTaskWorkflowGraph(ctx, gridTask, tasks.RunInput{TriggerSource: "scheduler"})
+	out1, err := s.workflows().RunGraph(ctx, gridTask, tasks.RunInput{TriggerSource: "scheduler"})
 	if err != nil || out1.ActionTaken != "grid_ladder_routed" {
 		t.Fatalf("first grid run expected grid_ladder_routed, got %+v err=%v", out1, err)
 	}
@@ -61,7 +64,7 @@ func TestPR4DWorkflowRealOrderRoutingIdempotencyAndLiveApprovalGate(t *testing.T
 		t.Fatalf("expected 1 grid order plan bound to %s, got %+v err=%v", gridTask.ID, snap1.Plans, err)
 	}
 
-	out2, err := s.executeTaskWorkflowGraph(ctx, gridTask, tasks.RunInput{TriggerSource: "scheduler"})
+	out2, err := s.workflows().RunGraph(ctx, gridTask, tasks.RunInput{TriggerSource: "scheduler"})
 	if err != nil || out2.ActionTaken != "grid_ladder_evaluated" {
 		t.Fatalf("second grid run expected idempotent grid_ladder_evaluated, got %+v err=%v", out2, err)
 	}
@@ -95,7 +98,7 @@ func TestPR4DWorkflowRealOrderRoutingIdempotencyAndLiveApprovalGate(t *testing.T
 			},
 		},
 	}
-	dcaOut, err := s.executeTaskWorkflowGraph(ctx, dcaTask, tasks.RunInput{TriggerSource: "manual"})
+	dcaOut, err := s.workflows().RunGraph(ctx, dcaTask, tasks.RunInput{TriggerSource: "manual"})
 	if err != nil || dcaOut.ActionTaken != "dca_order_routed" {
 		t.Fatalf("expected dca_order_routed, got %+v err=%v", dcaOut, err)
 	}
@@ -137,12 +140,14 @@ func TestPR4DWorkflowRealOrderRoutingIdempotencyAndLiveApprovalGate(t *testing.T
 			},
 		},
 	}
-	scOut, err := s.executeTaskWorkflowGraph(ctx, scriptTask, tasks.RunInput{TriggerSource: "manual"})
+	scOut, err := s.workflows().RunGraph(ctx, scriptTask, tasks.RunInput{TriggerSource: "manual"})
 	if err != nil || scOut.ActionTaken != "trade_order_routed" || !scOut.SignalEmitted {
 		t.Fatalf("expected fasedscript -> trade_order_routed, got %+v err=%v", scOut, err)
 	}
 
 	// 4. Live wallet/venue account + ApprovalSemiAuto fails closed into pending_approval without live submission.
+	eligibilityFeed(t, s, true)
+	eligibilityVenue(t, s, true)
 	liveGateTask := tasks.Task{
 		ID:             "tsk_pr4d_live_gate",
 		Name:           "Live Venue Approval Gate",
@@ -166,11 +171,34 @@ func TestPR4DWorkflowRealOrderRoutingIdempotencyAndLiveApprovalGate(t *testing.T
 			},
 		},
 	}
-	gateOut, err := s.executeTaskWorkflowGraph(ctx, liveGateTask, tasks.RunInput{TriggerSource: "manual"})
+	eng, err := s.tasksEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveGateTask.Status = tasks.StatusActive
+	liveGateTask.ScheduleSpec.IntervalSec = 300
+	liveGateTask, err = eng.CreateTask(ctx, liveGateTask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateOut, err := eng.RunTaskNow(ctx, liveGateTask.ID, tasks.RunInput{TriggerSource: "manual"})
 	if err != nil || gateOut.Status != "pending_approval" || gateOut.ActionTaken != "twap_order_pending_approval" {
 		t.Fatalf("expected pending_approval gate on live semi_auto task, got %+v err=%v", gateOut, err)
 	}
 
+	logs, err := eng.Store().ListLogs(ctx, liveGateTask.ID, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := false
+	for _, l := range logs {
+		if l.RunID == gateOut.ID && l.Stage == "workflow.action" && strings.Contains(l.MetaJSON, "approvalId") {
+			saved = true
+		}
+	}
+	if !saved {
+		t.Error("no durable approval reference for the waiting run")
+	}
 	// Confirm trade snapshot never received any live-account plan for tsk_pr4d_live_gate.
 	snapFinal, _ := ts.GetSnapshot(ctx)
 	for _, p := range snapFinal.Plans {
@@ -285,5 +313,284 @@ strategy({ long: close > h, stopLossPct: 2.0 });`,
 	}
 	if !strings.Contains(syncGH.Body.String(), "gh-breakout-wf") {
 		t.Fatalf("expected gh-breakout-wf in synced packages: %s", syncGH.Body.String())
+	}
+}
+
+func TestEligibilityWorkflowMissingAccount(t *testing.T) {
+	s := fixtureStore(t)
+	task := tasks.Task{ID: "old-task", Name: "Old", GoalDomain: tasks.GoalTrading, ApprovalPolicy: tasks.ApprovalSemiAuto, ExecutionBinding: tasks.ExecutionBinding{AccountID: "plugin:hyperliquid", Venue: "hyperliquid", Symbol: "BTC"}}
+	req := trade.OrderRequest{Venue: "hyperliquid", Symbol: "BTC", Side: "buy", Strategy: trade.StrategyLimit, Quantity: 1, EntryPrice: 100}
+	plan, id, _, err := s.workflows().RouteOrder(t.Context(), task, "run", "node", req)
+	if err == nil || plan != nil || id != "" {
+		t.Errorf("unavailable approval created: %s %v", id, err)
+	}
+	task.ExecutionBinding.AccountID = ""
+	req.AccountID = "venue:old"
+	req.ExecutionMode = "live"
+	if plan, _, _, e := s.workflows().RouteOrder(t.Context(), task, "run", "node", req); e == nil || plan != nil {
+		t.Error("missing live binding executed as paper")
+	}
+}
+
+func TestEligibilityStaleApproval(t *testing.T) {
+	s := fixtureStore(t)
+	raw := json.RawMessage(`{"taskId":"removed","accountId":"plugin:hyperliquid","venue":"hyperliquid","symbol":"BTC","side":"buy","strategy":"grid","quantity":1,"entryPrice":100,"gridLower":95,"gridUpper":105,"gridLevels":3}`)
+	if _, err := s.workflows().ExecuteApproval(t.Context(), "obsolete", raw); err == nil {
+		t.Error("stale approval accepted")
+	}
+}
+
+func TestEligibilitySavedApproval(t *testing.T) {
+	for _, change := range []string{"expired", "task-expired", "rebound", "disabled", "disconnected", "changed-policy", "missing-run", "other-approval", "resume", "unchanged", "last-valid-second", "at-deadline", "future"} {
+		t.Run(change, func(t *testing.T) {
+			ctx := t.Context()
+			s := fixtureStore(t)
+			var now atomic.Int64
+			now.Store(s.now().Unix())
+			s.now = func() time.Time { return time.Unix(now.Load(), 0) }
+			eligibilityFeed(t, s, true)
+			eligibilityVenue(t, s, true)
+			eng, err := s.tasksEngine()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var expiresAt int64
+			if change == "task-expired" {
+				expiresAt = s.now().Unix() + 30
+			}
+			task, err := eng.Store().CreateTask(ctx, tasks.Task{Name: "Bound", Constraints: tasks.TaskConstraints{ExpiresAt: expiresAt}, Status: tasks.StatusActive, GoalDomain: tasks.GoalTrading, ApprovalPolicy: tasks.ApprovalSemiAuto, ExecutionBinding: tasks.ExecutionBinding{AccountID: "venue:hl-main", Venue: "hyperliquid", Symbol: "BTC"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := trade.OrderRequest{Venue: "hyperliquid", Symbol: "BTC", Strategy: trade.StrategyGrid, Side: "buy", EntryPrice: 100, Quantity: 0.001, GridLower: 95, GridUpper: 105, GridLevels: 3}
+			_, id, _, err := s.workflows().RouteOrder(ctx, task, "run", "node", req)
+			if err != nil || id == "" {
+				t.Fatalf("approval missing: %v", err)
+			}
+			if change != "missing-run" {
+				ref := id
+				if change == "other-approval" {
+					ref = "different"
+				}
+				raw, _ := json.Marshal(map[string]any{"context": map[string]any{"pendingOrder": map[string]any{"approvalId": ref}}})
+				if _, err = eng.Store().RecordRun(ctx, tasks.TaskRun{ID: "run", TaskID: task.ID, Status: "pending_approval", ResultJSON: string(raw)}, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch change {
+			case "last-valid-second", "at-deadline", "future":
+				saved, err := s.GetApproval(ctx, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				age := map[string]int64{"last-valid-second": 299, "at-deadline": 300, "future": -1}
+				now.Store(saved.CreatedAt + age[change])
+			case "task-expired":
+				now.Store(expiresAt)
+				if plan, newID, _, e := s.workflows().RouteOrder(ctx, task, "run", "node", req); e == nil || plan != nil || newID != "" {
+					t.Error("expired task queued a new order")
+				}
+			case "expired":
+				v2, e := s.ensureAgentV2(ctx)
+				if e != nil {
+					t.Fatal(e)
+				}
+				if _, e = v2.db.ExecContext(ctx, "UPDATE approvals SET created_at=created_at-86400 WHERE id=?", id); e != nil {
+					t.Fatal(e)
+				}
+			case "resume":
+				if _, err = eng.Pause(ctx, task.ID, "revoked"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = eng.Activate(ctx, task.ID); err != nil {
+					t.Fatal(err)
+				}
+			case "rebound":
+				task.ExecutionBinding.AccountID = "paper"
+				if _, err = eng.Store().UpdateTask(ctx, task); err != nil {
+					t.Fatal(err)
+				}
+			case "disabled":
+				eligibilityFeed(t, s, false)
+			case "changed-policy":
+
+				records, e := s.readVenueFixture()
+				if e == nil && len(records) > 0 {
+					records[0].Policy.MaxOrderUSD = 999
+					e = s.writeVenueFixture(records)
+				}
+
+				if e != nil {
+					t.Fatal(e)
+				}
+			case "disconnected":
+				eligibilityVenue(t, s, false)
+			}
+			_, decisionErr := s.ResolveAgentV2ApprovalWithSecret(ctx, id, "approve", "checked", nil, false, nil)
+			ap, err := s.GetApproval(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if change == "unchanged" || change == "last-valid-second" {
+				if decisionErr != nil || ap.Status != "approved" {
+					t.Fatalf("valid review rejected: %v %s", decisionErr, ap.Status)
+				}
+				if _, e := s.ResolveAgentV2ApprovalWithSecret(ctx, id, "approve", "", nil, false, nil); e == nil {
+					t.Error("replay accepted")
+				}
+				if _, e := s.workflows().ExecuteApproval(ctx, id, json.RawMessage(ap.PayloadJSON)); e == nil {
+					t.Error("duplicate dispatch accepted after decision")
+				}
+				ts, e := s.tradeService()
+				if e != nil {
+					t.Fatal(e)
+				}
+				snap, e := ts.GetSnapshot(ctx)
+				if e != nil || len(snap.Plans) != 1 || snap.Plans[0].AccountID != "venue:hl-main" || snap.Plans[0].ExecutionMode != "live" || snap.Plans[0].BotID != task.ID {
+					t.Fatalf("expected exactly one bound deferred plan, got %d: %v", len(snap.Plans), e)
+				}
+				return
+			}
+			if decisionErr == nil || ap.Status != "pending" {
+				t.Errorf("stale request consumed: %v %s", decisionErr, ap.Status)
+			}
+			ts, err := s.tradeService()
+			if err != nil {
+				t.Fatal(err)
+			}
+			snap, err := ts.GetSnapshot(ctx)
+			if err != nil || len(snap.Plans) != 0 {
+				t.Errorf("unexpected plan after stale approval: %d %v", len(snap.Plans), err)
+			}
+		})
+	}
+}
+
+func TestTaskControlPinsReview(t *testing.T) {
+	ctx := t.Context()
+	s := fixtureStore(t)
+	eng, err := s.tasksEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := eng.CreateTask(ctx, tasks.Task{Name: "review", GoalDomain: tasks.GoalTrading, Status: tasks.StatusDraft, ApprovalPolicy: tasks.ApprovalManual})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := json.RawMessage(`{"taskId":"` + a.ID + `","action":"activate"}`)
+	preview, err := previewDraftTaskControl(ctx, s, "", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.GoalObjective = "replaced after review"
+	if _, err = eng.Store().UpdateTask(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = executeDraftTaskControl(ctx, s, "", json.RawMessage(preview.PayloadJSON)); err == nil {
+		t.Error("activated replacement draft")
+	}
+	fresh, err := previewDraftTaskControl(ctx, s, "", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = executeDraftTaskControl(ctx, s, "", json.RawMessage(fresh.PayloadJSON)); err != nil {
+		t.Fatal(err)
+	}
+	run, err := previewDraftTaskControl(ctx, s, "", json.RawMessage(`{"taskId":"`+a.ID+`","action":"run_now"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = eng.Pause(ctx, a.ID, "revoke"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = eng.Activate(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = executeDraftTaskControl(ctx, s, "", json.RawMessage(run.PayloadJSON)); err == nil {
+		t.Error("ran replacement deployment")
+	}
+}
+
+func TestStrategyBotSourcePin(t *testing.T) {
+	ctx := t.Context()
+	s := fixtureStore(t)
+	lab, err := s.quantLabService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := quantlab.ScriptInput{ID: "pin-script", Name: "Pin Script", Category: "trend", Source: `signal("long", close > 0);`}
+	if _, err = lab.SaveScript(ctx, script); err != nil {
+		t.Fatal(err)
+	}
+	svc, err := s.tradeService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err := svc.CreateBot(ctx, trade.CreateBotRequest{Name: "Pinned", Kind: trade.BotKindFasedScript, AccountID: "paper", Venue: "hyperliquid", Symbol: "BTC", Interval: "1h", ScriptID: script.ID, MaxNotionalUSD: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err = svc.SetBotStatus(ctx, bot.ID, "start")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bars := []marketdata.Candle{{Time: 3600, Open: 1, High: 1, Low: 1, Close: 1}}
+	if _, _, _, err = s.workflows().ScriptBot(ctx, bot, bars); err != nil {
+		t.Fatal(err)
+	}
+	script.Source = `signal("short", close > 0);`
+	if _, err = lab.SaveScript(ctx, script); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err = s.workflows().ScriptBot(ctx, bot, bars); err == nil {
+		t.Error("running bot evaluated edited source")
+	}
+}
+
+func TestTaskControlSavedReview(t *testing.T) {
+	ctx := t.Context()
+	s := fixtureStore(t)
+	eng, err := s.tasksEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := eng.CreateTask(ctx, tasks.Task{Name: "review", GoalDomain: tasks.GoalNews, Status: tasks.StatusActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue := func() string {
+		raw := json.RawMessage(`{"taskId":"` + a.ID + `","action":"pause"}`)
+		draft, err := previewDraftTaskControl(ctx, s, "", raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ap, _, err := queueMCPToolApproval(ctx, s, "trading-analyst", "draft_task_control", raw, draft)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ap.ID
+	}
+	old := queue()
+	if _, err = eng.Pause(ctx, a.ID, "withdraw"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = eng.Activate(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.ResolveAgentV2ApprovalWithSecret(ctx, old, "approve", "", nil, false, nil); err == nil {
+		t.Fatal("stale approval accepted")
+	}
+	if ap, err := s.GetApproval(ctx, old); err != nil || ap.Status != "pending" {
+		t.Fatal("invalid approval consumed", err)
+	}
+	fresh := queue()
+	if _, err = s.ResolveAgentV2ApprovalWithSecret(ctx, fresh, "approve", "", nil, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := eng.Store().GetTask(ctx, a.ID); err != nil || got.Status != tasks.StatusPaused {
+		t.Fatal("reviewed pause failed", err)
+	}
+	if _, err = s.ResolveAgentV2ApprovalWithSecret(ctx, fresh, "approve", "", nil, false, nil); err == nil {
+		t.Fatal("approval replayed")
 	}
 }

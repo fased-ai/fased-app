@@ -2411,3 +2411,17 @@ func maxIntVal(a, b int) int {
 	}
 	return b
 }
+
+// EvaluateSource shares the cached compiler and caller-bounded evaluation across automated consumers.
+func EvaluateSource(ctx context.Context, id, source string, bars []marketdata.Candle) (EvalResult, error) {
+	if err := ctx.Err(); err != nil {
+		return EvalResult{}, err
+	}
+	prog, err := CompileCached(id, source)
+	if err != nil {
+		return EvalResult{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, DefaultEvalTimeout)
+	defer cancel()
+	return prog.EvalContext(ctx, bars, nil)
+}
