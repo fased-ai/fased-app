@@ -251,18 +251,10 @@ func TestPhase5TasksAutoSweepAndDefaultMiningWallet(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 
-	dir := fixtureDir(t)
-	srv, err := Start(ctx, dir, "127.0.0.1:0", "", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		cCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		_ = srv.Close(cCtx)
-	})
-	srv.Store.providerFixture = true
-	svc, err := srv.Store.custodyBackend()
+	// This test drives the workflow directly. Starting the server would also
+	// schedule the active sweep as soon as it is created.
+	store := fixtureStore(t)
+	svc, err := store.custodyBackend()
 	if err != nil {
 		t.Fatalf("custodyBackend: %v", err)
 	}
@@ -293,7 +285,7 @@ func TestPhase5TasksAutoSweepAndDefaultMiningWallet(t *testing.T) {
 	}
 
 	// 1. Portfolio auto-sweep task in manual mode returns preview without executing.
-	previewOut, err := srv.Store.workflows().Run(ctx, tasks.Task{
+	previewOut, err := store.workflows().Run(ctx, tasks.Task{
 		ID:             "tsk-sweep-preview",
 		Name:           "Sweep Preview",
 		GoalDomain:     tasks.GoalPortfolio,
@@ -308,7 +300,7 @@ func TestPhase5TasksAutoSweepAndDefaultMiningWallet(t *testing.T) {
 	}
 
 	// 2. Portfolio auto-sweep task in auto mode executes SOL sweep to configured Vault.
-	sweepEngine, err := srv.Store.tasksEngine()
+	sweepEngine, err := store.tasksEngine()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,9 +317,16 @@ func TestPhase5TasksAutoSweepAndDefaultMiningWallet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	autoOut, err := srv.Store.workflows().Run(ctx, sweep, tasks.RunInput{TriggerSource: "schedule"})
+	autoOut, err := store.workflows().Run(ctx, sweep, tasks.RunInput{TriggerSource: "schedule"})
 	if err != nil || autoOut.ActionTaken != "wallet_auto_sweep" || !autoOut.SignalEmitted {
 		t.Fatalf("expected wallet_auto_sweep execution, got out=%+v err=%v", autoOut, err)
+	}
+	_, ledger, _, err := svc.ListActivity(ctx, wTrade.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ledger) != 1 || ledger[0].Destination != wVault.PublicKey {
+		t.Fatal("expected exactly one sweep to the configured vault")
 	}
 
 	// 3. GoalMining with empty WalletHandle resolves default devnet mining wallet cleanly.
@@ -335,7 +334,7 @@ func TestPhase5TasksAutoSweepAndDefaultMiningWallet(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateNativeWallet(mining): %v", err)
 	}
-	mEng, err := srv.Store.wenMiningEngine()
+	mEng, err := store.wenMiningEngine()
 	if err != nil {
 		t.Fatalf("wenMiningEngine: %v", err)
 	}

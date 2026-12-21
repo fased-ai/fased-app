@@ -322,7 +322,10 @@ test("xAI auth review pins official metadata and CLI/proxy scope without authori
 });
 
 test("Kimi Code source review preserves interactive membership without invented tariffs", async () => {
-  const raw = await readFile("internal/providers/provider_kimi_code.json", "utf8"),
+  const raw = await readFile(
+      "internal/providers/provider_kimi_code.json",
+      "utf8",
+    ),
     r = JSON.parse(raw);
   validateRegistry(r);
   const proposal = await checkProviders(r, raw, {
@@ -355,7 +358,10 @@ test("Kimi Code source review preserves interactive membership without invented 
 });
 
 test("Anthropic workspace and subscription sources stay reviewed without instance changes", async () => {
-  const raw = await readFile("internal/providers/provider_anthropic.json", "utf8"),
+  const raw = await readFile(
+      "internal/providers/provider_anthropic.json",
+      "utf8",
+    ),
     r = JSON.parse(raw);
   validateRegistry(r);
   assert.equal(

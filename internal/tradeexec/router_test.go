@@ -1,13 +1,13 @@
 package tradeexec
 
 import (
-"context"
-"errors"
-"testing"
+	"context"
+	"errors"
+	"testing"
 
-"github.com/fased-ai/fased-app/internal/custody"
-"github.com/fased-ai/fased-app/internal/trade"
-"github.com/fased-ai/fased-app/internal/tradeaccounts"
+	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/trade"
+	"github.com/fased-ai/fased-app/internal/tradeaccounts"
 )
 
 type reader struct{ tradeaccounts.PublicCustody }
