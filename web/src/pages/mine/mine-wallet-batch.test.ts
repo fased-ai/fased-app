@@ -215,7 +215,7 @@ it("checks all six owners without signing and stops on the first unverified wall
   const seen: string[] = [];
   const core = {
     request: async (path: string, method?: string) => {
-      if (method) throw Error("Unexpected write");
+      if (method && method !== "GET") throw Error("Unexpected write");
       if (path === "wallets") return { wallets };
       if (path.startsWith("tasks?")) return { tasks: [] };
       const walletId = path.split("walletId=")[1];

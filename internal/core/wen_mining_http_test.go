@@ -228,6 +228,17 @@ func TestGoalMiningStrategiesAndIdempotentSlotGuard(t *testing.T) {
 	duplicate.ID = "second-task"
 	duplicate.Attachments = tasks.TaskAttachments{StrategyID: "wide", MiningMode: "fixed", MiningWeights: []uint16{2000, 2000, 2000, 2000, 2000}}
 	duplicate.Constraints.MaxSpendLamports = 60000000
+	// A rejected submission releases its slot only for a persisted task.
+	// Without this record, the next policy check would be skipped as a duplicate.
+	engine, err := s.tasksEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	duplicate.Name = "Fixed allocation policy check"
+	duplicate, err = engine.Store().CreateTask(ctx, duplicate)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.workflows().Run(ctx, duplicate, tasks.RunInput{TriggerSource: "schedule"}); err == nil || !strings.Contains(err.Error(), "already has") {
 		t.Fatalf("second task not held: %v", err)
 	}
@@ -260,8 +271,8 @@ func TestGoalMiningStrategiesAndIdempotentSlotGuard(t *testing.T) {
 	}
 	duplicate.ExecutionBinding.WalletHandle = third.Handle
 	duplicate.Attachments.MiningWeights = []uint16{0, 2000, 6000, 2000, 0}
-	if _, err := s.workflows().Run(ctx, duplicate, tasks.RunInput{TriggerSource: "schedule"}); err == nil || !strings.Contains(err.Error(), "custom") {
-		t.Fatalf("edited Wide bypassed policy: %v", err)
+	if result, err := s.workflows().Run(ctx, duplicate, tasks.RunInput{TriggerSource: "schedule"}); err == nil || !strings.Contains(err.Error(), "custom") {
+		t.Fatalf("expected custom allocation rejection, got action=%q err=%v", result.ActionTaken, err)
 	}
 	duplicate.Attachments.MiningWeights = []uint16{2000, 2000, 2000, 2000, 2000}
 	out, err := s.workflows().Run(ctx, duplicate, tasks.RunInput{TriggerSource: "schedule"})
