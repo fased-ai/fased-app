@@ -391,16 +391,35 @@ test("Task detail read failure hides stale history and allows retry", async ({
   const runs = detail.getByRole("tab", { name: /Runs/ });
   await expect(runs).toBeVisible();
   const route = /\/api\/v1\/tasks\/tsk_[a-z0-9]+$/;
-  await page.route(route, (r) =>
-    r.fulfill({ status: 500, json: { error: "failed to load task details" } }),
-  );
+  // A queued stream refresh can arrive while Playwright is still positioning
+  // the pointer. Keep the outage in place until the actual Retry click.
+  const outage = await page.evaluateHandle(() => ({ active: true }));
+  await page.route(route, async (r) => {
+    if (!(await outage.evaluate((state) => state.active))) return r.continue();
+    await r.fulfill({
+      status: 500,
+      json: { error: "failed to load task details" },
+    });
+  });
   await detail.getByRole("button", { name: "Refresh", exact: true }).click();
   await expect(detail.getByRole("alert")).toContainText(
     "Task details unavailable",
   );
   await expect(runs).toHaveCount(0);
+  const retry = detail.getByRole("button", { name: "Retry", exact: true });
+  await retry.evaluate((button, state) => {
+    button.addEventListener(
+      "click",
+      () => {
+        state.active = false;
+      },
+      { once: true },
+    );
+  }, outage);
+  const recovered = page.waitForResponse((r) => route.test(r.url()) && r.ok());
+  await retry.click();
+  await recovered;
   await page.unroute(route);
-  await detail.getByRole("button", { name: "Retry", exact: true }).click();
   await expect(detail.getByRole("alert")).toHaveCount(0);
   await expect(detail).toContainText(name);
   await expect(runs).toBeVisible();
