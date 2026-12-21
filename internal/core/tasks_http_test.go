@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -469,5 +470,53 @@ func TestStopTaskSurvivorBlocksResume(t *testing.T) {
 	}
 	if _, err := s.syncGlobalKill(ctx, false, "resume", "owner"); err == nil || !s.isGlobalKillActive(ctx) {
 		t.Error("resumed before local task reconciliation")
+	}
+}
+
+type failedStreamWriter struct {
+	*httptest.ResponseRecorder
+	deadlines []time.Time
+	failed    bool
+}
+
+func (w *failedStreamWriter) SetWriteDeadline(d time.Time) error {
+	w.deadlines = append(w.deadlines, d)
+	return nil
+}
+func (w *failedStreamWriter) FlushError() error { w.failed = true; return http.ErrAbortHandler }
+
+func TestSSEModuleStreamsBoundWritesAndReleaseOnFlushFailure(t *testing.T) {
+	s := fixtureStore(t)
+	s.providerFixture = true
+	h := &HTTPHandler{store: s}
+	eng, err := s.tasksEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.automationService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	intel, err := s.worldIntelService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, event string
+		serve       func(http.ResponseWriter, *http.Request)
+	}{
+		{"tasks", "ready", func(w http.ResponseWriter, r *http.Request) { h.tasksStreamSSE(w, r, "fixture", eng) }},
+		{"automation", "ready", func(w http.ResponseWriter, r *http.Request) { h.automationStreamSSE(w, r, "fixture", a) }},
+		{"intel", "snapshot", func(w http.ResponseWriter, r *http.Request) { h.worldIntelStreamSSE(w, r, "fixture", intel) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			w := &failedStreamWriter{ResponseRecorder: httptest.NewRecorder()}
+			tc.serve(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil))
+			if !strings.HasPrefix(w.Body.String(), "event: "+tc.event+"\n") || !w.failed || len(w.deadlines) != 2 || w.deadlines[0].IsZero() || !w.deadlines[1].IsZero() || ctx.Err() != nil || h.activeSSEConns.Load() != 0 || len(h.activeStreams) != 0 {
+				t.Errorf("status=%d deadlines=%v flush failure observed=%t ctx=%v active=%d", w.Code, w.deadlines, w.failed, ctx.Err(), h.activeSSEConns.Load())
+			}
+		})
 	}
 }

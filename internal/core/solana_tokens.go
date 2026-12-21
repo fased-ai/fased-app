@@ -27,8 +27,8 @@ func (s *Store) openSolTokens(in serviceInputs) (*soltokens.Engine, error) {
 	return soltokens.NewEngine(soltokens.Config{
 		DataDir:          in.dir,
 		HTTPTransport:    s.marketDataTransport,
-		APIKeyFunc:       s.jupiterAPIKey,
-		GoPlusAPIKeyFunc: func() string { k, _ := s.enabledPluginKey("goplus"); return k },
+		APIKeyFunc:       s.feeds.JupiterAPIKey,
+		GoPlusAPIKeyFunc: func() string { k, _ := s.feeds.EnabledPluginKey("goplus"); return k },
 		QuotaCheck: func(source string) error {
 			dec, qErr := s.CheckServiceQuotaForSource(context.Background(), "jupiter", source)
 			if qErr == nil && !dec.Allowed && (dec.FailClosed || strings.Contains(strings.ToLower(dec.Reason), "paused")) {
@@ -102,20 +102,7 @@ func (h *HTTPHandler) solanaTokensAPI(w http.ResponseWriter, r *http.Request, to
 			writeJSON(w, 200, map[string]any{"tokens": map[string]soltokens.TokenMeta{}})
 			return
 		}
-		parts := strings.Split(rawMints, ",")
-		mints := make([]string, 0, len(parts))
-		for _, p := range parts {
-			clean := strings.TrimSpace(p)
-			if clean == "" {
-				continue
-			}
-			if canon, _, vErr := custody.ValidateSolanaPublicAddress(clean); vErr == nil {
-				mints = append(mints, canon)
-				if len(mints) >= 50 {
-					break
-				}
-			}
-		}
+		mints := soltokens.ParseMintBatch(rawMints, 50)
 		var reader soltokens.AccountReader
 		if wid := strings.TrimSpace(r.URL.Query().Get("walletId")); wid != "" {
 			if svc, sErr := h.store.custodyBackend(); sErr == nil && svc != nil {
@@ -152,20 +139,7 @@ func (h *HTTPHandler) solanaTokensAPI(w http.ResponseWriter, r *http.Request, to
 			writeJSON(w, 200, map[string]any{"prices": map[string]soltokens.TokenPrice{}})
 			return
 		}
-		parts := strings.Split(rawMints, ",")
-		mints := make([]string, 0, len(parts))
-		for _, p := range parts {
-			clean := strings.TrimSpace(p)
-			if clean == "" {
-				continue
-			}
-			if canon, _, vErr := custody.ValidateSolanaPublicAddress(clean); vErr == nil {
-				mints = append(mints, canon)
-				if len(mints) >= 50 {
-					break
-				}
-			}
-		}
+		mints := soltokens.ParseMintBatch(rawMints, 50)
 		prices := eng.FetchPrices(ctx, mints)
 		writeJSON(w, 200, map[string]any{"prices": prices})
 
@@ -175,20 +149,7 @@ func (h *HTTPHandler) solanaTokensAPI(w http.ResponseWriter, r *http.Request, to
 			writeJSON(w, 200, map[string]any{"icons": map[string]string{}})
 			return
 		}
-		parts := strings.Split(rawMints, ",")
-		mints := make([]string, 0, len(parts))
-		for _, p := range parts {
-			clean := strings.TrimSpace(p)
-			if clean == "" {
-				continue
-			}
-			if canon, _, vErr := custody.ValidateSolanaPublicAddress(clean); vErr == nil {
-				mints = append(mints, canon)
-				if len(mints) >= 36 {
-					break
-				}
-			}
-		}
+		mints := soltokens.ParseMintBatch(rawMints, 36)
 		w.Header().Set("Cache-Control", "private, max-age=3600")
 		writeJSON(w, 200, map[string]any{"icons": eng.GetTokenIconsBatch(ctx, mints)})
 

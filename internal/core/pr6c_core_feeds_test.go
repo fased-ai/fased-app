@@ -1,8 +1,11 @@
 package core
 
 import (
+	"github.com/fased-ai/fased-app/internal/dataplugins"
+
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/marketdata"
@@ -17,7 +20,7 @@ func TestPR6CCoreFeedsStartInstitutionalRoutesAndBatchIcons(t *testing.T) {
 	ts, token, csrf := startV2HTTPTestServer(t, store)
 
 	// Before core-feeds/start, hyperliquid / binance / solana are disabled by default.
-	if store.enabledMarketPluginIDs().Enabled("hyperliquid") || store.enabledMarketPluginIDs().Enabled("binance") || store.enabledMarketPluginIDs().Enabled("solana") {
+	if store.feeds.EnabledMarketPluginIDs().Enabled("hyperliquid") || store.feeds.EnabledMarketPluginIDs().Enabled("binance") || store.feeds.EnabledMarketPluginIDs().Enabled("solana") {
 		t.Fatalf("expected venues disabled by default when enforceDataPlugins=true")
 	}
 
@@ -40,11 +43,11 @@ func TestPR6CCoreFeedsStartInstitutionalRoutesAndBatchIcons(t *testing.T) {
 		t.Fatalf("expected %d core+indicator feeds enabled, got %d (%v)", len(defaults), startDoc.Count, startDoc.Enabled)
 	}
 	for _, v := range []string{"hyperliquid", "lighter", "solana", "binance", "okx", "coinbase", "bybit", "kraken", "deribit", "yahoo", "fred"} {
-		if !store.enabledMarketPluginIDs().Enabled(v) {
+		if !store.feeds.EnabledMarketPluginIDs().Enabled(v) {
 			t.Fatalf("expected core venue %q enabled after core-feeds/start", v)
 		}
 	}
-	pluginsResp, err := store.ListDataPlugins()
+	pluginsResp, err := store.feeds.ListDataPlugins()
 	if err != nil {
 		t.Fatalf("ListDataPlugins: %v", err)
 	}
@@ -63,7 +66,7 @@ func TestPR6CCoreFeedsStartInstitutionalRoutesAndBatchIcons(t *testing.T) {
 	}
 
 	// GET /api/v1/solana/token-icons returns batch data URIs.
-	iconResp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/solana/token-icons?mints=So11111111111111111111111111111111111111112,EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "", token, "", "", "application/json")
+	iconResp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/solana/token-icons?mints=invalid,"+strings.Repeat("So11111111111111111111111111111111111111112,", 36)+"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "", token, "", "", "application/json")
 	if iconResp.StatusCode != 200 {
 		t.Fatalf("GET /api/v1/solana/token-icons status=%d", iconResp.StatusCode)
 	}
@@ -100,7 +103,7 @@ func TestPR6CCoreFeedsStartInstitutionalRoutesAndBatchIcons(t *testing.T) {
 	dexDisabled.Body.Close()
 
 	en := true
-	if _, err := store.UpdateDataPlugin(t.Context(), "geckoterminal_dex", DataPluginPatch{Enabled: &en, DataFeedEnabled: &en}); err != nil {
+	if _, err := store.feeds.UpdateDataPlugin(t.Context(), "geckoterminal_dex", dataplugins.DataPluginPatch{Enabled: &en, DataFeedEnabled: &en}); err != nil {
 		t.Fatalf("enable geckoterminal_dex: %v", err)
 	}
 	dexEnabled := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/market/dex/pools?chain=base", "", token, "", "", "application/json")
@@ -120,7 +123,7 @@ func TestMarketRecorderStopsOnProviderDisable(t *testing.T) {
 	s := fixtureStore(t)
 	s.providerFixture = true
 	s.enforceDataPlugins = true
-	if _, err := s.EnableCoreMarketFeeds(); err != nil {
+	if _, err := s.feeds.EnableCoreMarketFeeds(); err != nil {
 		t.Fatal(err)
 	}
 	md, err := s.marketDataService()
@@ -134,7 +137,7 @@ func TestMarketRecorderStopsOnProviderDisable(t *testing.T) {
 		t.Fatalf("start %+v %v", st, err)
 	}
 	off := false
-	if _, err := s.UpdateDataPlugin(t.Context(), marketdata.VenueHyperliquid, DataPluginPatch{Enabled: &off}); err != nil {
+	if _, err := s.feeds.UpdateDataPlugin(t.Context(), marketdata.VenueHyperliquid, dataplugins.DataPluginPatch{Enabled: &off}); err != nil {
 		t.Fatal(err)
 	}
 	st, err := md.RecorderStatus(t.Context())

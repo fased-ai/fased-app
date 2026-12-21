@@ -230,7 +230,7 @@ func TestHubCurvePreservesUnreadableStore(t *testing.T) {
 	if err = os.WriteFile(path, []byte("{"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	_, err = srv.Store.installAndDeployHubPackageWithRequest(t.Context(), hub.InstallRequest{ID: "hub-wen-adaptive-curve"})
+	_, err = srv.Store.deployment.Install(t.Context(), hub.InstallRequest{ID: "hub-wen-adaptive-curve"})
 	if err == nil {
 		t.Fatal("installed over corrupt curve store")
 	}

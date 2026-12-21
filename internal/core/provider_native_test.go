@@ -44,7 +44,7 @@ func TestProviderSetupNeverQueuesGeneration(t *testing.T) {
 			s := fixtureStore(t)
 			assertIdle := func() {
 				t.Helper()
-				threads, err := s.ListThreads(t.Context(), "", false)
+				threads, err := s.History.ListThreads(t.Context(), "", false)
 				if err != nil || len(threads) != 0 {
 					t.Fatal("account setup created unexpected threads", len(threads), err)
 				}

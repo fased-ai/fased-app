@@ -203,6 +203,17 @@ func (in *LessonInput) Validate() error {
 	return nil
 }
 
+// ValidateDraft applies the narrower review limit to an agent lesson.
+func (in *LessonInput) ValidateDraft() error {
+	if err := in.Validate(); err != nil {
+		return err
+	}
+	if len(in.Rule) > 400 {
+		return errors.New("lesson rule exceeds 400 characters")
+	}
+	return nil
+}
+
 // IdeaRecord persists a structured pre-trade thesis / playbook note in the Trade Journal.
 type IdeaRecord struct {
 	ID                string   `json:"id"`

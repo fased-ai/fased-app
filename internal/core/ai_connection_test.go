@@ -316,7 +316,7 @@ func TestAIConnectionActiveCancellation(t *testing.T) {
 		case <-time.After(2 * time.Second):
 		}
 	})
-	th, err := s.CreateThread(t.Context(), "news-researcher", "Cancel test", connection.Ref, providers.AdmittedOpenAIModel)
+	th, err := s.History.CreateThread(t.Context(), "news-researcher", "Cancel test", connection.Ref, providers.AdmittedOpenAIModel)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +326,7 @@ func TestAIConnectionActiveCancellation(t *testing.T) {
 	done := make(chan error, 1)
 	toolsDisabled := false
 	go func() {
-		_, turnErr := s.RunAgentV2Turn(ctx, th.ID, AgentV2PromptInput{
+		_, turnErr := s.Turns.Run(ctx, th.ID, AgentV2PromptInput{
 			Content:       "Trigger slow HTTPS call",
 			ConnectionRef: connection.Ref,
 			Model:         providers.AdmittedOpenAIModel,

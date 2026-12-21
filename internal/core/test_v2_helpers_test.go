@@ -31,12 +31,12 @@ func runV2TestTurn(t *testing.T, s *Store, ref, model, prompt string, transport 
 		s.agentV2TransportOverride = transport
 		defer func() { s.agentV2TransportOverride = prev }()
 	}
-	th, err := s.CreateThread(t.Context(), "news-researcher", "V2 test thread", ref, model)
+	th, err := s.History.CreateThread(t.Context(), "news-researcher", "V2 test thread", ref, model)
 	if err != nil {
 		return AgentV2RunResult{}, err
 	}
 	toolsDisabled := false
-	return s.RunAgentV2Turn(t.Context(), th.ID, AgentV2PromptInput{
+	return s.Turns.Run(t.Context(), th.ID, AgentV2PromptInput{
 		Content:       prompt,
 		ConnectionRef: ref,
 		Model:         model,

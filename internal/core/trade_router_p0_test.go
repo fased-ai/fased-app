@@ -1,6 +1,8 @@
 package core
 
 import (
+	"github.com/fased-ai/fased-app/internal/dataplugins"
+
 	"context"
 	"strings"
 	"testing"
@@ -17,24 +19,9 @@ func TestLiveTradeRouterFailsClosedWithoutSilentPaperFallback(t *testing.T) {
 	s.providerFixture = false // Production / non-fixture mode.
 
 	// Simulate stale provider flags from an older profile.
-	s.pluginsMu.Lock()
-	doc, err := s.loadDataPluginsLocked()
-	if err != nil {
-		s.pluginsMu.Unlock()
-		t.Fatalf("loadDataPluginsLocked: %v", err)
+	for _, venue := range []string{"hyperliquid", "lighter"} {
+		fixtureVenuePermission(t, s, venue, true)
 	}
-	for i := range doc.Plugins {
-		if doc.Plugins[i].Category == PluginCatExchanges {
-			doc.Plugins[i].Enabled = true
-			doc.Plugins[i].TradingEnabled = true
-		}
-	}
-	if err := s.saveDataPluginsLocked(doc); err != nil {
-		s.pluginsMu.Unlock()
-		t.Fatalf("saveDataPluginsLocked: %v", err)
-	}
-	s.pluginsMu.Unlock()
-
 	// Even an enabled profile cannot turn a feed into a wallet. No RPC is needed.
 	if err := s.ConfigureTestnetExecution(ctx, TestnetExecutionConfig{
 		Profile: venuecrypto.ExecutionProfileMainnetCapped,
@@ -79,25 +66,10 @@ func eligibilityFeed(t *testing.T, s *Store, on bool) {
 }
 func fixtureVenuePermission(t *testing.T, s *Store, venue string, on bool) {
 	t.Helper()
-	s.pluginsMu.Lock()
-	defer s.pluginsMu.Unlock()
-	doc, err := s.loadDataPluginsLocked()
-	if err != nil {
+	yes := true
+	if _, err := s.feeds.UpdateDataPlugin(t.Context(), venue, dataplugins.DataPluginPatch{Enabled: &yes, DataFeedEnabled: &yes, TradingEnabled: &on}); err != nil {
 		t.Fatal(err)
 	}
-	for i := range doc.Plugins {
-		p := &doc.Plugins[i]
-		if p.ID == venue {
-			p.Enabled = true
-			p.DataFeedEnabled = true
-			p.TradingEnabled = on
-			if err := s.saveDataPluginsLocked(doc); err != nil {
-				t.Fatal(err)
-			}
-			return
-		}
-	}
-	t.Fatal("missing feed")
 }
 
 func eligibilityVenue(t *testing.T, s *Store, connected bool) {
@@ -157,9 +129,7 @@ func TestEligibilityListing(t *testing.T) {
 	}
 	check(false)
 	eligibilityFeed(t, s, false)
-	s.pluginsMu.Lock()
-	doc, err := s.loadDataPluginsLocked()
-	s.pluginsMu.Unlock()
+	doc, err := s.feeds.ListDataPlugins()
 	if err != nil {
 		t.Fatal(err)
 	}

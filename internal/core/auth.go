@@ -371,24 +371,6 @@ func pruneSessionsLocked(ctx context.Context, tx *sql.Tx, now int64, nodeID stri
 	return pruned, nil
 }
 
-func (s *Store) cacheSession(th string, expiresAt, nowUnix, dbTouchedAt int64) {
-	if s == nil || th == "" {
-		return
-	}
-	s.sessionCacheMu.Lock()
-	if s.sessionCache == nil {
-		s.sessionCache = make(map[string]sessionCacheEntry)
-	} else if len(s.sessionCache) >= 256 {
-		clear(s.sessionCache)
-	}
-	s.sessionCache[th] = sessionCacheEntry{
-		expiresAt:   expiresAt,
-		lastSeen:    nowUnix,
-		dbTouchedAt: dbTouchedAt,
-	}
-	s.sessionCacheMu.Unlock()
-}
-
 func (s *Store) cacheSessionIfGen(th string, expiresAt, nowUnix, dbTouchedAt int64, gen uint64) {
 	if s == nil || th == "" {
 		return
@@ -453,6 +435,15 @@ func (s *Store) NewSession(ctx context.Context) (string, error) {
 		return "", err
 	}
 	defer tx.Rollback()
+	return s.commitSession(ctx, tx, token, lifetime)
+}
+
+// Both password and Local entry commit the session in the caller's
+// transaction. Concurrent invalidation wins over a late cache insertion.
+func (s *Store) commitSession(ctx context.Context, tx *sql.Tx, token string, lifetime time.Duration) (string, error) {
+	s.sessionCacheMu.Lock()
+	gen := s.sessionCacheGen
+	s.sessionCacheMu.Unlock()
 	now := s.now()
 	nowUnix := now.Unix()
 	expiresAt := now.Add(lifetime).Unix()
@@ -469,9 +460,10 @@ func (s *Store) NewSession(ctx context.Context) (string, error) {
 	}
 	if pruned {
 		s.invalidateAllCachedSessions(th)
+		gen++
 	}
 	s.recordSessionActivity(ctx, th, nowUnix)
-	s.cacheSession(th, expiresAt, nowUnix, nowUnix)
+	s.cacheSessionIfGen(th, expiresAt, nowUnix, nowUnix, gen)
 	s.recordTestCSRFSecret(token)
 	s.AI.RestoreOSProtectedConnections(ctx)
 	return token, nil

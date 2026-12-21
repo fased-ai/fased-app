@@ -1,6 +1,8 @@
 package core
 
 import (
+	"github.com/fased-ai/fased-app/internal/dataplugins"
+
 	"context"
 	"path/filepath"
 	"testing"
@@ -27,7 +29,7 @@ func TestPR5C1RecorderAutoResumeStartup(t *testing.T) {
 
 	// Enable 24/7 recorder via marketDataService and persist to meta.sqlite.
 	on := true
-	if _, err := srv1.Store.UpdateDataPlugin(t.Context(), marketdata.VenueHyperliquid, DataPluginPatch{Enabled: &on, DataFeedEnabled: &on}); err != nil {
+	if _, err := srv1.Store.feeds.UpdateDataPlugin(t.Context(), marketdata.VenueHyperliquid, dataplugins.DataPluginPatch{Enabled: &on, DataFeedEnabled: &on}); err != nil {
 		_ = srv1.Close(ctx)
 		t.Fatal(err)
 	}

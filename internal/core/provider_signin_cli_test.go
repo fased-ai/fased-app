@@ -573,12 +573,12 @@ func TestProviderCLIStreamingAgentV2(t *testing.T) {
 		if tc.provider == "anthropic" {
 			anthropicRef = conn.Ref
 		}
-		thread, err := s.CreateThread(t.Context(), "wen-operator", "CLI "+tc.provider, conn.Ref, "")
+		thread, err := s.History.CreateThread(t.Context(), "wen-operator", "CLI "+tc.provider, conn.Ref, "")
 		if err != nil {
 			t.Fatalf("CreateThread %s failed: %v", tc.provider, err)
 		}
 		var deltas []string
-		res, err := s.RunAgentV2Turn(t.Context(), thread.ID, AgentV2PromptInput{Content: "Say hi"}, func(ev AgentStreamEvent) {
+		res, err := s.Turns.Run(t.Context(), thread.ID, AgentV2PromptInput{Content: "Say hi"}, func(ev AgentStreamEvent) {
 			if ev.Type == "text_delta" && ev.Delta != "" {
 				deltas = append(deltas, ev.Delta)
 			}
@@ -601,11 +601,11 @@ func TestProviderCLIStreamingAgentV2(t *testing.T) {
 	mu.Lock()
 	failNext = true
 	mu.Unlock()
-	thread, err := s.CreateThread(t.Context(), "wen-operator", "CLI error", anthropicRef, "")
+	thread, err := s.History.CreateThread(t.Context(), "wen-operator", "CLI error", anthropicRef, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RunAgentV2Turn(t.Context(), thread.ID, AgentV2PromptInput{Content: "Trigger error"}, nil); err == nil {
+	if _, err := s.Turns.Run(t.Context(), thread.ID, AgentV2PromptInput{Content: "Trigger error"}, nil); err == nil {
 		t.Fatal("expected non-zero CLI exit to fail turn")
 	} else if strings.Contains(err.Error(), "\x1b") || !strings.Contains(err.Error(), "rate limited") {
 		t.Fatalf("expected ANSI-sanitized error mentioning rate limited, got %q", err.Error())

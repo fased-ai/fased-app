@@ -55,6 +55,24 @@ func TestAdapterOwnership(t *testing.T) {
 				}
 			case *ast.FuncDecl:
 				switch node.Name.Name {
+				case "parseDraftStrategyArgs", "parseDraftLabScriptArgs":
+					t.Errorf("%s retains agent strategy or script validation %s", name, node.Name)
+				case "runAgentV2Loop", "ResolveAgentV2ApprovalWithSecret", "RunAgentV2Turn", "RunAgentV2SideQuestion":
+					t.Errorf("%s retains agent turn orchestration %s", name, node.Name)
+				case "resolveDefaultSolanaTrackMint", "isSolanaStableMint", "normalizeTelegramSymbol", "supportedSecretCardProvider", "validateAgentV2Images", "sanitizeAgentV2HiddenContext", "parseDraftTradeModify", "parseDraftTradeCancel", "parseDraftPositionClose", "parseDraftHLLeverage", "parseDraftSwapArgs", "parseSaveMemoryArgs":
+					t.Errorf("%s retains domain input rules %s", name, node.Name)
+				case "resolveSolanaSwapToken", "fetchMarketJSON", "fetchWebSearchJSON", "computeEffectivePrice", "lookupKnownMarketToken", "extractWebTitleAndText":
+					t.Errorf("%s retains read tool policy %s", name, node.Name)
+				case "loadPolymarketL2DocLocked", "GetPolymarketL2Status", "DerivePolymarketL2Credentials", "ListPolymarketPositions", "CheckPolymarketPolygonReadiness", "CancelPolymarketOrder":
+					t.Errorf("%s retains prediction execution or credential records: %s", name, node.Name)
+				case "defaultDataPluginsCatalog", "mergePluginDefaults", "TestDataPlugin", "UpdateDataPlugin", "loadDataPluginsLocked", "writeDataPluginsLocked":
+					t.Errorf("%s retains provider settings or probes: %s", name, node.Name)
+				case "deployHubPackageWithOptions", "pauseAndTaintTasksUsingScript", "serializeTaskNonCustodialPayload", "exportTaskAsHubPackageWithOptions", "buildAnonymizedPaperProof":
+					t.Errorf("%s retains Hub deployment or export: %s", name, node.Name)
+				case "CompactThread", "summarizeV2Messages", "DecideApproval", "AppendMessage", "CreateThread":
+					t.Errorf("%s retains agent history or approval writes: %s", name, node.Name)
+				case "runNewsEventStudyForCore", "highImpactCalendarReleaseUnix", "fetchOneHeliusProjectUsage", "saveHeliusProjectsLocked", "UpsertHeliusProject":
+					t.Errorf("%s retains research or provider-specific logic: %s", name, node.Name)
 				case "tradeMarketVenueFromCtx", "withTradeMarketVenue", "readTopOfBookForTrade", "orderBookForReview":
 					t.Errorf("%s still owns market reads %s", name, node.Name)
 				case "buildFixtureJupiterSwapInstruction", "tryJupiterV2Build", "verifySolanaTreasuryFeeATA", "resolveVerifiedSolanaPlatformFee", "syncCustodyGlobalFreeze":
@@ -79,6 +97,10 @@ func TestAdapterOwnership(t *testing.T) {
 			case *ast.CallExpr:
 				if sel, ok := node.Fun.(*ast.SelectorExpr); ok {
 					switch sel.Sel.Name {
+					case "UpdatePolicy":
+						if name == "wallets.go" {
+							t.Errorf("wallet lifecycle write still in HTTP handler at offset %d", node.Pos())
+						}
 					case "BuildClusters", "ListAnalysesForStories":
 						if name == "worldintel.go" {
 							t.Errorf("Core still assembles world intelligence via %s", sel.Sel)
@@ -298,13 +320,20 @@ func TestStep312Ownership(t *testing.T) {
 		}
 	}
 	for file, forbidden := range map[string][]string{
+		"automation.go":           {"writeSSE :="},
+		"worldintel.go":           {"writeSSE :="},
+		"marketdata.go":           {"writeSSE :="},
+		"portfolio_drawdown.go":   {"eng.Store()", "DrawdownAction", "FlattenAllPaperPositions("},
+		"step_up.go":              {"func normalizeStepUpScope(", "func NormalizeOwnerScope("},
+		"solana_tokens.go":        {"strings.Split(rawMints"},
 		"worldintel_runners.go":   {"map[*Store]"},
 		"execution_stage4.go":     {"map[*Store]"},
-		"tasks_http.go":           {"taskBridges", "GetSnapshot(", "DailyLossMicroUSD("},
+		"tasks_http.go":           {"writeSSE :=", "taskBridges", "GetSnapshot(", "DailyLossMicroUSD("},
 		"notifications_bridge.go": {"eng.Store()"},
-		"agent_tools.go":          {"eng.Store()"},
+		"agent_tools.go":          {"eng.Store()", "fasedscript.Compile(", "len(in.Rule) > 400"},
+		"agent_market_tools.go":   {"eng.Store().ListTasks(", "JupiterPrice", "https://lite-api.jup.ag/"},
 		"workflow_host.go":        {"eng.Store()", "tasks.ParseRunRejection("},
-		"trade.go":                {`EmitEvent(ctx, "trade.fill"`},
+		"trade.go":                {"type draftPaperTradeOrderArgs ", "toPaperOrderRequest(", `EmitEvent(ctx, "trade.fill"`},
 		"../workflows/events.go":  {"*tasks.Engine"},
 	} {
 		raw, err := os.ReadFile(file)

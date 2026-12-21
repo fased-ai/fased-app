@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
-	"strconv"
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/agents"
@@ -298,77 +296,12 @@ func toolGetSolTokenSafety(ctx context.Context, s *Store, _ string, rawArgs json
 	return audit, nil
 }
 
-type draftLiveTradeOrderArgs struct {
-	Venue           string  `json:"venue"`
-	AccountID       string  `json:"accountId"`
-	Symbol          string  `json:"symbol"`
-	Interval        string  `json:"interval,omitempty"`
-	Strategy        string  `json:"strategy,omitempty"`
-	Side            string  `json:"side"`
-	Quantity        float64 `json:"quantity"`
-	EntryPrice      float64 `json:"entryPrice,omitempty"`
-	StopPrice       float64 `json:"stopPrice,omitempty"`
-	TargetPrice     float64 `json:"targetPrice,omitempty"`
-	Leverage        uint32  `json:"leverage,omitempty"`
-	MarginMode      string  `json:"marginMode,omitempty"`
-	TimeInForce     string  `json:"timeInForce,omitempty"`
-	ReduceOnly      bool    `json:"reduceOnly,omitempty"`
-	TriggerPrice    float64 `json:"triggerPrice,omitempty"`
-	TriggerIsMarket bool    `json:"triggerIsMarket,omitempty"`
-	TPSL            string  `json:"tpsl,omitempty"`
-	Grouping        string  `json:"grouping,omitempty"`
-	AgentNote       string  `json:"agentNote,omitempty"`
-}
-
-func (a draftLiveTradeOrderArgs) toLiveOrderRequest() (trade.OrderRequest, error) {
-	venue := strings.ToLower(strings.TrimSpace(a.Venue))
-	if venue != "hyperliquid" && venue != "solana" {
-		return trade.OrderRequest{}, errors.New("live trade venue must be hyperliquid or solana")
-	}
-	acct := strings.TrimSpace(a.AccountID)
-	if acct == "" || strings.EqualFold(acct, trade.ExecutionModePaper) {
-		return trade.OrderRequest{}, errors.New("accountId is required for live trade drafts (use draft_trade_order for paper)")
-	}
-	strat := strings.ToLower(strings.TrimSpace(a.Strategy))
-	if strat == "" {
-		if a.EntryPrice > 0 {
-			strat = trade.StrategyLimit
-		} else {
-			strat = trade.StrategyMarket
-		}
-	}
-	return trade.NormalizeOrderRequest(trade.OrderRequest{
-		Venue:           venue,
-		Symbol:          a.Symbol,
-		Interval:        a.Interval,
-		Mode:            trade.ModeAIAgent,
-		Strategy:        strat,
-		Side:            a.Side,
-		Quantity:        a.Quantity,
-		AccountID:       acct,
-		ExecutionMode:   trade.ExecutionModeLive,
-		Source:          trade.SourceAIAgent,
-		EntryPrice:      a.EntryPrice,
-		StopPrice:       a.StopPrice,
-		TargetPrice:     a.TargetPrice,
-		Leverage:        a.Leverage,
-		MarginMode:      a.MarginMode,
-		TimeInForce:     a.TimeInForce,
-		ReduceOnly:      a.ReduceOnly,
-		TriggerPrice:    a.TriggerPrice,
-		TriggerIsMarket: a.TriggerIsMarket,
-		TPSL:            a.TPSL,
-		Grouping:        a.Grouping,
-		AgentNote:       a.AgentNote,
-	})
-}
-
 func previewDraftLiveTradeOrder(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
-	var args draftLiveTradeOrderArgs
+	var args tradeexec.LiveOrderDraft
 	if err := decodeToolArgs(rawArgs, &args); err != nil {
 		return agents.Draft{}, err
 	}
-	norm, err := args.toLiveOrderRequest()
+	norm, err := args.Request()
 	if err != nil {
 		return agents.Draft{}, err
 	}
@@ -391,11 +324,11 @@ func previewDraftLiveTradeOrder(ctx context.Context, s *Store, _ string, rawArgs
 }
 
 func executeDraftLiveTradeOrder(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var args draftLiveTradeOrderArgs
+	var args tradeexec.LiveOrderDraft
 	if err := decodeToolArgs(rawArgs, &args); err != nil {
 		return nil, err
 	}
-	req, err := args.toLiveOrderRequest()
+	req, err := args.Request()
 	if err != nil {
 		return nil, err
 	}
@@ -409,50 +342,8 @@ func executeDraftLiveTradeOrder(ctx context.Context, s *Store, _ string, rawArgs
 	return svc.SubmitOrder(ctx, req)
 }
 
-type draftTradeModifyArgs struct {
-	AccountID       string  `json:"accountId"`
-	OrderID         string  `json:"orderId"`
-	Symbol          string  `json:"symbol"`
-	Side            string  `json:"side"`
-	Price           float64 `json:"price"`
-	Size            float64 `json:"size"`
-	ReduceOnly      bool    `json:"reduceOnly,omitempty"`
-	TimeInForce     string  `json:"timeInForce,omitempty"`
-	Leverage        uint32  `json:"leverage,omitempty"`
-	TriggerPrice    float64 `json:"triggerPrice,omitempty"`
-	TriggerIsMarket bool    `json:"triggerIsMarket,omitempty"`
-	TPSL            string  `json:"tpsl,omitempty"`
-}
-
-func parseDraftTradeModify(rawArgs json.RawMessage) (draftTradeModifyArgs, uint64, error) {
-	var a draftTradeModifyArgs
-	if err := decodeToolArgs(rawArgs, &a); err != nil {
-		return a, 0, err
-	}
-	a.AccountID = strings.TrimPrefix(strings.TrimSpace(a.AccountID), "venue:")
-	a.Symbol = strings.TrimSpace(a.Symbol)
-	a.Side = strings.ToLower(strings.TrimSpace(a.Side))
-	if a.AccountID == "" || a.Symbol == "" {
-		return a, 0, errors.New("accountId and symbol are required")
-	}
-	if a.Side != trade.SideBuy && a.Side != trade.SideSell {
-		return a, 0, errors.New("side must be buy or sell")
-	}
-	oid, err := strconv.ParseUint(strings.TrimSpace(a.OrderID), 10, 64)
-	if err != nil || oid == 0 {
-		return a, 0, errors.New("valid numeric Hyperliquid orderId required")
-	}
-	if math.IsNaN(a.Price) || math.IsInf(a.Price, 0) || a.Price <= 0 {
-		return a, 0, errors.New("price must be positive")
-	}
-	if math.IsNaN(a.Size) || math.IsInf(a.Size, 0) || a.Size <= 0 {
-		return a, 0, errors.New("size must be positive")
-	}
-	return a, oid, nil
-}
-
 func previewDraftTradeModify(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
-	a, oid, err := parseDraftTradeModify(rawArgs)
+	a, oid, err := tradeexec.ParseTradeModifyDraft(rawArgs, decodeToolArgs)
 	if err != nil {
 		return agents.Draft{}, err
 	}
@@ -465,45 +356,15 @@ func previewDraftTradeModify(_ context.Context, _ *Store, _ string, rawArgs json
 }
 
 func executeDraftTradeModify(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	a, oid, err := parseDraftTradeModify(rawArgs)
+	a, oid, err := tradeexec.ParseTradeModifyDraft(rawArgs, decodeToolArgs)
 	if err != nil {
 		return nil, err
 	}
 	return s.hl.ModifyDraft(ctx, a.AccountID, oid, tradeexec.ModifyTerms{Symbol: a.Symbol, Side: a.Side, Size: a.Size, Price: a.Price, ReduceOnly: a.ReduceOnly, TimeInForce: a.TimeInForce, Leverage: a.Leverage, TriggerPrice: a.TriggerPrice, TriggerIsMarket: a.TriggerIsMarket, TPSL: a.TPSL})
 }
 
-type draftTradeCancelArgs struct {
-	PlanID    string `json:"planId,omitempty"`
-	TriggerID string `json:"triggerId,omitempty"`
-	AccountID string `json:"accountId,omitempty"`
-	Symbol    string `json:"symbol,omitempty"`
-	OrderID   string `json:"orderId,omitempty"`
-}
-
-func parseDraftTradeCancel(rawArgs json.RawMessage) (draftTradeCancelArgs, error) {
-	var a draftTradeCancelArgs
-	if err := decodeToolArgs(rawArgs, &a); err != nil {
-		return a, err
-	}
-	a.PlanID = strings.TrimSpace(a.PlanID)
-	a.TriggerID = strings.TrimSpace(a.TriggerID)
-	a.AccountID = strings.TrimPrefix(strings.TrimSpace(a.AccountID), "venue:")
-	a.Symbol = strings.TrimSpace(a.Symbol)
-	a.OrderID = strings.TrimSpace(a.OrderID)
-	switch {
-	case a.TriggerID != "":
-		return a, nil
-	case a.PlanID != "":
-		return a, nil
-	case a.AccountID != "" && a.Symbol != "" && a.OrderID != "":
-		return a, nil
-	default:
-		return a, errors.New("specify planId, triggerId, or (accountId, symbol, orderId)")
-	}
-}
-
 func previewDraftTradeCancel(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
-	a, err := parseDraftTradeCancel(rawArgs)
+	a, err := tradeexec.ParseTradeCancelDraft(rawArgs, decodeToolArgs)
 	if err != nil {
 		return agents.Draft{}, err
 	}
@@ -522,7 +383,7 @@ func previewDraftTradeCancel(_ context.Context, _ *Store, _ string, rawArgs json
 }
 
 func executeDraftTradeCancel(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	a, err := parseDraftTradeCancel(rawArgs)
+	a, err := tradeexec.ParseTradeCancelDraft(rawArgs, decodeToolArgs)
 	if err != nil {
 		return nil, err
 	}
@@ -561,46 +422,8 @@ func executeDraftTradeCancel(ctx context.Context, s *Store, _ string, rawArgs js
 	return map[string]any{"status": "canceled", "accountId": a.AccountID, "symbol": a.Symbol, "orderId": a.OrderID}, nil
 }
 
-type draftPositionCloseArgs struct {
-	Mode        string  `json:"mode,omitempty"` // paper | live
-	AccountID   string  `json:"accountId,omitempty"`
-	PositionID  string  `json:"positionId,omitempty"`
-	Symbol      string  `json:"symbol,omitempty"`
-	Quantity    float64 `json:"quantity,omitempty"`
-	SlippageBps int     `json:"slippageBps,omitempty"`
-}
-
-func parseDraftPositionClose(rawArgs json.RawMessage) (draftPositionCloseArgs, error) {
-	var a draftPositionCloseArgs
-	if err := decodeToolArgs(rawArgs, &a); err != nil {
-		return a, err
-	}
-	a.Mode = strings.ToLower(strings.TrimSpace(a.Mode))
-	a.AccountID = strings.TrimPrefix(strings.TrimSpace(a.AccountID), "venue:")
-	a.PositionID = strings.TrimSpace(a.PositionID)
-	a.Symbol = strings.TrimSpace(a.Symbol)
-	if a.Quantity < 0 || math.IsNaN(a.Quantity) || math.IsInf(a.Quantity, 0) {
-		return a, errors.New("quantity cannot be negative")
-	}
-	if a.Mode == "" {
-		if a.AccountID != "" && !strings.EqualFold(a.AccountID, trade.ExecutionModePaper) {
-			a.Mode = "live"
-		} else {
-			a.Mode = "paper"
-		}
-	}
-	if a.Mode == "live" {
-		if a.AccountID == "" || a.Symbol == "" {
-			return a, errors.New("accountId and symbol required to close live Hyperliquid position")
-		}
-	} else if a.PositionID == "" && a.Symbol == "" {
-		return a, errors.New("positionId or symbol required to close paper position")
-	}
-	return a, nil
-}
-
 func previewDraftPositionClose(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
-	a, err := parseDraftPositionClose(rawArgs)
+	a, err := tradeexec.ParsePositionCloseDraft(rawArgs, decodeToolArgs)
 	if err != nil {
 		return agents.Draft{}, err
 	}
@@ -618,7 +441,7 @@ func previewDraftPositionClose(_ context.Context, _ *Store, _ string, rawArgs js
 }
 
 func executeDraftPositionClose(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	a, err := parseDraftPositionClose(rawArgs)
+	a, err := tradeexec.ParsePositionCloseDraft(rawArgs, decodeToolArgs)
 	if err != nil {
 		return nil, err
 	}
@@ -636,35 +459,8 @@ func executeDraftPositionClose(ctx context.Context, s *Store, _ string, rawArgs 
 	return svc.ClosePaperPosition(ctx, firstNonEmptyStr(a.PositionID, a.Symbol), a.Quantity)
 }
 
-type draftHLLeverageArgs struct {
-	AccountID  string `json:"accountId"`
-	Symbol     string `json:"symbol"`
-	Leverage   uint32 `json:"leverage"`
-	MarginMode string `json:"marginMode,omitempty"`
-}
-
-func parseDraftHLLeverage(rawArgs json.RawMessage) (draftHLLeverageArgs, error) {
-	var a draftHLLeverageArgs
-	if err := decodeToolArgs(rawArgs, &a); err != nil {
-		return a, err
-	}
-	a.AccountID = strings.TrimPrefix(strings.TrimSpace(a.AccountID), "venue:")
-	a.Symbol = strings.TrimSpace(a.Symbol)
-	a.MarginMode = strings.ToLower(strings.TrimSpace(a.MarginMode))
-	if a.AccountID == "" || a.Symbol == "" {
-		return a, errors.New("accountId and symbol are required")
-	}
-	if a.Leverage == 0 || a.Leverage > 100 {
-		return a, errors.New("leverage must be between 1 and 100")
-	}
-	if a.MarginMode != "" && a.MarginMode != "isolated" && a.MarginMode != "cross" {
-		return a, errors.New("marginMode must be isolated or cross")
-	}
-	return a, nil
-}
-
 func previewDraftHLLeverage(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
-	a, err := parseDraftHLLeverage(rawArgs)
+	a, err := tradeexec.ParseHLLeverageDraft(rawArgs, decodeToolArgs)
 	if err != nil {
 		return agents.Draft{}, err
 	}
@@ -677,7 +473,7 @@ func previewDraftHLLeverage(_ context.Context, _ *Store, _ string, rawArgs json.
 }
 
 func executeDraftHLLeverage(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	a, err := parseDraftHLLeverage(rawArgs)
+	a, err := tradeexec.ParseHLLeverageDraft(rawArgs, decodeToolArgs)
 	if err != nil {
 		return nil, err
 	}
@@ -750,7 +546,7 @@ func executeEditWorkflowGraph(ctx context.Context, s *Store, _ string, rawArgs j
 	tainted := agents.IsContextTainted(ctx) || cur.Tainted
 	if !tainted {
 		if thID := agents.AgentThreadIDFromCtx(ctx); thID != "" {
-			if ts, _ := s.GetThreadTaint(ctx, thID); ts > 0 {
+			if ts, _ := s.History.GetThreadTaint(ctx, thID); ts > 0 {
 				tainted = true
 			}
 		}
@@ -777,4 +573,11 @@ func executeEditWorkflowGraph(ctx context.Context, s *Store, _ string, rawArgs j
 		"nodes":   len(a.Graph.Nodes),
 		"edges":   len(a.Graph.Edges),
 	}, nil
+}
+
+func firstNonEmptyStr(a, b string) string {
+	if strings.TrimSpace(a) != "" {
+		return strings.TrimSpace(a)
+	}
+	return strings.TrimSpace(b)
 }

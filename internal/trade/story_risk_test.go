@@ -3,6 +3,7 @@ package trade
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -180,5 +181,26 @@ func TestStoryRiskLockConcurrentRaceSafety(t *testing.T) {
 
 	if okCount.Load() != 2 || rejectCount.Load() != workers-2 {
 		t.Fatalf("expected exactly 2 succeeded and %d rejected, got ok=%d reject=%d", workers-2, okCount.Load(), rejectCount.Load())
+	}
+}
+
+func TestDrawdownFlattenContinuesPastRejectedPage(t *testing.T) {
+	svc := newStoryRiskTestService(t, 100)
+	ctx := t.Context()
+	for i := range 201 {
+		pos := PaperPosition{ID: fmt.Sprintf("position_%03d", i), Venue: "unsupported", Symbol: "BTC", Side: SideBuy, Status: "open", Quantity: 1, EntryPrice: 100, MarkPrice: 100, Leverage: 1}
+		if i == 200 {
+			pos.Venue = marketdata.VenueHyperliquid
+		}
+		if err := svc.store.savePaperPosition(ctx, pos); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count, err := svc.FlattenAllPaperPositions(ctx, "fixture breaker")
+	if count != 1 || err == nil {
+		t.Errorf("want one close and reported rejections, got %d %v", count, err)
+	}
+	if pos, ok, err := svc.store.getPaperPosition(ctx, "position_200"); err != nil || !ok || pos.Status != "closed" {
+		t.Fatalf("last position status %q: %v", pos.Status, err)
 	}
 }

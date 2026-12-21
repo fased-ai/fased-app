@@ -44,7 +44,7 @@ func TestRouterSignInLocalRemoteUsesExistingAPIAccounts(t *testing.T) {
 			if err != nil || account.Provider != "openrouter" || account.AuthMethod != "api-key" || account.PlanUse || account.LiveCallsEnabled || account.Ref == old.Ref || account.Locked || account.Catalog.State != "ready" {
 				t.Fatal("complete", err, account)
 			}
-			if threads, err := s.ListThreads(t.Context(), "", false); err != nil || len(threads) != 0 {
+			if threads, err := s.History.ListThreads(t.Context(), "", false); err != nil || len(threads) != 0 {
 				t.Fatal("sign-in generated a reply", err, len(threads))
 			}
 			raw, _ := ReadPrivateFile(s.AI.AiVaultPath())

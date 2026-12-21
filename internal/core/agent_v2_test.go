@@ -139,7 +139,7 @@ func TestAgentV2StoreSchemaAndFTS5(t *testing.T) {
 		t.Fatalf("unexpected core.sqlite user_version: got %d want %d", coreSchema, StateSchema)
 	}
 
-	thread, err := s.CreateThread(t.Context(), "trading-analyst", "SOL/USDC momentum check", "", "")
+	thread, err := s.History.CreateThread(t.Context(), "trading-analyst", "SOL/USDC momentum check", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,14 +151,14 @@ func TestAgentV2StoreSchemaAndFTS5(t *testing.T) {
 		t.Fatalf("agents.sqlite mode = %o, want 0600", info.Mode().Perm())
 	}
 
-	if _, err := s.AppendMessage(t.Context(), AgentV2Message{
+	if _, err := s.History.AppendMessage(t.Context(), AgentV2Message{
 		ThreadID: thread.ID,
 		Role:     "user",
 		Content:  "Check SOL/USDC liquidity",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	aMsg, err := s.AppendMessage(t.Context(), AgentV2Message{
+	aMsg, err := s.History.AppendMessage(t.Context(), AgentV2Message{
 		ThreadID: thread.ID,
 		Role:     "assistant",
 		Content:  "Proposing bounded swap draft.",
@@ -167,7 +167,7 @@ func TestAgentV2StoreSchemaAndFTS5(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tc, err := s.CreateToolCall(t.Context(), AgentToolCall{
+	tc, err := s.History.CreateToolCall(t.Context(), AgentToolCall{
 		ThreadID:  thread.ID,
 		MessageID: aMsg.ID,
 		CallID:    "call_1",
@@ -179,7 +179,7 @@ func TestAgentV2StoreSchemaAndFTS5(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CreateApproval(t.Context(), AgentApproval{
+	if _, err := s.History.CreateApproval(t.Context(), AgentApproval{
 		ThreadID:    thread.ID,
 		MessageID:   aMsg.ID,
 		ToolCallID:  tc.ID,
@@ -239,7 +239,7 @@ func TestAgentV2StoreSchemaAndFTS5(t *testing.T) {
 		t.Fatal(err)
 	}
 	reopened := reopenFixtureStore(t, dir)
-	detail, err := reopened.GetThread(t.Context(), thread.ID)
+	detail, err := reopened.History.GetThread(t.Context(), thread.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,11 +353,11 @@ func TestAgentV2WireAdaptersAllFamilies(t *testing.T) {
 			), nil
 		})
 
-		thread, err := s.CreateThread(t.Context(), "wen-operator", "OpenAI Test", conn.Ref, "")
+		thread, err := s.History.CreateThread(t.Context(), "wen-operator", "OpenAI Test", conn.Ref, "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		res, err := s.RunAgentV2Turn(t.Context(), thread.ID, AgentV2PromptInput{Content: "Say hello"}, nil)
+		res, err := s.Turns.Run(t.Context(), thread.ID, AgentV2PromptInput{Content: "Say hello"}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -373,10 +373,10 @@ func TestAgentV2WireAdaptersAllFamilies(t *testing.T) {
 
 		// Credential echo in SSE stream must be refused by guardedAIBody and never persisted.
 		echoSecret = true
-		if _, err := s.RunAgentV2Turn(t.Context(), thread.ID, AgentV2PromptInput{Content: "Echo secret check"}, nil); err == nil {
+		if _, err := s.Turns.Run(t.Context(), thread.ID, AgentV2PromptInput{Content: "Echo secret check"}, nil); err == nil {
 			t.Fatal("expected echoed credential stream to be refused")
 		}
-		detail, err := s.GetThread(t.Context(), thread.ID)
+		detail, err := s.History.GetThread(t.Context(), thread.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -392,7 +392,7 @@ func TestAgentV2WireAdaptersAllFamilies(t *testing.T) {
 			calledWhenLocked = true
 			return nil, nil
 		})
-		if _, err := s.RunAgentV2Turn(t.Context(), thread.ID, AgentV2PromptInput{Content: "Retry"}, nil); err == nil || calledWhenLocked {
+		if _, err := s.Turns.Run(t.Context(), thread.ID, AgentV2PromptInput{Content: "Retry"}, nil); err == nil || calledWhenLocked {
 			t.Fatalf("locked connection must refuse turn without calling upstream: err=%v called=%v", err, calledWhenLocked)
 		}
 	})
@@ -420,11 +420,11 @@ func TestAgentV2WireAdaptersAllFamilies(t *testing.T) {
 			), nil
 		})
 
-		thread, err := s.CreateThread(t.Context(), "wen-operator", "SignIn", signIn.Ref, providers.AdmittedOpenAIModel)
+		thread, err := s.History.CreateThread(t.Context(), "wen-operator", "SignIn", signIn.Ref, providers.AdmittedOpenAIModel)
 		if err != nil {
 			t.Fatal(err)
 		}
-		res, err := s.RunAgentV2Turn(t.Context(), thread.ID, AgentV2PromptInput{Content: "Test ChatGPT plan"}, nil)
+		res, err := s.Turns.Run(t.Context(), thread.ID, AgentV2PromptInput{Content: "Test ChatGPT plan"}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -515,11 +515,11 @@ func TestAgentV2WireAdaptersAllFamilies(t *testing.T) {
 			), nil
 		})
 
-		thread, err := s.CreateThread(t.Context(), "wen-operator", "Anthropic", conn.Ref, "")
+		thread, err := s.History.CreateThread(t.Context(), "wen-operator", "Anthropic", conn.Ref, "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		res, err := s.RunAgentV2Turn(t.Context(), thread.ID, AgentV2PromptInput{Content: "Check workspace status"}, nil)
+		res, err := s.Turns.Run(t.Context(), thread.ID, AgentV2PromptInput{Content: "Check workspace status"}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -565,11 +565,11 @@ func TestAgentV2WireAdaptersAllFamilies(t *testing.T) {
 			), nil
 		})
 
-		thread, err := s.CreateThread(t.Context(), "trading-analyst", "OpenRouter", conn.Ref, "")
+		thread, err := s.History.CreateThread(t.Context(), "trading-analyst", "OpenRouter", conn.Ref, "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		res, err := s.RunAgentV2Turn(t.Context(), thread.ID, AgentV2PromptInput{Content: "List wallets"}, nil)
+		res, err := s.Turns.Run(t.Context(), thread.ID, AgentV2PromptInput{Content: "List wallets"}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -855,7 +855,7 @@ func TestAgentV2CompactionAndDisconnectCancel(t *testing.T) {
 	s := fixtureStore(t)
 	conn := saveTestConnection(t, s)
 
-	thread, err := s.CreateThread(t.Context(), "wen-operator", "Long thread", conn.Ref, "")
+	thread, err := s.History.CreateThread(t.Context(), "wen-operator", "Long thread", conn.Ref, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -864,7 +864,7 @@ func TestAgentV2CompactionAndDisconnectCancel(t *testing.T) {
 		if i%2 == 1 {
 			role = "assistant"
 		}
-		if _, err := s.AppendMessage(t.Context(), AgentV2Message{
+		if _, err := s.History.AppendMessage(t.Context(), AgentV2Message{
 			ThreadID: thread.ID,
 			Role:     role,
 			Content:  strings.Repeat("x", 120) + " turn",
@@ -872,18 +872,18 @@ func TestAgentV2CompactionAndDisconnectCancel(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	detail, err := s.GetThread(t.Context(), thread.ID)
+	detail, err := s.History.GetThread(t.Context(), thread.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	summary, window, err := s.contextWindowForModel(t.Context(), detail, detail.Thread.Model, true)
+	summary, window, err := s.History.ContextWindowForModel(t.Context(), detail, detail.Thread.Model, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if summary == "" || len(window) > agentV2KeepRecentMsgs {
+	if summary == "" || len(window) > agents.KeepRecentMsgs {
 		t.Fatalf("expected rolling summary compaction, summary=%q window=%d", summary, len(window))
 	}
-	reloaded, err := s.GetThread(t.Context(), thread.ID)
+	reloaded, err := s.History.GetThread(t.Context(), thread.ID)
 	if err != nil || len(reloaded.Messages) != 28 || reloaded.Thread.Summary == "" {
 		t.Fatalf("historical rows lost or summary not persisted: len=%d summary=%q err=%v", len(reloaded.Messages), reloaded.Thread.Summary, err)
 	}
@@ -1068,11 +1068,11 @@ func TestAgentV2MultiProviderParity(t *testing.T) {
 			), nil
 		})
 
-		thread, err := s.CreateThread(t.Context(), "trading-analyst", "Anthropic Dyn", ant.Ref, "claude-sonnet-6-0")
+		thread, err := s.History.CreateThread(t.Context(), "trading-analyst", "Anthropic Dyn", ant.Ref, "claude-sonnet-6-0")
 		if err != nil {
 			t.Fatal(err)
 		}
-		res, err := s.RunAgentV2Turn(t.Context(), thread.ID, AgentV2PromptInput{Content: "List my wallets"}, nil)
+		res, err := s.Turns.Run(t.Context(), thread.ID, AgentV2PromptInput{Content: "List my wallets"}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1116,11 +1116,11 @@ func TestAgentV2MultiProviderParity(t *testing.T) {
 			{"oauth", oauthConn.Ref, "Bearer fased-fixture-google-access-token|fased-fixture-project"},
 		} {
 			before := len(seenHeaders)
-			thread, err := s.CreateThread(t.Context(), "trading-analyst", tc.name, tc.ref, "gemini-3.8-flash")
+			thread, err := s.History.CreateThread(t.Context(), "trading-analyst", tc.name, tc.ref, "gemini-3.8-flash")
 			if err != nil {
 				t.Fatal(err)
 			}
-			res, err := s.RunAgentV2Turn(t.Context(), thread.ID, AgentV2PromptInput{Content: "Check wallets"}, nil)
+			res, err := s.Turns.Run(t.Context(), thread.ID, AgentV2PromptInput{Content: "Check wallets"}, nil)
 			if err != nil {
 				t.Fatalf("%s failed: %v", tc.name, err)
 			}
@@ -1158,18 +1158,18 @@ func TestAgentV2MultiProviderParity(t *testing.T) {
 			), nil
 		})
 
-		t1, err := s.CreateThread(t.Context(), "trading-analyst", "Ollama Cloud", oc.Ref, "ollama-cloud/gemma4:31b")
+		t1, err := s.History.CreateThread(t.Context(), "trading-analyst", "Ollama Cloud", oc.Ref, "ollama-cloud/gemma4:31b")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.RunAgentV2Turn(t.Context(), t1.ID, AgentV2PromptInput{Content: "Hi"}, nil); err != nil {
+		if _, err := s.Turns.Run(t.Context(), t1.ID, AgentV2PromptInput{Content: "Hi"}, nil); err != nil {
 			t.Fatal(err)
 		}
-		t2, err := s.CreateThread(t.Context(), "trading-analyst", "OpenRouter Dyn", or.Ref, "anthropic/claude-9-opus")
+		t2, err := s.History.CreateThread(t.Context(), "trading-analyst", "OpenRouter Dyn", or.Ref, "anthropic/claude-9-opus")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.RunAgentV2Turn(t.Context(), t2.ID, AgentV2PromptInput{Content: "Hi"}, nil); err != nil {
+		if _, err := s.Turns.Run(t.Context(), t2.ID, AgentV2PromptInput{Content: "Hi"}, nil); err != nil {
 			t.Fatal(err)
 		}
 		if len(modelsSent) != 2 || modelsSent[0] != "/v1/chat/completions:gemma4:31b" || modelsSent[1] != "/api/v1/chat/completions:anthropic/claude-9-opus" {
@@ -1210,11 +1210,11 @@ func TestAgentV2MultiProviderParity(t *testing.T) {
 			}
 			return nil, errors.New("unexpected fallback")
 		})
-		threadA, err := s.CreateThread(t.Context(), "wen-operator", "Local Native", loc.Ref, "")
+		threadA, err := s.History.CreateThread(t.Context(), "wen-operator", "Local Native", loc.Ref, "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		resA, err := s.RunAgentV2Turn(t.Context(), threadA.ID, AgentV2PromptInput{Content: "Hello"}, nil)
+		resA, err := s.Turns.Run(t.Context(), threadA.ID, AgentV2PromptInput{Content: "Hello"}, nil)
 		if err != nil || !sawNativeResponses || resA.LastMessage == nil || resA.LastMessage.Content != "Native responses ok." {
 			t.Fatalf("local /v1/responses failed: err=%v saw=%v msg=%+v", err, sawNativeResponses, resA.LastMessage)
 		}
@@ -1247,11 +1247,11 @@ func TestAgentV2MultiProviderParity(t *testing.T) {
 				`data: [DONE]`,
 			), nil
 		})
-		threadB, err := s.CreateThread(t.Context(), "wen-operator", "Local Fallback", loc.Ref, "")
+		threadB, err := s.History.CreateThread(t.Context(), "wen-operator", "Local Fallback", loc.Ref, "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		resB, err := s.RunAgentV2Turn(t.Context(), threadB.ID, AgentV2PromptInput{Content: "List my wallets"}, nil)
+		resB, err := s.Turns.Run(t.Context(), threadB.ID, AgentV2PromptInput{Content: "List my wallets"}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1272,7 +1272,7 @@ func TestAgentV2PauseSlotsAndApprovalErrorPropagation(t *testing.T) {
 	ts, token, csrf := startV2HTTPTestServer(t, s)
 	h := ts.Config.Handler.(*HTTPHandler)
 
-	thread, err := s.CreateThread(t.Context(), "trading-analyst", "Guardrails", "", "")
+	thread, err := s.History.CreateThread(t.Context(), "trading-analyst", "Guardrails", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1525,7 +1525,7 @@ func TestAgentV2TaskThreadLinksAndProfilesCRUD(t *testing.T) {
 	s := fixtureStore(t)
 
 	// Lazy invariant before any V2 calls.
-	linksBefore, err := s.ListTaskThreadLinks(t.Context(), "trading-analyst")
+	linksBefore, err := s.History.ListTaskThreadLinks(t.Context(), "trading-analyst")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1536,7 +1536,7 @@ func TestAgentV2TaskThreadLinksAndProfilesCRUD(t *testing.T) {
 		t.Fatalf("ListTaskThreadLinks created agents.sqlite prematurely: %v", err)
 	}
 
-	th, err := s.CreateThread(t.Context(), "trading-analyst", "SOL Spread Check", "", "")
+	th, err := s.History.CreateThread(t.Context(), "trading-analyst", "SOL Spread Check", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1544,11 +1544,11 @@ func TestAgentV2TaskThreadLinksAndProfilesCRUD(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := v2.db.ExecContext(t.Context(), `INSERT INTO task_run_threads(run_id,task_id,thread_id,message_id,created_at) VALUES('run_1','task_1',?,'msg_1',100),('run_2','task_1',?,'msg_2',200)`, th.ID, th.ID); err != nil {
+	if _, err := v2.DB.ExecContext(t.Context(), `INSERT INTO task_run_threads(run_id,task_id,thread_id,message_id,created_at) VALUES('run_1','task_1',?,'msg_1',100),('run_2','task_1',?,'msg_2',200)`, th.ID, th.ID); err != nil {
 		t.Fatal(err)
 	}
 
-	links, err := s.ListTaskThreadLinks(t.Context(), "trading-analyst")
+	links, err := s.History.ListTaskThreadLinks(t.Context(), "trading-analyst")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1727,7 +1727,7 @@ PRAGMA user_version=2;
 		t.Fatal(err)
 	}
 
-	threads, err := s.ListThreads(t.Context(), "trading-analyst", false)
+	threads, err := s.History.ListThreads(t.Context(), "trading-analyst", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1738,17 +1738,17 @@ PRAGMA user_version=2;
 	if err != nil || len(mems) != 1 || mems[0].ID != "seed_mem_v2" {
 		t.Fatalf("unexpected upgraded memories: %+v err=%v", mems, err)
 	}
-	links, err := s.ListTaskThreadLinks(t.Context(), "trading-analyst")
+	links, err := s.History.ListTaskThreadLinks(t.Context(), "trading-analyst")
 	if err != nil || len(links.ByTask) != 0 {
 		t.Fatalf("unexpected task links after upgrade: %+v err=%v", links, err)
 	}
 
 	var uv int
-	if err := s.agentV2.current.Load().db.QueryRowContext(t.Context(), `PRAGMA user_version`).Scan(&uv); err != nil {
+	if err := s.agentV2.current.Load().DB.QueryRowContext(t.Context(), `PRAGMA user_version`).Scan(&uv); err != nil {
 		t.Fatal(err)
 	}
-	if uv != agentV2SchemaVersion {
-		t.Fatalf("expected upgraded user_version=%d, got %d", agentV2SchemaVersion, uv)
+	if uv != agents.SchemaVersion {
+		t.Fatalf("expected upgraded user_version=%d, got %d", agents.SchemaVersion, uv)
 	}
 
 	// Refuses downgrade when schema version is newer than binary supports.
@@ -1761,12 +1761,12 @@ PRAGMA user_version=2;
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := futureDB.ExecContext(t.Context(), fmt.Sprintf(`PRAGMA user_version=%d;`, agentV2SchemaVersion+1)); err != nil {
+	if _, err := futureDB.ExecContext(t.Context(), fmt.Sprintf(`PRAGMA user_version=%d;`, agents.SchemaVersion+1)); err != nil {
 		futureDB.Close()
 		t.Fatal(err)
 	}
 	futureDB.Close()
-	if _, err := s2.ListThreads(t.Context(), "trading-analyst", false); err == nil {
+	if _, err := s2.History.ListThreads(t.Context(), "trading-analyst", false); err == nil {
 		t.Fatal("expected schema downgrade refusal for user_version=4")
 	}
 }
@@ -1776,7 +1776,7 @@ func TestAgentV2ManualCompactAndSummaryPreservation(t *testing.T) {
 	s := fixtureStore(t)
 	ts, token, csrf := startV2HTTPTestServer(t, s)
 
-	thread, err := s.CreateThread(t.Context(), "trading-analyst", "Compact Thread", "", "")
+	thread, err := s.History.CreateThread(t.Context(), "trading-analyst", "Compact Thread", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1786,12 +1786,12 @@ func TestAgentV2ManualCompactAndSummaryPreservation(t *testing.T) {
 		{"Third question about risk", "Third answer about risk"},
 	}
 	for _, p := range pairs {
-		if _, err := s.AppendMessage(t.Context(), AgentV2Message{
+		if _, err := s.History.AppendMessage(t.Context(), AgentV2Message{
 			ThreadID: thread.ID, Role: "user", Content: p[0], Status: "completed",
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.AppendMessage(t.Context(), AgentV2Message{
+		if _, err := s.History.AppendMessage(t.Context(), AgentV2Message{
 			ThreadID: thread.ID, Role: "assistant", Content: p[1], Status: "completed", Provider: "openai", Model: "gpt-6.2-sol",
 		}); err != nil {
 			t.Fatal(err)
@@ -1804,7 +1804,7 @@ func TestAgentV2ManualCompactAndSummaryPreservation(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 compact response, got %d", resp.StatusCode)
 	}
-	var res AgentCompactResult
+	var res agents.AgentCompactResult
 	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
 		t.Fatal(err)
 	}
@@ -1815,7 +1815,7 @@ func TestAgentV2ManualCompactAndSummaryPreservation(t *testing.T) {
 		t.Fatalf("expected older turns in summary, got %q", res.Thread.Summary)
 	}
 
-	detail, err := s.GetThread(t.Context(), thread.ID)
+	detail, err := s.History.GetThread(t.Context(), thread.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1828,10 +1828,10 @@ func TestAgentV2ManualCompactAndSummaryPreservation(t *testing.T) {
 
 	// Repeating compact with empty body on same messages (default keepRecent) summarizes up to newer boundary;
 	// calling again immediately after with no new messages must be a no-op (Compacted=false).
-	if _, err := s.CompactThread(t.Context(), thread.ID, 0); err != nil {
+	if _, err := s.History.CompactThread(t.Context(), thread.ID, 0); err != nil {
 		t.Fatal(err)
 	}
-	repeat, err := s.CompactThread(t.Context(), thread.ID, 0)
+	repeat, err := s.History.CompactThread(t.Context(), thread.ID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1840,17 +1840,17 @@ func TestAgentV2ManualCompactAndSummaryPreservation(t *testing.T) {
 	}
 
 	// Adding another turn and compacting again must not duplicate the earlier summary block.
-	if _, err := s.AppendMessage(t.Context(), AgentV2Message{
+	if _, err := s.History.AppendMessage(t.Context(), AgentV2Message{
 		ThreadID: thread.ID, Role: "user", Content: "Fourth question about fees", Status: "completed",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AppendMessage(t.Context(), AgentV2Message{
+	if _, err := s.History.AppendMessage(t.Context(), AgentV2Message{
 		ThreadID: thread.ID, Role: "assistant", Content: "Fourth answer about fees", Status: "completed",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	again, err := s.CompactThread(t.Context(), thread.ID, 0)
+	again, err := s.History.CompactThread(t.Context(), thread.ID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1901,13 +1901,13 @@ func TestAgentV2ModelSwitchContextHandoff(t *testing.T) {
 		), nil
 	})
 
-	thread, err := s.CreateThread(t.Context(), "trading-analyst", "Handoff Thread", conn.Ref, "gpt-6.1-terra")
+	thread, err := s.History.CreateThread(t.Context(), "trading-analyst", "Handoff Thread", conn.Ref, "gpt-6.1-terra")
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	var eventsTurn1 []AgentStreamEvent
-	if _, err := s.RunAgentV2Turn(t.Context(), thread.ID, AgentV2PromptInput{
+	if _, err := s.Turns.Run(t.Context(), thread.ID, AgentV2PromptInput{
 		Content:       "Check SOL volatility baseline",
 		ConnectionRef: conn.Ref,
 		Model:         "gpt-6.1-terra",
@@ -1920,7 +1920,7 @@ func TestAgentV2ModelSwitchContextHandoff(t *testing.T) {
 
 	// Switch to gpt-6.2-sol on turn 2: should inject bounded Model handoff instructions & emit SSE handoff fields.
 	var eventsTurn2 []AgentStreamEvent
-	if _, err := s.RunAgentV2Turn(t.Context(), thread.ID, AgentV2PromptInput{
+	if _, err := s.Turns.Run(t.Context(), thread.ID, AgentV2PromptInput{
 		Content:       "Continue with deeper analysis",
 		ConnectionRef: conn.Ref,
 		Model:         "gpt-6.2-sol",
@@ -1942,7 +1942,7 @@ func TestAgentV2ModelSwitchContextHandoff(t *testing.T) {
 
 	// Turn 3 on same model gpt-6.2-sol must NOT emit handoff fields.
 	var eventsTurn3 []AgentStreamEvent
-	if _, err := s.RunAgentV2Turn(t.Context(), thread.ID, AgentV2PromptInput{
+	if _, err := s.Turns.Run(t.Context(), thread.ID, AgentV2PromptInput{
 		Content:       "Third message same model",
 		ConnectionRef: conn.Ref,
 		Model:         "gpt-6.2-sol",
@@ -1985,18 +1985,18 @@ func TestAgentV2SideQuestionEphemeral(t *testing.T) {
 	})
 
 	ts, token, csrf := startV2HTTPTestServer(t, s)
-	thread, err := s.CreateThread(t.Context(), "trading-analyst", "Side Question Thread", conn.Ref, "gpt-6.2-sol")
+	thread, err := s.History.CreateThread(t.Context(), "trading-analyst", "Side Question Thread", conn.Ref, "gpt-6.2-sol")
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Seed > agentV2CompactMsgLimit (26 messages) so contextWindowForModel(persist=false) is exercised!
 	for i := 0; i < 13; i++ {
-		if _, err := s.AppendMessage(t.Context(), AgentV2Message{
+		if _, err := s.History.AppendMessage(t.Context(), AgentV2Message{
 			ThreadID: thread.ID, Role: "user", Content: fmt.Sprintf("Turn %d user msg", i), Status: "completed",
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.AppendMessage(t.Context(), AgentV2Message{
+		if _, err := s.History.AppendMessage(t.Context(), AgentV2Message{
 			ThreadID: thread.ID, Role: "assistant", Content: fmt.Sprintf("Turn %d assistant msg", i), Status: "completed", Provider: "openai", Model: "gpt-6.2-sol",
 		}); err != nil {
 			t.Fatal(err)
@@ -2039,7 +2039,7 @@ func TestAgentV2SideQuestionEphemeral(t *testing.T) {
 	}
 
 	// Verify /side left messages table count untouched (26) AND threads.summary untouched ("").
-	detail, err := s.GetThread(t.Context(), thread.ID)
+	detail, err := s.History.GetThread(t.Context(), thread.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2072,11 +2072,11 @@ func TestAgentV2UsageAggregationAndPricing(t *testing.T) {
 	s.now = func() time.Time { return baseNow }
 	ts, token, _ := startV2HTTPTestServer(t, s)
 
-	t1, err := s.CreateThread(t.Context(), "trading-analyst", "Priced Usage", "", "gpt-6.2-sol")
+	t1, err := s.History.CreateThread(t.Context(), "trading-analyst", "Priced Usage", "", "gpt-6.2-sol")
 	if err != nil {
 		t.Fatal(err)
 	}
-	tOther, err := s.CreateThread(t.Context(), "risk-manager", "Other Profile", "", "gpt-6.2-sol")
+	tOther, err := s.History.CreateThread(t.Context(), "risk-manager", "Other Profile", "", "gpt-6.2-sol")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2085,7 +2085,7 @@ func TestAgentV2UsageAggregationAndPricing(t *testing.T) {
 	// nonCached = 900_000, cached = 100_000, output = 50_000:
 	// microUsd = (900_000*2_000_000 + 100_000*100_000 + 50_000*10_000_000 + 999_999) / 1_000_000
 	//          = 1_800_000 + 10_000 + 500_000 = 2_310_000 microUSD ($2.31).
-	if _, err := s.AppendMessage(t.Context(), AgentV2Message{
+	if _, err := s.History.AppendMessage(t.Context(), AgentV2Message{
 		ThreadID: t1.ID, Role: "assistant", Content: "sol reply", Status: "completed",
 		Provider: "openai", Model: "gpt-6.2-sol",
 		InputTokens: 1_000_000, CachedTokens: 100_000, OutputTokens: 50_000,
@@ -2094,7 +2094,7 @@ func TestAgentV2UsageAggregationAndPricing(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Recent local model turn (costKnown must remain false, cost=0).
-	if _, err := s.AppendMessage(t.Context(), AgentV2Message{
+	if _, err := s.History.AppendMessage(t.Context(), AgentV2Message{
 		ThreadID: t1.ID, Role: "assistant", Content: "local reply", Status: "completed",
 		Provider: "local", Model: "llama3.2",
 		InputTokens: 500, OutputTokens: 200,
@@ -2103,7 +2103,7 @@ func TestAgentV2UsageAggregationAndPricing(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Old turn (>40 days ago) excluded in 30d window, included in days=0 all time.
-	if _, err := s.AppendMessage(t.Context(), AgentV2Message{
+	if _, err := s.History.AppendMessage(t.Context(), AgentV2Message{
 		ThreadID: t1.ID, Role: "assistant", Content: "old reply", Status: "completed",
 		Provider: "openai", Model: "unknown-experimental",
 		InputTokens: 2000, OutputTokens: 400,
@@ -2112,7 +2112,7 @@ func TestAgentV2UsageAggregationAndPricing(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Different profile must be excluded when filtering profileId=trading-analyst.
-	if _, err := s.AppendMessage(t.Context(), AgentV2Message{
+	if _, err := s.History.AppendMessage(t.Context(), AgentV2Message{
 		ThreadID: tOther.ID, Role: "assistant", Content: "other reply", Status: "completed",
 		Provider: "openai", Model: "gpt-6.2-sol",
 		InputTokens: 5000, OutputTokens: 500,
@@ -2166,7 +2166,7 @@ func TestAgentV2WebSearchAndCitations(t *testing.T) {
 	// Deterministic fixture mode (without external HTTP or marketDataTransport) returns citations cleanly.
 	sFixture := fixtureStore(t)
 	sFixture.providerFixture = true
-	resFix, err := toolWebSearch(t.Context(), sFixture, "operator", json.RawMessage(`{"query":"solana transaction fees","limit":2}`))
+	resFix, err := sFixture.publicTools().WebSearch(t.Context(), json.RawMessage(`{"query":"solana transaction fees","limit":2}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2216,12 +2216,12 @@ func TestAgentV2WebSearchAndCitations(t *testing.T) {
 		}
 	})
 
-	resLive, err := toolWebSearch(t.Context(), s, "operator", json.RawMessage(`{"query":"Solana fees","limit":5,"topic":"crypto"}`))
+	resLive, err := s.publicTools().WebSearch(t.Context(), json.RawMessage(`{"query":"Solana fees","limit":5,"topic":"crypto"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	liveMap := resLive.(map[string]any)
-	rows := liveMap["results"].([]agentWebSearchResult)
+	rows := liveMap["results"].([]agents.WebSearchResult)
 	if len(rows) != 3 {
 		t.Fatalf("expected 3 filtered HTTPS search results (DDG abstract + DDG related + Wikipedia), got %+v", rows)
 	}
@@ -2237,10 +2237,10 @@ func TestAgentV2WebSearchAndCitations(t *testing.T) {
 		}
 	}
 
-	if _, err := toolWebSearch(t.Context(), s, "operator", json.RawMessage(`{"query":"bad","topic":"invalid_topic"}`)); err == nil {
+	if _, err := s.publicTools().WebSearch(t.Context(), json.RawMessage(`{"query":"bad","topic":"invalid_topic"}`)); err == nil {
 		t.Fatal("expected invalid topic to be rejected")
 	}
-	if _, err := toolWebSearch(t.Context(), s, "operator", json.RawMessage(`{"query":"   "}`)); err == nil {
+	if _, err := s.publicTools().WebSearch(t.Context(), json.RawMessage(`{"query":"   "}`)); err == nil {
 		t.Fatal("expected blank query to be rejected")
 	}
 }
@@ -2269,11 +2269,11 @@ func TestAgentV2HiddenChartContextInjectedWithoutPollutingUserMessage(t *testing
 		), nil
 	})
 
-	created, err := s.CreateThread(t.Context(), "trading-analyst", "BTC 1h Copilot", conn.Ref, "")
+	created, err := s.History.CreateThread(t.Context(), "trading-analyst", "BTC 1h Copilot", conn.Ref, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := s.RunAgentV2Turn(t.Context(), created.ID, AgentV2PromptInput{
+	res, err := s.Turns.Run(t.Context(), created.ID, AgentV2PromptInput{
 		Content:       "Explain this price move",
 		HiddenContext: "Selected Range: BTC 1h 2026-12-09 15:30 -> 2026-12-13 02:15 (+4.20%) | Active Indicators: EMA20=48100, RSI14=61.4",
 		ConnectionRef: conn.Ref,
@@ -2299,8 +2299,8 @@ func TestAgentV2HiddenChartContextInjectedWithoutPollutingUserMessage(t *testing
 	}
 
 	// Verify >12 KiB hidden context is cleanly truncated without error.
-	oversized := strings.Repeat("X", agentV2MaxHiddenContextBytes+512)
-	if got := sanitizeAgentV2HiddenContext(oversized); len(got) > agentV2MaxHiddenContextBytes {
-		t.Fatalf("expected hidden context <= %d bytes, got %d", agentV2MaxHiddenContextBytes, len(got))
+	oversized := strings.Repeat("X", agents.MaxHiddenContextBytes+512)
+	if got := agents.SanitizeHiddenContext(oversized); len(got) > agents.MaxHiddenContextBytes {
+		t.Fatalf("expected hidden context <= %d bytes, got %d", agents.MaxHiddenContextBytes, len(got))
 	}
 }

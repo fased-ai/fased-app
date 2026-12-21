@@ -379,7 +379,7 @@ func TestEligibilitySavedApproval(t *testing.T) {
 			}
 			switch change {
 			case "last-valid-second", "at-deadline", "future":
-				saved, err := s.GetApproval(ctx, id)
+				saved, err := s.History.GetApproval(ctx, id)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -395,7 +395,7 @@ func TestEligibilitySavedApproval(t *testing.T) {
 				if e != nil {
 					t.Fatal(e)
 				}
-				if _, e = v2.db.ExecContext(ctx, "UPDATE approvals SET created_at=created_at-86400 WHERE id=?", id); e != nil {
+				if _, e = v2.DB.ExecContext(ctx, "UPDATE approvals SET created_at=created_at-86400 WHERE id=?", id); e != nil {
 					t.Fatal(e)
 				}
 			case "resume":
@@ -426,8 +426,8 @@ func TestEligibilitySavedApproval(t *testing.T) {
 			case "disconnected":
 				eligibilityVenue(t, s, false)
 			}
-			_, decisionErr := s.ResolveAgentV2ApprovalWithSecret(ctx, id, "approve", "checked", nil, false, nil)
-			ap, err := s.GetApproval(ctx, id)
+			_, decisionErr := s.Turns.ResolveApproval(ctx, id, "approve", "checked", nil, false, nil)
+			ap, err := s.History.GetApproval(ctx, id)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -435,7 +435,7 @@ func TestEligibilitySavedApproval(t *testing.T) {
 				if decisionErr != nil || ap.Status != "approved" {
 					t.Fatalf("valid review rejected: %v %s", decisionErr, ap.Status)
 				}
-				if _, e := s.ResolveAgentV2ApprovalWithSecret(ctx, id, "approve", "", nil, false, nil); e == nil {
+				if _, e := s.Turns.ResolveApproval(ctx, id, "approve", "", nil, false, nil); e == nil {
 					t.Error("replay accepted")
 				}
 				if _, e := s.workflows().ExecuteApproval(ctx, id, json.RawMessage(ap.PayloadJSON)); e == nil {
@@ -577,20 +577,20 @@ func TestTaskControlSavedReview(t *testing.T) {
 	if _, err = eng.Activate(ctx, a.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.ResolveAgentV2ApprovalWithSecret(ctx, old, "approve", "", nil, false, nil); err == nil {
+	if _, err = s.Turns.ResolveApproval(ctx, old, "approve", "", nil, false, nil); err == nil {
 		t.Fatal("stale approval accepted")
 	}
-	if ap, err := s.GetApproval(ctx, old); err != nil || ap.Status != "pending" {
+	if ap, err := s.History.GetApproval(ctx, old); err != nil || ap.Status != "pending" {
 		t.Fatal("invalid approval consumed", err)
 	}
 	fresh := queue()
-	if _, err = s.ResolveAgentV2ApprovalWithSecret(ctx, fresh, "approve", "", nil, false, nil); err != nil {
+	if _, err = s.Turns.ResolveApproval(ctx, fresh, "approve", "", nil, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := eng.Store().GetTask(ctx, a.ID); err != nil || got.Status != tasks.StatusPaused {
 		t.Fatal("reviewed pause failed", err)
 	}
-	if _, err = s.ResolveAgentV2ApprovalWithSecret(ctx, fresh, "approve", "", nil, false, nil); err == nil {
+	if _, err = s.Turns.ResolveApproval(ctx, fresh, "approve", "", nil, false, nil); err == nil {
 		t.Fatal("approval replayed")
 	}
 }

@@ -25,7 +25,7 @@ func createPendingApprovalFixture(t *testing.T, s *Store, threadID, toolName str
 	if err != nil {
 		t.Fatalf("preview %s: %v", toolName, err)
 	}
-	msg, err := s.AppendMessage(t.Context(), AgentV2Message{
+	msg, err := s.History.AppendMessage(t.Context(), AgentV2Message{
 		ThreadID: threadID,
 		Role:     "assistant",
 		Content:  "Waiting on owner approval.",
@@ -34,7 +34,7 @@ func createPendingApprovalFixture(t *testing.T, s *Store, threadID, toolName str
 	if err != nil {
 		t.Fatal(err)
 	}
-	tc, err := s.CreateToolCall(t.Context(), AgentToolCall{
+	tc, err := s.History.CreateToolCall(t.Context(), AgentToolCall{
 		ThreadID:  threadID,
 		MessageID: msg.ID,
 		CallID:    "call_" + toolName,
@@ -46,7 +46,7 @@ func createPendingApprovalFixture(t *testing.T, s *Store, threadID, toolName str
 	if err != nil {
 		t.Fatal(err)
 	}
-	ap, err := s.CreateApproval(t.Context(), AgentApproval{
+	ap, err := s.History.CreateApproval(t.Context(), AgentApproval{
 		ThreadID:    threadID,
 		MessageID:   msg.ID,
 		ToolCallID:  tc.ID,
@@ -71,7 +71,7 @@ func TestSecretCardProviderAndRPCFlow(t *testing.T) {
 		ts, token, csrf := startV2HTTPTestServer(t, s)
 
 		// Set an initial connection so we have one, OR verify request_secret adds a new connection cleanly.
-		thread, err := s.CreateThread(t.Context(), "operator", "Connect Anthropic Key", "", "")
+		thread, err := s.History.CreateThread(t.Context(), "operator", "Connect Anthropic Key", "", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -113,7 +113,7 @@ func TestSecretCardProviderAndRPCFlow(t *testing.T) {
 		if badResp.StatusCode != http.StatusBadRequest {
 			t.Fatalf("expected 400 on invalid secret key, got %d", badResp.StatusCode)
 		}
-		stillPending, err := s.GetApproval(t.Context(), ap.ID)
+		stillPending, err := s.History.GetApproval(t.Context(), ap.ID)
 		if err != nil || stillPending.Status != "pending" {
 			t.Fatalf("approval must stay pending after failed vault save, got %+v err=%v", stillPending, err)
 		}
@@ -162,7 +162,7 @@ func TestSecretCardProviderAndRPCFlow(t *testing.T) {
 		}
 
 		// Verify zero trace of secret or passphrase in agents.sqlite API detail or on disk.
-		detail, err := s.GetThread(t.Context(), thread.ID)
+		detail, err := s.History.GetThread(t.Context(), thread.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -228,11 +228,11 @@ func TestModelManifestValidationAndOverlay(t *testing.T) {
 
 	// Save a provider connection + thread turns using an unpriced custom model ID so we can test live overlay pricing & context.
 	conn := saveTestConnection(t, s)
-	thread, err := s.CreateThread(t.Context(), "operator", "Manifest Overlay Thread", conn.Ref, "gpt-5.4-preview")
+	thread, err := s.History.CreateThread(t.Context(), "operator", "Manifest Overlay Thread", conn.Ref, "gpt-5.4-preview")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AppendMessage(t.Context(), AgentV2Message{
+	if _, err := s.History.AppendMessage(t.Context(), AgentV2Message{
 		ThreadID:     thread.ID,
 		Role:         "assistant",
 		Content:      "Done",
@@ -531,10 +531,10 @@ func TestMCPSecurityToolsAndResources(t *testing.T) {
 		}
 	}
 
-	if _, err := s.ResolveAgentV2ApprovalWithSecret(t.Context(), lessonApprovalID, "approve", "", nil, false, nil); err != nil {
+	if _, err := s.Turns.ResolveApproval(t.Context(), lessonApprovalID, "approve", "", nil, false, nil); err != nil {
 		t.Fatalf("ResolveAgentV2ApprovalWithSecret(save_desk_lesson) failed: %v", err)
 	}
-	if _, err := s.ResolveAgentV2ApprovalWithSecret(t.Context(), labApprovalID, "approve", "", nil, false, nil); err != nil {
+	if _, err := s.Turns.ResolveApproval(t.Context(), labApprovalID, "approve", "", nil, false, nil); err != nil {
 		t.Fatalf("ResolveAgentV2ApprovalWithSecret(draft_lab_script) failed: %v", err)
 	}
 	deskSvc, err := s.deskService()
@@ -600,12 +600,12 @@ func TestAgentV2GetThreadPaginationAndRemoteMCPBearer(t *testing.T) {
 	defer s.Close()
 
 	// 1. Thread pagination returns oldest-to-newest pages with hasMore & nextBeforeSeq.
-	th, err := s.CreateThread(t.Context(), "wen-operator", "Long Thread", "", "")
+	th, err := s.History.CreateThread(t.Context(), "wen-operator", "Long Thread", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i := 1; i <= 5; i++ {
-		if _, err := s.AppendMessage(t.Context(), AgentV2Message{
+		if _, err := s.History.AppendMessage(t.Context(), AgentV2Message{
 			ThreadID: th.ID,
 			Role:     "user",
 			Content:  fmt.Sprintf("msg-%d", i),
@@ -614,21 +614,21 @@ func TestAgentV2GetThreadPaginationAndRemoteMCPBearer(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	page1, err := s.GetThreadPage(t.Context(), th.ID, 2, 0)
+	page1, err := s.History.GetThreadPage(t.Context(), th.ID, 2, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !page1.HasMore || len(page1.Messages) != 2 || page1.Messages[0].Content != "msg-4" || page1.Messages[1].Content != "msg-5" || page1.NextBeforeSeq != page1.Messages[0].Seq || page1.Thread.MessageCount != 5 {
 		t.Fatalf("unexpected page1: %+v", page1)
 	}
-	page2, err := s.GetThreadPage(t.Context(), th.ID, 2, page1.NextBeforeSeq)
+	page2, err := s.History.GetThreadPage(t.Context(), th.ID, 2, page1.NextBeforeSeq)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !page2.HasMore || len(page2.Messages) != 2 || page2.Messages[0].Content != "msg-2" || page2.Messages[1].Content != "msg-3" {
 		t.Fatalf("unexpected page2: %+v", page2)
 	}
-	page3, err := s.GetThreadPage(t.Context(), th.ID, 2, page2.NextBeforeSeq)
+	page3, err := s.History.GetThreadPage(t.Context(), th.ID, 2, page2.NextBeforeSeq)
 	if err != nil {
 		t.Fatal(err)
 	}

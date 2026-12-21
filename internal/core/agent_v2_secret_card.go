@@ -15,14 +15,6 @@ const (
 	secretCardKindRPCAPIKey      = "rpc_api_key"
 )
 
-// AgentV2SecretSubmission carries an owner-entered secret only across the HTTP approval request
-// to the encrypted vault layer. It must never be persisted to agents.sqlite or logged.
-type AgentV2SecretSubmission struct {
-	Value      string `json:"value"`
-	Passphrase string `json:"passphrase,omitempty"`
-	Name       string `json:"name,omitempty"`
-}
-
 type requestSecretArgs struct {
 	Kind      string `json:"kind"`
 	Provider  string `json:"provider"`
@@ -45,18 +37,6 @@ type requestSecretPayload struct {
 	OSVaultAvailable bool   `json:"osVaultAvailable"`
 }
 
-func supportedSecretCardProvider(raw string) (string, string, bool) {
-	id := strings.ToLower(strings.TrimSpace(raw))
-	if id == "" || id == "local" || id == "test" {
-		return "", "", false
-	}
-	def, ok := providers.ProviderDefinitionFor(id)
-	if !ok {
-		return "", "", false
-	}
-	return id, def.Name, true
-}
-
 func previewRequestSecret(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
 	var a requestSecretArgs
 	if err := decodeToolArgs(rawArgs, &a); err != nil {
@@ -71,7 +51,7 @@ func previewRequestSecret(ctx context.Context, s *Store, _ string, rawArgs json.
 
 	switch kind {
 	case secretCardKindProviderAPIKey:
-		providerID, displayName, ok := supportedSecretCardProvider(a.Provider)
+		providerID, displayName, ok := providers.SecretCardProvider(a.Provider)
 		if !ok {
 			return agents.Draft{}, errors.New("request_secret provider_api_key requires a supported cloud provider")
 		}
@@ -134,7 +114,7 @@ func executeRequestSecretWithInput(ctx context.Context, s *Store, ap AgentApprov
 
 	switch payload.Kind {
 	case secretCardKindProviderAPIKey:
-		providerID, displayName, ok := supportedSecretCardProvider(payload.Provider)
+		providerID, displayName, ok := providers.SecretCardProvider(payload.Provider)
 		if !ok {
 			return nil, errors.New("unsupported provider for secret request")
 		}

@@ -564,7 +564,7 @@ func (s *Server) startAgentTasks() {
 				}
 			}
 			runSync := func() {
-				if s.Store.enabledWorldIntelPluginCount() == 0 {
+				if s.Store.feeds.EnabledWorldIntelPluginCount() == 0 {
 					return
 				}
 				svc, err := s.Store.worldIntelService()
@@ -601,7 +601,7 @@ func (s *Server) startAgentTasks() {
 			s.Store.runWorldIntelLiveLanes(ctx)
 		}()
 
-		if len(s.Store.enabledMarketPluginIDs()) > 0 {
+		if len(s.Store.feeds.EnabledMarketPluginIDs()) > 0 {
 			if md, mErr := s.Store.marketDataService(); mErr == nil && md != nil {
 				md.StartBackgroundSync(ctx)
 			}
@@ -642,7 +642,7 @@ func (s *Server) startAgentTasks() {
 					mStop()
 				}
 				ac, aStop := context.WithTimeout(ctx, 10*time.Second)
-				if _, pErr := s.Store.PruneAgentHistoryByProfile(ac); pErr != nil && !errors.Is(pErr, context.Canceled) {
+				if _, pErr := s.Store.History.PruneAgentHistoryByProfile(ac); pErr != nil && !errors.Is(pErr, context.Canceled) {
 					coreLogger.Warn("agent history retention prune held", "err", providers.SanitizeDiagValue(pErr.Error(), 200))
 				}
 				if tEng := s.Store.loadedTasksEngine(); tEng != nil && tEng.Store() != nil {

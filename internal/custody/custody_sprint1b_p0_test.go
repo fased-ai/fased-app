@@ -709,7 +709,7 @@ func TestSprint1BSocketOwnerAuthBatchEvacuateExportTriggerAndSovereign(t *testin
 
 func TestPublicScopeNoRetiredOwnerAction(t *testing.T) {
 	for _, action := range []string{"panic-evacuate", "export-raw-key"} {
-		if act, _ := normalizeOwnerScope(action, "fixture"); act != "" {
+		if act, _ := NormalizeOwnerScope(action, "fixture"); act != "" {
 			t.Errorf("retired owner action still available: %s", action)
 		}
 	}

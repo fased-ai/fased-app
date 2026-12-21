@@ -12,24 +12,6 @@ import (
 	walletsvc "github.com/fased-ai/fased-app/internal/wallets"
 )
 
-func (s *Store) resolveWatchRPCEndpoint(pluginID, fallback string) string {
-	s.pluginsMu.Lock()
-	defer s.pluginsMu.Unlock()
-	doc, err := s.loadDataPluginsLocked()
-	if err != nil || doc == nil {
-		return fallback
-	}
-	for _, rec := range doc.Plugins {
-		if rec.ID != pluginID {
-			continue
-		}
-		if strings.TrimSpace(rec.Endpoint) != "" {
-			return strings.TrimSpace(rec.Endpoint)
-		}
-	}
-	return fallback
-}
-
 func (s *Store) publishWatch(ctx context.Context, list []walletsvc.WatchedWallet, events []walletsvc.WatchedWalletCheckEvent) {
 	if len(events) > 0 {
 		if autoSvc, aErr := s.automationService(); aErr == nil && autoSvc != nil {

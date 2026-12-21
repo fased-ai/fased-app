@@ -29,7 +29,7 @@ func TestPR5D3VaultSealedAuthorKeyAndLegacyMigration(t *testing.T) {
 	defer srv.Close(context.Background())
 
 	// 1. Fresh author.key must be sealed under HKDF-SHA256 AES-GCM (never raw hex on disk).
-	priv1, err := srv.Store.localHubAuthorKey(t.Context())
+	priv1, err := srv.Store.deployment.AuthorKey(t.Context())
 	if err != nil {
 		t.Fatalf("localHubAuthorKey fresh failed: %v", err)
 	}
@@ -46,7 +46,7 @@ func TestPR5D3VaultSealedAuthorKeyAndLegacyMigration(t *testing.T) {
 	}
 
 	// Reopening loads the exact same author key.
-	privAgain, err := srv.Store.localHubAuthorKey(t.Context())
+	privAgain, err := srv.Store.deployment.AuthorKey(t.Context())
 	if err != nil || !bytes.Equal(priv1.Seed(), privAgain.Seed()) {
 		t.Fatalf("expected deterministic unseal of identical author key, err=%v", err)
 	}
@@ -54,7 +54,7 @@ func TestPR5D3VaultSealedAuthorKeyAndLegacyMigration(t *testing.T) {
 	// Sealed key without KEK fails closed.
 	origSecrets := srv.Store.taskSecrets
 	srv.Store.taskSecrets = &waveS4MemSecretSource{err: providersecrets.ErrUnavailable}
-	if _, err := srv.Store.localHubAuthorKey(t.Context()); err == nil {
+	if _, err := srv.Store.deployment.AuthorKey(t.Context()); err == nil {
 		t.Fatal("expected sealed author.key without OS/vault KEK to fail closed")
 	}
 	srv.Store.taskSecrets = origSecrets
@@ -68,7 +68,7 @@ func TestPR5D3VaultSealedAuthorKeyAndLegacyMigration(t *testing.T) {
 	if err := os.WriteFile(keyPath, []byte(legacyHex), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	migratedPriv, err := srv.Store.localHubAuthorKey(t.Context())
+	migratedPriv, err := srv.Store.deployment.AuthorKey(t.Context())
 	if err != nil {
 		t.Fatalf("legacy author.key migration failed: %v", err)
 	}
@@ -167,7 +167,7 @@ func TestPR5D3LosslessWorkflowExportVersionsAndDiffHTTP(t *testing.T) {
 	}
 
 	// Export task as Hub package and verify all non-custodial fields exported while custody fields are stripped.
-	pkg, err := srv.Store.exportTaskAsHubPackageWithOptions(t.Context(), origTask.ID, "Builder", "Lossless workflow test", "1.0.0", 0, 0, nil, false, 0)
+	pkg, err := srv.Store.deployment.ExportTask(t.Context(), origTask.ID, "Builder", "Lossless workflow test", "1.0.0", 0, 0, nil, false, 0)
 	if err != nil {
 		t.Fatalf("exportTaskAsHubPackage failed: %v", err)
 	}
@@ -222,7 +222,7 @@ func TestPR5D3LosslessWorkflowExportVersionsAndDiffHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expV1, err := srv.Store.exportScriptAsHubPackage(t.Context(), "strat-diff-demo", "Builder", "Initial", "1.0.0", "trend")
+	expV1, err := srv.Store.deployment.ExportScript(t.Context(), "strat-diff-demo", "Builder", "Initial", "1.0.0", "trend")
 	if err != nil {
 		t.Fatalf("exportScript v1 failed: %v", err)
 	}
@@ -232,7 +232,7 @@ func TestPR5D3LosslessWorkflowExportVersionsAndDiffHTTP(t *testing.T) {
 		Category: "trend",
 		Source:   "const f = ema(close, 21);\nconst s = ema(close, 55);\nsignal(\"long\", f > s);\n",
 	})
-	expV2, err := srv.Store.exportScriptAsHubPackage(t.Context(), "strat-diff-demo", "Builder", "EMA 21/55 upgrade", "1.1.0", "trend")
+	expV2, err := srv.Store.deployment.ExportScript(t.Context(), "strat-diff-demo", "Builder", "EMA 21/55 upgrade", "1.1.0", "trend")
 	if err != nil {
 		t.Fatalf("exportScript v2 failed: %v", err)
 	}

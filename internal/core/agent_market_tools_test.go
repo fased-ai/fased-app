@@ -23,25 +23,6 @@ func marketJSONResponse(status int, body string) *http.Response {
 func TestAtomicAmountHelpers(t *testing.T) {
 	t.Parallel()
 
-	formatCases := []struct {
-		atomic   string
-		decimals int
-		want     string
-	}{
-		{"0", 9, "0"},
-		{"", 6, "0"},
-		{"1000000000", 9, "1"},
-		{"1500000000", 9, "1.5"},
-		{"1000", 6, "0.001"},
-		{"70059912", 6, "70.059912"},
-		{"123", 0, "123"},
-	}
-	for _, tc := range formatCases {
-		if got := formatAtomicUnits(tc.atomic, tc.decimals); got != tc.want {
-			t.Fatalf("formatAtomicUnits(%q, %d) = %q, want %q", tc.atomic, tc.decimals, got, tc.want)
-		}
-	}
-
 	parseCases := []struct {
 		amount   string
 		decimals int
@@ -69,45 +50,12 @@ func TestAtomicAmountHelpers(t *testing.T) {
 	}
 }
 
-func TestPublicMarketTransportGuard(t *testing.T) {
-	t.Parallel()
-	rt := &publicMarketRoundTripper{
-		next: aiTestTransport(func(r *http.Request) (*http.Response, error) {
-			return marketJSONResponse(http.StatusOK, `{}`), nil
-		}),
-	}
-	badReqs := []func() *http.Request{
-		func() *http.Request {
-			req, _ := http.NewRequest(http.MethodPost, jupiterPriceV3URL, nil)
-			return req
-		},
-		func() *http.Request {
-			req, _ := http.NewRequest(http.MethodGet, "http://lite-api.jup.ag/price/v3", nil)
-			return req
-		},
-		func() *http.Request {
-			req, _ := http.NewRequest(http.MethodGet, "https://127.0.0.1/price", nil)
-			return req
-		},
-		func() *http.Request {
-			req, _ := http.NewRequest(http.MethodGet, jupiterPriceV3URL, nil)
-			req.Header.Set("Authorization", "Bearer secret")
-			return req
-		},
-	}
-	for i, mk := range badReqs {
-		if _, err := rt.RoundTrip(mk()); err == nil {
-			t.Fatalf("case %d: expected disallowed market request to be rejected", i)
-		}
-	}
-}
-
 func TestGetTokenPriceTool(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
 
 	// Fixture mode returns deterministic prices with zero network calls.
-	fixOut, err := toolGetTokenPrice(t.Context(), s, "", json.RawMessage(`{"tokens":["SOL","USDC","BTC"]}`))
+	fixOut, err := s.publicTools().GetTokenPrice(t.Context(), json.RawMessage(`{"tokens":["SOL","USDC","BTC"]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +89,7 @@ func TestGetTokenPriceTool(t *testing.T) {
 	})
 
 	rawArgs, _ := json.Marshal(map[string]any{"tokens": []string{"SOL", "BTC", unknownMint}})
-	liveOut, err := toolGetTokenPrice(t.Context(), s, "", rawArgs)
+	liveOut, err := s.publicTools().GetTokenPrice(t.Context(), rawArgs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,14 +106,14 @@ func TestGetTokenPriceTool(t *testing.T) {
 		t.Fatalf("expected 2 batched requests (Jupiter + CoinGecko), got %v", seenURLs)
 	}
 
-	if _, err := toolGetTokenPrice(t.Context(), s, "", json.RawMessage(`{"token":"NOT_A_REAL_TOKEN"}`)); err == nil {
+	if _, err := s.publicTools().GetTokenPrice(t.Context(), json.RawMessage(`{"token":"NOT_A_REAL_TOKEN"}`)); err == nil {
 		t.Fatal("expected unknown token error")
 	}
 
 	s.marketDataTransport = aiTestTransport(func(r *http.Request) (*http.Response, error) {
 		return marketJSONResponse(http.StatusBadGateway, `{"error":"down"}`), nil
 	})
-	if _, err := toolGetTokenPrice(t.Context(), s, "", json.RawMessage(`{"token":"SOL"}`)); err == nil {
+	if _, err := s.publicTools().GetTokenPrice(t.Context(), json.RawMessage(`{"token":"SOL"}`)); err == nil {
 		t.Fatal("expected upstream error when zero prices resolve")
 	}
 }
@@ -175,7 +123,7 @@ func TestGetSwapQuoteTool(t *testing.T) {
 	s := fixtureStore(t)
 
 	// Fixture mode quote runs locally without network.
-	fixOut, err := toolGetSwapQuote(t.Context(), s, "", json.RawMessage(`{"fromToken":"SOL","toToken":"USDC","amount":"1"}`))
+	fixOut, err := s.publicTools().GetSwapQuote(t.Context(), json.RawMessage(`{"fromToken":"SOL","toToken":"USDC","amount":"1"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +165,7 @@ func TestGetSwapQuoteTool(t *testing.T) {
 		return nil, nil
 	})
 
-	liveOut, err := toolGetSwapQuote(t.Context(), s, "", json.RawMessage(`{"fromToken":"SOL","toToken":"USDC","amount":"1.5","slippageBps":75}`))
+	liveOut, err := s.publicTools().GetSwapQuote(t.Context(), json.RawMessage(`{"fromToken":"SOL","toToken":"USDC","amount":"1.5","slippageBps":75}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +179,7 @@ func TestGetSwapQuoteTool(t *testing.T) {
 	}
 
 	// Custom mint resolves decimals from Price v3 before quoting.
-	customOut, err := toolGetSwapQuote(t.Context(), s, "", json.RawMessage(`{"fromToken":"SOL","toToken":"`+customMint+`","amount":"1.5","slippageBps":75}`))
+	customOut, err := s.publicTools().GetSwapQuote(t.Context(), json.RawMessage(`{"fromToken":"SOL","toToken":"`+customMint+`","amount":"1.5","slippageBps":75}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +193,7 @@ func TestGetSwapQuoteTool(t *testing.T) {
 		`{"fromToken":"SOL","toToken":"USDC","amount":"0"}`,
 		`{"fromToken":"SOL","toToken":"USDC","amount":"1","slippageBps":9000}`,
 	} {
-		if _, err := toolGetSwapQuote(t.Context(), s, "", json.RawMessage(bad)); err == nil {
+		if _, err := s.publicTools().GetSwapQuote(t.Context(), json.RawMessage(bad)); err == nil {
 			t.Fatalf("expected error for invalid quote args %s", bad)
 		}
 	}
@@ -332,11 +280,11 @@ func TestAgentV2MarketToolsLoop(t *testing.T) {
 		}
 	})
 
-	thread, err := s.CreateThread(t.Context(), "trading-analyst", "Market check", conn.Ref, "")
+	thread, err := s.History.CreateThread(t.Context(), "trading-analyst", "Market check", conn.Ref, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := s.RunAgentV2Turn(t.Context(), thread.ID, AgentV2PromptInput{Content: "Price and quote SOL"}, nil)
+	res, err := s.Turns.Run(t.Context(), thread.ID, AgentV2PromptInput{Content: "Price and quote SOL"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -355,26 +303,9 @@ func (f marketTransportFunc) RoundTrip(r *http.Request) (*http.Response, error) 
 func TestMarketToolsSafetyFilteringAndRetry(t *testing.T) {
 	t.Parallel()
 
-	// 1. isBase58Mint requires valid 32-byte decoded key, not just 32-44 base58 chars.
-	if !isBase58Mint("So11111111111111111111111111111111111111112") || !isBase58Mint("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v") {
-		t.Fatal("expected valid Solana mints accepted")
-	}
-	if isBase58Mint(strings.Repeat("2", 32)) || isBase58Mint(strings.Repeat("z", 44)) || isBase58Mint("So1111111111111111111111111111111111111111O") {
-		t.Fatal("expected invalid decoded-length or non-base58 strings rejected")
-	}
-
-	// 2. resolveSolanaSwapToken rejects missing decimals field in Jupiter Price v3 response.
-	const customMint = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
 	s2 := fixtureStore(t)
 	s2.providerFixture = false
-	s2.marketDataTransport = marketTransportFunc(func(r *http.Request) (*http.Response, error) {
-		return marketJSONResponse(http.StatusOK, `{"`+customMint+`":{"usdPrice":1.25}}`), nil
-	})
-	if _, err := resolveSolanaSwapToken(t.Context(), newPublicMarketClient(s2), customMint, false); err == nil {
-		t.Fatal("expected resolveSolanaSwapToken to reject omitted decimals field")
-	}
-
-	// 4. toolGetSwapQuote validates InputMint and InAmount against request.
+	// toolGetSwapQuote validates InputMint and InAmount against request.
 	s2.marketDataTransport = marketTransportFunc(func(r *http.Request) (*http.Response, error) {
 		return marketJSONResponse(http.StatusOK, `{
 			"inputMint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
@@ -383,7 +314,7 @@ func TestMarketToolsSafetyFilteringAndRetry(t *testing.T) {
 			"outAmount":"70000000"
 		}`), nil
 	})
-	if _, err := toolGetSwapQuote(t.Context(), s2, "", json.RawMessage(`{"fromToken":"SOL","toToken":"USDC","amount":"1"}`)); err == nil || !strings.Contains(err.Error(), "input mint mismatch") {
+	if _, err := s2.publicTools().GetSwapQuote(t.Context(), json.RawMessage(`{"fromToken":"SOL","toToken":"USDC","amount":"1"}`)); err == nil || !strings.Contains(err.Error(), "input mint mismatch") {
 		t.Fatalf("expected input mint mismatch error, got %v", err)
 	}
 	s2.marketDataTransport = marketTransportFunc(func(r *http.Request) (*http.Response, error) {
@@ -394,25 +325,8 @@ func TestMarketToolsSafetyFilteringAndRetry(t *testing.T) {
 			"outAmount":"70000000"
 		}`), nil
 	})
-	if _, err := toolGetSwapQuote(t.Context(), s2, "", json.RawMessage(`{"fromToken":"SOL","toToken":"USDC","amount":"1"}`)); err == nil || !strings.Contains(err.Error(), "input amount mismatch") {
+	if _, err := s2.publicTools().GetSwapQuote(t.Context(), json.RawMessage(`{"fromToken":"SOL","toToken":"USDC","amount":"1"}`)); err == nil || !strings.Contains(err.Error(), "input amount mismatch") {
 		t.Fatalf("expected input amount mismatch error, got %v", err)
 	}
 
-	// 5. fetchMarketJSON retries once on HTTP 429 and succeeds.
-	var mu sync.Mutex
-	attempts := 0
-	client := &http.Client{Transport: marketTransportFunc(func(r *http.Request) (*http.Response, error) {
-		mu.Lock()
-		attempts++
-		n := attempts
-		mu.Unlock()
-		if n == 1 {
-			return marketJSONResponse(http.StatusTooManyRequests, `{"error":"rate limited"}`), nil
-		}
-		return marketJSONResponse(http.StatusOK, `{"ok":true}`), nil
-	})}
-	var payload map[string]bool
-	if err := fetchMarketJSON(t.Context(), client, "https://lite-api.jup.ag/price/v3", &payload); err != nil || !payload["ok"] || attempts != 2 {
-		t.Fatalf("expected single 429 retry to succeed in 2 attempts, attempts=%d payload=%v err=%v", attempts, payload, err)
-	}
 }

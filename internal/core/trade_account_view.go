@@ -35,16 +35,5 @@ func (s *Store) accountCustody(ctx context.Context) tradeaccounts.PublicCustody 
 }
 
 func (s *Store) venueAccountFacts() ([]tradeaccounts.VenueFact, error) {
-	enabled := tradeaccounts.ProviderPermissions{}
-	s.pluginsMu.Lock()
-	doc, err := s.readDataPluginsLocked(false)
-	if err == nil && doc != nil {
-		for _, p := range doc.Plugins {
-			if p.Category == PluginCatExchanges && p.BuiltIn {
-				enabled[p.ID] = tradeaccounts.Provider{Enabled: p.Enabled, Trading: p.TradingEnabled, SupportsTrading: p.SupportsTrading}
-			}
-		}
-	}
-	s.pluginsMu.Unlock()
-	return s.accounts.Facts(enabled)
+	return s.accounts.Facts(s.feeds.VenuePermissions())
 }

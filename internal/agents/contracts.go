@@ -1,7 +1,9 @@
 package agents
 
 import (
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"strings"
 	"unicode/utf8"
 )
@@ -153,4 +155,69 @@ type Callbacks struct {
 	OnToolResult    func(*AgentToolCall)
 	OnApproval      func(*AgentApproval)
 	OnTainted       func(string)
+}
+
+func ValidateImages(raw []AgentV2ImageAttachment) ([]AgentV2ImageAttachment, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if len(raw) > 2 {
+		return nil, errors.New("at most 2 chart images may be attached per turn")
+	}
+	const maxImageBytes = 1572864 // 1.5 MiB decoded
+	out := make([]AgentV2ImageAttachment, 0, len(raw))
+	for _, img := range raw {
+		mimeType := strings.ToLower(strings.TrimSpace(img.MediaType))
+		data := strings.TrimSpace(img.Data)
+		if strings.HasPrefix(data, "data:") {
+			if semi := strings.Index(data, ";base64,"); semi > 5 {
+				if mimeType == "" {
+					mimeType = strings.ToLower(strings.TrimSpace(data[5:semi]))
+				}
+				data = strings.TrimSpace(data[semi+len(";base64,"):])
+			}
+		}
+		switch mimeType {
+		case "image/png", "image/jpeg", "image/webp":
+		default:
+			return nil, fmt.Errorf("unsupported image mediaType %q (allowed: image/png, image/jpeg, image/webp)", img.MediaType)
+		}
+		if data == "" {
+			return nil, errors.New("image data cannot be empty")
+		}
+		decoded, err := base64.StdEncoding.DecodeString(data)
+		if err != nil {
+			return nil, errors.New("image data must be valid base64")
+		}
+		if len(decoded) == 0 || len(decoded) > maxImageBytes {
+			return nil, errors.New("image size must be between 1 byte and 1.5 MiB")
+		}
+		out = append(out, AgentV2ImageAttachment{
+			MediaType: mimeType,
+			Data:      base64.StdEncoding.EncodeToString(decoded),
+			Label:     strings.TrimSpace(img.Label),
+		})
+	}
+	return out, nil
+}
+
+const MaxHiddenContextBytes = 12 * 1024
+
+func SanitizeHiddenContext(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(min(len(trimmed), MaxHiddenContextBytes))
+	for _, r := range trimmed {
+		if r == 0 || (r < 0x20 && r != '\n' && r != '\t') {
+			continue
+		}
+		if b.Len()+len(string(r)) > MaxHiddenContextBytes {
+			break
+		}
+		b.WriteRune(r)
+	}
+	return strings.TrimSpace(b.String())
 }

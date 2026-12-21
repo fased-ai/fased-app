@@ -413,14 +413,14 @@ func TestCodexAppServerPersistentPoolAndFallback(t *testing.T) {
 		t.Fatalf("cli-connect codex failed: %v", err)
 	}
 
-	thread, err := s.CreateThread(t.Context(), "wen-operator", "Codex Pool Thread", conn.Ref, "gpt-5.4")
+	thread, err := s.History.CreateThread(t.Context(), "wen-operator", "Codex Pool Thread", conn.Ref, "gpt-5.4")
 	if err != nil {
 		t.Fatalf("CreateThread failed: %v", err)
 	}
 
 	// Turn 1 starts warm session #1.
 	var deltas1 []string
-	res1, err := s.RunAgentV2Turn(t.Context(), thread.ID, AgentV2PromptInput{Content: "Turn 1"}, func(ev AgentStreamEvent) {
+	res1, err := s.Turns.Run(t.Context(), thread.ID, AgentV2PromptInput{Content: "Turn 1"}, func(ev AgentStreamEvent) {
 		if ev.Type == "text_delta" && ev.Delta != "" {
 			deltas1 = append(deltas1, ev.Delta)
 		}
@@ -453,7 +453,7 @@ func TestCodexAppServerPersistentPoolAndFallback(t *testing.T) {
 	}
 
 	// A process with the previous turn’s MCP credentials cannot serve the next turn.
-	res2, err := s.RunAgentV2Turn(t.Context(), thread.ID, AgentV2PromptInput{Content: "Turn 2"}, nil)
+	res2, err := s.Turns.Run(t.Context(), thread.ID, AgentV2PromptInput{Content: "Turn 2"}, nil)
 	if err != nil {
 		t.Fatalf("Turn 2 failed: %v", err)
 	}
@@ -467,7 +467,7 @@ func TestCodexAppServerPersistentPoolAndFallback(t *testing.T) {
 	// Tool-free turns can still share one warm process until the account is disabled.
 	noTools := false
 	for range 2 {
-		if _, err := s.RunAgentV2Turn(t.Context(), thread.ID, AgentV2PromptInput{Content: "read only", ToolsEnabled: &noTools}, nil); err != nil {
+		if _, err := s.Turns.Run(t.Context(), thread.ID, AgentV2PromptInput{Content: "read only", ToolsEnabled: &noTools}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -491,7 +491,7 @@ func TestCodexAppServerPersistentPoolAndFallback(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("set-enabled re-enable failed: %v", err)
 	}
-	if _, err := s.RunAgentV2Turn(t.Context(), thread.ID, AgentV2PromptInput{Content: "Turn 3", ToolsEnabled: &noTools}, nil); err != nil {
+	if _, err := s.Turns.Run(t.Context(), thread.ID, AgentV2PromptInput{Content: "Turn 3", ToolsEnabled: &noTools}, nil); err != nil {
 		t.Fatalf("Turn 3 after re-enable failed: %v", err)
 	}
 	if startCount.Load() != 4 {
@@ -539,7 +539,7 @@ func TestCodexAppServerPersistentPoolAndFallback(t *testing.T) {
 	s.AI.State.CliRunner = fallbackRunner
 	s.AI.State.Mu.Unlock()
 
-	resFallback, err := s.RunAgentV2Turn(t.Context(), thread.ID, AgentV2PromptInput{Content: "Fallback turn"}, nil)
+	resFallback, err := s.Turns.Run(t.Context(), thread.ID, AgentV2PromptInput{Content: "Fallback turn"}, nil)
 	if err != nil {
 		t.Fatalf("expected seamless codex exec fallback, got error: %v", err)
 	}

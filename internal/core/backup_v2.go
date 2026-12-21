@@ -1036,9 +1036,7 @@ func (s *Store) closeNonCustodyEnginesLocked() {
 	s.closeServiceQuotas()
 
 	// Reset in-memory JSON & wallet caches so restored files load cleanly on first access.
-	s.pluginsMu.Lock()
-	s.dataPlugins = nil
-	s.pluginsMu.Unlock()
+	s.feeds.Invalidate()
 	s.accounts.Invalidate()
 
 	s.quotasMu.Lock()

@@ -14,14 +14,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/agents"
 )
 
-type Route struct {
-	Ref        string
-	Provider   string
-	Name       string
-	AuthMethod string
-	Model      string
-	Fixture    bool
-}
+type Route agents.Route
 
 func lastUserMessageIdx(msgs []agents.AgentV2Message) int {
 	for i := len(msgs) - 1; i >= 0; i-- {
@@ -32,27 +25,8 @@ func lastUserMessageIdx(msgs []agents.AgentV2Message) int {
 	return -1
 }
 
-type providerToolCall struct {
-	ItemID   string `json:"itemId,omitempty"`
-	CallID   string `json:"callId"`
-	Name     string `json:"name"`
-	ArgsJSON string `json:"argsJson"`
-}
-
-type Result struct {
-	CostMicroUSD     int64
-	ResponseID       string
-	Text             string
-	Reasoning        string
-	ToolCalls        []providerToolCall
-	CLIToolCalls     []agents.AgentToolCall
-	CLIApprovals     []agents.AgentApproval
-	AwaitingApproval bool
-	InputTokens      int64
-	OutputTokens     int64
-	CachedTokens     int64
-	FinishReason     string
-}
+type providerToolCall = agents.ProviderToolCall
+type Result = agents.Result
 
 func Resolve(ctx context.Context, s *Connections, explicitRef, threadRef, explicitModel, threadModel, profileID string) (Route, error) {
 	if err := ctx.Err(); err != nil {

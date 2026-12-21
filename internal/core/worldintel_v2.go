@@ -38,7 +38,7 @@ func (h *HTTPHandler) worldIntelMatchMarketsAPI(ctx context.Context, w http.Resp
 
 	var search worldintel.MarketSearch
 	if !h.store.providerFixture && (q.Get("live") == "1" || strings.EqualFold(q.Get("live"), "true")) {
-		search = h.store.SearchPolymarketMarkets
+		search = h.store.predictionExecution().SearchPolymarketMarkets
 	}
 	result, err := svc.RelatedMarkets(ctx, strings.TrimSpace(q.Get("storyId")), title, summary, category, tickers, limit, search)
 	if err != nil {

@@ -494,7 +494,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 	case rel == "jupiter/config":
 		switch r.Method {
 		case http.MethodGet:
-			writeJSON(w, 200, h.store.GetJupiterConfig())
+			writeJSON(w, 200, h.store.feeds.GetJupiterConfig())
 		case http.MethodPut:
 			if !h.v2Mutation(w, r, token, true) {
 				return
@@ -505,7 +505,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			if !httpapi.DecodeStrictJSON(w, r, 4*1024, &in) {
 				return
 			}
-			cfg, err := h.store.SaveJupiterConfig(in.APIKey)
+			cfg, err := h.store.feeds.SaveJupiterConfig(in.APIKey)
 			if err != nil {
 				writeError(w, 400, err.Error())
 				return
@@ -530,7 +530,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 	case rel == "rpc/helius-usage":
 		switch r.Method {
 		case http.MethodGet:
-			writeJSON(w, 200, h.store.FetchHeliusAdminUsage(ctx))
+			writeJSON(w, 200, h.store.feeds.FetchHeliusAdminUsage(ctx))
 		case http.MethodPut:
 			if !h.v2Mutation(w, r, token, true) {
 				return
@@ -553,21 +553,21 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			var err error
 			switch strings.TrimSpace(in.Action) {
 			case "delete":
-				err = h.store.DeleteHeliusProject(in.ID)
+				err = h.store.feeds.DeleteHeliusProject(in.ID)
 			case "clear":
-				err = h.store.ClearHeliusProjects()
+				err = h.store.feeds.ClearHeliusProjects()
 			default:
 				if strings.TrimSpace(in.ProjectID) == "" && strings.TrimSpace(in.Action) == "" {
-					err = h.store.ClearHeliusProjects()
+					err = h.store.feeds.ClearHeliusProjects()
 				} else {
-					err = h.store.UpsertHeliusProject(in.ID, in.Label, in.ProjectID, in.APIKey, in.LowCreditPct)
+					err = h.store.feeds.UpsertHeliusProject(in.ID, in.Label, in.ProjectID, in.APIKey, in.LowCreditPct)
 				}
 			}
 			if err != nil {
 				writeError(w, 400, err.Error())
 				return
 			}
-			writeJSON(w, 200, h.store.FetchHeliusAdminUsage(authCtx))
+			writeJSON(w, 200, h.store.feeds.FetchHeliusAdminUsage(authCtx))
 		default:
 			writeError(w, 405, "method not allowed")
 		}
@@ -732,12 +732,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			if !h.v2Mutation(w, r, token, true) {
 				return
 			}
-			var in struct {
-				Policy             custody.WalletPolicy       `json:"policy"`
-				Connections        *custody.WalletConnections `json:"connections,omitempty"`
-				ConfirmLoosen      bool                       `json:"confirmLoosen"`
-				ExpectedPolicyHash string                     `json:"expectedPolicyHash"`
-			}
+			var in wallets.PolicyChange
 			if !httpapi.DecodeStrictJSON(w, r, 32*1024, &in) {
 				return
 			}
@@ -754,16 +749,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 					return
 				}
 			}
-			if in.Connections != nil {
-				rec, err := svc.UpdatePolicyAndConnections(callCtx, id, in.Policy, *in.Connections, in.ConfirmLoosen, in.ExpectedPolicyHash, "owner")
-				if err != nil {
-					writeCustodyError(w, err)
-					return
-				}
-				writeJSON(w, 200, map[string]any{"wallet": rec})
-				return
-			}
-			rec, err := svc.UpdatePolicy(callCtx, id, in.Policy, in.ConfirmLoosen, in.ExpectedPolicyHash, "owner")
+			rec, err := in.Apply(callCtx, svc, id)
 			if err != nil {
 				writeCustodyError(w, err)
 				return
@@ -813,16 +799,10 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			writeError(w, 503, "mining task check unavailable")
 			return
 		}
-		upW := cur
-		if !cur.Policy.Draining && !cur.Policy.Archived {
-			nextPol := cur.Policy
-			nextPol.Draining = true
-			var uErr error
-			upW, uErr = svc.UpdatePolicy(ctx, cur.ID, nextPol, false, cur.Policy.PolicyHash, "owner")
-			if uErr != nil {
-				writeCustodyError(w, uErr)
-				return
-			}
+		upW, err := wallets.SetLifecycle(ctx, svc, cur, wallets.Drain)
+		if err != nil {
+			writeCustodyError(w, err)
+			return
 		}
 		// Stop admission before retiring this wallet's work. A rejected
 		// policy change must leave all sessions and tasks intact.
@@ -861,17 +841,10 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			})
 			return
 		}
-		upW := cur
-		if !cur.Policy.Archived {
-			nextPol := cur.Policy
-			nextPol.Archived = true
-			nextPol.Draining = false
-			var uErr error
-			upW, uErr = svc.UpdatePolicy(ctx, cur.ID, nextPol, false, cur.Policy.PolicyHash, "owner")
-			if uErr != nil {
-				writeCustodyError(w, uErr)
-				return
-			}
+		upW, err := wallets.SetLifecycle(ctx, svc, cur, wallets.Archive)
+		if err != nil {
+			writeCustodyError(w, err)
+			return
 		}
 		writeJSON(w, 200, map[string]any{"wallet": upW, "preflight": pf})
 
@@ -889,23 +862,18 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			writeCustodyError(w, err)
 			return
 		}
-		upW := cur
 		callCtx := r.Context()
-		if cur.Policy.Archived || cur.Policy.Draining {
-			nextPol := cur.Policy
-			nextPol.Archived = false
-			nextPol.Draining = false
-			var ok bool
-			callCtx, ok = h.requireStepUpCtxBound(w, r, token, "policy", id, custody.PolicyProof(cur, nextPol, nil))
-			if !ok {
+		if next, ok := wallets.Reactivate.Change(cur); ok {
+			var auth bool
+			callCtx, auth = h.requireStepUpCtxBound(w, r, token, "policy", id, custody.PolicyProof(cur, next.Policy, nil))
+			if !auth {
 				return
 			}
-			var uErr error
-			upW, uErr = svc.UpdatePolicy(callCtx, cur.ID, nextPol, true, cur.Policy.PolicyHash, "owner")
-			if uErr != nil {
-				writeCustodyError(w, uErr)
-				return
-			}
+		}
+		upW, err := wallets.SetLifecycle(callCtx, svc, cur, wallets.Reactivate)
+		if err != nil {
+			writeCustodyError(w, err)
+			return
 		}
 		if upW.Role == custody.RoleMining {
 			if eng, eErr := h.store.wenMiningEngine(); eErr == nil && eng != nil {

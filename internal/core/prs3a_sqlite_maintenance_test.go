@@ -1,6 +1,8 @@
 package core
 
 import (
+	"github.com/fased-ai/fased-app/internal/agents"
+
 	"context"
 	"path/filepath"
 	"slices"
@@ -67,7 +69,7 @@ func TestPRS3AAgentHistoryRetentionRespectsProfileDaysAndProtectsPinnedThreads(t
 		t.Fatalf("ensureAgentV2: %v", err)
 	}
 	profID := "prof-retention-test"
-	if _, err := v2.db.ExecContext(ctx,
+	if _, err := v2.DB.ExecContext(ctx,
 		`INSERT INTO profiles(id, name, history_days, updated_at) VALUES(?, 'Retention Test', 7, ?)`,
 		profID, curTime.Unix(),
 	); err != nil {
@@ -75,30 +77,30 @@ func TestPRS3AAgentHistoryRetentionRespectsProfileDaysAndProtectsPinnedThreads(t
 	}
 
 	// Create 3 threads: (1) old normal thread -> pruned; (2) old archived thread -> preserved; (3) recent thread -> preserved.
-	oldNormal, err := st.CreateThread(ctx, profID, "Old Normal", "", "")
+	oldNormal, err := st.History.CreateThread(ctx, profID, "Old Normal", "", "")
 	if err != nil {
 		t.Fatalf("CreateThread oldNormal: %v", err)
 	}
-	oldArchived, err := st.CreateThread(ctx, profID, "Old Archived", "", "")
+	oldArchived, err := st.History.CreateThread(ctx, profID, "Old Archived", "", "")
 	if err != nil {
 		t.Fatalf("CreateThread oldArchived: %v", err)
 	}
 	archivedTrue := true
-	if _, err := st.UpdateThread(ctx, oldArchived.ID, ThreadUpdateInput{Archived: &archivedTrue}); err != nil {
+	if _, err := st.History.UpdateThread(ctx, oldArchived.ID, agents.ThreadUpdateInput{Archived: &archivedTrue}); err != nil {
 		t.Fatalf("UpdateThread archive: %v", err)
 	}
-	recentThread, err := st.CreateThread(ctx, profID, "Recent", "", "")
+	recentThread, err := st.History.CreateThread(ctx, profID, "Recent", "", "")
 	if err != nil {
 		t.Fatalf("CreateThread recentThread: %v", err)
 	}
 
 	// Backdate oldNormal & oldArchived updated_at to 15 days ago.
 	oldTs := curTime.Add(-15 * 24 * time.Hour).Unix()
-	if _, err := v2.db.ExecContext(ctx, `UPDATE threads SET updated_at = ? WHERE id IN (?, ?)`, oldTs, oldNormal.ID, oldArchived.ID); err != nil {
+	if _, err := v2.DB.ExecContext(ctx, `UPDATE threads SET updated_at = ? WHERE id IN (?, ?)`, oldTs, oldNormal.ID, oldArchived.ID); err != nil {
 		t.Fatalf("backdate threads: %v", err)
 	}
 
-	pruned, err := st.PruneAgentHistoryByProfile(ctx)
+	pruned, err := st.History.PruneAgentHistoryByProfile(ctx)
 	if err != nil {
 		t.Fatalf("PruneAgentHistoryByProfile: %v", err)
 	}
@@ -106,7 +108,7 @@ func TestPRS3AAgentHistoryRetentionRespectsProfileDaysAndProtectsPinnedThreads(t
 		t.Fatalf("expected exactly 1 expired unarchived thread pruned, got %d", pruned)
 	}
 
-	remaining, err := st.ListThreads(ctx, profID, true)
+	remaining, err := st.History.ListThreads(ctx, profID, true)
 	if err != nil {
 		t.Fatalf("ListThreads: %v", err)
 	}

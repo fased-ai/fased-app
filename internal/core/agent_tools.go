@@ -6,14 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
-	"strconv"
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/automation"
 	"github.com/fased-ai/fased-app/internal/desk"
-	"github.com/fased-ai/fased-app/internal/fasedscript"
 	"github.com/fased-ai/fased-app/internal/quantlab"
 )
 
@@ -29,10 +26,10 @@ func agentV2ToolRegistry() []agentToolEntry {
 		"list_wallets":                 {execute: toolListWallets},
 		"get_wallet_balances":          {execute: toolGetWalletBalances},
 		"get_portfolio_summary":        {execute: toolGetPortfolioSummary},
-		"web_search":                   {execute: toolWebSearch},
-		"fetch_web_page":               {execute: toolFetchWebPage},
-		"get_token_price":              {execute: toolGetTokenPrice},
-		"get_swap_quote":               {execute: toolGetSwapQuote},
+		"web_search":                   {execute: publicRead(agents.PublicTools.WebSearch)},
+		"fetch_web_page":               {execute: publicRead(agents.PublicTools.FetchWebPage)},
+		"get_token_price":              {execute: publicRead(agents.PublicTools.GetTokenPrice)},
+		"get_swap_quote":               {execute: publicRead(agents.PublicTools.GetSwapQuote)},
 		"list_tasks":                   {execute: toolListTasks},
 		"search_memories":              {execute: toolSearchMemories},
 		"search_news":                  {execute: toolSearchNews},
@@ -161,34 +158,6 @@ func decodeToolArgs(raw json.RawMessage, dst any) error {
 		return errors.New("expected single JSON object for tool arguments")
 	}
 	return nil
-}
-
-func parsePositiveDecimalString(raw json.RawMessage) (string, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return "", errors.New("amount is required")
-	}
-	var str string
-	if trimmed[0] == '"' {
-		if err := json.Unmarshal(trimmed, &str); err != nil {
-			return "", errors.New("invalid amount string")
-		}
-	} else {
-		var num json.Number
-		if err := json.Unmarshal(trimmed, &num); err != nil {
-			return "", errors.New("invalid amount number")
-		}
-		str = num.String()
-	}
-	str = strings.TrimSpace(str)
-	if str == "" || len(str) > 32 {
-		return "", errors.New("amount must be a positive number")
-	}
-	val, err := strconv.ParseFloat(str, 64)
-	if err != nil || math.IsNaN(val) || math.IsInf(val, 0) || val <= 0 {
-		return "", errors.New("amount must be strictly positive")
-	}
-	return str, nil
 }
 
 func toolWorkspaceStatus(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
@@ -327,32 +296,8 @@ func toolListStrategies(ctx context.Context, s *Store, _ string, rawArgs json.Ra
 	}, nil
 }
 
-type saveMemoryArgs struct {
-	Title   string `json:"title"`
-	Content string `json:"content"`
-	Tags    string `json:"tags"`
-	Pinned  bool   `json:"pinned"`
-}
-
-func parseSaveMemoryArgs(raw json.RawMessage) (saveMemoryArgs, error) {
-	var a saveMemoryArgs
-	if err := decodeToolArgs(raw, &a); err != nil {
-		return a, err
-	}
-	a.Title = strings.TrimSpace(a.Title)
-	a.Content = strings.TrimSpace(a.Content)
-	a.Tags = strings.TrimSpace(a.Tags)
-	if a.Title == "" || a.Content == "" {
-		return a, errors.New("save_memory requires non-empty title and content")
-	}
-	if len(a.Title) > 120 || len(a.Content) > 8192 {
-		return a, errors.New("memory title or content too long")
-	}
-	return a, nil
-}
-
 func previewSaveMemory(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
-	a, err := parseSaveMemoryArgs(rawArgs)
+	a, err := agents.ParseMemoryDraft(rawArgs, decodeToolArgs)
 	if err != nil {
 		return agents.Draft{}, err
 	}
@@ -373,7 +318,7 @@ func previewSaveMemory(_ context.Context, _ *Store, _ string, rawArgs json.RawMe
 }
 
 func executeSaveMemory(ctx context.Context, s *Store, profileID string, rawArgs json.RawMessage) (any, error) {
-	a, err := parseSaveMemoryArgs(rawArgs)
+	a, err := agents.ParseMemoryDraft(rawArgs, decodeToolArgs)
 	if err != nil {
 		return nil, err
 	}
@@ -395,37 +340,8 @@ func executeSaveMemory(ctx context.Context, s *Store, profileID string, rawArgs 
 	}, nil
 }
 
-type draftTaskArgs struct {
-	Name            string `json:"name"`
-	Description     string `json:"description"`
-	IntervalSeconds int64  `json:"intervalSeconds"`
-	ProfileID       string `json:"profileId"`
-}
-
-func parseDraftTaskArgs(raw json.RawMessage) (draftTaskArgs, error) {
-	var a draftTaskArgs
-	if err := decodeToolArgs(raw, &a); err != nil {
-		return a, err
-	}
-	a.Name = strings.TrimSpace(a.Name)
-	a.Description = strings.TrimSpace(a.Description)
-	if a.Name == "" || a.Description == "" {
-		return a, errors.New("draft_task requires non-empty name and description")
-	}
-	if len(a.Name) > 100 || len(a.Description) > 2000 {
-		return a, errors.New("task draft fields exceed size limit")
-	}
-	if a.IntervalSeconds == 0 {
-		a.IntervalSeconds = 300
-	}
-	if a.IntervalSeconds < 60 || a.IntervalSeconds > 86400 {
-		return a, errors.New("intervalSeconds must be between 60 and 86400")
-	}
-	return a, nil
-}
-
 func previewDraftTask(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
-	a, err := parseDraftTaskArgs(rawArgs)
+	a, err := agents.ParseTaskDraft(rawArgs, decodeToolArgs)
 	if err != nil {
 		return agents.Draft{}, err
 	}
@@ -438,7 +354,7 @@ func previewDraftTask(_ context.Context, _ *Store, _ string, rawArgs json.RawMes
 }
 
 func executeDraftTask(ctx context.Context, s *Store, profileID string, rawArgs json.RawMessage) (any, error) {
-	a, err := parseDraftTaskArgs(rawArgs)
+	a, err := agents.ParseTaskDraft(rawArgs, decodeToolArgs)
 	if err != nil {
 		return nil, err
 	}
@@ -474,64 +390,8 @@ func executeDraftTask(ctx context.Context, s *Store, profileID string, rawArgs j
 	}, nil
 }
 
-type draftSwapRaw struct {
-	FromToken      string          `json:"fromToken"`
-	ToToken        string          `json:"toToken"`
-	Amount         json.RawMessage `json:"amount"`
-	Network        string          `json:"network"`
-	MaxSlippageBps int             `json:"maxSlippageBps"`
-	Venue          string          `json:"venue"`
-	Rationale      string          `json:"rationale"`
-}
-
-type validatedSwapDraft struct {
-	FromToken      string `json:"fromToken"`
-	ToToken        string `json:"toToken"`
-	Amount         string `json:"amount"`
-	Network        string `json:"network"`
-	MaxSlippageBps int    `json:"maxSlippageBps"`
-	Venue          string `json:"venue,omitempty"`
-	Rationale      string `json:"rationale"`
-}
-
-func parseDraftSwapArgs(raw json.RawMessage) (validatedSwapDraft, error) {
-	var in draftSwapRaw
-	if err := decodeToolArgs(raw, &in); err != nil {
-		return validatedSwapDraft{}, err
-	}
-	amount, err := parsePositiveDecimalString(in.Amount)
-	if err != nil {
-		return validatedSwapDraft{}, err
-	}
-	out := validatedSwapDraft{
-		FromToken:      strings.TrimSpace(in.FromToken),
-		ToToken:        strings.TrimSpace(in.ToToken),
-		Amount:         amount,
-		Network:        strings.TrimSpace(in.Network),
-		MaxSlippageBps: in.MaxSlippageBps,
-		Venue:          strings.TrimSpace(in.Venue),
-		Rationale:      strings.TrimSpace(in.Rationale),
-	}
-	if out.FromToken == "" || out.ToToken == "" || out.Network == "" || out.Rationale == "" {
-		return validatedSwapDraft{}, errors.New("draft_swap requires fromToken, toToken, amount, network, and rationale")
-	}
-	if strings.EqualFold(out.FromToken, out.ToToken) {
-		return validatedSwapDraft{}, errors.New("fromToken and toToken must differ")
-	}
-	if len(out.FromToken) > 64 || len(out.ToToken) > 64 || len(out.Network) > 64 || len(out.Venue) > 64 || len(out.Rationale) > 2000 {
-		return validatedSwapDraft{}, errors.New("swap draft field exceeds size limit")
-	}
-	if out.MaxSlippageBps == 0 {
-		out.MaxSlippageBps = 50
-	}
-	if out.MaxSlippageBps < 1 || out.MaxSlippageBps > 5000 {
-		return validatedSwapDraft{}, errors.New("maxSlippageBps must be between 1 and 5000")
-	}
-	return out, nil
-}
-
 func previewDraftSwap(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
-	a, err := parseDraftSwapArgs(rawArgs)
+	a, err := agents.ParseSwapDraft(rawArgs, decodeToolArgs)
 	if err != nil {
 		return agents.Draft{}, err
 	}
@@ -555,7 +415,7 @@ func previewDraftSwap(_ context.Context, _ *Store, _ string, rawArgs json.RawMes
 }
 
 func executeDraftSwap(ctx context.Context, s *Store, profileID string, rawArgs json.RawMessage) (any, error) {
-	a, err := parseDraftSwapArgs(rawArgs)
+	a, err := agents.ParseSwapDraft(rawArgs, decodeToolArgs)
 	if err != nil {
 		return nil, err
 	}
@@ -587,41 +447,8 @@ func executeDraftSwap(ctx context.Context, s *Store, profileID string, rawArgs j
 	return record, nil
 }
 
-type draftStrategyArgs struct {
-	Name           string  `json:"name"`
-	AssetPair      string  `json:"assetPair"`
-	Side           string  `json:"side"`
-	Thesis         string  `json:"thesis"`
-	EntryRule      string  `json:"entryRule"`
-	ExitRule       string  `json:"exitRule"`
-	MaxPositionUsd float64 `json:"maxPositionUsd"`
-}
-
-func parseDraftStrategyArgs(raw json.RawMessage) (draftStrategyArgs, error) {
-	var a draftStrategyArgs
-	if err := decodeToolArgs(raw, &a); err != nil {
-		return a, err
-	}
-	a.Name = strings.TrimSpace(a.Name)
-	a.AssetPair = strings.TrimSpace(a.AssetPair)
-	a.Side = strings.TrimSpace(a.Side)
-	a.Thesis = strings.TrimSpace(a.Thesis)
-	a.EntryRule = strings.TrimSpace(a.EntryRule)
-	a.ExitRule = strings.TrimSpace(a.ExitRule)
-	if a.Side == "" {
-		a.Side = "buy"
-	}
-	if a.Name == "" || a.AssetPair == "" || a.Thesis == "" || a.EntryRule == "" || a.ExitRule == "" {
-		return a, errors.New("draft_strategy requires name, assetPair, thesis, entryRule, and exitRule")
-	}
-	if math.IsNaN(a.MaxPositionUsd) || math.IsInf(a.MaxPositionUsd, 0) || a.MaxPositionUsd < 0 {
-		return a, errors.New("maxPositionUsd must be non-negative")
-	}
-	return a, nil
-}
-
 func previewDraftStrategy(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
-	a, err := parseDraftStrategyArgs(rawArgs)
+	a, err := agents.ParseStrategyDraft(rawArgs, decodeToolArgs)
 	if err != nil {
 		return agents.Draft{}, err
 	}
@@ -634,7 +461,7 @@ func previewDraftStrategy(_ context.Context, _ *Store, _ string, rawArgs json.Ra
 }
 
 func executeDraftStrategy(ctx context.Context, s *Store, profileID string, rawArgs json.RawMessage) (any, error) {
-	a, err := parseDraftStrategyArgs(rawArgs)
+	a, err := agents.ParseStrategyDraft(rawArgs, decodeToolArgs)
 	if err != nil {
 		return nil, err
 	}
@@ -665,44 +492,8 @@ func executeDraftStrategy(ctx context.Context, s *Store, profileID string, rawAr
 	return record, nil
 }
 
-type draftLabScriptArgs struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Category    string `json:"category"`
-	Description string `json:"description"`
-	Source      string `json:"source"`
-}
-
-func parseDraftLabScriptArgs(raw json.RawMessage) (quantlab.ScriptInput, error) {
-	var a draftLabScriptArgs
-	if err := decodeToolArgs(raw, &a); err != nil {
-		return quantlab.ScriptInput{}, err
-	}
-	id, err := quantlab.ValidateSafeID(a.ID)
-	if err != nil {
-		return quantlab.ScriptInput{}, err
-	}
-	name := strings.TrimSpace(a.Name)
-	if name == "" || len(name) > 80 {
-		return quantlab.ScriptInput{}, errors.New("script name must be 1-80 characters")
-	}
-	if strings.TrimSpace(a.Source) == "" {
-		return quantlab.ScriptInput{}, errors.New("script source is required")
-	}
-	if _, err := fasedscript.Compile(a.Source); err != nil {
-		return quantlab.ScriptInput{}, fmt.Errorf("invalid FasedScript source: %w", err)
-	}
-	return quantlab.ScriptInput{
-		ID:          id,
-		Name:        name,
-		Category:    strings.TrimSpace(a.Category),
-		Description: strings.TrimSpace(a.Description),
-		Source:      a.Source,
-	}, nil
-}
-
 func previewDraftLabScript(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
-	in, err := parseDraftLabScriptArgs(rawArgs)
+	in, err := quantlab.ParseScriptDraft(rawArgs, decodeToolArgs)
 	if err != nil {
 		return agents.Draft{}, err
 	}
@@ -715,7 +506,7 @@ func previewDraftLabScript(_ context.Context, _ *Store, _ string, rawArgs json.R
 }
 
 func executeDraftLabScript(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	in, err := parseDraftLabScriptArgs(rawArgs)
+	in, err := quantlab.ParseScriptDraft(rawArgs, decodeToolArgs)
 	if err != nil {
 		return nil, err
 	}
@@ -796,11 +587,8 @@ func parseSaveDeskLessonArgs(raw json.RawMessage) (desk.LessonInput, error) {
 	if err := decodeToolArgs(raw, &in); err != nil {
 		return desk.LessonInput{}, err
 	}
-	if err := in.Validate(); err != nil {
+	if err := in.ValidateDraft(); err != nil {
 		return desk.LessonInput{}, err
-	}
-	if len(in.Rule) > 400 {
-		return desk.LessonInput{}, errors.New("lesson rule exceeds 400 characters")
 	}
 	return in, nil
 }

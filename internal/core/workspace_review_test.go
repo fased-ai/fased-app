@@ -30,7 +30,7 @@ func TestStep6HubReview(t *testing.T) {
 	ctx := t.Context()
 	s := fixtureStore(t)
 	s.providerFixture = true
-	if _, err := s.installAndDeployHubPackageWithRequest(ctx, hub.InstallRequest{ID: "hub-hl-breakout-flow"}); err != nil {
+	if _, err := s.deployment.Install(ctx, hub.InstallRequest{ID: "hub-hl-breakout-flow"}); err != nil {
 		t.Fatal(err)
 	}
 	e, err := s.tasksEngine()
@@ -77,11 +77,11 @@ func TestStep6HubReplayPaper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pkg, err := s.exportTaskAsHubPackageWithOptions(ctx, task.ID, "Test", "Paper only", "1.0.0", 0, 0, nil, false, 0)
+	pkg, err := s.deployment.ExportTask(ctx, task.ID, "Test", "Paper only", "1.0.0", 0, 0, nil, false, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.installAndDeployHubPackageWithRequest(ctx, hub.InstallRequest{ID: pkg.ID}); err != nil {
+	if _, err = s.deployment.Install(ctx, hub.InstallRequest{ID: pkg.ID}); err != nil {
 		t.Fatal(err)
 	}
 	list, _ := eng.Store().ListTasks(ctx, tasks.TaskFilter{})
@@ -379,7 +379,7 @@ func TestMCPApprovalTaintIsAtomic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = a.db.ExecContext(ctx, "CREATE TRIGGER reject_taint BEFORE INSERT ON approval_taint BEGIN SELECT RAISE(ABORT,'taint unavailable'); END"); err != nil {
+	if _, err = a.DB.ExecContext(ctx, "CREATE TRIGGER reject_taint BEFORE INSERT ON approval_taint BEGIN SELECT RAISE(ABORT,'taint unavailable'); END"); err != nil {
 		t.Fatal(err)
 	}
 	_, _, err = queueMCPToolApproval(ctx, s, "trading-analyst", "draft_swap", json.RawMessage("{}"), agents.Draft{Title: "test", PayloadJSON: "{}"})
@@ -387,7 +387,51 @@ func TestMCPApprovalTaintIsAtomic(t *testing.T) {
 		t.Errorf("expected taint failure, got %v", err)
 	}
 	var n int
-	if err = a.db.QueryRowContext(ctx, "SELECT count(*) FROM approvals WHERE tool_name='draft_swap'").Scan(&n); err != nil || n != 0 {
+	if err = a.DB.QueryRowContext(ctx, "SELECT count(*) FROM approvals WHERE tool_name='draft_swap'").Scan(&n); err != nil || n != 0 {
 		t.Fatalf("pending drafts=%d err=%v", n, err)
+	}
+}
+
+func TestApprovalThreadCreationIsAtomic(t *testing.T) {
+	s := fixtureStore(t)
+	db, err := s.ensureAgentV2(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range []string{"INSERT", "UPDATE"} {
+		if _, err := db.DB.ExecContext(t.Context(), "CREATE TRIGGER reject_source_"+op+" BEFORE "+op+" ON threads WHEN NEW.source_kind='mcp' BEGIN SELECT RAISE(ABORT,'fixture rejected binding'); END"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.History.SourceThread(t.Context(), "", "mcp", "mcp-approvals", "MCP Approvals"); err == nil {
+		t.Fatal("missing source write error")
+	}
+	var count int
+	if err := db.DB.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM threads WHERE title='MCP Approvals'").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("orphan approval threads: %d (%v)", count, err)
+	}
+}
+
+func TestApprovalThreadConcurrentRecovery(t *testing.T) {
+	s := fixtureStore(t)
+	ids := make(chan string, 8)
+	for range cap(ids) {
+		go func() {
+			th, err := s.History.SourceThread(t.Context(), "", "task", "task-1", "Review")
+			if err != nil {
+				t.Error(err)
+			}
+			ids <- th.ID
+		}()
+	}
+	first := <-ids
+	for i := 1; i < cap(ids); i++ {
+		if <-ids != first {
+			t.Error("duplicate approval threads")
+		}
+	}
+	other, err := s.History.SourceThread(t.Context(), "", "task", "task-2", "Review")
+	if err != nil || other.ID == first || other.SourceRef != "task-2" {
+		t.Fatal("incorrect approval scope", err)
 	}
 }

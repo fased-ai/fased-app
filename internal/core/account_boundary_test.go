@@ -24,7 +24,7 @@ func TestAccountBoundaryDiscoveryOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := claimFixture(t, s)
-	if err = os.WriteFile(s.dataPluginsPath(), []byte(`{"version":1,"plugins":[]}`), 0600); err != nil {
+	if err = os.WriteFile(s.feeds.DataPluginsPath(), []byte(`{"version":1,"plugins":[]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
@@ -46,7 +46,7 @@ func TestAccountBoundaryDiscoveryOnly(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(s.dir, "signer-vault", "custody.sqlite")); !os.IsNotExist(err) {
 		t.Error("discovery created custody database")
 	}
-	if b, err := os.ReadFile(s.dataPluginsPath()); err != nil || string(b) != `{"version":1,"plugins":[]}` {
+	if b, err := os.ReadFile(s.feeds.DataPluginsPath()); err != nil || string(b) != `{"version":1,"plugins":[]}` {
 		t.Error("account read rewrote provider settings")
 	}
 }
@@ -62,7 +62,7 @@ func TestExecutionBoundaryPolymarketApprovalNetwork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, _, err := s.ApprovePolymarketContracts(ctx, w.ID, "amoy", nil, 0, true)
+	res, _, err := s.predictionExecution().ApprovePolymarketContracts(ctx, w.ID, "amoy", nil, 0, true)
 	if err != nil || len(res.Results) != 6 || res.Results[0].Contract != predictions.AmoyUSDC || res.Results[0].Spender != predictions.AmoyCTFExchange || res.Submitted != 0 {
 		t.Errorf("invalid Amoy approval preview: %+v %v", res, err)
 	}
@@ -79,7 +79,7 @@ func TestExecutionBoundaryPolymarketStopAfterReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, execute, err := s.prepareDerivePolymarketL2Credentials(ctx, w.ID, "polygon")
+	_, execute, err := s.predictionExecution().PrepareDerivePolymarketL2Credentials(ctx, w.ID, "polygon")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,6 +1,8 @@
 package core
 
 import (
+	"github.com/fased-ai/fased-app/internal/dataplugins"
+
 	"context"
 	"encoding/json"
 	"testing"
@@ -23,12 +25,12 @@ func TestPR6B1OutcomesEndpointBYOKAndReflectCheckpoint(t *testing.T) {
 
 	// 1. Verify worldIntelBYOKCredentials resolves sealed keys from data plugins.
 	apiKey := "test-finnhub-key-6b1"
-	if _, err := srv.Store.UpdateDataPlugin(t.Context(), "finnhub", DataPluginPatch{
+	if _, err := srv.Store.feeds.UpdateDataPlugin(t.Context(), "finnhub", dataplugins.DataPluginPatch{
 		APIKey: &apiKey,
 	}); err != nil {
 		t.Fatalf("UpdateDataPlugin finnhub: %v", err)
 	}
-	gotKey, _, ok := srv.Store.worldIntelBYOKCredentials("finnhub")
+	gotKey, _, ok := srv.Store.feeds.WorldIntelBYOKCredentials("finnhub")
 	if !ok || gotKey != apiKey {
 		t.Fatalf("expected worldIntelBYOKCredentials(finnhub)=%q, got %q ok=%v", apiKey, gotKey, ok)
 	}

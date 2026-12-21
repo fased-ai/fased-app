@@ -53,7 +53,7 @@ func (s PredictionExecution) PrepareCredentials(ctx context.Context, id, network
 	if err != nil {
 		return req, nil, err
 	}
-	client, _, err := s.Open()
+	client, _, err := s.open()
 	if err != nil {
 		return req, nil, err
 	}

@@ -190,7 +190,7 @@ func TestAgentMemoryExpiryAndTrust(t *testing.T) {
 	if _, err = s.Memory.UpdateMemory(ctx, m.ID, MemoryUpdateInput{Content: &secret}); err == nil {
 		t.Fatal("secret update accepted")
 	}
-	if err := s.agentV2.detach().close(); err != nil {
+	if err := s.agentV2.detach().Close(); err != nil {
 		t.Fatal(err)
 	}
 	now += 2

@@ -1,6 +1,8 @@
 package core
 
 import (
+	"github.com/fased-ai/fased-app/internal/dataplugins"
+
 	"bytes"
 	"encoding/json"
 	"io"
@@ -69,7 +71,7 @@ func TestPhase1BMarketDataAndSolTokensCallbacksRecordCredits(t *testing.T) {
 	st := fixtureStore(t)
 	st.providerFixture = false
 	on := true
-	if _, err := st.UpdateDataPlugin(t.Context(), marketdata.VenueSolana, DataPluginPatch{Enabled: &on, DataFeedEnabled: &on}); err != nil {
+	if _, err := st.feeds.UpdateDataPlugin(t.Context(), marketdata.VenueSolana, dataplugins.DataPluginPatch{Enabled: &on, DataFeedEnabled: &on}); err != nil {
 		t.Fatal(err)
 	}
 	var mu sync.Mutex
@@ -155,10 +157,10 @@ func TestPhase1BTestDataPluginBYOKAuthHeadersAndHostGuard(t *testing.T) {
 	for _, id := range []string{"birdeye", "coingecko_pro", "mobula"} {
 		k := "secret-" + id + "-token"
 		en := true
-		if _, err := st.UpdateDataPlugin(t.Context(), id, DataPluginPatch{Enabled: &en, DataFeedEnabled: &en, APIKey: &k}); err != nil {
+		if _, err := st.feeds.UpdateDataPlugin(t.Context(), id, dataplugins.DataPluginPatch{Enabled: &en, DataFeedEnabled: &en, APIKey: &k}); err != nil {
 			t.Fatalf("UpdateDataPlugin(%s): %v", id, err)
 		}
-		view, err := st.TestDataPlugin(t.Context(), id)
+		view, err := st.feeds.TestDataPlugin(t.Context(), id)
 		if err != nil || view.LastStatus != "ready" {
 			t.Fatalf("TestDataPlugin(%s) failed: err=%v view=%+v", id, err, view)
 		}
@@ -166,10 +168,10 @@ func TestPhase1BTestDataPluginBYOKAuthHeadersAndHostGuard(t *testing.T) {
 
 	// Custom untrusted host on birdeye must NOT receive secret header.
 	badEP := "https://example.com/health"
-	if _, err := st.UpdateDataPlugin(t.Context(), "birdeye", DataPluginPatch{Endpoint: &badEP}); err != nil {
+	if _, err := st.feeds.UpdateDataPlugin(t.Context(), "birdeye", dataplugins.DataPluginPatch{Endpoint: &badEP}); err != nil {
 		t.Fatalf("UpdateDataPlugin custom host: %v", err)
 	}
-	if _, err := st.TestDataPlugin(t.Context(), "birdeye"); err != nil {
+	if _, err := st.feeds.TestDataPlugin(t.Context(), "birdeye"); err != nil {
 		t.Fatalf("TestDataPlugin untrusted host: %v", err)
 	}
 

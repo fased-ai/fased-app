@@ -32,7 +32,7 @@ func (s *Store) marketDataService() (*marketdata.Service, error) {
 }
 
 func (s *Store) openMarketDataService(in serviceInputs) (*marketdata.Service, error) {
-	providers := s.enabledMarketPluginIDs
+	providers := s.feeds.EnabledMarketPluginIDs
 	if s.providerFixture && !s.enforceDataPlugins {
 		providers = nil
 	}
@@ -46,7 +46,7 @@ func (s *Store) openMarketDataService(in serviceInputs) (*marketdata.Service, er
 		Now:              in.now,
 		HTTPTransport:    s.marketDataTransport,
 		EnabledProviders: providers,
-		ProviderKeyFunc:  s.enabledPluginKey,
+		ProviderKeyFunc:  s.feeds.EnabledPluginKey,
 		QuotaCheckFunc: func(serviceID, source string) error {
 			dec, qErr := s.CheckServiceQuotaForSource(context.Background(), serviceID, source)
 			if qErr == nil && !dec.Allowed && (dec.FailClosed || strings.Contains(strings.ToLower(dec.Reason), "paused")) {
@@ -152,7 +152,7 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 		if r.Body != nil && r.ContentLength != 0 {
 			_ = json.NewDecoder(io.LimitReader(r.Body, 8*1024)).Decode(&req)
 		}
-		res, eErr := h.store.BootstrapMarketFeeds(req.Scope, req.ForceReset)
+		res, eErr := h.store.feeds.BootstrapMarketFeeds(req.Scope, req.ForceReset)
 		if eErr != nil {
 			writeError(w, 500, eErr.Error())
 			return
@@ -959,44 +959,13 @@ func (h *HTTPHandler) marketDataStreamSSE(w http.ResponseWriter, r *http.Request
 	defer stream.Close()
 	first := stream.First
 
-	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache, no-transform")
-	w.Header().Set("X-Accel-Buffering", "no")
-
-	w.WriteHeader(http.StatusOK)
-
-	writeSSE := func(name string, payload any) bool {
-		raw, err := json.Marshal(payload)
-		return err == nil && writeSSEFrame(w, name, raw)
+	name, payload := "snapshot", any(initial)
+	if initial == nil {
+		name, payload = "ready", map[string]any{"status": "connected", "venue": first.Venue, "symbol": first.Symbol}
 	}
-
-	if initial != nil {
-		if !writeSSE("snapshot", initial) {
-			return
-		}
-	} else {
-		if !writeSSE("ready", map[string]any{"status": "connected", "venue": first.Venue, "symbol": first.Symbol}) {
-			return
-		}
-	}
-
-	heartbeat := time.NewTicker(15 * time.Second)
-	defer heartbeat.Stop()
-
-	for {
-		select {
-		case <-streamCtx.Done():
-			return
-		case <-heartbeat.C:
-			if !writeSSE("heartbeat", map[string]any{"timestamp": time.Now().UTC().UnixMilli()}) {
-				return
-			}
-		case evt, ok := <-stream.Events:
-			if !ok || !stream.Dispatch(evt, func(e marketdata.Event) bool { return writeSSE(nonEmpty(e.Type, "update"), e) }) {
-				return
-			}
-		}
-	}
+	serveModuleSSE(streamCtx, w, stream.Events, 15*time.Second, name, payload, func(evt marketdata.Event, send func(string, any) bool) bool {
+		return stream.Dispatch(evt, func(e marketdata.Event) bool { return send(nonEmpty(e.Type, "update"), e) })
+	})
 }
 
 func writeMarketError(w http.ResponseWriter, err error) {

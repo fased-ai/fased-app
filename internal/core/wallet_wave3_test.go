@@ -1,6 +1,8 @@
 package core
 
 import (
+	"github.com/fased-ai/fased-app/internal/dataplugins"
+
 	"context"
 	"encoding/json"
 	"io"
@@ -235,7 +237,7 @@ func TestWave5ClusterRenameEngineQuotasAndJupiterConfig(t *testing.T) {
 
 	// 3. Jupiter API key GET / PUT (0o600 sealed)
 	jGet := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/wallets/jupiter/config", ts.URL, token, csrf, "", "")
-	var jCfg JupiterConfigResponse
+	var jCfg dataplugins.JupiterConfigResponse
 	_ = json.NewDecoder(jGet.Body).Decode(&jCfg)
 	jGet.Body.Close()
 	if jCfg.HasAPIKey {
@@ -253,7 +255,7 @@ func TestWave5ClusterRenameEngineQuotasAndJupiterConfig(t *testing.T) {
 	if !jCfg.HasAPIKey || jCfg.Source != "user" || jCfg.MaskedAPIKey == "" || strings.Contains(jCfg.MaskedAPIKey, "secret_987654") {
 		t.Fatalf("unexpected saved Jupiter config: %+v", jCfg)
 	}
-	jfi, jStatErr := os.Stat(st.jupiterConfigPath())
+	jfi, jStatErr := os.Stat(st.feeds.JupiterConfigPath())
 	if jStatErr != nil || jfi.Mode().Perm() != 0o600 {
 		t.Fatalf("expected 0o600 jupiter-config.json, got err=%v mode=%v", jStatErr, jfi.Mode().Perm())
 	}
@@ -374,20 +376,20 @@ func TestP4HeliusAdminProjectsConcurrentAndPausedQuotaBlocks(t *testing.T) {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			if err := st.UpsertHeliusProject("proj-a", "Node A", "abcd-1111-wxyz", "helius-key-aaaa1111", 20); err != nil {
+			if err := st.feeds.UpsertHeliusProject("proj-a", "Node A", "abcd-1111-wxyz", "helius-key-aaaa1111", 20); err != nil {
 				t.Errorf("UpsertHeliusProject A: %v", err)
 			}
 		}()
 		go func() {
 			defer wg.Done()
-			if err := st.UpsertHeliusProject("proj-b", "Node B", "abcd-2222-wxyz", "helius-key-bbbb2222", 20); err != nil {
+			if err := st.feeds.UpsertHeliusProject("proj-b", "Node B", "abcd-2222-wxyz", "helius-key-bbbb2222", 20); err != nil {
 				t.Errorf("UpsertHeliusProject B: %v", err)
 			}
 		}()
-		_ = st.FetchHeliusAdminUsage(ctx)
+		_ = st.feeds.FetchHeliusAdminUsage(ctx)
 	}
 	wg.Wait()
-	rep := st.FetchHeliusAdminUsage(ctx)
+	rep := st.feeds.FetchHeliusAdminUsage(ctx)
 	if len(rep.Projects) != 2 {
 		t.Fatalf("expected 2 distinct Helius projects sharing mask, got %+v", rep.Projects)
 	}

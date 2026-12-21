@@ -4,8 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
-	"time"
 
 	"github.com/fased-ai/fased-app/internal/worldintel"
 )
@@ -32,71 +30,6 @@ func (s *Store) notifyWorldIntelConfigChanged() {
 	case ch <- struct{}{}:
 	default:
 	}
-}
-
-// worldIntelBYOKCredentials resolves optional sealed BYOK API credentials from Data & APIs plugins
-// for Finnhub and CryptoPanic.
-func (s *Store) worldIntelBYOKCredentials(provider string) (string, string, bool) {
-	id := strings.ToLower(strings.TrimSpace(provider))
-	if s == nil || id == "" {
-		return "", "", false
-	}
-	s.pluginsMu.Lock()
-	doc, err := s.loadDataPluginsLocked()
-	var (
-		sealedKey    *sealedPluginSecret
-		sealedSecret *sealedPluginSecret
-	)
-	if err == nil && doc != nil {
-		for _, p := range doc.Plugins {
-			if strings.EqualFold(p.ID, id) {
-				if p.SealedAPIKey != nil {
-					cp := *p.SealedAPIKey
-					sealedKey = &cp
-				}
-				if p.SealedAPISecret != nil {
-					cp := *p.SealedAPISecret
-					sealedSecret = &cp
-				}
-				break
-			}
-		}
-	}
-	s.pluginsMu.Unlock()
-	if sealedKey == nil {
-		return "", "", false
-	}
-	apiKey, err := s.unsealPluginValue(id, "apiKey", sealedKey)
-	if err != nil || strings.TrimSpace(apiKey) == "" {
-		return "", "", false
-	}
-	var apiSecret string
-	if sealedSecret != nil {
-		if sec, sErr := s.unsealPluginValue(id, "apiSecret", sealedSecret); sErr == nil {
-			apiSecret = strings.TrimSpace(sec)
-		}
-	}
-	return strings.TrimSpace(apiKey), apiSecret, true
-}
-
-func (s *Store) highImpactCalendarReleaseUnix(ctx context.Context) []int64 {
-	md, err := s.marketDataService()
-	if err != nil || md == nil {
-		return nil
-	}
-	cCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	cal, err := md.GetEconomicCalendar(cCtx, 3)
-	if err != nil || len(cal.Events) == 0 {
-		return nil
-	}
-	out := make([]int64, 0, len(cal.Events))
-	for _, ev := range cal.Events {
-		if strings.EqualFold(strings.TrimSpace(ev.Impact), "high") && ev.Time > 0 {
-			out = append(out, ev.Time)
-		}
-	}
-	return out
 }
 
 // runWorldIntelLiveLanes supervises the live two-lane news runtime:
@@ -138,7 +71,7 @@ func (s *Store) runWorldIntelLiveLanes(ctx context.Context) {
 	}
 
 	svc.RunLive(ctx, reloadCh, worldintel.LiveInputs{
-		Now: s.now, Calendar: s.highImpactCalendarReleaseUnix, Recover: recoverBackgroundPanic,
+		Now: s.now, Calendar: worldintel.ReleaseCalendar(s.marketDataService), Recover: recoverBackgroundPanic,
 		Market: worldintel.Snapshots(s.marketDataService, s.now),
 	})
 }

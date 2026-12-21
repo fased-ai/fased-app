@@ -119,7 +119,7 @@ func TestAsyncPredictionWriteGap(t *testing.T) {
 			if wrong {
 				wallet = "wrong"
 			}
-			_, e := rt.store.SaveOrder(ctx, predictions.OrderRecord{ID: r.ID, OrderHash: "0x" + hash, WalletID: wallet, Network: "polygon", Status: "submitted_live", MarketID: r.Market, StoryID: r.Story, ExecutionMode: "live", NotionalUSD: r.Amount, VenueOrderID: "clob"})
+			_, e := rt.Store.SaveOrder(ctx, predictions.OrderRecord{ID: r.ID, OrderHash: "0x" + hash, WalletID: wallet, Network: "polygon", Status: "submitted_live", MarketID: r.Market, StoryID: r.Story, ExecutionMode: "live", NotionalUSD: r.Amount, VenueOrderID: "clob"})
 			if e != nil {
 				t.Fatal(e)
 			}

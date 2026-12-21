@@ -320,7 +320,7 @@ func (s *Store) journalSources() *desk.Sources {
 			if err != nil || rt == nil {
 				return nil, err
 			}
-			return rt.client, nil
+			return rt.Client, nil
 		},
 	}
 }

@@ -103,7 +103,7 @@ func TestProviderSignInLocalRemoteStorageAndNoGeneration(t *testing.T) {
 			if !selected {
 				t.Fatal("account-specific current sign-in model unavailable", v.Catalog.State)
 			}
-			if threads, err := s.ListThreads(t.Context(), "", false); err != nil || len(threads) != 0 {
+			if threads, err := s.History.ListThreads(t.Context(), "", false); err != nil || len(threads) != 0 {
 				t.Fatal("authentication created unexpected threads", len(threads), err)
 			}
 			if _, err = s.AI.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "save", Ref: v.Ref, Provider: "openai", Key: testAPIKey, Passphrase: testVaultPassword}); err == nil {

@@ -451,3 +451,20 @@ func TestBatchSwapUsesExactSpendableUnits(t *testing.T) {
 		})
 	}
 }
+
+func TestWalletLifecycleBindsRevision(t *testing.T) {
+	w := custody.WalletPublic{Role: custody.RoleMining, Policy: custody.WalletPolicy{PolicyHash: "revision"}}
+	for _, op := range []Lifecycle{Drain, Archive, Reactivate} {
+		next, ok := op.Change(w)
+		if !ok || next.ExpectedPolicyHash != "revision" || next.ConfirmLoosen != (op == Reactivate) || next.Policy.Archived != (op == Archive) || next.Policy.Draining != (op == Drain) {
+			t.Fatalf("bad change for %d", op)
+		}
+		w.Policy = next.Policy
+		if _, changed := op.Change(w); changed {
+			t.Fatalf("repeated transition %d", op)
+		}
+	}
+	if _, ok := Drain.Change(custody.WalletPublic{Role: custody.RoleVault}); ok {
+		t.Fatal("Vault accepted drain")
+	}
+}

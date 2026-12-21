@@ -419,7 +419,7 @@ func TestPredictionSyncScopeRestart(t *testing.T) {
 	defer db.Close()
 	client := predictions.NewPolymarketClient(predictions.ClientConfig{FixtureMode: true})
 	cred := predictions.L2Credentials{ChainID: 137, Address: signer}
-	s := PredictionExecution{VenueServices: &VenueServices{LoadedOrExistingTradeService: func() *trade.Service { return nil }, ProviderFixture: func() bool { return true }}, Open: func() (*predictions.PolymarketClient, *predictions.Store, error) { return client, db, nil }, Credentials: func(string, uint64) (*predictions.L2Credentials, error) { return &cred, nil }}
+	s := PredictionExecution{VenueServices: &VenueServices{LoadedOrExistingTradeService: func() *trade.Service { return nil }, ProviderFixture: func() bool { return true }}, Runtime: func() (*PredictionRuntime, error) { return &PredictionRuntime{Client: client, Store: db}, nil }, Credentials: func(string, uint64) (*predictions.L2Credentials, error) { return &cred, nil }}
 	got, err := s.Sync(ctx, "one", "polygon")
 	if err != nil || len(got.Orders) != 1 || got.Orders[0].ID != rec.ID || got.UpdatedCount != 0 {
 		t.Errorf("sync scope: %v rows, %v", len(got.Orders), err)

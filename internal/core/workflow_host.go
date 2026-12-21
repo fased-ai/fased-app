@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -36,7 +35,7 @@ func (s *Store) workflows() workflows.Runtime {
 		SubmitSweep:   s.funds.RunSweep,
 		Check:         accounts.Check, Review: accounts.Review, Queue: s.queueTaskReview,
 		Lookup: func(ctx context.Context, id string) (workflows.Approval, error) {
-			ap, err := s.GetApproval(ctx, id)
+			ap, err := s.History.GetApproval(ctx, id)
 			return workflowApproval(ap), err
 		},
 		Book: func(ctx context.Context, id, slug string) (predictions.MarketBook, error) {
@@ -44,7 +43,7 @@ func (s *Store) workflows() workflows.Runtime {
 			if err != nil {
 				return predictions.MarketBook{}, err
 			}
-			return rt.client.FetchMarketBook(ctx, id, slug)
+			return rt.Client.FetchMarketBook(ctx, id, slug)
 		},
 		Predict: s.predictionExecution().Execute,
 		Ask:     s.askGovernor,
@@ -80,43 +79,13 @@ func (s *Store) askGovernor(ctx context.Context, task tasks.Task, instructions, 
 	}, agents.Callbacks{})
 	return workflows.Answer{Text: turnRes.Text, Provider: target.Provider, Model: target.Model, InputTokens: turnRes.InputTokens, OutputTokens: turnRes.OutputTokens}, pErr
 }
-func (s *Store) ensureTaskApprovalThread(ctx context.Context, profileID string, task tasks.Task) (AgentThread, error) {
-	v2, err := s.ensureAgentV2(ctx)
-	if err != nil {
-		return AgentThread{}, err
-	}
-	profileID = s.validProfileOrDefault(ctx, profileID)
-	taskRef := nonEmpty(task.ID, "workflow-orders")
-	var existingID string
-	err = v2.db.QueryRowContext(ctx, `
-SELECT id FROM threads
-WHERE profile_id=? AND source_kind='task' AND source_ref=? AND archived=0
-ORDER BY updated_at DESC LIMIT 1`, profileID, taskRef).Scan(&existingID)
-	if err == nil && existingID != "" {
-		return s.getThreadRow(ctx, v2, existingID)
-	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return AgentThread{}, err
-	}
-	th, err := s.CreateThread(ctx, profileID, nonEmpty(task.Name, "Task Approvals"), "", "")
-	if err != nil {
-		return AgentThread{}, err
-	}
-	if _, err := v2.db.ExecContext(ctx, `UPDATE threads SET source_kind='task', source_ref=? WHERE id=?`, taskRef, th.ID); err != nil {
-		return AgentThread{}, err
-	}
-	th.SourceKind = "task"
-	th.SourceRef = taskRef
-	return th, nil
-}
-
 func (s *Store) queueTaskReview(ctx context.Context, task tasks.Task, title, summary string, rawArgs json.RawMessage) (string, error) {
 	profileID := s.Profiles.DefaultProfileID(ctx)
-	th, err := s.ensureTaskApprovalThread(ctx, profileID, task)
+	th, err := s.History.SourceThread(ctx, profileID, "task", nonEmpty(task.ID, "workflow-orders"), nonEmpty(task.Name, "Task Approvals"))
 	if err != nil {
 		return "", err
 	}
-	msg, err := s.AppendMessage(ctx, AgentV2Message{
+	msg, err := s.History.AppendMessage(ctx, AgentV2Message{
 		ThreadID: th.ID,
 		Role:     "assistant",
 		Content:  summary,
@@ -129,7 +98,7 @@ func (s *Store) queueTaskReview(ctx context.Context, task tasks.Task, title, sum
 	if err != nil {
 		return "", err
 	}
-	tc, err := s.CreateToolCall(ctx, AgentToolCall{
+	tc, err := s.History.CreateToolCall(ctx, AgentToolCall{
 		ThreadID:  th.ID,
 		MessageID: msg.ID,
 		CallID:    "wf_" + callID,
@@ -141,7 +110,7 @@ func (s *Store) queueTaskReview(ctx context.Context, task tasks.Task, title, sum
 	if err != nil {
 		return "", err
 	}
-	ap, err := s.CreateApproval(ctx, AgentApproval{
+	ap, err := s.History.CreateApproval(ctx, AgentApproval{
 		Tainted:     task.Tainted,
 		ThreadID:    th.ID,
 		MessageID:   msg.ID,

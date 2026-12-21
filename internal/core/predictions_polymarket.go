@@ -18,27 +18,14 @@ import (
 	"github.com/fased-ai/fased-app/internal/wallets"
 )
 
-type predictionsRuntime struct {
-	client   *predictions.PolymarketClient
-	store    *predictions.Store
-	fixtures tradeexec.PredictionFixtures
-}
-
-func (p *predictionsRuntime) Close() error {
-	if p == nil || p.store == nil {
-		return nil
-	}
-	return p.store.Close()
-}
-
-func (s *Store) predictionsService() (*predictionsRuntime, error) {
+func (s *Store) predictionsService() (*tradeexec.PredictionRuntime, error) {
 	if s == nil {
 		return nil, errors.New("workspace store unavailable")
 	}
 	return s.predictionsSvc.get(s, s.openPredictionsService)
 }
 
-func (s *Store) openPredictionsService(in serviceInputs) (*predictionsRuntime, error) {
+func (s *Store) openPredictionsService(in serviceInputs) (*tradeexec.PredictionRuntime, error) {
 	st, err := predictions.OpenStore(s.dir)
 	if err != nil {
 		return nil, err
@@ -52,7 +39,7 @@ func (s *Store) openPredictionsService(in serviceInputs) (*predictionsRuntime, e
 		FixtureMode: s.providerFixture,
 		Now:         s.now,
 	})
-	rt := &predictionsRuntime{client: cli, store: st}
+	rt := &tradeexec.PredictionRuntime{Client: cli, Store: st}
 	return rt, nil
 }
 
@@ -62,14 +49,8 @@ var ErrPolymarketRuleVeto = predictions.ErrRuleVeto
 func (s *Store) predictionExecution() tradeexec.PredictionExecution {
 	return tradeexec.PredictionExecution{
 		VenueServices: s.execution,
-		Open: func() (*predictions.PolymarketClient, *predictions.Store, error) {
-			rt, err := s.predictionsService()
-			if err != nil {
-				return nil, nil, err
-			}
-			return rt.client, rt.store, nil
-		},
-		Credentials: s.loadPolymarketL2Creds,
+		Runtime:       s.predictionsService, PredictionKeys: &s.predictionKeys, Targets: s.funds.PredictionTargets,
+		Credentials: s.predictionKeys.LoadCredentials,
 		Funding:     s.funds.PredictionFunding,
 	}
 }
@@ -99,7 +80,7 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 			return
 		}
 		q := r.URL.Query()
-		book, bErr := rt.client.FetchMarketBook(ctx, q.Get("marketId"), q.Get("slug"))
+		book, bErr := rt.Client.FetchMarketBook(ctx, q.Get("marketId"), q.Get("slug"))
 		if bErr != nil {
 			writeError(w, 502, bErr.Error())
 			return
@@ -123,7 +104,7 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 			writeError(w, 400, lErr.Error())
 			return
 		}
-		orders, err := rt.store.ListOrders(ctx, q.Get("marketId"), limit)
+		orders, err := rt.Store.ListOrders(ctx, q.Get("marketId"), limit)
 		if err != nil {
 			writeError(w, 500, err.Error())
 			return
@@ -222,7 +203,7 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 			return
 		}
 		q := r.URL.Query()
-		status, err := h.store.GetPolymarketL2Status(q.Get("walletId"), q.Get("network"))
+		status, err := h.store.predictionKeys.GetPolymarketL2Status(q.Get("walletId"), q.Get("network"))
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
@@ -259,7 +240,7 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 		}
 		if h.hasAnyOwnerAuth(ctx) {
 			res, ok := h.executeBoundEVMSign(w, r, ctx, token, rel, walletID, req, func(pCtx context.Context) (custody.EVMSignTypedDataRequest, func(context.Context) (any, error), error) {
-				return h.store.prepareDerivePolymarketL2Credentials(pCtx, walletID, req.Network)
+				return h.store.predictionExecution().PrepareDerivePolymarketL2Credentials(pCtx, walletID, req.Network)
 			}, writeDeriveErr)
 			if !ok {
 				return
@@ -267,7 +248,7 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 			writeJSON(w, 200, map[string]any{"status": res})
 			return
 		}
-		status, err := h.store.DerivePolymarketL2Credentials(ctx, walletID, req.Network)
+		status, err := h.store.predictionExecution().DerivePolymarketL2Credentials(ctx, walletID, req.Network)
 		if err != nil {
 			writeDeriveErr(w, err)
 			return
@@ -290,7 +271,7 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 			return
 		}
 		execCtx := ctx
-		if existing, found, gErr := rt.store.GetOrder(ctx, req.OrderID); gErr == nil && found && strings.EqualFold(existing.ExecutionMode, "live") {
+		if existing, found, gErr := rt.Store.GetOrder(ctx, req.OrderID); gErr == nil && found && strings.EqualFold(existing.ExecutionMode, "live") {
 			cancelWalletID := strings.TrimSpace(existing.WalletID)
 			if cancelWalletID == "" {
 				writeError(w, 400, "live order missing bound walletId")
@@ -302,7 +283,7 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 			}
 			execCtx = attachOwnerProofFromCtx(ctx, authCtx)
 		}
-		rec, err := h.store.CancelPolymarketOrder(execCtx, req.OrderID)
+		rec, err := h.store.predictionExecution().CancelPolymarketOrder(execCtx, req.OrderID)
 		if err != nil {
 			if errors.Is(err, predictions.ErrL2CredentialsRequired) {
 				writeJSON(w, 422, map[string]any{
@@ -357,7 +338,7 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 		q := r.URL.Query()
 		negRisk := strings.EqualFold(strings.TrimSpace(q.Get("negRisk")), "true") || strings.TrimSpace(q.Get("negRisk")) == "1"
 		force := strings.EqualFold(strings.TrimSpace(q.Get("force")), "true") || strings.TrimSpace(q.Get("force")) == "1"
-		readiness, err := h.store.CheckPolymarketPolygonReadiness(ctx, q.Get("walletId"), q.Get("network"), negRisk, force)
+		readiness, err := h.store.predictionExecution().CheckPolymarketPolygonReadiness(ctx, q.Get("walletId"), q.Get("network"), negRisk, force)
 		if err != nil {
 			if errors.Is(err, custody.ErrVaultLocked) || errors.Is(err, custody.ErrPolicyDenied) || errors.Is(err, custody.ErrRoleDenied) || errors.Is(err, custody.ErrWalletNotFound) {
 				writeCustodyError(w, err)
@@ -410,7 +391,7 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 			}
 			execCtx = attachOwnerProofFromCtx(ctx, authCtx)
 		}
-		result, readiness, err := h.store.ApprovePolymarketContracts(execCtx, walletID, req.Network, req.IncludeNegRisk, req.MaxApprovalUSD, req.DryRun)
+		result, readiness, err := h.store.predictionExecution().ApprovePolymarketContracts(execCtx, walletID, req.Network, req.IncludeNegRisk, req.MaxApprovalUSD, req.DryRun)
 		if err != nil {
 			if errors.Is(err, custody.ErrVaultLocked) || errors.Is(err, custody.ErrPolicyDenied) || errors.Is(err, custody.ErrRoleDenied) || errors.Is(err, custody.ErrWalletNotFound) || errors.Is(err, custody.ErrOwnerAuthRequired) {
 				writeCustodyError(w, err)
@@ -431,7 +412,7 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 		}
 		q := r.URL.Query()
 		force := strings.EqualFold(strings.TrimSpace(q.Get("force")), "true") || strings.TrimSpace(q.Get("force")) == "1"
-		summary, err := h.store.ListPolymarketPositions(ctx, q.Get("walletId"), force)
+		summary, err := h.store.predictionExecution().ListPolymarketPositions(ctx, q.Get("walletId"), force)
 		if err != nil {
 			if errors.Is(err, custody.ErrVaultLocked) || errors.Is(err, custody.ErrPolicyDenied) || errors.Is(err, custody.ErrRoleDenied) || errors.Is(err, custody.ErrWalletNotFound) {
 				writeCustodyError(w, err)
@@ -482,7 +463,7 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 			}
 			execCtx = attachOwnerProofFromCtx(ctx, authCtx)
 		}
-		result, positions, err := h.store.RedeemPolymarketPosition(execCtx, walletID, req.Network, req.ConditionID, req.NegRisk, req.YesAmountAtoms, req.NoAmountAtoms, req.DryRun)
+		result, positions, err := h.store.predictionExecution().RedeemPolymarketPosition(execCtx, walletID, req.Network, req.ConditionID, req.NegRisk, req.YesAmountAtoms, req.NoAmountAtoms, req.DryRun)
 		if err != nil {
 			if errors.Is(err, custody.ErrVaultLocked) || errors.Is(err, custody.ErrPolicyDenied) || errors.Is(err, custody.ErrRoleDenied) || errors.Is(err, custody.ErrWalletNotFound) || errors.Is(err, custody.ErrOwnerAuthRequired) {
 				writeCustodyError(w, err)
@@ -507,7 +488,7 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 			writeError(w, 400, lErr.Error())
 			return
 		}
-		markets, err := h.store.SearchPolymarketMarkets(ctx, q.Get("q"), limit)
+		markets, err := h.store.predictionExecution().SearchPolymarketMarkets(ctx, q.Get("q"), limit)
 		if err != nil {
 			if strings.Contains(err.Error(), "required") {
 				writeError(w, 400, err.Error())
@@ -584,7 +565,7 @@ func toolPolymarketRuleAudit(ctx context.Context, s *Store, _ string, args json.
 	if err != nil {
 		return nil, err
 	}
-	book, err := rt.client.FetchMarketBook(ctx, in.MarketID, in.Slug)
+	book, err := rt.Client.FetchMarketBook(ctx, in.MarketID, in.Slug)
 	if err != nil {
 		return nil, err
 	}

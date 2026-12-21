@@ -147,13 +147,23 @@ func PredictionEvidence(rec predictions.OrderRecord) (trade.PredictionRisk, stri
 // PredictionExecution is deliberately separate from the perpetuals router.
 type PredictionExecution struct {
 	*VenueServices
-	Open        func() (*predictions.PolymarketClient, *predictions.Store, error)
+	*PredictionKeys
+	Runtime     func() (*PredictionRuntime, error)
+	Targets     func(context.Context, custody.Backend, string) ([]tradeaccounts.PredictionTarget, error)
 	Credentials func(string, uint64) (*predictions.L2Credentials, error)
 	Funding     func(string) (tradeaccounts.PredictionFunding, error)
 }
 
+func (s PredictionExecution) open() (*predictions.PolymarketClient, *predictions.Store, error) {
+	rt, err := s.Runtime()
+	if err != nil {
+		return nil, nil, err
+	}
+	return rt.Client, rt.Store, nil
+}
+
 func (s PredictionExecution) Lookup(ctx context.Context, id string) (trade.PredictionRisk, string, bool, error) {
-	_, orders, err := s.Open()
+	_, orders, err := s.open()
 	if err != nil {
 		return trade.PredictionRisk{}, "", false, err
 	}
@@ -185,7 +195,7 @@ func (s PredictionExecution) Execute(ctx context.Context, req predictions.OrderR
 	if s.IsGlobalKillActive(ctx) {
 		return predictions.OrderRecord{}, errors.New("global kill switch is active; Polymarket execution halted")
 	}
-	client, orders, err := s.Open()
+	client, orders, err := s.open()
 	if err != nil {
 		return predictions.OrderRecord{}, err
 	}
@@ -240,7 +250,7 @@ func (s PredictionExecution) PrepareLive(ctx context.Context, req predictions.Or
 	if s.IsGlobalKillActive(ctx) {
 		return "", custody.EVMSignTypedDataRequest{}, nil, errors.New("global kill switch is active; Polymarket execution halted")
 	}
-	client, orders, err := s.Open()
+	client, orders, err := s.open()
 	if err != nil {
 		return "", custody.EVMSignTypedDataRequest{}, nil, err
 	}
@@ -347,7 +357,7 @@ func (s PredictionExecution) Sync(ctx context.Context, walletID, network string)
 	if err != nil {
 		return PolymarketOrderSyncResult{}, err
 	}
-	client, orders, err := s.Open()
+	client, orders, err := s.open()
 	if err != nil {
 		return PolymarketOrderSyncResult{}, err
 	}

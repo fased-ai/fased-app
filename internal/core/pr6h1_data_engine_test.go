@@ -1,6 +1,8 @@
 package core
 
 import (
+	"github.com/fased-ai/fased-app/internal/dataplugins"
+
 	"encoding/json"
 	"io"
 	"net/http"
@@ -27,16 +29,16 @@ func TestPR6H1FeedBootstrapScopesUserDisabledAndStorageEndpoints(t *testing.T) {
 		t.Fatalf("decode news bootstrap: %v", err)
 	}
 	_ = resp.Body.Close()
-	if newsBoot.Scope != "news" || !st.enabledMarketPluginIDs().Enabled("okx") || !st.enabledMarketPluginIDs().Enabled("coinbase") || !st.enabledMarketPluginIDs().Enabled("hyperliquid") {
+	if newsBoot.Scope != "news" || !st.feeds.EnabledMarketPluginIDs().Enabled("okx") || !st.feeds.EnabledMarketPluginIDs().Enabled("coinbase") || !st.feeds.EnabledMarketPluginIDs().Enabled("hyperliquid") {
 		t.Fatalf("news bootstrap did not enable core feeds: %+v", newsBoot)
 	}
-	if st.enabledMarketPluginIDs().Enabled("deribit") || st.enabledMarketPluginIDs().Enabled("bybit") {
+	if st.feeds.EnabledMarketPluginIDs().Enabled("deribit") || st.feeds.EnabledMarketPluginIDs().Enabled("bybit") {
 		t.Fatalf("news bootstrap should leave pro-only indicator feeds off until trading bootstrap")
 	}
 
 	// 2. Owner manually disables binance -> sets userDisabled=true.
 	off := false
-	if _, err := st.UpdateDataPlugin(t.Context(), "binance", DataPluginPatch{Enabled: &off}); err != nil {
+	if _, err := st.feeds.UpdateDataPlugin(t.Context(), "binance", dataplugins.DataPluginPatch{Enabled: &off}); err != nil {
 		t.Fatalf("disable binance: %v", err)
 	}
 
@@ -51,10 +53,10 @@ func TestPR6H1FeedBootstrapScopesUserDisabledAndStorageEndpoints(t *testing.T) {
 		t.Fatalf("decode trading bootstrap: %v", err)
 	}
 	_ = resp2.Body.Close()
-	if !st.enabledMarketPluginIDs().Enabled("deribit") || !st.enabledMarketPluginIDs().Enabled("bybit") || !st.enabledMarketPluginIDs().Enabled("kraken") || !st.enabledMarketPluginIDs().Enabled("fred") {
+	if !st.feeds.EnabledMarketPluginIDs().Enabled("deribit") || !st.feeds.EnabledMarketPluginIDs().Enabled("bybit") || !st.feeds.EnabledMarketPluginIDs().Enabled("kraken") || !st.feeds.EnabledMarketPluginIDs().Enabled("fred") {
 		t.Fatalf("trading bootstrap did not enable pro indicator feeds: %+v", tradeBoot)
 	}
-	if st.enabledMarketPluginIDs().Enabled("binance") {
+	if st.feeds.EnabledMarketPluginIDs().Enabled("binance") {
 		t.Fatalf("trading bootstrap must respect manual userDisabled on binance")
 	}
 	foundSkipped := false
@@ -73,7 +75,7 @@ func TestPR6H1FeedBootstrapScopesUserDisabledAndStorageEndpoints(t *testing.T) {
 		t.Fatalf("POST feeds/bootstrap(forceReset) = %d", resp3.StatusCode)
 	}
 	_ = resp3.Body.Close()
-	if !st.enabledMarketPluginIDs().Enabled("binance") {
+	if !st.feeds.EnabledMarketPluginIDs().Enabled("binance") {
 		t.Fatalf("expected binance re-enabled after forceReset=true")
 	}
 
@@ -83,26 +85,33 @@ func TestPR6H1FeedBootstrapScopesUserDisabledAndStorageEndpoints(t *testing.T) {
 		if id == "rugcheck" || id == "kraken" {
 			continue
 		}
-		if _, err := st.UpdateDataPlugin(t.Context(), id, DataPluginPatch{Enabled: &off}); err != nil {
+		if _, err := st.feeds.UpdateDataPlugin(t.Context(), id, dataplugins.DataPluginPatch{Enabled: &off}); err != nil {
 			t.Fatalf("disable %s: %v", id, err)
 		}
 	}
 	// Also simulate kraken never having been enabled before Stop Feeds.
-	if _, err := st.UpdateDataPlugin(t.Context(), "kraken", DataPluginPatch{Enabled: &off}); err != nil {
+	if _, err := st.feeds.UpdateDataPlugin(t.Context(), "kraken", dataplugins.DataPluginPatch{Enabled: &off}); err != nil {
 		t.Fatalf("disable kraken: %v", err)
 	}
 	// Clear kraken UserDisabled directly to mirror a feed that was never enabled prior to Stop Feeds.
-	st.pluginsMu.Lock()
-	if doc, err := st.loadDataPluginsLocked(); err == nil {
-		for i := range doc.Plugins {
-			if doc.Plugins[i].ID == "kraken" {
-				doc.Plugins[i].UserDisabled = false
-			}
-		}
-		_ = st.saveDataPluginsLocked(doc)
+	var doc dataplugins.Document
+	raw, readErr := readPrivateFile(st.feeds.DataPluginsPath())
+	if readErr != nil {
+		t.Fatal(readErr)
 	}
-	st.pluginsMu.Unlock()
-	if st.enabledMarketPluginIDs().Enabled("hyperliquid") {
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	for i := range doc.Plugins {
+		if doc.Plugins[i].ID == "kraken" {
+			doc.Plugins[i].UserDisabled = false
+		}
+	}
+	if err := WritePrivateJSON(st.feeds.DataPluginsPath(), doc); err != nil {
+		t.Fatal(err)
+	}
+	st.feeds.Invalidate()
+	if st.feeds.EnabledMarketPluginIDs().Enabled("hyperliquid") {
 		t.Fatalf("expected all feeds stopped")
 	}
 	respRecover := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/market/core-feeds/start", ts.URL, token, csrf, "", "application/json")
@@ -110,7 +119,7 @@ func TestPR6H1FeedBootstrapScopesUserDisabledAndStorageEndpoints(t *testing.T) {
 		t.Fatalf("POST core-feeds/start recovery = %d", respRecover.StatusCode)
 	}
 	_ = respRecover.Body.Close()
-	if !st.enabledMarketPluginIDs().Enabled("hyperliquid") || !st.enabledMarketPluginIDs().Enabled("okx") {
+	if !st.feeds.EnabledMarketPluginIDs().Enabled("hyperliquid") || !st.feeds.EnabledMarketPluginIDs().Enabled("okx") {
 		t.Fatalf("expected core-feeds/start after Stop All Feeds to recover feeds cleanly")
 	}
 

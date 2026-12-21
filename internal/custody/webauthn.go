@@ -456,7 +456,7 @@ func (s *Service) BeginPasskeyAssertion(ctx context.Context, rpID, origin, actio
 	if err != nil {
 		return PasskeyAssertOptions{}, err
 	}
-	act, wid := normalizeOwnerScope(action, walletID)
+	act, wid := NormalizeOwnerScope(action, walletID)
 	if act == "" {
 		return PasskeyAssertOptions{}, errors.New("owner authorization action required")
 	}

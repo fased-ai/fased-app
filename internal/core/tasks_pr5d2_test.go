@@ -327,7 +327,7 @@ func TestPR5D2WorkflowPendingApprovalPulsesAndTelegramApprove(t *testing.T) {
 	if rejResp.Code != http.StatusOK || !strings.Contains(rejResp.Body.String(), `"rejected"`) {
 		t.Fatalf("POST reject approval failed (%d): %s", rejResp.Code, rejResp.Body.String())
 	}
-	afterAp, err := s.ListPendingApprovals(ctx, 20)
+	afterAp, err := s.History.ListPendingApprovals(ctx, 20)
 	if err != nil || len(afterAp) != 0 {
 		t.Fatalf("expected 0 pending approvals after reject, got %+v err=%v", afterAp, err)
 	}

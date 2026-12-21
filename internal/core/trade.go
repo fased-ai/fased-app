@@ -53,6 +53,13 @@ func (s *Store) tradeService() (*trade.Service, error) {
 		FastLaneReader:     s.hl.HyperliquidFastLaneTelemetry,
 		FundingRateReader:  live.FundingBPS,
 		ExternalKillActive: s.isExternalKillActiveForTrade,
+		PauseTrading: func(ctx context.Context, reason string) error {
+			eng, err := s.existingTasksEngine()
+			if err != nil || eng == nil {
+				return err
+			}
+			return eng.PauseTrading(ctx, reason)
+		},
 		ExecutionProfile: func() string {
 			if rt := s.stage4Runtime(); rt != nil {
 				return string(rt.profile)
@@ -949,58 +956,12 @@ func toolGetKillSwitchStatus(ctx context.Context, s *Store, _ string, rawArgs js
 	}, nil
 }
 
-// draftPaperTradeOrderArgs restricts AI/MCP draft_trade_order strictly to simulated paper parameters.
-// Live accountId, executionMode, agentId, botId, and source fields are rejected by DisallowUnknownFields.
-type draftPaperTradeOrderArgs struct {
-	Venue           string  `json:"venue,omitempty"`
-	Symbol          string  `json:"symbol"`
-	Interval        string  `json:"interval,omitempty"`
-	Strategy        string  `json:"strategy,omitempty"`
-	Side            string  `json:"side"`
-	Quantity        float64 `json:"quantity"`
-	EntryPrice      float64 `json:"entryPrice,omitempty"`
-	StopPrice       float64 `json:"stopPrice,omitempty"`
-	TargetPrice     float64 `json:"targetPrice,omitempty"`
-	ATRMultiplier   float64 `json:"atrMultiplier,omitempty"`
-	GridLower       float64 `json:"gridLower,omitempty"`
-	GridUpper       float64 `json:"gridUpper,omitempty"`
-	GridLevels      int     `json:"gridLevels,omitempty"`
-	Slices          int     `json:"slices,omitempty"`
-	IntervalSeconds int     `json:"intervalSeconds,omitempty"`
-	AgentNote       string  `json:"agentNote,omitempty"`
-}
-
-func (a draftPaperTradeOrderArgs) toPaperOrderRequest() trade.OrderRequest {
-	return trade.OrderRequest{
-		Venue:           a.Venue,
-		Symbol:          a.Symbol,
-		Interval:        a.Interval,
-		Mode:            trade.ModeAIAgent,
-		Strategy:        a.Strategy,
-		Side:            a.Side,
-		Quantity:        a.Quantity,
-		AccountID:       trade.ExecutionModePaper,
-		ExecutionMode:   trade.ExecutionModePaper,
-		Source:          trade.SourceAIAgent,
-		EntryPrice:      a.EntryPrice,
-		StopPrice:       a.StopPrice,
-		TargetPrice:     a.TargetPrice,
-		ATRMultiplier:   a.ATRMultiplier,
-		GridLower:       a.GridLower,
-		GridUpper:       a.GridUpper,
-		GridLevels:      a.GridLevels,
-		Slices:          a.Slices,
-		IntervalSeconds: a.IntervalSeconds,
-		AgentNote:       a.AgentNote,
-	}
-}
-
 func previewDraftTradeOrder(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (agents.Draft, error) {
-	var args draftPaperTradeOrderArgs
-	if err := decodeToolArgs(rawArgs, &args); err != nil {
+	req, err := tradeexec.ParsePaperOrderDraft(rawArgs, decodeToolArgs)
+	if err != nil {
 		return agents.Draft{}, err
 	}
-	norm, err := trade.NormalizeOrderRequest(args.toPaperOrderRequest())
+	norm, err := trade.NormalizeOrderRequest(req)
 	if err != nil {
 		return agents.Draft{}, err
 	}
@@ -1016,11 +977,10 @@ func previewDraftTradeOrder(ctx context.Context, s *Store, _ string, rawArgs jso
 }
 
 func executeDraftTradeOrder(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var args draftPaperTradeOrderArgs
-	if err := decodeToolArgs(rawArgs, &args); err != nil {
+	req, err := tradeexec.ParsePaperOrderDraft(rawArgs, decodeToolArgs)
+	if err != nil {
 		return nil, err
 	}
-	req := args.toPaperOrderRequest()
 	svc, err := s.tradeService()
 	if err != nil {
 		return nil, err
