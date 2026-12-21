@@ -2,6 +2,7 @@ package marketdata
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -13,7 +14,11 @@ const (
 )
 
 type recorderRuntime struct {
+	control     sync.Mutex     // serialize persisted config, worker replacement and shutdown
+	active      RecorderConfig // immutable worker snapshot under control
+	closed      bool
 	mu          sync.Mutex
+	gaps        map[[4]string]RecordingGap
 	running     bool
 	startedAt   int64
 	lastFlushAt int64
@@ -29,6 +34,10 @@ func (s *Service) RecorderStatus(ctx context.Context) (RecorderStatus, error) {
 	if err != nil {
 		return RecorderStatus{}, err
 	}
+	gaps, err := s.store.recorderGaps(ctx)
+	if err != nil {
+		return RecorderStatus{}, err
+	}
 	parts, diskBytes, trades, snaps, derivs, liqs := s.store.RecorderStorageStats(ctx)
 
 	s.rec.mu.Lock()
@@ -37,10 +46,13 @@ func (s *Service) RecorderStatus(ctx context.Context) (RecorderStatus, error) {
 	lastFlushAt := s.rec.lastFlushAt
 	lastPruneAt := s.rec.lastPruneAt
 	lastError := s.rec.lastError
+	for _, g := range s.rec.gaps {
+		gaps = append(gaps, g)
+	}
 	s.rec.mu.Unlock()
 
 	return RecorderStatus{
-		Enabled:           cfg.Enabled,
+		Gaps: gaps, Enabled: cfg.Enabled,
 		Running:           running,
 		StartedAt:         startedAt,
 		TrackedSymbols:    len(cfg.Symbols),
@@ -59,12 +71,20 @@ func (s *Service) RecorderStatus(ctx context.Context) (RecorderStatus, error) {
 
 // UpdateRecorderConfig saves the recorder configuration and starts/restarts or stops the background daemon.
 func (s *Service) UpdateRecorderConfig(ctx context.Context, cfg RecorderConfig) (RecorderStatus, error) {
+	s.rec.control.Lock()
+	defer s.rec.control.Unlock()
+	if s.rec.closed {
+		return RecorderStatus{}, errors.New("marketdata service closed")
+	}
+	if err := s.checkRecorderSources(cfg); err != nil {
+		return RecorderStatus{}, err
+	}
 	saved, err := s.store.SaveRecorderConfig(ctx, cfg)
 	if err != nil {
 		return RecorderStatus{}, err
 	}
-	s.StopRecorder()
-	if saved.Enabled && len(saved.Symbols) > 0 {
+	s.stopRecorder()
+	if saved.active() {
 		s.startRecorderLoop(saved)
 	}
 	return s.RecorderStatus(ctx)
@@ -92,6 +112,40 @@ func (s *Service) StopRecorder() {
 	if s == nil {
 		return
 	}
+	s.rec.control.Lock()
+	defer s.rec.control.Unlock()
+	s.stopRecorder()
+}
+
+func (s *Service) checkRecorderSources(cfg RecorderConfig) error {
+	if cfg.active() {
+		enabled := s.providerPolicy()
+		for _, t := range cfg.Symbols {
+			if !enabled(EffectiveVenue(t.Venue, "")) {
+				return ErrDisabled
+			}
+		}
+	}
+	return nil
+}
+
+func (cfg RecorderConfig) active() bool { return cfg.Enabled && len(cfg.Symbols) > 0 }
+
+// RecheckRecorderSources runs after the settings write releases its lock.
+// Stop the worker and drain captured data, retaining the saved opt-in.
+func (s *Service) RecheckRecorderSources() {
+	s.rec.control.Lock()
+	defer s.rec.control.Unlock()
+	if err := s.checkRecorderSources(s.rec.active); err != nil {
+		s.stopRecorder()
+		s.rec.mu.Lock()
+		s.rec.lastError = err.Error()
+		s.rec.mu.Unlock()
+	}
+}
+
+func (s *Service) stopRecorder() {
+	s.rec.active = RecorderConfig{}
 	s.rec.mu.Lock()
 	cancel := s.rec.cancel
 	done := s.rec.done
@@ -108,6 +162,7 @@ func (s *Service) StopRecorder() {
 }
 
 func (s *Service) startRecorderLoop(cfg RecorderConfig) {
+	s.rec.active = cfg
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 
@@ -127,6 +182,11 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 	}
 	if cfg.RecordLiquidations {
 		recFilters = append(recFilters, Filter{Type: "liquidation"})
+	}
+	if cfg.RecordOrderbook {
+		for _, t := range cfg.Symbols {
+			recFilters = append(recFilters, Filter{Type: "orderbook", Venue: t.Venue, Symbol: t.Symbol})
+		}
 	}
 	var evCh <-chan Event
 	var unsub func()
@@ -149,7 +209,7 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 			targetSet[t.Venue+":"+canon] = t
 			targetSet[t.Venue+":"+t.Symbol] = t
 			baseSet[NormalizeBaseAsset(firstNonEmptyStr(t.Base, t.Symbol))] = true
-			releases = append(releases, s.AcquireFeed(t.Venue, t.Symbol))
+			releases = append(releases, s.hub.acquire(ctx, t.Venue, t.Symbol))
 		}
 		if cfg.RecordLiquidations {
 			for base := range baseSet {
@@ -191,6 +251,7 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 				if len(batch.liqs) > 0 {
 					retryLiqs = append(retryLiqs, batch.liqs...)
 				}
+				s.flushRecordingGaps()
 				if len(retryTrades) == 0 && len(retryLiqs) == 0 {
 					flushHasRetry.Store(false)
 					continue
@@ -198,13 +259,28 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 				fCtx, fCancel := context.WithTimeout(context.Background(), 4*time.Second)
 				flushed := false
 				var lastErrMsg string
+				if !s.historySpace(len(retryTrades) + len(retryLiqs)) {
+					s.noteRecordingGap("", "", "feed", errHistorySpace.Error())
+					retryTrades = nil
+					retryLiqs = nil
+					flushHasRetry.Store(false)
+					fCancel()
+					continue
+				}
 				if len(retryTrades) > 0 {
 					if err := s.store.InsertRecordedTrades(fCtx, retryTrades); err == nil {
 						flushed = true
 						retryTrades = retryTrades[:0]
+					} else if err == errConflictingTrade {
+						// Independent rows have committed. Never replay a contradictory batch.
+						lastErrMsg = err.Error()
+						s.noteRecordingGap("", "", "trade", lastErrMsg)
+						retryTrades = retryTrades[:0]
 					} else {
+						s.noteRecordingGap("", "", "feed", "write failure")
 						lastErrMsg = err.Error()
 						if len(retryTrades) > maxPendingRecTrades {
+							s.noteRecordingGap("", "", "trade", "queue overflow")
 							retryTrades = append([]RecordedTrade(nil), retryTrades[len(retryTrades)-maxPendingRecTrades:]...)
 						}
 					}
@@ -215,9 +291,11 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 						retryLiqs = retryLiqs[:0]
 					} else {
 						if lastErrMsg == "" {
+							s.noteRecordingGap("", "", "feed", "write failure")
 							lastErrMsg = err.Error()
 						}
 						if len(retryLiqs) > maxPendingRecLiqs {
+							s.noteRecordingGap("", "", "liquidation", "queue overflow")
 							retryLiqs = append([]LiquidationEvent(nil), retryLiqs[len(retryLiqs)-maxPendingRecLiqs:]...)
 						}
 					}
@@ -245,7 +323,10 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 
 		// enqueueFlush swaps double buffers and hands off SQLite persistence asynchronously so the WS loop never stalls.
 		enqueueFlush := func(blocking bool) {
-			if len(pendingTrades) == 0 && len(pendingLiqs) == 0 && !flushHasRetry.Load() {
+			s.rec.mu.Lock()
+			hasGaps := len(s.rec.gaps) > 0
+			s.rec.mu.Unlock()
+			if !hasGaps && len(pendingTrades) == 0 && len(pendingLiqs) == 0 && !flushHasRetry.Load() {
 				return
 			}
 			batch := recFlushBatch{
@@ -269,9 +350,11 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 			default:
 				// Backpressure: keep accumulating bounded in-memory buffers until worker drains.
 				if len(pendingTrades) > maxPendingRecTrades {
+					s.noteRecordingGap("", "", "trade", "queue overflow")
 					pendingTrades = append([]RecordedTrade(nil), pendingTrades[len(pendingTrades)-maxPendingRecTrades:]...)
 				}
 				if len(pendingLiqs) > maxPendingRecLiqs {
+					s.noteRecordingGap("", "", "liquidation", "queue overflow")
 					pendingLiqs = append([]LiquidationEvent(nil), pendingLiqs[len(pendingLiqs)-maxPendingRecLiqs:]...)
 				}
 			}
@@ -285,6 +368,7 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 			enqueueFlush(true)
 			close(flushCh)
 			flushWG.Wait()
+			s.flushRecordingGaps()
 		}()
 
 		spawnCaptureSnapshots := func() {
@@ -300,19 +384,33 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 				snapBatch := make([]OrderBookSnapshot, 0, len(cfg.Symbols))
 				for _, t := range cfg.Symbols {
 					if sCtx.Err() != nil {
-						return
+						break
 					}
 					book, err := s.GetOrderBook(sCtx, t.Venue, t.Symbol, 25)
-					if err != nil {
+					book.AvailableAtMs = s.now().UnixMilli()
+					if err != nil || len(book.Asks) == 0 || len(book.Bids) == 0 || book.Time <= 0 || book.Time > book.AvailableAtMs || book.Source == "sequence-gap" {
+						if ctx.Err() == nil {
+							s.noteRecordingGap(t.Venue, t.Symbol, "depth", "missing snapshot")
+						}
 						continue
 					}
 					snapBatch = append(snapBatch, book)
 				}
 				if len(snapBatch) > 0 {
-					if err := s.store.InsertRecordedBookSnapshots(sCtx, snapBatch); err == nil {
+					if !s.historySpace(len(snapBatch) * 32) {
+						s.noteRecordingGap("", "", "depth", errHistorySpace.Error())
+						return
+					}
+					// Stop cancels provider requests. Drain captured rows within the same
+					// bounded write window as the trade recorder before closing SQLite.
+					writeCtx, cancelWrite := context.WithTimeout(context.Background(), 4*time.Second)
+					defer cancelWrite()
+					if err := s.store.InsertRecordedBookSnapshots(writeCtx, snapBatch); err == nil {
 						s.rec.mu.Lock()
 						s.rec.lastFlushAt = s.now().UTC().Unix()
 						s.rec.mu.Unlock()
+					} else {
+						s.noteRecordingGap("", "", "depth", "write failure")
 					}
 				}
 			}()
@@ -331,7 +429,7 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 				var derivBatch []DerivativeSnapshot
 				for base := range baseSet {
 					if dCtx.Err() != nil {
-						return
+						break
 					}
 					comp, err := s.GetCrossExchangeComposite(dCtx, base, 3600)
 					if err != nil {
@@ -363,10 +461,18 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 					}
 				}
 				if len(derivBatch) > 0 && cfg.RecordDerivatives {
-					if err := s.store.InsertRecordedDerivatives(dCtx, derivBatch); err == nil {
+					if !s.historySpace(len(derivBatch)) {
+						s.noteRecordingGap("", "", "derivatives", errHistorySpace.Error())
+						return
+					}
+					writeCtx, cancelWrite := context.WithTimeout(context.Background(), 4*time.Second)
+					defer cancelWrite()
+					if err := s.store.InsertRecordedDerivatives(writeCtx, derivBatch); err == nil {
 						s.rec.mu.Lock()
 						s.rec.lastFlushAt = s.now().UTC().Unix()
 						s.rec.mu.Unlock()
+					} else {
+						s.noteRecordingGap("", "", "derivatives", "write failure")
 					}
 				}
 			}()
@@ -376,15 +482,32 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 		spawnCaptureSnapshots()
 		spawnCaptureDerivatives()
 
+		stop := ctx.Done()
+		var previous uint64
 		for {
 			select {
-			case <-ctx.Done():
-				return
+			case <-stop:
+				// Stop new deliveries, then drain the finite buffered tail.
+				if unsub == nil {
+					return
+				}
+				unsub()
+				stop = nil
 			case ev, ok := <-evCh:
 				if !ok {
 					return
 				}
+				if ev.Gap || ev.Delivery != previous+1 {
+					// This subscription multiplexes targets. The evicted event
+					// may belong to a different instrument from the next arrival.
+					s.noteRecordingGap("", "", "feed", "delivery gap")
+				}
+				previous = ev.Delivery
 				switch ev.Type {
+				case "orderbook":
+					if book, ok := ev.Payload.(OrderBookSnapshot); ok && book.Source == "sequence-gap" {
+						s.noteRecordingGap(ev.Venue, ev.Symbol, "depth", "sequence gap")
+					}
 				case "trade":
 					if !cfg.RecordTrades {
 						continue
@@ -423,6 +546,7 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 						}
 					}
 					if len(pendingTrades) > maxPendingRecTrades {
+						s.noteRecordingGap("", "", "trade", "queue overflow")
 						pendingTrades = append([]RecordedTrade(nil), pendingTrades[len(pendingTrades)-maxPendingRecTrades:]...)
 					}
 					if len(pendingTrades) >= 200 {
@@ -435,6 +559,7 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 					if liq, ok := ev.Payload.(LiquidationEvent); ok {
 						pendingLiqs = append(pendingLiqs, liq)
 						if len(pendingLiqs) > maxPendingRecLiqs {
+							s.noteRecordingGap("", "", "liquidation", "queue overflow")
 							pendingLiqs = append([]LiquidationEvent(nil), pendingLiqs[len(pendingLiqs)-maxPendingRecLiqs:]...)
 						}
 						if len(pendingLiqs) >= 50 {
@@ -456,4 +581,52 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 			}
 		}
 	}()
+}
+
+func (s *Service) noteRecordingGap(venue, symbol, stream, reason string) {
+	now := s.now().Unix()
+	key := [4]string{venue, symbol, stream, reason}
+	s.rec.mu.Lock()
+	defer s.rec.mu.Unlock()
+	if s.rec.gaps == nil {
+		s.rec.gaps = make(map[[4]string]RecordingGap)
+	}
+	g, ok := s.rec.gaps[key]
+	if !ok {
+		g = RecordingGap{Venue: venue, Symbol: symbol, Stream: stream, Reason: reason, First: now}
+	}
+	g.Last = now
+	s.rec.gaps[key] = g
+}
+
+// Fold repeated failures off the feed path. Retain evidence for a later flush
+// if the metadata store was unavailable during a data partition failure.
+func (s *Service) flushRecordingGaps() {
+	s.rec.mu.Lock()
+	pending := s.rec.gaps
+	s.rec.gaps = nil
+	s.rec.mu.Unlock()
+	if len(pending) == 0 {
+		return
+	}
+	batch := make([]RecordingGap, 0, len(pending))
+	for _, g := range pending {
+		batch = append(batch, g)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := s.store.saveRecorderGaps(ctx, batch); err != nil {
+		s.rec.mu.Lock()
+		if s.rec.gaps == nil {
+			s.rec.gaps = make(map[[4]string]RecordingGap)
+		}
+		for k, g := range pending {
+			if next, ok := s.rec.gaps[k]; ok {
+				g.Last = max(g.Last, next.Last)
+			}
+			s.rec.gaps[k] = g
+		}
+		s.rec.lastError = err.Error()
+		s.rec.mu.Unlock()
+	}
 }

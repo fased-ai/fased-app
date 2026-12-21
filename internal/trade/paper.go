@@ -238,6 +238,7 @@ type paperCloseEvent struct {
 }
 
 type paperFillSpec struct {
+	DepthPriced       bool
 	PlanID            string
 	TaskID            string
 	Venue             string
@@ -246,6 +247,7 @@ type paperFillSpec struct {
 	Strategy          string
 	Quantity          float64
 	RefPrice          float64
+	LimitPrice        float64
 	IsMaker           bool
 	ReduceOnly        bool
 	Leverage          uint32
@@ -348,10 +350,22 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 	feeRate := acc.MakerFeeBps / 10_000.0
 	if !spec.IsMaker {
 		slip := acc.SlippageBps / 10_000.0
+		if spec.DepthPriced {
+			slip = 0
+		}
 		if spec.Side == SideBuy {
 			execPrice = spec.RefPrice * (1 + slip)
 		} else {
 			execPrice = math.Max(1e-12, spec.RefPrice*(1-slip))
+		}
+		// Price improvement is allowed, but simulated slippage must never
+		// execute a marketable limit beyond its reviewed price.
+		if spec.LimitPrice > 0 {
+			if spec.Side == SideBuy {
+				execPrice = min(execPrice, spec.LimitPrice)
+			} else {
+				execPrice = max(execPrice, spec.LimitPrice)
+			}
 		}
 		liquidity = "taker"
 		if spec.LiquidityOverride != "" {
@@ -937,6 +951,9 @@ func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, no
 	// and ratchet attached percentage trailing stops favorably.
 	for i := range openPos {
 		p := &openPos[i]
+		if nowSec < max(p.OpenedAt, p.UpdatedAt) {
+			continue
+		}
 		for _, tk := range ticks {
 			if !isFinitePositive(tk.price) {
 				continue
@@ -1290,7 +1307,7 @@ func (s *Service) dispatchPaperSideEffects(ctx context.Context, closes []paperCl
 	if lossDelta > 0 {
 		s.opMu.Lock()
 		if pol, pErr := s.refreshPolicyDay(ctx); pErr == nil {
-			pol.DailyLossUSD = roundUSD(pol.DailyLossUSD + lossDelta)
+			pol.Simulation.Paper.DailyLossUSD = roundUSD(pol.Simulation.Paper.DailyLossUSD + lossDelta)
 			_ = s.store.savePolicy(ctx, pol)
 		}
 		s.opMu.Unlock()
@@ -1323,8 +1340,12 @@ func (s *Service) ProcessTick(ctx context.Context, venue, symbol string, price f
 	if err != nil {
 		return 0, nil
 	}
+	now := s.now().UTC().Unix()
 	if tsSec <= 0 {
-		tsSec = s.now().UTC().Unix()
+		tsSec = now
+	}
+	if tsSec > now {
+		return 0, errors.New("paper tick after decision time")
 	}
 	if handled, fErr := s.fastProcessTick(ctx, normVenue, normSym, price, tsSec); fErr != nil || handled {
 		return 0, fErr
@@ -1409,8 +1430,12 @@ func (s *Service) ProcessAllMids(ctx context.Context, venue string, mids map[str
 	if err != nil {
 		return 0, nil
 	}
+	now := s.now().UTC().Unix()
 	if tsSec <= 0 {
-		tsSec = s.now().UTC().Unix()
+		tsSec = now
+	}
+	if tsSec > now {
+		return 0, errors.New("paper tick after decision time")
 	}
 	if handled, fErr := s.fastProcessAllMids(ctx, normVenue, mids, tsSec); fErr != nil || handled {
 		return 0, fErr
@@ -2095,7 +2120,13 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 		return totalRes, errors.New("nil plan")
 	}
 	applyAndTrack := func(side string, qty, px float64, isMaker, reduceOnly bool, attachStop, attachTarget float64, attachLegs []TakeProfitLeg, attachBE bool, attachTrail float64, note string) (paperFillResult, error) {
+		var limit float64
+		if plan.Strategy == StrategyLimit || plan.Strategy == StrategyIceberg {
+			limit = plan.EntryPrice
+		}
 		res, err := s.applyPaperFillLocked(ctx, paperFillSpec{
+			DepthPriced:      plan.Depth != nil,
+			LimitPrice:       limit,
 			PlanID:           plan.ID,
 			TaskID:           plan.BotID,
 			Venue:            plan.Venue,
@@ -2144,6 +2175,29 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 		return res, nil
 	}
 
+	if d := plan.Depth; d != nil {
+		plan.Status = StatusCancelled
+		if d.ExecutableQty == 0 {
+			plan.LastError = "Insufficient matching depth. No fill."
+			return totalRes, nil
+		}
+		res, err := applyAndTrack(plan.Side, d.ExecutableQty, d.VWAP, false, plan.ReduceOnly, plan.StopPrice, plan.TargetPrice, plan.TakeProfitLegs, plan.BreakevenOnTP1, plan.TrailPercent, "depth_"+plan.TimeInForce)
+		if err != nil {
+			return totalRes, err
+		}
+		plan.FilledQty, plan.AvgFillPrice = res.FilledQty, res.FillPrice
+		plan.FeeUSD, plan.RealizedPnLUSD = res.FeeUSD, res.RealizedPnLUSD
+		if plan.Strategy == StrategyMarket {
+			plan.EntryPrice = res.FillPrice
+		}
+		plan.UnrealizedPnLUSD = calcUnrealizedPnL(plan.Side, res.FilledQty, res.FillPrice, markPrice)
+		if res.FilledQty >= plan.Quantity {
+			plan.Status = StatusFilled
+		} else {
+			plan.LastError = "Partial fill. Unfilled remainder cancelled."
+		}
+		return totalRes, nil
+	}
 	switch plan.Strategy {
 	case StrategyMarket:
 		res, err := applyAndTrack(plan.Side, plan.Quantity, markPrice, false, plan.ReduceOnly, plan.StopPrice, plan.TargetPrice, plan.TakeProfitLegs, plan.BreakevenOnTP1, plan.TrailPercent, "market")
@@ -2226,7 +2280,7 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 			return totalRes, fmt.Errorf("%w: post-only (Alo) iceberg order would cross market price %.4f", ErrRiskRejected, markPrice)
 		}
 		if crossing {
-			res, err := applyAndTrack(plan.Side, plan.ActiveClipQty, plan.EntryPrice, false, plan.ReduceOnly, plan.StopPrice, plan.TargetPrice, plan.TakeProfitLegs, plan.BreakevenOnTP1, plan.TrailPercent, "iceberg_clip_1")
+			res, err := applyAndTrack(plan.Side, plan.ActiveClipQty, markPrice, false, plan.ReduceOnly, plan.StopPrice, plan.TargetPrice, plan.TakeProfitLegs, plan.BreakevenOnTP1, plan.TrailPercent, "iceberg_clip_1")
 			if err != nil {
 				return totalRes, err
 			}
@@ -2375,7 +2429,19 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 }
 
 func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles []marketdata.Candle, nowSec int64) (OrderPlan, bool, float64, bool, bool, *tradeAlert, []paperCloseEvent, []PaperFill) {
+	if nowSec < max(p.CreatedAt, p.UpdatedAt) {
+		return p, false, 0, false, false, nil, nil, nil
+	}
 	latest := candles[len(candles)-1]
+	// A partial bar may contain extremes from before the order existed.
+	// Use only the current quote until a full post-order bar is available.
+	if latest.Time < p.CreatedAt {
+		step, err := marketdata.IntervalSeconds(p.Interval)
+		if err != nil || latest.Time+step <= p.CreatedAt || latest.AvailableAt > 0 && latest.AvailableAt < p.CreatedAt {
+			return p, false, 0, false, false, nil, nil, nil
+		}
+		latest.Open, latest.High, latest.Low = latest.Close, latest.Close, latest.Close
+	}
 	p.MarkPrice = latest.Close
 	changed := false
 	var lossDelta float64

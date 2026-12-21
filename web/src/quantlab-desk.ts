@@ -915,11 +915,6 @@ export type TradeChartHandoff =
       symbol: string;
     }
   | {
-      kind: "select_account";
-      accountId: string;
-      vaultAddress?: string;
-    }
-  | {
       kind: "prefill_idea";
       venue: string;
       symbol: string;
@@ -1035,20 +1030,6 @@ export function consumeTradeChartHandoff(
             : undefined,
         venue: parsed.venue,
         symbol: parsed.symbol,
-      };
-    }
-    if (
-      parsed.kind === "select_account" &&
-      typeof parsed.accountId === "string" &&
-      parsed.accountId.trim() !== ""
-    ) {
-      return {
-        kind: "select_account",
-        accountId: parsed.accountId.trim(),
-        vaultAddress:
-          typeof parsed.vaultAddress === "string" && parsed.vaultAddress.trim()
-            ? parsed.vaultAddress.trim()
-            : undefined,
       };
     }
     if (

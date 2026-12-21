@@ -45,7 +45,7 @@ func TestWave3GetScriptResolveProgramAndEvalGuards(t *testing.T) {
 	candles := wave3SyntheticCandles(120)
 	svc, err := NewService(Config{
 		DataDir: t.TempDir(),
-		Now:     func() time.Time { return time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC) },
+		Now:     func() time.Time { return time.Unix(candles[len(candles)-1].Time+3600, 0).UTC() },
 		MarketReader: func(_ context.Context, _, _, _ string, limit int) ([]marketdata.Candle, error) {
 			if limit < len(candles) {
 				return candles[:limit], nil

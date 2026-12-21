@@ -1,3 +1,4 @@
+import { saveTaskDraft } from "../../tasks";
 import { useEffect, useMemo, useState } from "react";
 import { useCore } from "../../core";
 import { useUI } from "../../ui-preferences";
@@ -313,19 +314,16 @@ export function MarketIntelPanel({
       return;
     }
     try {
-      sessionStorage.setItem(
-        "fased.task.draft.v1",
-        JSON.stringify({
-          name: `${symbol} ${ev.shortLabel} Risk Gate`,
-          goalDomain: "trading",
-          goalObjective: `Pause live trading around ${ev.title}`,
-          scheduleKind: "interval",
-          intervalSec: 60,
-          venue,
-          symbol,
-          macroBlackoutMin: 30,
-        }),
-      );
+      saveTaskDraft({
+        name: `${symbol} ${ev.shortLabel} Risk Gate`,
+        goalDomain: "trading",
+        goalObjective: `Pause live trading around ${ev.title}`,
+        scheduleKind: "interval",
+        intervalSec: 60,
+        venue,
+        symbol,
+        macroBlackoutMin: 30,
+      });
       window.location.hash = "#tasks";
     } catch {
       /* ignore storage errors */

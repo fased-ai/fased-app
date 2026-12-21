@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/onchain"
 )
 
@@ -127,5 +128,73 @@ func TestEngineHasInFlightExecutionTracksSelfKeeperAndReviews(t *testing.T) {
 	}
 	if eng.HasInFlightExecution() {
 		t.Fatal("expected HasInFlightExecution() == false after SubmitReveal completes")
+	}
+}
+
+func TestRecoveryReceiptAndPriceOverflow(t *testing.T) {
+	ctx := t.Context()
+	cfg := Config{DataDir: t.TempDir(), FixtureMode: true}
+	e, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, off := e.Subscribe()
+	defer off()
+	for i := 0; i < cap(ch); i++ {
+		e.publish(MiningEvent{Event: "round.updated", Cluster: "devnet"})
+	}
+	for i := uint8(0); i < 5; i++ {
+		e.recordEntry(ctx, "one", "devnet", 2339, 2, 0, i, 64+uint64(i), true, false, "commit", &i, "wide", 0.012, 0, 0, "", "batch", custody.LedgerBroadcast)
+	}
+	receipt := custody.LedgerEntry{WalletID: "one", Cluster: "devnet", TxSignature: "batch", Operation: custody.MiningOpCommit, State: custody.LedgerConfirmed}
+	if err = e.applyMiningReceipts(ctx, "one", []custody.LedgerEntry{receipt}); err != nil {
+		t.Fatal(err)
+	}
+	seen := false
+	for len(ch) > 0 {
+		ev := <-ch
+		if ev.Event == "receipt.updated" || ev.Event == "mining.resync" {
+			seen = true
+		}
+	}
+	if !seen {
+		t.Error("confirmed receipt wakeup lost behind full queue")
+	}
+	if err = e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := <-ch; ok {
+		t.Fatal("subscriber survived close")
+	}
+	e, err = NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	updates, cancel := e.Subscribe()
+	defer cancel()
+	if err = e.applyMiningReceipts(ctx, "one", []custody.LedgerEntry{receipt}); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err = e.db.QueryRow("SELECT count(*) FROM mining_entries WHERE wallet_id='one' AND status='confirmed'").Scan(&n); err != nil || n != 5 || len(updates) != 0 {
+		t.Fatalf("replay changed confirmed legs or sent duplicate %d %d %v", n, len(updates), err)
+	}
+	rec := &MiningPriceRecorder{subs: make(map[chan marketdata.USDQuoteTick]struct{})}
+	ticks, unsub := rec.Subscribe()
+	for i := 1; i <= 70; i++ {
+		rec.broadcastTick(marketdata.USDQuoteTick{QuoteAtMs: int64(i)})
+	}
+	var last int64
+	for len(ticks) > 0 {
+		last = (<-ticks).QuoteAtMs
+	}
+	if last != 70 {
+		t.Errorf("stale display tick %d", last)
+	}
+	unsub()
+	unsub()
+	if _, ok := <-ticks; ok {
+		t.Fatal("tick subscriber survived detach")
 	}
 }

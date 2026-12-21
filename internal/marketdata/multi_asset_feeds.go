@@ -311,6 +311,17 @@ func yahooIntervalAndRange(interval string, limit int) (string, string) {
 	}
 }
 
+// Zero decimals is a unit increment. Never invent a step for absent metadata.
+func lighterPrecision(primary, fallback *int) (float64, int) {
+	if primary == nil {
+		primary = fallback
+	}
+	if primary == nil || *primary < 0 || *primary > 12 {
+		return 0, 0
+	}
+	return math.Pow10(-*primary), *primary
+}
+
 type lighterOrderBookDetail struct {
 	Symbol                 string `json:"symbol"`
 	MarketID               int    `json:"market_id"`
@@ -325,17 +336,11 @@ type lighterOrderBookDetail struct {
 	OpenInterestUSD        any    `json:"open_interest_usd"`
 	FundingRate            any    `json:"funding_rate"`
 	CurrentFundingRate     any    `json:"current_funding_rate"`
-	SizeDecimals           int    `json:"size_decimals"`
-	PriceDecimals          int    `json:"price_decimals"`
-	SupportedSizeDecimals  int    `json:"supported_size_decimals"`
-	SupportedPriceDecimals int    `json:"supported_price_decimals"`
+	SizeDecimals           *int   `json:"size_decimals"`
+	PriceDecimals          *int   `json:"price_decimals"`
+	SupportedSizeDecimals  *int   `json:"supported_size_decimals"`
+	SupportedPriceDecimals *int   `json:"supported_price_decimals"`
 	DefaultInitialMargin   int    `json:"default_initial_margin_fraction"`
-}
-
-// ParseLighterOrderBookDetails parses Lighter /api/v1/orderBookDetails into curated major Instruments
-// and a complete upper-cased symbol -> market_id lookup map for mainnet.
-func ParseLighterOrderBookDetails(raw []byte, nowSec int64) ([]Instrument, map[string]int, error) {
-	return ParseLighterOrderBookDetailsForVenue(raw, VenueLighter, nowSec)
 }
 
 // ParseLighterOrderBookDetailsForVenue decodes Lighter /api/v1/orderBookDetails (perps + spot)
@@ -406,22 +411,8 @@ func ParseLighterOrderBookDetailsForVenue(raw []byte, venue string, nowSec int64
 				maxLev = 1
 			}
 		}
-		priceDec := row.PriceDecimals
-		if priceDec == 0 && row.SupportedPriceDecimals > 0 {
-			priceDec = row.SupportedPriceDecimals
-		}
-		sizeDec := row.SizeDecimals
-		if sizeDec == 0 && row.SupportedSizeDecimals > 0 {
-			sizeDec = row.SupportedSizeDecimals
-		}
-		tick := 0.01
-		if priceDec > 0 && priceDec <= 8 {
-			tick = math.Pow10(-priceDec)
-		}
-		lot := 0.001
-		if sizeDec >= 0 && sizeDec <= 8 {
-			lot = math.Pow10(-sizeDec)
-		}
+		tick, _ := lighterPrecision(row.PriceDecimals, row.SupportedPriceDecimals)
+		lot, sizeDec := lighterPrecision(row.SizeDecimals, row.SupportedSizeDecimals)
 		oiUSD := 0.0
 		if parsedOI, ok := parseFloatStrict(row.OpenInterestUSD); ok && parsedOI > 0 {
 			oiUSD = parsedOI
@@ -669,12 +660,6 @@ func (c *upstreamClient) resolveLighterMarketIDForVenue(ctx context.Context, ven
 	return 0, fmt.Errorf("lighter market %q not found on %s", sym, canonVenue)
 }
 
-// ParseLighterOrderBook aggregates Lighter /api/v1/orderBookOrders individual orders into
-// sorted top-of-book L2 depth levels.
-func ParseLighterOrderBook(raw []byte, symbol string, limit int, nowMs int64) (OrderBookSnapshot, error) {
-	return ParseLighterOrderBookForVenue(raw, VenueLighter, symbol, limit, nowMs)
-}
-
 func ParseLighterOrderBookForVenue(raw []byte, venue, symbol string, limit int, nowMs int64) (OrderBookSnapshot, error) {
 	canonVenue := lighterCanonicalVenue(venue)
 	if limit <= 0 || limit > 100 {
@@ -751,7 +736,7 @@ func ParseLighterTrades(raw []byte) ([]TradeTick, error) {
 			TradeIDStr string `json:"trade_id_str"`
 			Price      string `json:"price"`
 			Size       string `json:"size"`
-			IsMakerAsk bool   `json:"is_maker_ask"`
+			IsMakerAsk *bool  `json:"is_maker_ask"`
 			Timestamp  int64  `json:"timestamp"`
 		} `json:"trades"`
 	}
@@ -765,10 +750,7 @@ func ParseLighterTrades(raw []byte) ([]TradeTick, error) {
 		if !okP || !okS || px <= 0 || sz <= 0 {
 			continue
 		}
-		side := "sell"
-		if r.IsMakerAsk {
-			side = "buy"
-		}
+		side := lighterTradeSide(r.IsMakerAsk)
 		id := strings.TrimSpace(r.TradeIDStr)
 		if id == "" && r.TradeID > 0 {
 			id = strconv.FormatInt(r.TradeID, 10)
@@ -984,10 +966,6 @@ func fixtureLighterInstrumentsForVenue(venue string, nowSec int64) []Instrument 
 	return items
 }
 
-func fixtureLighterInstruments(nowSec int64) []Instrument {
-	return fixtureLighterInstrumentsForVenue(VenueLighter, nowSec)
-}
-
 func fixtureYahooInstruments(nowSec int64) []Instrument {
 	out := make([]Instrument, 0, len(curatedYahooBenchmarks))
 	for _, spec := range curatedYahooBenchmarks {
@@ -1063,11 +1041,11 @@ func (s *Service) listLighterInstrumentsForVenue(ctx context.Context, venue stri
 	if cached, ok := s.lighterCatalogCache.get(canonVenue); ok && len(cached) > 0 {
 		return s.applyLighterLiveStatsOverlay(canonVenue, cached), nil
 	}
-	val, err := s.flight.Do("catalog:"+canonVenue, func() (any, error) {
+	val, err := s.flight.Do(ctx, "catalog:"+canonVenue, func(ctx context.Context) (any, error) {
 		if cached, ok := s.lighterCatalogCache.get(canonVenue); ok && len(cached) > 0 {
 			return cached, nil
 		}
-		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
+		fetchCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
 		items, _, err := s.client.fetchLighterCatalogForVenue(fetchCtx, canonVenue, s.now().UTC().Unix())
 		if err != nil {
@@ -1096,10 +1074,6 @@ func (s *Service) listLighterInstrumentsForVenue(ctx context.Context, venue stri
 	return s.applyLighterLiveStatsOverlay(canonVenue, val.([]Instrument)), nil
 }
 
-func (s *Service) listLighterInstruments(ctx context.Context) ([]Instrument, error) {
-	return s.listLighterInstrumentsForVenue(ctx, VenueLighter)
-}
-
 func (s *Service) listYahooInstruments(ctx context.Context) ([]Instrument, error) {
 	nowSec := s.now().UTC().Unix()
 	if s.fixtureMode {
@@ -1108,11 +1082,11 @@ func (s *Service) listYahooInstruments(ctx context.Context) ([]Instrument, error
 	if cached, ok := s.yahooCatalogCache.get("yahoo"); ok && len(cached) > 0 {
 		return cached, nil
 	}
-	val, err := s.flight.Do("catalog:yahoo", func() (any, error) {
+	val, err := s.flight.Do(ctx, "catalog:yahoo", func(ctx context.Context) (any, error) {
 		if cached, ok := s.yahooCatalogCache.get("yahoo"); ok && len(cached) > 0 {
 			return cached, nil
 		}
-		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
+		fetchCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
 		out := make([]Instrument, len(curatedYahooBenchmarks))
 		var wg sync.WaitGroup
@@ -1179,4 +1153,14 @@ func (s *Service) listYahooInstruments(ctx context.Context) ([]Instrument, error
 		return nil, err
 	}
 	return val.([]Instrument), nil
+}
+
+func lighterTradeSide(makerAsk *bool) string {
+	if makerAsk == nil {
+		return "unknown"
+	}
+	if *makerAsk {
+		return "buy"
+	}
+	return "sell"
 }

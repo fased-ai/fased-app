@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/fased-ai/fased-app/internal/fasedscript"
 	"github.com/fased-ai/fased-app/internal/marketdata"
@@ -104,6 +105,7 @@ func TestPR5D1FullRangeGate1HeatmapFromToDatasetAndScriptVersions(t *testing.T) 
 	// 2. CandleReader passes FromSec/ToSec/Limit/custom venue + script version history save/list/restore.
 	var seenQuery marketdata.CandleQuery
 	svc, err := NewService(Config{
+		Now:     func() time.Time { return time.Unix(1795832000, 0) },
 		DataDir: t.TempDir(),
 		CandleReader: func(_ context.Context, q marketdata.CandleQuery) ([]marketdata.Candle, error) {
 			seenQuery = q
@@ -156,13 +158,13 @@ func TestPR5D1FullRangeGate1HeatmapFromToDatasetAndScriptVersions(t *testing.T) 
 			Symbol:  "CUSTOM_BTC",
 			Limit:   500,
 			FromSec: 1795400000,
-			ToSec:   1795500000,
+			ToSec:   1795832000,
 		},
 	})
 	if err != nil {
 		t.Fatalf("RunBacktest with custom venue & FromSec/ToSec: %v", err)
 	}
-	if seenQuery.Venue != marketdata.VenueCustom || seenQuery.Limit != 500 || seenQuery.FromSec != 1795400000 || seenQuery.ToSec != 1795500000 {
+	if seenQuery.Venue != marketdata.VenueCustom || seenQuery.Limit != 500 || seenQuery.FromSec != 1795400000 || seenQuery.ToSec != 1795832000 {
 		t.Fatalf("unexpected CandleQuery passed through: %+v", seenQuery)
 	}
 }

@@ -227,7 +227,14 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
   await expect(
     page.getByRole("heading", { name: "Journal", exact: true, level: 1 }),
   ).toBeVisible();
-  await expect(page.getByTestId("desk-journal-list")).toContainText("BTC");
+  const closedTrades = page.getByTestId("desk-journal-list");
+  await expect(page.getByTestId("journal-scope-live")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(closedTrades).not.toContainText("BTC");
+  await page.getByTestId("journal-scope-paper").click();
+  await expect(closedTrades).toContainText("BTC");
   await expect(page.getByTestId("journal-kpi-strip")).toBeVisible();
   await expect(page.getByTestId("journal-equity-card")).toBeVisible();
   await expect(page.getByTestId("journal-calendar-card")).toBeVisible();
@@ -243,6 +250,8 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
 
   // Verify Log Trade modal auto-calculates Net PnL from Entry/Exit/Qty/Fee when PnL is left empty,
   // and displays "No SL" (never fabricated 2% R) when Stop Loss is blank.
+  await page.getByTestId("journal-scope-observed").click();
+  await expect(closedTrades).not.toContainText("BTC");
   await page.getByTestId("journal-log-btn").click();
   const logModal = page.getByTestId("journal-log-modal");
   await expect(logModal).toBeVisible();
@@ -321,11 +330,13 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
     .click();
   await expect(lessonsList).not.toContainText("Stay flat during FOMC window");
 
-  // Verify PR 6E: All | Live | Paper scope filter, Open Positions section, Ideas & Playbook + Send to Trade Ticket.
+  // Keep simulated and imported records out of Live when switching scopes.
   await expect(page.getByTestId("journal-open-positions")).toBeVisible();
   await page.getByTestId("journal-scope-paper").click();
   await page.getByTestId("journal-scope-live").click();
-  await page.getByTestId("journal-scope-all").click();
+  await expect(closedTrades).not.toContainText("BTC");
+  await expect(closedTrades).not.toContainText("mean-rev");
+  await page.getByTestId("journal-scope-observed").click();
   await page.getByTestId("journal-tab-ideas").click();
   await expect(page.getByTestId("journal-ideas-section")).toBeVisible();
   await page.getByTestId("journal-new-idea-btn").click();

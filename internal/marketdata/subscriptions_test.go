@@ -1,0 +1,544 @@
+package marketdata
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestMarketHistoryFixtureReplayPageBoundary(t *testing.T) {
+	s, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	q := CandleQuery{Venue: VenueHyperliquid, Symbol: "BTC", Interval: "1h", Limit: 3}
+	page, err := s.GetCandlesWithOptions(t.Context(), q)
+	if err != nil || len(page.Candles) != q.Limit {
+		t.Fatalf("latest page: %v, %v", page.Candles, err)
+	}
+	first := page.Candles[0].Time
+	q.ToSec = first - 1 // The chart requests older bars through the preceding second.
+	older, err := s.GetCandlesWithOptions(t.Context(), q)
+	if err != nil || len(older.Candles) != q.Limit {
+		t.Fatalf("older page: %v, %v", older.Candles, err)
+	}
+	for i, bar := range older.Candles {
+		if want := first - int64(q.Limit-i)*3600; bar.Time != want {
+			t.Fatalf("bar %d opens at %d, want %d", i, bar.Time, want)
+		}
+	}
+}
+
+func TestMarketHistoryDoesNotAcquireInterval(t *testing.T) {
+	cache := newFeedCache(nil)
+	cache.UpsertCandles(VenueHyperliquid, "BTC", "1h", []Candle{{Time: 3600, Close: 1}})
+	bars, _ := cache.AppendPriceTick(VenueHyperliquid, "BTC", 2, 7200000)
+	if _, ok := bars["1h"]; ok || len(bars) != 1 {
+		t.Fatalf("history changed active rollups: %v", bars)
+	}
+}
+
+func TestMarketHistorySharedDeadline(t *testing.T) {
+	entered := make(chan struct{}, 3)
+	stopped := make(chan struct{}, 3)
+	release := make(chan struct{})
+	transport := stubRoundTripper(func(r *http.Request) (*http.Response, error) {
+		entered <- struct{}{}
+		select {
+		case <-release:
+			return nil, errors.New("fixture ended")
+		case <-r.Context().Done():
+			stopped <- struct{}{}
+			return nil, r.Context().Err()
+		}
+	})
+	s, err := NewService(Config{DataDir: t.TempDir(), HTTPTransport: transport})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	defer close(release)
+	query := func(ctx context.Context) error {
+		_, err := s.GetCandlesWithOptions(ctx, CandleQuery{Venue: VenueBinance, Symbol: "BTCUSDT", Interval: "1m", Limit: 10, ToSec: 1800000000})
+		return err
+	}
+	owner, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	finished := make(chan error, 1)
+	go func() { finished <- query(owner) }()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("did not reach fake transport")
+	}
+	child, stop := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer stop()
+	waiter := make(chan error, 1)
+	go func() { waiter <- query(child) }()
+	select {
+	case err := <-waiter:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("wrong deadline error: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Error("second pane waited past its own deadline")
+	}
+	select {
+	case <-entered:
+		t.Fatal("duplicate request")
+	case <-finished:
+		t.Fatal("second pane canceled owner")
+	default:
+	}
+	cancel()
+	select {
+	case err := <-finished:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("wrong cancel error: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Error("last pane did not cancel provider")
+	}
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Fatal("provider transport still running")
+	}
+}
+
+func TestMarketReviewClockIsolation(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	s, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ch, stop := s.Subscribe(Filter{Type: "candle"})
+	defer stop()
+	clock := now.Unix() - 130
+	a, err := s.ReviewCandles(t.Context(), VenueHyperliquid, "BTC", "1m", clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(24 * time.Hour)
+	s.cache.UpsertCandles(VenueHyperliquid, "BTC", "1m", []Candle{{Time: now.Unix(), Close: 999}})
+	b, err := s.ReviewCandles(t.Context(), VenueHyperliquid, "BTC", "1m", clock)
+	if err != nil || len(a) == 0 || len(a) != len(b) {
+		t.Fatalf("review lengths %d %d: %v", len(a), len(b), err)
+	}
+	for i := range a {
+		if a[i] != b[i] || a[i].Time+60 > clock || a[i].AvailableAt > clock {
+			t.Fatalf("decision leaked future data at %d", i)
+		}
+	}
+	select {
+	case <-ch:
+		t.Fatal("replay published to live feed")
+	default:
+	}
+}
+
+func TestMarketSharedChartLeases(t *testing.T) {
+	s, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	const raw = "candle:hyperliquid:BTC:1h:standard"
+	f, err := ParseTopic(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encode := func(_ string, e Event) ([]byte, error) { return json.Marshal(e) }
+	first, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	a, err := s.SubscribeTopic(first, raw, f, encode, func([]byte) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan []byte, 1)
+	b, err := s.SubscribeTopic(t.Context(), raw, f, encode, func(v []byte) { got <- v })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b()
+	if s.bus.SubscriberCount() != 1 {
+		t.Fatal("duplicate upstream registration")
+	}
+	cancel()
+	a()
+	a()
+	s.Publish(Event{Type: f.Type, Venue: f.Venue, Symbol: f.Symbol, Interval: f.Interval, Style: f.Style, Gap: true})
+	select {
+	case data := <-got:
+		var e Event
+		if json.Unmarshal(data, &e) != nil || !e.Gap {
+			t.Error("lost gap")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("lost remaining listener")
+	}
+	pane, hide := context.WithCancel(t.Context())
+	view, err := s.OpenChart(pane, []Filter{f, f})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	b()
+	bars, _ := s.cache.AppendPriceTick(f.Venue, f.Symbol, 12, 1800000000000)
+	if _, ok := bars[f.Interval]; !ok {
+		t.Fatal("visible pane lost rollup")
+	}
+	hide()
+	select {
+	case _, ok := <-view.Events:
+		if ok {
+			t.Fatal("unexpected event")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("hidden pane still subscribed")
+	}
+	view.Close()
+	bars, _ = s.cache.AppendPriceTick(f.Venue, f.Symbol, 13, 1800000002000)
+	if len(bars) != 1 || s.bus.SubscriberCount() != 0 {
+		t.Fatal("last pane leaked feed or interval")
+	}
+}
+
+func TestMarketEvaluatorTargetsAndReplacement(t *testing.T) {
+	open := func() *Service {
+		s, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		return s
+	}
+	a, b := open(), open()
+	var f EvaluatorFeeds
+	defer f.Close()
+	f.Attach(a)
+	alerts := [][2]string{{VenueHyperliquid, "BTC-PERP"}, {VenueHyperliquidTestnet, "BTC"}}
+	paper := [][2]string{{VenueHyperliquid, "BTC"}, {VenueLighter, "ETH"}}
+	f.Reconcile(t.Context(), alerts, paper)
+	if len(f.leases) != 5 {
+		t.Fatalf("want 3 pairs and 2 mids, got %d", len(f.leases))
+	}
+	f.Reconcile(t.Context(), alerts, nil)
+	if len(f.leases) != 2 {
+		t.Fatal("paper targets retained")
+	}
+	f.Attach(b)
+	if len(f.leases) != 0 || a.bus.SubscriberCount() != 0 || b.bus.SubscriberCount() != 1 {
+		t.Fatal("old target or bus still attached")
+	}
+	f.Attach(b)
+	f.Close()
+	if b.bus.SubscriberCount() != 0 {
+		t.Fatal("replacement subscription leaked")
+	}
+}
+
+func TestMarketCloseCancelsChartAndRecorder(t *testing.T) {
+	s, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := Filter{Venue: VenueLighter, Symbol: "BTC", Interval: "5m"}
+	stream, err := s.OpenChart(t.Context(), []Filter{f})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case _, ok := <-stream.Events:
+		if ok {
+			t.Fatal("event after close")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("leaked stream")
+	}
+	if _, err = s.OpenChart(t.Context(), []Filter{f}); err == nil {
+		t.Fatal("reopened closed service")
+	}
+	if _, err = s.UpdateRecorderConfig(t.Context(), DefaultRecorderConfig()); err == nil {
+		t.Fatal("recorder restarted")
+	}
+}
+
+func TestMarketProviderBoundary(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	enabled := true
+	cfg := Config{DataDir: dir, FixtureMode: true, EnabledProviders: func() Providers {
+		if enabled {
+			return Providers{VenueHyperliquid: true}
+		}
+		return Providers{}
+	}}
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { s.Close() }()
+	rec := DefaultRecorderConfig()
+	rec.Enabled = true
+	rec.Symbols = []RecorderTarget{{Venue: VenueHyperliquidTestnet, Symbol: "BTC"}}
+	var feeds EvaluatorFeeds
+	feeds.Attach(s)
+	defer feeds.Close()
+	targets := [][2]string{{VenueHyperliquidTestnet, "BTC"}}
+	feeds.Reconcile(ctx, nil, targets)
+	if len(feeds.leases) != 2 {
+		t.Fatal("expected pair and mids")
+	}
+	enabled = false
+	feeds.Reconcile(ctx, nil, targets)
+	if len(feeds.leases) != 0 {
+		t.Error("disabled provider retained evaluator feeds")
+	}
+	if _, err = s.GetCandles(ctx, VenueHyperliquidTestnet, "BTC", "1h", TransformOptions{}, 5); !errors.Is(err, ErrDisabled) {
+		t.Error("disabled history", err)
+	}
+	if _, err = s.QueryMarketPoints(ctx, MarketPointsQuery{Dataset: "candles", Symbol: "BTC", To: time.Now().Unix()}); !errors.Is(err, ErrDisabled) {
+		t.Error("disabled implicit provider", err)
+	}
+	if _, err = s.UpdateRecorderConfig(ctx, rec); !errors.Is(err, ErrDisabled) {
+		t.Error("disabled recorder target", err)
+	}
+	if status, err := s.RecorderStatus(ctx); err != nil || status.Enabled || status.Running {
+		t.Error("rejected configuration changed recorder", err)
+	}
+	feeds.Close()
+	enabled = true
+	if _, err = s.UpdateRecorderConfig(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	enabled = false
+	s, err = NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, err := s.RecorderStatus(ctx); err != nil || !status.Enabled || status.Running || status.LastError == "" {
+		t.Error("disabled saved target resumed or was erased", err)
+	}
+	rec.Enabled = false
+	if _, err = s.UpdateRecorderConfig(ctx, rec); err != nil {
+		t.Fatal("stop must remain available", err)
+	}
+}
+
+func TestMarketSubscriptionIdentity(t *testing.T) {
+	s, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	const topic = "candle:hyperliquid:BTC:1h:standard"
+	f, err := ParseTopic(topic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func() (func(), error) {
+		return s.SubscribeTopic(t.Context(), topic, f, func(_ string, e Event) ([]byte, error) { return json.Marshal(e) }, func([]byte) {})
+	}
+	release, err := add()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	f.Venue = VenueHyperliquidTestnet
+	if wrong, err := add(); err == nil {
+		wrong()
+		t.Fatal("different networks shared the same topic")
+	}
+}
+
+func TestMarketBoundedHistory(t *testing.T) {
+	ctx := t.Context()
+	s, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true, Now: func() time.Time { return time.Unix(1800000000, 0) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	q := CandleQuery{Venue: VenueHyperliquid, Symbol: "BTC", Interval: "1m", FromSec: 1799996400, ToSec: 1799996519, Limit: 10}
+	series, err := s.GetCandlesWithOptions(ctx, q)
+	if err != nil || len(series.Candles) != 2 || series.Candles[1].Time != q.FromSec+60 {
+		t.Errorf("bounded fixture returned %d bars: %v", len(series.Candles), err)
+	}
+	q.Venue = VenueCustom
+	bars := []Candle{{Time: q.FromSec, Open: 1, High: 1, Low: 1, Close: 1}, {Time: q.FromSec + 60, Open: 2, High: 2, Low: 2, Close: 2, AvailableAt: q.ToSec + 60}}
+	if err = s.store.UpsertCandles(ctx, q.Venue, q.Symbol, q.Interval, bars); err != nil {
+		t.Fatal(err)
+	}
+	series, err = s.GetCandlesWithOptions(ctx, q)
+	if err != nil || len(series.Candles) != 1 || series.Candles[0].Close != 1 {
+		t.Errorf("future publication reached history: %+v %v", series.Candles, err)
+	}
+}
+
+func TestMarketDisabledDirectReads(t *testing.T) {
+	s, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true, EnabledProviders: func() Providers { return Providers{} }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	check := func(source string, err error) {
+		if !errors.Is(err, ErrDisabled) {
+			t.Errorf("disabled %s: %v", source, err)
+		}
+	}
+	_, err = s.ListInstruments(ctx, VenueHyperliquidTestnet)
+	check("instruments", err)
+	_, err = s.GetMacroSeries(ctx, "GDP", 5)
+	check("macro", err)
+	_, err = s.GetSECFilings(ctx, "320193", 5)
+	check("filings", err)
+	_, err = s.ListMultiChainDEXPools(ctx, "eth", "ETH")
+	check("DEX pools", err)
+	_, err = s.ListSolanaPoolsWithOptions(ctx, "SOL", false)
+	check("Solana pools", err)
+	if s.EnqueueWatchlistSync([]WatchlistItem{{Venue: VenueHyperliquid, Symbol: "BTC"}}, "test") != 0 {
+		t.Error("disabled feed queued for sync")
+	}
+}
+
+func TestMarketSnapshotReleaseAndStartupShutdown(t *testing.T) {
+	reads := 0
+	s, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true, EnabledProviders: func() Providers {
+		reads++
+		return Providers{VenueHyperliquid: reads == 1}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	// The feed was disabled after acquiring the stream but before the snapshot read.
+	stream, _, err := s.OpenChartQuery(t.Context(), url.Values{"venue": {VenueHyperliquid}, "symbol": {"BTC"}, "interval": {"1h"}})
+	if !errors.Is(err, ErrDisabled) || stream != nil || s.bus.SubscriberCount() != 0 {
+		t.Fatalf("failed snapshot retained subscription: %v", err)
+	}
+
+	live, err := NewService(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() { live.StartBackgroundSync(t.Context()) })
+	}
+	if err := live.Close(); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+	if n := live.EnqueueWatchlistSync([]WatchlistItem{{Venue: VenueHyperliquid, Symbol: "BTC"}}, "closed"); n != 0 {
+		t.Fatal("queued after shutdown")
+	}
+}
+
+func TestMarketSubscriptionCancelledDuringJoin(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var joining bool
+	s, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true, EnabledProviders: func() Providers {
+		if joining {
+			cancel()
+		}
+		return Providers{VenueHyperliquid: true}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	add := func(c context.Context) (func(), error) {
+		return s.SubscribeTopic(c, "price", Filter{Venue: VenueHyperliquid, Symbol: "BTC"}, func(string, Event) ([]byte, error) { return nil, nil }, func([]byte) {})
+	}
+	release, err := add(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	joining = true
+	extra, err := add(ctx)
+	if extra != nil {
+		extra()
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled join: %v", err)
+	}
+}
+
+func TestMarketRecorderProviderIdentity(t *testing.T) {
+	cfg := DefaultRecorderConfig()
+	cfg.Symbols = []RecorderTarget{{Venue: VenueHyperliquid, Symbol: "BTC"}, {Venue: VenueHyperliquid, Symbol: "BTC-PERP"}, {Venue: VenueHyperliquidTestnet, Symbol: "BTC"}, {Venue: VenueSolana, Symbol: "Abc"}, {Venue: VenueSolana, Symbol: "abc"}}
+	got, err := NormalizeRecorderConfig(cfg)
+	if err != nil || len(got.Symbols) != 4 || got.Symbols[0].Symbol != "BTC" || got.Symbols[1].Venue != VenueHyperliquidTestnet {
+		t.Fatalf("recorder identities %+v %v", got.Symbols, err)
+	}
+}
+
+func TestMarketReplayPartialObservation(t *testing.T) {
+	bar := Candle{Time: 60, Open: 1, Low: 1, High: 2, Close: 2}
+	for _, tc := range []struct {
+		stamp, now int64
+		want       int
+	}{{0, 90, 0}, {91, 90, 0}, {90, 90, 1}, {0, 120, 1}} {
+		bar.AvailableAt = tc.stamp
+		got, err := DecisionCandles([]Candle{bar}, "1m", 0, tc.now, 1, false)
+		if err != nil || len(got) != tc.want {
+			t.Errorf("%+v: %+v %v", tc, got, err)
+		}
+	}
+}
+
+func TestMarketForwardReceiptCutoff(t *testing.T) {
+	rows := []Candle{{Time: 60, Open: 1, Low: 1, High: 2, Close: 2}}
+	for _, received := range []int64{90, 91} {
+		got, err := ForwardCandles(rows, "1m", 90, received, 1)
+		if err != nil || rows[0].AvailableAt != 0 || (received == 90 && (len(got) != 1 || got[0].AvailableAt != 90)) || (received == 91 && len(got) != 0) {
+			t.Fatalf("received %d: %+v %v", received, got, err)
+		}
+	}
+}
+
+func TestMarketTradeReaderScopes(t *testing.T) {
+	s, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true, EnabledProviders: func() Providers { return Providers{VenueHyperliquid: true} }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	open := HistoryReader(func() (*Service, error) { return s, nil })
+	loaded := LoadedFeed(func() *Service { return s })
+	ctx := WithTradeMarketVenue(t.Context(), VenueHyperliquidTestnet)
+	inst, book, err := open.Depth(ctx, VenueHyperliquid, "BTC")
+	if err != nil || inst.Venue != VenueHyperliquidTestnet || book.Venue != inst.Venue {
+		t.Fatalf("depth %q %q %v", inst.Venue, book.Venue, err)
+	}
+	if _, _, err = open.Depth(ctx, VenueLighter, "UNKNOWN"); !errors.Is(err, ErrDisabled) {
+		t.Errorf("disabled depth catalog: %v", err)
+	}
+	if _, err = open.Standard(ctx, VenueLighter, "BTC", "1m", 4); !errors.Is(err, ErrDisabled) {
+		t.Errorf("disabled history: %v", err)
+	}
+	if rate, ok := loaded.FundingBPS(ctx, VenueHyperliquid, "BTC-PERP"); !ok || rate != 1 {
+		t.Errorf("funding %v %v", rate, ok)
+	}
+	if _, _, ok := loaded.Top(ctx, VenueHyperliquid, "BTC"); !ok {
+		t.Error("missing top")
+	}
+	unloaded := LoadedFeed(func() *Service { return nil })
+	if _, _, mark := unloaded.ReviewQuote(ctx, open, VenueHyperliquid, "BTC", "1m", 0); mark <= 0 {
+		t.Error("missing history fallback")
+	}
+}

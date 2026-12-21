@@ -1,0 +1,373 @@
+package marketdata
+
+import (
+	"context"
+	"errors"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+// ChartStream holds one bus subscription and the feed and rollup leases needed
+// by its filters. The transport drains Events, then calls Dispatch for each.
+type ChartStream struct {
+	First   Filter
+	Events  <-chan Event
+	Close   func()
+	service *Service
+	filters []Filter
+	gap     bool
+}
+
+// OpenChartQuery subscribes before fetching the initial snapshot so live updates queue during the read.
+func (s *Service) OpenChartQuery(ctx context.Context, q url.Values) (*ChartStream, *CandleSeries, error) {
+	filters, err := ParseChartFilters(q)
+	if err != nil {
+		return nil, nil, err
+	}
+	stream, err := s.OpenChart(ctx, filters)
+	if err != nil {
+		return nil, nil, err
+	}
+	first := filters[0]
+	if strings.TrimSpace(q.Get("subs")) != "" || q.Get("noSnapshot") == "1" || strings.EqualFold(q.Get("noSnapshot"), "true") || first.Venue == "" || first.Symbol == "" {
+		return stream, nil, nil
+	}
+	snap, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	series, err := s.GetCandles(snap, first.Venue, first.Symbol, first.Interval, TransformOptions{Style: first.Style}, 100)
+	if err == nil {
+		err = snap.Err()
+	}
+	if err != nil {
+		stream.Close()
+		return nil, nil, err
+	}
+	return stream, &series, nil
+}
+
+func (s *Service) OpenChart(ctx context.Context, filters []Filter) (*ChartStream, error) {
+	stream, err := s.openChart(ctx, filters)
+	if err != nil {
+		return nil, err
+	}
+	closeStream := stream.Close
+	stop := context.AfterFunc(ctx, closeStream)
+	stream.Close = func() { stop(); closeStream() }
+	return stream, nil
+}
+
+func (s *Service) openChart(ctx context.Context, filters []Filter) (*ChartStream, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s.hub.rootCtx.Err() != nil {
+		return nil, context.Canceled
+	}
+	if len(filters) == 0 {
+		return nil, errors.New("empty market subscription")
+	}
+	requested := append([]Filter(nil), filters...)
+	upstream := make([]Filter, 0, len(filters)*2)
+	enabled := s.providerPolicy()
+	for i, f := range requested {
+		if (f.Venue != "" || f.Type == "") && !enabled(f.Venue) {
+			return nil, ErrDisabled
+		}
+		if f.Type == "heatmap" {
+			f.Type = "orderbook"
+			requested[i] = f
+		}
+		upstream = append(upstream, f)
+		switch f.Style {
+		case "", StyleStandard, StyleTick, StyleVolume:
+		default:
+			f.Style = StyleStandard
+			upstream = append(upstream, f)
+		}
+	}
+	events, unsub := s.SubscribeMulti(upstream)
+	releases := []func(){unsub}
+	acquired := make(map[shardKey]bool)
+	init, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	for _, f := range requested {
+		switch f.Type {
+		case "allmids":
+			releases = append(releases, s.AcquireAllMids(f.Venue))
+		case "liquidation":
+			releases = append(releases, s.AcquireLiquidations(f.Symbol))
+		default:
+			if f.Venue == "" || f.Symbol == "" {
+				continue
+			}
+			if f.Interval != "" {
+				releases = append(releases, s.cache.acquireInterval(f.Venue, f.Symbol, f.Interval))
+			}
+			k := canonicalShardKey(f.Venue, f.Symbol)
+			if !acquired[k] {
+				acquired[k] = true
+				releases = append(releases, s.hub.acquire(init, f.Venue, f.Symbol))
+			}
+		}
+	}
+	release := sync.OnceFunc(func() {
+		for _, fn := range releases {
+			fn()
+		}
+	})
+	if s.hub.rootCtx.Err() != nil {
+		release()
+		return nil, context.Canceled
+	}
+	if err := init.Err(); err != nil {
+		release()
+		return nil, err
+	}
+	shutdown := context.AfterFunc(s.hub.rootCtx, release)
+	return &ChartStream{First: filters[0], Events: events, Close: func() { shutdown(); release() }, service: s, filters: requested}, nil
+}
+
+// Dispatch is single-reader. A dropped update remains visible even if the
+// derived style cannot be computed until the next source bar.
+func (c *ChartStream) Dispatch(evt Event, send func(Event) bool) bool {
+	evt.Gap = evt.Gap || c.gap
+	c.gap = false
+	if evt.Type != "candle" || evt.Style != StyleStandard {
+		return send(evt)
+	}
+	sent := false
+	if matchesFilters(c.filters, evt) {
+		if !send(evt) {
+			return false
+		}
+		sent = true
+	}
+	var seen []string
+	for _, f := range c.filters {
+		switch f.Style {
+		case "", StyleStandard, StyleTick, StyleVolume:
+			continue
+		}
+		style := f.Style
+		f.Style = StyleStandard
+		if !matchesFilter(f, evt) || slices.Contains(seen, style) {
+			continue
+		}
+		seen = append(seen, style)
+		bars, ok := c.service.CachedCandles(evt.Venue, evt.Symbol, evt.Interval, 160)
+		if !ok {
+			continue
+		}
+		transformed, err := TransformCandles(bars, TransformOptions{Style: style})
+		if err != nil || len(transformed) == 0 {
+			continue
+		}
+		next := evt
+		next.Style = style
+		next.Payload = transformed[len(transformed)-1]
+		if !send(next) {
+			return false
+		}
+		sent = true
+	}
+	c.gap = evt.Gap && !sent
+	return true
+}
+
+type topicGroup struct {
+	mu     sync.Mutex
+	active map[string]*sharedTopic
+	closed bool
+	wg     sync.WaitGroup
+}
+type sharedTopic struct {
+	filter    Filter
+	stream    *ChartStream
+	done      chan struct{}
+	listeners map[*topicListener]struct{}
+}
+type topicListener struct{ deliver func([]byte) }
+
+// SubscribeTopic shares one encoding per wire topic in one service. Never
+// perform provider I/O, encode or call connection queues under the group lock.
+func (s *Service) SubscribeTopic(ctx context.Context, topic string, f Filter, encode func(string, Event) ([]byte, error), send func([]byte)) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if f.Venue != "" && !s.sourceEnabled(f.Venue) {
+		return nil, ErrDisabled
+	}
+	g := &s.topics
+	g.mu.Lock()
+	if g.active == nil {
+		g.active = make(map[string]*sharedTopic)
+	}
+	if err := ctx.Err(); err != nil {
+		g.mu.Unlock()
+		return nil, err
+	}
+	if g.active[topic] == nil && !g.closed {
+		g.mu.Unlock()
+		// The shared lease outlives the first listener. Registration itself must
+		// still respect that listener's cancellation and deadline.
+		stream, err := s.openChart(ctx, []Filter{f})
+		if err != nil {
+			return nil, err
+		}
+		g.mu.Lock()
+		if g.closed || g.active[topic] != nil {
+			stream.Close()
+		} else {
+			t := &sharedTopic{filter: f, stream: stream, done: make(chan struct{}), listeners: make(map[*topicListener]struct{})}
+			g.active[topic] = t
+			g.wg.Add(1)
+			go func() {
+				defer g.wg.Done()
+				defer close(t.done)
+				defer stream.Close()
+				var listeners []*topicListener
+				for evt := range stream.Events {
+					stream.Dispatch(evt, func(e Event) bool {
+						data, err := encode(topic, e)
+						if err != nil {
+							return true
+						}
+						g.mu.Lock()
+						listeners = listeners[:0]
+						for l := range t.listeners {
+							listeners = append(listeners, l)
+						}
+						g.mu.Unlock()
+						for _, l := range listeners {
+							l.deliver(data)
+						}
+						clear(listeners)
+						return true
+					})
+				}
+			}()
+		}
+	}
+	if g.closed {
+		g.mu.Unlock()
+		return nil, errors.New("market service closed")
+	}
+	t := g.active[topic]
+	if t.filter != f {
+		g.mu.Unlock()
+		return nil, errors.New("market topic already bound to a different filter")
+	}
+	l := &topicListener{send}
+	t.listeners[l] = struct{}{}
+	g.mu.Unlock()
+	release := sync.OnceFunc(func() {
+		g.mu.Lock()
+		delete(t.listeners, l)
+		last := len(t.listeners) == 0
+		if last {
+			delete(g.active, topic)
+		}
+		g.mu.Unlock()
+		if last {
+			t.stream.Close()
+			<-t.done
+		}
+	})
+	stop := context.AfterFunc(ctx, release)
+	return func() { stop(); release() }, nil
+}
+
+func (s *Service) TopicSnapshot(ctx context.Context, f Filter) (Event, bool) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	switch f.Type {
+	case "composite":
+		snap, err := s.GetCrossExchangeComposite(ctx, f.Symbol, 3600)
+		return Event{Type: f.Type, Timestamp: snap.UpdatedAt * 1000, Payload: snap}, err == nil && ctx.Err() == nil
+	case "allmids":
+		snap, err := s.GetAllMids(ctx, f.Venue)
+		return Event{Type: f.Type, Timestamp: snap.Timestamp, Payload: snap}, err == nil && len(snap.Mids) > 0 && ctx.Err() == nil
+	}
+	return Event{}, false
+}
+
+// EvaluatorFeeds is confined to the automation evaluator loop. Alerts and
+// forward Paper can share an upstream worker without depending on a chart.
+type EvaluatorFeeds struct {
+	Events      <-chan Event
+	source      *Service
+	unsubscribe func()
+	leases      map[shardKey]func()
+}
+
+func (f *EvaluatorFeeds) Close() {
+	if f.unsubscribe != nil {
+		f.unsubscribe()
+	}
+	for _, release := range f.leases {
+		release()
+	}
+	*f = EvaluatorFeeds{}
+}
+
+func (f *EvaluatorFeeds) Attach(s *Service) {
+	if s == f.source {
+		return
+	}
+	f.Close()
+	if s == nil {
+		return
+	}
+	f.source = s
+	f.leases = make(map[shardKey]func())
+	f.Events, f.unsubscribe = s.SubscribeMulti([]Filter{{Type: "candle"}, {Type: "trade"}, {Type: "drawing"}, {Type: "allmids"}})
+}
+
+func (f *EvaluatorFeeds) Reconcile(ctx context.Context, alerts, paper [][2]string) {
+	if f.source == nil {
+		return
+	}
+	enabled := f.source.providerPolicy()
+	wanted := make(map[shardKey]string)
+	for i, targets := range [][][2]string{alerts, paper} {
+		for _, pair := range targets {
+			v, err := NormalizeVenue(pair[0])
+			if err != nil || ctx.Err() != nil || !enabled(v) {
+				continue
+			}
+			symbol, err := NormalizeSymbol(pair[1])
+			if err != nil {
+				continue
+			}
+			wanted[canonicalShardKey(v, symbol)] = symbol
+			if i == 1 {
+				switch v {
+				case VenueHyperliquid, VenueHyperliquidTestnet, VenueLighter, VenueLighterTestnet:
+					wanted[shardKey{venue: v}] = ""
+				}
+			}
+		}
+	}
+	for k, release := range f.leases {
+		if _, ok := wanted[k]; !ok {
+			release()
+			delete(f.leases, k)
+		}
+	}
+	for k, symbol := range wanted {
+		if ctx.Err() != nil {
+			return
+		}
+		if _, held := f.leases[k]; held {
+			continue
+		}
+		if symbol == "" {
+			f.leases[k] = f.source.AcquireAllMids(k.venue)
+		} else {
+			f.leases[k] = f.source.hub.acquire(ctx, k.venue, symbol)
+		}
+	}
+}

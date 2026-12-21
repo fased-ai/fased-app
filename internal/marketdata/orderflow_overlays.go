@@ -3,6 +3,7 @@ package marketdata
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -40,7 +41,7 @@ func nicePriceStep(span float64, targetBins int) float64 {
 // GetOrderbookHeatmap builds resting-liquidity heatmap slices from recorded L2 snapshots
 // (or gracefully synthesizes a live/fixture depth evolution when no recorded snapshots exist yet).
 func (s *Service) GetOrderbookHeatmap(ctx context.Context, venue, symbol string, fromSec, toSec int64, limit int) (OrderbookHeatmap, error) {
-	v, err := NormalizeVenue(venue)
+	v, err := s.enabledVenue(firstNonEmptyStr(venue, VenueHyperliquid))
 	if err != nil {
 		return OrderbookHeatmap{}, err
 	}
@@ -54,14 +55,24 @@ func (s *Service) GetOrderbookHeatmap(ctx context.Context, venue, symbol string,
 		limit = 240
 	}
 	nowSec := s.now().UTC().Unix()
-	if toSec <= 0 {
+	historical := toSec > 0
+	if toSec <= 0 || toSec > nowSec {
 		toSec = nowSec
 	}
 	if fromSec <= 0 {
 		fromSec = toSec - 3600*4
 	}
 
-	snaps, _ := s.store.QueryRecordedBookSnapshots(ctx, v, sym, fromSec, toSec, limit)
+	if fromSec > toSec {
+		return OrderbookHeatmap{}, errors.New("invalid depth window")
+	}
+	snaps, err := s.store.QueryRecordedBookSnapshots(ctx, v, sym, fromSec, toSec, limit)
+	if err != nil {
+		return OrderbookHeatmap{}, err
+	}
+	if len(snaps) == 0 && historical {
+		return OrderbookHeatmap{Venue: v, Symbol: sym, From: fromSec, To: toSec, Slices: []HeatmapSlice{}, Source: "missing-depth", UpdatedAt: nowSec}, nil
+	}
 	source := "recorder-sqlite"
 	if len(snaps) == 0 {
 		if s.fixtureMode {
@@ -169,6 +180,8 @@ func (s *Service) GetOrderbookHeatmap(ctx context.Context, venue, symbol string,
 		sort.Slice(lvList, func(i, j int) bool { return lvList[i].Price < lvList[j].Price })
 		slices = append(slices, HeatmapSlice{
 			Time:   sn.Time / 1000,
+			TimeMs: sn.Time, AvailableAtMs: sn.AvailableAtMs, Source: sn.Source,
+			Quality: sn.Quality, Sequence: sn.Sequence, Fixture: sn.Fixture,
 			Mid:    sn.MidPrice,
 			Levels: lvList,
 		})
@@ -242,7 +255,7 @@ const tpoAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 // ComputeTPOProfile builds a 30-minute Market Profile (TPO) with POC, 70% Value Area (VAH/VAL),
 // Initial Balance (IBH/IBL from first 2 periods), and single prints.
 func (s *Service) ComputeTPOProfile(ctx context.Context, venue, symbol, interval string, limit int) (TPOSessionProfile, error) {
-	v, err := NormalizeVenue(venue)
+	v, err := s.enabledVenue(firstNonEmptyStr(venue, VenueHyperliquid))
 	if err != nil {
 		return TPOSessionProfile{}, err
 	}
@@ -441,7 +454,7 @@ func (s *Service) GetLiquidations(ctx context.Context, rawBase, venue string, fr
 	}
 	v := ""
 	if strings.TrimSpace(venue) != "" {
-		normV, err := NormalizeVenue(venue)
+		normV, err := s.enabledVenue(venue)
 		if err != nil {
 			return nil, err
 		}
@@ -582,7 +595,7 @@ func (s *Service) fetchOKXRecentLiquidations(ctx context.Context, base string, f
 		cached, hasCached = s.okxLiqCache.get(base)
 	}
 	if !hasCached {
-		raw, err := s.flight.Do("okx-liqs:"+base, func() (any, error) {
+		raw, err := s.flight.Do(ctx, "okx-liqs:"+base, func(ctx context.Context) (any, error) {
 			tCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
 			ctValCh := make(chan float64, 1)
@@ -738,7 +751,7 @@ func (s *Service) fetchGateRecentLiquidations(ctx context.Context, base string, 
 		cached, hasCached = s.gateLiqCache.get(base)
 	}
 	if !hasCached {
-		raw, err := s.flight.Do("gate-liqs:"+base, func() (any, error) {
+		raw, err := s.flight.Do(ctx, "gate-liqs:"+base, func(ctx context.Context) (any, error) {
 			tCtx, cancel := context.WithTimeout(ctx, 4500*time.Millisecond)
 			defer cancel()
 			contract := base + "_USDT"
@@ -845,7 +858,7 @@ func (s *Service) fetchDeribitRecentLiquidations(ctx context.Context, base strin
 		cached, hasCached = s.deribitLiqCache.get(base)
 	}
 	if !hasCached {
-		raw, err := s.flight.Do("deribit-liqs:"+base, func() (any, error) {
+		raw, err := s.flight.Do(ctx, "deribit-liqs:"+base, func(ctx context.Context) (any, error) {
 			tCtx, cancel := context.WithTimeout(ctx, 4000*time.Millisecond)
 			defer cancel()
 			reqURL := "https://www.deribit.com/api/v2/public/get_last_trades_by_currency?currency=" + url.QueryEscape(base) + "&kind=future&count=100"
@@ -979,7 +992,30 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 	interval := firstNonEmptyStr(q.Interval, "15m")
 	nowSec := s.now().UTC().Unix()
 
+	historical := q.To > 0
+	if q.From < 0 || q.To < 0 || q.From > nowSec || (historical && q.From > q.To) {
+		return MarketPointsResponse{}, errors.New("invalid history window")
+	}
+	if q.To > nowSec {
+		q.To = nowSec
+	}
+	if ds == "candles" || ds == "orderbook" {
+		venue = firstNonEmptyStr(venue, VenueHyperliquid)
+	}
+	if venue != "" {
+		var err error
+		venue, err = s.enabledVenue(venue)
+		if err != nil {
+			return MarketPointsResponse{}, err
+		}
+	}
+	if symbol != "" {
+		if _, err := NormalizeSymbol(symbol); err != nil {
+			return MarketPointsResponse{}, err
+		}
+	}
 	res := MarketPointsResponse{
+		Points:    []MarketPoint{},
 		Dataset:   ds,
 		Venue:     venue,
 		Symbol:    symbol,
@@ -991,9 +1027,28 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 
 	switch ds {
 	case "candles":
-		v := firstNonEmptyStr(venue, VenueHyperliquid)
+		v := venue
 		sym := firstNonEmptyStr(symbol, base)
-		series, err := s.GetCandles(ctx, v, sym, interval, TransformOptions{Style: StyleStandard}, limit)
+		var series CandleSeries
+		var err error
+		if historical {
+			step, e := IntervalSeconds(interval)
+			if e != nil {
+				return res, e
+			}
+			series = CandleSeries{Venue: v, Symbol: sym, Source: "sqlite", Fixture: s.fixtureMode}
+			if q.To >= step {
+				series.Candles, err = s.store.QueryCandles(ctx, v, sym, interval, q.From, q.To-step, limit)
+			}
+			res.Quality = "closed-bars"
+			for j, c := range series.Candles {
+				if (j > 0 && c.Time-series.Candles[j-1].Time != step) || (j == 0 && q.From > 0 && c.Time-q.From >= step) || (j == len(series.Candles)-1 && q.To-c.Time >= 2*step) {
+					res.Quality = "partial"
+				}
+			}
+		} else {
+			series, err = s.GetCandles(ctx, v, sym, interval, TransformOptions{Style: StyleStandard}, limit)
+		}
 		if err != nil {
 			return res, err
 		}
@@ -1002,6 +1057,10 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 		res.Source = series.Source
 		res.Fixture = series.Fixture
 		for _, c := range series.Candles {
+			if historical && c.AvailableAt > q.To {
+				res.Quality = "partial"
+				continue
+			}
 			if q.From > 0 && c.Time < q.From {
 				continue
 			}
@@ -1017,7 +1076,7 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 				Value:     c.Volume,
 				Secondary: c.BuyVolume - c.SellVolume,
 				Meta: map[string]any{
-					"open": c.Open, "high": c.High, "low": c.Low, "close": c.Close,
+					"availableAt": c.AvailableAt, "open": c.Open, "high": c.High, "low": c.Low, "close": c.Close,
 					"volume": c.Volume, "buyVolume": c.BuyVolume, "sellVolume": c.SellVolume,
 				},
 			})
@@ -1025,7 +1084,10 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 
 	case "trades":
 		fromMs, toMs := q.From*1000, q.To*1000
-		rec, _ := s.store.QueryRecordedTrades(ctx, venue, symbol, base, fromMs, toMs, limit)
+		rec, err := s.store.QueryRecordedTrades(ctx, venue, symbol, base, fromMs, toMs, limit)
+		if err != nil {
+			return res, err
+		}
 		if len(rec) > 0 {
 			res.Source = "recorder-sqlite"
 			for _, tr := range rec {
@@ -1041,7 +1103,7 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 					Meta:      map[string]any{"timeMs": tr.TimeMs, "tradeId": tr.TradeID},
 				})
 			}
-		} else {
+		} else if !historical {
 			v := firstNonEmptyStr(venue, VenueHyperliquid)
 			sym := firstNonEmptyStr(symbol, base)
 			live, err := s.GetTrades(ctx, v, sym, min(limit, 200))
@@ -1067,7 +1129,7 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 		}
 
 	case "orderbook":
-		v := firstNonEmptyStr(venue, VenueHyperliquid)
+		v := venue
 		sym := firstNonEmptyStr(symbol, base)
 		hm, err := s.GetOrderbookHeatmap(ctx, v, sym, q.From, q.To, min(limit, 180))
 		if err != nil {
@@ -1091,12 +1153,19 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 				Price:     sl.Mid,
 				Value:     round2(bidSum),
 				Secondary: round2(askSum),
-				Meta:      map[string]any{"levels": len(sl.Levels), "stepSize": hm.StepSize},
+				Meta: map[string]any{
+					"levels": len(sl.Levels), "stepSize": hm.StepSize, "timeMs": sl.TimeMs,
+					"availableAtMs": sl.AvailableAtMs, "source": sl.Source, "quality": sl.Quality,
+					"sequence": sl.Sequence, "fixture": sl.Fixture,
+				},
 			})
 		}
 
 	case "funding", "oi":
-		derivs, _ := s.store.QueryRecordedDerivatives(ctx, venue, base, q.From, q.To, limit)
+		derivs, err := s.store.QueryRecordedDerivatives(ctx, venue, base, q.From, q.To, limit)
+		if err != nil {
+			return res, err
+		}
 		if len(derivs) > 0 {
 			res.Source = "recorder-sqlite"
 			for _, d := range derivs {
@@ -1116,7 +1185,7 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 					Secondary: sec,
 				})
 			}
-		} else {
+		} else if !historical {
 			comp, err := s.GetCrossExchangeComposite(ctx, base, 3600)
 			if err != nil {
 				return res, err
@@ -1146,11 +1215,18 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 		}
 
 	case "liquidations":
-		liqs, err := s.GetLiquidations(ctx, base, venue, q.From*1000, q.To*1000, limit)
+		var liqs []LiquidationEvent
+		var err error
+		if historical {
+			liqs, err = s.store.QueryRecordedLiquidations(ctx, venue, base, q.From*1000, q.To*1000, limit)
+			res.Source = "recorder-sqlite"
+		} else {
+			liqs, err = s.GetLiquidations(ctx, base, venue, q.From*1000, 0, limit)
+			res.Source = "recorder+aggregator"
+		}
 		if err != nil {
 			return res, err
 		}
-		res.Source = "recorder+aggregator"
 		for _, l := range liqs {
 			res.Points = append(res.Points, MarketPoint{
 				Time:      l.Time / 1000,
@@ -1166,6 +1242,9 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 		}
 
 	case "composite":
+		if historical {
+			break
+		}
 		comp, err := s.GetCrossExchangeComposite(ctx, base, 3600)
 		if err != nil {
 			return res, err
@@ -1189,44 +1268,30 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 			})
 		}
 
-	case "options_gex":
-		opt, err := s.GetOptionsGEX(ctx, base, "")
-		if err != nil {
-			return res, err
-		}
-		res.Venue = opt.Venue
-		res.Symbol = opt.Base
-		res.Source = opt.Source
-		res.Fixture = opt.Fixture
-		for _, st := range opt.Strikes {
-			res.Points = append(res.Points, MarketPoint{
-				Time:      opt.UpdatedAt,
-				Dataset:   "options_gex",
-				Venue:     opt.Venue,
-				Symbol:    opt.Base,
-				Price:     st.Strike,
-				Value:     st.NetGexUSD,
-				Secondary: st.CallOI - st.PutOI,
-				Meta: map[string]any{
-					"callGexUsd": st.CallGexUSD,
-					"putGexUsd":  st.PutGexUSD,
-					"callOi":     st.CallOI,
-					"putOi":      st.PutOI,
-					"callIv":     st.CallIV,
-					"putIv":      st.PutIV,
-					"spot":       opt.Spot,
-					"callWall":   opt.CallWall,
-					"putWall":    opt.PutWall,
-					"gammaFlip":  opt.GammaFlip,
-					"maxPain":    opt.MaxPain,
-				},
-			})
-		}
-
 	default:
-		return res, fmt.Errorf("unsupported dataset %q (use candles, trades, orderbook, funding, oi, liquidations, composite, or options_gex)", ds)
+		return res, fmt.Errorf("unsupported dataset %q (use candles, trades, orderbook, funding, oi, liquidations or composite)", ds)
 	}
 
+	if historical {
+		points := res.Points[:0]
+		for _, pt := range res.Points {
+			if pt.Time >= q.From && pt.Time <= q.To && (symbol == "" || pt.Symbol == symbol) && (venue == "" || pt.Venue == venue) {
+				points = append(points, pt)
+			}
+		}
+		res.Points = points
+		switch {
+		case len(points) == 0:
+			res.Quality = "missing"
+			if res.Source != "missing-depth" {
+				res.Source = "missing-coverage"
+			}
+		case ds == "orderbook":
+			res.Quality = "sampled"
+		case res.Quality == "":
+			res.Quality = "recorded"
+		}
+	}
 	res.Count = len(res.Points)
 	return res, nil
 }

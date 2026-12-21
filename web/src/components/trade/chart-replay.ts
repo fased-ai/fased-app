@@ -1,3 +1,4 @@
+import { createElement } from "react";
 import type { Candle } from "../../market-data";
 import type { ScriptPlotSeries, ScriptSignalMarker } from "../../quantlab-desk";
 
@@ -39,6 +40,8 @@ export type ReplayFill = {
 };
 
 export type ReplaySimState = {
+  orderSequence?: number;
+  lastBarTime?: number;
   startingEquityUsd: number;
   realizedPnlUsd: number;
   position: ReplayPosition | null;
@@ -80,9 +83,10 @@ export function sliceReplayCandles(
   candles: Candle[],
   cursorIndex: number,
 ): Candle[] {
-  if (candles.length === 0) return [];
+  if (!Number.isFinite(cursorIndex) || cursorIndex < 0 || candles.length === 0)
+    return [];
   const end = Math.max(
-    1,
+    0,
     Math.min(candles.length, Math.floor(cursorIndex) + 1),
   );
   return candles.slice(0, end);
@@ -94,10 +98,61 @@ export function sliceReplayCandles(
 export function sliceReplayCandlesByTime(
   candles: Candle[],
   cutoffTime: number,
+  duration = 0,
 ): Candle[] {
-  if (candles.length === 0 || !Number.isFinite(cutoffTime)) return candles;
-  const sliced = candles.filter((c) => c.time <= cutoffTime);
-  return sliced.length > 0 ? sliced : candles.slice(0, 1);
+  if (
+    !Number.isFinite(cutoffTime) ||
+    !Number.isFinite(duration) ||
+    duration < 0
+  )
+    return [];
+  const visible = candles.filter(
+    (c) =>
+      c.time + duration <= cutoffTime &&
+      (c.availableAt ?? c.time) <= cutoffTime,
+  );
+  if (
+    duration > 0 &&
+    visible.some(
+      (bar, i) => i > 0 && bar.time - visible[i - 1].time !== duration,
+    )
+  )
+    return [];
+  return visible;
+}
+
+// The driving chart must have been observable at every simulated close.
+export function pinReplayHistory(
+  candles: Candle[],
+  cutoffTime: number,
+  duration: number,
+): Candle[] {
+  if (duration <= 0) return [];
+  const rows = sliceReplayCandlesByTime(candles, cutoffTime, duration);
+  if (
+    rows.some(
+      (b) => !validReplayBar(b) || (b.availableAt ?? 0) > b.time + duration,
+    )
+  )
+    return [];
+  return rows.map((bar) => ({ ...bar }));
+}
+
+function validReplayBar(b: Candle) {
+  return (
+    Number.isSafeInteger(b.time) &&
+    b.time > 0 &&
+    Number.isFinite(b.high) &&
+    b.low > 0 &&
+    b.low <= b.open &&
+    b.open <= b.high &&
+    b.low <= b.close &&
+    b.close <= b.high &&
+    Number.isFinite(b.volume) &&
+    b.volume >= 0 &&
+    (b.availableAt == null ||
+      (Number.isSafeInteger(b.availableAt) && b.availableAt >= b.time))
+  );
 }
 
 /**
@@ -156,6 +211,14 @@ export function createReplaySimState(
   };
 }
 
+function validDecision(state: ReplaySimState, time: number) {
+  return (
+    Number.isSafeInteger(time) &&
+    time > 0 &&
+    time >= Math.max(state.lastBarTime ?? 0, state.position?.entryTime ?? 0)
+  );
+}
+
 export function executeReplayTrade(
   state: ReplaySimState,
   side: "buy" | "sell",
@@ -165,6 +228,7 @@ export function executeReplayTrade(
   opts?: { stopLoss?: number; takeProfit?: number; reason?: string },
 ): ReplaySimState {
   if (
+    !validDecision(state, time) ||
     !Number.isFinite(qty) ||
     qty <= 0 ||
     !Number.isFinite(price) ||
@@ -172,6 +236,7 @@ export function executeReplayTrade(
   ) {
     return state;
   }
+  state = { ...state, lastBarTime: time };
   const cleanSL =
     opts?.stopLoss && Number.isFinite(opts.stopLoss) && opts.stopLoss > 0
       ? opts.stopLoss
@@ -290,12 +355,14 @@ export function placeReplayPendingOrder(
     !Number.isFinite(input.price) ||
     input.price <= 0 ||
     !Number.isFinite(input.qty) ||
-    input.qty <= 0
+    input.qty <= 0 ||
+    !validDecision(state, input.time)
   ) {
     return state;
   }
+  const orderSequence = (state.orderSequence ?? 0) + 1;
   const nextOrder: ReplayPendingOrder = {
-    id: `rord-${(state.pendingOrders?.length ?? 0) + 1}-${Date.now().toString(36)}`,
+    id: `rord-${input.time}-${orderSequence}`,
     side: input.side,
     orderType: input.orderType,
     price: input.price,
@@ -312,6 +379,8 @@ export function placeReplayPendingOrder(
   };
   return {
     ...state,
+    orderSequence,
+    lastBarTime: input.time,
     pendingOrders: [...(state.pendingOrders ?? []), nextOrder].slice(-24),
   };
 }
@@ -334,9 +403,20 @@ export function stepReplayBar(
   state: ReplaySimState,
   bar: Candle,
 ): ReplaySimState {
-  let next = state;
+  if (
+    !validReplayBar(bar) ||
+    bar.time <= (state.lastBarTime ?? -Infinity) ||
+    (state.position && bar.time <= state.position.entryTime)
+  )
+    return state;
+  let next: ReplaySimState = { ...state, lastBarTime: bar.time };
+  let intrabarEntry = false;
   const remaining: ReplayPendingOrder[] = [];
   for (const ord of state.pendingOrders ?? []) {
+    if (bar.time <= ord.createdAt) {
+      remaining.push(ord);
+      continue;
+    }
     let triggered = false;
     let fillPrice = ord.price;
     if (ord.orderType === "limit") {
@@ -357,6 +437,7 @@ export function stepReplayBar(
       }
     }
     if (triggered) {
+      if (fillPrice !== bar.open) intrabarEntry = true;
       next = executeReplayTrade(next, ord.side, ord.qty, fillPrice, bar.time, {
         stopLoss: ord.stopLoss,
         takeProfit: ord.takeProfit,
@@ -372,22 +453,29 @@ export function stepReplayBar(
 
   const pos = next.position;
   if (pos) {
-    if (pos.side === "long") {
-      if (pos.stopLoss && bar.low <= pos.stopLoss) {
-        const exitPx = bar.open < pos.stopLoss ? bar.open : pos.stopLoss;
-        next = flattenReplayPosition(next, exitPx, bar.time, "stop_loss");
-      } else if (pos.takeProfit && bar.high >= pos.takeProfit) {
-        const exitPx = bar.open > pos.takeProfit ? bar.open : pos.takeProfit;
-        next = flattenReplayPosition(next, exitPx, bar.time, "take_profit");
-      }
-    } else {
-      if (pos.stopLoss && bar.high >= pos.stopLoss) {
-        const exitPx = bar.open > pos.stopLoss ? bar.open : pos.stopLoss;
-        next = flattenReplayPosition(next, exitPx, bar.time, "stop_loss");
-      } else if (pos.takeProfit && bar.low <= pos.takeProfit) {
-        const exitPx = bar.open < pos.takeProfit ? bar.open : pos.takeProfit;
-        next = flattenReplayPosition(next, exitPx, bar.time, "take_profit");
-      }
+    // An intrabar fill cannot claim the opening gap or a favorable wick
+    // that may have preceded it. Keep the adverse-first assumption.
+    const long = pos.side === "long";
+    const { stopLoss, takeProfit } = pos;
+    if (stopLoss && (long ? bar.low <= stopLoss : bar.high >= stopLoss)) {
+      const price = intrabarEntry
+        ? stopLoss
+        : long
+          ? Math.min(bar.open, stopLoss)
+          : Math.max(bar.open, stopLoss);
+      return flattenReplayPosition(next, price, bar.time, "stop_loss");
+    }
+    const favorable = intrabarEntry ? bar.close : long ? bar.high : bar.low;
+    if (
+      takeProfit &&
+      (long ? favorable >= takeProfit : favorable <= takeProfit)
+    ) {
+      const price = intrabarEntry
+        ? takeProfit
+        : long
+          ? Math.max(bar.open, takeProfit)
+          : Math.min(bar.open, takeProfit);
+      return flattenReplayPosition(next, price, bar.time, "take_profit");
     }
   }
   return next;
@@ -437,4 +525,52 @@ export function computeReplayStats(
     winRatePct,
     pendingCount: (state.pendingOrders ?? []).length,
   };
+}
+
+export interface ReplayClock {
+  owner: string;
+  cutoff: number;
+}
+export function advanceReplayClock(
+  current: ReplayClock | null,
+  owner: string,
+  cutoff: number | null,
+): ReplayClock | null {
+  if (current && current.owner !== owner) return current;
+  if (cutoff == null) return null;
+  if (!Number.isFinite(cutoff) || cutoff <= 0) return current;
+  return { owner, cutoff };
+}
+
+export function ReplayFreshness({
+  decisionTime,
+  barTime,
+  duration,
+}: {
+  decisionTime?: number | null;
+  barTime?: number;
+  duration: number;
+}) {
+  const utc = (time: number) =>
+    new Date(time * 1000).toISOString().slice(0, 19);
+  const valid = (time?: number | null): time is number =>
+    time != null && Number.isFinite(new Date(time * 1000).getTime());
+  const replay = valid(decisionTime);
+  const missing =
+    !valid(barTime) || (replay && barTime + duration > decisionTime);
+  const stale =
+    !missing &&
+    duration > 0 &&
+    (replay ? decisionTime : Date.now() / 1000) >= barTime + 2 * duration;
+  return createElement(
+    "span",
+    null,
+    replay ? `Replay · ${utc(decisionTime)} UTC · ` : "",
+    missing
+      ? replay
+        ? "No closed bars"
+        : "No bars"
+      : `Bar · ${utc(barTime)} UTC`,
+    stale ? " · Stale" : "",
+  );
 }

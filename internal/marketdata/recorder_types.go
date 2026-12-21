@@ -89,7 +89,7 @@ func NormalizeRecorderConfig(in RecorderConfig) (RecorderConfig, error) {
 			return out, err
 		}
 		base := NormalizeBaseAsset(firstNonEmptyStr(t.Base, sym))
-		key := v + ":" + sym
+		key := v + ":" + venueQuerySymbol(v, sym)
 		if seen[key] {
 			continue
 		}
@@ -137,6 +137,7 @@ func firstNonEmptyStr(vals ...string) string {
 
 // RecorderStatus reports runtime state, row totals, and disk usage of the local SQLite recorder.
 type RecorderStatus struct {
+	Gaps              []RecordingGap `json:"gaps,omitempty"`
 	Enabled           bool           `json:"enabled"`
 	Running           bool           `json:"running"`
 	StartedAt         int64          `json:"startedAt,omitempty"`
@@ -272,9 +273,15 @@ type HeatmapLevel struct {
 
 // HeatmapSlice captures L2 resting liquidity at a point in time.
 type HeatmapSlice struct {
-	Time   int64          `json:"time"` // Unix seconds
-	Mid    float64        `json:"mid"`
-	Levels []HeatmapLevel `json:"levels"`
+	TimeMs        int64          `json:"timeMs"`
+	AvailableAtMs int64          `json:"availableAtMs"`
+	Source        string         `json:"source,omitempty"`
+	Quality       string         `json:"quality,omitempty"`
+	Sequence      int64          `json:"sequence,omitempty"`
+	Fixture       bool           `json:"fixture,omitempty"`
+	Time          int64          `json:"time"` // Unix seconds
+	Mid           float64        `json:"mid"`
+	Levels        []HeatmapLevel `json:"levels"`
 }
 
 // OrderbookHeatmap is rendered by HeatmapPrimitive directly behind candles on #trade.
@@ -352,6 +359,7 @@ type MarketPoint struct {
 
 // MarketPointsResponse wraps unified market points returned by /api/v1/market/points.
 type MarketPointsResponse struct {
+	Quality   string        `json:"quality,omitempty"`
 	Dataset   string        `json:"dataset"`
 	Venue     string        `json:"venue,omitempty"`
 	Symbol    string        `json:"symbol,omitempty"`
@@ -362,4 +370,15 @@ type MarketPointsResponse struct {
 	Source    string        `json:"source"`
 	Fixture   bool          `json:"fixture,omitempty"`
 	UpdatedAt int64         `json:"updatedAt"`
+}
+
+// RecordingGap is a bounded summary of observed interruptions per UTC day.
+// The first and last reports do not imply an exact number of lost events.
+type RecordingGap struct {
+	Venue  string `json:"venue"`
+	Symbol string `json:"symbol"`
+	Stream string `json:"stream"`
+	Reason string `json:"reason"`
+	First  int64  `json:"first"`
+	Last   int64  `json:"last"`
 }

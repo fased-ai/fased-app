@@ -1,22 +1,28 @@
 package marketdata
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"sync"
 	"time"
 )
 
 type inflightCall struct {
-	done chan struct{}
-	val  any
-	err  error
+	done    chan struct{}
+	waiters int
+	cancel  context.CancelFunc
+	val     any
+	err     error
 }
 
 // callGroup coalesces concurrent identical upstream lookups into a single
 // in-flight execution so UI grid tiles never stampede REST endpoints.
 type callGroup struct {
-	mu    sync.Mutex
-	calls map[string]*inflightCall
+	mu      sync.Mutex
+	calls   map[string]*inflightCall
+	workers sync.WaitGroup
+	closed  bool
 }
 
 func newCallGroup() *callGroup {
@@ -25,33 +31,68 @@ func newCallGroup() *callGroup {
 	}
 }
 
-func (g *callGroup) Do(key string, fn func() (any, error)) (any, error) {
-	g.mu.Lock()
-	if existing, ok := g.calls[key]; ok {
-		g.mu.Unlock()
-		<-existing.done
-		return existing.val, existing.err
+// Each waiter keeps its deadline. The shared transport is bounded separately
+// and canceled when its last observer leaves or the service shuts down.
+func (g *callGroup) Do(ctx context.Context, key string, fn func(context.Context) (any, error)) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	c := &inflightCall{done: make(chan struct{})}
-	g.calls[key] = c
-	g.mu.Unlock()
-
-	defer func() {
-		if r := recover(); r != nil {
-			g.mu.Lock()
-			delete(g.calls, key)
-			g.mu.Unlock()
-			close(c.done)
-			panic(r)
-		}
-		g.mu.Lock()
-		delete(g.calls, key)
+	g.mu.Lock()
+	if g.closed {
 		g.mu.Unlock()
-		close(c.done)
-	}()
+		return nil, context.Canceled
+	}
+	c := g.calls[key]
+	if c == nil {
+		shared, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		c = &inflightCall{done: make(chan struct{}), cancel: cancel}
+		g.calls[key] = c
+		g.workers.Add(1)
+		go func() {
+			defer g.workers.Done()
+			defer cancel()
+			defer func() {
+				if recover() != nil {
+					c.err = errors.New("market provider failed")
+				}
+				g.mu.Lock()
+				if g.calls[key] == c {
+					delete(g.calls, key)
+				}
+				close(c.done)
+				g.mu.Unlock()
+			}()
+			c.val, c.err = fn(shared)
+		}()
+	}
+	c.waiters++
+	g.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		g.mu.Lock()
+		c.waiters--
+		if c.waiters == 0 && g.calls[key] == c {
+			delete(g.calls, key)
+			c.cancel()
+		}
+		g.mu.Unlock()
+		return nil, ctx.Err()
+	case <-c.done:
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return c.val, c.err
+	}
+}
 
-	c.val, c.err = fn()
-	return c.val, c.err
+func (g *callGroup) close() {
+	g.mu.Lock()
+	g.closed = true
+	for _, c := range g.calls {
+		c.cancel()
+	}
+	g.mu.Unlock()
+	g.workers.Wait()
 }
 
 type cacheEntry[V any] struct {

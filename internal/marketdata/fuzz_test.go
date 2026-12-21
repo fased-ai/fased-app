@@ -1,6 +1,7 @@
 package marketdata
 
 import (
+	"bytes"
 	"encoding/json"
 	"math"
 	"testing"
@@ -24,7 +25,7 @@ func FuzzMarketDataParsersAndTransforms(f *testing.F) {
 		_, _ = ParseGeckoTerminalOHLCV(data)
 		_, _ = ParseFREDCSV(data, "CPIAUCSL", 1760000000)
 		_, _ = ParseSECSubmissions(data, "0000320193", 10)
-		_, _ = ParseHyperliquidLeaderboard(data, "week", 1760000000)
+		_, _ = ParseHyperliquidLeaderboardReader(bytes.NewReader(data), "week", 1760000000)
 
 		if len(candles) > 0 {
 			for _, st := range []string{StyleHeikinAshi, StyleRenko, StyleRange, StyleKagi, StylePointFigure, StyleThreeLineBreak} {

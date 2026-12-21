@@ -74,6 +74,7 @@ func (h *partitionHandle) closeDBs() error {
 // Store manages isolated marketdata metadata and monthly SQLite partitions
 // under <dataDir>/marketdata/ without touching core.sqlite or agents.sqlite.
 type Store struct {
+	canWriteHistory   func(uint64) bool
 	dir               string
 	now               func() time.Time
 	mu                sync.RWMutex
@@ -434,12 +435,23 @@ CREATE TABLE IF NOT EXISTS candles (
 	buy_volume REAL NOT NULL,
 	sell_volume REAL NOT NULL,
 	trades INTEGER NOT NULL,
+ available_at INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (venue, symbol, interval, ts_sec)
 );
 `
 	if _, err := db.Exec(ddl); err != nil {
 		_ = db.Close()
 		return nil, err
+	}
+	// Legacy partitions lack publication times. Zero means unknown.
+	if _, err := db.Exec("SELECT available_at FROM candles LIMIT 0"); err != nil {
+		if _, err = db.Exec("ALTER TABLE candles ADD COLUMN available_at INTEGER NOT NULL DEFAULT 0"); err != nil {
+			// A concurrent opener may have completed the same migration.
+			if _, check := db.Exec("SELECT available_at FROM candles LIMIT 0"); check != nil {
+				_ = db.Close()
+				return nil, err
+			}
+		}
 	}
 	readDB, rErr := openSQLiteReadDB(path)
 	if rErr != nil {
@@ -511,64 +523,8 @@ func (s *Store) releasePartitionDB(h *partitionHandle) {
 
 // UpsertCandles persists standard OHLCV candles into their UTC monthly partitions.
 func (s *Store) UpsertCandles(ctx context.Context, venue, symbol, interval string, candles []Candle) error {
-	if len(candles) == 0 {
-		return nil
-	}
-	clean, err := sanitizeCandles(candles)
-	if err != nil {
-		return err
-	}
-	grouped := make(map[string][]Candle)
-	for _, c := range clean {
-		key := partitionKeyForTime(c.Time)
-		grouped[key] = append(grouped[key], c)
-	}
-	upsertBatch := func(monthKey string, batch []Candle) error {
-		h, err := s.borrowPartitionDB(monthKey, true)
-		if err != nil {
-			return err
-		}
-		defer s.releasePartitionDB(h)
-		tx, err := h.db.BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		stmt, err := tx.PrepareContext(ctx, `
-INSERT INTO candles (venue, symbol, interval, ts_sec, open, high, low, close, volume, buy_volume, sell_volume, trades)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(venue, symbol, interval, ts_sec) DO UPDATE SET
-	open=excluded.open,
-	high=excluded.high,
-	low=excluded.low,
-	close=excluded.close,
-	volume=excluded.volume,
-	buy_volume=excluded.buy_volume,
-	sell_volume=excluded.sell_volume,
-	trades=excluded.trades
-`)
-		if err != nil {
-			_ = tx.Rollback()
-			return err
-		}
-		for _, c := range batch {
-			if _, execErr := stmt.ExecContext(ctx, venue, symbol, interval, c.Time, c.Open, c.High, c.Low, c.Close, c.Volume, c.BuyVolume, c.SellVolume, c.Trades); execErr != nil {
-				_ = stmt.Close()
-				_ = tx.Rollback()
-				return execErr
-			}
-		}
-		if err := stmt.Close(); err != nil {
-			_ = tx.Rollback()
-			return err
-		}
-		return tx.Commit()
-	}
-	for monthKey, batch := range grouped {
-		if err := upsertBatch(monthKey, batch); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err := s.insertCandles(ctx, venue, symbol, interval, candles, false, true)
+	return err
 }
 
 // QueryCandles loads cached candles across existing monthly partitions ordered ascending by time.
@@ -594,7 +550,7 @@ func (s *Store) QueryCandles(ctx context.Context, venue, symbol, interval string
 		rdb := h.reader()
 		if toSec > 0 {
 			rows, err = rdb.QueryContext(ctx, `
-SELECT ts_sec, open, high, low, close, volume, buy_volume, sell_volume, trades
+SELECT ts_sec, open, high, low, close, volume, buy_volume, sell_volume, trades, available_at
 FROM candles
 WHERE venue = ? AND symbol = ? AND interval = ? AND ts_sec >= ? AND ts_sec <= ?
 ORDER BY ts_sec DESC
@@ -602,7 +558,7 @@ LIMIT ?
 `, venue, symbol, interval, fromSec, toSec, remaining)
 		} else {
 			rows, err = rdb.QueryContext(ctx, `
-SELECT ts_sec, open, high, low, close, volume, buy_volume, sell_volume, trades
+SELECT ts_sec, open, high, low, close, volume, buy_volume, sell_volume, trades, available_at
 FROM candles
 WHERE venue = ? AND symbol = ? AND interval = ? AND ts_sec >= ?
 ORDER BY ts_sec DESC
@@ -614,7 +570,7 @@ LIMIT ?
 		}
 		for rows.Next() {
 			var c Candle
-			if scanErr := rows.Scan(&c.Time, &c.Open, &c.High, &c.Low, &c.Close, &c.Volume, &c.BuyVolume, &c.SellVolume, &c.Trades); scanErr != nil {
+			if scanErr := rows.Scan(&c.Time, &c.Open, &c.High, &c.Low, &c.Close, &c.Volume, &c.BuyVolume, &c.SellVolume, &c.Trades, &c.AvailableAt); scanErr != nil {
 				_ = rows.Close()
 				return scanErr
 			}

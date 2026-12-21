@@ -237,7 +237,7 @@ func buildOrderBookSnapshot(venue, symbol string, ts int64, bids, asks []OrderBo
 		spread = asks[0].Price - bids[0].Price
 		mid = (asks[0].Price + bids[0].Price) / 2.0
 	}
-	return OrderBookSnapshot{
+	return OrderBookSnapshot{Quality: "sampled",
 		Venue:    venue,
 		Symbol:   symbol,
 		Time:     ts,
@@ -404,11 +404,6 @@ func ParseHyperliquidLeaderboardReader(r io.Reader, window string, updatedAt int
 	}
 
 	return finalizeCohortSnapshot(entries, window, updatedAt, "hyperliquid-leaderboard", false), nil
-}
-
-// ParseHyperliquidLeaderboard extracts ranked cohorts for a given window ("day", "week", "month", "allTime").
-func ParseHyperliquidLeaderboard(raw []byte, window string, updatedAt int64) (CohortSnapshot, error) {
-	return ParseHyperliquidLeaderboardReader(bytes.NewReader(raw), window, updatedAt)
 }
 
 // ParseBinanceKlines parses Binance REST /api/v3/klines nested arrays.
@@ -1014,7 +1009,7 @@ func (c *upstreamClient) resolveSolanaPool(ctx context.Context, symbolOrPool str
 			return hit, nil
 		}
 	}
-	lookup := func() (any, error) {
+	lookup := func(ctx context.Context) (any, error) {
 		if c.poolCache != nil {
 			if hit, ok := c.poolCache.get(cacheKey); ok {
 				return hit, nil
@@ -1086,14 +1081,14 @@ func (c *upstreamClient) resolveSolanaPool(ctx context.Context, symbolOrPool str
 		return "", fmt.Errorf("no solana pool resolved for %q", symbolOrPool)
 	}
 	if c.poolFlight != nil {
-		v, err := c.poolFlight.Do(cacheKey, lookup)
+		v, err := c.poolFlight.Do(ctx, cacheKey, lookup)
 		if err != nil {
 			return "", err
 		}
 		pool, _ := v.(string)
 		return pool, nil
 	}
-	v, err := lookup()
+	v, err := lookup(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -1244,10 +1239,7 @@ func (c *upstreamClient) fetchTrades(ctx context.Context, venue, symbol string, 
 			if !okP || !okS || px <= 0 {
 				continue
 			}
-			side := "sell"
-			if strings.EqualFold(r.Side, "B") || strings.EqualFold(r.Side, "buy") {
-				side = "buy"
-			}
+			side := hyperliquidTradeSide(r.Side)
 			out = append(out, TradeTick{
 				ID:    strconv.FormatInt(r.Tid, 10),
 				Time:  r.Time,
@@ -1440,11 +1432,6 @@ func (c *upstreamClient) fetchSolanaPoolTrades(ctx context.Context, poolAddr, to
 	return ParseGeckoTerminalTradesForSide(raw, poolAddr, tokenSide, limit)
 }
 
-// ParseGeckoTerminalTrades parses GeckoTerminal v2 DEX swap trades into canonical TradeTick values.
-func ParseGeckoTerminalTrades(raw []byte, limit int) ([]TradeTick, error) {
-	return ParseGeckoTerminalTradesForSide(raw, "", "base", limit)
-}
-
 // ParseGeckoTerminalTradesForSide parses GeckoTerminal v2 DEX swap trades, flipping side/price/size
 // accurately when the viewed token sits on the pool's quote side (tokenSide == "quote").
 func ParseGeckoTerminalTradesForSide(raw []byte, poolAddr, tokenSide string, limit int) ([]TradeTick, error) {
@@ -1569,4 +1556,14 @@ func minInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+func hyperliquidTradeSide(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "b", "buy":
+		return "buy"
+	case "a", "sell":
+		return "sell"
+	}
+	return "unknown"
 }

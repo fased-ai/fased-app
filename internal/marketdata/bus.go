@@ -8,10 +8,12 @@ import (
 const subscriberBufferSize = 64
 
 type subscriber struct {
-	id      uint64
-	filters []Filter
-	ch      chan Event
-	buckets []busBucketRef
+	deliveryMu sync.Mutex
+	sequence   uint64
+	id         uint64
+	filters    []Filter
+	ch         chan Event
+	buckets    []busBucketRef
 }
 
 type busBucketKind uint8
@@ -223,12 +225,18 @@ func matchesFilter(f Filter, evt Event) bool {
 	return true
 }
 
-func deliverNonBlocking(ch chan Event, evt Event) {
+func (sub *subscriber) deliver(evt Event) {
+	sub.deliveryMu.Lock()
+	defer sub.deliveryMu.Unlock()
+	sub.sequence++
+	evt.Delivery = sub.sequence
+	ch := sub.ch
 	select {
 	case ch <- evt:
 	default:
 		select {
 		case <-ch:
+			evt.Gap = true
 		default:
 		}
 		select {
@@ -252,7 +260,7 @@ func (b *Bus) Publish(evt Event) {
 	if evt.Type == "" || (evt.Venue == "" && len(b.byTypeVenue)+len(b.byTypeVenueSym) > 0) {
 		for _, sub := range b.subs {
 			if matchesFilters(sub.filters, evt) {
-				deliverNonBlocking(sub.ch, evt)
+				sub.deliver(evt)
 			}
 		}
 		return
@@ -313,7 +321,7 @@ func (b *Bus) Publish(evt Event) {
 		}
 		for _, sub := range only {
 			if matchesFilters(sub.filters, evt) {
-				deliverNonBlocking(sub.ch, evt)
+				sub.deliver(evt)
 			}
 		}
 		return
@@ -348,7 +356,7 @@ func (b *Bus) Publish(evt Event) {
 				seenOverflow[sub.id] = struct{}{}
 			}
 			if matchesFilters(sub.filters, evt) {
-				deliverNonBlocking(sub.ch, evt)
+				sub.deliver(evt)
 			}
 		}
 	}

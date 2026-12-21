@@ -389,7 +389,7 @@ func (s *IconStore) GetIcon(ctx context.Context, rawSymbol string) string {
 	}
 	s.mu.RUnlock()
 
-	val, _ := s.flight.Do("icon:"+cacheKey, func() (any, error) {
+	val, _ := s.flight.Do(ctx, "icon:"+cacheKey, func(ctx context.Context) (any, error) {
 		// Re-check memory under singleflight.
 		s.mu.RLock()
 		if hit, ok := s.mem[cacheKey]; ok && s.now().Before(hit.expiresAt) {

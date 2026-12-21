@@ -186,7 +186,8 @@ type wsWatcherHandle struct {
 
 // MiningEvent is fanned out to WebSocket "mining" listeners and the Tasks Engine event bus.
 type MiningEvent struct {
-	Event        string `json:"event"` // round.opened | round.reveal_window | round.settled | stake.matured | manifest.updated | round.updated | commit.submitted | reveal.submitted | claim.submitted | stake.updated | session.updated
+	Gap          bool   `json:"gap,omitempty"` // This subscriber lost earlier updates. Reload durable state.
+	Event        string `json:"event"`         // round.opened | round.reveal_window | round.settled | stake.matured | manifest.updated | round.updated | commit.submitted | reveal.submitted | claim.submitted | stake.updated | session.updated
 	Cluster      string `json:"cluster"`
 	RoundSlot    uint64 `json:"roundSlot,omitempty"`
 	SessionID    string `json:"sessionId,omitempty"`
@@ -666,6 +667,16 @@ func (e *Engine) publish(ev MiningEvent) {
 		select {
 		case ch <- ev:
 		default:
+			latest := ev
+			select {
+			case <-ch:
+				latest.Gap = true
+			default:
+			}
+			select {
+			case ch <- latest:
+			default:
+			}
 		}
 	}
 }

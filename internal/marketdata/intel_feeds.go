@@ -279,7 +279,7 @@ func (s *Service) GetHyperliquidIntel(ctx context.Context, window string) (Hyper
 	if hit, ok := s.hlIntelCache.get(cacheKey); ok {
 		return hit, nil
 	}
-	res, err := s.flight.Do(cacheKey, func() (any, error) {
+	res, err := s.flight.Do(ctx, cacheKey, func(ctx context.Context) (any, error) {
 		if hit, ok := s.hlIntelCache.get(cacheKey); ok {
 			return hit, nil
 		}
@@ -289,7 +289,7 @@ func (s *Service) GetHyperliquidIntel(ctx context.Context, window string) (Hyper
 			cohorts = generateSyntheticCohorts(w, nowSec)
 			fallback = true
 		}
-		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		fetchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		vaults, vErr := s.client.fetchHyperliquidVaults(fetchCtx)
 		source := "hyperliquid-public"
@@ -420,11 +420,11 @@ func (s *Service) GetDeFiLlamaIntel(ctx context.Context) (DeFiLlamaIntelSnapshot
 	if hit, ok := s.defiLlamaCache.get("defillama"); ok {
 		return hit, nil
 	}
-	res, err := s.flight.Do("defillama", func() (any, error) {
+	res, err := s.flight.Do(ctx, "defillama", func(ctx context.Context) (any, error) {
 		if hit, ok := s.defiLlamaCache.get("defillama"); ok {
 			return hit, nil
 		}
-		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		fetchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		snap, fErr := s.client.fetchDeFiLlamaIntel(fetchCtx, s.now().UTC().Unix())
 		if fErr != nil {
@@ -816,11 +816,11 @@ func (s *Service) GetEconomicCalendar(ctx context.Context, days int) (EconomicCa
 	if hit, ok := s.calendarCache.get(cacheKey); ok {
 		return hit, nil
 	}
-	res, err := s.flight.Do(cacheKey, func() (any, error) {
+	res, err := s.flight.Do(ctx, cacheKey, func(ctx context.Context) (any, error) {
 		if hit, ok := s.calendarCache.get(cacheKey); ok {
 			return hit, nil
 		}
-		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		fetchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		curNow := s.now().UTC()
 		events, fErr := s.client.fetchForexFactoryCalendar(fetchCtx, curNow, days)

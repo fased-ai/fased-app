@@ -24,27 +24,11 @@ func isScopedMarketReadPath(method, path string) bool {
 		"/api/v1/market/heatmap",
 		"/api/v1/market/tpo",
 		"/api/v1/market/liquidations",
-		"/api/v1/market/options/gex",
 		"/api/v1/market/recorder/status":
 		return true
 	default:
 		return false
 	}
-}
-
-func resolveRecorderVenue(rawVenue, network string) (enableCheckVenue string, effectiveVenue string) {
-	v := strings.TrimSpace(rawVenue)
-	if v == "" {
-		return "", ""
-	}
-	low := strings.ToLower(v)
-	if low == marketdata.VenueHyperliquid && strings.EqualFold(strings.TrimSpace(network), "testnet") {
-		return marketdata.VenueHyperliquid, marketdata.VenueHyperliquidTestnet
-	}
-	if low == marketdata.VenueHyperliquidTestnet {
-		return marketdata.VenueHyperliquid, marketdata.VenueHyperliquidTestnet
-	}
-	return v, v
 }
 
 func queryOptionalInt64(raw string) (int64, error) {
@@ -68,16 +52,11 @@ func (h *HTTPHandler) marketRecorderAPI(
 	q url.Values,
 	ctx context.Context,
 ) {
+	venue := marketdata.EffectiveVenue(q.Get("venue"), q.Get("network"))
 	switch rel {
 	case "points":
 		if r.Method != http.MethodGet {
 			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-			return
-		}
-		rawVenue := strings.TrimSpace(q.Get("venue"))
-		checkVenue, venue := resolveRecorderVenue(rawVenue, q.Get("network"))
-		if checkVenue != "" && !h.store.isMarketVenueEnabled(checkVenue) {
-			writeError(w, http.StatusPreconditionFailed, "data source disabled; enable in Settings -> Data & Feeds")
 			return
 		}
 		fromVal, err := queryOptionalInt64(q.Get("from"))
@@ -115,7 +94,7 @@ func (h *HTTPHandler) marketRecorderAPI(
 			Format:   format,
 		})
 		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+			writeMarketError(w, err)
 			return
 		}
 		writeMarketPointsFormatted(w, format, resp)
@@ -142,15 +121,6 @@ func (h *HTTPHandler) marketRecorderAPI(
 			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		rawVenue := strings.TrimSpace(q.Get("venue"))
-		if rawVenue == "" {
-			rawVenue = marketdata.VenueHyperliquid
-		}
-		checkVenue, venue := resolveRecorderVenue(rawVenue, q.Get("network"))
-		if !h.store.isMarketVenueEnabled(checkVenue) {
-			writeError(w, http.StatusPreconditionFailed, "data source disabled; enable in Settings -> Data & Feeds")
-			return
-		}
 		fromSec, err := queryOptionalInt64(q.Get("from"))
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -168,7 +138,7 @@ func (h *HTTPHandler) marketRecorderAPI(
 		}
 		hm, err := svc.GetOrderbookHeatmap(ctx, venue, q.Get("symbol"), fromSec, toSec, limit)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+			writeMarketError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, hm)
@@ -178,15 +148,6 @@ func (h *HTTPHandler) marketRecorderAPI(
 			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		rawVenue := strings.TrimSpace(q.Get("venue"))
-		if rawVenue == "" {
-			rawVenue = marketdata.VenueHyperliquid
-		}
-		checkVenue, venue := resolveRecorderVenue(rawVenue, q.Get("network"))
-		if !h.store.isMarketVenueEnabled(checkVenue) {
-			writeError(w, http.StatusPreconditionFailed, "data source disabled; enable in Settings -> Data & Feeds")
-			return
-		}
 		limit, err := queryPositiveInt(q.Get("limit"), 48, 200)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -194,7 +155,7 @@ func (h *HTTPHandler) marketRecorderAPI(
 		}
 		profile, err := svc.ComputeTPOProfile(ctx, venue, q.Get("symbol"), q.Get("interval"), limit)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+			writeMarketError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, profile)
@@ -220,10 +181,9 @@ func (h *HTTPHandler) marketRecorderAPI(
 			return
 		}
 		base := marketdata.NormalizeBaseAsset(q.Get("base"))
-		_, venue := resolveRecorderVenue(strings.TrimSpace(q.Get("venue")), q.Get("network"))
 		liqs, err := svc.GetLiquidations(ctx, base, venue, fromMs, toMs, limit)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+			writeMarketError(w, err)
 			return
 		}
 		if liqs == nil {
@@ -235,22 +195,6 @@ func (h *HTTPHandler) marketRecorderAPI(
 			"liquidations": liqs,
 			"count":        len(liqs),
 		})
-
-	case "options/gex":
-		if r.Method != http.MethodGet {
-			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-			return
-		}
-		if !h.store.isMarketVenueEnabled(marketdata.VenueDeribit) {
-			writeError(w, http.StatusPreconditionFailed, "Deribit data source disabled; enable in Settings -> Data & Feeds")
-			return
-		}
-		snap, err := svc.GetOptionsGEX(ctx, q.Get("base"), q.Get("expiry"))
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, snap)
 
 	case "recorder/status":
 		if r.Method != http.MethodGet {
@@ -281,7 +225,7 @@ func (h *HTTPHandler) marketRecorderAPI(
 		}
 		st, err := svc.UpdateRecorderConfig(ctx, cfg)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+			writeMarketError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, st)
@@ -348,36 +292,15 @@ func writeMarketPointsFormatted(w http.ResponseWriter, format string, resp marke
 }
 
 func toolGetMarketPoints(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var args struct {
-		Dataset  string `json:"dataset"`
-		Venue    string `json:"venue"`
-		Symbol   string `json:"symbol"`
-		Base     string `json:"base"`
-		Interval string `json:"interval"`
-		From     int64  `json:"from"`
-		To       int64  `json:"to"`
-		Limit    int    `json:"limit"`
-	}
+	var args marketdata.MarketPointsQuery
 	if err := decodeToolArgs(rawArgs, &args); err != nil {
 		return nil, err
-	}
-	if strings.TrimSpace(args.Dataset) == "" {
-		args.Dataset = "candles"
 	}
 	svc, err := s.marketDataService()
 	if err != nil {
 		return nil, err
 	}
-	return svc.QueryMarketPoints(ctx, marketdata.MarketPointsQuery{
-		Dataset:  args.Dataset,
-		Venue:    args.Venue,
-		Symbol:   args.Symbol,
-		Base:     args.Base,
-		Interval: args.Interval,
-		From:     args.From,
-		To:       args.To,
-		Limit:    args.Limit,
-	})
+	return svc.QueryMarketPoints(ctx, args)
 }
 
 func toolGetCrossExchangeComposite(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
@@ -412,9 +335,6 @@ func toolGetOrderbookHeatmap(ctx context.Context, s *Store, _ string, rawArgs js
 	if err := decodeToolArgs(rawArgs, &args); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(args.Venue) == "" {
-		args.Venue = marketdata.VenueHyperliquid
-	}
 	if strings.TrimSpace(args.Symbol) == "" {
 		args.Symbol = "BTC"
 	}
@@ -435,9 +355,6 @@ func toolGetTPOProfile(ctx context.Context, s *Store, _ string, rawArgs json.Raw
 	if err := decodeToolArgs(rawArgs, &args); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(args.Venue) == "" {
-		args.Venue = marketdata.VenueHyperliquid
-	}
 	if strings.TrimSpace(args.Symbol) == "" {
 		args.Symbol = "BTC"
 	}
@@ -446,24 +363,6 @@ func toolGetTPOProfile(ctx context.Context, s *Store, _ string, rawArgs json.Raw
 		return nil, err
 	}
 	return svc.ComputeTPOProfile(ctx, args.Venue, args.Symbol, args.Interval, args.Limit)
-}
-
-func toolGetOptionsGEX(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	var args struct {
-		Base   string `json:"base"`
-		Expiry string `json:"expiry"`
-	}
-	if err := decodeToolArgs(rawArgs, &args); err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(args.Base) == "" {
-		args.Base = "BTC"
-	}
-	svc, err := s.marketDataService()
-	if err != nil {
-		return nil, err
-	}
-	return svc.GetOptionsGEX(ctx, args.Base, args.Expiry)
 }
 
 func toolGetRecorderStatus(ctx context.Context, s *Store, _ string, _ json.RawMessage) (any, error) {

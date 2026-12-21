@@ -9,6 +9,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/tasks"
 )
@@ -109,7 +110,7 @@ func TestStepBMarketRecorderPointsLLMsMCPAndWorkflow(t *testing.T) {
 	}
 
 	// 5. Read-scoped fased_mcp_... Bearer token can read /api/v1/market/points & /composite but NOT PUT /recorder/config
-	rawMCPToken, _, err := s.CreateMCPTokenWithScopes(ctx, "orderflow-reader", 0, []string{"read"})
+	rawMCPToken, _, err := s.Tokens.CreateMCPTokenWithScopes(ctx, "orderflow-reader", 0, []string{"read"})
 	if err != nil {
 		t.Fatalf("CreateMCPToken: %v", err)
 	}
@@ -143,8 +144,14 @@ func TestStepBMarketRecorderPointsLLMsMCPAndWorkflow(t *testing.T) {
 		t.Fatalf("PUT recorder/config disable = %d: %s", offW.Code, offW.Body.String())
 	}
 
+	if _, err := readMCPResource(ctx, s, "fased://market/options"); err == nil {
+		t.Fatal("options resource exposed")
+	}
+	if _, ok := lookupAgentV2Tool("get_options_gex"); ok || agents.MCPReadTools["get_options_gex"] {
+		t.Fatal("options tool exposed")
+	}
 	// 7. MCP resources & read tools work cleanly
-	for _, uri := range []string{"fased://market/recorder", "fased://market/composite", "fased://market/options"} {
+	for _, uri := range []string{"fased://market/recorder", "fased://market/composite"} {
 		res, rErr := readMCPResource(ctx, s, uri)
 		if rErr != nil || res == nil {
 			t.Fatalf("readMCPResource(%s) err=%v", uri, rErr)
@@ -156,14 +163,13 @@ func TestStepBMarketRecorderPointsLLMsMCPAndWorkflow(t *testing.T) {
 	}{
 		{"get_market_points", `{"dataset":"composite","base":"BTC","limit":10}`},
 		{"get_cross_exchange_composite", `{"base":"BTC","windowSec":3600}`},
-		{"get_options_gex", `{"base":"BTC","expiry":"all"}`},
 		{"get_orderbook_heatmap", `{"venue":"hyperliquid","symbol":"BTC","limit":12}`},
 		{"get_tpo_profile", `{"venue":"hyperliquid","symbol":"BTC","interval":"30m","limit":24}`},
 		{"get_recorder_status", `{}`},
 	}
 	for _, tc := range toolCases {
 		entry, ok := lookupAgentV2Tool(tc.name)
-		if !ok || !mcpReadTools[tc.name] {
+		if !ok || !agents.MCPReadTools[tc.name] {
 			t.Fatalf("expected %s in agent V2 + MCP read tools", tc.name)
 		}
 		out, tErr := entry.execute(ctx, s, "operator", json.RawMessage(tc.args))
@@ -174,10 +180,10 @@ func TestStepBMarketRecorderPointsLLMsMCPAndWorkflow(t *testing.T) {
 
 	// 7b. Options GEX HTTP route + /mcp scoped bearer alias work cleanly
 	gexW := call(http.MethodGet, "/api/v1/market/options/gex?base=BTC&expiry=all", "")
-	if gexW.Code != http.StatusOK || !strings.Contains(gexW.Body.String(), `"callWall"`) || !strings.Contains(gexW.Body.String(), `"gammaFlip"`) {
+	if gexW.Code != http.StatusNotFound {
 		t.Fatalf("GET /api/v1/market/options/gex = %d: %s", gexW.Code, gexW.Body.String())
 	}
-	mcpTok, _, err := s.CreateMCPTokenWithScopes(ctx, "Alias Test", 0, []string{"read"})
+	mcpTok, _, err := s.Tokens.CreateMCPTokenWithScopes(ctx, "Alias Test", 0, []string{"read"})
 	if err != nil {
 		t.Fatalf("CreateMCPTokenWithScopes: %v", err)
 	}
@@ -195,7 +201,7 @@ func TestStepBMarketRecorderPointsLLMsMCPAndWorkflow(t *testing.T) {
 	gexScopedReq.Header.Set("Authorization", "Bearer "+mcpTok)
 	gexScopedW := httptest.NewRecorder()
 	h.ServeHTTP(gexScopedW, gexScopedReq)
-	if gexScopedW.Code != http.StatusOK || !strings.Contains(gexScopedW.Body.String(), `"base":"SOL"`) {
+	if gexScopedW.Code == http.StatusOK {
 		t.Fatalf("GET /api/v1/market/options/gex with scoped bearer = %d: %s", gexScopedW.Code, gexScopedW.Body.String())
 	}
 
@@ -231,7 +237,7 @@ func TestStepBMarketRecorderPointsLLMsMCPAndWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTask: %v", err)
 	}
-	out, err := s.executeTaskWorkflowGraph(ctx, created, tasks.RunInput{TriggerSource: "test"})
+	out, err := s.workflows().RunGraph(ctx, created, tasks.RunInput{TriggerSource: "test"})
 	if err != nil || out.Status != "completed" {
 		t.Fatalf("executeTaskWorkflowGraph: status=%s err=%v", out.Status, err)
 	}

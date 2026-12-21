@@ -26,6 +26,11 @@ func TestPR5C1RecorderAutoResumeStartup(t *testing.T) {
 	}
 
 	// Enable 24/7 recorder via marketDataService and persist to meta.sqlite.
+	on := true
+	if _, err := srv1.Store.UpdateDataPlugin(t.Context(), marketdata.VenueHyperliquid, DataPluginPatch{Enabled: &on, DataFeedEnabled: &on}); err != nil {
+		_ = srv1.Close(ctx)
+		t.Fatal(err)
+	}
 	svc1, err := srv1.Store.marketDataService()
 	if err != nil || svc1 == nil {
 		_ = srv1.Close(ctx)
@@ -53,7 +58,7 @@ func TestPR5C1RecorderAutoResumeStartup(t *testing.T) {
 	}
 	cancel1()
 
-	// 2. Restart on same dir: resumeMarketRecorderIfEnabled wakes marketDataSvc & resumes recorder automatically.
+	// 2. Restart on same dir: persisted opt-in wakes the service and resumes the recorder.
 	srv2, err := Start(ctx, dir, "127.0.0.1:0", "", assets)
 	if err != nil {
 		t.Fatalf("Start #2: %v", err)
@@ -66,10 +71,32 @@ func TestPR5C1RecorderAutoResumeStartup(t *testing.T) {
 
 	svc2 := srv2.Store.loadedMarketDataService()
 	if svc2 == nil {
-		t.Fatalf("expected resumeMarketRecorderIfEnabled to initialize marketDataSvc on restart")
+		t.Fatalf("expected persisted opt-in to initialize marketDataSvc on restart")
 	}
 	st2, err := svc2.RecorderStatus(ctx)
 	if err != nil || !st2.Enabled || !st2.Running {
 		t.Fatalf("expected recorder enabled & running after restart, got err=%v enabled=%v running=%v", err, st2.Enabled, st2.Running)
+	}
+}
+
+func TestMarketRecorderDisabledRestartStaysLazy(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	svc, err := marketdata.NewService(marketdata.Config{DataDir: dir, FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.UpdateRecorderConfig(t.Context(), marketdata.DefaultRecorderConfig()); err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := Start(t.Context(), dir, "127.0.0.1:0", "", fstest.MapFS{"index.html": {Data: []byte("ok")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close(context.Background())
+	if srv.Store.loadedMarketDataService() != nil {
+		t.Fatal("disabled recorder woke market service")
 	}
 }
