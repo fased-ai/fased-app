@@ -181,7 +181,7 @@ func TestNativeTransportDoesNotSupplyAuthority(t *testing.T) {
 		t.Fatalf("agent profile create: %d %s", got.Code, got.Body)
 	}
 	for i := 0; i < 10; i++ {
-		if _, err := server.Store.CreateMemory(t.Context(), core.MemoryInput{ProfileID: "news-researcher", Title: fmt.Sprintf("Note %d", i), Content: strings.Repeat("n", 3900), Source: "owner"}); err != nil {
+		if _, err := server.Store.Memory.CreateMemory(t.Context(), core.MemoryInput{ProfileID: "news-researcher", Title: fmt.Sprintf("Note %d", i), Content: strings.Repeat("n", 3900), Source: "owner"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -538,17 +538,18 @@ func TestNativeMarketDataRoutesAndSSE(t *testing.T) {
 		{http.MethodGet, "http://wails.localhost/api/v1/market/footprint?venue=hyperliquid&symbol=BTC&interval=15m&stepSize=5&limit=10", true},
 		{http.MethodGet, "http://wails.localhost/api/v1/market/macro?seriesId=CPIAUCSL&limit=20", true},
 		{http.MethodGet, "http://wails.localhost/api/v1/market/sec?cik=0000320193&limit=10", true},
-		{http.MethodPost, "http://wails.localhost/api/v1/solana/defi/action/prepare", true},
-		{http.MethodGet, "http://wails.localhost/api/v1/cloud/runner/alerts", true},
-		{http.MethodPost, "http://wails.localhost/api/v1/cloud/runner/alerts", true},
-		{http.MethodPost, "http://wails.localhost/api/v1/cloud/runner/alerts/test", true},
-		{http.MethodGet, "http://wails.localhost/api/v1/cloud/runner/status", true},
+		{http.MethodPost, "http://wails.localhost/api/v1/solana/defi/action/prepare", false},
+		{http.MethodPost, "http://wails.localhost/api/v1/trade/jupiter/quote", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/cloud/runner/alerts", false},
+		{http.MethodPost, "http://wails.localhost/api/v1/cloud/runner/alerts", false},
+		{http.MethodPost, "http://wails.localhost/api/v1/cloud/runner/alerts/test", false},
+		{http.MethodGet, "http://wails.localhost/api/v1/cloud/runner/status", false},
 		{http.MethodPost, "http://wails.localhost/api/v1/hub/sync", true},
-		{http.MethodGet, "http://wails.localhost/api/v1/cloud/remote-status", true},
-		{http.MethodPost, "http://wails.localhost/api/v1/cloud/checkout/stripe", true},
-		{http.MethodPost, "http://wails.localhost/api/v1/cloud/claim/crypto", true},
-		{http.MethodPost, "http://wails.localhost/api/v1/cloud/claim/wallet", true},
-		{http.MethodPost, "http://wails.localhost/api/v1/wallets/w-1/ownership-proof", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/cloud/remote-status", false},
+		{http.MethodPost, "http://wails.localhost/api/v1/cloud/checkout/stripe", false},
+		{http.MethodPost, "http://wails.localhost/api/v1/cloud/claim/crypto", false},
+		{http.MethodPost, "http://wails.localhost/api/v1/cloud/claim/wallet", false},
+		{http.MethodPost, "http://wails.localhost/api/v1/wallets/w-1/ownership-proof", false},
 		{http.MethodGet, "http://wails.localhost/api/v1/market/cohorts?window=week", true},
 		{http.MethodGet, "http://wails.localhost/api/v1/market/watchlists", true},
 		{http.MethodPut, "http://wails.localhost/api/v1/market/watchlists", true},
@@ -920,7 +921,7 @@ func TestNativeUniversalTaskRoutes(t *testing.T) {
 		{http.MethodDelete, "http://wails.localhost/api/v1/tasks/edges", false},
 		{http.MethodPatch, "http://wails.localhost/api/v1/tasks/edges", false},
 		{http.MethodPost, "http://wails.localhost/api/v1/tasks/from-template", true},
-		{http.MethodPost, "http://wails.localhost/api/v1/tasks/swarm", true},
+		{http.MethodPost, "http://wails.localhost/api/v1/tasks/workflow", true},
 		{http.MethodGet, "http://wails.localhost/api/v1/tasks/tsk-1", true},
 		{http.MethodPatch, "http://wails.localhost/api/v1/tasks/tsk-1", true},
 		{http.MethodDelete, "http://wails.localhost/api/v1/tasks/tsk-1", true},
@@ -1059,9 +1060,6 @@ func TestWalletVenueAccountSubRoutes(t *testing.T) {
 			t.Fatalf("PublicRequestAllowed(%s %s) = %v, want %v", tc.method, tc.url, got, tc.want)
 		}
 	}
-	if RequestBodyLimit("/api/v1/cex/order") != 64*1024 || RequestBodyLimit("/api/v1/equities/order") != 64*1024 {
-		t.Fatal("expected 64 KiB request limit on /api/v1/cex and /api/v1/equities routes")
-	}
 }
 
 func TestWave13CloudAndHubDesktopRoutes(t *testing.T) {
@@ -1071,15 +1069,15 @@ func TestWave13CloudAndHubDesktopRoutes(t *testing.T) {
 		url    string
 		want   bool
 	}{
-		{http.MethodGet, "http://wails.localhost/api/v1/cloud/status", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/cloud/status", false},
 		{http.MethodPost, "http://wails.localhost/api/v1/cloud/status", false},
-		{http.MethodPut, "http://wails.localhost/api/v1/cloud/config", true},
-		{http.MethodPost, "http://wails.localhost/api/v1/cloud/entitlement", true},
-		{http.MethodDelete, "http://wails.localhost/api/v1/cloud/entitlement", true},
-		{http.MethodPost, "http://wails.localhost/api/v1/cloud/runner/sync", true},
-		{http.MethodGet, "http://wails.localhost/api/v1/cloud/api-keys", true},
-		{http.MethodPost, "http://wails.localhost/api/v1/cloud/api-keys", true},
-		{http.MethodDelete, "http://wails.localhost/api/v1/cloud/api-keys/mcptok-abc123", true},
+		{http.MethodPut, "http://wails.localhost/api/v1/cloud/config", false},
+		{http.MethodPost, "http://wails.localhost/api/v1/cloud/entitlement", false},
+		{http.MethodDelete, "http://wails.localhost/api/v1/cloud/entitlement", false},
+		{http.MethodPost, "http://wails.localhost/api/v1/cloud/runner/sync", false},
+		{http.MethodGet, "http://wails.localhost/api/v1/cloud/api-keys", false},
+		{http.MethodPost, "http://wails.localhost/api/v1/cloud/api-keys", false},
+		{http.MethodDelete, "http://wails.localhost/api/v1/cloud/api-keys/mcptok-abc123", false},
 		{http.MethodDelete, "http://wails.localhost/api/v1/cloud/api-keys/../bad", false},
 		{http.MethodPost, "http://wails.localhost/api/v1/hub/export-task", true},
 		{http.MethodGet, "http://wails.localhost/api/v1/hub/export-task", false},
@@ -1276,17 +1274,6 @@ func TestDesktopProxyWave3To10WalletRoutes(t *testing.T) {
 		{http.MethodPost, "/api/v1/wallets/watch/check"},
 		{http.MethodPatch, "/api/v1/wallets/watch/wch_1"},
 		{http.MethodDelete, "/api/v1/wallets/watch/wch_1"},
-		{http.MethodPost, "/api/v1/wallets/osint/detect"},
-		{http.MethodPost, "/api/v1/wallets/osint/sleuth"},
-		{http.MethodPost, "/api/v1/wallets/osint/token-map"},
-		{http.MethodPost, "/api/v1/wallets/bridge/quote"},
-		{http.MethodPost, "/api/v1/wallets/bridge/prepare"},
-		{http.MethodPost, "/api/v1/wallets/private-send/quote"},
-		{http.MethodPost, "/api/v1/wallets/private-send/prepare"},
-		{http.MethodGet, "/api/v1/wallets/private-send/config"},
-		{http.MethodPut, "/api/v1/wallets/private-send/config"},
-		{http.MethodPost, "/api/v1/wallets/private-deposit/quote"},
-		{http.MethodGet, "/api/v1/wallets/private-deposit/status?depositAddress=t1Rv4exT7bqhZqi2j7xz8bUHDMxwosrjADU"},
 		{http.MethodGet, "/api/v1/wallets/rpc/helius-usage"},
 		{http.MethodPut, "/api/v1/wallets/rpc/helius-usage"},
 		{http.MethodGet, "/api/v1/wallets/jupiter/config"},
@@ -1296,10 +1283,6 @@ func TestDesktopProxyWave3To10WalletRoutes(t *testing.T) {
 		{http.MethodGet, "/api/v1/wallets/venues/v1/portfolio"},
 		{http.MethodGet, "/api/v1/evm/rpc/default"},
 		{http.MethodPut, "/api/v1/evm/rpc/default"},
-		{http.MethodPost, "/api/v1/evm/bridge/quote"},
-		{http.MethodPost, "/api/v1/evm/bridge/send"},
-		{http.MethodPost, "/api/v1/evm/private-send/quote"},
-		{http.MethodPost, "/api/v1/evm/private-send/send"},
 		{http.MethodGet, "/api/v1/evm/wallets"},
 		{http.MethodPost, "/api/v1/evm/wallets"},
 		{http.MethodGet, "/api/v1/evm/wallets/evm_1"},
@@ -1310,10 +1293,8 @@ func TestDesktopProxyWave3To10WalletRoutes(t *testing.T) {
 		{http.MethodPut, "/api/v1/evm/wallets/evm_1/policy"},
 		{http.MethodPut, "/api/v1/evm/wallets/evm_1/rpc"},
 		{http.MethodPost, "/api/v1/evm/wallets/evm_1/freeze"},
-		{http.MethodPost, "/api/v1/evm/wallets/evm_1/send"},
 		{http.MethodPost, "/api/v1/evm/wallets/evm_1/sign-typed-data"},
 		{http.MethodPost, "/api/v1/evm/wallets/evm_1/backup"},
-		{http.MethodPost, "/api/v1/evm/wallets/evm_1/export-key"},
 		{http.MethodGet, "/api/v1/market/solana/pools?mint=So11111111111111111111111111111111111111112"},
 		{http.MethodGet, "/api/v1/market/solana/markers?walletId=all&mint=So11111111111111111111111111111111111111112&limit=50"},
 		{http.MethodGet, "/api/v1/market/candles?venue=solana&symbol=So11111111111111111111111111111111111111112&interval=15m&from=1760000000&to=1760003600&pool=58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2&mode=mcap&provider=birdeye"},
@@ -1339,6 +1320,23 @@ func TestDesktopProxyWave3To10WalletRoutes(t *testing.T) {
 		method string
 		target string
 	}{
+		{http.MethodPost, "/api/v1/wallets/osint/detect"},
+		{http.MethodPost, "/api/v1/wallets/osint/sleuth"},
+		{http.MethodPost, "/api/v1/wallets/osint/token-map"},
+		{http.MethodPost, "/api/v1/wallets/bridge/quote"},
+		{http.MethodPost, "/api/v1/wallets/bridge/prepare"},
+		{http.MethodPost, "/api/v1/wallets/private-send/quote"},
+		{http.MethodPost, "/api/v1/wallets/private-send/prepare"},
+		{http.MethodGet, "/api/v1/wallets/private-send/config"},
+		{http.MethodPut, "/api/v1/wallets/private-send/config"},
+		{http.MethodPost, "/api/v1/wallets/private-deposit/quote"},
+		{http.MethodGet, "/api/v1/wallets/private-deposit/status?depositAddress=t1Rv4exT7bqhZqi2j7xz8bUHDMxwosrjADU"},
+		{http.MethodPost, "/api/v1/evm/bridge/quote"},
+		{http.MethodPost, "/api/v1/evm/bridge/send"},
+		{http.MethodPost, "/api/v1/evm/private-send/quote"},
+		{http.MethodPost, "/api/v1/evm/private-send/send"},
+		{http.MethodPost, "/api/v1/evm/wallets/evm_1/send"},
+		{http.MethodPost, "/api/v1/evm/wallets/evm_1/export-key"},
 		{http.MethodGet, "/api/v1/wallets/venues/v1/leverage"},
 		{http.MethodGet, "/api/v1/wallets/venues/v1/orders/prepare"},
 		{http.MethodGet, "/api/v1/wallets/venues/v1/orders/confirm"},
@@ -1352,8 +1350,8 @@ func TestDesktopProxyWave3To10WalletRoutes(t *testing.T) {
 	if lim := RequestBodyLimit("/api/v1/wallets/watch/batch"); lim < 256*1024 {
 		t.Fatalf("expected watch/batch body limit >= 256 KiB, got %d", lim)
 	}
-	if lim := RequestBodyLimit("/api/v1/solana/defi/action/prepare"); lim < 64*1024 {
-		t.Fatalf("expected solana/defi/action/prepare limit >= 64 KiB, got %d", lim)
+	if lim := RequestBodyLimit("/api/v1/trade/jupiter/quote"); lim < 64*1024 {
+		t.Fatalf("expected trade/jupiter/quote limit >= 64 KiB, got %d", lim)
 	}
 	if lim := responseLimit("/api/v1/evm/wallets"); lim < 1024*1024 {
 		t.Fatalf("expected /api/v1/evm/wallets response limit >= 1 MiB, got %d", lim)
@@ -1361,12 +1359,15 @@ func TestDesktopProxyWave3To10WalletRoutes(t *testing.T) {
 	if lim := responseLimit("/api/v1/data-plugins"); lim < 1024*1024 {
 		t.Fatalf("expected /api/v1/data-plugins response limit >= 1 MiB, got %d", lim)
 	}
+	for _, retired := range []string{"/api/v1/wallets/osint/sleuth", "/api/v1/wallets/panic-evacuate"} {
+		if needsExtendedTimeout(retired) {
+			t.Errorf("retired timeout: %s", retired)
+		}
+	}
 	for _, slowPath := range []string{
-		"/api/v1/wallets/osint/sleuth",
 		"/api/v1/wallets/export/tax-csv",
 		"/api/v1/wallets/watch/check",
 		"/api/v1/wallets/batch/consolidate",
-		"/api/v1/wallets/panic-evacuate",
 	} {
 		if !needsExtendedTimeout(slowPath) {
 			t.Fatalf("expected needsExtendedTimeout(%q) = true", slowPath)
@@ -1390,7 +1391,7 @@ func TestPR6C2DesktopProxyIntelRoutes(t *testing.T) {
 		{http.MethodPost, "http://wails.localhost/api/v1/intel/match-markets", false},
 		{http.MethodPost, "http://wails.localhost/api/v1/intel/connectors/test", true},
 		{http.MethodGet, "http://wails.localhost/api/v1/intel/connectors/test", false},
-		{http.MethodGet, "http://wails.localhost/api/v1/intel/x-list/catalog", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/intel/x-list/catalog", false},
 		{http.MethodPost, "http://wails.localhost/api/v1/intel/x-list/catalog", false},
 		{http.MethodPost, "http://wails.localhost/api/v1/intel/sources/fed-press/toggle", true},
 		{http.MethodGet, "http://wails.localhost/api/v1/intel/sources/fed-press/toggle", false},
@@ -1400,7 +1401,7 @@ func TestPR6C2DesktopProxyIntelRoutes(t *testing.T) {
 		{http.MethodPost, "http://wails.localhost/api/v1/intel/directory/bulk", true},
 		{http.MethodPost, "http://wails.localhost/api/v1/intel/packs/activate", true},
 		{http.MethodGet, "http://wails.localhost/api/v1/intel/predictions?includeSports=1&limit=20", true},
-		{http.MethodGet, "http://wails.localhost/api/v1/intel/live-video/resolve?channel=UCNye-wNBqNL5ZzHSJj3l8Bg", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/intel/live-video/resolve?channel=UCNye-wNBqNL5ZzHSJj3l8Bg", false},
 		{http.MethodGet, "http://wails.localhost/api/v1/intel/live-video/resolve?evil=1", false},
 		{http.MethodPost, "http://wails.localhost/api/v1/intel/translate", true},
 		{http.MethodGet, "http://wails.localhost/api/v1/intel/translate", false},

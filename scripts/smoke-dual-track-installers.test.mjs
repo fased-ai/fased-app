@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   buildSignedUpdateReleaseFixture,
+  buildFailingServiceFixture,
   buildSingleFileTarGz,
   buildSingleFileZip,
   createEphemeralEd25519Keypair,
@@ -58,18 +59,50 @@ test("verifyChecksumsAndManifest validates authentic files and rejects tampering
         },
       }),
     );
-    writeFileSync(
-      path.join(dir, "SHA256SUMS.txt"),
-      [
-        `${sha256Hex(fileA)}  fased-app-linux-amd64.tar.gz`,
-        `${sha256Hex(fileB)}  install.sh`,
-      ].join("\n") + "\n",
+    const manifest = readFileSync(
+      path.join(dir, "desktop-release-manifest.json"),
     );
+    const sumsPath = path.join(dir, "SHA256SUMS.txt");
+    const lines = [
+      `${sha256Hex(manifest)}  desktop-release-manifest.json`,
+      `${sha256Hex(fileA)}  fased-app-linux-amd64.tar.gz`,
+      `${sha256Hex(fileB)}  install.sh`,
+    ];
+    const save = (rows) => writeFileSync(sumsPath, rows.join("\n") + "\n");
+    save(lines);
 
     const res = verifyChecksumsAndManifest(dir);
     assert.equal(res.version, "0.1.36");
-    assert.equal(res.verifiedSumsCount, 2);
+    assert.equal(res.verifiedSumsCount, 3);
     assert.equal(res.verifiedManifestCount, 2);
+
+    assert.throws(
+      () => verifyChecksumsAndManifest(dir, "other.zip"),
+      /missing CLI archive/i,
+    );
+    for (const rows of [
+      lines.slice(1),
+      lines.slice(0, 2),
+      [...lines, lines[1]],
+    ]) {
+      save(rows);
+      assert.throws(
+        () => verifyChecksumsAndManifest(dir),
+        /checksum inventory/i,
+      );
+    }
+    save(lines);
+    const changed = JSON.parse(manifest);
+    delete changed.assets["install.sh"];
+    const raw = JSON.stringify(changed);
+    writeFileSync(path.join(dir, "desktop-release-manifest.json"), raw);
+    save([
+      `${sha256Hex(raw)}  desktop-release-manifest.json`,
+      ...lines.slice(1),
+    ]);
+    assert.throws(() => verifyChecksumsAndManifest(dir), /checksum inventory/i);
+    writeFileSync(path.join(dir, "desktop-release-manifest.json"), manifest);
+    save(lines);
 
     // Corrupting the archive must fail closed.
     writeFileSync(
@@ -185,12 +218,15 @@ test("parseSmokeArgs and verifyDesktopPackages support CLI-only linux/arm64 host
   const parsed = parseSmokeArgs([
     "--cli-dir",
     "./dist-cli",
+    "--upgrade-cli-dir",
+    "./next-cli",
     "--desktop-dir",
     "./dist-pkg",
     "--output",
     "./out.json",
   ]);
   assert.equal(parsed.cliDir, path.resolve("./dist-cli"));
+  assert.equal(parsed.upgradeCliDir, path.resolve("./next-cli"));
   assert.equal(parsed.packagesDir, path.resolve("./dist-pkg"));
   assert.equal(parsed.outputPath, path.resolve("./out.json"));
   assert.throws(() => parseSmokeArgs(["--unknown"]), /Unknown/);
@@ -358,5 +394,97 @@ test("startLoopbackArchiveServer setRoute and runBinaryCommand work for dynamic 
   } finally {
     if (server) await server.close();
     rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test("Recovery fixture passes the capability probe and fails only on launch", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "fased-service-"));
+  try {
+    const binary = path.join(
+      dir,
+      process.platform === "win32" ? "fased-app.exe" : "fased-app",
+    );
+    const info = {
+      version: "9.9.9",
+      maintenanceProtocol: 1,
+      label: "user's $HOME",
+    };
+    writeFileSync(binary, buildFailingServiceFixture(info, dir), {
+      mode: 0o700,
+    });
+    const probe = await runBinaryCommand(binary, ["version", "--json"]);
+    assert.equal(probe.status, 0);
+    assert.deepEqual(JSON.parse(probe.stdout), info);
+    const launch = await runBinaryCommand(binary, ["serve"]);
+    assert.equal(launch.status, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("required desktop smoke rejects missing packages before installation", () => {
+  const workDir = mkdtempSync(path.join(os.tmpdir(), "fased-required-"));
+  try {
+    assert.throws(
+      () =>
+        verifyDesktopPackages({
+          packagesDir: path.join(workDir, "missing"),
+          workDir,
+          arch: "amd64",
+          requiredManifest: { version: "1.0.0", source: "abc" },
+        }),
+      /missing desktop packages/i,
+    );
+    assert.equal(parseSmokeArgs(["--require-desktop"]).requireDesktop, true);
+  } finally {
+    rmSync(workDir, { force: true, recursive: true });
+  }
+});
+
+test("native smoke binds host, release, full package set and bytes before execution", async () => {
+  const { verifyNativeInventory } =
+    await import("./smoke-dual-track-installers.mjs");
+  const dir = mkdtempSync(path.join(os.tmpdir(), "fased-inventory-"));
+  const manifest = { version: "1.0.0", source: "abc" };
+  const payload = Buffer.from("fixture");
+  try {
+    for (const [platform, names] of [
+      [
+        "linux",
+        ["deb", "rpm", "AppImage"].map((ext) => "fased-app-linux-arm64." + ext),
+      ],
+      ["darwin", ["fased-app-macos-unsigned.dmg"]],
+      [
+        "win32",
+        ["fased-app-windows-setup-unsigned.exe", "fased-app-windows-arm64.zip"],
+      ],
+    ]) {
+      const meta = { ...manifest, platform, signed: false, files: {} };
+      const check = () =>
+        verifyNativeInventory(dir, names, meta, manifest, platform, "arm64");
+      for (const name of names) {
+        writeFileSync(path.join(dir, name), payload);
+        meta.files[name] = {
+          bytes: payload.length,
+          sha256: sha256Hex(payload),
+        };
+      }
+      check();
+      for (const key of ["version", "source", "platform"]) {
+        const original = meta[key];
+        meta[key] = "wrong";
+        assert.throws(check, new RegExp(key, "i"));
+        meta[key] = original;
+      }
+      const first = names.shift();
+      assert.throws(check, /missing/i);
+      names.unshift(first);
+      writeFileSync(path.join(dir, first), "altered");
+      assert.throws(check, /digest/i);
+      delete meta.files[first];
+      assert.throws(check, /unlisted/i);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

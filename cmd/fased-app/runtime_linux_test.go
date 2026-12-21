@@ -10,10 +10,43 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/fased-ai/fased-app/internal/bundle"
 	"github.com/fased-ai/fased-app/internal/localinstall"
 )
+
+func TestLinuxCoreReadinessDeadline(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		os, arch, command string
+		want              time.Duration
+	}{
+		{"linux", "arm64", "install", time.Minute},
+		{"linux", "arm64", "service", 20 * time.Second},
+		{"linux", "arm64", "open", 20 * time.Second},
+		{"linux", "amd64", "install", 8 * time.Second},
+		{"darwin", "arm64", "install", 15 * time.Second},
+		{"windows", "arm64", "install", 20 * time.Second},
+	} {
+		t.Run(tc.os+"/"+tc.arch+"/"+tc.command, func(t *testing.T) {
+			for _, limit := range []time.Duration{time.Second, 2 * time.Minute} {
+				synctest.Test(t, func(t *testing.T) {
+					ctx, cancel := context.WithTimeout(t.Context(), limit)
+					defer cancel()
+					start := time.Now()
+					if _, err := waitForCore(ctx, dir, coreReadyTimeout(tc.os, tc.arch, tc.command)); err == nil {
+						t.Fatal("missing endpoint reported ready")
+					}
+					if got := time.Since(start); got != min(limit, tc.want) {
+						t.Fatalf("readiness waited %s, want %s", got, min(limit, tc.want))
+					}
+				})
+			}
+		})
+	}
+}
 
 func TestBrowserInstallDoesNotRequireWalletWindowRuntime(t *testing.T) {
 	missingWindow := filepath.Join(t.TempDir(), "missing-wallet-window")

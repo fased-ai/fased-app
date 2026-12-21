@@ -292,6 +292,7 @@ await writeFile(
   JSON.stringify(
     {
       source,
+      version: appVersion,
       platform: process.platform,
       files,
       ...(linuxPackages ? { linuxPackages } : {}),

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -15,6 +16,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { appImageRuntimes } from "./linux-desktop-package.mjs";
 import { buildDesktopReleaseManifest } from "./build-dual-track-cli.mjs";
 import { assembleDualTrackRelease } from "./assemble-dual-track-release.mjs";
 
@@ -65,6 +67,19 @@ function createFixtureDirs(root, { signed = false, badSource = false } = {}) {
       kind: "installer",
     },
   };
+  for (const os of ["linux", "darwin", "windows"])
+    for (const arch of ["amd64", "arm64"])
+      for (const ext of os === "darwin"
+        ? ["zip", "tar.gz"]
+        : [os === "linux" ? "tar.gz" : "zip"]) {
+        const name = `fased-app-${os}-${arch}.${ext}`;
+        cliAssets[name] ??= {
+          ...writeAsset(cliDir, name, name),
+          os,
+          arch,
+          kind: "cli",
+        };
+      }
   writeFileSync(
     path.join(cliDir, "desktop-release-manifest.json"),
     JSON.stringify(
@@ -110,8 +125,10 @@ function createFixtureDirs(root, { signed = false, badSource = false } = {}) {
     path.join(linuxDir, "native-package-result.json"),
     JSON.stringify({
       source,
+      version: "0.1.38",
       platform: "linux",
       files: linuxMetaFiles,
+      linuxPackages: { runtime: appImageRuntimes.amd64 },
       signed: false,
       notarized: false,
     }),
@@ -147,8 +164,10 @@ function createFixtureDirs(root, { signed = false, badSource = false } = {}) {
     path.join(linuxArmDir, "native-package-result.json"),
     JSON.stringify({
       source,
+      version: "0.1.38",
       platform: "linux",
       files: linuxArmMetaFiles,
+      linuxPackages: { runtime: appImageRuntimes.arm64 },
       signed: false,
       notarized: false,
     }),
@@ -173,6 +192,7 @@ function createFixtureDirs(root, { signed = false, badSource = false } = {}) {
     path.join(macDir, "native-package-result.json"),
     JSON.stringify({
       source: badSource ? "b".repeat(40) : source,
+      version: "0.1.38",
       platform: "darwin",
       files: macMetaFiles,
       signed,
@@ -199,6 +219,7 @@ function createFixtureDirs(root, { signed = false, badSource = false } = {}) {
     path.join(winDir, "native-package-result.json"),
     JSON.stringify({
       source,
+      version: "0.1.38",
       platform: "win32",
       files: winMetaFiles,
       signed,
@@ -263,22 +284,22 @@ test("assembleDualTrackRelease merges CLI + 3-OS desktop packages without overwr
   }
 });
 
-test("assembleDualTrackRelease marks signed=true only when macOS signed+notarized and Windows signed", () => {
+test("assembleDualTrackRelease does not mark a release signed when only Apple and Windows are signed", () => {
   const root = mkdtempSync(path.join(tmpdir(), "fased-assemble-signed-"));
   try {
     const { cliDir, desktopRoot, outDir } = createFixtureDirs(root, {
       signed: true,
     });
     const summary = assembleDualTrackRelease({ cliDir, desktopRoot, outDir });
-    assert.equal(summary.signed, true);
+    assert.equal(summary.signed, false);
     const manifest = JSON.parse(
       readFileSync(path.join(outDir, "desktop-release-manifest.json"), "utf8"),
     );
-    assert.equal(manifest.signed, true);
+    assert.equal(manifest.signed, false);
     assert.equal(manifest.signingByPlatform?.darwin?.signed, true);
     assert.equal(manifest.signingByPlatform?.windows?.signed, true);
     assert.equal(manifest.signingByPlatform?.linux?.signed, false);
-    assert.equal(manifest.signingByPlatform?.linux?.attested, true);
+    assert.equal(manifest.signingByPlatform?.linux?.attested, false);
     assert.ok("fased-app-macos.dmg" in manifest.assets);
     assert.ok("fased-app-windows-setup.exe" in manifest.assets);
   } finally {
@@ -325,6 +346,10 @@ test("assembleDualTrackRelease emits verifiable Ed25519 .sig included in SHA256S
       desktopRoot,
       outDir,
       signingKey: privPem,
+      publicKeyHex: Buffer.from(
+        publicKey.export({ format: "jwk" }).x,
+        "base64url",
+      ).toString("hex"),
       requireSig: true,
     });
     assert.equal(summary.manifestSigned, true);
@@ -343,3 +368,306 @@ test("assembleDualTrackRelease emits verifiable Ed25519 .sig included in SHA256S
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("assembly rejects missing targets, mismatched identity, untrusted signing keys and unsigned native packages", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "fased-inventory-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { privateKey } = generateKeyPairSync("ed25519");
+  const signingKey = privateKey.export({ format: "pem", type: "pkcs8" });
+  for (const [name, options, file, mutate, pattern] of [
+    [
+      "missing target",
+      {},
+      "cli/desktop-release-manifest.json",
+      (m) => delete m.assets["fased-app-windows-arm64.zip"],
+      /missing.*windows-arm64/i,
+    ],
+    [
+      "wrong build",
+      { expectedSource: "b".repeat(40) },
+      null,
+      null,
+      /source commit/i,
+    ],
+    [
+      "wrong version",
+      {},
+      "desktop/windows-2025/native-package-result.json",
+      (m) => (m.version = "4.5.6"),
+      /version mismatch/i,
+    ],
+    [
+      "untrusted key",
+      { signingKey, requireSig: true, publicKeyHex: "aa".repeat(32) },
+      null,
+      null,
+      /public key/i,
+    ],
+    [
+      "native signature required",
+      { requireSigned: true },
+      null,
+      null,
+      /native signing/i,
+    ],
+    [
+      "unverified AppImage input",
+      {},
+      "desktop/ubuntu-24.04-arm/native-package-result.json",
+      (m) =>
+        (m.linuxPackages = { runtime: { asset: 42, sha256: "ab".repeat(32) } }),
+      /AppImage runtime/i,
+    ],
+    [
+      "missing installer",
+      {},
+      "desktop/windows-2025/native-package-result.json",
+      (m) => (m.files = {}),
+      /missing.*windows/i,
+    ],
+    [
+      "wrong metadata",
+      {},
+      "cli/desktop-release-manifest.json",
+      (m) => (m.assets["fased-app-linux-amd64.tar.gz"].os = "windows"),
+      /target mismatch/i,
+    ],
+  ]) {
+    const dirs = createFixtureDirs(path.join(root, name));
+    if (file) {
+      const p = path.join(root, name, file);
+      const m = JSON.parse(readFileSync(p));
+      mutate(m);
+      writeFileSync(p, JSON.stringify(m));
+    }
+    assert.throws(
+      () => assembleDualTrackRelease({ ...dirs, ...options }),
+      pattern,
+      name,
+    );
+  }
+});
+test("production packaging pins the desktop build and verifies the tag and provenance before publication", () => {
+  const workflow = readFileSync(
+    new URL("../.github/workflows/dual-track-package.yml", import.meta.url),
+    "utf8",
+  );
+  const desk = readFileSync(
+    new URL("./build-desktop.mjs", import.meta.url),
+    "utf8",
+  );
+  assert.match(workflow, /smoke-dual-track-installers\.mjs --require-desktop/);
+  assert.ok(
+    desk.includes("fased_release") && desk.includes("FasedReleaseBuild=true"),
+  );
+  assert.ok(
+    workflow.includes("gh attestation verify") &&
+      workflow.includes("--source-digest"),
+  );
+  assert.ok(
+    workflow.includes(
+      "inputs.publish_prerelease == true && inputs.require_signed == true",
+    ),
+  );
+  assert.ok(
+    workflow.includes("node scripts/check-release-tag.mjs") &&
+      workflow.includes("--verify-tag"),
+  );
+});
+
+test("required signed assembly binds source, provenance and manifest before emitting release metadata", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "fased-required-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const inputs = {
+    ...createFixtureDirs(root, { signed: true }),
+    requireSigned: true,
+    provenanceVerified: true,
+    expectedSource: "a".repeat(40),
+  };
+  for (const [label, override, reason] of [
+    ["source", { expectedSource: "" }, /source commit/i],
+    ["provenance", { provenanceVerified: false }, /provenance/i],
+    ["manifest", {}, /signature required/i],
+  ]) {
+    await t.test(label, () => {
+      const outDir = path.join(root, label);
+      assert.throws(
+        () => assembleDualTrackRelease({ ...inputs, ...override, outDir }),
+        reason,
+      );
+      assert.equal(
+        existsSync(path.join(outDir, "desktop-release-manifest.json")),
+        false,
+      );
+    });
+  }
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const ready = {
+    ...inputs,
+    signingKey: privateKey.export({ format: "pem", type: "pkcs8" }),
+    publicKeyHex: Buffer.from(
+      publicKey.export({ format: "jwk" }).x,
+      "base64url",
+    ).toString("hex"),
+  };
+  assert.throws(() => assembleDualTrackRelease(ready), /RPM signing/i);
+  assert.throws(
+    () =>
+      assembleDualTrackRelease({
+        ...ready,
+        rpmPrivateKey: "invalid",
+        rpmFingerprint: "1234",
+      }),
+    /fingerprint/i,
+  );
+  assert.equal(
+    existsSync(path.join(inputs.outDir, "desktop-release-manifest.json")),
+    false,
+  );
+});
+
+test(
+  "RPM signatures bind both final packages before manifest signing",
+  {
+    skip:
+      process.env.FASED_TEST_RPM_SIGNING !== "1" &&
+      "requires isolated RPM and GnuPG tools",
+  },
+  (t) => {
+    const root = mkdtempSync(path.join(tmpdir(), "rpm-test-"));
+    const env = { ...process.env, GNUPGHOME: root, HOME: root };
+    const run = (cmd, ...args) =>
+      execFileSync(cmd, args, {
+        env,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    t.after(() => {
+      try {
+        run("gpgconf", "--kill", "gpg-agent");
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+    run(
+      "gpg",
+      "--batch",
+      "--passphrase",
+      "",
+      "--quick-generate-key",
+      "Fased fixture <test@example.invalid>",
+      "rsa3072",
+      "sign",
+      "1d",
+    );
+    const rpmFingerprint = run(
+      "gpg",
+      "--with-colons",
+      "--list-secret-keys",
+    ).match(/^fpr:+(\w+):/m)[1];
+    const rpmPrivateKey = run(
+      "gpg",
+      "--armor",
+      "--export-secret-keys",
+      rpmFingerprint,
+    );
+    const inputs = createFixtureDirs(root, { signed: true });
+    const originals = new Map();
+    for (const [arch, target, suffix] of [
+      ["amd64", "x86_64", ""],
+      ["arm64", "aarch64", "-arm"],
+    ]) {
+      const dir = path.join(inputs.desktopRoot, "ubuntu-24.04" + suffix);
+      const name = "fased-app-linux-" + arch + ".rpm";
+      const spec = path.join(root, "test.spec");
+      writeFileSync(
+        spec,
+        "Name: fased-app\nVersion: 0.1.38\nRelease: 1\nSummary: Fixture\nLicense: MIT\n%description\nFixture\n%install\nmkdir -p %{buildroot}/opt\necho fixture > %{buildroot}/opt/fixture\n%files\n/opt/fixture\n",
+      );
+      run(
+        "rpmbuild",
+        "-bb",
+        "--define",
+        "_topdir " + root,
+        "--target",
+        target,
+        spec,
+      );
+      const metaPath = path.join(dir, "native-package-result.json");
+      const meta = JSON.parse(readFileSync(metaPath));
+      const pkg = readFileSync(
+        path.join(
+          root,
+          "RPMS",
+          target,
+          "fased-app-0.1.38-1." + target + ".rpm",
+        ),
+      );
+      meta.files[name] = writeAsset(path.join(dir, "packages"), name, pkg);
+      originals.set(name, [
+        path.join(dir, "packages", name),
+        meta.files[name].sha256,
+      ]);
+      writeFileSync(metaPath, JSON.stringify(meta));
+    }
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const options = {
+      ...inputs,
+      requireSigned: true,
+      provenanceVerified: true,
+      expectedSource: "a".repeat(40),
+      signingKey: privateKey.export({ format: "pem", type: "pkcs8" }),
+      publicKeyHex: Buffer.from(
+        publicKey.export({ format: "jwk" }).x,
+        "base64url",
+      ).toString("hex"),
+      rpmFingerprint,
+      rpmPrivateKey,
+    };
+    assert.throws(
+      () =>
+        assembleDualTrackRelease({
+          ...options,
+          rpmFingerprint: "A".repeat(40),
+        }),
+      /fingerprint mismatch/,
+    );
+    const [arm] = originals.get("fased-app-linux-arm64.rpm");
+    const [amd] = originals.get("fased-app-linux-amd64.rpm");
+    const armBytes = readFileSync(arm);
+    const metadata = path.join(
+      path.dirname(arm),
+      "..",
+      "native-package-result.json",
+    );
+    const saved = readFileSync(metadata);
+    const wrong = JSON.parse(saved);
+    wrong.files[path.basename(arm)] = writeAsset(
+      path.dirname(arm),
+      path.basename(arm),
+      readFileSync(amd),
+    );
+    writeFileSync(metadata, JSON.stringify(wrong));
+    assert.throws(
+      () => assembleDualTrackRelease(options),
+      /RPM identity mismatch/,
+    );
+    writeFileSync(arm, armBytes);
+    writeFileSync(metadata, saved);
+    const result = assembleDualTrackRelease(options);
+    assert.ok(result.manifestSigned && result.signed);
+    const read = (name) => readFileSync(path.join(inputs.outDir, name));
+    const manifest = JSON.parse(read("desktop-release-manifest.json"));
+    assert.equal(manifest.signingByPlatform.linux.rpmSigner, rpmFingerprint);
+    assert.equal(
+      manifest.assets["fased-rpm-signing-key.asc"].sha256,
+      sha256(read("fased-rpm-signing-key.asc")),
+    );
+    for (const [name, [src, hash]] of originals) {
+      assert.equal(sha256(readFileSync(src)), hash);
+      assert.notEqual(sha256(read(name)), hash);
+      assert.equal(manifest.assets[name].sha256, sha256(read(name)));
+      assert.equal(manifest.assets[name].bytes, read(name).length);
+    }
+  },
+);

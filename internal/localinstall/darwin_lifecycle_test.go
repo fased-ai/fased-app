@@ -141,3 +141,75 @@ func TestDarwinStartRetriesTransientBootstrapError(t *testing.T) {
 		t.Fatalf("sleeps = %d, want 2", sleeps)
 	}
 }
+
+func TestDarwinStopRequiresConfirmedExit(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		loaded, alive bool
+	}{
+		{"launch agent still loaded", true, false},
+		{"unloaded agent with live engine", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stops := 0
+			err := darwinStop(t.Context(),
+				func(context.Context) (bool, error) { return tc.loaded, nil },
+				func(context.Context) bool { return tc.alive },
+				func(context.Context) error { stops++; return nil },
+				func(context.Context, time.Duration) error { return nil })
+			if err == nil {
+				t.Fatal("reported success before shutdown completed")
+			}
+			if (!tc.loaded && stops != 0) || (tc.loaded && stops != 1) {
+				t.Fatalf("bootout calls = %d", stops)
+			}
+		})
+	}
+}
+func TestDarwinStopRejectsCancelledProbe(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	err := darwinStop(ctx, func(context.Context) (bool, error) { cancel(); return false, nil },
+		func(context.Context) bool { return false }, func(context.Context) error { return nil },
+		func(context.Context, time.Duration) error { return nil })
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled check returned %v", err)
+	}
+}
+
+func TestDarwinStartStopsAtOwnershipConflict(t *testing.T) {
+	conflict := errors.New("another launch agent uses this label")
+	probes, attempts := 0, 0
+	err := darwinStart(context.Background(), func(context.Context) (bool, error) {
+		probes++
+		if probes == 1 {
+			return false, nil
+		}
+		return false, conflict
+	}, func(context.Context) bool { return false }, func(context.Context) error {
+		t.Fatal("must not kickstart an unowned agent")
+		return nil
+	}, func(context.Context) error {
+		attempts++
+		if attempts == 1 {
+			return errors.New("bootstrap failed")
+		}
+		return nil
+	}, func(context.Context, time.Duration) error { return nil })
+	if !errors.Is(err, conflict) || attempts != 1 {
+		t.Fatalf("got %v after %d attempts, want ownership conflict after first attempt", err, attempts)
+	}
+}
+
+func TestDarwinStartRejectsCancelledProbe(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	calls := 0
+	start := func(context.Context) error { calls++; return nil }
+	err := darwinStart(ctx, func(context.Context) (bool, error) {
+		cancel()
+		return false, nil
+	}, func(context.Context) bool { return false }, start, start, sleepContext)
+	if !errors.Is(err, context.Canceled) || calls != 0 {
+		t.Fatalf("got %v and %d launch requests after cancellation", err, calls)
+	}
+}

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import {
   chmod,
@@ -12,7 +13,40 @@ import {
 } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
-const EXECUTABLE_FILES = new Set(["fased-app", "fased-desktop"]);
+// Pin the publisher's release asset IDs as well as the payloads. A moving
+// "continuous" runtime would change the executable prefix of the AppImage.
+export const appImageRuntimes = {
+  amd64: {
+    asset: 657374641,
+    sha256: "617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46",
+  },
+  arm64: {
+    asset: 657373827,
+    sha256: "9a72a744d221576c9347ec074243acc5c3c7568896b12714e0e82e9f0bf47900",
+  },
+};
+
+export function verifyAppImageRuntime(arch, bytes) {
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  if (appImageRuntimes[arch]?.sha256 !== digest)
+    throw Error("AppImage runtime digest mismatch for " + arch);
+  return digest;
+}
+
+const EXECUTABLE_FILES = new Set(["fased-app", "fased-desktop", "AppRun"]);
+
+// Only normalize the generated package tree. Never follow the /usr/bin links
+// into an existing installation or change the builder's process-wide umask.
+async function setPackageModes(dir) {
+  await chmod(dir, 0o755);
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) await setPackageModes(path);
+    if (entry.isFile()) {
+      await chmod(path, EXECUTABLE_FILES.has(entry.name) ? 0o755 : 0o644);
+    }
+  }
+}
 
 export function linuxArch(arch) {
   if (arch === "x64" || arch === "amd64") return "amd64";
@@ -58,8 +92,6 @@ async function copyPayloadDir(srcDir, dstDir) {
     const info = await lstat(src);
     if (!info.isFile()) continue;
     await copyFile(src, dst);
-    const executable = EXECUTABLE_FILES.has(name) || (info.mode & 0o111) !== 0;
-    await chmod(dst, executable ? 0o755 : 0o644);
   }
 }
 
@@ -94,9 +126,7 @@ export async function stageLinuxAppDir({
     copyFile(iconFile, join(iconsDir, "fased-app.svg")),
     copyFile(appRunFile, join(appDir, "AppRun")),
   ]);
-  await chmod(join(appDir, "AppRun"), 0o755);
-  await chmod(join(appDir, "fased-app.desktop"), 0o644);
-  await chmod(join(appsDir, "fased-app.desktop"), 0o644);
+  await setPackageModes(appDir);
   return { appDir, libDir };
 }
 
@@ -142,13 +172,14 @@ export async function stageLinuxDebTree({
     "Section: utils",
     "Priority: optional",
     `Architecture: ${debArch}`,
-    "Depends: libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37, libgtk-3-0t64 | libgtk-3-0, bubblewrap, xdg-utils, ca-certificates",
+    "Depends: libwebkit2gtk-4.1-0, libgtk-3-0t64 | libgtk-3-0, bubblewrap, xdg-utils, ca-certificates",
     "Maintainer: Fased AI <maintainers@fased.ai>",
     "Description: Self-hosted personal and financial AI agent",
     " Shared Fased Go core, isolated signer, and native desktop wrapper.",
     "",
   ].join("\n");
   await writeFile(join(debianDir, "control"), control, { mode: 0o644 });
+  await setPackageModes(debRoot);
   return { debArch, debVer, control };
 }
 
@@ -170,6 +201,7 @@ export async function stageLinuxRpmSpec({
     ),
   );
   await copyPayloadDir(payloadDir, join(sourcesDir, "payload"));
+  await setPackageModes(join(sourcesDir, "payload"));
   await Promise.all([
     copyFile(desktopFile, join(sourcesDir, "fased-app.desktop")),
     copyFile(iconFile, join(sourcesDir, "fased-app.svg")),
@@ -268,14 +300,43 @@ export async function buildLinuxDesktopPackages({
     if (hasAppImageTool) {
       const appImageName = `fased-app-linux-${debArch}.AppImage`;
       const appImagePath = join(outputDir, appImageName);
-      execFileSync("appimagetool", [appDir, appImagePath], {
-        stdio: "inherit",
-        env: {
-          ...process.env,
-          ARCH: appImageArch,
-          APPIMAGE_EXTRACT_AND_RUN: "1",
+      const runtimePath = join(workRoot, "runtime");
+      const runtime = appImageRuntimes[debArch];
+      const bytes = process.env.FASED_APPIMAGE_RUNTIME
+        ? await readFile(process.env.FASED_APPIMAGE_RUNTIME)
+        : execFileSync(
+            "curl",
+            [
+              "--proto",
+              "=https",
+              "--proto-redir",
+              "=https",
+              "-fsSL",
+              "--max-time",
+              "60",
+              "-H",
+              "Accept: application/octet-stream",
+              `https://api.github.com/repos/AppImage/type2-runtime/releases/assets/${runtime.asset}`,
+            ],
+            { maxBuffer: 4 * 1024 * 1024 },
+          );
+      result.runtime = {
+        asset: runtime.asset,
+        sha256: verifyAppImageRuntime(debArch, bytes),
+      };
+      await writeFile(runtimePath, bytes, { mode: 0o600 });
+      execFileSync(
+        "appimagetool",
+        ["--runtime-file", runtimePath, appDir, appImagePath],
+        {
+          stdio: "inherit",
+          env: {
+            ...process.env,
+            ARCH: appImageArch,
+            APPIMAGE_EXTRACT_AND_RUN: "1",
+          },
         },
-      });
+      );
       result.appImage = appImageName;
     } else {
       result.skipped.push("appimagetool not installed");

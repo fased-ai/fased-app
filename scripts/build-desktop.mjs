@@ -51,10 +51,10 @@ execFileSync(
     "-buildvcs=false",
     "-trimpath",
     "-tags",
-    tags,
+    version ? `${tags},fased_release` : tags,
     "-ldflags",
     version
-      ? `-s -w -X github.com/fased-ai/fased-app/internal/core.Version=${version}`
+      ? `-s -w -X github.com/fased-ai/fased-app/internal/core.Version=${version} -X github.com/fased-ai/fased-app/internal/onchain.FasedReleaseBuild=true`
       : "-s -w",
     "-o",
     output,

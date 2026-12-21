@@ -130,17 +130,11 @@ func properties(ctx context.Context, m Manifest) (map[string]string, error) {
 	return p, nil
 }
 
-// Check known restart blockers before fencing metadata. A disabled unit is
-// allowed: the owner may have chosen manual startup.
-func updateServicePreflight(ctx context.Context, m Manifest) error {
-	p, err := properties(ctx, m)
-	if err != nil {
-		return fmt.Errorf("Fased service is not ready to restart; the installation is preserved: %w", err)
-	}
-	return validateUpdateService(p)
-}
-
+// A disabled unit can be manually started. Never swap during a transition.
 func validateUpdateService(p map[string]string) error {
+	if p["ActiveState"] != "active" && p["ActiveState"] != "inactive" {
+		return errors.New("Fased service is not in a stable state")
+	}
 	if p["LoadState"] != "loaded" || p["CanStart"] != "yes" || p["RefuseManualStart"] != "no" || p["NeedDaemonReload"] != "no" || p["UnitFileState"] == "masked" || p["UnitFileState"] == "masked-runtime" {
 		return errors.New("Fased service is not ready to restart; the installation is preserved")
 	}
@@ -276,10 +270,9 @@ func status(ctx context.Context, m Manifest) (State, error) {
 	if err != nil {
 		return State{}, err
 	}
-	return State{Installed: true, Active: p["ActiveState"] == "active", Autostart: p["UnitFileState"] == "enabled"}, nil
+	return State{Installed: true, Active: p["ActiveState"] == "active", Autostart: p["UnitFileState"] == "enabled", UpdateBlocked: validateUpdateService(p) != nil}, nil
 }
 func unregister(ctx context.Context, m Manifest) error {
-	removeUserUpdaterUnits(ctx)
 	p, err := properties(ctx, m)
 	if err != nil {
 		return err
@@ -290,6 +283,9 @@ func unregister(ctx context.Context, m Manifest) error {
 	if err = stop(ctx, m); err != nil {
 		return err
 	}
+	// Updater units are shared by name. Only the verified service owner
+	// may remove them, after its engine has stopped.
+	removeUserUpdaterUnits(ctx)
 	if _, err = systemctl(ctx, "disable", unitName); err != nil {
 		return err
 	}

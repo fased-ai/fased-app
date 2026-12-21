@@ -1,30 +1,18 @@
-# Privacy & Data Architecture
+# Privacy and data handling
 
-Fased App is **self-hosted first** and collects **zero background telemetry**.
+Fased runs on your computer or a self-hosted server. It does not send background usage analytics, session recordings or crash reports. Using a network feature can still disclose data to the service that performs it.
 
-## 1. Zero Default Telemetry
+## Local storage and access
 
-- **No analytics, tracking pixels, session replay, or crash beacons** run in the desktop app, web UI, or Go core.
-- **No usage counts, wallet addresses, balances, trades, prompts, or strategies** are ever reported to Fcode AI or third parties.
-- On first launch, all optional cloud features (`Cloud Runner`, `Managed Fast-Lane RPC`, `Fased Curated News`, and `Hosted MCP API`) start **disabled (`false`)**.
-- **Automatic signed updates** are enabled by default (`Mode: Automatic`), querying signed GitHub Releases metadata once every `6` hours with **zero telemetry and zero user, wallet, or machine identifiers** (you can switch to **Manual** or set a **Maintenance window** anytime in **Settings → Updates**).
+- The instance stores workspace settings, task history, journals and chat history locally. An enabled market recorder also writes trades and order book data to disk.
+- The signer runs separately from the workspace. Wallet signing requires access to protected keys and the applicable authorization. Granting access to a model or a data feed does not authorize a transaction.
+- Provider credentials use OS protection where available. Check the provider's storage status before relying on persistence. Protect the host account, data directory and any backups. Review exports and diagnostic files before sharing them.
 
-## 2. Local-Only Storage
+## Network activity
 
-All operational state lives strictly on your own machine or private server under your Fased data directory:
+- **Markets and wallets.** Market feeds and news sources receive requests for the data you view. RPC services can see queried addresses and submitted transactions. Hyperliquid and Lighter API wallets, Solana and Polymarket use their respective networks. Public ledger activity can remain visible after you remove a wallet locally.
+- **Chat and tools.** A remote model receives the prompt and any context sent with it. Model requests and tool access have separate permissions. Check what an MCP server or external tool will receive before approving an action.
+- **Notifications.** Enabled Telegram and webhook destinations receive the messages sent to them. Consider who can read a destination before including account or task information.
+- **Updates.** Release checks contact GitHub. Network services can observe connection metadata such as your IP address. Automatic is the default preference. Check **Settings → Updates** for **Automatic updates active** or choose Manual. Managed packages follow their package manager.
 
-- **Wallet keys & API credentials:** Sealed inside the isolated `fased-signer` process using OS Keychain (`Keychain` / `Secret Service` / `DPAPI`) or Linux `systemd-creds`, never stored in browser `localStorage` and never exported to cloud relays.
-- **Market Data Recorder (`marketdata.sqlite`):** Opt-in local 24/7 recorder storing trades, L2 orderbook snapshots, funding rates, open interest, and liquidations strictly on your local disk.
-- **Tasks, Chat & News (`core.sqlite`, `agents.sqlite`, `tasks.sqlite`, `intel.sqlite`, `hub.sqlite`):** Stored locally in SQLite WAL mode with strict owner-only file permissions (`0o600` / `0o700`).
-
-## 3. Explicit Opt-In Network Connections
-
-Fased only makes outbound connections to services you explicitly enable or configure:
-
-- **Personal API keys & exchanges:** Direct connections from your machine to exchanges/brokers you configure (Hyperliquid, Binance, OKX, Bybit, Kraken, Coinbase, Lighter, Alpaca, IBKR, Polygon, Databento, Helius, or custom RPCs).
-- **Optional Fased Cloud (`api.fased.ai` / `rpc.fased.ai`):** Only contacted when you explicitly enable Cloud Runner, Fast-Lane RPC, Curated News, Hub Sync, or submit a wallet/payment tier claim. Cloud Runner task sync strips all private keys, wallet handles, and API secrets (`zeroSecretsOnly: true`).
-- **Automatic signed updates:** Queries official GitHub Releases metadata every `6` hours to verify Ed25519 signatures and SHA-256 checksums without sending any telemetry, wallet addresses, or identifiers. Toggle between **Automatic** and **Manual** anytime in **Settings → Updates**.
-
-## 4. Verification
-
-Every claim above is auditable directly in the source-available codebase (`internal/cloud/`, `internal/custody/`, `internal/marketdata/`, `internal/worldintel/`, and `web/src/components/SettingsModal.tsx`).
+See [installation and protection](docs/install.md) and [updates and recovery](docs/updates.md) for operational details.

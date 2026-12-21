@@ -4,7 +4,7 @@
 
 # Fased
 
-Self-hosted desktop and Linux server app for **WEN mining**, **AI chat**, **automated tasks**, **wallets**, and upcoming **trading** & **news**.
+Self-hosted desktop and Linux server app for **WEN mining**, **AI chat**, **automated tasks**, **wallets**, **trading** and **news**.
 
 [Install](#install) · [Docs](https://docs.fased.ai) · [Releases](https://github.com/fased-ai/fased-app/releases/latest) · [Commercial](COMMERCIAL.md) · [License](LICENSE)
 
@@ -14,12 +14,14 @@ Self-hosted desktop and Linux server app for **WEN mining**, **AI chat**, **auto
 
 ## Features
 
+These features describe the source tree. Check the release notes and the installed build for platform support and availability.
+
 - **Mine** _(Live)_: WEN mining terminal with live 10-minute BTC/USD rounds, multi-wallet support, automated 24/7 rounds, claiming, and staking.
 - **Chat & AI Providers** _(Live)_: Connect OpenAI, Anthropic, Google, xAI, local models, or host CLIs in one workspace with local memory and MCP support.
 - **Tasks** _(Live)_: Run scheduled or event-driven automation workflows with approval cards and Telegram alerts.
 - **Wallets** _(Live)_: Self-custodial Solana wallets with Passkey unlock, spending caps, Helius/custom RPC, and encrypted backups.
-- **Trade** _(Coming next)_: Multi-venue charting with Solana and Hyperliquid execution.
-- **News** _(Coming next)_: Live macro headlines, prediction markets, and chart alerts.
+- **Trade** supports charting and local Paper simulation. Hyperliquid and Lighter API wallets, Solana and Polymarket require separate setup and authorization. Hyperliquid and Lighter Testnet accounts stay separate from production.
+- **News** links headlines, prediction markets and chart events.
 
 ---
 
@@ -49,9 +51,11 @@ curl -fsSL https://github.com/fased-ai/fased-app/releases/latest/download/instal
 irm https://github.com/fased-ai/fased-app/releases/latest/download/install.ps1 | iex
 ```
 
-Installs for your user, turns on automatic signed updates, starts the local service, and opens your browser directly to set an optional **Owner Password** and **Passkey**.
+The installer sets up the Local service for your account. Open the setup link to configure an optional **Owner Password** and **Passkey**. Check the updater status after installation.
 
 ### 3. 24/7 Linux VPS
+
+**Already running hardened Linux 0.7.6?** [Stage the corrected updater first](docs/updates.md#hardened-linux-upgrade-from-076). The old updater can report a rollback while the rejected signer is still running. Pause automatic updates until you verify both services.
 
 SSH into your server (`Ubuntu`, `Debian`, `Fedora`, `Rocky`, or `AlmaLinux`) and run:
 
@@ -61,7 +65,7 @@ curl -fsSL https://github.com/fased-ai/fased-app/releases/latest/download/instal
 
 What the VPS wizard does automatically:
 
-- Installs isolated server services and turns on automatic signed updates and OS security patches.
+- Installs isolated server services and configures the updater and OS security patches.
 - Installs Tailscale and prints one sign-in link to connect the server to your private Tailscale account.
 - Prints and saves your **Tailscale domain** (`https://<host>.<tailnet>.ts.net`), **SSH over Tailscale** command (`ssh <user>@<host>.<tailnet>.ts.net`), and 1-click `#pair=` setup link, then locks down public inbound ports (`--keep-public-ssh` keeps public port `22` open).
 
@@ -71,8 +75,8 @@ What the VPS wizard does automatically:
 
 ## Updates & Privacy
 
-- **Zero background telemetry:** Private keys, chats, and workspace records stay on your computer or VPS.
-- **Automatic signed updates:** Enabled by default (`Settings → Updates`) with automatic health checks and rollback.
+- **Privacy.** Fased sends no background usage analytics. A remote model receives prompts and selected context. Review [network activity](PRIVACY.md#network-activity) before connecting services.
+- **Updates.** Automatic is the default preference. Check **Settings → Updates** for **Automatic updates active**. Use the owning package manager for managed packages.
 - **Troubleshooting & CLI:** See [docs/install.md](docs/install.md), [docs/updates.md](docs/updates.md), or the full [User Guide](https://docs.fased.ai).
 
 ---

@@ -77,4 +77,3 @@ func dialDaemon(ctx context.Context) (net.Conn, error) {
 	return conn, nil
 }
 func Trusted(r *http.Request) bool { return r.Context().Value(trustedKey{}) == true }
-func Target(dir string) string     { return "unix:" + filepath.Join(dir, "tailscale.sock") }

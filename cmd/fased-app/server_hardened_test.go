@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -162,9 +164,8 @@ func TestHardenedServerLifecycleAndUpgradeRollback(t *testing.T) {
 		provCount++
 		return os.MkdirAll(spec.SignerDataDir, 0o700)
 	}
-	healthErr := error(nil)
 	serverHardenedHealthProbe = func(context.Context, string, time.Duration) error {
-		return healthErr
+		return nil
 	}
 
 	root := t.TempDir()
@@ -219,7 +220,7 @@ func TestHardenedServerLifecycleAndUpgradeRollback(t *testing.T) {
 	v1AppUnit, _ := os.ReadFile(appUnitPath)
 
 	// Verify hardened buildSelfUpdateLifecycleHooks integrates cleanly with server-config.json.
-	beforeHook, afterHook, rollbackHook := buildSelfUpdateLifecycleHooks(appData, binDir)
+	beforeHook, afterHook, rollbackHook := buildSelfUpdateLifecycleHooks(appData, binDir, false)
 	if beforeHook == nil || afterHook == nil || rollbackHook == nil {
 		t.Fatal("expected hardened lifecycle hooks for self-update")
 	}
@@ -242,9 +243,30 @@ func TestHardenedServerLifecycleAndUpgradeRollback(t *testing.T) {
 		t.Fatalf("expected 6 systemctl calls across stop/start/restart, got %d: %+v", len(sysCalls), sysCalls)
 	}
 
-	// 3. Failed health probe on upgrade rolls back binary and unit files cleanly!
+	// A failed installer upgrade must leave the updater's own rollback copy
+	// untouched and restore even units that changed or did not exist before.
+	retained := binPath + ".prev"
+	if err := os.WriteFile(retained, []byte("retained generation"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{hardenedUpdaterServiceUnit, hardenedUpdaterTimerUnit} {
+		if err := os.WriteFile(filepath.Join(serviceDir, name), []byte("prior "+name), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(filepath.Join(serviceDir, hardenedUpdaterPathUnit)); err != nil {
+		t.Fatal(err)
+	}
+
 	binPayload = []byte("fased-app-v2-broken")
-	healthErr = errors.New("health endpoint 503")
+	var probes []string
+	serverHardenedHealthProbe = func(_ context.Context, listen string, _ time.Duration) error {
+		probes = append(probes, listen)
+		if listen == "127.0.0.1:7342" {
+			return errors.New("health endpoint 503")
+		}
+		return nil
+	}
 	sysCalls = nil
 	ownershipCalls := 0
 	prevOwn := serverHardenedOwnershipFix
@@ -260,7 +282,7 @@ func TestHardenedServerLifecycleAndUpgradeRollback(t *testing.T) {
 		"server", "install", "--hardened",
 		"--service-manager", "systemd",
 		"--transport", "ssh",
-		"--listen", "127.0.0.1:7341",
+		"--listen", "127.0.0.1:7342",
 		"--prefix", binDir,
 		"--data-dir", appData,
 		"--signer-data-dir", signerData,
@@ -269,6 +291,9 @@ func TestHardenedServerLifecycleAndUpgradeRollback(t *testing.T) {
 	}, nil, io.Discard, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "rolled back") {
 		t.Fatalf("expected hardened upgrade rollback error, got %v", err)
+	}
+	if len(probes) != 2 || probes[0] != "127.0.0.1:7342" || probes[1] != "127.0.0.1:7341" {
+		t.Errorf("missing restored service health check: %v", probes)
 	}
 	if ownershipCalls != 2 {
 		t.Fatalf("expected 2 ownership fix calls (install + rollback), got %d", ownershipCalls)
@@ -286,8 +311,20 @@ func TestHardenedServerLifecycleAndUpgradeRollback(t *testing.T) {
 		t.Fatalf("app unit not rolled back cleanly:\ngot:\n%s\nwant:\n%s", gotAppUnit, v1AppUnit)
 	}
 
+	for path, want := range map[string]string{
+		retained: "retained generation",
+		filepath.Join(serviceDir, hardenedUpdaterServiceUnit): "prior " + hardenedUpdaterServiceUnit,
+		filepath.Join(serviceDir, hardenedUpdaterTimerUnit):   "prior " + hardenedUpdaterTimerUnit,
+	} {
+		if got, err := os.ReadFile(path); err != nil || string(got) != want {
+			t.Errorf("rollback failed to preserve %s: %v", filepath.Base(path), err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(serviceDir, hardenedUpdaterPathUnit)); !os.IsNotExist(err) {
+		t.Error("new updater path unit survived rollback")
+	}
+
 	// 4. Uninstall disables units and preserves state unless --purge is passed.
-	healthErr = nil
 	if err := run([]string{
 		"server", "uninstall", "--hardened",
 		"--data-dir", appData,
@@ -354,5 +391,28 @@ func TestHardenedRootPrivateHelpers(t *testing.T) {
 	}
 	if err := writeHardenedPrivateJSONMode(symFile, map[string]any{"ok": false}, true); err == nil {
 		t.Fatal("expected symlink target file to be rejected")
+	}
+}
+
+func TestHardenedActivationRequiresHealthyCore(t *testing.T) {
+	for _, body := range []string{"ok", "redirect", `{"status":"error"}`, `{"status":"ok","version":"0.7.7","instanceId":"fixture"}`} {
+		t.Run(body, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if body == "redirect" {
+					if r.URL.Path == "/api/v1/health" {
+						http.Redirect(w, r, "/other", 302)
+						return
+					}
+					io.WriteString(w, `{"status":"ok","version":"0.7.7","instanceId":"fixture"}`)
+					return
+				}
+				io.WriteString(w, body)
+			}))
+			defer server.Close()
+			err := waitForHardenedHealth(t.Context(), server.Listener.Addr().String(), 200*time.Millisecond)
+			if (err == nil) != strings.Contains(body, "instanceId") {
+				t.Errorf("unexpected health result: %v", err)
+			}
+		})
 	}
 }

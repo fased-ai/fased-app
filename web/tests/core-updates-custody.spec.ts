@@ -77,9 +77,20 @@ test("Updates keeps manual and automatic preferences without activating releases
   const v = await privateCLI(["updates", "status"]);
   expect(v.readOnly).toBe(true);
   expect(v.walletSigner).toBe(false);
-  expect(v.state).toBe("observed");
-  expect(v.signer?.state).toBe("available");
-  expect(v.signer?.locked).toBe(false);
+  // Release builds on a host without protected storage must never report a
+  // healthy signer. Keep the ordinary protected-signer expectation strict.
+  if (process.env.FASED_TEST_EXPECT_UNAVAILABLE_SIGNER === "1") {
+    expect(v.state).toBe("unavailable");
+    expect(v.signer?.state).toBe("unavailable");
+    expect(v.signer?.locked).toBeNull();
+    expect(v.guidance).toContainEqual(
+      expect.objectContaining({ code: "signer-unavailable" }),
+    );
+  } else {
+    expect(v.state).toBe("observed");
+    expect(v.signer?.state).toBe("available");
+    expect(v.signer?.locked).toBe(false);
+  }
   expect(v.core?.phase).toBe("idle");
   await stop();
   await start();
@@ -127,6 +138,7 @@ test("Updates checks read-only desktop release manifest when controller is unava
           "https://github.com/fased-ai/fased-app/releases/tag/v0.1.37-desktop",
         updateAvailable: true,
         signed: false,
+        manifestVerified: true,
         platform: "linux",
         arch: "amd64",
         assets: [
@@ -157,7 +169,13 @@ test("Updates checks read-only desktop release manifest when controller is unava
   await expect(
     panel.getByRole("button", { name: "Update now", exact: true }),
   ).toBeDisabled();
-  await expect(panel).toContainText("Unsigned");
+  await expect(
+    panel.getByText("Unsigned installer", { exact: true }),
+  ).toBeVisible();
+  await expect(panel).toContainText("Manifest verified");
+  await expect(
+    panel.getByRole("list", { name: "Release downloads" }),
+  ).toBeVisible();
   await expect(
     panel.getByRole("link", {
       name: "fased-app-0.1.37-linux-amd64.AppImage",

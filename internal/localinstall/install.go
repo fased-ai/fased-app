@@ -50,11 +50,12 @@ type Manifest struct {
 	ProviderFixture          bool              `json:"providerFixture,omitempty"`
 }
 type State struct {
-	Installed bool   `json:"installed"`
-	Active    bool   `json:"active"`
-	Autostart bool   `json:"autostart"`
-	Location  string `json:"location,omitempty"`
-	URL       string `json:"url,omitempty"`
+	UpdateBlocked bool   `json:"-"`
+	Installed     bool   `json:"installed"`
+	Active        bool   `json:"active"`
+	Autostart     bool   `json:"autostart"`
+	Location      string `json:"location,omitempty"`
+	URL           string `json:"url,omitempty"`
 }
 
 // Validate rejects bad paths/listeners before an installer authorizes OS work.
@@ -366,6 +367,20 @@ func Install(ctx context.Context, paths Paths, options Options) (Manifest, error
 			return m, err
 		}
 		for _, entry := range entries {
+			// Private access removal leaves its lock inode behind. Reuse it
+			// only while idle, without unlinking a concurrent writer's lock.
+			if entry.Name() == "access.lock" {
+				info, err := entry.Info()
+				if err != nil || !info.Mode().IsRegular() || info.Size() != 0 {
+					return m, errors.New("unexpected private access lock")
+				}
+				access, err := core.LockInstance(filepath.Join(p.Root, entry.Name()))
+				if err != nil {
+					return m, fmt.Errorf("cannot lock private access during reinstall: %w", err)
+				}
+				defer access.Close()
+				continue
+			}
 			if entry.Name() != "install.lock" {
 				return m, errors.New("installation directory contains unclassified files; refusing adoption")
 			}

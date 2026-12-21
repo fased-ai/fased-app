@@ -1,3 +1,5 @@
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -208,4 +210,90 @@ export function buildWindowsSigntoolSignArgs({
 
 export function buildWindowsSigntoolVerifyArgs(targetExe) {
   return ["verify", "/pa", "/v", targetExe];
+}
+
+// Sign only verified release copies. The builder's attested inputs stay immutable.
+export function signReleaseRpms(
+  files,
+  outDir,
+  privateKey,
+  expectedFingerprint,
+) {
+  if (!privateKey.trim() || !expectedFingerprint)
+    throw Error("RPM signing credentials required");
+  const fingerprint = expectedFingerprint.trim().toUpperCase();
+  if (!/^[A-F0-9]{40}$/.test(fingerprint))
+    throw Error("Invalid RPM signing fingerprint");
+  const home = fs.mkdtempSync(path.join(tmpdir(), "fased-rpm-"));
+  const db = path.join(home, "rpmdb");
+  const env = {
+    HOME: home,
+    GNUPGHOME: home,
+    PATH: "/usr/bin:/bin",
+    LC_ALL: "C",
+  };
+  const run = (command, args, input) => {
+    const result = spawnSync(command, args, {
+      env,
+      input,
+      encoding: "utf8",
+      timeout: 60000,
+    });
+    if (result.status !== 0)
+      throw Error("RPM signing or verification failed: " + command);
+    return result.stdout;
+  };
+  try {
+    fs.mkdirSync(db);
+    for (const { file, version, arch } of files) {
+      const identity = run("rpm", [
+        "--dbpath",
+        db,
+        "-qp",
+        "--qf",
+        "%{NAME} %{VERSION} %{ARCH}",
+        path.resolve(file),
+      ]);
+      if (identity !== `fased-app ${version} ${arch}`)
+        throw Error("RPM identity mismatch");
+    }
+    run("gpg", ["--batch", "--import"], privateKey);
+    const keys = run("gpg", ["--batch", "--with-colons", "--list-secret-keys"]);
+    if (
+      keys.match(/^sec:/gm)?.length !== 1 ||
+      keys.match(/^fpr:+([A-F0-9]+):/m)?.[1] !== fingerprint
+    )
+      throw Error("RPM signing fingerprint mismatch");
+    const pub = path.resolve(outDir, "fased-rpm-signing-key.asc");
+    fs.writeFileSync(
+      pub,
+      run("gpg", ["--batch", "--armor", "--export", fingerprint]),
+    );
+    run("rpmkeys", ["--dbpath", db, "--import", pub]);
+    for (const { file } of files) {
+      run("rpmsign", [
+        "--define",
+        "_gpg_name " + fingerprint,
+        "--define",
+        "__gpg /usr/bin/gpg",
+        "--addsign",
+        path.resolve(file),
+      ]);
+      const checked = run("rpmkeys", [
+        "--dbpath",
+        db,
+        "--define",
+        "_pkgverify_level all",
+        "--checksig",
+        "--verbose",
+        path.resolve(file),
+      ]);
+      if (!/^\s*(?:Header )?.*Signature.*:\s*OK\s*$/im.test(checked))
+        throw Error("No verified RPM signature");
+    }
+    return fingerprint;
+  } finally {
+    spawnSync("gpgconf", ["--kill", "gpg-agent"], { env, timeout: 5000 });
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 }

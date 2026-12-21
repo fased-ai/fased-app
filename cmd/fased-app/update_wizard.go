@@ -320,7 +320,7 @@ func findHardenedServerConfig(resolvedData, absTarget string) (serverConfig, boo
 	return serverConfig{}, false
 }
 
-func buildSelfUpdateLifecycleHooks(dataDir, targetDir string) (
+func buildSelfUpdateLifecycleHooks(dataDir, targetDir string, noRestart bool) (
 	before func(context.Context) (bool, error),
 	after func(context.Context, bool, string, map[string]string) error,
 	rollback func(context.Context, bool) error,
@@ -338,14 +338,30 @@ func buildSelfUpdateLifecycleHooks(dataDir, targetDir string) (
 	}
 
 	paths := localinstall.Paths{Root: absTarget, Data: resolvedData}
-	if m, loadErr := localinstall.Load(paths); loadErr == nil && filepath.Clean(m.Root) == filepath.Clean(absTarget) {
+	if _, receiptErr := os.Lstat(filepath.Join(absTarget, "install.json")); !errors.Is(receiptErr, os.ErrNotExist) {
+		m, loadErr := localinstall.Load(paths)
 		priorVersion := m.Version
 		engineKey := localinstall.EngineName()
 		priorSHA := m.Files[engineKey]
 		before = func(ctx context.Context) (bool, error) {
+			if loadErr != nil {
+				return false, fmt.Errorf("verify installed service: %w", loadErr)
+			}
+			if m.Phase != "ready" {
+				return false, errors.New("installed service is not ready for update")
+			}
 			st, stErr := localinstall.Status(ctx, paths)
-			if stErr != nil || !st.Active {
+			if stErr != nil {
+				return false, fmt.Errorf("verify service status before update: %w", stErr)
+			}
+			if st.UpdateBlocked {
+				return false, errors.New("service is not ready for update")
+			}
+			if !st.Active {
 				return false, nil
+			}
+			if noRestart {
+				return false, errors.New("stop the managed service before updating with --no-restart")
 			}
 			if stopErr := localinstall.Stop(ctx, paths); stopErr != nil {
 				return true, stopErr
@@ -387,6 +403,9 @@ func buildSelfUpdateLifecycleHooks(dataDir, targetDir string) (
 		return before, after, rollback
 	}
 
+	if noRestart {
+		return nil, nil, nil
+	}
 	if cfg, ok := findHardenedServerConfig(resolvedData, absTarget); ok {
 		if cfg.Hardened {
 			listen := cfg.Listen
@@ -421,6 +440,11 @@ func buildSelfUpdateLifecycleHooks(dataDir, targetDir string) (
 			rollback = func(ctx context.Context, wasRunning bool) error {
 				if !wasRunning {
 					return nil
+				}
+				// Failed activation can leave the candidate signer or app running.
+				// Starting an active unit would keep the rejected executable in memory.
+				if err := controlHardenedServerService(ctx, "stop"); err != nil {
+					return err
 				}
 				if startErr := controlHardenedServerService(ctx, "start"); startErr != nil {
 					return startErr
@@ -587,8 +611,8 @@ func selfUpdateCLICommand(args []string, out, errOut io.Writer) error {
 		VerifyStaged:        update.VerifyMiningBinary,
 		DataDir:             *dataDir,
 	}
-	if !*noRestart && !*checkOnly {
-		opts.BeforeSwap, opts.AfterSwap, opts.AfterRollback = buildSelfUpdateLifecycleHooks(*dataDir, dir)
+	if !*checkOnly {
+		opts.BeforeSwap, opts.AfterSwap, opts.AfterRollback = buildSelfUpdateLifecycleHooks(*dataDir, dir, *noRestart)
 	}
 
 	attemptMs := time.Now().UTC().UnixMilli()
@@ -681,14 +705,15 @@ func rollbackCLICommand(args []string, out, errOut io.Writer) error {
 	if err := miningcompat.CheckIdle(ctx, *dataDir); err != nil {
 		return err
 	}
+	record := filepath.Join(strings.TrimSpace(*dataDir), "update-pending.json")
+	previous, pair, err := core.VerifiedPendingUpdate(record, dir, core.Version)
+	if err != nil {
+		return err
+	}
 	if err := update.CheckMiningRollback(*dataDir, dir, runtime.GOOS); err != nil {
 		return err
 	}
-	var before func(context.Context) (bool, error)
-	var afterRollback func(context.Context, bool) error
-	if !*noRestart {
-		before, _, afterRollback = buildSelfUpdateLifecycleHooks(*dataDir, dir)
-	}
+	before, activate, recoverCurrent := buildSelfUpdateLifecycleHooks(*dataDir, dir, *noRestart)
 	wasRunning := false
 	if before != nil {
 		var bErr error
@@ -699,16 +724,20 @@ func rollbackCLICommand(args []string, out, errOut io.Writer) error {
 	}
 	restored, err := update.RollbackCLIBinaries(dir, runtime.GOOS)
 	if err != nil {
-		if afterRollback != nil && wasRunning {
-			_ = afterRollback(ctx, true)
+		if recoverCurrent != nil && wasRunning {
+			return errors.Join(err, recoverCurrent(ctx, true))
 		}
 		return err
 	}
-	_ = os.Remove(filepath.Join(strings.TrimSpace(*dataDir), "update-pending.json"))
-	if afterRollback != nil && wasRunning {
-		if rErr := afterRollback(ctx, true); rErr != nil {
-			return rErr
+	// Explicit rollback activates the verified previous generation. The failure
+	// hook instead restores the generation present before a failed swap.
+	if activate != nil {
+		if err := activate(ctx, wasRunning, previous, pair); err != nil {
+			return err
 		}
+	}
+	if err := os.Remove(record); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	if *jsonOut {
 		return json.NewEncoder(out).Encode(map[string]any{

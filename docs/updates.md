@@ -1,10 +1,12 @@
 # Updates
 
-Fased checks [GitHub Releases](https://github.com/fased-ai/fased-app/releases/latest) every `6h` with **zero telemetry** and zero user identifiers. Every release is cryptographically verified before installing, preserves all wallets and workspace history, and rolls back automatically if health checks fail.
+Check the installed version, platform and available [GitHub Releases](https://github.com/fased-ai/fased-app/releases/latest). The self-updater verifies the signed manifest with its configured public key and checks the selected artifact. If verification, compatibility or recovery checks fail, stop and inspect the reported reason. Keep the current installation and its protected state until the replacement passes its startup checks.
+
+**Hardened Linux servers running 0.7.6** must [stage the corrected updater first](#hardened-linux-upgrade-from-076). The installed updater can leave the rejected signer running even when it reports a rollback. Avoid the ordinary automatic, UI and CLI update paths until both services have moved together.
 
 ## Automatic & UI updates
 
-Automatic signed updates are **ON by default** on both Local and VPS installs:
+The default preference is **Automatic**. Check **Settings → Updates** for **Automatic updates active**. Saving a preference alone cannot install a service or authorize a restart. Use the owning package manager for managed packages.
 
 - **Configure:** Open **Settings → Updates** to switch between **Automatic** and **Manual**, set a **Maintenance window**, or click **Update now**.
 - **Mining safety:** Background restarts wait automatically whenever a mining transaction is in progress.
@@ -16,13 +18,70 @@ Automatic signed updates are **ON by default** on both Local and VPS installs:
 fased update self --check
 fased update self
 
-# Hardened Linux VPS
+# Hardened Linux VPS after the 0.7.6 transition
 sudo systemctl start fased-updater.service
 sudo fased update self --check
 sudo fased update self --data-dir /var/lib/fased-app
 ```
 
 Re-running on the latest release reports **Already current**. You can also re-run `install.sh --upgrade` (macOS/Linux) or `install.ps1 -Upgrade` (Windows) to upgrade in place.
+
+### Managed Linux recovery
+
+Run Local updates as the account that installed Fased. Check `fased service status` and `systemctl --user status fased-app.service` from that account's session. The updater stops before replacing files if it cannot verify the installation or reach the user service manager. Wait for service transitions to finish and resolve failed or stale units before retrying. The `--no-restart` option requires a stopped managed service.
+
+A candidate rejected during compatibility checks leaves the installed program in place. If activation fails after replacement, check the reported rollback result, `fased version`, service health and the original instance identity. Preserve the installation directory and pending record if recovery reports an error. Manual rollback requires a matching pending generation and verified previous executables.
+
+### Hardened Linux upgrade from 0.7.6
+
+Use this one-time procedure for the default Linux amd64 server layout. It requires an independently authenticated, approved 0.7.7 CLI archive. Stop if only an unsigned engineering build is available. The updater that starts the swap controls recovery. Use the corrected executable from the verified archive for this transition.
+
+1. During an idle maintenance window, record the instance ID and the active state of the updater timer and path. Stop both triggers with `sudo systemctl stop fased-updater.timer fased-updater.path`. Wait for any running updater to finish. Check for pending requests, confirm the original app and signer are healthy and use the comparisons below to verify both processes. Resolve any mismatch before continuing.
+2. Stage the archive as `/var/lib/fased-transition/cli.tar.gz` in a new root-owned, mode 0700 directory outside the app and signer data directories. Verify release provenance and obtain the archive digest from the authenticated release manifest. Set `SHA256` to that 64-character digest. Verify the staged bytes **before** extracting or executing anything.
+
+```bash
+stage=/var/lib/fased-transition
+printf '%s  %s\n' "${SHA256:?trusted archive digest required}" "$stage/cli.tar.gz" |
+  sudo sha256sum --check --strict - &&
+  sudo tar -xzf "$stage/cli.tar.gz" -C "$stage" fased-app-linux-amd64/fased-app &&
+  sudo "$stage/fased-app-linux-amd64/fased-app" update self \
+    --data-dir /var/lib/fased-app --target-dir /usr/local/bin \
+    --from-archive "$stage/cli.tar.gz" --archive-sha256 "$SHA256" --json
+```
+
+3. On an activation failure, expect a nonzero exit, a rollback report and **both** original processes restored automatically. Keep triggers paused. Verify the running files, health, instance ID and signer readiness before retrying with the staged updater. An offline receipt identifies the updater version and can label the target `offline-archive`. Check actual installed and running bytes.
+4. After success, compare the installed file with the verified staged executable, repeat both live checks below and confirm health and identity. Restore only previously active triggers. Retire the temporary staging directory after verification.
+
+For a scheduled transition, use the same verified files and a temporary, root-owned `/run/systemd/system/fased-updater.service.d/transition.conf` instead of the direct command. Verify and extract as in step 2. Replace `TRUSTED_DIGEST` with the authenticated digest. Keep the existing unit protections and policy.
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/var/lib/fased-transition/fased-app-linux-amd64/fased-app update self --respect-policy --data-dir /var/lib/fased-app --target-dir /usr/local/bin --from-archive /var/lib/fased-transition/cli.tar.gz --archive-sha256 TRUSTED_DIGEST --trigger-file /var/lib/fased-app/update-request.json --status-file /var/lib/fased-app/update-status.json --json
+```
+
+Run `sudo systemctl daemon-reload` and inspect `systemctl show -p ExecStart fased-updater.service` before restoring the timer. Check the journal for an actual attempt. Policy can skip the run. Keep the path paused until an intentional retry is safe. The override disappears on reboot, so complete the transition within one boot. After verified success, stop the triggers, remove only this drop-in, reload systemd and confirm the service again invokes `/usr/local/bin/fased-app` before restoring normal scheduling.
+
+### Hardened Linux recovery from 0.7.6
+
+If the 0.7.6 updater reports rollback after the new app failed to start, the signer can still be running the rejected binary. Before resuming operations, check the restored executable against the trusted prior release. For a default installation, compare both running executables with that file.
+
+```bash
+for unit in fased-signer.service fased-app.service; do
+  pid=$(systemctl show -p MainPID --value "$unit")
+  sudo cmp "/proc/$pid/exe" /usr/local/bin/fased-app || break
+done
+```
+
+If the restored file is verified and the signer differs, wait for the updater to finish and confirm the server is idle. In a maintenance window, stop the app, restart the signer and start the app in order.
+
+```bash
+sudo systemctl stop fased-app.service &&
+  sudo systemctl restart fased-signer.service &&
+  sudo systemctl start fased-app.service
+```
+
+Repeat both comparisons and confirm the original instance ID, version and healthy status before retrying. If any check fails, keep operations paused and retain the logs and recovery files.
 
 ## Diagnostics
 

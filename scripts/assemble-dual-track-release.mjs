@@ -16,8 +16,17 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { signReleaseRpms } from "./signing-helpers.mjs";
+import {
+  appImageRuntimes,
+  rpmArch,
+  rpmVersion,
+} from "./linux-desktop-package.mjs";
 import { pathToFileURL } from "node:url";
-import { buildDesktopReleaseManifest } from "./build-dual-track-cli.mjs";
+import {
+  CLI_TARGETS,
+  buildDesktopReleaseManifest,
+} from "./build-dual-track-cli.mjs";
 import { verifyChecksumsAndManifest } from "./smoke-dual-track-installers.mjs";
 
 const sha256Hex = (buf) => createHash("sha256").update(buf).digest("hex");
@@ -58,10 +67,22 @@ function loadEd25519PrivateKey(privateKeyInput) {
 }
 
 /** Signs raw manifest bytes with Ed25519 and returns base64 + newline for .sig files. */
-export function signManifestBytes(manifestBytes, privateKeyInput) {
+export function signManifestBytes(
+  manifestBytes,
+  privateKeyInput,
+  publicKeyHex,
+) {
   const privKey = loadEd25519PrivateKey(privateKeyInput);
-  const sig = cryptoSign(null, manifestBytes, privKey);
   const pubKey = createPublicKey(privKey);
+  const raw = Buffer.from(pubKey.export({ format: "jwk" }).x, "base64url");
+  if (
+    !/^[a-f0-9]{64}$/i.test(publicKeyHex ?? "") ||
+    raw.toString("hex") !== publicKeyHex.toLowerCase()
+  )
+    throw new Error(
+      "Manifest signing identity does not match the pinned public key",
+    );
+  const sig = cryptoSign(null, manifestBytes, privKey);
   if (!cryptoVerify(null, manifestBytes, pubKey, sig)) {
     throw new Error("Ed25519 self-verification failed for manifest signature");
   }
@@ -178,6 +199,12 @@ export function assembleDualTrackRelease({
   signingKey = "",
   signingKeyFile = "",
   requireSig = false,
+  requireSigned = false,
+  expectedSource = "",
+  publicKeyHex = "",
+  provenanceVerified = false,
+  rpmPrivateKey = "",
+  rpmFingerprint = "",
 }) {
   if (!cliDir || !existsSync(cliDir)) {
     throw new Error(`CLI archive directory not found: ${cliDir}`);
@@ -196,6 +223,35 @@ export function assembleDualTrackRelease({
     throw new Error("CLI manifest is missing version, releaseTag, or source");
   }
 
+  if (expectedSource && source !== expectedSource)
+    throw new Error("Source commit mismatch against workflow revision");
+  if (releaseTag !== `v${version}`)
+    throw new Error("Canonical release tag required");
+  const inventory = new Map([
+    ["install.sh", ["all", "all", "installer"]],
+    ["install.ps1", ["windows", "all", "installer"]],
+  ]);
+  for (const { os, arch } of CLI_TARGETS) {
+    const extensions =
+      os === "darwin"
+        ? ["zip", "tar.gz"]
+        : [os === "windows" ? "zip" : "tar.gz"];
+    for (const ext of extensions)
+      inventory.set(`fased-app-${os}-${arch}.${ext}`, [os, arch, "cli"]);
+  }
+  for (const [name, [os, arch, kind]] of inventory) {
+    const asset = cliManifest.assets?.[name];
+    if (!asset) throw new Error(`Missing CLI target: ${name}`);
+    if (
+      asset.os !== os ||
+      asset.arch !== arch ||
+      asset.kind !== kind ||
+      !(asset.bytes > 0)
+    )
+      throw new Error(`CLI target mismatch: ${name}`);
+  }
+  if (Object.keys(cliManifest.assets).length !== inventory.size)
+    throw new Error("Unexpected CLI asset");
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(outDir, { recursive: true, mode: 0o755 });
 
@@ -237,9 +293,16 @@ export function assembleDualTrackRelease({
         `Source commit mismatch in ${metaPath}: expected ${source}, got ${meta.source}`,
       );
     }
+    if (meta.version !== version)
+      throw new Error(`Native version mismatch: ${metaPath}`);
+    if (
+      !["linux", "darwin", "win32"].includes(meta.platform) ||
+      (meta.platform !== "linux" && platformSigning.has(meta.platform))
+    )
+      throw new Error("Unexpected or duplicate desktop platform");
     platformSigning.set(meta.platform, {
-      signed: Boolean(meta.signed),
-      notarized: Boolean(meta.notarized),
+      signed: meta.signed === true,
+      notarized: meta.notarized === true,
     });
 
     const packagesDir = existsSync(path.join(dir, "packages"))
@@ -256,7 +319,19 @@ export function assembleDualTrackRelease({
         meta.files,
       );
       if (!classified) continue;
+      if (
+        classified.os !==
+          (meta.platform === "win32" ? "windows" : meta.platform) ||
+        !(expected.bytes > 0)
+      )
+        throw new Error(`Desktop target mismatch: ${filename}`);
 
+      if (filename.endsWith(".AppImage")) {
+        const pin = appImageRuntimes[classified.arch];
+        const input = meta.linuxPackages?.runtime;
+        if (!pin || input?.asset !== pin.asset || input?.sha256 !== pin.sha256)
+          throw Error("Unverified AppImage runtime for " + filename);
+      }
       const src = path.join(packagesDir, filename);
       if (!existsSync(src)) {
         throw new Error(
@@ -289,14 +364,84 @@ export function assembleDualTrackRelease({
     }
   }
 
-  // Only mark the unified desktop release as signed when both macOS (signed + notarized)
-  // and Windows (Authenticode signed) native desktop packages are verified present.
   const darwinSign = platformSigning.get("darwin");
   const winSign = platformSigning.get("win32");
-  const signed = Boolean(
+  const nativeReady = Boolean(
     darwinSign?.signed && darwinSign?.notarized && winSign?.signed,
   );
 
+  for (const [os, arch, extensions] of [
+    ["linux", "amd64", [".deb", ".rpm", ".AppImage"]],
+    ["linux", "arm64", [".deb", ".rpm", ".AppImage"]],
+    ["darwin", "arm64", [".dmg"]],
+    ["windows", "amd64", [".exe"]],
+  ]) {
+    for (const ext of extensions) {
+      const matches = Object.entries(assets).filter(
+        ([name, a]) =>
+          a.kind === "desktop" &&
+          a.os === os &&
+          a.arch === arch &&
+          name.endsWith(ext),
+      );
+      if (matches.length !== 1)
+        throw new Error(`Missing or duplicate ${os} ${arch} ${ext} installer`);
+    }
+  }
+  if (
+    nativeReady &&
+    (!assets["fased-app-macos.dmg"] || !assets["fased-app-windows-setup.exe"])
+  )
+    throw new Error("Inconsistent native signing metadata");
+  if (requireSigned && !nativeReady)
+    throw new Error("Verified native signing and notarization required");
+  if (requireSigned && !/^[a-f0-9]{40}$/.test(expectedSource))
+    throw new Error("Verified source commit required for signed assembly");
+  if (requireSigned && provenanceVerified !== true)
+    throw new Error("Verified build provenance required for signed assembly");
+  let rawSigningKey = String(signingKey || "").trim();
+  if (!rawSigningKey && signingKeyFile) {
+    rawSigningKey = readFileSync(path.resolve(signingKeyFile), "utf8").trim();
+  }
+  if (!rawSigningKey && process.env.FASED_MANIFEST_ED25519_PRIVATE_KEY) {
+    rawSigningKey = process.env.FASED_MANIFEST_ED25519_PRIVATE_KEY.trim();
+  }
+  const mustSign = Boolean(
+    requireSigned ||
+    requireSig ||
+    process.env.FASED_REQUIRE_MANIFEST_SIG === "1",
+  );
+  if (mustSign && !rawSigningKey) {
+    throw new Error(
+      "Manifest signature required (--require-sig / FASED_REQUIRE_MANIFEST_SIG=1) but no Ed25519 signing key provided",
+    );
+  }
+  let rpmSigner = null;
+  if (requireSigned) {
+    const rpms = Object.keys(assets).filter((name) => name.endsWith(".rpm"));
+    const certificate = "fased-rpm-signing-key.asc";
+    rpmSigner = signReleaseRpms(
+      rpms.map((name) => ({
+        file: path.join(outDir, name),
+        version: rpmVersion(version),
+        arch: rpmArch(assets[name].arch),
+      })),
+      outDir,
+      rpmPrivateKey,
+      rpmFingerprint,
+    );
+    assets[certificate] = {
+      ...inspectFile(path.join(outDir, certificate)),
+      os: "linux",
+      arch: "all",
+      kind: "signing-key",
+    };
+    for (const name of rpms) {
+      const { sha256, bytes } = inspectFile(path.join(outDir, name));
+      Object.assign(assets[name], { sha256, bytes });
+    }
+  }
+  const signed = nativeReady && Boolean(rpmSigner);
   // 3. Emit unified desktop-release-manifest.json and SHA256SUMS.txt.
   const sortedAssets = {};
   for (const key of Object.keys(assets).sort()) {
@@ -319,36 +464,24 @@ export function assembleDualTrackRelease({
     },
     linux: {
       signed: false,
-      attested: true,
+      attested: provenanceVerified === true,
+      rpmSigner,
     },
   };
   const manifestBytes = Buffer.from(
     JSON.stringify(unifiedManifest, null, 2) + "\n",
   );
+  const sigText = rawSigningKey
+    ? signManifestBytes(manifestBytes, rawSigningKey, publicKeyHex)
+    : "";
+  const manifestSigned = Boolean(sigText);
   writeFileSync(
     path.join(outDir, "desktop-release-manifest.json"),
     manifestBytes,
     { mode: 0o644 },
   );
 
-  let rawSigningKey = String(signingKey || "").trim();
-  if (!rawSigningKey && signingKeyFile) {
-    rawSigningKey = readFileSync(path.resolve(signingKeyFile), "utf8").trim();
-  }
-  if (!rawSigningKey && process.env.FASED_MANIFEST_ED25519_PRIVATE_KEY) {
-    rawSigningKey = process.env.FASED_MANIFEST_ED25519_PRIVATE_KEY.trim();
-  }
-  const mustSign = Boolean(
-    requireSig || process.env.FASED_REQUIRE_MANIFEST_SIG === "1",
-  );
-  if (mustSign && !rawSigningKey) {
-    throw new Error(
-      "Manifest signature required (--require-sig / FASED_REQUIRE_MANIFEST_SIG=1) but no Ed25519 signing key provided",
-    );
-  }
-  let manifestSigned = false;
-  if (rawSigningKey) {
-    const sigText = signManifestBytes(manifestBytes, rawSigningKey);
+  if (manifestSigned) {
     writeFileSync(
       path.join(outDir, "desktop-release-manifest.json.sig"),
       sigText,
@@ -356,7 +489,6 @@ export function assembleDualTrackRelease({
         mode: 0o644,
       },
     );
-    manifestSigned = true;
   }
 
   const sumTargets = readdirSync(outDir)
@@ -390,7 +522,15 @@ function parseArgs(argv) {
     desktopDirs: [],
     outDir: ".evidence/dual-track-release",
     signingKeyFile: "",
+    rpmPrivateKey: process.env.FASED_RPM_PRIVATE_KEY,
+    rpmFingerprint: process.env.FASED_RPM_FINGERPRINT,
     requireSig: false,
+    publicKeyHex: (process.env.FASED_MANIFEST_PUBKEY_HEX || "").trim(),
+    expectedSource: process.env.GITHUB_SHA || "",
+    requireSigned:
+      process.env.FASED_REQUIRE_SIGNED === "true" ||
+      process.env.FASED_REQUIRE_SIGNED === "1",
+    provenanceVerified: process.env.FASED_PROVENANCE_VERIFIED === "true",
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];

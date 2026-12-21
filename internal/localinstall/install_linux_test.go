@@ -440,3 +440,67 @@ func TestUserSystemdUpdaterUnitsGeneration(t *testing.T) {
 		t.Fatalf("unexpected user updater timer unit:\n%s", string(timerRaw))
 	}
 }
+
+func TestSystemdUpdateRequiresStableService(t *testing.T) {
+	props := map[string]string{"LoadState": "loaded", "CanStart": "yes", "RefuseManualStart": "no", "NeedDaemonReload": "no", "UnitFileState": "disabled"}
+	for _, state := range []string{"active", "inactive", "activating", "deactivating", "reloading", "failed", ""} {
+		props["ActiveState"] = state
+		if got := validateUpdateService(props) == nil; got != (state == "active" || state == "inactive") {
+			t.Errorf("state %q accepted=%v", state, got)
+		}
+	}
+	props["ActiveState"] = "active"
+	props["NeedDaemonReload"] = "yes"
+	if validateUpdateService(props) == nil {
+		t.Error("pending daemon reload permitted")
+	}
+}
+
+func TestReinstallWithRetainedAccessLock(t *testing.T) {
+	p, engine := installFixture(t)
+	if err := core.EnsurePrivateDirectory(p.Root); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(p.Root, "access.lock")
+	lock, err := core.LockInstance(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	install := func() error { _, err := Install(t.Context(), p, Options{Engine: engine}); return err }
+	if err := install(); err == nil {
+		t.Error("adopted directory with active access operation")
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("unknown"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := install(); err == nil {
+		t.Fatal("adopted nonempty lock")
+	}
+	if err := os.Truncate(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := install(); err != nil {
+		t.Fatalf("idle access lock blocked reinstall: %v", err)
+	}
+}
+
+func TestUnregisterPreservesUpdatersWithoutServiceOwnership(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("XDG_RUNTIME_DIR", dir)
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path="+filepath.Join(dir, "missing"))
+	owner := Manifest{Root: filepath.Join(dir, "owner"), Data: filepath.Join(dir, "state")}
+	ensureUserUpdaterUnits(owner)
+	if err := unregister(t.Context(), Manifest{Root: filepath.Join(dir, "other")}); err == nil {
+		t.Fatal("missing service manager accepted")
+	}
+	for name, want := range map[string]string{userUpdaterServiceUnit: linuxUpdaterServiceUnit(owner), userUpdaterPathUnit: linuxUpdaterPathUnit(owner), userUpdaterTimerUnit: linuxUpdaterTimerUnit()} {
+		got, err := os.ReadFile(filepath.Join(dir, "systemd", "user", name))
+		if err != nil || string(got) != want {
+			t.Errorf("changed %s without confirming ownership: %v", name, err)
+		}
+	}
+}

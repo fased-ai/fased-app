@@ -1,3 +1,5 @@
+//go:build fasedqa8
+
 package qa8
 
 // These are the immutable addresses and v3 image from the private Agave

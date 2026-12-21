@@ -4,3 +4,9 @@
 package qa8
 
 const Enabled = false
+
+// Keep the guarded benchmark references type-safe without embedding a private profile.
+const (
+	Program, Ledger, Mint, BTCMint, Digest, RPC = "", "", "", "", "", ""
+	Size                                        = 0
+)
