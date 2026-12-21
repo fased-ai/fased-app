@@ -189,7 +189,7 @@ func (s *Service) AgentAccounts(ctx context.Context) (map[string]any, error) {
 			state = "frozen"
 		case w.Policy.Draining:
 			state = "draining"
-		case w.Role == custody.RoleWatch || w.Custody == custody.CustodyWatch:
+		case watchOnly(w):
 			state = "watch"
 		}
 		row := map[string]any{
@@ -347,4 +347,46 @@ func (s *Service) BackupInventory(ctx context.Context) (count int, available boo
 		count += len(lts)
 	}
 	return count, available, locked, passkeyEnabled
+}
+
+type AggregateScope uint8
+
+const (
+	OwnedWallets AggregateScope = iota
+	MainnetSigners
+	observedWallets
+)
+
+func watchOnly(w custody.WalletPublic) bool {
+	return w.Role == custody.RoleWatch || w.Custody == custody.CustodyWatch
+}
+
+// AggregateWallets selects one active record per network and exact address.
+// A watch alias may supply a read-only observation but never replace an owner.
+func AggregateWallets(ws []custody.WalletPublic, scope AggregateScope) []custody.WalletPublic {
+	seen := make(map[[2]string]int)
+	var out []custody.WalletPublic
+	for _, w := range ws {
+		if w.ID == "" || w.RPC.Cluster == "" || w.Policy.Archived || scope != observedWallets && (watchOnly(w) || w.PublicKey == "") {
+			continue
+		}
+		if scope == MainnetSigners && (w.RPC.Cluster != "mainnet-beta" || w.Custody != custody.CustodyNativeSigner) {
+			continue
+		}
+		// An unresolved observation counts towards coverage, never as a holding.
+		if w.PublicKey == "" {
+			out = append(out, w)
+			continue
+		}
+		key := [2]string{w.RPC.Cluster, w.PublicKey}
+		if i, ok := seen[key]; ok {
+			if watchOnly(out[i]) && !watchOnly(w) {
+				out[i] = w
+			}
+			continue
+		}
+		seen[key] = len(out)
+		out = append(out, w)
+	}
+	return out
 }

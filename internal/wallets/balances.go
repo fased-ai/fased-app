@@ -313,8 +313,12 @@ func (s *Service) agentSnapshot(ctx context.Context, cs custody.Backend, chosen 
 			"lamports":            "0",
 			"tokens":              []any{},
 			"recentActivityCount": 0,
-			"signingEnabled":      s.Live(),
+			"signingEnabled":      false,
+			"watchOnly":           watchOnly(chosen),
 		}, nil
+	}
+	if chosen.ID == "" || chosen.PublicKey == "" || chosen.RPC.Cluster == "" {
+		return nil, networkMismatch
 	}
 	bal, err := s.Balance(ctx, cs, chosen.ID, false)
 	if err == nil && !matches(chosen, bal) {
@@ -374,7 +378,8 @@ func (s *Service) agentSnapshot(ctx context.Context, cs custody.Backend, chosen 
 		"recentActivityCount": 0,
 		"liveRPC":             true,
 		"fixtureOnly":         false,
-		"signingEnabled":      s.Live(),
+		"signingEnabled":      false,
+		"watchOnly":           watchOnly(chosen),
 	}, nil
 }
 
@@ -396,7 +401,7 @@ func (s *Service) AgentBalance(ctx context.Context, query string, rpc bool, symb
 		return nil, err
 	}
 	if len(ws) == 0 {
-		return map[string]any{"accounts": []any{}, "count": 0, "signingEnabled": s.Live(), "message": "No wallets configured. Create or watch a wallet in Wallets."}, nil
+		return map[string]any{"accounts": []any{}, "count": 0, "signingEnabled": false, "message": "No wallets configured. Create or watch a wallet in Wallets."}, nil
 	}
 	w, err := SelectReadOnly(ws, query)
 	if err != nil {
@@ -413,7 +418,7 @@ func (s *Service) AgentPortfolio(ctx context.Context, netFilter string, rpc bool
 	count := 0
 	wallets := make([]map[string]any, 0, len(ws))
 
-	for _, w := range ws {
+	for _, w := range AggregateWallets(ws, observedWallets) {
 		if netFilter != "" && strings.ToLower(strings.TrimSpace(w.RPC.Cluster)) != netFilter {
 			continue
 		}
@@ -424,11 +429,13 @@ func (s *Service) AgentPortfolio(ctx context.Context, netFilter string, rpc bool
 		snap, readErr := s.agentSnapshot(ctx, cs, w, 10, rpc, symbol)
 		if readErr != nil {
 			wallets = append(wallets, map[string]any{
-				"accountId": w.ID,
-				"name":      w.Name,
-				"network":   w.RPC.Cluster,
-				"status":    "locked_or_unavailable",
-				"error":     readErr.Error(),
+				"accountId":      w.ID,
+				"name":           w.Name,
+				"network":        w.RPC.Cluster,
+				"status":         "locked_or_unavailable",
+				"watchOnly":      watchOnly(w),
+				"signingEnabled": false,
+				"error":          readErr.Error(),
 			})
 			continue
 		}

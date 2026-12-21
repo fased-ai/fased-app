@@ -24,6 +24,8 @@ type BalanceProof struct {
 	Asset, Opening, Closing string
 }
 type Effect struct {
+	// Slot orders same-second chain observations without changing persisted fill identity.
+	Slot                      uint64         `json:"-"`
 	Recovered                 bool           `json:"-"`
 	Balances                  []BalanceProof `json:"balances,omitempty"`
 	Kind                      string         `json:"kind,omitempty"`

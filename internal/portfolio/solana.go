@@ -362,7 +362,7 @@ func (s *Source) SwapMarkers(ctx context.Context, walletID, mintRaw string, limi
 			if err != nil {
 				return res, err
 			}
-			wallets = accounting.ActiveWallets(list, true)
+			wallets = walletsvc.AggregateWallets(list, walletsvc.MainnetSigners)
 		} else {
 			w, err := cs.GetWallet(ctx, wid)
 			if err != nil {

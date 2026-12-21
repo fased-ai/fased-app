@@ -223,7 +223,7 @@ func TestWalletAgentBalanceUsesVerifiedSnapshot(t *testing.T) {
 	s := Service{Backend: func() (custody.Backend, error) { return b, nil }, Live: func() bool { return false }, Tokens: func() (*soltokens.Engine, error) { return nil, nil }}
 	symbol := func(string) string { return "" }
 	view, err := s.AgentBalance(t.Context(), w.ID, true, symbol)
-	if err != nil || view["lamports"] != "25" {
+	if err != nil || view["lamports"] != "25" || view["watchOnly"] != true || view["signingEnabled"] != false {
 		t.Fatal(view, err)
 	}
 	b.balance.Cluster = "mainnet-beta"
@@ -466,5 +466,53 @@ func TestWalletLifecycleBindsRevision(t *testing.T) {
 	}
 	if _, ok := Drain.Change(custody.WalletPublic{Role: custody.RoleVault}); ok {
 		t.Fatal("Vault accepted drain")
+	}
+}
+
+type portfolioWallets struct {
+	custody.Backend
+	list []custody.WalletPublic
+}
+
+func (p portfolioWallets) ListWallets(context.Context) ([]custody.WalletPublic, error) {
+	return p.list, nil
+}
+
+func TestAgentPortfolioAddressScope(t *testing.T) {
+	w := custody.WalletPublic{ID: "watch", PublicKey: "key", Role: custody.RoleWatch, Custody: custody.CustodyWatch}
+	w.RPC.Cluster = "devnet"
+	owned, archived, watch, other := w, w, w, w
+	owned.ID, owned.Role, owned.Custody = "owned", custody.RoleTrading, custody.CustodyNativeSigner
+	archived.ID, archived.PublicKey, archived.Policy.Archived = "old", "old", true
+	watch.ID, watch.PublicKey = "visible", "Key"
+	other.ID, other.RPC.Cluster = "other", "mainnet-beta"
+	b := portfolioWallets{list: []custody.WalletPublic{w, archived, owned, watch, other}}
+	if a := AggregateWallets(b.list, OwnedWallets); len(a) != 1 || a[0].ID != owned.ID {
+		t.Fatal("watch or archived wallet in owned holdings", a)
+	}
+	if a := AggregateWallets(b.list, MainnetSigners); len(a) != 0 {
+		t.Fatal("non-mainnet signer in production markers", a)
+	}
+	if a := AggregateWallets(b.list, observedWallets); len(a) != 3 {
+		t.Fatal("conflated networks or counted aliases", a)
+	}
+	s := Service{Backend: func() (custody.Backend, error) { return b, nil }, Live: func() bool { return true }}
+	rows, n, err := s.AgentPortfolio(t.Context(), "devnet", false, nil)
+	if err != nil || n != 2 || len(rows) != 2 || rows[0]["accountId"] != "owned" || rows[0]["watchOnly"] != false || rows[1]["watchOnly"] != true || rows[0]["signingEnabled"] != false {
+		t.Error(rows, n, err)
+	}
+	if v, err := s.AgentBalance(t.Context(), w.ID, false, nil); err != nil || v["watchOnly"] != true || v["signingEnabled"] != false {
+		t.Error(v, err)
+	}
+}
+
+func TestAgentPortfolioIncompleteObservation(t *testing.T) {
+	w := custody.WalletPublic{ID: "known"}
+	w.RPC.Cluster = "testnet"
+	b := portfolioWallets{list: []custody.WalletPublic{w}}
+	s := Service{Backend: func() (custody.Backend, error) { return b, nil }}
+	rows, n, err := s.AgentPortfolio(t.Context(), "testnet", true, nil)
+	if err != nil || n != 1 || len(rows) != 1 || rows[0]["status"] != "locked_or_unavailable" || rows[0]["signingEnabled"] != false {
+		t.Errorf("missing address should be unavailable without any RPC: %v %d %v", rows, n, err)
 	}
 }

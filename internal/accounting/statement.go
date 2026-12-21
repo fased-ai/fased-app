@@ -37,6 +37,12 @@ func orderedWindow(effects []trade.Effect) (WalletWindow, error) {
 		}
 		key := e.Key()
 		if n, ok := seen[key]; ok {
+			// An older copy may lack the slot. Two known slots must agree.
+			if rows[n].Slot == 0 {
+				rows[n].Slot = e.Slot
+			} else if e.Slot == 0 {
+				e.Slot = rows[n].Slot
+			}
 			// Two incompatible observations of one fill cannot establish basis.
 			if !reflect.DeepEqual(rows[n], e) {
 				return WalletWindow{}, errors.New("conflicting wallet receipt evidence")
@@ -50,6 +56,9 @@ func orderedWindow(effects []trade.Effect) (WalletWindow, error) {
 	sort.SliceStable(rows, func(i, j int) bool {
 		if rows[i].AtMS != rows[j].AtMS {
 			return rows[i].AtMS < rows[j].AtMS
+		}
+		if rows[i].Slot != rows[j].Slot {
+			return rows[i].Slot < rows[j].Slot
 		}
 		return rows[i].ID < rows[j].ID
 	})

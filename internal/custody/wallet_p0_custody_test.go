@@ -587,3 +587,41 @@ func TestSocketClientQuotaEnforcementAndSQLiteTxCache(t *testing.T) {
 		t.Fatalf("expected 0 getTransaction calls after restart via SQLite tx_cache, got %d", getTxCalls.Load())
 	}
 }
+
+func TestCachedHistoryRejectsInvalidReceiptAfterRestart(t *testing.T) {
+	cfg := Config{DataDir: t.TempDir(), FixtureMode: true, FastKDF: true, AllowInsecureDevKEK: true}
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := s.CreateNativeWallet(t.Context(), "Cache", RoleTrading, "https://api.devnet.solana.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx := OnchainTxRecord{Signature: "one", Cluster: "devnet", Status: "confirmed"}
+	s.savePersistedTxCache(w.PublicKey, tx)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.savePersistedTxCache(w.PublicKey, OnchainTxRecord{Signature: "two", Cluster: "devnet", Status: "failed"})
+	for _, bad := range []string{`{"signature":"other","status":"confirmed"}`, `{`, `{"signature":"one","status":"pending"}`} {
+		if _, err := s.db.Exec("UPDATE tx_cache SET record_json=? WHERE owner_pubkey=? AND signature=?", bad, w.PublicKey, tx.Signature); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := s.loadPersistedTxCache(w.PublicKey, tx.Signature); ok {
+			t.Error("accepted invalid receipt in single read")
+		}
+		if rows, err := s.ListCachedWalletHistory(t.Context(), w.ID, 10); err == nil || len(rows) != 0 {
+			t.Error("returned invalid or partial history")
+		}
+	}
+	s.savePersistedTxCache(w.PublicKey, tx)
+	if rows, err := s.ListCachedWalletHistory(t.Context(), w.ID, 10); err != nil || len(rows) != 2 {
+		t.Fatal("cache recovery", rows, err)
+	}
+}
