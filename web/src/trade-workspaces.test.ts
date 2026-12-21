@@ -648,3 +648,41 @@ it("refuses failed blueprint saves and preserves a full template library", () =>
   expect(installHubDeskBlueprintTemplate(pkg, storage)).toBeNull();
   expect(storage.getItem(TRADE_WORKSPACES_STORAGE_KEY)).toBe(raw);
 });
+
+it("round-trips distinct full-length Hub IDs and updates only the matching blueprint", () => {
+  const storage = makeMemoryStorage();
+  const prefix = "x".repeat(56);
+  const install = (id: string, name: string) =>
+    installHubDeskBlueprintTemplate(
+      { id, name, payload: '{"preset":"minimal_laptop"}' },
+      storage,
+    );
+  const saved = () => loadTradeWorkspaceStore(storage).templates;
+  const a = install(prefix + "-alpha01", "Alpha");
+  const b = install(prefix + "-alpha02", "Beta");
+  expect(a?.id).not.toBe(b?.id);
+  expect(saved().map((t) => t.id)).toEqual([a?.id, b?.id]);
+  expect(install(prefix + "-alpha01", "Alpha revised")?.id).toBe(a?.id);
+  expect(saved().map((t) => t.name)).toEqual(["Alpha revised", "Beta"]);
+});
+
+it("preserves a previously truncated template and distinguishes valid trailing hyphens", () => {
+  const storage = makeMemoryStorage();
+  const prefix = "a".repeat(56);
+  const store = defaultTradeWorkspaceStore();
+  store.templates.push({
+    id: "hub-bp-" + prefix,
+    name: "Legacy",
+    createdAt: new Date().toISOString(),
+    config: defaultTradeWorkspaceConfig(),
+  });
+  storage.setItem(TRADE_WORKSPACES_STORAGE_KEY, JSON.stringify(store));
+  for (const id of [prefix, prefix + "-new", "desk", "desk-"]) {
+    expect(
+      installHubDeskBlueprintTemplate({ id, name: id, payload: "{}" }, storage),
+    ).not.toBeNull();
+  }
+  expect(loadTradeWorkspaceStore(storage).templates.map((t) => t.name)).toEqual(
+    ["Legacy", prefix.slice(0, 48), prefix.slice(0, 48), "desk", "desk-"],
+  );
+});

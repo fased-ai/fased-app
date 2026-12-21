@@ -1,3 +1,4 @@
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import { auditPageAccessibility } from "./helpers/a11y-audit.ts";
 import {
@@ -578,4 +579,109 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
   expect(external).toEqual([]);
   expect(errors).toEqual([]);
   expect(allowNextBadRequest).toBe(0);
+});
+
+test("Hub desk blueprints install separately and survive Trade reload", async ({
+  page,
+}) => {
+  test.setTimeout(90000);
+  await start(true, "127.0.0.1:0", "local", false);
+  await page.goto(url + "/#strategies");
+  await expect(page.getByTestId("strat-mode-hub")).toBeVisible();
+  // Publish to this test's loopback registry through the real v3 verifier.
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const authorPubKeyHex = publicKey
+    .export({ type: "spki", format: "der" })
+    .subarray(-32)
+    .toString("hex");
+  const packages = ["BTC", "ETH"].map((symbol) => {
+    const id = "hub-" + "a".repeat(57) + symbol.toLowerCase();
+    const payload = JSON.stringify({
+      symbol,
+      preset: "minimal_laptop",
+      rule: "Review " + symbol,
+    });
+    const pkg = {
+      id,
+      kind: "desk_blueprint",
+      version: "1.0.0",
+      name: symbol + " review desk",
+      authorName: "Fixture",
+      authorPubKeyHex,
+      description: "",
+      category: "",
+    };
+    const manifest = {
+      schema: "fased-hub-manifest/3",
+      ...pkg,
+      priceMonthlyUsd: "0.000000",
+      priceMonthlyFcod: "0.000000",
+      platformFeePct: 0,
+      verified4Gate: false,
+      satBondAmount: 0,
+      satBondStatus: "deferred_wen_hold",
+      payloadSha256: createHash("sha256").update(payload).digest("hex"),
+    };
+    return {
+      ...pkg,
+      payload,
+      signatureHex: sign(
+        null,
+        Buffer.from(JSON.stringify(manifest)),
+        privateKey,
+      ).toString("hex"),
+    };
+  });
+  await page.evaluate(async (entries) => {
+    const auth = {
+      Authorization:
+        "Bearer " + sessionStorage.getItem("fased.core.session.v1"),
+    };
+    const { csrfToken } = await (
+      await fetch("/api/v1/auth/state", { headers: auth })
+    ).json();
+    for (const pkg of entries) {
+      const r = await fetch("/api/v1/hub/publish", {
+        method: "POST",
+        headers: {
+          ...auth,
+          "X-CSRF-Token": csrfToken,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(pkg),
+      });
+      if (!r.ok) throw Error(await r.text());
+    }
+  }, packages);
+  await page.reload();
+  await page.getByTestId("strat-mode-hub").click();
+  for (const pkg of packages) {
+    const row = page.locator(".trd-list-row").filter({ hasText: pkg.name });
+    await expect(row).toBeVisible({ timeout: 10000 });
+    await row.getByRole("button", { name: "Install", exact: true }).click();
+    await expect(page.locator(".trd-banner-notice").first()).toContainText(
+      pkg.name,
+    );
+  }
+  await page.goto(url + "/#trade");
+  await page.reload();
+  const saved = page.locator(".fased-tpl-saved-pick");
+  // Apply ETH first so the default BTC chart cannot satisfy either check.
+  for (const pkg of packages.reverse()) {
+    await page.getByTestId("trade-template-trigger").click();
+    await expect(saved).toHaveCount(2);
+    await saved.filter({ hasText: pkg.name }).click();
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const store = JSON.parse(
+            localStorage.getItem("fased.trade.workspaces.v2") || "{}",
+          );
+          return store.workspaces?.find(
+            (ws: { id: string }) => ws.id === store.activeWorkspaceId,
+          )?.config.tiles[0].symbol;
+        }),
+      )
+      .toBe(JSON.parse(pkg.payload).symbol);
+  }
 });

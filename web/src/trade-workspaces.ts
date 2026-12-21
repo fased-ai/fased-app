@@ -11,6 +11,16 @@ import {
   type TradeWorkspaceConfig,
 } from "./market-data";
 
+const HUB_FULL_ID_PREFIX = "hub-bp:";
+
+function storedTemplateId(value: string) {
+  const id = value.trim();
+  return id.slice(
+    0,
+    id.startsWith(HUB_FULL_ID_PREFIX) ? HUB_FULL_ID_PREFIX.length + 64 : 64,
+  );
+}
+
 export const TRADE_WORKSPACES_STORAGE_KEY = "fased.trade.workspaces.v2";
 
 export type TradeSavedWorkspace = {
@@ -157,7 +167,7 @@ export function parseTradeWorkspaceStore(
         if (!tpl || typeof tpl !== "object") continue;
         const id =
           typeof tpl.id === "string" && tpl.id.trim()
-            ? tpl.id.trim().slice(0, 64)
+            ? storedTemplateId(tpl.id)
             : makeId("tpl");
         if (seenTplIds.has(id)) continue;
         seenTplIds.add(id);
@@ -723,13 +733,14 @@ export function upsertBlueprintWorkspaceTemplate(
   template: TradeWorkspaceTemplate | null;
   updated: boolean;
 } {
-  const safeSlug = String(blueprint.id || "blueprint")
+  const id = String(blueprint.id ?? "")
     .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 56);
-  const templateId = `hub-bp-${safeSlug || "desk"}`;
+    .toLowerCase();
+  if (!/^[a-z0-9][a-z0-9-]{2,63}$/.test(id))
+    return { store, template: null, updated: false };
+  // A legacy 56-character slug may belong to any longer package with
+  // that prefix. Keep those templates separate until ownership is known.
+  const templateId = id.length >= 56 ? HUB_FULL_ID_PREFIX + id : `hub-bp-${id}`;
   const cleanName =
     String(blueprint.name || blueprint.id || "Hub Desk")
       .trim()

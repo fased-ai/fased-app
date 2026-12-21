@@ -491,7 +491,7 @@ export function isIndicatorHubPackage(
 export function isStrategyHubPackage(
   pkg: Pick<HubPackage, "kind" | "category" | "payload">,
 ): boolean {
-  if (pkg.kind === "task_flow") return true;
+  if (pkg.kind === "task_flow" || pkg.kind === "desk_blueprint") return true;
   if (pkg.kind === "fasedscript") {
     return !isIndicatorHubPackage(pkg);
   }
