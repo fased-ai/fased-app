@@ -424,7 +424,11 @@ func (s *Service) RecordTestNotification(ctx context.Context, n Notification) (N
 	s.publishNotification(saved)
 	if prefs, pErr := s.GetNotificationPreferences(ctx); pErr == nil {
 		if enginePref, ok := prefs.Engines[n.Source]; ok && (enginePref.Channels.Telegram || enginePref.Channels.Webhook) {
-			if status := s.dispatchOutbound(ctx, saved, enginePref.Channels.Telegram, enginePref.Channels.Webhook); status != "" {
+			stillEnabled := func() bool {
+				current, err := s.GetNotificationPreferences(ctx)
+				return err == nil && current.Engines[saved.Source].Channels.Webhook
+			}
+			if status := s.dispatchOutbound(ctx, saved, enginePref.Channels.Telegram, enginePref.Channels.Webhook, stillEnabled); status != "" {
 				saved.DeliveryStatus = status
 				_ = s.store.updateNotificationDelivery(ctx, saved.ID, status)
 			}
@@ -969,13 +973,14 @@ func (s *Service) deliverNotification(ctx context.Context, n *Notification, tele
 		return
 	}
 	c := s.allowedChannels(ctx, *n, fired)
-	if status := s.dispatchOutbound(ctx, *n, telegram && c.Telegram, webhook && c.Webhook); status != "" {
+	stillAllowed := func() bool { return s.allowedChannels(ctx, *n, fired).Webhook }
+	if status := s.dispatchOutbound(ctx, *n, telegram && c.Telegram, webhook && c.Webhook, stillAllowed); status != "" {
 		n.DeliveryStatus = status
 		_ = s.store.updateNotificationDelivery(ctx, n.ID, status)
 	}
 }
 
-func (s *Service) dispatchOutbound(ctx context.Context, ntf Notification, wantTelegram, wantWebhook bool) string {
+func (s *Service) dispatchOutbound(ctx context.Context, ntf Notification, wantTelegram, wantWebhook bool, stillAllowed func() bool) string {
 	var parts []string
 	if ntf.Untrusted {
 		if wantTelegram {
@@ -986,6 +991,12 @@ func (s *Service) dispatchOutbound(ctx context.Context, ntf Notification, wantTe
 		}
 		return strings.Join(parts, ",")
 	}
+	// Pin the destination before Telegram can block or the owner can change it.
+	var cfg persistedWebhookConfig
+	if wantWebhook {
+		ok, err := s.GetJSONValue(ctx, webhookConfigKey, &cfg)
+		wantWebhook = err == nil && ok && cfg.Enabled && cfg.Endpoint != ""
+	}
 	if wantTelegram {
 		s.notifyMu.RLock()
 		hook := s.onNotify
@@ -994,12 +1005,14 @@ func (s *Service) dispatchOutbound(ctx context.Context, ntf Notification, wantTe
 			if st := hook(ctx, ntf); st != "" {
 				parts = append(parts, "telegram:"+st)
 			}
+			if wantWebhook && !stillAllowed() {
+				wantWebhook = false
+				parts = append(parts, "webhook-permission-changed")
+			}
 		}
 	}
 	if wantWebhook {
-		if st := s.deliverWebhook(ctx, ntf); st != "" {
-			parts = append(parts, st)
-		}
+		parts = append(parts, s.sendNotice(ctx, cfg, ntf))
 	}
 	return strings.Join(parts, ",")
 }

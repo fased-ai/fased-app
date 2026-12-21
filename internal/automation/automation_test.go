@@ -772,7 +772,7 @@ func TestStep6OutboundTrust(t *testing.T) {
 	defer s.Close()
 	calls := 0
 	s.SetNotifyHook(func(context.Context, Notification) string { calls++; return "delivered" })
-	s.dispatchOutbound(t.Context(), Notification{Untrusted: true}, true, true)
+	s.dispatchOutbound(t.Context(), Notification{Untrusted: true}, true, true, func() bool { return true })
 	if calls != 0 {
 		t.Error("untrusted feed sent to Telegram")
 	}
@@ -1256,5 +1256,75 @@ func TestStep6OverlappingEvaluations(t *testing.T) {
 	list, err := s.ListNotifications(ctx, NotificationFilter{})
 	if err != nil || list.Total != 1 {
 		t.Fatal(list.Total, err)
+	}
+}
+
+func TestStep6IndependentDeliveryGrants(t *testing.T) {
+	for change, status := range map[string]string{
+		"unchanged":  "telegram:sent,webhook-delivered",
+		"revoke":     "telegram:sent,webhook-permission-changed",
+		"pause":      "telegram:sent,webhook-permission-changed",
+		"mute":       "telegram:sent,webhook-permission-changed",
+		"replace":    "telegram:sent,webhook-destination-changed",
+		"enable":     "telegram:sent",
+		"unreadable": "telegram:sent,webhook-error",
+	} {
+		t.Run(change, func(t *testing.T) {
+			ctx := t.Context()
+			grants := []string{"telegram", "webhook"}
+			attempts, telegram := 0, 0
+			s, err := NewService(Config{DataDir: t.TempDir(), RunNoticeChannels: func(context.Context, string) []string { return grants }, HTTPTransport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				attempts++
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("")), Header: http.Header{}}, nil
+			})})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			save := func(path string) {
+				if _, err := s.SaveWebhookConfig(ctx, WebhookInput{Enabled: true, Endpoint: "https://hooks.example.invalid/" + path}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if change != "enable" {
+				save("original")
+			}
+			s.SetNotifyHook(func(context.Context, Notification) string {
+				telegram++
+				switch change {
+				case "revoke":
+					grants = []string{"telegram"}
+				case "pause":
+					_, err = s.SetState(ctx, StateActionPause, "paused", "owner")
+				case "mute":
+					prefs := DefaultNotificationPreferences()
+					prefs.DND = true
+					_, err = s.SaveNotificationPreferences(ctx, prefs)
+				case "replace", "enable":
+					save("new")
+				case "unreadable":
+					_, err = s.store.db.ExecContext(ctx, "INSERT INTO kv_secrets VALUES (?, ?, 1)", webhookSecretKey, []byte("damaged fixture"))
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				return "sent"
+			})
+			n, err := s.RecordNotification(ctx, Notification{Source: SourceTasks, Kind: "task", Title: "Run failed", EventKey: "failures", DedupeKey: "task-run:run:1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := 0
+			if change == "unchanged" {
+				want = 1
+			}
+			if attempts != want || telegram != 1 || n.DeliveryStatus != status {
+				t.Errorf("telegram=%d webhooks=%d status=%s", telegram, attempts, n.DeliveryStatus)
+			}
+			list, err := s.ListNotifications(ctx, NotificationFilter{})
+			if err != nil || len(list.Notifications) != 1 || list.Notifications[0].ID != n.ID || list.Notifications[0].DeliveryStatus != n.DeliveryStatus {
+				t.Error("lost incident history", err)
+			}
+		})
 	}
 }
