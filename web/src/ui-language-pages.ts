@@ -556,6 +556,12 @@ export const pageCopy = {
     "任务详情",
     "작업 세부 정보",
   ],
+  "Task details unavailable": [
+    "Сведения о задаче недоступны",
+    "Detalles de la tarea no disponibles",
+    "任务详情不可用",
+    "작업 세부 정보를 불러올 수 없습니다",
+  ],
   "Task kind": ["Тип задачи", "Tipo de tarea", "任务类型", "작업 종류"],
   "Task:": ["Задача:", "Tarea:", "任务：", "작업:"],
   "Unavailable model:": [
