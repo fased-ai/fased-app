@@ -161,7 +161,6 @@ func defaultDataPluginsCatalog() []dataPluginRecord {
 		{ID: "twelvedata", Name: "Twelve Data Markets", Category: PluginCatNews, Kind: "macro_news", Endpoint: "https://api.twelvedata.com", SupportsFeed: true, BuiltIn: true},
 		{ID: "massive", Name: "Massive (Polygon.io)", Category: PluginCatNews, Kind: "macro_news", Endpoint: "https://api.massive.com", SupportsFeed: true, BuiltIn: true},
 		{ID: "alpaca", Name: "Alpaca Markets", Category: PluginCatExchanges, Endpoint: "https://data.alpaca.markets", SupportsFeed: true, SupportsTrading: false, BuiltIn: true},
-		{ID: "ibkr", Name: "Interactive Brokers", Category: PluginCatExchanges, Endpoint: "https://127.0.0.1:5000", SupportsFeed: true, SupportsTrading: false, AllowLocalhost: true, BuiltIn: true},
 		{ID: "fred", Name: "FRED Macro Series", Category: PluginCatExchanges, Endpoint: "https://fred.stlouisfed.org", SupportsFeed: true, BuiltIn: true},
 		{ID: "sec_edgar", Name: "SEC EDGAR Filings", Category: PluginCatExchanges, Endpoint: "https://data.sec.gov", SupportsFeed: true, BuiltIn: true},
 		{ID: "lighter", Name: "Lighter", Category: PluginCatExchanges, Endpoint: "https://mainnet.zklighter.elliot.ai", SupportsFeed: true, SupportsTrading: true, BuiltIn: true},

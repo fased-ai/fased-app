@@ -142,3 +142,14 @@ func TestStage5PublicVenueParsersAndTransport(t *testing.T) {
 		}
 	}
 }
+
+func TestFeedPermissionIsolation(t *testing.T) {
+	for _, id := range []string{"ibkr", "equities"} {
+		if (Providers{id: true}).Enabled(VenueAlpaca) || (Providers{VenueAlpaca: true}).Enabled(id) {
+			t.Errorf("%s and Alpaca must not enable each other", id)
+		}
+	}
+	if !(Providers{VenueAlpaca: true}).Enabled(VenueAlpaca) {
+		t.Fatal("explicitly enabled Alpaca feed unavailable")
+	}
+}

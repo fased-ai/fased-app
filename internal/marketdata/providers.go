@@ -18,8 +18,6 @@ func (p Providers) Enabled(venue string) bool {
 		return len(p) > 0
 	case "jupiter":
 		return p[VenueSolana]
-	case VenueAlpaca, "equities", "ibkr":
-		return p["alpaca"] || p["ibkr"]
 	case VenueSEC:
 		return p["sec_edgar"]
 	case VenueDEX:

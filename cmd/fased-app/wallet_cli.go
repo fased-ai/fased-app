@@ -233,7 +233,7 @@ func walletCommand(args []string, in *os.File, out, errOut io.Writer) error {
 			fs.SetOutput(errOut)
 			dir := fs.String("data-dir", defDir, "state directory")
 			sock := fs.String("socket", "", "optional fased-signer owner socket path")
-			name := fs.String("name", "Trading Swarm", "cluster name")
+			name := fs.String("name", "", "cluster name (defaults to the wallet role and Cluster)")
 			count := fs.Int("count", 2, "number of derived wallets (1..25)")
 			role := fs.String("role", custody.RoleTrading, "wallet role (agent|trading|vault|mining)")
 			rpcURL := fs.String("rpc-url", "", "Solana RPC URL (defaults to workspace default RPC)")

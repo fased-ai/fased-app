@@ -78,8 +78,9 @@ func TestPublicScopeToolCatalog(t *testing.T) {
 func TestPublicScopeSavedProviders(t *testing.T) {
 	st := fixtureStore(t)
 	retired := dataPluginRecord{ID: "alpaca-news-ws", BuiltIn: true, Enabled: true, Endpoint: "https://old.invalid"}
+	broker := dataPluginRecord{ID: "ibkr", BuiltIn: true, Enabled: true, DataFeedEnabled: true, Endpoint: "https://broker.invalid"}
 	custom := dataPluginRecord{ID: "custom-feed", Enabled: true, TradingEnabled: true}
-	if err := WritePrivateJSON(st.dataPluginsPath(), dataPluginsDoc{Version: 1, Plugins: []dataPluginRecord{retired, custom}}); err != nil {
+	if err := WritePrivateJSON(st.dataPluginsPath(), dataPluginsDoc{Version: 1, Plugins: []dataPluginRecord{retired, broker, custom}}); err != nil {
 		t.Fatal(err)
 	}
 	st.dataPlugins = nil
@@ -94,7 +95,7 @@ func TestPublicScopeSavedProviders(t *testing.T) {
 			if p.SupportsTrading || p.TradingEnabled {
 				t.Error("watch RPC advertises execution")
 			}
-		case retired.ID, "evm-arbitrum":
+		case retired.ID, broker.ID, "evm-arbitrum":
 			t.Errorf("inactive provider visible: %s", p.ID)
 		case custom.ID:
 			found = p.Enabled && !p.TradingEnabled
@@ -107,7 +108,7 @@ func TestPublicScopeSavedProviders(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(st.dataPluginsPath())
-	if err != nil || !strings.Contains(string(raw), retired.Endpoint) {
+	if err != nil || !strings.Contains(string(raw), retired.Endpoint) || !strings.Contains(string(raw), broker.Endpoint) {
 		t.Fatal("inactive settings lost")
 	}
 }
