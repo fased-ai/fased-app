@@ -1049,7 +1049,10 @@ func installHardenedServer(
 
 	started := false
 	if shouldStart {
-		sCtx, sCancel := context.WithTimeout(context.Background(), 35*time.Second)
+		// First boot may initialize a new database and protected signer. Reserve
+		// separate time for systemd setup and enabling updater triggers.
+		const installHealthTimeout = time.Minute
+		sCtx, sCancel := context.WithTimeout(context.Background(), installHealthTimeout+35*time.Second)
 		defer sCancel()
 		if err = serverSystemctlSystem(sCtx, "daemon-reload"); err != nil {
 			return rollbackUpgrade(err)
@@ -1072,7 +1075,7 @@ func installHardenedServer(
 				return rollbackUpgrade(err)
 			}
 		}
-		if err = serverHardenedHealthProbe(sCtx, plan.Listen, serverHardenedHealthTimeout); err != nil {
+		if err = serverHardenedHealthProbe(sCtx, plan.Listen, installHealthTimeout); err != nil {
 			return rollbackUpgrade(err)
 		}
 		if err = serverSystemctlSystem(sCtx, "enable", "--now", hardenedUpdaterPathUnit); err != nil {

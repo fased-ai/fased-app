@@ -143,16 +143,12 @@ func TestHardenedServerLifecycleAndUpgradeRollback(t *testing.T) {
 	prevProv := serverHardenedProvisionOS
 	prevProbe := serverHardenedHealthProbe
 	prevBinInst := serverBinaryInstaller
-	prevTimeout := serverHardenedHealthTimeout
 	t.Cleanup(func() {
 		serverSystemctlSystem = prevCtl
 		serverHardenedProvisionOS = prevProv
 		serverHardenedHealthProbe = prevProbe
 		serverBinaryInstaller = prevBinInst
-		serverHardenedHealthTimeout = prevTimeout
 	})
-
-	serverHardenedHealthTimeout = 100 * time.Millisecond
 
 	var sysCalls [][]string
 	serverSystemctlSystem = func(_ context.Context, args ...string) error {
@@ -164,7 +160,11 @@ func TestHardenedServerLifecycleAndUpgradeRollback(t *testing.T) {
 		provCount++
 		return os.MkdirAll(spec.SignerDataDir, 0o700)
 	}
-	serverHardenedHealthProbe = func(context.Context, string, time.Duration) error {
+	serverHardenedHealthProbe = func(ctx context.Context, _ string, timeout time.Duration) error {
+		deadline, ok := ctx.Deadline()
+		if timeout < 30*time.Second || !ok || time.Until(deadline) < timeout+15*time.Second {
+			t.Errorf("cold install needs time for health and remaining updater units, got probe %s, remaining %s", timeout, time.Until(deadline))
+		}
 		return nil
 	}
 
@@ -218,6 +218,8 @@ func TestHardenedServerLifecycleAndUpgradeRollback(t *testing.T) {
 	appUnitPath := filepath.Join(serviceDir, hardenedAppUnitName)
 	signerUnitPath := filepath.Join(serviceDir, hardenedSignerUnitName)
 	v1AppUnit, _ := os.ReadFile(appUnitPath)
+
+	serverHardenedHealthProbe = func(context.Context, string, time.Duration) error { return nil }
 
 	// Verify hardened buildSelfUpdateLifecycleHooks integrates cleanly with server-config.json.
 	beforeHook, afterHook, rollbackHook := buildSelfUpdateLifecycleHooks(appData, binDir, false)
