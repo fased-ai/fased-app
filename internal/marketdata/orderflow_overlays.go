@@ -980,7 +980,7 @@ func buildFixtureLiquidations(base, venueFilter string, nowSec int64, limit int)
 		out = append(out, LiquidationEvent{
 			ID:          fmt.Sprintf("fix-liq-%s-%d", base, i),
 			Venue:       vn,
-			Symbol:      base + "USDT",
+			Symbol:      venueQuerySymbol(vn, base),
 			Base:        base,
 			Time:        tsSec * 1000,
 			Side:        side,
