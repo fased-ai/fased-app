@@ -727,15 +727,19 @@ func (s *Store) SaveWatchlist(ctx context.Context, w Watchlist) (Watchlist, erro
 	if s.closed || s.metaDB == nil {
 		return Watchlist{}, errors.New("marketdata store closed")
 	}
-	_, err = s.metaDB.ExecContext(ctx, `
+	err = s.metaDB.QueryRowContext(ctx, `
 INSERT INTO watchlists (id, name, items_json, sections_json, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?)
+SELECT ?, ?, ?, ?, ?, ?
+WHERE NOT ? OR NOT EXISTS (SELECT 1 FROM watchlists WHERE id=? COLLATE NOCASE)
 ON CONFLICT(id) DO UPDATE SET
 	name=excluded.name,
 	items_json=excluded.items_json,
 	sections_json=excluded.sections_json,
 	updated_at=excluded.updated_at
-`, clean.ID, clean.Name, string(itemsBytes), string(sectionsBytes), clean.CreatedAt, clean.UpdatedAt)
+RETURNING id`, clean.ID, clean.Name, string(itemsBytes), string(sectionsBytes), clean.CreatedAt, clean.UpdatedAt, w.CreateOnly, clean.ID).Scan(&clean.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Watchlist{}, os.ErrExist
+	}
 	if err != nil {
 		return Watchlist{}, err
 	}

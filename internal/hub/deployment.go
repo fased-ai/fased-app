@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"regexp"
 	"strings"
 	"time"
@@ -383,6 +384,15 @@ func listTarget[T any](id, kind string, req InstallRequest, items []T, key func(
 	return target, nil
 }
 
+// Destination writers enforce the same decision at commit time. The initial
+// lookup alone cannot protect an item saved while the import is in progress.
+func destinationError(id string, err error) error {
+	if errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("%w: destination %q already exists", ErrLocalCollision, id)
+	}
+	return err
+}
+
 func (s *Deployment) deploy(ctx context.Context, result *Package, req InstallRequest) (string, string, error) {
 	// Keep the signed catalog identity distinct from the destination selected locally.
 	pkg := *result
@@ -417,14 +427,16 @@ func (s *Deployment) deploy(ctx context.Context, result *Package, req InstallReq
 		}
 		isUntrustedHub := pkg.TrustTier != TrustTierBuiltin
 		if _, err := ql.SaveScript(ctx, quantlab.ScriptInput{
-			ID:           targetID,
-			Name:         pkg.Name,
-			Category:     pkg.Category,
-			Description:  cmp.Or(strings.TrimSpace(pkg.Description), fmt.Sprintf("Installed from Community Hub (%s)", pkg.Version)),
-			Source:       pkg.Payload,
-			UntrustedHub: isUntrustedHub,
+			CreateOnly:       !found || req.InstallAsCopy,
+			RequireHubOrigin: found && existing.UntrustedHub && !req.InstallAsCopy,
+			ID:               targetID,
+			Name:             pkg.Name,
+			Category:         pkg.Category,
+			Description:      cmp.Or(strings.TrimSpace(pkg.Description), fmt.Sprintf("Installed from Community Hub (%s)", pkg.Version)),
+			Source:           pkg.Payload,
+			UntrustedHub:     isUntrustedHub,
 		}); err != nil {
-			return "", "", err
+			return "", "", destinationError(targetID, err)
 		}
 		if overwritingLocal || isUntrustedHub {
 			eng, err := s.Tasks()
@@ -508,11 +520,12 @@ func (s *Deployment) deploy(ctx context.Context, result *Package, req InstallReq
 			return "", "", errors.New("watchlist pack contained no valid items")
 		}
 		if _, err := md.SaveWatchlist(ctx, marketdata.Watchlist{
-			ID:    targetID,
-			Name:  pkg.Name,
-			Items: items,
+			CreateOnly: req.InstallAsCopy || !req.OverwriteConfirm,
+			ID:         targetID,
+			Name:       pkg.Name,
+			Items:      items,
 		}); err != nil {
-			return "", "", err
+			return "", "", destinationError(targetID, err)
 		}
 		result.DeployedID = targetID
 		return "marketdata", fmt.Sprintf("Saved watchlist %s (%d items)", targetID, len(items)), nil
@@ -548,12 +561,13 @@ func (s *Deployment) deploy(ctx context.Context, result *Package, req InstallReq
 			cat = "entry"
 		}
 		if _, err := ds.SaveLesson(ctx, desk.LessonInput{
-			ID:       targetID,
-			Category: cat,
-			Symbol:   bp.Symbol,
-			Rule:     rule,
+			CreateOnly: req.InstallAsCopy || !req.OverwriteConfirm,
+			ID:         targetID,
+			Category:   cat,
+			Symbol:     bp.Symbol,
+			Rule:       rule,
 		}); err != nil {
-			return "", "", err
+			return "", "", destinationError(targetID, err)
 		}
 		result.DeployedID = targetID
 		return "desk", fmt.Sprintf("Saved desk blueprint %s", targetID), nil

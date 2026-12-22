@@ -11,6 +11,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/desk"
 	"github.com/fased-ai/fased-app/internal/marketdata"
+	"github.com/fased-ai/fased-app/internal/quantlab"
 )
 
 func TestHubSignedVerificationAndFasedScriptAST(t *testing.T) {
@@ -277,5 +278,97 @@ func TestHubCopyKeepsOriginalDestinations(t *testing.T) {
 				t.Fatalf("confirmed replacement: %v", err)
 			}
 		})
+	}
+}
+
+// Return the snapshot observed just before a second writer saved the copy.
+// All writes and post-install reads use the real destination stores.
+type beforeCopy struct {
+	Lessons
+	Watchlists
+	Scripts
+}
+
+func (s beforeCopy) ListLessons(context.Context, int) ([]desk.LessonRecord, error) {
+	return []desk.LessonRecord{{ID: "daily"}}, nil
+}
+func (s beforeCopy) ListWatchlists(context.Context) ([]marketdata.Watchlist, error) {
+	return []marketdata.Watchlist{{ID: "daily"}}, nil
+}
+func (s beforeCopy) GetScript(_ context.Context, id string) (quantlab.ScriptRecord, bool, error) {
+	return quantlab.ScriptRecord{ID: id, UntrustedHub: true}, id == "daily" || id == "edited", nil
+}
+
+func TestHubCopyRejectsLateWriter(t *testing.T) {
+	ctx, dir := t.Context(), t.TempDir()
+	ds, err := desk.NewService(desk.Config{DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ds.Close()
+	md, err := marketdata.NewStore(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer md.Close()
+	ql, err := quantlab.NewService(quantlab.Config{DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ql.Close()
+	const id = "hub-daily"
+	const source = `const m = ema(close, 9); signal("long", close > m);`
+	if _, err = ds.SaveLesson(ctx, desk.LessonInput{ID: id, Rule: "Local"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = md.SaveWatchlist(ctx, marketdata.Watchlist{ID: id, Name: "Local"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = ql.SaveScript(ctx, quantlab.ScriptInput{ID: id, Name: "Local", Source: source}); err != nil {
+		t.Fatal(err)
+	}
+	view := beforeCopy{ds, md, ql}
+	d := Deployment{
+		Desk:     func() (Lessons, error) { return view, nil },
+		Market:   func() (Watchlists, error) { return view, nil },
+		Research: func() (Scripts, error) { return view, nil },
+	}
+	for _, pkg := range []Package{
+		{ID: "daily", Kind: KindDeskBlueprint, Name: "Imported", Payload: `{"rule":"Imported"}`},
+		{ID: "daily", Kind: KindWatchlistPack, Name: "Imported", Payload: `{"symbols":["ETH"]}`},
+		{ID: "daily", Kind: KindFasedScript, Name: "Imported", TrustTier: TrustTierBuiltin, Payload: source},
+	} {
+		if _, _, err := d.deploy(ctx, &pkg, InstallRequest{InstallAsCopy: true, OverwriteConfirm: true}); !errors.Is(err, ErrLocalCollision) {
+			t.Errorf("%s should refuse an occupied copy, got %v", pkg.Kind, err)
+		}
+	}
+	// A local edit can also take ownership after Hub reads an untrusted import.
+	if _, err = ql.SaveScript(ctx, quantlab.ScriptInput{ID: "edited", Name: "Edited", Source: source}); err != nil {
+		t.Fatal(err)
+	}
+	update := Package{ID: "edited", Kind: KindFasedScript, Name: "Imported", TrustTier: TrustTierBuiltin, Payload: source}
+	if _, _, err := d.deploy(ctx, &update, InstallRequest{}); !errors.Is(err, ErrLocalCollision) {
+		t.Errorf("replaced local script after origin changed: %v", err)
+	}
+	if script, ok, err := ql.GetScript(ctx, update.ID); err != nil || !ok || script.Name != "Edited" {
+		t.Fatalf("lost local edit: %v", err)
+	}
+	if _, err := ql.SaveScript(ctx, quantlab.ScriptInput{ID: update.ID, Name: "Previous", Source: source, UntrustedHub: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.deploy(ctx, &update, InstallRequest{}); err != nil {
+		t.Fatalf("unchanged Hub origin should allow update: %v", err)
+	}
+	if script, ok, err := ql.GetScript(ctx, update.ID); err != nil || !ok || script.Name != update.Name {
+		t.Errorf("missing Hub update: %v", err)
+	}
+	if rows, err := ds.ListLessons(ctx, 0); err != nil || len(rows) != 1 || rows[0].Rule != "Local" {
+		t.Errorf("desk lesson replaced: %v", err)
+	}
+	if rows, err := md.ListWatchlists(ctx); err != nil || len(rows) != 1 || rows[0].Name != "Local" {
+		t.Errorf("watchlist replaced: %v", err)
+	}
+	if script, ok, err := ql.GetScript(ctx, id); err != nil || !ok || script.Name != "Local" {
+		t.Errorf("script replaced: %v", err)
 	}
 }

@@ -409,12 +409,13 @@ type WatchlistItem struct {
 
 // Watchlist persists a user's saved symbol collection with optional user-defined sections.
 type Watchlist struct {
-	ID        string          `json:"id"`
-	Name      string          `json:"name"`
-	Sections  []string        `json:"sections,omitempty"`
-	Items     []WatchlistItem `json:"items"`
-	CreatedAt int64           `json:"createdAt"`
-	UpdatedAt int64           `json:"updatedAt"`
+	CreateOnly bool            `json:"-"` // Refuse a concurrent insert at the destination.
+	ID         string          `json:"id"`
+	Name       string          `json:"name"`
+	Sections   []string        `json:"sections,omitempty"`
+	Items      []WatchlistItem `json:"items"`
+	CreatedAt  int64           `json:"createdAt"`
+	UpdatedAt  int64           `json:"updatedAt"`
 }
 
 // Event is pushed over the in-process Bus to SSE subscribers.

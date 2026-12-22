@@ -162,6 +162,7 @@ type LessonRecord struct {
 
 // LessonInput creates or updates a LessonRecord cleanly.
 type LessonInput struct {
+	CreateOnly    bool   `json:"-"` // Refuse a concurrent insert at the destination.
 	ID            string `json:"id,omitempty"`
 	Category      string `json:"category,omitempty"`
 	Symbol        string `json:"symbol,omitempty"`
