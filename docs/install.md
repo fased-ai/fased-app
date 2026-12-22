@@ -55,7 +55,14 @@ What happens automatically:
 
 Core can remain available while the isolated signer is offline. If the login keyring was locked or unavailable at startup, unlock the original keyring in your desktop session. Confirm the collection is unlocked. If needed, save your work and sign back in to the same account.
 
-When the instance is idle, run `fased service restart` as the installing user. If systemd reports too many start attempts, wait for its retry interval before restarting again. Check the original instance and signer status before resuming wallet operations. If the signer remains unavailable, preserve the original keyring and Fased data directory. Do not reset the keyring or replace the sealed key as a recovery step.
+Once the keyring is unlocked and the instance is idle, restart Local as the user who installed it. For a default Linux desktop installation, use the installed engine directly.
+
+```bash
+"$HOME/.local/share/fased-app/fased-app" service restart
+"$HOME/.local/share/fased-app/fased-app" service status
+```
+
+Terminal installations with the `fased` command on your path also support `fased service restart` and `fased service status`. If systemd reports too many start attempts, wait for its retry interval before restarting again. Check the original instance and signer status before resuming wallet operations. If the signer remains unavailable, preserve the original keyring and Fased data directory. Do not reset the keyring or replace the sealed key as a recovery step.
 
 ---
 
@@ -126,4 +133,4 @@ See [Updates](updates.md) for automatic update windows and CLI upgrades.
 | Can't reach `https://<host>.<tailnet>.ts.net`           | Check `tailscale status` on both devices to confirm they share the same Tailscale account, and confirm **MagicDNS** + **HTTPS Certificates** are enabled. Re-auth the VPS anytime with `sudo tailscale up --force-reauth`. |
 | Browser says _"Use an approved device or a setup link"_ | Setup links work once. Run `sudo fased pair` over Tailscale SSH (or your VPS web console), or approve from a signed-in browser in **Settings → Connection**.                                                               |
 | Need public SSH back / reset firewall                   | Open your VPS provider web console or Tailscale SSH and run `sudo fased server firewall --reset` (re-lock anytime with `sudo fased server firewall --lock-public`).                                                        |
-| Local service health checks                             | Run `fased service status`, `fased service restart`, or `fased doctor` (add `--data-dir /var/lib/fased-app` on VPS).                                                                                                       |
+| Local service health checks                             | See [Linux Local signer recovery](#linux-local-signer-recovery) for desktop commands. With the CLI, run `fased service status` or `fased doctor`. For VPS diagnostics, add `--data-dir /var/lib/fased-app`.                |

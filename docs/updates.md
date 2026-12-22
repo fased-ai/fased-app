@@ -28,9 +28,11 @@ Re-running on the latest release reports **Already current**. You can also re-ru
 
 ### Managed Linux recovery
 
-Run Local updates as the account that installed Fased. Check `fased service status` and `systemctl --user status fased-app.service` from that account's session. The updater stops before replacing files if it cannot verify the installation or reach the user service manager. Wait for service transitions to finish and resolve failed or stale units before retrying. The `--no-restart` option requires a stopped managed service.
+Run Local updates as the account that installed Fased. Use the [installed engine on desktop](install.md#linux-local-signer-recovery) if the `fased` command is unavailable. Check `fased service status` and `systemctl --user status fased-app.service` from that account's session. The updater stops before replacing files if it cannot verify the installation or reach the user service manager. Wait for service transitions to finish and resolve failed or stale units before retrying. The `--no-restart` option requires a stopped managed service.
 
 A candidate rejected during compatibility checks leaves the installed program in place. If activation fails after replacement, check the reported rollback result, `fased version`, service health and the original instance identity. Preserve the installation directory and pending record if recovery reports an error. Manual rollback requires a matching pending generation and verified previous executables.
+
+**Check the signer separately.** On Linux Local 0.7.6, Core can report healthy after a restart or rollback while the protected signer remains offline. Keep wallet operations paused. Preserve the original installation, profile and login keyring. Follow [Linux Local signer recovery](install.md#linux-local-signer-recovery). If the signer stays offline, keep the sealed file intact and use an authenticated, compatible in-place upgrade once available. Confirm the original instance and signer are available before resuming. Never delete or recreate the keyring to clear this condition.
 
 ### Hardened Linux upgrade from 0.7.6
 
@@ -67,11 +69,16 @@ Run `sudo systemctl daemon-reload` and inspect `systemctl show -p ExecStart fase
 If the 0.7.6 updater reports rollback after the new app failed to start, the signer can still be running the rejected binary. Before resuming operations, check the restored executable against the trusted prior release. For a default installation, compare both running executables with that file.
 
 ```bash
-for unit in fased-signer.service fased-app.service; do
-  pid=$(systemctl show -p MainPID --value "$unit")
-  sudo cmp "/proc/$pid/exe" /usr/local/bin/fased-app || break
-done
+(
+  for unit in fased-signer.service fased-app.service; do
+    pid=$(systemctl show -p MainPID --value "$unit") || exit 1
+    test "$pid" -gt 1 || exit 1
+    sudo cmp "/proc/$pid/exe" /usr/local/bin/fased-app || exit 1
+  done
+)
 ```
+
+A nonzero exit means at least one process could not be verified. After an interrupted update or reboot, pause the updater triggers again and check which version is installed before retrying. Compare the installed file with the corresponding authenticated executable, then check both running processes, the original instance ID and signer readiness. If the previous version is still installed, repeat the staged procedure from the beginning. If the verified new version is already running and healthy, restore the original scheduling. A leftover `.prev` file alone does not authorize a rollback. Keep the files intact if the version or identity is uncertain.
 
 If the restored file is verified and the signer differs, wait for the updater to finish and confirm the server is idle. In a maintenance window, stop the app, restart the signer and start the app in order.
 

@@ -320,6 +320,20 @@ test("server entry points warn hardened 0.7.6 users before the installer command
   assert.match(updates, /^### Hardened Linux upgrade from 0\.7\.6$/m);
 });
 
+test("hardened recovery fails on a missing process or a binary mismatch", () => {
+  const guide = readFileSync(
+    new URL("../docs/updates.md", import.meta.url),
+    "utf8",
+  );
+  const check = guide.split("### Hardened Linux recovery from 0.7.6")[1];
+  assert.match(check, /for unit in fased-signer\.service fased-app\.service/);
+  assert.match(check, /test "\$pid" -gt 1 \|\| exit 1/);
+  assert.match(
+    check,
+    /sudo cmp "\/proc\/\$pid\/exe" \/usr\/local\/bin\/fased-app \|\| exit 1/,
+  );
+});
+
 test("installation guide supplies the required archive flags", () => {
   const guide = readFileSync(
     new URL("../docs/install.md", import.meta.url),

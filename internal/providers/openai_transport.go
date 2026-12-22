@@ -13,9 +13,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/netguard"
 )
 
-// This transport implements the official origin only. Production activation is
-// deliberately absent: neither environment, CLI nor IPC can enable dispatch.
-// Controlled tests exercise the same transport with a test-only TLS dialer.
+// OpenAITransport binds the provider's request policy to its own network policy.
 type OpenAITransport struct {
 	provider string
 	Wire     *http.Transport
@@ -23,7 +21,13 @@ type OpenAITransport struct {
 }
 
 func NewOpenAITransport() *OpenAITransport {
-	return &OpenAITransport{Enabled: ActivationEnabled, Wire: netguard.NewSafeTransport(netguard.Options{
+	return NewNativeProviderTransport("openai")
+}
+
+func NewNativeProviderTransport(provider string) *OpenAITransport {
+	return &OpenAITransport{provider: provider, Enabled: ActivationEnabled, Wire: netguard.NewSafeTransport(netguard.Options{
+		// Only the local connector maps a bound credential to a literal loopback endpoint.
+		LoopbackOnly:           provider == "local",
 		DialTimeout:            10 * time.Second,
 		TLSHandshakeTimeout:    10 * time.Second,
 		ResponseHeaderTimeout:  120 * time.Second,
@@ -153,13 +157,4 @@ type openAIResponseBody struct {
 func (b *openAIResponseBody) Close() error {
 	b.cancel()
 	return b.ReadCloser.Close()
-}
-
-func NewNativeProviderTransport(provider string) *OpenAITransport {
-	t := NewOpenAITransport()
-	t.provider = provider
-	if provider == "local" {
-		t.Wire.ResponseHeaderTimeout = 120 * time.Second
-	}
-	return t
 }

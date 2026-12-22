@@ -402,9 +402,26 @@ test("Task detail read failure hides stale history and allows retry", async ({
   const runs = detail.getByRole("tab", { name: /Runs/ });
   await expect(runs).toBeVisible();
   const route = /\/api\/v1\/tasks\/tsk_[a-z0-9]+$/;
-  // A queued stream refresh can arrive while Playwright is still positioning
-  // the pointer. Keep the outage in place until the actual Retry click.
-  const outage = await page.evaluateHandle(() => ({ active: true }));
+  // A stream refresh can race Playwright's actionability checks. Tie the
+  // fault to the actual clicks so neither background reads nor pointer
+  // positioning can start or end the simulated outage.
+  const outage = await page.evaluateHandle(() => ({ active: false }));
+  const armClick = async (name: "Refresh" | "Retry") => {
+    const button = detail.getByRole("button", { name, exact: true });
+    await button.evaluate(
+      (el, { state, active }) => {
+        el.addEventListener(
+          "click",
+          () => {
+            state.active = active;
+          },
+          { capture: true, once: true },
+        );
+      },
+      { state: outage, active: name === "Refresh" },
+    );
+    return button;
+  };
   await page.route(route, async (r) => {
     if (!(await outage.evaluate((state) => state.active))) return r.continue();
     await r.fulfill({
@@ -412,21 +429,23 @@ test("Task detail read failure hides stale history and allows retry", async ({
       json: { error: "failed to load task details" },
     });
   });
-  await detail.getByRole("button", { name: "Refresh", exact: true }).click();
+  // Force the workspace refresh that previously raced the manual click in CI.
+  const queued = page.waitForResponse((r) => route.test(r.url()));
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("fased:workspace-refresh")),
+  );
+  expect((await queued).ok()).toBe(true);
+  const refresh = await armClick("Refresh");
+  const failed = page.waitForResponse(
+    (r) => route.test(r.url()) && r.status() === 500,
+  );
+  await refresh.click();
+  await failed;
   await expect(detail.getByRole("alert")).toContainText(
     "Task details unavailable",
   );
   await expect(runs).toHaveCount(0);
-  const retry = detail.getByRole("button", { name: "Retry", exact: true });
-  await retry.evaluate((button, state) => {
-    button.addEventListener(
-      "click",
-      () => {
-        state.active = false;
-      },
-      { once: true },
-    );
-  }, outage);
+  const retry = await armClick("Retry");
   const recovered = page.waitForResponse((r) => route.test(r.url()) && r.ok());
   await retry.click();
   await recovered;

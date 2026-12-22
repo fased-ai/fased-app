@@ -1,10 +1,15 @@
 package providers
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/fased-ai/fased-app/internal/localprovider"
 )
 
 func TestUniqueJSONAndPartialAIAnswer(t *testing.T) {
@@ -87,5 +92,44 @@ func TestCLIPathsElectronArgsAndShadowHome(t *testing.T) {
 	_ = os.Symlink(filepath.Join(baseDir, "config.toml"), filepath.Join(symBase, "config.toml"))
 	if _, err := PrepareCodexShadowHome(symBase, filepath.Join(t.TempDir(), "sym-shadow")); err == nil {
 		t.Fatal("admitted symlink config.toml")
+	}
+}
+
+func TestNativeLocalProviderRouting(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Error("unexpected credentials")
+		}
+		io.WriteString(w, r.Method+" "+r.URL.Path)
+	}))
+	defer server.Close()
+	router := NewNativeProviderRouter()
+	transport := router.TransportFor("local")
+	binding := localprovider.Credential{Version: 1, Endpoint: server.URL + "/v1"}
+	for _, target := range []struct{ method, path string }{{"GET", "/v1/models"}, {"POST", "/v1/responses"}} {
+		var body io.Reader
+		if target.method == http.MethodPost {
+			body = strings.NewReader("{}")
+		}
+		req, err := http.NewRequestWithContext(t.Context(), target.method, localprovider.Origin+target.path, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := transport.RoundTrip(localprovider.Bind(req, binding))
+		if err != nil {
+			t.Errorf("%s: %v", target.path, err)
+			continue
+		}
+		got, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || string(got) != target.method+" "+target.path {
+			t.Errorf("unexpected mapped request %q: %v", got, err)
+		}
+	}
+	// Cloud providers must retain their public-only dial policy.
+	if conn, err := router.TransportFor("openai").Wire.DialContext(t.Context(), "tcp", server.Listener.Addr().String()); err == nil {
+		conn.Close()
+		t.Fatal("cloud transport dialed local listener")
 	}
 }
