@@ -60,7 +60,7 @@ func TestLocalNamedServerSetupAndScopes(t *testing.T) {
 			t.Fatal("preset bypassed setup scope", command.Action)
 		}
 	}
-	if threads, err := s.ListThreads(t.Context(), "", false); err != nil || len(threads) != 0 {
+	if threads, err := s.History.ListThreads(t.Context(), "", false); err != nil || len(threads) != 0 {
 		t.Fatal("setup generated work", len(threads), err)
 	}
 	for _, model := range []string{"gemma4:e2b", "google/gemma-4-e2b", "google/gemma-4-E2B-it"} {

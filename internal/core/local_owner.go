@@ -163,27 +163,7 @@ func (s *Store) localOwnerSessionLocked(ctx context.Context) (string, error) {
 			return "", err
 		}
 	}
-	pruned, err := pruneSessionsLocked(ctx, tx, s.now().Unix(), "")
-	if err != nil {
-		return "", err
-	}
-	th := tokenHash(token)
-	expiresAt := s.now().Add(lifetime).Unix()
-	if _, err = tx.ExecContext(ctx, "INSERT INTO sessions(token_hash,expires) VALUES(?,?)", th, expiresAt); err != nil {
-		return "", err
-	}
-	if err = tx.Commit(); err != nil {
-		return "", err
-	}
-	if pruned {
-		s.invalidateAllCachedSessions(th)
-	}
-	nowUnix := s.now().Unix()
-	s.recordSessionActivity(ctx, th, nowUnix)
-	s.cacheSession(th, expiresAt, nowUnix, nowUnix)
-	s.recordTestCSRFSecret(token)
-	s.AI.RestoreOSProtectedConnections(ctx)
-	return token, nil
+	return s.commitSession(ctx, tx, token, lifetime)
 }
 
 func (h *HTTPHandler) localOwnerAllowed() bool {
@@ -215,13 +195,33 @@ func (h *HTTPHandler) localOwnerAPI(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &request) {
 		return
 	}
-	if !ordinary && request.Action != "exchange" && request.Action != "browser" && request.Action != "unlock-password" {
+	browserAction := request.Action == "browser" || request.Action == "unlock-password"
+	privateAction := request.Action != "exchange" && !browserAction
+	if !ordinary && privateAction {
 		writeError(w, 403, "protected Local owner access required")
 		return
 	}
-	if request.Action != "exchange" && request.Action != "browser" && request.Action != "unlock-password" && r.Context().Value(privateIPCKey{}) != true {
+	if privateAction && r.Context().Value(privateIPCKey{}) != true {
 		writeError(w, 403, "Local OS owner access required")
 		return
+	}
+	if browserAction {
+		if !(ordinary || h.protectedLocalOwnerAllowed()) || (request.Action == "browser" && h.requirePassword) {
+			writeError(w, 403, "Local OS owner access required")
+			return
+		}
+		if r.Header.Get("X-Fased-Local") != "1" {
+			writeError(w, 403, "Local browser confirmation required")
+			return
+		}
+		if r.Context().Value(privateIPCKey{}) != true && !h.localPeerVerifiable() && !h.validLocalNonce(r) {
+			writeError(w, 403, "Local OS owner launch proof required")
+			return
+		}
+		if sfs := r.Header.Get("Sec-Fetch-Site"); sfs != "" && sfs != "same-origin" {
+			writeError(w, 403, "same-origin request required")
+			return
+		}
 	}
 	var token string
 	var err error
@@ -242,22 +242,6 @@ func (h *HTTPHandler) localOwnerAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		token, err = h.store.exchangeLocalLaunch(r.Context(), request.Code)
 	case "browser":
-		if !(ordinary || h.protectedLocalOwnerAllowed()) || h.requirePassword {
-			writeError(w, 403, "Local OS owner access required")
-			return
-		}
-		if r.Header.Get("X-Fased-Local") != "1" {
-			writeError(w, 403, "Local browser confirmation required")
-			return
-		}
-		if r.Context().Value(privateIPCKey{}) != true && !h.localPeerVerifiable() && !h.validLocalNonce(r) {
-			writeError(w, 403, "Local OS owner launch proof required")
-			return
-		}
-		if sfs := r.Header.Get("Sec-Fetch-Site"); sfs != "" && sfs != "same-origin" {
-			writeError(w, 403, "same-origin request required")
-			return
-		}
 		hasPW, pwErr := h.store.hasPassword(r.Context())
 		if pwErr != nil {
 			writeError(w, 500, "state unavailable")
@@ -277,22 +261,6 @@ func (h *HTTPHandler) localOwnerAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		token, err = h.store.localOwnerSession(r.Context())
 	case "unlock-password":
-		if !(ordinary || h.protectedLocalOwnerAllowed()) {
-			writeError(w, 403, "Local OS owner access required")
-			return
-		}
-		if r.Header.Get("X-Fased-Local") != "1" {
-			writeError(w, 403, "Local browser confirmation required")
-			return
-		}
-		if r.Context().Value(privateIPCKey{}) != true && !h.localPeerVerifiable() && !h.validLocalNonce(r) {
-			writeError(w, 403, "Local OS owner launch proof required")
-			return
-		}
-		if sfs := r.Header.Get("Sec-Fetch-Site"); sfs != "" && sfs != "same-origin" {
-			writeError(w, 403, "same-origin request required")
-			return
-		}
 		if !h.allowRate(r, "auth-login", 8) {
 			writeError(w, 429, ErrRateLimited.Error())
 			return

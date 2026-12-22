@@ -302,16 +302,16 @@ func (s *Store) checkpointWALMode(ctx context.Context, forceTruncate bool) error
 		}
 	}
 	v2 := s.agentV2.current.Load()
-	if v2 != nil && v2.db != nil {
+	if v2 != nil && v2.DB != nil {
 		agentsPath := ""
 		if s.dir != "" {
 			agentsPath = filepath.Join(s.dir, "agents.sqlite")
 		}
 		var err error
 		if forceTruncate {
-			err = checkpointSQLiteDBShutdown(ctx, v2.db, agentsPath)
+			err = checkpointSQLiteDBShutdown(ctx, v2.DB, agentsPath)
 		} else {
-			err = checkpointSQLiteDB(ctx, v2.db, agentsPath)
+			err = checkpointSQLiteDB(ctx, v2.DB, agentsPath)
 		}
 		if err != nil && firstErr == nil {
 			firstErr = err

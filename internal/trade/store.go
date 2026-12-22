@@ -1094,9 +1094,16 @@ func (s *store) listPaperPositions(ctx context.Context, status string, limit int
 	if limit <= 0 {
 		limit = 200
 	}
-	if limit > 2500 {
-		limit = 2500
-	}
+	return s.queryPaperPositions(ctx, status, min(limit, 2500))
+}
+
+// Accounting, mark updates and defensive closes need the same complete
+// open book. Only the user-facing history query is paginated.
+func (s *store) openPaperPositions(ctx context.Context) ([]PaperPosition, error) {
+	return s.queryPaperPositions(ctx, "open", -1)
+}
+
+func (s *store) queryPaperPositions(ctx context.Context, status string, limit int) ([]PaperPosition, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.closed || s.readerDB() == nil {

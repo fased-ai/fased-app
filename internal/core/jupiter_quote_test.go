@@ -1,6 +1,8 @@
 package core
 
 import (
+	"github.com/fased-ai/fased-app/internal/dataplugins"
+
 	"bytes"
 	"encoding/json"
 	"net/http"
@@ -109,7 +111,7 @@ func TestJupiterQuoteEndpointAndDataPluginQueryRedaction(t *testing.T) {
 	}
 
 	// 5. Verify Data Plugin query-string API key redaction (M12).
-	redacted := redactedPluginEndpoint("https://mainnet.helius-rpc.com/?api-key=super-secret-helius-key&cluster=mainnet")
+	redacted := dataplugins.RedactedPluginEndpoint("https://mainnet.helius-rpc.com/?api-key=super-secret-helius-key&cluster=mainnet")
 	if strings.Contains(redacted, "super-secret-helius-key") || !strings.Contains(redacted, "REDACTED") {
 		t.Fatalf("expected api-key query param redacted, got %q", redacted)
 	}
@@ -161,6 +163,22 @@ func TestJupiterQuoteEndpointAndDataPluginQueryRedaction(t *testing.T) {
 	ocTrig := doReq(http.MethodPost, "/api/v1/trade/solana/triggers", string(ocBody))
 	if ocTrig.Code != 200 || !strings.Contains(ocTrig.Body.String(), `"onchainOrderPubkey":"JupTrigV1FixtureOrder`) {
 		t.Fatalf("create onchain Trigger V1 failed: %d %s", ocTrig.Code, ocTrig.Body.String())
+	}
+	recurring, err := json.Marshal(map[string]any{"walletId": wid, "kind": "dca", "engine": "onchain_jupiter_recurring", "inputMint": onchain.USDC, "outputMint": onchain.SOL, "amountHuman": "50", "totalSlices": 3, "intervalSeconds": 3600})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := doReq(http.MethodPost, "/api/v1/trade/solana/triggers", string(recurring)); got.Code != 200 || !strings.Contains(got.Body.String(), `"onchainOrderPubkey":"JupRecV1FixtureOrder`) {
+		t.Fatalf("recurring trigger: %d %s", got.Code, got.Body.String())
+	}
+	// An alias must never create an on-chain record without a bound order.
+	alias := strings.Replace(string(ocBody), "onchain_jupiter_v1", "jupiter_v1", 1)
+	if got := doReq(http.MethodPost, "/api/v1/trade/solana/triggers", alias); got.Code != 400 {
+		t.Errorf("noncanonical on-chain engine must require an explicit engine, got %d", got.Code)
+	}
+	supplied := strings.Replace(string(trigBody), "{", `{"onchainOrderPubkey":"client-value",`, 1)
+	if got := doReq(http.MethodPost, "/api/v1/trade/solana/triggers", supplied); got.Code != 400 {
+		t.Errorf("accepted a client-supplied order reference, got %d", got.Code)
 	}
 	// List, Cancel & Delete.
 	listTrig := doReq(http.MethodGet, "/api/v1/trade/solana/triggers?walletId="+wid, "")

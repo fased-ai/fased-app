@@ -232,6 +232,18 @@ func (s SolanaExecution) ExecutePrepared(ctx context.Context, plan JupiterPlan) 
 	return plan.Order, nil
 }
 
+// PrepareTriggerOrder projects validated terms onto the selected Jupiter product.
+func (s SolanaExecution) PrepareTriggerOrder(ctx context.Context, w custody.WalletPublic, req trade.CreateSolanaTriggerRequest, inPx float64) (JupiterPlan, error) {
+	switch strings.ToLower(strings.TrimSpace(req.Engine)) {
+	case trade.TriggerEngineOnchainJupV1:
+		return s.PrepareTrigger(ctx, w, req.InputMint, req.OutputMint, req.InputDecimals, req.OutputDecimals, req.AmountHuman, req.TargetPriceUSD, inPx, req.ExpiresAt)
+	case trade.TriggerEngineOnchainJupRecurring:
+		return s.prepareRecurring(ctx, w, req.InputMint, req.OutputMint, req.InputDecimals, req.AmountHuman, req.TotalSlices, req.IntervalSeconds, req.MinPriceUSD, req.MaxPriceUSD, inPx)
+	default:
+		return JupiterPlan{}, errors.New("expected an on-chain Jupiter engine")
+	}
+}
+
 func (s SolanaExecution) PrepareTrigger(
 	ctx context.Context,
 	w custody.WalletPublic,
@@ -271,7 +283,7 @@ func (s SolanaExecution) PrepareTrigger(
 	return s.Orders().Trigger(ctx, cs.PrepareReview, w, inMint, outMint, inDec, outDec, amountHuman, inRaw, takingRaw, estUSD, expiresAt)
 }
 
-func (s SolanaExecution) PrepareRecurring(
+func (s SolanaExecution) prepareRecurring(
 	ctx context.Context,
 	w custody.WalletPublic,
 	inMint, outMint string,

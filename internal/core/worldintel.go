@@ -42,7 +42,7 @@ func (s *Store) openWorldIntelService(in serviceInputs) (*worldintel.Service, er
 		MarketSnapshot:  worldintel.Snapshots(s.marketDataService, s.now),
 		AIComplete:      worldintel.Completion(s.AI),
 		CloudTriage:     worldintel.Triage(s.AI, s.now),
-		BYOKCredentials: s.worldIntelBYOKCredentials,
+		BYOKCredentials: s.feeds.WorldIntelBYOKCredentials,
 	})
 }
 
@@ -178,7 +178,7 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 				writeError(w, 400, err.Error())
 				return
 			}
-			h.store.syncWorldIntelSourceState(saved.ID, saved)
+			h.store.feeds.SyncWorldIntelSourceState(saved.ID, saved)
 			h.store.notifyWorldIntelConfigChanged()
 			writeJSON(w, 200, saved)
 		default:
@@ -240,7 +240,7 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 			writeError(w, 400, err.Error())
 			return
 		}
-		h.store.syncWorldIntelSourceState(saved.ID, saved)
+		h.store.feeds.SyncWorldIntelSourceState(saved.ID, saved)
 		h.store.notifyWorldIntelConfigChanged()
 		writeJSON(w, 200, saved)
 
@@ -422,7 +422,7 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 			return
 		}
 		for _, src := range updated {
-			h.store.syncWorldIntelSourceState(src.ID, src)
+			h.store.feeds.SyncWorldIntelSourceState(src.ID, src)
 		}
 		h.store.notifyWorldIntelConfigChanged()
 		var syncRes *worldintel.SyncResult
@@ -469,7 +469,7 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 			return
 		}
 		for _, src := range updated {
-			h.store.syncWorldIntelSourceState(src.ID, src)
+			h.store.feeds.SyncWorldIntelSourceState(src.ID, src)
 		}
 		h.store.notifyWorldIntelConfigChanged()
 		packs, _ := svc.ListSourcePacksWithStatus(ctx)
@@ -599,7 +599,7 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 			return
 		}
 		if src.ID != "" {
-			h.store.syncWorldIntelSourceState(src.ID, src)
+			h.store.feeds.SyncWorldIntelSourceState(src.ID, src)
 		}
 		h.store.notifyWorldIntelConfigChanged()
 		writeJSON(w, 200, map[string]any{"entry": entry, "source": src})
@@ -626,7 +626,7 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 		}
 		for _, src := range updated {
 			if src.ID != "" {
-				h.store.syncWorldIntelSourceState(src.ID, src)
+				h.store.feeds.SyncWorldIntelSourceState(src.ID, src)
 			}
 		}
 		h.store.notifyWorldIntelConfigChanged()
@@ -697,55 +697,7 @@ func (h *HTTPHandler) worldIntelStreamSSE(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache, no-transform")
-	w.Header().Set("X-Accel-Buffering", "no")
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
-	w.WriteHeader(http.StatusOK)
-
-	flusher, _ := w.(http.Flusher)
-	writeSSE := func(eventName string, payload any) bool {
-		raw, mErr := json.Marshal(payload)
-		if mErr != nil {
-			return false
-		}
-		if _, wErr := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", eventName, raw); wErr != nil {
-			return false
-		}
-		if flusher != nil {
-			flusher.Flush()
-		}
-		return true
-	}
-
-	if !writeSSE("snapshot", snapshot) {
-		return
-	}
-
-	heartbeat := time.NewTicker(15 * time.Second)
-	defer heartbeat.Stop()
-
-	for {
-		select {
-		case <-streamCtx.Done():
-			return
-		case <-heartbeat.C:
-			if !writeSSE("heartbeat", map[string]any{"timestamp": time.Now().UTC().UnixMilli()}) {
-				return
-			}
-		case evt, ok := <-subCh:
-			if !ok {
-				return
-			}
-			evtName := evt.Type
-			if evtName == "" {
-				evtName = "event"
-			}
-			if !writeSSE(evtName, evt) {
-				return
-			}
-		}
-	}
+	serveModuleSSE(streamCtx, w, subCh, 15*time.Second, "snapshot", snapshot, func(evt worldintel.StreamEvent, send func(string, any) bool) bool { return send(evt.Type, evt) })
 }
 
 func toolGetWorldIntel(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {

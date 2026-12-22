@@ -357,7 +357,7 @@ func (s *Service) rebuildPaperWatchLocked(ctx context.Context) (*paperWatchIndex
 	if aErr != nil {
 		return nil, aErr
 	}
-	openPos, pErr := s.store.listPaperPositions(ctx, "open", 500)
+	openPos, pErr := s.store.openPaperPositions(ctx)
 	if pErr != nil {
 		return nil, pErr
 	}

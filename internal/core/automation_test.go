@@ -116,7 +116,7 @@ func TestAutomationTelegramAndMCPIntegration(t *testing.T) {
 	testResp.Body.Close()
 
 	// Seed two pending approvals (save_memory + request_secret) and test Telegram simulation.
-	thread, err := s.CreateThread(t.Context(), "trading-analyst", "Telegram Test Thread", "", "")
+	thread, err := s.History.CreateThread(t.Context(), "trading-analyst", "Telegram Test Thread", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

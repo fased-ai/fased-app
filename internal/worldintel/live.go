@@ -125,3 +125,26 @@ func (svc *Service) RunLive(ctx context.Context, reloadCh <-chan struct{}, s Liv
 
 	wg.Wait()
 }
+
+func ReleaseCalendar(load func() (*marketdata.Service, error)) func(context.Context) []int64 {
+	return func(ctx context.Context) []int64 {
+		md, err := load()
+		if err != nil || md == nil {
+			return nil
+		}
+		cCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		cal, err := md.GetEconomicCalendar(cCtx, 3)
+		if err != nil || len(cal.Events) == 0 {
+			return nil
+		}
+		out := make([]int64, 0, len(cal.Events))
+		for _, ev := range cal.Events {
+			if strings.EqualFold(strings.TrimSpace(ev.Impact), "high") && ev.Time > 0 {
+				out = append(out, ev.Time)
+			}
+		}
+		return out
+	}
+
+}

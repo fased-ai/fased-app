@@ -404,8 +404,20 @@ func TestStep312ReceiptScopeAndReportFailures(t *testing.T) {
 	if err != nil || !overview.Complete || overview.Source != "tasks" || overview.AsOf == 0 || len(overview.RecentRuns) != 1 || overview.RecentRuns[0].Outcome != "blocked" {
 		t.Fatal(overview, err)
 	}
+	detail, err := e.ReadDetail(ctx, task.ID)
+	if err != nil || detail.Task.ID != task.ID || len(detail.Runs) != 1 || detail.Runs[0].Status != "blocked" {
+		t.Fatal("detail lost the recovered run", err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if result, err := e.ReadDetail(cancelled, task.ID); err == nil || result != nil {
+		t.Fatal("cancelled detail read reported success")
+	}
 	if _, err := e.store.db.Exec("ALTER TABLE task_revisions RENAME TO unavailable_revisions"); err != nil {
 		t.Fatal(err)
+	}
+	if result, err := e.ReadDetail(ctx, task.ID); err == nil || result != nil {
+		t.Fatal("partial task detail escaped")
 	}
 	if result, err := e.ReadReflections(ctx, task.ID, 10); err == nil || result != nil {
 		t.Fatal("partial revision read reported success")

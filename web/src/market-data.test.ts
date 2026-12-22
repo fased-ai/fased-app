@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CHART_INTERVALS,
+  fetchFootprint,
   classifyHyperliquidMarketCategory,
   computeFibLevels,
   DEFAULT_WATCHLIST_ITEMS,
@@ -259,4 +260,26 @@ describe("market-data workspace config and helpers", () => {
     expect(venueDisplayName("lighter_testnet")).toBe("Lighter");
     expect(venueDisplayName("yahoo")).toBe("Indices");
   });
+});
+
+it("partitions live and replay footprint reads by the exact decision clock", async () => {
+  const calls: string[] = [];
+  const client = {
+    mode: "ready",
+    request: async <T>(route: string) => {
+      calls.push(route);
+      return { bars: [] } as T;
+    },
+    streamGet: async () => {},
+  };
+  for (const to of [undefined, 1800000060, 1800000120, 1800000060]) {
+    await fetchFootprint(client, "hyperliquid", "BTC", "1m", 24, undefined, {
+      to,
+      network: "testnet",
+    });
+  }
+  expect(
+    calls.map((r) => new URLSearchParams(r.split("?")[1]).get("to")),
+  ).toEqual([null, "1800000060", "1800000120"]);
+  expect(calls.every((r) => r.includes("network=testnet"))).toBe(true);
 });

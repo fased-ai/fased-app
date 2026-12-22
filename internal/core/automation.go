@@ -20,6 +20,8 @@ import (
 	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/tasks"
 	"github.com/fased-ai/fased-app/internal/telegram"
+	"github.com/fased-ai/fased-app/internal/trade"
+	"github.com/fased-ai/fased-app/internal/tradeaccounts"
 	"github.com/fased-ai/fased-app/internal/tradeexec"
 	"github.com/fased-ai/fased-app/internal/worldintel"
 )
@@ -97,8 +99,28 @@ func (s *Store) openTelegramService(in serviceInputs) (*telegram.Service, error)
 		return nil, err
 	}
 	return telegram.NewService(telegram.Config{
-		Secrets:       autoSvc,
-		Hooks:         &coreTelegramHooks{store: s, autoSvc: autoSvc},
+		Secrets: autoSvc,
+		Hooks: &telegram.Workspace{
+			Automation: autoSvc, Approvals: &s.History, Accounts: s.accounts.List, InstanceID: func() string { return s.instanceID },
+			Trade: s.loadedOrExistingTradeService, Tasks: s.tasksEngine, LoadedTasks: s.loadedTasksEngine, Now: in.now,
+			Decide: func(ctx context.Context, id, decision, note string) (agents.AgentApproval, error) {
+				res, err := s.Turns.ResolveApproval(ctx, id, decision, note, nil, false, nil)
+				return res.Approval, err
+			},
+			Kill: func(ctx context.Context, reason, actor string) error {
+				_, err := s.syncGlobalKill(ctx, true, reason, actor)
+				return err
+			},
+			Positions: func(ctx context.Context, id string) ([]tradeaccounts.VenuePosition, error) {
+				return tradeexec.ReadPositions(ctx, &s.hl, &s.lt, id, "")
+			},
+			Balance: func(ctx context.Context, id string) (tradeaccounts.VenueAccountPublic, error) {
+				return tradeexec.ReadBalance(ctx, &s.hl, &s.lt, id, "")
+			},
+			CloseLive: func(ctx context.Context, id, symbol string) (trade.LiveExecReceipt, error) {
+				return s.hl.CloseHyperliquidPosition(ctx, id, tradeexec.HyperliquidPositionActionRequest{Symbol: symbol})
+			},
+		},
 		FixtureMode:   in.fixture,
 		Now:           in.now,
 		HTTPTransport: s.telegramTransport,
@@ -106,32 +128,11 @@ func (s *Store) openTelegramService(in serviceInputs) (*telegram.Service, error)
 }
 
 func (s *Store) dispatchAutomationAgentPrompt(ctx context.Context, tr automation.Trigger, prompt string, untrusted bool) {
-	v2, err := s.ensureAgentV2(ctx)
-	if err != nil || v2 == nil {
-		return
-	}
-	threads, err := s.ListThreads(ctx, "", false)
+	target, err := s.History.SourceThread(ctx, "", "automation", tr.ID, "Event Automation Feed")
 	if err != nil {
 		return
 	}
-	var targetID string
-	var profileID string
-	for _, th := range threads {
-		if th.SourceKind == "automation" && th.Title == "Event Automation Feed" {
-			targetID = th.ID
-			profileID = th.ProfileID
-			break
-		}
-	}
-	if targetID == "" {
-		created, cErr := s.CreateThread(ctx, "", "Event Automation Feed", "", "")
-		if cErr != nil {
-			return
-		}
-		targetID = created.ID
-		profileID = created.ProfileID
-		_, _ = v2.db.ExecContext(ctx, `UPDATE threads SET source_kind='automation', source_ref=? WHERE id=?`, tr.ID, targetID)
-	}
+	targetID, profileID := target.ID, target.ProfileID
 	// Background automation triggers (especially untrusted news/world-intel events) MUST run
 	// with tools disabled so an indirect prompt injection cannot exfiltrate workspace state or
 	// spam action approval cards autonomously.
@@ -144,7 +145,7 @@ func (s *Store) dispatchAutomationAgentPrompt(ctx context.Context, tr automation
 	if _, pErr := providers.Resolve(ctx, s.AI, "", "", "", "", profileID); pErr == nil {
 		turnCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		_, tErr := s.RunAgentV2Turn(turnCtx, targetID, AgentV2PromptInput{Content: framedPrompt, ToolsEnabled: &toolsOff}, nil)
+		_, tErr := s.Turns.Run(turnCtx, targetID, AgentV2PromptInput{Content: framedPrompt, ToolsEnabled: &toolsOff}, nil)
 		if tErr == nil {
 			return
 		}
@@ -152,13 +153,13 @@ func (s *Store) dispatchAutomationAgentPrompt(ctx context.Context, tr automation
 	} else {
 		fallbackMsg = "Trigger recorded. Connect an AI provider in Settings to run autonomous triage."
 	}
-	_, _ = s.AppendMessage(ctx, AgentV2Message{
+	_, _ = s.History.AppendMessage(ctx, AgentV2Message{
 		ThreadID: targetID,
 		Role:     "user",
 		Content:  framedPrompt,
 		Status:   "completed",
 	})
-	_, _ = s.AppendMessage(ctx, AgentV2Message{
+	_, _ = s.History.AppendMessage(ctx, AgentV2Message{
 		ThreadID: targetID,
 		Role:     "assistant",
 		Content:  fallbackMsg,
@@ -186,410 +187,6 @@ func (s *Store) notifyApprovalRequired(ctx context.Context, approvalID, title, s
 		"allowTelegramButtons": allowTelegramButtons,
 	})
 	_, _ = autoSvc.NotifyApproval(ctx, title, summary, string(metaBytes))
-}
-
-type coreTelegramHooks struct {
-	store   *Store
-	autoSvc *automation.Service
-}
-
-func (h *coreTelegramHooks) StatusSummary(ctx context.Context) (telegram.StatusSnapshot, error) {
-	st, err := h.autoSvc.GetState(ctx)
-	if err != nil {
-		return telegram.StatusSnapshot{}, err
-	}
-	triggers, err := h.autoSvc.ListTriggers(ctx)
-	if err != nil {
-		return telegram.StatusSnapshot{}, err
-	}
-	enabledCount := 0
-	for _, tr := range triggers {
-		if tr.Enabled {
-			enabledCount++
-		}
-	}
-	ntfs, err := h.autoSvc.ListNotifications(ctx, automation.NotificationFilter{UnreadOnly: true, Limit: 1})
-	if err != nil {
-		return telegram.StatusSnapshot{}, err
-	}
-	approvals, err := h.store.ListPendingApprovals(ctx, 25)
-	if err != nil {
-		approvals = nil
-	}
-	pendingCount := len(approvals)
-	financialLive := false
-	if accs, aErr := h.store.accounts.List(); aErr == nil {
-		for _, acc := range accs {
-			if !acc.Policy.Frozen && (acc.HasCredentials || acc.CustodyV2Managed) {
-				financialLive = true
-				break
-			}
-		}
-	}
-	return telegram.StatusSnapshot{
-		InstanceID:       h.store.instanceID,
-		AutomationState:  st,
-		EnabledTriggers:  enabledCount,
-		UnreadAlerts:     ntfs.UnreadCount,
-		PendingApprovals: pendingCount,
-		FinancialLive:    financialLive,
-	}, nil
-}
-
-func (h *coreTelegramHooks) ListRecentAlerts(ctx context.Context, limit int) ([]automation.Notification, error) {
-	res, err := h.autoSvc.ListNotifications(ctx, automation.NotificationFilter{Limit: limit})
-	if err != nil {
-		return nil, err
-	}
-	return res.Notifications, nil
-}
-
-func (h *coreTelegramHooks) ListPendingApprovals(ctx context.Context) ([]telegram.PendingApprovalBrief, error) {
-	items, err := h.store.ListPendingApprovals(ctx, 10)
-	if err != nil {
-		items = nil
-	}
-	out := make([]telegram.PendingApprovalBrief, 0, len(items))
-	for _, ap := range items {
-		apTainted := h.store.IsApprovalTainted(ctx, ap.ID)
-		out = append(out, telegram.PendingApprovalBrief{
-			ID:           ap.ID,
-			ToolName:     ap.ToolName,
-			Title:        ap.Title,
-			Summary:      ap.Summary,
-			AllowButtons: agents.AllowTelegramButtonsForApproval(ap.ToolName, ap.PayloadJSON, apTainted),
-		})
-	}
-	return out, nil
-}
-
-func (h *coreTelegramHooks) ResolveApproval(ctx context.Context, id, decisionArg, note string) (string, error) {
-	st, err := h.autoSvc.GetState(ctx)
-	if err != nil {
-		return "", err
-	}
-	if st.KillSwitchActive && decisionArg == "approve" {
-		return "", errors.New("kill switch is active; clear kill switch before approving actions")
-	}
-	ap, err := h.store.GetApproval(ctx, id)
-	if err == nil {
-		if ap.ToolName == "request_secret" {
-			return "", errors.New("request_secret approvals cannot be submitted over Telegram; enter secrets only in local Fased UI")
-		}
-		if decisionArg == "approve" {
-			apTainted := h.store.IsApprovalTainted(ctx, id)
-			if !agents.AllowTelegramButtonsForApproval(ap.ToolName, ap.PayloadJSON, apTainted) {
-				return "", errors.New("high-risk or tainted approvals cannot be approved over Telegram; review and confirm inside Fased UI")
-			}
-		}
-		res, rErr := h.store.ResolveAgentV2ApprovalWithSecret(ctx, id, decisionArg, note, nil, false, nil)
-		if rErr != nil {
-			return "", rErr
-		}
-		return fmt.Sprintf("Approval %s marked %s (%s).", res.Approval.ID, res.Approval.Status, res.Approval.ToolName), nil
-	}
-	return "", err
-}
-
-func (h *coreTelegramHooks) BriefSummary(ctx context.Context) (string, error) {
-	snap, err := h.StatusSummary(ctx)
-	if err != nil {
-		return "", err
-	}
-	stateLabel := "ACTIVE"
-	if snap.AutomationState.KillSwitchActive {
-		stateLabel = "KILL_SWITCH"
-	} else if snap.AutomationState.Paused {
-		stateLabel = "PAUSED"
-	}
-	lines := []string{
-		fmt.Sprintf("Fased Brief (%s)", stateLabel),
-		fmt.Sprintf("Triggers: %d enabled | Unread: %d | Approvals: %d", snap.EnabledTriggers, snap.UnreadAlerts, snap.PendingApprovals),
-	}
-	if ts := h.store.loadedOrExistingTradeService(); ts != nil {
-		if tSnap, tErr := ts.GetSnapshot(ctx); tErr == nil && tSnap.PaperAccount != nil {
-			lines = append(lines, fmt.Sprintf(
-				"Paper: Equity $%.2f | Realized $%.2f | Open: %d | Active Plans: %d",
-				tSnap.PaperAccount.EquityUSD, tSnap.PaperAccount.RealizedPnLUSD, tSnap.PaperAccount.OpenPositionsCount, tSnap.ActiveCount,
-			))
-		}
-	}
-	return strings.Join(lines, "\n"), nil
-}
-
-func (h *coreTelegramHooks) PositionsSummary(ctx context.Context) (string, error) {
-	var paperOpen []string
-	var liveOpen []string
-	if ts := h.store.loadedOrExistingTradeService(); ts != nil {
-		tSnap, err := ts.GetSnapshot(ctx)
-		if err != nil {
-			return "", err
-		}
-		for _, p := range tSnap.PaperPositions {
-			if p.Status == "open" && p.Quantity > 0 {
-				paperOpen = append(paperOpen, fmt.Sprintf("- [PAPER] %s %s (%s) %.4f @ %.4f | mark %.4f | uPnL $%.2f", strings.ToUpper(p.Side), p.Symbol, p.Venue, p.Quantity, p.EntryPrice, p.MarkPrice, p.UnrealizedPnLUSD))
-			}
-		}
-	}
-	if accs, err := h.store.accounts.List(); err == nil {
-		for _, acc := range accs {
-			if acc.Venue != "hyperliquid" || acc.Policy.Frozen {
-				continue
-			}
-			hlPos, pErr := tradeexec.ReadPositions(ctx, &h.store.hl, &h.store.lt, acc.ID, "")
-			if pErr != nil {
-				continue
-			}
-			for _, p := range hlPos {
-				if p.Quantity > 0 {
-					liveOpen = append(liveOpen, fmt.Sprintf("- [LIVE:%s] %s %s %.4f @ %.4f | mark %.4f | uPnL $%.2f", acc.Name, strings.ToUpper(p.Side), p.Symbol, p.Quantity, p.EntryPrice, p.MarkPrice, p.UnrealizedPnL))
-				}
-			}
-		}
-	}
-	total := len(paperOpen) + len(liveOpen)
-	if total == 0 {
-		return "No open paper or live positions.", nil
-	}
-	lines := make([]string, 0, total+1)
-	if len(liveOpen) == 0 {
-		lines = append(lines, fmt.Sprintf("Open Paper Positions (%d):", len(paperOpen)))
-	} else {
-		lines = append(lines, fmt.Sprintf("Open Positions (%d):", total))
-	}
-	lines = append(lines, paperOpen...)
-	lines = append(lines, liveOpen...)
-	return strings.Join(lines, "\n"), nil
-}
-
-func (h *coreTelegramHooks) PnLSummary(ctx context.Context) (string, error) {
-	var lines []string
-	if ts := h.store.loadedOrExistingTradeService(); ts != nil {
-		if tSnap, err := ts.GetSnapshot(ctx); err == nil && tSnap.PaperAccount != nil {
-			lines = append(lines, fmt.Sprintf(
-				"Paper Account: Equity $%.2f | Realized $%.2f | Unrealized $%.2f | Open: %d",
-				tSnap.PaperAccount.EquityUSD,
-				tSnap.PaperAccount.RealizedPnLUSD,
-				tSnap.PaperAccount.UnrealizedPnLUSD,
-				tSnap.PaperAccount.OpenPositionsCount,
-			))
-		}
-	}
-	if accs, err := h.store.accounts.List(); err == nil {
-		for _, acc := range accs {
-			if acc.Venue != "hyperliquid" {
-				continue
-			}
-			balAcc, bErr := tradeexec.ReadBalance(ctx, &h.store.hl, &h.store.lt, acc.ID, "")
-			if bErr == nil {
-				acc = balAcc
-			}
-			var uPnL float64
-			openCount := acc.OpenPositions
-			if hlPos, pErr := tradeexec.ReadPositions(ctx, &h.store.hl, &h.store.lt, acc.ID, ""); pErr == nil {
-				openCount = len(hlPos)
-				for _, p := range hlPos {
-					uPnL += p.UnrealizedPnL
-				}
-			}
-			lines = append(lines, fmt.Sprintf(
-				"Live HL (%s): Value $%.2f | uPnL $%.2f | Open: %d",
-				acc.Name, acc.AccountValueUSD, uPnL, openCount,
-			))
-		}
-	}
-	if eng := h.store.loadedTasksEngine(); eng != nil {
-		if list, err := eng.Store().ListTasks(ctx, tasks.TaskFilter{GoalDomain: tasks.GoalTrading, Limit: 20}); err == nil && len(list) > 0 {
-			nowUTC := h.store.now().UTC()
-			dayStart := time.Date(nowUTC.Year(), nowUTC.Month(), nowUTC.Day(), 0, 0, 0, 0, time.UTC).Unix()
-			for _, t := range list {
-				if t.Constraints.DailyLossCapUSD > 0 {
-					lossMicro, _ := eng.Store().DailyLossMicroUSD(ctx, t.ID, dayStart)
-					lines = append(lines, fmt.Sprintf("Task %s [%s]: daily loss $%.2f / $%.2f", t.Name, t.Status, float64(lossMicro)/1e6, t.Constraints.DailyLossCapUSD))
-				}
-			}
-		}
-	}
-	if len(lines) == 0 {
-		return "No paper, live Hyperliquid, or trading task PnL recorded yet.", nil
-	}
-	return strings.Join(lines, "\n"), nil
-}
-
-func normalizeTelegramSymbol(raw string) string {
-	s := strings.ToUpper(strings.TrimSpace(raw))
-	if idx := strings.Index(s, ":"); idx >= 0 {
-		s = strings.TrimSpace(s[idx+1:])
-	}
-	for _, suf := range []string{"-PERP", "-USDC", "-USD", "/USDC", "/USDT", "/USD"} {
-		s = strings.TrimSuffix(s, suf)
-	}
-	return strings.TrimSpace(s)
-}
-
-func (h *coreTelegramHooks) ClosePosition(ctx context.Context, symbol, scope string, confirmed bool) (string, error) {
-	rawSym := strings.TrimSpace(symbol)
-	if rawSym == "" {
-		return "", errors.New("symbol or 'all' is required")
-	}
-	mode := strings.ToLower(strings.TrimSpace(scope))
-	if mode == "" {
-		mode = "paper"
-	}
-	normSym := normalizeTelegramSymbol(rawSym)
-	isAll := strings.EqualFold(rawSym, "all")
-
-	if mode == "live" {
-		if isAll && !confirmed {
-			return "", errors.New("closing all live positions requires CONFIRM: /close all live CONFIRM")
-		}
-		accs, err := h.store.accounts.List()
-		if err != nil {
-			return "", err
-		}
-		var closed []string
-		for _, acc := range accs {
-			if acc.Venue != "hyperliquid" || acc.Policy.Frozen {
-				continue
-			}
-			hlPos, pErr := tradeexec.ReadPositions(ctx, &h.store.hl, &h.store.lt, acc.ID, "")
-			if pErr != nil {
-				continue
-			}
-			for _, pos := range hlPos {
-				if pos.Quantity <= 0 {
-					continue
-				}
-				if !isAll && normalizeTelegramSymbol(pos.Symbol) != normSym && !strings.EqualFold(pos.Symbol, rawSym) {
-					continue
-				}
-				receipt, cErr := h.store.hl.CloseHyperliquidPosition(ctx, acc.ID, tradeexec.HyperliquidPositionActionRequest{Symbol: pos.Symbol})
-				if cErr != nil {
-					return "", cErr
-				}
-				closed = append(closed, fmt.Sprintf("[LIVE:%s] %s order=%s", acc.Name, pos.Symbol, receipt.VenueOrderID))
-			}
-		}
-		if len(closed) == 0 {
-			return "", fmt.Errorf("no open live Hyperliquid position matching %q", rawSym)
-		}
-		return "Closed live position(s):\n- " + strings.Join(closed, "\n- "), nil
-	}
-
-	ts := h.store.loadedOrExistingTradeService()
-	if ts == nil {
-		return "", errors.New("paper trade service unavailable")
-	}
-	snap, err := ts.GetSnapshot(ctx)
-	if err != nil {
-		return "", err
-	}
-	var closed []string
-	for _, pos := range snap.PaperPositions {
-		if pos.Status != "open" || pos.Quantity <= 0 {
-			continue
-		}
-		if !isAll && !strings.EqualFold(pos.ID, rawSym) && !strings.EqualFold(pos.Symbol, rawSym) && normalizeTelegramSymbol(pos.Symbol) != normSym {
-			continue
-		}
-		res, cErr := ts.ClosePaperPosition(ctx, pos.ID, 0)
-		if cErr != nil {
-			return "", cErr
-		}
-		closed = append(closed, fmt.Sprintf("[PAPER] %s %.4f Realized $%.2f", res.Symbol, res.Quantity, res.RealizedPnLUSD))
-	}
-	if len(closed) == 0 {
-		return "", fmt.Errorf("no open paper position matching %q", rawSym)
-	}
-	return "Closed paper position(s):\n- " + strings.Join(closed, "\n- "), nil
-}
-
-func (h *coreTelegramHooks) SetAutomationState(ctx context.Context, action, reason, actor string) (automation.ControlState, error) {
-	act := strings.ToLower(strings.TrimSpace(action))
-	if act == automation.StateActionUnkill {
-		return automation.ControlState{}, errors.New("clearing global emergency kill switch requires owner step-up in the local UI")
-	}
-	if act == automation.StateActionKill {
-		if _, err := h.store.syncGlobalKill(ctx, true, reason, actor); err != nil {
-			return automation.ControlState{}, err
-		}
-		return h.autoSvc.GetState(ctx)
-	}
-	return h.autoSvc.SetState(ctx, action, reason, actor)
-}
-
-func (h *coreTelegramHooks) ListTasksSummary(ctx context.Context) (string, error) {
-	eng, err := h.store.tasksEngine()
-	if err != nil {
-		return "", err
-	}
-	list, err := eng.Store().ListTasks(ctx, tasks.TaskFilter{Limit: 12})
-	if err != nil {
-		return "", err
-	}
-	if len(list) == 0 {
-		return "No universal tasks configured.", nil
-	}
-	lines := make([]string, 0, len(list)+1)
-	lines = append(lines, fmt.Sprintf("Universal Tasks (%d):", len(list)))
-	for _, t := range list {
-		lines = append(lines, fmt.Sprintf("- %s [%s/%s/%s] %s (runs=%d)", t.ID, t.GoalDomain, t.ExecMode, t.Status, t.Name, t.RunCount))
-	}
-	return strings.Join(lines, "\n"), nil
-}
-
-func (h *coreTelegramHooks) ControlTask(ctx context.Context, action, id, reason, _ string) (string, error) {
-	eng, err := h.store.tasksEngine()
-	if err != nil {
-		return "", err
-	}
-	if action != "activate" && action != "pause" {
-		return "", fmt.Errorf("unsupported task action %q", action)
-	}
-	control, _, err := eng.ReviewControl(ctx, tasks.Control{Action: action, TaskID: id, Reason: reason})
-	if err != nil {
-		return "", err
-	}
-	result, err := eng.ApplyControl(ctx, control, false)
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("Task %s %s (%s).", result.Task.Name, result.Status, result.Task.ID), nil
-}
-
-func (h *coreTelegramHooks) TaskLogsSummary(ctx context.Context, id string) (string, error) {
-	eng, err := h.store.tasksEngine()
-	if err != nil {
-		return "", err
-	}
-	logs, err := eng.Store().ListLogs(ctx, id, 8)
-	if err != nil {
-		return "", err
-	}
-	if len(logs) == 0 {
-		return fmt.Sprintf("No logs recorded for task %s.", id), nil
-	}
-	lines := make([]string, 0, len(logs)+1)
-	lines = append(lines, fmt.Sprintf("Task Logs (%s):", id))
-	for _, l := range logs {
-		lines = append(lines, fmt.Sprintf("- [%s/%s] %s", strings.ToUpper(l.Level), l.Stage, l.Message))
-	}
-	return strings.Join(lines, "\n"), nil
-}
-
-func (h *coreTelegramHooks) CreateDraftTaskFromTemplate(ctx context.Context, templateID, actor string) (string, error) {
-	eng, err := h.store.tasksEngine()
-	if err != nil {
-		return "", err
-	}
-	created, err := eng.InstantiateTemplate(ctx, templateID, tasks.Task{
-		Status:     tasks.StatusDraft,
-		CreatedVia: "telegram",
-	})
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("Draft task created: %s (%s) [status=%s]. Review & activate in UI.", created.Name, created.ID, created.Status), nil
 }
 
 func (h *HTTPHandler) automationAPI(w http.ResponseWriter, r *http.Request, token string) {
@@ -1222,6 +819,8 @@ func (h *HTTPHandler) automationStreamSSE(w http.ResponseWriter, r *http.Request
 	}
 	defer releaseStream()
 
+	subCh, unsubscribe := autoSvc.Subscribe()
+	defer unsubscribe()
 	snapCtx, cancel := context.WithTimeout(streamCtx, 10*time.Second)
 	st, err := autoSvc.GetState(snapCtx)
 	ntfs, nErr := autoSvc.ListNotifications(snapCtx, automation.NotificationFilter{Limit: 15})
@@ -1231,63 +830,9 @@ func (h *HTTPHandler) automationStreamSSE(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	subCh, unsubscribe := autoSvc.Subscribe()
-	defer unsubscribe()
-
-	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache, no-transform")
-	w.Header().Set("X-Accel-Buffering", "no")
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
-	w.WriteHeader(http.StatusOK)
-
-	flusher, _ := w.(http.Flusher)
-	writeSSE := func(eventName string, payload any) bool {
-		raw, mErr := json.Marshal(payload)
-		if mErr != nil {
-			return false
-		}
-		if _, wErr := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", eventName, raw); wErr != nil {
-			return false
-		}
-		if flusher != nil {
-			flusher.Flush()
-		}
-		return true
-	}
-
-	if !writeSSE("ready", map[string]any{
-		"state":         st,
-		"notifications": ntfs.Notifications,
-		"unreadCount":   ntfs.UnreadCount,
-		"timestamp":     h.store.now().UTC().UnixMilli(),
-	}) {
-		return
-	}
-
-	heartbeat := time.NewTicker(25 * time.Second)
-	defer heartbeat.Stop()
-
-	for {
-		select {
-		case <-streamCtx.Done():
-			return
-		case <-heartbeat.C:
-			if !writeSSE("heartbeat", map[string]any{"timestamp": time.Now().UTC().UnixMilli()}) {
-				return
-			}
-		case evt, ok := <-subCh:
-			if !ok {
-				return
-			}
-			evtName := evt.Type
-			if evtName == "" {
-				evtName = "event"
-			}
-			if !writeSSE(evtName, evt) {
-				return
-			}
-		}
-	}
+	serveModuleSSE(streamCtx, w, subCh, 25*time.Second, "ready", map[string]any{
+		"state": st, "notifications": ntfs.Notifications, "unreadCount": ntfs.UnreadCount, "timestamp": h.store.now().UTC().UnixMilli(),
+	}, func(evt automation.StreamEvent, send func(string, any) bool) bool { return send(evt.Type, evt) })
 }
 
 func toolListEventTriggers(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {

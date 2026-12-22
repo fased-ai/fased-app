@@ -853,6 +853,37 @@ func (m *streamSessionMux) subscribe(rawTopic string) error {
 	return nil
 }
 
+// The subscriber owns acquisition, snapshot ordering and teardown. Keep
+// all typed module streams on the same write budget and flush-error path.
+func serveModuleSSE[T any](ctx context.Context, w http.ResponseWriter, events <-chan T, period time.Duration, name string, initial any, dispatch func(T, func(string, any) bool) bool) {
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache, no-transform")
+	w.Header().Set("X-Accel-Buffering", "no")
+	send := func(event string, payload any) bool {
+		raw, err := json.Marshal(payload)
+		return err == nil && writeSSEFrame(w, nonEmpty(event, "event"), raw)
+	}
+	if !send(name, initial) {
+		return
+	}
+	heartbeat := time.NewTicker(period)
+	defer heartbeat.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-heartbeat.C:
+			if !send("heartbeat", map[string]any{"timestamp": time.Now().UnixMilli()}) {
+				return
+			}
+		case evt, ok := <-events:
+			if !ok || !dispatch(evt, send) {
+				return
+			}
+		}
+	}
+}
+
 func writeSSEFrame(w http.ResponseWriter, eventName string, raw []byte) bool {
 	rc := http.NewResponseController(w)
 	_ = rc.SetWriteDeadline(time.Now().Add(wsClientWriteTimeout))

@@ -52,7 +52,7 @@ func TestLocalProviderConnectionAndAssignment(t *testing.T) {
 	if err != nil || target.Ref != account.Ref || target.Model != model {
 		t.Fatal("local profile resolution disconnected", err, target)
 	}
-	if threads, err := s.ListThreads(t.Context(), "", false); err != nil || len(threads) != 0 {
+	if threads, err := s.History.ListThreads(t.Context(), "", false); err != nil || len(threads) != 0 {
 		t.Fatal("setup dispatched work", len(threads), err)
 	}
 }

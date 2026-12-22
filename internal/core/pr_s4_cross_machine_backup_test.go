@@ -1,6 +1,8 @@
 package core
 
 import (
+	"github.com/fased-ai/fased-app/internal/dataplugins"
+
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
@@ -156,9 +158,9 @@ func TestPRS4CrossMachineDisasterRecoveryEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sealPluginValue: %v", err)
 	}
-	plugDoc := dataPluginsDoc{
+	plugDoc := dataplugins.Document{
 		Version: 1,
-		Plugins: []dataPluginRecord{{
+		Plugins: []dataplugins.Record{{
 			ID:           "helius",
 			Enabled:      true,
 			SealedAPIKey: sealedPlug,
@@ -172,22 +174,22 @@ func TestPRS4CrossMachineDisasterRecoveryEndToEnd(t *testing.T) {
 	polyAPIKey := "poly-key-prs4-111"
 	polySecret := "poly-secret-prs4-222"
 	polyPass := "poly-pass-prs4-333"
-	polyKey := polymarketL2Key(evmTraderA.ID, predictions.PolygonMainnetChainID)
+	polyKey := evmTraderA.ID + ":137"
 	polyPluginID := "polymarket-l2:" + polyKey
 	sealedPolyKey, _ := storeA.sealPluginValue(polyPluginID, "apiKey", polyAPIKey)
 	sealedPolySec, _ := storeA.sealPluginValue(polyPluginID, "secret", polySecret)
 	sealedPolyPass, _ := storeA.sealPluginValue(polyPluginID, "passphrase", polyPass)
-	if err := storeA.savePolymarketL2DocLocked(polymarketL2StoreDoc{
-		Version: 1,
-		Entries: map[string]sealedPolymarketL2Entry{
+	if err := WritePrivateJSON(filepath.Join(dirA, "predictions", "l2-creds.json"), map[string]any{
+		"version": 1,
+		"entries": map[string]map[string]any{
 			polyKey: {
-				WalletID:         evmTraderA.ID,
-				Address:          evmTraderA.Address,
-				ChainID:          predictions.PolygonMainnetChainID,
-				DerivedAt:        1700000000,
-				SealedAPIKey:     sealedPolyKey,
-				SealedSecret:     sealedPolySec,
-				SealedPassphrase: sealedPolyPass,
+				"walletId":         evmTraderA.ID,
+				"address":          evmTraderA.Address,
+				"chainId":          predictions.PolygonMainnetChainID,
+				"derivedAt":        1700000000,
+				"sealedApiKey":     sealedPolyKey,
+				"sealedSecret":     sealedPolySec,
+				"sealedPassphrase": sealedPolyPass,
 			},
 		},
 	}); err != nil {
@@ -246,7 +248,7 @@ func TestPRS4CrossMachineDisasterRecoveryEndToEnd(t *testing.T) {
 	}
 	_ = wenEngA.Close()
 
-	hubKeyA, err := storeA.localHubAuthorKey(ctx)
+	hubKeyA, err := storeA.deployment.AuthorKey(ctx)
 	if err != nil {
 		t.Fatalf("localHubAuthorKey A: %v", err)
 	}
@@ -401,7 +403,7 @@ func TestPRS4CrossMachineDisasterRecoveryEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var plugDocB dataPluginsDoc
+	var plugDocB dataplugins.Document
 	if err := json.Unmarshal(rawPlugB, &plugDocB); err != nil {
 		t.Fatal(err)
 	}
@@ -410,7 +412,7 @@ func TestPRS4CrossMachineDisasterRecoveryEndToEnd(t *testing.T) {
 		t.Fatalf("Machine B data-plugins unseal mismatch: got %q err=%v", gotPlugSecret, err)
 	}
 
-	polyCredsB, err := storeB.loadPolymarketL2Creds(evmTraderA.ID, predictions.PolygonMainnetChainID)
+	polyCredsB, err := storeB.predictionKeys.LoadCredentials(evmTraderA.ID, predictions.PolygonMainnetChainID)
 	if err != nil || polyCredsB.APIKey != polyAPIKey || polyCredsB.Secret != polySecret || polyCredsB.Passphrase != polyPass {
 		t.Fatalf("Machine B Polymarket L2 creds mismatch: %+v err=%v", polyCredsB, err)
 	}
@@ -454,7 +456,7 @@ func TestPRS4CrossMachineDisasterRecoveryEndToEnd(t *testing.T) {
 	}
 
 	// H. Hub author Ed25519 pubkey match 100%!
-	hubKeyB, err := storeB.localHubAuthorKey(ctx)
+	hubKeyB, err := storeB.deployment.AuthorKey(ctx)
 	if err != nil {
 		t.Fatalf("localHubAuthorKey B: %v", err)
 	}
@@ -548,7 +550,7 @@ func TestPRS4ExcludeVaultKeysAndHonestZeroSecretsExport(t *testing.T) {
 		t.Fatal(err)
 	}
 	sp, _ := store.sealPluginValue("helius", "apiKey", secretPlugin)
-	rawP, _ := json.Marshal(dataPluginsDoc{Version: 1, Plugins: []dataPluginRecord{{ID: "helius", SealedAPIKey: sp}}})
+	rawP, _ := json.Marshal(dataplugins.Document{Version: 1, Plugins: []dataplugins.Record{{ID: "helius", SealedAPIKey: sp}}})
 	_ = os.WriteFile(filepath.Join(dir, "data-plugins.json"), rawP, 0o600)
 
 	autoSvc, err := automation.NewService(automation.Config{DataDir: dir, FixtureMode: true, SecretSource: kr})

@@ -371,12 +371,12 @@ func TestCLIMCPBridgeEndToEnd(t *testing.T) {
 	}
 
 	// 1. Claude CLI turn: read tasks_runs + draft_task_control pause -> pending approval on thread.
-	claudeThread, err := s.CreateThread(t.Context(), "operator", "Claude MCP", claudeConn.Ref, "")
+	claudeThread, err := s.History.CreateThread(t.Context(), "operator", "Claude MCP", claudeConn.Ref, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var claudeEvents []string
-	claudeRes, err := s.RunAgentV2Turn(t.Context(), claudeThread.ID, AgentV2PromptInput{Content: "Pause WEN Watch Task"}, func(ev AgentStreamEvent) {
+	claudeRes, err := s.Turns.Run(t.Context(), claudeThread.ID, AgentV2PromptInput{Content: "Pause WEN Watch Task"}, func(ev AgentStreamEvent) {
 		claudeEvents = append(claudeEvents, ev.Type)
 	})
 	if err != nil {
@@ -391,7 +391,7 @@ func TestCLIMCPBridgeEndToEnd(t *testing.T) {
 	if !strings.Contains(strings.Join(claudeEvents, ","), "approval_required") {
 		t.Fatalf("expected approval_required SSE event, got %v", claudeEvents)
 	}
-	if _, err := s.ResolveAgentV2ApprovalWithSecret(t.Context(), gotDraftTaskApprovalID, "approve", "confirm pause", nil, false, nil); err != nil {
+	if _, err := s.Turns.ResolveApproval(t.Context(), gotDraftTaskApprovalID, "approve", "confirm pause", nil, false, nil); err != nil {
 		t.Fatalf("ResolveAgentV2Approval pause failed: %v", err)
 	}
 	pausedTask, err := eng.Store().GetTask(t.Context(), taskObj.ID)
@@ -400,18 +400,18 @@ func TestCLIMCPBridgeEndToEnd(t *testing.T) {
 	}
 
 	// 2. Codex CLI turn (codex exec fallback when interactive runner unavailable): draft_kill_switch.
-	codexThread, err := s.CreateThread(t.Context(), "operator", "Codex MCP", codexConn.Ref, "")
+	codexThread, err := s.History.CreateThread(t.Context(), "operator", "Codex MCP", codexConn.Ref, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	codexRes, err := s.RunAgentV2Turn(t.Context(), codexThread.ID, AgentV2PromptInput{Content: "Trigger kill switch"}, nil)
+	codexRes, err := s.Turns.Run(t.Context(), codexThread.ID, AgentV2PromptInput{Content: "Trigger kill switch"}, nil)
 	if err != nil {
 		t.Fatalf("Codex RunAgentV2Turn: %v", err)
 	}
 	if !codexSawTools || !codexRes.AwaitingApproval || gotKillApprovalID == "" {
 		t.Fatalf("unexpected codex MCP result: tools=%v awaiting=%v killID=%q", codexSawTools, codexRes.AwaitingApproval, gotKillApprovalID)
 	}
-	if _, err := s.ResolveAgentV2ApprovalWithSecret(t.Context(), gotKillApprovalID, "approve", "halt now", nil, false, nil); err != nil {
+	if _, err := s.Turns.ResolveApproval(t.Context(), gotKillApprovalID, "approve", "halt now", nil, false, nil); err != nil {
 		t.Fatalf("ResolveAgentV2Approval kill failed: %v", err)
 	}
 	if !s.isGlobalKillActive(t.Context()) {
@@ -419,11 +419,11 @@ func TestCLIMCPBridgeEndToEnd(t *testing.T) {
 	}
 
 	// 3. Gemini CLI turn: sees 80 tools via GEMINI_CLI_SYSTEM_SETTINGS_PATH + --allowed-mcp-server-names fased.
-	geminiThread, err := s.CreateThread(t.Context(), "operator", "Gemini MCP", geminiConn.Ref, "")
+	geminiThread, err := s.History.CreateThread(t.Context(), "operator", "Gemini MCP", geminiConn.Ref, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RunAgentV2Turn(t.Context(), geminiThread.ID, AgentV2PromptInput{Content: "Check workspace"}, nil); err != nil {
+	if _, err := s.Turns.Run(t.Context(), geminiThread.ID, AgentV2PromptInput{Content: "Check workspace"}, nil); err != nil {
 		t.Fatalf("Gemini RunAgentV2Turn: %v", err)
 	}
 	if !geminiSawTools {
@@ -431,17 +431,17 @@ func TestCLIMCPBridgeEndToEnd(t *testing.T) {
 	}
 
 	// 4. Side question (Tools: nil) must NOT receive Codex MCP flags.
-	sideRes, err := s.RunAgentV2SideQuestion(t.Context(), codexThread.ID, AgentV2SideInput{Content: "Side note"}, nil)
+	sideRes, err := s.Turns.SideQuestion(t.Context(), codexThread.ID, AgentV2SideInput{Content: "Side note"}, nil)
 	if err != nil || !strings.Contains(sideRes.Content, "No MCP") {
 		t.Fatalf("expected side question without MCP flags, got res=%+v err=%v", sideRes, err)
 	}
 
 	// 5. Untrusted automation thread must strip tools even if CLI is connected.
-	autoThread, err := s.CreateThread(t.Context(), "operator", "Event Automation Feed", codexConn.Ref, "")
+	autoThread, err := s.History.CreateThread(t.Context(), "operator", "Event Automation Feed", codexConn.Ref, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	autoRes, err := s.RunAgentV2Turn(t.Context(), autoThread.ID, AgentV2PromptInput{Content: "Summarize alert"}, nil)
+	autoRes, err := s.Turns.Run(t.Context(), autoThread.ID, AgentV2PromptInput{Content: "Summarize alert"}, nil)
 	if err != nil || autoRes.LastMessage == nil || !strings.Contains(autoRes.LastMessage.Content, "No MCP") {
 		t.Fatalf("expected untrusted automation thread to run without MCP, got res=%+v err=%v", autoRes, err)
 	}

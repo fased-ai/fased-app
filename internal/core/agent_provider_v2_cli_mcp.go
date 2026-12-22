@@ -61,6 +61,6 @@ func (s *Store) mcpHost() *agents.BridgeHost {
 		Queue: func(ctx context.Context, p, n string, args json.RawMessage, d agents.Draft) (AgentApproval, AgentThread, error) {
 			return queueMCPToolApproval(ctx, s, p, n, args, d)
 		},
-		CreateToolCall: s.CreateToolCall, UpdateToolCall: s.UpdateToolCall, CreateApproval: s.CreateApproval, MarkThreadTainted: s.MarkThreadTainted, Notify: s.notifyApprovalRequired,
+		CreateToolCall: s.History.CreateToolCall, UpdateToolCall: s.History.UpdateToolCall, CreateApproval: s.History.CreateApproval, MarkThreadTainted: s.History.MarkThreadTainted, Notify: s.notifyApprovalRequired,
 	}
 }

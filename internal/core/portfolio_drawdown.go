@@ -4,11 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/portfolio/margin"
-	"github.com/fased-ai/fased-app/internal/tasks"
 	"github.com/fased-ai/fased-app/internal/trade"
 )
 
@@ -52,47 +50,8 @@ func (s *Store) EvaluatePortfolioDrawdown(ctx context.Context) (trade.PortfolioD
 	if err != nil {
 		return trade.PortfolioDrawdownStatus{}, err
 	}
-	status, newlyTripped, err := ts.EvaluateDrawdown(ctx, totalEq, totalUPnL, venues)
-	if err != nil {
-		return trade.PortfolioDrawdownStatus{}, err
-	}
-	if newlyTripped {
-		s.enforceDrawdownBreakerTrip(ctx, ts, status)
-	}
-	return status, nil
-}
-
-func (s *Store) enforceDrawdownBreakerTrip(ctx context.Context, ts *trade.Service, status trade.PortfolioDrawdownStatus) {
-	action := strings.ToLower(strings.TrimSpace(status.Action))
-	reason := strings.TrimSpace(status.TrippedReason)
-	if reason == "" {
-		reason = "Portfolio daily drawdown circuit breaker tripped"
-	}
-	// Flatten paper positions if requested by action.
-	if action == trade.DrawdownActionFlattenPaperAndPause || action == trade.DrawdownActionFlattenAllReduceOnly {
-		_, _ = ts.FlattenAllPaperPositions(ctx, reason)
-	}
-	// Pause active trading tasks unless action is strictly halve_sizing.
-	if action != trade.DrawdownActionHalveSizing {
-		if eng := s.loadedTasksEngine(); eng != nil {
-			if activeTasks, err := eng.Store().ListTasks(ctx, tasks.TaskFilter{
-				GoalDomain: tasks.GoalTrading,
-				Status:     tasks.StatusActive,
-				Limit:      100,
-			}); err == nil {
-				for _, tk := range activeTasks {
-					_, _ = eng.Pause(ctx, tk.ID, reason)
-					_, _ = eng.Store().AddLesson(ctx, tasks.TaskLesson{
-						TaskID:          tk.ID,
-						Category:        "risk",
-						Severity:        "critical",
-						Lesson:          "Auto-paused by Portfolio Drawdown Circuit Breaker: " + reason,
-						RevisionVersion: tk.ActiveRevision,
-					})
-				}
-			}
-		}
-	}
+	status, _, err := ts.EvaluateDrawdown(ctx, totalEq, totalUPnL, venues)
+	return status, err
 }
 
 // ResetPortfolioDrawdownBreaker clears a tripped breaker and re-anchors the daily peak watermark to current equity.
@@ -138,8 +97,11 @@ func (s *Store) runPortfolioDrawdownMonitor(ctx context.Context) {
 				continue
 			}
 			evalCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			_, _ = s.EvaluatePortfolioDrawdown(evalCtx)
+			status, err := s.EvaluatePortfolioDrawdown(evalCtx)
 			cancel()
+			if err != nil && status.Tripped && ctx.Err() == nil {
+				coreLogger.Warn("drawdown protection incomplete, retrying on next evaluation")
+			}
 		}
 	}
 }

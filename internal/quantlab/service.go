@@ -68,6 +68,44 @@ func (s *Service) GetScript(ctx context.Context, id string) (ScriptRecord, bool,
 	return s.store.getScript(ctx, id)
 }
 
+// Drafts only accept owner-reviewable script fields. Hub trust and revision notes
+// cannot be supplied by a tool.
+type draftLabScriptArgs struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Category    string `json:"category"`
+	Description string `json:"description"`
+	Source      string `json:"source"`
+}
+
+func ParseScriptDraft(raw json.RawMessage, decode func(json.RawMessage, any) error) (ScriptInput, error) {
+	var a draftLabScriptArgs
+	if err := decode(raw, &a); err != nil {
+		return ScriptInput{}, err
+	}
+	id, err := ValidateSafeID(a.ID)
+	if err != nil {
+		return ScriptInput{}, err
+	}
+	name := strings.TrimSpace(a.Name)
+	if name == "" || len(name) > 80 {
+		return ScriptInput{}, errors.New("script name must be 1-80 characters")
+	}
+	if strings.TrimSpace(a.Source) == "" {
+		return ScriptInput{}, errors.New("script source is required")
+	}
+	if _, err := fasedscript.Compile(a.Source); err != nil {
+		return ScriptInput{}, fmt.Errorf("invalid FasedScript source: %w", err)
+	}
+	return ScriptInput{
+		ID:          id,
+		Name:        name,
+		Category:    strings.TrimSpace(a.Category),
+		Description: strings.TrimSpace(a.Description),
+		Source:      a.Source,
+	}, nil
+}
+
 // SaveScript compiles and persists a custom FasedScript definition cleanly.
 func (s *Service) SaveScript(ctx context.Context, in ScriptInput) (ScriptRecord, error) {
 	return s.store.saveScript(ctx, in)

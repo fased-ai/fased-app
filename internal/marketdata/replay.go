@@ -167,3 +167,69 @@ func (ev Event) ObservedTick() (float64, int64) {
 	}
 	return bar.Close, min(received, bar.Time+step)
 }
+
+// RecordedFootprint uses only local closed candles and trades observable at
+// the decision. It never calls the live provider, cache or estimation path.
+func (s *Service) RecordedFootprint(ctx context.Context, venue, symbol, interval string, stepSize float64, tickMult, limit int, to int64) (FootprintSeries, error) {
+	out := FootprintSeries{Source: "missing-coverage", To: to, Bars: []FootprintBar{}, UpdatedAt: to}
+	if to <= 0 || to > s.now().Unix() || limit < 1 || limit > 200 || tickMult < 1 || tickMult > 10 || !isFiniteNonNeg(stepSize) {
+		return out, errors.New("invalid footprint window")
+	}
+	var err error
+	if out.Venue, err = s.enabledVenue(firstNonEmptyStr(venue, VenueHyperliquid)); err != nil {
+		return out, err
+	}
+	if out.Symbol, err = NormalizeSymbol(symbol); err != nil {
+		return out, err
+	}
+	if out.Interval, err = NormalizeInterval(interval); err != nil {
+		return out, err
+	}
+	step := validIntervals[out.Interval]
+	if to <= step {
+		return out, nil
+	}
+	rows, err := s.store.QueryCandles(ctx, out.Venue, out.Symbol, out.Interval, max(1, to-int64(limit)*step), to-step, limit)
+	if err != nil || len(rows) == 0 {
+		return out, err
+	}
+	tape, err := s.store.queryRecordedTrades(ctx, out.Venue, venueQuerySymbol(out.Venue, out.Symbol), "", rows[0].Time*1000, to*1000-1, to*1000, 4000)
+	if err != nil || len(tape) == 0 {
+		return out, err
+	}
+	// Omit unobserved bars before bucketing. A delayed trade cannot revise
+	// an earlier simulated close, even when advancing to a later bar.
+	candles := rows[:0]
+	ticks := make([]TradeTick, 0, len(tape))
+	i := 0
+	for _, c := range rows {
+		closeSec := c.Time + step
+		if c.AvailableAt > closeSec || (c.AvailableAt != 0 && c.AvailableAt < c.Time) {
+			continue
+		}
+		before := len(ticks)
+		for i < len(tape) && tape[i].TimeMs < closeSec*1000 {
+			tr := tape[i]
+			i++
+			if tr.TimeMs >= c.Time*1000 && tr.AvailableAtMs <= closeSec*1000 {
+				ticks = append(ticks, TradeTick{ID: tr.TradeID, Time: tr.TimeMs, Price: tr.Price, Size: tr.Size, Side: tr.Side})
+			}
+		}
+		if len(ticks) > before {
+			candles = append(candles, c)
+		}
+	}
+	if len(candles) == 0 {
+		return out, nil
+	}
+	if stepSize == 0 {
+		stepSize = autoPriceStep(candles, 4) * float64(tickMult)
+	}
+	out.Bars, err = computeFootprint(candles, ticks, stepSize, step)
+	if err != nil {
+		return out, err
+	}
+	out.Source = "recorder-sqlite"
+	out.StepSize = stepSize
+	return out, nil
+}

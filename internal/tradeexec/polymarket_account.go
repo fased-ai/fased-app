@@ -1,6 +1,9 @@
-package core
+package tradeexec
 
 import (
+	"github.com/fased-ai/fased-app/internal/providersecrets"
+	"sync"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,20 +18,28 @@ import (
 	"github.com/fased-ai/fased-app/internal/predictions"
 )
 
+type PredictionKeys struct {
+	mu           sync.Mutex
+	Dir          string
+	Seal         func(string, string, string) (*providersecrets.SealedValue, error)
+	Unseal       func(string, string, *providersecrets.SealedValue) (string, error)
+	WritePrivate func(string, any) error
+}
+
 type polymarketL2StoreDoc struct {
 	Version int                                `json:"version"`
 	Entries map[string]sealedPolymarketL2Entry `json:"entries"`
 }
 
 type sealedPolymarketL2Entry struct {
-	WalletID         string              `json:"walletId"`
-	Address          string              `json:"address"`
-	ChainID          uint64              `json:"chainId"`
-	DerivedAt        int64               `json:"derivedAt"`
-	APIKeyMasked     string              `json:"apiKeyMasked"`
-	SealedAPIKey     *sealedPluginSecret `json:"sealedApiKey"`
-	SealedSecret     *sealedPluginSecret `json:"sealedSecret"`
-	SealedPassphrase *sealedPluginSecret `json:"sealedPassphrase"`
+	WalletID         string                       `json:"walletId"`
+	Address          string                       `json:"address"`
+	ChainID          uint64                       `json:"chainId"`
+	DerivedAt        int64                        `json:"derivedAt"`
+	APIKeyMasked     string                       `json:"apiKeyMasked"`
+	SealedAPIKey     *providersecrets.SealedValue `json:"sealedApiKey"`
+	SealedSecret     *providersecrets.SealedValue `json:"sealedSecret"`
+	SealedPassphrase *providersecrets.SealedValue `json:"sealedPassphrase"`
 }
 
 // PolymarketL2Status reports non-secret L2 CLOB credential derivation status for an EVM wallet.
@@ -46,11 +57,11 @@ func polymarketL2Key(walletID string, chainID uint64) string {
 	return fmt.Sprintf("%s:%d", strings.TrimSpace(walletID), chainID)
 }
 
-func (s *Store) polymarketL2FilePath() string {
-	return filepath.Join(s.dir, "predictions", "l2-creds.json")
+func (s *PredictionKeys) polymarketL2FilePath() string {
+	return filepath.Join(s.Dir, "predictions", "l2-creds.json")
 }
 
-func (s *Store) loadPolymarketL2DocLocked() (polymarketL2StoreDoc, error) {
+func (s *PredictionKeys) loadPolymarketL2DocLocked() (polymarketL2StoreDoc, error) {
 	doc := polymarketL2StoreDoc{Version: 1, Entries: map[string]sealedPolymarketL2Entry{}}
 	raw, err := os.ReadFile(s.polymarketL2FilePath())
 	if errors.Is(err, os.ErrNotExist) {
@@ -65,54 +76,28 @@ func (s *Store) loadPolymarketL2DocLocked() (polymarketL2StoreDoc, error) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return doc, err
 	}
-	if doc.Entries == nil {
-		doc.Entries = map[string]sealedPolymarketL2Entry{}
+	if doc.Version != 1 || doc.Entries == nil {
+		return doc, errors.New("invalid prediction credential document")
+	}
+	for key, e := range doc.Entries {
+		if e.WalletID == "" || e.ChainID == 0 || strings.TrimSpace(e.WalletID) != e.WalletID || key != polymarketL2Key(e.WalletID, e.ChainID) {
+			return doc, errors.New("prediction credential identity mismatch")
+		}
 	}
 	return doc, nil
 }
 
-func (s *Store) savePolymarketL2DocLocked(doc polymarketL2StoreDoc) error {
+func (s *PredictionKeys) savePolymarketL2DocLocked(doc polymarketL2StoreDoc) error {
 	doc.Version = 1
 	if doc.Entries == nil {
 		doc.Entries = map[string]sealedPolymarketL2Entry{}
 	}
 	path := s.polymarketL2FilePath()
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	raw, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, "l2-creds-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if _, err := tmp.Write(raw); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	return nil
+	return s.WritePrivate(path, doc)
 }
 
 // GetPolymarketL2Status returns whether L2 CLOB credentials are derived & sealed for (walletID, network).
-func (s *Store) GetPolymarketL2Status(walletID, network string) (PolymarketL2Status, error) {
+func (s *PredictionKeys) GetPolymarketL2Status(walletID, network string) (PolymarketL2Status, error) {
 	walletID = strings.TrimSpace(walletID)
 	normNet, chainID, err := predictions.NetworkChainID(network)
 	if err != nil {
@@ -127,8 +112,8 @@ func (s *Store) GetPolymarketL2Status(walletID, network string) (PolymarketL2Sta
 	if walletID == "" {
 		return st, nil
 	}
-	s.predictionsL2Mu.Lock()
-	defer s.predictionsL2Mu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	doc, err := s.loadPolymarketL2DocLocked()
 	if err != nil {
 		return st, err
@@ -144,7 +129,7 @@ func (s *Store) GetPolymarketL2Status(walletID, network string) (PolymarketL2Sta
 	return st, nil
 }
 
-func (s *Store) loadPolymarketL2Creds(walletID string, chainID uint64) (*predictions.L2Credentials, error) {
+func (s *PredictionKeys) LoadCredentials(walletID string, chainID uint64) (*predictions.L2Credentials, error) {
 	walletID = strings.TrimSpace(walletID)
 	if walletID == "" {
 		return nil, nil
@@ -154,9 +139,9 @@ func (s *Store) loadPolymarketL2Creds(walletID string, chainID uint64) (*predict
 	}
 	key := polymarketL2Key(walletID, chainID)
 
-	s.predictionsL2Mu.Lock()
+	s.mu.Lock()
 	doc, err := s.loadPolymarketL2DocLocked()
-	s.predictionsL2Mu.Unlock()
+	s.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
@@ -165,15 +150,15 @@ func (s *Store) loadPolymarketL2Creds(walletID string, chainID uint64) (*predict
 		return nil, nil
 	}
 	pluginID := "polymarket-l2:" + key
-	apiKey, err := s.unsealPluginValue(pluginID, "apiKey", entry.SealedAPIKey)
+	apiKey, err := s.Unseal(pluginID, "apiKey", entry.SealedAPIKey)
 	if err != nil {
 		return nil, fmt.Errorf("unseal polymarket L2 apiKey: %w", err)
 	}
-	secret, err := s.unsealPluginValue(pluginID, "secret", entry.SealedSecret)
+	secret, err := s.Unseal(pluginID, "secret", entry.SealedSecret)
 	if err != nil {
 		return nil, fmt.Errorf("unseal polymarket L2 secret: %w", err)
 	}
-	passphrase, err := s.unsealPluginValue(pluginID, "passphrase", entry.SealedPassphrase)
+	passphrase, err := s.Unseal(pluginID, "passphrase", entry.SealedPassphrase)
 	if err != nil {
 		return nil, fmt.Errorf("unseal polymarket L2 passphrase: %w", err)
 	}
@@ -192,8 +177,8 @@ func (s *Store) loadPolymarketL2Creds(walletID string, chainID uint64) (*predict
 
 // DerivePolymarketL2Credentials signs Polymarket's L1 ClobAuth EIP-712 message locally via Custody V2,
 // derives/creates CLOB L2 HMAC API credentials, seals them at rest (0o600), and returns non-secret status.
-func (s *Store) DerivePolymarketL2Credentials(ctx context.Context, walletID, network string) (PolymarketL2Status, error) {
-	_, execFn, err := s.prepareDerivePolymarketL2Credentials(ctx, walletID, network)
+func (s PredictionExecution) DerivePolymarketL2Credentials(ctx context.Context, walletID, network string) (PolymarketL2Status, error) {
+	_, execFn, err := s.PrepareDerivePolymarketL2Credentials(ctx, walletID, network)
 	if err != nil {
 		return PolymarketL2Status{}, err
 	}
@@ -204,19 +189,19 @@ func (s *Store) DerivePolymarketL2Credentials(ctx context.Context, walletID, net
 	return res.(PolymarketL2Status), nil
 }
 
-func (s *Store) prepareDerivePolymarketL2Credentials(ctx context.Context, walletID, network string) (custody.EVMSignTypedDataRequest, func(context.Context) (any, error), error) {
-	return s.predictionExecution().PrepareCredentials(ctx, walletID, network, func(ew custody.EVMWalletPublic, normNet string, chainID uint64, ts int64, creds predictions.L2Credentials) (any, error) {
+func (s PredictionExecution) PrepareDerivePolymarketL2Credentials(ctx context.Context, walletID, network string) (custody.EVMSignTypedDataRequest, func(context.Context) (any, error), error) {
+	return s.PrepareCredentials(ctx, walletID, network, func(ew custody.EVMWalletPublic, normNet string, chainID uint64, ts int64, creds predictions.L2Credentials) (any, error) {
 		key := polymarketL2Key(ew.ID, chainID)
 		pluginID := "polymarket-l2:" + key
-		sealedKey, e1 := s.sealPluginValue(pluginID, "apiKey", creds.APIKey)
+		sealedKey, e1 := s.Seal(pluginID, "apiKey", creds.APIKey)
 		if e1 != nil {
 			return PolymarketL2Status{}, fmt.Errorf("seal polymarket L2 apiKey: %w", e1)
 		}
-		sealedSecret, e2 := s.sealPluginValue(pluginID, "secret", creds.Secret)
+		sealedSecret, e2 := s.Seal(pluginID, "secret", creds.Secret)
 		if e2 != nil {
 			return PolymarketL2Status{}, fmt.Errorf("seal polymarket L2 secret: %w", e2)
 		}
-		sealedPass, e3 := s.sealPluginValue(pluginID, "passphrase", creds.Passphrase)
+		sealedPass, e3 := s.Seal(pluginID, "passphrase", creds.Passphrase)
 		if e3 != nil {
 			return PolymarketL2Status{}, fmt.Errorf("seal polymarket L2 passphrase: %w", e3)
 		}
@@ -232,13 +217,13 @@ func (s *Store) prepareDerivePolymarketL2Credentials(ctx context.Context, wallet
 			SealedPassphrase: sealedPass,
 		}
 
-		s.predictionsL2Mu.Lock()
+		s.mu.Lock()
 		doc, wErr := s.loadPolymarketL2DocLocked()
 		if wErr == nil {
 			doc.Entries[key] = entry
 			wErr = s.savePolymarketL2DocLocked(doc)
 		}
-		s.predictionsL2Mu.Unlock()
+		s.mu.Unlock()
 		if wErr != nil {
 			return PolymarketL2Status{}, wErr
 		}
@@ -256,17 +241,17 @@ func (s *Store) prepareDerivePolymarketL2Credentials(ctx context.Context, wallet
 }
 
 // CancelPolymarketOrder cancels a Paper order locally or cancels a Live CLOB order via DELETE /order (L2 HMAC).
-func (s *Store) CancelPolymarketOrder(ctx context.Context, orderID string) (predictions.OrderRecord, error) {
-	rt, err := s.predictionsService()
+func (s PredictionExecution) CancelPolymarketOrder(ctx context.Context, orderID string) (predictions.OrderRecord, error) {
+	rt, err := s.Runtime()
 	if err != nil {
 		return predictions.OrderRecord{}, err
 	}
-	return rt.store.CancelOrder(ctx, orderID, rt.client, s.loadPolymarketL2Creds)
+	return rt.Store.CancelOrder(ctx, orderID, rt.Client, s.Credentials)
 }
 
 // CheckPolymarketPolygonReadiness checks a Custody V2 EVM wallet's Polygon balances (POL, USDC.e, Native USDC)
 // and Polymarket CLOB V2 contract allowances (CTF Exchange, NegRisk Exchange, NegRisk Adapter).
-func (s *Store) CheckPolymarketPolygonReadiness(ctx context.Context, walletID, network string, negRisk, force bool) (predictions.PolygonReadiness, error) {
+func (s PredictionExecution) CheckPolymarketPolygonReadiness(ctx context.Context, walletID, network string, negRisk, force bool) (predictions.PolygonReadiness, error) {
 	walletID = strings.TrimSpace(walletID)
 	if walletID == "" {
 		return predictions.PolygonReadiness{}, errors.New("walletId (Custody V2 EVM wallet) is required")
@@ -275,15 +260,15 @@ func (s *Store) CheckPolymarketPolygonReadiness(ctx context.Context, walletID, n
 	if err != nil {
 		return predictions.PolygonReadiness{}, err
 	}
-	rt, err := s.predictionsService()
+	rt, err := s.Runtime()
 	if err != nil {
 		return predictions.PolygonReadiness{}, err
 	}
-	cs, err := s.custodyBackend()
+	cs, err := s.CustodyBackend()
 	if err != nil || cs == nil {
 		return predictions.PolygonReadiness{}, errors.New("custody signer unavailable for Polymarket readiness check")
 	}
-	targets, err := s.funds.PredictionTargets(ctx, cs, walletID)
+	targets, err := s.Targets(ctx, cs, walletID)
 	if err != nil {
 		return predictions.PolygonReadiness{}, err
 	}
@@ -291,11 +276,11 @@ func (s *Store) CheckPolymarketPolygonReadiness(ctx context.Context, walletID, n
 		return predictions.PolygonReadiness{}, custody.ErrWalletNotFound
 	}
 	ew := targets[0]
-	res, err := rt.client.CheckPolygonReadinessWithFunder(ctx, ew.ID, ew.Address, ew.FunderAddress, normNet, "", negRisk, force)
+	res, err := rt.Client.CheckPolygonReadinessWithFunder(ctx, ew.ID, ew.Address, ew.FunderAddress, normNet, "", negRisk, force)
 	if err != nil {
 		return predictions.PolygonReadiness{}, err
 	}
-	if s.providerFixture {
+	if s.ProviderFixture() {
 		if rt.fixtures.Approved(ew.ID, chainID) {
 			res.AllowanceCTF = 1_000_000
 			res.AllowanceNegRisk = 1_000_000
@@ -315,54 +300,54 @@ func (s *Store) CheckPolymarketPolygonReadiness(ctx context.Context, walletID, n
 
 // ApprovePolymarketContracts executes strictly-pinned one-time Polygon USDC.e & CTF Exchange approvals
 // inside fased-signer for a Custody V2 EVM trading wallet and refreshes its Polygon readiness state.
-func (s *Store) ApprovePolymarketContracts(
+func (s PredictionExecution) ApprovePolymarketContracts(
 	ctx context.Context,
 	walletID, network string,
 	includeNegRisk *bool,
 	maxApprovalUSD float64,
 	dryRun bool,
 ) (custody.PolymarketApprovalResult, predictions.PolygonReadiness, error) {
-	rt, err := s.predictionsService()
+	rt, err := s.Runtime()
 	if err != nil {
 		return custody.PolymarketApprovalResult{}, predictions.PolygonReadiness{}, err
 	}
-	res, err := s.execution.ApprovePrediction(ctx, &rt.fixtures, walletID, network, includeNegRisk, maxApprovalUSD, dryRun)
+	res, err := s.ApprovePrediction(ctx, &rt.fixtures, walletID, network, includeNegRisk, maxApprovalUSD, dryRun)
 	if err != nil {
 		return res, predictions.PolygonReadiness{}, err
 	}
-	rt.client.InvalidateReadinessCache(res.Address)
+	rt.Client.InvalidateReadinessCache(res.Address)
 	readiness, _ := s.CheckPolymarketPolygonReadiness(ctx, res.WalletID, res.Network, includeNegRisk == nil || *includeNegRisk, true)
 	return res, readiness, nil
 }
 
 // ListPolymarketPositions fetches live Polymarket Data API v2 positions for one EVM wallet or aggregated across all EVM trading wallets.
-func (s *Store) ListPolymarketPositions(ctx context.Context, walletID string, force bool) (predictions.PolymarketPositionsSummary, error) {
-	rt, err := s.predictionsService()
+func (s PredictionExecution) ListPolymarketPositions(ctx context.Context, walletID string, force bool) (predictions.PolymarketPositionsSummary, error) {
+	rt, err := s.Runtime()
 	if err != nil {
 		return predictions.PolymarketPositionsSummary{}, err
 	}
-	cs, err := s.custodyBackend()
+	cs, err := s.CustodyBackend()
 	if err != nil || cs == nil {
-		return predictions.PolymarketPositionsSummary{Positions: []predictions.PolymarketPosition{}, CheckedAt: s.now().UTC().Unix()}, nil
+		return predictions.PolymarketPositionsSummary{Positions: []predictions.PolymarketPosition{}, CheckedAt: s.Now().UTC().Unix()}, nil
 	}
 	walletID = strings.TrimSpace(walletID)
 
-	targets, err := s.funds.PredictionTargets(ctx, cs, walletID)
+	targets, err := s.Targets(ctx, cs, walletID)
 	if err != nil {
 		return predictions.PolymarketPositionsSummary{}, err
 	}
 	agg := predictions.PolymarketPositionsSummary{
 		WalletID:  walletID,
 		Positions: []predictions.PolymarketPosition{},
-		Fixture:   s.providerFixture,
-		CheckedAt: s.now().UTC().Unix(),
+		Fixture:   s.ProviderFixture(),
+		CheckedAt: s.Now().UTC().Unix(),
 	}
 	for _, ew := range targets {
 		if len(targets) == 1 {
 			agg.Address = ew.Address
 			agg.FunderAddress = ew.FunderAddress
 		}
-		sub, pErr := rt.client.FetchUserPositions(ctx, ew.ID, ew.QueryAddress, force)
+		sub, pErr := rt.Client.FetchUserPositions(ctx, ew.ID, ew.QueryAddress, force)
 		if pErr != nil {
 			if len(targets) == 1 {
 				return agg, pErr
@@ -370,7 +355,7 @@ func (s *Store) ListPolymarketPositions(ctx context.Context, walletID string, fo
 			continue
 		}
 		for _, pos := range sub.Positions {
-			if s.providerFixture && rt.fixtures.Redeemed(ew.ID, pos.ConditionID) {
+			if s.ProviderFixture() && rt.fixtures.Redeemed(ew.ID, pos.ConditionID) {
 				continue
 			}
 			pos.WalletID = ew.ID
@@ -401,32 +386,45 @@ func (s *Store) ListPolymarketPositions(ctx context.Context, walletID string, fo
 
 // RedeemPolymarketPosition executes strictly-pinned CTF/NegRiskAdapter redeemPositions inside fased-signer
 // and refreshes cached positions & Polygon readiness.
-func (s *Store) RedeemPolymarketPosition(
+func (s PredictionExecution) RedeemPolymarketPosition(
 	ctx context.Context,
 	walletID, network, conditionID string,
 	negRisk bool,
 	yesAtoms, noAtoms string,
 	dryRun bool,
 ) (custody.PolymarketRedeemResult, predictions.PolymarketPositionsSummary, error) {
-	rt, err := s.predictionsService()
+	rt, err := s.Runtime()
 	if err != nil {
 		return custody.PolymarketRedeemResult{}, predictions.PolymarketPositionsSummary{}, err
 	}
-	res, err := s.execution.RedeemPrediction(ctx, &rt.fixtures, walletID, network, conditionID, negRisk, yesAtoms, noAtoms, dryRun)
+	res, err := s.RedeemPrediction(ctx, &rt.fixtures, walletID, network, conditionID, negRisk, yesAtoms, noAtoms, dryRun)
 	if err != nil {
 		return res, predictions.PolymarketPositionsSummary{}, err
 	}
-	rt.client.InvalidateReadinessCache(res.Address)
-	rt.client.InvalidatePositionsCache("")
+	rt.Client.InvalidateReadinessCache(res.Address)
+	rt.Client.InvalidatePositionsCache("")
 	pos, _ := s.ListPolymarketPositions(ctx, res.WalletID, true)
 	return res, pos, nil
 }
 
 // SearchPolymarketMarkets searches Polymarket's live Gamma catalog by keyword.
-func (s *Store) SearchPolymarketMarkets(ctx context.Context, query string, limit int) ([]predictions.SearchMarketResult, error) {
-	rt, err := s.predictionsService()
+func (s PredictionExecution) SearchPolymarketMarkets(ctx context.Context, query string, limit int) ([]predictions.SearchMarketResult, error) {
+	rt, err := s.Runtime()
 	if err != nil {
 		return nil, err
 	}
-	return rt.client.SearchGammaMarkets(ctx, query, limit)
+	return rt.Client.SearchGammaMarkets(ctx, query, limit)
+}
+
+type PredictionRuntime struct {
+	Client   *predictions.PolymarketClient
+	Store    *predictions.Store
+	fixtures PredictionFixtures
+}
+
+func (p *PredictionRuntime) Close() error {
+	if p == nil || p.Store == nil {
+		return nil
+	}
+	return p.Store.Close()
 }

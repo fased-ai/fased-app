@@ -102,7 +102,7 @@ func walletWindow(wallet, cluster string, ledger []custody.LedgerEntry, cache []
 			at *= 1000
 		}
 		acct := "wallet:" + wallet
-		effect := trade.Effect{Kind: kind, ID: sig, Ref: trade.VenueOrderRef{Venue: "solana", Network: network, AccountID: acct, OrderID: sig}, AtMS: at}
+		effect := trade.Effect{Kind: kind, ID: sig, Ref: trade.VenueOrderRef{Venue: "solana", Network: network, AccountID: acct, OrderID: sig}, AtMS: at, Slot: tx.Slot}
 		add := func(asset, delta, other string) bool { return post(&effect, asset, delta, other, acct) }
 		if tx.OpeningSOL != "" && tx.ClosingSOL != "" {
 			effect.Balances = append(effect.Balances, trade.BalanceProof{Asset: onchain.SOL, Opening: tx.OpeningSOL, Closing: tx.ClosingSOL})
@@ -112,7 +112,6 @@ func walletWindow(wallet, cluster string, ledger []custody.LedgerEntry, cache []
 		if kind == "transfer" {
 			other = "transfer:" + network + ":" + sig
 		}
-		valid := true
 		for _, d := range tx.TokenDeltas {
 			if failed {
 				break
@@ -121,12 +120,8 @@ func walletWindow(wallet, cluster string, ledger []custody.LedgerEntry, cache []
 				effect.Balances = append(effect.Balances, trade.BalanceProof{Asset: d.Mint, Opening: d.Opening, Closing: d.Closing})
 			}
 			if !add(d.Mint, d.DeltaHuman, other) {
-				valid = false
-				break
+				return WalletWindow{}, errors.New("invalid wallet token delta")
 			}
-		}
-		if !valid {
-			continue
 		}
 		sol := big.NewInt(tx.SOLDeltaLamports)
 		if tx.OwnerPaidFee && tx.FeeLamports > 0 {
@@ -139,7 +134,7 @@ func walletWindow(wallet, cluster string, ledger []custody.LedgerEntry, cache []
 				sign = "-"
 			}
 			if !sol.Abs(sol).IsUint64() {
-				continue
+				return WalletWindow{}, errors.New("wallet SOL delta exceeds range")
 			}
 			add(onchain.SOL, sign+custody.FormatRawAmount(sol.Uint64(), 9), other)
 		}
@@ -345,25 +340,6 @@ func (w WalletWindow) Basis(canonMint, wallet string) WalletPosition {
 
 // Effects returns the ordered evidence for explicit Journal sync or aggregation.
 func (w WalletWindow) Effects() []trade.Effect { return w.rows }
-
-// ActiveWallets chooses a single address per chain for aggregate views.
-// Explicit single-wallet reads and historical tax exports have different scopes.
-func ActiveWallets(wallets []custody.WalletPublic, mainnetSigners bool) []custody.WalletPublic {
-	seen := map[[2]string]bool{}
-	var out []custody.WalletPublic
-	for _, w := range wallets {
-		if mainnetSigners && (w.RPC.Cluster != "mainnet-beta" || w.Custody != custody.CustodyNativeSigner) {
-			continue
-		}
-		key := [2]string{w.RPC.Cluster, w.PublicKey}
-		if w.ID == "" || w.RPC.Cluster == "" || w.PublicKey == "" || w.Role == custody.RoleWatch || w.Policy.Archived || seen[key] {
-			continue
-		}
-		seen[key] = true
-		out = append(out, w)
-	}
-	return out
-}
 
 // SwapAssets excludes settlement currencies and fee-only legs from Journal closes.
 func (w WalletWindow) SwapAssets() []string {

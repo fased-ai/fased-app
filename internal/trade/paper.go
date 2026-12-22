@@ -339,7 +339,7 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 	if err != nil {
 		return res, err
 	}
-	openPos, err := s.store.listPaperPositions(ctx, "open", 500)
+	openPos, err := s.store.openPaperPositions(ctx)
 	if err != nil {
 		return res, err
 	}
@@ -836,7 +836,7 @@ func (s *Service) accruePaperFundingLocked(ctx context.Context, nowSec int64, ra
 		acc.UpdatedAt = nowSec
 		return s.store.savePaperAccount(ctx, acc)
 	}
-	openPos, err := s.store.listPaperPositions(ctx, "open", 500)
+	openPos, err := s.store.openPaperPositions(ctx)
 	if err != nil {
 		return err
 	}
@@ -938,7 +938,7 @@ func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, no
 	var fills []PaperFill
 	var lossDelta float64
 
-	openPos, err := s.store.listPaperPositions(ctx, "open", 500)
+	openPos, err := s.store.openPaperPositions(ctx)
 	if err != nil {
 		return nil, nil, nil, 0
 	}
@@ -1176,7 +1176,7 @@ func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, no
 	}
 
 	// Reload after TP/SL closures and evaluate isolated & cross liquidations.
-	openPos, err = s.store.listPaperPositions(ctx, "open", 500)
+	openPos, err = s.store.openPaperPositions(ctx)
 	if err != nil || len(openPos) == 0 {
 		return closes, alerts, fills, lossDelta
 	}
@@ -1232,7 +1232,7 @@ func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, no
 	}
 
 	// Re-check cross margin across remaining open cross positions.
-	openPos, err = s.store.listPaperPositions(ctx, "open", 500)
+	openPos, err = s.store.openPaperPositions(ctx)
 	if err != nil || len(openPos) == 0 {
 		return closes, alerts, fills, lossDelta
 	}
@@ -1518,7 +1518,7 @@ func (s *Service) ProcessAllMids(ctx context.Context, venue string, mids map[str
 	}
 
 	var markTicks []paperMarkTick
-	if openPos, pErr := s.store.listPaperPositions(ctx, "open", 500); pErr == nil {
+	if openPos, pErr := s.store.openPaperPositions(ctx); pErr == nil {
 		for _, pos := range openPos {
 			if !paperVenueMatches(pos.Venue, "", normVenue) {
 				continue
@@ -1555,7 +1555,7 @@ func (s *Service) MarkPaperPositions(ctx context.Context) (int, error) {
 	}
 	s.opMu.Lock()
 	s.flushDirtyPaperMarksLocked(ctx)
-	openPos, err := s.store.listPaperPositions(ctx, "open", 500)
+	openPos, err := s.store.openPaperPositions(ctx)
 	s.opMu.Unlock()
 	if err != nil {
 		return 0, err
@@ -1612,7 +1612,7 @@ func (s *Service) findOpenPaperPositionLocked(ctx context.Context, idOrSymbol st
 	} else if ok {
 		return pos, true, nil
 	}
-	openPos, err := s.store.listPaperPositions(ctx, "open", 500)
+	openPos, err := s.store.openPaperPositions(ctx)
 	if err != nil {
 		return PaperPosition{}, false, err
 	}
@@ -1981,7 +1981,7 @@ func (s *Service) UpdatePaperAccount(ctx context.Context, upd PaperAccountUpdate
 	if err := s.store.savePaperAccount(ctx, acc); err != nil {
 		return PaperAccount{}, err
 	}
-	openPos, _ := s.store.listPaperPositions(ctx, "open", 500)
+	openPos, _ := s.store.openPaperPositions(ctx)
 	recomputeLiquidationsLocked(acc, openPos)
 	for _, p := range openPos {
 		_ = s.store.savePaperPosition(ctx, p)

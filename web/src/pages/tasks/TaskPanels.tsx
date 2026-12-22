@@ -121,7 +121,8 @@ export function TaskPanels({
                 allTasks={session.tasks}
                 wallets={session.wallets}
                 personas={session.libraries?.personas ?? []}
-                detail={session.detail}
+                detail={taskData.detail}
+                detailFailed={taskData.detailFailed}
                 busyId={session.busyId}
                 reflectBusyId={session.reflectBusyId}
                 onActivate={(item) => void taskApprovals.handleActivate(item)}
@@ -189,7 +190,7 @@ export function TaskPanels({
                 tasks={session.tasks}
                 edges={session.edges}
                 selectedId={session.selectedId}
-                latestRun={session.detail?.runs?.[0] ?? null}
+                latestRun={taskData.detail?.runs?.[0] ?? null}
                 busyId={session.busyId}
                 onSelect={(id) => session.setSelectedId(id)}
                 onNewWorkflow={() =>
@@ -205,7 +206,8 @@ export function TaskPanels({
                 allTasks={session.tasks}
                 wallets={session.wallets}
                 personas={session.libraries?.personas ?? []}
-                detail={session.detail}
+                detail={taskData.detail}
+                detailFailed={taskData.detailFailed}
                 busyId={session.busyId}
                 reflectBusyId={session.reflectBusyId}
                 onActivate={(item) => void taskApprovals.handleActivate(item)}

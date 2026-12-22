@@ -36,18 +36,6 @@ type stepUpEntry struct {
 	expiresAt     time.Time
 }
 
-func normalizeStepUpScope(action, walletID string) (string, string) {
-	act := strings.ToLower(strings.TrimSpace(action))
-	if act == "panic-evacuate" || act == "export-raw-key" {
-		return "", ""
-	}
-	wid := strings.TrimPrefix(strings.TrimSpace(walletID), "@wallet:")
-	if wid == "" {
-		wid = "*"
-	}
-	return act, wid
-}
-
 func writeAuthCodeError(w http.ResponseWriter, status int, message, code string) {
 	writeJSON(w, status, map[string]string{
 		"error": message,
@@ -119,7 +107,7 @@ func (h *HTTPHandler) issueStepUpTokenBound(sessionToken, action, walletID, bind
 		now = h.store.now()
 	}
 	exp := now.Add(stepUpTTL)
-	act, wid := normalizeStepUpScope(action, walletID)
+	act, wid := custody.NormalizeOwnerScope(action, walletID)
 	h.stepUpMu.Lock()
 	if h.stepUpTokens == nil {
 		h.stepUpTokens = make(map[string]stepUpEntry)
@@ -170,7 +158,7 @@ func (h *HTTPHandler) presentedStepUpDigest(r *http.Request, sessionToken, actio
 	if h.store != nil && h.store.now != nil {
 		now = h.store.now()
 	}
-	act, wid := normalizeStepUpScope(action, walletID)
+	act, wid := custody.NormalizeOwnerScope(action, walletID)
 	sessHash := tokenHash(sessionToken)
 	h.stepUpMu.Lock()
 	defer h.stepUpMu.Unlock()
@@ -208,7 +196,7 @@ func (h *HTTPHandler) requireStepUpCtxBound(w http.ResponseWriter, r *http.Reque
 		writeError(w, 401, "owner authentication required")
 		return nil, false
 	}
-	act, wid := normalizeStepUpScope(action, walletID)
+	act, wid := custody.NormalizeOwnerScope(action, walletID)
 	wantDigest := strings.ToLower(strings.TrimSpace(expectedBindingDigest))
 	actLimit := 5
 	switch act {
@@ -794,7 +782,7 @@ func (h *HTTPHandler) stepUpAPI(w http.ResponseWriter, r *http.Request) {
 	if !httpapi.DecodeStrictJSON(w, r, 4*1024, &req) {
 		return
 	}
-	act, wid := normalizeStepUpScope(req.Action, req.WalletID)
+	act, wid := custody.NormalizeOwnerScope(req.Action, req.WalletID)
 	if act == "" {
 		writeError(w, 400, "step-up action scope required")
 		return
@@ -1126,7 +1114,7 @@ func (h *HTTPHandler) stepUpPasskeyAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		// Never trust caller-supplied action/walletId on /finish; enforce exact match against
 		// the signer-verified challenge scope so passkey assertions cannot be scope-escalated.
-		reqAct, reqWID := normalizeStepUpScope(req.Action, req.WalletID)
+		reqAct, reqWID := custody.NormalizeOwnerScope(req.Action, req.WalletID)
 		if reqAct != "" && reqAct != signerAct {
 			writeError(w, 403, "passkey assertion action scope mismatch")
 			return

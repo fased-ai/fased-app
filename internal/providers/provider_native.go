@@ -513,3 +513,15 @@ func maxModelBudget(id string) int64 {
 	}
 	return 1000000
 }
+
+func SecretCardProvider(raw string) (string, string, bool) {
+	id := strings.ToLower(strings.TrimSpace(raw))
+	if id == "" || id == "local" || id == "test" {
+		return "", "", false
+	}
+	def, ok := ProviderDefinitionFor(id)
+	if !ok {
+		return "", "", false
+	}
+	return id, def.Name, true
+}

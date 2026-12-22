@@ -128,7 +128,7 @@ func TestPR6A5NewsEventStudyAndHubForkBindings(t *testing.T) {
 	if strings.Contains(exported.Payload, "secret-wallet-should-strip") {
 		t.Fatalf("exported payload leaked walletHandle: %s", exported.Payload)
 	}
-	var exportedFlow hubTaskFlowPayload
+	var exportedFlow hub.TaskFlowPayload
 	if err := json.Unmarshal([]byte(exported.Payload), &exportedFlow); err != nil {
 		t.Fatalf("decode exported flow payload: %v", err)
 	}
@@ -203,7 +203,7 @@ func TestPR6A5NewsEventStudyAndHubForkBindings(t *testing.T) {
 	if err := hub.VerifyPackage(&forkOut.Package); err != nil {
 		t.Fatalf("forked hub package failed Ed25519 signature verification: %v", err)
 	}
-	var forkedFlow hubTaskFlowPayload
+	var forkedFlow hub.TaskFlowPayload
 	if err := json.Unmarshal([]byte(forkOut.Package.Payload), &forkedFlow); err != nil {
 		t.Fatalf("decode forked flow payload: %v", err)
 	}

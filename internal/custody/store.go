@@ -1139,11 +1139,16 @@ func (s *Service) loadPersistedTxCache(ownerPubkey, sig string) (OnchainTxRecord
 	if err := db.QueryRowContext(ctx, `SELECT record_json FROM tx_cache WHERE owner_pubkey = ? AND signature = ?`, strings.TrimSpace(ownerPubkey), strings.TrimSpace(sig)).Scan(&raw); err != nil {
 		return OnchainTxRecord{}, false
 	}
+	rec, err := decodeCachedTx(raw, strings.TrimSpace(sig))
+	return rec, err == nil
+}
+
+func decodeCachedTx(raw, sig string) (OnchainTxRecord, error) {
 	var rec OnchainTxRecord
-	if err := json.Unmarshal([]byte(raw), &rec); err != nil || rec.Signature == "" {
-		return OnchainTxRecord{}, false
+	if json.Unmarshal([]byte(raw), &rec) != nil || sig == "" || rec.Signature != sig || (rec.Status != "confirmed" && rec.Status != "failed") {
+		return OnchainTxRecord{}, errors.New("invalid cached wallet receipt")
 	}
-	return rec, true
+	return rec, nil
 }
 
 // ListCachedWalletHistory returns persisted confirmed/failed on-chain transaction records from SQLite tx_cache without making RPC calls.
@@ -1165,21 +1170,25 @@ func (s *Service) ListCachedWalletHistory(ctx context.Context, walletID string, 
 	if closed || db == nil || strings.TrimSpace(w.PublicKey) == "" {
 		return []OnchainTxRecord{}, nil
 	}
-	rows, err := db.QueryContext(ctx, `SELECT record_json FROM tx_cache WHERE owner_pubkey = ? ORDER BY cached_at DESC, rowid DESC LIMIT ?`, strings.TrimSpace(w.PublicKey), limit)
+	rows, err := db.QueryContext(ctx, `SELECT signature, record_json FROM tx_cache WHERE owner_pubkey = ? ORDER BY cached_at DESC, rowid DESC LIMIT ?`, strings.TrimSpace(w.PublicKey), limit)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 	out := make([]OnchainTxRecord, 0, 32)
 	for rows.Next() {
-		var raw string
-		if sErr := rows.Scan(&raw); sErr != nil {
-			continue
+		var sig, raw string
+		if err := rows.Scan(&sig, &raw); err != nil {
+			return nil, err
 		}
-		var rec OnchainTxRecord
-		if uErr := json.Unmarshal([]byte(raw), &rec); uErr == nil && rec.Signature != "" {
-			out = append(out, rec)
+		rec, err := decodeCachedTx(raw, sig)
+		if err != nil {
+			return nil, err
 		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

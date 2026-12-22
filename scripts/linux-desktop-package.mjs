@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmod,
   copyFile,
@@ -381,7 +381,8 @@ export async function buildLinuxDesktopPackages({
         desktopFile,
         iconFile,
       });
-      execFileSync(
+      // Some RPM versions exit zero even when check-files fails to start.
+      const build = spawnSync(
         "rpmbuild",
         [
           "-bb",
@@ -391,8 +392,20 @@ export async function buildLinuxDesktopPackages({
           stagedRpm.rpmArch,
           stagedRpm.specPath,
         ],
-        { stdio: "inherit" },
+        {
+          env: { ...process.env, LC_ALL: "C" },
+          encoding: "utf8",
+          stdio: ["ignore", "inherit", "pipe"],
+        },
       );
+      if (build.error) throw build.error;
+      if (build.stderr) process.stderr.write(build.stderr);
+      const diagnostic = build.stderr.match(/^error:.*$/m);
+      if (build.status !== 0 || diagnostic) {
+        throw Error(
+          `rpmbuild failed: ${diagnostic?.[0] ?? build.signal ?? build.status}`,
+        );
+      }
       const rpmsDir = join(rpmTopDir, "RPMS", stagedRpm.rpmArch);
       const builtRpms = (await readdir(rpmsDir)).filter((f) =>
         f.endsWith(".rpm"),

@@ -250,7 +250,7 @@ func TestCoreLifecycleSealedServices(t *testing.T) {
 
 	if a, err := s.ensureAgentV2(t.Context()); err == nil {
 		t.Error("agent reopened after shutdown")
-		_ = a.close()
+		_ = a.Close()
 	}
 }
 

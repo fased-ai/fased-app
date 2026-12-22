@@ -53,18 +53,6 @@ func signWebhookPayload(secret string, payload []byte) string {
 	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
 }
 
-func (s *Service) deliverWebhook(ctx context.Context, n Notification) string {
-	// Never exfiltrate untrusted external news/feed/prediction alerts to outbound webhooks.
-	if n.Untrusted {
-		return "webhook-blocked-untrusted"
-	}
-	var cfg persistedWebhookConfig
-	found, err := s.GetJSONValue(ctx, webhookConfigKey, &cfg)
-	if err != nil || !found || !cfg.Enabled || strings.TrimSpace(cfg.Endpoint) == "" {
-		return ""
-	}
-	return s.sendNotice(ctx, cfg, n)
-}
 func (s *Service) sendNotice(ctx context.Context, cfg persistedWebhookConfig, n Notification) string {
 	_, status, _ := s.sendWebhookPayload(ctx, cfg, map[string]any{
 		"source":       "fased-automation",
@@ -94,6 +82,20 @@ func (s *Service) SendWebhookTest(ctx context.Context) (WebhookConfig, error) {
 }
 
 func (s *Service) sendWebhookPayload(ctx context.Context, cfg persistedWebhookConfig, payload any) (persistedWebhookConfig, string, error) {
+	// Read the signing settings for this exact destination revision. Never hold
+	// the settings lock over network I/O, including on a manual retry.
+	s.webhookMu.Lock()
+	var current persistedWebhookConfig
+	ok, err := s.GetJSONValue(ctx, webhookConfigKey, &current)
+	if err != nil || !ok || current.Revision != cfg.Revision || current.Endpoint != cfg.Endpoint || current.Enabled != cfg.Enabled {
+		s.webhookMu.Unlock()
+		return cfg, "webhook-destination-changed", errors.New("webhook destination changed")
+	}
+	secret, hasSecret, err := s.GetSealedValue(ctx, webhookSecretKey)
+	s.webhookMu.Unlock()
+	if err != nil {
+		return cfg, "webhook-error", errors.New("webhook signing settings unavailable")
+	}
 	endpoint, err := ValidateWebhookEndpoint(cfg.Endpoint)
 	if err != nil {
 		cfg.LastStatus = "invalid-endpoint"
@@ -122,7 +124,7 @@ func (s *Service) sendWebhookPayload(ctx context.Context, cfg persistedWebhookCo
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "fased-automation/1.0")
-	if secret, ok, sErr := s.GetSealedValue(ctx, webhookSecretKey); sErr == nil && ok && secret != "" {
+	if hasSecret && secret != "" {
 		req.Header.Set("X-Fased-Signature-256", signWebhookPayload(secret, payloadBytes))
 	}
 

@@ -1,6 +1,8 @@
 package core
 
 import (
+	"github.com/fased-ai/fased-app/internal/dataplugins"
+
 	"bytes"
 	"errors"
 	"net/http"
@@ -147,11 +149,11 @@ func TestWaveS7SplitLimitersAuditChainAndRedaction(t *testing.T) {
 		t.Fatalf("slog.KindAny error leaked secrets: %s", out)
 	}
 
-	redAlchemy := redactedPluginEndpoint("https://solana-mainnet.g.alchemy.com/v2/superSecretAlchemyKey987654321")
+	redAlchemy := dataplugins.RedactedPluginEndpoint("https://solana-mainnet.g.alchemy.com/v2/superSecretAlchemyKey987654321")
 	if strings.Contains(redAlchemy, "superSecretAlchemyKey987654321") {
 		t.Fatalf("redactedPluginEndpoint leaked Alchemy path key: %s", redAlchemy)
 	}
-	redQN := redactedPluginEndpoint("https://my-node.solana-mainnet.quiknode.pro/a1b2c3d4e5f67890a1b2c3d4e5f67890a1b2c3d4/")
+	redQN := dataplugins.RedactedPluginEndpoint("https://my-node.solana-mainnet.quiknode.pro/a1b2c3d4e5f67890a1b2c3d4e5f67890a1b2c3d4/")
 	if strings.Contains(redQN, "a1b2c3d4e5f67890a1b2c3d4e5f67890a1b2c3d4") {
 		t.Fatalf("redactedPluginEndpoint leaked QuickNode path token: %s", redQN)
 	}

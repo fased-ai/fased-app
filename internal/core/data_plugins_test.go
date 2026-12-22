@@ -1,6 +1,8 @@
 package core
 
 import (
+	"github.com/fased-ai/fased-app/internal/dataplugins"
+
 	"encoding/json"
 	"io"
 	"net/http"
@@ -31,7 +33,7 @@ func TestDataPluginsHTTPAndZeroByDefaultGating(t *testing.T) {
 		listResp.Body.Close()
 		t.Fatalf("GET /api/v1/data-plugins expected 200, got %d", listResp.StatusCode)
 	}
-	var listed DataPluginsResponse
+	var listed dataplugins.DataPluginsResponse
 	if err := json.NewDecoder(listResp.Body).Decode(&listed); err != nil {
 		listResp.Body.Close()
 		t.Fatalf("decode /api/v1/data-plugins: %v", err)
@@ -92,12 +94,12 @@ func TestDataPluginsHTTPAndZeroByDefaultGating(t *testing.T) {
 	if putNews.StatusCode != http.StatusOK {
 		t.Fatalf("PUT gdelt-global expected 200, got %d", putNews.StatusCode)
 	}
-	if s.enabledWorldIntelPluginCount() != 1 {
-		t.Fatalf("expected 1 enabled worldintel plugin, got %d", s.enabledWorldIntelPluginCount())
+	if s.feeds.EnabledWorldIntelPluginCount() != 1 {
+		t.Fatalf("expected 1 enabled worldintel plugin, got %d", s.feeds.EnabledWorldIntelPluginCount())
 	}
 
 	customAdd := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/data-plugins/custom", ts.URL, token, csrf, `{"name":"Desk RSS","category":"news","kind":"rss","endpoint":"https://feed.example.org/rss.xml"}`, "application/json")
-	var customView DataPluginView
+	var customView dataplugins.DataPluginView
 	_ = json.NewDecoder(customAdd.Body).Decode(&customView)
 	customAdd.Body.Close()
 	if customAdd.StatusCode != http.StatusOK || customView.ID == "" || !customView.Custom {
@@ -116,7 +118,7 @@ func TestDataPluginsHTTPAndZeroByDefaultGating(t *testing.T) {
 	if rpcPut.StatusCode != http.StatusOK {
 		t.Fatalf("PUT solana-mainnet expected 200, got %d", rpcPut.StatusCode)
 	}
-	rawRPC, hostOnly, ok := s.resolveSolanaRPC("mainnet-beta")
+	rawRPC, hostOnly, ok := s.feeds.ResolveSolanaRPC("mainnet-beta")
 	if !ok || !strings.Contains(rawRPC, "api-key=helius-test-secret-key-01234567") || strings.Contains(hostOnly, "helius-test-secret-key") {
 		t.Fatalf("unexpected resolveSolanaRPC result: raw=%q host=%q ok=%v", rawRPC, hostOnly, ok)
 	}
@@ -157,7 +159,7 @@ func TestDataPluginsStripsEmbeddedHeliusKeyAndProtectsRedactedResave(t *testing.
 	if err != nil || strings.Contains(string(onDisk), embeddedSecret) {
 		t.Fatalf("embedded Helius key leaked to data-plugins.json (err=%v)", err)
 	}
-	rawRPC, hostOnly, ok := s.resolveSolanaRPC("mainnet-beta")
+	rawRPC, hostOnly, ok := s.feeds.ResolveSolanaRPC("mainnet-beta")
 	if !ok || !strings.Contains(rawRPC, "api-key="+embeddedSecret) || strings.Contains(hostOnly, embeddedSecret) {
 		t.Fatalf("unexpected resolveSolanaRPC after embedded key seal: raw=%q host=%q ok=%v", rawRPC, hostOnly, ok)
 	}
@@ -177,7 +179,7 @@ func TestDataPluginsStripsEmbeddedHeliusKeyAndProtectsRedactedResave(t *testing.
 	if resaveResp.StatusCode != http.StatusOK {
 		t.Fatalf("re-save with REDACTED expected 200, got %d", resaveResp.StatusCode)
 	}
-	rawRPCAfter, _, okAfter := s.resolveSolanaRPC("mainnet-beta")
+	rawRPCAfter, _, okAfter := s.feeds.ResolveSolanaRPC("mainnet-beta")
 	if !okAfter || !strings.Contains(rawRPCAfter, "api-key="+embeddedSecret) || strings.Contains(rawRPCAfter, "REDACTED") {
 		t.Fatalf("re-save with REDACTED corrupted stored RPC: raw=%q ok=%v", rawRPCAfter, okAfter)
 	}
@@ -205,5 +207,46 @@ func TestDataPluginsStripsEmbeddedHeliusKeyAndProtectsRedactedResave(t *testing.
 	onDisk2, err := os.ReadFile(filepath.Join(s.dir, "data-plugins.json"))
 	if err != nil || strings.Contains(string(onDisk2), customSecret) {
 		t.Fatalf("custom Helius key leaked to data-plugins.json (err=%v)", err)
+	}
+}
+
+func TestFailedPluginWritePreservesPermissions(t *testing.T) {
+	s := fixtureStore(t)
+	if _, err := s.feeds.ListDataPlugins(); err != nil {
+		t.Fatal(err)
+	}
+	path := s.feeds.DataPluginsPath()
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	enabled := true
+	if _, err := s.feeds.UpdateDataPlugin(t.Context(), "hyperliquid", dataplugins.DataPluginPatch{Enabled: &enabled}); err == nil {
+		t.Fatal("expected storage failure")
+	}
+	got, err := s.feeds.ListDataPlugins()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range got.Plugins {
+		if p.ID == "hyperliquid" && p.Enabled {
+			t.Fatal("failed write enabled the provider in memory")
+		}
+	}
+}
+
+func TestUnreadableHeliusProjectsSurviveMutation(t *testing.T) {
+	s := fixtureStore(t)
+	path := filepath.Join(s.dir, "helius-admin.json")
+	if err := os.WriteFile(path, []byte("incomplete"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.feeds.DeleteHeliusProject("one"); err == nil {
+		t.Error("delete accepted corrupt project file")
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != "incomplete" {
+		t.Fatal("corrupt project file was replaced or lost")
 	}
 }

@@ -365,42 +365,16 @@ func (s *Service) Publish(ctx context.Context, req PublishRequest) (Package, err
 
 // GetVerified fetches and re-verifies a stored package's signature and AST without marking it installed.
 func (s *Service) GetVerified(ctx context.Context, packageID string) (Package, error) {
-	if s == nil || s.store == nil {
-		return Package{}, errors.New("hub service closed")
-	}
-	cleanID := strings.ToLower(strings.TrimSpace(packageID))
-	pkg, err := s.store.getPackage(ctx, cleanID)
-	if err != nil {
-		return Package{}, err
-	}
-	if err := VerifyPackage(&pkg); err != nil {
-		return Package{}, err
-	}
-	if _, err := VerifyMaintainerApproval(&pkg, s.effectiveMaintainerKeys()); err != nil {
-		return Package{}, err
-	}
-	s.applyDynamicTrust(&pkg)
-	return pkg, nil
+	return s.GetVersion(ctx, packageID, "")
 }
 
 // Install re-verifies signature and AST integrity of a stored package before marking it installed.
 func (s *Service) Install(ctx context.Context, packageID string) (Package, error) {
-	if s == nil || s.store == nil {
-		return Package{}, errors.New("hub service closed")
-	}
-	cleanID := strings.ToLower(strings.TrimSpace(packageID))
-	pkg, err := s.store.getPackage(ctx, cleanID)
+	pkg, err := s.GetVerified(ctx, packageID)
 	if err != nil {
 		return Package{}, err
 	}
-	if err := VerifyPackage(&pkg); err != nil {
-		return Package{}, err
-	}
-	if _, err := VerifyMaintainerApproval(&pkg, s.effectiveMaintainerKeys()); err != nil {
-		return Package{}, err
-	}
-	s.applyDynamicTrust(&pkg)
-	if err := s.store.markInstalled(ctx, cleanID); err != nil {
+	if err := s.store.markInstalled(ctx, pkg.ID); err != nil {
 		return Package{}, err
 	}
 	pkg.Installed = true

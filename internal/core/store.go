@@ -1,6 +1,8 @@
 package core
 
 import (
+	"github.com/fased-ai/fased-app/internal/dataplugins"
+
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -61,6 +63,7 @@ type Store struct {
 	funds       wallets.Service
 	factories   serviceFactories
 	catalog     serviceSlot[hub.Service]
+	deployment  hub.Deployment
 	taskSlot    serviceSlot[tasks.Engine]
 	closing     atomic.Bool
 	closeOnce   sync.Once
@@ -82,6 +85,8 @@ type Store struct {
 	newsMu             sync.Mutex
 	AI                 *providers.Connections
 	Profiles           agents.Profiles
+	Turns              agents.Turns
+	History            agents.History
 	Memory             agents.Memory
 	Tokens             *agents.Tokens
 	taskSecrets        providersecrets.Source
@@ -90,7 +95,7 @@ type Store struct {
 	db                          *sql.DB
 	readDB                      *sql.DB
 	agentV2MirrorMu             sync.Mutex
-	agentV2                     serviceSlot[agentV2Store]
+	agentV2                     serviceSlot[agents.Database]
 	agentV2TransportOverride    http.RoundTripper // Tests only; never configuration, CLI or IPC.
 	marketData                  serviceSlot[marketdata.Service]
 	marketDataTransport         http.RoundTripper // Tests only; never configuration, CLI or IPC.
@@ -98,8 +103,8 @@ type Store struct {
 	mcpClientTransport          http.RoundTripper // Tests only; never configuration, CLI or IPC.
 	worldIntelSvc               serviceSlot[worldintel.Service]
 	worldIntelTransport         http.RoundTripper // Tests only; never configuration, CLI or IPC.
-	predictionsL2Mu             sync.Mutex
-	predictionsSvc              serviceSlot[predictionsRuntime]
+	predictionKeys              tradeexec.PredictionKeys
+	predictionsSvc              serviceSlot[tradeexec.PredictionRuntime]
 	automationSvc               serviceSlot[automation.Service]
 	telegramSvc                 serviceSlot[telegram.Service]
 	automationTransport         http.RoundTripper // Tests only; never configuration, CLI or IPC.
@@ -109,8 +114,7 @@ type Store struct {
 	tradeMu                     sync.Mutex
 	tradeSvc                    *trade.Service
 	solTokensSvc                serviceSlot[soltokens.Engine]
-	pluginsMu                   sync.Mutex
-	dataPlugins                 *dataPluginsDoc
+	feeds                       dataplugins.Catalog
 	enforceDataPlugins          bool
 	custodyMu                   sync.Mutex
 	custodySvc                  *custody.Service
@@ -335,6 +339,18 @@ PRAGMA user_version=%d;`, StateSchema)); e != nil {
 		return nil, err
 	}
 	store := &Store{accounts: tradeaccounts.OpenBook(dir), factories: factories, db: db, dir: dir, now: time.Now, bootID: update.NewProbe(), rpcAdmission: rpcActivationEnabled, taskSecrets: secrets, busNotifyCh: make(chan struct{})}
+	store.feeds = dataplugins.Catalog{LowCredits: store.notifyLowCredits,
+		Dir: dir, Now: func() time.Time { return store.now() }, ReadPrivate: readPrivateFile, WritePrivate: WritePrivateJSON, Seal: store.sealPluginValue, Unseal: store.unsealPluginValue,
+		LoadedMarket: store.loadedMarketDataService, LoadedIntel: store.loadedWorldIntelService, OpenIntel: store.worldIntelService, ValidName: validName,
+		Fixture: func() bool { return store.providerFixture }, Transport: func(local bool) http.RoundTripper {
+			if store.marketDataTransport != nil {
+				return store.marketDataTransport
+			}
+			return getSharedSafeTransport(local)
+		},
+	}
+	store.deployment = hub.Deployment{Catalog: store.hubService, Tasks: store.tasksEngine, Research: store.quantLabService, Market: store.marketDataService, Desk: store.deskService, Trade: store.tradeService, Remember: store.Memory.CreateMemory, Dir: dir, Secrets: store.taskSecretSource, Now: func() time.Time { return store.now() }}
+	store.predictionKeys = tradeexec.PredictionKeys{Dir: dir, Seal: store.sealPluginValue, Unseal: store.unsealPluginValue, WritePrivate: WritePrivateJSON}
 	store.execution = &tradeexec.VenueServices{
 		TradeAccounts: store.tradeAccounts, IsGlobalKillActive: store.isGlobalKillActive,
 		Reviews: &store.reviews,
@@ -359,8 +375,8 @@ PRAGMA user_version=%d;`, StateSchema)); e != nil {
 		ReadPrivate: readPrivateFile, WritePrivate: WritePrivateJSON,
 		InvalidatePrediction: func() {
 			if rt, rErr := store.predictionsService(); rErr == nil && rt != nil {
-				rt.client.InvalidateReadinessCache("")
-				rt.client.InvalidatePositionsCache("")
+				rt.Client.InvalidateReadinessCache("")
+				rt.Client.InvalidatePositionsCache("")
 			}
 		},
 		Dir: dir, Backend: store.custodyBackend, Live: store.liveCustodyEnabled,
@@ -368,7 +384,7 @@ PRAGMA user_version=%d;`, StateSchema)); e != nil {
 		Accounts: store.accounts, Trading: store.tradeService, Stop: store.syncGlobalKill,
 		Tokens: store.solTokens, AccountReader: store.walletAccountReader, QuoteSwap: store.solanaExecution().QuoteSwap,
 		Client: store.sharedPublicHTTPClient, CustomTransport: func() bool { return store.marketDataTransport != nil },
-		Endpoint: store.resolveWatchRPCEndpoint, PublicWatch: store.hl.PublicWatch, PublishWatch: store.publishWatch,
+		Endpoint: store.feeds.ResolveWatchRPCEndpoint, PublicWatch: store.hl.PublicWatch, PublishWatch: store.publishWatch,
 		EVMQuota: store.checkEVMRPCQuota, EVMUsage: store.recordEVMRPCUsage, SolanaUsage: store.recordSolanaRPCUsage,
 		ActiveFeeTier: store.ActiveFeeTier,
 		Quota: func(ctx context.Context, service, source string) string {
@@ -458,7 +474,7 @@ func (s *Store) closeWorkspaceServices() error {
 	s.AI.LockAIConnection()
 	providers.EvictCodexAppServerSessions()
 	s.closeCLIMCPBridge()
-	v2Err := s.agentV2.detach().close()
+	v2Err := s.agentV2.detach().Close()
 	tgErr := closeService(&s.telegramSvc)
 	autoErr := closeService(&s.automationSvc)
 	s.tradeMu.Lock()

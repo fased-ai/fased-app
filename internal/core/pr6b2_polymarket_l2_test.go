@@ -103,7 +103,7 @@ func TestPR6B2PolymarketL2AuthSealedFailClosedCancelAndSync(t *testing.T) {
 	if err != nil {
 		t.Fatalf("predictionsService: %v", err)
 	}
-	rt.client = predictions.NewPolymarketClient(predictions.ClientConfig{
+	rt.Client = predictions.NewPolymarketClient(predictions.ClientConfig{
 		GammaBase:   mockCLOB.URL,
 		CLOBBase:    mockCLOB.URL,
 		HTTPClient:  mockCLOB.Client(),
@@ -124,7 +124,7 @@ func TestPR6B2PolymarketL2AuthSealedFailClosedCancelAndSync(t *testing.T) {
 	}
 
 	// 1. Status before derivation must be derived=false.
-	stBefore, err := s.GetPolymarketL2Status(ew.ID, "polygon")
+	stBefore, err := s.predictionKeys.GetPolymarketL2Status(ew.ID, "polygon")
 	if err != nil || stBefore.Derived {
 		t.Fatalf("expected derived=false before derive, got %+v err=%v", stBefore, err)
 	}
@@ -145,7 +145,7 @@ func TestPR6B2PolymarketL2AuthSealedFailClosedCancelAndSync(t *testing.T) {
 	}
 
 	// 2.5. Derive MUST fail closed when Live Mainnet Trading is disabled in custody vault.
-	if _, err := s.DerivePolymarketL2Credentials(ctx, ew.ID, "polygon"); err == nil {
+	if _, err := s.predictionExecution().DerivePolymarketL2Credentials(ctx, ew.ID, "polygon"); err == nil {
 		t.Fatal("expected DerivePolymarketL2Credentials to fail closed while Mainnet custody is disabled")
 	}
 	if _, err := cs.SetMainnetLiveEnabled(ctx, true, "owner"); err != nil {
@@ -153,7 +153,7 @@ func TestPR6B2PolymarketL2AuthSealedFailClosedCancelAndSync(t *testing.T) {
 	}
 
 	// 3. Derive L2 creds via Custody V2 EIP-712 ClobAuth.
-	stAfter, err := s.DerivePolymarketL2Credentials(ctx, ew.ID, "polygon")
+	stAfter, err := s.predictionExecution().DerivePolymarketL2Credentials(ctx, ew.ID, "polygon")
 	if err != nil {
 		t.Fatalf("DerivePolymarketL2Credentials: %v", err)
 	}
@@ -161,7 +161,7 @@ func TestPR6B2PolymarketL2AuthSealedFailClosedCancelAndSync(t *testing.T) {
 		t.Fatalf("unexpected L2 status after derive: %+v sawL1=%v", stAfter, sawL1Derive.Load())
 	}
 	// Verify on-disk sealed file has 0o600 permissions and ZERO plaintext secrets.
-	l2Path := s.polymarketL2FilePath()
+	l2Path := s.dir + "/predictions/l2-creds.json"
 	info, err := os.Stat(l2Path)
 	if err != nil {
 		t.Fatalf("stat l2-creds.json: %v", err)
@@ -201,7 +201,7 @@ func TestPR6B2PolymarketL2AuthSealedFailClosedCancelAndSync(t *testing.T) {
 	}
 
 	// 6. Cancel live order via DELETE /order -> updates SQLite status to cancelled.
-	cancelled, err := s.CancelPolymarketOrder(ctx, rec.ID)
+	cancelled, err := s.predictionExecution().CancelPolymarketOrder(ctx, rec.ID)
 	if err != nil || cancelled.Status != "cancelled" || !sawL2Cancel.Load() {
 		t.Fatalf("CancelPolymarketOrder failed: rec=%+v sawCancel=%v err=%v", cancelled, sawL2Cancel.Load(), err)
 	}
@@ -229,7 +229,7 @@ func TestPR6B2PolymarketL2AuthSealedFailClosedCancelAndSync(t *testing.T) {
 	} {
 		openPhase.Store(tc.phase)
 		got, e := s.predictionExecution().Sync(ctx, ew.ID, "polygon")
-		reconciled, found, readErr := rt.store.GetOrder(ctx, rec2.ID)
+		reconciled, found, readErr := rt.Store.GetOrder(ctx, rec2.ID)
 		if e != nil || readErr != nil || !found || got.UpdatedCount != tc.updated || reconciled.Status != tc.status {
 			t.Errorf("phase %d updated %d state %s: %v %v", tc.phase, got.UpdatedCount, reconciled.Status, e, readErr)
 		}
@@ -382,16 +382,39 @@ func TestOrderBoundaryPredictionCancellation(t *testing.T) {
 		{ExecutionMode: "live", Status: "closed_live", WalletID: "w", Network: "polygon", VenueOrderID: "closed"},
 		{ExecutionMode: "unknown", Status: "submitted_live", WalletID: "w", Network: "polygon", VenueOrderID: "wrong"},
 	} {
-		saved, err := rt.store.SaveOrder(t.Context(), rec)
+		saved, err := rt.Store.SaveOrder(t.Context(), rec)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = s.CancelPolymarketOrder(t.Context(), saved.ID); err == nil {
+		if _, err = s.predictionExecution().CancelPolymarketOrder(t.Context(), saved.ID); err == nil {
 			t.Errorf("cancelled %s %s without live evidence", rec.ExecutionMode, rec.Status)
 		}
-		got, found, err := rt.store.GetOrder(t.Context(), saved.ID)
+		got, found, err := rt.Store.GetOrder(t.Context(), saved.ID)
 		if err != nil || !found || got.Status != rec.Status {
 			t.Errorf("status changed to %s (%v)", got.Status, err)
+		}
+	}
+}
+
+func TestPredictionCredentialIdentity(t *testing.T) {
+	s := &Store{dir: t.TempDir()}
+	s.predictionKeys.Dir = s.dir
+	for _, raw := range []string{
+		`{"version":1,"entries":{"abc:137":{"walletId":"other","chainId":137}}}`,
+		`{"version":1,"entries":{"abc:137":{"walletId":"abc","chainId":80002}}}`,
+		`{"version":2,"entries":{}}`,
+	} {
+		if err := os.MkdirAll(s.dir+"/predictions", 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(s.dir+"/predictions/l2-creds.json", []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if st, err := s.predictionKeys.GetPolymarketL2Status("abc", "polygon"); err == nil || st.Derived {
+			t.Errorf("accepted mismatched record %s", raw)
+		}
+		if _, err := s.predictionKeys.LoadCredentials("abc", 137); err == nil {
+			t.Errorf("credential reader accepted %s", raw)
 		}
 	}
 }

@@ -20,7 +20,7 @@ func TestSQLiteQuickCheckAndWALCheckpoint(t *testing.T) {
 	}
 
 	// Initialize agents.sqlite too and verify WAL checkpoint covers both DBs cleanly.
-	if _, err := s.CreateThread(context.Background(), "wen-operator", "Checkpoint check", "", ""); err != nil {
+	if _, err := s.History.CreateThread(context.Background(), "wen-operator", "Checkpoint check", "", ""); err != nil {
 		t.Fatalf("CreateThread failed: %v", err)
 	}
 	if err := s.CheckpointWAL(context.Background()); err != nil {

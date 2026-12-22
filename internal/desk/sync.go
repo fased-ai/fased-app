@@ -15,7 +15,6 @@ import (
 	"github.com/fased-ai/fased-app/internal/trade"
 	"github.com/fased-ai/fased-app/internal/tradeaccounts"
 	"github.com/fased-ai/fased-app/internal/tradeexec"
-	"github.com/fased-ai/fased-app/internal/wallets"
 )
 
 type Sources struct {
@@ -28,7 +27,7 @@ type Sources struct {
 	MarketDataService      func() (*marketdata.Service, error)
 	CustodyBackend         func() (custody.Backend, error)
 	SolTokens              func() (*soltokens.Engine, error)
-	PredictionTargets      func(context.Context, custody.Backend, string) ([]wallets.PredictionTarget, error)
+	PredictionTargets      func(context.Context, custody.Backend, string) ([]tradeaccounts.PredictionTarget, error)
 	FetchVenueAccountFills func(context.Context, string) ([]hyperliquid.UserFill, error)
 	Fixture                func(string) bool
 	Predictions            func() (*predictions.PolymarketClient, error)

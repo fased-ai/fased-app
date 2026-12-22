@@ -1,6 +1,8 @@
 package quantlab
 
 import (
+	"github.com/fased-ai/fased-app/internal/worldintel"
+
 	"context"
 	"errors"
 	"math"
@@ -328,4 +330,54 @@ func medianFloat64(xs []float64) float64 {
 		return cp[m]
 	}
 	return (cp[m-1] + cp[m]) / 2.0
+}
+
+type NewsStudyQuery struct {
+	NewsEventStudyRequest
+	Category string `json:"category,omitempty"`
+	Catalyst string `json:"catalyst,omitempty"`
+	Ticker   string `json:"ticker,omitempty"`
+	Limit    int    `json:"limit,omitempty"`
+}
+
+func (s *Service) StudyStories(ctx context.Context, req NewsStudyQuery, load func() (*worldintel.Service, error)) (NewsEventStudyReport, error) {
+	if strings.TrimSpace(req.Symbol) == "" {
+		req.Symbol = "BTC"
+	}
+	events := req.Events
+	if len(events) == 0 {
+		if wi, wErr := load(); wErr == nil && wi != nil {
+			lim := req.Limit
+			if lim <= 0 || lim > 100 {
+				lim = 30
+			}
+			stories, sErr := wi.ListStories(ctx, worldintel.StoryFilter{
+				Category: req.Category,
+				Catalyst: req.Catalyst,
+				Ticker:   req.Ticker,
+				Limit:    lim,
+			})
+			if sErr == nil {
+				events = make([]NewsStudyEvent, 0, len(stories))
+				for _, st := range stories {
+					dir := 1
+					if strings.EqualFold(st.Sentiment, "bearish") {
+						dir = -1
+					}
+					events = append(events, NewsStudyEvent{
+						StoryID:        st.StoryID,
+						Title:          st.Title,
+						Category:       st.Category,
+						Catalyst:       st.Catalyst,
+						Direction:      dir,
+						ReceivedAtMs:   st.ReceivedAtMs,
+						PublishedAtSec: st.PublishedAt,
+					})
+				}
+			}
+		}
+	}
+
+	req.Events = events
+	return s.RunNewsEventStudy(ctx, req.NewsEventStudyRequest)
 }

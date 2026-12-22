@@ -41,6 +41,7 @@ type Config struct {
 	FundingRateReader  func(ctx context.Context, venue, symbol string) (rate8hBps float64, ok bool)
 	FastLaneReader     func() *FastLaneTelemetry
 	ExternalKillActive func(ctx context.Context) bool
+	PauseTrading       func(context.Context, string) error
 	ExecutionProfile   func() string
 	BindAccount        func(context.Context, OrderRequest) (AccountScope, error)
 	OnVerifiedFill     func(context.Context, Effect) bool
@@ -2758,7 +2759,28 @@ func drawdownMembership(rows []DrawdownVenueBreakdown) string {
 // and trips the Portfolio Drawdown Circuit Breaker when enabled thresholds are breached.
 // Returns (status, newlyTripped, error).
 func (s *Service) EvaluateDrawdown(ctx context.Context, totalEquityUSD, unrealizedPnLUSD float64, venues []DrawdownVenueBreakdown) (PortfolioDrawdownStatus, bool, error) {
-	return s.drawdown(ctx, totalEquityUSD, unrealizedPnLUSD, venues, true)
+	status, trip, err := s.drawdown(ctx, totalEquityUSD, unrealizedPnLUSD, venues, true)
+	if err != nil || !status.Enabled || !status.Tripped {
+		return status, trip, err
+	}
+	// The alert is edge-triggered. Recheck remaining active work while the
+	// breaker is latched, including after a partial write or process restart.
+	action := strings.ToLower(strings.TrimSpace(status.Action))
+	if action == DrawdownActionHalveSizing {
+		return status, trip, nil
+	}
+	reason := strings.TrimSpace(status.TrippedReason)
+	if reason == "" {
+		reason = "Portfolio daily drawdown circuit breaker tripped"
+	}
+	if s.cfg.PauseTrading != nil {
+		err = s.cfg.PauseTrading(ctx, reason)
+	}
+	if action == DrawdownActionFlattenPaperAndPause || action == DrawdownActionFlattenAllReduceOnly {
+		_, closeErr := s.FlattenAllPaperPositions(ctx, reason)
+		err = errors.Join(err, closeErr)
+	}
+	return status, trip, err
 }
 
 // ReadDrawdown projects a snapshot without rolling persisted policy or invoking any breaker.
@@ -2927,12 +2949,17 @@ func (s *Service) ResetDrawdownBreaker(ctx context.Context, currentEquityUSD flo
 
 // FlattenAllPaperPositions closes every open paper position at its current mark price (used by drawdown breaker).
 func (s *Service) FlattenAllPaperPositions(ctx context.Context, reason string) (int, error) {
-	positions, err := s.ListPaperPositions(ctx, "open", 200)
+	s.flushDirtyPaperMarks(ctx)
+	positions, err := s.store.openPaperPositions(ctx)
 	if err != nil {
 		return 0, err
 	}
 	closed := 0
+	var first error
 	for _, pos := range positions {
+		if err := ctx.Err(); err != nil {
+			return closed, err
+		}
 		if pos.Quantity <= 0 {
 			continue
 		}
@@ -2955,9 +2982,11 @@ func (s *Service) FlattenAllPaperPositions(ctx context.Context, reason string) (
 		})
 		if sErr == nil {
 			closed++
+		} else if first == nil {
+			first = sErr
 		}
 	}
-	return closed, nil
+	return closed, first
 }
 
 // ListPaperPositions returns paper positions up to limit (max 2500) without snapshot truncation.
@@ -3064,7 +3093,7 @@ func (s *Service) ActivePaperFeedTargets(ctx context.Context) [][2]string {
 		return nil
 	}
 	s.opMu.Lock()
-	openPos, _ := s.store.listPaperPositions(ctx, "open", 500)
+	openPos, _ := s.store.openPaperPositions(ctx)
 	activePlans, _ := s.store.listPlans(ctx, StatusActive, 200)
 	s.opMu.Unlock()
 

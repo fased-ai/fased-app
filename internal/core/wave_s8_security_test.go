@@ -20,15 +20,15 @@ func TestWaveS8TaintPersistenceDelegationAndNonceFraming(t *testing.T) {
 	s := fixtureStore(t)
 	ctx := t.Context()
 
-	th, err := s.CreateThread(ctx, "", "Taint Persistence Test", "", "")
+	th, err := s.History.CreateThread(ctx, "", "Taint Persistence Test", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ts, _ := s.GetThreadTaint(ctx, th.ID); ts != 0 {
+	if ts, _ := s.History.GetThreadTaint(ctx, th.ID); ts != 0 {
 		t.Fatalf("expected fresh thread untainted, got %d", ts)
 	}
-	s.MarkThreadTainted(ctx, th.ID, "tool:web_search")
-	ts, reason := s.GetThreadTaint(ctx, th.ID)
+	s.History.MarkThreadTainted(ctx, th.ID, "tool:web_search")
+	ts, reason := s.History.GetThreadTaint(ctx, th.ID)
 	if ts == 0 || reason != "tool:web_search" {
 		t.Fatalf("expected persisted thread taint, got ts=%d reason=%q", ts, reason)
 	}

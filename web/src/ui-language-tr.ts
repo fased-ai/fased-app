@@ -497,6 +497,7 @@ export const trCopy: Record<string, string> = {
   "Signer update / storage hold": "İmzalayıcı güncelleme / depolama bekletmesi",
   Task: "Görev",
   "Task details": "Görev detayları",
+  "Task details unavailable": "Görev detayları kullanılamıyor",
   "Task kind": "Görev türü",
   "Task:": "Görev:",
   "Unavailable model:": "Kullanılamayan model:",

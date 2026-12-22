@@ -1,15 +1,15 @@
-package core
+package hub
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"strings"
 
-	"github.com/fased-ai/fased-app/internal/hub"
 	"github.com/fased-ai/fased-app/internal/tasks"
+	"math"
 )
 
 func roundProof2(v float64) float64 {
@@ -19,10 +19,10 @@ func roundProof2(v float64) float64 {
 	return math.Round(v*100) / 100
 }
 
-// buildAnonymizedPaperProof summarizes closed Paper trading positions for a specific task
+// paperProof summarizes closed Paper trading positions for a specific task
 // over the trailing windowDays (7–30 days) with zero wallet addresses, account IDs, or symbols.
-func (s *Store) buildAnonymizedPaperProof(ctx context.Context, taskID string, windowDays int) *hub.PaperJournalProof {
-	nowSec := s.now().Unix()
+func (s *Deployment) paperProof(ctx context.Context, taskID string, windowDays int) *PaperJournalProof {
+	nowSec := s.Now().Unix()
 	if windowDays < 7 {
 		windowDays = 7
 	} else if windowDays > 30 {
@@ -38,7 +38,7 @@ func (s *Store) buildAnonymizedPaperProof(ctx context.Context, taskID string, wi
 		netPnL     float64
 	)
 
-	if ts, err := s.tradeService(); err == nil && ts != nil {
+	if ts, err := s.Trade(); err == nil && ts != nil {
 		if snap, sErr := ts.GetSnapshot(ctx); sErr == nil {
 			for _, pos := range snap.PaperPositions {
 				if taskID != "" && strings.TrimSpace(pos.TaskID) != strings.TrimSpace(taskID) {
@@ -78,7 +78,7 @@ func (s *Store) buildAnonymizedPaperProof(ctx context.Context, taskID string, wi
 		pf = 99.99
 	}
 
-	return &hub.PaperJournalProof{
+	return &PaperJournalProof{
 		WindowDays:   windowDays,
 		TradeCount:   tradeCount,
 		WinRatePct:   winRate,
@@ -89,14 +89,14 @@ func (s *Store) buildAnonymizedPaperProof(ctx context.Context, taskID string, wi
 	}
 }
 
-// forkHubTaskFlowPackage creates a local Paper+Draft+Manual+Tainted Task clone from a verified
+// ForkTask creates a local Paper+Draft+Manual+Tainted Task clone from a verified
 // Hub KindTaskFlow package and exports an author-signed forked Hub package carrying forkedFrom lineage.
-func (s *Store) forkHubTaskFlowPackage(ctx context.Context, packageID, name, authorName, version string, bindings *hub.InstallBindings) (map[string]any, error) {
+func (s *Deployment) ForkTask(ctx context.Context, packageID, name, authorName, version string, bindings *InstallBindings) (map[string]any, error) {
 	packageID = strings.TrimSpace(packageID)
 	if packageID == "" {
 		return nil, errors.New("packageId required")
 	}
-	rt, err := s.hubService()
+	rt, err := s.Catalog()
 	if err != nil {
 		return nil, err
 	}
@@ -104,11 +104,11 @@ func (s *Store) forkHubTaskFlowPackage(ctx context.Context, packageID, name, aut
 	if err != nil {
 		return nil, err
 	}
-	if src.Kind != hub.KindTaskFlow {
+	if src.Kind != KindTaskFlow {
 		return nil, fmt.Errorf("only task_flow packages can be forked (got %q)", src.Kind)
 	}
 
-	var flow hubTaskFlowPayload
+	var flow TaskFlowPayload
 	if err := json.Unmarshal([]byte(src.Payload), &flow); err != nil {
 		return nil, fmt.Errorf("invalid task_flow payload: %w", err)
 	}
@@ -118,7 +118,7 @@ func (s *Store) forkHubTaskFlowPackage(ctx context.Context, packageID, name, aut
 		}
 	}
 
-	eng, err := s.tasksEngine()
+	eng, err := s.Tasks()
 	if err != nil {
 		return nil, err
 	}
@@ -181,7 +181,7 @@ func (s *Store) forkHubTaskFlowPackage(ctx context.Context, packageID, name, aut
 
 	forkName := strings.TrimSpace(name)
 	if forkName == "" {
-		baseName := nonEmpty(strings.TrimSpace(flow.Name), src.Name)
+		baseName := cmp.Or(strings.TrimSpace(flow.Name), src.Name)
 		forkName = baseName + " Fork"
 	}
 
@@ -194,7 +194,7 @@ func (s *Store) forkHubTaskFlowPackage(ctx context.Context, packageID, name, aut
 			}
 			candidate := hubTaskFlowSlug(forkName)
 			for i := 2; i <= 50 && existingIDs[candidate]; i++ {
-				forkName = fmt.Sprintf("%s Fork %d", nonEmpty(strings.TrimSpace(flow.Name), src.Name), i)
+				forkName = fmt.Sprintf("%s Fork %d", cmp.Or(strings.TrimSpace(flow.Name), src.Name), i)
 				candidate = hubTaskFlowSlug(forkName)
 			}
 		}
@@ -203,7 +203,7 @@ func (s *Store) forkHubTaskFlowPackage(ctx context.Context, packageID, name, aut
 	created, err := eng.CreateTask(ctx, tasks.Task{
 		Name:           forkName,
 		GoalDomain:     domain,
-		GoalObjective:  nonEmpty(strings.TrimSpace(flow.GoalObjective), src.Description),
+		GoalObjective:  cmp.Or(strings.TrimSpace(flow.GoalObjective), src.Description),
 		ScheduleKind:   schedKind,
 		ScheduleSpec:   schedSpec,
 		ExecMode:       execMode,
@@ -216,7 +216,7 @@ func (s *Store) forkHubTaskFlowPackage(ctx context.Context, packageID, name, aut
 		Attachments:      att,
 		Constraints:      con,
 		ReflectionPolicy: ref,
-		WorkflowGraph:    sanitizeWorkflowGraphForExport(flow.WorkflowGraph),
+		WorkflowGraph:    SanitizeWorkflowGraphForExport(flow.WorkflowGraph),
 		TemplateID:       src.ID,
 		Status:           tasks.StatusDraft,
 		Tainted:          true,
@@ -226,19 +226,19 @@ func (s *Store) forkHubTaskFlowPackage(ctx context.Context, packageID, name, aut
 		return nil, err
 	}
 
-	forkOrigin := &hub.ForkOrigin{
+	forkOrigin := &ForkOrigin{
 		PackageID: src.ID,
 		Version:   src.Version,
 		SHA256:    src.PayloadSHA256,
 		Author:    src.AuthorName,
 	}
 
-	forkedPkg, err := s.exportTaskAsHubPackageWithOptions(
+	forkedPkg, err := s.ExportTask(
 		ctx,
 		created.ID,
 		authorName,
 		src.Description,
-		nonEmpty(strings.TrimSpace(version), "1.0.0"),
+		cmp.Or(strings.TrimSpace(version), "1.0.0"),
 		0,
 		0,
 		forkOrigin,

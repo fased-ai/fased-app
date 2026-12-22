@@ -210,3 +210,40 @@ func TestPortfolioConflictingEvidence(t *testing.T) {
 		t.Error("markers hid conflicting history")
 	}
 }
+
+func TestPortfolioInvalidDeltaAndSlotOrder(t *testing.T) {
+	buy := custody.OnchainTxRecord{Status: "confirmed", Cluster: "devnet", Signature: "z-buy", Direction: "swap", BlockTime: 1700000000, Slot: 700, TokenDeltas: []custody.OnchainTokenDelta{
+		{Mint: onchain.SOL, DeltaHuman: "2", Opening: "0", Closing: "2"}, {Mint: onchain.USDC, DeltaHuman: "-10", Opening: "10", Closing: "0"},
+	}}
+	sell := buy
+	sell.Signature, sell.Slot = "a-sell", 701
+	sell.TokenDeltas = []custody.OnchainTokenDelta{{Mint: onchain.SOL, DeltaHuman: "-1", Opening: "2", Closing: "1"}, {Mint: onchain.USDC, DeltaHuman: "7", Opening: "0", Closing: "7"}}
+	w := walletHistory{}
+	s := Source{Now: time.Now, Custody: func() (custody.Backend, error) { return w, nil }, Tokens: func() (*soltokens.Engine, error) { return nil, nil }, Watch: func() ([]walletsvc.WatchedWallet, error) { return nil, nil }}
+	older := sell
+	older.Slot = 0
+	for _, rows := range [][]custody.OnchainTxRecord{{sell, buy, sell}, {buy, sell, buy}, {older, buy, sell}, {sell, buy, older}} {
+		w.rows = rows
+		p, err := s.BuildWalletSolanaPnL(t.Context(), "w")
+		v := p.ByMint[onchain.SOL]
+		if err != nil || v.NetPosition != 1 || v.CostBasisUSD != 5 || v.RealizedPnLUSD != 2 {
+			t.Errorf("same-second position %+v, err=%v", v, err)
+		}
+		if m, err := s.SwapMarkers(t.Context(), "w", onchain.SOL, 10); err != nil || len(m.Markers) != 2 || m.Markers[0].TxSignature != buy.Signature {
+			t.Errorf("slot order lost: %+v %v", m.Markers, err)
+		}
+	}
+	older.Slot = sell.Slot + 1
+	w.rows = []custody.OnchainTxRecord{sell, older}
+	if _, err := s.BuildWalletSolanaPnL(t.Context(), "w"); err == nil {
+		t.Error("accepted conflicting slots for the same receipt")
+	}
+	sell.TokenDeltas[0].DeltaHuman = "bad"
+	w.rows = []custody.OnchainTxRecord{buy, sell}
+	if _, err := s.BuildWalletSolanaPnL(t.Context(), "w"); err == nil {
+		t.Error("malformed sale omitted from PnL")
+	}
+	if _, err := s.SwapMarkers(t.Context(), "w", onchain.SOL, 10); err == nil {
+		t.Error("malformed sale omitted from markers")
+	}
+}

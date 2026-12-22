@@ -45,7 +45,7 @@ func TestQwenRetiredPortalSignInPreservesAccountsAndWork(t *testing.T) {
 			}
 		}
 	}
-	if threads, err := s.ListThreads(t.Context(), "", false); err != nil || len(threads) != 0 {
+	if threads, err := s.History.ListThreads(t.Context(), "", false); err != nil || len(threads) != 0 {
 		t.Fatal("sign-in setup created unexpected threads", len(threads), err)
 	}
 

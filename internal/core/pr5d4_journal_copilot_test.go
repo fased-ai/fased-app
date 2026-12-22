@@ -212,12 +212,12 @@ func TestPR5D4_ToolRegistryAndSecurityInvariants(t *testing.T) {
 func TestPR5D4_AgentV2VisionValidationAndProviders(t *testing.T) {
 	tinyPNG := base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"))
 	// Validation checks.
-	if _, err := validateAgentV2Images([]AgentV2ImageAttachment{
+	if _, err := agents.ValidateImages([]AgentV2ImageAttachment{
 		{MediaType: "image/svg+xml", Data: tinyPNG},
 	}); err == nil {
 		t.Fatal("expected SVG MIME to be rejected")
 	}
-	if _, err := validateAgentV2Images([]AgentV2ImageAttachment{
+	if _, err := agents.ValidateImages([]AgentV2ImageAttachment{
 		{MediaType: "image/png", Data: tinyPNG},
 		{MediaType: "image/png", Data: tinyPNG},
 		{MediaType: "image/png", Data: tinyPNG},
@@ -225,12 +225,12 @@ func TestPR5D4_AgentV2VisionValidationAndProviders(t *testing.T) {
 		t.Fatal("expected >2 images to be rejected")
 	}
 	oversized := base64.StdEncoding.EncodeToString(make([]byte, 1600*1024))
-	if _, err := validateAgentV2Images([]AgentV2ImageAttachment{
+	if _, err := agents.ValidateImages([]AgentV2ImageAttachment{
 		{MediaType: "image/png", Data: oversized},
 	}); err == nil {
 		t.Fatal("expected >1.5 MiB image to be rejected")
 	}
-	imgs, err := validateAgentV2Images([]AgentV2ImageAttachment{
+	imgs, err := agents.ValidateImages([]AgentV2ImageAttachment{
 		{MediaType: "", Data: "data:image/png;base64," + tinyPNG, Label: "BTC 1h"},
 	})
 	if err != nil || len(imgs) != 1 || imgs[0].MediaType != "image/png" || imgs[0].Data != tinyPNG {
@@ -314,11 +314,11 @@ func TestPR5D4_AgentV2VisionValidationAndProviders(t *testing.T) {
 
 	// Verify end-to-end fixture turn accepts transient image without persisting base64 into thread messages.
 	s := fixtureStore(t)
-	th, err := s.CreateThread(t.Context(), "trading-analyst", "Vision Copilot", "", "")
+	th, err := s.History.CreateThread(t.Context(), "trading-analyst", "Vision Copilot", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	runRes, err := s.RunAgentV2Turn(t.Context(), th.ID, AgentV2PromptInput{
+	runRes, err := s.Turns.Run(t.Context(), th.ID, AgentV2PromptInput{
 		Content: "Analyze the attached BTC chart.",
 		Images: []AgentV2ImageAttachment{{
 			MediaType: "image/png",

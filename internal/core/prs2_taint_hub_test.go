@@ -23,19 +23,19 @@ func TestPRS2ApprovalResolutionPreservesTaintAndThreadID(t *testing.T) {
 	s := fixtureStore(t)
 	ctx := t.Context()
 
-	th, err := s.CreateThread(ctx, "trading-analyst", "Tainted Draft Task Thread", "", "")
+	th, err := s.History.CreateThread(ctx, "trading-analyst", "Tainted Draft Task Thread", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.MarkThreadTainted(ctx, th.ID, "tool:web_search")
+	s.History.MarkThreadTainted(ctx, th.ID, "tool:web_search")
 
 	// GetThread MUST hydrate thread.TaintedAt so UI can suppress visual action cards.
-	det, err := s.GetThread(ctx, th.ID)
+	det, err := s.History.GetThread(ctx, th.ID)
 	if err != nil || det.Thread.TaintedAt == 0 {
 		t.Fatalf("expected GetThread to hydrate TaintedAt, got %+v err=%v", det.Thread, err)
 	}
 
-	msg, err := s.AppendMessage(ctx, AgentV2Message{
+	msg, err := s.History.AppendMessage(ctx, AgentV2Message{
 		ThreadID: th.ID,
 		Role:     "assistant",
 		Content:  "Proposing task",
@@ -45,7 +45,7 @@ func TestPRS2ApprovalResolutionPreservesTaintAndThreadID(t *testing.T) {
 		t.Fatal(err)
 	}
 	argsJSON := `{"name":"Tainted Auto Attempt","goalDomain":"news","scheduleKind":"interval","intervalSec":300,"execMode":"ai","approvalPolicy":"auto"}`
-	tc, err := s.CreateToolCall(ctx, AgentToolCall{
+	tc, err := s.History.CreateToolCall(ctx, AgentToolCall{
 		ThreadID:  th.ID,
 		MessageID: msg.ID,
 		CallID:    "call_tainted_1",
@@ -57,7 +57,7 @@ func TestPRS2ApprovalResolutionPreservesTaintAndThreadID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ap, err := s.CreateApproval(ctx, AgentApproval{
+	ap, err := s.History.CreateApproval(ctx, AgentApproval{
 		ThreadID:    th.ID,
 		MessageID:   msg.ID,
 		ToolCallID:  tc.ID,
@@ -71,11 +71,11 @@ func TestPRS2ApprovalResolutionPreservesTaintAndThreadID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !s.IsApprovalTainted(ctx, ap.ID) {
+	if !s.History.IsApprovalTainted(ctx, ap.ID) {
 		t.Fatal("CreateApproval with Tainted=true must persist into approval_taint")
 	}
 
-	if _, err := s.ResolveAgentV2ApprovalWithSecret(ctx, ap.ID, "approve", "ok", nil, false, nil); err != nil {
+	if _, err := s.Turns.ResolveApproval(ctx, ap.ID, "approve", "ok", nil, false, nil); err != nil {
 		t.Fatalf("ResolveAgentV2ApprovalWithSecret failed: %v", err)
 	}
 
@@ -217,7 +217,7 @@ func TestPRS2HubLocalCollisionCopyOverwriteAndTaskPause(t *testing.T) {
 	}
 
 	// 1. Version/hash mismatch MUST fail closed with ErrInstallHashMismatch.
-	if _, err := s.installAndDeployHubPackageWithRequest(ctx, hub.InstallRequest{
+	if _, err := s.deployment.Install(ctx, hub.InstallRequest{
 		ID:            pub.ID,
 		PayloadSHA256: strings.Repeat("0", 64),
 	}); !errors.Is(err, hub.ErrInstallHashMismatch) {
@@ -225,7 +225,7 @@ func TestPRS2HubLocalCollisionCopyOverwriteAndTaskPause(t *testing.T) {
 	}
 
 	// 2. Default install colliding with local custom script MUST fail with ErrLocalCollision.
-	if _, err := s.installAndDeployHubPackageWithRequest(ctx, hub.InstallRequest{
+	if _, err := s.deployment.Install(ctx, hub.InstallRequest{
 		ID:            pub.ID,
 		Version:       pub.Version,
 		PayloadSHA256: pub.PayloadSHA256,
@@ -234,7 +234,7 @@ func TestPRS2HubLocalCollisionCopyOverwriteAndTaskPause(t *testing.T) {
 	}
 
 	// 3. InstallAsCopy deploys under hub-custom-momentum without clobbering local script.
-	copiedPkg, err := s.installAndDeployHubPackageWithRequest(ctx, hub.InstallRequest{
+	copiedPkg, err := s.deployment.Install(ctx, hub.InstallRequest{
 		ID:            pub.ID,
 		Version:       pub.Version,
 		PayloadSHA256: pub.PayloadSHA256,
@@ -252,7 +252,7 @@ func TestPRS2HubLocalCollisionCopyOverwriteAndTaskPause(t *testing.T) {
 	}
 
 	// 4. Explicit OverwriteConfirm overwrites script AND pauses/taints bound active task.
-	if _, err := s.installAndDeployHubPackageWithRequest(ctx, hub.InstallRequest{
+	if _, err := s.deployment.Install(ctx, hub.InstallRequest{
 		ID:               pub.ID,
 		Version:          pub.Version,
 		PayloadSHA256:    pub.PayloadSHA256,
@@ -302,7 +302,7 @@ func TestPRS2RecursiveWorkflowSanitizationEditGraphAndGovernorTaintLock(t *testi
 			},
 		},
 	}
-	clean := sanitizeWorkflowGraphForExport(g)
+	clean := hub.SanitizeWorkflowGraphForExport(g)
 	raw, _ := json.Marshal(clean)
 	text := string(raw)
 	for _, leaked := range []string{"sk-secret-value-123", "hooks.example.com", "Bearer secret", "deadbeef"} {
@@ -448,7 +448,7 @@ func TestPRS2CLIMCPResourceReadTaintAndCLIHardeningArgs(t *testing.T) {
 	}
 
 	// 2. Reading an untrusted MCP resource over CLI bridge MUST taint lease + thread and wrap output.
-	th, err := s.CreateThread(ctx, "trading-analyst", "CLI Resource Taint", "", "")
+	th, err := s.History.CreateThread(ctx, "trading-analyst", "CLI Resource Taint", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -478,7 +478,7 @@ func TestPRS2CLIMCPResourceReadTaintAndCLIHardeningArgs(t *testing.T) {
 	if !lease.Tainted.Load() || !callbackTainted {
 		t.Fatalf("expected lease & callback tainted after reading fased://hub/packages (lease=%v cb=%v)", lease.Tainted.Load(), callbackTainted)
 	}
-	if ts, _ := s.GetThreadTaint(ctx, th.ID); ts == 0 {
+	if ts, _ := s.History.GetThreadTaint(ctx, th.ID); ts == 0 {
 		t.Fatal("expected thread persisted tainted after reading untrusted CLI MCP resource")
 	}
 }

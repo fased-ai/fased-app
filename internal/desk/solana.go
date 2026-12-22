@@ -14,6 +14,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/soltokens"
 
 	"github.com/fased-ai/fased-app/internal/tradeexec"
+	walletsvc "github.com/fased-ai/fased-app/internal/wallets"
 )
 
 func (s *Sources) collectSolanaSwapJournalEntries(ctx context.Context) ([]JournalEntry, map[string]string, bool) {
@@ -33,7 +34,7 @@ func (s *Sources) collectSolanaSwapJournalEntries(ctx context.Context) ([]Journa
 	partial := false
 	var out []JournalEntry
 	mintByEntryID := make(map[string]string, 16)
-	for _, w := range accounting.ActiveWallets(wallets, false) {
+	for _, w := range walletsvc.AggregateWallets(wallets, walletsvc.OwnedWallets) {
 		window, ledger, err := accounting.ReadWallet(ctx, cs, w)
 		if err != nil || ts.RecordEffects(ctx, window.Effects()) != nil {
 			partial = true

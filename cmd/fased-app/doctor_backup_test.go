@@ -38,7 +38,7 @@ func TestLegacyRestoreDecisionStore(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "source")
 	st, err := core.OpenStore(src)
 	check(err)
-	thread, err := st.CreateThread(t.Context(), "wen-operator", "legacy recovery", "", "")
+	thread, err := st.History.CreateThread(t.Context(), "wen-operator", "legacy recovery", "", "")
 	check(errors.Join(err, st.Close()))
 	svc, err := trade.NewService(trade.Config{DataDir: src})
 	check(err)
@@ -161,7 +161,7 @@ func TestLegacyRestoreDecisionStore(t *testing.T) {
 			}
 			restored, err := core.OpenStore(dst)
 			check(err)
-			got, err := restored.GetThread(t.Context(), thread.ID)
+			got, err := restored.History.GetThread(t.Context(), thread.ID)
 			check(errors.Join(err, restored.Close()))
 			trader, err := trade.NewService(trade.Config{DataDir: dst})
 			check(err)
@@ -191,7 +191,7 @@ func TestDoctorAndBackupRestoreLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenStore failed: %v", err)
 	}
-	th, err := store.CreateThread(t.Context(), "wen-operator", "Backup Continuity Thread", "", "")
+	th, err := store.History.CreateThread(t.Context(), "wen-operator", "Backup Continuity Thread", "", "")
 	if err != nil {
 		t.Fatalf("CreateThread failed: %v", err)
 	}
@@ -234,7 +234,7 @@ func TestDoctorAndBackupRestoreLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenStore on restored dir failed: %v", err)
 	}
-	detail, err := restored.GetThread(t.Context(), th.ID)
+	detail, err := restored.History.GetThread(t.Context(), th.ID)
 	if err != nil || detail.Thread.Title != "Backup Continuity Thread" {
 		t.Fatalf("restored thread mismatch: detail=%+v err=%v", detail, err)
 	}

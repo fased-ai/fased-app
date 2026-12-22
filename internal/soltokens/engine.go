@@ -1654,6 +1654,27 @@ LIMIT 25`, "%"+qLower+"%", "%"+qLower+"%", q)
 	return results
 }
 
+// ParseMintBatch counts only distinct valid addresses against the endpoint limit.
+func ParseMintBatch(raw string, limit int) []string {
+	if limit <= 0 {
+		return nil
+	}
+	seen := make(map[string]bool)
+	var mints []string
+	for part := range strings.SplitSeq(raw, ",") {
+		mint, _, err := custody.ValidateSolanaPublicAddress(strings.TrimSpace(part))
+		if err != nil || seen[mint] {
+			continue
+		}
+		seen[mint] = true
+		mints = append(mints, mint)
+		if len(mints) == limit {
+			break
+		}
+	}
+	return mints
+}
+
 // LookupMints resolves token metadata across Pinned -> SQLite -> Jupiter v2 -> On-Chain Token-2022/Metaplex PDA.
 func (e *Engine) LookupMints(ctx context.Context, mints []string, reader AccountReader) map[string]TokenMeta {
 	out := make(map[string]TokenMeta, len(mints))

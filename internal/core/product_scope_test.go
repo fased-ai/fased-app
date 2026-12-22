@@ -1,6 +1,8 @@
 package core
 
 import (
+	"github.com/fased-ai/fased-app/internal/dataplugins"
+
 	"net/http"
 	"os"
 	"path/filepath"
@@ -8,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/agents"
+	"github.com/fased-ai/fased-app/internal/custody"
 )
 
 func TestPublicScopeReviewRoutes(t *testing.T) {
@@ -77,14 +80,14 @@ func TestPublicScopeToolCatalog(t *testing.T) {
 
 func TestPublicScopeSavedProviders(t *testing.T) {
 	st := fixtureStore(t)
-	retired := dataPluginRecord{ID: "alpaca-news-ws", BuiltIn: true, Enabled: true, Endpoint: "https://old.invalid"}
-	broker := dataPluginRecord{ID: "ibkr", BuiltIn: true, Enabled: true, DataFeedEnabled: true, Endpoint: "https://broker.invalid"}
-	custom := dataPluginRecord{ID: "custom-feed", Enabled: true, TradingEnabled: true}
-	if err := WritePrivateJSON(st.dataPluginsPath(), dataPluginsDoc{Version: 1, Plugins: []dataPluginRecord{retired, broker, custom}}); err != nil {
+	retired := dataplugins.Record{ID: "alpaca-news-ws", BuiltIn: true, Enabled: true, Endpoint: "https://old.invalid"}
+	broker := dataplugins.Record{ID: "ibkr", BuiltIn: true, Enabled: true, DataFeedEnabled: true, Endpoint: "https://broker.invalid"}
+	custom := dataplugins.Record{ID: "custom-feed", Enabled: true, TradingEnabled: true}
+	if err := WritePrivateJSON(st.feeds.DataPluginsPath(), dataplugins.Document{Version: 1, Plugins: []dataplugins.Record{retired, broker, custom}}); err != nil {
 		t.Fatal(err)
 	}
-	st.dataPlugins = nil
-	doc, err := st.loadDataPluginsLocked()
+	st.feeds.Invalidate()
+	doc, err := st.feeds.ListDataPlugins()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,10 +107,10 @@ func TestPublicScopeSavedProviders(t *testing.T) {
 	if !found {
 		t.Fatal("custom feed lost or trade-enabled")
 	}
-	if err = st.saveDataPluginsLocked(doc); err != nil {
+	if _, err = st.feeds.UpdateDataPlugin(t.Context(), custom.ID, dataplugins.DataPluginPatch{}); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile(st.dataPluginsPath())
+	raw, err := os.ReadFile(st.feeds.DataPluginsPath())
 	if err != nil || !strings.Contains(string(raw), retired.Endpoint) || !strings.Contains(string(raw), broker.Endpoint) {
 		t.Fatal("inactive settings lost")
 	}
@@ -115,7 +118,7 @@ func TestPublicScopeSavedProviders(t *testing.T) {
 
 func TestPublicScopeNoRetiredProof(t *testing.T) {
 	for _, action := range []string{"panic-evacuate", "export-raw-key"} {
-		if act, _ := normalizeStepUpScope(action, "fixture"); act != "" || signerActionRequiresOwnerProof(action) {
+		if act, _ := custody.NormalizeOwnerScope(action, "fixture"); act != "" || signerActionRequiresOwnerProof(action) {
 			t.Errorf("retired step-up still available: %s", action)
 		}
 	}

@@ -546,6 +546,30 @@ func (e *Engine) Pause(ctx context.Context, id, reason string) (Task, error) {
 	return e.transition(ctx, id, StatusPaused, reason, nil)
 }
 
+// PauseTrading applies a breaker to every active trading task, independent
+// of dashboard pagination. A replaced or stopped task must not be overwritten.
+func (e *Engine) PauseTrading(ctx context.Context, reason string) error {
+	active, err := e.store.listMatchingTasks(ctx, TaskFilter{GoalDomain: GoalTrading, Status: StatusActive})
+	if err != nil {
+		return err
+	}
+	var first error
+	for _, task := range active {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		reviewed := Control{Status: task.Status, Policy: ComputeTaskPolicyHash(task)}
+		paused, err := e.transition(ctx, task.ID, StatusPaused, reason, &reviewed)
+		if err == nil {
+			_, err = e.store.AddLesson(ctx, TaskLesson{TaskID: paused.ID, Category: "risk", Severity: "critical", Lesson: "Auto-paused by Portfolio Drawdown Circuit Breaker: " + reason, RevisionVersion: paused.ActiveRevision})
+		}
+		if err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
 func (e *Engine) StopTask(ctx context.Context, id, reason string) (Task, error) {
 	return e.transition(ctx, id, StatusStopped, reason, nil)
 }

@@ -717,9 +717,9 @@ func TestStepUpHeaderAndScopeContract(t *testing.T) {
 		if !signerActionRequiresOwnerProof(act) {
 			t.Fatalf("expected signerActionRequiresOwnerProof(%q) to be true", act)
 		}
-		normAct, normWID := normalizeStepUpScope(" "+act+" ", "")
+		normAct, normWID := custody.NormalizeOwnerScope(" "+act+" ", "")
 		if normAct != act || normWID != "*" {
-			t.Fatalf("normalizeStepUpScope(%q, \"\") = (%q, %q), want (%q, \"*\")", act, normAct, normWID, act)
+			t.Fatalf("custody.NormalizeOwnerScope(%q, \"\") = (%q, %q), want (%q, \"*\")", act, normAct, normWID, act)
 		}
 	}
 }

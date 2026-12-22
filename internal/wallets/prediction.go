@@ -124,11 +124,9 @@ func (s *Service) PredictionFunding(id string) (tradeaccounts.PredictionFunding,
 	return tradeaccounts.PredictionFunding{SignatureType: cfg.SignatureType, FunderAddress: cfg.FunderAddress}, err
 }
 
-type PredictionTarget struct{ ID, Address, FunderAddress, QueryAddress string }
-
 // Positions and journal use the same public query identity. A named
 // read-only view never confers the trading eligibility used in the ticket.
-func (s *Service) PredictionTargets(ctx context.Context, cs custody.Backend, id string) ([]PredictionTarget, error) {
+func (s *Service) PredictionTargets(ctx context.Context, cs custody.Backend, id string) ([]tradeaccounts.PredictionTarget, error) {
 	var ws []custody.EVMWalletPublic
 	if id != "" {
 		w, err := lookupEVM(ctx, cs, id)
@@ -149,7 +147,7 @@ func (s *Service) PredictionTargets(ctx context.Context, cs custody.Backend, id 
 	if err != nil {
 		return nil, err
 	}
-	var out []PredictionTarget
+	var out []tradeaccounts.PredictionTarget
 	seen := make(map[string]bool)
 	for _, w := range ws {
 		if id == "" && (w.Policy.Archived || w.Role == custody.EVMRoleWatch) {
@@ -162,7 +160,7 @@ func (s *Service) PredictionTargets(ctx context.Context, cs custody.Backend, id 
 			continue
 		}
 		seen[key] = true
-		out = append(out, PredictionTarget{w.ID, w.Address, funder, addr})
+		out = append(out, tradeaccounts.PredictionTarget{ID: w.ID, Address: w.Address, FunderAddress: funder, QueryAddress: addr})
 	}
 	return out, nil
 }

@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/netguard"
 )
 
@@ -114,7 +115,5 @@ func closeSharedCoreIdleConnections() {
 	if t := sharedSafeLoopbackTransport.Load(); t != nil {
 		t.CloseIdleConnections()
 	}
-	if t := publicMarketLiveTransport.Load(); t != nil {
-		t.CloseIdleConnections()
-	}
+	agents.ClosePublicIdleConnections()
 }

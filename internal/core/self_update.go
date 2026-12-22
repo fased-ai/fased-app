@@ -365,6 +365,15 @@ func (c *SelfUpdateController) canRestartSafely() bool {
 // StartApply launches a single-flight verified self-update asynchronously and
 // returns immediately so HTTP handlers do not exceed Server.WriteTimeout.
 func (c *SelfUpdateController) StartApply(ctx context.Context) (SelfUpdateStatusView, error) {
+	return c.apply(ctx, true)
+}
+
+// ApplySync executes a single-flight verified self-update synchronously.
+func (c *SelfUpdateController) ApplySync(ctx context.Context) (SelfUpdateStatusView, error) {
+	return c.apply(ctx, false)
+}
+
+func (c *SelfUpdateController) apply(ctx context.Context, background bool) (SelfUpdateStatusView, error) {
 	if c == nil || !c.canApply {
 		return c.Status(ctx), c.unavailableErr()
 	}
@@ -384,6 +393,10 @@ func (c *SelfUpdateController) StartApply(ctx context.Context) (SelfUpdateStatus
 	c.lastAttemptAt = nowMs
 	c.lastError = ""
 	c.rolledBack = false
+	if !background {
+		c.mu.Unlock()
+		return c.runApply(ctx)
+	}
 	out := c.snapshotLocked()
 	c.mu.Unlock()
 
@@ -393,32 +406,6 @@ func (c *SelfUpdateController) StartApply(ctx context.Context) (SelfUpdateStatus
 		_, _ = c.runApply(c.runCtx)
 	}()
 	return out, nil
-}
-
-// ApplySync executes a single-flight verified self-update synchronously.
-func (c *SelfUpdateController) ApplySync(ctx context.Context) (SelfUpdateStatusView, error) {
-	if c == nil || !c.canApply {
-		return c.Status(ctx), c.unavailableErr()
-	}
-	if trigPath := strings.TrimSpace(c.cfg.ExternalTriggerPath); trigPath != "" {
-		return c.triggerExternalApply(ctx, trigPath)
-	}
-	nowMs := c.cfg.Now().UTC().UnixMilli()
-	c.mu.Lock()
-	if c.inFlight || c.restarting {
-		out := c.snapshotLocked()
-		c.mu.Unlock()
-		c.fillAutoUpdateFlag(ctx, &out)
-		return out, nil
-	}
-	c.inFlight = true
-	c.phase = "applying"
-	c.lastAttemptAt = nowMs
-	c.lastError = ""
-	c.rolledBack = false
-	c.mu.Unlock()
-
-	return c.runApply(ctx)
 }
 
 func (c *SelfUpdateController) triggerExternalApply(ctx context.Context, trigPath string) (SelfUpdateStatusView, error) {

@@ -202,6 +202,7 @@ CREATE TABLE IF NOT EXISTS rec_book_snapshots (
 // Older partitions contain only a second bucket. Do not expose its final
 // sample at the beginning of that second, or infer verified provenance.
 const legacyBookColumns = `ts_sec*1000,0,(ts_sec+1)*1000,'','legacy-seconds',0,mid,spread,bids_blob,asks_blob`
+const hasTradeReceipt = `SELECT EXISTS(SELECT 1 FROM pragma_table_info('rec_trades') WHERE name='available_at_ms')`
 const hasSecondBooks = `SELECT EXISTS(SELECT 1 FROM pragma_table_info('rec_book_snapshots') WHERE name='ts_sec')`
 
 func (s *Store) borrowRecorderPartitionDB(dayKey string, create bool) (*partitionHandle, error) {
@@ -239,6 +240,7 @@ CREATE TABLE IF NOT EXISTS rec_trades (
 	base TEXT NOT NULL,
 	ts_ms INTEGER NOT NULL,
 	trade_id TEXT NOT NULL,
+ available_at_ms INTEGER NOT NULL DEFAULT 0,
 	price REAL NOT NULL,
 	size REAL NOT NULL,
 	notional_usd REAL NOT NULL,
@@ -378,9 +380,18 @@ func (s *Store) InsertRecordedTrades(ctx context.Context, trades []RecordedTrade
 		if err != nil {
 			return err
 		}
+		// Upgrade only on a write. Never infer receipt time for existing rows.
+		var stamped bool
+		if err = tx.QueryRowContext(ctx, hasTradeReceipt).Scan(&stamped); err == nil && !stamped {
+			_, err = tx.ExecContext(ctx, "ALTER TABLE rec_trades ADD COLUMN available_at_ms INTEGER NOT NULL DEFAULT 0")
+		}
+		if err != nil {
+			_ = tx.Rollback()
+			return err
+		}
 		stmt, err := tx.PrepareContext(ctx, `
-INSERT INTO rec_trades (venue, symbol, base, ts_ms, trade_id, price, size, notional_usd, side)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(venue,symbol,ts_ms,trade_id) DO NOTHING`)
+INSERT INTO rec_trades (venue, symbol, base, ts_ms, trade_id, price, size, notional_usd, side, available_at_ms)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(venue,symbol,ts_ms,trade_id) DO NOTHING`)
 		if err != nil {
 			_ = tx.Rollback()
 			return err
@@ -398,7 +409,10 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(venue,symbol,ts_ms,trade_id) DO N
 			if base == "" {
 				base = NormalizeBaseAsset(tr.Symbol)
 			}
-			result, err := stmt.ExecContext(ctx, tr.Venue, tr.Symbol, base, tr.TimeMs, tid, tr.Price, tr.Size, notional, tr.Side)
+			if tr.AvailableAtMs == 0 {
+				tr.AvailableAtMs = s.now().UnixMilli()
+			}
+			result, err := stmt.ExecContext(ctx, tr.Venue, tr.Symbol, base, tr.TimeMs, tid, tr.Price, tr.Size, notional, tr.Side, tr.AvailableAtMs)
 			if err == nil {
 				var n int64
 				if n, err = result.RowsAffected(); err == nil && n == 0 {
@@ -723,6 +737,11 @@ func (s *Store) QueryRecordedBookSnapshots(ctx context.Context, venue, symbol st
 
 // QueryRecordedTrades returns recorded trades ordered chronologically.
 func (s *Store) QueryRecordedTrades(ctx context.Context, venue, symbol, base string, fromMs, toMs int64, limit int) ([]RecordedTrade, error) {
+	return s.queryRecordedTrades(ctx, venue, symbol, base, fromMs, toMs, 0, limit)
+}
+
+// Apply the replay clock before LIMIT, so late arrivals cannot displace observations.
+func (s *Store) queryRecordedTrades(ctx context.Context, venue, symbol, base string, fromMs, toMs, decisionMs int64, limit int) ([]RecordedTrade, error) {
 	if limit <= 0 {
 		limit = 500
 	} else if limit > 20000 {
@@ -744,8 +763,22 @@ func (s *Store) QueryRecordedTrades(ctx context.Context, venue, symbol, base str
 			return err
 		}
 		defer s.releasePartitionDB(h)
-		q := `SELECT venue, symbol, base, ts_ms, trade_id, price, size, notional_usd, side FROM rec_trades WHERE 1=1`
+		var stamped bool
+		if err := h.reader().QueryRowContext(ctx, hasTradeReceipt).Scan(&stamped); err != nil {
+			return err
+		}
+		receipt := "0"
+		if stamped {
+			receipt = "available_at_ms"
+		} else if decisionMs > 0 {
+			return nil
+		}
+		q := `SELECT venue, symbol, base, ts_ms, trade_id, price, size, notional_usd, side, ` + receipt + ` FROM rec_trades WHERE 1=1`
 		var args []any
+		if decisionMs > 0 {
+			q += " AND available_at_ms >= ts_ms AND available_at_ms <= ?"
+			args = append(args, decisionMs)
+		}
 		if venue != "" {
 			q += ` AND venue = ?`
 			args = append(args, venue)
@@ -775,7 +808,7 @@ func (s *Store) QueryRecordedTrades(ctx context.Context, venue, symbol, base str
 		defer rows.Close()
 		for rows.Next() {
 			var tr RecordedTrade
-			if err := rows.Scan(&tr.Venue, &tr.Symbol, &tr.Base, &tr.TimeMs, &tr.TradeID, &tr.Price, &tr.Size, &tr.NotionalUSD, &tr.Side); err != nil {
+			if err := rows.Scan(&tr.Venue, &tr.Symbol, &tr.Base, &tr.TimeMs, &tr.TradeID, &tr.Price, &tr.Size, &tr.NotionalUSD, &tr.Side, &tr.AvailableAtMs); err != nil {
 				return err
 			}
 			out = append(out, tr)

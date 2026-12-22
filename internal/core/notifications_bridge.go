@@ -1,6 +1,8 @@
 package core
 
 import (
+	"github.com/fased-ai/fased-app/internal/dataplugins"
+
 	"context"
 	"fmt"
 	"strings"
@@ -274,4 +276,22 @@ func (s *Store) handleMiningNotificationEvent(ctx context.Context, ev wenmining.
 		}
 	}
 	_, _ = autoSvc.RecordNotification(ctx, n)
+}
+
+func (s *Store) notifyLowCredits(ctx context.Context, r dataplugins.HeliusProjectUsageReport, dayUTC string) {
+	if autoSvc, aErr := s.automationService(); aErr == nil && autoSvc != nil {
+		_, _ = autoSvc.RecordNotification(ctx, automation.Notification{
+			Source:      automation.SourceWallets,
+			Category:    "rpc",
+			EventKey:    "helius_low_credits",
+			Kind:        "system",
+			Severity:    automation.SeverityWarn,
+			Tone:        "warn",
+			Title:       fmt.Sprintf("Helius RPC credits low · %s", r.Label),
+			Body:        fmt.Sprintf("%d credits remaining (%.1f%% left)", r.CreditsRemaining, r.PctRemaining),
+			ActionRoute: "wallets/usage",
+			ActionLabel: "View Usage",
+			DedupeKey:   fmt.Sprintf("helius-low:%s:%s", r.ID, dayUTC),
+		})
+	}
 }

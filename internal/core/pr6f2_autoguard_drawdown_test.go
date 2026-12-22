@@ -645,3 +645,84 @@ func TestExternalLossMixedBatchAndVault(t *testing.T) {
 	}
 	checkLoss(t, s, 4)
 }
+
+func TestDrawdownPauseRecoveryBeyondDashboard(t *testing.T) {
+	ctx, dir := t.Context(), fixtureDir(t)
+	s := lossFixture(t, dir, lossTestTime)
+	svc, err := s.tradeService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := trade.DefaultRiskPolicy()
+	policy.DrawdownBreakerEnabled, policy.MaxDailyDrawdownUSD = true, 10
+	if _, err = svc.UpdatePolicy(ctx, policy); err != nil {
+		t.Fatal(err)
+	}
+	eng, err := s.tasksEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := func(id string, domain tasks.GoalDomain) {
+		t.Helper()
+		_, err := eng.Store().CreateTask(ctx, tasks.Task{ID: id, Name: id, GoalDomain: domain, GoalObjective: "Test drawdown", Status: tasks.StatusActive, ScheduleKind: tasks.ScheduleInterval, ScheduleSpec: tasks.ScheduleSpec{IntervalSec: 300}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 201 {
+		create(fmt.Sprintf("trade_%03d", i), tasks.GoalTrading)
+	}
+	create("news", tasks.GoalNews)
+	db, err := sql.Open("sqlite", filepath.Join(dir, "tasks", "tasks.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.ExecContext(ctx, `CREATE TRIGGER deny_pause BEFORE UPDATE OF status ON tasks
+ WHEN OLD.id='trade_000' AND NEW.status='paused' BEGIN SELECT RAISE(FAIL,'pause unavailable'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.execution.RecordExternalFillLossOnce(ctx, trade.ExternalLoss{Venue: "hyperliquid", Network: "mainnet", Account: "fixture", Market: "BTC", FillID: 99002, OccurredMS: lossTestTime.UnixMilli(), LossE8: 20 * 100_000_000}); err != nil {
+		t.Fatal(err)
+	}
+	status, err := s.EvaluatePortfolioDrawdown(ctx)
+	if !status.Tripped || err == nil {
+		t.Errorf("expected reported partial pause, tripped=%t err=%v", status.Tripped, err)
+	}
+	check := func(want int) {
+		t.Helper()
+		var n int
+		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM tasks WHERE status='paused'").Scan(&n); err != nil || n != want {
+			t.Errorf("paused %d, want %d: %v", n, want, err)
+		}
+	}
+	check(200)
+	if lessons, err := eng.Store().ListLessons(ctx, "trade_000", 10); err != nil || len(lessons) != 0 {
+		t.Errorf("failed pause lessons=%d: %v", len(lessons), err)
+	}
+	if _, err = db.ExecContext(ctx, "DROP TRIGGER deny_pause"); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = lossFixture(t, dir, lossTestTime.Add(time.Minute))
+	for range 2 {
+		if status, err = s.EvaluatePortfolioDrawdown(ctx); err != nil || !status.Tripped {
+			t.Fatalf("recovery tripped=%t err=%v", status.Tripped, err)
+		}
+	}
+	check(201)
+	eng, err = s.tasksEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"trade_000", "trade_200"} {
+		if lessons, err := eng.Store().ListLessons(ctx, id, 10); err != nil || len(lessons) != 1 {
+			t.Errorf("%s lessons=%d: %v", id, len(lessons), err)
+		}
+	}
+	if news, err := eng.Store().GetTask(ctx, "news"); err != nil || news.Status != tasks.StatusActive {
+		t.Errorf("news changed: %s %v", news.Status, err)
+	}
+}

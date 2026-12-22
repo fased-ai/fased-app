@@ -264,9 +264,9 @@ func normalizeTriggerEngine(raw string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "", TriggerEngineLocal, "local":
 		return TriggerEngineLocal, nil
-	case TriggerEngineOnchainJupV1, "onchain", "jupiter_v1":
+	case TriggerEngineOnchainJupV1:
 		return TriggerEngineOnchainJupV1, nil
-	case TriggerEngineOnchainJupRecurring, "recurring", "jupiter_recurring":
+	case TriggerEngineOnchainJupRecurring:
 		return TriggerEngineOnchainJupRecurring, nil
 	default:
 		return "", fmt.Errorf("unsupported solana trigger engine %q", raw)
@@ -403,6 +403,9 @@ func (s *Service) CreateSolanaTrigger(ctx context.Context, req CreateSolanaTrigg
 	tr, err := s.buildValidatedSolanaTriggerLocked(ctx, req)
 	if err != nil {
 		return SolanaTrigger{}, err
+	}
+	if (tr.Engine != TriggerEngineLocal) != (tr.OnchainOrderPubkey != "") {
+		return SolanaTrigger{}, errors.New("on-chain triggers require a bound order, local triggers cannot have one")
 	}
 	if err := s.store.saveSolanaTrigger(ctx, tr); err != nil {
 		return SolanaTrigger{}, err

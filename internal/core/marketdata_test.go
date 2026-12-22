@@ -415,3 +415,26 @@ func TestSolanaSwapMarkersCategoriesAndFootprintTickMult(t *testing.T) {
 	}
 	fpResp.Body.Close()
 }
+
+func TestReplayFootprintRequiresRecordedCoverage(t *testing.T) {
+	s := fixtureStore(t)
+	s.providerFixture = true
+	ts, token, _ := startV2HTTPTestServer(t, s)
+	for _, to := range []string{"1700000000", "invalid", "0", ""} {
+		resp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/market/footprint?venue=hyperliquid&symbol=BTC&interval=1m&to="+to, "", token, "", "", "application/json")
+		defer resp.Body.Close()
+		if to != "1700000000" {
+			if resp.StatusCode != 400 {
+				t.Errorf("to=%q expected 400 got %d", to, resp.StatusCode)
+			}
+			continue
+		}
+		var fp marketdata.FootprintSeries
+		if err := json.NewDecoder(resp.Body).Decode(&fp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != 200 || len(fp.Bars) != 0 || fp.Source != "missing-coverage" {
+			t.Errorf("status=%d replay leaked %d bars from %q", resp.StatusCode, len(fp.Bars), fp.Source)
+		}
+	}
+}

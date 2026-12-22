@@ -371,3 +371,56 @@ test("Step 6 owner reviews a local Hub replay before one Paper run across naviga
   }, run.taskId);
   expect(runs.map((r: { id: string }) => r.id)).toEqual([run.id]);
 });
+
+test("Task detail read failure hides stale history and allows retry", async ({
+  page,
+}) => {
+  await start(true, "127.0.0.1:0", "local", false);
+  await page.goto(url + "/#tasks");
+  await page
+    .getByRole("button", { name: "Templates", exact: true })
+    .first()
+    .click();
+  const name = "Breaking News & Sentiment Sentinel";
+  await page.getByRole("button", { name: "Use template: " + name }).click();
+  const detail = page.getByRole("region", {
+    name: "Task details",
+    exact: true,
+  });
+  await expect(detail).toContainText(name);
+  const runs = detail.getByRole("tab", { name: /Runs/ });
+  await expect(runs).toBeVisible();
+  const route = /\/api\/v1\/tasks\/tsk_[a-z0-9]+$/;
+  // A queued stream refresh can arrive while Playwright is still positioning
+  // the pointer. Keep the outage in place until the actual Retry click.
+  const outage = await page.evaluateHandle(() => ({ active: true }));
+  await page.route(route, async (r) => {
+    if (!(await outage.evaluate((state) => state.active))) return r.continue();
+    await r.fulfill({
+      status: 500,
+      json: { error: "failed to load task details" },
+    });
+  });
+  await detail.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(detail.getByRole("alert")).toContainText(
+    "Task details unavailable",
+  );
+  await expect(runs).toHaveCount(0);
+  const retry = detail.getByRole("button", { name: "Retry", exact: true });
+  await retry.evaluate((button, state) => {
+    button.addEventListener(
+      "click",
+      () => {
+        state.active = false;
+      },
+      { once: true },
+    );
+  }, outage);
+  const recovered = page.waitForResponse((r) => route.test(r.url()) && r.ok());
+  await retry.click();
+  await recovered;
+  await page.unroute(route);
+  await expect(detail.getByRole("alert")).toHaveCount(0);
+  await expect(detail).toContainText(name);
+  await expect(runs).toBeVisible();
+});

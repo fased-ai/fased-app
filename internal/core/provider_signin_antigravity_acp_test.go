@@ -398,12 +398,12 @@ func TestAntigravityACPProbeStreamPermissionCancelAndAuth(t *testing.T) {
 		t.Fatalf("expected CLIVersion=1.5.13 and Binary=antigravity, got %+v", conn)
 	}
 
-	thread, err := s.CreateThread(t.Context(), "wen-operator", "Antigravity Thread", conn.Ref, "gemini-3.8-flash-high")
+	thread, err := s.History.CreateThread(t.Context(), "wen-operator", "Antigravity Thread", conn.Ref, "gemini-3.8-flash-high")
 	if err != nil {
 		t.Fatalf("CreateThread failed: %v", err)
 	}
 	var deltas []string
-	res, err := s.RunAgentV2Turn(t.Context(), thread.ID, AgentV2PromptInput{Content: "Ping ACP"}, func(ev AgentStreamEvent) {
+	res, err := s.Turns.Run(t.Context(), thread.ID, AgentV2PromptInput{Content: "Ping ACP"}, func(ev AgentStreamEvent) {
 		if ev.Type == "text_delta" && ev.Delta != "" {
 			deltas = append(deltas, ev.Delta)
 		}
@@ -437,7 +437,7 @@ func TestAntigravityACPProbeStreamPermissionCancelAndAuth(t *testing.T) {
 	mu.Lock()
 	authFailMode = true
 	mu.Unlock()
-	if _, err := s.RunAgentV2Turn(t.Context(), thread.ID, AgentV2PromptInput{Content: "Auth fail"}, nil); err == nil || !strings.Contains(err.Error(), "antigravity acp --login") {
+	if _, err := s.Turns.Run(t.Context(), thread.ID, AgentV2PromptInput{Content: "Auth fail"}, nil); err == nil || !strings.Contains(err.Error(), "antigravity acp --login") {
 		t.Fatalf("expected actionable Antigravity sign-in error, got %v", err)
 	}
 
@@ -456,7 +456,7 @@ func TestAntigravityACPProbeStreamPermissionCancelAndAuth(t *testing.T) {
 			cancel()
 		}
 	}()
-	if _, err := s.RunAgentV2Turn(cancelCtx, thread.ID, AgentV2PromptInput{Content: "Cancel me"}, nil); !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+	if _, err := s.Turns.Run(cancelCtx, thread.ID, AgentV2PromptInput{Content: "Cancel me"}, nil); !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected cancellation error, got %v", err)
 	}
 	select {
@@ -501,11 +501,11 @@ func TestProviderCLIEnabledToggleConfigDirAndAccentColor(t *testing.T) {
 	}
 
 	// Verify CLAUDE_CONFIG_DIR env is passed during probe and streaming turn.
-	thread, err := s.CreateThread(t.Context(), "wen-operator", "Claude Work", conn.Ref, "claude-sonnet-4-6")
+	thread, err := s.History.CreateThread(t.Context(), "wen-operator", "Claude Work", conn.Ref, "claude-sonnet-4-6")
 	if err != nil {
 		t.Fatalf("CreateThread failed: %v", err)
 	}
-	if _, err := s.RunAgentV2Turn(t.Context(), thread.ID, AgentV2PromptInput{Content: "Hi"}, nil); err != nil {
+	if _, err := s.Turns.Run(t.Context(), thread.ID, AgentV2PromptInput{Content: "Hi"}, nil); err != nil {
 		t.Fatalf("RunAgentV2Turn failed: %v", err)
 	}
 	runner.mu.Lock()

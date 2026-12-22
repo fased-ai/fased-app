@@ -92,7 +92,8 @@ func hashOwnerProof(proof string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func normalizeOwnerScope(action, walletID string) (string, string) {
+// NormalizeOwnerScope binds host step-up and independent signer checks to the same action and wallet.
+func NormalizeOwnerScope(action, walletID string) (string, string) {
 	act := strings.ToLower(strings.TrimSpace(action))
 	if act == "panic-evacuate" || act == "export-raw-key" {
 		return "", ""
@@ -349,7 +350,7 @@ func (s *Service) AuthorizeOwnerAction(ctx context.Context, password, action, wa
 // AuthorizeOwnerActionBound verifies the owner password directly inside fased-signer and mints
 // a single-use proof optionally bound to an exact SHA-256 bindingDigest (e.g. txDigest or nextPolicyHash).
 func (s *Service) AuthorizeOwnerActionBound(ctx context.Context, password, action, walletID, bindingDigest string) (string, time.Time, error) {
-	act, wid := normalizeOwnerScope(action, walletID)
+	act, wid := NormalizeOwnerScope(action, walletID)
 	if act == "" {
 		return "", time.Time{}, errors.New("owner authorization action required")
 	}
@@ -536,7 +537,7 @@ func (s *Service) ConsumeOwnerProofBound(action, walletID, expectedBindingDigest
 	if clean == "" {
 		return fmt.Errorf("%w: missing signer owner proof for %s", ErrOwnerAuthRequired, action)
 	}
-	act, wid := normalizeOwnerScope(action, walletID)
+	act, wid := NormalizeOwnerScope(action, walletID)
 	wantDigest := strings.ToLower(strings.TrimSpace(expectedBindingDigest))
 	key := hashOwnerProof(clean)
 	now := s.now().UTC()
@@ -574,13 +575,13 @@ func (s *Service) ConsumeOwnerProofAnyWallet(action string, allowedWalletIDs []s
 	if clean == "" {
 		return fmt.Errorf("%w: missing signer owner proof for %s", ErrOwnerAuthRequired, action)
 	}
-	act, _ := normalizeOwnerScope(action, "")
+	act, _ := NormalizeOwnerScope(action, "")
 	if act == "" {
 		return fmt.Errorf("%w: invalid owner proof action", ErrOwnerAuthRequired)
 	}
 	allowed := make(map[string]struct{}, len(allowedWalletIDs))
 	for _, raw := range allowedWalletIDs {
-		_, wid := normalizeOwnerScope(act, raw)
+		_, wid := NormalizeOwnerScope(act, raw)
 		if wid != "" && wid != "*" {
 			allowed[wid] = struct{}{}
 		}
@@ -813,7 +814,7 @@ func (s *Service) VerifyReusableOwnerProof(action, walletID, proof string) error
 	if clean == "" {
 		return fmt.Errorf("%w: missing signer owner proof for %s", ErrOwnerAuthRequired, action)
 	}
-	act, wid := normalizeOwnerScope(action, walletID)
+	act, wid := NormalizeOwnerScope(action, walletID)
 	switch act {
 	case "unfreeze-cluster", "mining-claim-all":
 	default:

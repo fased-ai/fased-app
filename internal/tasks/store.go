@@ -536,8 +536,18 @@ const taskSelectCols = `id, name, goal_domain, goal_objective, schedule_kind, sc
   status, tainted, parent_task_id, swarm_group_id, template_id, created_via, policy_hash,
   last_run_at, next_run_at, last_hybrid_at, run_count, error_count, last_error, created_at, updated_at, mining_rounds`
 
+// List readers share their scanners between single queries and report transactions.
+type taskQuery interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+// ErrTaskNotFound preserves the existing missing-row sentinel for single-task lookups.
+var ErrTaskNotFound = sql.ErrNoRows
+
+const taskByID = `SELECT ` + taskSelectCols + ` FROM tasks WHERE id=?`
+
 func (s *Store) getTaskLocked(ctx context.Context, id string) (Task, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT `+taskSelectCols+` FROM tasks WHERE id=?`, id)
+	row := s.db.QueryRowContext(ctx, taskByID, id)
 	return scanTaskRow(row)
 }
 
@@ -878,7 +888,7 @@ func (s *Store) AddEdge(ctx context.Context, edge TaskEdge) (TaskEdge, error) {
 	if err := CheckChildPrivilege(parent, child); err != nil {
 		return TaskEdge{}, err
 	}
-	edges, err := s.listAllEdgesLocked(ctx)
+	edges, err := listEdges(ctx, s.db, "")
 	if err != nil {
 		return TaskEdge{}, err
 	}
@@ -964,40 +974,27 @@ func maxDepthBFS(adj map[string][]string, start string) int {
 	return best
 }
 
-func (s *Store) listAllEdgesLocked(ctx context.Context) ([]TaskEdge, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, parent_task_id, child_task_id, condition, payload_map_json, created_at FROM task_edges ORDER BY created_at ASC`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []TaskEdge
-	for rows.Next() {
-		var e TaskEdge
-		var cond string
-		if err := rows.Scan(&e.ID, &e.ParentTaskID, &e.ChildTaskID, &cond, &e.PayloadMapJSON, &e.CreatedAt); err != nil {
-			return nil, err
-		}
-		e.Condition = EdgeCondition(cond)
-		out = append(out, e)
-	}
-	return out, rows.Err()
-}
-
 // ListEdges returns edges where taskID is either parent or child (or all edges if taskID is empty).
 func (s *Store) ListEdges(ctx context.Context, taskID string) ([]TaskEdge, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if strings.TrimSpace(taskID) == "" {
-		return s.listAllEdgesLocked(ctx)
+	return listEdges(ctx, s.db, taskID)
+}
+
+func listEdges(ctx context.Context, q taskQuery, taskID string) ([]TaskEdge, error) {
+	query := `SELECT id, parent_task_id, child_task_id, condition, payload_map_json, created_at FROM task_edges`
+	var args []any
+	var out []TaskEdge
+	if strings.TrimSpace(taskID) != "" {
+		query += " WHERE parent_task_id=? OR child_task_id=?"
+		args = []any{taskID, taskID}
+		out = []TaskEdge{}
 	}
-	rows, err := s.db.QueryContext(ctx, `
-SELECT id, parent_task_id, child_task_id, condition, payload_map_json, created_at
-FROM task_edges WHERE parent_task_id=? OR child_task_id=? ORDER BY created_at ASC`, taskID, taskID)
+	rows, err := q.QueryContext(ctx, query+" ORDER BY created_at ASC", args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := make([]TaskEdge, 0)
 	for rows.Next() {
 		var e TaskEdge
 		var cond string
@@ -1445,10 +1442,14 @@ INSERT INTO task_runs (
 func (s *Store) ListRuns(ctx context.Context, taskID string, limit int) ([]TaskRun, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return listRuns(ctx, s.db, taskID, limit)
+}
+
+func listRuns(ctx context.Context, q taskQuery, taskID string, limit int) ([]TaskRun, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := q.QueryContext(ctx, `
 SELECT id, task_id, parent_run_id, trigger_source, exec_mode, status, tainted,
   started_at, finished_at, duration_ms, tokens_in, tokens_out, cost_microusd,
   pnl_microusd, sat_earned_atoms, outcome_kind, slippage_bps, revision_version,
@@ -1509,10 +1510,14 @@ DELETE FROM task_logs WHERE task_id=? AND id NOT IN (
 func (s *Store) ListLogs(ctx context.Context, taskID string, limit int) ([]TaskLog, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return listLogs(ctx, s.db, taskID, limit)
+}
+
+func listLogs(ctx context.Context, q taskQuery, taskID string, limit int) ([]TaskLog, error) {
 	if limit <= 0 || limit > maxLogsPerTask {
 		limit = 100
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := q.QueryContext(ctx, `
 SELECT id, task_id, run_id, seq, ts, level, stage, message, meta_json
 FROM task_logs WHERE task_id=? ORDER BY id DESC LIMIT ?`, taskID, limit)
 	if err != nil {

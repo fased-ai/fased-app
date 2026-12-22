@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"mime"
@@ -83,47 +82,19 @@ func (h *HTTPHandler) mcpAPI(w http.ResponseWriter, r *http.Request, token strin
 	}
 }
 
-func ensureMCPApprovalThread(ctx context.Context, s *Store, profileID string) (AgentThread, error) {
-	v2, err := s.ensureAgentV2(ctx)
-	if err != nil {
-		return AgentThread{}, err
-	}
-	profileID = s.validProfileOrDefault(ctx, profileID)
-	var existingID string
-	err = v2.db.QueryRowContext(ctx, `
-SELECT id FROM threads
-WHERE profile_id=? AND source_kind='mcp' AND source_ref='mcp-approvals' AND archived=0
-ORDER BY updated_at DESC LIMIT 1`, profileID).Scan(&existingID)
-	if err == nil && existingID != "" {
-		return s.getThreadRow(ctx, v2, existingID)
-	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return AgentThread{}, err
-	}
-	th, err := s.CreateThread(ctx, profileID, "MCP Approvals", "", "")
-	if err != nil {
-		return AgentThread{}, err
-	}
-	if _, err := v2.db.ExecContext(ctx, `UPDATE threads SET source_kind='mcp', source_ref='mcp-approvals' WHERE id=?`, th.ID); err != nil {
-		return AgentThread{}, err
-	}
-	th.SourceKind = "mcp"
-	th.SourceRef = "mcp-approvals"
-	return th, nil
-}
-
 func queueMCPToolApproval(ctx context.Context, s *Store, profileID, toolName string, rawArgs json.RawMessage, draft agents.Draft) (AgentApproval, AgentThread, error) {
-	th, err := ensureMCPApprovalThread(ctx, s, profileID)
+	th, err := s.History.SourceThread(ctx, profileID, "mcp", "mcp-approvals", "MCP Approvals")
 	if err != nil {
 		return AgentApproval{}, AgentThread{}, err
 	}
-	if v2, vErr := s.ensureAgentV2(ctx); vErr == nil {
-		var pendingCount int
-		if v2.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM approvals WHERE thread_id=? AND status='pending'`, th.ID).Scan(&pendingCount) == nil && pendingCount >= 5 {
-			return AgentApproval{}, AgentThread{}, errors.New("pending MCP approval queue full (max 5); resolve existing items in Fased UI first")
-		}
+	pending, err := s.History.Pending(ctx, th.ID)
+	if err != nil {
+		return AgentApproval{}, AgentThread{}, err
 	}
-	msg, err := s.AppendMessage(ctx, AgentV2Message{
+	if pending >= 5 {
+		return AgentApproval{}, AgentThread{}, errors.New("pending MCP approval queue full (max 5); resolve existing items in Fased UI first")
+	}
+	msg, err := s.History.AppendMessage(ctx, AgentV2Message{
 		ThreadID: th.ID,
 		Role:     "assistant",
 		Content:  draft.Summary,
@@ -136,7 +107,7 @@ func queueMCPToolApproval(ctx context.Context, s *Store, profileID, toolName str
 	if err != nil {
 		return AgentApproval{}, AgentThread{}, err
 	}
-	tc, err := s.CreateToolCall(ctx, AgentToolCall{
+	tc, err := s.History.CreateToolCall(ctx, AgentToolCall{
 		ThreadID:  th.ID,
 		MessageID: msg.ID,
 		CallID:    "mcp_" + callID,
@@ -148,7 +119,7 @@ func queueMCPToolApproval(ctx context.Context, s *Store, profileID, toolName str
 	if err != nil {
 		return AgentApproval{}, AgentThread{}, err
 	}
-	ap, err := s.CreateApproval(ctx, AgentApproval{
+	ap, err := s.History.CreateApproval(ctx, AgentApproval{
 		Tainted:     true,
 		ThreadID:    th.ID,
 		MessageID:   msg.ID,

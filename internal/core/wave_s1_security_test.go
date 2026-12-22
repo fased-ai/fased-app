@@ -1,6 +1,8 @@
 package core
 
 import (
+	"github.com/fased-ai/fased-app/internal/dataplugins"
+
 	"encoding/json"
 	"net/url"
 	"strings"
@@ -60,24 +62,24 @@ func TestWaveS1DataPluginHostStrictSuffixes(t *testing.T) {
 	badHelius := []string{"https://helius.attacker.example/", "https://my-helius-rpc.com/", "http://mainnet.helius-rpc.com/"}
 	for _, raw := range badHelius {
 		u, _ := url.Parse(raw)
-		if isTrustedHeliusHost(u) {
+		if dataplugins.IsTrustedHeliusHost(u) {
 			t.Fatalf("expected %q rejected as Helius host", raw)
 		}
 	}
 	uGoodH, _ := url.Parse("https://mainnet.helius-rpc.com/")
-	if !isTrustedHeliusHost(uGoodH) {
+	if !dataplugins.IsTrustedHeliusHost(uGoodH) {
 		t.Fatal("expected https://mainnet.helius-rpc.com/ accepted")
 	}
 
 	badAlchemy := []string{"https://alchemy.attacker.example/", "https://evil-g.alchemy.com/", "http://solana-mainnet.g.alchemy.com/"}
 	for _, raw := range badAlchemy {
 		u, _ := url.Parse(raw)
-		if isTrustedAlchemyHost(u) {
+		if dataplugins.IsTrustedAlchemyHost(u) {
 			t.Fatalf("expected %q rejected as Alchemy host", raw)
 		}
 	}
 	uGoodA, _ := url.Parse("https://solana-mainnet.g.alchemy.com/")
-	if !isTrustedAlchemyHost(uGoodA) {
+	if !dataplugins.IsTrustedAlchemyHost(uGoodA) {
 		t.Fatal("expected https://solana-mainnet.g.alchemy.com/ accepted")
 	}
 }

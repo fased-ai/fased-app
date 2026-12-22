@@ -233,3 +233,60 @@ func (s *Service) RunSweep(ctx context.Context, plan custody.SweepPlan, task str
 	}
 	return sent, nil
 }
+
+type PolicyChange struct {
+	Policy             custody.WalletPolicy       `json:"policy"`
+	Connections        *custody.WalletConnections `json:"connections,omitempty"`
+	ConfirmLoosen      bool                       `json:"confirmLoosen"`
+	ExpectedPolicyHash string                     `json:"expectedPolicyHash"`
+}
+
+func (p PolicyChange) Apply(ctx context.Context, svc custody.Backend, id string) (custody.WalletPublic, error) {
+	if p.Connections != nil {
+		return svc.UpdatePolicyAndConnections(ctx, id, p.Policy, *p.Connections, p.ConfirmLoosen, p.ExpectedPolicyHash, "owner")
+	}
+	return svc.UpdatePolicy(ctx, id, p.Policy, p.ConfirmLoosen, p.ExpectedPolicyHash, "owner")
+}
+
+type Lifecycle uint8
+
+const (
+	Drain Lifecycle = iota + 1
+	Archive
+	Reactivate
+)
+
+// Change builds the exact terms used by both step-up and the conditional write.
+func (op Lifecycle) Change(cur custody.WalletPublic) (PolicyChange, bool) {
+	p := PolicyChange{Policy: cur.Policy, ExpectedPolicyHash: cur.Policy.PolicyHash}
+	switch op {
+	case Drain:
+		if cur.Role != custody.RoleMining || cur.Policy.Archived || cur.Policy.Draining {
+			return PolicyChange{}, false
+		}
+		p.Policy.Draining = true
+	case Archive:
+		if cur.Policy.Archived {
+			return PolicyChange{}, false
+		}
+		p.Policy.Archived = true
+		p.Policy.Draining = false
+	case Reactivate:
+		if !cur.Policy.Archived && !cur.Policy.Draining {
+			return PolicyChange{}, false
+		}
+		p.Policy.Archived = false
+		p.Policy.Draining = false
+		p.ConfirmLoosen = true
+	default:
+		return PolicyChange{}, false
+	}
+	return p, true
+}
+func SetLifecycle(ctx context.Context, svc custody.Backend, cur custody.WalletPublic, op Lifecycle) (custody.WalletPublic, error) {
+	p, changed := op.Change(cur)
+	if !changed {
+		return cur, nil
+	}
+	return p.Apply(ctx, svc, cur.ID)
+}

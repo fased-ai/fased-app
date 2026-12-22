@@ -827,14 +827,18 @@ export const ChartTile = memo(function ChartTile({
     ? (displayCandles.at(-1)?.time ?? 0) + barSeconds
     : replayCutoffTime;
   const visibleFootprint = useMemo(() => {
-    const bars = footprint?.bars ?? [];
-    return decisionTime == null
-      ? bars
-      : bars.filter(
-          (b) =>
-            b.time + barSeconds <= decisionTime &&
-            b.sourceKind !== "ohlcv_estimated",
-        );
+    if (decisionTime == null)
+      return footprint?.to == null ? (footprint?.bars ?? []) : [];
+    if (
+      footprint?.to !== decisionTime ||
+      footprint.source !== "recorder-sqlite"
+    )
+      return [];
+    return footprint.bars.filter(
+      (b) =>
+        b.time + barSeconds <= decisionTime &&
+        (b.sourceKind === "ticks" || b.sourceKind === "partial_ticks"),
+    );
   }, [footprint, decisionTime, barSeconds]);
   const visibleHeatmap =
     decisionTime == null
@@ -1634,7 +1638,6 @@ export const ChartTile = memo(function ChartTile({
 
   useEffect(() => {
     if (!effectiveActive) return;
-    setFootprint(null);
     setError("");
     if (externalSeries && !isFootprint) {
       setLoading(false);
@@ -1657,32 +1660,6 @@ export const ChartTile = memo(function ChartTile({
     if (isFootprint) {
       setCandles([]);
       setSeriesMeta(null);
-      setLoading(true);
-      setSourceLabel("loading");
-      fetchFootprint(
-        core,
-        tile.venue,
-        tile.symbol,
-        tile.interval,
-        24,
-        controller.signal,
-        { network: isHlTile ? hlNetwork : undefined },
-      )
-        .then((res) => {
-          if (!mounted) return;
-          setFootprint(res);
-          setLoading(false);
-          setSourceLabel(
-            res.fixture ? t("Preview") : venueDisplayName(tile.venue),
-          );
-        })
-        .catch((err) => {
-          if (!mounted || controller.signal.aborted) return;
-          setLoading(false);
-          setError(
-            err instanceof Error ? err.message : "Failed to load footprint",
-          );
-        });
     } else {
       const cOpts = {
         pool: isSolanaVenue ? tile.pool : undefined,
@@ -1799,24 +1776,7 @@ export const ChartTile = memo(function ChartTile({
     if (!streamClient || core.mode !== "ready" || !liveActive) return;
     const streamVenue = effectiveHyperliquidStreamVenue(tile.venue, hlNetwork);
     const streamSymbol = safeCoinId || tile.symbol;
-    if (isFootprint) {
-      return streamClient.subscribe(
-        `footprint:${streamVenue}:${streamSymbol}:${tile.interval}`,
-        (msg) => {
-          const bar = msg.payload as FootprintBar | undefined;
-          if (!bar || typeof bar.time !== "number") return;
-          setFootprint((prev) => {
-            if (!prev) return prev;
-            const bars = [...prev.bars];
-            const idx = bars.findIndex((b) => b.time === bar.time);
-            if (idx >= 0) bars[idx] = bar;
-            else bars.push(bar);
-            return { ...prev, bars: bars.slice(-48) };
-          });
-        },
-      );
-    }
-    if (externalSeries) return;
+    if (isFootprint || externalSeries) return;
     const topic = `candle:${streamVenue}:${streamSymbol}:${tile.interval}:${tile.style}`;
     return streamClient.subscribe(topic, (msg) => {
       const payload = msg.payload as
@@ -2252,35 +2212,56 @@ export const ChartTile = memo(function ChartTile({
     };
   }, [core.mode, core.request, showEconomicCalendar, isFootprint, liveActive]);
 
-  // Fetch & stream On-Candle Delta Footprint bars when overlay is enabled on the main candlestick chart.
+  // The dedicated chart and candle overlay share one subscription. A
+  // historical request must not inherit a live snapshot or stream callback.
   useEffect(() => {
+    setFootprint(null);
     if (
-      isFootprint ||
-      !showOnCandleFootprint ||
+      (!isFootprint && !showOnCandleFootprint) ||
       core.mode !== "ready" ||
       !effectiveActive
-    ) {
-      if (!isFootprint) setFootprint(null);
+    )
       return;
-    }
     const controller = new AbortController();
     let mounted = true;
+    if (isFootprint) {
+      setLoading(true);
+      setSourceLabel("loading");
+      setError("");
+    }
     const vLow = tile.venue.trim().toLowerCase();
     const isHlOrLt = vLow === "hyperliquid" || vLow === "lighter";
     fetchFootprint(
       core,
       tile.venue,
-      safeCoinId || tile.symbol,
+      isFootprint ? tile.symbol : safeCoinId || tile.symbol,
       tile.interval,
-      36,
+      isFootprint ? 24 : 36,
       controller.signal,
-      { network: isHlOrLt ? hlNetwork : undefined },
+      {
+        network: isHlOrLt ? hlNetwork : undefined,
+        to: decisionTime ?? undefined,
+      },
     )
       .then((res) => {
-        if (mounted) setFootprint(res);
+        if (!mounted) return;
+        setFootprint(res);
+        if (isFootprint) {
+          setLoading(false);
+          setSourceLabel(
+            res.fixture ? t("Preview") : venueDisplayName(tile.venue),
+          );
+        }
       })
-      .catch(() => {
-        if (mounted) setFootprint(null);
+      .catch((err) => {
+        if (!mounted || controller.signal.aborted) return;
+        setFootprint(null);
+        if (isFootprint) {
+          setLoading(false);
+          setError(
+            err instanceof Error ? err.message : "Failed to load footprint",
+          );
+        }
       });
     let unsub: (() => void) | undefined;
     if (liveActive && streamClient && core.mode === "ready") {
@@ -2293,7 +2274,7 @@ export const ChartTile = memo(function ChartTile({
         `footprint:${streamVenue}:${streamSymbol}:${tile.interval}`,
         (msg) => {
           const bar = msg.payload as FootprintBar | undefined;
-          if (!bar || typeof bar.time !== "number") return;
+          if (!mounted || !bar || typeof bar.time !== "number") return;
           setFootprint((prev) => {
             if (!prev) {
               return {
@@ -2327,6 +2308,9 @@ export const ChartTile = memo(function ChartTile({
     streamClient,
     isFootprint,
     showOnCandleFootprint,
+    decisionTime,
+    refreshNonce,
+    visibilityNonce,
     liveActive,
     effectiveActive,
     tile.venue,

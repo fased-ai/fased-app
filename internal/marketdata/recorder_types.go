@@ -156,15 +156,16 @@ type RecorderStatus struct {
 
 // RecordedTrade represents a single recorded trade persisted in daily SQLite partitions.
 type RecordedTrade struct {
-	Venue       string  `json:"venue"`
-	Symbol      string  `json:"symbol"`
-	Base        string  `json:"base"`
-	TimeMs      int64   `json:"timeMs"`
-	TradeID     string  `json:"tradeId"`
-	Price       float64 `json:"price"`
-	Size        float64 `json:"size"`
-	NotionalUSD float64 `json:"notionalUsd"`
-	Side        string  `json:"side"`
+	AvailableAtMs int64   `json:"availableAtMs,omitempty"` // First receipt. Zero means legacy timing is unknown.
+	Venue         string  `json:"venue"`
+	Symbol        string  `json:"symbol"`
+	Base          string  `json:"base"`
+	TimeMs        int64   `json:"timeMs"`
+	TradeID       string  `json:"tradeId"`
+	Price         float64 `json:"price"`
+	Size          float64 `json:"size"`
+	NotionalUSD   float64 `json:"notionalUsd"`
+	Side          string  `json:"side"`
 }
 
 // DerivativeSnapshot captures perpetual funding rate, mark/index price, and USD open interest.

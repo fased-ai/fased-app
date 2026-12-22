@@ -3566,8 +3566,12 @@ test("Step 4 synchronized replay holds the decision clock through market stream 
   test.setTimeout(65000);
   await start(true, "127.0.0.1:0", "local", false);
   await page.setViewportSize({ width: 1810, height: 1000 });
+  const replayReads = new Set<string>();
   const mutations: string[] = [];
   page.on("request", (r) => {
+    const u = new URL(r.url());
+    if (u.pathname === "/api/v1/market/footprint" && u.searchParams.has("to"))
+      replayReads.add(u.searchParams.get("to")!);
     if (r.method() === "POST" && /\/trade\/orders/.test(r.url()))
       mutations.push(r.url());
   });
@@ -3602,6 +3606,7 @@ test("Step 4 synchronized replay holds the decision clock through market stream 
     await expect(tile).toContainText("Bar ·");
   }
   await page.getByTestId("chart-layers-btn-tile-1").click();
+  await page.getByTestId("chart-layers-footprint-tile-1").click();
   await page
     .getByTestId("chart-compare-section-tile-1")
     .getByRole("button", { name: /^Coinbase / })
@@ -3615,6 +3620,8 @@ test("Step 4 synchronized replay holds the decision clock through market stream 
   await expect(left).toContainText("Replay ·");
   await expect(comparison).not.toContainText(" · ");
   const stamp = async () => (await left.innerText()).split(" UTC")[0];
+  await expect.poll(() => replayReads.size).toBe(1);
+  await expect(left).toContainText("Missing trades");
   const before = await stamp();
   await expect(right).toContainText(before);
   const count = await page.evaluate(() => {
@@ -3635,6 +3642,7 @@ test("Step 4 synchronized replay holds the decision clock through market stream 
   await page.getByTestId("chart-replay-step-tile-1").click();
   await expect.poll(stamp).not.toBe(before);
   await expect(right).toContainText(await stamp());
+  await expect.poll(() => replayReads.size).toBe(2);
   await page.getByTestId("chart-replay-exit-tile-1").click();
   for (const tile of [left, right])
     await expect(tile).not.toContainText("Replay ·");

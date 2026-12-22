@@ -348,3 +348,5 @@ func (s Service) Readiness(ctx context.Context) (testnet, mainnet Readiness) {
 	}
 	return testnet, mainnet
 }
+
+type PredictionTarget struct{ ID, Address, FunderAddress, QueryAddress string }

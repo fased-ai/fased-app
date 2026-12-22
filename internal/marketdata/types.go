@@ -343,6 +343,7 @@ type FootprintBar struct {
 
 // FootprintSeries wraps calculated footprint bars for a venue/symbol/interval.
 type FootprintSeries struct {
+	To        int64          `json:"to,omitempty"`
 	Venue     string         `json:"venue"`
 	Symbol    string         `json:"symbol"`
 	Interval  string         `json:"interval"`

@@ -1,6 +1,8 @@
 package core
 
 import (
+	"github.com/fased-ai/fased-app/internal/dataplugins"
+
 	"encoding/json"
 	"net/http"
 	"testing"
@@ -198,7 +200,7 @@ func TestSolanaPR5B3AuditPnLBatchSwapRecurringAndDataHub(t *testing.T) {
 
 	// 5. Data & APIs catalog includes rugcheck, goplus, finnhub, tradingeconomics, cryptopanic + DeleteCustomFeed works.
 	dpResp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/data-plugins", "", token, "", "", "application/json")
-	var dpOut DataPluginsResponse
+	var dpOut dataplugins.DataPluginsResponse
 	_ = json.NewDecoder(dpResp.Body).Decode(&dpOut)
 	dpResp.Body.Close()
 	if dpResp.StatusCode != 200 {

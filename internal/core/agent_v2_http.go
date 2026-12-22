@@ -143,7 +143,7 @@ func (h *HTTPHandler) agentsV2API(w http.ResponseWriter, r *http.Request, token 
 			writeError(w, 405, "method not allowed")
 			return
 		}
-		links, err := h.store.ListTaskThreadLinks(r.Context(), r.URL.Query().Get("profileId"))
+		links, err := h.store.History.ListTaskThreadLinks(r.Context(), r.URL.Query().Get("profileId"))
 		if err != nil {
 			writeError(w, 500, "task threads unavailable")
 			return
@@ -294,7 +294,7 @@ func (h *HTTPHandler) agentsV2API(w http.ResponseWriter, r *http.Request, token 
 		case http.MethodGet:
 			q := r.URL.Query()
 			archived := q.Get("archived") == "1" || strings.EqualFold(q.Get("archived"), "true")
-			threads, err := h.store.ListThreads(r.Context(), q.Get("profileId"), archived)
+			threads, err := h.store.History.ListThreads(r.Context(), q.Get("profileId"), archived)
 			if err != nil {
 				writeError(w, 500, "threads unavailable")
 				return
@@ -313,7 +313,7 @@ func (h *HTTPHandler) agentsV2API(w http.ResponseWriter, r *http.Request, token 
 			if !decodeV2JSON(w, r, &req, 16*1024) {
 				return
 			}
-			t, err := h.store.CreateThread(r.Context(), req.ProfileID, req.Title, req.ConnectionRef, req.Model)
+			t, err := h.store.History.CreateThread(r.Context(), req.ProfileID, req.Title, req.ConnectionRef, req.Model)
 			if err != nil {
 				writeError(w, 400, err.Error())
 				return
@@ -376,8 +376,8 @@ func (h *HTTPHandler) agentsV2API(w http.ResponseWriter, r *http.Request, token 
 				}
 				beforeSeq = n
 			}
-			detail, err := h.store.GetThreadPage(r.Context(), sub, limit, beforeSeq)
-			if errors.Is(err, ErrThreadNotFound) {
+			detail, err := h.store.History.GetThreadPage(r.Context(), sub, limit, beforeSeq)
+			if errors.Is(err, agents.ErrThreadNotFound) {
 				writeError(w, 404, err.Error())
 				return
 			}
@@ -390,12 +390,12 @@ func (h *HTTPHandler) agentsV2API(w http.ResponseWriter, r *http.Request, token 
 			if !h.v2Mutation(w, r, token, true) {
 				return
 			}
-			var patch ThreadUpdateInput
+			var patch agents.ThreadUpdateInput
 			if !decodeV2JSON(w, r, &patch, 16*1024) {
 				return
 			}
-			t, err := h.store.UpdateThread(r.Context(), sub, patch)
-			if errors.Is(err, ErrThreadNotFound) {
+			t, err := h.store.History.UpdateThread(r.Context(), sub, patch)
+			if errors.Is(err, agents.ErrThreadNotFound) {
 				writeError(w, 404, err.Error())
 				return
 			}
@@ -408,8 +408,8 @@ func (h *HTTPHandler) agentsV2API(w http.ResponseWriter, r *http.Request, token 
 			if !h.v2Mutation(w, r, token, false) {
 				return
 			}
-			err := h.store.DeleteThread(r.Context(), sub)
-			if errors.Is(err, ErrThreadNotFound) {
+			err := h.store.History.DeleteThread(r.Context(), sub)
+			if errors.Is(err, agents.ErrThreadNotFound) {
 				writeError(w, 404, err.Error())
 				return
 			}
@@ -433,7 +433,7 @@ func (h *HTTPHandler) agentsV2API(w http.ResponseWriter, r *http.Request, token 
 				limit = n
 			}
 		}
-		items, err := h.store.ListPendingApprovals(r.Context(), limit)
+		items, err := h.store.History.ListPendingApprovals(r.Context(), limit)
 		if err != nil {
 			writeError(w, 500, "approvals unavailable")
 			return
@@ -504,7 +504,7 @@ func (h *HTTPHandler) agentsV2API(w http.ResponseWriter, r *http.Request, token 
 				return
 			}
 			m, err := h.store.Memory.UpdateMemory(r.Context(), memID, in)
-			if errors.Is(err, ErrMemoryNotFound) {
+			if errors.Is(err, agents.ErrMemoryNotFound) {
 				writeError(w, 404, err.Error())
 				return
 			}
@@ -518,7 +518,7 @@ func (h *HTTPHandler) agentsV2API(w http.ResponseWriter, r *http.Request, token 
 				return
 			}
 			err := h.store.Memory.DeleteMemory(r.Context(), memID)
-			if errors.Is(err, ErrMemoryNotFound) {
+			if errors.Is(err, agents.ErrMemoryNotFound) {
 				writeError(w, 404, err.Error())
 				return
 			}
@@ -549,7 +549,7 @@ func (h *HTTPHandler) agentV2MessagesAPI(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	h.serveAgentPrompt(w, r, token, threadID, in.Content, in.ConnectionRef, in.Model, func(ctx context.Context, emit func(AgentStreamEvent)) (any, error) {
-		return h.store.RunAgentV2Turn(ctx, threadID, in, emit)
+		return h.store.Turns.Run(ctx, threadID, in, emit)
 	})
 }
 
@@ -562,8 +562,8 @@ func (h *HTTPHandler) serveAgentPrompt(w http.ResponseWriter, r *http.Request, t
 		writeError(w, 400, err.Error())
 		return
 	}
-	detail, err := h.store.GetThread(r.Context(), threadID)
-	if errors.Is(err, ErrThreadNotFound) {
+	detail, err := h.store.History.GetThread(r.Context(), threadID)
+	if errors.Is(err, agents.ErrThreadNotFound) {
 		writeError(w, 404, err.Error())
 		return
 	}
@@ -646,8 +646,8 @@ func (h *HTTPHandler) agentV2CompactAPI(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 	}
-	res, err := h.store.CompactThread(r.Context(), threadID, req.KeepRecent)
-	if errors.Is(err, ErrThreadNotFound) {
+	res, err := h.store.History.CompactThread(r.Context(), threadID, req.KeepRecent)
+	if errors.Is(err, agents.ErrThreadNotFound) {
 		writeError(w, 404, err.Error())
 		return
 	}
@@ -671,7 +671,7 @@ func (h *HTTPHandler) agentV2SideAPI(w http.ResponseWriter, r *http.Request, tok
 		return
 	}
 	h.serveAgentPrompt(w, r, token, threadID, in.Content, in.ConnectionRef, in.Model, func(ctx context.Context, emit func(AgentStreamEvent)) (any, error) {
-		return h.store.RunAgentV2SideQuestion(ctx, threadID, in, emit)
+		return h.store.Turns.SideQuestion(ctx, threadID, in, emit)
 	})
 }
 
@@ -696,8 +696,8 @@ func (h *HTTPHandler) agentV2ApprovalAPI(w http.ResponseWriter, r *http.Request,
 		writeError(w, 400, "decision must be approve or reject")
 		return
 	}
-	ap, err := h.store.GetApproval(r.Context(), approvalID)
-	if errors.Is(err, ErrApprovalNotFound) {
+	ap, err := h.store.History.GetApproval(r.Context(), approvalID)
+	if errors.Is(err, agents.ErrApprovalNotFound) {
 		writeError(w, 404, err.Error())
 		return
 	}
@@ -726,8 +726,8 @@ func (h *HTTPHandler) agentV2ApprovalAPI(w http.ResponseWriter, r *http.Request,
 
 	if !v2WantsSSE(r) {
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
-		res, err := h.store.ResolveAgentV2ApprovalWithSecret(turnCtx, approvalID, req.Decision, req.Note, req.Secret, resume, nil)
-		if errors.Is(err, ErrApprovalNotFound) {
+		res, err := h.store.Turns.ResolveApproval(turnCtx, approvalID, req.Decision, req.Note, req.Secret, resume, nil)
+		if errors.Is(err, agents.ErrApprovalNotFound) {
 			writeError(w, 404, err.Error())
 			return
 		}
@@ -744,7 +744,7 @@ func (h *HTTPHandler) agentV2ApprovalAPI(w http.ResponseWriter, r *http.Request,
 	}
 
 	emit, _ := startV2SSE(w)
-	_, err = h.store.ResolveAgentV2ApprovalWithSecret(turnCtx, approvalID, req.Decision, req.Note, req.Secret, resume, emit)
+	_, err = h.store.Turns.ResolveApproval(turnCtx, approvalID, req.Decision, req.Note, req.Secret, resume, emit)
 	if err != nil && turnCtx.Err() == nil {
 		emit(AgentStreamEvent{
 			Type:     "error",

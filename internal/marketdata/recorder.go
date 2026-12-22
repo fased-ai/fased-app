@@ -518,31 +518,20 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 							continue
 						}
 					}
-					if tr, ok := ev.Payload.(TradeTick); ok {
+					received := s.now().UnixMilli()
+					appendTrade := func(tr TradeTick) {
 						pendingTrades = append(pendingTrades, RecordedTrade{
-							Venue:       ev.Venue,
-							Symbol:      ev.Symbol,
-							Base:        NormalizeBaseAsset(ev.Symbol),
-							TimeMs:      tr.Time,
-							TradeID:     tr.ID,
-							Price:       tr.Price,
-							Size:        tr.Size,
-							NotionalUSD: tr.Price * tr.Size,
-							Side:        tr.Side,
+							Venue: ev.Venue, Symbol: ev.Symbol, Base: NormalizeBaseAsset(ev.Symbol),
+							TimeMs: tr.Time, AvailableAtMs: received, TradeID: tr.ID, Price: tr.Price, Size: tr.Size,
+							NotionalUSD: tr.Price * tr.Size, Side: tr.Side,
 						})
-					} else if batch, ok := ev.Payload.([]TradeTick); ok {
-						for _, tr := range batch {
-							pendingTrades = append(pendingTrades, RecordedTrade{
-								Venue:       ev.Venue,
-								Symbol:      ev.Symbol,
-								Base:        NormalizeBaseAsset(ev.Symbol),
-								TimeMs:      tr.Time,
-								TradeID:     tr.ID,
-								Price:       tr.Price,
-								Size:        tr.Size,
-								NotionalUSD: tr.Price * tr.Size,
-								Side:        tr.Side,
-							})
+					}
+					switch trades := ev.Payload.(type) {
+					case TradeTick:
+						appendTrade(trades)
+					case []TradeTick:
+						for _, tr := range trades {
+							appendTrade(tr)
 						}
 					}
 					if len(pendingTrades) > maxPendingRecTrades {

@@ -301,20 +301,24 @@ func (s *Store) startTaskEventBridge(ctx context.Context, eng *tasks.Engine) {
 	}()
 }
 
+// Reopen persisted work for safety checks without starting a scheduler or
+// creating a task database in a workspace that has never used tasks.
+func (s *Store) existingTasksEngine() (*tasks.Engine, error) {
+	if eng := s.loadedTasksEngine(); eng != nil {
+		return eng, nil
+	}
+	if _, err := os.Stat(filepath.Join(s.dir, "tasks", "tasks.sqlite")); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	return s.tasksEngine()
+}
+
 func (s *Store) syncTasksKill(ctx context.Context, active bool, reason, actor string) ([]string, error) {
-	eng := s.loadedTasksEngine()
-	if eng == nil {
-		if _, err := os.Stat(filepath.Join(s.dir, "tasks", "tasks.sqlite")); errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		} else if err != nil {
-			return nil, err
-		}
-		// Open durable state without starting a scheduler or creating a fresh workspace.
-		var err error
-		eng, err = s.tasksEngine()
-		if err != nil {
-			return nil, err
-		}
+	eng, err := s.existingTasksEngine()
+	if err != nil || eng == nil {
+		return nil, err
 	}
 	if active {
 		return eng.KillAll(ctx, reason, actor)
@@ -862,6 +866,14 @@ func nonEmpty(v, fallback string) string {
 	return fallback
 }
 
+func writeTaskReadError(w http.ResponseWriter, err error) {
+	if errors.Is(err, tasks.ErrTaskNotFound) {
+		writeError(w, 404, "task not found")
+		return
+	}
+	writeError(w, 500, "failed to load task details")
+}
+
 func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token string) {
 	if !h.allowRate(r, "tasks", 240) {
 		writeError(w, 429, ErrRateLimited.Error())
@@ -1063,26 +1075,12 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 		if len(parts) == 1 {
 			switch r.Method {
 			case http.MethodGet:
-				t, err := eng.Store().GetTask(ctx, taskID)
+				detail, err := eng.ReadDetail(ctx, taskID)
 				if err != nil {
-					writeError(w, 404, "task not found")
+					writeTaskReadError(w, err)
 					return
 				}
-				edges, _ := eng.Store().ListEdges(ctx, taskID)
-				runs, _ := eng.Store().ListRuns(ctx, taskID, 30)
-				logs, _ := eng.Store().ListLogs(ctx, taskID, 100)
-				revisions, _ := eng.Store().ListRevisions(ctx, taskID, 20)
-				reflections, _ := eng.Store().ListReflections(ctx, taskID, 20)
-				lessons, _ := eng.Store().ListLessons(ctx, taskID, 30)
-				writeJSON(w, 200, map[string]any{
-					"task":        t,
-					"edges":       edges,
-					"runs":        runs,
-					"logs":        logs,
-					"revisions":   revisions,
-					"reflections": reflections,
-					"lessons":     lessons,
-				})
+				writeJSON(w, 200, detail)
 			case http.MethodPatch:
 				if !h.v2Mutation(w, r, token, true) {
 					return
@@ -1214,7 +1212,7 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 			}
 			task, err := eng.Store().GetTask(ctx, taskID)
 			if err != nil {
-				writeError(w, 404, "task not found")
+				writeTaskReadError(w, err)
 				return
 			}
 			res, err := h.store.workflows().ReviewHubTask(ctx, eng, task, action == "replay", input.Policy, input.Review)
@@ -1299,14 +1297,10 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 			if r.Method == http.MethodGet {
 				t, err := eng.Store().GetTask(ctx, taskID)
 				if err != nil {
-					writeError(w, 404, "task not found")
+					writeTaskReadError(w, err)
 					return
 				}
-				graph := tasks.DefaultWorkflowGraphForTask(t)
-				if t.WorkflowGraph != nil {
-					graph = *t.WorkflowGraph
-				}
-				writeJSON(w, 200, map[string]any{"graph": graph, "taskId": taskID})
+				writeJSON(w, 200, map[string]any{"graph": t.GraphOrDefault(), "taskId": taskID})
 				return
 			}
 			if r.Method == http.MethodPut && h.v2Mutation(w, r, token, true) {
@@ -1345,13 +1339,12 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 				writeError(w, 405, "method not allowed")
 				return
 			}
-			revs, err := eng.Store().ListRevisions(ctx, taskID, 30)
+			history, err := eng.ReadRevisionHistory(ctx, taskID)
 			if err != nil {
 				writeError(w, 500, "failed to list revisions")
 				return
 			}
-			refs, _ := eng.Store().ListReflections(ctx, taskID, 20)
-			writeJSON(w, 200, map[string]any{"revisions": revs, "reflections": refs})
+			writeJSON(w, 200, history)
 
 		case len(parts) == 4 && action == "revisions" && r.Method == http.MethodPost:
 			if !h.v2Mutation(w, r, token, true) {
@@ -1363,7 +1356,7 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 			case "approve":
 				cur, err := eng.Store().GetTask(ctx, taskID)
 				if err != nil {
-					writeError(w, 404, "task not found")
+					writeTaskReadError(w, err)
 					return
 				}
 				if !authorize(cur, taskID) {
@@ -1470,7 +1463,7 @@ func executeDraftTaskV2(ctx context.Context, s *Store, profileOrThreadID string,
 		lookupThreadID = strings.TrimSpace(profileOrThreadID)
 	}
 	if !tainted && lookupThreadID != "" {
-		if ts, _ := s.GetThreadTaint(ctx, lookupThreadID); ts > 0 {
+		if ts, _ := s.History.GetThreadTaint(ctx, lookupThreadID); ts > 0 {
 			tainted = true
 		}
 	}
@@ -1601,55 +1594,7 @@ func (h *HTTPHandler) tasksStreamSSE(w http.ResponseWriter, r *http.Request, tok
 	subCh, unsubscribe := eng.Subscribe()
 	defer unsubscribe()
 
-	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache, no-transform")
-	w.Header().Set("X-Accel-Buffering", "no")
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
-	w.WriteHeader(http.StatusOK)
-
-	flusher, _ := w.(http.Flusher)
-	writeSSE := func(eventName string, payload any) bool {
-		raw, mErr := json.Marshal(payload)
-		if mErr != nil {
-			return false
-		}
-		if _, wErr := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", eventName, raw); wErr != nil {
-			return false
-		}
-		if flusher != nil {
-			flusher.Flush()
-		}
-		return true
-	}
-
-	if !writeSSE("ready", map[string]any{"ok": true}) {
-		return
-	}
-
-	heartbeat := time.NewTicker(25 * time.Second)
-	defer heartbeat.Stop()
-
-	for {
-		select {
-		case <-streamCtx.Done():
-			return
-		case <-heartbeat.C:
-			if !writeSSE("heartbeat", map[string]any{"timestamp": time.Now().UTC().UnixMilli()}) {
-				return
-			}
-		case evt, ok := <-subCh:
-			if !ok {
-				return
-			}
-			evtName := string(evt.Event)
-			if evtName == "" {
-				evtName = "event"
-			}
-			if !writeSSE(evtName, evt) {
-				return
-			}
-		}
-	}
+	serveModuleSSE(streamCtx, w, subCh, 25*time.Second, "ready", map[string]any{"ok": true}, func(evt tasks.TaskEvent, send func(string, any) bool) bool { return send(string(evt.Event), evt) })
 }
 
 func matchesMiningRoundPhase(wanted, actual string) bool {
