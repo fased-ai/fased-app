@@ -70,7 +70,7 @@ func (s *Deployment) Install(ctx context.Context, req InstallRequest) (Package, 
 			return Package{}, ErrInstallHashMismatch
 		}
 	}
-	target, summary, err := s.deploy(ctx, verifiedPkg, req)
+	target, summary, err := s.deploy(ctx, &verifiedPkg, req)
 	if err != nil {
 		return Package{}, err
 	}
@@ -352,7 +352,8 @@ func hubCopyTargetID(baseID string) string {
 		clean = clean + "-copy"
 	}
 	if len(clean) > 64 {
-		clean = strings.TrimRight(clean[:64], "-")
+		// Preserve a distinct suffix even for 64-byte IDs with a shared prefix.
+		clean = strings.TrimRight(clean[:51], "-") + "-" + HashPayload(baseID)[:12]
 	}
 	return clean
 }
@@ -371,7 +372,7 @@ func listTarget[T any](id, kind string, req InstallRequest, items []T, key func(
 		if strings.EqualFold(name, id) {
 			if req.InstallAsCopy {
 				target = copyID
-			} else if !req.OverwriteConfirm && !strings.HasPrefix(strings.ToLower(name), "hub-") {
+			} else if !req.OverwriteConfirm {
 				return "", fmt.Errorf("%w: local %s %q already exists", ErrLocalCollision, kind, id)
 			}
 		}
@@ -382,7 +383,9 @@ func listTarget[T any](id, kind string, req InstallRequest, items []T, key func(
 	return target, nil
 }
 
-func (s *Deployment) deploy(ctx context.Context, pkg Package, req InstallRequest) (string, string, error) {
+func (s *Deployment) deploy(ctx context.Context, result *Package, req InstallRequest) (string, string, error) {
+	// Keep the signed catalog identity distinct from the destination selected locally.
+	pkg := *result
 	bindings := req.Bindings
 	switch pkg.Kind {
 	case KindFasedScript:
@@ -432,6 +435,7 @@ func (s *Deployment) deploy(ctx context.Context, pkg Package, req InstallRequest
 				return "", "", fmt.Errorf("script saved but dependent tasks require review: %w", err)
 			}
 		}
+		result.DeployedID = targetID
 		return "quantlab", fmt.Sprintf("Saved FasedScript %s", targetID), nil
 
 	case KindWatchlistPack:
@@ -510,6 +514,7 @@ func (s *Deployment) deploy(ctx context.Context, pkg Package, req InstallRequest
 		}); err != nil {
 			return "", "", err
 		}
+		result.DeployedID = targetID
 		return "marketdata", fmt.Sprintf("Saved watchlist %s (%d items)", targetID, len(items)), nil
 
 	case KindDeskBlueprint:
@@ -550,6 +555,7 @@ func (s *Deployment) deploy(ctx context.Context, pkg Package, req InstallRequest
 		}); err != nil {
 			return "", "", err
 		}
+		result.DeployedID = targetID
 		return "desk", fmt.Sprintf("Saved desk blueprint %s", targetID), nil
 
 	case KindSkill:

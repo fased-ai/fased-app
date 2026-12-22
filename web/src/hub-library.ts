@@ -40,6 +40,7 @@ export type HubPackage = {
   satBond?: HubSATBond;
   verified: boolean;
   installed: boolean;
+  deployedId?: string;
   deployedTarget?: string;
   deployedSummary?: string;
   createdAt: number;

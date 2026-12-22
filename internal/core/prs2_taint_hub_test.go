@@ -241,7 +241,7 @@ func TestPRS2HubLocalCollisionCopyOverwriteAndTaskPause(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InstallAsCopy failed: %v", err)
 	}
-	if !strings.Contains(copiedPkg.DeployedSummary, "hub-custom-momentum") {
+	if copiedPkg.ID != pub.ID || copiedPkg.DeployedID != "hub-custom-momentum" || !strings.Contains(copiedPkg.DeployedSummary, "hub-custom-momentum") {
 		t.Fatalf("expected InstallAsCopy deployed under hub-custom-momentum, got %q", copiedPkg.DeployedSummary)
 	}
 	copyRec, ok, err := ql.GetScript(ctx, "hub-custom-momentum")

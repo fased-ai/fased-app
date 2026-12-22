@@ -686,3 +686,21 @@ it("preserves a previously truncated template and distinguishes valid trailing h
     ["Legacy", prefix.slice(0, 48), prefix.slice(0, 48), "desk", "desk-"],
   );
 });
+
+it("keeps a copied Hub blueprint separate from its catalog original", () => {
+  const storage = makeMemoryStorage();
+  const pkg = { id: "hub-daily", name: "Daily", payload: '{"symbol":"BTC"}' };
+  const original = installHubDeskBlueprintTemplate(pkg, storage);
+  const copy = {
+    ...pkg,
+    deployedId: "hub-daily-copy",
+    payload: '{"symbol":"ETH"}',
+  };
+  const installed = installHubDeskBlueprintTemplate(copy, storage);
+  expect(installed?.id).not.toBe(original?.id);
+  expect(
+    loadTradeWorkspaceStore(storage).templates.map(
+      (t) => t.config.tiles[0].symbol,
+    ),
+  ).toEqual(["BTC", "ETH"]);
+});

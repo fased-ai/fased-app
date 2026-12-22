@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/desk"
+	"github.com/fased-ai/fased-app/internal/marketdata"
 )
 
 func TestHubSignedVerificationAndFasedScriptAST(t *testing.T) {
@@ -191,13 +192,90 @@ func TestDeploymentCollisionRead(t *testing.T) {
 	dest := &lessonDestination{err: failure}
 	d := Deployment{Desk: func() (Lessons, error) { return dest, nil }}
 	pkg := Package{Kind: KindDeskBlueprint, ID: "daily", Name: "Daily", Payload: `{"rule":"Review daily"}`}
-	if _, _, err := d.deploy(t.Context(), pkg, InstallRequest{}); !errors.Is(err, failure) || dest.writes != 0 {
+	if _, _, err := d.deploy(t.Context(), &pkg, InstallRequest{}); !errors.Is(err, failure) || dest.writes != 0 {
 		t.Errorf("failed lookup allowed %d writes: %v", dest.writes, err)
 	}
 	dest.err = nil
 	dest.writes = 0
 	dest.list = []desk.LessonRecord{{ID: "daily"}, {ID: "hub-daily"}}
-	if _, _, err := d.deploy(t.Context(), pkg, InstallRequest{InstallAsCopy: true}); !errors.Is(err, ErrLocalCollision) || dest.writes != 0 {
+	if _, _, err := d.deploy(t.Context(), &pkg, InstallRequest{InstallAsCopy: true}); !errors.Is(err, ErrLocalCollision) || dest.writes != 0 {
 		t.Errorf("existing copy received %d writes: %v", dest.writes, err)
+	}
+}
+
+func TestHubCopyKeepsOriginalDestinations(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	ds, err := desk.NewService(desk.Config{DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ds.Close()
+	md, err := marketdata.NewStore(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer md.Close()
+	d := Deployment{Desk: func() (Lessons, error) { return ds, nil }, Market: func() (Watchlists, error) { return md, nil }}
+	prefix := "hub-" + strings.Repeat("a", 57)
+	a, b := prefix+"btc", prefix+"eth"
+	if hubCopyTargetID(a) == hubCopyTargetID(b) {
+		t.Fatal("distinct long package IDs share a copy target")
+	}
+	for _, pkg := range []Package{
+		{ID: a, Name: "Imported", Kind: KindDeskBlueprint, Payload: `{"rule":"Imported"}`},
+		{ID: b, Name: "Imported", Kind: KindWatchlistPack, Payload: `{"symbols":["ETH"]}`},
+	} {
+		t.Run(string(pkg.Kind), func(t *testing.T) {
+			if pkg.Kind == KindDeskBlueprint {
+				_, err = ds.SaveLesson(ctx, desk.LessonInput{ID: pkg.ID, Rule: "Local"})
+			} else {
+				_, err = md.SaveWatchlist(ctx, marketdata.Watchlist{ID: pkg.ID, Name: "Local"})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			read := func(id string) string {
+				t.Helper()
+				if pkg.Kind == KindDeskBlueprint {
+					rows, e := ds.ListLessons(ctx, 0)
+					if e != nil {
+						t.Fatal(e)
+					}
+					for _, r := range rows {
+						if r.ID == id {
+							return r.Rule
+						}
+					}
+				} else {
+					rows, e := md.ListWatchlists(ctx)
+					if e != nil {
+						t.Fatal(e)
+					}
+					for _, r := range rows {
+						if r.ID == id {
+							return r.Name
+						}
+					}
+				}
+				return ""
+			}
+			install := func(req InstallRequest) error { _, _, err := d.deploy(ctx, &pkg, req); return err }
+			if err := install(InstallRequest{}); !errors.Is(err, ErrLocalCollision) || read(pkg.ID) != "Local" {
+				t.Errorf("unconfirmed import changed local destination: %v", err)
+			}
+			if err := install(InstallRequest{InstallAsCopy: true}); err != nil {
+				t.Fatal(err)
+			}
+			if pkg.DeployedID != hubCopyTargetID(pkg.ID) || read(pkg.ID) != "Local" || read(pkg.DeployedID) != "Imported" {
+				t.Fatal("copy did not preserve local item")
+			}
+			if err := install(InstallRequest{InstallAsCopy: true, OverwriteConfirm: true}); !errors.Is(err, ErrLocalCollision) {
+				t.Fatal("replaced an occupied copy")
+			}
+			if err := install(InstallRequest{OverwriteConfirm: true}); err != nil || read(pkg.ID) != "Imported" {
+				t.Fatalf("confirmed replacement: %v", err)
+			}
+		})
 	}
 }

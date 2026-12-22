@@ -396,8 +396,9 @@ export function TradeIndicatorsTab({
       });
       await loadData();
       setRailMode("library");
-      setSelectedScriptId(pkg.id);
-      setScriptIdInput(pkg.id);
+      const scriptId = pkg.deployedId ?? pkg.id;
+      setSelectedScriptId(scriptId);
+      setScriptIdInput(scriptId);
       setScriptNameInput(pkg.name);
       setScriptDescInput(pkg.description || "");
       setScriptSourceInput(pkg.payload);

@@ -685,4 +685,30 @@ test("Hub desk blueprints install separately and survive Trade reload", async ({
       )
       .toBe(JSON.parse(pkg.payload).symbol);
   }
+
+  // Copy from the pinned inspector. The catalog ID must still address the
+  // original, including when the full-length package ID starts with "hub-".
+  await page.goto(url + "/#strategies");
+  await page.reload();
+  await page.getByTestId("strat-mode-hub").click();
+  const original = packages[0];
+  await page.getByTestId("hub-inspect-btn-" + original.id).click();
+  await page.getByTestId("hub-inspect-install-btn").click();
+  await expect(page.getByTestId("hub-collision-prompt")).toBeVisible();
+  const response = page.waitForResponse(
+    (r) =>
+      r.request().method() === "POST" &&
+      r.url().endsWith("/api/v1/hub/install"),
+  );
+  await page.getByTestId("hub-install-copy-btn").click();
+  const copied = await (await response).json();
+  expect(copied.id).toBe(original.id);
+  expect(copied.deployedId).toMatch(/^hub-[a-z0-9-]{60}$/);
+  expect(copied.deployedId).not.toBe(original.id);
+  await expect(page.getByTestId("hub-inspect-modal")).toHaveCount(0);
+  await page.goto(url + "/#trade");
+  await page.reload();
+  await page.getByTestId("trade-template-trigger").click();
+  await expect(saved).toHaveCount(3);
+  await expect(saved.filter({ hasText: original.name })).toHaveCount(2);
 });
