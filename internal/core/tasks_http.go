@@ -874,6 +874,15 @@ func writeTaskReadError(w http.ResponseWriter, err error) {
 	writeError(w, 500, "failed to load task details")
 }
 
+// taskHTTP binds the authenticated request to the host's existing engine.
+type taskHTTP struct {
+	h     *HTTPHandler
+	eng   *tasks.Engine
+	w     http.ResponseWriter
+	r     *http.Request
+	token string
+}
+
 func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token string) {
 	if !h.allowRate(r, "tasks", 240) {
 		writeError(w, 429, ErrRateLimited.Error())
@@ -884,523 +893,399 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 		writeError(w, 500, "tasks engine unavailable")
 		return
 	}
+	c := taskHTTP{h: h, eng: eng, w: w, r: r, token: token}
 	rel := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/tasks"), "/")
 	if rel == "stream" {
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return
+		if c.method(http.MethodGet) {
+			h.tasksStreamSSE(w, r, token, eng)
 		}
-		h.tasksStreamSSE(w, r, token, eng)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
-
-	authorize := func(t tasks.Task, key string) bool {
-		if !t.NeedsOwnerStepUpToActivate() {
-			return true
-		}
-		configured, err := h.ownerAuthConfigured(ctx)
-		if err != nil {
-			writeError(w, 500, "owner authentication unavailable")
-			return false
-		}
-		if !configured {
-			return true
-		}
-		_, ok := h.requireStepUpCtx(w, r, token, "task-activate", key)
-		return ok
-	}
-
-	switch {
-	case rel == "":
-		switch r.Method {
-		case http.MethodGet:
-			q := r.URL.Query()
-			limit, _ := strconv.Atoi(q.Get("limit"))
-			list, err := eng.Store().ListTasks(ctx, tasks.TaskFilter{
-				GoalDomain: tasks.GoalDomain(strings.TrimSpace(q.Get("goal"))),
-				Status:     tasks.TaskStatus(strings.TrimSpace(q.Get("status"))),
-				Query:      strings.TrimSpace(q.Get("q")),
-				Limit:      limit,
-			})
-			if err != nil {
-				writeError(w, 500, "failed to list tasks")
-				return
-			}
-			eng.Store().AttachMiningProgress(ctx, list)
-			writeJSON(w, 200, map[string]any{"tasks": list})
-		case http.MethodPost:
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
-			var in tasks.Task
-			if !httpapi.DecodeStrictJSON(w, r, 128*1024, &in) {
-				return
-			}
-			if in.Status == tasks.StatusActive && !authorize(in, in.Name) {
-				return
-			}
-			created, err := eng.CreateTask(ctx, in)
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 201, map[string]any{"task": created})
-		default:
-			writeError(w, 405, "method not allowed")
-		}
-
-	case rel == "mining-group":
+	switch rel {
+	case "mining-group":
 		h.createMiningGroup(ctx, w, r, token, eng)
-	case rel == "pulses":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+	case "pulses", "libraries", "edges":
+		c.read(ctx, "", rel)
+	case "", "from-template":
+		if rel == "" && r.Method == http.MethodGet {
+			c.read(ctx, "", "")
 			return
 		}
-		q := r.URL.Query()
-		limit, _ := strconv.Atoi(q.Get("limit"))
-		pulses, err := eng.Store().ListRecentPulses(ctx, strings.TrimSpace(q.Get("goal")), limit)
-		if err != nil {
-			writeError(w, 500, "failed to load task pulses")
-			return
+		if c.method(http.MethodPost) {
+			c.save(ctx, "", rel == "from-template")
 		}
-		writeJSON(w, 200, map[string]any{"pulses": pulses})
-
-	case rel == "libraries":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		libs, err := eng.Store().ListLibraries(ctx)
-		if err != nil {
-			writeError(w, 500, "failed to load task libraries")
-			return
-		}
-		writeJSON(w, 200, libs)
-
-	case rel == "edges":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		edges, err := eng.Store().ListEdges(ctx, "")
-		if err != nil {
-			writeError(w, 500, "failed to list task edges")
-			return
-		}
-		writeJSON(w, 200, map[string]any{"edges": edges})
-
-	case rel == "from-template":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		var in struct {
-			TemplateID string     `json:"templateId"`
-			Overrides  tasks.Task `json:"overrides"`
-		}
-		if !httpapi.DecodeStrictJSON(w, r, 128*1024, &in) {
-			return
-		}
-		tplID := strings.TrimSpace(in.TemplateID)
-		def, err := eng.PrepareTemplate(ctx, tplID, in.Overrides)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		if def.Status == tasks.StatusActive && !authorize(def, tplID) {
-			return
-		}
-		created, err := eng.CreateTask(ctx, def)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 201, map[string]any{"task": created})
-
-	case rel == "workflow":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
+	case "workflow":
 		var req tasks.WorkflowRequest
-		if !httpapi.DecodeStrictJSON(w, r, 256*1024, &req) {
+		if c.method(http.MethodPost) && httpapi.DecodeStrictJSON(w, r, 256*1024, &req) {
+			res, err := eng.CreateWorkflow(ctx, req)
+			c.result(201, res, err)
+		}
+	case "kill-all":
+		if !c.method(http.MethodPost) {
 			return
 		}
-		res, err := eng.CreateWorkflow(ctx, req)
-		if err != nil {
-			writeError(w, 400, err.Error())
+		reason, ok := c.reason(32 * 1024)
+		if !ok {
 			return
 		}
-		writeJSON(w, 201, res)
-
-	case rel == "kill-all":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		var in struct {
-			Reason string `json:"reason"`
-		}
-		if r.ContentLength > 0 {
-			if !httpapi.DecodeStrictJSON(w, r, 32*1024, &in) {
-				return
-			}
-		}
-		reason := nonEmpty(in.Reason, "Manual task engine emergency kill")
-		state, ids, err := h.store.changeGlobalStop(ctx, true, reason, "owner")
+		state, ids, err := h.store.changeGlobalStop(ctx, true, nonEmpty(reason, "Manual task engine emergency kill"), "owner")
 		if err != nil {
 			writeStopError(w, state, ids)
 			return
 		}
 		writeJSON(w, 200, map[string]any{"killedIds": ids})
-
 	default:
-		parts := strings.Split(rel, "/")
-		taskID := strings.TrimSpace(parts[0])
-		if taskID == "" {
-			writeError(w, 404, "not found")
-			return
-		}
-		if len(parts) == 1 {
-			switch r.Method {
-			case http.MethodGet:
-				detail, err := eng.ReadDetail(ctx, taskID)
-				if err != nil {
-					writeTaskReadError(w, err)
-					return
-				}
-				writeJSON(w, 200, detail)
-			case http.MethodPatch:
-				if !h.v2Mutation(w, r, token, true) {
-					return
-				}
-				var in tasks.Task
-				if !httpapi.DecodeStrictJSON(w, r, 128*1024, &in) {
-					return
-				}
-				in.ID = taskID
-				edit, err := eng.PrepareEdit(ctx, in)
-				if err != nil {
-					writeError(w, 400, err.Error())
-					return
-				}
-				if edit.Status == tasks.StatusActive && !authorize(edit, taskID) {
-					return
-				}
-				updated, err := eng.SaveEdit(ctx, edit)
-				if err != nil {
-					writeError(w, 400, err.Error())
-					return
-				}
-				writeJSON(w, 200, map[string]any{"task": updated})
-			case http.MethodDelete:
-				if !h.v2Mutation(w, r, token, true) {
-					return
-				}
-				if err := eng.Store().DeleteTask(ctx, taskID); err != nil {
-					writeError(w, 404, "task not found")
-					return
-				}
-				writeJSON(w, 200, map[string]any{"deleted": true, "id": taskID})
-			default:
-				writeError(w, 405, "method not allowed")
-			}
-			return
-		}
+		c.task(ctx, strings.Split(rel, "/"))
+	}
+}
 
+// Check the method before origin, JSON and CSRF checks. Every rejection writes once.
+func (c taskHTTP) method(want string) bool {
+	if c.r.Method != want {
+		writeError(c.w, 405, "method not allowed")
+		return false
+	}
+	return want == http.MethodGet || c.h.v2Mutation(c.w, c.r, c.token, true)
+}
+
+func (c taskHTTP) task(ctx context.Context, parts []string) {
+	id := strings.TrimSpace(parts[0])
+	if id == "" {
+		writeError(c.w, 404, "not found")
+		return
+	}
+	switch {
+	case len(parts) == 1:
+		switch c.r.Method {
+		case http.MethodPatch:
+			if c.method(http.MethodPatch) {
+				c.save(ctx, id, false)
+			}
+		case http.MethodDelete:
+			if !c.method(http.MethodDelete) {
+				return
+			}
+			if err := c.eng.Store().DeleteTask(ctx, id); err != nil {
+				writeTaskReadError(c.w, err)
+				return
+			}
+			writeJSON(c.w, 200, map[string]any{"deleted": true, "id": id})
+		default:
+			c.read(ctx, id, "")
+		}
+	case len(parts) == 2:
 		action := parts[1]
-		switch {
-		case len(parts) == 2 && action == "activate":
-			if r.Method != http.MethodPost || !h.v2Mutation(w, r, token, true) {
+		switch action {
+		case "runs", "logs", "revisions", "lessons":
+			c.read(ctx, id, action)
+		case "edges", "graph":
+			if c.r.Method == http.MethodGet {
+				c.read(ctx, id, action)
 				return
 			}
-			review, cur, err := eng.ReviewControl(ctx, tasks.Control{TaskID: taskID, Action: "activate"})
-			if err != nil {
-				writeError(w, 404, "task not found")
+			c.editGraph(ctx, id, action, "")
+		case "activate", "pause", "stop", "run":
+			if c.method(http.MethodPost) {
+				c.control(ctx, id, action)
+			}
+		case "paper", "replay":
+			if c.method(http.MethodPost) {
+				c.review(ctx, id, action)
+			}
+		case "reflect":
+			if !c.method(http.MethodPost) {
 				return
 			}
-			if cur.Constraints.HasMiningLimits() {
-				if cur.Status != tasks.StatusPaused || cur.MiningLimitReached() {
-					writeError(w, 400, "only an unfinished paused mining task can resume")
-					return
-				}
-				m, err := h.store.wenMiningEngine()
-				if err != nil {
-					writeError(w, 503, "mining unavailable")
-					return
-				}
-				if _, done, pending, err := syncMiningUsage(ctx, eng.Store(), m, cur); err != nil {
-					writeError(w, 409, err.Error())
-					return
-				} else if done || pending {
-					writeError(w, 409, "mining task completed or awaiting a receipt")
-					return
-				}
-				granted, err := validateMiningMember(ctx, m, cur)
-				if err != nil {
-					writeError(w, 400, err.Error())
-					return
-				}
-				if !granted {
-					if _, ok := h.requireStepUpCtx(w, r, token, "task-activate", taskID); !ok {
-						return
-					}
-				}
-			} else if !authorize(cur, taskID) {
-				return
-			}
-			t, err := eng.ActivateReviewed(ctx, review)
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 200, map[string]any{"task": t})
+			refCtx, cancel := context.WithTimeout(c.r.Context(), 90*time.Second)
+			defer cancel()
+			res, err := c.h.store.workflows().Reflect(refCtx, id)
+			c.result(200, res, err)
+		default:
+			writeError(c.w, 404, "not found")
+		}
+	case len(parts) == 3 && parts[1] == "edges":
+		c.editGraph(ctx, id, "edges", parts[2])
+	case len(parts) == 4 && parts[1] == "revisions" && strings.TrimSpace(parts[2]) != "":
+		if c.method(http.MethodPost) {
+			c.revision(ctx, id, strings.TrimSpace(parts[2]), strings.TrimSpace(parts[3]))
+		}
+	default:
+		writeError(c.w, 404, "not found")
+	}
+}
 
-		case len(parts) == 2 && action == "pause":
-			if r.Method != http.MethodPost || !h.v2Mutation(w, r, token, true) {
-				return
-			}
-			var in struct {
-				Reason string `json:"reason"`
-			}
-			if r.ContentLength > 0 {
-				_ = httpapi.DecodeStrictJSON(w, r, 16*1024, &in)
-			}
-			t, err := eng.Pause(ctx, taskID, in.Reason)
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 200, map[string]any{"task": t})
+func (c taskHTTP) read(ctx context.Context, id, section string) {
+	if !c.method(http.MethodGet) {
+		return
+	}
+	q := c.r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	store := c.eng.Store()
+	var result any
+	var err error
+	switch section {
+	case "":
+		if id != "" {
+			result, err = c.eng.ReadDetail(ctx, id)
+			break
+		}
+		list, e := store.ListTasks(ctx, tasks.TaskFilter{
+			GoalDomain: tasks.GoalDomain(strings.TrimSpace(q.Get("goal"))),
+			Status:     tasks.TaskStatus(strings.TrimSpace(q.Get("status"))),
+			Query:      strings.TrimSpace(q.Get("q")), Limit: limit,
+		})
+		if e == nil {
+			store.AttachMiningProgress(ctx, list)
+		}
+		result, err = map[string]any{"tasks": list}, e
+	case "libraries":
+		result, err = store.ListLibraries(ctx)
+	case "pulses":
+		pulses, e := store.ListRecentPulses(ctx, strings.TrimSpace(q.Get("goal")), limit)
+		result, err = map[string]any{"pulses": pulses}, e
+	case "edges":
+		edges, e := store.ListEdges(ctx, id)
+		result, err = map[string]any{"edges": edges}, e
+	case "runs":
+		runs, e := store.ListRuns(ctx, id, limit)
+		result, err = map[string]any{"runs": runs}, e
+	case "logs":
+		logs, e := store.ListLogs(ctx, id, limit)
+		result, err = map[string]any{"logs": logs}, e
+	case "lessons":
+		lessons, e := store.ListLessons(ctx, id, 40)
+		result, err = map[string]any{"lessons": lessons}, e
+	case "graph":
+		task, e := store.GetTask(ctx, id)
+		result, err = map[string]any{"graph": task.GraphOrDefault(), "taskId": id}, e
+	case "revisions":
+		result, err = c.eng.ReadRevisionHistory(ctx, id)
+	default:
+		writeError(c.w, 404, "not found")
+		return
+	}
+	if err != nil {
+		writeTaskReadError(c.w, err)
+		return
+	}
+	writeJSON(c.w, 200, result)
+}
 
-		case len(parts) == 2 && action == "stop":
-			if r.Method != http.MethodPost || !h.v2Mutation(w, r, token, true) {
-				return
-			}
-			t, err := eng.StopTask(ctx, taskID, "manual stop")
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 200, map[string]any{"task": t})
+func (c taskHTTP) result(status int, body any, err error) {
+	if err != nil {
+		writeError(c.w, 400, err.Error())
+		return
+	}
+	writeJSON(c.w, status, body)
+}
 
-		case len(parts) == 2 && (action == "replay" || action == "paper"):
-			if r.Method != http.MethodPost {
-				writeError(w, 405, "method not allowed")
+func (c taskHTTP) authorize(ctx context.Context, t tasks.Task, key string) bool {
+	if !t.NeedsOwnerStepUpToActivate() {
+		return true
+	}
+	configured, err := c.h.ownerAuthConfigured(ctx)
+	if err != nil {
+		writeError(c.w, 500, "owner authentication unavailable")
+		return false
+	}
+	if !configured {
+		return true
+	}
+	_, ok := c.h.requireStepUpCtx(c.w, c.r, c.token, "task-activate", key)
+	return ok
+}
+
+func (c taskHTTP) save(ctx context.Context, id string, fromTemplate bool) {
+	var task tasks.Task
+	var err error
+	var key string
+	if fromTemplate {
+		var in struct {
+			TemplateID string     `json:"templateId"`
+			Overrides  tasks.Task `json:"overrides"`
+		}
+		if !httpapi.DecodeStrictJSON(c.w, c.r, 128*1024, &in) {
+			return
+		}
+		key = strings.TrimSpace(in.TemplateID)
+		task, err = c.eng.PrepareTemplate(ctx, key, in.Overrides)
+	} else {
+		if !httpapi.DecodeStrictJSON(c.w, c.r, 128*1024, &task) {
+			return
+		}
+		key = task.Name
+		if id != "" {
+			key, task.ID = id, id
+			task, err = c.eng.PrepareEdit(ctx, task)
+		}
+	}
+	if err != nil {
+		writeError(c.w, 400, err.Error())
+		return
+	}
+	if task.Status == tasks.StatusActive && !c.authorize(ctx, task, key) {
+		return
+	}
+	status := http.StatusCreated
+	if id == "" {
+		task, err = c.eng.CreateTask(ctx, task)
+	} else {
+		status = http.StatusOK
+		task, err = c.eng.SaveEdit(ctx, task)
+	}
+	c.result(status, map[string]any{"task": task}, err)
+}
+
+func (c taskHTTP) reason(limit int64) (string, bool) {
+	var in struct {
+		Reason string `json:"reason"`
+	}
+	if c.r.ContentLength != 0 && !httpapi.DecodeStrictJSON(c.w, c.r, limit, &in) {
+		return "", false
+	}
+	return in.Reason, true
+}
+
+// Manual commands keep their own origin. Agent drafts use pinned ApplyControl.
+func (c taskHTTP) control(ctx context.Context, taskID, action string) {
+	eng := c.eng
+	var task tasks.Task
+	var err error
+	switch action {
+	case "run":
+		run, err := eng.RunTaskNow(ctx, taskID, tasks.RunInput{TriggerSource: "manual"})
+		c.result(200, map[string]any{"run": run}, err)
+		return
+	case "pause":
+		reason, ok := c.reason(16 * 1024)
+		if !ok {
+			return
+		}
+		task, err = eng.Pause(ctx, taskID, reason)
+	case "stop":
+		task, err = eng.StopTask(ctx, taskID, "manual stop")
+	case "activate":
+		h, w, r, token := c.h, c.w, c.r, c.token
+		review, cur, lookupErr := eng.ReviewControl(ctx, tasks.Control{TaskID: taskID, Action: action})
+		if lookupErr != nil {
+			writeTaskReadError(w, lookupErr)
+			return
+		}
+		if cur.Constraints.HasMiningLimits() {
+			if cur.Status != tasks.StatusPaused || cur.MiningLimitReached() {
+				writeError(w, 400, "only an unfinished paused mining task can resume")
 				return
 			}
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
-			var input struct {
-				Policy string `json:"policyHash"`
-				Review string `json:"reviewId"`
-			}
-			if !httpapi.DecodeStrictJSON(w, r, 4096, &input) {
-				return
-			}
-			task, err := eng.Store().GetTask(ctx, taskID)
+			m, err := h.store.wenMiningEngine()
 			if err != nil {
-				writeTaskReadError(w, err)
+				writeError(w, 503, "mining unavailable")
 				return
 			}
-			res, err := h.store.workflows().ReviewHubTask(ctx, eng, task, action == "replay", input.Policy, input.Review)
-			if err != nil {
+			if _, done, pending, err := syncMiningUsage(ctx, eng.Store(), m, cur); err != nil {
 				writeError(w, 409, err.Error())
 				return
-			}
-			writeJSON(w, 200, res)
-		case len(parts) == 2 && action == "run":
-			if r.Method != http.MethodPost || !h.v2Mutation(w, r, token, true) {
+			} else if done || pending {
+				writeError(w, 409, "mining task completed or awaiting a receipt")
 				return
 			}
-			run, err := eng.RunTaskNow(ctx, taskID, tasks.RunInput{TriggerSource: "manual"})
+			granted, err := validateMiningMember(ctx, m, cur)
 			if err != nil {
 				writeError(w, 400, err.Error())
 				return
 			}
-			writeJSON(w, 200, map[string]any{"run": run})
-
-		case len(parts) == 2 && action == "runs":
-			if r.Method != http.MethodGet {
-				writeError(w, 405, "method not allowed")
-				return
-			}
-			limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-			runs, err := eng.Store().ListRuns(ctx, taskID, limit)
-			if err != nil {
-				writeError(w, 500, "failed to load runs")
-				return
-			}
-			writeJSON(w, 200, map[string]any{"runs": runs})
-
-		case len(parts) == 2 && action == "logs":
-			if r.Method != http.MethodGet {
-				writeError(w, 405, "method not allowed")
-				return
-			}
-			limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-			logs, err := eng.Store().ListLogs(ctx, taskID, limit)
-			if err != nil {
-				writeError(w, 500, "failed to load logs")
-				return
-			}
-			writeJSON(w, 200, map[string]any{"logs": logs})
-
-		case len(parts) == 2 && action == "edges":
-			if r.Method == http.MethodGet {
-				edges, err := eng.Store().ListEdges(ctx, taskID)
-				if err != nil {
-					writeError(w, 500, "failed to list edges")
+			if !granted {
+				if _, ok := h.requireStepUpCtx(w, r, token, "task-activate", taskID); !ok {
 					return
 				}
-				writeJSON(w, 200, map[string]any{"edges": edges})
-				return
 			}
-			if r.Method == http.MethodPost && h.v2Mutation(w, r, token, true) {
-				var in tasks.TaskEdge
-				if !httpapi.DecodeStrictJSON(w, r, 32*1024, &in) {
-					return
-				}
-				in.ParentTaskID = taskID
-				edge, err := eng.Store().AddEdge(ctx, in)
-				if err != nil {
-					writeError(w, 400, err.Error())
-					return
-				}
-				writeJSON(w, 201, map[string]any{"edge": edge})
-				return
-			}
-
-		case len(parts) == 3 && action == "edges" && r.Method == http.MethodDelete:
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
-			if err := eng.Store().DeleteEdge(ctx, parts[2]); err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 200, map[string]any{"deleted": true})
-
-		case len(parts) == 2 && action == "graph":
-			if r.Method == http.MethodGet {
-				t, err := eng.Store().GetTask(ctx, taskID)
-				if err != nil {
-					writeTaskReadError(w, err)
-					return
-				}
-				writeJSON(w, 200, map[string]any{"graph": t.GraphOrDefault(), "taskId": taskID})
-				return
-			}
-			if r.Method == http.MethodPut && h.v2Mutation(w, r, token, true) {
-				var in struct {
-					Graph      tasks.WorkflowGraph `json:"graph"`
-					PolicyHash string              `json:"policyHash,omitempty"`
-				}
-				if !httpapi.DecodeStrictJSON(w, r, 256*1024, &in) {
-					return
-				}
-				updated, err := eng.Store().SaveWorkflowGraph(ctx, taskID, in.Graph, in.PolicyHash)
-				if err != nil {
-					writeError(w, 400, err.Error())
-					return
-				}
-				writeJSON(w, 200, map[string]any{"task": updated, "graph": updated.WorkflowGraph})
-				return
-			}
-			writeError(w, 405, "method not allowed")
-
-		case len(parts) == 2 && action == "reflect":
-			if r.Method != http.MethodPost || !h.v2Mutation(w, r, token, true) {
-				return
-			}
-			refCtx, refCancel := context.WithTimeout(r.Context(), 90*time.Second)
-			defer refCancel()
-			res, err := h.store.workflows().Reflect(refCtx, taskID)
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 200, res)
-
-		case len(parts) == 2 && action == "revisions":
-			if r.Method != http.MethodGet {
-				writeError(w, 405, "method not allowed")
-				return
-			}
-			history, err := eng.ReadRevisionHistory(ctx, taskID)
-			if err != nil {
-				writeError(w, 500, "failed to list revisions")
-				return
-			}
-			writeJSON(w, 200, history)
-
-		case len(parts) == 4 && action == "revisions" && r.Method == http.MethodPost:
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
-			revID := strings.TrimSpace(parts[2])
-			subAction := strings.TrimSpace(parts[3])
-			switch subAction {
-			case "approve":
-				cur, err := eng.Store().GetTask(ctx, taskID)
-				if err != nil {
-					writeTaskReadError(w, err)
-					return
-				}
-				if !authorize(cur, taskID) {
-					return
-				}
-				updated, rev, err := eng.SelectRevision(ctx, taskID, revID, false)
-				if err != nil {
-					writeError(w, 400, err.Error())
-					return
-				}
-				writeJSON(w, 200, map[string]any{"task": updated, "revision": rev})
-			case "reject":
-				rev, err := eng.Store().RejectRevision(ctx, taskID, revID)
-				if err != nil {
-					writeError(w, 400, err.Error())
-					return
-				}
-				writeJSON(w, 200, map[string]any{"revision": rev})
-			case "rollback":
-				updated, rev, err := eng.SelectRevision(ctx, taskID, revID, true)
-				if err != nil {
-					writeError(w, 400, err.Error())
-					return
-				}
-				writeJSON(w, 200, map[string]any{"task": updated, "revision": rev})
-			default:
-				writeError(w, 404, "not found")
-			}
-
-		case len(parts) == 2 && action == "lessons":
-			if r.Method != http.MethodGet {
-				writeError(w, 405, "method not allowed")
-				return
-			}
-			lessons, err := eng.Store().ListLessons(ctx, taskID, 40)
-			if err != nil {
-				writeError(w, 500, "failed to load lessons")
-				return
-			}
-			writeJSON(w, 200, map[string]any{"lessons": lessons})
-
-		default:
-			writeError(w, 404, "not found")
+		} else if !c.authorize(ctx, cur, taskID) {
+			return
 		}
+		task, err = eng.ActivateReviewed(ctx, review)
+	}
+	c.result(200, map[string]any{"task": task}, err)
+}
+
+func (c taskHTTP) review(ctx context.Context, taskID, action string) {
+	var input struct {
+		Policy string `json:"policyHash"`
+		Review string `json:"reviewId"`
+	}
+	if !httpapi.DecodeStrictJSON(c.w, c.r, 4096, &input) {
+		return
+	}
+	task, err := c.eng.Store().GetTask(ctx, taskID)
+	if err != nil {
+		writeTaskReadError(c.w, err)
+		return
+	}
+	res, err := c.h.store.workflows().ReviewHubTask(ctx, c.eng, task, action == "replay", input.Policy, input.Review)
+	if err != nil {
+		writeError(c.w, 409, err.Error())
+		return
+	}
+	writeJSON(c.w, 200, res)
+}
+
+func (c taskHTTP) editGraph(ctx context.Context, id, action, edgeID string) {
+	store := c.eng.Store()
+	switch {
+	case action == "graph":
+		var in struct {
+			Graph      tasks.WorkflowGraph `json:"graph"`
+			PolicyHash string              `json:"policyHash,omitempty"`
+		}
+		if !c.method(http.MethodPut) || !httpapi.DecodeStrictJSON(c.w, c.r, 256*1024, &in) {
+			return
+		}
+		updated, err := store.SaveWorkflowGraph(ctx, id, in.Graph, in.PolicyHash)
+		c.result(200, map[string]any{"task": updated, "graph": updated.WorkflowGraph}, err)
+	case edgeID != "":
+		if !c.method(http.MethodDelete) {
+			return
+		}
+		if err := store.DeleteEdge(ctx, id, edgeID); err != nil {
+			if errors.Is(err, tasks.ErrTaskNotFound) {
+				writeError(c.w, 404, "task edge not found")
+			} else {
+				writeError(c.w, 500, "failed to delete task edge")
+			}
+			return
+		}
+		writeJSON(c.w, 200, map[string]any{"deleted": true})
+	default:
+		var in tasks.TaskEdge
+		if !c.method(http.MethodPost) || !httpapi.DecodeStrictJSON(c.w, c.r, 32*1024, &in) {
+			return
+		}
+		in.ParentTaskID = id
+		edge, err := store.AddEdge(ctx, in)
+		c.result(201, map[string]any{"edge": edge}, err)
+	}
+}
+
+func (c taskHTTP) revision(ctx context.Context, id, revID, action string) {
+	switch action {
+	case "reject":
+		rev, err := c.eng.Store().RejectRevision(ctx, id, revID)
+		c.result(200, map[string]any{"revision": rev}, err)
+	case "approve", "rollback":
+		if action == "approve" {
+			cur, err := c.eng.Store().GetTask(ctx, id)
+			if err != nil {
+				writeTaskReadError(c.w, err)
+				return
+			}
+			if !c.authorize(ctx, cur, id) {
+				return
+			}
+		}
+		updated, rev, err := c.eng.SelectRevision(ctx, id, revID, action == "rollback")
+		c.result(200, map[string]any{"task": updated, "revision": rev}, err)
+	default:
+		writeError(c.w, 404, "not found")
 	}
 }
 
@@ -1413,8 +1298,8 @@ func toolTasksList(ctx context.Context, s *Store, _ string, rawArgs json.RawMess
 		Goal   string `json:"goal"`
 		Status string `json:"status"`
 	}
-	if len(rawArgs) > 0 {
-		_ = json.Unmarshal(rawArgs, &args)
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return nil, err
 	}
 	list, err := eng.Store().ListTasks(ctx, tasks.TaskFilter{
 		GoalDomain: tasks.GoalDomain(strings.TrimSpace(args.Goal)),
@@ -1483,8 +1368,8 @@ func toolTasksRuns(ctx context.Context, s *Store, _ string, rawArgs json.RawMess
 		TaskID string `json:"taskId"`
 		Limit  int    `json:"limit"`
 	}
-	if len(rawArgs) > 0 {
-		_ = json.Unmarshal(rawArgs, &args)
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return nil, err
 	}
 	taskID := strings.TrimSpace(args.TaskID)
 	if taskID == "" {

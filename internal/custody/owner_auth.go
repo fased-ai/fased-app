@@ -299,7 +299,7 @@ func RecoverOwnerPasswordOffline(ctx context.Context, signerDataDir, newPassword
 	}
 	defer releaseVaultLock(lockFile)
 
-	dsn := sqliteURI(dbPath) + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)"
+	dsn := sqliteURI(dbPath) + signerDBOptions + "&mode=rw"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return false, err
@@ -553,7 +553,7 @@ func (s *Service) ConsumeOwnerProofBound(action, walletID, expectedBindingDigest
 	if !ok {
 		return fmt.Errorf("%w: signer owner proof expired, already used, or invalid", ErrOwnerAuthRequired)
 	}
-	if entry.action != act || (entry.walletID != wid && (entry.walletID != "*" || isWalletScopedOwnerAction(act))) {
+	if entry.action != act || (entry.walletID != wid && (entry.walletID != "*" || WalletScopedOwnerAction(act))) {
 		return fmt.Errorf("%w: signer owner proof scope mismatch (want %s/%s)", ErrOwnerAuthRequired, act, wid)
 	}
 	if wantDigest != "" {
@@ -834,7 +834,7 @@ func (s *Service) VerifyReusableOwnerProof(action, walletID, proof string) error
 	if !ok {
 		return fmt.Errorf("%w: signer owner proof expired, already used, or invalid", ErrOwnerAuthRequired)
 	}
-	if entry.action != act || (entry.walletID != wid && (entry.walletID != "*" || isWalletScopedOwnerAction(act))) {
+	if entry.action != act || (entry.walletID != wid && (entry.walletID != "*" || WalletScopedOwnerAction(act))) {
 		return fmt.Errorf("%w: signer owner proof scope mismatch (want %s/%s)", ErrOwnerAuthRequired, act, wid)
 	}
 	if entry.bindingDigest != "" {
@@ -852,7 +852,7 @@ func isWildcardAllowedOwnerAction(act string) bool {
 	}
 }
 
-func isWalletScopedOwnerAction(act string) bool {
+func WalletScopedOwnerAction(act string) bool {
 	switch act {
 	case "execute", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "bot", "trigger-order", "mining-claim-all", "hyperliquid-key", "hyperliquid-sign", "lighter-key", "lighter-sign", "evm-send", "evm-sign", "polymarket-approve", "polymarket-redeem":
 		return true

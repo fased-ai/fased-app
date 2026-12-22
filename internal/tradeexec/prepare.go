@@ -1,12 +1,36 @@
 package tradeexec
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/trade"
+	"github.com/fased-ai/fased-app/internal/tradeaccounts"
 )
+
+var ErrManualSwapStrategy = errors.New("use a market swap or an explicitly authorized Solana trigger")
+
+// PrepareManualOrder pins a normalized draft to the selected account. The wallet
+// ID scopes swap approval. SubmitOrder rechecks the binding before reservation.
+func PrepareManualOrder(ctx context.Context, accounts tradeaccounts.Service, q trade.OrderRequest) (trade.OrderRequest, string, error) {
+	binding, err := accounts.BindManual(ctx, q)
+	if err != nil {
+		return trade.OrderRequest{}, "", err
+	}
+	if q.ExecutionMode == trade.ExecutionModePaper {
+		return q, "", nil
+	}
+	if binding.Wallet.ID != "" && q.Strategy != trade.StrategyMarket {
+		return trade.OrderRequest{}, "", ErrManualSwapStrategy
+	}
+	q.Mode = trade.ModeManual
+	q.ExpectedPolicy = binding.PolicyID
+	q.ExpectedNetwork = binding.Network()
+	return q, binding.Wallet.ID, nil
+}
 
 type OrderTerms struct {
 	Symbol          string  `json:"symbol"`

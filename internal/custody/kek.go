@@ -281,6 +281,10 @@ func ResealMasterKey(ctx context.Context, signerDataDir string, cfg Config, rawM
 			clear(kek)
 		}
 	}()
+	// The keyring may return a key after the restore was cancelled.
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	sealedPath := filepath.Join(vaultDir, sealedMasterKeyName)
 	legacyPath := filepath.Join(vaultDir, masterKeyName)
 	if kek != nil {

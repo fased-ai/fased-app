@@ -3643,6 +3643,30 @@ test("Step 4 synchronized replay holds the decision clock through market stream 
   await expect.poll(stamp).not.toBe(before);
   await expect(right).toContainText(await stamp());
   await expect.poll(() => replayReads.size).toBe(2);
+  // A hidden workspace must neither advance the simulation nor fetch later observations.
+  const playPause = page.getByTestId("chart-replay-play-tile-1");
+  const visibility = (hidden: boolean) =>
+    page.evaluate((hide) => {
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        value: hide ? "hidden" : "visible",
+      });
+      Object.defineProperty(document, "hidden", {
+        configurable: true,
+        value: hide,
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+  await playPause.click();
+  await visibility(true);
+  const held = await stamp();
+  await page.waitForTimeout(1650); // More than two normal-speed ticks.
+  expect(await stamp()).toBe(held);
+  await expect(right).toContainText(held);
+  await visibility(false);
+  await expect.poll(stamp).not.toBe(held);
+  await playPause.click();
+  await expect(right).toContainText(await stamp());
   await page.getByTestId("chart-replay-exit-tile-1").click();
   for (const tile of [left, right])
     await expect(tile).not.toContainText("Replay ·");
@@ -3705,4 +3729,142 @@ test("Step 4 refuses gaps visibly before opening chart replay", async ({
   await page.getByTestId("chart-replay-btn-tile-1").click();
   await expect(page.getByTestId("chart-replay-bar-tile-1")).toHaveCount(0);
   await expect(coverage).toContainText("Replay needs continuous, closed bars");
+});
+
+test("Chart workspace shares identical panes and renders one close per replay step", async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, "Two simultaneous chart panes");
+  test.setTimeout(60000);
+  await start(true, "127.0.0.1:0", "local", false);
+  await page.setViewportSize({ width: 1810, height: 1000 });
+  await page.addInitScript(() => {
+    const tiles = [1, 2].map((n) => ({
+      id: "tile-" + n,
+      venue: "hyperliquid",
+      symbol: "BTC",
+      interval: "1h",
+      style: "standard",
+      drawings: [],
+      paperOrders: [],
+    }));
+    localStorage.setItem(
+      "fased.trade.workspaces.v2",
+      JSON.stringify({
+        version: 2,
+        activeWorkspaceId: "ws-1",
+        workspaces: [
+          {
+            id: "ws-1",
+            name: "Matched",
+            updatedAt: new Date().toISOString(),
+            config: {
+              version: 1,
+              layout: "2x1",
+              activeTileId: "tile-1",
+              tiles,
+            },
+          },
+        ],
+        templates: [],
+      }),
+    );
+  });
+  const topics: string[] = [];
+  page.on("websocket", (ws) =>
+    ws.on("framesent", ({ payload }) => {
+      if (typeof payload !== "string" || !payload.startsWith("{")) return;
+      const frame = JSON.parse(payload);
+      if (frame.op === "sub") topics.push(...frame.topics);
+    }),
+  );
+  await page.goto(url + "/#trade");
+  const prices = page.locator("article.trade-tile .trd-ohlc-vals strong");
+  await expect(prices).toHaveCount(2);
+  await expect(prices.first()).not.toHaveText("");
+  await expect(prices.last()).toHaveText((await prices.first().textContent())!);
+  const subs = () =>
+    topics.filter((topic) => topic === "candle:hyperliquid:BTC:1h:standard")
+      .length;
+  await expect.poll(subs).toBe(1);
+  const replay = page.getByTestId("chart-replay-btn-tile-1");
+  if (!(await replay.isVisible()))
+    await page.getByTestId("chart-tools-overflow-btn-tile-1").click();
+  await replay.click();
+  const clock = page.getByTestId("chart-coverage-tile-2");
+  await expect(clock).toContainText("Replay ·");
+  const startStamp = await clock.innerText();
+  await expect(prices.last()).toHaveText((await prices.first().textContent())!);
+  await prices.evaluateAll((nodes) => {
+    for (const node of nodes) {
+      let writes = 0;
+      new MutationObserver((changes) =>
+        node.setAttribute("data-writes", String((writes += changes.length))),
+      ).observe(node, { subtree: true, characterData: true, childList: true });
+    }
+  });
+  await page.getByTestId("chart-replay-step-tile-1").click();
+  await expect(clock).not.toHaveText(startStamp);
+  await expect(prices.last()).toHaveText((await prices.first().textContent())!);
+  expect(
+    await prices.evaluateAll((nodes) =>
+      nodes.map((n) => Number(n.getAttribute("data-writes"))),
+    ),
+  ).toEqual([1, 1]);
+  await page.getByTestId("chart-replay-exit-tile-1").click();
+  await expect.poll(subs).toBe(2);
+  const backfill = page.waitForResponse(
+    (r) => {
+      const u = new URL(r.url());
+      return (
+        u.pathname === "/api/v1/market/candles" && u.searchParams.has("to")
+      );
+    },
+    { timeout: 8000 },
+  );
+  const surface = page
+    .getByTestId("chart-tile-tile-1")
+    .locator(".trade-tile-canvas");
+  await surface.hover();
+  for (let i = 0; i < 5; i++) await page.mouse.wheel(0, 500);
+  const response = await backfill;
+  expect(response.ok()).toBeTruthy();
+  const query = new URL(response.url()).searchParams;
+  expect(query.get("symbol")).toBe("BTC");
+  const bars = (await response.json()).candles as { time: number }[];
+  expect(bars.length).toBeGreaterThan(0);
+  expect(bars.every((b) => b.time <= Number(query.get("to")))).toBe(true);
+});
+
+test("Chart drawing keyboard edit commits once and supports undo and redo", async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, "Physical keyboard");
+  await start(true, "127.0.0.1:0", "local", false);
+  await page.goto(url + "/#trade");
+  const tile = page.getByTestId("chart-tile-tile-1");
+  await expect(tile.getByTestId("chart-coverage-tile-1")).toContainText(
+    "Bar ·",
+  );
+  await page.keyboard.press("Alt+h");
+  await expect(tile.getByTestId("chart-draw-hint-tile-1")).toBeVisible();
+  await tile
+    .locator(".trade-chart-host")
+    .click({ position: { x: 90, y: 130 } });
+  const editor = tile.getByTestId("chart-selected-drawing-bar-tile-1");
+  await editor.getByRole("button", { name: "Edit", exact: true }).click();
+  const price = editor.getByTestId("chart-drawing-p1-tile-1");
+  const before = await price.inputValue();
+  const after = String(Number(before) + 1);
+  await price.fill(after);
+  await price.press("Enter");
+  await expect(price).toHaveValue(after);
+  await page.keyboard.press("Control+z");
+  await expect(price).toHaveValue(before);
+  await page.keyboard.press("Control+Shift+z");
+  await expect(price).toHaveValue(after);
+  await page.keyboard.press("Delete");
+  await expect(editor).toHaveCount(0);
 });

@@ -247,36 +247,6 @@ func (s *Service) Summary(ctx context.Context, svc custody.Backend, force bool) 
 	return out, batchedCalls, nil
 }
 
-// RemovalBalance always requests fresh signer evidence, even if a public
-// balance is cached. A missing response must never be interpreted as zero.
-func RemovalBalance(ctx context.Context, svc custody.Backend, w custody.WalletPublic) (custody.BalanceResult, int, []string) {
-	if w.Custody != custody.CustodyNativeSigner {
-		return custody.BalanceResult{}, 0, nil
-	}
-	var bal custody.BalanceResult
-	var err error
-	if w.RPC.Configured && svc != nil {
-		bal, err = VerifiedBalance(custody.ForRemovalBalance(ctx), svc, w)
-	}
-	if err != nil || !bal.RemovalVerified {
-		return custody.BalanceResult{}, 0, []string{"Unable to verify current SOL and token balances. Restore RPC access and refresh before removing this wallet."}
-	}
-	var reasons []string
-	if !bal.RecoveryExported || bal.RemovalDigest == "" {
-		reasons = append(reasons, "Export an encrypted wallet backup before removing this key.")
-	}
-	count := 0
-	for _, tk := range bal.Tokens {
-		if tk.AmountRaw > 0 {
-			count++
-		}
-	}
-	if Funded(bal.Lamports, count) {
-		reasons = append(reasons, "wallet holds on-chain SOL or token balance (sweep to vault or archive instead)")
-	}
-	return bal, count, reasons
-}
-
 func (s *Service) EVMBalance(ctx context.Context, svc custody.Backend, id string, tokens []string) (custody.EVMBalanceResult, error) {
 	if err := s.EVMQuota(); err != nil {
 		return custody.EVMBalanceResult{}, QuotaError(err.Error())

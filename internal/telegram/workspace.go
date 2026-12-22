@@ -14,25 +14,41 @@ import (
 	"github.com/fased-ai/fased-app/internal/tradeaccounts"
 )
 
+type Paper interface {
+	GetSnapshot(context.Context) (trade.Snapshot, error)
+	ClosePaperPosition(context.Context, string, float64) (trade.PaperPosition, error)
+}
+type TaskLossReader interface {
+	ListTasks(context.Context, tasks.TaskFilter) ([]tasks.Task, error)
+	DailyLossMicroUSD(context.Context, string, int64) (int64, error)
+}
+type TaskAccess struct {
+	ListTasks func(context.Context, tasks.TaskFilter) ([]tasks.Task, error)
+	ListLogs  func(context.Context, string, int) ([]tasks.TaskLog, error)
+	Control   func(context.Context, string, string, string) (tasks.ControlResult, error)
+	Draft     func(context.Context, string) (tasks.Task, error)
+}
+
 // Workspace implements the bot hooks. Live access is limited to account reads and closing a position.
 type Workspace struct {
-	Automation *automation.Service
-	Approvals  interface {
-		ListPendingApprovals(context.Context, int) ([]agents.AgentApproval, error)
-		IsApprovalTainted(context.Context, string) bool
-		GetApproval(context.Context, string) (agents.AgentApproval, error)
+	Automation interface {
+		GetState(context.Context) (automation.ControlState, error)
+		SetState(context.Context, string, string, string) (automation.ControlState, error)
+		ListTriggers(context.Context) ([]automation.Trigger, error)
+		ListNotifications(context.Context, automation.NotificationFilter) (automation.NotificationList, error)
 	}
+	Approvals   func(context.Context, int) ([]agents.PendingApprovalBrief, error)
 	InstanceID  func() string
 	Now         func() time.Time
 	Accounts    func() ([]tradeaccounts.VenueAccountPublic, error)
-	Trade       func() *trade.Service
-	Tasks       func() (*tasks.Engine, error)
-	LoadedTasks func() *tasks.Engine
-	Decide      func(context.Context, string, string, string) (agents.AgentApproval, error)
+	Trade       func() Paper
+	Tasks       func() (TaskAccess, error)
+	LoadedTasks func() TaskLossReader
+	Decide      func(context.Context, string, string, string) (string, string, error)
 	Kill        func(context.Context, string, string) error
 	Positions   func(context.Context, string) ([]tradeaccounts.VenuePosition, error)
 	Balance     func(context.Context, string) (tradeaccounts.VenueAccountPublic, error)
-	CloseLive   func(context.Context, string, string) (trade.LiveExecReceipt, error)
+	CloseLive   func(context.Context, string, string) (string, error)
 }
 
 func (h *Workspace) StatusSummary(ctx context.Context) (StatusSnapshot, error) {
@@ -54,7 +70,7 @@ func (h *Workspace) StatusSummary(ctx context.Context) (StatusSnapshot, error) {
 	if err != nil {
 		return StatusSnapshot{}, err
 	}
-	approvals, err := h.Approvals.ListPendingApprovals(ctx, 25)
+	approvals, err := h.Approvals(ctx, 25)
 	if err != nil {
 		approvals = nil
 	}
@@ -86,23 +102,8 @@ func (h *Workspace) ListRecentAlerts(ctx context.Context, limit int) ([]automati
 	return res.Notifications, nil
 }
 
-func (h *Workspace) ListPendingApprovals(ctx context.Context) ([]PendingApprovalBrief, error) {
-	items, err := h.Approvals.ListPendingApprovals(ctx, 10)
-	if err != nil {
-		items = nil
-	}
-	out := make([]PendingApprovalBrief, 0, len(items))
-	for _, ap := range items {
-		apTainted := h.Approvals.IsApprovalTainted(ctx, ap.ID)
-		out = append(out, PendingApprovalBrief{
-			ID:           ap.ID,
-			ToolName:     ap.ToolName,
-			Title:        ap.Title,
-			Summary:      ap.Summary,
-			AllowButtons: agents.AllowTelegramButtonsForApproval(ap.ToolName, ap.PayloadJSON, apTainted),
-		})
-	}
-	return out, nil
+func (h *Workspace) ListPendingApprovals(ctx context.Context) ([]agents.PendingApprovalBrief, error) {
+	return h.Approvals(ctx, 10)
 }
 
 func (h *Workspace) ResolveApproval(ctx context.Context, id, decisionArg, note string) (string, error) {
@@ -113,24 +114,11 @@ func (h *Workspace) ResolveApproval(ctx context.Context, id, decisionArg, note s
 	if st.KillSwitchActive && decisionArg == "approve" {
 		return "", errors.New("kill switch is active; clear kill switch before approving actions")
 	}
-	ap, err := h.Approvals.GetApproval(ctx, id)
-	if err == nil {
-		if ap.ToolName == "request_secret" {
-			return "", errors.New("request_secret approvals cannot be submitted over Telegram; enter secrets only in local Fased UI")
-		}
-		if decisionArg == "approve" {
-			apTainted := h.Approvals.IsApprovalTainted(ctx, id)
-			if !agents.AllowTelegramButtonsForApproval(ap.ToolName, ap.PayloadJSON, apTainted) {
-				return "", errors.New("high-risk or tainted approvals cannot be approved over Telegram; review and confirm inside Fased UI")
-			}
-		}
-		res, rErr := h.Decide(ctx, id, decisionArg, note)
-		if rErr != nil {
-			return "", rErr
-		}
-		return fmt.Sprintf("Approval %s marked %s (%s).", res.ID, res.Status, res.ToolName), nil
+	status, tool, err := h.Decide(ctx, id, decisionArg, note)
+	if err != nil {
+		return "", err
 	}
-	return "", err
+	return fmt.Sprintf("Approval %s marked %s (%s).", id, status, tool), nil
 }
 
 func (h *Workspace) BriefSummary(ctx context.Context) (string, error) {
@@ -241,12 +229,12 @@ func (h *Workspace) PnLSummary(ctx context.Context) (string, error) {
 		}
 	}
 	if eng := h.LoadedTasks(); eng != nil {
-		if list, err := eng.Store().ListTasks(ctx, tasks.TaskFilter{GoalDomain: tasks.GoalTrading, Limit: 20}); err == nil && len(list) > 0 {
+		if list, err := eng.ListTasks(ctx, tasks.TaskFilter{GoalDomain: tasks.GoalTrading, Limit: 20}); err == nil && len(list) > 0 {
 			nowUTC := h.Now().UTC()
 			dayStart := time.Date(nowUTC.Year(), nowUTC.Month(), nowUTC.Day(), 0, 0, 0, 0, time.UTC).Unix()
 			for _, t := range list {
 				if t.Constraints.DailyLossCapUSD > 0 {
-					lossMicro, _ := eng.Store().DailyLossMicroUSD(ctx, t.ID, dayStart)
+					lossMicro, _ := eng.DailyLossMicroUSD(ctx, t.ID, dayStart)
 					lines = append(lines, fmt.Sprintf("Task %s [%s]: daily loss $%.2f / $%.2f", t.Name, t.Status, float64(lossMicro)/1e6, t.Constraints.DailyLossCapUSD))
 				}
 			}
@@ -305,11 +293,11 @@ func (h *Workspace) ClosePosition(ctx context.Context, symbol, scope string, con
 				if !isAll && normalizeTelegramSymbol(pos.Symbol) != normSym && !strings.EqualFold(pos.Symbol, rawSym) {
 					continue
 				}
-				receipt, cErr := h.CloseLive(ctx, acc.ID, pos.Symbol)
+				orderID, cErr := h.CloseLive(ctx, acc.ID, pos.Symbol)
 				if cErr != nil {
 					return "", cErr
 				}
-				closed = append(closed, fmt.Sprintf("[LIVE:%s] %s order=%s", acc.Name, pos.Symbol, receipt.VenueOrderID))
+				closed = append(closed, fmt.Sprintf("[LIVE:%s] %s order=%s", acc.Name, pos.Symbol, orderID))
 			}
 		}
 		if len(closed) == 0 {
@@ -365,7 +353,7 @@ func (h *Workspace) ListTasksSummary(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	list, err := eng.Store().ListTasks(ctx, tasks.TaskFilter{Limit: 12})
+	list, err := eng.ListTasks(ctx, tasks.TaskFilter{Limit: 12})
 	if err != nil {
 		return "", err
 	}
@@ -385,14 +373,7 @@ func (h *Workspace) ControlTask(ctx context.Context, action, id, reason, _ strin
 	if err != nil {
 		return "", err
 	}
-	if action != "activate" && action != "pause" {
-		return "", fmt.Errorf("unsupported task action %q", action)
-	}
-	control, _, err := eng.ReviewControl(ctx, tasks.Control{Action: action, TaskID: id, Reason: reason})
-	if err != nil {
-		return "", err
-	}
-	result, err := eng.ApplyControl(ctx, control, false)
+	result, err := eng.Control(ctx, action, id, reason)
 	if err != nil {
 		return "", err
 	}
@@ -404,7 +385,7 @@ func (h *Workspace) TaskLogsSummary(ctx context.Context, id string) (string, err
 	if err != nil {
 		return "", err
 	}
-	logs, err := eng.Store().ListLogs(ctx, id, 8)
+	logs, err := eng.ListLogs(ctx, id, 8)
 	if err != nil {
 		return "", err
 	}
@@ -424,10 +405,7 @@ func (h *Workspace) CreateDraftTaskFromTemplate(ctx context.Context, templateID,
 	if err != nil {
 		return "", err
 	}
-	created, err := eng.InstantiateTemplate(ctx, templateID, tasks.Task{
-		Status:     tasks.StatusDraft,
-		CreatedVia: "telegram",
-	})
+	created, err := eng.Draft(ctx, templateID)
 	if err != nil {
 		return "", err
 	}

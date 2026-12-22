@@ -444,6 +444,25 @@ func (s *Service) ComputeTPOProfile(ctx context.Context, venue, symbol, interval
 	}, nil
 }
 
+// QueryLiquidations serves the interactive feed only for an open window.
+// A replay never fills missing recordings from the live cache or provider.
+func (s *Service) QueryLiquidations(ctx context.Context, base, venue string, fromMs, toMs int64, limit int) ([]LiquidationEvent, error) {
+	if fromMs < 0 || toMs < 0 || (toMs > 0 && fromMs > toMs) {
+		return nil, errors.New("invalid history window")
+	}
+	if toMs == 0 {
+		return s.GetLiquidations(ctx, base, venue, fromMs, 0, limit)
+	}
+	if venue != "" {
+		v, err := s.enabledVenue(venue)
+		if err != nil {
+			return nil, err
+		}
+		venue = v
+	}
+	return s.store.QueryRecordedLiquidations(ctx, venue, NormalizeBaseAsset(base), fromMs, toMs, limit)
+}
+
 // GetLiquidations returns live/recorded forced liquidations or deterministic fixture cascade prints.
 func (s *Service) GetLiquidations(ctx context.Context, rawBase, venue string, fromMs, toMs int64, limit int) ([]LiquidationEvent, error) {
 	base := NormalizeBaseAsset(rawBase)
@@ -1215,14 +1234,10 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 		}
 
 	case "liquidations":
-		var liqs []LiquidationEvent
-		var err error
+		liqs, err := s.QueryLiquidations(ctx, base, venue, q.From*1000, q.To*1000, limit)
+		res.Source = "recorder+aggregator"
 		if historical {
-			liqs, err = s.store.QueryRecordedLiquidations(ctx, venue, base, q.From*1000, q.To*1000, limit)
 			res.Source = "recorder-sqlite"
-		} else {
-			liqs, err = s.GetLiquidations(ctx, base, venue, q.From*1000, 0, limit)
-			res.Source = "recorder+aggregator"
 		}
 		if err != nil {
 			return res, err

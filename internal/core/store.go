@@ -341,7 +341,19 @@ PRAGMA user_version=%d;`, StateSchema)); e != nil {
 	store := &Store{accounts: tradeaccounts.OpenBook(dir), factories: factories, db: db, dir: dir, now: time.Now, bootID: update.NewProbe(), rpcAdmission: rpcActivationEnabled, taskSecrets: secrets, busNotifyCh: make(chan struct{})}
 	store.feeds = dataplugins.Catalog{LowCredits: store.notifyLowCredits,
 		Dir: dir, Now: func() time.Time { return store.now() }, ReadPrivate: readPrivateFile, WritePrivate: WritePrivateJSON, Seal: store.sealPluginValue, Unseal: store.unsealPluginValue,
-		LoadedMarket: store.loadedMarketDataService, LoadedIntel: store.loadedWorldIntelService, OpenIntel: store.worldIntelService, ValidName: validName,
+		LoadedMarket: func() dataplugins.MarketFeeds {
+			if md := store.loadedMarketDataService(); md != nil {
+				return md
+			}
+			return nil
+		},
+		LoadedIntel: func() dataplugins.IntelSources {
+			if wi := store.loadedWorldIntelService(); wi != nil {
+				return wi
+			}
+			return nil
+		},
+		OpenIntel: func() (dataplugins.IntelSources, error) { return store.worldIntelService() }, ValidName: validName,
 		Fixture: func() bool { return store.providerFixture }, Transport: func(local bool) http.RoundTripper {
 			if store.marketDataTransport != nil {
 				return store.marketDataTransport
@@ -349,7 +361,28 @@ PRAGMA user_version=%d;`, StateSchema)); e != nil {
 			return getSharedSafeTransport(local)
 		},
 	}
-	store.deployment = hub.Deployment{Catalog: store.hubService, Tasks: store.tasksEngine, Research: store.quantLabService, Market: store.marketDataService, Desk: store.deskService, Trade: store.tradeService, Remember: store.Memory.CreateMemory, Dir: dir, Secrets: store.taskSecretSource, Now: func() time.Time { return store.now() }}
+	store.deployment = hub.Deployment{
+		Catalog: store.hubService, Dir: dir, Secrets: store.taskSecretSource, Now: func() time.Time { return store.now() },
+		Tasks: func() (hub.TaskAccess, error) {
+			e, err := store.tasksEngine()
+			if err != nil {
+				return hub.TaskAccess{}, err
+			}
+			st := e.Store()
+			return hub.TaskAccess{GetTask: st.GetTask, ListTasks: st.ListTasks, ListRevisions: st.ListRevisions, CreateTask: e.CreateTask, PauseForScript: st.PauseForScript}, nil
+		},
+		Research: func() (hub.Scripts, error) { return store.quantLabService() },
+		Market:   func() (hub.Watchlists, error) { return store.marketDataService() },
+		Desk:     func() (hub.Lessons, error) { return store.deskService() },
+		PaperResults: func(ctx context.Context, id string, cutoff int64) ([]float64, error) {
+			tr, err := store.tradeService()
+			if err != nil {
+				return nil, err
+			}
+			return tr.ClosedPaperPnL(ctx, id, cutoff)
+		},
+		ImportSkill: store.Memory.ImportHubSkill,
+	}
 	store.predictionKeys = tradeexec.PredictionKeys{Dir: dir, Seal: store.sealPluginValue, Unseal: store.unsealPluginValue, WritePrivate: WritePrivateJSON}
 	store.execution = &tradeexec.VenueServices{
 		TradeAccounts: store.tradeAccounts, IsGlobalKillActive: store.isGlobalKillActive,

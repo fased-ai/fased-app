@@ -2,9 +2,6 @@ package core
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/subtle"
-	"encoding/base64"
 	"errors"
 	"net/http"
 	"net/url"
@@ -16,25 +13,6 @@ import (
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/tailnet"
 )
-
-const (
-	stepUpTTL     = 90 * time.Second
-	passkeyRegTTL = 125 * time.Second
-)
-
-type passkeyRegEntry struct {
-	sessionHash string
-	expiresAt   time.Time
-}
-
-type stepUpEntry struct {
-	sessionHash   string
-	action        string
-	walletID      string
-	bindingDigest string
-	signerProof   string
-	expiresAt     time.Time
-}
 
 func writeAuthCodeError(w http.ResponseWriter, status int, message, code string) {
 	writeJSON(w, status, map[string]string{
@@ -50,14 +28,6 @@ func (h *HTTPHandler) ownerSessionToken(w http.ResponseWriter, r *http.Request) 
 		return "", false
 	}
 	return token, true
-}
-
-func (h *HTTPHandler) pruneStepUpLocked(now time.Time) {
-	for k, v := range h.stepUpTokens {
-		if !now.Before(v.expiresAt) {
-			delete(h.stepUpTokens, k)
-		}
-	}
 }
 
 func (h *HTTPHandler) clearStepUpForSession(sessionToken string) {
@@ -78,11 +48,7 @@ func (h *HTTPHandler) clearStepUpForSessionHash(sessHash string) {
 			delete(h.swapReviews, k)
 		}
 	}
-	for k, v := range h.stepUpTokens {
-		if v.sessionHash == sessHash {
-			delete(h.stepUpTokens, k)
-		}
-	}
+	h.confirmations.Revoke(sessHash)
 }
 
 func (h *HTTPHandler) clearAllStepUp() {
@@ -90,39 +56,14 @@ func (h *HTTPHandler) clearAllStepUp() {
 		return
 	}
 	h.stepUpMu.Lock()
-	clear(h.stepUpTokens)
+	h.confirmations.Revoke("")
 	clear(h.swapReviews)
 	h.stepUpMu.Unlock()
 }
 
 func (h *HTTPHandler) issueStepUpTokenBound(sessionToken, action, walletID, bindingDigest, signerProof string) (string, time.Time, error) {
-	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
-		return "", time.Time{}, err
-	}
-	tok := base64.RawURLEncoding.EncodeToString(raw)
-	clear(raw)
-	now := time.Now()
-	if h.store != nil && h.store.now != nil {
-		now = h.store.now()
-	}
-	exp := now.Add(stepUpTTL)
 	act, wid := custody.NormalizeOwnerScope(action, walletID)
-	h.stepUpMu.Lock()
-	if h.stepUpTokens == nil {
-		h.stepUpTokens = make(map[string]stepUpEntry)
-	}
-	h.pruneStepUpLocked(now)
-	h.stepUpTokens[tokenHash(tok)] = stepUpEntry{
-		sessionHash:   tokenHash(sessionToken),
-		action:        act,
-		walletID:      wid,
-		bindingDigest: strings.ToLower(strings.TrimSpace(bindingDigest)),
-		signerProof:   strings.TrimSpace(signerProof),
-		expiresAt:     exp,
-	}
-	h.stepUpMu.Unlock()
-	return tok, exp, nil
+	return h.confirmations.Issue(h.store.now(), tokenHash(sessionToken), act, wid, bindingDigest, signerProof)
 }
 
 // requireStepUpCtx validates and atomically consumes a single-use, action-and-wallet-scoped
@@ -154,22 +95,8 @@ func (h *HTTPHandler) presentedStepUpDigest(r *http.Request, sessionToken, actio
 	if presented == "" {
 		return ""
 	}
-	now := time.Now()
-	if h.store != nil && h.store.now != nil {
-		now = h.store.now()
-	}
 	act, wid := custody.NormalizeOwnerScope(action, walletID)
-	sessHash := tokenHash(sessionToken)
-	h.stepUpMu.Lock()
-	defer h.stepUpMu.Unlock()
-	entry, ok := h.stepUpTokens[tokenHash(presented)]
-	if !ok || !now.Before(entry.expiresAt) || subtle.ConstantTimeCompare([]byte(entry.sessionHash), []byte(sessHash)) != 1 {
-		return ""
-	}
-	if entry.action != act || entry.walletID != wid {
-		return ""
-	}
-	return entry.bindingDigest
+	return h.confirmations.Digest(h.store.now(), presented, tokenHash(sessionToken), act, wid)
 }
 
 // requireStepUpIfOwnerAuthConfigured enforces owner step-up whenever an owner password
@@ -213,68 +140,23 @@ func (h *HTTPHandler) requireStepUpCtxBound(w http.ResponseWriter, r *http.Reque
 		writeError(w, 429, ErrRateLimited.Error())
 		return nil, false
 	}
-	hasPW, err := h.store.hasPassword(r.Context())
+	configured, err := h.ownerAuthConfigured(r.Context())
 	if err != nil {
 		writeError(w, 500, "auth state unavailable")
 		return nil, false
 	}
-	hasPasskey := false
-	if !hasPW {
-		if cs, cErr := h.store.custodyBackend(); cErr == nil && cs != nil {
-			if pks, pErr := cs.ListOwnerPasskeys(r.Context()); pErr == nil && len(pks) > 0 {
-				hasPasskey = true
-			}
-		}
-	}
-	if !hasPW && !hasPasskey {
+	if !configured {
 		writeAuthCodeError(w, 403, "Set an owner password or register a passkey before authorizing sensitive wallet actions", "owner_password_required")
 		return nil, false
 	}
 	presented := strings.TrimSpace(r.Header.Get(stepUpHeaderName))
-	if presented == "" {
-		resp := map[string]string{
-			"error":    "Owner confirmation required",
-			"code":     "step_up_required",
-			"action":   act,
-			"walletId": wid,
-		}
-		if wantDigest != "" {
-			resp["bindingDigest"] = wantDigest
-		}
-		writeJSON(w, 403, resp)
-		return nil, false
-	}
-	now := time.Now()
-	if h.store != nil && h.store.now != nil {
-		now = h.store.now()
-	}
-	key := tokenHash(presented)
-	sessHash := tokenHash(sessionToken)
-	h.stepUpMu.Lock()
-	h.pruneStepUpLocked(now)
-	entry, ok := h.stepUpTokens[key]
-	digestOK := true
-	if wantDigest != "" {
-		digestOK = entry.bindingDigest != "" && subtle.ConstantTimeCompare([]byte(entry.bindingDigest), []byte(wantDigest)) == 1
-	} else if entry.bindingDigest != "" {
-		digestOK = false
-	}
-	walletScoped := isWalletScopedStepUpAction(act)
-	walletOK := entry.walletID == wid || (!walletScoped && entry.walletID == "*")
-	valid := ok && subtle.ConstantTimeCompare([]byte(entry.sessionHash), []byte(sessHash)) == 1 && now.Before(entry.expiresAt) &&
-		entry.action == act && walletOK && digestOK
-	if valid {
-		// Single-use: consume immediately upon matching scope.
-		delete(h.stepUpTokens, key)
-	}
-	h.stepUpMu.Unlock()
+	proof, valid := h.confirmations.Consume(h.store.now(), presented, tokenHash(sessionToken), act, wid, wantDigest, !isWalletScopedStepUpAction(act))
 	if !valid {
-		resp := map[string]string{
-			"error":    "Step-up confirmation expired, already used, or invalid for this action; confirm again",
-			"code":     "step_up_required",
-			"action":   act,
-			"walletId": wid,
+		msg := "Owner confirmation required"
+		if presented != "" {
+			msg = "Step-up confirmation expired, already used, or invalid for this action; confirm again"
 		}
+		resp := map[string]string{"error": msg, "code": "step_up_required", "action": act, "walletId": wid}
 		if wantDigest != "" {
 			resp["bindingDigest"] = wantDigest
 		}
@@ -282,8 +164,8 @@ func (h *HTTPHandler) requireStepUpCtxBound(w http.ResponseWriter, r *http.Reque
 		return nil, false
 	}
 	ctx := r.Context()
-	if entry.signerProof != "" {
-		ctx = custody.WithOwnerProof(ctx, entry.signerProof)
+	if proof != "" {
+		ctx = custody.WithOwnerProof(ctx, proof)
 	}
 	return ctx, true
 }
@@ -319,12 +201,8 @@ func (h *HTTPHandler) hasAnyOwnerAuth(ctx context.Context) bool {
 }
 
 func isWalletScopedStepUpAction(act string) bool {
-	switch act {
-	case "execute", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "bot", "trigger-order", "mining-claim-all", "hyperliquid-key", "hyperliquid-sign", "lighter-key", "lighter-sign", "evm-send", "evm-sign", "polymarket-order", "polymarket-approve", "polymarket-redeem":
-		return true
-	default:
-		return false
-	}
+	// Polymarket cancellation is checked by the host without a signer action.
+	return act == "polymarket-order" || custody.WalletScopedOwnerAction(act)
 }
 
 func signerActionRequiresOwnerProof(act string) bool {
@@ -448,7 +326,7 @@ func (h *HTTPHandler) ownerPasswordAPI(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, err.Error())
 		return
 	}
-	h.clearStepUpForSession(token)
+	h.clearAllStepUp()
 	h.closeStreamsExceptSessionHash(tokenHash(token))
 	writeJSON(w, 200, map[string]any{"ok": true, "hasPassword": true})
 }
@@ -544,50 +422,13 @@ func (h *HTTPHandler) ownerPasswordChangeAPI(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	h.loginBackoff.ResetKey(pwChangeBackoffKey)
-	h.clearStepUpForSession(token)
+	h.clearAllStepUp()
 	h.closeStreamsExceptSessionHash(tokenHash(token))
 	h.store.RecordSecurityAudit(r.Context(), "auth.password.changed", h.ratePeerKey(r), r.URL.Path, "ok", "")
 	writeJSON(w, 200, map[string]any{
 		"ok":                   true,
 		"revokedOtherSessions": revoked,
 	})
-}
-
-func (h *HTTPHandler) recordPasskeyRegChallenge(challenge, sessionHash string) {
-	clean := strings.TrimSpace(challenge)
-	if clean == "" || sessionHash == "" {
-		return
-	}
-	now := h.store.now()
-	h.passkeyRegMu.Lock()
-	defer h.passkeyRegMu.Unlock()
-	if h.passkeyRegChallenges == nil {
-		h.passkeyRegChallenges = make(map[string]passkeyRegEntry)
-	}
-	for k, v := range h.passkeyRegChallenges {
-		if !now.Before(v.expiresAt) {
-			delete(h.passkeyRegChallenges, k)
-		}
-	}
-	h.passkeyRegChallenges[clean] = passkeyRegEntry{
-		sessionHash: sessionHash,
-		expiresAt:   now.Add(passkeyRegTTL),
-	}
-}
-
-func (h *HTTPHandler) consumePasskeyRegChallenge(challenge, sessionHash string) bool {
-	clean := strings.TrimSpace(challenge)
-	if clean == "" || sessionHash == "" {
-		return false
-	}
-	now := h.store.now()
-	h.passkeyRegMu.Lock()
-	defer h.passkeyRegMu.Unlock()
-	entry, ok := h.passkeyRegChallenges[clean]
-	if ok {
-		delete(h.passkeyRegChallenges, clean)
-	}
-	return ok && entry.sessionHash == sessionHash && now.Before(entry.expiresAt)
 }
 
 func (h *HTTPHandler) activeSessionsAPI(w http.ResponseWriter, r *http.Request, token string) {
@@ -629,11 +470,9 @@ func (h *HTTPHandler) activeSessionsAPI(w http.ResponseWriter, r *http.Request, 
 			writeError(w, 500, "failed to revoke sessions")
 			return
 		}
-		if req.KeepCurrent {
-			h.closeStreamsExceptSessionHash(keepHash)
-		} else {
-			h.clearStepUpForSession(token)
-			h.closeStreamsExceptSessionHash("")
+		h.clearAllStepUp()
+		h.closeStreamsExceptSessionHash(keepHash)
+		if !req.KeepCurrent {
 			h.setCookie(w, r, "", -1)
 		}
 		h.store.RecordSecurityAudit(r.Context(), "auth.sessions.revoked_all", h.ratePeerKey(r), r.URL.Path, "ok", "")
@@ -656,8 +495,8 @@ func (h *HTTPHandler) activeSessionsAPI(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 		h.closeStreamsForSessionHash(fullHash)
+		h.clearStepUpForSessionHash(fullHash)
 		if fullHash == tokenHash(token) {
-			h.clearStepUpForSession(token)
 			h.setCookie(w, r, "", -1)
 		}
 		h.store.RecordSecurityAudit(r.Context(), "auth.session.revoked", h.ratePeerKey(r), rel, "ok", "")
@@ -807,7 +646,13 @@ func (h *HTTPHandler) stepUpAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var signerProof string
-	if cs, cErr := h.store.custodyBackend(); cErr == nil && cs != nil {
+	cs, cErr := h.store.custodyBackend()
+	needsProof := signerActionRequiresOwnerProof(act)
+	if (cErr != nil || cs == nil) && needsProof {
+		writeError(w, 503, "Custody signer unavailable")
+		return
+	}
+	if cErr == nil && cs != nil {
 		hasSignerAuth, hErr := cs.HasOwnerAuth(r.Context())
 		var enrollErr error
 		if hErr == nil && !hasSignerAuth {
@@ -821,7 +666,7 @@ func (h *HTTPHandler) stepUpAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if hasSignerAuth {
-			if signerActionRequiresOwnerProof(act) {
+			if needsProof {
 				proof, _, aErr := cs.AuthorizeOwnerActionBound(r.Context(), req.Password, act, wid, cleanBinding)
 				if aErr != nil {
 					if errors.Is(aErr, custody.ErrRateLimited) {
@@ -842,8 +687,13 @@ func (h *HTTPHandler) stepUpAPI(w http.ResponseWriter, r *http.Request) {
 					signerProof = proof
 				}
 			}
-		} else if signerActionRequiresOwnerProof(act) {
-			if sec, sErr := cs.SecurityStatus(r.Context()); sErr == nil && sec.OwnerAuthEnforced {
+		} else if needsProof {
+			sec, sErr := cs.SecurityStatus(r.Context())
+			if sErr != nil {
+				writeError(w, 503, "Custody signer unavailable")
+				return
+			}
+			if sec.OwnerAuthEnforced {
 				msg := "Custody signer owner authorization is enforced but not enrolled yet. Configure signer owner auth (or restart local fased-signer with --owner-socket)."
 				if enrollErr != nil && strings.Contains(enrollErr.Error(), "at least") {
 					msg = "Custody signer rejected owner password length. Use at least 8 characters or restart local fased-signer with --min-owner-password 6."
@@ -963,7 +813,7 @@ func (h *HTTPHandler) passkeysAPI(w http.ResponseWriter, r *http.Request) {
 			writeCustodyError(w, err)
 			return
 		}
-		h.recordPasskeyRegChallenge(opts.Challenge, tokenHash(token))
+		h.confirmations.Register(h.store.now(), opts.Challenge, tokenHash(token))
 		writeJSON(w, 200, opts)
 
 	case rel == "register/finish":
@@ -993,7 +843,7 @@ func (h *HTTPHandler) passkeysAPI(w http.ResponseWriter, r *http.Request) {
 			writeCustodyError(w, pkErr)
 			return
 		}
-		sessionAuthorized := h.consumePasskeyRegChallenge(req.Challenge, tokenHash(token))
+		sessionAuthorized := h.confirmations.FinishRegistration(h.store.now(), req.Challenge, tokenHash(token))
 		if (hasPW || len(existingPKs) > 0) && (strings.TrimSpace(r.Header.Get("X-Fased-Step-Up")) != "" || !sessionAuthorized) {
 			var stepOK bool
 			callCtx, stepOK = h.requireStepUpCtx(w, r, token, "passkey-register", "*")

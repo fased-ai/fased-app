@@ -168,6 +168,23 @@ func (e *Engine) ApplyControl(ctx context.Context, a Control, tainted bool) (Con
 	return out, nil
 }
 
+// ControlFromTelegram authorizes only pause and resume, and checks the
+// reviewed revision again at the transition. There is no remote run or stop.
+func (e *Engine) ControlFromTelegram(ctx context.Context, action, id, reason string) (ControlResult, error) {
+	if action != "activate" && action != "pause" {
+		return ControlResult{}, errors.New("unsupported Telegram task action")
+	}
+	a, _, err := e.ReviewControl(ctx, Control{Action: action, TaskID: id, Reason: reason})
+	if err != nil {
+		return ControlResult{}, err
+	}
+	return e.ApplyControl(ctx, a, false)
+}
+
+func (e *Engine) DraftFromTelegram(ctx context.Context, templateID string) (Task, error) {
+	return e.InstantiateTemplate(ctx, templateID, Task{Status: StatusDraft, CreatedVia: "telegram"})
+}
+
 // ActivateReviewed is the owner panel path after authentication. The store
 // compares the pinned script digests, revision and status under its write lock.
 func (e *Engine) ActivateReviewed(ctx context.Context, review Control) (Task, error) {
@@ -210,4 +227,35 @@ func (e *Engine) SaveEdit(ctx context.Context, in Task) (Task, error) {
 	}
 	e.publish(TaskEvent{Event: "task.updated", TaskID: t.ID, Task: &t})
 	return t, nil
+}
+
+// PauseForScript invalidates every dependent task, including those beyond
+// the dashboard page. Use the same script set as deployment grant checks.
+func (s *Store) PauseForScript(ctx context.Context, scriptID string) error {
+	list, err := s.listMatchingTasks(ctx, TaskFilter{})
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, tk := range list {
+		if tk.GoalDomain == GoalMining {
+			continue
+		}
+		for id := range tk.scripts() {
+			if !strings.EqualFold(id, scriptID) {
+				continue
+			}
+			tk.Tainted = true
+			tk.ApprovalPolicy = ApprovalManual
+			if tk.Status == StatusActive {
+				tk.Status = StatusPaused
+				tk.LastError = "bound script overwritten by Hub package; owner re-review required"
+			}
+			if _, err := s.UpdateTask(ctx, tk); err != nil {
+				failures = append(failures, err)
+			}
+			break
+		}
+	}
+	return errors.Join(failures...)
 }

@@ -1,3 +1,12 @@
+import {
+  useChartOverlay,
+  useChartSeries,
+  BYOK_PROVIDER_LABELS,
+} from "./useChartSeries";
+import { useChartDepth } from "./useChartDepth";
+import { useChartDrawing } from "./useChartDrawing";
+import { ChartDrawingEditor } from "./ChartDrawingEditor";
+import { ChartReplayControls } from "./ChartReplayControls";
 import { Suspense, memo, useEffect, useMemo, useRef, useState } from "react";
 import { lazyWithRetry } from "../../lib/chunk-recovery";
 import { useCore } from "../../core";
@@ -20,12 +29,8 @@ import {
   MapPin,
   Maximize2,
   Minimize2,
-  Pause,
-  Pencil,
-  Play,
   Plus,
   Radio,
-  RotateCcw,
   Settings,
   Sparkles,
   Trash2,
@@ -68,7 +73,6 @@ import {
   alignReferenceSeries,
   referenceOverlayPresetsFor,
 } from "./reference-overlays";
-import { saveEventTrigger } from "../../automation";
 import { updateDataPlugin } from "../../data-plugins";
 const ChartCopilotPanel = lazyWithRetry(() =>
   import("./ChartCopilotPanel").then((m) => ({ default: m.ChartCopilotPanel })),
@@ -78,23 +82,14 @@ const FootprintCanvas = lazyWithRetry(() =>
 );
 import { ChartDrawingFavoritesBar, ChartDrawingRail } from "./ChartDrawingRail";
 import {
-  TRADING_STAMPS,
-  formatDrawingKindBadge,
-  getDrawingToolSpec,
   loadDrawingFavoritesState,
-  resolveDrawingShortcut,
   saveDrawingFavoritesState,
   toggleFavoriteDrawingTool,
   type DrawingBucketId,
   type DrawingFavoritesState,
   type TradingStampId,
 } from "./drawing-catalog";
-import {
-  DRAWING_SWATCH_TOKENS,
-  intervalSeconds,
-  getDrawingStyle,
-  setDrawingStyle,
-} from "./drawing-styles";
+import { DRAWING_SWATCH_TOKENS } from "./drawing-styles";
 import {
   getLayerStyle,
   LAYER_COLOR_SWATCHES,
@@ -109,35 +104,15 @@ import {
   formatCompactOwnQty,
   layoutChartOrderPillTops,
 } from "./trader-edge-helpers";
-import {
-  computeReplayStats,
-  createReplaySimState,
-  defaultReplayStartIndex,
-  executeReplayTrade,
-  flattenReplayPosition,
-  placeReplayPendingOrder,
-  replayIntervalMs,
-  sliceReplayCandles,
-  ReplayFreshness,
-  pinReplayHistory,
-  sliceReplayCandlesByTime,
-  sliceReplayScriptData,
-  stepReplayBar,
-  stepReplayBars,
-  type ReplayOrderType,
-  type ReplaySimState,
-  type ReplaySpeed,
-} from "./chart-replay";
+import { ReplayFreshness, sliceReplayScriptData } from "./chart-replay";
 import {
   computeRiskRewardPlan,
   formatMeasureDuration,
   normalizeRiskRewardPoints,
-  type MeasureDelta,
 } from "./drawing-tools";
 import {
   evaluateLabIndicator,
   saveDeskIdea,
-  saveReplayToJournal,
   type LabScript,
   type ScriptPlotSeries,
   type ScriptSignalMarker,
@@ -151,8 +126,6 @@ import {
   axisPriceToUnitPrice,
   baseAssetFromSymbol,
   CANDLE_STYLES,
-  candleCacheKey,
-  candleSeriesCache,
   CHART_INTERVALS,
   effectiveHyperliquidStreamVenue,
   fetchCandles,
@@ -160,29 +133,23 @@ import {
   effectiveHyperliquidTileCoinId,
   fetchEconomicCalendar,
   fetchEstimatedLiqMap,
-  fetchFootprint,
   fetchLiquidations,
-  fetchOrderbookHeatmap,
   fetchRecorderStatus,
   fetchSolanaPools,
   fetchSolanaSwapMarkers,
-  fetchTPOProfile,
   formatCompactMarketCap,
   formatCompactVolume,
   formatMarketPrice,
   isReferenceOnlyVenue,
   matchCrossVenueHyperliquidInstrument,
   matchInstrumentSymbol,
-  mergeCandlesAscending,
   PERP_ONLY_CHART_OVERLAYS,
   pluginIdForMarketVenue,
   RECORDER_STATUS_CHANGED_EVENT,
-  scaleCandleByFactor,
   SOL_NATIVE_MINT,
   updateRecorderConfig,
   venueDisplayName,
   type Candle,
-  type CandleSeries,
   type CandleStyle,
   type ChartCompareOverlay,
   type ChartCursorStyle,
@@ -196,28 +163,18 @@ import {
   type CrosshairSyncPoint,
   type CustomFeedSummary,
   type DrawingToolMode,
-  type EconomicCalendarEvent,
-  type EstimatedLiqMapSnapshot,
-  type FootprintBar,
-  type FootprintSeries,
   type Instrument,
   type LiquidationEvent,
   type MagnetMode,
-  type OrderBookSnapshot,
-  type OrderbookHeatmap,
   type PaperOrderPreview,
   type RecorderStatus,
   type SolanaOHLCVProviderId,
-  type SolanaPoolInfo,
-  type SolanaSwapMarkersResponse,
-  type TPOSessionProfile,
 } from "../../market-data";
 import type {
   FootprintDisplayMode,
   FootprintTickMult,
 } from "./footprint-analytics";
 import type { VolumeProfileMode } from "./volume-profile";
-import { mergeBookSnapshotIntoHeatmap } from "./orderflow-primitives";
 import {
   buildChartEventPins,
   formatRelativeTime,
@@ -250,6 +207,14 @@ import {
 import type { AgentV2ImageAttachment } from "../../agents-v2";
 import { MarketPickerPopover } from "./MarketPickerPopover";
 
+function liquidationKey(ev: LiquidationEvent) {
+  return (
+    ev.id ||
+    `${ev.venue}|${ev.symbol}|${ev.side}|${ev.time}|${ev.price}|${ev.size}`
+  );
+}
+const emptyRows: never[] = [];
+
 type TileMenu =
   | "symbol"
   | "intervals"
@@ -264,17 +229,8 @@ type TileMenu =
   | "moreTools"
   | null;
 
-const BYOK_PROVIDER_LABELS: Record<SolanaOHLCVProviderId, string> = {
-  auto: "Auto",
-  jupiter: "Jupiter",
-  geckoterminal: "GeckoTerminal",
-  birdeye: "Birdeye",
-  coingecko_pro: "CoinGecko Pro",
-  mobula: "Mobula",
-};
-
 function setTextSafe(el: HTMLElement | null, value: string): void {
-  if (!el) return;
+  if (!el || el.textContent === value) return;
   if (
     el.childNodes.length === 1 &&
     el.firstChild?.nodeType === Node.TEXT_NODE
@@ -479,6 +435,7 @@ export const ChartTile = memo(function ChartTile({
     captureChartImage?: () => Promise<AgentV2ImageAttachment | null>;
   }) => void;
   onOpenNewsEvent?: (eventId: string) => void;
+
   onCreateTaskFromEvent?: (ev: IntelEvent) => void;
   onOpenWorkflowGrid?: () => void;
   onOpenUploadData?: (target: {
@@ -513,22 +470,10 @@ export const ChartTile = memo(function ChartTile({
   } | null>(null);
   const countdownTextRef = useRef<HTMLSpanElement | null>(null);
   const core = useCore();
-  const [venueCandles, setCandles] = useState<Candle[]>([]);
-  const [pinnedHistory, setPinnedHistory] = useState<Candle[] | null>(null);
-  const liveCandles = marketSeries?.candles ?? venueCandles;
-  const candles = pinnedHistory ?? liveCandles;
-  const barSeconds = intervalSeconds(tile.interval) ?? 0;
+
   const externalSeries = Boolean(marketSeries);
   const miningModes = marketSeries?.miningModes;
-  const [seriesMeta, setSeriesMeta] = useState<Omit<
-    CandleSeries,
-    "candles"
-  > | null>(null);
-  const [footprint, setFootprint] = useState<FootprintSeries | null>(null);
-  const [sourceLabel, setSourceLabel] = useState("loading");
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  const [tool, setTool] = useState<DrawingToolMode>("none");
+
   const [cursorStyle, setCursorStyle] = useState<ChartCursorStyle>("crosshair");
   const [activeStamp, setActiveStamp] = useState<TradingStampId>("star");
   const [magnetMode, setMagnetMode] = useState<MagnetMode>("off");
@@ -538,17 +483,7 @@ export const ChartTile = memo(function ChartTile({
   );
   const [positionsHiddenLocal, setPositionsHiddenLocal] = useState(false);
   const [stayInDrawingMode, setStayInDrawingMode] = useState(false);
-  const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(
-    null,
-  );
-  const [drawingLabelDraft, setDrawingLabelDraft] = useState("");
-  const [drawingP1Draft, setDrawingP1Draft] = useState("");
-  const [drawingP2Draft, setDrawingP2Draft] = useState("");
-  const [drawingP3Draft, setDrawingP3Draft] = useState("");
-  const [drawingStyleRev, setDrawingStyleRev] = useState(0);
-  const [measureReadout, setMeasureReadout] = useState<MeasureDelta | null>(
-    null,
-  );
+
   const [inViewport, setInViewport] = useState(true);
   const [openMenu, setOpenMenu] = useState<TileMenu>(null);
   const [narrowChartTools, setNarrowChartTools] = useState(false);
@@ -569,16 +504,11 @@ export const ChartTile = memo(function ChartTile({
       }
     >
   >({});
-  const [heatmap, setHeatmap] = useState<OrderbookHeatmap | null>(null);
-  const [tpoProfile, setTpoProfile] = useState<TPOSessionProfile | null>(null);
+
   const [liquidations, setLiquidations] = useState<LiquidationEvent[]>([]);
   const [compositeHistory, setCompositeHistory] = useState<CompositePoint[]>(
     [],
   );
-  const [solanaPools, setSolanaPools] = useState<SolanaPoolInfo[]>([]);
-  const [solanaMarkers, setSolanaMarkers] =
-    useState<SolanaSwapMarkersResponse | null>(null);
-  const [visibilityNonce, setVisibilityNonce] = useState(0);
   const [pendingModify, setPendingModify] =
     useState<ChartLineModifyRequest | null>(null);
   const [dragPillPreview, setDragPillPreview] = useState<{
@@ -595,22 +525,7 @@ export const ChartTile = memo(function ChartTile({
     useState<FootprintDisplayMode>("bid_ask");
   const [recorder, setRecorder] = useState<RecorderStatus | null>(null);
   const [recorderBusy, setRecorderBusy] = useState(false);
-  const [replayActive, setReplayActive] = useState(false);
-  const [replayIndex, setReplayIndex] = useState(0);
-  const [replayPlaying, setReplayPlaying] = useState(false);
-  const [replaySpeed, setReplaySpeed] = useState<ReplaySpeed>(1);
-  const [replayQty, setReplayQty] = useState("1");
-  const [replayOrderType, setReplayOrderType] =
-    useState<ReplayOrderType>("market");
-  const [replayTriggerPrice, setReplayTriggerPrice] = useState("");
-  const [replayStopLoss, setReplayStopLoss] = useState("");
-  const [replayTakeProfit, setReplayTakeProfit] = useState("");
-  const [replaySaveBusy, setReplaySaveBusy] = useState(false);
-  const [replaySim, setReplaySim] = useState<ReplaySimState>(() =>
-    createReplaySimState(accountEquityUsd),
-  );
-  const replayIndexRef = useRef(replayIndex);
-  replayIndexRef.current = replayIndex;
+
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [aiRange, setAiRange] = useState<ChartAiRangeSelection | null>(null);
   const [aiRangeQuestion, setAiRangeQuestion] = useState("");
@@ -637,9 +552,9 @@ export const ChartTile = memo(function ChartTile({
   const [indLegendCollapsed, setIndLegendCollapsed] = useState(false);
   const [chartOverlayCollapsed, setChartOverlayCollapsed] = useState(false);
   const [showTechnicals, setShowTechnicals] = useState(false);
-  const [drawingStage, setDrawingStage] = useState<number>(0);
+
   const [isHoveringChart, setIsHoveringChart] = useState(false);
-  const [drawSubMenu, setDrawSubMenu] = useState<"color" | "edit" | null>(null);
+
   const [inlinePosTick, setInlinePosTick] = useState(0);
   const [tpslEditOpen, setTpslEditOpen] = useState(false);
   const [tpDraft, setTpDraft] = useState("");
@@ -658,13 +573,6 @@ export const ChartTile = memo(function ChartTile({
     : localDrawingsHidden;
   void copilotOpenExternal;
   void onOpenCopilot;
-  const [compareCandles, setCompareCandles] = useState<Candle[]>([]);
-  const [calendarEvents, setCalendarEvents] = useState<EconomicCalendarEvent[]>(
-    [],
-  );
-  const [estimatedLiqMap, setEstimatedLiqMap] =
-    useState<EstimatedLiqMapSnapshot | null>(null);
-
   const isSolanaVenue = tile.venue.trim().toLowerCase() === "solana";
   const isNativeSolMint =
     isSolanaVenue && tile.symbol.trim() === SOL_NATIVE_MINT;
@@ -751,23 +659,6 @@ export const ChartTile = memo(function ChartTile({
   const pctTextRef = useRef<HTMLElement | null>(null);
   const volTextRef = useRef<HTMLSpanElement | null>(null);
   const posPnlRef = useRef<HTMLElement | null>(null);
-  const candlesRef = useRef<Candle[]>([]);
-  candlesRef.current = candles;
-  const replayActiveRef = useRef(replayActive);
-  replayActiveRef.current = replayActive;
-  const seriesMetaRef = useRef(seriesMeta);
-  seriesMetaRef.current = seriesMeta;
-  const accountEquityUsdRef = useRef(accountEquityUsd);
-  accountEquityUsdRef.current = accountEquityUsd;
-  const volLabelRef = useRef(t("Vol"));
-  volLabelRef.current = t("Vol");
-  const historyLoadingRef = useRef(false);
-  const hasMoreHistoryRef = useRef(true);
-  const historyEpochRef = useRef(0);
-  const historyAbortRef = useRef<AbortController | null>(null);
-  const hiddenAtRef = useRef<number | null>(null);
-  const lastRefreshNonceRef = useRef(refreshNonce);
-  const lastVisNonceRef = useRef(visibilityNonce);
 
   const allVenueSet = useMemo(
     () => new Set<string>([...ALL_CHART_VENUES, "kraken"]),
@@ -786,66 +677,6 @@ export const ChartTile = memo(function ChartTile({
     !miningModes && !isSolanaVenue && tile.style === "footprint";
   const activeDrawings = drawings ?? tile.drawings;
   const activeOrders = paperOrders ?? tile.paperOrders;
-  // A follower keeps the same observations even if its provider reconnects or revises history.
-  useEffect(() => {
-    if (replayActive) return;
-    if (replayCutoffTime == null) {
-      if (pinnedHistory) setPinnedHistory(null);
-      return;
-    }
-    if (!pinnedHistory && liveCandles.length)
-      setPinnedHistory(
-        pinReplayHistory(
-          liveCandles,
-          Math.floor(Date.now() / 1000),
-          barSeconds,
-        ),
-      );
-  }, [replayActive, replayCutoffTime, liveCandles, pinnedHistory, barSeconds]);
-  const displayCandles = useMemo(() => {
-    if (replayActive) {
-      return sliceReplayCandles(candles, replayIndex);
-    }
-    if (replayCutoffTime !== null && replayCutoffTime !== undefined) {
-      return sliceReplayCandlesByTime(
-        pinnedHistory ?? [],
-        replayCutoffTime,
-        barSeconds,
-      );
-    }
-    return candles;
-  }, [
-    candles,
-    pinnedHistory,
-    barSeconds,
-    replayActive,
-    replayIndex,
-    replayCutoffTime,
-  ]);
-  const effectiveReplayView = replayActive || replayCutoffTime != null;
-  const decisionTime = replayActive
-    ? (displayCandles.at(-1)?.time ?? 0) + barSeconds
-    : replayCutoffTime;
-  const visibleFootprint = useMemo(() => {
-    if (decisionTime == null)
-      return footprint?.to == null ? (footprint?.bars ?? []) : [];
-    if (
-      footprint?.to !== decisionTime ||
-      footprint.source !== "recorder-sqlite"
-    )
-      return [];
-    return footprint.bars.filter(
-      (b) =>
-        b.time + barSeconds <= decisionTime &&
-        (b.sourceKind === "ticks" || b.sourceKind === "partial_ticks"),
-    );
-  }, [footprint, decisionTime, barSeconds]);
-  const visibleHeatmap =
-    decisionTime == null
-      ? heatmap
-      : heatmap?.source === "recorder-sqlite" && heatmap.to === decisionTime
-        ? heatmap
-        : null;
 
   const activeIndicators: ChartIndicatorEntry[] = useMemo(() => {
     if (tile.indicators && tile.indicators.length > 0) {
@@ -869,12 +700,82 @@ export const ChartTile = memo(function ChartTile({
       ),
     [activeIndicators],
   );
-  const activeIndicatorsCountRef = useRef(0);
-  activeIndicatorsCountRef.current = activeIndicators.length;
-  const lastLiveIndSyncAtRef = useRef(0);
-  const lastScriptEvalAtRef = useRef(0);
-  const lastScriptEvalCloseRef = useRef(0);
-  const [intraBarEvalTick, setIntraBarEvalTick] = useState(0);
+  const effectiveActive =
+    useMarketPaneVisible() &&
+    !isSoloHidden &&
+    (!isMini || inViewport || isExpanded);
+  const safeCoinId = effectiveHyperliquidTileCoinId(tile);
+  const journalOverlayMatch = useMemo(() => {
+    if (!journalReplayOverlay) return null;
+    if (
+      journalReplayOverlay.venue &&
+      journalReplayOverlay.venue !== "paper" &&
+      journalReplayOverlay.venue !== tile.venue
+    ) {
+      return null;
+    }
+    if (
+      journalReplayOverlay.symbol.toUpperCase() !== tile.symbol.toUpperCase()
+    ) {
+      return null;
+    }
+    return journalReplayOverlay;
+  }, [journalReplayOverlay, tile.symbol, tile.venue]);
+
+  const series = useChartSeries({
+    tile,
+    hlNetwork,
+    externalCandles: marketSeries?.candles,
+    streamClient,
+    effectiveActive,
+    isFootprint,
+    compact: isMini && !isExpanded,
+    refreshNonce,
+    chartHandleRef,
+    indicatorCount: activeIndicators.length,
+    onPrice,
+    accountEquityUsd,
+    replayCutoffTime,
+    onReplayCutoffChange,
+    journalOverlayMatch,
+  });
+  const {
+    seriesKey,
+    seriesMeta,
+    barSeconds,
+    handleLoadMoreHistory,
+    intraBarEvalTick,
+    replay,
+    liveActive,
+  } = series;
+  const {
+    candles,
+    displayCandles,
+    replayActive,
+    decisionTime,
+    effectiveReplayView,
+    replaySim,
+  } = replay;
+  const {
+    visibleFootprint,
+    visibleHeatmap,
+    footprint,
+    tpoProfile,
+    error,
+    sourceLabel,
+    loading,
+  } = useChartDepth({
+    tile,
+    series,
+    streamClient,
+    effectiveActive,
+    refreshNonce,
+    isFootprint,
+    showOnCandleFootprint,
+    showHeatmap,
+    showTPO,
+  });
+
   // Key server-side /lab/eval strictly on bar count + latest bar open time (plus throttled major intra-bar delta),
   // avoiding a 1.5s full-2000-bar POST storm on every candle price tick.
   const candlesEvalKey = useMemo(() => {
@@ -1012,7 +913,6 @@ export const ChartTile = memo(function ChartTile({
     replaySim.position,
     tile.id,
   ]);
-  const safeCoinId = effectiveHyperliquidTileCoinId(tile);
 
   const tileLivePos = useMemo(() => {
     const vLow = tile.venue
@@ -1058,10 +958,6 @@ export const ChartTile = memo(function ChartTile({
       ) ?? null
     );
   }, [paperPositions, safeCoinId, tile.symbol, tile.venue, tileLivePos]);
-  const tileLivePosRef = useRef(tileLivePos);
-  tileLivePosRef.current = tileLivePos;
-  const tilePaperPosRef = useRef(tilePaperPos);
-  tilePaperPosRef.current = tilePaperPos;
 
   const overlayCount = activeDrawings.length + activeOrders.length;
   const captureChartImageRef = useRef<
@@ -1100,137 +996,6 @@ export const ChartTile = memo(function ChartTile({
   >(() => captureChartImageRef.current());
   const onActiveDataChangeRef = useRef(onActiveDataChange);
   onActiveDataChangeRef.current = onActiveDataChange;
-  const focusedReplayIdRef = useRef<string>("");
-  const replayBackfillIdRef = useRef<string>("");
-  const journalOverlayMatch = useMemo(() => {
-    if (!journalReplayOverlay) return null;
-    if (
-      journalReplayOverlay.venue &&
-      journalReplayOverlay.venue !== "paper" &&
-      journalReplayOverlay.venue !== tile.venue
-    ) {
-      return null;
-    }
-    if (
-      journalReplayOverlay.symbol.toUpperCase() !== tile.symbol.toUpperCase()
-    ) {
-      return null;
-    }
-    return journalReplayOverlay;
-  }, [journalReplayOverlay, tile.symbol, tile.venue]);
-  useEffect(() => {
-    if (!journalOverlayMatch) {
-      focusedReplayIdRef.current = "";
-      replayBackfillIdRef.current = "";
-      return;
-    }
-    if (displayCandles.length === 0) return;
-    const normSec = (v: number) =>
-      v > 1_000_000_000_000 ? Math.floor(v / 1000) : Math.floor(v);
-    const entrySec = normSec(journalOverlayMatch.createdAt || 0);
-    const exitSec = normSec(
-      journalOverlayMatch.closedAt || journalOverlayMatch.createdAt || 0,
-    );
-    const earliestLoaded = displayCandles[0]?.time ?? 0;
-
-    // Auto-backfill historical candles when replayed trade precedes the currently loaded bar window.
-    if (
-      !externalSeries &&
-      entrySec > 0 &&
-      earliestLoaded > 0 &&
-      entrySec < earliestLoaded &&
-      replayBackfillIdRef.current !== journalOverlayMatch.id &&
-      core.mode === "ready"
-    ) {
-      replayBackfillIdRef.current = journalOverlayMatch.id;
-      const span = Math.max(3600, Math.abs(exitSec - entrySec));
-      const pad = Math.max(span * 2, 14400);
-      const fromSec = Math.max(1, entrySec - pad);
-      const toSec = Math.max(exitSec + pad, earliestLoaded);
-      const targetSymbol = safeCoinId || tile.symbol;
-      const ac = new AbortController();
-      void fetchCandles(
-        core,
-        tile.venue,
-        targetSymbol,
-        tile.interval,
-        tile.style,
-        500,
-        ac.signal,
-        {
-          from: fromSec,
-          to: toSec,
-          pool: isSolanaVenue ? tile.pool : undefined,
-          mode: isSolanaVenue ? priceMode : undefined,
-          provider: isSolanaVenue ? activeProvider : undefined,
-          network:
-            tile.venue.trim().toLowerCase() === "hyperliquid" ||
-            tile.venue.trim().toLowerCase() === "lighter"
-              ? hlNetwork
-              : undefined,
-        },
-      )
-        .then((res) => {
-          if (ac.signal.aborted || !res.candles.length) return;
-          setCandles((prev) => mergeCandlesAscending(res.candles, prev, 2000));
-          focusedReplayIdRef.current = "";
-        })
-        .catch(() => {});
-      return () => ac.abort();
-    }
-
-    if (focusedReplayIdRef.current === journalOverlayMatch.id) return;
-    focusedReplayIdRef.current = journalOverlayMatch.id;
-    const timer = window.setTimeout(() => {
-      chartHandleRef.current?.focusTimeRange(
-        journalOverlayMatch.createdAt,
-        journalOverlayMatch.closedAt || journalOverlayMatch.createdAt,
-      );
-    }, 60);
-    return () => window.clearTimeout(timer);
-  }, [
-    activeProvider,
-    core,
-    displayCandles,
-    hlNetwork,
-    isSolanaVenue,
-    journalOverlayMatch,
-    priceMode,
-    safeCoinId,
-    tile.interval,
-    tile.pool,
-    tile.style,
-    tile.symbol,
-    tile.venue,
-  ]);
-  const selectedDrawing = useMemo(
-    () =>
-      selectedDrawingId
-        ? (activeDrawings.find((d) => d.id === selectedDrawingId) ?? null)
-        : null,
-    [activeDrawings, selectedDrawingId],
-  );
-  useEffect(() => {
-    setDrawingLabelDraft(selectedDrawing?.label ?? "");
-    setDrawingP1Draft(selectedDrawing ? String(selectedDrawing.p1.price) : "");
-    setDrawingP2Draft(
-      selectedDrawing?.p2 ? String(selectedDrawing.p2.price) : "",
-    );
-    setDrawingP3Draft(
-      selectedDrawing?.p3 ? String(selectedDrawing.p3.price) : "",
-    );
-  }, [
-    selectedDrawing?.id,
-    selectedDrawing?.label,
-    selectedDrawing?.p1.price,
-    selectedDrawing?.p2?.price,
-    selectedDrawing?.p3?.price,
-  ]);
-  useEffect(() => {
-    if (selectedDrawingId && !selectedDrawing) {
-      setSelectedDrawingId(null);
-    }
-  }, [selectedDrawingId, selectedDrawing]);
 
   useEffect(() => {
     const el = tileRef.current;
@@ -1275,99 +1040,6 @@ export const ChartTile = memo(function ChartTile({
     return () => ro.disconnect();
   }, []);
 
-  const effectiveActive =
-    useMarketPaneVisible() &&
-    !isSoloHidden &&
-    (!isMini || inViewport || isExpanded);
-  const liveActive = effectiveActive && !effectiveReplayView;
-
-  const handleDeleteSingleDrawing = (drawingId: string) => {
-    if (onDeleteDrawing) {
-      onDeleteDrawing(drawingId);
-    } else {
-      onChangeTile({
-        ...tile,
-        drawings: tile.drawings.filter((d) => d.id !== drawingId),
-      });
-    }
-    if (selectedDrawingId === drawingId) {
-      setSelectedDrawingId(null);
-    }
-  };
-
-  useEffect(() => {
-    if (!active) return;
-    const onKey = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      if (
-        (e.key === "Delete" || e.key === "Backspace") &&
-        selectedDrawingId &&
-        !effectiveDrawingsLocked
-      ) {
-        e.preventDefault();
-        handleDeleteSingleDrawing(selectedDrawingId);
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
-        e.preventDefault();
-        if (e.shiftKey) {
-          onRedoDrawing?.();
-        } else {
-          onUndoDrawing?.();
-        }
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
-        e.preventDefault();
-        onRedoDrawing?.();
-        return;
-      }
-      if (e.key === "Enter" && tool !== "none") {
-        if (chartHandleRef.current?.finishPendingDrawing?.()) {
-          e.preventDefault();
-          return;
-        }
-      }
-      if (e.key === "Escape") {
-        if (chartHandleRef.current?.cancelPendingDrawing?.()) {
-          e.preventDefault();
-          return;
-        }
-        if (selectedDrawingId || measureReadout || tool !== "none") {
-          setSelectedDrawingId(null);
-          setMeasureReadout(null);
-          setTool("none");
-        }
-        return;
-      }
-      if (!effectiveDrawingsLocked) {
-        const shortcutTool = resolveDrawingShortcut(e);
-        if (shortcutTool) {
-          e.preventDefault();
-          setTool(shortcutTool);
-          setMeasureReadout(null);
-        }
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [
-    active,
-    effectiveDrawingsLocked,
-    selectedDrawingId,
-    measureReadout,
-    tool,
-  ]);
-
   const latestRR = useMemo(() => {
     for (let i = activeDrawings.length - 1; i >= 0; i--) {
       const d = activeDrawings[i];
@@ -1387,7 +1059,6 @@ export const ChartTile = memo(function ChartTile({
     }
     return null;
   }, [activeDrawings, accountEquityUsd, rrRiskPct]);
-  const seriesKey = `${tile.venue}:${hlNetwork}:${tile.symbol}:${safeCoinId ?? ""}:${tile.interval}:${tile.style}:${tile.pool ?? ""}:${priceMode}:${activeProvider}`;
 
   const matchedHlInstrument = useMemo(() => {
     if (tile.venue.trim().toLowerCase() !== "hyperliquid") return null;
@@ -1413,6 +1084,11 @@ export const ChartTile = memo(function ChartTile({
       ),
     [hlInstruments, tile.symbol, tile.venue],
   );
+  const latest = isFootprint
+    ? (visibleFootprint.at(-1) ?? null)
+    : (displayCandles.at(-1) ?? null);
+  const replayDisabled =
+    candles.length < 2 || (!replayActive && replayCutoffTime != null);
 
   const formatTileAxisVal = (val: number) =>
     priceMode === "mcap" ? formatCompactMarketCap(val) : formatMarketPrice(val);
@@ -1422,64 +1098,93 @@ export const ChartTile = memo(function ChartTile({
       axisVal,
       isSolanaVenue,
       priceMode,
-      seriesMetaRef.current?.supply ?? 0,
+      seriesMeta?.supply ?? 0,
     );
 
-  const handleAddDrawingWithAlert = (d: ChartDrawing) => {
-    const unitThreshold = toUnitPrice(d.p1.price);
-    const enrichedDrawing: ChartDrawing =
-      d.kind === "alert_line" && !d.label
-        ? { ...d, label: `ALERT ${formatMarketPrice(unitThreshold)}` }
-        : d;
-    if (onAddDrawing) onAddDrawing(enrichedDrawing);
-    else {
-      onChangeTile({
-        ...tile,
-        drawings: [...tile.drawings, enrichedDrawing].slice(-32),
-      });
-    }
-    if (enrichedDrawing.kind === "alert_line") {
-      const isAbove =
-        latest && Number.isFinite(latest.close)
-          ? enrichedDrawing.p1.price >= latest.close
-          : true;
-      if (core.mode === "ready") {
-        void saveEventTrigger(core, {
-          id: `alert-${enrichedDrawing.id}`.slice(0, 64),
-          name: `${tile.symbol} @ ${formatMarketPrice(unitThreshold)}`.slice(
-            0,
-            64,
-          ),
-          kind: "price",
-          enabled: true,
-          cooldownSeconds: 60,
-          condition: {
-            venue: tile.venue,
-            symbol: tile.symbol,
-            interval: tile.interval,
-            drawingId: enrichedDrawing.id,
-            comparator: isAbove ? "cross_above" : "cross_below",
-            threshold: unitThreshold,
-          },
-          action: {
-            type: "notify",
-            sendTelegram: true,
-            severity: "warn",
-          },
-        })
-          .then(() => {
-            onNotifyBanner?.(
-              `${t("Alert armed")}: ${tile.symbol} @ ${formatTileAxisVal(enrichedDrawing.p1.price)}`,
-            );
-          })
-          .catch(() => {});
-      } else {
-        onNotifyBanner?.(
-          `${t("Alert armed")}: ${tile.symbol} @ ${formatTileAxisVal(enrichedDrawing.p1.price)}`,
-        );
-      }
-    }
-  };
+  const {
+    tool,
+    setTool,
+    selectedDrawing,
+    selectedDrawingId,
+    setSelectedDrawingId,
+    measureReadout,
+    setMeasureReadout,
+    setDrawingStage,
+    drawHintText,
+    handleAddDrawingWithAlert,
+    handleDeleteSingleDrawing,
+  } = useChartDrawing({
+    tile,
+    active: active && effectiveActive,
+    activeDrawings,
+    chartHandleRef,
+    effectiveDrawingsLocked,
+    onUndoDrawing,
+    onRedoDrawing,
+    onDeleteDrawing,
+    onChangeTile,
+    onAddDrawing,
+    onNotifyBanner,
+    toUnitPrice,
+    formatTileAxisVal,
+    close: latest?.close,
+  });
+
+  const overlayActive = liveActive && !isFootprint;
+  const overlay = tile.compareOverlay;
+  const compareCandles =
+    useChartOverlay(
+      overlayActive && overlay?.venue && overlay.symbol
+        ? JSON.stringify([overlay.venue, overlay.symbol, tile.interval])
+        : null,
+      async (signal) =>
+        (
+          await fetchCandles(
+            core,
+            overlay!.venue,
+            overlay!.symbol,
+            overlay!.venue === "fred" ? "1d" : tile.interval,
+            "standard",
+            300,
+            signal,
+          )
+        ).candles,
+    ) ?? emptyRows;
+  const solanaPools =
+    useChartOverlay(
+      liveActive && isSolanaVenue ? tile.symbol.trim() : null,
+      (signal) => fetchSolanaPools(core, tile.symbol, signal),
+    ) ?? emptyRows;
+  const solanaMarkers = useChartOverlay(
+    liveActive &&
+      isSolanaVenue &&
+      showSwapMarkers &&
+      BASE58_MINT_RE.test(tile.symbol.trim())
+      ? JSON.stringify([
+          tile.symbol,
+          activeSolanaWalletId,
+          swapMarkerRefreshNonce,
+        ])
+      : null,
+    (signal) =>
+      fetchSolanaSwapMarkers(
+        core,
+        activeSolanaWalletId || "all",
+        tile.symbol,
+        200,
+        signal,
+      ),
+  );
+  const calendarEvents =
+    useChartOverlay(
+      overlayActive && showEconomicCalendar ? "calendar" : null,
+      async (signal) => (await fetchEconomicCalendar(core, 14, signal)).events,
+    ) ?? emptyRows;
+  const estimatedLiqMap = useChartOverlay(
+    overlayActive && showEstimatedLiqMap ? seriesKey : null,
+    (signal) => fetchEstimatedLiqMap(core, tile.venue, tile.symbol, signal),
+    45000,
+  );
 
   const activePool = useMemo(() => {
     if (!solanaPools.length) return null;
@@ -1491,41 +1196,12 @@ export const ChartTile = memo(function ChartTile({
   }, [solanaPools, tile.pool]);
 
   useEffect(() => {
-    historyEpochRef.current += 1;
-    historyAbortRef.current?.abort();
-    historyAbortRef.current = null;
     setPendingModify((prev) => {
       prev?.revert();
       return null;
     });
     setReverseConfirmKey(null);
-    hasMoreHistoryRef.current = true;
-    historyLoadingRef.current = false;
   }, [seriesKey]);
-
-  useEffect(
-    () => () => {
-      historyEpochRef.current += 1;
-      historyAbortRef.current?.abort();
-      historyAbortRef.current = null;
-    },
-    [],
-  );
-
-  useEffect(() => {
-    const onVis = () => {
-      if (document.hidden) {
-        hiddenAtRef.current = Date.now();
-        return;
-      }
-      if (hiddenAtRef.current && Date.now() - hiddenAtRef.current > 45_000) {
-        setVisibilityNonce((n) => n + 1);
-      }
-      hiddenAtRef.current = null;
-    };
-    document.addEventListener("visibilitychange", onVis);
-    return () => document.removeEventListener("visibilitychange", onVis);
-  }, []);
 
   useEffect(() => {
     if (!pendingModify) return;
@@ -1578,334 +1254,6 @@ export const ChartTile = memo(function ChartTile({
   }, [canvasCtxMenu, openMenu, tile.id]);
 
   useEffect(() => {
-    if (core.mode !== "ready" || !isSolanaVenue || !tile.symbol.trim()) {
-      setSolanaPools([]);
-      return;
-    }
-    const controller = new AbortController();
-    let mounted = true;
-    fetchSolanaPools(core, tile.symbol, controller.signal)
-      .then((pools) => {
-        if (mounted) setSolanaPools(pools);
-      })
-      .catch(() => {
-        if (mounted) setSolanaPools([]);
-      });
-    return () => {
-      mounted = false;
-      controller.abort();
-    };
-  }, [core, core.mode, isSolanaVenue, tile.symbol]);
-
-  useEffect(() => {
-    if (
-      core.mode !== "ready" ||
-      !isSolanaVenue ||
-      !showSwapMarkers ||
-      !BASE58_MINT_RE.test(tile.symbol.trim())
-    ) {
-      setSolanaMarkers(null);
-      return;
-    }
-    const controller = new AbortController();
-    let mounted = true;
-    fetchSolanaSwapMarkers(
-      core,
-      activeSolanaWalletId || "all",
-      tile.symbol,
-      200,
-      controller.signal,
-    )
-      .then((res) => {
-        if (mounted) setSolanaMarkers(res);
-      })
-      .catch(() => {
-        if (mounted) setSolanaMarkers(null);
-      });
-    return () => {
-      mounted = false;
-      controller.abort();
-    };
-  }, [
-    activeSolanaWalletId,
-    core,
-    core.mode,
-    isSolanaVenue,
-    showSwapMarkers,
-    swapMarkerRefreshNonce,
-    tile.symbol,
-  ]);
-
-  useEffect(() => {
-    if (!effectiveActive) return;
-    setError("");
-    if (externalSeries && !isFootprint) {
-      setLoading(false);
-      setSeriesMeta(null);
-      setSourceLabel("");
-      return;
-    }
-    if (core.mode !== "ready") {
-      setCandles([]);
-      setSeriesMeta(null);
-      setLoading(false);
-      setSourceLabel("offline");
-      return;
-    }
-    const controller = new AbortController();
-    let mounted = true;
-
-    const vTileLow = tile.venue.trim().toLowerCase();
-    const isHlTile = vTileLow === "hyperliquid" || vTileLow === "lighter";
-    if (isFootprint) {
-      setCandles([]);
-      setSeriesMeta(null);
-    } else {
-      const cOpts = {
-        pool: isSolanaVenue ? tile.pool : undefined,
-        mode: isSolanaVenue ? priceMode : undefined,
-        provider: isSolanaVenue ? activeProvider : undefined,
-        network: isHlTile ? hlNetwork : undefined,
-      };
-      const cKey = candleCacheKey(
-        tile.venue,
-        tile.symbol,
-        tile.interval,
-        tile.style,
-        cOpts,
-      );
-      const forceRefresh = refreshNonce !== lastRefreshNonceRef.current;
-      lastRefreshNonceRef.current = refreshNonce;
-      const visCatchup = visibilityNonce !== lastVisNonceRef.current;
-      lastVisNonceRef.current = visibilityNonce;
-      const cached =
-        !forceRefresh && !visCatchup ? candleSeriesCache.get(cKey) : null;
-      if (cached && cached.series.candles.length > 0) {
-        const { candles: cachedBars, ...restMeta } = cached.series;
-        setCandles(cachedBars);
-        setSeriesMeta(restMeta);
-        setLoading(false);
-        setSourceLabel(
-          restMeta.fixture || restMeta.provider === "fixture"
-            ? t("Preview")
-            : restMeta.provider
-              ? BYOK_PROVIDER_LABELS[
-                  restMeta.provider as SolanaOHLCVProviderId
-                ] || restMeta.provider
-              : venueDisplayName(tile.venue),
-        );
-        if (cached.fresh) {
-          return () => {
-            mounted = false;
-            controller.abort();
-          };
-        }
-      } else {
-        setCandles([]);
-        setSeriesMeta(null);
-        setLoading(true);
-        setSourceLabel("loading");
-      }
-
-      const targetSymbol = safeCoinId || tile.symbol;
-
-      fetchCandles(
-        core,
-        tile.venue,
-        targetSymbol,
-        tile.interval,
-        tile.style,
-        isMini && !isExpanded ? 160 : 500,
-        controller.signal,
-        cOpts,
-      )
-        .then((res) => {
-          if (!mounted) return;
-          const { candles: nextBars, ...restMeta } = res;
-          candleSeriesCache.set(cKey, res);
-          setCandles(nextBars);
-          setSeriesMeta(restMeta);
-          setLoading(false);
-          setSourceLabel(
-            restMeta.fixture || restMeta.provider === "fixture"
-              ? t("Preview")
-              : restMeta.provider
-                ? BYOK_PROVIDER_LABELS[
-                    restMeta.provider as SolanaOHLCVProviderId
-                  ] || restMeta.provider
-                : venueDisplayName(tile.venue),
-          );
-        })
-        .catch((err) => {
-          if (!mounted || controller.signal.aborted) return;
-          setLoading(false);
-          if (!cached) {
-            setError(
-              err instanceof Error ? err.message : "Failed to load candles",
-            );
-          }
-        });
-    }
-
-    return () => {
-      mounted = false;
-      controller.abort();
-    };
-  }, [
-    activeProvider,
-    externalSeries,
-    core,
-    core.mode,
-    core.request,
-    hlNetwork,
-    isFootprint,
-    isSolanaVenue,
-    priceMode,
-    refreshNonce,
-    safeCoinId,
-    tile.interval,
-    tile.pool,
-    tile.style,
-    tile.symbol,
-    tile.venue,
-    visibilityNonce,
-    effectiveActive,
-  ]);
-
-  useEffect(() => {
-    if (!streamClient || core.mode !== "ready" || !liveActive) return;
-    const streamVenue = effectiveHyperliquidStreamVenue(tile.venue, hlNetwork);
-    const streamSymbol = safeCoinId || tile.symbol;
-    if (isFootprint || externalSeries) return;
-    const topic = `candle:${streamVenue}:${streamSymbol}:${tile.interval}:${tile.style}`;
-    return streamClient.subscribe(topic, (msg) => {
-      const payload = msg.payload as
-        Candle | { candles?: Candle[] } | undefined;
-      if (!payload) return;
-      const sup = seriesMetaRef.current?.supply ?? 0;
-      const scaleTick = (c: Candle): Candle =>
-        isSolanaVenue && priceMode === "mcap" && sup > 0
-          ? scaleCandleByFactor(c, sup)
-          : c;
-      if ("candles" in payload && Array.isArray(payload.candles)) {
-        if (payload.candles.length > 0) {
-          const incoming = payload.candles.map(scaleTick);
-          setCandles((prev) => mergeCandlesAscending(prev, incoming, 2000));
-        }
-        return;
-      }
-      if ("close" in payload && typeof payload.close === "number") {
-        if (replayActiveRef.current) return;
-        // Always feed raw unit price (never MCap-scaled) into LivePriceStore so Top Bar,
-        // Order Ticket, Positions, Watchlist, and inline pills stay 1:1 with the chart.
-        if (payload.close > 0) {
-          livePriceStore.updatePrice(tile.venue, tile.symbol, payload.close, {
-            coinId: safeCoinId,
-            network:
-              tile.venue.trim().toLowerCase() === "hyperliquid" ||
-              tile.venue.trim().toLowerCase() === "lighter"
-                ? hlNetwork
-                : undefined,
-            source: "candle",
-          });
-        }
-        const scaled = scaleTick(payload);
-        const prevLast = candlesRef.current[candlesRef.current.length - 1];
-        const isNewBar = Boolean(prevLast && scaled.time > prevLast.time);
-        const nowMs = Date.now();
-        if (candlesRef.current.length > 0) {
-          chartHandleRef.current?.updateCandle(scaled);
-        }
-        if (
-          isNewBar ||
-          (activeIndicatorsCountRef.current > 0 &&
-            nowMs - lastLiveIndSyncAtRef.current >= 5000)
-        ) {
-          lastLiveIndSyncAtRef.current = nowMs;
-          setCandles((prev) => mergeCandlesAscending(prev, [scaled], 2000));
-        }
-        if (activeIndicatorsCountRef.current > 0 && scaled.close > 0) {
-          const prevEvalClose = lastScriptEvalCloseRef.current;
-          const relDelta =
-            prevEvalClose > 0
-              ? Math.abs(scaled.close - prevEvalClose) / prevEvalClose
-              : 1;
-          if (
-            !isNewBar &&
-            relDelta >= 0.0015 &&
-            nowMs - lastScriptEvalAtRef.current >= 12_000
-          ) {
-            lastScriptEvalAtRef.current = nowMs;
-            lastScriptEvalCloseRef.current = scaled.close;
-            setIntraBarEvalTick((n) => n + 1);
-          } else if (isNewBar) {
-            lastScriptEvalAtRef.current = nowMs;
-            lastScriptEvalCloseRef.current = scaled.close;
-          }
-        }
-        const fmtVal = (v: number) =>
-          priceMode === "mcap"
-            ? formatCompactMarketCap(v)
-            : formatMarketPrice(v);
-        latestBarTimeRef.current = scaled.time;
-        if (hoveringBarTimeRef.current === null) {
-          setTextSafe(openTextRef.current, fmtVal(scaled.open));
-          setTextSafe(highTextRef.current, fmtVal(scaled.high));
-          setTextSafe(lowTextRef.current, fmtVal(scaled.low));
-          setTextSafe(priceTextRef.current, fmtVal(scaled.close));
-          if (pctTextRef.current) {
-            const tickPct =
-              scaled.open > 0
-                ? ((scaled.close - scaled.open) / scaled.open) * 100
-                : 0;
-            setTextSafe(
-              pctTextRef.current,
-              `${tickPct >= 0 ? "+" : ""}${tickPct.toFixed(2)}%`,
-            );
-            pctTextRef.current.className = `mono ${tickPct >= 0 ? "wt-pos" : "wt-neg"}`;
-          }
-          setTextSafe(
-            volTextRef.current,
-            `${volLabelRef.current} ${formatCompactVolume(scaled.volume)}`,
-          );
-        }
-        const livePos = tileLivePosRef.current;
-        const paperPos = tilePaperPosRef.current;
-        if (posPnlRef.current && (livePos || paperPos)) {
-          const pnl = livePos
-            ? (livePos.side.toLowerCase() === "long"
-                ? scaled.close - livePos.entryPrice
-                : livePos.entryPrice - scaled.close) * livePos.quantity
-            : paperPos
-              ? (paperPos.side === "buy"
-                  ? scaled.close - paperPos.entryPrice
-                  : paperPos.entryPrice - scaled.close) * paperPos.quantity
-              : 0;
-          setTextSafe(
-            posPnlRef.current,
-            `${pnl >= 0 ? "+" : "-"}$${Math.abs(pnl).toFixed(2)}`,
-          );
-          posPnlRef.current.className = `mono ${pnl >= 0 ? "wt-pos" : "wt-neg"}`;
-        }
-      }
-    });
-  }, [
-    externalSeries,
-    streamClient,
-    core.mode,
-    isSolanaVenue,
-    hlNetwork,
-    priceMode,
-    safeCoinId,
-    tile.venue,
-    tile.symbol,
-    tile.interval,
-    tile.style,
-    isFootprint,
-    liveActive,
-  ]);
-
-  useEffect(() => {
     const ids = activeScriptIdsKey ? activeScriptIdsKey.split("|") : [];
     if (
       ids.length === 0 ||
@@ -1919,7 +1267,7 @@ export const ChartTile = memo(function ChartTile({
     }
     const controller = new AbortController();
     let cancelled = false;
-    const evalLimit = Math.min(2000, Math.max(300, candlesRef.current.length));
+    const evalLimit = Math.min(2000, Math.max(300, candles.length));
     // Evaluate the recorder's own OHLCV sequence. Strip ledger metadata and never
     // fall back to the auxiliary venue behind order flow tools.
     const chartBars =
@@ -1996,142 +1344,6 @@ export const ChartTile = memo(function ChartTile({
 
   useEffect(() => {
     if (
-      core.mode !== "ready" ||
-      !showHeatmap ||
-      isFootprint ||
-      !effectiveActive
-    ) {
-      setHeatmap(null);
-      return;
-    }
-    const controller = new AbortController();
-    let mounted = true;
-    const vLow = tile.venue.trim().toLowerCase();
-    const isHl = vLow === "hyperliquid" || vLow === "lighter";
-    fetchOrderbookHeatmap(
-      core,
-      tile.venue,
-      tile.symbol,
-      48,
-      controller.signal,
-      {
-        network: isHl ? hlNetwork : undefined,
-        to: decisionTime ?? undefined,
-      },
-    )
-      .then((res) => {
-        if (mounted) setHeatmap(res);
-      })
-      .catch(() => {
-        if (mounted) setHeatmap(null);
-      });
-    return () => {
-      mounted = false;
-      controller.abort();
-    };
-  }, [
-    core.mode,
-    core.request,
-    hlNetwork,
-    showHeatmap,
-    decisionTime,
-    isFootprint,
-    tile.venue,
-    tile.symbol,
-    effectiveActive,
-  ]);
-
-  useEffect(() => {
-    if (
-      effectiveReplayView ||
-      !streamClient ||
-      core.mode !== "ready" ||
-      !showHeatmap ||
-      isFootprint ||
-      !effectiveActive
-    ) {
-      return;
-    }
-    const streamVenue = effectiveHyperliquidStreamVenue(tile.venue, hlNetwork);
-    const streamSymbol = safeCoinId || tile.symbol;
-    let lastHmWsAt = 0;
-    return streamClient.subscribe(
-      `heatmap:${streamVenue}:${streamSymbol}`,
-      (msg) => {
-        const snap = msg.payload as OrderBookSnapshot | undefined;
-        if (snap?.source === "sequence-gap") {
-          lastHmWsAt = 0;
-          setHeatmap(
-            mergeBookSnapshotIntoHeatmap(null, snap, tile.venue, tile.symbol),
-          );
-          return;
-        }
-        if (!snap || !Array.isArray(snap.bids) || !Array.isArray(snap.asks))
-          return;
-        const now = Date.now();
-        if (now - lastHmWsAt < 1000) return;
-        lastHmWsAt = now;
-        setHeatmap((prev) =>
-          mergeBookSnapshotIntoHeatmap(prev, snap, tile.venue, tile.symbol),
-        );
-      },
-    );
-  }, [
-    streamClient,
-    effectiveReplayView,
-    core.mode,
-    showHeatmap,
-    isFootprint,
-    effectiveActive,
-    tile.venue,
-    tile.symbol,
-    safeCoinId,
-    hlNetwork,
-  ]);
-
-  useEffect(() => {
-    if (core.mode !== "ready" || !showTPO || isFootprint || !liveActive) {
-      setTpoProfile(null);
-      return;
-    }
-    const controller = new AbortController();
-    let mounted = true;
-    fetchTPOProfile(
-      core,
-      tile.venue,
-      safeCoinId || tile.symbol,
-      "30m",
-      48,
-      controller.signal,
-      tile.venue.trim().toLowerCase() === "hyperliquid" ||
-        tile.venue.trim().toLowerCase() === "lighter"
-        ? { network: hlNetwork }
-        : undefined,
-    )
-      .then((res) => {
-        if (mounted) setTpoProfile(res);
-      })
-      .catch(() => {
-        if (mounted) setTpoProfile(null);
-      });
-    return () => {
-      mounted = false;
-      controller.abort();
-    };
-  }, [
-    core.mode,
-    core.request,
-    showTPO,
-    isFootprint,
-    liveActive,
-    tile.venue,
-    tile.symbol,
-    safeCoinId,
-    hlNetwork,
-  ]);
-
-  useEffect(() => {
-    if (
       !showLiquidations ||
       isFootprint ||
       core.mode !== "ready" ||
@@ -2154,18 +1366,9 @@ export const ChartTile = memo(function ChartTile({
       unsub = streamClient.subscribe(`liquidation:${baseAsset}`, (msg) => {
         const ev = msg.payload as LiquidationEvent | undefined;
         if (!ev || typeof ev.price !== "number") return;
-        const evKey =
-          ev.id ||
-          `${ev.venue}|${ev.symbol}|${ev.side}|${ev.time}|${ev.price}|${ev.size}`;
+        const evKey = liquidationKey(ev);
         setLiquidations((prev) => {
-          if (
-            prev.some((row) => {
-              const rowKey =
-                row.id ||
-                `${row.venue}|${row.symbol}|${row.side}|${row.time}|${row.price}|${row.size}`;
-              return rowKey === evKey;
-            })
-          ) {
+          if (prev.some((row) => liquidationKey(row) === evKey)) {
             return prev;
           }
           return [...prev.slice(-79), ev];
@@ -2185,179 +1388,6 @@ export const ChartTile = memo(function ChartTile({
     isFootprint,
     liveActive,
     baseAsset,
-  ]);
-
-  useEffect(() => {
-    if (
-      core.mode !== "ready" ||
-      !showEconomicCalendar ||
-      isFootprint ||
-      !liveActive
-    ) {
-      setCalendarEvents([]);
-      return;
-    }
-    const controller = new AbortController();
-    let mounted = true;
-    fetchEconomicCalendar(core, 14, controller.signal)
-      .then((snap) => {
-        if (mounted) setCalendarEvents(snap.events ?? []);
-      })
-      .catch(() => {
-        if (mounted) setCalendarEvents([]);
-      });
-    return () => {
-      mounted = false;
-      controller.abort();
-    };
-  }, [core.mode, core.request, showEconomicCalendar, isFootprint, liveActive]);
-
-  // The dedicated chart and candle overlay share one subscription. A
-  // historical request must not inherit a live snapshot or stream callback.
-  useEffect(() => {
-    setFootprint(null);
-    if (
-      (!isFootprint && !showOnCandleFootprint) ||
-      core.mode !== "ready" ||
-      !effectiveActive
-    )
-      return;
-    const controller = new AbortController();
-    let mounted = true;
-    if (isFootprint) {
-      setLoading(true);
-      setSourceLabel("loading");
-      setError("");
-    }
-    const vLow = tile.venue.trim().toLowerCase();
-    const isHlOrLt = vLow === "hyperliquid" || vLow === "lighter";
-    fetchFootprint(
-      core,
-      tile.venue,
-      isFootprint ? tile.symbol : safeCoinId || tile.symbol,
-      tile.interval,
-      isFootprint ? 24 : 36,
-      controller.signal,
-      {
-        network: isHlOrLt ? hlNetwork : undefined,
-        to: decisionTime ?? undefined,
-      },
-    )
-      .then((res) => {
-        if (!mounted) return;
-        setFootprint(res);
-        if (isFootprint) {
-          setLoading(false);
-          setSourceLabel(
-            res.fixture ? t("Preview") : venueDisplayName(tile.venue),
-          );
-        }
-      })
-      .catch((err) => {
-        if (!mounted || controller.signal.aborted) return;
-        setFootprint(null);
-        if (isFootprint) {
-          setLoading(false);
-          setError(
-            err instanceof Error ? err.message : "Failed to load footprint",
-          );
-        }
-      });
-    let unsub: (() => void) | undefined;
-    if (liveActive && streamClient && core.mode === "ready") {
-      const streamVenue = effectiveHyperliquidStreamVenue(
-        tile.venue,
-        hlNetwork,
-      );
-      const streamSymbol = safeCoinId || tile.symbol;
-      unsub = streamClient.subscribe(
-        `footprint:${streamVenue}:${streamSymbol}:${tile.interval}`,
-        (msg) => {
-          const bar = msg.payload as FootprintBar | undefined;
-          if (!mounted || !bar || typeof bar.time !== "number") return;
-          setFootprint((prev) => {
-            if (!prev) {
-              return {
-                venue: tile.venue,
-                symbol: tile.symbol,
-                interval: tile.interval,
-                stepSize: 0,
-                source: "stream",
-                updatedAt: Math.floor(Date.now() / 1000),
-                bars: [bar],
-              };
-            }
-            const bars = [...prev.bars];
-            const idx = bars.findIndex((b) => b.time === bar.time);
-            if (idx >= 0) bars[idx] = bar;
-            else bars.push(bar);
-            return { ...prev, bars: bars.slice(-48) };
-          });
-        },
-      );
-    }
-    return () => {
-      mounted = false;
-      controller.abort();
-      unsub?.();
-    };
-  }, [
-    core,
-    core.mode,
-    core.request,
-    streamClient,
-    isFootprint,
-    showOnCandleFootprint,
-    decisionTime,
-    refreshNonce,
-    visibilityNonce,
-    liveActive,
-    effectiveActive,
-    tile.venue,
-    tile.symbol,
-    tile.interval,
-    safeCoinId,
-    hlNetwork,
-  ]);
-
-  useEffect(() => {
-    if (
-      core.mode !== "ready" ||
-      !showEstimatedLiqMap ||
-      isFootprint ||
-      !liveActive
-    ) {
-      setEstimatedLiqMap(null);
-      return;
-    }
-    const controller = new AbortController();
-    let mounted = true;
-    const loadLiqMap = () => {
-      fetchEstimatedLiqMap(core, tile.venue, tile.symbol, controller.signal)
-        .then((snap) => {
-          if (mounted) setEstimatedLiqMap(snap);
-        })
-        .catch(() => {
-          if (mounted) setEstimatedLiqMap(null);
-        });
-    };
-    loadLiqMap();
-    const timer = window.setInterval(() => {
-      if (!document.hidden) loadLiqMap();
-    }, 45_000);
-    return () => {
-      mounted = false;
-      window.clearInterval(timer);
-      controller.abort();
-    };
-  }, [
-    core.mode,
-    core.request,
-    showEstimatedLiqMap,
-    isFootprint,
-    liveActive,
-    tile.venue,
-    tile.symbol,
   ]);
 
   useEffect(() => {
@@ -2493,103 +1523,6 @@ export const ChartTile = memo(function ChartTile({
     liveActive,
     baseAsset,
     tile.interval,
-  ]);
-
-  useEffect(() => {
-    const overlay = tile.compareOverlay;
-    if (
-      effectiveReplayView ||
-      !overlay ||
-      !overlay.venue ||
-      !overlay.symbol ||
-      isFootprint ||
-      core.mode !== "ready"
-    ) {
-      setCompareCandles([]);
-      return;
-    }
-    const controller = new AbortController();
-    let mounted = true;
-    const refInterval = overlay.venue === "fred" ? "1d" : tile.interval;
-    fetchCandles(
-      core,
-      overlay.venue,
-      overlay.symbol,
-      refInterval,
-      "standard",
-      300,
-      controller.signal,
-    )
-      .then((res) => {
-        if (mounted) setCompareCandles(res.candles ?? []);
-      })
-      .catch(() => {
-        if (mounted) setCompareCandles([]);
-      });
-    return () => {
-      mounted = false;
-      controller.abort();
-    };
-  }, [
-    core,
-    core.mode,
-    core.request,
-    isFootprint,
-    effectiveReplayView,
-    tile.compareOverlay,
-    tile.interval,
-  ]);
-
-  useEffect(() => {
-    setPinnedHistory(null);
-    setReplayActive(false);
-    setReplayPlaying(false);
-    setReplayIndex(0);
-    setReplaySim(createReplaySimState(accountEquityUsdRef.current));
-    if (replayActiveRef.current) onReplayCutoffChange?.(tile.id, null);
-  }, [
-    tile.venue,
-    tile.symbol,
-    tile.interval,
-    tile.style,
-    hlNetwork,
-    isFootprint,
-    onReplayCutoffChange,
-  ]);
-
-  useEffect(() => {
-    if (
-      !replayActive ||
-      !replayPlaying ||
-      isFootprint ||
-      candles.length === 0
-    ) {
-      return;
-    }
-    const id = window.setInterval(() => {
-      const cur = replayIndexRef.current;
-      if (cur >= candles.length - 1) {
-        setReplayPlaying(false);
-        return;
-      }
-      const next = cur + 1;
-      const nextBar = candles[next];
-      replayIndexRef.current = next;
-      setReplayIndex(next);
-      if (nextBar) {
-        setReplaySim((prev) => stepReplayBar(prev, nextBar));
-        onReplayCutoffChange?.(tile.id, nextBar.time + barSeconds);
-      }
-    }, replayIntervalMs(replaySpeed));
-    return () => window.clearInterval(id);
-  }, [
-    replayActive,
-    replayPlaying,
-    replaySpeed,
-    barSeconds,
-    isFootprint,
-    candles,
-    onReplayCutoffChange,
   ]);
 
   const tileLatestRef = useRef(tile);
@@ -2759,23 +1692,6 @@ export const ChartTile = memo(function ChartTile({
     setOpenMenu(null);
   }
 
-  const latest = useMemo(() => {
-    if (isFootprint) {
-      const bar = visibleFootprint.at(-1);
-      return bar
-        ? {
-            time: bar.time,
-            open: bar.open,
-            high: bar.high,
-            low: bar.low,
-            close: bar.close,
-            volume: bar.volume,
-          }
-        : null;
-    }
-    return displayCandles[displayCandles.length - 1] ?? null;
-  }, [displayCandles, visibleFootprint, isFootprint]);
-
   const replayMarkPrice = latest?.close ?? 0;
   const taskOverlays = useMemo(
     () =>
@@ -2789,10 +1705,7 @@ export const ChartTile = memo(function ChartTile({
         : [],
     [replayMarkPrice, showTaskOverlays, tile.symbol, tile.venue, tradingTasks],
   );
-  const replayStats = useMemo(
-    () => computeReplayStats(replaySim, replayMarkPrice),
-    [replayMarkPrice, replaySim],
-  );
+
   const comparePresets = useMemo(
     () => referenceOverlayPresetsFor(tile.venue, tile.symbol),
     [tile.venue, tile.symbol],
@@ -2818,152 +1731,9 @@ export const ChartTile = memo(function ChartTile({
   );
 
   function toggleReplayMode() {
-    if (
-      isFootprint ||
-      candles.length === 0 ||
-      (!replayActive && replayCutoffTime != null)
-    )
-      return;
     setOpenMenu(null);
-    if (replayActive) {
-      setReplayPlaying(false);
-      setPinnedHistory(null);
-      setReplayActive(false);
-      onReplayCutoffChange?.(tile.id, null);
-      return;
-    }
-    const history = pinReplayHistory(
-      candles,
-      Math.floor(Date.now() / 1000),
-      barSeconds,
-    );
-    if (!history.length) {
-      setError(
-        "Replay needs continuous, closed bars available at each decision.",
-      );
-      return;
-    }
-    setError("");
-    setPinnedHistory(history);
-    const startIdx = defaultReplayStartIndex(history.length);
-    setReplayPlaying(false);
-    replayIndexRef.current = startIdx;
-    setReplayIndex(startIdx);
-    setReplaySim(createReplaySimState(accountEquityUsd));
-    setReplayActive(true);
-    if (history[startIdx]) {
-      onReplayCutoffChange?.(tile.id, history[startIdx].time + barSeconds);
-    }
+    replay.toggleReplayMode();
   }
-
-  function stepReplayForward(steps = 1) {
-    if (candles.length === 0) return;
-    setReplayPlaying(false);
-    const cur = replayIndexRef.current;
-    const next = Math.min(candles.length - 1, cur + steps);
-    if (next <= cur) return;
-    const steppedBars = candles.slice(cur + 1, next + 1);
-    replayIndexRef.current = next;
-    setReplayIndex(next);
-    setReplaySim((prev) => stepReplayBars(prev, steppedBars));
-    if (candles[next]) {
-      onReplayCutoffChange?.(tile.id, candles[next].time + barSeconds);
-    }
-  }
-
-  function resetReplayMode() {
-    const startIdx = defaultReplayStartIndex(candles.length);
-    setReplayPlaying(false);
-    replayIndexRef.current = startIdx;
-    setReplayIndex(startIdx);
-    setReplaySim(createReplaySimState(accountEquityUsd));
-    if (candles[startIdx]) {
-      onReplayCutoffChange?.(tile.id, candles[startIdx].time + barSeconds);
-    }
-  }
-
-  function placeReplayOrder(side: "buy" | "sell") {
-    const bar = displayCandles[displayCandles.length - 1];
-    const qty = Number(replayQty) > 0 ? Number(replayQty) : 1;
-    if (!bar) return;
-    const sl = Number(replayStopLoss);
-    const tp = Number(replayTakeProfit);
-    const bracketOpts = {
-      ...(Number.isFinite(sl) && sl > 0 ? { stopLoss: sl } : {}),
-      ...(Number.isFinite(tp) && tp > 0 ? { takeProfit: tp } : {}),
-    };
-    if (replayOrderType === "market") {
-      setReplaySim((prev) =>
-        executeReplayTrade(prev, side, qty, bar.close, bar.time, bracketOpts),
-      );
-      return;
-    }
-    const triggerPx = Number(replayTriggerPrice);
-    if (!Number.isFinite(triggerPx) || triggerPx <= 0) return;
-    setReplaySim((prev) =>
-      placeReplayPendingOrder(prev, {
-        side,
-        orderType: replayOrderType,
-        price: triggerPx,
-        qty,
-        ...bracketOpts,
-        time: bar.time,
-      }),
-    );
-  }
-
-  function flattenReplay() {
-    const bar = displayCandles[displayCandles.length - 1];
-    if (!bar) return;
-    setReplaySim((prev) => flattenReplayPosition(prev, bar.close, bar.time));
-  }
-
-  async function saveReplaySessionToJournal() {
-    if (
-      core.mode !== "ready" ||
-      replaySim.trades.length === 0 ||
-      replaySaveBusy
-    ) {
-      return;
-    }
-    setReplaySaveBusy(true);
-    try {
-      for (const fill of replaySim.trades) {
-        const createdMs =
-          fill.entryTime > 1_000_000_000_000
-            ? fill.entryTime
-            : fill.entryTime * 1000;
-        const closedMs =
-          fill.exitTime > 1_000_000_000_000
-            ? fill.exitTime
-            : fill.exitTime * 1000;
-        await saveReplayToJournal(core, {
-          id: `replay-${tile.id}-${fill.id}`
-            .replace(/[^A-Za-z0-9._-]/g, "-")
-            .slice(0, 64),
-          source: "replay",
-          venue: tile.venue,
-          symbol: tile.symbol,
-          side: fill.side,
-          entryPrice: fill.entryPrice,
-          exitPrice: fill.exitPrice,
-          quantity: fill.qty,
-          pnlUsd: fill.pnlUsd,
-          setupTag: "bar-replay",
-          reason: fill.reason || "Bar Replay session",
-          notes: `${tile.symbol} ${tile.interval} Bar Replay`,
-          createdAt: createdMs > 0 ? createdMs : undefined,
-          closedAt: closedMs > 0 ? closedMs : undefined,
-        });
-      }
-      onNotifyBanner?.(t("Saved to Journal"));
-    } catch {
-      onNotifyBanner?.(t("Failed to save replay"));
-    } finally {
-      setReplaySaveBusy(false);
-    }
-  }
-
   const matchedPins = useMemo(() => {
     if (
       newsMode === "off" ||
@@ -3062,14 +1832,7 @@ export const ChartTile = memo(function ChartTile({
   }, [tileLivePos, tilePaperPos]);
 
   const latestMarkPrice =
-    latest && latest.close > 0
-      ? axisPriceToUnitPrice(
-          latest.close,
-          isSolanaVenue,
-          priceMode,
-          seriesMeta?.supply ?? 0,
-        )
-      : undefined;
+    latest && latest.close > 0 ? toUnitPrice(latest.close) : undefined;
 
   const copilotContextActive = Boolean(
     aiRange || copilotOpen || copilotOpenExternal,
@@ -3497,87 +2260,9 @@ export const ChartTile = memo(function ChartTile({
     tile.interval,
   ]);
 
-  function handleLoadMoreHistory(earliestTimeSec: number) {
-    if (externalSeries || effectiveReplayView) return;
-    if (
-      core.mode !== "ready" ||
-      isFootprint ||
-      historyLoadingRef.current ||
-      !hasMoreHistoryRef.current
-    ) {
-      return;
-    }
-    if (candlesRef.current.length >= 2000) {
-      hasMoreHistoryRef.current = false;
-      return;
-    }
-    historyLoadingRef.current = true;
-    const reqEpoch = historyEpochRef.current;
-    historyAbortRef.current?.abort();
-    const ac = new AbortController();
-    historyAbortRef.current = ac;
-    const targetSymbol = safeCoinId || tile.symbol;
-    void fetchCandles(
-      core,
-      tile.venue,
-      targetSymbol,
-      tile.interval,
-      tile.style,
-      300,
-      ac.signal,
-      {
-        to: earliestTimeSec - 1,
-        pool: isSolanaVenue ? tile.pool : undefined,
-        mode: isSolanaVenue ? priceMode : undefined,
-        provider: isSolanaVenue ? activeProvider : undefined,
-        network:
-          tile.venue.trim().toLowerCase() === "hyperliquid" ||
-          tile.venue.trim().toLowerCase() === "lighter"
-            ? hlNetwork
-            : undefined,
-      },
-    )
-      .then((res) => {
-        if (historyEpochRef.current !== reqEpoch || ac.signal.aborted) {
-          return;
-        }
-        if (res.rateLimited) {
-          return;
-        }
-        if (!res.candles.length) {
-          hasMoreHistoryRef.current = false;
-          return;
-        }
-        const older = res.candles.filter((b) => b.time < earliestTimeSec);
-        if (older.length === 0) {
-          hasMoreHistoryRef.current = false;
-          return;
-        }
-        setCandles((prev) => mergeCandlesAscending(older, prev, 2000));
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (historyEpochRef.current === reqEpoch) {
-          historyLoadingRef.current = false;
-          historyAbortRef.current = null;
-        }
-      });
-  }
-
-  function handleHoverCrosshair(pt: CrosshairSyncPoint) {
-    if (!latest || !priceTextRef.current || !volTextRef.current) return;
-    hoveringBarTimeRef.current = pt.time;
-    let bar: {
-      open: number;
-      high: number;
-      low: number;
-      close: number;
-      volume: number;
-    } = latest;
-    if (pt.time !== null && displayCandles.length > 0) {
-      const found = displayCandles.find((b) => b.time === pt.time);
-      if (found) bar = found;
-    }
+  function writeBar(
+    bar: Pick<Candle, "open" | "high" | "low" | "close" | "volume">,
+  ) {
     const chgPct = bar.open > 0 ? ((bar.close - bar.open) / bar.open) * 100 : 0;
     setTextSafe(openTextRef.current, formatTileAxisVal(bar.open));
     setTextSafe(highTextRef.current, formatTileAxisVal(bar.high));
@@ -3596,29 +2281,41 @@ export const ChartTile = memo(function ChartTile({
     );
   }
 
+  function handleHoverCrosshair(pt: CrosshairSyncPoint) {
+    if (!latest) return;
+    hoveringBarTimeRef.current = pt.time;
+    writeBar(
+      pt.time === null
+        ? latest
+        : (displayCandles.find((b) => b.time === pt.time) ?? latest),
+    );
+  }
+  function onPrice(scaled: Candle) {
+    latestBarTimeRef.current = scaled.time;
+    if (hoveringBarTimeRef.current === null) writeBar(scaled);
+    const livePos = tileLivePos;
+    const paperPos = tilePaperPos;
+    if (posPnlRef.current && (livePos || paperPos)) {
+      const pnl = livePos
+        ? (livePos.side.toLowerCase() === "long"
+            ? scaled.close - livePos.entryPrice
+            : livePos.entryPrice - scaled.close) * livePos.quantity
+        : paperPos
+          ? (paperPos.side === "buy"
+              ? scaled.close - paperPos.entryPrice
+              : paperPos.entryPrice - scaled.close) * paperPos.quantity
+          : 0;
+      setTextSafe(
+        posPnlRef.current,
+        `${pnl >= 0 ? "+" : "-"}$${Math.abs(pnl).toFixed(2)}`,
+      );
+      posPnlRef.current.className = `mono ${pnl >= 0 ? "wt-pos" : "wt-neg"}`;
+    }
+  }
   useEffect(() => {
     if (!latest) return;
-    if ("time" in latest && typeof latest.time === "number") {
-      latestBarTimeRef.current = latest.time;
-    }
-    if (hoveringBarTimeRef.current !== null) return;
-    const chgPct =
-      latest.open > 0 ? ((latest.close - latest.open) / latest.open) * 100 : 0;
-    setTextSafe(openTextRef.current, formatTileAxisVal(latest.open));
-    setTextSafe(highTextRef.current, formatTileAxisVal(latest.high));
-    setTextSafe(lowTextRef.current, formatTileAxisVal(latest.low));
-    setTextSafe(priceTextRef.current, formatTileAxisVal(latest.close));
-    if (pctTextRef.current) {
-      setTextSafe(
-        pctTextRef.current,
-        `${chgPct >= 0 ? "+" : ""}${chgPct.toFixed(2)}%`,
-      );
-      pctTextRef.current.className = `mono ${chgPct >= 0 ? "wt-pos" : "wt-neg"}`;
-    }
-    setTextSafe(
-      volTextRef.current,
-      `${t("Vol")} ${formatCompactVolume(latest.volume)}`,
-    );
+    latestBarTimeRef.current = latest.time;
+    if (hoveringBarTimeRef.current === null) writeBar(latest);
   }, [latest, priceMode, t]);
 
   const symbolDisplay =
@@ -3653,10 +2350,6 @@ export const ChartTile = memo(function ChartTile({
       : null;
 
   useEffect(() => {
-    setDrawSubMenu(null);
-  }, [selectedDrawingId]);
-
-  useEffect(() => {
     if (isFootprint && showTechnicals) setShowTechnicals(false);
   }, [isFootprint, showTechnicals]);
 
@@ -3684,35 +2377,27 @@ export const ChartTile = memo(function ChartTile({
         ? "renko"
         : ((tile.seriesStyle ?? "candles") as TradeChartIconKind);
 
-  const drawHintText = (() => {
-    if (tool === "none") return "";
-    if (tool === "zoom_box") return t("Drag area to zoom · Esc");
-    if (effectiveDrawingsLocked && tool !== "measure") return "";
-    if (tool === "measure") return t("Click or drag to measure · Esc");
-    if (tool === "eraser") return t("Click any drawing to delete · Esc");
-    const spec = getDrawingToolSpec(tool);
-    if (spec.placement === "instant") {
-      return t("Click chart to place · Esc");
+  function selectDrawingTool(
+    nextTool: DrawingToolMode,
+    bucketId?: DrawingBucketId,
+  ) {
+    setTool(nextTool);
+    if (nextTool !== "measure") setMeasureReadout(null);
+    if (bucketId) {
+      setFavoritesState((prev) => {
+        if (prev.lastByBucket[bucketId] === nextTool) return prev;
+        const next = {
+          ...prev,
+          lastByBucket: {
+            ...prev.lastByBucket,
+            [bucketId]: nextTool,
+          },
+        };
+        saveDrawingFavoritesState(next);
+        return next;
+      });
     }
-    if (spec.placement === "freehand") {
-      return t("Hold & drag to draw · Esc");
-    }
-    if (spec.placement === "poly_path") {
-      return drawingStage >= 2
-        ? `${t("Click next point · Double-click or Enter to finish")} (${drawingStage})`
-        : t("Click points to build path · Esc");
-    }
-    if (spec.placement === "multi_click") {
-      return `${t("Click point")} ${Math.min(spec.maxPoints, drawingStage + 1)}/${spec.maxPoints} · Esc`;
-    }
-    if (spec.placement === "three_point") {
-      if (drawingStage === 2) return t("Click third point · Esc");
-      if (drawingStage === 1) return t("Click second point · Esc");
-      return t("Click or drag baseline · Esc");
-    }
-    if (drawingStage === 1) return t("Click end point · Esc");
-    return t("Click or drag start → end · Esc");
-  })();
+  }
 
   const indScripts = useMemo(
     () => labScripts.filter((sc) => isIndicatorScript(sc)),
@@ -4807,11 +3492,8 @@ export const ChartTile = memo(function ChartTile({
                         role="menuitem"
                         data-testid={`chart-replay-btn-${tile.id}`}
                         className={replayActive ? "is-selected" : ""}
-                        disabled={candles.length < 2}
-                        onClick={() => {
-                          setOpenMenu(null);
-                          toggleReplayMode();
-                        }}
+                        disabled={replayDisabled}
+                        onClick={toggleReplayMode}
                       >
                         <History size={13} aria-hidden="true" />
                         <span>{t("Bar Replay")}</span>
@@ -4903,10 +3585,7 @@ export const ChartTile = memo(function ChartTile({
                     aria-label={t("Bar Replay")}
                     aria-pressed={replayActive}
                     title={t("Bar Replay")}
-                    disabled={
-                      candles.length < 2 ||
-                      (!replayActive && replayCutoffTime != null)
-                    }
+                    disabled={replayDisabled}
                     onClick={toggleReplayMode}
                   >
                     <History size={14} aria-hidden="true" />
@@ -5055,250 +3734,12 @@ export const ChartTile = memo(function ChartTile({
         </div>
       </header>
 
-      {!isFootprint && replayActive && candles.length > 0 && (
-        <div
-          className="trd-replay-bar"
-          data-testid={`chart-replay-bar-${tile.id}`}
-        >
-          <div className="trd-replay-transport">
-            <button
-              type="button"
-              className={`icon-button ${replayPlaying ? "is-selected" : ""}`}
-              data-testid={`chart-replay-play-${tile.id}`}
-              aria-label={replayPlaying ? t("Pause") : t("Play")}
-              title={replayPlaying ? t("Pause") : t("Play")}
-              onClick={() => setReplayPlaying((v) => !v)}
-            >
-              {replayPlaying ? (
-                <Pause size={13} aria-hidden="true" />
-              ) : (
-                <Play size={13} aria-hidden="true" />
-              )}
-            </button>
-            <button
-              type="button"
-              className="trade-mini-btn"
-              data-testid={`chart-replay-step-${tile.id}`}
-              aria-label={t("Step")}
-              disabled={replayIndex >= candles.length - 1}
-              onClick={() => stepReplayForward(1)}
-            >
-              <ChevronRight size={12} aria-hidden="true" />
-              <span>+1</span>
-            </button>
-            <button
-              type="button"
-              className="trade-mini-btn"
-              data-testid={`chart-replay-step5-${tile.id}`}
-              aria-label={t("Step 5 bars")}
-              disabled={replayIndex >= candles.length - 1}
-              onClick={() => stepReplayForward(5)}
-            >
-              <span>+5</span>
-            </button>
-            <button
-              type="button"
-              className="icon-button"
-              aria-label={t("Reset")}
-              title={t("Reset")}
-              onClick={resetReplayMode}
-            >
-              <RotateCcw size={13} aria-hidden="true" />
-            </button>
-            <div className="trd-fp-seg" role="group" aria-label={t("Speed")}>
-              {([1, 2, 5, 10] as const).map((spd) => (
-                <button
-                  key={spd}
-                  type="button"
-                  className={replaySpeed === spd ? "is-selected" : ""}
-                  onClick={() => setReplaySpeed(spd)}
-                >
-                  {spd}x
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="trd-replay-scrub-wrap">
-            <input
-              type="range"
-              className="trd-replay-scrubber"
-              aria-label={t("Replay bar")}
-              min={0}
-              max={Math.max(0, candles.length - 1)}
-              value={Math.min(replayIndex, Math.max(0, candles.length - 1))}
-              onChange={(e) => {
-                setReplayPlaying(false);
-                const prevIdx = replayIndexRef.current;
-                const next = Number(e.target.value) || 0;
-                replayIndexRef.current = next;
-                setReplayIndex(next);
-                if (next < prevIdx) {
-                  setReplaySim(
-                    createReplaySimState(accountEquityUsdRef.current),
-                  );
-                } else if (next > prevIdx) {
-                  setReplaySim((cur) => {
-                    let st = cur;
-                    for (
-                      let i = prevIdx + 1;
-                      i <= next && i < candles.length;
-                      i++
-                    ) {
-                      st = stepReplayBar(st, candles[i]);
-                    }
-                    return st;
-                  });
-                }
-                if (candles[next]) {
-                  onReplayCutoffChange?.(
-                    tile.id,
-                    candles[next].time + barSeconds,
-                  );
-                }
-              }}
-            />
-            <span className="subtle mono">{`${replayIndex + 1}/${candles.length}`}</span>
-          </div>
-
-          <div className="trd-replay-sim">
-            <div
-              className="trd-fp-seg"
-              role="group"
-              aria-label={t("Order type")}
-            >
-              {(
-                [
-                  { id: "market", label: "Mkt" },
-                  { id: "limit", label: "Lmt" },
-                  { id: "stop", label: "Stp" },
-                ] as const
-              ).map((ot) => (
-                <button
-                  key={ot.id}
-                  type="button"
-                  className={replayOrderType === ot.id ? "is-selected" : ""}
-                  onClick={() => {
-                    setReplayOrderType(ot.id);
-                    if (ot.id !== "market" && !replayTriggerPrice && latest) {
-                      setReplayTriggerPrice(String(latest.close));
-                    }
-                  }}
-                >
-                  {t(ot.label)}
-                </button>
-              ))}
-            </div>
-            {replayOrderType !== "market" && (
-              <input
-                type="number"
-                step="any"
-                className="trd-replay-price mono"
-                data-testid={`chart-replay-price-${tile.id}`}
-                aria-label={t("Trigger price")}
-                placeholder={t("Price")}
-                value={replayTriggerPrice}
-                onChange={(e) => setReplayTriggerPrice(e.target.value)}
-              />
-            )}
-            <input
-              type="number"
-              className="trd-replay-qty mono"
-              aria-label={t("Quantity")}
-              min="0.01"
-              step="0.25"
-              value={replayQty}
-              onChange={(e) => setReplayQty(e.target.value)}
-            />
-            <input
-              type="number"
-              step="any"
-              className="trd-replay-bracket mono"
-              aria-label={t("Stop Loss")}
-              placeholder="SL"
-              value={replayStopLoss}
-              onChange={(e) => setReplayStopLoss(e.target.value)}
-            />
-            <input
-              type="number"
-              step="any"
-              className="trd-replay-bracket mono"
-              aria-label={t("Take Profit")}
-              placeholder="TP"
-              value={replayTakeProfit}
-              onChange={(e) => setReplayTakeProfit(e.target.value)}
-            />
-            <button
-              type="button"
-              className="trade-mini-btn"
-              data-testid={`chart-replay-buy-${tile.id}`}
-              onClick={() => placeReplayOrder("buy")}
-            >
-              {t("Buy")}
-            </button>
-            <button
-              type="button"
-              className="trade-mini-btn"
-              data-testid={`chart-replay-sell-${tile.id}`}
-              onClick={() => placeReplayOrder("sell")}
-            >
-              {t("Sell")}
-            </button>
-            {replayStats.pendingCount > 0 && (
-              <button
-                type="button"
-                className="trade-mini-btn"
-                title={t("Cancel pending replay orders")}
-                onClick={() =>
-                  setReplaySim((prev) => ({ ...prev, pendingOrders: [] }))
-                }
-              >
-                {replayStats.pendingCount} {t("Pend")}
-              </button>
-            )}
-            {replaySim.position && (
-              <button
-                type="button"
-                className="trade-mini-btn"
-                data-testid={`chart-replay-flat-${tile.id}`}
-                onClick={flattenReplay}
-              >
-                {t("Flat")}
-              </button>
-            )}
-            {replaySim.trades.length > 0 && core.mode === "ready" && (
-              <button
-                type="button"
-                className="trade-mini-btn"
-                data-testid={`replay-save-journal-${tile.id}`}
-                disabled={replaySaveBusy}
-                onClick={() => void saveReplaySessionToJournal()}
-              >
-                {t("Save to Journal")}
-              </button>
-            )}
-            <span
-              className={`mono trd-replay-stats ${replayStats.totalPnlUsd >= 0 ? "wt-pos" : "wt-neg"}`}
-              title={t(
-                "Bar replay assumes full fills with no fees, queue or latency. Stops take priority. Intrabar entries require a confirming close for profit targets.",
-              )}
-              data-testid={`chart-replay-stats-${tile.id}`}
-            >
-              {`${replayStats.totalPnlUsd >= 0 ? "+" : "-"}$${Math.abs(replayStats.totalPnlUsd).toFixed(2)} · ${replayStats.tradeCount}T`}
-            </span>
-            <button
-              type="button"
-              className="icon-button"
-              data-testid={`chart-replay-exit-${tile.id}`}
-              aria-label={t("Exit")}
-              title={t("Exit")}
-              onClick={toggleReplayMode}
-            >
-              <X size={13} aria-hidden="true" />
-            </button>
-          </div>
-        </div>
-      )}
+      <ChartReplayControls
+        tile={tile}
+        replay={replay}
+        onNotifyBanner={onNotifyBanner}
+        onExit={toggleReplayMode}
+      />
 
       {!isFootprint && latestRR && (
         <div className="trd-rr-bar" data-testid={`chart-rr-bar-${tile.id}`}>
@@ -5429,24 +3870,7 @@ export const ChartTile = memo(function ChartTile({
             indicatorCount={activeIndicators.length}
             favorites={favoritesState}
             t={t}
-            onSelectTool={(nextTool, bucketId?: DrawingBucketId) => {
-              setTool(nextTool);
-              if (nextTool !== "measure") setMeasureReadout(null);
-              if (bucketId) {
-                setFavoritesState((prev) => {
-                  if (prev.lastByBucket[bucketId] === nextTool) return prev;
-                  const next = {
-                    ...prev,
-                    lastByBucket: {
-                      ...prev.lastByBucket,
-                      [bucketId]: nextTool,
-                    },
-                  };
-                  saveDrawingFavoritesState(next);
-                  return next;
-                });
-              }
-            }}
+            onSelectTool={selectDrawingTool}
             onSelectCursorStyle={setCursorStyle}
             onSelectStamp={setActiveStamp}
             onToggleMagnet={() =>
@@ -5527,318 +3951,21 @@ export const ChartTile = memo(function ChartTile({
           onPointerLeave={() => {
             hoveringBarTimeRef.current = null;
             setIsHoveringChart(false);
-            if (latest) {
-              const chgPct =
-                latest.open > 0
-                  ? ((latest.close - latest.open) / latest.open) * 100
-                  : 0;
-              setTextSafe(openTextRef.current, formatTileAxisVal(latest.open));
-              setTextSafe(highTextRef.current, formatTileAxisVal(latest.high));
-              setTextSafe(lowTextRef.current, formatTileAxisVal(latest.low));
-              setTextSafe(
-                priceTextRef.current,
-                formatTileAxisVal(latest.close),
-              );
-              if (pctTextRef.current) {
-                setTextSafe(
-                  pctTextRef.current,
-                  `${chgPct >= 0 ? "+" : ""}${chgPct.toFixed(2)}%`,
-                );
-                pctTextRef.current.className = `mono ${chgPct >= 0 ? "wt-pos" : "wt-neg"}`;
-              }
-              setTextSafe(
-                volTextRef.current,
-                `${t("Vol")} ${formatCompactVolume(latest.volume)}`,
-              );
-            }
+            if (latest) writeBar(latest);
           }}
         >
-          {!isFootprint &&
-            !showTechnicals &&
-            selectedDrawing &&
-            !isMini &&
-            (() => {
-              const curStyle =
-                (void drawingStyleRev, getDrawingStyle(selectedDrawing.id));
-              const commitPriceDraft = (
-                field: "p1" | "p2" | "p3",
-                raw: string,
-              ) => {
-                const parsed = Number(raw);
-                if (!Number.isFinite(parsed) || parsed <= 0) return;
-                if (field === "p1") {
-                  onUpdateDrawingFull?.({
-                    ...selectedDrawing,
-                    p1: { ...selectedDrawing.p1, price: parsed },
-                    updatedAt: Date.now(),
-                  });
-                } else if (field === "p2" && selectedDrawing.p2) {
-                  onUpdateDrawingFull?.({
-                    ...selectedDrawing,
-                    p2: { ...selectedDrawing.p2, price: parsed },
-                    updatedAt: Date.now(),
-                  });
-                } else if (field === "p3" && selectedDrawing.p3) {
-                  onUpdateDrawingFull?.({
-                    ...selectedDrawing,
-                    p3: { ...selectedDrawing.p3, price: parsed },
-                    updatedAt: Date.now(),
-                  });
-                }
-              };
-              const applyStylePatch = (
-                patch: Parameters<typeof setDrawingStyle>[1],
-              ) => {
-                setDrawingStyle(selectedDrawing.id, patch);
-                setDrawingStyleRev((n) => n + 1);
-                onUpdateDrawingFull?.({
-                  ...selectedDrawing,
-                  updatedAt: Date.now(),
-                });
-              };
-              return (
-                <div
-                  className="trd-draw-popover"
-                  data-testid={`chart-selected-drawing-bar-${tile.id}`}
-                >
-                  <span className="trd-draw-kind-chip mono">
-                    {formatDrawingKindBadge(selectedDrawing.kind)}
-                  </span>
-                  {selectedDrawing.kind === "stamp" && (
-                    <div className="trd-draw-stamp-inline">
-                      <select
-                        className="trd-draw-stamp-select"
-                        aria-label={t("Trading Stamp")}
-                        value={
-                          typeof selectedDrawing.meta?.stamp === "string"
-                            ? selectedDrawing.meta.stamp
-                            : "star"
-                        }
-                        onChange={(e) => {
-                          const nextStamp = e.target.value as TradingStampId;
-                          setActiveStamp(nextStamp);
-                          onUpdateDrawingFull?.({
-                            ...selectedDrawing,
-                            meta: {
-                              ...(selectedDrawing.meta ?? {}),
-                              stamp: nextStamp,
-                            },
-                            updatedAt: Date.now(),
-                          });
-                        }}
-                      >
-                        {TRADING_STAMPS.map((st) => (
-                          <option key={st.id} value={st.id}>
-                            {t(st.label)}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  )}
-                  <div className="trd-draw-pop-anchor">
-                    <button
-                      type="button"
-                      className={`trd-draw-color-trigger ${drawSubMenu === "color" ? "is-open" : ""}`}
-                      aria-label={t("Color")}
-                      title={t("Color")}
-                      aria-expanded={drawSubMenu === "color"}
-                      onClick={() =>
-                        setDrawSubMenu((cur) =>
-                          cur === "color" ? null : "color",
-                        )
-                      }
-                    >
-                      <span
-                        className={`trd-draw-dot trd-swatch-${curStyle.color || "cyan"}`}
-                      />
-                    </button>
-                    {drawSubMenu === "color" && (
-                      <div
-                        className="trade-tile-popover trd-draw-color-menu"
-                        role="group"
-                        aria-label={t("Color")}
-                      >
-                        {DRAWING_SWATCH_TOKENS.map((sw) => (
-                          <button
-                            key={sw.id}
-                            type="button"
-                            className={`trd-draw-swatch trd-swatch-${sw.id} ${curStyle.color === sw.id ? "is-selected" : ""}`}
-                            title={sw.label}
-                            aria-label={sw.label}
-                            aria-pressed={curStyle.color === sw.id}
-                            onClick={() => {
-                              applyStylePatch({ color: sw.id });
-                              setDrawSubMenu(null);
-                            }}
-                          />
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                  <div className="trd-draw-seg" role="group">
-                    {([1, 2, 3] as const).map((lw) => (
-                      <button
-                        key={lw}
-                        type="button"
-                        className={`trd-draw-seg-btn ${
-                          (curStyle.lineWidth ?? 1) === lw ? "is-selected" : ""
-                        }`}
-                        onClick={() => applyStylePatch({ lineWidth: lw })}
-                      >
-                        {`${lw}px`}
-                      </button>
-                    ))}
-                  </div>
-                  <button
-                    type="button"
-                    className={`trd-draw-seg-btn ${curStyle.lineStyle === "dashed" ? "is-selected" : ""}`}
-                    onClick={() =>
-                      applyStylePatch({
-                        lineStyle:
-                          curStyle.lineStyle === "dashed" ? "solid" : "dashed",
-                      })
-                    }
-                  >
-                    {curStyle.lineStyle === "dashed" ? t("Dashed") : t("Solid")}
-                  </button>
-                  <div className="trd-draw-pop-anchor">
-                    <button
-                      type="button"
-                      className={`trd-draw-icon-btn ${drawSubMenu === "edit" ? "is-selected" : ""}`}
-                      aria-label={t("Edit")}
-                      title={t("Edit")}
-                      aria-expanded={drawSubMenu === "edit"}
-                      onClick={() =>
-                        setDrawSubMenu((cur) =>
-                          cur === "edit" ? null : "edit",
-                        )
-                      }
-                    >
-                      <Pencil size={12} aria-hidden="true" />
-                    </button>
-                    {drawSubMenu === "edit" && (
-                      <div className="trade-tile-popover trd-draw-edit-menu">
-                        <label className="trd-draw-edit-row">
-                          <span className="subtle">P1</span>
-                          <input
-                            type="number"
-                            step="any"
-                            className="trd-selected-draw-price mono"
-                            data-testid={`chart-drawing-p1-${tile.id}`}
-                            value={drawingP1Draft}
-                            onChange={(e) => setDrawingP1Draft(e.target.value)}
-                            onBlur={() =>
-                              commitPriceDraft("p1", drawingP1Draft)
-                            }
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") {
-                                commitPriceDraft("p1", drawingP1Draft);
-                              }
-                            }}
-                          />
-                        </label>
-                        {selectedDrawing.p2 && (
-                          <label className="trd-draw-edit-row">
-                            <span className="subtle">P2</span>
-                            <input
-                              type="number"
-                              step="any"
-                              className="trd-selected-draw-price mono"
-                              data-testid={`chart-drawing-p2-${tile.id}`}
-                              value={drawingP2Draft}
-                              onChange={(e) =>
-                                setDrawingP2Draft(e.target.value)
-                              }
-                              onBlur={() =>
-                                commitPriceDraft("p2", drawingP2Draft)
-                              }
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter") {
-                                  commitPriceDraft("p2", drawingP2Draft);
-                                }
-                              }}
-                            />
-                          </label>
-                        )}
-                        {selectedDrawing.p3 && (
-                          <label className="trd-draw-edit-row">
-                            <span className="subtle">P3</span>
-                            <input
-                              type="number"
-                              step="any"
-                              className="trd-selected-draw-price mono"
-                              data-testid={`chart-drawing-p3-${tile.id}`}
-                              value={drawingP3Draft}
-                              onChange={(e) =>
-                                setDrawingP3Draft(e.target.value)
-                              }
-                              onBlur={() =>
-                                commitPriceDraft("p3", drawingP3Draft)
-                              }
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter") {
-                                  commitPriceDraft("p3", drawingP3Draft);
-                                }
-                              }}
-                            />
-                          </label>
-                        )}
-                        <label className="trd-draw-edit-row">
-                          <span className="subtle">{t("Note")}</span>
-                          <input
-                            type="text"
-                            className="trd-selected-draw-input"
-                            aria-label={t("Label")}
-                            maxLength={80}
-                            value={drawingLabelDraft}
-                            placeholder={t("Note")}
-                            onChange={(e) =>
-                              setDrawingLabelDraft(e.target.value)
-                            }
-                            onBlur={() => {
-                              const trimmed = drawingLabelDraft.trim();
-                              if (trimmed !== (selectedDrawing.label ?? "")) {
-                                onUpdateDrawingFull?.({
-                                  ...selectedDrawing,
-                                  label: trimmed || undefined,
-                                  updatedAt: Date.now(),
-                                });
-                              }
-                            }}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") {
-                                (e.currentTarget as HTMLInputElement).blur();
-                              }
-                            }}
-                          />
-                        </label>
-                      </div>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    className="trd-draw-icon-btn is-danger"
-                    data-testid={`chart-drawing-delete-${tile.id}`}
-                    aria-label={t("Delete drawing")}
-                    title={t("Delete drawing")}
-                    disabled={effectiveDrawingsLocked}
-                    onClick={() =>
-                      handleDeleteSingleDrawing(selectedDrawing.id)
-                    }
-                  >
-                    <Trash2 size={12} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    className="trd-draw-icon-btn"
-                    aria-label={t("Close")}
-                    onClick={() => setSelectedDrawingId(null)}
-                  >
-                    <X size={12} aria-hidden="true" />
-                  </button>
-                </div>
-              );
-            })()}
+          {!isFootprint && !showTechnicals && selectedDrawing && !isMini && (
+            <ChartDrawingEditor
+              key={selectedDrawing.id}
+              tileId={tile.id}
+              selectedDrawing={selectedDrawing}
+              onUpdateDrawingFull={onUpdateDrawingFull}
+              setActiveStamp={setActiveStamp}
+              handleDeleteSingleDrawing={handleDeleteSingleDrawing}
+              onClose={() => setSelectedDrawingId(null)}
+              effectiveDrawingsLocked={effectiveDrawingsLocked}
+            />
+          )}
 
           {!isFootprint &&
             !showTechnicals &&
@@ -7457,10 +5584,7 @@ export const ChartTile = memo(function ChartTile({
               favorites={favoritesState}
               containerRef={tileCanvasRef}
               t={t}
-              onSelectTool={(nextTool) => {
-                setTool(nextTool);
-                if (nextTool !== "measure") setMeasureReadout(null);
-              }}
+              onSelectTool={selectDrawingTool}
               onMove={(x, y) => {
                 setFavoritesState((prev) => {
                   const next = { ...prev, x, y };

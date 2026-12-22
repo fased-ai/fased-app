@@ -374,6 +374,15 @@ func writeStopError(w http.ResponseWriter, k trade.KillState, ids []string) {
 	writeJSON(w, http.StatusConflict, map[string]any{"code": "stop_incomplete", "error": "Stop or resume incomplete. Check local controls and reconcile outstanding orders.", "killSwitch": k, "killedIds": ids})
 }
 
+// tradeHTTP holds request credentials only. Account and execution decisions
+// belong to the services, including revalidation when the order is submitted.
+type tradeHTTP struct {
+	h     *HTTPHandler
+	w     http.ResponseWriter
+	r     *http.Request
+	token string
+}
+
 func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token string) {
 	if !h.allowRate(r, "trade", 180) {
 		writeError(w, 429, ErrRateLimited.Error())
@@ -382,521 +391,411 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 	rel := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/trade/"), "/")
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-
-	if rel == "accounts" {
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return
+	c := tradeHTTP{h: h, w: w, r: r.WithContext(ctx), token: token}
+	switch rel {
+	case "accounts", "state", "drawdown", "paper/funding":
+		c.read(ctx, rel)
+	case "orders":
+		if c.allow(http.MethodPost, true) {
+			c.submit(ctx)
 		}
-		accounts := h.store.tradeAccounts().List(ctx)
+	case "kill":
+		if c.allow(http.MethodPost, true) {
+			c.stop(ctx)
+		}
+	case "bots":
+		if r.Method == http.MethodGet {
+			c.read(ctx, rel)
+		} else if c.allow(http.MethodPost, true) {
+			c.createBot(ctx)
+		}
+	case "policy":
+		var in trade.RiskPolicy
+		if c.allow(http.MethodPut, true) && c.decode(&in) {
+			if svc := c.service(); svc != nil {
+				c.result(svc.UpdatePolicy(ctx, in))
+			}
+		}
+	case "evaluate":
+		if svc := c.open(http.MethodPost, false); svc != nil {
+			c.report(svc.EvaluateActive(ctx))
+		}
+	case "drawdown/reset":
+		if c.allow(http.MethodPost, false) {
+			c.report(h.store.ResetPortfolioDrawdownBreaker(ctx))
+		}
+	case "paper/account", "paper/reset", "paper/mark":
+		c.paper(ctx, rel)
+	case "jupiter/quote":
+		h.handleJupiterQuoteAPI(w, r, token, "")
+	default:
+		parts := strings.Split(rel, "/")
+		switch {
+		case len(parts) == 2 && parts[0] == "orders":
+			c.modify(ctx, parts[1])
+		case len(parts) == 3 && parts[0] == "orders" && parts[1] != "" && parts[2] == "cancel":
+			c.cancel(ctx, parts[1])
+		case parts[0] == "bots" && (len(parts) == 2 || len(parts) == 3) && parts[1] != "":
+			c.bot(ctx, parts[1:])
+		case strings.HasPrefix(rel, "paper/positions/"):
+			// The position selector may be a symbol containing a slash.
+			rest := strings.TrimPrefix(rel, "paper/positions/")
+			if i := strings.LastIndexByte(rest, '/'); i > 0 {
+				c.position(ctx, rest[:i], rest[i+1:])
+				return
+			}
+			writeError(w, 404, "unknown paper position route")
+		case rel == "solana/triggers" || strings.HasPrefix(rel, "solana/triggers/"):
+			if svc := c.service(); svc != nil {
+				h.handleSolanaTriggersAPI(w, r, token, rel, svc)
+			}
+		default:
+			writeError(w, 404, "unknown trade operation")
+		}
+	}
+}
+
+func (c tradeHTTP) allow(method string, jsonBody bool) bool {
+	if c.r.Method != method {
+		writeError(c.w, 405, "method not allowed")
+		return false
+	}
+	return method == http.MethodGet || c.h.v2Mutation(c.w, c.r, c.token, jsonBody)
+}
+
+func (c tradeHTTP) service() *trade.Service {
+	svc, err := c.h.store.tradeService()
+	if err != nil {
+		writeError(c.w, 500, "trade engine unavailable")
+		return nil
+	}
+	return svc
+}
+
+func (c tradeHTTP) open(method string, jsonBody bool) *trade.Service {
+	if !c.allow(method, jsonBody) {
+		return nil
+	}
+	return c.service()
+}
+
+func (c tradeHTTP) decode(dst any) bool {
+	return httpapi.DecodeStrictJSON(c.w, c.r, 64*1024, dst)
+}
+
+func (c tradeHTTP) result(value any, err error) {
+	if err != nil {
+		writeError(c.w, 400, err.Error())
+		return
+	}
+	writeJSON(c.w, 200, value)
+}
+
+func (c tradeHTTP) report(value any, err error) {
+	if err != nil {
+		writeError(c.w, 500, err.Error())
+		return
+	}
+	writeJSON(c.w, 200, value)
+}
+
+// HTTP, tools and MCP must agree even when custody was frozen independently.
+func (s *Store) tradeSnapshot(ctx context.Context, svc *trade.Service) (trade.Snapshot, error) {
+	snap, err := svc.GetSnapshot(ctx)
+	if err != nil {
+		return trade.Snapshot{}, err
+	}
+	cs, freeze, signerErr := s.stopSigner(ctx)
+	switch {
+	case signerErr != nil:
+		snap.SignerFreeze = "unavailable"
+	case cs == nil:
+		snap.SignerFreeze = "not_configured"
+	case !freeze.Active:
+		snap.SignerFreeze = "clear"
+	case freeze.UpdatedBy == custody.TradeStopActor:
+		snap.SignerFreeze = "trade_stop"
+	default:
+		snap.SignerFreeze = "independent"
+	}
+	if signerErr != nil || freeze.Active {
+		snap.KillSwitchActive = true
+	}
+	return snap, nil
+}
+
+func (c tradeHTTP) read(ctx context.Context, rel string) {
+	if !c.allow(http.MethodGet, false) {
+		return
+	}
+	s, w := c.h.store, c.w
+	if rel == "accounts" {
+		accounts := s.tradeAccounts().List(ctx)
 		writeJSON(w, 200, map[string]any{"accounts": accounts, "count": len(accounts)})
 		return
 	}
-	svc, err := h.store.tradeService()
-	if err != nil {
-		writeError(w, 500, "trade engine unavailable")
+	svc := c.service()
+	if svc == nil {
 		return
 	}
-	switch {
-	case rel == "state":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		snap, err := svc.GetSnapshot(ctx)
+	switch rel {
+	case "state":
+		snap, err := s.tradeSnapshot(ctx, svc)
 		if err != nil {
 			writeError(w, 500, "trade state unavailable")
 			return
 		}
-		cs, freeze, signerErr := h.store.stopSigner(ctx)
-		switch {
-		case signerErr != nil:
-			snap.SignerFreeze = "unavailable"
-		case cs == nil:
-			snap.SignerFreeze = "not_configured"
-		case !freeze.Active:
-			snap.SignerFreeze = "clear"
-		case freeze.UpdatedBy == custody.TradeStopActor:
-			snap.SignerFreeze = "trade_stop"
-		default:
-			snap.SignerFreeze = "independent"
-		}
-		if signerErr != nil || freeze.Active {
-			snap.KillSwitchActive = true
-		}
 		writeJSON(w, 200, snap)
-
-	case rel == "orders":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		var req trade.OrderRequest
-		if !httpapi.DecodeStrictJSON(w, r, 64*1024, &req) {
-			return
-		}
-		norm, normErr := trade.NormalizeOrderRequest(req)
-		if normErr != nil {
-			writeError(w, 400, normErr.Error())
-			return
-		}
-		policyID, bindErr := h.store.tradeAccounts().Review(ctx, norm)
-		if bindErr != nil {
-			writeError(w, 403, bindErr.Error())
-			return
-		}
-		orderCtx := ctx
-		if norm.ExecutionMode == trade.ExecutionModeLive {
-			// Human HTTP live orders can NEVER claim bot/ai_agent mode to skip step-up confirmation.
-			if norm.Mode == trade.ModeBot || norm.Mode == trade.ModeAIAgent || norm.BotID != "" || norm.AgentID != "" || norm.Source == trade.SourceBot || norm.Source == trade.SourceAIAgent {
-				writeError(w, 403, "autonomous bot/agent modes cannot be invoked via manual order HTTP endpoint")
-				return
-			}
-			req.Mode = trade.ModeManual
-			req.ExpectedPolicy = policyID
-			reviewKey, keyErr := tradeexec.ReviewKey(norm, policyID)
-			if keyErr != nil {
-				writeError(w, 400, "invalid order review terms")
-				return
-			}
-			if (norm.Venue == marketdata.VenueLighter || norm.Venue == marketdata.VenueHyperliquid) && strings.HasPrefix(strings.ToLower(strings.TrimPrefix(strings.TrimSpace(norm.AccountID), "@")), "venue:") {
-				var ok bool
-				orderCtx, req.MarketVenue, ok = h.reviewVenueOrder(w, r, token, norm, reviewKey, req.MarketVenue)
-				if !ok {
-					return
-				}
-			} else if (norm.Venue == marketdata.VenueSolana || norm.Venue == "onchain") && (strings.HasPrefix(norm.AccountID, "@wallet:") || strings.HasPrefix(norm.AccountID, "wallet:")) {
-				if norm.Strategy != trade.StrategyMarket {
-					writeError(w, 400, "use a market swap or an explicitly authorized Solana trigger")
-					return
-				}
-				wallet := strings.TrimPrefix(strings.TrimPrefix(norm.AccountID, "@"), "wallet:")
-				var ok bool
-				orderCtx, ok = h.manualSwapContext(w, r, token, wallet, norm)
-				if !ok {
-					return
-				}
-			} else {
-				stepTarget := "trade:" + norm.Venue
-				if strings.HasPrefix(norm.AccountID, "@wallet:") || strings.HasPrefix(norm.AccountID, "wallet:") {
-					stepTarget = strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(norm.AccountID), "@wallet:"), "wallet:")
-				}
-				var ok bool
-				orderCtx, ok = h.requireStepUpCtx(w, r, token, "execute", stepTarget)
-				if !ok {
-					return
-				}
-			}
-		}
-		plan, err := svc.SubmitOrder(orderCtx, req)
-		if errors.Is(err, trade.ErrReviewRequired) {
-			m := tradeexec.ManualSwapFrom(orderCtx)
-			h.requestSwapApproval(w, r, token, norm, m)
-			return
-		}
-		if err != nil {
-			writeHyperliquidExecError(w, err)
-			return
-		}
-		writeJSON(w, 200, plan)
-
-	case strings.HasPrefix(rel, "orders/") && strings.HasSuffix(rel, "/cancel"):
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, false) {
-			return
-		}
-		id := strings.TrimSuffix(strings.TrimPrefix(rel, "orders/"), "/cancel")
-		plan, err := svc.CancelPlan(ctx, id)
-		if err != nil {
-			if errors.Is(err, trade.ErrPlanNotFound) {
-				writeError(w, 404, "order plan not found")
-				return
-			}
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, plan)
-
-	case strings.HasPrefix(rel, "orders/") && !strings.Contains(strings.TrimPrefix(rel, "orders/"), "/"):
-		if r.Method != http.MethodPatch {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, false) {
-			return
-		}
-		id := strings.TrimPrefix(rel, "orders/")
-		var upd trade.PlanPriceUpdate
-		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &upd) {
-			return
-		}
-		plan, err := svc.UpdatePlanPrices(ctx, id, upd)
-		if err != nil {
-			if errors.Is(err, trade.ErrPlanNotFound) {
-				writeError(w, 404, "order plan not found")
-				return
-			}
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, plan)
-
-	case rel == "evaluate":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, false) {
-			return
-		}
-		sum, err := svc.EvaluateActive(ctx)
+	case "drawdown":
+		total, unrealized, venues, err := s.ComputePortfolioEquitySnapshot(ctx)
 		if err != nil {
 			writeError(w, 500, err.Error())
 			return
 		}
-		writeJSON(w, 200, sum)
-
-	case rel == "policy":
-		if r.Method != http.MethodPut {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		var in trade.RiskPolicy
-		if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
-			return
-		}
-		saved, err := svc.UpdatePolicy(ctx, in)
+		c.report(svc.ReadDrawdown(ctx, total, unrealized, venues))
+	case "paper/funding":
+		payments, err := svc.ListPaperFunding(ctx, 100)
+		c.report(map[string]any{"funding": payments, "count": len(payments)}, err)
+	case "bots":
+		bots, err := svc.ListBots(ctx)
 		if err != nil {
-			writeError(w, 400, err.Error())
+			writeError(w, 500, "trade bots unavailable")
 			return
 		}
-		writeJSON(w, 200, saved)
+		writeJSON(w, 200, map[string]any{"bots": bots, "count": len(bots)})
+	}
+}
 
-	case rel == "drawdown":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
+func (c tradeHTTP) submit(ctx context.Context) {
+	var raw trade.OrderRequest
+	if !c.decode(&raw) {
+		return
+	}
+	norm, err := trade.NormalizeOrderRequest(raw)
+	if err != nil {
+		writeError(c.w, 400, err.Error())
+		return
+	}
+	h, w, r, token := c.h, c.w, c.r, c.token
+	req, wallet, err := tradeexec.PrepareManualOrder(ctx, h.store.tradeAccounts(), norm)
+	if err != nil {
+		status := http.StatusForbidden
+		if errors.Is(err, tradeexec.ErrManualSwapStrategy) {
+			status = http.StatusBadRequest
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	svc := c.service()
+	if svc == nil {
+		return
+	}
+	if req.ExecutionMode == trade.ExecutionModeLive {
+		var ok bool
+		if wallet != "" {
+			ctx, ok = h.manualSwapContext(w, r, token, wallet, req)
+		} else {
+			ctx, req.MarketVenue, ok = h.reviewVenueOrder(w, r, token, req)
+		}
+		if !ok {
 			return
 		}
-		total, unrealized, venues, err := h.store.ComputePortfolioEquitySnapshot(ctx)
-		if err != nil {
-			writeError(w, 500, err.Error())
-			return
-		}
-		status, err := svc.ReadDrawdown(ctx, total, unrealized, venues)
-		if err != nil {
-			writeError(w, 500, err.Error())
-			return
-		}
-		writeJSON(w, 200, status)
+	}
+	plan, err := svc.SubmitOrder(ctx, req)
+	if errors.Is(err, trade.ErrReviewRequired) {
+		h.requestSwapApproval(w, r, token, req, tradeexec.ManualSwapFrom(ctx))
+		return
+	}
+	if err != nil {
+		writeHyperliquidExecError(w, err)
+		return
+	}
+	writeJSON(w, 200, plan)
+}
 
-	case rel == "drawdown/reset":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, false) {
-			return
-		}
-		status, err := h.store.ResetPortfolioDrawdownBreaker(ctx)
-		if err != nil {
-			writeError(w, 500, err.Error())
-			return
-		}
-		writeJSON(w, 200, status)
+func (c tradeHTTP) modify(ctx context.Context, id string) {
+	var upd trade.PlanPriceUpdate
+	if !c.allow(http.MethodPatch, false) || !httpapi.DecodeStrictJSON(c.w, c.r, 16*1024, &upd) {
+		return
+	}
+	if svc := c.service(); svc != nil {
+		c.plan(svc.UpdatePlanPrices(ctx, id, upd))
+	}
+}
 
-	case rel == "kill":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		var in struct {
-			Active bool   `json:"active"`
-			Reason string `json:"reason"`
-		}
-		if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
-			return
-		}
-		killCtx := ctx
-		if !in.Active {
-			// Clearing global emergency freeze/kill switch requires owner step-up when owner auth is configured.
-			if h.hasAnyOwnerAuth(ctx) {
-				var ok bool
-				killCtx, ok = h.requireStepUpCtx(w, r, token, "unfreeze", "global")
-				if !ok {
-					return
-				}
-			}
-		}
-		ks, err := h.store.syncGlobalKill(killCtx, in.Active, in.Reason, "owner")
-		if err != nil {
-			writeStopError(w, ks, nil)
-			return
-		}
-		writeJSON(w, 200, ks)
+func (c tradeHTTP) cancel(ctx context.Context, id string) {
+	if svc := c.open(http.MethodPost, false); svc != nil {
+		c.plan(svc.CancelPlan(ctx, id))
+	}
+}
 
-	case rel == "jupiter/quote":
-		h.handleJupiterQuoteAPI(w, r, token, "")
+func (c tradeHTTP) plan(plan trade.OrderPlan, err error) {
+	if errors.Is(err, trade.ErrPlanNotFound) {
+		writeError(c.w, 404, "order plan not found")
+		return
+	}
+	c.result(plan, err)
+}
 
-	case rel == "paper/account":
-		if r.Method != http.MethodPut {
-			writeError(w, 405, "method not allowed")
+func (c tradeHTTP) stop(ctx context.Context) {
+	var in struct {
+		Active *bool  `json:"active"`
+		Reason string `json:"reason"`
+	}
+	if !c.decode(&in) {
+		return
+	}
+	if in.Active == nil {
+		writeError(c.w, 400, "active is required")
+		return
+	}
+	if !*in.Active && c.h.hasAnyOwnerAuth(ctx) {
+		var ok bool
+		ctx, ok = c.h.requireStepUpCtx(c.w, c.r, c.token, "unfreeze", "global")
+		if !ok {
 			return
 		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
+	}
+	ks, err := c.h.store.syncGlobalKill(ctx, *in.Active, in.Reason, "owner")
+	if err != nil {
+		writeStopError(c.w, ks, nil)
+		return
+	}
+	writeJSON(c.w, 200, ks)
+}
+
+func (c tradeHTTP) paper(ctx context.Context, rel string) {
+	switch rel {
+	case "paper/account":
 		var upd trade.PaperAccountUpdate
-		if !httpapi.DecodeStrictJSON(w, r, 64*1024, &upd) {
-			return
+		if c.allow(http.MethodPut, true) && c.decode(&upd) {
+			if svc := c.service(); svc != nil {
+				c.result(svc.UpdatePaperAccount(ctx, upd))
+			}
 		}
-		acc, err := svc.UpdatePaperAccount(ctx, upd)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, acc)
-
-	case rel == "paper/reset":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
+	case "paper/reset":
 		var in struct {
 			InitialCapitalUSD float64 `json:"initialCapitalUsd"`
 		}
-		if r.ContentLength > 0 {
-			if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
-				return
-			}
-		}
-		acc, err := svc.ResetPaperAccount(ctx, in.InitialCapitalUSD)
-		if err != nil {
-			writeError(w, 400, err.Error())
+		if !c.allow(http.MethodPost, true) || c.r.ContentLength != 0 && !c.decode(&in) {
 			return
 		}
-		writeJSON(w, 200, acc)
-
-	case rel == "paper/mark":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
+		if svc := c.service(); svc != nil {
+			c.result(svc.ResetPaperAccount(ctx, in.InitialCapitalUSD))
 		}
-		if !h.v2Mutation(w, r, token, false) {
+	case "paper/mark":
+		svc := c.open(http.MethodPost, false)
+		if svc == nil {
 			return
 		}
 		updated, err := svc.MarkPaperPositions(ctx)
 		if err != nil {
-			writeError(w, 500, err.Error())
+			writeError(c.w, 500, err.Error())
 			return
 		}
-		snap, sErr := svc.GetSnapshot(ctx)
-		if sErr != nil {
-			writeJSON(w, 200, map[string]any{"marked": updated})
-			return
+		out := map[string]any{"marked": updated}
+		if snap, err := svc.GetSnapshot(ctx); err == nil {
+			out["paperAccount"], out["paperPositions"] = snap.PaperAccount, snap.PaperPositions
+			out["paperSpotBalances"], out["paperFunding"] = snap.PaperSpotBalances, snap.PaperFunding
 		}
-		writeJSON(w, 200, map[string]any{"marked": updated, "paperAccount": snap.PaperAccount, "paperPositions": snap.PaperPositions, "paperSpotBalances": snap.PaperSpotBalances, "paperFunding": snap.PaperFunding})
+		writeJSON(c.w, 200, out)
+	}
+}
 
-	case rel == "paper/funding":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		payments, err := svc.ListPaperFunding(ctx, 100)
-		if err != nil {
-			writeError(w, 500, err.Error())
-			return
-		}
-		writeJSON(w, 200, map[string]any{"funding": payments, "count": len(payments)})
-
-	case strings.HasPrefix(rel, "paper/positions/") && strings.HasSuffix(rel, "/tpsl"):
-		if r.Method != http.MethodPatch {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		id := strings.TrimSuffix(strings.TrimPrefix(rel, "paper/positions/"), "/tpsl")
+func (c tradeHTTP) position(ctx context.Context, id, action string) {
+	switch action {
+	case "tpsl":
 		var upd trade.PaperPositionTPSLUpdate
-		if !httpapi.DecodeStrictJSON(w, r, 64*1024, &upd) {
-			return
+		if c.allow(http.MethodPatch, true) && c.decode(&upd) {
+			if svc := c.service(); svc != nil {
+				c.result(svc.UpdatePaperPositionTPSL(ctx, id, upd))
+			}
 		}
-		pos, err := svc.UpdatePaperPositionTPSL(ctx, id, upd)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, pos)
-
-	case strings.HasPrefix(rel, "paper/positions/") && strings.HasSuffix(rel, "/close"):
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		id := strings.TrimSuffix(strings.TrimPrefix(rel, "paper/positions/"), "/close")
+	case "close":
 		var in struct {
 			Quantity float64 `json:"quantity"`
 		}
-		if r.ContentLength > 0 {
-			if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
-				return
-			}
+		if !c.allow(http.MethodPost, true) || c.r.ContentLength != 0 && !c.decode(&in) {
+			return
 		}
-		pos, err := svc.ClosePaperPosition(ctx, id, in.Quantity)
+		if svc := c.service(); svc != nil {
+			c.result(svc.ClosePaperPosition(ctx, id, in.Quantity))
+		}
+	case "reverse":
+		if svc := c.open(http.MethodPost, true); svc != nil {
+			c.result(svc.ReversePaperPosition(ctx, id))
+		}
+	default:
+		writeError(c.w, 404, "unknown paper position route")
+	}
+}
+
+func (c tradeHTTP) botAuth(ctx context.Context, account, venue string) (context.Context, bool) {
+	acct := strings.TrimSpace(account)
+	if acct == "" || strings.EqualFold(acct, trade.ExecutionModePaper) {
+		return ctx, true
+	}
+	target := "bot:" + strings.TrimSpace(venue)
+	if id, ok := strings.CutPrefix(strings.TrimPrefix(acct, "@"), "wallet:"); ok {
+		target = id
+	}
+	return c.h.requireStepUpCtx(c.w, c.r, c.token, "bot", target)
+}
+
+func (c tradeHTTP) createBot(ctx context.Context) {
+	var in trade.CreateBotRequest
+	if !c.decode(&in) {
+		return
+	}
+	ctx, ok := c.botAuth(ctx, in.AccountID, in.Venue)
+	if !ok {
+		return
+	}
+	if svc := c.service(); svc != nil {
+		c.result(svc.CreateBot(ctx, in))
+	}
+}
+
+func (c tradeHTTP) bot(ctx context.Context, parts []string) {
+	id := parts[0]
+	if len(parts) == 1 {
+		svc := c.open(http.MethodDelete, false)
+		if svc == nil {
+			return
+		}
+		deleted, err := svc.DeleteBot(ctx, id)
 		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, pos)
-
-	case strings.HasPrefix(rel, "paper/positions/") && strings.HasSuffix(rel, "/reverse"):
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		id := strings.TrimSuffix(strings.TrimPrefix(rel, "paper/positions/"), "/reverse")
-		pos, err := svc.ReversePaperPosition(ctx, id)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, pos)
-
-	case rel == "solana/triggers" || strings.HasPrefix(rel, "solana/triggers/"):
-		h.handleSolanaTriggersAPI(w, r, token, rel, svc)
-
-	case rel == "bots":
-		switch r.Method {
-		case http.MethodGet:
-			bots, err := svc.ListBots(ctx)
-			if err != nil {
-				writeError(w, 500, "trade bots unavailable")
-				return
-			}
-			writeJSON(w, 200, map[string]any{"bots": bots, "count": len(bots)})
-		case http.MethodPost:
-			if !h.v2Mutation(w, r, token, true) {
-				return
-			}
-			var in trade.CreateBotRequest
-			if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
-				return
-			}
-			botCtx := ctx
-			acct := strings.TrimSpace(in.AccountID)
-			if acct != "" && !strings.EqualFold(acct, trade.ExecutionModePaper) {
-				stepTarget := "bot:" + strings.TrimSpace(in.Venue)
-				if strings.HasPrefix(acct, "@wallet:") || strings.HasPrefix(acct, "wallet:") {
-					stepTarget = strings.TrimPrefix(strings.TrimPrefix(acct, "@wallet:"), "wallet:")
-				}
-				var ok bool
-				botCtx, ok = h.requireStepUpCtx(w, r, token, "bot", stepTarget)
-				if !ok {
-					return
-				}
-			}
-			bot, err := svc.CreateBot(botCtx, in)
-			if err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 200, bot)
-		default:
-			writeError(w, 405, "method not allowed")
-		}
-
-	case strings.HasPrefix(rel, "bots/"):
-		rest := strings.TrimPrefix(rel, "bots/")
-		if strings.Contains(rest, "/") {
-			parts := strings.SplitN(rest, "/", 2)
-			if len(parts) != 2 || parts[0] == "" {
-				writeError(w, 404, "unknown bot route")
-				return
-			}
-			if r.Method != http.MethodPost {
-				writeError(w, 405, "method not allowed")
-				return
-			}
-			if !h.v2Mutation(w, r, token, false) {
-				return
-			}
-			botCtx := ctx
-			if strings.EqualFold(parts[1], "start") {
-				if existing, lErr := svc.ListBots(ctx); lErr == nil {
-					for _, b := range existing {
-						if b.ID == parts[0] && b.AccountID != "" && !strings.EqualFold(b.AccountID, trade.ExecutionModePaper) {
-							stepTarget := "bot:" + b.Venue
-							if strings.HasPrefix(b.AccountID, "@wallet:") || strings.HasPrefix(b.AccountID, "wallet:") {
-								stepTarget = strings.TrimPrefix(strings.TrimPrefix(b.AccountID, "@wallet:"), "wallet:")
-							}
-							var ok bool
-							botCtx, ok = h.requireStepUpCtx(w, r, token, "bot", stepTarget)
-							if !ok {
-								return
-							}
-							break
-						}
-					}
-				}
-			}
-			bot, err := svc.SetBotStatus(botCtx, parts[0], parts[1])
-			if err != nil {
-				if errors.Is(err, trade.ErrBotNotFound) {
-					writeError(w, 404, "trade bot not found")
-					return
-				}
-				if errors.Is(err, trade.ErrKillSwitchActive) {
-					writeError(w, 403, err.Error())
-					return
-				}
-				writeError(w, 400, err.Error())
-				return
-			}
-			writeJSON(w, 200, bot)
-			return
-		}
-		if r.Method != http.MethodDelete {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, false) {
-			return
-		}
-		deleted, err := svc.DeleteBot(ctx, rest)
-		if err != nil {
-			writeError(w, 500, err.Error())
+			writeError(c.w, 500, err.Error())
 			return
 		}
 		if !deleted {
-			writeError(w, 404, "trade bot not found")
+			writeError(c.w, 404, "trade bot not found")
 			return
 		}
-		writeJSON(w, 200, map[string]any{"deleted": true, "id": rest})
-
-	default:
-		writeError(w, 404, "unknown trade operation")
+		writeJSON(c.w, 200, map[string]any{"deleted": true, "id": id})
+		return
 	}
+	svc := c.open(http.MethodPost, false)
+	if svc == nil {
+		return
+	}
+	bot, err := svc.SetBotStatus(ctx, id, parts[1], c.botAuth)
+	if err != nil {
+		if errors.Is(err, trade.ErrBotApprovalDenied) {
+			return
+		}
+		if errors.Is(err, trade.ErrBotNotFound) {
+			writeError(c.w, 404, "trade bot not found")
+			return
+		}
+		if errors.Is(err, trade.ErrKillSwitchActive) {
+			writeError(c.w, 403, err.Error())
+			return
+		}
+		writeError(c.w, 400, err.Error())
+		return
+	}
+	writeJSON(c.w, 200, bot)
 }
 
 func toolGetTradeState(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
@@ -908,7 +807,7 @@ func toolGetTradeState(ctx context.Context, s *Store, _ string, rawArgs json.Raw
 	if err != nil {
 		return nil, err
 	}
-	return svc.GetSnapshot(ctx)
+	return s.tradeSnapshot(ctx, svc)
 }
 
 func toolListWatchlists(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
@@ -935,7 +834,7 @@ func toolGetKillSwitchStatus(ctx context.Context, s *Store, _ string, rawArgs js
 	globalActive := s.isGlobalKillActive(ctx)
 	var tradeKill map[string]any
 	if ts := s.loadedOrExistingTradeService(); ts != nil {
-		if snap, err := ts.GetSnapshot(ctx); err == nil {
+		if snap, err := s.tradeSnapshot(ctx, ts); err == nil {
 			tradeKill = map[string]any{
 				"stop":   snap.Stop,
 				"active": snap.KillSwitchActive,
@@ -990,7 +889,13 @@ func executeDraftTradeOrder(ctx context.Context, s *Store, _ string, rawArgs jso
 
 // reviewVenueOrder keeps HTTP authentication here. The selected adapter builds
 // and consumes the exact order that was presented to the account owner.
-func (h *HTTPHandler) reviewVenueOrder(w http.ResponseWriter, r *http.Request, token string, norm trade.OrderRequest, key, market string) (context.Context, string, bool) {
+func (h *HTTPHandler) reviewVenueOrder(w http.ResponseWriter, r *http.Request, token string, norm trade.OrderRequest) (context.Context, string, bool) {
+	market := norm.MarketVenue
+	key, err := tradeexec.ReviewKey(norm, norm.ExpectedPolicy)
+	if err != nil {
+		writeError(w, 400, "invalid order review terms")
+		return r.Context(), market, false
+	}
 	ctx := r.Context()
 	route, err := tradeexec.ResolveOrderRoute(ctx, &h.store.hl, &h.store.lt, norm)
 	if err != nil {

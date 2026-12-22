@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/fased-ai/fased-app/internal/desk"
 )
 
 func TestHubSignedVerificationAndFasedScriptAST(t *testing.T) {
@@ -167,5 +169,35 @@ signal("short", close < m);`,
 		SignatureHex:    updatePkg.SignatureHex,
 	}); err != nil || updated.Version != "1.0.1" {
 		t.Fatalf("expected original author update to succeed, got %+v err=%v", updated, err)
+	}
+}
+
+type lessonDestination struct {
+	list   []desk.LessonRecord
+	err    error
+	writes int
+}
+
+func (d *lessonDestination) ListLessons(context.Context, int) ([]desk.LessonRecord, error) {
+	return d.list, d.err
+}
+func (d *lessonDestination) SaveLesson(context.Context, desk.LessonInput) (desk.LessonRecord, error) {
+	d.writes++
+	return desk.LessonRecord{}, nil
+}
+
+func TestDeploymentCollisionRead(t *testing.T) {
+	failure := errors.New("destination offline")
+	dest := &lessonDestination{err: failure}
+	d := Deployment{Desk: func() (Lessons, error) { return dest, nil }}
+	pkg := Package{Kind: KindDeskBlueprint, ID: "daily", Name: "Daily", Payload: `{"rule":"Review daily"}`}
+	if _, _, err := d.deploy(t.Context(), pkg, InstallRequest{}); !errors.Is(err, failure) || dest.writes != 0 {
+		t.Errorf("failed lookup allowed %d writes: %v", dest.writes, err)
+	}
+	dest.err = nil
+	dest.writes = 0
+	dest.list = []desk.LessonRecord{{ID: "daily"}, {ID: "hub-daily"}}
+	if _, _, err := d.deploy(t.Context(), pkg, InstallRequest{InstallAsCopy: true}); !errors.Is(err, ErrLocalCollision) || dest.writes != 0 {
+		t.Errorf("existing copy received %d writes: %v", dest.writes, err)
 	}
 }

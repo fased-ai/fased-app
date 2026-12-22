@@ -313,7 +313,7 @@ func TestLiveExecutionRoutingAndPersistentBots(t *testing.T) {
 	if err != nil || bot.Status != BotStatusPaused {
 		t.Fatalf("CreateBot failed: %+v err=%v", bot, err)
 	}
-	started, err := svc.SetBotStatus(t.Context(), bot.ID, "start")
+	started, err := svc.SetBotStatus(t.Context(), bot.ID, "start", nil)
 	if err != nil || started.Status != BotStatusRunning {
 		t.Fatalf("SetBotStatus(start) failed: %+v err=%v", started, err)
 	}
@@ -675,8 +675,16 @@ func TestEligibilityRestoredBot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if _, err = s.SetBotStatus(ctx, b.ID, "start"); err == nil {
-		t.Error("stale bot restarted")
+	if _, err = s.SetBotStatus(ctx, b.ID, "start", nil); !errors.Is(err, ErrBotApprovalDenied) {
+		t.Error("live start without an owner check", err)
+	}
+	approved := false
+	_, err = s.SetBotStatus(ctx, b.ID, "start", func(ctx context.Context, account, venue string) (context.Context, bool) {
+		approved = account == b.AccountID && venue == b.Venue
+		return ctx, approved
+	})
+	if !approved || err == nil || errors.Is(err, ErrBotApprovalDenied) {
+		t.Error("stale account must still fail eligibility after owner review", err)
 	}
 	got, err := s.store.getBot(ctx, b.ID)
 	if err != nil || got.AccountID != b.AccountID || got.Status != BotStatusPaused {
@@ -788,7 +796,7 @@ func TestBotExplicitDeploymentAndPause(t *testing.T) {
 	var svc *Service
 	candles := makeTestCandles(100, []float64{100, 102, 105, 108})
 	s, err := NewService(Config{DataDir: t.TempDir(), MarketReader: func(context.Context, string, string, string, int) ([]marketdata.Candle, error) { return candles, nil }, AgentEvaluator: func(ctx context.Context, b TradeBot, _ []marketdata.Candle) (string, string, string, error) {
-		_, err := svc.SetBotStatus(ctx, b.ID, "pause")
+		_, err := svc.SetBotStatus(ctx, b.ID, "pause", nil)
 		return "enter_long", SideBuy, "late", err
 	}})
 	if err != nil {
@@ -805,7 +813,7 @@ func TestBotExplicitDeploymentAndPause(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = svc.SetBotStatus(ctx, b.ID, "start"); err != nil {
+	if _, err = svc.SetBotStatus(ctx, b.ID, "start", nil); err != nil {
 		t.Fatal(err)
 	}
 	sum, err := svc.EvaluateBots(ctx)

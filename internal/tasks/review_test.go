@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -719,5 +720,55 @@ func TestDeploymentFinalRunWaitsForApproval(t *testing.T) {
 				t.Fatalf("status %s runs %d %v", done.Status, done.RunCount, err)
 			}
 		})
+	}
+}
+
+func TestDeploymentGrantTelegramActions(t *testing.T) {
+	e, err := NewEngine(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	tk, err := e.CreateTask(t.Context(), Task{Name: "Review", GoalDomain: GoalTrading, Status: StatusDraft, ScheduleKind: ScheduleInterval, ScheduleSpec: ScheduleSpec{IntervalSec: 300}, ExecMode: ExecStandalone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"activate", "pause", "stop", "run_now"} {
+		result, err := e.ControlFromTelegram(t.Context(), action, tk.ID, "test")
+		if action == "activate" || action == "pause" {
+			if err != nil || result.Task == nil || result.Task.ID != tk.ID {
+				t.Fatalf("%s: %v", action, err)
+			}
+		} else if err == nil {
+			t.Fatalf("accepted %s", action)
+		}
+	}
+}
+
+func TestDeploymentGrantScriptBeyondPage(t *testing.T) {
+	ctx := t.Context()
+	e, err := NewEngine(Config{DataDir: t.TempDir(), Now: func() time.Time { return time.Unix(1234567890, 0) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	draft := Task{Name: "Grant", GoalDomain: GoalTrading, Status: StatusDraft, ScheduleKind: ScheduleInterval, ScheduleSpec: ScheduleSpec{IntervalSec: 300}, ExecMode: ExecStandalone}
+	for i := 0; i <= 200; i++ {
+		draft.ID = fmt.Sprintf("tsk_%03d", i)
+		if i == 200 {
+			draft.Attachments.ScriptID = "momentum"
+		}
+		if _, err := e.CreateTask(ctx, draft); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.Store().PauseForScript(ctx, "Momentum"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"tsk_000", "tsk_200"} {
+		tk, err := e.Store().GetTask(ctx, id)
+		if err != nil || tk.Tainted != (id == "tsk_200") {
+			t.Fatalf("%s tainted=%v err=%v", id, tk.Tainted, err)
+		}
 	}
 }

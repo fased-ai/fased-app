@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -128,7 +129,11 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 	}
 
 	rel := strings.TrimPrefix(r.URL.Path, "/api/v1/market/")
-	q := r.URL.Query()
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		writeError(w, 400, "invalid market query")
+		return
+	}
 	reqTimeout := 15 * time.Second
 	if rel == "backfill" || rel == "storage/repair-gaps" || rel == "storage/scan-gaps" || rel == "storage/export" {
 		reqTimeout = 110 * time.Second
@@ -406,116 +411,8 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 			"icons": svc.GetMarketIconsBatch(ctx, symbols),
 		})
 
-	case rel == "candles":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		venueParam := marketdata.EffectiveVenue(q.Get("venue"), q.Get("network"))
-		query, err := marketdata.ParseHistoryQuery(venueParam, q)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		series, err := svc.GetCandlesWithOptions(ctx, query)
-		if err != nil {
-			writeMarketError(w, err)
-			return
-		}
-		writeJSON(w, 200, series)
-
-	case rel == "orderbook":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		venueParam := marketdata.EffectiveVenue(q.Get("venue"), q.Get("network"))
-		limit, err := queryPositiveInt(q.Get("limit"), 20, 100)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		book, err := svc.GetOrderBook(ctx, venueParam, q.Get("symbol"), limit)
-		if err != nil {
-			writeMarketError(w, err)
-			return
-		}
-		writeJSON(w, 200, book)
-
-	case rel == "trades":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		venueParam := marketdata.EffectiveVenue(q.Get("venue"), q.Get("network"))
-		limit, err := queryPositiveInt(q.Get("limit"), 60, 200)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		trades, err := svc.GetTradesWithPool(ctx, venueParam, q.Get("symbol"), q.Get("pool"), limit)
-		if err != nil {
-			if marketdata.SolanaRateLimited(venueParam, err) {
-				writeJSON(w, 200, map[string]any{
-					"venue":       marketdata.VenueSolana,
-					"symbol":      strings.TrimSpace(q.Get("symbol")),
-					"trades":      []marketdata.TradeTick{},
-					"count":       0,
-					"rateLimited": true,
-				})
-				return
-			}
-			writeMarketError(w, err)
-			return
-		}
-		writeJSON(w, 200, map[string]any{
-			"venue":  strings.ToLower(strings.TrimSpace(venueParam)),
-			"symbol": strings.TrimSpace(q.Get("symbol")),
-			"trades": trades,
-			"count":  len(trades),
-		})
-
-	case rel == "footprint":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		venueParam := marketdata.EffectiveVenue(q.Get("venue"), q.Get("network"))
-		limit, err := queryPositiveInt(q.Get("limit"), 48, 200)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		stepSize, err := queryOptionalFloat(q.Get("stepSize"))
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		tickMult := 1
-		if rawMult := strings.TrimSpace(q.Get("tickMult")); rawMult != "" {
-			if m, mErr := queryPositiveInt(rawMult, 1, 10); mErr != nil {
-				writeError(w, 400, mErr.Error())
-				return
-			} else {
-				tickMult = m
-			}
-		}
-		var fp marketdata.FootprintSeries
-		if q.Has("to") {
-			to, parseErr := strconv.ParseInt(q.Get("to"), 10, 64)
-			if parseErr != nil || to <= 0 || len(q["to"]) != 1 {
-				writeError(w, 400, "expected a single positive footprint cutoff")
-				return
-			}
-			fp, err = svc.RecordedFootprint(ctx, venueParam, q.Get("symbol"), q.Get("interval"), stepSize, tickMult, limit, to)
-		} else {
-			fp, err = svc.GetFootprintWithTickMult(ctx, venueParam, q.Get("symbol"), q.Get("interval"), stepSize, tickMult, limit)
-		}
-		if err != nil {
-			writeMarketError(w, err)
-			return
-		}
-		writeJSON(w, 200, fp)
+	case rel == "candles", rel == "footprint", rel == "orderbook", rel == "trades":
+		serveChartRead(ctx, w, r, svc, rel, q)
 
 	case rel == "macro":
 		if r.Method != http.MethodGet {
@@ -551,161 +448,18 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 		}
 		writeJSON(w, 200, map[string]any{"cik": strings.TrimSpace(q.Get("cik")), "filings": filings, "count": len(filings)})
 
-	case rel == "cohorts":
+	case rel == "cohorts", strings.HasPrefix(rel, "intel/"):
 		if r.Method != http.MethodGet {
 			writeError(w, 405, "method not allowed")
 			return
 		}
-		snap, err := svc.GetCohorts(ctx, q.Get("window"))
+		snap, err := marketSnapshot(ctx, svc, rel, q)
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
 		}
-		writeJSON(w, 200, snap)
-
-	case rel == "intel/hyperliquid":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		snap, err := svc.GetHyperliquidIntel(ctx, q.Get("window"))
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, snap)
-
-	case rel == "intel/defillama":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		snap, err := svc.GetDeFiLlamaIntel(ctx)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, snap)
-
-	case rel == "intel/calendar":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		days, err := queryPositiveInt(q.Get("days"), 14, 30)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		snap, err := svc.GetEconomicCalendar(ctx, days)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, snap)
-
-	case rel == "intel/perps-matrix":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		limit, err := queryPositiveInt(q.Get("limit"), 25, 50)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		snap, err := svc.GetPerpsMatrix(ctx, limit)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, snap)
-
-	case rel == "intel/screener":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		snap, err := svc.GetScreenerHeatmap(ctx)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, snap)
-
-	case rel == "intel/liqmap":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		snap, err := svc.GetEstimatedLiqMap(ctx, q.Get("venue"), q.Get("symbol"))
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, snap)
-
-	case rel == "intel/seasonality":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		snap, err := svc.GetSeasonality(ctx, q.Get("venue"), q.Get("symbol"))
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, snap)
-
-	case rel == "intel/cot":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		snap, err := svc.GetCFTCCOT(ctx)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, snap)
-
-	case rel == "intel/treasury-yields":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		days, dErr := queryPositiveInt(q.Get("days"), 30, 90)
-		if dErr != nil {
-			writeError(w, 400, dErr.Error())
-			return
-		}
-		snap, err := svc.GetTreasuryYieldCurve(ctx, days)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, snap)
-
-	case rel == "intel/etf-flows":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		snap, err := svc.GetSpotETFFlows(ctx)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, snap)
-
-	case rel == "intel/btc-onchain":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		snap, err := svc.GetBTCOnchainStats(ctx)
-		if err != nil {
-			writeError(w, 400, err.Error())
+		if snap == nil {
+			writeError(w, http.StatusNotFound, "unknown market operation")
 			return
 		}
 		writeJSON(w, 200, snap)
@@ -947,21 +701,135 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 			writeError(w, 405, "method not allowed")
 			return
 		}
-		h.marketDataStreamSSE(w, r, token, svc)
+		h.marketDataStreamSSE(w, r, token, svc, q)
 
 	default:
 		h.marketRecorderAPI(w, r, token, svc, rel, q, ctx)
 	}
 }
 
-func (h *HTTPHandler) marketDataStreamSSE(w http.ResponseWriter, r *http.Request, token string, svc *marketdata.Service) {
+func marketSnapshot(ctx context.Context, svc *marketdata.Service, rel string, q url.Values) (any, error) {
+	switch rel {
+	case "cohorts":
+		return svc.GetCohorts(ctx, q.Get("window"))
+	case "intel/hyperliquid":
+		return svc.GetHyperliquidIntel(ctx, q.Get("window"))
+	case "intel/defillama":
+		return svc.GetDeFiLlamaIntel(ctx)
+	case "intel/calendar":
+		days, err := queryPositiveInt(q.Get("days"), 14, 30)
+		if err != nil {
+			return nil, err
+		}
+		return svc.GetEconomicCalendar(ctx, days)
+	case "intel/perps-matrix":
+		limit, err := queryPositiveInt(q.Get("limit"), 25, 50)
+		if err != nil {
+			return nil, err
+		}
+		return svc.GetPerpsMatrix(ctx, limit)
+	case "intel/screener":
+		return svc.GetScreenerHeatmap(ctx)
+	case "intel/liqmap":
+		return svc.GetEstimatedLiqMap(ctx, q.Get("venue"), q.Get("symbol"))
+	case "intel/seasonality":
+		return svc.GetSeasonality(ctx, q.Get("venue"), q.Get("symbol"))
+	case "intel/cot":
+		return svc.GetCFTCCOT(ctx)
+	case "intel/treasury-yields":
+		days, err := queryPositiveInt(q.Get("days"), 30, 90)
+		if err != nil {
+			return nil, err
+		}
+		return svc.GetTreasuryYieldCurve(ctx, days)
+	case "intel/etf-flows":
+		return svc.GetSpotETFFlows(ctx)
+	case "intel/btc-onchain":
+		return svc.GetBTCOnchainStats(ctx)
+	default:
+		return nil, nil
+	}
+}
+
+func writeMarketRead(w http.ResponseWriter, value any, err error) {
+	if err != nil {
+		writeMarketError(w, err)
+		return
+	}
+	writeJSON(w, 200, value)
+}
+
+func serveChartRead(ctx context.Context, w http.ResponseWriter, r *http.Request, svc *marketdata.Service, rel string, q url.Values) {
+	if r.Method != http.MethodGet {
+		writeError(w, 405, "method not allowed")
+		return
+	}
+	if q.Has("to") && (rel == "orderbook" || rel == "trades") {
+		writeError(w, 400, "use recorded market points for historical trades or depth")
+		return
+	}
+	venue := marketdata.EffectiveVenue(q.Get("venue"), q.Get("network"))
+	switch rel {
+	case "footprint":
+		series, err := svc.QueryFootprint(ctx, venue, q)
+		writeMarketRead(w, series, err)
+	case "candles":
+		query, err := marketdata.ParseHistoryQuery(venue, q)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		series, err := svc.GetCandlesWithOptions(ctx, query)
+		writeMarketRead(w, series, err)
+
+	case "orderbook":
+		limit, err := queryPositiveInt(q.Get("limit"), 20, 100)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		book, err := svc.GetOrderBook(ctx, venue, q.Get("symbol"), limit)
+		writeMarketRead(w, book, err)
+
+	case "trades":
+		limit, err := queryPositiveInt(q.Get("limit"), 60, 200)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		trades, err := svc.GetTradesWithPool(ctx, venue, q.Get("symbol"), q.Get("pool"), limit)
+		if err != nil {
+			if marketdata.SolanaRateLimited(venue, err) {
+				writeJSON(w, 200, map[string]any{
+					"venue":       marketdata.VenueSolana,
+					"symbol":      strings.TrimSpace(q.Get("symbol")),
+					"trades":      []marketdata.TradeTick{},
+					"count":       0,
+					"rateLimited": true,
+				})
+				return
+			}
+			writeMarketError(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"venue":  strings.ToLower(strings.TrimSpace(venue)),
+			"symbol": strings.TrimSpace(q.Get("symbol")),
+			"trades": trades,
+			"count":  len(trades),
+		})
+
+	}
+}
+
+func (h *HTTPHandler) marketDataStreamSSE(w http.ResponseWriter, r *http.Request, token string, svc *marketdata.Service, q url.Values) {
 	streamCtx, releaseStream, ok := h.acquireSSEStream(w, r, token)
 	if !ok {
 		return
 	}
 	defer releaseStream()
 
-	stream, initial, err := svc.OpenChartQuery(streamCtx, r.URL.Query())
+	stream, initial, err := svc.OpenChartQuery(streamCtx, q)
 	if err != nil {
 		writeMarketError(w, err)
 		return

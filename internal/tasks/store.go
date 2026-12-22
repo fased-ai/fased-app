@@ -1007,11 +1007,18 @@ func listEdges(ctx context.Context, q taskQuery, taskID string) ([]TaskEdge, err
 	return out, rows.Err()
 }
 
-// DeleteEdge removes a DAG edge by id.
-func (s *Store) DeleteEdge(ctx context.Context, id string) error {
+// DeleteEdge accepts either endpoint shown by ListEdges, never an unrelated task.
+func (s *Store) DeleteEdge(ctx context.Context, taskID, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.db.ExecContext(ctx, `DELETE FROM task_edges WHERE id=?`, id)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM task_edges WHERE id=? AND (parent_task_id=? OR child_task_id=?)`, id, taskID, taskID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return sql.ErrNoRows
+	}
 	return err
 }
 

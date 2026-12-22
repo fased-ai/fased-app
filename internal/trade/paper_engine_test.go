@@ -528,3 +528,25 @@ func TestPaperCrossingLimitCapsSlippage(t *testing.T) {
 		}
 	}
 }
+
+func TestStep6PaperResults(t *testing.T) {
+	svc, err := NewService(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	for _, pos := range []PaperPosition{
+		{ID: "included", TaskID: "target", Status: "closed", UpdatedAt: 100, RealizedPnLUSD: 4},
+		{ID: "old", TaskID: "target", Status: "closed", ClosedAt: 99, UpdatedAt: 102, RealizedPnLUSD: 1},
+		{ID: "other", TaskID: "other", Status: "closed", ClosedAt: 101, RealizedPnLUSD: 2},
+		{ID: "open", TaskID: "target", Status: "open", UpdatedAt: 101, RealizedPnLUSD: 3},
+	} {
+		if err := svc.store.savePaperPosition(t.Context(), pos); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := svc.ClosedPaperPnL(t.Context(), "target", 100)
+	if err != nil || len(got) != 1 || got[0] != 4 {
+		t.Fatalf("results %v, err %v", got, err)
+	}
+}

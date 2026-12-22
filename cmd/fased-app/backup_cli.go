@@ -304,7 +304,7 @@ func runStateBackup(args []string, defaultData string, out, errOut io.Writer) er
 		return err
 	}
 	if *zeroSecrets {
-		if err := core.ScrubZeroSecretsSnapshot(ctx, stageDir); err != nil {
+		if err := backup.ScrubZeroSecretsSnapshot(ctx, stageDir); err != nil {
 			return err
 		}
 		hasAIVault = false
@@ -478,34 +478,15 @@ func runFullEncryptedCLIBackup(opts fullCLIBackupOpts, out, errOut io.Writer) er
 		return err
 	}
 
-	deks, err := core.CollectPortableAppDEKs(ctx, opts.absData, providersecrets.Native{})
+	var instanceID string
+	if hasAIVault {
+		instanceID = readCoreInstanceIDOffline(ctx, filepath.Join(stageDir, "core.sqlite"))
+	}
+	keybag, err := core.PreparePortableKeybag(ctx, opts.absData, stageDir, instanceID, providersecrets.Native{}, files)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		for k, v := range deks {
-			clear(v)
-			delete(deks, k)
-		}
-	}()
-
-	if hasAIVault {
-		if instanceID := readCoreInstanceIDOffline(ctx, filepath.Join(stageDir, "core.sqlite")); instanceID != "" {
-			if err := core.NormalizeStagedAIVaultForPortableBackup(ctx, opts.absData, stageDir, instanceID, providersecrets.Native{}, deks); err != nil {
-				return err
-			}
-			sum, size, hErr := fileSHA256(filepath.Join(stageDir, "ai-credentials.json"))
-			if hErr != nil {
-				return hErr
-			}
-			files["ai-credentials.json"] = backup.FileRecord{SHA256: sum, Size: size}
-		}
-	}
-
-	keybag := backup.PortableKeybag{
-		Version: 2,
-		AppDEKs: deks,
-	}
+	defer keybag.Clear()
 	manifest := backup.ManifestV2{
 		Format:             backup.FormatV2,
 		Schema:             2,
@@ -557,15 +538,8 @@ func runFullEncryptedCLIBackup(opts fullCLIBackupOpts, out, errOut io.Writer) er
 		}
 		manifest.Files[custodyBackupArchiveEntry] = backup.FileRecord{SHA256: sum, Size: size}
 		manifest.CustodyVaultIncluded = true
-		manifest.CustodyMeta = &backup.CustodyMeta{
-			SolanaWallets:     cMeta.SolanaWallets,
-			HDRoots:           cMeta.HDRoots,
-			EVMWallets:        cMeta.EVMWallets,
-			HyperliquidKeys:   cMeta.HyperliquidKeys,
-			LighterKeys:       cMeta.LighterKeys,
-			VaultWallets:      cMeta.VaultWallets,
-			VaultKeysExcluded: opts.excludeVaultKeys,
-		}
+		cMeta.VaultKeysExcluded = opts.excludeVaultKeys
+		manifest.CustodyMeta = (*backup.CustodyMeta)(&cMeta)
 		keybag.SignerMasterKey = masterKey
 	} else if opts.explicitCustody && custodyPath == "" {
 		return errors.New("--include-custody requested, but custody.sqlite was not found (specify --signer-data-dir if stored separately)")
@@ -618,7 +592,7 @@ func runFullEncryptedCLIBackup(opts fullCLIBackupOpts, out, errOut io.Writer) er
 		"bytes":                written,
 		"version":              manifest.Version,
 		"fileCount":            len(manifest.Files),
-		"appDekCount":          len(deks),
+		"appDekCount":          len(keybag.AppDEKs),
 		"hasAiVault":           manifest.HasAIVault,
 		"custodyVaultIncluded": manifest.CustodyVaultIncluded,
 		"vaultKeysExcluded":    manifest.VaultKeysExcluded,
@@ -634,7 +608,7 @@ func runFullEncryptedCLIBackup(opts fullCLIBackupOpts, out, errOut io.Writer) er
 		return json.NewEncoder(out).Encode(res)
 	}
 	fmt.Fprintf(out, "Encrypted backup written: %s (%d bytes, format=%s, files=%d, deks=%d, custody=%t, sha256=%s)\n",
-		opts.absOut, written, backup.FormatV2, len(manifest.Files), len(deks), manifest.CustodyVaultIncluded, archiveSum[:16])
+		opts.absOut, written, backup.FormatV2, len(manifest.Files), len(keybag.AppDEKs), manifest.CustodyVaultIncluded, archiveSum[:16])
 	if generatedRecoveryKey != "" {
 		fmt.Fprintf(out, "\n24-WORD RECOVERY KEY (write down offline; NEVER lose this):\n%s\n", generatedRecoveryKey)
 	}
@@ -753,6 +727,16 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 		return filepath.Join(absData, filepath.FromSlash(name)), preserveUID, preserveGID, nil
 	}
 
+	addFiles := func(plan *backup.Restore, names []string, signerRoot string) error {
+		for _, name := range names {
+			dst, uid, gid, err := resolveRestoreTarget(name, signerRoot)
+			if err != nil {
+				return err
+			}
+			plan.Add(filepath.Join(stageDir, filepath.FromSlash(name)), dst, uid, gid, core.IsSQLiteStateRelPath(name))
+		}
+		return nil
+	}
 	if isV2 {
 		passphrase, pErr := readBackupPassphrase(*passFile, *passEnv, false, errOut)
 		if pErr != nil {
@@ -767,43 +751,11 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
 
-		verified, vErr := backup.ExtractAndVerifyEncrypted(ctx, fIn, stageDir, passphrase, core.IsAllowedBackupStatePath)
+		verified, summary, vErr := core.ExtractVerifiedBackup(ctx, fIn, stageDir, passphrase)
 		if vErr != nil {
 			return vErr
 		}
-		defer func() {
-			if verified.Keybag != nil {
-				clear(verified.Keybag.SignerMasterKey)
-				for k, v := range verified.Keybag.AppDEKs {
-					clear(v)
-					delete(verified.Keybag.AppDEKs, k)
-				}
-			}
-		}()
-		if verified.Manifest.Files["core.sqlite"].SHA256 == "" {
-			return errors.New("backup archive is missing core.sqlite")
-		}
-
-		var dbNames []string
-		for name := range verified.Manifest.Files {
-			if name == "core.sqlite" || name == "agents.sqlite" || name == custodyBackupArchiveEntry || core.IsAllowedOptionalStateSQLitePath(name) {
-				dbNames = append(dbNames, name)
-				dbPath := filepath.Join(stageDir, filepath.FromSlash(name))
-				if name == custodyBackupArchiveEntry {
-					if verified.Keybag == nil || len(verified.Keybag.SignerMasterKey) != 32 {
-						return errors.New("custody.sqlite present without signer master key in keybag")
-					}
-					if _, cErr := custody.VerifyCustodySnapshotWithMasterKey(ctx, dbPath, verified.Keybag.SignerMasterKey); cErr != nil {
-						return cErr
-					}
-				} else {
-					rep := core.InspectSQLiteHealth(ctx, dbPath)
-					if !rep.Healthy {
-						return fmt.Errorf("staged %s failed integrity check: %s", name, rep.QuickCheck)
-					}
-				}
-			}
-		}
+		defer verified.Keybag.Clear()
 
 		signerRoot := resolveSignerRoot(stageDir)
 		if verified.Manifest.CustodyVaultIncluded {
@@ -814,43 +766,26 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 			defer releaseSignerLock()
 		}
 
-		deksResealed := 0
-		if verified.Keybag != nil && len(verified.Keybag.AppDEKs) > 0 {
-			n, rErr := core.ResealPortableAppDEKs(ctx, absData, providersecrets.Native{}, verified.Keybag.AppDEKs, preserveUID, preserveGID)
-			if rErr != nil {
-				return rErr
-			}
-			deksResealed = n
-		}
-
-		if verified.Manifest.CustodyVaultIncluded && verified.Keybag != nil && len(verified.Keybag.SignerMasterKey) == 32 {
-			if _, rErr := custody.ResealMasterKey(ctx, signerRoot, custody.Config{}, verified.Keybag.SignerMasterKey); rErr != nil {
-				return fmt.Errorf("re-seal signer master key into %s: %w", signerRoot, rErr)
-			}
-		}
-
-		for _, dbName := range dbNames {
-			target, _, _, tErr := resolveRestoreTarget(dbName, signerRoot)
-			if tErr != nil {
-				return tErr
-			}
-			_ = os.Remove(target + "-wal")
-			_ = os.Remove(target + "-shm")
-		}
-
-		restored := make([]string, 0, len(verified.Manifest.Files))
-		for name := range verified.Manifest.Files {
-			src := filepath.Join(stageDir, filepath.FromSlash(name))
-			dst, uid, gid, tErr := resolveRestoreTarget(name, signerRoot)
-			if tErr != nil {
-				return tErr
-			}
-			if err := backup.CopyFileAtomicStreaming(src, dst, uid, gid); err != nil {
+		var restore backup.Restore
+		if verified.Keybag != nil {
+			if err := restore.StageAppKeys(ctx, stageDir, absData, providersecrets.Native{}, verified.Keybag.AppDEKs, preserveUID, preserveGID); err != nil {
 				return err
 			}
-			restored = append(restored, name)
 		}
-		sort.Strings(restored)
+		restored := summary.Files
+		if err := addFiles(&restore, restored, signerRoot); err != nil {
+			return err
+		}
+		if err := restore.Apply(ctx, func() error {
+			if !verified.Manifest.CustodyVaultIncluded {
+				return nil
+			}
+			_, err := custody.ResealMasterKey(ctx, signerRoot, custody.Config{}, verified.Keybag.SignerMasterKey)
+			return err
+		}); err != nil {
+			return err
+		}
+		deksResealed := summary.AppDEKCount
 		res := map[string]any{
 			"restored":        true,
 			"format":          backup.FormatV2,
@@ -886,9 +821,6 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 	const retiredDecisionStore = "integrations/decision.sqlite"
 	isAllowedArchiveEntry := func(rel string) bool {
 		return rel == "backup-manifest.json" || rel == retiredDecisionStore || core.IsAllowedBackupStatePath(rel)
-	}
-	isSQLiteArchiveEntry := func(rel string) bool {
-		return rel == "core.sqlite" || rel == "agents.sqlite" || rel == custodyBackupArchiveEntry || core.IsAllowedOptionalStateSQLitePath(rel)
 	}
 	extracted := map[string]string{}
 	copyBuf := make([]byte, 32*1024)
@@ -957,7 +889,7 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 		if !ok || gotSum != wantSum {
 			return fmt.Errorf("checksum mismatch for %s in backup archive", name)
 		}
-		if name == retiredDecisionStore || isSQLiteArchiveEntry(name) {
+		if name == retiredDecisionStore || core.IsSQLiteStateRelPath(name) {
 			dbNames = append(dbNames, name)
 		}
 		if name == custodyBackupArchiveEntry {
@@ -983,34 +915,20 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 		defer releaseSignerLock()
 	}
 
-	for _, dbName := range dbNames {
-		if dbName == retiredDecisionStore {
-			continue
-		}
-		target, _, _, tErr := resolveRestoreTarget(dbName, signerRoot)
-		if tErr != nil {
-			return tErr
-		}
-		_ = os.Remove(target + "-wal")
-		_ = os.Remove(target + "-shm")
-	}
-
 	restored := make([]string, 0, len(manifest.Files))
 	for name := range manifest.Files {
-		if name == retiredDecisionStore {
-			continue
+		if name != retiredDecisionStore {
+			restored = append(restored, name)
 		}
-		src := filepath.Join(stageDir, filepath.FromSlash(name))
-		dst, uid, gid, tErr := resolveRestoreTarget(name, signerRoot)
-		if tErr != nil {
-			return tErr
-		}
-		if err := backup.CopyFileAtomicStreaming(src, dst, uid, gid); err != nil {
-			return err
-		}
-		restored = append(restored, name)
 	}
 	sort.Strings(restored)
+	var restore backup.Restore
+	if err := addFiles(&restore, restored, signerRoot); err != nil {
+		return err
+	}
+	if err := restore.Apply(ctx, nil); err != nil {
+		return err
+	}
 	res := map[string]any{
 		"restored": true,
 		"dataDir":  absData,

@@ -19,7 +19,7 @@ func (reader) ListHyperliquidAgentKeys(context.Context) ([]custody.HyperliquidKe
 func TestAccountBoundaryDispatch(t *testing.T) {
 	ctx := t.Context()
 	fact := tradeaccounts.VenueFact{VenueAccountPublic: tradeaccounts.VenueAccountPublic{ID: "one", Venue: "hyperliquid", AccountType: "hyperliquid_api", Network: "testnet", AgentAddress: "agent", MainAddress: "owner", HasCredentials: true, CustodyV2Managed: true, AgentApproved: true}, Trading: true}
-	req := trade.OrderRequest{Venue: "hyperliquid", AccountID: "venue:one", ExecutionMode: "live", ExpectedNetwork: "testnet", Mode: trade.ModeManual, Quantity: 1, Strategy: trade.StrategyMarket}
+	req := trade.OrderRequest{Venue: "hyperliquid", AccountID: "venue:one", ExecutionMode: "live", Mode: trade.ModeManual, Quantity: 1, Strategy: trade.StrategyMarket}
 	calls := 0
 	router := Router{
 		Accounts: tradeaccounts.Service{ReadCustody: func(context.Context) tradeaccounts.PublicCustody { return reader{} }, Venues: func() ([]tradeaccounts.VenueFact, error) { return []tradeaccounts.VenueFact{fact}, nil }},
@@ -32,6 +32,11 @@ func TestAccountBoundaryDispatch(t *testing.T) {
 			return trade.LiveExecReceipt{VenueOrderID: "observed"}, nil
 		},
 	}
+	prepared, wallet, err := PrepareManualOrder(ctx, router.Accounts, req)
+	if err != nil || wallet != "" || prepared.ExpectedNetwork != "testnet" || prepared.ExpectedPolicy == "" || calls != 0 {
+		t.Fatal("manual draft did not pin the reviewed account without dispatch", err)
+	}
+	req = prepared
 	for _, test := range []string{"revoked", "review changed", "policy", "risk", "kill", "network", "paper", "missing adapter", "canceled", "ok"} {
 		t.Run(test, func(t *testing.T) {
 			r, q := router, req

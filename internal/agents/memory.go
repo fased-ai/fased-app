@@ -93,6 +93,16 @@ type MemoryUpdateInput struct {
 	Scope     *string `json:"scope,omitempty"`
 }
 
+// ImportHubSkill never promotes downloaded content to a pinned prompt.
+func (s *Memory) ImportHubSkill(ctx context.Context, id, title, content string) error {
+	content = strings.TrimSpace(content)
+	if len(content) > 16384 {
+		content = content[:16384]
+	}
+	_, err := s.CreateMemory(ctx, MemoryInput{Scope: "skill", Title: title, Content: content, Tags: "hub,untrusted," + id, Source: "hub_untrusted"})
+	return err
+}
+
 func (s *Memory) CreateMemory(ctx context.Context, in MemoryInput) (AgentV2Memory, error) {
 	content := strings.TrimSpace(in.Content)
 	if content == "" || len(content) > 16384 || !utf8.ValidString(content) {

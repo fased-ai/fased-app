@@ -159,7 +159,17 @@ func ParseStreamTuples(raw string) ([]Filter, error) {
 	return filters, nil
 }
 
+func ValidateLiveQuery(q url.Values) error {
+	if q.Has("to") {
+		return errors.New("live streams do not accept a replay cutoff")
+	}
+	return nil
+}
+
 func ParseChartFilters(q url.Values) ([]Filter, error) {
+	if err := ValidateLiveQuery(q); err != nil {
+		return nil, err
+	}
 	filters, err := ParseStreamTuples(q.Get("subs"))
 	if err != nil {
 		return nil, err

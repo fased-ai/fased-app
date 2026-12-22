@@ -156,3 +156,52 @@ func TestStreamingEncryptedArchiveRoundTripAndTamperRejection(t *testing.T) {
 		t.Fatal("expected bit-flipped archive to fail")
 	}
 }
+
+func TestHost7RestoreRollback(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(dir, "core.sqlite")
+	src := filepath.Join(dir, "staged")
+	extra := filepath.Join(dir, "new.json")
+	for path, data := range map[string]string{db: "old", db + "-wal": "pending", src: "new"} {
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(path, want string) {
+		t.Helper()
+		got, err := os.ReadFile(path)
+		if want == "" && errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		if err != nil || string(got) != want || want == "" {
+			t.Fatalf("%s: got %q err=%v, want %q", path, got, err, want)
+		}
+	}
+	var restore Restore
+	restore.Add(src, db, -1, -1, true)
+	restore.Add(src, extra, -1, -1, false)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	err := restore.Apply(ctx, func() error {
+		check(db, "new")
+		check(db+"-wal", "")
+		check(extra, "new")
+		cancel()
+		return ctx.Err()
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("restore interrupted: %v", err)
+	}
+	check(db, "old")
+	check(db+"-wal", "pending")
+	check(extra, "")
+	if err := restore.Apply(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	check(db, "new")
+	check(db+"-wal", "")
+	check(extra, "new")
+	if leftovers, err := filepath.Glob(filepath.Join(dir, ".fased-prior-*")); err != nil || len(leftovers) > 0 {
+		t.Fatalf("retained prior files: %v, %v", leftovers, err)
+	}
+}

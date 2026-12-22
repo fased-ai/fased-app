@@ -326,6 +326,27 @@ func TestPRS4CrossMachineDisasterRecoveryEndToEnd(t *testing.T) {
 		t.Fatalf("VerifyEncryptedBackupStream failed: %+v err=%v", verifyRes, err)
 	}
 
+	oldSession, err := storeB.NewSession(ctx)
+	if err != nil || !storeB.Session(ctx, oldSession) {
+		t.Fatalf("prime destination session: %v", err)
+	}
+	// A signer refusal after file replacement must restore the original app.
+	refused, err := custody.NewService(custody.Config{DataDir: t.TempDir(), RequireOSKEK: true, KEKSource: keyringB})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := refused.Close(); err != nil {
+		t.Fatal(err)
+	}
+	oldID := storeB.instanceID
+	storeB.custodySvc = refused
+	if _, err := storeB.ApplyEncryptedBackupRestore(ctx, bytes.NewReader(archiveBuf.Bytes()), recoveryKey, "owner-b"); err == nil || !strings.Contains(err.Error(), "custody service closed") {
+		t.Fatalf("expected signer refusal: %v", err)
+	}
+	if storeB.instanceID != oldID || !storeB.Session(ctx, oldSession) {
+		t.Fatal("previous instance or session unavailable after rollback")
+	}
+	storeB.custodySvc = custB
 	// Apply live cross-machine restore onto Machine B!
 	restoreRes, err := storeB.ApplyEncryptedBackupRestore(ctx, bytes.NewReader(archiveBuf.Bytes()), recoveryKey, "owner-b")
 	if err != nil {
@@ -333,6 +354,10 @@ func TestPRS4CrossMachineDisasterRecoveryEndToEnd(t *testing.T) {
 	}
 	if !restoreRes.Restored || !restoreRes.CustodyRestored || restoreRes.AppDEKsResealed != verifyRes.AppDEKCount {
 		t.Fatalf("unexpected restore result: %+v", restoreRes)
+	}
+
+	if storeB.Session(ctx, oldSession) {
+		t.Error("destination session survived database replacement")
 	}
 
 	// === PROVE EVERY SINGLE KEY, WALLET, SECRET & FILE WORKS ON MACHINE B WITH KEYRING B ===
@@ -591,7 +616,7 @@ func TestPRS4ExcludeVaultKeysAndHonestZeroSecretsExport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer clearKeybag(verified.Keybag)
+	defer verified.Keybag.Clear()
 	cDB, err := sql.Open("sqlite", filepath.Join(stageCheck, filepath.FromSlash(backup.CustodyArchiveEntry)))
 	if err != nil {
 		t.Fatal(err)
@@ -831,6 +856,10 @@ func TestPRS4HTTPBackupRestoreFreshnessAndOnboarding(t *testing.T) {
 	tsB.Start()
 	t.Cleanup(tsB.Close)
 
+	stream, cancelStream := context.WithCancel(ctx)
+	defer cancelStream()
+	unregister := hB.registerSessionStream(tokenHash("old-session"), cancelStream)
+	defer unregister()
 	// Wrong passphrase returns HTTP 400 invalid_passphrase (NEVER 401!).
 	badReq, _ := http.NewRequest(http.MethodPost, tsB.URL+"/api/v1/system/restore/verify", bytes.NewReader(archiveBytes))
 	badReq.Header.Set("Origin", tsB.URL)
@@ -848,6 +877,9 @@ func TestPRS4HTTPBackupRestoreFreshnessAndOnboarding(t *testing.T) {
 		t.Fatalf("expected 400 invalid_passphrase, got %d %+v", badResp.StatusCode, badErr)
 	}
 
+	if stream.Err() != nil {
+		t.Fatal("verification closed existing session stream")
+	}
 	// Correct 24-word recovery key verifies & restores onto Server B cleanly!
 	restReq, _ := http.NewRequest(http.MethodPost, tsB.URL+"/api/v1/system/restore", bytes.NewReader(archiveBytes))
 	restReq.Header.Set("Origin", tsB.URL)
@@ -864,8 +896,46 @@ func TestPRS4HTTPBackupRestoreFreshnessAndOnboarding(t *testing.T) {
 	if restResp.StatusCode != http.StatusOK || !restOut.Restored || !restOut.CustodyRestored {
 		t.Fatalf("pre-auth onboarding restore failed: status=%d out=%+v", restResp.StatusCode, restOut)
 	}
+	if stream.Err() == nil {
+		t.Fatal("restore left prior session stream active")
+	}
 	wsB, err := custB.ListWallets(ctx)
 	if err != nil || len(wsB) != 1 || wsB[0].Name != "HTTPWallet1" {
 		t.Fatalf("expected restored HTTPWallet1 on Server B, got %+v err=%v", wsB, err)
+	}
+}
+
+func TestHost7ScrubOlderSchema(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "core.sqlite")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec("CREATE TABLE instance(id INTEGER PRIMARY KEY,password_hash BLOB,claim_hash BLOB); INSERT INTO instance VALUES(1,'private-password-marker','private-claim-marker')")
+	if err := errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if err := backup.ScrubZeroSecretsSnapshot(t.Context(), dir); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || bytes.Contains(raw, []byte("private-")) {
+		t.Fatalf("legacy credential survived staged scrub: %v", err)
+	}
+}
+
+func TestHost7RegistrationRevocation(t *testing.T) {
+	h := &HTTPHandler{store: fixtureStore(t)}
+	for _, all := range []bool{false, true} {
+		h.confirmations.Register(h.store.now(), "challenge", "session")
+		if all {
+			h.clearAllStepUp()
+		} else {
+			h.clearStepUpForSessionHash("session")
+		}
+		if h.confirmations.FinishRegistration(h.store.now(), "challenge", "session") {
+			t.Errorf("registration survived revocation (all=%v)", all)
+		}
 	}
 }

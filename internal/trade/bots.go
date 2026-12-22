@@ -328,8 +328,10 @@ func (s *Service) ListBots(ctx context.Context) ([]TradeBot, error) {
 	return s.store.listBots(ctx, "", 100)
 }
 
+var ErrBotApprovalDenied = errors.New("bot start requires owner approval")
+
 // SetBotStatus transitions a bot to running ("start"), paused ("pause"), or stopped ("stop").
-func (s *Service) SetBotStatus(ctx context.Context, id, action string) (TradeBot, error) {
+func (s *Service) SetBotStatus(ctx context.Context, id, action string, authorize func(context.Context, string, string) (context.Context, bool)) (TradeBot, error) {
 	cleanAction := strings.ToLower(strings.TrimSpace(action))
 	var nextStatus string
 	switch cleanAction {
@@ -355,6 +357,17 @@ func (s *Service) SetBotStatus(ctx context.Context, id, action string) (TradeBot
 	}
 	bot.Status = nextStatus
 	if nextStatus == BotStatusRunning {
+		// Review the exact stored account for both start aliases, independent of list pagination.
+		if bot.ExecutionMode == ExecutionModeLive {
+			if authorize == nil {
+				return TradeBot{}, ErrBotApprovalDenied
+			}
+			var ok bool
+			ctx, ok = authorize(ctx, bot.AccountID, bot.Venue)
+			if !ok {
+				return TradeBot{}, ErrBotApprovalDenied
+			}
+		}
 		if err := s.checkBotAccount(ctx, bot); err != nil {
 			return TradeBot{}, err
 		}

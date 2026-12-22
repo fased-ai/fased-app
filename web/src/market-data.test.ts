@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   CHART_INTERVALS,
   fetchFootprint,
+  fetchCandles,
   classifyHyperliquidMarketCategory,
   computeFibLevels,
   DEFAULT_WATCHLIST_ITEMS,
@@ -282,4 +283,66 @@ it("partitions live and replay footprint reads by the exact decision clock", asy
     calls.map((r) => new URLSearchParams(r.split("?")[1]).get("to")),
   ).toEqual([null, "1800000060", "1800000120"]);
   expect(calls.every((r) => r.includes("network=testnet"))).toBe(true);
+});
+
+it("shares concurrent candle reads per route and detaches panes independently", async () => {
+  const requests: { route: string; signal?: AbortSignal }[] = [];
+  const client = {
+    mode: "ready",
+    request: async <T>(
+      route: string,
+      _method?: string,
+      _body?: unknown,
+      signal?: AbortSignal,
+    ) => {
+      requests.push({ route, signal });
+      return { candles: [{ time: 120, close: 42 }] } as T;
+    },
+    streamGet: async () => {},
+  };
+  const read = (signal?: AbortSignal, to?: number) =>
+    fetchCandles(client, "hyperliquid", "BTC", "1m", "standard", 300, signal, {
+      to,
+    });
+  const pane = new AbortController();
+  const one = read(pane.signal).catch((err) => err.name);
+  const two = read();
+  const history = read(undefined, 180);
+  const copy = read(undefined, 180);
+  pane.abort();
+  const [left, right, a, b] = await Promise.all([one, two, history, copy]);
+  expect(requests).toHaveLength(2);
+  expect(requests[0].signal?.aborted).toBe(false);
+  expect(left).toBe("AbortError");
+  expect(right.candles[0].close).toBe(42);
+  expect(a.candles).toEqual(b.candles);
+  await read();
+  expect(requests).toHaveLength(3);
+});
+
+it("never turns an invalid history cutoff into a current candle request", async () => {
+  const calls: string[] = [];
+  const client = {
+    mode: "ready",
+    request: async <T>(route: string) => {
+      calls.push(route);
+      return {} as T;
+    },
+    streamGet: async () => {},
+  };
+  for (const to of [0, -1, NaN, Infinity, 0.1]) {
+    await expect(
+      fetchCandles(
+        client,
+        "hyperliquid",
+        "BTC",
+        "1m",
+        "standard",
+        300,
+        undefined,
+        { to },
+      ),
+    ).rejects.toThrow();
+  }
+  expect(calls).toHaveLength(0);
 });

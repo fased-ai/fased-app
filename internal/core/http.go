@@ -69,14 +69,12 @@ type HTTPHandler struct {
 	streamRegNext     uint64
 	activeStreams     map[uint64]activeStreamEntry
 
-	stepUpMu             sync.Mutex
-	stepUpTokens         map[string]stepUpEntry
-	swapReviews          map[swapReviewKey]pendingSwap
-	passkeyRegMu         sync.Mutex
-	passkeyRegChallenges map[string]passkeyRegEntry
-	activeWSConns        atomic.Int32
-	activeSSEConns       atomic.Int32
-	startedAt            time.Time
+	stepUpMu       sync.Mutex
+	confirmations  auth.Confirmations
+	swapReviews    map[swapReviewKey]pendingSwap
+	activeWSConns  atomic.Int32
+	activeSSEConns atomic.Int32
+	startedAt      time.Time
 }
 
 func NewHTTPHandler(store *Store, baseURL, publicOrigin string, assets fs.FS) (*HTTPHandler, error) {
@@ -359,14 +357,7 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 	case "/api/v1/security/mainnet-live":
 		h.securityMainnetLiveAPI(w, r)
 		return
-	case "/api/v1/system/restore/verify":
-		if r.Method != http.MethodPost {
-			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-			return
-		}
-		h.handleSystemRestoreVerify(w, r, h.resolveStreamSession(r))
-		return
-	case "/api/v1/system/restore":
+	case "/api/v1/system/restore/verify", "/api/v1/system/restore":
 		if r.Method != http.MethodPost {
 			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
@@ -609,72 +600,8 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 			h.mcpAPI(w, r, token)
 			return
 		}
-		if r.URL.Path == "/api/v1/mcp/tokens" || strings.HasPrefix(r.URL.Path, "/api/v1/mcp/tokens/") {
-			h.mcpTokensAPI(w, r, token)
-			return
-		}
-		if r.URL.Path == "/api/v1/agents/v2" || strings.HasPrefix(r.URL.Path, "/api/v1/agents/v2/") {
-			h.agentsV2API(w, r, token)
-			return
-		}
-		if strings.HasPrefix(r.URL.Path, "/api/v1/market/") {
-			h.marketDataAPI(w, r, token)
-			return
-		}
-		if r.URL.Path == "/api/v1/mcp/clients" || strings.HasPrefix(r.URL.Path, "/api/v1/mcp/clients/") {
-			h.mcpClientsAPI(w, r, token)
-			return
-		}
-		if strings.HasPrefix(r.URL.Path, "/api/v1/intel/") {
-			h.worldIntelAPI(w, r, token)
-			return
-		}
-		if strings.HasPrefix(r.URL.Path, "/api/v1/predictions/") {
-			h.predictionsAPI(w, r, token)
-			return
-		}
-		if strings.HasPrefix(r.URL.Path, "/api/v1/automation/") {
-			h.automationAPI(w, r, token)
-			return
-		}
-		if strings.HasPrefix(r.URL.Path, "/api/v1/lab/") {
-			h.quantLabAPI(w, r, token)
-			return
-		}
-		if strings.HasPrefix(r.URL.Path, "/api/v1/desk/") {
-			h.deskAPI(w, r, token)
-			return
-		}
-		if strings.HasPrefix(r.URL.Path, "/api/v1/trade/") {
-			h.tradeAPI(w, r, token)
-			return
-		}
-		if r.URL.Path == "/api/v1/data-plugins" || strings.HasPrefix(r.URL.Path, "/api/v1/data-plugins/") {
-			h.dataPluginsAPI(w, r, token)
-			return
-		}
-		if r.URL.Path == "/api/v1/settings/service-quotas" {
-			h.handleServiceQuotasAPI(w, r, token)
-			return
-		}
-		if r.URL.Path == "/api/v1/wallets" || strings.HasPrefix(r.URL.Path, "/api/v1/wallets/") {
-			h.walletsAPI(w, r, token)
-			return
-		}
-		if r.URL.Path == "/api/v1/evm" || strings.HasPrefix(r.URL.Path, "/api/v1/evm/") {
-			h.evmWalletsAPI(w, r, token)
-			return
-		}
-		if strings.HasPrefix(r.URL.Path, "/api/v1/solana/") {
-			h.solanaTokensAPI(w, r, token)
-			return
-		}
-		if strings.HasPrefix(r.URL.Path, "/api/v1/system/") {
-			h.systemAdminAPI(w, r, token)
-			return
-		}
-		if r.URL.Path == "/api/v1/tasks" || strings.HasPrefix(r.URL.Path, "/api/v1/tasks/") {
-			h.tasksAPI(w, r, token)
+		if route := workspaceRoute(r.URL.Path); route != nil {
+			route(h, w, r, token)
 			return
 		}
 		if r.URL.Path == "/api/v1/mining" || strings.HasPrefix(r.URL.Path, "/api/v1/mining/") {

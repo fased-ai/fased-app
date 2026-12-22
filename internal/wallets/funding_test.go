@@ -257,17 +257,17 @@ func TestWalletRemovalFreshProof(t *testing.T) {
 	w.RPC.Configured = true
 	w.RPC.Cluster = "devnet"
 	b := balancesStub{wallet: w, balance: custody.BalanceResult{WalletID: w.ID, PublicKey: w.PublicKey, Cluster: w.RPC.Cluster, RemovalVerified: true, Tokens: []custody.TokenBalance{{AmountRaw: 0}, {AmountRaw: 1}}}}
-	if _, n, reasons := RemovalBalance(t.Context(), b, w); n != 1 || len(reasons) != 2 {
-		t.Fatal(n, reasons)
+	if got := CheckRemoval(t.Context(), b, w, Obligations{}); got.TokenCount != 1 || len(got.DeleteBlockingReasons) != 2 {
+		t.Fatal(got.TokenCount, got.DeleteBlockingReasons)
 	}
 	b.balance.RecoveryExported = true
 	b.balance.RemovalDigest = "proof"
 	b.balance.Tokens = nil
-	if got, _, reasons := RemovalBalance(t.Context(), b, w); !got.RemovalVerified || len(reasons) != 0 {
-		t.Fatal(reasons)
+	if got := CheckRemoval(t.Context(), b, w, Obligations{}); !got.BalanceVerified || !got.CanDelete() {
+		t.Fatal(got.DeleteBlockingReasons)
 	}
 	b.balance.Cluster = "mainnet-beta"
-	if got, _, reasons := RemovalBalance(t.Context(), b, w); got.RemovalVerified || got.RemovalDigest != "" || len(reasons) == 0 {
+	if got := CheckRemoval(t.Context(), b, w, Obligations{}); got.BalanceVerified || got.RemovalDigest != "" || got.CanDelete() {
 		t.Fatal("foreign removal proof accepted")
 	}
 }

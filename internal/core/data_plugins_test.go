@@ -250,3 +250,29 @@ func TestUnreadableHeliusProjectsSurviveMutation(t *testing.T) {
 		t.Fatal("corrupt project file was replaced or lost")
 	}
 }
+
+func TestStep6TradingGrants(t *testing.T) {
+	s := fixtureStore(t)
+	enabled, disabled := true, false
+	for _, tc := range []struct {
+		patch dataplugins.DataPluginPatch
+		want  bool
+	}{
+		{dataplugins.DataPluginPatch{Enabled: &enabled, DataFeedEnabled: &enabled}, false},
+		{dataplugins.DataPluginPatch{TradingEnabled: &enabled}, true},
+		{dataplugins.DataPluginPatch{DataFeedEnabled: &disabled}, true},
+		{dataplugins.DataPluginPatch{TradingEnabled: &disabled}, false},
+	} {
+		if _, err := s.feeds.UpdateDataPlugin(t.Context(), "hyperliquid", tc.patch); err != nil {
+			t.Fatal(err)
+		}
+		grants := s.feeds.TradingGrants()
+		if grants["hyperliquid"] != tc.want || grants["lighter"] {
+			t.Fatalf("unexpected grants %v", grants)
+		}
+		grants["hyperliquid"] = !tc.want
+		if s.feeds.TradingGrants()["hyperliquid"] != tc.want {
+			t.Fatal("caller mutated catalog grants")
+		}
+	}
+}

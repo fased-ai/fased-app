@@ -2998,6 +2998,29 @@ func (s *Service) ListPaperPositions(ctx context.Context, status string, limit i
 	return s.store.listPaperPositions(ctx, status, limit)
 }
 
+// ClosedPaperPnL returns only realized results for the same 100-position
+// window as GetSnapshot. Proofs need no account, symbols or live state.
+func (s *Service) ClosedPaperPnL(ctx context.Context, taskID string, cutoff int64) ([]float64, error) {
+	positions, err := s.ListPaperPositions(ctx, "", 100)
+	if err != nil {
+		return nil, err
+	}
+	var results []float64
+	for _, pos := range positions {
+		if taskID != "" && strings.TrimSpace(pos.TaskID) != strings.TrimSpace(taskID) || strings.EqualFold(strings.TrimSpace(pos.Status), "open") {
+			continue
+		}
+		at := pos.ClosedAt
+		if at <= 0 {
+			at = pos.UpdatedAt
+		}
+		if at <= 0 || at >= cutoff {
+			results = append(results, pos.RealizedPnLUSD)
+		}
+	}
+	return results, nil
+}
+
 // GetSnapshot returns unified trade engine state, policy, kill status, and recent plans.
 func (s *Service) GetSnapshot(ctx context.Context) (Snapshot, error) {
 	s.opMu.Lock()

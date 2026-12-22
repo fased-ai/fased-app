@@ -542,3 +542,73 @@ func TestMarketTradeReaderScopes(t *testing.T) {
 		t.Error("missing history fallback")
 	}
 }
+
+func TestMarketReplayStream(t *testing.T) {
+	s, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, q := range []url.Values{
+		{"venue": {"hyperliquid"}, "symbol": {"BTC"}, "interval": {"1m"}, "to": {"1700000000"}},
+		{"subs": {"hyperliquid:BTC:1m"}, "to": {""}},
+	} {
+		stream, _, err := s.OpenChartQuery(t.Context(), q)
+		if stream != nil {
+			stream.Close()
+		}
+		if err == nil || s.bus.SubscriberCount() != 0 {
+			t.Errorf("replay cutoff opened live chart for %v", q)
+		}
+	}
+}
+
+func TestMarketReplayLiquidationWindow(t *testing.T) {
+	s, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	const cutoff = 1700000000000
+	event := LiquidationEvent{ID: "recorded", Venue: VenueHyperliquid, Symbol: "BTC", Base: "BTC", Time: cutoff, Side: "short", Price: 10, Size: 1, NotionalUSD: 10}
+	later, live := event, event
+	later.ID, later.Time = "future", cutoff+1
+	live.ID, live.Time = "live", cutoff-1
+	s.cache.AppendLiquidation(live)
+	if err := s.store.InsertRecordedLiquidations(t.Context(), []LiquidationEvent{event, later}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.QueryLiquidations(t.Context(), "BTC", VenueHyperliquid, cutoff-1000, cutoff, 10)
+	if err != nil || len(got) != 1 || got[0].ID != event.ID {
+		t.Fatalf("recorded cutoff got %+v, %v", got, err)
+	}
+	points, err := s.QueryMarketPoints(t.Context(), MarketPointsQuery{Dataset: "liquidations", Venue: VenueHyperliquid, Base: "BTC", From: cutoff/1000 - 1, To: cutoff / 1000, Limit: 10})
+	if err != nil || points.Source != "recorder-sqlite" || len(points.Points) != 1 || points.Points[0].Meta["id"] != event.ID {
+		t.Fatalf("historical points got %+v, %v", points, err)
+	}
+	if _, err := s.QueryLiquidations(t.Context(), "BTC", VenueHyperliquid, 0, -1, 10); err == nil {
+		t.Error("negative cutoff treated as an unbounded read")
+	}
+}
+
+func TestMarketTopicSnapshotSelection(t *testing.T) {
+	s, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if s.TopicSnapshot(Filter{Type: "candle"}) != nil {
+		t.Fatal("a candle feed scheduled an extra initial read")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, kind := range []string{"allmids", "composite"} {
+		read := s.TopicSnapshot(Filter{Type: kind, Venue: VenueHyperliquid, Symbol: "BTC"})
+		if read == nil {
+			t.Fatalf("%s has no initial read", kind)
+		}
+		if _, ok := read(ctx); ok {
+			t.Errorf("%s delivered after disconnect", kind)
+		}
+	}
+}

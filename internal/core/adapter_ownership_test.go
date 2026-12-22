@@ -97,9 +97,9 @@ func TestAdapterOwnership(t *testing.T) {
 			case *ast.CallExpr:
 				if sel, ok := node.Fun.(*ast.SelectorExpr); ok {
 					switch sel.Sel.Name {
-					case "UpdatePolicy":
+					case "UpdatePolicy", "DeleteWallet", "WithRemovalDigest", "RemovalBalance", "Funded":
 						if name == "wallets.go" {
-							t.Errorf("wallet lifecycle write still in HTTP handler at offset %d", node.Pos())
+							t.Errorf("wallet lifecycle decision %s still in HTTP handler at offset %d", sel.Sel.Name, node.Pos())
 						}
 					case "BuildClusters", "ListAnalysesForStories":
 						if name == "worldintel.go" {
@@ -285,6 +285,13 @@ func TestStep312Ownership(t *testing.T) {
 	for pkg := range deps {
 		check(pkg)
 	}
+	for owner, forbidden := range map[string][]string{"hub": {"agents", "trade"}, "dataplugins": {"tradeaccounts"}} {
+		for _, dep := range deps[owner] {
+			if slices.Contains(forbidden, dep) {
+				t.Errorf("%s still imports %s directly", owner, dep)
+			}
+		}
+	}
 	// Include nested producers even if no file in the top-level package imports them.
 	blocked := map[string][]string{
 		"tasks":      {"trade", "workflows", "tradeexec", "tradeaccounts", "custody", "wallets", "providers", "agents"},
@@ -320,21 +327,25 @@ func TestStep312Ownership(t *testing.T) {
 		}
 	}
 	for file, forbidden := range map[string][]string{
-		"automation.go":           {"writeSSE :="},
-		"worldintel.go":           {"writeSSE :="},
-		"marketdata.go":           {"writeSSE :="},
-		"portfolio_drawdown.go":   {"eng.Store()", "DrawdownAction", "FlattenAllPaperPositions("},
-		"step_up.go":              {"func normalizeStepUpScope(", "func NormalizeOwnerScope("},
-		"solana_tokens.go":        {"strings.Split(rawMints"},
-		"worldintel_runners.go":   {"map[*Store]"},
-		"execution_stage4.go":     {"map[*Store]"},
-		"tasks_http.go":           {"writeSSE :=", "taskBridges", ".ListRevisions(", ".ListReflections(", "DefaultWorkflowGraphForTask(", "GetSnapshot(", "DailyLossMicroUSD("},
-		"notifications_bridge.go": {"eng.Store()"},
-		"agent_tools.go":          {"eng.Store()", "fasedscript.Compile(", "len(in.Rule) > 400"},
-		"agent_market_tools.go":   {"eng.Store().ListTasks(", "JupiterPrice", "https://lite-api.jup.ag/"},
-		"workflow_host.go":        {"eng.Store()", "tasks.ParseRunRejection("},
-		"trade.go":                {"type draftPaperTradeOrderArgs ", "toPaperOrderRequest(", `EmitEvent(ctx, "trade.fill"`},
-		"../workflows/events.go":  {"*tasks.Engine"},
+		"automation.go":             {"writeSSE :="},
+		"worldintel.go":             {"writeSSE :="},
+		"marketdata.go":             {"writeSSE :="},
+		"portfolio_drawdown.go":     {"eng.Store()", "DrawdownAction", "FlattenAllPaperPositions("},
+		"step_up.go":                {"func normalizeStepUpScope(", "func NormalizeOwnerScope("},
+		"solana_tokens.go":          {"strings.Split(rawMints"},
+		"worldintel_runners.go":     {"map[*Store]"},
+		"execution_stage4.go":       {"map[*Store]"},
+		"tasks_http.go":             {"writeSSE :=", "taskBridges", ".ListRevisions(", ".ListReflections(", "DefaultWorkflowGraphForTask(", "GetSnapshot(", "DailyLossMicroUSD("},
+		"notifications_bridge.go":   {"eng.Store()"},
+		"agent_tools.go":            {"eng.Store()", "fasedscript.Compile(", "len(in.Rule) > 400"},
+		"agent_market_tools.go":     {"eng.Store().ListTasks(", "JupiterPrice", "https://lite-api.jup.ag/"},
+		"workflow_host.go":          {"eng.Store()", "tasks.ParseRunRejection("},
+		"trade.go":                  {"type draftPaperTradeOrderArgs ", "toPaperOrderRequest(", `EmitEvent(ctx, "trade.fill"`},
+		"../hub/deployment.go":      {"*tasks.Engine", ".Store()", "*quantlab.Service", "*desk.Service", "*marketdata.Service"},
+		"../hub/export.go":          {".Store()"},
+		"../telegram/workspace.go":  {"*automation.Service", "*tasks.Engine", ".Store()", "*trade.Service", "PayloadJSON", "IsApprovalTainted("},
+		"../dataplugins/catalog.go": {"*marketdata.Service", "*worldintel.Service"},
+		"../workflows/events.go":    {"*tasks.Engine"},
 	} {
 		raw, err := os.ReadFile(file)
 		if err != nil {

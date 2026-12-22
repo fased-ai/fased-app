@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -15,9 +14,10 @@ import (
 )
 
 func isScopedMarketReadPath(method, path string) bool {
-	if method != http.MethodGet {
-		return false
-	}
+	return method == http.MethodGet && isMarketRecorderRead(path)
+}
+
+func isMarketRecorderRead(path string) bool {
 	switch path {
 	case "/api/v1/market/points",
 		"/api/v1/market/composite",
@@ -31,18 +31,6 @@ func isScopedMarketReadPath(method, path string) bool {
 	}
 }
 
-func queryOptionalInt64(raw string) (int64, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return 0, nil
-	}
-	v, err := strconv.ParseInt(trimmed, 10, 64)
-	if err != nil || v < 0 {
-		return 0, errors.New("timestamp parameter must be a non-negative integer")
-	}
-	return v, nil
-}
-
 func (h *HTTPHandler) marketRecorderAPI(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -53,22 +41,27 @@ func (h *HTTPHandler) marketRecorderAPI(
 	ctx context.Context,
 ) {
 	venue := marketdata.EffectiveVenue(q.Get("venue"), q.Get("network"))
+	var from, to int64
+	if isMarketRecorderRead(r.URL.Path) {
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if q.Has("to") && (rel == "composite" || rel == "tpo") {
+			writeError(w, 400, "live overlay does not support a replay cutoff")
+			return
+		}
+		if rel == "points" || rel == "heatmap" || rel == "liquidations" {
+			var err error
+			from, to, err = marketdata.ParseHistoryWindow(q)
+			if err != nil {
+				writeMarketError(w, err)
+				return
+			}
+		}
+	}
 	switch rel {
 	case "points":
-		if r.Method != http.MethodGet {
-			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-			return
-		}
-		fromVal, err := queryOptionalInt64(q.Get("from"))
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		toVal, err := queryOptionalInt64(q.Get("to"))
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
 		limit, err := queryPositiveInt(q.Get("limit"), 200, 2000)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -88,8 +81,8 @@ func (h *HTTPHandler) marketRecorderAPI(
 			Symbol:   strings.TrimSpace(q.Get("symbol")),
 			Base:     strings.TrimSpace(q.Get("base")),
 			Interval: strings.TrimSpace(q.Get("interval")),
-			From:     fromVal,
-			To:       toVal,
+			From:     from,
+			To:       to,
 			Limit:    limit,
 			Format:   format,
 		})
@@ -100,88 +93,40 @@ func (h *HTTPHandler) marketRecorderAPI(
 		writeMarketPointsFormatted(w, format, resp)
 
 	case "composite":
-		if r.Method != http.MethodGet {
-			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-			return
-		}
 		windowSec, err := queryPositiveInt(q.Get("windowSec"), 3600, 86400*7)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		snap, err := svc.GetCrossExchangeComposite(ctx, q.Get("base"), int64(windowSec))
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, snap)
+		writeMarketRead(w, snap, err)
 
 	case "heatmap":
-		if r.Method != http.MethodGet {
-			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-			return
-		}
-		fromSec, err := queryOptionalInt64(q.Get("from"))
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		toSec, err := queryOptionalInt64(q.Get("to"))
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
 		limit, err := queryPositiveInt(q.Get("limit"), 48, 240)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		hm, err := svc.GetOrderbookHeatmap(ctx, venue, q.Get("symbol"), fromSec, toSec, limit)
-		if err != nil {
-			writeMarketError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, hm)
+		hm, err := svc.GetOrderbookHeatmap(ctx, venue, q.Get("symbol"), from, to, limit)
+		writeMarketRead(w, hm, err)
 
 	case "tpo":
-		if r.Method != http.MethodGet {
-			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-			return
-		}
 		limit, err := queryPositiveInt(q.Get("limit"), 48, 200)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		profile, err := svc.ComputeTPOProfile(ctx, venue, q.Get("symbol"), q.Get("interval"), limit)
-		if err != nil {
-			writeMarketError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, profile)
+		writeMarketRead(w, profile, err)
 
 	case "liquidations":
-		if r.Method != http.MethodGet {
-			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-			return
-		}
-		fromMs, err := queryOptionalInt64(q.Get("from"))
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		toMs, err := queryOptionalInt64(q.Get("to"))
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
 		limit, err := queryPositiveInt(q.Get("limit"), 100, 500)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		base := marketdata.NormalizeBaseAsset(q.Get("base"))
-		liqs, err := svc.GetLiquidations(ctx, base, venue, fromMs, toMs, limit)
+		liqs, err := svc.QueryLiquidations(ctx, base, venue, from, to, limit)
 		if err != nil {
 			writeMarketError(w, err)
 			return
@@ -197,10 +142,6 @@ func (h *HTTPHandler) marketRecorderAPI(
 		})
 
 	case "recorder/status":
-		if r.Method != http.MethodGet {
-			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-			return
-		}
 		st, err := svc.RecorderStatus(ctx)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "recorder status unavailable")

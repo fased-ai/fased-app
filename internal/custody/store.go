@@ -109,6 +109,8 @@ type Service struct {
 	kdfThreads         uint8
 }
 
+const signerDBOptions = "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)"
+
 func sqliteURI(path string) string {
 	slashPath := filepath.ToSlash(path)
 	if runtime.GOOS == "windows" && !strings.HasPrefix(slashPath, "/") {
@@ -157,7 +159,7 @@ func NewService(cfg Config) (*Service, error) {
 	}
 
 	dbPath := filepath.Join(dir, custodyDBName)
-	dsn := sqliteURI(dbPath) + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)"
+	dsn := sqliteURI(dbPath) + signerDBOptions
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		clear(masterKey)

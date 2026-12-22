@@ -93,8 +93,8 @@ func TestParseStreamTopicHIP3AndHLUser(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parseStreamTopic(%q) unexpected error: %v", tc.raw, err)
 		}
-		if got.kind != tc.wantKind || got.venue != tc.wantVen || got.symbol != tc.wantSym ||
-			got.interval != tc.wantIv || got.style != tc.wantSt ||
+		if got.kind != tc.wantKind || got.market.Venue != tc.wantVen || got.market.Symbol != tc.wantSym ||
+			got.market.Interval != tc.wantIv || got.market.Style != tc.wantSt ||
 			got.hlUserAcct != tc.wantAcct || got.hlUserVault != tc.wantVlt {
 			t.Fatalf("parseStreamTopic(%q) = %+v", tc.raw, got)
 		}

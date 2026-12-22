@@ -4,6 +4,7 @@ import (
 	"context"
 	"regexp"
 
+	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/automation"
 )
 
@@ -115,15 +116,6 @@ type Update struct {
 	CallbackQuery *CallbackQuery `json:"callback_query,omitempty"`
 }
 
-// PendingApprovalBrief summarizes a queued Agent V2 approval without sensitive payload fields.
-type PendingApprovalBrief struct {
-	ID           string `json:"id"`
-	ToolName     string `json:"toolName"`
-	Title        string `json:"title"`
-	Summary      string `json:"summary"`
-	AllowButtons bool   `json:"allowButtons"`
-}
-
 // StatusSnapshot reports live automation and workspace status for /status.
 type StatusSnapshot struct {
 	InstanceID       string                  `json:"instanceId"`
@@ -146,7 +138,7 @@ type CommandReply struct {
 type ControllerHooks interface {
 	StatusSummary(ctx context.Context) (StatusSnapshot, error)
 	ListRecentAlerts(ctx context.Context, limit int) ([]automation.Notification, error)
-	ListPendingApprovals(ctx context.Context) ([]PendingApprovalBrief, error)
+	ListPendingApprovals(ctx context.Context) ([]agents.PendingApprovalBrief, error)
 	ResolveApproval(ctx context.Context, id, decision, note string) (string, error)
 	SetAutomationState(ctx context.Context, action, reason, actor string) (automation.ControlState, error)
 }

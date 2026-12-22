@@ -2069,8 +2069,11 @@ export async function fetchCandles(
   if (typeof opts?.from === "number" && opts.from > 0) {
     q.set("from", String(Math.floor(opts.from)));
   }
-  if (typeof opts?.to === "number" && opts.to > 0) {
-    q.set("to", String(Math.floor(opts.to)));
+  if (opts?.to !== undefined) {
+    const cutoff = Math.floor(opts.to);
+    if (!Number.isSafeInteger(cutoff) || cutoff <= 0)
+      throw new Error("Invalid candle history cutoff");
+    q.set("to", String(cutoff));
   }
   if (opts?.pool?.trim()) {
     q.set("pool", opts.pool.trim());
@@ -2084,10 +2087,11 @@ export async function fetchCandles(
   if (opts?.network === "testnet") {
     q.set("network", "testnet");
   }
-  return client.request<CandleSeries>(
+  // Share in-flight work only. The chart series cache owns freshness.
+  return readMarketSnapshot<CandleSeries>(
+    client,
     `market/candles?${q.toString()}`,
-    "GET",
-    undefined,
+    0,
     signal,
   );
 }

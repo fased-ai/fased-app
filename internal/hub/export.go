@@ -65,7 +65,7 @@ func (s *Deployment) ExportTask(ctx context.Context, taskID, authorName, descrip
 	if err != nil {
 		return Package{}, err
 	}
-	t, err := eng.Store().GetTask(ctx, taskID)
+	t, err := eng.GetTask(ctx, taskID)
 	if err != nil {
 		return Package{}, errors.New("task not found")
 	}
@@ -78,7 +78,7 @@ func (s *Deployment) ExportTask(ctx context.Context, taskID, authorName, descrip
 		payloadObj.ForkedFrom = &cp
 	}
 
-	revs, _ := eng.Store().ListRevisions(ctx, t.ID, 10)
+	revs, _ := eng.ListRevisions(ctx, t.ID, 10)
 	verified4Gate := false
 	var gateProof *QuantLab4GateProof
 	for _, r := range revs {

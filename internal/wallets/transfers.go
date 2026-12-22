@@ -241,6 +241,15 @@ type PolicyChange struct {
 	ExpectedPolicyHash string                     `json:"expectedPolicyHash"`
 }
 
+// SettingsProof reserves archiving and starting a drain for their own commands.
+// The existing Resume action clears draining with a bound owner proof.
+func (p PolicyChange) SettingsProof(cur custody.WalletPublic) (string, error) {
+	if p.Policy.Archived != cur.Policy.Archived || (p.Policy.Draining && !cur.Policy.Draining) {
+		return "", fmt.Errorf("%w: use the wallet lifecycle command", custody.ErrPolicyDenied)
+	}
+	return custody.PolicyProof(cur, p.Policy, p.Connections), nil
+}
+
 func (p PolicyChange) Apply(ctx context.Context, svc custody.Backend, id string) (custody.WalletPublic, error) {
 	if p.Connections != nil {
 		return svc.UpdatePolicyAndConnections(ctx, id, p.Policy, *p.Connections, p.ConfirmLoosen, p.ExpectedPolicyHash, "owner")

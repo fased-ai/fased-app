@@ -17,6 +17,98 @@ import (
 	"github.com/fased-ai/fased-app/internal/tradeexec"
 )
 
+func TestTradeControllerColdRejections(t *testing.T) {
+	s := fixtureStore(t)
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+	for _, tc := range []struct {
+		method, path, csrf string
+		status             int
+	}{
+		{http.MethodPost, "state", csrf, 405},
+		{http.MethodGet, "orders", csrf, 405},
+		{http.MethodPost, "orders", "", 403},
+		{http.MethodPost, "orders/id/extra/cancel", csrf, 404},
+		{http.MethodPost, "orders//cancel", csrf, 404},
+		{http.MethodPost, "bots/id/start/extra", csrf, 404},
+		{http.MethodGet, "unknown", csrf, 404},
+	} {
+		resp := stage4Req(ts.Config.Handler, tc.method, ts.URL, "/api/v1/trade/"+tc.path, "{}", token, ts.URL, tc.csrf)
+		if resp.Code != tc.status || !json.Valid(resp.Body.Bytes()) {
+			t.Errorf("%s %s: got %d, want %d and one JSON response", tc.method, tc.path, resp.Code, tc.status)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(s.dir, "trade", "trade.sqlite")); !os.IsNotExist(err) {
+		t.Error("rejected routes opened the trade ledger")
+	}
+}
+
+func TestTradeControllerBotStartReview(t *testing.T) {
+	s := fixtureStore(t)
+	ctx := t.Context()
+	// No executor or scheduler. Only the selected bot's saved identity is needed.
+	svc, err := trade.NewService(trade.Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.tradeSvc = svc
+	bot, err := svc.CreateBot(ctx, trade.CreateBotRequest{Name: "Review", Kind: trade.BotKindAIAgent, AgentID: "test", Venue: "lighter", Symbol: "ETH", AccountID: "venue:example", ExecutionMode: trade.ExecutionModeLive, MaxNotionalUSD: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+	for _, action := range []string{"start", trade.BotStatusRunning} {
+		resp := stage4Req(ts.Config.Handler, http.MethodPost, ts.URL, "/api/v1/trade/bots/"+bot.ID+"/"+action, "{}", token, ts.URL, csrf)
+		if resp.Code != 403 {
+			t.Errorf("unapproved %s returned %d", action, resp.Code)
+		}
+	}
+	bots, err := svc.ListBots(ctx)
+	if err != nil || len(bots) != 1 || bots[0].Status != trade.BotStatusPaused || bots[0].DeploymentID != "" {
+		t.Error("unapproved bot changed deployment")
+	}
+}
+
+func TestTradeControllerExplicitStop(t *testing.T) {
+	s := fixtureStore(t)
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+	ctx := t.Context()
+	if _, err := s.syncGlobalKill(ctx, true, "hold", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{`{}`, `{"reason":"missing decision"}`, `{"active":null}`} {
+		resp := stage4Req(ts.Config.Handler, http.MethodPost, ts.URL, "/api/v1/trade/kill", body, token, ts.URL, csrf)
+		if resp.Code != 400 || !s.isGlobalKillActive(ctx) {
+			t.Errorf("ambiguous stop request %s returned %d, active=%v", body, resp.Code, s.isGlobalKillActive(ctx))
+		}
+	}
+}
+
+func TestTradeControllerFreezeParity(t *testing.T) {
+	s := fixtureStore(t)
+	ts, token, _ := startV2HTTPTestServer(t, s)
+	ctx := t.Context()
+	cs, err := s.custodyBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = cs.SetGlobalFreeze(ctx, true, "hold", "vault-owner"); err != nil {
+		t.Fatal(err)
+	}
+	resp := stage4Req(ts.Config.Handler, http.MethodGet, ts.URL, "/api/v1/trade/state", "", token, "", "")
+	var state trade.Snapshot
+	if resp.Code != 200 || json.Unmarshal(resp.Body.Bytes(), &state) != nil || !state.KillSwitchActive || state.SignerFreeze != "independent" {
+		t.Fatal("HTTP lost independent freeze")
+	}
+	v, err := readMCPResource(ctx, s, "fased://trade/state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, ok := v.(trade.Snapshot)
+	if !ok || snap.SignerFreeze != state.SignerFreeze || !snap.KillSwitchActive {
+		t.Errorf("MCP signer freeze %q, active=%v", snap.SignerFreeze, snap.KillSwitchActive)
+	}
+}
+
 func TestUnifiedTradeEngineHTTPKillPropagationAndMCP(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
@@ -73,6 +165,22 @@ func TestUnifiedTradeEngineHTTPKillPropagationAndMCP(t *testing.T) {
 	trResp.Body.Close()
 	if trPlan.ID == "" || trPlan.TrailingStopPrice <= 0 || !trPlan.Simulated {
 		t.Fatalf("unexpected trailing_atr plan: %+v", trPlan)
+	}
+
+	// Editing a simulated plan preserves its identity and never adds a fill.
+	patch := stage4Req(ts.Config.Handler, http.MethodPatch, ts.URL, "/api/v1/trade/orders/"+trPlan.ID, `{"trailingStopPrice":1}`, token, ts.URL, csrf)
+	var changed trade.OrderPlan
+	if patch.Code != 200 || json.Unmarshal(patch.Body.Bytes(), &changed) != nil || changed.ID != trPlan.ID || !changed.Simulated || changed.FilledQty != trPlan.FilledQty || changed.TrailingStopPrice != 1 {
+		t.Errorf("paper price edit did not preserve order and fills (HTTP %d)", patch.Code)
+	}
+	for _, path := range []string{"orders/missing", "orders/missing/cancel"} {
+		method := http.MethodPatch
+		if strings.HasSuffix(path, "/cancel") {
+			method = http.MethodPost
+		}
+		if got := stage4Req(ts.Config.Handler, method, ts.URL, "/api/v1/trade/"+path, `{"entryPrice":2}`, token, ts.URL, csrf); got.Code != 404 {
+			t.Errorf("%s: %d", path, got.Code)
+		}
 	}
 
 	// Evaluate active plans endpoint succeeds.

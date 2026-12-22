@@ -74,6 +74,16 @@ func (b Binding) Network() string {
 	return b.Account.Network
 }
 
+// BindManual accepts only owner-originated live orders on the interactive path.
+// Bot and agent orders have their own grant checks at the execution boundary.
+func (s Service) BindManual(ctx context.Context, req trade.OrderRequest) (Binding, error) {
+	if req.ExecutionMode == trade.ExecutionModeLive && (req.Mode == trade.ModeBot || req.Mode == trade.ModeAIAgent ||
+		req.BotID != "" || req.AgentID != "" || req.Source == trade.SourceBot || req.Source == trade.SourceAIAgent) {
+		return Binding{}, errors.New("autonomous bot/agent modes cannot be invoked via manual order HTTP endpoint")
+	}
+	return s.Bind(ctx, req)
+}
+
 func (s Service) Bind(ctx context.Context, req trade.OrderRequest) (Binding, error) {
 	if err := ctx.Err(); err != nil {
 		return Binding{}, err
@@ -273,14 +283,6 @@ func (s Service) eligible(ctx context.Context, req trade.OrderRequest) ([]TradeA
 
 func walletDigest(w custody.WalletPublic) string {
 	return tradeAccountDigest(w.ID, w.Handle, w.PublicKey, w.Role, w.Custody, w.RPC.Cluster, w.RPC.GenesisHash, w.Policy, w.Connections)
-}
-
-type Provider struct{ Enabled, Trading, SupportsTrading bool }
-type ProviderPermissions map[string]Provider
-
-func (p ProviderPermissions) Fact(v VenueAccountPublic) VenueFact {
-	feed := p[v.Venue]
-	return VenueFact{VenueAccountPublic: v, Trading: v.Supported() && feed.Enabled && feed.SupportsTrading && feed.Trading}
 }
 
 func (v VenueAccountPublic) Supported() bool {

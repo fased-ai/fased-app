@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +27,7 @@ type Service struct {
 	now           func() time.Time
 	mu            sync.Mutex
 	configMu      sync.Mutex
+	grantVersion  atomic.Uint64
 	deliveries    []DeliveryReceipt
 	pollingActive atomic.Bool
 	lastOffset    int64
@@ -208,18 +210,22 @@ func (s *Service) SaveConfig(ctx context.Context, in ConfigInput) (ConfigView, e
 		}
 	}
 
-	if in.ClearToken {
-		if err := s.secrets.DeleteSealedValue(ctx, telegramTokenKey); err != nil {
-			return ConfigView{}, err
-		}
-	} else if validatedToken != "" {
-		if err := s.secrets.SetSealedValue(ctx, telegramTokenKey, validatedToken); err != nil {
-			return ConfigView{}, err
-		}
-	}
-
 	s.configMu.Lock()
 	rec := s.loadRecord(ctx)
+	// Invalidate outstanding polls before changing their authority. Never hold
+	// the configuration lock while waiting for Telegram or executing a hook.
+	if rec.Enabled != in.Enabled || !slices.Equal(rec.AllowedChatIDs, chats) || in.ClearToken || validatedToken != "" {
+		s.grantVersion.Add(1)
+	}
+	if in.ClearToken {
+		err = s.secrets.DeleteSealedValue(ctx, telegramTokenKey)
+	} else if validatedToken != "" {
+		err = s.secrets.SetSealedValue(ctx, telegramTokenKey, validatedToken)
+	}
+	if err != nil {
+		s.configMu.Unlock()
+		return ConfigView{}, err
+	}
 	rec.Enabled = in.Enabled
 	rec.AllowedChatIDs = chats
 	rec.MinUrgency = in.MinUrgency
@@ -395,54 +401,58 @@ func boolStatus(authorized bool) string {
 	return "rejected"
 }
 
-func (s *Service) loadOffset(ctx context.Context) int64 {
+func (s *Service) loadOffset(ctx context.Context) (int64, error) {
 	s.mu.Lock()
-	mem := s.lastOffset
-	s.mu.Unlock()
-	if mem > 0 {
-		return mem
+	defer s.mu.Unlock()
+	if s.lastOffset > 0 {
+		return s.lastOffset, nil
 	}
 	raw, ok, err := s.secrets.GetSealedValue(ctx, telegramOffsetKey)
 	if err != nil || !ok {
-		return 0
+		return 0, err
 	}
-	parsed, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
-	if err != nil || parsed < 0 {
-		return 0
+	offset, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil || offset < 0 {
+		return 0, errors.New("invalid Telegram offset")
 	}
-	s.mu.Lock()
-	if parsed > s.lastOffset {
-		s.lastOffset = parsed
-	}
-	s.mu.Unlock()
-	return parsed
+	s.lastOffset = offset
+	return offset, nil
 }
 
-func (s *Service) saveOffset(ctx context.Context, nextOffset int64) {
+// Claim before dispatch. Only a durable advance admits a command, even for
+// overlapping polls. A revoked update is consumed without running its hook.
+func (s *Service) claimUpdate(ctx context.Context, id int64) (bool, error) {
 	s.mu.Lock()
-	if nextOffset <= s.lastOffset {
-		s.mu.Unlock()
-		return
+	defer s.mu.Unlock()
+	next := id + 1
+	if next <= s.lastOffset {
+		return false, nil
 	}
-	s.lastOffset = nextOffset
-	s.mu.Unlock()
-	_ = s.secrets.SetSealedValue(ctx, telegramOffsetKey, strconv.FormatInt(nextOffset, 10))
+	if err := s.secrets.SetSealedValue(ctx, telegramOffsetKey, strconv.FormatInt(next, 10)); err != nil {
+		return false, err
+	}
+	s.lastOffset = next
+	return true, nil
 }
 
 // PollOnce polls pending Telegram Bot API updates and routes authorized commands/callbacks.
 func (s *Service) PollOnce(ctx context.Context) error {
 	s.configMu.Lock()
+	grant := s.grantVersion.Load()
 	rec := s.loadRecord(ctx)
 	s.configMu.Unlock()
 	if !rec.Enabled || len(rec.AllowedChatIDs) == 0 {
 		return nil
 	}
 	tok, hasTok, err := s.secrets.GetSealedValue(ctx, telegramTokenKey)
-	if err != nil || !hasTok || tok == "" {
+	if err != nil || !hasTok || tok == "" || grant != s.grantVersion.Load() {
 		return nil
 	}
 
-	offset := s.loadOffset(ctx)
+	offset, err := s.loadOffset(ctx)
+	if err != nil {
+		return err
+	}
 	pollTimeout := 10
 	if s.fixtureMode {
 		pollTimeout = 0
@@ -458,13 +468,14 @@ func (s *Service) PollOnce(ctx context.Context) error {
 	s.recordPollOutcome(ctx, nowSec, "")
 
 	hooks := s.getHooks()
-	maxNextOffset := offset
 	for _, upd := range updates {
-		if upd.UpdateID+1 > maxNextOffset {
-			maxNextOffset = upd.UpdateID + 1
+		claimed, err := s.claimUpdate(ctx, upd.UpdateID)
+		if err != nil {
+			return err
 		}
-		// Advance monotonic offset before side effects so crash/restart never replays.
-		s.saveOffset(ctx, maxNextOffset)
+		if !claimed {
+			continue
+		}
 
 		var chatID, fromID int64
 		var rawText, cbData, cbID string
@@ -488,6 +499,9 @@ func (s *Service) PollOnce(ctx context.Context) error {
 			continue
 		}
 
+		if grant != s.grantVersion.Load() {
+			continue
+		}
 		reply := ExecuteCommand(ctx, hooks, rec.AllowedChatIDs, chatID, fromID, rawText, cbData)
 		s.appendReceipt(DeliveryReceipt{
 			Kind:      "poll-command",
@@ -496,6 +510,9 @@ func (s *Service) PollOnce(ctx context.Context) error {
 			Status:    boolStatus(reply.Authorized),
 			CreatedAt: s.now().UTC().Unix(),
 		})
+		if grant != s.grantVersion.Load() {
+			continue
+		}
 		if cbID != "" {
 			ack := "Unauthorized"
 			if reply.Authorized {
@@ -503,7 +520,7 @@ func (s *Service) PollOnce(ctx context.Context) error {
 			}
 			_ = s.client.answerCallbackQuery(ctx, tok, cbID, ack)
 		}
-		if reply.Authorized && reply.Text != "" {
+		if reply.Authorized && reply.Text != "" && grant == s.grantVersion.Load() {
 			_ = s.client.sendMessage(ctx, tok, chatID, reply.Text, reply.Buttons)
 		}
 	}
