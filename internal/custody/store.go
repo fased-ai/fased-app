@@ -151,6 +151,11 @@ func NewService(cfg Config) (*Service, error) {
 	}
 
 	ctxInit, cancelInit := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := recoverRestoreSeal(ctxInit, dir, cfg); err != nil {
+		cancelInit()
+		releaseVaultLock(lockFile)
+		return nil, err
+	}
 	masterKey, kekProt, err := loadOrCreateMasterKeyWithKEK(ctxInit, dir, cfg)
 	cancelInit()
 	if err != nil {

@@ -2,6 +2,7 @@ package custody
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/binary"
 	"encoding/json"
@@ -19,6 +20,7 @@ import (
 )
 
 const (
+	restoreIDHeader = "X-Fased-Restore-ID"
 	// MaxCustodyRestoreSQLiteBytes bounds streamed custody.sqlite restore uploads (512 MiB).
 	MaxCustodyRestoreSQLiteBytes int64 = 512 * 1024 * 1024
 	maxCustodyBackupHeaderBytes        = 64 * 1024
@@ -258,6 +260,28 @@ func (s *Service) RestoreCustodyBackup(ctx context.Context, srcSQLite io.Reader,
 	// Keep the live identity and proofs intact until both the replacement
 	// database and the destination keyring have accepted the restore.
 	dbPath := filepath.Join(s.dir, custodyDBName)
+	// Persist only the protected envelope before moving the database. A
+	// reboot can then authenticate either generation without creating a vault.
+	seal := filepath.Join(s.dir, sealedMasterKeyName)
+	pending := seal + ".pending"
+	protected := s.kekProtection != KEKFileDevOnly
+	if protected {
+		kek, protection, e := resolveSigningKEK(ctx, s.dir, s.cfg, false)
+		defer clear(kek)
+		if e != nil {
+			return CustodyBackupMeta{}, e
+		}
+		if e = ctx.Err(); e != nil {
+			return CustodyBackupMeta{}, e
+		}
+		if kek == nil || protection != s.kekProtection {
+			return CustodyBackupMeta{}, ErrProtectedKEKUnavailable
+		}
+		if e = sealMasterKeyEnvelope(pending, protection, kek, rawMasterKey); e != nil {
+			return CustodyBackupMeta{}, e
+		}
+		defer os.Remove(pending)
+	}
 	var plan backup.Restore
 	plan.Add(tmpPath, dbPath, -1, -1, true)
 	candidate := Service{masterKey: rawMasterKey, now: s.now, idleLockAfter: s.cfg.IdleLockTimeout}
@@ -270,7 +294,14 @@ func (s *Service) RestoreCustodyBackup(ctx context.Context, srcSQLite io.Reader,
 		candidate.db = db
 		if err = candidate.initSignerMetaLocked(ctx); err == nil {
 			// Final fallible operation. Nothing after this may reject the new identity.
-			candidate.kekProtection, err = ResealMasterKey(ctx, filepath.Dir(s.dir), s.cfg, rawMasterKey)
+			if protected {
+				candidate.kekProtection = s.kekProtection
+				if err = ctx.Err(); err == nil {
+					err = os.Rename(pending, seal)
+				}
+			} else {
+				candidate.kekProtection, err = ResealMasterKey(ctx, filepath.Dir(s.dir), s.cfg, rawMasterKey)
+			}
 		}
 		if err != nil {
 			clear(candidate.auditHMACKey)
@@ -435,20 +466,41 @@ func (c *SocketClient) RestoreCustodyBackup(ctx context.Context, srcSQLite io.Re
 		_ = pr.Close()
 		return CustodyBackupMeta{}, err
 	}
+	id := rand.Text()
+	req.Header.Set(restoreIDHeader, id)
 	req.Header.Set("Content-Type", "application/octet-stream")
 	if proof := OwnerProofFromContext(ctx); proof != "" {
 		req.Header.Set(ownerProofHeader, proof)
 	}
 	streamClient := &http.Client{Transport: c.client.Transport, Timeout: 2 * time.Minute}
-	resp, err := streamClient.Do(req)
+	meta, definitive, err := restoreResponse(streamClient, req)
+	_ = pr.Close()
+	if definitive {
+		return meta, err
+	}
+	// The signer may already have committed. Never replay the POST or its proof.
+	check, cancelCheck := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancelCheck()
+	lookup, e := http.NewRequestWithContext(check, http.MethodGet, req.URL.String(), nil)
+	if e != nil {
+		return CustodyBackupMeta{}, e
+	}
+	lookup.Header.Set(restoreIDHeader, id)
+	if receipt, _, e := restoreResponse(streamClient, lookup); e == nil {
+		return receipt, nil
+	}
+	return CustodyBackupMeta{}, fmt.Errorf("signer restore unconfirmed, verify the signer before retrying: %w", err)
+}
+
+func restoreResponse(client *http.Client, req *http.Request) (CustodyBackupMeta, bool, error) {
+	resp, err := client.Do(req)
 	if err != nil {
-		_ = pr.Close()
-		return CustodyBackupMeta{}, fmt.Errorf("signer daemon unreachable at %s: %w", c.sockPath, err)
+		return CustodyBackupMeta{}, false, err
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
 	if err != nil {
-		return CustodyBackupMeta{}, err
+		return CustodyBackupMeta{}, false, err
 	}
 	if resp.StatusCode >= 400 {
 		var errEnv struct {
@@ -456,15 +508,16 @@ func (c *SocketClient) RestoreCustodyBackup(ctx context.Context, srcSQLite io.Re
 			Code  string `json:"code"`
 		}
 		if json.Unmarshal(raw, &errEnv) == nil && (errEnv.Error != "" || errEnv.Code != "") {
-			return CustodyBackupMeta{}, mapSentinelCode(errEnv.Code, errEnv.Error)
+			return CustodyBackupMeta{}, true, mapSentinelCode(errEnv.Code, errEnv.Error)
 		}
-		return CustodyBackupMeta{}, fmt.Errorf("signer daemon HTTP %d", resp.StatusCode)
+		return CustodyBackupMeta{}, true, fmt.Errorf("signer daemon HTTP %d", resp.StatusCode)
 	}
 	var out struct {
-		Meta CustodyBackupMeta `json:"meta"`
+		OK   bool               `json:"ok"`
+		Meta *CustodyBackupMeta `json:"meta"`
 	}
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return CustodyBackupMeta{}, err
+	if json.Unmarshal(raw, &out) != nil || !out.OK || out.Meta == nil {
+		return CustodyBackupMeta{}, false, errors.New("incomplete signer restore response")
 	}
-	return out.Meta, nil
+	return *out.Meta, true, nil
 }

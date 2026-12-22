@@ -4,6 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"net/http"
+
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -86,4 +90,141 @@ func TestRestoreSignerInterruptedKeyring(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(open(cfg), bundle.MasterKey)
+}
+
+type lostRestoreReply struct {
+	next    http.RoundTripper
+	lookups int
+	posts   int
+}
+
+func (l *lostRestoreReply) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method == http.MethodGet {
+		l.lookups++
+	}
+	resp, err := l.next.RoundTrip(req)
+	if req.Method == http.MethodPost {
+		l.posts++
+		if err == nil && resp.StatusCode == http.StatusOK {
+			_ = resp.Body.Close()
+			return nil, io.ErrUnexpectedEOF
+		}
+	}
+	return resp, err
+}
+
+func TestRestoreLostReply(t *testing.T) {
+	open := func(id byte) *Service {
+		svc, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true, KEKSource: m31KEKSource{key: bytes.Repeat([]byte{id}, 32)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = svc.Close() })
+		return svc
+	}
+	src, dst := open(1), open(2)
+	var snap bytes.Buffer
+	b, err := src.ExportCustodyBackup(t.Context(), &snap, CustodyBackupOptions{}, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(b.MasterKey)
+	server, err := StartSocketServer(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close(context.Background())
+	client, err := NewSocketClient(server.sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := &lostRestoreReply{next: client.client.Transport}
+	client.client.Transport = transport
+	defer func() { client.client.Transport = transport.next; _ = client.Close() }()
+	meta, err := client.RestoreCustodyBackup(t.Context(), bytes.NewReader(snap.Bytes()), b.MasterKey, "fixture")
+	dst.mu.Lock()
+	matched := bytes.Equal(dst.masterKey, b.MasterKey)
+	dst.mu.Unlock()
+	if !matched {
+		t.Fatal("signer did not commit", err)
+	}
+	if err != nil || transport.posts != 1 || transport.lookups != 1 || meta != b.Meta {
+		t.Fatalf("lost response must reconcile committed restore without replay: %v (posts %d)", err, transport.posts)
+	}
+	for _, id := range []string{"", "another-restore"} {
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://fased-signer/v1/owner/custody-restore", nil)
+		req.Header.Set(restoreIDHeader, id)
+		resp, e := client.client.Do(req)
+		if e != nil {
+			t.Fatal(e)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("unexpected receipt for unrelated attempt: %d", resp.StatusCode)
+		}
+	}
+}
+
+func TestInterruptedRestoreSeal(t *testing.T) {
+	for _, state := range []string{"prior", "missing", "incoming", "unrelated"} {
+		t.Run(state, func(t *testing.T) {
+			kek := bytes.Repeat([]byte{7}, 32)
+			cfg := Config{DataDir: t.TempDir(), RequireOSKEK: true, KEKSource: m31KEKSource{key: kek}}
+			s, err := NewService(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := bytes.Clone(s.masterKey)
+			defer clear(key)
+			if err = s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(s.dir, sealedMasterKeyName)
+			pending := path + ".pending"
+			db := filepath.Join(s.dir, custodyDBName)
+			other := bytes.Repeat([]byte{6}, 32)
+			next := other
+			if state == "incoming" {
+				next = key
+			}
+			if state == "incoming" || state == "unrelated" {
+				if err = sealMasterKeyEnvelope(path, KEKOSKeychain, kek, bytes.Repeat([]byte{5}, 32)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err = sealMasterKeyEnvelope(pending, KEKOSKeychain, kek, next); err != nil {
+				t.Fatal(err)
+			}
+			if state == "missing" {
+				if err = os.Rename(db, db+".prior"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reopened, err := NewService(cfg)
+			if reopened != nil {
+				defer reopened.Close()
+			}
+			if state == "missing" || state == "unrelated" {
+				if err == nil {
+					t.Fatal("unexpected startup with unverified database")
+				}
+				if _, e := os.Stat(pending); e != nil {
+					t.Fatal("lost recovery seal", e)
+				}
+				if _, e := os.Stat(db); state == "missing" && !os.IsNotExist(e) {
+					t.Fatal("created replacement vault")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(reopened.masterKey, key) {
+				t.Fatal("wrong signer identity")
+			}
+			if _, e := os.Stat(pending); !os.IsNotExist(e) {
+				t.Fatal("stale restore seal")
+			}
+		})
+	}
 }

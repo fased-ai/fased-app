@@ -236,6 +236,40 @@ func isSemverDowngrade(current, next string) bool {
 	return false
 }
 
+// CheckRollbackState runs before service shutdown or replacement. A valid
+// generation digest does not establish reader or protected signer compatibility.
+func CheckRollbackState(data, previous string) error {
+	if _, err := os.Lstat(filepath.Join(data, "core.sqlite")); !errors.Is(err, os.ErrNotExist) {
+		if err != nil {
+			return err
+		}
+		if _, ok := parseSemverTriple(previous); !ok || isSemverDowngrade("0.1.11", previous) {
+			return errors.New("previous reader is incompatible with current Core state")
+		}
+	}
+	protected, err := ProtectedLocalSigner(data)
+	if err != nil {
+		return err
+	}
+	if protected {
+		if _, ok := parseSemverTriple(previous); !ok || isSemverDowngrade("0.7.7", previous) {
+			return errors.New("previous Linux Local version cannot safely recover the protected signer")
+		}
+	}
+	return nil
+}
+
+func ProtectedLocalSigner(data string) (bool, error) {
+	if runtime.GOOS != "linux" {
+		return false, nil
+	}
+	_, err := os.Lstat(filepath.Join(data, "signer-vault", "signer-master.key.sealed"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 func Install(ctx context.Context, paths Paths, options Options) (Manifest, error) {
 	if err := validateProviderFixtureOptions(options); err != nil {
 		return Manifest{}, err

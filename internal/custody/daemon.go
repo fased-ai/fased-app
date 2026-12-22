@@ -25,16 +25,19 @@ import (
 // (or an explicit runtime socket path) guarded by OS SO_PEERCRED UID verification.
 // Raw private keys are NEVER exposed across IPC.
 type SocketServer struct {
-	svc            *Service
-	sockPath       string
-	allowedPeerUID int
-	isOwnerSocket  bool
-	listener       net.Listener
-	httpSrv        *http.Server
-	mu             sync.Mutex
-	bootstrapMu    sync.Mutex
-	bootstrapFails int
-	closed         bool
+	svc             *Service
+	sockPath        string
+	allowedPeerUID  int
+	isOwnerSocket   bool
+	listener        net.Listener
+	httpSrv         *http.Server
+	mu              sync.Mutex
+	bootstrapMu     sync.Mutex
+	restoreMu       sync.Mutex
+	lastRestoreID   string
+	lastRestoreMeta CustodyBackupMeta
+	bootstrapFails  int
+	closed          bool
 }
 
 // StartSocketServer starts the isolated Unix socket custody server inside signer-vault/ for the current UID.
@@ -2315,6 +2318,23 @@ func (s *SocketServer) handleOwnerCustodyBackup(w http.ResponseWriter, r *http.R
 }
 
 func (s *SocketServer) handleOwnerCustodyRestore(w http.ResponseWriter, r *http.Request) {
+	id := r.Header.Get(restoreIDHeader)
+	if len(id) > 64 {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	// Serialize the read-only receipt lookup with commit, including a client
+	// disconnect while the signer is still completing the restore.
+	s.restoreMu.Lock()
+	defer s.restoreMu.Unlock()
+	if r.Method == http.MethodGet {
+		if id == "" || id != s.lastRestoreID {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		writeSockJSON(w, http.StatusOK, map[string]any{"ok": true, "meta": s.lastRestoreMeta})
+		return
+	}
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
@@ -2341,6 +2361,7 @@ func (s *SocketServer) handleOwnerCustodyRestore(w http.ResponseWriter, r *http.
 		writeSockErr(w, err)
 		return
 	}
+	s.lastRestoreID, s.lastRestoreMeta = id, meta
 	writeSockJSON(w, http.StatusOK, map[string]any{"ok": true, "meta": meta})
 }
 
