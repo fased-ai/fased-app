@@ -460,7 +460,7 @@ func (s *Service) QueryLiquidations(ctx context.Context, base, venue string, fro
 		}
 		venue = v
 	}
-	return s.store.QueryRecordedLiquidations(ctx, venue, NormalizeBaseAsset(base), fromMs, toMs, limit)
+	return s.store.queryRecordedLiquidations(ctx, s.historyVenues(venue), NormalizeBaseAsset(base), fromMs, toMs, limit)
 }
 
 // GetLiquidations returns live/recorded forced liquidations or deterministic fixture cascade prints.
@@ -471,32 +471,33 @@ func (s *Service) GetLiquidations(ctx context.Context, rawBase, venue string, fr
 	} else if limit > 500 {
 		limit = 500
 	}
-	enabled := s.providerPolicy()
 	v := ""
 	if strings.TrimSpace(venue) != "" {
-		normV, err := NormalizeVenue(venue)
+		var err error
+		v, err = s.enabledVenue(venue)
 		if err != nil {
 			return nil, err
 		}
-		if !enabled(normV) {
-			return nil, ErrDisabled
-		}
-		v = normV
 	}
+	venues := s.historyVenues(v)
 	var recorded []LiquidationEvent
 	if s.store != nil {
-		recorded, _ = s.store.QueryRecordedLiquidations(ctx, v, base, fromMs, toMs, limit)
+		recorded, _ = s.store.queryRecordedLiquidations(ctx, venues, base, fromMs, toMs, limit)
 	}
 	var live []LiquidationEvent
 	if s.cache != nil {
-		live = s.cache.GetLiquidations(base, v, fromMs, toMs, limit)
+		// Read the bounded ring before filtering and applying the merged limit.
+		live = s.cache.GetLiquidations(base, v, fromMs, toMs, 0)
 	}
-	okxBackfill, gateBackfill, deribitBackfill := s.liquidationBackfills(ctx, enabled, base, v, fromMs, toMs, limit)
+	okxBackfill, gateBackfill, deribitBackfill := s.liquidationBackfills(ctx, venues.includes, base, v, fromMs, toMs, limit)
 	if len(recorded) > 0 || len(live) > 0 || len(okxBackfill) > 0 || len(gateBackfill) > 0 || len(deribitBackfill) > 0 {
 		seen := make(map[string]bool, len(recorded)+len(live)+len(okxBackfill)+len(gateBackfill)+len(deribitBackfill))
 		merged := make([]LiquidationEvent, 0, len(recorded)+len(live)+len(okxBackfill)+len(gateBackfill)+len(deribitBackfill))
 		add := func(list []LiquidationEvent) {
 			for _, ev := range list {
+				if !venues.includes(ev.Venue) {
+					continue
+				}
 				key := ev.ID
 				if key == "" {
 					key = fmt.Sprintf("%s:%s:%d:%s:%.6f:%.6f", ev.Venue, ev.Symbol, ev.Time, ev.Side, ev.Price, ev.Size)
@@ -533,7 +534,7 @@ func (s *Service) liquidationBackfills(ctx context.Context, enabled func(string)
 	if (venue == "" || venue == VenueOKX) && enabled(VenueOKX) {
 		wg.Go(func() { okx = s.fetchOKXRecentLiquidations(ctx, base, fromMs, toMs, limit) })
 	}
-	if venue == "" && enabled("gateio") {
+	if venue == "" && enabled("gate") {
 		wg.Go(func() { gate = s.fetchGateRecentLiquidations(ctx, base, fromMs, toMs, limit) })
 	}
 	if (venue == "" || venue == VenueDeribit) && enabled(VenueDeribit) {
@@ -1100,7 +1101,7 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 
 	case "trades":
 		fromMs, toMs := q.From*1000, q.To*1000
-		rec, err := s.store.queryRecordedTrades(ctx, venue, symbol, base, fromMs, toMs, toMs, limit)
+		rec, err := s.store.queryRecordedTrades(ctx, s.historyVenues(venue), symbol, base, fromMs, toMs, toMs, limit)
 		if err != nil {
 			return res, err
 		}
@@ -1178,7 +1179,7 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 		}
 
 	case "funding", "oi":
-		derivs, err := s.store.QueryRecordedDerivatives(ctx, venue, base, q.From, q.To, limit)
+		derivs, err := s.store.queryRecordedDerivatives(ctx, s.historyVenues(venue), base, q.From, q.To, limit)
 		if err != nil {
 			return res, err
 		}

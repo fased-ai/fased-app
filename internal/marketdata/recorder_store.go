@@ -735,13 +735,43 @@ func (s *Store) QueryRecordedBookSnapshots(ctx context.Context, venue, symbol st
 	return out, nil
 }
 
+// A nil selection is an unrestricted store read. An empty selection is
+// deliberate and must never be widened to all venues.
+type recordedVenues []string
+
+func singleVenue(venue string) recordedVenues {
+	if venue == "" {
+		return nil
+	}
+	return recordedVenues{venue}
+}
+
+func (v recordedVenues) includes(venue string) bool {
+	return v == nil || slices.Contains(v, venue)
+}
+
+// Apply the feed selection before LIMIT in each partition, just like the replay clock.
+func (v recordedVenues) where() (string, []any) {
+	if v == nil {
+		return "", nil
+	}
+	if len(v) == 0 {
+		return " AND 0", nil
+	}
+	args := make([]any, len(v))
+	for i, venue := range v {
+		args[i] = venue
+	}
+	return " AND venue IN (?" + strings.Repeat(",?", len(v)-1) + ")", args
+}
+
 // QueryRecordedTrades returns recorded trades ordered chronologically.
 func (s *Store) QueryRecordedTrades(ctx context.Context, venue, symbol, base string, fromMs, toMs int64, limit int) ([]RecordedTrade, error) {
-	return s.queryRecordedTrades(ctx, venue, symbol, base, fromMs, toMs, 0, limit)
+	return s.queryRecordedTrades(ctx, singleVenue(venue), symbol, base, fromMs, toMs, 0, limit)
 }
 
 // Apply the replay clock before LIMIT, so late arrivals cannot displace observations.
-func (s *Store) queryRecordedTrades(ctx context.Context, venue, symbol, base string, fromMs, toMs, decisionMs int64, limit int) ([]RecordedTrade, error) {
+func (s *Store) queryRecordedTrades(ctx context.Context, venues recordedVenues, symbol, base string, fromMs, toMs, decisionMs int64, limit int) ([]RecordedTrade, error) {
 	if limit <= 0 {
 		limit = 500
 	} else if limit > 20000 {
@@ -774,15 +804,13 @@ func (s *Store) queryRecordedTrades(ctx context.Context, venue, symbol, base str
 			return nil
 		}
 		q := `SELECT venue, symbol, base, ts_ms, trade_id, price, size, notional_usd, side, ` + receipt + ` FROM rec_trades WHERE 1=1`
-		var args []any
+		filter, args := venues.where()
+		q += filter
 		if decisionMs > 0 {
 			q += " AND available_at_ms >= ts_ms AND available_at_ms <= ?"
 			args = append(args, decisionMs)
 		}
-		if venue != "" {
-			q += ` AND venue = ?`
-			args = append(args, venue)
-		}
+
 		if symbol != "" {
 			q += ` AND symbol = ?`
 			args = append(args, symbol)
@@ -844,6 +872,10 @@ func (s *Store) queryRecordedTrades(ctx context.Context, venue, symbol, base str
 
 // QueryRecordedDerivatives returns recorded funding & open interest snapshots chronologically.
 func (s *Store) QueryRecordedDerivatives(ctx context.Context, venue, base string, fromSec, toSec int64, limit int) ([]DerivativeSnapshot, error) {
+	return s.queryRecordedDerivatives(ctx, singleVenue(venue), base, fromSec, toSec, limit)
+}
+
+func (s *Store) queryRecordedDerivatives(ctx context.Context, venues recordedVenues, base string, fromSec, toSec int64, limit int) ([]DerivativeSnapshot, error) {
 	if limit <= 0 {
 		limit = 500
 	} else if limit > 5000 {
@@ -861,11 +893,9 @@ func (s *Store) QueryRecordedDerivatives(ctx context.Context, venue, base string
 		}
 		defer s.releasePartitionDB(h)
 		q := `SELECT venue, symbol, base, ts_sec, mark_price, index_price, funding_rate, next_funding_at, oi_usd, vol24h_usd, status FROM rec_derivatives WHERE 1=1`
-		var args []any
-		if venue != "" {
-			q += ` AND venue = ?`
-			args = append(args, venue)
-		}
+		filter, args := venues.where()
+		q += filter
+
 		if base != "" {
 			q += ` AND base = ?`
 			args = append(args, NormalizeBaseAsset(base))
@@ -911,6 +941,10 @@ func (s *Store) QueryRecordedDerivatives(ctx context.Context, venue, base string
 
 // QueryRecordedLiquidations returns recorded forced liquidations chronologically.
 func (s *Store) QueryRecordedLiquidations(ctx context.Context, venue, base string, fromMs, toMs int64, limit int) ([]LiquidationEvent, error) {
+	return s.queryRecordedLiquidations(ctx, singleVenue(venue), base, fromMs, toMs, limit)
+}
+
+func (s *Store) queryRecordedLiquidations(ctx context.Context, venues recordedVenues, base string, fromMs, toMs int64, limit int) ([]LiquidationEvent, error) {
 	if limit <= 0 {
 		limit = 200
 	} else if limit > 1000 {
@@ -933,11 +967,9 @@ func (s *Store) QueryRecordedLiquidations(ctx context.Context, venue, base strin
 		}
 		defer s.releasePartitionDB(h)
 		q := `SELECT id, venue, symbol, base, ts_ms, side, price, size, notional_usd FROM rec_liquidations WHERE 1=1`
-		var args []any
-		if venue != "" {
-			q += ` AND venue = ?`
-			args = append(args, venue)
-		}
+		filter, args := venues.where()
+		q += filter
+
 		if base != "" {
 			q += ` AND base = ?`
 			args = append(args, NormalizeBaseAsset(base))

@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -65,17 +66,25 @@ func (s *Service) GetCrossExchangeComposite(ctx context.Context, rawBase string,
 		{VenueCoinbase, s.fetchCoinbaseSpotLeg},
 	}
 	var mask uint16
+	var venues recordedVenues
 	active := legs[:0]
 	for i, leg := range legs {
 		if enabled(leg.venue) {
 			active = append(active, leg)
+			if !slices.Contains(venues, leg.venue) {
+				venues = append(venues, leg.venue)
+			}
 			mask |= 1 << i
 		}
 	}
 	if len(active) == 0 {
 		return CompositeSnapshot{}, ErrDisabled
 	}
-	cacheKey := fmt.Sprintf("composite:%s:%d:%d:%t", base, windowSec, mask, enabled("gateio"))
+	includeGate := enabled("gateio")
+	if includeGate {
+		venues = append(venues, "gate")
+	}
+	cacheKey := fmt.Sprintf("composite:%s:%d:%d:%t", base, windowSec, mask, includeGate)
 	if hit, ok := s.compositeCache.get(cacheKey); ok {
 		return hit, nil
 	}
@@ -100,7 +109,7 @@ func (s *Service) GetCrossExchangeComposite(ctx context.Context, rawBase string,
 		toMs := nowSec * 1000
 		var recTrades []RecordedTrade
 		if s.store != nil {
-			recTrades, _ = s.store.QueryRecordedTrades(ctx, "", "", base, fromMs, toMs, 4000)
+			recTrades, _ = s.store.queryRecordedTrades(ctx, venues, "", base, fromMs, toMs, 0, 4000)
 		}
 		seenTradeKey := make(map[string]bool, len(recTrades)+128)
 		buyByVenue := make(map[venueMarketKey]float64)
@@ -170,19 +179,22 @@ func (s *Service) GetCrossExchangeComposite(ctx context.Context, rawBase string,
 
 		var recLiqs []LiquidationEvent
 		if s.store != nil {
-			recLiqs, _ = s.store.QueryRecordedLiquidations(ctx, "", base, fromMs, toMs, 500)
+			recLiqs, _ = s.store.queryRecordedLiquidations(ctx, venues, base, fromMs, toMs, 500)
 		}
 		var liveLiqs []LiquidationEvent
 		if s.cache != nil {
 			liveLiqs = s.cache.GetLiquidations(base, "", fromMs, toMs, 500)
 		}
-		okxRestLiqs, gateRestLiqs, deribitRestLiqs := s.liquidationBackfills(ctx, enabled, base, "", fromMs, toMs, 200)
+		okxRestLiqs, gateRestLiqs, deribitRestLiqs := s.liquidationBackfills(ctx, venues.includes, base, "", fromMs, toMs, 200)
 		allLiqs := make([]LiquidationEvent, 0, len(recLiqs)+len(liveLiqs)+len(okxRestLiqs)+len(gateRestLiqs)+len(deribitRestLiqs))
 		seenLiq := make(map[string]bool, len(recLiqs)+len(liveLiqs)+len(okxRestLiqs)+len(gateRestLiqs)+len(deribitRestLiqs))
 		longLiqByVenue := make(map[string]float64)
 		shortLiqByVenue := make(map[string]float64)
 		addLiqs := func(list []LiquidationEvent) {
 			for _, liq := range list {
+				if !venues.includes(liq.Venue) {
+					continue
+				}
 				key := liq.ID
 				if key == "" {
 					key = fmt.Sprintf("%s:%s:%d:%s:%.6f:%.6f", liq.Venue, liq.Symbol, liq.Time, liq.Side, liq.Price, liq.Size)
@@ -308,7 +320,7 @@ func (s *Service) GetCrossExchangeComposite(ctx context.Context, rawBase string,
 		allTrades := make([]RecordedTrade, 0, len(recTrades)+len(cachedAllTrades))
 		allTrades = append(allTrades, recTrades...)
 		allTrades = append(allTrades, cachedAllTrades...)
-		history := s.buildCompositeHistory(ctx, enabled, base, nowSec, windowSec, totalOI, fundingWeighted, perpRefPrice, basisBps, results, allTrades, allLiqs)
+		history := s.buildCompositeHistory(ctx, venues, base, nowSec, windowSec, totalOI, fundingWeighted, perpRefPrice, basisBps, results, allTrades, allLiqs)
 		oiDeltaUSD := 0.0
 		oiDeltaPct := 0.0
 		if len(history) >= 2 {
@@ -1137,7 +1149,7 @@ func parseBinanceTakerKlineSeries(raw []byte, fromSec, toSec int64) []takerBar {
 
 func (s *Service) buildCompositeHistory(
 	ctx context.Context,
-	enabled func(string) bool,
+	venues recordedVenues,
 	base string,
 	nowSec, windowSec int64,
 	curOI, curFunding, refPrice, curBasisBps float64,
@@ -1150,7 +1162,7 @@ func (s *Service) buildCompositeHistory(
 
 	var derivs []DerivativeSnapshot
 	if s.store != nil {
-		derivs, _ = s.store.QueryRecordedDerivatives(ctx, "", base, fromSec, nowSec, 2000)
+		derivs, _ = s.store.queryRecordedDerivatives(ctx, venues, base, fromSec, nowSec, 2000)
 	}
 	var spotBars, perpBars []takerBar
 	// Count distinct recorded buckets first; backfill historical series from exchanges when thin.
@@ -1160,7 +1172,7 @@ func (s *Service) buildCompositeHistory(
 	}
 	if len(distinctRecBuckets) < 4 {
 		hCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		histDerivs, sBars, pBars := s.fetchHistoricalExchangeSeries(hCtx, enabled, base, fromSec, nowSec, bucketSec, refPrice)
+		histDerivs, sBars, pBars := s.fetchHistoricalExchangeSeries(hCtx, venues.includes, base, fromSec, nowSec, bucketSec, refPrice)
 		cancel()
 		derivs = append(derivs, histDerivs...)
 		spotBars = sBars

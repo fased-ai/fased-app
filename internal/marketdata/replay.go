@@ -193,7 +193,7 @@ func (s *Service) RecordedFootprint(ctx context.Context, venue, symbol, interval
 	if err != nil || len(rows) == 0 {
 		return out, err
 	}
-	tape, err := s.store.queryRecordedTrades(ctx, out.Venue, venueQuerySymbol(out.Venue, out.Symbol), "", rows[0].Time*1000, to*1000-1, to*1000, 4000)
+	tape, err := s.store.queryRecordedTrades(ctx, singleVenue(out.Venue), venueQuerySymbol(out.Venue, out.Symbol), "", rows[0].Time*1000, to*1000-1, to*1000, 4000)
 	if err != nil || len(tape) == 0 {
 		return out, err
 	}

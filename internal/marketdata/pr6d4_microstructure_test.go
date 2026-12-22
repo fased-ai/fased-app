@@ -165,3 +165,77 @@ func TestSentinelRespectsEnabledFeeds(t *testing.T) {
 		t.Error("disabled feed still served from composite cache")
 	}
 }
+
+func TestFeedSelectionAppliesBeforeHistoryLimits(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	at := now.Add(-5 * time.Minute).UnixMilli()
+	feeds := Providers{VenueHyperliquid: true}
+	s, err := NewService(Config{
+		DataDir:          t.TempDir(),
+		Now:              func() time.Time { return now },
+		EnabledProviders: func() Providers { return feeds },
+		HTTPTransport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return jsonResponse(http.StatusOK, "[]"), nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	event := LiquidationEvent{ID: "enabled", Venue: VenueHyperliquid, Symbol: "BTC", Base: "BTC", Time: at, Side: "long", Price: 10, Size: 1, NotionalUSD: 10}
+	other := event
+	other.ID, other.Venue, other.Time, other.Size, other.NotionalUSD = "disabled", VenueBybit, at+1, 9, 90
+	if err := s.store.InsertRecordedLiquidations(ctx, []LiquidationEvent{event, other}); err != nil {
+		t.Fatal(err)
+	}
+	live := other
+	live.ID, live.Time = "cached", at+2
+	s.cache.AppendLiquidation(live)
+	if err := s.store.InsertRecordedTrades(ctx, []RecordedTrade{{Venue: VenueBybit, Symbol: "BTC", Base: "BTC", TimeMs: at, AvailableAtMs: at + 5, TradeID: "other", Price: 10, Size: 3, NotionalUSD: 30, Side: "buy"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.InsertRecordedDerivatives(ctx, []DerivativeSnapshot{{Venue: VenueBybit, Symbol: "BTC", Base: "BTC", Time: at / 1000, OpenInterestUSD: 100}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, to := range []int64{0, now.UnixMilli()} {
+		got, err := s.QueryLiquidations(ctx, "BTC", "", at-1, to, 1)
+		if err != nil || len(got) != 1 || got[0].ID != event.ID {
+			t.Errorf("cutoff %d: got %+v, %v", to, got, err)
+		}
+	}
+	snap, err := s.GetCrossExchangeComposite(ctx, "BTC", 3600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var long float64
+	for _, p := range snap.History {
+		long += p.LongLiqUSD
+		if p.CVDUSD != 0 || p.OpenInterestUSD != 0 {
+			t.Errorf("disabled trade or derivative in history: cvd=%g oi=%g", p.CVDUSD, p.OpenInterestUSD)
+		}
+	}
+	if long != 10 {
+		t.Errorf("history liquidation total %g, want 10", long)
+	}
+	checkPoints := func(want int) {
+		t.Helper()
+		for _, dataset := range []string{"trades", "oi", "funding"} {
+			r, err := s.QueryMarketPoints(ctx, MarketPointsQuery{Dataset: dataset, Base: "BTC", From: at/1000 - 1, To: now.Unix(), Limit: 1})
+			if err != nil || len(r.Points) != want || (want == 1 && r.Points[0].Venue != VenueBybit) {
+				t.Errorf("%s: %v, %v", dataset, r.Points, err)
+			}
+		}
+	}
+	checkPoints(0)
+	feeds = Providers{}
+	if got, err := s.QueryLiquidations(ctx, "BTC", "", at-1, now.UnixMilli(), 1); err != nil || len(got) != 0 {
+		t.Errorf("all disabled: %+v, %v", got, err)
+	}
+	feeds = Providers{VenueBybit: true, VenueHyperliquid: true}
+	checkPoints(1)
+	got, err := s.QueryLiquidations(ctx, "BTC", "", at-1, now.UnixMilli(), 1)
+	if err != nil || len(got) != 1 || got[0].ID != other.ID {
+		t.Errorf("re-enabled recording: %+v, %v", got, err)
+	}
+}

@@ -88,6 +88,33 @@ func (s *Service) providerPolicy() func(string) bool {
 	return s.cfg.EnabledProviders().Enabled
 }
 
+// Explicit venues have already passed enabledVenue. For a cross-venue
+// history read use the same configured sources, including their storage names.
+func (s *Service) historyVenues(venue string) recordedVenues {
+	if venue != "" || s.cfg.EnabledProviders == nil {
+		return singleVenue(venue)
+	}
+	feeds := s.cfg.EnabledProviders()
+	venues := make(recordedVenues, 0, len(feeds))
+	for id, on := range feeds {
+		if !on {
+			continue
+		}
+		switch id {
+		case "gateio":
+			id = "gate"
+		case "sec_edgar":
+			id = VenueSEC
+		case "geckoterminal_dex":
+			id = VenueDEX
+		case VenueSolana:
+			venues = append(venues, "jupiter")
+		}
+		venues = append(venues, id)
+	}
+	return venues
+}
+
 func (s *Service) enabledVenue(raw string) (string, error) {
 	v, err := NormalizeVenue(raw)
 	if err == nil && !s.sourceEnabled(v) {
