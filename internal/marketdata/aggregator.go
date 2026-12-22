@@ -179,48 +179,23 @@ func (s *Service) GetCrossExchangeComposite(ctx context.Context, rawBase string,
 
 		var recLiqs []LiquidationEvent
 		if s.store != nil {
-			recLiqs, _ = s.store.queryRecordedLiquidations(ctx, venues, base, fromMs, toMs, 500)
+			recLiqs, _ = s.store.queryRecordedLiquidations(ctx, venues, "", base, fromMs, toMs, 500)
 		}
 		var liveLiqs []LiquidationEvent
 		if s.cache != nil {
 			liveLiqs = s.cache.GetLiquidations(base, "", fromMs, toMs, 500)
 		}
 		okxRestLiqs, gateRestLiqs, deribitRestLiqs := s.liquidationBackfills(ctx, venues.includes, base, "", fromMs, toMs, 200)
-		allLiqs := make([]LiquidationEvent, 0, len(recLiqs)+len(liveLiqs)+len(okxRestLiqs)+len(gateRestLiqs)+len(deribitRestLiqs))
-		seenLiq := make(map[string]bool, len(recLiqs)+len(liveLiqs)+len(okxRestLiqs)+len(gateRestLiqs)+len(deribitRestLiqs))
+		allLiqs := mergeLiquidations(venues, "", recLiqs, okxRestLiqs, gateRestLiqs, deribitRestLiqs, liveLiqs)
 		longLiqByVenue := make(map[string]float64)
 		shortLiqByVenue := make(map[string]float64)
-		addLiqs := func(list []LiquidationEvent) {
-			for _, liq := range list {
-				if !venues.includes(liq.Venue) {
-					continue
-				}
-				key := liq.ID
-				if key == "" {
-					key = fmt.Sprintf("%s:%s:%d:%s:%.6f:%.6f", liq.Venue, liq.Symbol, liq.Time, liq.Side, liq.Price, liq.Size)
-				}
-				if seenLiq[key] {
-					continue
-				}
-				seenLiq[key] = true
-				ntl := liq.NotionalUSD
-				if ntl <= 0 {
-					ntl = liq.Price * liq.Size
-				}
-				liq.NotionalUSD = ntl
-				allLiqs = append(allLiqs, liq)
-				if strings.EqualFold(liq.Side, "long") {
-					longLiqByVenue[liq.Venue] += ntl
-				} else {
-					shortLiqByVenue[liq.Venue] += ntl
-				}
+		for _, liq := range allLiqs {
+			if strings.EqualFold(liq.Side, "long") {
+				longLiqByVenue[liq.Venue] += liq.NotionalUSD
+			} else {
+				shortLiqByVenue[liq.Venue] += liq.NotionalUSD
 			}
 		}
-		addLiqs(recLiqs)
-		addLiqs(okxRestLiqs)
-		addLiqs(gateRestLiqs)
-		addLiqs(deribitRestLiqs)
-		addLiqs(liveLiqs)
 
 		var totalBuy, totalSell, spotCVD, perpCVD, totalOI, weightedFundingNum, totalLongLiq, totalShortLiq float64
 		var spotPxSum, spotPxCnt, perpPxOINum, perpPxOISum, perpIdxOINum, perpIdxOISum, perpPxSimpleSum, perpPxSimpleCnt float64
@@ -1162,7 +1137,7 @@ func (s *Service) buildCompositeHistory(
 
 	var derivs []DerivativeSnapshot
 	if s.store != nil {
-		derivs, _ = s.store.queryRecordedDerivatives(ctx, venues, base, fromSec, nowSec, 2000)
+		derivs, _ = s.store.queryRecordedDerivatives(ctx, venues, "", base, fromSec, nowSec, 2000)
 	}
 	var spotBars, perpBars []takerBar
 	// Count distinct recorded buckets first; backfill historical series from exchanges when thin.

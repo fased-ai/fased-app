@@ -239,3 +239,71 @@ func TestFeedSelectionAppliesBeforeHistoryLimits(t *testing.T) {
 		t.Errorf("re-enabled recording: %+v, %v", got, err)
 	}
 }
+
+func TestMarketPointsKeepInstrumentScope(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	var calls atomic.Int32
+	feeds := Providers{VenueHyperliquid: true, VenueLighter: true, VenueBybit: true}
+	s, err := NewService(Config{
+		DataDir:          t.TempDir(),
+		Now:              func() time.Time { return now },
+		EnabledProviders: func() Providers { return feeds },
+		HTTPTransport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls.Add(1)
+			if r.URL.Hostname() == "api.hyperliquid.xyz" {
+				return jsonResponse(http.StatusOK, `[{"universe":[{"name":"BTC"}]},[{"markPx":"48000","funding":"0.0000125","openInterest":"45000"}]]`), nil
+			}
+			return jsonResponse(http.StatusOK, "[]"), nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, venue := range []string{VenueHyperliquidTestnet, VenueLighterTestnet} {
+		for _, ds := range []string{"funding", "oi", "composite"} {
+			q := MarketPointsQuery{Dataset: ds, Venue: venue, Symbol: "BTC"}
+			res, err := s.QueryMarketPoints(ctx, q)
+			if err != nil || len(res.Points) != 0 || calls.Load() != 0 {
+				t.Errorf("%s %s: missing observations returned %d points and made %d upstream calls, err=%v", venue, ds, len(res.Points), calls.Swap(0), err)
+			}
+		}
+	}
+	for _, ds := range []string{"funding", "oi"} {
+		q := MarketPointsQuery{Dataset: ds, Venue: VenueHyperliquid, Symbol: "BTC"}
+		if res, err := s.QueryMarketPoints(ctx, q); err != nil || len(res.Points) != 1 || res.Points[0].Venue != q.Venue {
+			t.Errorf("%s: matching live observation %+v, err=%v", ds, res.Points, err)
+		}
+	}
+	for _, venue := range []string{VenueHyperliquidTestnet, VenueLighterTestnet} {
+		observation := DerivativeSnapshot{Venue: venue, Symbol: "BTC", Base: "BTC", Time: now.Unix(), OpenInterestUSD: 25}
+		if err := s.store.InsertRecordedDerivatives(ctx, []DerivativeSnapshot{observation}); err != nil {
+			t.Fatal(err)
+		}
+		q := MarketPointsQuery{Dataset: "oi", Venue: venue, Symbol: "BTC"}
+		if res, err := s.QueryMarketPoints(ctx, q); err != nil || len(res.Points) != 1 || res.Points[0].Venue != venue || res.Points[0].Value != 25 {
+			t.Errorf("%s: expected recorded Testnet data, got %+v, err=%v", venue, res.Points, err)
+		}
+	}
+	at := now.Unix() - 60
+	for i, instrument := range []struct{ venue, symbol string }{{VenueHyperliquid, "BTC"}, {VenueBybit, "BTCUSDT"}} {
+		venue, symbol := instrument.venue, instrument.symbol
+		ts := at + int64(i)
+		if err := s.store.InsertRecordedDerivatives(ctx, []DerivativeSnapshot{{Venue: venue, Symbol: symbol, Base: "BTC", Time: ts, OpenInterestUSD: 100}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.store.InsertRecordedLiquidations(ctx, []LiquidationEvent{{Venue: venue, Symbol: symbol, Base: "BTC", Time: ts * 1000, Price: 10, Size: 1}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, ds := range []string{"funding", "oi", "liquidations"} {
+		for _, to := range []int64{0, now.Unix()} {
+			q := MarketPointsQuery{Dataset: ds, Symbol: "BTC", To: to, Limit: 1}
+			res, err := s.QueryMarketPoints(ctx, q)
+			if err != nil || len(res.Points) != 1 || res.Points[0].Time != at || res.Points[0].Symbol != q.Symbol {
+				t.Errorf("%s cutoff %d: wrong recording, got %+v, err=%v", ds, to, res.Points, err)
+			}
+		}
+	}
+}

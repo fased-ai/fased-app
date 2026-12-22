@@ -450,27 +450,16 @@ func (s *Service) QueryLiquidations(ctx context.Context, base, venue string, fro
 	if fromMs < 0 || toMs < 0 || (toMs > 0 && fromMs > toMs) {
 		return nil, errors.New("invalid history window")
 	}
-	if toMs == 0 {
-		return s.GetLiquidations(ctx, base, venue, fromMs, 0, limit)
-	}
-	if venue != "" {
-		v, err := s.enabledVenue(venue)
-		if err != nil {
-			return nil, err
-		}
-		venue = v
-	}
-	return s.store.queryRecordedLiquidations(ctx, s.historyVenues(venue), NormalizeBaseAsset(base), fromMs, toMs, limit)
+	return s.liquidations(ctx, base, venue, "", fromMs, toMs, limit, toMs > 0)
 }
 
-// GetLiquidations returns live/recorded forced liquidations or deterministic fixture cascade prints.
-func (s *Service) GetLiquidations(ctx context.Context, rawBase, venue string, fromMs, toMs int64, limit int) ([]LiquidationEvent, error) {
+// GetLiquidations includes live data even when the caller bounds its time window.
+func (s *Service) GetLiquidations(ctx context.Context, base, venue string, fromMs, toMs int64, limit int) ([]LiquidationEvent, error) {
+	return s.liquidations(ctx, base, venue, "", fromMs, toMs, limit, false)
+}
+
+func (s *Service) liquidations(ctx context.Context, rawBase, venue, symbol string, fromMs, toMs int64, limit int, recordedOnly bool) ([]LiquidationEvent, error) {
 	base := NormalizeBaseAsset(rawBase)
-	if limit <= 0 {
-		limit = 100
-	} else if limit > 500 {
-		limit = 500
-	}
 	v := ""
 	if strings.TrimSpace(venue) != "" {
 		var err error
@@ -480,9 +469,17 @@ func (s *Service) GetLiquidations(ctx context.Context, rawBase, venue string, fr
 		}
 	}
 	venues := s.historyVenues(v)
+	if recordedOnly {
+		return s.store.queryRecordedLiquidations(ctx, venues, symbol, base, fromMs, toMs, limit)
+	}
+	if limit <= 0 {
+		limit = 100
+	} else if limit > 500 {
+		limit = 500
+	}
 	var recorded []LiquidationEvent
 	if s.store != nil {
-		recorded, _ = s.store.queryRecordedLiquidations(ctx, venues, base, fromMs, toMs, limit)
+		recorded, _ = s.store.queryRecordedLiquidations(ctx, venues, symbol, base, fromMs, toMs, limit)
 	}
 	var live []LiquidationEvent
 	if s.cache != nil {
@@ -490,40 +487,45 @@ func (s *Service) GetLiquidations(ctx context.Context, rawBase, venue string, fr
 		live = s.cache.GetLiquidations(base, v, fromMs, toMs, 0)
 	}
 	okxBackfill, gateBackfill, deribitBackfill := s.liquidationBackfills(ctx, venues.includes, base, v, fromMs, toMs, limit)
-	if len(recorded) > 0 || len(live) > 0 || len(okxBackfill) > 0 || len(gateBackfill) > 0 || len(deribitBackfill) > 0 {
-		seen := make(map[string]bool, len(recorded)+len(live)+len(okxBackfill)+len(gateBackfill)+len(deribitBackfill))
-		merged := make([]LiquidationEvent, 0, len(recorded)+len(live)+len(okxBackfill)+len(gateBackfill)+len(deribitBackfill))
-		add := func(list []LiquidationEvent) {
-			for _, ev := range list {
-				if !venues.includes(ev.Venue) {
-					continue
-				}
-				key := ev.ID
-				if key == "" {
-					key = fmt.Sprintf("%s:%s:%d:%s:%.6f:%.6f", ev.Venue, ev.Symbol, ev.Time, ev.Side, ev.Price, ev.Size)
-				}
-				if seen[key] {
-					continue
-				}
-				seen[key] = true
-				merged = append(merged, ev)
+	if s.fixtureMode && len(recorded)+len(live) == 0 {
+		live = buildFixtureLiquidations(base, v, s.now().UTC().Unix(), limit)
+	}
+	merged := mergeLiquidations(venues, symbol, recorded, okxBackfill, gateBackfill, deribitBackfill, live)
+	sort.Slice(merged, func(i, j int) bool { return merged[i].Time < merged[j].Time })
+	if len(merged) > limit {
+		merged = merged[len(merged)-limit:]
+	}
+	return merged, nil
+}
+
+// Charts and composites must select the same observations before deduplication.
+func mergeLiquidations(venues recordedVenues, symbol string, lists ...[]LiquidationEvent) []LiquidationEvent {
+	n := 0
+	for _, list := range lists {
+		n += len(list)
+	}
+	merged := make([]LiquidationEvent, 0, n)
+	seen := make(map[string]bool, n)
+	for _, list := range lists {
+		for _, ev := range list {
+			if !venues.includes(ev.Venue) || (symbol != "" && ev.Symbol != symbol) {
+				continue
 			}
+			key := ev.ID
+			if key == "" {
+				key = fmt.Sprintf("%s:%s:%d:%s:%.6f:%.6f", ev.Venue, ev.Symbol, ev.Time, ev.Side, ev.Price, ev.Size)
+			}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			if ev.NotionalUSD <= 0 {
+				ev.NotionalUSD = ev.Price * ev.Size
+			}
+			merged = append(merged, ev)
 		}
-		add(recorded)
-		add(okxBackfill)
-		add(gateBackfill)
-		add(deribitBackfill)
-		add(live)
-		sort.Slice(merged, func(i, j int) bool { return merged[i].Time < merged[j].Time })
-		if len(merged) > limit {
-			merged = merged[len(merged)-limit:]
-		}
-		return merged, nil
 	}
-	if s.fixtureMode {
-		return buildFixtureLiquidations(base, v, s.now().UTC().Unix(), limit), nil
-	}
-	return []LiquidationEvent{}, nil
+	return merged
 }
 
 func (s *Service) liquidationBackfills(ctx context.Context, enabled func(string) bool, base, venue string, fromMs, toMs int64, limit int) (okx, gate, deribit []LiquidationEvent) {
@@ -1042,6 +1044,9 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 		Fixture:   s.fixtureMode,
 	}
 
+	// The composite contains production feeds only. Testnets can still
+	// return their own recorded observations, never a production fallback.
+	allowComposite := !historical && venue != VenueHyperliquidTestnet && venue != VenueLighterTestnet
 	switch ds {
 	case "candles":
 		v := venue
@@ -1179,7 +1184,7 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 		}
 
 	case "funding", "oi":
-		derivs, err := s.store.queryRecordedDerivatives(ctx, s.historyVenues(venue), base, q.From, q.To, limit)
+		derivs, err := s.store.queryRecordedDerivatives(ctx, s.historyVenues(venue), symbol, base, q.From, q.To, limit)
 		if err != nil {
 			return res, err
 		}
@@ -1202,7 +1207,7 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 					Secondary: sec,
 				})
 			}
-		} else if !historical {
+		} else if allowComposite {
 			comp, err := s.GetCrossExchangeComposite(ctx, base, 3600)
 			if err != nil {
 				return res, err
@@ -1210,7 +1215,7 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 			res.Source = comp.Source
 			res.Fixture = comp.Fixture
 			for _, leg := range comp.Venues {
-				if leg.Status != "ok" {
+				if leg.Status != "ok" || leg.MarketType == "spot" || (venue != "" && leg.Venue != venue) || (symbol != "" && leg.Symbol != symbol) {
 					continue
 				}
 				val := leg.FundingRate
@@ -1232,7 +1237,7 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 		}
 
 	case "liquidations":
-		liqs, err := s.QueryLiquidations(ctx, base, venue, q.From*1000, q.To*1000, limit)
+		liqs, err := s.liquidations(ctx, base, venue, symbol, q.From*1000, q.To*1000, limit, historical)
 		res.Source = "recorder+aggregator"
 		if historical {
 			res.Source = "recorder-sqlite"
@@ -1255,7 +1260,7 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 		}
 
 	case "composite":
-		if historical {
+		if !allowComposite {
 			break
 		}
 		comp, err := s.GetCrossExchangeComposite(ctx, base, 3600)
