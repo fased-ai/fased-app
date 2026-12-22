@@ -471,11 +471,15 @@ func (s *Service) GetLiquidations(ctx context.Context, rawBase, venue string, fr
 	} else if limit > 500 {
 		limit = 500
 	}
+	enabled := s.providerPolicy()
 	v := ""
 	if strings.TrimSpace(venue) != "" {
-		normV, err := s.enabledVenue(venue)
+		normV, err := NormalizeVenue(venue)
 		if err != nil {
 			return nil, err
+		}
+		if !enabled(normV) {
+			return nil, ErrDisabled
 		}
 		v = normV
 	}
@@ -487,32 +491,7 @@ func (s *Service) GetLiquidations(ctx context.Context, rawBase, venue string, fr
 	if s.cache != nil {
 		live = s.cache.GetLiquidations(base, v, fromMs, toMs, limit)
 	}
-	var okxBackfill, gateBackfill, deribitBackfill []LiquidationEvent
-	if !s.fixtureMode && base != "" {
-		var wg sync.WaitGroup
-		if v == "" || v == VenueOKX {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				okxBackfill = s.fetchOKXRecentLiquidations(ctx, base, fromMs, toMs, limit)
-			}()
-		}
-		if v == "" {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				gateBackfill = s.fetchGateRecentLiquidations(ctx, base, fromMs, toMs, limit)
-			}()
-		}
-		if v == "" || v == VenueDeribit {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				deribitBackfill = s.fetchDeribitRecentLiquidations(ctx, base, fromMs, toMs, limit)
-			}()
-		}
-		wg.Wait()
-	}
+	okxBackfill, gateBackfill, deribitBackfill := s.liquidationBackfills(ctx, enabled, base, v, fromMs, toMs, limit)
 	if len(recorded) > 0 || len(live) > 0 || len(okxBackfill) > 0 || len(gateBackfill) > 0 || len(deribitBackfill) > 0 {
 		seen := make(map[string]bool, len(recorded)+len(live)+len(okxBackfill)+len(gateBackfill)+len(deribitBackfill))
 		merged := make([]LiquidationEvent, 0, len(recorded)+len(live)+len(okxBackfill)+len(gateBackfill)+len(deribitBackfill))
@@ -544,6 +523,24 @@ func (s *Service) GetLiquidations(ctx context.Context, rawBase, venue string, fr
 		return buildFixtureLiquidations(base, v, s.now().UTC().Unix(), limit), nil
 	}
 	return []LiquidationEvent{}, nil
+}
+
+func (s *Service) liquidationBackfills(ctx context.Context, enabled func(string) bool, base, venue string, fromMs, toMs int64, limit int) (okx, gate, deribit []LiquidationEvent) {
+	if s.fixtureMode || base == "" {
+		return
+	}
+	var wg sync.WaitGroup
+	if (venue == "" || venue == VenueOKX) && enabled(VenueOKX) {
+		wg.Go(func() { okx = s.fetchOKXRecentLiquidations(ctx, base, fromMs, toMs, limit) })
+	}
+	if venue == "" && enabled("gateio") {
+		wg.Go(func() { gate = s.fetchGateRecentLiquidations(ctx, base, fromMs, toMs, limit) })
+	}
+	if (venue == "" || venue == VenueDeribit) && enabled(VenueDeribit) {
+		wg.Go(func() { deribit = s.fetchDeribitRecentLiquidations(ctx, base, fromMs, toMs, limit) })
+	}
+	wg.Wait()
+	return
 }
 
 func defaultOKXSwapCtVal(base string) float64 {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -121,4 +122,46 @@ func int64Str(v int64) string {
 		buf[i] = '-'
 	}
 	return string(buf[i:])
+}
+
+func TestSentinelRespectsEnabledFeeds(t *testing.T) {
+	var unwanted, allowed atomic.Int32
+	enabled := Providers{VenueHyperliquid: true}
+	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Hostname() == "api.hyperliquid.xyz" {
+			allowed.Add(1)
+			return jsonResponse(http.StatusOK, `[{"universe":[{"name":"BTC"}]},[{"markPx":"48000","funding":"0.0000125","openInterest":"45000","dayNtlVlm":"2800000000"}]]`), nil
+		}
+		unwanted.Add(1)
+		return jsonResponse(http.StatusOK, "[]"), nil
+	})
+	svc, err := NewService(Config{DataDir: t.TempDir(), EnabledProviders: func() Providers { return enabled }, HTTPTransport: rt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	if _, err := svc.GetLiquidations(t.Context(), "BTC", "", 0, time.Now().UnixMilli(), 20); err != nil {
+		t.Fatal(err)
+	}
+	if n := unwanted.Swap(0); n != 0 {
+		t.Errorf("liquidation requests to disabled feeds: %d", n)
+	}
+	snap, err := svc.GetCrossExchangeComposite(t.Context(), "BTC", 3600)
+	if err != nil || allowed.Load() == 0 || snap.ActiveVenues != 1 {
+		t.Fatalf("enabled feed: active=%d requests=%d err=%v", snap.ActiveVenues, allowed.Load(), err)
+	}
+	if n := unwanted.Load(); n != 0 {
+		t.Errorf("composite requests to disabled feeds: %d", n)
+	}
+	enabled = Providers{VenueOKX: true}
+	before := allowed.Load()
+	snap, err = svc.GetCrossExchangeComposite(t.Context(), "BTC", 3600)
+	if err != nil || len(snap.Venues) != 1 || snap.Venues[0].Venue != VenueOKX || allowed.Load() != before {
+		t.Fatalf("wrong legs after provider switch: %+v, %v", snap.Venues, err)
+	}
+	enabled = Providers{}
+	snap, err = svc.GetCrossExchangeComposite(t.Context(), "BTC", 3600)
+	if err != ErrDisabled || len(snap.Venues) != 0 {
+		t.Error("disabled feed still served from composite cache")
+	}
 }
