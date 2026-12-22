@@ -381,7 +381,7 @@ func TestHardenedSecurityBoundedReadsTriggerUnlinkAndMiningWait(t *testing.T) {
 }
 
 func TestDistributionRollbackBindsPendingGeneration(t *testing.T) {
-	for _, mode := range []string{"missing", "modified", "wrong-version", "verified"} {
+	for _, mode := range []string{"missing", "modified", "wrong-version", "verified", "old-reader", "protected-signer"} {
 		t.Run(mode, func(t *testing.T) {
 			dir, data := t.TempDir(), t.TempDir()
 			if err := os.Chmod(data, 0700); err != nil {
@@ -405,8 +405,24 @@ func TestDistributionRollbackBindsPendingGeneration(t *testing.T) {
 			}
 			digest := sha256.Sum256([]byte("old"))
 			record := filepath.Join(data, "update-pending.json")
+			previous := "0.1.0"
+			switch mode {
+			case "old-reader":
+				previous = "0.1.10"
+				write(filepath.Join(data, "core.sqlite"), "current")
+			case "protected-signer":
+				if runtime.GOOS != "linux" {
+					t.Skip("Linux protected profile")
+				}
+				previous = "0.7.6"
+				vault := filepath.Join(data, "signer-vault")
+				if err := os.Mkdir(vault, 0700); err != nil {
+					t.Fatal(err)
+				}
+				write(filepath.Join(vault, "signer-master.key.sealed"), "protected")
+			}
 			if mode != "missing" {
-				raw, _ := json.Marshal(map[string]any{"targetVersion": version, "previousVersion": "0.1.0", "previousMiningPair": map[string]string{name: hex.EncodeToString(digest[:])}})
+				raw, _ := json.Marshal(map[string]any{"targetVersion": version, "previousVersion": previous, "previousMiningPair": map[string]string{name: hex.EncodeToString(digest[:])}})
 				write(record, string(raw))
 			}
 			if mode == "modified" {

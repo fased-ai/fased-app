@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/core"
+	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/localinstall"
 	"github.com/fased-ai/fased-app/internal/update"
 )
@@ -341,9 +342,24 @@ func buildSelfUpdateLifecycleHooks(dataDir, targetDir string, noRestart bool) (
 	if _, receiptErr := os.Lstat(filepath.Join(absTarget, "install.json")); !errors.Is(receiptErr, os.ErrNotExist) {
 		m, loadErr := localinstall.Load(paths)
 		priorVersion := m.Version
+		protected, protectErr := localinstall.ProtectedLocalSigner(resolvedData)
+		waitLocal := func(ctx context.Context) error {
+			if err := waitForHealthyCore(ctx, resolvedData, 15*time.Second); err != nil {
+				return err
+			}
+			if protected {
+				if ok, _ := custody.ProbeSocketAt(ctx, custody.DefaultAppEndpoint(resolvedData)); !ok {
+					return errors.New("Core restarted without the protected Local signer")
+				}
+			}
+			return nil
+		}
 		engineKey := localinstall.EngineName()
 		priorSHA := m.Files[engineKey]
 		before = func(ctx context.Context) (bool, error) {
+			if protectErr != nil {
+				return false, protectErr
+			}
 			if loadErr != nil {
 				return false, fmt.Errorf("verify installed service: %w", loadErr)
 			}
@@ -382,7 +398,7 @@ func buildSelfUpdateLifecycleHooks(dataDir, targetDir string, noRestart bool) (
 			if startErr := localinstall.Start(ctx, paths); startErr != nil {
 				return startErr
 			}
-			return waitForHealthyCore(ctx, resolvedData, 15*time.Second)
+			return waitLocal(ctx)
 		}
 		rollback = func(ctx context.Context, wasRunning bool) error {
 			var errs []error
@@ -394,7 +410,7 @@ func buildSelfUpdateLifecycleHooks(dataDir, targetDir string, noRestart bool) (
 			if wasRunning {
 				if startErr := localinstall.Start(ctx, paths); startErr != nil {
 					errs = append(errs, startErr)
-				} else if hErr := waitForHealthyCore(ctx, resolvedData, 15*time.Second); hErr != nil {
+				} else if hErr := waitLocal(ctx); hErr != nil {
 					errs = append(errs, hErr)
 				}
 			}
@@ -708,6 +724,9 @@ func rollbackCLICommand(args []string, out, errOut io.Writer) error {
 	record := filepath.Join(strings.TrimSpace(*dataDir), "update-pending.json")
 	previous, pair, err := core.VerifiedPendingUpdate(record, dir, core.Version)
 	if err != nil {
+		return err
+	}
+	if err := localinstall.CheckRollbackState(*dataDir, previous); err != nil {
 		return err
 	}
 	if err := update.CheckMiningRollback(*dataDir, dir, runtime.GOOS); err != nil {

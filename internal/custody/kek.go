@@ -334,7 +334,42 @@ func loadExistingMasterKeyWithKEK(ctx context.Context, dir string, cfg Config) (
 }
 
 func loadMasterKeyWithKEK(ctx context.Context, dir string, cfg Config, createIfMissing bool) ([]byte, string, error) {
-	sealedPath := filepath.Join(dir, sealedMasterKeyName)
+	return loadMasterKeyAt(ctx, dir, cfg, createIfMissing, filepath.Join(dir, sealedMasterKeyName))
+}
+
+// recoverRestoreSeal runs under the vault lock, before any key or database
+// creation. A pending envelope is usable only with the database it authenticates.
+func recoverRestoreSeal(ctx context.Context, dir string, cfg Config) error {
+	live := filepath.Join(dir, sealedMasterKeyName)
+	pending := live + ".pending"
+	if _, err := os.Lstat(pending); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	db := filepath.Join(dir, custodyDBName)
+	if info, err := os.Lstat(db); err != nil || !info.Mode().IsRegular() {
+		return errors.New("interrupted signer restore: missing custody database, verify and restore the encrypted backup offline")
+	}
+	for _, path := range []string{live, pending} {
+		key, _, err := loadMasterKeyAt(ctx, dir, cfg, false, path)
+		if err != nil {
+			continue
+		}
+		_, err = VerifyCustodySnapshotWithMasterKey(ctx, db, key)
+		clear(key)
+		if err != nil {
+			continue
+		}
+		if path == live {
+			return os.Remove(pending)
+		}
+		return os.Rename(pending, live)
+	}
+	return errors.New("interrupted signer restore: cannot authenticate custody database, check keyring or restore verified backup offline")
+}
+
+func loadMasterKeyAt(ctx context.Context, dir string, cfg Config, createIfMissing bool, sealedPath string) ([]byte, string, error) {
 	legacyPath := filepath.Join(dir, masterKeyName)
 	_, sealedStatErr := os.Stat(sealedPath)
 	sealedExists := sealedStatErr == nil
@@ -385,6 +420,9 @@ func loadMasterKeyWithKEK(ctx context.Context, dir string, cfg Config, createIfM
 		return nil, "", sErr
 	}
 
+	if sealedPath != filepath.Join(dir, sealedMasterKeyName) {
+		return nil, "", os.ErrNotExist
+	}
 	// Check for unsealed dev key (either reuse as dev-only or upgrade into sealed envelope if KEK is present).
 	if rawLegacy, lErr := readCredentialRegularFile(legacyPath, masterKeyBytes, false); lErr == nil {
 		if len(rawLegacy) != masterKeyBytes {
