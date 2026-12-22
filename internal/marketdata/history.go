@@ -38,6 +38,67 @@ func (open HistoryReader) Read(ctx context.Context, q CandleQuery) ([]Candle, er
 	return series.Candles, nil
 }
 
+// ParseHistoryWindow preserves the caller's units. An omitted upper bound
+// allows a live read. An explicit cutoff must never silently become a live read.
+func ParseHistoryWindow(params url.Values) (from, to int64, err error) {
+	for _, field := range []struct {
+		name string
+		dst  *int64
+	}{{"from", &from}, {"to", &to}} {
+		if !params.Has(field.name) {
+			continue
+		}
+		n, e := strconv.ParseInt(strings.TrimSpace(params.Get(field.name)), 10, 64)
+		if e != nil || len(params[field.name]) != 1 || n < 0 || field.name == "to" && n == 0 {
+			return 0, 0, fmt.Errorf("invalid %s timestamp", field.name)
+		}
+		*field.dst = n
+	}
+	if to > 0 && from > to {
+		return 0, 0, errors.New("invalid history window")
+	}
+	return from, to, nil
+}
+
+func queryCount(params url.Values, key string, def, maxCount int) (int, error) {
+	raw := strings.TrimSpace(params.Get(key))
+	if raw == "" {
+		return def, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || n > maxCount {
+		return 0, fmt.Errorf("%s must be an integer between 1 and %d", key, maxCount)
+	}
+	return n, nil
+}
+
+// QueryFootprint uses recorded observations exclusively when a cutoff is supplied.
+func (s *Service) QueryFootprint(ctx context.Context, venue string, q url.Values) (FootprintSeries, error) {
+	_, to, err := ParseHistoryWindow(q)
+	if err != nil {
+		return FootprintSeries{}, err
+	}
+	limit, err := queryCount(q, "limit", 48, 200)
+	if err != nil {
+		return FootprintSeries{}, err
+	}
+	mult, err := queryCount(q, "tickMult", 1, 10)
+	if err != nil {
+		return FootprintSeries{}, err
+	}
+	var step float64
+	if raw := strings.TrimSpace(q.Get("stepSize")); raw != "" {
+		step, err = strconv.ParseFloat(raw, 64)
+		if err != nil || !isFiniteNonNeg(step) {
+			return FootprintSeries{}, errors.New("stepSize must be finite and non-negative")
+		}
+	}
+	if to > 0 {
+		return s.RecordedFootprint(ctx, venue, q.Get("symbol"), q.Get("interval"), step, mult, limit, to)
+	}
+	return s.GetFootprintWithTickMult(ctx, venue, q.Get("symbol"), q.Get("interval"), step, mult, limit)
+}
+
 // ParseHistoryQuery decodes chart pagination and transform options. All callers
 // including replay and tools go through GetCandlesWithOptions for validation.
 func ParseHistoryQuery(venue string, params url.Values) (CandleQuery, error) {
@@ -47,13 +108,11 @@ func ParseHistoryQuery(venue string, params url.Values) (CandleQuery, error) {
 		dst  *int
 		max  int
 	}{{"limit", &q.Limit, 2000}, {"lineBreakCount", &q.Options.LineBreakCount, 20}, {"tickCount", &q.Options.TickCount, 5000}} {
-		if raw := strings.TrimSpace(params.Get(field.name)); raw != "" {
-			n, err := strconv.Atoi(raw)
-			if err != nil || n < 1 || n > field.max {
-				return CandleQuery{}, fmt.Errorf("%s must be an integer between 1 and %d", field.name, field.max)
-			}
-			*field.dst = n
+		n, err := queryCount(params, field.name, *field.dst, field.max)
+		if err != nil {
+			return CandleQuery{}, err
 		}
+		*field.dst = n
 	}
 	for _, field := range []struct {
 		name string
@@ -67,17 +126,10 @@ func ParseHistoryQuery(venue string, params url.Values) (CandleQuery, error) {
 			*field.dst = n
 		}
 	}
-	for _, field := range []struct {
-		name string
-		dst  *int64
-	}{{"from", &q.FromSec}, {"to", &q.ToSec}} {
-		if raw := strings.TrimSpace(params.Get(field.name)); raw != "" {
-			n, err := strconv.ParseInt(raw, 10, 64)
-			if err != nil {
-				return CandleQuery{}, fmt.Errorf("invalid %s timestamp", field.name)
-			}
-			*field.dst = n
-		}
+	var err error
+	q.FromSec, q.ToSec, err = ParseHistoryWindow(params)
+	if err != nil {
+		return CandleQuery{}, err
 	}
 	return q, nil
 }

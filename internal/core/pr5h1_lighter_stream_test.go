@@ -24,7 +24,7 @@ func TestPR5H1LighterStreamTopicParsing(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parseStreamTopic(%q): %v", tc.raw, err)
 		}
-		if got.kind != tc.wantKind || got.venue != tc.wantVen || got.symbol != tc.wantSym || got.interval != tc.wantIv {
+		if got.kind != tc.wantKind || got.market.Venue != tc.wantVen || got.market.Symbol != tc.wantSym || got.market.Interval != tc.wantIv {
 			t.Fatalf("parseStreamTopic(%q) = %+v, want kind=%q venue=%q sym=%q iv=%q", tc.raw, got, tc.wantKind, tc.wantVen, tc.wantSym, tc.wantIv)
 		}
 	}

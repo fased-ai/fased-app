@@ -99,6 +99,19 @@ func (s *History) CreateApproval(ctx context.Context, ap AgentApproval) (AgentAp
 	return ap, nil
 }
 
+// Read the decision and both taint sources in the same snapshot. A failed
+// join must never produce an apparently clean approval.
+const approvalRead = `SELECT a.id,a.thread_id,a.message_id,a.tool_call_id,a.tool_name,a.title,a.summary,a.payload_json,a.status,a.decision_note,a.created_at,a.decided_at,
+ COALESCE(at.tainted,0)=1 OR COALESCE(tt.tainted_at,0)>0
+ FROM approvals a LEFT JOIN approval_taint at ON at.approval_id=a.id
+ LEFT JOIN thread_taint tt ON tt.thread_id=a.thread_id `
+
+func scanApproval(row interface{ Scan(...any) error }) (AgentApproval, error) {
+	var ap AgentApproval
+	err := row.Scan(&ap.ID, &ap.ThreadID, &ap.MessageID, &ap.ToolCallID, &ap.ToolName, &ap.Title, &ap.Summary, &ap.PayloadJSON, &ap.Status, &ap.DecisionNote, &ap.CreatedAt, &ap.DecidedAt, &ap.Tainted)
+	return ap, err
+}
+
 func (s *History) GetApproval(ctx context.Context, id string) (AgentApproval, error) {
 	if !ValidID(id) {
 		return AgentApproval{}, ErrApprovalNotFound
@@ -107,16 +120,9 @@ func (s *History) GetApproval(ctx context.Context, id string) (AgentApproval, er
 	if err != nil {
 		return AgentApproval{}, err
 	}
-	var ap AgentApproval
-	err = v2.DB.QueryRowContext(ctx,
-		`SELECT id,thread_id,message_id,tool_call_id,tool_name,title,summary,payload_json,status,decision_note,created_at,decided_at
-		 FROM approvals WHERE id=?`, id,
-	).Scan(&ap.ID, &ap.ThreadID, &ap.MessageID, &ap.ToolCallID, &ap.ToolName, &ap.Title, &ap.Summary, &ap.PayloadJSON, &ap.Status, &ap.DecisionNote, &ap.CreatedAt, &ap.DecidedAt)
+	ap, err := scanApproval(v2.DB.QueryRowContext(ctx, approvalRead+"WHERE a.id=?", id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return AgentApproval{}, ErrApprovalNotFound
-	}
-	if err == nil {
-		ap.Tainted = s.IsApprovalTainted(ctx, ap.ID)
 	}
 	return ap, err
 }
@@ -174,10 +180,7 @@ func (s *History) ListPendingApprovals(ctx context.Context, limit int) ([]AgentA
 	if limit <= 0 || limit > 100 {
 		limit = 25
 	}
-	rows, err := v2.DB.QueryContext(ctx,
-		`SELECT id,thread_id,message_id,tool_call_id,tool_name,title,summary,payload_json,status,decision_note,created_at,decided_at
-		 FROM approvals WHERE status='pending' ORDER BY created_at DESC, id DESC LIMIT ?`, limit,
-	)
+	rows, err := v2.DB.QueryContext(ctx, approvalRead+"WHERE a.status='pending' ORDER BY a.created_at DESC, a.id DESC LIMIT ?", limit)
 	if err != nil {
 		return nil, err
 	}
@@ -185,8 +188,8 @@ func (s *History) ListPendingApprovals(ctx context.Context, limit int) ([]AgentA
 
 	var out []AgentApproval
 	for rows.Next() {
-		var ap AgentApproval
-		if err := rows.Scan(&ap.ID, &ap.ThreadID, &ap.MessageID, &ap.ToolCallID, &ap.ToolName, &ap.Title, &ap.Summary, &ap.PayloadJSON, &ap.Status, &ap.DecisionNote, &ap.CreatedAt, &ap.DecidedAt); err != nil {
+		ap, err := scanApproval(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, ap)
@@ -222,4 +225,25 @@ func (s *History) CompleteMessage(ctx context.Context, id string) error {
 	}
 	_, err = db.DB.ExecContext(ctx, "UPDATE messages SET status='completed' WHERE id=? AND NOT EXISTS(SELECT 1 FROM approvals WHERE message_id=? AND status='pending')", id, id)
 	return err
+}
+
+// PendingApprovalBrief summarizes a queued Agent V2 approval without sensitive payload fields.
+type PendingApprovalBrief struct {
+	ID           string `json:"id"`
+	ToolName     string `json:"toolName"`
+	Title        string `json:"title"`
+	Summary      string `json:"summary"`
+	AllowButtons bool   `json:"allowButtons"`
+}
+
+func (s *History) TelegramApprovals(ctx context.Context, limit int) ([]PendingApprovalBrief, error) {
+	items, err := s.ListPendingApprovals(ctx, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]PendingApprovalBrief, len(items))
+	for i, ap := range items {
+		out[i] = PendingApprovalBrief{ID: ap.ID, ToolName: ap.ToolName, Title: ap.Title, Summary: ap.Summary, AllowButtons: AllowTelegramButtonsForApproval(ap.ToolName, ap.PayloadJSON, ap.Tainted)}
+	}
+	return out, nil
 }

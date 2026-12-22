@@ -15,7 +15,8 @@ import (
 )
 
 // UpdatePolicy validates and applies a signer policy update.
-// Tightening or freezing applies immediately; loosening requires confirmLoosen == true + matching expectedPolicyHash.
+// Lifecycle changes bind the reviewed revision even when tightening. Other
+// tightening (including emergency freeze) does not require confirmation.
 func (s *Service) UpdatePolicy(ctx context.Context, walletID string, rawNext WalletPolicy, confirmLoosen bool, expectedPolicyHash, actor string) (WalletPublic, error) {
 	s.mu.Lock()
 	locked := true
@@ -143,13 +144,12 @@ func (s *Service) UpdatePolicy(ctx context.Context, walletID string, rawNext Wal
 	}
 
 	tightening := IsPolicyTighterOrEqual(cur.Policy, next)
-	if !tightening {
-		if !confirmLoosen {
-			return WalletPublic{}, fmt.Errorf("%w: expanding policy requires explicit owner confirmation", ErrPolicyDenied)
-		}
-		if strings.TrimSpace(expectedPolicyHash) != cur.Policy.PolicyHash {
-			return WalletPublic{}, ErrPolicyConflict
-		}
+	if !tightening && !confirmLoosen {
+		return WalletPublic{}, fmt.Errorf("%w: expanding policy requires explicit owner confirmation", ErrPolicyDenied)
+	}
+	lifecycle := cur.Policy.Archived != next.Archived || cur.Policy.Draining != next.Draining
+	if (!tightening || lifecycle) && strings.TrimSpace(expectedPolicyHash) != cur.Policy.PolicyHash {
+		return WalletPublic{}, ErrPolicyConflict
 	}
 
 	next.Version = cur.Policy.Version + 1

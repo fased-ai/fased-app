@@ -35,5 +35,5 @@ func (s *Store) accountCustody(ctx context.Context) tradeaccounts.PublicCustody 
 }
 
 func (s *Store) venueAccountFacts() ([]tradeaccounts.VenueFact, error) {
-	return s.accounts.Facts(s.feeds.VenuePermissions())
+	return s.accounts.Facts(s.feeds.TradingGrants())
 }

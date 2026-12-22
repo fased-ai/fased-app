@@ -86,7 +86,7 @@ func TestWave3StepUpPolicyAndCRUDStorePaths(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddEdge: %v", err)
 	}
-	if err := eng.Store().DeleteEdge(ctx, edge.ID); err != nil {
+	if err := eng.Store().DeleteEdge(ctx, parent.ID, edge.ID); err != nil {
 		t.Fatalf("DeleteEdge: %v", err)
 	}
 	edges, err := eng.Store().ListEdges(ctx, parent.ID)

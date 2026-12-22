@@ -115,6 +115,23 @@ func TestLegacyRestoreDecisionStore(t *testing.T) {
 				check(os.WriteFile(filepath.Join(dst, retired)+suffix, []byte("keep"), 0o600))
 			}
 			args := []string{"restore", "--from", archive, "--data-dir", dst}
+			if tc.name == "without retired store" {
+				// A later invalid destination must leave the earlier database and sidecars intact.
+				blocked := filepath.Join(dir, "blocked")
+				check(os.MkdirAll(filepath.Join(blocked, tradeDB), 0700))
+				for _, suffix := range []string{"", "-wal", "-shm"} {
+					check(os.WriteFile(filepath.Join(blocked, "core.sqlite")+suffix, []byte("prior"), 0600))
+				}
+				if err := run([]string{"restore", "--from", archive, "--data-dir", blocked, "--force"}, nil, io.Discard, io.Discard); err == nil {
+					t.Fatal("accepted a directory as a database")
+				}
+				for _, suffix := range []string{"", "-wal", "-shm"} {
+					data, err := os.ReadFile(filepath.Join(blocked, "core.sqlite") + suffix)
+					if err != nil || string(data) != "prior" {
+						t.Errorf("failed restore changed core.sqlite%s: %v", suffix, err)
+					}
+				}
+			}
 			var out bytes.Buffer
 			restoreErr := run(append(args, "--json"), nil, &out, io.Discard)
 			after, _, err := fileSHA256(archive)

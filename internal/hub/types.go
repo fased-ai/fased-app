@@ -81,6 +81,7 @@ type Package struct {
 	SATBond                SATBondMetadata `json:"satBond"`
 	Verified               bool            `json:"verified"`
 	Installed              bool            `json:"installed"`
+	DeployedID             string          `json:"deployedId,omitempty"`
 	DeployedTarget         string          `json:"deployedTarget,omitempty"`
 	DeployedSummary        string          `json:"deployedSummary,omitempty"`
 	CreatedAt              int64           `json:"createdAt"`

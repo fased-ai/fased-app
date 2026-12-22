@@ -280,18 +280,22 @@ func (s *Service) SubscribeTopic(ctx context.Context, topic string, f Filter, en
 	return func() { stop(); release() }, nil
 }
 
-func (s *Service) TopicSnapshot(ctx context.Context, f Filter) (Event, bool) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
+// TopicSnapshot returns a deferred initial read only for feeds with a snapshot.
+// The transport can schedule it alongside the connection's other work.
+func (s *Service) TopicSnapshot(f Filter) func(context.Context) (Event, bool) {
 	switch f.Type {
 	case "composite":
-		snap, err := s.GetCrossExchangeComposite(ctx, f.Symbol, 3600)
-		return Event{Type: f.Type, Timestamp: snap.UpdatedAt * 1000, Payload: snap}, err == nil && ctx.Err() == nil
+		return func(ctx context.Context) (Event, bool) {
+			snap, err := s.GetCrossExchangeComposite(ctx, f.Symbol, 3600)
+			return Event{Type: f.Type, Timestamp: snap.UpdatedAt * 1000, Payload: snap}, err == nil && ctx.Err() == nil
+		}
 	case "allmids":
-		snap, err := s.GetAllMids(ctx, f.Venue)
-		return Event{Type: f.Type, Timestamp: snap.Timestamp, Payload: snap}, err == nil && len(snap.Mids) > 0 && ctx.Err() == nil
+		return func(ctx context.Context) (Event, bool) {
+			snap, err := s.GetAllMids(ctx, f.Venue)
+			return Event{Type: f.Type, Timestamp: snap.Timestamp, Payload: snap}, err == nil && len(snap.Mids) > 0 && ctx.Err() == nil
+		}
 	}
-	return Event{}, false
+	return nil
 }
 
 // EvaluatorFeeds is confined to the automation evaluator loop. Alerts and

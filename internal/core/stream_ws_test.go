@@ -561,3 +561,66 @@ func TestRecoveryRejectsUncommittedNotice(t *testing.T) {
 	}
 	t.Fatal("bridge did not consume barrier")
 }
+
+func TestStreamControllerCancelledSession(t *testing.T) {
+	s := fixtureStore(t)
+	h := &HTTPHandler{store: s}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	mux, _ := h.streamSession(ctx)
+	defer mux.stopAll()
+	if err := mux.subscribe("tasks"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mux.subscribe("tasks"); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	mux.wait()
+	if got := mux.unsubscribe([]string{"tasks"}); len(got) != 0 {
+		t.Error("cancelled topic retained after reader exit")
+	}
+	if err := mux.subscribe("tasks"); !errors.Is(err, context.Canceled) {
+		t.Errorf("closed session accepted subscription: %v", err)
+	}
+	mux.wait()
+}
+
+func TestStreamControllerReplacement(t *testing.T) {
+	h := &HTTPHandler{store: fixtureStore(t)}
+	mux, _ := h.streamSession(t.Context())
+	defer func() { mux.stopAll(); mux.wait() }()
+	if err := mux.subscribe("tasks"); err != nil {
+		t.Fatal(err)
+	}
+	mux.topicMu.Lock()
+	old := mux.activeTopics["tasks"]
+	mux.topicMu.Unlock()
+	if got := mux.unsubscribe([]string{"tasks", "tasks"}); len(got) != 1 {
+		t.Fatalf("removed %v", got)
+	}
+	if err := mux.subscribe("tasks"); err != nil {
+		t.Fatal(err)
+	}
+	mux.finish("tasks", old)
+	released := false
+	if mux.attachRelease("tasks", old, t.Context(), func() { released = true }) || !released {
+		t.Error("late provider acquisition kept the old listener")
+	}
+	if got := mux.unsubscribe([]string{"tasks"}); len(got) != 1 {
+		t.Fatal("old reader removed the replacement")
+	}
+}
+
+func TestStreamControllerReplayCutoff(t *testing.T) {
+	s := fixtureStore(t)
+	s.providerFixture = true
+	ts, token, _ := startV2HTTPTestServer(t, s)
+	for _, path := range []string{"stream/sse?topics=candle:hyperliquid:BTC:1m&to=1700000000", "stream?to=", "market/stream?venue=hyperliquid&symbol=BTC&interval=1m&to=1700000000"} {
+		resp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/"+path, "", token, "", "", "text/event-stream")
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s returned %d", path, resp.StatusCode)
+		}
+	}
+}

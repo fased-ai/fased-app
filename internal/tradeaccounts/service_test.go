@@ -21,6 +21,22 @@ func TestVenueFactsRecheckedPerDecision(t *testing.T) {
 	if err != nil || before == "" {
 		t.Fatal("expected a review", err)
 	}
+	if binding, err := svc.BindManual(ctx, req); err != nil || binding.PolicyID != before || binding.Network() != "testnet" {
+		t.Fatal("manual review lost selected account", err)
+	}
+	for _, change := range []func(*trade.OrderRequest){
+		func(q *trade.OrderRequest) { q.Source = trade.SourceBot },
+		func(q *trade.OrderRequest) { q.Source = trade.SourceAIAgent },
+		func(q *trade.OrderRequest) { q.BotID = "bot" },
+		func(q *trade.OrderRequest) { q.AgentID = "agent" },
+		func(q *trade.OrderRequest) { q.ExpectedNetwork = "mainnet" },
+	} {
+		q := req
+		change(&q)
+		if _, err := svc.BindManual(ctx, q); err == nil {
+			t.Errorf("accepted different actor or network for %s", q.AccountID)
+		}
+	}
 	fact.AccountValueUSD = 500
 	if digest, err := svc.Review(ctx, req); err != nil || digest != before {
 		t.Error("balance changed approval identity")

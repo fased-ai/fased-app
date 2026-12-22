@@ -76,3 +76,47 @@ func TestRateLimiterWindowEvictionAndConcurrency(t *testing.T) {
 		t.Fatalf("limiter exceeded max capacity 1024: %d", len(limiter.buckets))
 	}
 }
+
+func TestHost7Confirmations(t *testing.T) {
+	var c Confirmations
+	now := time.Unix(100, 0)
+	issue := func() string {
+		token, expiry, err := c.Issue(now, "session", "policy", "wallet", "DIGEST", "proof")
+		if err != nil || !expiry.Equal(now.Add(90*time.Second)) {
+			t.Fatal(expiry, err)
+		}
+		return token
+	}
+	token := issue()
+	for _, other := range []struct{ session, action, wallet, digest string }{
+		{"other", "policy", "wallet", "digest"}, {"session", "other", "wallet", "digest"}, {"session", "policy", "other", "digest"}, {"session", "policy", "wallet", ""},
+	} {
+		if _, ok := c.Consume(now, token, other.session, other.action, other.wallet, other.digest, false); ok {
+			t.Fatal("accepted changed scope")
+		}
+	}
+	if c.Digest(now, token, "session", "policy", "wallet") != "digest" {
+		t.Fatal("scope mismatch consumed confirmation")
+	}
+	var wg sync.WaitGroup
+	wins := make(chan bool, 16)
+	for range 16 {
+		wg.Go(func() {
+			proof, ok := c.Consume(now, token, "session", "policy", "wallet", "digest", false)
+			if ok {
+				wins <- proof == "proof"
+			}
+		})
+	}
+	wg.Wait()
+	if len(wins) != 1 || !<-wins {
+		t.Fatal("confirmation did not have a unique consumer")
+	}
+	if _, ok := c.Consume(now.Add(90*time.Second), issue(), "session", "policy", "wallet", "digest", false); ok {
+		t.Fatal("accepted expired confirmation")
+	}
+	c.Register(now, "challenge", "session")
+	if c.FinishRegistration(now.Add(125*time.Second), "challenge", "session") {
+		t.Fatal("accepted expired registration")
+	}
+}

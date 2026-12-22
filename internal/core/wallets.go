@@ -390,43 +390,48 @@ func writeCustodyError(w http.ResponseWriter, err error) {
 	}
 }
 
-func (h *HTTPHandler) buildWalletRemovalPreflight(ctx context.Context, svc custody.Backend, cur custody.WalletPublic) wenmining.WalletRemovalPreflight {
-	pf := wenmining.WalletRemovalPreflight{
-		WalletID:              cur.ID,
-		Draining:              cur.Policy.Draining,
-		Archived:              cur.Policy.Archived,
-		BlockingReasons:       []string{},
-		DeleteBlockingReasons: []string{},
-	}
+// Retain the existing wire fields. The server-side decision and signer
+// never come from a submitted preflight or appear in the response.
+type walletRemovalPreflight struct {
+	wenmining.WalletRemovalPreflight
+	decision wallets.Removal
+}
+
+func (h *HTTPHandler) buildWalletRemovalPreflight(ctx context.Context, svc custody.Backend, cur custody.WalletPublic) walletRemovalPreflight {
+	var pf wenmining.WalletRemovalPreflight
+	var evidence wallets.Obligations
 	if cur.Role == custody.RoleMining {
-		pf.BlockingReasons = []string{"Mining exit check unavailable. Refresh before archiving."}
 		if h != nil && h.store != nil {
 			if eng, err := h.store.wenMiningEngine(); err == nil && eng != nil {
-				if mpf, mErr := eng.PreflightWalletRemoval(ctx, cur.ID); mErr == nil && mpf.WalletID == cur.ID {
-					pf = mpf
+				if exit, err := eng.PreflightWalletRemoval(ctx, cur.ID); err == nil && exit.WalletID == cur.ID {
+					pf = exit
+					evidence.WalletID, evidence.BlockingReasons, evidence.CanArchive = exit.WalletID, exit.BlockingReasons, exit.CanArchive
 				}
 			}
 		}
 		active, err := h.listActiveMiningTasks(ctx, cur.ID)
-		if err != nil {
-			pf.BlockingReasons = append(pf.BlockingReasons, "Mining task check unavailable. Refresh before archiving.")
-		} else {
-			pf.ActiveTasks = len(active)
-		}
+		evidence.ActiveTasks, evidence.TasksVerified = len(active), err == nil
 	}
-	pf.Draining = cur.Policy.Draining
-	pf.Archived = cur.Policy.Archived
-	if pf.ActiveTasks > 0 {
-		pf.BlockingReasons = append(pf.BlockingReasons, fmt.Sprintf("%d active scheduled mining task(s)", pf.ActiveTasks))
+	r := wallets.CheckRemoval(ctx, svc, cur, evidence)
+	pf.WalletID, pf.Draining, pf.Archived = cur.ID, cur.Policy.Draining, cur.Policy.Archived
+	pf.ActiveTasks = evidence.ActiveTasks
+	pf.BlockingReasons, pf.DeleteBlockingReasons = r.BlockingReasons, r.DeleteBlockingReasons
+	pf.CanArchive, pf.CanDelete = r.CanArchive(), r.CanDelete()
+	pf.BalanceVerified, pf.RecoveryExported, pf.RemovalDigest = r.BalanceVerified, r.RecoveryExported, r.RemovalDigest
+	pf.SolLamports, pf.TokenCount = r.Lamports, r.TokenCount
+	return walletRemovalPreflight{pf, r}
+}
+
+func (pf walletRemovalPreflight) writeError(w http.ResponseWriter, err error) {
+	var conflict *wallets.RemovalConflict
+	if !errors.As(err, &conflict) {
+		writeCustodyError(w, err)
+		return
 	}
-	pf.CanArchive = len(pf.BlockingReasons) == 0
-	pf.DeleteBlockingReasons = append([]string(nil), pf.BlockingReasons...)
-	bal, tokens, reasons := wallets.RemovalBalance(ctx, svc, cur)
-	pf.BalanceVerified, pf.RecoveryExported, pf.RemovalDigest = bal.RemovalVerified, bal.RecoveryExported, bal.RemovalDigest
-	pf.SolLamports, pf.TokenCount = bal.Lamports, tokens
-	pf.DeleteBlockingReasons = append(pf.DeleteBlockingReasons, reasons...)
-	pf.CanDelete = len(pf.DeleteBlockingReasons) == 0
-	return pf
+	writeJSON(w, http.StatusConflict, struct {
+		*wallets.RemovalConflict
+		Preflight wenmining.WalletRemovalPreflight `json:"preflight"`
+	}{conflict, pf.WalletRemovalPreflight})
 }
 
 func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token string) {
@@ -741,8 +746,13 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 				writeCustodyError(w, gErr)
 				return
 			}
+			digest, err := in.SettingsProof(cur)
+			if err != nil {
+				writeCustodyError(w, err)
+				return
+			}
 			callCtx := ctx
-			if digest := custody.PolicyProof(cur, in.Policy, in.Connections); digest != "" {
+			if digest != "" {
 				var ok bool
 				callCtx, ok = h.requireStepUpCtxBound(w, r, token, "policy", id, digest)
 				if !ok {
@@ -772,7 +782,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 		}
 		writeJSON(w, 200, map[string]any{"preflight": h.buildWalletRemovalPreflight(ctx, svc, cur)})
 
-	case strings.HasSuffix(rel, "/drain"):
+	case strings.HasSuffix(rel, "/drain"), strings.HasSuffix(rel, "/archive"), strings.HasSuffix(rel, "/unarchive"):
 		if r.Method != http.MethodPost {
 			writeError(w, 405, "method not allowed")
 			return
@@ -780,108 +790,74 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 		if !h.v2Mutation(w, r, token, true) {
 			return
 		}
-		id := strings.TrimSuffix(rel, "/drain")
+		slash := strings.LastIndexByte(rel, '/')
+		id, action := rel[:slash], rel[slash+1:]
 		cur, err := svc.GetWallet(ctx, id)
 		if err != nil {
 			writeCustodyError(w, err)
 			return
 		}
-		if cur.Role != custody.RoleMining {
-			writeError(w, 400, "only mining wallets support retire/drain")
-			return
-		}
-		eng, engineErr := h.store.wenMiningEngine()
-		if engineErr != nil || eng == nil {
-			writeError(w, 503, "mining engine unavailable")
-			return
-		}
-		if _, err := h.listActiveMiningTasks(ctx, cur.ID); err != nil {
-			writeError(w, 503, "mining task check unavailable")
-			return
-		}
-		upW, err := wallets.SetLifecycle(ctx, svc, cur, wallets.Drain)
-		if err != nil {
-			writeCustodyError(w, err)
-			return
-		}
-		// Stop admission before retiring this wallet's work. A rejected
-		// policy change must leave all sessions and tasks intact.
-		stoppedSessions := eng.StopSessionsForWallet(ctx, cur.ID)
-		pausedTasks := h.pauseMiningTasks(ctx, cur.ID, "wallet retiring from mining")
-		eng.EnsureSelfKeeperActive(ctx)
-		pf := h.buildWalletRemovalPreflight(ctx, svc, upW)
-		writeJSON(w, 200, map[string]any{
-			"wallet":          upW,
-			"stoppedSessions": stoppedSessions,
-			"pausedTasks":     pausedTasks,
-			"preflight":       pf,
-		})
-
-	case strings.HasSuffix(rel, "/archive"):
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		id := strings.TrimSuffix(rel, "/archive")
-		cur, err := svc.GetWallet(ctx, id)
-		if err != nil {
-			writeCustodyError(w, err)
-			return
-		}
-		pf := h.buildWalletRemovalPreflight(ctx, svc, cur)
-		if !pf.CanArchive {
-			writeJSON(w, http.StatusConflict, map[string]any{
-				"error":     strings.Join(pf.BlockingReasons, "; "),
-				"code":      "wallet_removal_blocked",
-				"blockers":  pf.BlockingReasons,
-				"preflight": pf,
-			})
-			return
-		}
-		upW, err := wallets.SetLifecycle(ctx, svc, cur, wallets.Archive)
-		if err != nil {
-			writeCustodyError(w, err)
-			return
-		}
-		writeJSON(w, 200, map[string]any{"wallet": upW, "preflight": pf})
-
-	case strings.HasSuffix(rel, "/unarchive"):
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.v2Mutation(w, r, token, true) {
-			return
-		}
-		id := strings.TrimSuffix(rel, "/unarchive")
-		cur, err := svc.GetWallet(r.Context(), id)
-		if err != nil {
-			writeCustodyError(w, err)
-			return
-		}
-		callCtx := r.Context()
-		if next, ok := wallets.Reactivate.Change(cur); ok {
-			var auth bool
-			callCtx, auth = h.requireStepUpCtxBound(w, r, token, "policy", id, custody.PolicyProof(cur, next.Policy, nil))
-			if !auth {
+		switch action {
+		case "archive":
+			pf := h.buildWalletRemovalPreflight(ctx, svc, cur)
+			archived, err := pf.decision.Archive(ctx)
+			if err != nil {
+				pf.writeError(w, err)
 				return
 			}
-		}
-		upW, err := wallets.SetLifecycle(callCtx, svc, cur, wallets.Reactivate)
-		if err != nil {
-			writeCustodyError(w, err)
-			return
-		}
-		if upW.Role == custody.RoleMining {
-			if eng, eErr := h.store.wenMiningEngine(); eErr == nil && eng != nil {
-				eng.EnsureSelfKeeperActive(callCtx)
+			writeJSON(w, 200, map[string]any{"wallet": archived, "preflight": pf})
+		case "unarchive":
+			if change, ok := wallets.Reactivate.Change(cur); ok {
+				authCtx, ok := h.requireStepUpCtxBound(w, r, token, "policy", id, custody.PolicyProof(cur, change.Policy, nil))
+				if !ok {
+					return
+				}
+				cur, err = change.Apply(authCtx, svc, cur.ID)
+				if err != nil {
+					writeCustodyError(w, err)
+					return
+				}
+				ctx = authCtx
 			}
+			if cur.Role == custody.RoleMining {
+				if eng, eErr := h.store.wenMiningEngine(); eErr == nil && eng != nil {
+					eng.EnsureSelfKeeperActive(ctx)
+				}
+			}
+			pf := h.buildWalletRemovalPreflight(r.Context(), svc, cur)
+			writeJSON(w, 200, map[string]any{"wallet": cur, "preflight": pf})
+		case "drain":
+			if cur.Role != custody.RoleMining {
+				writeError(w, 400, "only mining wallets support retire/drain")
+				return
+			}
+			eng, engineErr := h.store.wenMiningEngine()
+			if engineErr != nil || eng == nil {
+				writeError(w, 503, "mining engine unavailable")
+				return
+			}
+			if _, err := h.listActiveMiningTasks(ctx, cur.ID); err != nil {
+				writeError(w, 503, "mining task check unavailable")
+				return
+			}
+			upW, err := wallets.SetLifecycle(ctx, svc, cur, wallets.Drain)
+			if err != nil {
+				writeCustodyError(w, err)
+				return
+			}
+			// Stop admission before retiring this wallet's work. A rejected
+			// policy change must leave all sessions and tasks intact.
+			stoppedSessions := eng.StopSessionsForWallet(ctx, cur.ID)
+			pausedTasks := h.pauseMiningTasks(ctx, cur.ID, "wallet retiring from mining")
+			eng.EnsureSelfKeeperActive(ctx)
+			pf := h.buildWalletRemovalPreflight(ctx, svc, upW)
+			writeJSON(w, 200, map[string]any{
+				"wallet":          upW,
+				"stoppedSessions": stoppedSessions,
+				"pausedTasks":     pausedTasks,
+				"preflight":       pf,
+			})
 		}
-		pf := h.buildWalletRemovalPreflight(r.Context(), svc, upW)
-		writeJSON(w, 200, map[string]any{"wallet": upW, "preflight": pf})
 
 	case strings.HasSuffix(rel, "/freeze"):
 		if r.Method != http.MethodPost {
@@ -1270,45 +1246,16 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 		if !ok {
 			return
 		}
-		if cur, gErr := svc.GetWallet(authCtx, rel); gErr == nil {
-			pf := h.buildWalletRemovalPreflight(authCtx, svc, cur)
-			if len(pf.BlockingReasons) > 0 {
-				writeJSON(w, http.StatusConflict, map[string]any{
-					"error":     strings.Join(pf.BlockingReasons, "; "),
-					"code":      "wallet_removal_blocked",
-					"blockers":  pf.BlockingReasons,
-					"preflight": pf,
-				})
-				return
-			}
-			if cur.Custody == custody.CustodyNativeSigner && !pf.BalanceVerified {
-				writeJSON(w, http.StatusConflict, map[string]any{"error": strings.Join(pf.DeleteBlockingReasons, ". "), "code": "wallet_balance_unverified", "preflight": pf})
-				return
-			}
-			if cur.Custody == custody.CustodyNativeSigner {
-				if !pf.RecoveryExported || pf.RemovalDigest == "" || digest != pf.RemovalDigest {
-					writeJSON(w, http.StatusConflict, map[string]any{"error": "Export an encrypted backup and refresh the wallet removal check.", "code": "wallet_removal_stale", "preflight": pf})
-					return
-				}
-				authCtx = custody.WithRemovalDigest(authCtx, digest)
-			}
-			ackFunded := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("ackFundedDelete")), "true")
-			if cur.Custody == custody.CustodyNativeSigner && wallets.Funded(pf.SolLamports, pf.TokenCount) && !ackFunded {
-				writeJSON(w, http.StatusConflict, map[string]any{
-					"error":     strings.Join(pf.DeleteBlockingReasons, "; "),
-					"code":      "wallet_funded_blocked",
-					"blockers":  pf.DeleteBlockingReasons,
-					"preflight": pf,
-				})
-				return
-			}
-		} else {
-			writeCustodyError(w, gErr)
-			return
-		}
-		deleted, err := svc.DeleteWallet(authCtx, rel)
+		cur, err := svc.GetWallet(authCtx, rel)
 		if err != nil {
 			writeCustodyError(w, err)
+			return
+		}
+		pf := h.buildWalletRemovalPreflight(authCtx, svc, cur)
+		ackFunded := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("ackFundedDelete")), "true")
+		deleted, err := pf.decision.Delete(authCtx, digest, ackFunded)
+		if err != nil {
+			pf.writeError(w, err)
 			return
 		}
 		if !deleted {

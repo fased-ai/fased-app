@@ -641,7 +641,7 @@ export function HubInspectModal({
                 disabled={busy || core.mode !== "ready"}
                 onClick={() => void runPinnedInstall({ installAsCopy: true })}
               >
-                {`hub-${pkg.id}`}
+                {t("Copy")}
               </button>
               <button
                 type="button"
@@ -652,7 +652,7 @@ export function HubInspectModal({
                   void runPinnedInstall({ overwriteConfirm: true })
                 }
               >
-                {t("Reinstall")}
+                {t("Replace")}
               </button>
             </div>
           </div>

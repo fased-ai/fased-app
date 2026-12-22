@@ -20,7 +20,6 @@ import (
 	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/tasks"
 	"github.com/fased-ai/fased-app/internal/telegram"
-	"github.com/fased-ai/fased-app/internal/trade"
 	"github.com/fased-ai/fased-app/internal/tradeaccounts"
 	"github.com/fased-ai/fased-app/internal/tradeexec"
 	"github.com/fased-ai/fased-app/internal/worldintel"
@@ -101,12 +100,27 @@ func (s *Store) openTelegramService(in serviceInputs) (*telegram.Service, error)
 	return telegram.NewService(telegram.Config{
 		Secrets: autoSvc,
 		Hooks: &telegram.Workspace{
-			Automation: autoSvc, Approvals: &s.History, Accounts: s.accounts.List, InstanceID: func() string { return s.instanceID },
-			Trade: s.loadedOrExistingTradeService, Tasks: s.tasksEngine, LoadedTasks: s.loadedTasksEngine, Now: in.now,
-			Decide: func(ctx context.Context, id, decision, note string) (agents.AgentApproval, error) {
-				res, err := s.Turns.ResolveApproval(ctx, id, decision, note, nil, false, nil)
-				return res.Approval, err
+			Automation: autoSvc, Approvals: s.History.TelegramApprovals, Accounts: s.accounts.List, InstanceID: func() string { return s.instanceID },
+			Trade: func() telegram.Paper {
+				if tr := s.loadedOrExistingTradeService(); tr != nil {
+					return tr
+				}
+				return nil
 			},
+			Tasks: func() (telegram.TaskAccess, error) {
+				e, err := s.tasksEngine()
+				if err != nil {
+					return telegram.TaskAccess{}, err
+				}
+				return telegram.TaskAccess{ListTasks: e.Store().ListTasks, ListLogs: e.Store().ListLogs, Control: e.ControlFromTelegram, Draft: e.DraftFromTelegram}, nil
+			},
+			LoadedTasks: func() telegram.TaskLossReader {
+				if e := s.loadedTasksEngine(); e != nil {
+					return e.Store()
+				}
+				return nil
+			}, Now: in.now,
+			Decide: s.Turns.ResolveTelegramApproval,
 			Kill: func(ctx context.Context, reason, actor string) error {
 				_, err := s.syncGlobalKill(ctx, true, reason, actor)
 				return err
@@ -117,8 +131,9 @@ func (s *Store) openTelegramService(in serviceInputs) (*telegram.Service, error)
 			Balance: func(ctx context.Context, id string) (tradeaccounts.VenueAccountPublic, error) {
 				return tradeexec.ReadBalance(ctx, &s.hl, &s.lt, id, "")
 			},
-			CloseLive: func(ctx context.Context, id, symbol string) (trade.LiveExecReceipt, error) {
-				return s.hl.CloseHyperliquidPosition(ctx, id, tradeexec.HyperliquidPositionActionRequest{Symbol: symbol})
+			CloseLive: func(ctx context.Context, id, symbol string) (string, error) {
+				r, err := s.hl.CloseHyperliquidPosition(ctx, id, tradeexec.HyperliquidPositionActionRequest{Symbol: symbol})
+				return r.VenueOrderID, err
 			},
 		},
 		FixtureMode:   in.fixture,

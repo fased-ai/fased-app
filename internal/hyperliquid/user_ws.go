@@ -32,6 +32,9 @@ type UserStreamEvent struct {
 	Data      json.RawMessage `json:"data"`
 }
 
+// StreamMetadata identifies the event without exposing provider fields to the transport.
+func (e UserStreamEvent) StreamMetadata() (string, int64) { return e.Channel, e.Timestamp }
+
 // WSOriginForNetwork returns the pinned mainnet or testnet WebSocket URL.
 func WSOriginForNetwork(network string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(network)) {

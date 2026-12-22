@@ -20,6 +20,71 @@ import (
 	"github.com/fased-ai/fased-app/internal/tasks"
 )
 
+func TestTaskCommandBoundaries(t *testing.T) {
+	s := fixtureStore(t)
+	e, err := s.tasksEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	create := func(name string) tasks.Task {
+		t.Helper()
+		task, err := e.Store().CreateTask(ctx, tasks.Task{Name: name, GoalDomain: tasks.GoalNews})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return task
+	}
+	parent, child, other := create("Parent"), create("Child"), create("Other")
+	server, token, csrf := startV2HTTPTestServer(t, s)
+	check := func(method, path, body string, status int) {
+		t.Helper()
+		resp := stage4Req(server.Config.Handler, method, server.URL, "/api/v1/tasks/"+path, body, token, server.URL, csrf)
+		if resp.Code != status || !json.Valid(resp.Body.Bytes()) {
+			t.Errorf("%s %s: want one JSON response with %d, got %d %s", method, path, status, resp.Code, resp.Body.String())
+		}
+	}
+	for _, action := range []string{"activate", "pause", "stop", "run", "reflect", "revisions/rev/approve", "edges/link"} {
+		check(http.MethodGet, parent.ID+"/"+action, "", 405)
+	}
+	check(http.MethodPatch, parent.ID+"/edges", "{}", 405)
+	check(http.MethodPost, parent.ID+"/run/extra", "{}", 404)
+	check(http.MethodPost, parent.ID+"/pause", `{"unexpected":true}`, 400)
+	if task, err := e.Store().GetTask(ctx, parent.ID); err != nil || task.Status != parent.Status {
+		t.Errorf("invalid pause changed status from %s to %s (%v)", parent.Status, task.Status, err)
+	}
+	if _, err := toolTasksList(ctx, s, "", json.RawMessage(`{"status":7}`)); err == nil {
+		t.Error("invalid tool filter was ignored")
+	}
+	if _, err := toolTasksRuns(ctx, s, "", json.RawMessage(`{"taskId":"`+parent.ID+`","limit":"bad"}`)); err == nil {
+		t.Error("invalid tool limit was ignored")
+	}
+	rev, err := e.Store().CreateRevision(ctx, tasks.TaskRevision{TaskID: parent.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reject := "/revisions/" + rev.ID + "/reject"
+	check(http.MethodPost, other.ID+reject, "{}", 400)
+	check(http.MethodPost, parent.ID+reject, "{}", 200)
+	history, err := e.ReadRevisionHistory(ctx, parent.ID)
+	if err != nil || len(history.Revisions) != 1 || history.Revisions[0].Status != "rejected" {
+		t.Fatalf("unexpected revision history after rejection (%v)", err)
+	}
+	for _, id := range []string{parent.ID, child.ID} {
+		edge, err := e.Store().AddEdge(ctx, tasks.TaskEdge{ParentTaskID: parent.ID, ChildTaskID: child.ID, Condition: tasks.EdgeOnSuccess})
+		if err != nil {
+			t.Fatal(err)
+		}
+		suffix := "/edges/" + edge.ID
+		check(http.MethodDelete, other.ID+suffix, "{}", 404)
+		if edges, err := e.Store().ListEdges(ctx, parent.ID); err != nil || len(edges) != 1 {
+			t.Errorf("unrelated task removed link (%v)", err)
+		}
+		check(http.MethodDelete, id+suffix, "{}", 200)
+		check(http.MethodDelete, id+suffix, "{}", 404)
+	}
+}
+
 func TestTaskDetailReadFailures(t *testing.T) {
 	s := fixtureStore(t)
 	e, err := s.tasksEngine()
@@ -47,7 +112,7 @@ func TestTaskDetailReadFailures(t *testing.T) {
 		t.Helper()
 		get(t, id, status)
 		get(t, id+"/graph", status)
-		for _, action := range []string{"replay", "paper", "revisions/unknown/approve"} {
+		for _, action := range []string{"activate", "replay", "paper", "revisions/unknown/approve"} {
 			resp := stage4Req(server.Config.Handler, http.MethodPost, server.URL, "/api/v1/tasks/"+id+"/"+action, "{}", token, server.URL, csrf)
 			if resp.Code != status || strings.Contains(resp.Body.String(), "SQL") {
 				t.Errorf("%s lookup: status %d, want %d", action, resp.Code, status)
@@ -166,13 +231,25 @@ func TestUniversalTaskEngineCoreRoutesWSKillAndAgentDraft(t *testing.T) {
 	if runsResp.Code != http.StatusOK || !strings.Contains(runsResp.Body.String(), created.ID) {
 		t.Fatalf("GET runs failed (%d): %s", runsResp.Code, runsResp.Body.String())
 	}
+	var manual struct{ Run tasks.TaskRun }
+	if err := json.Unmarshal(runResp.Body.Bytes(), &manual); err != nil || manual.Run.ID == "" {
+		t.Fatalf("missing manual run (%v)", err)
+	}
+	report, err := toolTasksRuns(t.Context(), srv.Store, "", json.RawMessage(`{"taskId":"`+created.ID+`","limit":1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := report.(map[string]any)["runs"].([]tasks.TaskRun)
+	if len(runs) != 1 || runs[0].ID != manual.Run.ID || runs[0].TriggerSource != "manual" {
+		t.Error("task tool did not return the same manual run as HTTP")
+	}
 	logsResp := stage4Req(h, http.MethodGet, srv.URL, "/api/v1/tasks/"+created.ID+"/logs?limit=10", "", token, "", "")
 	if logsResp.Code != http.StatusOK {
 		t.Fatalf("GET logs failed (%d): %s", logsResp.Code, logsResp.Body.String())
 	}
 
-	// 4. Swarm DAG creation builds parent->child edge.
-	swarmResp := stage4Req(
+	// 4. Workflow creation builds parent->child edge.
+	workflowResp := stage4Req(
 		h, http.MethodPost, srv.URL,
 		"/api/v1/tasks/workflow",
 		`{
@@ -186,8 +263,8 @@ func TestUniversalTaskEngineCoreRoutesWSKillAndAgentDraft(t *testing.T) {
 		}`,
 		token, srv.URL, csrf,
 	)
-	if swarmResp.Code != http.StatusCreated || !strings.Contains(swarmResp.Body.String(), "Downstream Notify") {
-		t.Fatalf("POST /api/v1/tasks/workflow failed (%d): %s", swarmResp.Code, swarmResp.Body.String())
+	if workflowResp.Code != http.StatusCreated || !strings.Contains(workflowResp.Body.String(), "Downstream Notify") {
+		t.Fatalf("POST /api/v1/tasks/workflow failed (%d): %s", workflowResp.Code, workflowResp.Body.String())
 	}
 	edgesResp := stage4Req(h, http.MethodGet, srv.URL, "/api/v1/tasks/edges", "", token, "", "")
 	if edgesResp.Code != http.StatusOK || !strings.Contains(edgesResp.Body.String(), `"condition":"on_signal"`) {

@@ -791,6 +791,17 @@ func (s *Turns) loop(ctx context.Context, threadID, latestQuery, handoffNote, hi
 }
 
 func (s *Turns) ResolveApproval(ctx context.Context, approvalID, decision, note string, secret *AgentV2SecretSubmission, resume bool, emit func(AgentStreamEvent)) (AgentV2ApprovalResult, error) {
+	return s.resolveApproval(ctx, approvalID, decision, note, secret, resume, emit, false)
+}
+
+// ResolveTelegramApproval checks the current approval at dispatch, even if
+// the user clicked a button rendered before a thread became tainted.
+func (s *Turns) ResolveTelegramApproval(ctx context.Context, id, decision, note string) (status, tool string, err error) {
+	res, err := s.resolveApproval(ctx, id, decision, note, nil, false, nil, true)
+	return res.Approval.Status, res.Approval.ToolName, err
+}
+
+func (s *Turns) resolveApproval(ctx context.Context, approvalID, decision, note string, secret *AgentV2SecretSubmission, resume bool, emit func(AgentStreamEvent), telegram bool) (AgentV2ApprovalResult, error) {
 	var newStatus string
 	switch decision {
 	case "approve":
@@ -804,6 +815,14 @@ func (s *Turns) ResolveApproval(ctx context.Context, approvalID, decision, note 
 	ap, err := s.History.GetApproval(ctx, approvalID)
 	if err != nil {
 		return AgentV2ApprovalResult{}, err
+	}
+	if telegram {
+		if ap.ToolName == "request_secret" {
+			return AgentV2ApprovalResult{}, errors.New("request_secret approvals cannot be submitted over Telegram; enter secrets only in local Fased UI")
+		}
+		if decision == "approve" && !AllowTelegramButtonsForApproval(ap.ToolName, ap.PayloadJSON, ap.Tainted) {
+			return AgentV2ApprovalResult{}, errors.New("high-risk or tainted approvals cannot be approved over Telegram; review and confirm inside Fased UI")
+		}
 	}
 	if ap.Status != "pending" {
 		return AgentV2ApprovalResult{}, s.History.Conflict

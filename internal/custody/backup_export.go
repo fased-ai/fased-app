@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/backup"
 	"github.com/fased-ai/fased-app/internal/vault"
 )
 
@@ -221,12 +222,7 @@ func (s *Service) RestoreCustodyBackup(ctx context.Context, srcSQLite io.Reader,
 		return CustodyBackupMeta{}, err
 	}
 	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
+	defer os.Remove(tmpPath)
 	if err := tmp.Chmod(0o600); err != nil {
 		_ = tmp.Close()
 		return CustodyBackupMeta{}, err
@@ -245,74 +241,71 @@ func (s *Service) RestoreCustodyBackup(ctx context.Context, srcSQLite io.Reader,
 		return CustodyBackupMeta{}, err
 	}
 
-	hmacKey, meta, err := verifyStagedCustodyDB(ctx, tmpPath, rawMasterKey)
+	meta, err := VerifyCustodySnapshotWithMasterKey(ctx, tmpPath, rawMasterKey)
 	if err != nil {
 		return CustodyBackupMeta{}, err
 	}
-	defer clear(hmacKey)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed {
+	if s.closed || s.db == nil {
 		return CustodyBackupMeta{}, errors.New("custody service closed")
 	}
-
-	// Re-seal rawMasterKey into the destination machine's canonical fased-signer-kek BEFORE swapping DB.
-	protection, err := ResealMasterKey(ctx, filepath.Dir(s.dir), s.cfg, rawMasterKey)
-	if err != nil {
-		return CustodyBackupMeta{}, fmt.Errorf("re-seal signer master key: %w", err)
+	if err := ctx.Err(); err != nil {
+		return CustodyBackupMeta{}, err
 	}
 
+	// Keep the live identity and proofs intact until both the replacement
+	// database and the destination keyring have accepted the restore.
 	dbPath := filepath.Join(s.dir, custodyDBName)
-	if s.db != nil {
-		_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE);`)
-		_ = s.db.Close()
-		s.db = nil
+	var plan backup.Restore
+	plan.Add(tmpPath, dbPath, -1, -1, true)
+	candidate := Service{masterKey: rawMasterKey, now: s.now, idleLockAfter: s.cfg.IdleLockTimeout}
+	_, _ = s.db.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
+	accept := func() error {
+		db, err := openRestoreDB(dbPath)
+		if err != nil {
+			return err
+		}
+		candidate.db = db
+		if err = candidate.initSignerMetaLocked(ctx); err == nil {
+			// Final fallible operation. Nothing after this may reject the new identity.
+			candidate.kekProtection, err = ResealMasterKey(ctx, filepath.Dir(s.dir), s.cfg, rawMasterKey)
+		}
+		if err != nil {
+			clear(candidate.auditHMACKey)
+			_ = db.Close()
+		}
+		return err
 	}
-	_ = os.Remove(dbPath + "-wal")
-	_ = os.Remove(dbPath + "-shm")
-
-	if err := os.Rename(tmpPath, dbPath); err != nil {
-		return CustodyBackupMeta{}, err
+	if err = s.db.Close(); err == nil {
+		err = plan.Apply(ctx, accept)
 	}
-	cleanup = false
-	_ = os.Chmod(dbPath, 0o600)
-
-	newDB, err := sql.Open("sqlite", dbPath)
 	if err != nil {
-		return CustodyBackupMeta{}, err
+		prior, reopenErr := openRestoreDB(dbPath)
+		s.db = prior
+		return CustodyBackupMeta{}, errors.Join(err, reopenErr)
 	}
-	newDB.SetMaxOpenConns(1)
-	newDB.SetMaxIdleConns(1)
-	if err := configureCustodySQLite(newDB); err != nil {
-		_ = newDB.Close()
-		return CustodyBackupMeta{}, err
-	}
-	s.db = newDB
+	s.db = candidate.db
 	clear(s.masterKey)
 	s.masterKey = append([]byte(nil), rawMasterKey...)
 	clear(s.auditHMACKey)
-	s.auditHMACKey = append([]byte(nil), hmacKey...)
-	s.kekProtection = protection
+	s.auditHMACKey = candidate.auditHMACKey
+	s.kekProtection = candidate.kekProtection
+	s.idleLockAfter = candidate.idleLockAfter
+	s.mainnetLiveEnabled = candidate.mainnetLiveEnabled
 	s.vaultLocked = false
 	s.vaultLockedReason = ""
 	s.lastActivityAt = s.now().UTC()
 	s.rpcCacheBlocked.Store(false)
 	s.rpcRT.clearAll()
 
-	// Ensure schema migrations, idle-lock, and mainnet-live flags align cleanly on restored DB.
-	if s.cfg.IdleLockTimeout <= 0 {
-		s.idleLockAfter = 0
-	}
-	if err := s.initSignerMetaLocked(ctx); err != nil {
-		return CustodyBackupMeta{}, err
-	}
 	s.proofMu.Lock()
 	clear(s.ownerProofs)
 	clear(s.passkeyChallenges)
 	s.proofMu.Unlock()
 
-	_ = s.appendAuditLocked(ctx, "", "custody.backup.restored", firstStr(strings.TrimSpace(actor), "owner"), fmt.Sprintf("sol=%d evm=%d hl=%d protection=%s", meta.SolanaWallets, meta.EVMWallets, meta.HyperliquidKeys, protection), "")
+	_ = s.appendAuditLocked(ctx, "", "custody.backup.restored", firstStr(strings.TrimSpace(actor), "owner"), fmt.Sprintf("sol=%d evm=%d hl=%d protection=%s", meta.SolanaWallets, meta.EVMWallets, meta.HyperliquidKeys, s.kekProtection), "")
 	return meta, nil
 }
 
@@ -331,20 +324,18 @@ func (s *Service) isFreshEmptyCustody(ctx context.Context) bool {
 	return meta.SolanaWallets == 0 && meta.EVMWallets == 0 && meta.HyperliquidKeys == 0 && meta.LighterKeys == 0 && meta.HDRoots == 0
 }
 
-func configureCustodySQLite(db *sql.DB) error {
-	for _, q := range []string{
-		`PRAGMA foreign_keys=ON;`,
-		`PRAGMA busy_timeout=5000;`,
-		`PRAGMA journal_mode=WAL;`,
-		`PRAGMA synchronous=FULL;`,
-		`PRAGMA temp_store=MEMORY;`,
-		`PRAGMA cache_size=-4000;`,
-	} {
-		if _, err := db.Exec(q); err != nil {
-			return err
-		}
+// Reopening must never create a new database if the previous file is missing.
+func openRestoreDB(path string) (*sql.DB, error) {
+	db, err := sql.Open("sqlite", sqliteURI(path)+signerDBOptions+"&mode=rw&_pragma=temp_store(MEMORY)&_pragma=cache_size(-4000)")
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	db.SetMaxOpenConns(1)
+	if err := db.Ping(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return db, nil
 }
 
 // VerifyCustodySnapshotWithMasterKey verifies that a standalone custody.sqlite file passes

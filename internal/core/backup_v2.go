@@ -14,7 +14,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -24,7 +23,6 @@ import (
 	"github.com/fased-ai/fased-app/internal/providers"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
 	"github.com/fased-ai/fased-app/internal/sqliteutil"
-	"github.com/fased-ai/fased-app/internal/vault"
 )
 
 const (
@@ -101,23 +99,43 @@ type BackupRestoreResult struct {
 
 // IsAllowedBackupStatePath reports whether relPath is an allowed state file inside backups.
 func IsAllowedBackupStatePath(relPath string) bool {
-	return relPath == "core.sqlite" ||
-		relPath == "agents.sqlite" ||
-		relPath == backup.CustodyArchiveEntry ||
-		IsAllowedOptionalStateSQLitePath(relPath) ||
+	return IsSQLiteStateRelPath(relPath) ||
 		backup.IsAllowedStateJSONPath(relPath)
 }
 
-func isSQLiteStateRelPath(relPath string) bool {
+func IsSQLiteStateRelPath(relPath string) bool {
 	return relPath == "core.sqlite" ||
 		relPath == "agents.sqlite" ||
 		relPath == backup.CustodyArchiveEntry ||
 		IsAllowedOptionalStateSQLitePath(relPath)
 }
 
-// CollectPortableAppDEKs unwraps all existing application DEK files under dataDir into raw 32-byte
+// PreparePortableKeybag binds the staged credential file to its updated
+// manifest digest for both HTTP and offline backups.
+func PreparePortableKeybag(ctx context.Context, dataDir, stageDir, instanceID string, src providersecrets.Source, files map[string]backup.FileRecord) (backup.PortableKeybag, error) {
+	deks, err := collectPortableAppDEKs(ctx, dataDir, src)
+	if err != nil {
+		return backup.PortableKeybag{}, err
+	}
+	bag := backup.PortableKeybag{Version: 2, AppDEKs: deks}
+	if _, ok := files["ai-credentials.json"]; ok && instanceID != "" {
+		if err := providers.NormalizeStagedAIVaultForPortableBackup(ctx, dataDir, stageDir, instanceID, src, deks); err != nil {
+			bag.Clear()
+			return backup.PortableKeybag{}, fmt.Errorf("normalize staged ai vault: %w", err)
+		}
+		sum, size, err := backup.FileSHA256(filepath.Join(stageDir, "ai-credentials.json"))
+		if err != nil {
+			bag.Clear()
+			return backup.PortableKeybag{}, err
+		}
+		files["ai-credentials.json"] = backup.FileRecord{SHA256: sum, Size: size}
+	}
+	return bag, nil
+}
+
+// collectPortableAppDEKs unwraps all existing application DEK files under dataDir into raw 32-byte
 // keys for inclusion inside a passphrase-encrypted keybag.enc. Callers MUST clear every value.
-func CollectPortableAppDEKs(ctx context.Context, dataDir string, src providersecrets.Source) (map[string][]byte, error) {
+func collectPortableAppDEKs(ctx context.Context, dataDir string, src providersecrets.Source) (map[string][]byte, error) {
 	if src == nil {
 		src = providersecrets.Native{}
 	}
@@ -126,38 +144,13 @@ func CollectPortableAppDEKs(ctx context.Context, dataDir string, src providersec
 		return nil, err
 	}
 	deks := make(map[string][]byte)
-	clearAll := func() {
-		for k, v := range deks {
-			clear(v)
-			delete(deks, k)
-		}
-	}
-
+	bag := backup.PortableKeybag{AppDEKs: deks}
 	for _, spec := range backup.AppDEKSpecs {
 		keyPath := filepath.Join(absDir, filepath.FromSlash(spec.RelPath))
 		var legacyOpen providersecrets.LegacyKeyOpener
 		switch spec.RelPath {
 		case "data-plugins.key.sealed":
-			legacyOpen = func(ctx context.Context, s providersecrets.Source, raw []byte) ([]byte, error) {
-				var env sealedPluginKeyEnvelope
-				if err := json.Unmarshal(raw, &env); err == nil && env.Version == 1 && len(env.Nonce) == 12 && len(env.Ciphertext) > 0 {
-					var kek []byte
-					if k, kErr := s.Key(ctx, dataPluginsKEKInstanceID(absDir), false); kErr == nil && len(k) == 32 {
-						kek = k
-					} else if runtime.GOOS == "linux" {
-						if k, kErr := s.Key(ctx, absDir+":data-plugins", false); kErr == nil && len(k) == 32 {
-							kek = k
-						}
-					}
-					if kek != nil {
-						defer clear(kek)
-						if plain, oErr := vault.OpenAESGCM(kek, env.Nonce, env.Ciphertext, []byte("fased-data-plugins-kek:v1")); oErr == nil && len(plain) == 32 {
-							return plain, nil
-						}
-					}
-				}
-				return nil, errors.New("unrecognized legacy data-plugins key")
-			}
+			legacyOpen = openLegacyDataPluginsSealedKey(absDir)
 		case "cex/cex.key":
 			legacyOpen = legacyArchiveReader("fased-cex-master-key", "fased-cex-master-v1")
 		case "swarm/swarm.key":
@@ -190,191 +183,17 @@ func CollectPortableAppDEKs(ctx context.Context, dataDir string, src providersec
 			continue
 		}
 		if err != nil {
-			clearAll()
+			bag.Clear()
 			return nil, fmt.Errorf("unwrap app DEK %s: %w", spec.RelPath, err)
 		}
 		if len(plain) != 32 {
 			clear(plain)
-			clearAll()
+			bag.Clear()
 			return nil, fmt.Errorf("unexpected app DEK length for %s", spec.RelPath)
 		}
 		deks[spec.RelPath] = plain
 	}
 	return deks, nil
-}
-
-// ResealPortableAppDEKs writes each raw 32-byte App DEK from keybag.enc into dataDir,
-// sealed under the destination machine's consolidated fased-app-master-key HKDF.
-func ResealPortableAppDEKs(ctx context.Context, dataDir string, src providersecrets.Source, deks map[string][]byte, uid, gid int) (int, error) {
-	if src == nil {
-		src = providersecrets.Native{}
-	}
-	absDir, err := filepath.Abs(dataDir)
-	if err != nil {
-		return 0, err
-	}
-	specByPath := make(map[string]backup.AppDEKSpec, len(backup.AppDEKSpecs))
-	for _, sp := range backup.AppDEKSpecs {
-		specByPath[sp.RelPath] = sp
-	}
-	count := 0
-	for relPath, rawKey := range deks {
-		spec, ok := specByPath[relPath]
-		if !ok {
-			return count, fmt.Errorf("disallowed app DEK path in keybag: %s", relPath)
-		}
-		if len(rawKey) != 32 {
-			return count, fmt.Errorf("invalid app DEK length for %s", relPath)
-		}
-		dstPath := filepath.Join(absDir, filepath.FromSlash(relPath))
-		if err := os.MkdirAll(filepath.Dir(dstPath), 0o700); err != nil {
-			return count, err
-		}
-		if uid >= 0 && gid >= 0 {
-			_ = os.Chown(filepath.Dir(dstPath), uid, gid)
-		}
-		if _, err := providersecrets.SealRawKey(ctx, src, dstPath, spec.Purpose, rawKey, false); err != nil {
-			return count, fmt.Errorf("re-seal app DEK %s: %w", relPath, err)
-		}
-		if uid >= 0 && gid >= 0 {
-			_ = os.Chown(dstPath, uid, gid)
-		}
-		// Remove legacy plaintext data-plugins.key if sealed key was restored.
-		if relPath == "data-plugins.key.sealed" {
-			_ = os.Remove(filepath.Join(absDir, "data-plugins.key"))
-		}
-		count++
-	}
-	return count, nil
-}
-
-// NormalizeStagedAIVaultForPortableBackup upgrades any pre-PR-S4 path/UID-bound OS-protected
-// entries inside the staged ai-credentials.json copy to portable :os:v2 sealing using ai-vault.key.
-func NormalizeStagedAIVaultForPortableBackup(ctx context.Context, dataDir, stageDir, instanceID string, src providersecrets.Source, deks map[string][]byte) error {
-	stagedPath := filepath.Join(stageDir, "ai-credentials.json")
-	raw, err := os.ReadFile(stagedPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	var doc providers.AiVaultCollection
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil
-	}
-	absDir, err := filepath.Abs(dataDir)
-	if err != nil {
-		return err
-	}
-	if src == nil {
-		src = providersecrets.Native{}
-	}
-	var legacyOSKey []byte
-	defer func() {
-		if legacyOSKey != nil {
-			clear(legacyOSKey)
-		}
-	}()
-	loadLegacyKey := func() []byte {
-		if legacyOSKey != nil {
-			return legacyOSKey
-		}
-		if k, kErr := src.Key(ctx, instanceID, false); kErr == nil && len(k) == 32 {
-			legacyOSKey = k
-		}
-		return legacyOSKey
-	}
-
-	identity := providers.Connections{Dir: absDir, InstanceID: func() string { return instanceID }}
-	changed := false
-	ensureAIVaultDEK := func() ([]byte, error) {
-		if existing, ok := deks["ai-vault.key"]; ok && len(existing) == 32 {
-			return existing, nil
-		}
-		fresh, err := vault.RandomBytes(32)
-		if err != nil {
-			return nil, err
-		}
-		deks["ai-vault.key"] = fresh
-		return fresh, nil
-	}
-
-	upgradeEntry := func(env *providers.AiVaultEnvelope) error {
-		if env == nil || !env.OSProtected || len(env.Nonce) != 12 || len(env.Ciphertext) == 0 {
-			return nil
-		}
-		aadV2 := identity.AiVaultAAD(*env)
-		if dek, ok := deks["ai-vault.key"]; ok && len(dek) == 32 {
-			derived := providers.DeriveOSVaultKey(dek, env.Salt)
-			plain, oErr := providers.OpenAIGCM(derived, *env, aadV2)
-			clear(derived)
-			if oErr == nil {
-				clear(plain)
-				return nil // Already portable :os:v2
-			}
-		}
-		lk := loadLegacyKey()
-		if len(lk) != 32 {
-			return nil
-		}
-		legacyDerived := providers.DeriveOSVaultKey(lk, env.Salt)
-		plain, oErr := providers.OpenAIGCM(legacyDerived, *env, identity.AiVaultAADLegacy(*env))
-		clear(legacyDerived)
-		if oErr != nil {
-			return nil
-		}
-		defer clear(plain)
-		dek, dErr := ensureAIVaultDEK()
-		if dErr != nil {
-			return dErr
-		}
-		nonce, nErr := vault.RandomBytes(12)
-		if nErr != nil {
-			return nErr
-		}
-		newDerived := providers.DeriveOSVaultKey(dek, env.Salt)
-		ct, sErr := vault.SealAESGCM(newDerived, nonce, plain, aadV2)
-		clear(newDerived)
-		if sErr != nil {
-			return sErr
-		}
-		env.Nonce = nonce
-		env.Ciphertext = ct
-		changed = true
-		return nil
-	}
-
-	if len(doc.Accounts) > 0 {
-		for i := range doc.Accounts {
-			if err := upgradeEntry(&doc.Accounts[i]); err != nil {
-				return err
-			}
-		}
-	} else {
-		var single providers.AiVaultEnvelope
-		if json.Unmarshal(raw, &single) == nil && single.OSProtected {
-			if err := upgradeEntry(&single); err != nil {
-				return err
-			}
-			if changed {
-				outRaw, mErr := json.MarshalIndent(single, "", "  ")
-				if mErr != nil {
-					return mErr
-				}
-				return os.WriteFile(stagedPath, append(outRaw, '\n'), 0o600)
-			}
-			return nil
-		}
-	}
-	if !changed {
-		return nil
-	}
-	outRaw, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(stagedPath, append(outRaw, '\n'), 0o600)
 }
 
 // StageStateFilesForBackup snapshots all SQLite state databases (via VACUUM INTO) and copies
@@ -441,95 +260,6 @@ func StageStateFilesForBackup(ctx context.Context, dataDir, stageDir string, inc
 		files[relPath] = backup.FileRecord{SHA256: sum, Size: size}
 	}
 	return files, hasAIVault, nil
-}
-
-// ScrubZeroSecretsSnapshot removes all secret rows, auth hashes, CSRF secrets, token hashes,
-// encrypted API keys, WEN commit salts, and swarm seed material from staged SQLite DBs and
-// VACUUMs each modified database so deleted pages cannot survive in raw file bytes.
-func ScrubZeroSecretsSnapshot(ctx context.Context, stageDir string) error {
-	// Ensure no sealed secret JSONs exist in stageDir.
-	for _, rel := range backup.SealedSecretJSONFiles {
-		_ = os.Remove(filepath.Join(stageDir, filepath.FromSlash(rel)))
-	}
-	_ = os.Remove(filepath.Join(stageDir, filepath.FromSlash(backup.CustodyArchiveEntry)))
-
-	type dbScrub struct {
-		relPath string
-		stmts   []string
-	}
-	plan := []dbScrub{
-		{
-			relPath: "core.sqlite",
-			stmts: []string{
-				`DELETE FROM instance_security_meta WHERE k = 'csrf_secret'`,
-				`DELETE FROM sessions`,
-				`DELETE FROM remote_sessions`,
-				`DELETE FROM session_activity`,
-				`DELETE FROM mcp_tokens`,
-				`UPDATE instance SET password_salt = NULL, password_hash = NULL, password_kdf_time = 0, password_kdf_memory = 0, password_kdf_threads = 0, claim_hash = NULL, claim_expires = NULL WHERE id = 1`,
-			},
-		},
-		{
-			relPath: "automation/automation.sqlite",
-			stmts:   []string{`DELETE FROM kv_secrets`},
-		},
-		{
-			relPath: "integrations/mcpclient.sqlite",
-			stmts:   []string{`UPDATE mcp_servers SET token_ciphertext = X''`},
-		},
-		{
-			relPath: "cex/cex.sqlite",
-			stmts:   []string{`DELETE FROM cex_credentials`},
-		},
-		{
-			relPath: "mining/mining.sqlite",
-			stmts: []string{
-				`UPDATE mining_entries SET salt_hex = ''`,
-				`DELETE FROM mining_pending_commits`,
-			},
-		},
-		{
-			relPath: "worldintel/intel.sqlite",
-			stmts:   []string{`DELETE FROM news_engine_settings WHERE key = 'x_list_config'`},
-		},
-		{
-			relPath: "swarm/swarm.sqlite",
-			stmts:   []string{`UPDATE swarm_config SET local_seed = X''`},
-		},
-	}
-
-	for _, item := range plan {
-		dbPath := filepath.Join(stageDir, filepath.FromSlash(item.relPath))
-		if _, err := os.Stat(dbPath); errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		db, err := sql.Open("sqlite", sqliteutil.FileURI(dbPath, "_pragma=busy_timeout(5000)"))
-		if err != nil {
-			return fmt.Errorf("open staged %s for zero-secrets scrub: %w", item.relPath, err)
-		}
-		db.SetMaxOpenConns(1)
-		for _, q := range item.stmts {
-			if _, execErr := db.ExecContext(ctx, q); execErr != nil {
-				// Ignore missing optional tables/columns in older or uninitialized DBs.
-				msg := strings.ToLower(execErr.Error())
-				if strings.Contains(msg, "no such table") || strings.Contains(msg, "no such column") {
-					continue
-				}
-				_ = db.Close()
-				return fmt.Errorf("scrub %s (%s): %w", item.relPath, q, execErr)
-			}
-		}
-		// Physically reclaim and overwrite deleted secret pages.
-		if _, vErr := db.ExecContext(ctx, `VACUUM`); vErr != nil {
-			_ = db.Close()
-			return fmt.Errorf("vacuum scrubbed %s: %w", item.relPath, vErr)
-		}
-		if cErr := db.Close(); cErr != nil {
-			return cErr
-		}
-		_ = os.Chmod(dbPath, 0o600)
-	}
-	return nil
 }
 
 func (s *Store) loadBackupMetaRecord(ctx context.Context) (BackupMetaRecord, bool) {
@@ -639,32 +369,11 @@ func (s *Store) CreateFullEncryptedBackupStream(ctx context.Context, w io.Writer
 		return 0, backup.ManifestV2{}, err
 	}
 
-	deks, err := CollectPortableAppDEKs(ctx, s.dir, s.taskSecretSource())
+	keybag, err := PreparePortableKeybag(ctx, s.dir, stageDir, s.instanceID, s.taskSecretSource(), files)
 	if err != nil {
 		return 0, backup.ManifestV2{}, err
 	}
-	defer func() {
-		for k, v := range deks {
-			clear(v)
-			delete(deks, k)
-		}
-	}()
-
-	if hasAIVault {
-		if err := NormalizeStagedAIVaultForPortableBackup(ctx, s.dir, stageDir, s.instanceID, s.taskSecretSource(), deks); err != nil {
-			return 0, backup.ManifestV2{}, fmt.Errorf("normalize staged ai vault: %w", err)
-		}
-		sum, size, sErr := backup.FileSHA256(filepath.Join(stageDir, "ai-credentials.json"))
-		if sErr != nil {
-			return 0, backup.ManifestV2{}, sErr
-		}
-		files["ai-credentials.json"] = backup.FileRecord{SHA256: sum, Size: size}
-	}
-
-	keybag := backup.PortableKeybag{
-		Version: 2,
-		AppDEKs: deks,
-	}
+	defer keybag.Clear()
 
 	manifest := backup.ManifestV2{
 		Format:             backup.FormatV2,
@@ -711,15 +420,7 @@ func (s *Store) CreateFullEncryptedBackupStream(ctx context.Context, w io.Writer
 		}
 		manifest.Files[backup.CustodyArchiveEntry] = backup.FileRecord{SHA256: sum, Size: size}
 		manifest.CustodyVaultIncluded = true
-		manifest.CustodyMeta = &backup.CustodyMeta{
-			SolanaWallets:     bundle.Meta.SolanaWallets,
-			HDRoots:           bundle.Meta.HDRoots,
-			EVMWallets:        bundle.Meta.EVMWallets,
-			HyperliquidKeys:   bundle.Meta.HyperliquidKeys,
-			LighterKeys:       bundle.Meta.LighterKeys,
-			VaultWallets:      bundle.Meta.VaultWallets,
-			VaultKeysExcluded: bundle.Meta.VaultKeysExcluded,
-		}
+		manifest.CustodyMeta = (*backup.CustodyMeta)(&bundle.Meta)
 		keybag.SignerMasterKey = bundle.MasterKey
 	}
 
@@ -771,7 +472,7 @@ func (s *Store) CreateZeroSecretsBackupStream(ctx context.Context, w io.Writer, 
 	if err != nil {
 		return 0, err
 	}
-	if err := ScrubZeroSecretsSnapshot(ctx, stageDir); err != nil {
+	if err := backup.ScrubZeroSecretsSnapshot(ctx, stageDir); err != nil {
 		return 0, err
 	}
 	// Recompute checksums after scrubbing + VACUUM.
@@ -878,14 +579,34 @@ func stageAndVerifyEncryptedStream(ctx context.Context, baseDir string, src io.R
 		}
 	}()
 
-	verified, err := backup.ExtractAndVerifyEncrypted(ctx, src, stageDir, passphrase, IsAllowedBackupStatePath)
+	verified, res, err := ExtractVerifiedBackup(ctx, src, stageDir, passphrase)
 	if err != nil {
 		return "", nil, BackupVerifyResult{}, err
 	}
+	cleanupOnErr = false
+	return stageDir, verified, res, nil
+}
+
+// ExtractVerifiedBackup validates an encrypted archive in a private staging
+// directory. Only the caller that succeeds owns the returned keybag.
+func ExtractVerifiedBackup(ctx context.Context, src io.Reader, stageDir, passphrase string) (*backup.VerifiedArchive, BackupVerifyResult, error) {
+	verified, err := backup.ExtractAndVerifyEncrypted(ctx, src, stageDir, passphrase, IsAllowedBackupStatePath)
+	if err != nil {
+		return nil, BackupVerifyResult{}, err
+	}
+	accepted := false
+	defer func() {
+		if !accepted {
+			verified.Keybag.Clear()
+		}
+	}()
 	if verified.Manifest.Files["core.sqlite"].SHA256 == "" {
-		return "", nil, BackupVerifyResult{}, fmt.Errorf("%w: backup missing core.sqlite", backup.ErrArchiveCorrupt)
+		return nil, BackupVerifyResult{}, fmt.Errorf("%w: backup missing core.sqlite", backup.ErrArchiveCorrupt)
 	}
 
+	if _, present := verified.Manifest.Files[backup.CustodyArchiveEntry]; present != verified.Manifest.CustodyVaultIncluded {
+		return nil, BackupVerifyResult{}, fmt.Errorf("%w: inconsistent custody entry", backup.ErrArchiveCorrupt)
+	}
 	res := BackupVerifyResult{
 		Valid:              true,
 		Format:             verified.Manifest.Format,
@@ -906,30 +627,23 @@ func stageAndVerifyEncryptedStream(ctx context.Context, baseDir string, src io.R
 	fileNames := make([]string, 0, len(verified.Manifest.Files))
 	for name := range verified.Manifest.Files {
 		fileNames = append(fileNames, name)
-		if isSQLiteStateRelPath(name) {
+		if IsSQLiteStateRelPath(name) {
 			res.DatabaseCount++
 			dbPath := filepath.Join(stageDir, filepath.FromSlash(name))
 			if name == backup.CustodyArchiveEntry {
 				if verified.Keybag == nil || len(verified.Keybag.SignerMasterKey) != 32 {
-					return "", nil, BackupVerifyResult{}, fmt.Errorf("%w: custody.sqlite present without signer master key in keybag", backup.ErrArchiveCorrupt)
+					return nil, BackupVerifyResult{}, fmt.Errorf("%w: custody.sqlite present without signer master key in keybag", backup.ErrArchiveCorrupt)
 				}
 				cMeta, cErr := custody.VerifyCustodySnapshotWithMasterKey(ctx, dbPath, verified.Keybag.SignerMasterKey)
 				if cErr != nil {
-					return "", nil, BackupVerifyResult{}, fmt.Errorf("%w: %v", backup.ErrArchiveCorrupt, cErr)
+					return nil, BackupVerifyResult{}, fmt.Errorf("%w: %v", backup.ErrArchiveCorrupt, cErr)
 				}
-				res.CustodyMeta = &backup.CustodyMeta{
-					SolanaWallets:     cMeta.SolanaWallets,
-					HDRoots:           cMeta.HDRoots,
-					EVMWallets:        cMeta.EVMWallets,
-					HyperliquidKeys:   cMeta.HyperliquidKeys,
-					LighterKeys:       cMeta.LighterKeys,
-					VaultWallets:      cMeta.VaultWallets,
-					VaultKeysExcluded: verified.Manifest.VaultKeysExcluded,
-				}
+				cMeta.VaultKeysExcluded = verified.Manifest.VaultKeysExcluded
+				res.CustodyMeta = (*backup.CustodyMeta)(&cMeta)
 			} else {
 				rep := InspectSQLiteHealth(ctx, dbPath)
 				if !rep.Healthy {
-					return "", nil, BackupVerifyResult{}, fmt.Errorf("%w: %s failed integrity check (%s)", backup.ErrArchiveCorrupt, name, rep.QuickCheck)
+					return nil, BackupVerifyResult{}, fmt.Errorf("%w: %s failed integrity check (%s)", backup.ErrArchiveCorrupt, name, rep.QuickCheck)
 				}
 			}
 		}
@@ -947,8 +661,8 @@ func stageAndVerifyEncryptedStream(ctx context.Context, baseDir string, src io.R
 		res.Warnings = append(res.Warnings, "Historical candle partitions were omitted to keep backup compact and will re-sync on demand.")
 	}
 
-	cleanupOnErr = false
-	return stageDir, verified, res, nil
+	accepted = true
+	return verified, res, nil
 }
 
 // VerifyEncryptedBackupStream verifies an encrypted .fasedbackup stream without touching live state.
@@ -956,14 +670,17 @@ func (s *Store) VerifyEncryptedBackupStream(ctx context.Context, src io.Reader, 
 	if s == nil || strings.TrimSpace(s.dir) == "" {
 		return BackupVerifyResult{}, errors.New("state directory unavailable")
 	}
-	stageDir, verified, res, err := stageAndVerifyEncryptedStream(ctx, s.dir, src, passphrase)
-	if stageDir != "" {
-		_ = os.RemoveAll(stageDir)
+	return verifyBackup(ctx, s.dir, src, passphrase)
+}
+
+func verifyBackup(ctx context.Context, baseDir string, src io.Reader, passphrase string) (BackupVerifyResult, error) {
+	stageDir, verified, res, err := stageAndVerifyEncryptedStream(ctx, baseDir, src, passphrase)
+	if err != nil {
+		return BackupVerifyResult{}, err
 	}
-	if verified != nil && verified.Keybag != nil {
-		clearKeybag(verified.Keybag)
-	}
-	return res, err
+	verified.Keybag.Clear()
+	_ = os.RemoveAll(stageDir)
+	return res, nil
 }
 
 // VerifyEncryptedBackupFile verifies an encrypted .fasedbackup file on disk (used by CLI `backup verify`).
@@ -973,31 +690,7 @@ func VerifyEncryptedBackupFile(ctx context.Context, archivePath, passphrase stri
 		return BackupVerifyResult{}, err
 	}
 	defer f.Close()
-	tmpBase, err := os.MkdirTemp("", ".fased-cli-verify-*")
-	if err != nil {
-		return BackupVerifyResult{}, err
-	}
-	defer os.RemoveAll(tmpBase)
-	_ = os.Chmod(tmpBase, 0o700)
-	stageDir, verified, res, err := stageAndVerifyEncryptedStream(ctx, tmpBase, f, passphrase)
-	if stageDir != "" {
-		_ = os.RemoveAll(stageDir)
-	}
-	if verified != nil && verified.Keybag != nil {
-		clearKeybag(verified.Keybag)
-	}
-	return res, err
-}
-
-func clearKeybag(kb *backup.PortableKeybag) {
-	if kb == nil {
-		return
-	}
-	clear(kb.SignerMasterKey)
-	for k, v := range kb.AppDEKs {
-		clear(v)
-		delete(kb.AppDEKs, k)
-	}
+	return verifyBackup(ctx, "", f, passphrase)
 }
 
 // VerifyUnclaimedClaimCode checks whether this workspace is still unclaimed and code matches
@@ -1055,53 +748,8 @@ func (s *Store) closeNonCustodyEnginesLocked() {
 	s.authMu.Unlock()
 }
 
-// ApplyEncryptedBackupRestore verifies a streamed .fasedbackup archive, swaps all state DBs
-// and JSON files atomically, re-seals all App DEKs under this machine's OS Keychain/DPAPI/systemd-creds,
-// restores the custody signer vault (if present), and reloads core.sqlite cleanly in-process.
-func (s *Store) ApplyEncryptedBackupRestore(ctx context.Context, src io.Reader, passphrase, actor string) (BackupRestoreResult, error) {
-	if s == nil || strings.TrimSpace(s.dir) == "" {
-		return BackupRestoreResult{}, errors.New("state directory unavailable")
-	}
-	stageDir, verified, summary, err := stageAndVerifyEncryptedStream(ctx, s.dir, src, passphrase)
-	if err != nil {
-		return BackupRestoreResult{}, err
-	}
-	defer os.RemoveAll(stageDir)
-	defer clearKeybag(verified.Keybag)
-
-	// Step 1: Restore custody vault via signer IPC first (if included), because if step-up or
-	// signer re-sealing fails we haven't modified Core state yet.
-	custodyRestored := false
-	var restoredCustodyMeta *backup.CustodyMeta
-	if verified.Manifest.CustodyVaultIncluded {
-		cs, cErr := s.custodyBackend()
-		if cErr != nil || cs == nil {
-			return BackupRestoreResult{}, errors.New("custody signer unavailable to restore wallet vault")
-		}
-		custodySrc := filepath.Join(stageDir, filepath.FromSlash(backup.CustodyArchiveEntry))
-		cf, oErr := os.Open(custodySrc)
-		if oErr != nil {
-			return BackupRestoreResult{}, oErr
-		}
-		meta, rErr := cs.RestoreCustodyBackup(ctx, cf, verified.Keybag.SignerMasterKey, actor)
-		_ = cf.Close()
-		if rErr != nil {
-			return BackupRestoreResult{}, fmt.Errorf("restore custody vault: %w", rErr)
-		}
-		custodyRestored = true
-		restoredCustodyMeta = &backup.CustodyMeta{
-			SolanaWallets:     meta.SolanaWallets,
-			HDRoots:           meta.HDRoots,
-			EVMWallets:        meta.EVMWallets,
-			HyperliquidKeys:   meta.HyperliquidKeys,
-			LighterKeys:       meta.LighterKeys,
-			VaultWallets:      meta.VaultWallets,
-			VaultKeysExcluded: verified.Manifest.VaultKeysExcluded,
-		}
-	}
-
-	// Step 2: Close all open non-custody engines & core.sqlite handles cleanly before swapping files.
-	s.closeNonCustodyEnginesLocked()
+func (s *Store) closeRestoreDB() {
+	s.invalidateAllCachedSessions("")
 	sqliteutil.UnregisterDB(s.db)
 	if s.readDB != nil {
 		_ = s.readDB.Close()
@@ -1112,60 +760,33 @@ func (s *Store) ApplyEncryptedBackupRestore(ctx context.Context, src io.Reader, 
 		_ = s.db.Close()
 		s.db = nil
 	}
+}
 
-	// Step 3: Re-seal all portable App DEKs into this machine's consolidated fased-app-master-key.
-	deksResealed := 0
-	if verified.Keybag != nil && len(verified.Keybag.AppDEKs) > 0 {
-		n, rErr := ResealPortableAppDEKs(ctx, s.dir, s.taskSecretSource(), verified.Keybag.AppDEKs, -1, -1)
-		if rErr != nil {
-			return BackupRestoreResult{}, rErr
-		}
-		deksResealed = n
-	}
-
-	// Step 4: Atomically copy all staged SQLite DBs & JSONs into s.dir, clearing stale WAL/SHM sidecars.
-	restoredCount := 0
-	for relPath := range verified.Manifest.Files {
-		if relPath == backup.CustodyArchiveEntry {
-			continue
-		}
-		srcPath := filepath.Join(stageDir, filepath.FromSlash(relPath))
-		dstPath := filepath.Join(s.dir, filepath.FromSlash(relPath))
-		if isSQLiteStateRelPath(relPath) {
-			_ = os.Remove(dstPath + "-wal")
-			_ = os.Remove(dstPath + "-shm")
-		}
-		if err := backup.CopyFileAtomicStreaming(srcPath, dstPath, -1, -1); err != nil {
-			return BackupRestoreResult{}, fmt.Errorf("restore %s: %w", relPath, err)
-		}
-		restoredCount++
-	}
-	_ = os.Remove(filepath.Join(s.dir, "claim-code.json"))
-
-	// Step 5: Reopen core.sqlite + RO pool + reload instanceID, CSRF secret, and OS-protected AI connections.
+func (s *Store) reopenRestoreDB(ctx context.Context) error {
 	dbPath := filepath.Join(s.dir, "core.sqlite")
 	newDB, err := sql.Open("sqlite", sqliteDSN(dbPath))
 	if err != nil {
-		return BackupRestoreResult{}, fmt.Errorf("reopen restored core.sqlite: %w", err)
+		return fmt.Errorf("reopen restored core.sqlite: %w", err)
 	}
 	newDB.SetMaxOpenConns(1)
 	if _, err := newDB.ExecContext(ctx, `PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;`); err != nil {
 		_ = newDB.Close()
-		return BackupRestoreResult{}, err
+		return err
 	}
 	if err := ensureInstanceKDFColumns(ctx, newDB); err != nil {
 		_ = newDB.Close()
-		return BackupRestoreResult{}, err
+		return err
 	}
 	var newInstanceID string
 	if err := newDB.QueryRowContext(ctx, `SELECT instance_id FROM instance WHERE id = 1`).Scan(&newInstanceID); err != nil {
 		_ = newDB.Close()
-		return BackupRestoreResult{}, err
+		return err
 	}
 	s.db = newDB
 	s.instanceID = newInstanceID
 	if err := s.initCSRFSecret(ctx); err != nil {
-		return BackupRestoreResult{}, err
+		s.closeRestoreDB()
+		return err
 	}
 	sqliteutil.RegisterDB(dbPath, s.db)
 	if rdb, rErr := sqliteutil.Open(dbPath, sqliteutil.OpenOptions{
@@ -1177,7 +798,89 @@ func (s *Store) ApplyEncryptedBackupRestore(ctx context.Context, src io.Reader, 
 		s.readDB = rdb
 	}
 	s.hardenSQLiteFilePermissions()
-	s.syncEndpointInstanceID(newInstanceID)
+
+	return nil
+}
+
+// ApplyEncryptedBackupRestore keeps the prior app files until the replacement
+// database reopens and the signer accepts any included vault.
+func (s *Store) ApplyEncryptedBackupRestore(ctx context.Context, src io.Reader, passphrase, actor string) (BackupRestoreResult, error) {
+	if s == nil || strings.TrimSpace(s.dir) == "" {
+		return BackupRestoreResult{}, errors.New("state directory unavailable")
+	}
+	stageDir, verified, summary, err := stageAndVerifyEncryptedStream(ctx, s.dir, src, passphrase)
+	if err != nil {
+		return BackupRestoreResult{}, err
+	}
+	defer os.RemoveAll(stageDir)
+	defer verified.Keybag.Clear()
+
+	var restoreCustody func() error
+	custodyRestored := false
+	var restoredCustodyMeta *backup.CustodyMeta
+	if verified.Manifest.CustodyVaultIncluded {
+		cs, cErr := s.custodyBackend()
+		if cErr != nil || cs == nil {
+			return BackupRestoreResult{}, errors.New("custody signer unavailable to restore wallet vault")
+		}
+		restoreCustody = func() error {
+			custodySrc := filepath.Join(stageDir, filepath.FromSlash(backup.CustodyArchiveEntry))
+			cf, oErr := os.Open(custodySrc)
+			if oErr != nil {
+				return oErr
+			}
+			meta, rErr := cs.RestoreCustodyBackup(ctx, cf, verified.Keybag.SignerMasterKey, actor)
+			_ = cf.Close()
+			if rErr != nil {
+				return fmt.Errorf("restore custody vault: %w", rErr)
+			}
+			custodyRestored = true
+			meta.VaultKeysExcluded = verified.Manifest.VaultKeysExcluded
+			restoredCustodyMeta = (*backup.CustodyMeta)(&meta)
+			return nil
+		}
+	}
+	var plan backup.Restore
+	if verified.Keybag != nil {
+		if err := plan.StageAppKeys(ctx, stageDir, s.dir, s.taskSecretSource(), verified.Keybag.AppDEKs, -1, -1); err != nil {
+			return BackupRestoreResult{}, err
+		}
+	}
+	restoredCount := 0
+	for _, name := range summary.Files {
+		if name == backup.CustodyArchiveEntry {
+			continue
+		}
+		rel := filepath.FromSlash(name)
+		plan.Add(filepath.Join(stageDir, rel), filepath.Join(s.dir, rel), -1, -1, IsSQLiteStateRelPath(name))
+		restoredCount++
+	}
+	plan.Remove(filepath.Join(s.dir, "claim-code.json"))
+	s.closeNonCustodyEnginesLocked()
+	s.closeRestoreDB()
+	err = plan.Apply(ctx, func() error {
+		if err := s.reopenRestoreDB(ctx); err != nil {
+			return err
+		}
+		if restoreCustody != nil {
+			if err := restoreCustody(); err != nil {
+				s.closeRestoreDB()
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if reopenErr := s.reopenRestoreDB(recovery); reopenErr != nil {
+			return BackupRestoreResult{}, errors.Join(err, reopenErr)
+		}
+		s.AI.ProbeTaskSecrets(recovery)
+		s.AI.RestoreOSProtectedConnections(recovery)
+		return BackupRestoreResult{}, err
+	}
+	s.syncEndpointInstanceID(s.instanceID)
 	s.AI.ProbeTaskSecrets(ctx)
 	s.AI.RestoreOSProtectedConnections(ctx)
 
@@ -1186,7 +889,7 @@ func (s *Store) ApplyEncryptedBackupRestore(ctx context.Context, src io.Reader, 
 		Format:          summary.Format,
 		Version:         summary.Version,
 		FileCount:       restoredCount,
-		AppDEKsResealed: deksResealed,
+		AppDEKsResealed: summary.AppDEKCount,
 		CustodyRestored: custodyRestored,
 		CustodyMeta:     restoredCustodyMeta,
 		ReloadRequired:  true,

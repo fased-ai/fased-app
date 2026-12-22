@@ -214,14 +214,14 @@ func (b *Book) List() ([]VenueAccountPublic, error) {
 }
 
 // Facts joins the current provider grants to detached public records on every decision.
-func (b *Book) Facts(grants ProviderPermissions) ([]VenueFact, error) {
+func (b *Book) Facts(grants map[string]bool) ([]VenueFact, error) {
 	records, err := b.List()
 	if err != nil {
 		return nil, err
 	}
 	facts := make([]VenueFact, len(records))
 	for i, r := range records {
-		facts[i] = grants.Fact(r)
+		facts[i] = VenueFact{VenueAccountPublic: r, Trading: r.Supported() && grants[r.Venue]}
 	}
 	return facts, nil
 }

@@ -505,10 +505,17 @@ func (s *store) saveLesson(ctx context.Context, in LessonInput, now int64) (Less
 	defer s.mu.Unlock()
 	var createdAt int64 = now
 	_ = s.db.QueryRowContext(ctx, `SELECT created_at FROM desk_lessons WHERE id=?`, id).Scan(&createdAt)
-	if _, err := s.db.ExecContext(ctx,
-		`INSERT OR REPLACE INTO desk_lessons(id, category, symbol, rule, source_trade_id, active, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, in.Category, in.Symbol, in.Rule, in.SourceTradeID, activeInt, createdAt, now,
-	); err != nil {
+	err := s.db.QueryRowContext(ctx,
+		`INSERT OR REPLACE INTO desk_lessons(id, category, symbol, rule, source_trade_id, active, created_at, updated_at)
+		 SELECT ?, ?, ?, ?, ?, ?, ?, ?
+		 WHERE NOT ? OR NOT EXISTS (SELECT 1 FROM desk_lessons WHERE id=? COLLATE NOCASE)
+		 RETURNING id`,
+		id, in.Category, in.Symbol, in.Rule, in.SourceTradeID, activeInt, createdAt, now, in.CreateOnly, id,
+	).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return LessonRecord{}, os.ErrExist
+	}
+	if err != nil {
 		return LessonRecord{}, err
 	}
 	_, _ = s.db.ExecContext(ctx,

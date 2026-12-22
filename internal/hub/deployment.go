@@ -7,32 +7,52 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"regexp"
 	"strings"
 	"time"
 
-	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/desk"
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
 	"github.com/fased-ai/fased-app/internal/quantlab"
 	"github.com/fased-ai/fased-app/internal/tasks"
-	"github.com/fased-ai/fased-app/internal/trade"
 )
+
+type TaskAccess struct {
+	GetTask        func(context.Context, string) (tasks.Task, error)
+	ListTasks      func(context.Context, tasks.TaskFilter) ([]tasks.Task, error)
+	ListRevisions  func(context.Context, string, int) ([]tasks.TaskRevision, error)
+	CreateTask     func(context.Context, tasks.Task) (tasks.Task, error)
+	PauseForScript func(context.Context, string) error
+}
+type Scripts interface {
+	GetScript(context.Context, string) (quantlab.ScriptRecord, bool, error)
+	SaveScript(context.Context, quantlab.ScriptInput) (quantlab.ScriptRecord, error)
+	ListRuns(context.Context, int) ([]quantlab.ValidationRunSummary, error)
+}
+type Watchlists interface {
+	ListWatchlists(context.Context) ([]marketdata.Watchlist, error)
+	SaveWatchlist(context.Context, marketdata.Watchlist) (marketdata.Watchlist, error)
+}
+type Lessons interface {
+	ListLessons(context.Context, int) ([]desk.LessonRecord, error)
+	SaveLesson(context.Context, desk.LessonInput) (desk.LessonRecord, error)
+}
 
 // Deployment binds a verified catalog to the destination services of one workspace.
 // Each destination still owns its validation, persistence and activation rules.
 type Deployment struct {
-	Catalog  func() (*Service, error)
-	Tasks    func() (*tasks.Engine, error)
-	Research func() (*quantlab.Service, error)
-	Market   func() (*marketdata.Service, error)
-	Desk     func() (*desk.Service, error)
-	Trade    func() (*trade.Service, error)
-	Remember func(context.Context, agents.MemoryInput) (agents.AgentV2Memory, error)
-	Dir      string
-	Secrets  func() providersecrets.Source
-	Now      func() time.Time
+	Catalog      func() (*Service, error)
+	Tasks        func() (TaskAccess, error)
+	Research     func() (Scripts, error)
+	Market       func() (Watchlists, error)
+	Desk         func() (Lessons, error)
+	PaperResults func(context.Context, string, int64) ([]float64, error)
+	ImportSkill  func(context.Context, string, string, string) error
+	Dir          string
+	Secrets      func() providersecrets.Source
+	Now          func() time.Time
 }
 
 func (s *Deployment) Install(ctx context.Context, req InstallRequest) (Package, error) {
@@ -51,7 +71,7 @@ func (s *Deployment) Install(ctx context.Context, req InstallRequest) (Package, 
 			return Package{}, ErrInstallHashMismatch
 		}
 	}
-	target, summary, err := s.deploy(ctx, verifiedPkg, req)
+	target, summary, err := s.deploy(ctx, &verifiedPkg, req)
 	if err != nil {
 		return Package{}, err
 	}
@@ -275,7 +295,7 @@ func (s *Deployment) Diff(ctx context.Context, pkgID, version, against string) (
 			}
 		case KindTaskFlow:
 			if eng, tErr := s.Tasks(); tErr == nil {
-				if existingTasks, lErr := eng.Store().ListTasks(ctx, tasks.TaskFilter{}); lErr == nil {
+				if existingTasks, lErr := eng.ListTasks(ctx, tasks.TaskFilter{}); lErr == nil {
 					for _, tk := range existingTasks {
 						if tk.TemplateID == targetPkg.ID || strings.EqualFold(strings.TrimSpace(tk.Name), strings.TrimSpace(targetPkg.Name)) {
 							if b, mErr := json.Marshal(serializeTaskNonCustodialPayload(tk)); mErr == nil {
@@ -333,47 +353,49 @@ func hubCopyTargetID(baseID string) string {
 		clean = clean + "-copy"
 	}
 	if len(clean) > 64 {
-		clean = strings.TrimRight(clean[:64], "-")
+		// Preserve a distinct suffix even for 64-byte IDs with a shared prefix.
+		clean = strings.TrimRight(clean[:51], "-") + "-" + HashPayload(baseID)[:12]
 	}
 	return clean
 }
 
-func (s *Deployment) pauseDependentTasks(ctx context.Context, scriptID string) {
-	eng, err := s.Tasks()
-	if err != nil || eng == nil {
-		return
-	}
-	list, err := eng.Store().ListTasks(ctx, tasks.TaskFilter{})
-	if err != nil {
-		return
-	}
-	for _, tk := range list {
-		uses := strings.EqualFold(strings.TrimSpace(tk.Attachments.ScriptID), scriptID)
-		if !uses && tk.WorkflowGraph != nil {
-			for _, n := range tk.WorkflowGraph.Nodes {
-				if sid, ok := n.Config["scriptId"].(string); ok && strings.EqualFold(strings.TrimSpace(sid), scriptID) {
-					uses = true
-					break
-				}
+// Watchlists and desk lessons share the same collision rules. A copy
+// cannot replace an earlier import, even with overwrite confirmation.
+func listTarget[T any](id, kind string, req InstallRequest, items []T, key func(T) string) (string, error) {
+	target := id
+	copyID := hubCopyTargetID(id)
+	var copyExists bool
+	for _, item := range items {
+		name := key(item)
+		if strings.EqualFold(name, copyID) {
+			copyExists = true
+		}
+		if strings.EqualFold(name, id) {
+			if req.InstallAsCopy {
+				target = copyID
+			} else if !req.OverwriteConfirm {
+				return "", fmt.Errorf("%w: local %s %q already exists", ErrLocalCollision, kind, id)
 			}
 		}
-		if !uses {
-			continue
-		}
-		updated := tk
-		updated.Tainted = true
-		if updated.ApprovalPolicy != tasks.ApprovalManual {
-			updated.ApprovalPolicy = tasks.ApprovalManual
-		}
-		if updated.Status == tasks.StatusActive {
-			updated.Status = tasks.StatusPaused
-			updated.LastError = "bound script overwritten by Hub package; owner re-review required"
-		}
-		_, _ = eng.Store().UpdateTask(ctx, updated)
 	}
+	if req.InstallAsCopy && target == copyID && copyExists {
+		return "", fmt.Errorf("%w: %s copy %q already exists", ErrLocalCollision, kind, target)
+	}
+	return target, nil
 }
 
-func (s *Deployment) deploy(ctx context.Context, pkg Package, req InstallRequest) (string, string, error) {
+// Destination writers enforce the same decision at commit time. The initial
+// lookup alone cannot protect an item saved while the import is in progress.
+func destinationError(id string, err error) error {
+	if errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("%w: destination %q already exists", ErrLocalCollision, id)
+	}
+	return err
+}
+
+func (s *Deployment) deploy(ctx context.Context, result *Package, req InstallRequest) (string, string, error) {
+	// Keep the signed catalog identity distinct from the destination selected locally.
+	pkg := *result
 	bindings := req.Bindings
 	switch pkg.Kind {
 	case KindFasedScript:
@@ -382,34 +404,50 @@ func (s *Deployment) deploy(ctx context.Context, pkg Package, req InstallRequest
 			return "", "", err
 		}
 		targetID := pkg.ID
-		overwritingLocal := false
-		if existing, found, gErr := ql.GetScript(ctx, targetID); gErr == nil && found {
-			if existing.BuiltIn || !existing.UntrustedHub {
-				if req.InstallAsCopy {
-					targetID = hubCopyTargetID(pkg.ID)
-				} else if !req.OverwriteConfirm {
-					return "", "", fmt.Errorf("%w: local custom script %q already exists", ErrLocalCollision, targetID)
-				} else if existing.BuiltIn {
-					return "", "", errors.New("built-in FasedScript template cannot be overwritten; install as copy")
-				} else {
-					overwritingLocal = true
-				}
+		existing, found, err := ql.GetScript(ctx, targetID)
+		if err != nil {
+			return "", "", err
+		}
+		overwritingLocal := found && (existing.BuiltIn || !existing.UntrustedHub)
+		if found && req.InstallAsCopy {
+			targetID = hubCopyTargetID(pkg.ID)
+			if _, taken, err := ql.GetScript(ctx, targetID); err != nil {
+				return "", "", err
+			} else if taken {
+				return "", "", fmt.Errorf("%w: script copy %q already exists", ErrLocalCollision, targetID)
+			}
+			overwritingLocal = false
+		} else if overwritingLocal {
+			if !req.OverwriteConfirm {
+				return "", "", fmt.Errorf("%w: local custom script %q already exists", ErrLocalCollision, targetID)
+			}
+			if existing.BuiltIn {
+				return "", "", errors.New("built-in FasedScript template cannot be overwritten; install as copy")
 			}
 		}
 		isUntrustedHub := pkg.TrustTier != TrustTierBuiltin
 		if _, err := ql.SaveScript(ctx, quantlab.ScriptInput{
-			ID:           targetID,
-			Name:         pkg.Name,
-			Category:     pkg.Category,
-			Description:  cmp.Or(strings.TrimSpace(pkg.Description), fmt.Sprintf("Installed from Community Hub (%s)", pkg.Version)),
-			Source:       pkg.Payload,
-			UntrustedHub: isUntrustedHub,
+			CreateOnly:       !found || req.InstallAsCopy,
+			RequireHubOrigin: found && existing.UntrustedHub && !req.InstallAsCopy,
+			ID:               targetID,
+			Name:             pkg.Name,
+			Category:         pkg.Category,
+			Description:      cmp.Or(strings.TrimSpace(pkg.Description), fmt.Sprintf("Installed from Community Hub (%s)", pkg.Version)),
+			Source:           pkg.Payload,
+			UntrustedHub:     isUntrustedHub,
 		}); err != nil {
-			return "", "", err
+			return "", "", destinationError(targetID, err)
 		}
 		if overwritingLocal || isUntrustedHub {
-			s.pauseDependentTasks(ctx, targetID)
+			eng, err := s.Tasks()
+			if err == nil {
+				err = eng.PauseForScript(ctx, targetID)
+			}
+			if err != nil {
+				return "", "", fmt.Errorf("script saved but dependent tasks require review: %w", err)
+			}
 		}
+		result.DeployedID = targetID
 		return "quantlab", fmt.Sprintf("Saved FasedScript %s", targetID), nil
 
 	case KindWatchlistPack:
@@ -417,18 +455,13 @@ func (s *Deployment) deploy(ctx context.Context, pkg Package, req InstallRequest
 		if err != nil {
 			return "", "", err
 		}
-		targetID := pkg.ID
-		if existingList, lErr := md.ListWatchlists(ctx); lErr == nil {
-			for _, wl := range existingList {
-				if strings.EqualFold(wl.ID, targetID) && !strings.HasPrefix(strings.ToLower(wl.ID), "hub-") {
-					if req.InstallAsCopy {
-						targetID = hubCopyTargetID(pkg.ID)
-					} else if !req.OverwriteConfirm {
-						return "", "", fmt.Errorf("%w: local watchlist %q already exists", ErrLocalCollision, targetID)
-					}
-					break
-				}
-			}
+		itemsOnDisk, err := md.ListWatchlists(ctx)
+		if err != nil {
+			return "", "", err
+		}
+		targetID, err := listTarget(pkg.ID, "watchlist", req, itemsOnDisk, func(item marketdata.Watchlist) string { return item.ID })
+		if err != nil {
+			return "", "", err
 		}
 		var rawPack struct {
 			Items   []marketdata.WatchlistItem `json:"items"`
@@ -487,12 +520,14 @@ func (s *Deployment) deploy(ctx context.Context, pkg Package, req InstallRequest
 			return "", "", errors.New("watchlist pack contained no valid items")
 		}
 		if _, err := md.SaveWatchlist(ctx, marketdata.Watchlist{
-			ID:    targetID,
-			Name:  pkg.Name,
-			Items: items,
+			CreateOnly: req.InstallAsCopy || !req.OverwriteConfirm,
+			ID:         targetID,
+			Name:       pkg.Name,
+			Items:      items,
 		}); err != nil {
-			return "", "", err
+			return "", "", destinationError(targetID, err)
 		}
+		result.DeployedID = targetID
 		return "marketdata", fmt.Sprintf("Saved watchlist %s (%d items)", targetID, len(items)), nil
 
 	case KindDeskBlueprint:
@@ -500,18 +535,13 @@ func (s *Deployment) deploy(ctx context.Context, pkg Package, req InstallRequest
 		if err != nil {
 			return "", "", err
 		}
-		targetID := pkg.ID
-		if lessons, lErr := ds.ListLessons(ctx, 500); lErr == nil {
-			for _, ls := range lessons {
-				if strings.EqualFold(ls.ID, targetID) && !strings.HasPrefix(strings.ToLower(ls.ID), "hub-") {
-					if req.InstallAsCopy {
-						targetID = hubCopyTargetID(pkg.ID)
-					} else if !req.OverwriteConfirm {
-						return "", "", fmt.Errorf("%w: local desk lesson %q already exists", ErrLocalCollision, targetID)
-					}
-					break
-				}
-			}
+		itemsOnDisk, err := ds.ListLessons(ctx, 500)
+		if err != nil {
+			return "", "", err
+		}
+		targetID, err := listTarget(pkg.ID, "desk lesson", req, itemsOnDisk, func(item desk.LessonRecord) string { return item.ID })
+		if err != nil {
+			return "", "", err
 		}
 		var bp struct {
 			Category string `json:"category"`
@@ -531,29 +561,19 @@ func (s *Deployment) deploy(ctx context.Context, pkg Package, req InstallRequest
 			cat = "entry"
 		}
 		if _, err := ds.SaveLesson(ctx, desk.LessonInput{
-			ID:       targetID,
-			Category: cat,
-			Symbol:   bp.Symbol,
-			Rule:     rule,
+			CreateOnly: req.InstallAsCopy || !req.OverwriteConfirm,
+			ID:         targetID,
+			Category:   cat,
+			Symbol:     bp.Symbol,
+			Rule:       rule,
 		}); err != nil {
-			return "", "", err
+			return "", "", destinationError(targetID, err)
 		}
+		result.DeployedID = targetID
 		return "desk", fmt.Sprintf("Saved desk blueprint %s", targetID), nil
 
 	case KindSkill:
-		content := strings.TrimSpace(pkg.Payload)
-		if len(content) > 16384 {
-			content = content[:16384]
-		}
-		// Never promote third-party self-signed Hub skill packages into pinned global system prompts.
-		if _, err := s.Remember(ctx, agents.MemoryInput{
-			Scope:   "skill",
-			Title:   pkg.Name,
-			Content: content,
-			Tags:    "hub,untrusted," + pkg.ID,
-			Source:  "hub_untrusted",
-			Pinned:  false,
-		}); err != nil {
+		if err := s.ImportSkill(ctx, pkg.ID, pkg.Name, pkg.Payload); err != nil {
 			return "", "", err
 		}
 		return "agent_memory", fmt.Sprintf("Saved untrusted hub skill %s", pkg.ID), nil

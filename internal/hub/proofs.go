@@ -6,10 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/tasks"
-	"math"
 )
 
 func roundProof2(v float64) float64 {
@@ -38,35 +38,18 @@ func (s *Deployment) paperProof(ctx context.Context, taskID string, windowDays i
 		netPnL     float64
 	)
 
-	if ts, err := s.Trade(); err == nil && ts != nil {
-		if snap, sErr := ts.GetSnapshot(ctx); sErr == nil {
-			for _, pos := range snap.PaperPositions {
-				if taskID != "" && strings.TrimSpace(pos.TaskID) != strings.TrimSpace(taskID) {
-					continue
-				}
-				if strings.EqualFold(strings.TrimSpace(pos.Status), "open") {
-					continue
-				}
-				tsAt := pos.ClosedAt
-				if tsAt <= 0 {
-					tsAt = pos.UpdatedAt
-				}
-				if tsAt > 0 && tsAt < cutoffSec {
-					continue
-				}
-				tradeCount++
-				pnl := pos.RealizedPnLUSD
-				netPnL += pnl
-				if pnl > 0 {
-					wins++
-					grossWin += pnl
-				} else if pnl < 0 {
-					grossLoss += math.Abs(pnl)
-				}
+	if results, err := s.PaperResults(ctx, taskID, cutoffSec); err == nil {
+		tradeCount = len(results)
+		for _, pnl := range results {
+			netPnL += pnl
+			if pnl > 0 {
+				wins++
+				grossWin += pnl
+			} else if pnl < 0 {
+				grossLoss += math.Abs(pnl)
 			}
 		}
 	}
-
 	winRate := 0.0
 	if tradeCount > 0 {
 		winRate = roundProof2((float64(wins) / float64(tradeCount)) * 100.0)

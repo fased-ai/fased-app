@@ -530,7 +530,7 @@ func TestStrategyBotSourcePin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bot, err = svc.SetBotStatus(ctx, bot.ID, "start")
+	bot, err = svc.SetBotStatus(ctx, bot.ID, "start", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

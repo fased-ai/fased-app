@@ -19,9 +19,18 @@ import (
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/netguard"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
-	"github.com/fased-ai/fased-app/internal/tradeaccounts"
 	"github.com/fased-ai/fased-app/internal/worldintel"
 )
+
+type MarketFeeds interface {
+	GetVenueTelemetry() map[string]marketdata.VenueTelemetry
+	RecheckRecorderSources()
+	Publish(marketdata.Event)
+}
+type IntelSources interface {
+	SaveSource(context.Context, worldintel.SourceInput) (worldintel.SourceConfig, error)
+	DeleteSource(context.Context, string) (bool, error)
+}
 
 // Catalog is the single writer for data connections. Each update starts
 // from a private copy, and only durable changes become visible to readers.
@@ -36,9 +45,9 @@ type Catalog struct {
 	WritePrivate func(string, any) error
 	Seal         func(string, string, string) (*providersecrets.SealedValue, error)
 	Unseal       func(string, string, *providersecrets.SealedValue) (string, error)
-	LoadedMarket func() *marketdata.Service
-	LoadedIntel  func() *worldintel.Service
-	OpenIntel    func() (*worldintel.Service, error)
+	LoadedMarket func() MarketFeeds
+	LoadedIntel  func() IntelSources
+	OpenIntel    func() (IntelSources, error)
 	Transport    func(bool) http.RoundTripper
 	Fixture      func() bool
 	ValidName    func(string) bool
@@ -1346,20 +1355,24 @@ func (s *Catalog) JupiterAPIKey() string {
 	return key
 }
 
-func (s *Catalog) VenuePermissions() tradeaccounts.ProviderPermissions {
-	enabled := tradeaccounts.ProviderPermissions{}
+// TradingGrants is a detached snapshot. Data feed consent alone never
+// grants trading access, and unreadable settings grant nothing.
+func (s *Catalog) TradingGrants() map[string]bool {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	doc, err := s.readDataPluginsLocked(false)
-	if err == nil && doc != nil {
-		for _, p := range doc.Plugins {
-			if p.Category == PluginCatExchanges && p.BuiltIn {
-				enabled[p.ID] = tradeaccounts.Provider{Enabled: p.Enabled, Trading: p.TradingEnabled, SupportsTrading: p.SupportsTrading}
-			}
+	if err != nil || doc == nil {
+		return nil
+	}
+	grants := make(map[string]bool)
+	for _, p := range doc.Plugins {
+		if p.Category == PluginCatExchanges && p.BuiltIn {
+			grants[p.ID] = p.Enabled && p.SupportsTrading && p.TradingEnabled
 		}
 	}
-	s.mu.Unlock()
-	return enabled
+	return grants
 }
+
 func (s *Catalog) Invalidate() {
 	s.mu.Lock()
 	s.cached = nil

@@ -775,7 +775,7 @@ export function upsertBlueprintWorkspaceTemplate(
 }
 
 export function installHubDeskBlueprintTemplate(
-  pkg: { id: string; name: string; payload: string },
+  pkg: { id: string; deployedId?: string; name: string; payload: string },
   storage: Pick<Storage, "getItem" | "setItem"> | null = typeof window !==
   "undefined"
     ? window.localStorage
@@ -796,7 +796,7 @@ export function installHubDeskBlueprintTemplate(
       base === null ? storage.getItem(TRADE_STORAGE_KEY) : null,
     );
     const { store, template } = upsertBlueprintWorkspaceTemplate(current, {
-      id: pkg.id,
+      id: pkg.deployedId ?? pkg.id,
       name: pkg.name,
       symbol: typeof raw.symbol === "string" ? raw.symbol : undefined,
       preset: typeof raw.preset === "string" ? raw.preset : undefined,

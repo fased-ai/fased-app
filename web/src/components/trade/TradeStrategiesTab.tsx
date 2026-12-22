@@ -1087,8 +1087,9 @@ export function TradeStrategiesTab({
         setNotice(`${t("Installed")}: ${pkg.name}`);
       } else if (pkg.kind === "fasedscript") {
         setRailMode("library");
-        setSelectedScriptId(pkg.id);
-        setScriptIdInput(pkg.id);
+        const scriptId = pkg.deployedId ?? pkg.id;
+        setSelectedScriptId(scriptId);
+        setScriptIdInput(scriptId);
         setScriptNameInput(pkg.name);
         setScriptCatInput(pkg.category || "trend");
         setScriptSourceInput(pkg.payload);

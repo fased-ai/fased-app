@@ -256,6 +256,9 @@ type UserWSEvent struct {
 	Raw          []byte            `json:"-"`
 }
 
+// StreamMetadata identifies the event without exposing provider fields to the transport.
+func (e UserWSEvent) StreamMetadata() (string, int64) { return e.Channel, e.Timestamp }
+
 // --- Scaling & Symbol Normalization Helpers ---
 
 // ScaleBaseAmount converts a human base quantity to Lighter's scaled integer BaseAmount.

@@ -159,6 +159,17 @@ test("Tasks Command Center (#tasks): templates, create/edit/run/link/delete, wor
   await expect(reflectionPanel).toContainText("Runs evaluated");
   await expect(reflectionPanel).toContainText("Diagnosis");
 
+  // A link is editable from either end. Remove it from the downstream task.
+  await detail.getByRole("tab", { name: "Overview", exact: true }).click();
+  await detail.getByRole("button", { name: /→ Risk Breaker/ }).click();
+  const unlink = detail.getByRole("button", {
+    name: "Remove link: Macro Catalyst Root",
+    exact: true,
+  });
+  await unlink.click();
+  await expect(unlink).toHaveCount(0);
+  await expect(detail).toContainText("No connected workflow steps.");
+
   // 5. Switch back to Tasks tab, filter by Mining, and inline-confirm Delete.
   await page.getByRole("tab", { name: /Tasks/ }).first().click();
   const filters = page.getByRole("group", {

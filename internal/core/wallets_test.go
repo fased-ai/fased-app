@@ -87,6 +87,21 @@ func TestWalletsV2HardenedCustodyPoliciesRPCHardwareAndRecovery(t *testing.T) {
 		t.Fatalf("unexpected wallet metadata: %+v", created.Wallet)
 	}
 
+	// Settings edits cannot replace the dedicated lifecycle commands.
+	for _, field := range []string{"archived", "draining"} {
+		next := created.Wallet.Policy
+		next.Archived, next.Draining = field == "archived", field == "draining"
+		body, err := json.Marshal(map[string]any{"policy": next, "expectedPolicyHash": created.Wallet.Policy.PolicyHash})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := doV2JSONRequest(t, http.MethodPut, ts.URL+"/api/v1/wallets/"+created.Wallet.ID+"/policy", ts.URL, token, csrf, string(body), "application/json")
+		res.Body.Close()
+		if res.StatusCode != http.StatusForbidden {
+			t.Fatalf("settings changed %s outside lifecycle command: status %d", field, res.StatusCode)
+		}
+	}
+
 	// 3. Old /export raw-secret endpoint MUST NOT EXIST (returns 404).
 	legacyExport := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/"+created.Wallet.ID+"/export", ts.URL, token, csrf, `{"passphrase":"secret-pass-123"}`, "application/json")
 	legacyExport.Body.Close()

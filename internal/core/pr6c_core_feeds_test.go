@@ -114,7 +114,7 @@ func TestPR6CCoreFeedsStartInstitutionalRoutesAndBatchIcons(t *testing.T) {
 
 	// Verify allmids:binance parses cleanly in stream topic parser.
 	parsed, err := parseStreamTopic("allmids:binance")
-	if err != nil || parsed.kind != "allmids" || parsed.venue != "binance" {
+	if err != nil || parsed.kind != "allmids" || parsed.market.Venue != "binance" {
 		t.Fatalf("parseStreamTopic(allmids:binance) = (%+v, %v)", parsed, err)
 	}
 }

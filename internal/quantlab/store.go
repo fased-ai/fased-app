@@ -284,7 +284,7 @@ func (st *store) saveScript(ctx context.Context, in ScriptInput) (ScriptRecord, 
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	_, err = tx.ExecContext(ctx,
+	err = tx.QueryRowContext(ctx,
 		`INSERT INTO scripts(id, name, category, description, source, built_in, untrusted_hub, inputs_json, created_at, updated_at)
 		 VALUES(?,?,?,?,?,0,?,?,?,?)
 		 ON CONFLICT(id) DO UPDATE SET
@@ -294,9 +294,15 @@ func (st *store) saveScript(ctx context.Context, in ScriptInput) (ScriptRecord, 
 		   source=excluded.source,
 		   untrusted_hub=excluded.untrusted_hub,
 		   inputs_json=excluded.inputs_json,
-		   updated_at=excluded.updated_at`,
+		   updated_at=excluded.updated_at
+		 WHERE NOT ? AND (NOT ? OR scripts.untrusted_hub=1)
+		 RETURNING id`,
 		rec.ID, rec.Name, rec.Category, rec.Description, rec.Source, untrustedInt, string(inJSON), rec.CreatedAt, rec.UpdatedAt,
-	)
+		in.CreateOnly, in.RequireHubOrigin,
+	).Scan(&rec.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ScriptRecord{}, os.ErrExist
+	}
 	if err != nil {
 		return ScriptRecord{}, err
 	}

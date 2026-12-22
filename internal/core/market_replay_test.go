@@ -99,3 +99,30 @@ func TestMarketHistoryInvalidTransform(t *testing.T) {
 		t.Errorf("nonfinite transform got %d", r.StatusCode)
 	}
 }
+
+func TestMarketControllerCutoff(t *testing.T) {
+	s := fixtureStore(t)
+	s.providerFixture = true
+	ts, token, _ := startV2HTTPTestServer(t, s)
+	check := func(path string, want int) {
+		t.Helper()
+		resp := stage4Req(ts.Config.Handler, http.MethodGet, ts.URL, "/api/v1/market/"+path, "", token, "", "")
+		if resp.Code != want {
+			t.Errorf("%s got %d, want %d", path, resp.Code, want)
+		}
+	}
+	const query = "?venue=hyperliquid&symbol=BTC&interval=1m&limit=5&"
+	for _, path := range []string{"candles", "points", "heatmap", "footprint", "liquidations"} {
+		for _, bad := range []string{"to=", "to=0", "to=1700000000&to=1800000000"} {
+			check(path+query+bad, 400)
+		}
+	}
+	for _, path := range []string{"trades", "orderbook", "composite", "tpo"} {
+		check(path+query+"to=1700000000", 400)
+	}
+	check("footprint"+query+"stepSize=NaN", 400)
+	check("candles"+query+"from=1700000000&from=1700000001", 400)
+	check("candles"+query+"to=1700000000", 200)
+	check("heatmap"+query+"to=1700000000", 200)
+	check("points"+query+"to=1700000000", 200)
+}

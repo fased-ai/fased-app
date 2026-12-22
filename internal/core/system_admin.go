@@ -243,22 +243,6 @@ func (h *HTTPHandler) systemAdminAPI(w http.ResponseWriter, r *http.Request, tok
 		h.handleSystemBackupPost(w, r, token)
 		return
 
-	case "/api/v1/system/restore/verify":
-		if r.Method != http.MethodPost {
-			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-			return
-		}
-		h.handleSystemRestoreVerify(w, r, token)
-		return
-
-	case "/api/v1/system/restore":
-		if r.Method != http.MethodPost {
-			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-			return
-		}
-		h.handleSystemRestore(w, r, token)
-		return
-
 	case "/api/v1/system/support-bundle":
 		if r.Method != http.MethodGet {
 			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -542,38 +526,13 @@ func (h *HTTPHandler) authorizeBackupRestoreRequest(w http.ResponseWriter, r *ht
 	return nil, false
 }
 
-func (h *HTTPHandler) handleSystemRestoreVerify(w http.ResponseWriter, r *http.Request, token string) {
-	rc := http.NewResponseController(w)
-	_ = rc.SetReadDeadline(time.Now().Add(5 * time.Minute))
-	_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Minute))
-
-	authCtx, ok := h.authorizeBackupRestoreRequest(w, r, token, false)
-	if !ok {
-		return
-	}
-	passphrase := r.Header.Get("X-Fased-Backup-Passphrase")
-	if passphrase == "" {
-		writeAuthCodeError(w, http.StatusBadRequest, "backup passphrase or 24-word recovery key is required", "missing_passphrase")
-		return
-	}
-	ctx, cancel := context.WithTimeout(authCtx, 4*time.Minute)
-	defer cancel()
-
-	r.Body = http.MaxBytesReader(w, r.Body, backup.MaxSingleFileBytes)
-	res, err := h.store.VerifyEncryptedBackupStream(ctx, r.Body, passphrase)
-	if err != nil {
-		writeRestoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
-}
-
 func (h *HTTPHandler) handleSystemRestore(w http.ResponseWriter, r *http.Request, token string) {
 	rc := http.NewResponseController(w)
 	_ = rc.SetReadDeadline(time.Now().Add(5 * time.Minute))
 	_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Minute))
 
-	authCtx, ok := h.authorizeBackupRestoreRequest(w, r, token, true)
+	apply := r.URL.Path == "/api/v1/system/restore"
+	authCtx, ok := h.authorizeBackupRestoreRequest(w, r, token, apply)
 	if !ok {
 		return
 	}
@@ -582,16 +541,30 @@ func (h *HTTPHandler) handleSystemRestore(w http.ResponseWriter, r *http.Request
 		writeAuthCodeError(w, http.StatusBadRequest, "backup passphrase or 24-word recovery key is required", "missing_passphrase")
 		return
 	}
-	ctx, cancel := context.WithTimeout(authCtx, 5*time.Minute)
+	limit := 4 * time.Minute
+	if apply {
+		limit = 5 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(authCtx, limit)
 	defer cancel()
 
 	r.Body = http.MaxBytesReader(w, r.Body, backup.MaxSingleFileBytes)
+	if !apply {
+		res, err := h.store.VerifyEncryptedBackupStream(ctx, r.Body, passphrase)
+		if err != nil {
+			writeRestoreError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
 	res, err := h.store.ApplyEncryptedBackupRestore(ctx, r.Body, passphrase, h.ratePeerKey(r))
 	if err != nil {
 		writeRestoreError(w, err)
 		return
 	}
 	h.clearAllStepUp()
+	h.closeAllStreams()
 	h.store.RecordSecurityAudit(r.Context(), "system.backup.restored", h.ratePeerKey(r), r.URL.Path, "ok", fmt.Sprintf("files=%d deks=%d custody=%t", res.FileCount, res.AppDEKsResealed, res.CustodyRestored))
 	writeJSON(w, http.StatusOK, res)
 }

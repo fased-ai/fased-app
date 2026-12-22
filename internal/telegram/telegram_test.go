@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/agents"
 	"github.com/fased-ai/fased-app/internal/automation"
 )
 
@@ -22,7 +23,7 @@ type mockHooks struct {
 	mu           sync.Mutex
 	state        automation.ControlState
 	alerts       []automation.Notification
-	approvals    []PendingApprovalBrief
+	approvals    []agents.PendingApprovalBrief
 	secretID     string
 	resolvedLog  []string
 	stateActions []string
@@ -50,10 +51,10 @@ func (m *mockHooks) ListRecentAlerts(_ context.Context, limit int) ([]automation
 	return m.alerts, nil
 }
 
-func (m *mockHooks) ListPendingApprovals(_ context.Context) ([]PendingApprovalBrief, error) {
+func (m *mockHooks) ListPendingApprovals(_ context.Context) ([]agents.PendingApprovalBrief, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	out := make([]PendingApprovalBrief, len(m.approvals))
+	out := make([]agents.PendingApprovalBrief, len(m.approvals))
 	copy(out, m.approvals)
 	return out, nil
 }
@@ -112,7 +113,7 @@ func TestAuthorizationCommandsOffsetAndRedaction(t *testing.T) {
 		alerts: []automation.Notification{
 			{ID: "n1", Severity: "warn", Title: "Brent shock", Urgency: 0.9, Untrusted: true},
 		},
-		approvals: []PendingApprovalBrief{
+		approvals: []agents.PendingApprovalBrief{
 			{ID: "ap-draft-1", ToolName: "draft_swap", Title: "Draft swap preview"},
 			{ID: "ap-secret-1", ToolName: "request_secret", Title: "Enter secret"},
 		},
@@ -317,6 +318,15 @@ func TestAuthorizationCommandsOffsetAndRedaction(t *testing.T) {
 	}
 }
 
+type unavailableOffset struct{ automation.SecretStore }
+
+func (s unavailableOffset) SetSealedValue(ctx context.Context, key, value string) error {
+	if key == telegramOffsetKey {
+		return errors.New("offset write failed")
+	}
+	return s.SecretStore.SetSealedValue(ctx, key, value)
+}
+
 func TestTelegramSaveConfigValidationPreservesTokenAndPollDoesNotRevertConfig(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 11, 24, 14, 0, 0, 0, time.UTC)
@@ -333,19 +343,22 @@ func TestTelegramSaveConfigValidationPreservesTokenAndPollDoesNotRevertConfig(t 
 
 	pollStarted := make(chan struct{})
 	releasePoll := make(chan struct{})
-	svc, err := NewService(Config{
+	hooks := &taskMockHooks{}
+	var once sync.Once
+	cfg := Config{
 		Secrets: autoSvc,
-		Hooks:   &mockHooks{},
+		Hooks:   hooks,
 		Now:     func() time.Time { return now },
 		HTTPTransport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			if strings.HasSuffix(r.URL.Path, "/getUpdates") {
-				close(pollStarted)
+				once.Do(func() { close(pollStarted) })
 				<-releasePoll
-				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":[]}`)), Header: make(http.Header)}, nil
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":[{"update_id":8,"message":{"chat":{"id":777001},"from":{"id":777001},"text":"/task_resume tsk-1 ready"}}]}`)), Header: make(http.Header)}, nil
 			}
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true}`)), Header: make(http.Header)}, nil
 		}),
-	})
+	}
+	svc, err := NewService(cfg)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
@@ -390,10 +403,47 @@ func TestTelegramSaveConfigValidationPreservesTokenAndPollDoesNotRevertConfig(t 
 	if err := <-pollDone; err != nil {
 		t.Fatalf("PollOnce returned unexpected error: %v", err)
 	}
+	if hooks.lastAction != "" {
+		t.Fatalf("revoked chat dispatched task command %q", hooks.lastAction)
+	}
+	if offset, err := svc.loadOffset(t.Context()); err != nil || offset != 9 {
+		t.Fatalf("revoked update could replay, next offset %d", offset)
+	}
 	finalCfg, err := svc.GetConfig(t.Context())
 	if err != nil || finalCfg.Enabled || len(finalCfg.AllowedChatIDs) != 1 || finalCfg.AllowedChatIDs[0] != 555002 {
 		t.Fatalf("PollOnce overwrote concurrent SaveConfig: %+v err=%v", finalCfg, err)
 	}
+	// Restart and re-authorize the same chat. A duplicate response containing
+	// the already rejected update must not revive the old command.
+	reopened, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if _, err := reopened.SaveConfig(t.Context(), ConfigInput{Enabled: true, AllowedChatIDs: []int64{777001}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.PollOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if hooks.lastAction != "" {
+		t.Errorf("old update replayed after reauthorization: %q", hooks.lastAction)
+	}
+
+	hooks.lastAction = ""
+	cfg.Secrets = unavailableOffset{autoSvc}
+	cfg.HTTPTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":[{"update_id":9,"message":{"chat":{"id":777001},"from":{"id":777001},"text":"/task_resume tsk-1 ready"}}]}`)), Header: make(http.Header)}, nil
+	})
+	blocked, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocked.Close()
+	if err := blocked.PollOnce(t.Context()); err == nil || hooks.lastAction != "" {
+		t.Fatalf("offset failure dispatched %q, err=%v", hooks.lastAction, err)
+	}
+
 }
 
 type briefMockHooks struct {

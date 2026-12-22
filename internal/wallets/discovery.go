@@ -93,8 +93,6 @@ func spendable(balance, reserve, fee uint64) uint64 {
 	return balance - reserve - fee
 }
 
-func Funded(lamports uint64, tokens int) bool { return lamports > 50_000 || tokens > 0 }
-
 // SelectReadOnly chooses a public view only. Names can be ambiguous, IDs take priority.
 func SelectReadOnly(ws []custody.WalletPublic, query string) (custody.WalletPublic, error) {
 	query = strings.TrimSpace(query)
