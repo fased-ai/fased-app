@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/tailnet"
 )
 
@@ -497,5 +498,123 @@ func TestFirstTailscalePairDevices(t *testing.T) {
 	devices(1)
 	if _, _, err = s.changeRemoteDevicesWithRevoked(ctx, id, "invite", ""); err != nil {
 		t.Fatalf("manage first device: %v", err)
+	}
+}
+
+func TestSignerEnrollmentRecovery(t *testing.T) {
+	ctx := context.WithValue(t.Context(), remoteIdentityKey{}, tailnet.Identity{UserID: 19, NodeID: "first", Login: "owner@test"})
+	dir := fixtureDir(t)
+	signerDir := t.TempDir()
+	sock := filepath.Join(signerDir, "s")
+	cfg := custody.Config{DataDir: signerDir, DaemonMode: true, FixtureMode: true, FastKDF: true, RequireOwnerAuth: true, OwnerBootstrapTokenFile: filepath.Join(signerDir, "owner-bootstrap.token")}
+	bootstrap := filepath.Join(dir, "signer-bootstrap.token")
+	start := func() (*Store, *HTTPHandler, func()) {
+		svc, err := custody.NewService(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		server, err := custody.StartSocketServerAt(svc, sock, os.Getuid(), 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := OpenStore(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.ConfigureCustodySocket(sock)
+		s.ConfigureCustodyBootstrapTokenFile(bootstrap)
+		h, err := NewHTTPHandler(s, "http://127.0.0.1:7331", "https://vps.tail-test.ts.net", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.instanceLocation = "remote"
+		h.remoteTransport = "tailscale"
+		h.remoteIngress = true
+		return s, h, func() {
+			if err := s.Close(); err != nil {
+				t.Error(err)
+			}
+			if err := server.Close(ctx); err != nil {
+				t.Error(err)
+			}
+			if err := svc.Close(); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	if err := os.WriteFile(cfg.OwnerBootstrapTokenFile, []byte(strings.Repeat("ab", 32)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, h, stop := start()
+	defer func() { stop() }()
+	if err := os.WriteFile(bootstrap, []byte(strings.Repeat("ab", 32)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	issued, err := s.IssuePairingCode(ctx, "Browser", DefaultPairingLifetime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, _, err := s.ExchangePairingCode(ctx, issued.Code, "Browser", "", "tailscale", "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := func(pw string) int {
+		req := httptest.NewRequestWithContext(ctx, "POST", "https://vps.tail-test.ts.net/api/v1/auth/password", strings.NewReader(`{"password":"`+pw+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", "https://vps.tail-test.ts.net")
+		req.Header.Set("X-CSRF-Token", s.CSRFToken(tok))
+		req.AddCookie(&http.Cookie{Name: hostSessionCookie, Value: tok})
+		w := httptest.NewRecorder()
+		h.ownerPasswordAPI(w, req)
+		return w.Code
+	}
+	const original = "fixture-original-password"
+	if _, err = s.db.ExecContext(ctx, "CREATE TEMP TRIGGER fail_setup BEFORE UPDATE OF password_hash ON instance BEGIN SELECT RAISE(ABORT,'interrupted setup'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if code := set(original); code != http.StatusServiceUnavailable {
+		t.Fatalf("interrupted setup: want 503, got %d", code)
+	}
+	pending := func() {
+		c, e := s.custodyBackend()
+		if e != nil {
+			t.Fatal(e)
+		}
+		if has, e := c.HasOwnerAuth(ctx); e != nil || !has {
+			t.Fatalf("expected enrolled signer: %v", e)
+		}
+		if has, e := s.hasPassword(ctx); e != nil || has {
+			t.Fatal("Core password must remain unset")
+		}
+		if o, e := s.remoteOwner(ctx); e != nil || o.UserID != 0 {
+			t.Fatal("device registration not rolled back")
+		}
+		for _, path := range []string{bootstrap, cfg.OwnerBootstrapTokenFile} {
+			if _, e := os.Stat(path); !os.IsNotExist(e) {
+				t.Fatal("bootstrap should be consumed")
+			}
+		}
+	}
+	pending()
+	stop()
+	s, h, stop = start()
+	pending()
+	if code := set("different-fixture-password"); code != http.StatusForbidden {
+		t.Fatalf("different retry password: want 403, got %d", code)
+	}
+	pending()
+	if code := set(original); code != 200 {
+		t.Fatalf("matching retry: %d", code)
+	}
+	stop()
+	s, h, stop = start()
+	if err = s.VerifyOwnerPassword(ctx, original); err != nil {
+		t.Fatal(err)
+	}
+	if owner, e := s.remoteOwner(ctx); e != nil || len(owner.Devices) != 1 || owner.Devices[0].NodeID != "first" {
+		t.Fatal("first device did not persist")
+	}
+	if code := set(original); code != 409 {
+		t.Fatalf("duplicate enrollment: %d", code)
 	}
 }

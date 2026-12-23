@@ -231,6 +231,11 @@ func (h *HTTPHandler) enrollSignerOwnerAuth(ctx context.Context, cs custody.Back
 		return err
 	}
 	if has {
+		// The signer may have committed before Core failed. Confirm the same
+		// password through the existing unlock contract. Never rotate on retry.
+		if _, _, err := cs.AuthorizeOwnerAction(ctx, password, "unlock", "owner-enrollment"); err != nil {
+			return err
+		}
 		h.store.clearCustodyBootstrapToken()
 		return nil
 	}
@@ -297,6 +302,14 @@ func (h *HTTPHandler) ownerPasswordAPI(w http.ResponseWriter, r *http.Request) {
 	// Mirror independent Argon2id owner verifier into fased-signer before committing Core password.
 	if cs, cErr := h.store.custodyBackend(); cErr == nil && cs != nil {
 		if cfgErr := h.enrollSignerOwnerAuth(r.Context(), cs, req.Password); cfgErr != nil {
+			if errors.Is(cfgErr, custody.ErrWrongPassword) {
+				writeAuthCodeError(w, http.StatusForbidden, "Retry with the original signer owner password.", "wrong_password")
+				return
+			}
+			if errors.Is(cfgErr, custody.ErrRateLimited) {
+				h.writeRateLimitError(w, 60*time.Second)
+				return
+			}
 			if h.instanceLocation == "remote" {
 				if errors.Is(cfgErr, custody.ErrOwnerAuthRequired) {
 					writeAuthCodeError(w, 409, "Signer owner password is not enrolled yet; check server bootstrap setup.", "signer_owner_auth_unenrolled")
@@ -321,6 +334,10 @@ func (h *HTTPHandler) ownerPasswordAPI(w http.ResponseWriter, r *http.Request) {
 	if err := h.store.setLocalOwnerPasswordKeeping(r.Context(), req.Password, tokenHash(token)); err != nil {
 		if errors.Is(err, ErrClaimed) {
 			writeError(w, 409, "owner password is already configured")
+			return
+		}
+		if h.instanceLocation == "remote" {
+			writeAuthCodeError(w, http.StatusServiceUnavailable, "Owner setup incomplete. Retry with the same password.", "owner_setup_incomplete")
 			return
 		}
 		writeError(w, 400, err.Error())
